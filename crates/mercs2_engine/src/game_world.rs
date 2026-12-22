@@ -3930,11 +3930,14 @@ impl StreamingWorld {
     }
 
     /// `0x00588350(key)` (its first step `0x00588460`: `0x6496B0` on `0xDF7F88`): `key`'s Association word, 0 without one;
-    /// else the word's own Association word and so on, until a key has none (0 or no row): that last key.
+    /// else the word's own Association word and so on, until a key has none (0 or no row): that last key. A negative key
+    /// (a template's) has its own row only: `0x5883C5` (`test ecx,ecx; jl`) skips the template climb `0x6654B0`, and
+    /// the container's flag word `[0xDF7F90]` (0 in the capture) has bit 3 clear, so every other key climbs.
     pub fn association_root(&self, key: u32) -> u32 {
-        let mut word = self.faction_of(key);
+        let word_of = |k: u32| if (k as i32) < 0 { self.templates.factions.get(&k).copied().unwrap_or(0) } else { self.faction_of(k) };
+        let mut word = word_of(key);
         while word != 0 {
-            let next = self.faction_of(word);
+            let next = word_of(word);
             if next == 0 {
                 break;
             }
@@ -12870,7 +12873,8 @@ mod seat_taken_tests {
             let links = Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new()));
             sw.attach_links(links.clone());
             sw.attach_rng(Rc::new(RefCell::new(mercs2_core::random::Lcg::game())));
-            sw.attach_players(Rc::new(RefCell::new(mercs2_player::PlayerWorld::single_player(0x4000_0001))));
+            let players = Rc::new(RefCell::new(mercs2_player::PlayerWorld::single_player(0x4000_0001)));
+            sw.attach_players(players.clone());
             guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, 0x50B3_FC92, true);
             sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
             let placed = 0x0012_2502u32;
@@ -12880,6 +12884,41 @@ mod seat_taken_tests {
             assert!(rows > 0, "the shipped templates carry VehicleDisguiseScale rows");
             assert_eq!(sw.rider_links().attached_under(seat), vec![rider]);
             assert!(sw.disguise_riders(placed).iter().all(|&r| r == rider), "only the seated rider can be counted");
+
+            // The per-player system through the engine's own `DisguiseWorld` (real `link_owner`, `scale_row`, `riders`): a
+            // vehicle spawned from the shipped template `0x80008F19` (it carries the 30/10/40 row) with the rider its own
+            // records seat, the rider made the player's character.
+            let vehicle = sw.spawn(0x8000_8F19, [0.0, 0.0, 0.0], 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("the vehicle stays in the world");
+            let row = sw.vehicle_disguise_scale(vehicle);
+            let riders = sw.disguise_riders(vehicle);
+            eprintln!("spawned {vehicle:#x}: row {row:?}, riders {riders:?}, owner of the first {:?}", riders.first().map(|&h| links.borrow().owner_of(h)));
+            let hero = *riders.first().expect("the spawned vehicle seats a rider");
+            // The RiderLink listener's complete (`0x66BF70`) seats the rider a seat spawns with by the immediate seat; the
+            // activation that runs it is not driven here, so it is called as the listener does.
+            let seat = sw.seat_links().attached_under(vehicle).into_iter().find(|&s| sw.rider_links().first_attached_under(s) == Some(hero)).expect("the rider's seat");
+            assert!(sw.immediate_seat(hero, seat).unwrap_or_else(|e| panic!("{e}")), "the immediate seat takes the rider");
+            eprintln!("seated: owner of the rider {:?}", links.borrow().owner_of(hero));
+            {
+                let mut p = players.borrow_mut();
+                mercs2_player::possession::attach_to_character(&mut p.roster, 0, u64::from(hero), mercs2_player::CheatFlags::default());
+                p.set_vehicle_disguise_gate(true);
+                p.callbacks.bind(mercs2_player::CallbackSlot::DisguiseChanged(0), mercs2_player::CallbackId(1));
+            }
+            let mut pw = players.borrow_mut();
+            let mut bit1_at = None;
+            for i in 0..80 {
+                let stream = Some(&sw);
+                let links = links.borrow();
+                mercs2_player::disguise::disguise_system(&mut pw, &crate::gameplay::DisguiseWorld { links: &links, stream }, 0.5);
+                if pw.roster.get(0).unwrap().disguise.flag_bit1 {
+                    bit1_at = Some(i);
+                    break;
+                }
+            }
+            let fires = pw.callbacks.take_fires();
+            eprintln!("vehicle {vehicle:#x} row {row:?} hero {hero:#x}: bit 1 set on tick {bit1_at:?}, callback calls {fires:?}");
+            assert!(bit1_at.is_some(), "bit 1 sets at the top of the ramp");
+            assert_eq!(fires.len(), 1, "the stored callback is called once when bit 1 sets");
         }
     }
 }
