@@ -2704,3 +2704,117 @@ mod tests {
         assert!(!t.set_movie_end_callback(c, Some(cb)));
     }
 }
+
+/// Lane w1_59_ui: the exe's own machine code (pc-v10) for this file's private items, run on the vectors
+/// `mercs2_probe fn-vectors` wrote from `tests/fn_vectors/<va>.yaml`. The public items are in
+/// `tests/fnv_w1_59_ui.rs`.
+#[cfg(test)]
+mod fn_vectors {
+    use super::{WidgetKind, WidgetTree};
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    /// The little-endian word at byte `off` of a captured buffer.
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// The four colour channels `+0x50..+0x5C` of a widget object, as the exe's bytes hold them.
+    fn colour_words(b: &[u8]) -> [u32; 4] {
+        [word(b, 0x50), word(b, 0x54), word(b, 0x58), word(b, 0x5C)]
+    }
+
+    /// A signalling NaN: exponent all ones, mantissa not zero, top mantissa bit clear.
+    fn is_signalling(bits: u32) -> bool {
+        (bits & 0x7F80_0000) == 0x7F80_0000 && (bits & 0x007F_FFFF) != 0 && (bits & 0x0040_0000) == 0
+    }
+
+    /// The signalling-NaN rule (main, 2026-12-21): the harness keeps a signalling NaN's bits through `fld`, and a
+    /// real x87 quiets it at the load (Intel's manual, INFERRED here; the port follows the processor). On a row
+    /// with a signalling-NaN input, both sides get the top mantissa bit set on their NaN outputs before comparing.
+    fn quieten(bits: u32) -> u32 {
+        if f32::from_bits(bits).is_nan() {
+            bits | 0x0040_0000
+        } else {
+            bits
+        }
+    }
+
+    /// One output word against the port's, bit for bit; on a signalling-NaN row, NaN outputs are quietened first.
+    fn same_bits(snan_row: bool, exe: u32, port: u32) -> bool {
+        if snan_row {
+            quieten(exe) == quieten(port)
+        } else {
+            exe == port
+        }
+    }
+
+    /// The children the exe's list reaches: `child1`, `child2`, `child3` in input order (inputs 6, 7, 8), stopped
+    /// at the first NULL input, as the list's null item stops the exe's loop.
+    fn reached_children(c: &Case) -> Vec<usize> {
+        [6usize, 7, 8].into_iter().take_while(|&i| !c.inputs[i].is_empty()).collect()
+    }
+
+    /// `0x00627690`, the Add-colour core (`WidgetTree::add_color`, vtable `+0x50`): adds the delta to the widget's
+    /// colour and to each reached child's, with no clamp, through the same delta pointer.
+    #[test]
+    fn fn_00627690_add_color() {
+        let text = include_str!("../tests/fn_vectors/00627690.vec");
+        let v = load(text, "0x00627690");
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every row of the vectors returns");
+        assert_eq!(ok.len(), 20, "five deltas on each of four list structures");
+        for c in ok {
+            let delta_words: Vec<u32> = (0..4).map(|k| word(&c.inputs[1], 4 * k)).collect();
+            let snan_row = delta_words.iter().any(|&w| is_signalling(w));
+            let delta = [0, 1, 2, 3].map(|k| f32::from_bits(delta_words[k]));
+            let kids = reached_children(c);
+            let mut tree = WidgetTree::new();
+            let parent = tree.create(WidgetKind::Container);
+            let handles: Vec<u64> = kids.iter().map(|_| tree.create(WidgetKind::Container)).collect();
+            for &h in &handles {
+                tree.add_child(parent, h);
+            }
+            let start = |b: &[u8]| colour_words(b).map(f32::from_bits);
+            tree.get_mut(parent).expect("parent").color = start(&c.inputs[0]);
+            for (&i, &h) in kids.iter().zip(&handles) {
+                tree.get_mut(h).expect("child").color = start(&c.inputs[i]);
+            }
+            tree.add_color(parent, delta);
+            let exe_parent = colour_words(&c.outputs[0]);
+            let port_parent = tree.get(parent).expect("parent").color;
+            for ch in 0..4 {
+                assert!(
+                    same_bits(snan_row, exe_parent[ch], port_parent[ch].to_bits()),
+                    "case {} parent channel {ch}: exe {:#010x} port {:#010x}",
+                    c.index,
+                    exe_parent[ch],
+                    port_parent[ch].to_bits()
+                );
+            }
+            for (n, &h) in handles.iter().enumerate() {
+                let exe_kid = colour_words(&c.outputs[1 + n]);
+                let port_kid = tree.get(h).expect("child").color;
+                for ch in 0..4 {
+                    assert!(
+                        same_bits(snan_row, exe_kid[ch], port_kid[ch].to_bits()),
+                        "case {} child {} channel {ch}: exe {:#010x} port {:#010x}",
+                        c.index,
+                        n + 1,
+                        exe_kid[ch],
+                        port_kid[ch].to_bits()
+                    );
+                }
+            }
+        }
+    }
+}
