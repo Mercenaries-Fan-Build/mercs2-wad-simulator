@@ -1,0 +1,27 @@
+name: event queue slot claim, 0x6C8330 (EventQueue::claim)
+function: 0x006c8330
+convention: stdcall
+fpu_cw: 0x027F
+# Reads: edi = the queue (static 0x14FF4A0), esi = the key, one stack byte `kind` ([esp+0xC] after two pushes), [0x1176198] (word, the
+#   cursor). Entry i (0x88 bytes from +0x18): key +4, kind dword +0x3C (low two bits), in-use byte +0x40 (bit 0).
+# 1. i = 0 .. 0x1FF: an entry in use whose (kind & 3) == the stack byte, the stack byte being 0, 1 or 2, and whose key == esi returns
+#    i in eax (0x6C83BE); kind byte 3 never matches (0x6C835F).
+# 2. Not found: the cursor entry not in use -> the cursor stored and returned (0x6C83B0).
+# 3. Else walk: at = at == 0x1FF ? 0 : at + 1; at == cursor -> eax = 0 (0x6C83BB); entry in use -> on; else stored and returned.
+# The queue is all 0xFF (in use, key and kind 0xFFFFFFFF) except the fields a case sets: key 7 in entry 2 with kind 1 (+0x3C = 1) ...
+# Offsets (from the queue): entry i key 0x1C + 0x88 i, kind dword 0x54 + 0x88 i, in-use byte 0x58 + 0x88 i; entry 2: 0x12C, 0x164, 0x168;
+#   entry 1 in-use 0xE0; entry 3 in-use 0x1F0; entry 0x1FE in-use 0x10F48; entry 0x1FF in-use 0x10FD0.
+args:
+  - {name: key, kind: int, reg: esi}
+  - {name: queue, kind: inout, size: 0x11000, reg: edi, fill: 0xFF, fields: [{name: key2, offset: 0x12C, kind: int, default: -1}, {name: kind2, offset: 0x164, kind: int, default: -1}, {name: use2, offset: 0x168, kind: u8, default: 255}, {name: use1, offset: 0xE0, kind: u8, default: 255}, {name: use3, offset: 0x1F0, kind: u8, default: 255}, {name: use0, offset: 0x58, kind: u8, default: 255}, {name: use511, offset: 0x10FD0, kind: u8, default: 255}, {name: use510, offset: 0x10F48, kind: u8, default: 255}]}
+  - {name: kindarg, kind: int, edges: bounded, min: 0, max: 4, default: 0}
+  - {name: cur, kind: global, address: 0x01176198, size: 2, fields: [{name: c, offset: 0, kind: u16}]}
+capture: [eax, "mem:0x01176198:2"]
+cases:
+  - {key: 7, queue: {key2: 7, kind2: 1}, kindarg: 1, cur: {c: 0}}
+  - {key: 7, queue: {key2: 7, kind2: 3}, kindarg: 3, cur: {c: 0x1FF}}
+  - {key: 7, queue: {use0: 0}, kindarg: 1, cur: {c: 0}}
+  - {key: 7, queue: {use3: 0}, kindarg: 1, cur: {c: 1}}
+  - {key: 7, queue: {use0: 0}, kindarg: 1, cur: {c: 0x1FF}}
+  - {key: 7, queue: {key2: 7, kind2: 0}, kindarg: 4, cur: {c: 5}}
+  - {key: 7, queue: {key2: 7, kind2: 1, use2: 0}, kindarg: 1, cur: {c: 0}}
