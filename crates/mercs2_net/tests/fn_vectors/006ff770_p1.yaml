@@ -1,0 +1,22 @@
+name: "0x6FF770 (class 0xBB0834 sender): one player, 0x6BA020 never called; as 006ff770_p2_ok.yaml"
+function: 0x006ff770
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: players, convention: cdecl, returns: 1, at: 0x006CDAC0}
+  - {name: send, convention: stdcall, args: [{name: msg, bytes: 60}, {name: edi, reg: edi}], returns: 1, at: 0x006BA020}
+args:
+  - name: rec
+    kind: this
+    size: 0x10
+    fields:
+      - {name: dirty, offset: 4, kind: u8, min: 0, max: 255, default: 1}
+      - {name: w8, offset: 8, kind: int}
+      - {name: wc, offset: 0xC, kind: int}
+capture: [this, calls]
+cases:
+  - {rec: {dirty: 0}}
+  - {rec: {dirty: 1}}
+generate: {seed: 0x6FF772, count: 20, edges: true}
