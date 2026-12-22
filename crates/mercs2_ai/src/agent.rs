@@ -11,6 +11,8 @@
 
 use mercs2_core::glam::Vec3;
 use mercs2_core::random::Lcg;
+use mercs2_core::sine::sine;
+use mercs2_core::x86::cvttss2si;
 
 use crate::avoidance::AvoidBlock;
 use crate::nav::{
@@ -143,6 +145,53 @@ impl SeatController {
             SeatController::Boat => 4,
             SeatController::Other => 6,
             SeatController::Weapon => 7,
+        }
+    }
+}
+
+/// The heading of the pool row's `+0x20` becomes an index into the sine table at `0xCF2900`: `8192 / 2π · heading + 0.5`
+/// (`0xBEA9A8`, `0xD2FA5C`, `0xBBB99C`).
+const FACING_STEPS: f32 = 8192.0;
+const FACING_TURN: f32 = std::f32::consts::TAU;
+/// The square of how far the facing's sine and cosine must have moved between two looks to count as a turn (`0xBEAC84`).
+const TURN_SQUARE: f32 = 0.64;
+/// A turn is forgotten after this long without another (`0xB9B664`), and this many of them is spinning.
+const TURN_FORGOTTEN: f32 = 1.0;
+const TURNS_SPINNING: i32 = 10;
+
+/// What `0x558B70` keeps of how his facing changes (its one caller is `0x54CF42`, in `0x54CD80`): the facing he had
+/// at the last look as the table's sine and cosine, how many looks found it changed by more than 0.8, and whether that was
+/// ten times within a second of each other.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FacingWatch {
+    /// `+0x00`, `+0x04`, `+0x08`: the sine, 0 and the negated table cosine of his heading.
+    pub facing: Vec3,
+    /// `+0x0C`
+    pub turns: i32,
+    /// `+0x10`: set when `turns` reaches ten; nothing here clears it.
+    pub spinning: bool,
+    /// `+0x14`: the time of the last look that found a turn.
+    pub at: f32,
+}
+
+impl FacingWatch {
+    /// `0x558B70`: one look. `heading` is the `+0x20` of his row in the pool at `0x17BF9C8` (`0x5857E0`; `None`: the pool has
+    /// no row for his guid and the look does nothing), `now` the game's time (`[0x1175E6C]`).
+    pub fn look(&mut self, heading: Option<f32>, now: f32) {
+        let Some(heading) = heading else { return };
+        let i = cvttss2si(FACING_STEPS / FACING_TURN * heading + 0.5) as u32;
+        let (sin, cos) = (sine(i), -0.0 - sine(i.wrapping_sub(0x800)));
+        let (dy, dz, dx) = (-0.0 - self.facing.y, cos - self.facing.z, sin - self.facing.x);
+        self.facing = Vec3::new(sin, 0.0, cos);
+        if dz * dz + dx * dx + dy * dy > TURN_SQUARE {
+            self.turns = self.turns.wrapping_add(1);
+            self.at = now;
+        }
+        if now > self.at + TURN_FORGOTTEN {
+            self.turns = 0;
+        }
+        if self.turns >= TURNS_SPINNING {
+            self.spinning = true;
         }
     }
 }
@@ -811,5 +860,62 @@ mod tests {
         assert_eq!(yaw([0.0, 0.0, 0.0, 1.0]), 0.0);
         let h = std::f32::consts::FRAC_1_SQRT_2;
         assert!((yaw([0.0, h, 0.0, h]).abs() - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+    }
+}
+
+/// The exe's functions of this file against the exe's own bytes (`tests/fn_vectors/<va>.yaml`, run by `mercs2_probe
+/// fn-vectors` on the PC v1.0 image into `<va>.vec`).
+#[cfg(test)]
+mod fn_vectors_i2_ai_02 {
+    use super::*;
+    use crate::fn_vectors_support::{load, returned, word};
+
+    /// The calls the one stub of a case recorded: per call the stub's index, the return address and its two argument words.
+    fn lookups(bytes: &[u8]) -> Vec<[u32; 2]> {
+        let n = word(bytes, 0) as usize;
+        assert_eq!(bytes.len(), 4 + 16 * n);
+        (0..n).map(|i| [word(bytes, 4 + 16 * i + 8), word(bytes, 4 + 16 * i + 12)]).collect()
+    }
+
+    fn watch_of(b: &[u8]) -> FacingWatch {
+        let f = |o: usize| f32::from_bits(word(b, o));
+        FacingWatch { facing: Vec3::new(f(0), f(4), f(8)), turns: word(b, 12) as i32, spinning: b[16] != 0, at: f(20) }
+    }
+
+    /// `0x558B70` with the pool lookup `0x5857E0` stubbed: the stub answers the address of a row whose `+0x20` is the heading
+    /// (`00558b70.vec`) or 0 (`00558b70_b.vec`, no row). The stub is called once, with the table `0x17BF9C8` and the guid.
+    #[test]
+    fn fn_00558b70_facing_watch_look_stubbed_lookup() {
+        for (text, cases, row) in [(include_str!("../tests/fn_vectors/00558b70.vec"), 256, true), (include_str!("../tests/fn_vectors/00558b70_b.vec"), 104, false)] {
+            let v = load(text, "0x00558b70");
+            let (ok, other) = returned(&v);
+            assert_eq!((ok.len(), other), (cases, 0));
+            let (mut turned, mut quiet, mut forgot, mut spun) = (0, 0, 0, 0);
+            for c in ok {
+                let (agent, rec, now) = (&c.inputs[0], &c.inputs[1], f32::from_bits(word(&c.inputs[2], 0)));
+                let heading = row.then(|| f32::from_bits(word(&c.inputs[3], 0x20)));
+                let mut w = watch_of(rec);
+                w.look(heading, now);
+                let out = &c.outputs[0];
+                let got = [w.facing.x.to_bits(), w.facing.y.to_bits(), w.facing.z.to_bits(), w.turns as u32, w.at.to_bits()];
+                let want = [word(out, 0), word(out, 4), word(out, 8), word(out, 12), word(out, 20)];
+                assert_eq!(got, want, "case {}", c.index);
+                // the exe sets the byte to 1 or leaves it as it was
+                assert_eq!(out[16] != 0, w.spinning, "case {}: flag", c.index);
+                assert!(out[16] == rec[16] || out[16] == 1, "case {}: flag byte", c.index);
+                assert_eq!(out[17..20], rec[17..20], "case {}: bytes after the flag", c.index);
+                assert_eq!(lookups(&c.outputs[1]), [[0x17B_F9C8, word(agent, 0x27C)]], "case {}: the lookup", c.index);
+                if row {
+                    let (before, after) = (watch_of(rec), w);
+                    turned += usize::from(after.turns != before.turns && after.at.to_bits() == now.to_bits());
+                    quiet += usize::from(after.at.to_bits() == before.at.to_bits());
+                    forgot += usize::from(after.turns == 0 && before.turns != 0);
+                    spun += usize::from(after.spinning && !before.spinning);
+                }
+            }
+            if row {
+                assert!(turned > 0 && quiet > 0 && forgot > 0 && spun > 0, "the branches are reached: {turned} {quiet} {forgot} {spun}");
+            }
+        }
     }
 }
