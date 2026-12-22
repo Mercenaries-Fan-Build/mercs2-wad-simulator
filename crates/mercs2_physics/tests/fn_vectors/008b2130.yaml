@@ -1,0 +1,91 @@
+# FUN_008B2130, the instance process of agent2 #31 `hkpSphereSphereAgent` (vtable 0xB574E8 slot +0x18), thiscall, `ret 0x10`,
+# ECX = this (+8 owner = the contact manager, +0xC u16 contact-point id, 0xFFFF = none), stack (cdBodyA, cdBodyB, input, output).
+# The port's item is `sphere_sphere_hit` (sphere_agent.rs) and `Agent2Instance::process` (agent2.rs).
+# Reads: cdBody +0 (shape: radius f32 at +0x10) and +8 (transform translation at +0x30..+0x3C); input +4 (tolerance f32); output +0 (the
+# cursor: the address of the point to fill, 0x30 bytes) and +4 (the second argument of the manager's remove).
+# d = f32(tA - tB) four lanes, len2 = f32((dx*dx + dy*dy) + dz*dz), sum = f32((rA + rB) + tol); out of range when not len2 < sum*sum (FCOM,
+# `test ah,5; jp`): then, when the id is not 0xFFFF, owner vtbl[+0x14](id, [output+4]) and id = 0xFFFF (0x8B2314..0x8B2332).
+# In range, 0 < len2 (FCOMP, 0x8B21FD): len = f32(_CIsqrt(len2)), inv = f32(1/len), n = f32(d*inv) -> point +0x10..+0x1C, w = f32(inv*len2 - (rA + rB))
+# (inv*len2 not rounded); else n = (1,0,0,0) (f32 [0xBF65A0..AC]), w = -(rA + rB) (FCHS). position = f32(n*rB + tB) four lanes -> point +0..+0xC, w -> +0x1C.
+# Then, when the id is 0xFFFF, id = owner vtbl[+0xC](cdA, cdB, input, output, 0, point) (AX); when the id is not 0xFFFF, point +0x20 = id
+# (zero-extended) and the cursor advances by 0x30.
+# The profiler records (TlsGetValue([0xDFE754]) buffer) are skipped by a zeroed buffer: [+4] = [+0xC] = 0.
+# The owner's slots are stubs poked into the image: the add stub at 0x00DFE800 (thiscall, `ret 0x18`) copies the 0x20 point bytes at
+# [esp+0x18] to S+0x10.., the fifth argument ([esp+0x14], 0) to S+0xC, counts at S+8 and returns the word at S+0x30 (a case field, the id
+# it gives); the remove stub at 0x00DFE880 (`ret 8`) records its two arguments at S+0x34 and S+0x38 and counts at S+0x3C. S = 0x00DFE900.
+function: 0x008B2130
+name: fn_008b2130
+convention: thiscall
+pops: 16
+fpu_cw: 0x027F
+libraries: [msvcr80.dll]
+poke:
+  - {address: 0x00DFE754, bytes: "16000000"}
+  - {address: 0x00DFE800, bytes: "8B4C24188B11891510E9DF008B5104891514E9DF008B5108891518E9DF008B510C89151CE9DF008B5110891520E9DF008B5114891524E9DF008B5118891528E9DF008B511C89152CE9DF008B54241489150CE9DF00FF0508E9DF00A130E9DF00C21800"}
+  - {address: 0x00DFE880, bytes: "8B442404A334E9DF008B442408A338E9DF00FF053CE9DF00C20800"}
+imports: auto
+thread:
+  tls_slots: {22: 0x0E000100}
+args:
+  - {name: trace, kind: heap, size: 0x20, fields: [
+      {name: cursor, offset: 4, kind: int, edges: none, min: 0, max: 0, default: 0},
+      {name: end, offset: 0xC, kind: int, edges: none, min: 0, max: 0, default: 0}]}
+  - {name: shape_a, kind: heap, size: 0x20, fields: [
+      {name: ra, offset: 0x10, kind: f32, min: 0, max: 4, default: 1.0}]}
+  - {name: shape_b, kind: heap, size: 0x20, fields: [
+      {name: rb, offset: 0x10, kind: f32, min: 0, max: 4, default: 1.0}]}
+  - {name: tf_a, kind: heap, size: 0x40, fields: [
+      {name: ax, offset: 0x30, kind: f32, min: -8, max: 8, default: 0.0},
+      {name: ay, offset: 0x34, kind: f32, min: -8, max: 8, default: 0.0},
+      {name: az, offset: 0x38, kind: f32, min: -8, max: 8, default: 0.0},
+      {name: aw, offset: 0x3C, kind: f32, min: -8, max: 8, default: 1.0}]}
+  - {name: tf_b, kind: heap, size: 0x40, fields: [
+      {name: bx, offset: 0x30, kind: f32, min: -8, max: 8, default: 1.5},
+      {name: by, offset: 0x34, kind: f32, min: -8, max: 8, default: 0.0},
+      {name: bz, offset: 0x38, kind: f32, min: -8, max: 8, default: 0.0},
+      {name: bw, offset: 0x3C, kind: f32, min: -8, max: 8, default: 1.0}]}
+  - {name: vt, kind: heap, size: 0x20, fields: [
+      {name: add, offset: 0xC, kind: int, edges: none, min: 0x00DFE800, max: 0x00DFE800, default: 0x00DFE800},
+      {name: remove, offset: 0x14, kind: int, edges: none, min: 0x00DFE880, max: 0x00DFE880, default: 0x00DFE880}]}
+  - {name: owner, kind: heap, size: 0x10, fields: [
+      {name: vtable, offset: 0, kind: ptr, to: vt}]}
+  - {name: pts, kind: heap, size: 0x60}
+  - {name: sink, kind: global, address: 0x00DFE900, size: 0x40, fields: [
+      {name: retid, offset: 0x30, kind: u16, min: 0, max: 0xFFFF, default: 7}]}
+  - {name: self, kind: this, size: 0x10, fields: [
+      {name: owner, offset: 8, kind: ptr, to: owner},
+      {name: id, offset: 0xC, kind: u16, min: 0, max: 0xFFFF, default: 0xFFFF}]}
+  - {name: cd_a, kind: in, size: 0x10, fields: [
+      {name: shape, offset: 0, kind: ptr, to: shape_a},
+      {name: tf, offset: 8, kind: ptr, to: tf_a}]}
+  - {name: cd_b, kind: in, size: 0x10, fields: [
+      {name: shape, offset: 0, kind: ptr, to: shape_b},
+      {name: tf, offset: 8, kind: ptr, to: tf_b}]}
+  - {name: input, kind: in, size: 0x10, fields: [
+      {name: tol, offset: 4, kind: f32, min: -1, max: 2, default: 0.0}]}
+  - {name: output, kind: inout, size: 0x10, fields: [
+      {name: cursor, offset: 0, kind: ptr, to: pts},
+      {name: remove_arg, offset: 4, kind: int, min: 0, max: 0x7FFF, default: 0x1234}]}
+capture: ["mem:0x00DFE900:64", "mem:0x0E000910:0x60", "out:self", "out:output"]
+cases:
+  # 0: in range (d 1.5 < sum 2), id 0xFFFF: the add stub runs and returns 7: the point is pushed with id 7 and the cursor advances 0x30.
+  - {}
+  # 1: the same, the id the stub returns is 0xFFFF: the point is not pushed, the cursor stays.
+  - {sink: {retid: 0xFFFF}}
+  # 2: in range with an id (5): the add stub is not called; the point carries id 5.
+  - {self: {id: 5}}
+  # 3: out of range (d = 5) with an id (5): the remove stub runs (5, [output+4]) and the id becomes 0xFFFF.
+  - {self: {id: 5}, tf_b: {bx: 5.0}}
+  # 4: out of range with no id: nothing.
+  - {tf_b: {bx: 5.0}}
+  # 5: len2 = sum*sum = 4 exactly: not in range (strict): the remove path.
+  - {self: {id: 5}, tf_b: {bx: 2.0}}
+  # 6: a NaN coordinate: unordered, out of range.
+  - {self: {id: 5}, tf_b: {bx: "nan"}}
+  # 7: the two centres equal (len2 = 0): the zero path, n = (1,0,0,0), w = -(rA + rB); the add stub gives 7.
+  - {tf_b: {bx: 0.0}}
+  # 8: a tolerance widens the range: d = 2.5 inside sum = 2 + 1.
+  - {tf_b: {bx: 2.5}, input: {tol: 1.0}}
+  # 9: a negative tolerance closes it: d = 1.5 against sum = 1: out of range.
+  - {self: {id: 5}, input: {tol: -1.0}}
+generate: {seed: 34, count: 400, edges: true}
