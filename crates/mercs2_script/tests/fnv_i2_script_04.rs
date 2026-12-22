@@ -60,6 +60,9 @@ use std::rc::Rc;
 use mercs2_formats::fn_vectors::Case;
 use mercs2_script::{EngineHost, ScriptHost, SharedHost};
 
+/// The `(guid, on)` pairs the host's `ai_enable` was asked for.
+type Enabled = Rc<RefCell<Vec<(u64, bool)>>>;
+
 /// The host the bindings read. Every method keeps the trait's default or the smoke host's trivial body except
 /// `ai_enable`, which records what it was asked.
 struct Recorder {
@@ -112,7 +115,7 @@ impl EngineHost for Recorder {
 }
 
 /// A script host with the bindings installed, and the list its `ai_enable` calls go to.
-fn bare_host() -> (ScriptHost, Rc<RefCell<Vec<(u64, bool)>>>) {
+fn bare_host() -> (ScriptHost, Enabled) {
     let enabled = Rc::new(RefCell::new(Vec::new()));
     let host: SharedHost = Rc::new(RefCell::new(Recorder { guids: Rc::default(), enabled: enabled.clone() }));
     let sh = ScriptHost::bare().expect("bare host");
@@ -187,7 +190,7 @@ fn fn_005a8ae0_n0_ai_enable() {
 }
 
 /// One row of `0x5A8AE0`: inputs are `L, ci, stk, mgr`; outputs `eax, L, stk, the agent's flag byte, calls`.
-fn check_enable_case(sh: &ScriptHost, enabled: &Rc<RefCell<Vec<(u64, bool)>>>, c: &Case, nargs: usize, file: &str) {
+fn check_enable_case(sh: &ScriptHost, enabled: &Enabled, c: &Case, nargs: usize, file: &str) {
     let (l_in, stk_in) = (&c.inputs[0], &c.inputs[2]);
     let (l_out, stk_out, flag, calls) = (&c.outputs[1], &c.outputs[2], c.outputs[3][0], &c.outputs[4]);
     let ctx = format!("{file} case {}", c.index);
