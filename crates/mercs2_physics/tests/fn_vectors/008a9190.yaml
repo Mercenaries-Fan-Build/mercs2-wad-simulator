@@ -1,0 +1,14 @@
+name: hkpSphereShape::support, 0x8A9190 (SphereShape::support, shape.rs)
+function: 0x008a9190
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# Entry: [esp+4] = dir (a pointer; never read), [esp+8] = out (EAX). Body: FLDZ, then FST [out+0xC], [out+8], [out+4],
+#   FSTP [out]: four dwords of +0.0 at out+0..16. ret 8 pops both pointers. ECX, EDX are not read or written.
+# Branches: none. Every case takes the one path; the edge rows of dir (all 0x00, all 0xFF, generated words) show dir
+#   is not read.
+args:
+  - {name: dir, kind: in, size: 16}
+  - {name: res, kind: out, size: 16}
+capture: ["out:res"]
+generate: {seed: 7, count: 60, edges: true}
