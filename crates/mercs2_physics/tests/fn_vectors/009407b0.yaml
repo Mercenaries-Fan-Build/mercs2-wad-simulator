@@ -1,0 +1,17 @@
+name: the epa's pseudo-random step, 0x9407B0 (epa.rs lcg, used by Ctx::perturb)
+function: 0x009407b0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: eax = n (dword). No stack argument, no global, no memory.
+# Computes: eax = n * 0x3E39B193 (imul, 0x9407B1); ecx = 0x3039 - eax (0x9407B7..0x9407BC); ecx &= 0x7FFFFFFF (0x9407BE);
+#   the dword ecx goes through the stack to FILD (signed; the masked value is never negative), FMUL by the double 2^-31 at
+#   [0xB5AA38] (0x9407CA), FSTP to a float (rounds to f32, 0x9407D0) and FLD float: st0 = (f32) (ecx * 2^-31).
+# Writes: nothing else (push ecx / pop ecx is balanced; the scratch dword is the pushed ecx slot, below the return address).
+# Captures: st0 (the float result).
+# Branches: none. The masking takes both paths over the cases, by the sign of 0x3039 - n*0x3E39B193 (bit 31): the edges
+# and the seeded draws cover both sign outcomes (checked in the test).
+args:
+  - {name: n, kind: int, reg: eax}
+capture: [st0]
+generate: {seed: 5, count: 300, edges: true}
