@@ -1,0 +1,23 @@
+# 0x71E5D0 with the pool row lookup 0x5857E0 answering NULL (the entity's handle names no row): the function returns before the vtable
+# call, writing nothing. Same registers and reads as 0071e5d0.yaml (see there); the stub is the only difference.
+function: 0x0071e5d0
+name: fn_0071e5d0_nullrow
+convention: cdecl
+fpu_cw: 0x027F
+poke: [{address: 0x00b92b58, bytes: "cdcccc3d"}, {address: 0x00b9b664, bytes: "0000803f"}, {address: 0x00b97eec, bytes: "0ad7233c"}]
+stubs:
+  - {name: pool_row, convention: cdecl, args: [], returns: 0, at: 0x005857E0}
+  - {name: velocity, convention: thiscall, args: [{name: this}, {name: out}], returns: 0x1C9D3000}
+args:
+  - {name: camera, kind: in, size: 0x7e0, reg: eax, fields: [{name: f20, offset: 32, kind: int, default: 7}, {name: f7dd, offset: 2013, kind: u8, default: 1}]}
+  - {name: entity, kind: in, size: 0x10, reg: edi, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: vt, kind: heap, size: 0x80, fields: [{name: slot4c, offset: 0x4c, kind: stub, to: velocity}]}
+  - {name: pose, kind: inout, size: 0x40, reg: esi, fields: [{name: f10, offset: 16, kind: f32, default: 1.0}, {name: f14, offset: 20, kind: f32, default: 2.0}, {name: f18, offset: 24, kind: f32, default: 3.0}, {name: f30, offset: 48, kind: f32, default: 0.5}, {name: f34, offset: 52, kind: f32, default: 0.25}, {name: f38, offset: 56, kind: f32, default: 0.125}]}
+  - {name: row, kind: dump, address: 0x1C9D2000, size: 0x1000, fields: [{name: flags, offset: 0x3e, kind: u8, default: 2}]}
+  - {name: vel, kind: dump, address: 0x1C9D3000, size: 0x1000, fields: [{name: x, offset: 0, kind: f32, default: 3.0}, {name: z, offset: 8, kind: f32, default: 4.0}]}
+  - {name: seed, kind: global, address: 0x00DFCBAC, size: 4, fields: [{name: s, offset: 0, kind: int, default: 12345}]}
+capture: ["out:pose", "mem:0x00DFCBAC:4", "calls"]
+cases:
+  - {}
+  - {row: {flags: 0xff}, vel: {x: 30.0, z: 40.0}}
+generate: {seed: 5, count: 6, edges: false}
