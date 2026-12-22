@@ -1,0 +1,45 @@
+name: "0x846D00 (stack: arg1, arg2): forwards the address pair to the peer object, variant v2"
+function: 0x00846d00
+convention: stdcall
+fpu_cw: 0x027F
+# Entry: [esp+4] = arg1, [esp+8] = arg2; ret 8.
+# Walk 1: core C (0x96DAC0) slot 0x40 -> A; A slot 0x44 -> Q; Q == 0 returns; Q slot 0x3C -> count; count <= 1 (unsigned, jbe) returns.
+# Walk 2: C slot 0x40 -> A; A slot 0x40 -> A2; A2 slot 0x3C (arg1) -> S; S == 0 returns; S slot 4 -> T (test; zero returns); S slot 4 -> U;
+#   U slot 0x1C (arg2 + 4). The stubs answer one fixed value each, so T == U.
+# Variants: v1 Q = 0; v2 count = 1; v3 count = 2, S = 0; v4 S, T = 0; v5 the whole path (count 0xFFFFFFFF in v5 too: unsigned compare).
+# Fixed objects: C 0x017D0C00, A 0x017D0D00, Q 0x017D0E00, A2 0x017D0F00, S 0x017D1000, T 0x017D1400.
+stubs:
+  - {name: dac0, convention: cdecl, args: [], returns: 0x017D0C00, at: 0x0096DAC0}
+  - {name: c40, convention: thiscall, args: [{name: this}], returns: 0x017D0D00}
+  - {name: a44, convention: thiscall, args: [{name: this}], returns: 0x017D0E00}
+  - {name: a40, convention: thiscall, args: [{name: this}], returns: 0x017D0F00}
+  - {name: q3c, convention: thiscall, args: [{name: this}], returns: 1}
+  - {name: b3c, convention: thiscall, args: [{name: this}, {name: a}], returns: 0}
+  - {name: s04, convention: thiscall, args: [{name: this}], returns: 0}
+  - {name: t1c, convention: thiscall, args: [{name: this}, {name: a}], returns: 0}
+args:
+  - {name: arg1, kind: int}
+  - {name: arg2, kind: int}
+  - {name: obj_c, kind: global, address: 0x017D0C00, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2000, max: 0x017D2000, edges: bounded, default: 0x017D2000}]}
+  - {name: vt_c, kind: global, address: 0x017D2000, size: 0x60, fields: [{name: s40, offset: 0x40, kind: stub, to: c40}]}
+  - {name: obj_a, kind: global, address: 0x017D0D00, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2100, max: 0x017D2100, edges: bounded, default: 0x017D2100}]}
+  - name: vt_a
+    kind: global
+    address: 0x017D2100
+    size: 0x60
+    fields:
+      - {name: s40, offset: 0x40, kind: stub, to: a40}
+      - {name: s44, offset: 0x44, kind: stub, to: a44}
+  - {name: obj_q, kind: global, address: 0x017D0E00, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2200, max: 0x017D2200, edges: bounded, default: 0x017D2200}]}
+  - {name: vt_q, kind: global, address: 0x017D2200, size: 0x60, fields: [{name: s3c, offset: 0x3C, kind: stub, to: q3c}]}
+  - {name: obj_a2, kind: global, address: 0x017D0F00, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2300, max: 0x017D2300, edges: bounded, default: 0x017D2300}]}
+  - {name: vt_a2, kind: global, address: 0x017D2300, size: 0x60, fields: [{name: s3c, offset: 0x3C, kind: stub, to: b3c}]}
+  - {name: obj_s, kind: global, address: 0x017D1000, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2400, max: 0x017D2400, edges: bounded, default: 0x017D2400}]}
+  - {name: vt_s, kind: global, address: 0x017D2400, size: 0x60, fields: [{name: s04, offset: 4, kind: stub, to: s04}]}
+  - {name: obj_t, kind: global, address: 0x017D1400, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2500, max: 0x017D2500, edges: bounded, default: 0x017D2500}]}
+  - {name: vt_t, kind: global, address: 0x017D2500, size: 0x60, fields: [{name: s1c, offset: 0x1C, kind: stub, to: t1c}]}
+capture: [calls]
+cases:
+  - {arg1: 0, arg2: 0}
+  - {arg1: 0x12345678, arg2: 0xFFFFFFFC}
+  - {arg1: 0xFFFFFFFF, arg2: 0x7FFFFFFF}
