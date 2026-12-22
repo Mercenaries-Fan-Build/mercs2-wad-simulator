@@ -1426,14 +1426,15 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         })?)?;
     }
     // `RestartFlash` (`0x5BAB70`, body `0x61BFE0`): a Flash widget restarts its player; an absent id, an unknown id or
-    // another widget type answers one nil. The exe leaves `+0x1D4` alone; the port also sets `playing`.
+    // another widget type answers one nil. `0x61BFE0` never writes `+0x1D4`, so the play state is left alone.
     let hh = host.clone();
     b.real("RestartFlash", lua.create_function(move |_, args: MultiValue| {
         let mut host = hh.borrow_mut();
         let Some(id) = widget_id_arg(&args) else { return Ok(one_nil()) };
         let Some(tree) = host.hud() else { return Ok(one_nil()) };
-        let Some(f) = tree.get_mut(id).and_then(|w| w.flash.as_mut()) else { return Ok(one_nil()) };
-        f.playing = true;
+        if !tree.get(id).is_some_and(|w| w.flash.is_some()) {
+            return Ok(one_nil());
+        }
         tree.request_flash(id, mercs2_ui::FlashRequest::Restart);
         Ok(MultiValue::new())
     })?)?;
@@ -1581,11 +1582,20 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     install_pda_map(lua, &mut b, host)?;
     for (name, right) in [("SendFlashLeftAnalogInput", false), ("SendFlashRightAnalogInput", true)] {
         let hh = host.clone();
-        b.real(name, lua.create_function(move |_, (wid, x, y): (i64, f32, f32)| {
-            if let Some(tree) = hh.borrow_mut().hud() {
-                tree.request_flash(wid as u64, mercs2_ui::FlashRequest::Analog { right, x, y });
+        // `SendFlashLeftAnalogInput` (`0x5BAD50`: stores at `+0x4A4`, `+0x4A8`, flag `+0x4B4`) and
+        // `SendFlashRightAnalogInput` (`0x5BAE70`: `+0x4AC`, `+0x4B0`, flag `+0x4B5`): a Flash widget and two numbers
+        // (reader `0x59F780`, arguments 2 and 3) are queued as the stick values; answers nothing. An absent id, an
+        // unknown id, another widget type or an unread number answers one nil.
+        b.real(name, lua.create_function(move |_, args: MultiValue| {
+            let mut host = hh.borrow_mut();
+            let Some(id) = widget_id_arg(&args) else { return Ok(one_nil()) };
+            let Some(tree) = host.hud() else { return Ok(one_nil()) };
+            if !tree.get(id).is_some_and(|w| w.flash.is_some()) {
+                return Ok(one_nil());
             }
-            Ok(())
+            let (Some(x), Some(y)) = (args_number(&args, 1), args_number(&args, 2)) else { return Ok(one_nil()) };
+            tree.request_flash(id, mercs2_ui::FlashRequest::Analog { right, x, y });
+            Ok(MultiValue::new())
         })?)?;
     }
 
