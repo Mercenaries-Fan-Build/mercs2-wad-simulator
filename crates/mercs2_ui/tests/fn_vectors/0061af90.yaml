@@ -1,0 +1,22 @@
+# 0x0061AF90: the widget vtable slot +0x24 (SetWidgetCorrectedLocation's target): four words copied from the argument to the
+# object's +0x40..+0x4C. thiscall, ECX = the widget, one stack argument = the pointer to four words; RET 4. Nothing is returned
+# (EAX holds the pointer, XMM0 the last quadword; neither is a result).
+# Read from the exe (pc-v10, ghidra_disassemble 0x0061AF90..0x0061AFA7):
+#   MOV EAX,[ESP+4]; MOVQ XMM0,[EAX]; MOVQ [ECX+0x40],XMM0; MOVQ XMM0,[EAX+8]; MOVQ [ECX+0x48],XMM0; RET 4
+# Reads: the four words behind the argument. Writes: object bytes 0x40..0x50, as bits (a MOVQ keeps every payload).
+function: 0x0061af90
+name: fn_0061af90_set_corrected_location
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: w, kind: this, size: 0x50}
+  - {name: rect, kind: in, size: 0x10, fields: [
+      {name: x1, offset: 0, kind: int},
+      {name: y1, offset: 4, kind: int},
+      {name: x2, offset: 8, kind: int},
+      {name: y2, offset: 12, kind: int}]}
+capture: ["out:w"]
+cases:
+  - {}
+  - {rect: {x1: "0x7FC00000", y1: "0xFF800001", x2: "0x80000000", y2: "0x7F800000"}}
+generate: {seed: 15, count: 60, edges: true}
