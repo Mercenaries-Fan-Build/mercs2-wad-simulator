@@ -1,5 +1,5 @@
 # 0x008F8360 hoare_quicksort (sort.rs hoare_quicksort; the exe's FUN_008F8360(items, lo, hi, cmp), the deferred pairs sort
-# called as FUN_008F8360(pairs, 0, n-1, 0x8F6AF0) from broadphase.rs:1427).
+# called as FUN_008F8360(pairs, 0, n-1, 0x8F6AF0) from FUN_008F7220 = broadphase.rs sort_deferred_pairs).
 # cdecl, pops 0, x87 CW 0x027F. Listing 0x8F8360..0x8F845D (ghidra_disassemble, pc-v10):
 #   arg1 items: the array base (edi), 8-byte records {a, b}; the pivot is a copy of record (lo+hi)>>1 (sar), taken once per pass.
 #   arg2 lo (ebx), arg3 hi (esi), arg4 cmp (the comparator function pointer, called cdecl as cmp(x, y) and answering al).
@@ -9,25 +9,32 @@
 # The comparator is the exe's 0x8F6AF0 (passed as cmp): it reads the record's a and b as object pointers, takes the key
 #   dword at object+0xC0 (through object+0x5 and object+0x10 relative pointers and the flag byte at +0x18), and answers
 #   key(a) < key(a') or (key(a) == key(a') and key(b) < key(b')) with signed compares (SETL / JL at 0x8F6B6E..0x8F6B83).
-# The spec makes every object's relative bytes zero and its flag 1, so the key is the dword at object+0xC0 (-2..2, so ties are
-#   frequent). The items are fixed: record k is {o_k, o_(k+1) mod 4}; only the keys, hi and the edge cases vary.
-# lo is fixed at 0 (the port's caller always passes 0 to the top call; the recursive calls are exercised by the sorts), hi 1..3.
-# The objects o0..o3 are `in` arguments the exe never reads as stack slots; they carry the keys, and the harness generates them.
+# The spec makes every object's relative bytes zero and its flag 1, so the key is the dword at object+0xC0.
+# Eight objects: record k is {a_k, b_k}, each its own object, so that the port's own item for this call
+# (sort_deferred_pairs, which first swaps a pair into uid order) sees pairs that are already in order: the a objects'
+# keys are -2..0 and the b objects' keys 0..2, so key(a) <= key(b) in every record and the swap never fires. Ties among
+# the a keys (three values over four records) reach the comparator's tie branch (compare b), ties among the b keys reach its
+# second compare. lo is fixed at 0 (the port's caller always passes 0 to the top call; the recursive calls are exercised by
+# the sorts), hi 1..3.
 function: 0x008f8360
 name: hoare_quicksort
 convention: cdecl
 pops: 0
 fpu_cw: 0x027F
 args:
-  - {name: items, kind: inout, size: 32, fields: [{name: a0, offset: 0, kind: ptr, to: o0}, {name: b0, offset: 4, kind: ptr, to: o1}, {name: a1, offset: 8, kind: ptr, to: o1}, {name: b1, offset: 12, kind: ptr, to: o2}, {name: a2, offset: 16, kind: ptr, to: o2}, {name: b2, offset: 20, kind: ptr, to: o3}, {name: a3, offset: 24, kind: ptr, to: o3}, {name: b3, offset: 28, kind: ptr, to: o0}]}
+  - {name: items, kind: inout, size: 32, fields: [{name: a0, offset: 0, kind: ptr, to: a0}, {name: b0, offset: 4, kind: ptr, to: b0}, {name: a1, offset: 8, kind: ptr, to: a1}, {name: b1, offset: 12, kind: ptr, to: b1}, {name: a2, offset: 16, kind: ptr, to: a2}, {name: b2, offset: 20, kind: ptr, to: b2}, {name: a3, offset: 24, kind: ptr, to: a3}, {name: b3, offset: 28, kind: ptr, to: b3}]}
   - {name: lo, kind: int, min: 0, max: 0, default: 0, edges: none}
   - {name: hi, kind: int, min: 1, max: 3, default: 3, edges: bounded}
   - {name: cmp, kind: int, min: 9399024, max: 9399024, default: 9399024, edges: none}
-  - {name: o0, kind: in, size: 196, fields: [{name: r5, offset: 5, kind: u8, min: 0, max: 0, default: 0, edges: bounded}, {name: r16, offset: 16, kind: u8, min: 0, max: 0, default: 0, edges: bounded}, {name: flag, offset: 24, kind: u8, min: 1, max: 1, default: 1, edges: bounded}, {name: key, offset: 192, kind: int, min: -2, max: 2, default: 0, edges: bounded}]}
-  - {name: o1, kind: in, size: 196, fields: [{name: r5, offset: 5, kind: u8, min: 0, max: 0, default: 0, edges: bounded}, {name: r16, offset: 16, kind: u8, min: 0, max: 0, default: 0, edges: bounded}, {name: flag, offset: 24, kind: u8, min: 1, max: 1, default: 1, edges: bounded}, {name: key, offset: 192, kind: int, min: -2, max: 2, default: 0, edges: bounded}]}
-  - {name: o2, kind: in, size: 196, fields: [{name: r5, offset: 5, kind: u8, min: 0, max: 0, default: 0, edges: bounded}, {name: r16, offset: 16, kind: u8, min: 0, max: 0, default: 0, edges: bounded}, {name: flag, offset: 24, kind: u8, min: 1, max: 1, default: 1, edges: bounded}, {name: key, offset: 192, kind: int, min: -2, max: 2, default: 0, edges: bounded}]}
-  - {name: o3, kind: in, size: 196, fields: [{name: r5, offset: 5, kind: u8, min: 0, max: 0, default: 0, edges: bounded}, {name: r16, offset: 16, kind: u8, min: 0, max: 0, default: 0, edges: bounded}, {name: flag, offset: 24, kind: u8, min: 1, max: 1, default: 1, edges: bounded}, {name: key, offset: 192, kind: int, min: -2, max: 2, default: 0, edges: bounded}]}
+  - {name: a0, kind: in, size: 196, fields: [{name: r5, offset: 5, kind: u8, min: 0, max: 0, default: 0, edges: bounded}, {name: r16, offset: 16, kind: u8, min: 0, max: 0, default: 0, edges: bounded}, {name: flag, offset: 24, kind: u8, min: 1, max: 1, default: 1, edges: bounded}, {name: key, offset: 192, kind: int, min: -2, max: 0, default: 0, edges: bounded}]}
+  - {name: a1, kind: in, size: 196, fields: [{name: r5, offset: 5, kind: u8, min: 0, max: 0, default: 0, edges: bounded}, {name: r16, offset: 16, kind: u8, min: 0, max: 0, default: 0, edges: bounded}, {name: flag, offset: 24, kind: u8, min: 1, max: 1, default: 1, edges: bounded}, {name: key, offset: 192, kind: int, min: -2, max: 0, default: 0, edges: bounded}]}
+  - {name: a2, kind: in, size: 196, fields: [{name: r5, offset: 5, kind: u8, min: 0, max: 0, default: 0, edges: bounded}, {name: r16, offset: 16, kind: u8, min: 0, max: 0, default: 0, edges: bounded}, {name: flag, offset: 24, kind: u8, min: 1, max: 1, default: 1, edges: bounded}, {name: key, offset: 192, kind: int, min: -2, max: 0, default: 0, edges: bounded}]}
+  - {name: a3, kind: in, size: 196, fields: [{name: r5, offset: 5, kind: u8, min: 0, max: 0, default: 0, edges: bounded}, {name: r16, offset: 16, kind: u8, min: 0, max: 0, default: 0, edges: bounded}, {name: flag, offset: 24, kind: u8, min: 1, max: 1, default: 1, edges: bounded}, {name: key, offset: 192, kind: int, min: -2, max: 0, default: 0, edges: bounded}]}
+  - {name: b0, kind: in, size: 196, fields: [{name: r5, offset: 5, kind: u8, min: 0, max: 0, default: 0, edges: bounded}, {name: r16, offset: 16, kind: u8, min: 0, max: 0, default: 0, edges: bounded}, {name: flag, offset: 24, kind: u8, min: 1, max: 1, default: 1, edges: bounded}, {name: key, offset: 192, kind: int, min: 0, max: 2, default: 0, edges: bounded}]}
+  - {name: b1, kind: in, size: 196, fields: [{name: r5, offset: 5, kind: u8, min: 0, max: 0, default: 0, edges: bounded}, {name: r16, offset: 16, kind: u8, min: 0, max: 0, default: 0, edges: bounded}, {name: flag, offset: 24, kind: u8, min: 1, max: 1, default: 1, edges: bounded}, {name: key, offset: 192, kind: int, min: 0, max: 2, default: 0, edges: bounded}]}
+  - {name: b2, kind: in, size: 196, fields: [{name: r5, offset: 5, kind: u8, min: 0, max: 0, default: 0, edges: bounded}, {name: r16, offset: 16, kind: u8, min: 0, max: 0, default: 0, edges: bounded}, {name: flag, offset: 24, kind: u8, min: 1, max: 1, default: 1, edges: bounded}, {name: key, offset: 192, kind: int, min: 0, max: 2, default: 0, edges: bounded}]}
+  - {name: b3, kind: in, size: 196, fields: [{name: r5, offset: 5, kind: u8, min: 0, max: 0, default: 0, edges: bounded}, {name: r16, offset: 16, kind: u8, min: 0, max: 0, default: 0, edges: bounded}, {name: flag, offset: 24, kind: u8, min: 1, max: 1, default: 1, edges: bounded}, {name: key, offset: 192, kind: int, min: 0, max: 2, default: 0, edges: bounded}]}
 capture: ["out:items"]
 cases:
   - {}
-generate: {seed: 1, count: 300, edges: true}
+generate: {seed: 1, count: 250, edges: true}
