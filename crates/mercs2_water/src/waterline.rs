@@ -142,9 +142,8 @@ impl WaveRecord {
         // divides by [0xD69AC0], the second by [0xD69BA4]; both cells hold 2π).
         let index = cvttss2si((C_8192 / TWO_PI) * angle + C_HALF);
         let k = TWO_PI / length; // [0xD6AD70] / [esp+8]
-        // `subss` from -0.0, then `mulss` by k: an optimiser folds `(-s) * k` into `-(s * k)`, which flips the
-        // sign of a NaN `k` that the exe passes through unchanged, so the -0.0 is kept opaque to it.
-        let kz = (std::hint::black_box(C_NEG_ZERO) - sine(index.wrapping_sub(0x800) as u32)) * k;
+        // 0x4800FE `subss xmm0,[table]` from -0.0, then 0x480107 `mulss xmm0,xmm1` by k.
+        let kz = mulss(C_NEG_ZERO - sine(index.wrapping_sub(0x800) as u32), k);
         let kx = sine(index as u32) * k;
         let inv_k = C_ONE / k;
         // 0x48012F..0x480165: fld dword (inv_k * [0xBEAEE4]); fsqrt; fmul dword k; fstp dword.
@@ -269,6 +268,19 @@ fn neg_zero_minus(x: f32) -> f32 {
         x
     } else {
         -x
+    }
+}
+
+/// `mulss dest,src` as `0x480107` takes it (`mulss xmm0,xmm1`, destination `xmm0` = `-0.0 - s`, source `xmm1` = k):
+/// when an operand is a NaN the instruction returns it, the destination's if both are, with its sign; otherwise the product.
+#[inline]
+fn mulss(dest: f32, src: f32) -> f32 {
+    if dest.is_nan() {
+        dest
+    } else if src.is_nan() {
+        src
+    } else {
+        dest * src
     }
 }
 
