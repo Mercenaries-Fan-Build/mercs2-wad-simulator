@@ -10,3 +10,7 @@ repository.workspace = true
 [dependencies]
 hecs = "0.11"        # ECS storage substrate; the schedule/order is ours, mirroring the engine's tick
 glam = "0.27"        # matrix/vector math, canonical game space (left-handed, +Y up)
+
+[dev-dependencies]
+# The reader of the exe's `fn-vectors` files (`tests/fn_vectors.rs`); not a dependency of the crate.
+mercs2_formats = { workspace = true }
