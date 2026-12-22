@@ -100,16 +100,25 @@ impl LightAnimation {
         self.span = self.left;
     }
 
-    /// `0x004A7F40`: the scales of range, cone and intensity now.
+    /// `0x004A7F40`: the scales of range, cone and intensity now. A span equal to zero (the jump table at `0x004A80AC`,
+    /// reached by the `jmp` at `0x004A7F5F`) takes whole values without the fraction: `most` at Least and Rising, `least` at
+    /// Most and Falling. Otherwise (the table at `0x004A80BC`) Least and Most copy `least` and `most`, and Rising and Falling
+    /// blend them by `1 − left/span` and `left/span`, in the exe's operation order.
     pub fn scales(&self) -> [f32; 3] {
-        let part = if self.span == 0.0 { 1.0 } else { self.left / self.span };
-        let up = match self.at {
-            At::Least => 0.0,
-            At::Rising => 1.0 - part,
-            At::Most => 1.0,
-            At::Falling => part,
-        };
-        std::array::from_fn(|k| self.least[k] + (self.most[k] - self.least[k]) * up)
+        if self.span == 0.0 {
+            return match self.at {
+                At::Least | At::Rising => self.most,
+                At::Most | At::Falling => self.least,
+            };
+        }
+        let part = self.left / self.span;
+        let blend = |up: f32| -> [f32; 3] { std::array::from_fn(|k| self.least[k] + (self.most[k] - self.least[k]) * up) };
+        match self.at {
+            At::Least => self.least,
+            At::Most => self.most,
+            At::Rising => blend(1.0 - part),
+            At::Falling => blend(part),
+        }
     }
 
     /// `0x004A80DA`: `light` with its intensity, both its ranges and a spot's cones scaled.
@@ -123,6 +132,81 @@ impl LightAnimation {
             out.params[5] *= cone;
         }
         out
+    }
+}
+
+/// The exe functions this file ports, against the exe's own bytes: each test reads the vectors file
+/// `mercs2_probe fn-vectors` wrote for the function's spec (`tests/fn_vectors/<va>.yaml` -> `<va>.vec`) and feeds the same
+/// inputs to the private item that does the function's work (private, so the test lives here).
+#[cfg(test)]
+mod fn_vectors {
+    use super::{At, LightAnimation};
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// A signalling NaN: exponent all ones, mantissa not zero, top mantissa bit clear.
+    fn is_snan(bits: u32) -> bool {
+        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
+    }
+
+    /// Compares one captured float with the port's value, bit for bit, with two named exceptions (the NaN rules of the
+    /// brief). A signalling-NaN row (`snan`): both NaN outputs are quieted (top mantissa bit set) before comparing, since
+    /// the harness keeps a signalling NaN's bits through `fld m32` where a real x87 quiets it at the load. An invalid
+    /// operation gives `0xFFC00000` on x86 and `0x7FC00000` on this arm64 host for the same Rust: exactly that pair compares
+    /// equal, nothing else (no other payload, and not the pair the other way round).
+    fn same_float(rust: f32, exe_bits: u32, snan: bool) -> bool {
+        let (r, e) = if snan {
+            let q = |b: u32| if b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0 { b | 0x0040_0000 } else { b };
+            (q(rust.to_bits()), q(exe_bits))
+        } else {
+            (rust.to_bits(), exe_bits)
+        };
+        r == e || (e == 0xFFC0_0000 && r == 0x7FC0_0000)
+    }
+
+    /// `0x004A7F40`, `scales` (this file): the three scales now, written to the block at ecx. The state at edx is the
+    /// `LightAnimation` the port holds: the least values (+0x00), the most values (+0x0C), the at-state (+0x18: the exe's
+    /// 0 least, 1 most, 2 rising, 3 falling, the order of the exe's jump table at 0x4A80BC), left (+0x20) and span (+0x24).
+    /// The exe's span == 0 path (the jump table at 0x4A80AC, taken when span is equal to zero) does not use the fraction
+    /// `left / span` at all; the port's `scales` is compared on every row the file holds. Every row returns.
+    #[test]
+    fn fn_004a7f40_scales() {
+        let v = load(include_str!("../tests/fn_vectors/004a7f40.vec"), "0x004a7f40");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len() - ok.len()), (376, 0));
+        for c in ok {
+            let st = &c.inputs[1];
+            let fl = |off: usize| f32::from_bits(word(st, off));
+            let at = [At::Least, At::Most, At::Rising, At::Falling][word(st, 0x18) as usize];
+            let la = LightAnimation {
+                least: [fl(0x00), fl(0x04), fl(0x08)],
+                most: [fl(0x0C), fl(0x10), fl(0x14)],
+                at,
+                first: false,
+                left: fl(0x20),
+                span: fl(0x24),
+                runs: None,
+            };
+            let snan = (0..10).map(|i| word(st, 4 * i)).any(|b| is_snan(b));
+            let got = la.scales();
+            let out = &c.outputs[0];
+            for (i, g) in got.iter().enumerate() {
+                assert!(same_float(*g, word(out, 4 * i), snan), "case {} scale {i}: rust {:#010x} exe {:#010x}", c.index, g.to_bits(), word(out, 4 * i));
+            }
+        }
     }
 }
 
