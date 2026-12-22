@@ -1,8 +1,9 @@
 # FUN_005C9990 (pc-v10, 0x5C9990..0x5C9B13, 388 bytes): the Lua binding `Net.SendEvent_HVTFanfare`. With [0xDFBD74]
-# non-zero it reads argument 1 as an integer (0x59F820), arguments 2 and 3 as strings (0x59FA40; the first string is
-# read and not used) and arguments 4..6 as integers (0x59F820, the index of each after the previous read); any failed
-# read pushes nil and returns 1 (inline for the first, 0x4B2A50 for the rest). It zeroes a 0x3C-byte record on its
-# stack, calls 0x6FBFD0 (edi = the record; five stack words) and then 0x6B9F90(record), and pushes true.
+# non-zero it reads argument 1 as an integer (0x59F820), arguments 2 and 3 as strings (0x59FA40) and arguments 4..6 as
+# integers (0x59F820, the index of each after the previous read); any failed read pushes nil and returns 1 (inline for
+# the first, 0x4B2A50 for the rest). It zeroes a 0x3C-byte record on its stack, calls 0x6FBFD0 (edi = the record, ecx =
+# argument 2's characters, loaded at 0x5C9AC9 and pushed by 0x6FBFD7 as a copy source; five stack words) and then
+# 0x6B9F90(record), and pushes true.
 #
 # Convention: cdecl, one stack argument L, `ret` pops 0.
 # PROVEN from the disassembly:
@@ -24,6 +25,7 @@ stubs:
     convention: stdcall
     args:
       - {name: rec, reg: edi, bytes: 60}
+      - {name: w_ecx, reg: ecx, bytes: 32}
       - {name: w0}
       - {name: w1, bytes: 32}
       - {name: w2}
