@@ -1,0 +1,83 @@
+# FUN_005BAB70 (pc-v10): the Lua binding `_GuiInternal.RestartFlash` (luareg `_GuiInternal` row 87). Porter's spec (script_c020).
+#
+# Convention: cdecl, one stack argument, the lua_State L. `ret` pops 0.
+# Reads: id via 0x5A0000 (argument 1, tag 2) -> [[0x1175FB0]+0x68] manager: +0x44 slot array, +0x4C last index;
+#   entry [slot]; [entry+0x10] must be 6 (Flash). Callee 0x61BFE0 (EAX = widget, run as the exe's code): with
+#   [entry+0x1E0] == 0 (no Flash player) it writes nothing.
+# Branches: no id (t0 0) -> checkstack + nil; id<0 / id>cap / null entry -> nil; entry type != 6 (id 2) -> 0x4B2A50 nil;
+#   Flash (id 1 / 3) -> callee, return 0.
+function: 0x005bab70
+name: fn_005bab70
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x28}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v0, offset: 0, kind: int, min: -2, max: 5, edges: bounded}
+      - {name: t0, offset: 4, kind: int, min: 0, max: 2, edges: bounded, default: 2}
+  - name: objA
+    kind: heap
+    size: 0x6C
+    fields:
+      - {name: mgr, offset: 0x68, kind: ptr, to: mgr}
+  - name: mgr
+    kind: heap
+    size: 0x50
+    fields:
+      - {name: arr, offset: 0x44, kind: ptr, to: arr}
+      - {name: cap, offset: 0x4C, kind: int, min: 0, max: 3, edges: bounded, default: 3}
+  - name: arr
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: e1, offset: 4, kind: ptr, to: w1}
+      - {name: e2, offset: 8, kind: ptr, to: w2}
+      - {name: e3, offset: 12, kind: ptr, to: w1}
+  - name: w1
+    kind: heap
+    size: 0x3A0
+    fields:
+      - {name: type, offset: 0x10, kind: int, default: 6}
+      - {name: paused, offset: 0x1D4, kind: int, min: 0, max: 1, edges: bounded}
+      - {name: player, offset: 0x1E0, kind: int, default: 0}
+  - name: w2
+    kind: heap
+    size: 0x3A0
+    fields:
+      - {name: type, offset: 0x10, kind: int, default: 2}
+  - name: gmgr
+    kind: global
+    address: 0x01175FB0
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: ptr, to: objA}
+capture: [eax, "out:L", "out:stk", "out:w1", "out:w2"]
+cases:
+  - {stk: {t0: 0}}
+  - {stk: {v0: -1}}
+  - {stk: {v0: 5}}
+  - {stk: {v0: 0}}
+  - {stk: {v0: 2}}
+  - {stk: {v0: 1}, w1: {paused: 0}}
+  - {stk: {v0: 1}, w1: {paused: 1}}
+  - {stk: {v0: 3}, w1: {paused: 0}}
+  - {stk: {v0: 3}, w1: {paused: 1}}
+  - {stk: {v0: 1, t0: 1}}
+generate: {seed: 7, count: 30, edges: false}
