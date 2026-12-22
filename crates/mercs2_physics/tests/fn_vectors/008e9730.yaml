@@ -1,0 +1,34 @@
+name: getConstraintInfo of hkpRagdollLimitsData, 0x8E9730 (JointData::info, RagdollLimits arm, joint.rs)
+function: 0x008e9730
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# 0x8F5310 ends in a jump through the SecuROM slot [0x0244F974]; `slots: auto` sends it to the native body the slot census and
+#   the memory dump name (run with --dump <the mid-mission dump>).
+slots: auto
+# Entry: ECX = this (the data), [esp+4] = info (a pointer to the 24-byte hkpConstraintInfo: +0x10 and +0x14 are written by 0x8F5310 itself).
+# Body: ECX += 0x10 (the atom stream), then FUN_008F5310(atoms = this+0x10, size = 0xAC, info) (cdecl, 3 words, ADD ESP, 0xC), RET 4.
+#   The callee runs as it is: it walks the atoms by type and writes info+4 (sizeOfSchemas), +8 (numSolverResults), +0xC
+#   (numSolverElemTemps); the harness captures all 24 bytes of info.
+# Inputs: the stream the constructor 0x8E9940 builds, because the walk reads the atoms' type words: SET_LOCAL_ROTATIONS (4) at
+#   +0x10, TWIST_LIMIT (0xF) at +0x80, CONE_LIMIT (0x10) at +0x94 and +0xA8; the three isEnabled bytes (+0x82, +0x96, +0xAA) vary,
+#   since the callee counts an atom whether or not it is enabled (the port's info() takes none of them).
+# Branches: those of 0x8F5310's atom-type dispatch for these three types, and no other: no branch of this function itself.
+args:
+  - {name: self, kind: this, size: 0xb0, fields: [
+      {name: t_rot, offset: 0x10, kind: u16, default: 4, edges: none, min: 4, max: 4},
+      {name: t_twist, offset: 0x80, kind: u16, default: 0xf, edges: none, min: 15, max: 15},
+      {name: en_twist, offset: 0x82, kind: u8, default: 1},
+      {name: t_cone, offset: 0x94, kind: u16, default: 0x10, edges: none, min: 16, max: 16},
+      {name: en_cone, offset: 0x96, kind: u8, default: 1},
+      {name: t_plane, offset: 0xa8, kind: u16, default: 0x10, edges: none, min: 16, max: 16},
+      {name: en_plane, offset: 0xaa, kind: u8, default: 1}]}
+  - {name: info, kind: out, size: 0x18}
+capture: ["out:info"]
+cases:
+  - {}
+  - {self: {en_twist: 0, en_cone: 0, en_plane: 0}}
+  - {self: {en_twist: 0}}
+  - {self: {en_cone: 0}}
+  - {self: {en_plane: 0}}
+generate: {seed: 5, count: 20, edges: true}
