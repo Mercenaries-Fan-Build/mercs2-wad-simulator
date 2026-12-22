@@ -16,4 +16,21 @@ args:
   - {name: self, kind: this, size: 148, fill: 0xA5, reg: edx, fields: [{name: deactivate_chance, offset: 0x80, kind: f32, min: -1, max: 2}, {name: spawner_type, offset: 0x8A, kind: u8}]}
   - {name: rng, kind: global, address: 0x00DFCBAC, size: 4}
 capture: [this, eax, "mem:0x00DFCBAC:4"]
+# Explicit cases for the type test (0x4E2757..0x4E2765): the 300 seeded rows give SpawnerType 5 once and 2 never. DeactivateChance
+#   0.0 takes no draw: type 2 (CMP DL,2 JZ -> 1), type 5 (SETZ -> 1), types 0, 1, 3, 4, 6 and 255 (-> 0). DeactivateChance 1e-30 draws,
+#   the draw is above it (U > 1e-30 except for a state that draws exactly 0.0), so the type test runs after a draw: types 2, 5, 3.
+cases:
+  - {self: {deactivate_chance: 0.0, spawner_type: 2}}
+  - {self: {deactivate_chance: 0.0, spawner_type: 5}}
+  - {self: {deactivate_chance: 0.0, spawner_type: 0}}
+  - {self: {deactivate_chance: 0.0, spawner_type: 1}}
+  - {self: {deactivate_chance: 0.0, spawner_type: 3}}
+  - {self: {deactivate_chance: 0.0, spawner_type: 4}}
+  - {self: {deactivate_chance: 0.0, spawner_type: 6}}
+  - {self: {deactivate_chance: 0.0, spawner_type: 255}}
+  - {self: {deactivate_chance: 1.0e-30, spawner_type: 2}, rng: "01000000"}
+  - {self: {deactivate_chance: 1.0e-30, spawner_type: 5}, rng: "01000000"}
+  - {self: {deactivate_chance: 1.0e-30, spawner_type: 3}, rng: "01000000"}
+  - {self: {deactivate_chance: -1.0, spawner_type: 2}}
+  - {self: {deactivate_chance: -1.0, spawner_type: 5}}
 generate: {seed: 29, count: 300, edges: true}
