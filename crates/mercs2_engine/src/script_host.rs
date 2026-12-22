@@ -5215,6 +5215,13 @@ impl EngineHost for GameScriptHost {
     fn object_is_player_controlled(&self, guid: u64) -> u64 {
         self.player.borrow().player_for_controlled_object(guid, |seat| self.vehicle_of_seat(seat))
     }
+    /// `Object.IsDisguised` (`0x5CEF20`): the Players row of the guid (`0x648D80` on `0xDF9BE0`, `0x423DC0` on `0xDF9B90`)
+    /// answers `[0x1176106] != 0 && [player+0x438] & 2` (`0x6ABC30`); no row answers false.
+    fn object_is_disguised(&self, guid: u64) -> bool {
+        let pw = self.player.borrow();
+        let gate = pw.vehicle_disguise_gate();
+        pw.roster.by_character(guid).is_some_and(|p| mercs2_player::disguise::state(p, gate))
+    }
     /// `Object.Remove` (`0x5CDC00`): a guid that is a plain key (no `0xC0000000` bits) goes to the deferred delete queue
     /// `0x016E9778` as `{guid, 0}` (`FUN_004F2A00(guid, 0)`; with the second argument true `FUN_004F2A30`, whose slot
     /// `0x2458DDC` is not read: the original's scene shows the same removal within one frame for both, so it is queued the
