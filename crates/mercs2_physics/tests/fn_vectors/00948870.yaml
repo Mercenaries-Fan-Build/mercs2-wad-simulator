@@ -1,0 +1,18 @@
+name: "the hull's mass properties from points, 0x948870 (inertia::convex_vertices)"
+function: 0x00948870
+convention: cdecl
+fpu_cw: 0x027F
+# Reads: [esp+4] = arg1, the points (16-byte points, x y z w); [esp+8] = arg2, the stride (0x10); [esp+0xC] = arg3, the count n;
+#   [esp+0x10] = arg4, the mass m (f32); [esp+0x14] = arg5, the output (a hkpMassProperties, 0x50 bytes). `RET` (cdecl).
+# Refusal: `fcomp` of 0 with m (0x948876..0x94887E): a mass <= 0 (not NaN) returns EAX = 1 and writes nothing (0x948880).
+# Otherwise: the copy of the points (0x948889..0x9489CE), a call of createConvexGeometry (0x906AD0), hull_properties
+#   (0x948370), and the frees through the allocator: `call [0xB0511C]` (the allocator) and `call 0x88CBD0` (the free). The
+#   allocator's global at 0xB0511C is set by the exe's runtime, not by the image; the spec records what the harness gives.
+args:
+  - {name: points, kind: in, size: 64}
+  - {name: stride, kind: int, min: 16, max: 16, default: 16}
+  - {name: n, kind: int, min: 0, max: 4, default: 4}
+  - {name: m, kind: f32, min: -1000, max: 1000, default: 1.0}
+  - {name: out, kind: out, size: 80}
+capture: ["eax", "out:out", "mem:0x00B0511C:4"]
+generate: {seed: 53, count: 200, edges: false}
