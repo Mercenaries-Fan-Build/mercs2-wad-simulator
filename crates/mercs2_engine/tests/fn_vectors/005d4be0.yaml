@@ -1,0 +1,18 @@
+name: Pg.ResetSingletonDone, 0x5D4BE0 (script_host.rs GameScriptHost::reset_singleton_done)
+function: 0x005d4be0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: nothing (no argument, no register it reads before writing).
+# Writes, PROVEN from the bytes: [0x01175A7D] = AL = 1 (0x5D4BE5), [0x01175A7E] = AL = 1 (0x5D4BEA); EAX = 1 (0x5D4BE0).
+#   Writers of [0x01175A7D]: this function only in the image's xrefs; [0x01175A7E] is read at 0x004BC7AF and written
+#   here and at 0x00A78255 (in 0x00A78250). Returns with ret (pops 0).
+# Both flag bytes are poked to 0 before the case, so the captured bytes show the exe's own writes.
+# Single path, no branch: the one case reaches every instruction.
+poke:
+  - {address: 0x01175A7D, bytes: "00"}
+  - {address: 0x01175A7E, bytes: "00"}
+args: []
+capture: ["eax", "mem:0x01175A7D:1", "mem:0x01175A7E:1"]
+cases:
+  - []
