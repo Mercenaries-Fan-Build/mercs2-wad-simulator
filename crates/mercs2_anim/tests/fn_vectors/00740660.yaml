@@ -1,0 +1,45 @@
+# 0x00740660: LandMovement no-aim additive (`no_aim_pose`). Exe bytes (ghidra_disassemble, pc-v10): `this` is in ESI (the
+# function never sets it). It writes `[[this+0x119C]+0x14]` = 0.7 (constant `[0xDFDDD8]`; the track weight). Then it reads
+# `K = [this+0x2C]`, calls `0x5857E0(K, 0x17BF9C8)`, which looks K up in the table object at 0x17BF9C8 (`0x64A090`, an
+# open-addressed probe: count `[S+8]`, multiplier `[S+0x14]`, keys `[S+0x1C]`) and returns the pointer to the record
+# `blocks[idx >> shift] + (idx & mask) * stride` (S = 0x17BF9C8 + 0x18; `[S+0x10]` mask+1, `[S+0xC]` stride, `[S+0xE]`
+# shift, `[S+0x20]` blocks). The record's `+0x24` is `RtHuman.words_18[3]`. Then
+# p = clamp01(((`[this+0x1580]` + w3) + S_HI) / (S_HI - S_LO)), S_HI = `[0x017CF618]` and S_LO = `[0x017CF1FC]` as the
+# disassembly reads them (the port's SWEEP_HI = 2.7053 and SWEEP_LO = -pi/2 are checked against these bytes by the run's
+# result, not assumed here); `x = p * [[[this+0x1074]+0x1C]+0xC]` (the clip's animation object's duration); then the sampler at
+# `this+0x104C` (its first dword is the vtable; the slot at `+0x34` is `0x745600`, set_local_time) is called with `x`
+# (thiscall ECX = &sampler, one stack float). Sampler: clip at `+0x28` (node `+0x1074`), time `+0x30` (node `+0x107C`),
+# rate `+0x34` (node `+0x1080`). The return: `ret`, no argument bytes.
+# The harness fixtures (all fixed by explicit cases; the heap placement is the probe's, `0x0E0013C0 + ...`, checked by the
+# first run's `this` output): vt (slot `+0x34` = 0x745600), clip (`+0x1C` -> anim, `+0x0C` = cdur), anim (`+0x0C` = adur),
+# track (`+0x14` weight), keys (one key K = 0x2C2C0001), blocks (one pointer to the record), record (`+0x24` = w3). The
+# global table at 0x017BF9C8: count `+0x08` = 8 (bit 3 set), `+0x20` = 1, `+0x28` = 1 (mask), `+0x2C` = 1 (multiplier),
+# stride `+0x24` = 0, shift `+0x26` = 0, keys `+0x34`, blocks `+0x38`.
+# Port: crates/mercs2_anim/src/soldier_update.rs `no_aim_pose` (its record `rt` is the caller's 0x5857E0 result).
+function: 0x00740660
+name: "LandMovement no-aim additive (weight 0.7 on the track, sampler phase from words_18[3] and +0x1580)"
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: self, kind: this, size: 5528, reg: esi, fields: [{name: key, offset: 0x2C, kind: int, default: 0x2C2C0001}, {name: sv, offset: 0x104C, kind: ptr, to: vt}, {name: clipp, offset: 0x1074, kind: ptr, to: clip}, {name: trk, offset: 0x119C, kind: ptr, to: tr}, {name: f1580, offset: 0x1580, kind: f32, default: 0.0, min: -8, max: 8}, {name: rate, offset: 0x1080, kind: f32, default: 2.0, min: 0.25, max: 4}]}
+  - {name: vt, kind: heap, size: 64, fields: [{name: slot, offset: 0x34, kind: int, default: 0x00745600}]}
+  - {name: clip, kind: heap, size: 48, fields: [{name: anim, offset: 0x1C, kind: ptr, to: anim}, {name: cdur, offset: 0x0C, kind: f32, default: 3.5}]}
+  - {name: anim, kind: heap, size: 16, fields: [{name: adur, offset: 0x0C, kind: f32, default: 2.0}]}
+  - {name: tr, kind: heap, size: 36, fields: [{name: weight, offset: 0x14, kind: f32, default: 0.25}]}
+  - {name: keys, kind: heap, size: 4, fields: [{name: k, offset: 0, kind: int, default: 0x2C2C0001}]}
+  - {name: blocks, kind: heap, size: 4, fields: [{name: rec, offset: 0, kind: ptr, to: rec}]}
+  - {name: rec, kind: heap, size: 48, fields: [{name: w3, offset: 0x24, kind: f32, default: 0.0, min: -8, max: 8}]}
+  - {name: tg, kind: global, address: 0x017BF9C8, size: 64, fields: [{name: count, offset: 0x08, kind: int, default: 8}, {name: m, offset: 0x20, kind: int, default: 1}, {name: stride, offset: 0x24, kind: u16, default: 0}, {name: shift, offset: 0x26, kind: u8, default: 0}, {name: mask, offset: 0x28, kind: int, default: 1}, {name: mult, offset: 0x2C, kind: int, default: 1}, {name: keyp, offset: 0x34, kind: ptr, to: keys}, {name: blockp, offset: 0x38, kind: ptr, to: blocks}]}
+capture: ["this", "mem:0x0E001B20:36"]
+cases:
+  - {self: {f1580: 0.0, rate: 2.0}, rec: {w3: 0.0}}
+  - {self: {f1580: 0.0, rate: 3.0}, rec: {w3: 0.0}}
+  - {self: {f1580: -5.0, rate: 2.0}, rec: {w3: 0.0}}
+  - {self: {f1580: 5.0, rate: 2.0}, rec: {w3: 0.0}}
+  - {self: {f1580: 0.0, rate: 1.0}, rec: {w3: 1.0}}
+  - {self: {f1580: 0.0, rate: 0.5}, rec: {w3: 0.0}}
+  - {self: {f1580: -1.0, rate: 2.0}, rec: {w3: -1.0}}
+  - {self: {f1580: 2.0, rate: 2.5}, rec: {w3: 0.5}, clip: {cdur: 1.0}}
+  - {self: {f1580: 0.0, rate: 2.0}, rec: {w3: 0.0}, clip: {cdur: 1.0}}
+  - {self: {f1580: 0.0, rate: 2.0}, rec: {w3: 0.0}, anim: {adur: 0.5}}
