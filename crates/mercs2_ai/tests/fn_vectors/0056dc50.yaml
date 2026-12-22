@@ -1,0 +1,21 @@
+# The aim-wait record the mind posts (PC v1.0, `0x0056DC50`), plain `ret`, registers: EAX = first, ECX = second.
+# Builds seven words on its stack: [EAX, 5, ECX, [0xBA8990] = 3.0, 0, 0, 0] (the zeros are XORPS XMM0 stored three times) and
+# calls `0x00520C70` with ECX = the record's address (the combat crate's `FireHost::post_aim_wait`), then `ADD ESP,0x1C`.
+# THE HARNESS CANNOT RUN 0x520C70 (the weapon and the world behind it): the spec pokes a stub over its entry that copies the seven
+# words ECX names to the global buffer at 0x01175F80 and returns `RET`; the test compares that buffer. What 0x520C70 does with
+# the record is not run here (its own tests are the combat crate's).
+# Stub: MOV EDX,0x01175F80; seven times MOV EAX,[ECX+4i]; MOV [EDX+4i],EAX; RET.
+# Branches: none; first and second take every value (the edge buffers too).
+function: 0x0056dc50
+name: fn_0056dc50
+convention: stdcall
+fpu_cw: 0x027F
+poke:
+  - address: 0x00520C70
+    bytes: "ba805f17018b41008942008b41048942048b41088942088b410c89420c8b41108942108b41148942148b4118894218c3"
+args:
+  - {name: first, kind: int, reg: eax}
+  - {name: second, kind: int, reg: ecx}
+  - {name: rec, kind: global, address: 0x01175F80, size: 0x1C}
+capture: ["mem:0x01175F80:28"]
+generate: {seed: 56, count: 100}
