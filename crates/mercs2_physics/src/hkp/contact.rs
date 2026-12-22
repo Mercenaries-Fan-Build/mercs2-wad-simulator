@@ -354,7 +354,7 @@ impl ContactManager {
     /// otherwise reserved = u8(u8(reserved) + u8(k)).
     pub fn reserve_contact_points(&mut self, k: i32) -> bool {
         let n = self.atom.points.len() as i32;
-        if n + k + i32::from(self.reserved_contact_points) > i32::from(self.atom.max_num_contact_points) - 2 {
+        if n.wrapping_add(k).wrapping_add(i32::from(self.reserved_contact_points)) > i32::from(self.atom.max_num_contact_points) - 2 {
             return true;
         }
         self.reserved_contact_points = u16::from((self.reserved_contact_points as u8).wrapping_add(k as u8));
@@ -742,6 +742,35 @@ mod fn_vectors {
             assert_eq!(got, exe_index, "case {} query {q:#x}", c.index);
         }
         assert!(head_null > 0 && head_match > 0 && child_match > 0 && none > 0 && wide > 0, "the rows reach every answer: {head_null} {head_match} {child_match} {none} {wide}");
+    }
+
+    /// `0x8D3A70` (`reserveContactPoints`): refused (eax 1, nothing written) when `n + k + reserved > maxNum − 2` in 32-bit
+    /// signed arithmetic, where n is the atom's word `+4`; otherwise the manager's reserved word becomes the low byte of
+    /// `reserved + k` (stored as a word). The port keeps n as the points' length and maxNum as the atom's field. The
+    /// rows include k at both i32 extremes, where the exe's sum wraps; the port wraps the same way (`wrapping_add`).
+    #[test]
+    fn fn_008d3a70_reserve() {
+        let v = load(include_str!("../../tests/fn_vectors/008d3a70.vec"), "0x008d3a70");
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every row returned");
+        let (mut refused, mut accepted) = (0, 0);
+        for c in ok {
+            let (this_in, atom_in) = (&c.inputs[0], &c.inputs[2]);
+            let k = c.input_u32(1) as i32;
+            let n = usize::from(u16::from_le_bytes([atom_in[4], atom_in[5]]));
+            let reserved = u16::from_le_bytes([this_in[0x10], this_in[0x11]]);
+            let max = u16::from_le_bytes([atom_in[0xC], atom_in[0xD]]);
+            let mut m = ContactManager::new(0, 0, 0);
+            m.reserved_contact_points = reserved;
+            m.atom.points = vec![ContactPoint { position: [0.0; 4], separating_normal: [0.0; 4] }; n];
+            m.atom.max_num_contact_points = max;
+            let got = m.reserve_contact_points(k);
+            assert_eq!(u32::from(got), c.output_u32(0), "case {} k {k} n {n} reserved {reserved} max {max}", c.index);
+            assert_eq!(m.reserved_contact_points, u16::from_le_bytes([c.outputs[1][0x10], c.outputs[1][0x11]]), "case {} reserved", c.index);
+            assert_eq!(c.outputs[2], c.inputs[2], "case {} the atom is not written", c.index);
+            if got { refused += 1 } else { accepted += 1 }
+        }
+        assert!(refused > 0 && accepted > 0, "the rows reach both answers ({refused} refused, {accepted} accepted)");
     }
 
     /// `0x8FB190` (the callback flags of one chain atom, `ConstraintModifier::callback_flags`), the part the port holds:
