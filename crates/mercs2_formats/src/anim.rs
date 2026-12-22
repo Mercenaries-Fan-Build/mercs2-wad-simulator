@@ -2003,8 +2003,10 @@ fn reverse_at(data: &mut [u8], at: u32, len: usize) -> Option<()> {
 /// `0xCDF5DC` for that kind. Kind 0 (`0xA003A0`) reverses 4 bytes; kind 2 (`0xA003C0`) reverses the
 /// three 16-bit words of 6 bytes; kind 5 (`0xA003F0`) reverses the first three 32-bit words of the 16
 /// bytes; kinds 1, 3 and 4 (`0xA00390`, `0xA00370`, `0xA00380`) do nothing. `None` where the exe
-/// touches bytes outside `data`, and for a kind above 5, whose table entries are not swappers of these
-/// six kinds.
+/// touches bytes outside `data`, and for a kind above 5: the table's entries 6..11 are the six
+/// rotation unpackers [`spline_unpack_polar32`] .. [`spline_unpack_uncompressed`] (two arguments, a
+/// source and a destination), which this routine calls with one argument, so the destination they
+/// write through is the caller's return address, and entries 12 and on are no code of this kind.
 pub fn spline_swap_value(kind: u32, data: &mut [u8], at: u32) -> Option<()> {
     match kind {
         0 => reverse_at(data, at, 4),
@@ -2096,8 +2098,8 @@ pub fn spline_swap_word_run(mask: u8, flag: u32, data: &mut [u8], cursor: &mut u
 /// FUN_009f6510, the values of `kind` a mask selects: with a mask, the cursor is rounded up to the
 /// kind's alignment ([`SPLINE_KIND_ALIGN`]); with a high-nibble bit set, `n + 1` values follow (none
 /// for a negative `n`), else one; each is swapped ([`spline_swap_value`]) and the cursor moves by the
-/// kind's size ([`SPLINE_KIND_SIZE`]). `None` for a kind above 5, whose entries of those tables are
-/// other data.
+/// kind's size ([`SPLINE_KIND_SIZE`]). `None` for a kind above 5: the tables have six entries
+/// and the swap table's entries past them are the unpackers described at [`spline_swap_value`].
 pub fn spline_swap_typed(mask: u8, n: i32, kind: u32, data: &mut [u8], cursor: &mut u32) -> Option<()> {
     if mask == 0 {
         return Some(());
@@ -2153,7 +2155,8 @@ pub struct SplineSwapObject {
 /// transform track has four header bytes `h0..h3`: a run of words (mask `h1`, flag `h0 & 3`, FUN_009f78e0),
 /// a run of values (mask `h2`, kind `(h0 >> 2) & 15`, FUN_009f7920) and a run of words (mask `h3`, flag
 /// `h0 >> 6`); a float track has one byte `h`: a run of words (mask `h & 0xF9`, flag `(h >> 1) & 3`).
-/// `None` where the exe reads or writes outside the buffers, and for a kind above 5. The cursor is an
+/// `None` where the exe reads or writes outside the buffers, and for a kind above 5 (see
+/// [`spline_swap_value`]). The cursor is an
 /// offset into `data`: the exe's rounding of an address agrees where the buffer starts 16-aligned.
 pub fn spline_endian_swap(obj: &SplineSwapObject, block_offsets: &[u32], data: &mut [u8]) -> Option<()> {
     if obj.needs_swap == 0 {
@@ -2179,6 +2182,770 @@ pub fn spline_endian_swap(obj: &SplineSwapObject, block_offsets: &[u32], data: &
             spline_swap_word_run(h & 0xF9, u32::from((h >> 1) & 3), data, &mut cursor)?;
             head += 1;
         }
+    }
+    Some(())
+}
+
+/// `FLD m32; FSTP m32`: the processor quiets a signalling NaN at the load.
+fn copy_f32_x87(word: u32) -> u32 {
+    (f64::from(f32::from_bits(word)) as f32).to_bits()
+}
+
+/// `0x9EE780` (`_ftol2` on an SSE2 machine, `[0x19F9000]` = 1): `cvttsd2si`, which gives `0x80000000` for a
+/// NaN or a value outside the `i32` range.
+fn ftol2_sse(v: f64) -> i32 {
+    if v.is_nan() || v >= 2147483648.0 || v < -2147483648.0 {
+        i32::MIN
+    } else {
+        v as i32
+    }
+}
+
+fn word_at(data: &[u8], at: usize) -> Option<u32> {
+    let b = data.get(at..at.checked_add(4)?)?;
+    Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+/// The float the three-component unpackers multiply by: `1 / (float(sqrt 2) * range)`, kept as a float. The
+/// exe computes it at the first call and keeps it in a global (`0xE77034`, `0xE7703C`, `0xE7702C`), each from
+/// `sqrt(2.0)` (`0xBEAB60`) through `_CIsqrt` and the double `range` (`0xB6BA18` 2047, `0xB6BA20` 16383,
+/// `0xB6BA00` 63).
+fn spline_component_scale(range: f64) -> f64 {
+    let root = f64::from(2.0f64.sqrt() as f32);
+    f64::from((1.0 / (root * range)) as f32)
+}
+
+/// The tail the 40-bit and 24-bit unpackers share: the three decoded components `a` fill the four lanes
+/// except lane `idx` (the first free lane for each in turn), and lane `idx` becomes
+/// `sqrt(1 - a0^2 - a1^2 - a2^2 - 0)` (each term an x87 step on the stored floats, the sum stored as a float
+/// before the root), negated when `negate`.
+fn spline_close_quat_sequential(a: [f32; 3], idx: usize, negate: bool) -> [f32; 4] {
+    let mut q = [0.0f32; 4];
+    let mut lane = 0;
+    for v in a {
+        if lane == idx {
+            lane += 1;
+        }
+        q[lane] = v;
+        lane += 1;
+    }
+    let mut s = 1.0 - f64::from(q[0]) * f64::from(q[0]);
+    s -= f64::from(q[1]) * f64::from(q[1]);
+    s -= f64::from(q[2]) * f64::from(q[2]);
+    s -= f64::from(q[3]) * f64::from(q[3]);
+    let r = f64::from(s as f32).sqrt() as f32;
+    q[idx] = if negate { -r } else { r };
+    q
+}
+
+/// FUN_009ffef0 (kind 0 of the rotation table `0xCDF5F4`): unpacks the 32-bit word at `src` into a
+/// quaternion. Bits 18..27 are a radius `r`, bits 0..17 a triangular index `m`; `a = 1 - (r / 1023)^2`
+/// (`0xB6BA08`) is the `w` lane; `n = trunc(sqrt m)`, `x = n / 511 * 0.5 * pi` (`0xB6BA10`, `0xBEA940`,
+/// `0xB59660`), `b = 0.5 * (m - n^2) / (2 n) * pi` (0 when `n` is 0), `s = sqrt(1 - a^2)`; the lanes are
+/// `s sin x cos b`, `s sin x sin b`, `s cos x`, `a`, each product stored as a float first. Word bits 28,
+/// 29, 30 and 31 negate lanes x, y, z and w. `None` where the exe reads outside `src`.
+pub fn spline_unpack_polar32(src: &[u8]) -> Option<[f32; 4]> {
+    const PI32: f64 = f32::from_bits(0x4049_0FDB) as f64;
+    let w = word_at(src, 0)?;
+    let r = (w >> 18) & 0x3FF;
+    let m = w & 0x3FFFF;
+    let q = f64::from(r) / 1023.0;
+    let a = (1.0 - q * q) as f32;
+    let root = f64::from(m).sqrt() as f32;
+    let n = ftol2_sse(f64::from(root));
+    let nf = f64::from(n as f32);
+    let x = (nf / 511.0 * 0.5 * PI32) as f32;
+    let two_n = (nf + nf) as f32;
+    let b = if two_n == 0.0 {
+        0.0f32
+    } else {
+        let d = (m as i32).wrapping_sub(n.wrapping_mul(n));
+        (0.5 * (f64::from(d) / f64::from(two_n)) * PI32) as f32
+    };
+    let c = (1.0 - f64::from(a) * f64::from(a)) as f32;
+    let s = f64::from(f64::from(c).sqrt() as f32);
+    let sin_x = f64::from(f64::from(x).sin() as f32);
+    let cos_b = f64::from(f64::from(b).cos() as f32);
+    let sin_b = f64::from(f64::from(b).sin() as f32);
+    let cos_x = f64::from(f64::from(x).cos() as f32);
+    let mut out = [
+        (f64::from((cos_b * sin_x) as f32) * s) as f32,
+        (f64::from((sin_b * sin_x) as f32) * s) as f32,
+        (cos_x * s) as f32,
+        a,
+    ];
+    for (k, lane) in out.iter_mut().enumerate() {
+        if w & (0x1000_0000 << k) != 0 {
+            *lane = -*lane;
+        }
+    }
+    Some(out)
+}
+
+/// FUN_00a000b0 (kind 1): unpacks the 5 bytes at `src`. Three 12-bit components `c0` (byte 0 and the low
+/// nibble of byte 1), `c1` (byte 2 and the high nibble of byte 1) and `c2` (byte 3 and the low nibble of
+/// byte 4) are `(c - 2047) * K` with `K` = [`spline_component_scale`] of 2047; byte 4 bits 4..5 name the
+/// lane `idx` the three skip, which is the root of what is left of 1 ([`spline_close_quat_sequential`]);
+/// byte 4 bit 6 negates it. `None` where the exe reads outside `src`.
+pub fn spline_unpack_threecomp40(src: &[u8]) -> Option<[f32; 4]> {
+    let b = src.get(0..5)?;
+    let k = spline_component_scale(2047.0);
+    let c0 = i32::from(b[0]) | (i32::from(b[1] & 0xF) << 8);
+    let c1 = (i32::from(b[2]) << 4) | i32::from(b[1] >> 4);
+    let c2 = i32::from(b[3]) | (i32::from(b[4] & 0xF) << 8);
+    let a = [
+        (f64::from(c0 - 2047) * k) as f32,
+        (f64::from(c1 - 2047) * k) as f32,
+        (k * f64::from(c2 - 2047)) as f32,
+    ];
+    Some(spline_close_quat_sequential(a, usize::from((b[4] >> 4) & 3), b[4] & 0x40 != 0))
+}
+
+/// FUN_00a00200 (kind 2): unpacks the three 16-bit words at `src`. Their low 15 bits are the components
+/// `(c - 16383) * K` (`K` of 16383); bit 15 of word 0 and of word 1 are the low and high bit of the skipped
+/// lane `idx`; bit 15 of word 2 negates the root. The root is `sqrt(1 - s)` where `s` is the sum
+/// `((d1^2 + d0^2) + d2^2) + d3^2` stored as a float, and `1 - s` is stored as a float before the root. `None`
+/// where the exe reads outside `src`.
+pub fn spline_unpack_threecomp48(src: &[u8]) -> Option<[f32; 4]> {
+    let w = |k: usize| -> Option<u32> { Some(u32::from(u16::from_le_bytes([*src.get(2 * k)?, *src.get(2 * k + 1)?]))) };
+    let (w0, w1, w2) = (w(0)?, w(1)?, w(2)?);
+    let k = spline_component_scale(16383.0);
+    let idx = (((w1 & 0x8000) | (w0 >> 1)) >> 14) as usize;
+    let c = |v: u32| f64::from((v & 0x7FFF) as i32 - 0x3FFF);
+    let a = [(c(w0) * k) as f32, (c(w1) * k) as f32, (k * c(w2)) as f32];
+    let mut q = [0.0f32; 4];
+    let mut lane = 0;
+    for v in a {
+        if lane == idx {
+            lane += 1;
+        }
+        q[lane] = v;
+        lane += 1;
+    }
+    let d = |i: usize| f64::from(q[i]) * f64::from(q[i]);
+    let sum = (((d(1) + d(0)) + d(2)) + d(3)) as f32;
+    let rest = (1.0 - f64::from(sum)) as f32;
+    let r = f64::from(rest).sqrt() as f32;
+    q[idx] = if w2 & 0x8000 != 0 { -r } else { r };
+    Some(q)
+}
+
+/// FUN_009ffda0 (kind 3): unpacks the 3 bytes at `src`. The low 7 bits of each byte are the components
+/// `(c - 63) * K` (`K` of 63); the top bit of byte 0 and of byte 1 are the low and high bit of the skipped
+/// lane `idx`; the top bit of byte 2 negates the root ([`spline_close_quat_sequential`]). `None` where the
+/// exe reads outside `src`.
+pub fn spline_unpack_threecomp24(src: &[u8]) -> Option<[f32; 4]> {
+    let b = src.get(0..3)?;
+    let k = spline_component_scale(63.0);
+    let idx = usize::from((((b[1] & 0x80) | (b[0] >> 1)) >> 6) & 3);
+    let c = |v: u8| f64::from(i32::from(v & 0x7F) - 63);
+    let a = [(c(b[0]) * k) as f32, (c(b[1]) * k) as f32, (k * c(b[2])) as f32];
+    Some(spline_close_quat_sequential(a, idx, b[2] & 0x80 != 0))
+}
+
+/// FUN_00423eb0: a quaternion scaled to unit length in place; the factor is 0 when the squared length is
+/// exactly 0, else `1 / sqrt(n)` taken on the x87 stack and stored as a float (the squared length is an SSE sum).
+fn quat_normalize_423eb0(q: &mut [f32; 4]) {
+    let n = ((q[0] * q[0] + q[1] * q[1]) + q[2] * q[2]) + q[3] * q[3];
+    let f = if n == 0.0 { 0.0 } else { (1.0 / f64::from(n).sqrt()) as f32 };
+    for lane in q.iter_mut() {
+        *lane *= f;
+    }
+}
+
+/// FUN_009ffd00 (kind 4): unpacks the 2 bytes at `src`: its four nibbles, low nibble of byte 0 first, are the
+/// lanes `(n - 7) * c` with `c` the double `0xB6BA28` (the float 1/7), then the quaternion is normalised in
+/// place by 0x423EB0. `None` where the exe reads outside `src`.
+pub fn spline_unpack_straight16(src: &[u8]) -> Option<[f32; 4]> {
+    const ONE_SEVENTH: f64 = f32::from_bits(0x3E12_4925) as f64;
+    let b = src.get(0..2)?;
+    let nib = [b[0] & 0xF, b[0] >> 4, b[1] & 0xF, b[1] >> 4];
+    let mut q = nib.map(|n| (f64::from(i32::from(n) - 7) * ONE_SEVENTH) as f32);
+    quat_normalize_423eb0(&mut q);
+    Some(q)
+}
+
+/// FUN_00a00350 (kind 5): the 16 bytes at `src` as four floats, each loaded and stored on the x87 stack (a
+/// signalling NaN comes out quiet). `None` where the exe reads outside `src`.
+pub fn spline_unpack_uncompressed(src: &[u8]) -> Option<[f32; 4]> {
+    let mut q = [0.0f32; 4];
+    for (k, lane) in q.iter_mut().enumerate() {
+        *lane = f32::from_bits(copy_f32_x87(word_at(src, 4 * k)?));
+    }
+    Some(q)
+}
+
+/// The rotation unpacker of `kind` (the table at `0xCDF5F4`, kinds 0..5), `None` for another kind.
+pub fn spline_unpack_rotation(kind: u32, src: &[u8]) -> Option<[f32; 4]> {
+    match kind {
+        0 => spline_unpack_polar32(src),
+        1 => spline_unpack_threecomp40(src),
+        2 => spline_unpack_threecomp48(src),
+        3 => spline_unpack_threecomp24(src),
+        4 => spline_unpack_straight16(src),
+        5 => spline_unpack_uncompressed(src),
+        _ => None,
+    }
+}
+
+/// FUN_009f8de0, the span of a byte knot vector `t` falls in: `a` when `t >= knots[a + 1]`, `b` when
+/// `t <= knots[0]`, else a bisection between `a + 1` and `b` (mid = `(lo + hi)` halved toward zero) that
+/// answers the first `mid` with `knots[mid] <= t < knots[mid + 1]`. `None` where the exe reads outside
+/// `knots`; the exe loops for ever on some inputs, which this also answers `None` after 4096 steps.
+pub fn spline_knot_span(a: i32, b: i32, t: u8, knots: &[u8]) -> Option<i32> {
+    let at = |i: i32| -> Option<u8> { knots.get(usize::try_from(i).ok()?).copied() };
+    if t >= at(a.wrapping_add(1))? {
+        return Some(a);
+    }
+    if t <= at(0)? {
+        return Some(b);
+    }
+    let mut upper = a.wrapping_add(1);
+    let mut lower = b;
+    let mut mid = upper.wrapping_add(lower);
+    for _ in 0..4096 {
+        mid = (mid - (mid >> 31)) >> 1;
+        let here = at(mid)?;
+        if t < here {
+            upper = mid;
+            mid = upper.wrapping_add(lower);
+            continue;
+        }
+        if t < at(mid.wrapping_add(1))? {
+            return Some(mid);
+        }
+        lower = mid;
+        mid = upper.wrapping_add(lower);
+    }
+    None
+}
+
+/// What FUN_009f8ef0 reads off the stream ahead of the knot values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SplineKnotRead {
+    /// The 16-bit word at the cursor (`*param_2`).
+    pub count: u32,
+    /// The byte after it (`*param_3`).
+    pub degree: u32,
+    /// The span [`spline_knot_span`] found.
+    pub span: i32,
+}
+
+/// FUN_009f8ef0, a spline's knots read off the stream at `*cursor`: a 16-bit count `a`, a byte `n`, then
+/// `a + n + 1` knot bytes; the span of `t` is [`spline_knot_span`] over them; `2n` floats
+/// `knot[span + 1 + k - n] * scale` are written to `out`, and the cursor ends after the knots (`+ 2`
+/// bytes more than their number). `None` where the exe reads or writes outside the buffers.
+pub fn spline_read_knots(data: &[u8], cursor: &mut u32, t: u8, scale: f32, out: &mut [f32]) -> Option<SplineKnotRead> {
+    let at = *cursor as usize;
+    let count = u32::from(u16::from_le_bytes([*data.get(at)?, *data.get(at + 1)?]));
+    let degree = u32::from(*data.get(at + 2)?);
+    let base = at + 3;
+    let span = spline_knot_span(count as i32, degree as i32, t, data.get(base..)?)?;
+    for k in 0..(degree as i32 * 2).max(0) {
+        let from = (base as i64) - i64::from(degree) + i64::from(k) + i64::from(span) + 1;
+        let byte = *data.get(usize::try_from(from).ok()?)?;
+        *out.get_mut(k as usize)? = (f64::from(byte) * f64::from(scale)) as f32;
+    }
+    *cursor = (base as u32).wrapping_add(count).wrapping_add(degree).wrapping_add(2);
+    Some(SplineKnotRead { count, degree, span })
+}
+
+/// FUN_009f8f90, `last + 1` rotations of `kind` off the stream: the cursor is rounded up to the kind's
+/// alignment ([`SPLINE_KIND_ALIGN`]), element `j` of `0..=last` is unpacked ([`spline_unpack_rotation`]) from
+/// `cursor + (full - last + j) * size` into `out[j]`, and the cursor moves on by `(count + 1) * size`
+/// ([`SPLINE_KIND_SIZE`]) whether or not `last` was negative. `None` for a kind above 5 and where the exe
+/// reads outside `data` or writes outside `out`.
+pub fn spline_unpack_run(data: &[u8], cursor: &mut u32, kind: u32, count: i32, last: i32, full: i32, out: &mut [[f32; 4]]) -> Option<()> {
+    let align = *SPLINE_KIND_ALIGN.get(kind as usize)?;
+    let size = SPLINE_KIND_SIZE[kind as usize];
+    *cursor = cursor.wrapping_add(align).wrapping_sub(1) & !align.wrapping_sub(1);
+    if last >= 0 {
+        let mut from = cursor.wrapping_add((full.wrapping_sub(last) as u32).wrapping_mul(size));
+        for slot in out.get_mut(..=last as usize)? {
+            *slot = spline_unpack_rotation(kind, data.get(from as usize..)?)?;
+            from = from.wrapping_add(size);
+        }
+    }
+    *cursor = cursor.wrapping_add(((count as u32).wrapping_add(1)).wrapping_mul(size));
+    Some(())
+}
+
+/// The fields of a `hkaSplineSkeletalAnimation` (vtable `0xB6B274`) the sampling functions read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SplineSampleObject {
+    /// `+0x10`, the transform track count.
+    pub num_transform_tracks: i32,
+    /// `+0x14`, the float track count.
+    pub num_float_tracks: i32,
+    /// `+0x28`, the number of blocks.
+    pub num_blocks: i32,
+    /// `+0x2C`, the number of frames of a block.
+    pub num_frames: i32,
+    /// `+0x30`, where a block's value stream starts, relative to the block's start.
+    pub stream_idx: u32,
+    /// `+0x34`, the duration of a block.
+    pub block_duration: f32,
+    /// `+0x38`, the blocks per unit time.
+    pub frame_scale: f32,
+    /// `+0x3C`, the factor the knot bytes are multiplied by ([`spline_read_knots`]'s `scale`).
+    pub knot_scale: f32,
+    /// `+0x4C`, the address of the second table.
+    pub second_addr: u32,
+    /// `+0x70`, the address of the data buffer.
+    pub data_addr: u32,
+    /// `+0x74`, the data buffer's size.
+    pub data_size: i32,
+}
+
+/// What FUN_009fa6e0 works out for a time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SplineBlockTime {
+    /// The block the time falls in, clamped to `0 ..= numBlocks - 1`.
+    pub block: i32,
+    /// The time inside the block, a float.
+    pub local: f32,
+    /// The frame within the block, truncated to a byte.
+    pub frame: u8,
+}
+
+/// FUN_009fa6e0 (thiscall, `ret 0x10`): `block = clamp(ftol2(time * frameScale), 0, numBlocks - 1)`
+/// (`0x9EE780`), `local = time - blockDuration * block` stored as a float, and
+/// `frame = byte(trunc(local * frameScale * (numFrames - 1)))` (`fistp` with the control word's rounding
+/// set to truncation).
+pub fn spline_block_time(obj: &SplineSampleObject, time: f32) -> SplineBlockTime {
+    let t = f64::from(time);
+    let first = ftol2_sse(t * f64::from(obj.frame_scale));
+    let first = if first <= 0 { 0 } else { first };
+    let last = obj.num_blocks.wrapping_sub(1);
+    let block = if first >= last { last } else { first };
+    let local = (t - f64::from(obj.block_duration) * f64::from(block)) as f32;
+    let frames = f64::from(local) * f64::from(obj.frame_scale) * f64::from(obj.num_frames.wrapping_sub(1));
+    SplineBlockTime { block, local, frame: ftol2_sse(frames) as u8 }
+}
+
+/// One span the stream reads of a spline animation: where it starts (16-aligned), how many bytes, and how
+/// far the real start lies past the aligned one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SplineSpan {
+    pub start: u32,
+    pub size: u32,
+    pub misalignment: u8,
+}
+
+/// The two spans FUN_009f9040 hands the stream for a time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SplineSampleSpans {
+    pub first: SplineSpan,
+    pub second: SplineSpan,
+}
+
+/// FUN_009f9040 (thiscall, `ret 0xC`): the structure the streaming read of a sample at `time` takes, after
+/// [`spline_block_time`] names the block. The first span is the block's bytes: `data_addr + offsets[block]`
+/// aligned down to 16, its size the block's length (to the next block's offset, or `data_size` for the
+/// last) rounded up to 16 plus the misalignment, rounded up to 16 again. The second is the 4-byte entry at
+/// `second_addr + 4 * block`, size `(misalignment + 0x13) & !0xF`. The exe also writes the object's address and
+/// `0x80` at `+0` and `+4`. `None` where the exe reads outside `offsets`.
+pub fn spline_sample_spans(obj: &SplineSampleObject, offsets: &[u32], time: f32) -> Option<SplineSampleSpans> {
+    let block = spline_block_time(obj, time).block;
+    let slot = usize::try_from(block).ok()?;
+    let end = if block == obj.num_blocks.wrapping_sub(1) { obj.data_size as u32 } else { *offsets.get(slot.checked_add(1)?)? };
+    let start = *offsets.get(slot)?;
+    let length = end.wrapping_sub(start).wrapping_add(0xF) & !0xF;
+    let addr = obj.data_addr.wrapping_add(start);
+    let first_mis = (addr & 0xF) as u8;
+    let second_addr = obj.second_addr.wrapping_add((slot as u32).wrapping_mul(4));
+    let second_mis = (second_addr & 0xF) as u8;
+    Some(SplineSampleSpans {
+        first: SplineSpan {
+            start: addr & !0xF,
+            size: u32::from(first_mis).wrapping_add(length).wrapping_add(0xF) & !0xF,
+            misalignment: first_mis,
+        },
+        second: SplineSpan { start: second_addr & !0xF, size: u32::from(second_mis).wrapping_add(0x13) & !0xF, misalignment: second_mis },
+    })
+}
+
+/// FUN_009f90f0 (fastcall, `this` in ecx): the largest buffer a block read needs: the largest block length
+/// (each block's offset to the next, the last to `data_size`; never below 0) rounded up to 16, plus `0x90`.
+pub fn spline_max_block_buffer(offsets: &[u32], data_size: i32) -> i32 {
+    let mut largest = 0i32;
+    let mut next = data_size;
+    for &offset in offsets.iter().rev() {
+        let length = next.wrapping_sub(offset as i32);
+        if largest <= length {
+            largest = length;
+        }
+        next = offset as i32;
+    }
+    (largest.wrapping_add(0xF) & !0xF).wrapping_add(0x90)
+}
+
+/// FUN_009fa660, the value of each of a track's four lanes for a mask (low nibble `m`, high nibble `h`): a lane
+/// whose `m` bit is set takes the value from `statics`; a lane with neither its `m` nor its `h` bit set takes
+/// `defaults`; a lane with only its `h` bit set (it is animated) is left as it was in `out`. Each copy is a
+/// float load and store (a signalling NaN comes out quiet).
+pub fn spline_merge_static_lanes(mask: u8, statics: [u32; 4], defaults: [u32; 4], out: &mut [u32; 4]) {
+    let none = !u32::from(mask);
+    let neither = ((none as i32) >> 4) as u32 & none & 0xF;
+    for lane in 0..4 {
+        if mask & (1 << lane) != 0 {
+            out[lane] = copy_f32_x87(statics[lane]);
+        } else if neither & (1 << lane) != 0 {
+            out[lane] = copy_f32_x87(defaults[lane]);
+        }
+    }
+}
+
+/// FUN_009f98b0 (the degree-1 entry of the table `0xCDF60C`): the linear blend of two 4-float control points
+/// `ctrl[0..4]` and `ctrl[4..8]` at the parameter `t` between the two knot values `knots[0]`, `knots[1]`:
+/// with `a = t - k0` and `b = k1 - t` stored as floats, `u = a * float(1 / (a + b))` and `v = 1 - u`, each
+/// stored as a float, lane `i` is `ctrl[i] * v + ctrl[4 + i] * u`, stored as a float.
+pub fn spline_blend_linear(t: f32, knots: [f32; 2], ctrl: &[f32; 8]) -> [f32; 4] {
+    let a = f64::from((f64::from(t) - f64::from(knots[0])) as f32);
+    let b = f64::from((f64::from(knots[1]) - f64::from(t)) as f32);
+    let inv = (1.0 / (a + b)) as f32;
+    let u = (f64::from(inv) * a) as f32;
+    let v = (1.0 - f64::from(u)) as f32;
+    let (u, v) = (f64::from(u), f64::from(v));
+    let c = |i: usize| f64::from(ctrl[i]);
+    [(c(4) * u + v * c(0)) as f32, (c(1) * v + c(5) * u) as f32, (c(2) * v + c(6) * u) as f32, (v * c(3) + c(7) * u) as f32]
+}
+
+/// FUN_009f9130 (the degree 2 and 3 entries of the table `0xCDF60C`): the basis functions of the `degree + 1`
+/// control points at the parameter `t`, Cox-de Boor with a float stored after each step, and the blend of the
+/// control points `ctrl[4 * k ..][..4]` by them. `knots` holds the `2 * degree` floats [`spline_read_knots`]
+/// wrote: `left[j] = t - knots[degree - j]` and `right[j] = knots[degree - 1 + j] - t` for `j` in
+/// `1..=degree`; each step is `temp = float(N[r] / (right[r + 1] + left[j - r]))`,
+/// `N[r] = float(right[r + 1] * temp + saved)`, `saved = float(temp * left[j - r])`, and `N[j] = saved`. The
+/// exe keeps these in one stack frame (`left` from `+0x40`, `N` from `+0x30`, `right` from `+0x20`), so for a
+/// degree of 4 `right[4]` is `N[0]`'s cell; the cells here are the same. Lane `i` of the result is
+/// the sum over the basis functions in order, each `float(ctrl[4k + i] * N[k] + sum)`. `None` where the
+/// exe reads outside `knots` or `ctrl`, or past its frame (degree 6 and up).
+pub fn spline_basis_blend(t: f32, degree: i32, knots: &[f32], ctrl: &[f32]) -> Option<[f32; 4]> {
+    // the frame's float cells at `esp + 4 * i`
+    let mut m = [0.0f32; 20];
+    const NEW: usize = 0x30 / 4;
+    const RIGHT: usize = 0x20 / 4;
+    const LEFT: usize = 0x40 / 4;
+    *m.get_mut(NEW)? = 1.0;
+    let n = degree;
+    for j in 1..=n.max(0) as usize {
+        let at = (n as usize).checked_sub(j)?;
+        *m.get_mut(LEFT + j)? = (f64::from(t) - f64::from(*knots.get(at)?)) as f32;
+        *m.get_mut(RIGHT + j)? = (f64::from(*knots.get(n as usize - 1 + j)?) - f64::from(t)) as f32;
+        let mut saved = 0.0f32;
+        for r in 0..j {
+            let basis = *m.get(NEW + r)?;
+            let right = *m.get(RIGHT + r + 1)?;
+            let left = *m.get(LEFT + j - r)?;
+            let temp = (f64::from(basis) / (f64::from(right) + f64::from(left))) as f32;
+            *m.get_mut(NEW + r)? = (f64::from(right) * f64::from(temp) + f64::from(saved)) as f32;
+            saved = (f64::from(temp) * f64::from(left)) as f32;
+        }
+        *m.get_mut(NEW + j)? = saved;
+    }
+    let mut sums = [0.0f32; 4];
+    for k in 0..=n.max(-1) {
+        let basis = *m.get(NEW + usize::try_from(k).ok()?)?;
+        for (i, sum) in sums.iter_mut().enumerate() {
+            let c = *ctrl.get(4 * k as usize + i)?;
+            *sum = (f64::from(c) * f64::from(basis) + f64::from(*sum)) as f32;
+        }
+    }
+    Some(sums)
+}
+
+/// The evaluator the table `0xCDF60C` holds for a degree: 1 is [`spline_blend_linear`] (FUN_009f98b0), 2 and
+/// 3 are [`spline_basis_blend`] (FUN_009f9130); entry 0 is null and the entries past 3 are not code, so those
+/// are `None`. `knots` is the `2 * degree` floats [`spline_read_knots`] wrote, `ctrl` the control points.
+pub fn spline_evaluate(u: f32, degree: u32, knots: &[f32; 6], ctrl: &[[f32; 4]; 4]) -> Option<[f32; 4]> {
+    let flat: Vec<f32> = ctrl.iter().flatten().copied().collect();
+    match degree {
+        1 => Some(spline_blend_linear(u, [knots[0], knots[1]], flat[..8].try_into().ok()?)),
+        2 | 3 => spline_basis_blend(u, degree as i32, &knots[..2 * degree as usize], &flat),
+        _ => None,
+    }
+}
+
+/// FUN_009f9940: one rotation track's value at `u`. With a high-nibble bit in `mask`, the knots and the control
+/// points follow in the stream ([`spline_read_knots`] with `frame` and `scale`, [`spline_unpack_run`] of `kind`) and
+/// the result is [`spline_evaluate`] of them; with only low-nibble bits, one rotation of `kind` is unpacked at the
+/// cursor (rounded up to the kind's alignment) and the cursor moves by its size; with neither, the identity
+/// `(0, 0, 0, 1)`. `None` where the exe reads outside `data` or calls a table entry that is not code.
+pub fn spline_sample_rotation(data: &[u8], cursor: &mut u32, frame: u8, scale: f32, u: f32, mask: u8, kind: u32) -> Option<[f32; 4]> {
+    if mask & 0xF0 != 0 {
+        let mut knots = [0.0f32; 6];
+        let read = spline_read_knots(data, cursor, frame, scale, &mut knots)?;
+        let mut ctrl = [[0.0f32; 4]; 4];
+        spline_unpack_run(data, cursor, kind, read.count as i32, read.degree as i32, read.span, &mut ctrl)?;
+        return spline_evaluate(u, read.degree, &knots, &ctrl);
+    }
+    if mask & 0xF == 0 {
+        return Some([0.0, 0.0, 0.0, 1.0]);
+    }
+    let align = *SPLINE_KIND_ALIGN.get(kind as usize)?;
+    *cursor = cursor.wrapping_add(align).wrapping_sub(1) & !align.wrapping_sub(1);
+    let q = spline_unpack_rotation(kind, data.get(*cursor as usize..)?)?;
+    *cursor = cursor.wrapping_add(SPLINE_KIND_SIZE[kind as usize]);
+    Some(q)
+}
+
+/// The byte size of one stored component by quantisation, the dwords at `0xB6B670` (FUN_009f9a20).
+const SPLINE_COMPONENT_SIZE: [u32; 8] = [1, 2, 8, 4, 2, 1, 0, 1];
+/// The number of animated lanes by the three range bits of a mask, the dwords at `0xB6B688` (FUN_009f9a20).
+const SPLINE_RANGE_LANES: [u32; 8] = [0, 1, 1, 2, 1, 2, 2, 3];
+
+/// What describes one track's sample to FUN_009f9a20: the frame byte and the knot scale ([`spline_read_knots`]'s `t`
+/// and `scale`), the parameter `u`, the track's mask byte and its quantisation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SplineTrackArgs {
+    pub frame: u8,
+    pub scale: f32,
+    pub u: f32,
+    pub mask: u8,
+    pub quant: u32,
+}
+
+/// FUN_009f9a20: one translation, scale or float track's value (4 lanes as float words) at `u`, written to `out`.
+/// A track's `mask` has a low nibble (lane `i` static: its value follows in the stream) and a high nibble (lane
+/// `i` animated between a low and a high float that follow, its control points stored as bytes (`quant` 0) or
+/// 16-bit words in the stream, scaled `low + (high - low) * raw / 255` or `/ 65535`). Lanes with neither bit take
+/// `defaults`. With no high-nibble bit the result is [`spline_merge_static_lanes`] of the statics read; otherwise
+/// the knots and `degree + 1` control points are read ([`spline_read_knots`], [`spline_evaluate`]) and `out` is the
+/// evaluation. The cursor is rounded up to 4 first (and to 2 before the packed values) and ends after the
+/// `count + 1` stored points. `None` where the exe reads outside `data`, calls a table entry that is not code, or
+/// reads the uninitialised fourth lane (a mask with bit 3 or bit 7 set).
+pub fn spline_sample_vector(data: &[u8], cursor: &mut u32, track: &SplineTrackArgs, defaults: [u32; 4], out: &mut [u32; 4]) -> Option<()> {
+    let SplineTrackArgs { frame, scale, u, mask, quant } = *track;
+    if mask & 0x88 != 0 {
+        return None;
+    }
+    let mut knots = [0.0f32; 6];
+    let (mut count, mut degree, mut span) = (0u32, 0u32, 0i32);
+    if mask & 0xF0 != 0 {
+        let read = spline_read_knots(data, cursor, frame, scale, &mut knots)?;
+        (count, degree, span) = (read.count, read.degree, read.span);
+    }
+    *cursor = cursor.wrapping_add(3) & !3;
+    let (mut statics, mut low, mut high) = ([0u32; 4], [0u32; 3], [0u32; 3]);
+    for lane in 0..3 {
+        if mask & (1 << lane) != 0 {
+            statics[lane] = copy_f32_x87(word_at(data, *cursor as usize)?);
+            *cursor = cursor.wrapping_add(4);
+        } else if mask & (0x10 << lane) != 0 {
+            low[lane] = copy_f32_x87(word_at(data, *cursor as usize)?);
+            *cursor = cursor.wrapping_add(4);
+            high[lane] = copy_f32_x87(word_at(data, *cursor as usize)?);
+            *cursor = cursor.wrapping_add(4);
+        }
+    }
+    if mask & 0xF0 == 0 {
+        spline_merge_static_lanes(mask, statics, defaults, out);
+        return Some(());
+    }
+    let component = *SPLINE_COMPONENT_SIZE.get(quant as usize)?;
+    *cursor = cursor.wrapping_add(1) & !1;
+    let animated = SPLINE_RANGE_LANES[usize::from((mask >> 4) & 7)];
+    let mut at = (span.wrapping_sub(degree as i32) as u32).wrapping_mul(component).wrapping_mul(animated).wrapping_add(*cursor);
+    let neither = {
+        let none = !u32::from(mask);
+        ((none as i32) >> 4) as u32 & none & 0xF
+    };
+    let mut ctrl = [[0.0f32; 4]; 4];
+    for point in ctrl.iter_mut().take(degree as usize + 1) {
+        for lane in 0..3 {
+            if mask & (0x10 << lane) == 0 {
+                continue;
+            }
+            let (raw, whole) = if quant == 0 {
+                (f64::from(*data.get(at as usize)?), 255.0)
+            } else {
+                let b = data.get(at as usize..(at as usize).checked_add(2)?)?;
+                (f64::from(u16::from_le_bytes([b[0], b[1]])), 65535.0)
+            };
+            at = at.wrapping_add(if quant == 0 { 1 } else { 2 });
+            let (lo, hi) = (f64::from(f32::from_bits(low[lane])), f64::from(f32::from_bits(high[lane])));
+            point[lane] = ((hi - lo) * (raw / whole) + lo) as f32;
+        }
+        for lane in 0..4 {
+            if mask & (1 << lane) != 0 {
+                point[lane] = f32::from_bits(statics[lane]);
+            } else if neither & (1 << lane) != 0 {
+                point[lane] = f32::from_bits(copy_f32_x87(defaults[lane]));
+            }
+        }
+    }
+    let q = spline_evaluate(u, degree, &knots, &ctrl)?;
+    *cursor = cursor.wrapping_add((count.wrapping_add(1)).wrapping_mul(component).wrapping_mul(animated));
+    *out = q.map(f32::to_bits);
+    Some(())
+}
+
+/// The defaults of a translation track, the four floats at `0xBF65E0`.
+pub const SPLINE_TRANSLATION_DEFAULT: [u32; 4] = [0, 0, 0, 0];
+/// The defaults of a scale track, the four floats at `0xBF6600` (1, 1, 1, 0).
+pub const SPLINE_SCALE_DEFAULT: [u32; 4] = [0x3F80_0000, 0x3F80_0000, 0x3F80_0000, 0];
+
+/// FUN_009f9eb0 (thiscall, `ret 0x18`), a rotation track: [`spline_sample_rotation`] with the object's `+0x3C` as
+/// `scale`, then the cursor rounded up to 4.
+pub fn spline_sample_rotation_track(data: &[u8], cursor: &mut u32, knot_scale: f32, u: f32, frame: u8, mask: u8, kind: u32) -> Option<[f32; 4]> {
+    let q = spline_sample_rotation(data, cursor, frame, knot_scale, u, mask, kind)?;
+    *cursor = cursor.wrapping_add(3) & !3;
+    Some(q)
+}
+
+/// FUN_009f9f00 and FUN_009f9fb0 (thiscall, `ret 0x18`), a translation or a scale track (`defaults` are
+/// [`SPLINE_TRANSLATION_DEFAULT`] and [`SPLINE_SCALE_DEFAULT`]): with a zero `mask` byte the defaults are the
+/// value, else [`spline_sample_vector`] with the object's `+0x3C` as `scale`; the cursor is then rounded up to 4.
+pub fn spline_sample_vector_track(data: &[u8], cursor: &mut u32, track: &SplineTrackArgs, defaults: [u32; 4]) -> Option<[u32; 4]> {
+    let copied = defaults.map(copy_f32_x87);
+    let out = if track.mask == 0 {
+        copied
+    } else {
+        let mut out = [0u32; 4];
+        spline_sample_vector(data, cursor, track, copied, &mut out)?;
+        out
+    };
+    *cursor = cursor.wrapping_add(3) & !3;
+    Some(out)
+}
+
+/// FUN_009fa060 (thiscall, `ret 0x18`), a float track: with a zero `mask` byte the value is 0, else lane 0 of
+/// [`spline_sample_vector`] over zero defaults; the cursor is then rounded up to 4.
+pub fn spline_sample_float_track(data: &[u8], cursor: &mut u32, knot_scale: f32, u: f32, frame: u8, mask: u8, quant: u32) -> Option<u32> {
+    let value = if mask == 0 {
+        0
+    } else {
+        let mut local = [0u32; 4];
+        spline_sample_vector(data, cursor, &SplineTrackArgs { frame, scale: knot_scale, u, mask, quant }, [0; 4], &mut local)?;
+        copy_f32_x87(local[0])
+    };
+    *cursor = cursor.wrapping_add(3) & !3;
+    Some(value)
+}
+
+/// FUN_009fa270 (thiscall, vtable slot 4 of `0xB6B274`, the profiler's start and end marks left out): the
+/// local pose of the first `num_tracks` transform tracks and `num_floats` float tracks at `time`. The block and
+/// the time inside it are [`spline_block_time`]'s; the block's bytes start at `streams.offsets[block]` in `data` with
+/// four header bytes per transform track `h0..h3` (a translation track of mask `h1` and quantisation `h0 & 3`, a
+/// rotation track of mask `h2` and kind `(h0 >> 2) & 15`, a scale track of mask `h3` and quantisation `h0 >> 6`),
+/// their values in one stream from `stream_idx` on; the float tracks' header bytes follow the transform
+/// headers (mask `b & 0xF9`, quantisation `(b >> 1) & 3`) and their values are a second stream at
+/// `streams.streams[block]` after the block start (the table at `+0x4C`). Each transform is 12 floats: translation,
+/// rotation, scale.
+/// `None` where the exe reads outside the buffers or calls a table entry that is not code.
+pub fn spline_sample_tracks(
+    obj: &SplineSampleObject,
+    streams: &SplineStreams,
+    time: f32,
+    num_tracks: u32,
+    transforms: &mut [[f32; 12]],
+    num_floats: u32,
+    floats: &mut [f32],
+) -> Option<()> {
+    if floats.len() < num_floats as usize || transforms.len() < num_tracks as usize {
+        return None;
+    }
+    let data = streams.data;
+    let at = spline_block_time(obj, time);
+    let block = usize::try_from(at.block).ok()?;
+    let start = *streams.offsets.get(block)?;
+    let mut head = start as usize;
+    let mut cursor = start.wrapping_add(obj.stream_idx);
+    for slot in transforms.iter_mut().take(num_tracks as usize) {
+        let h = data.get(head..head.checked_add(4)?)?;
+        *slot = spline_sample_transform(data, &mut cursor, obj.knot_scale, &at, h)?;
+        head += 4;
+    }
+    let mut cursor = (*streams.streams.get(block)?).wrapping_add(start);
+    let first = (start as usize).checked_add((obj.num_transform_tracks as u32 as usize).checked_mul(4)?)?;
+    for (k, slot) in floats.iter_mut().take(num_floats as usize).enumerate() {
+        let b = *data.get(first.checked_add(k)?)?;
+        *slot = f32::from_bits(spline_sample_float_track(data, &mut cursor, obj.knot_scale, at.local, at.frame, b & 0xF9, u32::from((b >> 1) & 3))?);
+    }
+    Some(())
+}
+
+/// The tables and the data buffer the sampling functions read: the block offsets (`+0x40`), the stream offsets
+/// (`+0x4C`, `+0x58` or `+0x64` by function) and the data buffer (`+0x70`).
+#[derive(Debug, Clone, Copy)]
+pub struct SplineStreams<'a> {
+    pub offsets: &'a [u32],
+    pub streams: &'a [u32],
+    pub data: &'a [u8],
+}
+
+/// The three tracks of one transform (translation, rotation, scale) from its four header bytes `h`, in the order
+/// FUN_009fa270 and FUN_009fa430 call 0x9F9F00, 0x9F9EB0 and 0x9F9FB0.
+fn spline_sample_transform(data: &[u8], cursor: &mut u32, knot_scale: f32, at: &SplineBlockTime, h: &[u8]) -> Option<[f32; 12]> {
+    let track = |mask: u8, quant: u32| SplineTrackArgs { frame: at.frame, scale: knot_scale, u: at.local, mask, quant };
+    let tr = spline_sample_vector_track(data, cursor, &track(h[1], u32::from(h[0] & 3)), SPLINE_TRANSLATION_DEFAULT)?;
+    let rot = spline_sample_rotation_track(data, cursor, knot_scale, at.local, at.frame, h[2], u32::from((h[0] >> 2) & 0xF))?;
+    let sc = spline_sample_vector_track(data, cursor, &track(h[3], u32::from(h[0] >> 6)), SPLINE_SCALE_DEFAULT)?;
+    let mut out = [0.0f32; 12];
+    for i in 0..4 {
+        out[i] = f32::from_bits(tr[i]);
+        out[4 + i] = rot[i];
+        out[8 + i] = f32::from_bits(sc[i]);
+    }
+    Some(out)
+}
+
+/// FUN_009fa430 (thiscall, vtable slot 5): the transform tracks listed in `tracks` (16-bit indices) at `time`. A
+/// negative index or one at or past `num_transform_tracks` gives 12 zero floats; else the track's header bytes
+/// are at `offsets[block] + 4 * index` and its values at `track_streams[numTracks * block + index]` after the
+/// block start (the table at `+0x58`), written as [`spline_sample_tracks`] does.
+pub fn spline_sample_listed_tracks(
+    obj: &SplineSampleObject,
+    streams: &SplineStreams,
+    time: f32,
+    tracks: &[i16],
+    transforms: &mut [[f32; 12]],
+) -> Option<()> {
+    let SplineStreams { offsets, streams: track_streams, data } = *streams;
+    let at = spline_block_time(obj, time);
+    let block = usize::try_from(at.block).ok()?;
+    let start = *offsets.get(block)?;
+    for (k, &index) in tracks.iter().enumerate() {
+        let slot = transforms.get_mut(k)?;
+        if index < 0 || i32::from(index) >= obj.num_transform_tracks {
+            *slot = [0.0; 12];
+            continue;
+        }
+        let head = (start as usize).checked_add(4 * index as usize)?;
+        let h = data.get(head..head.checked_add(4)?)?;
+        let slot_index = (obj.num_transform_tracks as usize).checked_mul(block)?.checked_add(index as usize)?;
+        let mut cursor = (*track_streams.get(slot_index)?).wrapping_add(start);
+        *slot = spline_sample_transform(data, &mut cursor, obj.knot_scale, &at, h)?;
+    }
+    Some(())
+}
+
+/// FUN_009fa580 (thiscall, vtable slot 6): the float tracks listed in `tracks` at `time`; an index outside
+/// `0..num_float_tracks` gives 0, else the mask byte is at `offsets[block] + 4 * numTransformTracks + index` and
+/// the values at `track_streams[numFloatTracks * block + index]` after the block start (the table at `+0x64`).
+pub fn spline_sample_listed_floats(
+    obj: &SplineSampleObject,
+    streams: &SplineStreams,
+    time: f32,
+    tracks: &[i16],
+    floats: &mut [f32],
+) -> Option<()> {
+    let SplineStreams { offsets, streams: track_streams, data } = *streams;
+    let at = spline_block_time(obj, time);
+    let block = usize::try_from(at.block).ok()?;
+    let start = *offsets.get(block)?;
+    for (k, &index) in tracks.iter().enumerate() {
+        let slot = floats.get_mut(k)?;
+        if index < 0 || i32::from(index) >= obj.num_float_tracks {
+            *slot = 0.0;
+            continue;
+        }
+        let slot_index = (obj.num_float_tracks as usize).checked_mul(block)?.checked_add(index as usize)?;
+        let mut cursor = (*track_streams.get(slot_index)?).wrapping_add(start);
+        let b_at = (start as usize).checked_add((obj.num_transform_tracks as u32 as usize).checked_mul(4)?)?.checked_add(index as usize)?;
+        let b = *data.get(b_at)?;
+        *slot = f32::from_bits(spline_sample_float_track(data, &mut cursor, obj.knot_scale, at.local, at.frame, b & 0xF9, u32::from((b >> 1) & 3))?);
     }
     Some(())
 }
