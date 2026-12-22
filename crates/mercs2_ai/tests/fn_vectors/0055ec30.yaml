@@ -1,0 +1,17 @@
+# 0x55EC30: the enter of the place state with id 13 (row 0x55EC30, 0x55EC90, 0x55ECF0 of the table at 0xD17BF8).
+# thiscall: ecx = the place record, [esp+4] = the agent's inner block, `ret 4`.
+# Reads: the record's +0x124; the agent's +0x280, +0x284, +0x288 and +0x27C (his guid); the global [0x01175E54] (the manager,
+# loaded into eax for the call; nothing else reads it). Writes: +0x124 = (flags & 0xFFFFF7ED) | 0x1000, +0xB0 = 0, +0x00..+0x08.
+# Calls 0x58D9B0 (the manager's call, unported, stubbed): eax = the manager, [esp] = the guid, [esp+4] = 1; the callee pops 8.
+name: 0055ec30
+function: 0x0055ec30
+fpu_cw: 0x027F
+convention: thiscall
+stubs:
+  - {name: told, convention: stdcall, args: [{name: manager, reg: eax}, {name: guid}, {name: what}], returns: 0, at: 0x0058D9B0}
+args:
+  - {name: obj, kind: this, size: 0x130}
+  - {name: src, kind: in, size: 0x9b0, fields: [{name: x, offset: 640, kind: f32}, {name: y, offset: 644, kind: f32}, {name: z, offset: 648, kind: f32}, {name: guid, offset: 0x27C, kind: int}]}
+  - {name: mgr, kind: global, address: 0x01175E54, size: 4}
+capture: ["out:obj", calls]
+generate: {seed: 43, count: 30}
