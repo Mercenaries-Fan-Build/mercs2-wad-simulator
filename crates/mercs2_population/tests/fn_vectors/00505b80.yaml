@@ -1,0 +1,40 @@
+# Signed by the porter (lane w1_47_population). Exe bytes, 0x00505B80 (cdecl, ret pops 0): the smallest squared ground
+#   distance from the point at [eax] (x), [eax+4] (y), [eax+8] (z) to an eye, over [0x01175D80] eyes; its rise, the
+#   point's y less that eye's y, is stored at [edi]. With no eyes both are 0: xmm0 = 0 and [edi] = 0.0.
+#   Eye n is 12 bytes at 0x01796530 + 12n (x, y, z). The first eye's distance is (ex-px)^2 + (ez-pz)^2; a later eye
+#   wins only when strictly smaller, so a tie keeps the earlier eye and its rise.
+# The port's SpawnInputs holds three eyes (MAX_PLAYERS = 3, density.rs:34) and the callers clamp to it (spawn.rs:307),
+# so the rows cover counts 0..3. Counts 4 and up take the exe's unrolled loop (0x00505BE4..0x00505CCF), which the
+# port's type cannot hold; that path is not covered here.
+# Generation is off: a random count would run the exe's loop for up to 2^31 steps (the step limit), so every row is
+# explicit. Eye values are integers and halves, so each distance is exact.
+name: fn_00505b80
+function: 0x00505b80
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: eax, kind: in, size: 0x10, reg: eax, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}]}
+  - {name: g_01175d80, kind: global, address: 0x01175d80, size: 4}
+  - {name: eye0, kind: global, address: 0x01796530, size: 12}
+  - {name: eye1, kind: global, address: 0x0179653c, size: 12}
+  - {name: eye2, kind: global, address: 0x01796548, size: 12}
+  - {name: edi, kind: out, size: 4, reg: edi}
+capture: [xmm0_lo32, "out:edi"]
+cases:
+  - {g_01175d80: "00000000", eye0: "000000000000000000000000", eye1: "000000000000000000000000", eye2: "000000000000000000000000", eax: {f0: 1.0, f4: 2.0, f8: 2.0}}
+  - {g_01175d80: "01000000", eye0: "000040400000803f00008040", eye1: "000000000000000000000000", eye2: "000000000000000000000000", eax: {f0: 0.0, f4: 5.0, f8: 0.0}}
+  - {g_01175d80: "01000000", eye0: "000080bf0000000000000040", eye1: "000000000000000000000000", eye2: "000000000000000000000000", eax: {f0: 1.0, f4: 3.0, f8: 1.0}}
+  - {g_01175d80: "01000000", eye0: "000000000000000000000000", eye1: "000000000000000000000000", eye2: "000000000000000000000000", eax: {f0: 0.0, f4: 2.0, f8: 0.0}}
+  - {g_01175d80: "01000000", eye0: "0000003f000010410000003f", eye1: "000000000000000000000000", eye2: "000000000000000000000000", eax: {f0: 0.0, f4: 1.5, f8: 0.0}}
+  - {g_01175d80: "01000000", eye0: "000000400000e04000004040", eye1: "000000000000000000000000", eye2: "000000000000000000000000", eax: {f0: 2.0, f4: 10.0, f8: 3.0}}
+  - {g_01175d80: "02000000", eye0: "000040400000000000008040", eye1: "0000803f000000000000803f", eye2: "000000000000000000000000", eax: {f0: 0.0, f4: 4.0, f8: 0.0}}
+  - {g_01175d80: "02000000", eye0: "0000803f000000000000803f", eye1: "000040400000000000008040", eye2: "000000000000000000000000", eax: {f0: 0.0, f4: 4.0, f8: 0.0}}
+  - {g_01175d80: "02000000", eye0: "000000400000000000000000", eye1: "000000000000000000000040", eye2: "000000000000000000000000", eax: {f0: 0.0, f4: 1.0, f8: 0.0}}
+  - {g_01175d80: "02000000", eye0: "0000803f000000000000803f", eye1: "0000803f000000000000803f", eye2: "000000000000000000000000", eax: {f0: 1.0, f4: 1.0, f8: 1.0}}
+  - {g_01175d80: "03000000", eye0: "0000a040000000000000a040", eye1: "000000c00000000000000000", eye2: "0000000000000000000040c0", eax: {f0: 0.0, f4: 2.0, f8: 0.0}}
+  - {g_01175d80: "03000000", eye0: "000000000000000000000000", eye1: "0000803f000000000000803f", eye2: "000080bf00000000000080bf", eax: {f0: 1.5, f4: 0.5, f8: 2.5}}
+  - {g_01175d80: "03000000", eye0: "000000c000000000000000c0", eye1: "000040400000000000000000", eye2: "000000c00000803f000000c0", eax: {f0: 0.0, f4: 3.0, f8: 0.0}}
+  - {g_01175d80: "03000000", eye0: "000080400000000000008040", eye1: "000040400000000000004040", eye2: "0000803f000000000000803f", eax: {f0: 0.0, f4: 5.0, f8: 0.0}}
+  - {g_01175d80: "03000000", eye0: "0000803f000010410000803f", eye1: "000080400000000000008040", eye2: "000080bf000000000000e040", eax: {f0: 1.0, f4: 2.0, f8: 2.0}}
+  - {g_01175d80: "03000000", eye0: "000040c000000000000080c0", eye1: "0000803f00000000000080bf", eye2: "000000c0000000000000803f", eax: {f0: 1.0, f4: 6.0, f8: 1.0}}
+generate: {seed: 1, count: 0, edges: false}
