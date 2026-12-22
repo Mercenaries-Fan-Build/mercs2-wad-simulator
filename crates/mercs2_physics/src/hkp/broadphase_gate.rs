@@ -70,12 +70,16 @@ fn the_constructed_broadphase_holds_the_captured_fields() {
     }
 }
 
-/// Two markers or more are refused (numMarkers 2 makes one marker node, `0x934855`..`0x934889`).
+/// numMarkers 2 makes one marker node (`0x934855`..`0x934889`), which is not ported: the constructor logs one
+/// `[unported] 0x009347E0` line and builds the broadphase without markers, as numMarkers 0 does (the game asks for 0).
 #[test]
-#[should_panic(expected = "numMarkers 2 makes 1 markers")]
-fn markers_are_refused() {
+fn markers_are_unported_and_built_without() {
     let (info, min, max) = world();
-    let _: Broadphase<u32> = Broadphase::new(min, max, 2, &info);
+    let with: Broadphase<u32> = Broadphase::new(min, max, 2, &info);
+    let without: Broadphase<u32> = Broadphase::new(min, max, 0, &info);
+    for a in 0..3 {
+        assert_eq!(with.axis(a), without.axis(a));
+    }
 }
 
 struct BodyRow {
