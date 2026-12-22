@@ -1,0 +1,40 @@
+name: "0x6F5940, the 8-byte record of vtable 0xBB0974 (slot +0x18): two players, the net object not busy, 0x6BB060 accepts"
+function: 0x006f5940
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Entry: ECX = the record (0x14E8728, 8 bytes). Reads +4 (dirty; 0 returns at 0x6F59C1) and the byte +6. No memset import: the message
+#   (type 3 at esp+0x10, byte +6 at esp+0x18, qwords esp+0x18..0x38 zeroed by pxor/movq, esp+0x14 untouched) is built in place.
+# Calls, in order: 0x6CDAC0 (players; <= 1 returns at 0x6F59C1); then the chain [0x1176184] -> +0x24 (zero skips to the clear at 0x6F59BD)
+#   -> +0x5EC4 -> +0x64 -> vtable +0x1C thiscall(1) (AL != 0 returns at 0x6F59C1); 0x6BB060(eax = that object, edi = &message) (AL == 0 returns).
+#   Accepted, or +0x24 zero, clears +4. Writes +4 only.
+# Variants: 006f5940_ok (busy 0, send 1), 006f5940_busy (busy 1), 006f5940_refuse (busy 0, send 0), 006f5940_p1 (one player).
+stubs:
+  - {name: players, convention: cdecl, returns: 2, at: 0x006CDAC0}
+  - {name: busy, convention: thiscall, args: [{name: this}, {name: one}], returns: 0}
+  - {name: send, convention: cdecl, args: [{name: eax, reg: eax}, {name: msg, reg: edi, bytes: 0x28}], returns: 1, at: 0x006BB060}
+args:
+  - name: rec
+    kind: this
+    size: 8
+    fields:
+      - {name: dirty, offset: 4, kind: u8, min: 0, max: 255, default: 1}
+      - {name: b5, offset: 5, kind: u8}
+      - {name: b6, offset: 6, kind: u8}
+      - {name: b7, offset: 7, kind: u8}
+  - {name: g_net, kind: global, address: 0x01176184, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: net}]}
+  - {name: net, kind: heap, size: 0x40, fields: [{name: p24, offset: 0x24, kind: ptr, to: obj}]}
+  - {name: obj, kind: heap, size: 0x5ED0, fields: [{name: p, offset: 0x5EC4, kind: ptr, to: mid}]}
+  - {name: mid, kind: heap, size: 0x70, fields: [{name: p64, offset: 0x64, kind: ptr, to: ctrl}]}
+  - {name: ctrl, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: vt, kind: heap, size: 0x20, fields: [{name: slot1c, offset: 0x1C, kind: stub, to: busy}]}
+capture: [this, calls]
+cases:
+  - {rec: {dirty: 0}}
+  - {rec: {dirty: 1}}
+  - {rec: {dirty: 1, b6: 0}}
+  - {rec: {dirty: 1, b6: 255}}
+  - {rec: {dirty: 255, b6: 0x55}}
+  - {rec: {dirty: 1}, obj: null}
+  - {rec: {dirty: 0}, obj: null}
+generate: {seed: 0x6F5940, count: 30, edges: true}
