@@ -1,0 +1,64 @@
+name: FrameRate::fewest_steps body 0x0290A000 (real code, no slot)
+function: 0x0290a000
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads, no arguments: the framerate globals below, set in every case (none is a default).
+#   [0xDFBD75] nw (byte): networked, written by 0x6CECF0 (the test at 0x290A000 is `mov cl,[0xDFBD75]; test cl,cl`).
+#   [0x1751870] nmode: the mode while networked (0x290A008); [0x175186C] mode (0x290A00F, read when nw is 0).
+#   [0x1751878] smin (0x290A030) / [0x1751880] nsmin (0x290A029): the fewest steps, while networked or not.
+#   [0x245FD94] G (0x290A019): compared with the mode. Its only writer is 0x24E81B0, `mov dword [0x245FD94], 1` (PROVEN
+#     from the bytes, the store is the first instruction of that stub), so G = 1 in every case here; the mode-1 cases
+#     reach the arm that a mode of 1 takes.
+# Result: eax = 1 unless mode is 2 or G; then nsmin when networked, else smin.
+# Cases: mode in {0, 1, 2, 3, -1} (default arm, G arm, the 2 arm); networked in {0, 1}; net_mode in {0, 1, 2, 5};
+# step sets A, B, C, D by (case / 4) mod 4 (A: 1, 2; B: 3, 4; C: 0, 0; D: -1, -3 as the smin and nsmin).
+args:
+  - {name: nw, kind: global, address: 0x00DFBD75, size: 1}
+  - {name: nmode, kind: global, address: 0x01751870, size: 4}
+  - {name: mode, kind: global, address: 0x0175186C, size: 4}
+  - {name: smin, kind: global, address: 0x01751878, size: 4}
+  - {name: nsmin, kind: global, address: 0x01751880, size: 4}
+  - {name: g, kind: global, address: 0x0245FD94, size: 4}
+capture: ["eax"]
+cases:
+  - {nw: "00", nmode: "00000000", mode: "00000000", smin: "01000000", nsmin: "02000000", g: "01000000"}
+  - {nw: "00", nmode: "01000000", mode: "00000000", smin: "01000000", nsmin: "02000000", g: "01000000"}
+  - {nw: "00", nmode: "02000000", mode: "00000000", smin: "01000000", nsmin: "02000000", g: "01000000"}
+  - {nw: "00", nmode: "05000000", mode: "00000000", smin: "01000000", nsmin: "02000000", g: "01000000"}
+  - {nw: "00", nmode: "00000000", mode: "01000000", smin: "03000000", nsmin: "04000000", g: "01000000"}
+  - {nw: "00", nmode: "01000000", mode: "01000000", smin: "03000000", nsmin: "04000000", g: "01000000"}
+  - {nw: "00", nmode: "02000000", mode: "01000000", smin: "03000000", nsmin: "04000000", g: "01000000"}
+  - {nw: "00", nmode: "05000000", mode: "01000000", smin: "03000000", nsmin: "04000000", g: "01000000"}
+  - {nw: "00", nmode: "00000000", mode: "02000000", smin: "00000000", nsmin: "00000000", g: "01000000"}
+  - {nw: "00", nmode: "01000000", mode: "02000000", smin: "00000000", nsmin: "00000000", g: "01000000"}
+  - {nw: "00", nmode: "02000000", mode: "02000000", smin: "00000000", nsmin: "00000000", g: "01000000"}
+  - {nw: "00", nmode: "05000000", mode: "02000000", smin: "00000000", nsmin: "00000000", g: "01000000"}
+  - {nw: "00", nmode: "00000000", mode: "03000000", smin: "ffffffff", nsmin: "fdffffff", g: "01000000"}
+  - {nw: "00", nmode: "01000000", mode: "03000000", smin: "ffffffff", nsmin: "fdffffff", g: "01000000"}
+  - {nw: "00", nmode: "02000000", mode: "03000000", smin: "ffffffff", nsmin: "fdffffff", g: "01000000"}
+  - {nw: "00", nmode: "05000000", mode: "03000000", smin: "ffffffff", nsmin: "fdffffff", g: "01000000"}
+  - {nw: "00", nmode: "00000000", mode: "ffffffff", smin: "01000000", nsmin: "02000000", g: "01000000"}
+  - {nw: "00", nmode: "01000000", mode: "ffffffff", smin: "01000000", nsmin: "02000000", g: "01000000"}
+  - {nw: "00", nmode: "02000000", mode: "ffffffff", smin: "01000000", nsmin: "02000000", g: "01000000"}
+  - {nw: "00", nmode: "05000000", mode: "ffffffff", smin: "01000000", nsmin: "02000000", g: "01000000"}
+  - {nw: "01", nmode: "00000000", mode: "00000000", smin: "03000000", nsmin: "04000000", g: "01000000"}
+  - {nw: "01", nmode: "01000000", mode: "00000000", smin: "03000000", nsmin: "04000000", g: "01000000"}
+  - {nw: "01", nmode: "02000000", mode: "00000000", smin: "03000000", nsmin: "04000000", g: "01000000"}
+  - {nw: "01", nmode: "05000000", mode: "00000000", smin: "03000000", nsmin: "04000000", g: "01000000"}
+  - {nw: "01", nmode: "00000000", mode: "01000000", smin: "00000000", nsmin: "00000000", g: "01000000"}
+  - {nw: "01", nmode: "01000000", mode: "01000000", smin: "00000000", nsmin: "00000000", g: "01000000"}
+  - {nw: "01", nmode: "02000000", mode: "01000000", smin: "00000000", nsmin: "00000000", g: "01000000"}
+  - {nw: "01", nmode: "05000000", mode: "01000000", smin: "00000000", nsmin: "00000000", g: "01000000"}
+  - {nw: "01", nmode: "00000000", mode: "02000000", smin: "ffffffff", nsmin: "fdffffff", g: "01000000"}
+  - {nw: "01", nmode: "01000000", mode: "02000000", smin: "ffffffff", nsmin: "fdffffff", g: "01000000"}
+  - {nw: "01", nmode: "02000000", mode: "02000000", smin: "ffffffff", nsmin: "fdffffff", g: "01000000"}
+  - {nw: "01", nmode: "05000000", mode: "02000000", smin: "ffffffff", nsmin: "fdffffff", g: "01000000"}
+  - {nw: "01", nmode: "00000000", mode: "03000000", smin: "01000000", nsmin: "02000000", g: "01000000"}
+  - {nw: "01", nmode: "01000000", mode: "03000000", smin: "01000000", nsmin: "02000000", g: "01000000"}
+  - {nw: "01", nmode: "02000000", mode: "03000000", smin: "01000000", nsmin: "02000000", g: "01000000"}
+  - {nw: "01", nmode: "05000000", mode: "03000000", smin: "01000000", nsmin: "02000000", g: "01000000"}
+  - {nw: "01", nmode: "00000000", mode: "ffffffff", smin: "03000000", nsmin: "04000000", g: "01000000"}
+  - {nw: "01", nmode: "01000000", mode: "ffffffff", smin: "03000000", nsmin: "04000000", g: "01000000"}
+  - {nw: "01", nmode: "02000000", mode: "ffffffff", smin: "03000000", nsmin: "04000000", g: "01000000"}
+  - {nw: "01", nmode: "05000000", mode: "ffffffff", smin: "03000000", nsmin: "04000000", g: "01000000"}
