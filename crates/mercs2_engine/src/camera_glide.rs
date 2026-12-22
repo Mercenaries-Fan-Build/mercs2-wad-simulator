@@ -179,11 +179,15 @@ fn euler(roll: f32, pitch: f32, yaw: f32) -> Matrix {
 
 /// The sine table's sine and cosine of `angle` (`0x42C150`, `0x40DE80`): index `trunc(k·angle + 0.5)`,
 /// `k = 8192 / 2π`; the cosine is `-0 - table[index - 0x800]`.
+///
+/// The cosine is a value the exe multiplies by (`0x42C150`, vectors row 39 of `0042c150.vec`: a propagated quiet NaN
+/// keeps its sign). LLVM folds `v · (−t)` into `−(v · t)`, which flips that NaN's sign, so `black_box` keeps the negation
+/// a value. The numbers are the same either way.
 fn table_sin_cos(angle: f32) -> (f32, f32) {
     let k = 8192.0f32 / TWO_PI;
     let x = k * angle + 0.5;
     let i = if x.is_finite() && x > -2147483648.0 && x < 2147483648.0 { x as i32 } else { i32::MIN };
-    (sine::sine(i as u32), (-0.0f32) - sine::sine(i.wrapping_sub(0x800) as u32))
+    (sine::sine(i as u32), std::hint::black_box((-0.0f32) - sine::sine(i.wrapping_sub(0x800) as u32)))
 }
 
 /// `FUN_0042C150`: `v` turned about X.
@@ -447,13 +451,11 @@ mod fn_vectors {
         bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
     }
 
-    /// The signalling-NaN rule (brief, 2026-12-21): the harness's emulator keeps a signalling NaN's bits through `fld m32`,
-    /// where a real x87 quiets it at the load (Intel's manual, INFERRED here). On a row with a signalling-NaN float input
-    /// both sides have their NaN outputs quieted before comparing; every other row compares bit for bit. The NaN sign is
-    /// left to the host by IEEE 754: the exe's indefinite `0xFFC00000` may come out as arm64's `0x7FC00000`, and a NaN
-    /// that propagates an input keeps its payload while the sign of the result may differ (the port's `turn_x` on arm64:
-    /// LLVM rewrites `z * (−t)` as `−(z·t)`, which flips a propagated quiet NaN's sign; row 39 of `0042c150.vec`).
-    /// Both pairs are accepted when the payloads (the 23 mantissa bits) agree; a value, or a NaN of another payload, is exact.
+    /// Compares one captured float with the port's value, bit for bit, with two named exceptions (brief, 2026-12-21 and
+    /// 2026-12-22). A signalling-NaN row (`snan`): both NaN outputs are quieted (top mantissa bit set) before comparing,
+    /// since the harness keeps a signalling NaN's bits through `fld m32` where a real x87 quiets it at the load. An invalid
+    /// operation gives `0xFFC00000` on x86 and `0x7FC00000` on this arm64 host for the same Rust: exactly that pair compares
+    /// equal, nothing else (no other payload, and not the pair the other way round).
     fn same_float(rust: f32, exe_bits: u32, snan: bool) -> bool {
         let (r, e) = if snan {
             let q = |b: u32| if b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0 { b | 0x0040_0000 } else { b };
@@ -461,8 +463,7 @@ mod fn_vectors {
         } else {
             (rust.to_bits(), exe_bits)
         };
-        let nan = |b: u32| b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0;
-        r == e || (nan(r) && nan(e) && r & 0x007F_FFFF == e & 0x007F_FFFF)
+        r == e || (e == 0xFFC0_0000 && r == 0x7FC0_0000)
     }
 
     /// `0x42C150`, the vector turned about X by the sine table (`turn_x`, `table_sin_cos`): `[eax] = v.x`,
