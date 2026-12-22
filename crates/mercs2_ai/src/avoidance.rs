@@ -190,13 +190,7 @@ fn normalize_xz(v: [f32; 3]) -> [f32; 3] {
 /// `−0 − a` as the exe's `subss` gives it: a NaN `a` is the result itself, quieted, with its sign. The port's `NEG0 - a` for
 /// a NaN is LLVM's `-a`, which flips the sign, so the heading's two negations go through this (`00823d00.vec`, rows with
 /// a NaN x or z: the exe's NaN keeps its sign through both).
-fn neg0_minus(a: f32) -> f32 {
-    if a.is_nan() {
-        f32::from_bits(a.to_bits() | 0x0040_0000)
-    } else {
-        NEG0 - a
-    }
-}
+use mercs2_core::d3dx::neg_zero_minus as neg0_minus;
 
 /// `0x823D00` (EAX = v): the heading of v, `−0 − atan2(−0 − x, z)`, the atan2 skipped (0) when both are zero.
 fn heading(v: [f32; 3]) -> f32 {
@@ -520,9 +514,10 @@ impl AvoidBlock {
         let fx = t * n[0] + ox;
         let z = (n[2] * w5 + (n[2] * t + oz)) - agent.pos[2];
         let x = (n[0] * w5 + fx) - agent.pos[0];
-        let nx = NEG0 - x;
+        // `0x55D56E..0x55D5B4`: the same `−0 − x`, `atan2` unless z and −x are both zero, `−0 − r` as `0x823D00`.
+        let nx = neg0_minus(x);
         let r = if z == 0.0 && nx == 0.0 { 0.0 } else { atan2(nx, z) };
-        *h = NEG0 - r;
+        *h = neg0_minus(r);
         Ok(true)
     }
 
@@ -970,18 +965,36 @@ mod fn_vectors {
         assert!(bad.is_empty(), "{} of {} rows differ:\n{}", bad.len(), v.cases.len(), bad.join("\n"));
     }
 
-    // OPEN 0x008234C0 (rotate_by, spec and 260 vectors in tests/fn_vectors/008234c0.{yaml,vec}): the test over them is
-    // not kept because it fails, on 41 of the 780 output words, from two causes (review, 2026-12-22).
-    //  1. `mercs2_core::d3dx::quaternion_normalize` (d3dx.rs:203) takes the reciprocal root through f64 and the exe's
-    //     D3DXQuaternionNormalize (d3dx9_36 0x6CC9CA70: rsqrtss, one Newton step, four mulss) gets it from an f32 root
-    //     and an f32 divide in the harness. 15 of the 260 rows (38 words) differ in the last bits (88 ulp in the
-    //     cancelling word, case 239 [0]; usually 1 to 6), e.g. case 118
-    //     v [43561977 c42c42e1 44652a82] q [3f4050a5 3d58ba36 bf5cfe9c 3f013435]: exe [c48dfaae c30e9c00 c36096b5],
-    //     port [c48dfaab c30e9c08 c36096a6]. With the f32 root in place of the port's, those words agree.
-    //  2. Case 32, v [00000000 7fa00000 00000000], q = 0: exe [ffc00000 ffc00000 ffc00000], port [7fe00000 7fe00000
-    //     7fe00000]. The exe's multiply meets the signalling NaN v.y and the NaN matrix (D3DXQuaternionNormalize of 0
-    //     gives ffc00000); the harness flags the row (`# nan: 32,107 | sse-two-nans@0x6cc9f638`): which NaN a
-    //     processor returns from two NaN operands is not what the harness does, and neither NaN rule of the lane
-    //     brief covers it. Not decided from the emulator's value.
-    // Main orders the fix of `quaternion_normalize` (STANDINS row 86) as its own job.
+    /// `0x008234C0`, `rotate_by`: v turned by q through the library's D3DXQuaternionNormalize, D3DXMatrixRotationQuaternion
+    /// and D3DXVec3TransformNormal, run from the dump. Every row the harness does not mark is compared bit for bit (the
+    /// rules of `same`); a marked row (`# nan:` lines: two NaN operands in one SSE instruction, where the emulator is
+    /// known to differ from the processor) is not evidence and is skipped by `Vectors::is_evidence` and nothing else.
+    #[test]
+    fn fn_008234c0_rotate_by() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/008234c0.vec")).expect("the 008234c0 vectors parse");
+        assert_eq!(v.header("function"), Some("0x008234c0"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let (mut bad, mut compared, mut marked) = (Vec::new(), 0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}: the exe did not return", c.index);
+            if !v.is_evidence(c.index) {
+                marked += 1;
+                continue;
+            }
+            let (vin, qin) = (&c.inputs[0], &c.inputs[1]);
+            let sig = (0..3).any(|i| signalling(word(vin, 4 * i))) || (0..4).any(|i| signalling(word(qin, 4 * i)));
+            let q = [0, 4, 8, 12].map(|o| float(qin, o));
+            let got = super::rotate_by(q, [float(vin, 0), float(vin, 4), float(vin, 8)]);
+            for (i, g) in got.iter().enumerate() {
+                let exe = word(&c.outputs[0], 4 * i);
+                if !same(exe, g.to_bits(), sig) {
+                    bad.push(format!("case {} word {i}: q {q:?}: exe {exe:#010x} port {:#010x}", c.index, g.to_bits()));
+                }
+            }
+            compared += 1;
+        }
+        assert!(bad.is_empty(), "{} words differ:\n{}", bad.len(), bad.join("\n"));
+        assert_eq!(compared + marked, v.cases.len());
+        assert!(marked > 0 && compared > 200, "{compared} rows compared, {marked} marked");
+    }
 }
