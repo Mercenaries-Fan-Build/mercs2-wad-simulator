@@ -111,6 +111,50 @@ pub fn ignored_vehicle(game: &HavokGame, guids: &GuidMap, vehicle: u32) -> u32 {
     }
 }
 
+/// The exe functions this file ports, against the exe's own bytes: each test reads the vectors file
+/// `mercs2_probe fn-vectors` wrote for the function's spec (`tests/fn_vectors/<va>.yaml` -> `<va>.vec`) and feeds the same
+/// inputs to the private item that does the function's work (private, so the test lives here).
+#[cfg(test)]
+mod fn_vectors {
+    use super::ignored_vehicle;
+    use crate::havok::HavokGame;
+    use mercs2_core::GuidMap;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// `0x53C1F0`, `ignored_vehicle` (this file): the vehicle back, or 0 when the exit query ignores it. The file's 65 rows
+    /// are generated vehicle values in the harness's dump, and in every one the exe finds no physics owner (`0x432740`
+    /// returns nothing), so each returns the vehicle as it came in. The port is run on an empty `HavokGame` and `GuidMap`,
+    /// which likewise finds no owner: this test covers that early return and nothing else. The branch that returns 0 (a
+    /// kind-10 owner with its tilt past `TILTED_UP`) is not reached by these rows and is not compared here.
+    #[test]
+    fn fn_0053c1f0_ignored_vehicle() {
+        let v = load(include_str!("../tests/fn_vectors/0053c1f0.vec"), "0x0053c1f0");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len() - ok.len()), (65, 0));
+        let game = HavokGame::default();
+        let guids = GuidMap::new();
+        for c in ok {
+            let vehicle = word(&c.inputs[0], 0);
+            let got = ignored_vehicle(&game, &guids, vehicle);
+            assert_eq!(got, word(&c.outputs[0], 0), "case {} vehicle {vehicle:#010x}", c.index);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
