@@ -1,0 +1,87 @@
+# FUN_005B75C0 (pc-v10, 0x5B75C0..0x5B767C, 188 bytes): the Lua binding `_GuiInternal.GetImageTextureCoordinates`
+# (luareg row 41 of the table 0xB99FF8). Porter's spec, from the disassembly and the decompile (evidence/i2_script_03).
+#
+# Convention: cdecl, one stack argument, the lua_State L. `ret` pops 0.
+#
+# PROVEN:
+#   id: 0x5A0000 (argument 1 must be a light userdata, tag 2). No id -> checkstack(1), push nil, return 1 (refusal: 0).
+#   mgr = [[0x1175FB0]+0x68]; id < 0 or id > [mgr+0x4C], or a null entry -> push nil, return 1.
+#   [widget+0x10] != 1 (not an Image) -> 0x4B2A50 (push nil, return 1).
+#   Image -> 0x59DAD0: checkstack, then four numbers (tag 3) pushed: the four floats at widget+0x140..+0x14C; returns 4.
+#
+# Same widget-table model and branch cases as 005b7420.yaml (no id, id<0, id>cap, null entry, non-Image, Image).
+# The checkstack refusal is not reached (the spec's `top` has room), as in 005ddf90.yaml.
+function: 0x005b75c0
+name: fn_005b75c0
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x28}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v0, offset: 0, kind: int, min: -2, max: 5, edges: bounded}
+      - {name: t0, offset: 4, kind: int, min: 0, max: 2, edges: bounded, default: 2}
+  - name: objA
+    kind: heap
+    size: 0x70
+    fields:
+      - {name: mgr, offset: 0x68, kind: ptr, to: mgr}
+  - name: mgr
+    kind: heap
+    size: 0x50
+    fields:
+      - {name: arr, offset: 0x44, kind: ptr, to: arr}
+      - {name: cap, offset: 0x4C, kind: int, min: 0, max: 3, edges: bounded, default: 3}
+  - name: arr
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: e1, offset: 4, kind: ptr, to: w1}
+      - {name: e2, offset: 8, kind: ptr, to: w2}
+      - {name: e3, offset: 12, kind: ptr, to: w1}
+  - name: w1
+    kind: heap
+    size: 0x150
+    fields:
+      - {name: type, offset: 0x10, kind: int, min: 0, max: 8, edges: bounded, default: 1}
+      - {name: u0, offset: 0x140, kind: f32, min: -2, max: 2}
+      - {name: v0, offset: 0x144, kind: f32, min: -2, max: 2}
+      - {name: u1, offset: 0x148, kind: f32, min: -2, max: 2}
+      - {name: v1, offset: 0x14C, kind: f32, min: -2, max: 2}
+  - name: w2
+    kind: heap
+    size: 0x150
+    fields:
+      - {name: type, offset: 0x10, kind: int, default: 2}
+  - name: gmgr
+    kind: global
+    address: 0x01175FB0
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: ptr, to: objA}
+capture: [eax, "out:L", "out:stk"]
+cases:
+  - {stk: {t0: 0}}
+  - {stk: {v0: -1}}
+  - {stk: {v0: 5}}
+  - {stk: {v0: 0}}
+  - {stk: {v0: 2}}
+  - {stk: {v0: 1}}
+  - {stk: {v0: 3}}
+generate: {seed: 5, count: 16, edges: true}
