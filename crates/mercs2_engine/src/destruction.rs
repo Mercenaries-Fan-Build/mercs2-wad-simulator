@@ -165,13 +165,19 @@ impl Scripted<'_> {
             Command::Kill { destroy: true } => asked.kills.push(guid),
             Command::Kill { destroy: false } => asked.deletes.push(guid),
             Command::KillLinked { hardpoint } => asked.kills.extend(self.stream.linked_at(guid, *hardpoint, None)),
-            Command::DeleteLinked { hardpoint } => {
-                for child in self.stream.linked_at(guid, *hardpoint, None) {
-                    self.stream.physical_link_remove(guid, child)?;
-                    asked.deletes.push(child);
+            Command::DeleteLinked { link } => {
+                // `0x4D4D20`: the rows whose `+4` word is the argument go (`0x4D4D9F`); each one deleted becomes the word
+                // the rows after it are matched against (`local_34 = iVar2`, `0x4D4DB3`).
+                let mut word = *link;
+                for child in self.stream.linked_under(guid) {
+                    if self.stream.link_word(child) == Some(word) {
+                        self.stream.physical_link_remove(guid, child)?;
+                        asked.deletes.push(child);
+                        word = child;
+                    }
                 }
             }
-            Command::CollectLinked { hardpoint } => asked.collected.extend(self.stream.linked_at(guid, *hardpoint, None).first()),
+            Command::CollectLinked { link } => asked.collected.extend(self.stream.linked_by_word(guid, *link).first()),
             Command::DamageCollected { share } => {
                 // `0x004D3C80`: every part of each loses `share` of its full health. All of it is the object's death
                 // (`0x00522490`'s test for a part left); a smaller share needs the parts' own damage, which is not ported.
@@ -182,8 +188,8 @@ impl Scripted<'_> {
                     asked.unported.push((0x004D_3820, format!("a damage of {share} of each part of what hangs on it")));
                 }
             }
-            Command::Unlink { hardpoint } => {
-                for child in self.stream.linked_at(guid, *hardpoint, None) {
+            Command::Unlink { link } => {
+                for child in self.stream.linked_by_word(guid, *link) {
                     self.stream.physical_link_remove(guid, child)?;
                 }
             }
