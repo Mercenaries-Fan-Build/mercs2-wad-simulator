@@ -2,8 +2,11 @@
 //! down what it did, so a port function can be tested against the exe's own machine code.
 //!
 //! ```text
-//! mercs2_probe fn-vectors <spec.yaml> --image <exe or image.bin> [--out <vectors.tsv>]
+//! mercs2_probe fn-vectors <spec.yaml> --image <exe or image.bin> [--dump <memory dump>] [--out <vectors.tsv>]
 //! ```
+//!
+//! `--dump` is the memory dump of the running game that the spec's `libraries:` and `slots:` read (a spec may name
+//! its own with `dump:`).
 //!
 //! # Spec (YAML, one per function)
 //!
@@ -30,7 +33,22 @@
 //!   - [1.5, 3, "00…"]                         # a list: the call's arguments in order (out, global and heap take none)
 //!   - {a: 2.5, self: {arr: null}, seed: "01000000"}   # a map: any argument by name, the rest at their defaults
 //! generate: {seed: 7, count: 200, edges: true}  # edge cases first (unless edges: false), then `count` seeded random cases
+//! imports: auto                               # services the function may call through: see below
 //! ```
+//!
+//! Further keys on an argument or a field: `edges: bounded` (an integer's edge values that lie in its `min`/`max`,
+//! plus those two ends, instead of `0, 1, -1, i32::MIN, i32::MAX` whatever the bounds) and `edges: none` or `edges:
+//! false` (the slot takes its default and the seeded draws only, so a count stays a count); a `ptr` field takes
+//! `at: N` to hold the address `N` bytes into the target (`{name: p, offset: 0, kind: ptr, to: poly, at: 0x20}`).
+//! A `global` takes `fields` like any buffer, so a scalar global is bounded with `min`/`max` on its field.
+//! Without these keys edges and pointers are as they always were.
+//!
+//! # Services
+//!
+//! `imports`, `win32`, `thread`, `allocator`, `libraries`, `slots` and `dump` let a function run through the imports
+//! it calls, the thread block it reads, the allocator it uses, the C runtime and D3DX code it calls, and the SecuROM
+//! slots it jumps through; they are documented in [`crate::fn_services`], [`crate::fn_libs`] and [`crate::fn_slots`].
+//! A spec without them behaves as before: a call through an import ends the row `left`, named.
 //!
 //! Arg kinds: `int` (4 bytes; `min`/`max` default the i32 range), `f32`, `f64` (default range ±1000),
 //! `in` / `out` / `inout` (a pointer to a `size`-byte buffer; `in` and `inout` are generated, `out` starts
@@ -63,12 +81,15 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use mercs2_formats::fn_vectors::{encode_hex, End};
+use std::collections::BTreeMap;
+
+use mercs2_formats::fn_vectors::{case_list, encode_hex, End, Mark};
 use serde::Deserialize;
 use serde_norway::Value;
 use sha2::{Digest, Sha256};
 
 use crate::fn_emu::{Machine, MappedImage, Reg, Run, Setup, Stop, POOL_BASE, STACK_TOP};
+use crate::fn_services::{AllocSpec, Ctx, ImageFacts, ImportsSpec, ServiceKeys, SlotsSpec, ThreadSpec, Win32Spec};
 
 const FORMAT: u32 = 1;
 const USAGE: &str = "usage: mercs2_probe fn-vectors <spec.yaml> --image <exe or image.bin> [--out <vectors.tsv>]";
@@ -91,6 +112,27 @@ struct Spec {
     #[serde(default)]
     cases: Vec<Value>,
     generate: Option<Generate>,
+    imports: Option<ImportsSpec>,
+    win32: Option<Win32Spec>,
+    thread: Option<ThreadSpec>,
+    allocator: Option<AllocSpec>,
+    libraries: Option<Vec<String>>,
+    slots: Option<SlotsSpec>,
+    dump: Option<String>,
+}
+
+impl Spec {
+    fn service_keys(&self) -> ServiceKeys {
+        ServiceKeys {
+            imports: self.imports.clone(),
+            win32: self.win32.clone(),
+            thread: self.thread.clone(),
+            allocator: self.allocator.clone(),
+            libraries: self.libraries.clone(),
+            slots: self.slots.clone(),
+            dump: self.dump.clone(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -129,6 +171,7 @@ struct ArgSpec {
     default: Option<Value>,
     #[serde(default)]
     fields: Vec<FieldSpec>,
+    edges: Option<EdgesSpec>,
 }
 
 #[derive(Deserialize)]
@@ -142,18 +185,54 @@ struct FieldSpec {
     default: Option<Value>,
     /// For kind `ptr`: the name of the buffer, heap or `this` argument whose address the field holds.
     to: Option<String>,
+    /// For kind `ptr`: the field holds the target's address plus this many bytes (a pointer into the middle of
+    /// another buffer).
+    at: Option<usize>,
+    edges: Option<EdgesSpec>,
+}
+
+/// Which edge values a generated slot takes: `all` (the default), `bounded` (an integer's edges that lie inside its
+/// `min`/`max`, and those two ends), or `none` / `false` (only its default and the seeded draws, so a count stays a count).
+#[derive(Deserialize, Clone, Debug)]
+#[serde(untagged)]
+enum EdgesSpec {
+    Flag(bool),
+    Word(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum EdgeMode {
+    All,
+    Bounded,
+    None,
+}
+
+impl EdgesSpec {
+    fn mode(spec: &Option<EdgesSpec>) -> Result<EdgeMode, String> {
+        Ok(match spec {
+            None => EdgeMode::All,
+            Some(EdgesSpec::Flag(true)) => EdgeMode::All,
+            Some(EdgesSpec::Flag(false)) => EdgeMode::None,
+            Some(EdgesSpec::Word(w)) => match w.as_str() {
+                "all" => EdgeMode::All,
+                "bounded" => EdgeMode::Bounded,
+                "none" => EdgeMode::None,
+                other => return Err(format!("edges: {other:?}: all, bounded, none or false")),
+            },
+        })
+    }
 }
 
 /// A number written as a YAML integer or a `"0x…"` / decimal string.
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Clone, Debug)]
 #[serde(untagged)]
-enum Num {
+pub(crate) enum Num {
     Int(i64),
     Str(String),
 }
 
 impl Num {
-    fn get(&self) -> Result<u64, String> {
+    pub(crate) fn get(&self) -> Result<u64, String> {
         match self {
             Num::Int(i) => Ok(*i as u64),
             Num::Str(s) => parse_u64(s),
@@ -244,6 +323,14 @@ struct Arg {
     address: u32,
 }
 
+/// The `min`, `max` and `default` a spec gave a scalar.
+#[derive(Clone, Copy)]
+struct Bounds<'a> {
+    min: Option<&'a Value>,
+    max: Option<&'a Value>,
+    default: Option<&'a Value>,
+}
+
 /// One generated value: a scalar argument, a buffer field, or a buffer with no fields.
 struct Slot {
     arg: usize,
@@ -260,6 +347,8 @@ struct Slot {
     /// A `ptr` field: the argument whose buffer address it holds (set once every argument is known).
     ptr_to: Option<usize>,
     ptr_name: Option<String>,
+    /// A `ptr` field's offset into its target.
+    ptr_at: usize,
 }
 
 fn value_f64(v: &Value) -> Result<f64, String> {
@@ -375,10 +464,10 @@ impl Rng {
 }
 
 impl Slot {
-    fn scalar(arg: usize, offset: usize, kind: Kind, min: Option<&Value>, max: Option<&Value>, default: Option<&Value>, field: Option<String>) -> Result<Slot, String> {
-        let min = min.map(value_f64).transpose()?;
-        let max = max.map(value_f64).transpose()?;
-        let default = match default {
+    fn scalar(arg: usize, offset: usize, kind: Kind, b: Bounds, field: Option<String>, mode: EdgeMode) -> Result<Slot, String> {
+        let min = b.min.map(value_f64).transpose()?;
+        let max = b.max.map(value_f64).transpose()?;
+        let default = match b.default {
             Some(v) => scalar_bytes(kind, v)?,
             None => {
                 let mid = match (min, max) {
@@ -395,19 +484,37 @@ impl Slot {
             }
         };
         let mut edges = edge_bits(kind);
+        if mode == EdgeMode::Bounded {
+            edges.retain(|e| {
+                let mut b = [0u8; 8];
+                b[..e.len()].copy_from_slice(e);
+                let bits = u64::from_le_bytes(b);
+                let v = match kind {
+                    Kind::Int => bits as u32 as i32 as f64,
+                    Kind::U8 | Kind::U16 => bits as f64,
+                    Kind::F32 => f32::from_bits(bits as u32) as f64,
+                    Kind::F64 => f64::from_bits(bits),
+                };
+                !v.is_nan() && min.is_none_or(|lo| v >= lo) && max.is_none_or(|hi| v <= hi)
+            });
+        }
         for bound in [min, max].into_iter().flatten() {
             let b = if kind.is_float() { from_f64(kind, bound) } else { bound as i64 as u64 };
             edges.push(b.to_le_bytes()[..kind.width()].to_vec());
         }
-        Ok(Slot { arg, offset, kind: Some(kind), len: kind.width(), min, max, default, edges, field, ptr_to: None, ptr_name: None })
+        if mode == EdgeMode::None {
+            edges.clear();
+        }
+        Ok(Slot { arg, offset, kind: Some(kind), len: kind.width(), min, max, default, edges, field, ptr_to: None, ptr_name: None, ptr_at: 0 })
     }
 
-    fn raw(arg: usize, len: usize, fill: u8) -> Slot {
-        Slot { arg, offset: 0, kind: None, len, min: None, max: None, default: vec![fill; len], edges: vec![vec![0; len], vec![0xFF; len]], field: None, ptr_to: None, ptr_name: None }
+    fn raw(arg: usize, len: usize, fill: u8, mode: EdgeMode) -> Slot {
+        let edges = if mode == EdgeMode::None { Vec::new() } else { vec![vec![0; len], vec![0xFF; len]] };
+        Slot { arg, offset: 0, kind: None, len, min: None, max: None, default: vec![fill; len], edges, field: None, ptr_to: None, ptr_name: None, ptr_at: 0 }
     }
 
-    fn pointer(arg: usize, offset: usize, field: String, to: String) -> Slot {
-        Slot { arg, offset, kind: Some(Kind::Int), len: 4, min: None, max: None, default: vec![0; 4], edges: Vec::new(), field: Some(field), ptr_to: None, ptr_name: Some(to) }
+    fn pointer(arg: usize, offset: usize, field: String, to: String, at: usize) -> Slot {
+        Slot { arg, offset, kind: Some(Kind::Int), len: 4, min: None, max: None, default: vec![0; 4], edges: Vec::new(), field: Some(field), ptr_to: None, ptr_name: Some(to), ptr_at: at }
     }
 
     fn draw(&self, rng: &mut Rng) -> Vec<u8> {
@@ -519,13 +626,13 @@ fn plan(spec: &Spec) -> Result<Plan, String> {
             return Err(format!("arg {}: size and fields belong to buffer kinds", a.name));
         }
         match kind {
-            ArgKind::Scalar(k) => slots.push(Slot::scalar(i, 0, k, a.min.as_ref(), a.max.as_ref(), a.default.as_ref(), None)?),
+            ArgKind::Scalar(k) => slots.push(Slot::scalar(i, 0, k, Bounds { min: a.min.as_ref(), max: a.max.as_ref(), default: a.default.as_ref() }, None, EdgesSpec::mode(&a.edges)?)?),
             ArgKind::Out => {
                 if !a.fields.is_empty() {
                     return Err(format!("arg {}: an out buffer has no input fields", a.name));
                 }
             }
-            _ if a.fields.is_empty() => slots.push(Slot::raw(i, size, fill)),
+            _ if a.fields.is_empty() => slots.push(Slot::raw(i, size, fill, EdgesSpec::mode(&a.edges)?)),
             _ => {
                 for f in &a.fields {
                     if f.kind == "ptr" {
@@ -533,14 +640,17 @@ fn plan(spec: &Spec) -> Result<Plan, String> {
                         if f.offset + 4 > size {
                             return Err(format!("arg {}: field {} runs past the {size}-byte buffer", a.name, f.name));
                         }
-                        slots.push(Slot::pointer(i, f.offset, f.name.clone(), to));
+                        slots.push(Slot::pointer(i, f.offset, f.name.clone(), to, f.at.unwrap_or(0)));
                         continue;
+                    }
+                    if f.at.is_some() {
+                        return Err(format!("arg {}: field {}: `at` belongs to ptr fields", a.name, f.name));
                     }
                     let k = Kind::parse(&f.kind)?;
                     if f.offset + k.width() > size {
                         return Err(format!("arg {}: field {} runs past the {size}-byte buffer", a.name, f.name));
                     }
-                    slots.push(Slot::scalar(i, f.offset, k, f.min.as_ref(), f.max.as_ref(), f.default.as_ref(), Some(f.name.clone()))?);
+                    slots.push(Slot::scalar(i, f.offset, k, Bounds { min: f.min.as_ref(), max: f.max.as_ref(), default: f.default.as_ref() }, Some(f.name.clone()), EdgesSpec::mode(&f.edges)?)?);
                 }
             }
         }
@@ -557,6 +667,9 @@ fn plan(spec: &Spec) -> Result<Plan, String> {
             let target = args.iter().position(|a| a.name == name).ok_or_else(|| format!("ptr field points to {name:?}: no such argument"))?;
             if matches!(args[target].kind, ArgKind::Scalar(_) | ArgKind::Global) {
                 return Err(format!("ptr field points to {name:?}, which has no pool address"));
+            }
+            if slot.ptr_at > args[target].size {
+                return Err(format!("ptr field points {} bytes into {name:?}, which has {} bytes", slot.ptr_at, args[target].size));
             }
             slot.ptr_to = Some(target);
         }
@@ -747,7 +860,10 @@ fn buffer_bytes(plan: &Plan, ai: usize, values: &Case, addr: &[u32]) -> Vec<u8> 
     let mut b = vec![a.fill; a.size];
     for (si, s) in plan.slots.iter().enumerate().filter(|(_, s)| s.arg == ai) {
         match s.ptr_to {
-            Some(t) => b[s.offset..s.offset + 4].copy_from_slice(&addr[t].to_le_bytes()),
+            Some(t) => {
+                let to = if addr[t] == 0 { 0 } else { addr[t] + s.ptr_at as u32 };
+                b[s.offset..s.offset + 4].copy_from_slice(&to.to_le_bytes())
+            }
             None => b[s.offset..s.offset + s.len].copy_from_slice(&values[si]),
         }
     }
@@ -759,7 +875,7 @@ fn sanitize(s: &str) -> String {
 }
 
 /// Run one case and format its row.
-fn run_case(plan: &Plan, machine: &mut Machine, index: usize, ex: &Explicit) -> Result<String, String> {
+fn run_case(plan: &Plan, machine: &mut Machine, index: usize, ex: &Explicit) -> Result<(String, Vec<String>, Vec<Mark>), String> {
     let regs = register_args(plan.convention, &plan.args);
     let mut reg_values = Vec::new();
     let mut stack = Vec::new();
@@ -842,7 +958,7 @@ fn run_case(plan: &Plan, machine: &mut Machine, index: usize, ex: &Explicit) -> 
     let (end, detail) = classify(plan, &run);
     let outputs = if matches!(end, End::Returned | End::BadStack) { outputs(plan, &run) } else { "-".to_string() };
     let inputs = if inputs.is_empty() { "-".to_string() } else { inputs.join(",") };
-    Ok(format!("{index}\t{}\t{}\t{inputs}\t{outputs}\n", end.name(), sanitize(&detail)))
+    Ok((format!("{index}\t{}\t{}\t{inputs}\t{outputs}\n", end.name(), sanitize(&detail)), run.via, run.marks))
 }
 
 fn classify(plan: &Plan, run: &Run) -> (End, String) {
@@ -888,7 +1004,7 @@ fn sha256_hex(b: &[u8]) -> String {
 }
 
 /// Everything `fn-vectors` writes, for a spec's text; the image comes from `default_image` unless the spec names one.
-pub fn vectors_text(spec_text: &str, spec_dir: &Path, default_image: Option<&Path>) -> Result<(String, Counts), String> {
+pub fn vectors_text(spec_text: &str, spec_dir: &Path, default_image: Option<&Path>, dump: Option<&Path>) -> Result<(String, Counts), String> {
     let spec: Spec = serde_norway::from_str(spec_text).map_err(|e| format!("spec: {e}"))?;
     let (image_path, layout): (PathBuf, String) = match (&spec.image, default_image) {
         (Some(i), _) => (spec_dir.join(&i.path), i.layout.clone().unwrap_or_else(|| "pe".into())),
@@ -901,25 +1017,25 @@ pub fn vectors_text(spec_text: &str, spec_dir: &Path, default_image: Option<&Pat
         "raw" => MappedImage::raw(0x0040_0000, &image_bytes),
         other => return Err(format!("image layout {other:?}: pe or raw")),
     };
-    vectors_for(&spec, spec_text, &image, &sha256_hex(&image_bytes), &layout)
+    vectors_for(&spec, spec_text, &image, &sha256_hex(&image_bytes), &layout, &Ctx { spec_dir, dump })
 }
 
 /// The vectors file for a spec's text on a machine the caller already built (the image comes from the machine;
 /// `image_sha` and `layout` only go in the header). `fn-spec` runs its drafts through this.
-pub(crate) fn vectors_on(spec_text: &str, machine: &mut Machine, image_sha: &str, layout: &str) -> Result<(String, Counts), String> {
+pub(crate) fn vectors_on(spec_text: &str, machine: &mut Machine, image_sha: &str, layout: &str, ctx: &Ctx) -> Result<(String, Counts), String> {
     let spec: Spec = serde_norway::from_str(spec_text).map_err(|e| format!("spec: {e}"))?;
     let plan = plan(&spec)?;
-    text_for(&spec, spec_text, &plan, machine, image_sha, layout)
+    text_for(&spec, spec_text, &plan, machine, image_sha, layout, ctx)
 }
 
 pub(crate) fn sha256_of(b: &[u8]) -> String {
     sha256_hex(b)
 }
 
-fn vectors_for(spec: &Spec, spec_text: &str, image: &MappedImage, image_sha: &str, layout: &str) -> Result<(String, Counts), String> {
+fn vectors_for(spec: &Spec, spec_text: &str, image: &MappedImage, image_sha: &str, layout: &str, ctx: &Ctx) -> Result<(String, Counts), String> {
     let plan = plan(spec)?;
     let mut machine = Machine::new(image)?;
-    text_for(spec, spec_text, &plan, &mut machine, image_sha, layout)
+    text_for(spec, spec_text, &plan, &mut machine, image_sha, layout, ctx)
 }
 
 /// How many cases ended each way.
@@ -932,7 +1048,19 @@ pub struct Counts {
     pub limit: usize,
 }
 
-fn text_for(spec: &Spec, spec_text: &str, plan: &Plan, machine: &mut Machine, image_sha: &str, layout: &str) -> Result<(String, Counts), String> {
+fn text_for(spec: &Spec, spec_text: &str, plan: &Plan, machine: &mut Machine, image_sha: &str, layout: &str, ctx: &Ctx) -> Result<(String, Counts), String> {
+    let facts_imports: Vec<(u32, u32, String)> = machine.import_table();
+    let facts = ImageFacts { imports: &facts_imports, securom: machine.securom() };
+    let services = crate::fn_services::build(&spec.service_keys(), &facts, ctx)?;
+    let services_header = services.as_ref().map(|s| s.header.clone()).unwrap_or_default();
+    machine.configure(services)?;
+    machine.enable_marks()?;
+    let result = text_inner(spec, spec_text, plan, machine, image_sha, layout, &services_header);
+    machine.configure(None)?;
+    result
+}
+
+fn text_inner(spec: &Spec, spec_text: &str, plan: &Plan, machine: &mut Machine, image_sha: &str, layout: &str, services_header: &[String]) -> Result<(String, Counts), String> {
     let mut cases: Vec<Explicit> = Vec::new();
     for (n, row) in spec.cases.iter().enumerate() {
         cases.push(explicit(plan, row, n)?);
@@ -975,8 +1103,11 @@ fn text_for(spec: &Spec, spec_text: &str, plan: &Plan, machine: &mut Machine, im
     out.push_str(&format!("# convention: {}\n# pops: {}\n# fpu_cw: 0x{:04x}\n# mxcsr: 0x{:04x}\n", spec.convention, plan.pops, plan.control_word, plan.mxcsr));
     out.push_str(&format!("# args: {}\n# captures: {}\n# cases: {}\n", arg_list.join(","), spec.capture.join(","), cases.len()));
     let mut counts = Counts::default();
+    let mut rows = String::new();
+    let mut via: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+    let mut nan: BTreeMap<String, Vec<u32>> = BTreeMap::new();
     for (i, c) in cases.iter().enumerate() {
-        let row = run_case(plan, machine, i, c)?;
+        let (row, case_via, marks) = run_case(plan, machine, i, c)?;
         let end = row.split('\t').nth(1).unwrap_or("");
         match End::parse(end)? {
             End::Returned => counts.returned += 1,
@@ -985,8 +1116,24 @@ fn text_for(spec: &Spec, spec_text: &str, plan: &Plan, machine: &mut Machine, im
             End::Left => counts.left += 1,
             End::Limit => counts.limit += 1,
         }
-        out.push_str(&row);
+        for v in case_via {
+            via.entry(sanitize(&v)).or_default().push(i as u32);
+        }
+        for m in marks {
+            nan.entry(format!("{}@0x{:08x}", m.kind.name(), m.at)).or_default().push(i as u32);
+        }
+        rows.push_str(&row);
     }
+    for h in services_header {
+        out.push_str(&format!("# {h}\n"));
+    }
+    for (what, list) in &via {
+        out.push_str(&format!("# via: {} | {what}\n", case_list(list)));
+    }
+    for (what, list) in &nan {
+        out.push_str(&format!("# nan: {} | {what}\n", case_list(list)));
+    }
+    out.push_str(&rows);
     Ok((out, counts))
 }
 
@@ -995,10 +1142,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut spec_path = None;
     let mut image = None;
     let mut out = None;
+    let mut dump = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--image" => image = Some(PathBuf::from(it.next().ok_or("--image needs a path")?)),
+            "--dump" => dump = Some(PathBuf::from(it.next().ok_or("--dump needs a path")?)),
             "--out" => out = Some(PathBuf::from(it.next().ok_or("--out needs a path")?)),
             s if s.starts_with("--") => return Err(format!("no option {s}; {USAGE}")),
             s if spec_path.is_none() => spec_path = Some(PathBuf::from(s)),
@@ -1009,7 +1158,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let spec_text = std::fs::read_to_string(&spec_path).map_err(|e| format!("read {}: {e}", spec_path.display()))?;
     let dir = spec_path.parent().map(Path::to_path_buf).unwrap_or_default();
     let started = std::time::Instant::now();
-    let (text, counts) = vectors_text(&spec_text, &dir, image.as_deref())?;
+    let (text, counts) = vectors_text(&spec_text, &dir, image.as_deref(), dump.as_deref())?;
     let elapsed = started.elapsed();
     match out {
         Some(p) => std::fs::write(&p, &text).map_err(|e| format!("write {}: {e}", p.display()))?,
@@ -1026,11 +1175,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::fn_emu::fixture;
-    use mercs2_formats::fn_vectors::Vectors;
+    use mercs2_formats::fn_vectors::{MarkKind, Vectors};
 
     fn run_spec(text: &str) -> (String, Counts) {
         let spec: Spec = serde_norway::from_str(text).expect("spec");
-        vectors_for(&spec, text, &fixture::image(), "00", "raw").expect("vectors")
+        vectors_for(&spec, text, &fixture::image(), "00", "raw", &Ctx { spec_dir: Path::new("."), dump: None }).expect("vectors")
     }
 
     const ADD: &str = "function: 0x00401000\nconvention: cdecl\nfpu_cw: 0x027F\nargs: [{name: a, kind: int}, {name: b, kind: int}]\ncapture: [eax]\ncases: [[40, 2], [-1, 1]]\ngenerate: {seed: 5, count: 20}\n";
@@ -1126,6 +1275,163 @@ mod tests {
         let (t, c) = run_spec(ptr);
         assert_eq!(c.returned, 1, "{t}");
         assert_eq!(Vectors::parse(&t).unwrap().cases[0].output_u32(0), 0x0E00_0210, "the heap object sits after the 8-byte object, 0x100 and an alignment on: {t}");
+    }
+
+    fn spec_at(function: u32, extra: &str, args: &str, capture: &str, cases: &str) -> String {
+        format!("function: 0x{function:08x}\nconvention: cdecl\nfpu_cw: 0x027F\n{extra}args: [{args}]\ncapture: [{capture}]\ncases: {cases}\n")
+    }
+
+    #[test]
+    fn a_call_through_a_modelled_import_returns_and_the_row_says_so() {
+        use crate::fn_emu::fixture::*;
+        let plain = spec_at(CS_CALL, "", "", "eax", "[[]]");
+        let (t, c) = run_spec(&plain);
+        assert_eq!((c.left, c.returned), (1, 0), "no services: the call ends the row, named: {t}");
+        assert!(t.contains("KERNEL32.dll!EnterCriticalSection"), "{t}");
+        let with = spec_at(CS_CALL, "imports: [EnterCriticalSection]\n", "", "eax", "[[]]");
+        let (t, c) = run_spec(&with);
+        assert_eq!((c.left, c.returned), (0, 1), "{t}");
+        let v = Vectors::parse(&t).unwrap();
+        assert_eq!(v.cases[0].output_u32(0), 0);
+        assert_eq!(v.header("imports"), Some("EnterCriticalSection=model"));
+        assert_eq!(v.via(0), vec!["EnterCriticalSectionx1"], "{t}");
+    }
+
+    #[test]
+    fn an_import_without_a_model_still_ends_the_row_named_and_an_unknown_model_is_refused() {
+        use crate::fn_emu::fixture::*;
+        let (t, c) = run_spec(&spec_at(LEAVE, "imports: auto\n", "", "eax", "[[]]"));
+        assert_eq!(c.left, 1, "{t}");
+        assert!(t.contains("kernel32.dll!Sleep"), "{t}");
+        let spec: Spec = serde_norway::from_str(&spec_at(CS_CALL, "imports: [Sleep]\n", "", "eax", "[[]]")).unwrap();
+        let err = vectors_for(&spec, "x", &fixture::image(), "00", "raw", &Ctx { spec_dir: Path::new("."), dump: None }).expect_err("refused");
+        assert!(err.contains("no model for \"Sleep\""), "{err}");
+    }
+
+    #[test]
+    fn the_thread_block_serves_tls_slots_and_fs_and_the_row_records_the_read() {
+        use crate::fn_emu::fixture::*;
+        let t = spec_at(TLS_CALL, "imports: [TlsGetValue]\nthread: {tls_slots: {3: 0x1234}}\n", "", "eax", "[[]]");
+        let (text, _) = run_spec(&t);
+        let v = Vectors::parse(&text).unwrap();
+        assert_eq!(v.cases[0].output_u32(0), 0x1234, "{text}");
+        assert!(v.via(0).contains(&"TlsGetValue(3)"), "{text}");
+        let fs = spec_at(FS_READ, "", "", "eax", "[[]]");
+        let (text, c) = run_spec(&fs);
+        assert_eq!(c.fault, 1, "without a thread block fs:[0x18] is a fault: {text}");
+        let fs = spec_at(FS_READ, "thread: {}\n", "", "eax", "[[]]");
+        let (text, c) = run_spec(&fs);
+        assert_eq!(c.returned, 1, "{text}");
+        let v = Vectors::parse(&text).unwrap();
+        assert_eq!(v.cases[0].output_u32(0), crate::fn_services::TEB_BASE, "fs:[0x18] is the block's own address");
+        assert!(v.via(0).contains(&"read teb+0x18 (4B)"), "{text}");
+    }
+
+    #[test]
+    fn memset_is_a_model_that_writes_only_the_cases_buffers() {
+        use crate::fn_emu::fixture::*;
+        let spec = |size: usize| spec_at(MEMSET_CALL, "imports: [memset]\n", &format!("{{name: p, kind: out, size: {size}, fill: 0x11}}"), "\"out:p\"", "[[]]");
+        let (text, c) = run_spec(&spec(8));
+        assert_eq!(c.returned, 1, "{text}");
+        assert_eq!(Vectors::parse(&text).unwrap().cases[0].outputs[0], [0xAB, 0xAB, 0xAB, 0xAB, 0x11, 0x11, 0x11, 0x11]);
+        let (text, c) = run_spec(&spec(2));
+        assert_eq!(c.fault, 1, "a write past the 2-byte buffer is a fault: {text}");
+        assert!(text.contains("memset: write 4B outside the argument buffers"), "{text}");
+    }
+
+    #[test]
+    fn the_bump_allocator_hands_out_blocks_and_the_row_lists_them() {
+        use crate::fn_emu::fixture::*;
+        let extra = format!("allocator: {{kind: bump, entries: [{{at: 0x{ALLOC_FN:08x}, op: alloc, size: \"stack:0\"}}]}}\n");
+        let (text, c) = run_spec(&spec_at(ALLOC_CALL, &extra, "", "eax", "[[]]"));
+        assert_eq!(c.returned, 1, "{text}");
+        let v = Vectors::parse(&text).unwrap();
+        assert_eq!(v.cases[0].output_u32(0), 0x1122_3344);
+        assert!(v.via(0).iter().any(|s| s.starts_with("block 0x0C000000+16")), "{:?}", v.via(0));
+        assert_eq!(v.header("imports"), Some(format!("0x{ALLOC_FN:08x}=bump-alloc").as_str()));
+    }
+
+    #[test]
+    fn edges_can_stay_inside_bounds_or_be_left_out_and_a_pointer_can_point_into_a_buffer() {
+        use crate::fn_emu::fixture::*;
+        let ints = |edge: &str| {
+            let text = format!("function: 0x{ADD:08x}\nconvention: cdecl\nfpu_cw: 0x027F\nargs: [{{name: a, kind: int, min: 0, max: 8{edge}}}, {{name: b, kind: int}}]\ncapture: [eax]\ngenerate: {{seed: 1, count: 0}}\n");
+            let v = Vectors::parse(&run_spec(&text).0).unwrap();
+            v.cases.iter().map(|c| c.input_u32(0) as i32).collect::<Vec<i32>>()
+        };
+        let all = ints("");
+        assert!(all.contains(&i32::MIN) && all.contains(&-1), "today's behaviour is kept: {all:?}");
+        let bounded = ints(", edges: bounded");
+        assert!(bounded.iter().all(|a| (0..=8).contains(a)), "{bounded:?}");
+        assert!(bounded.contains(&0) && bounded.contains(&1) && bounded.contains(&8), "{bounded:?}");
+        let none = ints(", edges: false");
+        assert_eq!(none.iter().filter(|a| **a != 4).count(), 0, "only the default (the middle of 0..8) is left: {none:?}");
+        // a pointer 8 bytes into another buffer
+        let ptr = "function: 0x00401060\nconvention: cdecl\nfpu_cw: 0x027F\nargs: [{name: obj, kind: in, size: 8, fields: [{name: p, offset: 0, kind: ptr, to: heap, at: 8}]}, {name: heap, kind: heap, size: 16, fill: 0x5A}]\ncapture: [eax]\ncases: [{}]\n";
+        let (t, c) = run_spec(ptr);
+        assert_eq!(c.returned, 1, "{t}");
+        assert_eq!(Vectors::parse(&t).unwrap().cases[0].output_u32(0), 0x0E00_0210 + 8, "the dword read is the pointer, 8 bytes into the heap object: {t}");
+    }
+
+    #[test]
+    fn the_three_places_the_emulator_is_not_the_processor_are_marked() {
+        use crate::fn_emu::fixture::*;
+        let (text, _) = run_spec(&spec_at(FLD_LOAD, "", "{name: a, kind: f32}", "st0", "[[\"0x7FA00000\"], [\"0x7FC00000\"]]"));
+        let v = Vectors::parse(&text).unwrap();
+        assert_eq!(v.marks(0), vec![Mark { kind: MarkKind::X87SignallingLoad, at: FLD_LOAD }], "{text}");
+        assert!(v.is_evidence(1), "a quiet NaN is loaded as it is: {text}");
+        let sse = spec_at(SSE_ADD, "", "{name: a, kind: f32}, {name: b, kind: f32}", "xmm0_lo32", "[[\"0x7FC00001\", \"0x7FC00002\"], [\"0x7FC00001\", \"0x7FC00001\"], [1.0, 2.0]]");
+        let v = Vectors::parse(&run_spec(&sse).0).unwrap();
+        assert_eq!(v.marks(0), vec![Mark { kind: MarkKind::SseTwoNans, at: SSE_ADD + 6 }]);
+        assert!(v.is_evidence(1) && v.is_evidence(2));
+        let tie = spec_at(X87_ADD, "", "{name: a, kind: f32}, {name: b, kind: f32}", "st0", "[[\"0x7FC00001\", \"0xFFC00001\"], [\"0x7FC00001\", \"0x7FC00002\"]]");
+        let v = Vectors::parse(&run_spec(&tie).0).unwrap();
+        assert_eq!(v.marks(0), vec![Mark { kind: MarkKind::X87NanTie, at: X87_ADD + 4 }]);
+        assert!(v.is_evidence(1));
+    }
+
+    /// Tests on the retail exe and a memory dump: run with `--features retail`; a missing file fails the test.
+    #[cfg(feature = "retail")]
+    mod retail {
+        use super::*;
+
+        fn root() -> PathBuf {
+            let mut d = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            loop {
+                if d.join("game-files/canonical/dumps/mercs2_unpacked.exe").is_file() {
+                    return d;
+                }
+                assert!(d.pop(), "no game-files/canonical/dumps/mercs2_unpacked.exe above the crate");
+            }
+        }
+
+        fn run_real(spec: &str) -> (String, Counts) {
+            let root = root();
+            let dump = root.join("game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp");
+            assert!(dump.is_file(), "{} is missing", dump.display());
+            std::env::set_current_dir(&root).unwrap();
+            vectors_text(spec, &root, Some(&root.join("game-files/canonical/dumps/mercs2_unpacked.exe")), Some(&dump)).expect("vectors")
+        }
+
+        #[test]
+        fn a_securom_slot_is_resolved_from_the_dump_and_the_row_names_it() {
+            let spec = "function: 0x00401000\nconvention: cdecl\nfpu_cw: 0x027F\nslots: auto\nargs: [{name: a, kind: int}]\ncapture: [eax]\ncases: [[1]]\n";
+            let (t, _) = run_real(spec);
+            let v = Vectors::parse(&t).unwrap();
+            assert!(v.via(0).iter().any(|s| s.starts_with("slot 0x0245E52C -> 0x004FBA90")), "{t}");
+        }
+
+        #[test]
+        fn the_c_runtime_sqrt_and_d3dx_run_as_the_dumps_own_code() {
+            let sqrt = "function: 0x0087C1C0\nconvention: thiscall\npops: 8\nfpu_cw: 0x027F\nlibraries: [msvcr80.dll]\nimports: auto\nargs: [{name: from, kind: in, size: 12}, {name: to, kind: in, size: 12}, {name: out, kind: out, reg: ecx, size: 16}]\ncapture: [\"out:out\"]\ncases:\n  - {from: \"0000803f0000000000000000\", to: \"000000000000803f00000000\"}\n";
+            let (t, c) = run_real(&sqrt);
+            assert_eq!(c.returned, 1, "{t}");
+            assert!(Vectors::parse(&t).unwrap().via(0).iter().any(|s| s.starts_with("msvcr80.dll!_CIsqrt")), "{t}");
+            let q = "function: 0x0096BC7C\nconvention: stdcall\nfpu_cw: 0x027F\nlibraries: [d3dx9_36.dll]\nargs: [{name: out, kind: out, size: 16}, {name: q, kind: in, size: 16}]\ncapture: [\"out:out\"]\ncases:\n  - {q: \"00000000000000000000000000000040\"}\n";
+            let (t, c) = run_real(q);
+            assert_eq!(c.returned, 1, "{t}");
+            assert_eq!(Vectors::parse(&t).unwrap().cases[0].outputs[0], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x3F], "the quaternion (0,0,0,2) normalised is (0,0,0,1)");
+        }
     }
 
     #[test]
