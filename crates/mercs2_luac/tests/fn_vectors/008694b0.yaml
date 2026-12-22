@@ -1,0 +1,109 @@
+# FUN_008694B0 (pc-v10, 0x8694B0..0x8695F6): `rehash` (ltable.c:341, static). Convention (PROVEN, disassembly): EAX = Table*, stack: [esp+4] = L, [esp+8] = ek
+# (TValue*); `ret` pops 0. It runs numusearray 0x869050 (EAX = t), numusehash 0x8690C0, its inline countint of ek (an integral number in 1..0x4000000) and
+# computesizes 0x868FF0 as they are, then calls resize 0x8692D0 (EAX = t, stack: L, nasize, nhsize), a recording stub here: the two sizes are all it decides.
+# Table (32-bit): +7 lsizenode, +0xC array, +0x10 node vector, +0x1C sizearray. Node 0x14 bytes: value (word, tag), key word +8, key tag +0xC, next +0x10.
+# Every case's hash part is either empty (the dummy node vector 0xB92294, lsizenode 0: `dummy` cases) or has a key in each of its nodes, so that the
+# vendored table built from the same case must rehash when ek is inserted.
+# Branches / the cases that reach each (order below): empty table with ek 1, 2, 3, 0, -1, 1.5, 2^26, past 2^26, a boolean; an array part full, with holes,
+# all nil; hash keys that move into a new array part; non-integral, negative and huge number keys in the hash; a node whose value is nil (not counted).
+function: 0x008694b0
+name: fn_008694b0
+convention: cdecl
+fpu_cw: 0x027F
+poke: [{address: 0x00b9b690, bytes: "00000000"}]
+stubs:
+  - name: resize
+    convention: cdecl
+    args: [{name: t, reg: eax}, {name: L}, {name: nasize}, {name: nhsize}]
+    returns: 0
+    at: 0x008692d0
+args:
+  - name: tab
+    kind: in
+    reg: eax
+    size: 0x40
+    fields:
+      - {name: lsize, offset: 7, kind: u8, default: 0, edges: none}
+      - {name: arr, offset: 0xc, kind: ptr, to: arr}
+      # a plain word, so that a case can put the dummy node vector there (a `ptr` field keeps its target); `nodes` is at 0x0E000490
+      - {name: node, offset: 0x10, kind: int, default: "0x0e000490", edges: none}
+      - {name: sizearray, offset: 0x1c, kind: int, default: 0, edges: none}
+  - {name: L, kind: int, default: "0x1234", edges: none}
+  - name: ek
+    kind: in
+    size: 8
+    fields:
+      - {name: w, offset: 0, kind: int, default: "0x3f800000", edges: none}
+      - {name: t, offset: 4, kind: int, default: 3, edges: none}
+  - name: arr
+    kind: in
+    size: 0x40
+    fields:
+      - {name: a0, offset: 4, kind: int, default: 3, edges: none}
+      - {name: a1, offset: 12, kind: int, default: 3, edges: none}
+      - {name: a2, offset: 20, kind: int, default: 3, edges: none}
+      - {name: a3, offset: 28, kind: int, default: 3, edges: none}
+      - {name: a4, offset: 36, kind: int, default: 3, edges: none}
+      - {name: a5, offset: 44, kind: int, default: 3, edges: none}
+      - {name: a6, offset: 52, kind: int, default: 3, edges: none}
+      - {name: a7, offset: 60, kind: int, default: 3, edges: none}
+  - name: nodes
+    kind: in
+    size: 0xa0
+    fields:
+      - {name: v0t, offset: 4, kind: int, default: 3, edges: none}
+      - {name: k0, offset: 8, kind: int, default: 0, edges: none}
+      - {name: t0, offset: 12, kind: int, default: 3, edges: none}
+      - {name: v1t, offset: 24, kind: int, default: 3, edges: none}
+      - {name: k1, offset: 28, kind: int, default: 0, edges: none}
+      - {name: t1, offset: 32, kind: int, default: 3, edges: none}
+      - {name: v2t, offset: 44, kind: int, default: 3, edges: none}
+      - {name: k2, offset: 48, kind: int, default: 0, edges: none}
+      - {name: t2, offset: 52, kind: int, default: 3, edges: none}
+      - {name: v3t, offset: 64, kind: int, default: 3, edges: none}
+      - {name: k3, offset: 68, kind: int, default: 0, edges: none}
+      - {name: t3, offset: 72, kind: int, default: 3, edges: none}
+      - {name: v4t, offset: 84, kind: int, default: 3, edges: none}
+      - {name: k4, offset: 88, kind: int, default: 0, edges: none}
+      - {name: t4, offset: 92, kind: int, default: 3, edges: none}
+      - {name: v5t, offset: 104, kind: int, default: 3, edges: none}
+      - {name: k5, offset: 108, kind: int, default: 0, edges: none}
+      - {name: t5, offset: 112, kind: int, default: 3, edges: none}
+      - {name: v6t, offset: 124, kind: int, default: 3, edges: none}
+      - {name: k6, offset: 128, kind: int, default: 0, edges: none}
+      - {name: t6, offset: 132, kind: int, default: 3, edges: none}
+      - {name: v7t, offset: 144, kind: int, default: 3, edges: none}
+      - {name: k7, offset: 148, kind: int, default: 0, edges: none}
+      - {name: t7, offset: 152, kind: int, default: 3, edges: none}
+capture: [calls]
+cases:
+  # empty table (dummy node vector): ek 1.0, 2.0, 3.0, 0.0, -1.0, 1.5, 2^26, 2^26 + 8, a boolean
+  - {tab: {node: "0x00b92294"}, ek: {w: "0x3f800000"}}
+  - {tab: {node: "0x00b92294"}, ek: {w: "0x40000000"}}
+  - {tab: {node: "0x00b92294"}, ek: {w: "0x40400000"}}
+  - {tab: {node: "0x00b92294"}, ek: {w: 0}}
+  - {tab: {node: "0x00b92294"}, ek: {w: "0xbf800000"}}
+  - {tab: {node: "0x00b92294"}, ek: {w: "0x3fc00000"}}
+  - {tab: {node: "0x00b92294"}, ek: {w: "0x4c800000"}}
+  - {tab: {node: "0x00b92294"}, ek: {w: "0x4c800001"}}
+  - {tab: {node: "0x00b92294"}, ek: {w: 1, t: 1}}
+  # array part only: full (ek 5), full of 8 (ek 9), holes, all nil, one slot in use
+  - {tab: {node: "0x00b92294", sizearray: 4}, ek: {w: "0x40a00000"}}
+  - {tab: {node: "0x00b92294", sizearray: 8}, ek: {w: "0x41100000"}}
+  - {tab: {node: "0x00b92294", sizearray: 4}, arr: {a1: 0, a2: 0}, ek: {w: "0x40a00000"}}
+  - {tab: {node: "0x00b92294", sizearray: 8}, arr: {a0: 0, a1: 0, a2: 0, a3: 0, a4: 0, a5: 0, a6: 0, a7: 0}, ek: {w: 1, t: 1}}
+  - {tab: {node: "0x00b92294", sizearray: 8}, arr: {a1: 0, a2: 0, a3: 0, a4: 0, a5: 0, a6: 0, a7: 0}, ek: {w: 1, t: 1}}
+  - {tab: {node: "0x00b92294", sizearray: 5}, arr: {a0: 0, a2: 0}, ek: {w: "0x41200000"}}
+  - {tab: {node: "0x00b92294", sizearray: 7}, ek: {w: "0x41000000"}}
+  # four nodes: integer keys 1..4 (ek 5 and ek 9); 5..8 next to an array of 4; non-integral / negative / huge / 2^26 keys
+  - {tab: {lsize: 2}, nodes: {k0: "0x3f800000", k1: "0x40000000", k2: "0x40400000", k3: "0x40800000"}, ek: {w: "0x40a00000"}}
+  - {tab: {lsize: 2}, nodes: {k0: "0x3f800000", k1: "0x40000000", k2: "0x40400000", k3: "0x40800000"}, ek: {w: "0x41100000"}}
+  - {tab: {lsize: 2, sizearray: 4}, nodes: {k0: "0x40a00000", k1: "0x40c00000", k2: "0x40e00000", k3: "0x41000000"}, ek: {w: "0x41100000"}}
+  - {tab: {lsize: 2, sizearray: 2}, nodes: {k0: "0x3fc00000", k1: "0xbf800000", k2: "0x501502f9", k3: "0x4c800000"}, ek: {w: "0x40400000"}}
+  - {tab: {lsize: 2}, nodes: {k0: "0x3f800000", t1: 1, k1: 1, t2: 2, k2: "0x1000", k3: "0x42c80000"}, ek: {w: "0x40000000"}}
+  # eight nodes: keys 1..8, and 2..16 by twos
+  - {tab: {lsize: 3}, nodes: {k0: "0x3f800000", k1: "0x40000000", k2: "0x40400000", k3: "0x40800000", k4: "0x40a00000", k5: "0x40c00000", k6: "0x40e00000", k7: "0x41000000"}, ek: {w: "0x41100000"}}
+  - {tab: {lsize: 3}, nodes: {k0: "0x40000000", k1: "0x40800000", k2: "0x40c00000", k3: "0x41000000", k4: "0x41200000", k5: "0x41400000", k6: "0x41600000", k7: "0x41800000"}, ek: {w: "0x3f800000"}}
+  # a node whose value is nil is not counted: two nodes, the second one's key dead
+  - {tab: {lsize: 1}, nodes: {k0: "0x3f800000", k1: "0x40000000", v1t: 0}, ek: {w: "0x40400000"}}
+  - {tab: {lsize: 1}, nodes: {k0: "0x40000000", k1: "0x40400000", v1t: 0}, ek: {w: "0x3f800000"}}
