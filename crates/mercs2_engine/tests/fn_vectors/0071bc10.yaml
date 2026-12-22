@@ -1,0 +1,16 @@
+name: "human camera block interpolate between the lo, mid and hi tables, 0x71BC10 (interpolate, human_camera.rs:134)"
+function: 0x0071bc10
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: xmm0 = s (f32); eax, edx, esi = three 8-float blocks (lo, mid, hi as the exe's order is found by the rows);
+# [esp+4] = the out pointer (8 floats, written at +0..+0x1C). Globals read (constants in the image's .rdata): [0xB9B664]
+# 1.0, [0xBBB99C] 0.5, [0xB92874] (the scale of the clamp), [0xB9776C]. Returns with ret 0 (pops nothing).
+args:
+  - {name: s, kind: f32, reg: xmm0, min: -2, max: 2}
+  - {name: a, kind: in, size: 32, reg: eax}
+  - {name: b, kind: in, size: 32, reg: edx}
+  - {name: c, kind: in, size: 32, reg: esi}
+  - {name: out, kind: out, size: 32}
+capture: ["out:out"]
+generate: {seed: 3, count: 400, edges: true}
