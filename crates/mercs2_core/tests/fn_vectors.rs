@@ -383,3 +383,39 @@ fn fn_00516b10_quantize() {
         assert_eq!(exe_word >> 14, u16::from(q.yhi), "case {} yhi", c.index);
     }
 }
+
+/// `0x516020`, the tail of `HibernationGrid::step` (`FUN_00516020`): this frame's viewers become last frame's. The exe copies
+/// the four viewer positions (twelve bytes each, `0x179C800`) and their four active bytes (`0x179C830`) raw to `0x179C834`
+/// and `0x179C864`. The port keeps last frame's viewers as `Option` positions, `Some` where the active byte is nonzero, so the
+/// check is: the exe copied every byte, and the port's previous position is the exe's copy bit for bit for each active viewer.
+/// The port has `None` for an inactive viewer; the exe's raw position of an inactive viewer is not kept (see the doc on `step`).
+#[test]
+fn fn_00516020_remember_viewers() {
+    use mercs2_core::hibernation::{HibernationGrid, HibernationScale, Viewer, MAX_VIEWERS};
+    let v = load(include_str!("fn_vectors/00516020.vec"), "0x00516020");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (102, 0));
+    for c in ok {
+        let table = &c.inputs[0][..52];
+        let copy = &c.outputs[0];
+        assert_eq!(copy[..48], table[..48], "case {} the four positions are copied raw", c.index);
+        assert_eq!(copy[48..], table[48..], "case {} the four active bytes are copied raw", c.index);
+        let viewers: [Option<Viewer>; MAX_VIEWERS] = std::array::from_fn(|i| {
+            (table[48 + i] != 0).then(|| Viewer { position: [0usize, 4, 8].map(|o| f32::from_bits(word(table, 12 * i + o))), local: false })
+        });
+        let mut g = HibernationGrid::new(HibernationScale::new(1.0, 0.0));
+        g.set_viewers(viewers);
+        g.step();
+        for (i, prev) in g.previous().iter().enumerate() {
+            match prev {
+                Some(p) => {
+                    assert_ne!(table[48 + i], 0, "case {} viewer {i}: the port keeps an active viewer only", c.index);
+                    for (k, x) in p.iter().enumerate() {
+                        assert_eq!(x.to_bits(), word(copy, 12 * i + 4 * k), "case {} viewer {i} position {k}", c.index);
+                    }
+                }
+                None => assert_eq!(table[48 + i], 0, "case {} viewer {i}: the port has None only where the exe's active byte is zero", c.index),
+            }
+        }
+    }
+}
