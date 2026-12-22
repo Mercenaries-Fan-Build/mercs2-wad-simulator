@@ -1,0 +1,115 @@
+# 0x004B07D0, the renderer's cache pass: stack = the renderer, ret 4. Reads [this+0x6D098] (a pointer to the anchor's link, the
+# word +4 of the anchor object), walks the circular list from the anchor's next (node = link - 4, the link's next at node+8, NULL
+# or the anchor ends it): node+0x1C += 1; when [node+0x24] and [node+0xC] are non-zero, the word [[node+0x24]]+0xC (0 when
+# [[node+0x24]] is zero) is added to a total and, when the new age is above 5 (unsigned), the age competes for "greatest" (signed,
+# strictly greater). When the total is above 0x4E20 (unsigned) and there is a winner, vtable slot +0x38 of the renderer runs with
+# ([node+0xC], [node+0x10]) and the two words at [node+0xC] are zeroed. Then when [0x144EE04] is non-zero its vtable slot +0x38 runs
+# with (0x144EE04, 1), and [0x144EE04], [0x144EE08] are zeroed.
+# The renderer is the dump's live instance 0x21CAB2C0; its own vtable 0xBAD188 is kept, so slot +0x38 is the exe's 0x4AFC60, which
+# calls the held object's first vtable entry (a recording stub) with 1.
+# All structures are dump windows, one page each, inside the renderer's own captured memory, so pointers are literal words: anchor
+# link 0x21CAC000, nodes 0x21CAD000/E000/F000, holders 0x21CB0000/1000/2000, buffers 0x21CB3000 -> 0x21CB4000, held objects
+# 0x21CB5000 with vtable 0x21CB6000, the pending object 0x21CB7000 with vtable 0x21CB8000.
+# Branches, by case: default (victim is the third node); total 0x4E20 (kept) and 0x4E21; age 4 (stays young) and 5 (old); age
+# 0x7FFFFFFF (negative as signed) and 0xFFFFFFFF (wraps to 0); a tie (first wins); +0xC NULL; +0x24 NULL; [[+0x24]] NULL; held
+# object NULL (0x4AFC60's empty arm); empty list; [+0x6D098] zero; anchor next zero; a chain ended by NULL; pending NULL.
+function: 0x004b07d0
+name: fn_004b07d0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - {name: dtor, convention: thiscall, args: [{name: this}, {name: flag}], returns: 0}
+  - {name: pend, convention: thiscall, args: [{name: this}, {name: slot}, {name: flag}], returns: 0}
+args:
+  - {name: renderer, kind: int, default: 0x21CAB2C0, min: 0x21CAB2C0, max: 0x21CAB2C0, edges: bounded}
+  - {name: vtword, kind: dump, address: 0x21CAB2C0, size: 4}
+  - {name: anchorp, kind: dump, address: 0x21D18358, size: 4, fields: [{name: link, offset: 0, kind: int, default: 0x21CAC000, min: 0x21CAC000, max: 0x21CAC000, edges: none}]}
+  - {name: anc, kind: dump, address: 0x21CAC000, size: 8, fields: [{name: next, offset: 4, kind: int, default: 0x21CAD004, min: 0x21CAD004, max: 0x21CAD004, edges: none}]}
+  - name: n0
+    kind: dump
+    address: 0x21CAD000
+    size: 0x28
+    fields:
+      - {name: next, offset: 8, kind: int, default: 0x21CAE004, min: 0x21CAE004, max: 0x21CAE004, edges: none}
+      - {name: holder, offset: 0xC, kind: int, default: 0x21CB0000, min: 0x21CB0000, max: 0x21CB0000, edges: none}
+      - {name: key, offset: 0x10, kind: int, default: 0x11, edges: none}
+      - {name: age, offset: 0x1C, kind: int, default: 10, min: 0, max: 100, edges: none}
+      - {name: data, offset: 0x24, kind: int, default: 0x21CB3000, min: 0x21CB3000, max: 0x21CB3000, edges: none}
+  - name: n1
+    kind: dump
+    address: 0x21CAE000
+    size: 0x28
+    fields:
+      - {name: next, offset: 8, kind: int, default: 0x21CAF004, min: 0x21CAF004, max: 0x21CAF004, edges: none}
+      - {name: holder, offset: 0xC, kind: int, default: 0x21CB1000, min: 0x21CB1000, max: 0x21CB1000, edges: none}
+      - {name: key, offset: 0x10, kind: int, default: 0x22, edges: none}
+      - {name: age, offset: 0x1C, kind: int, default: 20, min: 0, max: 100, edges: none}
+      - {name: data, offset: 0x24, kind: int, default: 0x21CB3010, min: 0x21CB3010, max: 0x21CB3010, edges: none}
+  - name: n2
+    kind: dump
+    address: 0x21CAF000
+    size: 0x28
+    fields:
+      - {name: next, offset: 8, kind: int, default: 0x21CAC000, min: 0x21CAC000, max: 0x21CAC000, edges: none}
+      - {name: holder, offset: 0xC, kind: int, default: 0x21CB2000, min: 0x21CB2000, max: 0x21CB2000, edges: none}
+      - {name: key, offset: 0x10, kind: int, default: 0x33, edges: none}
+      - {name: age, offset: 0x1C, kind: int, default: 30, min: 0, max: 100, edges: none}
+      - {name: data, offset: 0x24, kind: int, default: 0x21CB3020, min: 0x21CB3020, max: 0x21CB3020, edges: none}
+  - {name: h0, kind: dump, address: 0x21CB0000, size: 8, fields: [{name: word0, offset: 0, kind: int, default: 0xA0, edges: none}, {name: held, offset: 4, kind: int, default: 0x21CB5000, min: 0x21CB5000, max: 0x21CB5000, edges: none}]}
+  - {name: h1, kind: dump, address: 0x21CB1000, size: 8, fields: [{name: word0, offset: 0, kind: int, default: 0xA1, edges: none}, {name: held, offset: 4, kind: int, default: 0x21CB5010, min: 0x21CB5010, max: 0x21CB5010, edges: none}]}
+  - {name: h2, kind: dump, address: 0x21CB2000, size: 8, fields: [{name: word0, offset: 0, kind: int, default: 0xA2, edges: none}, {name: held, offset: 4, kind: int, default: 0x21CB5020, min: 0x21CB5020, max: 0x21CB5020, edges: none}]}
+  - name: datas
+    kind: dump
+    address: 0x21CB3000
+    size: 0x24
+    fields:
+      - {name: d0, offset: 0, kind: int, default: 0x21CB4000, min: 0x21CB4000, max: 0x21CB4000, edges: none}
+      - {name: d1, offset: 0x10, kind: int, default: 0x21CB4010, min: 0x21CB4010, max: 0x21CB4010, edges: none}
+      - {name: d2, offset: 0x20, kind: int, default: 0x21CB4020, min: 0x21CB4020, max: 0x21CB4020, edges: none}
+  - name: sizes
+    kind: dump
+    address: 0x21CB4000
+    size: 0x30
+    fields:
+      - {name: s0, offset: 0xC, kind: int, default: 10000, min: 0, max: 15000, edges: none}
+      - {name: s1, offset: 0x1C, kind: int, default: 10000, min: 0, max: 15000, edges: none}
+      - {name: s2, offset: 0x2C, kind: int, default: 10000, min: 0, max: 15000, edges: none}
+  - name: objs
+    kind: dump
+    address: 0x21CB5000
+    size: 0x24
+    fields:
+      - {name: v0, offset: 0, kind: int, default: 0x21CB6000, min: 0x21CB6000, max: 0x21CB6000, edges: none}
+      - {name: v1, offset: 0x10, kind: int, default: 0x21CB6000, min: 0x21CB6000, max: 0x21CB6000, edges: none}
+      - {name: v2, offset: 0x20, kind: int, default: 0x21CB6000, min: 0x21CB6000, max: 0x21CB6000, edges: none}
+  - {name: vt, kind: dump, address: 0x21CB6000, size: 4, fields: [{name: slot0, offset: 0, kind: stub, to: dtor}]}
+  - {name: slot, kind: global, address: 0x0144EE04, size: 8, fields: [{name: object, offset: 0, kind: int, default: 0x21CB7000, min: 0x21CB7000, max: 0x21CB7000, edges: none}, {name: word1, offset: 4, kind: int, default: 7, edges: none}]}
+  - {name: pobj, kind: dump, address: 0x21CB7000, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x21CB8000, min: 0x21CB8000, max: 0x21CB8000, edges: none}]}
+  - {name: pvt, kind: dump, address: 0x21CB8000, size: 0x3C, fields: [{name: slot38, offset: 0x38, kind: stub, to: pend}]}
+capture: ["out:n0", "out:n1", "out:n2", "out:h0", "out:h1", "out:h2", "mem:0x0144EE04:8", calls]
+cases:
+  - {}
+  - {sizes: {s0: 10000, s1: 10000, s2: 0}}
+  - {sizes: {s0: 10000, s1: 10000, s2: 1}}
+  - {n0: {age: 4}, n1: {age: 4}, n2: {age: 4}}
+  - {n0: {age: 4}, n1: {age: 5}, n2: {age: 4}}
+  - {n0: {age: 5}, n1: {age: 4}, n2: {age: 4}}
+  - {n0: {age: "0x7FFFFFFF"}}
+  - {n0: {age: "0xFFFFFFFF"}}
+  - {n0: {age: "0x7FFFFFFE"}}
+  - {n0: {age: 50}, n1: {age: 50}, n2: {age: 50}}
+  - {n2: {holder: 0}}
+  - {n2: {data: 0}}
+  - {datas: {d2: 0}}
+  - {h2: {held: 0}}
+  - {sizes: {s0: "0x80000000", s1: "0x80000000", s2: 5}}
+  - {sizes: {s0: "0xFFFFFFFF", s1: 0, s2: 0}}
+  - {anc: {next: 0x21CAC000}}
+  - {anc: {next: 0}}
+  - {anchorp: {link: 0}}
+  - {n1: {next: 0}}
+  - {n0: {next: 0x21CAC000}, sizes: {s0: 30000}}
+  - {slot: {object: 0, word1: 9}}
+  - {slot: {object: 0}, anchorp: {link: 0}}
+generate: {seed: 7, count: 60, edges: false}
