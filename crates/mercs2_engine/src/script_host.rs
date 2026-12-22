@@ -102,6 +102,9 @@ pub struct GameScriptHost {
     /// The streaming executor `Pg.Spawn` registers runtime entities in; `None` until the loop attaches
     /// it, and `Pg.Spawn` is then an error.
     stream: Option<Rc<RefCell<crate::game_world::StreamingWorld>>>,
+    /// The worldentity's `NodeHealth` rows by object or template key, from which an object's RuntimeNodeHealth row is built
+    /// when it has none yet ([`Self::attach_node_health`]).
+    node_health_rows: std::collections::BTreeMap<u32, Vec<crate::combat::damage::PartHealth>>,
     level: String,
     /// The live ECS World (single source of truth), shared with the frame loop. `None` when the host is
     /// constructed standalone (tests) — those keep the shadow-table fallbacks below. When attached,
@@ -1256,6 +1259,7 @@ impl GameScriptHost {
             spawn_templates: HashMap::new(),
             node_health_rows: Default::default(),
             stream: None,
+            node_health_rows: std::collections::BTreeMap::new(),
             level: level.into(),
             world: None, // attached by the loop via `attach_world`; None in standalone tests
             guids,
@@ -1491,6 +1495,12 @@ impl GameScriptHost {
         stream.borrow_mut().attach_rng(self.game_rng.clone());
         self.ai.borrow_mut().seed_relations(stream.borrow().relationships().iter().copied());
         self.stream = Some(stream);
+    }
+
+    /// The `NodeHealth` rows of the worldentity ([`mercs2_combat::stats::WeaponTemplates::node_health`]), which
+    /// `Object.GetNodeHealth` builds an object's RuntimeNodeHealth row from when it has none yet.
+    pub fn attach_node_health(&mut self, rows: std::collections::BTreeMap<u32, Vec<crate::combat::damage::PartHealth>>) {
+        self.node_health_rows = rows;
     }
 
     /// The `Net` session state (`[0xDFBD77]` a client, `[0xDFBD74]` enabled), shared with the streaming world.
@@ -4870,6 +4880,28 @@ impl EngineHost for GameScriptHost {
         }
         DEFAULT_MAX_HEALTH
     }
+    /// `Object.GetNodeHealth` (`0x5CC120`): the `cur` (`u16` at `+6`, `0x5CC1FF`) of `node` in the object's RuntimeNodeHealth
+    /// row: the one it holds, else a full one from its `NodeHealth` rows (its own, else its template's), the row the exe
+    /// builds when the object's activation completes (`FUN_004CFED0`; [`crate::gameplay`]'s `part_health` does the same).
+    /// 0.0 for an object without a row (`0x5CC1EA`) and for a node the row has none of (`0x435140` answers null,
+    /// `0x5CC1FD`). The exe's lookup of a node a row does not name falls to a default index byte `+0x304` that nothing in the
+    /// port writes: it is taken as no node.
+    fn object_node_health(&self, guid: u64, node: u32) -> f32 {
+        let held = self.entity_of(guid).and_then(|e| {
+            let world = self.world.as_ref()?.borrow();
+            let parts = world.get::<&crate::combat::damage::RuntimeNodeHealth>(e).ok()?;
+            let row: crate::combat::damage::RuntimeNodeHealth = (*parts).clone();
+            Some(row)
+        });
+        let Ok(key) = u32::try_from(self.resolve_guid(guid)) else { return 0.0 };
+        let built = || {
+            let guids = self.guids.borrow();
+            let rows = self.node_health_rows.get(&key).or_else(|| self.node_health_rows.get(&guids.scene(key)?.template))?;
+            Some(crate::combat::damage::RuntimeNodeHealth::new(rows))
+        };
+        let Some(row) = held.or_else(built) else { return 0.0 };
+        row.0.iter().find(|p| p.node == node).map_or(0.0, |p| f32::from(p.cur))
+    }
     /// A live entity with a `Health` component, or a shadow health entry (the pre-realize fallback above).
     fn object_has_health_record(&self, guid: u64) -> bool {
         self.health_of(guid).is_some() || self.health.contains_key(&guid)
@@ -5452,6 +5484,43 @@ impl EngineHost for GameScriptHost {
     fn object_stop_emitter(&mut self, guid: u64, name: &str) {
         if let Some(set) = self.emitters.get_mut(&guid) {
             set.remove(name);
+        }
+    }
+    /// `0x5D2FA0` → `0x4D28C0(guid, node, effect)` ([`crate::game_world::StreamingWorld::start_emitter`]). Not ported there:
+    /// the effect-name remap through the owner's OSMParameter row and the threshold-gated `0x48B470`
+    /// (`handoff/parity/lanes/confirm/CONFIRM_c11.md`).
+    fn object_start_emitter_at(&mut self, guid: u64, node: u32, effect: u32) {
+        let (Some(stream), Some(world)) = (self.stream.clone(), self.world.clone()) else {
+            println!("[unported] 0x004D28C0 ObjectState.StartEmitter(0x{guid:08X}): the streaming world or the ECS world is not attached");
+            return;
+        };
+        let Ok(key) = u32::try_from(self.resolve_guid(guid)) else { return };
+        let (Ok(mut stream), Ok(mut world)) = (stream.try_borrow_mut(), world.try_borrow_mut()) else {
+            println!("[script] 0x004D28C0 ObjectState.StartEmitter(0x{key:08X}): the streaming world or the ECS world is borrowed: not started");
+            return;
+        };
+        if let Err(e) = stream.start_emitter(&mut world, key, effect, node) {
+            println!("[script] 0x004D28C0 ObjectState.StartEmitter(0x{key:08X}, 0x{node:08X}, 0x{effect:08X}): {e}");
+        }
+    }
+    /// `0x5D3090` → `0x4D2AF0(guid, effect)`: each object linked under `guid` of the template named `effect` goes onto the
+    /// deferred delete queue `0x016E9778` as `{key, 0, 0, 0, 2}` (`0x24644BD`, `0x4F30D0`).
+    fn object_stop_emitter_of(&mut self, guid: u64, effect: u32) {
+        let Some(stream) = self.stream.clone() else {
+            println!("[unported] 0x004D2AF0 ObjectState.StopEmitter(0x{guid:08X}): the streaming world is not attached");
+            return;
+        };
+        let Ok(key) = u32::try_from(self.resolve_guid(guid)) else { return };
+        let Ok(stream) = stream.try_borrow() else {
+            println!("[script] 0x004D2AF0 ObjectState.StopEmitter(0x{key:08X}): the streaming world is borrowed: nothing stopped");
+            return;
+        };
+        let Ok(mut queue) = self.delete_queue.try_borrow_mut() else {
+            println!("[script] 0x004D2AF0 ObjectState.StopEmitter(0x{key:08X}): the delete queue 0x016E9778 is borrowed: nothing stopped");
+            return;
+        };
+        for child in stream.linked_of_template(key, effect) {
+            queue.push(mercs2_core::delete_queue::DeleteRecord { guid: child, bytes: [0, 0, 0, 2] });
         }
     }
     fn object_emitter_active(&self, guid: u64, name: &str) -> bool {
@@ -8291,6 +8360,27 @@ mod tests {
         sh.exec("Net.Stop()", "@net").unwrap();
         assert!(sh.eval::<bool>("return Net.IsServer()").unwrap());
         assert!(!sh.eval::<bool>("return Net.IsActive()").unwrap());
+    }
+
+    /// `Object.GetNodeHealth` (`0x5CC120`) answers the node's `cur` from the object's RuntimeNodeHealth row (`u16` at `+6`,
+    /// `0x5CC1FF`), 0.0 for a node the row lacks or an object without a row (`0x5CC1EA`), nil for an argument that is not a
+    /// guid or a name (`0x5CC15C`, `0x5CC1A7`). `islandfortress.lua` `KillNode` sends its damage only when it is above 0.
+    #[test]
+    fn game_lua_get_node_health_answers_the_nodes_row() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+        install_guid_helper(&sh);
+        let hash = mercs2_formats::hash::pandemic_hash_m2;
+        let mut rows = std::collections::BTreeMap::new();
+        rows.insert(0x10, vec![crate::combat::damage::PartHealth::new(hash("Slice2B"), 100.0, 1.0, 0.0), crate::combat::damage::PartHealth::new(hash("Slice2C"), 250.0, 1.0, 0.0)]);
+        host.borrow_mut().attach_node_health(rows);
+        assert_eq!(sh.eval::<f32>(r#"return Object.GetNodeHealth(__guid(0x10), "Slice2B")"#).unwrap(), 100.0);
+        assert_eq!(sh.eval::<f32>(r#"return Object.GetNodeHealth(__guid(0x10), "Slice2C")"#).unwrap(), 250.0);
+        assert_eq!(sh.eval::<f32>(r#"return Object.GetNodeHealth(__guid(0x10), "Slice9")"#).unwrap(), 0.0, "a node the row lacks");
+        assert_eq!(sh.eval::<f32>(r#"return Object.GetNodeHealth(__guid(0x11), "Slice2B")"#).unwrap(), 0.0, "an object without a row");
+        assert!(sh.eval::<bool>(r#"return Object.GetNodeHealth(nil, "Slice2B") == nil"#).unwrap());
+        assert!(sh.eval::<bool>(r#"return Object.GetNodeHealth(__guid(0x10)) == nil"#).unwrap());
     }
 
     /// ObjectState emitters/state, Face expression, and Report lifecycle drive real host state.
