@@ -34,6 +34,8 @@ pub struct Capture {
     /// The `builds.tsv` id when the capture records its exe, else how v1.0 was established.
     pub build_id: String,
     pub dump: MmapMinidump,
+    /// The sha256 the dump's bytes were verified against.
+    pub sha256: String,
 }
 
 impl Capture {
@@ -41,7 +43,26 @@ impl Capture {
     pub fn open(path: &Path) -> Result<Capture, String> {
         let (dmp, build_id) = if path.is_dir() { Self::folder(path)? } else { Self::manifest_listed(path)? };
         let dump = Minidump::read_path(&dmp).map_err(|e| format!("{}: {e}", dmp.display()))?;
-        let cap = Capture { path: path.to_path_buf(), build_id, dump };
+        let sha256 = if path.is_dir() {
+            read_text(&path.join("SHA256SUMS.txt"))?
+                .lines()
+                .find_map(|l| {
+                    let (sha, name) = l.split_once(char::is_whitespace)?;
+                    (name.trim() == "process.dmp").then(|| sha.trim().to_ascii_lowercase())
+                })
+                .ok_or_else(|| format!("{}: SHA256SUMS.txt lists no process.dmp", path.display()))?
+        } else {
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+            let label = stem.split_once('_').map(|(_, l)| l).unwrap_or_default();
+            read_text(&path.with_file_name("MANIFEST.md"))?
+                .lines()
+                .find_map(|l| {
+                    let cells: Vec<&str> = l.split('|').map(str::trim).filter(|c| !c.is_empty()).collect();
+                    (cells.get(1) == Some(&label)).then(|| cells.last().map(|s| s.to_ascii_lowercase()))?
+                })
+                .ok_or_else(|| format!("{}: no manifest row for label {label:?}", path.display()))?
+        };
+        let cap = Capture { path: path.to_path_buf(), build_id, dump, sha256 };
         let mem = cap.mem()?;
         for (va, want) in V10_CODE {
             let got = mem.read(va, want.len())?;
