@@ -127,6 +127,45 @@ pub fn queued_record(rng: &mut Lcg, popped: [u32; 4], guid: u32) -> QueuedRecord
     QueuedRecord { value: (p4 - p3) * t + p3, guid, first, second }
 }
 
+/// What `0x004D34D0` finds for one entry of the collected list: the object's word (`iVar8` at `0x004D35D5`, the word the
+/// queue record's `+0` holds) and the first word of each of its part rows, in row order (the object's `+0x588` count
+/// masked with `0x7F`, 12-byte rows from `object + 0`; `0x004D3773`, `0x004D37E1`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObjectParts {
+    /// The word the object is known by in the message queue record.
+    pub object: u32,
+    /// The part node hashes, row order. At most `0x7F` are read (the count's mask).
+    pub nodes: Vec<u32>,
+}
+
+/// One 12-byte record `0x004D51E0` puts on the message queue `0x0123B040` from the stack the handler built: `+0` the
+/// object's word, `+4` the part's node (`[esp+0x20]`, `0x004D37C0`), `+8` the popped word (`[esp+0x24]`, `0x004D37C4`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartMessage {
+    /// `+0`.
+    pub object: u32,
+    /// `+4`.
+    pub node: u32,
+    /// `+8`.
+    pub word: u32,
+}
+
+/// `0x004D34D0(ctx, guid)`, the handler the table `FUN_004D0980` holds under the key `0x03E481C0`: `word` is the word the
+/// command pops (`0x004D34DF`..`0x004D34E6`), `collected` the list `[0x01175CE4]` count / `0x00ED2260` array. For each
+/// listed entry in order `find` answers what the exe's walk of the owner's link rows and the object set `0x017BEFD0` gives
+/// (`None`: no row, no object, or no object word: the entry is skipped, `0x004D360A`, `0x004D3763`, `0x004D376D`); for each of
+/// the object's part nodes in row order one [`PartMessage`] is queued (`0x004D37C8`). The list is empty on every exit
+/// (`0x004D34FC`, `0x004D3803`). The queue itself is `GameplaySystems::post_part_message`'s: the caller posts the returned
+/// messages in order.
+pub fn message_collected(collected: &mut Vec<u32>, word: u32, mut find: impl FnMut(u32) -> Option<ObjectParts>) -> Vec<PartMessage> {
+    let mut out = Vec::new();
+    for entry in collected.drain(..) {
+        let Some(found) = find(entry) else { continue };
+        out.extend(found.nodes.iter().take(0x7F).map(|&node| PartMessage { object: found.object, node, word }));
+    }
+    out
+}
+
 /// `0x15C02DA4`: the node of a `CreateObject` that makes nothing when the model has no place for it (`0x004D2EDB`).
 pub const NO_PIECE_NODE: u32 = 0x15C0_2DA4;
 
