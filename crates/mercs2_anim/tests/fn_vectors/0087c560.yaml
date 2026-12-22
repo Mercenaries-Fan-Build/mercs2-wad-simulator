@@ -34,7 +34,7 @@ args:
       - {name: simple, offset: 16, kind: ptr, to: simple}
       - {name: nsimple, offset: 20, kind: int, min: 0, max: 2, edges: bounded, default: 2}
       - {name: chains, offset: 28, kind: ptr, to: chains}
-      - {name: nchains, offset: 32, kind: int, min: 0, max: 1, edges: bounded, default: 1}
+      - {name: nchains, offset: 32, kind: int, min: 0, max: 2, edges: bounded, default: 1}
       - {name: unmapped, offset: 40, kind: ptr, to: unmapped}
       - {name: nunmapped, offset: 44, kind: int, min: 0, max: 3, edges: bounded, default: 2}
       - {name: run, offset: 52, kind: u8, min: 0, max: 1, edges: none, default: 1}
@@ -230,7 +230,7 @@ args:
       - {name: m1s3, offset: 0x7c, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
   - name: chains
     kind: heap
-    size: 0x70
+    size: 0xE0
     fields:
       - {name: cfrom0, offset: 0x00, kind: u16, min: 0, max: 3, edges: none, default: 0}
       - {name: cfrom1, offset: 0x02, kind: u16, min: 0, max: 3, edges: none, default: 3}
@@ -256,6 +256,30 @@ args:
       - {name: eq1, offset: 0x54, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
       - {name: eq2, offset: 0x58, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
       - {name: eq3, offset: 0x5c, kind: f32, min: -1.0, max: 1.0, edges: none, default: 1.0}
+      - {name: dfrom0, offset: 0x70, kind: u16, min: 0, max: 3, edges: none, default: 1}
+      - {name: dfrom1, offset: 0x72, kind: u16, min: 0, max: 3, edges: none, default: 2}
+      - {name: dto0, offset: 0x74, kind: u16, min: 0, max: 1, edges: none, default: 0}
+      - {name: dto1, offset: 0x76, kind: u16, min: 2, max: 3, edges: none, default: 2}
+      - {name: dst0, offset: 0x80, kind: f32, min: -5.0, max: 5.0, edges: none, default: 0.25}
+      - {name: dst1, offset: 0x84, kind: f32, min: -5.0, max: 5.0, edges: none, default: -0.5}
+      - {name: dst2, offset: 0x88, kind: f32, min: -5.0, max: 5.0, edges: none, default: 0.75}
+      - {name: dst3, offset: 0x8c, kind: f32, min: -2.0, max: 2.0, edges: none, default: 0.0}
+      - {name: dsq0, offset: 0x90, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: dsq1, offset: 0x94, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: dsq2, offset: 0x98, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: dsq3, offset: 0x9c, kind: f32, min: -1.0, max: 1.0, edges: none, default: 1.0}
+      - {name: dss0, offset: 0xa0, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: dss1, offset: 0xa4, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: dss2, offset: 0xa8, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: dss3, offset: 0xac, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: det0, offset: 0xb0, kind: f32, min: -5.0, max: 5.0, edges: none, default: -0.5}
+      - {name: det1, offset: 0xb4, kind: f32, min: -5.0, max: 5.0, edges: none, default: 0.5}
+      - {name: det2, offset: 0xb8, kind: f32, min: -5.0, max: 5.0, edges: none, default: 1.0}
+      - {name: det3, offset: 0xbc, kind: f32, min: -2.0, max: 2.0, edges: none, default: 0.0}
+      - {name: deq0, offset: 0xc0, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: deq1, offset: 0xc4, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: deq2, offset: 0xc8, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: deq3, offset: 0xcc, kind: f32, min: -1.0, max: 1.0, edges: none, default: 1.0}
   - name: unmapped
     kind: heap
     size: 0x8
@@ -312,4 +336,10 @@ cases:
   - {mode: 2, src: {b0q0: 0.7071068, b0q3: 0.7071068, b2q2: 0.7071068, b2q3: 0.7071068}, simple: {m0q1: 0.7071068, m0q3: 0.7071068, m1q0: 0.5, m1q1: 0.5, m1q2: 0.5, m1q3: 0.5}, chains: {sq2: 0.7071068, sq3: 0.7071068, eq0: 0.1825742, eq1: 0.3651484, eq2: 0.5477226, eq3: 0.7302967}}
   - {mode: 2, mapper: {run: 0}, src: {b0q0: 0.7071068, b0q3: 0.7071068, b2q2: 0.7071068, b2q3: 0.7071068}, simple: {m0q1: 0.7071068, m0q3: 0.7071068, m1q0: 0.5, m1q1: 0.5, m1q2: 0.5, m1q3: 0.5}, chains: {sq2: 0.7071068, sq3: 0.7071068, eq0: 0.1825742, eq1: 0.3651484, eq2: 0.5477226, eq3: 0.7302967}}
   - {mode: 2, mapper: {nsimple: 0, nunmapped: 0}, src: {b1q1: 0.7071068, b1q3: 0.7071068, b3q0: 0.5, b3q1: 0.5, b3q2: 0.5, b3q3: 0.5}, locals: {b1q0: 0.2672612, b1q1: 0.5345225, b1q2: 0.8017837, b1q3: 0.0}}
+  # two chains: the chain loop's second pass (the allocator restored between them), with each lock mode, the unmapped bones and the simple mappings
+  - {mapper: {nsimple: 0, nunmapped: 0, nchains: 2}}
+  - {mapper: {nsimple: 0, nunmapped: 0, nchains: 2}, mode: 2}
+  - {mapper: {nchains: 2}, mode: 1}
+  - {mapper: {nchains: 2}, mode: 2, src: {b0q0: 0.7071068, b0q3: 0.7071068, b1q1: 0.7071068, b1q3: 0.7071068, b2q2: 0.7071068, b2q3: 0.7071068}, locals: {b1q0: 0.2672612, b1q1: 0.5345225, b1q2: 0.8017837, b1q3: 0.0}}
+  - {mapper: {nsimple: 0, nunmapped: 0, nchains: 2}, chains: {cto0: 1, cto1: 3, dto0: 1, dto1: 3}, mode: 2}
 generate: {seed: 21, count: 190, edges: true}
