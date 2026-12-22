@@ -110,7 +110,7 @@ mod support {
         fn release_players(&mut self, _: u64) {}
         fn mark_players(&mut self) {}
         fn notify_list(&mut self, _: u64, _: u32, _: bool) {}
-        fn changed_callback(&mut self, _: u64, _: f64, _: bool) {}
+        fn changed_callback(&mut self, _: u64, _: f64, _: bool, _: bool) {}
         fn callback_stored(&self) -> bool {
             false
         }
