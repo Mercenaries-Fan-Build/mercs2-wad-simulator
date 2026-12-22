@@ -285,6 +285,9 @@ const TWO_PI: f32 = f32::from_bits(0x40C9_0FDB);
 /// fans, turret barrels).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LocalRotationController {
+    /// `+0x14` the entity the builder `FUN_00683D70` was called for (its second argument, stored by
+    /// the ctor at `0x68437A`).
+    pub entity: u32,
     /// `+0x18` the record's `NAME`: what `CtrlRotation` (`0x513C00`) compares to a `VehiclePart` row's node.
     pub name: u32,
     /// `+0x1C` the HIER node the pose turns.
@@ -313,9 +316,10 @@ impl LocalRotationController {
     /// The ctor (`0x684348..0x6843DC`): the angle starts at 0, bit 1 clear, bit 0 set when both the
     /// acceleration and the deceleration are non-zero; the speed starts at 0 when the speed ramps, else
     /// at the top speed (a constant turn, whatever bit 1 says).
-    pub fn new(rec: &LocalRotationRecord) -> LocalRotationController {
+    pub fn new(entity: u32, rec: &LocalRotationRecord) -> LocalRotationController {
         let ramps = rec.acceleration != 0.0 && rec.deceleration != 0.0;
         LocalRotationController {
+            entity,
             name: rec.name,
             bone: rec.bone,
             axis: rec.axis,
@@ -346,6 +350,22 @@ impl LocalRotationController {
         self.angle = self.speed * dt + self.angle;
         while self.angle > TWO_PI {
             self.angle -= TWO_PI;
+        }
+    }
+
+    /// The message handler (slot 17, `0x67EB90`, one stack argument: the message record
+    /// `{u32 kind @0, u32 sub @4, u32 entity @8, u32 name @0xC}`). It acts only on a ramping controller
+    /// (bit 0) and only when the record's entity is [`Self::entity`] (`+0x14`) and its name is
+    /// [`Self::name`] (`+0x18`) and `kind` is 1: `sub` 1 switches the controller on (bit 1 set), `sub` 2
+    /// off (bit 1 clear), any other `sub` changes nothing.
+    pub fn message(&mut self, kind: u32, sub: u32, entity: u32, name: u32) {
+        if !self.ramps || entity != self.entity || name != self.name || kind != 1 {
+            return;
+        }
+        match sub {
+            1 => self.on = true,
+            2 => self.on = false,
+            _ => {}
         }
     }
 
@@ -519,7 +539,7 @@ impl BoneControllerRuntime {
                 return Err(format!("entity 0x{entity:08X}: its class mask names BoneCtrlLocalRotation but it has no such record"));
             }
             for r in &records.local_rotations {
-                rt.controllers.push(BoneController::LocalRotation(LocalRotationController::new(r)));
+                rt.controllers.push(BoneController::LocalRotation(LocalRotationController::new(entity, r)));
             }
         }
         if records.carries(ANIMATION_RESPONSE) {
@@ -891,7 +911,7 @@ mod tests {
     #[test]
     fn local_rotation_ramps_and_wraps() {
         let rec = LocalRotationRecord { name: 0x0997_FD5F, bone: 0x0997_FD5F, axis: [0.0, 1.0, 0.0], speed: f32::from_bits(0x4049_0FD0), acceleration: 1.0, deceleration: 2.0, priority: 10 };
-        let mut c = LocalRotationController::new(&rec);
+        let mut c = LocalRotationController::new(0x1234, &rec);
         assert!(c.ramps && !c.on && c.speed == 0.0);
         c.update(0.5);
         assert_eq!((c.speed, c.angle), (0.0, 0.0));
@@ -908,7 +928,7 @@ mod tests {
         assert_eq!(c.speed, rec.speed - 2.0);
         c.update(1.0);
         assert_eq!(c.speed, 0.0);
-        let constant = LocalRotationController::new(&LocalRotationRecord { acceleration: 0.0, ..rec });
+        let constant = LocalRotationController::new(0x1234, &LocalRotationRecord { acceleration: 0.0, ..rec });
         assert!(!constant.ramps && constant.speed == rec.speed);
     }
 
