@@ -7,8 +7,8 @@
 //! - `list_table.tsv`: `0x70C220` (add) and `0x70BB60` (remove) on 260 lists, 150 of them full.
 //! - `kick_table.tsv`: `0x70BD20` (kick) on 1,000 rows and `0x70C160` (recoil) on 200.
 //! - `step_table.tsv`: `FUN_0070C250` up to its call of `0x824FF0` on 400 random blocks and the five captures'.
-//! - `update_table.tsv`: `FUN_0070C250` whole, `0x824FF0` executed with its three D3DX imports transcribed
-//!   from `mercs2_core::d3dx` (the D3DX bodies are not gated here), on 300 random blocks and the five captures'.
+//! - `update_table.tsv` is retired: `FUN_0070C250` whole is gated by `tests/fn_vectors/0070c250.vec` (D3DX and the rest run from the
+//!   library code in the memory dump), see `fn_0070c250_update_equals_the_exe_with_the_library`.
 //!
 //! A NaN result is compared as NaN of either sign. Every other value is compared bit for bit.
 
@@ -250,19 +250,58 @@ fn the_step_equals_the_executables_on_every_row() {
     assert!(ended > 20, "the table covers entries ending: {ended}");
 }
 
+/// `0x70C250` whole against the exe's own bytes (`tests/fn_vectors/0070c250.{yaml,vec}`), with `0x824FF0`'s three D3DX calls
+/// and the rest run from the library code the dump holds: the block `S` (count, up to three entries, the scalars and the
+/// fifteen oscillators), the camera record, `dt` and the game's random state go in; the block, the record and the random state
+/// come out. Rows the harness marks (`# nan:`) are skipped by `Vectors::is_evidence`; the one allowance is the exe's
+/// invalid-operation NaN `0xFFC00000` equal to this host's `0x7FC00000`. This replaces `update_table.tsv`, whose D3DX calls
+/// were transcriptions of the port's own `mercs2_core::d3dx` (its record column therefore held the port's old normalise).
 #[test]
-fn the_update_equals_the_executables_on_every_row() {
-    let table = rows("update_table.tsv");
-    assert_eq!(table.len(), 305);
-    for r in &table {
-        let mut s = shake_from(r.i("n"), r.s("ent"), r.s("sv"));
-        let mut rec = record_from(r.s("rec"));
-        let mut rng = Lcg::new(r.bits("rng"));
-        s.update(r.f("dt"), &mut rec, &mut rng);
-        check_state(r, &s, "o_");
-        check_words(r.line, "record", &record_words(&rec), &words_of(r.s("rec_out")));
-        assert_eq!(rng.state, r.bits("rng_out"), "line {}: random state", r.line);
+fn fn_0070c250_update_equals_the_exe_with_the_library() {
+    use mercs2_formats::fn_vectors::{End, Vectors};
+    let v = Vectors::parse(include_str!("fn_vectors/0070c250.vec")).expect("vectors parse");
+    assert_eq!(v.header("function"), Some("0x0070c250"));
+    assert_eq!(v.header("image_sha256"), Some("8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba"));
+    let sv_offs: Vec<usize> = [0x384, 0x388, 0x38C, 0x390, 0x394, 0x398]
+        .into_iter()
+        .chain([0x39C, 0x3D8, 0x414].into_iter().flat_map(|base| (0..5).flat_map(move |i| [base + 12 * i + 4, base + 12 * i + 8])))
+        .collect();
+    let le = |b: &[u8], at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+    let hex = |ws: Vec<u32>| ws.iter().map(|w| format!("{w:08X}")).collect::<String>();
+    let host_nan = |got: u32, exe: u32| got == exe || (exe == 0xFFC0_0000 && got == 0x7FC0_0000);
+    let (mut compared, mut ended, mut moved) = (0, 0, 0);
+    for c in &v.cases {
+        assert_eq!(c.end, End::Returned, "case {}", c.index);
+        if !v.is_evidence(c.index) {
+            continue;
+        }
+        let (dt, rec_in, s_in, rng_in) = (f32::from_bits(le(&c.inputs[0], 0)), &c.inputs[1], &c.inputs[2], le(&c.inputs[3], 0));
+        let n = le(s_in, 0x380) as i32;
+        let ents = hex((0..14 * n.max(0) as usize).map(|k| le(s_in, 4 * k)).collect());
+        let sv = hex(sv_offs.iter().map(|&o| le(s_in, o)).collect());
+        let mut s = shake_from(n as i64, &ents, &sv);
+        let mut rec = record_from(&hex((0..8).map(|k| le(rec_in, 4 * k)).collect()));
+        let mut rng = Lcg::new(rng_in);
+        s.update(dt, &mut rec, &mut rng);
+        let (s_out, rec_out) = (&c.outputs[0], &c.outputs[1]);
+        let n_out = le(s_out, 0x380) as i32;
+        assert_eq!(s.count, n_out, "case {}: count", c.index);
+        let want_ents: Vec<u32> = (0..14 * n_out.max(0) as usize).map(|k| le(s_out, 4 * k)).collect();
+        let want_sv: Vec<u32> = sv_offs.iter().map(|&o| le(s_out, o)).collect();
+        let want_rec: Vec<u32> = (0..8).map(|k| le(rec_out, 4 * k)).collect();
+        for (what, got, want) in [("entries", ent_words(&s), want_ents), ("state", sv_of(&s), want_sv), ("record", record_words(&rec), want_rec)] {
+            assert_eq!(got.len(), want.len(), "case {}: {what}", c.index);
+            for (k, (g, w)) in got.iter().zip(&want).enumerate() {
+                assert!(host_nan(*g, *w), "case {} {what} word {k}: port {g:08X} exe {w:08X} (dt {dt}, n {n})", c.index);
+            }
+        }
+        assert_eq!(rng.state, le(&c.outputs[2], 0), "case {}: random state", c.index);
+        compared += 1;
+        ended += usize::from(n_out < n);
+        moved += usize::from(rec_in[..] != rec_out[..]);
     }
+    assert!(compared > 500, "{compared} rows compared");
+    assert!(ended > 10 && moved > 400, "the rows end entries ({ended}) and move the record ({moved})");
 }
 
 #[test]
