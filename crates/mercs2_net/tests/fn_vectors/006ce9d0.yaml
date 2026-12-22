@@ -1,0 +1,11 @@
+name: "0x6CE9D0 slot table: reset (eax = table)"
+function: 0x006ce9d0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# eax = the table: [+0] = 0; for 31 slots from +4 (stride 0x90): bytes +0 and +1 = 0, dword +4 = 0, dword +0x88 &= 0xFFFFFC00.
+args:
+  - {name: tbl, kind: inout, reg: eax, size: 0x1174}
+capture: ["out:tbl"]
+cases: []
+generate: {seed: 0x6CE9D0, count: 6, edges: true}
