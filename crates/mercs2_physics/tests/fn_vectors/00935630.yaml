@@ -1,0 +1,36 @@
+name: "Broadphase factory 0x935630 (FUN_00935630) with the hkp3AxisSweep constructor 0x9347E0, numMarkers 0 or 1 (review: p2_physics_5)"
+function: 0x00935630
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Disassembly (ghidra_disassemble pc-v10, 0x935630..0x935666) and decompile of the constructor FUN_009347e0. Three stack arguments
+#   (min, max, numMarkers): the factory reads [esp+4], [esp+8], [esp+0xC] and passes them on to the constructor, whose `ret 0xC`
+#   pops them; the factory's own `ret` pops nothing more, so the net pop is 12.
+# The factory: TlsGetValue([0xDFE750] = 21), the allocator entry 0x88CB70 (0xE0 bytes, tag 0x21; the first block of a row, at
+#   0x0C000000), word [obj+4] = 0xE0 (no port field), then the constructor with ECX = the block. Returns the block in EAX.
+# The constructor (numMarkers 0 or 1 only, which give markers = (1 << shift) - 1 = 0): the vtable, min -> +0x20, max -> +0x30, the
+#   node array (+0xA0, count +0xA4, capacity +0xA8) grown to 255 by 0x88CEA0, the three endpoint arrays (+0xAC, +0xB8, +0xC4, each
+#   0x200 entries by 0x88CEA0), the ray bias at +0xDC (the loop 0x9348BF..0x9349BD), node 0 {minY = minZ = minX = 0, maxX = maxY = maxZ = 1
+#   after the sentinels}, and the endpoints {0, node 0} then {0xFFFD, node 0} on each axis. 0x88CF20 (array push) is reached only when
+#   count == capacity, which a fresh array never is; 0x88CD90 (the marker block) only when markers != 0: neither runs.
+# The port's `Broadphase::new` also runs set32 (the world constructor's slot +0x68 call, 0x8D9754), which overwrites +0x40..+0x9F;
+#   the constructor's own words there (zeros) are not the port's, so the test does not compare +0x40..+0x9F.
+args:
+  - {name: min, kind: in, size: 16, fields: [{name: x, offset: 0, kind: f32, min: -4000, max: 4000, edges: none}, {name: y, offset: 4, kind: f32, min: -4000, max: 4000, edges: none}, {name: z, offset: 8, kind: f32, min: -4000, max: 4000, edges: none}, {name: w, offset: 12, kind: f32, min: -4000, max: 4000, edges: none}]}
+  - {name: max, kind: in, size: 16, fields: [{name: x, offset: 0, kind: f32, min: -4000, max: 4000, edges: none}, {name: y, offset: 4, kind: f32, min: -4000, max: 4000, edges: none}, {name: z, offset: 8, kind: f32, min: -4000, max: 4000, edges: none}, {name: w, offset: 12, kind: f32, min: -4000, max: 4000, edges: none}]}
+  - {name: markers, kind: int, min: 0, max: 1, edges: none}
+imports: auto
+thread:
+  tls_slots: {21: 1}
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+# The arrays' blocks sit at fixed bump addresses (read from the first row's object: +0xA0 = 0x0C0000F0, +0xAC = 0x0C0010F0,
+#   +0xB8 = 0x0C001900, +0xC4 = 0x0C002110); the first element of the nodes and the first two endpoints of each axis are captured.
+capture: [eax, "mem:0x0C000000:0xE0", "mem:0x0C0000F0:0x10", "mem:0x0C0010F0:0x8", "mem:0x0C001900:0x8", "mem:0x0C002110:0x8"]
+cases:
+  - {min: {x: -3900.0, y: -103.0, z: -3900.0, w: 0.0}, max: {x: 3900.0, y: 393.0, z: 3900.0, w: 0.0}, markers: 0}
+  - {min: {x: -1.0, y: -1.0, z: -1.0, w: 0.0}, max: {x: 1.0, y: 1.0, z: 1.0, w: 0.0}, markers: 1}
+generate: {seed: 1, count: 20, edges: false}
