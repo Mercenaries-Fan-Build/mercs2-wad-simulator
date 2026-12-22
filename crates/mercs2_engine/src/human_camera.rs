@@ -42,8 +42,8 @@ pub mod message {
     pub const CROUCH_RELEASED: u32 = 0x77ED14F8;
 }
 
-/// One stick axis's blocks' parameters, in the constructor's set order: `f_press`, `f_release`,
-/// `rate`, `gain_max`, `f_rise`, `f_fall`, `delay`, `min_rise`.
+/// One stick axis's blocks' parameters, in block order (`+0x08` + 4·index): `f_press`, `f_release`,
+/// `rate`, `gain_max`, `delay`, `f_rise`, `f_fall`, `min_rise` (the gain's reads, `FUN_0071A780`).
 type BlockSet = [f32; 8];
 
 /// The lo / mid / hi tables of the four sets (`FUN_0071ED40`, `0x71ED40`–`0x71F113`; the captures'
@@ -189,14 +189,17 @@ impl StickBlock {
     fn gain_max(&self) -> f32 {
         self.set[3]
     }
+    /// `FUN_0071A780` reads the rise rate at `esi+0x0C` (`esi` = block `+0x10`, so block `+0x1C` = `set[5]`).
     fn f_rise(&self) -> f32 {
-        self.set[4]
-    }
-    fn f_fall(&self) -> f32 {
         self.set[5]
     }
-    fn delay(&self) -> f32 {
+    /// `FUN_0071A780`: the fall rate at `esi+0x10` (block `+0x20` = `set[6]`).
+    fn f_fall(&self) -> f32 {
         self.set[6]
+    }
+    /// `FUN_0071A780`: the time at full tilt that the gain waits for, `esi+0x08` (block `+0x18` = `set[4]`).
+    fn delay(&self) -> f32 {
+        self.set[4]
     }
     fn min_rise(&self) -> f32 {
         self.set[7]
@@ -204,7 +207,8 @@ impl StickBlock {
 
     /// `FUN_0071A910`: the smoothing of the signed square `u` (`0x71A910`–`0x71AA55`).
     fn smooth(&mut self, u: f32, dt: f32) {
-        let m = 0.5 * (u + self.u_prev);
+        // `0x71A918`..`0x71A925`: `u_prev + (u − u_prev)·0.5`, in that order of roundings.
+        let m = (u - self.u_prev) * 0.5 + self.u_prev;
         if m == 0.0 {
             self.s = smooth(self.s, 0.0, self.f_release(), dt);
         } else if self.s * m < 0.0 {
@@ -239,7 +243,8 @@ impl StickBlock {
         };
         let next = smooth(self.g, target, f, dt);
         let rise = next - self.g;
-        self.g = if rise > 0.0 && self.min_rise() * dt > rise { self.g + (self.min_rise() * dt).min(self.gain_max() - self.g) } else { next };
+        // `0x71A8BE`..`0x71A8EC`: the new gain is `g + rise` (`rise` = the result − g), not the result itself.
+        self.g = if rise > 0.0 && self.min_rise() * dt > rise { self.g + (self.min_rise() * dt).min(self.gain_max() - self.g) } else { self.g + rise };
         self.u_prev2 = u;
     }
 
@@ -802,4 +807,64 @@ mod fn_vectors {
     //   `(1 − w)·lo[0]` as the second operand (`ADDSS XMM2,XMM3`, `0x71BD69`): two NaN operands, SSE keeps the first,
     //   `mid[0]·w` = 0xFFFFFFFF. The port's `mid[i] * w + lo[i] * (1.0 - w)` leaves the operand order to the host
     //   compiler, and the arm64 result is the NaN of `w` (0x7FC00000).
+
+    /// `0x71A910`, `StickBlock::smooth` (human_camera.rs:206): the block in `esi` (the smoothed square `+0`, the last input
+    /// `+4`, the press and release rates `+8`, `+0xC`), `u` and `dt` on the stack. It writes `+0` and `+4` and leaves the
+    /// rates. Bit for bit on every returned row.
+    #[test]
+    fn fn_0071a910_smooth() {
+        let v = load(include_str!("../tests/fn_vectors/0071a910.vec"), "0x0071a910");
+        assert!(v.cases.iter().all(|c| c.end == End::Returned), "every row returned");
+        assert_eq!(v.cases.len(), 351);
+        for c in &v.cases {
+            let this = &c.inputs[0];
+            let mut b = StickBlock {
+                s: f32::from_bits(word(this, 0)),
+                u_prev: f32::from_bits(word(this, 4)),
+                set: [f32::from_bits(word(this, 8)), f32::from_bits(word(this, 12)), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                ..Default::default()
+            };
+            b.smooth(c.input_f32(1), c.input_f32(2));
+            let mut want = this.clone();
+            want[0..4].copy_from_slice(&b.s.to_bits().to_le_bytes());
+            want[4..8].copy_from_slice(&b.u_prev.to_bits().to_le_bytes());
+            assert_eq!(c.outputs[0], want, "case {}", c.index);
+        }
+    }
+
+    /// `0x71A780`, `StickBlock::gain` (human_camera.rs:222): the block in `esi`, read at the offsets the exe reads them:
+    /// `+0x04` the gain's maximum, `+0x08` the threshold, `+0x0C` the rise rate, `+0x10` the fall rate, `+0x14` the minimum
+    /// rise, `+0x18` the gain, `+0x1C` the timer, `+0x20` the last input. `o` in xmm1; `u`, the flag and `dt` on the stack.
+    /// It writes `+0x18`, `+0x1C` and `+0x20`. The rows with the flag set are not run (the port's `gain` takes no flag: see
+    /// the handover); the rows with it clear compare bit for bit.
+    #[test]
+    fn fn_0071a780_gain_flag_clear() {
+        let v = load(include_str!("../tests/fn_vectors/0071a780.vec"), "0x0071a780");
+        assert!(v.cases.iter().all(|c| c.end == End::Returned), "every row returned");
+        assert_eq!(v.cases.len(), 382);
+        let mut ran = 0;
+        for c in &v.cases {
+            let this = &c.inputs[0];
+            if word(&c.inputs[3], 0) != 0 {
+                continue;
+            }
+            ran += 1;
+            let mut b = StickBlock {
+                s: 0.0,
+                u_prev: 0.0,
+                set: [0.0, 0.0, 0.0, f32::from_bits(word(this, 4)), f32::from_bits(word(this, 8)), f32::from_bits(word(this, 12)), f32::from_bits(word(this, 16)), f32::from_bits(word(this, 20))],
+                g: f32::from_bits(word(this, 24)),
+                timer: f32::from_bits(word(this, 28)),
+                u_prev2: f32::from_bits(word(this, 32)),
+                ..Default::default()
+            };
+            b.gain(c.input_f32(1), c.input_f32(2), c.input_f32(4));
+            let mut want = this.clone();
+            want[24..28].copy_from_slice(&b.g.to_bits().to_le_bytes());
+            want[28..32].copy_from_slice(&b.timer.to_bits().to_le_bytes());
+            want[32..36].copy_from_slice(&b.u_prev2.to_bits().to_le_bytes());
+            assert_eq!(c.outputs[0], want, "case {}", c.index);
+        }
+        assert_eq!(ran, 219, "rows run with the flag clear");
+    }
 }
