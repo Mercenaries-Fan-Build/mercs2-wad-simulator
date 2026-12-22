@@ -2372,9 +2372,10 @@ mod fn_vectors {
     /// `0x567C60(handle)` on the orders list (`eax` = the list at agent `+0x290`, `edx` = the handle): the order with that
     /// handle goes and the ones after it shift down; `+0x718` (the orders' flag, list `+0x488`) is raised when the first
     /// order went and one is left. Handle 0 takes the exe's clear path through two SecuROM stubs whose bodies are native in
-    /// the dumps (`0x567B70`, `0x5A0870`). `al` is the answer; the rest of `eax` is the list's address.
+    /// the dumps (`0x567B70`, `0x5A0870`). `al` is the answer; the rest of `eax` is the list's address. Not covered: the pool
+    /// writes and the free through `0x5A0870` (the pool is outside the block; the test compares the block only).
     #[test]
-    fn fn_00567c60_order_remove() {
+    fn fn_00567c60_order_remove_no_pool() {
         let v = load(include_str!("../tests/fn_vectors/00567c60.vec"), "0x00567c60");
         let (ok, other) = returned(&v);
         assert_eq!((ok.len(), other), (24, 0));
@@ -2430,7 +2431,7 @@ mod fn_vectors {
     /// `Goal`), the timer list at `+0x1E0` (0 in every row, so its tick does nothing), and the per-kind object at
     /// `+0x1EC + kind*4` (0 in every row, so the flag does nothing).
     #[test]
-    fn fn_005682b0_goal_push() {
+    fn fn_005682b0_goal_push_replace_refuse_only() {
         let v = load(include_str!("../tests/fn_vectors/005682b0.vec"), "0x005682b0");
         let (ok, other) = returned(&v);
         assert_eq!((ok.len(), other), (7, 0));
@@ -2468,7 +2469,7 @@ mod fn_vectors {
     /// dump). Not compared: `+0x1E8` (the accumulator, not in `Goal`), and the timer list at `+0x1E0` (0 in every row, so its
     /// tick does nothing).
     #[test]
-    fn fn_00568640_goal_sort() {
+    fn fn_00568640_goal_sort_dt0() {
         let v = load(include_str!("../tests/fn_vectors/00568640.vec"), "0x00568640");
         let (ok, other) = returned(&v);
         assert_eq!((ok.len(), other), (7, 0));
