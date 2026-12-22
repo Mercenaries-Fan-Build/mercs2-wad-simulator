@@ -20,7 +20,7 @@ args:
   - {name: mgr, kind: int, reg: edx, edges: bounded, min: 0x014CF228, max: 0x014CF228, default: 0x014CF228}
   - {name: name, kind: in, size: 8, fill: 0}
   - {name: g_cnt, kind: global, address: 0x014CF3EC, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 4, edges: bounded, default: 4}]}
-  - {name: g_recs, kind: global, address: 0x014CF3F0, size: 0x360, fields: [{name: r0, offset: 0x0, kind: int}, {name: r1, offset: 0xD8, kind: int}, {name: r2, offset: 0x1B0, kind: int}, {name: r3, offset: 0x288, kind: int}]}
+  - {name: g_recs, kind: global, address: 0x014CF3F0, size: 0x360, fields: [{name: r0, offset: 0x0, kind: int}, {name: r1, offset: 0xD8, kind: int}, {name: r2, offset: 0x1B0, kind: int}, {name: r3, offset: 0x288, kind: int}, {name: h0, offset: 0x4, kind: int}, {name: h1, offset: 0xDC, kind: int}, {name: h2, offset: 0x1B4, kind: int}, {name: h3, offset: 0x28C, kind: int}]}
 capture: [eax]
 cases:
   - {mgr: "0x014CF228", name: "6162000000000000", g_cnt: {v: 0}, g_recs: {r0: 0x6261, r1: 0, r2: 0, r3: 0}}
@@ -35,4 +35,13 @@ cases:
   - {mgr: "0x014CF228", name: "0000000000000000", g_cnt: {v: 4}, g_recs: {r0: 0x6261, r1: 0, r2: 0x6261, r3: 0x61}}
   - {mgr: "0x014CF228", name: "0000000000000000", g_cnt: {v: 3}, g_recs: {r0: 0x6261, r1: 0x6261, r2: 0x6261, r3: 0}}
   - {mgr: "0x014CF228", name: "6162000000000000", g_cnt: {v: 4}, g_recs: {r0: 0x6361, r1: 0x6262, r2: 0x626100, r3: 0x62}}
+  # names of five to seven characters (the second dword of the name and of the record), so the two-bytes-a-pass loop runs
+  #   past the first dword: a match of 5, 6 and 7 characters, a difference at byte 4, 5 and 6, a prefix of the record's name,
+  #   and the last of two long matches
+  - {mgr: "0x014CF228", name: "6162636465000000", g_cnt: {v: 2}, g_recs: {r0: 0x64636261, h0: 0x65, r1: 0x64636261, h1: 0x65}}
+  - {mgr: "0x014CF228", name: "6162636465660000", g_cnt: {v: 3}, g_recs: {r0: 0x64636261, h0: 0x6665, r1: 0x64636261, h1: 0x6665, r2: 0x64636261, h2: 0x6565}}
+  - {mgr: "0x014CF228", name: "6162636465666700", g_cnt: {v: 4}, g_recs: {r0: 0x64636261, h0: 0x676665, r1: 0x64636261, h1: 0x686665, r2: 0x64636261, h2: 0x676665, r3: 0x64636261, h3: 0x67666500}}
+  - {mgr: "0x014CF228", name: "6162636465000000", g_cnt: {v: 4}, g_recs: {r0: 0x64636261, h0: 0x6665, r1: 0x64636261, h1: 0x64, r2: 0x64636261, h2: 0x6564, r3: 0x64636261, h3: 0}}
+  - {mgr: "0x014CF228", name: "6162636400000000", g_cnt: {v: 2}, g_recs: {r0: 0x64636261, h0: 0x65, r1: 0x64636261, h1: 0}}
+  - {mgr: "0x014CF228", name: "6162636465666700", g_cnt: {v: 4}, g_recs: {r0: 0x64636261, h0: 0x676665, r1: 0x64636261, h1: 0x67666500, r2: 0x64636261, h2: 0x66665, r3: 0x64636261, h3: 0x676665}}
 generate: {seed: 95, count: 100, edges: true}
