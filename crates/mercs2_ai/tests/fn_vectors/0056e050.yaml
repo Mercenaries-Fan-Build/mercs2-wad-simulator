@@ -1,0 +1,15 @@
+# The reset of a known-person record (PC v1.0, `0x0056E050`), plain `ret`, register: EAX = the record (0xF0 bytes).
+# Reads the flags dword +0x00 (bit 0), +0xE8, the place +0x08..+0x10; reads [0xB977D0] = 30.0, [0xBA8990] = 3.0, [0xB92874] =
+# 2.0, [0xB92B58] = 0.1 (the image's constants; not poked). Writes: +0x8C := 0; +0x90 and +0x94 := 3.0 when flags bit 0 is set,
+# else 30.0; +0xE8 &= 0xFFFFFC02 then &= 0xFFFFFFFD (so all but bits 10 and up cleared); +0xB4 := 2.0, +0xAC := 0, +0xA0 := 0,
+# +0xA4 := 0, +0xB8 := 0.1, +0xBC := 30.0, +0xC0 := 0, +0xB0 := 0, +0x98, +0x9C := 0, +0xC4, +0xC8, +0xCC, +0xD0, +0xD4 := 0,
+# +0xE4 := 0, and +0x80..+0x88 := +0x08..+0x10 (x87 loads and stores).
+# Branches: flags bit 0 set and clear (raw bytes, and both edge buffers).
+function: 0x0056e050
+name: fn_0056e050
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - {name: entry, kind: inout, reg: eax, size: 0xF0}
+capture: ["out:entry"]
+generate: {seed: 5650, count: 300}
