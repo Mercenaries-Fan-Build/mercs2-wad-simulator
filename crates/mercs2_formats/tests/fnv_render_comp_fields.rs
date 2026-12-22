@@ -48,7 +48,8 @@ mod support {
     /// The `# stub:` lines of the vectors text, then the calls of `outputs[0]` (`u32 count`, per call `u32 stub index`,
     /// `u32 return address`, per argument `u32 word` and its bytes when the stub declared any).
     pub fn calls(text: &str, case: &Case) -> Vec<Call> {
-        let mut stubs: Vec<(u32, String, Vec<(String, usize)>)> = Vec::new();
+        type StubDecl = (u32, String, Vec<(String, usize)>);
+        let mut stubs: Vec<StubDecl> = Vec::new();
         for line in text.lines() {
             let Some(rest) = line.strip_prefix("# stub: ") else { continue };
             let f: Vec<&str> = rest.split(' ').collect();
