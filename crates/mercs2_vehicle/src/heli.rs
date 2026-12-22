@@ -921,4 +921,48 @@ mod fn_vectors {
             assert!(same_f32(got, c.output_u32(0), snan), "case {} yaw_rate({s:?}) = {got:?}", c.index);
         }
     }
+
+    /// `0x4517B0`, `HeliActor::spin_rotor(dt)`: the exe reads the crashing byte `+0x48`, the state `+0x44`, the climb `+0x28`,
+    /// the ground time `+0x4C` and the rotor `+0x3C`, writes only the rotor `+0x3C` (through the decay `0x453B30`, which the
+    /// integration test `fn_00453b30_decay` covers), and returns `ret 4`. The test fills the actor's fields at those offsets,
+    /// runs the port's `spin_rotor`, and checks the rotor and that the exe left every other byte of the actor alone. All 292
+    /// returned rows are compared; the spec's comments name the case that reaches each branch.
+    #[test]
+    fn fn_004517b0_spin_rotor() {
+        let (v, other) = returned_cases(include_str!("../tests/fn_vectors/004517b0.vec"), "0x004517b0");
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), other), (292, 0));
+        for c in ok {
+            let (inb, outb) = (&c.inputs[0], &c.outputs[0]);
+            let mut a = HeliActor {
+                inputs: [0.0; 4],
+                climb: 0.0,
+                rotor: f32::from_bits(word(inb, 0x3C)),
+                spin: 0,
+                state: word(inb, 0x44) as i32,
+                crashing: inb[0x48] != 0,
+                hit: false,
+                ground_time: f32::from_bits(word(inb, 0x4C)),
+                air_time: 0.0,
+                sway: [0.0; 2],
+                drift: [0.0; 3],
+                has_driver: false,
+                record: [0.0; 20],
+                kick_back: false,
+                sway_params: [0.0; 5],
+                hit_time: 0.0,
+                rotor_height: 0.0,
+                rest_check: false,
+                flag_e5: false,
+                guid: 0,
+            };
+            a.inputs[0] = f32::from_bits(word(inb, 0x28));
+            let dt = f32::from_bits(c.input_u32(1));
+            a.spin_rotor(dt);
+            let snan = row_has_snan(&[word(inb, 0x3C), word(inb, 0x28), word(inb, 0x4C), c.input_u32(1)]);
+            assert!(same_f32(a.rotor, word(outb, 0x3C), snan), "case {} spin_rotor(dt {dt:?}) rotor = {:?}", c.index, a.rotor);
+            assert_eq!(outb[..0x3C], inb[..0x3C], "case {} bytes before the rotor", c.index);
+            assert_eq!(outb[0x40..], inb[0x40..], "case {} bytes after the rotor", c.index);
+        }
+    }
 }
