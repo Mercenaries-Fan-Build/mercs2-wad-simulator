@@ -305,17 +305,30 @@ pub struct ViewLightPick {
     pub spots: Vec<usize>,
 }
 
-/// `0x004A66F0`, the choosing half (`0x4A6777..0x4A6873`): for each light of the visible list, in order: with queries
-/// enabled (bit 4 of the dword at `+0x5E4` of the block at `[0x1176288]`) and a query index, `answer` is asked, and a light
-/// whose query came back `S_OK` with 0 pixels keeps its last visible frame, any other light gets `frame`; a light last
-/// visible more than 3 frames ago (unsigned) is dropped; the others go through `in_frustum` (`0x4A5DC0`) and, passing, a type
-/// 2 light joins `points` while there are fewer than [`VIEW_POINT_LIGHTS`] and a type 3 light joins `spots` while there
-/// are fewer than [`VIEW_SPOT_LIGHTS`] (a passing light of another type, or past a cap, joins nothing).
+/// `0x004A68F0`'s extra test (`0x4A6A2A..0x4A6A68`, body at `0x544248`): a light is kept only when
+/// `(radius + eye_range)² > (dz² + dy²) + dx²`, the offsets taken from the eye position (the eye block's point put through
+/// `D3DXVec3TransformCoord` with the view matrix) to the light's position, all SSE singles (`comiss; jbe` drops a NaN).
+pub fn view_light_in_range(position: [f32; 3], radius: f32, eye: [f32; 3], eye_range: f32) -> bool {
+    let dz = position[2] - eye[2];
+    let dy = position[1] - eye[1];
+    let dx = position[0] - eye[0];
+    let reach = radius + eye_range;
+    reach * reach > (dz * dz + dy * dy) + dx * dx
+}
+
+/// `0x004A66F0` and `0x004A68F0`, the choosing half (`0x4A6777..0x4A6873`): for each light of the visible list, in order:
+/// with queries enabled (bit 4 of the dword at `+0x5E4` of the block at `[0x1176288]`) and a query index, `answer` is asked,
+/// and a light whose query came back `S_OK` with 0 pixels keeps its last visible frame, any other light gets `frame`; a
+/// light last visible more than 3 frames ago (unsigned) is dropped; then `in_range` (`0x4A68F0` only: [`view_light_in_range`];
+/// `0x4A66F0` has none, pass `|_| true`) and `in_frustum` (`0x4A5DC0`) must hold, and a type 2 light joins `points` while there
+/// are fewer than [`VIEW_POINT_LIGHTS`] and a type 3 light joins `spots` while there are fewer than [`VIEW_SPOT_LIGHTS`] (a
+/// passing light of another type, or past a cap, joins nothing).
 pub fn pick_view_lights(
     lights: &mut [ViewLightCandidate],
     frame: u32,
     queries_enabled: bool,
     mut answer: impl FnMut(u32) -> QueryAnswer,
+    mut in_range: impl FnMut(usize) -> bool,
     mut in_frustum: impl FnMut(usize) -> bool,
 ) -> ViewLightPick {
     let mut pick = ViewLightPick::default();
@@ -330,7 +343,7 @@ pub fn pick_view_lights(
         if frame.wrapping_sub(light.last_visible_frame) > 3 {
             continue;
         }
-        if !in_frustum(i) {
+        if !in_range(i) || !in_frustum(i) {
             continue;
         }
         match light.kind {
