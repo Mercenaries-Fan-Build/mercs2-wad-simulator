@@ -755,3 +755,67 @@ pub fn transform_approximately_equal(a: &super::shape::Transform, b: &super::sha
     let near = |k: usize| st(fsub(ld(a[k]), ld(b[k]))).abs() <= epsilon;
     [0, 4, 8, 12].iter().all(|&c| (c..c + 3).all(near))
 }
+
+#[cfg(test)]
+mod fn_vectors {
+    use super::quat_to_matrix;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// The little-endian word at `off` of a captured buffer.
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// A signalling single: exponent all ones, fraction not zero, top fraction bit clear.
+    fn is_snan(bits: u32) -> bool {
+        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
+    }
+
+    /// A NaN's bits with the top fraction bit set; any other value unchanged (the x87 `fld` quiets a signalling NaN).
+    fn quieted(bits: u32) -> u32 {
+        if bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 {
+            bits | 0x0040_0000
+        } else {
+            bits
+        }
+    }
+
+    /// The NaN an invalid operation gives on the two machines (main, 2026-12-22): the exe's x86 indefinite `0xFFC00000`
+    /// against the port's arm64 default NaN `0x7FC00000`. Only that exact pair is equal.
+    fn invalid_nan_pair(exe: u32, port: u32) -> bool {
+        exe == 0xFFC0_0000 && port == 0x7FC0_0000
+    }
+
+    /// The four lanes at `off` of a captured buffer must equal the port's bit for bit, or on a signalling-NaN row after
+    /// [`quieted`] on both sides; the pair of [`invalid_nan_pair`] is equal too.
+    fn check_lanes(exe: &[u8], off: usize, port: &[f32], case: u32, snan: bool) {
+        let norm = |b: u32| if snan { quieted(b) } else { b };
+        for (k, lane) in port.iter().enumerate() {
+            let (p, e) = (norm(lane.to_bits()), norm(word(exe, off + 4 * k)));
+            assert!(p == e || invalid_nan_pair(e, p), "case {case} matrix lane {k} at +{off:#x}: exe {e:#010x} port {p:#010x}");
+        }
+    }
+
+    /// `0x88D070`, `quat_to_matrix` (run as its own item): the three columns at +0, +0x10 and +0x20 of `out`, each four
+    /// lanes with w `+0`. Every returned row compares bit for bit; a row with a signalling-NaN input compares after
+    /// [`quieted`] on both sides.
+    #[test]
+    fn fn_0088d070_quat_to_matrix() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/0088d070.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0088d070"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len() - ok.len()), (276, 0));
+        for c in ok {
+            let q: [f32; 4] = core::array::from_fn(|k| f32::from_bits(word(&c.inputs[1], 4 * k)));
+            let m = quat_to_matrix(q);
+            let snan = (0..4).any(|k| is_snan(word(&c.inputs[1], 4 * k)));
+            for (col, lanes) in m.iter().enumerate() {
+                check_lanes(&c.outputs[0], 16 * col, lanes, c.index, snan);
+            }
+        }
+    }
+}
