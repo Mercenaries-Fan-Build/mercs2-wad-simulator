@@ -71,4 +71,20 @@ cases:
   - {col0: {type0: 1}}
   - {col1: {type1: 1}}
   - {col0: {type0: 1}, col1: {type1: 1}}
+  # Review (p2_physics_4): edge values (the first version had `edges: false`): a NaN, an infinite and a signalling-NaN
+  # sensitivity; infinities whose dot is an invalid operation; infinite, NaN, zero and tied-NaN distances; infinite and NaN
+  # velocities; overflow and underflow of the squared distance difference.
+  - {self: {sens: nan}}
+  - {self: {sens: inf}, s0: {n0x: 0.5}, s1: {n1x: -0.5}}
+  - {self: {sens: "0x7F800001"}}
+  - {s0: {n0x: inf, n0y: inf}, s1: {n1x: 1, n1y: -1}}
+  - {s0: {n0w: inf}, s1: {n1w: inf}}
+  - {s0: {n0w: "0x7FC00001"}, s1: {n1w: "0xFFC00002"}}
+  - {s0: {n0w: "0x7FC00001"}, s1: {n1w: "0xFFC00001"}}
+  - {s0: {n0w: "-0"}, s1: {n1w: 0}}
+  - {s0: {n0x: nan}, s1: {n1x: 1}}
+  - {col0: {type0: 1, l0x: inf}, col1: {type1: 1, l1x: inf}}
+  - {col0: {type0: 1, l0x: nan}, col1: {type1: 1}}
+  - {self: {sens: 2}, s0: {n0w: 1.0e30}, s1: {n1w: -1.0e30}}
+  - {s0: {n0w: 1.0e-30}, s1: {n1w: -1.0e-30}}
 generate: {seed: 1, count: 200, edges: false}
