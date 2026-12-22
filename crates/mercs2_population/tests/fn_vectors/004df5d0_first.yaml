@@ -1,0 +1,29 @@
+name: hardpoint_node_key, FUN_004DF5D0 (the first ancestor tested holds a key, 0x435140 answers K at once)
+function: 0x004df5d0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Same layout as 004df5d0_none.yaml (read its comments for the whole function). Here 0x470520 answers node 4, 0x6657D0 answers X = 0x1234 and the first call of
+# 0x435140 answers the global K: the function returns [K] (0x4DF701). A case whose first loop ends on par < 0 returns -1 at 0x4DF6A9 before any 0x435140 call.
+stubs:
+  - {name: scene, convention: cdecl, args: [{name: owner, reg: eax}], returns: 0x017C1000, at: 0x00649F00}
+  - {name: names, convention: cdecl, args: [{name: owner, reg: eax}, {name: table, reg: esi}], returns: 0x017C1100, at: 0x00423DC0}
+  - {name: model, convention: cdecl, args: [{name: mh, reg: eax}], returns: 0x017C1200, at: 0x004352B0}
+  - {name: find, convention: thiscall, args: [{name: model}, {name: hash}], returns: 4, at: 0x00470520}
+  - {name: health, convention: cdecl, args: [{name: owner, reg: eax}], returns: 0x1234, at: 0x006657D0}
+  - {name: key, convention: cdecl, args: [{name: hash, reg: ecx}, {name: x, reg: eax}], returns: [0x017C1300], at: 0x00435140}
+args:
+  - {name: owner, kind: int}
+  - {name: hash, kind: int}
+  - {name: P, kind: global, address: 0x017C1000, size: 8, fields: [{name: p0, offset: 0, kind: ptr, to: q}]}
+  - {name: q, kind: heap, size: 8, fields: [{name: r, offset: 4, kind: ptr, to: r}]}
+  - {name: r, kind: heap, size: 0x20, fields: [{name: n, offset: 0x10, kind: int, min: 0, max: 5, edges: bounded}]}
+  - {name: E, kind: global, address: 0x017C1100, size: 4}
+  - {name: M, kind: global, address: 0x017C1200, size: 0x70, fields: [{name: kind, offset: 0x14, kind: u16, min: 0, max: 5, edges: bounded}, {name: nodes, offset: 0x60, kind: ptr, to: nodes}]}
+  - {name: K, kind: global, address: 0x017C1300, size: 4}
+  - {name: nodes, kind: heap, size: 0x580, fields: [{name: h0, offset: 0x0, kind: int}, {name: p0, offset: 0x4, kind: int, min: -1, max: -1, edges: bounded}, {name: h1, offset: 0xB0, kind: int}, {name: p1, offset: 0xB4, kind: int, min: -1, max: 0, edges: bounded}, {name: h2, offset: 0x160, kind: int}, {name: p2, offset: 0x164, kind: int, min: -1, max: 1, edges: bounded}, {name: h3, offset: 0x210, kind: int}, {name: p3, offset: 0x214, kind: int, min: -1, max: 2, edges: bounded}, {name: h4, offset: 0x2C0, kind: int}, {name: p4, offset: 0x2C4, kind: int, min: -1, max: 3, edges: bounded}, {name: h5, offset: 0x370, kind: int}, {name: p5, offset: 0x374, kind: int, min: -1, max: 4, edges: bounded}, {name: h6, offset: 0x420, kind: int}, {name: p6, offset: 0x424, kind: int, min: -1, max: 5, edges: bounded}, {name: h7, offset: 0x4D0, kind: int}, {name: p7, offset: 0x4D4, kind: int, min: -1, max: 6, edges: bounded}]}
+capture: [eax, calls]
+cases:
+  - {M: {kind: 2}}
+  - {M: {kind: 4}}
+generate: {seed: 35, count: 60, edges: true}
