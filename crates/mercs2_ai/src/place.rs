@@ -719,9 +719,7 @@ impl Place {
 
     /// `0x561490`: one think in the fight with `target`.
     pub fn run(&mut self, own: &Own, target: &Known, shot: Shot, dt: f32, world: &mut dyn MindWorld, out: &mut Vec<Command>) {
-        for left in [&mut self.aside, &mut self.throw_wait, &mut self.search_wait, &mut self.look].into_iter().chain(self.given_up.iter_mut().map(|g| &mut g.1)) {
-            *left -= dt;
-        }
+        self.tick(dt);
         let was = std::mem::replace(&mut self.was, own.pos);
         if self.state != State::None {
             // the posture he is to have against the one he has (`inner + 0x14` bits 17 to 20)
@@ -735,9 +733,7 @@ impl Place {
             if has != Some(self.posture) {
                 out.push(Command::Act([event::STAND, event::CROUCH, event::GO_PRONE][self.posture as usize]));
             }
-            self.in_state += dt;
-            self.held += dt;
-            self.blind += dt;
+            self.pass(dt);
             match self.state {
                 State::None => {}
                 State::Choose => self.choose(own, target, dt, world, out),
@@ -784,7 +780,29 @@ impl Place {
             }
         }
         let Some((state, then)) = self.next.take() else { return };
-        // the leave of the state he is in (`0x561654`), the table's second word
+        self.change(state, then, own, world, out);
+    }
+
+    /// `0x5614BF`..`0x56157F`: the waits (`+0xC0`, `+0xB4`, `+0xB0`, `+0xAC` and the four times of the places given up,
+    /// `+0xF0`, `+0x100`, `+0x110`, `+0x120`) run down by the time of the frame (`inner + 0x508`).
+    fn tick(&mut self, dt: f32) {
+        for left in [&mut self.aside, &mut self.throw_wait, &mut self.search_wait, &mut self.look].into_iter().chain(self.given_up.iter_mut().map(|g| &mut g.1)) {
+            *left -= dt;
+        }
+    }
+
+    /// `0x5615F2`..`0x56163F`: the times he has been in the state (`+0x94`), held (`+0x9C`) and blind (`+0xA0`), before
+    /// the run of the state.
+    fn pass(&mut self, dt: f32) {
+        self.in_state += dt;
+        self.held += dt;
+        self.blind += dt;
+    }
+
+    /// `0x561490` (body `0x52FCD3`..`0x5614A1`, the part after the run): the leave of the state he is in (the table's
+    /// second word, `0x561654`), the new row with the times at 0, `flags |= 0xF`, the whole word `+0xA4` zeroed (the
+    /// step, the climb and the throw are all in it), and the enter of the new one (the first word, `0x5616B0`).
+    fn change(&mut self, state: State, then: State, own: &Own, world: &mut dyn MindWorld, out: &mut Vec<Command>) {
         match self.state {
             State::None | State::StepAside => {}
             State::Choose => self.leave_choose(own),
@@ -797,8 +815,7 @@ impl Place {
         (self.state, self.then) = (state, then);
         (self.in_state, self.away, self.held, self.blind) = (0.0, 0.0, 0.0, 0.0);
         self.flags |= flag::CHANGED;
-        self.side = Side::Open;
-        // the enter of the new one (`0x5616B0`), the table's first word
+        (self.side, self.up, self.throwing) = (Side::Open, Up::Down, Throwing::Begins);
         match state {
             State::None => {}
             State::GoTo => self.enter_goto(own, world),
@@ -1363,7 +1380,13 @@ mod fn_vectors {
 
     /// Run `act` on every case of the vectors in `text` and compare it with what the exe left in the block.
     fn check(va: &str, text: &str, cases: usize, a4: A4, missing: &[(usize, u32)], lcg: bool, act: impl Fn(&mut Place, &Own, &mut Field)) {
-        check_with(va, text, cases, Opts { a4, missing, lcg, held: &[], post: &|_, _| {} }, act);
+        check_with(va, text, cases, Opts { a4, missing, lcg, held: &[], post: &|_, _| {}, setup: &|_, _| {} }, act);
+    }
+
+    /// The state of a row of the table by its id (`+0x74`, `+0x78`, `+0x88`, `+0x8C`).
+    fn state_of(id: u32) -> State {
+        use State::*;
+        [None, Choose, Stand, GoTo, Behind, StepOut, Outside, StepIn, Dive, Lost, Kneel, Prone, Throw, StepAside, Popup].into_iter().find(|s| s.id() == id).unwrap_or_default()
     }
 
     /// What a test says besides the rows: `held` are words of the block that the port holds as state and `post` compares
@@ -1374,11 +1397,13 @@ mod fn_vectors {
         lcg: bool,
         held: &'a [usize],
         post: &'a dyn Fn(&Place, &[u8]),
+        /// Sets the port's place from the block before the call, for what [`place_of`] leaves out.
+        setup: &'a dyn Fn(&mut Place, &[u8]),
     }
 
     /// [`check`] with [`Opts`].
     fn check_with(va: &str, text: &str, cases: usize, opts: Opts, act: impl Fn(&mut Place, &Own, &mut Field)) {
-        let Opts { a4, missing, lcg, held, post } = opts;
+        let Opts { a4, missing, lcg, held, post, setup } = opts;
         let rows = rows();
         let v = load(text, &format!("0x{va}"));
         let (ok, other) = returned(&v);
@@ -1387,6 +1412,7 @@ mod fn_vectors {
             let (before, after) = (&c.inputs[0], &c.outputs[0]);
             let own = own_of(c.inputs.get(1));
             let mut place = place_of(before, a4);
+            setup(&mut place, before);
             let mut f = field();
             if lcg {
                 f.lcg = Some(mercs2_core::random::Lcg::new(c.input_u32(2)));
@@ -1445,8 +1471,53 @@ mod fn_vectors {
             "0055de60",
             include_str!("../tests/fn_vectors/0055de60.vec"),
             302,
-            Opts { a4: A4::Nobody, missing: &[(0x60, 0), (0x64, 0), (0xA8, 0)], lcg: false, held: &held, post: &post },
+            Opts { a4: A4::Nobody, missing: &[(0x60, 0), (0x64, 0), (0xA8, 0)], lcg: false, held: &held, post: &post, setup: &|_, _| {} },
             |p, _, _| p.init(),
+        );
+    }
+
+    /// `0x561490` with `+0x70` set to a bare return (patched in the spec) and the posture the agent's: the waits run
+    /// down, the times of the state run up, and when a next row is set the state changes (its leave, the row, the times
+    /// at 0, `flags |= 0xF`, `+0xA4` zeroed, its enter). The post `0x561490` leaves `+0x88` (the id of the next row) as it
+    /// was, which the unchanged-words check proves.
+    #[test]
+    fn fn_00561490_think() {
+        let held = [0x68, 0x6C, 0x70, 0x74, 0x78, 0x7C, 0x80, 0x84, 0x8C, 0x94, 0x9C, 0xA0];
+        let post = |p: &Place, after: &[u8]| {
+            let state = p.state.row();
+            // the spec patches the run of the state he is in to a bare return at 0x5612D3 (no row of the table runs there)
+            let run = if word(after, 0x70) == 0x5612D3 && p.state != State::None { 0x5612D3 } else { state[2] };
+            for (off, port) in [(0x68, state[0]), (0x6C, state[1]), (0x70, run), (0x74, state[3]), (0x78, p.then.id()), (0x7C, 0), (0x80, 0), (0x84, 0), (0x8C, 0)] {
+                assert_eq!(port, word(after, off), "+{off:#x}");
+            }
+            for (off, port) in [(0x94, p.in_state), (0x9C, p.held), (0xA0, p.blind)] {
+                assert_eq!(port.to_bits(), word(after, off), "+{off:#x}");
+            }
+        };
+        let setup = |p: &mut Place, b: &[u8]| {
+            if word(b, 0x70) != 0 {
+                p.state = state_of(word(b, 0x74));
+            }
+            p.then = state_of(word(b, 0x78));
+            p.in_state = bits(b, 0x94);
+            p.held = bits(b, 0x9C);
+            p.blind = bits(b, 0xA0);
+            p.next = (word(b, 0x84) != 0).then(|| (state_of(word(b, 0x88)), state_of(word(b, 0x8C))));
+        };
+        check_with(
+            "00561490",
+            include_str!("../tests/fn_vectors/00561490.vec"),
+            435,
+            Opts { a4: A4::Side, missing: &[(0x60, 0), (0x64, 0), (0xA8, 0)], lcg: true, held: &held, post: &post, setup: &setup },
+            |p, o, f| {
+                p.tick(0.25);
+                if p.state != State::None {
+                    p.pass(0.25);
+                }
+                if let Some((state, then)) = p.next.take() {
+                    p.change(state, then, o, f, &mut Vec::new());
+                }
+            },
         );
     }
 
