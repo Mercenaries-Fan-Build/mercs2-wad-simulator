@@ -54,14 +54,6 @@ mod support {
         same_f32(label, exe, port, snan_row);
     }
 
-    /// As [`same_f32_negated`], for a row where a NaN can reach the output through any number of negations and
-    /// subtractions after a root or a division of the invalid kind: the two words are the same NaN with
-    /// opposite signs (`0xFFC00000`, `0x7FC00000`), the one cause, the processor's and this machine's default NaN.
-    pub fn same_f32_nan_sign(label: &str, exe: u32, port: u32, snan_row: bool) {
-        let port = if (exe == 0x7FC0_0000 && port == 0xFFC0_0000) || (exe == 0xFFC0_0000 && port == 0x7FC0_0000) { exe } else { port };
-        same_f32(label, exe, port, snan_row);
-    }
-
     pub fn same_f32(label: &str, exe: u32, port: u32, snan_row: bool) {
         let (mut e, mut p) = (exe, port);
         if snan_row {
@@ -87,7 +79,7 @@ use mercs2_formats::anim::{
     SplineStreams, SplineTrackArgs, SPLINE_SCALE_DEFAULT, SPLINE_TRANSLATION_DEFAULT,
 };
 use mercs2_formats::fn_vectors::{Case, End};
-use support::{is_snan_bits, load, same_f32, same_f32_nan_sign, same_f32_negated, split, word, words};
+use support::{is_snan_bits, load, same_f32, same_f32_negated, split, word, words};
 
 /// The harness fills an `out` buffer with 0xCD.
 const FILL: u32 = 0xCDCD_CDCD;
@@ -360,7 +352,7 @@ fn fn_009f9130_spline_basis_blend() {
             .unwrap_or_else(|| panic!("row {}: None", c.index));
         let snan = any_snan(&c.inputs[0]) || any_snan(&c.inputs[2]) || any_snan(&c.inputs[3]);
         for (i, w) in words(&c.outputs[0]).into_iter().enumerate() {
-            same_f32_nan_sign(&format!("row {} lane {i}", c.index), w, got[i].to_bits(), snan);
+            same_f32(&format!("row {} lane {i}", c.index), w, got[i].to_bits(), snan);
         }
         degrees[degree as usize] += 1;
     }
@@ -387,6 +379,7 @@ fn stream_rows(
     run: impl Fn(&Case, &[u8], &mut u32) -> Option<Vec<u32>>,
     skip: impl Fn(&Case) -> bool,
     snan_of: impl Fn(&Case) -> bool,
+    negated_of: impl Fn(&Case) -> bool,
 ) -> (usize, usize, usize) {
     let StreamSpec { function, text, cursor_input, data_input, out_output, at } = *spec;
     let v = load(text, function);
@@ -413,12 +406,27 @@ fn stream_rows(
         let exe = words(&c.outputs[out_output]);
         assert_eq!(exe.len(), got.len().max(exe.len()));
         let snan = snan_of(c);
+        let negated = negated_of(c);
         for (i, w) in got.iter().enumerate() {
-            same_f32_nan_sign(&format!("row {} word {i}", c.index), exe[i], *w, snan);
+            same_f32_negated(&format!("row {} word {i}", c.index), exe[i], *w, snan, negated);
         }
         compared += 1;
     }
     (compared, none, skipped)
+}
+
+/// Rotation kinds 1, 2 and 3 (0xA000B0, 0xA00200, 0x9FFDA0) end with `fchs` of the root lane when the
+/// stored sign bit is set (0xA001EA): the root of a negative number is `0xFFC00000` in the exe and `0x7FC00000`
+/// here, and the negation flips each, so the pair the other way round is the same difference on those rows.
+fn rotation_kind_negates(kind: u32) -> bool {
+    (1..=3).contains(&kind)
+}
+
+/// As [`rotation_kind_negates`] for one track of a block whose headers start at `start` in `data`: the rotation
+/// mask byte `h2` is nonzero and the kind `(h0 >> 2) & 15` is 1, 2 or 3.
+fn track_rotation_negates(data: &[u8], start: usize, track: usize) -> bool {
+    let h = |k: usize| data.get(start + 4 * track + k).copied().unwrap_or(0);
+    h(2) != 0 && rotation_kind_negates(u32::from((h(0) >> 2) & 15))
 }
 
 fn words_of(q: [f32; 4]) -> Vec<u32> {
@@ -435,6 +443,7 @@ fn fn_009f9940_spline_sample_rotation() {
         },
         |_| false,
         |c| any_snan(&c.inputs[7]),
+        |c| rotation_kind_negates(c.input_u32(5)),
     );
     assert!(compared > 300 && none > 20, "compared {compared} none {none}");
 }
@@ -458,6 +467,7 @@ fn fn_009f9a20_spline_sample_vector() {
         },
         |c| c.input_u32(4) & 0x88 != 0,
         |c| any_snan(&c.inputs[8]) || any_snan(&c.inputs[6]),
+        |_| false,
     );
     assert!(compared > 150, "compared {compared} none {none} skipped {skipped}");
 }
@@ -486,6 +496,7 @@ fn wrapper_rows(
         // a vector track with a nonzero mask byte runs FUN_009f9a20, whose unwritten fourth lane a mask with bit 3 or 7 reads
         |c| skip_mask_bits && (c.input_u32(3) as u8) != 0 && (c.input_u32(3) & 0x88) != 0,
         |c| any_snan(&c.inputs[7]),
+        |c| !skip_mask_bits && rotation_kind_negates(c.input_u32(4)),
     )
 }
 
@@ -586,11 +597,12 @@ fn track_object(this: &[u8]) -> SplineSampleObject {
     }
 }
 
-fn compare_floats(c: &Case, label: &str, exe: &[u8], got: &[f32], snan: bool) {
+/// Compares float words; `negated(i)` says word `i` is a rotation lane of a track whose unpacker negates the root lane.
+fn compare_floats(c: &Case, label: &str, exe: &[u8], got: &[f32], snan: bool, negated: impl Fn(usize) -> bool) {
     let exe = words(exe);
     assert_eq!(exe.len(), got.len(), "row {} {label}", c.index);
     for (i, (e, g)) in exe.iter().zip(got).enumerate() {
-        same_f32_nan_sign(&format!("row {} {label} word {i}", c.index), *e, g.to_bits(), snan);
+        same_f32_negated(&format!("row {} {label} word {i}", c.index), *e, g.to_bits(), snan, negated(i));
     }
 }
 
@@ -627,8 +639,10 @@ fn fn_009fa270_spline_sample_tracks() {
         assert_eq!(got, Some(()), "row {}", c.index);
         let snan = any_snan(&c.inputs[10]);
         let flat: Vec<f32> = transforms.iter().flatten().copied().collect();
-        compare_floats(c, "transforms", &c.outputs[0], &flat, snan);
-        compare_floats(c, "floats", &c.outputs[1], &floats, snan);
+        compare_floats(c, "transforms", &c.outputs[0], &flat, snan, |i| {
+            (4..8).contains(&(i % 12)) && track_rotation_negates(&c.inputs[10], start, i / 12)
+        });
+        compare_floats(c, "floats", &c.outputs[1], &floats, snan, |_| false);
         compared += 1;
         with_tracks += usize::from(nt > 0);
         with_floats += usize::from(nf > 0);
@@ -656,7 +670,11 @@ fn fn_009fa430_spline_sample_listed_tracks() {
         let got = spline_sample_listed_tracks(&obj, &tables, c.input_f32(1), &list, &mut transforms);
         assert_eq!(got, Some(()), "row {}", c.index);
         let flat: Vec<f32> = transforms.iter().flatten().copied().collect();
-        compare_floats(c, "transforms", &c.outputs[0], &flat, any_snan(&c.inputs[7]));
+        let start = offsets[spline_block_time(&obj, c.input_f32(1)).block as usize] as usize;
+        compare_floats(c, "transforms", &c.outputs[0], &flat, any_snan(&c.inputs[7]), |i| {
+            let Some(&t) = list.get(i / 12) else { return false };
+            t >= 0 && (4..8).contains(&(i % 12)) && track_rotation_negates(&c.inputs[7], start, t as usize)
+        });
         compared += 1;
         for &i in &list {
             if i < 0 || i32::from(i) >= obj.num_transform_tracks {
@@ -684,7 +702,7 @@ fn fn_009fa580_spline_sample_listed_floats() {
         let tables = SplineStreams { offsets: &offsets[..2], streams: &streams, data: &c.inputs[7] };
         let got = spline_sample_listed_floats(&obj, &tables, c.input_f32(1), &list, &mut floats);
         assert_eq!(got, Some(()), "row {}", c.index);
-        compare_floats(c, "floats", &c.outputs[0], &floats, any_snan(&c.inputs[7]));
+        compare_floats(c, "floats", &c.outputs[0], &floats, any_snan(&c.inputs[7]), |_| false);
         compared += 1;
         for &i in &list {
             if i < 0 || i32::from(i) >= obj.num_float_tracks {
