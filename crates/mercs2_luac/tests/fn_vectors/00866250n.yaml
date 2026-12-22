@@ -1,0 +1,35 @@
+# FUN_00866250 (pc-v10) `luaV_lessthan` (lvm.c), the number branch: see 00866250.yaml for the convention. Both TValues are numbers
+# (tag 3, value word a float); `comiss xmm0 = [edi] (r), [ebx] (l); jbe` gives 1 when r > l and 0 for equal and for a NaN.
+function: 0x00866250
+name: fn_00866250n
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: L, kind: in, reg: eax, size: 0x80}
+  - name: l
+    kind: in
+    size: 8
+    fields:
+      - {name: v, offset: 0, kind: f32, default: 0.0, edges: none}
+      - {name: t, offset: 4, kind: int, default: 3, edges: none}
+  - name: r
+    kind: in
+    size: 8
+    reg: edi
+    fields:
+      - {name: v, offset: 0, kind: f32, default: 0.0, edges: none}
+      - {name: t, offset: 4, kind: int, default: 3, edges: none}
+capture: [eax]
+cases:
+  - {l: {v: "0x3f800000"}, r: {v: "0x40000000"}}   # 1 < 2
+  - {l: {v: "0x40000000"}, r: {v: "0x3f800000"}}   # 2 < 1
+  - {l: {v: "0x3f800000"}, r: {v: "0x3f800000"}}   # 1 < 1
+  - {l: {v: "0x80000000"}, r: {v: "0x00000000"}}   # -0 < 0
+  - {l: {v: "0x00000000"}, r: {v: "0x80000000"}}   # 0 < -0
+  - {l: {v: "0x7fc00000"}, r: {v: "0x3f800000"}}   # NaN < 1
+  - {l: {v: "0x3f800000"}, r: {v: "0x7fc00000"}}   # 1 < NaN
+  - {l: {v: "0xff800000"}, r: {v: "0x7f800000"}}   # -inf < inf
+  - {l: {v: "0x7f800000"}, r: {v: "0x7f800000"}}   # inf < inf
+  - {l: {v: "0x00000001"}, r: {v: "0x00000002"}}   # denormal < denormal
+  - {l: {v: "0xbf800000"}, r: {v: "0x3f800000"}}   # -1 < 1
+  - {l: {v: "0x7f7fffff"}, r: {v: "0x7f800000"}}   # max < inf
