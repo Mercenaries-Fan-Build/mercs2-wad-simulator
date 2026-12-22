@@ -74,6 +74,14 @@ mod support {
         }
     }
 
+    /// The words of an object the function may write are at `written`; every other word is as it went in.
+    pub fn unchanged_except(what: &str, input: &[u8], output: &[u8], written: &[usize]) {
+        assert_eq!(input.len(), output.len(), "{what}: length");
+        for at in (0..input.len()).step_by(4).filter(|at| !written.contains(at)) {
+            assert_eq!(word(input, at), word(output, at), "{what}: +{at:#x} changed");
+        }
+    }
+
     pub fn same_floats(what: &str, exe: &[u8], rust: &[f32], snan: bool) {
         assert_eq!(exe.len(), 4 * rust.len(), "{what}: length");
         for (i, r) in rust.iter().enumerate() {
@@ -206,6 +214,11 @@ fn fn_00884190_animated_skeleton_new() {
         assert_eq!(half(exe, 6), s.reference_count, "case {}", c.index);
         assert_eq!(word(exe, 0x14) as usize, s.controls.len(), "case {}", c.index);
         same_word("threshold", word(exe, 0x20), s.reference_pose_weight_threshold.to_bits(), false);
+        // What the port's type stands for: the two vtables, the empty unallocated list, and the skeleton handed in.
+        assert_eq!([word(exe, 0x00), word(exe, 0x08), word(exe, 0x10), word(exe, 0x18)], [0x00B1_1FB0, 0x00B1_1FA4, 0, 0x8000_0000], "case {}", c.index);
+        assert_eq!(word(exe, 0x1C), c.input_u32(1), "case {}: the skeleton", c.index);
+        unchanged_except(&format!("case {}", c.index), &c.inputs[0], exe, &[0x00, 0x04, 0x08, 0x10, 0x14, 0x18, 0x1C, 0x20]);
+        assert_eq!(half(exe, 4), half(&c.inputs[0], 4), "case {}: +4", c.index);
     }
 }
 
@@ -334,6 +347,7 @@ fn fn_008836f0_step_delta_time() {
             // A control past the count is as it was.
             let got = s.controls.get(n).map_or_else(|| control_of(&c.inputs[3 + n], Some(duration), Vec::new()), |(_, c)| c.clone());
             same_updated(&format!("case {} control {n}", c.index), &c.outputs[n], &got, snan_row(c));
+            unchanged_except(&format!("case {} control {n}", c.index), &c.inputs[3 + n], &c.outputs[n], &[0x08, 0x0C, 0x40, 0x44, 0x48, 0x74, 0x78]);
         }
     }
 }
@@ -612,6 +626,12 @@ fn fn_00885d60_remove_listener() {
         // An empty list ends at -1 in the exe; the port's stays empty.
         let kept = exe_count.max(0) as u32;
         assert_eq!(list(&c.outputs[1][4..], kept, c.index), control.listeners, "case {}", c.index);
+        unchanged_except(&format!("case {}", c.index), &c.inputs[0], &c.outputs[0], &[0x30]);
+        // The word in front of the array: written (with the last entry) only when the listener was not found.
+        let found = list(&c.inputs[2][4..], count, c.index).contains(&c.input_u32(1));
+        if found {
+            assert_eq!(word(&c.outputs[1], 0), word(&c.inputs[2], 0), "case {}: in front of the list", c.index);
+        }
     }
 }
 
