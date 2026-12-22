@@ -119,6 +119,80 @@ fn fn_0083f860_oscillator() {
     assert!(flat > 0 && wave > 0, "both branches: {flat} flat, {wave} wave");
 }
 
+/// `0x83C610`, the cue table's binary search (`sounddb.rs`): the port's [`binary_search`] runs on the 12-byte entries the
+/// object at `0x00DF0100` holds (read from the `mem:` capture, which the search does not write). The exe returns the
+/// address of the entry's value word, `object + off + 12·i + 4`, or 0; the test maps that back to the entry.
+#[test]
+fn fn_0083c610_binary_search() {
+    use mercs2_audio::sounddb::{binary_search, CueEntry};
+    const OBJ: u32 = 0x00DF_0100;
+    let v = load(include_str!("fn_vectors/0083c610.vec"), "0x0083c610");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (21, 0));
+    let (mut found, mut missing) = (0, 0);
+    for c in ok {
+        // Inputs in argument order: span, the object global, the key (globals are listed among the inputs).
+        assert_eq!(c.inputs.len(), 3, "case {}: span, obj, key", c.index);
+        let table = &c.outputs[1];
+        let count = usize::from(u16::from_le_bytes([table[8], table[9]]));
+        let off = word(table, 0x10) as usize;
+        let entries: Vec<CueEntry> = (0..count).map(|i| CueEntry::routed(word(table, off + 12 * i), 0, 0)).collect();
+        let key = word(&c.inputs[2], 0);
+        let want = match binary_search(&entries, key) {
+            Some(i) => {
+                found += 1;
+                OBJ + off as u32 + 12 * i as u32 + 4
+            }
+            None => {
+                missing += 1;
+                0
+            }
+        };
+        assert_eq!(c.output_u32(0), want, "case {} key {key:#x} count {count}", c.index);
+    }
+    assert!(found > 0 && missing > 0, "both answers: {found} found, {missing} missing");
+}
+
+/// `0x83C760`, the cue hash index's lookup (`sounddb.rs`): the port's [`HashIndex`] is built from the slot words the exe's
+/// object holds (count, keys, cue indexes, all read from the `mem:` captures). The port's [`HashIndex::find`] gives the cue
+/// index; the exe returns `values + 2·slot` for a found key (the test reads the cue word there and compares) and
+/// `object + 0x10` for none. A count of zero or less finds nothing.
+#[test]
+fn fn_0083c760_hash_find() {
+    use mercs2_audio::sounddb::HashIndex;
+    const VALUES: u32 = 0x00DF_0200;
+    const OBJ_NONE: u32 = 0x00DF_0110;
+    let v = load(include_str!("fn_vectors/0083c760.vec"), "0x0083c760");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (14, 0));
+    let (mut found, mut missing) = (0, 0);
+    for c in ok {
+        // Inputs in argument order: index, the object, the values, the keys (globals), the key.
+        assert_eq!(c.inputs.len(), 5, "case {}: index, obj, table, slots, key", c.index);
+        let (obj, values, keys_mem) = (&c.outputs[1], &c.outputs[2], &c.outputs[3]);
+        let count = word(obj, 0) as i32;
+        let slots = usize::try_from(count).unwrap_or(0);
+        let key = word(&c.inputs[4], 0);
+        let keys: Vec<u32> = (0..slots).map(|i| word(keys_mem, 4 * i)).collect();
+        let cue: Vec<u16> = (0..slots).map(|i| u16::from_le_bytes([values[2 * i], values[2 * i + 1]])).collect();
+        let index = HashIndex::from_slots(keys, cue.clone());
+        let eax = c.output_u32(0);
+        match index.find(key) {
+            Some(cue_index) => {
+                found += 1;
+                let at = eax.wrapping_sub(VALUES) as usize;
+                assert!(at % 2 == 0 && at / 2 < slots, "case {} key {key:#x}: the exe's pointer {eax:#x} is outside the slots", c.index);
+                assert_eq!(cue[at / 2], cue_index, "case {} key {key:#x}: the cue word at the exe's slot", c.index);
+            }
+            None => {
+                missing += 1;
+                assert_eq!(eax, OBJ_NONE, "case {} key {key:#x} count {count}: the exe finds it", c.index);
+            }
+        }
+    }
+    assert!(found > 0 && missing > 0, "both answers: {found} found, {missing} missing");
+}
+
 /// `0x83F7E0`, the automation curve (`automation.rs`): the port's [`curve`] takes the record's points, the exe reads them
 /// from the record: the count at `+0x8` and the points at `+0x10` offset. Each row's points are read from the record
 /// exactly as the exe reads them. A row whose count or offset reaches past the record is outside the table the port reads,
