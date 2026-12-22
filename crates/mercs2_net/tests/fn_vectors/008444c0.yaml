@@ -1,0 +1,50 @@
+name: "0x8444C0, the lobby handler's USERID message to the core's peer"
+function: 0x008444c0
+convention: stdcall
+pops: 16
+fpu_cw: 0x027F
+# Entry: [esp+4] = a1, [esp+8] = a2, [esp+0xC] and [esp+0x10] = two words that are popped (RET 0x10 at 0x84452E) and never read. esi and edi
+#   are saved. Returns nothing the callers read.
+# Calls: 0x9884A0(2, 0x80, 0x80) -> M (the message, K12 = 0x01300C00, table D, cdecl: ADD ESP,0xC at 0x8444D3); 0x96DAC0() -> core (K0);
+#   core.+0x58() -> X (K1); X.+0x24() -> Y (K2); Y.+0x38() -> edx:eax (the local user's id); M.+0x3C(0xBE2AD4 "USERID", eax, edx);
+#   0x96DAC0(); core.+0x40() -> Z (K3); Z.+0x2C(a1, a2, M, 0). Straight-line, every case reaches every instruction.
+stubs:
+  - {name: msg, convention: cdecl, args: [{name: kind}, {name: n0}, {name: n1}], returns: 0x01300C00, at: 0x009884A0}
+  - {name: core, convention: cdecl, returns: 0x01300000, at: 0x0096DAC0}
+  - {name: s58, convention: thiscall, args: [{name: this}], returns: 0x01300100, at: 0x0D200160}
+  - {name: s24, convention: thiscall, args: [{name: this}], returns: 0x01300200, at: 0x0D200090}
+  - {name: s38, convention: thiscall, args: [{name: this}], returns: 0x1234, at: 0x0D2000E0}
+  - {name: s3c, convention: thiscall, args: [{name: this}, {name: tag}, {name: lo}, {name: hi}], returns: 0, at: 0x0D2300F0}
+  - {name: s40, convention: thiscall, args: [{name: this}], returns: 0x01300300, at: 0x0D200100}
+  - {name: s2c, convention: thiscall, args: [{name: this}, {name: a1}, {name: a2}, {name: msg}, {name: z}], returns: 0, at: 0x0D2000B0}
+poke:
+  - {address: 0x01300000, bytes: "00103001"}
+  - {address: 0x01300100, bytes: "00103001"}
+  - {address: 0x01300200, bytes: "00103001"}
+  - {address: 0x01300300, bytes: "00103001"}
+  - {address: 0x01300400, bytes: "00203001"}
+  - {address: 0x01300500, bytes: "00203001"}
+  - {address: 0x01300600, bytes: "00203001"}
+  - {address: 0x01300700, bytes: "00203001"}
+  - {address: 0x01300800, bytes: "00303001"}
+  - {address: 0x01300900, bytes: "00303001"}
+  - {address: 0x01300A00, bytes: "00303001"}
+  - {address: 0x01300B00, bytes: "00303001"}
+  - {address: 0x01300C00, bytes: "00403001"}
+  - {address: 0x01300D00, bytes: "00403001"}
+  - {address: 0x01300E00, bytes: "00403001"}
+  - {address: 0x01300F00, bytes: "00403001"}
+  - {address: 0x01301000, bytes: "0000200d1000200d2000200d3000200d4000200d5000200d6000200d7000200d8000200d9000200da000200db000200dc000200dd000200de000200df000200d0001200d1001200d2001200d3001200d4001200d5001200d6001200d7001200d8001200d9001200da001200db001200dc001200dd001200de001200df001200d0002200d1002200d2002200d3002200d4002200d5002200d6002200d7002200d8002200d9002200da002200db002200dc002200dd002200de002200df002200d"}
+  - {address: 0x01302000, bytes: "0000210d1000210d2000210d3000210d4000210d5000210d6000210d7000210d8000210d9000210da000210db000210dc000210dd000210de000210df000210d0001210d1001210d2001210d3001210d4001210d5001210d6001210d7001210d8001210d9001210da001210db001210dc001210dd001210de001210df001210d0002210d1002210d2002210d3002210d4002210d5002210d6002210d7002210d8002210d9002210da002210db002210dc002210dd002210de002210df002210d"}
+  - {address: 0x01303000, bytes: "0000220d1000220d2000220d3000220d4000220d5000220d6000220d7000220d8000220d9000220da000220db000220dc000220dd000220de000220df000220d0001220d1001220d2001220d3001220d4001220d5001220d6001220d7001220d8001220d9001220da001220db001220dc001220dd001220de001220df001220d0002220d1002220d2002220d3002220d4002220d5002220d6002220d7002220d8002220d9002220da002220db002220dc002220dd002220de002220df002220d"}
+  - {address: 0x01304000, bytes: "0000230d1000230d2000230d3000230d4000230d5000230d6000230d7000230d8000230d9000230da000230db000230dc000230dd000230de000230df000230d0001230d1001230d2001230d3001230d4001230d5001230d6001230d7001230d8001230d9001230da001230db001230dc001230dd001230de001230df001230d0002230d1002230d2002230d3002230d4002230d5002230d6002230d7002230d8002230d9002230da002230db002230dc002230dd002230de002230df002230d"}
+args:
+  - {name: a1, kind: int}
+  - {name: a2, kind: int}
+  - {name: a3, kind: int}
+  - {name: a4, kind: int}
+capture: [calls]
+cases:
+  - [0, 0, 0, 0]
+  - [1, 2, 3, 4]
+generate: {seed: 0x8444C0, count: 8, edges: true}
