@@ -1,0 +1,33 @@
+name: streamed chunk, geometry, 0x8393D0 (FUN_008393d0)
+function: 0x008393d0
+convention: stdcall
+fpu_cw: 0x027F
+# ecx = the channel count, eax = the format, edi = the 0x18-byte record, stack: [esp+4] = the chunk header, [esp+8] = the amount
+#   trimmed (`SUB EDX,[ESP+0x10]` runs after two pushes), [esp+0xC] = unused; `RET 0xC` pops them.
+# Writes [edi+0x10] = [hdr+0x48], [edi] = [hdr+0x38] - trim, [edi+4] = [hdr+0x44]; then format 4: the divisor is the 0x83EF80 block size
+#   of the channels (0 when the channel count < 1), [edi+8] = ([edi] << 6) / d, [edi+0xC] = ([edi+4] << 6) / d (a zero divisor faults,
+#   which the rows avoid by keeping 1 <= channels <= 6); format 2: the divisor is 2 * channels; format 1: channels; [edi+8] = [edi] / d,
+#   [edi+0xC] = [hdr+0x44] / d; any other format leaves them. Byte [edi+0x14] = [hdr+0x4C] != 0 && [hdr+0x4D] == 0.
+# The memo table of 0x83EF80 (slots 1..6 at -1) is given so the callee's own formula runs.
+args:
+  - {name: ch, kind: int, reg: ecx, min: 1, max: 6}
+  - {name: format, kind: int, reg: eax, min: 0, max: 5}
+  - {name: out, kind: inout, reg: edi, size: 0x18}
+  - {name: hdr, kind: in, size: 0x50, fields: [
+      {name: bytes, offset: 0x38, kind: int}, {name: frames, offset: 0x44, kind: int}, {name: extra, offset: 0x48, kind: int},
+      {name: fa, offset: 0x4C, kind: u8, min: 0, max: 1}, {name: fb, offset: 0x4D, kind: u8, min: 0, max: 1}]}
+  - {name: trim, kind: int, min: 0, max: 100}
+  - {name: unused, kind: int, min: 0, max: 0, default: 0, edges: none}
+  - {name: memo, kind: global, address: 0x00DFE51C, size: 24, fields: [
+      {name: s1, offset: 0x00, kind: int, min: -1, max: -1, default: -1, edges: none}, {name: s2, offset: 0x04, kind: int, min: -1, max: -1, default: -1, edges: none},
+      {name: s3, offset: 0x08, kind: int, min: -1, max: -1, default: -1, edges: none}, {name: s4, offset: 0x0C, kind: int, min: -1, max: -1, default: -1, edges: none},
+      {name: s5, offset: 0x10, kind: int, min: -1, max: -1, default: -1, edges: none}, {name: s6, offset: 0x14, kind: int, min: -1, max: -1, default: -1, edges: none}]}
+capture: ["out:out"]
+cases:
+  - {ch: 2, format: 4}
+  - {ch: 6, format: 4}
+  - {ch: 2, format: 2}
+  - {ch: 3, format: 1}
+  - {ch: 3, format: 0}
+generate: {seed: 8393168, count: 80, edges: false}
+# edges: false keeps the register words inside their ranges (the edge rows would put 0 and negative counts in ecx).
