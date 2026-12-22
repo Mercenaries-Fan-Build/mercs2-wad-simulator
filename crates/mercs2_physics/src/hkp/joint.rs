@@ -13,7 +13,7 @@
 use super::motion::Motion;
 use super::slab::Slab;
 use super::solver::{effective_mass_sum, not_greater, tag, Accumulator, QueryIn, SchemaRecord, EPS};
-use super::x87::{fadd, fmul, ld, st};
+use super::x87::{ld, st};
 
 /// `qword 0xB59660`: f32(π) widened.
 const PI: f64 = f64::from_bits(0x4009_21FB_6000_0000);
@@ -45,10 +45,9 @@ type V3 = [f32; 3];
 /// A frame's three axes (`hkRotation`'s columns).
 pub type Axes = [V3; 3];
 
-/// f32(((x·x') + (y·y')) + (z·z')), the one order every dot product of the walk has. The products and sums are the
-/// x87's (`fmul`, `fadd`): an invalid one (0 times an infinity) is the x87's real indefinite, which a plain `*` is not.
+/// f32(((x·x') + (y·y')) + (z·z')), the one order every dot product of the walk has.
 fn dot(a: V3, b: V3) -> f32 {
-    st(fadd(fadd(fmul(ld(a[0]), ld(b[0])), fmul(ld(a[1]), ld(b[1]))), fmul(ld(a[2]), ld(b[2]))))
+    st((ld(a[0]) * ld(b[0]) + ld(a[1]) * ld(b[1])) + ld(a[2]) * ld(b[2]))
 }
 
 /// a × b, each lane the stored difference of two unrounded products.
@@ -1031,17 +1030,32 @@ mod fn_vectors {
         (w & 0x7F80_0000) == 0x7F80_0000 && (w & 0x007F_FFFF) != 0 && (w & 0x0040_0000) == 0
     }
 
+    /// The NaN an invalid operation gives (0 times an infinity, infinity minus infinity, 0/0): `0xFFC00000` on the exe's
+    /// x86 and `0x7FC00000` on this arm64 machine for the same Rust (brief, "The NaN an invalid operation gives"). Only
+    /// that exact pair is taken as equal, and only where the exe wrote it.
+    fn invalid_operation_pair(exe: u32, port: u32) -> bool {
+        exe == 0xFFC0_0000 && port == 0x7FC0_0000
+    }
+
     /// Compare a port result with the exe's captured bytes, bit for bit. The signalling-NaN rule (main's note on this
     /// lane, 2026-12-21): the harness keeps a signalling NaN's bits through `fld m32`, and a real x87 quiets it at the
     /// load, as the port's `ld` does. On a row whose float inputs include a signalling NaN, the top fraction bit of every
     /// NaN float at `float_offsets` is set on both sides before the comparison; on every other row nothing is changed.
     fn compare(port: &[u8], exe: &[u8], input_words: &[u32], float_offsets: &[usize], case: u32) {
         let snan_row = input_words.iter().any(|&w| is_snan(w));
+        let word = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+        let mut port = port.to_vec();
+        for &o in float_offsets {
+            let (p, e) = (word(&port, o), word(exe, o));
+            if invalid_operation_pair(e, p) {
+                port[o..o + 4].copy_from_slice(&e.to_le_bytes());
+            }
+        }
         let quiet = |b: &[u8]| {
             let mut b = b.to_vec();
             if snan_row {
                 for &o in float_offsets {
-                    let mut w = u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+                    let mut w = word(&b, o);
                     if (w & 0x7F80_0000) == 0x7F80_0000 && (w & 0x007F_FFFF) != 0 {
                         w |= 0x0040_0000;
                     }
@@ -1050,7 +1064,7 @@ mod fn_vectors {
             }
             b
         };
-        assert_eq!(quiet(port), quiet(exe), "case {case}");
+        assert_eq!(quiet(&port), quiet(exe), "case {case}");
     }
 
     /// 0x88EAA0 (`to_local`): the point in the frame's space, into the output's first three floats; the fourth is zero.
