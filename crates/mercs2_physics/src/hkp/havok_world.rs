@@ -186,6 +186,9 @@ enum Operation {
     UpdateFilterOnPhantom { phantom: usize, update_shape_collection_filter: bool },
     /// 0x12: updateCollisionFilterOnEntity `0x8D9FE0`'s (`0x8DA01A`), with its mode (`+8`) and collection (`+9`) bytes.
     UpdateFilterOnEntity { entity: usize, full_check: bool, update_shape_collection_filter: bool },
+    /// 0x14: updateCollisionFilterOnWorld `0x8DBC46`'s (`0x8DBC6B`), with its two argument bytes (`+1`, `+2`, read at
+    /// `0x8F90D5`, `0x8F90DB`). The record names no object, so no reference is taken.
+    UpdateFilterOnWorld { scan_tracks: bool, collection: u8 },
 }
 
 /// The task header of one island's integrate job (`FUN_009001B0` `0x900261`–`0x9002C9`), which its
@@ -232,6 +235,10 @@ pub struct HavokWorld {
     phantom_lock_count: i32,
     /// `+0x80` pendingOperationsCount.
     pending_count: i32,
+    /// `+0x8C`: the byte that holds the pending operations back while the world runs one operation that locks
+    /// the world several times (`0x8DBC83` sets it, `0x8DBD8A` clears it); an unlock that reaches lock count 0 runs
+    /// the queue only while it is clear (`0x8DBD82`–`0x8DBD9F`).
+    operations_held: bool,
     /// `+0x7C`: the queue's operations, its deferred merges and its defer flag (`Q + 0x1C`).
     operations: Vec<Operation>,
     deferred_merges: Vec<(usize, usize)>,
@@ -279,6 +286,7 @@ impl HavokWorld {
             lock_count: 0,
             phantom_lock_count: 0,
             pending_count: 0,
+            operations_held: false,
             operations: Vec::new(),
             deferred_merges: Vec::new(),
             defer_merges: false,
@@ -399,7 +407,14 @@ impl HavokWorld {
     /// `[world + 0x80]` = 0 (`0x4FF5FE`), then the executor.
     fn unlock(&mut self, l: &mut dyn EntityListener) {
         self.lock_count -= 1;
-        if self.lock_count == 0 && self.pending_count != 0 {
+        if self.lock_count == 0 && !self.operations_held {
+            self.run_pending(l);
+        }
+    }
+
+    /// `0x8D6370` behind its test `[world + 0x80] != 0` (`0x8DBD94`): the count cleared (`0x4FF5FE`), then the executor.
+    fn run_pending(&mut self, l: &mut dyn EntityListener) {
+        if self.pending_count != 0 {
             self.pending_count = 0;
             self.execute(l);
         }
@@ -423,6 +438,7 @@ impl HavokWorld {
             Operation::AddChain { chain } | Operation::RemoveChain { chain } => self.entities.chains[*chain].references += 1,
             Operation::AddAction { action } => self.actions[*action].references += 1,
             Operation::AddPhantom { phantom } | Operation::RemovePhantom { phantom } | Operation::SetPhantomAabb { phantom, .. } | Operation::UpdateFilterOnPhantom { phantom, .. } => *self.phantoms[*phantom].references_mut() += 1,
+            Operation::UpdateFilterOnWorld { .. } => {}
             Operation::MergeIslands { a, b } => {
                 self.entities.bodies[*a].references += 1;
                 self.entities.bodies[*b].references += 1;
@@ -581,6 +597,8 @@ impl HavokWorld {
                     }
                     self.release_entity(entity);
                 }
+                // Case 0x14 (`0x8F90D5`): the world update again, with the record's two bytes.
+                Operation::UpdateFilterOnWorld { scan_tracks, collection } => self.update_collision_filter_on_world(scan_tracks, collection, l),
             }
             if !self.operations.is_empty() {
                 self.execute(l);
@@ -1924,6 +1942,97 @@ impl HavokWorld {
         self.unlock(l);
     }
 
+    /// updateCollisionFilterOnWorld `0x8DBC46(scan_tracks, collection)` (entry `0x8DBC40`, through the stub `0x544266`).
+    /// The exe's two stack arguments are `scan_tracks` (`[esp+0xB0]` at `0x8DBCBA`: 0 takes the entity form) and
+    /// `collection` (`[esp+0xB4]`, pushed as the third argument of each entity call at `0x8DBCF5`).
+    ///
+    /// Locked (`+0x84`), it is queued as operation 0x14 (`0x8DBC6B`). Else `+0x8C` is set (`0x8DBC83`) and:
+    /// - `scan_tracks` clear: for each island of the active array `+0x28`, then of the inactive array `+0x34`, for each
+    ///   entity of the island, `0x8D9FE0(entity, 0, collection)` ([`Self::update_collision_filter_on_entity`] with
+    ///   `full_check`; the third argument is the caller's, not the loop index the decompiler shows); then for each phantom
+    ///   of `+0xE4`, `0x8D9DA0(phantom, collection)`.
+    /// - `scan_tracks` set: `+0x84` rises; for each island of the active then the inactive array, each agent entry of its
+    ///   track in order whose collidables (`+0x10`, `+0x14`) the filter refuses, or whose collision quality
+    ///   (`[world+0x74] + 0x1BB0`, [`Narrowphase::pair_quality`]) is 0, is collected and its island's split check is
+    ///   requested (`0x8DBEDF`–`0x8DBEE8`); any other entry, with `collection` = 1, goes to `0x908C00`
+    ///   ([`Narrowphase::update_entry_filter`]). The collected entries are destroyed (`0x8EB480`), last collected first,
+    ///   when that island's walk ends. The lock count drops by one without running the queue.
+    ///
+    /// Then `+0x8C` is cleared (`0x8DBD8A`) and, with the lock count 0, the pending operations run (`0x8DBD9F`).
+    pub fn update_collision_filter_on_world(&mut self, scan_tracks: bool, collection: u8, l: &mut dyn EntityListener) {
+        if self.lock_count != 0 {
+            self.queue(Operation::UpdateFilterOnWorld { scan_tracks, collection });
+            return;
+        }
+        self.operations_held = true;
+        if !scan_tracks {
+            for inactive in [false, true] {
+                let mut i = 0;
+                while i < if inactive { self.inactive.len() } else { self.active.len() } {
+                    let island = if inactive { self.inactive[i] } else { self.active[i] };
+                    let mut k = 0;
+                    while k < self.islands[island].entities.len() {
+                        let e = self.islands[island].entities[k];
+                        self.update_collision_filter_on_entity(e, true, collection != 0, l);
+                        k += 1;
+                    }
+                    i += 1;
+                }
+            }
+            let mut i = 0;
+            while i < self.world_phantoms.len() {
+                let p = self.world_phantoms[i];
+                self.update_collision_filter_on_phantom(p, collection != 0, l);
+                i += 1;
+            }
+        } else {
+            self.lock_count += 1;
+            for inactive in [false, true] {
+                let mut i = 0;
+                while i < if inactive { self.inactive.len() } else { self.active.len() } {
+                    let island = if inactive { self.inactive[i] } else { self.active[i] };
+                    let mut destroyed: Vec<(u64, usize, usize)> = Vec::new();
+                    for k in 0..self.islands[island].track.len() {
+                        let (id, a, b) = {
+                            let e = &self.islands[island].track[k];
+                            (e.id, e.a, e.b)
+                        };
+                        let enabled = self.narrowphase.filter.is_collision_enabled(self.filter_info(BroadphaseHandle::Entity(a)), self.filter_info(BroadphaseHandle::Entity(b)));
+                        if !enabled || self.narrowphase.pair_quality(a, b) == 0 {
+                            destroyed.push((id, a, b));
+                            self.islands[island].request_split();
+                        } else if collection == 1 {
+                            let HavokWorld { narrowphase, entities, islands, .. } = self;
+                            narrowphase.update_entry_filter(entities, &mut islands[island].track[k]);
+                            self.play_owner_calls(l);
+                        }
+                    }
+                    while let Some((id, a, b)) = destroyed.pop() {
+                        self.destroy_agent(id, a, b, l);
+                    }
+                    i += 1;
+                }
+            }
+            self.lock_count -= 1;
+        }
+        self.operations_held = false;
+        if self.lock_count == 0 {
+            self.run_pending(l);
+        }
+    }
+
+    /// setCollisionFilter `0x8DC490(filter, update_filter, scan_tracks, collection)`: the world's filter `+0x70` is the
+    /// new one (the old one's reference dropped, the new one's raised) and the collision input's filter `+0x6C → +8`
+    /// points at it; with `update_filter` set, then updateCollisionFilterOnWorld through the stub `0x544266` with the
+    /// caller's two arguments. The exe's null-filter branch (a new `hkpNullCollisionFilter`) has no counterpart: the
+    /// port's filter is a value.
+    pub fn set_collision_filter(&mut self, filter: GroupFilter, update_filter: bool, scan_tracks: bool, collection: u8, l: &mut dyn EntityListener) {
+        self.narrowphase.filter = filter;
+        if update_filter {
+            self.update_collision_filter_on_world(scan_tracks, collection, l);
+        }
+    }
+
     /// `0x8D6010(phantom, collidable, filter)`, read from its x360 twin `FUN_82621950`, for the
     /// collidable `other` that the phantom's node overlaps.
     ///
@@ -2689,5 +2798,106 @@ mod fn_vectors_i1_physics_world {
             compared += 1;
         }
         assert!(compared > 40 && skipped > 0 && deleted_rows > 0, "{compared} compared, {skipped} skipped, {deleted_rows} deleted");
+    }
+}
+
+#[cfg(test)]
+mod world_ops_scenes {
+    //! The operations of the world that change what a body is: updateCollisionFilterOnWorld `0x8DBC46` on a
+    //! small world (a fixed floor and a cube on it). No exe gate for the whole world: the captures hold no
+    //! update's before and after; the pieces it calls are gated where they are ported.
+
+    use super::*;
+    use crate::hkp::entity::{Deactivator, RigidBody};
+    use crate::hkp::input::{CollisionInput, QualityInputs};
+    use crate::hkp::motion::Motion;
+    use crate::hkp::narrowphase::{GroupFilter, OPENING_LEVEL_LAYER_TABLE};
+    use crate::hkp::narrowphase_scenes::{box_hull, material};
+    use crate::hkp::shape::{Convex, RootShape};
+
+    const HALF: [f32; 3] = [1.0, 0.5, 1.5];
+    const STEP: f32 = 1.0 / 60.0;
+    /// The layers of `world_scenes::an_entitys_new_filter_info_refilters_its_agents`: the cube on layer 0x15 collides
+    /// with the ground's 0x0B; layer 0x19 does not.
+    const COLLIDES: u32 = 0x0063_0015;
+    const SEPARATED: u32 = 0x0000_0019;
+
+    /// The floor at the origin and a cube lying on it, both in the world; their agent exists.
+    fn scene() -> (HavokWorld, usize, usize) {
+        let filter = GroupFilter { layer_table: OPENING_LEVEL_LAYER_TABLE };
+        let mut w = HavokWorld::new(World::default(), CollisionInput::opening_level(), QualityInputs::opening_level(), filter, Broadphase::opening_level());
+        let ground = w.create_entity(RigidBody::new(Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material(), 2, 0xFFFF), RootShape::Convex(Convex::Vertices(box_hull([0.0; 3], HALF))), 0x000B_0003, 1);
+        assert!(w.add_entity(ground, DO_NOT_ACTIVATE, &mut NoListener));
+        let mut m = Motion::new([0.0, 0.95, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2);
+        m.set_mass(100.0);
+        m.set_inertia_local([100.0 / 6.0; 3]);
+        let mut body = RigidBody::new(m, material(), 0xFFFF_FFFF, 0);
+        body.set_deactivator(Deactivator::Spatial, None);
+        let c = w.create_entity(body, RootShape::Convex(Convex::Vertices(box_hull([0.0; 3], [0.5; 3]))), 0, 3);
+        w.set_entity_filter_info(c, COLLIDES);
+        assert!(w.add_entity(c, DO_NOT_ACTIVATE, &mut NoListener));
+        assert!(w.narrowphase.find_entry(c, ground).is_some(), "the add's pair made the agent");
+        (w, ground, c)
+    }
+
+    /// `scan_tracks` clear (`0x8D9FE0` on every body): a layer the ground refuses destroys the pair's agent, the old
+    /// layer back makes it again from the broadphase re-query.
+    #[test]
+    fn the_world_update_by_entities_refilters_every_pair() {
+        let (mut w, ground, c) = scene();
+        w.set_entity_filter_info(c, SEPARATED);
+        w.update_collision_filter_on_world(false, 1, &mut NoListener);
+        assert!(w.narrowphase.find_entry(c, ground).is_none(), "the refused pair's agent is destroyed");
+        assert_eq!((w.is_locked(), w.pending_operations(), w.operations_held), (false, 0, false));
+        w.set_entity_filter_info(c, COLLIDES);
+        w.update_collision_filter_on_world(false, 1, &mut NoListener);
+        assert!(w.narrowphase.find_entry(c, ground).is_some(), "the re-query's pair makes the agent again");
+    }
+
+    /// `scan_tracks` set: the entries of each island's track the filter refuses are destroyed and their island's split
+    /// check is requested; the allowed ones stay. There is no re-query, so a pair the filter allows again is not
+    /// made.
+    #[test]
+    fn the_world_update_by_tracks_destroys_what_the_filter_refuses() {
+        let (mut w, ground, c) = scene();
+        w.update_collision_filter_on_world(true, 1, &mut NoListener);
+        assert!(w.narrowphase.find_entry(c, ground).is_some(), "an allowed pair stays");
+        w.set_entity_filter_info(c, SEPARATED);
+        let island = w.island_of(c);
+        w.update_collision_filter_on_world(true, 1, &mut NoListener);
+        assert!(w.narrowphase.find_entry(c, ground).is_none(), "the refused pair's agent is destroyed");
+        assert!(w.islands[island].split_requested());
+        assert_eq!((w.is_locked(), w.operations_held), (false, false));
+        w.set_entity_filter_info(c, COLLIDES);
+        w.update_collision_filter_on_world(true, 1, &mut NoListener);
+        assert!(w.narrowphase.find_entry(c, ground).is_none(), "the track scan makes no pair");
+    }
+
+    /// Under the world lock the update is queued (operation 0x14, no object named so no reference taken) and runs at
+    /// the unlock.
+    #[test]
+    fn the_world_update_is_queued_under_the_lock() {
+        let (mut w, ground, c) = scene();
+        let step = w.step_begin(STEP, &mut NoListener);
+        w.apply_actions(&step, &mut |_, _, _| {});
+        let refs = w.entities.bodies[c].references;
+        w.set_entity_filter_info(c, SEPARATED);
+        w.update_collision_filter_on_world(false, 1, &mut NoListener);
+        assert_eq!((w.pending_operations(), w.entities.bodies[c].references), (1, refs));
+        assert!(w.narrowphase.find_entry(c, ground).is_some());
+        w.step_finish(&mut NoListener);
+        assert_eq!(w.pending_operations(), 0);
+        assert!(w.narrowphase.find_entry(c, ground).is_none());
+    }
+
+    /// setCollisionFilter `0x8DC490` with the update flag: the filter changes, then the world is re-filtered.
+    #[test]
+    fn set_collision_filter_refilters_the_world_when_asked() {
+        let (mut w, ground, c) = scene();
+        w.set_entity_filter_info(c, SEPARATED);
+        w.set_collision_filter(GroupFilter { layer_table: OPENING_LEVEL_LAYER_TABLE }, false, false, 1, &mut NoListener);
+        assert!(w.narrowphase.find_entry(c, ground).is_some(), "no update asked: the agent stays");
+        w.set_collision_filter(GroupFilter { layer_table: OPENING_LEVEL_LAYER_TABLE }, true, false, 1, &mut NoListener);
+        assert!(w.narrowphase.find_entry(c, ground).is_none());
     }
 }
