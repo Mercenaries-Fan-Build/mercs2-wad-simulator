@@ -1,0 +1,46 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x004ca210
+# name: 0x4CA210 (vtable 0xBB07D4 and 0xBB0974 slots +4 and +8): clears the 8-byte record's +5 and +6
+# spec_sha256: cd4f77c588fcfbf43cc31c2913e669a2dcfaf2e621f4d3a3f823dc5abae9b57c
+# convention: thiscall
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: rec:this8
+# captures: this
+# cases: 32
+0	returned	-	0000000000000000	0000000000000000
+1	returned	-	ffffffffffffffff	ffffffffff0000ff
+2	returned	-	6895fafdb8131dd7	6895fafdb80000d7
+3	returned	-	95eeea783495b4c1	95eeea78340000c1
+4	returned	-	982a51c2a27b0261	982a51c2a2000061
+5	returned	-	920d884bba32344f	920d884bba00004f
+6	returned	-	9f8dd3accd384240	9f8dd3accd000040
+7	returned	-	cb060e3634c26b9c	cb060e363400009c
+8	returned	-	039cbf60c7ce9a24	039cbf60c7000024
+9	returned	-	7fd6f0567ccccdec	7fd6f0567c0000ec
+10	returned	-	0b9667e4ce1eed70	0b9667e4ce000070
+11	returned	-	b3cd9a2feacf5337	b3cd9a2fea000037
+12	returned	-	401dcc3b2866a685	401dcc3b28000085
+13	returned	-	76645461434aa2dd	76645461430000dd
+14	returned	-	e296f590e24a860b	e296f590e200000b
+15	returned	-	af9e3ce610ad6972	af9e3ce610000072
+16	returned	-	a13620a938f21478	a13620a938000078
+17	returned	-	5faf467865e474f9	5faf4678650000f9
+18	returned	-	895eaea2bce54a8b	895eaea2bc00008b
+19	returned	-	e3a662f9dde33310	e3a662f9dd000010
+20	returned	-	7727bc2ceafa6d9d	7727bc2cea00009d
+21	returned	-	69242768d00c6a1e	69242768d000001e
+22	returned	-	e0f43bb9b688547e	e0f43bb9b600007e
+23	returned	-	a70c30317b4c2de5	a70c30317b0000e5
+24	returned	-	bf4f8211dd46a4e6	bf4f8211dd0000e6
+25	returned	-	cc04129952cfbccd	cc041299520000cd
+26	returned	-	0ed556ca54ff1094	0ed556ca54000094
+27	returned	-	d7097dd1f876793d	d7097dd1f800003d
+28	returned	-	f8df6ba4dace0348	f8df6ba4da000048
+29	returned	-	017bbb63b64f1ded	017bbb63b60000ed
+30	returned	-	d0dd66d3ea7e1e86	d0dd66d3ea000086
+31	returned	-	c2ece5ed18c02769	c2ece5ed18000069
