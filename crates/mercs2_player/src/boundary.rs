@@ -565,6 +565,11 @@ mod fn_vectors {
             assert_eq!(p.mode.0, out[102], "the mode byte, case {}", c.index);
             assert_eq!(p.boundary_time.to_bits(), word_at(out, 104), "the timer in the block, case {}", c.index);
             assert_eq!(p.boundary_time.to_bits(), c.output_u32(0), "the timer as xmm0, case {}", c.index);
+            // The whole block: the input with only the bytes the port writes replaced.
+            let mut expected = block.clone();
+            expected[102] = p.mode.0;
+            expected[104..108].copy_from_slice(&p.boundary_time.to_bits().to_le_bytes());
+            assert_eq!(out, &expected, "the whole player block, case {}", c.index);
         }
         assert!(compared > 0, "the vectors file has returned rows");
     }
@@ -601,6 +606,16 @@ mod fn_vectors {
             assert_eq!(p.boundary_reported, (player_out[904] != 0, player_out[905] != 0), "the reported edges, case {}", c.index);
             assert_eq!(p.boundary.out_of_bounds, cam_out[1269] != 0, "the camera out byte, case {}", c.index);
             assert_eq!(p.boundary.in_warning_zone, cam_out[1271] != 0, "the camera warning byte, case {}", c.index);
+            // The whole blocks: each input with only the bytes the port writes replaced. The reported edges and the
+            // warning byte are left as they came in (the port's report_edges returns early and writes nothing).
+            let mut expected_player = player_in.clone();
+            expected_player[101] = u8::from(p.boundary_out);
+            expected_player[102] = p.mode.0;
+            expected_player[104..108].copy_from_slice(&p.boundary_time.to_bits().to_le_bytes());
+            assert_eq!(player_out, &expected_player, "the whole player block, case {}", c.index);
+            let mut expected_cam = cam_in.clone();
+            expected_cam[1269] = u8::from(p.boundary.out_of_bounds);
+            assert_eq!(cam_out, &expected_cam, "the whole camera block, case {}", c.index);
         }
         assert!(compared > 0, "the vectors file has returned rows");
     }
