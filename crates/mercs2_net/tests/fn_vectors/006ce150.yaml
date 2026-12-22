@@ -1,0 +1,24 @@
+name: "0x6CE150 claim the lowest clear bit of the low 16 bits of [0x17C3C3C]"
+function: 0x006ce150
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads the dword [0x17C3C3C] once (edx). Loop eax = 0..15: if (edx & mask) low 16 bits == 0: word [0x17C3C3C] |= mask, return ~eax;
+# mask doubles. All 16 set: return 0. Reaches: a free bit at index 0, 1..15; none free (0xFFFF low half).
+args:
+  - {name: g, kind: global, address: 0x017C3C3C, size: 4, fields: [{name: v, offset: 0, kind: int}]}
+capture: [eax, "mem:0x017C3C3C:4"]
+cases:
+  - {g: {v: 0}}
+  - {g: {v: 1}}
+  - {g: {v: 0x7FFF}}
+  - {g: {v: 0xFFFE}}
+  - {g: {v: 0xFFFF}}
+  - {g: {v: "0xFFFF0000"}}
+  - {g: {v: "0xFFFFFFFF"}}
+  - {g: {v: "0xFFFF7FFF"}}
+  - {g: {v: 0x5555}}
+  - {g: {v: 0xAAAA}}
+  - {g: {v: 0xFEFF}}
+  - {g: {v: 0x0FFF}}
+generate: {seed: 0x6CE150, count: 12, edges: false}
