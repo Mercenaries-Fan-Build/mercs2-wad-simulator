@@ -1,0 +1,48 @@
+name: the multi-track cue's start seconds setter (FUN_0083C500, called by 0x008359C0)
+function: 0x0083c500
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Entry: eax = the first track, [esp+4] = the seconds (f32). The track's +0xB4 count is compared with 0 before the store, and the flags
+#   survive the MOVSS store (0x83C507..0x83C515).
+# Writes: [track+0xBC] = seconds (MOVSS, the bits as given). Count 0: AL = 1, nothing else (JZ 0x83C540).
+#   Count non-zero: inst = [[track+0xA8]+8]; [inst+0x7C] = seconds (MOVSS); wave = [inst+0x30]; wave 0: AL = 1.
+#   Wave non-zero: the vtable slot [[wave]+0x88] is called with ecx = wave and the seconds on the stack, which went through
+#   FLD m32 / FSTP m32 (0x83C52E, 0x83C535): a signalling NaN is quiet when it arrives (the harness keeps its bits); the callee pops 4.
+# Stub: the vtable slot 0x88, thiscall, one stack argument (the float word).
+# Returns AL = 1 on every path.
+# Branches: count 0 (track.count 0), count non-zero with no wave (inst.wave null), count non-zero with a wave.
+stubs:
+  - name: wave_set
+    convention: thiscall
+    args: [{name: wave}, {name: seconds}]
+    returns: 0
+args:
+  - {name: track, kind: inout, size: 0xC0, reg: eax, fields: [
+      {name: count, offset: 0xB4, kind: int, min: 0, max: 2, edges: bounded, default: 1},
+      {name: list, offset: 0xA8, kind: ptr, to: lst}]}
+  - {name: seconds, kind: f32, min: -100, max: 100}
+  - {name: lst, kind: heap, size: 0x10, fields: [{name: inst, offset: 8, kind: ptr, to: inst}]}
+  - {name: inst, kind: heap, size: 0x90, fields: [{name: wave, offset: 0x30, kind: ptr, to: wave}]}
+  - {name: wave, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: vt, kind: heap, size: 0x100, fields: [{name: slot88, offset: 0x88, kind: stub, to: wave_set}]}
+capture: [eax, "out:track", "out:inst", calls]
+cases:
+  # count 0: only +0xBC is written
+  - {track: {count: 0}, seconds: 1.5}
+  # count non-zero, wave present
+  - {seconds: 2.5}
+  - {seconds: 0.0}
+  - {seconds: "-0"}
+  - {seconds: "inf"}
+  - {seconds: "-inf"}
+  - {seconds: "nan"}
+  - {seconds: "0x7FA00000"}
+  - {seconds: "0xFF800001"}
+  - {seconds: "0x00000001"}
+  # count non-zero, no wave
+  - {wave: null, seconds: 3.25}
+  - {wave: null, seconds: "nan"}
+  # count 2: the same path
+  - {track: {count: 2}, seconds: -4.0}
+generate: {seed: 83, count: 40, edges: true}
