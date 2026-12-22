@@ -288,6 +288,44 @@ fn fn_008cb820_convex_translate_support() {
     }
 }
 
+/// `0x8CBB60`, `ConvexTranslateShape::get_aabb` (`shape.rs`): the child's get_aabb under t (the box `0x8A81D0` or the sphere
+/// `0x8A9220`, run as the exe has them), then the translation turned by t (`rotate`'s grouping) added to the child's min
+/// and max. All eight lanes are compared. The generated rows keep to the sphere child (the box's NaN-input rows are open
+/// for `0x8A81D0`); the explicit rows carry the box and the infinite and signed-zero lanes.
+#[test]
+fn fn_008cbb60_convex_translate_get_aabb() {
+    const BOX_VTABLE: u32 = 0x00B5_6F44;
+    const SPHERE_VTABLE: u32 = 0x00B5_6F9C;
+    let v = load(include_str!("fn_vectors/008cbb60.vec"), "0x008cbb60");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (206, 0));
+    for c in ok {
+        let (sf, t_b, child_b, out) = (&c.inputs[0], &c.inputs[1], &c.inputs[4], &c.outputs[0]);
+        let tol = c.input_f32(2);
+        let radius = f32::from_bits(word(child_b, 0x10));
+        let child = match word(child_b, 0) {
+            BOX_VTABLE => Convex::Box(BoxShape { radius, half_extents: vec4(child_b, 0x20) }),
+            SPHERE_VTABLE => Convex::Sphere(SphereShape { radius }),
+            other => panic!("case {}: child vtable {other:#x} is neither the box nor the sphere table", c.index),
+        };
+        let mut t: Transform = [0.0; 16];
+        for (k, lane) in t.iter_mut().enumerate() {
+            *lane = f32::from_bits(word(t_b, 4 * k));
+        }
+        let s = ConvexTranslateShape::new(child, vec4(sf, 0x20));
+        let a = s.get_aabb(&t, tol);
+        let snan = snan_row(
+            (0..16)
+                .map(|k| word(t_b, 4 * k))
+                .chain((0..3).map(|k| word(sf, 0x20 + 4 * k)))
+                .chain((0..4).map(|k| word(child_b, 0x20 + 4 * k)))
+                .chain([word(child_b, 0x10), word(&c.inputs[2], 0)]),
+        );
+        check_lanes(out, 0, &a.min, "min", c.index, snan);
+        check_lanes(out, 16, &a.max, "max", c.index, snan);
+    }
+}
+
 /// `0x8CB860`, `ConvexTranslateShape::convert_vertex_ids` (`shape.rs`): the child's convert (the box `0x8A8300` reads the ids,
 /// the sphere `0x8A91B0` does not), then xyz = f32(t + v) on each of the n vertices. All nine vertices are compared, so the
 /// fill of the vertices the exe does not write is compared too. A negative n writes nothing in the exe; the port's count is
