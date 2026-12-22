@@ -1,0 +1,45 @@
+# 0x948870 (with its continuation 0x948889, the body Ghidra split off at the JNZ 0x94887E): the mass properties of the hull of
+#   a vertex cloud, cdecl, plain `ret` (the caller pops 0x14): (points, stride, count, mass, out). Callers: 1 (0x94B093's arm in
+#   0x94AF80, type 7 shapes).
+# Thread: body and shape construction (the main thread, INFERRED as for 0x948EB0): fpu_cw 0x027F.
+# Reads: [esp+0x50..] on entry = points (stride-spaced, x y z read, w not), stride, count, mass, out. Refusal: mass not above 0
+#   (a NaN passes): EAX = 1, nothing written. Otherwise 0x88CEA0 (grows the copy), the copy of x, y, z of each point into a
+#   stride-16 array, 0x906AD0 (createConvexGeometry), 0x948370 (the hull's properties), out+4 = the mass, then the frees.
+# Writes: out (as 0x948370 does, then +4 = mass); EAX 0.
+# Precondition: `out` is zeroed by the caller before the call (see 00948370.yaml): the spec fills `out` with 0.
+function: 0x00948870
+name: fn_00948870
+convention: cdecl
+fpu_cw: 0x027F
+max_steps: 20000000
+imports: auto
+libraries: [msvcr80.dll]
+slots: auto
+thread:
+  tls_slots: {15: fls_get_value, 21: arena, 22: prof}
+  fls: {6: block}
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+    - {at: 0x0088CF20, op: grow, ptr: "stack:0", size: "stack:1"}
+poke: [{address: 0x00b11ad8, bytes: "eeff7fff"}, {address: 0x00b570b0, bytes: "000000605555d53f"}, {address: 0x00bea940, bytes: "000000000000e03f"}, {address: 0x00bea9f8, bytes: "0000000000000840"}, {address: 0x00beab40, bytes: "eeff7f7f"}, {address: 0x00beacf0, bytes: "0000000000002040"}, {address: 0x00dfe750, bytes: "15000000"}, {address: 0x00dfe754, bytes: "16000000"}]
+args:
+  - {name: points, kind: in, size: 0x80, fields: [{name: p0x, offset: 0, kind: f32, min: -2, max: 2, default: -1}, {name: p0y, offset: 4, kind: f32, min: -2, max: 2, default: -1}, {name: p0z, offset: 8, kind: f32, min: -2, max: 2, default: -1}, {name: p0w, offset: 12, kind: f32, min: -2, max: 2, default: 0.05}, {name: p1x, offset: 16, kind: f32, min: -2, max: 2, default: 1}, {name: p1y, offset: 20, kind: f32, min: -2, max: 2, default: -1}, {name: p1z, offset: 24, kind: f32, min: -2, max: 2, default: -1}, {name: p1w, offset: 28, kind: f32, min: -2, max: 2, default: 0.05}, {name: p2x, offset: 32, kind: f32, min: -2, max: 2, default: -1}, {name: p2y, offset: 36, kind: f32, min: -2, max: 2, default: 1}, {name: p2z, offset: 40, kind: f32, min: -2, max: 2, default: -1}, {name: p2w, offset: 44, kind: f32, min: -2, max: 2, default: 0.05}, {name: p3x, offset: 48, kind: f32, min: -2, max: 2, default: 1}, {name: p3y, offset: 52, kind: f32, min: -2, max: 2, default: 1}, {name: p3z, offset: 56, kind: f32, min: -2, max: 2, default: -1}, {name: p3w, offset: 60, kind: f32, min: -2, max: 2, default: 0.05}, {name: p4x, offset: 64, kind: f32, min: -2, max: 2, default: -1}, {name: p4y, offset: 68, kind: f32, min: -2, max: 2, default: -1}, {name: p4z, offset: 72, kind: f32, min: -2, max: 2, default: 1}, {name: p4w, offset: 76, kind: f32, min: -2, max: 2, default: 0.05}, {name: p5x, offset: 80, kind: f32, min: -2, max: 2, default: 1}, {name: p5y, offset: 84, kind: f32, min: -2, max: 2, default: -1}, {name: p5z, offset: 88, kind: f32, min: -2, max: 2, default: 1}, {name: p5w, offset: 92, kind: f32, min: -2, max: 2, default: 0.05}, {name: p6x, offset: 96, kind: f32, min: -2, max: 2, default: -1}, {name: p6y, offset: 100, kind: f32, min: -2, max: 2, default: 1}, {name: p6z, offset: 104, kind: f32, min: -2, max: 2, default: 1}, {name: p6w, offset: 108, kind: f32, min: -2, max: 2, default: 0.05}, {name: p7x, offset: 112, kind: f32, min: -2, max: 2, default: 1}, {name: p7y, offset: 116, kind: f32, min: -2, max: 2, default: 1}, {name: p7z, offset: 120, kind: f32, min: -2, max: 2, default: 1}, {name: p7w, offset: 124, kind: f32, min: -2, max: 2, default: 0.05}]}
+  - {name: stride, kind: int, min: 16, max: 16, edges: none, default: 16}
+  - {name: count, kind: int, min: 8, max: 8, edges: none, default: 8}
+  - {name: mass, kind: f32, min: -1, max: 8, default: 2.0}
+  - {name: out, kind: out, size: 0x50, fill: 0}
+  - {name: arena, kind: heap, size: 0x40, fields: [{name: cur, offset: 0x20, kind: ptr, to: mem}, {name: end, offset: 0x2c, kind: ptr, to: mem, at: 0x1f00}]}
+  - {name: mem, kind: heap, size: 0x2000, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0, edges: none, default: 0}]}
+  - {name: prof, kind: heap, size: 0x40, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0, edges: none, default: 0}]}
+capture: [eax, "out:out"]
+cases:
+  - {}
+  - {mass: 0.0}
+  - {mass: -1.0}
+  - {mass: "nan"}
+  - {mass: 100.0}
+generate: {seed: 870, count: 40, edges: false}
