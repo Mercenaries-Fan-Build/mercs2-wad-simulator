@@ -37,6 +37,8 @@ fn trunc_i32(v: f32) -> i32 {
 /// The filter's state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Biquad {
+    /// The byte at `+4`: `FUN_0083f2d0` clears it, `0x83F2B0` sets it and `0x83F2C0` reads it (slots 5 and 6 of the vtable).
+    flag: u8,
     cutoff: f32,
     q: f32,
     rate: f32,
@@ -62,6 +64,7 @@ impl Biquad {
     /// `FUN_0083f2d0`.
     pub fn new() -> Biquad {
         let mut f = Biquad {
+            flag: 0,
             cutoff: 22050.0,
             q: f32::from_bits(0x3FB5_04F3),
             rate: 44100.0,
@@ -95,6 +98,26 @@ impl Biquad {
             }
             _ => {}
         }
+    }
+
+    /// `GetParam` (`0x0083F700`, vtable `0xBE2678` slot 3): parameter 0 is the cutoff (`+8`), 1 the resonance term
+    /// (`+0xC`), any other 0.0. The exe returns it in ST0.
+    pub fn param(&self, param: u32) -> f32 {
+        match param {
+            0 => self.cutoff,
+            1 => self.q,
+            _ => 0.0,
+        }
+    }
+
+    /// `0x0083F2B0` (vtable slot 5): stores the byte at `+4`.
+    pub fn set_flag(&mut self, value: u8) {
+        self.flag = value;
+    }
+
+    /// `0x0083F2C0` (vtable slot 6): the byte at `+4`.
+    pub fn flag(&self) -> u8 {
+        self.flag
     }
 
     /// The coefficients `(b0, b1, b2, a1, a2)`.
