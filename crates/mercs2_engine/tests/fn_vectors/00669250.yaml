@@ -1,0 +1,27 @@
+# 0x00669250 (17 bytes, stdcall, `ret 4`): deactivate slot (+0x1C) of the activation listener array row 32 (vtable 0xBCC748,
+# bit 90; complete 0x669190): the RuntimeHomingWeapon container's row of the key goes. Same body as 0x667AE0 on another
+# container: `mov eax,[esp+4]; push <container>; call 0x5E0580; ret 4`. The stub stands for 0x5E0580 and records eax and the
+# pushed container word. One path; cases vary the key. Reads: [esp+4]. Writes: nothing but the call.
+function: 0x00669250
+name: fn_00669250
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - name: remove
+    convention: stdcall
+    at: 0x005E0580
+    args:
+      - {name: key, reg: eax}
+      - {name: pool}
+    returns: 0
+args:
+  - {name: key, kind: int}
+capture: [calls]
+cases:
+  - {key: 0}
+  - {key: 1}
+  - {key: "0x7FFFFFFF"}
+  - {key: "0x80000000"}
+  - {key: "0xFFFFFFFF"}
+generate: {seed: 13, count: 20, edges: false}
