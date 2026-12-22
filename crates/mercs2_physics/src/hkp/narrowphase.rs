@@ -2346,7 +2346,7 @@ mod fn_vectors {
         let v = Vectors::parse(include_str!("../../tests/fn_vectors/00928b00.vec")).expect("vectors file parses");
         assert_eq!(v.header("function"), Some("0x00928b00"), "vectors file is for another function");
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
-        assert_eq!(v.cases.len(), 400);
+        assert_eq!(v.cases.len(), 436);
         for c in &v.cases {
             assert_eq!(c.end, End::Returned, "case {} returned", c.index);
             // inputs: [0] = the records (6 x 0x20 bytes), [1] = lo, [2] = hi; outputs: [0] = the records after the exe's sort
