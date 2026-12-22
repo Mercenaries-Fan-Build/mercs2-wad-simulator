@@ -66,4 +66,19 @@ cases:
   - {added: {ax: "0x7FA00001", ay: 1.0, az: 1.0}, hx: 1.0, hy: 1.0, hz: 1.0}
   # equal magnitudes: |a| - |h| = 0 -> sign(a) * 0
   - {added: {ax: 5.0, ay: -5.0, az: 5.0}, hx: 5.0, hy: -5.0, hz: 5.0}
+# Review: the difference |a| - |h| is ONE x87 subtraction (fsubr at 40B5AB) of two exact float operands under control word
+# 0x027F (53-bit precision), stored to a float by FST at 40B5B5: a double rounding (53 bits, then 24). For one subtraction of
+# two floats, rounding first to p' >= 2*24 + 2 = 50 bits and then to 24 gives the same result as rounding once (Figueroa's
+# theorem), so no operand pair separates the exe from the port's single f32 subtraction. These rows sit on the places a
+# double-rounding difference would show if the theorem did not hold: exact halfway cases, just above and below halfway,
+# an operand pair whose exact difference needs more than 53 bits, the largest float, and denormals.
+  # 16777218 - 1.0 = 16777217: an exact tie between two floats (ties to even); 1 - 2^-25 - 2^-48: just below a halfway;
+  # 1 - 2^-32(1 + 2^-23): needs 55 bits, so the 53-bit step rounds
+  - {added: {ax: "0x4B800001", ay: "0x3F800000", az: "0x3F800000"}, hx: "0x3F800000", hy: "0x33000001", hz: "0x2F800001"}
+  # (1 + 2^-23) - 2^-24(1 + 2^-23); 2^100 - 2^-100; the largest float less 2^103 (a tie) and less 2^103(1 + 2^-23)
+  - {added: {ax: "0x3F800001", ay: "0x71800000", az: "0x7F7FFFFF"}, hx: "0x33800001", hy: "0x0D800000", hz: "0x73000000"}
+  - {added: {ax: "0x7F7FFFFF", ay: "0x00000003", az: "0x00800000"}, hx: "0x73000001", hy: "0x00000001", hz: "0x00000001"}
+  # the same pairs with both signs negative (the cut keeps the sign)
+  - {added: {ax: "0xCB800001", ay: "0xBF800000", az: "0xBF800000"}, hx: "0xBF800000", hy: "0xB3000001", hz: "0xAF800001"}
+  - {added: {ax: "0xBF800001", ay: "0xF1800000", az: "0xFF7FFFFF"}, hx: "0xB3800001", hy: "0x8D800000", hz: "0xF3000000"}
 generate: {seed: 1, count: 150, edges: true}
