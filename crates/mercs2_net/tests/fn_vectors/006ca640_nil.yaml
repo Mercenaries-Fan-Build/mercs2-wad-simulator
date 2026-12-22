@@ -1,0 +1,40 @@
+name: network manager lobby select local, 0x6CA640, 0x609940 answers 0 (Session::lobby_select_local)
+function: 0x006ca640
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = manager + 0x14 (this), one unused stack word (ret 4), [0xDFBD74] byte, [0x17C0BC8] dword == 1, +0x158 byte,
+#   the transport pointer +0x144, [transport+9] byte, [[transport+0x3C]+0x24] == 2. When all hold: byte this+0x1A8 (manager +0x1BC)
+#   = 0, memset(manager +0xDA65, 0, 0x1680) (a recording stub), dwords this+0x1A4 (+0x1B8) = 0, this+0x15C (+0x170) = 1 and
+#   this+0x160 (+0x174) = 1. Then 0x609940([0x1175FB0]) (stdcall, one word) answers 0 p, here the constant 0x14D8000:
+#   when p != 0 and [p+0x1E8] == 3 it calls 0x61C550 with esi = p, edi = 0xBCFD80 and three zero stack words (popped by the callee).
+# Branches: the six guards and p == 0 (the 006ca640_obj.yaml file has [p+0x1E8] == 3 and not).
+stubs:
+  - {name: memset, convention: cdecl, args: [{name: dst}, {name: val}, {name: n}], returns: 0, at: 0x009EE8D8}
+  - {name: world, convention: stdcall, args: [{name: w}], returns: 0, at: 0x00609940}
+  - {name: sel, convention: stdcall, args: [{name: a}, {name: b}, {name: c}, {name: s, reg: esi}, {name: e, reg: edi}], returns: 0, at: 0x0061C550}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF23C, max: 0x014CF23C, default: 0x014CF23C}
+  - {name: arg, kind: int}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: up, offset: 9, kind: u8, min: 0, max: 2, edges: bounded, default: 1}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: state, offset: 0x24, kind: int, min: 0, max: 4, edges: bounded, default: 2}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 2, edges: bounded, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_flag, kind: global, address: 0x017C0BC0, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: trn}]}
+  - {name: g_m, kind: global, address: 0x014CF380, size: 0x60, fill: 0xAA, fields: [{name: en, offset: 0, kind: u8, min: 0, max: 1, edges: bounded, default: 1}]}
+  - {name: g_m2, kind: global, address: 0x014CF3E0, size: 0x10, fill: 0xAA}
+  - {name: g_world, kind: global, address: 0x01175FB0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x1234}]}
+  - {name: g_obj, kind: global, address: 0x014D81E8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 5, edges: bounded, default: 3}]}
+capture: ["mem:0x014CF380:0x60", "mem:0x014CF3E0:0x10", calls]
+cases:
+  - {}
+  - {g_obj: {v: 2}}
+  - {g_obj: {v: 4}}
+  - {g_net: {v: 0}}
+  - {g_mode: {v: 0}}
+  - {g_m: {en: 0}}
+  - {trn: null}
+  - {trn: {up: 0}}
+  - {stt: {state: 3}}
+generate: {seed: 518, count: 40, edges: true}
