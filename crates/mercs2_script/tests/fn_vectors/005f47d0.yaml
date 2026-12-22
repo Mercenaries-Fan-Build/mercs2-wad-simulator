@@ -1,0 +1,29 @@
+# 0x005F47D0: the test of an Event.Player registration (factory 0x5F4760, vtable 0xBBB504, parse 0x5F4790).
+# thiscall, `ret 8`: ECX = the registration record, [esp+4] = unused first argument, [esp+8] = the message record.
+# Reads: record +0x20 and +0x24 (filter records, pointers); message +0x00 and +0x04. Writes nothing.
+# It calls 0x5F8390 as real code (eax = filter record, esi = the value tested): the filter at +0x24 on message
+# word 1; if that is false it returns (al = 0); then the filter at +0x20 on word 0, and returns that answer in al.
+# 0x5F8390 as the cases use it: byte +0x22 bit 6 set returns bit 7 of that byte (0x40 false, 0xC0 true, the value
+# is not read); a record of zeros returns false. The label, team and region tests of 0x5F8390 are not reached.
+# Branches: filter at +0x24 false (returns 0), filter at +0x24 true with filter at +0x20 false, and with it true.
+function: 0x005f47d0
+name: fn_005f47d0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x30, fields: [{name: f20, offset: 0x20, kind: ptr, to: fa}, {name: f24, offset: 0x24, kind: ptr, to: fb}]}
+  - {name: s0, kind: int, min: 0, max: 0, default: 0}
+  - {name: msg, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: int, default: 0}, {name: f4, offset: 4, kind: int, default: 0}]}
+  - {name: fa, kind: heap, size: 0x30, fields: [{name: b22, offset: 0x22, kind: u8, default: 0}]}
+  - {name: fb, kind: heap, size: 0x30, fields: [{name: b22, offset: 0x22, kind: u8, default: 0}]}
+capture: [eax]
+cases:
+  - {}
+  - {fa: {b22: 0x40}, fb: {b22: 0x40}}
+  - {fa: {b22: 0xC0}, fb: {b22: 0x40}}
+  - {fa: {b22: 0x40}, fb: {b22: 0xC0}}
+  - {fa: {b22: 0xC0}, fb: {b22: 0xC0}}
+  - {fa: {b22: 0xC0}, fb: {b22: 0xC0}, msg: {f0: "0x80000000", f4: "0xffffffff"}}
+  - {fa: {b22: 0x80}, fb: {b22: 0xC0}}
+  - {fa: {b22: 0xC1}, fb: {b22: 0xC0}}
+generate: {seed: 5, count: 40, edges: false}
