@@ -1,0 +1,181 @@
+# 0x004A9DA0 (with its tail 0x004AA009: the loader jumps to 0x4CCAA4, a hop that carries `cmp [ecx+esi*4+0xC],0`, and 0x4AA009 resumes it):
+# the PRMG chunk loader. pc-v10 disassembly read 2026-12-22. stdcall(chunks), `ret 4`; eax = the first chunk row to walk (-1 here), edi = this
+# (a PRMG object), esi/ebp/ebx saved. This spec runs the part after the chunk walk: with eax = -1 the walk is skipped, which leaves the vertex
+# data pointer [esp+0x10] (the local the STRM chunk handler 0x4A4770 fills from the chunk data base) at 0, so the spec pokes the instruction
+# at 0x4A9DAF (`mov dword [esp+0x10],0`) to store 0x00E98B00, the address of the `verts` global below (a run of the half table's own zero-filled slots, halves 0x2000..0x203B, that no case reads as a table entry); nothing else of the code is changed.
+#   this+0x00 = the vertex-stream object; its +8 (stride) is compared with 0x14 at 0x4AA027 (the draws are qsorted, count-2 records with
+#               0x4A9D50, only then).
+#   this+0x20 = draw count, this+0x24 = pointer to the 20-byte draw records (word0 shader, word4 material, +0xC prim count, +0xE min index,
+#               +0x10 max index, all u16 from +0xC).
+#   this+0x48 = pointer to the sphere array (16 bytes per draw: centre xyz, radius), this+0x4C = pointer to the box array (24 bytes per
+#               draw: min xyz, max xyz); both allocated by 0x84D760 (stack: pool, size, align; `ret 0xC`) which the allocator entry replaces.
+# Each draw with a non-zero prim count (u16 +0xC): the box over vertices min..max, positions at vertex*0x14 + {0,2,4} as halves looked up in
+# the table at 0xE90B00 (mapped from the dump: the loop 0x46A440 fills 0..0xFFFE with 0x4A4470; 0xFFFF reads 0); a draw with prim count 0
+# keeps the sphere {0,0,0,1.0} and its box slot unwritten.
+# Branches: stride == 0x14 (case 0 and most) / not (the explicit stride-0x1C case); count - 2 elements for qsort: 12 draws here, so the CRT
+# runs its quicksort (it uses insertion for 8 or fewer); prim count 0 / non-zero; min..max range of 4 or more (the 4-wide unrolled loop) / fewer
+# (the scalar loop) / empty (min > max). The draw keys are distinct by default (shader word 16*(i+1)) so the sort order does not depend on
+# the CRT's handling of equal keys.
+# Control word: SSE for the bounds; the radius root is 0x401740 (x87 FSQRT then FMUL 0.5, stored as f32), run at 0x027F here and re-run at 0x007F.
+function: 0x004a9da0
+name: prmg_loader_sort_and_bounds
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084D760, op: alloc, size: "stack:1", pops: 12}
+# The half table 0xE90B00 (filled at start-up by 0x46A440, so zero in the image) is poked with the entries the cases use: entry h holds
+# bits = sign<<31 | (exp + 112)<<23 | mant<<13 for a normal half (0x4A4470: add 0x70 to the exponent), so a run of 8 halves in one binade
+# steps by 0x2000. Windows: 0x3C00.. = 1.0 + n/1024 (0x3F800000); 0xBC00.. = -1.0 - ..; 0x4900.. = 10.0 +.. (0x41200000); 0xC900.. = -10.0 -..;
+# 0x5640.. = 100.0 +.. (0x42C80000); 0xD640.. = -100.0 -... Specials: 0x8000 = -0.0; 0x7C00 +inf; 0xFC00 -inf; 0x7E00 = 0x7FC00000;
+# 0x7C01 = 0x7F802000 (a signalling NaN: mantissa 1 shifted up 13, no quiet bit forced); 0xFFFF is never written by the loop: 0.0.
+poke:
+  - {address: 0x004a9daf, bytes: "c7442410008be900"}
+  - {address: 0x00e9fb00, bytes: "0000803f0020803f0040803f0060803f0080803f00a0803f00c0803f00e0803f"}
+  - {address: 0x00ebfb00, bytes: "000080bf002080bf004080bf006080bf008080bf00a080bf00c080bf00e080bf"}
+  - {address: 0x00ea2f00, bytes: "000020410020204100402041006020410080204100a0204100c0204100e02041"}
+  - {address: 0x00ec2f00, bytes: "000020c1002020c1004020c1006020c1008020c100a020c100c020c100e020c1"}
+  - {address: 0x00ea6400, bytes: "0000c8420020c8420040c8420060c8420080c84200a0c84200c0c84200e0c842"}
+  - {address: 0x00ec6400, bytes: "0000c8c20020c8c20040c8c20060c8c20080c8c200a0c8c200c0c8c200e0c8c2"}
+  - {address: 0x00ff4594, bytes: "00"}
+  - {address: 0x00eafafc, bytes: "00e07f47"}
+  - {address: 0x00ecfafc, bytes: "00e07fc7"}
+  - {address: 0x00eb0b00, bytes: "00000080"}
+  - {address: 0x00eafb00, bytes: "0000807f"}
+  - {address: 0x00ecfb00, bytes: "000080ff"}
+  - {address: 0x00eb0300, bytes: "0000c07f"}
+  - {address: 0x00eafb04, bytes: "0020807f"}
+
+args:
+  - {name: start, kind: int, reg: eax, default: -1, min: -1, max: -1, edges: bounded}
+  - {name: self, kind: inout, size: 0x50, reg: edi, fields: [{name: stream, offset: 0, kind: ptr, to: vstream}, {name: count, offset: 0x20, kind: int, default: 12, min: 12, max: 12, edges: bounded}, {name: draws, offset: 0x24, kind: ptr, to: drawbuf}]}
+  - {name: chunks, kind: in, size: 0x20, fields: [{name: n, offset: 8, kind: int, default: 0, min: 0, max: 0, edges: bounded}]}
+  - {name: vstream, kind: heap, size: 0x20, fields: [{name: stride, offset: 8, kind: int, default: 0x14, min: 0x14, max: 0x14, edges: bounded}]}
+  - name: verts
+    kind: global
+    address: 0x00e98b00
+    size: 0xF0
+    fields:
+      - {name: x0, offset: 0, kind: u16, min: 0x3C00, max: 0x3C07, edges: none}
+      - {name: y0, offset: 2, kind: u16, min: 0x4900, max: 0x4907, edges: none}
+      - {name: z0, offset: 4, kind: u16, min: 0x5640, max: 0x5647, edges: none}
+      - {name: x1, offset: 20, kind: u16, min: 0xBC00, max: 0xBC07, edges: none}
+      - {name: y1, offset: 22, kind: u16, min: 0xC900, max: 0xC907, edges: none}
+      - {name: z1, offset: 24, kind: u16, min: 0xD640, max: 0xD647, edges: none}
+      - {name: x2, offset: 40, kind: u16, min: 0x3C00, max: 0x3C07, edges: none}
+      - {name: y2, offset: 42, kind: u16, min: 0x4900, max: 0x4907, edges: none}
+      - {name: z2, offset: 44, kind: u16, min: 0x5640, max: 0x5647, edges: none}
+      - {name: x3, offset: 60, kind: u16, min: 0xBC00, max: 0xBC07, edges: none}
+      - {name: y3, offset: 62, kind: u16, min: 0xC900, max: 0xC907, edges: none}
+      - {name: z3, offset: 64, kind: u16, min: 0xD640, max: 0xD647, edges: none}
+      - {name: x4, offset: 80, kind: u16, min: 0x3C00, max: 0x3C07, edges: none}
+      - {name: y4, offset: 82, kind: u16, min: 0x4900, max: 0x4907, edges: none}
+      - {name: z4, offset: 84, kind: u16, min: 0x5640, max: 0x5647, edges: none}
+      - {name: x5, offset: 100, kind: u16, min: 0xBC00, max: 0xBC07, edges: none}
+      - {name: y5, offset: 102, kind: u16, min: 0xC900, max: 0xC907, edges: none}
+      - {name: z5, offset: 104, kind: u16, min: 0xD640, max: 0xD647, edges: none}
+      - {name: x6, offset: 120, kind: u16, min: 0x3C00, max: 0x3C07, edges: none}
+      - {name: y6, offset: 122, kind: u16, min: 0x4900, max: 0x4907, edges: none}
+      - {name: z6, offset: 124, kind: u16, min: 0x5640, max: 0x5647, edges: none}
+      - {name: x7, offset: 140, kind: u16, min: 0xBC00, max: 0xBC07, edges: none}
+      - {name: y7, offset: 142, kind: u16, min: 0xC900, max: 0xC907, edges: none}
+      - {name: z7, offset: 144, kind: u16, min: 0xD640, max: 0xD647, edges: none}
+      - {name: x8, offset: 160, kind: u16, min: 0x3C00, max: 0x3C07, edges: none}
+      - {name: y8, offset: 162, kind: u16, min: 0x4900, max: 0x4907, edges: none}
+      - {name: z8, offset: 164, kind: u16, min: 0x5640, max: 0x5647, edges: none}
+      - {name: x9, offset: 180, kind: u16, min: 0xBC00, max: 0xBC07, edges: none}
+      - {name: y9, offset: 182, kind: u16, min: 0xC900, max: 0xC907, edges: none}
+      - {name: z9, offset: 184, kind: u16, min: 0xD640, max: 0xD647, edges: none}
+      - {name: x10, offset: 200, kind: u16, min: 0x3C00, max: 0x3C07, edges: none}
+      - {name: y10, offset: 202, kind: u16, min: 0x4900, max: 0x4907, edges: none}
+      - {name: z10, offset: 204, kind: u16, min: 0x5640, max: 0x5647, edges: none}
+      - {name: x11, offset: 220, kind: u16, min: 0xBC00, max: 0xBC07, edges: none}
+      - {name: y11, offset: 222, kind: u16, min: 0xC900, max: 0xC907, edges: none}
+      - {name: z11, offset: 224, kind: u16, min: 0xD640, max: 0xD647, edges: none}
+  - name: drawbuf
+    kind: heap
+    size: 0xF0
+    fields:
+      - {name: s0, offset: 0, kind: int, default: 16, edges: none}
+      - {name: m0, offset: 4, kind: int, min: -2, max: 2, default: 0, edges: none}
+      - {name: n0, offset: 12, kind: u16, min: 0, max: 3, default: 1, edges: none}
+      - {name: l0, offset: 14, kind: u16, min: 0, max: 11, default: 0, edges: none}
+      - {name: h0, offset: 16, kind: u16, min: 0, max: 11, default: 3, edges: none}
+      - {name: s1, offset: 20, kind: int, default: 32, edges: none}
+      - {name: m1, offset: 24, kind: int, min: -2, max: 2, default: 0, edges: none}
+      - {name: n1, offset: 32, kind: u16, min: 0, max: 3, default: 1, edges: none}
+      - {name: l1, offset: 34, kind: u16, min: 0, max: 11, default: 0, edges: none}
+      - {name: h1, offset: 36, kind: u16, min: 0, max: 11, default: 3, edges: none}
+      - {name: s2, offset: 40, kind: int, default: 48, edges: none}
+      - {name: m2, offset: 44, kind: int, min: -2, max: 2, default: 0, edges: none}
+      - {name: n2, offset: 52, kind: u16, min: 0, max: 3, default: 1, edges: none}
+      - {name: l2, offset: 54, kind: u16, min: 0, max: 11, default: 0, edges: none}
+      - {name: h2, offset: 56, kind: u16, min: 0, max: 11, default: 3, edges: none}
+      - {name: s3, offset: 60, kind: int, default: 64, edges: none}
+      - {name: m3, offset: 64, kind: int, min: -2, max: 2, default: 0, edges: none}
+      - {name: n3, offset: 72, kind: u16, min: 0, max: 3, default: 1, edges: none}
+      - {name: l3, offset: 74, kind: u16, min: 0, max: 11, default: 0, edges: none}
+      - {name: h3, offset: 76, kind: u16, min: 0, max: 11, default: 3, edges: none}
+      - {name: s4, offset: 80, kind: int, default: 80, edges: none}
+      - {name: m4, offset: 84, kind: int, min: -2, max: 2, default: 0, edges: none}
+      - {name: n4, offset: 92, kind: u16, min: 0, max: 3, default: 1, edges: none}
+      - {name: l4, offset: 94, kind: u16, min: 0, max: 11, default: 0, edges: none}
+      - {name: h4, offset: 96, kind: u16, min: 0, max: 11, default: 3, edges: none}
+      - {name: s5, offset: 100, kind: int, default: 96, edges: none}
+      - {name: m5, offset: 104, kind: int, min: -2, max: 2, default: 0, edges: none}
+      - {name: n5, offset: 112, kind: u16, min: 0, max: 3, default: 1, edges: none}
+      - {name: l5, offset: 114, kind: u16, min: 0, max: 11, default: 0, edges: none}
+      - {name: h5, offset: 116, kind: u16, min: 0, max: 11, default: 3, edges: none}
+      - {name: s6, offset: 120, kind: int, default: 112, edges: none}
+      - {name: m6, offset: 124, kind: int, min: -2, max: 2, default: 0, edges: none}
+      - {name: n6, offset: 132, kind: u16, min: 0, max: 3, default: 1, edges: none}
+      - {name: l6, offset: 134, kind: u16, min: 0, max: 11, default: 0, edges: none}
+      - {name: h6, offset: 136, kind: u16, min: 0, max: 11, default: 3, edges: none}
+      - {name: s7, offset: 140, kind: int, default: 128, edges: none}
+      - {name: m7, offset: 144, kind: int, min: -2, max: 2, default: 0, edges: none}
+      - {name: n7, offset: 152, kind: u16, min: 0, max: 3, default: 1, edges: none}
+      - {name: l7, offset: 154, kind: u16, min: 0, max: 11, default: 0, edges: none}
+      - {name: h7, offset: 156, kind: u16, min: 0, max: 11, default: 3, edges: none}
+      - {name: s8, offset: 160, kind: int, default: 144, edges: none}
+      - {name: m8, offset: 164, kind: int, min: -2, max: 2, default: 0, edges: none}
+      - {name: n8, offset: 172, kind: u16, min: 0, max: 3, default: 1, edges: none}
+      - {name: l8, offset: 174, kind: u16, min: 0, max: 11, default: 0, edges: none}
+      - {name: h8, offset: 176, kind: u16, min: 0, max: 11, default: 3, edges: none}
+      - {name: s9, offset: 180, kind: int, default: 160, edges: none}
+      - {name: m9, offset: 184, kind: int, min: -2, max: 2, default: 0, edges: none}
+      - {name: n9, offset: 192, kind: u16, min: 0, max: 3, default: 1, edges: none}
+      - {name: l9, offset: 194, kind: u16, min: 0, max: 11, default: 0, edges: none}
+      - {name: h9, offset: 196, kind: u16, min: 0, max: 11, default: 3, edges: none}
+      - {name: s10, offset: 200, kind: int, default: 176, edges: none}
+      - {name: m10, offset: 204, kind: int, min: -2, max: 2, default: 0, edges: none}
+      - {name: n10, offset: 212, kind: u16, min: 0, max: 3, default: 1, edges: none}
+      - {name: l10, offset: 214, kind: u16, min: 0, max: 11, default: 0, edges: none}
+      - {name: h10, offset: 216, kind: u16, min: 0, max: 11, default: 3, edges: none}
+      - {name: s11, offset: 220, kind: int, default: 192, edges: none}
+      - {name: m11, offset: 224, kind: int, min: -2, max: 2, default: 0, edges: none}
+      - {name: n11, offset: 232, kind: u16, min: 0, max: 3, default: 1, edges: none}
+      - {name: l11, offset: 234, kind: u16, min: 0, max: 11, default: 0, edges: none}
+      - {name: h11, offset: 236, kind: u16, min: 0, max: 11, default: 3, edges: none}
+# 0x7BFF = 65504.0 (0x477FE000) and 0xFBFF = -65504.0 (0xC77FE000): beyond the +-60000 initial min/max.
+# The allocator hands out 0x0C000000 (spheres, 12 * 16) and 0x0C0000D0 (boxes, 12 * 24) in every case.
+capture: [eax, "out:self", "out:drawbuf", "mem:0x0C000000:192", "mem:0x0C0000D0:288"]
+cases:
+  - {}
+  # stride 0x1C: the sort is skipped, the bounds still read the 20-byte layout
+  - {vstream: {stride: 0x1C}}
+  # +inf, a signalling NaN, a quiet NaN, -inf, -0.0, 0xFFFF (reads 0.0) in vertices 0 and 1; every default draw covers vertices 0..3
+  - {verts: {x0: 0x7C00, y0: 0x7C01, z0: 0x7E00, x1: 0xFC00, y1: 0x8000, z1: 0xFFFF}}
+  # vertex 0 +inf and vertex 1 -inf on x: min -inf, max +inf, centre (inf + -inf) * 0.5 is an invalid operation
+  - {verts: {x0: 0x7C00, x1: 0xFC00}, drawbuf: {n0: 2, l0: 0, h0: 1}}
+  # NaNs only: nothing replaces the +-60000 initial values
+  - {verts: {x0: 0x7C01, y0: 0x7E00, z0: 0x7C01}, drawbuf: {n0: 1, l0: 0, h0: 0}}
+  # 65504 on every x of vertices 0 and 1: min stays 60000; -65504 on vertex 1's y
+  - {verts: {x0: 0x7BFF, x1: 0x7BFF, y1: 0xFBFF}, drawbuf: {n0: 1, l0: 0, h0: 1}}
+  # an empty range and a one-vertex range
+  - {drawbuf: {n0: 1, l0: 5, h0: 2, n1: 1, l1: 4, h1: 4}}
+  # exactly 4 vertices (one unrolled pass), 5 (one pass and one scalar), 3 (scalar only)
+  - {drawbuf: {n0: 1, l0: 0, h0: 3, n1: 1, l1: 0, h1: 4, n2: 1, l2: 0, h2: 2}}
+generate: {seed: 9, count: 140, edges: false}
