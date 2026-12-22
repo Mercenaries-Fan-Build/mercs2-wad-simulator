@@ -1,0 +1,59 @@
+# 0x004AFA70, set the fill texture: ecx = the object, stack = a packed colour, ret 4. The colour goes through 0x75F540 with
+# ecx = object+0x6C204 (matrix B read as eight floats, a colour transform; it runs here as the exe's own code), the answer in the
+# stack slot; then [ecx+0x6C0BC] = 1 and [ecx+0x6C0C4] = the transformed colour. Straight code. The port writes the flag and leaves
+# the colour word out (0x75F540 is not ported); the test compares every word of the fill record but word 2 (+0x6C0C4).
+# Window: object+0x6C0A0..+0x6C260; the fill record is 0x74 bytes at window offset 0x1C, matrix B at 0x164.
+function: 0x004afa70
+name: fn_004afa70
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - {name: obj, kind: int, default: 0x21CAB2C0, min: 0x21CAB2C0, max: 0x21CAB2C0, edges: bounded}
+  - {name: col, kind: int}
+  - name: win
+    kind: dump
+    address: 0x21D17360
+    size: 0x1C0
+    fields:
+      - {name: r0, offset: 0x1c, kind: int}
+      - {name: r1, offset: 0x20, kind: int}
+      - {name: r2, offset: 0x24, kind: int}
+      - {name: r3, offset: 0x28, kind: int}
+      - {name: r4, offset: 0x2c, kind: int}
+      - {name: r5, offset: 0x30, kind: int}
+      - {name: r6, offset: 0x34, kind: int}
+      - {name: r7, offset: 0x38, kind: int}
+      - {name: r8, offset: 0x3c, kind: int}
+      - {name: r9, offset: 0x40, kind: int}
+      - {name: r10, offset: 0x44, kind: int}
+      - {name: r11, offset: 0x48, kind: int}
+      - {name: r12, offset: 0x4c, kind: int}
+      - {name: r13, offset: 0x50, kind: int}
+      - {name: r14, offset: 0x54, kind: int}
+      - {name: r15, offset: 0x58, kind: int}
+      - {name: r16, offset: 0x5c, kind: int}
+      - {name: r17, offset: 0x60, kind: int}
+      - {name: r18, offset: 0x64, kind: int}
+      - {name: r19, offset: 0x68, kind: int}
+      - {name: r20, offset: 0x6c, kind: int}
+      - {name: r21, offset: 0x70, kind: int}
+      - {name: r22, offset: 0x74, kind: int}
+      - {name: r23, offset: 0x78, kind: int}
+      - {name: r24, offset: 0x7c, kind: int}
+      - {name: r25, offset: 0x80, kind: int}
+      - {name: r26, offset: 0x84, kind: int}
+      - {name: r27, offset: 0x88, kind: int}
+      - {name: r28, offset: 0x8c, kind: int}
+      - {name: m0, offset: 0x164, kind: f32, min: -2, max: 2}
+      - {name: m1, offset: 0x168, kind: f32, min: -2, max: 2}
+      - {name: m2, offset: 0x16c, kind: f32, min: -2, max: 2}
+      - {name: m3, offset: 0x170, kind: f32, min: -2, max: 2}
+      - {name: m4, offset: 0x174, kind: f32, min: -2, max: 2}
+      - {name: m5, offset: 0x178, kind: f32, min: -2, max: 2}
+      - {name: m6, offset: 0x17c, kind: f32, min: -2, max: 2}
+      - {name: m7, offset: 0x180, kind: f32, min: -2, max: 2}
+capture: ["out:win"]
+cases:
+  - {}
+generate: {seed: 14, count: 30, edges: true}
