@@ -155,9 +155,10 @@ impl InputRecord {
         self.masked(i) && self.held & 1 << i != 0
     }
 
-    /// `FUN_004B85E0`: pad byte `i` newly held.
+    /// `FUN_004B85E0`: pad byte `i` newly held. The exe tests the mask bit alone (`mask & 1 << i`, `0x4B85F0`), without
+    /// [`NO_AXIS`] that [`masked`](Self::masked) adds.
     pub fn pressed(&self, i: u8) -> bool {
-        self.masked(i) && self.pressed & 1 << i != 0
+        self.mask & (1u64 << i) != 0 && self.pressed & 1 << i != 0
     }
 
     /// `FUN_004B8620`: pad byte `i` no longer held.
