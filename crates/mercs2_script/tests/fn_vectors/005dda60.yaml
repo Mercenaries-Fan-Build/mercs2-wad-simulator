@@ -1,0 +1,49 @@
+# FUN_005DDA60 (pc-v10, 0x5DDA60..0x5DDA9D, 61 bytes): the Lua binding `Player.GetMaximumPlayers`. It pushes the live
+# global DAT_017C0DD0 as a float (`cvtsi2ss xmm0,edi`) and returns 1 (mercs2_script bindings/player.rs:476, which pushes
+# the port constant REPORTED_MAX_PLAYERS = 2). Porter's spec, signed by hand (evidence/p2_player/dis_005dda60.txt).
+#
+# Convention: cdecl. One stack argument, the lua_State L. `ret` pops 0.
+#
+# PROVEN from the disassembly:
+#   0x5DDA66  edi = [0x017C0DD0] (the global, read on entry)
+#   0x5DDA73  stack check (0x85D5D0, eax = 1); 0x5DDA78 test eax,eax; jne 0x5DDA7F (room)
+#   0x5DDA82  xmm0 = (float) edi ; [top] = xmm0 ; [top+4] = 3 (LUA_TNUMBER) ; L->top += 8 ; eax = 1 ; ret
+#
+# Globals: [0x017C0DD0] = 2 (int). Its single writer is the init at 0x6B30A8 (`mov dword [0x17C0DD0], 2`, read from
+# the image: evidence/p2_player/dis_6b30a8.txt), and the dump holds 02 00 00 00 there (dump-read). The spec pokes 2, the
+# value that writer stores. The port's constant REPORTED_MAX_PLAYERS is right only while nothing else writes the global;
+# the test says so.
+#
+# Branches and the cases that reach them:
+#   B1 the stack check passes (room): pushed                        case 1 and generated
+#   B2 the stack check refuses: no push, `ret` with no value        NOT reached: needs the Lua stack over 0x800 slots (see
+#                                                                   FUN_005DDF90's spec).
+#
+# The lua_State block and the frame block are laid out as in FUN_005DDF90's spec.
+function: 0x005dda60
+name: fn_005dda60
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x017c0dd0, bytes: "02000000"}
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+capture: [eax, "out:L", "out:ci", "out:stk"]
+cases:
+  - {}
+generate: {seed: 1, count: 8, edges: false}
