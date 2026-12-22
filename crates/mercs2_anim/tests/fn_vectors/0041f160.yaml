@@ -1,0 +1,37 @@
+# 0x41F160 (FUN_0041f160, acos_41f160), 8 instructions (ghidra_disassemble 0x41F160..0x41F171): push ebp; mov ebp,esp;
+#   and esp,-8; fld dword [ebp+8]; call 0x9EE82C (jmp [0xB053B0] = the C runtime's _CIacos); mov esp,ebp; pop ebp; ret.
+# Convention: cdecl, one float argument at [ebp+8], pops nothing. Reads no global. Writes nothing in memory.
+# Returns st0 = acos(x), the double _CIacos leaves. Calls 0x9EE82C -> MSVCR80!_CIacos, run from the library services.
+# Control word 0x027F: the main thread. Callers (0x687267 in 0x686CE0, 0x80A433 in 0x80A3D0, 0x80AE80 in 0x80ACB0,
+#   0x81292D in 0x8127F0, 0x81312F and 0x813560 in 0x812E20) run on the game's main thread, as does its neighbour 0x41F110
+#   (same _CIacos, gated at 0x027F by tests/foot_ik_gates.rs); the function itself does no x87 arithmetic, only the load.
+# Branches: none in this function. The CRT's own paths (|x| < 1, |x| = 1, |x| > 1 domain error and NaN, zero, denormal)
+#   are reached by the cases below and the generator's edges; the error path needs the thread block under `thread`
+#   (handoff/parity/ws-harness2/specs/r2_cisqrt_errno.yaml).
+function: 0x0041f160
+name: fn_0041f160_acos
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+args:
+  - {name: x, kind: f32, default: 0.0, min: -1.0, max: 1.0}
+capture: [st0]
+cases:
+  - {x: 0.0}
+  - {x: -0.0}
+  - {x: 1.0}
+  - {x: -1.0}
+  - {x: 0.5}
+  - {x: -0.5}
+  - {x: 0.99999994}
+  - {x: -0.99999994}
+  - {x: 1.0000001}
+  - {x: -1.0000001}
+  - {x: 2.0}
+  - {x: 1.0e-45}
+  - {x: -1.0e-45}
+generate: {seed: 41, count: 120, edges: true}
