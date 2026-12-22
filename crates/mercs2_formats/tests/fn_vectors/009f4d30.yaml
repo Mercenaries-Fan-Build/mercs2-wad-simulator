@@ -1,0 +1,27 @@
+# Written by hand: fn-spec cannot draft it (the call to FUN_009f0ee0 goes through the object's vtable).
+# Reads: ecx = the wavelet animation object (esi): [+0x00] vtable, which FUN_009f0ee0 calls at +0x1C (0x9F4D10 `mov eax,[ecx+0x24]`
+# in the real vtable 0x00B6AEFC, which the spec puts in the image's own read-only data, so the exe's own slot runs), [+0x0C]
+# duration f32, [+0x24] numPoses, [+0x28] blockSize (DIV at 0x9F4D56: 0 faults); stack s0 = time f32 (ret 4).
+# FUN_009f0ee0 gives the frame (its first out word); eax = 4 - ((frame % blockSize) + 1 != blockSize) (NEG; SBB at 0x9F4D5F):
+# 4 when the frame is the last of its block, else 3. Writes nothing; eax is the result.
+# Branches: case 1 (frame 0, blockSize 1) gives 4, case 2 (frame 0, blockSize 4) gives 3; the faults: blockSize 0 (case 5).
+function: 0x009f4d30
+name: fn_009f4d30
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x70, fields: [{name: vt, offset: 0, kind: int, default: 0x00b6aefc, min: 0x00b6aefc, max: 0x00b6aefc, edges: none}, {name: dur, offset: 12, kind: f32, default: 2.0, min: 0.5, max: 4}, {name: np, offset: 36, kind: int, default: 10, min: 0, max: 40}, {name: bs, offset: 40, kind: int, default: 4, min: 0, max: 40}]}
+  - {name: time, kind: f32, min: -1, max: 5, default: 0}
+capture: [eax]
+cases:
+  - {ecx: {np: 10, bs: 1}, time: 0}
+  - {ecx: {np: 10, bs: 4}, time: 0}
+  - {ecx: {np: 10, bs: 4, dur: 3.0}, time: 1.0}
+  - {ecx: {np: 10, bs: 3, dur: 9.0}, time: 3.0}
+  - {ecx: {np: 10, bs: 0}, time: 1.0}
+  - {ecx: {np: 1, bs: 4}, time: 0}
+  - {ecx: {np: 0, bs: 4}, time: 0}
+  - {ecx: {np: 10, bs: 4, dur: 2.0}, time: 100.0}
+  - {ecx: {np: 10, bs: 4, dur: 2.0}, time: -0.5}
+  - {ecx: {np: 10, bs: 4, dur: 2.0}, time: nan}
+generate: {seed: 3, count: 120, edges: true}
