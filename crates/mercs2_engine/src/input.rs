@@ -652,7 +652,9 @@ mod ini_tests {
     use super::*;
 
     fn load(text: &str) -> Bindings {
-        let dir = std::env::temp_dir().join(format!("mercs2_input_ini_{}_{:p}", std::process::id(), text));
+        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("mercs2_input_ini_{}_{}", std::process::id(), n));
         std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
         let path = dir.join("Mercs2.ini");
         std::fs::write(&path, text).unwrap_or_else(|e| panic!("{e}"));
