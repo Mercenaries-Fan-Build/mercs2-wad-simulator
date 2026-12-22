@@ -1,0 +1,81 @@
+name: "0x717040 the car camera's chase distance: cam+0x648 + lerp(+0x670, +0x674, clamp(|v|*3.6/+0x6B8))"
+function: 0x00717040
+# Entry (a thiscall by hand, the one caller 0x716F17 sets both): ECX = the camera's physics actor (or 0), ESI = the camera.
+# No stack arguments, a plain `ret` (pops 0). Result in XMM0 (the distance).
+#   0x717040  xmm1 = [esi+0x670]                                  (the near distance, the result's start)
+#   0x71704B  ecx == 0            -> 0x717111                      (case: ecx null)
+#   0x717053  byte [0xDFBD75] != 0 -> 0x717111                     (case: g_flag 01; a byte some 50 functions read and no code writes)
+#   0x717060  eax = [[ecx]+0x4C](&tmp)  thiscall, 1 stack arg, the callee pops it: the actor's vtable +0x4C answers a
+#             pointer to a vec3 (the stub below returns the address of the `vec` dump range's x).
+#   0x71706C  xmm0 = [esi+0x6B8]; comiss xmm0,[0xB977F8] (0x38D1B717 = 1.0e-4); jbe 0x7170EF  (cases: fov 0, 1e-4 exactly, nan, below)
+#   0x7170EF  xmm1 = 1.0 ([0xB9B664])
+#   0x71708A  speed = x87 sqrt(x*x + y*y + z*z) (sse sums, then 0x401740 = fld dword; fsqrt), / [esi+0x6B8] * 3.6 ([0xBA8734] = 0x40666666),
+#             fst dword; fldz; fcomip: a full-precision t under 0 -> xmm1 = 0: not reachable, a root over a positive
+#             divisor (the divisor is over 1e-4 here) is never under 0 (the branch is ported; no row reaches it)
+#   0x7170E5  t over 1.0 -> 0x7170EF (xmm1 = 1.0) (cases: a large velocity); t NaN stays NaN
+#   0x7170F2  xmm0 = (1.0 - t) * [+0x670] + [+0x674] * t; then 0x717111: xmm0 = [esi+0x648] + xmm1.
+# fpu_cw 0x027F: the main thread's word. The camera update (the caller 0x716E30) is not traced to a thread; it is taken to run
+# on the main thread, which the x87 steps here (fsqrt, fdiv, fmul by 32-bit operands) make matter (the 24-bit worker word
+# would round differently).
+convention: thiscall
+fpu_cw: 0x027F
+stubs:
+  - name: actor_vec
+    convention: thiscall
+    args:
+      - {name: actor}
+      - {name: out}
+    returns: 0x1C9D2040
+args:
+  - {name: ecx, kind: this, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: esi, kind: in, size: 0x700, reg: esi, fields: [
+      {name: extra, offset: 0x648, kind: f32, min: -50, max: 50, default: 1.5},
+      {name: near, offset: 0x670, kind: f32, min: 0, max: 50, default: 14.0},
+      {name: far, offset: 0x674, kind: f32, min: -2, max: 50, default: 13.5},
+      {name: fov, offset: 0x6B8, kind: f32, min: 0, max: 300, default: 100.0}]}
+  - {name: vt, kind: heap, size: 0x80, fields: [{name: slot4c, offset: 0x4C, kind: stub, to: actor_vec}]}
+  - {name: g_flag, kind: global, address: 0x00DFBD75, size: 1}
+  - {name: vec, kind: dump, address: 0x1C9D2000, size: 0x1000, fields: [
+      {name: x, offset: 0x40, kind: f32, min: -80, max: 80, default: 0.0},
+      {name: y, offset: 0x44, kind: f32, min: -80, max: 80, default: 0.0},
+      {name: z, offset: 0x48, kind: f32, min: -80, max: 80, default: 0.0}]}
+capture: [xmm0_lo32, calls]
+cases:
+  - {}
+  - {ecx: null}
+  - {g_flag: "01"}
+  - {g_flag: "ff"}
+  - {vec: {x: 10.0, y: 0.0, z: 0.0}}
+  - {vec: {x: 3.0, y: 4.0, z: 12.0}}
+  - {vec: {x: 27.7777, y: 0.0, z: 0.0}}
+  - {vec: {x: 100.0, y: 100.0, z: 100.0}}
+  - {vec: {x: -10.0, y: 5.0, z: -2.0}}
+  - {vec: {x: 10.0, y: 0.0, z: 0.0}, esi: {fov: 0.0}}
+  - {vec: {x: 10.0, y: 0.0, z: 0.0}, esi: {fov: "0x38D1B717"}}
+  - {vec: {x: 10.0, y: 0.0, z: 0.0}, esi: {fov: "0x38D1B718"}}
+  - {vec: {x: 10.0, y: 0.0, z: 0.0}, esi: {fov: "0x38D1B716"}}
+  - {vec: {x: 10.0, y: 0.0, z: 0.0}, esi: {fov: "-0"}}
+  - {vec: {x: 10.0, y: 0.0, z: 0.0}, esi: {fov: "nan"}}
+  - {vec: {x: 10.0, y: 0.0, z: 0.0}, esi: {fov: "inf"}}
+  - {vec: {x: 10.0, y: 0.0, z: 0.0}, esi: {fov: "-1"}}
+  - {vec: {x: 10.0, y: 0.0, z: 0.0}, esi: {fov: "-inf"}}
+  - {vec: {x: "nan", y: 0.0, z: 0.0}}
+  - {vec: {x: "inf", y: 0.0, z: 0.0}}
+  - {vec: {x: "-inf", y: 0.0, z: 0.0}}
+  - {vec: {x: "0x7FA00000", y: 1.0, z: 0.0}}
+  - {vec: {x: "0x00000001", y: "0x00000001", z: "0x00000001"}}
+  - {vec: {x: 0.0, y: 0.0, z: 0.0}, esi: {near: 3.0, far: 9.0}}
+  - {vec: {x: 13.0, y: 0.0, z: 0.0}, esi: {near: 3.0, far: 9.0, fov: 50.0}}
+  - {vec: {x: 13.88888, y: 0.0, z: 0.0}, esi: {fov: 50.0}}
+  - {vec: {x: 13.8889, y: 0.0, z: 0.0}, esi: {fov: 50.0}}
+  - {vec: {x: 13.88889, y: 0.0, z: 0.0}, esi: {fov: 50.0}}
+  - {vec: {x: 5.0, y: 0.0, z: 0.0}, esi: {far: "-1"}}
+  - {vec: {x: 5.0, y: 0.0, z: 0.0}, esi: {extra: "nan"}}
+  - {vec: {x: 5.0, y: 0.0, z: 0.0}, esi: {near: "nan"}}
+  - {vec: {x: 5.0, y: 0.0, z: 0.0}, esi: {far: "nan"}}
+  - {vec: {x: 5.0, y: 0.0, z: 0.0}, esi: {near: "inf", far: "-inf"}}
+  - {vec: {x: 5.0, y: 0.0, z: 0.0}, esi: {near: "0x7FA00001"}}
+  - {ecx: null, esi: {near: "nan", extra: 2.0}}
+  - {ecx: null, esi: {extra: "nan"}}
+  - {g_flag: "01", esi: {near: "0x7FA00001", extra: "0xFFC00001"}}
+generate: {seed: 717040, count: 120, edges: false}
