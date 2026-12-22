@@ -1124,6 +1124,9 @@ fn text_inner(spec: &Spec, spec_text: &str, plan: &Plan, machine: &mut Machine, 
         }
         rows.push_str(&row);
     }
+    if spec.capture.iter().any(|c| c == "fpsw") {
+        out.push_str("# fpsw: emulator (the x87 exception flags and condition codes are QEMU's, not a processor's: a port test must not compare them as the exe's values)\n");
+    }
     for h in services_header {
         out.push_str(&format!("# {h}\n"));
     }
@@ -1340,6 +1343,76 @@ mod tests {
     }
 
     #[test]
+    fn an_import_without_a_model_on_a_stub_page_still_ends_the_row_named() {
+        use crate::fn_emu::fixture::*;
+        // GetCurrentProcess is at 0x77771040, on the page of the EnterCriticalSection / TlsGetValue / memset stubs
+        let (t, c) = run_spec(&spec_at(UNMODELLED_CALL, "imports: auto\n", "", "eax", "[[]]"));
+        assert_eq!((c.left, c.returned), (1, 0), "{t}");
+        assert!(t.contains("0x77771040 KERNEL32.dll!GetCurrentProcess from 0x77771040"), "{t}");
+    }
+
+    #[test]
+    fn no_address_of_a_stub_page_but_a_stubs_own_can_be_entered() {
+        use crate::fn_emu::fixture::*;
+        use crate::fn_emu::{Machine, Setup, Stop};
+        let image = fixture::image();
+        let mut machine = Machine::new(&image).unwrap();
+        let keys: ServiceKeys = serde_norway::from_str("imports: auto\n").unwrap();
+        let table = machine.import_table();
+        let services = crate::fn_services::build(&keys, &ImageFacts { imports: &table, securom: None }, &Ctx { spec_dir: Path::new("."), dump: None }).unwrap();
+        machine.configure(services).unwrap();
+        let stubs = [0x7777_1000u32, 0x7777_1010, 0x7777_1020];
+        let (mut entered, mut named) = (0, 0);
+        for at in 0x7777_1000u32..0x7777_2000 {
+            let run = machine.run(&Setup { entry: at, ..setup(at, &[]) }).unwrap();
+            if stubs.contains(&at) {
+                assert_eq!(run.stop, Stop::Returned, "a registered stub returns to its caller: 0x{at:08x}");
+                continue;
+            }
+            match &run.stop {
+                Stop::Left { import: Some(n), target, .. } => {
+                    assert_eq!((*target, n.as_str()), (0x7777_1040, "KERNEL32.dll!GetCurrentProcess"));
+                    named += 1;
+                }
+                Stop::Fault(t) => {
+                    assert!(t.contains("a page of import stubs"), "0x{at:08x}: {t}");
+                    entered += 1;
+                }
+                other => panic!("0x{at:08x} was entered and ran: {other:?}"),
+            }
+        }
+        assert_eq!((named, entered), (1, 0x1000 - 4), "every other address of the page ends the case, named");
+    }
+
+    #[test]
+    fn a_machine_that_had_a_thread_block_runs_as_a_fresh_one() {
+        use crate::fn_emu::fixture::*;
+        use crate::fn_emu::{Machine, Setup};
+        let image = fixture::image();
+        let mut reused = Machine::new(&image).unwrap();
+        let keys: ServiceKeys = serde_norway::from_str("imports: auto\n").unwrap();
+        let table = reused.import_table();
+        let services = crate::fn_services::build(&keys, &ImageFacts { imports: &table, securom: None }, &Ctx { spec_dir: Path::new("."), dump: None }).unwrap();
+        reused.configure(services).unwrap();
+        reused.run(&setup(FS_READ, &[])).unwrap();
+        reused.configure(None).unwrap();
+        let mut fresh = Machine::new(&image).unwrap();
+        for (entry, args) in [(ADD, vec![40, 2]), (CS_CALL, vec![]), (FS_READ, vec![]), (FAULT, vec![0x1234_5678]), (STDCALL, vec![50, 8]), (STALE, vec![])] {
+            let (a, b) = (reused.run(&Setup { entry, ..setup(entry, &args) }).unwrap(), fresh.run(&Setup { entry, ..setup(entry, &args) }).unwrap());
+            assert_eq!((a.stop, a.eax, a.esp, a.edx), (b.stop, b.eax, b.esp, b.edx), "entry 0x{entry:08x}");
+        }
+    }
+
+    #[test]
+    fn a_capture_of_the_x87_status_word_says_it_is_the_emulators() {
+        use crate::fn_emu::fixture::*;
+        let (t, _) = run_spec(&spec_at(FLD_LOAD, "", "{name: a, kind: f32}", "st0, fpsw", "[[1.5]]"));
+        assert!(t.contains("# fpsw: emulator"), "{t}");
+        let (t, _) = run_spec(&spec_at(FLD_LOAD, "", "{name: a, kind: f32}", "st0", "[[1.5]]"));
+        assert!(!t.contains("# fpsw:"), "{t}");
+    }
+
+    #[test]
     fn the_bump_allocator_hands_out_blocks_and_the_row_lists_them() {
         use crate::fn_emu::fixture::*;
         let extra = format!("allocator: {{kind: bump, entries: [{{at: 0x{ALLOC_FN:08x}, op: alloc, size: \"stack:0\"}}]}}\n");
@@ -1419,6 +1492,23 @@ mod tests {
             let (t, _) = run_real(spec);
             let v = Vectors::parse(&t).unwrap();
             assert!(v.via(0).iter().any(|s| s.starts_with("slot 0x0245E52C -> 0x004FBA90")), "{t}");
+        }
+
+        #[test]
+        fn sqrt_of_a_negative_a_nan_and_minus_infinity_runs_the_errno_path_and_gives_the_x87_answers() {
+            // __getvalueindex 15 and __flsindex 6 are the runtime's own words in the dump (TlsGetValue(15), the dword at 0x6CD8F1F0)
+            let spec = "function: 0x009EE730\nconvention: cdecl\nfpu_cw: 0x027F\nlibraries: [msvcr80.dll]\nimports: auto\nthread: {tls_slots: {15: fls_get_value}, fls: {6: block}}\nargs: [{name: x, kind: f64, reg: st0}]\ncapture: [st0]\ncases: [[-1.0], [\"nan\"], [\"-inf\"], [\"inf\"], [0.0], [\"-0\"], [2.0]]\n";
+            let (t, c) = run_real(spec);
+            assert_eq!((c.returned, c.left, c.fault), (7, 0, 0), "{t}");
+            let v = Vectors::parse(&t).unwrap();
+            let st0 = |i: usize| encode_hex(&v.cases[i].outputs[0]);
+            // x87 fsqrt: a negative or -inf is invalid and gives the default NaN; a quiet NaN stays; +inf stays; -0 stays
+            assert_eq!(st0(0), "00000000000000c0ffff", "sqrt(-1)");
+            assert_eq!(st0(1), "00000000000000c0ff7f", "sqrt(qNaN)");
+            assert_eq!(st0(2), "00000000000000c0ffff", "sqrt(-inf)");
+            assert_eq!(st0(3), "0000000000000080ff7f", "sqrt(+inf)");
+            assert_eq!(st0(5), "00000000000000000080", "sqrt(-0)");
+            assert!(v.via(0).contains(&"FlsGetValue(6)") && v.via(0).contains(&"GetLastError"), "the errno path ran: {:?}", v.via(0));
         }
 
         #[test]
