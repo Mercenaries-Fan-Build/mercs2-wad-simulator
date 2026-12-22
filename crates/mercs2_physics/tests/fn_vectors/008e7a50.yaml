@@ -1,0 +1,22 @@
+name: "hkpCachingShapePhantom isOverlappingCollidableAdded, 0x8E7A50 (FUN_008e7a50): does a collisionDetails entry name the collidable"
+function: 0x008e7a50
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# Disassembly (ghidra_disassemble pc-v10, 0x8E7A50..0x8E7A91, 23 instructions):
+# Reads before writing: ecx = this (the phantom). [this+0x154] = count (edx). [this+0x150] = table base (ecx).
+#   Stack: A1 = out pointer (a bool byte), A2 = the key, the collidable word. The stack args after `push esi`
+#   (0x8E7A5A): A2 at [esp+0xC] (0x8E7A63), A1 at [esp+8] (0x8E7A7E, 0x8E7A89).
+# Loop (0x8E7A67..0x8E7A7C): ecx = base+4, then base+4+8i; compares the dword at +4 of each 8-byte record with A2
+#   (0x8E7A70). Equal: jump to 0x8E7A89, store byte 1 at [A1], return. Not equal: i++, next record, while i < count.
+# count <= 0 (JLE 0x8E7A5B): skip the loop and store byte 0 at [A1] (0x8E7A7E..0x8E7A82).
+# Writes: the byte [A1] only (0 or 1). Nothing else in the object is written. eax, edx, ecx, esi are scratch.
+# Branches: (a) count <= 0 -> 0; (b) first record matches -> 1; (c) a later record matches -> 1; (d) no record matches -> 0.
+# Pops 8 (RET 0x8).
+args:
+  - {name: self, kind: this, size: 0x160, fields: [{name: table, offset: 0x150, kind: ptr, to: table}, {name: count, offset: 0x154, kind: int, min: -2, max: 16, default: 0, edges: bounded}]}
+  - {name: out, kind: out, size: 4, fill: 0}
+  - {name: key, kind: int, min: 0, max: 3, default: 0}
+  - {name: table, kind: heap, size: 0x80, fields: [{name: r0, offset: 4, kind: int, min: 0, max: 3, default: 0}, {name: r1, offset: 12, kind: int, min: 0, max: 3, default: 0}, {name: r2, offset: 20, kind: int, min: 0, max: 3, default: 0}, {name: r3, offset: 28, kind: int, min: 0, max: 3, default: 0}, {name: r4, offset: 36, kind: int, min: 0, max: 3, default: 0}, {name: r5, offset: 44, kind: int, min: 0, max: 3, default: 0}, {name: r6, offset: 52, kind: int, min: 0, max: 3, default: 0}, {name: r7, offset: 60, kind: int, min: 0, max: 3, default: 0}, {name: r8, offset: 68, kind: int, min: 0, max: 3, default: 0}, {name: r9, offset: 76, kind: int, min: 0, max: 3, default: 0}, {name: r10, offset: 84, kind: int, min: 0, max: 3, default: 0}, {name: r11, offset: 92, kind: int, min: 0, max: 3, default: 0}, {name: r12, offset: 100, kind: int, min: 0, max: 3, default: 0}, {name: r13, offset: 108, kind: int, min: 0, max: 3, default: 0}, {name: r14, offset: 116, kind: int, min: 0, max: 3, default: 0}, {name: r15, offset: 124, kind: int, min: 0, max: 3, default: 0}]}
+capture: ["out:out", "this"]
+generate: {seed: 1, count: 300, edges: true}
