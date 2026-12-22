@@ -1,0 +1,32 @@
+# fn-spec draft (coverage 90/92), masks array made 16 words; the two unreached branches are the unsigned fix-ups
+# 0x9FAE80 / 0x9FAE92 (`fadd 2^32` when n*10+floatTracks or the dynamic-count sum, read as an int, is negative): reaching
+# either needs n >= 2^27 masks in memory, which the harness's pool cannot hold; the float at 0xBEA950 is 0x4F800000 = 2^32
+# (read from the exe), so the Rust converts the unsigned value exactly.
+# Reads (cdecl, pops nothing): stack s0 = masks (u16s; this function reads only the low BYTE of the first n), s1 = n,
+# s2 = floatTracks, s3 = out int[14].
+# Writes: out[0xD](+0x34) = 0.0f (FLDZ/FST at 0x9FADC2), [0xB] = n*10, [0xC] = floatTracks, [0..2],[4..6],[10] = 0 then
+# [4] += 3 / [5] += 4 / [6] += 3 for each of the first n masks whose low two / next two / next two bits (mask&3 == 2,
+# mask&0xC == 8, mask&0x30 == 0x20) are the identity pattern; FUN_009fa810 fills [7..10]; then [0] = 3n - [4] - [7],
+# [1] = 4n - [8] - [5], [2] = 3n - [6] - [9], [3] = floatTracks - [10]; when [10]+[9]+[8]+[7] != 0 (0x9FAE6A) the float
+# (floatTracks + n*10) / (that sum) is stored at +0x34 (x87 divide, 53-bit control word, `fstp dword`).
+# Case {} reaches the n == 0 jump (0x9FADEC) and the sum == 0 jump; the identity bytes in the explicit cases take each of
+# the three identity adds; the generated cases reach the sum != 0 divide. The out words +0x38.. are the guard (0xCD).
+function: 0x009fadb0
+name: fn_009fadb0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: s0, kind: in, size: 0x20}
+  - {name: s1, kind: int, min: 0, max: 8, default: 0, edges: bounded}
+  - {name: s2, kind: int, min: 0, max: 8, default: 0, edges: bounded}
+  - {name: s3, kind: out, size: 0x40}
+capture: ["out:s3"]
+cases:
+  - {}
+  - {s1: 8}
+  - {s2: 8}
+  - {s0: "0200080020000000ff00ff0000020008002000ff0000000000000000000000ff", s1: 8, s2: 8}
+  - {s0: "0200080020000000ff00ff0000020008002000ff0000000000000000000000ff", s1: 3, s2: 0}
+  - {s0: "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", s1: 8, s2: 8}
+  - {s0: "c0010000000000000000000000000000000000000000000000000000000000ff", s1: 1, s2: 0}
+generate: {seed: 1, count: 80, edges: true}
