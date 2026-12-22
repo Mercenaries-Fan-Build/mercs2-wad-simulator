@@ -167,6 +167,36 @@ pub struct FootIkSetup {
     pub foot_locking: bool,
 }
 
+impl FootIkSetup {
+    /// `0x9EF750` (`ecx` = the record, `0x78` bytes at the solver's `+0x10`; called by `0x744C20`): the three bones
+    /// `0xFFFF` (words at record `+4`, `+6`, `+8`), the four vectors (`+0x10`, `+0x20`, `+0x30`, `+0x40`) the four words
+    /// at `[0xB132F0]` (zero), the three heights at `+0x50..+0x58` zero, `max_height` `[0xB6B2BC]` = 0.7, `min_height`
+    /// `[0xB6B2B8]` = -0.1, `knee_cos_lower` `[0xB12A50]` = -1.0, `knee_cos_upper` 1.0, `ray_up` `[0xB1499C]` = 0.5,
+    /// `ray_down` `[0xB57FD8]` = 0.8, foot locking off. The word at `+0` is the skeleton pointer slot the pose stands in
+    /// for here.
+    pub fn exe_default() -> FootIkSetup {
+        FootIkSetup {
+            hip: usize::from(u16::MAX),
+            knee: usize::from(u16::MAX),
+            ankle: usize::from(u16::MAX),
+            knee_axis: [0.0; 4],
+            foot_end: [0.0; 4],
+            world_up: [0.0; 4],
+            model_up: [0.0; 4],
+            ground_height: 0.0,
+            planted_height: 0.0,
+            raised_height: 0.0,
+            max_height: f32::from_bits(0x3F33_3333),
+            min_height: f32::from_bits(0xBDCC_CCCD),
+            knee_cos_lower: f32::from_bits(0xBF80_0000),
+            knee_cos_upper: 1.0,
+            ray_up: 0.5,
+            ray_down: f32::from_bits(0x3F4C_CCCD),
+            foot_locking: false,
+        }
+    }
+}
+
 /// `0x9EFD00`'s input record (`[ebp+8]`), built by `0x744560` on its stack.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FootIkInput {
