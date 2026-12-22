@@ -1,0 +1,24 @@
+# Material texture-coordinate transform (PC v1.0, `0x0084EB50`), cdecl, EAX = the material, no stack arguments, plain `ret`.
+# Reads, before any write: material +0x68, +0x6C (centre offset), +0x70, +0x74 (scale), +0x78 (angle); the constants
+# `[0xBBB99C]` = 0.5, `[0xBEA9A8]` = 8192.0, `[0xD2FA5C]` = 2pi, `[0xBEAA2C]` = -0.0; the sine table at `0xCF2900` (8192 floats, in
+# the image). Writes +0x80, +0x84, +0x8C, +0x90, +0x94, +0x9C (SSE single precision). No branch: every case reaches every
+# instruction; the angle's edge values cover the index's wrap (negative angles, above one turn) and the CVTTSS2SI indefinite
+# (NaN, infinities, |angle| above 2^31 steps). The table bytes are the dump's (`mercs2_core/data/sine_table_cf2900.bin`
+# is the same 32768 bytes; the test reads that file as the port's table).
+name: 0084eb50
+function: 0x0084eb50
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: mat
+    kind: inout
+    size: 0xA0
+    reg: eax
+    fields:
+      - {name: f68, offset: 0x68, kind: f32, min: -4, max: 4}
+      - {name: f6c, offset: 0x6C, kind: f32, min: -4, max: 4}
+      - {name: f70, offset: 0x70, kind: f32, min: -4, max: 4}
+      - {name: f74, offset: 0x74, kind: f32, min: -4, max: 4}
+      - {name: f78, offset: 0x78, kind: f32, min: -20, max: 20}
+capture: ["out:mat"]
+generate: {seed: 84, count: 400, edges: true}
