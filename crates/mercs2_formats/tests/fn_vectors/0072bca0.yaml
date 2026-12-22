@@ -1,0 +1,49 @@
+# 0x72BCA0: read N 32-bit words from the archive stream into a buffer. Arguments: esi = the stream object,
+# edi = the word count, one stack argument (the buffer), `ret 4`. Called from 0x72AFF0 at 0x72B1C1 and 0x72B3C3
+# (load and save of the anim key block, edi = key count * 4 from `add edi,edi` twice at 0x72B1BA / 0x72B1BC).
+#   stream: [+0] underlying stream, +4 mode (2, 3, 4 = write through vtable +0x14; else read through +0x10),
+#           +8 swap flag (1 = reverse each word with 0x72C300), +0xC ok flag (0 = nothing happens).
+# Load path (mode outside 2..4, swap 0, ok 1): one underlying read of words*4 bytes into the buffer. The read is a
+# stub that records (this, buffer, byte count) and writes nothing.
+# Branches reached: ok 1, mode 0 / 1 / 5, swap 0, word counts 0, 4, 8, 16 (16 bytes per key: 1, 2, 4 keys, and none).
+# Not reached: ok 0, the write path (modes 2, 3, 4), swap 1 (FACB: 0x72C300 over the buffer).
+function: 0x0072BCA0
+name: archive stream word block read
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - name: strm
+    kind: in
+    size: 0x44
+    reg: esi
+    fields:
+      - {name: under, offset: 0, kind: ptr, to: under}
+      - {name: mode, offset: 4, kind: int, default: 0}
+      - {name: swap, offset: 8, kind: int, default: 0}
+      - {name: ok, offset: 0xC, kind: u8, default: 1}
+  - {name: words, kind: int, reg: edi, edges: none, min: 0, max: 16}
+  - {name: buf, kind: out, size: 64}
+  - name: under
+    kind: heap
+    size: 8
+    fields:
+      - {name: vtable, offset: 0, kind: ptr, to: vt}
+  - name: vt
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: read, offset: 0x10, kind: stub, to: rd}
+stubs:
+  - name: rd
+    convention: thiscall
+    args: [{name: self}, {name: buf}, {name: n}]
+    returns: 0
+capture: [calls]
+cases:
+  - {words: 0}
+  - {words: 4}
+  - {words: 8}
+  - {words: 16}
+  - {words: 8, strm: {mode: 1}}
+  - {words: 8, strm: {mode: 5}}
