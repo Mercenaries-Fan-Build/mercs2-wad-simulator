@@ -1,0 +1,83 @@
+name: the bank manager's release of the slot named by hash and type (FUN_00602AC0, BankManager::release_slot)
+function: 0x00602ac0
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+imports: auto
+# Reads: esi = the bank manager (`DAT_01175F9C`); [esp+4] = the name hash; [esp+8] = the type hash (`ret 8`). It enters the
+#   manager's critical section (`EnterCriticalSection` through the import at 0xB05128, on manager+0x10BC) and leaves it
+#   (0xB0512C) on every path. The 65 slots are 0x1C bytes each from manager+0x8: {+0 hash, +4 type, +8, +0xC, +0x10 byte,
+#   +0x14 f32, +0x18 owner}. The loop (0x602AE0..0x602AF2) compares hash then type for the first slot that holds both.
+# Writes (on a match only): the slot's words +0, +4, +8, +0xC = 0, the byte +0x10 = 0, the f32 +0x14 = 0.0, +0x18 = 4 (the owner of
+#   a free slot); the manager's byte +5 minus one (wraps from 0 to 0xFF). No match: nothing. Returns nothing.
+# Branches: 0x602AE3 hash differs (next slot); 0x602AE7 type differs (next slot); 0x602AF2 all 65 slots tried (no match, 0x602AF4);
+#   0x602B01 a match. Cases: the explicit ones below reach each; slot 0, a middle slot, slot 63 and slot 64 (the last) are
+#   matched in turn.
+# The slots the cases fill are 0, 1, 31, 63 and 64; the others stay free (hash 0, type 0); the argument hash is never 0.
+args:
+  - name: mgr
+    kind: inout
+    reg: esi
+    size: 0x10E0
+    fields:
+      - {name: count, offset: 5, kind: u8, min: 0, max: 8, default: 3}
+      - {name: s0h, offset: 8, kind: int, min: 1, max: 1000, default: 0}
+      - {name: s0t, offset: 12, kind: int, min: 1, max: 2, default: 0}
+      - {name: s0a, offset: 16, kind: int, default: 0}
+      - {name: s0b, offset: 20, kind: int, default: 0}
+      - {name: s0c, offset: 24, kind: u8, default: 0}
+      - {name: s0f, offset: 28, kind: int, default: 0}
+      - {name: s0o, offset: 32, kind: int, min: 0, max: 4, default: 4}
+      - {name: s1h, offset: 36, kind: int, min: 1, max: 1000, default: 0}
+      - {name: s1t, offset: 40, kind: int, min: 1, max: 2, default: 0}
+      - {name: s1a, offset: 44, kind: int, default: 0}
+      - {name: s1b, offset: 48, kind: int, default: 0}
+      - {name: s1c, offset: 52, kind: u8, default: 0}
+      - {name: s1f, offset: 56, kind: int, default: 0}
+      - {name: s1o, offset: 60, kind: int, min: 0, max: 4, default: 4}
+      - {name: s31h, offset: 876, kind: int, min: 1, max: 1000, default: 0}
+      - {name: s31t, offset: 880, kind: int, min: 1, max: 2, default: 0}
+      - {name: s31a, offset: 884, kind: int, default: 0}
+      - {name: s31b, offset: 888, kind: int, default: 0}
+      - {name: s31c, offset: 892, kind: u8, default: 0}
+      - {name: s31f, offset: 896, kind: int, default: 0}
+      - {name: s31o, offset: 900, kind: int, min: 0, max: 4, default: 4}
+      - {name: s63h, offset: 1772, kind: int, min: 1, max: 1000, default: 0}
+      - {name: s63t, offset: 1776, kind: int, min: 1, max: 2, default: 0}
+      - {name: s63a, offset: 1780, kind: int, default: 0}
+      - {name: s63b, offset: 1784, kind: int, default: 0}
+      - {name: s63c, offset: 1788, kind: u8, default: 0}
+      - {name: s63f, offset: 1792, kind: int, default: 0}
+      - {name: s63o, offset: 1796, kind: int, min: 0, max: 4, default: 4}
+      - {name: s64h, offset: 1800, kind: int, min: 1, max: 1000, default: 0}
+      - {name: s64t, offset: 1804, kind: int, min: 1, max: 2, default: 0}
+      - {name: s64a, offset: 1808, kind: int, default: 0}
+      - {name: s64b, offset: 1812, kind: int, default: 0}
+      - {name: s64c, offset: 1816, kind: u8, default: 0}
+      - {name: s64f, offset: 1820, kind: int, default: 0}
+      - {name: s64o, offset: 1824, kind: int, min: 0, max: 4, default: 4}
+  - {name: hash, kind: int, min: 1, max: 1000, default: 7}
+  - {name: type_hash, kind: int, min: 1, max: 2, default: 1}
+capture: ["out:mgr"]
+cases:
+  # Slot 0 matches (hash 7, type 1): cleared, count 3 -> 2.
+  - {mgr: {s0h: 7, s0t: 1, s0a: 17, s0b: 34, s0c: 1, s0f: "0x3f800000", s0o: 3, s1h: 9, s1t: 1, s1a: 5, s1o: 3}, hash: 7, type_hash: 1}
+  # Slot 1 matches; slot 0 holds the same hash with the other type (the type compare, 0x602AE5, rejects slot 0).
+  - {mgr: {s0h: 7, s0t: 2, s0a: 1, s1h: 7, s1t: 1, s1a: 2, s1b: 3, s1c: 1, s1f: "0x3f800000", s1o: 3}, hash: 7, type_hash: 1}
+  # A middle slot (31) matches, the wavebank type.
+  - {mgr: {s0h: 8, s0t: 1, s31h: 7, s31t: 2, s31a: 66, s31b: 77, s31c: 1, s31f: "0x40000000", s31o: 0}, hash: 7, type_hash: 2}
+  # Slot 63 matches.
+  - {mgr: {s63h: 7, s63t: 1, s63a: 1, s63b: 2, s63c: 1, s63f: "0x3f000000", s63o: 1}, hash: 7, type_hash: 1}
+  # The last slot (64) matches.
+  - {mgr: {s64h: 7, s64t: 1, s64a: 1, s64b: 2, s64c: 1, s64f: "0x3f000000", s64o: 2}, hash: 7, type_hash: 1}
+  # No slot holds the hash: nothing changes.
+  - {mgr: {s0h: 8, s0t: 1, s64h: 9, s64t: 1}, hash: 7, type_hash: 1}
+  # The hash is held, with the other type only: nothing changes.
+  - {mgr: {s0h: 7, s0t: 2, s64h: 8, s64t: 2}, hash: 7, type_hash: 1}
+  # All slots free: nothing changes.
+  - {mgr: {}, hash: 7, type_hash: 1}
+  # A match with the manager's count at 1 and at 0 (the byte wraps to 0xFF in the exe).
+  - {mgr: {count: 1, s0h: 7, s0t: 1, s0a: 17, s0o: 3}, hash: 7, type_hash: 1}
+  - {mgr: {count: 0, s0h: 7, s0t: 1, s0a: 17, s0o: 3}, hash: 7, type_hash: 1}
+  - {mgr: {count: 255, s1h: 7, s1t: 1, s1a: 17, s1o: 3}, hash: 7, type_hash: 1}
+generate: {seed: 21, count: 30, edges: false}
