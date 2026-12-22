@@ -856,7 +856,6 @@ mod fn_vectors {
                 g: f32::from_bits(word(this, 24)),
                 timer: f32::from_bits(word(this, 28)),
                 u_prev2: f32::from_bits(word(this, 32)),
-                ..Default::default()
             };
             b.gain(c.input_f32(1), c.input_f32(2), c.input_f32(4));
             let mut want = this.clone();
