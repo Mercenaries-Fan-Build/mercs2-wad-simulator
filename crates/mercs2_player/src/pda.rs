@@ -37,7 +37,7 @@
 //! holds the [`crate::callbacks::CallbackId`].
 
 use crate::callbacks::{CallbackArg, CallbackRegistry, CallbackSlot};
-use crate::object::{PdaMapMode, PlayerObject};
+use crate::object::{PdaMapMode, PlayerObject, SatelliteScan};
 
 /// The nine arguments of an engaging `Player.SetPDAMapMode` call, named from the shipped call site —
 /// which is the only thing that pins them, since the sub-object's field roles are confidence **M**.
@@ -56,9 +56,17 @@ pub struct PdaMapModeRequest {
     pub minigame: bool,
 }
 
-/// `Player.SetPDAMapMode(owner, true, …)` — engage map mode with the full spatial payload.
+/// `Player.SetPDAMapMode(owner, true, …)` — engage map mode with the full spatial payload (`0x006A1EC0`).
+///
+/// An engage that finds the object at `player+0x1A8` already made does nothing (`0x006A1ED7` `cmp [esi+0x1A8], 0` /
+/// `0x006A1EDD` `jnz` to the epilogue): the first view stays. Otherwise a fresh object is made, and the centre, radius,
+/// zoom range and minigame byte are stored in it (`0x006A1F41`, `0x006A1F58`, `0x006A1F8E`, `0x006A1F9C`, `0x006A1FAE`).
 pub fn engage_map_mode(p: &mut PlayerObject, req: PdaMapModeRequest) {
+    if p.pda_map.exists {
+        return;
+    }
     p.pda_map = PdaMapMode {
+        exists: true,
         active: true,
         centre: req.centre,
         radius: req.radius,
@@ -68,13 +76,27 @@ pub fn engage_map_mode(p: &mut PlayerObject, req: PdaMapModeRequest) {
     };
 }
 
-/// `Player.SetPDAMapMode(owner, false)` — the two-argument teardown.
+/// `Player.SetPDAMapMode(owner, false)` — the two-argument teardown (`0x006A1EC0`, `0x006A1FB9`..`0x006A1FD6`).
 ///
-/// Clears `active` but **retains** the spatial payload: retail's teardown writes the mode flag, and the
-/// sub-object's other fields are not zeroed, so a script that disengages and re-engages without
-/// respecifying keeps its view.
+/// When the object exists it runs `0x006A9310` and `0x006A05B0` (which free it) and writes `[player+0x1A8] = 0`: the spatial
+/// payload goes with it, so the next engage starts from a fresh object. With none it does nothing. The callback pairs the
+/// object holds go with it too: [`free_map_mode`] drops the registry entries.
 pub fn disengage_map_mode(p: &mut PlayerObject) {
-    p.pda_map.active = false;
+    if p.pda_map.exists {
+        p.pda_map = PdaMapMode::default();
+    }
+}
+
+/// The teardown of [`disengage_map_mode`] together with the callback pairs the freed object held (`+0x30`, `+0x38`, `+0x40`):
+/// the update, end and cancel slots of this player's registry entries.
+pub fn free_map_mode(p: &mut PlayerObject, callbacks: &mut CallbackRegistry) {
+    if !p.pda_map.exists {
+        return;
+    }
+    disengage_map_mode(p);
+    callbacks.unbind(CallbackSlot::PdaMapMode(p.slot));
+    callbacks.unbind(CallbackSlot::PdaMapModeUpdate(p.slot));
+    callbacks.unbind(CallbackSlot::PdaMapModeCancel(p.slot));
 }
 
 /// `Player.RequestPDAMapModeExit(owner [, fn, ctx])` — ask map mode to close normally, firing the exit
@@ -102,6 +124,22 @@ pub fn set_satellite_mode(p: &mut PlayerObject, on: bool) {
     if !on {
         p.satellite.targets.clear();
         p.satellite.paused = false;
+    }
+}
+
+/// `Player.SetSatelliteScanMode(player, on, x, y, z)` — `0x005DB980`, whose work is `0x006A1FF0` (slot body `0x00526F40`).
+///
+/// On with no object at `player+0x1AC`: makes one (`0x0084AC20`, then `0x006A9490` copies `position` into `+0x48`/`+0x4C`/`+0x50`
+/// and zeroes the rest) and runs `0x006A0570`. On with an object: nothing, so the first position and the targets stay. Off with
+/// an object: `0x006A05B0` frees it and `[player+0x1AC]` becomes 0, taking the targets and the pause with it. Off with none:
+/// nothing.
+pub fn set_satellite_scan_mode(p: &mut PlayerObject, on: bool, position: [f32; 3]) {
+    if on {
+        if !p.satellite.active {
+            p.satellite = SatelliteScan { active: true, position, ..SatelliteScan::default() };
+        }
+    } else if p.satellite.active {
+        p.satellite = SatelliteScan::default();
     }
 }
 
@@ -150,14 +188,50 @@ mod tests {
         assert!(p.pda_map.minigame, "arg 9");
     }
 
-    /// The two-argument teardown clears only the flag, and re-engaging is idempotent on the payload.
+    /// `0x006A1EC0`: the teardown frees the object, so the payload is gone, and a second engage while the object exists
+    /// is ignored (the first view stays).
     #[test]
-    fn the_two_argument_teardown_retains_the_payload() {
+    fn the_teardown_frees_the_object_and_a_second_engage_is_ignored() {
         let mut p = PlayerObject::joined_local(0, 0x2);
         engage_map_mode(&mut p, req());
+        let second = PdaMapModeRequest { radius: 999.0, ..req() };
+        engage_map_mode(&mut p, second);
+        assert_eq!(p.pda_map.radius, 120.0, "0x006A1EDD: an engage with the object present writes nothing");
         disengage_map_mode(&mut p);
-        assert!(!p.pda_map.active);
-        assert_eq!(p.pda_map.radius, 120.0, "the spatial payload is not zeroed by the teardown");
+        assert_eq!(p.pda_map, PdaMapMode::default(), "0x006A1FD6: [player+0x1A8] = 0, the payload with it");
+        engage_map_mode(&mut p, second);
+        assert_eq!(p.pda_map.radius, 999.0, "after the teardown a new object takes the new view");
+    }
+
+    /// The teardown also drops the callback pairs the freed object held.
+    #[test]
+    fn the_teardown_drops_the_registered_callbacks() {
+        let mut p = PlayerObject::joined_local(0, 0x2);
+        let mut cbs = CallbackRegistry::default();
+        let (end, cancel) = (cbs.mint(), cbs.mint());
+        cbs.bind(CallbackSlot::PdaMapMode(0), end);
+        cbs.bind(CallbackSlot::PdaMapModeCancel(0), cancel);
+        free_map_mode(&mut p, &mut cbs);
+        assert_eq!(cbs.bound_count(), 2, "no object: nothing freed, the entries stay");
+        engage_map_mode(&mut p, req());
+        free_map_mode(&mut p, &mut cbs);
+        assert_eq!(cbs.bound_count(), 0);
+        assert!(!p.pda_map.exists);
+    }
+
+    /// `0x005DB980` / `0x006A1FF0`: on with an object does nothing; off frees it; the position is the first one's.
+    #[test]
+    fn the_satellite_scan_object_is_made_once_and_freed_on_off() {
+        let mut p = PlayerObject::joined_local(0, 0x2);
+        set_satellite_scan_mode(&mut p, true, [1.0, 2.0, 3.0]);
+        add_satellite_target(&mut p, 0xA);
+        set_satellite_scan_mode(&mut p, true, [9.0, 9.0, 9.0]);
+        assert_eq!(p.satellite.position, [1.0, 2.0, 3.0]);
+        assert_eq!(p.satellite.targets, vec![0xA], "0x00526F55: the existing object is left alone");
+        set_satellite_scan_mode(&mut p, false, [0.0; 3]);
+        assert_eq!(p.satellite, SatelliteScan::default());
+        set_satellite_scan_mode(&mut p, false, [0.0; 3]);
+        assert_eq!(p.satellite, SatelliteScan::default(), "off with none does nothing");
     }
 
     /// Exit and cancel fire **different** callbacks — a script registers separate handlers for them
