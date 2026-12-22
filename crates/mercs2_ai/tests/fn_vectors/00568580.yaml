@@ -1,0 +1,78 @@
+# The goal stack's removal of the first marked goal (PC v1.0, `0x00568580`), plain `ret`, register: ECX = the goal stack (the
+# agent's block at +0x10: records of 0x38 bytes from +0x00, the count a signed word at +0x1E4, the flag byte +0x1E6).
+# Reads the count (`MOVZX ESI,word [ECX+0x1E4]`, `JLE` when it is not above 0) and the byte +0x35 of each record from the
+# first, to the count (`CMP byte [EDX],0` with `EDX = ECX + 0x35 + 0x38 * i`). Nothing marked: returns, nothing written.
+# The first record i with a non-zero byte: the count goes down by one (`MOV word [ECX+0x1E4],DX`), and every record from i to
+# the new count takes the next one's words +0x00..+0x34 and the bytes +0x34, +0x35 (the whole record but its last two bytes).
+# The vacated last record is not cleared and the flag +0x1E6 is not written.
+# Branches: count 0 (and not above 0); no record marked; the first, a middle and the last marked; two marked (the first goes);
+# a mark that is not 1; the count 4 full.
+function: 0x00568580
+name: fn_00568580
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - name: list
+    kind: inout
+    reg: ecx
+    size: 0x1F0
+    fields:
+      - {name: count, offset: 0x1E4, kind: u16, min: 0, max: 4, edges: bounded}
+      - {name: changed, offset: 0x1E6, kind: u8, min: 0, max: 1, edges: none}
+      - {name: k0, offset: 0x00, kind: int, min: 0, max: 0x40, edges: none}
+      - {name: t0, offset: 0x04, kind: int, min: 0, max: 20, edges: none}
+      - {name: w0, offset: 0x08, kind: f32, min: 0.0, max: 10.0, edges: none}
+      - {name: x0, offset: 0x10, kind: f32, min: -10.0, max: 10.0, edges: none}
+      - {name: s0, offset: 0x1C, kind: int, min: -1, max: 7, edges: none}
+      - {name: a0, offset: 0x2C, kind: int, min: 0, max: 99, edges: none}
+      - {name: b0, offset: 0x30, kind: int, min: 0, max: 99, edges: none}
+      - {name: r0, offset: 0x34, kind: u8, min: 0, max: 1, edges: none}
+      - {name: m0, offset: 0x35, kind: u8, min: 0, max: 2, edges: none}
+      - {name: k1, offset: 0x38, kind: int, min: 0, max: 0x40, edges: none}
+      - {name: t1, offset: 0x3C, kind: int, min: 0, max: 20, edges: none}
+      - {name: w1, offset: 0x40, kind: f32, min: 0.0, max: 10.0, edges: none}
+      - {name: x1, offset: 0x48, kind: f32, min: -10.0, max: 10.0, edges: none}
+      - {name: s1, offset: 0x54, kind: int, min: -1, max: 7, edges: none}
+      - {name: a1, offset: 0x64, kind: int, min: 0, max: 99, edges: none}
+      - {name: b1, offset: 0x68, kind: int, min: 0, max: 99, edges: none}
+      - {name: r1, offset: 0x6C, kind: u8, min: 0, max: 1, edges: none}
+      - {name: m1, offset: 0x6D, kind: u8, min: 0, max: 2, edges: none}
+      - {name: k2, offset: 0x70, kind: int, min: 0, max: 0x40, edges: none}
+      - {name: t2, offset: 0x74, kind: int, min: 0, max: 20, edges: none}
+      - {name: w2, offset: 0x78, kind: f32, min: 0.0, max: 10.0, edges: none}
+      - {name: x2, offset: 0x80, kind: f32, min: -10.0, max: 10.0, edges: none}
+      - {name: s2, offset: 0x8C, kind: int, min: -1, max: 7, edges: none}
+      - {name: a2, offset: 0x9C, kind: int, min: 0, max: 99, edges: none}
+      - {name: b2, offset: 0xA0, kind: int, min: 0, max: 99, edges: none}
+      - {name: r2, offset: 0xA4, kind: u8, min: 0, max: 1, edges: none}
+      - {name: m2, offset: 0xA5, kind: u8, min: 0, max: 2, edges: none}
+      - {name: k3, offset: 0xA8, kind: int, min: 0, max: 0x40, edges: none}
+      - {name: t3, offset: 0xAC, kind: int, min: 0, max: 20, edges: none}
+      - {name: w3, offset: 0xB0, kind: f32, min: 0.0, max: 10.0, edges: none}
+      - {name: x3, offset: 0xB8, kind: f32, min: -10.0, max: 10.0, edges: none}
+      - {name: s3, offset: 0xC4, kind: int, min: -1, max: 7, edges: none}
+      - {name: a3, offset: 0xD4, kind: int, min: 0, max: 99, edges: none}
+      - {name: b3, offset: 0xD8, kind: int, min: 0, max: 99, edges: none}
+      - {name: r3, offset: 0xDC, kind: u8, min: 0, max: 1, edges: none}
+      - {name: m3, offset: 0xDD, kind: u8, min: 0, max: 2, edges: none}
+capture: ["out:list"]
+cases:
+  # count 0
+  - {list: {count: 0, m0: 1}}
+  # nothing marked, 3 records
+  - {list: {count: 3, k0: 0x11, k1: 0x20, t1: 5, w1: 2.0, k2: 0x15, t2: 6, w2: 3.0}}
+  # the first marked
+  - {list: {count: 3, k0: 0x11, m0: 1, k1: 0x20, t1: 5, w1: 2.0, x1: 1.5, s1: 4, a1: 7, b1: 8, r1: 1, k2: 0x15, t2: 6, w2: 3.0, m2: 1}}
+  # a middle one marked
+  - {list: {count: 3, k0: 0x11, k1: 0x20, t1: 5, w1: 2.0, m1: 1, k2: 0x15, t2: 6, w2: 3.0, x2: 2.5, s2: 2, a2: 9, b2: 10, r2: 1, m2: 0}}
+  # the last of four marked
+  - {list: {count: 4, k0: 0x11, k1: 0x20, k2: 0x15, k3: 0x23, t3: 3, w3: 1.0, m3: 1}}
+  # a mark that is 2
+  - {list: {count: 4, k0: 0x11, k1: 0x20, m1: 2, k2: 0x15, k3: 0x23, m3: 1}}
+  # two marked: the first goes only
+  - {list: {count: 4, k0: 0x11, k1: 0x20, m1: 1, k2: 0x15, m2: 1, k3: 0x23, m3: 1}}
+  # a record past the count is marked: not looked at
+  - {list: {count: 2, k0: 0x11, k1: 0x20, m2: 1, m3: 1}}
+  # one record, marked
+  - {list: {count: 1, k0: 0x11, m0: 1, r0: 1, a0: 5}}
+generate: {seed: 568580, count: 150}
