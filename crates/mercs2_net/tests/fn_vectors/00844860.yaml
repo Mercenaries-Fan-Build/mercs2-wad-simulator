@@ -1,0 +1,23 @@
+name: "0x844860: scalar deleting destructor of a one-word object (vtable 0xBE2FA0)"
+function: 0x00844860
+convention: thiscall
+fpu_cw: 0x027F
+# Entry: ecx = the object, one stack word = flags (reads only bit 0; `byte` at [esp+4] in the decompile, the test reads 0xFF bits).
+# Writes [ecx] = 0xBE2FA0. Bit 0 set: calls 0x84ACD0 (the free), stubbed and recorded; clear: no call. Returns eax = ecx? (captured).
+# Cases: flags with bit 0 clear (0, 2, 0xFE) and set (1, 3, 0xFF).
+imports: auto
+stubs:
+  - {name: free, convention: cdecl, args: [], returns: 0, at: 0x0084ACD0}
+args:
+  - {name: obj, kind: this, size: 8}
+  - {name: flags, kind: int, edges: none, default: 0}
+capture: [eax, "out:obj", calls]
+cases:
+  - {flags: 0}
+  - {flags: 1}
+  - {flags: 2}
+  - {flags: 3}
+  - {flags: 0xFE}
+  - {flags: 0xFF}
+  - {flags: 0x100}
+  - {flags: 0x101}
