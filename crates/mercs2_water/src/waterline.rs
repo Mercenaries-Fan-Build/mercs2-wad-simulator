@@ -258,18 +258,8 @@ impl WaveTable {
     }
 }
 
-/// `-0.0 − x` as the callers of `FUN_00480180` take it (`subss` from `0xBEAA2C`). For a number this is `−x`.
-/// For a NaN, `subss` returns the NaN operand with its sign (`0x7FC00000` stays `0x7FC00000`), where `−x`
-/// would flip the sign, so a NaN is returned as it is. The port spells the NaN case out because LLVM folds
-/// `-0.0 − x` into a negation.
-#[inline]
-fn neg_zero_minus(x: f32) -> f32 {
-    if x.is_nan() {
-        x
-    } else {
-        -x
-    }
-}
+/// `-0.0 − x` as the callers of `FUN_00480180` take it (`subss` from `0xBEAA2C`): `mercs2_core::d3dx::neg_zero_minus`.
+use mercs2_core::d3dx::neg_zero_minus;
 
 /// `mulss dest,src` as `0x480107` takes it (`mulss xmm0,xmm1`, destination `xmm0` = `-0.0 - s`, source `xmm1` = k):
 /// when an operand is a NaN the instruction returns it, the destination's if both are, with its sign; otherwise the product.
