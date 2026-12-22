@@ -1,0 +1,20 @@
+# The evaluation-key check: the key at 0xBA8874 against the text at 0xBA8848 and the eight words at 0xB6B84C.
+# Reads (cdecl, no arguments): the key global, the flag global (0xE76F04, the byte the check sets), the image's text and table.
+# Writes: the flag byte. A bit-31-set key takes the time branch (0xA06220); the rows that reach 0x88F440 (the error report)
+# are whatever the emulator does there.
+function: 0x009fdc80
+name: fn_009fdc80
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: key, kind: global, address: 0x00ba8874, size: 4}
+  - {name: flag, kind: global, address: 0x00e76f04, size: 4}
+capture: ["mem:0x00e76f04:1"]
+cases:
+  - {key: "dac5fd59", flag: "00000000"}
+  - {key: "dac5fd59", flag: "01000000"}
+  - {key: "dac5fdd9", flag: "00000000"}
+  - {key: "00000000", flag: "00000000"}
+  - {key: "ffffffff", flag: "00000000"}
+  - {key: "00000080", flag: "00000000"}
+generate: {seed: 1, count: 40}
