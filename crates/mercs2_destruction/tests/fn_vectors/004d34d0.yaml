@@ -48,8 +48,10 @@ args:
   - {name: ctx, kind: inout, size: 0x40}
   - {name: guid, kind: int}
   # The dump's heap (the link relation's column arrays, the set's key and page arrays, the node tables). Object 2's count word
-  # (0x1E49D448) is set to 0x83, object 3's (0x1E5490C8) to 0x85, object 5's (0x1DD71668) to 0x80; objects 1 and 4 keep the dump's.
-  - {name: heap, kind: dump, address: 0x1C000000, size: 0x5000000, fields: [{name: cnt2, offset: 0x249D448, kind: int, default: 0x83}, {name: cnt3, offset: 0x25490C8, kind: int, default: 0x85}, {name: cnt5, offset: 0x1D71668, kind: int, default: 0x80}]}
+  # (0x1E49D448) is set to 0x83, object 3's (0x1E5490C8) to 0x85, object 5's (0x1DD71668) to 0x80, object 1's (0x1E5690C8) to
+  # 0x181 (mask 1), object 4's (0x1DA90588) to 0xFF (mask 127: 127 rows, past the table's 0x588 bytes). Raw counts with bits above
+  # 0x7F: 0x181, 0x83, 0x85, 0x80, 0xFF; the exe's `& 0x7F` is at 0x4D3773 and 0x4D37DE.
+  - {name: heap, kind: dump, address: 0x1C000000, size: 0x5000000, fields: [{name: cnt1, offset: 0x25690C8, kind: int, default: 0x181}, {name: cnt4, offset: 0x1A90588, kind: int, default: 0xFF}, {name: cnt2, offset: 0x249D448, kind: int, default: 0x83},{name: cnt3, offset: 0x25490C8, kind: int, default: 0x85}, {name: cnt5, offset: 0x1D71668, kind: int, default: 0x80}]}
   - {name: count, kind: global, address: 0x01175CE4, size: 4}
   - {name: list, kind: global, address: 0x00ED2260, size: 32}
 poke:
@@ -68,7 +70,7 @@ poke:
   - {address: 0x00EDBAC0, bytes: "3c0b7c01"}
   - {address: 0x017C0B3C, bytes: "8bdf8102000100000700000000f0ed1f00e8ed1f1096df00200b7c01"}
   - {address: 0x0123B040, bytes: "000000007f000000"}
-capture: ["out:ctx", "mem:0x0123B040:4", "mem:0x0123B068:0x200", "mem:0x01175CE4:4", "mem:0x00EDBAC0:4", "mem:0x1E568B40:0x600", "mem:0x1E49CEC0:0x600", "mem:0x1E548B40:0x600", "mem:0x1DA90000:0x600", "mem:0x1DD710E0:0x600"]
+capture: ["out:ctx", "mem:0x0123B040:4", "mem:0x0123B068:0x600", "mem:0x01175CE4:4", "mem:0x00EDBAC0:4", "mem:0x1E568B40:0x600", "mem:0x1E49CEC0:0x600", "mem:0x1E548B40:0x600", "mem:0x1DA90000:0x600", "mem:0x1DD710E0:0x600"]
 cases:
   # ctx forms: &w1 pops 0xC6507EE1 (top 5 -> reads index 4 = ctx+0x18), &w0 pops 0, &wf pops 0xFFFFFFFF.
   # 1: owner 0x122502, entry 0xDCD8DA86 -> object 0x40049385 (1 part)
