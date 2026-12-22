@@ -1,0 +1,73 @@
+# 0x008273F0 (with its tail 0x0082742D): create a stream read request and put it in the queue.
+#
+# Registers: EAX = the file handle (bit 31 is the handle flag the table adds: `FUN_00827340`'s result). Stack, 7 words, `ret 0x1C`:
+#   arg1 = the stream system object ([0x0117634C]: list head link at +0x08, element count +0x14), arg2 = offset low word,
+#   arg3 = offset high word, arg4 = size, arg5 = priority byte, arg6 = buffer (0 = allocate), arg7 = flag byte (bit 0).
+# Calls: 0x0084AC20 (allocator, size 0x38: bump allocator below), then through the SecuROM slot [0x0244F9B4] -> 0x004E5B00:
+# `and edi,[0x0245D76C]` (0x7FFFFFFF, image bytes) and `jmp 0x0082742D`, which calls 0x00826E60 (node init) and 0x00826F90
+# (insert by priority, wakes the worker with SetEvent [0x00B050B8], stubbed by a poke of the import slot).
+# Returns the node in EAX. The allocator never answers 0 here, so the failure path at 0x00827446 (which would call 0x00826F90
+# with EDI = 0 and fault) is not reached.
+function: 0x008273F0
+name: stream read request create
+convention: stdcall
+pops: 28
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+poke:
+  - {address: 0x00B050B8, bytes: "0000200d"}
+  - {address: 0x00FC3024, bytes: "b0458400"}
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+stubs:
+  - {name: set_event, convention: stdcall, args: [{name: h}], returns: 1}
+  - {name: alloc, convention: cdecl, args: [{name: size}], returns: 0x12345600, at: 0x008445B0}
+args:
+  - name: handle
+    kind: int
+    reg: eax
+  - name: q
+    kind: inout
+    size: 0x18
+    fields:
+      - {name: first, offset: 0x08, kind: ptr, to: n0, at: 0x2c}
+      - {name: last, offset: 0x0C, kind: ptr, to: n2, at: 0x2c}
+      - {name: count, offset: 0x14, kind: int, min: 0, max: 100}
+  - {name: off_lo, kind: int}
+  - {name: off_hi, kind: int}
+  - {name: size, kind: int, min: 0, max: 0x200000, edges: bounded}
+  - {name: pri, kind: int, min: 0, max: 0x1FF}
+  - {name: buffer, kind: int, min: 0, max: 3, edges: bounded}
+  - {name: flag, kind: int, min: 0, max: 0x1FF}
+  - name: n0
+    kind: heap
+    size: 0x38
+    fields:
+      - {name: n0handle, offset: 0x10, kind: int, min: -2, max: 3, edges: bounded}
+      - {name: n0pri, offset: 0x28, kind: u8, min: 0, max: 3, edges: bounded}
+      - {name: n0next, offset: 0x2c, kind: ptr, to: n1, at: 0x2c}
+      - {name: n0prev, offset: 0x30, kind: ptr, to: q, at: 0x08}
+      - {name: n0own, offset: 0x34, kind: ptr, to: n0}
+  - name: n1
+    kind: heap
+    size: 0x38
+    fields:
+      - {name: n1handle, offset: 0x10, kind: int, min: -2, max: 3, edges: bounded}
+      - {name: n1pri, offset: 0x28, kind: u8, min: 0, max: 3, edges: bounded}
+      - {name: n1next, offset: 0x2c, kind: ptr, to: n2, at: 0x2c}
+      - {name: n1prev, offset: 0x30, kind: ptr, to: n0, at: 0x2c}
+      - {name: n1own, offset: 0x34, kind: ptr, to: n1}
+  - name: n2
+    kind: heap
+    size: 0x38
+    fields:
+      - {name: n2handle, offset: 0x10, kind: int, min: -2, max: 3, edges: bounded}
+      - {name: n2pri, offset: 0x28, kind: u8, min: 0, max: 3, edges: bounded}
+      - {name: n2next, offset: 0x2c, kind: ptr, to: q, at: 0x08}
+      - {name: n2prev, offset: 0x30, kind: ptr, to: n1, at: 0x2c}
+      - {name: n2own, offset: 0x34, kind: ptr, to: n2}
+capture: ["eax", "out:q", "out:n0", "out:n1", "out:n2", "mem:0x0C000000:56", "calls"]
+generate: {seed: 8273, count: 300}
