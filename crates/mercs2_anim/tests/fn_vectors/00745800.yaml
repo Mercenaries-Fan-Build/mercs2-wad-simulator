@@ -1,0 +1,40 @@
+# 0x745800: the sampler's destructor body (vtable 0xBD34B0), called by 0x7455D0 (0x7455D3). The body is behind the SecuROM
+# slot [0x024551A8], native at 0x41AF32 in the memory dump (`slots: auto`): the vtable word is set to 0xBD34B0, then 0x745810.
+# Registers: ecx = the node (edi, 0x745803); plain `ret` (cdecl). Saves and restores ebx, esi, edi; eax is not set.
+# Reads: [edi+0x28] the asset (TEST at 0x745808, flags kept across the slot), [edi+0x2C] the track map, [0x01176630].
+# Calls: with an asset the stream manager's lock, 0x873F80 (ecx = 3, esi = the asset, one stack word = the global), the unlock;
+#   then 0x84ACD0 (the free, esi = the track map) when [+0x2C] is non-zero (0x745840).
+# Writes: [+0x08] &= 0xFFFC (0x745845), [+0x00] = 0xBD2CCC (0x74584B); the asset word and the map word stay.
+# Both calls are recording stubs; the asset's id word at +0x1C tells which asset 0x873F80 named.
+# This file: an asset held, the map set and not set. No asset held is 00745800_nohold.yaml.
+function: 0x00745800
+name: fn_00745800_sampler_destruct
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+stubs:
+  - name: release
+    convention: stdcall
+    at: 0x00873F80
+    args: [{name: prio, reg: ecx}, {name: asset, reg: esi, bytes: 0x20}, {name: mgr}]
+    returns: 0
+  - name: free
+    convention: cdecl
+    at: 0x0084ACD0
+    args: [{name: p, reg: esi}]
+    returns: 0
+args:
+  - {name: node, kind: inout, size: 0x44, reg: ecx, fields: [
+      {name: head, offset: 8, kind: u16, default: 0x000B},
+      {name: held, offset: 0x28, kind: ptr, to: asset},
+      {name: map, offset: 0x2C, kind: int, default: 0x00ABCD00}]}
+  - {name: asset, kind: heap, size: 0x20, fields: [{name: id, offset: 0x1C, kind: int, default: 0x1001}]}
+  - {name: mgr, kind: global, address: 0x01176630, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x5A5A1234}]}
+capture: ["out:node", calls]
+cases:
+  - {}
+  - {node: {map: 0}}
+  - {node: {head: "0xFFFF"}}
+  - {node: {head: 0, map: 0}}
+  - {asset: {id: 7}}
