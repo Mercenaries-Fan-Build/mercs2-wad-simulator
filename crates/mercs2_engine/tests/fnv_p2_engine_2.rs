@@ -63,11 +63,17 @@ fn same_float(port: u32, exe: u32, snan: bool) -> bool {
 
 /// `FUN_00824FF0` (`mercs2_anim::pose::rigid_mul`), `cdecl` with the out record and `a` on the stack and `b` in edi: the
 /// rigid transform `a * b`. The exe writes the out record's translation (`+0x00..+0x0C`) and rotation (`+0x10..+0x20`) and
-/// leaves the counter word at `+0x0C`. This test compares the rotation (four words, from the exe's explicit SSE product)
-/// and the counter word on every row; the translation is the OPEN block below. The D3DX calls (thunks `0x96BC7C`,
-/// `0x96BC82`, `0x96BC76`) ran from the dump's `d3dx9_36.dll`.
+/// leaves the counter word at `+0x0C`. The rotation (four words, the exe's explicit SSE product) and the counter word are
+/// compared bit for bit on every row; the translation bit for bit on every row but the 37 of the OPEN block below. The
+/// D3DX calls (thunks `0x96BC7C`, `0x96BC82`, `0x96BC76`) ran from the dump's `d3dx9_36.dll`.
+const RIGID_MUL_TRANSLATION_OPEN: [u32; 37] = [
+    200, 202, 211, 216, 227, 234, 237, 238, 241, 253, 280, 281, 291, 293, 297, 299, 308, 341, 356, 364, 378, 384, 387, 392, 396, 400,
+    402, 407, 434, 443, 449, 452, 467, 473, 478, 487, 495,
+];
+
+/// `FUN_00824FF0` (`mercs2_anim::pose::rigid_mul`): see [`RIGID_MUL_TRANSLATION_OPEN`].
 #[test]
-fn fn_00824ff0_rigid_mul_rotation() {
+fn fn_00824ff0_rigid_mul() {
     let v = Vectors::parse(include_str!("fn_vectors/00824ff0.vec")).expect("vectors file parses");
     assert_eq!(v.header("function"), Some("0x00824ff0"), "vectors file is for another function");
     assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
@@ -78,7 +84,20 @@ fn fn_00824ff0_rigid_mul_rotation() {
         let t = |buf: &[u8]| [f32_at(buf, 0), f32_at(buf, 4), f32_at(buf, 8)];
         let q = |buf: &[u8]| [f32_at(buf, 0x10), f32_at(buf, 0x14), f32_at(buf, 0x18), f32_at(buf, 0x1C)];
         let snan = [a, b].iter().any(|buf| [0, 4, 8, 0x10, 0x14, 0x18, 0x1C].iter().any(|&o| is_snan(u32_at(buf, o))));
-        let (_, pq) = mercs2_engine::anim::pose::rigid_mul(t(a), q(a), t(b), q(b));
+        let (pt, pq) = mercs2_engine::anim::pose::rigid_mul(t(a), q(a), t(b), q(b));
+        // The translation: bit for bit on every row but the 37 of the OPEN block, where each word stays within 64 units in
+        // the last place of the exe's and at least one word differs (so the block goes stale when the port is fixed).
+        let words: Vec<(u32, u32)> = pt.iter().enumerate().map(|(i, p)| (p.to_bits(), u32_at(out, 4 * i))).collect();
+        if RIGID_MUL_TRANSLATION_OPEN.contains(&c.index) {
+            assert!(words.iter().any(|(p, e)| p != e), "case {} translation now agrees: drop it from the OPEN list", c.index);
+            for (i, (p, e)) in words.iter().enumerate() {
+                assert!(p.abs_diff(*e) <= 64, "case {} translation word {i}: port {p:08x} exe {e:08x}", c.index);
+            }
+        } else {
+            for (i, (p, e)) in words.iter().enumerate() {
+                assert!(same_float(*p, *e, snan), "case {} translation word {i}: port {p:08x} exe {e:08x}", c.index);
+            }
+        }
         for (i, p) in pq.iter().enumerate() {
             let e = u32_at(out, 0x10 + 4 * i);
             assert!(same_float(p.to_bits(), e, snan), "case {} rotation word {i}: port {:08x} exe {e:08x}", c.index, p.to_bits());
@@ -88,7 +107,7 @@ fn fn_00824ff0_rigid_mul_rotation() {
 }
 
 // OPEN 0x00824FF0: the translation (`out +0x00..+0x0C`) of `mercs2_anim::pose::rigid_mul` differs from the exe on 37 of the
-// 499 rows of `fn_vectors/00824ff0.vec` (the first is case 200), by 1 to 16 units in the last place of one to three words; the rotation agrees on every row (the test above). First rows:
+// 499 rows of `fn_vectors/00824ff0.vec` (the first is case 200), by 1 to 24 or more units in the last place of one to three words (case 341: 24); the rotation agrees on every row (the test above). First rows:
 //   case 200: port [431d50da, c292a660, 427e0d86] exe [431d50da, c292a660, 427e0d83]
 //   case 202: port [41f42a24, 42af3be9, 426934ce] exe [41f42a26, 42af3bea, 426934cc]
 //   case 211: port [c229ba6a, 419939de, c17c3314] exe [c229ba68, 419939da, c17c331c]
@@ -96,8 +115,8 @@ fn fn_00824ff0_rigid_mul_rotation() {
 // `mercs2_core::d3dx::quaternion_normalize`; INFERRED that this is the whole difference): the exe's normalise takes
 // RSQRTSS and one Newton step; the port's `quaternion_normalize` (mercs2_core d3dx.rs:203) uses the correctly rounded
 // reciprocal root instead, and its doc says the CPU table is not reproduced. The matrix and `D3DXVec3TransformNormal`
-// stages were not separated. The test that compared the translation was taken out; main sends a porter for the RSQRTSS
-// estimate (which table: the dump's CPU, or the harness's model, is the thing to settle).
+// stages were not separated. The test above pins those 37 rows to within 64 ulps and the other 462 bit for bit; main sends a
+// porter for the RSQRTSS estimate (which table: the dump's CPU, or the harness's model, is the thing to settle).
 
 /// `FUN_0070FC40` (`CameraCollision` reset, vtable `+4`), the `thiscall` on a `0x520`-byte object. The port's
 /// [`CameraCollision::default`] models `+0x4D0` (near diagonal), `+0x4D4` (near height), `+0x4D8` (pull), `+0x4DC`
