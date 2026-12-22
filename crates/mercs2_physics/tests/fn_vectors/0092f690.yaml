@@ -1,0 +1,23 @@
+# FUN_0092F690 (`Broadphase::extents`, thiscall, `ret 8`, 158 bytes; the slot +0x3C getExtents), x87.
+# Reads (this = ecx): [this+0x40], [+0x44], [+0x48], [+0x4C] (offsetLow lanes 0..3), [+0x60], [+0x64], [+0x68] (scale
+# x, y, z). Stack: [esp+4] = out min (edx), [esp+8] = out max (eax).
+# Constants in the exe image (read with ghidra_read_bytes, not poked): f64 [0xB5A920] = 65532.0 (0x40EFFF8000000000);
+# f32 [0xB5A930] = 65532.0 (0x477FFC00): stored into max.w and then overwritten by the FADD at 0x92F725 (which adds
+# min.w to the constant still on the x87 stack), so it leaves no trace in the output.
+# Writes: min = (-offsetLow lanes 0..3) at out_min; max_k = f32(f32(f32(1/scale_k) * 65532) + min_k), k = 0..2, max.w =
+# f32(65532 + min.w) at out_max. The 1.0 / scale division (0x92F6BE) and the products run in x87 extended precision.
+# Branches: none (straight line): every instruction is reached by the edge and generated cases (coverage 55/55).
+# The scale values are edges and generated; a zero scale gives infinities, so invalid-operation NaNs can appear.
+function: 0x0092f690
+name: fn_0092f690
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x70, fields: [{name: f40, offset: 64, kind: f32, default: 0.0}, {name: f44, offset: 68, kind: f32, default: 0.0}, {name: f48, offset: 72, kind: f32, default: 0.0}, {name: f4c, offset: 76, kind: f32, default: 0.0}, {name: f60, offset: 96, kind: f32, default: 0.0}, {name: f64, offset: 100, kind: f32, default: 0.0}, {name: f68, offset: 104, kind: f32, default: 0.0}]}
+  - {name: s0, kind: out, size: 0x10}
+  - {name: s1, kind: out, size: 0x10}
+capture: [eax, edx, "out:s0", "out:s1"]
+cases:
+  - {}
+generate: {seed: 1, count: 60, edges: true}
