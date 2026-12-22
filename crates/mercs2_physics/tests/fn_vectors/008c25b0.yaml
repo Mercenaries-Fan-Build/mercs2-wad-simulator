@@ -46,4 +46,11 @@ cases:
   - {ecx: {bz: 4.0, p1x: 1.0, p2y: 1.0}, dir: {dx: "nan", dy: 1.0}}
   - {ecx: {bz: 4.0, p1x: "inf", p2y: 1.0}, dir: {dx: 1.0, dy: 1.0}}
   - {ecx: {bz: 4.0, p1x: 1.0, p2y: "-inf"}, dir: {dx: -1.0, dy: 1.0}}
+  - {ecx: {bz: 4.0, p1x: "0x7fc00005", p1y: "0x7fc00002", p2y: 1.0}, dir: {dx: 1.0, dy: 1.0, dz: 1.0}}
+  - {ecx: {bz: 4.0, p1x: "0x7fc00002", p1y: "0x7fc00005", p2y: 1.0}, dir: {dx: 1.0, dy: 1.0, dz: 1.0}}
+  - {ecx: {bz: 4.0, p1x: 1.0, p2x: "0x7fc00009", p2z: "0x7fc00003"}, dir: {dx: 1.0, dy: 1.0, dz: 1.0}}
+  - {ecx: {bz: 4.0, p1x: "0x7fc00004", p2y: 1.0}, dir: {dx: "0x7fc00008", dy: 1.0}}
+  - {ecx: {bz: 4.0, p1x: "0xffc00006", p1y: "0x7fc00006", p2y: 1.0}, dir: {dx: 1.0, dy: 1.0}}
+  - {ecx: {ax: "0x7fc00005", bx: "0x7fc00002", bz: 4.0, p1x: 1.0, p2y: 1.0}, dir: {dx: 1.0, dy: 1.0}}
+  - {ecx: {bz: 4.0, p1x: 1.0, p2y: 1.0, p1z: "0x7fc00005", p2z: "0x7fc00002"}, dir: {dx: 1.0, dy: 1.0, dz: 1.0}}
 generate: {seed: 31, count: 200, edges: true}
