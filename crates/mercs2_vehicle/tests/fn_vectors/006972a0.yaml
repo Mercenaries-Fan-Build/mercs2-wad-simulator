@@ -1,0 +1,30 @@
+name: "0x6972A0 (input mapper: set the announced key)"
+function: 0x006972a0
+# Entry: EAX = this (moved to ESI), EDI = new key. Reads [esi+0x14] (entity), [esi+0x18] (old key), [0xB9B664] = 1.0.
+# Body: old key != 0 -> call 0x697250 (the exe's own code runs; it posts kind 4 through 0x53C7F0 and zeroes +0x18);
+# [esi+0x18] = edi; edi != 0 (0x6972B6) -> record {entity, edi, 3, 1.0, 0, 0} through 0x53C7F0.
+# Reached: old 0 / new 0 (case 1), old != 0 / new 0, old 0 / new != 0, both nonzero.
+convention: cdecl
+fpu_cw: 0x027F
+poke: [{address: 0x00b9b664, bytes: "0000803f"}]
+stubs:
+  - name: sink
+    at: 0x0053c7f0
+    convention: thiscall
+    args:
+      - {name: record, bytes: 24}
+    returns: 0
+args:
+  - {name: eax, kind: inout, size: 0x20, reg: eax, fields: [
+      {name: f14, offset: 0x14, kind: int, default: 0},
+      {name: f18, offset: 0x18, kind: int, default: 0}]}
+  - {name: edi, kind: int, reg: edi, default: 0}
+capture: [calls, "out:eax"]
+cases:
+  - {}
+  - {eax: {f14: 7, f18: 0}, edi: 0}
+  - {eax: {f14: 7, f18: 9}, edi: 0}
+  - {eax: {f14: 7, f18: 0}, edi: 5}
+  - {eax: {f14: 7, f18: 9}, edi: 5}
+  - {eax: {f14: 0xFFFFFFFF, f18: 0xFFFFFFFF}, edi: 0xFFFFFFFF}
+generate: {seed: 12, count: 30, edges: false}
