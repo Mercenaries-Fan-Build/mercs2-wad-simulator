@@ -717,6 +717,7 @@ pub fn copy_frame(dst: &mut WeaponFrame, src: &WeaponFrame) {
 /// `FUN_004FD6E0` (`ecx` = the row, `eax` = the frame): the frame a SceneObject row takes. The position goes through
 /// [`x87`] per component (`0x4FD72C`–`0x4FD739`), the rotation is [`scene_object_quat`](mercs2_core::hibernation::scene_object_quat)
 /// (`0x4FD6E0`–`0x4FD728`: × 32000, `cvttss2si`, the low 16 bits of each).
+#[doc(hidden)]
 pub fn scene_row_frame(pos: [f32; 3], quat: [f32; 4]) -> ([f32; 3], [i16; 4]) {
     (pos.map(x87), mercs2_core::hibernation::scene_object_quat(quat))
 }
