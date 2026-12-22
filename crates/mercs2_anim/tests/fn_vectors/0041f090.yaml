@@ -1,0 +1,32 @@
+name: "FUN_0041F090 (quat_angle): the rotation angle of a quaternion, 2 acos(|w|), 0 when |w| >= 1"
+function: 0x0041F090
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x41F090..0x41F105): ecx = the quaternion's address (reg ecx); FLD [ecx+0x0C] = w (the only
+#   field read); the helper 0x401750 is FABS (called twice, the second on the first's result: |w|). FCOMIP |w| with 1.0:
+#   JC (|w| < 1 or unordered) to 0x41F0E4: xmm0 = |w| as f32, CVTPS2PD, CALL 0x00A74B66 (the CRT double acos), CVTSD2SS,
+#   store, FLD, FADD st0,st0 (= 2 * acos) ; RET (st0 = the result, pops 0).
+# Else (|w| >= 1): JA to 0x41F0F6 with xmm0 = 0.0 stored, FLD 0, FADD: result 0.0 (+0.0). Reached by |w| = 1 and |w| > 1.
+# Writes: nothing. Returns st0 (f32 value, doubled). Pops 0.
+args:
+  - {name: q, kind: in, reg: ecx, size: 16, fields: [{name: x, offset: 0, kind: f32}, {name: y, offset: 4, kind: f32}, {name: z, offset: 8, kind: f32}, {name: w, offset: 12, kind: f32, min: -2, max: 2}]}
+capture: ["st0"]
+cases:
+  - {q: {w: 0.0}}
+  - {q: {w: "-0"}}
+  - {q: {w: 1.0}}
+  - {q: {w: -1.0}}
+  - {q: {w: "0x3F7FFFFF"}}
+  - {q: {w: "0x3F800001"}}
+  - {q: {w: "0x3F800000"}}
+  - {q: {w: 0.5}}
+  - {q: {w: -0.5}}
+  - {q: {w: 2.0}}
+  - {q: {w: "-2.0"}}
+  - {q: {w: "inf"}}
+  - {q: {w: "-inf"}}
+  - {q: {w: "nan"}}
+  - {q: {w: "0x7F800001"}}
+  - {q: {w: "0x00000001"}}
+generate: {seed: 56, count: 120, edges: true}
