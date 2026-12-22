@@ -1,0 +1,30 @@
+name: "0x662E50 EffectAiOccluder record loader: Unused (int, default 0) -> 4-byte record, 0x64A600 insert into 0x17BE450"
+function: 0x00662e50
+convention: cdecl
+fpu_cw: 0x027F
+# As 0x65ECB0 (its comment describes the field table, stream, seek stub and the container-count tail): one int field, count 0..1.
+stubs:
+  - {name: seek, convention: thiscall, args: [{name: self}, {name: lo}, {name: hi}, {name: whence}], returns: 0}
+  - {name: insert, convention: stdcall, args: [{name: pool, reg: edi}, {name: entity}, {name: rec, bytes: 4}], returns: 0, at: 0x0064A600}
+args:
+  - {name: entity, kind: int}
+  - {name: g_stream, kind: global, address: 0x00EDC6D8, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: stream}]}
+  - {name: g_table, kind: global, address: 0x00EDC6DC, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: table}]}
+  - {name: g_count, kind: global, address: 0x00EDC6E0, size: 4, fields: [{name: n, offset: 0, kind: int, edges: bounded, min: 0, max: 1, default: 1}]}
+  - {name: g_base, kind: global, address: 0x00EDC6C8, size: 4}
+  - {name: g_off, kind: global, address: 0x00EDBABC, size: 4}
+  - {name: stream, kind: heap, size: 0x20, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vt},
+      {name: lo, offset: 0x10, kind: int, edges: bounded, min: 0, max: 0, default: 0},
+      {name: hi, offset: 0x14, kind: int, edges: bounded, min: 0, max: 0, default: 0},
+      {name: buf, offset: 0x18, kind: ptr, to: buf}]}
+  - {name: vt, kind: heap, size: 0x40, fields: [{name: seek, offset: 0x1C, kind: stub, to: seek}]}
+  - {name: buf, kind: heap, size: 4}
+  - {name: table, kind: heap, size: 0x10, fields: [
+      {name: t0, offset: 0x00, kind: int, edges: bounded, min: 1, max: 7, default: 5},
+      {name: h0, offset: 0x04, kind: int, edges: bounded, min: -702790365, max: -702790365, default: -702790365},
+      {name: o0, offset: 0x0C, kind: int, edges: bounded, min: 16, max: 16, default: 16}]}
+capture: [calls]
+cases:
+  - {}
+generate: {seed: 5, count: 30}
