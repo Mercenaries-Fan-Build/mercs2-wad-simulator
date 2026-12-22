@@ -1,0 +1,29 @@
+# 0x004A9D50: the qsort comparator over a patch's 20-byte draw records (called by the loader 0x4A9DA0 at 0x4AA033).
+# pc-v10 disassembly read 2026-12-22. cdecl, two pointer arguments (a at [esp+4], b at [esp+8]), plain ret, result in eax.
+#   word +0x00 compared as unsigned (CMP; SBB eax,eax; AND -2; ADD 1: -1 when a<b, else 1);
+#   when equal, word +0x04 compared as signed (SETGE al; lea eax,[eax+eax-1]: 1 when a>=b, else -1);
+#   when equal, u16 +0x0C compared (CMP ax,cx; SBB; AND 2; ADD -1: 1 when a<b, else -1: descending); all equal: 0.
+# Branches: first word differs (c0..c3: low pair, 0x7FFFFFFF/0x80000000, 0/0xFFFFFFFF); second word differs (c4..c7 incl.
+# 0x7FFFFFFF vs 0x80000000 signed); u16 differs (c8, c9, incl. 0xFFFF vs 0); everything equal (c10). The seeded cases draw the
+# fields from 0..2 so every branch recurs.
+function: 0x004a9d50
+name: draw_sort_comparator
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: a, kind: in, size: 0x14, fields: [{name: w0, offset: 0, kind: int, min: 0, max: 2, edges: bounded}, {name: w4, offset: 4, kind: int, min: 0, max: 2, edges: bounded}, {name: wc, offset: 12, kind: u16, min: 0, max: 2, edges: bounded}]}
+  - {name: b, kind: in, size: 0x14, fields: [{name: w0, offset: 0, kind: int, min: 0, max: 2, edges: bounded}, {name: w4, offset: 4, kind: int, min: 0, max: 2, edges: bounded}, {name: wc, offset: 12, kind: u16, min: 0, max: 2, edges: bounded}]}
+capture: [eax]
+cases:
+  - {a: {w0: 1}, b: {w0: 2}}
+  - {a: {w0: 2}, b: {w0: 1}}
+  - {a: {w0: "0x7FFFFFFF"}, b: {w0: "0x80000000"}}
+  - {a: {w0: "0xFFFFFFFF"}, b: {w0: 0}}
+  - {a: {w0: "0x80000000", w4: 1}, b: {w0: "0x80000000", w4: 2}}
+  - {a: {w0: 5, w4: 2}, b: {w0: 5, w4: 1}}
+  - {a: {w0: 5, w4: "0x7FFFFFFF"}, b: {w0: 5, w4: "0x80000000"}}
+  - {a: {w0: 5, w4: "0x80000000"}, b: {w0: 5, w4: "0x7FFFFFFF"}}
+  - {a: {w0: 5, w4: 5, wc: 1}, b: {w0: 5, w4: 5, wc: 2}}
+  - {a: {w0: 5, w4: 5, wc: "0xFFFF"}, b: {w0: 5, w4: 5, wc: 0}}
+  - {a: {w0: 5, w4: 5, wc: 7}, b: {w0: 5, w4: 5, wc: 7}}
+generate: {seed: 11, count: 300, edges: true}
