@@ -40,6 +40,50 @@ pub const REQUIRED: &[Required] = &[
     Required { name: "_GC", corpus_calls: 0 },
 ];
 
+/// `0x005F8F90`: the association comparator, `a op b` on two signed ints. `op` is the byte the filter stores at `+0x20`:
+/// `0x21`/`0xA1` `!=`, `0x3C` `<`, `0xBC` `<=`, `0x3D`/`0xBD` `==`, `0x3E` `>`, `0xBE` `>=`; any other byte is false.
+pub fn compare_int(op: u8, a: i32, b: i32) -> bool {
+    match op {
+        0x21 | 0xA1 => a != b,
+        0x3C => a < b,
+        0xBC => a <= b,
+        0x3D | 0xBD => a == b,
+        0x3E => a > b,
+        0xBE => a >= b,
+        _ => false,
+    }
+}
+
+/// `0x005F90B0`: the relation comparator, `a op b` on two floats, with the same operator bytes as [`compare_int`] (the
+/// byte the filter stores at `+0x21`). A NaN on either side answers true for `!=` and false for the other five.
+pub fn compare_float(op: u8, a: f32, b: f32) -> bool {
+    match op {
+        0x21 | 0xA1 => a != b,
+        0x3C => a < b,
+        0xBC => a <= b,
+        0x3D | 0xBD => a == b,
+        0x3E => a > b,
+        0xBE => a >= b,
+        _ => false,
+    }
+}
+
+/// `0x005F78D0`: the end of `bytes[begin..end]` with trailing C-locale white space (`isspace`: `0x09..=0x0D`, `0x20`)
+/// taken off. The scan reads `bytes[end - 1]` downwards and stops at index `begin`, whose byte it never reads; with
+/// `end - 1 <= begin` nothing is read and `end` comes back.
+pub fn trim_end(bytes: &[u8], begin: usize, end: usize) -> usize {
+    let mut end = end;
+    let mut i = end.wrapping_sub(1);
+    if i <= begin {
+        return end;
+    }
+    while i > begin && matches!(bytes.get(i), Some(0x09..=0x0D | 0x20)) {
+        i -= 1;
+        end -= 1;
+    }
+    end
+}
+
 /// Object query filters, backed by the real `mercs2_core::ObjectFilterRegistry` on the host: a label
 /// boolean-expression predicate (`"Hero||(China&&Vehicle)"`) + explicit include/exclude object sets +
 /// a `UsePlayers` flag. `Create`/`Copy` mint handles; the mutators configure the registry filter;
@@ -114,4 +158,70 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     ])?;
 
     b.install_global(GLOBAL)
+}
+
+#[cfg(test)]
+mod fn_vectors_script_c037 {
+    //! The comparators and the trim against the exe's own bytes: each test reads the vectors file `mercs2_probe
+    //! fn-vectors` wrote for the function's spec (`tests/fn_vectors/<va>.yaml` -> `<va>.vec`) and compares every row.
+
+    use super::{compare_float, compare_int, trim_end};
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert!(!v.cases.is_empty());
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} did not return", c.index);
+        }
+        v
+    }
+
+    /// The exe leaves `mov al,dl` / `xor al,al` in the result, so the answer is AL; the upper bytes of EAX are the input's.
+    fn al(c: &Case) -> u8 {
+        c.output_u32(0).to_le_bytes()[0]
+    }
+
+    #[test]
+    fn fn_005f8f90_association_comparator() {
+        let v = load(include_str!("../../tests/fn_vectors/005f8f90.vec"), "0x005f8f90");
+        for c in &v.cases {
+            let (a, b, op) = (c.input_u32(0) as i32, c.input_u32(1) as i32, c.input_u32(2) as u8);
+            assert_eq!(al(c), u8::from(compare_int(op, a, b)), "case {}: op {op:#x} a {a} b {b}", c.index);
+        }
+    }
+
+    #[test]
+    fn fn_005f90b0_relation_comparator() {
+        let v = load(include_str!("../../tests/fn_vectors/005f90b0.vec"), "0x005f90b0");
+        for c in &v.cases {
+            let (op, a, b) = (c.input_u32(0) as u8, c.input_f32(1), c.input_f32(2));
+            assert_eq!(al(c), u8::from(compare_float(op, a, b)), "case {}: op {op:#x} a {a:?} b {b:?}", c.index);
+        }
+    }
+
+    fn trim_rows(text: &str) -> usize {
+        let v = load(text, "0x005f78d0");
+        for c in &v.cases {
+            let end_in = c.input_u32(0);
+            let begin_in = c.input_u32(1);
+            let buf = &c.inputs[2];
+            // The spec points `end` 16 bytes into the buffer; `begin` is `end_in - begin_in` bytes below it.
+            let base = end_in - 16;
+            let got = trim_end(buf, (begin_in - base) as usize, 16);
+            assert_eq!(c.output_u32(0), base + got as u32, "case {}", c.index);
+            assert_eq!(c.outputs[1], *buf, "case {}: the function writes no byte", c.index);
+        }
+        v.cases.len()
+    }
+
+    #[test]
+    fn fn_005f78d0_trim_end() {
+        assert_eq!(trim_rows(include_str!("../../tests/fn_vectors/005f78d0.vec")), 32);
+        assert_eq!(trim_rows(include_str!("../../tests/fn_vectors/005f78d0_empty.vec")), 8);
+    }
 }
