@@ -1,0 +1,35 @@
+# 0x00627C40: the skipped byte set. A fragment of the delete 0x00618D50 (its one caller, 0x00618DAB); register in (ESI =
+# the widget), none out. Read from the exe (pc-v10, ghidra_disassemble 0x00627C40..0x00627C84):
+#   0x00627C40 CMP [ESI+0xE4],0       the update-reference count; flags kept for the JZ at 0x00627C4E
+#   0x00627C47 MOV [ESI+0xE0],1       the one write of the function (the skipped byte)
+#   0x00627C4E JZ ret                 no reference: done                       (case: refs = 0)
+#   0x00627C50..57 CALL [vtable+0x64] -> AL = +0x63 (base slot 0x0061B030, a getter)
+#   0x00627C5B JZ ret                 (case: active = 0)
+#   0x00627C5D CMP [ESI+0xE0],0 ; JNZ ret   +0xE0 was just set to 1: always taken, so the rest (the vtable +0x6C call
+#                                     and the link 0x0060A1A0 at 0x00627C7F) is not reached by any input
+# Reads: +0xE4, +0x63 (through the vtable), the vtable pointer +0. Writes: +0xE0 only. Globals: none read before the
+# return. Stack: nothing read or popped. EAX is scratch.
+function: 0x00627c40
+name: fn_00627c40_mark_skipped
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: w, kind: inout, size: 0xf0, reg: esi, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vt},
+      {name: sleep, offset: 0x21, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: active, offset: 0x63, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: deactivating, offset: 0x64, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: no_update, offset: 0xE0, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: refs, offset: 0xE4, kind: int, min: 0, max: 3, edges: bounded},
+      {name: on_list, offset: 0xE8, kind: u8, min: 0, max: 1, edges: bounded}]}
+  - {name: vt, kind: heap, size: 0x70, fields: [
+      {name: s64, offset: 0x64, kind: int, min: 0x0061B030, max: 0x0061B030, edges: bounded},
+      {name: s6c, offset: 0x6C, kind: int, min: 0x0061B040, max: 0x0061B040, edges: bounded}]}
+capture: ["out:w"]
+cases:
+  - {w: {active: 1, no_update: 0, refs: 1}}
+  - {w: {active: 1, no_update: 1, refs: 1}}
+  - {w: {active: 1, no_update: 0, refs: 0}}
+  - {w: {active: 0, no_update: 0, refs: 2}}
+  - {w: {active: 0, no_update: 1, refs: 0}}
+generate: {seed: 6, count: 60, edges: true}
