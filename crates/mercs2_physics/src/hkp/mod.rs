@@ -66,6 +66,7 @@ pub mod aabb;
 #[cfg(test)]
 mod aabb_gate;
 pub mod activation;
+pub mod agent2;
 pub mod body;
 pub mod broadphase;
 #[cfg(test)]
