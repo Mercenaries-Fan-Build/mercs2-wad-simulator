@@ -1,0 +1,59 @@
+# 0x008CFC30 box of the vertices (PC v1.0), `0x8CFC30(&vertices, n, stride, &out)`. cdecl, pops 0.
+# Stack: [esp+4] vertices (a pointer to the points: the `in` buffer's address), [esp+8] n (the count), [esp+0xC] stride
+# (bytes between points: 16 here), [esp+0x10] out (a 32-byte box: min {x, y, z, 0} at +0, max {x, y, z, 0} at +0x10).
+#
+# Listing (the frame at 0x8CFC30): the first point starts min and max (x in memory, y and z ride on the x87 stack); for
+# each later point (0x8CFC8B..0x8CFD5C) a min lane takes the point's when the point's is not above it (`FCOM`,
+# `TEST AH,0x41`, the JZ at 0x8CFCB0, 0x8CFCC1, 0x8CFCDE, 0x8CFCF8) and a max lane takes it when it is not above the
+# point's (x: 0x8CFCFB..0x8CFD1A, y: 0x8CFD27, z: 0x8CFD3C). The w lanes are 0 (0x8CFD76..0x8CFD78, 0x8CFD90).
+#
+# Why the count starts at 2: with n <= 1 the function jumps straight to the output (0x8CFC77 `JLE 0x8CFD64`) and writes the
+# y and z lanes from an empty x87 stack, a value the port cannot reproduce; no car input has fewer than two vertices.
+# The vertices are generated unsorted (the caller's points are x-sorted; the spec does not sort them). On an unsorted row
+# the max-x lane's "not above" arm is taken: 0x8CFD1A is `FSTP ST2` (it pops the x87 stack) and the function goes on to
+# the y and z lanes, with no error. The explicit cases give sorted, unsorted and equal-x boxes.
+# Only x, y and z are read from the points (the w lanes are never loaded). EAX and ECX are scratch.
+function: 0x008cfc30
+name: fn_008cfc30
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: vertices
+    kind: in
+    size: 0x60
+    fields:
+      - {name: p0x, offset: 0x00, kind: f32, min: -2, max: 2}
+      - {name: p0y, offset: 0x04, kind: f32, min: -2, max: 2}
+      - {name: p0z, offset: 0x08, kind: f32, min: -2, max: 2}
+      - {name: p0w, offset: 0x0C, kind: f32, min: 0, max: 0}
+      - {name: p1x, offset: 0x10, kind: f32, min: -2, max: 2}
+      - {name: p1y, offset: 0x14, kind: f32, min: -2, max: 2}
+      - {name: p1z, offset: 0x18, kind: f32, min: -2, max: 2}
+      - {name: p1w, offset: 0x1C, kind: f32, min: 0, max: 0}
+      - {name: p2x, offset: 0x20, kind: f32, min: -2, max: 2}
+      - {name: p2y, offset: 0x24, kind: f32, min: -2, max: 2}
+      - {name: p2z, offset: 0x28, kind: f32, min: -2, max: 2}
+      - {name: p2w, offset: 0x2C, kind: f32, min: 0, max: 0}
+      - {name: p3x, offset: 0x30, kind: f32, min: -2, max: 2}
+      - {name: p3y, offset: 0x34, kind: f32, min: -2, max: 2}
+      - {name: p3z, offset: 0x38, kind: f32, min: -2, max: 2}
+      - {name: p3w, offset: 0x3C, kind: f32, min: 0, max: 0}
+      - {name: p4x, offset: 0x40, kind: f32, min: -2, max: 2}
+      - {name: p4y, offset: 0x44, kind: f32, min: -2, max: 2}
+      - {name: p4z, offset: 0x48, kind: f32, min: -2, max: 2}
+      - {name: p4w, offset: 0x4C, kind: f32, min: 0, max: 0}
+      - {name: p5x, offset: 0x50, kind: f32, min: -2, max: 2}
+      - {name: p5y, offset: 0x54, kind: f32, min: -2, max: 2}
+      - {name: p5z, offset: 0x58, kind: f32, min: -2, max: 2}
+      - {name: p5w, offset: 0x5C, kind: f32, min: 0, max: 0}
+  - {name: n, kind: int, min: 2, max: 6, default: 3}
+  - {name: stride, kind: int, min: 16, max: 16, default: 16}
+  - {name: out, kind: out, size: 0x20}
+capture: ["out:out"]
+cases:
+  - {}
+  - {n: 2}
+  - {n: 3, vertices: {p0x: "0xBF800000", p1x: "0x0", p2x: "0x3F800000", p0y: "0x3F800000", p1y: "0xBF800000", p2y: "0x0", p0z: "0x0", p1z: "0x3F800000", p2z: "0xBF800000"}}
+  - {n: 3, vertices: {p0x: "0x3F800000", p1x: "0x0", p2x: "0xBF800000", p0y: "0x0", p1y: "0x3F800000", p2y: "0xBF800000", p0z: "0x0", p1z: "0x0", p2z: "0x0"}}
+  - {n: 4, vertices: {p0x: "0x3F800000", p1x: "0x3F800000", p2x: "0x3F800000", p3x: "0x40000000", p0y: "0x0", p1y: "0x40000000", p2y: "0xC0000000", p3y: "0x3F800000", p0z: "0x0", p1z: "0x0", p2z: "0x0", p3z: "0x0"}}
+generate: {seed: 17, count: 300, edges: false}
