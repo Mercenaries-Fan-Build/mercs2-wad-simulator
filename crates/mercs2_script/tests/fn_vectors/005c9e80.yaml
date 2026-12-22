@@ -1,0 +1,52 @@
+# FUN_005C9E80 (pc-v10, 0x5C9E80..0x5C9EE6, 103 bytes): the Lua binding `Net.SendEvent_ForceClientTether`. When
+# [0xDFBD74] is non-zero it builds a 0x3C-byte record on its stack ({u32 kind = 0x24; 0x38 zero bytes}) and calls
+# 0x6B9F90(record). It then pushes the boolean true and returns 1 (a refusal of 0x85D5D0 returns 0, nothing pushed).
+#
+# Convention: cdecl, one stack argument L, `ret` pops 0.
+# PROVEN from the disassembly:
+#   0x5C9E83  cmp [0xDFBD74],0 ; jz 0x5C9EB0                             B1 gate zero: no call
+#   0x5C9E8D  memset(esp+8, 0, 0x38) (the import, modelled by `imports: auto`)
+#   0x5C9E9E  ecx = esp+4 ; push ecx ; [esp+8] = 0x24 (= record[0]) ; call 0x6B9F90   B2 gate set
+#   0x5C9EB0  esi = L ; eax = 1 ; call 0x85D5D0 (run as code) ; push true ; eax = 1
+# 0x6B9F90 belongs to another area (the objective-message poster); stubbed, its record captured whole (0x3C bytes).
+function: 0x005c9e80
+name: fn_005c9e80
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - name: post_message
+    convention: stdcall
+    args:
+      - {name: record, bytes: 60}
+    returns: 0
+    at: 0x006b9f90
+args:
+  - name: gate
+    kind: global
+    address: 0x00dfbd74
+    size: 1
+    fields:
+      - {name: b74, offset: 0, kind: u8, min: 0, max: 255}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {gate: {b74: 0}}
+  - {gate: {b74: 1}}
+  - {gate: {b74: 255}}
+generate: {seed: 1, count: 2, edges: false}
