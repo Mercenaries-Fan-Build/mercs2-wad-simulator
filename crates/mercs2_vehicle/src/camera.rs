@@ -258,6 +258,45 @@ impl PitchSource {
     }
 }
 
+/// `[0xB977F8]`: a `FovMaxSpeed` (`+0x6B8`) at or under this makes the speed share 1.
+const FOV_SPEED_MIN: f32 = f32::from_bits(0x38D1_B717);
+/// `[0xBA8734]`: m/s to km/h.
+const KMH: f32 = f32::from_bits(0x4066_6666);
+
+/// `FUN_00717040`: the car camera's chase distance, `+0x648` (the decaying extra) plus the stick length blended by the
+/// speed share. `near`, `far`, `fov_max_speed` and `extra` are the camera's `+0x670`, `+0x674`, `+0x6B8` and `+0x648`;
+/// `actor` is the physics actor `0x432740(cam+0x20)` answers, as the closure of its vtable `+0x4C` call (a pointer to its
+/// velocity, called whatever `fov_max_speed` is), and `suppressed` the byte at `0xDFBD75`. With no actor, or with `suppressed`, the share stays 0 and the
+/// result is `extra + near`, and the closure is not called. Otherwise, with `fov_max_speed` over 1e-4 (`[0xB977F8]`), the
+/// share is the velocity's length (SSE sums `x²+y²`, then `+z²`, rooted by `0x401740`, an `fsqrt`) over `fov_max_speed`
+/// times 3.6 (`[0xBA8734]`) on the x87 stack, stored as a float: under 0 (compared at full precision) it is 0, over 1 it
+/// is 1 (a NaN stays); with `fov_max_speed` at 1e-4 or under (or NaN) it is 1. The result is `extra + ((1 − t)·near +
+/// far·t)`. The camera's own update (`CarCamera::update`) blends by its own formula and does not call this.
+pub fn chase_distance(near: f32, far: f32, fov_max_speed: f32, extra: f32, suppressed: bool, actor: Option<&mut dyn FnMut() -> [f32; 3]>) -> f32 {
+    use mercs2_physics::hkp::sse::{add, mul, sub};
+    use mercs2_physics::hkp::x87::{fdiv, fmul, fsqrt, ld, st};
+    let mut share = near;
+    if let (Some(velocity), false) = (actor, suppressed) {
+        let [x, y, z] = velocity();
+        let t = if fov_max_speed > FOV_SPEED_MIN {
+            let squares = add(add(mul(x, x), mul(y, y)), mul(z, z));
+            let full = fmul(fdiv(fsqrt(squares), ld(fov_max_speed)), ld(KMH));
+            let stored = st(full);
+            if 0.0 > full {
+                0.0
+            } else if stored > 1.0 {
+                1.0
+            } else {
+                stored
+            }
+        } else {
+            1.0
+        };
+        share = add(mul(sub(1.0, t), near), mul(far, t));
+    }
+    add(extra, share)
+}
+
 /// The car camera (vtable `0xBD2060`, mode 8; boats ride it too): its message handler `0x717B00`
 /// and its chase update `FUN_00716E30`, built from a [`CameraCarPreset`] (`FUN_00715D20`).
 ///
