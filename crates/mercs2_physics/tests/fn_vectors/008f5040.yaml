@@ -1,0 +1,29 @@
+# 0x008F5040 ContactAtom::new (the data constructor's create, called from 0x8DD3C0 at 0x8DD41E), cdecl, plain RET.
+# Reads (stack): arg0 = capacity (EDI, stored as word at +6), arg1 = body A's byte +0xBD (CL -> byte +8, also added into the stride),
+# arg2 = body B's byte +0xBD (DL -> byte +9), arg3 = max point count word (CX -> +0xC).
+# Computes EBX = (arg1 + arg2) * 4 + 0x14 (the properties stride, stored as byte at +0xA), ESI = ((EBX + 0x20) * arg0 + 0x3F) & ~0xF
+# (the block size, stored as word at +2), then calls the TLS arena allocator 0x88CB70 (thiscall, this = TlsGetValue([0xDFE750]),
+# size on the stack, tag 4, RET 8). The harness replaces 0x88CB70 by its bump allocator (a block at 0x0C000000, zeroed);
+# the arena's cursor and end are not read by this function, only by the allocator it calls.
+# Writes (block): +0 u16 0x16, +2 u16 size, +4 u16 0 (points), +6 u16 arg0, +8 u8 arg1, +9 u8 arg2, +0xA u8 stride, +0xC u16 arg3,
+# +0x10 u16 0 (flags), +0x12 u16 3 (axis index), +0x14..+0x2C 7 dwords 0 (data). Returns the block in EAX.
+# Every instruction runs on every case (no branch): the function has none.
+function: 0x008F5040
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: capacity, kind: int, edges: bounded, min: 0, max: 64}
+  - {name: user_a, kind: int, edges: bounded, min: 0, max: 255}
+  - {name: user_b, kind: int, edges: bounded, min: 0, max: 255}
+  - {name: max_points, kind: int, edges: bounded, min: 0, max: 0xFFFF}
+capture: [eax, "mem:0x0C000000:48"]
+imports: auto
+allocator:
+  kind: bump
+  entries:
+    # 0x88CB70 thiscall(this, size, tag), `ret 8` (decompile FUN_0088cb70): size is the first stack argument
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+cases:
+  # the call 0x8DD3C0 makes for a pair without user datas: capacity 1, both counts 0, max = 0x1400 / 0x14 = 256 (what the port's ContactAtom::new models)
+  - [1, 0, 0, 256]
+generate: {seed: 5, count: 60, edges: true}
