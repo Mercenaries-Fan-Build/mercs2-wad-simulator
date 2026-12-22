@@ -1,0 +1,18 @@
+name: "same-side test: the dot of cross(p1-p0, q-p0) and cross(p1-p0, p2-p0) is >= 0 (FUN_0049A670)"
+function: 0x0049a670
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# The exe (296 bytes at 0x49A670): EAX = p0, ESI = p1, ECX = p2 (registers), [ESP+4] = q (the one stack argument).
+# e = p1 - p0 (XMM2, XMM0, XMM4 from ESI minus EAX), then cross(e, q - p0) and cross(e, p2 - p0) and their dot.
+# Its answer is AL. 0x49A783 COMISS the dot against [0xB9B690] (= 0.0); JC 0x49A792 (XOR AL,AL) when below or unordered,
+# else MOV AL,1 at 0x49A78C. A NaN dot therefore answers 0. EAX's upper bytes are the caller's.
+# Writes nothing. Reads the twelve bytes at each of the four points.
+# Branch reach: dot >= 0 (AL = 1) and dot < 0 or NaN (AL = 0); the zero edge (p1 == p0, a zero e) is in the edge cases.
+args:
+  - {name: p0, kind: in, reg: eax, size: 12, fields: [{name: x, offset: 0, kind: f32}, {name: y, offset: 4, kind: f32}, {name: z, offset: 8, kind: f32}]}
+  - {name: p1, kind: in, reg: esi, size: 12, fields: [{name: x, offset: 0, kind: f32}, {name: y, offset: 4, kind: f32}, {name: z, offset: 8, kind: f32}]}
+  - {name: p2, kind: in, reg: ecx, size: 12, fields: [{name: x, offset: 0, kind: f32}, {name: y, offset: 4, kind: f32}, {name: z, offset: 8, kind: f32}]}
+  - {name: q, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32}, {name: y, offset: 4, kind: f32}, {name: z, offset: 8, kind: f32}]}
+capture: [eax]
+generate: {seed: 21, count: 300, edges: true}
