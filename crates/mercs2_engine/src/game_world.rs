@@ -5547,6 +5547,14 @@ impl StreamingWorld {
         links.attached_under(owner).into_iter().filter(|c| at(c) && of(c)).collect()
     }
 
+    /// What `ObjectState.StopEmitter`'s `0x4D2AF0(owner, effect)` deletes: the objects linked under `owner` (the cursor
+    /// `0x6499F0` on `0xDF9110`) whose template is the one named by the hash `effect`, whatever their hardpoint. Nothing
+    /// when no template has that name (`0x672F60` answers null, `0x24644E` returns).
+    pub(crate) fn linked_of_template(&self, owner: u32, effect: u32) -> Vec<u32> {
+        let Some(template) = self.guids.borrow().key_by_name_hash(effect) else { return Vec::new() };
+        self.linked_under(owner).into_iter().filter(|c| self.template_of(*c) == Some(template)).collect()
+    }
+
     /// The objects `owner` has link rows for, in the cursor's order (`0x6499F0`).
     pub(crate) fn linked_under(&self, owner: u32) -> Vec<u32> {
         let Some(links) = self.links.as_ref().and_then(|l| l.try_borrow().ok()) else { return Vec::new() };
