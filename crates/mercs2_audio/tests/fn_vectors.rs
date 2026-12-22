@@ -8,7 +8,7 @@
 
 mod fn_vectors_support;
 
-use fn_vectors_support::{load, quiet_if, returned, snan_row, word};
+use fn_vectors_support::{host_default_nan, load, quiet_if, returned, snan_row, word};
 
 /// `0x83F670`, `Biquad::set_param`: parameter 0 writes the cutoff from the nyquist (`this+0x14`), parameter 1 the
 /// resonance term `q` (`this+0xC`), both set the stale byte (`this+0x144`) to 1; any other parameter writes nothing. The
@@ -36,8 +36,8 @@ fn fn_0083f670_set_param() {
         f.set_param(param, level);
         let (cutoff, q) = f.params();
         let mut want = inp.to_vec();
-        want[0x8..0xC].copy_from_slice(&cutoff.to_bits().to_le_bytes());
-        want[0xC..0x10].copy_from_slice(&q.to_bits().to_le_bytes());
+        want[0x8..0xC].copy_from_slice(&host_default_nan(word(out, 0x8), cutoff.to_bits()).to_le_bytes());
+        want[0xC..0x10].copy_from_slice(&host_default_nan(word(out, 0xC), q.to_bits()).to_le_bytes());
         want[0x144] = f.stale_byte();
         // Signalling-NaN rule: on a row with a signalling-NaN float input, the float outputs (cutoff, q) are quieted on both sides.
         let snan = snan_row(&[word(inp, 0x8), word(inp, 0xC), word(inp, 0x14), word(&c.inputs[2], 0)]);
@@ -71,9 +71,11 @@ fn fn_006042e0_stalled() {
     let (mut yes, mut no) = (0, 0);
     for c in ok {
         let inp = &c.inputs[0];
-        let mut car = CarEngine::default();
-        car.submerged = f32::from_bits(word(inp, 0x2C));
-        car.airborne = f32::from_bits(word(inp, 0x64));
+        let car = CarEngine {
+            submerged: f32::from_bits(word(inp, 0x2C)),
+            airborne: f32::from_bits(word(inp, 0x64)),
+            ..CarEngine::default()
+        };
         let want = u32::from(car.stalled());
         assert_eq!(c.output_u32(0), want, "case {} submerged {:?} airborne {:?}", c.index, car.submerged, car.airborne);
         if want == 1 {
@@ -106,7 +108,7 @@ fn fn_0083f860_oscillator() {
         let snan = snan_row(&[t.to_bits(), start.to_bits(), period.to_bits(), depth.to_bits()]);
         assert_eq!(
             quiet_if(snan, c.output_u32(0)),
-            quiet_if(snan, want.to_bits()),
+            quiet_if(snan, host_default_nan(c.output_u32(0), want.to_bits())),
             "case {} t {t:?} start {start:?} period {period:?} depth {depth:?} mode {mode}",
             c.index
         );
@@ -181,7 +183,7 @@ fn fn_0083c760_hash_find() {
             Some(cue_index) => {
                 found += 1;
                 let at = eax.wrapping_sub(VALUES) as usize;
-                assert!(at % 2 == 0 && at / 2 < slots, "case {} key {key:#x}: the exe's pointer {eax:#x} is outside the slots", c.index);
+                assert!(at.is_multiple_of(2) && at / 2 < slots, "case {} key {key:#x}: the exe's pointer {eax:#x} is outside the slots", c.index);
                 assert_eq!(cue[at / 2], cue_index, "case {} key {key:#x}: the cue word at the exe's slot", c.index);
             }
             None => {
@@ -238,7 +240,7 @@ fn fn_0083f7e0_curve() {
                 // The exe's own search: no segment has `x0 < x` (unordered counts as "below") and `x_i < x <= x_{i+1}`.
                 let search = match points.first() {
                     None => true,
-                    Some(&(x0, _)) => !(x0 >= x),
+                    Some(&(x0, _)) => x0.partial_cmp(&x).is_none_or(|o| o.is_lt()),
                 };
                 let found = points.windows(2).any(|w| x > w[0].0 && w[1].0 >= x);
                 assert!(search && !found, "case {} x {x:?}: the port reports past the end where the exe finds a segment", c.index);
@@ -279,10 +281,8 @@ fn fn_006041b0_may_stop() {
     let (mut yes, mut no) = (0, 0);
     for c in ok {
         let speed = f32::from_bits(word(&c.inputs[0], 8));
-        let mut car = CarEngine::default();
-        car.speed = speed;
-        let mut boat = BoatEngine::default();
-        boat.speed = speed;
+        let car = CarEngine { speed, ..CarEngine::default() };
+        let boat = BoatEngine { speed, ..BoatEngine::default() };
         let want = u32::from(car.may_stop());
         assert_eq!(c.output_u32(0), want, "case {} speed {speed:?}", c.index);
         assert_eq!(u32::from(boat.may_stop()), want, "case {} boat speed {speed:?}", c.index);
@@ -293,4 +293,49 @@ fn fn_006041b0_may_stop() {
         }
     }
     assert!(yes > 0 && no > 0, "the rows give both answers: {yes} yes, {no} no");
+}
+
+/// `0x82D920`, `Decks::current_cue` (`decks.rs`): the first deck in the order 0, 1, 2 whose state is playing, fading in or
+/// held answers with its cue; no such deck answers 0. The rows' deck words are set into the port's decks through
+/// `set_deck_for_test` (a cue word of -1 is the port's `None`) and `current_cue` is compared with the exe's `eax` on every
+/// row. The branch counts come from the exe's own state words, so each branch is reached by some row.
+#[test]
+fn fn_0082d920_current_cue() {
+    use mercs2_audio::decks::{DeckState, Decks};
+    let v = load(include_str!("fn_vectors/0082d920.vec"), "0x0082d920");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (213, 0));
+    let mut branch = [0u32; 4];
+    for c in ok {
+        let inp = &c.inputs[0];
+        let mut decks = Decks::default();
+        let mut live = None;
+        for (i, (state_at, cue_at)) in [(0xC_usize, 0x4_usize), (0x34, 0x2C), (0x70, 0x68)].into_iter().enumerate() {
+            let word_state = word(inp, state_at);
+            let state = match word_state {
+                0 => DeckState::Playing,
+                1 => DeckState::Idle,
+                2 => DeckState::FadingIn,
+                3 => DeckState::FadingOut,
+                4 => DeckState::Held,
+                5 => DeckState::Leaving,
+                s => panic!("case {}: deck {i} state {s} is outside the port's DeckState", c.index),
+            };
+            let cue = word(inp, cue_at);
+            decks.set_deck_for_test(i, state, if cue == u32::MAX { None } else { Some(cue) });
+            if live.is_none() && matches!(word_state, 0 | 2 | 4) {
+                live = Some(i);
+            }
+        }
+        assert_eq!(decks.current_cue(), c.output_u32(0), "case {}", c.index);
+        branch[live.unwrap_or(3)] += 1;
+    }
+    assert!(
+        branch.iter().all(|&n| n > 0),
+        "every branch: deck 0 {}, deck 1 {}, deck 2 {}, none {}",
+        branch[0],
+        branch[1],
+        branch[2],
+        branch[3]
+    );
 }
