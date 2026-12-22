@@ -1,0 +1,61 @@
+# 0x005C10C0, the "LTIVideoSetGamma" Lua binding (its address is in the binding table at 0x00B99CCC), cdecl, one argument:
+# [esp+4] = the script state. It reads one number from the state's value stack through 0x0059D7C0 (the reader the port
+# does not have; the exe's own runs here): the state holds {+8 = end of the stack, +0xC = top}, the top element is
+# {+0 value, +4 tag}; tag 3 is a number (0x59D7D6 -> 0x59D7FB, 0x85D780 reads the float at the element and 0x59D807 pops
+# the 8-byte element by moving the end pointer down). Returns AL = 0 from the reader -> eax 1 (0x5C10D9) and nothing else
+# happens; it is not reached by these cases (the reader's failing tags are 0x59D7F6, not the function's own code).
+# Reads, with x = the number: x * 0.01f (SSE singles, 0x5C10EC, constant 0x00B97EEC = 0x3C23D70A); 1.5f (0x00B9C650 =
+# 0x3FC00000) minus that is the exponent (0x5C1113); the number goes through x87 FISTP qword with the control word's
+# rounding bits set to truncate (0x5C10FD..0x5C1121, restored at 0x5C112F) and the low dword is stored to the live
+# gamma [0x00DF6720] (0x5C1129). Then it calls 0x0074AE20(0x017CFAF0, exponent) (stdcall, ret 8), the gamma ramp
+# builder: through its splice slot 0x02455C38 -> body 0x0074AE2C; it builds three 256-word ramps on its stack and calls
+# [[[O + 0x2D28]] + 0x54] (IDirect3DDevice9::SetGammaRamp(0, 0, ramp)) with O = 0x017CFAF0.
+# The device is set up by the pokes: [0x017D2818] (O + 0x2D28) = 0x017D2900, [0x017D2900] = 0x017D2A00 (the vtable),
+# [0x017D2A54] (vtable + 0x54) = 0x017D2B00, and the code at 0x017D2B00 is `ret 0x10` (the stub that stands in for
+# SetGammaRamp, which pops its four stdcall arguments). The function returns eax = 0 (0x5C1138).
+# The ramps stay on the stack where the body built them: red at 0x0F0EF9E0 (256 words), green +0x200, blue +0x400
+# (found by a run: argument 0x42A00000 = 80.0, ramp entries 0x0505 0x0505 0x0808 ... ; the frame is the same every
+# case). Captured: eax, the live gamma dword, the 0x600 bytes of ramps.
+# libm: __libm_sse2_pow runs from msvcr80.dll (libraries, dump); the exe's slot is a jump the census resolves (slots: auto).
+# fpu_cw 0x027F: the main thread's (the options pages run on the main thread).
+# Branches: x with exponent below 1.0 (x > 50: entry 0 copied from entry 1, 0x74AEC5 falls through) and at or above 1.0
+# (x <= 50: JBE taken); the ramp clamp at 255 (0x74AE86..0x74AE8E: exponent below 0.. e.g. x = 0 gives exponent 1.5
+# and values below 255; exponent <= 0 (x >= 150) gives pow(0, negative) = infinity -> cvttss2si 0x80000000); NaN and
+# infinity numbers; numbers at and beyond 2^31 and 2^63 (FISTP's integer indefinite and low dword).
+function: 0x005c10c0
+name: fn_005c10c0
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x017d2818, bytes: "00297d01"}
+  - {address: 0x017d2900, bytes: "002a7d01"}
+  - {address: 0x017d2a54, bytes: "002b7d01"}
+  - {address: 0x017d2b00, bytes: "c21000"}
+args:
+  - {name: s0, kind: in, size: 0x10, fields: [{name: f8, offset: 8, kind: ptr, to: s0_c, at: 0x10}, {name: fc, offset: 12, kind: ptr, to: s0_c}]}
+  - {name: s0_c, kind: heap, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, min: 0, max: 120}, {name: f4, offset: 4, kind: int, default: 3, min: 3, max: 3, edges: bounded}]}
+capture: [eax, "mem:0x00DF6720:4", "mem:0x0F0EF9E0:0x600"]
+cases:
+  - {s0_c: {f0: 0}}
+  - {s0_c: {f0: 1}}
+  - {s0_c: {f0: 49.9}}
+  - {s0_c: {f0: 50}}
+  - {s0_c: {f0: 50.5}}
+  - {s0_c: {f0: 80}}
+  - {s0_c: {f0: 100}}
+  - {s0_c: {f0: 100.9}}
+  - {s0_c: {f0: 150}}
+  - {s0_c: {f0: 200}}
+  - {s0_c: {f0: -5}}
+  - {s0_c: {f0: -0.5}}
+  - {s0_c: {f0: 2147483648}}
+  - {s0_c: {f0: 4294967296}}
+  - {s0_c: {f0: 1.0e19}}
+  - {s0_c: {f0: -1.0e19}}
+  - {s0_c: {f0: "nan"}}
+  - {s0_c: {f0: "inf"}}
+  - {s0_c: {f0: "-inf"}}
+imports: auto
+slots: auto
+libraries: [msvcr80.dll]
+generate: {seed: 21, count: 12, edges: false}
