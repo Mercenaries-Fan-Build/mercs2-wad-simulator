@@ -1,0 +1,18 @@
+name: "hkpCharacterProxy::setLinearVelocity, 0x94DBD0 (FUN_0094dbd0): the four floats of the vector at [esp+4] go to the proxy's +0x10..+0x1C"
+function: 0x0094dbd0
+convention: thiscall
+pops: 4
+# fpu_cw 0x027F: the proxy's velocity setter is called on the game's main thread by the character-proxy job 0x424600.
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x94DBD0..0x94DBEB): ecx = the proxy; [esp+4] = a pointer to an hkVector4 (x, y, z, w).
+# Each lane: fld dword [src+4k]; fstp dword [ecx+0x10+4k]. No branch, so every case reaches every instruction.
+# Writes: the proxy's +0x10..+0x1F only. Returns nothing (eax is left as it was). ret 4.
+# The edge cases (generate: edges) give zero, one, infinities, NaNs and signalling NaNs in every lane.
+args:
+  - {name: ecx, kind: this, size: 0x20}
+  - {name: s0, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: fc, offset: 12, kind: f32, default: 0.0}]}
+# eax is not captured: it holds the address of the argument block, which is the harness's.
+capture: ["out:ecx"]
+cases:
+  - {}
+generate: {seed: 1, count: 60, edges: true}
