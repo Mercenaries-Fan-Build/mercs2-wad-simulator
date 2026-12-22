@@ -1,0 +1,41 @@
+# FUN_00930400 (`Broadphase::compact_axis`, thiscall, `ret 0xc`, 148 bytes): the endpoint compaction of the batch removal on one axis.
+# Reads: ecx = this = the axis array object {data +0, count +4, capacity +8}. Stack (the five pushes put them at [esp+0x18], +0x1c, +0x20 after
+#   the prologue, 0x930424, 0x930433, 0x930450): arg1 = the nodes base (a pointer), arg2 = the axis (0 X, 1 Y, 2 Z), arg3 = a pointer to a
+#   pointer to the remap table (`mov ebx,[esp+0x20]; mov ebx,[ebx]` at 0x930424..0x930428; int32 per old node, negative = dropped).
+#   The table at [0xCDCE94 + (value & 1 + axis*2)*4] holds the byte offsets 8, 0xA, 0, 4, 2, 6 (X min, X max, Y min, Y max, Z min, Z max; the image's
+#   bytes, not poked) of the node index words.
+# Per endpoint in array order (0x930420..0x930467): new = remap[node]; when new >= 0 the dword is written down to the next free slot j (0x930437),
+#   its node word (+2) = new (0x93043F), the node `new`'s index word (nodes + 16*new + field offset) = j (0x930454), and j += 1.
+# After the loop (0x93046A..0x93048A): when (capacity & 0x3FFFFFFF) < j the array is grown by 0x88CEA0(this, max(2*cap, j), 4); then count = j.
+#   j never exceeds the count, so that call is reached only by an array whose count is above its capacity (an array the exe never holds): the
+#   capacity here is 8 (the not-owned flag, bit 31, set) for a count of at most 8, and the grow call is not reached. A row with the capacity
+#   below the count makes 0x88CEA0's copy of the old count write past its new block, and the harness ends it `fault`.
+# Branches: dropped endpoint (remap < 0), kept endpoint, min and max parity: the generated rows reach each (the remap entries are -1..3 with
+#   the edges); the grow call 0x93047E..0x930487 is not reached.
+# The array holds up to 8 endpoints {u16 value, u16 node}, nodes 0..7 (remap has 8 entries); the nodes buffer is four nodes (new ids 0..3).
+function: 0x00930400
+name: fn_00930400
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+imports: auto
+thread:
+  tls_slots: {21: 1}
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+args:
+  - {name: this, kind: this, size: 0x10, fields: [{name: data, offset: 0, kind: ptr, to: ep}, {name: count, offset: 4, kind: int, min: 0, max: 8, edges: bounded}, {name: cap, offset: 8, kind: int, min: -2147483640, max: -2147483640, edges: none}]}
+  - {name: base, kind: ptr, to: nodes}
+  - {name: axis, kind: int, min: 0, max: 2, edges: bounded}
+  - {name: pp, kind: in, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: remap}]}
+  - {name: ep, kind: heap, size: 32, fields: [{name: v0, offset: 0, kind: u16, min: 0, max: 65535, edges: none}, {name: k0, offset: 2, kind: u16, min: 0, max: 7, edges: bounded}, {name: v1, offset: 4, kind: u16, min: 0, max: 65535, edges: none}, {name: k1, offset: 6, kind: u16, min: 0, max: 7, edges: bounded}, {name: v2, offset: 8, kind: u16, min: 0, max: 65535, edges: none}, {name: k2, offset: 10, kind: u16, min: 0, max: 7, edges: bounded}, {name: v3, offset: 12, kind: u16, min: 0, max: 65535, edges: none}, {name: k3, offset: 14, kind: u16, min: 0, max: 7, edges: bounded}, {name: v4, offset: 16, kind: u16, min: 0, max: 65535, edges: none}, {name: k4, offset: 18, kind: u16, min: 0, max: 7, edges: bounded}, {name: v5, offset: 20, kind: u16, min: 0, max: 65535, edges: none}, {name: k5, offset: 22, kind: u16, min: 0, max: 7, edges: bounded}, {name: v6, offset: 24, kind: u16, min: 0, max: 65535, edges: none}, {name: k6, offset: 26, kind: u16, min: 0, max: 7, edges: bounded}, {name: v7, offset: 28, kind: u16, min: 0, max: 65535, edges: none}, {name: k7, offset: 30, kind: u16, min: 0, max: 7, edges: bounded}]}
+  - {name: remap, kind: heap, size: 32, fields: [{name: r0, offset: 0, kind: int, min: -1, max: 3, edges: bounded}, {name: r1, offset: 4, kind: int, min: -1, max: 3, edges: bounded}, {name: r2, offset: 8, kind: int, min: -1, max: 3, edges: bounded}, {name: r3, offset: 12, kind: int, min: -1, max: 3, edges: bounded}, {name: r4, offset: 16, kind: int, min: -1, max: 3, edges: bounded}, {name: r5, offset: 20, kind: int, min: -1, max: 3, edges: bounded}, {name: r6, offset: 24, kind: int, min: -1, max: 3, edges: bounded}, {name: r7, offset: 28, kind: int, min: -1, max: 3, edges: bounded}]}
+  - {name: nodes, kind: heap, size: 64}
+capture: ["out:this", "out:ep", "out:nodes"]
+cases:
+  - {this: {count: 8}, axis: 0, remap: {r0: 0, r1: 1, r2: 2, r3: 3, r4: 0, r5: 1, r6: 2, r7: 3}}
+  - {this: {count: 8}, axis: 1, remap: {r0: 3, r1: -1, r2: 2, r3: -1, r4: 0, r5: 1, r6: 2, r7: 3}}
+generate: {seed: 11, count: 300, edges: true}
