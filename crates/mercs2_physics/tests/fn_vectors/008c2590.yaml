@@ -1,0 +1,31 @@
+name: "CylinderShape::set_cylinder_radius, 0x8C2590 (FUN_008C2590): cylinder radius r into +0x14, and both ends' w (+0x2C, +0x3C) = radius + r"
+function: 0x008c2590
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = this (the hkpCylinderShape); [esp+4] = r (the one stack argument: RET 0x4 pops it).
+# Reads of the object: [ecx+0x10] (radius, the convex radius). Nothing else.
+# Instructions, in order (no branch: every case takes this one path):
+#   0x8C2590 fld dword [esp+4]        st0 = r (exact)
+#   0x8C2594 fst dword [ecx+0x14]     cylinder_radius = r (FST keeps st0: a signalling r is quieted on the FLD)
+#   0x8C2597 fld dword [ecx+0x10]     st0 = radius, st1 = r
+#   0x8C259A fadd st0, st1            st0 = radius + r (53-bit)
+#   0x8C259C fstp dword [ecx+0x2C]    vertex_a.w = st0 (pops)
+#   0x8C259F fadd dword [ecx+0x10]    st0 = r + radius (memory operand, 53-bit)
+#   0x8C25A2 fstp dword [ecx+0x3C]    vertex_b.w = st0 (pops)
+#   0x8C25A5 ret 4
+# Writes: [ecx+0x14], [ecx+0x2C], [ecx+0x3C]. Nothing else of the object. eax, edx untouched; the x87 stack is empty on return.
+# Spec's object: 96 bytes (the class's 0x60); the fields are the ones the exe reads or writes; every other byte stays as it was.
+args:
+  - {name: self, kind: inout, size: 96, reg: ecx, fields: [{name: radius, offset: 0x10, kind: f32, min: -1000, max: 1000, default: 0.0}, {name: cylinder_radius, offset: 0x14, kind: f32, min: -1000, max: 1000, default: 0.0}, {name: vertex_a_w, offset: 0x2C, kind: f32, min: -1000, max: 1000, default: 0.0}, {name: vertex_b_w, offset: 0x3C, kind: f32, min: -1000, max: 1000, default: 0.0}]}
+  - {name: r, kind: f32, min: -1000, max: 1000, default: 0.0}
+capture: ["out:self"]
+cases:
+  - {r: "0xFF800001", self: {radius: 1.0}}
+  - {r: 1.5, self: {radius: "0x7FC01234"}}
+  - {r: "0x7FC00007", self: {radius: "0x7FC01234"}}
+  - {r: "-inf", self: {radius: "inf"}}
+  - {r: "0x7FC00007", self: {radius: 0.5}}
+  - {r: "-0", self: {radius: "-0"}}
+  - {r: 3.0, self: {radius: "0xFF800001"}}
+generate: {seed: 1, count: 200, edges: true}
