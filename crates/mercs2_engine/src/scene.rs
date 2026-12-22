@@ -230,6 +230,187 @@ impl LightViewState {
     }
 }
 
+/// The light manager's list of nodes: `0x400` node handles at `+0x0` and the signed count at `+0x2000`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LightList {
+    pub entries: [u32; LIGHT_LIST_CAPACITY],
+    pub count: i32,
+}
+
+/// `0x400`: the most nodes a [`LightList`] holds (`cmp edx, 0x400; jge`).
+pub const LIGHT_LIST_CAPACITY: usize = 0x400;
+
+impl LightList {
+    /// `0x004A6690` (eax = the list, ecx = `node`): re-adds a node. `slots` gives each node's own slot (`[+0x1F4]`, negative
+    /// when it is in no list). A node with a slot `>= 0` is first taken out, the last entry moving into its place (that
+    /// entry's slot set to the freed one), its slot set to -1 and the count lowered; then, when the count is below `0x400`,
+    /// the node becomes the last entry with that slot and the count rises. Returns false, changing nothing, when the exe
+    /// would read or write a list word outside the `0x400` entries (a slot of `0x400` or more, or a removal from an
+    /// empty list).
+    pub fn readd(&mut self, node: u32, slots: &mut std::collections::BTreeMap<u32, i32>) -> bool {
+        let slot = slots.get(&node).copied().unwrap_or(-1);
+        if slot >= 0 {
+            let last = self.count as i64 - 1;
+            if slot as usize >= LIGHT_LIST_CAPACITY || !(0..LIGHT_LIST_CAPACITY as i64).contains(&last) {
+                return false;
+            }
+            self.entries[slot as usize] = self.entries[last as usize];
+            slots.insert(self.entries[slot as usize], slot);
+            slots.insert(node, -1);
+            self.count -= 1;
+        }
+        if self.count < LIGHT_LIST_CAPACITY as i32 {
+            if self.count < 0 {
+                return false;
+            }
+            self.entries[self.count as usize] = node;
+            slots.insert(node, self.count);
+            self.count += 1;
+        }
+        true
+    }
+}
+
+/// The point lights a view's packet holds (`cmp ebx, 8; jge` at `0x4A6840`): the first eight of type 2 that pass.
+pub const VIEW_POINT_LIGHTS: usize = 8;
+/// The spot lights a view's packet holds (`cmp eax, 4; jge` at `0x4A682C`): the first four of type 3 that pass.
+pub const VIEW_SPOT_LIGHTS: usize = 4;
+/// The rows of the packet ring (`cmp bx, 0x200; jnc` at `0x4A689C`).
+pub const VIEW_LIGHT_RING_ROWS: u16 = 0x200;
+
+/// One light of the manager's visible list as `0x004A66F0` reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewLightCandidate {
+    /// The occlusion query's index: the dword at `+0x1C4 + (u16 at +0x1C0) * 4`, `None` when it is `0xFFFF`.
+    pub query: Option<u32>,
+    /// `+0x1D0`: the frame the light last counted as visible.
+    pub last_visible_frame: u32,
+    /// `+0x1E0`: 2 point, 3 spot.
+    pub kind: i32,
+}
+
+/// What `IDirect3DQuery9::GetData(&pixels, 4, D3DGETDATA_FLUSH)` (vtable slot `+0x1C`) gave for a light's query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueryAnswer {
+    /// A result code other than `S_OK`.
+    NotReady,
+    /// `S_OK` and the dword the call wrote (`[esp+0x20]`).
+    Pixels(u32),
+}
+
+/// The nodes `0x004A66F0` chose, as indexes into the visible list in the order they were found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ViewLightPick {
+    pub points: Vec<usize>,
+    pub spots: Vec<usize>,
+}
+
+/// `0x004A66F0`, the choosing half (`0x4A6777..0x4A6873`): for each light of the visible list, in order: with queries
+/// enabled (bit 4 of the dword at `+0x5E4` of the block at `[0x1176288]`) and a query index, `answer` is asked, and a light
+/// whose query came back `S_OK` with 0 pixels keeps its last visible frame, any other light gets `frame`; a light last
+/// visible more than 3 frames ago (unsigned) is dropped; the others go through `in_frustum` (`0x4A5DC0`) and, passing, a type
+/// 2 light joins `points` while there are fewer than [`VIEW_POINT_LIGHTS`] and a type 3 light joins `spots` while there
+/// are fewer than [`VIEW_SPOT_LIGHTS`] (a passing light of another type, or past a cap, joins nothing).
+pub fn pick_view_lights(
+    lights: &mut [ViewLightCandidate],
+    frame: u32,
+    queries_enabled: bool,
+    mut answer: impl FnMut(u32) -> QueryAnswer,
+    mut in_frustum: impl FnMut(usize) -> bool,
+) -> ViewLightPick {
+    let mut pick = ViewLightPick::default();
+    for (i, light) in lights.iter_mut().enumerate() {
+        let occluded = match light.query {
+            Some(q) if queries_enabled => answer(q) == QueryAnswer::Pixels(0),
+            _ => false,
+        };
+        if !occluded {
+            light.last_visible_frame = frame;
+        }
+        if frame.wrapping_sub(light.last_visible_frame) > 3 {
+            continue;
+        }
+        if !in_frustum(i) {
+            continue;
+        }
+        match light.kind {
+            2 if pick.points.len() < VIEW_POINT_LIGHTS => pick.points.push(i),
+            3 if pick.spots.len() < VIEW_SPOT_LIGHTS => pick.spots.push(i),
+            _ => {}
+        }
+    }
+    pick
+}
+
+/// `0x004A66F0`, the ring half (`0x4A6873..0x4A68A2`): with nothing picked the result is 1 and the head stays; else the head
+/// (`u16` at `0xFF46D8`) rises by one (wrapping) and the result is the row it was, or 1 when that row is not below
+/// [`VIEW_LIGHT_RING_ROWS`] (no packet is built then). The `bool` says whether a packet is built into the returned row.
+pub fn take_view_light_row(pick: &ViewLightPick, head: &mut u16) -> (u16, bool) {
+    if pick.points.is_empty() && pick.spots.is_empty() {
+        return (1, false);
+    }
+    let row = *head;
+    *head = head.wrapping_add(1);
+    if row >= VIEW_LIGHT_RING_ROWS {
+        (1, false)
+    } else {
+        (row, true)
+    }
+}
+
+/// The rows `0x00B9C398 + count * 0x10` of four ints that `0x004A6B60` copies into the packet for a light count (0 to 8):
+/// 1 for the first `count` of the four up to count 3, then (as the image holds them) count 4 is again `1, 1, 1, 0` and
+/// counts 5 to 8 are `1, 1, 1, 1`.
+pub const LIGHT_COUNT_MASKS: [[u32; 4]; 9] = [
+    [0, 0, 0, 0],
+    [1, 0, 0, 0],
+    [1, 1, 0, 0],
+    [1, 1, 1, 0],
+    [1, 1, 1, 0],
+    [1, 1, 1, 1],
+    [1, 1, 1, 1],
+    [1, 1, 1, 1],
+    [1, 1, 1, 1],
+];
+
+/// The `0x2B0`-byte per-view light packet `0x004A66F0` builds (on its stack, then copied into the ring at `0x01815FE0`):
+/// every draw's pixel shader takes its lights from one of these, never from the whole scene.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LightViewPacket {
+    /// `+0x000`: eight point nodes' records (`PointLightNode::record`, the node's `+0x210..+0x240`).
+    pub points: [[f32; 12]; 8],
+    /// `+0x180`: four spot nodes' records (`SpotLightNode::record`, the node's `+0x220..+0x260`).
+    pub spots: [[f32; 16]; 4],
+    /// `+0x280`: [`LIGHT_COUNT_MASKS`] of the point count.
+    pub point_mask: [u32; 4],
+    /// `+0x290`: [`LIGHT_COUNT_MASKS`] of the spot count.
+    pub spot_mask: [u32; 4],
+    /// `+0x2A0`: the light class a draw's pixel shader is indexed with: 0 none, 1 point (`_pl`), 2 spot (`_sl`), 3 both.
+    pub class: u32,
+}
+
+impl LightViewPacket {
+    /// `0x004A6B60`: copies the records of the eight point and four spot nodes the caller gathered (a slot the view
+    /// found no light for holds a placeholder node) and the count masks, and sets the class: with no point light 0 or 2
+    /// by whether a spot is counted, with some 1 or 3. Returns `None` when a count is outside the table (`0..=8` points,
+    /// `0..=4` spots; `0x004A66F0` caps them there).
+    pub fn pack(points: [[f32; 12]; 8], spots: [[f32; 16]; 4], point_count: i32, spot_count: i32) -> Option<LightViewPacket> {
+        let point_mask = *LIGHT_COUNT_MASKS.get(usize::try_from(point_count).ok()?)?;
+        if !(0..=4).contains(&spot_count) {
+            return None;
+        }
+        let spot_mask = LIGHT_COUNT_MASKS[spot_count as usize];
+        let class = if point_count < 1 {
+            if spot_count < 1 { 0 } else { 2 }
+        } else if spot_count > 0 {
+            3
+        } else {
+            1
+        };
+        Some(LightViewPacket { points, spots, point_mask, spot_mask, class })
+    }
+}
+
 /// A point light node (vtable `0x00BACA38`), the fields `0x004A71B0` works on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PointLightNode {
