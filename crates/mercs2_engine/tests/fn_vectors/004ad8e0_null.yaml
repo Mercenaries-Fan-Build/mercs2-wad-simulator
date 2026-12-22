@@ -1,0 +1,15 @@
+# 0x004AD8E0 (see 004ad8e0.yaml) where 0x874150 finds nothing (returns 0): al = 0 (0x4AD91E).
+function: 0x004ad8e0
+name: fn_004ad8e0_null
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: find, at: 0x00874150, convention: stdcall, args: [{name: query, bytes: 8}], returns: 0}
+args:
+  - {name: this, kind: int, default: 0x21CACD00, min: 0x21CACD00, max: 0x21CACD00, edges: bounded}
+  - {name: tex, kind: dump, address: 0x21CACD00, size: 0x34, fields: [{name: name, offset: 0x30, kind: int}]}
+capture: [eax, calls]
+cases:
+  - {tex: {name: 0}}
+  - {tex: {name: "0xFFFFFFFF"}}
