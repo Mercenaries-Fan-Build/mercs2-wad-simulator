@@ -1,8 +1,9 @@
 //! ActionScript 2: the AVM1 bytecode the movies carry.
 //!
-//! The opcode set is the 49 the retail movies use, the same set `GASActionBuffer::Execute`
-//! (`FUN_0076ab40`) reads for them; any other opcode stops the script with an error, so a movie never
-//! runs on with part of its logic missing. Identifiers are case sensitive (every movie is SWF 8).
+//! The opcode set is the one the retail movies use, as `GASActionBuffer::Execute` (`FUN_0076ab40`) reads
+//! it. An opcode the exe has no handler for is skipped, as there; one the exe handles and this module does
+//! not stops the script with an error, so a movie never runs on with part of its logic missing.
+//! Identifiers are case sensitive (every movie is SWF 8).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -186,6 +187,18 @@ fn number_text(n: f64) -> String {
     } else {
         format!("{n}")
     }
+}
+
+/// The opcodes `GASActionBuffer::Execute` (`0x76AB40`) has no handler for: it steps over them without a log line and
+/// runs on. Below `0x80` they are the entries of the table at `0x76F370` that point at `0x76DBB6` and everything above
+/// `0x69`; from `0x80` up, `0x80`, the entries of the byte table at `0x76F584` that select `0x76F245`, and
+/// everything above `0x9F`.
+fn no_handler(op: u8) -> bool {
+    matches!(
+        op,
+        0x01..=0x03 | 0x08 | 0x09 | 0x16 | 0x19..=0x1B | 0x1E | 0x1F | 0x2D..=0x2F | 0x38 | 0x39 | 0x56..=0x5F
+            | 0x6A..=0x80 | 0x82 | 0x84..=0x86 | 0x89 | 0x90..=0x93 | 0x95 | 0x97 | 0x98 | 0x9C | 0xA0..=0xFF
+    )
 }
 
 fn int32(n: f64) -> i32 {
@@ -1828,6 +1841,9 @@ impl Player {
                         self.movie.clip_mut(clip)?.playing = flags & 1 != 0;
                     }
                 }
+                // Skipped as the exe skips it; a long action's body was consumed above.
+                other if no_handler(other) => {}
+                // The exe runs this one and the port does not: the script stops.
                 other => return Err(format!("opcode 0x{other:02X} at {at}")),
             }
         }
@@ -2653,8 +2669,20 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_opcode_stops_the_script() {
+    fn an_opcode_the_exe_has_no_handler_for_is_skipped() {
         let mut p = player(vec![vec![]]);
+        // `0x02` has no handler (`0x76DBB6`); the `0x86` action with its two bytes has none either (`0x76F245`).
+        let mut code = vec![0x02, 0x86, 2, 0, 0x07, 0x07];
+        set_var(&mut code, "after", |c| push_num(c, 1));
+        p.run_action(0, Rc::new(code)).expect("skipped");
+        assert_eq!(num(get(&mut p, "after")), 1.0);
+        assert!(p.movie.clip(0).expect("root").playing, "the bytes of a skipped action do not run");
+    }
+
+    #[test]
+    fn an_opcode_the_exe_handles_and_the_port_lacks_stops_the_script() {
+        let mut p = player(vec![vec![]]);
+        // Throw, table entry `0x2A` at `0x76B9FD`.
         assert!(p.run_action(0, Rc::new(vec![0x2A])).is_err());
     }
 
@@ -3138,6 +3166,19 @@ mod fn_vectors_flash_ops {
             });
             let exe = f64::from_le_bytes(row.left[8..16].try_into().expect("a double"));
             assert_eq!(number(&items(row, &stack)[0]), exe, "case {}: length of {:?}", row.index, row.text);
+        }
+    }
+
+    #[test]
+    fn fn_0076ab40_no_handler() {
+        let (_, rows) = rows(no_handler);
+        assert_eq!(rows.len(), 25);
+        for (row, _) in &rows {
+            let mut p = player(vec![], &[]);
+            let stack = stack_after(&mut p, row, Value::Undefined, |code| push(code, 4, &[2]));
+            let exe = f64::from_le_bytes(row.left[8..16].try_into().expect("a double"));
+            assert_eq!(row.left[0], 3, "case {}: the StringLength behind it ran", row.index);
+            assert_eq!(number(&items(row, &stack)[0]), exe, "case {}: opcode 0x{:02X}", row.index, row.actions[0]);
         }
     }
 
