@@ -1,0 +1,41 @@
+name: shell state exit, 0x4B8CD0 (script_host.rs state_exit, STATE_SHELL arm)
+function: 0x004b8cd0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# No argument. Reads, PROVEN from the bytes (0x4B8CD0..0x4B8D53):
+#   [0x00ED3B1C] = a word passed as the first argument of 0x4FB600 (0x4B8CDB, 0x4B8D01);
+#   [0x01176054] = the profile manager; its dword at +0xA858 (0x4B8D17), dword +0xA884 and byte +0xA865 are read.
+# Writes: [0x01175A78] = 0.0f, [0x01175F2F] = 0, [0x01175A8D] = 0 (0x4B8CE1, 0x4B8CE9, 0x4B8CF0);
+#   the profile manager: if dword +0xA884 == 0 or byte +0xA865 != 0, then dword +0xA884 = 0 and byte +0xA865 = 1.
+# Calls (stubs, both stdcall: the callee pops what was pushed): 0x4FB600(word, record) for the four records
+#   0x014537F8, +0x20, +0x40, +0x60 (the loop 0x4B8D00..0x4B8D10, `jl` on 0x01453878); 0x634070(manager) once, when the
+#   manager's dword +0xA858 is zero (0x4B8D1E, 0x4B8D21).
+# Cases: 0..2 take the +0xA858 == 0 side with the three profile-manager pairs of the lobby exit; 3: +0xA858 != 0 (no 0x634070 call).
+stubs:
+  - name: pads_restore
+    convention: stdcall
+    at: 0x004FB600
+    args: [{name: word}, {name: record}]
+    returns: 0
+  - name: profile_close
+    convention: stdcall
+    at: 0x00634070
+    args: [{name: mgr}]
+    returns: 0
+poke:
+  - {address: 0x01175A78, bytes: "0000803f"}
+  - {address: 0x01175F2F, bytes: "01"}
+  - {address: 0x01175A8D, bytes: "01"}
+args:
+  - {name: mgr_global, kind: global, address: 0x01176054, size: 4, fields: [{name: mgr, offset: 0, kind: ptr, to: mgr}]}
+  - {name: mgr, kind: inout, size: 43144, fields: [
+      {name: dword_a858, offset: 43096, kind: int, default: 0},
+      {name: dword_a884, offset: 43140, kind: int, default: 0},
+      {name: byte_a865, offset: 43109, kind: u8, min: 0, max: 1, default: 0}]}
+capture: ["mem:0x01175A78:4", "mem:0x01175F2F:1", "mem:0x01175A8D:1", "out:mgr", calls]
+cases:
+  - {mgr: {dword_a858: 0, dword_a884: 0, byte_a865: 0}}
+  - {mgr: {dword_a858: 0, dword_a884: 5, byte_a865: 0}}
+  - {mgr: {dword_a858: 0, dword_a884: 5, byte_a865: 1}}
+  - {mgr: {dword_a858: 7, dword_a884: 5, byte_a865: 0}}
