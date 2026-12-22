@@ -1,0 +1,33 @@
+# 0x481000: X cell index of the water grid (FUN_00481000, pc-v10). Used by FUN_00481550 (band scan)
+# and FUN_00486390 (grid), the Direct3D thread's cell index (precision control 24).
+#
+# Listing (fn-spec draft, checked by hand):
+#   fld [eax]                  ; p                         (eax = pointer to the float p)
+#   fsub [ecx+0x30]            ; p - origin_x             (origin_x at this+0x30)
+#   fld1; fdiv [ecx+0x28]      ; 1 / cell                 (cell at this+0x28)
+#   fnstcw [esp+2]; fmulp      ; (p - origin_x) * (1/cell)
+#   movzx eax,[esp+2]; or eax,0xC00   ; round-toward-zero control word (RC = 11)
+#   mov [esp+4],eax; mov eax,[ecx+0x1c]; sub eax,1     ; eax = W - 1 (this+0x1c = W)
+#   fldcw [esp+4]; fistp qword [esp+4]                  ; truncate; keep the low dword
+#   mov edx,[esp+4]; test edx,edx; fldcw [esp+2]
+#   jge L1: xor eax,eax (negative: 0) ; ret
+#   L1: cmp edx,eax; jg L2: (edx > W-1: eax = W-1) ; mov eax,edx (else eax = edx) ; ret
+# Branches: (a) low dword negative -> 0 (case 4 and the generated values above 2^31);
+#           (b) 0 <= low dword <= W-1 -> the low dword (case 1);
+#           (c) low dword > W-1 -> W-1 (case 2);  (d) the truncated product negative -> 0 (case 3).
+# Results: the exe returns the LOW DWORD of the int64 truncation, so a product of 2^31 or more gives
+# a negative (or zero) index, unlike the Rust cell_index's i64 clamp (grid.rs:104).
+function: 0x00481000
+name: grid cell index, X axis (FUN_00481000)
+convention: thiscall
+fpu_cw: 0x007F
+args:
+  - {name: ecx, kind: this, size: 0x40, fields: [{name: w, offset: 28, kind: int, min: -2147483648, max: 2147483647, default: 257}, {name: cell, offset: 40, kind: f32, default: 1.0}, {name: origin, offset: 48, kind: f32, default: 0.0}]}
+  - {name: eax, kind: in, size: 0x10, reg: eax, fields: [{name: p, offset: 0, kind: f32, min: -4096, max: 4096, default: 0.0}]}
+capture: [eax, edx]
+cases:
+  - {ecx: {w: 257, cell: 1.0, origin: 0.0}, eax: {p: 0.5}}
+  - {ecx: {w: 257, cell: 1.0, origin: 0.0}, eax: {p: 300.0}}
+  - {ecx: {w: 257, cell: 1.0, origin: 0.0}, eax: {p: -5.0}}
+  - {ecx: {w: 257, cell: 1.0, origin: 0.0}, eax: {p: 2147483904.0}}
+generate: {seed: 1, count: 200, edges: true}
