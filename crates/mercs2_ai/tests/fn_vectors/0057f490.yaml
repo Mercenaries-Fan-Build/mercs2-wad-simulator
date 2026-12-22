@@ -1,0 +1,20 @@
+# 0x57F490: append one entry to the search's list of what to keep clear of (search.rs `Search::add_avoid`).
+# Reads: eax -> the search record {+0x153C count}; edx -> a vector (12 bytes); the stack: [esp+4] -> a vector (12 bytes),
+# [esp+8] a word. Writes: when the count is below 0x10, the 28-byte entry at +0x137C + 0x1C * count: the stack vector at +0x00,
+# the edx vector at +0x0C, the word at +0x18; then the count + 1. A count of 0x10 or more (it is a signed compare) writes
+# nothing (every count from 16 up, and negative counts go in: the signed `jge` takes 16 and up, and a negative one indexes
+# below the list, which the case's buffer has no room for and the row would fault, so the count is bounded at 0..20).
+# Returns with `ret 8`; leaves the vectors and the word as they were.
+# Branches: count < 16 (generated counts 0..15), count >= 16 (generated counts 16..20).
+name: 0057f490
+function: 0x0057f490
+fpu_cw: 0x027F
+convention: cdecl
+pops: 8
+args:
+  - {name: search, kind: inout, reg: eax, size: 0x1540, fields: [{name: count, offset: 0x153C, kind: int, min: 0, max: 20, edges: bounded}]}
+  - {name: other, kind: in, reg: edx, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -100, max: 100, edges: none}, {name: y, offset: 4, kind: f32, min: -100, max: 100, edges: none}, {name: z, offset: 8, kind: f32, min: -100, max: 100, edges: none}]}
+  - {name: place, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -100, max: 100, edges: none}, {name: y, offset: 4, kind: f32, min: -100, max: 100, edges: none}, {name: z, offset: 8, kind: f32, min: -100, max: 100, edges: none}]}
+  - {name: tag, kind: int, edges: none}
+capture: ["out:search"]
+generate: {seed: 31, count: 28, edges: false}
