@@ -1,0 +1,67 @@
+# 0x825190 the game's normal draw (`MindWorld::normal`'s original): two uniform draws from the linear congruential state make two
+# normal numbers; the first is returned and the second kept for the next call.
+# Reads (disassembly 2026-12-22; esi = the state at 0xDFCBAC, no stack arguments, plain RET): +0 the seed word, +4 a flag (non-zero:
+#   the next draw is the kept one, 0x8252B9), +8 the kept number. A call with the flag clear steps the seed three times a draw
+#   (IMUL 0x19660D, ADD 0x3C6EF35F), makes (x - 1) * 2 - 1 of the float 1.0 | mantissa bits, rejects s = a^2 + b^2 >= 1 or 0, takes
+#   sqrt(ln(s) / s * -2) with the CRT double log 0xA74A6C (msvcr80 from the dump), and writes the seed, the kept number
+#   (scale * a) at +8 and the flag 1; it returns scale * b in xmm0.
+# These rows: the flag is clear, the seed is each of 48 values; the same 48 seeds drive 0x5593B0's rows (its global 0xDFCBAC).
+name: fn_00825190
+function: 0x00825190
+fpu_cw: 0x027F
+convention: stdcall
+pops: 0
+imports: auto
+libraries: [msvcr80.dll]
+args:
+  - {name: st, kind: inout, reg: esi, size: 12, fields: [{name: seed, offset: 0, kind: int}, {name: flag, offset: 4, kind: int, min: 0, max: 1, edges: bounded}, {name: spare, offset: 8, kind: f32, min: -3, max: 3}]}
+capture: [xmm0_lo32, "out:st"]
+cases:
+  - {st: {seed: 12345, flag: 0, spare: 0.0}}
+  - {st: {seed: -1640519190, flag: 0, spare: 0.0}}
+  - {st: {seed: 1013916571, flag: 0, spare: 0.0}}
+  - {st: {seed: -626614964, flag: 0, spare: 0.0}}
+  - {st: {seed: 2027820797, flag: 0, spare: 0.0}}
+  - {st: {seed: 387289262, flag: 0, spare: 0.0}}
+  - {st: {seed: -1253242273, flag: 0, spare: 0.0}}
+  - {st: {seed: 1401193488, flag: 0, spare: 0.0}}
+  - {st: {seed: -239338047, flag: 0, spare: 0.0}}
+  - {st: {seed: -1879869582, flag: 0, spare: 0.0}}
+  - {st: {seed: 774566179, flag: 0, spare: 0.0}}
+  - {st: {seed: -865965356, flag: 0, spare: 0.0}}
+  - {st: {seed: 1788470405, flag: 0, spare: 0.0}}
+  - {st: {seed: 147938870, flag: 0, spare: 0.0}}
+  - {st: {seed: -1492592665, flag: 0, spare: 0.0}}
+  - {st: {seed: 1161843096, flag: 0, spare: 0.0}}
+  - {st: {seed: -478688439, flag: 0, spare: 0.0}}
+  - {st: {seed: -2119219974, flag: 0, spare: 0.0}}
+  - {st: {seed: 535215787, flag: 0, spare: 0.0}}
+  - {st: {seed: -1105315748, flag: 0, spare: 0.0}}
+  - {st: {seed: 1549120013, flag: 0, spare: 0.0}}
+  - {st: {seed: -91411522, flag: 0, spare: 0.0}}
+  - {st: {seed: -1731943057, flag: 0, spare: 0.0}}
+  - {st: {seed: 922492704, flag: 0, spare: 0.0}}
+  - {st: {seed: -718038831, flag: 0, spare: 0.0}}
+  - {st: {seed: 1936396930, flag: 0, spare: 0.0}}
+  - {st: {seed: 295865395, flag: 0, spare: 0.0}}
+  - {st: {seed: -1344666140, flag: 0, spare: 0.0}}
+  - {st: {seed: 1309769621, flag: 0, spare: 0.0}}
+  - {st: {seed: -330761914, flag: 0, spare: 0.0}}
+  - {st: {seed: -1971293449, flag: 0, spare: 0.0}}
+  - {st: {seed: 683142312, flag: 0, spare: 0.0}}
+  - {st: {seed: -957389223, flag: 0, spare: 0.0}}
+  - {st: {seed: 1697046538, flag: 0, spare: 0.0}}
+  - {st: {seed: 56515003, flag: 0, spare: 0.0}}
+  - {st: {seed: -1584016532, flag: 0, spare: 0.0}}
+  - {st: {seed: 1070419229, flag: 0, spare: 0.0}}
+  - {st: {seed: -570112306, flag: 0, spare: 0.0}}
+  - {st: {seed: 2084323455, flag: 0, spare: 0.0}}
+  - {st: {seed: 443791920, flag: 0, spare: 0.0}}
+  - {st: {seed: -1196739615, flag: 0, spare: 0.0}}
+  - {st: {seed: 1457696146, flag: 0, spare: 0.0}}
+  - {st: {seed: -182835389, flag: 0, spare: 0.0}}
+  - {st: {seed: -1823366924, flag: 0, spare: 0.0}}
+  - {st: {seed: 831068837, flag: 0, spare: 0.0}}
+  - {st: {seed: -809462698, flag: 0, spare: 0.0}}
+  - {st: {seed: 1844973063, flag: 0, spare: 0.0}}
+  - {st: {seed: 204441528, flag: 0, spare: 0.0}}
