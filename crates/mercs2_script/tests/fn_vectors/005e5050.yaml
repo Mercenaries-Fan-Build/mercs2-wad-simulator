@@ -1,0 +1,76 @@
+# FUN_005E5050 (pc-v10, 0x5E5050..0x5E50A4, 84 bytes): the Lua binding `Sys.GetMasterScriptName` (luareg 0x00B98A78 Sys #12).
+# Porter's spec, signed by hand from the disassembly (mcp__corpus__ghidra_disassemble, image pc-v10).
+#
+# The same body as 0x5E4FF0 (`Sys.GetLevelName`; its spec comments describe lua_pushstring 0x85D9F0 and the fake lua_State) over the
+# master-script-name buffer 0x1175B78:
+#   0x5E5050  zf = ([0x1175B78] == 0)
+#   0x5E5065  empty: lua_checkstack(1) (0x85D5D0), push nil, return 1 (eax 0 from the check returns 0 values)
+#   0x5E5087  non-empty: lua_checkstack(1); lua_pushstring(0x1175B78) (0x85D9F0, esi = L); return 1
+#
+# Branches and the cases that reach them:
+#   B1 the buffer is empty (first byte 0): nil                     cases 0, 3
+#   B2 the buffer holds a name: the string                          the others
+#   B3 lua_checkstack refuses: NOT reached (needs 0x800 slots on the stack).
+function: 0x005e5050
+name: fn_005e5050
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:3"}
+args:
+  - name: L
+    kind: inout
+    size: 0x50
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: g, offset: 0x10, kind: ptr, to: gs}
+      - {name: ci, offset: 0x14, kind: ptr, to: cib}
+      - {name: stack_last, offset: 0x1C, kind: ptr, to: stk, at: 0x100}
+  - name: cib
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+  - name: hb
+    kind: heap
+    size: 0x10
+  - name: gs
+    kind: heap
+    size: 0x80
+    fields:
+      - {name: strt_hash, offset: 0, kind: ptr, to: hb}
+      - {name: strt_nuse, offset: 4, kind: int, default: 0, edges: none}
+      - {name: strt_size, offset: 8, kind: int, default: 4, edges: none}
+      - {name: frealloc, offset: 0xC, kind: int, default: 0x0084AC20, edges: none}
+      - {name: white, offset: 0x14, kind: u8, default: 1, edges: none}
+      - {name: thr, offset: 0x40, kind: int, default: 0x100000, edges: none}
+      - {name: used, offset: 0x44, kind: int, default: 0, edges: none}
+  - name: name
+    kind: global
+    address: 0x01175B78
+    size: 0x40
+    fields:
+      - {name: w0, offset: 0, kind: int, default: 0, edges: none}
+      - {name: w1, offset: 4, kind: int, default: 0, edges: none}
+      - {name: w2, offset: 8, kind: int, default: 0, edges: none}
+      - {name: w3, offset: 12, kind: int, default: 0, edges: none}
+capture: [eax, "out:L", "out:stk", "mem:0x0C000000:0x60"]
+cases:
+  - {}
+  - {name: {w0: 0x00007a76}}
+  - {name: {w0: 0x76}}
+  - {name: {w0: 0x007a7600}}
+  - {name: {w0: 0x6e69616d, w1: 0x756e656d}}
+  - {name: {w0: 0x41414141, w1: 0x41414141, w2: 0x41414141, w3: 0x00414141}}
+  - {name: {w0: 0x20}}
+  - {name: {w0: 0x64636261, w1: 0x68676665, w2: 0x6c6b6a69, w3: 0x006f6e6d}}
+  - {name: {w0: 0x7e7e7e7e, w1: 0x7e7e7e7e, w2: 0x7e7e7e7e, w3: 0x007e7e7e}}
+  - {name: {w0: 0x0072655a}}
+  - {name: {w0: 0x61616161, w1: 0x61616161, w2: 0x61616161, w3: 0x61616161}}
