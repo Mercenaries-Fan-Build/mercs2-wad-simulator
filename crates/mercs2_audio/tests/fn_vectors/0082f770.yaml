@@ -1,0 +1,22 @@
+name: reset the category slots, 0x82F770 (FUN_0082f770, categories::CategoryTable::reset_slots), 0x835DA0 answers AL = 1
+function: 0x0082F770
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+poke: [{address: 0x00B9B664, bytes: "0000803f"}]
+# Registers: eax = M, the Pal machine (the spec's `mach`): +4 = the slots object, +8 = the field whose address goes to 0x835DA0, +0xC = the record count.
+#   No stack argument; a plain `ret`. ecx is not read here (0x835DA0 reads it; stubbed). Nothing is returned.
+# Does: calls 0x835DA0(M + 8) (stubbed; returns AL); AL == 0 -> return; [M+0xC] != 0 -> return; else for i in 0..16, slots i and i + 16
+#   (slot k at [slots + 4 + 0x2C * k]) get +0 = 0, +4 = 1.0 (0xB9B664, poked), +8 = 1.0, +0xC = 2, +0x14 = 0; the other words are left.
+# This spec: the stub answers eax = 0x101 (AL = 1, nonzero upper bytes). Branches: count != 0: the generated cases with count 1 or 2 (return); count == 0: the
+#   explicit case and the generated ones (reset). The AL == 0 branch is in 0082f770_al0.yaml.
+stubs:
+  - {name: remove, at: 0x00835DA0, convention: stdcall, args: [{name: field}], returns: 0x101}
+args:
+  - {name: mach, kind: this, size: 0x20, reg: eax, fields: [{name: slotp, offset: 4, kind: ptr, to: slots}, {name: count, offset: 0xC, kind: int, min: 0, max: 2, edges: bounded, default: 0}]}
+  - {name: slots, kind: heap, size: 0x600}
+capture: ["out:mach", "out:slots", calls]
+cases:
+  - {}
+  - {mach: {count: 1}}
+generate: {seed: 82770, count: 12, edges: true}
