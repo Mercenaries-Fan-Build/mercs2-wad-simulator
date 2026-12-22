@@ -358,6 +358,12 @@ impl HibernationGrid {
         self.viewers
     }
 
+    /// Last frame's viewer positions, as `step` leaves them (`FUN_00516020`): `Some` for each viewer that was active. The
+    /// fn-vectors test reads it to check the copy against the exe's; the port has no other reader of it.
+    pub fn previous(&self) -> [Option<[f32; 3]>; MAX_VIEWERS] {
+        self.previous
+    }
+
     /// The minimum Chebyshev distance from a cell's box to any current or last-frame viewer
     /// (`FUN_00735580` / `FUN_00735480`); `f32::MAX` with none.
     fn cell_distance(&self, cell: i32) -> f32 {
