@@ -2017,14 +2017,16 @@ pub struct HomingProjectileRow {
 pub trait ListenerPools {
     /// `0x5857E0` on `pool` for `key`: whether the key has a row.
     fn has_row(&self, pool: u32, key: u32) -> Result<bool, String>;
+    /// `0x5857E0` on `pool` for `key`, for a slot that hands the row on: the word it answers (the row), `None` for no row.
+    fn row_word(&self, pool: u32, key: u32) -> Result<Option<u32>, String>;
     /// `0x5E0580`: `key`'s row of `pool` goes; none stays absent.
     fn remove_row(&mut self, pool: u32, key: u32) -> Result<(), String>;
     /// `0x5857E0` on RuntimeHomingProjectile: `key`'s row, if any.
     fn homing_projectile_row(&self, key: u32) -> Result<Option<HomingProjectileRow>, String>;
     /// The RuntimeHomingWeapon row of `weapon` has its `+0x34` word lowered by one (wrapping); none stays absent.
     fn homing_weapon_count_down(&mut self, weapon: u32) -> Result<(), String>;
-    /// A call to `callee` (an exe function the port does not have) with `args` in the order the exe passes them (`ecx`, `edx`,
-    /// then the stack).
+    /// A call to `callee` (an exe function the port does not have) with `args` in the order the exe passes them (`eax`, `ecx`,
+    /// `edx`, then the stack).
     fn call_unported(&mut self, callee: u32, args: &[u32]) -> Result<(), String>;
 }
 
@@ -2080,10 +2082,10 @@ pub fn living_world_deactivate<H: ListenerPools + ?Sized>(host: &mut H, key: u32
 }
 
 /// `0x66B620`, begin slot (`+0x0C`) of listener row 75 (vtable `0xBCCB80`, SkirmishZone): with a SkirmishZone row of `key`,
-/// `0x4DD9A0(key)` (cdecl; not ported).
+/// `0x4DD9A0` with the row in `eax` and `key` on the stack (cdecl; not ported).
 pub fn skirmish_zone_begin<H: ListenerPools + ?Sized>(host: &mut H, key: u32) -> Result<(), String> {
-    if host.has_row(listener_pool::SKIRMISH_ZONE, key)? {
-        host.call_unported(0x004D_D9A0, &[key])?;
+    if let Some(row) = host.row_word(listener_pool::SKIRMISH_ZONE, key)? {
+        host.call_unported(0x004D_D9A0, &[row, key])?;
     }
     Ok(())
 }
