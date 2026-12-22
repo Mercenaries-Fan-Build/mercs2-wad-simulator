@@ -1,0 +1,33 @@
+# FUN_009315E0 (`Broadphase::shift_endpoints`), the handle array's GROW branch: the array {data, size, capacity} starts with size 0 and capacity 0 (bit 31 set: the data is
+#   not owned, so the first grow frees nothing), `cmp [esi+4], capacity & 0x3FFFFFFF` at 0x9316E1 / 0x931730 is equal on every report that fills it, and 0x88CF20(array, 4) runs
+#   (the harness's grow entry: allocates max(1, 2 * count) elements, copies count, stores data and capacity). The capacity runs 1, 2, 4, 8, ...: a row with a dozen reports
+#   grows five times. Everything else is the spec 009315e0.yaml (see its comments for the flow, the reads and the branches).
+function: 0x009315e0
+name: fn_009315e0_grow
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+    - {at: 0x0088CF20, op: grow, ptr: "stack:0", size: "stack:1"}
+args:
+  - {name: this, kind: this, size: 0xE0, fields: [{name: f60, offset: 96, kind: f32, min: 0.5, max: 100}, {name: f64, offset: 100, kind: f32, min: 0.5, max: 100}, {name: f68, offset: 104, kind: f32, min: 0.5, max: 100}, {name: pn, offset: 160, kind: ptr, to: nodes}, {name: pex, offset: 172, kind: ptr, to: ex}, {name: xn, offset: 176, kind: int, min: 6, max: 6, edges: none}, {name: pey, offset: 184, kind: ptr, to: ey}, {name: yn, offset: 188, kind: int, min: 6, max: 6, edges: none}, {name: pez, offset: 196, kind: ptr, to: ez}, {name: zn, offset: 200, kind: int, min: 6, max: 6, edges: none}]}
+  - {name: shift, kind: in, size: 16, fields: [{name: x, offset: 0, kind: f32, min: -3000, max: 3000}, {name: y, offset: 4, kind: f32, min: -3000, max: 3000}, {name: z, offset: 8, kind: f32, min: -3000, max: 3000}, {name: w, offset: 12, kind: f32, min: -300, max: 300}]}
+  - {name: eff, kind: out, size: 16}
+  - {name: handles, kind: inout, size: 16, fields: [{name: data, offset: 0, kind: ptr, to: hbuf}, {name: size, offset: 4, kind: int, min: 0, max: 0, edges: none}, {name: cap, offset: 8, kind: int, min: -2147483648, max: -2147483648, edges: none}]}
+  - {name: nodes, kind: heap, size: 64, fields: [{name: h0, offset: 12, kind: int, min: 0x1000, max: 0x1000, edges: none}, {name: h1, offset: 28, kind: int, min: 0x2002, max: 0x2002, edges: none}, {name: h2, offset: 44, kind: int, min: 0x3004, max: 0x3004, edges: none}, {name: h3, offset: 60, kind: int, min: 0x4006, max: 0x4006, edges: none}]}
+  - {name: hbuf, kind: heap, size: 0x10}
+  - {name: ex, kind: heap, size: 24, fields: [{name: v0, offset: 0, kind: u16, min: 0, max: 65535}, {name: k0, offset: 2, kind: u16, min: 0, max: 3, edges: bounded}, {name: v1, offset: 4, kind: u16, min: 0, max: 65535}, {name: k1, offset: 6, kind: u16, min: 0, max: 3, edges: bounded}, {name: v2, offset: 8, kind: u16, min: 0, max: 65535}, {name: k2, offset: 10, kind: u16, min: 0, max: 3, edges: bounded}, {name: v3, offset: 12, kind: u16, min: 0, max: 65535}, {name: k3, offset: 14, kind: u16, min: 0, max: 3, edges: bounded}, {name: v4, offset: 16, kind: u16, min: 0, max: 65535}, {name: k4, offset: 18, kind: u16, min: 0, max: 3, edges: bounded}, {name: v5, offset: 20, kind: u16, min: 0, max: 65535}, {name: k5, offset: 22, kind: u16, min: 0, max: 3, edges: bounded}]}
+  - {name: ey, kind: heap, size: 24, fields: [{name: v0, offset: 0, kind: u16, min: 0, max: 65535}, {name: k0, offset: 2, kind: u16, min: 0, max: 3, edges: bounded}, {name: v1, offset: 4, kind: u16, min: 0, max: 65535}, {name: k1, offset: 6, kind: u16, min: 0, max: 3, edges: bounded}, {name: v2, offset: 8, kind: u16, min: 0, max: 65535}, {name: k2, offset: 10, kind: u16, min: 0, max: 3, edges: bounded}, {name: v3, offset: 12, kind: u16, min: 0, max: 65535}, {name: k3, offset: 14, kind: u16, min: 0, max: 3, edges: bounded}, {name: v4, offset: 16, kind: u16, min: 0, max: 65535}, {name: k4, offset: 18, kind: u16, min: 0, max: 3, edges: bounded}, {name: v5, offset: 20, kind: u16, min: 0, max: 65535}, {name: k5, offset: 22, kind: u16, min: 0, max: 3, edges: bounded}]}
+  - {name: ez, kind: heap, size: 24, fields: [{name: v0, offset: 0, kind: u16, min: 0, max: 65535}, {name: k0, offset: 2, kind: u16, min: 0, max: 3, edges: bounded}, {name: v1, offset: 4, kind: u16, min: 0, max: 65535}, {name: k1, offset: 6, kind: u16, min: 0, max: 3, edges: bounded}, {name: v2, offset: 8, kind: u16, min: 0, max: 65535}, {name: k2, offset: 10, kind: u16, min: 0, max: 3, edges: bounded}, {name: v3, offset: 12, kind: u16, min: 0, max: 65535}, {name: k3, offset: 14, kind: u16, min: 0, max: 3, edges: bounded}, {name: v4, offset: 16, kind: u16, min: 0, max: 65535}, {name: k4, offset: 18, kind: u16, min: 0, max: 3, edges: bounded}, {name: v5, offset: 20, kind: u16, min: 0, max: 65535}, {name: k5, offset: 22, kind: u16, min: 0, max: 3, edges: bounded}]}
+imports: auto
+thread:
+  tls_slots: {21: 1}
+capture: ["out:eff", "out:handles", "out:ex", "out:ey", "out:ez", "mem:0x0C000000:0x400"]
+cases:
+  - {shift: {x: 3000.0, y: 3000.0, z: 3000.0, w: 0.0}, this: {f60: 100.0, f64: 100.0, f68: 100.0}}
+  - {shift: {x: -3000.0, y: -3000.0, z: -3000.0, w: 0.0}, this: {f60: 100.0, f64: 100.0, f68: 100.0}}
+generate: {seed: 59, count: 120, edges: false}
