@@ -1,0 +1,23 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006cdd70
+# name: 0x6CDD70 member holder: open the member (virtual +4), +0x58 = 0x60CF90()
+# spec_sha256: 9ec83f400a840670c97b1171e03064a167e0bb3cfb8bc35544e94458bcca0f58
+# convention: thiscall
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: self:this92,vtbl:heap16
+# captures: this,calls
+# cases: 1
+# stub: 0 slot4 at=0x0d200000 args=self:word
+# stub: 1 slot8 at=0x0d200010 args=self:word
+# stub: 2 claim at=0x0060cf90 args=
+# stub_args: 0 slot4 unchecked no function of the image stands at 0x0d200000 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 1 slot8 unchecked no function of the image stands at 0x0d200010 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 2 claim unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x0060cf90 does not say how many arguments its callers push
+# via: 0 | stub claimx1
+# via: 0 | stub slot4x1
+0	returned	-	0000000000000000000000000000000000000000000000006002000e00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000,000000000000200d1000200d00000000	0000000000000000000000000000000000000000000000006002000e0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000300c3c3,02000000000000007edd6c001801000e0200000083dd6c00
