@@ -1,0 +1,46 @@
+# FUN_005E5310 (pc-v10): `Sys.SetAssetRequestMax` where the resize 0x5A22E0 answers FALSE. See `005e5310.yaml` for the disassembly
+# notes: the boolean pushed is (bl != 0), so the stub's answer 0 pushes false (value 0, tag 1). Branch B1 with the answer 0.
+function: 0x005e5310
+name: fn_005e5310_f
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: resize
+    convention: stdcall
+    args: [{name: n}, {name: mgr, reg: edi}]
+    returns: 0
+    at: 0x005A22E0
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 8}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: val, offset: 0, kind: f32}
+      - {name: tag, offset: 4, kind: int, default: 3, edges: none}
+  - name: mgr
+    kind: global
+    address: 0x01175F30
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: int, default: 0x12345670, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {}
+  - {stk: {val: 0x00000000}}
+  - {stk: {val: 0x3F800000}}
+  - {stk: {val: 0x42C80000}}
+  - {stk: {val: 0xBF800000}}
+  - {stk: {val: 0x7FC00000}}
