@@ -1,0 +1,42 @@
+name: ObjectFilter coop player guid, 0x5F8790 (the first player sentinel of a guid set, or 0)
+function: 0x005f8790
+convention: thiscall
+fpu_cw: 0x027F
+# Reads: ecx (the set object): byte +0x22 (the code is `TEST byte [ECX+0x22],0x2`: bit value 2 is the flag),
+# byte +0x1E (count, masked & 0x1F).
+# Flag bit 2 set (inline path, rows with flag 3 and 251): returns [ecx] when it is 0xF0000000 or 0xF0000001, else 0.
+# The first dword here is the array pointer in these rows, never a sentinel, so every inline row returns 0; the
+# inline path with a sentinel at [ecx] cannot be written in this spec (its first field is a pointer).
+# Flag bit 2 clear (array path, the other rows): [ecx] is a pointer to the guid array; walks entries 0..count
+# in order; returns the first entry that is 0xF0000000 or 0xF0000001, else 0 (count 0 returns 0 at once).
+# Writes nothing. ret pops 0. The walk reads the array only, so the flag's other bits do not change the answer.
+# Cases vary the flag's bits, the count and its high bits (& 0x1F), the sentinel positions and neighbours
+# (0xF0000002, 0xEFFFFFFF, 0xFFFFFFFF), and an entry past the count.
+args:
+  - {name: obj, kind: this, size: 36, fields: [{name: arr, offset: 0, kind: ptr, to: arr}, {name: count, offset: 0x1E, kind: u8, default: 0}, {name: flag, offset: 0x22, kind: u8, default: 0}]}
+  - {name: arr, kind: heap, size: 128, fields: [{name: a0, offset: 0, kind: int, default: 0}, {name: a1, offset: 4, kind: int, default: 0}, {name: a2, offset: 8, kind: int, default: 0}, {name: a3, offset: 12, kind: int, default: 0}, {name: a4, offset: 16, kind: int, default: 0}, {name: a5, offset: 20, kind: int, default: 0}, {name: a6, offset: 24, kind: int, default: 0}, {name: a7, offset: 28, kind: int, default: 0}, {name: a8, offset: 32, kind: int, default: 0}, {name: a9, offset: 36, kind: int, default: 0}, {name: a10, offset: 40, kind: int, default: 0}, {name: a11, offset: 44, kind: int, default: 0}, {name: a12, offset: 48, kind: int, default: 0}, {name: a13, offset: 52, kind: int, default: 0}, {name: a14, offset: 56, kind: int, default: 0}, {name: a15, offset: 60, kind: int, default: 0}, {name: a16, offset: 64, kind: int, default: 0}, {name: a17, offset: 68, kind: int, default: 0}, {name: a18, offset: 72, kind: int, default: 0}, {name: a19, offset: 76, kind: int, default: 0}, {name: a20, offset: 80, kind: int, default: 0}, {name: a21, offset: 84, kind: int, default: 0}, {name: a22, offset: 88, kind: int, default: 0}, {name: a23, offset: 92, kind: int, default: 0}, {name: a24, offset: 96, kind: int, default: 0}, {name: a25, offset: 100, kind: int, default: 0}, {name: a26, offset: 104, kind: int, default: 0}, {name: a27, offset: 108, kind: int, default: 0}, {name: a28, offset: 112, kind: int, default: 0}, {name: a29, offset: 116, kind: int, default: 0}, {name: a30, offset: 120, kind: int, default: 0}, {name: a31, offset: 124, kind: int, default: 0}]}
+capture: ["eax"]
+cases:
+  - {obj: {count: 0}}
+  - {obj: {count: 0}, arr: {a0: 0xF0000000}}
+  - {obj: {count: 1}, arr: {a0: 0xF0000000}}
+  - {obj: {count: 1}, arr: {a0: 0xF0000001}}
+  - {obj: {count: 1}, arr: {a0: 5}}
+  - {obj: {count: 1}, arr: {a1: 0xF0000000}}
+  - {obj: {count: 2}, arr: {a0: 7, a1: 0xF0000001}}
+  - {obj: {count: 3}, arr: {a0: 0xF0000001, a1: 0xF0000000}}
+  - {obj: {count: 3}, arr: {a2: 0xF0000000}}
+  - {obj: {count: 3}, arr: {a0: 0xF0000002, a1: 0xEFFFFFFF, a2: 0xFFFFFFFF}}
+  - {obj: {count: 4}, arr: {a0: 0xF0000002, a1: 0xEFFFFFFF, a2: 0xFFFFFFFF, a3: 0xF0000001}}
+  - {obj: {count: 5}, arr: {a4: 0xF0000000}}
+  - {obj: {count: 31}, arr: {a30: 0xF0000001}}
+  - {obj: {count: 30}, arr: {a30: 0xF0000001}}
+  - {obj: {count: 31}, arr: {a31: 0xF0000000}}
+  - {obj: {count: 3, flag: 1}, arr: {a2: 0xF0000000}}
+  - {obj: {count: 3, flag: 3}, arr: {a2: 0xF0000000}}
+  - {obj: {count: 3, flag: 8}, arr: {a2: 0xF0000000}}
+  - {obj: {count: 3, flag: 251}, arr: {a2: 0xF0000000}}
+  - {obj: {count: 35}, arr: {a2: 0xF0000000}}
+  - {obj: {count: 32}, arr: {a0: 0xF0000000}}
+  - {obj: {count: 63, flag: 0}, arr: {a0: 0xF0000001}}
+  - {obj: {count: 2, flag: 16}, arr: {a0: 0xF0000000, a1: 0xF0000000}}
