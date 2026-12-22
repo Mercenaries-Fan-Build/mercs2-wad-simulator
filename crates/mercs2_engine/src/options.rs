@@ -137,7 +137,7 @@ pub fn mode_list(modes: &[(u32, u32, u32)]) -> Vec<Mode> {
         let widescreen = (aspect > 1.343_333_4) as u32;
         out.push(Mode { lo: (index as u32 & 0xFF) | refresh << 8 | height << 16, hi: width | 0x20 << 16 | widescreen << 24 });
     }
-    out.sort_by_key(|m| ((m.hi as u64) << 32) | m.lo as u64);
+    out.sort_by(|a, b| compare_modes(*a, *b).cmp(&0));
     out
 }
 
@@ -212,13 +212,35 @@ pub fn gamma_ramp(exponent: f32) -> [u16; 256] {
     for (i, entry) in ramp.iter_mut().enumerate() {
         let base = i as f32 * f32::from_bits(0x3B80_8081);
         let power = f64::from(base).powf(f64::from(exponent)) as f32;
-        let v = ((power * 255.0) as i32).min(255) as u16;
+        let v = cvtt_f32_i32(power * 255.0).min(255) as u16;
         *entry = v << 8 | v;
     }
     if exponent < 1.0 {
         ramp[0] = ramp[1];
     }
     ramp
+}
+
+/// `cvttss2si` (`0x74AE82`): the float cut toward zero as a 32-bit integer; 0x80000000, the integer
+/// indefinite, for a NaN or a value outside the range.
+fn cvtt_f32_i32(x: f32) -> i32 {
+    if x.is_nan() || x >= 2_147_483_648.0 || x < -2_147_483_648.0 {
+        i32::MIN
+    } else {
+        x as i32
+    }
+}
+
+/// `0x005C10C0`, the `LTIVideoSetGamma` binding (its table slot is `0x00B99CCC`), after it has read its
+/// number `x` from the script's value stack (`0x0059D7C0`): `(live, exponent)`. `live` is the dword it
+/// stores to the live gamma `[0x00DF6720]` (`0x5C1129`): `x` cut toward zero by `FISTP qword` (the
+/// control word's rounding bits set to truncate, `0x5C10FD..0x5C1121`), the low dword of the 64-bit
+/// result, which is 0 for a NaN or a value beyond ±2^63 (the integer indefinite `0x8000000000000000`).
+/// `exponent` is `1.5 - x × 0.01` in single precision (`0x00B9C650`, `0x00B97EEC`), what it hands
+/// `FUN_0074AE20`, whose ramp is [`gamma_ramp`].
+pub fn video_set_gamma(x: f32) -> (i32, f32) {
+    let wide: i64 = if x.is_nan() || x >= 9_223_372_036_854_775_808.0 || x < -9_223_372_036_854_775_808.0 { i64::MIN } else { x as i64 };
+    (wide as i32, 1.5f32 - x * f32::from_bits(0x3C23_D70A))
 }
 
 /// What one command asks of the engine.
@@ -1267,6 +1289,155 @@ const ATI_LOW: &[u32] = &[
 ];
 /// `0x0074C520`.
 const ATI_MID: &[u32] = &[0x958C, 0x958B, 0x9583, 0x9588, 0x9586, 0x9589, 0x9587, 0x958D, 0x9581, 0x958E];
+
+/// `0x0074BBF0`: the adapter's device id (`[adapter + 0x42C]`) is `0x400` or `0x403`.
+pub fn any_low_0074bbf0(device: u32) -> bool {
+    matches!(device, 0x400 | 0x403)
+}
+
+/// `0x0074BC10`: the device id is `0x402` or `0x401`.
+pub fn any_low_0074bc10(device: u32) -> bool {
+    matches!(device, 0x402 | 0x401)
+}
+
+/// `0x0074BC30`: the device id is `0x422`, `0x404`, `0x420`, `0x424` or `0x6E4`.
+pub fn any_low_0074bc30(device: u32) -> bool {
+    matches!(device, 0x422 | 0x404 | 0x420 | 0x424 | 0x6E4)
+}
+
+/// `0x0074BCF0`: the device id is one of `0x7105`, `0x7108..=0x710C`, `0x7100`, `0x7120`, `0x7125`,
+/// `0x7128..=0x712C`.
+pub fn ati_low_0074bcf0(device: u32) -> bool {
+    matches!(device, 0x7105 | 0x7108 | 0x7109 | 0x710A | 0x710B | 0x710C | 0x7100 | 0x7120 | 0x7125 | 0x7128 | 0x7129 | 0x712A | 0x712B | 0x712C)
+}
+
+/// `0x0074BD70`: the device id is one of `0x7248..=0x724D`, `0x724F`, `0x7243`, `0x7245..=0x7247`,
+/// `0x7268..=0x726D`, `0x726F`, `0x7263`, `0x7265..=0x7267`.
+pub fn ati_low_0074bd70(device: u32) -> bool {
+    matches!(
+        device,
+        0x7248 | 0x7249 | 0x724A | 0x724B | 0x724C | 0x724D | 0x724F | 0x7243 | 0x7245 | 0x7246 | 0x7247 | 0x7268 | 0x7269 | 0x726A | 0x726B | 0x726C | 0x726D | 0x726F | 0x7263 | 0x7265 | 0x7266 | 0x7267
+    )
+}
+
+/// `0x0074BE30`: the device id is `0x7280`, `0x7240`, `0x7244`, `0x72A0`, `0x7260` or `0x7264`.
+pub fn ati_low_0074be30(device: u32) -> bool {
+    matches!(device, 0x7280 | 0x7240 | 0x7244 | 0x72A0 | 0x7260 | 0x7264)
+}
+
+/// `0x0074BE70`: the device id is `0x71DA` or `0x71FA`.
+pub fn ati_low_0074be70(device: u32) -> bool {
+    matches!(device, 0x71DA | 0x71FA)
+}
+
+/// `0x0074BE90`: the device id is `0x71D5`, `0x71DE` or `0x71D6`.
+pub fn ati_low_0074be90(device: u32) -> bool {
+    matches!(device, 0x71D5 | 0x71DE | 0x71D6)
+}
+
+/// `0x0074BEC0`: the device id is one of `0x71C0`, `0x71C2`, `0x7140`, `0x71CD`, `0x7181`, `0x71E0`,
+/// `0x71E2`, `0x7160`, `0x71ED`, `0x71A1`.
+pub fn ati_low_0074bec0(device: u32) -> bool {
+    matches!(device, 0x71C0 | 0x71C2 | 0x7140 | 0x71CD | 0x7181 | 0x71E0 | 0x71E2 | 0x7160 | 0x71ED | 0x71A1)
+}
+
+/// `0x0074BF20`: the device id is one of `0x71C6`, `0x7291`, `0x7293`, `0x71C1`, `0x71C7`, `0x71E6`,
+/// `0x72B1`, `0x72B3`, `0x71E1`, `0x71E7`.
+pub fn ati_low_0074bf20(device: u32) -> bool {
+    matches!(device, 0x71C6 | 0x7291 | 0x7293 | 0x71C1 | 0x71C7 | 0x71E6 | 0x72B1 | 0x72B3 | 0x71E1 | 0x71E7)
+}
+
+/// `0x0074BF80`: the device id is `0x71CE` or `0x71EE`.
+pub fn ati_low_0074bf80(device: u32) -> bool {
+    matches!(device, 0x71CE | 0x71EE)
+}
+
+/// `0x0074BFA0`: the device id is `0x719F`, `0x7147`, `0x715F`, `0x7167` or `0x717F`.
+pub fn ati_low_0074bfa0(device: u32) -> bool {
+    matches!(device, 0x719F | 0x7147 | 0x715F | 0x7167 | 0x717F)
+}
+
+/// `0x0074BFE0`: the device id is `0x7193`, `0x7143`, `0x71B3` or `0x7163`.
+pub fn ati_low_0074bfe0(device: u32) -> bool {
+    matches!(device, 0x7193 | 0x7143 | 0x71B3 | 0x7163)
+}
+
+/// `0x0074C010`: the device id is `0x7186` or `0x718D`.
+pub fn ati_low_0074c010(device: u32) -> bool {
+    matches!(device, 0x7186 | 0x718D)
+}
+
+/// `0x0074C030`: the device id is `0x7149..=0x714C`.
+pub fn ati_low_0074c030(device: u32) -> bool {
+    matches!(device, 0x7149..=0x714C)
+}
+
+/// `0x0074C060`: the device id is `0x718B`, `0x718C` or `0x7196`.
+pub fn ati_low_0074c060(device: u32) -> bool {
+    matches!(device, 0x718B | 0x718C | 0x7196)
+}
+
+/// `0x0074C090`: the device id is one of `0x7146`, `0x7166`, `0x7142`, `0x7180`, `0x7183`, `0x7187`,
+/// `0x7162`, `0x71A0`, `0x71A3`, `0x71A7`.
+pub fn ati_low_0074c090(device: u32) -> bool {
+    matches!(device, 0x7146 | 0x7166 | 0x7142 | 0x7180 | 0x7183 | 0x7187 | 0x7162 | 0x71A0 | 0x71A3 | 0x71A7)
+}
+
+/// `0x0074C0F0`: the device id is one of `0x714E`, `0x715E`, `0x714D`, `0x71C3`, `0x718F`, `0x716E`,
+/// `0x717E`, `0x716D`, `0x71E3`, `0x71AF`.
+pub fn ati_low_0074c0f0(device: u32) -> bool {
+    matches!(device, 0x714E | 0x715E | 0x714D | 0x71C3 | 0x718F | 0x716E | 0x717E | 0x716D | 0x71E3 | 0x71AF)
+}
+
+/// `0x00754800`, the comparison `0x00754850`'s list is sorted by (a `qsort` callback on two packed
+/// modes): the `hi` word first, then the `lo` word, both unsigned; 1 when `a` is above `b`, -1 below, 0 equal.
+pub fn compare_modes(a: Mode, b: Mode) -> i32 {
+    if a.hi < b.hi {
+        -1
+    } else if a.hi > b.hi {
+        1
+    } else if a.lo < b.lo {
+        -1
+    } else if a.lo > b.lo {
+        1
+    } else {
+        0
+    }
+}
+
+/// The text `GetPrivateProfileStringA` gives back when `[section] key` is there, cut to the 0x80-byte
+/// buffer `0x74BAF9` passes (127 characters and the terminator); `default` when it is not.
+fn profile_string(vz_wad: &str, section: &str, key: &str, default: &str) -> Result<String, String> {
+    let mut text = crate::ini::string(vz_wad, section, key)?.unwrap_or_else(|| default.to_string());
+    text.truncate(0x7F);
+    Ok(text)
+}
+
+/// `0x0074BB50` (47 callers; the section is its argument, the key `EDI`, the value `ESI`): make `[section] key` of
+/// `Mercs2.ini` read `value` as an integer. It reads the key with the default `value + 1`
+/// (`GetPrivateProfileIntA`, `0x74BB63`); when what it reads differs from `value` it writes `value`
+/// back as `%i` (`0x00BD3B38`, `WritePrivateProfileStringA`, `0x74BB8C`), so a key that is missing, or
+/// holds another number, is set.
+pub fn ini_set_int(vz_wad: &str, section: &str, key: &str, value: u32) -> Result<(), String> {
+    let read = crate::ini::int(vz_wad, section, key)?.map_or(value.wrapping_add(1), |v| v as u32);
+    if read != value {
+        crate::ini::write(vz_wad, &[(section, key, (value as i32).to_string())])?;
+    }
+    Ok(())
+}
+
+/// `0x0074BA96` (the body of the string writer entered at `0x00563C74`): make `[section] key` of
+/// `Mercs2.ini` read `value`. It reads the key into a 0x80-byte buffer with the default `value` followed
+/// by `"_test"` (`0x00BD3B30`, so a missing key never reads back equal), compares the text read with
+/// `value` byte by byte, and when they differ writes `value` (`WritePrivateProfileStringA`, `0x74BB39`).
+pub fn ini_set_string(vz_wad: &str, section: &str, key: &str, value: &str) -> Result<(), String> {
+    let default = format!("{value}_test");
+    let read = profile_string(vz_wad, section, key, &default)?;
+    if read != value {
+        crate::ini::write(vz_wad, &[(section, key, value.to_string())])?;
+    }
+    Ok(())
+}
 
 fn volume(category: &'static str, value: i32) -> Effect {
     Effect::CategoryVolume { category, volume: value as f32 * 0.01 }
