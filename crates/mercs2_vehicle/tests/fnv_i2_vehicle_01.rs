@@ -72,9 +72,10 @@ use support::{f32_at, load, returned, same_f32, same_word, snan_row};
 
 /// `0x717040`, `camera::chase_distance`: the exe's inputs are the camera in esi (`+0x648`, `+0x670`, `+0x674`, `+0x6B8`), the
 /// physics actor in ecx (or none), the byte at `0xDFBD75` and, behind the actor's vtable `+0x4C` (a stub that answers the
-/// address of the case's velocity), the velocity; its result is xmm0. Every row that carries no emulator mark is compared
-/// (the rows the vectors file marks as an SSE operation on two NaNs of different payload are the emulator's, not the
-/// processor's, and are counted out), and the exe's call of the vtable slot is compared with the port's call of its closure.
+/// address of the case's velocity), and the velocity; its result is xmm0. Every one of the 157 rows is compared, the row the
+/// vectors file marks `sse-two-nans` (case 36, `0xFFC00001 + 0x7FA00001` at `0x717119`) included: the brief's two NaN
+/// allowances do not cover it, and the first-NaN-operand answer the emulator gives is the processor's (Intel SDM table 4-7:
+/// SSE keeps the first source operand, quieted). The exe's call of the vtable slot is compared with the port's call of its closure.
 #[test]
 fn fn_00717040_chase_distance() {
     use mercs2_vehicle::camera::chase_distance;
@@ -84,9 +85,6 @@ fn fn_00717040_chase_distance() {
     let mut compared = 0;
     let mut called = 0;
     for c in ok {
-        if !v.is_evidence(c.index) {
-            continue;
-        }
         let actor_present = !c.inputs[0].is_empty();
         let suppressed = c.inputs[3][0] != 0;
         let velocity = [f32_at(c, 4, 0), f32_at(c, 4, 4), f32_at(c, 4, 8)];
@@ -116,7 +114,7 @@ fn fn_00717040_chase_distance() {
         );
         compared += 1;
     }
-    assert!(compared >= 150, "{compared} rows compared");
+    assert_eq!(compared, 157, "rows compared");
     assert!(called >= 30, "{called} calls of the slot");
 }
 
