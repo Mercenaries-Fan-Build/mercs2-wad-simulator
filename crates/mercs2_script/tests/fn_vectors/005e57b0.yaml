@@ -1,0 +1,64 @@
+# FUN_005E57B0 (pc-v10, 0x5E57B0..0x5E57D7, 39 bytes): the Lua binding `Sys.RealTimeStamp` (luareg 0x00B98A78 Sys #37).
+# Porter's spec, signed by hand from the disassembly (mcp__corpus__ghidra_disassemble, image pc-v10).
+#
+# The same body as 0x5E5780 (`Sys.MainTimeStamp`; its spec comments describe the lua_newuserdata call 0x85E100 and the fake
+# lua_State) with the counter [0xDCBAE8] (the frame clock's ticks) in place of [0xDCBAD4]:
+#   0x5E57B4  push 8; eax = L; call 0x85E100 (lua_newuserdata, run as code); pushes the userdata, eax = data address
+#   0x5E57BE  eax != 0: [eax+4] = 0xDCBAE8 (the counter's address), [eax] = [0xDCBAE8] (its value)
+#   0x5E57D1  eax = 1; ret
+#
+# Branches and the cases that reach them:
+#   B1 the userdata exists: the two words written                    every case
+#   B2 eax == 0 (allocation failed): NOT reached; the bump allocator does not fail while the pool has room.
+function: 0x005e57b0
+name: fn_005e57b0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:3"}
+args:
+  - name: L
+    kind: in
+    size: 0x50
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: g, offset: 0x10, kind: ptr, to: gs}
+      - {name: ci, offset: 0x14, kind: ptr, to: cib}
+      - {name: base_ci, offset: 0x28, kind: ptr, to: cib}
+  - name: cib
+    kind: heap
+    size: 0x20
+  - name: stk
+    kind: heap
+    size: 0x40
+  - name: main
+    kind: heap
+    size: 0x20
+  - name: gs
+    kind: heap
+    size: 0x80
+    fields:
+      - {name: frealloc, offset: 0xC, kind: int, default: 0x0084AC20, edges: none}
+      - {name: thr, offset: 0x40, kind: int, default: 0x100000, edges: none}
+      - {name: used, offset: 0x44, kind: int, default: 0, edges: none}
+      - {name: white, offset: 0x14, kind: u8, default: 1, edges: none}
+      - {name: mainthread, offset: 0x64, kind: ptr, to: main}
+  - {name: clk, kind: global, address: 0x00DCBAE8, size: 4, fields: [{name: n, offset: 0, kind: int}]}
+capture: [eax, "out:L", "out:stk", "mem:0x0C000000:0x20", "out:main"]
+cases:
+  - {}
+  - {clk: {n: 1}}
+  - {clk: {n: -1}}
+  - {clk: {n: 3000}}
+  - {clk: {n: 16777217}}
+  - {clk: {n: 2147483647}}
+  - {clk: {n: -2147483648}}
+  - {clk: {n: 305419896}}
+  - {clk: {n: 65535}}
+  - {clk: {n: 65536}}
+  - {clk: {n: 16777216}}
+  - {clk: {n: 16777215}}
