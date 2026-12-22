@@ -456,7 +456,8 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         ("SetSystemPause", 0x005E3DF0),
         ("SetPauseFilter", 0x005E3E70),
         ("RegisterReadyCallback", 0x005E3EE0),
-        ("OverrideUserMusic", 0x005E4180),
+        // `0x005E4180` calls `[0x19C6170]`'s vtable slot `+0x44` (`0xBE1D8C` holds `0x6C8210`, a lone `ret`) and returns no value.
+        ("OverrideUserMusic", NOP),
         // `0x005E41C0` calls `[0x19C6170]`'s vtable slot `+0x48` (`0xBE1D90` holds `0x6C8210`, a lone `ret`) and returns no value.
         ("RestoreUserMusic", NOP),
         ("_SummonEd", NOP),
