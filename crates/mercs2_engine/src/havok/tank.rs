@@ -451,6 +451,20 @@ impl TankActor {
         c
     }
 
+    /// `0x455210(ecx = actor; a, b)` (`ret 8`, slot 10 of [`TANK_ACTOR`], `0xBAA498`): the velocity of the body's material at the
+    /// end point of probe slot `a + 2·b` (`0x455230`–`0x455246`, the slot's `+0x18`; the point velocity `0x412710`,
+    /// [`mercs2_physics::hkp::motion::Motion::point_velocity`]) along the body's third rotation column (`+0x100`), summed as
+    /// (z·c.z + y·c.y) + x·c.x in SSE. 0.0 for an actor without a body (`+0x18` null, `0x455221`). A slot outside the six
+    /// probes is read by the exe from the actor's other words; here it is an error.
+    pub fn probe_point_speed(&self, body: Option<&mercs2_physics::hkp::motion::Motion>, a: i32, b: i32) -> Result<f32, String> {
+        let Some(m) = body else { return Ok(0.0) };
+        let k = a.wrapping_add(b.wrapping_mul(2));
+        let probe = usize::try_from(k).ok().and_then(|k| self.probes.get(k)).ok_or_else(|| format!("tank probe slot {a} + 2·{b}: the exe reads the actor's words past the six probes (0x455230), which the port does not hold"))?;
+        let v = m.point_velocity([probe.end[0], probe.end[1], probe.end[2], 0.0]);
+        let c = col(m, 2);
+        Ok(add(add(mul(v[2], c[2]), mul(v[1], c[1])), mul(v[0], c[0])))
+    }
+
     /// The probes on the ground (`+0x50`), counted in slot order.
     pub fn contacts(&self) -> i32 {
         self.probes.iter().filter(|p| p.contact).count() as i32
