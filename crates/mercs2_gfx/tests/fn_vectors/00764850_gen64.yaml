@@ -1,0 +1,43 @@
+# GASMath pow with any exponent, at the control word of the movie's Advance (0x037F). The layout and the reads are
+# those of `00764850_sq64.yaml`. The explicit cases are the ones the C standard and old runtimes answer differently.
+function: 0x00764850
+name: fn_00764850_pow_general_64
+convention: cdecl
+fpu_cw: 0x037F
+args:
+  - {name: call, kind: in, size: 0x24, fields: [{name: result, offset: 4, kind: ptr, to: ret}, {name: env, offset: 0x18, kind: ptr, to: env}, {name: first, offset: 0x20, kind: int, default: 1, min: 1, max: 1, edges: none}]}
+  - {name: ret, kind: heap, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 0, min: 0, max: 0, edges: none}]}
+  - {name: env, kind: heap, size: 0x20, fields: [{name: top, offset: 8, kind: ptr, to: page, at: 16}, {name: start, offset: 0xc, kind: ptr, to: page}, {name: table, offset: 0x18, kind: ptr, to: table}, {name: pages, offset: 0x1c, kind: int, default: 1, min: 1, max: 1, edges: none}]}
+  - {name: table, kind: heap, size: 4, fields: [{name: p0, offset: 0, kind: ptr, to: page}]}
+  - {name: page, kind: heap, size: 32, fields: [{name: ty, offset: 0, kind: u8, default: 3, min: 3, max: 3, edges: none}, {name: y, offset: 8, kind: f64, min: -8.0, max: 8.0}, {name: tx, offset: 16, kind: u8, default: 3, min: 3, max: 3, edges: none}, {name: x, offset: 24, kind: f64, min: -100.0, max: 100.0}]}
+capture: ["out:ret"]
+cases:
+  - {page: {x: 1.0, y: "nan"}}
+  - {page: {x: "0x7ff8000000000001", y: "0x7ff8000000000002"}}
+  - {page: {x: "0xfff8000000000003", y: "0x7ff8000000000004"}}
+  - {page: {x: "nan", y: 0.0}}
+  - {page: {x: "nan", y: 2.0}}
+  - {page: {x: 1.0, y: "inf"}}
+  - {page: {x: 1.0, y: "-inf"}}
+  - {page: {x: -1.0, y: "inf"}}
+  - {page: {x: -1.0, y: "-inf"}}
+  - {page: {x: 0.5, y: "inf"}}
+  - {page: {x: 2.0, y: "-inf"}}
+  - {page: {x: -8.0, y: 0.5}}
+  - {page: {x: -2.0, y: 3.0}}
+  - {page: {x: -2.0, y: 2.0}}
+  - {page: {x: 0.0, y: -1.0}}
+  - {page: {x: "-0", y: -1.0}}
+  - {page: {x: "-0", y: -2.0}}
+  - {page: {x: "inf", y: 0.5}}
+  - {page: {x: "-inf", y: 3.0}}
+  - {page: {x: "-inf", y: -3.0}}
+  - {page: {x: 10.0, y: 400.0}}
+  - {page: {x: 10.0, y: -400.0}}
+  - {page: {x: 2.0, y: -1074.0}}
+  - {page: {x: 2.0, y: 0.5}}
+  - {page: {x: 3.0, y: 0.3333333333333333}}
+generate: {seed: 6, count: 1200, edges: true}
+libraries: [msvcr80.dll]
+imports: auto
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
