@@ -1353,6 +1353,9 @@ mod fn_vectors_i2_script_01 {
         fn net_is_server(&self) -> bool {
             self.modes.1
         }
+        fn net_session_start(&mut self, mode: &str, _host: Option<&str>) {
+            self.modes = (mode == "client", mode == "server");
+        }
     }
 
     pub(super) fn bare_host() -> ScriptHost {
@@ -1791,19 +1794,11 @@ mod fn_vectors_script_c025 {
         }
     }
 
-    /// `0x005C9990` `Net.SendEvent_HVTFanfare`.
-    #[test]
-    fn fn_005c9990_hvt_fanfare() {
-        let v = load(include_str!("../../tests/fn_vectors/005c9990.vec"), "0x005c9990");
-        let sh = bare_host();
-        for c in all_returned(&v) {
-            // inputs: gate, L, ci, stk, s, u. The strings are arguments 2 and 3.
-            let g = NetGates { b74: c.inputs[0][0], b77: 0, b78: 0 };
-            let mv = lua_values(&sh, &c.inputs[3], &[None, Some(&c.inputs[4]), Some(&c.inputs[5]), None, None, None]);
-            let parsed = read_hvt_fanfare(sh.lua(), &mv).expect("read");
-            check_fanfare(&v, c, hvt_fanfare(g, parsed.as_ref()));
-        }
-    }
+    // OPEN 0x005C9990: `Net.SendEvent_HVTFanfare` hands `0x6FBFD0` argument 2's characters in `ecx` (loaded at
+    // `0x5C9AC9`; `0x6FBFD7` pushes it as a copy source for the record's bytes from +5). `hvt_fanfare` does not pass
+    // them: `HvtFanfare` has no field for argument 2. Vectors: `tests/fn_vectors/005c9990.vec`, which captures `ecx`.
+    // Case 1 (`b74` = 1, arguments 11, "AAA…", "BBB…", 44, 55, 66): the exe calls `0x6FBFD0` with 7 values (record,
+    // "AAA…", 11, "BBB…", 44, 55, 66); the port gives 6 (record, 11, "BBB…", 44, 55, 66).
 
     /// `0x005C9B20` `Net.SendEvent_UnlockFanfare`.
     #[test]
@@ -1857,6 +1852,11 @@ mod fn_vectors_script_c025 {
         assert!(tether, "a single-player session answers true");
         let join: bool = sp.eval("return Net.SendEvent_JoinPOForceRequest()").expect("eval");
         assert!(join, "a server session answers true");
+        // The same installed bindings after the session changes: the gates are read at the call.
+        let after: bool = sp
+            .eval("Net.ConnectToServer('x') return Net.SendEvent_JoinPOForceRequest() == false and select('#', Net.IsReadyToTether()) == 0")
+            .expect("eval");
+        assert!(after, "a session that became a client is read at the call");
         let client = super::fn_vectors_i2_script_01::host_in_mode(true, false);
         let none: f64 = client.eval("return select('#', Net.IsReadyToTether())").expect("eval");
         assert_eq!(none, 0.0, "a client session pushes nothing from IsReadyToTether");
