@@ -168,3 +168,60 @@ mod tests {
         assert_eq!(l.entries().iter().map(|x| x.guid).collect::<Vec<_>>(), [1, 4, 3], "a negative post is the tracked minimum, entry 1");
     }
 }
+
+/// The exe's bytes of `FUN_005FF9A0` (`HitSoundList::post`) against `HitSoundList::post`, from `tests/fn_vectors/005ff9a0.yaml`.
+/// In this file because the list's state is private: the vectors set its count, entries, minimum and index directly.
+#[cfg(test)]
+mod fn_vectors {
+    use super::{HitSoundList, SlotEntry};
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    #[test]
+    fn fn_005ff9a0_post() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/005ff9a0.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x005ff9a0"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert!(v.cases.iter().all(|c| c.end == End::Returned), "every row returned");
+        assert_eq!(v.cases.len(), 446);
+        for c in &v.cases {
+            let this = &c.inputs[0];
+            let count = word(this, 0) as usize;
+            let entries = (0..count)
+                .map(|i| SlotEntry {
+                    guid: word(this, 4 + 16 * i),
+                    word: word(this, 8 + 16 * i),
+                    first: f32::from_bits(word(this, 12 + 16 * i)),
+                    second: f32::from_bits(word(this, 16 + 16 * i)),
+                    at: [0.0; 3],
+                })
+                .collect();
+            let mut l = HitSoundList { entries, min: f32::from_bits(word(this, 0x34)), min_index: word(this, 0x38) as usize };
+            l.post(SlotEntry {
+                guid: word(&c.inputs[1], 0),
+                word: word(&c.inputs[2], 0),
+                first: f32::from_bits(word(&c.inputs[3], 0)),
+                second: f32::from_bits(word(&c.inputs[4], 0)),
+                at: [0.0; 3],
+            });
+            let mut want = this.clone();
+            want[0..4].copy_from_slice(&(l.entries.len() as u32).to_le_bytes());
+            for (i, s) in l.entries.iter().enumerate() {
+                let o = 4 + 16 * i;
+                want[o..o + 4].copy_from_slice(&s.guid.to_le_bytes());
+                want[o + 4..o + 8].copy_from_slice(&s.word.to_le_bytes());
+                want[o + 8..o + 12].copy_from_slice(&s.first.to_bits().to_le_bytes());
+                want[o + 12..o + 16].copy_from_slice(&s.second.to_bits().to_le_bytes());
+            }
+            want[0x34..0x38].copy_from_slice(&l.min.to_bits().to_le_bytes());
+            want[0x38..0x3C].copy_from_slice(&(l.min_index as u32).to_le_bytes());
+            assert_eq!(c.outputs[0], want, "case {}", c.index);
+        }
+    }
+}
