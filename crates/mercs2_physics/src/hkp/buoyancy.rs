@@ -723,3 +723,74 @@ mod fn_vectors_p2_physics_5 {
         exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
     }
 }
+
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// The image the vectors were recorded from (`game-files/canonical/dumps/mercs2_unpacked.exe`).
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// `0x458FF0` (flood), tested-agrees. The exe (fastcall, the object in edx, `dt` in xmm6) adds dt to the timer at
+    /// +0x2B8; when sink (+0x2B4) <= timer it sorts the records by their world y (+0x4C + 0x50 i) and floods them from the
+    /// first whose flood (+0x44 + 0x50 i) is not 1.0. The port's `flood` runs on the same object (n in 1..8, the caller's
+    /// gate; the records' flood and world y; the fraction average, sink, flood rate and falloff). Compared bit for bit on
+    /// every returned row: the timer word, the eight record flood words, and every other object word against its input
+    /// (the exe writes no other word). The sNaN rule applies on rows with a signalling input; the invalid-operation pair
+    /// is the one the brief allows (exe 0xFFC00000, port 0x7FC00000).
+    #[test]
+    fn fn_00458ff0_flood() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/458ff0.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00458ff0"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len()), (201, 201), "every row returns");
+        let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().expect("four bytes"));
+        let is_nan = |x: u32| (x & 0x7F80_0000) == 0x7F80_0000 && (x & 0x007F_FFFF) != 0;
+        let (mut flooding, mut waiting) = (0, 0);
+        for c in ok {
+            let (obj, dt_in) = (&c.inputs[0], &c.inputs[1]);
+            let dt = f32::from_bits(word(dt_in, 0));
+            let mut action = BuoyancyAction::new();
+            action.n = word(obj, 0x2A8) as i32;
+            for i in 0..RECORDS {
+                let (flood, world_y) = (f32::from_bits(word(obj, 0x44 + 0x50 * i)), f32::from_bits(word(obj, 0x4C + 0x50 * i)));
+                action.records[i] = Record { flood, world: [0.0, world_y, 0.0], ..Record::ZERO };
+            }
+            action.fraction_average = f32::from_bits(word(obj, 0x2B0));
+            action.sink_time = f32::from_bits(word(obj, 0x2B4));
+            action.timer = f32::from_bits(word(obj, 0x2B8));
+            action.flood_rate = f32::from_bits(word(obj, 0x2BC));
+            action.flood_falloff = f32::from_bits(word(obj, 0x2C0));
+            // The floats the exe reads: dt, the timer, sink, the fraction average, the rate, falloff and the records' words.
+            let mut float_words = vec![word(dt_in, 0), word(obj, 0x2B0), word(obj, 0x2B4), word(obj, 0x2B8), word(obj, 0x2BC), word(obj, 0x2C0)];
+            float_words.extend((0..RECORDS).flat_map(|i| [word(obj, 0x44 + 0x50 * i), word(obj, 0x4C + 0x50 * i)]));
+            let snan = float_words.iter().any(|&x| is_nan(x) && (x & 0x0040_0000) == 0);
+            let norm = |x: u32| if snan && is_nan(x) { x | 0x0040_0000 } else { x };
+            let same = |port: u32, exe: u32| norm(port) == norm(exe) || (norm(exe) == 0xFFC0_0000 && norm(port) == 0x7FC0_0000);
+
+            let exe_out = &c.outputs[0];
+            // The rows that reach the flood pass: sink <= timer after the add (the exe's `fcomp` at 0x458FF0 + 0x14).
+            let fires = dt + action.timer >= action.sink_time;
+            action.flood(dt);
+            assert!(same(action.timer.to_bits(), word(exe_out, 0x2B8)), "case {}: the timer: port {:#010x}, exe {:#010x}", c.index, action.timer.to_bits(), word(exe_out, 0x2B8));
+            for i in 0..RECORDS {
+                let (port, exe) = (action.records[i].flood.to_bits(), word(exe_out, 0x44 + 0x50 * i));
+                assert!(same(port, exe), "case {}: record {i} flood: port {port:#010x}, exe {exe:#010x}", c.index);
+            }
+            for at in (0..0x690).step_by(4) {
+                if at == 0x2B8 || (0..RECORDS).any(|i| at == 0x44 + 0x50 * i) {
+                    continue;
+                }
+                assert_eq!(word(exe_out, at), word(obj, at), "case {}: the word at +{at:#x} is not written by the exe", c.index);
+            }
+            if fires {
+                flooding += 1;
+            } else {
+                waiting += 1;
+            }
+        }
+        assert!(flooding > 0 && waiting > 0, "rows that flood ({flooding}) and rows that wait ({waiting}) both occur");
+    }
+}
