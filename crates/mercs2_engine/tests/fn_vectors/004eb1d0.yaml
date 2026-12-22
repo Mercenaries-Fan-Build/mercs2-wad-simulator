@@ -1,0 +1,24 @@
+# 0x004EB1D0 (thiscall, ecx = the atmosphere-regions object, plain `ret`): the object's constructor body.
+# Reads: ecx only (writes through it); the f32 [0xB9B664] = 1.0 (bytes 0000803f, read below).
+# Writes: [ecx+0x10] = [0xB9B664] (the blend duration, 1.0), [ecx+0x14] = 0.0 (elapsed), [ecx+0x18] = [ecx+0x19] = [ecx+0x1A] = 0
+# (bytes: interpolating, restore-pending, immediate), [ecx+0x1C] = [ecx+0x20] = 0 (current region key, setting name), the dwords
+# [0xED3B04] and [0xED3B00] = 0, memset(0xED3A00, 0, 0x100), memset(0xED3900, 0, 0x100), [0xED2AFC] = 0, qwords [0xED2AEC] and
+# [0xED2AF4] = 0 (the five effect handles 0x4EC8B0 keeps), [ecx] = 0x00BB13DC (the vtable).
+# Every instruction runs on every row (no branch). The object's other bytes (+0x4..+0xF) are not written.
+function: 0x004EB1D0
+name: fn_004eb1d0
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+poke: [{address: 0x00b9b664, bytes: "0000803f"}]
+args:
+  - {name: ecx, kind: this, size: 0x30}
+  - {name: g_a00, kind: global, address: 0x00ed3a00, size: 0x100}
+  - {name: g_900, kind: global, address: 0x00ed3900, size: 0x100}
+  - {name: g_b00, kind: global, address: 0x00ed3b00, size: 8}
+  - {name: g_aec, kind: global, address: 0x00ed2aec, size: 20}
+capture: ["out:ecx", "mem:0x00ed3a00:256", "mem:0x00ed3900:256", "mem:0x00ed3b00:8", "mem:0x00ed2aec:20"]
+cases:
+  - {}
+generate: {seed: 4, count: 30, edges: true}
