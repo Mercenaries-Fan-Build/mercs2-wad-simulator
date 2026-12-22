@@ -34,7 +34,8 @@ args:
       - {name: stacksize, offset: 0x2c, kind: int, default: 100, edges: none}
   - {name: ci, kind: heap, size: 0x20, fields: [{name: frame_top, offset: 8, kind: int, default: 0, edges: none}]}
   - {name: stk, kind: heap, size: 0x200}
-capture: [eax, "out:L", "out:ci", calls]
+# Only EAX is captured: the frame top the call raises (ci+8) and the recorded growth call have no counterpart the Lua API shows.
+capture: [eax]
 cases:
   - {n: 0}
   - {n: 1}
