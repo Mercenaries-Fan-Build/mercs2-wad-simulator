@@ -37,8 +37,12 @@ pub enum CallbackSlot {
     Boundary(u8),
     /// `SetSurvivalModeCallback`, per player slot.
     SurvivalMode(u8),
-    /// `SetPDAMapModeCallback`, per player slot.
+    /// `SetPDAMapModeCallback(owner, true, ...)`, per player slot: `[[player+0x1A8]+0x38]`, the end of targeting
+    /// (`FUN_005DB1E0` `0x5DB1E0`; fired by `FUN_006A9150` with its flag 1).
     PdaMapMode(u8),
+    /// `SetPDAMapModeCallback(owner, false, ...)`, per player slot: `[[player+0x1A8]+0x30]`, the satellite update
+    /// (`FUN_005DB1E0`; fired by `FUN_006A9150` with its flag 0).
+    PdaMapModeUpdate(u8),
     /// `SetPDAMapModeCancelCallback`, per player slot.
     PdaMapModeCancel(u8),
     /// `SetSatelliteScanCallbacks`, per player slot.
