@@ -1,0 +1,73 @@
+# FUN_005E4200 (pc-v10, 0x5E4200..0x5E4232, 50 bytes): the Lua binding `Sound.StopAndFlushAllSounds` (luareg 0x00B98C98 Sound #84).
+# Porter's spec, signed by hand from the disassembly (mcp__corpus__ghidra_disassemble, image pc-v10).
+#
+# Convention: cdecl. The lua_State argument is never read. `ret` pops 0.
+#
+# PROVEN from the disassembly:
+#   0x5E4200  [0xDF67F4] == 0 (a byte: the audio system is running): `xor eax,eax; ret`, nothing else.
+#   0x5E4209  eax = [0x1175F7C]; fldz; push 1; push ecx (the float's slot); ecx = [eax + 0x5C]; fstp [esp] (0.0f); push ecx;
+#             call 0x6034B0 (three stack arguments: [[0x1175F7C]+0x5C], 0.0f, 1; the callee pops them: stdcall).
+#   0x5E421F  edx = [0x11763FC]; eax = [edx + 4]; push 1; call 0x82FBF0 (eax a register argument, one stack argument: stdcall).
+#   0x5E422F  eax = 0; ret : no value returned.
+#
+# 0x6034B0 and 0x82FBF0 are the audio engine's category stop and flush: the stubs `stop_category` and `flush` record their arguments.
+#
+# Branches and the cases that reach them:
+#   B1 [0xDF67F4] == 0: nothing called, no value               cases flag 0
+#   B2 [0xDF67F4] != 0: the two calls, in this order            cases flag 1, 0xFF, 2 (every non-zero byte)
+function: 0x005e4200
+name: fn_005e4200
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: stop_category
+    convention: stdcall
+    args: [{name: category}, {name: fade}, {name: flush}]
+    returns: 0
+    at: 0x006034B0
+  - name: flush
+    convention: stdcall
+    args: [{name: object, reg: eax}, {name: wait}]
+    returns: 0
+    at: 0x0082FBF0
+args:
+  - name: L
+    kind: int
+    default: 0
+  - name: audio
+    kind: heap
+    size: 0x80
+    fields:
+      - {name: category, offset: 0x5C, kind: int, default: 0x12345678, edges: none}
+  - name: other
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: object, offset: 4, kind: int, default: 0x0BADCAFE, edges: none}
+  - name: running
+    kind: global
+    address: 0x00DF67F4
+    size: 4
+    fields:
+      - {name: flag, offset: 0, kind: u8, default: 0, edges: none}
+  - name: audiop
+    kind: global
+    address: 0x01175F7C
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: ptr, to: audio}
+  - name: otherp
+    kind: global
+    address: 0x011763FC
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: ptr, to: other}
+capture: [eax, calls]
+cases:
+  - {}
+  - {running: {flag: 1}}
+  - {running: {flag: 2}}
+  - {running: {flag: 0x80}}
+  - {running: {flag: 0xFF}}
+  - {running: {flag: 1}, audio: {category: 0}}
+  - {running: {flag: 1}, audio: {category: -1}}
