@@ -1,0 +1,41 @@
+name: "SonarAnim step: sort the drawn blips with the C runtime's qsort, grow them, spawn on the timer, drop those past max or under min (FUN_0061F0C0)"
+function: 0x0061f0c0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+# The exe (357 bytes at 0x61F0C0): ECX = the node, dt at [ESP+4] (RET 4).
+#   +0x18 total (int), +0x1C visible (int, <= 8), +0x20 min, +0x24 max, +0x28 delay, +0x34 grow, +0x50 timer,
+#   +0x54 spawned (int), +0x58 count (int), +0x5C..+0x78 the eight blips.
+#   0x61F0C3..0x61F0E0: count >= 2: qsort(+0x5C, count, 4, 0x61F3F0) through [0xB0531C] (the C runtime's qsort, run here as the
+#   dump's msvcr80 code, calling back into the comparator 0x61F3F0).
+#   0x61F0F0..0x61F10D: each of count blips += grow * dt.
+#   0x61F10F: spawned < total: timer -= dt (0x61F11B); 0 > timer (0x61F127, JBE skips on NaN): spawned += 1, timer = delay
+#   (0x61F135, FLD/FSTP); count >= visible: grow > 0 shifts +0x60..+0x7B down onto +0x5C; count -= 1 (0x61F149..0x61F17A);
+#   grow < 0 or NaN (JC 0x61F185): blip[count] = max (+0x24) else min (+0x20) (0x61F18D / 0x61F199); count += 1; count >= 2: qsort.
+#   0x61F1BA: count > 0: while blip[0] > max (JBE exits on NaN): shift, count -= 1, while count > 0 (0x61F1D0..0x61F205);
+#   then while count > 0 and min > blip[count-1] (JBE exits on NaN): count -= 1 (0x61F20D..0x61F224).
+# Writes: the node's +0x50 (timer), +0x54, +0x58, and the blips +0x5C..+0x78. Inputs keep count within 0..8 and visible within
+# 1..8, as the constructor 0x61EF70 does (it caps visible at 8); visible 0 makes the exe write blip[-1] over its own count (the
+# port names that a retail defect and does not write it), so no row has it.
+args:
+  - {name: a, kind: this, size: 0x80, fields: [{name: total, offset: 0x18, kind: int, min: 0, max: 12, edges: bounded}, {name: visible, offset: 0x1C, kind: int, min: 1, max: 8, edges: bounded}, {name: min, offset: 0x20, kind: f32}, {name: max, offset: 0x24, kind: f32}, {name: delay, offset: 0x28, kind: f32}, {name: grow, offset: 0x34, kind: f32}, {name: timer, offset: 0x50, kind: f32}, {name: spawned, offset: 0x54, kind: int, min: 0, max: 12, edges: bounded}, {name: count, offset: 0x58, kind: int, min: 0, max: 8, edges: bounded}, {name: b0, offset: 0x5C, kind: f32}, {name: b1, offset: 0x60, kind: f32}, {name: b2, offset: 0x64, kind: f32}, {name: b3, offset: 0x68, kind: f32}, {name: b4, offset: 0x6C, kind: f32}, {name: b5, offset: 0x70, kind: f32}, {name: b6, offset: 0x74, kind: f32}, {name: b7, offset: 0x78, kind: f32}]}
+  - {name: dt, kind: f32}
+capture: ["out:a"]
+cases:
+  # unsorted blips, no spawn (spawned == total): sort, grow, drop none
+  - {a: {total: 3, visible: 4, min: 0.0, max: 10.0, delay: 0.5, grow: 1.0, timer: 0.3, spawned: 3, count: 4, b0: 2.0, b1: 5.0, b2: 1.0, b3: 4.0, b4: 0.0, b5: 0.0, b6: 0.0, b7: 0.0}, dt: 0.1}
+  # a spawn with room (count < visible), growing: min goes in, then sorted
+  - {a: {total: 5, visible: 4, min: 0.5, max: 10.0, delay: 0.5, grow: 1.0, timer: 0.05, spawned: 2, count: 2, b0: 2.0, b1: 5.0, b2: 0.0, b3: 0.0, b4: 0.0, b5: 0.0, b6: 0.0, b7: 0.0}, dt: 0.1}
+  # a spawn with the blips full, growing: the first is shifted out
+  - {a: {total: 5, visible: 3, min: 0.5, max: 10.0, delay: 0.5, grow: 1.0, timer: 0.05, spawned: 2, count: 3, b0: 2.0, b1: 5.0, b2: 7.0, b3: 0.0, b4: 0.0, b5: 0.0, b6: 0.0, b7: 0.0}, dt: 0.1}
+  # a spawn with the blips full, shrinking: no shift, the last is replaced by max
+  - {a: {total: 5, visible: 3, min: 0.5, max: 10.0, delay: 0.5, grow: -1.0, timer: 0.05, spawned: 2, count: 3, b0: 8.0, b1: 5.0, b2: 3.0, b3: 0.0, b4: 0.0, b5: 0.0, b6: 0.0, b7: 0.0}, dt: 0.1}
+  # blips past max are shifted out of the front
+  - {a: {total: 1, visible: 4, min: 0.0, max: 6.0, delay: 0.5, grow: 2.0, timer: 1.0, spawned: 1, count: 4, b0: 5.0, b1: 6.5, b2: 4.0, b3: 3.0, b4: 0.0, b5: 0.0, b6: 0.0, b7: 0.0}, dt: 0.5}
+  # blips under min are dropped from the back
+  - {a: {total: 1, visible: 4, min: 3.5, max: 60.0, delay: 0.5, grow: -2.0, timer: 1.0, spawned: 1, count: 4, b0: 9.0, b1: 6.0, b2: 4.0, b3: 3.0, b4: 0.0, b5: 0.0, b6: 0.0, b7: 0.0}, dt: 0.5}
+  # eight blips
+  - {a: {total: 8, visible: 8, min: 0.0, max: 100.0, delay: 0.5, grow: 1.0, timer: 1.0, spawned: 8, count: 8, b0: 8.0, b1: 7.0, b2: 6.0, b3: 5.0, b4: 4.0, b5: 3.0, b6: 2.0, b7: 1.0}, dt: 0.1}
+generate: {seed: 61, count: 400, edges: true}
