@@ -1,0 +1,24 @@
+name: placer people_lane, FUN_00500100 (the first lane whose type is 1, else -1)
+function: 0x00500100
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: edx = the LaneData row (`this`); [edx+0x10] = a pointer to the lanes (16 bytes each: the type dword is at +0 of
+#   lane i's 16 bytes, i = 0..3: lanes[i] at +0x00, +0x10, +0x20, +0x30 of the pointed block). Nothing else.
+# Writes nothing. Returns eax: the lowest i in 0..3 whose type dword is 1, else -1 (0x500138 OR EAX,-1). Ret pops 0.
+# Clobbers ecx, esi.
+# Branches: lane 0 type 1 -> returns 0 (0x500112 CMP [esi],eax; JZ 0x50013D); lane 1 -> 1 (0x500119 / 0x50013B);
+#   lane 2 -> 2 (0x500121 / 0x500141); lane 3 -> 3 (0x500129 / 0x500148); none -> -1 (0x500138).
+#   The generated edge case with one slot at 1 and the others at the default 2 reaches each of the four returns; the
+#   all-2 case (from the seeded draws, and the explicit cases) reaches -1; a type 1 in two lanes shows the lowest wins.
+args:
+  - {name: obj, kind: this, size: 20, reg: edx, fields: [{name: lanes, offset: 0x10, kind: ptr, to: lanes}]}
+  - {name: lanes, kind: heap, size: 64, fields: [{name: t0, offset: 0, kind: int, min: 0, max: 4, default: 2}, {name: t1, offset: 16, kind: int, min: 0, max: 4, default: 2}, {name: t2, offset: 32, kind: int, min: 0, max: 4, default: 2}, {name: t3, offset: 48, kind: int, min: 0, max: 4, default: 2}]}
+capture: [eax, this]
+cases:
+  - {lanes: {t0: 2, t1: 2, t2: 2, t3: 2}}
+  - {lanes: {t0: 1, t1: 1, t2: 1, t3: 1}}
+  - {lanes: {t0: 3, t1: 1, t2: 1, t3: 0}}
+  - {lanes: {t0: 0, t1: 0, t2: 1, t3: 1}}
+  - {lanes: {t0: 0, t1: 0, t2: 0, t3: 1}}
+generate: {seed: 11, count: 300, edges: true}
