@@ -446,3 +446,87 @@ fn fn_0050f5e0_set_drawn() {
         }
     }
 }
+
+/// `0x70A530`, `Shake::inherit` (`camera_shake.rs`): the new block takes the old one's 16 entries (each by `0x70A730`), the
+/// count, the six scalars and the 15 oscillators' `u` and `x`. Both blocks are decoded from the 1104-byte layout the exe copies
+/// (the spec's comment), the port's `inherit` runs on the decoded destination, and every field the exe writes is compared bit
+/// for bit with the captured block. The oscillators sit in the groups a, b, c in address order (5 each); the first word of each
+/// oscillator is not copied and not compared.
+#[test]
+fn fn_0070a530_shake_inherit() {
+    use mercs2_engine::camera_shake::{Oscillator, Shake, ShakeEntry};
+    let v = load(include_str!("fn_vectors/0070a530.vec"), "0x0070a530");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (200, 0));
+    let f = |b: &[u8], o: usize| f32::from_bits(word(b, o));
+    let entry = |b: &[u8], at: usize| ShakeEntry {
+        pos: [f(b, at), f(b, at + 4), f(b, at + 8)],
+        dur1: f(b, at + 0xC),
+        dur2: f(b, at + 0x10),
+        amp: f(b, at + 0x14),
+        key: word(b, at + 0x18),
+        flags: word(b, at + 0x1C),
+        out: [f(b, at + 0x20), f(b, at + 0x24), f(b, at + 0x28)],
+        t: f(b, at + 0x2C),
+        fade_in: f(b, at + 0x30),
+        age: f(b, at + 0x34),
+    };
+    let osc = |b: &[u8], i: usize| Oscillator { u: f(b, 0x39C + 12 * i + 4), x: f(b, 0x39C + 12 * i + 8) };
+    let decode = |b: &[u8]| {
+        let mut s = Shake::default();
+        for (i, e) in s.entries.iter_mut().enumerate() {
+            *e = entry(b, 0x38 * i);
+        }
+        s.count = word(b, 0x380) as i32;
+        s.max_out2 = f(b, 0x384);
+        s.max_out3 = f(b, 0x388);
+        s.aim_yaw = f(b, 0x38C);
+        s.aim_pitch = f(b, 0x390);
+        s.scale = f(b, 0x394);
+        s.scale2 = f(b, 0x398);
+        for i in 0..5 {
+            s.a[i] = osc(b, i);
+            s.b[i] = osc(b, 5 + i);
+            s.c[i] = osc(b, 10 + i);
+        }
+        s
+    };
+    const ENTRY_FLOATS: [usize; 12] = [0x0, 0x4, 0x8, 0xC, 0x10, 0x14, 0x20, 0x24, 0x28, 0x2C, 0x30, 0x34];
+    for c in ok {
+        let (dst_in, old_in) = (&c.inputs[0], &c.inputs[1]);
+        let mut dst = decode(dst_in);
+        dst.inherit(&decode(old_in));
+        let out = &c.outputs[0];
+        let mut floats = Vec::new();
+        for src in [dst_in, old_in] {
+            for i in 0..16 {
+                floats.extend(ENTRY_FLOATS.iter().map(|&o| word(src, 0x38 * i + o)));
+            }
+            floats.extend([0x384, 0x388, 0x38C, 0x390, 0x394, 0x398].iter().map(|&o| word(src, o)));
+            for i in 0..15 {
+                floats.push(word(src, 0x39C + 12 * i + 4));
+                floats.push(word(src, 0x39C + 12 * i + 8));
+            }
+        }
+        let snan = snan_row(&floats);
+        for (i, e) in dst.entries.iter().enumerate() {
+            let at = 0x38 * i;
+            let got = [(e.pos[0], 0x0), (e.pos[1], 0x4), (e.pos[2], 0x8), (e.dur1, 0xC), (e.dur2, 0x10), (e.amp, 0x14), (e.out[0], 0x20), (e.out[1], 0x24), (e.out[2], 0x28), (e.t, 0x2C), (e.fade_in, 0x30), (e.age, 0x34)];
+            for (val, o) in got {
+                assert!(same_float(val, word(out, at + o), snan), "case {} entry {i} float at +{o:#x}: rust {:#010x} exe {:#010x}", c.index, val.to_bits(), word(out, at + o));
+            }
+            assert_eq!(e.key, word(out, at + 0x18), "case {} entry {i} key", c.index);
+            assert_eq!(e.flags, word(out, at + 0x1C), "case {} entry {i} flags", c.index);
+        }
+        assert_eq!(dst.count as u32, word(out, 0x380), "case {} count", c.index);
+        for (val, o) in [(dst.max_out2, 0x384), (dst.max_out3, 0x388), (dst.aim_yaw, 0x38C), (dst.aim_pitch, 0x390), (dst.scale, 0x394), (dst.scale2, 0x398)] {
+            assert!(same_float(val, word(out, o), snan), "case {} scalar at +{o:#x}: rust {:#010x} exe {:#010x}", c.index, val.to_bits(), word(out, o));
+        }
+        for i in 0..5 {
+            for (o, k) in [(dst.a[i], i), (dst.b[i], 5 + i), (dst.c[i], 10 + i)] {
+                assert!(same_float(o.u, word(out, 0x39C + 12 * k + 4), snan), "case {} oscillator {k} u", c.index);
+                assert!(same_float(o.x, word(out, 0x39C + 12 * k + 8), snan), "case {} oscillator {k} x", c.index);
+            }
+        }
+    }
+}
