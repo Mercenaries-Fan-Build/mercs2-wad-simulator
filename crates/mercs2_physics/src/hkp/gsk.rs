@@ -12,7 +12,7 @@
 //! copies.
 
 use super::shape::{transform_position, ConvexShape, Transform, Vec4};
-use super::x87::{ld, st};
+use super::x87::{fadd, fdiv, fmul, fsqrt, fsub, ld, st};
 
 /// `f32 [0xB5A3B8]` = bits `0x2EDBE6FF` (1.0000000133e-10): the core's initial eps, doubled at the
 /// head of every outer iteration (`0x91227B`, `0x912299`).
@@ -1226,6 +1226,141 @@ pub(crate) fn segment_segment(p0: &Vec4, d1: &Vec4, q0: &Vec4, d2: &Vec4) -> (i3
     (code, out)
 }
 
+/// `f64 [0xBEB788]` = `0x408F400000000000` (1000.0): the point/point arm's ratio of |d|² to the hint's dot (`0x90EE0B`).
+const FEATURE_RATIO: f64 = 1000.0;
+/// `f64 [0xB12A58]` = `0x3F50624DE0000000` (0.0010000000474974513): the edge/edge arm's ratio of |n|² to (|d1|² + |d2|²)²
+/// (`0x90F39F`).
+const FEATURE_PARALLEL: u64 = 0x3F50_624D_E000_0000;
+
+/// A float lane as `fld dword; fstp dword` moves it (a signalling NaN comes out quiet).
+fn lane(x: f32) -> f32 {
+    st(ld(x))
+}
+
+/// `fsub` of two lanes stored as a float.
+fn sub_lane(p: f32, q: f32) -> f32 {
+    st(fsub(ld(p), ld(q)))
+}
+
+/// `(y·y' + x·x') + z·z'`, the sum order of the code at `0x90F1B3` (y first, then x, then z), stored as a float.
+fn dot_yxz(a: &[f32; 3], b: &[f32; 3]) -> f32 {
+    st(fadd(fadd(fmul(ld(a[1]), ld(b[1])), fmul(ld(a[0]), ld(b[0]))), fmul(ld(a[2]), ld(b[2]))))
+}
+
+/// `1 / f32(sqrt(l))` as the exe forms a normalizing factor: `_CIsqrt` of the float `l` stored as a float, `fld1; fdivrp`
+/// stored as a float (`0x90EE50`..`0x90EE6B`, `0x90F0D5`..`0x90F0EA`, `0x90F430`..`0x90F445`).
+fn inverse_root(l: f32) -> f32 {
+    let r = st(fsqrt(l));
+    st(fdiv(1.0, ld(r)))
+}
+
+/// `FUN_0090ED70` (cdecl `a`, `b`, `type_a`, `type_b`, `hint`, `out_a`, `plane`; each feature is the first one, two or
+/// three vertices of its record by type 1, 2, 3): the GSK's closest-feature direction. The switch is on
+/// `type_a·8 | type_b` (`0x90ED79`..`0x90ED9F`): 9 (point/point), 0xA (point/edge), 0xB (point/triangle), 0x11
+/// (edge/point), 0x12 (edge/edge) and 0x19 (triangle/point) answer `Some((out_a, plane))`, the words the exe writes at
+/// `out_a` and at `plane` (xyz = a unit direction, w = the offset); any other value reaches `0x90F4DB` and writes nothing
+/// (`None`). `hint` is read-only (the exe's `[ebp+0x18]`).
+///
+/// * 9: plane = a − b (four lanes); when `|d|²` is above 1000·(hint·d) (`0x90EE0B`..`0x90EE1E`) the plane is the hint with
+///   w = hint·d, else d scaled by 1/|d| with w = |d|. `out_a` = a.
+/// * 0xA: plane = hint, w = hint·(a − b); `out_a` = a.
+/// * 0x11: plane = hint, `out_a` = b − hint·(hint·(b − a)) on all four lanes, w = −(hint·(b − a)).
+/// * 0xB and 0x19: the triangle's normal (T2 − T1) × (T0 − T2) (w = 0), turned to face the hint, divided by its length
+///   (zero when the length is zero); w = n·(p − T0) for 0xB, and for 0x19 `out_a` = p − n·w' and w = −w'.
+/// * 0x12: `segment_segment` on the two edges, the cross product of the edge vectors; the hint when `|n|²·0.001 ≤
+///   (|d1|²+|d2|²)²` (or unordered), else the normal turned to face the hint and normalized; w = n·(a0 − b0); `out_a` is the
+///   segment/segment point.
+pub fn feature_direction(a: &[Vec4; 3], b: &[Vec4; 3], type_a: i32, type_b: i32, hint: &Vec4) -> Option<(Vec4, Vec4)> {
+    let code = type_a.wrapping_mul(8) | type_b;
+    match code {
+        9 => {
+            let d = [0, 1, 2, 3].map(|k| sub_lane(a[0][k], b[0][k]));
+            let l = st(fadd(fadd(fmul(ld(d[1]), ld(d[1])), fmul(ld(d[0]), ld(d[0]))), fmul(ld(d[2]), ld(d[2]))));
+            let dot = st(fadd(fadd(fmul(ld(hint[0]), ld(d[0])), fmul(ld(d[1]), ld(hint[1]))), fmul(ld(d[2]), ld(hint[2]))));
+            // 0x90EE1E: `fcom; test ah, 0x41; jnz` keeps the hint only on an ordered |d|² above 1000·dot.
+            let plane = if ld(l) > fmul(ld(dot), FEATURE_RATIO) {
+                [lane(hint[0]), lane(hint[1]), lane(hint[2]), dot]
+            } else {
+                let r = st(fsqrt(l));
+                let inv = st(fdiv(1.0, ld(r)));
+                [st(fmul(ld(d[0]), ld(inv))), st(fmul(ld(d[1]), ld(inv))), st(fmul(ld(d[2]), ld(inv))), r]
+            };
+            Some((a[0].map(lane), plane))
+        }
+        0xA => {
+            let v = [0, 1, 2].map(|k| sub_lane(a[0][k], b[0][k]));
+            let p = hint.map(lane);
+            let w = dot_yxz(&[p[0], p[1], p[2]], &v);
+            Some((a[0].map(lane), [p[0], p[1], p[2], w]))
+        }
+        0x11 => {
+            let v = [0, 1, 2].map(|k| sub_lane(b[0][k], a[0][k]));
+            let p = hint.map(lane);
+            let dot = dot_yxz(&[p[0], p[1], p[2]], &v);
+            let out_a = b[0].map(lane);
+            let out_a = [0, 1, 2, 3].map(|k| st(fsub(ld(out_a[k]), fmul(ld(p[k]), ld(dot)))));
+            Some((out_a, [p[0], p[1], p[2], st(-ld(dot))]))
+        }
+        0xB | 0x19 => {
+            let (t, pt) = if code == 0xB { (b, &a[0]) } else { (a, &b[0]) };
+            let e1 = [0, 1, 2].map(|k| sub_lane(t[2][k], t[1][k]));
+            let e2 = [0, 1, 2].map(|k| sub_lane(t[0][k], t[2][k]));
+            let nx = st(fsub(fmul(ld(e2[2]), ld(e1[1])), fmul(ld(e2[1]), ld(e1[2]))));
+            let ny = st(fsub(fmul(ld(e1[2]), ld(e2[0])), fmul(ld(e2[2]), ld(e1[0]))));
+            let nz = st(fsub(fmul(ld(e1[0]), ld(e2[1])), fmul(ld(e2[0]), ld(e1[1]))));
+            let l = st(fadd(fadd(fmul(ld(ny), ld(ny)), fmul(ld(nx), ld(nx))), fmul(ld(nz), ld(nz))));
+            // 0x90F0C2: `fucom; test ah, 0x44; jnp` skips the root only on an ordered |n|² equal to 0 (inv = +0).
+            let inv = if l == 0.0 { 0.0 } else { inverse_root(l) };
+            let mut p = [nx, ny, nz, 0.0f32];
+            // 0x90F123: `fcomp hn; test ah, 0x41; jnz` flips only on an ordered hint·n below 0.
+            let hn = dot_yxz(&[hint[0], hint[1], hint[2]], &[nx, ny, nz]);
+            if 0.0 > ld(hn) {
+                p = [st(-ld(nx)), st(-ld(ny)), st(-ld(nz)), f32::from_bits(FLIP_NW)];
+            }
+            let p = [st(fmul(ld(p[0]), ld(inv))), st(fmul(ld(p[1]), ld(inv))), st(fmul(ld(p[2]), ld(inv))), st(fmul(ld(inv), ld(p[3])))];
+            let d = [0, 1, 2].map(|k| sub_lane(pt[k], t[0][k]));
+            let dp = dot_yxz(&[p[0], p[1], p[2]], &d);
+            let mut out_a = pt.map(lane);
+            if code == 0xB {
+                return Some((out_a, [p[0], p[1], p[2], dp]));
+            }
+            out_a = [0, 1, 2, 3].map(|k| st(fsub(ld(out_a[k]), fmul(ld(p[k]), ld(dp)))));
+            Some((out_a, [p[0], p[1], p[2], st(-ld(dp))]))
+        }
+        0x12 => {
+            let d1 = [0, 1, 2, 3].map(|k| sub_lane(a[1][k], a[0][k]));
+            let d2 = [0, 1, 2, 3].map(|k| sub_lane(b[1][k], b[0][k]));
+            let (_, seg) = segment_segment(&a[0], &d1, &b[0], &d2);
+            let nx = st(fsub(fmul(ld(d2[2]), ld(d1[1])), fmul(ld(d2[1]), ld(d1[2]))));
+            let ny = st(fsub(fmul(ld(d1[2]), ld(d2[0])), fmul(ld(d2[2]), ld(d1[0]))));
+            let nz = st(fsub(fmul(ld(d2[1]), ld(d1[0])), fmul(ld(d1[1]), ld(d2[0]))));
+            let sq = |x: f32| st(fmul(ld(x), ld(x)));
+            let sx = st(fadd(ld(sq(d2[0])), ld(sq(d1[0]))));
+            let sy = st(fadd(ld(sq(d2[1])), ld(sq(d1[1]))));
+            let sz = st(fadd(ld(sq(d2[2])), ld(sq(d1[2]))));
+            let s = st(fadd(fadd(ld(sy), ld(sx)), ld(sz)));
+            let l = st(fadd(fadd(fmul(ld(ny), ld(ny)), fmul(ld(nx), ld(nx))), fmul(ld(nz), ld(nz))));
+            // 0x90F3A9: `fcompp; test ah, 0x41; jnz` keeps the hint unless an ordered |n|²·0.001 is above s².
+            let mut p = if fmul(ld(l), f64::from_bits(FEATURE_PARALLEL)) > fmul(ld(s), ld(s)) {
+                let mut p = [nx, ny, nz, 0.0f32];
+                let dh = dot_yxz(&[hint[0], hint[1], hint[2]], &[p[0], p[1], p[2]]);
+                if 0.0 > ld(dh) {
+                    p = [st(-ld(p[0])), st(-ld(p[1])), st(-ld(p[2])), f32::from_bits(FLIP_NW)];
+                }
+                let l2 = st(fadd(fadd(fmul(ld(p[1]), ld(p[1])), fmul(ld(p[0]), ld(p[0]))), fmul(ld(p[2]), ld(p[2]))));
+                let inv = if l2 == 0.0 { 0.0 } else { inverse_root(l2) };
+                [st(fmul(ld(inv), ld(p[0]))), st(fmul(ld(p[1]), ld(inv))), st(fmul(ld(p[2]), ld(inv))), st(fmul(ld(inv), ld(p[3])))]
+            } else {
+                hint.map(lane)
+            };
+            let d = [0, 1, 2].map(|k| sub_lane(a[0][k], b[0][k]));
+            p[3] = dot_yxz(&[p[0], p[1], p[2]], &d);
+            Some(([seg[0], seg[1], seg[2], seg[3]].map(lane), p))
+        }
+        _ => None,
+    }
+}
+
 /// `FUN_00913970`: answers 1 when separated by at least the tolerance (or unordered), else 0 and
 /// writes `point`. Always writes `sep` (xyz = R_A·n, w = the distance less both radii), before the
 /// tolerance test.
@@ -1893,5 +2028,88 @@ mod fn_vectors_p2_physics_7 {
         }
         assert!(answers.iter().all(|&n| n > 0), "every answer -1, 0, 1, 2 is in the vectors: {answers:?}");
         assert!(marked_rows > 0, "some rows mark a face");
+    }
+}
+
+/// Lane gsk_c053: the exe's own bytes (`tests/fn_vectors/*.vec`, run by `mercs2_probe fn-vectors`) against the items of this
+/// file that the cluster adds.
+#[cfg(test)]
+mod fn_vectors_gsk_c053 {
+    use super::{feature_direction, Vec4};
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn vec4_at(b: &[u8], off: usize) -> Vec4 {
+        [0, 1, 2, 3].map(|k| f32::from_bits(word(b, off + 4 * k)))
+    }
+
+    fn is_signalling(bits: u32) -> bool {
+        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
+    }
+
+    /// The invalid-operation NaN (BRIEF_LANE.md): the exe's `0xFFC00000` and the arm64 port's `0x7FC00000` are the same answer.
+    fn same_word(exe: u32, port: u32) -> bool {
+        exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
+    }
+
+    /// The signalling-NaN rule (BRIEF_LANE.md): on a row whose float inputs hold a signalling NaN, the top fraction bit of
+    /// every NaN output word is set on both sides (the emulator keeps the bits; a real x87 load quiets them).
+    fn quieted(w: u32) -> u32 {
+        if w & 0x7F80_0000 == 0x7F80_0000 && w & 0x007F_FFFF != 0 {
+            w | 0x0040_0000
+        } else {
+            w
+        }
+    }
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    /// `0x90ED70` (cdecl, pops 0): the six arms of `feature_direction` against the exe, every returned row, both written
+    /// vectors word for word; the rows whose code no arm takes leave both buffers as they were.
+    #[test]
+    fn fn_0090ed70_feature_direction() {
+        let v = load(include_str!("../../tests/fn_vectors/0090ed70.vec"), "0x0090ed70");
+        let mut arms = std::collections::BTreeMap::new();
+        let mut untouched = 0;
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            assert_eq!((c.inputs.len(), c.outputs.len()), (7, 2), "case {}: inputs a b type_a type_b hint out_a plane; outputs out_a plane", c.index);
+            let a = [0, 16, 32].map(|o| vec4_at(&c.inputs[0], o));
+            let b = [0, 16, 32].map(|o| vec4_at(&c.inputs[1], o));
+            let (type_a, type_b) = (c.input_u32(2) as i32, c.input_u32(3) as i32);
+            let hint = vec4_at(&c.inputs[4], 0);
+            let snan = [&c.inputs[0], &c.inputs[1], &c.inputs[4]].iter().any(|bytes| (0..bytes.len()).step_by(4).any(|o| is_signalling(word(bytes, o))));
+            let norm = |w: u32| if snan { quieted(w) } else { w };
+            match feature_direction(&a, &b, type_a, type_b, &hint) {
+                Some((out_a, plane)) => {
+                    *arms.entry((type_a * 8) | type_b).or_insert(0) += 1;
+                    for (name, port, exe) in [("out_a", out_a, &c.outputs[0]), ("plane", plane, &c.outputs[1])] {
+                        for (k, x) in port.iter().enumerate() {
+                            let (p, e) = (norm(x.to_bits()), norm(word(exe, 4 * k)));
+                            assert!(same_word(e, p), "case {} ({type_a},{type_b}) {name} word {k}: the exe {e:#010x}, the port {p:#010x}", c.index);
+                        }
+                    }
+                }
+                None => {
+                    untouched += 1;
+                    assert_eq!(c.outputs[0], [0xCD; 16], "case {}: out_a is not written (the harness fills an out buffer with 0xCD)", c.index);
+                    assert_eq!(c.outputs[1], [0xCD; 16], "case {}: plane is not written", c.index);
+                }
+            }
+        }
+        for code in [9, 0xA, 0xB, 0x11, 0x12, 0x19] {
+            assert!(arms.get(&code).copied().unwrap_or(0) > 20, "arm {code:#x} is reached by the rows: {arms:?}");
+        }
+        assert!(untouched > 0, "some rows take no arm");
     }
 }
