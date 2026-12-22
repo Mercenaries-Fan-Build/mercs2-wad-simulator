@@ -41,6 +41,64 @@ const EXE_WRITES_UNMODELLED: [std::ops::Range<usize>; 8] = [
     0x514..0x518,
 ];
 
+/// A signalling NaN: exponent all ones, mantissa not zero, top mantissa bit clear.
+fn is_snan(bits: u32) -> bool {
+    bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
+}
+
+/// Compares one captured float with the port's value, bit for bit, with the two named exceptions of the brief. A
+/// signalling-NaN row (`snan`): both NaN values are quieted (top mantissa bit set) before comparing, since the harness
+/// keeps a signalling NaN's bits through `fld m32` where a real x87 quiets it at the load. An invalid operation gives
+/// `0xFFC00000` on x86 and `0x7FC00000` on this arm64 host for the same Rust: exactly that pair compares equal, nothing
+/// else (no other payload, and not the pair the other way round).
+fn same_float(port: u32, exe: u32, snan: bool) -> bool {
+    let (p, e) = if snan {
+        let q = |b: u32| if b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0 { b | 0x0040_0000 } else { b };
+        (q(port), q(exe))
+    } else {
+        (port, exe)
+    };
+    p == e || (e == 0xFFC0_0000 && p == 0x7FC0_0000)
+}
+
+/// `FUN_00824FF0` (`mercs2_anim::pose::rigid_mul`), `cdecl` with the out record and `a` on the stack and `b` in edi: the
+/// rigid transform `a * b`. The exe writes the out record's translation (`+0x00..+0x0C`) and rotation (`+0x10..+0x20`) and
+/// leaves the counter word at `+0x0C`. This test compares the rotation (four words, from the exe's explicit SSE product)
+/// and the counter word on every row; the translation is the OPEN block below. The D3DX calls (thunks `0x96BC7C`,
+/// `0x96BC82`, `0x96BC76`) ran from the dump's `d3dx9_36.dll`.
+#[test]
+fn fn_00824ff0_rigid_mul_rotation() {
+    let v = Vectors::parse(include_str!("fn_vectors/00824ff0.vec")).expect("vectors file parses");
+    assert_eq!(v.header("function"), Some("0x00824ff0"), "vectors file is for another function");
+    assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+    assert!(v.cases.iter().all(|c| c.end == End::Returned), "every row returned");
+    assert_eq!(v.cases.len(), 499);
+    for c in &v.cases {
+        let (a, b, out) = (&c.inputs[1], &c.inputs[2], &c.outputs[0]);
+        let t = |buf: &[u8]| [f32_at(buf, 0), f32_at(buf, 4), f32_at(buf, 8)];
+        let q = |buf: &[u8]| [f32_at(buf, 0x10), f32_at(buf, 0x14), f32_at(buf, 0x18), f32_at(buf, 0x1C)];
+        let snan = [a, b].iter().any(|buf| [0, 4, 8, 0x10, 0x14, 0x18, 0x1C].iter().any(|&o| is_snan(u32_at(buf, o))));
+        let (_, pq) = mercs2_engine::anim::pose::rigid_mul(t(a), q(a), t(b), q(b));
+        for (i, p) in pq.iter().enumerate() {
+            let e = u32_at(out, 0x10 + 4 * i);
+            assert!(same_float(p.to_bits(), e, snan), "case {} rotation word {i}: port {:08x} exe {e:08x}", c.index, p.to_bits());
+        }
+        assert_eq!(u32_at(out, 0xC), 0xCDCD_CDCD, "case {} counter word written", c.index);
+    }
+}
+
+// OPEN 0x00824FF0: the translation (`out +0x00..+0x0C`) of `mercs2_anim::pose::rigid_mul` differs from the exe on 37 of the
+// 499 rows of `fn_vectors/00824ff0.vec` (the first is case 200), by 1 to 16 units in the last place of one to three words; the rotation agrees on every row (the test above). First rows:
+//   case 200: port [431d50da, c292a660, 427e0d86] exe [431d50da, c292a660, 427e0d83]
+//   case 202: port [41f42a24, 42af3be9, 426934ce] exe [41f42a26, 42af3bea, 426934cc]
+//   case 211: port [c229ba6a, 419939de, c17c3314] exe [c229ba68, 419939da, c17c331c]
+// Cause (PROVEN for the first step, `D3DXQuaternionNormalize` alone through the thunk 0x96BC7C on 402 rows: 38 differ from
+// `mercs2_core::d3dx::quaternion_normalize`; INFERRED that this is the whole difference): the exe's normalise takes
+// RSQRTSS and one Newton step; the port's `quaternion_normalize` (mercs2_core d3dx.rs:203) uses the correctly rounded
+// reciprocal root instead, and its doc says the CPU table is not reproduced. The matrix and `D3DXVec3TransformNormal`
+// stages were not separated. The test that compared the translation was taken out; main sends a porter for the RSQRTSS
+// estimate (which table: the dump's CPU, or the harness's model, is the thing to settle).
+
 /// `FUN_0070FC40` (`CameraCollision` reset, vtable `+4`), the `thiscall` on a `0x520`-byte object. The port's
 /// [`CameraCollision::default`] models `+0x4D0` (near diagonal), `+0x4D4` (near height), `+0x4D8` (pull), `+0x4DC`
 /// (occluder cached), `+0x508` (under water) and `+0x50C` (above water). Every other byte outside
