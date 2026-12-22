@@ -1,0 +1,42 @@
+# FUN_005E4E70 (pc-v10): `Sys.SetTimeScale` called with NO argument (L->top == L->base). See `005e4e70.yaml` for the disassembly
+# notes. 0x59F780 refuses (index 1 beyond the count 0): lua_checkstack(1), nil pushed at the stack's first slot, return 1; the
+# time-scale block is not written. Branch B7 is the only one.
+function: 0x005e4e70
+name: fn_005e4e70_n0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: val, offset: 0, kind: f32}
+      - {name: tag, offset: 4, kind: int, default: 3, edges: none}
+  - name: ts
+    kind: heap
+    size: 0x50
+    fields:
+      - {name: scale, offset: 0x3C, kind: int, default: 0x7A7A7A7A, edges: none}
+      - {name: flags, offset: 0x40, kind: int, default: 0, edges: none}
+  - name: tsp
+    kind: global
+    address: 0x01175CDC
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: ptr, to: ts}
+capture: [eax, "out:L", "out:stk", "out:ts"]
+cases:
+  - {}
