@@ -1,0 +1,138 @@
+# Vertex-buffer pool release (PC v1.0, `0x0085CFC0`), the same code as `0x85D090` on the other table pair; cdecl, no stack
+# arguments, `ret`. Reads before writing: EAX = the Direct3D vertex buffer (`MOV ESI,EAX`), its vtable `[ESI]`, slot +0x34
+# (`IDirect3DVertexBuffer9::GetDesc`, called with `this` and a desc pointer, callee pops 8), the desc's Size word at desc+0x10
+# (`[ESP+0x18]` after the call), the used-chain table pointer `[0x01174FEC]` and the free-chain table pointer `[0x01174FF4]`
+# (written by `0x85C110` at startup), and the chain nodes (0x18 bytes: +0 flags, +4 key1, +8 resource, +0xC tag, +0x10 next, +0x14 prev).
+# The bucket is `Size mod 0x3FF` as a signed 16-bit value, times 4 into the table. Branches and the cases that reach them:
+# used chain empty (case 5) -> return; resource not found (cases 4, 9, 10, 11) -> return; found at the head with a next node (1),
+# in the middle (2, 14), at the tail (3, 15), alone (6); the free chain empty (7) or holding a node (all others).
+# GetDesc is Direct3D: the poke below puts a 15-byte stand-in in the 0xCC padding after `0x85D150` (`mov ecx,[esp+8]; mov eax,[sizeg];
+# mov [ecx+0x10],eax; ret 8`) and the vtable slot points at it, so the desc's Size is the case's `sz`. The port's `release` takes the
+# bucket of that Size and the resource. The node arena, both chain tables, the buffer and its vtable are globals in the image's
+# unused bss (0x01177000.., read as zeros in the image) so that a case can set each field; their addresses stand for the pool's
+# own heap blocks, which the exe takes from its allocator.
+name: 0085cfc0
+function: 0x0085cfc0
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0085D151, bytes: "8b4c2408a1f0661701894110c20800"}
+args:
+  - name: res
+    kind: int
+    reg: eax
+    min: 0x0117A000
+    max: 0x0117A000
+  - name: resobj
+    kind: global
+    address: 0x0117A000
+    size: 8
+    fields:
+      - {name: vt, offset: 0, kind: int, min: 0x0117A100, max: 0x0117A100}
+  - name: vtab
+    kind: global
+    address: 0x0117A100
+    size: 0x40
+    fields:
+      - {name: getdesc, offset: 0x34, kind: int, min: 0x85D151, max: 0x85D151}
+  - name: sizeg
+    kind: global
+    address: 0x011766F0
+    size: 4
+    fields:
+      - {name: sz, offset: 0, kind: int, min: 0, max: 0x7FFFFFFF}
+  - name: usedtab
+    kind: global
+    address: 0x01174FEC
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: int, min: 0x01178000, max: 0x01178000}
+  - name: freetab
+    kind: global
+    address: 0x01174FF4
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: int, min: 0x01179000, max: 0x01179000}
+  - name: usedheads
+    kind: global
+    address: 0x01178000
+    size: 0x1000
+    fields:
+      - {name: h1000, offset: 0xFA0, kind: int, min: 0x01177000, max: 0x01177000}
+  - name: freeheads
+    kind: global
+    address: 0x01179000
+    size: 0x1000
+    fields:
+      - {name: h1000, offset: 0xFA0, kind: int, min: 0x01177060, max: 0x01177060}
+  - name: nodes
+    kind: global
+    address: 0x01177000
+    size: 0x90
+    fields:
+      - {name: n0_flags, offset: 0x00, kind: int, min: 0x10000003, max: 0x10000003}
+      - {name: n0_key1, offset: 0x04, kind: int, min: 0x44, max: 0x44}
+      - {name: n0_res, offset: 0x08, kind: int, min: 0x0117A000, max: 0x0117A000}
+      - {name: n0_tag, offset: 0x0C, kind: int, min: 0x77, max: 0x77}
+      - {name: n0_next, offset: 0x10, kind: int, min: 0x01177018, max: 0x01177018}
+      - {name: n1_flags, offset: 0x18, kind: int, min: 0x10000003, max: 0x10000003}
+      - {name: n1_key1, offset: 0x1C, kind: int, min: 0x45, max: 0x45}
+      - {name: n1_res, offset: 0x20, kind: int, min: 0x0117A000, max: 0x0117A000}
+      - {name: n1_tag, offset: 0x24, kind: int, min: 0x78, max: 0x78}
+      - {name: n1_next, offset: 0x28, kind: int, min: 0x01177030, max: 0x01177030}
+      - {name: n1_prev, offset: 0x2C, kind: int, min: 0x01177000, max: 0x01177000}
+      - {name: n2_flags, offset: 0x30, kind: int, min: 0x10000003, max: 0x10000003}
+      - {name: n2_key1, offset: 0x34, kind: int, min: 0x46, max: 0x46}
+      - {name: n2_res, offset: 0x38, kind: int, min: 0x0117A000, max: 0x0117A000}
+      - {name: n2_tag, offset: 0x3C, kind: int, min: 0x79, max: 0x79}
+      - {name: n2_next, offset: 0x40, kind: int, min: 0x01177048, max: 0x01177048}
+      - {name: n2_prev, offset: 0x44, kind: int, min: 0x01177018, max: 0x01177018}
+      - {name: n3_flags, offset: 0x48, kind: int, min: 0x10000003, max: 0x10000003}
+      - {name: n3_key1, offset: 0x4C, kind: int, min: 0x47, max: 0x47}
+      - {name: n3_res, offset: 0x50, kind: int, min: 0x0117A000, max: 0x0117A000}
+      - {name: n3_tag, offset: 0x54, kind: int, min: 0x7A, max: 0x7A}
+      - {name: n3_prev, offset: 0x5C, kind: int, min: 0x01177030, max: 0x01177030}
+      - {name: f4_flags, offset: 0x60, kind: int, min: 0x00000003, max: 0x00000003}
+      - {name: f4_key1, offset: 0x64, kind: int, min: 0x50, max: 0x50}
+      - {name: f4_next, offset: 0x70, kind: int, min: 0x01177078, max: 0x01177078}
+      - {name: f5_flags, offset: 0x78, kind: int, min: 0x00000003, max: 0x00000003}
+      - {name: f5_key1, offset: 0x7C, kind: int, min: 0x51, max: 0x51}
+      - {name: f5_prev, offset: 0x8C, kind: int, min: 0x01177060, max: 0x01177060}
+capture: ["out:nodes", "out:usedheads", "out:freeheads"]
+cases:
+  # 1 head match, next present
+  - {sizeg: {sz: 1000}}
+  # 2 middle match
+  - {sizeg: {sz: 1000}, nodes: {n0_res: 0}}
+  # 3 tail match
+  - {sizeg: {sz: 1000}, nodes: {n0_res: 0, n1_res: 0, n2_res: 0}}
+  # 4 none match
+  - {sizeg: {sz: 1000}, nodes: {n0_res: 0, n1_res: 0, n2_res: 0, n3_res: 0}}
+  # 5 used chain empty
+  - {sizeg: {sz: 1000}, usedheads: {h1000: 0}}
+  # 6 single node chain
+  - {sizeg: {sz: 1000}, nodes: {n0_next: 0}}
+  # 7 free chain empty
+  - {sizeg: {sz: 1000}, freeheads: {h1000: 0}}
+  # 8 the size one period up
+  - {sizeg: {sz: 2023}}
+  # 9 bucket with no chain
+  - {sizeg: {sz: 5}}
+  # 10 size 0
+  - {sizeg: {sz: 0}}
+  # 11 the largest size
+  - {sizeg: {sz: 0x7FFFFFFF}}
+  # 12 flags without the in-use bit
+  - {sizeg: {sz: 1000}, nodes: {n0_res: 0, n1_flags: 3}}
+  # 13 large size in bucket 1000
+  - {sizeg: {sz: 2046001000}}
+  # 14 third node
+  - {sizeg: {sz: 1000}, nodes: {n0_res: 0, n1_res: 0, n3_res: 0}}
+  # 15 chain of two, tail match
+  - {sizeg: {sz: 3046}, nodes: {n0_res: 0, n1_next: 0}}
+  # 16 chain of two, head match
+  - {sizeg: {sz: 3046}, nodes: {n1_next: 0}}
+  # 17 the key words differ (not part of the match)
+  - {sizeg: {sz: 1000}, nodes: {n0_key1: 9, n0_tag: 0xDEAD}}
+  # 18 first of two matches while the second sits behind a non-match
+  - {sizeg: {sz: 1000}, nodes: {n1_res: 0, n2_res: 0}}
