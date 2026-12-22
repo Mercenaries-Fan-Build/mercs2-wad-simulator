@@ -61,6 +61,18 @@ pub struct Mark {
     /// The decal picture's name hash (a texture asset).
     pub picture: u32,
     pub tris: Vec<MarkTri>,
+    /// The round's DamageKey (`FUN_0049718B`'s `[ebp+0x14]`), which picks the exe's mark list ([`second_mark_list`]).
+    pub damage_key: u32,
+}
+
+/// The marks one list of the exe holds at most (`0x4996F7`: `SUB ECX,0x32`).
+pub const MARK_LIST_CAP: usize = 50;
+
+/// Which of the exe's two mark lists a DamageKey's marks go in (`0x4974E2`..`0x497528`): `0x16930AFE`, `0x5434C7ED`
+/// (`0x9620FEB7` is rewritten to it at `0x49750F`), `0xB7F083AA` and `0xDC0A895F` go to the list at `0x153302C`
+/// (`0x497585`), every other key to the one at `0x1533014`.
+pub fn second_mark_list(damage_key: u32) -> bool {
+    matches!(damage_key, 0x1693_0AFE | 0x5434_C7ED | 0x9620_FEB7 | 0xB7F0_83AA | 0xDC0A_895F)
 }
 
 /// One live projected-decal instance — the projection inputs + its aging state.
@@ -208,20 +220,25 @@ impl DecalPool {
         idx
     }
 
-    /// Free the oldest marks (never `keep`, the one just made) while the marks' total size or total vertex count is over budget.
+    /// `0x4996D0` on the list the mark `keep` was made into (the exe trims each of its two lists, `0x498178` and `0x4981A0`):
+    /// free the oldest marks of the list (never `keep`, the one just made) while it holds more than [`MARK_LIST_CAP`]
+    /// (`0x4996F7`..`0x499703`), then while the list's total size or total vertex count is over budget.
     fn enforce_mark_budget(&mut self, keep: usize) {
+        let Some(list) = self.slots[keep].mark.as_ref().map(|m| second_mark_list(m.damage_key)) else { return };
+        let in_list = |s: &DecalInstance| s.alive && s.mark.as_ref().is_some_and(|m| second_mark_list(m.damage_key) == list);
         loop {
-            let (mut size, mut verts) = (0.0f32, 0usize);
-            for s in self.slots.iter().filter(|s| s.alive) {
+            let (mut size, mut verts, mut count) = (0.0f32, 0usize, 0usize);
+            for s in self.slots.iter().filter(|s| in_list(s)) {
                 if let Some(m) = &s.mark {
                     size += s.size;
                     verts += 3 * m.tris.len();
+                    count += 1;
                 }
             }
-            if size <= MARK_SIZE_BUDGET && verts <= MARK_VERTEX_BUDGET {
+            if count <= MARK_LIST_CAP && size <= MARK_SIZE_BUDGET && verts <= MARK_VERTEX_BUDGET {
                 return;
             }
-            let oldest = self.slots.iter().enumerate().filter(|(i, s)| s.alive && s.mark.is_some() && *i != keep).min_by_key(|(_, s)| s.seq).map(|(i, _)| i);
+            let oldest = self.slots.iter().enumerate().filter(|(i, s)| in_list(s) && *i != keep).min_by_key(|(_, s)| s.seq).map(|(i, _)| i);
             match oldest {
                 Some(i) => self.slots[i].alive = false,
                 None => return,
@@ -328,7 +345,7 @@ mod tests {
     fn a_mark_of_triangles_follows_its_nodes_matrix() {
         let mut pool = DecalPool::new(4);
         let tri = MarkTri { pos: [Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)], uv: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]] };
-        let mark = Mark { picture: 0xA58E_EC4D, tris: vec![tri] };
+        let mark = Mark { picture: 0xA58E_EC4D, tris: vec![tri], damage_key: 0 };
         let idx = pool.spawn_marked(&def(1, 0.0), Vec3::ZERO, Vec3::Z, Vec3::X, 0.08, Some(mark));
         pool.anchor(idx, 7, 9, Mat4::IDENTITY);
         let moved = Mat4::from_translation(Vec3::new(20.0, 0.0, 0.0));
@@ -347,7 +364,7 @@ mod tests {
     fn marks_have_no_timer_and_the_oldest_go_over_the_vertex_budget() {
         let mut pool = DecalPool::new(4);
         let tri = MarkTri { pos: [Vec3::ZERO, Vec3::X, Vec3::Y], uv: [[0.0; 2]; 3] };
-        let big = |n: usize| Mark { picture: 1, tris: vec![tri; n] };
+        let big = |n: usize| Mark { picture: 1, tris: vec![tri; n], damage_key: 0 };
         let a = pool.spawn_marked(&def(1, 2.0), Vec3::ZERO, Vec3::Z, Vec3::X, 0.08, Some(big(40_000)));
         assert_eq!(pool.update(1000.0), 0, "a mark has no lifetime");
         let b = pool.spawn_marked(&def(1, 2.0), Vec3::ZERO, Vec3::Z, Vec3::X, 0.08, Some(big(40_000)));
@@ -357,6 +374,28 @@ mod tests {
         let mut live: Vec<usize> = pool.iter_live().map(|s| s.mark.as_ref().map_or(0, |m| m.tris.len())).collect();
         live.sort_unstable();
         assert_eq!(live, vec![10_000, 40_000], "the first 40000-triangle mark is the one that went");
+    }
+
+    /// `0x4996D0` first frees a list's oldest marks while it holds more than 50 (`0x4996F7`..`0x499703`), whatever the budget;
+    /// the two lists (`0x498178`, `0x4981A0`; the DamageKey picks one, `0x4974E2`..`0x497528`) are counted apart.
+    #[test]
+    fn a_mark_list_keeps_fifty_marks_and_the_two_lists_are_counted_apart() {
+        let tri = MarkTri { pos: [Vec3::ZERO, Vec3::X, Vec3::Y], uv: [[0.0; 2]; 3] };
+        let one = |key: u32| Mark { picture: 1, tris: vec![tri], damage_key: key };
+        let mut pool = DecalPool::new(4);
+        for _ in 0..60 {
+            pool.spawn_marked(&def(1, 0.0), Vec3::ZERO, Vec3::Z, Vec3::X, 0.08, Some(one(0x1234_5678)));
+        }
+        assert_eq!(pool.live_count(), MARK_LIST_CAP, "the 51st mark of a list takes the oldest with it");
+        let mut seqs: Vec<u64> = pool.iter_live().map(|s| s.seq).collect();
+        seqs.sort_unstable();
+        assert_eq!(seqs, (10..60).collect::<Vec<u64>>(), "the oldest ten went");
+        for _ in 0..30 {
+            pool.spawn_marked(&def(1, 0.0), Vec3::ZERO, Vec3::Z, Vec3::X, 0.08, Some(one(0x5434_C7ED)));
+        }
+        assert_eq!(pool.live_count(), MARK_LIST_CAP + 30, "the second list has its own count of 50");
+        assert!(second_mark_list(0x9620_FEB7) && second_mark_list(0xB7F0_83AA) && second_mark_list(0xDC0A_895F) && second_mark_list(0x1693_0AFE));
+        assert!(!second_mark_list(0) && !second_mark_list(0x1234_5678));
     }
 
     #[test]
