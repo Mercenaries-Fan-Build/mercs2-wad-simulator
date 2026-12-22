@@ -30,6 +30,15 @@ mod support {
 
 use support::{load, returned};
 
+// OPEN 0x0068BF70: `spawn::row_changed(new, old)` (private, spawn.rs:518) differs from the exe; vectors `0068bf70.vec` (254 rows,
+// all `returned`) stay, the test is not committed. Failing cases, record words named by their exe offsets
+// (`+0x18`, `+0x1C`, `+4`, `+0`; the port reads them as stance, action, action_direction, damage_direction):
+//   vectors row 1: new = old = {+0:4, +4:3, +0x18:1, +0x1C:2} (two row objects, same words): the exe returns 1 (the
+//     `+0x18` and `+0x1C` words are equal: `JZ 0x68BF9F`); the port returns false (all four words equal).
+//   vectors row 2: old differs from new only in +0x18 (2 for 1): the exe returns 0 (`+4` and `+0` equal: `JZ 0x68BF78`);
+//     the port returns true (a word differs).
+// Also not reached by the spec: `new` and `old` the same object (exe returns 0 at 0x68BF76), the harness cannot alias them.
+
 /// `0x689F20`: `spawn::action_fade(action, old)`, the seconds a switch to `action` fades over. Every case returns;
 /// the cases cover every compared constant, its neighbours, each old action branch and the table's three values.
 #[test]
