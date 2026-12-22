@@ -1,0 +1,82 @@
+# fn_00692c10: RagdollController knock spread (exe 0x00692C10, 997 bytes, stdcall, `ret 8`, returns AL).
+# Stack at entry: [esp+4] = list (n 3-float entries, stride 12, the controller's +0x30 list), [esp+8] = owner (the ragdoll
+# owner 0xBA9E00's link array: +0x4C data pointer, +0x50 count n, +0x54 flag; the caller 0x6913C8 pushes [controller+0x18]).
+# Read before writing: count [owner+0x50] (0x692C1C, 0x692C5E, 0x692E21), flag [owner+0x54] (0x692C63, 0x692E26), data pointer
+# [owner+0x4C] (0x692C69, 0x692C6E, 0x692E2C, 0x692E31), per link record [rec+0x38] the body (0x692CB2, 0x692E75, 0x692F56), the
+# list floats, globals [0xB9B664] = 1.0, [0xBBB99C] = 0.5, [0xDFDB60] = 6.0 (read from the image, never poked here).
+# Calls: 0x401740 (sqrt of a squared length, x87 FSQRT; runs as the exe's own code), 0x8DF470 (getMass, ecx = body + 0xD0, reads
+# the float at body + 0x19C, the motion's inverse mass; runs as the exe's own code).
+# Writes: the list (n * 12 bytes) in the second loop (0x692FCB..0x692FD5) only when AL = 1; eax = AL (0 at 0x692D52, 1 at 0x692FEC).
+# Pops 8. Thread: the RagdollController update runs in the master tick on the main thread: fpu_cw 0x027F (the sqrt at 53 bits).
+# Spec shape: n is the count field, 0..4, with room for four links; links past n are left untouched by the exe.
+# Branches and the case that reaches each (edge cases first, each slot at its edge with every other slot at its default):
+#  * count 0 (loop skipped, a = 0/0 = NaN, falls on to the second loop, which is skipped, AL = 1): the count edge 0.
+#  * a == 0 (AL = 0 at 0x692D52, list untouched): every list float at its default 0.0, any count.
+#  * |S| == 0 with a != 0 (0x692D99 JNP to 0x692DCB, s = 0): the explicit cases with opposite vectors.
+#  * a link vector of length 0 (0x692F1C JNP to 0x692F45, unit = 0): the edge cases with a single nonzero entry (the other links).
+#  * share above 6.0 (0x692EC2 JBE not taken): a small inverse-mass-free (large mass is inv small) body: the inverse-mass edges
+#    and the explicit case with a huge force and a large inverse mass.
+#  * mass 0 (inverse mass 0, 0x8DF48C: getMass returns 0): the inverse-mass edge 0.0 (division by zero gives inf or NaN).
+#  * NaN / infinity in the list or the inverse mass: the f32 edge values.
+#  * the owner flag 0 and the index-out-of-range arms (0x692C63, 0x692C5C/0x692C61, 0x692E1F/0x692E24, body pointer 0 at
+#    0x692CBA / 0x692E7D / 0x692F8B): not reached: the spec holds the flag at 1 and every count within the array, and every
+#    link has a body; the port's links are bodies of a world.
+function: 0x00692c10
+name: fn_00692c10
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+args:
+  - name: list
+    kind: inout
+    size: 48
+    fields:
+      - {name: x0, offset: 0x00, kind: f32, min: -100, max: 100, default: 0.0}
+      - {name: y0, offset: 0x04, kind: f32, min: -100, max: 100, default: 0.0}
+      - {name: z0, offset: 0x08, kind: f32, min: -100, max: 100, default: 0.0}
+      - {name: x1, offset: 0x0C, kind: f32, min: -100, max: 100, default: 0.0}
+      - {name: y1, offset: 0x10, kind: f32, min: -100, max: 100, default: 0.0}
+      - {name: z1, offset: 0x14, kind: f32, min: -100, max: 100, default: 0.0}
+      - {name: x2, offset: 0x18, kind: f32, min: -100, max: 100, default: 0.0, edges: none}
+      - {name: y2, offset: 0x1C, kind: f32, min: -100, max: 100, default: 0.0, edges: none}
+      - {name: z2, offset: 0x20, kind: f32, min: -100, max: 100, default: 0.0, edges: none}
+      - {name: x3, offset: 0x24, kind: f32, min: -100, max: 100, default: 0.0, edges: none}
+      - {name: y3, offset: 0x28, kind: f32, min: -100, max: 100, default: 0.0, edges: none}
+      - {name: z3, offset: 0x2C, kind: f32, min: -100, max: 100, default: 0.0, edges: none}
+  - name: owner
+    kind: in
+    size: 0x58
+    fields:
+      - {name: data, offset: 0x4C, kind: ptr, to: links}
+      - {name: count, offset: 0x50, kind: int, min: 0, max: 4, edges: bounded, default: 4}
+      - {name: flag, offset: 0x54, kind: int, min: 1, max: 1, edges: none, default: 1}
+  - name: links
+    kind: heap
+    size: 16
+    fields:
+      - {name: r0, offset: 0, kind: ptr, to: rec0}
+      - {name: r1, offset: 4, kind: ptr, to: rec1}
+      - {name: r2, offset: 8, kind: ptr, to: rec2}
+      - {name: r3, offset: 12, kind: ptr, to: rec3}
+  - {name: rec0, kind: heap, size: 0x40, fields: [{name: body, offset: 0x38, kind: ptr, to: body0}]}
+  - {name: rec1, kind: heap, size: 0x40, fields: [{name: body, offset: 0x38, kind: ptr, to: body1}]}
+  - {name: rec2, kind: heap, size: 0x40, fields: [{name: body, offset: 0x38, kind: ptr, to: body2}]}
+  - {name: rec3, kind: heap, size: 0x40, fields: [{name: body, offset: 0x38, kind: ptr, to: body3}]}
+  - {name: body0, kind: heap, size: 0x1A0, fields: [{name: inv, offset: 0x19C, kind: f32, min: 0.01, max: 10, default: 0.5}]}
+  - {name: body1, kind: heap, size: 0x1A0, fields: [{name: inv, offset: 0x19C, kind: f32, min: 0.01, max: 10, default: 0.5, edges: none}]}
+  - {name: body2, kind: heap, size: 0x1A0, fields: [{name: inv, offset: 0x19C, kind: f32, min: 0.01, max: 10, default: 0.5, edges: none}]}
+  - {name: body3, kind: heap, size: 0x1A0, fields: [{name: inv, offset: 0x19C, kind: f32, min: 0.01, max: 10, default: 0.5, edges: none}]}
+capture: [eax, "out:list"]
+cases:
+  # |S| == 0 with a != 0: two opposite vectors.
+  - {list: {x0: 1.0, x1: -1.0}, owner: {count: 2}}
+  - {list: {y0: 3.0, y1: -3.0, z2: 0.0}, owner: {count: 3}}
+  - {list: {x0: 2.0, y0: 1.0, z0: -1.0, x1: -2.0, y1: -1.0, z1: 1.0}, owner: {count: 4}}
+  # a share above 6.0: a large force on a heavy-looking body (small inverse mass is a large mass: share = |L| / mass).
+  - {list: {x0: 100.0, y0: 100.0, z0: 100.0, x1: 1.0}, owner: {count: 2}, body0: {inv: 5.0}, body1: {inv: 5.0}}
+  - {list: {x0: 100.0, y0: 100.0, z0: 100.0, x1: 1.0}, owner: {count: 2}, body0: {inv: 0.01}, body1: {inv: 0.01}}
+  # a typical shove across the four links.
+  - {list: {x0: 1.0, y0: 2.0, z0: 3.0, x1: -1.0, y1: 0.5, z1: 0.25, x2: 4.0, y2: -2.0, z2: 1.0, x3: 0.125, y3: 8.0, z3: -3.0}, owner: {count: 4}}
+  - {list: {x0: 1.0, y0: 2.0, z0: 3.0, x1: -1.0, y1: 0.5, z1: 0.25, x2: 4.0, y2: -2.0, z2: 1.0, x3: 0.125, y3: 8.0, z3: -3.0}, owner: {count: 2}}
+  - {list: {x0: 1.0, y0: 2.0, z0: 3.0, x1: -1.0, y1: 0.5, z1: 0.25, x2: 4.0, y2: -2.0, z2: 1.0}, owner: {count: 0}}
+generate: {seed: 11, count: 70, edges: true}
