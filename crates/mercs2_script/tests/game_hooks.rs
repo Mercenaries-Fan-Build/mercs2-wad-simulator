@@ -1550,21 +1550,31 @@ fn game_hook_catalog() {
     );
 }
 
-/// `Player.SetScopeEnabled` (`0x006A21E0`): enable adds 1 to the count at `+0x19C` (`0x006A21F2`); disable
-/// subtracts 1 and clamps at 0 (`0x006A220D`..`0x006A2217`, `SETLE` / `SUB 1` / `AND`). READ from the instructions,
-/// not run against the exe; the `[+0x1B8]->[+0x10] = 1` write (`0x006A21EE`) has no counterpart and logs `[unported]`.
+/// `Player.SetScopeEnabled` (`0x005DFFA0` -> `0x006A21E0`): the boolean argument is `dl`. dl = 0 (false or nil) adds 1 to the
+/// count at `+0x19C` (`0x006A21F2`, after the `[+0x1B8]->[+0x10] = 1` write of `0x006A21EE`, which has no counterpart and logs
+/// `[unported]`); dl != 0 (true) subtracts 1 and clamps at 0 (`0x006A220D`..`0x006A2217`, `SETLE` / `SUB 1` / `AND`). An absent
+/// or non-boolean argument answers one nil and changes nothing (`0x005E0027`). READ from the instructions, not run against the exe.
 #[test]
 fn scope_enable_count_clamps_at_zero() {
     let (sh, h) = setup();
     let count = |h: &Rc<RefCell<HarnessHost>>| h.borrow().player.borrow().roster.local().map(|p| p.scope_refcount).unwrap();
-    sh.exec("Player.SetScopeEnabled(Player.GetLocalPlayer(), false)", "@scope").unwrap();
-    assert_eq!(count(&h), 0, "an unbalanced disable stays at 0");
     sh.exec("Player.SetScopeEnabled(Player.GetLocalPlayer(), true)", "@scope").unwrap();
-    assert_eq!(count(&h), 1, "the next enable turns the scope on");
-    sh.exec("Player.SetScopeEnabled(Player.GetLocalPlayer(), true); Player.SetScopeEnabled(Player.GetLocalPlayer(), false)", "@scope").unwrap();
+    assert_eq!(count(&h), 0, "true on a count of 0 stays at 0");
+    sh.exec("Player.SetScopeEnabled(Player.GetLocalPlayer(), false)", "@scope").unwrap();
+    assert_eq!(count(&h), 1, "false adds one");
+    sh.exec("Player.SetScopeEnabled(Player.GetLocalPlayer(), false); Player.SetScopeEnabled(Player.GetLocalPlayer(), true)", "@scope").unwrap();
     assert_eq!(count(&h), 1);
-    sh.exec("Player.SetScopeEnabled(Player.GetLocalPlayer(), false); Player.SetScopeEnabled(Player.GetLocalPlayer(), false)", "@scope").unwrap();
+    sh.exec("Player.SetScopeEnabled(Player.GetLocalPlayer(), true); Player.SetScopeEnabled(Player.GetLocalPlayer(), true)", "@scope").unwrap();
     assert_eq!(count(&h), 0);
+    sh.exec("Player.SetScopeEnabled(Player.GetLocalPlayer(), nil)", "@scope").unwrap();
+    assert_eq!(count(&h), 1, "nil reads as false");
+    let n: i64 = sh.eval("return select('#', Player.SetScopeEnabled(Player.GetLocalPlayer()))").unwrap();
+    assert_eq!(n, 1);
+    let first_nil: bool = sh.eval("return Player.SetScopeEnabled(Player.GetLocalPlayer(), 1) == nil").unwrap();
+    assert!(first_nil);
+    assert_eq!(count(&h), 1, "an absent or non-boolean argument changes nothing");
+    let ok: bool = sh.eval("return Player.SetScopeEnabled(Player.GetLocalPlayer(), true) == true").unwrap();
+    assert!(ok);
 }
 
 /// The seventeen `_GuiInternal` getters (`0x005B51A0`, `0x005B5310`, `0x005B54B0`, `0x005B5750`, `0x005B5920`, `0x005B5AA0`,
