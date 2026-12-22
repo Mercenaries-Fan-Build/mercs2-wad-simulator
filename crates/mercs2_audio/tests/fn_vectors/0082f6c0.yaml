@@ -1,0 +1,169 @@
+name: a soundbank leaves the engine's soundbank list, 0x82F6C0 (FUN_0082f6c0, engine.rs AudioEngine::unload_soundbank)
+function: 0x0082f6c0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Registers: ecx = `tgt`, the soundbank BODY to remove (the exe compares the pointer, rec[0] == ecx). Stack: one argument, the bank-list
+#   object `eng` (soundbank list embedded at +0x30, count at +0x3C; the list of started cues at +0x50: {next, prev, item = 0 at
+#   +0x58, count +0x5C}, each cue instance holding its node at +0x108 {next, prev, item at +0x110} and at +0x114 a pointer to its
+#   cue reference, whose first word is the hash of the cue's soundbank). `ret 4`; ebx, edi, esi, ebp are saved.
+# Not found: returns al = 0 and touches nothing.
+# Found: for each started cue (list +0x50), takes the soundbank whose hash is the cue reference's first word (the walk of the list +0x30,
+#   by body+4); when that bank's word +0xC equals the removed body's word +0xC, calls 0x835720 with the argument 1 and edi = the cue
+#   instance (stop the cue: the spec stubs it and records the call); then calls 0x82E4F0 with ecx = eng+0x30 and esi = the record (unlinks
+#   the record's node, count -1, clears its inner list and state arrays: runs as it is), calls 0x82F7E0 (release the cue instances of the
+#   bank: stubbed) with eax = the body and the engine on the stack, frees the record ([0xCF131C] = 0x6C8210, a plain `ret`), returns al = 1.
+# Branches: found as record 0 / 1 / 2 (cases 0..2); not in the list (cases 3, 4); a cue of the removed bank (cases 0, 1, 5: stop called)
+#   and of another bank (cases 0, 1, 2: not called); two cues of the same bank (case 5: both stopped).
+# Not reached: a started cue whose bank is not in the list (the exe then reads through a null pointer).
+# List: r0 -> r1 -> r2, bodies b0, b1, b2 (two cues each); started cues i0 (cue of b0) and i1 (cue of b1) with their references ref0 / ref1;
+#   `bn` is a body that is not listed. The pool addresses below are read from the holder of a run; the test checks them.
+stubs:
+  - {name: stop, convention: stdcall, args: [{name: flag}, {name: inst, reg: edi}], returns: 0, at: 0x00835720}
+  - {name: release, convention: stdcall, args: [{name: body, reg: eax}, {name: eng}], returns: 0, at: 0x0082F7E0}
+args:
+  - {name: tgt, kind: int, default: 0}
+  - name: eng
+    kind: inout
+    size: 0x80
+    fields:
+      - {name: first, offset: 0x30, kind: ptr, to: r0, at: 4}
+      - {name: last, offset: 0x34, kind: ptr, to: r2, at: 4}
+      - {name: count, offset: 0x3C, kind: int, default: 3}
+      - {name: ifirst, offset: 0x50, kind: ptr, to: i0, at: 0x108}
+      - {name: ilast, offset: 0x54, kind: ptr, to: i1, at: 0x108}
+      - {name: icount, offset: 0x5C, kind: int, default: 2}
+  - name: r0
+    kind: heap
+    size: 0x28
+    fields:
+      - {name: r0body, offset: 0, kind: ptr, to: b0}
+      - {name: r0next, offset: 4, kind: ptr, to: r1, at: 4}
+      - {name: r0prev, offset: 8, kind: ptr, to: eng, at: 0x30}
+      - {name: r0item, offset: 0xC, kind: ptr, to: r0}
+      - {name: r0in0, offset: 0x10, kind: ptr, to: r0, at: 0x10}
+      - {name: r0in1, offset: 0x14, kind: ptr, to: r0, at: 0x10}
+  - name: r1
+    kind: heap
+    size: 0x28
+    fields:
+      - {name: r1body, offset: 0, kind: ptr, to: b1}
+      - {name: r1next, offset: 4, kind: ptr, to: r2, at: 4}
+      - {name: r1prev, offset: 8, kind: ptr, to: r0, at: 4}
+      - {name: r1item, offset: 0xC, kind: ptr, to: r1}
+      - {name: r1in0, offset: 0x10, kind: ptr, to: r1, at: 0x10}
+      - {name: r1in1, offset: 0x14, kind: ptr, to: r1, at: 0x10}
+  - name: r2
+    kind: heap
+    size: 0x28
+    fields:
+      - {name: r2body, offset: 0, kind: ptr, to: b2}
+      - {name: r2next, offset: 4, kind: ptr, to: eng, at: 0x30}
+      - {name: r2prev, offset: 8, kind: ptr, to: r1, at: 4}
+      - {name: r2item, offset: 0xC, kind: ptr, to: r2}
+      - {name: r2in0, offset: 0x10, kind: ptr, to: r2, at: 0x10}
+      - {name: r2in1, offset: 0x14, kind: ptr, to: r2, at: 0x10}
+  - name: b0
+    kind: heap
+    size: 0x9C
+    fields:
+      - {name: b0v, offset: 0, kind: int, default: 0x1D}
+      - {name: b0h, offset: 4, kind: int, default: 0x11}
+      - {name: b0n, offset: 8, kind: int, default: 0x00020001}
+      - {name: b0hc, offset: 0xC, kind: int, default: 0x11}
+      - {name: b0a, offset: 0x10, kind: int, default: 0x20}
+      - {name: b0b, offset: 0x14, kind: int, default: 0x60}
+      - {name: b0c, offset: 0x18, kind: int, default: 0x64}
+      - {name: b0d, offset: 0x1C, kind: int, default: 0x94}
+      - {name: b0g0, offset: 0x64, kind: int, default: 0xA00}
+      - {name: b0gain0, offset: 0x6C, kind: int, default: 0x3F800000}
+      - {name: b0len0, offset: 0x70, kind: int, default: 0x40000000}
+      - {name: b0cb0, offset: 0x74, kind: int, default: 0x11}
+      - {name: b0g1, offset: 0x7C, kind: int, default: 0xA01}
+      - {name: b0gain1, offset: 0x84, kind: int, default: 0x3F000000}
+      - {name: b0len1, offset: 0x88, kind: int, default: 0x40400000}
+      - {name: b0cb1, offset: 0x8C, kind: int, default: 0x11}
+      - {name: b0t1, offset: 0x98, kind: int, default: 0x18}
+  - name: b1
+    kind: heap
+    size: 0x9C
+    fields:
+      - {name: b1v, offset: 0, kind: int, default: 0x1D}
+      - {name: b1h, offset: 4, kind: int, default: 0x22}
+      - {name: b1n, offset: 8, kind: int, default: 0x00020001}
+      - {name: b1hc, offset: 0xC, kind: int, default: 0x22}
+      - {name: b1a, offset: 0x10, kind: int, default: 0x20}
+      - {name: b1b, offset: 0x14, kind: int, default: 0x60}
+      - {name: b1c, offset: 0x18, kind: int, default: 0x64}
+      - {name: b1d, offset: 0x1C, kind: int, default: 0x94}
+      - {name: b1g0, offset: 0x64, kind: int, default: 0xA10}
+      - {name: b1gain0, offset: 0x6C, kind: int, default: 0x3F800000}
+      - {name: b1len0, offset: 0x70, kind: int, default: 0x40800000}
+      - {name: b1cb0, offset: 0x74, kind: int, default: 0x22}
+      - {name: b1g1, offset: 0x7C, kind: int, default: 0xA11}
+      - {name: b1gain1, offset: 0x84, kind: int, default: 0x3E800000}
+      - {name: b1len1, offset: 0x88, kind: int, default: 0x40A00000}
+      - {name: b1cb1, offset: 0x8C, kind: int, default: 0x22}
+      - {name: b1t1, offset: 0x98, kind: int, default: 0x18}
+  - name: b2
+    kind: heap
+    size: 0x9C
+    fields:
+      - {name: b2v, offset: 0, kind: int, default: 0x1D}
+      - {name: b2h, offset: 4, kind: int, default: 0x33}
+      - {name: b2n, offset: 8, kind: int, default: 0x00020001}
+      - {name: b2hc, offset: 0xC, kind: int, default: 0x33}
+      - {name: b2a, offset: 0x10, kind: int, default: 0x20}
+      - {name: b2b, offset: 0x14, kind: int, default: 0x60}
+      - {name: b2c, offset: 0x18, kind: int, default: 0x64}
+      - {name: b2d, offset: 0x1C, kind: int, default: 0x94}
+      - {name: b2g0, offset: 0x64, kind: int, default: 0xA20}
+      - {name: b2gain0, offset: 0x6C, kind: int, default: 0x3F800000}
+      - {name: b2len0, offset: 0x70, kind: int, default: 0x40C00000}
+      - {name: b2cb0, offset: 0x74, kind: int, default: 0x33}
+      - {name: b2g1, offset: 0x7C, kind: int, default: 0xA21}
+      - {name: b2gain1, offset: 0x84, kind: int, default: 0x3F400000}
+      - {name: b2len1, offset: 0x88, kind: int, default: 0x40E00000}
+      - {name: b2cb1, offset: 0x8C, kind: int, default: 0x33}
+      - {name: b2t1, offset: 0x98, kind: int, default: 0x18}
+  - {name: bn, kind: heap, size: 0x20}
+  - name: i0
+    kind: heap
+    size: 0x170
+    fields:
+      - {name: i0next, offset: 0x108, kind: ptr, to: i1, at: 0x108}
+      - {name: i0prev, offset: 0x10C, kind: ptr, to: eng, at: 0x50}
+      - {name: i0item, offset: 0x110, kind: ptr, to: i0}
+      - {name: i0ref, offset: 0x114, kind: ptr, to: ref0}
+  - name: i1
+    kind: heap
+    size: 0x170
+    fields:
+      - {name: i1next, offset: 0x108, kind: ptr, to: eng, at: 0x50}
+      - {name: i1prev, offset: 0x10C, kind: ptr, to: i0, at: 0x108}
+      - {name: i1item, offset: 0x110, kind: ptr, to: i1}
+      - {name: i1ref, offset: 0x114, kind: ptr, to: ref1}
+  - {name: ref0, kind: heap, size: 8, fields: [{name: ref0h, offset: 0, kind: int, default: 0x11}]}
+  - {name: ref1, kind: heap, size: 8, fields: [{name: ref1h, offset: 0, kind: int, default: 0x22}]}
+  - name: holder
+    kind: inout
+    size: 0x28
+    fields:
+      - {name: pe, offset: 0, kind: ptr, to: eng}
+      - {name: pr0, offset: 4, kind: ptr, to: r0}
+      - {name: pr1, offset: 8, kind: ptr, to: r1}
+      - {name: pr2, offset: 0xC, kind: ptr, to: r2}
+      - {name: pb0, offset: 0x10, kind: ptr, to: b0}
+      - {name: pb1, offset: 0x14, kind: ptr, to: b1}
+      - {name: pb2, offset: 0x18, kind: ptr, to: b2}
+      - {name: pb3, offset: 0x1C, kind: ptr, to: bn}
+      - {name: pi0, offset: 0x20, kind: ptr, to: i0}
+      - {name: pi1, offset: 0x24, kind: ptr, to: i1}
+capture: [eax, "out:eng", "out:r0", "out:r1", "out:r2", "out:holder", "calls"]
+cases:
+  - {tgt: 0x0E000610}
+  - {tgt: 0x0E0007B0}
+  - {tgt: 0x0E000950}
+  - {tgt: 0x0E000AF0}
+  - {tgt: 0}
+  - {tgt: 0x0E000610, ref1: {ref1h: 0x11}}
