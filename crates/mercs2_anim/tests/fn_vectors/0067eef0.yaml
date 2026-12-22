@@ -1,0 +1,16 @@
+name: "FUN_0067EEF0 (LocalTranslationController::message, vtable 0xBCD688 slot 17): start the out phase"
+function: 0x0067EEF0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x67EEF0..0x67EF13): ECX = the controller. One stack argument = the message record
+#   {u32 kind @0, u32 sub @4, u32 entity @8, u32 name @0xC}.
+# Branches and the case that reaches each (every field is drawn from 0..1, so the 16 combinations come up many times):
+#   msg[8] != [this+0x14] -> return (JNZ 0x67EF13); msg[0xC] != [this+0x18] -> return; msg[0] != 0 -> return; msg[4] != 0 -> return;
+#   all four equal -> byte [this+0x40] = 1 (0x67EF0F).
+# Writes: the byte [this+0x40] only. The whole 0x48-byte controller is captured.
+args:
+  - {name: msg, kind: in, size: 16, fields: [{name: kind, offset: 0, kind: int, min: 0, max: 1}, {name: sub, offset: 4, kind: int, min: 0, max: 1}, {name: entity, offset: 8, kind: int, min: 0, max: 1}, {name: name, offset: 12, kind: int, min: 0, max: 1}]}
+  - {name: self, kind: inout, reg: ecx, size: 72, fields: [{name: entity, offset: 20, kind: int, min: 0, max: 1}, {name: name, offset: 24, kind: int, min: 0, max: 1}, {name: out, offset: 64, kind: u8, min: 0, max: 1}]}
+capture: ["out:self"]
+generate: {seed: 6781, count: 600, edges: false}
