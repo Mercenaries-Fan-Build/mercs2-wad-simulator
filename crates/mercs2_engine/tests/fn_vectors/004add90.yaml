@@ -1,0 +1,16 @@
+# fn-spec: coverage 29/29 instructions (100.0%) by the cases below and the generated ones
+# fn-spec: search: 18 runs, 1 cases
+# 0x004ADD90, 0x74-byte record constructor (the array constructor of 0x4ADFF0 calls it): ecx = the record. Reads [0x00B9B664] (1.0f,
+# poked below), writes 1.0 at +0xC +0x14 +0x1C +0x24 +0x30 +0x40 +0x54 +0x64, 0.0 at 12 other float slots and zero words at +0 +4
+# +0x2C +0x50. Straight code: every case reaches all of it; the unwritten bytes are generated and must stay.
+function: 0x004add90
+name: fn_004add90
+convention: thiscall
+fpu_cw: 0x027F
+poke: [{address: 0x00b9b664, bytes: "0000803f"}]
+args:
+  - {name: ecx, kind: this, size: 0x70}
+capture: [eax, xmm0, "out:ecx"]
+cases:
+  - {}
+generate: {seed: 1, count: 60, edges: true}
