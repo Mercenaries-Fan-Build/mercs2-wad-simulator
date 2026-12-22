@@ -1,0 +1,14 @@
+name: source music, playlist constructor, 0x5F9420 (FUN_005f9420; the element constructor of the 24 x 0x30-byte table at +0xD3F4 of the music block)
+function: 0x005f9420
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# ecx = the playlist record (`this`), no stack arguments, plain `ret`.
+# Writes: [+0] = 0, [+0x24] = 0, float [+0x28] = 0.0, [+0x2C] = 0. The cue words +4..+0x23 are not written.
+# Straight-line code: every row reaches every instruction. The input bytes are random so a write of 0 shows.
+args:
+  - {name: list, kind: this, size: 0x30}
+capture: ["out:list"]
+cases:
+  - {}
+generate: {seed: 6263840, count: 12, edges: false}
