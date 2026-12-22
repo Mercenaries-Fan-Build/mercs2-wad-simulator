@@ -1,0 +1,41 @@
+# 0x004AEE50, push two type-3 commands: eax = pointer to eight floats s0..s7 (movss from +0x18,+4,+0xC,+0x14,+0x1C,+0,+8,+0x10),
+# no stack argument, plain ret. d = [0xFF46D0] + [0xFF46C8] (data block pointer plus byte offset; both read before any store).
+# Writes (movss, bits kept): d+0 = s0, d+4 = s2, d+8 = s4, d+0xC = s6, d+0x10 = s1 * k, d+0x14 = s3 * k, d+0x18 = s5 * k,
+# d+0x1C = s7 * k with k = [0xBAC8BC] = 0x3B808081 (1/255 as f32, bytes 8180803b). [0xFF46C8] += 0x20.
+# Then n = [0xFF46D4] (command words used), cmd = [0xFF46C0] (command buffer pointer):
+#  - [0x144EAD8] = c1: unsigned c1 == 0 (jbe 0x4AEF25) skips the first command; else edi = min(c1, 1) signed (cmovl), and
+#    cmd[n..n+4] = {3, [0x144EAD4], d, edi}, n += 4;
+#  - [0x144EAE0] = c2: the same with tag [0x144EADC], pointer d + 0x10: cmd[n..n+4] = {3, tag2, d + 0x10, edi}, n += 4.
+# [0xFF46D4] = n is stored. eax is not used after. The four globals c1, tag1, c2, tag2 are the render core's per-frame state and are inputs.
+# The offset [0xFF46C8] only ever advances by 0x20 from 0 (this function is its writer here), so the generated cases keep it 0 and
+# the listed cases give 0x20 and 0x40; a data block of 0x100 bytes holds offsets up to 0xE0.
+# Cases: c1 and c2 each 0, 1, 2, 0xFFFFFFFF (signed -1: cmovl takes ecx), 0x80000000 (negative, unsigned non-zero); all four zero-ness
+# combinations (c1 == 0 / c2 == 0 reach 0x4AEF25 / 0x4AEF5F); offsets 0, 0x20, 0x40; the float words include NaN, infinities,
+# denormals through the generated edges.
+function: 0x004aee50
+name: fn_004aee50
+convention: fastcall
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: src, kind: in, size: 0x20, reg: eax, fields: [{name: s0, offset: 0, kind: f32}, {name: s1, offset: 4, kind: f32}, {name: s2, offset: 8, kind: f32}, {name: s3, offset: 12, kind: f32}, {name: s4, offset: 16, kind: f32}, {name: s5, offset: 20, kind: f32}, {name: s6, offset: 24, kind: f32}, {name: s7, offset: 28, kind: f32}]}
+  - {name: data, kind: heap, size: 0x100}
+  - {name: cmds, kind: heap, size: 0x100}
+  - {name: g_off, kind: global, address: 0x00FF46C8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0, edges: bounded, default: 0}]}
+  - {name: g_data, kind: global, address: 0x00FF46D0, size: 4, fields: [{name: v, offset: 0, kind: ptr, to: data}]}
+  - {name: g_cmds, kind: global, address: 0x00FF46C0, size: 4, fields: [{name: v, offset: 0, kind: ptr, to: cmds}]}
+  - {name: g_n, kind: global, address: 0x00FF46D4, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 8, edges: bounded, default: 0}]}
+  - {name: g_c1, kind: global, address: 0x0144EAD8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: g_t1, kind: global, address: 0x0144EAD4, size: 4, fields: [{name: v, offset: 0, kind: int}]}
+  - {name: g_c2, kind: global, address: 0x0144EAE0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: g_t2, kind: global, address: 0x0144EADC, size: 4, fields: [{name: v, offset: 0, kind: int}]}
+capture: ["out:data", "out:cmds", "out:g_off", "out:g_n"]
+cases:
+  - {g_c1: {v: 0}, g_c2: {v: 0}}
+  - {g_c1: {v: 0}, g_c2: {v: 1}}
+  - {g_c1: {v: 1}, g_c2: {v: 0}}
+  - {g_c1: {v: 1}, g_c2: {v: 1}}
+  - {g_c1: {v: 2}, g_c2: {v: 2}, g_off: {v: 0x20}}
+  - {g_c1: {v: "0xFFFFFFFF"}, g_c2: {v: "0xFFFFFFFF"}, g_off: {v: 0x40}, g_n: {v: 8}}
+  - {g_c1: {v: "0x80000000"}, g_c2: {v: "0x80000000"}, g_n: {v: 3}}
+generate: {seed: 21, count: 40, edges: true}
