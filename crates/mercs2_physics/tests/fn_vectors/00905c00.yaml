@@ -1,0 +1,108 @@
+# 0x00905C00 createConvexGeometry's adapter (PC v1.0), cdecl, four stack arguments, pops 0: (&{data, count, stride}, builder, geometry, mode).
+# Reads: [esp+4] desc {data +0, count +4, stride +8} (0x905C08, 0x905C10); the direct path (stride 0x10 and data 16-aligned,
+# 0x905C0B..0x905C15) is `0x93F7C0(data, count, builder, geometry, mode)` (0x905C2B); [esp+8] builder, [esp+0xC] geometry, [esp+0x10] mode
+# (0x905C17, 0x905C1B, 0x905C20). `ret` pops 0 (cdecl, `add esp,0x14` after the call).
+# builder: {+0 word, +4 data, +8 count, +0xC capacity|flags} of 8-byte edges (decompile FUN_0093d460: `*(param_3+4)`, `+8`, `+0xC`);
+# geometry: the vertices array {+0 data, +4 count, +8 capacity|flags} then the triangles array {+0xC.., +0x10, +0x14} (0x93F83A, FUN_0093f7c0 `*(param_4+4) = 0`).
+# The thread block: TlsGetValue([0xDFE750]) = slot 21 (the image's dword at 0xDFE750 is 0x15) answers the heap block listed first
+# (0x0E000100): +0x20 the free stack cursor, +0x2C its limit (0x93D2FA..0x93D30D, 0x93E6E0). 0x93F630 and 0x93FF90 are SecuROM slots
+# (slots: auto); the hkArrays carry the not-owned flag (bit 31) and room for the points, so the grow entry 0x88CF20 is never called.
+# The allocator entries are the recipe's (0x88CB70 alloc, 0x88CBD0 free); the stride-not-0x10 copy path is not entered (stride is 16 and the
+# points are 16-aligned heap objects).
+# A count above 6 can end at the harness' 100000-instruction limit, so the generated cases keep 4..6; cases 2 and 3 (count 7, 8) return.
+# Case 0 and 1 have every point 0: the weld leaves one vertex (a port refusal, `keep_zero_w` count below four, 0x9399F8).
+# The points' w lanes are 0 (the field list sets them): the car hull's own points have w 0.
+function: 0x00905c00
+name: fn_00905c00
+convention: cdecl
+fpu_cw: 0x027F
+libraries: [msvcr80.dll]
+imports: auto
+slots: auto
+thread: {tls_slots: {21: 0x0E000100}}
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+args:
+  - name: tls
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: cur, offset: 0x20, kind: ptr, to: arena}
+      - {name: lim, offset: 0x2C, kind: ptr, to: arena, at: 0xF00}
+  - {name: arena, kind: heap, size: 0x1000}
+  - name: desc
+    kind: in
+    size: 12
+    fields:
+      - {name: data, offset: 0, kind: ptr, to: pts}
+      - {name: count, offset: 4, kind: int, min: 4, max: 6, default: 5}
+      - {name: stride, offset: 8, kind: int, min: 16, max: 16, default: 16}
+  - name: builder
+    kind: in
+    size: 16
+    fields:
+      - {name: b0, offset: 0, kind: int, min: 0, max: 0, default: 0}
+      - {name: bdata, offset: 4, kind: ptr, to: bdat}
+      - {name: bcount, offset: 8, kind: int, min: 0, max: 0, default: 0}
+      - {name: bcap, offset: 12, kind: int, min: 0x80000040, max: 0x80000040, default: 0x80000040}
+  - name: geometry
+    kind: in
+    size: 0x18
+    fields:
+      - {name: gdata, offset: 0, kind: ptr, to: gvert}
+      - {name: gcount, offset: 4, kind: int, min: 0, max: 0, default: 0}
+      - {name: gcap, offset: 8, kind: int, min: 0x80000010, max: 0x80000010, default: 0x80000010}
+      - {name: tdata, offset: 0xC, kind: ptr, to: gtri}
+      - {name: tcount, offset: 0x10, kind: int, min: 0, max: 0, default: 0}
+      - {name: tcap, offset: 0x14, kind: int, min: 0x80000004, max: 0x80000004, default: 0x80000004}
+  - {name: mode, kind: int, min: 1, max: 1, default: 1}
+  - name: pts
+    kind: heap
+    size: 0x80
+    fields:
+      - {name: p0x, offset: 0x00, kind: f32, min: -2, max: 2}
+      - {name: p0y, offset: 0x04, kind: f32, min: -2, max: 2}
+      - {name: p0z, offset: 0x08, kind: f32, min: -2, max: 2}
+      - {name: p0w, offset: 0x0C, kind: f32, min: 0, max: 0}
+      - {name: p1x, offset: 0x10, kind: f32, min: -2, max: 2}
+      - {name: p1y, offset: 0x14, kind: f32, min: -2, max: 2}
+      - {name: p1z, offset: 0x18, kind: f32, min: -2, max: 2}
+      - {name: p1w, offset: 0x1C, kind: f32, min: 0, max: 0}
+      - {name: p2x, offset: 0x20, kind: f32, min: -2, max: 2}
+      - {name: p2y, offset: 0x24, kind: f32, min: -2, max: 2}
+      - {name: p2z, offset: 0x28, kind: f32, min: -2, max: 2}
+      - {name: p2w, offset: 0x2C, kind: f32, min: 0, max: 0}
+      - {name: p3x, offset: 0x30, kind: f32, min: -2, max: 2}
+      - {name: p3y, offset: 0x34, kind: f32, min: -2, max: 2}
+      - {name: p3z, offset: 0x38, kind: f32, min: -2, max: 2}
+      - {name: p3w, offset: 0x3C, kind: f32, min: 0, max: 0}
+      - {name: p4x, offset: 0x40, kind: f32, min: -2, max: 2}
+      - {name: p4y, offset: 0x44, kind: f32, min: -2, max: 2}
+      - {name: p4z, offset: 0x48, kind: f32, min: -2, max: 2}
+      - {name: p4w, offset: 0x4C, kind: f32, min: 0, max: 0}
+      - {name: p5x, offset: 0x50, kind: f32, min: -2, max: 2}
+      - {name: p5y, offset: 0x54, kind: f32, min: -2, max: 2}
+      - {name: p5z, offset: 0x58, kind: f32, min: -2, max: 2}
+      - {name: p5w, offset: 0x5C, kind: f32, min: 0, max: 0}
+      - {name: p6x, offset: 0x60, kind: f32, min: -2, max: 2}
+      - {name: p6y, offset: 0x64, kind: f32, min: -2, max: 2}
+      - {name: p6z, offset: 0x68, kind: f32, min: -2, max: 2}
+      - {name: p6w, offset: 0x6C, kind: f32, min: 0, max: 0}
+      - {name: p7x, offset: 0x70, kind: f32, min: -2, max: 2}
+      - {name: p7y, offset: 0x74, kind: f32, min: -2, max: 2}
+      - {name: p7z, offset: 0x78, kind: f32, min: -2, max: 2}
+      - {name: p7w, offset: 0x7C, kind: f32, min: 0, max: 0}
+  - {name: bdat, kind: heap, size: 0x200}
+  - {name: gvert, kind: heap, size: 0x100}
+  - {name: gtri, kind: heap, size: 0x40}
+capture: ["out:builder", "out:geometry", "out:bdat", "out:gvert"]
+cases:
+  - {pts: {p0x: "0x0", p0y: "0x0", p0z: "0x0", p1x: "0x0", p1y: "0x0", p1z: "0x0", p2x: "0x0", p2y: "0x0", p2z: "0x0", p3x: "0x0", p3y: "0x0", p3z: "0x0", p4x: "0x0", p4y: "0x0", p4z: "0x0"}}
+  - {desc: {count: 4}, pts: {p0x: "0x0", p0y: "0x0", p0z: "0x0", p1x: "0x0", p1y: "0x0", p1z: "0x0", p2x: "0x0", p2y: "0x0", p2z: "0x0", p3x: "0x0", p3y: "0x0", p3z: "0x0"}}
+  - {desc: {count: 7}}
+  - {desc: {count: 8}}
+  - {desc: {count: 4}}
+generate: {seed: 5, count: 54, edges: false}
