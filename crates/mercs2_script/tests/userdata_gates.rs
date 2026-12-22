@@ -121,16 +121,17 @@ fn object_filter_handles_and_members_are_userdata() {
 #[test]
 fn string_to_guid_returns_a_handle() {
     let sh = host();
-    let (ty, unparseable_is_nil): (String, bool) = sh
+    let (ty, zero_is_nil, any_text_is_a_handle): (String, bool, bool) = sh
         .eval(
             r#"
             local uGate = Sys.StringToGuid("0x000f9a64")
-            return type(uGate), Sys.StringToGuid("not a guid") == nil
+            return type(uGate), Sys.StringToGuid("0x0") == nil, type(Sys.StringToGuid("not a guid")) == "userdata"
             "#,
         )
         .unwrap();
     assert_eq!(ty, "userdata");
-    assert!(unparseable_is_nil, "an unparseable literal is a miss, and a miss is nil");
+    assert!(zero_is_nil, "a text that sums to 0 is a miss, and a miss is nil");
+    assert!(any_text_is_a_handle, "0x5E4910 does not validate: a text that sums to non-zero is a handle");
 }
 
 /// `Airstrike.FindDesignatorOwner` returns a player handle that survives
