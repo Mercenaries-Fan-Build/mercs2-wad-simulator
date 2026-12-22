@@ -1,0 +1,61 @@
+# FUN_0086B4B0 (pc-v10, 0x86B4B0..0x86B559): `luaZ_openspace` (lzio.c:74) with `luaZ_resizebuffer` / `luaM_reallocvector` inlined.
+# Convention (PROVEN, disassembly): EAX = n, stack arguments (L at [ebp+8], Mbuffer* at [ebp+0xC]), `ret` pops 0; result in EAX = the buffer.
+# Mbuffer (lzio.h:106, 32-bit): buffer +0, n +4, buffsize +8. L +0x10 = G (`ldo`: `mov esi,[edx+0x10]`); G + 0xC = frealloc, G + 0x10 = ud,
+# G + 0x44 = totalbytes (`add [esi+0x44],eax`).
+# Body: n <= buffsize -> return buffer, nothing written. Else n = max(n, 0x20) (LUA_MINBUFFER, llimits.h:105); n + 1 > 0xFFFFFFFD (unsigned) ->
+# luaG_runerror(L, "memory allocation error: block too big") (0x85EF30, stubbed), buffer = 0, buffsize = n, return 0 (the code that follows the
+# call, which the real function never reaches). Else buffer' = frealloc(ud, buffer, buffsize, n, "D:\...\lzio.c" (0xBE9F10), 0) (cdecl,
+# SIX stack arguments: here the stub `alloc`, whose address sits in G + 0xC), `add esp,0x18`; buffer' == 0 with n > 0 -> luaD_throw(L, 4)
+# (0x868010; see 0086b4b0_nomem.yaml); G.totalbytes += n - buffsize; buffer = buffer'; buffsize = n; return buffer'.
+# The stub returns 0x5000 for the allocation. Cases: n 0 with an empty buffer (no call); n inside the buffer; n == buffsize; n = 1 / 32 / 33
+# on an empty buffer (the 0x20 floor, and over it); n one over a 40-byte buffer; n = 100 over 32; n = 0xFFFFFFFC (the largest allowed);
+# 0xFFFFFFFD and 0xFFFFFFFF (block too big).
+function: 0x0086b4b0
+name: fn_0086b4b0
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: alloc
+    convention: cdecl
+    args: [{name: ud}, {name: ptr}, {name: osize}, {name: nsize}, {name: file}, {name: line}]
+    returns: 0x5000
+  - name: runerror
+    convention: cdecl
+    args: [{name: L}, {name: fmt, bytes: 40}]
+    returns: 0
+    at: 0x0085ef30
+args:
+  - {name: n, kind: int, reg: eax, default: 0, edges: none}
+  - name: L
+    kind: in
+    size: 0x20
+    fields:
+      - {name: g, offset: 0x10, kind: ptr, to: g}
+  - name: buff
+    kind: inout
+    size: 12
+    fields:
+      - {name: buffer, offset: 0, kind: int, default: 0, edges: none}
+      - {name: n, offset: 4, kind: int, default: 0, edges: none}
+      - {name: buffsize, offset: 8, kind: int, default: 0, edges: none}
+  - name: g
+    kind: inout
+    size: 0x50
+    fields:
+      - {name: alloc, offset: 0xc, kind: stub, to: alloc}
+      - {name: ud, offset: 0x10, kind: int, default: 0x4444, edges: none}
+      - {name: total, offset: 0x44, kind: int, default: 1000, edges: none}
+capture: [eax, "out:buff", "out:g", calls]
+cases:
+  - {n: 0}
+  - {n: 0, buff: {buffer: 0x7000, buffsize: 40}}
+  - {n: 10, buff: {buffer: 0x7000, buffsize: 40}}
+  - {n: 40, buff: {buffer: 0x7000, buffsize: 40}}
+  - {n: 41, buff: {buffer: 0x7000, buffsize: 40}}
+  - {n: 1}
+  - {n: 32}
+  - {n: 33}
+  - {n: 100, buff: {buffer: 0x7000, buffsize: 32}}
+  - {n: 0xFFFFFFFC, buff: {buffer: 0x7000, buffsize: 32}}
+  - {n: 0xFFFFFFFD}
+  - {n: 0xFFFFFFFF, buff: {buffer: 0x7000, buffsize: 32}}
