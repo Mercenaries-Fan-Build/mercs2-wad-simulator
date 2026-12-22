@@ -1,0 +1,32 @@
+# 0x0041B040 owner-merge test, thiscall (ret 4): ECX = the model (owner flag byte at +0x15), EAX = the roots record (count
+# at +0x30, the array of root pointers at +0x2C), [esp+4] = the enable table (group words at +4 + 4*(flags >> 5)).
+# Listing (ghidra_disassemble, pc-v10): if [ecx+0x15] == 0 return 0; for each of the first [eax+0x30] roots (array
+# at [eax+0x2C]): node = the root; if (table[(node+0x24) >> 5] & (0xB92A88[(node+0x24) & 31])) == 0 skip; else count++
+# and compare the node's mass record ([node+0x28]+0x34) with 0: a zero mass returns 0, a NaN passes (ucomiss); after
+# the loop return count >= 2 (al). The `0xB92A88` bit table is the image's data (its word 0 is 1).
+# Captures: eax (its low byte is the return value; the upper bytes are the exe's leftovers, not compared).
+function: 0x0041b040
+name: fn_0041b040
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x20, fields: [{name: f15, offset: 21, kind: u8, default: 0}]}
+  - {name: eax, kind: in, size: 0x40, reg: eax, fields: [{name: f2c, offset: 44, kind: ptr, to: roots}, {name: f30, offset: 48, kind: int, min: 0, max: 2}]}
+  - {name: enable, kind: in, size: 0x10, fields: [{name: g4, offset: 4, kind: int, default: 0xFFFFFFFF}, {name: g8, offset: 8, kind: int, default: 0}]}
+  - {name: roots, kind: heap, size: 0x10, fields: [{name: r0, offset: 0, kind: ptr, to: node0}, {name: r4, offset: 4, kind: ptr, to: node1}]}
+  - {name: node0, kind: heap, size: 0x30, fields: [{name: n24, offset: 36, kind: int, min: 0, max: 63, default: 0}, {name: n28, offset: 40, kind: ptr, to: mass0}]}
+  - {name: node1, kind: heap, size: 0x30, fields: [{name: n24, offset: 36, kind: int, min: 0, max: 63, default: 0}, {name: n28, offset: 40, kind: ptr, to: mass1}]}
+  - {name: mass0, kind: heap, size: 0x40, fields: [{name: m34, offset: 52, kind: f32, default: 1.0}]}
+  - {name: mass1, kind: heap, size: 0x40, fields: [{name: m34, offset: 52, kind: f32, default: 1.0}]}
+capture: [eax]
+cases:
+  - {ecx: {f15: 0}}
+  - {ecx: {f15: 1}, eax: {f30: 0}}
+  - {ecx: {f15: 1}, eax: {f30: 2}}
+  - {ecx: {f15: 1}, eax: {f30: 2}, mass0: {m34: 0.0}}
+  - {ecx: {f15: 1}, eax: {f30: 2}, node1: {n24: 32}}
+  - {ecx: {f15: 1}, eax: {f30: 2}, node1: {n24: 32}, enable: {g8: 1}}
+  - {ecx: {f15: 1}, eax: {f30: 2}, mass1: {m34: .nan}}
+  - {ecx: {f15: 1}, eax: {f30: 2}, mass0: {m34: .nan}, mass1: {m34: 0.0}}
+generate: {seed: 1, count: 60, edges: false}
