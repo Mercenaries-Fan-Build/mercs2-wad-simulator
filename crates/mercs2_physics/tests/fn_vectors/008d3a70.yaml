@@ -1,0 +1,27 @@
+name: ContactManager::reserve_contact_points (reserveContactPoints), 0x8D3A70 (FUN_008d3a70, contact.rs:355)
+function: 0x008d3a70
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = the manager. [manager+0x3C] = the atom. word [atom+4] = numContactPoints (n); word [atom+0xC] = maxNum.
+#   [esp+4] = k (a dword, added to n in 32 bits: ADD ESI,EDX; the sum wraps). word [manager+0x10] = reserved.
+#   Test: n + k + reserved > maxNum - 2 (signed, JLE/JG on 32-bit values): refuse (eax = 1), no write.
+# Otherwise: byte [manager+0x10] = byte(reserved) + byte(k), stored as a word (zero-extended), eax = 0.
+# Writes: [manager+0x10] only, and only when not refused. Branches: refused; accepted.
+# The generated rows draw n, maxNum, reserved and k from their ranges; the k edges include the i32 extremes (the sum
+# wraps, which the port's addition must do too); the explicit rows fix the refusal boundary.
+args:
+  - {name: this, kind: this, size: 64, fields: [{name: reserved, offset: 0x10, kind: u16, min: 0, max: 300, default: 0}, {name: atom, offset: 0x3C, kind: ptr, to: atom}]}
+  - {name: k, kind: int, min: -400, max: 400, default: 0}
+  - {name: atom, kind: heap, size: 32, fields: [{name: npoints, offset: 4, kind: u16, min: 0, max: 300, default: 0}, {name: maxnum, offset: 0xC, kind: u16, min: 0, max: 300, default: 256}]}
+capture: [eax, this, "out:atom"]
+cases:
+  - {k: 0, atom: {npoints: 0, maxnum: 2}}
+  - {k: 1, atom: {npoints: 0, maxnum: 3}}
+  - {k: 1, atom: {npoints: 0, maxnum: 2}}
+  - {k: 2147483647}
+  - {k: -2147483648}
+  - {k: 2147483647, atom: {npoints: 5, maxnum: 256}}
+  - {k: 255, this: {reserved: 0}}
+  - {k: 256, this: {reserved: 255}}
+generate: {seed: 11, count: 200, edges: false}
