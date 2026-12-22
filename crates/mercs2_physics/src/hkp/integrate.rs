@@ -833,3 +833,33 @@ mod tests {
         }
     }
 }
+
+/// The exe's own bytes for private items of this file (`tests/fn_vectors/*.vec`, run by `mercs2_probe fn-vectors`).
+#[cfg(test)]
+mod fn_vectors {
+    use super::pack_quaternion;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    fn word(b: &[u8]) -> u32 {
+        u32::from_le_bytes(b[..4].try_into().expect("a word is four bytes"))
+    }
+
+    /// `0xA06EA0` (`FUN_00a06ea0`, cdecl, x87): the packed word of the quaternion at the argument's four floats, against
+    /// [`pack_quaternion`]. The exe's edx is its own scratch and is not compared (see the spec).
+    #[test]
+    fn fn_00a06ea0_pack_quaternion() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/00a06ea0.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00a06ea0"), "vectors file is for another function");
+        assert_eq!(
+            v.header("image_sha256"),
+            Some("8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba"),
+            "vectors file was made on another image"
+        );
+        assert_eq!(v.cases.len(), 121);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let q: [f32; 4] = std::array::from_fn(|k| f32::from_bits(word(&c.inputs[0][4 * k..])));
+            assert_eq!(word(&c.outputs[0]), pack_quaternion(q), "case {} the packed word (eax)", c.index);
+        }
+    }
+}
