@@ -188,8 +188,8 @@ static ANIM_STUB: Anim = Anim {
 };
 
 /// 0x72AF60 against the exe: the gate (`t > end` returns false, a NaN `t` evaluates), the value written to the curve's
-/// node, Hermite and linear. A NaN `t` writes the node in the exe by 0x7341A0's unordered compares; the port logs
-/// `[unported] 0x7341a0` and hands nothing on, so on those rows the node is not compared.
+/// node, Hermite and linear, on every row (a NaN `t` writes the node in the exe by 0x7341A0's unordered compares and the
+/// port's `curve_value` does the same).
 #[test]
 fn fn_0072af60_evaluate() {
     use mercs2_anim::facefx::evaluate_anim;
@@ -212,29 +212,25 @@ fn fn_0072af60_evaluate() {
         let exe_node = &c.outputs[1];
         assert_eq!(exe_node[..0x10], node[..0x10], "case {}: node before +0x10", c.index);
         assert_eq!(exe_node[0x14..], node[0x14..], "case {}: node after +0x10", c.index);
+        match wrote {
+            Some(x) => same_f32(&format!("case {}: node +0x10 (t = {t})", c.index), word(exe_node, 0x10), x.to_bits()),
+            None => assert_eq!(exe_node[0x10..0x14], node[0x10..0x14], "case {}: node untouched", c.index),
+        }
         if t.is_nan() {
             nan += 1;
-            assert_eq!(wrote, None, "case {}", c.index);
+        } else if got {
+            within += 1;
+            if word(curve, 28) == 0 { hermite += 1 } else { linear += 1 }
         } else {
-            match wrote {
-                Some(x) => assert_eq!(word(exe_node, 0x10), x.to_bits(), "case {}: node +0x10 (t = {t})", c.index),
-                None => assert_eq!(exe_node[0x10..0x14], node[0x10..0x14], "case {}: node untouched", c.index),
-            }
-            if got {
-                within += 1;
-                if word(curve, 28) == 0 { hermite += 1 } else { linear += 1 }
-            } else {
-                past += 1;
-            }
+            past += 1;
         }
     }
     assert!(past > 0 && within > 0 && nan > 0 && hermite > 0 && linear > 0, "{past} {within} {nan} {hermite} {linear}");
 }
 
 /// 0x72AF60 against the exe with the curve's key count 0..3 and every interpolation (`fn_vectors/0072af60_nkeys.vec`):
-/// the node the exe writes is compared bit for bit on every row the port answers. The rows it does not answer are the
-/// two `OPEN 0x7341A0` blocks below; on them the exe's own node value is asserted, so that the vectors file is what
-/// carries the finding.
+/// the node the exe writes is compared bit for bit on every row: no key, one, two and three, a NaN time (the last segment,
+/// the NaN handed on) and interpolation 2 (0).
 #[test]
 fn fn_0072af60_evaluate_key_counts() {
     use mercs2_anim::facefx::evaluate_anim;
@@ -262,7 +258,6 @@ fn fn_0072af60_evaluate_key_counts() {
         let exe_node = &c.outputs[1];
         assert_eq!(exe_node[..0x10], node[..0x10], "case {}: node before +0x10", c.index);
         assert_eq!(exe_node[0x14..], node[0x14..], "case {}: node after +0x10", c.index);
-        let exe_value = f32::from_bits(word(exe_node, 0x10));
         if t > 3.0 {
             assert!(!got, "case {}: past the end", c.index);
             assert_eq!(exe_node[0x10..0x14], node[0x10..0x14], "case {}: node untouched past the end", c.index);
@@ -271,36 +266,12 @@ fn fn_0072af60_evaluate_key_counts() {
         }
         assert!(got, "case {}: the exe evaluates", c.index);
         counts[nkeys] += 1;
-        if t.is_nan() {
-            // OPEN 0x7341A0 (a NaN time): the exe's compares are unordered, so its search ends on the last segment and the
-            // arithmetic hands t's own NaN (quieted) on: nkeys >= 2 with interpolation 0 or 1 writes that NaN, one key its
-            // value, no key 0, any other interpolation 0. The port's `curve_value` panics on a NaN, `evaluate_anim` logs
-            // `[unported] 0x7341a0` and writes nothing.
-            nan += 1;
-            let want = match (nkeys, interp) {
-                (0, _) => 0.0,
-                (1, _) => key(0).value(),
-                (_, 0 | 1) => f32::from_bits(t.to_bits() | 0x0040_0000),
-                _ => 0.0,
-            };
-            assert_eq!(exe_value.to_bits(), want.to_bits(), "case {}: the exe's value at t = {t:?}", c.index);
-            assert_eq!(wrote, None, "case {}: the port hands nothing on", c.index);
-            continue;
-        }
-        match outcome {
-            Ok(true) => {
-                compared += 1;
-                assert_eq!(word(exe_node, 0x10), wrote.expect("a curve with a node").to_bits(), "case {}: node +0x10 (t = {t})", c.index);
-            }
-            Ok(false) => panic!("case {}: the port says past the end at t = {t}", c.index),
-            Err(_) => {
-                // OPEN 0x7341A0 (interpolation other than 0 and 1 between two keys): the exe leaves 0 in XMM0 and writes
-                // it; the port's `curve_value` answers Err.
-                other_interp += 1;
-                assert!(interp >= 2 && nkeys >= 2, "case {}: Err on interpolation {interp}, {nkeys} keys", c.index);
-                assert_eq!(word(exe_node, 0x10), 0, "case {}: the exe writes 0", c.index);
-            }
-        }
+        assert_eq!(outcome, Ok(true), "case {}: the port evaluates at t = {t}", c.index);
+        let value = wrote.expect("a curve with a node");
+        compared += 1;
+        nan += usize::from(t.is_nan());
+        other_interp += usize::from(interp >= 2 && nkeys >= 2);
+        same_f32(&format!("case {}: node +0x10 (t = {t:?}, {nkeys} keys, interpolation {interp})", c.index), word(exe_node, 0x10), value.to_bits());
     }
     assert!(compared > 0 && nan > 0 && other_interp > 0, "{compared} {nan} {other_interp}");
     assert!(counts.iter().all(|&n| n > 0), "rows by key count: {counts:?}");
