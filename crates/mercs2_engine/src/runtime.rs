@@ -432,7 +432,7 @@ impl GameRuntime {
                 .filter(|k| k.surface_key == c.surface_key)
                 .map(|k| crate::decal::MarkTri { pos: k.tri, uv: k.uv })
                 .collect();
-            let mark = crate::decal::Mark { picture: row.decal, tris };
+            let mark = crate::decal::Mark { picture: row.decal, tris, damage_key: imp.damage_key };
             let Some(idx) = self.decal.spawn_mark(imp.position, imp.normal, perp(imp.normal), row.width, mark) else { continue };
             match self.gameplay.mark_frame(t.guid, t.node) {
                 Ok(Some(m)) => self.decal.pool.anchor(idx, t.guid, t.node, mercs2_core::glam::Mat4::from_cols_array(&m)),
