@@ -375,7 +375,7 @@ impl HumanCamera {
     /// `FUN_0071D570` (`ecx` = the point, `eax` = the camera): takes the point `p` into `+0x968`..`+0x970` and clears `+0x964`
     /// when the collision pull `+0x4D8` is at most 0.25 (a NaN pull is not over it, `0x71D578`, `JBE`) or `+0x964` is set.
     pub fn take_target_point(&mut self, p: Vec3) {
-        if !(self.collision.pull > TARGET_PULL_LIMIT) || self.target_flag {
+        if self.collision.pull.partial_cmp(&TARGET_PULL_LIMIT) != Some(std::cmp::Ordering::Greater) || self.target_flag {
             self.target_point = p;
             self.target_flag = false;
         }
