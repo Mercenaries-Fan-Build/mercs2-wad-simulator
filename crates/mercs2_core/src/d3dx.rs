@@ -23,10 +23,21 @@ fn st(x: f64) -> f32 {
 }
 
 const ONE: f32 = 1.0;
-/// `f32 [0xBBB99C]` = 0.5 and `[0xBEAA2C]` = −0.0, `[0xDFDCA4]` = −0.5: `FUN_008231D0`'s constants.
+/// `f32 [0xBBB99C]` = 0.5 and `[0xDFDCA4]` = −0.5: `FUN_008231D0`'s constants. `[0xBEAA2C]` = −0.0 is the minuend of
+/// every `−0 − x` the body forms; [`neg_zero_minus`] is that subtraction.
 const QUAT_HALF: f32 = 0.5;
-const QUAT_NEG_ZERO: u32 = 0x8000_0000;
 const QUAT_NEG_HALF: f64 = -0.5;
+
+/// `−0 − x` as the exe's `SUBSS` gives it (`FUN_008231D0` loads `−0.0` from `[0xBEAA2C]` as the minuend and subtracts
+/// the product): for a number this is `−x`; for a NaN `x` SUBSS returns that NaN itself, quieted, with its sign kept.
+/// A Rust `−0.0 − x` compiles to a sign flip, which flips the sign of a NaN `x`, so the NaN case is written out.
+fn neg_zero_minus(x: f32) -> f32 {
+    if x.is_nan() {
+        f32::from_bits(x.to_bits() | 0x0040_0000)
+    } else {
+        -x
+    }
+}
 /// `i32 [0xCF28F4]` = {1, 2, 0}: `FUN_008231D0`'s next axis.
 const QUAT_NEXT: [usize; 3] = [1, 2, 0];
 
@@ -40,16 +51,15 @@ const QUAT_NEXT: [usize; 3] = [1, 2, 0];
 /// w = (m_kj − m_jk)·r, q_j = −0 − (m_ji + m_ij)·r, q_k = −0 − (m_ki + m_ik)·r.
 pub fn matrix_to_quaternion(m: &[f32; 16]) -> [f32; 4] {
     let at = |r: usize, c: usize| m[4 * r + c];
-    let neg_zero = f32::from_bits(QUAT_NEG_ZERO);
     let t = (at(0, 0) + at(1, 1)) + at(2, 2);
     let mut q = [0.0f32; 4];
     if t > 0.0 {
         let s = ld(t + ONE).sqrt();
         q[3] = st(s * ld(QUAT_HALF));
         let k = QUAT_HALF / st(s);
-        q[0] = neg_zero - (at(2, 1) - at(1, 2)) * k;
-        q[1] = neg_zero - (at(0, 2) - at(2, 0)) * k;
-        q[2] = neg_zero - (at(1, 0) - at(0, 1)) * k;
+        q[0] = neg_zero_minus((at(2, 1) - at(1, 2)) * k);
+        q[1] = neg_zero_minus((at(0, 2) - at(2, 0)) * k);
+        q[2] = neg_zero_minus((at(1, 0) - at(0, 1)) * k);
         return q;
     }
     let mut i = if at(1, 1) > at(0, 0) { 1 } else { 0 };
@@ -62,8 +72,8 @@ pub fn matrix_to_quaternion(m: &[f32; 16]) -> [f32; 4] {
     q[i] = st(s * QUAT_NEG_HALF);
     let r = QUAT_HALF / st(s);
     q[3] = (at(k, j) - at(j, k)) * r;
-    q[j] = neg_zero - (at(j, i) + at(i, j)) * r;
-    q[k] = neg_zero - (at(k, i) + at(i, k)) * r;
+    q[j] = neg_zero_minus((at(j, i) + at(i, j)) * r);
+    q[k] = neg_zero_minus((at(k, i) + at(i, k)) * r);
     q
 }
 
