@@ -1,0 +1,24 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00745860
+# name: fn_00745860_sampler_set_asset_same
+# spec_sha256: 464d1375160bf6450802f0c3a2cdf19ecba9a638249e3251378637a368e78844
+# convention: stdcall
+# pops: 4
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: node:inout68,new:ptr->a+0x0,a:heap32,vt:heap64,mgr:global4@0x01176630
+# captures: out:node,calls
+# cases: 2
+# imports: DeleteCriticalSection=model EnterCriticalSection=model FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetTickCount=model InitializeCriticalSection=model InitializeCriticalSectionAndSpinCount=model LeaveCriticalSection=model QueryPerformanceCounter=model QueryPerformanceFrequency=model TlsGetValue=model TlsSetValue=model TryEnterCriticalSection=model memcpy=model memmove=model memset=model strlen=model strncpy=model
+# stub: 0 release at=0x00873f80 args=prio:word,asset:32,mgr:word
+# stub: 1 rebuild at=0x00745900 args=node:word
+# stub: 2 acquire at=0x0d200020 args=asset:32,prio:word
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# stub_args: 0 release unchecked the exe's code at 0x00873f80 does not settle it: an indirect jump at 0x00873fa4: where it goes is not in the code
+# stub_args: 1 rebuild unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x00745900 does not say how many arguments its callers push
+# stub_args: 2 acquire unchecked no function of the image stands at 0x0d200020 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+0	returned	-	000000000000000000000000000000000000000000000000000000000000000000000000000000005002000e000000000000000000000000000000000000000000000000,5002000e,7003000e00000000000000000000000000000000000000000000000003300000,0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002000200d000000000000000000000000,34125a5a	000000000000000000000000000000000000000000000000000000000000000000000000000000005002000e000000000000000000000000000000000000000000000000,00000000
+1	returned	-	000000000000000000000000000000000000000000000000000000000000000000000000000000005002000e000000000000000000000000000000000500000000000000,5002000e,7003000e00000000000000000000000000000000000000000000000003300000,0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002000200d000000000000000000000000,34125a5a	000000000000000000000000000000000000000000000000000000000000000000000000000000005002000e000000000000000000000000000000000500000000000000,00000000
