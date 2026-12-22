@@ -1,0 +1,43 @@
+name: "hkpPhantom broadcast 0x8F9C80 (FUN_008f9c80): from the last +0x8C entry to the first, call slot +8 of each non-null listener with the phantom, then tail-jump to 0x8F9BC0 with eax = phantom+0x8C"
+function: 0x008f9c80
+convention: thiscall
+pops: 0
+# fpu_cw 0x027F: an integer loop and indirect calls; the word cannot change a bit. Its one caller is 0x8D66D0 (the world's removePhantom,
+# the game's main thread by the same INFERRED reading as 0x8F9C40's callers).
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x8F9C80..0x8F9CB8): ecx = the phantom (kept in esi); edi = [esi+0x90] - 1, then while edi >= 0:
+# eax = [esi+0x8C] + edi*4; if [eax] != 0: ecx = [eax]; call [[ecx] + 8] with the phantom pushed (the callee pops it); edi -= 1.
+# Then eax = esi + 0x8C and `jmp 0x8F9BC0` (a function that reads [eax+4] - 1 and, when it is not negative, jumps through the SecuROM
+# slot [0x24552BC] = 0x24BBA90, a VM entry in every capture: not readable). Here every listener's vtable slot +8 is 0x8F9E00
+# (addPhantomListener, thiscall, ret 4), which appends its argument (the phantom's address) to the listener's own +0x8C array.
+# What is compared is each listener's count word and larr[0], as in 008f9c40.yaml.
+# The tail: with the phantom's own count (+0x90) 0 the jump target 0x8F9BC0 returns at once (js 0x8F9BFE), which is what the rows
+# of count 0 show; a row of count > 0 reaches the VM entry and ends `left`/`fault`: the vectors file keeps them as the harness ends them.
+slots: auto
+args:
+  - {name: this, kind: this, size: 0xA0, fields: [
+      {name: data, offset: 0x8C, kind: ptr, to: ents},
+      {name: count, offset: 0x90, kind: int, min: 0, max: 8, edges: bounded}]}
+  - {name: ents, kind: heap, size: 32, fields: [
+      {name: e0, offset: 0, kind: ptr, to: l0},
+      {name: e1, offset: 4, kind: ptr, to: l1},
+      {name: e2, offset: 8, kind: ptr, to: l2},
+      {name: e3, offset: 12, kind: ptr, to: l3}]}
+  - {name: l0, kind: heap, size: 0xA0, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}, {name: d, offset: 0x8C, kind: ptr, to: larr}, {name: c, offset: 0x90, kind: int, min: 0, max: 0}, {name: cap, offset: 0x94, kind: int, min: 16, max: 16}]}
+  - {name: l1, kind: heap, size: 0xA0, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}, {name: d, offset: 0x8C, kind: ptr, to: larr}, {name: c, offset: 0x90, kind: int, min: 0, max: 0}, {name: cap, offset: 0x94, kind: int, min: 16, max: 16}]}
+  - {name: l2, kind: heap, size: 0xA0, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}, {name: d, offset: 0x8C, kind: ptr, to: larr}, {name: c, offset: 0x90, kind: int, min: 0, max: 0}, {name: cap, offset: 0x94, kind: int, min: 16, max: 16}]}
+  - {name: l3, kind: heap, size: 0xA0, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}, {name: d, offset: 0x8C, kind: ptr, to: larr}, {name: c, offset: 0x90, kind: int, min: 0, max: 0}, {name: cap, offset: 0x94, kind: int, min: 16, max: 16}]}
+  - {name: vtab, kind: heap, size: 0x14, fields: [{name: slot8, offset: 0x08, kind: int, min: 0x8F9E00, max: 0x8F9E00}]}
+  - {name: larr, kind: heap, size: 64}
+capture: ["out:l0", "out:l1", "out:l2", "out:l3", "out:larr", "this", "out:ents"]
+cases:
+  - {this: {count: 0}}
+  - {this: {count: 4}}
+  - {this: {count: 3}}
+  - {this: {count: 1}}
+  - {this: {count: 5}}
+  - {this: {count: 8}}
+  - {this: {count: 6}}
+  - {this: {count: 4}, l1: null}
+  - {this: {count: 4}, l0: null, l2: null}
+generate: {seed: 9, count: 20, edges: false}
