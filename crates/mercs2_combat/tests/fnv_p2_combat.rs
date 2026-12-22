@@ -210,3 +210,44 @@ fn fn_0068b390_shot_side_matches_the_exe_bit_for_bit() {
         assert_eq!(c.output_u32(0), port, "case {}: yaw {} dir {:?} from_behind {}", c.index, f(0x14), [f(0x24), f(0x2C)], from_behind);
     }
 }
+
+/// `FUN_00671CB0` (cdecl, `eax` = the weapon record, `edi` = the WeaponProjectileBase row; ret 0): the ProjectileBase arm
+/// of the weapon record. The spec is `tests/fn_vectors/00671cb0.yaml`; its record is an `out` buffer that starts as zero,
+/// so the stale bits the exe keeps (`flags & 0xC0`, `state & 0xC0`) are zero in every case. The port's item is
+/// `WeaponListener::ProjectileBase { special_case_type, clip_size }.record()`, which takes its stale bits as 0. The
+/// record's fields are laid out at the exe's offsets (`components.rs` `RuntimeWeapon`: aim target `+0x00`, aim direction
+/// `+0x0C`, owner `+0x18`, player `+0x1C`, last round `+0x20`, reserve `+0x24`, flags `+0x26`, parent `+0x28`, fire delay
+/// `+0x2C`, clip `+0x30`, state `+0x32`); the bytes the exe never writes (`+0x22`, `+0x23`, `+0x31`, `+0x34` on) are zero in
+/// both. Not covered: a non-zero stale residue (the port's record has no input for it), so the function is open for that part.
+#[test]
+fn fn_00671cb0_proj_base_record_matches_the_exe_bit_for_bit() {
+    use mercs2_combat::components::RuntimeWeapon;
+    use mercs2_combat::inventory::WeaponListener;
+    let v = load(include_str!("fn_vectors/00671cb0.vec"), "0x00671cb0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (77, 0));
+    for c in ok {
+        let row = &c.inputs[1];
+        assert_eq!(row.len(), 0x20, "case {}: the row is 0x20 bytes", c.index);
+        let special = u32::from(row[4]);
+        let clip = u16::from_le_bytes([row[0x1C], row[0x1D]]);
+        let w: RuntimeWeapon = WeaponListener::ProjectileBase { special_case_type: special, clip_size: clip }.record();
+        let mut port = [0u8; 0x40];
+        for (i, f) in w.aim_target.iter().enumerate() {
+            port[4 * i..4 * i + 4].copy_from_slice(&f.to_le_bytes());
+        }
+        for (i, f) in w.aim_dir.iter().enumerate() {
+            port[0x0C + 4 * i..0x0C + 4 * i + 4].copy_from_slice(&f.to_le_bytes());
+        }
+        port[0x18..0x1C].copy_from_slice(&w.owner.to_le_bytes());
+        port[0x1C..0x20].copy_from_slice(&w.player.to_le_bytes());
+        port[0x20..0x24].copy_from_slice(&w.last_round.to_le_bytes());
+        port[0x24..0x26].copy_from_slice(&w.reserve.to_le_bytes());
+        port[0x26] = w.flags;
+        port[0x28..0x2C].copy_from_slice(&w.parent.to_le_bytes());
+        port[0x2C..0x30].copy_from_slice(&w.fire_delay.to_le_bytes());
+        port[0x30..0x32].copy_from_slice(&w.clip.to_le_bytes());
+        port[0x32] = w.state;
+        assert_eq!(c.outputs[0].as_slice(), &port[..], "case {}: special {special} clip {clip}", c.index);
+    }
+}
