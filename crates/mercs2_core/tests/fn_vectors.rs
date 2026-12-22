@@ -158,3 +158,32 @@ fn fn_00648cb0_place() {
         assert_eq!(c.outputs[0], c.inputs[0], "case {} the index is unchanged", c.index);
     }
 }
+
+/// `0x648D80`, `KeyIndex::probe` (`FUN_00648D80`): from the start bucket (the key's home when `eax` is -1) probe forward
+/// with wrap-around; the bucket whose row has the key, or -1 at the first empty bucket. An index with count 0 answers -1
+/// before it reads a bucket. The one fault row is buckets 0 (the divide by the bucket count at `0x648D9D`), outside the
+/// port's domain: a relation's table is never empty (`rehash` sizes it from a capacity of at least one row).
+#[test]
+fn fn_00648d80_probe() {
+    use mercs2_core::physical_link::KeyIndex;
+    let v = load(include_str!("fn_vectors/00648d80.vec"), "0x00648d80");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (15, 1));
+    let faulted: Vec<u32> = v.cases.iter().filter(|c| c.end == End::Fault).map(|c| word(&c.inputs[0], 8)).collect();
+    assert_eq!(faulted, [0]);
+    for c in ok {
+        let index = &c.inputs[0];
+        let (count, buckets, mult) = (word(index, 0) as usize, word(index, 8) as usize, word(index, 12));
+        assert_eq!(mult, 0x9E37_79B9, "case {} the multiplier the port uses", c.index);
+        let keys: Vec<u32> = (0..count).map(|i| word(&c.inputs[1], 4 * i)).collect();
+        let slots: Vec<i32> = (0..buckets).map(|i| word(&c.inputs[2], 4 * i) as i32).collect();
+        let start = match word(&c.inputs[3], 0) as i32 {
+            -1 => None,
+            s => Some(s as usize),
+        };
+        let key = word(&c.inputs[4], 0);
+        let q = KeyIndex::from_state(keys, slots);
+        let want = q.probe(key, start).map_or(u32::MAX, |b| b as u32);
+        assert_eq!(c.output_u32(0), want, "case {} key {key:#x}", c.index);
+    }
+}
