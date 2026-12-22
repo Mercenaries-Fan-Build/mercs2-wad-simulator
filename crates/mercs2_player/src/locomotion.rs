@@ -248,6 +248,27 @@ pub fn air_event(current: AirState, previous: AirState, facing_speed: f32) -> Op
     }
 }
 
+/// Seconds per tick of the game clock `[0xDCBAD4]`: `[0xF800AC]`, `0x39AEC33E` (1/3000).
+pub const SECONDS_PER_TICK: f32 = f32::from_bits(0x39AE_C33E);
+
+/// `FUN_00423E70`, a stamp of the actor (`{start, &clock}` at `PA+0x1B4`, `PA+0x1BC` or `PA+0x1C4`, the pointer at `+4`
+/// being `&0xDCBAD4`): the ticks since `start` as seconds, `f32(clock - start) · 1/3000`. `clock` is the word the
+/// stamp's pointer points to, `None` for a null pointer, which gives 0. The difference wraps at 32 bits and converts as
+/// a signed word. The port's own timers (`clock`, `sprint_stamp`, `last_fast`, `streak_start`) hold `f64` seconds
+/// instead and take the difference inline.
+pub fn stamp_seconds(start: i32, clock: Option<i32>) -> f32 {
+    match clock {
+        Some(now) => now.wrapping_sub(start) as f32 * SECONDS_PER_TICK,
+        None => 0.0,
+    }
+}
+
+/// `FUN_0041F030` (`esi` = the vector): whether a component of `v` is a NaN. The exe widens each float to a double and
+/// calls the C runtime's `_isnan` (`[0xB052F0]`) on x, y, z in turn; a quiet or signalling NaN is one either way.
+pub fn has_nan(v: Vec3) -> bool {
+    v.x.is_nan() || v.y.is_nan() || v.z.is_nan()
+}
+
 /// One frame of what the on-foot mapper posts to the hero's physics actor.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LocomotionInput {
@@ -354,6 +375,14 @@ pub struct PlayerController {
     pub aim_on: bool,
     /// `PA+0x1B0`: set by an aim record of kind 3 while the mode is on and the human's `RtHuman` flag word `+0x3E` has bit 1.
     pub aim_hold: bool,
+    /// `PA+0x170`, `PA+0x174`: the air state ([`AirState`]) and the one before it (the constructor `0x4255C0` sets both to 0).
+    pub air_state: AirState,
+    pub air_previous: AirState,
+    /// `PA+0x41A`: a byte the constructor clears and [`PlayerController::reset_air`] clears.
+    pub flag_41a: bool,
+    /// `PA+0x1CC` (a word, `i32::MAX` at construction) and `PA+0x1D0` (a float, 0 at construction).
+    pub word_1cc: i32,
+    pub float_1d0: f32,
 }
 
 /// `a` wrapped to [−π, π).
@@ -424,7 +453,36 @@ impl PlayerController {
             stepped_from: spawn_pos,
             aim_on: false,
             aim_hold: false,
+            air_state: 0,
+            air_previous: 0,
+            flag_41a: false,
+            word_1cc: i32::MAX,
+            float_1d0: 0.0,
         }
+    }
+
+    /// `FUN_00426AC0`, the actor's vtable slot `+0x1C` (`PlayerController` constructor `0x4255C0`, vtable `0xBA8D90`):
+    /// puts the actor's air bookkeeping back to the ground. `physics_on` is what `FUN_004301A0` returned (the phantom
+    /// physics switched on; the port's is `HavokGame::phantom_physics_on`, in `mercs2_engine`): false returns false
+    /// and changes nothing. Otherwise `air_state` and `air_previous` go to 0, `limit` (the float at `+0x28` of the object
+    /// at `PA+0x2DC`) to `f32::MAX` (`[0xBEA9AC]`, `0x7F7FFFFF`); a controller that was airborne (`PA+0x178`) lands first
+    /// (`FUN_0042AD40`, `Mercs2Game::land`; `land` is called with the controller before the flags below clear);
+    /// then `airborne`, `flag_41a` clear, `word_1cc` becomes `i32::MAX`, `float_1d0` 0, and the result is true.
+    pub fn reset_air(&mut self, physics_on: bool, limit: &mut f32, land: impl FnOnce(&mut Self)) -> bool {
+        if !physics_on {
+            return false;
+        }
+        self.air_previous = 0;
+        self.air_state = 0;
+        *limit = f32::MAX;
+        if self.airborne {
+            land(self);
+        }
+        self.airborne = false;
+        self.flag_41a = false;
+        self.word_1cc = i32::MAX;
+        self.float_1d0 = 0.0;
+        true
     }
 
     /// What the character pass against the moving bodies (`0x429A90`) needs of the last [`Self::update`]: whether
@@ -1718,5 +1776,78 @@ mod fn_vectors {
                 );
             }
         }
+    }
+}
+
+/// The job ap_player_actor's tests of private state of [`PlayerController`] against the exe's own bytes.
+#[cfg(test)]
+mod fn_vectors_ap_player_actor {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word_at(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes(b[off..off + 4].try_into().expect("a word is 4 bytes"))
+    }
+
+    /// `0x00426AC0`, with the stub of `0x4301A0` returning `powered` (`00426ac0.yaml` 1, `00426ac0_off.yaml` 0): the
+    /// port's item is [`PlayerController::reset_air`]. The result byte, the words `+0x170`, `+0x174`, `+0x178`, `+0x1CC`,
+    /// `+0x1D0`, `+0x41A`, the float at `+0x28` of the block `+0x2DC` points to, the number of calls of `0x42AD40`, and
+    /// every other byte of the actor are compared on every row.
+    fn run(text: &str, name: &str, powered: bool) {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00426ac0"));
+        assert_eq!(v.header("name"), Some(name));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert!(!v.cases.is_empty());
+        let (mut landed, mut quiet) = (0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let (pa, block) = (&c.inputs[0], &c.inputs[1]);
+            let (pa_out, block_out, calls) = (&c.outputs[1], &c.outputs[2], &c.outputs[3]);
+            let mut pc = PlayerController::new(Vec3::ZERO);
+            pc.air_state = word_at(pa, 0x170) as AirState;
+            pc.air_previous = word_at(pa, 0x174) as AirState;
+            pc.airborne = pa[0x178] != 0;
+            pc.word_1cc = word_at(pa, 0x1CC) as i32;
+            pc.float_1d0 = f32::from_bits(word_at(pa, 0x1D0));
+            pc.flag_41a = pa[0x41A] != 0;
+            let mut limit = f32::from_bits(word_at(block, 0x28));
+            let mut lands = 0u32;
+            let got = pc.reset_air(powered, &mut limit, |_| lands += 1);
+            let i = c.index;
+            assert_eq!(u32::from(got), c.output_u32(0) & 0xFF, "al, case {i}");
+            assert_eq!(u32::from(pc.air_state), word_at(pa_out, 0x170), "+0x170, case {i}");
+            assert_eq!(u32::from(pc.air_previous), word_at(pa_out, 0x174), "+0x174, case {i}");
+            assert_eq!(pc.airborne, pa_out[0x178] != 0, "+0x178 (a bool: any nonzero byte is set), case {i}");
+            assert_eq!(pc.word_1cc as u32, word_at(pa_out, 0x1CC), "+0x1CC, case {i}");
+            assert_eq!(pc.float_1d0.to_bits(), word_at(pa_out, 0x1D0), "+0x1D0, case {i}");
+            assert_eq!(u8::from(pc.flag_41a), pa_out[0x41A], "+0x41A, case {i}");
+            assert_eq!(limit.to_bits(), word_at(block_out, 0x28), "the float +0x28 of the block, case {i}");
+            assert_eq!(lands, word_at(calls, 0), "calls of 0x42AD40, case {i}");
+            for off in 0..pa.len() {
+                if matches!(off, 0x170..=0x177 | 0x178 | 0x1CC..=0x1D3 | 0x41A) || (0x2DC..0x2E0).contains(&off) {
+                    continue;
+                }
+                assert_eq!(pa[off], pa_out[off], "actor byte {off:#x} untouched, case {i}");
+            }
+            if lands > 0 {
+                landed += 1;
+            } else {
+                quiet += 1;
+            }
+        }
+        assert!(quiet > 0 && (landed > 0) == powered, "land calls on {landed} rows, none on {quiet}");
+    }
+
+    #[test]
+    fn fn_00426ac0_reset_air() {
+        run(include_str!("../tests/fn_vectors/00426ac0.vec"), "fn_00426ac0", true);
+    }
+
+    #[test]
+    fn fn_00426ac0_reset_air_physics_off() {
+        run(include_str!("../tests/fn_vectors/00426ac0_off.vec"), "fn_00426ac0_off", false);
     }
 }
