@@ -1,0 +1,55 @@
+# 0x005FCC00: the sound translator's stance-change cue. Called from 0x5FDA10 at 0x5FDC07 with EAX = the record just popped from the
+# transition queue by 0x406780 (0x5FDBF1; the ring [[0x15386C8]+0x18], bit 7 of TRANSITION_SUBSCRIBERS).
+#
+# Reads before writing: eax (the record), then through it: [eax+0] the human's guid, [eax+4] the stance set, [eax+0xC] the stance before.
+# Reads [0xDFDB5C] (-1.0f, the exe's own bytes 000080BF; read at 0x5FCC14, 0x5FCC73, 0x5FCCB9, 0x5FCCFA), and writes nothing in the record.
+# Calls: 0x423AC0 (ESI = a 0x20-byte record; copies it to the queue at 0x1228CD8 + 0x20 * [0x1228CB0], count at 0x1228CB0, one consumer-bit
+# byte at 0x122CCD8 + n from [0x1228CB4]), under the critical section 0x122CEE0 and a read of fs:[0x2C] -> [..] -> [+8] (the thread id word
+# at [0x122CEDC]); 0x446340 (-> slot 0x24552AC -> the body at 0x544226/0x446347: ECX = a 0x1C-byte record; copies it to the queue at
+# 0x122CF20 + 0x1C * [0x122CEF8], count at 0x122CEF8, the consumer-bit byte [0x122CEFC] to 0x122DD20 + n; guard bytes [0x122CED8] and [0x122DDA0]).
+# Leaves nothing in eax/st0; pops 0. Callee-saved registers are restored (push ebx / push esi).
+#
+# Branches and the case that reaches each (stance set A = [eax+4], stance before B = [eax+0xC]; Swim 0x614DB965, scuba 0x4BE8214B):
+#   A == Swim, B == scuba          -> 0x5FCC55: post scuba_rise (0x61D2DF79), then 0x446340 with order 1       : case swim_from_scuba
+#   A == Swim, B != scuba          -> 0x5FCD2F: post water_surface (0x3CB0298A) only                          : cases swim_from_upright, swim_from_swim, swim_from_zero
+#   A != Swim, A == scuba          -> 0x5FCC73: post scuba_dive (0xDE626C54), then 0x446340 with order 0      : cases scuba_from_swim, scuba_from_scuba, scuba_from_upright
+#   A != Swim, A != scuba, B == Swim -> 0x5FCCF2: post water_surface                                            : cases upright_from_swim, zero_from_swim
+#   A != Swim, A != scuba, B != Swim -> nothing                                                                  : cases upright_from_scuba, zero_from_zero, near_misses
+#   the full-range random cases cover the same arms at random words.
+function: 0x005FCC00
+name: fn_005fcc00_stance_cue
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+# 0x423AC0 reads fs:[0x2C] -> [array] -> [+8] (0x423ACD..0x423AD5) into [0x122CEDC]; the block is the harness's zero TLS block.
+thread: {tls_array: {0: block}}
+poke:
+  # the queues start empty and the guard bytes clear, as in the image (bss)
+  - {address: 0x01228CB0, bytes: "00000000000000000000000000000000"}
+  - {address: 0x0122CED8, bytes: "00"}
+  - {address: 0x0122CEF8, bytes: "00000000000000000000000000000000"}
+  - {address: 0x0122DDA0, bytes: "00"}
+args:
+  - {name: rec, kind: in, size: 0x10, reg: eax, fields: [{name: guid, offset: 0, kind: int, default: 0x1234ABCD}, {name: stance, offset: 4, kind: int, default: 0}, {name: action, offset: 8, kind: int, default: 0x77}, {name: before, offset: 12, kind: int, default: 0}]}
+capture: [eax, "mem:0x01228CB0:0x28", "mem:0x01228CD8:0x20", "mem:0x0122CCD8:1", "mem:0x0122CEF8:0x28", "mem:0x0122CF20:0x1C", "mem:0x0122DD20:1"]
+cases:
+  - {rec: {stance: "0x614DB965", before: "0x4BE8214B"}}   # swim_from_scuba
+  - {rec: {stance: "0x614DB965", before: "0x12C07B18"}}   # swim_from_upright
+  - {rec: {stance: "0x614DB965", before: "0x614DB965"}}   # swim_from_swim
+  - {rec: {stance: "0x614DB965", before: 0}}              # swim_from_zero
+  - {rec: {stance: "0x4BE8214B", before: "0x614DB965"}}   # scuba_from_swim
+  - {rec: {stance: "0x4BE8214B", before: "0x4BE8214B"}}   # scuba_from_scuba
+  - {rec: {stance: "0x4BE8214B", before: "0x12C07B18"}}   # scuba_from_upright
+  - {rec: {stance: "0x12C07B18", before: "0x614DB965"}}   # upright_from_swim
+  - {rec: {stance: 0, before: "0x614DB965"}}              # zero_from_swim
+  - {rec: {stance: "0x12C07B18", before: "0x4BE8214B"}}   # upright_from_scuba
+  - {rec: {stance: 0, before: 0}}                         # zero_from_zero
+  - {rec: {stance: "0x614DB964", before: "0x4BE8214A"}}  # near_misses
+  - {rec: {stance: "0x614DB966", before: "0x4BE8214C"}}
+  - {rec: {stance: "0x4BE8214A", before: "0x614DB964"}}
+  - {rec: {stance: "0x4BE8214C", before: "0x614DB966"}}
+  - {rec: {stance: "0xFFFFFFFF", before: "0xFFFFFFFF"}}
+  - {rec: {guid: 0, stance: "0x614DB965", before: "0x4BE8214B"}}
+  - {rec: {guid: "0xFFFFFFFF", stance: "0x4BE8214B", before: 0}}
+generate: {seed: 5, count: 40, edges: false}
