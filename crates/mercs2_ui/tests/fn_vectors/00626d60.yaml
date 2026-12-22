@@ -1,0 +1,39 @@
+# 0x00626D60: equality of two zero-terminated 16-bit strings. Register arguments: ESI = a, EDI = b (either may be NULL);
+# AL = the result (SETZ), EDX is scratch; plain RET.
+# Read from the exe (pc-v10, ghidra_disassemble 0x00626D60..0x00626D9B):
+#   TEST ESI,ESI; JZ false; TEST EDI,EDI; JZ false                 (cases: a null, b null)
+#   XOR EDX,EDX; CMP word [ESI],DX; JZ 626D8D                      a empty (case: a0 = 0)
+#   loop: CX = b[i]; JZ 626D8D if zero; CMP a[i],CX; JNZ false     mismatch
+#         ADD EDX,1; CMP a[i+1],0; JNZ loop                        a ends
+#   626D8D: AX = a[i]; CMP AX,b[i]; SETZ AL                        the final compare
+# Reads: both strings' words up to the first zero or mismatch. Writes nothing. The generated alphabet is {0,1,2}, so
+# equal strings, a prefix either way and mismatches all occur.
+function: 0x00626d60
+name: fn_00626d60_wide_eq
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: a, kind: in, size: 0x20, reg: esi, fields: [
+      {name: a0, offset: 0x0, kind: u16, min: 0, max: 2, default: 1, edges: bounded},
+      {name: a1, offset: 0x2, kind: u16, min: 0, max: 2, default: 1, edges: bounded},
+      {name: a2, offset: 0x4, kind: u16, min: 0, max: 2, default: 1, edges: bounded},
+      {name: a3, offset: 0x6, kind: u16, min: 0, max: 2, default: 1, edges: bounded},
+      {name: a4, offset: 0x8, kind: u16, min: 0, max: 0, default: 0, edges: bounded}]}
+  - {name: b, kind: in, size: 0x20, reg: edi, fields: [
+      {name: b0, offset: 0x0, kind: u16, min: 0, max: 2, default: 1, edges: bounded},
+      {name: b1, offset: 0x2, kind: u16, min: 0, max: 2, default: 1, edges: bounded},
+      {name: b2, offset: 0x4, kind: u16, min: 0, max: 2, default: 1, edges: bounded},
+      {name: b3, offset: 0x6, kind: u16, min: 0, max: 2, default: 1, edges: bounded},
+      {name: b4, offset: 0x8, kind: u16, min: 0, max: 0, default: 0, edges: bounded}]}
+capture: [eax]
+cases:
+  - {a: null}
+  - {b: null}
+  - {a: null, b: null}
+  - {}
+  - {a: {a0: 0}}
+  - {a: {a0: 0}, b: {b0: 0}}
+  - {a: {a2: 0}}
+  - {b: {b2: 0}}
+  - {a: {a3: 2}}
+generate: {seed: 13, count: 120, edges: true}
