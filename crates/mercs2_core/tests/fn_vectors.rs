@@ -10,6 +10,7 @@ mod fn_vectors_support;
 
 use fn_vectors_support::{load, returned, word};
 use mercs2_core::timestep::Time;
+use mercs2_formats::fn_vectors::End;
 
 /// `0x4F5BC0`, the timer's vtable `+0x14`: the sim time restarts at +0.0 and the timer runs. The exe reads only `ecx`
 /// (the timer), writes `[ecx+0x18]` and sets `[0x1175D2A]` to 1.
@@ -62,5 +63,48 @@ fn fn_00407040_subscribe() {
         let want = q.subscribe().map_or(0, |Channel(i)| !i);
         assert_eq!(c.output_u32(0), want, "case {} mask {mask:#x}", c.index);
         assert_eq!(c.outputs[1][0], q.subscribed(), "case {} [0x1241264]", c.index);
+    }
+}
+
+/// `0x4F4190`, the weapon event queue's subscribe (`broadcast.rs:10`): the walk of `0x407040` on the u16 subscribed mask at
+/// `0x127194C`, sixteen channels, the answer `~index` (0 when all sixteen are taken).
+#[test]
+fn fn_004f4190_subscribe_u16() {
+    use mercs2_core::broadcast::{BroadcastQueue, Channel};
+    let v = load(include_str!("fn_vectors/004f4190.vec"), "0x004f4190");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (341, 0));
+    for c in ok {
+        let mask = u16::from_le_bytes([c.inputs[0][0], c.inputs[0][1]]);
+        let mut q = BroadcastQueue::<u32, u16>::from_state(Vec::new(), mask, vec![0; 16]).expect("sixteen channels");
+        let want = q.subscribe().map_or(0, |Channel(i)| !i);
+        assert_eq!(c.output_u32(0), want, "case {} mask {mask:#x}", c.index);
+        assert_eq!(u16::from_le_bytes([c.outputs[1][0], c.outputs[1][1]]), q.subscribed(), "case {} [0x127194C]", c.index);
+    }
+}
+
+/// `0x648CB0`, `KeyIndex::place`: the first empty bucket from the key's home, `(mult · key) mod buckets` probing forward
+/// with wrap-around, takes the dense row. The one fault row is buckets 0 (the exe's divide fault), outside the port's
+/// domain: a relation's table is never empty. The index is not written; the table beyond the buckets is not written.
+#[test]
+fn fn_00648cb0_place() {
+    use mercs2_core::physical_link::KeyIndex;
+    let v = load(include_str!("fn_vectors/00648cb0.vec"), "0x00648cb0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (18, 1));
+    let faulted: Vec<u32> = v.cases.iter().filter(|c| c.end == End::Fault).map(|c| word(&c.inputs[0], 8)).collect();
+    assert_eq!(faulted, [0]);
+    for c in ok {
+        let buckets = word(&c.inputs[0], 8) as usize;
+        let (key, dense) = (word(&c.inputs[2], 0), word(&c.inputs[3], 0) as i32);
+        let table_in = &c.inputs[1];
+        let slots: Vec<i32> = (0..buckets).map(|i| word(table_in, 4 * i) as i32).collect();
+        let mut index = KeyIndex::from_state(Vec::new(), slots);
+        index.place(key, dense as usize);
+        for (i, want) in index.slots().iter().enumerate() {
+            assert_eq!(*want as u32, word(&c.outputs[1], 4 * i), "case {} bucket {i}", c.index);
+        }
+        assert_eq!(c.outputs[1][4 * buckets..], table_in[4 * buckets..], "case {} the table past the buckets", c.index);
+        assert_eq!(c.outputs[0], c.inputs[0], "case {} the index is unchanged", c.index);
     }
 }
