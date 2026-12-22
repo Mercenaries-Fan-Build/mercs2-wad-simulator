@@ -1,0 +1,84 @@
+# fn_004ce670: the melee push of a victim without a HumanStateMachine record (exe 0x004CE670, 416 bytes, `ret 0xC`).
+# Entry: eax = the attacker's guid (the key of 0x5857E0 on pool 0x17BE168, MeleeCombatant), ecx = the direction (3 floats, read
+# through edi at 0x4CE67F), stack: [esp+4] victim guid, [esp+8] mass (f32, read at 0x4CE6A5 through [esp+0x58]), [esp+0xC] pointer to
+# the point (3 floats, ebx at 0x4CE674). The exe overwrites the third argument slot as scratch (0x4CE6EE) and pops 12.
+# Reads: the combatant record's +0x10 (mass min), +0x14 / +0x20 (linear mult min / max), +0x18 / +0x24 (angular mult min / max),
+# +0x1C (mass max) (0x4CE695..0x4CE6FC); globals [0xB9B664] = 1.0, [0xDFCB9C..0xDFCBA4] = (0, 1, 0) (image bytes, not poked).
+# Calls: 0x5857E0 (the record lookup: a recording stub, ecx = pool, eax = key, answers the combatant buffer's address), 0x42BD90
+# (the knock queue, a recording stub, esi = the 0x28-byte record, called twice), 0x401630 (normalise edi -> esi, exe code).
+# The combatant buffer's address is the harness pool's: `probe` holds it so the stub's return can be set to it (0x...).
+# Branches and the case that reaches each:
+#  * no record (0x4CE68F JZ): `returns: [0]` is not used by this spec; the port's `None` arm has no vector (the stub answers the buffer).
+#  * max <= min (t = 0, 0x4CE6AB JBE): the explicit case with the two masses equal; and the min/max edges.
+#  * min >= mass (JNC, 0x4CE6B0): mass edges below the min; mass in (min, max): t between; mass >= max (t = 1, 0x4CE6B7): mass edges.
+#  * a zero cross product (dir parallel to up, 0x401684 JNP): the explicit cases with dir = (0, y, 0).
+#  * NaN and infinities: the f32 edges.
+function: 0x004ce670
+name: fn_004ce670
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+stubs:
+  - name: lookup
+    at: 0x005857E0
+    convention: cdecl
+    args:
+      - {name: pool, reg: ecx}
+      - {name: key, reg: eax}
+    returns: 0x0E000320
+  - name: post
+    at: 0x0042BD90
+    convention: cdecl
+    args:
+      - {name: record, reg: esi, bytes: 40}
+    returns: 0
+args:
+  - {name: attacker, kind: int, reg: eax, min: 0, max: 0x7FFFFFFF}
+  - name: dir
+    kind: in
+    size: 12
+    reg: ecx
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -10, max: 10, default: 1.0}
+      - {name: y, offset: 4, kind: f32, min: -10, max: 10, default: 0.0}
+      - {name: z, offset: 8, kind: f32, min: -10, max: 10, default: 0.0}
+  - {name: victim, kind: int, min: 0, max: 0x7FFFFFFF}
+  - {name: mass, kind: f32, min: 0, max: 500, default: 55.0}
+  - name: at
+    kind: in
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -100, max: 100, default: 1.0}
+      - {name: y, offset: 4, kind: f32, min: -100, max: 100, default: 2.0}
+      - {name: z, offset: 8, kind: f32, min: -100, max: 100, default: 3.0}
+  - name: comb
+    kind: heap
+    size: 0x28
+    fields:
+      - {name: mass_min, offset: 0x10, kind: f32, min: 0, max: 100, default: 20.0}
+      - {name: lin_min, offset: 0x14, kind: f32, min: 0, max: 20, default: 1.0}
+      - {name: ang_min, offset: 0x18, kind: f32, min: 0, max: 20, default: 0.5}
+      - {name: mass_max, offset: 0x1C, kind: f32, min: 0, max: 1000, default: 200.0}
+      - {name: lin_max, offset: 0x20, kind: f32, min: 0, max: 20, default: 3.0}
+      - {name: ang_max, offset: 0x24, kind: f32, min: 0, max: 20, default: 2.0}
+  - name: probe
+    kind: in
+    size: 4
+    fields:
+      - {name: comb_at, offset: 0, kind: ptr, to: comb}
+capture: [calls]
+cases:
+  # t between, t = 0 (mass below min), t = 1 (mass above max), max == min, max < min.
+  - {mass: 55.0}
+  - {mass: 10.0}
+  - {mass: 20.0}
+  - {mass: 500.0}
+  - {mass: 200.0}
+  - {comb: {mass_min: 50.0, mass_max: 50.0}, mass: 50.0}
+  - {comb: {mass_min: 80.0, mass_max: 40.0}, mass: 60.0}
+  # a direction parallel to up: the cross product is zero.
+  - {dir: {x: 0.0, y: 1.0, z: 0.0}}
+  - {dir: {x: 0.0, y: -3.0, z: 0.0}}
+  - {dir: {x: 0.0, y: 0.0, z: 0.0}}
+  - {dir: {x: 0.5, y: 0.5, z: -0.25}, victim: 0x12345678}
+generate: {seed: 23, count: 60, edges: true}
