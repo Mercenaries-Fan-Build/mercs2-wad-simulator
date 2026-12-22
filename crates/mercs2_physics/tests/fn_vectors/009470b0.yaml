@@ -1,0 +1,19 @@
+name: finish a hull's mass properties from its integrals, 0x9470B0 (inertia::finish)
+function: 0x009470b0
+convention: stdcall
+fpu_cw: 0x027F
+# Reads: ecx = the integrals object (its floats at +0x64 (T0 divisor), +0x68, +0x6C, +0x70 (the centre sums), +0x74, +0x78,
+#   +0x7C (the tensor sums), +0x80, +0x84, +0x88 (the products)); [esp+4] = arg1, the mass m (f32); [esp+8] = arg2, the
+#   density d (f32); [esp+0xC] = arg3, the centre of mass (a pointer, three floats written); [esp+0x10] = arg4, the tensor
+#   (a pointer, twelve floats written). `RET 0x10`.
+# Writes: centre of mass k = (+0x68+4k) / (+0x64) at [edx+4k] (0x9470B0..0x9470CF); the tensor's diagonal (0x9470D2..0x9470F7)
+#   and products (0x947100..0x94714..); then the shift to the centre of mass inlined (0x947148..0x9471E2, the body of
+#   `shift_to_center`). Writes the centre's +0..+0xB only: its fourth float is not written.
+args:
+  - {name: o, kind: in, size: 144, reg: ecx}
+  - {name: m, kind: f32, min: -1000, max: 1000, default: 1.0}
+  - {name: d, kind: f32, min: -1000, max: 1000, default: 1.0}
+  - {name: com, kind: inout, size: 16}
+  - {name: t, kind: inout, size: 48}
+capture: ["out:com", "out:t"]
+generate: {seed: 21, count: 200, edges: true}
