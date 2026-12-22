@@ -1,0 +1,16 @@
+name: timer start, 0x4F5BC0 (Time::start, the timer vtable +0x14)
+function: 0x004f5bc0
+convention: thiscall
+fpu_cw: 0x027F
+# Reads: ecx (the timer object) only; no stack argument, so the ret pops 0.
+# Writes: [ecx+0x18] = +0.0 (the sim time summed since the timer started), [0x1175D2A] = 1 (the timer runs).
+args:
+  - {name: timer, kind: this, size: 64, fields: [{name: elapsed, offset: 0x18, kind: f32, min: -1000, max: 1000}]}
+capture: ["this", "mem:0x01175D2A:1"]
+cases:
+  - {timer: {elapsed: "0x7F800000"}}
+  - {timer: {elapsed: "0xFF800000"}}
+  - {timer: {elapsed: "0x7FC00000"}}
+  - {timer: {elapsed: "0x80000000"}}
+  - {timer: {elapsed: 1}}
+generate: {seed: 3, count: 40}
