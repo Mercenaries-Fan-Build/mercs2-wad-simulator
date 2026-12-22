@@ -1,0 +1,35 @@
+# FUN_00a00200 (entry 2 of the rotation unpacker table 0xCDF5F4, kind 2): the three 16-bit words at src -> a quaternion at dst.
+# Convention: cdecl, src at [esp+0xC] after `push ecx; push ebx` (read into ebx) and dst at [esp+0x18] after `push ebp; push esi`, plain ret.
+# Reads: words 0..2 of src; [0xE77040] bit 0 (first-call flag, zero in the image) and [0xE7703C] (the scale: float(1 / (float(sqrt 2.0)
+#   * 16383.0 [0xB6BA20]))), computed in every row; _CIsqrt for it and for the final root (a negative operand in some rows: errno path).
+# Writes: dst[0..4]. Branches: the first-call flag (never set); SETZ/CMP on the lane index (idx 0..3: cases 3..6 and generated words);
+#   the sign test of word 2 bit 15 (cases 7, 8 and generated).
+function: 0x00a00200
+name: fn_00a00200_spline_unpack_threecomp48
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+poke: [{address: 0x019F9000, bytes: "01000000"}]
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+args:
+  - {name: src, kind: in, size: 8}
+  - {name: dst, kind: out, size: 16}
+capture: ["out:dst"]
+cases:
+  - {src: "0000000000000000"}
+  - {src: "ffffffffffff0000"}
+  - {src: "ff3fff3fff3f0000"}
+  - {src: "fe3fff3fff3f0000"}
+  - {src: "ff3fff3fff3f0000"}
+  - {src: "ffbfff3fff3f0000"}
+  - {src: "ffbfffbfff3f0000"}
+  - {src: "ff3fff3fffbf0000"}
+  - {src: "0000000000800000"}
+  - {src: "ffff000000000000"}
+  - {src: "ff7f000000000000"}
+  - {src: "0000ff7f00000000"}
+  - {src: "00000000ff7f0000"}
+generate: {seed: 13, count: 400, edges: true}
