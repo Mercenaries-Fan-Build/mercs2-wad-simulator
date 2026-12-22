@@ -1,0 +1,57 @@
+name: "0x8841D0 (the animated skeleton's destructor body)"
+function: 0x008841d0
+convention: thiscall
+fpu_cw: 0x027F
+# ECX = the skeleton (at 0x0198E200). For each control of the list at +0x10/+0x14, in order: it forgets the listener
+# this+8 (0x885D60) and, with +4 not 0, loses a reference, the last one calling vtable slot 0 with 1 (the stub). The
+# list's array is freed only when bit 31 of +0x18 is clear (set here), then the vtables are reset.
+stubs:
+  - name: delete
+    convention: thiscall
+    args: [{name: self}, {name: flag}]
+    returns: 0
+args:
+  - {name: skel, kind: global, address: 0x0198E200, size: 0x20, fields: [
+      {name: data, offset: 0x10, kind: ptr, to: arr},
+      {name: count, offset: 0x14, kind: int, min: 0, max: 3, default: 3, edges: none},
+      {name: cap, offset: 0x18, kind: int, default: "0x80000003", edges: none, min: 0, max: 0}]}
+  - {name: this, kind: int, reg: ecx, default: "0x0198E200", min: 0, max: 0, edges: none}
+  - {name: arr, kind: heap, size: 12, fields: [
+      {name: e0, offset: 0, kind: int, default: "0x0198E300", edges: none, min: 0, max: 0},
+      {name: e1, offset: 4, kind: int, default: "0x0198E340", edges: none, min: 0, max: 0},
+      {name: e2, offset: 8, kind: int, default: "0x0198E380", edges: none, min: 0, max: 0}]}
+  - {name: c0, kind: global, address: 0x0198E300, size: 0x40, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vt},
+      {name: memsize, offset: 4, kind: u16, default: 0x3C, min: 0, max: 0, edges: none},
+      {name: refs, offset: 6, kind: u16, default: 2, min: 0, max: 3, edges: none},
+      {name: ldata, offset: 0x2C, kind: ptr, to: la0},
+      {name: lcount, offset: 0x30, kind: int, default: 2, min: 0, max: 0, edges: none}]}
+  - {name: c1, kind: global, address: 0x0198E340, size: 0x40, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vt},
+      {name: memsize, offset: 4, kind: u16, default: 0x3C, min: 0, max: 0, edges: none},
+      {name: refs, offset: 6, kind: u16, default: 1, min: 0, max: 3, edges: none},
+      {name: ldata, offset: 0x2C, kind: ptr, to: la1},
+      {name: lcount, offset: 0x30, kind: int, default: 2, min: 0, max: 0, edges: none}]}
+  - {name: c2, kind: global, address: 0x0198E380, size: 0x40, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vt},
+      {name: memsize, offset: 4, kind: u16, default: 0, min: 0, max: 0, edges: none},
+      {name: refs, offset: 6, kind: u16, default: 1, min: 0, max: 3, edges: none},
+      {name: ldata, offset: 0x2C, kind: ptr, to: la2},
+      {name: lcount, offset: 0x30, kind: int, default: 1, min: 0, max: 0, edges: none}]}
+  - {name: la0, kind: heap, size: 8, fields: [
+      {name: l0, offset: 0, kind: int, default: "0x0198E208", edges: none, min: 0, max: 0},
+      {name: l1, offset: 4, kind: int, default: "0x44444444", edges: none, min: 0, max: 0}]}
+  - {name: la1, kind: heap, size: 8, fields: [
+      {name: l0, offset: 0, kind: int, default: "0x55555555", edges: none, min: 0, max: 0},
+      {name: l1, offset: 4, kind: int, default: "0x0198E208", edges: none, min: 0, max: 0}]}
+  - {name: la2, kind: heap, size: 8, fields: [
+      {name: l0, offset: 0, kind: int, default: "0x0198E208", edges: none, min: 0, max: 0}]}
+  - {name: vt, kind: heap, size: 8, fields: [{name: slot0, offset: 0, kind: stub, to: delete}]}
+capture: ["out:skel", "out:c0", "out:c1", "out:c2", "out:la0", "out:la1", "out:la2", calls]
+cases:
+  - {}
+  - {skel: {count: 0}}
+  - {skel: {count: 1}}
+  - {skel: {count: 2}, c0: {refs: 1}}
+  - {c0: {refs: 1}, c1: {refs: 2}, c2: {refs: 1}}
+  - {c0: {refs: 0}, c1: {refs: 3}}
