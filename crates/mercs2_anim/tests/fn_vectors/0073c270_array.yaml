@@ -1,0 +1,74 @@
+# 0x73C270 with every blend's track array set (eleven words, each a pointer into its own buffer whose word before it is the element
+# count): per blend 0x407A20(array, 0x24, count, 0x738190) then the free 0x84ACD0 (esi = array - 4), in the order of the blends in
+# 0073c270.yaml. The counts differ per buffer so the test can tell which array a call named.
+function: 0x0073c270
+name: fn_0073c270_soldier_destruct_array
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: unlink
+    convention: stdcall
+    at: 0x00736950
+    args: [{name: src, reg: ecx}, {name: slot}]
+    returns: 0
+  - name: foot
+    convention: cdecl
+    at: 0x00744F40
+    args: [{name: this, reg: ecx}]
+    returns: 0
+  - name: arrdel
+    convention: stdcall
+    at: 0x00407A20
+    args: [{name: p}, {name: size}, {name: count}, {name: dtor}]
+    returns: 0
+  - name: free
+    convention: cdecl
+    at: 0x0084ACD0
+    args: [{name: p, reg: esi}]
+    returns: 0
+  - name: sampler
+    convention: cdecl
+    at: 0x00745800
+    args: [{name: this, reg: ecx}]
+    returns: 0
+  - name: hand
+    convention: cdecl
+    at: 0x00748B90
+    args: [{name: this, reg: ecx}]
+    returns: 0
+  - name: sub
+    convention: cdecl
+    at: 0x007460A0
+    args: [{name: this, reg: ecx}]
+    returns: 0
+args:
+  - {name: node, kind: inout, size: 0x1610, reg: ecx, fields: [
+      {name: h00, offset: 0x08, kind: u16, default: 0x000B},
+      {name: link1, offset: 0x1560, kind: int, default: 0, edges: none},
+      {name: link2, offset: 0x14A0, kind: int, default: 0, edges: none},
+      {name: a0, offset: 0x1418, kind: ptr, to: b0, at: 4},
+      {name: a1, offset: 0x11E0, kind: ptr, to: b1, at: 4},
+      {name: a2, offset: 0x114C, kind: ptr, to: b2, at: 4},
+      {name: a3, offset: 0xFF8, kind: ptr, to: b3, at: 4},
+      {name: a4, offset: 0xF40, kind: ptr, to: b4, at: 4},
+      {name: a5, offset: 0xEBC, kind: ptr, to: b5, at: 4},
+      {name: a6, offset: 0xCF8, kind: ptr, to: b6, at: 4},
+      {name: a7, offset: 0xB34, kind: ptr, to: b7, at: 4},
+      {name: a8, offset: 0x964, kind: ptr, to: b8, at: 4},
+      {name: a9, offset: 0x69C, kind: ptr, to: b9, at: 4},
+      {name: a10, offset: 0x334, kind: ptr, to: b10, at: 4}]}
+  - {name: b0, kind: heap, size: 0x10, fields: [{name: n, offset: 0, kind: int, default: 100, edges: none}]}
+  - {name: b1, kind: heap, size: 0x10, fields: [{name: n, offset: 0, kind: int, default: 101, edges: none}]}
+  - {name: b2, kind: heap, size: 0x10, fields: [{name: n, offset: 0, kind: int, default: 102, edges: none}]}
+  - {name: b3, kind: heap, size: 0x10, fields: [{name: n, offset: 0, kind: int, default: 103, edges: none}]}
+  - {name: b4, kind: heap, size: 0x10, fields: [{name: n, offset: 0, kind: int, default: 104, edges: none}]}
+  - {name: b5, kind: heap, size: 0x10, fields: [{name: n, offset: 0, kind: int, default: 105, edges: none}]}
+  - {name: b6, kind: heap, size: 0x10, fields: [{name: n, offset: 0, kind: int, default: 106, edges: none}]}
+  - {name: b7, kind: heap, size: 0x10, fields: [{name: n, offset: 0, kind: int, default: 107, edges: none}]}
+  - {name: b8, kind: heap, size: 0x10, fields: [{name: n, offset: 0, kind: int, default: 108, edges: none}]}
+  - {name: b9, kind: heap, size: 0x10, fields: [{name: n, offset: 0, kind: int, default: 109, edges: none}]}
+  - {name: b10, kind: heap, size: 0x10, fields: [{name: n, offset: 0, kind: int, default: 110, edges: none}]}
+capture: ["out:node", calls]
+cases:
+  - {}
+  - {node: {link1: 5, link2: 6}}
