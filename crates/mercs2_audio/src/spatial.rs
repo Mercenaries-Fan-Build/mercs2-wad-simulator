@@ -127,21 +127,44 @@ impl Listener {
     }
 }
 
+/// One listener record of the camera object (`[0x01175FAC] + 0x9C + 0x20·j`): the position at `+0x00`
+/// (three floats) and the orientation quaternion at `+0x10` (four floats), which `FUN_00606560` reads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ListenerRecord {
+    /// World position (`+0x00`).
+    pub position: Vec3,
+    /// Orientation quaternion `(x, y, z, w)` (`+0x10`).
+    pub rotation: [f32; 4],
+}
+
 /// The listener set (`PalSoundEngine` listener array). Up to [`MAX_LISTENERS`] active.
 #[derive(Clone, Debug)]
 pub struct ListenerSet {
     listeners: [Listener; MAX_LISTENERS],
+    /// The engine's listener count word (`engine + 0x18`, `0x019C6188`): `FUN_006066A0` adds one per
+    /// slot it activates and subtracts one per slot it clears.
+    engine_count: i32,
 }
 
 impl Default for ListenerSet {
     fn default() -> Self {
         let mut listeners = [Listener::default(); MAX_LISTENERS];
         listeners[0].active = true; // single-player: listener 0 always live
-        ListenerSet { listeners }
+        ListenerSet { listeners, engine_count: 0 }
     }
 }
 
 impl ListenerSet {
+    /// The engine's listener count word (`engine + 0x18`).
+    pub fn engine_count(&self) -> i32 {
+        self.engine_count
+    }
+
+    /// Set the engine's listener count word (`engine + 0x18`).
+    pub fn set_engine_count(&mut self, count: i32) {
+        self.engine_count = count;
+    }
+
     /// `PalSoundEngine::SetListener` (`FUN_00836230`): install/replace listener `i`.
     pub fn set(&mut self, i: usize, l: Listener) {
         if i < MAX_LISTENERS {
@@ -154,9 +177,59 @@ impl ListenerSet {
         self.listeners.get(i).filter(|l| l.active)
     }
 
+    /// Slot `i` as stored, active or not.
+    pub fn slot(&self, i: usize) -> Option<&Listener> {
+        self.listeners.get(i)
+    }
+
     /// Slot 0 as stored, active or not — the listener the mix reads (module docs).
     pub fn mix_listener(&self) -> &Listener {
         &self.listeners[0]
+    }
+
+    /// `FUN_006066A0(count, dt)`: bring the listener set to `wanted` listeners (the count at
+    /// `[0x01175FAC] + 0x11C`) and refresh each from its record (`[0x01175FAC] + 0x9C + 0x20·j`).
+    ///
+    /// `count` is the caller's current-count variable. A `wanted` above it sets the active flags of
+    /// slots `*count..wanted` (`engine + 0x1C + i`, engine count `engine + 0x18` up by one each); a
+    /// `wanted` below it clears those of slots `wanted..*count`; equal changes nothing. Then, for a
+    /// positive `wanted`, every slot `j < wanted` is set from its record through [`Listener::from_record`]
+    /// (`FUN_00606560`, which reads slot 0's position as stored at that moment), and `*count` becomes
+    /// `wanted`. The exe's one-time static initialiser guard (`0x019C65CC` bit 0, `FUN_00830640` and the
+    /// `atexit` registration `FUN_009EE331`) has no counterpart here. Slots at or above
+    /// [`MAX_LISTENERS`] do not exist in this set: their flag writes are skipped. The record loop's
+    /// `SetListener` adds one to the engine count for each slot it finds inactive.
+    pub fn sync_listeners(&mut self, count: &mut i32, wanted: i32, records: &[ListenerRecord], dt: f32) {
+        let current = *count;
+        if wanted > current {
+            for i in current..wanted {
+                self.set_active(i, true);
+                self.engine_count = self.engine_count.wrapping_add(1);
+            }
+        } else if wanted < current {
+            for i in wanted..current {
+                self.set_active(i, false);
+                self.engine_count = self.engine_count.wrapping_sub(1);
+            }
+        }
+        for j in 0..wanted.max(0) {
+            let (Some(record), Some(at)) = (records.get(j as usize), usize::try_from(j).ok().filter(|&a| a < MAX_LISTENERS)) else {
+                continue;
+            };
+            let slot0 = self.listeners[0].position;
+            // `SetListener` (`FUN_00836230`) counts a slot it finds inactive as it activates it.
+            if !self.listeners[at].active {
+                self.engine_count = self.engine_count.wrapping_add(1);
+            }
+            self.listeners[at] = Listener::from_record(record.position, record.rotation, slot0, dt);
+        }
+        *count = wanted;
+    }
+
+    fn set_active(&mut self, i: i32, active: bool) {
+        if let Some(l) = usize::try_from(i).ok().and_then(|i| self.listeners.get_mut(i)) {
+            l.active = active;
+        }
     }
 
     /// Number of active listeners.
