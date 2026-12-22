@@ -528,6 +528,24 @@ mod fn_vectors {
         }
     }
 
+    /// A signalling NaN: exponent all ones, mantissa not zero, top mantissa bit clear.
+    fn is_snan(bits: u32) -> bool {
+        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
+    }
+
+    /// The signalling-NaN rule (`handoff/parity/lanes/BRIEF_LANE.md`, "Signalling NaNs"): the harness keeps a
+    /// signalling NaN's bits through `fld`, a real x87 quiets it at the load, and the port follows the processor. On a
+    /// row with a signalling-NaN float input only, the top mantissa bit of every NaN float at `offsets` is set on both
+    /// sides before comparing; every other row compares bit for bit.
+    fn quiet_nan_at(b: &mut [u8], offsets: &[usize]) {
+        for &o in offsets {
+            let w = word(b, o);
+            if w & 0x7F80_0000 == 0x7F80_0000 && w & 0x007F_FFFF != 0 {
+                b[o..o + 4].copy_from_slice(&(w | 0x0040_0000).to_le_bytes());
+            }
+        }
+    }
+
     /// `0x70B460`, `BlendChannel::rebase` (projection.rs:145): `[C+0x150] = 0.0`, `[C+0x154] = seconds`, and the
     /// source's ten parameters into `C+0x70..` (from) and `C+0xE0..` (out). `[C+0x158]` is not written.
     #[test]
@@ -552,7 +570,17 @@ mod fn_vectors {
             put_params(&mut want, 0xE0 + 0x40, &ch.out);
             want[0x150..0x154].copy_from_slice(&ch.elapsed.to_bits().to_le_bytes());
             want[0x154..0x158].copy_from_slice(&ch.duration.to_bits().to_le_bytes());
-            assert_eq!(c.outputs[0], want, "case {} seconds {seconds}", c.index);
+            let mut got = c.outputs[0].clone();
+            // The signalling-NaN rule: the float words of the channel, of the source and the seconds argument.
+            let float_offs: Vec<usize> = [0x40, 0x70 + 0x40, 0xE0 + 0x40].iter().flat_map(|&o| (0..10).map(move |i| o + 4 * i)).chain([0x150, 0x154]).collect();
+            let snan_row = float_offs.iter().any(|&o| is_snan(word(this, o)))
+                || (0..10).any(|i| is_snan(word(src, 0x40 + 4 * i)))
+                || is_snan(word(&c.inputs[2], 0));
+            if snan_row {
+                quiet_nan_at(&mut want, &float_offs);
+                quiet_nan_at(&mut got, &float_offs);
+            }
+            assert_eq!(got, want, "case {} seconds {seconds}", c.index);
         }
     }
 }
