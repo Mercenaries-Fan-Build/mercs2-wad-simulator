@@ -1,0 +1,21 @@
+# Written by hand. FUN_009f64f0 (cdecl, ret plain): s0 = value kind, s1 = the address of the value; it calls the routine of the table
+# at 0xCDF5DC for that kind with the address (`push eax; call [kind*4 + 0xCDF5DC]; pop ecx`), whose own `ret` pops nothing.
+# Kinds 0..5 are the six swappers 0xA003A0 (4 bytes reversed), 0xA00390 / 0xA00370 / 0xA00380 (nothing), 0xA003C0 (three 16-bit words
+# reversed) and 0xA003F0 (three 32-bit words reversed). The buffer is 0x20 random bytes (an `inout`), captured whole: the bytes the
+# swapper wrote, and the ones it left. Kinds above 5 go to other routines of the table and are not part of this spec.
+function: 0x009f64f0
+name: fn_009f64f0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: kind, kind: int, min: 0, max: 5, default: 0, edges: bounded}
+  - {name: buf, kind: inout, size: 0x20}
+capture: ["out:buf"]
+cases:
+  - {kind: 0}
+  - {kind: 1}
+  - {kind: 2}
+  - {kind: 3}
+  - {kind: 4}
+  - {kind: 5}
+generate: {seed: 21, count: 60, edges: true}
