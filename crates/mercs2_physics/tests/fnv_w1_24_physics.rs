@@ -637,6 +637,39 @@ fn fn_00893ad0_rotation_transpose() {
     }
 }
 
+/// `0x8CCA20`, `ConvexTransformShape::support` (`shape.rs`, run as it is): the direction turned by Lᵀ (x, y, z; its w is not
+/// read), the child's support on it, then the child's result turned by L with the translation last, and w = the child's w.
+/// The child is a box (`0x8A8200`) or a sphere (`0x8A9190`), both run as they are. A row with a signalling-NaN input
+/// compares after `quieted` on both sides.
+#[test]
+fn fn_008cca20_convex_transform_support() {
+    const BOX_VTABLE: u32 = 0x00B5_6F44;
+    const SPHERE_VTABLE: u32 = 0x00B5_6F9C;
+    let v = load(include_str!("fn_vectors/008cca20.vec"), "0x008cca20");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (206, 0));
+    for c in ok {
+        let (self_b, dir_b, child_b) = (&c.inputs[0], &c.inputs[1], &c.inputs[3]);
+        let radius = f32::from_bits(word(child_b, 0x10));
+        let child = match word(child_b, 0) {
+            BOX_VTABLE => Convex::Box(BoxShape { radius, half_extents: vec4(child_b, 0x20) }),
+            SPHERE_VTABLE => Convex::Sphere(SphereShape { radius }),
+            other => panic!("case {}: child vtable {other:#x} is neither the box nor the sphere table", c.index),
+        };
+        let l: Transform = core::array::from_fn(|k| f32::from_bits(word(self_b, 0x20 + 4 * k)));
+        let s = ConvexTransformShape::new(child, l);
+        let dir: Vec4 = vec4(dir_b, 0);
+        let got = s.support(&dir);
+        let snan = snan_row(
+            (0..16)
+                .map(|k| word(self_b, 0x20 + 4 * k))
+                .chain((0..3).map(|k| word(dir_b, 4 * k)))
+                .chain([word(child_b, 0x10), word(child_b, 0x20), word(child_b, 0x24), word(child_b, 0x28), word(child_b, 0x2C)]),
+        );
+        check_lanes(&c.outputs[0], 0, &got, "support", c.index, snan);
+    }
+}
+
 /// `0x8CC4E0`, `ConvexTransformShape::get_aabb` (`shape.rs`): the transform set_mul(t, L) (`0x893280`, run as it is) into a
 /// temporary, then the child's getAabb (its vtable slot +0x1C: the box's `0x8A81D0` or the sphere's `0x8A9220`) on that
 /// temporary, with the tolerance and the out pointer. L is this object's transform at +0x20; the child is the heap object at
