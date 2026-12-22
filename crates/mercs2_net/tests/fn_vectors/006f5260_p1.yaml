@@ -1,0 +1,38 @@
+name: "0x6F5260, the 0x50-byte record of vtable 0xBB0994 (slot +0x18): one player"
+function: 0x006f5260
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# As 006f5260_ok.yaml (its comments are the spec's reading); 0x6CDAC0 answers 1, so every row returns at 0x6F5309 after the player count.
+stubs:
+  - {name: players, convention: cdecl, returns: 1, at: 0x006CDAC0}
+  - {name: busy, convention: thiscall, args: [{name: this}, {name: one}], returns: 0}
+  - {name: send, convention: cdecl, args: [{name: eax, reg: eax}, {name: msg, reg: edi, bytes: 0x28}], returns: 1, at: 0x006BB060}
+args:
+  - name: rec
+    kind: this
+    size: 0x50
+    fields:
+      - {name: flag, offset: 8, kind: u8, min: 0, max: 255, default: 1}
+      - {name: w30, offset: 0x30, kind: int}
+      - {name: w34, offset: 0x34, kind: int}
+      - {name: w38, offset: 0x38, kind: int}
+      - {name: w3c, offset: 0x3C, kind: int}
+      - {name: w40, offset: 0x40, kind: int}
+      - {name: w44, offset: 0x44, kind: int}
+      - {name: w48, offset: 0x48, kind: int}
+      - {name: w4c, offset: 0x4C, kind: int}
+  - {name: g_net, kind: global, address: 0x01176184, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: net}]}
+  - {name: net, kind: heap, size: 0x40, fields: [{name: p24, offset: 0x24, kind: ptr, to: obj}]}
+  - {name: obj, kind: heap, size: 0x5ED0, fields: [{name: p, offset: 0x5EC4, kind: ptr, to: mid}]}
+  - {name: mid, kind: heap, size: 0x70, fields: [{name: p64, offset: 0x64, kind: ptr, to: ctrl}]}
+  - {name: ctrl, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: vt, kind: heap, size: 0x20, fields: [{name: slot1c, offset: 0x1C, kind: stub, to: busy}]}
+capture: [this, calls]
+cases:
+  - {rec: {flag: 0}}
+  - {rec: {flag: 1}}
+  - {rec: {flag: 255}}
+  - {rec: {flag: 1}, obj: null}
+  - {rec: {flag: 0}, obj: null}
+generate: {seed: 0x6F5260, count: 40, edges: true}
