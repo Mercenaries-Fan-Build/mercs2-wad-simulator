@@ -1,0 +1,27 @@
+# Written by hand. FUN_009f4d70 is the wavelet animation's block span (the delta twin is 0x9F1F00).
+# Reads: ecx = the wavelet animation object: [+0x48] offset of the block table from the data pointer, [+0x4C] the block
+# count, [+0x50] quantIdx, [+0x54] where the last block ends, [+0x58] the data pointer; the table is the u32 array at
+# [+0x58] + [+0x48] (the spec makes [+0x58] the address of `tbl` and [+0x48] 0); stack s0 = block index (ebp), s1 = out
+# pointer (ret 8 pops both).
+# Writes: [out+0] = (quantIdx + data + table[index]) & ~0xF; byte [out+8] = (that sum) & 0xF; [out+4] =
+# (misalign + size + 0xF) & ~0xF, size = [+0x54] - table[index] when index == count-1 (0x9F4DA0 falls through to 0x9F4DAE) and
+# table[index+1] - table[index] otherwise. The second case below is the last-block branch, the first the other.
+# edx (the byte copy) is clobbered; ebx is not used; eax is not set by the function but is captured as left.
+function: 0x009f4d70
+name: fn_009f4d70
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x70, fields: [{name: tab, offset: 0x48, kind: int, min: 0, max: 0, default: 0, edges: none}, {name: cnt, offset: 0x4c, kind: int, min: 0, max: 8, default: 4, edges: bounded}, {name: quant, offset: 0x50, kind: int, default: 0x1234}, {name: end, offset: 0x54, kind: int, default: 0x300}, {name: data, offset: 0x58, kind: ptr, to: tbl}]}
+  - {name: tbl, kind: heap, size: 0x40}
+  - {name: s0, kind: int, min: 0, max: 7, default: 0, edges: bounded}
+  - {name: s1, kind: out, size: 0x10}
+capture: ["out:s1"]
+cases:
+  - {s0: 0}
+  - {ecx: {cnt: 4}, s0: 3}
+  - {ecx: {cnt: 1}, s0: 0}
+  - {ecx: {cnt: 0}, s0: 0}
+  - {ecx: {cnt: 8, quant: 0, end: 0}, s0: 7}
+  - {ecx: {cnt: 3, quant: 0xFFFFFFFF, end: 0xFFFFFFFF}, s0: 2}
+generate: {seed: 3, count: 100, edges: true}
