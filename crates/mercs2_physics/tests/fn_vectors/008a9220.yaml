@@ -23,4 +23,12 @@ cases:
   - {self: {radius: 0.0}, t: {tx: 5.0, ty: -5.0, tz: 2.0, tw: 0.0}, tol: 0.0}
   - {self: {radius: 2.0}, t: {tx: 100.0, ty: 200.0, tz: 300.0, tw: 1.0}, tol: 0.25}
   - {self: {radius: "nan"}, t: {tx: 1.0, ty: 2.0, tz: 3.0, tw: 1.0}, tol: 0.5}
+# Review rows (two NaN operands with different significands, in each operand position; the x87 keeps the larger
+#   significand whatever the order and sign, SDM Vol. 1 4.8.3.5): radius+tol with the larger one second; with the larger
+#   one first; a negative larger one; t lane against r with the larger one in t, then in r; lane 3 (r + t_w in the exe).
+  - {self: {radius: "0x7fc00001"}, t: {tx: 1.0, ty: 2.0, tz: 3.0, tw: 1.0}, tol: "0x7fc00002"}
+  - {self: {radius: "0x7fc00002"}, t: {tx: 1.0, ty: 2.0, tz: 3.0, tw: 1.0}, tol: "0x7fc00001"}
+  - {self: {radius: "0xffc00002"}, t: {tx: 1.0, ty: 2.0, tz: 3.0, tw: 1.0}, tol: "0x7fc00001"}
+  - {self: {radius: "0x7fc00001"}, t: {tx: "0xffc00002", ty: "0x7fc00002", tz: "0x7fc00002", tw: "0xffc00002"}, tol: 0.0}
+  - {self: {radius: "0x7fc00002"}, t: {tx: "0xffc00001", ty: "0x7fc00001", tz: "0xffc00001", tw: "0x7fc00001"}, tol: 0.0}
 generate: {seed: 7, count: 120, edges: true}
