@@ -1,0 +1,21 @@
+name: "0x844F60 (eax = lobby): marks +0xB0 and tells the core's slot 0x3C object the word at +0x108"
+function: 0x00844f60
+convention: cdecl
+fpu_cw: 0x027F
+# Entry: eax = the lobby (esi = eax + 0xB4). Writes [+0xB0] = 1; calls 0x844000 (stubbed, no arguments); 0x96DAC0 (stubbed: core C 0x017D0C00);
+#   C slot 0x3C -> O (0x017D0D00); O slot 0x54 with [esi + 0x54] = [lobby + 0x108]. Straight-line.
+stubs:
+  - {name: z000, convention: cdecl, args: [], returns: 0, at: 0x00844000}
+  - {name: dac0, convention: cdecl, args: [], returns: 0x017D0C00, at: 0x0096DAC0}
+  - {name: c3c, convention: thiscall, args: [{name: this}], returns: 0x017D0D00}
+  - {name: o54, convention: thiscall, args: [{name: this}, {name: a}], returns: 0}
+args:
+  - {name: lob, kind: inout, reg: eax, size: 0x200}
+  - {name: obj_c, kind: global, address: 0x017D0C00, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2000, max: 0x017D2000, edges: bounded, default: 0x017D2000}]}
+  - {name: vt_c, kind: global, address: 0x017D2000, size: 0x60, fields: [{name: s3c, offset: 0x3C, kind: stub, to: c3c}]}
+  - {name: obj_o, kind: global, address: 0x017D0D00, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2100, max: 0x017D2100, edges: bounded, default: 0x017D2100}]}
+  - {name: vt_o, kind: global, address: 0x017D2100, size: 0x60, fields: [{name: s54, offset: 0x54, kind: stub, to: o54}]}
+capture: ["out:lob", calls]
+cases:
+  - {}
+generate: {seed: 0x844F60, count: 6, edges: true}
