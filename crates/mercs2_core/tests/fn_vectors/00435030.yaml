@@ -1,0 +1,13 @@
+name: quaternion normalise / SceneObject rotation, 0x435030 (FUN_00435030)
+function: 0x00435030
+convention: cdecl
+fpu_cw: 0x027F
+# Inputs in registers: edi = the quaternion's four floats (x, y, z, w), esi = the 16-byte output. Returns eax = esi, pops 0.
+# s = ((x*x + y*y) + z*z) + w*w in single; if 0xB977F8 (0x38D1B717) > s the output is (0, 0, 0, 1) (w from 0xB9B664, 1.0);
+# otherwise each component is multiplied by 1/sqrt(s) on the x87 stack at 53-bit precision and stored as single.
+# The NaN rule (BRIEF_LANE.md, Signalling NaNs) applies to rows whose float inputs include a signalling NaN.
+args:
+  - {name: q, kind: in, size: 16, reg: edi, fields: [{name: x, offset: 0, kind: f32, min: -2, max: 2}, {name: y, offset: 4, kind: f32, min: -2, max: 2}, {name: z, offset: 8, kind: f32, min: -2, max: 2}, {name: w, offset: 12, kind: f32, min: -2, max: 2}]}
+  - {name: out, kind: out, size: 16, reg: esi}
+capture: ["out:out"]
+generate: {seed: 13, count: 200, edges: true}
