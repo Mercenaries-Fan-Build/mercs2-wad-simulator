@@ -1,0 +1,18 @@
+# 0x5C2950: Controls::call arm LTIInputKMExit (the keyboard remap page's exit). Pass-2 spec.
+# Disassembly (ghidra_disassemble pc-v10, 4 instructions):
+#   A1 1C 3B ED 00   MOV EAX,[0x00ED3B1C]        eax = the controls singleton (a pointer; written by 0x4C00E0)
+#   C7 80 C0 0F 00 00 00 00 00 00   MOV dword ptr [EAX+0xFC0],0   the remap page flag = 0
+#   33 C0            XOR EAX,EAX                  returns 0
+#   C3               RET                          cdecl, pops 0
+# Reads: the global 0x00ED3B1C (the pointer). Writes: [object+0xFC0] (dword), eax. No branches.
+# The object is an inout argument (a pool buffer); the global holds its address through a ptr field, so the
+# exe reads the object through the global, as the game does.
+function: 0x005c2950
+name: fn_005c2950
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: ctl, kind: global, address: 0x00ED3B1C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: obj}]}
+  - {name: obj, kind: inout, size: 0x1000, fields: [{name: km_page, offset: 0xFC0, kind: int}]}
+capture: [eax, "out:obj"]
+generate: {seed: 1, count: 40, edges: true}
