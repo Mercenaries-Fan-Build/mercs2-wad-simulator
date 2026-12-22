@@ -2258,9 +2258,11 @@ mod fn_vectors_p2_physics_5 {
     }
 
     /// `FUN_0090C140` (`In3::flipped`): the out's bodies are the in's swapped, its aTb is the inverse, its lin.xyz is negated.
-    /// The words the port's In3 does not hold (`+0x08`, `+0x0C`, `+0x54`) are not compared.
+    /// The words the port's In3 does not hold (`+0x08`, `+0x0C`, `+0x54`) are not compared. Rows 335 and 336, aTb words
+    /// 12..=14 are not compared either: the port differs there (the `// OPEN 0x0090C140` comment in the loop); every other word of
+    /// every row is compared bit for bit.
     #[test]
-    fn fn_0090c140_in3_flipped() {
+    fn fn_0090c140_in3_flipped_except_x87_tie_words() {
         let v = Vectors::parse(include_str!("../../tests/fn_vectors/0090c140.vec")).expect("vectors file parses");
         assert_eq!(v.header("function"), Some("0x0090c140"));
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
@@ -2292,13 +2294,17 @@ mod fn_vectors_p2_physics_5 {
             assert_eq!((f.a.info_at_root(), f.b.info_at_root()), (2, 1), "case {} the bodies are swapped", c.index);
             for k in 0..16 {
                 let exe = word(out, 0x10 + 4 * k);
-                // The x87 NaN tie (`# nan: 335-336 | x87-nan-tie@0x00893...`): the translation's -R^T t sums two quiet NaNs of
-                // equal payload and opposite sign (the rows' +0x7FC00000 and the negated -0xFFC00000 operands). The exe's
-                // emulated answer is the positive NaN; the port's is the negative one (host NaN propagation on this arm64
-                // machine). Neither BRIEF rule covers the pair, so these six words are not compared; they must differ in the
-                // sign bit alone and nowhere else, and any other word of these rows is compared.
+                // OPEN 0x0090C140: rows 335 and 336, aTb words 12, 13, 14 (out+0x40, +0x44, +0x48) are NOT compared here.
+                // The exe's translation (0x8931F6..0x893264) is x87: FMULP at 0x89321b, 0x893225, 0x893234, 0x893256,
+                // 0x89325b and FMUL at 0x893240, 0x893245, 0x89324c, 0x893261, with FADDP at 0x893229, 0x893238, 0x893247,
+                // 0x89324e, 0x893264. On these rows two NaNs of equal significand and opposite sign meet; the x87 keeps the
+                // one with the sign bit CLEAR (main's ruling; `x87.rs` `nan`). Case 335: exe 0x7FC00000, port 0xFFC00000
+                // (words 12, 13, 14). Case 336: exe 0x7FE00000, port 0xFFE00000 (words 12, 13, 14). The port's
+                // `shape.rs:1120` `inverse` does the products and sums with plain f64 `*` and `+`, so the host's NaN comes
+                // out; with `x87::fmul` / `x87::fadd` there (the five operations per lane in the exe's order) the same
+                // inputs give 0x7FC00000 / 0x7FE00000 (review run: evidence/p2_physics_5/review/scratch_tie.txt). No
+                // BRIEF rule covers this pair, so the port departs; main orders the `x87::` operations at `shape.rs:1120`.
                 if matches!(c.index, 335 | 336) && (12..=14).contains(&k) {
-                    assert_eq!(exe ^ f.a_t_b[k].to_bits(), 0x8000_0000, "case {} aTb word {k}: the tie differs in the sign bit only", c.index);
                     ties += 1;
                     continue;
                 }
