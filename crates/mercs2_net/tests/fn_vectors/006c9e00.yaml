@@ -1,0 +1,39 @@
+name: network manager after sign-in, 0x6C9E00 (Session::after_sign_in)
+function: 0x006c9e00
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = manager + 0x14 (this), one unused stack word (ret 4), [0x17C0BC8] dword == 1, [0xDFBD74] byte, +0x158 byte (this+0x144),
+#   the transport pointer +0x144 (this+0x130), [transport+9] byte, [[transport+0x3C]+0x24] == 2. When all hold: esi = the transport
+#   (saved and restored) and 0x841330 is called (cdecl, no stack word); then +0x159 (this+0x145) = 0; when [0x1175C7C] is not 0 and
+#   the dword at its +4 is 0x51BFF7B1, +0x15A (this+0x146) = 0.
+# Branches: mode != 1, net 0, +0x158 0, transport null, up 0, state != 2, [0x1175C7C] null, [p+4] equal or not.
+stubs:
+  - {name: fwd, convention: cdecl, args: [{name: s, reg: esi}], returns: 0, at: 0x00841330}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF23C, max: 0x014CF23C, default: 0x014CF23C}
+  - {name: arg, kind: int}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: up, offset: 9, kind: u8, min: 0, max: 2, edges: bounded, default: 1}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: state, offset: 0x24, kind: int, min: 0, max: 4, edges: bounded, default: 2}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 2, edges: bounded, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_flag, kind: global, address: 0x017C0BC0, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: trn}]}
+  - {name: g_m, kind: global, address: 0x014CF380, size: 0x60, fill: 0xAA, fields: [{name: en, offset: 0, kind: u8, min: 0, max: 1, edges: bounded, default: 1}, {name: f159, offset: 1, kind: u8, min: 0, max: 2, edges: bounded, default: 1}, {name: f15a, offset: 2, kind: u8, min: 0, max: 2, edges: bounded, default: 1}]}
+  - {name: g_m2, kind: global, address: 0x014CF3E0, size: 0x10, fill: 0xAA}
+  - {name: g_p, kind: global, address: 0x01175C7C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: pp}]}
+  - {name: pp, kind: heap, size: 0x10, fields: [{name: tag, offset: 4, kind: int, edges: bounded, min: 0x51BFF7B0, max: 0x51BFF7B2, default: 0x51BFF7B1}]}
+capture: ["mem:0x014CF380:0x60", "mem:0x014CF3E0:0x10", calls]
+cases:
+  - {}
+  - {g_mode: {v: 0}}
+  - {g_net: {v: 0}}
+  - {g_m: {en: 0}}
+  - {trn: null}
+  - {trn: {up: 0}}
+  - {stt: {state: 3}}
+  - {pp: null}
+  - {pp: {tag: 0x51BFF7B0}}
+  - {pp: {tag: 0x51BFF7B2}}
+  - {g_m: {f159: 0, f15a: 0}}
+generate: {seed: 519, count: 40, edges: true}
