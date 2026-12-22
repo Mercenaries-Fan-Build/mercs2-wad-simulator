@@ -1,0 +1,169 @@
+name: a wavebank joins the engine's wavebank list, 0x82F420 (FUN_0082f420, engine.rs AudioEngine::register_wavebank)
+function: 0x0082f420
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Registers: eax = `req`, the load request {+0 the wavebank body, +4 a word B, +8 a word A}. Stack: one argument, the bank-list
+#   object `eng` (wavebank list embedded at +0x40: {next +0, prev +4, item +8 = 0, count +0xC (= eng+0x4C)}). `ret 4`; esi, edi saved.
+# Reads: req words, body[0] (the version byte, must be 0x1D), body[0xA] (the streamed byte), req+8, eng+0x40.. (the list head).
+# Allocates a 0x18-byte record through [0xCF1318] = 0x6D5640 (a jump out of the image, to SecuROM-relocated code at 0x6FCD20C0): the
+#   spec stubs 0x6D5640 and answers the address of `r2` (the spec's own buffer: `returns` holds it; the holder's word 3 shows it).
+#   The pool addresses 0x0E0005F0 (r2), 0x0E000A10 (bn) and 0x0E000B80 (be) are read from the holder of a run; the test checks them.
+# Writes the record r2: [0] = body, +4 node {next = the list head, prev = the old last node, item at +0xC = the record}, +0x10 = req+8
+#   (A), +0x14 = req+4 (B); the old last node's next = the new node; the head's prev = the new node; the list count +1 (eng+0x4C).
+# Returns eax = the hash the body repeats at +0xC, or 0 (al = 0) when the version byte is not 0x1D, or when the bank is embedded
+#   (byte +0xA = 0) and A (req+8) is 0, or when the allocator answers 0. (The Rust port returns the hash in every other case.)
+# Branches: version byte wrong (case 5, bn's +0 = 0x1E); embedded with A = 0 (case 3); embedded with A != 0 (case 2); streamed with
+#   A = 0 (case 1) and with A != 0 (cases 0, 4). Allocator failure is not reached (the stub answers a block).
+# List before: r0 -> r1 (count 2), bodies b0 (streamed, 0x70 bytes) and b1 (embedded, 0x80); `bn` is the body to add (streamed, 0x70;
+#   cases 2, 3 make it embedded: 1 record, 0x50 bytes).
+stubs:
+  - {name: alloc, convention: cdecl, args: [{name: size}, {name: line}, {name: file}], returns: 0x0E0005F0, at: 0x006D5640}
+args:
+  - name: req
+    kind: in
+    reg: eax
+    size: 12
+    fields:
+      - {name: rbody, offset: 0, kind: int, default: 0x0E000A10}
+      - {name: rb, offset: 4, kind: int, default: 0xB0B0}
+      - {name: ra, offset: 8, kind: int, default: 0xA0A0}
+  - name: eng
+    kind: inout
+    size: 0x80
+    fields:
+      - {name: first, offset: 0x40, kind: ptr, to: r0, at: 4}
+      - {name: last, offset: 0x44, kind: ptr, to: r1, at: 4}
+      - {name: count, offset: 0x4C, kind: int, default: 2}
+  - name: r0
+    kind: heap
+    size: 0x28
+    fields:
+      - {name: r0body, offset: 0, kind: ptr, to: b0}
+      - {name: r0next, offset: 4, kind: ptr, to: r1, at: 4}
+      - {name: r0prev, offset: 8, kind: ptr, to: eng, at: 0x40}
+      - {name: r0item, offset: 0xC, kind: ptr, to: r0}
+      - {name: r0a, offset: 0x10, kind: int, default: 0xAA00}
+      - {name: r0b, offset: 0x14, kind: int, default: 0xBB00}
+  - name: r1
+    kind: heap
+    size: 0x28
+    fields:
+      - {name: r1body, offset: 0, kind: ptr, to: b1}
+      - {name: r1next, offset: 4, kind: ptr, to: eng, at: 0x40}
+      - {name: r1prev, offset: 8, kind: ptr, to: r0, at: 4}
+      - {name: r1item, offset: 0xC, kind: ptr, to: r1}
+      - {name: r1a, offset: 0x10, kind: int, default: 0xAA01}
+      - {name: r1b, offset: 0x14, kind: int, default: 0xBB01}
+  - {name: r2, kind: inout, size: 0x28, fill: 0xEE}
+  - name: b0
+    kind: heap
+    size: 0x70
+    fields:
+      - {name: b0v, offset: 0, kind: int, default: 0x1D}
+      - {name: b0h, offset: 4, kind: int, default: 0x11}
+      - {name: b0n, offset: 8, kind: int, default: 0x00010002}
+      - {name: b0hc, offset: 0xC, kind: int, default: 0x11}
+      - {name: b0ro, offset: 0x10, kind: int, default: 0x28}
+      - {name: b0name, offset: 0x18, kind: int, default: 0x61}
+      - {name: b0c0h, offset: 0x28, kind: int, default: 0xC00}
+      - {name: b0c0f, offset: 0x2C, kind: int, default: 0x00040100}
+      - {name: b0c0r, offset: 0x30, kind: int, default: 22050}
+      - {name: b0c0s, offset: 0x34, kind: int, default: 0x1000}
+      - {name: b0c0n, offset: 0x38, kind: int, default: 0x800}
+      - {name: b0c0o, offset: 0x48, kind: int, default: 0x2000}
+      - {name: b0c1h, offset: 0x4C, kind: int, default: 0xC01}
+      - {name: b0c1f, offset: 0x50, kind: int, default: 0x00040100}
+      - {name: b0c1r, offset: 0x54, kind: int, default: 22050}
+      - {name: b0c1s, offset: 0x58, kind: int, default: 0x2000}
+      - {name: b0c1n, offset: 0x5C, kind: int, default: 0x1000}
+      - {name: b0c1o, offset: 0x6C, kind: int, default: 0x3000}
+  - name: b1
+    kind: heap
+    size: 0x80
+    fields:
+      - {name: b1v, offset: 0, kind: int, default: 0x1D}
+      - {name: b1h, offset: 4, kind: int, default: 0x22}
+      - {name: b1n, offset: 8, kind: int, default: 0x00000002}
+      - {name: b1hc, offset: 0xC, kind: int, default: 0x22}
+      - {name: b1ro, offset: 0x10, kind: int, default: 0x18}
+      - {name: b1c0h, offset: 0x18, kind: int, default: 0xC10}
+      - {name: b1c0f, offset: 0x1C, kind: int, default: 0x00020100}
+      - {name: b1c0r, offset: 0x20, kind: int, default: 44100}
+      - {name: b1c0s, offset: 0x24, kind: int, default: 4}
+      - {name: b1c0n, offset: 0x28, kind: int, default: 2}
+      - {name: b1c0o, offset: 0x38, kind: int, default: 0x48}
+      - {name: b1c1h, offset: 0x3C, kind: int, default: 0xC11}
+      - {name: b1c1f, offset: 0x40, kind: int, default: 0x00020100}
+      - {name: b1c1r, offset: 0x44, kind: int, default: 44100}
+      - {name: b1c1s, offset: 0x48, kind: int, default: 4}
+      - {name: b1c1n, offset: 0x4C, kind: int, default: 2}
+      - {name: b1c1o, offset: 0x5C, kind: int, default: 0x34}
+      - {name: b1d0, offset: 0x60, kind: int, default: 0x00020001}
+      - {name: b1d1, offset: 0x70, kind: int, default: 0xFFFF8000}
+  - name: bn
+    kind: heap
+    size: 0x70
+    fields:
+      - {name: bnv, offset: 0, kind: int, default: 0x1D}
+      - {name: bnh, offset: 4, kind: int, default: 0x33}
+      - {name: bnn, offset: 8, kind: int, default: 0x00010002}
+      - {name: bnhc, offset: 0xC, kind: int, default: 0x33}
+      - {name: bnro, offset: 0x10, kind: int, default: 0x28}
+      - {name: bnname, offset: 0x18, kind: int, default: 0x62}
+      - {name: bnc0h, offset: 0x28, kind: int, default: 0xC20}
+      - {name: bnc0f, offset: 0x2C, kind: int, default: 0x00040100}
+      - {name: bnc0r, offset: 0x30, kind: int, default: 22050}
+      - {name: bnc0s, offset: 0x34, kind: int, default: 0x1000}
+      - {name: bnc0n, offset: 0x38, kind: int, default: 0x800}
+      - {name: bnc0o, offset: 0x48, kind: int, default: 0x2000}
+      - {name: bnc1h, offset: 0x4C, kind: int, default: 0xC21}
+      - {name: bnc1f, offset: 0x50, kind: int, default: 0x00040100}
+      - {name: bnc1r, offset: 0x54, kind: int, default: 22050}
+      - {name: bnc1s, offset: 0x58, kind: int, default: 0x2000}
+      - {name: bnc1n, offset: 0x5C, kind: int, default: 0x1000}
+      - {name: bnc1o, offset: 0x6C, kind: int, default: 0x3000}
+  - name: be
+    kind: heap
+    size: 0x80
+    fields:
+      - {name: bev, offset: 0, kind: int, default: 0x1D}
+      - {name: beh, offset: 4, kind: int, default: 0x44}
+      - {name: ben, offset: 8, kind: int, default: 0x00000002}
+      - {name: behc, offset: 0xC, kind: int, default: 0x44}
+      - {name: bero, offset: 0x10, kind: int, default: 0x18}
+      - {name: bec0h, offset: 0x18, kind: int, default: 0xC30}
+      - {name: bec0f, offset: 0x1C, kind: int, default: 0x00020100}
+      - {name: bec0r, offset: 0x20, kind: int, default: 44100}
+      - {name: bec0s, offset: 0x24, kind: int, default: 4}
+      - {name: bec0n, offset: 0x28, kind: int, default: 2}
+      - {name: bec0o, offset: 0x38, kind: int, default: 0x48}
+      - {name: bec1h, offset: 0x3C, kind: int, default: 0xC31}
+      - {name: bec1f, offset: 0x40, kind: int, default: 0x00020100}
+      - {name: bec1r, offset: 0x44, kind: int, default: 44100}
+      - {name: bec1s, offset: 0x48, kind: int, default: 4}
+      - {name: bec1n, offset: 0x4C, kind: int, default: 2}
+      - {name: bec1o, offset: 0x5C, kind: int, default: 0x34}
+      - {name: bed0, offset: 0x60, kind: int, default: 0x00020001}
+      - {name: bed1, offset: 0x70, kind: int, default: 0xFFFF8000}
+  - name: holder
+    kind: inout
+    size: 0x20
+    fields:
+      - {name: pe, offset: 0, kind: ptr, to: eng}
+      - {name: pr0, offset: 4, kind: ptr, to: r0}
+      - {name: pr1, offset: 8, kind: ptr, to: r1}
+      - {name: pr2, offset: 0xC, kind: ptr, to: r2}
+      - {name: pb0, offset: 0x10, kind: ptr, to: b0}
+      - {name: pb1, offset: 0x14, kind: ptr, to: b1}
+      - {name: pb2, offset: 0x18, kind: ptr, to: bn}
+      - {name: pb3, offset: 0x1C, kind: ptr, to: be}
+capture: [eax, "out:eng", "out:r0", "out:r1", "out:r2", "out:holder", "calls"]
+cases:
+  - {}
+  - {req: {ra: 0}}
+  - {req: {rbody: 0x0E000B80}}
+  - {req: {rbody: 0x0E000B80, ra: 0}}
+  - {req: {ra: 0xFFFFFFFF, rb: 0}}
+  - {bn: {bnv: 0x1E}}
+  - {bn: {bnv: 0}}
