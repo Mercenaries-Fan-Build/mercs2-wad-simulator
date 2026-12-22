@@ -1,0 +1,30 @@
+# 0x004AD540, PgScaleform base constructor: esi = the object, no stack argument, plain ret, eax = esi on return.
+# Order: eax = esi, call 0x4AD600 (a SecuROM slot, thunk_FUN_024e7120; `slots: auto` runs its native body 0x46AB30 from the dump:
+# reads [obj+4] and [obj+8], writes [obj] = 0xBACE48, [obj+0xC] = 0, and [obj+4] = 1, [obj+8] = 0xCFB254 when [obj+4] == 0x56471E89 and
+# [obj+8] == 0x9FE1234A, else [obj+4] = 0, [obj+8] = 0xCFB24C; it also decrements a probe counter at 0x24F4065 which is not part of
+# the object). Then [obj] = 0xBACEC8, [obj+0x10] = 0, the array constructor 0x401860(obj+0x30, 0x1B0, 0x400, 0x4AD650) (stdcall,
+# ret 0x10; a recording stub here), [obj+0x6C030..+0x6C03C] = 0, [obj+0x6C040] = [obj+0x6C044] = obj+0x6C040, [obj+0x6C048] =
+# [obj+0x6C04C] = 0, [obj+0x6C050] = 0x500, [obj+0x6C054] = 0x2D0, [obj+0x14], [obj+0x1C], [obj+0x24], [obj+0x18], [obj+0x20],
+# [obj+0x28] = 0.
+# The object is the live instance of the mid-mission dump (0x21CAB2C0); window 0 is obj+0..+0x30, window 1 obj+0x6C030..+0x6C058.
+# The array constructor's element work (0x4AD650 on 0x400 elements) is outside this function's own writes.
+# Cases: [obj+4], [obj+8] equal to the two magic words, equal to the first only, to the second only, and neither (both arms of 0x46AB30).
+function: 0x004ad540
+name: fn_004ad540
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+slots: auto
+stubs:
+  - {name: arr, at: 0x00401860, convention: stdcall, args: [{name: ptr}, {name: size}, {name: count}, {name: ctor}], returns: 0}
+args:
+  - {name: obj, kind: int, reg: esi, default: 0x21CAB2C0, min: 0x21CAB2C0, max: 0x21CAB2C0, edges: bounded}
+  - {name: w0, kind: dump, address: 0x21CAB2C0, size: 0x30, fields: [{name: a4, offset: 4, kind: int}, {name: a8, offset: 8, kind: int}]}
+  - {name: w1, kind: dump, address: 0x21D172F0, size: 0x28}
+capture: [eax, "out:w0", "out:w1", calls]
+cases:
+  - {w0: {a4: "0x56471E89", a8: "0x9FE1234A"}}
+  - {w0: {a4: "0x56471E89", a8: 0}}
+  - {w0: {a4: 0, a8: "0x9FE1234A"}}
+  - {w0: {a4: 0, a8: 0}}
+  - {w0: {a4: "0xFFFFFFFF", a8: "0xFFFFFFFF"}}
