@@ -1,0 +1,35 @@
+name: hkpBoxShape halfExtents store with w = min, 0x8A8150 (BoxShape::new's he part, shape.rs)
+function: 0x008a8150
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Entry: ECX = this (the box), [esp+4] = he (a pointer to four f32: x, y, z, w; w ignored on entry).
+# Body: four FLD/FSTP copies he -> this+0x20, +0x24, +0x28, +0x2C. Then w := (y > x) ? x : y, read from this+0x20/+0x24 (FCOMPP
+#   0x8A8171: st0 = y against st1 = x; TEST AH,0x41 takes y when C0 or C3, i.e. y <= x or unordered).
+#   Then z < w (FCOMP 0x8A8190: st0 = z against st1 = w; TEST AH,5; JP 0x8A819E keeps w unless C0 is set alone, so z
+#   strictly below w, ordered) gives w := z. The result is stored at this+0x2C.
+# Branches: y <= x (JNZ taken, the y path), y > x (the x path); z < w (w := z), z >= w and unordered (keep w).
+# Explicit rows, in order: 1 y > x; 2 y == x (C3, the y path); 3 y > x with z < w (w := z); 4 NaN x (unordered, y path
+#   taken as y > x is false); 5 z < x-path w (w := z); 6 z == w (keeps w); 7 z NaN (keeps w); 8 NaN y (y path);
+#   9 zeros with z = -0 (w = -0 path); 10 infinities; 11 all negative. Generated rows follow.
+args:
+  - {name: self, kind: inout, size: 64, reg: ecx}
+  - {name: he, kind: in, size: 16, fields: [
+      {name: x, offset: 0, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: y, offset: 4, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: z, offset: 8, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: w, offset: 12, kind: f32, min: -10, max: 10, default: 0.0}]}
+capture: ["out:self"]
+cases:
+  - {he: {x: 1.0, y: 2.0, z: 3.0, w: 0.0}}
+  - {he: {x: 2.0, y: 2.0, z: 3.0, w: 0.0}}
+  - {he: {x: 3.0, y: 2.0, z: 4.0, w: 0.0}}
+  - {he: {x: "nan", y: 2.0, z: 4.0, w: 0.0}}
+  - {he: {x: 3.0, y: 2.0, z: 1.0, w: 0.0}}
+  - {he: {x: 3.0, y: 2.0, z: 2.0, w: 0.0}}
+  - {he: {x: 3.0, y: 2.0, z: "nan", w: 0.0}}
+  - {he: {x: 3.0, y: "nan", z: 1.0, w: 0.0}}
+  - {he: {x: 0.0, y: 0.0, z: -0.0, w: 0.0}}
+  - {he: {x: "-inf", y: "inf", z: "-inf", w: 0.0}}
+  - {he: {x: -5.0, y: -6.0, z: -7.0, w: 0.0}}
+generate: {seed: 7, count: 120, edges: true}
