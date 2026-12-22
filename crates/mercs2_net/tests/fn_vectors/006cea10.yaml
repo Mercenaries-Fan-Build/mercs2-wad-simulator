@@ -1,0 +1,11 @@
+name: "0x6CEA10 slot pair: reset"
+function: 0x006cea10
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# ecx = the 0x12A-byte block; the stores of two slot constructors at +0xC and +0x9C and bytes +0, +0x9C.
+args:
+  - {name: self, kind: this, size: 0x12A}
+capture: [this]
+cases: []
+generate: {seed: 0x6CEA10, count: 6, edges: true}
