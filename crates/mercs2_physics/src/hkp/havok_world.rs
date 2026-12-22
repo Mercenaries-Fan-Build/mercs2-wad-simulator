@@ -2553,11 +2553,11 @@ mod fn_028e7000_tests {
         u16::from_le_bytes([b[off], b[off + 1]])
     }
 
-    /// Every byte of `after` equals `before` except inside the `changed` ranges.
-    fn assert_unchanged_outside(name: &str, before: &[u8], after: &[u8], changed: &[core::ops::Range<usize>]) {
+    /// Every byte of `after` equals `before` except at the indices `changed` names.
+    fn assert_unchanged_outside(name: &str, before: &[u8], after: &[u8], changed: impl Fn(usize) -> bool) {
         assert_eq!(before.len(), after.len(), "{name}: length");
         for (i, (b, a)) in before.iter().zip(after).enumerate() {
-            if !changed.iter().any(|r| r.contains(&i)) {
+            if !changed(i) {
                 assert_eq!(b, a, "{name}: byte {i:#x} changed outside the bytes the exe writes");
             }
         }
@@ -2605,9 +2605,9 @@ mod fn_028e7000_tests {
                 assert_eq!(word(world_out, 0x44), count, "a listed island is not pushed again");
                 assert_eq!(port.dirty.len(), count as usize, "a listed island leaves the list as it was");
                 assert_eq!(half(island_out, 0x22), half(island_in, 0x22), "a listed island keeps its dirty index");
-                assert_unchanged_outside("dirty array", dirty_in, dirty_out, &[]);
-                assert_unchanged_outside("world", world_in, world_out, &[]);
-                assert_unchanged_outside("island", island_in, island_out, &[0x26..0x27]);
+                assert_unchanged_outside("dirty array", dirty_in, dirty_out, |_| false);
+                assert_unchanged_outside("world", world_in, world_out, |_| false);
+                assert_unchanged_outside("island", island_in, island_out, |i| i == 0x26);
             } else {
                 pushed += 1;
                 assert_ne!(cap & mask, count, "an island not on the list takes the no-grow store");
@@ -2616,9 +2616,9 @@ mod fn_028e7000_tests {
                 assert_eq!(half(island_out, 0x22), count as u16, "the dirty index is the count before the push");
                 assert_eq!(word(dirty_out, at), ISLAND_ADDR, "the island's own address is stored at data[count]");
                 assert_eq!(port.dirty[count as usize], Some(k), "the port stores the island at dirty[count]");
-                assert_unchanged_outside("dirty array", dirty_in, dirty_out, &[at..at + 4]);
-                assert_unchanged_outside("world", world_in, world_out, &[0x44..0x48]);
-                assert_unchanged_outside("island", island_in, island_out, &[0x22..0x24, 0x26..0x27]);
+                assert_unchanged_outside("dirty array", dirty_in, dirty_out, |i| (at..at + 4).contains(&i));
+                assert_unchanged_outside("world", world_in, world_out, |i| (0x44..0x48).contains(&i));
+                assert_unchanged_outside("island", island_in, island_out, |i| (0x22..0x24).contains(&i) || i == 0x26);
             }
         }
         assert!(pushed > 0, "some returned case pushes an island");
