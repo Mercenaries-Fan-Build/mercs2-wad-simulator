@@ -99,21 +99,43 @@ fn widen(min: &mut f32, max: &mut f32, v: f32) {
     }
 }
 
-/// `FUN_00481000` / `FUN_00481050`: `trunc((p − origin) · (1/cell))` on the x87 at precision control 24
-/// (each operation rounded to a float), `fistp` with truncation, clamped to `0..n−1`.
-fn cell_index(p: f32, origin: f32, cell: f32, n: usize) -> usize {
+/// The `EDX` of `FUN_00481000` / `FUN_00481050` after `fistp`: `trunc((p − origin) · (1/cell))` on the x87
+/// at precision control 24 (each operation rounded to a float), truncated to an `i64` and kept as its low
+/// dword. `fistp` gives `0x8000000000000000` (low dword 0) for NaN and for a value outside `i64`.
+fn truncated_low_dword(p: f32, origin: f32, cell: f32) -> i32 {
     let a = p - origin;
     let b = 1.0 / cell;
-    let i = (a * b).trunc() as i64;
-    i.clamp(0, n as i64 - 1) as usize
+    let t = f64::from((a * b).trunc());
+    let q = if t.is_nan() || !(-9.223_372_036_854_776e18..9.223_372_036_854_776e18).contains(&t) {
+        i64::MIN
+    } else {
+        t as i64
+    };
+    q as u32 as i32
+}
+
+/// `FUN_00481000` / `FUN_00481050`: [`truncated_low_dword`] clamped as the listing does: a negative value
+/// gives 0, a value above `n − 1` (the exe's `n − 1` wraps at 32 bits) gives `n − 1`, anything else itself.
+fn cell_index(p: f32, origin: f32, cell: f32, n: i32) -> i32 {
+    let v = truncated_low_dword(p, origin, cell);
+    let top = n.wrapping_sub(1);
+    if v < 0 {
+        0
+    } else if v > top {
+        top
+    } else {
+        v
+    }
 }
 
 /// `FUN_00481550`: the lowest and highest of the watermap heights over the cells from `(ix0, iz0)` to
 /// `(ix1, iz1)`; an empty range keeps the seeds.
 fn height_band(map: &Watermap, min: [f32; 3], max: [f32; 3]) -> (f32, f32) {
     let (nx, nz) = (map.width(), map.height());
-    let (ix0, ix1) = (cell_index(min[0], map.origin_x, map.cell_size(), nx), cell_index(max[0], map.origin_x, map.cell_size(), nx));
-    let (iz0, iz1) = (cell_index(min[2], map.origin_z, map.cell_size(), nz), cell_index(max[2], map.origin_z, map.cell_size(), nz));
+    // A parsed watermap has dimensions of at least 1 (`from_watr_bytes` refuses 0), so each index is in range.
+    let index = |v: f32, origin: f32, n: usize| cell_index(v, origin, map.cell_size(), n as i32) as usize;
+    let (ix0, ix1) = (index(min[0], map.origin_x, nx), index(max[0], map.origin_x, nx));
+    let (iz0, iz1) = (index(min[2], map.origin_z, nz), index(max[2], map.origin_z, nz));
     let (mut lo, mut hi) = (FLT_MAX, NEG_FLT_MAX);
     if iz0 <= iz1 {
         for iz in iz0..=iz1 {
@@ -303,4 +325,57 @@ pub fn build_grid(i: &GridInputs<'_>, rcpps: impl Fn(f32) -> f32) -> Result<Grid
         wake[12 + k] = ww[12 + k] + r1[k];
     }
     Ok(GridBuild::Visible(GridWords { sub_div_params: sub, wake_world_uv: wake }))
+}
+
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// The image the vectors were run on: the `image_sha256` header of every file below.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// Parse a vectors file and check that its header names this function and this image.
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("the vectors file parses");
+        assert_eq!(v.header("function"), Some(function));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        v
+    }
+
+    /// `FUN_00481000` (X axis). Inputs: `this` (0x40 bytes: W at +0x1C, cell at +0x28, origin_x at +0x30),
+    /// then the point `in` (p at +0). Outputs: eax (the index), edx (the truncated low dword).
+    #[test]
+    fn fn_00481000_cell_index_x() {
+        let v = load(include_str!("../tests/fn_vectors/00481000.vec"), "0x00481000");
+        assert!(!v.cases.is_empty());
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let this = &c.inputs[0];
+            let w = i32::from_le_bytes(this[0x1C..0x20].try_into().expect("four bytes"));
+            let cell = f32::from_le_bytes(this[0x28..0x2C].try_into().expect("four bytes"));
+            let origin = f32::from_le_bytes(this[0x30..0x34].try_into().expect("four bytes"));
+            let p = c.input_f32(1);
+            assert_eq!(cell_index(p, origin, cell, w) as u32, c.output_u32(0), "eax, case {}", c.index);
+            assert_eq!(truncated_low_dword(p, origin, cell) as u32, c.output_u32(1), "edx, case {}", c.index);
+        }
+    }
+
+    /// `FUN_00481050` (Z axis). Inputs: `this` (H at +0x18, cell at +0x28, origin_z at +0x38), then the
+    /// point `in` (z at +8). Outputs: eax (the index), edx (the truncated low dword).
+    #[test]
+    fn fn_00481050_cell_index_z() {
+        let v = load(include_str!("../tests/fn_vectors/00481050.vec"), "0x00481050");
+        assert!(!v.cases.is_empty());
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let this = &c.inputs[0];
+            let h = i32::from_le_bytes(this[0x18..0x1C].try_into().expect("four bytes"));
+            let cell = f32::from_le_bytes(this[0x28..0x2C].try_into().expect("four bytes"));
+            let origin = f32::from_le_bytes(this[0x38..0x3C].try_into().expect("four bytes"));
+            let z = f32::from_le_bytes(c.inputs[1][8..12].try_into().expect("four bytes"));
+            assert_eq!(cell_index(z, origin, cell, h) as u32, c.output_u32(0), "eax, case {}", c.index);
+            assert_eq!(truncated_low_dword(z, origin, cell) as u32, c.output_u32(1), "edx, case {}", c.index);
+        }
+    }
 }
