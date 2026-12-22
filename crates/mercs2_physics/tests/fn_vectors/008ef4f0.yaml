@@ -17,12 +17,18 @@ args:
   - {name: r2, kind: inout, size: 0x50, fields: [{name: w30, offset: 0x30, kind: int, min: -16, max: 16, default: 0}, {name: w34, offset: 0x34, kind: int, min: -16, max: 16, default: 0}, {name: w38, offset: 0x38, kind: int, min: -16, max: 16, default: 0}, {name: w3c, offset: 0x3C, kind: int, min: -16, max: 16, default: 0}, {name: w40, offset: 0x40, kind: int, min: -16, max: 16, default: 0}, {name: w44, offset: 0x44, kind: int, min: -16, max: 16, default: 0}, {name: w48, offset: 0x48, kind: int, min: -16, max: 16, default: 0}, {name: w4c, offset: 0x4C, kind: int, min: -16, max: 16, default: 0}]}
   - {name: r3, kind: inout, size: 0x50, fields: [{name: w30, offset: 0x30, kind: int, min: -16, max: 16, default: 0}, {name: w34, offset: 0x34, kind: int, min: -16, max: 16, default: 0}, {name: w38, offset: 0x38, kind: int, min: -16, max: 16, default: 0}, {name: w3c, offset: 0x3C, kind: int, min: -16, max: 16, default: 0}, {name: w40, offset: 0x40, kind: int, min: -16, max: 16, default: 0}, {name: w44, offset: 0x44, kind: int, min: -16, max: 16, default: 0}, {name: w48, offset: 0x48, kind: int, min: -16, max: 16, default: 0}, {name: w4c, offset: 0x4C, kind: int, min: -16, max: 16, default: 0}]}
 capture: ["out:r0", "out:r1", "out:r2", "out:r3"]
-# n is limited to 0..4 (the array's four pointers): with n = 0x7FFFFFFF the exe loop reads past arr and faults
-# (two such rows, checked in the handover); those inputs are outside the function's contract, so the spec leaves
-# edge values out of n.
+# n is limited to 0..4 (the array's four pointers): with n = 0x7FFFFFFF the exe loop reads past arr and faults.
+# The function's real contract is "arr holds n valid record pointers" (its only caller, 0x8F42F0 at 0x8F4319, is called
+# by the batch removal 0x92C660 at 0x92C67B, a vtable slot, with the entity array and its count: any n >= 0); the bound
+# here is the spec's own four records, and an n larger than the array is an input that contradicts the contract, not a
+# branch.
+# The count is signed (TEST EDX,EDX; JLE 0x8EF51B at 0x8EF4F6): a negative n leaves at once. The two explicit rows
+# after n = 4 reach that branch with records whose written words are non-zero (they must stay).
 cases:
   - {n: 0}
   - {n: 1}
   - {n: 2}
   - {n: 4}
+  - {n: -1, r0: {w30: 5, w40: 7}, r1: {w30: 5, w40: 7}}
+  - {n: -2147483648, r0: {w30: 5, w40: 7}}
 generate: {seed: 1, count: 40, edges: false}
