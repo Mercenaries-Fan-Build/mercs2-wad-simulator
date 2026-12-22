@@ -1,6 +1,8 @@
 # FUN_0045EBB0 (pc-v10, 0x45EBB0..0x45ECF9, 335 bytes): the point-in-line-region test. The bounds box first (each test
 # `comiss; ja`, so a NaN passes it), then an even-odd count of crossings of the polygon's edges by the ray to +x. Port:
-# `LineShape::holds` (lineregion.rs). Porter's spec, signed by hand from the disassembly (evidence/p2_player/dis_0045ebb0.txt).
+# `LineShape::holds` (lineregion.rs). Porter's spec, signed by hand from the disassembly (evidence/p2_player/dis_0045ebb0.txt);
+# the generated part was reshaped in the review (evidence/p2_player/review/): the bounds are pinned wide and the polygon and
+# the point drawn from one small range, so the seeded rows reach the crossing code instead of the bounds rejects.
 #
 # Convention: cdecl with two register arguments and no stack arguments: eax = the LineShape record, ecx = the point (x at
 # +0, z at +8). `ret` pops 0. The result is a bool in al (`mov al,[esp+0x10]; and al,1`); the upper bits of eax are what
@@ -22,12 +24,14 @@
 #   0x45ECEB  al = count & 1.
 #
 # Branches and the cases that reach them (the explicit ones first, then the generated):
-#   B1 bounds rejects: min X, max X, min Z, max Z                       cases 1-4 (one each)
-#   B2 count 0 (no loop)                                                 case 5
+#   B1 bounds rejects: min X, max X, min Z, max Z                       cases 1-4 (one each), 11-14 (NaN and infinite bounds)
+#   B2 count 0 (no loop)                                                 case 5, generated edges
 #   B3 side_p == side_q (continue)                                       generated, and cases 6-8
 #   B4 right_p == right_q, both right (count += 1) / both left           cases 6, 7 (square edges), generated
-#   B5 crossing, cross >= x / cross < x                                   cases 6, 8 (L shape), generated
-#   B6 NaN point coordinate (unordered compares)                         cases 9, 10
+#   B5 crossing, cross >= x / cross < x                                   cases 6, 8 (L shape), 15-23 (ties), 24-25, 30-31, generated
+#   B6 NaN point coordinate (unordered compares)                         cases 9, 10, 26-29
+#   ties: z equal to a vertex z (the `>= 0` side tests), x equal to a vertex x (the `>=` tests), the crossing equal to x
+#         cases 15-23 (the cases are counted in this file's order, an explicit case per `- {` line)
 #
 # The shape's points are a stack-passed buffer (`pts`), the record's pointer +0x20 holds its address (ptr field). The
 # exe reads the last point's z (`[points + count*8 - 4]`, 0x45EBFE) before it tests the count, so with count 0 it reads
@@ -44,39 +48,39 @@ args:
     size: 0x48
     reg: eax
     fields:
-      - {name: count, offset: 28, kind: int, min: 0, max: 8, edges: bounded, default: 0}
+      - {name: count, offset: 28, kind: int, min: 0, max: 8, edges: bounded, default: 4}
       - {name: pts, offset: 32, kind: ptr, to: pts, at: 8}
-      - {name: max_x, offset: 52, kind: f32, min: -2000, max: 2000, default: 0.0}
-      - {name: max_z, offset: 56, kind: f32, min: -2000, max: 2000, default: 0.0}
-      - {name: min_x, offset: 60, kind: f32, min: -2000, max: 2000, default: 0.0}
-      - {name: min_z, offset: 64, kind: f32, min: -2000, max: 2000, default: 0.0}
+      - {name: max_x, offset: 52, kind: f32, min: 2000, max: 2000, edges: none, default: 2000.0}
+      - {name: max_z, offset: 56, kind: f32, min: 2000, max: 2000, edges: none, default: 2000.0}
+      - {name: min_x, offset: 60, kind: f32, min: -2000, max: -2000, edges: none, default: -2000.0}
+      - {name: min_z, offset: 64, kind: f32, min: -2000, max: -2000, edges: none, default: -2000.0}
   - name: pt
     kind: in
     size: 12
     reg: ecx
     fields:
-      - {name: x, offset: 0, kind: f32, min: -2000, max: 2000, default: 0.0}
-      - {name: z, offset: 8, kind: f32, min: -2000, max: 2000, default: 0.0}
+      - {name: x, offset: 0, kind: f32, min: -6, max: 6, default: 0.0}
+      - {name: z, offset: 8, kind: f32, min: -6, max: 6, default: 0.0}
   - name: pts
     kind: in
     size: 80
     fields:
-      - {name: p0x, offset: 8, kind: f32, min: -2000, max: 2000, default: 0.0}
-      - {name: p0z, offset: 12, kind: f32, min: -2000, max: 2000, default: 0.0}
-      - {name: p1x, offset: 16, kind: f32, min: -2000, max: 2000, default: 0.0}
-      - {name: p1z, offset: 20, kind: f32, min: -2000, max: 2000, default: 0.0}
-      - {name: p2x, offset: 24, kind: f32, min: -2000, max: 2000, default: 0.0}
-      - {name: p2z, offset: 28, kind: f32, min: -2000, max: 2000, default: 0.0}
-      - {name: p3x, offset: 32, kind: f32, min: -2000, max: 2000, default: 0.0}
-      - {name: p3z, offset: 36, kind: f32, min: -2000, max: 2000, default: 0.0}
-      - {name: p4x, offset: 40, kind: f32, min: -2000, max: 2000, default: 0.0}
-      - {name: p4z, offset: 44, kind: f32, min: -2000, max: 2000, default: 0.0}
-      - {name: p5x, offset: 48, kind: f32, min: -2000, max: 2000, default: 0.0}
-      - {name: p5z, offset: 52, kind: f32, min: -2000, max: 2000, default: 0.0}
-      - {name: p6x, offset: 56, kind: f32, min: -2000, max: 2000, default: 0.0}
-      - {name: p6z, offset: 60, kind: f32, min: -2000, max: 2000, default: 0.0}
-      - {name: p7x, offset: 64, kind: f32, min: -2000, max: 2000, default: 0.0}
-      - {name: p7z, offset: 68, kind: f32, min: -2000, max: 2000, default: 0.0}
+      - {name: p0x, offset: 8, kind: f32, min: -6, max: 6, default: 0.0}
+      - {name: p0z, offset: 12, kind: f32, min: -6, max: 6, default: 0.0}
+      - {name: p1x, offset: 16, kind: f32, min: -6, max: 6, default: 0.0}
+      - {name: p1z, offset: 20, kind: f32, min: -6, max: 6, default: 0.0}
+      - {name: p2x, offset: 24, kind: f32, min: -6, max: 6, default: 0.0}
+      - {name: p2z, offset: 28, kind: f32, min: -6, max: 6, default: 0.0}
+      - {name: p3x, offset: 32, kind: f32, min: -6, max: 6, default: 0.0}
+      - {name: p3z, offset: 36, kind: f32, min: -6, max: 6, default: 0.0}
+      - {name: p4x, offset: 40, kind: f32, min: -6, max: 6, default: 0.0}
+      - {name: p4z, offset: 44, kind: f32, min: -6, max: 6, default: 0.0}
+      - {name: p5x, offset: 48, kind: f32, min: -6, max: 6, default: 0.0}
+      - {name: p5z, offset: 52, kind: f32, min: -6, max: 6, default: 0.0}
+      - {name: p6x, offset: 56, kind: f32, min: -6, max: 6, default: 0.0}
+      - {name: p6z, offset: 60, kind: f32, min: -6, max: 6, default: 0.0}
+      - {name: p7x, offset: 64, kind: f32, min: -6, max: 6, default: 0.0}
+      - {name: p7z, offset: 68, kind: f32, min: -6, max: 6, default: 0.0}
 capture: [eax]
 cases:
   # 1: the point left of the bounds (min X 0 > x -1)
@@ -99,4 +103,37 @@ cases:
   - {shape: {count: 4, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: "nan", z: 5.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: 10.0, p3x: 0.0, p3z: 10.0}}
   # 10: a NaN z: every side test is unordered (false), so no edge is crossed and nothing counts
   - {shape: {count: 4, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 5.0, z: "nan"}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: 10.0, p3x: 0.0, p3z: 10.0}}
-generate: {seed: 1, count: 120, edges: true}
+  # 11: a NaN bound passes its test (min X NaN)
+  - {shape: {count: 4, min_x: "nan", max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 5.0, z: 5.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: 10.0, p3x: 0.0, p3z: 10.0}}
+  # 12: a NaN max Z passes its test
+  - {shape: {count: 4, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: "nan"}, pt: {x: 5.0, z: 5.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: 10.0, p3x: 0.0, p3z: 10.0}}
+  # 13: the bounds at their edge values: x == min X and x == max X pass (the tests are strict)
+  - {shape: {count: 4, min_x: 5.0, max_x: 5.0, min_z: 0.0, max_z: 10.0}, pt: {x: 5.0, z: 5.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: 10.0, p3x: 0.0, p3z: 10.0}}
+  # 14: infinite bounds
+  - {shape: {count: 4, min_x: "-inf", max_x: "inf", min_z: "-inf", max_z: "inf"}, pt: {x: 5.0, z: 5.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: 10.0, p3x: 0.0, p3z: 10.0}}
+  # 15: the point on the square's bottom edge (z equals two vertices' z)
+  - {shape: {count: 4, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 5.0, z: 0.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: 10.0, p3x: 0.0, p3z: 10.0}}
+  # 16: the point on the square's top edge
+  - {shape: {count: 4, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 5.0, z: 10.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: 10.0, p3x: 0.0, p3z: 10.0}}
+  # 17: the triangle's hypotenuse crossing exactly at x (cross == x)
+  - {shape: {count: 3, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 5.0, z: 5.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 0.0, p2z: 10.0}}
+  # 18: the same triangle with the point just inside and just outside the hypotenuse
+  - {shape: {count: 3, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 4.5, z: 5.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 0.0, p2z: 10.0}}
+  - {shape: {count: 3, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 5.5, z: 5.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 0.0, p2z: 10.0}}
+  # 19: the point on the left edge and on the right edge, and on a vertex
+  - {shape: {count: 4, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 0.0, z: 5.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: 10.0, p3x: 0.0, p3z: 10.0}}
+  - {shape: {count: 4, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 10.0, z: 5.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: 10.0, p3x: 0.0, p3z: 10.0}}
+  - {shape: {count: 4, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 10.0, z: 10.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: 10.0, p3x: 0.0, p3z: 10.0}}
+  - {shape: {count: 4, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 0.0, z: 0.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: 10.0, p3x: 0.0, p3z: 10.0}}
+  # 20: a pentagon (odd count, the last point closes to the first) with the point inside and outside
+  - {shape: {count: 5, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 5.0, z: 4.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: 8.0, p3x: 5.0, p3z: 10.0, p4x: 0.0, p4z: 8.0}}
+  - {shape: {count: 5, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 9.5, z: 9.5}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: 8.0, p3x: 5.0, p3z: 10.0, p4x: 0.0, p4z: 8.0}}
+  # 21: NaN and infinite polygon coordinates
+  - {shape: {count: 4, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 5.0, z: 5.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: "nan", p1z: 0.0, p2x: 10.0, p2z: 10.0, p3x: 0.0, p3z: 10.0}}
+  - {shape: {count: 4, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 5.0, z: 5.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: "inf", p2z: 10.0, p3x: 0.0, p3z: 10.0}}
+  - {shape: {count: 4, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 5.0, z: 5.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: "nan", p3x: 0.0, p3z: 10.0}}
+  - {shape: {count: 4, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 5.0, z: 5.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: 10.0, p3x: "-inf", p3z: 10.0}}
+  # 22: eight points (the buffer's limit): a zig-zag, the point inside one tooth
+  - {shape: {count: 8, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 1.0, z: 5.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 4.0, p1z: 0.0, p2x: 4.0, p2z: 8.0, p3x: 6.0, p3z: 8.0, p4x: 6.0, p4z: 0.0, p5x: 10.0, p5z: 0.0, p6x: 10.0, p6z: 10.0, p7x: 0.0, p7z: 10.0}}
+  - {shape: {count: 8, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 5.0, z: 5.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 4.0, p1z: 0.0, p2x: 4.0, p2z: 8.0, p3x: 6.0, p3z: 8.0, p4x: 6.0, p4z: 0.0, p5x: 10.0, p5z: 0.0, p6x: 10.0, p6z: 10.0, p7x: 0.0, p7z: 10.0}}
+generate: {seed: 1, count: 700, edges: true}
