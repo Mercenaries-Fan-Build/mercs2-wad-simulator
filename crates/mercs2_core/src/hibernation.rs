@@ -511,6 +511,7 @@ pub fn scene_object_rotation(q: [i16; 4]) -> [f32; 4] {
 
 /// `FUN_00435030` on the four floats it is given (`x`, `y`, `z`, `w`, the i16 read's output): the unit quaternion of
 /// [`scene_object_rotation`], or (0, 0, 0, 1) when `s` is under `[0xB977F8]`.
+#[doc(hidden)]
 pub fn unit_quaternion(q0: [f32; 4]) -> [f32; 4] {
     let s = ((q0[0] * q0[0] + q0[1] * q0[1]) + q0[2] * q0[2]) + q0[3] * q0[3];
     if f32::from_bits(0x38D1_B717) > s {
