@@ -520,3 +520,88 @@ mod tests {
         assert_eq!(set_out_boundary(&mut p, false), None);
     }
 }
+
+/// The vectors tests of the private items `step_timer` (`0x6A4F20`) and `inside` (`0x6A4D20`). They sit here because the
+/// items are private; each reads the vectors file the harness wrote for its spec in `tests/fn_vectors/`.
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    fn word_at(block: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes(block[off..off + 4].try_into().expect("a word is 4 bytes"))
+    }
+
+    /// `0x006A4F20` (`step_timer`), the rows the exe returned without a step. The rows that step call the text message
+    /// thunk (slot 0x024E27F0, no native body in the census or the dump) or the death (`0x6A4E00`, which reads state the
+    /// spec does not give): they fault in the harness and are not in the vectors file. The part compared is named in
+    /// the test's name.
+    #[test]
+    fn fn_006a4f20_timer_without_a_step() {
+        let v = load(include_str!("../tests/fn_vectors/006a4f20.vec"), "0x006a4f20");
+        let mut compared = 0;
+        for c in v.cases.iter().filter(|c| c.end == End::Returned) {
+            compared += 1;
+            let block = &c.inputs[0];
+            let mut p = PlayerObject {
+                mode: PlayerMode(block[102]),
+                boundary_time: f32::from_bits(word_at(block, 104)),
+                ..PlayerObject::default()
+            };
+            let mut acts = Vec::new();
+            step_timer(&mut p, c.input_f32(1), &mut acts);
+            let out = &c.outputs[1];
+            assert!(acts.is_empty(), "a row the exe did not step makes no act, case {}", c.index);
+            assert_eq!(p.mode.0, out[102], "the mode byte, case {}", c.index);
+            assert_eq!(p.boundary_time.to_bits(), word_at(out, 104), "the timer in the block, case {}", c.index);
+            assert_eq!(p.boundary_time.to_bits(), c.output_u32(0), "the timer as xmm0, case {}", c.index);
+        }
+        assert!(compared > 0, "the vectors file has returned rows");
+    }
+
+    /// `0x006A4D20` (`inside`), the camera-clear path: the camera's out byte is 0 on entry, so the exe jumps past the
+    /// effect call (`je 0x6A4DBC`) and clears nothing further. The camera-out path is not in the spec (its effect call
+    /// reads the global `0x01175F30` and the script state), so the test is named for the part compared.
+    #[test]
+    fn fn_006a4d20_inside_camera_clear() {
+        let v = load(include_str!("../tests/fn_vectors/006a4d20.vec"), "0x006a4d20");
+        let mut compared = 0;
+        for c in v.cases.iter().filter(|c| c.end == End::Returned) {
+            compared += 1;
+            let (player_in, cam_in) = (&c.inputs[0], &c.inputs[1]);
+            let mut p = PlayerObject {
+                mode: PlayerMode(player_in[102]),
+                boundary_time: f32::from_bits(word_at(player_in, 104)),
+                boundary_out: player_in[101] != 0,
+                boundary_reported: (player_in[904] != 0, player_in[905] != 0),
+                boundary: crate::object::BoundaryState {
+                    out_of_bounds: cam_in[1269] != 0,
+                    in_warning_zone: cam_in[1271] != 0,
+                },
+                ..PlayerObject::default()
+            };
+            let mut callbacks = CallbackRegistry::default();
+            let mut acts = Vec::new();
+            inside(&mut p, &mut callbacks, &mut acts);
+            let (player_out, cam_out) = (&c.outputs[0], &c.outputs[1]);
+            assert!(acts.is_empty(), "the camera was not out, so no effect, case {}", c.index);
+            assert_eq!(p.mode.0, player_out[102], "the mode, case {}", c.index);
+            assert_eq!(p.boundary_time.to_bits(), word_at(player_out, 104), "the timer, case {}", c.index);
+            assert_eq!(p.boundary_out, player_out[101] != 0, "boundary_out, case {}", c.index);
+            assert_eq!(p.boundary_reported, (player_out[904] != 0, player_out[905] != 0), "the reported edges, case {}", c.index);
+            assert_eq!(p.boundary.out_of_bounds, cam_out[1269] != 0, "the camera out byte, case {}", c.index);
+            assert_eq!(p.boundary.in_warning_zone, cam_out[1271] != 0, "the camera warning byte, case {}", c.index);
+        }
+        assert!(compared > 0, "the vectors file has returned rows");
+    }
+}
