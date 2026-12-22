@@ -1,0 +1,35 @@
+# 0x73A080: civilian leave_idle. cdecl, no stack argument, `ret` (pops 0); the node is in edx.
+# Reads: [edx+0x1F8] (the T3 track, an object), its flags byte [T3+0x1E] and its progress [T3+8]; [edx+0x2C] (the
+#   node's guid, the state machine's target).
+# Writes: T3 progress (1 - progress when the fading bit 0x08 is set, 0x73A08C..0x73A098), T3 flags with bit 0x08 cleared
+#   (0x73A0AA), T3 rate = [0xBEAC00] (the FADE_RATE constant, 0x73A0AF).
+#   Then 0x423D10(guid, 0xAADA50DB, 0) posts the event: `ret` at 0x423DB0 when [0x124AEF0] != 0 (posting disabled,
+#   read only at 0x423D11, written only at 0x459FC5 in 0x459A50); otherwise it takes the critical section 0x124AEF8
+#   (through [0xB05128]), reads the thread's TLS block (fs:[0x2C] -> array -> block, the spec's `thread:`), writes the
+#   12-byte record {guid, event, argument} at 0x12476F0 + count*12 and increments the count at 0x12476A8, then sets
+#   the 16-bit word and the bit counters (0x12476AC, 0x124A6F0, 0x12476B0..), and leaves the section ([0xB0512C]).
+# This spec fixes [0x124AEF0] = 0 (posting enabled) and the count at 0 (the record at 0x12476F0). Captured: the T3
+#   buffer, the first record, the count. The bit counters and the word are written by the exe and NOT captured.
+# Branches reached: 0x73A08E (flag 0x08 set and clear: the cases give both), 0x423D11 (enabled only).
+function: 0x0073a080
+name: fn_0073a080_leave_idle
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00b9b664, bytes: "0000803f"}
+  - {address: 0x00beac00, bytes: "55555540"}
+  - {address: 0x0124aef0, bytes: "00"}
+  - {address: 0x012476a8, bytes: "00000000"}
+imports: auto
+thread:
+  tls_array: {0: block}
+args:
+  - {name: edx, kind: in, size: 0x200, reg: edx, fields: [{name: guid, offset: 44, kind: int, default: 0}, {name: t3, offset: 504, kind: ptr, to: t3}]}
+  - {name: t3, kind: heap, size: 0x20, fields: [{name: progress, offset: 8, kind: f32, default: 0.0}, {name: rate, offset: 12, kind: f32, default: 0.0}, {name: flags, offset: 30, kind: u8, default: 0}]}
+capture: ["out:t3", "mem:0x012476f0:12", "mem:0x012476a8:4"]
+cases:
+  - {}
+  - {t3: {flags: 8}}
+  - {t3: {flags: 8, progress: 0.25}, edx: {guid: 7}}
+  - {edx: {guid: -1}}
+generate: {seed: 1, count: 100, edges: true}
