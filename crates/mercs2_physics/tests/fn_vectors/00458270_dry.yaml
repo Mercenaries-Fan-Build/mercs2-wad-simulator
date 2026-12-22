@@ -1,0 +1,46 @@
+name: "buoyancy action vtable slot 11, 0x458270: the water query answers no (AL = 0)"
+function: 0x00458270
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+libraries: [d3dx9_36.dll]
+# Same function and arguments as 00458270.yaml (read its comments). The stub standing at 0x480440 answers AL = 0: the function returns after
+#   the query (the branch at 0x4584E0), with the out force zeroed, rec.fraction 0 and rec.world written. Every other record word, and body, are inputs only.
+args:
+  - {name: action, kind: this, size: 0x2B0, fields: [{name: drag_scale, offset: 0x2AC, kind: f32, min: 0, max: 2, default: 0.7, edges: none}]}
+  - name: rec
+    kind: inout
+    size: 0x50
+    fields:
+      - {name: lx, offset: 0x00, kind: f32, min: -3, max: 3, default: 0.5}
+      - {name: ly, offset: 0x04, kind: f32, min: -3, max: 3, default: 0.5}
+      - {name: lz, offset: 0x08, kind: f32, min: -3, max: 3, default: 0.5}
+      - {name: fraction, offset: 0x10, kind: f32, min: -1, max: 1, default: 0.25, edges: none}
+      - {name: wx, offset: 0x20, kind: f32, min: -1, max: 1, default: 0.125, edges: none}
+      - {name: wy, offset: 0x24, kind: f32, min: -1, max: 1, default: 0.125, edges: none}
+      - {name: wz, offset: 0x28, kind: f32, min: -1, max: 1, default: 0.125, edges: none}
+      - {name: vx, offset: 0x44, kind: f32, min: -1, max: 1, default: 0.0625, edges: none}
+  - name: body
+    kind: in
+    size: 0x1C0
+    fields:
+      - {name: r00, offset: 0xE0, kind: f32, min: -1.2, max: 1.2, default: 1.0}
+      - {name: r01, offset: 0xE4, kind: f32, min: -1.2, max: 1.2, default: 0.0}
+      - {name: r02, offset: 0xE8, kind: f32, min: -1.2, max: 1.2, default: 0.0, edges: none}
+      - {name: r10, offset: 0xF0, kind: f32, min: -1.2, max: 1.2, default: 0.0, edges: none}
+      - {name: r11, offset: 0xF4, kind: f32, min: -1.2, max: 1.2, default: 1.0}
+      - {name: r12, offset: 0xF8, kind: f32, min: -1.2, max: 1.2, default: 0.0, edges: none}
+      - {name: r20, offset: 0x100, kind: f32, min: -1.2, max: 1.2, default: 0.0, edges: none}
+      - {name: r21, offset: 0x104, kind: f32, min: -1.2, max: 1.2, default: 0.0, edges: none}
+      - {name: r22, offset: 0x108, kind: f32, min: -1.2, max: 1.2, default: 1.0}
+      - {name: tx, offset: 0x110, kind: f32, min: -5, max: 5, default: 0.0}
+      - {name: ty, offset: 0x114, kind: f32, min: -6, max: 2, default: -3.0}
+      - {name: tz, offset: 0x118, kind: f32, min: -5, max: 5, default: 0.0}
+  - {name: force, kind: out, size: 12}
+  - {name: info, kind: in, size: 0x10, fields: [{name: inv_dt, offset: 0xC, kind: f32, min: 0, max: 120, default: 30.0, edges: none}]}
+stubs:
+  - {name: water, at: 0x00480440, convention: stdcall, args: [{name: point, reg: esi, bytes: 12}, {name: out, reg: edi}, {name: flag}], returns: 0}
+capture: [calls, "out:rec", "out:force"]
+cases:
+  - {}
+generate: {seed: 4582700, count: 40, edges: true}
