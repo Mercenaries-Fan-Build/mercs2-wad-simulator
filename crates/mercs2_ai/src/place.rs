@@ -2203,7 +2203,7 @@ mod fn_vectors_r2_place_cover {
     fn fn_0055eb30_run_take_cover() {
         let none = check_take_cover(include_str!("../tests/fn_vectors/0055eb30_a.vec"), 91, false, false, false);
         let left = check_take_cover(include_str!("../tests/fn_vectors/0055eb30_b.vec"), 127, true, false, true);
-        let both = check_take_cover(include_str!("../tests/fn_vectors/0055eb30_c.vec"), 167, false, false, true);
+        let both = check_take_cover(include_str!("../tests/fn_vectors/0055eb30_c.vec"), 168, false, false, true);
         let found = check_take_cover(include_str!("../tests/fn_vectors/0055eb30_d.vec"), 130, false, true, true);
         assert!(none[0] > 0 && left[1] > 0 && found[2] > 0, "to the place after a found one: {found:?}");
         assert!(both[2] > 0 && both[3] > 0 && both[4] > 0, "the cover held, the target watched, the search asked: {both:?}");
@@ -2316,7 +2316,7 @@ mod fn_vectors_r2_place_cover {
     /// `0x54D510` and `0x54DFD0` over their vectors: the block at `+0x130` of the agent after the start against the port's
     /// record after `begin`, and every other word of the agent as it was. The words `init` zeroes that the port holds no
     /// field for (`+0x60`, `+0x64`, `+0xA8`) are zero in the exe's block.
-    fn check_start(text: &str, va: &str, then: State) {
+    fn check_start(text: &str, va: &str, start: fn(&Own) -> Place, then: State) {
         let v = load(text, va);
         let (ok, other) = returned(&v);
         assert_eq!((ok.len(), other), (42, 0), "{va}: cases");
@@ -2337,6 +2337,15 @@ mod fn_vectors_r2_place_cover {
                 assert_eq!(row_of(state)[i], word(a, off), "{va} case {}: +{off:#x}", c.index);
             }
             assert_eq!(then_id, word(a, 0x8C), "{va} case {}: +0x8c", c.index);
+            // the public start itself, which names the states: the words the start writes over what `init` leaves (the
+            // place, the speed, the posture and the state asked for). Its other words are those of a new record.
+            let fresh = start(&o);
+            for off in [0x00, 0x04, 0x08, 0x0C, 0x90] {
+                let (port, want) = (project(&fresh, off, A4::Nobody), exe(a, off));
+                assert!(if off == 0x90 { port == want } else { same_float(snan, want, port) }, "{va} case {}: the start's +{off:#x} port {port:#x} exe {want:#x}", c.index);
+            }
+            let (state, then_id) = fresh.next.map_or((State::None, 0), |(s, t)| (s, t.id()));
+            assert_eq!((row_of(state)[3], then_id), (word(a, 0x88), word(a, 0x8C)), "{va} case {}: the start's next state", c.index);
             for (off, want) in [(0x60, 0), (0x64, 0), (0xA8, 0), (0x68, 0), (0x6C, 0), (0x70, 0), (0x78, 0)] {
                 assert_eq!(word(a, off), want, "{va} case {}: +{off:#x} is cleared", c.index);
             }
@@ -2358,11 +2367,11 @@ mod fn_vectors_r2_place_cover {
 
     #[test]
     fn fn_0054d510_start_take_cover() {
-        check_start(include_str!("../tests/fn_vectors/0054d510.vec"), "0x0054d510", State::None);
+        check_start(include_str!("../tests/fn_vectors/0054d510.vec"), "0x0054d510", Place::start_take_cover, State::None);
     }
 
     #[test]
     fn fn_0054dfd0_start_radio_in() {
-        check_start(include_str!("../tests/fn_vectors/0054dfd0.vec"), "0x0054dfd0", State::RadioIn);
+        check_start(include_str!("../tests/fn_vectors/0054dfd0.vec"), "0x0054dfd0", Place::start_radio_in, State::RadioIn);
     }
 }
