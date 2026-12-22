@@ -1,0 +1,45 @@
+name: network manager join by name, 0x6C97B0, the question box 0x615680 answers 0 (Session::join_by_name)
+function: 0x006c97b0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = manager + 0x14 (this), one stack word `name` = a pointer to a name (ret 4), [0x17C0BC8] dword == 1, [0xDFBD74] byte,
+#   +0x158 byte (this+0x144), the transport pointer +0x144 (this+0x130), [transport+9] byte, [[transport+0x3C]+0x24] == 2.
+# When [0x17C0BC8] != 1 nothing happens. When the guard fails it posts the event {0x14 at +0, 2 at +8} through 0x4BDDA0 (stdcall, one
+#   word) and returns. Otherwise, with [[transport+0x3C]+8] != 0 and the inner state == 2 (the guard), it stores 0xB at transport+0x1C
+#   and calls 0x844B60 (eax = inner + 0x38, the name pointer on the stack, the callee pops it); then strncpy(this+0xF0D1 = manager
+#   +0xF0E5, name, 0x3F) through the import slot 0xB052EC, which the spec points at a recording stub (the stub's address is
+#   0x0D200000 + 0x10 * 2; the harness's strncpy model refuses a write into the image where the static manager lives); then
+#   0x615680 with nine stack words (cdecl: 0x9631E560, 0x7960550B, 0, 0, 0, 0xBCFCD0, 1, 0, 0), here answering 0 (AL, 006c97b0_ask1.yaml answers 1): then
+#   [0x1175FE4] = 0; at last +0x164 (this+0x150) = the dword at 0xB977CC (0x41700000 in the image, 15.0f).
+# Branches: mode != 1, guard fails (net 0, +0x158 0, transport null, up 0, state != 2), inner_ready 0 and not, the answer 1 (this
+#   file) and 0 (006c97b0_ask0.yaml).
+stubs:
+  - {name: post, convention: stdcall, args: [{name: ev, bytes: 12}], returns: 0, at: 0x004BDDA0}
+  - {name: join, convention: stdcall, args: [{name: inner, reg: eax}, {name: nm, bytes: 0x40}], returns: 0, at: 0x00844B60}
+  - {name: strncpy, convention: cdecl, args: [{name: dst}, {name: src, bytes: 0x40}, {name: n}], returns: 0}
+  - {name: ask, convention: cdecl, args: [{name: a0}, {name: a1}, {name: a2}, {name: a3}, {name: a4}, {name: a5}, {name: a6}, {name: a7}, {name: a8}], returns: 0, at: 0x00615680}
+poke: [{address: 0x00B052EC, bytes: "2000200d"}]
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF23C, max: 0x014CF23C, default: 0x014CF23C}
+  - {name: name, kind: in, size: 0x60}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: up, offset: 9, kind: u8, min: 0, max: 2, edges: bounded, default: 1}, {name: ph, offset: 0x1C, kind: int, min: 0, max: 0xC, edges: bounded, default: 0}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: rdy, offset: 8, kind: u8, min: 0, max: 2, edges: bounded, default: 1}, {name: state, offset: 0x24, kind: int, min: 0, max: 4, edges: bounded, default: 2}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 2, edges: bounded, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_flag, kind: global, address: 0x017C0BC0, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: trn}]}
+  - {name: g_m, kind: global, address: 0x014CF380, size: 0x60, fill: 0xAA, fields: [{name: en, offset: 0, kind: u8, min: 0, max: 1, edges: bounded, default: 1}]}
+  - {name: g_m2, kind: global, address: 0x014CF3E0, size: 0x10, fill: 0xAA}
+  - {name: g_res, kind: global, address: 0x01175FE4, size: 4, fill: 0xAA}
+capture: ["mem:0x014CF380:0x60", "mem:0x01175FE4:4", "out:trn", calls]
+cases:
+  - {}
+  - {g_mode: {v: 0}}
+  - {g_net: {v: 0}}
+  - {g_m: {en: 0}}
+  - {trn: null}
+  - {trn: {up: 0}}
+  - {stt: {state: 3}}
+  - {stt: {rdy: 0}}
+generate: {seed: 516, count: 40, edges: true}
