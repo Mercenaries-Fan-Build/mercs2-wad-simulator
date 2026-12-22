@@ -1,0 +1,90 @@
+name: the bank manager's clear of every wanted entry of one owner (FUN_00602110, BankManager::wanted_clear_owner)
+function: 0x00602110
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: eax = the bank manager (`DAT_01175F9C`); edx = the owner. The wanted table: 20 entries of 12 bytes at manager+0x728,
+#   each {name hash, type hash, owner}; the loop (4 passes of 5 entries, stride 0x3C) compares the owner word at +0x730+12*i.
+# Writes: every entry whose owner == edx gets hash = 0, type = 0, owner = 4. Nothing else. Returns nothing; esi and edi are
+#   saved and restored; `ret`: pops 0.
+# Branches: each of the five compares per pass (0x602122, 0x60212F, 0x60213D, 0x60214B, 0x602159) either skips or clears.
+#   Cases: the explicit ones below clear entries 0..19 by owner; the generated ones draw owners 0..4 so both outcomes happen
+#   in every position.
+args:
+  - name: mgr
+    kind: inout
+    reg: eax
+    size: 0x820
+    fields:
+      - {name: h0, offset: 1832, kind: int, min: 0, max: 2, default: 0}
+      - {name: t0, offset: 1836, kind: int, min: 0, max: 2, default: 0}
+      - {name: o0, offset: 1840, kind: int, min: 0, max: 4, default: 4}
+      - {name: h1, offset: 1844, kind: int, min: 0, max: 2, default: 0}
+      - {name: t1, offset: 1848, kind: int, min: 0, max: 2, default: 0}
+      - {name: o1, offset: 1852, kind: int, min: 0, max: 4, default: 4}
+      - {name: h2, offset: 1856, kind: int, min: 0, max: 2, default: 0}
+      - {name: t2, offset: 1860, kind: int, min: 0, max: 2, default: 0}
+      - {name: o2, offset: 1864, kind: int, min: 0, max: 4, default: 4}
+      - {name: h3, offset: 1868, kind: int, min: 0, max: 2, default: 0}
+      - {name: t3, offset: 1872, kind: int, min: 0, max: 2, default: 0}
+      - {name: o3, offset: 1876, kind: int, min: 0, max: 4, default: 4}
+      - {name: h4, offset: 1880, kind: int, min: 0, max: 2, default: 0}
+      - {name: t4, offset: 1884, kind: int, min: 0, max: 2, default: 0}
+      - {name: o4, offset: 1888, kind: int, min: 0, max: 4, default: 4}
+      - {name: h5, offset: 1892, kind: int, min: 0, max: 2, default: 0}
+      - {name: t5, offset: 1896, kind: int, min: 0, max: 2, default: 0}
+      - {name: o5, offset: 1900, kind: int, min: 0, max: 4, default: 4}
+      - {name: h6, offset: 1904, kind: int, min: 0, max: 2, default: 0}
+      - {name: t6, offset: 1908, kind: int, min: 0, max: 2, default: 0}
+      - {name: o6, offset: 1912, kind: int, min: 0, max: 4, default: 4}
+      - {name: h7, offset: 1916, kind: int, min: 0, max: 2, default: 0}
+      - {name: t7, offset: 1920, kind: int, min: 0, max: 2, default: 0}
+      - {name: o7, offset: 1924, kind: int, min: 0, max: 4, default: 4}
+      - {name: h8, offset: 1928, kind: int, min: 0, max: 2, default: 0}
+      - {name: t8, offset: 1932, kind: int, min: 0, max: 2, default: 0}
+      - {name: o8, offset: 1936, kind: int, min: 0, max: 4, default: 4}
+      - {name: h9, offset: 1940, kind: int, min: 0, max: 2, default: 0}
+      - {name: t9, offset: 1944, kind: int, min: 0, max: 2, default: 0}
+      - {name: o9, offset: 1948, kind: int, min: 0, max: 4, default: 4}
+      - {name: h10, offset: 1952, kind: int, min: 0, max: 2, default: 0}
+      - {name: t10, offset: 1956, kind: int, min: 0, max: 2, default: 0}
+      - {name: o10, offset: 1960, kind: int, min: 0, max: 4, default: 4}
+      - {name: h11, offset: 1964, kind: int, min: 0, max: 2, default: 0}
+      - {name: t11, offset: 1968, kind: int, min: 0, max: 2, default: 0}
+      - {name: o11, offset: 1972, kind: int, min: 0, max: 4, default: 4}
+      - {name: h12, offset: 1976, kind: int, min: 0, max: 2, default: 0}
+      - {name: t12, offset: 1980, kind: int, min: 0, max: 2, default: 0}
+      - {name: o12, offset: 1984, kind: int, min: 0, max: 4, default: 4}
+      - {name: h13, offset: 1988, kind: int, min: 0, max: 2, default: 0}
+      - {name: t13, offset: 1992, kind: int, min: 0, max: 2, default: 0}
+      - {name: o13, offset: 1996, kind: int, min: 0, max: 4, default: 4}
+      - {name: h14, offset: 2000, kind: int, min: 0, max: 2, default: 0}
+      - {name: t14, offset: 2004, kind: int, min: 0, max: 2, default: 0}
+      - {name: o14, offset: 2008, kind: int, min: 0, max: 4, default: 4}
+      - {name: h15, offset: 2012, kind: int, min: 0, max: 2, default: 0}
+      - {name: t15, offset: 2016, kind: int, min: 0, max: 2, default: 0}
+      - {name: o15, offset: 2020, kind: int, min: 0, max: 4, default: 4}
+      - {name: h16, offset: 2024, kind: int, min: 0, max: 2, default: 0}
+      - {name: t16, offset: 2028, kind: int, min: 0, max: 2, default: 0}
+      - {name: o16, offset: 2032, kind: int, min: 0, max: 4, default: 4}
+      - {name: h17, offset: 2036, kind: int, min: 0, max: 2, default: 0}
+      - {name: t17, offset: 2040, kind: int, min: 0, max: 2, default: 0}
+      - {name: o17, offset: 2044, kind: int, min: 0, max: 4, default: 4}
+      - {name: h18, offset: 2048, kind: int, min: 0, max: 2, default: 0}
+      - {name: t18, offset: 2052, kind: int, min: 0, max: 2, default: 0}
+      - {name: o18, offset: 2056, kind: int, min: 0, max: 4, default: 4}
+      - {name: h19, offset: 2060, kind: int, min: 0, max: 2, default: 0}
+      - {name: t19, offset: 2064, kind: int, min: 0, max: 2, default: 0}
+      - {name: o19, offset: 2068, kind: int, min: 0, max: 4, default: 4}
+  - {name: owner, kind: int, reg: edx, min: 0, max: 4, default: 0}
+capture: ["out:mgr"]
+cases:
+  # Entries 0, 5, 10, 15 and 19 owned by 1 (cleared with owner 1); the rest owned by 0 (kept).
+  - {mgr: {h0: 1, t0: 1, o0: 1, h5: 2, t5: 1, o5: 1, h10: 1, t10: 2, o10: 1, h15: 2, t15: 2, o15: 1, h19: 1, t19: 1, o19: 1, h1: 1, t1: 1, o1: 0, h2: 1, t2: 1, o2: 0, h3: 1, t3: 1, o3: 0, h4: 1, t4: 1, o4: 0}, owner: 1}
+  # Each of the 20 positions cleared in turn is covered by the generated draws; here the script owner 4 clears free entries (same words).
+  - {mgr: {h0: 1, t0: 1, o0: 4, h12: 2, t12: 1, o12: 4}, owner: 4}
+  # Owner 0 with free entries (owner 4): nothing matches.
+  - {mgr: {h1: 1, t1: 1, o1: 0}, owner: 0}
+  # Nothing owned: no change.
+  - {mgr: {}, owner: 3}
+generate: {seed: 12, count: 90, edges: false}
