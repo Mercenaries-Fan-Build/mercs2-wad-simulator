@@ -331,12 +331,37 @@ impl RagdollLimits {
     pub fn new() -> RagdollLimits {
         let tau = f32::from_bits(0x3F4C_CCCD);
         let twist_max = f32::from_bits(0x3F06_0AA6);
-        RagdollLimits {
+        let mut limits = RagdollLimits {
             frames: LocalFrames::ORIGIN,
             twist: TwistLimit { enabled: true, twist_axis: 0, reference_axis: 1, min_angle: -twist_max, max_angle: twist_max, tau },
-            cone: ConeLimit { enabled: true, axis_a: 0, axis_b: 0, mode: 0, offset_memory: 0x10, min_angle: -100.0, max_angle: 1.0, tau },
+            cone: ConeLimit { enabled: true, axis_a: 0, axis_b: 0, mode: 0, offset_memory: 0, min_angle: -100.0, max_angle: 1.0, tau },
             plane: ConeLimit { enabled: true, axis_a: 0, axis_b: 1, mode: 1, offset_memory: 0, min_angle: f32::from_bits(0xBCCC_CCCD), max_angle: f32::from_bits(0x3CCC_CCCD), tau },
-        }
+        };
+        limits.set_cone_offset_memory(true);
+        limits
+    }
+
+    /// `0x8E9870(flag)` (`ret 4`, called with 1 by the constructor `0x8E9940`): the cone atom's runtime offset byte
+    /// (`this + 0x9A`) := 0x10 for a nonzero flag (`cmp byte [esp+4], 0; setnz al; shl al, 4`), else 0.
+    pub fn set_cone_offset_memory(&mut self, flag: bool) {
+        self.cone.offset_memory = if flag { 0x10 } else { 0 };
+    }
+
+    /// isValid (data vtable `+0xC`, `0x8E9770(out)`, `ret 4`, writes the result byte at `out`): both frames' axes
+    /// (`+0x20`, `+0x50`) orthonormal to the tolerance `[0xB126E0]` ([`is_orthonormal`]); the cone's min angle
+    /// (`+0x9C`) equal to the double `[0xB59668]` (-100; `fcomp; test ah, 0x44; jp`, so unordered and unequal fail);
+    /// its max angle (`+0xA0`) at or above 0 (`fldz; fcomp; test ah, 0x41; jp`) and strictly under the double
+    /// `[0xB59660]` (`test ah, 5; jp`); the plane's max (`+0xB4`) not under its min (`+0xB0`) and the twist's max
+    /// (`+0x8C`) not under its min (`+0x88`) (`fcompp; test ah, 1; jnz`, so unordered fails).
+    pub fn is_valid(&self) -> bool {
+        let cone_max = ld(self.cone.max_angle);
+        is_orthonormal(&self.frames.axes_a, ORTHONORMAL_TOLERANCE)
+            && is_orthonormal(&self.frames.axes_b, ORTHONORMAL_TOLERANCE)
+            && ld(self.cone.min_angle) == f64::from_bits(0xC059_0000_0000_0000)
+            && 0.0 <= cone_max
+            && cone_max < f64::from_bits(0x4009_21FB_6000_0000)
+            && self.plane.max_angle >= self.plane.min_angle
+            && self.twist.max_angle >= self.twist.min_angle
     }
 
     /// setInBodySpace `0x8E9450(planeA, planeB, twistA, twistB)`: each frame is the twist axis, the plane axis (both
@@ -405,6 +430,37 @@ impl LimitedHinge {
             pivot_b: to_local(b, pivot),
         };
     }
+
+    /// isValid (data vtable `+0xC`, `0x8DFBB0(out)`, `ret 4`, writes the result byte at `out`): both frames' axes
+    /// (`+0x20`, `+0x60`) orthonormal to the tolerance `[0xB126E0]` ([`is_orthonormal`]), and the motor (`+0xA2`
+    /// isEnabled) off or the limit (`+0xC2` isEnabled) on.
+    pub fn is_valid(&self) -> bool {
+        is_orthonormal(&self.frames.axes_a, ORTHONORMAL_TOLERANCE)
+            && is_orthonormal(&self.frames.axes_b, ORTHONORMAL_TOLERANCE)
+            && (!self.motor_enabled || self.limit.enabled)
+    }
+}
+
+/// `dword 0xB126E0`: 0.001, the tolerance the data's isValid hands [`is_orthonormal`].
+const ORTHONORMAL_TOLERANCE: f32 = f32::from_bits(0x3A83_126F);
+
+/// `0x88D1D0(axes, out, eps)` (`ret 8`; ECX the three rows, 16 bytes each, the fourth word of the last row not part of
+/// the answer: `and eax, 0xE`): each row's squared length f32(((y·y + x·x) + z·z)) has |f32(len² − 1)| not above `eps`
+/// (a NaN passes: `fcom`/`fcomp` then `test ah, 5` / `test ah, 0x41`), and each lane of f32(row0 × row1) minus row 2
+/// (the products unrounded, the first row's `z·y` and `y·z` ordered as the exe does) is at most `eps` in absolute value
+/// (a NaN fails).
+fn is_orthonormal(axes: &Axes, eps: f32) -> bool {
+    let [r0, r1, r2] = *axes;
+    let deviation = |r: V3| st(fsub(ld(st(fadd(fadd(fmul(ld(r[1]), ld(r[1])), fmul(ld(r[0]), ld(r[0]))), fmul(ld(r[2]), ld(r[2]))))), 1.0)).abs();
+    if deviation(r0) > eps || deviation(r1) > eps || deviation(r2) > eps {
+        return false;
+    }
+    let product = [
+        st(fsub(fmul(ld(r1[2]), ld(r0[1])), fmul(ld(r1[1]), ld(r0[2])))),
+        st(fsub(fmul(ld(r1[0]), ld(r0[2])), fmul(ld(r0[0]), ld(r1[2])))),
+        st(fsub(fmul(ld(r0[0]), ld(r1[1])), fmul(ld(r1[0]), ld(r0[1])))),
+    ];
+    (0..3).all(|k| st(fsub(ld(product[k]), ld(r2[k]))).abs() <= eps)
 }
 
 impl Default for LimitedHinge {
@@ -491,6 +547,7 @@ pub struct ConstraintInfo {
 }
 
 impl JointData {
+    /// getConstraintInfo (`0x8E9730` for the ragdoll limits: `0x8F5310` over the stream at `+0x10`, 0xAC bytes) is
     /// `FUN_008F5310(atoms, size, info)` (`0x8F5310`–`0x8F54F7`, table `0x8F54F8`): 0x10 bytes for the header
     /// (a store SecuROM moved to `0x41D461`), then by atom (bytes, results, temps): ANG_MOTOR (0x40, 1, 3), RAGDOLL_MOTOR (0xC0, 3, 9), ANG_FRICTION
     /// (0x30·n, n, 2·n), ANG_LIMIT / TWIST_LIMIT / CONE_LIMIT (0x30, 1, 1), 2D_ANG (0x60, 2, 2), BALL_SOCKET
@@ -511,7 +568,7 @@ impl JointData {
         atoms.iter().fold(ConstraintInfo { schema_bytes: 0x10, ..ConstraintInfo::default() }, |i, &(b, r, t)| ConstraintInfo { schema_bytes: i.schema_bytes + b, solver_results: i.solver_results + r, elem_temps: i.elem_temps + t })
     }
 
-    /// getRuntimeInfo (`0x8DFB90`, `0x8E1F70`): the runtime's size in bytes.
+    /// getRuntimeInfo (`0x8DFB90`, `0x8E1F70`, `0x8E9750`): the runtime's size in bytes.
     pub fn runtime_bytes(&self) -> usize {
         match self {
             JointData::LimitedHinge(_) => 0x50,
