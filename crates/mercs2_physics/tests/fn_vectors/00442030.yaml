@@ -1,0 +1,41 @@
+# 0x00442030 CellTable::store (ground.rs CellTable::store; FUN_00442030(value), ecx = the cell). cdecl with ecx, plain ret.
+# The port's item stores a value in the slot its cell's root box gives (slot_of(aabb)); the box is computed by 0x41E6A0, which this
+# run executes as the exe has it: 0x41E6A0 is a thunk `jmp [0x02455A58]` (the mid-mission, winch, mattias-jacket, new-game and
+# clean-load captures all hold 0x004A35C8 there: `sub esp,0xA8; jmp 0x41E6AC`), its callee 0x41DC50 a thunk `jmp [0x02455858]`
+# (0x004935E6: `sub esp,0x8C; jmp 0x41DC5C`), and 0x41D1C0 jumps through the mid-body slot 0x02450110 at 0x41D1D4 (0x004F2A66:
+# `cmp esi,[0x245D7B8]; jmp 0x41D1DA`). `slots: auto` follows all three. 0x41D1C0 with the key 0xEEEEFFFF, flag 0 (what 0x442030
+# passes: [eax]=0xFFFF, [eax+2]=0xEEEE, [eax+4]=0, 0x442044..0x442054) returns [[cell+0x34]+0x10] and never reads the shape
+# registry: it takes the branch 0x41D1E6 (esi = [[edx+0x34]+0x10]), 0x41D1FB (ax == 0xFFFF), 0x41D207 (ecx>>16 == 0xEEEE), 0x41D25C.
+# [0x245D7B8] = 0x0000FFFF in every capture (`mercs2_probe dump-read`), poked here.
+# Cell (ecx): +0x34 -> info (+0x10 -> the root shape), +0x38 -> body (0x41DC5C..0x41DD4D reads the 16 floats at body+0xE0..0x11C
+# as the transform; the rotation lanes are fixed here to the identity, the translation at +0x110..0x118 varies: the port's side
+# builds the same transform from the spec). The root is an hkpBoxShape (vtable 0xB56F44, radius +0x10, halfExtents +0x20), whose
+# getAabb (vtable +0x1C) the exe runs. Then 0x442065..0x4420CD: cx = floor(F(F(F(max.x + min.x)*0.5)*0.0025)), the same of z
+# (floor through msvcr80 via 0x407840), index = cx + 20*cz + 210 (0x4420D2); above 0x18F unsigned stores nothing (0x4420D9);
+# else [index*4 + 0xE793A0] = value (0x4420E4). ecx = 0 returns at once (0x442037); a cell with no info has no root (0x41D1C0
+# answers 0, 0x41E6A0 answers false), nothing is stored.
+function: 0x00442030
+name: cell_store
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+slots: auto
+poke: [{address: 0x0245D7B8, bytes: "ffff0000"}]
+args:
+  - {name: cell, kind: in, size: 0x48, reg: ecx, fields: [{name: f34, offset: 0x34, kind: ptr, to: info}, {name: f38, offset: 0x38, kind: ptr, to: body}]}
+  - {name: value, kind: int, default: 1234}
+  - {name: table, kind: global, address: 0x00E793A0, size: 1600, fill: 0, fields: [{name: s0, offset: 0, kind: u8, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: info, kind: heap, size: 0x20, fields: [{name: root, offset: 0x10, kind: ptr, to: shape}]}
+  - {name: body, kind: heap, size: 0x120, fields: [{name: mE0, offset: 0xE0, kind: f32, min: 1, max: 1, default: 1, edges: bounded}, {name: mE4, offset: 0xE4, kind: f32, min: 0, max: 0, default: 0, edges: bounded}, {name: mE8, offset: 0xE8, kind: f32, min: 0, max: 0, default: 0, edges: bounded}, {name: mEC, offset: 0xEC, kind: f32, min: 0, max: 0, default: 0, edges: bounded}, {name: mF0, offset: 0xF0, kind: f32, min: 0, max: 0, default: 0, edges: bounded}, {name: mF4, offset: 0xF4, kind: f32, min: 1, max: 1, default: 1, edges: bounded}, {name: mF8, offset: 0xF8, kind: f32, min: 0, max: 0, default: 0, edges: bounded}, {name: mFC, offset: 0xFC, kind: f32, min: 0, max: 0, default: 0, edges: bounded}, {name: m100, offset: 0x100, kind: f32, min: 0, max: 0, default: 0, edges: bounded}, {name: m104, offset: 0x104, kind: f32, min: 0, max: 0, default: 0, edges: bounded}, {name: m108, offset: 0x108, kind: f32, min: 1, max: 1, default: 1, edges: bounded}, {name: m10C, offset: 0x10C, kind: f32, min: 0, max: 0, default: 0, edges: bounded}, {name: m11C, offset: 0x11C, kind: f32, min: 1, max: 1, default: 1, edges: bounded}, {name: tx, offset: 0x110, kind: f32, min: -5000, max: 5000, default: 0, edges: bounded}, {name: ty, offset: 0x114, kind: f32, min: -500, max: 500, default: 0, edges: bounded}, {name: tz, offset: 0x118, kind: f32, min: -5000, max: 5000, default: 0, edges: bounded}]}
+  - {name: shape, kind: heap, size: 0x30, fields: [{name: vt, offset: 0, kind: int, min: 0xB56F44, max: 0xB56F44, default: 0xB56F44, edges: none}, {name: radius, offset: 0x10, kind: f32, min: 0, max: 1, default: 0.05, edges: bounded}, {name: hx, offset: 0x20, kind: f32, min: 1, max: 800, default: 10, edges: bounded}, {name: hy, offset: 0x24, kind: f32, min: 1, max: 100, default: 10, edges: bounded}, {name: hz, offset: 0x28, kind: f32, min: 1, max: 800, default: 10, edges: bounded}, {name: hw, offset: 0x2C, kind: f32, min: 1, max: 100, default: 10, edges: none}]}
+capture: ["mem:0x00E793A0:1600"]
+cases:
+  - {}
+  - {cell: null}
+  - {info: null}
+generate: {seed: 442030, count: 50, edges: true}
