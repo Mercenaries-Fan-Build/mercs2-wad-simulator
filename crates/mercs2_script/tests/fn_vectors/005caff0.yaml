@@ -1,0 +1,78 @@
+# FUN_005CAFF0 (pc-v10, 0x5CAFF0..0x5CB071, 130 bytes): the Lua binding `Net.UnloadMissionSpiel`. When [0xDFBD74] and
+# [0xDFBD78] are both non-zero it reads argument 1 as a boolean (0x59F6D0; a failed read leaves the flag 0) and, when
+# the object word [0x117618C] is non-zero, calls 0x6F64A0(al = 0; obj, 0, flag). It pushes the boolean true and
+# returns 1 (a refusal of 0x85D5D0 returns 0 with nothing pushed).
+#
+# Convention: cdecl, one stack argument L, `ret` pops 0.
+# PROVEN from the disassembly:
+#   0x5CAFF1  cmp [0xDFBD74],0 ; jz 0x5CB04A ; 0x5CB004 cmp [0xDFBD78],0 ; jz 0x5CB04A     B1/B2 either byte zero: no read
+#   0x5CB013  esi = 1 ; edi = &L slot ; flag byte [esp+0x10]... = 0 ; push &flag ; call 0x59F6D0 (run as code)
+#   0x5CB029  jg ok ; else flag = 0                                                          B3 read failed
+#   0x5CB030  eax = [0x117618C] ; test ; jz 0x5CB04F                                         B4 object word zero: no call
+#   0x5CB039  push flag(ecx) ; push 0 ; push eax ; xor al,al ; call 0x6F64A0                 B5 the call
+#   0x5CB04F  eax = esi(1) ; ecx = L ; call 0x85D5D0 ; [top] = 1 ; [top+4] = 1 ; eax = 1
+# 0x59F6D0 (reader): the argument must be present and nil (tag 0) or a boolean (tag 1) -> flag = (tag 1 and value != 0);
+# any other tag fails. The 8 stack slots are present, so an absent argument is not in these vectors.
+# 0x6F64A0 belongs to another area; stubbed with its register al and three stack words.
+function: 0x005caff0
+name: fn_005caff0
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: unload_spiel
+    convention: stdcall
+    args:
+      - {name: al, reg: eax}
+      - {name: obj}
+      - {name: zero}
+      - {name: flag}
+    returns: 0
+    at: 0x006f64a0
+args:
+  - name: gate
+    kind: global
+    address: 0x00dfbd74
+    size: 8
+    fields:
+      - {name: b74, offset: 0, kind: u8, min: 0, max: 255}
+      - {name: b78, offset: 4, kind: u8, min: 0, max: 255}
+  - name: slot
+    kind: global
+    address: 0x0117618c
+    size: 4
+    fields:
+      - {name: w, offset: 0, kind: int, default: 0x01234560, edges: none}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: val, offset: 0, kind: int, default: 1, edges: none}
+      - {name: tag, offset: 4, kind: int, default: 1, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {gate: {b74: 0, b78: 0}}
+  - {gate: {b74: 1, b78: 0}}
+  - {gate: {b74: 0, b78: 1}}
+  - {gate: {b74: 1, b78: 1}}
+  - {gate: {b74: 1, b78: 1}, stk: {val: 0}}
+  - {gate: {b74: 1, b78: 1}, stk: {val: 2}}
+  - {gate: {b74: 1, b78: 1}, stk: {tag: 0, val: 5}}
+  - {gate: {b74: 1, b78: 1}, stk: {tag: 2}}
+  - {gate: {b74: 1, b78: 1}, stk: {tag: 3}}
+  - {gate: {b74: 1, b78: 1}, stk: {tag: 4}}
+  - {gate: {b74: 1, b78: 1}, slot: {w: 0}}
+  - {gate: {b74: 1, b78: 1}, slot: {w: 0}, stk: {tag: 3}}
+  - {gate: {b74: 255, b78: 255}}
