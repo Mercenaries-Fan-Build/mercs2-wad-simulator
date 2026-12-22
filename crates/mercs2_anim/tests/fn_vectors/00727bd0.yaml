@@ -1,0 +1,45 @@
+name: "FaceFX instance, add a user value register, 0x727BD0 (FUN_00727BD0, port FxActorInstance::add_user_value)"
+function: 0x00727bd0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: eax = the node, esi = this (the instance). Array at this+0x5C (data), +0x60 (capacity), +0x64 (count) of 0x28-byte
+# records whose first word is the node. Returns al: 1 appended, 0 a record for the node exists (the compare loop is
+# `cmp [edx], edi` over count records; ret with al = 0 leaves the array untouched).
+# Append goes through 0x727EA0: with count < capacity it writes the record at data + 0x28 * count and count += 1; with
+# count == capacity it grows through the allocator (the slot 0x72DF00) and the pool free 0x72DFD0, which this spec does not
+# run: the capacity is 6 and the count 0..5, so the append never grows.
+# The new record: +0 node, +4..+0x1C 0, +0x20 = -2^31 ([0xB97814]), +0x24 0 (the stack frame is written before the push of
+# the argument pointer; read from the disassembly at 0x727BF0..0x727C3F).
+args:
+  - {name: node, kind: int, reg: eax, min: 1, max: 4}
+  - name: self
+    kind: inout
+    size: 104
+    reg: esi
+    fields:
+      - {name: data, offset: 92, kind: ptr, to: recs}
+      - {name: cap, offset: 96, kind: int, min: 6, max: 6, default: 6, edges: none}
+      - {name: count, offset: 100, kind: int, min: 0, max: 5, default: 2, edges: bounded}
+  - name: recs
+    kind: inout
+    size: 240
+    fields:
+      - {name: n0, offset: 0, kind: int, min: 1, max: 4, edges: bounded}
+      - {name: n1, offset: 40, kind: int, min: 1, max: 4, edges: bounded}
+      - {name: n2, offset: 80, kind: int, min: 1, max: 4, edges: bounded}
+      - {name: n3, offset: 120, kind: int, min: 1, max: 4, edges: bounded}
+      - {name: n4, offset: 160, kind: int, min: 1, max: 4, edges: bounded}
+      - {name: n5, offset: 200, kind: int, min: 1, max: 4, edges: bounded}
+capture: [eax, "out:self", "out:recs"]
+cases:
+  # empty array: appended; a record of the node: refused; the node past the last record: appended
+  - {node: 1, self: {count: 0}}
+  - {node: 2, self: {count: 1}, recs: {n0: 2}}
+  - {node: 3, self: {count: 3}, recs: {n0: 1, n1: 2, n2: 3}}
+  - {node: 4, self: {count: 3}, recs: {n0: 1, n1: 2, n2: 3}}
+  # a record beyond the count with the node's value is not looked at
+  - {node: 4, self: {count: 2}, recs: {n0: 1, n1: 2, n2: 4}}
+  # the last slot
+  - {node: 4, self: {count: 5}, recs: {n0: 1, n1: 2, n2: 3, n3: 1, n4: 2}}
+generate: {seed: 31, count: 200, edges: true}
