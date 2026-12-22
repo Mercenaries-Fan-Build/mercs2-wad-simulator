@@ -1,0 +1,21 @@
+# 0x745570: the constructor of the animation sampler of vtable 0xBD34B0 (0x44 bytes, allocated by 0x7437B0 at 0x743849 and
+# built by the call at 0x743851). Registers: esi = the node, eax = the owner word (stored at +0x24, 0x745581), edx = the
+# animation asset handed to the bind 0x745860 (`push edx`, 0x745596). No stack arguments, plain `ret`; eax leaves = esi.
+# Writes (node bytes the input memory keeps unless listed): [+0x1C] &= 0x80; [+0x40] = ([+0x40] & 0xFB) | 3; [+0x24] = owner;
+# [+0x30] = 0.0; [+0x04] = 5; [+0x08] = 0x000B; [+0x00] = 0xBD34B0; [+0x28] = 0 then the bind sets it; [+0x2C] = 0;
+# [+0x34] = [+0x38] = 1.0 ([0xB9B664], image bytes 0x3F800000); [+0x3C] = 0.
+# The bind 0x745860 with edx = 0 returns at once (0x74586B: the asset equals the stored zero), so this spec covers only
+# edx = 0, where no callee runs. The bind with an asset takes a critical section and a virtual call (slot +0x30) and is
+# `Sampler::bind`'s work, not this constructor's.
+# Cases: seeded node memory (the masked bytes +0x1C and +0x40 take every bit pattern) with the owner word at its edges.
+function: 0x00745570
+name: fn_00745570_sampler_ctor
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: node, kind: inout, size: 0x44, reg: esi}
+  - {name: owner, kind: int, reg: eax}
+  - {name: asset, kind: int, reg: edx, min: 0, max: 0, edges: none, default: 0}
+capture: [eax, "out:node"]
+generate: {seed: 5, count: 30, edges: true}
