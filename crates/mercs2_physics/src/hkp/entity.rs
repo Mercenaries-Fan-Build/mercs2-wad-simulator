@@ -283,7 +283,11 @@ impl RigidBody {
                 let counter = (self.uid as u8) & 0xF;
                 m.deactivation_integrate_counter = counter;
                 let (sel0, sel1, frame) = match world {
-                    Some(si) => (si.deactivation_select_flags[0], si.deactivation_select_flags[1], si.deactivation_integrate_counter),
+                    Some(si) => (
+                        u32::from(si.deactivation_select_flags[0]),
+                        u32::from(si.deactivation_select_flags[1]),
+                        u32::from(si.deactivation_integrate_counter),
+                    ),
                     None => (0, 0, 0),
                 };
                 stamp_select_flags(m, sel0, sel1, frame);
@@ -294,12 +298,14 @@ impl RigidBody {
 
 /// `FUN_006AF2D0(this = motion; sel0, sel1, frame)` (83 bytes): with c the motion's counter `+0x09`,
 /// count 0 takes ~sel0 when (frame & 3) < (c & 3) (unsigned) else sel0; count 1 takes ~sel1 when
-/// frame < c (signed, both zero-extended) else sel1; each shifted left 14 into its u16, the low 14
-/// bits kept. Its callers pass the world's select flags and frame counter (world `+0x2C5`, `+0x2C6`,
-/// `+0x2C7`): the single add (`0x8D6677`), `FUN_008DDA50`, setDeactivator; the batch add
-/// (`0x8DA69D`–`0x8DA704`) and the activation `0x6B1D80` hold it inline.
-pub fn stamp_select_flags(m: &mut Motion, sel0: u8, sel1: u8, frame: u8) {
-    let (sel0, sel1, frame, counter) = (u32::from(sel0), u32::from(sel1), u32::from(frame), u32::from(m.deactivation_integrate_counter));
+/// frame < c (signed, dword frame against the zero-extended c) else sel1; each shifted left 14 into
+/// its u16, the low 14 bits kept. The three arguments are dwords on the stack (`[esp+4]`, `[esp+8]`,
+/// `[esp+0xC]` at entry); only the low two bits of the selects reach the words, but the signed
+/// compare reads all 32 bits of the frame. Its callers pass the world's select flags and frame
+/// counter (world `+0x2C5`, `+0x2C6`, `+0x2C7`): the single add (`0x8D6677`), `FUN_008DDA50`,
+/// setDeactivator; the batch add (`0x8DA69D`–`0x8DA704`) and the activation `0x6B1D80` hold it inline.
+pub fn stamp_select_flags(m: &mut Motion, sel0: u32, sel1: u32, frame: u32) {
+    let counter = u32::from(m.deactivation_integrate_counter);
     let e0 = if (frame & 3) < (counter & 3) { !sel0 } else { sel0 };
     let e1 = if (frame as i32) < (counter as i32) { !sel1 } else { sel1 };
     let frames = &mut m.deactivation_num_inactive_frames;
@@ -310,7 +316,12 @@ pub fn stamp_select_flags(m: &mut Motion, sel0: u8, sel1: u8, frame: u8) {
 /// [`stamp_select_flags`] with a world's select flags and frame counter (solver info `+0x125`,
 /// `+0x126`, `+0x127`).
 pub fn stamp_world_select_flags(m: &mut Motion, si: &SolverInfo) {
-    stamp_select_flags(m, si.deactivation_select_flags[0], si.deactivation_select_flags[1], si.deactivation_integrate_counter);
+    stamp_select_flags(
+        m,
+        u32::from(si.deactivation_select_flags[0]),
+        u32::from(si.deactivation_select_flags[1]),
+        u32::from(si.deactivation_integrate_counter),
+    );
 }
 
 #[cfg(test)]
