@@ -57,18 +57,19 @@ fn get(m: &Mat34, k: usize) -> f64 {
     ld(m[k / 4][k % 4])
 }
 
-/// `0x894390` (`this` = the matrix, the factor): each of the twelve floats times the factor.
+/// `0x894390` (`this` = the matrix, the factor): each of the twelve floats times the factor. `fmul` is the x87's product:
+/// 0 times an infinity is the x87's real indefinite (negative), which a plain `*` on arm64 does not give.
 fn scale(m: &mut Mat34, s: f32) {
     for row in m.iter_mut() {
         for v in row.iter_mut() {
-            *v = st(ld(*v) * ld(s));
+            *v = st(fmul(ld(*v), ld(s)));
         }
     }
 }
 
 /// `0x9469E0` (EAX = the properties, the factor): the mass and the inertia times the factor.
 fn scale_properties(mp: &mut MassProperties, s: f32) {
-    mp.mass = st(ld(s) * ld(mp.mass));
+    mp.mass = st(fmul(ld(s), ld(mp.mass)));
     scale(&mut mp.inertia, s);
 }
 
@@ -1112,5 +1113,129 @@ mod tests {
         }
         assert_eq!(mp.com, [0.0; 4]);
         assert_eq!(mp.mass, 102_400.0);
+    }
+}
+
+/// The exe's own bytes (`tests/fn_vectors/<va>.vec`, run by `mercs2_probe fn-vectors`) against the private items above:
+/// each returned case's inputs go to the port's item, and every captured output is compared bit for bit.
+#[cfg(test)]
+mod fn_vectors {
+    use super::{scale, scale_properties, MassProperties, Mat34};
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    /// The little-endian f32 at byte `off`.
+    fn f32_at(b: &[u8], off: usize) -> f32 {
+        f32::from_bits(u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]]))
+    }
+
+    /// A 3x4 matrix from its 48 bytes (rows of four floats, row `r` at `16·r`).
+    fn mat_from(b: &[u8]) -> Mat34 {
+        let mut m = [[0.0f32; 4]; 3];
+        for (r, row) in m.iter_mut().enumerate() {
+            for (k, v) in row.iter_mut().enumerate() {
+                *v = f32_at(b, 16 * r + 4 * k);
+            }
+        }
+        m
+    }
+
+    /// The 48 bytes of a matrix, bit for bit.
+    fn mat_bytes(m: &Mat34) -> Vec<u8> {
+        m.iter().flatten().flat_map(|x| x.to_le_bytes()).collect()
+    }
+
+    /// The little-endian words of a byte buffer.
+    fn words(b: &[u8]) -> Vec<u32> {
+        b.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect()
+    }
+
+    /// A signalling single: exponent all ones, fraction not zero, top fraction bit clear.
+    fn is_snan(w: u32) -> bool {
+        (w & 0x7F80_0000) == 0x7F80_0000 && (w & 0x007F_FFFF) != 0 && (w & 0x0040_0000) == 0
+    }
+
+    /// Compare a port result with the exe's captured bytes, bit for bit. The signalling-NaN rule (main's note on this
+    /// lane, 2026-12-21): the harness keeps a signalling NaN's bits through `fld m32`, and a real x87 quiets it at the
+    /// load, as the port's `ld` does. On a row whose float inputs include a signalling NaN, the top fraction bit of every
+    /// NaN float at `float_offsets` is set on both sides before the comparison; on every other row nothing is changed.
+    fn compare(port: &[u8], exe: &[u8], input_words: &[u32], float_offsets: &[usize], case: u32) {
+        let snan_row = input_words.iter().any(|&w| is_snan(w));
+        let quiet = |b: &[u8]| {
+            let mut b = b.to_vec();
+            if snan_row {
+                for &o in float_offsets {
+                    let mut w = u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+                    if (w & 0x7F80_0000) == 0x7F80_0000 && (w & 0x007F_FFFF) != 0 {
+                        w |= 0x0040_0000;
+                    }
+                    b[o..o + 4].copy_from_slice(&w.to_le_bytes());
+                }
+            }
+            b
+        };
+        assert_eq!(quiet(port), quiet(exe), "case {case}");
+    }
+
+    /// 0x894390 (`inertia::scale`): the matrix at ecx, each float times the factor on the stack.
+    #[test]
+    fn fn_00894390_scale_matrix() {
+        let v = load(include_str!("../../tests/fn_vectors/00894390.vec"), "0x00894390");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every case returns");
+        assert!(!ok.is_empty());
+        for c in ok {
+            let mut m = mat_from(&c.inputs[0]);
+            scale(&mut m, c.input_f32(1));
+            let mut input_words = words(&c.inputs[0]);
+            input_words.push(c.input_u32(1));
+            let float_offsets: Vec<usize> = (0..48).step_by(4).collect();
+            compare(&mat_bytes(&m), &c.outputs[0], &input_words, &float_offsets, c.index);
+        }
+    }
+
+    /// 0x9469E0 (`inertia::scale_properties`): the mass and the inertia tensor by the factor; the volume, the centre of
+    /// mass and the bytes between them are not written by the exe, and the test checks that too.
+    #[test]
+    fn fn_009469e0_scale_properties() {
+        let v = load(include_str!("../../tests/fn_vectors/009469e0.vec"), "0x009469e0");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every case returns");
+        assert!(!ok.is_empty());
+        for c in ok {
+            let input = &c.inputs[0];
+            let out = &c.outputs[0];
+            let mut mp = MassProperties {
+                volume: f32_at(input, 0),
+                mass: f32_at(input, 4),
+                com: [f32_at(input, 0x10), f32_at(input, 0x14), f32_at(input, 0x18), f32_at(input, 0x1C)],
+                inertia: mat_from(&input[0x20..0x50]),
+            };
+            scale_properties(&mut mp, c.input_f32(1));
+            // The port's block at the exe's offsets: volume, mass, centre of mass, inertia tensor. The gap +8..+0x10 is
+            // not the struct's and the exe leaves it, so the port's block carries the input's bytes there.
+            let mut port = vec![0u8; 0x50];
+            port[0..4].copy_from_slice(&mp.volume.to_le_bytes());
+            port[4..8].copy_from_slice(&mp.mass.to_le_bytes());
+            let com: Vec<u8> = mp.com.iter().flat_map(|x| x.to_le_bytes()).collect();
+            port[0x10..0x20].copy_from_slice(&com);
+            port[0x20..0x50].copy_from_slice(&mat_bytes(&mp.inertia));
+            port[8..0x10].copy_from_slice(&input[8..0x10]);
+            // Float words of the input (volume, mass, centre of mass, inertia) and the factor; the gap words are not floats.
+            let in_w = words(input);
+            let mut input_words: Vec<u32> = (0..0x14).filter(|i| *i != 2 && *i != 3).map(|i| in_w[i]).collect();
+            input_words.push(c.input_u32(1));
+            let float_offsets: Vec<usize> = (0..0x50).step_by(4).filter(|o| !(8..0x10).contains(o)).collect();
+            compare(&port, out, &input_words, &float_offsets, c.index);
+        }
     }
 }
