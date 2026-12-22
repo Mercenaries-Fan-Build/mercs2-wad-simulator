@@ -27,6 +27,10 @@
 //! * `# stub: <index> <name> at=0x<address> args=<name>:word|<N>,…` a recording stub the spec declared, and the output
 //!   of a `calls` / `calls:<stub>` capture, which lists the calls the stubs received in call order:
 //!   [`Vectors::stubs`], [`Vectors::calls`], [`decode_calls`];
+//! * `# stub_args: <index> <name> checked ret=<bytes> at=0x<function>` / `# stub_args: <index> <name> unchecked <reason>` one line per
+//!   recording stub: whether the tool could check the stub's declared argument count against the exe (a stub standing at a
+//!   function of the exe is checked against that function's `ret`); an `unchecked` stub's count is its spec author's word
+//!   alone, because a callee cannot always see how many arguments its caller pushed: [`Vectors::stub_arg_checks`];
 //! * `# dump_map: <name> address=0x… size=0x… sha256=… pages_not_captured=N dump=<label> dump_sha256=…` a range of
 //!   the memory dump the spec mapped at its original addresses (what the function ran against: the bytes' hash).
 //!
@@ -191,6 +195,12 @@ impl Vectors {
         self.header.iter().filter(|(k, _)| k == "stub").map(|(_, v)| StubDecl::parse(v)).collect()
     }
 
+    /// What the tool could establish about each stub's argument count, from the `# stub_args:` header lines (see
+    /// [`StubArgCheck`]). A stub with `checked_ret: None` has the argument count its spec's author gave and nothing else.
+    pub fn stub_arg_checks(&self) -> Result<Vec<StubArgCheck>, String> {
+        self.header.iter().filter(|(k, _)| k == "stub_args").map(|(_, v)| StubArgCheck::parse(v)).collect()
+    }
+
     /// The calls a recording stub received in case `index`, in call order, decoded from output `output` (a `calls` or
     /// `calls:<stub>` capture). A case that did not return has no outputs and so no calls.
     pub fn calls(&self, index: usize, output: usize) -> Result<Vec<RecordedCall>, String> {
@@ -244,6 +254,47 @@ impl StubDecl {
             args.push(StubArgDecl { name: name.to_string(), bytes });
         }
         Ok(StubDecl { index, name: f[1].to_string(), at, args })
+    }
+}
+
+/// Whether the tool could check a recording stub's declared argument count, as the header line
+/// `# stub_args: <index> <name> checked ret=<bytes> at=0x<function>` or `# stub_args: <index> <name> unchecked <reason>` says.
+///
+/// `checked`: the stub stands at the address of a function of the exe whose every `ret` pops `<bytes>`, and the spec's
+/// declaration (the bytes the stub pops, and for a callee-cleans convention its argument words) agrees with it. `unchecked`:
+/// nothing in the exe says how many arguments the call passes (a vtable slot with no function behind it, or a caller-cleans
+/// function whose plain `ret` does not say), so the count is the spec author's word and a call that pushed another number of
+/// arguments is not detected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StubArgCheck {
+    pub index: u32,
+    pub name: String,
+    /// The bytes the function's `ret` pops, when the count was checked.
+    pub checked_ret: Option<u32>,
+    /// The function the declaration was checked against.
+    pub function: Option<u32>,
+    /// Why the count could not be checked; empty when it was.
+    pub reason: String,
+}
+
+impl StubArgCheck {
+    pub fn parse(v: &str) -> Result<StubArgCheck, String> {
+        let bad = || format!("stub_args line {v:?}: want `<index> <name> checked ret=<bytes> at=0x<function>` or `<index> <name> unchecked <reason>`");
+        let f: Vec<&str> = v.splitn(4, ' ').collect();
+        if f.len() < 4 {
+            return Err(bad());
+        }
+        let (index, name) = (f[0].parse().map_err(|_| bad())?, f[1].to_string());
+        match f[2] {
+            "checked" => {
+                let (ret, at) = f[3].split_once(" at=0x").ok_or_else(bad)?;
+                let ret = ret.strip_prefix("ret=").ok_or_else(bad)?.parse().map_err(|_| bad())?;
+                let function = u32::from_str_radix(at, 16).map_err(|_| bad())?;
+                Ok(StubArgCheck { index, name, checked_ret: Some(ret), function: Some(function), reason: String::new() })
+            }
+            "unchecked" => Ok(StubArgCheck { index, name, checked_ret: None, function: None, reason: f[3].to_string() }),
+            _ => Err(bad()),
+        }
     }
 }
 
@@ -411,6 +462,17 @@ mod tests {
         b.push(0);
         assert!(decode_calls(&stubs, &b).is_err(), "bytes after the last call are an error");
         assert!(decode_calls(&stubs, &b[..10]).is_err(), "a short output is an error");
+    }
+
+    #[test]
+    fn stub_argument_checks_are_header_lines() {
+        let text = "# stub_args: 0 hit checked ret=12 at=0x008cb770\n# stub_args: 1 slot unchecked no function of the image stands at 0x0d200010: the argument count is the spec's word\n0\treturned\t-\t-\t-\n";
+        let v = Vectors::parse(text).unwrap();
+        let c = v.stub_arg_checks().unwrap();
+        assert_eq!((c[0].name.as_str(), c[0].checked_ret, c[0].function), ("hit", Some(12), Some(0x008c_b770)));
+        assert_eq!((c[1].index, c[1].checked_ret), (1, None));
+        assert!(c[1].reason.starts_with("no function of the image"));
+        assert!(Vectors::parse("# stub_args: 0 hit maybe\n").unwrap().stub_arg_checks().is_err());
     }
 
     #[test]
