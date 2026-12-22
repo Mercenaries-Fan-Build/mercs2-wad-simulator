@@ -144,6 +144,21 @@ pub const REQUIRED: &[Required] = &[
     Required { name: "_GetLibVersion", corpus_calls: 6 },
 ];
 
+/// `0x005E3290`'s reads of `Sound.DefineReverbPreset`'s arguments: argument 1 a number (`0x59F820`), argument 2 a name
+/// whose hash is not 0 (`0x59FB00`; a string, or a number read as its text), arguments 3..17 numbers (`0x59F780`).
+fn reverb_preset_args_good(lua: &Lua, args: &MultiValue) -> bool {
+    use mercs2_formats::hash::pandemic_hash_m2;
+    if super::number_args::<1>(lua, args).is_none() {
+        return false;
+    }
+    let named = match args.iter().nth(1) {
+        Some(Value::String(s)) => pandemic_hash_m2(&s.to_string_lossy()) != 0,
+        Some(Value::Number(n)) => pandemic_hash_m2(&n.to_string()) != 0,
+        _ => false,
+    };
+    named && super::number_args::<15>(lua, &MultiValue::from_vec(args.iter().skip(2).cloned().collect())).is_some()
+}
+
 /// Cue playback + the dual-deck music FSM + category volumes, forwarded to the audio system through
 /// [`crate::EngineHost`] (the real host backs it with `mercs2_audio::AudioEngine`). A `0` voice id
 /// maps to Lua `nil`. The ~50 remaining faction/action/source-music + bank cfuncs are a later pass.
@@ -400,6 +415,16 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
 
     // --- source music, reverb/low-pass DSP, audio-mode toggles → recorded on `sound_cmd`; no mixer
     // or music director reads the log. ---
+    // `0x005E3290` reads its 17 arguments and keeps none: argument 1 a number (`0x59F820`), argument 2 a name whose hash is
+    // not 0 (`0x59FB00`), arguments 3..17 numbers (`0x59F780`). It answers nothing after a good read and one nil after a
+    // bad one (`0x4B2A50`), and no engine system acts on it, so it says no `[unported]` line.
+    let h = host.clone();
+    b.real("DefineReverbPreset", lua.create_function(move |lua, args: MultiValue| {
+        let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
+        h.borrow_mut().sound_cmd("DefineReverbPreset", sa);
+        Ok(super::nil_unless(reverb_preset_args_good(lua, &args)))
+    })?)?;
+
     use super::NO_OP_BODY as NOP;
     for (name, cfunc) in [
         ("SetTimerUpdateMusic", 0x005E17A0),
@@ -414,7 +439,6 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         ("SetStreamBlockDumping", 0x005E3010),
         ("SilenceAmbience", 0x005E3080),
         ("SetMessageFiltering", 0x005E31E0),
-        ("DefineReverbPreset", 0x005E3290),
         ("SetReverbPreset", 0x005E34C0),
         ("SetReverb", 0x005E3540),
         ("SetLowPassFilterSettings", 0x005E35B0),
@@ -433,7 +457,8 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         ("SetPauseFilter", 0x005E3E70),
         ("RegisterReadyCallback", 0x005E3EE0),
         ("OverrideUserMusic", 0x005E4180),
-        ("RestoreUserMusic", 0x005E41C0),
+        // `0x005E41C0` calls `[0x19C6170]`'s vtable slot `+0x48` (`0xBE1D90` holds `0x6C8210`, a lone `ret`) and returns no value.
+        ("RestoreUserMusic", NOP),
         ("_SummonEd", NOP),
     ] {
         let h = host.clone();
