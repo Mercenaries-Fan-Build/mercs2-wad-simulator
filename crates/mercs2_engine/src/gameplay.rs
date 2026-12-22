@@ -1084,6 +1084,8 @@ impl GameplaySystems {
         // given a resolver that finds nothing here; the boundary-death condition it reports is consumed
         // by the game layer, which owns the respawn path.
         mercs2_player::player_roster_system(world, player, |_| None, dt);
+        // `FUN_0058EEA0` (`0x006AC020` for every joined player), the vehicle-disguise ramp.
+        mercs2_player::disguise::disguise_system(player, dt);
         // Roster tick A's PlayerReticleUpdate (`0x006A0A56`): the last reticle ray's answer, this frame's submitted.
         self.reticle_pass(world, player, &frame.links.borrow(), dt).unwrap_or_else(|e| panic!("[weapons] {e}"));
         // The control pump `FUN_00532F80`: every ring's records to their vehicles' handlers; a car's and a tank's, and
