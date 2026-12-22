@@ -1,0 +1,29 @@
+# GASMath pow (cdecl, [esp+4] = the call record). Read (disassembly 0x764850..0x76490A): the reads of the sqrt native
+#   (`007644f0_64.yaml`), with two arguments: the first at index [call+0x20], the second at index - 1, each NULL when its
+#   index is past the top. The argument count +0x1C is not read. ToNumber 0x760E50 of each, then `_CIpow` (0xA73A6E, the
+#   C runtime's import), a double store, and the result written as a number.
+# This file: the exponent the movies pass, the constant 2, with operands in the map's range.
+# Control word 0x037F: the movie's Advance (0x7C9410).
+function: 0x00764850
+name: fn_00764850_pow_square_64
+convention: cdecl
+fpu_cw: 0x037F
+args:
+  - {name: call, kind: in, size: 0x24, fields: [{name: result, offset: 4, kind: ptr, to: ret}, {name: env, offset: 0x18, kind: ptr, to: env}, {name: first, offset: 0x20, kind: int, default: 1, min: 1, max: 1, edges: none}]}
+  - {name: ret, kind: heap, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 0, min: 0, max: 0, edges: none}]}
+  - {name: env, kind: heap, size: 0x20, fields: [{name: top, offset: 8, kind: ptr, to: page, at: 16}, {name: start, offset: 0xc, kind: ptr, to: page}, {name: table, offset: 0x18, kind: ptr, to: table}, {name: pages, offset: 0x1c, kind: int, default: 1, min: 1, max: 1, edges: none}]}
+  - {name: table, kind: heap, size: 4, fields: [{name: p0, offset: 0, kind: ptr, to: page}]}
+  - {name: page, kind: heap, size: 32, fields: [{name: ty, offset: 0, kind: u8, default: 3, min: 3, max: 3, edges: none}, {name: y, offset: 8, kind: f64, default: 2.0, min: 2.0, max: 2.0, edges: none}, {name: tx, offset: 16, kind: u8, default: 3, min: 3, max: 3, edges: none}, {name: x, offset: 24, kind: f64, min: -8192.0, max: 8192.0}]}
+capture: ["out:ret"]
+cases:
+  - {page: {x: 0.05}}
+  - {page: {x: -0.05}}
+  - {page: {x: 123.45}}
+  - {page: {x: -1280.0}}
+  - {page: {x: 3.0}}
+  - {page: {x: 1.0e200}}
+  - {page: {x: 1.0e-200}}
+generate: {seed: 5, count: 1200, edges: true}
+libraries: [msvcr80.dll]
+imports: auto
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
