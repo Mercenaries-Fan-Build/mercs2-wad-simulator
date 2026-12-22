@@ -1,0 +1,35 @@
+# Face plane, 0x9434E0 (Poly::plane in src/hkp/epa.rs; the caller is the EPA face setup). thiscall, no stack arguments: pops 0.
+#
+# What the exe reads (drafted by fn-spec from the code at 0x9434E0, coverage 140/140):
+#   ecx = the face object: pointers to the three vertex records at +0x10, +0x20, +0x30 (each record's first four words
+#   are the vertex's m vector; the buffers ecx_10, ecx_20, ecx_30 are those vectors).
+#   n = (v0 - v1) x (v1 - v2), then scaled by 1/sqrt(|n|^2), or by 0 when |n|^2 is ordered-equal to 0 (the port's inv_len).
+#   The exe's 0 for the scale's w is f64 [0xBEA968] = 0.0 (poked to that value, which the image holds).
+#   The output object (out:ecx) is compared whole: the words the exe writes are the normal and the plane's d.
+# eax is not captured: the function returns no value (the port's plane returns nothing and writes the face).
+function: 0x009434e0
+name: fn_009434e0
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+allocator:
+  kind: bump
+  entries:
+    # 0x84AC20: size is the first stack argument (the entry's `mov ebp,[esp+0xc]` after two pushes), returns the block in eax, `ret`
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+    # 0x88CB70 thiscall(this, size, tag), `ret 8` (decompile FUN_0088cb70)
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    # 0x88CBD0 thiscall(this, ptr, size, tag), frees ptr (decompile FUN_0088cbd0)
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+poke: [{address: 0x00bea968, bytes: "0000000000000000"}]
+args:
+  - {name: ecx, kind: this, size: 0x50, fields: [{name: f10, offset: 16, kind: ptr, to: ecx_10}, {name: f20, offset: 32, kind: ptr, to: ecx_20}, {name: f30, offset: 48, kind: ptr, to: ecx_30}]}
+  - {name: ecx_20, kind: heap, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}]}
+  - {name: ecx_30, kind: heap, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}]}
+  - {name: ecx_10, kind: heap, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}]}
+capture: ["out:ecx"]
+cases:
+  - {}
+generate: {seed: 1, count: 60, edges: false}
