@@ -1,0 +1,10 @@
+name: 00560400_b
+function: 0x00560400
+fpu_cw: 0x027F
+convention: thiscall
+args:
+  - {name: obj, kind: this, size: 0x130}
+  - {name: src, kind: in, size: 0x9b0, fields: [{name: x, offset: 640, kind: f32, min: -100, max: 100}, {name: y, offset: 644, kind: f32, min: -100, max: 100}, {name: z, offset: 648, kind: f32, min: -100, max: 100}, {name: fight, offset: 2472, kind: f32, min: 0, max: 2}, {name: thrown, offset: 0x4ec, kind: int, min: 1, max: 1}]}
+  - {name: lcg, kind: global, address: 0x00DFCBAC, size: 4}
+capture: ["out:obj", "mem:0x00DFCBAC:4", "mem:0x01175E0C:4"]
+generate: {seed: 26, count: 300}
