@@ -1,0 +1,47 @@
+name: stamp the select flags into the motion's two inactive-frame words, 0x6AF2D0 (stamp_select_flags, entity.rs)
+function: 0x006af2d0
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+# Reads: ecx = the motion (entity +0xD0); the counter byte at [ecx+9] (c, zero-extended into esi).
+#   [esp+4] = sel0 (dword), [esp+8] = sel1 (dword), [esp+0xC] = frame (dword), all stack arguments, popped by ret 0xC.
+# Writes: [ecx+0xA] (word) = (frames0 & 0x3FFF) | ((e0 << 14) as u16) and [ecx+0xC] (word) = (frames1 & 0x3FFF) | ((e1 << 14) as u16),
+#   with e0 = ~sel0 when (frame & 3) < (c & 3) (unsigned, DL/AL compare at 0x6AF2E4), else sel0 (0x6AF2EA, 0x6AF2EC);
+#   e1 = ~sel1 when frame < c as SIGNED dwords (0x6AF2F5 CMP EDI,ESI, JGE at 0x6AF2F7), else sel1 (0x6AF2F9).
+#   Only the low two bits of sel0 and sel1 reach the word (SHL 14 into a 16-bit register), so the high bits of the dword are
+#   the caller's and do not matter; the frame's high bits do: the signed compare reads all 32 bits.
+# No other byte of the motion is written: the cases fill the object with 0x5A and the vectors show it unchanged.
+# Branches, by the explicit case that reaches each (the generated cases reach the rest):
+#   case 1 (c 9, frame 9): e0 plain (1 < 1 false), e1 plain (9 < 9 false).
+#   case 2 (c 9, frame 8): e0 NOT (0 < 1), e1 NOT (8 < 9).
+#   case 3 (c 0, frame 3): e0 plain (3 >= 0), e1 plain (3 < 0 false).
+#   case 4 (c 255, frame 0): e0 NOT (0 < 3), e1 NOT (0 < 255).
+#   case 5 (c 0, frame -1): e0 plain (3 >= 0), e1 NOT (-1 < 0 signed).
+#   case 6 (c 5, frame 256): e0 NOT (0 < 1), e1 plain (256 < 5 false as dwords; a byte frame of 0 would give NOT).
+args:
+  - name: m
+    kind: this
+    size: 16
+    fill: 0x5A
+    fields:
+      - {name: c, offset: 9, kind: u8, min: 0, max: 255}
+      - {name: f0, offset: 0xA, kind: u16, min: 0, max: 65535}
+      - {name: f1, offset: 0xC, kind: u16, min: 0, max: 65535}
+  - {name: sel0, kind: int}
+  - {name: sel1, kind: int}
+  - {name: frame, kind: int}
+capture: [this]
+cases:
+  # case 1: c=9 (9&3=1), frame=9 (9&3=1): not less, sel0 plain; 9 < 9 false: sel1 plain.
+  - {m: {c: 9, f0: 65535, f1: 0}, sel0: 2, sel1: 1, frame: 9}
+  # case 2: c=9, frame=8 (8&3=0 < 1): e0 NOT; 8 < 9 signed: e1 NOT.
+  - {m: {c: 9, f0: 0, f1: 0x3FFF}, sel0: 2, sel1: 1, frame: 8}
+  # case 3: c=0, frame=3 (3&3=3 >= 0): e0 plain; 3 < 0 false: e1 plain.
+  - {m: {c: 0, f0: 0x4000, f1: 0x8000}, sel0: 1, sel1: 0, frame: 3}
+  # case 4: c=255 (255&3=3), frame=0: e0 NOT (0 < 3); 0 < 255: e1 NOT.
+  - {m: {c: 255, f0: 0xFFFF, f1: 0xFFFF}, sel0: 0, sel1: 0xFFFFFFFF, frame: 0}
+  # case 5: c=0, frame=-1 (signed -1 < 0): e1 NOT; frame&3 = 3 >= 0: e0 plain.
+  - {m: {c: 0, f0: 0, f1: 0}, sel0: 3, sel1: 3, frame: -1}
+  # case 6: c=5, frame=0x100 (high bits set, low byte 0): frame&3=0 < 5&3=1: e0 NOT; 0x100 < 5 signed false: e1 plain.
+  - {m: {c: 5, f0: 0, f1: 0}, sel0: 0x104, sel1: 0x104, frame: 256}
+generate: {seed: 7, count: 400, edges: true}
