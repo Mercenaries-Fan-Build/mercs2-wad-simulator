@@ -1,0 +1,15 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x005d4be0
+# name: Pg.ResetSingletonDone, 0x5D4BE0 (script_host.rs GameScriptHost::reset_singleton_done)
+# spec_sha256: 6efbcdc95a64a325c913fd02a32a92d4c588378f421fa9e900af7f3748f4f5ea
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: 
+# captures: eax,mem:0x01175A7D:1,mem:0x01175A7E:1
+# cases: 1
+0	returned	-	-	01000000,01,01
