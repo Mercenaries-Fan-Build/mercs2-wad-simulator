@@ -1097,3 +1097,60 @@ mod retail {
         g18_check(&m, &t);
     }
 }
+
+/// The exe's vectors for the matrix cell, `0x028D6000` (`tests/fn_vectors/028d6000.yaml`): the wrapper and the search it
+/// calls, run on twelve cases. The port's [`ModifierMatrix::cell`] is fed the same keys, counts and cells.
+#[cfg(test)]
+mod fn_vectors {
+    use super::ModifierMatrix;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// `0x028D6000` returns `[0x0245FBDC]` (1) with the cell's bits at `*out` when the counts are non-zero, and 0 with `*out`
+    /// untouched for a zero count. The cells in the spec are 1.0..16.0, all distinct, so the cell the exe read is the one
+    /// whose bits equal `*out`; its index is found in the captured cell array, and the port's value must be those bits.
+    #[test]
+    fn fn_028d6000_cell() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/028d6000.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x028d6000"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        let (mut found, mut zero) = (0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            // inputs: 0 row keys, 1 column keys, 2 cells, 3 row key (esi), 4 out (empty), 5 column key, 6 rows, 7 columns.
+            let (row, col) = (c.input_u32(3), c.input_u32(5));
+            let (n_rows, n_cols) = (c.input_u32(6), c.input_u32(7));
+            let (n, m) = (n_rows as usize, n_cols as usize);
+            let mut data = Vec::new();
+            data.extend_from_slice(&c.inputs[0][..4 * n]);
+            data.extend_from_slice(&c.inputs[1][..4 * m]);
+            data.extend_from_slice(&c.inputs[2][..4 * n * m]);
+            let mut mat = ModifierMatrix::new();
+            mat.load(n_rows, n_cols, &data).expect("the case's matrix loads");
+            let want = mat.cell(row, col);
+            let eax = c.output_u32(0);
+            let cells = &c.outputs[2];
+            if eax == 0 {
+                // a zero count: the exe returns before the search and writes nothing to *out
+                assert!(want.is_none(), "case {} zero count", c.index);
+                assert_eq!(c.outputs[1], vec![0xCD; 4], "case {} *out untouched", c.index);
+                zero += 1;
+            } else {
+                assert_eq!(eax, 1, "case {} return value [0x0245FBDC]", c.index);
+                let stored = c.output_u32(1);
+                let idx = (0..cells.len() / 4).filter(|&i| word(cells, 4 * i) == stored).collect::<Vec<_>>();
+                assert_eq!(idx.len(), 1, "case {} *out names exactly one cell", c.index);
+                let got = want.unwrap_or_else(|| panic!("case {} the port finds no cell", c.index));
+                assert_eq!(got.to_bits(), stored, "case {} cell at index {}", c.index, idx[0]);
+                found += 1;
+            }
+        }
+        assert_eq!((found, zero), (10, 2), "the cases reach both the zero-count return and the search");
+    }
+}
