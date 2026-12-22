@@ -1,0 +1,19 @@
+name: "sphere-triangle cache, 0x921DF0 (FUN_00921df0): a triangle's edge dot products, its inverse determinant, and 1/|normal| through _CIsqrt"
+function: 0x00921df0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+libraries: [msvcr80.dll]
+imports: auto
+# Decompile (ghidra_decompile pc-v10, FUN_00921df0): cdecl, param_1 = the vertices (three Vec4 at +0, +0x10, +0x20: V0, V1, V2),
+#   param_2 = the out (four floats). a = V0 - V1 (three lanes), b = V2 - V1; aa = |a|^2, bb = |b|^2, ab = a.b;
+#   inv = 1 / (aa*bb - ab^2); out = (inv*aa, inv*bb, inv*ab, 1 / sqrt(|n|^2)) with n = b x a; the sqrt is the C runtime's
+#   _CIsqrt (st0 in, st0 out), called through the import of msvcr80.dll from the mid-mission dump (libraries: [msvcr80.dll]).
+# The w lanes of the vertices are never read: they are fixed at 0. The inputs are finite (+-10): a degenerate triangle with
+#   det = 0 would give inf and NaN in the out, so such rows are not generated (the random draws do not hit exact zeros).
+# Writes: the four out floats. No other state.
+args:
+  - {name: verts, kind: in, size: 48, fields: [{name: v0x, offset: 0, kind: f32, min: -10, max: 10, edges: none}, {name: v0y, offset: 4, kind: f32, min: -10, max: 10, edges: none}, {name: v0z, offset: 8, kind: f32, min: -10, max: 10, edges: none}, {name: v0w, offset: 12, kind: f32, min: 0, max: 0, edges: none}, {name: v1x, offset: 16, kind: f32, min: -10, max: 10, edges: none}, {name: v1y, offset: 20, kind: f32, min: -10, max: 10, edges: none}, {name: v1z, offset: 24, kind: f32, min: -10, max: 10, edges: none}, {name: v1w, offset: 28, kind: f32, min: 0, max: 0, edges: none}, {name: v2x, offset: 32, kind: f32, min: -10, max: 10, edges: none}, {name: v2y, offset: 36, kind: f32, min: -10, max: 10, edges: none}, {name: v2z, offset: 40, kind: f32, min: -10, max: 10, edges: none}, {name: v2w, offset: 44, kind: f32, min: 0, max: 0, edges: none}]}
+  - {name: out, kind: out, size: 16}
+capture: ["out:out"]
+generate: {seed: 1, count: 300, edges: false}
