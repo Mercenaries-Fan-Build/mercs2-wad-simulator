@@ -1713,7 +1713,7 @@ mod fn_vectors {
     fn fn_008d4c90_depth_is_point_two_of_the_least_extent_below_half_else_point_one() {
         let v = load(include_str!("../../tests/fn_vectors/008d4c90.vec"), "0x008d4c90");
         let ok = returned(&v);
-        assert_eq!(ok.len(), 112);
+        assert_eq!(ok.len(), 125);
         let (mut scaled, mut fixed) = (0usize, 0usize);
         for c in ok {
             let ext = lanes(&c.inputs[0], 0);
@@ -1938,5 +1938,100 @@ mod fn_vectors {
             }
         }
         assert!(widened > 0 && kept > 0, "the vectors reach a widened box and an unchanged one");
+    }
+
+    /// `0x0041B490` over the second spec (`tests/fn_vectors/0041b490_tree.yaml`): a root, its first child, that child's
+    /// first child (the grandchild) and the child's next sibling, each with a shape record of its own or none, and a
+    /// parent matrix that varies. The inputs in the spec's order: 0 the node, 1 the box, 2 the parent matrix, 3 the enable
+    /// table, then the heap objects `shape_record`, `shape`, `child`, `crec`, `cshape`, `grand`, `grec`, `gshape`, `sib`,
+    /// `srec`, `sshape` (4 to 14); an object the case passed as null reads as no bytes. The port's
+    /// [`ModelPhysics::tree_box`] runs on the model those inputs describe and its box is compared with the exe's, all six
+    /// lanes. The parent matrix is an input of the exe the port has no counterpart for: the vectors vary it and the exe's
+    /// box must not change, which the test checks by comparing the cases that differ only in it.
+    #[test]
+    fn fn_0041b490_walks_shaped_children_grandchildren_and_siblings() {
+        let v = load(include_str!("../../tests/fn_vectors/0041b490_tree.vec"), "0x0041b490");
+        let ok = returned(&v);
+        assert_eq!(ok.len(), 11);
+        let translation = |b: &[u8]| [f32::from_bits(word(b, 4)), f32::from_bits(word(b, 8)), f32::from_bits(word(b, 12))];
+        let node_of = |b: &[u8], shape: Option<usize>| Node {
+            translation: translation(b),
+            rotation: lanes(b, 0x10),
+            hash: 0,
+            hier_index: word(b, 0x24) as i32,
+            mass: None,
+            shape,
+            joint: None,
+            parent: None,
+            first_child: None,
+            next_sibling: None,
+        };
+        let shape_of = |b: &[u8]| BodyShape::Convex(Convex::Box(BoxShape { radius: f32::from_bits(word(b, 0x10)), half_extents: lanes(b, 0x20) }));
+        let mut boxes = Vec::new();
+        for c in ok {
+            let i = &c.inputs;
+            let (mut nodes, mut shapes, mut records) = (Vec::new(), Vec::new(), Vec::new());
+            // (the node's bytes, its record's bytes, the shape's bytes) for the root, child, grandchild and sibling
+            let objects = [(&i[0], &i[4], &i[5]), (&i[6], &i[7], &i[8]), (&i[9], &i[10], &i[11]), (&i[12], &i[13], &i[14])];
+            for (k, (node_b, rec_b, shape_b)) in objects.iter().enumerate() {
+                if node_b.is_empty() {
+                    continue;
+                }
+                let shape = if rec_b.is_empty() {
+                    None
+                } else {
+                    assert_eq!(word(shape_b, 0), 0xB5_6F44, "the spec's shape object is the box shape at 0xB56F44");
+                    let mut words = [0u32; 25];
+                    words[24] = shapes.len() as u32;
+                    records.push(mercs2_formats::phy2_wrapper::ShapeRecord { words, materials: Vec::new() });
+                    shapes.push(shape_of(shape_b));
+                    Some(records.len() - 1)
+                };
+                nodes.push((k, node_of(node_b, shape)));
+            }
+            let at = |k: usize| nodes.iter().position(|(j, _)| *j == k);
+            let (child, grand, sib) = (at(1), at(2), at(3));
+            let mut list: Vec<Node> = nodes.iter().map(|(_, n)| n.clone()).collect();
+            list[0].first_child = child;
+            if let Some(ch) = child {
+                list[ch].first_child = grand;
+                list[ch].next_sibling = sib;
+            }
+            let model = ModelPhysics {
+                records: Phy2Records {
+                    header: mercs2_formats::phy2_wrapper::Phy2Header {
+                        word00: 0,
+                        name_hash: 0,
+                        node_count: list.len() as u32,
+                        mass_count: 0,
+                        shape_count: records.len() as u32,
+                        joint_count: 0,
+                        words18: [0; 2],
+                        packfile_size: 0,
+                        words24: [0; 3],
+                    },
+                    nodes: list,
+                    masses: Vec::new(),
+                    shapes: records,
+                    joints: Vec::new(),
+                    records_start: 0,
+                    trailer_len: 0,
+                },
+                shapes,
+            };
+            let enable = EnableBits { words: vec![word(&i[3], 4), word(&i[3], 8)] };
+            let mut b: [f32; 6] = core::array::from_fn(|k| f32::from_bits(word(&i[1], 4 * k)));
+            model.tree_box(0, &enable, &mut b).expect("the tree box of the model of the vectors");
+            let mut port = i[1].clone();
+            for (k, lane) in b.iter().enumerate() {
+                port[4 * k..4 * k + 4].copy_from_slice(&lane.to_bits().to_le_bytes());
+            }
+            assert_agree(&c.outputs[0], &port, signalling_nan_row(c));
+            boxes.push(c.outputs[0].clone());
+        }
+        // case 4 is the whole tree under the unit parent, case 5 the same tree under a scaled and translated parent: the
+        // exe's boxes are the same, as the port (which has no parent matrix) gave for both
+        assert_eq!(boxes[4], boxes[5], "the parent matrix does not reach the exe's box");
+        assert_ne!(boxes[4], boxes[1], "the grandchild and the sibling widen the box");
     }
 }
