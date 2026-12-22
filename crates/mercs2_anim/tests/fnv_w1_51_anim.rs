@@ -80,6 +80,7 @@ use mercs2_anim::pose::{
     quat_angle, quat_normalize, quat_perpendicular, quat_set_mul, quat_shortest_rotation, quat_shortest_rotation_damped,
     qs_transform_position, skeleton_reference_local,
 };
+use mercs2_anim::bone_controllers::DoorController;
 use mercs2_formats::fn_vectors::End;
 use support::{all_returned, f32_at, load, same_f32, snan_row, word};
 
@@ -101,6 +102,7 @@ const FN_743950: &str = include_str!("fn_vectors/00743950.vec");
 const FN_825B90: &str = include_str!("fn_vectors/00825b90.vec");
 const FN_87C1C0: &str = include_str!("fn_vectors/0087c1c0.vec");
 const FN_886040: &str = include_str!("fn_vectors/00886040.vec");
+const FN_683530: &str = include_str!("fn_vectors/00683530.vec");
 
 /// `0x744460` (the GlobalSRT node init entry, with its jump into the body at `0x744479`): the node's bone, yaw, lean,
 /// offset, saved transform and counter after the call, against the port's `GlobalSrt::init`. Covers every write of the
@@ -667,6 +669,51 @@ fn fn_886040_quat_shortest_rotation_damped() {
                 // Not compared: the value past `_CIsqrt` is unknown to the harness. The port's general path may give
                 // `(0, 0, 0, 1)` numerically (gain 0: `sqrt(1) = 1`), so no branch claim is made for these rows.
                 assert!(case.detail.contains("_CIsqrt"), "{what}: left somewhere other than _CIsqrt: {}", case.detail);
+            }
+            other => panic!("{what}: unexpected end {other:?}"),
+        }
+    }
+}
+
+/// `0x683530` (`DoorController::update`, thiscall on the controller through ecx, the dt and the entity on the stack). The
+/// exe's update writes the clock `+0x34` and the flags `+0x48` and posts messages through `0x4E57D0`. Rows that post end
+/// `fault` at the post's TLS read (`0x4E57DD`, the harness has no TEB); those rows are asserted to post on the port side,
+/// their values are not captured. Returned rows compare the clock and flags bit for bit and the port posts nothing.
+#[test]
+fn fn_683530_door_update() {
+    let v = load(FN_683530, "0x00683530");
+    for case in &v.cases {
+        let what = format!("case {}", case.index);
+        let b = &case.inputs[2];
+        let dt = case.input_f32(0);
+        let entity = case.input_u32(1);
+        let snan = snan_row(&[case.input_u32(0), word(b, 44), word(b, 48), word(b, 52), word(b, 64), word(b, 68)]);
+        let mut d = DoorController {
+            name: word(b, 20),
+            node: 0,
+            axis: [0.0; 3],
+            angle: 0.0,
+            open_time: f32_at(b, 44),
+            close_time: f32_at(b, 48),
+            t: f32_at(b, 52),
+            couple_close: word(b, 56),
+            couple_open: word(b, 60),
+            couple_open_at: f32_at(b, 64),
+            couple_close_at: f32_at(b, 68),
+            flags: word(b, 72),
+        };
+        let mut posts = Vec::new();
+        d.update(dt, entity, &mut posts);
+        match case.end {
+            End::Returned => {
+                assert!(posts.is_empty(), "{what}: the port posts where the exe returns without a post");
+                let out = &case.outputs[0];
+                same_f32(&format!("{what}: clock"), word(out, 52), d.t.to_bits(), snan);
+                assert_eq!(word(out, 72), d.flags, "{what}: flags");
+            }
+            End::Fault => {
+                assert!(case.detail.contains("0x004E57DD"), "{what}: fault somewhere other than the post: {}", case.detail);
+                assert!(!posts.is_empty(), "{what}: the exe posts and the port does not");
             }
             other => panic!("{what}: unexpected end {other:?}"),
         }
