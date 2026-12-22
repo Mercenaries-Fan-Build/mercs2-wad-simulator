@@ -64,24 +64,15 @@ const RECORDED: &[(&str, u32)] = &[
     ("SendEvent_HVTFanfare", 0x005C9990),
     ("SendEvent_UnlockFanfare", 0x005C9B20),
     ("SendEvent_BatchUnlockFanfare", 0x005C9CD0),
-    ("SendEvent_ForceClientTether", 0x005C9E80),
-    ("SendEvent_PursuitMessage", 0x005C9EF0),
     ("SetPursuitReportingState", 0x005CA020),
     ("SendEvent_AddHqPdaBlip", 0x005CA490),
-    ("SendEvent_RemoveHqPdaBlip", 0x005CA6B0),
     ("SendEvent_AddPmcPdaBlip", 0x005CA760),
-    ("SendEvent_RemovePmcPdaBlip", 0x005CA900),
     ("SendEvent_AddPDAMission", 0x005CA130),
-    ("SendEvent_RemovePDAMission", 0x005CA3F0),
     ("LoadMissionSpiel", 0x005CAE80),
-    ("UnloadMissionSpiel", 0x005CAFF0),
-    ("SetBriefingInterior", 0x005CB080),
     ("SetBriefingStarters", 0x005CB100),
     ("SetBriefingCheapCinematic", 0x005CB370),
     ("SetLoadingScreen", 0x005CB450),
     ("SetShootingGalleryBorder", 0x005CB4D0),
-    ("SetTutorialMessage", 0x005CB880),
-    ("SendEvent_JoinPOForceRequest", 0x005CB800),
     ("SendCustomEvent", 0x005CA990),
     ("DoneReloadingLayers", 0x005CB900),
     ("UpdatePresence", 0x005CB710),
@@ -210,6 +201,16 @@ pub enum CallArg {
     Load(u32),
     /// The leading bytes of a record the callee receives by pointer.
     Bytes(Vec<u8>),
+    /// A pointer to these characters, which end in a NUL.
+    Text(Vec<u8>),
+    /// The address of the member object at this offset inside the object whose pointer the exe loads from the global
+    /// (`lea ecx, [obj + offset]`).
+    Member(u32, u32),
+    /// A word whose low byte is this value; its other three bytes are uninitialised stack in the exe (`0x5CB039`
+    /// pushes the dword at a stack slot of which only the low byte was written).
+    LowByte(u8),
+    /// The word the exe loads from this global into `eax` and then `xor al, al`s: the word with its low byte cleared.
+    LoadLowByteCleared(u32),
 }
 
 /// A call a cfunc makes into engine code the port does not have. The binding says `[unported] 0x<callee>` for it
@@ -300,6 +301,246 @@ pub fn grant_achievement(name: Option<&[u8]>) -> Vec<EngineCall> {
     vec![post_net_event(record)]
 }
 
+/// `0x5CACC0` (`Net.IsMatchmakingInternet`, `Net.IsOnlineEnabled`): the boolean pushed is `[0xDFBD74] != 0` and the
+/// session-mode word `[0x17C0BC8]` (written by `0x6B30A2`) equal to 1.
+pub fn online_matchmaking(b74: u8, mode: u32) -> bool {
+    b74 != 0 && mode == 1
+}
+
+/// `0x5CAD10` (`Net.IsPlatformConnected`, `Net.IsConnectedToInternet`, `Net.IsOnlineConnected`): the boolean pushed is
+/// `[0x17C0BBF] != 0` (written by `0x6C8F3C`).
+pub fn online_platform_flag(flag: u8) -> bool {
+    flag != 0
+}
+
+/// `0x5CB6B0` `Net.HasPlayerUnlockedCode`: with `[0xDFBD74]` and `[0x17C0BBF]` both non-zero the cfunc pushes
+/// `[0xDFBD98] != 0` (through `0x4B86E0`); otherwise it pushes false.
+pub fn has_player_unlocked_code(b74: u8, online: u8, code: u8) -> bool {
+    b74 != 0 && online != 0 && code != 0
+}
+
+/// What a cfunc leaves for Lua: a boolean it pushed (and returns 1), or a result count it returns with nothing pushed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CfuncReturn {
+    /// A boolean pushed on the Lua stack; the cfunc returns 1.
+    Pushed(bool),
+    /// No push; the cfunc returns this many results.
+    Count(u32),
+}
+
+/// Offset of the byte `Net.IsReadyToTether` tests in the object at `[0x1176158]`.
+pub const TETHER_READY_FLAG_OFFSET: usize = 0x39;
+
+/// `0x5CB950` `Net.IsReadyToTether`: with `[0xDFBD74]` and `[0xDFBD77]` both non-zero it returns the count
+/// `byte [[0x1176158] + 0x39] != 0` and pushes nothing (`ready_flag` is that byte); otherwise it pushes true.
+pub fn is_ready_to_tether(g: NetGates, ready_flag: u8) -> CfuncReturn {
+    if g.b74 != 0 && g.b77 != 0 {
+        CfuncReturn::Count(u32::from(ready_flag != 0))
+    } else {
+        CfuncReturn::Pushed(true)
+    }
+}
+
+/// Offsets in the object at `[0x1176164]` that `Net.DoneReloadingLayers` clears.
+pub const DONE_RELOADING_LAYERS_CLEARS: [usize; 2] = [0x5550, 0x5552];
+
+/// `0x5CB900` `Net.DoneReloadingLayers`: when `[0xDFBD78]` is non-zero it stores 0 at `+0x5550` and `+0x5552` of the
+/// object at `[0x1176164]` (`obj`, at least 0x5553 bytes); the cfunc then pushes true.
+pub fn done_reloading_layers(g: NetGates, obj: &mut [u8]) {
+    if g.b78 != 0 {
+        for off in DONE_RELOADING_LAYERS_CLEARS {
+            if let Some(b) = obj.get_mut(off) {
+                *b = 0;
+            }
+        }
+    }
+}
+
+/// `0x5C9E80` `Net.SendEvent_ForceClientTether`: when `[0xDFBD74]` is non-zero it calls `0x6B9F90` with a 0x3C-byte
+/// record on its stack (`u32 0x24`, then 0x38 zero bytes); the cfunc then pushes true.
+pub fn force_client_tether(g: NetGates) -> Vec<EngineCall> {
+    if g.b74 == 0 {
+        return vec![];
+    }
+    let mut record = vec![0u8; 0x3C];
+    record[..4].copy_from_slice(&0x24u32.to_le_bytes());
+    vec![EngineCall { callee: 0x006B_9F90, args: vec![CallArg::Bytes(record)] }]
+}
+
+/// `0x5CB800` `Net.SendEvent_JoinPOForceRequest`: with `[0xDFBD74]` and `[0xDFBD78]` both non-zero it calls
+/// `0x6C2930` with the object word at `[0x1176158]` and the cfunc pushes true; otherwise it calls nothing and pushes
+/// false. Returns the calls and the pushed boolean.
+pub fn join_po_force_request(g: NetGates) -> (Vec<EngineCall>, bool) {
+    if g.b74 != 0 && g.b78 != 0 {
+        (vec![EngineCall { callee: 0x006C_2930, args: vec![CallArg::Load(0x0117_6158)] }], true)
+    } else {
+        (vec![], false)
+    }
+}
+
+/// The empty string `0xBA8B09` a cfunc passes on when its string argument cannot be read.
+const EMPTY_STRING: u32 = 0x00BA_8B09;
+
+/// `0x59F6D0`: argument 1 as a boolean. Nil reads false and a boolean reads itself; any other value, or no argument,
+/// fails (`None`).
+pub fn read_bool_arg(arg: Option<&mercs2_luac::rt::Value>) -> Option<bool> {
+    match arg {
+        Some(mercs2_luac::rt::Value::Nil) => Some(false),
+        Some(mercs2_luac::rt::Value::Boolean(b)) => Some(*b),
+        _ => None,
+    }
+}
+
+/// `0x59FA40`: argument 1 as a string; a string reads itself and a number reads as its text; any other value, or no
+/// argument, fails (`None`).
+pub fn read_string_arg(lua: &Lua, arg: Option<&mercs2_luac::rt::Value>) -> LuaResult<Option<Vec<u8>>> {
+    match arg {
+        Some(v @ (mercs2_luac::rt::Value::String(_) | mercs2_luac::rt::Value::Number(_))) => {
+            Ok(lua.coerce_string(v.clone())?.map(|s| s.as_bytes().to_vec()))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// How a cfunc hands a string it read to engine code: a pointer to the characters, or the empty string when the read
+/// failed (`0x5CB0B2`, `0x5CB8B2`).
+fn name_or_empty(name: Option<&[u8]>) -> CallArg {
+    match name {
+        Some(n) => CallArg::Text(n.to_vec()),
+        None => CallArg::Addr(EMPTY_STRING),
+    }
+}
+
+/// `cvttss2si`: a float truncated to a 32-bit integer; a NaN or a value outside the range gives `0x80000000`.
+pub fn cvttss2si(f: f32) -> i32 {
+    if f.is_nan() || f >= 2_147_483_648.0 || f < -2_147_483_648.0 {
+        i32::MIN
+    } else {
+        f as i32
+    }
+}
+
+/// `0x59F820`: argument 1 as an integer: a number, or a numeric string, truncated by `cvttss2si`; any other value, or
+/// no argument, fails (`None`).
+pub fn read_int_arg(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> Option<i32> {
+    super::number_args::<1>(lua, args).map(|[f]| cvttss2si(f))
+}
+
+/// `0x5CA3F0` `Net.SendEvent_RemovePDAMission`: with both gates set, `value` is argument 1 read as an integer; a failed
+/// read (`None`) makes the cfunc push nil and return 1 (`0x4B2A50`) and the function returns `None`. A good read
+/// calls `0x700B10` with the object word `[0x11761A0]` and the value, then `0x700CC0` with the same two; the cfunc then
+/// pushes true. With a gate zero nothing is read or called.
+pub fn remove_pda_mission(g: NetGates, value: Option<i32>) -> Option<Vec<EngineCall>> {
+    if g.b74 == 0 || g.b78 == 0 {
+        return Some(vec![]);
+    }
+    let v = u32::from_le_bytes(value?.to_le_bytes());
+    Some(vec![
+        EngineCall { callee: 0x0070_0B10, args: vec![CallArg::Load(0x0117_61A0), CallArg::Word(v)] },
+        EngineCall { callee: 0x0070_0CC0, args: vec![CallArg::Load(0x0117_61A0), CallArg::Word(v)] },
+    ])
+}
+
+/// `0x5CA6B0` `Net.SendEvent_RemoveHqPdaBlip`: with both gates set, argument 1 is read as an integer (`value`); a
+/// failed read (`None`) makes the cfunc push nil and return 1 (`0x4B2A50`). A good read calls `0x6FC200` with `edx` = a
+/// 0x3C-byte record (`u32 0x13`, the value's low byte at +4, zeros after); the cfunc then pushes true.
+pub fn remove_hq_pda_blip(g: NetGates, value: Option<i32>) -> Option<Vec<EngineCall>> {
+    if g.b74 == 0 || g.b78 == 0 {
+        return Some(vec![]);
+    }
+    let mut record = vec![0u8; 0x3C];
+    record[..4].copy_from_slice(&0x13u32.to_le_bytes());
+    record[4] = value?.to_le_bytes()[0];
+    Some(vec![EngineCall { callee: 0x006F_C200, args: vec![CallArg::Bytes(record)] }])
+}
+
+/// What `0x5C9EF0` reads: the first integer, the optional name and the last integer.
+pub type PursuitArgs = (i32, Option<Vec<u8>>, i32);
+
+/// The arguments of `0x5C9EF0` as it reads them: argument 1 as an integer (`0x59F820`; `None` when the read fails),
+/// then argument 2 as a string (`0x59FA40`; the next integer is read from argument 3 only after a good string read,
+/// otherwise from argument 2), then an integer that is 0 when its read fails.
+pub fn read_pursuit_args(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> LuaResult<Option<PursuitArgs>> {
+    let Some(first) = read_int_arg(lua, args) else { return Ok(None) };
+    let rest: Vec<mercs2_luac::rt::Value> = args.iter().skip(1).cloned().collect();
+    let name = read_string_arg(lua, rest.first())?;
+    let skip = usize::from(name.is_some());
+    let last = read_int_arg(lua, &mercs2_luac::rt::MultiValue::from_vec(rest.into_iter().skip(skip).collect())).unwrap_or(0);
+    Ok(Some((first, name, last)))
+}
+
+/// `0x5C9EF0` `Net.SendEvent_PursuitMessage`: with both gates set and the arguments read (`read_pursuit_args`; `None`
+/// makes the cfunc push nil and return 1), it calls `0x6FC5C0` with `edx` = the name's characters (the empty string
+/// when its read failed), `esi` = a zeroed 0x3C-byte record and the stack words first, last; when `0x6FC5C0` answers
+/// non-zero (`accepted`) it calls `0x6B9F90` with the record. The cfunc then pushes true.
+pub fn pursuit_message(g: NetGates, parsed: Option<(i32, Option<&[u8]>, i32)>, accepted: bool) -> Option<Vec<EngineCall>> {
+    if g.b74 == 0 || g.b78 == 0 {
+        return Some(vec![]);
+    }
+    let (first, name, last) = parsed?;
+    let mut calls = vec![EngineCall {
+        callee: 0x006F_C5C0,
+        args: vec![
+            name_or_empty(name),
+            CallArg::Bytes(vec![0u8; 0x3C]),
+            CallArg::Word(u32::from_le_bytes(first.to_le_bytes())),
+            CallArg::Word(u32::from_le_bytes(last.to_le_bytes())),
+        ],
+    }];
+    if accepted {
+        calls.push(EngineCall { callee: 0x006B_9F90, args: vec![CallArg::Bytes(vec![0u8; 0x3C])] });
+    }
+    Some(calls)
+}
+
+/// `0x5CA900` `Net.SendEvent_RemovePmcPdaBlip`: with both gates set and the object word `[0x11761A0]` non-zero
+/// (`obj_present`), calls the method at slot `+0x14` of the member object at `obj + 0xEC18` (`0x4C9F80` in the memory
+/// dump) with `ecx` = the member and a zeroed 0x38-byte record on the stack; the cfunc then pushes true.
+pub fn remove_pmc_pda_blip(g: NetGates, obj_present: bool) -> Vec<EngineCall> {
+    if g.b74 != 0 && g.b78 != 0 && obj_present {
+        vec![EngineCall { callee: 0x004C_9F80, args: vec![CallArg::Member(0x0117_61A0, 0xEC18), CallArg::Bytes(vec![0u8; 0x38])] }]
+    } else {
+        vec![]
+    }
+}
+
+/// `0x5CAFF0` `Net.UnloadMissionSpiel`: with `[0xDFBD74]` and `[0xDFBD78]` both non-zero it reads argument 1 as a
+/// boolean (`flag`, `None` when the read fails, which counts as false) and, when the object word `[0x117618C]` is
+/// non-zero (`obj_present`), calls `0x6F64A0` with `eax` = the object word with `al` cleared (`0x5CB041`) and the
+/// stack words object, 0, flag; the cfunc then pushes true.
+pub fn unload_mission_spiel(g: NetGates, flag: Option<bool>, obj_present: bool) -> Vec<EngineCall> {
+    if g.b74 != 0 && g.b78 != 0 && obj_present {
+        vec![EngineCall {
+            callee: 0x006F_64A0,
+            args: vec![CallArg::LoadLowByteCleared(0x0117_618C), CallArg::Load(0x0117_618C), CallArg::Word(0), CallArg::LowByte(u8::from(flag.unwrap_or(false)))],
+        }]
+    } else {
+        vec![]
+    }
+}
+
+/// `0x5CB080` `Net.SetBriefingInterior`: with both gates set it reads argument 1 as a string (`name`) and, when the
+/// object word `[0x117618C]` is non-zero (`obj_present`), calls `0x6F6620` with `edx` = the characters (the empty
+/// string when the read failed) and the object word on the stack; the cfunc then pushes true.
+pub fn set_briefing_interior(g: NetGates, name: Option<&[u8]>, obj_present: bool) -> Vec<EngineCall> {
+    if g.b74 != 0 && g.b78 != 0 && obj_present {
+        vec![EngineCall { callee: 0x006F_6620, args: vec![name_or_empty(name), CallArg::Load(0x0117_618C)] }]
+    } else {
+        vec![]
+    }
+}
+
+/// `0x5CB880` `Net.SetTutorialMessage`: with both gates set it reads argument 1 as a string (`name`) and, when the
+/// object word `[0x11761A0]` is non-zero (`obj_present`), calls `0x700770` with `eax` = the characters (the empty
+/// string when the read failed) and the object word on the stack; the cfunc then pushes true.
+pub fn set_tutorial_message(g: NetGates, name: Option<&[u8]>, obj_present: bool) -> Vec<EngineCall> {
+    if g.b74 != 0 && g.b78 != 0 && obj_present {
+        vec![EngineCall { callee: 0x0070_0770, args: vec![name_or_empty(name), CallArg::Load(0x0117_61A0)] }]
+    } else {
+        vec![]
+    }
+}
+
 /// `0x5C7040`: the hash a `Net.SendEvent_*` cfunc gives a name argument. The Pandemic name hash (`0x824270`), unless
 /// the text is `0`, `x` or `X`, then eight hexadecimal digits of either case: then the digits' value
 /// (`0x5C7051..0x5C70xx`).
@@ -325,6 +566,9 @@ const PUSH_TRUE: &[(&str, u32, PushTrue)] = &[
     ("BeginLayerEventGroup", 0x005C90F0, begin_layer_event_group),
     ("EndLayerEventGroup", 0x005C9130, end_layer_event_group),
     ("ApplyCachedFactionRelations", 0x005C9210, |_| apply_cached_faction_relations()),
+    ("SendEvent_ForceClientTether", 0x005C9E80, force_client_tether),
+    ("SendEvent_JoinPOForceRequest", 0x005CB800, |g| join_po_force_request(g).0),
+    ("SendEvent_RemovePmcPdaBlip", 0x005CA900, |g| remove_pmc_pda_blip(g, true)),
 ];
 
 /// Say `[unported] 0x<callee>` for each engine call the first time it is made.
@@ -351,7 +595,7 @@ fn say_unported(calls: &[EngineCall], said: &std::cell::RefCell<Vec<u32>>) {
 ///   auto-hosts when these are set; `false` routes a normal boot to the shell / `LoadLevel` path.
 /// - `IsPlatformConnected`/`IsConnectedToInternet`/`IsMatchmakingInternet`/`IsOnlineConnected` →
 ///   `false`: no online/matchmaking session in an offline SP boot.
-/// - `IsReadyToTether` → `false`: co-op tether has no meaning without a second player.
+/// - `IsReadyToTether` → `true` (`0x5CB950` pushes true unless `[0xDFBD77]` is set; it is 0 in single player).
 /// - `HasPlayerUnlockedCode` → `false`: retail default until the player enters a promo/unlock code
 ///   (gates the extra wardrobe outfit in `wifpmcinterior.lua`).
 
@@ -417,11 +661,15 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // Offline platform/matchmaking getters — all false in an offline single-player boot.
     const OFFLINE_FALSE: &[&str] = &[
         "IsConnectedToInternet", "IsPlatformConnected", "IsMatchmakingInternet", "IsOnlineConnected",
-        "IsReadyToTether", "HasPlayerUnlockedCode",
+        "HasPlayerUnlockedCode",
     ];
     for &name in OFFLINE_FALSE {
         b.real(name, lua.create_function(|_, ()| Ok(false))?)?;
     }
+    // `0x5CB950`: with the single-player gates (`[0xDFBD77]` = 0) the cfunc pushes true.
+    b.real("IsReadyToTether", lua.create_function(|_, ()| {
+        Ok(matches!(is_ready_to_tether(NetGates::SINGLE_PLAYER, 0), CfuncReturn::Pushed(true)))
+    })?)?;
 
     // `0x5C9250` pushes true and does nothing else.
     for name in ["SendEvent_AddSupportItem", "SendEvent_RemoveSupportItem", "SendEvent_EnableHeroWeapons"] {
@@ -453,6 +701,75 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
         h.borrow_mut().net_event("GrantAchievement", sa);
         Ok(())
+    })?)?;
+
+    // Verbs that read an argument, call engine code behind a gate and push true. The object the call needs
+    // (`[0x117618C]`, `[0x11761A0]`) is taken as present.
+    let h = host.clone();
+    let said_unload = said.clone();
+    b.real("UnloadMissionSpiel", lua.create_function(move |_, args: mercs2_luac::rt::MultiValue| {
+        say_unported(&unload_mission_spiel(NetGates::SINGLE_PLAYER, read_bool_arg(args.iter().next()), true), &said_unload);
+        let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
+        h.borrow_mut().net_event("UnloadMissionSpiel", sa);
+        Ok(true)
+    })?)?;
+    let h = host.clone();
+    let said_interior = said.clone();
+    b.real("SetBriefingInterior", lua.create_function(move |lua, args: mercs2_luac::rt::MultiValue| {
+        let name = read_string_arg(lua, args.iter().next())?;
+        say_unported(&set_briefing_interior(NetGates::SINGLE_PLAYER, name.as_deref(), true), &said_interior);
+        let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
+        h.borrow_mut().net_event("SetBriefingInterior", sa);
+        Ok(true)
+    })?)?;
+    let h = host.clone();
+    let said_tutorial = said.clone();
+    b.real("SetTutorialMessage", lua.create_function(move |lua, args: mercs2_luac::rt::MultiValue| {
+        let name = read_string_arg(lua, args.iter().next())?;
+        say_unported(&set_tutorial_message(NetGates::SINGLE_PLAYER, name.as_deref(), true), &said_tutorial);
+        let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
+        h.borrow_mut().net_event("SetTutorialMessage", sa);
+        Ok(true)
+    })?)?;
+
+    // Verbs that read an integer: a failed read answers one nil (`0x4B2A50`), otherwise the calls are left out and true is pushed.
+    for (name, verb) in [
+        ("SendEvent_RemovePDAMission", remove_pda_mission as fn(NetGates, Option<i32>) -> Option<Vec<EngineCall>>),
+        ("SendEvent_RemoveHqPdaBlip", remove_hq_pda_blip),
+    ] {
+        let h = host.clone();
+        let said = said.clone();
+        b.real(name, lua.create_function(move |lua, args: mercs2_luac::rt::MultiValue| {
+            let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
+            let answer = match verb(NetGates::SINGLE_PLAYER, read_int_arg(lua, &args)) {
+                Some(calls) => {
+                    say_unported(&calls, &said);
+                    mercs2_luac::rt::Value::Boolean(true)
+                }
+                None => mercs2_luac::rt::Value::Nil,
+            };
+            h.borrow_mut().net_event(name, sa);
+            Ok(answer)
+        })?)?;
+    }
+
+    // `0x5C9EF0`: the arguments are read; `0x6FC5C0` (the answer that lets the message post) is another area's, so the
+    // post through `0x6B9F90` is left out.
+    let h = host.clone();
+    let said_pursuit = said.clone();
+    b.real("SendEvent_PursuitMessage", lua.create_function(move |lua, args: mercs2_luac::rt::MultiValue| {
+        let parsed = read_pursuit_args(lua, &args)?;
+        let view = parsed.as_ref().map(|(first, name, last)| (*first, name.as_deref(), *last));
+        let answer = match pursuit_message(NetGates::SINGLE_PLAYER, view, false) {
+            Some(calls) => {
+                say_unported(&calls, &said_pursuit);
+                mercs2_luac::rt::Value::Boolean(true)
+            }
+            None => mercs2_luac::rt::Value::Nil,
+        };
+        let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
+        h.borrow_mut().net_event("SendEvent_PursuitMessage", sa);
+        Ok(answer)
     })?)?;
 
     // Mission events, online dialogs, presence → recorded on `net_event`; nothing reads the log.
@@ -490,7 +807,7 @@ mod fn_vectors_i2_script_01 {
     const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
 
     /// Parse a vectors file and check it is for `function` and for the image above.
-    fn load(text: &str, function: &str) -> Vectors {
+    pub(super) fn load(text: &str, function: &str) -> Vectors {
         let v = Vectors::parse(text).expect("vectors file parses");
         assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
@@ -498,7 +815,7 @@ mod fn_vectors_i2_script_01 {
     }
 
     /// Every case must have returned.
-    fn all_returned(v: &Vectors) -> Vec<&Case> {
+    pub(super) fn all_returned(v: &Vectors) -> Vec<&Case> {
         let other = v.cases.iter().filter(|c| c.end != End::Returned).count();
         assert_eq!(other, 0, "every case must return");
         assert!(!v.cases.is_empty(), "the vectors file has cases");
@@ -506,12 +823,12 @@ mod fn_vectors_i2_script_01 {
     }
 
     /// The little-endian word at byte `off` of a captured block.
-    fn word_at(block: &[u8], off: usize) -> u32 {
+    pub(super) fn word_at(block: &[u8], off: usize) -> u32 {
         u32::from_le_bytes(block[off..off + 4].try_into().expect("a word is 4 bytes"))
     }
 
     /// One recorded call: the stub's address and, per argument, its word and the bytes behind it (if declared).
-    struct Recorded {
+    pub(super) struct Recorded {
         at: u32,
         words: Vec<u32>,
         bytes: Vec<Option<Vec<u8>>>,
@@ -542,7 +859,7 @@ mod fn_vectors_i2_script_01 {
 
     /// Decode the `calls` capture (`outputs[idx]`): `u32 count`, then per call `u32 stub index, u32 return address`
     /// and per argument its word followed by its bytes when the stub declares them.
-    fn calls(v: &Vectors, c: &Case, idx: usize) -> Vec<Recorded> {
+    pub(super) fn calls(v: &Vectors, c: &Case, idx: usize) -> Vec<Recorded> {
         let stubs = stubs(v);
         let b = &c.outputs[idx];
         let n = word_at(b, 0) as usize;
@@ -569,7 +886,7 @@ mod fn_vectors_i2_script_01 {
 
     /// The port's calls against the exe's recorded ones: the same callees in the same order with the same arguments.
     /// `loads` gives the word the spec poked at each global a `CallArg::Load` names.
-    fn same_calls(port: &[EngineCall], exe: &[Recorded], loads: &[(u32, u32)], case: u32) {
+    pub(super) fn same_calls(port: &[EngineCall], exe: &[Recorded], loads: &[(u32, u32)], case: u32) {
         assert_eq!(port.len(), exe.len(), "the number of engine calls, case {case}");
         for (p, e) in port.iter().zip(exe) {
             assert_eq!(p.callee, e.at, "the callee, case {case}");
@@ -582,6 +899,22 @@ mod fn_vectors_i2_script_01 {
                         assert_eq!(want, e.words[i], "loaded argument {i}, case {case}");
                     }
                     CallArg::Bytes(b) => assert_eq!(Some(b), e.bytes[i].as_ref(), "record bytes of argument {i}, case {case}"),
+                    CallArg::Member(g, _) => {
+                        // `loads` gives the marker the spec put in the member's second word; the stub captured 8 bytes at `this`.
+                        let want = loads.iter().find(|(a, _)| a == g).expect("the spec names this member's marker").1;
+                        let got = e.bytes[i].as_ref().expect("the stub captures the member's first words");
+                        assert_eq!(want, word_at(got, 4), "marker behind argument {i}, case {case}");
+                    }
+                    CallArg::LowByte(b) => assert_eq!(u32::from(*b), e.words[i] & 0xFF, "low byte of argument {i}, case {case}"),
+                    CallArg::LoadLowByteCleared(g) => {
+                        let want = loads.iter().find(|(a, _)| a == g).expect("the spec pokes this global").1 & 0xFFFF_FF00;
+                        assert_eq!(want, e.words[i], "loaded argument {i} with al cleared, case {case}");
+                    }
+                    CallArg::Text(t) => {
+                        let got = e.bytes[i].as_ref().expect("the stub captures the characters");
+                        let len = got.iter().position(|b| *b == 0).expect("the characters end within the capture");
+                        assert_eq!(t.as_slice(), &got[..len], "characters of argument {i}, case {case}");
+                    }
                 }
             }
         }
@@ -633,7 +966,7 @@ mod fn_vectors_i2_script_01 {
         fn teleport_hero(&mut self, _pos: [f32; 3]) {}
     }
 
-    fn bare_host() -> ScriptHost {
+    pub(super) fn bare_host() -> ScriptHost {
         let host: SharedHost = Rc::new(RefCell::new(NetHost { guids: Rc::default() }));
         let sh = ScriptHost::bare().expect("bare host");
         sh.register_engine_reported(host).expect("register engine");
@@ -644,7 +977,7 @@ mod fn_vectors_i2_script_01 {
     /// (LUA_TBOOLEAN). `l_in` is the input index of the lua_State block, `out_l` and `out_stk` the output indexes of
     /// its capture and the stack block's. The frame block `ci` is not compared: it is the C API's own call-frame
     /// bookkeeping, which the port's Lua VM does not keep.
-    fn pushed_true(c: &Case, l_in: usize, out_l: usize, out_stk: usize) {
+    pub(super) fn pushed_true(c: &Case, l_in: usize, out_l: usize, out_stk: usize) {
         let (l_in, l_out, stk) = (&c.inputs[l_in], &c.outputs[out_l], &c.outputs[out_stk]);
         assert_eq!(word_at(&c.outputs[0], 0), 1, "the exe returns 1, case {}", c.index);
         let top_in = word_at(l_in, 8);
@@ -654,7 +987,7 @@ mod fn_vectors_i2_script_01 {
     }
 
     /// The port's binding answers exactly one value, true.
-    fn binding_pushes_true(sh: &ScriptHost, call: &str) {
+    pub(super) fn binding_pushes_true(sh: &ScriptHost, call: &str) {
         let count: f64 = sh.eval(&format!("return select('#', {call})")).expect("eval");
         assert_eq!(count, 1.0, "{call} returns one value");
         let v: bool = sh.eval(&format!("return {call}")).expect("eval");
@@ -807,6 +1140,316 @@ mod fn_vectors_i2_script_01 {
             let s = &c.inputs[0];
             let text = &s[..s.iter().position(|b| *b == 0).expect("the text ends")];
             assert_eq!(name_or_hex_hash(text), word_at(&c.outputs[0], 0), "the result, case {}", c.index);
+        }
+    }
+}
+
+/// The lane script_c025's `Net` bindings against the exe's own bytes (same method as `fn_vectors_i2_script_01`, whose
+/// loader and call-recording helpers it reuses).
+#[cfg(test)]
+mod fn_vectors_script_c025 {
+    use mercs2_formats::fn_vectors::Case;
+
+    use super::fn_vectors_i2_script_01::{all_returned, bare_host, binding_pushes_true, calls, load, pushed_true, same_calls, word_at};
+    use super::*;
+
+    /// Checks the exe returned 1 and pushed the boolean `want`: the top moved by 8, value `want`, tag 1.
+    fn pushed_bool(c: &Case, l_in: usize, want: bool) {
+        let (l_in, l_out, stk) = (&c.inputs[l_in], &c.outputs[1], &c.outputs[2]);
+        assert_eq!(word_at(&c.outputs[0], 0), 1, "the exe returns 1, case {}", c.index);
+        assert_eq!(word_at(l_out, 8), word_at(l_in, 8) + 8, "one value pushed, case {}", c.index);
+        assert_eq!(word_at(stk, 0x40), u32::from(want), "the boolean, case {}", c.index);
+        assert_eq!(word_at(stk, 0x44), 1, "LUA_TBOOLEAN tag, case {}", c.index);
+    }
+
+    /// `0x005CACC0` (`Net.IsMatchmakingInternet`, `Net.IsOnlineEnabled`): `[0xDFBD74] != 0 && [0x17C0BC8] == 1`.
+    #[test]
+    fn fn_005cacc0_online_matchmaking() {
+        let v = load(include_str!("../../tests/fn_vectors/005cacc0.vec"), "0x005cacc0");
+        for c in all_returned(&v) {
+            // inputs: gate, mode, L, ci, stk.
+            pushed_bool(c, 2, online_matchmaking(c.inputs[0][0], word_at(&c.inputs[1], 0)));
+        }
+    }
+
+    /// `0x005CAD10` (`Net.IsPlatformConnected`, `Net.IsConnectedToInternet`, `Net.IsOnlineConnected`): `[0x17C0BBF] != 0`.
+    #[test]
+    fn fn_005cad10_online_platform_flag() {
+        let v = load(include_str!("../../tests/fn_vectors/005cad10.vec"), "0x005cad10");
+        for c in all_returned(&v) {
+            // inputs: flag, L, ci, stk.
+            pushed_bool(c, 1, online_platform_flag(c.inputs[0][0]));
+        }
+    }
+
+    /// `0x005CB6B0` `Net.HasPlayerUnlockedCode`.
+    #[test]
+    fn fn_005cb6b0_has_player_unlocked_code() {
+        let v = load(include_str!("../../tests/fn_vectors/005cb6b0.vec"), "0x005cb6b0");
+        for c in all_returned(&v) {
+            // inputs: gate, online, code, L, ci, stk.
+            pushed_bool(c, 3, has_player_unlocked_code(c.inputs[0][0], c.inputs[1][0], c.inputs[2][0]));
+        }
+    }
+
+    /// `0x005CB950` `Net.IsReadyToTether`: the pushed true, or the count with nothing pushed.
+    #[test]
+    fn fn_005cb950_is_ready_to_tether() {
+        let v = load(include_str!("../../tests/fn_vectors/005cb950.vec"), "0x005cb950");
+        let sh = bare_host();
+        binding_pushes_true(&sh, "Net.IsReadyToTether()");
+        for c in all_returned(&v) {
+            // inputs: gate (74 at 0, 77 at 3), slot, obj, L, ci, stk.
+            let g = NetGates { b74: c.inputs[0][0], b77: c.inputs[0][3], b78: 0 };
+            match is_ready_to_tether(g, c.inputs[2][TETHER_READY_FLAG_OFFSET]) {
+                CfuncReturn::Pushed(b) => pushed_bool(c, 3, b),
+                CfuncReturn::Count(n) => {
+                    assert_eq!(word_at(&c.outputs[0], 0), n, "the result count, case {}", c.index);
+                    assert_eq!(word_at(&c.outputs[1], 8), word_at(&c.inputs[3], 8), "nothing pushed, case {}", c.index);
+                }
+            }
+        }
+    }
+
+    /// `0x005CB900` `Net.DoneReloadingLayers`: clears two bytes of the object at `[0x1176164]`; pushes true.
+    #[test]
+    fn fn_005cb900_done_reloading_layers() {
+        let v = load(include_str!("../../tests/fn_vectors/005cb900.vec"), "0x005cb900");
+        for c in all_returned(&v) {
+            // inputs: gate, slot, obj, L, ci, stk. outputs: eax, L, stk, obj.
+            pushed_true(c, 3, 1, 2);
+            let mut obj = c.inputs[2].clone();
+            done_reloading_layers(NetGates { b74: 0, b77: 0, b78: c.inputs[0][0] }, &mut obj);
+            assert_eq!(obj, c.outputs[3], "the object after the call, case {}", c.index);
+        }
+    }
+
+    /// `0x005C9E80` `Net.SendEvent_ForceClientTether`: calls `0x6B9F90` with the 0x3C-byte record; pushes true.
+    #[test]
+    fn fn_005c9e80_force_client_tether() {
+        let v = load(include_str!("../../tests/fn_vectors/005c9e80.vec"), "0x005c9e80");
+        let sh = bare_host();
+        binding_pushes_true(&sh, "Net.SendEvent_ForceClientTether()");
+        for c in all_returned(&v) {
+            // inputs: gate, L, ci, stk. outputs: eax, L, stk, calls.
+            pushed_true(c, 1, 1, 2);
+            let g = NetGates { b74: c.inputs[0][0], b77: 0, b78: 0 };
+            same_calls(&force_client_tether(g), &calls(&v, c, 3), &[], c.index);
+        }
+    }
+
+    /// The argument-1 TValue a vectors case put on the stack (`{value word, tag word}` at the stack block's start) as
+    /// a Lua value: nil, a boolean, or a number for the tags these vectors use for "something else".
+    fn arg_value(stk: &[u8]) -> mercs2_luac::rt::Value {
+        match word_at(stk, 4) {
+            0 => mercs2_luac::rt::Value::Nil,
+            1 => mercs2_luac::rt::Value::Boolean(word_at(stk, 0) != 0),
+            _ => mercs2_luac::rt::Value::Number(0.0),
+        }
+    }
+
+    /// The characters of the string a case's string TValue names (tag 4, characters at +0x10 of the string object
+    /// block `s`), or `None` for any other tag.
+    fn arg_string(stk: &[u8], s: &[u8]) -> Option<Vec<u8>> {
+        (word_at(stk, 4) == 4).then(|| {
+            let chars = &s[0x10..];
+            chars[..chars.iter().position(|b| *b == 0).expect("the string ends")].to_vec()
+        })
+    }
+
+    /// The integer a case's argument-1 TValue reads as through the port's `read_int_arg`: a number (tag 3) is the float
+    /// in the value word; nil (tag 0) and every other tag (a boolean stands for them) fail.
+    fn int_read(sh: &crate::ScriptHost, stk: &[u8]) -> Option<i32> {
+        let v = match word_at(stk, 4) {
+            3 => mercs2_luac::rt::Value::Number(f32::from_bits(word_at(stk, 0))),
+            0 => mercs2_luac::rt::Value::Nil,
+            _ => mercs2_luac::rt::Value::Boolean(true),
+        };
+        read_int_arg(sh.lua(), &mercs2_luac::rt::MultiValue::from_vec(vec![v]))
+    }
+
+    /// The exe pushed one nil and returned 1 (`0x4B2A50`): the top moved by 8 and the slot's tag is 0.
+    fn pushed_nil(c: &Case, l_in: usize) {
+        assert_eq!(word_at(&c.outputs[0], 0), 1, "the exe returns 1, case {}", c.index);
+        assert_eq!(word_at(&c.outputs[1], 8), word_at(&c.inputs[l_in], 8) + 8, "one value pushed, case {}", c.index);
+        assert_eq!(word_at(&c.outputs[2], 0x44), 0, "LUA_TNIL tag, case {}", c.index);
+    }
+
+    /// `0x005CA3F0` `Net.SendEvent_RemovePDAMission`: the integer argument and the calls to `0x700B10`, `0x700CC0`.
+    #[test]
+    fn fn_005ca3f0_remove_pda_mission() {
+        let v = load(include_str!("../../tests/fn_vectors/005ca3f0.vec"), "0x005ca3f0");
+        let sh = bare_host();
+        binding_pushes_true(&sh, "Net.SendEvent_RemovePDAMission(3)");
+        for c in all_returned(&v) {
+            // inputs: gate, L, ci, stk. outputs: eax, L, stk, calls. The spec pokes 0x01234560 at [0x11761A0].
+            let g = NetGates { b74: c.inputs[0][0], b77: 0, b78: c.inputs[0][4] };
+            match remove_pda_mission(g, int_read(&sh, &c.inputs[3])) {
+                Some(port) => {
+                    pushed_true(c, 1, 1, 2);
+                    same_calls(&port, &calls(&v, c, 3), &[(0x0117_61A0, 0x0123_4560)], c.index);
+                }
+                None => {
+                    pushed_nil(c, 1);
+                    assert!(calls(&v, c, 3).is_empty(), "no call after a failed read, case {}", c.index);
+                }
+            }
+        }
+    }
+
+    /// `0x005CA6B0` `Net.SendEvent_RemoveHqPdaBlip`: the integer argument and the call to `0x6FC200`.
+    #[test]
+    fn fn_005ca6b0_remove_hq_pda_blip() {
+        let v = load(include_str!("../../tests/fn_vectors/005ca6b0.vec"), "0x005ca6b0");
+        let sh = bare_host();
+        binding_pushes_true(&sh, "Net.SendEvent_RemoveHqPdaBlip(3)");
+        for c in all_returned(&v) {
+            // inputs: gate, L, ci, stk. outputs: eax, L, stk, calls.
+            let g = NetGates { b74: c.inputs[0][0], b77: 0, b78: c.inputs[0][4] };
+            match remove_hq_pda_blip(g, int_read(&sh, &c.inputs[3])) {
+                Some(port) => {
+                    pushed_true(c, 1, 1, 2);
+                    same_calls(&port, &calls(&v, c, 3), &[], c.index);
+                }
+                None => {
+                    pushed_nil(c, 1);
+                    assert!(calls(&v, c, 3).is_empty(), "no call after a failed read, case {}", c.index);
+                }
+            }
+        }
+    }
+
+    /// The three argument TValues of `0x5C9EF0`'s vectors (`{value, tag}` at 0, 8 and 16 of the stack block; the string
+    /// object block `s` for tag 4) as Lua values: a number is the float in the value word, nil and a boolean stand for
+    /// tags 0 and 1, and every other tag (a light userdata, which no reader here takes) as a boolean.
+    fn pursuit_values(sh: &crate::ScriptHost, stk: &[u8], s: &[u8]) -> mercs2_luac::rt::MultiValue {
+        use mercs2_luac::rt::Value;
+        let mut out = Vec::new();
+        for i in 0..3 {
+            let (word, tag) = (word_at(stk, i * 8), word_at(stk, i * 8 + 4));
+            out.push(match tag {
+                0 => Value::Nil,
+                3 => Value::Number(f32::from_bits(word)),
+                4 => Value::String(sh.lua().create_string(arg_string(&stk[i * 8..], s).expect("a string tag")).expect("string")),
+                _ => Value::Boolean(true),
+            });
+        }
+        mercs2_luac::rt::MultiValue::from_vec(out)
+    }
+
+    /// `0x005C9EF0` `Net.SendEvent_PursuitMessage` against both vectors files: `0x6FC5C0` answering non-zero (the
+    /// message posts through `0x6B9F90`) and zero.
+    #[test]
+    fn fn_005c9ef0_pursuit_message() {
+        let sh = bare_host();
+        binding_pushes_true(&sh, "Net.SendEvent_PursuitMessage(1, 'x', 2)");
+        for (text, accepted) in [(include_str!("../../tests/fn_vectors/005c9ef0.vec"), true), (include_str!("../../tests/fn_vectors/005c9ef0_no.vec"), false)] {
+            let v = load(text, "0x005c9ef0");
+            for c in all_returned(&v) {
+                // inputs: gate (74 at 0, 78 at 4), L, ci, stk, s. outputs: eax, L, stk, calls.
+                let g = NetGates { b74: c.inputs[0][0], b77: 0, b78: c.inputs[0][4] };
+                let parsed = read_pursuit_args(sh.lua(), &pursuit_values(&sh, &c.inputs[3], &c.inputs[4])).expect("read");
+                let view = parsed.as_ref().map(|(first, name, last)| (*first, name.as_deref(), *last));
+                match pursuit_message(g, view, accepted) {
+                    Some(port) => {
+                        pushed_true(c, 1, 1, 2);
+                        same_calls(&port, &calls(&v, c, 3), &[], c.index);
+                    }
+                    None => {
+                        pushed_nil(c, 1);
+                        assert!(calls(&v, c, 3).is_empty(), "no call after a failed read, case {}", c.index);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `0x005CA900` `Net.SendEvent_RemovePmcPdaBlip`: the virtual call on the member object of `[0x11761A0]`; pushes true.
+    #[test]
+    fn fn_005ca900_remove_pmc_pda_blip() {
+        let v = load(include_str!("../../tests/fn_vectors/005ca900.vec"), "0x005ca900");
+        let sh = bare_host();
+        binding_pushes_true(&sh, "Net.SendEvent_RemovePmcPdaBlip()");
+        for c in all_returned(&v) {
+            // inputs: gate, slot, obj, vt, L, ci, stk. outputs: eax, L, stk, calls. The member's marker is the word at +0xEC1C.
+            pushed_true(c, 4, 1, 2);
+            let g = NetGates { b74: c.inputs[0][0], b77: 0, b78: c.inputs[0][4] };
+            let marker = word_at(&c.inputs[2], 0xEC1C);
+            same_calls(&remove_pmc_pda_blip(g, true), &calls(&v, c, 3), &[(0x0117_61A0, marker)], c.index);
+        }
+    }
+
+    /// `0x005CA900`, the branch with `[0x11761A0]` zero: no call, true pushed.
+    #[test]
+    fn fn_005ca900_remove_pmc_pda_blip_null_object() {
+        let v = load(include_str!("../../tests/fn_vectors/005ca900_null.vec"), "0x005ca900");
+        for c in all_returned(&v) {
+            // inputs: gate, L, ci, stk.
+            pushed_true(c, 1, 1, 2);
+            let g = NetGates { b74: c.inputs[0][0], b77: 0, b78: c.inputs[0][4] };
+            same_calls(&remove_pmc_pda_blip(g, false), &calls(&v, c, 3), &[], c.index);
+        }
+    }
+
+    /// `0x005CAFF0` `Net.UnloadMissionSpiel`: the boolean argument and the call to `0x6F64A0`; pushes true.
+    #[test]
+    fn fn_005caff0_unload_mission_spiel() {
+        let v = load(include_str!("../../tests/fn_vectors/005caff0.vec"), "0x005caff0");
+        let sh = bare_host();
+        binding_pushes_true(&sh, "Net.UnloadMissionSpiel(true)");
+        for c in all_returned(&v) {
+            // inputs: gate (74 at 0, 78 at 4), slot, L, ci, stk. outputs: eax, L, stk, calls.
+            pushed_true(c, 2, 1, 2);
+            let g = NetGates { b74: c.inputs[0][0], b77: 0, b78: c.inputs[0][4] };
+            let slot = word_at(&c.inputs[1], 0);
+            let flag = read_bool_arg(Some(&arg_value(&c.inputs[4])));
+            same_calls(&unload_mission_spiel(g, flag, slot != 0), &calls(&v, c, 3), &[(0x0117_618C, slot)], c.index);
+        }
+    }
+
+    /// `0x005CB080` `Net.SetBriefingInterior`: the string argument and the call to `0x6F6620`; pushes true.
+    #[test]
+    fn fn_005cb080_set_briefing_interior() {
+        let v = load(include_str!("../../tests/fn_vectors/005cb080.vec"), "0x005cb080");
+        let sh = bare_host();
+        binding_pushes_true(&sh, "Net.SetBriefingInterior('x')");
+        for c in all_returned(&v) {
+            // inputs: gate, slot, L, ci, stk, s. outputs: eax, L, stk, calls.
+            pushed_true(c, 2, 1, 2);
+            let g = NetGates { b74: c.inputs[0][0], b77: 0, b78: c.inputs[0][4] };
+            let slot = word_at(&c.inputs[1], 0);
+            let name = arg_string(&c.inputs[4], &c.inputs[5]);
+            same_calls(&set_briefing_interior(g, name.as_deref(), slot != 0), &calls(&v, c, 3), &[(0x0117_618C, slot)], c.index);
+        }
+    }
+
+    /// `0x005CB880` `Net.SetTutorialMessage`: the string argument and the call to `0x700770`; pushes true.
+    #[test]
+    fn fn_005cb880_set_tutorial_message() {
+        let v = load(include_str!("../../tests/fn_vectors/005cb880.vec"), "0x005cb880");
+        let sh = bare_host();
+        binding_pushes_true(&sh, "Net.SetTutorialMessage('x')");
+        for c in all_returned(&v) {
+            pushed_true(c, 2, 1, 2);
+            let g = NetGates { b74: c.inputs[0][0], b77: 0, b78: c.inputs[0][4] };
+            let slot = word_at(&c.inputs[1], 0);
+            let name = arg_string(&c.inputs[4], &c.inputs[5]);
+            same_calls(&set_tutorial_message(g, name.as_deref(), slot != 0), &calls(&v, c, 3), &[(0x0117_61A0, slot)], c.index);
+        }
+    }
+
+    /// `0x005CB800` `Net.SendEvent_JoinPOForceRequest`: with both gates calls `0x6C2930` and pushes true, else false.
+    #[test]
+    fn fn_005cb800_join_po_force_request() {
+        let v = load(include_str!("../../tests/fn_vectors/005cb800.vec"), "0x005cb800");
+        let sh = bare_host();
+        binding_pushes_true(&sh, "Net.SendEvent_JoinPOForceRequest()");
+        for c in all_returned(&v) {
+            // inputs: gate (74 at 0, 78 at 4), L, ci, stk. The spec pokes the word 0x01234560 at [0x1176158].
+            let g = NetGates { b74: c.inputs[0][0], b77: 0, b78: c.inputs[0][4] };
+            let (port_calls, pushed) = join_po_force_request(g);
+            pushed_bool(c, 1, pushed);
+            same_calls(&port_calls, &calls(&v, c, 3), &[(0x0117_6158, 0x0123_4560)], c.index);
         }
     }
 }
