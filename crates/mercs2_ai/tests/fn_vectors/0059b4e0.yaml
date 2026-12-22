@@ -1,0 +1,115 @@
+# 0x59B4E0: `Reactor::alarm`. `eax` = the actor's index, `[esp+4]` = the flag (its low byte is tested); pops nothing (`ret`).
+# Reads the table [0x00ED9C80 + 4*eax], the actor's +0x68 (the AI record), its container at +0x7C (slot count), +0x84 (values),
+# +0x88 (keys), +0x8C (what a miss answers), hashes "Flee" (0x824270), probes (0x8242B0). A behaviour found (non-null) gets its byte +0x70
+# set to 1; a flag whose low byte is not 0 sets [0x01175E74] = [0x01175E6C] + [0xB9C174] (10.0).
+# Layout: f0 and f1 are the behaviours (inout arguments after the flag, which the function does not read); every actor's container has 8
+# slots; "Flee" (0x991FC6B1) is at slot 1 (its home slot, hash mod 8) of the keys, whose value points to f0 and whose miss answer is f1.
+# Captures the cooldown word and the two behaviours after the call.
+# Branches: found / collision (a foreign key in the home slot, "Flee" in the next) / a miss answering f1 / a miss answering null / a found
+# value of null; flag 0, 1, 2, 0x100 (low byte 0).
+function: 0x0059B4E0
+name: fn_0059b4e0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: index, kind: int, reg: eax, min: 0, max: 1, edges: bounded, default: 0}
+  - {name: flag, kind: int, min: 0, max: 2, edges: bounded, default: 1}
+  - name: f0
+    kind: inout
+    size: 0x80
+    fields:
+      - {name: at_70, offset: 0x70, kind: int, default: 0x11223344}
+      - {name: at_74, offset: 0x74, kind: int, default: 0x55667788}
+  - name: f1
+    kind: inout
+    size: 0x80
+    fields:
+      - {name: at_70, offset: 0x70, kind: int, default: 0x0A0B0C0D}
+      - {name: at_74, offset: 0x74, kind: int, default: 0x0E0F1011}
+  - name: clock
+    kind: global
+    address: 0x01175E6C
+    size: 4
+    fields: [{name: v, offset: 0, kind: f32, min: 0, max: 100, default: 5.0}]
+  - name: cooldown
+    kind: global
+    address: 0x01175E74
+    size: 4
+    fields: [{name: v, offset: 0, kind: f32, min: 0, max: 100, default: 99.0}]
+  - name: count
+    kind: global
+    address: 0x01175E7C
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, min: 2, max: 2, default: 2}]
+  - name: table
+    kind: global
+    address: 0x00ED9C80
+    size: 8
+    fields:
+      - {name: p0, offset: 0, kind: ptr, to: a0}
+      - {name: p1, offset: 4, kind: ptr, to: a1}
+  - name: a0
+    kind: heap
+    size: 0x98
+    fields: [{name: child, offset: 0x68, kind: ptr, to: c0}]
+  - name: a1
+    kind: heap
+    size: 0x98
+    fields: [{name: child, offset: 0x68, kind: ptr, to: c1}]
+  - name: c0
+    kind: heap
+    size: 0x90
+    fields:
+      - {name: slots, offset: 0x7C, kind: int, min: 8, max: 8, default: 8}
+      - {name: values, offset: 0x84, kind: ptr, to: v0}
+      - {name: keys, offset: 0x88, kind: ptr, to: k0}
+      - {name: miss, offset: 0x8C, kind: int, default: 0x0E000280}
+  - name: c1
+    kind: heap
+    size: 0x90
+    fields:
+      - {name: slots, offset: 0x7C, kind: int, min: 8, max: 8, default: 8}
+      - {name: values, offset: 0x84, kind: ptr, to: v1}
+      - {name: keys, offset: 0x88, kind: ptr, to: k1}
+      - {name: miss, offset: 0x8C, kind: int, default: 0x0E000280}
+  - name: k0
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: s1, offset: 4, kind: int, default: -1725413711}
+      - {name: s2, offset: 8, kind: int, default: 0}
+  - name: k1
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: s1, offset: 4, kind: int, default: -1725413711}
+      - {name: s2, offset: 8, kind: int, default: 0}
+  - name: v0
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: p1, offset: 4, kind: int, default: 0x0E000100}
+      - {name: p2, offset: 8, kind: int, default: 0x0E000280}
+  - name: v1
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: p1, offset: 4, kind: int, default: 0x0E000100}
+      - {name: p2, offset: 8, kind: int, default: 0x0E000280}
+capture: ["mem:0x01175E74:4", "out:f0", "out:f1"]
+cases:
+  - {}
+  - {flag: 0}
+  - {flag: 2}
+  - {flag: 0x100}
+  - {index: 1}
+  - {index: 1, flag: 0}
+  - {index: 1, k1: {s1: 0x12345678, s2: 0x991FC6B1}}
+  - {index: 0, k0: {s1: 0}}
+  - {index: 0, k0: {s1: 0}, c0: {miss: 0}}
+  - {index: 0, k0: {s1: 0}, c0: {miss: 0}, flag: 0}
+  - {index: 0, v0: {p1: 0}}
+  - {index: 0, v0: {p1: 0}, flag: 0}
+  - {index: 0, clock: {v: 0.0}, cooldown: {v: 0.0}}
+  - {index: 0, clock: {v: 12.5}, cooldown: {v: 3.0}}
