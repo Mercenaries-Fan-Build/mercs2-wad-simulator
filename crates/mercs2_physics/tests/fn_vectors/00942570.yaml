@@ -1,0 +1,61 @@
+name: the epa polytope's visibility test, 0x942570 (epa.rs Poly::visible, the horizon walk's per-face test)
+function: 0x00942570
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+# fpu_cw: 0x027F, the main thread's word (memory game-thread-fpu-modes-and-rosetta-fsqrt). The port's ld/st model is the
+#   53-bit word: each product and sum is taken in f64 and stored once as f32. The Pimp worker's word 0x007F rounds each
+#   x87 operation to 24 bits and gives other last bits on rows of this function (handover). The thread that runs the
+#   EPA is not yet established: main must decide.
+# Reads: ecx = the face (thiscall). [esp+4] = v, a vertex record's pointer (its m lanes x, y, z at +0, +4, +8). [esp+8] =
+#   the polytope's tol (the dword the function reads at [poly+0]). [esp+0xC] = &minv (the dword at [minv+0]). The face
+#   fields read: n (+0, +4, +8 = the unit normal's x, y, z) and [face+0x10] = the first vertex record's pointer (`v0`).
+#   v0 is read through that pointer (its m lanes at +0, +4, +8).
+# Writes: the difference w = v − v0 (f32 per lane, `fsub`); dist = (n.y·w.y + n.x·w.x) + n.z·w.z (x87, the sum and the
+#   products as the code orders them: 0x9425A4..0x9425BF). Then:
+#   - dist > tol (`fcomp`, 0x9425C9): if minv > dist, minv := dist (0x9425D4..0x9425DD); code 1;
+#   - else: t9 = dist + 1e-7 (double, `0x9425E1`); if tol < t9, tol := f32(t9) (0x9425E9..0x9425F2); code 2;
+#   - then code 4 if minv <= tol (0x94260A, `fcompp`), else the code above. Eax = the code.
+#   The tol and minv writes go to the two dwords above and nothing else. The face is not written.
+# Branches, reached by case: code 1 (visible, minv lowered), code 2 with tol raised and not raised (both reached by the edge
+#   values and the draws), code 4 (minv <= tol after the test). The "minv" argument is a separate buffer, not the
+#   polytope's +4: the function writes only through the pointer, and its tol and minv writes are disjoint, so the buffers
+#   give the same bits as the object does in 0x942630 (horizon, which passes &minv = poly+4).
+# Stack: [esp+4..+0xC] are the three arguments above; the fourth stack argument (v0's buffer) is not read from the stack:
+#   the harness's pops of 12 matches RET 0xC, so the extra argument is left for the caller, as the exe's caller does.
+args:
+  - name: face
+    kind: this
+    size: 0x50
+    fill: 0x5A
+    fields:
+      - {name: n_x, offset: 0x00, kind: f32, min: -1, max: 1}
+      - {name: n_y, offset: 0x04, kind: f32, min: -1, max: 1}
+      - {name: n_z, offset: 0x08, kind: f32, min: -1, max: 1}
+      - {name: v0, offset: 0x10, kind: ptr, to: v0rec}
+  - name: v
+    kind: in
+    size: 0x40
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -1000, max: 1000}
+      - {name: y, offset: 4, kind: f32, min: -1000, max: 1000}
+      - {name: z, offset: 8, kind: f32, min: -1000, max: 1000}
+  - name: poly
+    kind: inout
+    size: 8
+    fields:
+      - {name: tol, offset: 0, kind: f32, min: -1, max: 1}
+  - name: minv
+    kind: inout
+    size: 4
+    fields:
+      - {name: minv, offset: 0, kind: f32, min: -1000, max: 1000}
+  - name: v0rec
+    kind: in
+    size: 0x40
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -1000, max: 1000}
+      - {name: y, offset: 4, kind: f32, min: -1000, max: 1000}
+      - {name: z, offset: 8, kind: f32, min: -1000, max: 1000}
+capture: [eax, "out:poly", "out:minv"]
+generate: {seed: 17, count: 300, edges: true}
