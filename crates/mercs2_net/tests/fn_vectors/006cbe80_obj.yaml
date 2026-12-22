@@ -1,0 +1,25 @@
+name: network manager lobby clear selection, 0x6CBE80, 0x609940 answers a pointer (Session::lobby_clear_selection)
+function: 0x006cbe80
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = manager + 0x18 (this), one unused stack word (ret 4). Writes the byte this+0x1A4 (manager +0x1BC) = 0; then
+#   0x609940([0x1175FB0]) (stdcall, one word) answers a pointer p, here the constant 0x14D8000 (the image page g_obj sits in): when
+#   p != 0 and [p+0x1E8] == 3 it calls 0x61C550 with esi = p, edi = 0xBCFE38 and three zero stack words (popped by the callee).
+# Branches: [p+0x1E8] == 3 and not (this file); p == 0 (006cbe80_nil.yaml).
+stubs:
+  - {name: world, convention: stdcall, args: [{name: w}], returns: 0x014D8000, at: 0x00609940}
+  - {name: sel, convention: stdcall, args: [{name: a}, {name: b}, {name: c}, {name: s, reg: esi}, {name: e, reg: edi}], returns: 0, at: 0x0061C550}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF240, max: 0x014CF240, default: 0x014CF240}
+  - {name: arg, kind: int}
+  - {name: g_m2, kind: global, address: 0x014CF3E0, size: 0x10, fill: 0xAA}
+  - {name: g_world, kind: global, address: 0x01175FB0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x1234}]}
+  - {name: g_obj, kind: global, address: 0x014D81E8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 5, edges: bounded, default: 3}]}
+capture: ["mem:0x014CF3E0:0x10", calls]
+cases:
+  - {}
+  - {g_obj: {v: 2}}
+  - {g_obj: {v: 4}}
+  - {g_world: {v: 0}}
+generate: {seed: 523, count: 10, edges: true}
