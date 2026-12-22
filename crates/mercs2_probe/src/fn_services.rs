@@ -87,7 +87,9 @@
 //! A write to any page that outlives a case is undone when the case ends, whoever made it: the guest's own write (hooks over the whole
 //! mapped extent of the image, of each library and of each dump range, not only its declared `[address, address+size)`, and over the
 //! stub pages) and the write of a model (`memset`, the `Interlocked*` family, the allocator entries, `SetLastError`, `TlsSetValue`: all
-//! through [`keep_pages`]). SecuROM slot bodies are the exception by design: a slot is resolved once per spec and stays resolved.
+//! through [`keep_pages`]). Not covered: SecuROM slot bodies (a slot is resolved once per spec and stays resolved, by design), the
+//! thread block pages (rewritten whole at the start of every case), and the stack, of which a case clears only the window from 16 KiB
+//! below the stack pointer up (locals deeper than that are not cleared).
 //!
 //! # The thread block
 //!
