@@ -183,10 +183,41 @@ impl Live {
     }
 
     /// `FUN_0061C440`, after a load and after a restart.
-    fn setup(&mut self) -> Result<(), String> {
+    fn setup(&mut self, language: usize) -> Result<(), String> {
         // Retail makes these before the first advance as well, while `SHELL.gfx` defines neither yet.
-        self.invoke("confirmButtonReversed", &[Value::Bool(false)])?;
-        self.invoke("setTerritory", &[Value::Str("EN".into())])
+        self.invoke("confirmButtonReversed", &[Value::Bool(confirm_button_reversed(PLATFORM))])?;
+        self.invoke("setTerritory", &[Value::Str(territory(language).into())])
+    }
+}
+
+/// `[0x00D1E50C]`: the platform id, 6 in the exe's data and written 6 by `0x4F6A48`, the one write to it.
+const PLATFORM: u32 = 6;
+
+/// `FUN_0061C440` (`0x61C45F`): `confirmButtonReversed` is `[0xD1E50C] == 8`, the platform, not the language.
+pub fn confirm_button_reversed(platform: u32) -> bool {
+    platform == 8
+}
+
+/// `FUN_0061C440`'s `switch` on `*[0x1176018]`, the language index (`0xCF281C`'s order): `setTerritory`'s string
+/// from the table at `0xBBC794`, `SP IT FR GR` for 1..=4, `RU` for 8 and `EN` for every other index.
+pub fn territory(language: usize) -> &'static str {
+    match language {
+        1 => "SP",
+        2 => "IT",
+        3 => "FR",
+        4 => "GR",
+        8 => "RU",
+        _ => "EN",
+    }
+}
+
+/// `FUN_0060E9C0`: the base font file by language index: `fonts_ru` for 8 (Franklin Gothic Medium, hash
+/// `0xAD3108BF`), `fonts_enext` for every other (Gunplay, `0x6C2B27D6`).
+pub fn font_movie(language: usize) -> &'static str {
+    if language == 8 {
+        "fonts_ru"
+    } else {
+        "fonts_enext"
     }
 }
 
@@ -270,6 +301,8 @@ pub struct FlashDraw {
 /// Every live Flash widget, and what their movies read.
 pub struct FlashStage {
     assets: WadImages,
+    /// The language's index in the exe's table (`*[0x1176018]`, `0xCF281C`).
+    language: usize,
     fonts: Rc<FontLib>,
     strings: Rc<HashMap<u32, String>>,
     defs: HashMap<String, Rc<MovieDef>>,
@@ -358,10 +391,13 @@ impl FlashStage {
     }
 
     fn with_assets(mut assets: WadImages, language: &str) -> Result<FlashStage, String> {
+        let index = crate::startup_config::LANGUAGES
+            .iter()
+            .position(|l| l.eq_ignore_ascii_case(language))
+            .ok_or_else(|| format!("{language:?} is not one of the exe's languages (0xCF281C)"))?;
         let strings = Rc::new(assets.strings(language)?);
-        let font = if language == "russian" { "fonts_ru" } else { "fonts_enext" };
-        let fonts = Rc::new(FontLib::from_movie(&read_movie(&mut assets, font)?)?);
-        Ok(FlashStage { assets, fonts, strings, defs: HashMap::new(), movies: BTreeMap::new(), commands: Vec::new(), messages: Vec::new(), cues: HashMap::new(), pending_operation: None, placed: BTreeMap::new(), minimaps: BTreeMap::new(), turns: BTreeMap::new() })
+        let fonts = Rc::new(FontLib::from_movie(&read_movie(&mut assets, font_movie(index))?)?);
+        Ok(FlashStage { assets, language: index, fonts, strings, defs: HashMap::new(), movies: BTreeMap::new(), commands: Vec::new(), messages: Vec::new(), cues: HashMap::new(), pending_operation: None, placed: BTreeMap::new(), minimaps: BTreeMap::new(), turns: BTreeMap::new() })
     }
 
     /// `FUN_00620280`'s sends to the movie of each Minimap widget: the first movie child of its parent
@@ -558,7 +594,7 @@ impl FlashStage {
     fn open_live(&mut self, host: &Host, script: &Rc<ScriptHost>, widget: u64, file: &str) -> Result<Live, String> {
         let mut live = self.open_movie(file)?;
         live.player.fscommand_hook = Some(fscommand_hook(host, script, &self.strings, widget, is_shell_movie(file)));
-        live.setup()?;
+        live.setup(self.language)?;
         Ok(live)
     }
 
@@ -797,7 +833,7 @@ impl FlashStage {
     /// Open the engine's loading screen from this stage's WADs, with its fonts and strings.
     pub fn loading_screen(&mut self) -> Result<LoadingScreen, String> {
         let mut live = self.open_movie(LoadingScreen::MOVIE)?;
-        live.setup()?;
+        live.setup(self.language)?;
         Ok(LoadingScreen { live, speed: LOADING_FAST, closed: false })
     }
 }
@@ -853,5 +889,26 @@ mod tests {
         assert_eq!(axis_of(5), None, "only the pad and the stick hold an axis");
         assert_eq!(AXIS_KEYS[axis_of(2).unwrap().0][1], key_of(2));
         assert_eq!(AXIS_KEYS[axis_of(9).unwrap().0][0], key_of(9));
+    }
+
+    /// `FUN_0061C440`: the bytes at `0xBBC794..0xBBC7AB` are `SP IT FR GR RU EN` (read), picked by the
+    /// language index 1, 2, 3, 4, 8 and the rest; the confirm button is swapped only on platform 8.
+    #[test]
+    fn the_territory_and_the_confirm_button_follow_the_exe() {
+        let by_name = |name: &str| crate::startup_config::LANGUAGES.iter().position(|l| *l == name).map(territory);
+        assert_eq!(
+            ["english", "spanish", "italian", "french", "german", "japanese", "english_uk", "allcaps", "russian"].map(|n| by_name(n).unwrap()),
+            ["EN", "SP", "IT", "FR", "GR", "EN", "EN", "EN", "RU"]
+        );
+        assert_eq!(territory(9), "EN");
+        assert!(!confirm_button_reversed(PLATFORM));
+        assert!(confirm_button_reversed(8));
+    }
+
+    /// `FUN_0060E9C0`: index 8 reads `fonts_ru`, every other `fonts_enext`.
+    #[test]
+    fn the_font_movie_follows_the_language_index() {
+        assert_eq!(font_movie(8), "fonts_ru");
+        assert!((0..8).all(|i| font_movie(i) == "fonts_enext"));
     }
 }
