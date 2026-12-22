@@ -8,6 +8,8 @@
 //! ([`SkeletonMap::between`]) is INFERRED from the capture, whose two mappers it reproduces entry for entry (the test
 //! below); `FUN_0087DDA0` itself is not read to the end.
 
+use crate::graph::BonePose;
+use crate::pose::{inv_length, ld, qs_set_mul, HkaPose, qs_transform_position, quat_set_mul, quat_shortest_rotation, st};
 use mercs2_core::glam::{Quat, Vec3};
 
 /// `pandemic_hash_m2("Bone_Root")`'s place in every lookup of `0x43E4F0` and `0x43F6D0`: the bone whose local transform is the
@@ -196,6 +198,190 @@ impl SkeletonMap {
             };
         }
         out
+    }
+}
+
+/// The skeleton `hkaSkeletonMapper +0xC` points at, as `0x87C560`, `0x87B7D0` and `0x87B9B0` read it: the parent indices
+/// (skeleton `+4`), the bones' lock bytes (the record each `+0xC` pointer reaches, `+4`) and the reference poses (`+0x14`,
+/// `0x30` bytes a bone). The bone count is the length of the three.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapperSkeleton {
+    pub parents: Vec<i16>,
+    pub locked: Vec<bool>,
+    pub reference: Vec<BonePose>,
+}
+
+/// One `hkaSkeletonMapper::SimpleMapping` (`0x40` bytes): `+0` the source bone, `+2` the target bone, `+0x10` the offset
+/// transform.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SimpleMapping {
+    pub from: u16,
+    pub to: u16,
+    pub offset: BonePose,
+}
+
+/// One `hkaSkeletonMapper::ChainMapping` (`0x70` bytes): `+0` / `+2` the chain's first and last source bones, `+4` / `+6` its
+/// first and last target bones, `+0x10` the offset of the first and `+0x40` the offset of the last.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChainMapping {
+    pub start_from: u16,
+    pub end_from: u16,
+    pub start_to: u16,
+    pub end_to: u16,
+    pub start_offset: BonePose,
+    pub end_offset: BonePose,
+}
+
+/// The mapper `0x87C560` reads (`hkaSkeletonMapper`): `+0xC` the target skeleton, `+0x10` / `+0x14` the simple mappings,
+/// `+0x1C` / `+0x20` the chain mappings, `+0x28` / `+0x2C` the unmapped bones and `+0x34` the byte that lets the unmapped
+/// bones run.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkeletonMapper {
+    pub target: MapperSkeleton,
+    pub simple: Vec<SimpleMapping>,
+    pub chains: Vec<ChainMapping>,
+    pub unmapped: Vec<u16>,
+    pub run_unmapped: bool,
+}
+
+fn bone<T: Copy>(of: &[T], index: usize, what: &str) -> Result<T, String> {
+    of.get(index).copied().ok_or_else(|| format!("0x87C560: {what} {index} of {}", of.len()))
+}
+
+fn slot<'a>(of: &'a mut [BonePose], index: usize, what: &str) -> Result<&'a mut BonePose, String> {
+    let len = of.len();
+    of.get_mut(index).ok_or_else(|| format!("0x87C560: {what} {index} of {len}"))
+}
+
+/// `0x87BBA5` (through the thunk `0x52808D`): the bones from `start` to `end` along the parents, and whether the walk met
+/// `start`. From `end` (when its index as a signed short is above 0) the walk takes each bone until it reaches `start` or
+/// a bone whose index is not above 0, each put at the front of the array; `start` is put at the front last, whether or
+/// not the walk met it; the flag is that the last bone reached is not negative.
+pub fn bone_chain_87bba5(parents: &[i16], start: u16, end: u16) -> Result<(Vec<u16>, bool), String> {
+    let mut reached = end;
+    let mut walked = Vec::new();
+    if (end as i16) > 0 {
+        loop {
+            if reached == start {
+                break;
+            }
+            walked.push(reached);
+            let parent = *parents.get((reached as i16) as usize).ok_or_else(|| format!("0x87BBA5: bone {reached} of {}", parents.len()))?;
+            reached = parent as u16;
+            if (reached as i16) <= 0 {
+                break;
+            }
+        }
+    }
+    let mut run = vec![start];
+    run.extend(walked.iter().rev());
+    Ok((run, (reached as i16) >= 0))
+}
+
+/// The direction `0x87C560` takes between two points: each of the four lanes `a - b` stored as a float.
+fn lane_differences(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [0, 1, 2, 3].map(|l| st(ld(a[l]) - ld(b[l])))
+}
+
+/// `0x87CCEF..0x87CD8E`, `0x87CDD1..0x87CE7F`: the direction scaled to unit length, every lane multiplied by
+/// `1 / sqrt(x² + y² + z²)` (the sum `(x² + y²) + z²` stored as a float), 0 when the sum is 0.
+fn unit_direction(d: [f32; 4]) -> [f32; 4] {
+    let n = st((ld(d[0]) * ld(d[0]) + ld(d[1]) * ld(d[1])) + ld(d[2]) * ld(d[2]));
+    let f = inv_length(n);
+    d.map(|v| st(ld(f) * ld(v)))
+}
+
+impl SkeletonMapper {
+    /// `0x87B7D0` (mapPose mode 1) and `0x87B9B0` (mode 2): for every locked bone of the target skeleton the model-space
+    /// translation, four lanes: a root bone takes the translation `at` gives; any other bone takes `parent.t + rotate(parent.q, t)`
+    /// of the parent's record in `out` (the compose of `0x8783B0`, translation lanes only). Mode 1 reads the
+    /// translations from the skeleton's reference poses, mode 2 from `locals`.
+    fn lock_translations(&self, from_locals: Option<&[BonePose]>, out: &mut [BonePose]) -> Result<(), String> {
+        for b in 0..self.target.locked.len() {
+            if !self.target.locked[b] {
+                continue;
+            }
+            let t = match from_locals {
+                Some(locals) => bone(locals, b, "local")?.translation,
+                None => bone(&self.target.reference, b, "reference bone")?.translation,
+            };
+            let translation = match usize::try_from(bone(&self.target.parents, b, "parent")?) {
+                Ok(p) => {
+                    let parent = bone(out, p, "output bone")?;
+                    qs_set_mul(&parent, &BonePose { translation: t, rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 4] }).translation
+                }
+                Err(_) => t,
+            };
+            slot(out, b, "output bone")?.translation = translation;
+        }
+        Ok(())
+    }
+
+    /// `0x87C560(mapper, source, locals, out, mode)` (mapPose): the target pose `out` from the source model pose and the
+    /// target's local records. The simple mappings first (`out[to] = source[from] * offset`, [`qs_set_mul`]); then for each
+    /// chain its first bone the same way; the end point `tip` (the end bone's local translation carried up the run's inner
+    /// bones by their locals, last by the first bone's own transform, `0x88EC30`) and the goal point (the translation of
+    /// `source[end_from]` times `end_offset`), each less the first bone's translation and scaled to unit length; the first
+    /// bone's rotation turned by `0x87C1C0` between the two (`0x423F80(turn, rotation)`, not normalised); and every bone after
+    /// the first down to the last composed on its parent's record with its local. Then, when `run_unmapped` is set, each unmapped bone: a root
+    /// copies its local, any other is its parent's record times its local. Last, mode 1 runs `0x87B7D0`, mode 2
+    /// `0x87B9B0`, any other mode nothing. The profiler markers (`0x87C560`'s TLS and RDTSC records) do not touch the
+    /// result. Records the exe would read beside an array are errors here.
+    pub fn map_pose(&self, source: &[BonePose], locals: &[BonePose], out: &mut [BonePose], mode: i32) -> Result<(), String> {
+        for e in &self.simple {
+            let placed = qs_set_mul(&bone(source, usize::from(e.from), "source bone")?, &e.offset);
+            *slot(out, usize::from(e.to), "output bone")? = placed;
+        }
+        for c in &self.chains {
+            let (start, end) = (usize::from(c.start_to), usize::from(c.end_to));
+            let first = qs_set_mul(&bone(source, usize::from(c.start_from), "source bone")?, &c.start_offset);
+            *slot(out, start, "output bone")? = first;
+            let goal = qs_set_mul(&bone(source, usize::from(c.end_from), "source bone")?, &c.end_offset).translation;
+            let (run, _) = bone_chain_87bba5(&self.target.parents, c.start_to, c.end_to)?;
+            let mut tip = bone(locals, end, "local")?.translation;
+            for i in (1..run.len().saturating_sub(1)).rev() {
+                tip = qs_transform_position(&bone(locals, usize::from(run[i]), "local")?, tip);
+            }
+            tip = qs_transform_position(&first, tip);
+            let from = unit_direction(lane_differences(tip, first.translation));
+            let to = unit_direction(lane_differences(goal, first.translation));
+            let turned = quat_set_mul(quat_shortest_rotation(from, to), first.rotation);
+            slot(out, start, "output bone")?.rotation = turned;
+            for k in 1..run.len().saturating_sub(1) {
+                let (b, p) = (usize::from(run[k]), usize::from(run[k - 1]));
+                let placed = qs_set_mul(&bone(out, p, "output bone")?, &bone(locals, b, "local")?);
+                *slot(out, b, "output bone")? = placed;
+            }
+        }
+        if self.run_unmapped {
+            for &b in &self.unmapped {
+                let b = usize::from(b);
+                let local = bone(locals, b, "local")?;
+                let placed = match usize::try_from(bone(&self.target.parents, b, "parent")?) {
+                    Ok(p) => qs_set_mul(&bone(out, p, "output bone")?, &local),
+                    Err(_) => local,
+                };
+                *slot(out, b, "output bone")? = placed;
+            }
+        }
+        match mode {
+            1 => self.lock_translations(None, out),
+            2 => self.lock_translations(Some(locals), out),
+            _ => Ok(()),
+        }
+    }
+
+    /// `0x87D4C0(mapper, source, target, mode)`: mapPose over two `hkaPose`s. The source's model records are brought up to
+    /// date (`0x879550`, `0x878AE0`), the target's local records are brought up to date from its model records (`0x879540`,
+    /// `0x878640`), the target's model records are brought up to date and handed out for writing (`0x878D80`: `0x878AE0`
+    /// then `0x878290`), and [`SkeletonMapper::map_pose`] maps the source's model records, with the target's local records,
+    /// onto the target's model records.
+    pub fn map_poses(&self, source: &mut HkaPose, target: &mut HkaPose, mode: i32) -> Result<(), String> {
+        source.sync_model_space();
+        target.bring_all_local_up_to_date()?;
+        target.sync_model_space();
+        target.access_all_model_space();
+        self.map_pose(&source.model, &target.local, &mut target.model, mode)
     }
 }
 
