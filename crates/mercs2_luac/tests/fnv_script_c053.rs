@@ -579,6 +579,17 @@ fn vendored_ci_overflow() -> (u32, String, String) {
     (a[0].parse().expect("a count"), a[1].clone(), b[1].clone())
 }
 
+/// A second runaway recursion on the same state after the first overflow was caught: `restore_stack_limit` (ldo.c:70) has
+/// cut `size_ci` from 32768 back to `LUAI_MAXCALLS` (20000), so this run starts from the row `size_ci == 20000` and its
+/// doubling (to 40000) is the "stack overflow" of `growCI`. Returns the depth reached and the message.
+fn vendored_ci_overflow_from_restored_limit() -> (u32, String) {
+    let r = run_chunk(
+        c"local n = 0 local function f() n = n + 1 return 1 + f() end pcall(f) n = 0 local ok, msg = pcall(f) return n, msg",
+        2,
+    );
+    (r[0].parse().expect("a count"), r[1].clone())
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum GrowEvent {
     Normal,
@@ -615,9 +626,18 @@ fn fn_00868240_growci_limit() {
     assert_eq!(err, "error in error handling");
     let chain_first_over = (3..).map(|k| 8i64 << k).find(|s| 2 * s > limit).expect("a size");
     assert_eq!(chain_first_over, overflow_size, "the size whose doubling passes the limit is the one the runaway recursion overflows at");
+    let (restored_depth, restored_message) = vendored_ci_overflow_from_restored_limit();
+    assert!(restored_message.ends_with("stack overflow"), "{restored_message}");
+    assert!(
+        (16385..=limit as u32).contains(&restored_depth),
+        "the second recursion started at size_ci == {limit} and overflowed without a throw: {restored_depth}"
+    );
     let n = compare(&v, &[], |c| {
         let size = word_at(&c.inputs[0], 0x30) as i32 as i64;
-        let want = if size > limit {
+        let want = if size == limit {
+            // measured on the vendored VM (restored limit), not derived
+            GrowEvent::Overflow("stack overflow".into())
+        } else if size > limit {
             GrowEvent::Throw(LUA_ERRERR as u32)
         } else if 2 * size > limit {
             GrowEvent::Overflow("stack overflow".into())
