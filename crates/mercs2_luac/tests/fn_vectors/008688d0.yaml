@@ -1,0 +1,58 @@
+# FUN_008688D0 (pc-v10, 0x8688D0..0x868948): `luaD_call` (ldo.c). Convention (PROVEN, disassembly): cdecl, stack [esp+4] = L,
+# [esp+8] = func, [esp+0xC] = nResults; `ret` pops 0; no result (void).
+# Body: L->nCcalls (+0x34, u16) += 1; if the new value >= 200 (`cmp ax,0xc8; jc`): == 200 calls luaG_runerror(L, 0xBE99D8
+# "C stack overflow") (0x85EF30), else if >= 225 (`cmp ax,0xe1; jc`) calls luaD_throw(L, 5) (0x868010) (0x868907 pops 8 either way
+# and the code goes on, because both are stubs here: the real ones never return). Then luaD_precall (0x868610: ECX = L, EAX = func,
+# stack nResults, pops by the caller) and, when it returned 0 (PCRLUA), luaV_execute(L, 1) (0x866910). Then nCcalls -= 1 and, when
+# G->totalbytes (+0x44) >= G->GCthreshold (+0x40) (unsigned, `jc` skips), luaC_step(L) (0x86B260).
+# All four callees are recording stubs. Reads: L+0x34, L+0x10 (G), G+0x40, G+0x44. Writes: L+0x34 (captured).
+# Cases (0-based): nCcalls before the call n0 -> n0+1 after: below 200 (0, 1, 198), exactly 200 (n0 199), 201..224 (200, 223), 225
+# and above (224, 225, 226, 230), the u16 wrap (0xFFFF -> 0). GC: totalbytes < / == / > threshold (cases with n0 0).
+function: 0x008688d0
+name: fn_008688d0
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: runerror, convention: cdecl, args: [{name: L}, {name: fmt, bytes: 16}], returns: 0, at: 0x0085ef30}
+  - {name: throw, convention: cdecl, args: [{name: L}, {name: code}], returns: 0, at: 0x00868010}
+  - name: precall
+    convention: cdecl
+    args: [{name: nresults}, {name: L, reg: ecx}, {name: func, reg: eax}]
+    returns: 0
+    at: 0x00868610
+  - {name: execute, convention: cdecl, args: [{name: L}, {name: nexec}], returns: 0, at: 0x00866910}
+  - {name: step, convention: cdecl, args: [{name: L}], returns: 0, at: 0x0086b260}
+args:
+  - name: L
+    kind: inout
+    size: 0x80
+    fields:
+      - {name: g, offset: 0x10, kind: ptr, to: g}
+      - {name: ncc, offset: 0x34, kind: u16, default: 0, edges: none}
+  - {name: func, kind: int, default: 0x5000, edges: none}
+  - {name: nres, kind: int, default: 1, edges: none}
+  - name: g
+    kind: in
+    size: 0x80
+    fields:
+      - {name: thr, offset: 0x40, kind: int, default: 100, edges: none}
+      - {name: tot, offset: 0x44, kind: int, default: 0, edges: none}
+capture: [calls, "out:L"]
+cases:
+  - {L: {ncc: 0}}
+  - {L: {ncc: 1}}
+  - {L: {ncc: 198}}
+  - {L: {ncc: 199}}
+  - {L: {ncc: 200}}
+  - {L: {ncc: 223}}
+  - {L: {ncc: 224}}
+  - {L: {ncc: 225}}
+  - {L: {ncc: 226}}
+  - {L: {ncc: 230}}
+  - {L: {ncc: 0xFFFF}}
+  - {L: {ncc: 0}, g: {thr: 100, tot: 99}}
+  - {L: {ncc: 0}, g: {thr: 100, tot: 100}}
+  - {L: {ncc: 0}, g: {thr: 100, tot: 101}}
+  - {L: {ncc: 0}, g: {thr: "0x80000000", tot: "0x7fffffff"}}
+  - {L: {ncc: 0}, g: {thr: "0x7fffffff", tot: "0x80000000"}}
+  - {L: {ncc: 0}, func: "0x1234", nres: -1}
