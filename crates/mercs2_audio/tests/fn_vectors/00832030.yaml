@@ -1,0 +1,124 @@
+name: make the sound buffer and find the card's EAX version, EAX 5 found (FUN_00832030)
+function: 0x00832030
+convention: stdcall
+pops: 0
+fpu_cw: 0x027F
+# Entry: eax = the audio system object (MOV ESI,EAX at 0x832036), no stack argument, plain RET. Returns AL.
+# Reads: [obj+0x370] the IDirectSound (its vtable slot 0xC CreateSoundBuffer), [obj+0x201], and for the sample rate (0x8305D0,
+#   called at 0x83206F) [obj+0x200], [+0x20C], [+0x202], [+0x215], [+0x210]; [obj+0x215] at 0x8323E5. The buffer fields
+#   [+0x37C], [+0x380], [+0x384] (each the object whose vtable slot 0 is QueryInterface) and [+0x388] (the property set) hold
+#   the exe pointers the spec presets: the stubs do not write the out parameters, so the values stay.
+# Writes: the WAVEFORMATEX and DSBUFFERDESC on the stack (the format's 18 bytes are copied to 0x019FAD80 by the code poked at
+#   0x019FAC80, which then jumps to the recording stub), [obj+0x204] the version (5, 4, 3, 2 or -1), [obj+0x209] (>= 3),
+#   [obj+0x202] and [obj+0x208] (>= 2), [obj+0x20A] (>= 4); the fill functions write the rest as their specs say.
+# Calls: CreateSoundBuffer (slot 0xC, stdcall: this, desc, ppbuf, outer), QueryInterface (slot 0, stdcall: this, iid, ppv) three times,
+#   0x831FE0 (eax = obj, stack: guid, prop; ret 8; true when the support bits are 3), 0x831F60 (hr check, ESI = obj), the
+#   fill function of the version (0x832A80 / 0x832710 / 0x8325A0 / 0x832470, run as the exe has them: their callees are the
+#   stubs below), 0x832E10 (teardown, eax = obj), 0x832FC0 (the effect GUID lookup, as in 0x832A80's spec).
+# Stubs: 0x831FE0 answers true on all 16 queries (versions 2..5 all supported); 0x831F60 answers true.
+# Branches here: ds null; [+0x201] zero; create ok; the three QueryInterface; version 5 (Set of property 8 true); [+0x215] zero
+#   (the teardown path: AL = [+0x202]) and non-zero (the fill dispatch); the sample rate: the four-byte chain and [+0x210].
+poke:
+  - {address: 0x019FAC00, bytes: "578b7c241c8b4c2420c1e902ff0508ad9f01a108ad9f01c1e010030504ad9f01890783c70405010101014975f38b542424a100ad9f0189025fe9d253800b"}
+  - {address: 0x019FAC80, bytes: "8b4424088b40108b08890d80ad9f018b4804890d84ad9f018b4808890d88ad9f018b480c890d8cad9f01668b481066890d90ad9f01e96653800b"}
+stubs:
+  - name: ps_set
+    convention: stdcall
+    args: [{name: this}, {name: guid, bytes: 16}, {name: prop}, {name: inst}, {name: instlen}, {name: data, bytes: 0x70}, {name: len}]
+    returns: 0
+  - name: ps_get
+    convention: stdcall
+    args: [{name: this}, {name: guid, bytes: 16}, {name: prop}, {name: inst}, {name: instlen}, {name: data}, {name: len}, {name: retlen}]
+    returns: 0
+  - name: create_buffer
+    convention: stdcall
+    args: [{name: this}, {name: desc, bytes: 0x24}, {name: ppbuf}, {name: outer}]
+    returns: 0
+  - name: query_interface
+    convention: stdcall
+    args: [{name: this}, {name: iid, bytes: 16}, {name: ppv}]
+    returns: 0
+  - name: query_support
+    convention: stdcall
+    at: 0x00831FE0
+    args: [{name: obj, reg: eax}, {name: guid, bytes: 16}, {name: prop}]
+    returns: 1
+  - name: hr_ok
+    convention: stdcall
+    at: 0x00831F60
+    args: [{name: hr}, {name: obj, reg: esi}]
+    returns: 1
+  - name: effect_guid
+    convention: stdcall
+    at: 0x00832FC0
+    args: [{name: obj, reg: eax}, {name: out}, {name: key, bytes: 16}]
+    returns: [0x019FAD40, 0x019FAD50]
+  - name: teardown
+    convention: stdcall
+    at: 0x00832E10
+    args: [{name: obj, reg: eax}]
+    returns: 0
+args:
+  - name: self
+    kind: inout
+    reg: eax
+    size: 0x440
+    fill: 0xA5
+    fields:
+      - {name: b200, offset: 0x200, kind: u8, min: 0, max: 1, edges: bounded, default: 1}
+      - {name: b201, offset: 0x201, kind: u8, min: 0, max: 1, edges: bounded, default: 1}
+      - {name: b202, offset: 0x202, kind: u8, min: 0, max: 1, edges: bounded, default: 1}
+      - {name: b20c, offset: 0x20C, kind: u8, min: 0, max: 1, edges: bounded, default: 1}
+      - {name: i210, offset: 0x210, kind: int, min: -1, max: 2, edges: bounded, default: 0}
+      - {name: b215, offset: 0x215, kind: u8, min: 0, max: 1, edges: bounded, default: 1}
+      - {name: preset0, offset: 0x74, kind: int, min: 0, max: 25, edges: bounded, default: 3}
+      - {name: ds, offset: 0x370, kind: ptr, to: dsobj}
+      - {name: h37c, offset: 0x37C, kind: ptr, to: buf1}
+      - {name: h380, offset: 0x380, kind: ptr, to: buf2}
+      - {name: h384, offset: 0x384, kind: ptr, to: buf3}
+      - {name: ps, offset: 0x388, kind: ptr, to: psobj}
+  - {name: dsobj, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtds}]}
+  - name: vtds
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: create, offset: 0xC, kind: int, min: 0x019FAC80, max: 0x019FAC80, edges: none, default: 0x019FAC80}
+  - {name: buf1, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtqi}]}
+  - {name: buf2, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtqi}]}
+  - {name: buf3, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtqi}]}
+  - {name: vtqi, kind: heap, size: 0x10, fields: [{name: qi, offset: 0, kind: stub, to: query_interface}]}
+  - {name: psobj, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}]}
+  - name: vtab
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: get, offset: 0xC, kind: int, min: 0x019FAC00, max: 0x019FAC00, edges: none, default: 0x019FAC00}
+      - {name: set, offset: 0x10, kind: stub, to: ps_set}
+  - name: g
+    kind: global
+    address: 0x019FAD00
+    size: 0x10
+    fields:
+      - {name: retlen, offset: 0, kind: int, min: 0, max: 0x80, edges: bounded, default: 0x70}
+      - {name: pattern, offset: 4, kind: int, edges: none}
+      - {name: calls, offset: 8, kind: int, min: 0, max: 0, default: 0}
+  - {name: gsrc1, kind: global, address: 0x019FAD40, size: 16}
+  - {name: gsrc2, kind: global, address: 0x019FAD50, size: 16}
+capture: [eax, "out:self", "mem:0x00CF1330:4576", "mem:0x019FAD80:18", calls]
+cases:
+  # the dispatch with the fill (b215 = 1) and the teardown path (b215 = 0); gsrc1 and gsrc2 are the lookups' GUIDs
+  - {gsrc1: "112233445566778899aabbccddeeff00", gsrc2: "ffeeddccbbaa99887766554433221100"}
+  - {self: {b215: 0}, gsrc1: "112233445566778899aabbccddeeff00", gsrc2: "ffeeddccbbaa99887766554433221100"}
+  # ds null; b201 zero
+  - {self: {ds: 0}}
+  - {self: {b201: 0}}
+  # the sample rate: all four bytes set; each one clear; i210 >= 1 with the chain broken; i210 = 0 and -1
+  - {self: {b200: 1, b20c: 1, b202: 1, b215: 1, i210: 0}, gsrc1: "112233445566778899aabbccddeeff00", gsrc2: "00000000000000000000000000000000"}
+  - {self: {b200: 0, b20c: 1, b202: 1, b215: 1, i210: 0}, gsrc1: "00000000000000000000000000000000", gsrc2: "00000000000000000000000000000000"}
+  - {self: {b200: 1, b20c: 0, b202: 1, b215: 1, i210: 0}, gsrc1: "00000000000000000000000000000000", gsrc2: "00000000000000000000000000000000"}
+  - {self: {b200: 1, b20c: 1, b202: 0, b215: 1, i210: 0}, gsrc1: "00000000000000000000000000000000", gsrc2: "00000000000000000000000000000000"}
+  - {self: {b200: 1, b20c: 1, b202: 1, b215: 0, i210: 0}}
+  - {self: {b200: 0, i210: 1, b215: 0}}
+  - {self: {b200: 0, i210: 2, b215: 0}}
+  - {self: {b200: 0, i210: -1, b215: 0}}
+generate: {seed: 83203, count: 0, edges: false}
