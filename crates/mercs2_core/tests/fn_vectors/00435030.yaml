@@ -11,3 +11,12 @@ args:
   - {name: out, kind: out, size: 16, reg: esi}
 capture: ["out:out"]
 generate: {seed: 13, count: 200, edges: true}
+# Explicit cases at the threshold (the exe's `comiss xmm1,xmm0; jbe` takes the normalise arm for eps <= s and for an unordered s):
+# x = 0x3C23D709 gives s = 0x38D1B714 (under eps: (0,0,0,1)); x = 0x3C23D70A gives s = 0x38D1B717 (exactly eps: normalised);
+# x = 0x3C23D70B gives s = 0x38D1B719 (over eps: normalised). y, z, w stay at the default 0.
+cases:
+  - {q: {x: "0x3C23D709"}}
+  - {q: {x: "0x3C23D70A"}}
+  - {q: {x: "0x3C23D70B"}}
+  - {q: {w: "0x3C23D70A"}}
+  - {q: {z: "0xBC23D70A"}}
