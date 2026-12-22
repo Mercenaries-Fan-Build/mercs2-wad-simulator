@@ -7,7 +7,7 @@
 //! `mercs2_probe fn-vectors tests/fn_vectors/<va>.yaml --image <mercs2_unpacked.exe> --dump <mid-mission dump> --out <va>.vec`).
 //!
 //! The object-block functions run on the live instance of the mid-mission dump (object `0x21CAB2C0`, first word
-//! `0x00BAD188`); the window is `object+0x6C0A0 .. object+0x6C260`.
+//! `0x00BAD188`); each spec's window starts at the first field its function writes (stated in the spec).
 
 mod support {
     use mercs2_formats::fn_vectors::{Case, End, Vectors};
@@ -15,7 +15,7 @@ mod support {
     /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
     pub const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
 
-    /// Object offset of the first byte of the window the specs capture.
+    /// Object offset of the first byte of the window the object-block specs `0x4AE660` and `0x4B04F0` capture.
     pub const WIN: usize = 0x6C0A0;
 
     /// Parse a vectors file and check it is for `function` and for the image above.
@@ -67,9 +67,9 @@ use mercs2_engine::pg_scaleform::{
 };
 use support::{bytes, is_snan, load, nan_row_output, returned, words, WIN};
 
-/// The words of window offset `object_off` (an object offset), `n` of them.
-fn win_words(window: &[u8], object_off: usize, n: usize) -> Vec<u32> {
-    let at = object_off - WIN;
+/// The words at object offset `object_off`, `n` of them, in a window that starts at object offset `base`.
+fn win_words(window: &[u8], base: usize, object_off: usize, n: usize) -> Vec<u32> {
+    let at = object_off - base;
     words(&window[at..at + 4 * n])
 }
 
@@ -205,9 +205,9 @@ fn fn_004ae660_append_vertices() {
         g.append_vertices(&verts);
         let flat: Vec<u32> = g.vertex_buf.iter().flatten().copied().collect();
         assert_eq!(bytes(&flat), c.outputs[0], "case {} vertex buffer", c.index);
-        let w = win_words(&c.outputs[1], 0x6C0B0, 1);
+        let w = win_words(&c.outputs[1], WIN, 0x6C0B0, 1);
         assert_eq!(g.vertex_count, w[0], "case {} count", c.index);
-        let m = win_words(&c.outputs[1], 0x6C0B8, 1);
+        let m = win_words(&c.outputs[1], WIN, 0x6C0B8, 1);
         assert_eq!(g.vertex_mark, m[0], "case {} mark", c.index);
     }
 }
@@ -227,7 +227,7 @@ fn compare_words(case: u32, got: &[u32], want: &[u32], snan: bool, skip: &[usize
 
 /// The record at `object_off` after the call against the port's record.
 fn compare_record(c: &mercs2_formats::fn_vectors::Case, window: &[u8], object_off: usize, got: &DrawCommand, snan: bool, skip: &[usize]) {
-    compare_words(c.index, &got.words[..0x1C], &win_words(window, object_off, 0x1C), snan, skip);
+    compare_words(c.index, &got.words[..0x1C], &win_words(window, object_off, object_off, 0x1C), snan, skip);
 }
 
 fn bind_of(w: &[u32]) -> TextureBind {
@@ -346,7 +346,7 @@ fn fn_004af5a0_set_matrix_a() {
         let snan = src.iter().any(|w| is_snan(*w));
         let mut g = PgScaleform::default();
         g.set_matrix_a(&[src[0], src[1], src[2], src[3], src[4], src[5]]);
-        let want = win_words(&c.outputs[0], 0x6C1EC, 6);
+        let want = win_words(&c.outputs[0], 0x6C1EC, 0x6C1EC, 6);
         for (i, (g, w)) in g.matrix_a.iter().zip(&want).enumerate() {
             assert_eq!(nan_row_output(snan, *g), nan_row_output(snan, *w), "case {} word {i}", c.index);
         }
@@ -364,7 +364,7 @@ fn fn_004af5e0_set_user_matrix() {
         let snan = src.iter().any(|w| is_snan(*w));
         let mut g = PgScaleform::default();
         g.set_user_matrix(&[src[0], src[1], src[2], src[3], src[4], src[5]]);
-        let want = win_words(&c.outputs[0], 0x6C1BC, 6);
+        let want = win_words(&c.outputs[0], 0x6C1BC, 0x6C1BC, 6);
         for (i, (g, w)) in g.user_matrix.iter().zip(&want).enumerate() {
             assert_eq!(nan_row_output(snan, *g), nan_row_output(snan, *w), "case {} word {i}", c.index);
         }
@@ -383,7 +383,7 @@ fn fn_004af620_set_matrix_b() {
         let mut a = [0u32; 8];
         a.copy_from_slice(&src[..8]);
         g.set_matrix_b(&a);
-        assert_eq!(g.matrix_b.to_vec(), win_words(&c.outputs[0], 0x6C204, 8), "case {}", c.index);
+        assert_eq!(g.matrix_b.to_vec(), win_words(&c.outputs[0], 0x6C204, 0x6C204, 8), "case {}", c.index);
     }
 }
 
@@ -403,7 +403,7 @@ fn fn_004b04f0_read_stats() {
         if has_out {
             assert_eq!(bytes(&[out.a, out.b, out.c]), c.outputs[0], "case {} out", c.index);
         }
-        assert_eq!(vec![g.stats.a, g.stats.b, g.stats.c], win_words(&c.outputs[1], 0x6C224, 3), "case {} counters", c.index);
+        assert_eq!(vec![g.stats.a, g.stats.b, g.stats.c], win_words(&c.outputs[1], WIN, 0x6C224, 3), "case {} counters", c.index);
     }
 }
 
