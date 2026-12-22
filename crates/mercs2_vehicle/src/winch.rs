@@ -117,6 +117,24 @@ pub struct Rebuild {
     pub inertia_mass: f32,
 }
 
+/// A cable link's body as `0x445F30` reads it: the three axis rows (`+0xE0`, `+0xF0`, `+0x100`, x y z each) and its place
+/// (`+0x110`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinkFrame {
+    pub axes: [[f32; 3]; 3],
+    pub place: [f32; 3],
+}
+
+/// A winch's cable record `{+0 count, +4 points}` (`+0x208` and 8 further bytes of the owner): the cable's points as
+/// [`Winch::snapshot`] (`0x445F30`) lists them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CableSnapshot {
+    /// `+0`: the points in use.
+    pub count: u32,
+    /// `+4`: the block, `max_segments + 1` points long once allocated.
+    pub points: Vec<[f32; 3]>,
+}
+
 /// The world the winch owner's cable is in (the engine's Havok world).
 pub trait WinchCable {
     /// `0x432740(+0x10)`: the helicopter's physics owner; `None` when there is none or it is of kind 9.
@@ -683,6 +701,59 @@ impl Winch {
         if self.segments == 0 {
             c.unported("0x4430A0: with no cable, the winch owner's +0x1C0 list (0x445F30, 0x446170) is not read");
         }
+    }
+
+    /// `0x445F30`: the cable's point list into `rec` (the winch's record `+0x208` + 8 · `+0x204`). With fewer than 2 segments
+    /// the list is freed (`0x84ACD0`, when `rec.count` is not 0) and `rec.count` is 0. Else a record with `count` 0 gets a
+    /// block of `max_segments + 1` points (`0x84AC20`; its size saturates at `0xFFFFFFFF` when the product with 12
+    /// overflows, `0x445F56`–`0x445F64`); `count` is `segments`, one more while the part is exactly 0.0 (`0x445F7E`–`0x445F92`).
+    /// Point 0 is the vector (0, −0 − `+0x150`, 0) through link 1's matrix (its three axes, `w` 0, then its place, `w` 1) by
+    /// `D3DXVec3TransformCoord` (`0x96BC70`, `rcpps_one` as [`mercs2_core::d3dx::vec3_transform_coord`] takes it); points 1
+    /// up to `count − 1` are the links' places (`+0x110` of the body); the last is the winch bone's place in the world
+    /// (`+0x1DC`, through an x87 `fld`/`fstp`). `link(i)` is the link `i`'s body as [`LinkFrame`] and is called only below
+    /// `segments`. A list shorter than `count` is an error (the exe would write past its block).
+    pub fn snapshot(&self, rec: &mut CableSnapshot, link: &dyn Fn(usize) -> LinkFrame, rcpps_one: u32) -> Result<(), String> {
+        use mercs2_physics::hkp::sse;
+        use mercs2_physics::hkp::x87::{ld, st};
+        if self.segments < 2 {
+            if rec.count != 0 {
+                rec.points = Vec::new();
+            }
+            rec.count = 0;
+            return Ok(());
+        }
+        if rec.count == 0 {
+            let bytes = u64::from((self.max_segments as u32).wrapping_add(1)) * 12;
+            if bytes > u64::from(u32::MAX) {
+                return Err(format!("0x84AC20 asked for 0xFFFFFFFF bytes: {} segments at most", self.max_segments));
+            }
+            let points = (bytes / 12) as usize;
+            rec.points = Vec::new();
+            rec.points.try_reserve_exact(points).map_err(|e| format!("0x84AC20 {bytes} bytes: {e}"))?;
+            rec.points.resize(points, [0.0; 3]);
+        }
+        let mut count = self.segments as u32;
+        if self.part == 0.0 {
+            count += 1;
+        }
+        rec.count = count;
+        if rec.points.len() < count as usize {
+            return Err(format!("0x445F30: {count} points into a block of {}", rec.points.len()));
+        }
+        let first = link(1);
+        let m = [
+            first.axes[0][0], first.axes[0][1], first.axes[0][2], 0.0,
+            first.axes[1][0], first.axes[1][1], first.axes[1][2], 0.0,
+            first.axes[2][0], first.axes[2][1], first.axes[2][2], 0.0,
+            first.place[0], first.place[1], first.place[2], 1.0,
+        ];
+        rec.points[0] = mercs2_core::d3dx::vec3_transform_coord([0.0, sse::sub(-0.0, HALF_SEGMENT), 0.0], &m, rcpps_one)?;
+        let last = count as usize - 1;
+        for i in 1..last {
+            rec.points[i] = link(i).place;
+        }
+        rec.points[last] = self.at.map(|v| st(ld(v)));
+        Ok(())
     }
 
     /// `0x445CA0`: the bone's place (`0x688720`, the zero vector `0x11766F0` when there is none) stored in `+0x1D0`; true
