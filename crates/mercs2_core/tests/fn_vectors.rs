@@ -12,6 +12,14 @@ use fn_vectors_support::{load, returned, word};
 use mercs2_core::timestep::Time;
 use mercs2_formats::fn_vectors::End;
 
+/// The NaN an invalid operation makes differs by host: x86 SSE gives the indefinite NaN `0xFFC00000` (the exe's, on the
+/// rows here: inf × 0, inf − inf, an overflow times zero), arm64 the default NaN `0x7FC00000` (this host's Rust). IEEE 754
+/// leaves the sign to the host, so that pair may differ and nothing else: a finite value, or a NaN of another payload,
+/// is compared exactly.
+fn host_default_nan(rust_bits: u32, exe_bits: u32) -> bool {
+    exe_bits == 0xFFC0_0000 && rust_bits == 0x7FC0_0000
+}
+
 /// `0x4F5BC0`, the timer's vtable `+0x14`: the sim time restarts at +0.0 and the timer runs. The exe reads only `ecx`
 /// (the timer), writes `[ecx+0x18]` and sets `[0x1175D2A]` to 1.
 #[test]
@@ -266,11 +274,7 @@ fn fn_0040b470_axis_angle() {
         let q = axis_angle(axis, angle);
         for (i, x) in q.iter().enumerate() {
             let exe = word(&c.outputs[0], 4 * i);
-            // An invalid multiply (an infinite axis component times the table's 0) makes a NaN whose sign is the host's:
-            // x86 SSE gives the indefinite 0xFFC00000 (the exe's, all such rows), arm64 the default 0x7FC00000. Only that
-            // pair, and only with an infinite axis, may differ; every other bit is compared exactly.
-            let host_nan = exe == 0xFFC0_0000 && x.to_bits() == 0x7FC0_0000 && axis.iter().any(|a| a.is_infinite());
-            assert!(x.to_bits() == exe || host_nan, "case {} component {i} (axis {axis:?}, angle {angle:?})", c.index);
+            assert!(x.to_bits() == exe || host_default_nan(x.to_bits(), exe), "case {} component {i} (axis {axis:?}, angle {angle:?})", c.index);
         }
     }
 }
@@ -336,5 +340,21 @@ fn fn_004f4aa0_frame_rate_defaults() {
     put(&mut want, 0x0175_189A, &[u8::from(f.strict)]);
     for c in ok {
         assert_eq!(c.outputs[0], want, "case {} the framerate bytes", c.index);
+    }
+}
+
+/// `0x714D90`, `retention::smooth` (`FUN_00714D90`): the value of x moving toward `target`, `k` kept per whole 1/60 s of `dt`.
+/// The exe's answer in xmm0 is compared bit for bit on every row, edges and seeded values alike.
+#[test]
+fn fn_00714d90_smooth() {
+    use mercs2_core::retention::smooth;
+    let v = load(include_str!("fn_vectors/00714d90.vec"), "0x00714d90");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (283, 0));
+    for c in ok {
+        let f = |i: usize| f32::from_bits(word(&c.inputs[i], 0));
+        let got = smooth(f(0), f(1), f(2), f(3)).to_bits();
+        let exe = c.output_u32(0);
+        assert!(got == exe || host_default_nan(got, exe), "case {} x {} target {} k {} dt {}", c.index, f(0), f(1), f(2), f(3));
     }
 }
