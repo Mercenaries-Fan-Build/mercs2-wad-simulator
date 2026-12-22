@@ -37,7 +37,8 @@
 #   head near miss (FLT_MAX, 1.0), slots 0-3: rows 24-27.
 #   tail count-zero arm: rows 4, 7, 12, 17, 18; tail seed pair: rows 13, 14, 17, 33; tail near miss: rows 15, 16, 34.
 #   head NaN first key: rows 8, 9, 35. tail NaN keys: rows 10, 18, 19. signed zero: rows 5, 6. infinities: row 19.
-#   final fallback (0, 1): row 0. Random rows 36-115 keep n in 0..9 and each key count in 0..4.
+#   final fallback (0, 1): row 0. Rows 36-47 (review): head signed zeros, NaN, infinities, subnormals (see the cases).
+#   Random rows 48-127 keep n in 0..9 and each key count in 0..4.
 function: 0x0072b630
 name: fn_0072b630
 convention: thiscall
@@ -101,6 +102,26 @@ cases:
   - {anim: {n: 9}, curves: {c0: 1, c1: 1, c2: 1, c3: 1, c4: 1, c5: 1, c6: 1, c7: 1, c8: 2}, kb0: {t0: 0x3F800000}, kb1: {t0: 0x3F800000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x3F800000}, kb4: {t0: 0x3F800000}, kb5: {t0: 0x3F800000}, kb6: {t0: 0x3F800000}, kb7: {t0: 0x3F800000}, kb8: {t0: 0x7F7FFFFF, t1: 0x00800000}}
   - {anim: {n: 9}, curves: {c0: 1, c1: 1, c2: 1, c3: 1, c4: 1, c5: 1, c6: 1, c7: 1, c8: 2}, kb0: {t0: 0x3F800000}, kb1: {t0: 0x3F800000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x3F800000}, kb4: {t0: 0x3F800000}, kb5: {t0: 0x3F800000}, kb6: {t0: 0x3F800000}, kb7: {t0: 0x3F800000}, kb8: {t0: 0x7F7FFFFF, t1: 0x3F800000}}
   - {anim: {n: 8}, curves: {c0: 1, c1: 1, c2: 1, c3: 1, c4: 1, c5: 1, c6: 1, c7: 1}, kb0: {t0: 0x3F800000}, kb1: {t0: 0x3F800000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x3F800000}, kb4: {t0: 0x3F800000}, kb5: {t0: 0x3F800000}, kb6: {t0: 0x7FC00000}, kb7: {t0: 0x3F800000}}
+  # rows 36-47 (review): the head's unrolled slots with signed zeros, NaN, infinities and subnormals (rows 0-35 reach
+  # these only in the tail or in single slots). 36-37: -0 then +0 and +0 then -0 as the first keys of slots 0, 1 (the
+  # first zero stays); 38-39: the same in slots 2, 3 after slots 0, 1 hold 1.0; 40: NaN first key in slots 1 and 3,
+  # NaN last key in slots 0 and 2; 41: NaN last key in slot 3 (count 2); 42-43: +inf and -inf first and last keys in
+  # the head (s stays FLT_MAX with all +inf: the epilogue's second JP); 44: subnormal first and last keys in slots 0, 1,
+  # FLT_MIN last key (equal to the end seed) in slot 2; 45: all four slots NaN (start stays FLT_MAX, end stays
+  # FLT_MIN: the (0, 1) fallback through NaN); 46: n = 6, head slots 0-3 (1.0) and tail -0, +0; 47: n = 7, the tail
+  # slots +0, -0, NaN after a head turn holding -0 in slot 1.
+  - {anim: {n: 4}, curves: {c0: 1, c1: 1, c2: 1, c3: 1}, kb0: {t0: 0x80000000}, kb1: {t0: 0x00000000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x3F800000}}
+  - {anim: {n: 4}, curves: {c0: 1, c1: 1, c2: 1, c3: 1}, kb0: {t0: 0x00000000}, kb1: {t0: 0x80000000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x3F800000}}
+  - {anim: {n: 4}, curves: {c0: 1, c1: 1, c2: 1, c3: 1}, kb0: {t0: 0x3F800000}, kb1: {t0: 0x3F800000}, kb2: {t0: 0x80000000}, kb3: {t0: 0x00000000}}
+  - {anim: {n: 4}, curves: {c0: 1, c1: 1, c2: 1, c3: 1}, kb0: {t0: 0x3F800000}, kb1: {t0: 0x3F800000}, kb2: {t0: 0x00000000}, kb3: {t0: 0x80000000}}
+  - {anim: {n: 4}, curves: {c0: 2, c1: 1, c2: 2, c3: 1}, kb0: {t0: 0x3F800000, t1: 0x7FC00000}, kb1: {t0: 0x7FC00000}, kb2: {t0: 0x40000000, t1: 0x7FC00000}, kb3: {t0: 0x7FC00000}}
+  - {anim: {n: 4}, curves: {c0: 1, c1: 1, c2: 1, c3: 2}, kb0: {t0: 0x3F800000}, kb1: {t0: 0x3F800000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x40000000, t1: 0x7FC00000}}
+  - {anim: {n: 4}, curves: {c0: 2, c1: 2, c2: 2, c3: 2}, kb0: {t0: 0x7F800000, t1: 0x7F800000}, kb1: {t0: 0x7F800000, t1: 0x40000000}, kb2: {t0: 0x7F800000, t1: 0x7F800000}, kb3: {t0: 0x7F800000, t1: 0x3F800000}}
+  - {anim: {n: 4}, curves: {c0: 2, c1: 2, c2: 2, c3: 2}, kb0: {t0: 0xFF800000, t1: 0x3F800000}, kb1: {t0: 0x3F800000, t1: 0xFF800000}, kb2: {t0: 0xFF800000, t1: 0xFF800000}, kb3: {t0: 0x3F800000, t1: 0x7F800000}}
+  - {anim: {n: 4}, curves: {c0: 2, c1: 2, c2: 2, c3: 1}, kb0: {t0: 0x00000001, t1: 0x007FFFFF}, kb1: {t0: 0x00000002, t1: 0x00000003}, kb2: {t0: 0x00800000, t1: 0x00800000}, kb3: {t0: 0x00800000}}
+  - {anim: {n: 4}, curves: {c0: 1, c1: 1, c2: 1, c3: 1}, kb0: {t0: 0x7FC00000}, kb1: {t0: 0x7FC00000}, kb2: {t0: 0x7FC00000}, kb3: {t0: 0x7FC00000}}
+  - {anim: {n: 6}, curves: {c0: 1, c1: 1, c2: 1, c3: 1, c4: 1, c5: 1}, kb0: {t0: 0x3F800000}, kb1: {t0: 0x3F800000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x3F800000}, kb4: {t0: 0x80000000}, kb5: {t0: 0x00000000}}
+  - {anim: {n: 7}, curves: {c0: 1, c1: 1, c2: 1, c3: 1, c4: 1, c5: 1, c6: 1}, kb0: {t0: 0x3F800000}, kb1: {t0: 0x80000000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x3F800000}, kb4: {t0: 0x00000000}, kb5: {t0: 0x80000000}, kb6: {t0: 0x7FC00000}}
 generate: {seed: 1, count: 80, edges: false}
 # edges: false. The harness's edge values ignore min/max, so they put counts of -1, 0x80000000 and 0x7FFFFFFF in
 # the curve counts, which walk past the buffers (the faults in the first run). The explicit cases above carry the
