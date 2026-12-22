@@ -27,15 +27,38 @@ mod support {
         (ok, other)
     }
 
+    /// A signalling NaN: exponent all ones, mantissa not zero, top mantissa bit clear.
+    fn is_snan_bits(b: u32) -> bool {
+        (b & 0x7F80_0000) == 0x7F80_0000 && (b & 0x007F_FFFF) != 0 && (b & 0x0040_0000) == 0
+    }
+
+    /// Whether a row has a signalling-NaN float input. The harness's `fld m32` keeps a signalling NaN's bits, where the real
+    /// x87 quiets it at the load (main, 2026-12-21, the brief's signalling-NaN rule; INFERRED from Intel's manual, not run on
+    /// hardware). On such a row, `same_f32` sets the top mantissa bit of every NaN on both sides before it compares.
+    pub fn row_has_snan(input_bits: &[u32]) -> bool {
+        input_bits.iter().any(|&b| is_snan_bits(b))
+    }
+
     /// The x86 indefinite NaN `0xFFC00000` is what the exe's SSE makes for an invalid operation (its `0 * inf`, `inf - inf`
     /// rows); arm64, this host, makes the default NaN `0x7FC00000`. IEEE 754 leaves that sign to the host, so that pair may
-    /// differ and nothing else: every other value, and every other NaN payload, is compared exactly.
-    pub fn same_f32(rust: f32, exe_bits: u32) -> bool {
-        rust.to_bits() == exe_bits || (exe_bits == 0xFFC0_0000 && rust.to_bits() == 0x7FC0_0000)
+    /// differ and nothing else: every other value, and every other NaN payload, is compared exactly. On a row with a
+    /// signalling-NaN input (`snan_row`, see [`row_has_snan`]) the top mantissa bit is set on both sides first.
+    pub fn same_f32(rust: f32, exe_bits: u32, snan_row: bool) -> bool {
+        const QUIET: u32 = 0x0040_0000;
+        let (mut r, mut e) = (rust.to_bits(), exe_bits);
+        if snan_row {
+            if rust.is_nan() {
+                r |= QUIET;
+            }
+            if f32::from_bits(e).is_nan() {
+                e |= QUIET;
+            }
+        }
+        r == e || (e == 0xFFC0_0000 && r == 0x7FC0_0000)
     }
 }
 
-use support::{load, returned, same_f32};
+use support::{load, returned, row_has_snan, same_f32};
 
 /// `0x453B30`, `heli::decay(current, factor, dt)`: the exe's arguments are `current` on the stack, `factor` in xmm0 and `dt` in
 /// xmm2, its result in xmm0. Every returned row (266) is compared, and the cases reach every branch of the exe function
@@ -49,7 +72,8 @@ fn fn_00453b30_decay() {
     for c in ok {
         let (current, factor, dt) = (c.input_f32(0), c.input_f32(1), c.input_f32(2));
         let got = decay(current, factor, dt);
-        assert!(same_f32(got, c.output_u32(0)), "case {} decay({current:?}, {factor:?}, {dt:?}) = {got:?}", c.index);
+        let snan = row_has_snan(&[c.input_u32(0), c.input_u32(1), c.input_u32(2)]);
+        assert!(same_f32(got, c.output_u32(0), snan), "case {} decay({current:?}, {factor:?}, {dt:?}) = {got:?}", c.index);
     }
 }
 
@@ -66,6 +90,7 @@ fn fn_00453be0_noise() {
     for c in ok {
         let x = c.input_f32(0);
         let got = noise(&table, x);
-        assert!(same_f32(got, c.output_u32(0)), "case {} noise({x:?}) = {got:?}", c.index);
+        let snan = row_has_snan(&[c.input_u32(0)]);
+        assert!(same_f32(got, c.output_u32(0), snan), "case {} noise({x:?}) = {got:?}", c.index);
     }
 }
