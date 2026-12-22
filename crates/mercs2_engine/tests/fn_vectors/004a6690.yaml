@@ -1,0 +1,46 @@
+# 0x004A6690: the light manager's re-add of one light node. eax = the manager, ecx = the node, plain ret, no stack arguments.
+# Reads: [ecx+0x1F4] (the node's slot in the manager, negative = not in it); [eax+0x2000] (the count, signed); the array of node
+# pointers at [eax + i*4] (i < 0x400). Removal (when the node's slot is >= 0): array[slot] = array[count-1]; that node's
+# [+0x1F4] = slot; the node's slot = -1; count -= 1. Then, when count < 0x400 (signed): array[count] = node; node slot = count;
+# count += 1. Writes only those. No globals, no calls. The manager object is the vtable-0x00BAC9D8 family's owner
+# (its list at [mgr+0], 0x400 entries, count [mgr+0x2000]; 0x4A66F0 reads the list from [mgr+0x1000] and the count [mgr+0x2004]).
+# Cases are explicit: the exe reads array entries by the node's own slot number, so an input must hold valid pointers where it is
+# read. Entries 0,1,2 are nodes n0,n1,n2, entry 3 the node itself, entry 0x3FF is n2.
+# Branches: slot < 0 (no removal) / slot >= 0 (removal: first, middle, last entry, count 1); count after removal < 0x400 / not
+# (count 0x400 with slot -1 skips the insert; count 0x400 with a slot removes then inserts; count 0x3FF inserts the last place).
+function: 0x004a6690
+name: fn_004a6690
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x200, fields: [{name: f1f4, offset: 500, kind: int, default: -1}]}
+  - {name: n0, kind: heap, size: 0x200, fields: [{name: f1f4, offset: 500, kind: int, default: 0}]}
+  - {name: n1, kind: heap, size: 0x200, fields: [{name: f1f4, offset: 500, kind: int, default: 1}]}
+  - {name: n2, kind: heap, size: 0x200, fields: [{name: f1f4, offset: 500, kind: int, default: 2}]}
+  - name: eax
+    kind: inout
+    size: 0x2010
+    reg: eax
+    fields:
+      - {name: e0, offset: 0, kind: ptr, to: n0}
+      - {name: e1, offset: 4, kind: ptr, to: n1}
+      - {name: e2, offset: 8, kind: ptr, to: n2}
+      - {name: e3, offset: 12, kind: ptr, to: ecx}
+      - {name: e3ff, offset: 0xffc, kind: ptr, to: n2}
+      - {name: count, offset: 0x2000, kind: int, default: 3}
+capture: ["out:eax", "out:ecx", "out:n0", "out:n1", "out:n2"]
+cases:
+  - {ecx: {f1f4: 0}, eax: {count: 3}}
+  - {ecx: {f1f4: 1}, eax: {count: 3}}
+  - {ecx: {f1f4: 2}, eax: {count: 3}}
+  - {ecx: {f1f4: 3}, eax: {count: 4}}
+  - {ecx: {f1f4: 0}, eax: {count: 1}}
+  - {ecx: {f1f4: -1}, eax: {count: 0}}
+  - {ecx: {f1f4: -1}, eax: {count: 2}}
+  - {ecx: {f1f4: -7}, eax: {count: 3}}
+  - {ecx: {f1f4: "0x80000000"}, eax: {count: 3}}
+  - {ecx: {f1f4: -1}, eax: {count: 0x3ff}}
+  - {ecx: {f1f4: -1}, eax: {count: 0x400}}
+  - {ecx: {f1f4: 0}, eax: {count: 0x400}}
+  - {ecx: {f1f4: 2}, eax: {count: 0x400}}
+  - {ecx: {f1f4: -1}, eax: {count: 0x401}}
