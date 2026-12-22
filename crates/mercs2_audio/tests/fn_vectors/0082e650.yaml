@@ -1,0 +1,16 @@
+name: category slot initialiser, 0x82E650 (FUN_0082e650, categories::CategorySlot::init)
+function: 0x0082E650
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+poke: [{address: 0x00B9B664, bytes: "0000803f"}]
+# Registers: ecx = the slot (0x2C bytes); eax = ecx on return. No stack argument; a plain `ret`.
+# Reads: the constant 1.0 at 0x00B9B664 (poked with its bytes, 0000803F, read from the image). Writes: +0 = 0, +4 = 1.0, +0xC = 2, +0x10 = 0, +0x14 = 0,
+#   +0x28 = 0; +8, +0x18..+0x24, +0x2C.. are left. The slot buffer is 0x30 bytes so a write past +0x2C would show; the bytes are generated (all 0, all 0xFF, random).
+# Branches: none (straight line); every case runs it all.
+args:
+  - {name: slot, kind: this, size: 0x30}
+capture: [eax, "out:slot"]
+cases:
+  - {}
+generate: {seed: 82650, count: 60, edges: true}
