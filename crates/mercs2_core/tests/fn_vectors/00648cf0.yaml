@@ -1,0 +1,28 @@
+name: KeyIndex empty bucket, 0x648CF0 (empty bucket b, re-place the rest of its cluster from their homes)
+function: 0x00648cf0
+convention: thiscall
+fpu_cw: 0x027F
+# Reads: ecx (the key index: +8 buckets, +0xC mult, +0x10 keys, +0x14 slots), eax (the bucket b). No stack argument: ret 0.
+# Writes: slots[b] = -1; then for each following bucket i of the cluster, up to the first empty one: take dense = slots[i],
+# set slots[i] = -1, and place it at the first empty bucket from home(keys[dense]) (the place of 0x648CB0, inline).
+# Domain: buckets >= 1; b below buckets; a filled bucket names a row of keys; at least one bucket is empty after b empties
+# (the place needs an empty bucket: a full table loops forever, the exe's limit). The index's count is not read.
+args:
+  - {name: index, kind: this, size: 24, fields: [{name: count, offset: 0, kind: int, default: 8}, {name: buckets, offset: 8, kind: int, default: 8}, {name: mult, offset: 12, kind: int, default: 2654435769}, {name: keys, offset: 16, kind: ptr, to: keys}, {name: slots, offset: 20, kind: ptr, to: slots}]}
+  - {name: keys, kind: heap, size: 32, fields: [{name: k0, offset: 0, kind: int, default: 0}, {name: k1, offset: 4, kind: int, default: 0}, {name: k2, offset: 8, kind: int, default: 0}, {name: k3, offset: 12, kind: int, default: 0}, {name: k4, offset: 16, kind: int, default: 0}, {name: k5, offset: 20, kind: int, default: 0}, {name: k6, offset: 24, kind: int, default: 0}, {name: k7, offset: 28, kind: int, default: 0}]}
+  - {name: slots, kind: heap, size: 32, fill: 0xFF, fields: [{name: s0, offset: 0, kind: int, default: -1}, {name: s1, offset: 4, kind: int, default: -1}, {name: s2, offset: 8, kind: int, default: -1}, {name: s3, offset: 12, kind: int, default: -1}, {name: s4, offset: 16, kind: int, default: -1}, {name: s5, offset: 20, kind: int, default: -1}, {name: s6, offset: 24, kind: int, default: -1}, {name: s7, offset: 28, kind: int, default: -1}]}
+  - {name: b, kind: int, reg: eax}
+capture: ["this", "out:keys", "out:slots"]
+cases:
+  - {b: 0}
+  - {b: 0, slots: {s0: 0, s1: 1}, keys: {k0: 3, k1: 1}}
+  - {b: 0, slots: {s1: 3}, keys: {k3: 7}}
+  - {b: 2, slots: {s2: 0, s3: 1, s4: 2}, keys: {k0: 3, k1: 3, k2: 5}}
+  - {b: 7, slots: {s7: 4, s0: 5}, keys: {k4: 0, k5: 7}}
+  - {b: 4, slots: {s4: 0, s5: 1, s6: 2, s7: 3, s0: 4, s1: 5}, keys: {k0: 4, k1: 5, k2: 6, k3: 7, k4: 0, k5: 1}}
+  - {b: 3, slots: {s3: 6, s4: 6}, keys: {k6: 2}}
+  - {b: 1, slots: {s1: 7, s2: 0}, keys: {k7: 7, k0: 5}}
+  - {b: 2, slots: {s2: 3, s3: 4, s5: 1}, keys: {k3: 6, k4: 6, k1: 1}}
+  - {b: 1, index: {buckets: 5}, slots: {s1: 0, s2: 1, s3: 2}, keys: {k0: 4, k1: 9, k2: 8}}
+  - {b: 0, index: {buckets: 1}, slots: {s0: 0}, keys: {k0: 2}}
+  - {b: 0, index: {buckets: 0}}
