@@ -1,0 +1,34 @@
+name: "hkpAabbPhantom addOverlappingCollidable, 0x8DEB80 (FUN_008deb80): veto 0x8DF200 (no listeners: accepts); if accepted, push the collidable onto the overlap array (this+0xC0, count this+0xC4, capacity this+0xC8 & 0x3FFFFFFF)"
+function: 0x008deb80
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x8DEB80..0x8DEBC1): ecx = this (kept in esi); [esp+4] = arg1 = the collidable (edi). Calls the veto
+#   0x8DEB89 (`push edi; call 0x8DF200`, ecx = this) and tests its eax: nonzero = rejected (JNZ 0x8DEBBF, nothing written).
+#   Accepted: eax = [this+0xC8] & 0x3FFFFFFF; if [this+0xC4] == eax, grow through 0x88CF20 (NOT covered by this spec: see below);
+#   else: ecx = [this+0xC4] (count), edx = [this+0xC0] (array), [edx + 4*count] = collidable, count + 1 (0x8DEBBB).
+# The veto 0x8DF200 (exe code, run by the harness): reads [this+0x84] (listener count, 0 here), loops over the listeners at
+#   [this+0x80] calling each one's vtable (none: the loop ends at once), and returns eax = 0 (accept). Its arg is the collidable.
+# Writes: [array + 4*count] = collidable and [this+0xC4] = count + 1 on accept. eax = 0 (rejected) or the masked capacity (accepted,
+#   no grow): the exe's register, not a value the port returns. ret 4 pops the one stack argument.
+# NOT COVERED: the grow branch (count == masked capacity), which calls 0x88CF20 (the pool's grow entry; the harness has no model of
+#   it). The spec fixes capacity at 0x10000 (min = max) so every row takes the push path. Listener count is 0 in every row: the
+#   veto's listener-call path is not covered (the port has no listeners).
+# The array lives inside the object: this+0xC0 is a pointer to self+0x100 (the harness's `at:`), so the entries are in `self`.
+args:
+  - {name: self, kind: this, size: 0x140, fields: [
+      {name: data, offset: 0xC0, kind: ptr, to: self, at: 0x100},
+      {name: count, offset: 0xC4, kind: int, min: 0, max: 8, edges: bounded},
+      {name: cap, offset: 0xC8, kind: int, min: 0x10000, max: 0x10000, edges: none},
+      {name: e0, offset: 0x100, kind: int, min: -2, max: 3},
+      {name: e1, offset: 0x104, kind: int, min: -2, max: 3},
+      {name: e2, offset: 0x108, kind: int, min: -2, max: 3},
+      {name: e3, offset: 0x10C, kind: int, min: -2, max: 3},
+      {name: e4, offset: 0x110, kind: int, min: -2, max: 3},
+      {name: e5, offset: 0x114, kind: int, min: -2, max: 3},
+      {name: e6, offset: 0x118, kind: int, min: -2, max: 3},
+      {name: e7, offset: 0x11C, kind: int, min: -2, max: 3},
+      {name: e8, offset: 0x120, kind: int, min: -2, max: 3}]}
+  - {name: collidable, kind: int, min: -2, max: 3, edges: bounded}
+capture: ["eax", this]
+generate: {seed: 1, count: 300, edges: true}
