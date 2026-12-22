@@ -148,14 +148,22 @@ fn fn_006c8c60_new() {
     }
 }
 
+// OPEN 0x6C8A20: the port's `Session::reset` leaves `connection` (+0x144) and `server_online` (+0xF189) as they were. The exe's
+// reset stores 0 to +0x144 (0x6C8A4A) and 0 to +0xF189 (0x6C8B30). A manager with `connection = Some(..)` and
+// `server_online = true`, after `reset()`: the exe has no transport and `0x6C9700` answers 0; the port still answers
+// `online()` true. Not asserted here: `reset` has no vectors file of its own, so a test of it needs its own spec.
+
 /// `0x6C95E0` (`edx` = the manager, the name on the stack): the address of the last record whose NUL-terminated name equals
-/// the argument, or 0; none for a count of 0 or less.
+/// the argument, or 0; none for a count of 0 or less. The cases hold names of up to seven characters, each followed by a NUL
+/// inside its record; a record with no NUL (the exe reads on into the next record, and past the last one into memory the
+/// port does not hold) is not covered. The port cannot hold a negative count, so the count of -1 case is the port's empty
+/// list.
 #[test]
 fn fn_006c95e0_find_record() {
     const RECS: u32 = MANAGER + 0x1C8;
     let v = load(include_str!("fn_vectors/006c95e0.vec"), "0x006c95e0");
     let (ok, other) = returned(&v);
-    assert_eq!((ok.len(), other), (136, 0));
+    assert_eq!((ok.len(), other), (158, 0));
     let (mut none, mut some, mut last_of_many) = (0, 0, 0);
     for c in ok {
         let count = word(&c.inputs[2], 0) as i32;
