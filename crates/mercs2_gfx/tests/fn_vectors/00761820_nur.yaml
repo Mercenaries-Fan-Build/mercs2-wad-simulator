@@ -1,0 +1,19 @@
+# GASValue::IsEqual, any type byte on the left against an undefined or null value on the right (0x761842..0x76185c); layout and
+# globals as in 00761820_num.yaml. The environment is NULL.
+function: 0x00761820
+name: fn_00761820_nur
+convention: thiscall
+fpu_cw: 0x027F
+poke: [{address: 0x00b93b78, bytes: "000000000000f8ff"}, {address: 0x00bea990, bytes: "000000000000f03f"}]
+args:
+  - {name: ecx, kind: this, size: 0x10, fields: [{name: t, offset: 0, kind: u8, min: 0, max: 7, edges: bounded}]}
+  - {name: env, kind: int, default: 0, edges: none}
+  - {name: s1, kind: in, size: 0x10, fields: [{name: t, offset: 0, kind: u8, min: 0, max: 1, edges: bounded}]}
+capture: [eax]
+cases:
+  - {ecx: {t: 4}, s1: {t: 0}}
+  - {ecx: {t: 6}, s1: {t: 1}}
+  - {ecx: {t: 5}, s1: {t: 0}}
+  - {ecx: {t: 3}, s1: {t: 1}}
+  - {ecx: {t: 2}, s1: {t: 0}}
+generate: {seed: 17, count: 60, edges: true}
