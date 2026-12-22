@@ -30,3 +30,37 @@ fn fn_004f5bc0_timer_start() {
         assert_eq!(out[0x1C..], inp[0x1C..], "case {} bytes after +0x1C", c.index);
     }
 }
+
+/// `0x9EE780` (`_ftol2_sse`, the SSE2 path with `[0x19F9000]` = 1): the double on the x87 stack truncated to an
+/// integer, `cvttsd2si`, the integer indefinite `0x80000000` for NaN, infinity and anything outside the `i32` range.
+#[test]
+fn fn_009ee780_ftol2_sse() {
+    let v = load(include_str!("fn_vectors/009ee780.vec"), "0x009ee780");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (124, 0));
+    for c in ok {
+        let x = c.input_f64(0);
+        assert_eq!(mercs2_core::x86::cvttsd2si(x) as u32, c.output_u32(0), "case {} x {x}", c.index);
+    }
+}
+
+/// `0x407040`, the entity command queue's subscribe: the lowest clear bit of the subscribed byte `[0x1241264]` is
+/// taken and the byte gets it; the exe returns the bit's index complemented (`~index`), or 0 when all eight are taken.
+/// The port's [`BroadcastQueue::subscribe`] returns the index as a [`Channel`]; the complement is the exe's handle
+/// encoding (`broadcast.rs`, the `Channel` doc), applied here to the port's answer.
+#[test]
+fn fn_00407040_subscribe() {
+    use mercs2_core::broadcast::{BroadcastQueue, Channel};
+    let v = load(include_str!("fn_vectors/00407040.vec"), "0x00407040");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (256, 0));
+    let masks: std::collections::BTreeSet<u8> = ok.iter().map(|c| c.inputs[0][0]).collect();
+    assert_eq!(masks.len(), 256, "the cases cover every mask byte");
+    for c in ok {
+        let mask = c.inputs[0][0];
+        let mut q = BroadcastQueue::<u32, u8>::from_state(Vec::new(), mask, vec![0; 8]).expect("eight channels");
+        let want = q.subscribe().map_or(0, |Channel(i)| !i);
+        assert_eq!(c.output_u32(0), want, "case {} mask {mask:#x}", c.index);
+        assert_eq!(c.outputs[1][0], q.subscribed(), "case {} [0x1241264]", c.index);
+    }
+}
