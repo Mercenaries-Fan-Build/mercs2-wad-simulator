@@ -1,0 +1,26 @@
+# 0x00754800: cdecl compare(a, b), both pointers to 8-byte records {lo @0, hi @4}. Loads edx=a.lo eax=a.hi esi=b.lo ecx=b.hi
+# (0x75480D..0x754815), compares hi unsigned first (cmp eax,ecx at 0x754818): a.hi < b.hi -> -1 (jc 0x754836), a.hi > b.hi -> 1
+# (ja 0x754822); equal hi: a.lo <= b.lo (jbe 0x75482C) then a.lo < b.lo -> -1 (jc/jnc 0x754830..0x754834), else 0 (0x75483E);
+# a.lo > b.lo -> 1 (0x754822). Pops nothing (ret). Cases: hi below/above, hi equal with lo below/equal/above, unsigned
+# extremes (0xFFFFFFFF against 0, which a signed compare would order the other way).
+function: 0x00754800
+name: fn_00754800
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: a, kind: in, size: 8, fields: [{name: lo, offset: 0, kind: int}, {name: hi, offset: 4, kind: int}]}
+  - {name: b, kind: in, size: 8, fields: [{name: lo, offset: 0, kind: int}, {name: hi, offset: 4, kind: int}]}
+capture: [eax]
+cases:
+  - {a: {lo: 5, hi: 1}, b: {lo: 5, hi: 2}}
+  - {a: {lo: 5, hi: 2}, b: {lo: 5, hi: 1}}
+  - {a: {lo: 4, hi: 7}, b: {lo: 5, hi: 7}}
+  - {a: {lo: 5, hi: 7}, b: {lo: 5, hi: 7}}
+  - {a: {lo: 6, hi: 7}, b: {lo: 5, hi: 7}}
+  - {a: {lo: 0, hi: 0xFFFFFFFF}, b: {lo: 0, hi: 0}}
+  - {a: {lo: 0, hi: 0}, b: {lo: 0, hi: 0xFFFFFFFF}}
+  - {a: {lo: 0xFFFFFFFF, hi: 3}, b: {lo: 0, hi: 3}}
+  - {a: {lo: 0, hi: 3}, b: {lo: 0xFFFFFFFF, hi: 3}}
+  - {a: {lo: 0x80000000, hi: 0x80000000}, b: {lo: 0x7FFFFFFF, hi: 0x7FFFFFFF}}
+  - {a: {lo: 0x7FFFFFFF, hi: 0x7FFFFFFF}, b: {lo: 0x80000000, hi: 0x80000000}}
+generate: {seed: 19, count: 60, edges: true}
