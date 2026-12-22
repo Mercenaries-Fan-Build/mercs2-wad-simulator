@@ -757,6 +757,32 @@ mod fn_vectors {
         f32::from_bits(word(b, at))
     }
 
+    /// The port's block holding every field the exe's block bytes hold (the side points at +0x1C and +0x28, `hold` at +0x34,
+    /// the turn, age, the word at +0x40 and the flags byte), so a field the port's item writes and the exe's does not shows.
+    fn block_from_bytes(block: &[u8]) -> AvoidBlock {
+        let v3 = |at: usize| [float(block, at), float(block, at + 4), float(block, at + 8)];
+        AvoidBlock {
+            side_point: v3(0x1C),
+            prev_side_point: v3(0x28),
+            hold: float(block, 0x34),
+            turn: float(block, 0x38),
+            age: float(block, 0x3c),
+            word40: word(block, 0x40),
+            flags: block[0x44],
+            ..Default::default()
+        }
+    }
+
+    /// The fields of the block neither function writes are still the exe's bytes, bit for bit.
+    fn assert_untouched_fields(b: &AvoidBlock, out: &[u8], case: u32) {
+        let bits = |a: [f32; 3]| a.map(f32::to_bits);
+        let w3 = |at: usize| [word(out, at), word(out, at + 4), word(out, at + 8)];
+        assert_eq!(bits(b.side_point), w3(0x1C), "case {case}: side_point");
+        assert_eq!(bits(b.prev_side_point), w3(0x28), "case {case}: prev_side_point");
+        assert_eq!(b.hold.to_bits(), word(out, 0x34), "case {case}: hold");
+        assert_eq!(b.word40, word(out, 0x40), "case {case}: word40");
+    }
+
     fn is_nan(bits: u32) -> bool {
         bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0
     }
@@ -793,7 +819,7 @@ mod fn_vectors {
             let vin = &c.inputs[1];
             let out = &c.outputs[0];
             let sig = (0..3).any(|k| signalling(word(vin, 4 * k)));
-            let mut b = AvoidBlock { flags: block[0x44], turn: float(block, 0x38), age: float(block, 0x3c), ..Default::default() };
+            let mut b = block_from_bytes(block);
             b.take_direction([float(vin, 0), float(vin, 4), float(vin, 8)]);
             for k in 0..3 {
                 let dir = (word(out, 4 + 4 * k), b.dir[k].to_bits());
@@ -806,6 +832,7 @@ mod fn_vectors {
             let age = (word(out, 0x3C), b.age.to_bits());
             assert!(same(age.0, age.1, sig), "case {}: age exe {:#010x} port {:#010x}", c.index, age.0, age.1);
             assert_eq!(out[0x44], b.flags, "case {}: flags exe {:#04x} port {:#04x}", c.index, out[0x44], b.flags);
+            assert_untouched_fields(&b, out, c.index);
             for i in 0..0x48 {
                 let written = (0x04..0x10).contains(&i) || (0x10..0x1C).contains(&i) || (0x38..0x40).contains(&i) || i == 0x44;
                 if !written {
@@ -859,7 +886,7 @@ mod fn_vectors {
                 normal: [0.0; 3],
                 dt: 0.0,
             };
-            let mut b = AvoidBlock { flags: block[0x44], turn: float(block, 0x38), age: float(block, 0x3c), ..Default::default() };
+            let mut b = block_from_bytes(block);
             b.take_point(&agent, [float(p_in, 0), float(p_in, 4), float(p_in, 8)]);
             for k in 0..3 {
                 let dir = (word(out, 4 + 4 * k), b.dir[k].to_bits());
@@ -872,6 +899,7 @@ mod fn_vectors {
             let age = (word(out, 0x3C), b.age.to_bits());
             assert!(same(age.0, age.1, sig), "case {}: age exe {:#010x} port {:#010x}", c.index, age.0, age.1);
             assert_eq!(out[0x44], b.flags, "case {}: flags exe {:#04x} port {:#04x}", c.index, out[0x44], b.flags);
+            assert_untouched_fields(&b, out, c.index);
             for i in 0..0x48 {
                 let written = (0x04..0x10).contains(&i) || (0x10..0x1C).contains(&i) || (0x38..0x40).contains(&i) || i == 0x44;
                 if !written {
@@ -941,4 +969,19 @@ mod fn_vectors {
         }
         assert!(bad.is_empty(), "{} of {} rows differ:\n{}", bad.len(), v.cases.len(), bad.join("\n"));
     }
+
+    // OPEN 0x008234C0 (rotate_by, spec and 260 vectors in tests/fn_vectors/008234c0.{yaml,vec}): the test over them is
+    // not kept because it fails, on 41 of the 780 output words, from two causes (review, 2026-12-22).
+    //  1. `mercs2_core::d3dx::quaternion_normalize` (d3dx.rs:203) takes the reciprocal root through f64 and the exe's
+    //     D3DXQuaternionNormalize (d3dx9_36 0x6CC9CA70: rsqrtss, one Newton step, four mulss) gets it from an f32 root
+    //     and an f32 divide in the harness. 15 of the 260 rows (38 words) differ in the last bits (88 ulp in the
+    //     cancelling word, case 239 [0]; usually 1 to 6), e.g. case 118
+    //     v [43561977 c42c42e1 44652a82] q [3f4050a5 3d58ba36 bf5cfe9c 3f013435]: exe [c48dfaae c30e9c00 c36096b5],
+    //     port [c48dfaab c30e9c08 c36096a6]. With the f32 root in place of the port's, those words agree.
+    //  2. Case 32, v [00000000 7fa00000 00000000], q = 0: exe [ffc00000 ffc00000 ffc00000], port [7fe00000 7fe00000
+    //     7fe00000]. The exe's multiply meets the signalling NaN v.y and the NaN matrix (D3DXQuaternionNormalize of 0
+    //     gives ffc00000); the harness flags the row (`# nan: 32,107 | sse-two-nans@0x6cc9f638`): which NaN a
+    //     processor returns from two NaN operands is not what the harness does, and neither NaN rule of the lane
+    //     brief covers it. Not decided from the emulator's value.
+    // Main orders the fix of `quaternion_normalize` (STANDINS row 86) as its own job.
 }
