@@ -1,0 +1,50 @@
+# 0x00417030, thiscall: same_point(a = ECX, b = first stack argument, eps = second stack argument), RET 8.
+#
+# Listing (pc-v10, read in pass 2):
+#   0x417039  EAX = b (stack arg 1 at [ebp+8]); ECX = a (this)
+#   0x41703C..0x417060  x, y, z, w diffs a - b, each stored as a dword: [esp+0x18] y, [esp+0x1C] z, [esp+0x20] w,
+#                       st0 (then [esp]) x
+#   0x417063..0x417093  four calls to 0x401750 (x87 fabs), results at [esp+0x14] x, [esp+0x18] y, [esp+0x1C] z, [esp+0x20] w
+#   0x4170A3  st0 = eps ([ebp+0xC]), st1 = |dx|; FCOMIP: CF set (eps < |dx|, or unordered) clears ESI, else ESI = 8
+#   0x4170B5..0x4170DF  COMISS eps against |dy|, |dz|, |dw|: CF set clears EDX / ECX / EAX (0), else EDX = 4, ECX = 2, EAX = 1
+#   0x4170EA..0x4170F0  EAX = (w bit 1) | ECX | EDX | ESI, AND 0xE: the w lane is masked off
+#   0x4170F5..0x4170F7  CMP AL, 0xE; SETZ CL: result 1 iff x, y and z are all within eps
+#   0x4170FB  MOV EAX, ECX: the result in EAX
+#
+# Reads before writing: ECX (a, 16 bytes: f0..fc), [ebp+8] (b pointer, 16 bytes), [ebp+0xC] (eps f32).
+# Writes: the stack scratch only. Globals: none. Callees: 0x401750 (x87 fabs, four times).
+# Returns 0 or 1 in EAX; EDX and XMM0 hold intermediate values (the port does not produce them, so they are not captured).
+# Pops 8 (RET 8).
+#
+# Branches reached by the cases: all four axes within (1), each axis out alone (0, via the explicit cases), eps exactly
+# equal to |d| (1), the next f32 above |d| (0), a negative eps (0), a NaN eps and a NaN difference (0), w out alone (1: the
+# mask), and the generated edge values.
+function: 0x00417030
+name: same_point
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: a, kind: this, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: fc, offset: 12, kind: f32, default: 0.0}]}
+  - {name: b, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: fc, offset: 12, kind: f32, default: 0.0}]}
+  - {name: eps, kind: f32, default: 0.0}
+capture: [eax]
+cases:
+  - {}
+  - {a: {f0: 0.5}}
+  - {a: {f4: 0.5}}
+  - {a: {f8: 0.5}}
+  - {a: {fc: 0.5}}
+  - {a: {fc: 1000.0}, eps: 1.0}
+  - {a: {f0: 0.5}, eps: 0.5}
+  - {a: {f4: 0.5}, eps: 0.5}
+  - {a: {f8: 0.5}, eps: 0.5}
+  - {a: {f0: "0x3f000001"}, eps: 0.5}
+  - {a: {f4: "0x3f000001"}, eps: 0.5}
+  - {a: {f8: "0x3f000001"}, eps: 0.5}
+  - {a: {f8: 2.0}, eps: 1.0}
+  - {a: {f8: 1.0}, eps: 1.0}
+  - {eps: -1.0}
+  - {eps: "nan"}
+  - {a: {f0: "nan"}, eps: 1.0}
+  - {a: {f0: "inf"}, eps: 1.0}
+generate: {seed: 1, count: 60, edges: true}
