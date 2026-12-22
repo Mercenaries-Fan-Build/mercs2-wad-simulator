@@ -1,0 +1,39 @@
+name: net state slot find, 0x6C7880 (NetStateTable::find_slot)
+function: 0x006c7880
+convention: cdecl
+fpu_cw: 0x027F
+# Reads: edi = the table (static 0x14F9F48), edx = the key, [0x1176194] (word, the cursor). Slot i: key at +0x24 + 0x18*i, flags word at
+#   +0x2A + 0x18*i (bit 3 = in use).
+# 1. i = 0 .. 0x383 (cmp ax,0x384; jc): a slot whose key == edx returns i (0x6C78DC); eax = i (zero extended).
+# 2. Not found: esi = cursor; its flags bit 3 clear returns the cursor (0x6C78D0, stored back).
+# 3. Otherwise next = (at + 1) % 0x383 (idiv by 0x383): equal to the cursor returns 0 (0x6C78D8, the cursor is left); a slot with bit 3
+#    clear is stored as the cursor and returned (0x6C78D0); else the walk goes on.
+# The table is all 0xFF (every slot in use, key 0xFFFFFFFF) except the fields a case sets. Cases: key in slot 2, slot 0x383 (found);
+#   the key in slot 0x384 only (not searched: falls to the cursor); cursor free; cursor used and the next free; a free slot behind the
+#   cursor after a wrap (cursor 0x382: next 0 ); cursor 0x383 (next 1); all used (0); a cursor past the search range (0x385).
+args:
+  - {name: key, kind: int, reg: edx}
+  - {name: table, kind: inout, size: 0x5558, reg: edi, fill: 0xFF, fields: [{name: k0, offset: 0x24, kind: int, default: -1}, {name: k2, offset: 0x54, kind: int, default: -1}, {name: k383, offset: 0x546C, kind: int, default: -1}, {name: k384, offset: 0x5484, kind: int, default: -1}, {name: f0, offset: 0x2A, kind: u16, default: 65535}, {name: f1, offset: 0x42, kind: u16, default: 65535}, {name: f2, offset: 0x5A, kind: u16, default: 65535}, {name: f3, offset: 0x72, kind: u16, default: 65535}, {name: f4, offset: 0x8A, kind: u16, default: 65535}, {name: f5, offset: 0xA2, kind: u16, default: 65535}, {name: f382, offset: 0x545A, kind: u16, default: 65535}, {name: f383, offset: 0x5472, kind: u16, default: 65535}, {name: f384, offset: 0x548A, kind: u16, default: 65535}, {name: f385, offset: 0x54A2, kind: u16, default: 65535}]}
+  - {name: cur, kind: global, address: 0x01176194, size: 2, fields: [{name: c, offset: 0, kind: u16}]}
+capture: [eax, "mem:0x01176194:2"]
+cases:
+  - {key: 7, table: {k2: 7}, cur: {c: 0}}
+  - {key: 7, table: {k383: 7}, cur: {c: 0}}
+  - {key: 7, table: {k0: 7}, cur: {c: 3}}
+  - {key: 7, table: {k384: 7}, cur: {c: 3}}
+  - {key: 7, table: {k384: 7, f3: 0}, cur: {c: 3}}
+  - {key: 7, table: {f3: 0}, cur: {c: 3}}
+  - {key: 7, table: {f4: 0}, cur: {c: 3}}
+  - {key: 7, table: {f0: 0}, cur: {c: 382}}
+  - {key: 7, table: {f1: 0}, cur: {c: 0x383}}
+  - {key: 7, table: {f0: 0}, cur: {c: 0x382}}
+  - {key: 7, cur: {c: 0x382}}
+  - {key: 7, cur: {c: 0}}
+  - {key: 7, cur: {c: 5}}
+  - {key: 7, table: {f385: 0}, cur: {c: 0x385}}
+  - {key: 7, table: {f5: 0}, cur: {c: 0x381}}
+  - {key: 7, table: {f2: 0}, cur: {c: 0x2}}
+  - {key: 7, table: {f2: 0x7}, cur: {c: 0x2}}
+  - {key: 7, table: {f3: 0x10}, cur: {c: 0x3}}
+  - {key: 7, table: {f3: 0x8}, cur: {c: 0x3}}
+  - {key: 7, table: {f4: 0xFFF7}, cur: {c: 0x3}}
