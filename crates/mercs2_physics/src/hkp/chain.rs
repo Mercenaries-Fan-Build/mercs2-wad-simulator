@@ -430,3 +430,101 @@ pub fn export_chain(c: &ChainSchema, acc: &[Accumulator], elem: &[f32], dt: f32,
         }
     }
 }
+
+/// The exe's own bytes against this file's private items: `mercs2_probe fn-vectors` runs each exe function on the spec's
+/// cases (`tests/fn_vectors/<va>.yaml` -> `<va>.vec`), and each test feeds the same inputs to the port's item and compares
+/// every captured output bit for bit.
+#[cfg(test)]
+mod fn_vectors {
+    use super::{invert, mat_mul};
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// The image the vectors were recorded from (`game-files/canonical/dumps/mercs2_unpacked.exe`).
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// The vectors file of `text`, checked to be a run of `function` on the recorded image.
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    fn u32_at(bytes: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"))
+    }
+
+    /// A 3-column matrix as the buffer holds it: column j's four floats at `0x10·j`.
+    fn columns(bytes: &[u8]) -> [[f32; 4]; 3] {
+        core::array::from_fn(|j| core::array::from_fn(|k| f32::from_bits(u32_at(bytes, 0x10 * j + 4 * k))))
+    }
+
+    /// A signalling single: exponent all ones, fraction not zero, top fraction bit clear.
+    fn is_snan(w: u32) -> bool {
+        (w & 0x7F80_0000) == 0x7F80_0000 && (w & 0x007F_FFFF) != 0 && (w & 0x0040_0000) == 0
+    }
+
+    /// The signalling-NaN rule (brief, "Signalling NaNs"): the harness keeps a signalling NaN's bits through `fld m32`, and
+    /// the x87 quiets it at the load, as the port's `ld` does. On a row with a signalling-NaN input the top fraction bit
+    /// of every NaN word is set on both sides before comparing; every other row compares bit for bit.
+    fn quieted(w: u32) -> u32 {
+        if (w & 0x7F80_0000) == 0x7F80_0000 && (w & 0x007F_FFFF) != 0 {
+            w | 0x0040_0000
+        } else {
+            w
+        }
+    }
+
+    /// The invalid-operation NaN (brief, "The NaN an invalid operation gives"): the exe's `0xFFC00000` and the arm64 port's
+    /// `0x7FC00000` for the same invalid operation compare equal; nothing else is loosened.
+    fn same_word(port: u32, exe: u32) -> bool {
+        port == exe || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
+    }
+
+    /// Whether any word of a row's inputs is a signalling NaN.
+    fn snan_row(inputs: &[Vec<u8>]) -> bool {
+        inputs.iter().any(|bytes| bytes.chunks_exact(4).any(|w| is_snan(u32::from_le_bytes(w.try_into().expect("four bytes")))))
+    }
+
+    /// `0x894400` (cdecl, `out = A·B`, three columns): `mat_mul` of the port. Every returned row is compared on the twelve
+    /// words of out, bit for bit (the signalling-NaN and invalid-operation rules as above).
+    #[test]
+    fn fn_894400_mat_mul() {
+        let v = load(include_str!("../../tests/fn_vectors/894400.vec"), "0x00894400");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len()), (289, 289), "every row returns");
+        for c in ok {
+            assert_eq!((c.inputs.len(), c.outputs.len()), (3, 1), "case {}: inputs o, a and b; output o", c.index);
+            let got = mat_mul(&columns(&c.inputs[1]), &columns(&c.inputs[2]));
+            let norm = |w: u32| if snan_row(&c.inputs[1..]) { quieted(w) } else { w };
+            for (j, col) in got.iter().enumerate() {
+                for (k, x) in col.iter().enumerate() {
+                    let at = 0x10 * j + 4 * k;
+                    let (port, exe) = (norm(x.to_bits()), norm(u32_at(&c.outputs[0], at)));
+                    assert!(same_word(port, exe), "case {}: word {at:#x}: port {port:#010x}, exe {exe:#010x}", c.index);
+                }
+            }
+        }
+    }
+
+    /// `0x894140` (thiscall, the 3×3 inverse in place by cofactors): `invert` of the port on the matrix's twelve words.
+    #[test]
+    fn fn_894140_invert() {
+        let v = load(include_str!("../../tests/fn_vectors/894140.vec"), "0x00894140");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len()), (241, 241), "every row returns");
+        for c in ok {
+            assert_eq!((c.inputs.len(), c.outputs.len()), (1, 1), "case {}: input and output are the matrix", c.index);
+            let mut m = columns(&c.inputs[0]);
+            invert(&mut m);
+            let norm = |w: u32| if snan_row(&c.inputs) { quieted(w) } else { w };
+            for (j, col) in m.iter().enumerate() {
+                for (k, x) in col.iter().enumerate() {
+                    let at = 0x10 * j + 4 * k;
+                    let (port, exe) = (norm(x.to_bits()), norm(u32_at(&c.outputs[0], at)));
+                    assert!(same_word(port, exe), "case {}: word {at:#x}: port {port:#010x}, exe {exe:#010x}", c.index);
+                }
+            }
+        }
+    }
+}
