@@ -5,7 +5,8 @@
 #   +0x08 position, +0x14 tangent, +0x28 arc length, +0x2C dirty bits (0 here: no refresh), +0x44 cusp byte).
 # Calls (run as they are): 0x5799C0 twice (the cursor advanced by 8.0, then by depth + 1.6 when 0x57B180 > 0), 0x57B180 once. 0x57B180 runs with
 #   the same world shims as 0057b180_world.yaml (0x404630, 0x665AF0, 0x433EB0 poked: the owners are the case's); see that spec.
-# Writes: the two outs (the pair takes the cursor: eax / ecx of the copy, the point three floats); nothing of the follower.
+# Writes: the two outs (the pair takes the cursor: eax / ecx of the copy, the point three floats); nothing of the follower (captured
+#   after the call: `fol`) and of the four nodes (`n0`..`n3`, whose +0x50 word 0x5799C0 ORs the global 0x1175E28 << 8 into, the global being 0 here).
 # Branches and the cases that reach them: `ahead.node == 0` (0x57A4F2: {n0: null}); `depth > 0` both ways (0x57A54E: owners with a reach above 0 and none);
 #   the pair / point outs null are not reached (both callers pass pointers). The advance's own branches (the route's end, a node
 #   crossed, the arc split) by the arcs, t and the 8.0 / depth + 1.6 distances over the four nodes.
@@ -126,7 +127,7 @@ args:
       - {name: tgy, offset: 0x18, kind: f32, min: -1, max: 1, edges: none}
       - {name: tgz, offset: 0x1C, kind: f32, min: -1, max: 1, edges: none}
       - {name: cusp, offset: 0x44, kind: u8, min: 0, max: 1, edges: none}
-capture: [eax, "out:point", "out:pair", "mem:0x01176000:4"]
+capture: [eax, "out:point", "out:pair", "mem:0x01176000:4", "out:fol", "out:n0", "out:n1", "out:n2", "out:n3"]
 cases:
   - {}
   - {n0: null}
