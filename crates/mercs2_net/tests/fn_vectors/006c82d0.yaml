@@ -1,0 +1,19 @@
+name: event queue re-send mark, 0x6C82D0 (EventQueue::mark_resend)
+function: 0x006c82d0
+convention: thiscall
+fpu_cw: 0x027F
+# Reads: ecx = the queue + 0x14 (the embedded object whose vtable is 0xBCF9E8, vtable slot 13), one unused stack argument (ret 4);
+#   [0xDFBD78] (byte). Entry k (0x88 bytes from the queue + 0x18) has its in-use byte at +0x40 and its mark byte at +0x84.
+# [0xDFBD78] == 0: returns at once (0x6C82D7). Otherwise, for each of the 0x200 entries (128 iterations of four): +0x40 bit 0 set ->
+#   +0x84 |= 2 (0x6C82F0..0x6C8318).
+# The entries are the global 0x14FF4B8 (0x11000 bytes): zero in the first two rows, random in the generated one.
+args:
+  - {name: this, kind: int, reg: ecx, edges: bounded, min: 0x014FF4B4, max: 0x014FF4B4, default: 0x014FF4B4}
+  - {name: unused, kind: int, edges: none, default: 0}
+  - {name: entries, kind: global, address: 0x014FF4B8, size: 0x11000, fields: [{name: f40, offset: 0x40, kind: u8, default: 1}]}
+  - {name: server, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: v, offset: 0, kind: u8}]}
+capture: ["mem:0x014FF4B8:0x11000"]
+cases:
+  - {server: {v: 0}}
+  - {server: {v: 1}}
+generate: {seed: 111, count: 1, edges: false}
