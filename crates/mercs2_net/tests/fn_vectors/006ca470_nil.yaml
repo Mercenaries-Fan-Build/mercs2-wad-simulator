@@ -1,0 +1,31 @@
+name: network manager lobby name select, 0x6CA470, 0x609940 answers 0 (Session::lobby_name_select)
+function: 0x006ca470
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+# The same function and inputs as 006ca470_obj.yaml (read its comments), with 0x609940 answering 0 so that the exe's `test eax,eax`
+#   ends the function without the [p+0x1E8] read or the 0x61C550 call.
+stubs:
+  - {name: memset, convention: cdecl, args: [{name: dst}, {name: val}, {name: n}], returns: 0, at: 0x009EE8D8}
+  - {name: fwd, convention: stdcall, args: [{name: inner}, {name: nm, bytes: 0x40}, {name: z}], returns: 0, at: 0x00846760}
+  - {name: world, convention: stdcall, args: [{name: w}], returns: 0, at: 0x00609940}
+  - {name: sel, convention: stdcall, args: [{name: a}, {name: b}, {name: c}, {name: s, reg: esi}, {name: e, reg: edi}], returns: 0, at: 0x0061C550}
+args:
+  - {name: self, kind: ptr, to: mgr, at: 0x14, reg: ecx}
+  - {name: name, kind: in, size: 0x50}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: up, offset: 9, kind: u8, min: 0, max: 2, edges: bounded, default: 1}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: state, offset: 0x24, kind: int, min: 0, max: 4, edges: bounded, default: 2}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 2, edges: bounded, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_flag, kind: global, address: 0x017C0BC0, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_world, kind: global, address: 0x01175FB0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x1234}]}
+  - {name: g_obj, kind: global, address: 0x014D81E8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 5, edges: bounded, default: 3}]}
+  - {name: mgr, kind: inout, size: 0x200, reg: edx, fill: 0xAA, fields: [{name: tr, offset: 0x144, kind: ptr, to: trn}, {name: en, offset: 0x158, kind: u8, min: 0, max: 1, edges: bounded, default: 1}]}
+capture: ["out:mgr", calls]
+cases:
+  - {}
+  - {g_net: {v: 0}}
+  - {mgr: {en: 0}}
+  - {stt: {state: 3}}
+generate: {seed: 515, count: 20, edges: true}
