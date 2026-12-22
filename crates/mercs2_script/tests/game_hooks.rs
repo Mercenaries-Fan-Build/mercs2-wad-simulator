@@ -1858,23 +1858,23 @@ fn the_stored_disguise_callback_is_called_with_the_state_and_reaches_the_tutoria
         let hb = h.borrow();
         mercs2_player::disguise::notify_changed(&mut hb.player.borrow_mut(), 0, al);
     };
-    // not disguised: the exe's `+0xA0` stays 0, nothing is called, whatever the byte in `al`
-    notify(0x20);
+    // not disguised: the exe's `+0xA0` stays 0, nothing is called, whatever the byte in `al` (the gate byte)
+    notify(1);
     pump(&sh);
     assert_eq!(sh.eval::<i64>("return popups").unwrap(), 0, "no call before the state is true");
-    // disguised, but `al` = 0 (no awareness record): nothing is called
+    // disguised, but `al` = 0 (the gate byte off): nothing is called
     h.borrow().player.borrow_mut().roster.get_mut(0).unwrap().disguise.flag_bit1 = true;
     notify(0);
     pump(&sh);
     assert_eq!(sh.eval::<i64>("return popups").unwrap(), 0, "al = 0 gives no call");
     // disguised and `al` non-zero: called with (character, 1), the popup is reached
-    notify(0x20);
+    notify(1);
     pump(&sh);
     assert_eq!(sh.eval::<i64>("return popups").unwrap(), 1, "the popup call is reached when the state is true");
     assert_eq!(sh.eval::<f64>("return nStateArg").unwrap(), 1.0, "the second argument is the number 1");
     assert!(sh.eval::<bool>("return uGuidArg == uRider").unwrap(), "the first argument is the character");
     // AutoRemove: the callback was released by that call
-    notify(0x20);
+    notify(1);
     pump(&sh);
     assert_eq!(sh.eval::<i64>("return popups").unwrap(), 1, "AutoRemove makes the call one-shot");
 }
@@ -1885,7 +1885,6 @@ struct SeatedWorld {
     hero: u32,
     car: u32,
     faction: u32,
-    record: Option<u8>,
 }
 
 impl mercs2_player::disguise::DisguiseWorld for SeatedWorld {
@@ -1902,9 +1901,7 @@ impl mercs2_player::disguise::DisguiseWorld for SeatedWorld {
     fn riders(&self, _: u32) -> Option<Vec<u32>> {
         Some(vec![self.hero])
     }
-    fn awareness_record(&self, _: u32) -> Option<u8> {
-        self.record
-    }
+    fn clear_alert_record(&self, _: u32) {}
     fn faction_root(&self, key: u32) -> Option<u32> {
         Some(if key == self.car { self.faction } else { 0 })
     }
@@ -1943,7 +1940,7 @@ fn the_running_ramp_reaches_the_tutorial_popup_when_bit1_sets() {
     )
     .unwrap();
     let hero = h.borrow().player.borrow().roster.get(0).unwrap().disguise.base as u32;
-    let world = SeatedWorld { hero, car: 0x4004_9FBC, faction: 0x8000_8F19, record: Some(0x40) };
+    let world = SeatedWorld { hero, car: 0x4004_9FBC, faction: 0x8000_8F19 };
     let mut set_at = None;
     for tick in 0..60 {
         mercs2_player::disguise::disguise_system(&mut h.borrow().player.borrow_mut(), &world, 0.5);
