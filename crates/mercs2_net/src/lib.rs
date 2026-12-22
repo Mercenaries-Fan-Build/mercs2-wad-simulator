@@ -35,12 +35,22 @@
 //! behind `FUN_00644510`) is not recovered; the transport, matchmaking, and TLS/FESL wire are Layer-2/3
 //! replace targets that live in the mod, not here.
 
+pub mod account;
 pub mod category;
+pub mod event_queue;
+pub mod game_list;
+pub mod game_session;
+pub mod lobby;
 pub mod message;
 pub mod module_pull;
+pub mod net_state;
 pub mod replicate;
+pub mod roster;
 pub mod session;
+pub mod session_callbacks;
+pub mod session_driver;
 pub mod synced_state;
+pub mod transport;
 
 pub use category::{NetCategory, NetChannel, CATEGORY_HASH_SEED, CATEGORY_POOL_SIZE};
 pub use message::{NetArg, NetMessage, WireError, FRAME_SLOT_CAP, MAX_ARGS};
