@@ -1,0 +1,35 @@
+# FUN_006abc00: edx = the disguise object; true when one of the first [+0x7C] entries' +4 value (object +0x20, +0x2C, ..)
+# is below [0xB977D0] (30.0). Reads: edx+0x20/+0x2C/+0x38/+0x44 (entry scores), edx+0x7C (count), [0xB977D0].
+# Writes nothing. Returns the boolean in al (eax's other bytes are what the code leaves there).
+# The count is 0..4 here (an object holds eight entries; the spec gives four).
+function: 0x006abc00
+name: fn_006abc00
+convention: cdecl
+fpu_cw: 0x027F
+poke: [{address: 0x00b977d0, bytes: "0000f041"}]
+args:
+  - name: edx
+    kind: in
+    size: 0x200
+    reg: edx
+    fields:
+      - {name: f20, offset: 32, kind: f32, default: 0.0}
+      - {name: f2c, offset: 44, kind: f32, default: 0.0}
+      - {name: f38, offset: 56, kind: f32, default: 0.0}
+      - {name: f44, offset: 68, kind: f32, default: 0.0}
+      - {name: f7c, offset: 124, kind: int, min: 0, max: 4, default: 0}
+capture: [eax, edx, xmm0_lo32]
+cases:
+  - {}
+  - {edx: {f7c: 1}}
+  - {edx: {f7c: 1, f20: 30.0}}
+  - {edx: {f7c: 1, f20: 29.0}}
+  - {edx: {f7c: 1, f20: 31.0}}
+  - {edx: {f7c: 1, f20: "0x7fc00000"}}
+  - {edx: {f7c: 1, f20: "0xff800000"}}
+  - {edx: {f7c: 2, f20: 40.0, f2c: 10.0}}
+  - {edx: {f7c: 2, f20: 40.0, f2c: 10.0, f38: 1.0}}
+  - {edx: {f7c: 4, f20: 40.0, f2c: 40.0, f38: 40.0, f44: 0.0}}
+  - {edx: {f7c: 3, f20: 40.0, f2c: 40.0, f38: 40.0, f44: 0.0}}
+  - {edx: {f7c: 0, f20: 0.0}}
+generate: {seed: 1, count: 40, edges: false}
