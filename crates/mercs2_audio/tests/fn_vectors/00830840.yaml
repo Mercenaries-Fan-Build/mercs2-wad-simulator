@@ -58,7 +58,35 @@ args:
   - {name: flag, kind: int}
   - {name: listener, kind: int, min: 0, max: 3, edges: bounded}
   - {name: count, kind: global, address: 0x01176408, size: 4, fields: [{name: n, offset: 0, kind: int, min: 0, max: 26, edges: bounded, default: 26}]}
-  - {name: tbl, kind: global, address: 0x00CF1330, size: 0x11E0, edges: none}
+  # The table's value words of the rows the explicit cases select (14..17 and 25): the first and last word of the EAX 2 values
+  # (row +8, +0x3C) and of the EAX 3 values (row +0x40, +0xAC), each a distinct number, so a copy from the wrong row or the wrong
+  # column differs. Every other word is zero in the explicit cases.
+  - name: tbl
+    kind: global
+    address: 0x00CF1330
+    size: 0x11E0
+    edges: none
+    fields:
+      - {name: r14a, offset: 0x9A8, kind: int, edges: none, default: 1001}
+      - {name: r14b, offset: 0x9DC, kind: int, edges: none, default: 1002}
+      - {name: r14c, offset: 0x9E0, kind: int, edges: none, default: 1003}
+      - {name: r14d, offset: 0xA4C, kind: int, edges: none, default: 1004}
+      - {name: r15a, offset: 0xA58, kind: int, edges: none, default: 1101}
+      - {name: r15b, offset: 0xA8C, kind: int, edges: none, default: 1102}
+      - {name: r15c, offset: 0xA90, kind: int, edges: none, default: 1103}
+      - {name: r15d, offset: 0xAFC, kind: int, edges: none, default: 1104}
+      - {name: r16a, offset: 0xB08, kind: int, edges: none, default: 1201}
+      - {name: r16b, offset: 0xB3C, kind: int, edges: none, default: 1202}
+      - {name: r16c, offset: 0xB40, kind: int, edges: none, default: 1203}
+      - {name: r16d, offset: 0xBAC, kind: int, edges: none, default: 1204}
+      - {name: r17a, offset: 0xBB8, kind: int, edges: none, default: 1301}
+      - {name: r17b, offset: 0xBEC, kind: int, edges: none, default: 1302}
+      - {name: r17c, offset: 0xBF0, kind: int, edges: none, default: 1303}
+      - {name: r17d, offset: 0xC5C, kind: int, edges: none, default: 1304}
+      - {name: r25a, offset: 0x1138, kind: int, edges: none, default: 2501}
+      - {name: r25b, offset: 0x116C, kind: int, edges: none, default: 2502}
+      - {name: r25c, offset: 0x1170, kind: int, edges: none, default: 2503}
+      - {name: r25d, offset: 0x11DC, kind: int, edges: none, default: 2504}
 capture: [eax, "out:self"]
 cases:
   # env out of range: negative, equal to the count, past the count
