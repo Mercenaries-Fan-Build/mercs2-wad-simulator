@@ -1,0 +1,30 @@
+# 0x00842430: Transport::slot_status. thiscall: ecx = the transport, one stack argument (the slot index), ret 4. The transport is shortened to
+# 0x400 bytes and the index bounded to 0..3. Calls [[this]+4]() (stub `ready`, answers 1) and [[this]+8](index) (stub `busy`, answers 0),
+# then reads [this + index*0x74 + 0x6C] (state) and [... + 0x70] (substate). eax = 1 when state is not 0 and not 3; else 3 when substate == 1,
+# 4 when substate == 2, else 0.  This variant: ready true, busy false: the cases with state in {0, 3, other} and substate in {0, 1, 2, other}
+# reach every return but 0 (ready false) and 2 (busy true), which are the `_ready_false` and `_busy` specs.
+function: 0x00842430
+name: fn_00842430_slots
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - {name: ready, convention: thiscall, args: [{name: self}], returns: 1}
+  - {name: busy, convention: thiscall, args: [{name: self}, {name: index}], returns: 0}
+args:
+  - {name: vt, kind: heap, size: 0x10, fields: [{name: s4, offset: 4, kind: stub, to: ready}, {name: s8, offset: 8, kind: stub, to: busy}]}
+  - {name: ecx, kind: this, size: 0x400, fields: [
+      {name: vtp, offset: 0, kind: ptr, to: vt},
+      {name: st0, offset: 0x6C, kind: int, min: 0, max: 4, edges: bounded, default: 0}, {name: sub0, offset: 0x70, kind: int, min: 0, max: 3, edges: bounded, default: 0},
+      {name: st1, offset: 0xE0, kind: int, min: 0, max: 4, edges: bounded, default: 0}, {name: sub1, offset: 0xE4, kind: int, min: 0, max: 3, edges: bounded, default: 0},
+      {name: st2, offset: 0x154, kind: int, min: 0, max: 4, edges: bounded, default: 0}, {name: sub2, offset: 0x158, kind: int, min: 0, max: 3, edges: bounded, default: 0},
+      {name: st3, offset: 0x1C8, kind: int, min: 0, max: 4, edges: bounded, default: 0}, {name: sub3, offset: 0x1CC, kind: int, min: 0, max: 3, edges: bounded, default: 0}]}
+  - {name: s0, kind: int, min: 0, max: 3, edges: bounded, default: 0}
+capture: [eax, calls]
+cases:
+  - {}
+  - {s0: 3, ecx: {st3: 3, sub3: 1}}
+  - {s0: 1, ecx: {st1: 0, sub1: 2}}
+  - {s0: 2, ecx: {st2: 4, sub2: 2}}
+  - {s0: 0, ecx: {st0: 3, sub0: 2}}
+generate: {seed: 21, count: 60, edges: true}
