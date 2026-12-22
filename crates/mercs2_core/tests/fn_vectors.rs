@@ -419,3 +419,27 @@ fn fn_00516020_remember_viewers() {
         }
     }
 }
+
+/// `0x70EE10`, `retention::smooth_vec3` (`FUN_0070EE10`): the scalar smoother of `fn_00714d90_smooth` run on each of the
+/// three components of x toward the target. The edge rows include an infinite component (x = +inf, target 0): the blend's
+/// `inf − inf` is an invalid operation, so the NaN's sign follows the host, as in `host_default_nan`; nothing else may differ.
+#[test]
+fn fn_0070ee10_smooth_vec3() {
+    use glam::Vec3;
+    use mercs2_core::retention::smooth_vec3;
+    let v = load(include_str!("fn_vectors/0070ee10.vec"), "0x0070ee10");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (328, 0));
+    let vec3 = |b: &[u8]| Vec3::new(f32::from_bits(word(b, 0)), f32::from_bits(word(b, 4)), f32::from_bits(word(b, 8)));
+    for c in ok {
+        let x = vec3(&c.inputs[0]);
+        let target = vec3(&c.inputs[2]);
+        let k = f32::from_bits(word(&c.inputs[3], 0));
+        let dt = f32::from_bits(word(&c.inputs[4], 0));
+        let got = smooth_vec3(x, target, k, dt);
+        for (i, g) in got.to_array().iter().enumerate() {
+            let exe = word(&c.outputs[0], 4 * i);
+            assert!(g.to_bits() == exe || host_default_nan(g.to_bits(), exe), "case {} component {i} (k {k} dt {dt})", c.index);
+        }
+    }
+}
