@@ -1,0 +1,50 @@
+# FUN_00935E40 (`Broadphase::remove_batch`, thiscall, `ret 8`, 852 bytes; slot +0x20 removeObjectBatch), four nodes, no markers, list [hs+8, hs+8, hs+12] (the third variant: node 2's handle listed twice, so the second listing reads the id 0 and marks the node 0).
+# Reads: ecx = this: [+0xA0] nodes (16 bytes: +0..+7 the Y/Z index words, +8 minX, +0xA maxX, +0xC the handle pointer), [+0xA4] count n = 4, [+0xA8] node
+#   capacity, [+0xAC]/[+0xB0] the X endpoint array (data, count), [+0xB8]/[+0xBC] Y, [+0xC4]/[+0xC8] Z, [+0xD0] the marker count (0), [+0xD8]. Stack: arg1 =
+#   the handle list {data +0 (a pointer to handle pointers), count +4}, arg2 = the pairs array {data, count, capacity}. A handle is a pointer to a dword, its id.
+# Flow (decompile + disassembly 0x935E40..0x936190): the stack allocator ([0xDFE750] = TLS index 21; the object TlsGetValue returns has the top at +0x20, the last block at
+#   +0x28 and the limit at +0x2C) lends a bit array of ((n >> 5) * 4 + 0x30) & ~0xF bytes, zeroed ((n >> 7) + 1 times 16 bytes); each listed handle toggles the bit of its id;
+#   0x934CF0(bits, pairs, 0) appends the pairs (0x9360C7..); the bits are released; each listed handle's node (id * 16 + [+0xA0] + 0xC) gets the address of a stack word
+#   (the removal marker) and the handle's id word becomes 0; a block of n * 4 + 0x10 bytes is the remap table; the nodes are compacted from both ends (`last` marked:
+#   dropped; else `i` marked: node `last` moved into `i` with its handle's id word = i; else kept); the count becomes last + 1; 0x930400 runs on the three axes;
+#   with +0xD0 != 0 the marker lists are fixed (not here); the table is released.
+# A handle listed twice reads the id 0 the first listing left, and so marks the node 0.
+# Not reached: a handle with bit 0 set or +0xD0 != 0 (markers), the pairs array's growth 0x88CF20 (its capacity is 32 with the not-owned flag), the node array's growth
+#   0x88CEA0 (capacity 8, the count only falls), the allocator's slow path and release call (the arena is large, +0x28 is 0), 0x930400's grow call.
+# The X endpoints are fixed {0,0} {2,1} {4,2} {5,1} {6,3} {7,2} {9,3} {0xFFFD,0} (min values even, max odd): nodes 1 and 2 overlap in X, nodes 2 and 3 overlap, 1 and 3 do not;
+#   the explicit cases give other orders. The Y/Z words of the nodes and the Y and Z endpoints are generated (so Y/Z overlap and the remapped endpoint nodes vary).
+function: 0x00935e40
+name: fn_00935e40_c
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+imports: auto
+thread:
+  tls_slots: {21: pool}
+args:
+  - {name: this, kind: this, size: 0xE0, fields: [{name: pn, offset: 160, kind: ptr, to: nodes}, {name: cnt, offset: 164, kind: int, min: 4, max: 4, edges: none}, {name: ncap, offset: 168, kind: int, min: 8, max: 8, edges: none}, {name: pex, offset: 172, kind: ptr, to: ex}, {name: xn, offset: 176, kind: int, min: 8, max: 8, edges: none}, {name: xc, offset: 180, kind: int, min: -2147483640, max: -2147483640, edges: none}, {name: pey, offset: 184, kind: ptr, to: ey}, {name: yn, offset: 188, kind: int, min: 8, max: 8, edges: none}, {name: yc, offset: 192, kind: int, min: -2147483640, max: -2147483640, edges: none}, {name: pez, offset: 196, kind: ptr, to: ez}, {name: zn, offset: 200, kind: int, min: 8, max: 8, edges: none}, {name: zc, offset: 204, kind: int, min: -2147483640, max: -2147483640, edges: none}, {name: mk, offset: 208, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: list, kind: in, size: 8, fields: [{name: data, offset: 0, kind: ptr, to: ptrs}, {name: count, offset: 4, kind: int, min: 0, max: 3, edges: bounded}]}
+  - {name: pairs, kind: inout, size: 16, fields: [{name: data, offset: 0, kind: ptr, to: pbuf}, {name: size, offset: 4, kind: int, min: 0, max: 0, edges: none}, {name: cap, offset: 8, kind: int, min: -2147483616, max: -2147483616, edges: none}]}
+  - {name: nodes, kind: heap, size: 64, fields: [{name: h0, offset: 12, kind: ptr, to: hs, at: 0}, {name: a1, offset: 16, kind: u16, min: 0, max: 65535, edges: none}, {name: b1, offset: 18, kind: u16, min: 0, max: 65535, edges: none}, {name: c1, offset: 20, kind: u16, min: 0, max: 65535, edges: none}, {name: d1, offset: 22, kind: u16, min: 0, max: 65535, edges: none}, {name: h1, offset: 28, kind: ptr, to: hs, at: 4}, {name: a2, offset: 32, kind: u16, min: 0, max: 65535, edges: none}, {name: b2, offset: 34, kind: u16, min: 0, max: 65535, edges: none}, {name: c2, offset: 36, kind: u16, min: 0, max: 65535, edges: none}, {name: d2, offset: 38, kind: u16, min: 0, max: 65535, edges: none}, {name: h2, offset: 44, kind: ptr, to: hs, at: 8}, {name: a3, offset: 48, kind: u16, min: 0, max: 65535, edges: none}, {name: b3, offset: 50, kind: u16, min: 0, max: 65535, edges: none}, {name: c3, offset: 52, kind: u16, min: 0, max: 65535, edges: none}, {name: d3, offset: 54, kind: u16, min: 0, max: 65535, edges: none}, {name: h3, offset: 60, kind: ptr, to: hs, at: 12}]}
+  - {name: hs, kind: heap, size: 16, fields: [{name: i0, offset: 0, kind: int, min: 0, max: 0, edges: none}, {name: i1, offset: 4, kind: int, min: 1, max: 1, edges: none}, {name: i2, offset: 8, kind: int, min: 2, max: 2, edges: none}, {name: i3, offset: 12, kind: int, min: 3, max: 3, edges: none}]}
+  - {name: ptrs, kind: heap, size: 16, fields: [{name: p0, offset: 0, kind: ptr, to: hs, at: 8}, {name: p1, offset: 4, kind: ptr, to: hs, at: 8}, {name: p2, offset: 8, kind: ptr, to: hs, at: 12}]}
+  - {name: pbuf, kind: heap, size: 0x80}
+  - {name: ex, kind: heap, size: 32, fields: [{name: v0, offset: 0, kind: u16, min: 0, max: 0, edges: none}, {name: k0, offset: 2, kind: u16, min: 0, max: 0, edges: none}, {name: v1, offset: 4, kind: u16, min: 2, max: 2, edges: none}, {name: k1, offset: 6, kind: u16, min: 1, max: 1, edges: none}, {name: v2, offset: 8, kind: u16, min: 4, max: 4, edges: none}, {name: k2, offset: 10, kind: u16, min: 2, max: 2, edges: none}, {name: v3, offset: 12, kind: u16, min: 5, max: 5, edges: none}, {name: k3, offset: 14, kind: u16, min: 1, max: 1, edges: none}, {name: v4, offset: 16, kind: u16, min: 6, max: 6, edges: none}, {name: k4, offset: 18, kind: u16, min: 3, max: 3, edges: none}, {name: v5, offset: 20, kind: u16, min: 7, max: 7, edges: none}, {name: k5, offset: 22, kind: u16, min: 2, max: 2, edges: none}, {name: v6, offset: 24, kind: u16, min: 9, max: 9, edges: none}, {name: k6, offset: 26, kind: u16, min: 3, max: 3, edges: none}, {name: v7, offset: 28, kind: u16, min: 65533, max: 65533, edges: none}, {name: k7, offset: 30, kind: u16, min: 0, max: 0, edges: none}]}
+  - {name: ey, kind: heap, size: 32, fields: [{name: v0, offset: 0, kind: u16, min: 0, max: 65535, edges: none}, {name: k0, offset: 2, kind: u16, min: 0, max: 3, edges: bounded}, {name: v1, offset: 4, kind: u16, min: 0, max: 65535, edges: none}, {name: k1, offset: 6, kind: u16, min: 0, max: 3, edges: bounded}, {name: v2, offset: 8, kind: u16, min: 0, max: 65535, edges: none}, {name: k2, offset: 10, kind: u16, min: 0, max: 3, edges: bounded}, {name: v3, offset: 12, kind: u16, min: 0, max: 65535, edges: none}, {name: k3, offset: 14, kind: u16, min: 0, max: 3, edges: bounded}, {name: v4, offset: 16, kind: u16, min: 0, max: 65535, edges: none}, {name: k4, offset: 18, kind: u16, min: 0, max: 3, edges: bounded}, {name: v5, offset: 20, kind: u16, min: 0, max: 65535, edges: none}, {name: k5, offset: 22, kind: u16, min: 0, max: 3, edges: bounded}, {name: v6, offset: 24, kind: u16, min: 0, max: 65535, edges: none}, {name: k6, offset: 26, kind: u16, min: 0, max: 3, edges: bounded}, {name: v7, offset: 28, kind: u16, min: 0, max: 65535, edges: none}, {name: k7, offset: 30, kind: u16, min: 0, max: 3, edges: bounded}]}
+  - {name: ez, kind: heap, size: 32, fields: [{name: v0, offset: 0, kind: u16, min: 0, max: 65535, edges: none}, {name: k0, offset: 2, kind: u16, min: 0, max: 3, edges: bounded}, {name: v1, offset: 4, kind: u16, min: 0, max: 65535, edges: none}, {name: k1, offset: 6, kind: u16, min: 0, max: 3, edges: bounded}, {name: v2, offset: 8, kind: u16, min: 0, max: 65535, edges: none}, {name: k2, offset: 10, kind: u16, min: 0, max: 3, edges: bounded}, {name: v3, offset: 12, kind: u16, min: 0, max: 65535, edges: none}, {name: k3, offset: 14, kind: u16, min: 0, max: 3, edges: bounded}, {name: v4, offset: 16, kind: u16, min: 0, max: 65535, edges: none}, {name: k4, offset: 18, kind: u16, min: 0, max: 3, edges: bounded}, {name: v5, offset: 20, kind: u16, min: 0, max: 65535, edges: none}, {name: k5, offset: 22, kind: u16, min: 0, max: 3, edges: bounded}, {name: v6, offset: 24, kind: u16, min: 0, max: 65535, edges: none}, {name: k6, offset: 26, kind: u16, min: 0, max: 3, edges: bounded}, {name: v7, offset: 28, kind: u16, min: 0, max: 65535, edges: none}, {name: k7, offset: 30, kind: u16, min: 0, max: 3, edges: bounded}]}
+  - {name: arena, kind: heap, size: 0x100}
+  - {name: pool, kind: heap, size: 0x30, fields: [{name: top, offset: 0x20, kind: ptr, to: arena}, {name: last, offset: 0x28, kind: int, min: 0, max: 0, edges: none}, {name: limit, offset: 0x2C, kind: ptr, to: arena, at: 0x100}]}
+capture: ["out:nodes", "out:hs", "out:ex", "out:ey", "out:ez", "out:this", "out:pairs", "out:pbuf"]
+cases:
+  - {list: {count: 3}}
+  - {list: {count: 1}}
+  - {list: {count: 2}}
+  - {list: {count: 0}}
+  # all three overlap in X: mins 2, 4, 6 then maxes 11, 13, 15 (nodes 1, 2, 3)
+  - {list: {count: 3}, ex: {v1: 2, k1: 1, v2: 4, k2: 2, v3: 6, k3: 3, v4: 11, k4: 1, v5: 13, k5: 2, v6: 15, k6: 3}}
+  - {list: {count: 2}, ex: {v1: 2, k1: 1, v2: 4, k2: 2, v3: 6, k3: 3, v4: 11, k4: 1, v5: 13, k5: 2, v6: 15, k6: 3}}
+  # disjoint: [2,3] [4,5] [6,7]
+  - {list: {count: 3}, ex: {v1: 2, k1: 1, v2: 3, k2: 1, v3: 4, k3: 2, v4: 5, k4: 2, v5: 6, k5: 3, v6: 7, k6: 3}}
+  # nested: node 1 [2,15], node 2 [4,9], node 3 [6,7]
+  - {list: {count: 3}, ex: {v1: 2, k1: 1, v2: 4, k2: 2, v3: 6, k3: 3, v4: 7, k4: 3, v5: 9, k5: 2, v6: 15, k6: 1}}
+generate: {seed: 19, count: 250, edges: false}
