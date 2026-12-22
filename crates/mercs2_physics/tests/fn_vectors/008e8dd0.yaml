@@ -1,0 +1,20 @@
+name: hkpBallSocketChainData constructor, 0x8E8DD0 (BallSocketChain::new, chain.rs)
+function: 0x008e8dd0
+convention: thiscall
+fpu_cw: 0x027F
+# 0x8FACB0 (the bridge atom's init, ECX = this+0xC, one stack word = this) stores this at (this+0xC)+8, then jumps through the
+#   SecuROM slot [0x0244F498]; `slots: auto` runs the body the slot census and the memory dump name (run with --dump <the
+#   mid-mission dump>).
+slots: auto
+# Entry: ECX = this (a 0x40-byte object; the buffer is raw random bytes: the constructor must write what it means to). No stack
+#   argument: a plain RET. Reads: [0xB596B0] (tau), [0xB59954] (cfm), [0xB11FD8] (maxErrorDistance), set in the image.
+# Writes: +0 vtable 0xB5995C, +6 u16 1, +8 0, +0xC u16 1, +0x18 0 (links data), +0x1C 0 (links size), +0x20 0x80000000
+#   (capacity 0, not owned), +0x24 tau, +0x28 1.0 (damping, FLD1), +0x2C cfm, +0x30 maxErrorDistance, then the call to 0x8FACB0.
+#   EAX = ESI = this (not captured).
+# Branches: none in this function; every case runs every instruction. The callee's own branches are the callee's.
+args:
+  - {name: self, kind: this, size: 0x40}
+capture: ["out:self"]
+cases:
+  - {}
+generate: {seed: 19, count: 12, edges: true}
