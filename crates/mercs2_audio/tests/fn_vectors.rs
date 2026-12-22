@@ -10,6 +10,45 @@ mod fn_vectors_support;
 
 use fn_vectors_support::{load, returned, word};
 
+/// `0x83F670`, `Biquad::set_param`: parameter 0 writes the cutoff from the nyquist (`this+0x14`), parameter 1 the
+/// resonance term `q` (`this+0xC`), both set the stale byte (`this+0x144`) to 1; any other parameter writes nothing. The
+/// port's [`Biquad::set_param`] (`filter.rs`) runs on a biquad whose cutoff, q, nyquist and stale byte are the exe's
+/// input; the whole object is compared: the cutoff, q and stale byte as the port holds them, every other byte as the
+/// exe left it.
+#[test]
+fn fn_0083f670_set_param() {
+    use mercs2_audio::filter::Biquad;
+    let v = load(include_str!("fn_vectors/0083f670.vec"), "0x0083f670");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (292, 0));
+    let (mut cutoff_rows, mut q_rows, mut none_rows) = (0, 0, 0);
+    for c in ok {
+        let (inp, out) = (&c.inputs[0], &c.outputs[0]);
+        let param = word(&c.inputs[1], 0);
+        let level = f32::from_bits(word(&c.inputs[2], 0));
+        let mut f = Biquad::new();
+        f.set_state_for_test(
+            f32::from_bits(word(inp, 0x8)),
+            f32::from_bits(word(inp, 0xC)),
+            f32::from_bits(word(inp, 0x14)),
+            inp[0x144],
+        );
+        f.set_param(param, level);
+        let (cutoff, q) = f.params();
+        let mut want = inp.to_vec();
+        want[0x8..0xC].copy_from_slice(&cutoff.to_bits().to_le_bytes());
+        want[0xC..0x10].copy_from_slice(&q.to_bits().to_le_bytes());
+        want[0x144] = f.stale_byte();
+        assert_eq!(out, &want, "case {} param {param} v {level:?}", c.index);
+        match param {
+            0 => cutoff_rows += 1,
+            1 => q_rows += 1,
+            _ => none_rows += 1,
+        }
+    }
+    assert!(cutoff_rows > 0 && q_rows > 0 && none_rows > 0, "every branch: {cutoff_rows} cutoff, {q_rows} q, {none_rows} none");
+}
+
 /// `0x6042E0`, the car's `stalled` (slot `+0x8`): in the water (`submerged` at `+0x2C` above 0.0) with the wheels off the
 /// ground (`airborne` at `+0x64` equal to 1.0; an unordered compare answers 0). The port's [`CarEngine::stalled`]
 /// (`vehicle_engine.rs`) is checked against every row; the rows give both answers.
