@@ -78,7 +78,7 @@ args:
       - {name: hx, offset: 0x2C, kind: f32, min: 0, max: 5}
       - {name: hy, offset: 0x30, kind: f32, min: 0, max: 5}
       - {name: hz, offset: 0x34, kind: f32, min: 0, max: 5}
-capture: [xmm0_lo32, "mem:0x01176000:4"]
+capture: [xmm0_lo32, "mem:0x01176000:4", "out:okf"]
 cases:
   - {}
   - {node0: null}
