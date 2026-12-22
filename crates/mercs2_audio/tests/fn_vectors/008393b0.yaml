@@ -1,0 +1,16 @@
+name: wave object, set the two words at +0x40 / +0x44, 0x8393B0 (FUN_008393b0)
+function: 0x008393b0
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# ecx = the wave object (`this`); [esp+4] = a, [esp+8] = b. `RET 8` pops both. Writes [ecx+0x40] = a, [ecx+0x44] = b.
+# Nothing else is read or written. Straight-line code: every row reaches every instruction.
+args:
+  - {name: wave, kind: this, size: 0xC0}
+  - {name: a, kind: int}
+  - {name: b, kind: int}
+capture: ["out:wave"]
+cases:
+  - {a: 0, b: 0}
+  - {a: "0xFFFFFFFF", b: "0x80000000"}
+generate: {seed: 8688560, count: 30, edges: true}
