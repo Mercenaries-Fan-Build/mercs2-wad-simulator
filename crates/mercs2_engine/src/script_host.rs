@@ -8383,6 +8383,39 @@ mod tests {
         assert!(sh.eval::<bool>(r#"return Object.GetNodeHealth(__guid(0x10)) == nil"#).unwrap());
     }
 
+    /// `islandfortress.lua` `KillNode` (lines 69-71): a node with health above 0 leads to `SendDamage(guid, hash, 1)`, which
+    /// reads the exe's shape `0x5D2BE0`, logs its unported node effect and does not touch the object's own health.
+    #[test]
+    fn game_lua_island_fortress_kill_node_reaches_send_damage_without_hurting_the_object() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+        install_guid_helper(&sh);
+        let hash = mercs2_formats::hash::pandemic_hash_m2;
+        let mut rows = std::collections::BTreeMap::new();
+        rows.insert(0x10, vec![crate::combat::damage::PartHealth::new(hash("Slice2B"), 100.0, 1.0, 0.0)]);
+        host.borrow_mut().attach_node_health(rows);
+        host.borrow_mut().object_set_health(0x10, 5000.0);
+        let before = host.borrow().object_health(0x10);
+        let out = sh
+            .eval::<(bool, bool)>(
+                r#"
+                local uGuid, sNodeName = __guid(0x10), "Slice2B"
+                local uNodeNameHash = String.GetHash(sNodeName)
+                local sent = false
+                if Object.GetNodeHealth(uGuid, sNodeName) > 0 then
+                  sent = (select('#', ObjectState.SendDamage(uGuid, uNodeNameHash, 1)) == 0)
+                end
+                return sent, Object.GetNodeHealth(uGuid, "Slice9") > 0
+                "#,
+            )
+            .unwrap();
+        assert_eq!(out, (true, false), "a good SendDamage answers nothing (zero results, not nil); a node without health is not damaged");
+        assert_eq!(host.borrow().object_health(0x10).to_bits(), before.to_bits(), "the object's whole health is untouched");
+        assert_eq!(sh.eval::<Option<bool>>(r#"return ObjectState.SendDamage(__guid(0x10), 1, 5000)"#).unwrap(), None, "an old (guid, amount) call is a bad read: nil");
+        assert_eq!(host.borrow().object_health(0x10).to_bits(), before.to_bits());
+    }
+
     /// ObjectState emitters/state, Face expression, and Report lifecycle drive real host state.
     #[test]
     fn game_lua_objectstate_face_report() {
