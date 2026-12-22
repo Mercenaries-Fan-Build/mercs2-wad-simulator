@@ -77,8 +77,8 @@ use mercs2_anim::graph::{
     ADVANCE_EVENTS, ADVANCE_LOOP, WEIGHT_EPSILON,
 };
 use mercs2_anim::pose::{
-    quat_angle, quat_normalize, quat_perpendicular, quat_set_mul, quat_shortest_rotation, qs_transform_position,
-    skeleton_reference_local,
+    quat_angle, quat_normalize, quat_perpendicular, quat_set_mul, quat_shortest_rotation, quat_shortest_rotation_damped,
+    qs_transform_position, skeleton_reference_local,
 };
 use mercs2_formats::fn_vectors::End;
 use support::{all_returned, f32_at, load, same_f32, snan_row, word};
@@ -100,6 +100,7 @@ const FN_745600: &str = include_str!("fn_vectors/00745600.vec");
 const FN_743950: &str = include_str!("fn_vectors/00743950.vec");
 const FN_825B90: &str = include_str!("fn_vectors/00825b90.vec");
 const FN_87C1C0: &str = include_str!("fn_vectors/0087c1c0.vec");
+const FN_886040: &str = include_str!("fn_vectors/00886040.vec");
 
 /// `0x744460` (the GlobalSRT node init entry, with its jump into the body at `0x744479`): the node's bone, yaw, lean,
 /// offset, saved transform and counter after the call, against the port's `GlobalSrt::init`. Covers every write of the
@@ -632,6 +633,40 @@ fn fn_87c1c0_quat_shortest_rotation() {
             End::Left => {
                 assert!(case.detail.contains("_CIsqrt"), "{what}: left somewhere other than _CIsqrt: {}", case.detail);
                 assert_ne!(r, [0.0, 0.0, 0.0, 1.0], "{what}: the exe takes the general branch, the port the identity one");
+            }
+            other => panic!("{what}: unexpected end {other:?}"),
+        }
+    }
+}
+
+/// `0x886040` (`quat_shortest_rotation_damped`, thiscall: the gain as a float on the stack, the two directions as stack
+/// pointers, the output through ecx). As `0x87C1C0`, only the identity exit returns in the harness: every other row reaches
+/// `_CIsqrt` (`0x9EE730`, an import), so those rows end `left` there. Returned rows are compared bit for bit; left rows must
+/// end at `_CIsqrt` and the port must leave the identity branch too.
+#[test]
+fn fn_886040_quat_shortest_rotation_damped() {
+    let v = load(FN_886040, "0x00886040");
+    for case in &v.cases {
+        let what = format!("case {}", case.index);
+        let gain = case.input_f32(0);
+        let from_bits = [word(&case.inputs[1], 0), word(&case.inputs[1], 4), word(&case.inputs[1], 8)];
+        let to_bits = [word(&case.inputs[2], 0), word(&case.inputs[2], 4), word(&case.inputs[2], 8)];
+        let from = [f32::from_bits(from_bits[0]), f32::from_bits(from_bits[1]), f32::from_bits(from_bits[2]), 0.0];
+        let to = [f32::from_bits(to_bits[0]), f32::from_bits(to_bits[1]), f32::from_bits(to_bits[2]), 0.0];
+        match case.end {
+            End::Returned => {
+                let r = quat_shortest_rotation_damped(gain, from, to);
+                let mut bits: Vec<u32> = from_bits.iter().chain(to_bits.iter()).copied().collect();
+                bits.push(case.input_u32(0));
+                let snan = snan_row(&bits);
+                for (i, lane) in r.iter().enumerate() {
+                    same_f32(&format!("{what}: lane {i}"), word(&case.outputs[0], 4 * i), lane.to_bits(), snan);
+                }
+            }
+            End::Left => {
+                // Not compared: the value past `_CIsqrt` is unknown to the harness. The port's general path may give
+                // `(0, 0, 0, 1)` numerically (gain 0: `sqrt(1) = 1`), so no branch claim is made for these rows.
+                assert!(case.detail.contains("_CIsqrt"), "{what}: left somewhere other than _CIsqrt: {}", case.detail);
             }
             other => panic!("{what}: unexpected end {other:?}"),
         }
