@@ -1,0 +1,28 @@
+name: "0x938520, variant c: the pointers name edges 0 1 1 2 (e5 == e4); the rest as 00938520.yaml"
+function: 0x00938520
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: out, kind: out, size: 1, fill: 0xCD}
+  - {name: base, kind: ptr, to: edges}
+  - {name: e3, kind: ptr, to: edges, at: 0}
+  - {name: e4, kind: ptr, to: edges, at: 8}
+  - {name: e5, kind: ptr, to: edges, at: 8}
+  - {name: e6, kind: ptr, to: edges, at: 16}
+  - {name: pa, kind: int, min: 0, max: 0}
+  - {name: pb, kind: int, min: 0, max: 0}
+  - name: edges
+    kind: heap
+    size: 32
+    fields:
+      - {name: v0, offset: 0, kind: u16, min: 0, max: 2, edges: bounded}
+      - {name: t0, offset: 2, kind: u16, min: 0, max: 3, edges: bounded}
+      - {name: v1, offset: 8, kind: u16, min: 0, max: 2, edges: bounded}
+      - {name: t1, offset: 10, kind: u16, min: 0, max: 3, edges: bounded}
+      - {name: v2, offset: 16, kind: u16, min: 0, max: 2, edges: bounded}
+      - {name: t2, offset: 18, kind: u16, min: 0, max: 3, edges: bounded}
+      - {name: v3, offset: 24, kind: u16, min: 0, max: 2, edges: bounded}
+      - {name: t3, offset: 26, kind: u16, min: 0, max: 3, edges: bounded}
+capture: ["out:out", eax]
+generate: {seed: 938522, count: 1500, edges: true}
