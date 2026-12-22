@@ -1,0 +1,50 @@
+# 0x947F50: hkpInertiaTensorComputer volume integrals of a convex geometry's triangles, thiscall, `ret 8`.
+# Thread: called by 0x948370 (hull properties, itself called by 0x948870 / 0x948EB0 from the mass-properties
+#   computer 0x94AF80, run when a shape's body is built: the main thread, load time or a spawn); fpu_cw 0x027F.
+# Reads: ecx = the integrals object (0x90 bytes); [esp+4] = the geometry (vertices pointer +0, triangles pointer +0xC, triangle
+#   count +0x10); [esp+8] = the shift (four floats). Vertices have stride 0x10, a triangle is three dword indices (stride 0xC).
+# Writes: +0x64..+0x88 (zeroed, then summed over the triangles; the last six are scaled at the end by 0x948301..0x948354),
+#   and per non-degenerate triangle the axes +0/+4/+8 and (through 0x946DD0 and 0x946A00) +0xC..+0x60. The whole object is
+#   captured; the harness fills it with 0xCD so a word the exe does not write stays 0xCDCDCDCD.
+# Calls: 0x946DD0 (face integrals), 0x9EE730 (_CIsqrt, an import jump: run with libraries msvcr80 and the dump).
+# Branches: count <= 0 (jle 0x9482F1: only the zeroing and the final scale); a triangle whose normal length is not above 0
+#   (jnz 0x9482DF: skipped; NaN lengths included, FCOM sets C0 C2 C3); axis C = 0 / 1 / 2 by the largest |n|, its ties
+#   (0x94819A..0x9481D4); the final scale (0x9482F4..0x948354).
+function: 0x00947f50
+name: fn_00947f50
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+# The C runtime's errno path of _CIsqrt (a NaN length): TLS slot 15 = __getvalueindex holds FlsGetValue, __flsindex = 6
+#   (handoff/parity/ws-harness2/specs/r2_cisqrt_errno.yaml).
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+args:
+  - {name: obj, kind: this, size: 0x90}
+  - {name: geom, kind: in, size: 0x20, fields: [{name: verts, offset: 0, kind: ptr, to: vtx}, {name: tris, offset: 12, kind: ptr, to: idx}, {name: count, offset: 16, kind: int, min: 0, max: 2, edges: bounded, default: 2}]}
+  - {name: shift, kind: in, size: 0x10, fields: [{name: sx, offset: 0, kind: f32, min: -2, max: 2, default: 0.0}, {name: sy, offset: 4, kind: f32, min: -2, max: 2, default: 0.0}, {name: sz, offset: 8, kind: f32, min: -2, max: 2, default: 0.0}, {name: sw, offset: 12, kind: f32, min: -2, max: 2, default: 0.0}]}
+  - {name: vtx, kind: heap, size: 0x40, fields: [{name: v0x, offset: 0, kind: f32, min: -4, max: 4, default: 0.0}, {name: v0y, offset: 4, kind: f32, min: -4, max: 4, default: 0.0}, {name: v0z, offset: 8, kind: f32, min: -4, max: 4, default: 0.0}, {name: v0w, offset: 12, kind: f32, min: -4, max: 4, default: 0.0}, {name: v1x, offset: 16, kind: f32, min: -4, max: 4, default: 1.0}, {name: v1y, offset: 20, kind: f32, min: -4, max: 4, default: 0.0}, {name: v1z, offset: 24, kind: f32, min: -4, max: 4, default: 0.0}, {name: v1w, offset: 28, kind: f32, min: -4, max: 4, default: 0.0}, {name: v2x, offset: 32, kind: f32, min: -4, max: 4, default: 0.0}, {name: v2y, offset: 36, kind: f32, min: -4, max: 4, default: 1.0}, {name: v2z, offset: 40, kind: f32, min: -4, max: 4, default: 0.0}, {name: v2w, offset: 44, kind: f32, min: -4, max: 4, default: 0.0}, {name: v3x, offset: 48, kind: f32, min: -4, max: 4, default: 0.0}, {name: v3y, offset: 52, kind: f32, min: -4, max: 4, default: 0.0}, {name: v3z, offset: 56, kind: f32, min: -4, max: 4, default: 1.0}, {name: v3w, offset: 60, kind: f32, min: -4, max: 4, default: 0.0}]}
+  - {name: idx, kind: heap, size: 0x18, fields: [{name: t0a, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 0}, {name: t0b, offset: 4, kind: int, min: 0, max: 3, edges: bounded, default: 1}, {name: t0c, offset: 8, kind: int, min: 0, max: 3, edges: bounded, default: 2}, {name: t1a, offset: 12, kind: int, min: 0, max: 3, edges: bounded, default: 0}, {name: t1b, offset: 16, kind: int, min: 0, max: 3, edges: bounded, default: 2}, {name: t1c, offset: 20, kind: int, min: 0, max: 3, edges: bounded, default: 3}]}
+capture: ["out:obj"]
+cases:
+  - {}
+  - {geom: {count: 0}}
+  - {geom: {count: 1}}
+  # C = x: a triangle in the plane x = 0 (normal along x), then the other two axes.
+  - {vtx: {v0x: 0, v0y: 0, v0z: 0, v1x: 0, v1y: 1, v1z: 0, v2x: 0, v2y: 0, v2z: 1}, geom: {count: 1}}
+  - {vtx: {v0x: 0, v0y: 0, v0z: 0, v1x: 0, v1y: 0, v1z: 1, v2x: 1, v2y: 0, v2z: 0}, geom: {count: 1}}
+  # Ties of |nx| = |ny|, |ny| = |nz|, |nx| = |nz|, all three equal.
+  - {vtx: {v0x: 0, v0y: 0, v0z: 0, v1x: 1, v1y: 0, v1z: 1, v2x: 0, v2y: 1, v2z: 1}, geom: {count: 1}}
+  - {vtx: {v0x: 0, v0y: 0, v0z: 0, v1x: 1, v1y: 1, v1z: 0, v2x: 0, v2y: 1, v2z: 1}, geom: {count: 1}}
+  - {vtx: {v0x: 0, v0y: 0, v0z: 0, v1x: 1, v1y: 0, v1z: 1, v2x: 1, v2y: 1, v2z: 0}, geom: {count: 1}}
+  - {vtx: {v0x: 0, v0y: 0, v0z: 0, v1x: 1, v1y: 0, v1z: 0, v2x: 0, v2y: 1, v2z: 1}, geom: {count: 1}}
+  - {vtx: {v0x: 1, v0y: 0, v0z: 0, v1x: 0, v1y: 1, v1z: 0, v2x: 0, v2y: 0, v2z: 1}, geom: {count: 1}}
+  # A degenerate triangle (a repeated index), then a degenerate first and a good second.
+  - {idx: {t0a: 1, t0b: 1, t0c: 1}, geom: {count: 1}}
+  - {idx: {t0a: 1, t0b: 1, t0c: 1}}
+  - {idx: {t1a: 2, t1b: 2, t1c: 2}}
+  # A shift.
+  - {shift: {sx: 0.5, sy: -0.25, sz: 1.5}}
+generate: {seed: 11, count: 250, edges: true}
