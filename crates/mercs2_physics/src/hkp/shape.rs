@@ -187,10 +187,10 @@ impl ConvexVerticesShape {
     /// centre C = T·aabbCenter (`((T0·c.x + T4·c.y) + T8·c.z) + T12`, `((T5·c.y + T1·c.x) + T9·c.z) +
     /// T13`, `((T6·c.y + T2·c.x) + T10·c.z) + T14`, w 0); max = f32(C + e), min = f32(C + (−e)).
     pub fn get_aabb(&self, t: &Transform, tolerance: f32) -> Aabb {
-        let e = rotated_half_extents(t, &self.aabb_half_extents, st(ld(self.radius) + ld(tolerance)));
+        let e = rotated_half_extents(t, &self.aabb_half_extents, st(fadd(ld(self.radius), ld(tolerance))));
         let c = transform_position(t, &self.aabb_center);
-        let max = [0, 1, 2, 3].map(|k| st(ld(c[k]) + ld(e[k])));
-        let min = [0, 1, 2, 3].map(|k| st(ld(c[k]) + ld(-e[k])));
+        let max = [0, 1, 2, 3].map(|k| st(fadd(ld(c[k]), ld(e[k]))));
+        let min = [0, 1, 2, 3].map(|k| st(fadd(ld(c[k]), ld(-e[k]))));
         Aabb { min, max }
     }
 }
