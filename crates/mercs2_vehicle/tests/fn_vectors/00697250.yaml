@@ -1,0 +1,29 @@
+name: "0x697250 (input mapper: clear the announced key)"
+function: 0x00697250
+# Entry: ESI = this. Reads [esi+0x14] (entity), [esi+0x18] (key), [0xB9B664] = 1.0 (read: 0x3F800000).
+# Body: key != 0 (0x697258) -> record {entity, key, 4, 1.0, 0, 0} through thiscall 0x53C7F0 (ECX = record, a thunk through
+# [0x2455BDC], stood in by a stub); always [esi+0x18] = 0. Returns nothing.
+# Reached: key 0 (case 1) skips the call; every other case reaches the call.
+convention: cdecl
+fpu_cw: 0x027F
+poke: [{address: 0x00b9b664, bytes: "0000803f"}]
+stubs:
+  - name: sink
+    at: 0x0053c7f0
+    convention: thiscall
+    args:
+      - {name: record, bytes: 24}
+    returns: 0
+args:
+  - {name: esi, kind: inout, size: 0x20, reg: esi, fields: [
+      {name: f14, offset: 0x14, kind: int, default: 0},
+      {name: f18, offset: 0x18, kind: int, default: 0}]}
+capture: [calls, "out:esi"]
+cases:
+  - {}
+  - {esi: {f14: 0x1234, f18: 0}}
+  - {esi: {f14: 0x1234, f18: 1}}
+  - {esi: {f14: 0, f18: 0xFFFFFFFF}}
+  - {esi: {f14: 0xFFFFFFFF, f18: 0x80000000}}
+  - {esi: {f14: 0xDEADBEEF, f18: 0x5AB1098}}
+generate: {seed: 11, count: 30, edges: false}
