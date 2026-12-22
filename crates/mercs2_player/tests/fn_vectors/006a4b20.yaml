@@ -1,0 +1,110 @@
+# FUN_006A4B20 (pc-v10, 0x6A4B20..0x6A4BA4, 135 bytes): is the place in an exclusion region; if so the player is out
+# (`exclusion_tick` in mercs2_player boundary.rs, which runs `BoundarySet::excluded` and `outside`; the caller is 0x6A4BB0).
+# Porter ap_player_boundary's spec, signed by hand from the disassembly (evidence/ap_player_boundary/).
+#
+# Convention: eax = the player block (esi); two stack arguments, the place (a pointer to three floats, ecx for the region
+# test) and dt (`movss xmm0,[esp+0x14]`); `ret 8` pops them; al = 1 when an exclusion region held the place, else 0.
+#
+# PROVEN from the disassembly:
+#   0x6A4B24  ebp = [player+0x378] (the exclusion count); <= 0 -> return 0
+#   0x6A4B31  each record i in 0..count: shape = [record+4] ([player+0x2F0+8i+4]; the default record at +0x370 for an index
+#             outside the count, which the loop's bounds never give); null -> next; word [shape+0x14] 2 or 4, else next;
+#             0x45EBB0(eax = shape, ecx = place) true -> out
+#   0x6A4B79  out: byte [player+0x65] := 1; byte [[player+8]+0x4F5] := 1; 0x6A4FC0(player); 0x6A5420; 0x6A4F20(player, dt); return 1
+# The pokes are those of 006a4bb0.yaml: 0x5A0CC0, 0x60A120, 0x6A4E00, 0x648D80 and 0x45EBB0 (the region's "holds" byte, the
+# byte at +0x16 of the shape). A null shape is not a state the port's `Region` holds and is not generated.
+function: 0x006a4b20
+name: fn_006a4b20
+convention: cdecl
+pops: 8
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+poke:
+  - {address: 0x005A0CC0, bytes: "8B5424048B12894220894A248B4C2408894A28C7422C01000000C21000"}
+  - {address: 0x0060A120, bytes: "8B4C2404894870C20400"}
+  - {address: 0x006A4E00, bytes: "8B4C240429C1894874C7407801000000C20400"}
+  - {address: 0x00648D80, bytes: "C785A00300000100000083C8FFC20400"}
+  - {address: 0x0045EBB0, bytes: "8A4016C3"}
+args:
+  - name: player
+    kind: inout
+    reg: eax
+    size: 0x3C0
+    fields:
+      - {name: cam, offset: 8, kind: ptr, to: cam}
+      - {name: seat, offset: 0x24, kind: int, min: -1, max: 1, edges: bounded, default: 0}
+      - {name: b65, offset: 101, kind: u8, min: 0, max: 1, edges: bounded, default: 0}
+      - {name: b66, offset: 102, kind: u8, min: 0, max: 5, edges: bounded, default: 0}
+      - {name: f68, offset: 104, kind: f32, min: -2.0, max: 20.0, default: 0.0}
+      - {name: xkey0, offset: 0x2F0, kind: int, min: 3, max: 3, edges: none, default: 3}
+      - {name: xshape0, offset: 0x2F4, kind: ptr, to: sx0}
+      - {name: xkey1, offset: 0x2F8, kind: int, min: 4, max: 4, edges: none, default: 4}
+      - {name: xshape1, offset: 0x2FC, kind: ptr, to: sx1}
+      - {name: xcount, offset: 0x378, kind: int, min: -1, max: 2, edges: bounded, default: 0}
+      - {name: cb380, offset: 896, kind: int, min: 0, max: 0, edges: none, default: 0}
+      - {name: cb384, offset: 900, kind: int, min: 0, max: 0, edges: none, default: 0}
+      - {name: b388, offset: 904, kind: u8, default: 0}
+      - {name: b389, offset: 905, kind: u8, default: 0}
+  - {name: place, kind: in, size: 12}
+  - {name: dt, kind: f32, min: -2.0, max: 20.0, default: 0.25}
+  - name: cam
+    kind: heap
+    size: 0x500
+    fields:
+      - {name: out, offset: 1269, kind: u8, min: 0, max: 1, edges: bounded, default: 0}
+      - {name: warn, offset: 1271, kind: u8, default: 0}
+  - name: sx0
+    kind: heap
+    size: 0x20
+    fields: &shape
+      - {name: kind, offset: 0x14, kind: u16, min: 0, max: 4, edges: bounded, default: 2}
+      - {name: holds, offset: 0x16, kind: u8, min: 0, max: 1, edges: bounded, default: 0}
+  - name: sx1
+    kind: heap
+    size: 0x20
+    fields: *shape
+  - name: script
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: lua, offset: 0x18, kind: ptr, to: L}
+  - name: gscript
+    kind: global
+    address: 0x01175F30
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: ptr, to: script}
+  - name: L
+    kind: heap
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+capture: ["eax", "out:player", "out:cam", "out:L", "out:stk", "mem:0x00BCE1D8:16", "mem:0x00BCE1E8:16", "mem:0x00BCE1F8:16"]
+cases:
+  - {player: {xcount: 0}}
+  - {player: {xcount: -1}, sx0: {kind: 2, holds: 1}}
+  - {player: {xcount: 1}, sx0: {kind: 2, holds: 1}}
+  - {player: {xcount: 1}, sx0: {kind: 4, holds: 1}, dt: "0x3F800000"}
+  - {player: {xcount: 1}, sx0: {kind: 2, holds: 0}}
+  - {player: {xcount: 1}, sx0: {kind: 3, holds: 1}}
+  - {player: {xcount: 1}, sx0: {kind: 0, holds: 1}}
+  - {player: {xcount: 2}, sx0: {kind: 2, holds: 0}, sx1: {kind: 2, holds: 1}}
+  - {player: {xcount: 2}, sx0: {kind: 3, holds: 1}, sx1: {kind: 4, holds: 1}}
+  - {player: {xcount: 2}, sx0: {kind: 2, holds: 0}, sx1: {kind: 1, holds: 1}}
+  - {player: {xcount: 2}, sx0: {kind: 2, holds: 1}, sx1: {kind: 2, holds: 1}}
+  - {player: {xcount: 1, b66: 3, f68: "0x41800000", seat: 1}, sx0: {kind: 2, holds: 1}, dt: "0x3F800000"}
+  - {player: {xcount: 1, b66: 0, f68: "0x40C00000", seat: 1}, sx0: {kind: 2, holds: 1}, dt: "0x3F800000"}
+  - {player: {xcount: 1, b65: 1, b66: 4, f68: "nan"}, sx0: {kind: 2, holds: 1}, dt: "nan"}
+generate: {seed: 17, count: 30, edges: false}
