@@ -3,7 +3,7 @@
 //! file and compares every captured output bit for bit with the port's item; the exceptions are the two
 //! rules the lane brief sets (a signalling-NaN input row, and the invalid-operation NaN), both in `support`.
 
-use mercs2_water::{WaterWorld, Watermap};
+use mercs2_water::{WaterWorld, Watermap, WaveRecord};
 
 mod support {
     use mercs2_formats::fn_vectors::Vectors;
@@ -34,6 +34,14 @@ mod support {
         } else {
             bits
         }
+    }
+
+    /// The invalid-operation NaN (main, 2026-12-22): an x86 processor gives `0xFFC00000` for an invalid
+    /// operation (infinity minus infinity, zero times infinity, the root of a negative), this arm64 machine
+    /// gives `0x7FC00000` for the same Rust. The two compare equal only as that pair; any other NaN, or the
+    /// pair the other way round, is a difference.
+    pub fn same_invalid_op_nan(exe: u32, port: u32) -> bool {
+        exe == 0xFFC0_0000 && port == 0x7FC0_0000
     }
 }
 
@@ -72,4 +80,37 @@ fn fn_004861f0_time_store() {
     }
     // The spec's edge cases give two rows with t = -0.0; the count is fixed by the vectors file.
     assert_eq!(negative_zero_rows, 2, "the vectors' -0.0 rows (the exclusion above)");
+}
+
+/// `FUN_004800A0`: one wave record. The inputs are the angle (xmm1), the length and the amplitude; the
+/// output is the record the exe writes at `[esi]`: kx, kz, inv_k, amplitude, omega (0x14 bytes). The
+/// captured eax and xmm0 are the implementation's residue at the return, not an output of the port's item,
+/// and are not compared. The vectors are the main thread's (FCW 0x027F): the port's omega is the f64 path.
+#[test]
+fn fn_004800a0_wave_record() {
+    let v = support::load(include_str!("fn_vectors/004800a0.vec"), "0x004800a0");
+    assert!(!v.cases.is_empty());
+    for c in &v.cases {
+        assert_eq!(c.end, mercs2_formats::fn_vectors::End::Returned, "case {}", c.index);
+        let (angle, length, amplitude) = (c.input_f32(1), c.input_f32(2), c.input_f32(3));
+        let row_snan = [angle, length, amplitude].iter().any(|f| support::is_signalling_nan_bits(f.to_bits()));
+        let port = WaveRecord::new(angle, length, amplitude).to_bytes();
+        let exe = &c.outputs[2];
+        for (n, name) in ["kx", "kz", "inv_k", "amplitude", "omega"].into_iter().enumerate() {
+            let p = u32::from_le_bytes(port[4 * n..4 * n + 4].try_into().expect("four bytes"));
+            let e = u32::from_le_bytes(exe[4 * n..4 * n + 4].try_into().expect("four bytes"));
+            if support::same_invalid_op_nan(e, p) {
+                continue;
+            }
+            assert_eq!(
+                support::quiet_if_signalling_row(row_snan, p),
+                support::quiet_if_signalling_row(row_snan, e),
+                "{name}, case {} (angle {:08x} length {:08x} amplitude {:08x})",
+                c.index,
+                angle.to_bits(),
+                length.to_bits(),
+                amplitude.to_bits()
+            );
+        }
+    }
 }
