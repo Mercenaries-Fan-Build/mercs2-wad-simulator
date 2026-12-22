@@ -1,0 +1,44 @@
+# 0x87BC10 cdecl (skeleton, start, out): skeleton +4 = parent indices (i16), +0x10 = bone count; out = hkArray<i16>
+# {data +0, size +4, capacity|flags +8}. One flag byte per bone on the thread's stack allocator: TLS slot
+# [0xDFE750] (0x15 in the memory dump, the value poked here), its record +0x20 = current, +0x28 = base, +0x2C = end.
+# `tls` points current at scratch+16; base is scratch (not current), so the release at 0x87BD4A calls nothing. The
+# flags of the eight-bone cases fit, so the allocator's grow (vtable +0x14) is never called. The array has capacity 16,
+# so 0x88CF20 is never called; its contents before the call (size 1, word 0xBEEF) are kept.
+# The byte before the flags (scratch+15) is what a parent index -1 reads: start -1 (0xFFFF) sets it; the cases with
+# another start have no root after start, so it is not read. `start` is read as a word (0x87BCC7): high bits are set in
+# some cases.
+# Branches: loop not entered (start = count-1, count 0); flag set / clear; start -1.
+function: 0x0087BC10
+name: bone_descendants
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+thread: {tls_slots: {21: tls}}
+poke: [{address: 0x00DFE750, bytes: "15000000"}]
+args:
+  - {name: skeleton, kind: in, size: 0x14, fields: [{name: parents, offset: 4, kind: ptr, to: parents}, {name: bones, offset: 0x10, kind: int, default: 8, edges: none}]}
+  - {name: start, kind: int, default: 0, edges: none}
+  - {name: out, kind: inout, size: 12, fields: [{name: data, offset: 0, kind: ptr, to: items}, {name: size, offset: 4, kind: int, default: 1, edges: none}, {name: cap, offset: 8, kind: int, default: -2147483632, edges: none}]}
+  - {name: parents, kind: heap, size: 16}
+  - {name: items, kind: heap, size: 32, fill: 0xBE}
+  - {name: scratch, kind: heap, size: 0x80}
+  - {name: tls, kind: heap, size: 0x40, fields: [{name: current, offset: 0x20, kind: ptr, to: scratch, at: 16}, {name: base, offset: 0x28, kind: ptr, to: scratch}, {name: end, offset: 0x2C, kind: ptr, to: scratch, at: 0x70}]}
+capture: ["out:out", "out:items"]
+cases:
+  # a chain 0-1-2-3 with a branch at 1 (4, 5) and at 0 (6, 7): parents -1,0,1,2,1,4,0,6
+  - {start: 0, parents: "ffff0000010002000100040000000600"}
+  - {start: 1, parents: "ffff0000010002000100040000000600"}
+  - {start: 2, parents: "ffff0000010002000100040000000600"}
+  - {start: 3, parents: "ffff0000010002000100040000000600"}
+  - {start: 4, parents: "ffff0000010002000100040000000600"}
+  - {start: 6, parents: "ffff0000010002000100040000000600"}
+  - {start: 7, parents: "ffff0000010002000100040000000600"}
+  - {start: 0x1234ffff, parents: "ffff0000010002000100040000000600"}
+  - {start: 0x0000ffff, parents: "ffff0000ffff02000100ffff04000600"}
+  - {start: 0x7fff0001, parents: "ffff0000010002000100040000000600"}
+  # a parent that comes later in the order is not yet flagged
+  - {start: 1, parents: "ffff0000030001000200040000000600"}
+  # fewer bones, and none
+  - {start: 0, skeleton: {bones: 3}, parents: "ffff0000010002000100040000000600"}
+  - {start: 0xffff, skeleton: {bones: 0}, parents: "ffff0000010002000100040000000600"}
+  - {start: 0, skeleton: {bones: 1}, parents: "ffff0000010002000100040000000600"}
