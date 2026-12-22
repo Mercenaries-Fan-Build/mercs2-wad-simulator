@@ -13,7 +13,7 @@
 use super::motion::Motion;
 use super::slab::Slab;
 use super::solver::{effective_mass_sum, not_greater, tag, Accumulator, QueryIn, SchemaRecord, EPS};
-use super::x87::{ld, st};
+use super::x87::{fadd, fmul, ld, st};
 
 /// `qword 0xB59660`: f32(π) widened.
 const PI: f64 = f64::from_bits(0x4009_21FB_6000_0000);
@@ -45,9 +45,10 @@ type V3 = [f32; 3];
 /// A frame's three axes (`hkRotation`'s columns).
 pub type Axes = [V3; 3];
 
-/// f32(((x·x') + (y·y')) + (z·z')), the one order every dot product of the walk has.
+/// f32(((x·x') + (y·y')) + (z·z')), the one order every dot product of the walk has. The products and sums are the
+/// x87's (`fmul`, `fadd`): an invalid one (0 times an infinity) is the x87's real indefinite, which a plain `*` is not.
 fn dot(a: V3, b: V3) -> f32 {
-    st((ld(a[0]) * ld(b[0]) + ld(a[1]) * ld(b[1])) + ld(a[2]) * ld(b[2]))
+    st(fadd(fadd(fmul(ld(a[0]), ld(b[0])), fmul(ld(a[1]), ld(b[1]))), fmul(ld(a[2]), ld(b[2]))))
 }
 
 /// a × b, each lane the stored difference of two unrounded products.
@@ -994,6 +995,86 @@ impl Walk<'_, '_> {
                 mass,
             ]));
             self.result += 8;
+        }
+    }
+}
+
+/// The exe's own bytes (`tests/fn_vectors/<va>.vec`, run by `mercs2_probe fn-vectors`) against the private items above:
+/// each returned case's inputs go to the port's item, and every captured output is compared bit for bit.
+#[cfg(test)]
+mod fn_vectors {
+    use super::{to_local, Axes, V3};
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    /// The little-endian f32 at byte `off`.
+    fn f32_at(b: &[u8], off: usize) -> f32 {
+        f32::from_bits(u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]]))
+    }
+
+    /// The little-endian words of a byte buffer.
+    fn words(b: &[u8]) -> Vec<u32> {
+        b.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect()
+    }
+
+    /// A signalling single: exponent all ones, fraction not zero, top fraction bit clear.
+    fn is_snan(w: u32) -> bool {
+        (w & 0x7F80_0000) == 0x7F80_0000 && (w & 0x007F_FFFF) != 0 && (w & 0x0040_0000) == 0
+    }
+
+    /// Compare a port result with the exe's captured bytes, bit for bit. The signalling-NaN rule (main's note on this
+    /// lane, 2026-12-21): the harness keeps a signalling NaN's bits through `fld m32`, and a real x87 quiets it at the
+    /// load, as the port's `ld` does. On a row whose float inputs include a signalling NaN, the top fraction bit of every
+    /// NaN float at `float_offsets` is set on both sides before the comparison; on every other row nothing is changed.
+    fn compare(port: &[u8], exe: &[u8], input_words: &[u32], float_offsets: &[usize], case: u32) {
+        let snan_row = input_words.iter().any(|&w| is_snan(w));
+        let quiet = |b: &[u8]| {
+            let mut b = b.to_vec();
+            if snan_row {
+                for &o in float_offsets {
+                    let mut w = u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+                    if (w & 0x7F80_0000) == 0x7F80_0000 && (w & 0x007F_FFFF) != 0 {
+                        w |= 0x0040_0000;
+                    }
+                    b[o..o + 4].copy_from_slice(&w.to_le_bytes());
+                }
+            }
+            b
+        };
+        assert_eq!(quiet(port), quiet(exe), "case {case}");
+    }
+
+    /// 0x88EAA0 (`to_local`): the point in the frame's space, into the output's first three floats; the fourth is zero.
+    /// The exe's frame has its axes at 16·k (the three components of axis k at 16·k, 16·k+4, 16·k+8) and its translation
+    /// at +0x30.
+    #[test]
+    fn fn_0088eaa0_to_local() {
+        let v = load(include_str!("../../tests/fn_vectors/0088eaa0.vec"), "0x0088eaa0");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every case returns");
+        assert!(!ok.is_empty());
+        for c in ok {
+            // The file lists the output first (an empty field), then arg1 and arg2.
+            let t = &c.inputs[1];
+            let p_bytes = &c.inputs[2];
+            let axes: Axes = [0usize, 1, 2].map(|k| [0usize, 1, 2].map(|j| f32_at(t, 16 * k + 4 * j)));
+            let translation: V3 = [f32_at(t, 0x30), f32_at(t, 0x34), f32_at(t, 0x38)];
+            let p: V3 = [f32_at(p_bytes, 0), f32_at(p_bytes, 4), f32_at(p_bytes, 8)];
+            let local = to_local((&axes, translation), p);
+            let mut port: Vec<u8> = local.iter().flat_map(|x| x.to_le_bytes()).collect();
+            port.extend(0u32.to_le_bytes());
+            let mut input_words = words(t);
+            input_words.extend(words(p_bytes));
+            compare(&port, &c.outputs[0], &input_words, &[0, 4, 8], c.index);
         }
     }
 }
