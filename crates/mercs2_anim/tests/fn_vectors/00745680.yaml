@@ -1,0 +1,37 @@
+name: "FUN_00745680 (Sampler::Advance(dt, flags, guid)): clear the wrapped bit, queue the events the step passes over, move the time, loop or stop at the end"
+function: 0x00745680
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x745680..0x74576E): ecx = the sampler (this). [+0x28] = the clip object, [+0x30] = time (f32),
+#   [+0x34] = rate (f32), [+0x40] = the flag byte (bit 2 = SAMPLER_WRAPPED, cleared at 0x74568A). Stack args: dt (f32 at [esp+4]
+#   on entry), flags (its low byte: bit 0 = looped, bit 1 = queue the events, 0x745690/0x745693), guid (u32, passed on to the
+#   queue push). RET 0xC pops 12.
+# Events (PROVEN, 0x745699..0x7456F5): only when flags bit 1 is set, the window of 0x67AF20 (clip, time, rate*dt, looped) is
+#   taken; each event in it is pushed through 0x67BE70 (a critical section and the global queue). The window is EMPTY in the
+#   rows that return; a non-empty window calls 0x67BE70, whose first import (KERNEL32 EnterCriticalSection, [0xB05128]) the
+#   harness reports as `left`.
+# Time (PROVEN, 0x7456FC..0x74570F): time = rate * dt + time, stored at +0x30 (the window used the old time).
+# The clip's asset (clip object +0x1C) decides the end: null asset -> wrapped bit only (0x745766). Otherwise (0x745714..0x745740):
+#   not looped: time >= duration -> time = duration and wrapped (0x745757..0x745766); else nothing.
+#   looped: while time >= duration: time -= duration and wrapped (0x745730..0x74574E).
+# Writes: [+0x40] flags (wrapped bit), [+0x30] time. The asset is never null in this spec (the spec cannot set the pointer
+#   null), so the null-asset branch is not run; the events block reads the clip object's asset and events (see 0x67AF20).
+# The clip's asset duration is generated in [0.25, 8.0] (heap, read by the test from the case's own buffer); the event array is
+#   fixed (min = max) at the sixteen times of the 0x67AF20 spec.
+args:
+  - {name: self, kind: this, reg: ecx, size: 68, fields: [{name: clip, offset: 40, kind: ptr, to: clip}, {name: time, offset: 48, kind: f32, min: 0.0, max: 8.0}, {name: rate, offset: 52, kind: f32, min: 0.0, max: 4.0}, {name: flags, offset: 64, kind: u8}]}
+  - {name: clip, kind: heap, size: 48, fields: [{name: asset, offset: 28, kind: ptr, to: asset}, {name: count, offset: 36, kind: int, min: 0, max: 16}, {name: events, offset: 40, kind: ptr, to: events}]}
+  - {name: asset, kind: heap, size: 16, fields: [{name: duration, offset: 12, kind: f32, min: 0.25, max: 8.0}]}
+  - {name: events, kind: heap, size: 192, fields: [{name: t0, offset: 0, kind: f32, min: 0.0, max: 0.0}, {name: t1, offset: 12, kind: f32, min: 0.5, max: 0.5}, {name: t2, offset: 24, kind: f32, min: 1.0, max: 1.0}, {name: t3, offset: 36, kind: f32, min: 0.25, max: 0.25}, {name: t4, offset: 48, kind: f32, min: 2.0, max: 2.0}, {name: t5, offset: 60, kind: f32, min: 2.5, max: 2.5}, {name: t6, offset: 72, kind: f32, min: 3.0, max: 3.0}, {name: t7, offset: 84, kind: f32, min: 3.5, max: 3.5}, {name: t8, offset: 96, kind: f32, min: 4.0, max: 4.0}, {name: t9, offset: 108, kind: f32, min: 4.5, max: 4.5}, {name: t10, offset: 120, kind: f32, min: 5.0, max: 5.0}, {name: t11, offset: 132, kind: f32, min: 5.5, max: 5.5}, {name: t12, offset: 144, kind: f32, min: 6.0, max: 6.0}, {name: t13, offset: 156, kind: f32, min: 6.5, max: 6.5}, {name: t14, offset: 168, kind: f32, min: 7.0, max: 7.0}, {name: t15, offset: 180, kind: f32, min: 7.5, max: 7.5}]}
+  - {name: dt, kind: f32, min: 0.0, max: 8.0}
+  - {name: flags, kind: int, min: 0, max: 3}
+  - {name: guid, kind: int, min: 0, max: 65535}
+capture: ["this"]
+cases:
+  - {self: {time: 0.0, rate: 1.0, flags: 0}, dt: 0.5, flags: 0, guid: 0}
+  - {self: {time: 3.0, rate: 1.0, flags: 0}, dt: 2.0, flags: 1, guid: 7}
+  - {self: {time: 0.0, rate: 0.0, flags: 0}, dt: 1.0, flags: 2, guid: 1}
+  - {self: {time: 0.0, rate: 1.0, flags: 0}, dt: 0.1, flags: 2, guid: 1}
+  - {self: {time: 0.0, rate: 1.0, flags: 0}, dt: 6.0, flags: 3, guid: 2}
+generate: {seed: 745, count: 80, edges: false}
