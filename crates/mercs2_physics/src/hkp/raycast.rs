@@ -2209,3 +2209,123 @@ pub(super) fn cut_segment(seg: &mut [f32; 8], axis: usize, lo: f32, hi: f32) -> 
     clip(seg, st(fsub(ld(vf), ld(lo))), st(fsub(ld(vt), ld(lo))), if ascending { 0 } else { 4 });
     true
 }
+
+/// The exe's functions of this file against the exe's own bytes (`tests/fn_vectors/<va>.yaml` makes `<va>.vec`
+/// with `mercs2_probe fn-vectors`). The items are private, so the tests are here: an integration test cannot reach them.
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// Parse a vectors file and check it is for `function` and for the image above.
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    /// The cases that returned, and how many did not.
+    fn returned(v: &Vectors) -> (Vec<&Case>, usize) {
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        let other = v.cases.len() - ok.len();
+        (ok, other)
+    }
+
+    /// A captured 16-byte buffer as the port's `Vec4` (four little-endian f32 lanes).
+    fn vec4(b: &[u8]) -> Vec4 {
+        core::array::from_fn(|k| f32::from_bits(u32::from_le_bytes([b[4 * k], b[4 * k + 1], b[4 * k + 2], b[4 * k + 3]])))
+    }
+
+    /// `0x00417030`, thiscall, `RET 8`: `same_point(a = ECX, b, eps)`. The exe's result is 1 iff x, y and z of `a - b` are
+    /// each within `eps` (`fabs` by `0x401750`, compared by `fcomip` and `comiss`, which are false when unordered); the w
+    /// lane is computed and masked off. The spec's cases reach the all-within answer, each axis out alone, the w lane out
+    /// alone, `|d| == eps`, the next f32 above it, a negative `eps`, and NaN in `eps` and in a difference.
+    #[test]
+    fn fn_00417030_same_point_compares_x_y_z_against_eps() {
+        let v = load(include_str!("../../tests/fn_vectors/00417030.vec"), "0x00417030");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (196, 0));
+        let (mut yes, mut no) = (0usize, 0usize);
+        for c in ok {
+            let a = vec4(&c.inputs[0]);
+            let b = vec4(&c.inputs[1]);
+            let eps = c.input_f32(2);
+            let got = same_point(&a, &b, eps);
+            assert_eq!(u32::from(got), c.output_u32(0), "a = {a:?}, b = {b:?}, eps = {eps}: exe and port differ");
+            if got {
+                yes += 1;
+            } else {
+                no += 1;
+            }
+        }
+        assert!(yes > 0 && no > 0, "both answers occur (within {yes}, not within {no})");
+    }
+
+    /// `0x008A9BC0`, cdecl, `RET 0`: `segment_closest_point(p, A, B, out)`, the point of segment AB closest to `p`: `A` when
+    /// `m <= 0`, `B` when `len <= m`, else `A + s * (B - A)`, with `m`, `len` and `s` as the exe computes them in x87
+    /// (the spec's comment has the listing). Each lane is compared bit for bit, and each of the three answers must occur.
+    #[test]
+    fn fn_008a9bc0_segment_closest_point_picks_a_b_or_between() {
+        let v = load(include_str!("../../tests/fn_vectors/008a9bc0.vec"), "0x008a9bc0");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (210, 0));
+        let (mut at_a, mut at_b, mut between) = (0usize, 0usize, 0usize);
+        for c in ok {
+            let p = vec4(&c.inputs[0]);
+            let a = vec4(&c.inputs[1]);
+            let b = vec4(&c.inputs[2]);
+            let got = segment_closest_point(&p, &a, &b);
+            let want = vec4(&c.outputs[0]);
+            for k in 0..4 {
+                assert_eq!(got[k].to_bits(), want[k].to_bits(), "lane {k} of p = {p:?}, A = {a:?}, B = {b:?}: exe and port differ");
+            }
+            if got == a {
+                at_a += 1;
+            } else if got == b {
+                at_b += 1;
+            } else {
+                between += 1;
+            }
+        }
+        assert!(at_a > 0 && at_b > 0 && between > 0, "A ({at_a}), B ({at_b}) and between ({between}) all occur");
+    }
+
+    /// `0x00414360`, thiscall, `RET 0`: `record_point_fraction(from, to, hf, from_user, to_user)`. The exe returns the
+    /// fraction in XMM0 and writes the point `P` to `out`; both are compared bit for bit. The spec's cases reach the
+    /// two same-point answers (`hf`), the clamp to 1.0, the zero for a segment of length 1e-4 or less, and the
+    /// generated edge values. The branch that returns +0.0 for a negative fraction cannot be reached (the fraction is
+    /// a quotient of square roots: the spec's comment has the argument), so it is not compared.
+    #[test]
+    fn fn_00414360_record_point_fraction_point_and_fraction() {
+        let v = load(include_str!("../../tests/fn_vectors/00414360.vec"), "0x00414360");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (284, 0));
+        let (mut zero, mut one, mut between) = (0usize, 0usize, 0usize);
+        for c in ok {
+            // The vectors file's inputs in the argument order: from, out (no input), to, hf, from_user, to_user.
+            let from = vec4(&c.inputs[0]);
+            let to = vec4(&c.inputs[2]);
+            let hf = c.input_f32(3);
+            let from_user = vec4(&c.inputs[4]);
+            let to_user = vec4(&c.inputs[5]);
+            let (p, frac) = record_point_fraction(&from, &to, hf, &from_user, &to_user);
+            assert_eq!(frac.to_bits(), c.output_u32(0), "fraction: from = {from:?}, to = {to:?}, hf = {hf}: exe and port differ");
+            let want = vec4(&c.outputs[1]);
+            for k in 0..4 {
+                assert_eq!(p[k].to_bits(), want[k].to_bits(), "point lane {k}: from = {from:?}, to = {to:?}, hf = {hf}");
+            }
+            if frac == 0.0 {
+                zero += 1;
+            } else if frac == 1.0 {
+                one += 1;
+            } else {
+                between += 1;
+            }
+        }
+        assert!(zero > 0 && one > 0 && between > 0, "zero ({zero}), one ({one}) and between ({between}) all occur");
+    }
+}
