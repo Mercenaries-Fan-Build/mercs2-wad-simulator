@@ -1,0 +1,28 @@
+# The comparison of GASArray's `sort` (stack: the comparator, then x; EAX = y; ret 8; EAX = the answer), its default
+#   arm for two numbers. Read (disassembly 0x78B760..0x78BAF0, through the splice 0x78B775 -> 0x409E26 -> 0x78B77A): a
+#   NULL value pointer is read as undefined; with a compare function (comparator+8) it is called; else with NUMERIC
+#   (+4 & 0x10) a number is taken by ToNumber and another value by ToString and 0x78B710, and two numbers compare with
+#   `comisd` (unordered: 0), negated under DESCENDING (2). This file: x and y numbers (type 3), NUMERIC set; the string
+#   arms need the environment's string manager and are not run.
+function: 0x0078B760
+name: fn_0078b760_numeric
+convention: stdcall
+pops: 8
+fpu_cw: 0x037F
+args:
+  - {name: ctx, kind: in, size: 0x1c, fields: [{name: options, offset: 4, kind: u8, default: 16, min: 16, max: 16, edges: none}]}
+  - {name: x, kind: in, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 3, min: 3, max: 3, edges: none}, {name: n, offset: 8, kind: f64}]}
+  - {name: y, kind: in, reg: eax, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 3, min: 3, max: 3, edges: none}, {name: n, offset: 8, kind: f64}]}
+capture: [eax]
+cases:
+  - {x: {n: 1.0}, y: {n: 2.0}}
+  - {x: {n: 2.0}, y: {n: 1.0}}
+  - {x: {n: 2.0}, y: {n: 2.0}}
+  - {x: {n: 0.0}, y: {n: "-0"}}
+  - {x: {n: "nan"}, y: {n: 1.0}}
+  - {x: {n: 1.0}, y: {n: "nan"}}
+  - {ctx: {options: 18}, x: {n: 1.0}, y: {n: 2.0}}
+  - {ctx: {options: 18}, x: {n: 2.0}, y: {n: 1.0}}
+  - {ctx: {options: 18}, x: {n: "nan"}, y: {n: 1.0}}
+  - {ctx: {options: 17}, x: {n: "inf"}, y: {n: "-inf"}}
+generate: {seed: 17, count: 200, edges: true}
