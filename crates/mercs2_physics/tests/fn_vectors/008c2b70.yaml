@@ -1,0 +1,24 @@
+# 0x8C2B70: hkpCylinderShape slot 10 (vtable 0xB57FE4 + 0x28), thiscall, `ret 4`: the 18 collision spheres.
+# Reads: ecx = this: radius +0x10, cylinder radius +0x14, factor +0x18, A +0x20..+0x28 (w +0x2C unread but copied nowhere),
+#   B +0x30..+0x38, P1 +0x40..+0x48, P2 +0x50..+0x58; [esp+4] = out (0x120 bytes); f64 [0xB57FC8] = 0.7071067690849304,
+#   f64 [0xB57FD0] = 4.0 (the image holds both; the first is poked with the image's bytes).
+# Writes: out[0..0x120]. EAX = out.
+# Branches: the `jp` at 0x8C2BE6 (4·r·r against |B - A|²; the sphere radii take the factor and l4 = r when 4·r·r <= |B - A|²,
+#   ordered): the case {} (all zero: 0 <= 0, taken) and the case with r = 1 and A = B (4 > 0, skipped), r = NaN (unordered,
+#   skipped). The loop at 0x8C2D00 runs twice (A, then B) in every case.
+function: 0x008c2b70
+name: fn_008c2b70
+convention: thiscall
+fpu_cw: 0x027F
+poke: [{address: 0x00b57fc8, bytes: "000000609ea0e63f0000000000001040"}]
+args:
+  - {name: ecx, kind: this, size: 0x60, fields: [{name: f10, offset: 16, kind: f32, default: 0.0}, {name: f14, offset: 20, kind: f32, default: 0.0}, {name: f18, offset: 24, kind: f32, default: 0.0}, {name: f20, offset: 32, kind: f32, default: 0.0}, {name: f24, offset: 36, kind: f32, default: 0.0}, {name: f28, offset: 40, kind: f32, default: 0.0}, {name: f2c, offset: 44, kind: f32, default: 0.0}, {name: f30, offset: 48, kind: f32, default: 0.0}, {name: f34, offset: 52, kind: f32, default: 0.0}, {name: f38, offset: 56, kind: f32, default: 0.0}, {name: f3c, offset: 60, kind: f32, default: 0.0}, {name: f40, offset: 64, kind: f32, default: 0.0}, {name: f44, offset: 68, kind: f32, default: 0.0}, {name: f48, offset: 72, kind: f32, default: 0.0}, {name: f50, offset: 80, kind: f32, default: 0.0}, {name: f54, offset: 84, kind: f32, default: 0.0}, {name: f58, offset: 88, kind: f32, default: 0.0}]}
+  - {name: s0, kind: out, size: 0x120}
+capture: [eax, "out:s0"]
+cases:
+  - {}
+  - {ecx: {f14: 0.5}}
+  - {ecx: {f10: 0.25, f14: 1.0, f18: 0.5, f30: 10.0, f40: 1.0, f54: 1.0}}
+  - {ecx: {f10: 0.25, f14: 1.0, f18: 0.5, f20: 1.0, f24: 2.0, f28: 3.0, f30: 1.0, f34: 2.0, f38: 3.0, f40: 1.0, f54: 1.0}}
+  - {ecx: {f14: "nan", f30: 10.0, f40: 1.0, f54: 1.0}}
+generate: {seed: 1, count: 200, edges: true}
