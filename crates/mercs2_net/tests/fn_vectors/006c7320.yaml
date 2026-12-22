@@ -1,0 +1,20 @@
+name: net state table re-dirty, 0x6C7320 (NetStateTable::mark_resend)
+function: 0x006c7320
+convention: thiscall
+fpu_cw: 0x027F
+# Reads: ecx = the table + 0x14 (the embedded object whose vtable is 0xBCF750, vtable slot 13), one unused stack argument (ret 4);
+#   [0xDFBD78] (byte). Slot k (0x18 bytes) is at this + 0xC + 0x18*k; its flags word at +0xA, its byte at +0x14.
+# [0xDFBD78] != 0: for the first 902 slots (451 iterations of two): flags bit 3 set -> byte +0x14 |= 2 (0x6C733B, 0x6C7344).
+# Then memset(this + 0x549C, 0, 0x80) (0x9EE8D8) and four qwords at this + 0x551C = 0, whatever the flag.
+# The table is raw random bytes (about half of the slots have bit 3 set); cases: flag 0, flag 1, flag 255, random.
+imports: auto
+args:
+  - {name: this, kind: this, size: 0x5544}
+  - {name: unused, kind: int, edges: none, default: 0}
+  - {name: server, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: v, offset: 0, kind: u8}]}
+capture: ["this"]
+cases:
+  - {server: {v: 0}}
+  - {server: {v: 1}}
+  - {server: {v: 255}}
+generate: {seed: 101, count: 3, edges: true}
