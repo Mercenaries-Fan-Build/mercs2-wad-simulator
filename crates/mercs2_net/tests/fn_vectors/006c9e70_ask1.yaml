@@ -1,0 +1,41 @@
+name: network manager quick match, 0x6C9E70, the question box 0x615680 answers 1 (Session::quick_match)
+function: 0x006c9e70
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = manager + 0x14 (this), one unused stack word (ret 4), [0x17C0BC8] dword, [0xDFBD74] byte, +0x158 byte (eax = this - 0x14
+#   is the manager; the exe reads +0x158 and +0x144 from it), the transport pointer +0x144, [transport+9] byte, [[transport+0x3C]+0x24].
+# [0x17C0BC8] != 1: 0x615680 (nine stack words, cdecl: 0xBF658231, 0x8CB3EF6B, 1, 0x4C75712E, 0, 0xBCFD10, 1, 0, 0) answers 1 here (0 in
+#   006c9e70_ask0.yaml), then [0x1175FE4] = 0x22 and return.
+# Mode 1 and the guard failing (net 0, +0x158 0, transport null, up 0, state != 2): the same question with 0x1A7C4871, 0x62CD398D, 1,
+#   0x4C75712E, 0, 0xBCFD2C, 1, 0, 0; on 1, [0x1175FE4] = 0x1A.
+# Mode 1 and the guard holding: 0x6C9640 with eax = the manager (cdecl, the stub does nothing); then, with [[transport+0x3C]+8] != 0 and
+#   the inner state 2: [transport+0x1C] = 8 and 0x844F60 with eax = inner + 0x38 (no stack word).
+stubs:
+  - {name: ask, convention: cdecl, args: [{name: a0}, {name: a1}, {name: a2}, {name: a3}, {name: a4}, {name: a5}, {name: a6}, {name: a7}, {name: a8}], returns: 1, at: 0x00615680}
+  - {name: hook, convention: cdecl, args: [{name: m, reg: eax}], returns: 0, at: 0x006C9640}
+  - {name: fwd, convention: cdecl, args: [{name: i, reg: eax}], returns: 0, at: 0x00844F60}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF23C, max: 0x014CF23C, default: 0x014CF23C}
+  - {name: arg, kind: int}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: up, offset: 9, kind: u8, min: 0, max: 2, edges: bounded, default: 1}, {name: ph, offset: 0x1C, kind: int, min: 0, max: 0xC, edges: bounded, default: 0}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: rdy, offset: 8, kind: u8, min: 0, max: 2, edges: bounded, default: 1}, {name: state, offset: 0x24, kind: int, min: 0, max: 4, edges: bounded, default: 2}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 2, edges: bounded, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_flag, kind: global, address: 0x017C0BC0, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: trn}]}
+  - {name: g_m, kind: global, address: 0x014CF380, size: 0x60, fill: 0xAA, fields: [{name: en, offset: 0, kind: u8, min: 0, max: 1, edges: bounded, default: 1}]}
+  - {name: g_m2, kind: global, address: 0x014CF3E0, size: 0x10, fill: 0xAA}
+  - {name: g_res, kind: global, address: 0x01175FE4, size: 4, fill: 0xAA}
+capture: ["mem:0x014CF380:0x60", "mem:0x01175FE4:4", "out:trn", calls]
+cases:
+  - {}
+  - {g_mode: {v: 0}}
+  - {g_mode: {v: 2}}
+  - {g_net: {v: 0}}
+  - {g_m: {en: 0}}
+  - {trn: null}
+  - {trn: {up: 0}}
+  - {stt: {state: 3}}
+  - {stt: {rdy: 0}}
+generate: {seed: 528, count: 30, edges: true}
