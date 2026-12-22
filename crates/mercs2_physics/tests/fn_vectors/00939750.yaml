@@ -1,0 +1,87 @@
+name: "0x939750 + hop 0x4DD6FB + 0x93976D: the planar hull's side-plane builder (one function)"
+function: 0x00939750
+# FUN_00939750(v, p, q, r, planes) (cdecl, `ret` pops 0; 0x939750 loads esi = [array+4] (size), eax = [array+8] (cap word),
+# ebx = size + 1, then `jmp 0x4DD6FB`: the SecuROM hop is `and eax,[0x245D730]; jmp 0x93976D`, the mask [0x245D730] being
+# 0x3FFFFFFF in the dump (dump-read of 0x245D730: ff ff ff 3f). 0x93976D is the second half of this function.)
+# Stack: [ebp+8] v (3 f32 read at +0, +4, +8), [ebp+0xC] p, [ebp+0x10] q, [ebp+0x14] r (points: 3 f32 each, read at +0, +4, +8),
+# [ebp+0x18] planes (hkArray {data +0, size +4, capacityAndFlags +8}).
+# Reads of globals: [0xBEAB0C] = 1e-6 f32 (0x3586_37BD), [0xBEAA2C] = -0.0 f32 (0x80000000), [0xB58930] = f64 0x3F1A36E2E0000000.
+# Writes: the array's size word (+4) = size + 1 (0x939788) and, if the plane is dropped (0x939937), back to size; the 16-byte plane
+# at data + 16 * size (also when dropped: the dead write stays in the buffer). When capacity < size + 1 the function calls
+# 0x88CEA0(planes, max(2 * capacity, size + 1), 0x10) (cdecl, pops 0xC); the array's grow is stubbed (it does not move the
+# data; the buffer is big enough), the call's arguments are captured.
+# Branches, and the rows that reach each: grow call (capacity word below size + 1: the generated `cap` 0..2 with size 0..3);
+# no grow (cap above); flip (n.e above 1e-6) and no flip (the random rows give both); drop (|n|^2 not above 1e-4 or a NaN:
+# the zero-v and equal-point rows and the NaN rows); keep with 1/sqrt (_CIsqrt, the library run as the game's). The
+# 0x9398CD arm (|n|^2 == 0 after the bound) cannot be taken: the bound is above 0.
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+slots: auto
+libraries: [msvcr80.dll]
+imports: auto
+stubs:
+  - name: grow
+    convention: cdecl
+    args:
+      - {name: array}
+      - {name: capacity}
+      - {name: itemsize}
+    returns: 0
+    at: 0x0088CEA0
+args:
+  - name: v
+    kind: in
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -4, max: 4}
+      - {name: y, offset: 4, kind: f32, min: -4, max: 4}
+      - {name: z, offset: 8, kind: f32, min: -4, max: 4}
+  - name: p
+    kind: in
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -4, max: 4}
+      - {name: y, offset: 4, kind: f32, min: -4, max: 4}
+      - {name: z, offset: 8, kind: f32, min: -4, max: 4}
+  - name: q
+    kind: in
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -4, max: 4}
+      - {name: y, offset: 4, kind: f32, min: -4, max: 4}
+      - {name: z, offset: 8, kind: f32, min: -4, max: 4}
+  - name: r
+    kind: in
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -4, max: 4}
+      - {name: y, offset: 4, kind: f32, min: -4, max: 4}
+      - {name: z, offset: 8, kind: f32, min: -4, max: 4}
+  - name: planes
+    kind: inout
+    size: 12
+    fields:
+      - {name: data, offset: 0, kind: ptr, to: store}
+      - {name: size, offset: 4, kind: int, min: 0, max: 3, edges: bounded}
+      - {name: cap, offset: 8, kind: int, min: 0, max: 5, edges: bounded}
+  - name: store
+    kind: heap
+    size: 0x80
+    fields:
+      - {name: p0, offset: 0, kind: int, min: 0, max: 0}
+capture: ["out:planes", "out:store", calls]
+cases:
+  - {}
+  - {planes: {size: 0, cap: 0}}
+  - {planes: {size: 2, cap: 2}}
+  - {planes: {size: 2, cap: 3}}
+  - {planes: {size: 3, cap: "0xC0000001"}}
+  - {v: {x: 0.0, y: 0.0, z: 0.0}}
+  - {p: {x: 1.0, y: 2.0, z: 3.0}, q: {x: 1.0, y: 2.0, z: 3.0}}
+  - {v: {x: "nan", y: 1.0, z: 1.0}}
+  - {v: {x: 1.0, y: 0.0, z: 0.0}, p: {x: 0.0, y: 1.0, z: 0.0}, q: {x: 0.0, y: 0.0, z: 0.0}, r: {x: 0.0, y: 0.0, z: 1.0}}
+  - {v: {x: 1.0, y: 0.0, z: 0.0}, p: {x: 0.0, y: 1.0, z: 0.0}, q: {x: 0.0, y: 0.0, z: 0.0}, r: {x: 0.0, y: 0.0, z: -1.0}}
+  - {v: {x: 1.0, y: 0.0, z: 0.0}, p: {x: 0.0, y: 1.0, z: 0.0}, q: {x: 0.0, y: 0.0, z: 0.0}, r: {x: 0.0, y: 0.0, z: 0.0}}
+  - {v: {x: "inf", y: 1.0, z: 0.0}}
+generate: {seed: 939750, count: 300, edges: true}
