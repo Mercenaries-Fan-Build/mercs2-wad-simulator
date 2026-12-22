@@ -1,0 +1,17 @@
+name: a solid sphere's mass properties, 0x9465C0 (inertia::sphere)
+function: 0x009465c0
+convention: cdecl
+fpu_cw: 0x027F
+# Reads: [ebp+8] = arg1, the radius r (f32); [ebp+0xC] = arg2, the mass m (f32); [ebp+0x10] = arg3, the output (a
+#   hkpMassProperties, 0x50 bytes), loaded into EAX.
+# Refusal: `fcom` of m with 0 (0x9465CB..0x9465D5) then of r with 0 (0x9465D7..0x9465E1): a value <= 0 (not NaN; `test
+#   ah,0x41` with `jnp`/`jp`) returns EAX = 1 and writes nothing. Otherwise:
+# Writes: volume = ((r·(4π/3))·r)·r at +0 (0x946651..0x94665D); mass = m at +4 (0x94665F); com zero at +0x10..+0x1C
+#   (0x946643..0x94664C); inertia = I·identity at +0x20, +0x34, +0x48 with I = ((r·m)·r)·(2/5) (0x9465FB..0x94664C writes the
+#   zeros and the diagonals, the rest zero). The gap +8..+0x0F and +0x50 are not written. Returns EAX = 0.
+args:
+  - {name: r, kind: f32, min: -1000, max: 1000, default: 1.0}
+  - {name: m, kind: f32, min: -1000, max: 1000, default: 1.0}
+  - {name: out, kind: inout, size: 80}
+capture: ["eax", "out:out"]
+generate: {seed: 17, count: 200, edges: true}
