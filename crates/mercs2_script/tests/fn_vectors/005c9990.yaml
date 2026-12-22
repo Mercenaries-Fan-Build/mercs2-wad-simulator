@@ -1,0 +1,107 @@
+# FUN_005C9990 (pc-v10, 0x5C9990..0x5C9B13, 388 bytes): the Lua binding `Net.SendEvent_HVTFanfare`. With [0xDFBD74]
+# non-zero it reads argument 1 as an integer (0x59F820), arguments 2 and 3 as strings (0x59FA40; the first string is
+# read and not used) and arguments 4..6 as integers (0x59F820, the index of each after the previous read); any failed
+# read pushes nil and returns 1 (inline for the first, 0x4B2A50 for the rest). It zeroes a 0x3C-byte record on its
+# stack, calls 0x6FBFD0 (edi = the record; five stack words) and then 0x6B9F90(record), and pushes true.
+#
+# Convention: cdecl, one stack argument L, `ret` pops 0.
+# PROVEN from the disassembly:
+#   0x5C9993  cmp [0xDFBD74],0 ; jnz 0x5C99DA ; else eax = 1 ; call 0x85D5D0 ; push true ; eax = 1            B1 gate zero
+#   0x5C99DA  push &i1 ; push 1 ; push &Lslot ; call 0x59F820 ; cmp eax,1 ; jge ; else push nil                B2 first read failed
+#   0x5C9A18  edi = eax+1 ; call 0x59FA40 (string, index edi) ; jl 0x5C9A89 ; edi += eax ; call 0x59FA40 (string)  B3 / B4
+#   0x5C9A44  call 0x59F820(idx, &i4) ; call 0x59F820(idx, &i5) ; call 0x59F820(idx, &i6) ; any jl 0x5C9A89         B5..B7
+#   0x5C9A89  esi = &Lslot ; call 0x4B2A50 (pushes nil, returns 1)
+#   0x5C9A98  memset(record + 4, 0, 0x38) ; [record] = 0 ; push five words ; edi = record ; call 0x6FBFD0
+#   0x5C9AD7  push edi ; call 0x6B9F90 ; eax = 1 ; ecx = L ; call 0x85D5D0 ; [top] = 1 ; [top+4] = 1 ; eax = 1
+# 0x6FBFD0 and 0x6B9F90 belong to other areas; stubbed. The word arguments of 0x6FBFD0 are read off the vectors.
+function: 0x005c9990
+name: fn_005c9990
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - name: hvt_record
+    convention: stdcall
+    args:
+      - {name: rec, reg: edi, bytes: 60}
+      - {name: w0}
+      - {name: w1, bytes: 32}
+      - {name: w2}
+      - {name: w3}
+      - {name: w4}
+    returns: 0
+    at: 0x006fbfd0
+  - name: post_message
+    convention: stdcall
+    args:
+      - {name: record, bytes: 60}
+    returns: 0
+    at: 0x006b9f90
+args:
+  - name: gate
+    kind: global
+    address: 0x00dfbd74
+    size: 1
+    fields:
+      - {name: b74, offset: 0, kind: u8, min: 0, max: 255}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v1, offset: 0, kind: f32, default: 11.0}
+      - {name: t1, offset: 4, kind: int, default: 3, edges: none}
+      - {name: s2, offset: 8, kind: ptr, to: s}
+      - {name: t2, offset: 12, kind: int, default: 4, edges: none}
+      - {name: s3, offset: 16, kind: ptr, to: u}
+      - {name: t3, offset: 20, kind: int, default: 4, edges: none}
+      - {name: v4, offset: 24, kind: f32, default: 44.0}
+      - {name: t4, offset: 28, kind: int, default: 3, edges: none}
+      - {name: v5, offset: 32, kind: f32, default: 55.0}
+      - {name: t5, offset: 36, kind: int, default: 3, edges: none}
+      - {name: v6, offset: 40, kind: f32, default: 66.0}
+      - {name: t6, offset: 44, kind: int, default: 3, edges: none}
+  - name: s
+    kind: heap
+    size: 0x60
+    fill: 0x41
+    fields:
+      - {name: e3, offset: 0x13, kind: u8, default: 0, edges: none}
+  - name: u
+    kind: heap
+    size: 0x60
+    fill: 0x42
+    fields:
+      - {name: e5, offset: 0x15, kind: u8, default: 0, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {gate: {b74: 0}}
+  - {gate: {b74: 1}}
+  - {gate: {b74: 255}}
+  - {gate: {b74: 1}, stk: {v1: -1.5}}
+  - {gate: {b74: 1}, stk: {v4: 3000000000.0}}
+  - {gate: {b74: 1}, stk: {v6: -7.9}}
+  - {gate: {b74: 1}, stk: {t1: 0}}
+  - {gate: {b74: 1}, stk: {t1: 1}}
+  - {gate: {b74: 1}, stk: {t2: 0}}
+  - {gate: {b74: 1}, stk: {t2: 2}}
+  - {gate: {b74: 1}, stk: {t3: 0}}
+  - {gate: {b74: 1}, stk: {t3: 1}}
+  - {gate: {b74: 1}, stk: {t4: 0}}
+  - {gate: {b74: 1}, stk: {t4: 2}}
+  - {gate: {b74: 1}, stk: {t5: 0}}
+  - {gate: {b74: 1}, stk: {t5: 1}}
+  - {gate: {b74: 1}, stk: {t6: 0}}
+  - {gate: {b74: 1}, stk: {t6: 2}}
