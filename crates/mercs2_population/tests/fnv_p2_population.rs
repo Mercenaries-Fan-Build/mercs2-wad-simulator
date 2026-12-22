@@ -287,6 +287,12 @@ fn fn_004dc990_path_frame() {
         // direction and the across are, on every row.
         if w == 1.0 {
             rcpps_one_rows += 1;
+            // the exe's point on this row is the port's own transform of the evaluated point with the emulator's
+            // `rcpps(1.0)` = 1.0; `frame` differs from it only by the capture CPU's constant
+            let with_emulator = mercs2_core::d3dx::vec3_transform_coord(raw, &matrix, 0x3F80_0000).expect("w = 1 divides");
+            for (j, g) in with_emulator.into_iter().enumerate() {
+                same_bits(g, word(&c.outputs[0], 4 * j), sig, &format!("case {} point word {j} with rcpps(1.0) = 1.0", c.index));
+            }
         }
         for (k, (buf, got)) in [(&c.outputs[0], frame.point), (&c.outputs[1], frame.direction), (&c.outputs[2], frame.across)].into_iter().enumerate() {
             if k == 0 && w == 1.0 {
