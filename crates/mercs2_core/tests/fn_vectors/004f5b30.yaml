@@ -1,0 +1,22 @@
+name: timer reset, 0x4F5B30 (Time::reset, the timer vtable 0xBB0080 slot +0x0C)
+function: 0x004f5b30
+convention: thiscall
+# The x87 control word of the thread that runs it: the body is SSE (xorps/movss), so the control word does not enter the
+# result; 0x027F is the main thread's (PROVEN for the sibling 0x4F5530, whose chain 0x4F5530 <- 0x4C16E0 <- 0x630EF0 <-
+# 0x631670 is the WinMain body).
+fpu_cw: 0x027F
+# Reads: ecx (the timer object); the constants [0xBCD278] (0x3C888889, the step of a timer that is not running) and
+#   [0xB977F8] (0x38D1B717, the shortest frame).
+# Writes (all in one straight line, no branch): +0x18 = 0.0, +0x1C = [0xBCD278], +0x10 = +0x14 = 1, +0x20 = [0xB977F8],
+#   +0x24 (byte) = 0, +0x28 (dword) = 0. eax is left 0 by the `xor eax,eax` before the `mov [ecx+0x28],eax`; no caller
+#   reads it (the function is a vtable slot) so it is not compared.
+# Ret pops 0 (thiscall, no stack argument). The single path is reached by every case; coverage 13/13 instructions.
+poke: [{address: 0x00b977f8, bytes: "17b7d138"}, {address: 0x00bcd278, bytes: "8988883c"}]
+args:
+  - {name: timer, kind: this, size: 0x30, fields: [{name: head, offset: 0, kind: int}, {name: steps, offset: 0x10, kind: int, min: -100, max: 100}, {name: substeps, offset: 0x14, kind: int, min: -100, max: 100}, {name: elapsed, offset: 0x18, kind: f32, min: -1000, max: 1000}, {name: dt, offset: 0x1C, kind: f32, min: -1000, max: 1000}, {name: fdt, offset: 0x20, kind: f32, min: -1000, max: 1000}, {name: b24, offset: 0x24, kind: u8}, {name: ctrl, offset: 0x28, kind: int}, {name: tail, offset: 0x2C, kind: int}]}
+capture: [eax, "out:timer"]
+cases:
+  - {}
+  - {timer: {steps: 0, substeps: 0, elapsed: "0x7F800000", dt: "0xFF800000", fdt: "0x7FC00000", b24: 1, ctrl: 0}}
+  - {timer: {steps: 5, substeps: 6, elapsed: "0x80000000", dt: "0x00000001", fdt: "0x7F7FFFFF", b24: 255, ctrl: -1}}
+generate: {seed: 3, count: 60, edges: true}
