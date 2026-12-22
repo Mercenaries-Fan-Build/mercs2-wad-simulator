@@ -1,0 +1,70 @@
+# 0x008A90D0 addCdBodyPair (PC v1.0), the collector's add: `thiscall(this = collector, a = cdBody A, b = cdBody B)`,
+# `ret 8`. The collector is {+8 pairs (array base), +0xC count, +0x10 capacity with bit 30 as the inline flag}; a pair is
+# 0x10 bytes {root of A's chain, A's key, root of B's chain, B's key}. A cdBody is {+4 key, +0xC parent (0 at the root)}.
+#
+# Listing (0x8A90D0..0x8A9197): if count == capacity & 0x3FFFFFFF the array grows (`call 0x88CF20`, not covered here);
+# the new pair is at pairs + 0x10·count (0x8A90EC..0x8A9100); count++ (0x8A9100); then A's root is found by walking +0xC
+# to 0 (0x8A910C..0x8A9119) and stored (`[pair] = root`), A's key (+4 of A, not of the root) stored at +4; the same for B.
+#
+# The rows: every chain is two deep (A → pa → pt, B → qa → qt, the top of each chain is a root with parent 0), so the
+# stored root of A is pt and of B is qt, whose addresses are the parents' `+0xC` words in the inputs. The walk's other
+# lengths (a cdBody that is its own root, or a chain of one or three) are not in these rows. The count is 0..6, so the
+# array never grows (capacity 8). The flip adapter (`0x8CE030`) is not in this function; the port's `add` takes it as a
+# flag and these rows use the unflipped call.
+function: 0x008a90d0
+name: fn_008a90d0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - name: self
+    kind: this
+    size: 0x14
+    fields:
+      - {name: pairs, offset: 8, kind: ptr, to: pairs}
+      - {name: count, offset: 12, kind: int, min: 0, max: 6}
+      - {name: cap, offset: 16, kind: int, min: 8, max: 8, default: 8}
+  - name: a
+    kind: in
+    size: 0x20
+    fields:
+      - {name: akey, offset: 4, kind: int, min: 0, max: 100000}
+      - {name: aparent, offset: 12, kind: ptr, to: pa}
+  - name: b
+    kind: in
+    size: 0x20
+    fields:
+      - {name: bkey, offset: 4, kind: int, min: 0, max: 100000}
+      - {name: bparent, offset: 12, kind: ptr, to: qa}
+  - name: pa
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: pakey, offset: 4, kind: int, min: 0, max: 100000}
+      - {name: paparent, offset: 12, kind: ptr, to: pt}
+  - name: pt
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: ptkey, offset: 4, kind: int, min: 0, max: 100000}
+      - {name: ptparent, offset: 12, kind: int, min: 0, max: 0, default: 0}
+  - name: qa
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: qakey, offset: 4, kind: int, min: 0, max: 100000}
+      - {name: qaparent, offset: 12, kind: ptr, to: qt}
+  - name: qt
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: qtkey, offset: 4, kind: int, min: 0, max: 100000}
+      - {name: qtparent, offset: 12, kind: int, min: 0, max: 0, default: 0}
+  - name: pairs
+    kind: heap
+    size: 0x80
+capture: ["out:self", "out:pairs"]
+cases:
+  - {}
+  - {self: {count: 0}}
+  - {self: {count: 6}}
+generate: {seed: 19, count: 200, edges: false}
