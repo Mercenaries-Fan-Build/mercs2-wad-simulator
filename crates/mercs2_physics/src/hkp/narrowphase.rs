@@ -43,10 +43,11 @@
 //! `query_path.md` §3.2).
 
 use super::aabb::{quantize, update_aabb, ChildAabb32, EntityAabb, RANK_LIMIT};
+use super::agent2::{Agent2Body, Agent2Instance, BRIDGE_ENTRY_COMMAND};
 use super::body::{has_alternate_type, ALTERNATE_TYPES};
 use super::contact::{ContactPoint, ProcessEntry};
 use super::convex_agent::{create, process, remove_points, AgentInput, ConvexAgent, ShapeB};
-use super::dispatch::{agent3_record, agent3_type, AGENT_BRIDGE, AGENT_BV_TREE, AGENT_BV_TREE_FLIPPED, AGENT_CONVEX, AGENT_LIST_LIST, AGENT_SHAPE_LIST, FLIP};
+use super::dispatch::{agent2_record, agent2_type, agent3_record, agent3_type, AGENT_BRIDGE, AGENT_BV_TREE, AGENT_BV_TREE_FLIPPED, AGENT_CONVEX, AGENT_LIST_LIST, AGENT_SHAPE_LIST, FLIP};
 use super::entities::Entities;
 use super::entity::RESPONSE_SIMPLE_CONTACT;
 use super::input::{CollisionInput, ContactMgr, ProcessOutput, QualityInfo, QualityInfos, QualityInputs, COLLISION_QUALITY_TABLE, OUTPUT_NO_TOI_BITS};
@@ -82,7 +83,7 @@ const NN_RESET_DISTANCE_BITS: u32 = 0xFF7F_FFEE;
 /// `WpMeshShape16` getCollisionFilterInfo (container slot 4, `0x811D30`): 0 for every key.
 const TRIANGLE_COLLISION_FILTER_INFO: u32 = 0;
 /// The id a refused point leaves (`0x8D3DA0` answers 0xFFFF).
-const NO_ID: u16 = 0xFFFF;
+pub(crate) const NO_ID: u16 = 0xFFFF;
 /// The alternate-type bits `FUN_006AF110` tests on each ancestor of cdBodyA, in its order
 /// (`0x6AF16C`, `0x6AF174`, `0x6AF17C`, `0x6AF184`): 0x100 a collection, 0x200 a bv-tree, 0x100000 the
 /// root's info, 0x200000 accept.
@@ -343,6 +344,9 @@ enum TopAgent {
     ShapeList(Vec<KeyEntry>),
     /// Command 4, agent3 #10 under the Nn TIM.
     Convex(Tim),
+    /// Command 6, agent3 #1: the bridge `0x8D20E0` made an agent2 instance for the pair, which the Nn machine's command 6
+    /// calls through `0x8D2150` and the removal through `0x8D1FC0`.
+    Bridge(Agent2Instance),
     /// An agent3 type the port does not run ([`unported_agent`]): the entry is made, the pair makes no
     /// contacts.
     Unported(u8),
@@ -764,18 +768,18 @@ impl Narrowphase {
     /// time −1.0, sep 0 and the agent's create when agent3[t] slot 10 ≠ 0 (`0x9091CF`), command 2 with
     /// the create otherwise. Answers the entry's place on the track.
     ///
-    /// Not ported, each a hard error: t = 1, the agent2 bridge (`0x8D20E0`), whose flip
-    /// `FUN_00909000` reads from the agent2 record (`0x90904F`); every agent3 type but #8, #9 and #10.
+    /// For t = 1, the bridge `0x8D20E0`, the flip is not the agent3 record's: `FUN_00909000` reads the isFlipped byte
+    /// (`+0x10`) of the agent2 record of the discrete agent2 table's type for (typeA, typeB) (`0x90904F`..), and the
+    /// entry's agent is the agent2 instance the bridge's create makes ([`Agent2Instance::create`]). An agent3 type
+    /// the port does not run, and an agent2 type it does not, log an `[unported]` line and make an entry that makes
+    /// no contacts.
     pub fn create_entry(&mut self, island: &mut Entities, track: &mut Vec<AgentEntry>, a: usize, b: usize) -> usize {
         // The caller's collision input +0x10 is info[v − 1] +0x10 of the unswapped pair (0x8F7157, 0x8F7D77).
         let continuous = self.quality_info(self.pair_quality(a, b)).use_continuous_physics != 0;
         let (ca, cb) = (self.body(a), self.body(b));
         let (ta, tb) = (ca.shape.shape_type(), cb.shape.shape_type());
         let t = agent3_type(continuous, ta, tb);
-        if t == AGENT_BRIDGE {
-            panic!("FUN_00909000: shape types ({ta}, {tb}) dispatch to agent3 #1, the bridge 0x8D20E0 to the agent2 table +0x1A0, whose isFlipped byte (0x90904F) and agents are not ported");
-        }
-        let flip = agent3_record(t).flip == FLIP;
+        let flip = if t == AGENT_BRIDGE { agent2_record(agent2_type(ta, tb)).flags & 0xFF != 0 } else { agent3_record(t).flip == FLIP };
         let t = if flip { agent3_type(continuous, tb, ta) } else { t };
         for h in [a, b] {
             let r = island.bodies[h].material.response_type;
@@ -789,7 +793,7 @@ impl Narrowphase {
         let v = COLLISION_QUALITY_TABLE[usize::from(ca.quality_type) * 10 + usize::from(cb.quality_type)];
         let quality = self.quality_info(v);
         let manager = island.create_contact_manager(a, b, quality.priority_byte());
-        let agent = self.create_top(island, t, a, b, &quality);
+        let agent = self.create_top(island, t, a, b, &quality, (continuous, manager));
         let id = self.next_entry_id;
         self.next_entry_id += 1;
         track.push(AgentEntry { id, a, b, manager, quality: v, agent });
@@ -800,10 +804,13 @@ impl Narrowphase {
 
     /// `FUN_009090C0`'s create for agent3 type `t` on (A, B): #9 and #8 create `0x925540` (an empty
     /// stream, `FUN_0090AC80`); #10 `0x901380` on {A, B, input, mgr, aTb = `FUN_008933D0`(A, B)}
-    /// (`0x90916C`..`0x90918B`), an input without linearTimInfo (`+0x60`), which create does not read.
-    fn create_top(&self, island: &Entities, t: u8, a: usize, b: usize, quality: &QualityInfo) -> TopAgent {
+    /// (`0x90916C`..`0x90918B`), an input without linearTimInfo (`+0x60`), which create does not read; #1 the bridge
+    /// `0x8D20E0` on (A', B') (the shape types after the flip), which takes `bridge`: the collision input's `+0x10` ≠ 0
+    /// and the entry's contact manager.
+    fn create_top(&self, island: &Entities, t: u8, a: usize, b: usize, quality: &QualityInfo, bridge: (bool, usize)) -> TopAgent {
         let (ca, cb) = (self.body(a), self.body(b));
         match (t, &ca.shape, &cb.shape) {
+            (AGENT_BRIDGE, _, _) => TopAgent::Bridge(Agent2Instance::create(bridge.0, ca.shape.shape_type(), cb.shape.shape_type(), bridge.1)),
             (AGENT_LIST_LIST, RootShape::List(_), RootShape::List(_)) => TopAgent::ListList(Vec::new()),
             (AGENT_SHAPE_LIST, RootShape::Convex(_), RootShape::List(_)) => TopAgent::ShapeList(Vec::new()),
             (AGENT_CONVEX, RootShape::Convex(_), RootShape::Convex(_)) => {
@@ -853,6 +860,7 @@ impl Narrowphase {
                 }
             }
             TopAgent::Convex(t) => remove_points(&mut t.agent, &mut mgr),
+            TopAgent::Bridge(instance) => instance.cleanup(&mut mgr),
             TopAgent::Unported(_) => {}
         }
         for h in [ea, eb] {
@@ -906,6 +914,7 @@ pub fn entry_kind(track: &[AgentEntry], a: usize, b: usize) -> (u8, u8) {
         TopAgent::ListList(_) => (2, AGENT_LIST_LIST),
         TopAgent::ShapeList(_) => (2, AGENT_SHAPE_LIST),
         TopAgent::Convex(_) => (4, AGENT_CONVEX),
+        TopAgent::Bridge(_) => (BRIDGE_ENTRY_COMMAND, AGENT_BRIDGE),
         TopAgent::Unported(t) => (if agent3_record(*t).sep_normal != 0 { 4 } else { 2 }, *t),
     }
 }
@@ -915,6 +924,14 @@ pub fn convex_entry(track: &[AgentEntry], a: usize, b: usize) -> (f32, Vec4, u8)
     match &entry(track, a, b).agent {
         TopAgent::Convex(t) => (t.time, t.sep, t.agent.num_contact_points()),
         _ => panic!("the entry of bodies ({a}, {b}) is not a command-4 entry"),
+    }
+}
+
+/// The agent2 instance of the entry of bodies (a, b) when it is a bridge entry (command 6, agent3 #1).
+pub fn bridge_entry(track: &[AgentEntry], a: usize, b: usize) -> Option<Agent2Instance> {
+    match &entry(track, a, b).agent {
+        TopAgent::Bridge(i) => Some(*i),
+        _ => None,
     }
 }
 
@@ -980,7 +997,9 @@ pub fn shift_times(track: &mut [AgentEntry], t_old: f32, t_new: f32) {
                 }
             }
             TopAgent::Convex(t) => t.shift_time(t_old, t_new),
-            TopAgent::Unported(_) => {}
+            // command 6: the bridge's shift-time word 9 `0x8D2050` calls the instance's slot `+0x28`, `0x8CE070`
+            // (`ret 0xC`) for #31 and the null object
+            TopAgent::Bridge(_) | TopAgent::Unported(_) => {}
         }
     }
 }
@@ -1016,6 +1035,11 @@ impl Narrowphase {
             TopAgent::ListList(children) => list_list(&ctx, &in3, children, &mut output, &mut mgr),
             TopAgent::ShapeList(stream) => shape_list(&ctx, &in3, stream, &mut output, &mut mgr),
             TopAgent::Convex(tim) => tim_step(&ctx, &in3, tim, TimMachine::Nn, &mut output, &mut mgr),
+            // command 6 (`0x909CCC`): the instance's slot `+0x18` with (cdBodyA, cdBodyB, input, output)
+            TopAgent::Bridge(instance) => {
+                let (ba, bb) = (Agent2Body { shape: ra.shape, transform: &ta }, Agent2Body { shape: rb.shape, transform: &tb });
+                instance.process(&ba, &bb, input.tolerance, &mut output, &mut mgr);
+            }
             TopAgent::Unported(_) => {}
         }
         if !output.points.is_empty() {
@@ -1050,7 +1074,8 @@ impl Narrowphase {
                 filter_one_n(&ctx, &in3, Container::List(list), stream, &mut mgr);
             }
             TopAgent::ListList(children) => filter_list_list(&ctx, &in3, children, &mut mgr),
-            TopAgent::Convex(_) | TopAgent::Unported(_) => {}
+            // the bridge's filter slot (word 6) forwards to the instance's slot `+0x24`, `0x8CE060` (`ret 4`)
+            TopAgent::Convex(_) | TopAgent::Bridge(_) | TopAgent::Unported(_) => {}
         }
     }
 }
