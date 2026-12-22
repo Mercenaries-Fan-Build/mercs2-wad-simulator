@@ -1,0 +1,39 @@
+# 0x0074BD70: EAX = adapter record; reads dword [eax+0x42C], returns 1 for one of 22 ids (0x7248..0x724D 0x724F 0x7243
+# 0x7245 0x7246 0x7247 0x7268..0x726D 0x726F 0x7263 0x7265 0x7266 0x7267; cmp/jz pairs 0x74BD76..0x74BE19), else 0.
+# Every id has its own case; 0x724E, 0x7244, 0x7264, 0x726E and 0 take the xor at 0x74BE20.
+function: 0x0074bd70
+name: fn_0074bd70
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: eax, kind: in, size: 0x430, reg: eax, fields: [{name: f42c, offset: 1068, kind: int, default: 0}]}
+capture: [eax]
+cases:
+  - {}
+  - {eax: {f42c: 0x7248}}
+  - {eax: {f42c: 0x7249}}
+  - {eax: {f42c: 0x724A}}
+  - {eax: {f42c: 0x724B}}
+  - {eax: {f42c: 0x724C}}
+  - {eax: {f42c: 0x724D}}
+  - {eax: {f42c: 0x724F}}
+  - {eax: {f42c: 0x7243}}
+  - {eax: {f42c: 0x7245}}
+  - {eax: {f42c: 0x7246}}
+  - {eax: {f42c: 0x7247}}
+  - {eax: {f42c: 0x7268}}
+  - {eax: {f42c: 0x7269}}
+  - {eax: {f42c: 0x726A}}
+  - {eax: {f42c: 0x726B}}
+  - {eax: {f42c: 0x726C}}
+  - {eax: {f42c: 0x726D}}
+  - {eax: {f42c: 0x726F}}
+  - {eax: {f42c: 0x7263}}
+  - {eax: {f42c: 0x7265}}
+  - {eax: {f42c: 0x7266}}
+  - {eax: {f42c: 0x7267}}
+  - {eax: {f42c: 0x724E}}
+  - {eax: {f42c: 0x7244}}
+  - {eax: {f42c: 0x7264}}
+  - {eax: {f42c: 0x726E}}
+generate: {seed: 5, count: 30, edges: true}
