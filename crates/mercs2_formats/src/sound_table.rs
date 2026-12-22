@@ -226,3 +226,61 @@ mod tests {
         assert!(SoundTables::from_containers(Some(&narrow), None).is_err());
     }
 }
+
+/// `0x00608520` against the exe's own bytes: the vectors in `tests/fn_vectors/00608520.vec`, read by the harness
+/// (`mercs2_probe fn-vectors`) from the spec beside them. Private item, so the test lives here.
+#[cfg(test)]
+mod fn_vectors {
+    use super::score;
+    use crate::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// The harness's buffer placement: argument buffer k sits at the k-th address, from `0x0E000100`, with
+    /// `next = (next + size + 0x100 + 0xF) & !0xF` (mercs2_probe `fn_vectors.rs`). A pointer field must hold one of these.
+    fn harness_addresses(sizes: &[u32]) -> Vec<u32> {
+        let mut next = 0x0E00_0000 + 0x100;
+        sizes
+            .iter()
+            .map(|&size| {
+                let at = next;
+                next = (next + size + 0x100 + 0xF) & !0xF;
+                at
+            })
+            .collect()
+    }
+
+    fn word(b: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(b[at..at + 4].try_into().expect("four bytes"))
+    }
+
+    #[test]
+    fn fn_00608520_score() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/00608520.vec")).expect("the 00608520 vectors parse");
+        assert_eq!(v.header("function"), Some("0x00608520"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        // Argument slots: this, s0, s1 (the key and defaults structs), then the three heap buffers they point to.
+        let addrs = harness_addresses(&[0x10; 6]);
+        assert!(!v.cases.is_empty(), "the vectors hold cases");
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}: the exe did not return", c.index);
+            assert_eq!(c.inputs.len(), 6, "case {}: argument slots", c.index);
+            // this+4 is the row, s0+4 the key, s1+4 the defaults row.
+            assert_eq!(word(&c.inputs[0], 4), addrs[3], "case {}: this+4 is the row buffer", c.index);
+            assert_eq!(word(&c.inputs[1], 4), addrs[4], "case {}: s0+4 is the key buffer", c.index);
+            assert_eq!(word(&c.inputs[2], 4), addrs[5], "case {}: s1+4 is the defaults buffer", c.index);
+            let row: Vec<u32> = (0..3).map(|k| word(&c.inputs[3], 4 * k)).collect();
+            let key = [word(&c.inputs[4], 0), word(&c.inputs[4], 4), word(&c.inputs[4], 8)];
+            let defaults: Vec<u32> = (0..3).map(|k| word(&c.inputs[5], 4 * k)).collect();
+            let got = score(&row, &key, &defaults);
+            assert_eq!(
+                got as u32,
+                c.output_u32(0),
+                "case {}: exe {:#x} port {got}",
+                c.index,
+                c.output_u32(0)
+            );
+        }
+    }
+}
