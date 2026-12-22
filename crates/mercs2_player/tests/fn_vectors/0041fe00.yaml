@@ -1,0 +1,32 @@
+# FUN_0041FE00 (pc-v10, 0x41FE00..0x41FE16, 23 bytes): thiscall, ecx = the probe object; the word at +0x10 is the queue client
+# handle. edi = ecx + 0x10. If the word is not 0 the function calls 0x423CA0 (the SecuROM slot, native body 0x6B9CF0, edi =
+# the handle's address: gives the client back, see 00423ca0.yaml); then stores 0 at +0x10. Pops nothing; edi saved.
+#   B1 handle == 0 (no call)      case h 0
+#   B2 handle != 0 (call)         every other case; the queue globals as in 00423ca0.yaml
+function: 0x0041fe00
+name: fn_0041fe00
+convention: thiscall
+fpu_cw: 0x027F
+slots: auto
+args:
+  - {name: obj, kind: this, size: 0x20, fields: [{name: h, offset: 0x10, kind: int, min: -8, max: 0, edges: bounded, default: 0}]}
+  - {name: clients, kind: global, address: 0x012761b4, size: 1}
+  - {name: count, kind: global, address: 0x012761b0, size: 4, fields: [{name: n, offset: 0, kind: int, min: -2, max: 8, edges: bounded, default: 3}]}
+  - {name: pending, kind: global, address: 0x012761b8, size: 32, fields: [
+      {name: p0, offset: 0, kind: int, min: 0, max: 2, edges: bounded, default: 1},
+      {name: p1, offset: 4, kind: int, min: 0, max: 2, edges: bounded, default: 1},
+      {name: p2, offset: 8, kind: int, min: 0, max: 2, edges: bounded, default: 1},
+      {name: p3, offset: 12, kind: int, min: 0, max: 2, edges: bounded, default: 1},
+      {name: p4, offset: 16, kind: int, min: 0, max: 2, edges: bounded, default: 1},
+      {name: p5, offset: 20, kind: int, min: 0, max: 2, edges: bounded, default: 1},
+      {name: p6, offset: 24, kind: int, min: 0, max: 2, edges: bounded, default: 1},
+      {name: p7, offset: 28, kind: int, min: 0, max: 2, edges: bounded, default: 1}]}
+  - {name: masks, kind: global, address: 0x01276258, size: 8}
+capture: [this,"mem:0x012761b4:1", "mem:0x012761b0:4", "mem:0x012761b8:32", "mem:0x01276258:8"]
+cases:
+  - {obj: {h: 0}, clients: "ff"}
+  - {obj: {h: -1}, clients: "ff", pending: {p0: 0}, masks: "0101010101010101"}
+  - {obj: {h: -1}, clients: "ff", pending: {p0: 2}, masks: "0301030000000000"}
+  - {obj: {h: -3}, clients: "07", pending: {p2: 1}, count: {n: 5}, masks: "0402040504000000"}
+  - {obj: {h: -8}, clients: "ff", pending: {p7: 2}, count: {n: 8}, masks: "8180808081808080"}
+generate: {seed: 17, count: 120, edges: true}
