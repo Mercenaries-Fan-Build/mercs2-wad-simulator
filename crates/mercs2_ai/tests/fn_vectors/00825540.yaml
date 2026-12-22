@@ -1,0 +1,36 @@
+# 0x825540 fight.rs `look_rows`: the matrix (right, up, forward, position) of someone at `at` looking at `eye`; the wandering point
+# reads its first two rows.
+# Reads (disassembly 2026-12-22; eax = pointer to the eye (3 floats), stack: [esp+4] the 64-byte out matrix, [esp+8] a pointer to
+#   the 3 floats `at`; RET 8): d = eye - at; len = x87 fsqrt (0x401740, control word 0x027F) of (dz^2 + dy^2) + dx^2 stored as a float;
+#   len == 0 gives f = 0, else f = d * (1.0 / len). Constants from the image: 0xB977F8 = 1e-4, 0xB9B664 = 1.0, 0xDFDB5C = -1.0.
+#   (fy^2 + fx^2) + fz^2 < 1e-4 (case 1 and a zero d): the identity rows. Else fx^2 + fz^2 < 1e-4 (straight up or down; case 3)
+#   uses u = 0, w = -1, else u = 1, w = 0; c = (u*fz - fy*0, fx*0 - fz*w, fy*w - u*fx), n = 0x401630(c), row 1 = f x n, row 2 = f,
+#   row 3 = at with 1.0 in word 15. The 0x401630 call is part of the function (it reads and writes through esi / edi).
+# Writes: out +0 .. +0x3C.
+# Branches: len == 0 (case 1, 2), the identity rows (cases 1, 2 and a d of 1e-5), straight up (3, 4), the ordinary rows (the rest);
+#   0x401630's zero-length arm (a c of zero length: a d of 1e-5 along x with u = 1 gives c = (0, -fz*0.., ..) not zero; the arm is
+#   reached by the NaN rows only if at all).
+name: fn_00825540
+function: 0x00825540
+fpu_cw: 0x027F
+convention: stdcall
+pops: 8
+imports: auto
+args:
+  - {name: eye, kind: in, reg: eax, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -50, max: 50, default: 3.0}, {name: y, offset: 4, kind: f32, min: -50, max: 50, default: 2.0}, {name: z, offset: 8, kind: f32, min: -50, max: 50, default: 1.0}]}
+  - {name: out, kind: out, size: 64}
+  - {name: at, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -50, max: 50, default: 0.0}, {name: y, offset: 4, kind: f32, min: -50, max: 50, default: 0.0}, {name: z, offset: 8, kind: f32, min: -50, max: 50, default: 0.0}]}
+capture: ["out:out"]
+cases:
+  - {}
+  - {eye: {x: 0.0, y: 0.0, z: 0.0}}
+  - {eye: {x: 0.0, y: 5.0, z: 0.0}}
+  - {eye: {x: 0.001, y: -5.0, z: 0.001}}
+  - {eye: {x: 0.00001, y: 0.0, z: 0.0}}
+  - {eye: {x: 0.0, y: 0.0, z: 0.0001}}
+  - {eye: {x: -4.0, y: 1.0, z: -9.0}, at: {x: 1.0, y: 1.6, z: 12.0}}
+  - {eye: {x: 4.0, y: 1.0, z: 0.0}, at: {x: 1.0, y: 1.6, z: 0.0}}
+  - {eye: {x: "nan", y: 1.0, z: 0.0}}
+  - {eye: {x: "inf", y: 1.0, z: 0.0}}
+  - {eye: {x: 1.0e30, y: 1.0e30, z: 1.0e30}}
+generate: {seed: 21, count: 60, edges: false}
