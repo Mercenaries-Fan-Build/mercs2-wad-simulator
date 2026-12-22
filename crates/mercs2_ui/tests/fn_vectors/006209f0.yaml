@@ -1,0 +1,73 @@
+# 0x006209F0: the Minimap's objectives destroyed (the port's `Objectives::clear`; the Minimap destructor 0x0061F860 calls it).
+# Read from the exe (pc-v10, ghidra_disassemble 0x006209F0..0x00620AD0):
+#   stdcall, one stack argument: the Minimap (RET 4). EBP/EBX/ESI/EDI are saved and restored.
+#   Drawn list: EBP = [map+0x7E4]; while EBP != 0:  ESI = EBP; ECX = [ESI+0x24] (the node's name); EBX = &[ESI+0x34]; EBP = [EBX]
+#   (the next node, read before anything is released); CALL 0x006218D0 (the name table's removal: ECX = the name, EDI = map+0x1DC;
+#   a slot thunk, stubbed here); [ESI+0x34] = 0; [ESI+0x38] = 0; then the node's animations: EBX = [ESI+0x3C]; while EBX != 0:
+#   ECX = EBX; EDX = [[ECX]] (vtable slot 0); EBX = [EBX+4] (read before the call); PUSH 1; CALL EDX; then [ESI+0x3C] = 0; the node
+#   is freed (CALL 0x0084ACD0, ESI = the node: stubbed, the call count is compared). [map+0x7E4] = 0 once the drawn list is done.
+#   Pending list: the same loop from [map+0x7E8], then [map+0x7E8] = EBP (0).
+# The animations are size animations (vtable 0xBBC900, destructor 0x0061ECF0, which frees through 0x0084ACD0 too): their owner is
+# the node. The stubs record every call; the test compares the order of the name-table removals (the names), the number of frees
+# and both list heads.
+# Cases: all four nodes with an animation on the first drawn and the last pending node; no drawn list; no pending list; neither;
+# one node each; the seeded cases vary the names and the animations' saved sizes.
+function: 0x006209f0
+name: fn_006209f0_objectives_clear
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - {name: remove, convention: thiscall, args: [{name: name}], returns: 0, at: 0x006218d0}
+  - {name: free, convention: cdecl, args: [], returns: 0, at: 0x0084acd0}
+args:
+  - {name: map, kind: inout, size: 0x7F0, fields: [
+      {name: count, offset: 0x1DC, kind: int, min: 0, max: 8, edges: bounded},
+      {name: drawn, offset: 0x7E4, kind: ptr, to: a1},
+      {name: pending, offset: 0x7E8, kind: ptr, to: p1}]}
+  - {name: a1, kind: heap, size: 0x44, fields: [
+      {name: name, offset: 0x24, kind: int},
+      {name: next, offset: 0x34, kind: ptr, to: a2},
+      {name: prev, offset: 0x38, kind: int, min: 0, max: 0, edges: bounded},
+      {name: anims, offset: 0x3C, kind: ptr, to: x1}]}
+  - {name: a2, kind: heap, size: 0x44, fields: [
+      {name: name, offset: 0x24, kind: int},
+      {name: next, offset: 0x34, kind: int, min: 0, max: 0, edges: bounded},
+      {name: prev, offset: 0x38, kind: int, min: 0, max: 0, edges: bounded},
+      {name: anims, offset: 0x3C, kind: int, min: 0, max: 0, edges: bounded}]}
+  - {name: p1, kind: heap, size: 0x44, fields: [
+      {name: name, offset: 0x24, kind: int},
+      {name: next, offset: 0x34, kind: ptr, to: p2},
+      {name: prev, offset: 0x38, kind: int, min: 0, max: 0, edges: bounded},
+      {name: anims, offset: 0x3C, kind: int, min: 0, max: 0, edges: bounded}]}
+  - {name: p2, kind: heap, size: 0x44, fields: [
+      {name: name, offset: 0x24, kind: int},
+      {name: next, offset: 0x34, kind: int, min: 0, max: 0, edges: bounded},
+      {name: prev, offset: 0x38, kind: int, min: 0, max: 0, edges: bounded},
+      {name: anims, offset: 0x3C, kind: ptr, to: x2}]}
+  - {name: x1, kind: heap, size: 0x38, fields: [
+      {name: vt, offset: 0, kind: int, min: 0x00BBC900, max: 0x00BBC900, edges: bounded},
+      {name: next, offset: 4, kind: ptr, to: x3},
+      {name: owner, offset: 8, kind: ptr, to: a1},
+      {name: sx, offset: 0x30, kind: int}, {name: sy, offset: 0x34, kind: int}]}
+  - {name: x3, kind: heap, size: 0x38, fields: [
+      {name: vt, offset: 0, kind: int, min: 0x00BBC900, max: 0x00BBC900, edges: bounded},
+      {name: next, offset: 4, kind: int, min: 0, max: 0, edges: bounded},
+      {name: owner, offset: 8, kind: ptr, to: a1},
+      {name: sx, offset: 0x30, kind: int}, {name: sy, offset: 0x34, kind: int}]}
+  - {name: x2, kind: heap, size: 0x38, fields: [
+      {name: vt, offset: 0, kind: int, min: 0x00BBC900, max: 0x00BBC900, edges: bounded},
+      {name: next, offset: 4, kind: int, min: 0, max: 0, edges: bounded},
+      {name: owner, offset: 8, kind: ptr, to: p2},
+      {name: sx, offset: 0x30, kind: int}, {name: sy, offset: 0x34, kind: int}]}
+capture: ["out:map", calls]
+cases:
+  - {map: {count: 4}, a1: {name: 0x11}, a2: {name: 0x22}, p1: {name: 0x33}, p2: {name: 0x44}}
+  - {a1: null, map: {count: 3}, p1: {name: 0x33}, p2: {name: 0x44}}
+  - {p1: null, map: {count: 2}, a1: {name: 0x11}, a2: {name: 0x22}}
+  - {a1: null, p1: null, map: {count: 0}}
+  - {a2: null, p2: null, x1: null, x2: null, map: {count: 2}, a1: {name: 0x11}, p1: {name: 0x33}}
+  - {a2: null, p2: null, x1: null, map: {count: 1}, a1: {name: 0xFFFFFFFF}, p1: {name: 0}}
+  - {x3: null, map: {count: 4}, a1: {name: 0x11}, a2: {name: 0x22}, p1: {name: 0x33}, p2: {name: 0x44}}
+  - {a2: null, map: {count: 3}, a1: {name: 0x11}, p1: {name: 0x33}, p2: {name: 0x44}}
+generate: {seed: 41, count: 24, edges: true}
