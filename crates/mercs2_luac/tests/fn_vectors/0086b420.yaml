@@ -10,6 +10,13 @@ name: fn_0086b420
 convention: cdecl
 fpu_cw: 0x027F
 imports: auto
+# The last two cases use a recording stub as the reader (NULL), so the reader's arguments are compared.
+stubs:
+  - name: rnull
+    convention: cdecl
+    args: [{name: L}, {name: data}, {name: size}]
+    returns: 0
+    at: 0x00860240
 args:
   - name: zio
     kind: inout
@@ -44,7 +51,7 @@ args:
       - {name: w1, offset: 4, kind: int, default: 0x88776655, edges: none}
       - {name: w2, offset: 8, kind: int, default: 0xccbbaa99, edges: none}
       - {name: w3, offset: 12, kind: int, default: 0x00efdd00, edges: none}
-capture: [eax, "out:zio", "out:b", "out:ud"]
+capture: [eax, "out:zio", "out:b", "out:ud", calls]
 cases:
   - {n: 0, zio: {n: 4}}
   - {n: 3, zio: {n: 4}}
@@ -57,3 +64,5 @@ cases:
   - {n: 16, zio: {n: 0}, ud: {size: 16}}
   - {n: 9, zio: {n: 12}, ud: {size: 3}}
   - {n: 0x30, zio: {n: 12}, ud: {size: 16}}
+  - {n: 5, zio: {n: 0, reader: 0x860240}}
+  - {n: 6, zio: {n: 4, reader: 0x860240}}
