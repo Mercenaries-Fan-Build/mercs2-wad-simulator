@@ -1,0 +1,31 @@
+# 0x738290: the track's bone-mask fill. stdcall (`ret 8`), with the track in edi and two stack arguments:
+#   arg1 (at [ebp+4], the first pushed word after the frame) = a pointer to a block whose [+4] is the skeleton;
+#   arg2 = a float, the fill value (`movss xmm0,[esp+0x14]` at 0x7382F5, the loop's value).
+# Reads: [edi+0x1C] (the mask count word), [edi+0x18] (the mask pointer), the skeleton's bone count at [skel+0x10].
+# Writes: when the skeleton's bone count is <= the count word (0x73829D JLE), the mask is kept; the loop writes the fill
+#   into mask[0..bones) (0x738300..0x73830E). The count word is not written on this path.
+# Not covered here: the realloc path (bones > count word: 0x7382A3..0x7382E8 frees the old mask through 0x84ACD0 and
+#   allocates with 0x84AC20 (`size = count*4`, overflow to 0xFFFFFFFF)): the harness has no way to capture a block the
+#   allocator returns, so every case below has a mask in place and bones <= the count word.
+# The caller 0x7381D0 pushes 0.0 (`fldz; fstp [esp]` at 0x738233..0x738239); the caller 0x738320 (pass-1 notes) and
+#   0x68A8C0 push 1.0. The port's `Track::set_bone_mask` (graph.rs) is the 0x7381D0 caller with fill 0.0.
+# Cases: bones 0 (loop not run), bones = count word, bones < count word, the largest (16 floats), and fill 1.0 and -0.5
+#   (the other caller's value; the spec runs them, the port test does not compare them).
+function: 0x00738290
+name: fn_00738290_fill_mask
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - {name: edi, kind: inout, size: 0x20, reg: edi, fields: [{name: mask, offset: 24, kind: ptr, to: maskbuf}, {name: count, offset: 28, kind: u16, default: 0}]}
+  - {name: s0, kind: in, size: 0x10, fields: [{name: skel, offset: 4, kind: ptr, to: skel}]}
+  - {name: fill, kind: f32, default: 0.0}
+  - {name: skel, kind: heap, size: 0x20, fields: [{name: bones, offset: 16, kind: int, default: 0}]}
+  - {name: maskbuf, kind: heap, size: 0x40}
+capture: ["out:edi", "out:maskbuf"]
+cases:
+  - {edi: {count: 0}, skel: {bones: 0}}
+  - {edi: {count: 3}, skel: {bones: 3}}
+  - {edi: {count: 5}, skel: {bones: 2}}
+  - {edi: {count: 16}, skel: {bones: 16}}
+  - {edi: {count: 16}, skel: {bones: 16}, fill: 1.0}
+  - {edi: {count: 4}, skel: {bones: 4}, fill: -0.5}
