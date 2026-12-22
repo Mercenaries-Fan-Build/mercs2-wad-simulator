@@ -78,6 +78,10 @@ pub struct Goal {
     pub along: Option<Along>,
     /// `+0x34`: the plan being run is for this goal.
     pub running: bool,
+    /// `+0x35`: the mark `0x5693C0` puts on the goal that rules (`mov byte [esi+0x35], 1`) once the plan has been replaced; it
+    /// clears every goal's and order's mark first. `0x568580` removes the first goal that has it. Every goal the exe makes
+    /// starts without it (`0x567A94`..`0x567AAC`, `0x567AD7`..`0x567AE0`, `0x568100`).
+    pub marked: bool,
     /// The cargo's drop height `Ai.Deliver` gives (`0x5A9117`); 0.0 for any other goal, which `HeliDeliver` (`0x549650`)
     /// reads as "none".
     pub drop_height: f32,
@@ -86,7 +90,7 @@ pub struct Goal {
 impl Goal {
     /// A goal as the exe makes one before it fills it in (`0x5A6183`): any seat will do.
     pub const fn of(kind: u32, target: u32) -> Goal {
-        Goal { kind, target, weight: 0.0, keep: 1.0, at: None, seats: ANY_SEAT, along: None, running: false, drop_height: 0.0 }
+        Goal { kind, target, weight: 0.0, keep: 1.0, at: None, seats: ANY_SEAT, along: None, running: false, marked: false, drop_height: 0.0 }
     }
 }
 
@@ -303,6 +307,25 @@ impl Goals {
         true
     }
 
+    /// `0x568580`: the first goal that has the mark (`+0x35`) goes, the ones after it move up; the flags and the timers stay
+    /// as they are. True when one went.
+    pub fn remove_marked(&mut self) -> bool {
+        let Some(i) = self.list.iter().position(|g| g.marked) else { return false };
+        self.list.remove(i);
+        true
+    }
+
+    /// `0x5689E0` with `edi` = `at` < the count: goal `at` goes, the ones after it move up. With `at` 0 the exe jumps through
+    /// the slot `[0x244F7C8]` to a virtual-machine stub (`0x24B84F0`, the same in all 36 dumps; its body is not read): the
+    /// port leaves the list as it is and logs it. An `at` past the end changes nothing.
+    pub fn remove_at(&mut self, at: usize, world: &mut dyn MindWorld) {
+        if at == 0 {
+            world.unported("0x005689E0 with edi == 0: SecuROM VM stub in every dump; needs a live read", 0x56_89E0);
+        } else if at < self.list.len() {
+            self.list.remove(at);
+        }
+    }
+
     /// `0x568DA0`: the standing goal lies under the others; an idle goal a script made heavier stays as it is.
     fn push_standing(&mut self) {
         if !self.list.iter().any(|g| g.kind == kind::IDLE) {
@@ -341,11 +364,13 @@ impl Goals {
         self.sort();
     }
 
-    /// `0x568FE0` / `0x569260`: the first goal is over. A lone idle goal stays and is planned for anew.
-    fn pop(&mut self) {
-        // `0x569282`: the goal is noted as finished (`0x567F00`) before it goes, a lone idle goal too. With no goal the exe
-        // notes whatever the first record holds, which the port has no value for: nothing is noted.
-        if let Some(first) = self.list.first().copied() {
+    /// `0x568FE0` (`done` is its flag) / `0x569260` (no flag, as `done` false): the first goal is over. A lone idle goal
+    /// stays and is planned for anew.
+    fn pop(&mut self, done: bool) {
+        // `0x569282`, `0x569041`: a goal given up is noted as finished (`0x567F00`) before it goes, a lone idle goal too; one
+        // finished with the flag (`0x569103`) is not. With no goal the exe notes whatever the first record holds, which the
+        // port has no value for: nothing is noted.
+        if let (false, Some(first)) = (done, self.list.first().copied()) {
             self.note_finished(&first);
         }
         let lone_idle = self.list.len() == 1 && self.list[0].kind == kind::IDLE;
@@ -462,17 +487,29 @@ pub struct Person {
 }
 
 /// An entry of the agent's list of known people (`outer + 0xC28`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Known {
+    /// `+0x00`: flags. Bit 0 picks the memory `0x56E050` gives the entry ([`Known::reset`]); bit 26 makes `0x56E4C0` move his
+    /// place on by `1 - 1 / (unseen + 1)` of his velocity rather than by `unseen` of it.
+    pub flags: u32,
+    /// `+0x04` (INFERRED: the dword `0x56DE80` copies after the flags).
     pub guid: u32,
     /// `+0x08`: where he was last, moved on by his speed while he is out of sight.
     pub pos: Vec3,
-    /// `+0x80`: where he was seen last.
-    pub seen_at: Vec3,
+    /// `+0x14`: how many times his place has been written (`0x56E460`, `0x56E4C0`; `0x56DE80` makes it one more than the
+    /// larger of the two entries').
+    pub thinks: u32,
+    /// `+0x18..+0x28`: four words `0x56DE80` copies, which nothing the port ports reads.
+    pub block_18: [u32; 4],
     /// `+0x28`
     pub velocity: Vec3,
-    /// [`Person::facing`] and [`Person::upright`] when he was sensed last. The exe asks his body in every think (`0x559201`,
-    /// `0x5633BB`), also while he is out of sight.
+    /// `+0x34..+0x4C`: six words `0x56DE80` copies, which nothing the port ports reads.
+    pub block_34: [u32; 6],
+    /// `+0x4C`: flags; `0x56DE80` copies bits 0 and 1.
+    pub flags_4c: u32,
+    /// `+0x50` (INFERRED: the three words `0x56E460` copies from his body's record): [`Person::facing`] and
+    /// [`Person::upright`] when he was sensed last. The exe asks his body in every think (`0x559201`, `0x5633BB`), also
+    /// while he is out of sight.
     pub facing: Vec3,
     pub upright: bool,
     /// `+0x5C`
@@ -483,12 +520,97 @@ pub struct Known {
     pub sensed: f32,
     /// `+0x68`
     pub clearness: f32,
+    /// `+0x80`: where he was seen last.
+    pub seen_at: Vec3,
     /// `+0x8C`: since he was sensed last, seconds.
     pub unseen: f32,
+    /// `+0x90`, and the value `+0x94` gives it again when he is sensed (`0x56E4C0`).
+    pub memory_left: f32,
+    /// `+0x94`: [`Known::reset`] makes it 3.0 for an entry with bit 0 of its flags, else 30.0.
+    pub memory: f32,
+    /// `+0x98`, `+0x9C`: written 0 by `0x56E050`.
+    pub at_98: f32,
+    pub at_9c: f32,
     /// `+0xA0`
     pub relation: f32,
+    /// `+0xA4`, `+0xAC`: written 0 by `0x56E050`.
+    pub at_a4: f32,
+    pub at_ac: f32,
+    /// `+0xB0`: written 0 by `0x56E050`.
+    pub at_b0: u32,
+    /// `+0xB4`: 2.0 (`[0xB92874]`) from `0x56E050`; `+0xB8`: 0.1 (`[0xB92B58]`); `+0xBC`: 30.0 (`[0xB977D0]`).
+    pub at_b4: f32,
+    pub at_b8: f32,
+    pub at_bc: f32,
+    /// `+0xC0`: written 0 by `0x56E050`.
+    pub at_c0: f32,
     /// `+0xC4`: how much of a threat he is.
     pub threat: f32,
+    /// `+0xC8`, `+0xCC`, `+0xD0`, `+0xD4`, `+0xE4`: written 0 by `0x56E050`.
+    pub at_c8: f32,
+    pub at_cc: f32,
+    pub at_d0: f32,
+    pub at_d4: f32,
+    pub at_e4: f32,
+    /// `+0xE8`: flags; `0x56E050` clears all but bits 10 and up, `0x56E4C0` reads bit 1 (his place at the moment he was seen
+    /// is kept in `seen_at` while it is set).
+    pub flags_e8: u32,
+}
+
+/// The memory of an entry with bit 0 of its flags (`[0xBA8990]`).
+const MEMORY_SHORT: f32 = 3.0;
+
+impl Known {
+    /// `0x56DE80(dst = eax, src = ecx)`: the entry takes the other's flags, its words at `+0x04`, its place, `+0x18..+0x28`,
+    /// its velocity and `+0x34..+0x4C`, and bits 0 and 1 of its `+0x4C`. Its count of writes (`+0x14`) becomes one more than
+    /// the larger of the two.
+    pub fn copy_assign(&mut self, src: &Known) {
+        self.flags = src.flags;
+        self.guid = src.guid;
+        self.pos = src.pos;
+        self.block_18 = src.block_18;
+        self.thinks = self.thinks.max(src.thinks).wrapping_add(1);
+        self.velocity = src.velocity;
+        self.block_34 = src.block_34;
+        self.flags_4c = (self.flags_4c & !3) | (src.flags_4c & 3);
+    }
+
+    /// `0x56E460(dst = eax, src = ecx)`: the entry takes the place, the three words at `+0x50`, and the two distances (`+0x5C`,
+    /// `+0x60`) of the record of his body; its count of writes goes up by one.
+    pub fn renew_from(&mut self, src: &Known) {
+        self.pos = src.pos;
+        self.thinks = self.thinks.wrapping_add(1);
+        self.facing = src.facing;
+        self.distance = src.distance;
+        self.flat = src.flat;
+    }
+
+    /// `0x56E050(entry = eax)`: the entry as it is when it is made: nothing unseen yet, its memory 3.0 with bit 0 of its flags
+    /// and 30.0 without, its weights and threats off, the place he was seen at his place, and the flags above bit 9 kept.
+    pub fn reset(&mut self) {
+        let memory = if self.flags & 1 != 0 { MEMORY_SHORT } else { FORGET };
+        self.unseen = 0.0;
+        self.memory = memory;
+        self.memory_left = memory;
+        self.flags_e8 &= 0xFFFF_FC00;
+        self.at_b4 = AT_HAND;
+        self.at_ac = 0.0;
+        self.relation = 0.0;
+        self.at_a4 = 0.0;
+        self.at_b8 = DANGER_ADDED;
+        self.at_bc = FORGET;
+        self.at_c0 = 0.0;
+        self.at_b0 = 0;
+        self.at_98 = 0.0;
+        self.at_9c = 0.0;
+        self.threat = 0.0;
+        self.at_c8 = 0.0;
+        self.at_cc = 0.0;
+        self.at_d0 = 0.0;
+        self.at_d4 = 0.0;
+        self.at_e4 = 0.0;
+        self.seen_at = self.pos;
+    }
 }
 
 /// An entry is forgotten after this long without being sensed (`0xB977D0`).
@@ -680,9 +802,94 @@ pub fn turret_idle_wait(world: &mut dyn MindWorld) -> f32 {
     world.unit() * IDLE_WAIT_SPREAD + IDLE_WAIT_LEAST
 }
 
+/// One of the eight slots of the block at `agent + 0x167C` (`0x14` bytes; `0x56FC60` joins two such blocks): a direction, how
+/// much of it there is, and whether it is set.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SenseSlot {
+    /// `+0x00`
+    pub direction: Vec3,
+    /// `+0x0C`
+    pub level: f32,
+    /// `+0x10`: a byte; the three bytes after it are not copied.
+    pub set: u8,
+}
+
+/// The block at `agent + 0x167C` (`0xA4` bytes): eight [`SenseSlot`]s and a float at `+0xA0`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SenseSlots {
+    pub slots: [SenseSlot; 8],
+    /// `+0xA0`
+    pub peak: f32,
+}
+
+impl SenseSlots {
+    /// `0x572F10(dst = eax, src = ecx)`: the block takes every field of `src`. The mind runner (`0x572780`) saves the block
+    /// (`0x167C` of the agent, `0x29` words) in a local, clears it and lets `0x576500` fill it, joins it into the local
+    /// (`0x56FC60`) and calls this at `0x572B57` with the agent's block as `dst` and the local as `src`.
+    pub fn copy_from(&mut self, src: &SenseSlots) {
+        *self = *src;
+    }
+}
+
+/// The record `0x56AF60` builds on its stack (`0x30` bytes) and hands to `0x4F10D0`, the post of an event of the mind. Its
+/// words `+0x14` and `+0x18`, the upper seven bits of the byte `+0x2D` and the bytes `+0x2E`, `+0x2F` are not written: they
+/// hold whatever the stack held.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MindEvent {
+    /// `+0x00`: `eax`.
+    pub first: u32,
+    /// `+0x04`: `ecx`.
+    pub second: u32,
+    /// `+0x08`, `+0x0C`, `+0x10`: the first three stack arguments.
+    pub args: [u32; 3],
+    /// `+0x1C`: 0.
+    pub zero: u32,
+    /// `+0x20`: `xmm0`.
+    pub value: f32,
+    /// `+0x24`, `+0x28`: the fourth and fifth stack arguments.
+    pub more: [u32; 2],
+    /// `+0x2C`: 0.
+    pub zero_byte: u8,
+    /// `+0x2D` bit 0: bit 0 of the sixth stack argument.
+    pub flag: bool,
+}
+
+/// `0x56AF60(eax, ecx, a, b, c, d, e, flag; xmm0)`: the record the mind posts to `0x4F10D0` (`0x56AFB9`). The post itself
+/// is a SecuROM slot whose body is read in the dumps; `MindWorld` has no method for it, so the record is returned.
+pub fn mind_event(first: u32, second: u32, args: [u32; 3], value: f32, more: [u32; 2], flag: u32) -> MindEvent {
+    MindEvent { first, second, args, zero: 0, value, more, zero_byte: 0, flag: flag & 1 != 0 }
+}
+
+/// `0x56DC50(eax, ecx)`: the seven words the mind posts to `0x520C70` (`0x56DC88`), which `mercs2_combat`'s
+/// `FireHost::post_aim_wait` takes: `eax`, 5, `ecx`, 3.0 (`[0xBA8990]`) and three zeros. `MindWorld` has no method for the
+/// post.
+pub fn aim_wait_record(first: u32, second: u32) -> [u32; 7] {
+    [first, 5, second, MEMORY_SHORT.to_bits(), 0, 0, 0]
+}
+
+/// The state of a soldier's body that `0x555A52`..`0x555A80` writes into bits 17..20 of `inner + 0x14` as 1 (crouched
+/// `0xC8886020`, crouched in cover `0x403991E8`) or 2 (swimming `0x614DB965`, prone `0xFC8D859D`); any other state clears them.
+const STATE_SWIM: u32 = 0x614D_B965;
+
+/// The 4-bit value `0x555A80` puts in bits 17..20 of `inner + 0x14` for a body in `state` (`inner + 0x10`): 1 for the two
+/// crouched states, 2 for swimming and prone, else 0.
+pub fn eye_stance(state: u32) -> u32 {
+    match state {
+        place::stance::CROUCHED | place::stance::CROUCH_COVER => 1,
+        STATE_SWIM | place::stance::PRONE => 2,
+        _ => 0,
+    }
+}
+
+/// `0x54CE5E`..`0x54CE64`: the point the fight on foot (`0x54CD80`) looks from, `0x5578A0` of his body's position and the
+/// stance bits of his state. The sight ray (`0x562C7C`) and the distances of `Known` use [`Own::eyes`], a fixed 1.3 in the exe.
+fn look_from(own: &Own) -> Vec3 {
+    eye_point(eye_stance(own.stance) << 17, own.pos)
+}
+
 /// `0x5578A0`: the point a soldier looks from: the body's position with the height raised by 0.6 (`[0xD2D840]`) when the
 /// signed 4-bit value in bits 17..20 of the body's dword at `+0x14` is 1 or 2, else by 1.3 (`[0xBEAE28]`). `bits` is that
-/// dword. Unwired: the exe caller is `0x54CD80` (melee); the host's `EYES` height is a fixed 1.3.
+/// dword. Its exe caller is `0x54CD80` ([`Mind::fight`], by `look_from`).
 pub fn eye_point(bits: u32, position: Vec3) -> Vec3 {
     let stance = ((bits << 11) as i32) >> 28;
     let raise = if stance == 1 || stance == 2 { 0.6 } else { 1.3 };
@@ -951,7 +1158,7 @@ impl Mind {
             self.over.push((handle, done));
             self.orders.remove(handle);
         } else {
-            self.goals.pop();
+            self.goals.pop(done);
         }
     }
 
@@ -1122,6 +1329,7 @@ impl Mind {
             unseen: 0.0,
             relation: p.relation,
             threat: 0.0,
+            ..Known::default()
         };
         match self.known.iter_mut().find(|k| k.guid == p.guid) {
             Some(k) => *k = entry,
@@ -1253,6 +1461,7 @@ impl Mind {
             unseen: 0.0,
             relation: p.relation,
             threat: 0.0,
+            ..Known::default()
         });
         true
     }
@@ -1691,7 +1900,7 @@ impl Mind {
         // `0x54CE39`..`0x54CE70`: the point he looks at is `rec + 0x18` (`ebx + 0x74`) when bit 2 is set or bit 3 with no
         // way to go, else the place
         let to = if self.place.looks() { self.aim.base(target) } else { self.place.at };
-        out.push(Command::Look((to - own.eyes).normalize_or_zero()));
+        out.push(Command::Look((to - look_from(own)).normalize_or_zero()));
         // `0x54CEEE` (`0x56A870`): and then, while he aims, the enemy himself (`rec + 0x18`), so the wandering point is what
         // his weapon points at only in a think in which he does not
         if let (true, Some(w)) = (aims, own.weapon) {
@@ -1748,7 +1957,7 @@ pub(crate) mod tests {
     /// "Assault Rifle (VZ)" `0x80006B64`.
     const RIFLE: WeaponHint = WeaponHint { min_range: 1.0, range: 70.0, burst_on: 0.8, burst_off: 10.8, charge: 0.0, burst_on_close: 0.8, burst_off_close: 1.8, single_shot: false };
 
-    fn soldier(held: bool) -> Own {
+    pub(crate) fn soldier(held: bool) -> Own {
         Own {
             guid: 0x4000_0002,
             pos: Vec3::ZERO,
@@ -1787,7 +1996,7 @@ pub(crate) mod tests {
     /// An enemy in plain sight, 20 m away.
     pub(crate) fn known() -> Known {
         let at = Vec3::new(0.0, 1.0, 20.0);
-        Known { guid: HERO, pos: at, seen_at: at, velocity: Vec3::ZERO, facing: Vec3::NEG_Z, upright: true, distance: 20.0, flat: 20.0, sensed: 1.0, clearness: 1.0, unseen: 0.0, relation: -100.0, threat: 1.0 }
+        Known { guid: HERO, pos: at, seen_at: at, velocity: Vec3::ZERO, facing: Vec3::NEG_Z, upright: true, distance: 20.0, flat: 20.0, sensed: 1.0, clearness: 1.0, unseen: 0.0, relation: -100.0, threat: 1.0, ..Known::default() }
     }
 
     /// He throws a grenade at an enemy 20 m away as the original does (scene `ai/soldier_throws`): his hand goes for it, the
@@ -1876,6 +2085,11 @@ pub(crate) mod tests {
         pub(crate) lcg: Option<mercs2_core::random::Lcg>,
     }
 
+    thread_local! {
+        /// The addresses `Field::unported` was told of, in this test's thread.
+        pub(crate) static UNPORTED: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
     /// An open field: both sides free, every draw 0, no ray meets anything.
     pub(crate) fn field() -> Field {
         Field { free: [true; 2], draws: vec![0], wait: 0.0, lcg: None }
@@ -1916,7 +2130,9 @@ pub(crate) mod tests {
         fn draw(&mut self) -> u32 {
             if self.draws.len() > 1 { self.draws.remove(0) } else { self.draws[0] }
         }
-        fn unported(&mut self, _: &'static str, _: u32) {}
+        fn unported(&mut self, _: &'static str, address: u32) {
+            UNPORTED.with(|log| log.borrow_mut().push(address));
+        }
         fn drop_zones(&mut self) -> std::rc::Rc<std::cell::RefCell<crate::drop_zone::DropZoneQueue>> {
             Default::default()
         }
@@ -2846,5 +3062,362 @@ mod fn_vectors_i1_ai_mind {
             }
         }
         assert!(renewed > 0 && appended > 0 && replaced > 0, "renewed {renewed} appended {appended} replaced {replaced}");
+    }
+}
+
+/// The exe's own bytes against the functions the follow-on job `i1_mind_b` ported (`tests/fn_vectors/*.vec`).
+#[cfg(test)]
+mod fn_vectors_i1_mind_b {
+    use super::tests::{field, soldier, UNPORTED};
+    use super::*;
+    use crate::fn_vectors_support::{goal_at, load, returned, same_goal, word};
+    use crate::place::stance;
+
+    fn f(b: &[u8], off: usize) -> f32 {
+        f32::from_bits(word(b, off))
+    }
+
+    fn v3(b: &[u8], off: usize) -> Vec3 {
+        Vec3::new(f(b, off), f(b, off + 4), f(b, off + 8))
+    }
+
+    fn put_w(b: &mut [u8], off: usize, w: u32) {
+        b[off..off + 4].copy_from_slice(&w.to_le_bytes());
+    }
+
+    fn put_f(b: &mut [u8], off: usize, x: f32) {
+        put_w(b, off, x.to_bits());
+    }
+
+    fn put_v(b: &mut [u8], off: usize, v: Vec3) {
+        put_f(b, off, v.x);
+        put_f(b, off + 4, v.y);
+        put_f(b, off + 8, v.z);
+    }
+
+    /// The record of 0xF0 bytes as the port's [`Known`] carries it, every field at the exe's offset.
+    fn get(b: &[u8]) -> Known {
+        Known {
+            flags: word(b, 0),
+            guid: word(b, 4),
+            pos: v3(b, 8),
+            thinks: word(b, 0x14),
+            block_18: [word(b, 0x18), word(b, 0x1C), word(b, 0x20), word(b, 0x24)],
+            velocity: v3(b, 0x28),
+            block_34: [word(b, 0x34), word(b, 0x38), word(b, 0x3C), word(b, 0x40), word(b, 0x44), word(b, 0x48)],
+            flags_4c: word(b, 0x4C),
+            facing: v3(b, 0x50),
+            distance: f(b, 0x5C),
+            flat: f(b, 0x60),
+            sensed: f(b, 0x64),
+            clearness: f(b, 0x68),
+            seen_at: v3(b, 0x80),
+            unseen: f(b, 0x8C),
+            memory_left: f(b, 0x90),
+            memory: f(b, 0x94),
+            at_98: f(b, 0x98),
+            at_9c: f(b, 0x9C),
+            relation: f(b, 0xA0),
+            at_a4: f(b, 0xA4),
+            at_ac: f(b, 0xAC),
+            at_b0: word(b, 0xB0),
+            at_b4: f(b, 0xB4),
+            at_b8: f(b, 0xB8),
+            at_bc: f(b, 0xBC),
+            at_c0: f(b, 0xC0),
+            threat: f(b, 0xC4),
+            at_c8: f(b, 0xC8),
+            at_cc: f(b, 0xCC),
+            at_d0: f(b, 0xD0),
+            at_d4: f(b, 0xD4),
+            at_e4: f(b, 0xE4),
+            flags_e8: word(b, 0xE8),
+            ..Known::default()
+        }
+    }
+
+    /// The same, written back: every byte `get` reads, the others untouched.
+    fn put(b: &mut [u8], k: &Known) {
+        put_w(b, 0, k.flags);
+        put_w(b, 4, k.guid);
+        put_v(b, 8, k.pos);
+        put_w(b, 0x14, k.thinks);
+        for (i, w) in k.block_18.iter().enumerate() {
+            put_w(b, 0x18 + 4 * i, *w);
+        }
+        put_v(b, 0x28, k.velocity);
+        for (i, w) in k.block_34.iter().enumerate() {
+            put_w(b, 0x34 + 4 * i, *w);
+        }
+        put_w(b, 0x4C, k.flags_4c);
+        put_v(b, 0x50, k.facing);
+        put_f(b, 0x5C, k.distance);
+        put_f(b, 0x60, k.flat);
+        put_f(b, 0x64, k.sensed);
+        put_f(b, 0x68, k.clearness);
+        put_v(b, 0x80, k.seen_at);
+        put_f(b, 0x8C, k.unseen);
+        put_f(b, 0x90, k.memory_left);
+        put_f(b, 0x94, k.memory);
+        put_f(b, 0x98, k.at_98);
+        put_f(b, 0x9C, k.at_9c);
+        put_f(b, 0xA0, k.relation);
+        put_f(b, 0xA4, k.at_a4);
+        put_f(b, 0xAC, k.at_ac);
+        put_w(b, 0xB0, k.at_b0);
+        put_f(b, 0xB4, k.at_b4);
+        put_f(b, 0xB8, k.at_b8);
+        put_f(b, 0xBC, k.at_bc);
+        put_f(b, 0xC0, k.at_c0);
+        put_f(b, 0xC4, k.threat);
+        put_f(b, 0xC8, k.at_c8);
+        put_f(b, 0xCC, k.at_cc);
+        put_f(b, 0xD0, k.at_d0);
+        put_f(b, 0xD4, k.at_d4);
+        put_f(b, 0xE4, k.at_e4);
+        put_w(b, 0xE8, k.flags_e8);
+    }
+
+    /// The first byte at which two buffers differ.
+    fn differs(a: &[u8], b: &[u8]) -> Option<usize> {
+        a.iter().zip(b).position(|(x, y)| x != y)
+    }
+
+    /// Runs `apply` on the record the exe was given (the destination, `inputs[0]`, and the source, `inputs[1]`, when there is one)
+    /// and compares every byte of the record with the exe's. Returns the number of rows.
+    fn known_rows(text: &str, function: &str, rows: usize, apply: impl Fn(&mut Known, &Known), mut seen: impl FnMut(&Known, &Known)) {
+        let v = load(text, function);
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (rows, 0));
+        for c in ok {
+            let mut bytes = c.inputs[0].clone();
+            let mut k = get(&bytes);
+            let src = c.inputs.get(1).map_or_else(Known::default, |s| get(s));
+            seen(&k, &src);
+            apply(&mut k, &src);
+            put(&mut bytes, &k);
+            assert_eq!(differs(&bytes, &c.outputs[0]), None, "case {}: the record differs at the byte given", c.index);
+        }
+    }
+
+    /// `0x56DE80(dst = eax, src = ecx)`: every byte of the destination.
+    #[test]
+    fn fn_0056de80_known_copy() {
+        let (mut above, mut below) = (0, 0);
+        known_rows(include_str!("../tests/fn_vectors/0056de80.vec"), "0x0056de80", 404, Known::copy_assign, |d, s| {
+            above += usize::from(d.thinks > s.thinks);
+            below += usize::from(d.thinks < s.thinks);
+        });
+        assert!(above > 0 && below > 0, "above {above} below {below}");
+    }
+
+    /// `0x56E460(dst = eax, src = ecx)`: every byte of the destination.
+    #[test]
+    fn fn_0056e460_known_renew() {
+        known_rows(include_str!("../tests/fn_vectors/0056e460.vec"), "0x0056e460", 304, Known::renew_from, |_, _| {});
+    }
+
+    /// `0x56E050(entry = eax)`: every byte of the record, with the flags' bit 0 set and clear.
+    #[test]
+    fn fn_0056e050_known_reset() {
+        let (mut short, mut long) = (0, 0);
+        known_rows(include_str!("../tests/fn_vectors/0056e050.vec"), "0x0056e050", 302, |k, _| k.reset(), |d, _| {
+            short += usize::from(d.flags & 1 != 0);
+            long += usize::from(d.flags & 1 == 0);
+        });
+        assert!(short > 0 && long > 0, "short {short} long {long}");
+    }
+
+    fn slots_of(b: &[u8]) -> SenseSlots {
+        let mut s = SenseSlots { peak: f(b, 0xA0), ..SenseSlots::default() };
+        for (i, slot) in s.slots.iter_mut().enumerate() {
+            *slot = SenseSlot { direction: v3(b, 0x14 * i), level: f(b, 0x14 * i + 0xC), set: b[0x14 * i + 0x10] };
+        }
+        s
+    }
+
+    fn slots_into(b: &mut [u8], s: &SenseSlots) {
+        put_f(b, 0xA0, s.peak);
+        for (i, slot) in s.slots.iter().enumerate() {
+            put_v(b, 0x14 * i, slot.direction);
+            put_f(b, 0x14 * i + 0xC, slot.level);
+            b[0x14 * i + 0x10] = slot.set;
+        }
+    }
+
+    /// `0x572F10(dst = eax, src = ecx)`: eight slots and the float at `+0xA0`; the three bytes after each slot's byte stay.
+    #[test]
+    fn fn_00572f10_sense_copy() {
+        let v = load(include_str!("../tests/fn_vectors/00572f10.vec"), "0x00572f10");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (204, 0));
+        let mut padding_differs = 0;
+        for c in ok {
+            let (mut bytes, src) = (c.inputs[0].clone(), &c.inputs[1]);
+            padding_differs += usize::from((0..8).any(|i| bytes[0x14 * i + 0x11..0x14 * i + 0x14] != src[0x14 * i + 0x11..0x14 * i + 0x14]));
+            let mut s = slots_of(&bytes);
+            s.copy_from(&slots_of(src));
+            slots_into(&mut bytes, &s);
+            assert_eq!(differs(&bytes, &c.outputs[0]), None, "case {}", c.index);
+        }
+        assert!(padding_differs > 0, "no row had padding that differs");
+    }
+
+    fn goals_of(b: &[u8]) -> Goals {
+        let n = u16::from_le_bytes([b[0x1E4], b[0x1E5]]) as usize;
+        Goals { list: (0..n).map(|i| goal_at(b, 0x38 * i)).collect(), ..Goals::default() }
+    }
+
+    /// The port's list against the exe's block: the count, and every goal in it in the fields the port maps, with its mark.
+    fn assert_goals(out: &[u8], g: &Goals, what: &str) {
+        assert_eq!(u16::from_le_bytes([out[0x1E4], out[0x1E5]]) as usize, g.list.len(), "{what}: count");
+        for (i, goal) in g.list.iter().enumerate() {
+            assert!(same_goal(goal, &goal_at(out, 0x38 * i)), "{what}: goal {i}");
+            assert_eq!(goal.marked, out[0x38 * i + 0x35] != 0, "{what}: mark of goal {i}");
+        }
+    }
+
+    /// `0x568580(list)` (`ecx`): the first goal with the mark goes; the flag stays as it was.
+    #[test]
+    fn fn_00568580_remove_marked() {
+        let v = load(include_str!("../tests/fn_vectors/00568580.vec"), "0x00568580");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (161, 0));
+        let (mut removed, mut kept) = (0, 0);
+        for c in ok {
+            let mut g = goals_of(&c.inputs[0]);
+            let went = g.remove_marked();
+            assert_goals(&c.outputs[0], &g, &format!("case {}", c.index));
+            assert!(!g.changed && c.outputs[0][0x1E6] == c.inputs[0][0x1E6], "case {}: the flag", c.index);
+            assert_eq!(went, word(&c.inputs[0], 0x1E4) as u16 != word(&c.outputs[0], 0x1E4) as u16, "case {}: the answer", c.index);
+            removed += usize::from(went);
+            kept += usize::from(!went);
+        }
+        assert!(removed > 0 && kept > 0, "removed {removed} kept {kept}");
+    }
+
+    /// `0x5689E0(list, i)` (`esi`, `edi`) with `i` from 1: goal `i` goes when it is below the count, the ones after it move up
+    /// and the vacated record is cleared; with `i` at or past the count only a record outside the list is cleared. (With `i`
+    /// 0 the exe jumps through a virtual-machine stub: [`edi_0_is_a_stub`].)
+    #[test]
+    fn fn_005689e0_remove_at() {
+        let v = load(include_str!("../tests/fn_vectors/005689e0.vec"), "0x005689e0");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (166, 0));
+        let (mut inside, mut outside) = (0, 0);
+        for c in ok {
+            let mut g = goals_of(&c.inputs[0]);
+            let (count, at) = (g.list.len(), c.input_u32(1) as usize);
+            UNPORTED.with(|log| log.borrow_mut().clear());
+            g.remove_at(at, &mut field());
+            assert_goals(&c.outputs[0], &g, &format!("case {}", c.index));
+            assert!(UNPORTED.with(|log| log.borrow().is_empty()), "case {}: nothing is unported with i >= 1", c.index);
+            if at < count {
+                inside += 1;
+                assert!(c.outputs[0][0x38 * (count - 1)..0x38 * count].iter().all(|b| *b == 0), "case {}: the vacated record", c.index);
+            } else {
+                outside += 1;
+                assert_eq!(g.list.len(), count, "case {}", c.index);
+            }
+            assert!(!g.changed && c.outputs[0][0x1E6] == c.inputs[0][0x1E6], "case {}: the flag", c.index);
+        }
+        assert!(inside > 0 && outside > 0, "inside {inside} outside {outside}");
+    }
+
+    /// `0x5689E0` with `edi` 0 jumps through `[0x244F7C8]` to a virtual-machine stub: the port changes nothing and logs it.
+    #[test]
+    fn edi_0_is_a_stub() {
+        let mut g = Goals { list: vec![Goal::of(kind::MOVE, 5), Goal::of(kind::IDLE, 0)], ..Goals::default() };
+        let before = g.list.clone();
+        UNPORTED.with(|log| log.borrow_mut().clear());
+        g.remove_at(0, &mut field());
+        assert_eq!(g.list, before);
+        assert_eq!(UNPORTED.with(|log| log.borrow().clone()), vec![0x56_89E0]);
+    }
+
+    /// `0x568FE0(flag)` / `0x569260`: a goal given up is noted as finished, one finished with the flag is not (read from the
+    /// instructions: the call of `0x567F00` is on the path with the flag clear only); a lone idle goal stays.
+    #[test]
+    fn a_goal_finished_with_the_flag_is_not_noted() {
+        let two = || Goals { list: vec![Goal::of(kind::MOVE, 5), Goal::of(kind::IDLE, 0)], ..Goals::default() };
+        let mut done = two();
+        done.pop(true);
+        assert!(done.timers.is_empty() && done.list.len() == 1 && done.changed);
+        let mut given_up = two();
+        given_up.pop(false);
+        assert_eq!(given_up.timers.iter().map(|t| (t.kind, t.target)).collect::<Vec<_>>(), vec![(kind::MOVE, 5)]);
+        assert!(given_up.list.len() == 1 && given_up.changed);
+        let mut lone = Goals { list: vec![Goal::of(kind::IDLE, 0)], ..Goals::default() };
+        lone.pop(true);
+        assert!(lone.timers.is_empty() && lone.list.len() == 1 && lone.changed);
+    }
+
+    /// `0x54CD80` looks from `0x5578A0`'s point: the exe's own eye points of the rows of `005578a0.vec` for the stance values 0
+    /// (standing), 1 (crouched) and 2 (prone), the look the port gives for that body position and stance. The sight ray and
+    /// `Own::eyes` keep the 1.3: the look is the only thing that moves. `0x401630`'s normalisation is the port's own here.
+    #[test]
+    fn the_look_starts_at_the_eye_the_exe_gives() {
+        let v = load(include_str!("../tests/fn_vectors/005578a0.vec"), "0x005578a0");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (265, 0));
+        let mut seen = [0; 3];
+        for c in ok {
+            let b = &c.inputs[0];
+            let value = (((word(b, 0x14) << 11) as i32) >> 28) as usize;
+            let pos = v3(b, 0x280);
+            if value > 2 || !pos.to_array().iter().all(|x| x.abs() < 1.0e6) {
+                continue;
+            }
+            let state = [stance::UPRIGHT, stance::CROUCHED, stance::PRONE][value];
+            let eye = v3(&c.outputs[0], 0);
+            let own = Own { pos, eyes: pos + Vec3::new(0.0, 1.3, 0.0), stance: state, ..soldier(false) };
+            let target = Known { guid: 0x4000_0001, pos: Vec3::new(0.0, 1.0, 20.0), ..Known::default() };
+            let (mut m, mut out) = (Mind::default(), Vec::new());
+            m.fight(&own, &target, 1.0 / 60.0, &mut out, &mut field());
+            let to = if m.place.looks() { m.aim.base(&target) } else { m.place.at };
+            let looks: Vec<Vec3> = out.iter().filter_map(|c| if let Command::Look(l) = c { Some(*l) } else { None }).collect();
+            let want = (to - eye).normalize_or_zero();
+            assert_eq!(looks.len(), 1, "case {}", c.index);
+            assert_eq!(looks[0].to_array().map(f32::to_bits), want.to_array().map(f32::to_bits), "case {} stance {value}", c.index);
+            seen[value] += 1;
+        }
+        assert!(seen.iter().all(|n| *n > 0), "rows per stance {seen:?}");
+    }
+
+    /// `0x56AF60`: the words of the record the exe hands `0x4F10D0`, bit for bit, without the bytes it never writes (`+0x14`,
+    /// `+0x18`, bits 1..7 of `+0x2D`, `+0x2E`, `+0x2F`). The exe's `0x4F10D0` is a stub of the spec's that copies the record.
+    #[test]
+    fn fn_0056af60_mind_event() {
+        let v = load(include_str!("../tests/fn_vectors/0056af60.vec"), "0x0056af60");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (211, 0));
+        let (mut flag_set, mut flag_clear) = (0, 0);
+        for c in ok {
+            let e = mind_event(c.input_u32(0), c.input_u32(1), [c.input_u32(3), c.input_u32(4), c.input_u32(5)], c.input_f32(2), [c.input_u32(6), c.input_u32(7)], c.input_u32(8));
+            let o = &c.outputs[0];
+            let words = [(0, e.first), (4, e.second), (8, e.args[0]), (0xC, e.args[1]), (0x10, e.args[2]), (0x1C, e.zero), (0x20, e.value.to_bits()), (0x24, e.more[0]), (0x28, e.more[1])];
+            for (off, w) in words {
+                assert_eq!(word(o, off), w, "case {} +{off:#x}", c.index);
+            }
+            assert_eq!(o[0x2C], e.zero_byte, "case {}", c.index);
+            assert_eq!(o[0x2D] & 1 != 0, e.flag, "case {}", c.index);
+            flag_set += usize::from(e.flag);
+            flag_clear += usize::from(!e.flag);
+        }
+        assert!(flag_set > 0 && flag_clear > 0, "set {flag_set} clear {flag_clear}");
+    }
+
+    /// `0x56DC50`: the seven words the exe hands `0x520C70`, bit for bit (the spec's stub of `0x520C70` copies them).
+    #[test]
+    fn fn_0056dc50_aim_wait_record() {
+        let v = load(include_str!("../tests/fn_vectors/0056dc50.vec"), "0x0056dc50");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (114, 0));
+        for c in ok {
+            let r = aim_wait_record(c.input_u32(0), c.input_u32(1));
+            for (i, w) in r.iter().enumerate() {
+                assert_eq!(word(&c.outputs[0], 4 * i), *w, "case {} word {i}", c.index);
+            }
+        }
     }
 }
