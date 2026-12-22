@@ -1,0 +1,42 @@
+name: "0x887680 (the highest track that blends into the slots)"
+function: 0x00887680
+convention: cdecl
+fpu_cw: 0x027F
+# cdecl (map, weights, num_slots, num_tracks). A null map is the path 0x887689 (min of the two counts less one, signed);
+# a map is walked from num_tracks-1 down (0x8876B1): a negative entry, an entry >= num_slots (unsigned) and a zero weight
+# are passed over, null weights pass every mapped entry, -1 when none is left. num_tracks stays within the 4 entries.
+args:
+  - {name: map, kind: in, size: 8, fields: [
+      {name: m0, offset: 0, kind: u16, min: 0, max: 6, default: 0},
+      {name: m1, offset: 2, kind: u16, min: 0, max: 6, default: 1},
+      {name: m2, offset: 4, kind: u16, min: 0, max: 6, default: 2},
+      {name: m3, offset: 6, kind: u16, min: 0, max: 6, default: 3}]}
+  - {name: weights, kind: in, size: 4, fields: [
+      {name: w0, offset: 0, kind: u8, min: 0, max: 2, default: 255},
+      {name: w1, offset: 1, kind: u8, min: 0, max: 2, default: 255},
+      {name: w2, offset: 2, kind: u8, min: 0, max: 2, default: 255},
+      {name: w3, offset: 3, kind: u8, min: 0, max: 2, default: 255}]}
+  - {name: slots, kind: int, min: -1, max: 7, edges: bounded}
+  - {name: tracks, kind: int, min: -1, max: 4, edges: bounded}
+capture: [eax]
+cases:
+  - {slots: 4, tracks: 4}
+  - {slots: 3, tracks: 4}
+  - {slots: 0, tracks: 4}
+  - {slots: -1, tracks: 4}
+  - {slots: 8, tracks: 0}
+  - {slots: 8, tracks: -1}
+  - {slots: 8, tracks: 4, weights: {w3: 0, w2: 0}}
+  - {slots: 8, tracks: 4, weights: {w0: 0, w1: 0, w2: 0, w3: 0}}
+  - {slots: 8, tracks: 4, weights: null}
+  - {slots: 8, tracks: 4, map: {m3: 0xFFFF, m2: 0x8000}}
+  - {slots: 8, tracks: 4, map: {m0: 0xFFFF, m1: 0xFFFF, m2: 0xFFFF, m3: 0xFFFF}}
+  - {map: null, slots: 3, tracks: 5}
+  - {map: null, slots: 5, tracks: 3}
+  - {map: null, slots: 4, tracks: 4}
+  - {map: null, slots: 0, tracks: 0}
+  - {map: null, slots: "0x80000000", tracks: 7}
+  - {map: null, slots: 7, tracks: "0x80000000"}
+  - {map: null, slots: "0x7FFFFFFF", tracks: "0x7FFFFFFF"}
+  - {map: null, slots: -5, tracks: -9}
+generate: {seed: 7, count: 120, edges: false}
