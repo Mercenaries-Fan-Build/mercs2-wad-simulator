@@ -89,14 +89,14 @@ fn transform_point(r: &Mat34, t: [f32; 4], p: [f32; 4]) -> [f32; 4] {
 
 /// The row loop of `0x8945F0` and `0x894500`: row `c` (three floats) times the matrix `m` (rows of four), with the
 /// exe's grouping per column: ((c0·m00 + c1·m10) + c2·m20), ((c1·m11 + c0·m01) + c2·m21), ((c0·m02 + c1·m12) +
-/// c2·m22); w 0.
+/// c2·m22); w 0. Each product and sum is the x87's (`fmul`, `fadd`): an invalid one is the x87's real indefinite.
 fn row_times(c: [f32; 3], m: &Mat34) -> [f32; 4] {
     let (c0, c1, c2) = (ld(c[0]), ld(c[1]), ld(c[2]));
     let a = |j: usize, k: usize| ld(m[j][k]);
     [
-        st((c0 * a(0, 0) + c1 * a(1, 0)) + c2 * a(2, 0)),
-        st((c1 * a(1, 1) + c0 * a(0, 1)) + c2 * a(2, 1)),
-        st((c0 * a(0, 2) + c1 * a(1, 2)) + c2 * a(2, 2)),
+        st(fadd(fadd(fmul(c0, a(0, 0)), fmul(c1, a(1, 0))), fmul(c2, a(2, 0)))),
+        st(fadd(fadd(fmul(c1, a(1, 1)), fmul(c0, a(0, 1))), fmul(c2, a(2, 1)))),
+        st(fadd(fadd(fmul(c0, a(0, 2)), fmul(c1, a(1, 2))), fmul(c2, a(2, 2)))),
         0.0,
     ]
 }
@@ -1120,7 +1120,7 @@ mod tests {
 /// each returned case's inputs go to the port's item, and every captured output is compared bit for bit.
 #[cfg(test)]
 mod fn_vectors {
-    use super::{scale, scale_properties, MassProperties, Mat34};
+    use super::{rotate_tensor, scale, scale_properties, MassProperties, Mat34};
     use mercs2_formats::fn_vectors::{End, Vectors};
 
     /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
@@ -1236,6 +1236,25 @@ mod fn_vectors {
             input_words.push(c.input_u32(1));
             let float_offsets: Vec<usize> = (0..0x50).step_by(4).filter(|o| !(8..0x10).contains(o)).collect();
             compare(&port, out, &input_words, &float_offsets, c.index);
+        }
+    }
+
+    /// 0x894770 (`inertia::rotate_tensor`): the tensor at ecx is replaced by the tensor in the rotation's frame. The port
+    /// returns the result; the exe writes it back into `this`, which is the captured output.
+    #[test]
+    fn fn_00894770_rotate_tensor() {
+        let v = load(include_str!("../../tests/fn_vectors/00894770.vec"), "0x00894770");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every case returns");
+        assert!(!ok.is_empty());
+        for c in ok {
+            let l = mat_from(&c.inputs[0]);
+            let r = mat_from(&c.inputs[1]);
+            let port = mat_bytes(&rotate_tensor(&l, &r));
+            let mut input_words = words(&c.inputs[0]);
+            input_words.extend(words(&c.inputs[1]));
+            let float_offsets: Vec<usize> = (0..48).step_by(4).collect();
+            compare(&port, &c.outputs[0], &input_words, &float_offsets, c.index);
         }
     }
 }
