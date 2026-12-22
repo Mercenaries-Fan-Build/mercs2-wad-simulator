@@ -396,6 +396,18 @@ impl MinimapData {
         let s = self.route_scroll + dt;
         self.route_scroll = if s > 1.0 { s - s.floor() } else { s };
     }
+
+    /// `0x0061F860` (vtable `0xBBC968`, called by `0x0061F700`; `EDI` = the Minimap): the destructor's work on this
+    /// data. The objectives go (`0x006209F0`, [`crate::objectives::Objectives::clear`]) and the route's first point
+    /// is put back to `0x100` (`+0xFF0`, `0x0061F875`). The exe also clears the registry slot
+    /// `[0xEDB218 + [+0x1C] * 4]` when `[+0x1C]` is at most 2 (`0x0061F8A3`; its only writer is `0x005B93C0`, no reader
+    /// is known), drops two resource references through `0x00618A60` (hashes `0x59D0F617`, `0x6FD35750`) and deletes
+    /// the object at `+0xFF8`; the port has none of these and logs the line below.
+    pub fn destroy(&mut self) {
+        self.objectives.clear();
+        self.route_start.set(ROUTE_POINTS);
+        println!("[unported] 0x0061F8A3 the Minimap registry slot [0xEDB218 + slot * 4] (written by 0x005B93C0), the two 0x00618A60 releases and the +0xFF8 object are not cleared");
+    }
 }
 
 /// What [`MinimapData::project`] needs of the widget: the screen centre (`+0x13C`, `+0x140`; the corrected rect's
@@ -616,6 +628,59 @@ impl Widget {
             _ => {}
         }
     }
+
+    /// `0x00622550` (slot `+0x20` of the seven widget vtables `0xBBC820`, `0xBBC8A0`, `0xBBC990`, `0xBBCA10`,
+    /// `0xBBCA90`, `0xBBCE90`, `0xBBCF10`): the authored rect's width set from the horizontal anchor `+0x6C`. A left
+    /// anchor (0) keeps the left edge: `x1 = x0 + w`, and the exe then calls the vtable's `+0x70` slot (the rescale core
+    /// `0x00627DA0` in the text vtable); the method returns `true` for that call. A right anchor (1) keeps the right
+    /// edge: `x0 = x1 - w`. A centre anchor (2) takes the centre from `x0 * [0xB92874] * [0xBBB99C]` (2.0 and 0.5) and
+    /// `w * 0.5` as the half width: `x0 = centre - half`, `x1 = half + centre`. Any other anchor writes nothing.
+    pub fn set_width(&mut self, w: f32) -> bool {
+        const TWO: f32 = 2.0;
+        const HALF: f32 = 0.5;
+        match self.h_anchor {
+            0 => {
+                self.location[2] = addss(self.location[0], w);
+                true
+            }
+            1 => {
+                self.location[0] = subss(self.location[2], w);
+                false
+            }
+            2 => {
+                let centre = mulss(mulss(self.location[0], TWO), HALF);
+                let half = mulss(w, HALF);
+                self.location[0] = subss(centre, half);
+                self.location[2] = addss(half, centre);
+                false
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The NaN an SSE scalar arithmetic instruction (`ADDSS`, `SUBSS`, `MULSS`) with destination `dest` and source `src`
+/// gives: when either operand is a NaN, the first operand if it is one and otherwise the second, with the top
+/// mantissa bit set (a signalling NaN becomes quiet); `None` when neither is. Intel's manual, table 4-7.
+fn sse_nan(dest: f32, src: f32) -> Option<f32> {
+    const QUIET: u32 = 0x0040_0000;
+    let pick = if dest.is_nan() { dest } else if src.is_nan() { src } else { return None };
+    Some(f32::from_bits(pick.to_bits() | QUIET))
+}
+
+/// `ADDSS dest, src`.
+fn addss(dest: f32, src: f32) -> f32 {
+    sse_nan(dest, src).unwrap_or(dest + src)
+}
+
+/// `SUBSS dest, src`.
+fn subss(dest: f32, src: f32) -> f32 {
+    sse_nan(dest, src).unwrap_or(dest - src)
+}
+
+/// `MULSS dest, src`.
+fn mulss(dest: f32, src: f32) -> f32 {
+    sse_nan(dest, src).unwrap_or(dest * src)
 }
 
 /// What the rescale core `0x00627DA0` reads, in the exe's encodings.
@@ -1853,6 +1918,25 @@ impl WidgetTree {
     /// The update list `[mgr+0x20]`, in the order its widgets joined it.
     pub fn update_list(&self) -> &[u64] {
         &self.update_list
+    }
+
+    /// `0x00618CF0` (`EDI` = the manager, the stack argument the widget; the binder `0x005BA430` calls it): the slot
+    /// release. A widget the manager's slot holds that is on the draw list (vtable `+0x64`, `+0x63`) or queued for
+    /// activation (`+0x65`) gets `0x00627D50(1)`, the deactivation byte set, with the request byte `[mgr+0x41]` set
+    /// before it; then the slot `[mgr+0x44][id]` is cleared, the widget's id `+0x18` becomes -1 and `[mgr+0x41]` is
+    /// set again. The widget is returned, off the manager's slot array only: it stays on the lists, as it does in the
+    /// exe until the next tick takes it off (`0x00618D50` does not call this one; it marks the widget skipped,
+    /// `0x00627C40`, and deactivates it). `None` for a handle no slot holds. The exe's id check lets an id beyond the
+    /// capacity or below 0 through to the same clearing store, out of the array; no slot of the port has such an id.
+    pub fn release_slot(&mut self, handle: u64) -> Option<Widget> {
+        let w = self.widgets.get(&handle)?;
+        if w.active || w.activating {
+            self.deactivation_requested = true;
+            self.set_deactivating(handle, true);
+        }
+        let released = self.widgets.remove(&handle);
+        self.deactivation_requested = true;
+        released
     }
 
     /// `Hud.DeleteWidget` (`FUN_00618D50`): the widget leaves every list and its slot is cleared, so its id
