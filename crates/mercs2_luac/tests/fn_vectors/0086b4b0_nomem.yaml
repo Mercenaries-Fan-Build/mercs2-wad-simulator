@@ -1,0 +1,42 @@
+# FUN_0086B4B0 `luaZ_openspace` (see 0086b4b0.yaml), the allocator refusing: the stub `alloc` returns 0 and nsize > 0 -> luaD_throw(L, 4)
+# (0x868010, LUA_ERRMEM; stubbed, the real one does not return), then the code after it runs (the totalbytes add, buffer = 0, buffsize = n).
+# Cases: growth from an empty buffer; growth of a 40-byte buffer.
+function: 0x0086b4b0
+name: fn_0086b4b0_nomem
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: alloc
+    convention: cdecl
+    args: [{name: ud}, {name: ptr}, {name: osize}, {name: nsize}, {name: file}, {name: line}]
+    returns: 0
+  - name: throw
+    convention: cdecl
+    args: [{name: L}, {name: code}]
+    returns: 0
+    at: 0x00868010
+args:
+  - {name: n, kind: int, reg: eax, default: 0, edges: none}
+  - name: L
+    kind: in
+    size: 0x20
+    fields:
+      - {name: g, offset: 0x10, kind: ptr, to: g}
+  - name: buff
+    kind: inout
+    size: 12
+    fields:
+      - {name: buffer, offset: 0, kind: int, default: 0, edges: none}
+      - {name: n, offset: 4, kind: int, default: 0, edges: none}
+      - {name: buffsize, offset: 8, kind: int, default: 0, edges: none}
+  - name: g
+    kind: inout
+    size: 0x50
+    fields:
+      - {name: alloc, offset: 0xc, kind: stub, to: alloc}
+      - {name: ud, offset: 0x10, kind: int, default: 0x4444, edges: none}
+      - {name: total, offset: 0x44, kind: int, default: 1000, edges: none}
+capture: [eax, "out:buff", "out:g", calls]
+cases:
+  - {n: 5}
+  - {n: 100, buff: {buffer: 0x7000, buffsize: 40}}
