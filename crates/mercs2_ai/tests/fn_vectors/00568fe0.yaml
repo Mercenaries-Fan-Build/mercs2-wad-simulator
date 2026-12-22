@@ -1,0 +1,104 @@
+# The goal stack's pop (PC v1.0, `0x00568FE0`), stdcall `RET 4`, registers: EAX = the goal stack (ESI; the agent's block at +0x10:
+# records of 0x38 bytes, the count a signed word at +0x1E4, the flag byte +0x1E6, the timer list at +0xE0 with its count a dword at
+# +0x1E0), one stack argument whose low byte (BL) is the flag. First `CALL 0x54B370` (a `JMP [0x244FC40]`, a SecuROM slot: THE HARNESS
+# CANNOT RUN IT, so the spec pokes `XOR EAX,EAX; RET` over its entry = "the orders do not rule", the path of a goal that is not an order's).
+# With AL = 0: flag clear (`0x569041`): `CALL 0x567F00(list + 0xE0, goal 0)` notes the first goal as finished; flag set (`JNZ 0x569103`):
+# no note. Then both paths do the same: with the count 1 and kind 0x11 (idle) the goal stays and +0x1E6 := 1; else memset(record 0,
+# 0x38), count -1, the later records move up, the vacated record is memset, +0x1E6 := 1 when the count left is above 0.
+# NOT RUN: the orders path (AL != 0: flag clear jumps through [0x244FBDC], flag set calls 0x567DB0) and count 0 (the exe notes the
+# bytes of record 0 then; every row has count >= 1).
+# Branches: flag 0 and 1; count 1 with idle and with another kind; count 2..4; timer list empty, with a hit, with a miss, full.
+function: 0x00568fe0
+name: fn_00568fe0
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+poke: [{address: 0x0054b370, bytes: "31c0c3"}]
+args:
+  - name: list
+    kind: inout
+    reg: eax
+    size: 0x1F0
+    fields:
+      - {name: count, offset: 0x1e4, kind: u16, min: 1, max: 4, edges: bounded}
+      - {name: changed, offset: 0x1e6, kind: u8, min: 0, max: 1, edges: none}
+      - {name: tcount, offset: 0x1e0, kind: int, min: 0, max: 16, edges: bounded}
+      - {name: k0, offset: 0x0, kind: int, min: 0, max: 36, edges: none}
+      - {name: t0, offset: 0x4, kind: int, min: 0, max: 3, edges: none}
+      - {name: w0, offset: 0x8, kind: f32, min: 0.0, max: 10.0, edges: none}
+      - {name: x0, offset: 0x10, kind: f32, min: -10.0, max: 10.0, edges: none}
+      - {name: s0, offset: 0x1c, kind: int, min: -1, max: 7, edges: none}
+      - {name: a0, offset: 0x2c, kind: int, min: 0, max: 99, edges: none}
+      - {name: b0, offset: 0x30, kind: int, min: 0, max: 99, edges: none}
+      - {name: r0, offset: 0x34, kind: u8, min: 0, max: 1, edges: none}
+      - {name: m0, offset: 0x35, kind: u8, min: 0, max: 1, edges: none}
+      - {name: k1, offset: 0x38, kind: int, min: 0, max: 36, edges: none}
+      - {name: t1, offset: 0x3c, kind: int, min: 0, max: 3, edges: none}
+      - {name: w1, offset: 0x40, kind: f32, min: 0.0, max: 10.0, edges: none}
+      - {name: x1, offset: 0x48, kind: f32, min: -10.0, max: 10.0, edges: none}
+      - {name: s1, offset: 0x54, kind: int, min: -1, max: 7, edges: none}
+      - {name: a1, offset: 0x64, kind: int, min: 0, max: 99, edges: none}
+      - {name: b1, offset: 0x68, kind: int, min: 0, max: 99, edges: none}
+      - {name: r1, offset: 0x6c, kind: u8, min: 0, max: 1, edges: none}
+      - {name: m1, offset: 0x6d, kind: u8, min: 0, max: 1, edges: none}
+      - {name: k2, offset: 0x70, kind: int, min: 0, max: 36, edges: none}
+      - {name: t2, offset: 0x74, kind: int, min: 0, max: 3, edges: none}
+      - {name: w2, offset: 0x78, kind: f32, min: 0.0, max: 10.0, edges: none}
+      - {name: x2, offset: 0x80, kind: f32, min: -10.0, max: 10.0, edges: none}
+      - {name: s2, offset: 0x8c, kind: int, min: -1, max: 7, edges: none}
+      - {name: a2, offset: 0x9c, kind: int, min: 0, max: 99, edges: none}
+      - {name: b2, offset: 0xa0, kind: int, min: 0, max: 99, edges: none}
+      - {name: r2, offset: 0xa4, kind: u8, min: 0, max: 1, edges: none}
+      - {name: m2, offset: 0xa5, kind: u8, min: 0, max: 1, edges: none}
+      - {name: k3, offset: 0xa8, kind: int, min: 0, max: 36, edges: none}
+      - {name: t3, offset: 0xac, kind: int, min: 0, max: 3, edges: none}
+      - {name: w3, offset: 0xb0, kind: f32, min: 0.0, max: 10.0, edges: none}
+      - {name: x3, offset: 0xb8, kind: f32, min: -10.0, max: 10.0, edges: none}
+      - {name: s3, offset: 0xc4, kind: int, min: -1, max: 7, edges: none}
+      - {name: a3, offset: 0xd4, kind: int, min: 0, max: 99, edges: none}
+      - {name: b3, offset: 0xd8, kind: int, min: 0, max: 99, edges: none}
+      - {name: r3, offset: 0xdc, kind: u8, min: 0, max: 1, edges: none}
+      - {name: m3, offset: 0xdd, kind: u8, min: 0, max: 1, edges: none}
+      - {name: tk0, offset: 0xe0, kind: int, min: 0, max: 36, edges: none}
+      - {name: tt0, offset: 0xe4, kind: int, min: 0, max: 3, edges: none}
+      - {name: tf0, offset: 0xe8, kind: u8, min: 0, max: 1, edges: none}
+      - {name: tr0, offset: 0xec, kind: f32, min: 0.0, max: 5.0, edges: none}
+      - {name: tk1, offset: 0xf0, kind: int, min: 0, max: 36, edges: none}
+      - {name: tt1, offset: 0xf4, kind: int, min: 0, max: 3, edges: none}
+      - {name: tf1, offset: 0xf8, kind: u8, min: 0, max: 1, edges: none}
+      - {name: tr1, offset: 0xfc, kind: f32, min: 0.0, max: 5.0, edges: none}
+      - {name: tk2, offset: 0x100, kind: int, min: 0, max: 36, edges: none}
+      - {name: tt2, offset: 0x104, kind: int, min: 0, max: 3, edges: none}
+      - {name: tf2, offset: 0x108, kind: u8, min: 0, max: 1, edges: none}
+      - {name: tr2, offset: 0x10c, kind: f32, min: 0.0, max: 5.0, edges: none}
+      - {name: tk3, offset: 0x110, kind: int, min: 0, max: 36, edges: none}
+      - {name: tt3, offset: 0x114, kind: int, min: 0, max: 3, edges: none}
+      - {name: tf3, offset: 0x118, kind: u8, min: 0, max: 1, edges: none}
+      - {name: tr3, offset: 0x11c, kind: f32, min: 0.0, max: 5.0, edges: none}
+      - {name: tk4, offset: 0x120, kind: int, min: 0, max: 36, edges: none}
+      - {name: tt4, offset: 0x124, kind: int, min: 0, max: 3, edges: none}
+      - {name: tf4, offset: 0x128, kind: u8, min: 0, max: 1, edges: none}
+      - {name: tr4, offset: 0x12c, kind: f32, min: 0.0, max: 5.0, edges: none}
+      - {name: tk15, offset: 0x1d0, kind: int, min: 0, max: 36, edges: none}
+      - {name: tt15, offset: 0x1d4, kind: int, min: 0, max: 3, edges: none}
+      - {name: tf15, offset: 0x1d8, kind: u8, min: 0, max: 1, edges: none}
+      - {name: tr15, offset: 0x1dc, kind: f32, min: 0.0, max: 5.0, edges: none}
+  - {name: flag, kind: int, min: 0, max: 1, edges: bounded}
+capture: ["out:list"]
+cases:
+  # a lone idle goal, flag clear and set
+  - [{count: 1, k0: 0x11, tcount: 0}, 0]
+  - [{count: 1, k0: 0x11, tcount: 0}, 1]
+  # a lone other goal, flag clear (noted) and set (not)
+  - [{count: 1, k0: 5, t0: 1, tcount: 0}, 0]
+  - [{count: 1, k0: 5, t0: 1, tcount: 0}, 1]
+  # two goals, the timer list holds the first (a hit renews it), flag clear and set
+  - [{count: 2, k0: 5, t0: 1, k1: 0x11, tcount: 2, tk0: 5, tt0: 1, tr0: 1.0, tk1: 6, tt1: 2, tr1: 2.0}, 0]
+  - [{count: 2, k0: 5, t0: 1, k1: 0x11, tcount: 2, tk0: 5, tt0: 1, tr0: 1.0, tk1: 6, tt1: 2, tr1: 2.0}, 1]
+  # a full timer list and a miss: the lightest is replaced
+  - [{count: 3, k0: 7, t0: 3, r0: 1, k1: 8, k2: 0x11, tcount: 16, tk0: 5, tt0: 1, tr0: 4.0, tk1: 6, tt1: 2, tr1: 3.0, tk2: 8, tt2: 1, tr2: 0.5, tk3: 9, tt3: 1, tr3: 2.0}, 0]
+  - [{count: 3, k0: 7, t0: 3, r0: 1, k1: 8, k2: 0x11, tcount: 16, tk0: 5, tt0: 1, tr0: 4.0, tk1: 6, tt1: 2, tr1: 3.0, tk2: 8, tt2: 1, tr2: 0.5, tk3: 9, tt3: 1, tr3: 2.0}, 1]
+  # four goals with marks, the first removed
+  - [{count: 4, k0: 5, t0: 1, k1: 6, m1: 1, k2: 7, k3: 0x11, m3: 1, tcount: 1, tk0: 1, tt0: 1, tr0: 3.0}, 0]
+  - [{count: 4, k0: 5, t0: 1, k1: 6, m1: 1, k2: 7, k3: 0x11, m3: 1, tcount: 1, tk0: 1, tt0: 1, tr0: 3.0}, 1]
+generate: {seed: 568, count: 300}
