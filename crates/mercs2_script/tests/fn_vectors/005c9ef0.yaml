@@ -1,0 +1,99 @@
+# FUN_005C9EF0 (pc-v10, 0x5C9EF0..0x5CA01B, 300 bytes): the Lua binding `Net.SendEvent_PursuitMessage`. With
+# [0xDFBD74] and [0xDFBD78] both non-zero it reads argument 1 as an integer (0x59F820; a failed read pushes nil
+# (0x4B2A50) and returns 1), then argument 2 as a string (0x59FA40; the empty string 0xBA8B09 when the read fails, and
+# the index moves on only after a good read), then the next argument as an integer (0 when the read fails). It zeroes
+# a 0x3C-byte record and calls 0x6FC5C0 (edx = the characters, esi = the record; stack: two words); when that returns
+# non-zero in al it calls 0x6B9F90(record). It pushes true and returns 1 (a refusal of 0x85D5D0 returns 0).
+#
+# Convention: cdecl, one stack argument L, `ret` pops 0. This spec: 0x6FC5C0 answers 1 (005c9ef0_no.yaml: 0).
+# PROVEN from the disassembly:
+#   0x5C9EF3  cmp [0xDFBD74],0 ; jz 0x5C9FE9 ; 0x5C9F09 cmp [0xDFBD78],0 ; jz 0x5C9FE9            B1/B2 either byte zero: push true only
+#   0x5C9F16  push &i1 ; push 1 ; push &Lslot ; call 0x59F820 ; cmp eax,1 ; jge ; else esi = &Lslot ; call 0x4B2A50   B3 failed first read
+#   0x5C9F3C  edi = eax+1 ; call 0x59FA40 (eax = &Lslot, edi = index) ; jle -> ebp = 0xBA8B09 ; else ebp = str, edi += eax
+#   0x5C9F60  call 0x59F820(&Lslot, edi, &i3) ; jg -> esi = i3 ; else esi = 0
+#   0x5C9F7C  memset(record + 4, 0, 0x38) ; [record] = 0 ; eax = [esp+0x20] (a word of the zeroed record) ; push esi ; push eax
+#   0x5C9F9B  edx = ebp ; esi = &record ; call 0x6FC5C0 ; test al ; jz 0x5C9FB4                        B4 refused
+#   0x5C9FAC  ecx = esi ; push ecx ; call 0x6B9F90                                                      B5 accepted
+#   0x5C9FB4  eax = 1 ; ecx = L ; call 0x85D5D0 ; [top] = 1 ; [top+4] = 1 ; eax = 1
+# 0x6FC5C0 and 0x6B9F90 belong to other areas; stubbed. The stack words the stub captures are what the exe pushed.
+function: 0x005c9ef0
+name: fn_005c9ef0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - name: pursuit_filter
+    convention: stdcall
+    args:
+      - {name: name, reg: edx, bytes: 32}
+      - {name: rec, reg: esi, bytes: 60}
+      - {name: w0}
+      - {name: w1}
+    returns: 1
+    at: 0x006fc5c0
+  - name: post_message
+    convention: stdcall
+    args:
+      - {name: record, bytes: 60}
+    returns: 0
+    at: 0x006b9f90
+args:
+  - name: gate
+    kind: global
+    address: 0x00dfbd74
+    size: 8
+    fields:
+      - {name: b74, offset: 0, kind: u8, min: 0, max: 255}
+      - {name: b78, offset: 4, kind: u8, min: 0, max: 255}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v1, offset: 0, kind: f32, default: 4.0}
+      - {name: t1, offset: 4, kind: int, default: 3, edges: none}
+      - {name: s2, offset: 8, kind: ptr, to: s}
+      - {name: t2, offset: 12, kind: int, default: 4, edges: none}
+      - {name: v3, offset: 16, kind: f32, default: 9.0}
+      - {name: t3, offset: 20, kind: int, default: 3, edges: none}
+  - name: s
+    kind: heap
+    size: 0x60
+    fill: 0x41
+    fields:
+      - {name: e0, offset: 0x10, kind: u8, default: 65, edges: none}
+      - {name: e3, offset: 0x13, kind: u8, default: 65, edges: none}
+      - {name: e18, offset: 0x28, kind: u8, default: 65, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {gate: {b74: 0, b78: 0}, s: {e3: 0}}
+  - {gate: {b74: 1, b78: 0}, s: {e3: 0}}
+  - {gate: {b74: 0, b78: 1}, s: {e3: 0}}
+  - {gate: {b74: 1, b78: 1}, s: {e3: 0}}
+  - {gate: {b74: 1, b78: 1}, s: {e0: 0}}
+  - {gate: {b74: 1, b78: 1}, s: {e18: 0}}
+  - {gate: {b74: 1, b78: 1}, s: {e3: 0}, stk: {v1: -1.5}}
+  - {gate: {b74: 1, b78: 1}, s: {e3: 0}, stk: {v1: 3000000000.0}}
+  - {gate: {b74: 1, b78: 1}, s: {e3: 0}, stk: {v3: -2.5}}
+  - {gate: {b74: 1, b78: 1}, s: {e3: 0}, stk: {t1: 0}}
+  - {gate: {b74: 1, b78: 1}, s: {e3: 0}, stk: {t1: 1}}
+  - {gate: {b74: 1, b78: 1}, s: {e3: 0}, stk: {t1: 2}}
+  - {gate: {b74: 1, b78: 1}, s: {e3: 0}, stk: {t2: 0}}
+  - {gate: {b74: 1, b78: 1}, s: {e3: 0}, stk: {t2: 1}}
+  - {gate: {b74: 1, b78: 1}, s: {e3: 0}, stk: {t2: 2, t3: 0}}
+  - {gate: {b74: 1, b78: 1}, s: {e3: 0}, stk: {t3: 0}}
+  - {gate: {b74: 1, b78: 1}, s: {e3: 0}, stk: {t3: 1}}
+  - {gate: {b74: 1, b78: 1}, s: {e3: 0}, stk: {t3: 2}}
+  - {gate: {b74: 255, b78: 255}, s: {e3: 0}}
