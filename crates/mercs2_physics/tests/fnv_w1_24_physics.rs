@@ -670,6 +670,27 @@ fn fn_008cca20_convex_transform_support() {
     }
 }
 
+/// `0x8930B0`, `transform_approximately_equal` (`motion.rs`, run as it is): the byte at `out` is 1 when the rotation columns
+/// (`0x893C20`, which the port runs inline as its rule for the three columns) and the translation have x, y, z within
+/// `epsilon` (`|a − b| ≤ epsilon`, a NaN fails), w not compared; it is 0 otherwise. The exe writes only that byte; the other
+/// bytes of `out` keep their fill. The port's bool must equal the byte bit for bit.
+#[test]
+fn fn_008930b0_transform_approximately_equal() {
+    use mercs2_physics::hkp::motion::transform_approximately_equal;
+    let v = load(include_str!("fn_vectors/008930b0.vec"), "0x008930b0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (686, 0));
+    for c in ok {
+        let a: Transform = core::array::from_fn(|k| f32::from_bits(word(&c.inputs[0], 4 * k)));
+        let b: Transform = core::array::from_fn(|k| f32::from_bits(word(&c.inputs[2], 4 * k)));
+        let eps = f32::from_bits(word(&c.inputs[3], 0));
+        let got = transform_approximately_equal(&a, &b, eps);
+        let out = &c.outputs[0];
+        assert_eq!(out[1..], [0xCD; 3], "case {} bytes after the bool", c.index);
+        assert_eq!(out[0], u8::from(got), "case {}: exe byte {} port {got}", c.index, out[0]);
+    }
+}
+
 /// `0x8CC4E0`, `ConvexTransformShape::get_aabb` (`shape.rs`): the transform set_mul(t, L) (`0x893280`, run as it is) into a
 /// temporary, then the child's getAabb (its vtable slot +0x1C: the box's `0x8A81D0` or the sphere's `0x8A9220`) on that
 /// temporary, with the tolerance and the out pointer. L is this object's transform at +0x20; the child is the heap object at
