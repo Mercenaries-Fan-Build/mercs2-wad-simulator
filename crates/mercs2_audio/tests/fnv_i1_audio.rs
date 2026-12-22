@@ -129,6 +129,8 @@ fn fn_0083d8c0_wave_constructor_held_fields() {
     for c in &v.cases {
         let out = &c.outputs[0];
         let pair = |at: usize| [word(out, at), word(out, at + 4)];
+        // The vtable word the constructor writes at +0 (the same on every row; the port has no vtable).
+        assert_eq!(word(out, 0), 0x00BE_24D0, "case {} vtable", c.index);
         assert_eq!(pair(0x38), base.words_38, "case {}", c.index);
         assert_eq!(pair(0x40), base.words_40, "case {}", c.index);
         assert_eq!(pair(0x50), base.words_50, "case {}", c.index);
