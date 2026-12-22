@@ -319,14 +319,10 @@ mod fn_vectors_agent2 {
         let v = Vectors::parse(include_str!("../../tests/fn_vectors/008b2040.vec")).expect("vectors file parses");
         assert_eq!(v.header("function"), Some("0x008b2040"), "vectors file is for another function");
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
-        let skip = nan_rows(&v);
         let (mut called, mut not_called) = (0, 0);
         let mut bad: Vec<String> = Vec::new();
         for c in &v.cases {
             assert_eq!(c.end, End::Returned, "case {} returned", c.index);
-            if skip.contains(&c.index) {
-                continue;
-            }
             let (a, b) = (sphere(&c.inputs[1]), sphere(&c.inputs[2]));
             let (ta, tb) = (transform(&c.inputs[3]), transform(&c.inputs[4]));
             let got = sphere_sphere_penetrates(&a, &b, &ta, &tb);
@@ -356,6 +352,15 @@ mod fn_vectors_agent2 {
         exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
     }
 
+    /// BRIEF_LANE.md "Signalling NaNs": the harness keeps a signalling NaN's bits through `fld m32`, a real x87 quiets it at
+    /// the load and the port follows the processor. On a row the vectors file marks `# nan:` (a signalling NaN was loaded)
+    /// the top mantissa bit of every NaN output is set on both sides before they are compared; every other row compares
+    /// bit for bit.
+    fn same_bits_on_row(exe: u32, port: u32, snan_row: bool) -> bool {
+        let quiet = |x: u32| if snan_row && x & 0x7F80_0000 == 0x7F80_0000 && x & 0x007F_FFFF != 0 { x | 0x0040_0000 } else { x };
+        same_bits(quiet(exe), quiet(port))
+    }
+
     /// The closest-points vectors of `0x8B2580` / `0x8B2380` (`first` is the index of the first case-body `in` argument:
     /// 7 for the cdecl record, 8 after the instance's `this`): the stub counted one addCdPoint call (sink `+8` after minus
     /// before) exactly when the port finds a point, and the 0x20 bytes it copied (sink `+0x10`) are the port's position
@@ -364,14 +369,12 @@ mod fn_vectors_agent2 {
         let v = Vectors::parse(text).expect("vectors file parses");
         assert_eq!(v.header("function"), Some(function), "vectors file is for another function ({file})");
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
-        let skip = nan_rows(&v);
+        let snan_rows = nan_rows(&v);
         let (mut found, mut none, mut zero_path) = (0, 0, 0);
         let mut bad: Vec<String> = Vec::new();
         for c in &v.cases {
             assert_eq!(c.end, End::Returned, "case {} returned", c.index);
-            if skip.contains(&c.index) {
-                continue;
-            }
+            let snan_row = snan_rows.contains(&c.index);
             let (a, b) = (sphere(&c.inputs[1]), sphere(&c.inputs[2]));
             let (ta, tb) = (transform(&c.inputs[3]), transform(&c.inputs[4]));
             let tol = f32::from_bits(word(&c.inputs[first + 2], 4));
@@ -391,7 +394,7 @@ mod fn_vectors_agent2 {
                     let want: [u32; 8] = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| word(&c.outputs[0], 0x10 + 4 * i));
                     let have = [p.position[0], p.position[1], p.position[2], p.position[3], p.normal[0], p.normal[1], p.normal[2], p.normal[3]].map(f32::to_bits);
                     for (i, (e, g)) in want.into_iter().zip(have).enumerate() {
-                        if !same_bits(e, g) {
+                        if !same_bits_on_row(e, g, snan_row) {
                             bad.push(format!("case {} word {i}: exe {e:#010x}, port {g:#010x}", c.index));
                         }
                     }
