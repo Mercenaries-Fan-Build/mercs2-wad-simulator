@@ -1,0 +1,85 @@
+# 0x407170: the knock queue's compactor (SubscriberQueue::<Knock>::compact, the lane's Layout::copy for 0x28-byte slots).
+# Disassembly (0x407170..0x4071F4): PUSH ESI; PUSH EDI; ESI = i = 0; EDI = j = 0; CMP [0x011A4890],ESI (count); JLE 0x4071EC.
+#   ECX = slot j's base + 0x10 (0x11A48C8), EAX = slot i's base + 0x10. loop 0x407185: CMP BYTE [ESI + 0x11AE8B8],0 ; JZ 0x4071DE
+#   (flag i zero: skip); CMP EDI,ESI ; JZ 0x4071D8 (j == i: keep in place, no copy); else copy slot i -> slot j:
+#   +0x00 word; +0x04,+0x08,+0x0C,+0x10,+0x14,+0x18,+0x1C FLD/FSTP m32 (x87: a signalling NaN comes back quiet on the processor);
+#   +0x20, +0x24 words; then flag byte j := flag byte i. 0x4071D8 j++ ; ECX += 0x28 ; 0x4071DE i++ ; EAX += 0x28 ;
+#   CMP ESI,[count] ; JL loop. 0x4071EC: [count] := EDI (j).
+# Reads: count 0x011A4890, flags 0x011AE8B8[i] (bytes), slots 0x011A48B8 + 0x28 * i. Writes: the kept slots moved down in
+# order with their flags, the count := the number kept. Window of four slots; count bounded -2..4 (the loop is count driven).
+# Branches: count <= 0 (JLE 0x4071EC): cases count 0 / negative. flag zero (JZ 0x4071DE): case flags zero. j == i (JZ 0x4071D8):
+# case all kept. copy: cases one moved, signalling NaN moved, two moved, and the generated ones.
+function: 0x00407170
+name: fn_00407170
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: count
+    kind: global
+    address: 0x011A4890
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, min: -2, max: 4, edges: bounded}]
+  - name: flags
+    kind: global
+    address: 0x011AE8B8
+    size: 4
+    fields:
+      - {name: f0, offset: 0, kind: u8}
+      - {name: f1, offset: 1, kind: u8}
+      - {name: f2, offset: 2, kind: u8}
+      - {name: f3, offset: 3, kind: u8}
+  - name: slots
+    kind: global
+    address: 0x011A48B8
+    size: 160
+    fields:
+      - {name: s0_w00, offset: 0x0, kind: int}
+      - {name: s0_w20, offset: 0x20, kind: int}
+      - {name: s0_w24, offset: 0x24, kind: int}
+      - {name: s0_f04, offset: 0x4, kind: f32}
+      - {name: s0_f08, offset: 0x8, kind: f32}
+      - {name: s0_f0c, offset: 0xc, kind: f32}
+      - {name: s0_f10, offset: 0x10, kind: f32}
+      - {name: s0_f14, offset: 0x14, kind: f32}
+      - {name: s0_f18, offset: 0x18, kind: f32}
+      - {name: s0_f1c, offset: 0x1c, kind: f32}
+      - {name: s1_w00, offset: 0x28, kind: int}
+      - {name: s1_w20, offset: 0x48, kind: int}
+      - {name: s1_w24, offset: 0x4c, kind: int}
+      - {name: s1_f04, offset: 0x2c, kind: f32}
+      - {name: s1_f08, offset: 0x30, kind: f32}
+      - {name: s1_f0c, offset: 0x34, kind: f32}
+      - {name: s1_f10, offset: 0x38, kind: f32}
+      - {name: s1_f14, offset: 0x3c, kind: f32}
+      - {name: s1_f18, offset: 0x40, kind: f32}
+      - {name: s1_f1c, offset: 0x44, kind: f32}
+      - {name: s2_w00, offset: 0x50, kind: int}
+      - {name: s2_w20, offset: 0x70, kind: int}
+      - {name: s2_w24, offset: 0x74, kind: int}
+      - {name: s2_f04, offset: 0x54, kind: f32}
+      - {name: s2_f08, offset: 0x58, kind: f32}
+      - {name: s2_f0c, offset: 0x5c, kind: f32}
+      - {name: s2_f10, offset: 0x60, kind: f32}
+      - {name: s2_f14, offset: 0x64, kind: f32}
+      - {name: s2_f18, offset: 0x68, kind: f32}
+      - {name: s2_f1c, offset: 0x6c, kind: f32}
+      - {name: s3_w00, offset: 0x78, kind: int}
+      - {name: s3_w20, offset: 0x98, kind: int}
+      - {name: s3_w24, offset: 0x9c, kind: int}
+      - {name: s3_f04, offset: 0x7c, kind: f32}
+      - {name: s3_f08, offset: 0x80, kind: f32}
+      - {name: s3_f0c, offset: 0x84, kind: f32}
+      - {name: s3_f10, offset: 0x88, kind: f32}
+      - {name: s3_f14, offset: 0x8c, kind: f32}
+      - {name: s3_f18, offset: 0x90, kind: f32}
+      - {name: s3_f1c, offset: 0x94, kind: f32}
+capture: ["mem:0x011A4890:4", "mem:0x011A48B8:160", "mem:0x011AE8B8:4"]
+cases:
+  - {count: {v: 0}, flags: {f0: 1, f1: 1, f2: 1, f3: 1}}
+  - {count: {v: -1}, flags: {f0: 1, f1: 0, f2: 1, f3: 0}}
+  - {count: {v: 4}, flags: {f0: 0, f1: 0, f2: 0, f3: 0}}
+  - {count: {v: 4}, flags: {f0: 1, f1: 2, f2: 3, f3: 0xFF}, slots: {s0_w00: 1, s1_w00: 2, s2_w00: 3, s3_w00: 4}}
+  - {count: {v: 3}, flags: {f0: 0, f1: 5, f2: 0}, slots: {s0_w00: 1, s1_w00: 2, s1_f08: 0x3F800000, s1_w20: 0x12345678, s1_w24: 0xAB, s2_w00: 3}}
+  - {count: {v: 4}, flags: {f0: 0, f1: 0, f2: 0, f3: 0x80}, slots: {s3_f04: "0x7FA00001", s3_f1c: "0xFFA00002", s3_w00: 7}}
+  - {count: {v: 4}, flags: {f0: 0, f1: 1, f2: 0, f3: 2}, slots: {s1_f10: 0x3F000000, s3_f10: 0xBF000000, s3_w24: 0x0BADF00D}}
+generate: {seed: 3, count: 200, edges: true}
