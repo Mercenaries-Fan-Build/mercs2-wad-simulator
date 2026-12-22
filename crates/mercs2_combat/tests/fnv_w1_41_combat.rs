@@ -66,6 +66,31 @@ fn fn_0051a710_can_fire_now_nonnull_rows() {
     assert!(trues > 0 && trues < nonnull, "both answers are reached: true {trues}, false {}", nonnull - trues);
 }
 
+/// CanFireNow with the global `0x00D1475C` not 1 (specs `0051a710_guard0.yaml`, `0051a710_guard2.yaml`: the global poked
+/// to 0 and to 2): the exe's final `CMP`/`SETZ` gives false on every row, and the port's `guard` argument must too.
+#[test]
+fn fn_0051a710_guard0_guard2_can_fire_now_with_the_global_not_one() {
+    use support::{load, returned};
+    for (guard, text) in [(0u32, include_str!("fn_vectors/0051a710_guard0.vec")), (2u32, include_str!("fn_vectors/0051a710_guard2.vec"))] {
+        let v = load(text, "0x0051a710");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (71, 0));
+        for c in ok {
+            let buf = &c.inputs[0];
+            if buf.is_empty() {
+                assert_eq!(c.output_u32(0) & 0xFF, 0);
+                continue;
+            }
+            let fire_delay = f32::from_le_bytes([buf[0x2C], buf[0x2D], buf[0x2E], buf[0x2F]]);
+            let clip = u16::from_le_bytes([buf[0x30], buf[0x31]]);
+            let rw = RuntimeWeapon { fire_delay, clip, ..Default::default() };
+            let port = u32::from(can_fire_now(&rw, guard));
+            assert_eq!(c.output_u32(0) & 0xFF, port, "guard {guard} case {}: fire_delay {:?} clip {}", c.index, fire_delay, clip);
+            assert_eq!(port, 0, "guard {guard}: no row is true");
+        }
+    }
+}
+
 /// Euler angles to quaternion `0x00823370` (stdcall, three float stack arguments, the output buffer in `eax`). The spec
 /// is `tests/fn_vectors/00823370.yaml`: its constants and the 8192-entry sine table are read from the image, not poked.
 /// The port's item is `mercs2_core::sine::euler`, which the exe's routine is the port of (`sine.rs:31`). The exe's edx and
