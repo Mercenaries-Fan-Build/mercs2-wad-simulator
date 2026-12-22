@@ -1,0 +1,16 @@
+name: transform cache free-list link, 0x6C7000 (TransformCache::link_free_list)
+function: 0x006c7000
+convention: cdecl
+fpu_cw: 0x027F
+# Reads: edi = the cache; edx = [edi+0x18] (the pool, 0x100 records of 0x28 bytes).
+# Writes per record i: +0 = 0 and +4 = the address of record i+1 (0x6C7013, 0x6C701A); record 255's +4 is then 0 (0x6C7024:
+#   [edx+0x27dc] = ecx = 0); [edi+0x1c] = edx (0x6C702A). Other bytes of the pool and of the cache stay.
+# One straight-line path (a fixed-count loop); the pool bytes are generated raw so a write outside +0/+4 shows.
+args:
+  - {name: self, kind: inout, size: 0x40, reg: edi, fields: [{name: f18, offset: 0x18, kind: ptr, to: pool}, {name: f1c, offset: 0x1C, kind: int}]}
+  - {name: pool, kind: heap, size: 0x2800}
+capture: ["out:self", "out:pool"]
+cases:
+  - {}
+  - {self: {f1c: "0xFFFFFFFF"}}
+generate: {seed: 11, count: 2, edges: false}
