@@ -22,6 +22,8 @@
 //! The constructor sets `q = 1.4142135` (`DAT_017D4268` in the runtime image), rate 44,100 and
 //! cutoff = Nyquist = 22,050 (`DAT_00BEAD90`, `DAT_00BEAD8C`), and computes the coefficients.
 
+use crate::fpu::invalid_op_nan;
+
 /// Histories kept (the constructor zeroes eight).
 const HISTORIES: usize = 8;
 
@@ -31,16 +33,6 @@ fn trunc_i32(v: f32) -> i32 {
         i32::MIN
     } else {
         v as i32
-    }
-}
-
-/// The x86 SSE result of an operation that was invalid (`inf - inf`, `0 * inf`) with no NaN operand: the default
-/// NaN, sign bit set (`0xFFC00000`). A NaN operand passes through as it is, as SSE propagates it.
-fn x86_invalid_nan(result: f32, operands: &[f32]) -> f32 {
-    if result.is_nan() && !operands.iter().any(|x| x.is_nan()) {
-        f32::from_bits(0xFFC0_0000)
-    } else {
-        result
     }
 }
 
@@ -95,11 +87,11 @@ impl Biquad {
         match param {
             0 => {
                 let nyquist = self.nyquist;
-                self.cutoff = x86_invalid_nan(-(100.0f32 - nyquist) * (v - 1.0) + nyquist, &[nyquist, v]);
+                self.cutoff = invalid_op_nan(-(100.0f32 - nyquist) * (v - 1.0) + nyquist, &[nyquist, v]);
                 self.stale = 1;
             }
             1 => {
-                self.q = x86_invalid_nan(-(f32::from_bits(0x3F35_04F3) - 2.0) * (v - 1.0) + 2.0, &[v]);
+                self.q = invalid_op_nan(-(f32::from_bits(0x3F35_04F3) - 2.0) * (v - 1.0) + 2.0, &[v]);
                 self.stale = 1;
             }
             _ => {}
