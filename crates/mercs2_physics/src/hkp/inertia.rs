@@ -344,7 +344,7 @@ pub fn cylinder(a: [f32; 4], b: [f32; 4], r: f32, m: f32) -> CylinderOutcome {
     let (dx, dy, dz) = (ld(d[0]), ld(d[1]), ld(d[2]));
     let len2 = st((dy * dy + dx * dx) + dz * dz);
     let h = st(fsqrt(len2));
-    if !(0.0 < h) {
+    if h.is_nan() || h <= 0.0 {
         return CylinderOutcome::Refused;
     }
     let (_, inv) = inverse_length(d);
