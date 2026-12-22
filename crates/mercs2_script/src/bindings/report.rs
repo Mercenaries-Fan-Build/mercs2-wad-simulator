@@ -48,7 +48,12 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         if !matches!(faction, mercs2_luac::rt::Value::LightUserData(_)) {
             return Ok(());
         }
-        h.borrow_mut().report_set_delay(secs.unwrap_or(15.0));
+        // `0x59F780` returns < 1 for absent seconds (`0x5E09AD`-`0x5E09B0`): nothing is written; the 15.0 preload
+        // (`[0xB977CC]`) is never used.
+        let Some(secs) = secs else {
+            return Ok(());
+        };
+        h.borrow_mut().report_set_delay(secs);
         Ok(())
     })?)?;
     let h = host.clone();
@@ -56,7 +61,24 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("Failed", lua.create_function(move |_, _: mercs2_luac::rt::MultiValue| { h.borrow_mut().report_finish(false); Ok(()) })?)?;
     let h = host.clone();
-    b.real("GetInfractions", lua.create_function(move |_, _: mercs2_luac::rt::MultiValue| Ok(h.borrow().report_infractions()))?)?;
+    // `Report.GetInfractions(reporter)` (`0x5E0720`): the guid first (`0x59FF50`; none pushes nil), then the reporter's
+    // record (`0x58DBB0`; none pushes nil), else a table of the seven keys, each `{a, b}` (`0x59F470`).
+    b.real("GetInfractions", lua.create_function(move |lua, reporter: crate::guid::Guid| {
+        if reporter.raw() == 0 {
+            return Ok(mercs2_luac::rt::Value::Nil);
+        }
+        let Some(entries) = h.borrow().report_infractions(reporter.raw()) else {
+            return Ok(mercs2_luac::rt::Value::Nil);
+        };
+        let t = lua.create_table()?;
+        for (key, [a, b]) in entries {
+            let pair = lua.create_table()?;
+            pair.set(1, a)?;
+            pair.set(2, b)?;
+            t.set(key, pair)?;
+        }
+        Ok(mercs2_luac::rt::Value::Table(t))
+    })?)?;
 
     b.install_global(GLOBAL)
 }
