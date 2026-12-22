@@ -1,0 +1,54 @@
+name: TINY slot drawn state, 0x50F5E0 (TinyRecord::set_drawn, render_state.rs)
+function: 0x0050f5e0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = the TINY record (+4 the container key, +9 the drawn count, a u8), edx = the drawn flag (DL, 0 or 1),
+#   edi = the slot's float pointer ([edi] is the slot state). One stack argument, `ret 4`, is never read.
+# Constants (PROVEN, ghidra_read_bytes): [0xB9B664] = 1.0, [0xB92874] = 2.0, [0xBA8990] = 3.0, [0xB97744] = 4.0.
+# shown = the slot is 1.0 or 3.0 by ordered equality (`ucomiss`; NaN is neither); `cmp al, dl; jz ret`:
+#   when shown equals the drawn flag the slot and the count are left alone (no write, no call).
+# Else ruined = the slot is not 1.0 or 2.0 by ordered equality; the new slot value is 1.0 / 2.0 / 3.0 / 4.0 by
+#   (drawn, ruined) (0x50F5E0 writes [edi] at 0x50F666). The count is `[ecx+9] += (drawn ? 1 : -1)` (u8, wraps).
+# Notify: when the new count is 1 after a draw, `push 1; push [ecx+4]; call 0x50F9E0`; when it is 0 after an undraw,
+#   `push 0; push [ecx+4]; call 0x50F9E0`. A call that leaves the image stops the harness run as `left` with the
+#   target 0x50F9E0; those rows carry the notify, not a return. The notify's own arguments and effect are not compared.
+args:
+  - {name: record, kind: inout, size: 16, reg: ecx, fields: [{name: key, offset: 4, kind: u32, min: 0, max: 2147483647, default: 4096}, {name: count, offset: 9, kind: u8, min: 0, max: 255, default: 1}]}
+  - {name: drawn, kind: int, reg: edx, min: 0, max: 1, default: 0}
+  - {name: slot, kind: inout, size: 4, reg: edi, fields: [{name: f, offset: 0, kind: f32, min: -4, max: 6, default: 1.0}]}
+  - {name: unused, kind: int, min: 0, max: 0, default: 0}
+capture: ["out:record", "out:slot"]
+cases:
+  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: 0.0}, unused: 0}
+  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: 0.0}, unused: 0}
+  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: 1.0}, unused: 0}
+  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: 1.0}, unused: 0}
+  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: 2.0}, unused: 0}
+  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: 2.0}, unused: 0}
+  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: 3.0}, unused: 0}
+  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: 3.0}, unused: 0}
+  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: 4.0}, unused: 0}
+  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: 4.0}, unused: 0}
+  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: -0.0}, unused: 0}
+  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: -0.0}, unused: 0}
+  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: 5.0}, unused: 0}
+  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: 5.0}, unused: 0}
+  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: .nan}, unused: 0}
+  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: .nan}, unused: 0}
+  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: .inf}, unused: 0}
+  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: .inf}, unused: 0}
+  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: -.inf}, unused: 0}
+  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: -.inf}, unused: 0}
+  - {record: {count: 0, key: 4096}, drawn: 1, slot: {f: 1.0}, unused: 0}
+  - {record: {count: 0, key: 4096}, drawn: 1, slot: {f: 2.0}, unused: 0}
+  - {record: {count: 0, key: 4096}, drawn: 1, slot: {f: 3.0}, unused: 0}
+  - {record: {count: 1, key: 4096}, drawn: 0, slot: {f: 1.0}, unused: 0}
+  - {record: {count: 1, key: 4096}, drawn: 0, slot: {f: 3.0}, unused: 0}
+  - {record: {count: 1, key: 4096}, drawn: 0, slot: {f: 2.0}, unused: 0}
+  - {record: {count: 255, key: 4096}, drawn: 0, slot: {f: 1.0}, unused: 0}
+  - {record: {count: 255, key: 4096}, drawn: 1, slot: {f: 2.0}, unused: 0}
+  - {record: {count: 254, key: 4096}, drawn: 1, slot: {f: 0.0}, unused: 0}
+# The drawn flag is 0 or 1 (the port takes a bool). The count and float ranges are generated; the explicit rows
+# above cover the edges (NaN, infinities, the count at 0, 1 and 255, and the notify transitions).
+generate: {seed: 17, count: 200, edges: false}
