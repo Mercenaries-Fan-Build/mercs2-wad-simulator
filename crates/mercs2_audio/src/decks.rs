@@ -69,6 +69,8 @@ pub struct Deck {
     pub handle: Option<CueHandle>,
     /// `+0x04`: the cue hash, `None` for the exe's −1.
     pub cue: Option<u32>,
+    /// `+0x08`: the group id the deck's cues start under; 0 until the first start asks the singleton at `0x019C6170`.
+    pub group: u32,
     /// `+0x0C`.
     pub state: DeckState,
     /// `+0x10`: seconds into the fade.
@@ -90,6 +92,7 @@ impl Deck {
         Deck {
             handle: None,
             cue: None,
+            group: 0,
             state: DeckState::Idle,
             timer: 0.0,
             length: DECK_LENGTH,
@@ -99,6 +102,30 @@ impl Deck {
             link: None,
         }
     }
+
+    /// `0x0082DA60`: make `cue` on the deck without playing it. The deck's group id is taken from the singleton at
+    /// `0x019C6170` (vtable `+0xC`) when it has none and passed to the cue start `0x0082E960` with the cue; the port's
+    /// start takes the cue alone, and has no singleton, so the id stays 0. The deck then holds the start's handle
+    /// and the cue.
+    pub fn start_cue(&mut self, cue: u32, cues: &mut dyn MusicCues) {
+        if self.group == 0 {
+            println!("[unported] 0x019C6170 group id of the deck's first cue");
+        }
+        self.handle = cues.start_held(cue);
+        self.cue = Some(cue);
+    }
+}
+
+/// What [`Decks::transition_plan`] reads: the leaving cue's play position and the exit and entry positions of the
+/// transition.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TransitionPlan {
+    /// `0x0082EAC0`'s answer for the leaving deck's cue.
+    pub position: f32,
+    /// The position the leaving cue is let go at (`0x0082D970`'s sixth argument).
+    pub exit: f32,
+    /// Where the new cue starts (`0x0082D970`'s seventh argument).
+    pub entry: f32,
 }
 
 /// One cue of the MusicMarkers table.
@@ -254,18 +281,16 @@ impl Decks {
         let new = self.decks[..OVERLAY].iter().position(|d| d.state == DeckState::Idle)?;
         let old = 1 - new;
 
-        let position = self.decks[old].handle.map_or(0.0, |h| cues.position(h));
-        let marked = self.decks[old].cue.and_then(|c| markers.exit_after(c, position));
-        let entry = markers.entry(cue, rng).unwrap_or(0.0);
+        let plan = Decks::transition_plan(markers, &self.decks[old], cue, at_once, &*cues, rng);
+        let (position, entry) = (plan.position, plan.entry);
         let leaving = &mut self.decks[old];
-        leaving.exit = marked.filter(|_| !at_once).unwrap_or(position);
+        leaving.exit = plan.exit;
         leaving.left_at = position;
         leaving.state = DeckState::Leaving;
         leaving.link = Some(new);
 
         let held = &mut self.decks[new];
-        held.handle = cues.start_held(cue);
-        held.cue = Some(cue);
+        held.start_cue(cue, cues);
         held.entry = entry;
         held.state = DeckState::Held;
         if self.first {
@@ -276,13 +301,28 @@ impl Decks {
         Some(new)
     }
 
+    /// `0x0082D970`: what a transition reads before it changes a deck. `old` is the deck that leaves (the exe's
+    /// `esi`), `cue` the cue that comes in. The leaving cue's play position (`0x0082EAC0`, 0 when the deck has no
+    /// cue) picks the end of its marker span (`0x0082DF90`); the exit is that end, or the position itself when
+    /// `at_once` or no span holds it. The new cue's entry is one of its marked positions drawn from the Pal
+    /// generator (`0x0082E140`), 0 when it has none. The exe also looks up the transition's two fade values
+    /// (`0x0082DE20`: the MusicTransitions record, or the constants at `0x00B9B700` / `0x00B9854C`) and stores them
+    /// in two out words that `0x0082D7A0` never reads; the port has no MusicTransitions table, so they are not
+    /// computed.
+    pub fn transition_plan(markers: &MusicMarkers, old: &Deck, cue: u32, at_once: bool, cues: &dyn MusicCues, rng: &mut PalRng) -> TransitionPlan {
+        let position = old.handle.map_or(0.0, |h| cues.position(h));
+        let marked = old.cue.and_then(|c| markers.exit_after(c, position));
+        let entry = markers.entry(cue, rng).unwrap_or(0.0);
+        println!("[unported] 0x0082DE20 transition fade values");
+        TransitionPlan { position, exit: marked.filter(|_| !at_once).unwrap_or(position), entry }
+    }
+
     /// `0x0082D880`: play `cue` on the overlay deck, or stop it.
     pub fn overlay(&mut self, cue: Option<u32>, cues: &mut dyn MusicCues) {
         match cue {
             Some(cue) => {
                 let deck = &mut self.decks[OVERLAY];
-                deck.handle = cues.start_held(cue);
-                deck.cue = Some(cue);
+                deck.start_cue(cue, cues);
                 deck.entry = 0.0;
                 deck.state = DeckState::Held;
                 self.let_in(OVERLAY, cues);
