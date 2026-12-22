@@ -1,0 +1,38 @@
+name: network manager record lookup by name, 0x6C95E0 (Session::find_record)
+function: 0x006c95e0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Reads: edx = the network manager, the static object 0x14CF228 ([0x1176170]; the callers 0x6149D9 and 0x61368A load it);
+#   [esp+4] = the address of a C string (ret 4 pops it).
+# Manager fields: +0x1C4 signed dword (the count; JLE 0x6C95EF returns 0 for 0 or less) and the array at +0x1C8, records of
+#   0xD8 bytes (add esi,0xD8). A record's first bytes are its NUL-terminated name.
+# The compare runs two bytes a pass; it is a plain strcmp == 0. A match moves the record's address into eax (CMOVZ), no
+#   early exit, so the LAST match wins. No match leaves eax = 0 (xor eax,eax at 0x6C95E6).
+# The array is static data inside the image, so the count and four records (0x360 bytes at 0x14CF3F0) are globals; the count is
+#   bounded to 0..4 in the generated cases, -1 and 0 are explicit.
+# Branches: count <= 0 (cases 0, 1), first byte differs (most), first byte equal and NUL (match, odd and even lengths),
+#   second byte of the pair differs / equal, last match wins (case 4), a record past the count is not looked at (case 5).
+# Names are 4-byte ints (little-endian bytes): 0x6261 "ab", 0x636261 "abc", 0x64636261 "abcd" (the next byte of the
+#   zero-filled record is the NUL), 0 the empty name.
+stubs: []
+args:
+  - {name: mgr, kind: int, reg: edx, edges: bounded, min: 0x014CF228, max: 0x014CF228, default: 0x014CF228}
+  - {name: name, kind: in, size: 8, fill: 0}
+  - {name: g_cnt, kind: global, address: 0x014CF3EC, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 4, edges: bounded, default: 4}]}
+  - {name: g_recs, kind: global, address: 0x014CF3F0, size: 0x360, fields: [{name: r0, offset: 0x0, kind: int}, {name: r1, offset: 0xD8, kind: int}, {name: r2, offset: 0x1B0, kind: int}, {name: r3, offset: 0x288, kind: int}]}
+capture: [eax]
+cases:
+  - {mgr: "0x014CF228", name: "6162000000000000", g_cnt: {v: 0}, g_recs: {r0: 0x6261, r1: 0, r2: 0, r3: 0}}
+  - {mgr: "0x014CF228", name: "6162000000000000", g_cnt: {v: -1}, g_recs: {r0: 0x6261, r1: 0x6261, r2: 0x6261, r3: 0x6261}}
+  - {mgr: "0x014CF228", name: "6162000000000000", g_cnt: {v: 1}, g_recs: {r0: 0x6261, r1: 0, r2: 0, r3: 0}}
+  - {mgr: "0x014CF228", name: "6162630000000000", g_cnt: {v: 4}, g_recs: {r0: 0x636261, r1: 0x6261, r2: 0x636261, r3: 0x64636261}}
+  - {mgr: "0x014CF228", name: "6162000000000000", g_cnt: {v: 4}, g_recs: {r0: 0x6261, r1: 0x6261, r2: 0x6261, r3: 0x6261}}
+  - {mgr: "0x014CF228", name: "6162000000000000", g_cnt: {v: 2}, g_recs: {r0: 0x6261, r1: 0x6161, r2: 0x6261, r3: 0x6261}}
+  - {mgr: "0x014CF228", name: "6100000000000000", g_cnt: {v: 4}, g_recs: {r0: 0x6261, r1: 0x61, r2: 0x6261, r3: 0}}
+  - {mgr: "0x014CF228", name: "6162630000000000", g_cnt: {v: 4}, g_recs: {r0: 0x6261, r1: 0x6261, r2: 0x6261, r3: 0x6261}}
+  - {mgr: "0x014CF228", name: "6162636400000000", g_cnt: {v: 4}, g_recs: {r0: 0x64636261, r1: 0x636261, r2: 0, r3: 0x64636261}}
+  - {mgr: "0x014CF228", name: "0000000000000000", g_cnt: {v: 4}, g_recs: {r0: 0x6261, r1: 0, r2: 0x6261, r3: 0x61}}
+  - {mgr: "0x014CF228", name: "0000000000000000", g_cnt: {v: 3}, g_recs: {r0: 0x6261, r1: 0x6261, r2: 0x6261, r3: 0}}
+  - {mgr: "0x014CF228", name: "6162000000000000", g_cnt: {v: 4}, g_recs: {r0: 0x6361, r1: 0x6262, r2: 0x626100, r3: 0x62}}
+generate: {seed: 95, count: 100, edges: true}
