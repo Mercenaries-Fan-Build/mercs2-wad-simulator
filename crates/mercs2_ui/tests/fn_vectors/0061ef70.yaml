@@ -1,0 +1,50 @@
+# 0x0061EF70: the sonar animation's constructor body (the port's `SonarAnim::new`; the binding `MinimapAnimateObjectiveSonar`
+# 0x005B9E90 zeroes the object, writes the vtable and the base fields and calls this). Read from the exe (pc-v10,
+# ghidra_disassemble 0x0061EF70..0x0061F0AF):
+#   Registers: ESI = the animation (0x80 bytes), ECX = texture hash, EAX = visible count, XMM0 = min (float).
+#   Stack (RET 0x1C pops 7 words): [ESP+4] total, [+8] max, [+0xC] delay, [+0x10] alpha_at_min, [+0x14] alpha_at_max,
+#   [+0x18] grow, [+0x1C] colour (bytes r, g, b, a from the low end).
+#   +0x14 = texture; +0x18 = total; +0x1C = visible, 8 when above 8 (signed compare, 0x0061EF80 JLE);
+#   +0x20 = min; +0x24 = max; +0x28 = delay;
+#   +0x2C = alpha_at_min clamped (0 > v -> 0.0 [0xB9B664 is 1.0 and XMM2 is 0.0]; v > 1.0 -> 1.0; a NaN stays: the
+#           COMISS leaves the unordered case on the JBE side) ; +0x30 = alpha_at_max, the same;
+#   +0x34 = grow; +0x40..+0x4C = the colour's bytes r, g, b, a as float(byte) * [0xBEAC5C] (= 0x3B80805F);
+#   when [0x01175FB0]+0x60 is nonzero: CALL 0x00618760(that, texture) (stubbed: 2 stack arguments, RET 8);
+#   then when grow == 0.0 (UCOMISS, the parity bit tests only the NaN case: a NaN grow skips) and visible > 0:
+#     step = (max - min) / float(visible); blips[i] = max - i*step by repeated subtraction (+0x5C...), i = 0..visible-1
+#     (the loop stores, adds 1, subtracts step); then +0x54 = +0x18 = visible.
+#   (EAX at the ret is scratch.) Globals read: [0xB9B664] = 1.0 and [0xBEAC5C] (constants, in the image),
+#   [0x01175FB0] = the GUI manager pointer (the dump's live manager 0x20A9F560, mapped below; +0x60 is set by the cases).
+function: 0x0061ef70
+name: fn_0061ef70_sonar_new
+convention: thiscall
+pops: 28
+fpu_cw: 0x027F
+poke: [{address: 0x01175fb0, bytes: "60f5a920"}, {address: 0x00b9b664, bytes: "0000803f"}, {address: 0x00beac5c, bytes: "5f80803b"}]
+stubs:
+  - {name: texture, convention: stdcall, args: [{name: mgr}, {name: tex}], returns: 0, at: 0x00618760}
+args:
+  # The binding zeroes the object before it calls (0x005B9E90); a field makes the buffer start zero instead of raw bytes.
+  - {name: a, kind: inout, size: 0x80, reg: esi, fields: [{name: pad, offset: 0x7C, kind: int, min: 0, max: 0, edges: bounded}]}
+  - {name: tex, kind: int, reg: ecx}
+  - {name: visible, kind: int, reg: eax, min: -3, max: 12, edges: bounded}
+  - {name: min, kind: f32, reg: xmm0}
+  - {name: total, kind: int}
+  - {name: max, kind: f32}
+  - {name: delay, kind: f32}
+  - {name: amin, kind: f32}
+  - {name: amax, kind: f32}
+  - {name: grow, kind: f32}
+  - {name: colour, kind: int}
+  - {name: gui, kind: dump, address: 0x20a9f560, size: 0x100, fields: [{name: tm, offset: 0x60, kind: int, min: 0, max: 1, edges: bounded}]}
+capture: ["out:a", calls]
+cases:
+  - {visible: 4, min: 2.0, max: 10.0, delay: 1.0, total: 9, amin: 0.25, amax: 0.75, grow: 0.0, colour: 0x80402010, tex: 0x1234, gui: {tm: 1}}
+  - {visible: 4, min: 2.0, max: 10.0, delay: 1.0, total: 9, amin: -1.0, amax: 3.0, grow: 1.0, colour: 0xFF00FF00, tex: 0, gui: {tm: 0}}
+  - {visible: 9, min: 2.0, max: 10.0, delay: 1.0, total: 9, amin: "nan", amax: "-inf", grow: "-0", colour: 0xFFFFFFFF, tex: 7, gui: {tm: 1}}
+  - {visible: 0, min: 2.0, max: 10.0, delay: 1.0, total: 9, amin: 0.0, amax: 1.0, grow: 0.0, colour: 0, tex: 7, gui: {tm: 1}}
+  - {visible: -2, min: 2.0, max: 10.0, delay: 1.0, total: 9, amin: 1.0, amax: 1.5, grow: 0.0, colour: 0x01020304, tex: 7, gui: {tm: 1}}
+  - {visible: 8, min: 0.0, max: 8.0, delay: 1.0, total: 9, amin: 1.0, amax: 1.5, grow: 0.0, colour: 0x01020304, tex: 7, gui: {tm: 1}}
+  - {visible: 1, min: 3.0, max: 3.0, delay: 1.0, total: 9, amin: 1.0, amax: 1.5, grow: 0.0, colour: 0x01020304, tex: 7, gui: {tm: 1}}
+  - {visible: 3, min: 3.0, max: 9.0, delay: 1.0, total: 9, amin: 1.0, amax: 1.5, grow: "nan", colour: 0x01020304, tex: 7, gui: {tm: 1}}
+generate: {seed: 21, count: 150, edges: true}
