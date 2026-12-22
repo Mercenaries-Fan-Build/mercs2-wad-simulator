@@ -1,0 +1,27 @@
+name: ContactManager::contact_point (getContactPoint), 0x8D4260 (FUN_008d4260, contact.rs:343)
+function: 0x008d4260
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads, in order:
+#   ecx = the manager (this). [ecx+0x20] = the id table pointer (one byte per id: the point's index, 0xFF = free).
+#   [esp+4] = the id, read as a word (MOVZX EAX,word ptr [ESP+4]): the high 16 bits of the dword are ignored.
+#   byte [idtable + id] = the index. An id above 0xFF reads past the 256-byte table: a fault (the harness's row).
+#   [ecx+0x3C] = the points base (the atom's points array); the function never dereferences it, only adds to it.
+# Writes nothing. Returns eax = points + index * 32 + 0x30 (SHL EAX,5; LEA EAX,[EAX+ECX+0x30]).
+# Branches: none. The generated rows draw the id uniformly from 0..255 and the table bytes from the seed (so some
+# rows hit a free index, 0xFF); the map cases set the high 16 bits of the id, which the exe ignores.
+args:
+  - {name: this, kind: this, size: 64, fields: [{name: ids, offset: 0x20, kind: ptr, to: ids}, {name: points, offset: 0x3c, kind: ptr, to: points}]}
+  - {name: id, kind: int, min: 0, max: 255, default: 0}
+  - {name: ids, kind: heap, size: 256}
+  - {name: points, kind: heap, size: 16}
+capture: [eax, this]
+cases:
+  - {id: "0x00010005"}
+  - {id: "0xFFFF00FF"}
+  - {id: "0x7FFF0000"}
+  - {id: "0x80000001"}
+  - {id: "0x000000FF", ids: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"}
+  - {id: "0x00010003", ids: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"}
+generate: {seed: 1, count: 200, edges: false}
