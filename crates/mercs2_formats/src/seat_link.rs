@@ -234,6 +234,40 @@ pub fn template_seat_link_seeds(we: &WorldEntity) -> Result<Vec<LinkSeed>, Strin
     link_seeds(we, CLASS, SubKey::Word(2), 2)
 }
 
+/// The `ConstraintLink` component class.
+pub const CONSTRAINT_LINK_CLASS: &str = "ConstraintLink";
+/// The `ConstraintLink` container (`[+8]` flags `3` in the mid-mission capture: multi-row with a second index, as `SeatLink`'s).
+pub const CONSTRAINT_LINK_CONTAINER: u32 = 0x00DF_8C10;
+/// The bytes `ConstraintLink`'s reader `0x63CCD0` takes from the stream (after the keyed first word the loader reads).
+pub const CONSTRAINT_LINK_READ_BYTES: usize = 12;
+
+/// The add `FUN_00649180(0xDF8C10, owner, attached, sub_key, &record)` that `ConstraintLink`'s reader `0x63CCD0` makes for one record:
+/// `owner` is the reader's first argument, `attached` its third (the record's keyed first word), the 12 bytes it reads
+/// are the record, and the sub-key is the record's third word (`0x63CCEC`: `[esp+0xC]` with the buffer at `[esp+4]`).
+pub fn constraint_link_add(owner: u32, attached: u32, read: &[u8; CONSTRAINT_LINK_READ_BYTES]) -> LinkSeed {
+    let record: Vec<u32> = read.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect();
+    LinkSeed { owner, attached, sub_key: record[2], record }
+}
+
+/// The `ConstraintLink` container `0xDF8C10`'s template adds (the reader `0x63CCD0`): owner the template, attached the keyed
+/// first word, sub-key the record's third word after it, the 12-byte record. The spawn worker's ConstraintLink loop
+/// (`0x6733D6..0x673753`) walks them; no shipped template carries the class.
+pub fn template_constraint_link_seeds(we: &WorldEntity) -> Result<Vec<LinkSeed>, String> {
+    let mut out = Vec::new();
+    for a in we.link_adds(CONSTRAINT_LINK_CLASS, SubKey::Word(3))? {
+        if !a.group.keyed {
+            return Err(format!("{CONSTRAINT_LINK_CLASS}: a group of {} records not keyed by the attached template", a.group.records.len()));
+        }
+        let read: &[u8; CONSTRAINT_LINK_READ_BYTES] = a
+            .record
+            .get(4..)
+            .and_then(|b| b.try_into().ok())
+            .ok_or_else(|| format!("{CONSTRAINT_LINK_CLASS}: owner 0x{:08X}: a record of {} bytes, not the key and {CONSTRAINT_LINK_READ_BYTES} bytes", a.owner, a.record.len()))?;
+        out.push(constraint_link_add(a.owner, a.secondary, read));
+    }
+    Ok(out)
+}
+
 /// The `EquipmentLink` component class (version 0x80, 16 bytes: the keyed `0x54704554` the weapon template, `NAME`,
 /// `DockHardpoint`, the byte `bIsEquipped`).
 pub const EQUIPMENT_LINK_CLASS: &str = "EquipmentLink";
@@ -302,4 +336,79 @@ pub fn placed_riders(block: &[u8]) -> Result<std::collections::HashMap<u32, Vec<
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod fn_vectors_render_comp_links {
+    use super::*;
+    use crate::fn_vectors::{Case, End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn words(b: &[u8]) -> Vec<u32> {
+        b.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect()
+    }
+
+    /// The two calls a row recorded, in order: the stream read (stub 0: stream, buf, size, flags) and the add (stub 1:
+    /// container, owner, attached, sub-key, the record pointer and the 12 bytes behind it); the layout is the spec's
+    /// `# stub:` header lines, checked by the caller.
+    struct Recorded {
+        read_size: u32,
+        read_flags: u32,
+        container: u32,
+        owner: u32,
+        attached: u32,
+        sub_key: u32,
+        record: Vec<u8>,
+    }
+
+    fn recorded(c: &Case) -> Recorded {
+        let b = &c.outputs[1];
+        let w = words(b);
+        assert_eq!(w[0], 2, "row {}: a read and an add", c.index);
+        assert_eq!(w[1], 0, "row {}: the read first", c.index);
+        let read = &w[1..1 + 2 + 4];
+        let add_at = 1 + 2 + 4;
+        let add = &w[add_at..add_at + 2 + 5];
+        assert_eq!(add[0], 1, "row {}: the add second", c.index);
+        let bytes_at = (add_at + 2 + 5) * 4;
+        Recorded {
+            read_size: read[2 + 2],
+            read_flags: read[2 + 3],
+            container: add[2],
+            owner: add[3],
+            attached: add[4],
+            sub_key: add[5],
+            record: b[bytes_at..bytes_at + CONSTRAINT_LINK_READ_BYTES].to_vec(),
+        }
+    }
+
+    #[test]
+    fn fn_0063ccd0_constraint_link_add_part_container_owner_attached_read_size_not_the_stream_bytes() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/0063ccd0.vec")).expect("the 0063ccd0 vectors parse");
+        assert_eq!(v.header("function"), Some("0x0063ccd0"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let stubs: Vec<&str> = v.header.iter().filter(|(k, _)| k == "stub").map(|(_, s)| s.as_str()).collect();
+        assert_eq!(
+            stubs,
+            ["0 read at=0x0d200000 args=stream:word,buf:word,size:word,flags:word", "1 add at=0x00649180 args=container:word,owner:word,attached:word,sub_key:word,record:12"]
+        );
+        assert!(!v.cases.is_empty());
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "row {}", c.index);
+            assert_eq!(c.output_u32(0), 1, "row {}: the reader returns 1", c.index);
+            let r = recorded(c);
+            // The recording stub writes nothing, so the stack buffer the exe adds is the harness's, not the row's: the port is
+            // handed those same bytes.
+            let read: [u8; CONSTRAINT_LINK_READ_BYTES] = r.record.clone().try_into().expect("12 recorded bytes");
+            let seed = constraint_link_add(c.input_u32(0), c.input_u32(2), &read);
+            assert_eq!(r.read_size as usize, CONSTRAINT_LINK_READ_BYTES, "row {}: the stream read size", c.index);
+            assert_eq!(r.read_flags, 0, "row {}: the read's third argument", c.index);
+            assert_eq!(r.container, CONSTRAINT_LINK_CONTAINER, "row {}", c.index);
+            assert_eq!((r.owner, seed.owner), (c.input_u32(0), c.input_u32(0)), "row {}", c.index);
+            assert_eq!((r.attached, seed.attached), (c.input_u32(2), c.input_u32(2)), "row {}", c.index);
+            assert_eq!(r.sub_key, seed.sub_key, "row {}", c.index);
+            assert_eq!(r.record, seed.record.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>(), "row {}", c.index);
+        }
+    }
 }
