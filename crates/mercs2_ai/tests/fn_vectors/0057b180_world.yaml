@@ -1,0 +1,96 @@
+# 0x0057B180 with the owner loop run: the three calls that reach the world are replaced by hand-assembled code poked over
+# their first bytes, so the exe's own arithmetic of 0x57B180 (the box, the frame 0x825540, 0x824F50 with D3DX, the corner's reach,
+# the running maximum, the final clamp) runs on owners the case gives. What this does NOT test: the world's box query 0x404630, the
+# transform lookup 0x665AF0 and the box reader 0x433EB0 (SecuROM slots that reach the engine's tables); the shims stand for them.
+#   0x404630 (stdcall 3, ecx = size, eax = matrix): [esp+8] is the owner list (+4 its head); the shim stores the head word of
+#     the global at 0x01176010 there and returns 0:  mov eax,[esp+8]; mov ecx,[0x01176010]; mov [eax+4],ecx; xor eax,eax; ret 0xC
+#   0x665AF0 (edi = guid, esi = out): the Nth call (counter at 0x01176000) copies the Nth 0x20-byte record of the global at
+#     0x01176100 into [esi] and returns the Nth flag byte of 0x01176200 in al:
+#     mov eax,[cnt]; inc [cnt]; mov edx,eax; shl eax,5; lea eax,[eax+xf]; 8 x (mov ecx,[eax+N]; mov [esi+N],ecx); mov al,[edx+ok]; ret
+#   0x433EB0 (esi = the owner, edi = out): copies the six floats at [esi+0x20] to [edi]:  6 x (mov eax,[esi+N]; mov [edi+M],eax); ret
+#   (the real 0x433EB0 copies the six floats at [esi+0xC8]; the real 0x665AF0's record has the place at +0 and the orientation
+#   x y z w at +0x10: body 0x50DBA7 and the reads of 0x57B180 and 0x824F50.)
+# The owner list: head -> node0 {owner0, next -> node1} -> node1 {owner1, next 0}. The edges null the pointers: no list, one
+#   owner (node0.next null), no owner (node0.owner null: the loop ends at the first node). An owner's guid is at +0x10; a guid
+#   not above 0 (jle) skips it before 0x665AF0; a flag byte 0 skips it after.
+# Cases reaching the branches: every `jle` / `jz` of the loop both ways by the guid and flag edges; the sign of each of the object's
+#   local direction components both ways (0x57B461..0x57B4AC) by the quaternion and position edges; `reach > best` both ways with
+#   two owners; the final clamp (best <= 0 / > 0) by the position edges.
+# Thread: main (0x027F).
+function: 0x0057b180
+name: fn_0057b180_world
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x01175028, bytes: "01"}
+  - {address: 0x0117504C, bytes: "78563412"}
+  - {address: 0x00404630, bytes: "8B4424088B0D1060170189480431C0C20C00"}
+  - {address: 0x00665AF0, bytes: "A100601701FF050060170189C2C1E0058D80006117018B08890E8B4804894E048B4808894E088B480C894E0C8B4810894E108B4814894E148B4818894E188B481C894E1C8A8200621701C3"}
+  - {address: 0x00433EB0, bytes: "8B462089078B46248947048B46288947088B462C89470C8B46308947108B4634894714C3"}
+imports: auto
+libraries: [d3dx9_36.dll]
+args:
+  - {name: a, kind: in, size: 12, reg: eax, fields: [{name: x, offset: 0, kind: f32, min: -50, max: 50}, {name: y, offset: 4, kind: f32, min: -50, max: 50}, {name: z, offset: 8, kind: f32, min: -50, max: 50}]}
+  - {name: b, kind: in, size: 12, reg: ecx, fields: [{name: x, offset: 0, kind: f32, min: -50, max: 50}, {name: y, offset: 4, kind: f32, min: -50, max: 50}, {name: z, offset: 8, kind: f32, min: -50, max: 50}]}
+  - {name: cnt, kind: global, address: 0x01176000, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0, min: 0, max: 0, edges: none}]}
+  - {name: head, kind: global, address: 0x01176010, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: node0}]}
+  - name: xf
+    kind: global
+    address: 0x01176100
+    size: 0x40
+    fields:
+      - {name: p0x, offset: 0x00, kind: f32, min: -50, max: 50}
+      - {name: p0y, offset: 0x04, kind: f32, min: -50, max: 50}
+      - {name: p0z, offset: 0x08, kind: f32, min: -50, max: 50}
+      - {name: q0x, offset: 0x10, kind: f32, min: -1, max: 1}
+      - {name: q0y, offset: 0x14, kind: f32, min: -1, max: 1}
+      - {name: q0z, offset: 0x18, kind: f32, min: -1, max: 1}
+      - {name: q0w, offset: 0x1C, kind: f32, min: -1, max: 1}
+      - {name: p1x, offset: 0x20, kind: f32, min: -50, max: 50}
+      - {name: p1y, offset: 0x24, kind: f32, min: -50, max: 50}
+      - {name: p1z, offset: 0x28, kind: f32, min: -50, max: 50}
+      - {name: q1x, offset: 0x30, kind: f32, min: -1, max: 1}
+      - {name: q1y, offset: 0x34, kind: f32, min: -1, max: 1}
+      - {name: q1z, offset: 0x38, kind: f32, min: -1, max: 1}
+      - {name: q1w, offset: 0x3C, kind: f32, min: -1, max: 1}
+  - {name: okf, kind: global, address: 0x01176200, size: 8, fields: [{name: ok0, offset: 0, kind: u8, min: 0, max: 1}, {name: ok1, offset: 1, kind: u8, min: 0, max: 1}]}
+  - {name: node0, kind: heap, size: 8, fields: [{name: owner, offset: 0, kind: ptr, to: owner0}, {name: next, offset: 4, kind: ptr, to: node1}]}
+  - {name: node1, kind: heap, size: 8, fields: [{name: owner, offset: 0, kind: ptr, to: owner1}]}
+  - name: owner0
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: guid, offset: 0x10, kind: int, min: -2, max: 1000, edges: bounded}
+      - {name: lx, offset: 0x20, kind: f32, min: -5, max: 0}
+      - {name: ly, offset: 0x24, kind: f32, min: -5, max: 0}
+      - {name: lz, offset: 0x28, kind: f32, min: -5, max: 0}
+      - {name: hx, offset: 0x2C, kind: f32, min: 0, max: 5}
+      - {name: hy, offset: 0x30, kind: f32, min: 0, max: 5}
+      - {name: hz, offset: 0x34, kind: f32, min: 0, max: 5}
+  - name: owner1
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: guid, offset: 0x10, kind: int, min: -2, max: 1000, edges: bounded}
+      - {name: lx, offset: 0x20, kind: f32, min: -5, max: 0}
+      - {name: ly, offset: 0x24, kind: f32, min: -5, max: 0}
+      - {name: lz, offset: 0x28, kind: f32, min: -5, max: 0}
+      - {name: hx, offset: 0x2C, kind: f32, min: 0, max: 5}
+      - {name: hy, offset: 0x30, kind: f32, min: 0, max: 5}
+      - {name: hz, offset: 0x34, kind: f32, min: 0, max: 5}
+capture: [xmm0_lo32, "mem:0x01176000:4"]
+cases:
+  - {}
+  - {node0: null}
+  - {owner0: null}
+  - {node1: null}
+  - {owner1: null}
+  - {owner0: {guid: 0}}
+  - {owner0: {guid: -1}}
+  - {owner1: {guid: -2}}
+  - {okf: {ok0: 1, ok1: 1}}
+  - {okf: {ok0: 1, ok1: 0}}
+  - {okf: {ok0: 0, ok1: 1}}
+  - {okf: {ok0: 1, ok1: 1}, a: {x: 10, y: 0, z: 0}, b: {x: 0, y: 0, z: 0}}
+  - {okf: {ok0: 1, ok1: 1}, a: {x: 0, y: 6, z: 0}, b: {x: 0, y: 0, z: 0}}
+generate: {seed: 5, count: 260, edges: true}
