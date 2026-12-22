@@ -227,11 +227,25 @@ pub fn install(lua: &Lua, _host: &SharedHost) -> LuaResult<Installed> {
     // name-hashes to abbreviations), so a wrong hash silently mismatches rather than erroring.
     b.extra(
         "GetHash",
-        lua.create_function(|lua, v: Value| {
-            let s = lua.coerce_string(v)?.map(|s| s.to_string_lossy()).unwrap_or_default();
-            // The hash is a u32; Lua numbers are floats in this VM, and every value here fits
-            // exactly in the f64 mantissa, so the round-trip through a table key is lossless.
-            Ok(mercs2_formats::hash::pandemic_hash_m2(&s) as i64)
+        lua.create_function(|lua, (v, strip): (Value, Value)| {
+            // `0x5E4340`: argument 1 is read as a string (`0x59FA40`: a string or a number); anything else, or no
+            // argument, answers one nil (`0x5E436A..0x5E4398`).
+            let Some(s) = lua.coerce_string(v)? else { return Ok(Value::Nil) };
+            let bytes = s.as_bytes();
+            // `0x5E43AB..0x5E43B4`: only a boolean `true` second argument (`0x59F6D0`) takes the strip path.
+            let hash = if matches!(strip, Value::Boolean(true)) {
+                // `0x5E440C..0x5E4456`: shorter than 3 bytes answers nil (`0x4B2A50`); else the bytes between the
+                // first and the last are hashed (`0x5E4428..0x5E4447`).
+                if bytes.len() < 3 {
+                    return Ok(Value::Nil);
+                }
+                mercs2_formats::hash::pandemic_hash_m2_bytes(&bytes[1..bytes.len() - 1])
+            } else {
+                mercs2_formats::hash::pandemic_hash_m2_bytes(&bytes)
+            };
+            // `0x5E43DB..0x5E43E1` and the push thunk `0x4CEF00` (`0x03300020..0x0330002B`): the value with Lua type word 2,
+            // lightuserdata, whatever it is: a hash of 0 (the empty string) is a NULL lightuserdata, not nil.
+            Ok(Value::LightUserData(mercs2_luac::rt::LightUserData(crate::Guid(u64::from(hash)).as_ptr()?)))
         })?,
     )?;
 
