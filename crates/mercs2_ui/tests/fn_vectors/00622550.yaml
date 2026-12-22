@@ -1,0 +1,43 @@
+# 0x00622550: a widget's width setter (slot +0x20 of the seven widget vtables 0xBBC820, 0xBBC8A0, 0xBBC990, 0xBBCA10,
+# 0xBBCA90, 0xBBCE90, 0xBBCF10; no direct caller). Read from the exe (pc-v10, ghidra_disassemble 0x00622550..0x006225C7):
+#   thiscall: ECX = the widget, one f32 argument w at [ESP+4] (RET 4). Reads the horizontal anchor +0x6C and the authored
+#   rect's x0 +0x30 and x1 +0x38; writes +0x30 or +0x38. EAX, EDX and XMM0..XMM2 are scratch, not results.
+#   +0x6C == 0 (left,   0x006225B0): x1 = x0 + w -> +0x38; then CALL [[ECX]+0x70] (ECX still the widget; the call's result
+#                                    is unused; the text vtable 0xBBCE68 holds the rescale core 0x00627DA0 there)
+#   +0x6C == 1 (right,  0x0062259D): x0 = x1 - w -> +0x30
+#   +0x6C == 2 (centre, 0x00622562): c = x0 * [0xB92874] * [0xBBB99C]; h = w * [0xBBB99C]; x0 = c - h; x1 = h + c
+#   any other +0x6C (0x00622560 JNZ): nothing is written, nothing is called.
+# Globals read: [0xB92874] = 0x40000000 (2.0) and [0xBBB99C] = 0x3F000000 (0.5), read from the exe's data section; no writer.
+# The vtable slot +0x70 is a recording stub standing for 0x00627DA0 (the port's rescale core is WidgetTree's, not this
+# method's): the test asserts one call exactly on the left-anchor rows.
+# Cases: f6c = 0 (left), 1 (right), 2 (centre), 3 and 0xFFFFFFFF (other); the seeded cases cover finite, infinite and NaN
+# x0, x1, w with the anchor in 0..4.
+function: 0x00622550
+name: fn_00622550_set_width
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+poke: [{address: 0x00bbb99c, bytes: "0000003f"}, {address: 0x00b92874, bytes: "00000040"}]
+stubs:
+  - {name: rescale, convention: thiscall, args: [], returns: 0}
+args:
+  - {name: ecx, kind: this, size: 0x80, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vt},
+      {name: f30, offset: 48, kind: f32, default: 0.0},
+      {name: f38, offset: 56, kind: f32, default: 0.0},
+      {name: f6c, offset: 108, kind: int, min: 0, max: 4, edges: bounded}]}
+  - {name: s0, kind: f32, default: 0.0}
+  - {name: vt, kind: heap, size: 0x80, fields: [{name: slot70, offset: 0x70, kind: stub, to: rescale}]}
+capture: ["out:ecx", calls]
+cases:
+  - {ecx: {f6c: 0, f30: 1.0, f38: 5.0}, s0: 2.0}
+  - {ecx: {f6c: 1, f30: 1.0, f38: 5.0}, s0: 2.0}
+  - {ecx: {f6c: 2, f30: 1.0, f38: 5.0}, s0: 2.0}
+  - {ecx: {f6c: 3, f30: 1.0, f38: 5.0}, s0: 2.0}
+  - {ecx: {f6c: 0xFFFFFFFF, f30: 1.0, f38: 5.0}, s0: 2.0}
+  - {ecx: {f6c: 0x80000000, f30: 1.0, f38: 5.0}, s0: 2.0}
+  - {ecx: {f6c: 2, f30: 0.1, f38: 0.7}, s0: 0.3}
+  - {ecx: {f6c: 2, f30: 3.0e38, f38: 0.7}, s0: 0.3}
+  - {ecx: {f6c: 2, f30: "inf", f38: 0.7}, s0: "inf"}
+  - {ecx: {f6c: 0, f30: "nan", f38: "nan"}, s0: "0x7FA00001"}
+generate: {seed: 21, count: 80, edges: true}
