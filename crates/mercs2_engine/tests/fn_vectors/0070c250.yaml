@@ -1,0 +1,59 @@
+# 0x0070C250: the camera shake block's whole per-frame update (the port's `Shake::update`), run with D3DX's own code.
+# Disassembled 2026-12-22 (pc-v10): EAX = the shake block S, stack arg 1 = dt (f32), stack arg 2 = the camera record
+# (position +0, change counter +0xC, quaternion +0x10); `ret 8`. The block (README camera_collision section 12): 16 entries of
+# 14 dwords (0x38 each) at +0, the count at +0x380, scalars at +0x384..+0x398, three groups (A +0x39C, B +0x3D8, C +0x414) of
+# five oscillators {vtable, u, x} (0xC each). The game's random state is the global [0xDFCBAC]. The call to 0x824FF0 at 0x70C96E
+# runs D3DXQuaternionNormalize, D3DXMatrixRotationQuaternion and D3DXVec3TransformNormal (d3dx9_36.dll from the dump), the
+# oscillators use __libm_sse2_exp (msvcr80.dll from the dump). This spec replaces `update_table.tsv`, whose D3DX calls were
+# the port's own code (gate_shake_block.py hooks); its inputs are drawn by the harness instead of by that generator.
+function: 0x0070c250
+name: camera shake update, D3DX and exp from the dump
+convention: stdcall
+fpu_cw: 0x027F
+libraries: [d3dx9_36.dll, msvcr80.dll]
+imports: auto
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+args:
+  - {name: dt, kind: f32, min: 0, max: 0.2}
+  - {name: rec, kind: inout, size: 32, fields: [
+      {name: px, offset: 0, kind: f32, min: -3, max: 3}, {name: py, offset: 4, kind: f32, min: -3, max: 3}, {name: pz, offset: 8, kind: f32, min: -3, max: 3},
+      {name: counter, offset: 12, kind: int},
+      {name: qx, offset: 16, kind: f32, min: -1, max: 1}, {name: qy, offset: 20, kind: f32, min: -1, max: 1}, {name: qz, offset: 24, kind: f32, min: -1, max: 1}, {name: qw, offset: 28, kind: f32, min: -1, max: 1}]}
+  - {name: S, kind: inout, size: 1104, reg: eax, fields: [
+      {name: n, offset: 0x380, kind: int, min: 0, max: 3, edges: bounded},
+      {name: e0px, offset: 0x00, kind: f32, min: -300, max: 300}, {name: e0py, offset: 0x04, kind: f32, min: -300, max: 300}, {name: e0pz, offset: 0x08, kind: f32, min: -300, max: 300},
+      {name: e0d1, offset: 0x0C, kind: f32, min: -2, max: 5}, {name: e0d2, offset: 0x10, kind: f32, min: -2, max: 3}, {name: e0amp, offset: 0x14, kind: f32, min: 0, max: 8},
+      {name: e0key, offset: 0x18, kind: int}, {name: e0flags, offset: 0x1C, kind: int, min: 0, max: 255, edges: bounded},
+      {name: e0o0, offset: 0x20, kind: f32, min: -1, max: 1}, {name: e0o1, offset: 0x24, kind: f32, min: -1, max: 1}, {name: e0o2, offset: 0x28, kind: f32, min: -1, max: 1},
+      {name: e0t, offset: 0x2C, kind: f32, min: 0, max: 3}, {name: e0T, offset: 0x30, kind: f32, min: -1, max: 3}, {name: e0age, offset: 0x34, kind: f32, min: 0, max: 4},
+      {name: e1px, offset: 0x38, kind: f32, min: -300, max: 300}, {name: e1py, offset: 0x3C, kind: f32, min: -300, max: 300}, {name: e1pz, offset: 0x40, kind: f32, min: -300, max: 300},
+      {name: e1d1, offset: 0x44, kind: f32, min: -2, max: 5}, {name: e1d2, offset: 0x48, kind: f32, min: -2, max: 3}, {name: e1amp, offset: 0x4C, kind: f32, min: 0, max: 8},
+      {name: e1key, offset: 0x50, kind: int}, {name: e1flags, offset: 0x54, kind: int, min: 0, max: 255, edges: bounded},
+      {name: e1o0, offset: 0x58, kind: f32, min: -1, max: 1}, {name: e1o1, offset: 0x5C, kind: f32, min: -1, max: 1}, {name: e1o2, offset: 0x60, kind: f32, min: -1, max: 1},
+      {name: e1t, offset: 0x64, kind: f32, min: 0, max: 3}, {name: e1T, offset: 0x68, kind: f32, min: -1, max: 3}, {name: e1age, offset: 0x6C, kind: f32, min: 0, max: 4},
+      {name: e2px, offset: 0x70, kind: f32, min: -300, max: 300}, {name: e2py, offset: 0x74, kind: f32, min: -300, max: 300}, {name: e2pz, offset: 0x78, kind: f32, min: -300, max: 300},
+      {name: e2d1, offset: 0x7C, kind: f32, min: -2, max: 5}, {name: e2d2, offset: 0x80, kind: f32, min: -2, max: 3}, {name: e2amp, offset: 0x84, kind: f32, min: 0, max: 8},
+      {name: e2key, offset: 0x88, kind: int}, {name: e2flags, offset: 0x8C, kind: int, min: 0, max: 255, edges: bounded},
+      {name: e2o0, offset: 0x90, kind: f32, min: -1, max: 1}, {name: e2o1, offset: 0x94, kind: f32, min: -1, max: 1}, {name: e2o2, offset: 0x98, kind: f32, min: -1, max: 1},
+      {name: e2t, offset: 0x9C, kind: f32, min: 0, max: 3}, {name: e2T, offset: 0xA0, kind: f32, min: -1, max: 3}, {name: e2age, offset: 0xA4, kind: f32, min: 0, max: 4},
+      {name: max2, offset: 0x384, kind: f32, min: -3, max: 3}, {name: max3, offset: 0x388, kind: f32, min: -3, max: 3},
+      {name: aimyaw, offset: 0x38C, kind: f32, min: -3, max: 3}, {name: aimpitch, offset: 0x390, kind: f32, min: -3, max: 3},
+      {name: scale, offset: 0x394, kind: f32, min: 0, max: 3}, {name: scale2, offset: 0x398, kind: f32, min: -3, max: 3},
+      {name: vtA0, offset: 0x39C, kind: int, min: 0xBCE364, max: 0xBCE364, edges: none}, {name: uA0, offset: 0x3A0, kind: f32, min: -3, max: 3}, {name: xA0, offset: 0x3A4, kind: f32, min: -3, max: 3},
+      {name: vtA1, offset: 0x3A8, kind: int, min: 0xBCE364, max: 0xBCE364, edges: none}, {name: uA1, offset: 0x3AC, kind: f32, min: -3, max: 3}, {name: xA1, offset: 0x3B0, kind: f32, min: -3, max: 3},
+      {name: vtA2, offset: 0x3B4, kind: int, min: 0xBCE364, max: 0xBCE364, edges: none}, {name: uA2, offset: 0x3B8, kind: f32, min: -3, max: 3}, {name: xA2, offset: 0x3BC, kind: f32, min: -3, max: 3},
+      {name: vtA3, offset: 0x3C0, kind: int, min: 0xBCE364, max: 0xBCE364, edges: none}, {name: uA3, offset: 0x3C4, kind: f32, min: -3, max: 3}, {name: xA3, offset: 0x3C8, kind: f32, min: -3, max: 3},
+      {name: vtA4, offset: 0x3CC, kind: int, min: 0xBCE364, max: 0xBCE364, edges: none}, {name: uA4, offset: 0x3D0, kind: f32, min: -3, max: 3}, {name: xA4, offset: 0x3D4, kind: f32, min: -3, max: 3},
+      {name: vtB0, offset: 0x3D8, kind: int, min: 0xBD204C, max: 0xBD204C, edges: none}, {name: uB0, offset: 0x3DC, kind: f32, min: -3, max: 3}, {name: xB0, offset: 0x3E0, kind: f32, min: -3, max: 3},
+      {name: vtB1, offset: 0x3E4, kind: int, min: 0xBD204C, max: 0xBD204C, edges: none}, {name: uB1, offset: 0x3E8, kind: f32, min: -3, max: 3}, {name: xB1, offset: 0x3EC, kind: f32, min: -3, max: 3},
+      {name: vtB2, offset: 0x3F0, kind: int, min: 0xBD204C, max: 0xBD204C, edges: none}, {name: uB2, offset: 0x3F4, kind: f32, min: -3, max: 3}, {name: xB2, offset: 0x3F8, kind: f32, min: -3, max: 3},
+      {name: vtB3, offset: 0x3FC, kind: int, min: 0xBD204C, max: 0xBD204C, edges: none}, {name: uB3, offset: 0x400, kind: f32, min: -3, max: 3}, {name: xB3, offset: 0x404, kind: f32, min: -3, max: 3},
+      {name: vtB4, offset: 0x408, kind: int, min: 0xBD204C, max: 0xBD204C, edges: none}, {name: uB4, offset: 0x40C, kind: f32, min: -3, max: 3}, {name: xB4, offset: 0x410, kind: f32, min: -3, max: 3},
+      {name: vtC0, offset: 0x414, kind: int, min: 0xBD2054, max: 0xBD2054, edges: none}, {name: uC0, offset: 0x418, kind: f32, min: -3, max: 3}, {name: xC0, offset: 0x41C, kind: f32, min: -3, max: 3},
+      {name: vtC1, offset: 0x420, kind: int, min: 0xBD2054, max: 0xBD2054, edges: none}, {name: uC1, offset: 0x424, kind: f32, min: -3, max: 3}, {name: xC1, offset: 0x428, kind: f32, min: -3, max: 3},
+      {name: vtC2, offset: 0x42C, kind: int, min: 0xBD2054, max: 0xBD2054, edges: none}, {name: uC2, offset: 0x430, kind: f32, min: -3, max: 3}, {name: xC2, offset: 0x434, kind: f32, min: -3, max: 3},
+      {name: vtC3, offset: 0x438, kind: int, min: 0xBD2054, max: 0xBD2054, edges: none}, {name: uC3, offset: 0x43C, kind: f32, min: -3, max: 3}, {name: xC3, offset: 0x440, kind: f32, min: -3, max: 3},
+      {name: vtC4, offset: 0x444, kind: int, min: 0xBD2054, max: 0xBD2054, edges: none}, {name: uC4, offset: 0x448, kind: f32, min: -3, max: 3}, {name: xC4, offset: 0x44C, kind: f32, min: -3, max: 3}]}
+  - {name: rng, kind: global, address: 0x00DFCBAC, size: 4}
+capture: ["out:S", "out:rec", "mem:0x00DFCBAC:4"]
+generate: {seed: 20261128, count: 1500, edges: false}
