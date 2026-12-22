@@ -1,0 +1,38 @@
+function: 0x004fba10
+name: FUN_004FBA10 (eax = row, ecx = input config) the remap page's text for a row (controls.rs action_text)
+# Reads: ecx -> input config, dword at +0xFC8 compared with 1 (the joystick page is open); eax = the row, signed.
+# Returns eax = a pointer to the row's text, from the table at 0x00D1E5D8 (25 pointers), or 0x00BA8B09 (the empty string).
+# Branches: [+0xFC8] == 1 and eax < 0 (default: case row -1), == 1 and 0 <= eax < 0x19 (table: rows 0, 0x17, 0x18),
+# == 1 and eax >= 0x19 (falls to the unsigned compare: rows 0x19, 0x7FFFFFFF), != 1 and eax <= 0x17 unsigned (table:
+# page 0 rows 0, 0x17), != 1 and eax > 0x17 (default: rows 0x18, -1, 0x80000000). Table words and the texts they point at
+# are captured so the test maps the answer to a row and a text from the exe's own bytes.
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: row, kind: int, reg: eax, min: -2, max: 40, edges: bounded}
+  - name: cfg
+    kind: in
+    reg: ecx
+    size: 0xFD0
+    fields:
+      - {name: page, offset: 0xFC8, kind: int, min: 0, max: 3, default: 0, edges: bounded}
+capture: [eax, "mem:0x00D1E5D8:100", "mem:0x00BB2B80:0x490"]
+cases:
+  - {row: -1, cfg: {page: 1}}
+  - {row: 0, cfg: {page: 1}}
+  - {row: 0x17, cfg: {page: 1}}
+  - {row: 0x18, cfg: {page: 1}}
+  - {row: 0x19, cfg: {page: 1}}
+  - {row: 0x7FFFFFFF, cfg: {page: 1}}
+  - {row: -2147483648, cfg: {page: 1}}
+  - {row: -1, cfg: {page: 0}}
+  - {row: 0, cfg: {page: 0}}
+  - {row: 0x17, cfg: {page: 0}}
+  - {row: 0x18, cfg: {page: 0}}
+  - {row: 0x19, cfg: {page: 0}}
+  - {row: 0x7FFFFFFF, cfg: {page: 0}}
+  - {row: -2147483648, cfg: {page: 0}}
+  - {row: 0x18, cfg: {page: 2}}
+  - {row: 5, cfg: {page: 3}}
+generate: {seed: 11, count: 60, edges: true}
