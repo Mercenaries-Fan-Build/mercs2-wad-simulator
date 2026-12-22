@@ -1,0 +1,36 @@
+name: the engine's listener-slot environment setter, 0x8363B0 (FUN_008363B0, spatial::ListenerSet::set_slot_aux)
+function: 0x008363b0
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+# [0x01176408] = 0x1A: the value 0x830640 writes at 0x830739 after 0x835EE0 cleared it (0x835F59), the engine's state whenever
+# a listener slot is used; set here by poke, and the port's SLOT_AUX_COUNT is that constant.
+poke: [{address: 0x01176408, bytes: "1a000000"}]
+# Slot 6 of the engine vtable 0xBE1F78 (xref 0xBE1F90). ecx = the engine object (0x019C6170); the slot array starts at +0x20,
+# 0x60 bytes per slot (the listener slots 0x835EE0 builds). Stack after the return address:
+#   [esp+4]  = idx (i32): compared with the global [0x01176408] (0x1A after 0x830640, 0 after 0x835EE0)
+#   [esp+8]  = flag (low byte)
+#   [esp+0xC] = slot (i32): eax = ecx + slot*0x60 + 0x20; NOT range-checked by the function
+# Reads: [0x01176408], [slot+0x54].
+# Returns al = 1 when 0 <= idx < [0x01176408] (JL / JGE at 0x8363C4, 0x8363CC), else al = 0.
+# Writes, only when idx is in range and [slot+0x54] != idx: [slot+0x50] = 0.0f, [slot+0x54] = idx, [slot+0x58] = (flag == 0),
+#   [slot+0x59] = flag (low byte). Branches: idx < 0 and idx >= count (al = 0); in range and equal (al = 1, no write); in range and
+#   different (writes).
+# The engine object is passed as a 0x400-byte buffer; slot is bounded to 0..3 (the array has four).
+args:
+  - {name: eng, kind: this, size: 0x400, fields: [{name: l0, offset: 0x70, kind: f32, default: 0.5}, {name: s0, offset: 0x74, kind: int, default: 0}, {name: o0, offset: 0x78, kind: u8, default: 0}, {name: f0, offset: 0x79, kind: u8, default: 0}, {name: s1, offset: 0xD4, kind: int, default: 0}, {name: s2, offset: 0x134, kind: int, default: 0}, {name: s3, offset: 0x194, kind: int, default: 0}]}
+  - {name: idx, kind: int, min: -2, max: 40, default: 0}
+  - {name: flag, kind: int, edges: bounded, min: 0, max: 255, default: 1}
+  - {name: slot, kind: int, edges: bounded, min: 0, max: 3, default: 0}
+capture: [eax, this]
+cases:
+  - {idx: 0, flag: 0, slot: 0}
+  - {idx: 1, flag: 1, slot: 0}
+  - {idx: 25, flag: 7, slot: 3}
+  - {idx: 26, flag: 1, slot: 0}
+  - {idx: -1, flag: 1, slot: 0}
+  - {idx: 5, flag: 1, slot: 2, eng: {s2: 5}}
+  - {idx: 5, flag: 0, slot: 1, eng: {s1: 6}}
+  - {idx: 0, flag: 256, slot: 0}
+  - {idx: 1, flag: 0, slot: 1, eng: {s1: 1}}
+generate: {seed: 32, count: 80, edges: true}
