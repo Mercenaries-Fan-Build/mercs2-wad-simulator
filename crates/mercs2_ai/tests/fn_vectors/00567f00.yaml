@@ -1,0 +1,67 @@
+# The timer list's note (PC v1.0, `0x00567F00`), plain `ret`, registers: EAX = the timer list (EDI; the goal stack's `+0xE0`;
+# entries of 0x10 bytes {kind +0, target +4, flag dword +8, seconds +0xC}, the count a dword at +0x100), ESI = the goal
+# (kind +0, target +4, running byte +0x34). Calls 0x567E60(list, goal, 1): a hit renews the entry's seconds to
+# [0xB9C174] (10.0) and the function returns. No hit: with count >= 16 the slot is the one 0x568000 gives (the lightest
+# entry), else the slot is the count; the entry is written {kind, target, flag dword (the goal's running byte in the low
+# byte; the upper three are what the stack held, not compared), seconds 10.0}; the count goes up by one while it is
+# below 16 (so a full list stays at 16). Returns nothing.
+# Branches: a hit (renew), a miss with count < 16 (append), a miss with count == 16 (replace the lightest), count 0.
+function: 0x00567f00
+name: fn_00567f00
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - name: list
+    kind: inout
+    reg: eax
+    size: 0x110
+    fields:
+      - {name: count, offset: 0x100, kind: int, min: 0, max: 16, edges: bounded}
+      - {name: k0, offset: 0x00, kind: int, min: 0, max: 0x24, edges: none}
+      - {name: t0, offset: 0x04, kind: int, min: 0, max: 3, edges: none}
+      - {name: f0, offset: 0x08, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r0, offset: 0x0C, kind: f32, min: 0.0, max: 5.0, edges: none}
+      - {name: k1, offset: 0x10, kind: int, min: 0, max: 0x24, edges: none}
+      - {name: t1, offset: 0x14, kind: int, min: 0, max: 3, edges: none}
+      - {name: f1, offset: 0x18, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r1, offset: 0x1C, kind: f32, min: 0.0, max: 5.0, edges: none}
+      - {name: k2, offset: 0x20, kind: int, min: 0, max: 0x24, edges: none}
+      - {name: t2, offset: 0x24, kind: int, min: 0, max: 3, edges: none}
+      - {name: f2, offset: 0x28, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r2, offset: 0x2C, kind: f32, min: 0.0, max: 5.0, edges: none}
+      - {name: k3, offset: 0x30, kind: int, min: 0, max: 0x24, edges: none}
+      - {name: t3, offset: 0x34, kind: int, min: 0, max: 3, edges: none}
+      - {name: f3, offset: 0x38, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r3, offset: 0x3C, kind: f32, min: 0.0, max: 5.0, edges: none}
+      - {name: k4, offset: 0x40, kind: int, min: 0, max: 0x24, edges: none}
+      - {name: t4, offset: 0x44, kind: int, min: 0, max: 3, edges: none}
+      - {name: f4, offset: 0x48, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r4, offset: 0x4C, kind: f32, min: 0.0, max: 5.0, edges: none}
+      - {name: k15, offset: 0xF0, kind: int, min: 0, max: 0x24, edges: none}
+      - {name: t15, offset: 0xF4, kind: int, min: 0, max: 3, edges: none}
+      - {name: f15, offset: 0xF8, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r15, offset: 0xFC, kind: f32, min: 0.0, max: 5.0, edges: none}
+  - name: goal
+    kind: in
+    reg: esi
+    size: 0x38
+    fields:
+      - {name: kind, offset: 0x00, kind: int, min: 0, max: 0x24, edges: none}
+      - {name: target, offset: 0x04, kind: int, min: 0, max: 3, edges: none}
+      - {name: running, offset: 0x34, kind: u8, min: 0, max: 1, edges: none}
+capture: ["out:list"]
+cases:
+  # count 0: appended at 0
+  - [{count: 0}, {kind: 5, target: 1, running: 1}]
+  # a hit renews
+  - [{count: 2, k0: 5, t0: 1, r0: 1.0, k1: 6, t1: 2, r1: 2.0}, {kind: 6, target: 2}]
+  # a miss appends, with running 0 and 1
+  - [{count: 2, k0: 5, t0: 1, r0: 1.0, k1: 6, t1: 2, r1: 2.0}, {kind: 7, target: 2}]
+  - [{count: 2, k0: 5, t0: 1, r0: 1.0, k1: 6, t1: 2, r1: 2.0}, {kind: 7, target: 2, running: 1}]
+  # a full list, a miss: the lightest (index 2) is replaced and the count stays 16
+  - [{count: 16, k0: 5, t0: 1, r0: 4.0, k1: 6, t1: 2, r1: 3.0, k2: 8, t2: 1, r2: 0.5, k3: 9, t3: 1, r3: 2.0}, {kind: 7, target: 3, running: 1}]
+  # a full list, a hit
+  - [{count: 16, k0: 5, t0: 1, r0: 4.0, k15: 12, t15: 1, r15: 0.25}, {kind: 12, target: 1}]
+  # a flag set on an entry and the goal running: a hit whatever the kinds
+  - [{count: 5, k4: 5, t4: 1, f4: 1, r4: 0.1}, {kind: 30, target: 0, running: 1}]
+generate: {seed: 51, count: 400}
