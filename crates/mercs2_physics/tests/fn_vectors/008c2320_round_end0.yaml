@@ -1,0 +1,11 @@
+name: "least_rounding_up, 0x8C2320 with the end constant poked to 0.0: branch B (return 1.0) at the first comparison"
+function: 0x008c2320
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# The same code as 008c2320.yaml, with [0xB57FAC] (the f32 end) set to 0.0 before every case (poke). The first pass: f = 0.0,
+# n = 0, f = 0.01; ROUND_END (0.0) <= f, so the code takes BRANCH B and returns 1.0 (0x8C2360 is not reached).
+poke: [{address: 0x00B57FAC, bytes: "00000000"}]
+capture: ["st0"]
+args: []
+cases: [[]]
