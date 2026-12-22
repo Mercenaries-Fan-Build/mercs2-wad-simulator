@@ -583,3 +583,108 @@ mod tests {
         assert!(m.reserve_contact_points(1));
     }
 }
+
+/// The exe's own bytes for the functions this file's items are named by (`tests/fn_vectors/<va>.yaml`, run by
+/// `mercs2_probe fn-vectors`): each test feeds the same inputs to the port's item and compares every captured output.
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// Parse a vectors file and check it is for `function` and for the image above.
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    /// The little-endian word at `off` of a captured buffer.
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// `0x8D4260` (`getContactPoint`, `contact_point`): for a live id the exe returns `points + index * 32 + 0x30`,
+    /// where `index` is the id table byte at the id. The vectors give the table, the points base (`this + 0x3C`) and
+    /// the exe's return; the port's [`ContactManager::contact_point`] must return the point at that same index.
+    /// The rows whose index is 0xFF (a free id) are not checked against the port: the exe returns the address past the
+    /// points array (index 255), which a Rust reference cannot be, and the port panics there (`point_index`). This test
+    /// covers the live ids only; the free-id rows are counted and their exe index asserted to be 255.
+    #[test]
+    fn fn_008d4260_live_id() {
+        let v = load(include_str!("../../tests/fn_vectors/008d4260.vec"), "0x008d4260");
+        assert_eq!(std::mem::size_of::<ContactPoint>(), 32, "the exe's points stride is 32");
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every row returned");
+        let (mut live, mut free) = (0, 0);
+        for c in ok {
+            let (this_in, this_out) = (&c.inputs[0], &c.outputs[1]);
+            let table = c.inputs[2].clone();
+            let id = c.input_u32(1) as u16;
+            let index = table[usize::from(id)];
+            let points_base = word(this_in, 0x3C);
+            let exe_ret = c.output_u32(0);
+            assert_eq!(this_out, this_in, "case {} the exe writes nothing of the manager", c.index);
+            assert_eq!(exe_ret.wrapping_sub(points_base).wrapping_sub(0x30) % 32, 0, "case {} the return is on the point grid", c.index);
+            let exe_index = exe_ret.wrapping_sub(points_base).wrapping_sub(0x30) / 32;
+            if index == 0xFF {
+                free += 1;
+                assert_eq!(exe_index, 255, "case {} a free id returns index 255", c.index);
+                continue;
+            }
+            live += 1;
+            let mut m = ContactManager::new(0, 0, 0);
+            m.id_table = table;
+            m.atom.points = vec![ContactPoint { position: [0.0; 4], separating_normal: [0.0; 4] }; 256];
+            let base = m.atom.points.as_ptr() as usize;
+            let r = m.contact_point(id);
+            let port_index = (std::ptr::from_ref(r) as usize - base) / std::mem::size_of::<ContactPoint>();
+            assert_eq!(port_index as u32, exe_index, "case {} id {id} index {index}", c.index);
+        }
+        assert!(live > 0 && free > 0, "the cases hit live and free ids ({live} live, {free} free)");
+        println!("fn_008d4260_live_id: {live} live ids checked, {free} free-id rows (port panics there)");
+    }
+
+    /// `0x8D4280` (`getContactPointProperties`, `contact_point_properties`): a live id answers
+    /// `atom + 0x30 + reserved * 32 + index * stride`, the properties slot of the id's index (`reserved` the atom's word
+    /// `+6`, `stride` its byte `+0xA`); a free id (table byte 0xFF) answers NULL. The port returns `properties[index]`:
+    /// the test checks the exe's slot is that index's and the port picks the same index. The free-id rows have no
+    /// port answer (a Rust reference is never null), so the test asserts the exe's NULL for them and nothing else.
+    #[test]
+    fn fn_008d4280_live_id() {
+        let v = load(include_str!("../../tests/fn_vectors/008d4280.vec"), "0x008d4280");
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every row returned");
+        let (mut live, mut free) = (0, 0);
+        for c in ok {
+            let (this_in, this_out) = (&c.inputs[0], &c.outputs[1]);
+            let table = c.inputs[2].clone();
+            let atom_in = &c.inputs[3];
+            let id = c.input_u32(1) as u16;
+            let index = table[usize::from(id)];
+            let exe_ret = c.output_u32(0);
+            assert_eq!(this_out, this_in, "case {} the exe writes nothing of the manager", c.index);
+            if index == 0xFF {
+                free += 1;
+                assert_eq!(exe_ret, 0, "case {} a free id answers NULL", c.index);
+                continue;
+            }
+            live += 1;
+            let reserved = u32::from(u16::from_le_bytes([atom_in[6], atom_in[7]]));
+            let stride = u32::from(atom_in[0xA]);
+            let atom = word(this_in, 0x3C);
+            assert_eq!(exe_ret, atom + 0x30 + reserved * 32 + u32::from(index) * stride, "case {} the properties slot of index {index}", c.index);
+            let mut m = ContactManager::new(0, 0, 0);
+            m.id_table = table;
+            m.atom.properties = vec![ContactPointProperties::zeroed(); 256];
+            let base = m.atom.properties.as_ptr() as usize;
+            let r = m.contact_point_properties(id);
+            let port_index = (std::ptr::from_ref(r) as usize - base) / std::mem::size_of::<ContactPointProperties>();
+            assert_eq!(port_index as u32, u32::from(index), "case {} id {id}", c.index);
+        }
+        assert!(live > 0 && free > 0, "the cases hit live and free ids ({live} live, {free} free)");
+    }
+}
