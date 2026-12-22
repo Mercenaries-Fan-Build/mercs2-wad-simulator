@@ -953,11 +953,11 @@ mod fn_vectors {
 
     #[test]
     fn fn_00824d90_to_world() {
-        check(include_str!("../tests/fn_vectors/00824d90.vec"), "0x00824d90", 1, |xf, v| super::to_world(xf, v));
+        check(include_str!("../tests/fn_vectors/00824d90.vec"), "0x00824d90", 1, super::to_world);
     }
 
     #[test]
     fn fn_00824e20_to_local() {
-        check(include_str!("../tests/fn_vectors/00824e20.vec"), "0x00824e20", 0, |xf, p| super::to_local(xf, p));
+        check(include_str!("../tests/fn_vectors/00824e20.vec"), "0x00824e20", 0, super::to_local);
     }
 }
