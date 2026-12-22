@@ -84,10 +84,10 @@ impl CylinderShape {
         s
     }
 
-    /// `0x8C2590`: `+0x14` = r (the bits of r), and both ends' w = radius + r, each sum as the x87 `fadd` (its NaN rule,
-    /// [`fadd`]) and stored as a float.
+    /// `0x8C2590`: `+0x14` = r, and both ends' w = radius + r. The `fld` of r is [`ld`] (a signalling r is quieted, as the
+    /// processor does at the load), the `fst` stores that, and each sum is the x87 `fadd` (its NaN rule, [`fadd`]).
     fn set_cylinder_radius(&mut self, r: f32) {
-        self.cylinder_radius = r;
+        self.cylinder_radius = st(ld(r));
         self.vertex_a[3] = st(fadd(ld(self.radius), ld(r)));
         self.vertex_b[3] = st(fadd(ld(r), ld(self.radius)));
     }
@@ -344,6 +344,27 @@ mod fn_vectors {
         u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
     }
 
+    /// The signalling-NaN rule (the coordinator's, BRIEF_LANE.md "Signalling NaNs"). The harness's emulator keeps a
+    /// signalling NaN's bits through `fld m32`; a real x87 with the invalid exception masked quiets it at the load (Intel's
+    /// manual, INFERRED, not run on hardware), and the port follows the processor. So on a row where a float input is a
+    /// signalling NaN, the top fraction bit of every NaN float output is set on both sides before the comparison; every
+    /// other row compares bit for bit.
+    fn is_signalling(bits: u32) -> bool {
+        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
+    }
+
+    /// The top fraction bit set on each NaN float at `offsets` of `buf` (the signalling-NaN rule, see [`is_signalling`]).
+    fn quieted(buf: &[u8], offsets: &[usize]) -> Vec<u8> {
+        let mut out = buf.to_vec();
+        for &o in offsets {
+            let b = word(buf, o);
+            if b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0 {
+                out[o..o + 4].copy_from_slice(&(b | 0x0040_0000).to_le_bytes());
+            }
+        }
+        out
+    }
+
     /// The `hkpCylinderShape` the object bytes hold: +0x10 radius, +0x14 cylinder radius, +0x18 the base factor, the
     /// ends at +0x20 and +0x30, the perpendiculars at +0x40 and +0x50 (the struct's own offsets, as its doc lines give).
     fn cylinder_of(b: &[u8]) -> CylinderShape {
@@ -369,6 +390,9 @@ mod fn_vectors {
         assert_eq!(v.header("function"), Some("0x008c2590"), "vectors file is for another function");
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
         assert_eq!(v.cases.len(), 292);
+        // the object's float fields: radius, cylinder radius, the two ends' w
+        const FLOATS: [usize; 4] = [0x10, 0x14, 0x2C, 0x3C];
+        let mut snan_rows = 0;
         for c in &v.cases {
             assert_eq!(c.end, End::Returned, "case {} returned", c.index);
             let (inp, out) = (&c.inputs[0], &c.outputs[0]);
@@ -379,13 +403,15 @@ mod fn_vectors {
             want[0x14..0x18].copy_from_slice(&s.cylinder_radius.to_le_bytes());
             want[0x2C..0x30].copy_from_slice(&s.vertex_a[3].to_le_bytes());
             want[0x3C..0x40].copy_from_slice(&s.vertex_b[3].to_le_bytes());
-            assert_eq!(
-                (word(out, 0x14), word(out, 0x2C), word(out, 0x3C)),
-                (word(&want, 0x14), word(&want, 0x2C), word(&want, 0x3C)),
-                "case {} the three written words",
-                c.index
-            );
-            assert_eq!(out, &want, "case {} whole object", c.index);
+            let snan_row = FLOATS.iter().any(|&o| is_signalling(word(inp, o))) || is_signalling(word(&c.inputs[1], 0));
+            let (got, expect) = if snan_row {
+                snan_rows += 1;
+                (quieted(out, &FLOATS), quieted(&want, &FLOATS))
+            } else {
+                (out.clone(), want)
+            };
+            assert_eq!(got, expect, "case {} whole object", c.index);
         }
+        assert!(snan_rows > 0, "the signalling-NaN rule is exercised by some rows");
     }
 }
