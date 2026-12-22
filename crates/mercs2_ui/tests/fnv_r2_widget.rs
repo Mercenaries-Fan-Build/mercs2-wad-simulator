@@ -249,6 +249,46 @@ fn fn_00618dd0_activate() {
     assert!(cancels > 0 && queues > 0 && off_marks > 0 && links > 0, "every branch is reached: {cancels} {queues} {off_marks} {links}");
 }
 
+/// `0x00618DD0`, the manager byte `+0x41` (the port's private deactivation request) through what it does: the next tick
+/// takes a deactivating widget off the draw list only when the request is set. On every row with an active, not pending
+/// widget the id reaches, the widget leaves the port's draw list after `update_pass_end` exactly when the exe left
+/// `+0x41` = 1 and `+0x64` = 1.
+#[test]
+fn fn_00618dd0_activate_request_byte() {
+    use mercs2_ui::widget::{ViewportSlot, ViewportTable};
+    let text = include_str!("fn_vectors/00618dd0.vec");
+    let v = support::load(text, "0x00618dd0");
+    let (ok, _) = support::returned(&v);
+    let (mut removed, mut kept_on) = (0, 0);
+    for c in ok {
+        let (w, on) = (&c.inputs[3], c.input_u32(2) & 0xFF != 0);
+        if c.input_u32(0) as i32 != 0 || w[0x63] == 0 || w[0x65] != 0 {
+            continue;
+        }
+        let mut tree = WidgetTree::new();
+        tree.set_viewports(ViewportTable { slots: vec![ViewportSlot { left: 0, top: 0, right: 1600, bottom: 900 }], primary: 0, aspect: 1.0, layout: 1 }).expect("viewports");
+        let h = tree.create(WidgetKind::Container);
+        tree.activate(h, true).expect("first activation");
+        tree.update_pass_end();
+        assert_eq!(tree.active_list(), &[h], "case {}: the widget is on the draw list", c.index);
+        {
+            let widget = tree.get_mut(h).expect("widget");
+            widget.sleep = w[0x21] != 0;
+            widget.deactivating = w[0x64] != 0;
+            widget.no_update = w[0xE0] != 0;
+            widget.update_refs = word(w, 0xE4) as i32;
+        }
+        tree.activate(h, on).expect("activate");
+        tree.update_pass_end();
+        let (out_m, out_w) = (&c.outputs[0], &c.outputs[1]);
+        let leaves = out_m[0x41] != 0 && out_w[0x64] != 0;
+        assert_eq!(tree.active_list().is_empty(), leaves, "case {} request byte", c.index);
+        removed += usize::from(leaves);
+        kept_on += usize::from(on);
+    }
+    assert!(removed > 0 && kept_on > 0, "every outcome is reached: {removed} {kept_on}");
+}
+
 /// `0x0061AF90`, the corrected rect stored (`Widget::set_corrected_location`): the exe's bytes `+0x40..+0x50` are the
 /// port's four words bit for bit, the exe writes nothing else, and the port's other fields do not move.
 #[test]
