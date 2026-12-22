@@ -1,0 +1,10 @@
+name: 0055e850
+function: 0x0055e850
+fpu_cw: 0x027F
+convention: thiscall
+args:
+  - {name: obj, kind: this, size: 0x130}
+  - {name: src, kind: in, size: 0x9b0, fields: [{name: x, offset: 640, kind: f32, min: -100, max: 100}, {name: y, offset: 644, kind: f32, min: -100, max: 100}, {name: z, offset: 648, kind: f32, min: -100, max: 100}]}
+  - {name: lcg, kind: global, address: 0x00DFCBAC, size: 4}
+capture: ["out:obj", "mem:0x00DFCBAC:4"]
+generate: {seed: 11, count: 300}
