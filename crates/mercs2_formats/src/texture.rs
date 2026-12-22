@@ -1085,6 +1085,152 @@ pub fn extract_texture_name(
     texture_name(&container)
 }
 
+/// Flag in a [`PoolNode`]'s first word that marks the node as handed out (`0x10000000`).
+pub const POOL_NODE_IN_USE: u32 = 0x1000_0000;
+
+/// Number of chain heads per list table the exe allocates (`0x85C110`: `0x400` words, of which the
+/// 1023 buckets of [`pool_bucket`] index the first).
+pub const POOL_HEADS: usize = 0x400;
+
+/// One record of the Direct3D resource pool (`0x18` bytes in the exe). Its chains are doubly linked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PoolNode {
+    /// `+0x00`: the first key word, with [`POOL_NODE_IN_USE`] set while the node is handed out.
+    pub flags: u32,
+    /// `+0x04`: the second key word.
+    pub key1: u32,
+    /// `+0x08`: the Direct3D resource the node holds.
+    pub resource: u32,
+    /// `+0x0C`: the word the taker stored (zero while the node is free).
+    pub tag: u32,
+    /// `+0x10`: next node of the chain, an index into [`ResourcePool::nodes`].
+    pub next: Option<usize>,
+    /// `+0x14`: previous node of the chain.
+    pub prev: Option<usize>,
+}
+
+/// The chain bucket the buffer pools file a key under: `key mod 0x3FF` with the signed division
+/// the exe compiles (`0x85D090`, `0x85CA50`: `imul 0x80200803`, `sar 9`, `imul 0x3ff`), cut to 16
+/// bits and sign-extended. For a key below `0x80000000` the result is `0..=0x3FE`.
+pub fn pool_bucket(key: u32) -> i16 {
+    let k = key as i32;
+    k.wrapping_sub((k / 0x3ff).wrapping_mul(0x3ff)) as i16
+}
+
+/// One buffer pool of the exe's Direct3D resource heap: nodes filed by bucket on a used chain table
+/// (`used`, nodes handed out) and a free chain table (`free`, nodes waiting for reuse). The exe has
+/// two, the vertex-buffer pool (tables `0x01174FEC` used, `0x01174FF4` free) and the index-buffer
+/// pool (`0x01174FF0` used, `0x01174FF8` free).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourcePool {
+    pub nodes: Vec<PoolNode>,
+    /// Heads of the used chains, [`POOL_HEADS`] entries.
+    pub used: Vec<Option<usize>>,
+    /// Heads of the free chains, [`POOL_HEADS`] entries.
+    pub free: Vec<Option<usize>>,
+}
+
+impl ResourcePool {
+    /// A pool with no nodes and empty chains.
+    pub fn new() -> Self {
+        ResourcePool { nodes: Vec::new(), used: vec![None; POOL_HEADS], free: vec![None; POOL_HEADS] }
+    }
+
+    /// `bucket` as an index into a chain table, when it lies inside it. The exe indexes the table
+    /// with the raw value; a negative or past-the-end bucket reads memory outside the table, which
+    /// no key below `0x80000000` produces.
+    fn slot(&self, bucket: i16) -> Option<usize> {
+        usize::try_from(bucket).ok().filter(|&b| b < self.used.len() && b < self.free.len())
+    }
+
+    /// `0x85D090` (index-buffer pool) and `0x85CFC0` (vertex-buffer pool): put the node that holds
+    /// `resource` back on the free chain of `bucket`. The caller gives the bucket of the buffer's
+    /// size ([`pool_bucket`] of the `Size` the buffer's `GetDesc` reports). The node is found on
+    /// the used chain of the bucket (first match of `resource`), taken off it, its in-use flag and
+    /// tag cleared, and pushed on the front of the free chain. Returns false when the chain holds
+    /// no such node, which leaves everything as it was.
+    pub fn release(&mut self, bucket: i16, resource: u32) -> bool {
+        let Some(b) = self.slot(bucket) else { return false };
+        let mut at = self.used[b];
+        let node = loop {
+            let Some(i) = at else { return false };
+            if self.nodes[i].resource == resource {
+                break i;
+            }
+            at = self.nodes[i].next;
+        };
+        self.unlink_used(b, node);
+        let n = &mut self.nodes[node];
+        n.flags &= !POOL_NODE_IN_USE;
+        n.next = None;
+        n.prev = None;
+        n.tag = 0;
+        self.push_front_free(b, node);
+        true
+    }
+
+    /// `0x85CA50` (vertex-buffer pool) and `0x85CB10` (index-buffer pool): hand out a free node of
+    /// `bucket` whose two key words are `key0` and `key1` (the first on the free chain), store
+    /// `tag` in it, set its in-use flag, move it to the front of the used chain, and return its
+    /// resource. Returns 0 when the free chain holds no such node.
+    pub fn take(&mut self, bucket: i16, key0: u32, key1: u32, tag: u32) -> u32 {
+        let Some(b) = self.slot(bucket) else { return 0 };
+        let mut at = self.free[b];
+        let node = loop {
+            let Some(i) = at else { return 0 };
+            if self.nodes[i].flags == key0 && self.nodes[i].key1 == key1 {
+                break i;
+            }
+            at = self.nodes[i].next;
+        };
+        let (next, prev) = (self.nodes[node].next, self.nodes[node].prev);
+        if let Some(n) = next {
+            self.nodes[n].prev = prev;
+        }
+        match prev {
+            Some(p) => self.nodes[p].next = next,
+            None => self.free[b] = next,
+        }
+        let n = &mut self.nodes[node];
+        n.flags |= POOL_NODE_IN_USE;
+        n.next = None;
+        n.prev = None;
+        n.tag = tag;
+        let resource = n.resource;
+        if let Some(head) = self.used[b] {
+            self.nodes[node].next = Some(head);
+            self.nodes[head].prev = Some(node);
+        }
+        self.used[b] = Some(node);
+        resource
+    }
+
+    fn unlink_used(&mut self, b: usize, node: usize) {
+        let (next, prev) = (self.nodes[node].next, self.nodes[node].prev);
+        if let Some(n) = next {
+            self.nodes[n].prev = prev;
+        }
+        match prev {
+            Some(p) => self.nodes[p].next = next,
+            None => self.used[b] = next,
+        }
+    }
+
+    fn push_front_free(&mut self, b: usize, node: usize) {
+        if let Some(head) = self.free[b] {
+            self.nodes[node].next = Some(head);
+            self.nodes[head].prev = Some(node);
+        }
+        self.free[b] = Some(node);
+    }
+}
+
+impl Default for ResourcePool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
