@@ -293,9 +293,9 @@ fn fn_00519250_row_default_matches_the_exe_in_the_ported_fields() {
 
 /// `FUN_004D5880` (cdecl with four stack floats, `ret 0x10`; `eax` = the node, `esi` = the 12-byte record): a part's health
 /// record. The spec is `tests/fn_vectors/004d5880.yaml`; `floor` runs from the memory dump (`msvcr80.dll`). The port's item is
-/// `PartHealth::new(node, health, pass, threshold)`. Both exe callers (`FUN_004CFED0`, `0x004D00D5` and `0x004D0171`) push
-/// the same health float as the first and the second argument, so the spec's cases give `health2 = health` and the port's
-/// one-health signature is the callers' contract. PART: the NaN health, pass and threshold rows end `left` at the import
+/// `PartHealth::new(node, health, pass, threshold)`. The exe's second health argument is never read (it is overwritten with
+/// the clamped first), so the port's one-health signature is the whole function; three cases give a different second
+/// health to show it. PART: the NaN health, pass and threshold rows end `left` at the import
 /// `KERNEL32.dll!GetModuleHandleA` (floor's NaN error path has no model): they are not compared, and the test asserts they
 /// are exactly those three rows, so nothing is skipped silently. The record's bytes `+0x0A`/`+0x0B` are not written by the
 /// exe and are not compared.
@@ -305,14 +305,14 @@ fn fn_004d5880_part_health_matches_the_exe_bit_for_bit() {
     use mercs2_formats::fn_vectors::End;
     let v = load(include_str!("fn_vectors/004d5880.vec"), "0x004d5880");
     let (ok, other) = returned(&v);
-    assert_eq!((ok.len(), other), (27, 3), "the rows that ran and the three NaN rows that end left at GetModuleHandleA");
+    assert_eq!((ok.len(), other), (30, 3), "the rows that ran and the three NaN rows that end left at GetModuleHandleA");
     let left: Vec<u32> = v.cases.iter().filter(|c| c.end != End::Returned).map(|c| c.index).collect();
     assert_eq!(left, vec![11u32, 17, 24], "the rows left at the import are the NaN health, pass and threshold rows");
     for c in ok {
         let node = c.input_u32(0);
         let health = c.input_f32(2);
-        let health2 = c.input_f32(3);
-        assert_eq!(health.to_bits(), health2.to_bits(), "case {}: the callers pass the health twice", c.index);
+        // The exe never reads its second health (0x004D58B7..0x004D58C8 overwrite that slot with the clamped first), so the
+        // last three cases give a different one and the one-health item must still agree.
         let pass = c.input_f32(4);
         let threshold = c.input_f32(5);
         let p = PartHealth::new(node, health, pass, threshold);
