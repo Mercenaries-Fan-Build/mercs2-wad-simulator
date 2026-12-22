@@ -80,7 +80,7 @@ use mercs2_anim::pose::{
     quat_angle, quat_normalize, quat_perpendicular, quat_set_mul, quat_shortest_rotation, quat_shortest_rotation_damped,
     qs_transform_position, skeleton_reference_local,
 };
-use mercs2_anim::bone_controllers::DoorController;
+use mercs2_anim::bone_controllers::{DoorController, DoorMessage};
 use mercs2_formats::fn_vectors::End;
 use support::{all_returned, f32_at, load, same_f32, snan_row, word};
 
@@ -103,6 +103,7 @@ const FN_825B90: &str = include_str!("fn_vectors/00825b90.vec");
 const FN_87C1C0: &str = include_str!("fn_vectors/0087c1c0.vec");
 const FN_886040: &str = include_str!("fn_vectors/00886040.vec");
 const FN_683530: &str = include_str!("fn_vectors/00683530.vec");
+const FN_683C40: &str = include_str!("fn_vectors/00683c40.vec");
 
 /// `0x744460` (the GlobalSRT node init entry, with its jump into the body at `0x744479`): the node's bone, yaw, lean,
 /// offset, saved transform and counter after the call, against the port's `GlobalSrt::init`. Covers every write of the
@@ -717,6 +718,41 @@ fn fn_683530_door_update() {
             }
             other => panic!("{what}: unexpected end {other:?}"),
         }
+    }
+}
+
+/// `0x683C40` (`DoorController::message`, thiscall on the controller through ecx, the message pointer on the stack). The
+/// harness runs the lookup `0x520EF0` to NULL on every row (no `RuntimeModelState`), so every row takes the no-post branch
+/// and returns (a post would fault at the TLS read). Returned rows compare the flags bit for bit and the port posts nothing.
+/// The branches that read a model state (dangling, gone, and the posts) are not reached and not compared: the state
+/// comes from the exe's own tables, which the harness does not hold.
+#[test]
+fn fn_683c40_door_message() {
+    let v = load(FN_683C40, "0x00683c40");
+    all_returned(&v.cases);
+    for case in &v.cases {
+        let what = format!("case {}", case.index);
+        let msg_bytes = &case.inputs[0];
+        let self_bytes = &case.inputs[1];
+        let msg = DoorMessage { kind: word(msg_bytes, 0), entity: word(msg_bytes, 4), name: word(msg_bytes, 8), flag: msg_bytes[12] };
+        let mut d = DoorController {
+            name: word(self_bytes, 20),
+            node: word(self_bytes, 24),
+            axis: [0.0; 3],
+            angle: 0.0,
+            open_time: 0.0,
+            close_time: 0.0,
+            t: 0.0,
+            couple_close: 0,
+            couple_open: 0,
+            couple_open_at: 0.0,
+            couple_close_at: 0.0,
+            flags: word(self_bytes, 72),
+        };
+        let mut posts = Vec::new();
+        d.message(&msg, None, &mut posts);
+        assert!(posts.is_empty(), "{what}: the port posts on the no-model branch");
+        assert_eq!(word(&case.outputs[0], 72), d.flags, "{what}: flags");
     }
 }
 
