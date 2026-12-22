@@ -1729,4 +1729,92 @@ mod fn_vectors {
         }
         assert!(scaled > 0 && fixed > 0, "the vectors reach both branches");
     }
+
+    /// `0x0041B040(owner, roots, enable)`, thiscall, `ret 4`: the owner-merge test. `ecx` is the owner (the flag byte at
+    /// `+0x15`), `eax` the roots record (the root array at `+0x2C`, its count at `+0x30`), and the enable table is the
+    /// stack argument (its words at `+4` and `+8`, the groups of HIER indexes 0..31 and 32..63). The spec's `roots` block
+    /// holds `node0` and `node1` (its entries 0 and 1), each with its mass record `mass0` / `mass1`. The test builds the
+    /// port's [`ModelPhysics`] of the first `count` of those roots (nodes with a mass record, in order) and runs the port's
+    /// [`merges`] on it. The exe's `eax` is compared through its low byte, the `al` result; its upper bytes are the exe's
+    /// leftovers. The vectors reach both answers (checked below).
+    #[test]
+    fn fn_0041b040_merges_the_owner_when_two_enabled_roots_have_mass() {
+        let v = load(include_str!("../../tests/fn_vectors/0041b040.vec"), "0x0041b040");
+        let ok = returned(&v);
+        assert_eq!(ok.len(), 68);
+        let (mut yes, mut no) = (0usize, 0usize);
+        for c in ok {
+            // The inputs in the spec's argument order: 0 the owner, 1 the roots record, 2 the enable table, 3 the roots
+            // block, 4 and 5 node0 and node1, 6 and 7 mass0 and mass1.
+            let count = word(&c.inputs[1], 0x30) as usize;
+            let node_bytes = [&c.inputs[4], &c.inputs[5]];
+            let mass_bytes = [&c.inputs[6], &c.inputs[7]];
+            let mut nodes = Vec::new();
+            let mut masses = Vec::new();
+            for k in 0..count {
+                masses.push(MassRecord {
+                    inertia: [0.0; 9],
+                    center_of_mass: [0.0; 3],
+                    mass: f32::from_bits(word(mass_bytes[k], 0x34)),
+                    word38: 0.0,
+                    friction: 0.0,
+                    word40: 0.0,
+                    angular_damping: 0.0,
+                    linear_velocity: [0.0; 3],
+                    angular_velocity: [0.0; 3],
+                    flags: 0,
+                    word64: 0,
+                });
+                nodes.push(Node {
+                    translation: [0.0; 3],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    hash: 0,
+                    hier_index: word(node_bytes[k], 0x24) as i32,
+                    mass: Some(k),
+                    shape: None,
+                    joint: None,
+                    parent: None,
+                    first_child: None,
+                    next_sibling: None,
+                });
+            }
+            let header = mercs2_formats::phy2_wrapper::Phy2Header {
+                word00: 0,
+                name_hash: 0,
+                node_count: count as u32,
+                mass_count: count as u32,
+                shape_count: 0,
+                joint_count: 0,
+                words18: [0; 2],
+                packfile_size: 0,
+                words24: [0; 3],
+            };
+            let model = ModelPhysics {
+                records: Phy2Records { header, nodes, masses, shapes: Vec::new(), joints: Vec::new(), records_start: 0, trailer_len: 0 },
+                shapes: Vec::new(),
+            };
+            let enable = &c.inputs[2];
+            let args = BuildArgs {
+                matrix: [0.0; 16],
+                layer_record: [None; 8],
+                quality: 0,
+                extra_shape: None,
+                subsystem_bits: 0,
+                owner_merges: c.inputs[0][0x15] != 0,
+                enable: EnableBits { words: vec![word(enable, 4), word(enable, 8)] },
+                quality_promotion: false,
+                layer_global: 0,
+                stabilized: false,
+                two_pass: false,
+            };
+            let port = merges(&model, &args).expect("merges on the model of the vectors");
+            assert_eq!(c.outputs[0][0], u8::from(port), "owner {:#04x}, count {count}: the exe's answer is the port's", c.inputs[0][0x15]);
+            if port {
+                yes += 1;
+            } else {
+                no += 1;
+            }
+        }
+        assert!(yes > 0 && no > 0, "the vectors reach both answers");
+    }
 }
