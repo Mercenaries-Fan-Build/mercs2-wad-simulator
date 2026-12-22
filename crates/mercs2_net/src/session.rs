@@ -66,7 +66,8 @@ pub struct Lobby {
     pub field_160: u32,
     /// `+0x164`: a float (as bits): `0x6C9DD0` stores 0, `0x6C97B0` stores `[0xB977CC]`, the reset 0.
     pub field_164: u32,
-    /// `+0x168`, `+0x16C`, `+0x170`, `+0x174`: dwords the reset zeroes; `0x6CA470` stores 2 in `+0x170`, `0x6CA560` and `0x6CA640` store 0 / 1 and 1 in `+0x170` / `+0x174`.
+    /// `+0x168`, `+0x16C`, `+0x170`, `+0x174`: dwords the reset zeroes. `+0x170` is 2 after `0x6CA470`, 0 after `0x6CA560` and 1
+    /// after `0x6CA640`; `+0x174` is 1 after `0x6CA560` and `0x6CA640`.
     pub field_168: u32,
     pub field_16c: u32,
     pub field_170: u32,
@@ -317,6 +318,25 @@ fn x87_copy_f32(bits: u32) -> u32 {
         bits | 0x0040_0000
     } else {
         bits
+    }
+}
+
+/// `fld dword; fistp qword` with the control word's rounding set to truncation (`or eax,0xC00`): the low dword the exe stores.
+/// A NaN or a value outside the 64-bit range gives the integer indefinite `0x8000000000000000`, whose low dword is 0.
+fn fistp_trunc_low(x: f32) -> u32 {
+    if x.is_nan() || x.abs() >= 9_223_372_036_854_775_808.0 {
+        0
+    } else {
+        (x.trunc() as i64) as u32
+    }
+}
+
+/// `cvttss2si`: truncation to a 32-bit integer; a NaN or a value outside the range gives `0x80000000`.
+fn cvttss2si(x: f32) -> u32 {
+    if x.is_nan() || x >= 2_147_483_648.0 || x < -2_147_483_648.0 {
+        0x8000_0000
+    } else {
+        (x.trunc() as i32) as u32
     }
 }
 
@@ -677,6 +697,42 @@ impl Session {
         self.lobby.field_da64 = 1;
         let edi = if kind == 5 || kind == 6 { 1 } else { 2 };
         host.call(0x615580, &[NetArg::Word(0), NetArg::Word(edi)]);
+    }
+
+    /// `0x6CBAE0` (`ret 4`, `ecx` = manager + `0x18`, `row` = the stack word's pointer: a dword `a`, a float `b` at `+4`, three bytes
+    /// at `+8`; at least 11 bytes): `+0x168` = `a`, `+0x16C` = `b` truncated (x87 `fistp`, low dword). With a name in `+0x178`
+    /// (first byte not 0): `b` equal to `[0xB9B690]` (0.0) sets `+0x174` = 1 and calls `0x8468F0` (inner + `0x38`, the name, `0x1E`;
+    /// the exe reads the transport without a test, the port skips the call without one), otherwise `+0x174` = 1 for `a` < 0xF and
+    /// `a` - 0xF otherwise; then the name is cleared (`memset`, 0x40). Without a name: the three bytes equal to "BC\0"
+    /// (`0xBBD158`) and `b` not 0.0 give `[[0x1176054]+0x3594]` = 1000000000 and `[[0x1176054]+0x3590]` = `b`, or `[0xBEAA2C]` (-0.0) - `b` for a
+    /// positive `b`, truncated (`cvttss2si`); any other row gives `[..+0x3590]` = 0xFFFFFFFF and `[..+0x3594]` = `b` truncated (`fistp`).
+    pub fn lobby_player_row(&mut self, host: &mut dyn NetHost, row: &[u8]) {
+        let a = u32::from_le_bytes([row[0], row[1], row[2], row[3]]);
+        let b = f32::from_bits(u32::from_le_bytes([row[4], row[5], row[6], row[7]]));
+        self.lobby.field_168 = a;
+        self.lobby.field_16c = fistp_trunc_low(b);
+        if self.lobby.name_178[0] != 0 {
+            if b == 0.0 {
+                self.lobby.field_174 = 1;
+                if self.connection.is_some() {
+                    let name = self.lobby.name_178;
+                    host.call(0x8468F0, &[NetArg::Inner(0x38), NetArg::Bytes(c_str(&name)), NetArg::Word(0x1E)]);
+                }
+            } else {
+                self.lobby.field_174 = if (a as i32) < 0xF { 1 } else { a.wrapping_sub(0xF) };
+            }
+            self.lobby.name_178 = [0; 0x40];
+            return;
+        }
+        let globals = host.load(0x117_6054, 4);
+        if row[8..11] == *b"BC\0" && b != 0.0 {
+            host.store(globals.wrapping_add(0x3594), 1_000_000_000);
+            let v = if b > 0.0 { -0.0_f32 - b } else { b };
+            host.store(globals.wrapping_add(0x3590), cvttss2si(v));
+        } else {
+            host.store(globals.wrapping_add(0x3590), 0xFFFF_FFFF);
+            host.store(globals.wrapping_add(0x3594), fistp_trunc_low(b));
+        }
     }
 
     /// `0x6CBE80` (`ret 4`, `ecx` = manager + `0x18`): `+0x1BC` = 0; `0x609940([0x1175FB0])` and, when the answer is not 0 and its
