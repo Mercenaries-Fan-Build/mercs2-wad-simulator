@@ -1,0 +1,76 @@
+name: the object cue held-byte toggle (FUN_00603E30, called by 0x00607610)
+function: 0x00603e30
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Entry: eax = the object's emitter record (+0x10 = the count of cue links, +4 = the head of the link list), [esp+4] = the cue hash.
+# A list node is {+0 next node, +8 the cue link}; the list ends at a node whose +8 is 0 (0x603E3F, 0x603E8A). A link is
+#   {+0 cue hash, +7 held byte, +8 handle}. Count 0 returns at once (JZ 0x603E93, the case "empty").
+# For each link with the hash: BL = held, AL = (held == 0) is written over the low byte of the argument slot [esp+0x14]
+#   (0x603E5D), so the word pushed to 0x835680 is (hash & 0xFFFFFF00) | AL. A handle below 0 skips the lookup (JL 0x603E84).
+#   Otherwise the instance list is walked: [0x011763FC] -> +0x50 -> ring nodes {+0 next, +8 instance}, stopping at a node whose +8 is 0
+#   (0x603E6F, 0x603E80); an instance whose +0x14C equals the handle gets 0x835680 (ecx = instance, one stack argument, callee pops 4),
+#   and its link's held byte becomes (held == 0) (0x603EA3..0x603EA9). No instance with that handle leaves the byte as it was.
+# Stub: 0x835680 is the SecuROM slot thunk (push ebx; push esi; mov esi,ecx; jmp [0x024554BC]); the stub stands for the call (thiscall, 1 stack argument).
+# Held bytes are 0 or 1: the port keeps a bool.
+# Branches: empty record (count 0), first node empty (n0.link null), hash mismatch, handle negative, handle found / not found,
+#   held 0 -> 1 and 1 -> 0, one to three links with the hash.
+stubs:
+  - name: pause
+    convention: thiscall
+    args: [{name: inst}, {name: arg}]
+    returns: 0
+    at: 0x00835680
+args:
+  - {name: rec, kind: in, size: 0x20, reg: eax, fields: [
+      {name: head, offset: 4, kind: ptr, to: n0},
+      {name: count, offset: 0x10, kind: int, min: 0, max: 3, edges: bounded, default: 3}]}
+  - {name: hash, kind: int, min: 0, max: 0x300, edges: bounded, default: 0x101}
+  - {name: n0, kind: heap, size: 0x10, fields: [{name: next, offset: 0, kind: ptr, to: n1}, {name: link, offset: 8, kind: ptr, to: l0}]}
+  - {name: n1, kind: heap, size: 0x10, fields: [{name: next, offset: 0, kind: ptr, to: n2}, {name: link, offset: 8, kind: ptr, to: l1}]}
+  - {name: n2, kind: heap, size: 0x10, fields: [{name: next, offset: 0, kind: ptr, to: n3}, {name: link, offset: 8, kind: ptr, to: l2}]}
+  - {name: n3, kind: heap, size: 0x10, fields: [{name: next, offset: 0, kind: ptr, to: n3}]}
+  - {name: l0, kind: heap, size: 0x10, fields: [
+      {name: hash, offset: 0, kind: int, min: 0, max: 0x300, edges: bounded, default: 0x101},
+      {name: held, offset: 7, kind: u8, min: 0, max: 1, edges: bounded, default: 0},
+      {name: handle, offset: 8, kind: int, min: -2, max: 3, edges: bounded, default: 1}]}
+  - {name: l1, kind: heap, size: 0x10, fields: [
+      {name: hash, offset: 0, kind: int, min: 0, max: 0x300, edges: bounded, default: 0x101},
+      {name: held, offset: 7, kind: u8, min: 0, max: 1, edges: bounded, default: 1},
+      {name: handle, offset: 8, kind: int, min: -2, max: 3, edges: bounded, default: 2}]}
+  - {name: l2, kind: heap, size: 0x10, fields: [
+      {name: hash, offset: 0, kind: int, min: 0, max: 0x300, edges: bounded, default: 0x101},
+      {name: held, offset: 7, kind: u8, min: 0, max: 1, edges: bounded, default: 0},
+      {name: handle, offset: 8, kind: int, min: -2, max: 3, edges: bounded, default: 3}]}
+  - {name: pal, kind: heap, size: 0x60, fields: [{name: ring, offset: 0x50, kind: ptr, to: r0}]}
+  - {name: palptr, kind: global, address: 0x011763FC, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: pal}]}
+  - {name: r0, kind: heap, size: 0x10, fields: [{name: next, offset: 0, kind: ptr, to: r1}, {name: inst, offset: 8, kind: ptr, to: i0}]}
+  - {name: r1, kind: heap, size: 0x10, fields: [{name: next, offset: 0, kind: ptr, to: r2}, {name: inst, offset: 8, kind: ptr, to: i1}]}
+  - {name: r2, kind: heap, size: 0x10, fields: [{name: next, offset: 0, kind: ptr, to: r2}]}
+  - {name: i0, kind: heap, size: 0x160, fields: [{name: handle, offset: 0x14C, kind: int, min: -2, max: 3, edges: bounded, default: 1}]}
+  - {name: i1, kind: heap, size: 0x160, fields: [{name: handle, offset: 0x14C, kind: int, min: -2, max: 3, edges: bounded, default: 2}]}
+capture: ["out:l0", "out:l1", "out:l2", calls]
+cases:
+  # empty record: count 0
+  - {rec: {count: 0}}
+  # first node empty: the link of n0 is null with a count
+  - {l0: null}
+  # all three links match, held 0/1/0, handles 1 (i0), 2 (i1), 3 (not in the list)
+  - {}
+  # no link matches
+  - {hash: 0x55}
+  # only the middle link matches, held 1 -> 0, instance i1 found
+  - {hash: 0x102, l1: {hash: 0x102}}
+  # the argument's upper bytes: hash 0x1201 against links of the same hash
+  - {hash: 0x1201, l0: {hash: 0x1201}, l1: {hash: 0x1201}, l2: {hash: 0x1201}}
+  # negative handles skip the lookup, held bytes unchanged
+  - {l0: {handle: -1}, l1: {handle: -2}, l2: {handle: -1}}
+  # handle 0 and instances with handle 0 / 1
+  - {l0: {handle: 0}, i0: {handle: 0}, i1: {handle: 1}, l1: {handle: 1}}
+  # already held, found: resumed
+  - {l0: {held: 1}, l1: {held: 1}, l2: {held: 1}}
+  # a handle in no instance
+  - {l0: {handle: 3}, l1: {handle: 3}, l2: {handle: 0}}
+  # a link with hash 0 and an argument 0
+  - {hash: 0, l0: {hash: 0}, l1: {hash: 0}, l2: {hash: 0}}
+generate: {seed: 603, count: 60, edges: true}
