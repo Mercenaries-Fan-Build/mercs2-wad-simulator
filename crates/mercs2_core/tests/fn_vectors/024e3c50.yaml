@@ -1,0 +1,66 @@
+name: FrameRate::most_steps entry thunk 0x024E3C50 (the slot target of 0x4F54B0)
+function: 0x024e3c50
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads, no arguments: the framerate globals the body reads, set in every case below (none is a default):
+#   [0xDFBD75] nw (byte): networked, written by 0x6CECF0 (the networked-session flag the callers test).
+#   [0x1751870] nmode: the mode while networked (default 0 in 0x4F4AA0, the frame rate's net_mode).
+#   [0x175186C] mode: the mode (default 2 in 0x4F4AA0).
+#   [0x1751878] smin / [0x175187C] smax: the fewest and most steps (defaults 1 and 6).
+#   [0x1751880] nsmin / [0x1751884] nsmax: the same while networked (defaults 2 and 6).
+# Their readers in the exe are 0x4F5576..0x4F5590 (net_mode or mode by CMP byte [0xDFBD75]) and 0x4F588A..0x4F58AD
+# (the max via the two step words). Cases: mode in {0, 1, 2, 3, -1} (the 1|2 arm and the default arm), networked in {0, 1},
+# net_mode in {0, 1, 2, 5}; the step words take the four sets A, B, C, D by (case / 4) mod 4:
+#   A: smin 1, smax 6, nsmin 2, nsmax 6.   B: smin 3, smax 9, nsmin 4, nsmax 11.
+#   C: all 0.                             D: smin -1, smax 5, nsmin -3, nsmax 2147483647.
+args:
+  - {name: nw, kind: global, address: 0x00DFBD75, size: 1}
+  - {name: nmode, kind: global, address: 0x01751870, size: 4}
+  - {name: mode, kind: global, address: 0x0175186C, size: 4}
+  - {name: smin, kind: global, address: 0x01751878, size: 4}
+  - {name: smax, kind: global, address: 0x0175187C, size: 4}
+  - {name: nsmin, kind: global, address: 0x01751880, size: 4}
+  - {name: nsmax, kind: global, address: 0x01751884, size: 4}
+capture: ["eax"]
+cases:
+  - {nw: "00", nmode: "00000000", mode: "00000000", smin: "01000000", smax: "06000000", nsmin: "02000000", nsmax: "06000000"}
+  - {nw: "00", nmode: "01000000", mode: "00000000", smin: "01000000", smax: "06000000", nsmin: "02000000", nsmax: "06000000"}
+  - {nw: "00", nmode: "02000000", mode: "00000000", smin: "01000000", smax: "06000000", nsmin: "02000000", nsmax: "06000000"}
+  - {nw: "00", nmode: "05000000", mode: "00000000", smin: "01000000", smax: "06000000", nsmin: "02000000", nsmax: "06000000"}
+  - {nw: "00", nmode: "00000000", mode: "01000000", smin: "03000000", smax: "09000000", nsmin: "04000000", nsmax: "0b000000"}
+  - {nw: "00", nmode: "01000000", mode: "01000000", smin: "03000000", smax: "09000000", nsmin: "04000000", nsmax: "0b000000"}
+  - {nw: "00", nmode: "02000000", mode: "01000000", smin: "03000000", smax: "09000000", nsmin: "04000000", nsmax: "0b000000"}
+  - {nw: "00", nmode: "05000000", mode: "01000000", smin: "03000000", smax: "09000000", nsmin: "04000000", nsmax: "0b000000"}
+  - {nw: "00", nmode: "00000000", mode: "02000000", smin: "00000000", smax: "00000000", nsmin: "00000000", nsmax: "00000000"}
+  - {nw: "00", nmode: "01000000", mode: "02000000", smin: "00000000", smax: "00000000", nsmin: "00000000", nsmax: "00000000"}
+  - {nw: "00", nmode: "02000000", mode: "02000000", smin: "00000000", smax: "00000000", nsmin: "00000000", nsmax: "00000000"}
+  - {nw: "00", nmode: "05000000", mode: "02000000", smin: "00000000", smax: "00000000", nsmin: "00000000", nsmax: "00000000"}
+  - {nw: "00", nmode: "00000000", mode: "03000000", smin: "ffffffff", smax: "05000000", nsmin: "fdffffff", nsmax: "ffffff7f"}
+  - {nw: "00", nmode: "01000000", mode: "03000000", smin: "ffffffff", smax: "05000000", nsmin: "fdffffff", nsmax: "ffffff7f"}
+  - {nw: "00", nmode: "02000000", mode: "03000000", smin: "ffffffff", smax: "05000000", nsmin: "fdffffff", nsmax: "ffffff7f"}
+  - {nw: "00", nmode: "05000000", mode: "03000000", smin: "ffffffff", smax: "05000000", nsmin: "fdffffff", nsmax: "ffffff7f"}
+  - {nw: "00", nmode: "00000000", mode: "ffffffff", smin: "01000000", smax: "06000000", nsmin: "02000000", nsmax: "06000000"}
+  - {nw: "00", nmode: "01000000", mode: "ffffffff", smin: "01000000", smax: "06000000", nsmin: "02000000", nsmax: "06000000"}
+  - {nw: "00", nmode: "02000000", mode: "ffffffff", smin: "01000000", smax: "06000000", nsmin: "02000000", nsmax: "06000000"}
+  - {nw: "00", nmode: "05000000", mode: "ffffffff", smin: "01000000", smax: "06000000", nsmin: "02000000", nsmax: "06000000"}
+  - {nw: "01", nmode: "00000000", mode: "00000000", smin: "03000000", smax: "09000000", nsmin: "04000000", nsmax: "0b000000"}
+  - {nw: "01", nmode: "01000000", mode: "00000000", smin: "03000000", smax: "09000000", nsmin: "04000000", nsmax: "0b000000"}
+  - {nw: "01", nmode: "02000000", mode: "00000000", smin: "03000000", smax: "09000000", nsmin: "04000000", nsmax: "0b000000"}
+  - {nw: "01", nmode: "05000000", mode: "00000000", smin: "03000000", smax: "09000000", nsmin: "04000000", nsmax: "0b000000"}
+  - {nw: "01", nmode: "00000000", mode: "01000000", smin: "00000000", smax: "00000000", nsmin: "00000000", nsmax: "00000000"}
+  - {nw: "01", nmode: "01000000", mode: "01000000", smin: "00000000", smax: "00000000", nsmin: "00000000", nsmax: "00000000"}
+  - {nw: "01", nmode: "02000000", mode: "01000000", smin: "00000000", smax: "00000000", nsmin: "00000000", nsmax: "00000000"}
+  - {nw: "01", nmode: "05000000", mode: "01000000", smin: "00000000", smax: "00000000", nsmin: "00000000", nsmax: "00000000"}
+  - {nw: "01", nmode: "00000000", mode: "02000000", smin: "ffffffff", smax: "05000000", nsmin: "fdffffff", nsmax: "ffffff7f"}
+  - {nw: "01", nmode: "01000000", mode: "02000000", smin: "ffffffff", smax: "05000000", nsmin: "fdffffff", nsmax: "ffffff7f"}
+  - {nw: "01", nmode: "02000000", mode: "02000000", smin: "ffffffff", smax: "05000000", nsmin: "fdffffff", nsmax: "ffffff7f"}
+  - {nw: "01", nmode: "05000000", mode: "02000000", smin: "ffffffff", smax: "05000000", nsmin: "fdffffff", nsmax: "ffffff7f"}
+  - {nw: "01", nmode: "00000000", mode: "03000000", smin: "01000000", smax: "06000000", nsmin: "02000000", nsmax: "06000000"}
+  - {nw: "01", nmode: "01000000", mode: "03000000", smin: "01000000", smax: "06000000", nsmin: "02000000", nsmax: "06000000"}
+  - {nw: "01", nmode: "02000000", mode: "03000000", smin: "01000000", smax: "06000000", nsmin: "02000000", nsmax: "06000000"}
+  - {nw: "01", nmode: "05000000", mode: "03000000", smin: "01000000", smax: "06000000", nsmin: "02000000", nsmax: "06000000"}
+  - {nw: "01", nmode: "00000000", mode: "ffffffff", smin: "03000000", smax: "09000000", nsmin: "04000000", nsmax: "0b000000"}
+  - {nw: "01", nmode: "01000000", mode: "ffffffff", smin: "03000000", smax: "09000000", nsmin: "04000000", nsmax: "0b000000"}
+  - {nw: "01", nmode: "02000000", mode: "ffffffff", smin: "03000000", smax: "09000000", nsmin: "04000000", nsmax: "0b000000"}
+  - {nw: "01", nmode: "05000000", mode: "ffffffff", smin: "03000000", smax: "09000000", nsmin: "04000000", nsmax: "0b000000"}
