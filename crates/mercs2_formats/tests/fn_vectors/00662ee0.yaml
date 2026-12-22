@@ -1,0 +1,49 @@
+name: "0x662EE0 LightAnimation record loader: ten floats (MinFalloffScale .. MaxToMinPeriod), Loop (int) -> 44-byte record, 0x64A600 insert into 0x17BE4A0"
+function: 0x00662ee0
+convention: cdecl
+fpu_cw: 0x027F
+# As 0x65ECB0 (its comment describes the field table, stream, seek stub and the container-count tail), eleven non-enum fields: count 0..11, entry offsets 0.
+stubs:
+  - {name: seek, convention: thiscall, args: [{name: self}, {name: lo}, {name: hi}, {name: whence}], returns: 0}
+  - {name: insert, convention: stdcall, args: [{name: pool, reg: edi}, {name: entity}, {name: rec, bytes: 44}], returns: 0, at: 0x0064A600}
+args:
+  - {name: entity, kind: int}
+  - {name: g_stream, kind: global, address: 0x00EDC6D8, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: stream}]}
+  - {name: g_table, kind: global, address: 0x00EDC6DC, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: table}]}
+  - {name: g_count, kind: global, address: 0x00EDC6E0, size: 4, fields: [{name: n, offset: 0, kind: int, edges: bounded, min: 0, max: 11, default: 11}]}
+  - {name: g_base, kind: global, address: 0x00EDC6C8, size: 4}
+  - {name: g_off, kind: global, address: 0x00EDBABC, size: 4}
+  - {name: stream, kind: heap, size: 0x20, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vt},
+      {name: lo, offset: 0x10, kind: int, edges: bounded, min: 0, max: 0, default: 0},
+      {name: hi, offset: 0x14, kind: int, edges: bounded, min: 0, max: 0, default: 0},
+      {name: buf, offset: 0x18, kind: ptr, to: buf}]}
+  - {name: vt, kind: heap, size: 0x40, fields: [{name: seek, offset: 0x1C, kind: stub, to: seek}]}
+  - {name: buf, kind: heap, size: 44}
+  - {name: table, kind: heap, size: 0xB0, fields: [
+      {name: t0, offset: 0x00, kind: int, edges: bounded, min: 1, max: 7, default: 7},
+      {name: h0, offset: 0x04, kind: int, edges: bounded, min: 1700086803, max: 1700086803, default: 1700086803},
+      {name: t1, offset: 0x10, kind: int, edges: bounded, min: 1, max: 7, default: 7},
+      {name: h1, offset: 0x14, kind: int, edges: bounded, min: 465293901, max: 465293901, default: 465293901},
+      {name: t2, offset: 0x20, kind: int, edges: bounded, min: 1, max: 7, default: 7},
+      {name: h2, offset: 0x24, kind: int, edges: bounded, min: 659629634, max: 659629634, default: 659629634},
+      {name: t3, offset: 0x30, kind: int, edges: bounded, min: 1, max: 7, default: 7},
+      {name: h3, offset: 0x34, kind: int, edges: bounded, min: 1993208204, max: 1993208204, default: 1993208204},
+      {name: t4, offset: 0x40, kind: int, edges: bounded, min: 1, max: 7, default: 7},
+      {name: h4, offset: 0x44, kind: int, edges: bounded, min: 2015227788, max: 2015227788, default: 2015227788},
+      {name: t5, offset: 0x50, kind: int, edges: bounded, min: 1, max: 7, default: 7},
+      {name: h5, offset: 0x54, kind: int, edges: bounded, min: -1266180174, max: -1266180174, default: -1266180174},
+      {name: t6, offset: 0x60, kind: int, edges: bounded, min: 1, max: 7, default: 7},
+      {name: h6, offset: 0x64, kind: int, edges: bounded, min: -437019132, max: -437019132, default: -437019132},
+      {name: t7, offset: 0x70, kind: int, edges: bounded, min: 1, max: 7, default: 7},
+      {name: h7, offset: 0x74, kind: int, edges: bounded, min: -793160178, max: -793160178, default: -793160178},
+      {name: t8, offset: 0x80, kind: int, edges: bounded, min: 1, max: 7, default: 7},
+      {name: h8, offset: 0x84, kind: int, edges: bounded, min: -1970962347, max: -1970962347, default: -1970962347},
+      {name: t9, offset: 0x90, kind: int, edges: bounded, min: 1, max: 7, default: 7},
+      {name: h9, offset: 0x94, kind: int, edges: bounded, min: 689589717, max: 689589717, default: 689589717},
+      {name: t10, offset: 0xA0, kind: int, edges: bounded, min: 1, max: 7, default: 5},
+      {name: h10, offset: 0xA4, kind: int, edges: bounded, min: -1599160749, max: -1599160749, default: -1599160749}]}
+capture: [calls]
+cases:
+  - {}
+generate: {seed: 5, count: 80}
