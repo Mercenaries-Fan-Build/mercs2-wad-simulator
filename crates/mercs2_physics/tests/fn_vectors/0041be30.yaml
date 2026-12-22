@@ -1,0 +1,20 @@
+# 0x0041BE30 node local matrix, cdecl (ret 0): EAX = the node's rotation quaternion (+0x10 of the node), EDI = its
+# translation (+0x04, three floats), ESI = the out matrix (0x40 bytes). The listing (ghidra_disassemble, pc-v10): a
+# 0x14-byte temp on the stack; D3DXQuaternionNormalize (import thunk 0x96BC7C, stdcall(out = temp, in = EAX)) normalises
+# the quaternion into the temp; D3DXMatrixRotationQuaternion (thunk 0x96BC82, stdcall(out = ESI, in = temp)) writes the
+# rotation; then [esi+0x30], [esi+0x34], [esi+0x38] = the translation's three floats and [esi+0x3C] = 1.0 (xmm0 from
+# 0xB9B664). The captures: the out matrix only; eax ends as the matrix pointer (a harness address, not compared).
+function: 0x0041be30
+name: fn_0041be30
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+args:
+  - {name: quat, kind: in, size: 0x10, reg: eax}
+  - {name: translation, kind: in, size: 0xC, reg: edi}
+  - {name: matrix, kind: out, size: 0x40, reg: esi}
+capture: ["out:matrix"]
+cases:
+  - {}
+generate: {seed: 1, count: 60, edges: false}
