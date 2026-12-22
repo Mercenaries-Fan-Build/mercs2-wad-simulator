@@ -94,9 +94,12 @@ pub struct Actor {
     pub class: u32,
 }
 
-/// What `0x59BC30` posts through `0x4F10D0`: the words it writes (`+0x14`, `+0x18` and the bytes past `+0x2C` are left as they were).
+/// What `0x59BC30` posts through `0x4F10D0`: the words it writes (`+0x14`, `+0x18` and the bytes past `+0x2C` are left as they were,
+/// except bit 0 of the byte at `+0x2D`, which `0x59BD82` clears: `and byte [esp+0x55],0xFE`, and `0x4F10D9` tests first).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Post {
+    /// `+0x2D` bit 0: clear (`0x59BD82`).
+    pub at_2d_bit0: bool,
     /// `+0`: the actor.
     pub guid: u32,
     /// `+4`: [`GUNFIRE_POST_KIND`].
@@ -142,8 +145,19 @@ pub struct Reactor {
     pub clock: f32,
     /// `[0x1175E74]`: the cooldown's end ([`Reactor::alarm`]).
     pub cooldown: f32,
-    /// What `0x59BC30` posted, in order.
+    /// `[0xDFBD77]`: nonzero on a client; the root does nothing then (`0x59BE0C`, `jnz 0x59C414`).
+    pub client: bool,
+    /// Which `[unported]` sites have been logged (bit per site): each logs once.
+    pub logged: u32,
+}
+
+/// What one run of the root would hand to code that is not ported; the exe hands it on at once and keeps nothing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Reacted {
+    /// The posts through `0x4F10D0`, in order.
     pub posts: Vec<Post>,
+    /// `(attacker, struck)` of each time the attacker arm reaches `0x432740` (`0x59C08F`: `2.0 > amount`, the struck an actor).
+    pub attacker_arm: Vec<(u32, u32)>,
 }
 
 /// The squared distance in the ground plane (`0x59B3F0`, `0x59BC30`, `0x59B2A0`): `dx*dx + dz*dz` of the point minus the person.
@@ -262,8 +276,9 @@ impl Reactor {
     }
 
     /// `0x59BC30` (a weapon event): every actor within [`GUNFIRE_REACH_SQ`] of the weapon on the ground gets his "Flee" trigger, the
-    /// cooldown, and a post through `0x4F10D0` (not ported: logged, kept in [`Reactor::posts`]).
-    pub fn gunfire(&mut self, event: &WeaponEvent, positions: Positions) {
+    /// cooldown, and a post through `0x4F10D0` (not ported: logged once, the posts handed back).
+    pub fn gunfire(&mut self, event: &WeaponEvent, positions: Positions) -> Vec<Post> {
+        let mut posts = Vec::new();
         let weapon = positions(event.weapon).unwrap_or([0.0; 3]);
         for i in 0..self.actors.len() {
             let p = positions(self.actors[i].guid).unwrap_or([0.0; 3]);
@@ -275,9 +290,18 @@ impl Reactor {
                     }
                 }
                 self.cooldown = self.clock + COOLDOWN;
-                println!("[unported] 0x004F10D0 post of the gunfire message to 0x{guid:08X}");
-                self.posts.push(Post { guid, kind: GUNFIRE_POST_KIND, zero: [0; 4], value: GUNFIRE_POST_VALUE, one: 1, tail: [0; 2] });
+                self.unported_once(1, "[unported] 0x004F10D0 the AI post of the gunfire message");
+                posts.push(Post { at_2d_bit0: false, guid, kind: GUNFIRE_POST_KIND, zero: [0; 4], value: GUNFIRE_POST_VALUE, one: 1, tail: [0; 2] });
             }
+        }
+        posts
+    }
+
+    /// Logs `text` the first time site `bit` is reached.
+    fn unported_once(&mut self, bit: u32, text: &str) {
+        if self.logged & (1 << bit) == 0 {
+            self.logged |= 1 << bit;
+            println!("{text}");
         }
     }
 
@@ -305,40 +329,47 @@ impl Reactor {
     /// entity's position, to [`Reactor::flee_within`] with `force`). Logged and not run: `0x59BA60` for each hit, the struck actor's
     /// "FakeDead" arm (`0x5981A0`, and the attacker's object `0x432740` with the "RunInDir" / "Flee" orders it leads to), and the
     /// destroy messages' box (`0x649C00`, `0x431480`).
-    pub fn react(&mut self, drained: &Drained, positions: Positions) {
-        for _ in drained.hits {
-            println!("[unported] 0x0059BA60 the hit ring's radius pass");
+    pub fn react(&mut self, drained: &Drained, positions: Positions) -> Reacted {
+        let mut out = Reacted::default();
+        if self.client {
+            return out;
+        }
+        if !drained.hits.is_empty() {
+            self.unported_once(0, "[unported] 0x0059BA60 the hit ring's radius pass");
         }
         for e in drained.weapon {
             if e.hash == GUNFIRE_KINDS[0] || e.hash == GUNFIRE_KINDS[1] {
-                self.gunfire(e, positions);
+                let posts = self.gunfire(e, positions);
+                out.posts.extend(posts);
             }
         }
         for slot in drained.damage {
             let struck = u32::from_le_bytes([slot[0], slot[1], slot[2], slot[3]]);
             let amount = f32::from_le_bytes([slot[8], slot[9], slot[10], slot[11]]);
-            let mut gate = amount;
             if amount > BLOW_MIN {
                 let scaled = amount * BLOW_RADIUS_SCALE;
                 let radius = scaled.clamp(BLOW_RADIUS_MIN, BLOW_RADIUS_MAX);
                 let at = positions(struck).unwrap_or([0.0; 3]);
                 self.flee_within(at, radius, true, positions);
-                gate = f32::from_le_bytes([slot[0x14], slot[0x15], slot[0x16], slot[0x17]]);
             }
             if let Some(i) = self.find(struck) {
                 if self.actors[i].behaviours.of(pandemic_hash_m2("FakeDead")).is_some() {
-                    println!("[unported] 0x005981A0 the struck actor's FakeDead behaviour");
-                    gate = amount;
+                    self.unported_once(2, "[unported] 0x005981A0 the struck actor's FakeDead behaviour");
                 }
-                if SOFT_BLOW > gate {
-                    println!("[unported] 0x00432740 the attacker's object: the order to flee from a slow attacker is left out");
+                // `0x59C084..0x59C08F`: `comiss [0xDFD67C], amount; jbe skip`, the amount (`+8`) on both paths: the three pushes of
+                // `0x59B3F0` are still on the stack at the reload `0x59BFC1` (`movss xmm0,[esp+0xB4]`), removed at `0x59BFCA`.
+                if SOFT_BLOW > amount {
+                    let attacker = u32::from_le_bytes([slot[0x18], slot[0x19], slot[0x1A], slot[0x1B]]);
+                    out.attacker_arm.push((attacker, struck));
+                    self.unported_once(3, "[unported] 0x00432740 the attacker's object: the order to flee from a slow attacker is left out");
                 }
             }
         }
         for &(_, kind) in drained.destroyed {
             if kind == DESTROY_KINDS[0] || kind == DESTROY_KINDS[1] {
-                println!("[unported] 0x00431480 the destroyed object's box: the radius pass over it is left out");
+                self.unported_once(4, "[unported] 0x00431480 the destroyed object's box: the radius pass over it is left out");
             }
         }
+        out
     }
 }
