@@ -55,14 +55,20 @@ impl UnionFind {
         }
     }
 
-    /// `0x8966C0`: group ids in the order of each group's first member, and each group's size; then
-    /// `parent[i]` is node i's group.
-    fn groups(&mut self) -> Vec<i32> {
+    /// `0x896680`: every node that is not a root takes its root as its parent (pass 1 of `0x8966C0`); roots keep
+    /// their sizes.
+    fn flatten(&mut self) {
         for i in 0..self.parent.len() {
             if self.parent[i] >= 0 {
                 self.parent[i] = self.root(i) as i32;
             }
         }
+    }
+
+    /// `0x8966C0`: group ids in the order of each group's first member, and each group's size; then
+    /// `parent[i]` is node i's group.
+    fn groups(&mut self) -> Vec<i32> {
+        self.flatten();
         let mut sizes = Vec::new();
         for i in 0..self.parent.len() {
             if self.parent[i] < 0 {
@@ -389,5 +395,47 @@ mod fn_vectors {
             }
             assert_eq!(c.outputs[1][4 * n..], c.inputs[4][4 * n..], "case {} parent bytes past n unchanged", c.index);
         }
+    }
+}
+
+/// The exe's own bytes for `0x896680` (`UnionFind::flatten`), run by `mercs2_probe fn-vectors`.
+#[cfg(test)]
+mod fn_vectors_i2_physics_02a {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// The little-endian word at `off` of a captured buffer.
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// `0x896680`, thiscall, no stack argument: every node with a non-negative parent takes its root. Inputs: `[0]` the
+    /// object (`+4` = n), `[2]` the parent array. Captured: `[0]` the object after, `[1]` the parent array after. The
+    /// rows reach n = 0, roots, a node whose parent is a root, and chains up to 15 deep.
+    #[test]
+    fn fn_00896680_flatten() {
+        let text = include_str!("../../tests/fn_vectors/00896680.vec");
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00896680"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.cases.len(), 10, "the ten rows of the spec");
+        let (mut zero, mut chain) = (0, 0);
+        for c in &v.cases {
+            assert!(c.end == End::Returned, "case {} returned", c.index);
+            let n = word(&c.inputs[0], 4) as usize;
+            assert_eq!(c.outputs[0], c.inputs[0], "case {} this is not written", c.index);
+            let mut uf = UnionFind { parent: (0..n).map(|i| word(&c.inputs[2], 4 * i) as i32).collect() };
+            uf.flatten();
+            for (i, p) in uf.parent.iter().enumerate() {
+                assert_eq!(word(&c.outputs[1], 4 * i) as i32, *p, "case {} parent {i}", c.index);
+            }
+            assert_eq!(c.outputs[1][4 * n..], c.inputs[2][4 * n..], "case {} parent bytes past n unchanged", c.index);
+            zero += usize::from(n == 0);
+            chain += usize::from(n == 16);
+        }
+        assert!(zero > 0 && chain > 0, "rows reach n = 0 and a 15-deep chain");
     }
 }
