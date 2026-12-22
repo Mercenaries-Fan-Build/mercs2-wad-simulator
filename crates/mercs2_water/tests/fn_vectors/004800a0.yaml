@@ -1,0 +1,31 @@
+# 0x4800A0: one wave record (FUN_004800A0, pc-v10), called 20 times by FUN_00480AF0 (the table build).
+# Inputs: the record out (ESI, 0x14 bytes), the angle in xmm1, the length and the amplitude on the stack
+# (stdcall, RET 8). It writes kx, kz, inv_k, amplitude, omega to [esi+0..+0x10].
+#
+# Listing (checked by hand):
+#   idx = trunc((8192/2pi) * angle + 0.5)     ; [0xBEA9A8] = 8192, [0xD69AC0] = 2pi, [0xBBB99C] = 0.5
+#   kz  = (-0.0 - sine[(idx - 0x800) & 0x1FFF]) * k  ; k = [0xD6AD70] / length (2pi, the length on the stack)
+#   kx  = sine[idx & 0x1FFF] * k
+#   inv_k = 1.0 / k                              ; [0xB9B664] = 1.0
+#   omega = sqrt(inv_k * [0xBEAEE4]) * k          ; the sqrt is the helper 0x401740 (fsqrt in x87)
+#   [esi+0xC] = amplitude; [esi+0x10] = omega
+# The sine table (0xCF2900) and the constants are in the image's own bytes: the spec pokes nothing.
+#
+# Branches: no branch in the function (fn-spec: 40/40 instructions). The edges cover the index wrapping
+# (an angle far out of range gives 0x80000000 from cvttss2si, which `& 0x1FFF` takes), a zero length (k
+# infinite) and the negative amplitudes.
+#
+# x87: the sqrt and the two products are x87 operations; the main thread runs at 53 bits (FCW 0x027F),
+# the port's f64 path (waterline.rs:150).
+function: 0x004800A0
+name: wave record (FUN_004800A0)
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+args:
+  - {name: esi, kind: out, size: 0x14, reg: esi}
+  - {name: angle, kind: f32, reg: xmm1, min: -20, max: 20, default: 0.0}
+  - {name: length, kind: f32, default: 1.0}
+  - {name: amplitude, kind: f32, default: 0.0}
+capture: [eax, xmm0_lo32, "out:esi"]
+generate: {seed: 1, count: 200, edges: true}
