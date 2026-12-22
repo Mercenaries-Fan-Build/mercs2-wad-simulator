@@ -1,0 +1,29 @@
+# FUN_00869670 `luaH_free` with the dummy node vector: the table's +0x10 holds 0xB92294 (dummynode), so the node vector is not freed (`cmp edx,0xb92294` / `jz 0x8696a0`
+# at 0x869673): two calls only, the array (8 * sizearray bytes) and the table (0x20). Convention, stub and reads as in 00869670.yaml.
+function: 0x00869670
+name: fn_00869670_dummy
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: realloc
+    convention: cdecl
+    args: [{name: L}, {name: block}, {name: osize}, {name: nsize}, {name: file}, {name: line}]
+    returns: 0
+    at: 0x0086d390
+args:
+  - {name: L, kind: int, reg: edi, default: "0x1234", edges: none}
+  - name: tab
+    kind: in
+    reg: esi
+    size: 0x40
+    fields:
+      - {name: lsize, offset: 7, kind: u8, default: 0, edges: none}
+      - {name: arr, offset: 0xc, kind: ptr, to: arr}
+      - {name: node, offset: 0x10, kind: int, default: "0xb92294", edges: none}
+      - {name: sizearray, offset: 0x1c, kind: int, default: 0, edges: none}
+  - {name: arr, kind: in, size: 0x20}
+capture: [calls]
+cases:
+  - {tab: {sizearray: 0}}
+  - {tab: {sizearray: 3}}
+  - {tab: {sizearray: 100}}
