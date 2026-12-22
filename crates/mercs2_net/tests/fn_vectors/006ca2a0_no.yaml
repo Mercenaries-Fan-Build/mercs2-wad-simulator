@@ -1,0 +1,42 @@
+name: network manager lobby flag sync, 0x6CA2A0, the SDK slot answers 0 (Session::lobby_flag_sync)
+function: 0x006ca2a0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = manager + 0x14 (this), one stack word `p` = a pointer to a record whose first dword is `first` (ret 4), [0xDFBD74] byte,
+#   [0x17C0BC8] dword == 1, +0x158 byte, the transport pointer +0x144, [transport+9] byte, [[transport+0x3C]+0x24] == 2.
+# When all hold: edi = [p]; when [[transport+0x3C]+8] != 0 (and the state is 2, which the guard holds): 0x96DAC0 (no argument) answers
+#   an object, here the constant 0x14D8100 (an image address holding the vtable pointer 0x14D8200), the vtable slot +0x40 is
+#   called with ecx = the object (a recording stub) and answers 0 in this file (1 in 006ca2a0_yes.yaml); on a non-zero answer
+#   0x846D00 is called with (edi, 1) (stdcall, two words). The byte this+0xF111 (manager +0xF125) = 1 at the end.
+# Branches: the six guards, [inner+8] 0 and not, the slot's answer.
+stubs:
+  - {name: sdk, convention: cdecl, args: [], returns: 0x014D8100, at: 0x0096DAC0}
+  - {name: slot, convention: cdecl, args: [{name: o, reg: ecx}], returns: 0}
+  - {name: fwd, convention: stdcall, args: [{name: first}, {name: one}], returns: 0, at: 0x00846D00}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF23C, max: 0x014CF23C, default: 0x014CF23C}
+  - {name: p, kind: in, size: 0x10, fields: [{name: first, offset: 0, kind: int}]}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: up, offset: 9, kind: u8, min: 0, max: 2, edges: bounded, default: 1}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: rdy, offset: 8, kind: u8, min: 0, max: 2, edges: bounded, default: 1}, {name: state, offset: 0x24, kind: int, min: 0, max: 4, edges: bounded, default: 2}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 2, edges: bounded, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_flag, kind: global, address: 0x017C0BC0, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: trn}]}
+  - {name: g_m, kind: global, address: 0x014CF380, size: 0x60, fill: 0xAA, fields: [{name: en, offset: 0, kind: u8, min: 0, max: 1, edges: bounded, default: 1}]}
+  - {name: g_m2, kind: global, address: 0x014CF3E0, size: 0x10, fill: 0xAA}
+  - {name: g_f125, kind: global, address: 0x014DE34D, size: 1, fill: 0xAA}
+  - {name: g_obj, kind: global, address: 0x014D8100, size: 0x10, fields: [{name: vt, offset: 0, kind: int, edges: bounded, min: 0x014D8200, max: 0x014D8200, default: 0x014D8200}]}
+  - {name: g_vt, kind: global, address: 0x014D8200, size: 0x50, fields: [{name: s40, offset: 0x40, kind: stub, to: slot}]}
+capture: ["mem:0x014CF380:0x60", "mem:0x014DE34D:1", calls]
+cases:
+  - {}
+  - {g_net: {v: 0}}
+  - {g_mode: {v: 0}}
+  - {g_m: {en: 0}}
+  - {trn: null}
+  - {trn: {up: 0}}
+  - {stt: {state: 3}}
+  - {stt: {rdy: 0}}
+  - {p: {first: 0x12345678}}
+generate: {seed: 527, count: 30, edges: true}
