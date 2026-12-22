@@ -135,6 +135,19 @@ fn slot(id: Option<i64>) -> u64 {
     id.and_then(|v| u64::try_from(v).ok()).unwrap_or(u64::MAX)
 }
 
+/// The widget id the id reader `0x005A0000` takes from argument 1: a handle (the port's ids are numbers), else none.
+fn widget_id_arg(args: &MultiValue) -> Option<u64> {
+    match (!args.is_empty()).then(|| args.get(0)) {
+        Some(Value::Number(n)) if n >= 0.0 => Some(n as u64),
+        _ => None,
+    }
+}
+
+/// Argument `index` (0-based) as the number reader `0x0059F780` reads it; `None` for an absent or unread argument.
+fn args_number(args: &MultiValue, index: usize) -> Option<f32> {
+    (args.len() > index).then(|| args.get(index)).and_then(|v| number_arg(&v))
+}
+
 /// The failure return of the `_GuiInternal` binders: one nil (`0x0085D5D0`, `[top+4] = 0`, `top += 8`, return 1;
 /// or `0x004B2A50`).
 fn one_nil() -> MultiValue {
@@ -816,8 +829,8 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     macro_rules! wget {
         ($name:literal, |$wd:ident| $body:expr) => {{
             let hh = host.clone();
-            b.real($name, lua.create_function(move |lua, wid: Option<i64>| {
-                let found = hh.borrow().hud_ref().and_then(|t| t.get(slot(wid))).and_then(|$wd| $body);
+            b.real($name, lua.create_function(move |lua, args: MultiValue| {
+                let found = widget_id_arg(&args).and_then(|id| hh.borrow().hud_ref().and_then(|t| t.get(id)).and_then(|$wd| $body));
                 match found {
                     Some(v) => v.into_lua_multi(lua),
                     None => Ok(MultiValue::from_vec(vec![Value::Nil])),
@@ -1124,9 +1137,18 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(())
     })?)?;
     let hh = host.clone();
-    b.real("SetImageTextureCoordinates", lua.create_function(move |_, (wid, u0, v0, u1, v1): (i64, f32, f32, f32, f32)| {
-        if let Some(t) = hh.borrow_mut().hud() { if let Some(w) = t.get_mut(wid as u64) { if let Some(i) = w.image.as_mut() { i.tex_coords = [u0, v0, u1, v1]; } } }
-        Ok(())
+    // `0x005B7420`: the widget id (`0x005A0000`), then up to four numbers (reader `0x0059F780`) that replace the Image's
+    // coordinates `+0x140..+0x14C` one by one; an argument that is not read keeps that coordinate. An absent id, an
+    // unknown id or a widget that is not an Image answers one nil; a store answers nothing.
+    b.real("SetImageTextureCoordinates", lua.create_function(move |_, args: MultiValue| {
+        let mut host = hh.borrow_mut();
+        let Some(i) = widget_id_arg(&args).and_then(|id| host.hud().and_then(|t| t.get_mut(id))).and_then(|w| w.image.as_mut()) else { return Ok(one_nil()) };
+        for (n, c) in i.tex_coords.iter_mut().enumerate() {
+            if let Some(v) = args_number(&args, n + 1) {
+                *c = v;
+            }
+        }
+        Ok(MultiValue::new())
     })?)?;
 
     // --- text widget ---
@@ -1159,7 +1181,23 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         }
         Ok(MultiValue::new())
     })?)?;
-    wset!("SetTextScale", f32, |w, v| { if let Some(x) = w.text.as_mut() { x.scale = v; } });
+    // `0x005B85F0`: a Text widget (`[widget+0x10] == 2`) and a number (reader `0x0059F780`, argument 2) go to the Text
+    // class's scale setter `0x00622D00`: it stores the number at `+0x144` unless it compares equal to the stored one
+    // (so a `-0` over a `0` is not stored; a NaN is), and, when `+0x130 != 0`, flags `+0x13E` and runs the re-layout
+    // `0x00627C90` once (`+0x13F`). The port keeps no object behind `+0x130` or the flags `+0x13E`/`+0x13F`: the
+    // re-layout is not done, and a store logs it. An absent id, an unknown id, another type or an unread number answers
+    // one nil; a store answers nothing.
+    let hh = host.clone();
+    b.real("SetTextScale", lua.create_function(move |_, args: MultiValue| {
+        let mut host = hh.borrow_mut();
+        let Some(x) = widget_id_arg(&args).and_then(|id| host.hud().and_then(|t| t.get_mut(id))).and_then(|w| w.text.as_mut()) else { return Ok(one_nil()) };
+        let Some(scale) = args_number(&args, 1) else { return Ok(one_nil()) };
+        if scale != x.scale {
+            x.scale = scale;
+            println!("[unported] 0x00627C90 the text re-layout after SetTextScale: the port has no state for +0x130 / +0x13F");
+        }
+        Ok(MultiValue::new())
+    })?)?;
 
     // --- sprite widget ---
     wset!("SetSpriteTexture", String, |w, v| { if let Some(s) = w.sprite.as_mut() { s.texture = v; } });
@@ -1352,7 +1390,17 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         }
         Ok(MultiValue::new())
     })?)?;
-    wset!("SetFlashPlaySpeed", f32, |w, v| { if let Some(f) = w.flash.as_mut() { f.play_speed = v; } });
+    // `0x005BA850`: a Flash widget (`[widget+0x10] == 6`) and a number (reader `0x0059F780`, argument 2) store the
+    // number at `+0x1D0` and answer nothing; an absent id, an unknown id, another widget type or an unread number
+    // answers one nil.
+    let hh = host.clone();
+    b.real("SetFlashPlaySpeed", lua.create_function(move |_, args: MultiValue| {
+        let mut host = hh.borrow_mut();
+        let Some(f) = widget_id_arg(&args).and_then(|id| host.hud().and_then(|t| t.get_mut(id))).and_then(|w| w.flash.as_mut()) else { return Ok(one_nil()) };
+        let Some(speed) = args_number(&args, 1) else { return Ok(one_nil()) };
+        f.play_speed = speed;
+        Ok(MultiValue::new())
+    })?)?;
     wset!("PlayFlash", Option<bool>, |w, _v| { if let Some(f) = w.flash.as_mut() { f.playing = true; } });
     wset!("PauseFlash", Option<bool>, |w, _v| { if let Some(f) = w.flash.as_mut() { f.playing = false; } });
     let hh = host.clone();
