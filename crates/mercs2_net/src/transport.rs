@@ -24,6 +24,10 @@ pub struct Slot {
     /// Slot `+0x71`, transport `+0x81` for slot 0: `0x843200` clears it, `0x8424B0` sets it to 1; `0x842C80` counts
     /// the slots that have it set and `0x842410` answers it.
     pub open: u8,
+    /// Slot `+0x5C`, transport `+0x6C` for slot 0: `0x8424B0` sets it to 3; `0x842430` answers 1 for any value but 0 and 3.
+    pub state: u32,
+    /// Slot `+0x60`, transport `+0x70` for slot 0: `0x8424B0` sets it to 0; `0x842430` maps 1 to 3 and 2 to 4.
+    pub substate: u32,
 }
 
 /// The transport object's slot table: the slot count at `+0x7410` is `slots.len()`.
@@ -47,6 +51,28 @@ impl Transport {
             .iter()
             .position(|s| s.open == 0 && s.taken != 0)
             .map_or(0xFFFF_FFFF, |i| i as u32)
+    }
+
+    /// `0x842430` (thiscall, `ret 4`): the status of slot `index`. `ready()` stands for the virtual call `[[this]+4]`
+    /// and `busy(index)` for `[[this]+8]`; the answers are 0 when `ready` is false, 2 when `busy` is true, 1 when the
+    /// slot's `state` is neither 0 nor 3, else 3 or 4 for `substate` 1 or 2, else 0. A slot past the table reads as
+    /// all zeros here (the exe reads whatever lies there).
+    pub fn slot_status(&self, index: u32, ready: impl FnOnce() -> bool, busy: impl FnOnce(u32) -> bool) -> u32 {
+        if !ready() {
+            return 0;
+        }
+        if busy(index) {
+            return 2;
+        }
+        let slot = self.slots.get(index as usize).copied().unwrap_or_default();
+        if slot.state != 3 && slot.state != 0 {
+            return 1;
+        }
+        match slot.substate {
+            1 => 3,
+            2 => 4,
+            _ => 0,
+        }
     }
 
     /// `0x842C80` (`ecx` = the transport): how many slots have `open` set.
