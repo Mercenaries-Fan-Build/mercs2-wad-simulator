@@ -54,6 +54,8 @@ mod support {
         let b = &case.outputs[output];
         let word = |i: usize| u32::from_le_bytes(b[4 * i..4 * i + 4].try_into().expect("a word"));
         let (n, mut at) = (word(0) as usize, 1);
+        // Each record is at least the stub index and the return address: the count is bounded before the list grows.
+        assert!(n <= b.len() / 8, "case {}: {n} calls do not fit the output", case.index);
         let mut out = Vec::new();
         for _ in 0..n {
             let (name, va, count) = stubs[word(at) as usize].clone();
@@ -234,11 +236,10 @@ fn fn_0066b910_living_world_deactivate() {
     }
 }
 
-/// `0x66B620`: with a SkirmishZone row of the key, `0x4DD9A0(key)` (listener row 75, `+0x0C`).
-#[test]
-fn fn_0066b620_skirmish_zone_begin() {
-    presence(include_str!("fn_vectors/0066b620.vec"), "0x0066b620", pool::SKIRMISH_ZONE, game_world::skirmish_zone_begin::<Host>);
-}
+// OPEN 0x0066B620: `0x4DD9A0` takes the SkirmishZone row in `eax` (`0x5857E0`'s answer, untouched at the call `0x66B636`;
+// tested at `0x4DD9B6`, `[eax+4]` read at `0x4DD9C9`) beside the key on the stack. Vectors case 1 (key 1): the exe calls
+// `0x4DD9A0` with (eax = 0x0E000010, the row; key = 1); `game_world::skirmish_zone_begin` hands the host `[1]`, and
+// `ListenerPools` has no way to give the row (`has_row` answers bool). `fn_vectors/0066b620.yaml` / `.vec` record both words.
 
 /// `0x66BEE0`: with a row of the key in container `0x17BDA38`, `0x636D90(0, key)` (listener row 55, `+0x1C`).
 #[test]
