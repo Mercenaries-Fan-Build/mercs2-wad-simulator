@@ -286,12 +286,12 @@ pub(crate) fn with_motions<R>(entities: &mut Entities, handles: &[usize], f: imp
 mod tests {
     use super::*;
 
-    /// The order `FUN_00909B50` leaves, for every fill of dst's last sector: dst, then the entries
-    /// taken from src's end (newest first) until that sector is full, then the rest of src. No
-    /// capture holds a track before and after a merge: this is the listing's rule on synthetic tracks,
-    /// with no retail gate.
+    /// `0x909B50` against [`merge_tracks`] on the exe's bytes (23 rows): the entries of dst after the merge, the sector
+    /// count and the bytes used of dst, src left empty (`0x200`, no sector), and the pool frees (`0x88CBD0`, size `0x200`, tag
+    /// `0x27`, the stub's recorded calls) of the src sectors the moves empty, last sector first. The array shrink `0x88CFC0` and
+    /// the array growth of `0x90A930` (arrays whose capacity word has bit 31 clear) are not run: the spec's arrays are not owned.
     #[test]
-    fn fn_00909b50_merge_tracks_matches_the_exe_on_tracks_whose_sectors_stay() {
+    fn fn_00909b50_merge_tracks_matches_the_exe() {
         use mercs2_formats::fn_vectors::{End, Vectors};
         let text = include_str!("../../tests/fn_vectors/00909b50.vec");
         let v = Vectors::parse(text).expect("vectors file parses");
@@ -307,7 +307,7 @@ mod tests {
             }
             out
         };
-        let (mut moved_rows, mut appended_rows) = (0, 0);
+        let (mut moved_rows, mut appended_rows, mut freed_rows) = (0, 0, 0);
         for (i, c) in v.cases.iter().enumerate() {
             assert_eq!(c.end, End::Returned, "row {i} returned");
             let (dst, src, darr, sarr) = (&c.inputs[0], &c.inputs[1], &c.inputs[2], &c.inputs[3]);
@@ -328,13 +328,29 @@ mod tests {
                 &c.outputs[out][..]
             }).collect();
             assert_eq!(d, ids(&sectors, word(dst_after, 0)), "row {i}: dst's entries after the merge");
-            assert!(s.is_empty() && word(&c.outputs[1], 8) == 0 || ns == 0, "row {i}: src is empty after the merge");
+            assert!(s.is_empty(), "row {i}: the port leaves src empty");
+            assert_eq!((word(&c.outputs[1], 8), word(&c.outputs[1], 0)), (0, 0x200), "row {i}: the exe leaves src with no sector and 0x200 bytes used");
+            let tail = d.len() % ENTRIES_PER_SECTOR;
+            assert_eq!((n_after, word(dst_after, 0)), (d.len().div_ceil(ENTRIES_PER_SECTOR), if tail == 0 { 0x200 } else { 0x80 * tail as u32 }), "row {i}: dst's sector count and bytes used");
+            // The sectors the moves empty: the entries come off src's end, its last sector holds `used / 0x80` of them, every other four.
+            let moved = if d_before % ENTRIES_PER_SECTOR == 0 { 0 } else { (ENTRIES_PER_SECTOR - d_before % ENTRIES_PER_SECTOR).min(s_before) };
+            let last = (word(src, 0) / 0x80) as usize;
+            let emptied = if ns == 0 || moved < last { 0 } else { 1 + (moved - last) / ENTRIES_PER_SECTOR };
+            let calls = &c.outputs[8];
+            assert_eq!(word(calls, 0) as usize, emptied, "row {i}: the exe's pool frees");
+            for j in 0..emptied {
+                let rec = 4 + 24 * j;
+                assert_eq!((word(calls, rec + 12), word(calls, rec + 16), word(calls, rec + 20)), (word(sarr, 4 * (ns - 1 - j)), 0x200, 0x27), "row {i}: free {j}: the sector, its size and the tag");
+            }
             moved_rows += (d_before > 0 && s_before > 0 && d_before % ENTRIES_PER_SECTOR != 0) as i32;
             appended_rows += (ns > 1) as i32;
+            freed_rows += (emptied > 0) as i32;
         }
-        assert!(moved_rows > 5 && appended_rows > 3, "{moved_rows} rows moved entries, {appended_rows} appended whole sectors");
+        assert!(moved_rows > 5 && appended_rows > 3 && freed_rows >= 8, "{moved_rows} rows moved entries, {appended_rows} appended whole sectors, {freed_rows} freed a sector");
     }
 
+    /// The order `FUN_00909B50` leaves, for every fill of dst's last sector: dst, then the entries
+    /// taken from src's end (newest first) until that sector is full, then the rest of src.
     #[test]
     fn the_track_merge_fills_the_last_sector_from_the_end_of_src() {
         let run = |n_dst: usize, n_src: usize| {
