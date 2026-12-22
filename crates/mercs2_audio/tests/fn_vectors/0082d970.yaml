@@ -1,0 +1,125 @@
+name: what a music transition reads before it changes a deck, 0x82D970 (FUN_0082d970, decks::Decks::transition_plan)
+function: 0x0082d970
+convention: stdcall
+pops: 0x1c
+fpu_cw: 0x027F
+# Registers: esi = the leaving deck (+0 its cue handle, +4 its cue hash). Seven stack words (`ret 0x1c`), arg1 nearest the return address:
+#   arg1 = the deck machine (its +0x54 is the marker-table holder `edi`, the table pointer is at +0x58), arg2 = the incoming cue hash,
+#   arg3 = the at-once flag (only its low byte `bl` is read), arg4 and arg5 = out floats (the two fade values), arg6 = out float (the
+#   exit position), arg7 = out float (the entry position). The arg3 and arg6 stack slots are also used as scratch words.
+# Globals: [0x011763FC] (the Pal machine; 0x82EAC0 walks its list at +0x50 for the instance whose +0x14C is the deck's handle), the
+#   Pal generator state [0x00DFCD1C] (0x82E140 advances it twice when the cue has entry positions), and the constants [0x00B9B700] and
+#   [0x00B9854C] (the fade values with no record).
+# Does, in order: position = 0x82EAC0(handle) (0 when no instance holds the handle; else the float the vtable slot +0x84 of the
+#   instance's +0x10 -> +0x30 object returns, here the exe's own accessor 0x006E72F0 `fld [ecx+8]`); *arg6 = 0; AL = 0x82DF90(holder,
+#   old cue, position -> exit); *arg6 = position when bl != 0 or AL == 0; AL = 0x82E140(holder, new cue -> entry); *arg7 = 0 when AL == 0;
+#   record = 0x82DE20(holder, old cue, new cue); with no record *arg4 = *arg5 = [0x00B9854C] when bl != 0 else [0x00B9B700].
+# Stub: 0x82DE20 (the MusicTransitions lookup) returns 0, so the fade rows are the constants; the record path is not run.
+# Branches: at-once set (cases with arg3 = 1 or 0x100... see the cases) / not set; marker span found / not found; entry found / none;
+#   instance found / not found; deck handle -1.
+stubs:
+  - {name: trans, at: 0x0082DE20, convention: stdcall, args: [{name: holder, reg: eax}, {name: oldcue}, {name: newcue}, {name: s6}, {name: s3}], returns: 0}
+args:
+  - {name: deck, kind: in, size: 0x10, reg: esi, fields: [{name: handle, offset: 0, kind: int, min: 0x1234, max: 0x1235, edges: bounded, default: 0x1234}, {name: cue, offset: 4, kind: int, min: 0xA1, max: 0xA3, edges: bounded, default: 0xA1}]}
+  - {name: m, kind: in, size: 0x60, fields: [{name: tblp, offset: 0x58, kind: ptr, to: tbl}]}
+  - {name: cue, kind: int, min: 0xA1, max: 0xA4, edges: bounded, default: 0xA2}
+  - {name: at_once, kind: int, min: 0, max: 1, edges: bounded, default: 0}
+  - {name: fa, kind: out, size: 4, fill: 0xCD}
+  - {name: fb, kind: out, size: 4, fill: 0xCD}
+  - {name: exit, kind: out, size: 4, fill: 0xCD}
+  - {name: entry, kind: out, size: 4, fill: 0xCD}
+  - name: tbl
+    kind: heap
+    size: 0x200
+    fields:
+      - {name: n, offset: 0x04, kind: int, min: 0, max: 3, edges: bounded, default: 3}
+      - {name: base, offset: 0x08, kind: int, min: 0x40, max: 0x40, edges: none, default: 0x40}
+      - {name: offs, offset: 0x0C, kind: int, min: 0x10, max: 0x10, edges: none, default: 0x10}
+      - {name: o0, offset: 0x10, kind: int, min: 0, max: 0, edges: none, default: 0}
+      - {name: o1, offset: 0x14, kind: int, min: 0x80, max: 0x80, edges: none, default: 0x80}
+      - {name: o2, offset: 0x18, kind: int, min: 0x100, max: 0x100, edges: none, default: 0x100}
+      - {name: h0, offset: 0x40, kind: int, min: 0xA1, max: 0xA3, edges: bounded, default: 0xA1}
+      - {name: ec0, offset: 0x44, kind: int, min: 0, max: 2, edges: bounded, default: 2}
+      - {name: xc0, offset: 0x48, kind: int, min: 0, max: 4, edges: bounded, default: 4}
+      - {name: l0, offset: 0x4C, kind: int, min: 0x14, max: 0x14, edges: none, default: 0x14}
+      - {name: xo0, offset: 0x50, kind: int, min: 0x30, max: 0x30, edges: none, default: 0x30}
+      - {name: e00, offset: 0x5C, kind: f32, min: 0, max: 10, default: 2.5}
+      - {name: e01, offset: 0x68, kind: f32, min: 0, max: 10, default: 6.5}
+      - {name: x00, offset: 0x78, kind: f32, min: 0, max: 10, default: 1.0}
+      - {name: x01, offset: 0x84, kind: f32, min: 0, max: 10, default: 3.0}
+      - {name: x02, offset: 0x90, kind: f32, min: 0, max: 10, default: 5.0}
+      - {name: x03, offset: 0x9C, kind: f32, min: 0, max: 10, default: 7.0}
+      - {name: h1, offset: 0xC0, kind: int, min: 0xA1, max: 0xA3, edges: bounded, default: 0xA2}
+      - {name: ec1, offset: 0xC4, kind: int, min: 0, max: 2, edges: bounded, default: 1}
+      - {name: xc1, offset: 0xC8, kind: int, min: 0, max: 4, edges: bounded, default: 3}
+      - {name: l1, offset: 0xCC, kind: int, min: 0x14, max: 0x14, edges: none, default: 0x14}
+      - {name: xo1, offset: 0xD0, kind: int, min: 0x30, max: 0x30, edges: none, default: 0x30}
+      - {name: e10, offset: 0xDC, kind: f32, min: 0, max: 10, default: 4.5}
+      - {name: e11, offset: 0xE8, kind: f32, min: 0, max: 10, default: 8.5}
+      - {name: x10, offset: 0xF8, kind: f32, min: 0, max: 10, default: 0.0}
+      - {name: x11, offset: 0x104, kind: f32, min: 0, max: 10, default: 2.0}
+      - {name: x12, offset: 0x110, kind: f32, min: 0, max: 10, default: 9.0}
+      - {name: x13, offset: 0x11C, kind: f32, min: 0, max: 10, default: 9.5}
+      - {name: h2, offset: 0x140, kind: int, min: 0xA1, max: 0xA3, edges: bounded, default: 0xA3}
+      - {name: ec2, offset: 0x144, kind: int, min: 0, max: 2, edges: bounded, default: 0}
+      - {name: xc2, offset: 0x148, kind: int, min: 0, max: 4, edges: bounded, default: 2}
+      - {name: l2, offset: 0x14C, kind: int, min: 0x14, max: 0x14, edges: none, default: 0x14}
+      - {name: xo2, offset: 0x150, kind: int, min: 0x30, max: 0x30, edges: none, default: 0x30}
+      - {name: e20, offset: 0x15C, kind: f32, min: 0, max: 10, default: 1.5}
+      - {name: e21, offset: 0x168, kind: f32, min: 0, max: 10, default: 3.5}
+      - {name: x20, offset: 0x178, kind: f32, min: 0, max: 10, default: 4.0}
+      - {name: x21, offset: 0x184, kind: f32, min: 0, max: 10, default: 6.0}
+      - {name: x22, offset: 0x190, kind: f32, min: 0, max: 10, default: 8.0}
+      - {name: x23, offset: 0x19C, kind: f32, min: 0, max: 10, default: 9.0}
+  - {name: palm, kind: heap, size: 0x60, fields: [{name: list, offset: 0x50, kind: ptr, to: node1}]}
+  - {name: node1, kind: heap, size: 0x10, fields: [{name: next, offset: 0, kind: ptr, to: node2}, {name: item, offset: 8, kind: ptr, to: inst}]}
+  - {name: node2, kind: heap, size: 0x10, fields: [{name: item, offset: 8, kind: int, min: 0, max: 0, edges: none, default: 0}]}
+  - {name: inst, kind: heap, size: 0x170, fields: [{name: a, offset: 0x10, kind: ptr, to: pa}, {name: h, offset: 0x14C, kind: int, min: 0x1234, max: 0x1235, edges: bounded, default: 0x1234}]}
+  - {name: pa, kind: heap, size: 0x40, fields: [{name: b, offset: 0x30, kind: ptr, to: pb}]}
+  - {name: pb, kind: heap, size: 0x20, fields: [{name: vtp, offset: 0, kind: ptr, to: vt}, {name: pos, offset: 8, kind: f32, min: 0, max: 10, default: 4.0}]}
+  - {name: vt, kind: heap, size: 0x90, fields: [{name: slot, offset: 0x84, kind: int, min: 0x006E72F0, max: 0x006E72F0, edges: none, default: 0x006E72F0}]}
+  - {name: palm_ptr, kind: global, address: 0x011763FC, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: palm}]}
+  - {name: rng, kind: global, address: 0x00DFCD1C, size: 4, fields: [{name: s, offset: 0, kind: int, default: 0x12345678}]}
+capture: ["out:fa", "out:fb", "out:exit", "out:entry", "mem:0x00DFCD1C:4"]
+cases:
+  # position 4.0 lies in the span (3, 5) of cue 0xA1's exits: not at once -> exit 5.0; entry of cue 0xA2 (record 1, one entry 4.5)
+  - {deck: {cue: 0xA1}, cue: 0xA2, at_once: 0}
+  # at once: exit = position 4.0
+  - {deck: {cue: 0xA1}, cue: 0xA2, at_once: 1}
+  # only the low byte of arg3 counts: 0x100 is not at once
+  - {deck: {cue: 0xA1}, cue: 0xA2, at_once: 0x100}
+  - {deck: {cue: 0xA1}, cue: 0xA2, at_once: 0x101}
+  # old cue with no record (0xA4 is in none): AL = 0, exit = position
+  - {deck: {cue: 0xA4}, cue: 0xA2, at_once: 0}
+  # new cue with no record: entry 0
+  - {deck: {cue: 0xA1}, cue: 0xA4, at_once: 0}
+  # new cue with a record and no entries (record 2 has none): entry 0
+  - {deck: {cue: 0xA1}, cue: 0xA3, at_once: 0}
+  # new cue 0xA1: two entries drawn by the generator
+  - {deck: {cue: 0xA2}, cue: 0xA1, at_once: 0}
+  # position outside every span of the old cue: AL = 0
+  - {deck: {cue: 0xA1}, cue: 0xA1, at_once: 0, pb: {pos: 9.5}}
+  # position exactly on a span end and a span start
+  - {deck: {cue: 0xA1}, cue: 0xA1, at_once: 0, pb: {pos: 3.0}}
+  - {deck: {cue: 0xA1}, cue: 0xA1, at_once: 0, pb: {pos: 5.0}}
+  # position 0 with a zero first exit time (record 1's span (0, 2))
+  - {deck: {cue: 0xA2}, cue: 0xA1, at_once: 0, pb: {pos: 0.0}}
+  # the deck's handle is -1: no instance, position 0
+  - {deck: {handle: "0xFFFFFFFF", cue: 0xA1}, cue: 0xA2, at_once: 0}
+  # the deck's handle is not the instance's: position 0
+  - {deck: {handle: 0x1235, cue: 0xA2}, cue: 0xA2, at_once: 0}
+  # no records at all
+  - {deck: {cue: 0xA1}, cue: 0xA2, at_once: 0, tbl: {n: 0}}
+  # exits counts 0 and 1 (no span)
+  - {deck: {cue: 0xA1}, cue: 0xA2, at_once: 0, tbl: {xc0: 0}}
+  - {deck: {cue: 0xA1}, cue: 0xA2, at_once: 0, tbl: {xc0: 1}}
+  # a repeated hash: the first record with the cue wins for the entry; both records are searched for a span
+  - {deck: {cue: 0xA2}, cue: 0xA2, at_once: 0, tbl: {h0: 0xA2}}
+  - {deck: {cue: 0xA2}, cue: 0xA2, at_once: 0, tbl: {h0: 0xA2, xc1: 0}, pb: {pos: 3.0}}
+  # NaN and infinite positions
+  - {deck: {cue: 0xA1}, cue: 0xA2, at_once: 0, pb: {pos: "nan"}}
+  - {deck: {cue: 0xA1}, cue: 0xA2, at_once: 1, pb: {pos: "inf"}}
+  - {deck: {cue: 0xA1}, cue: 0xA2, at_once: 0, pb: {pos: "-inf"}}
+  - {deck: {cue: 0xA1}, cue: 0xA2, at_once: 0, pb: {pos: "0x7FA00001"}}
+  - {deck: {cue: 0xA1}, cue: 0xA2, at_once: 0, pb: {pos: "-0"}}
+generate: {seed: 17, count: 150, edges: true}
