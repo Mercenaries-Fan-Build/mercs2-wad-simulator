@@ -1,0 +1,23 @@
+# 0x9EF750 (FUN_009ef750, FootIkSetup::exe_default), 0x9EF750..0x9EF838, 0xE9 bytes, plain `ret`.
+# Convention: thiscall, ECX = the record (0x78 bytes written), no stack argument, pops 0; eax = ecx on return (mov eax,ecx).
+# Reads: no argument memory. Globals (f32 / dwords, read with ghidra_read_bytes from the image and poked below):
+#   [0xB132F0..0xB132FC] = four dwords, all 0 (the four lanes of the three vectors, 0x9EF769..0x9EF7F0);
+#   [0xB6B2BC] = 0x3F333333 (0.7), [0xB6B2B8] = 0xBDCCCCCD (-0.1), [0xB12A50] = 0xBF800000 (-1.0),
+#   [0xB1499C] = 0x3F000000 (0.5), [0xB57FD8] = 0x3F4CCCCD (0.8); 0.0 (fldz) and 1.0 (fld1).
+#   The globals are constants of the image's data section; nothing in the exe writes them (xrefs: reads only).
+# Writes (the words the test compares): +0 dword 0; +4, +6, +8 words 0xFFFF; +0x10..+0x4C sixteen dwords from the four globals
+#   at 0xB132F0 (four vectors); +0x50, +0x54, +0x58 floats 0.0; +0x5C [0xB6B2BC]; +0x60 [0xB6B2B8]; +0x64 [0xB12A50]; +0x68 1.0;
+#   +0x6C [0xB1499C]; +0x70 [0xB57FD8]; +0x74 byte 0. Not written: +0x0A..+0x0F, +0x75..+0x77 (the test leaves them out).
+# Branches: none. One path; the cases only vary the buffer's prior bytes (the out buffer's fill), and the record size is 0x78+.
+# Control word 0x027F: the main thread, the caller 0x744C9D (in 0x744C20, the foot placement node's constructor) runs
+#   when the actor's graph is built; the function does only integer moves and fst/fstp of 0.0 and 1.0 (no rounding).
+function: 0x009ef750
+name: fn_009ef750_foot_ik_setup_default
+convention: thiscall
+fpu_cw: 0x027F
+poke: [{address: 0x00b132f0, bytes: "00000000000000000000000000000000"}, {address: 0x00b6b2b8, bytes: "cdccccbd3333333f"}, {address: 0x00b12a50, bytes: "000080bf"}, {address: 0x00b1499c, bytes: "0000003f"}, {address: 0x00b57fd8, bytes: "cdcc4c3f"}]
+args:
+  - {name: rec, kind: out, size: 0x80, reg: ecx}
+capture: ["out:rec"]
+cases:
+  - {}
