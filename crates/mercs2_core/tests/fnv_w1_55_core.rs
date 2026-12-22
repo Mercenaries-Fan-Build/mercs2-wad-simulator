@@ -74,6 +74,30 @@ fn fn_024e3c50_most_steps_entry() {
     }
 }
 
+/// `0x0290A000`, `FrameRate::fewest_steps` (the body the slot `0x4F54F0` jumps to through `0x245E7BC`, census row): no
+/// arguments; it reads `[0xDFBD75]` (networked) and the mode (`[0x1751870]` while networked, `[0x175186C]` otherwise); for
+/// mode 2 or the global `[0x245FD94]` it answers `[0x1751880]` (networked) or `[0x1751878]`; any other mode gives 1. The
+/// global is 1 in every case (its only writer is `0x24E81B0`, a store of 1), so the port's `1 | 2` arm is the exe's.
+/// The 40 cases reach every arm: networked or not, the mode-2 arm, the `[0x245FD94]` arm (mode 1) and the default arm.
+#[test]
+fn fn_0290a000_fewest_steps() {
+    let v = support::load(include_str!("fn_vectors/0290a000.vec"), "0x0290a000");
+    let (ok, other) = support::returned(&v);
+    assert_eq!((ok.len(), other), (40, 0));
+    for c in ok {
+        assert_eq!(c.input_u32(5), 1, "case {} [0x245FD94] is the value its writer stores", c.index);
+        let nw = c.inputs[0][0] != 0;
+        let f = FrameRate {
+            mode: c.input_u32(2) as i32,
+            net_mode: c.input_u32(1) as i32,
+            min_steps: c.input_u32(3) as i32,
+            net_min_steps: c.input_u32(4) as i32,
+            ..FrameRate::default()
+        };
+        assert_eq!(f.fewest_steps(nw) as u32, c.output_u32(0), "case {}", c.index);
+    }
+}
+
 /// `0x4F5BD0`, `Time::stop` (the timer vtable `+0x18`), PARTIAL: only the branch where the controller pointer at timer
 /// `+0x28` is null. The port has no controller, so the exe's other branch (a non-null `+0x28`: the call to `0x4F5960`
 /// and the write of `+0x28` = 0) is not covered and the function stays open. Here `running` (`[0x1175D2A]`) must come back
