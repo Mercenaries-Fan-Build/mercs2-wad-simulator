@@ -1190,7 +1190,7 @@ mod fn_vectors_i2_engine_06 {
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
         let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
         assert_eq!(ok.len(), v.cases.len(), "every row returned");
-        assert_eq!(ok.len(), 420);
+        assert_eq!(ok.len(), 426);
         let (mut constant, mut keyed, mut table, mut empty, mut single, mut many) = (0, 0, 0, 0, 0, 0);
         for c in ok {
             let (atrb, age, rec, pool) = (&c.inputs[1], c.input_f32(3), &c.inputs[4], &c.inputs[5]);
@@ -1236,7 +1236,7 @@ mod fn_vectors_i2_engine_06 {
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
         let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
         assert_eq!(ok.len(), v.cases.len(), "every row returned");
-        assert_eq!(ok.len(), 412);
+        assert_eq!(ok.len(), 422);
         let (mut constant, mut keyed, mut table) = (0, 0, 0);
         for c in ok {
             let (atrb, random, age, rec, pool) = (&c.inputs[0], c.input_u32(2), c.input_f32(3), &c.inputs[5], &c.inputs[6]);
