@@ -1,0 +1,84 @@
+# fn_006929b0: RagdollController random scatter of the +0xF0 knock list (exe 0x006929B0, 597 bytes, returns AL, `ret 4`).
+# eax = list (n 3-float entries, stride 12; the caller 0x6913DB does `lea eax,[ebx+0xF0]`), [esp+4] = owner (the ragdoll owner's
+# link array: +0x4C data pointer, +0x50 count n, +0x54 flag; the caller pushes [controller+0x18]).
+# Read before writing: count [owner+0x50] (0x6929BC, 0x692A58), flag [owner+0x54] (0x692A5D), data pointer [owner+0x4C]
+# (0x692A63, 0x692A68), per link record [rec+0x38] the body (0x692AAC), the list floats, the game's random state [0xDFCBAC]
+# (0x692B88; the spec's global, poked per case), globals [0xDFDB60] = 6.0 and [0xB9B664] = 1.0 (read from the image).
+# Calls: 0x401740 (sqrt of a squared length), 0x8DF470 (getMass, ecx = body + 0xD0, the float at body + 0x19C): the exe's own code.
+# Writes: the list in the second loop (0x692BE3..0x692BED) when AL = 1, [0xDFCBAC] twice stepped per link (0x692BA5), eax = AL
+# (0 at 0x692A2F, 1 at 0x692C02). Pops 4. Main thread (the controller update): fpu_cw 0x027F.
+# Branches and the case that reaches each:
+#  * |S| == 0, AL = 0 (0x692A2D JP not taken): every list float at its default 0.0; the opposite-vector cases (S = 0 with a != 0).
+#  * count 0: the count edge 0 (no loop, S = 0, AL = 0).
+#  * a link of length 0 inside |S| != 0 (unit = 0, 0x692B7F): the edge cases with one nonzero entry among the four.
+#  * length below 0 (never: a length is a root; 0x692AE9 arm "0 > len" not reached) and length above 6 * mass (0x692AF6): the explicit
+#    cases with a large force and a small inverse mass... a large mass = small inverse mass.
+#  * mass 0 (inverse mass 0): the inverse-mass edge 0.0.  NaN and infinities: the f32 edges.
+#  * the owner flag 0, index out of range and a link without a body: not reached (as 00692c10.yaml).
+function: 0x006929b0
+name: fn_006929b0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - name: list
+    kind: inout
+    size: 48
+    reg: eax
+    fields:
+      - {name: x0, offset: 0x00, kind: f32, min: -100, max: 100, default: 0.0}
+      - {name: y0, offset: 0x04, kind: f32, min: -100, max: 100, default: 0.0}
+      - {name: z0, offset: 0x08, kind: f32, min: -100, max: 100, default: 0.0}
+      - {name: x1, offset: 0x0C, kind: f32, min: -100, max: 100, default: 0.0}
+      - {name: y1, offset: 0x10, kind: f32, min: -100, max: 100, default: 0.0}
+      - {name: z1, offset: 0x14, kind: f32, min: -100, max: 100, default: 0.0}
+      - {name: x2, offset: 0x18, kind: f32, min: -100, max: 100, default: 0.0, edges: none}
+      - {name: y2, offset: 0x1C, kind: f32, min: -100, max: 100, default: 0.0, edges: none}
+      - {name: z2, offset: 0x20, kind: f32, min: -100, max: 100, default: 0.0, edges: none}
+      - {name: x3, offset: 0x24, kind: f32, min: -100, max: 100, default: 0.0, edges: none}
+      - {name: y3, offset: 0x28, kind: f32, min: -100, max: 100, default: 0.0, edges: none}
+      - {name: z3, offset: 0x2C, kind: f32, min: -100, max: 100, default: 0.0, edges: none}
+  - name: owner
+    kind: in
+    size: 0x58
+    fields:
+      - {name: data, offset: 0x4C, kind: ptr, to: links}
+      - {name: count, offset: 0x50, kind: int, min: 0, max: 4, edges: bounded, default: 4}
+      - {name: flag, offset: 0x54, kind: int, min: 1, max: 1, edges: none, default: 1}
+  - name: links
+    kind: heap
+    size: 16
+    fields:
+      - {name: r0, offset: 0, kind: ptr, to: rec0}
+      - {name: r1, offset: 4, kind: ptr, to: rec1}
+      - {name: r2, offset: 8, kind: ptr, to: rec2}
+      - {name: r3, offset: 12, kind: ptr, to: rec3}
+  - {name: rec0, kind: heap, size: 0x40, fields: [{name: body, offset: 0x38, kind: ptr, to: body0}]}
+  - {name: rec1, kind: heap, size: 0x40, fields: [{name: body, offset: 0x38, kind: ptr, to: body1}]}
+  - {name: rec2, kind: heap, size: 0x40, fields: [{name: body, offset: 0x38, kind: ptr, to: body2}]}
+  - {name: rec3, kind: heap, size: 0x40, fields: [{name: body, offset: 0x38, kind: ptr, to: body3}]}
+  - {name: body0, kind: heap, size: 0x1A0, fields: [{name: inv, offset: 0x19C, kind: f32, min: 0.01, max: 10, default: 0.5}]}
+  - {name: body1, kind: heap, size: 0x1A0, fields: [{name: inv, offset: 0x19C, kind: f32, min: 0.01, max: 10, default: 0.5, edges: none}]}
+  - {name: body2, kind: heap, size: 0x1A0, fields: [{name: inv, offset: 0x19C, kind: f32, min: 0.01, max: 10, default: 0.5, edges: none}]}
+  - {name: body3, kind: heap, size: 0x1A0, fields: [{name: inv, offset: 0x19C, kind: f32, min: 0.01, max: 10, default: 0.5, edges: none}]}
+  - name: rng
+    kind: global
+    address: 0x00DFCBAC
+    size: 4
+    fields:
+      - {name: state, offset: 0, kind: int, default: 0x94153A94}
+capture: [eax, "out:list", "mem:0x00DFCBAC:4"]
+cases:
+  # |S| == 0 with a != 0: opposite vectors, so AL = 0 and the list stays.
+  - {list: {x0: 1.0, x1: -1.0}, owner: {count: 2}}
+  - {list: {x0: 2.0, y0: 1.0, z0: -1.0, x1: -2.0, y1: -1.0, z1: 1.0}, owner: {count: 4}}
+  # one nonzero entry among the four: three unit-zero arms, each still drawing.
+  - {list: {x1: 3.0, y1: -4.0}, owner: {count: 4}}
+  # beyond 6 * mass: a large force on a heavy body (small inverse mass).
+  - {list: {x0: 100.0, y0: 100.0, z0: 100.0, x1: 1.0}, owner: {count: 2}, body0: {inv: 0.01}, body1: {inv: 5.0}}
+  - {list: {x0: 100.0, y0: 100.0, z0: 100.0, x1: 1.0}, owner: {count: 2}, body0: {inv: 5.0}, body1: {inv: 5.0}}
+  # a typical scatter over four links, and over fewer.
+  - {list: {x0: 1.0, y0: 2.0, z0: 3.0, x1: -1.0, y1: 0.5, z1: 0.25, x2: 4.0, y2: -2.0, z2: 1.0, x3: 0.125, y3: 8.0, z3: -3.0}, owner: {count: 4}}
+  - {list: {x0: 1.0, y0: 2.0, z0: 3.0, x1: -1.0, y1: 0.5, z1: 0.25, x2: 4.0, y2: -2.0, z2: 1.0, x3: 0.125, y3: 8.0, z3: -3.0}, owner: {count: 3}, rng: {state: "0xD36E7EE6"}}
+  - {list: {x0: 1.0, y0: 2.0, z0: 3.0}, owner: {count: 1}, rng: {state: 0}}
+generate: {seed: 17, count: 60, edges: true}
