@@ -31,6 +31,46 @@ mod support {
     pub fn word_at(block: &[u8], off: usize) -> u32 {
         u32::from_le_bytes(block[off..off + 4].try_into().expect("a word is 4 bytes"))
     }
+
+    /// Whether `bits` is a single-precision NaN.
+    pub fn is_nan(bits: u32) -> bool {
+        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0
+    }
+
+    /// Whether `bits` is a signalling NaN: a NaN whose top mantissa bit is clear.
+    pub fn is_snan(bits: u32) -> bool {
+        is_nan(bits) && bits & 0x0040_0000 == 0
+    }
+
+    /// The signalling-NaN rule (BRIEF_LANE.md, "Signalling NaNs"). The harness's emulator keeps a signalling NaN's bits
+    /// through `fld m32` / `fld m64`, where a real x87 (the processor the port follows, with the invalid exception masked)
+    /// quiets them at the load. So on a row whose float input is a signalling NaN, every NaN float output is given its top
+    /// mantissa bit on both sides before the comparison. Every other row is compared bit for bit, and the rows are kept.
+    pub fn quiet_snan_row(inputs: &[u32], outputs: &mut [u32], port: &mut [u32]) -> bool {
+        if !inputs.iter().any(|&b| is_snan(b)) {
+            return false;
+        }
+        for w in outputs.iter_mut().chain(port.iter_mut()) {
+            if is_nan(*w) {
+                *w |= 0x0040_0000;
+            }
+        }
+        true
+    }
+
+    /// The NaN an invalid operation gives (BRIEF_LANE.md, "The NaN an invalid operation gives"). An invalid operation (zero
+    /// times infinity, infinity minus infinity, 0/0) gives the indefinite NaN `0xFFC00000` on any x86 processor, x87 and SSE
+    /// alike. The arm64 machine these tests run on gives `0x7FC00000` for the same Rust, so the port's NaN has the other
+    /// sign bit there. Where the exe's word is exactly `0xFFC00000` and the port's exactly `0x7FC00000`, the port's word is
+    /// taken as the exe's, so the two compare equal. Nothing else is loosened: any other NaN payload, and the pair the other
+    /// way round, stays a difference. The port code is not changed for it.
+    pub fn accept_invalid_nan(want: &[u32], got: &mut [u32]) {
+        for (w, g) in want.iter().zip(got.iter_mut()) {
+            if *w == 0xFFC0_0000 && *g == 0x7FC0_0000 {
+                *g = *w;
+            }
+        }
+    }
 }
 
 use mercs2_core::{LayerStack, LAYER_COUNT};
@@ -55,5 +95,34 @@ fn fn_004c1170_layer_words() {
         assert_eq!(support::word_at(block, 0x28), LAYER_COUNT as u32, "DAT_017bbcf4 is the layer count, case {}", c.index);
         assert_eq!(support::word_at(block, 0x2C), boot.active() as u32, "DAT_017bbcf8 boots at layer 0, case {}", c.index);
         assert_eq!(support::word_at(block, 0x30), boot.target() as u32, "DAT_017bbcfc is the target, case {}", c.index);
+    }
+}
+
+/// `0x008231D0` (`FUN_008231d0`, 405 bytes), the matrix to quaternion. The spec's input is the matrix's nine rotation
+/// floats (offsets `0x00, 0x04, 0x08, 0x10, 0x14, 0x18, 0x20, 0x24, 0x28`; the translation row is never read) and the
+/// output is the quaternion `(x, y, z, w)` the exe stores at the out pointer. The port's item is
+/// [`mercs2_core::d3dx::matrix_to_quaternion`], which reads the same nine entries of the row-major 4x4.
+#[test]
+fn fn_008231d0_matrix_to_quaternion() {
+    let text = include_str!("fn_vectors/008231d0.vec");
+    let v = support::load(text, "0x008231d0");
+    let (ok, other) = support::returned(&v);
+    assert_eq!(other, 0, "every case must return");
+    assert!(!ok.is_empty(), "the vectors file has cases");
+    const READ_AT: [usize; 9] = [0x00, 0x04, 0x08, 0x10, 0x14, 0x18, 0x20, 0x24, 0x28];
+    for c in ok {
+        let mut m = [0.0f32; 16];
+        let mut inputs = Vec::with_capacity(READ_AT.len());
+        for &off in READ_AT.iter() {
+            let bits = support::word_at(&c.inputs[0], off);
+            inputs.push(bits);
+            m[off / 4] = f32::from_bits(bits);
+        }
+        let port = mercs2_core::d3dx::matrix_to_quaternion(&m);
+        let mut port_bits: Vec<u32> = port.iter().map(|f| f.to_bits()).collect();
+        let mut exe_bits: Vec<u32> = (0..4).map(|i| support::word_at(&c.outputs[0], 4 * i)).collect();
+        support::quiet_snan_row(&inputs, &mut exe_bits, &mut port_bits);
+        support::accept_invalid_nan(&exe_bits, &mut port_bits);
+        assert_eq!(port_bits, exe_bits, "x, y, z, w bit for bit, case {}", c.index);
     }
 }
