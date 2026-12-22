@@ -1,0 +1,16 @@
+# 0x8C2B50: hkpCylinderShape slot 11 (vtable 0xB57FE4 + 0x2C), thiscall, `ret 4`.
+# Reads: ecx = this: B = +0x30..+0x3C (four floats); [esp+4] = out (16 bytes).
+# Each lane: FLD dword, FSTP dword (a signalling NaN comes out quiet on a processor). EAX is the out pointer's old value
+#   (the code never sets it: the captured eax is what the harness left).
+# No branch: every case runs all of it.
+function: 0x008c2b50
+name: fn_008c2b50
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x40, fields: [{name: f30, offset: 48, kind: f32, default: 0.0}, {name: f34, offset: 52, kind: f32, default: 0.0}, {name: f38, offset: 56, kind: f32, default: 0.0}, {name: f3c, offset: 60, kind: f32, default: 0.0}]}
+  - {name: s0, kind: out, size: 0x10}
+capture: [eax, "out:s0"]
+cases:
+  - {}
+generate: {seed: 1, count: 100, edges: true}
