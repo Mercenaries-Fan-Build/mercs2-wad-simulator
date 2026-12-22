@@ -1,0 +1,29 @@
+# FUN_009f8f90 again, the cursor 70 bytes into the data (2 mod 4): see 009f8f90.yaml for the function. The rounding then moves it
+# to 72 for kinds 0 and 5 and leaves it for kinds 1 (alignment 1), 2 and 4 (alignment 2) and 3 (alignment 1).
+function: 0x009f8f90
+name: fn_009f8f90_spline_unpack_run_at70
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+poke: [{address: 0x019F9000, bytes: "01000000"}]
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+args:
+  - {name: cur, kind: inout, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: data, at: 70}]}
+  - {name: kind, kind: int, min: 0, max: 5, default: 0, edges: bounded}
+  - {name: count, kind: int, min: 0, max: 3, default: 1, edges: bounded}
+  - {name: last, kind: int, min: -1, max: 3, default: 1, edges: bounded}
+  - {name: full, kind: int, min: 0, max: 3, default: 1, edges: bounded}
+  - {name: outq, kind: out, size: 0x50}
+  - {name: data, kind: heap, size: 0x100}
+capture: ["out:cur", "out:outq"]
+cases:
+  - {kind: 0, count: 0, last: 0, full: 0}
+  - {kind: 1, count: 1, last: 1, full: 1}
+  - {kind: 2, count: 1, last: 1, full: 2}
+  - {kind: 3, count: 2, last: 0, full: 0}
+  - {kind: 4, count: 2, last: 2, full: 2}
+  - {kind: 5, count: 1, last: 1, full: 1}
+generate: {seed: 24, count: 100, edges: true}
