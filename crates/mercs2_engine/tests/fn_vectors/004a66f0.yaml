@@ -1,0 +1,84 @@
+# 0x004A66F0: the per-view light selection and packet build. stdcall, three stack arguments (ret 0xC): [ebp+8] = the manager,
+# [ebp+0xC] and [ebp+0x10] = the two words 0x4A5DC0 takes (the second as eax). Returns AX (a ring slot, or 1).
+# Reads: manager +0x2004 (count of the visible list), the list at +0x1000 (node pointers). Per node: u16 [+0x1C0] = a query
+# index qi; dword [+0x1C4 + qi*4] = the query's id (0xFFFF = none); dword [+0x1D0] = the frame the node last counted as visible
+# (written); dword [+0x1E0] = the node's type (2 point, 3 spot; any other type counts as a light for the packet flag but joins
+# neither list). Globals: [0xDFC2F8] -> the view table, frame number at +0x2BE4; [0x1176288] -> a block whose dword +0x5E4 bit 4
+# enables occlusion queries; [0x1164768] -> the array of query objects, each with a vtable whose slot +0x1C is
+# IDirect3DQuery9::GetData(this, &pixels, 4, 1); the ring head u16 at 0xFF46D8 (read, written +1) and the ring row u32 at 0xFF464C.
+# Callees: 0x4A5DC0 (the view-frustum test: eax = [ebp+0x10], edi = node+0x94, stack node+0x40 and [ebp+0xC]; AL = inside), stubbed
+# with a fixed answer list; 0x4A6B60 (packs the packet, tested in 004a6b60.yaml), stubbed so the packet words are not compared
+# here; the packet is then copied (0xAC dwords) to ring row ([0xFF464C]*0x200 + head) * 0x2B0 + 0x1815FE0.
+# fpu_cw 0x027F: the function has no float work; 0x472D08 calls it on the main thread (INFERRED from the call site in 0x472A50).
+# Not covered (blocker, named in the handover): GetData that returns S_OK, where the exe tests the pixel count it left at [esp+0x20]
+# (the GetData stub cannot write a count); the node-ring slot when the ring row is not 0 (the copy is not captured).
+# Branches: count <= 0 (return 1); queries disabled / query id 0xFFFF / GetData not ready (frame refresh); age <= 3 / > 3;
+# frustum pass / fail; type 2 below / at the cap of 8; type 3 below / at the cap of 4; other type; no light picked (return 1);
+# ring head >= 0x200 (return 1, head still +1); flag set -> 4A6B60 called.
+function: 0x004a66f0
+name: fn_004a66f0
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+imports: auto
+# The first call (0x4A6756, thunk 0x96BC70) is D3DXVec3TransformCoord(out = a local vec3, v = 0x1176668, m = [ebp+0xC]); nothing in
+# the function reads the local afterwards (every [esp+..] read in 0x4A66F0..0x4A68E2 is listed in the disassembly), so it is run as
+# the library code and not compared.
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+poke:
+  - {address: 0x00dfc2f8, bytes: "f0fa7c01"}
+  - {address: 0x0144c840, bytes: "00000000"}
+stubs:
+  - name: frustum
+    convention: cdecl
+    args: [{name: box}, {name: a1}, {name: a2, reg: eax}, {name: node94, reg: edi}]
+    returns: [1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+    at: 0x004a5dc0
+  - name: pack
+    convention: cdecl
+    args: [{name: blk, reg: eax, bytes: 0x40}]
+    returns: 0
+    at: 0x004a6b60
+  - name: getdata
+    convention: stdcall
+    args: [{name: q}, {name: out}, {name: size}, {name: flags}]
+    returns: 1
+args:
+  - {name: mgr, kind: inout, size: 0x2010, fields: [{name: count, offset: 0x2004, kind: int, min: 0, max: 12, edges: bounded}, {name: e0, offset: 0x1000, kind: ptr, to: n0}, {name: e1, offset: 0x1004, kind: ptr, to: n1}, {name: e2, offset: 0x1008, kind: ptr, to: n2}, {name: e3, offset: 0x100c, kind: ptr, to: n3}, {name: e4, offset: 0x1010, kind: ptr, to: n4}, {name: e5, offset: 0x1014, kind: ptr, to: n5}, {name: e6, offset: 0x1018, kind: ptr, to: n6}, {name: e7, offset: 0x101c, kind: ptr, to: n7}, {name: e8, offset: 0x1020, kind: ptr, to: n8}, {name: e9, offset: 0x1024, kind: ptr, to: n9}, {name: e10, offset: 0x1028, kind: ptr, to: n10}, {name: e11, offset: 0x102c, kind: ptr, to: n11}]}
+  - {name: a1, kind: in, size: 64, fields: [{name: m0, offset: 0, kind: f32, min: -2, max: 2, edges: none}]}
+  - {name: a2, kind: int, edges: none, min: 0, max: 0}
+  - {name: frame, kind: global, address: 0x017d26d4, size: 4, fields: [{name: f, offset: 0, kind: int, min: 100, max: 110, edges: bounded}]}
+  - {name: qcfg, kind: heap, size: 0x600, fields: [{name: f5e4, offset: 0x5e4, kind: int, default: 0, min: 0, max: 16, edges: bounded}]}
+  - {name: qcfgp, kind: global, address: 0x01176288, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: qcfg}]}
+  - {name: qvt, kind: heap, size: 0x40, fields: [{name: getdata, offset: 0x1c, kind: stub, to: getdata}]}
+  - {name: qobj, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: qvt}]}
+  - {name: qarr, kind: heap, size: 0x40, fields: [{name: q0, offset: 0, kind: ptr, to: qobj}, {name: q1, offset: 4, kind: ptr, to: qobj}, {name: q2, offset: 8, kind: ptr, to: qobj}]}
+  - {name: qarrp, kind: global, address: 0x01164768, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: qarr}]}
+  - {name: head, kind: global, address: 0x00ff46d8, size: 2, fields: [{name: h, offset: 0, kind: u16, min: 0, max: 0x203, edges: bounded}]}
+  - {name: row, kind: global, address: 0x00ff464c, size: 4, fields: [{name: r, offset: 0, kind: int, default: 0, min: 0, max: 0, edges: bounded}]}
+  - {name: n0, kind: heap, size: 0x1f0, fields: &node [{name: qi, offset: 0x1c0, kind: u16, default: 0, min: 0, max: 0}, {name: q, offset: 0x1c4, kind: int, default: 0xffff, min: 0xffff, max: 0xffff},{name: last, offset: 0x1d0, kind: int, min: 96, max: 110}, {name: kind, offset: 0x1e0, kind: int, min: 1, max: 4}]}
+  - {name: n1, kind: heap, size: 0x1f0, fields: *node}
+  - {name: n2, kind: heap, size: 0x1f0, fields: *node}
+  - {name: n3, kind: heap, size: 0x1f0, fields: *node}
+  - {name: n4, kind: heap, size: 0x1f0, fields: *node}
+  - {name: n5, kind: heap, size: 0x1f0, fields: *node}
+  - {name: n6, kind: heap, size: 0x1f0, fields: *node}
+  - {name: n7, kind: heap, size: 0x1f0, fields: *node}
+  - {name: n8, kind: heap, size: 0x1f0, fields: *node}
+  - {name: n9, kind: heap, size: 0x1f0, fields: *node}
+  - {name: n10, kind: heap, size: 0x1f0, fields: *node}
+  - {name: n11, kind: heap, size: 0x1f0, fields: *node}
+capture: [eax, "mem:0x00ff46d8:2", calls, "out:n0", "out:n1", "out:n2", "out:n3"]
+cases:
+  - {mgr: {count: 0}}
+  - {mgr: {count: 1}, n0: {kind: 2, last: 103}, frame: {f: 103}, head: {h: 0}}
+  - {mgr: {count: 1}, n0: {kind: 3, last: 100}, frame: {f: 103}, head: {h: 0x1ff}}
+  - {mgr: {count: 1}, n0: {kind: 3, last: 99}, frame: {f: 103}, head: {h: 0}}
+  - {mgr: {count: 1}, n0: {kind: 2, last: 103}, frame: {f: 103}, head: {h: 0x200}}
+  - {mgr: {count: 1}, n0: {kind: 4, last: 103}, frame: {f: 103}, head: {h: 5}}
+  - {mgr: {count: 2}, n0: {kind: 3, last: 90, q: 1}, n1: {kind: 2, last: 90, q: 0xffff}, qcfg: {f5e4: 16}, frame: {f: 103}, head: {h: 1}}
+  - {mgr: {count: 2}, n0: {kind: 3, last: 90, q: 1}, n1: {kind: 2, last: 90, q: 2}, qcfg: {f5e4: 0}, frame: {f: 103}, head: {h: 1}}
+  - {mgr: {count: 12}, frame: {f: 103}, head: {h: 0}, n0: {kind: 2, last: 103}, n1: {kind: 2, last: 103}, n2: {kind: 2, last: 103}, n3: {kind: 2, last: 103}, n4: {kind: 2, last: 103}, n5: {kind: 2, last: 103}, n6: {kind: 2, last: 103}, n7: {kind: 2, last: 103}, n8: {kind: 2, last: 103}, n9: {kind: 2, last: 103}, n10: {kind: 2, last: 103}, n11: {kind: 2, last: 103}}
+  - {mgr: {count: 12}, frame: {f: 103}, head: {h: 7}, n0: {kind: 3, last: 103}, n1: {kind: 3, last: 103}, n2: {kind: 3, last: 103}, n3: {kind: 3, last: 103}, n4: {kind: 3, last: 103}, n5: {kind: 3, last: 103}, n6: {kind: 2, last: 103}, n7: {kind: 2, last: 103}, n8: {kind: 1, last: 103}, n9: {kind: 2, last: 100}, n10: {kind: 2, last: 99}, n11: {kind: 3, last: 103}}
+generate: {seed: 5, count: 12, edges: false}
