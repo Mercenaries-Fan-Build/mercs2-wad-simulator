@@ -417,11 +417,13 @@ pub struct StateRecord {
     pub words: [u32; 0x18],
 }
 
+static STATE_ELEMENT_LOGGED: AtomicBool = AtomicBool::new(false);
+
 impl StateRecord {
     /// `0x004B0B60` (after the allocation, which is Rust's here): `1.0` at `+8`, `+0xC`, `+0x20`, `+0x34`, `+0x48`, `+0x5C`;
     /// `0.0` at `+0`, `+4`, `+0x10`, `+0x24..+0x30`, `+0x38..+0x44`, `+0x4C..+0x58`; the words at `+0x14..+0x1C` are not
     /// written. The ten `0x1C`-byte elements the array constructor `0x401860` builds at `+0x60` with `0x40B500` are not
-    /// ported: its line is printed and the elements are left out.
+    /// ported: its line is printed once for the whole run and the elements are left out.
     pub fn construct(&mut self) {
         for i in [0, 1, 4, 9, 10, 11, 12, 14, 15, 16, 17, 19, 20, 21, 22] {
             self.words[i] = 0;
@@ -429,7 +431,9 @@ impl StateRecord {
         for i in [2, 3, 8, 13, 18, 23] {
             self.words[i] = ONE_BITS;
         }
-        println!("[unported] 0x0040B500 element constructor of the ten 0x1C-byte elements at +0x60");
+        if !STATE_ELEMENT_LOGGED.swap(true, Ordering::Relaxed) {
+            println!("[unported] 0x0040B500 element constructor of the ten 0x1C-byte elements at +0x60");
+        }
     }
 }
 
