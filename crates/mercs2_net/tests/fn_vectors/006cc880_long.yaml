@@ -1,0 +1,26 @@
+name: "0x6CC880 (posts event 0x60; long names: both buffers non-NUL so strncpy copies 0x3F bytes, or stops at the NUL a case puts in)"
+function: 0x006cc880
+convention: stdcall
+pops: 20
+fpu_cw: 0x027F
+# Same entry and body as 006cc880_short.yaml. This spec: both name buffers filled with 0x41 (and 0x61 for the second), full 0x3F-byte copies unless a case puts a NUL at offset 0x10 or 0x3E.
+imports: auto
+stubs:
+  - {name: post_wide, convention: stdcall, args: [{name: ev, bytes: 0x120}], returns: 0, at: 0x004BDDA0}
+args:
+  - {name: arg0, kind: int}
+  - {name: arg1, kind: int}
+  - {name: arg2, kind: f32}
+  - {name: name_a, kind: in, size: 0x80, fill: 0x41, fields: [
+      {name: m, offset: 0x10, kind: u8, default: 0x41, min: 1, max: 255}, {name: e0, offset: 0x3E, kind: u8, default: 0x42, min: 1, max: 255},
+      {name: e1, offset: 0x3F, kind: u8, default: 0x43, min: 1, max: 255}]}
+  - {name: name_b, kind: in, size: 0x80, fill: 0x61, fields: [
+      {name: m, offset: 0x10, kind: u8, default: 0x61, min: 1, max: 255}, {name: e0, offset: 0x3E, kind: u8, default: 0x62, min: 1, max: 255},
+      {name: e1, offset: 0x3F, kind: u8, default: 0x63, min: 1, max: 255}]}
+capture: [calls]
+cases:
+  - {arg0: 7, arg1: 8, arg2: 1.5}
+  - {arg0: 8, arg1: 9, arg2: -2.5, name_a: {m: 0}}
+  - {arg0: 9, arg1: 10, arg2: 3.5, name_b: {e0: 0}}
+  - {arg0: 10, arg1: 11, arg2: 4.5, name_a: {e0: 0x7A, e1: 0x7B}, name_b: {m: 0}}
+generate: {seed: 8, count: 12, edges: false}
