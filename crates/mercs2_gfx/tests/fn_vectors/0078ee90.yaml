@@ -1,0 +1,138 @@
+# The sort of GASArray's `sort` (ESI = the array {pointers, count}; the comparator by value on the stack, 0x1C bytes:
+#   +0 the object a compare function is called on, +4 the options, +8 the compare function, +0xC, +0x10 release flags,
+#   +0x14 the environment, +0x18). Read (disassembly 0x78EE90..0x78F129): quicksort with the middle element swapped to
+#   the front as pivot, median of the three at base+1, base, limit-1; scans with no bounds; the larger side pushed; ten
+#   or more elements partition, nine or fewer are insertion sorted. Each comparison is 0x78B760(&comparator, x) with y in
+#   EAX.
+# Cases here: no compare function (+8 = 0) and NUMERIC (0x10), so 0x78B760 compares the two values as doubles
+#   (0x78B8D5..0x78B9C7) and reads no environment for a number. Every element is a number value (type 3) whose double is
+#   0x40kk000000000000 with k = the byte at +0xE, so six values among up to 24 elements: ties everywhere. The captured
+#   pointer array gives the permutation.
+function: 0x0078EE90
+name: fn_0078ee90_quick_sort
+convention: cdecl
+fpu_cw: 0x037F
+args:
+  - {name: obj, kind: int, default: 0, min: 0, max: 0, edges: none}
+  - {name: options, kind: int, default: 16, min: 16, max: 16, edges: none}
+  - {name: func, kind: int, default: 0, min: 0, max: 0, edges: none}
+  - {name: local, kind: int, default: 0, min: 0, max: 0, edges: none}
+  - {name: release, kind: int, default: 0, min: 0, max: 0, edges: none}
+  - {name: env, kind: int, default: 0, min: 0, max: 0, edges: none}
+  - {name: last, kind: int, default: 0, min: 0, max: 0, edges: none}
+  - {name: arr, kind: in, reg: esi, size: 8, fields: [{name: data, offset: 0, kind: ptr, to: data}, {name: n, offset: 4, kind: int, default: 24, min: 0, max: 24, edges: none}]}
+  - name: data
+    kind: heap
+    size: 96
+    fields:
+      - {name: p0, offset: 0, kind: ptr, to: v, at: 0}
+      - {name: p1, offset: 4, kind: ptr, to: v, at: 16}
+      - {name: p2, offset: 8, kind: ptr, to: v, at: 32}
+      - {name: p3, offset: 12, kind: ptr, to: v, at: 48}
+      - {name: p4, offset: 16, kind: ptr, to: v, at: 64}
+      - {name: p5, offset: 20, kind: ptr, to: v, at: 80}
+      - {name: p6, offset: 24, kind: ptr, to: v, at: 96}
+      - {name: p7, offset: 28, kind: ptr, to: v, at: 112}
+      - {name: p8, offset: 32, kind: ptr, to: v, at: 128}
+      - {name: p9, offset: 36, kind: ptr, to: v, at: 144}
+      - {name: p10, offset: 40, kind: ptr, to: v, at: 160}
+      - {name: p11, offset: 44, kind: ptr, to: v, at: 176}
+      - {name: p12, offset: 48, kind: ptr, to: v, at: 192}
+      - {name: p13, offset: 52, kind: ptr, to: v, at: 208}
+      - {name: p14, offset: 56, kind: ptr, to: v, at: 224}
+      - {name: p15, offset: 60, kind: ptr, to: v, at: 240}
+      - {name: p16, offset: 64, kind: ptr, to: v, at: 256}
+      - {name: p17, offset: 68, kind: ptr, to: v, at: 272}
+      - {name: p18, offset: 72, kind: ptr, to: v, at: 288}
+      - {name: p19, offset: 76, kind: ptr, to: v, at: 304}
+      - {name: p20, offset: 80, kind: ptr, to: v, at: 320}
+      - {name: p21, offset: 84, kind: ptr, to: v, at: 336}
+      - {name: p22, offset: 88, kind: ptr, to: v, at: 352}
+      - {name: p23, offset: 92, kind: ptr, to: v, at: 368}
+  - name: v
+    kind: heap
+    size: 384
+    fields:
+      - {name: t0, offset: 0, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h0, offset: 15, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k0, offset: 14, kind: u8, default: 0, min: 0, max: 5, edges: bounded}
+      - {name: t1, offset: 16, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h1, offset: 31, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k1, offset: 30, kind: u8, default: 0, min: 0, max: 5, edges: bounded}
+      - {name: t2, offset: 32, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h2, offset: 47, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k2, offset: 46, kind: u8, default: 0, min: 0, max: 5, edges: bounded}
+      - {name: t3, offset: 48, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h3, offset: 63, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k3, offset: 62, kind: u8, default: 0, min: 0, max: 5, edges: bounded}
+      - {name: t4, offset: 64, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h4, offset: 79, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k4, offset: 78, kind: u8, default: 0, min: 0, max: 5, edges: bounded}
+      - {name: t5, offset: 80, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h5, offset: 95, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k5, offset: 94, kind: u8, default: 0, min: 0, max: 5, edges: bounded}
+      - {name: t6, offset: 96, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h6, offset: 111, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k6, offset: 110, kind: u8, default: 0, min: 0, max: 5, edges: bounded}
+      - {name: t7, offset: 112, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h7, offset: 127, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k7, offset: 126, kind: u8, default: 0, min: 0, max: 5, edges: bounded}
+      - {name: t8, offset: 128, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h8, offset: 143, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k8, offset: 142, kind: u8, default: 0, min: 0, max: 5, edges: bounded}
+      - {name: t9, offset: 144, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h9, offset: 159, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k9, offset: 158, kind: u8, default: 0, min: 0, max: 5, edges: bounded}
+      - {name: t10, offset: 160, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h10, offset: 175, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k10, offset: 174, kind: u8, default: 0, min: 0, max: 5, edges: bounded}
+      - {name: t11, offset: 176, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h11, offset: 191, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k11, offset: 190, kind: u8, default: 0, min: 0, max: 5, edges: bounded}
+      - {name: t12, offset: 192, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h12, offset: 207, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k12, offset: 206, kind: u8, default: 0, min: 0, max: 5, edges: bounded}
+      - {name: t13, offset: 208, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h13, offset: 223, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k13, offset: 222, kind: u8, default: 0, min: 0, max: 5, edges: bounded}
+      - {name: t14, offset: 224, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h14, offset: 239, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k14, offset: 238, kind: u8, default: 0, min: 0, max: 5, edges: bounded}
+      - {name: t15, offset: 240, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h15, offset: 255, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k15, offset: 254, kind: u8, default: 0, min: 0, max: 5, edges: bounded}
+      - {name: t16, offset: 256, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h16, offset: 271, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k16, offset: 270, kind: u8, default: 0, min: 0, max: 5, edges: bounded}
+      - {name: t17, offset: 272, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h17, offset: 287, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k17, offset: 286, kind: u8, default: 0, min: 0, max: 5, edges: bounded}
+      - {name: t18, offset: 288, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h18, offset: 303, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k18, offset: 302, kind: u8, default: 0, min: 0, max: 5, edges: bounded}
+      - {name: t19, offset: 304, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h19, offset: 319, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k19, offset: 318, kind: u8, default: 0, min: 0, max: 5, edges: bounded}
+      - {name: t20, offset: 320, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h20, offset: 335, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k20, offset: 334, kind: u8, default: 0, min: 0, max: 5, edges: bounded}
+      - {name: t21, offset: 336, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h21, offset: 351, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k21, offset: 350, kind: u8, default: 0, min: 0, max: 5, edges: bounded}
+      - {name: t22, offset: 352, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h22, offset: 367, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k22, offset: 366, kind: u8, default: 0, min: 0, max: 5, edges: bounded}
+      - {name: t23, offset: 368, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h23, offset: 383, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k23, offset: 382, kind: u8, default: 0, min: 0, max: 5, edges: bounded}
+capture: ["out:data"]
+cases:
+  # every element equal (what the credits' objects are to a string compare), at each length the code branches on
+  - {arr: {n: 0}}
+  - {arr: {n: 1}}
+  - {arr: {n: 2}}
+  - {arr: {n: 9}}
+  - {arr: {n: 10}}
+  - {arr: {n: 11}}
+  - {arr: {n: 24}}
+generate: {seed: 13, count: 250, edges: false}
