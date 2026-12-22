@@ -24,6 +24,12 @@
 //! * `# nan: <cases> | <kind>@0x<address>` the cases that met a place where the emulator is not the processor:
 //!   [`Vectors::marks`] and [`Vectors::is_evidence`] (see [`MarkKind`]). Every spec gets these lines, services or not.
 //!
+//! * `# stub: <index> <name> at=0x<address> args=<name>:word|<N>,…` a recording stub the spec declared, and the output
+//!   of a `calls` / `calls:<stub>` capture, which lists the calls the stubs received in call order:
+//!   [`Vectors::stubs`], [`Vectors::calls`], [`decode_calls`];
+//! * `# dump_map: <name> address=0x… size=0x… sha256=… pages_not_captured=N dump=<label> dump_sha256=…` a range of
+//!   the memory dump the spec mapped at its original addresses (what the function ran against: the bytes' hash).
+//!
 //! * `# fpsw: emulator …` a spec that captures `fpsw` gets this line: the x87 status word's exception flags are QEMU's,
 //!   not a processor's (an inexact result does not set the precision flag), so a test must not compare them.
 //!
@@ -180,6 +186,19 @@ impl Vectors {
         self.marks(index).is_empty()
     }
 
+    /// The recording stubs the spec declared, from the `# stub:` header lines (see [`StubDecl`]).
+    pub fn stubs(&self) -> Result<Vec<StubDecl>, String> {
+        self.header.iter().filter(|(k, _)| k == "stub").map(|(_, v)| StubDecl::parse(v)).collect()
+    }
+
+    /// The calls a recording stub received in case `index`, in call order, decoded from output `output` (a `calls` or
+    /// `calls:<stub>` capture). A case that did not return has no outputs and so no calls.
+    pub fn calls(&self, index: usize, output: usize) -> Result<Vec<RecordedCall>, String> {
+        let case = self.cases.get(index).ok_or_else(|| format!("no case {index}"))?;
+        let bytes = case.outputs.get(output).ok_or_else(|| format!("case {index} has no output {output} (it did not return)"))?;
+        decode_calls(&self.stubs()?, bytes)
+    }
+
     /// What case `index` ran through: the models, library code, thread-block and TLS words, allocator blocks and
     /// SecuROM slots the `# via:` lines list for it.
     pub fn via(&self, index: u32) -> Vec<&str> {
@@ -189,6 +208,92 @@ impl Vectors {
             .filter_map(|(_, v)| v.split_once(" | ").filter(|(cases, _)| case_list_has(cases, index)).map(|(_, what)| what))
             .collect()
     }
+}
+
+/// One argument of a recording stub: a 32-bit word, and when `bytes` is not 0 the `bytes` bytes the word points to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StubArgDecl {
+    pub name: String,
+    pub bytes: u32,
+}
+
+/// A recording stub of the spec, as the header line `# stub: <index> <name> at=0x<address> args=<name>:word,<name>:<N>`
+/// declares it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StubDecl {
+    pub index: u32,
+    pub name: String,
+    pub at: u32,
+    pub args: Vec<StubArgDecl>,
+}
+
+impl StubDecl {
+    pub fn parse(v: &str) -> Result<StubDecl, String> {
+        let bad = || format!("stub line {v:?}: want `<index> <name> at=0x<address> args=<name>:word|<bytes>,...`");
+        let f: Vec<&str> = v.split(' ').collect();
+        if f.len() != 4 {
+            return Err(bad());
+        }
+        let index = f[0].parse().map_err(|_| bad())?;
+        let at = u32::from_str_radix(f[2].strip_prefix("at=0x").ok_or_else(bad)?, 16).map_err(|_| bad())?;
+        let list = f[3].strip_prefix("args=").ok_or_else(bad)?;
+        let mut args = Vec::new();
+        for a in list.split(',').filter(|a| !a.is_empty()) {
+            let (name, w) = a.split_once(':').ok_or_else(bad)?;
+            let bytes = if w == "word" { 0 } else { w.parse().map_err(|_| bad())? };
+            args.push(StubArgDecl { name: name.to_string(), bytes });
+        }
+        Ok(StubDecl { index, name: f[1].to_string(), at, args })
+    }
+}
+
+/// One argument of a recorded call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedArg {
+    pub name: String,
+    /// The 32-bit value the call passed (a pointer is the emulator's address).
+    pub word: u32,
+    /// The bytes behind the word, when the stub declared `bytes`; empty otherwise.
+    pub bytes: Vec<u8>,
+}
+
+/// One call a recording stub received.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedCall {
+    pub stub: String,
+    /// The address the call returns to, in the exe.
+    pub from: u32,
+    pub args: Vec<RecordedArg>,
+}
+
+/// Decode a `calls` output. The bytes are `u32 count`, then per call `u32 stub index`, `u32 return address`, and per
+/// argument of that stub `u32 word` followed, where the stub declared `bytes`, by that many bytes (all little-endian).
+pub fn decode_calls(stubs: &[StubDecl], b: &[u8]) -> Result<Vec<RecordedCall>, String> {
+    let mut at = 0usize;
+    let mut take = |n: usize| -> Result<&[u8], String> {
+        let s = b.get(at..at + n).ok_or_else(|| format!("calls output ends at byte {at}, wanted {n} more"))?;
+        at += n;
+        Ok(s)
+    };
+    let w = |s: &[u8]| u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
+    let count = w(take(4)?);
+    let mut out = Vec::new();
+    for _ in 0..count {
+        let idx = w(take(4)?);
+        let from = w(take(4)?);
+        let stub = stubs.iter().find(|s| s.index == idx).ok_or_else(|| format!("a call names stub {idx}, which the header does not declare"))?;
+        let mut args = Vec::new();
+        for a in &stub.args {
+            let word = w(take(4)?);
+            let bytes = if a.bytes == 0 { Vec::new() } else { take(a.bytes as usize)?.to_vec() };
+            args.push(RecordedArg { name: a.name.clone(), word, bytes });
+        }
+        out.push(RecordedCall { stub: stub.name.clone(), from, args });
+    }
+    if at != b.len() {
+        return Err(format!("calls output has {} bytes after its last call", b.len() - at));
+    }
+    Ok(out)
 }
 
 /// Where the emulator differs from what the processor does.
@@ -287,6 +392,25 @@ mod tests {
     fn a_null_pointer_input_reads_as_no_bytes() {
         let v = Vectors::parse("0\treturned\t-\t01000000,null,,0a\t00\n").unwrap();
         assert_eq!(v.cases[0].inputs, vec![vec![1, 0, 0, 0], vec![], vec![], vec![10]]);
+    }
+
+    #[test]
+    fn recorded_calls_decode_against_the_stub_header() {
+        let stubs = vec![StubDecl::parse("0 hit at=0x0d200000 args=this:word,rec:4").unwrap()];
+        let mut b = 1u32.to_le_bytes().to_vec();
+        b.extend_from_slice(&[0, 0, 0, 0]);
+        b.extend_from_slice(&0x0040_1234u32.to_le_bytes());
+        b.extend_from_slice(&0x0E00_0100u32.to_le_bytes());
+        b.extend_from_slice(&0x0E00_0200u32.to_le_bytes());
+        b.extend_from_slice(&[1, 2, 3, 4]);
+        let calls = decode_calls(&stubs, &b).unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!((calls[0].stub.as_str(), calls[0].from), ("hit", 0x0040_1234));
+        assert_eq!(calls[0].args[0].word, 0x0E00_0100);
+        assert_eq!(calls[0].args[1].bytes, vec![1, 2, 3, 4]);
+        b.push(0);
+        assert!(decode_calls(&stubs, &b).is_err(), "bytes after the last call are an error");
+        assert!(decode_calls(&stubs, &b[..10]).is_err(), "a short output is an error");
     }
 
     #[test]
