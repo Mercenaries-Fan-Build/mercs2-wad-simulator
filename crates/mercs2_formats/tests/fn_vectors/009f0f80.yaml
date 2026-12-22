@@ -1,0 +1,22 @@
+# Written by hand (a short function).
+# Reads: ecx = the interleaved animation object: [+0x10] numTransformTracks; when non-zero eax = [+0x28] / [+0x10] (signed
+# idiv: the transform count over the tracks); when zero eax = [+0x30] / [+0x14] (the float count over the float tracks).
+# A zero divisor faults (#DE); so does INT_MIN / -1. Writes nothing. esi is saved and restored.
+# Branches: 0x9F0F86 (JZ): cases with and without transform tracks; the faults are rows with both track counts 0, and
+# the quotient overflow is the row with count INT_MIN over -1 (an edge value of the generated cases).
+function: 0x009f0f80
+name: fn_009f0f80
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x40, fields: [{name: ntt, offset: 16, kind: int, default: 2}, {name: nft, offset: 20, kind: int, default: 3}, {name: tc, offset: 40, kind: int, default: 12}, {name: fc, offset: 48, kind: int, default: 12}]}
+capture: [eax]
+cases:
+  - {}
+  - {ecx: {ntt: 0}}
+  - {ecx: {ntt: 0, nft: 0}}
+  - {ecx: {ntt: 0, nft: -1, fc: 0x80000000}}
+  - {ecx: {ntt: -1, tc: 0x80000000}}
+  - {ecx: {ntt: 5, tc: 0x7FFFFFFF}}
+  - {ecx: {ntt: -3, tc: 10}}
+generate: {seed: 2, count: 60, edges: true}
