@@ -67,9 +67,12 @@ fn slot_answer(case: &mercs2_formats::fn_vectors::Case, slot: FilterSlot) -> boo
     }])
 }
 
+/// A port test of a registration: the mask, the message's kind word, and the filter's answer per (slot, message word).
+type PortTest = fn(u32, u32, &mut dyn FnMut(FilterSlot, usize) -> bool) -> bool;
+
 /// The answers of the winch/tow test (`0x5F2070`, `0x5F2170`) on the vectors with the real filter `0x5F8390`: input 0 is
 /// the record (mask at `+0x28`), 2 the message.
-fn check_winch_rows(text: &str, function: &str, matches: fn(u32, u32, &mut dyn FnMut(FilterSlot, usize) -> bool) -> bool) {
+fn check_winch_rows(text: &str, function: &str, matches: PortTest) {
     let v = support::load(text, function);
     assert_eq!(v.header("captures"), Some("eax"));
     let mut shared = 0;
@@ -133,7 +136,7 @@ fn exe_filter_calls(case: &mercs2_formats::fn_vectors::Case) -> Vec<(FilterSlot,
 
 /// Run the port's test with a filter that answers 1 and records which slot it was asked about and on which message word;
 /// the exe's recorded calls must be the same list, in the same order, and the answers the same.
-fn check_order_rows(text: &str, function: &str, run: fn(u32, u32, &mut dyn FnMut(FilterSlot, usize) -> bool) -> bool) {
+fn check_order_rows(text: &str, function: &str, run: PortTest) {
     let v = support::load(text, function);
     assert_eq!(v.header("captures"), Some("eax,calls"));
     for case in &v.cases {
