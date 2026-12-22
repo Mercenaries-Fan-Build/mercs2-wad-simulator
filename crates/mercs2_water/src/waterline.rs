@@ -236,8 +236,7 @@ impl WaveTable {
     pub fn vs_block(&self, time: f32) -> [[f32; 4]; 30] {
         let mut block = [[0.0f32; 4]; 30];
         for g in 0..WAVE_RECORDS / 4 {
-            for lane in 0..4 {
-                let r = &self.records[4 * g + lane];
+            for (lane, r) in self.records[4 * g..4 * g + 4].iter().enumerate() {
                 block[6 * g][lane] = r.kx;
                 block[6 * g + 1][lane] = r.kz;
                 block[6 * g + 2][lane] = r.inv_k;
@@ -367,7 +366,7 @@ impl Ripples {
                 let w = (C_ONE - age / e.life) * e.amplitude;
                 // Divides by `[0xD69BA4]`, a `.data` 2π.
                 let index = cvttss2si((C_8192 / TWO_PI) * d + C_HALF);
-                s = w * sine(index as u32) + s;
+                s = std::ops::Add::add(w * sine(index as u32), s);
             }
         }
         s
@@ -387,7 +386,7 @@ impl Ripples {
     /// `FUN_00481C40(list, time)`, each frame from `FUN_00466B80` (`0x466BE0`): drop every element with
     /// `time − t0 ≥ life` (`comiss`: an unordered comparison keeps the element).
     pub fn expire(&mut self, time: f32) {
-        self.list.retain(|e| !(time - e.t0 >= e.life));
+        self.list.retain(|e| !matches!((time - e.t0).partial_cmp(&e.life), Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)));
     }
 
     /// `FUN_00481BF0`: empty the list (level teardown, `0x4BBCD6`).
@@ -478,7 +477,7 @@ impl Waterline<'_> {
                 h -= wave;
             }
             if flag == 0 {
-                h = self.ripples.sum(p[0], p[2], self.time, self.pc) + h;
+                h = std::ops::Add::add(self.ripples.sum(p[0], p[2], self.time, self.pc), h);
             }
         }
         if p[1] > h {
