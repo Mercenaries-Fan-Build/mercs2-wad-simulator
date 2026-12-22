@@ -1186,3 +1186,27 @@ mod tests {
         assert!(append_path(&mut Route::new(), &[], &IDENTITY, 0.45, 0, -1).is_err());
     }
 }
+
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use crate::fn_vectors_support::{load, returned, same_f32, word};
+
+    /// `0x822DA0`, whole: the vertex `t` of the parabola through `(t[i], d[i])`, or the secant's zero when the three points
+    /// bend the other way. The exe is fastcall with ECX the `d` array and EDX the `t` array, so the vectors' inputs are
+    /// `[d, t]` and the port's `parabola_vertex(t, d)` takes them in that order. Every branch is reached by a case the spec
+    /// names (its header). 189 cases, all returned.
+    #[test]
+    fn fn_00822da0_parabola_vertex() {
+        let v = load(include_str!("../tests/fn_vectors/00822da0.vec"), "0x00822da0");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (189, 0));
+        let fl = |b: &[u8], o: usize| f32::from_bits(word(b, o));
+        for c in ok {
+            let (d, t) = (&c.inputs[0], &c.inputs[1]);
+            let got = parabola_vertex([fl(t, 0), fl(t, 4), fl(t, 8)], [fl(d, 0), fl(d, 4), fl(d, 8)]);
+            let want = word(&c.outputs[0], 0);
+            assert!(same_f32(want, got), "case {}: exe {want:#010x} port {got:?}", c.index);
+        }
+    }
+}
