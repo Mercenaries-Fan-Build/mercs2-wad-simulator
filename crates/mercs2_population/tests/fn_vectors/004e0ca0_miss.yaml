@@ -1,0 +1,38 @@
+name: RuntimeSpawner::play_wakeup_effect, FUN_004E0CA0 (a transform is given, the owner has no marker row so a window spawner plays the hit effect)
+function: 0x004e0ca0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+libraries: [d3dx9_36.dll]
+imports: auto
+# fpu_cw 0x027F: the main thread's word. INFERRED: the spawner updates run on the main thread; the thread was not read.
+# Reads: eax = the spawner block (edi; 0x94 bytes), ecx = the transform source (0x20 bytes: position x y z, a count word at +0xC, quaternion x y z w at +0x10) or 0.
+#   Spawner: flags byte [+0x93] (bit 1 = window), owner [+0x24], wakeup effect [+0x3C]. Global [0x01176108] = the effect manager, passed on as the first word of 0x6746D0.
+# 0x4E0CA6: edi = 0 returns (not given: the port takes the spawner). 0x4E0CAF: window clear and [+0x3C] = 0 returns. Case flags 0 / 1 / 2 / 3 with the effect 0 and not.
+# 0x4E0CC2: ecx != 0 -> 0x824790 (the exe's own copy of the 0x20 bytes into the local block; the count word becomes max(local count, source count) + 1, the local count
+#   is stack junk, so that word is not compared); ecx = 0 -> 0x4E3CD0 (spec 004e0ca0_noxform.yaml).
+# 0x4E0CDB: window clear skips to 0x4E0E57. Window set: 0x649440 (stub: eax = 0xDF8108, ecx = 0x9FA60C2C, [esp] = the owner; ret 4) answers 0 here (this spec) or non-zero
+#   (004e0ca0_hit.yaml). 0: V = (0.25 = [0xBBC7EC], 1.4 = [0xBEAB38], 0) rotated by 0x824EF0 (D3DXQuaternionNormalize 0x96BC7C, D3DXMatrixRotationQuaternion 0x96BC82,
+#   D3DXVec3TransformNormal 0x96BC76; the library code runs from the dump), position = transform position + the rotated V, normal = (qy a + qx b, qy b - qx a,
+#   (qw a + qz b) - 1) with s = 2.0 / |q|^2, a = qw s, b = qz s, 0x497180 (stub, stdcall, 7 words: &zero word, &position, &normal, 0x9620FEB7, owner, 0, 0) is called.
+# 0x4E0E57: [+0x3C] != 0 calls 0x6746D0 (stub, stdcall, 6 words: [0x1176108], the effect, &transform (0x20 bytes recorded), 0, 0, 0).
+# Explicit cases: the identity rotation, a turn about z, an unnormalised quaternion, the zero quaternion (a NaN row), flags 0..3 with and without an effect.
+stubs:
+  - {name: marker, convention: stdcall, args: [{name: owner}, {name: pool, reg: eax}, {name: hash, reg: ecx}], returns: 0, at: 0x00649440}
+  - {name: hit, convention: stdcall, args: [{name: zero, bytes: 4}, {name: position, bytes: 12}, {name: normal, bytes: 12}, {name: key}, {name: owner}, {name: a}, {name: b}], returns: 0, at: 0x00497180}
+  - {name: spawn, convention: stdcall, args: [{name: manager}, {name: effect}, {name: at, bytes: 32}, {name: a}, {name: b}, {name: c}], returns: 0, at: 0x006746D0}
+  - {name: owner_at, convention: cdecl, args: [{name: block}, {name: spawner}], returns: 0, at: 0x004E3CD0}
+args:
+  - {name: spawner, kind: inout, size: 0x94, reg: eax, fields: [{name: owner, offset: 0x24, kind: int}, {name: effect, offset: 0x3C, kind: int}, {name: flags, offset: 0x93, kind: u8, min: 0, max: 3, edges: bounded}]}
+  - {name: src, kind: in, size: 0x20, reg: ecx, fields: [{name: px, offset: 0, kind: f32, min: -50, max: 50}, {name: py, offset: 4, kind: f32, min: -50, max: 50}, {name: pz, offset: 8, kind: f32, min: -50, max: 50}, {name: count, offset: 12, kind: int, min: 0, max: 3, edges: bounded}, {name: qx, offset: 0x10, kind: f32, min: -2, max: 2}, {name: qy, offset: 0x14, kind: f32, min: -2, max: 2}, {name: qz, offset: 0x18, kind: f32, min: -2, max: 2}, {name: qw, offset: 0x1C, kind: f32, min: -2, max: 2}]}
+  - {name: manager, kind: global, address: 0x01176108, size: 4}
+capture: [calls, "out:spawner"]
+cases:
+  - {spawner: {flags: 2, effect: 0}, src: {qx: 0, qy: 0, qz: 0, qw: 1}}
+  - {spawner: {flags: 3, effect: 0x1234}, src: {qx: 0, qy: 0, qz: 0.70710678, qw: 0.70710678}}
+  - {spawner: {flags: 2, effect: 0x1234}, src: {qx: 1, qy: 2, qz: 3, qw: 4}}
+  - {spawner: {flags: 2, effect: 0}, src: {qx: 0, qy: 0, qz: 0, qw: 0}}
+  - {spawner: {flags: 0, effect: 0}}
+  - {spawner: {flags: 0, effect: 7}}
+  - {spawner: {flags: 1, effect: 0}}
+generate: {seed: 51, count: 100, edges: false}
