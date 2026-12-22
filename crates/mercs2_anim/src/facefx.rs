@@ -421,8 +421,9 @@ impl FaceRig {
     }
 
     /// What a link's `linear` function (`0x731950`) leaves in `st0` for input value `x`: with two parameters
-    /// `x * p0 + p1`, with one `x * p0`, else `x`. The function runs at the main thread's 53-bit control word and its
-    /// result is not rounded to f32 before the caller uses it, so it is an f64 here.
+    /// `x * p0 + p1`, with one `x * p0`, else `x`. Its result is not rounded to f32 before the caller uses it, so it is
+    /// an f64 here, for the 53-bit control word: the pose work of `0x686ce0` is taken to run at it, not on the 24-bit
+    /// device thread `0x876400` (inferred, not read from a caller of `0x686ce0`).
     fn link_value(&self, l: &Link, words: &mut [NodeWords]) -> f64 {
         let x = f64::from(self.value(l.input, words));
         match *l.params.as_slice() {
@@ -980,6 +981,112 @@ mod tests {
         assert_eq!(p.translation, [-1.0, 1.25, 3.0]);
         a.nodes[0].links[0].function = "quadratic".into();
         assert!(FaceRig::new(&a).err().unwrap().contains("\"quadratic\" is not evaluated"));
+    }
+}
+
+/// The face graph's link step (`0x72d310`) against the exe: [`FaceRig::new`] gives each link the node the exe stores at
+/// `link+0x0C`.
+#[cfg(test)]
+mod fn_vectors_ap_facefx_graph2 {
+    use super::*;
+    use mercs2_formats::facefx::{Link as FxLink, Node as FxNode};
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const FN_72D310: &str = include_str!("../tests/fn_vectors/0072d310.vec");
+    /// `mercs2_unpacked.exe`, the image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+    /// The null name's handle (`[0x17cf0e0]`).
+    const NULL_HANDLE: u32 = 0x017C_F100;
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// The name a handle of the spec stands for: `0x17CF200 + 0x10 * k` is "n<k>", except `N5`, which holds `N0`'s
+    /// interned name; 0 and the null handle are the null name, "".
+    fn name_of(handle: u32) -> String {
+        match handle {
+            0 | NULL_HANDLE => String::new(),
+            0x017C_F250 => "n0".into(),
+            h => format!("n{}", (h - 0x017C_F200) / 0x10),
+        }
+    }
+
+    /// 0x72D310 against the exe: each link takes the first node of the graph whose name equals its own, and its name
+    /// becomes that node's. For a name no node has, the exe gives the link the null name and leaves its node word,
+    /// where the port refuses the actor. The output lists the exe builds (node `+0x34`) are not kept by the port and
+    /// are not compared.
+    #[test]
+    fn fn_0072d310_link_inputs() {
+        let v = Vectors::parse(FN_72D310).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0072d310"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let (mut resolved, mut missing, mut first_of_equal, mut beyond) = (0, 0, 0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} ended {:?}", c.index, c.end);
+            let count = word(&c.inputs[0], 12) as usize;
+            assert!(count <= 3, "case {}: node count {count}", c.index);
+            let nodes_in: [&Vec<u8>; 3] = [&c.inputs[3], &c.inputs[4], &c.inputs[5]];
+            let links_in: [&Vec<u8>; 2] = [&c.inputs[6], &c.inputs[7]];
+            let addrs = &c.inputs[8];
+            let link_count = |k: usize| word(nodes_in[k], 0x30) as usize;
+            let nodes: Vec<FxNode> = (0..count)
+                .map(|k| {
+                    assert!(link_count(k) <= 2, "case {}: link count", c.index);
+                    FxNode {
+                        class: String::new(),
+                        name: name_of(word(nodes_in[k], 4)),
+                        min: 0.0,
+                        max: 1.0,
+                        input_operation: 0,
+                        links: (0..link_count(k))
+                            .map(|i| FxLink { input: name_of(word(links_in[k], 0x28 * i + 8)), function: "linear".into(), params: vec![] })
+                            .collect(),
+                        properties: vec![],
+                        kind: NodeKind::Combiner,
+                    }
+                })
+                .collect();
+            let all_found = nodes.iter().all(|n| n.links.iter().all(|l| nodes.iter().any(|m| m.name == l.input)));
+            let actor = Actor { name: String::new(), master_bones: vec![], nodes, groups: vec![], names: vec![], phoneme_map: None };
+            let rig = FaceRig::new(&actor);
+            assert_eq!(rig.is_ok(), all_found, "case {}: the port refuses exactly a missing input", c.index);
+
+            for (k, links) in links_in.iter().enumerate() {
+                let out = &c.outputs[3 + k];
+                let used = if k < count { link_count(k) } else { 0 };
+                for i in 0..links.len() / 0x28 {
+                    let at = 0x28 * i;
+                    if i >= used {
+                        assert_eq!(out[at..at + 0x28], links[at..at + 0x28], "case {}: node {k} link {i} unused", c.index);
+                        continue;
+                    }
+                    let input = &actor.nodes[k].links[i].input;
+                    let exe_name = word(out, at + 8);
+                    let found = actor.nodes.iter().position(|m| m.name == *input);
+                    match found {
+                        Some(n) => {
+                            resolved += 1;
+                            first_of_equal += usize::from(actor.nodes[n + 1..].iter().any(|m| m.name == *input));
+                            assert_eq!(word(out, at + 0x0C), word(addrs, 4 * n), "case {}: node {k} link {i} takes node {n}", c.index);
+                            assert_eq!(name_of(exe_name), actor.nodes[n].name, "case {}: node {k} link {i} name", c.index);
+                            if let Ok(rig) = &rig {
+                                assert_eq!(rig.nodes[k].links[i].input, n, "case {}: the port's link", c.index);
+                            }
+                        }
+                        None => {
+                            missing += 1;
+                            beyond += usize::from(count < 3);
+                            assert_eq!(exe_name, NULL_HANDLE, "case {}: node {k} link {i}: the null name", c.index);
+                            assert_eq!(out[at + 0x0C..at + 0x10], links[at + 0x0C..at + 0x10], "case {}: node word kept", c.index);
+                        }
+                    }
+                    assert_eq!(out[at..at + 8], links[at..at + 8], "case {}: link +0", c.index);
+                    assert_eq!(out[at + 0x10..at + 0x28], links[at + 0x10..at + 0x28], "case {}: link +0x10", c.index);
+                }
+            }
+        }
+        assert!(resolved > 0 && missing > 0 && first_of_equal > 0 && beyond > 0, "{resolved} {missing} {first_of_equal} {beyond}");
     }
 }
 
