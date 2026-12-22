@@ -1,0 +1,16 @@
+name: "0x700180, the manager's constructor: the static 0x14E87E0 (size 0x11768) and its eight record families"
+function: 0x00700180
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+slots: auto
+# Entry: no argument. Reads the byte [0x14E87E4] (AND 0xFC), writes [0x14E87F0] = 0, the vtable words +0 (0xBD1DB8) and +0x14 (0xBD1DE8), and calls
+#   0x401860(array, size, count, ctor) five times (a jump through the SecuROM slot 0x244F59C -> 0x515AF6): +0x18 (0x1D8 x 0x80, ctor 0x700270), +0xEC18 (0x28 x 0x28, 0x700280),
+#   +0xF258 (8 x 0xC, 0x700290), +0xF364 (0x78 x 0x40, 0x7002A0), +0x11164 (0x18 x 0x40, 0x7002B0). Between them it stores the singletons' +4 byte = 0 and vtable
+#   words: 0x14F7A98 (0xBB0814, +4 = 0), 0x14F7AD4 (0xBB0834), 0x14F7AE4 (0xBB0854), and at the end [0x14F9F44] (+0x11764) = 0. Returns EAX = 0x14E87E0.
+# The whole static is poked with non-zero bytes so a byte the constructor leaves alone shows as unchanged and one it writes shows as changed.
+args:
+  - {name: mgr, kind: global, address: 0x014E87E0, size: 0x11768, fill: 0xA5}
+capture: [eax, "mem:0x014E87E0:71528"]
+cases:
+  - {}
