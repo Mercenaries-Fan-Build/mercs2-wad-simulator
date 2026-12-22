@@ -135,7 +135,7 @@ fn fn_0059be00_react_damage() {
     let (ok, other) = returned(&v);
     assert_eq!((ok.len(), other), (v.cases.len(), 0));
     let flee = mercs2_formats::hash::pandemic_hash_m2("Flee");
-    let (mut alarmed, mut quiet) = (0, 0);
+    let (mut alarmed, mut quiet, mut reached_arm, mut skipped_arm, mut clients) = (0, 0, 0, 0, 0);
     for c in ok {
         let slot: [u8; 64] = c.inputs[4][..64].try_into().expect("a 64-byte slot");
         let mut r = Reactor {
@@ -156,7 +156,21 @@ fn fn_0059be00_react_damage() {
             ..Reactor::default()
         };
         let positions = world_positions(&c.inputs[21]);
-        r.react(&Drained { hits: &[], weapon: &[], damage: &[slot], destroyed: &[] }, &positions);
+        r.client = c.inputs[3][0] != 0;
+        let reacted = r.react(&Drained { hits: &[], weapon: &[], damage: &[slot], destroyed: &[] }, &positions);
+        // The attacker arm's call of 0x432740 is not captured from the exe (its effect on the empty object pool is not visible), so
+        // its row is checked against the instruction bytes: `comiss [0xDFD67C]=2.0, amount; jbe skip` at 0x59C08C (the amount, +8,
+        // on both paths), for a struck person (guid 1..3), and nothing at all on a client (`cmp [0xDFBD77],0 ; jnz` at 0x59BE0C).
+        let amount = f32::from_le_bytes([slot[8], slot[9], slot[10], slot[11]]);
+        let struck = u32::from_le_bytes([slot[0], slot[1], slot[2], slot[3]]);
+        let arm = !r.client && (1..=3).contains(&struck) && 2.0 > amount;
+        assert_eq!(reacted.attacker_arm.len(), arm as usize, "attacker arm of case {}", c.index);
+        if arm {
+            reached_arm += 1;
+        } else if (1..=3).contains(&struck) && !r.client {
+            skipped_arm += 1;
+        }
+        clients += r.client as usize;
         assert_eq!(r.cooldown.to_bits(), word(&c.outputs[0], 0), "cooldown of case {}", c.index);
         let mut n = 0;
         for (i, a) in r.actors.iter().enumerate() {
@@ -170,6 +184,7 @@ fn fn_0059be00_react_damage() {
         }
     }
     assert!(alarmed > 0 && quiet > 0, "alarmed {alarmed} quiet {quiet}");
+    assert!(reached_arm > 0 && skipped_arm > 0 && clients > 0, "arm {reached_arm} skipped {skipped_arm} clients {clients}");
 }
 
 /// `0x59B0E0`: `gather` walks a list of entities and appends those within 7 m (in space) of the point, with the float of each one's
@@ -292,14 +307,15 @@ fn fn_0059bc30_gunfire() {
         let count = word(&c.inputs[6], 0) as i32;
         let mut r = world_reactor(count, [&c.inputs[1], &c.inputs[2], &c.inputs[3]], word(&c.inputs[4], 0), word(&c.inputs[5], 0));
         let positions = world_positions(&c.inputs[15]);
-        r.gunfire(&event, &positions);
+        let posts = r.gunfire(&event, &positions);
+        assert!(posts.iter().all(|p| !p.at_2d_bit0), "bit 0 of +0x2D is cleared (0x59BD82), case {}", c.index);
         assert_eq!(r.cooldown.to_bits(), word(&c.outputs[0], 0), "cooldown of case {}", c.index);
         let mut n = 0;
         for (i, a) in r.actors.iter().enumerate() {
             assert_eq!(a.behaviours.all[0].at_70, word(&c.outputs[1 + i], 0x70), "actor {i} of case {}", c.index);
             n += (a.behaviours.all[0].at_70 != 0) as usize;
         }
-        assert_eq!(r.posts.len(), n, "posts of case {}", c.index);
+        assert_eq!(posts.len(), n, "posts of case {}", c.index);
         if n > 0 {
             alarmed += 1;
         } else {
