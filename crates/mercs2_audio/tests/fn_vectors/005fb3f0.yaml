@@ -1,0 +1,27 @@
+name: music system, Sound.SetTimerUpdateMusic's write to every region, 0x5FB3F0 (FUN_005fb3f0)
+function: 0x005fb3f0
+convention: cdecl
+fpu_cw: 0x027F
+# Registers: eax = the sound system record, dl = the flag byte (the Lua boolean: 0 or 1). No stack arguments, plain `ret`.
+# Reads: byte [0x00DF67F4] (zero: return at once; the port does not model it, so the spec sets it to 1);
+#   [eax+0x48] = M, the music block; [M+0xD8C4] = the region count.
+# For each region r below the count (loop 0x5FB410, stride 0x119C): byte [M + r*0x119C + 0x1161] = dl.
+# The block M is at 0x01180000 in the image; given as globals: the count word and, for regions 0..2, the 4-byte window
+#   [region+0x1160 .. +0x1164) (+0x1160 dynamic byte, +0x1161 timer-update byte, +0x1162 unmodelled byte, +0x1163 pending byte).
+# Branches: count <= 0 (case index 0: count 0; `neg`: count -1) skips the loop; counts 1..3 run it.
+poke: [{address: 0x00DF67F4, bytes: "01"}]
+args:
+  - {name: sys, kind: in, reg: eax, size: 0x50, fields: [{name: music, offset: 0x48, kind: int, min: 0x01180000, max: 0x01180000, default: 0x01180000, edges: none}]}
+  - {name: flag, kind: int, reg: edx, min: 0, max: 1, default: 0, edges: bounded}
+  - {name: count, kind: global, address: 0x0118D8C4, size: 4, fields: [{name: n, offset: 0, kind: int, min: -1, max: 3, default: 0, edges: bounded}]}
+  - {name: r0, kind: global, address: 0x01181160, size: 4, fields: [{name: dyn, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: bounded}, {name: timer, offset: 1, kind: u8, min: 0, max: 1, default: 1, edges: bounded}, {name: pad, offset: 2, kind: u8}, {name: pend, offset: 3, kind: u8, min: 0, max: 1, default: 0, edges: bounded}]}
+  - {name: r1, kind: global, address: 0x011822FC, size: 4, fields: [{name: dyn, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: bounded}, {name: timer, offset: 1, kind: u8, min: 0, max: 1, default: 1, edges: bounded}, {name: pad, offset: 2, kind: u8}, {name: pend, offset: 3, kind: u8, min: 0, max: 1, default: 0, edges: bounded}]}
+  - {name: r2, kind: global, address: 0x01183498, size: 4, fields: [{name: dyn, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: bounded}, {name: timer, offset: 1, kind: u8, min: 0, max: 1, default: 1, edges: bounded}, {name: pad, offset: 2, kind: u8}, {name: pend, offset: 3, kind: u8, min: 0, max: 1, default: 0, edges: bounded}]}
+capture: ["mem:0x01181160:4", "mem:0x011822FC:4", "mem:0x01183498:4"]
+cases:
+  - {flag: 1, count: {n: 0}}
+  - {flag: 1, count: {n: -1}}
+  - {flag: 0, count: {n: 3}, r0: {timer: 1}, r1: {timer: 1}, r2: {timer: 1}}
+  - {flag: 1, count: {n: 1}, r0: {timer: 0}, r1: {timer: 0}, r2: {timer: 0}}
+  - {flag: 1, count: {n: 3}, r0: {timer: 0}, r1: {timer: 0}, r2: {timer: 0}}
+generate: {seed: 5880816, count: 40, edges: true}
