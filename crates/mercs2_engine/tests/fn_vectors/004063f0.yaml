@@ -1,0 +1,107 @@
+# 0x4063F0: the physics pump queue's pop (PumpQueue::pop_one; the generic SubscriberQueue::pop with a buffer of one slot).
+# Convention: eax = the handle (the complement of the subscriber's bit), [esp+4] = the buffer (one 0x18-byte slot), ret 4.
+# Disassembly (0x4063F0..0x40650C): PUSH ECX; CMP BYTE [0x011B5100],0 (the gate byte); NOT EAX; PUSH EBP; EBP = k = ~handle;
+#   JZ 0x406406 (gate clear), else XOR EAX,EAX ; POP ; RET 4 (answer 0).
+#   0x406406: EAX = fs:[0x2C] ; ECX = [EAX] ; EDX = [ECX+8] ; [0x011B5104] := EDX  (a thread block word; not compared: the port has
+#   no counterpart, see pop_one's doc) ; EBX = the buffer ; EDI = EBX ; CMP [EBP*4 + 0x011AECE0],0 (the subscriber's count) ;
+#   JLE 0x4064F4 (answer (EDI-EBX)/0x18 = 0).
+#   DL = 1 << k. ESI = i = 0. CMP [0x011AECD8],ESI (count) ; JLE 0x4064CA (the count := 0, answer 0).
+#   loop 0x406451: EAX = EBX + 0x18 ; CMP EDI,EAX ; JNC 0x4064B3 (the buffer's slot is full: stop) ;
+#   BL = flag byte i ; TEST DL,BL ; JZ 0x4064A1 (not this subscriber's: skip) ; flag byte i := BL & ~DL ; JNZ 0x406475 else [esp+0x12] = 1
+#   (a flag emptied) ; copy slot i -> [EDI]: +0x00 word, +0x04..+0x10 FLD/FSTP m32 (x87), +0x14 word ; EDI += 0x18 ; [esp+0x13] = 1.
+#   0x4064A1: i++ ; JL loop (count). 0x4064B3: if [esp+0x12] CALL 0x407200 (the compactor). 0x4064BF: if no slot was copied and EDI == EBX:
+#   the count [k] := 0 (0x4064CA) ; else the count [k] += -(copied) (0x4064D7..0x4064EC, the multiply by 0xD5555555 divides by -0x18).
+#   Answer (EDI-EBX)/0x18 in eax (0 or 1: the buffer holds one slot).
+# fs: the spec's `thread.tls_array {0: block}` gives fs:[0x2C] -> array whose word 0 is the TLS block; the word at block+8 is stored to
+#   [0x011B5104] and is not compared.
+# Reads: the gate 0x011B5100 (byte), counts 0x011AECE0[k] (8 words), count 0x011AECD8, flags 0x011B4D00[i] (bytes), slots
+# 0x011AED00 + 0x18*i. Writes: the buffer's slot, the flags, the compacted slots/flags/count, the subscriber's count.
+# The handle is ~k for k in 0..7 (eax -1..-8): the port answers an error for another handle, the exe has no value for it.
+# Window of four slots, count bounded -2..4.
+# Branches and cases: gate set (case "gate set"); count of the subscriber <= 0 (case "pending 0"); queue count <= 0 (case "count 0");
+# subscriber's bit not in a flag (skip: case "other bit"); bit in flag and the flag stays non-zero (case "shared flag"); flag emptied and
+# compacted (case "emptied"); no slot copied with the subscriber's count above 0 (case "none found": the count := 0); one copied (count -1).
+function: 0x004063f0
+name: fn_004063f0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - {name: handle, kind: int, reg: eax, min: -8, max: -1, edges: bounded}
+  - {name: buffer, kind: out, size: 24, fill: 0xCD}
+  - {name: gate, kind: global, address: 0x011B5100, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, edges: bounded}]}
+  - name: count
+    kind: global
+    address: 0x011AECD8
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, min: -2, max: 4, edges: bounded}]
+  - name: pending
+    kind: global
+    address: 0x011AECE0
+    size: 32
+    fields:
+      - {name: p0, offset: 0, kind: int, min: -2, max: 4, edges: bounded}
+      - {name: p1, offset: 4, kind: int, min: -2, max: 4, edges: bounded}
+      - {name: p2, offset: 8, kind: int, min: -2, max: 4, edges: bounded}
+      - {name: p3, offset: 12, kind: int, min: -2, max: 4, edges: bounded}
+      - {name: p4, offset: 16, kind: int, min: -2, max: 4, edges: bounded}
+      - {name: p5, offset: 20, kind: int, min: -2, max: 4, edges: bounded}
+      - {name: p6, offset: 24, kind: int, min: -2, max: 4, edges: bounded}
+      - {name: p7, offset: 28, kind: int, min: -2, max: 4, edges: bounded}
+  - name: flags
+    kind: global
+    address: 0x011B4D00
+    size: 4
+    fields:
+      - {name: f0, offset: 0, kind: u8}
+      - {name: f1, offset: 1, kind: u8}
+      - {name: f2, offset: 2, kind: u8}
+      - {name: f3, offset: 3, kind: u8}
+  - name: slots
+    kind: global
+    address: 0x011AED00
+    size: 96
+    fields:
+      - {name: s0_w00, offset: 0x00, kind: int}
+      - {name: s0_f04, offset: 0x04, kind: f32}
+      - {name: s0_f08, offset: 0x08, kind: f32}
+      - {name: s0_f0c, offset: 0x0c, kind: f32}
+      - {name: s0_f10, offset: 0x10, kind: f32}
+      - {name: s0_w14, offset: 0x14, kind: int}
+      - {name: s1_w00, offset: 0x18, kind: int}
+      - {name: s1_f04, offset: 0x1c, kind: f32}
+      - {name: s1_f08, offset: 0x20, kind: f32}
+      - {name: s1_f0c, offset: 0x24, kind: f32}
+      - {name: s1_f10, offset: 0x28, kind: f32}
+      - {name: s1_w14, offset: 0x2c, kind: int}
+      - {name: s2_w00, offset: 0x30, kind: int}
+      - {name: s2_f04, offset: 0x34, kind: f32}
+      - {name: s2_f08, offset: 0x38, kind: f32}
+      - {name: s2_f0c, offset: 0x3c, kind: f32}
+      - {name: s2_f10, offset: 0x40, kind: f32}
+      - {name: s2_w14, offset: 0x44, kind: int}
+      - {name: s3_w00, offset: 0x48, kind: int}
+      - {name: s3_f04, offset: 0x4c, kind: f32}
+      - {name: s3_f08, offset: 0x50, kind: f32}
+      - {name: s3_f0c, offset: 0x54, kind: f32}
+      - {name: s3_f10, offset: 0x58, kind: f32}
+      - {name: s3_w14, offset: 0x5c, kind: int}
+capture: [eax, "out:buffer", "mem:0x011AECD8:4", "mem:0x011AECE0:32", "mem:0x011B4D00:4", "mem:0x011AED00:96"]
+thread:
+  tls_array: {0: block}
+cases:
+  # gate set: answer 0, nothing touched
+  - {handle: -1, gate: {v: 1}, count: {v: 3}, pending: {p0: 3}, flags: {f0: 1, f1: 1, f2: 1}}
+  # pending 0: the subscriber's count is not above 0
+  - {handle: -2, gate: {v: 0}, count: {v: 3}, pending: {p1: 0}, flags: {f0: 2, f1: 2, f2: 2}}
+  # count 0: the queue is empty but the subscriber's count is above 0 (the count := 0 path)
+  - {handle: -1, gate: {v: 0}, count: {v: 0}, pending: {p0: 2}, flags: {f0: 1}}
+  # other bit: no flag holds bit 0, so nothing is copied and the count becomes 0
+  - {handle: -1, gate: {v: 0}, count: {v: 3}, pending: {p0: 2}, flags: {f0: 2, f1: 4, f2: 8}}
+  # shared flag: bit 0 in flag 1, which also holds bit 1; the flag stays non-zero, no compaction
+  - {handle: -1, gate: {v: 0}, count: {v: 3}, pending: {p0: 2}, flags: {f0: 2, f1: 3, f2: 2}, slots: {s1_w00: 0x11, s1_f04: 0x3F800000, s1_f08: 0x40000000, s1_w14: 0x77}}
+  # emptied: bit 0 alone in flag 1; it is copied, the flag empties and the compactor moves slot 2 down
+  - {handle: -1, gate: {v: 0}, count: {v: 3}, pending: {p0: 2}, flags: {f0: 2, f1: 1, f2: 2}, slots: {s1_w00: 0x22, s1_f10: "0x7FA00001", s1_w14: 0x88, s2_w00: 0x33, s2_f04: 0x3F000000}}
+  # the first slot holds the subscriber's bit: taken first, the buffer's one slot is then full
+  - {handle: -3, gate: {v: 0}, count: {v: 4}, pending: {p2: 4}, flags: {f0: 4, f1: 4, f2: 4, f3: 4}, slots: {s0_w00: 0x44, s0_f0c: 0xBF800000, s1_w00: 0x55}}
+generate: {seed: 11, count: 500, edges: true}
