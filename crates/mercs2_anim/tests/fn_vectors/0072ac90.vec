@@ -1,0 +1,21 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x0072ac90
+# name: FaceFX anim group new + constructor, 0x72AC90 (FUN_0072ac90, port new_anim_group)
+# spec_sha256: a2a39d15c49b03f5f1c8b851055a01b019fb6a24b2808ff160a31fd138d0e328
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: handle:global4@0x017cf0e0,node:global8@0x017cf120
+# captures: eax,mem:0x0C000000:20,out:node
+# cases: 3
+# imports: 0x0072df00=bump-alloc
+# slots: census_sha256=584261029106b07b38b8ca786fd189cfc48739a462d20f07db27d891edf1fecb dump=none
+# via: 0-2 | block 0x0C000000+20
+# via: 0-2 | bump@0x0072DF00x1
+0	returned	-	00000000,0000000000000000	0000000c,0c25bd0000000000000000000000000000000000,0000000000000000
+1	returned	-	00f17c01,0000000000000000	0000000c,0c25bd0000f17c01000000000000000000000000,0000000001000000
+2	returned	-	00f17c01,0000000005000000	0000000c,0c25bd0000f17c01000000000000000000000000,0000000006000000
