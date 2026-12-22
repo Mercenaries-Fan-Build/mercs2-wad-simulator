@@ -1,0 +1,69 @@
+# FUN_0085F9E0 `luaL_findtable`, the first lookup answers a table (poked at 0xB92294: value 0x0E00A000, tag 5) and the second a number
+# (poked at 0xB9229C: 5.0, tag 3): the second component is not a table, so the function returns the rest of the name from that
+# component (`fname`, the pointer the loop keeps in [esp+0x18]), after dropping two stack slots. See 0085f9e0_create.yaml.
+function: 0x0085f9e0
+name: fn_0085f9e0_blocked
+convention: cdecl
+fpu_cw: 0x027F
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {fls: {6: block}}
+poke:
+  - {address: 0x00b92290, bytes: "00000000"}
+  - {address: 0x00b92294, bytes: "00a0000e05000000"}
+  - {address: 0x00b9229c, bytes: "0000a04003000000"}
+stubs:
+  - name: newlstr
+    convention: cdecl
+    args: [{name: L}, {name: s, bytes: 8}, {name: len}]
+    returns: 0x00001000
+    at: 0x0086a2b0
+  - name: getstr
+    convention: cdecl
+    args: [{name: key, reg: eax}, {name: t, reg: edi}]
+    returns: [0x00b92294, 0x00b9229c]
+    at: 0x008698a0
+  - name: newtable
+    convention: cdecl
+    args: [{name: L}, {name: narr}, {name: nrec}]
+    returns: 0x00002000
+    at: 0x00869600
+  - name: settable
+    convention: cdecl
+    args: [{name: L}, {name: t}, {name: key}, {name: val}]
+    returns: 0
+    at: 0x00865e90
+  - name: step
+    convention: cdecl
+    args: [{name: L}]
+    returns: 0
+    at: 0x0086b260
+args:
+  - name: L
+    kind: in
+    reg: esi
+    size: 0x80
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x08}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: g, offset: 16, kind: ptr, to: g}
+  - {name: idx, kind: int, reg: ecx, edges: none, default: 1}
+  - {name: fname, kind: ptr, to: fbuf}
+  - {name: hint, kind: int, edges: none, default: 0}
+  - name: fbuf
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: w0, offset: 0, kind: int, default: 0x00622e61, edges: none}
+      - {name: w1, offset: 4, kind: int, default: 0, edges: none}
+  - {name: g, kind: heap, size: 0x80, fields: [{name: threshold, offset: 0x40, kind: int, default: 0x7fffffff, edges: none}, {name: total, offset: 0x44, kind: int, default: 0, edges: none}]}
+  - name: stk
+    kind: heap
+    size: 0x100
+    fields:
+      - {name: v0, offset: 0, kind: int, default: 0x0e00a000, edges: none}
+      - {name: t0, offset: 4, kind: int, default: 5, edges: none}
+capture: [eax, calls]
+cases:
+  - {}
+  - {fbuf: {w0: 0x632e6261, w1: 0x00652e64}, hint: 5}
