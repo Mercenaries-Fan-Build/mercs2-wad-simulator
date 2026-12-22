@@ -141,24 +141,30 @@ impl BlendChannel {
         BlendChannel { target: RECORD_START, from: RECORD_START, out: RECORD_START, elapsed: 0.0, duration: 0.0, overridden: false }
     }
 
-    /// `0x70B460`: a new blend over `seconds` from what the channel outputs now.
-    fn rebase(&mut self, seconds: f32) {
+    /// `0x70B460` (ecx = channel, eax = the source record `src`, `[esp+4]` = `seconds`): a new blend over `seconds`
+    /// from `src`. The exe copies `src`'s ten parameters into `from` (`0x70B480`–`0x70B4B9`) and into `out`
+    /// (`0x70B4C6`–`0x70B4FF`); a copy onto the operand itself is skipped by its JZ, which the value copy equals.
+    fn rebase(&mut self, src: RecordParams, seconds: f32) {
         self.elapsed = 0.0;
         self.duration = seconds;
-        self.from = self.out;
+        self.from = src;
+        self.out = src;
     }
 
-    /// `0x70B0A0` (`SetNearFar` through `0x70A960`): blend to `target` over `seconds`.
+    /// `0x70B0A0` (`SetNearFar` through `0x70A960`): blend to `target` over `seconds`. The set passes the channel's
+    /// own output as the source (`LEA EAX,[EDX+0xE0]` before its `CALL 0x70B460`).
     pub fn set(&mut self, target: RecordParams, seconds: f32) {
         self.overridden = true;
         self.target = target;
-        self.rebase(seconds);
+        let out = self.out;
+        self.rebase(out, seconds);
     }
 
     /// `RestoreNearFar` (`0x5B06F0`): blend back to the camera's own record over `seconds`.
     pub fn restore(&mut self, seconds: f32) {
         self.overridden = false;
-        self.rebase(seconds);
+        let out = self.out;
+        self.rebase(out, seconds);
     }
 
     /// `0x70B100` (ecx = channel, edx = `input`, xmm0 = `dt`): advance the blend and write the output,
@@ -489,5 +495,64 @@ mod tests {
         assert_eq!(near_plane(10.0, 0.0), 1.0);
         assert_eq!(near_plane(0.0, 0.0), 0.2);
         assert_eq!(near_plane(f32::NAN, 0.0), 0.2);
+    }
+}
+
+/// The exe's own bytes for the private items of this file (`tests/fn_vectors/<va>.vec`, from `mercs2_probe fn-vectors`).
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn params_at(b: &[u8], off: usize) -> RecordParams {
+        std::array::from_fn(|i| f32::from_bits(word(b, off + 4 * i)))
+    }
+
+    fn put_params(b: &mut [u8], off: usize, p: &RecordParams) {
+        for (i, x) in p.iter().enumerate() {
+            b[off + 4 * i..off + 4 * i + 4].copy_from_slice(&x.to_bits().to_le_bytes());
+        }
+    }
+
+    /// `0x70B460`, `BlendChannel::rebase` (projection.rs:145): `[C+0x150] = 0.0`, `[C+0x154] = seconds`, and the
+    /// source's ten parameters into `C+0x70..` (from) and `C+0xE0..` (out). `[C+0x158]` is not written.
+    #[test]
+    fn fn_0070b460_rebase() {
+        let v = load(include_str!("../tests/fn_vectors/0070b460.vec"), "0x0070b460");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len() - ok.len()), (224, 0));
+        for c in ok {
+            let (this, src) = (&c.inputs[0], &c.inputs[1]);
+            let seconds = c.input_f32(2);
+            let mut ch = BlendChannel {
+                target: params_at(this, 0x40),
+                from: params_at(this, 0x70 + 0x40),
+                out: params_at(this, 0xE0 + 0x40),
+                elapsed: f32::from_bits(word(this, 0x150)),
+                duration: f32::from_bits(word(this, 0x154)),
+                overridden: this[0x158] != 0,
+            };
+            ch.rebase(params_at(src, 0x40), seconds);
+            let mut want = this.clone();
+            put_params(&mut want, 0x70 + 0x40, &ch.from);
+            put_params(&mut want, 0xE0 + 0x40, &ch.out);
+            want[0x150..0x154].copy_from_slice(&ch.elapsed.to_bits().to_le_bytes());
+            want[0x154..0x158].copy_from_slice(&ch.duration.to_bits().to_le_bytes());
+            assert_eq!(c.outputs[0], want, "case {} seconds {seconds}", c.index);
+        }
     }
 }
