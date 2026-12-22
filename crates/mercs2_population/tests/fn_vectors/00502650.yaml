@@ -1,0 +1,56 @@
+name: placer lane_select, FUN_00502650 (the lane of the road x lies in, and the direction)
+function: 0x00502650
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Arguments (E = the entry esp; the first stack word is at E+4): side byte [E+4] (arg0; `CMP byte [esp+0x10]` after its pushes,
+#   0x5026B9), along f32 [E+8] (arg1; `MOVSS XMM0,[esp+0x14]` at 0x5026C2), lo pointer [E+0xC] (arg2; EBX = &lo - &hi at 0x502651),
+#   lane pointer [E+0x10] (arg3; `MOV EDX,[esp+0x1C]` at 0x5026BE), direction pointer [E+0x14] (arg4; 0x5026D7 / 0x5026E7),
+#   outside pointer [E+0x18] (arg5; `MOV EAX,[esp+0x24]` at 0x502699).
+# Registers: eax = &hi (16 bytes, hi[i] at +4i; ESI walks it), edi = the LaneData lanes block (16 bytes per lane: the type dword
+#   of lane i at +0x10*i, i = 0..3; `CMP [edi+0x10*i], 3` after `LEA EBP,[ECX+3]` at 0x50265D, which runs once, before the loop),
+#   xmm0 = x (f32).
+# Lane loop i = 0..3 (0x502660..0x5026B1): a lane whose type is 3 is absent and skipped (`SETNZ` at 0x502683, JZ 0x5026A8).
+#   Else the low test `COMISS XMM0 (x), [EBX+ESI] (lo[i])` (0x50268A): JC (x < lo[i], or NaN) goes to the miss path.
+#   Else the high test `COMISS XMM1 (hi), XMM0 (x)` (0x502694): JNC 0x5026B9 is the hit, so hit when x >= lo[i] and hi[i] >= x (NaN false).
+#   Miss (0x502699): *outside = x - hi[i] (`SUBSS XMM1,[ESI]`, `MOVSS [EAX],XMM1`); next lane. The last miss writes last.
+#   Hit (0x5026B9): lane = i, negated when side != 0 (`NEG ECX`, 0x5026C8..0x5026CA); `*lane = lane` (0x5026D3);
+#   direction: 1 when along >= 0.0 (`COMISS XMM0,[0xB9B690]` = 0.0, JC 0x5026E7 for along < 0 or NaN); `*direction` = 1 or -1
+#   (0x5026DD / 0x5026ED); AL = 1 (MOV AL,1 at 0x5026E3 / 0x5026F3). None: XOR AL,AL (0x5026B5), nothing written by the hit path.
+# Writes: *outside only on a miss (the last present lane that did not hold x); *lane and *direction only on a hit. The spec
+#   captures the three outputs; a row where the port answers None keeps the input values (compared as bytes).
+# Returns AL: the spec compares AL. Ret pops 0.
+# Calls: none (no import, no fs:, no global). The harness runs it as it is.
+# Branch coverage (the explicit cases name each):
+#   case 0: lane 0 hit, side 0, along 1 (direction 1, outside untouched).
+#   case 1: side 1 with lane 2 hit (lane negated to -2), along -1 (direction -1).
+#   case 2: x above hi of lane 0 and lanes 1..3 absent: a miss, no hit, outside = x - hi0.
+#   case 3: x below lo of lane 0, lane 1 holds x: outside = x - hi0 first, then lane 1 hits.
+#   case 4: lane 0 absent (type 3), lane 1 hit: the absent lane is skipped.
+#   case 5: x NaN: all comparisons false, no hit, outside = NaN.
+#   case 6: along NaN: hit, direction -1 (JC for unordered).
+#   case 7: along = 0.0: direction 1 (the boundary: JC not taken for equal).
+#   case 8: x equal to lo and to hi (inclusive edges): hit.
+#   The generated rows reach the rest (side both ways, every lane present or absent, every miss order).
+args:
+  - {name: side, kind: int, min: 0, max: 1}
+  - {name: along, kind: f32, min: -2, max: 2}
+  - {name: lo, kind: in, size: 16, fields: [{name: lo0, offset: 0, kind: f32, min: -10, max: 10}, {name: lo1, offset: 4, kind: f32, min: -10, max: 10}, {name: lo2, offset: 8, kind: f32, min: -10, max: 10}, {name: lo3, offset: 12, kind: f32, min: -10, max: 10}]}
+  - {name: lane, kind: out, size: 4}
+  - {name: direction, kind: out, size: 4}
+  - {name: outside, kind: out, size: 4}
+  - {name: hi, kind: in, size: 16, reg: eax, fields: [{name: hi0, offset: 0, kind: f32, min: -10, max: 10}, {name: hi1, offset: 4, kind: f32, min: -10, max: 10}, {name: hi2, offset: 8, kind: f32, min: -10, max: 10}, {name: hi3, offset: 12, kind: f32, min: -10, max: 10}]}
+  - {name: lanes, kind: this, size: 64, reg: edi, fields: [{name: t0, offset: 0, kind: int, min: 0, max: 4, default: 0}, {name: t1, offset: 16, kind: int, min: 0, max: 4, default: 0}, {name: t2, offset: 32, kind: int, min: 0, max: 4, default: 0}, {name: t3, offset: 48, kind: int, min: 0, max: 4, default: 0}]}
+  - {name: x, kind: f32, reg: xmm0, min: -12, max: 12}
+capture: [this, eax, "out:lane", "out:direction", "out:outside"]
+cases:
+  - {side: 0, along: 1, lo: {lo0: -1, lo1: -1, lo2: -1, lo3: -1}, hi: {hi0: 1, hi1: 1, hi2: 1, hi3: 1}, lanes: {t0: 0, t1: 0, t2: 0, t3: 0}, x: 0}
+  - {side: 1, along: -1, lo: {lo0: -1, lo1: -1, lo2: -1, lo3: -1}, hi: {hi0: 1, hi1: 1, hi2: 1, hi3: 1}, lanes: {t0: 3, t1: 3, t2: 0, t3: 0}, x: 0}
+  - {side: 0, along: 1, lo: {lo0: -1, lo1: -1, lo2: -1, lo3: -1}, hi: {hi0: 1, hi1: 1, hi2: 1, hi3: 1}, lanes: {t0: 0, t1: 3, t2: 3, t3: 3}, x: 5}
+  - {side: 0, along: 1, lo: {lo0: -1, lo1: -1, lo2: -1, lo3: -1}, hi: {hi0: 1, hi1: 1, hi2: 1, hi3: 1}, lanes: {t0: 0, t1: 0, t2: 3, t3: 3}, x: -5}
+  - {side: 0, along: 1, lo: {lo0: -1, lo1: -1, lo2: -1, lo3: -1}, hi: {hi0: 1, hi1: 1, hi2: 1, hi3: 1}, lanes: {t0: 3, t1: 0, t2: 3, t3: 3}, x: 0}
+  - {side: 0, along: 1, lo: {lo0: -1, lo1: -1, lo2: -1, lo3: -1}, hi: {hi0: 1, hi1: 1, hi2: 1, hi3: 1}, lanes: {t0: 0, t1: 3, t2: 3, t3: 3}, x: "nan"}
+  - {side: 0, along: "nan", lo: {lo0: -1, lo1: -1, lo2: -1, lo3: -1}, hi: {hi0: 1, hi1: 1, hi2: 1, hi3: 1}, lanes: {t0: 0, t1: 3, t2: 3, t3: 3}, x: 0}
+  - {side: 0, along: 0, lo: {lo0: -1, lo1: -1, lo2: -1, lo3: -1}, hi: {hi0: 1, hi1: 1, hi2: 1, hi3: 1}, lanes: {t0: 0, t1: 3, t2: 3, t3: 3}, x: 0}
+  - {side: 0, along: 1, lo: {lo0: -1, lo1: -1, lo2: -1, lo3: -1}, hi: {hi0: 1, hi1: 1, hi2: 1, hi3: 1}, lanes: {t0: 0, t1: 3, t2: 3, t3: 3}, x: 1}
+generate: {seed: 41, count: 300, edges: true}
