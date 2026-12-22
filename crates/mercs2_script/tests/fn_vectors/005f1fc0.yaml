@@ -1,0 +1,52 @@
+# 0x005F1FC0: the parse of an Event.ObjectWinched registration (factory 0x5F20B0).
+# thiscall, `ret 4`: ECX = the registration record, [esp+4] = the argument table (a pointer to a word that holds the lua_State).
+# Reads the lua_State (L+8 top, L+0xC base; TValue = value word + tag word; tag 2 light userdata, 4 string, TString data at +0x10).
+# Runs as real code over the fake lua_State: the filter reader 0x5A00A0 (ecx = index, edi = the argument table, pushes
+# &record+0x24, then &record+0x20) twice, the string reader 0x59FA40 (eax = the argument table, edi = the index; a string
+# or number, TString data at +0x10) and the C runtime's tolower (import 0xB0536C, model `libraries: msvcr80.dll`).
+# Writes record +0x24, +0x20 (filter record pointers: the heap addresses of the allocator, not compared by the test) and
+# +0x28 (the mask): first letter folded 'a' gives 1, plus 2 when the second folds 'n'; any other first letter gives 2.
+# Returns al = 1 when all three reads succeed, else 0.
+# Branches: first filter read fails, second fails, word read fails, word starts with 'a' with second letter 'n' (3), with
+# another second letter (1), word does not start with 'a' (2).
+function: 0x005f1fc0
+name: fn_005f1fc0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x30, fields: [{name: f20, offset: 0x20, kind: int, default: 0}, {name: f24, offset: 0x24, kind: int, default: 0}, {name: f28, offset: 0x28, kind: int, default: 0}]}
+  - {name: args, kind: in, size: 4, fields: [{name: L, offset: 0, kind: ptr, to: lua}]}
+  - {name: lua, kind: heap, size: 0x40, fields: [{name: top, offset: 8, kind: ptr, to: stk, at: 24}, {name: base, offset: 0xC, kind: ptr, to: stk}, {name: ci, offset: 0x14, kind: ptr, to: stk}, {name: last, offset: 0x1C, kind: ptr, to: stk, at: 0x80}]}
+  - {name: stk, kind: heap, size: 0x80, fields: [{name: v0, offset: 0, kind: int, default: 0}, {name: t0, offset: 4, kind: int, min: 0, max: 7, edges: bounded, default: 2}, {name: v1, offset: 8, kind: int, default: 0}, {name: t1, offset: 12, kind: int, min: 0, max: 7, edges: bounded, default: 2}, {name: v2, offset: 16, kind: ptr, to: word}, {name: t2, offset: 20, kind: int, min: 0, max: 7, edges: bounded, default: 4}]}
+  - {name: word, kind: heap, size: 0x30, fields: [{name: s0, offset: 0x10, kind: u8, default: 0x61}, {name: s1, offset: 0x11, kind: u8, default: 0x6e}, {name: s2, offset: 0x12, kind: u8, default: 0x79}, {name: s3, offset: 0x13, kind: u8, default: 0}, {name: s4, offset: 0x14, kind: u8, default: 0}, {name: s5, offset: 0x15, kind: u8, default: 0}, {name: s6, offset: 0x16, kind: u8, default: 0}, {name: s7, offset: 0x17, kind: u8, default: 0}]}
+imports: auto
+libraries: [msvcr80.dll]
+stubs:
+  - {name: filter_reader, convention: thiscall, args: [{name: index}, {name: out}, {name: argtab, reg: edi}], returns: [1, 1], at: 0x005A00A0}
+capture: [eax, this, calls]
+cases:
+  - {}
+  - {word: {s0: 0x61, s1: 0, s2: 0}}
+  - {word: {s0: 0x41, s1: 0, s2: 0}}
+  - {word: {s0: 0x41, s1: 0x6e, s2: 0}}
+  - {word: {s0: 0x61, s1: 0x4e, s2: 0x79}}
+  - {word: {s0: 0x61, s1: 0x74, s2: 0x74, s3: 0x61, s4: 0x63, s5: 0x68, s6: 0}}
+  - {word: {s0: 0x41, s1: 0x74, s2: 0x74, s3: 0x61, s4: 0x63, s5: 0x68, s6: 0}}
+  - {word: {s0: 0x44, s1: 0x65, s2: 0x74, s3: 0x61, s4: 0x63, s5: 0x68, s6: 0}}
+  - {word: {s0: 0x64, s1: 0x65, s2: 0x74, s3: 0x61, s4: 0x63, s5: 0x68, s6: 0}}
+  - {word: {s0: 0x64, s1: 0, s2: 0}}
+  - {word: {s0: 0x62, s1: 0x61, s2: 0}}
+  - {word: {s0: 0x6e, s1: 0x61, s2: 0}}
+  - {word: {s0: 0, s1: 0x6e, s2: 0}}
+  - {word: {s0: 0x7a, s1: 0x7a, s2: 0x7a, s3: 0}}
+  - {word: {s0: 0x61, s1: 0x6e, s2: 0x6f, s3: 0x74, s4: 0x68, s5: 0x65, s6: 0x72, s7: 0}}
+  - {word: {s0: 0xe1, s1: 0x6e, s2: 0}}
+  - {word: {s0: 0xc1, s1: 0x6e, s2: 0}}
+  - {word: {s0: 0x80, s1: 0x6e, s2: 0}}
+  - {word: {s0: 0x61, s1: 0xee, s2: 0}}
+  - {word: {s0: 0xff, s1: 0xff, s2: 0xff}}
+  - {stk: {t2: 0}}
+  - {stk: {t2: 1}}
+  - {stk: {t2: 2}}
+  - {stk: {t2: 5}}
+  - {stk: {t2: 6}}
