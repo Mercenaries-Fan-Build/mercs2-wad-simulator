@@ -59,8 +59,9 @@ mod support {
 use mercs2_physics::hkp::activation::set_time_words;
 use mercs2_physics::hkp::broadphase::{Aabb32Info, Broadphase};
 use mercs2_physics::hkp::contact::ContactPoint;
+use mercs2_physics::hkp::gsk::GskCache;
 use mercs2_physics::hkp::input::ContactMgr;
-use mercs2_physics::hkp::manifold::{remove_all, Manifold, ManifoldPoint, NO_CONTACT_POINT_ID};
+use mercs2_physics::hkp::manifold::{match_point, remove_all, Manifold, ManifoldPoint, NO_CONTACT_POINT_ID};
 use mercs2_physics::hkp::motion::Motion;
 use support::{all_returned, assert_words, is_signalling, load, quieted_all, word};
 
@@ -193,4 +194,71 @@ fn fn_0092f690_extents() {
         assert_words(&got_max, &want_max, &format!("case {} out max", c.index));
     }
     assert!(snan_rows > 0, "the signalling-NaN rule is exercised by some rows");
+}
+
+/// `0x914800` (`FUN_00914800`, cdecl, `ret`): the match of the GSK cache to a manifold point. The first loop takes the
+/// first point whose dims equal the cache's and whose ids equal the cache's (0x914824..0x9148B6), swaps it into slot 0
+/// (0x914937) and answers 1; with no such point and a cache dim of 1, the second loop zeroes the first point that shares
+/// the vertex (0x9148BC..0x91492D); the answer is 0. The port's item is [`match_point`] (`manifold.rs`). The manifold
+/// block is rebuilt from the port's result over the input bytes: the records and the id table it writes, nothing else.
+/// `al` is the bool answer (the rest of `eax` is not a bool and is not compared). The vertex bytes of every row are
+/// multiples of 0x10, the only values the manifold's writers store (see `gen_914800.sh`).
+#[test]
+fn fn_00914800_match_point() {
+    let v = load(include_str!("fn_vectors/00914800.vec"), "0x00914800");
+    let rows = all_returned(&v);
+    assert_eq!(rows.len(), 59);
+    let (mut answers_true, mut answers_false) = (0, 0);
+    for c in rows {
+        let b = &c.inputs[0];
+        let k = &c.inputs[1];
+        let np = usize::from(b[2]);
+        assert!(np <= 4, "case {} np is bounded by the spec", c.index);
+        let nids = usize::from(b[0]) + usize::from(b[1]);
+        let table = 4 + 8 * np;
+        let ids: Vec<u16> = (0..nids).map(|i| u16::from_le_bytes([b[table + 2 * i], b[table + 2 * i + 1]])).collect();
+        let points: Vec<ManifoldPoint> = (0..np)
+            .map(|i| {
+                let at = 4 + 8 * i;
+                ManifoldPoint {
+                    dim_a: b[at],
+                    dim_b: b[at + 1],
+                    contact_point_id: u16::from_le_bytes([b[at + 2], b[at + 3]]),
+                    vertices: [b[at + 4], b[at + 5], b[at + 6], b[at + 7]],
+                }
+            })
+            .collect();
+        let mut man = Manifold { num_a: b[0], num_b: b[1], points, ids };
+        let cache = GskCache {
+            vertex_ids: [word16(k, 0), word16(k, 2), word16(k, 4), word16(k, 6)],
+            dim_a: k[8],
+            dim_b: k[9],
+            max_dims: k[10],
+            flags: k[11],
+        };
+        let answer = match_point(&mut man, &cache);
+        let mut want = b.clone();
+        for (i, p) in man.points.iter().enumerate() {
+            let at = 4 + 8 * i;
+            want[at] = p.dim_a;
+            want[at + 1] = p.dim_b;
+            want[at + 2..at + 4].copy_from_slice(&p.contact_point_id.to_le_bytes());
+            want[at + 4..at + 8].copy_from_slice(&p.vertices);
+        }
+        for (i, id) in man.ids.iter().enumerate() {
+            want[table + 2 * i..table + 2 * i + 2].copy_from_slice(&id.to_le_bytes());
+        }
+        assert_eq!(c.outputs[1], want, "case {} the manifold block (points, then the id table)", c.index);
+        assert_eq!(c.output_u32(0) & 0xFF, u32::from(answer), "case {} the bool answer in al", c.index);
+        if answer {
+            answers_true += 1;
+        } else {
+            answers_false += 1;
+        }
+    }
+    assert!(answers_true > 0 && answers_false > 0, "both answers are in the vectors ({answers_true} true, {answers_false} false)");
+}
+
+fn word16(b: &[u8], off: usize) -> u16 {
+    u16::from_le_bytes([b[off], b[off + 1]])
 }
