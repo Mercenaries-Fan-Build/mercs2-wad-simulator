@@ -144,7 +144,7 @@ fn to_world(xf: &([f32; 3], [f32; 4]), v: [f32; 3]) -> [f32; 3] {
 fn to_local(xf: &([f32; 3], [f32; 4]), p: [f32; 3]) -> [f32; 3] {
     let d = [p[0] - xf.0[0], p[1] - xf.0[1], p[2] - xf.0[2]];
     let q = xf.1;
-    d3dx::vec3_transform_normal(d, &rotation([-0.0 - q[0], -0.0 - q[1], -0.0 - q[2], q[3]]))
+    d3dx::vec3_transform_normal(d, &rotation([d3dx::neg_zero_minus(q[0]), d3dx::neg_zero_minus(q[1]), d3dx::neg_zero_minus(q[2]), q[3]]))
 }
 
 /// `|a.x - b.x|` stored as a float, then `|a.z - b.z|` added on the x87 stack: the sum before its store.
@@ -887,5 +887,77 @@ mod tests {
         p.start_search(&g, 0, 2);
         assert!(p.step(&g, &Empty));
         assert_eq!((p.reached, p.edge_count, p.length), (1, 1, 7));
+    }
+}
+
+/// `0x824D90` (`to_world`) and `0x824E20` (`to_local`) against the exe's bytes: the vectors run each function with the
+/// library's D3DXQuaternionNormalize, D3DXMatrixRotationQuaternion and D3DXVec3TransformNormal from the dump. Every row the
+/// harness does not mark is compared bit for bit; a marked row (`# nan:` lines: two NaN operands in one SSE instruction,
+/// where the emulator is known to differ from the processor) is skipped by `Vectors::is_evidence` and nothing else. The
+/// two allowances are the lane brief's: the exe's invalid-operation NaN `0xFFC00000` equals this host's `0x7FC00000`, and a
+/// row with a signalling NaN input compares its NaN outputs quieted.
+#[cfg(test)]
+mod fn_vectors {
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(b[at..at + 4].try_into().expect("four bytes"))
+    }
+
+    fn is_nan(bits: u32) -> bool {
+        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0
+    }
+
+    fn signalling(bits: u32) -> bool {
+        is_nan(bits) && bits & 0x0040_0000 == 0
+    }
+
+    fn same(exe: u32, port: u32, signalling_row: bool) -> bool {
+        let quiet = |b: u32| if signalling_row && is_nan(b) { b | 0x0040_0000 } else { b };
+        let (e, p) = (quiet(exe), quiet(port));
+        e == p || (e == 0xFFC0_0000 && p == 0x7FC0_0000)
+    }
+
+    /// Run `port` over every evidence row of `vectors`: the inputs `a` and `b` are the two blocks the spec lists (the
+    /// transform at `xf_at`, the vector at the other index).
+    fn check(text: &str, function: &str, xf_at: usize, port: impl Fn(&([f32; 3], [f32; 4]), [f32; 3]) -> [f32; 3]) {
+        let v = Vectors::parse(text).expect("the vectors parse");
+        assert_eq!(v.header("function"), Some(function));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let (mut bad, mut compared, mut marked) = (Vec::new(), 0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}: the exe did not return", c.index);
+            if !v.is_evidence(c.index) {
+                marked += 1;
+                continue;
+            }
+            let (xf, p) = (&c.inputs[xf_at], &c.inputs[1 - xf_at]);
+            let f = |b: &[u8], at: usize| f32::from_bits(word(b, at));
+            let transform = ([f(xf, 0), f(xf, 4), f(xf, 8)], [f(xf, 16), f(xf, 20), f(xf, 24), f(xf, 28)]);
+            let sig = (0..3).any(|i| signalling(word(p, 4 * i))) || [0, 1, 2, 4, 5, 6, 7].iter().any(|&i| signalling(word(xf, 4 * i)));
+            let got = port(&transform, [f(p, 0), f(p, 4), f(p, 8)]);
+            for (i, g) in got.iter().enumerate() {
+                let exe = word(&c.outputs[0], 4 * i);
+                if !same(exe, g.to_bits(), sig) {
+                    bad.push(format!("case {} word {i}: transform {transform:?}: exe {exe:#010x} port {:#010x}", c.index, g.to_bits()));
+                }
+            }
+            compared += 1;
+        }
+        assert!(bad.is_empty(), "{} words differ:\n{}", bad.len(), bad.join("\n"));
+        assert_eq!(compared + marked, v.cases.len());
+        assert!(compared > 200, "{compared} rows compared, {marked} marked");
+    }
+
+    #[test]
+    fn fn_00824d90_to_world() {
+        check(include_str!("../tests/fn_vectors/00824d90.vec"), "0x00824d90", 1, |xf, v| super::to_world(xf, v));
+    }
+
+    #[test]
+    fn fn_00824e20_to_local() {
+        check(include_str!("../tests/fn_vectors/00824e20.vec"), "0x00824e20", 0, |xf, p| super::to_local(xf, p));
     }
 }
