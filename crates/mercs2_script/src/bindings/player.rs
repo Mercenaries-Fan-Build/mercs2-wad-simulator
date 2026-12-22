@@ -741,7 +741,6 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
             mercs2_player::disguise::apply(&mut w.roster, DisguiseRequest { character, remove: false, auto_remove });
         });
         register_callback(&h, &cbs_vd, CallbackSlot::DisguiseChanged(slot), f, Vec::new());
-        println!("[unported] 0x005E041B VehicleDisguise: the callback stored at the player's +0x430/+0x434 is called by exe code this port has not located; it is stored and never called");
         Ok(MultiValue::from_vec(vec![Value::Boolean(true)]))
     })?)?;
     let h = host.clone();
@@ -759,7 +758,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
             wr(&h, None, |w| w.roster.by_character(character).map(|p| mercs2_player::disguise::state(p, w.vehicle_disguise_gate())))
         };
         let Some(state) = state else { return Ok(MultiValue::new()) };
-        println!("[unported] 0x006ABC50 GetVehicleDisguiseState: the second value (a number from the object row of the character's guid, 0x00588350) is not answered");
+        println!("[unported] 0x00588350 GetVehicleDisguiseState: the second value (0x006ABC50, a number from the object row of the character's guid) is not answered");
         Ok(MultiValue::from_vec(vec![Value::Boolean(state)]))
     })?)?;
 
