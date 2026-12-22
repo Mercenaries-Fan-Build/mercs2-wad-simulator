@@ -1,0 +1,17 @@
+name: "Sampler::SetTime (local units), 0x745600 (FUN_00745600): time = rate * x, clamped to the clip's duration"
+function: 0x00745600
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x745600..0x745625): ecx = the sampler: +0x34 = rate, +0x28 = the asset pointer, which
+#   holds the clip object at asset +0x1C, whose duration (f32) is at clip +0x0C. [esp+4] = x (f32).
+# Writes: [ecx+0x30] = time = rate * x (MULSS, single precision). If time > duration (COMISS then JBE 0x745625: not
+#   taken, so a NaN in either side leaves time as it is) then time = duration. RET 4.
+# Without an asset (+0x28 = 0) the exe reads [0 + 0x1C] and faults: the port returns Err (the spec's `null` case).
+args:
+  - {name: self, kind: this, size: 64, fields: [{name: time, offset: 48, kind: f32, default: 0.0}, {name: rate, offset: 52, kind: f32, default: 1.0}, {name: inv_rate, offset: 56, kind: f32, default: 1.0}, {name: asset, offset: 40, kind: ptr, to: asset}]}
+  - {name: x, kind: f32, min: -1000, max: 1000}
+  - {name: asset, kind: heap, size: 32, fields: [{name: clip, offset: 28, kind: ptr, to: clip}]}
+  - {name: clip, kind: heap, size: 16, fields: [{name: duration, offset: 12, kind: f32, min: -1000, max: 1000, default: 0.0}]}
+capture: ["out:self"]
+generate: {seed: 52, count: 120, edges: true}
