@@ -70,8 +70,14 @@ mod support {
 
 use mercs2_core::random::Lcg;
 use mercs2_population::anchors::flat_forward;
-use mercs2_population::spawn::turn_about_y;
+use mercs2_population::density::MAX_PLAYERS;
+use mercs2_population::spawn::{nearest_eye, turn_about_y, SpawnInputs};
 use support::{load, returned, same_float, signalling_row, word};
+
+/// The float at `off` of a captured or input buffer.
+fn f32_at(b: &[u8], off: usize) -> f32 {
+    f32::from_bits(word(b, off))
+}
 
 /// The fill the harness writes into a captured buffer the exe never stores to (`cdcdcdcd`).
 const FILL: u32 = 0xCDCD_CDCD;
@@ -91,6 +97,45 @@ fn fn_0045d910_draw() {
         let got = rng.next_draw() % n;
         assert_eq!(got, word(&c.outputs[0], 0), "case {} eax", c.index);
         assert_eq!(&rng.state.to_le_bytes()[..], &c.outputs[1][..], "case {} [0xDFCBAC]", c.index);
+    }
+}
+
+/// `0x00505D20`, cdecl (`eax` = `&point`, the point's x at +0 and z at +8; `ret` pops 0): the smallest squared ground
+/// distance from the point to an eye, over `[0x01175D80]` eyes, in xmm0; 0 with none. The port's item is
+/// `mercs2_population::spawn::nearest_eye`. The rows are counts 0..=`MAX_PLAYERS`: the port's `SpawnInputs` holds that
+/// many eyes, and the caller clamps to it.
+#[test]
+fn fn_00505d20_nearest_eye() {
+    let v = load(include_str!("fn_vectors/00505d20.vec"), "0x00505d20");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (16, 0));
+    for c in ok {
+        assert_eq!(c.inputs.len(), 2 + MAX_PLAYERS, "case {} is one count and one block per eye", c.index);
+        let pt = &c.inputs[0];
+        let views = word(&c.inputs[1], 0) as usize;
+        assert!(views <= MAX_PLAYERS, "case {} count {views} is past the port's eyes", c.index);
+        let mut eyes = [[0.0f32; 3]; MAX_PLAYERS];
+        let mut words = vec![word(pt, 0), word(pt, 8)];
+        for (n, eye) in eyes.iter_mut().enumerate() {
+            let b = &c.inputs[2 + n];
+            *eye = [f32_at(b, 0), f32_at(b, 4), f32_at(b, 8)];
+            words.extend([word(b, 0), word(b, 4), word(b, 8)]);
+        }
+        let inp = SpawnInputs {
+            views,
+            eyes,
+            look_ahead: [[0.0; 3]; MAX_PLAYERS],
+            turned: [0; MAX_PLAYERS],
+            view_angle: [0.0; MAX_PLAYERS],
+            flag: 0,
+            camera_test: false,
+            camera: [0.0; 3],
+            grid: false,
+            alternate_create: false,
+        };
+        let got = nearest_eye(&inp, [f32_at(pt, 0), 0.0, f32_at(pt, 8)]);
+        let sig = signalling_row(&words);
+        same_float(got, word(&c.outputs[0], 0), sig, &format!("case {} xmm0", c.index));
     }
 }
 
