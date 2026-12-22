@@ -11,6 +11,8 @@
 //! begin only after the ray query of `0x54A230`, which the port does not run: it logs, and the pilot stays in state 0.
 
 use mercs2_core::glam::{Quat, Vec3};
+use mercs2_core::sine::sine;
+use mercs2_core::x86::cvttss2si;
 
 use crate::mind::{Command, Known, MindWorld, Outcome};
 
@@ -398,15 +400,11 @@ fn clamp1(x: f32) -> f32 {
     x.clamp(-1.0, 1.0)
 }
 
-/// An entry of the sine table `0xCF2900`: the double sine of the f32 angle `i·(2π/8192)`, as f32 (entries 0, 1, 1000,
-/// 2048 and 4096 are the exe's bits).
-fn sine(i: u32) -> f32 {
-    f64::from((i & 0x1FFF) as f32 * (TAU / SINES)).sin() as f32
-}
-
-/// The sine and cosine of an angle through the table: index `(int)(a·8192/2π + 0.5)` (`0x54A690`, `0x56D018`).
+/// The sine and cosine of an angle through the table: index `CVTTSS2SI(8192/2π · a + 0.5)` (`0x54A72F`..`0x54A74C`,
+/// `0x54A767`..`0x54A771`; `0x56D018`). The sine is `[0xCF2900 + 4·(i & 0x1FFF)]` ([`sine`]), the cosine
+/// `-0.0 - [0xCF2900 + 4·((i - 0x800) & 0x1FFF)]`.
 fn sin_cos(a: f32) -> (f32, f32) {
-    let i = (SINES / TAU * a + 0.5) as i32 as u32;
+    let i = cvttss2si(SINES / TAU * a + 0.5) as u32;
     (sine(i), -0.0 - sine(i.wrapping_sub(0x800)))
 }
 
@@ -662,13 +660,20 @@ impl Fly<'_> {
         self.climb(v * up);
     }
 
-    /// `0x54A690`: the point on the circle around the target.
+    /// `0x54A690`: the point on the circle around the target, in the exe's own operations and their order. The base is the
+    /// target's place when the height is 0 (`UCOMISS`, `JP` at `0x54A6AD`: a NaN height takes the lead), with `y` the target's
+    /// height truncated to a multiple of 5 (`0xB9854C`, `0xB9B700`); otherwise the lead's `x` and `z` and the target's `y`.
+    /// The point is `((cos·0 - sin)·R + base.x) + 0·h`, `((R·0) + base.y) + 1·h`, `((sin·0 + cos)·R + base.z) + 0·h`: the
+    /// zero products keep the exe's signs and its NaN and infinity from a height or radius that is not finite.
     fn circle_point(&self, a: &Aim) -> Vec3 {
-        let height = self.p.tuning[HEIGHT];
-        let base = if height == 0.0 { Vec3::new(a.at.x, (a.at.y * 0.2) as i32 as f32 * 5.0, a.at.z) } else { Vec3::new(a.lead.x, a.at.y, a.lead.z) };
-        let (s, c) = sin_cos(self.p.angle);
+        let h = self.p.tuning[HEIGHT];
         let r = self.p.tuning[RADIUS];
-        Vec3::new(-s * r + base.x, base.y + height, c * r + base.z)
+        let (bx, by, bz) = if h == 0.0 { (a.at.x, cvttss2si(a.at.y * 0.2) as f32 * 5.0, a.at.z) } else { (a.lead.x, a.at.y, a.lead.z) };
+        let (s, c) = sin_cos(self.p.angle);
+        let x = ((c * 0.0 - s) * r + bx) + 0.0 * h;
+        let y = (r * 0.0 + by) + 1.0 * h;
+        let z = ((s * 0.0 + c) * r + bz) + 0.0 * h;
+        Vec3::new(x, y, z)
     }
 
     /// `0x54A7D0`: whether the point is free for the helicopter (a ray up through it for the exe's shape query, this
@@ -1106,13 +1111,17 @@ mod tests {
         assert!((z - q * Vec3::Z).length() < 1e-6 && (x - q * Vec3::X).length() < 1e-6 && (y - q * Vec3::Y).length() < 1e-6);
     }
 
+    /// `[0xCF2900 + 4·i]`, the exe's own table (`mercs2_core::sine`, read from the image): entries 0, 1 (`0xCF2904`,
+    /// `da0f493a`), 1000, 2048 and 4096 (`0xCF6900`, `4dbdbbb3`, read this session with `ghidra_read_bytes`) are checked. Entry 4096 is
+    /// `-8.7423e-8` in the exe, 31 ulps from the correctly rounded `sin` of the f32 angle `π` (`-8.742278e-8`), which is what
+    /// the port's old `f64` reconstruction gave.
     #[test]
     fn the_sine_table_reads_as_the_exes() {
         assert_eq!(sine(0), 0.0);
         assert_eq!(sine(2048), 1.0);
         assert_eq!(sine(1).to_bits(), 0x3A49_0FDA);
         assert_eq!(sine(1000).to_bits(), 0x3F31_A81D);
-        assert_eq!(sine(4096), -8.742_278e-8);
+        assert_eq!(sine(4096).to_bits(), 0xB3BB_BD4D);
     }
 
     pub(super) fn alouette() -> HeliFacts {
@@ -1388,7 +1397,7 @@ mod tests {
 #[cfg(test)]
 mod fn_vectors {
     use super::*;
-    use crate::fn_vectors_support::{load, returned, word};
+    use crate::fn_vectors_support::{load, returned, same_f32, word};
 
     /// `0x54AB70`: one draw of `[0xDFCBAC]`, minus 1.0, times `[0xDF5808]`, stored at `+0x64` of the pilot block. The port's
     /// `Fly::circle` reaches it when the point is not free (`free_at` false: the block of the frame before): it draws once
@@ -1413,6 +1422,30 @@ mod fn_vectors {
             Fly { p: &mut p, f: &f, dt: 1.0 / 60.0, out: &mut Vec::new(), world: &mut world }.circle(&a);
             assert_eq!(p.angle.to_bits(), word(&c.outputs[0], 0x64), "case {} angle", c.index);
             assert_eq!(world.lcg.map(|l| l.state), Some(c.output_u32(1)), "case {} [0xDFCBAC]", c.index);
+        }
+    }
+
+    /// `0x54A690`: the point on the circle round the target. The vectors run the exe's code on the aim (input 2: the target
+    /// at `+0..+8`, the lead's `x` at `+0xC` and `z` at `+0x14`), the pilot record (input 3: the radius `+0x5C`, the height
+    /// `+0x60`, the angle `+0x64`), and capture the point the exe writes at `edx` (output 2: three words; the fourth is not
+    /// written). Input 1 is `edx`, an output, and has no bytes.
+    #[test]
+    fn fn_0054a690_circle_point() {
+        let v = load(include_str!("../tests/fn_vectors/0054a690.vec"), "0x0054a690");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (78, 0));
+        let f = tests::alouette();
+        for c in ok {
+            let (aim, pilot) = (&c.inputs[2], &c.inputs[3]);
+            let fl = |b: &[u8], o: usize| f32::from_bits(word(b, o));
+            let mut p = Pilot::default();
+            (p.tuning[RADIUS], p.tuning[HEIGHT], p.angle) = (fl(pilot, 0x5C), fl(pilot, 0x60), fl(pilot, 0x64));
+            let a = Aim { at: Vec3::new(fl(aim, 0), fl(aim, 4), fl(aim, 8)), lead: Vec3::new(fl(aim, 12), 0.0, fl(aim, 20)), unseen: 0.0, off: 0.0 };
+            let mut world = crate::mind::tests::field();
+            let got = Fly { p: &mut p, f: &f, dt: 1.0 / 60.0, out: &mut Vec::new(), world: &mut world }.circle_point(&a);
+            let want = [0, 4, 8].map(|o| word(&c.outputs[2], o));
+            let agrees = same_f32(want[0], got.x) && same_f32(want[1], got.y) && same_f32(want[2], got.z);
+            assert!(agrees, "case {}: exe {:x?} port {:?}", c.index, want, [got.x, got.y, got.z]);
         }
     }
 }
