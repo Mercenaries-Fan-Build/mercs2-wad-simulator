@@ -238,3 +238,64 @@ fn fn_00477860_record_choice_part() {
     }
     assert!(kinds.iter().all(|&n| n > 0), "every kind is reached: {kinds:?}");
 }
+
+/// `0x70F9D0`, the shake block's constructor (`Shake::default`'s construction, `camera_shake.rs`): `0x401860` builds the 16
+/// entries (`0x70FA30`) and the three groups of five oscillators (`0x70B510`, `0x70FA80`, `0x70FAA0`), then `0x70BAC0` runs
+/// the reset. PART ONLY, so the function is OPEN: the port's `Shake::default` is compared on every word the exe writes except
+/// two: the entries' flags words (`+0x1C`, which the exe leaves as the input had them: checked as an exe fact below; the
+/// port's default writes 0, a value the port picked for a block whose initial flags the exe does not establish) and the
+/// oscillators' vtable words (the port has no vtable word; the exe's three vtable constants are checked as an exe fact).
+#[test]
+fn fn_0070f9d0_shake_block_ctor_part() {
+    use mercs2_engine::camera_shake::Shake;
+    let v = load(include_str!("fn_vectors/0070f9d0.vec"), "0x0070f9d0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (200, 0));
+    const VTABLES: [u32; 3] = [0x00BC_E364, 0x00BD_204C, 0x00BD_2054];
+    for c in ok {
+        let (inp, out) = (&c.inputs[0], &c.outputs[0]);
+        let s = Shake::default();
+        for (i, e) in s.entries.iter().enumerate() {
+            let o = 0x38 * i;
+            let want = [
+                (0x00, e.pos[0].to_bits()),
+                (0x04, e.pos[1].to_bits()),
+                (0x08, e.pos[2].to_bits()),
+                (0x0C, e.dur1.to_bits()),
+                (0x10, e.dur2.to_bits()),
+                (0x14, e.amp.to_bits()),
+                (0x18, e.key),
+                (0x20, e.out[0].to_bits()),
+                (0x24, e.out[1].to_bits()),
+                (0x28, e.out[2].to_bits()),
+                (0x2C, e.t.to_bits()),
+                (0x30, e.fade_in.to_bits()),
+                (0x34, e.age.to_bits()),
+            ];
+            for (off, bits) in want {
+                assert_eq!(word(out, o + off), bits, "case {} entry {i} at +{off:#x}", c.index);
+            }
+            assert_eq!(word(out, o + 0x1C), word(inp, o + 0x1C), "case {} entry {i} flags: the exe leaves them", c.index);
+        }
+        let scalars = [
+            (0x380, s.count as u32),
+            (0x384, s.max_out2.to_bits()),
+            (0x388, s.max_out3.to_bits()),
+            (0x38C, s.aim_yaw.to_bits()),
+            (0x390, s.aim_pitch.to_bits()),
+            (0x394, s.scale.to_bits()),
+            (0x398, s.scale2.to_bits()),
+        ];
+        for (off, bits) in scalars {
+            assert_eq!(word(out, off), bits, "case {} scalar at +{off:#x}", c.index);
+        }
+        for (g, (group, base)) in [(&s.a, 0x39C), (&s.b, 0x3D8), (&s.c, 0x414)].into_iter().enumerate() {
+            for (j, osc) in group.iter().enumerate() {
+                let o = base + 12 * j;
+                assert_eq!(word(out, o), VTABLES[g], "case {} group {g} oscillator {j}: the exe's vtable word", c.index);
+                assert_eq!(word(out, o + 4), osc.u.to_bits(), "case {} group {g} oscillator {j} u", c.index);
+                assert_eq!(word(out, o + 8), osc.x.to_bits(), "case {} group {g} oscillator {j} x", c.index);
+            }
+        }
+    }
+}
