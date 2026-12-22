@@ -13,7 +13,7 @@
 use super::motion::Motion;
 use super::slab::Slab;
 use super::solver::{effective_mass_sum, not_greater, tag, Accumulator, QueryIn, SchemaRecord, EPS};
-use super::x87::{fadd, fdiv, fmul, fsub, ld, st};
+use super::x87::{fadd, fdiv, fmul, fsqrt, fsub, ld, st};
 
 /// `qword 0xB59660`: f32(π) widened.
 const PI: f64 = f64::from_bits(0x4009_21FB_6000_0000);
@@ -1215,6 +1215,97 @@ pub fn linear_row_plain(a: &Accumulator, b: &Accumulator, axis: [f32; 4], point:
         ang_b[2],
         k,
     ]
+}
+
+/// `FUN_00A179D0(atom, q, &cursor)`, transform A in `eax`, B in `ecx`: [`linear_axis_row`] at A's origin, towards B's
+/// origin, along the axis of B's frame that the atom's byte `+2` names.
+pub fn linear_atom_row(a: &Accumulator, b: &Accumulator, origin_a: V3, frame_b: &Axes, origin_b: V3, axis: u8, q: &QueryIn) -> [f32; 12] {
+    linear_axis_row(a, b, origin_a, origin_b, frame_b[usize::from(axis)], q)
+}
+
+/// `FUN_00A19A20(atom, q, &cursor)`, the transforms as [`linear_atom_row`]'s: [`linear_row_op6`] between the two origins,
+/// the atom's floats `+4` and `+8` in the row's tail.
+pub fn linear_atom_row_op6(a: &Accumulator, b: &Accumulator, [origin_a, origin_b]: [V3; 2], frame_b: &Axes, axis: u8, tail: [f32; 2], q: &QueryIn) -> [f32; 14] {
+    linear_row_op6(a, b, origin_a, origin_b, frame_b[usize::from(axis)], tail, q)
+}
+
+/// `FUN_00A19AB0(atom, q, &cursor)`: as [`linear_atom_row_op6`] with [`linear_row_op7`].
+pub fn linear_atom_row_op7(a: &Accumulator, b: &Accumulator, [origin_a, origin_b]: [V3; 2], frame_b: &Axes, axis: u8, tail: [f32; 2], q: &QueryIn) -> [f32; 14] {
+    linear_row_op7(a, b, origin_a, origin_b, frame_b[usize::from(axis)], tail, q)
+}
+
+/// `FUN_00A17860(atom, q, &cursor)`, transform A in `ecx`, B in `eax`: the row along the unit vector from B's origin to
+/// A's, at A's origin, rhs = f32(the atom's length `+4` − the distance). A distance that is not above 0 (an unordered
+/// one too) takes the axis (1, 0, 0) of `0xBF65A0` and the distance 0 (`0xA17944`–`0xA1799B`).
+pub fn distance_row(a: &Accumulator, b: &Accumulator, origin_a: V3, origin_b: V3, length: f32, q: &QueryIn) -> [f32; 12] {
+    let d = [0, 1, 2].map(|k| st(fsub(ld(origin_a[k]), ld(origin_b[k]))));
+    let [x, y, z] = d.map(ld);
+    let squared = st(fadd(fadd(fmul(x, x), fmul(y, y)), fmul(z, z)));
+    let mut distance = st(fsqrt(squared));
+    let axis = if 0.0 < distance {
+        let inverse = ld(st(fdiv(1.0, ld(distance))));
+        d.map(|c| st(fmul(inverse, ld(c))))
+    } else {
+        distance = 0.0;
+        [1.0, 0.0, 0.0]
+    };
+    linear_axis_row_with_rhs(a, b, origin_a, axis, st(fsub(ld(length), ld(distance))), q)
+}
+
+/// A LIN_MOTOR atom as `FUN_00A1C7E0` reads it, its motor apart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinearMotorAtom {
+    /// `+2` isEnabled.
+    pub enabled: bool,
+    /// `+3` the axis of frame B.
+    pub axis: u8,
+    /// `+8` targetPosition.
+    pub target: f32,
+}
+
+/// The runtime values a LIN_MOTOR atom's row reads and writes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinearMotorRuntime {
+    /// The byte the atom's offset `+4` names: nonzero once a target has been kept.
+    pub initialised: u8,
+    /// The float the atom's offset `+6` names: the last step's target.
+    pub last_target: f32,
+    /// The row's stored result (runtime word 1).
+    pub memory: f32,
+}
+
+/// `FUN_00A1C7E0(q, A, B, &cursor)` with the atom in `esi`; of A its origin is read, of B its frame's columns and
+/// origin. Off, or without a motor, it answers `None` and writes no runtime value (the exe writes the opcode-3 record
+/// that passes one result, [`SchemaRecord::Skip`]). Otherwise the motor's 0x50-byte row along B's axis `atom.axis` at
+/// A's origin, the position being the gap from B's origin to A's along that axis; the runtime keeps the target.
+pub fn linear_motor_row(
+    (a, b): (&Accumulator, &Accumulator),
+    atom: &LinearMotorAtom,
+    motor: Option<&PositionMotor>,
+    frame_b: &[[f32; 4]; 3],
+    [origin_a, origin_b]: [V3; 2],
+    runtime: &mut LinearMotorRuntime,
+    q: &QueryIn,
+) -> Option<[f32; 17]> {
+    let (true, Some(motor)) = (atom.enabled, motor) else { return None };
+    if runtime.initialised == 0 {
+        runtime.last_target = atom.target;
+    }
+    let axis = frame_b[usize::from(atom.axis)];
+    let mut record = [0.0; 17];
+    record[..12].copy_from_slice(&linear_row_plain(a, b, axis, origin_a));
+    let position = gap_along([axis[0], axis[1], axis[2]], origin_b, origin_a);
+    let last = runtime.last_target;
+    let o = motor.run(st(fsub(ld(atom.target), ld(last))), st(fsub(ld(last), ld(position))), runtime.memory, q);
+    let mut rhs = 0.0;
+    linear_row_op9_tail(&mut record, &mut rhs, [o.position_memory, o.target_velocity, o.max_force, o.min_force, o.tau, o.damping], q);
+    record[3] = rhs;
+    // `FUCOMPP` `0xA1C8F4`: an equal target over a kept one is not stored again (−0 stays where +0 is asked).
+    if atom.target != runtime.last_target || runtime.initialised == 0 {
+        runtime.last_target = atom.target;
+        runtime.initialised = 1;
+    }
+    Some(record)
 }
 
 /// The exe's own bytes (`tests/fn_vectors/<va>.vec`, run by `mercs2_probe fn-vectors`) against the private items above:
