@@ -53,6 +53,7 @@ fn fn_0045ebb0_holds() {
     let (ok, other) = support::returned(&v);
     assert_eq!(other, 0, "every case must return");
     assert!(!ok.is_empty(), "the vectors file has cases");
+    let (mut trues, mut crossing_rows) = (0, 0);
     for c in ok {
         let (shape, pt, pts) = (&c.inputs[0], &c.inputs[1], &c.inputs[2]);
         let count = support::word_at(shape, 28) as usize;
@@ -70,5 +71,12 @@ fn fn_0045ebb0_holds() {
         let port = line.holds(support::f32_at(pt, 0), support::f32_at(pt, 8));
         let exe = support::word_at(&c.outputs[0], 0) & 0xFF != 0;
         assert_eq!(port, exe, "the bool, case {}", c.index);
+        trues += usize::from(exe);
+        // A row past the bounds test with at least three points: the code that counts crossings ran.
+        let (px, pz) = (support::f32_at(pt, 0), support::f32_at(pt, 8));
+        let in_bounds = !(line.min_x > px || px > line.max_x || line.min_z > pz || pz > line.max_z);
+        crossing_rows += usize::from(in_bounds && count >= 3);
     }
+    // The seeded rows reach the crossing code and both answers: a vectors file of rejects and empty shapes would pass too.
+    assert!(trues >= 40 && crossing_rows >= 400, "the vectors reach the crossing code: {trues} true rows, {crossing_rows} crossing rows");
 }
