@@ -368,8 +368,459 @@ pub const MASSIVE_COMPONENT: Loader = Loader {
     store: Store::Entity { container: 0x017B_E950 },
 };
 
+/// `0x00661EF0`, class `TreeFoliage`: `Name`, `HpName`, `TexName` (ints), `Density`, `Size` (floats), `Region` (int),
+/// `NormalVariance`, `TangentVariance` (floats), all default 0 -> a 32-byte record, container `0xDF8990`, keyed by `Name`.
+pub const TREE_FOLIAGE: Loader = Loader {
+    va: 0x0066_1EF0,
+    class: "TreeFoliage",
+    fields: &[
+        int("Name", 0),
+        int("HpName", 0),
+        int("TexName", 0),
+        float("Density", 0.0),
+        float("Size", 0.0),
+        int("Region", 0),
+        float("NormalVariance", 0.0),
+        float("TangentVariance", 0.0),
+    ],
+    record: &[
+        Word::Field(0),
+        Word::Field(1),
+        Word::Field(2),
+        Word::Field(3),
+        Word::Field(4),
+        Word::Field(5),
+        Word::Field(6),
+        Word::Field(7),
+    ],
+    store: Store::Keyed { container: 0x00DF_8990, key_field: 0 },
+};
+
+/// `0x00662120`, class `ScrubObject`: `Scrub Asset` (int) -> a 4-byte record, container `0x17BEA40`.
+pub const SCRUB_OBJECT: Loader = Loader {
+    va: 0x0066_2120,
+    class: "ScrubObject",
+    fields: &[int("Scrub Asset", 0)],
+    record: &[Word::Field(0)],
+    store: Store::Entity { container: 0x017B_EA40 },
+};
+
+/// `0x006621B0`, class `LowResTerrainObject`: `LowResTerrainAsset`, `HighResTerrainPatchObjectID` (ints) -> an 8-byte
+/// record, container `0x17BEB80`.
+pub const LOW_RES_TERRAIN_OBJECT: Loader = Loader {
+    va: 0x0066_21B0,
+    class: "LowResTerrainObject",
+    fields: &[int("LowResTerrainAsset", 0), int("HighResTerrainPatchObjectID", 0)],
+    record: &[Word::Field(0), Word::Field(1)],
+    store: Store::Entity { container: 0x017B_EB80 },
+};
+
+/// `0x00662250`, class `TinyGeometryObject`: `Unused` (float, default 1.0 from `fld1`) -> a 4-byte record, container
+/// `0x17BC470`.
+pub const TINY_GEOMETRY_OBJECT: Loader = Loader {
+    va: 0x0066_2250,
+    class: "TinyGeometryObject",
+    fields: &[float("Unused", 1.0)],
+    record: &[Word::Field(0)],
+    store: Store::Entity { container: 0x017B_C470 },
+};
+
+/// `0x00662A60`, class `ObjectHint`: `Type` (enum `ObjectTypeHintEnum`), `Elevation` (`ElevationHintEnum`), `Armor`
+/// (`ArmorHintEnum`) -> a 12-byte record, container `0x17BE310`.
+pub const OBJECT_HINT: Loader = Loader {
+    va: 0x0066_2A60,
+    class: "ObjectHint",
+    fields: &[
+        enumeration("Type", "ObjectTypeHintEnum"),
+        enumeration("Elevation", "ElevationHintEnum"),
+        enumeration("Armor", "ArmorHintEnum"),
+    ],
+    record: &[Word::Field(0), Word::Field(1), Word::Field(2)],
+    store: Store::Entity { container: 0x017B_E310 },
+};
+
+/// `0x00662B20`, class `RedEffectComponent`: fourteen fields (`Name`; the floats `ParticlesPerSecond`, `ParticlesPerMeter`,
+/// `ParticlesPerSqMeter`, `VelocityScale`, `Duration`, `DurationVar`; ints `AutoDelete`, `UseInvisibleNodes`; enums
+/// `EmissionShape` (`EmissionShapeEnum`), `EmissionDuration` (`EmissionControlEnum`); floats `BoxLowerExtension`,
+/// `BoxUpperLimit`; int `Priority`) -> a 56-byte record, container `0x17BE3B0`. The record stores `ParticlesPerSqMeter`
+/// (read fourth) at word 7, after `DurationVar`.
+pub const RED_EFFECT_COMPONENT: Loader = Loader {
+    va: 0x0066_2B20,
+    class: "RedEffectComponent",
+    fields: &[
+        int("Name", 0),
+        float("ParticlesPerSecond", 0.0),
+        float("ParticlesPerMeter", 0.0),
+        float("ParticlesPerSqMeter", 0.0),
+        float("VelocityScale", 0.0),
+        float("Duration", 0.0),
+        float("DurationVar", 0.0),
+        int("AutoDelete", 0),
+        int("UseInvisibleNodes", 0),
+        enumeration("EmissionShape", "EmissionShapeEnum"),
+        enumeration("EmissionDuration", "EmissionControlEnum"),
+        float("BoxLowerExtension", 0.0),
+        float("BoxUpperLimit", 0.0),
+        int("Priority", 0),
+    ],
+    record: &[
+        Word::Field(0),
+        Word::Field(1),
+        Word::Field(2),
+        Word::Field(4),
+        Word::Field(5),
+        Word::Field(6),
+        Word::Field(7),
+        Word::Field(3),
+        Word::Field(8),
+        Word::Field(9),
+        Word::Field(10),
+        Word::Field(11),
+        Word::Field(12),
+        Word::Field(13),
+    ],
+    store: Store::Entity { container: 0x017B_E3B0 },
+};
+
+/// `0x00662CC0`, class `RedEffectTweak`: `Name` (int), `ParticlesPerSqMeterScale` (float, default 1.0) -> an 8-byte record,
+/// container `0xDF8A10`, keyed by `Name`.
+pub const RED_EFFECT_TWEAK: Loader = Loader {
+    va: 0x0066_2CC0,
+    class: "RedEffectTweak",
+    fields: &[int("Name", 0), float("ParticlesPerSqMeterScale", 1.0)],
+    record: &[Word::Field(0), Word::Field(1)],
+    store: Store::Keyed { container: 0x00DF_8A10, key_field: 0 },
+};
+
+/// `0x00662D40`, class `EffectTemplate`: reads no field; inserts a 4-byte record it never writes, container `0x17BE400`.
+pub const EFFECT_TEMPLATE: Loader = Loader {
+    va: 0x0066_2D40,
+    class: "EffectTemplate",
+    fields: &[],
+    record: &[Word::Unwritten],
+    store: Store::Entity { container: 0x017B_E400 },
+};
+
+/// `0x00662DC0`, class `EffectModel`: `PType`, `Model` (ints), `FaceCamera` (enum `BoolEnum`) -> a 12-byte record,
+/// container `0xDF8A90`, keyed by `PType`.
+pub const EFFECT_MODEL: Loader = Loader {
+    va: 0x0066_2DC0,
+    class: "EffectModel",
+    fields: &[int("PType", 0), int("Model", 0), enumeration("FaceCamera", "BoolEnum")],
+    record: &[Word::Field(0), Word::Field(1), Word::Field(2)],
+    store: Store::Keyed { container: 0x00DF_8A90, key_field: 0 },
+};
+
+/// `0x00662E50`, class `EffectAiOccluder`: `Unused` (int) -> a 4-byte record, container `0x17BE450`.
+pub const EFFECT_AI_OCCLUDER: Loader = Loader {
+    va: 0x0066_2E50,
+    class: "EffectAiOccluder",
+    fields: &[int("Unused", 0)],
+    record: &[Word::Field(0)],
+    store: Store::Entity { container: 0x017B_E450 },
+};
+
+/// `0x00662EE0`, class `LightAnimation`: ten floats (`MinFalloffScale`, `MaxFalloffScale`, `MinAngleScale`,
+/// `MaxAngleScale`, `MinIntensityScale`, `MaxIntensityScale`, `MinPeriod`, `MaxPeriod`, `MinToMaxPeriod`,
+/// `MaxToMinPeriod`) and `Loop` (int) -> a 44-byte record, container `0x17BE4A0`.
+pub const LIGHT_ANIMATION: Loader = Loader {
+    va: 0x0066_2EE0,
+    class: "LightAnimation",
+    fields: &[
+        float("MinFalloffScale", 0.0),
+        float("MaxFalloffScale", 0.0),
+        float("MinAngleScale", 0.0),
+        float("MaxAngleScale", 0.0),
+        float("MinIntensityScale", 0.0),
+        float("MaxIntensityScale", 0.0),
+        float("MinPeriod", 0.0),
+        float("MaxPeriod", 0.0),
+        float("MinToMaxPeriod", 0.0),
+        float("MaxToMinPeriod", 0.0),
+        int("Loop", 0),
+    ],
+    record: &[
+        Word::Field(0),
+        Word::Field(1),
+        Word::Field(2),
+        Word::Field(3),
+        Word::Field(4),
+        Word::Field(5),
+        Word::Field(6),
+        Word::Field(7),
+        Word::Field(8),
+        Word::Field(9),
+        Word::Field(10),
+    ],
+    store: Store::Entity { container: 0x017B_E4A0 },
+};
+
+/// `0x006631F0`, class `ColorAnimation`: `Start`, `End`, `Duration` (floats) -> a 12-byte record, container `0x17BE540`.
+pub const COLOR_ANIMATION: Loader = Loader {
+    va: 0x0066_31F0,
+    class: "ColorAnimation",
+    fields: &[float("Start", 0.0), float("End", 0.0), float("Duration", 0.0)],
+    record: &[Word::Field(0), Word::Field(1), Word::Field(2)],
+    store: Store::Entity { container: 0x017B_E540 },
+};
+
+/// `0x006632B0`, class `ScaleAnimation`: `Start`, `End`, `Duration` (floats), `Autodelete` (enum `BoolEnum`) -> a 16-byte
+/// record, container `0x17BE590`.
+pub const SCALE_ANIMATION: Loader = Loader {
+    va: 0x0066_32B0,
+    class: "ScaleAnimation",
+    fields: &[float("Start", 0.0), float("End", 0.0), float("Duration", 0.0), enumeration("Autodelete", "BoolEnum")],
+    record: &[Word::Field(0), Word::Field(1), Word::Field(2), Word::Field(3)],
+    store: Store::Entity { container: 0x017B_E590 },
+};
+
+/// `0x00663390`, class `Sticky`: `UnusedData` (int) -> a 4-byte record, container `0x17BE5E0`.
+pub const STICKY: Loader = Loader {
+    va: 0x0066_3390,
+    class: "Sticky",
+    fields: &[int("UnusedData", 0)],
+    record: &[Word::Field(0)],
+    store: Store::Entity { container: 0x017B_E5E0 },
+};
+
+/// `0x00663420`, class `OSMParameter`: `Name`, `iRemappingValue` (ints) -> an 8-byte record, container `0xDF8B10`, keyed by `Name`.
+pub const OSM_PARAMETER: Loader = Loader {
+    va: 0x0066_3420,
+    class: "OSMParameter",
+    fields: &[int("Name", 0), int("iRemappingValue", 0)],
+    record: &[Word::Field(0), Word::Field(1)],
+    store: Store::Keyed { container: 0x00DF_8B10, key_field: 0 },
+};
+
+/// `0x006634A0`, class `OSMStateParameter`: `Name`, `uiStateName` (ints) -> an 8-byte record, container `0xDF8B90`, keyed by `Name`.
+pub const OSM_STATE_PARAMETER: Loader = Loader {
+    va: 0x0066_34A0,
+    class: "OSMStateParameter",
+    fields: &[int("Name", 0), int("uiStateName", 0)],
+    record: &[Word::Field(0), Word::Field(1)],
+    store: Store::Keyed { container: 0x00DF_8B90, key_field: 0 },
+};
+
+/// `0x00663520`, class `DamageChunks`: `Name`, `ModelName`, `NodeNameOuter`, `MinOuter`, `MaxOuter` (ints), `RadiusOuter`
+/// (float), `NodeNameInner`, `MinInner`, `MaxInner` (ints), `RadiusInner` (float) -> a 40-byte record, container
+/// `0xDF8C90`, keyed by `Name`.
+pub const DAMAGE_CHUNKS: Loader = Loader {
+    va: 0x0066_3520,
+    class: "DamageChunks",
+    fields: &[
+        int("Name", 0),
+        int("ModelName", 0),
+        int("NodeNameOuter", 0),
+        int("MinOuter", 0),
+        int("MaxOuter", 0),
+        float("RadiusOuter", 0.0),
+        int("NodeNameInner", 0),
+        int("MinInner", 0),
+        int("MaxInner", 0),
+        float("RadiusInner", 0.0),
+    ],
+    record: &[
+        Word::Field(0),
+        Word::Field(1),
+        Word::Field(2),
+        Word::Field(3),
+        Word::Field(4),
+        Word::Field(5),
+        Word::Field(6),
+        Word::Field(7),
+        Word::Field(8),
+        Word::Field(9),
+    ],
+    store: Store::Keyed { container: 0x00DF_8C90, key_field: 0 },
+};
+
+/// `0x00663630`, class `BuildingCollapseAnim`: `Name` (int), `Type` (enum `BuildingCollapseAnimType`), `SinkAccel`,
+/// `SinkSpeedMax`, `LeanAngleMax`, `LeanAngleMin` (floats) -> a 24-byte record, container `0xDF8D10`, keyed by `Name`;
+/// `LeanAngleMin` (read last) is stored before `LeanAngleMax`.
+pub const BUILDING_COLLAPSE_ANIM: Loader = Loader {
+    va: 0x0066_3630,
+    class: "BuildingCollapseAnim",
+    fields: &[
+        int("Name", 0),
+        enumeration("Type", "BuildingCollapseAnimType"),
+        float("SinkAccel", 0.0),
+        float("SinkSpeedMax", 0.0),
+        float("LeanAngleMax", 0.0),
+        float("LeanAngleMin", 0.0),
+    ],
+    record: &[Word::Field(0), Word::Field(1), Word::Field(2), Word::Field(3), Word::Field(5), Word::Field(4)],
+    store: Store::Keyed { container: 0x00DF_8D10, key_field: 0 },
+};
+
+/// `0x00663700`, class `ModelMixerProfile`: `ProfileHash` (int) -> a 4-byte record, container `0x17BE720`.
+pub const MODEL_MIXER_PROFILE: Loader = Loader {
+    va: 0x0066_3700,
+    class: "ModelMixerProfile",
+    fields: &[int("ProfileHash", 0)],
+    record: &[Word::Field(0)],
+    store: Store::Entity { container: 0x017B_E720 },
+};
+
+/// `0x00663790`, class `MaterialEmitter`: `Name`, `EmitterName` (ints) -> an 8-byte record, container `0xDF8D90`, keyed by `Name`.
+pub const MATERIAL_EMITTER: Loader = Loader {
+    va: 0x0066_3790,
+    class: "MaterialEmitter",
+    fields: &[int("Name", 0), int("EmitterName", 0)],
+    record: &[Word::Field(0), Word::Field(1)],
+    store: Store::Keyed { container: 0x00DF_8D90, key_field: 0 },
+};
+
+/// `0x00663810`, class `Carryable`: reads no field; inserts a 4-byte record it never writes, container `0x17BE770`.
+pub const CARRYABLE: Loader = Loader {
+    va: 0x0066_3810,
+    class: "Carryable",
+    fields: &[],
+    record: &[Word::Unwritten],
+    store: Store::Entity { container: 0x017B_E770 },
+};
+
+/// `0x00664A00`, class `DisableDecals`: reads no field; inserts a 4-byte record it never writes, container `0x17BE7C0`.
+pub const DISABLE_DECALS: Loader = Loader {
+    va: 0x0066_4A00,
+    class: "DisableDecals",
+    fields: &[],
+    record: &[Word::Unwritten],
+    store: Store::Entity { container: 0x017B_E7C0 },
+};
+
+/// `0x00664A80`, class `Disable3DDecals`: reads no field; inserts a 4-byte record it never writes, container `0x17BE810`.
+pub const DISABLE_3D_DECALS: Loader = Loader {
+    va: 0x0066_4A80,
+    class: "Disable3DDecals",
+    fields: &[],
+    record: &[Word::Unwritten],
+    store: Store::Entity { container: 0x017B_E810 },
+};
+
+/// `0x00664B00`, class `DisableMaterialEffect`: `Name` (int), `DisableDecal`, `Disable3DDecal`, `DisableImpact` (enums
+/// `BoolEnum`, default `True`, the entry named at `0xBC607C`), `Strict` (`BoolEnum`, default `False`) -> a 20-byte record,
+/// container `0xDF8E90`, keyed by `Name`.
+pub const DISABLE_MATERIAL_EFFECT: Loader = Loader {
+    va: 0x0066_4B00,
+    class: "DisableMaterialEffect",
+    fields: &[
+        int("Name", 0),
+        boolean("DisableDecal", "True"),
+        boolean("Disable3DDecal", "True"),
+        boolean("DisableImpact", "True"),
+        boolean("Strict", "False"),
+    ],
+    record: &[Word::Field(0), Word::Field(1), Word::Field(2), Word::Field(3), Word::Field(4)],
+    store: Store::Keyed { container: 0x00DF_8E90, key_field: 0 },
+};
+
+/// `0x00664BD0`, class `DisableDamageEffect`: the fields of `DisableMaterialEffect` -> a 20-byte record, container
+/// `0xDF8F10`, keyed by `Name`.
+pub const DISABLE_DAMAGE_EFFECT: Loader = Loader {
+    va: 0x0066_4BD0,
+    class: "DisableDamageEffect",
+    fields: &[
+        int("Name", 0),
+        boolean("DisableDecal", "True"),
+        boolean("Disable3DDecal", "True"),
+        boolean("DisableImpact", "True"),
+        boolean("Strict", "False"),
+    ],
+    record: &[Word::Field(0), Word::Field(1), Word::Field(2), Word::Field(3), Word::Field(4)],
+    store: Store::Keyed { container: 0x00DF_8F10, key_field: 0 },
+};
+
+/// `0x00664CA0`, class `GrappleParameters`: `Enabled` (enum `BoolEnum`, default `True`), `MinDistance` (3.0, `0xBA8990`),
+/// `MaxDistance` (50.0, `0xB984AC`), `ReelSpeed` (12.0, `0xDFDB4C`), `SlowdownDistance` (10.0, `0xB9C174`),
+/// `SlowdownSpeed` (2.0, `0xB92874`), `BailTime` (10.0, `0xB9C174`) -> a 28-byte record, container `0x17BE860`.
+pub const GRAPPLE_PARAMETERS: Loader = Loader {
+    va: 0x0066_4CA0,
+    class: "GrappleParameters",
+    fields: &[
+        boolean("Enabled", "True"),
+        float("MinDistance", 3.0),
+        float("MaxDistance", 50.0),
+        float("ReelSpeed", 12.0),
+        float("SlowdownDistance", 10.0),
+        float("SlowdownSpeed", 2.0),
+        float("BailTime", 10.0),
+    ],
+    record: &[
+        Word::Field(0),
+        Word::Field(1),
+        Word::Field(2),
+        Word::Field(3),
+        Word::Field(4),
+        Word::Field(5),
+        Word::Field(6),
+    ],
+    store: Store::Entity { container: 0x017B_E860 },
+};
+
+/// `0x00664DD0`, class `Ribbon`: `Model`, `MaterialNode`, `Color0`, `Color1` (ints), `Life`, `Length`, `Width`, `Frequency`,
+/// `Duration`, `MinimumSpeed` (floats), `DisabledAtStart` (enum `BoolEnum`, default `False`) -> a 44-byte record,
+/// container `0x17BE8B0`.
+pub const RIBBON: Loader = Loader {
+    va: 0x0066_4DD0,
+    class: "Ribbon",
+    fields: &[
+        int("Model", 0),
+        int("MaterialNode", 0),
+        int("Color0", 0),
+        int("Color1", 0),
+        float("Life", 0.0),
+        float("Length", 0.0),
+        float("Width", 0.0),
+        float("Frequency", 0.0),
+        float("Duration", 0.0),
+        float("MinimumSpeed", 0.0),
+        boolean("DisabledAtStart", "False"),
+    ],
+    record: &[
+        Word::Field(0),
+        Word::Field(1),
+        Word::Field(2),
+        Word::Field(3),
+        Word::Field(4),
+        Word::Field(5),
+        Word::Field(6),
+        Word::Field(7),
+        Word::Field(8),
+        Word::Field(9),
+        Word::Field(10),
+    ],
+    store: Store::Entity { container: 0x017B_E8B0 },
+};
+
 /// Every loader this module holds.
 pub const LOADERS: &[&Loader] = &[
+    &TREE_FOLIAGE,
+    &SCRUB_OBJECT,
+    &LOW_RES_TERRAIN_OBJECT,
+    &TINY_GEOMETRY_OBJECT,
+    &OBJECT_HINT,
+    &RED_EFFECT_COMPONENT,
+    &RED_EFFECT_TWEAK,
+    &EFFECT_TEMPLATE,
+    &EFFECT_MODEL,
+    &EFFECT_AI_OCCLUDER,
+    &LIGHT_ANIMATION,
+    &COLOR_ANIMATION,
+    &SCALE_ANIMATION,
+    &STICKY,
+    &OSM_PARAMETER,
+    &OSM_STATE_PARAMETER,
+    &DAMAGE_CHUNKS,
+    &BUILDING_COLLAPSE_ANIM,
+    &MODEL_MIXER_PROFILE,
+    &MATERIAL_EMITTER,
+    &CARRYABLE,
+    &DISABLE_DECALS,
+    &DISABLE_3D_DECALS,
+    &DISABLE_MATERIAL_EFFECT,
+    &DISABLE_DAMAGE_EFFECT,
+    &GRAPPLE_PARAMETERS,
+    &RIBBON,
     &CONTROLLER_PLAYER,
     &CONTROLLER_VEHICLE,
     &CONTROLLER_CAR,
