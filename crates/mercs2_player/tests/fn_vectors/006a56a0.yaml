@@ -156,4 +156,9 @@ cases:
   # both lists
   - {player: {icount: 1, xcount: 1}, pi0: {p0x: -9.0, p0z: -9.0, p1x: 9.0, p1z: -9.0, p2x: 9.0, p2z: 9.0, p3x: -9.0, p3z: 9.0}}
   - {player: {icount: 2, xcount: 2}, si1: {kind: 3}}
+  # two regions at the same distance from the place (4.5 squared) with different nearest points: the first walked keeps the
+  # answer (`best > distance`): second inclusion / first inclusion / the exclusion region after the inclusion one
+  - {player: {icount: 2}, pi1: {p0x: -4.0, p0z: -20.0, p1x: 20.0, p1z: -20.0, p2x: 20.0, p2z: 20.0, p3x: -4.0, p3z: 20.0}}
+  - {player: {icount: 2}, pi0: {p0x: -4.0, p0z: -20.0, p1x: 20.0, p1z: -20.0, p2x: 20.0, p2z: 20.0, p3x: -4.0, p3z: 20.0}}
+  - {player: {icount: 1, xcount: 1}, px0: {p0x: -4.0, p0z: -20.0, p1x: 20.0, p1z: -20.0, p2x: 20.0, p2z: 20.0, p3x: -4.0, p3z: 20.0}}
 generate: {seed: 21, count: 160, edges: false}
