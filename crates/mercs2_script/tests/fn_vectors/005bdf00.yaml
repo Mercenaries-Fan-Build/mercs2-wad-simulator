@@ -1,0 +1,43 @@
+# FUN_005BDF00 (pc-v10): the Lua binding `Human.IsGrappling` (luareg `Human` row 11). Porter's spec (script_c020).
+#
+# Convention: cdecl, one stack argument, the lua_State L. `ret` pops 0.
+# Reads: the guid reader 0x59FF50 (ESI = 1, EDI = &L; the exe's code) accepts a tag 2 (light userdata) or tag 7 argument;
+#   else nil. Then 0x432740 on the guid (an entity lookup); the image's tables are empty, so every handle is unknown ->
+#   nil (0x85D5D0, [top+4] = 0). The grappling byte ([entity+0x2F4] -> boolean through 0x4B86E0) needs a live entity and is
+#   not reached.
+# Branches: tag != 2/7 -> nil; tag 2 handle -> nil (no entity). Count 0 is not reached (top is fixed at five slots).
+function: 0x005bdf00
+name: fn_005bdf00
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x28}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v0, offset: 0, kind: int, min: 0, max: 0x7fffffff}
+      - {name: t0, offset: 4, kind: int, min: 0, max: 3, edges: bounded, default: 2}
+capture: [eax, "out:L", "out:stk"]
+cases:
+  - {stk: {t0: 0}}
+  - {stk: {t0: 1}}
+  - {stk: {t0: 2, v0: 0}}
+  - {stk: {t0: 2, v0: 1}}
+  - {stk: {t0: 2, v0: 0x40000000}}
+  - {stk: {t0: 3}}
+generate: {seed: 5, count: 20, edges: false}
