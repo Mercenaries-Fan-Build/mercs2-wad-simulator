@@ -1,0 +1,14 @@
+# fn-spec: coverage 7/7 instructions (100.0%) by the cases below and the generated ones
+# fn-spec: search: 1 runs, 1 cases
+# 0x004AEFB0, renderer caps query: stack = pointer to four words (ret 4). Writes 0x330D, 0x1B, 0x36B, 0x1000 to +0, +4, +8, +0xC and
+# returns al = 1. Straight code (7 instructions).
+function: 0x004aefb0
+name: fn_004aefb0
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - {name: s0, kind: out, size: 0x10}
+capture: [eax, "out:s0"]
+cases:
+  - {}
+generate: {seed: 1, count: 60, edges: true}
