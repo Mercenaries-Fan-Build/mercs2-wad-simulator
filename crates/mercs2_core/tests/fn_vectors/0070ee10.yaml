@@ -1,0 +1,18 @@
+name: vector smoother, 0x70EE10 (FUN_0070EE10, retention::smooth_vec3)
+function: 0x0070ee10
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: ecx = pointer to x (three f32), [esp+4] = pointer to the target (three f32), [esp+8] = k, [esp+0xC] = dt,
+# eax = pointer to the out (three f32). Per component it runs the scalar smoother (the FUN_00714D90 rule that
+# retention::smooth applies): dt > 16.666668 gives target when k <= 0.9999 is false, else x; a dt above one step
+# loops with d = target - x, snapping to target when eps*eps > d*d, eps = k*1e-5; the rest blends by f = dt*59.999996.
+# The exe overwrites its saved ECX slot with eps (ECX is caller-saved, so no caller sees it; not compared).
+args:
+  - {name: x, kind: in, size: 12, reg: ecx, fields: [{name: x, offset: 0, kind: f32, min: -1000, max: 1000, default: 0.0}, {name: y, offset: 4, kind: f32, min: -1000, max: 1000, default: 0.0}, {name: z, offset: 8, kind: f32, min: -1000, max: 1000, default: 0.0}]}
+  - {name: out, kind: out, size: 12, reg: eax}
+  - {name: target, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -1000, max: 1000, default: 0.0}, {name: y, offset: 4, kind: f32, min: -1000, max: 1000, default: 0.0}, {name: z, offset: 8, kind: f32, min: -1000, max: 1000, default: 0.0}]}
+  - {name: k, kind: f32, min: 0.0, max: 1.5, default: 0.5}
+  - {name: dt, kind: f32, min: 0.0, max: 40.0, default: 0.016}
+capture: ["out:out"]
+generate: {seed: 29, count: 200}
