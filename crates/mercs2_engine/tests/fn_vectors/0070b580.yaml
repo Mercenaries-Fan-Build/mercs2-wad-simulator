@@ -1,0 +1,20 @@
+name: oscillator B, decaying noise, 0x70B580 (Oscillator::step_b, camera_shake.rs)
+function: 0x0070b580
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = the oscillator (u at +4, x at +8), [esp+4] = dt (f32), [0xDFCBAC] = the game's LCG state (written here).
+#   Constant [0xB9B690] = 0.0 (file bytes, PROVEN): `comiss dt, 0; jbe` leaves the object alone for dt <= 0 or NaN.
+#   Constant [0xBB3E80] = 7.0 (0x40E00000), [0xB9B664] = 1.0, [0xBBB99C] = 0.5, [0xB9854C] = 0.2 (0x3E4CCCCD).
+# dt > 0 only:
+#   xmm2 = u * dt * 7.0 ; u' = u - xmm2 ; store [ecx+4] = u'.
+#   two LCG steps (0x19660D, +0x3C6EF35F): s1 = S*MUL+ADD, s2 = s1*MUL+ADD, store [0xDFCBAC] = s2;
+#   r = ((s2 & 0xFFFF01FF) | (s1 >> 16)) >> 9 | 0x3F800000 (a float in [1,2)); draw = (r − 1.0) − 0.5.
+#   store [ecx+8] = (draw * u') * 0.2.
+# Returns with ret 4 (pops dt). Nothing else is written.
+args:
+  - {name: self, kind: this, size: 12, fields: [{name: u, offset: 4, kind: f32, min: -1000, max: 1000, default: 0.0}, {name: x, offset: 8, kind: f32, min: -1000, max: 1000, default: 0.0}]}
+  - {name: dt, kind: f32, min: -2, max: 2, default: 0.0}
+  - {name: seed, kind: global, address: 0x00DFCBAC, size: 4}
+capture: ["this", "mem:0x00DFCBAC:4"]
+generate: {seed: 11, count: 300, edges: true}
