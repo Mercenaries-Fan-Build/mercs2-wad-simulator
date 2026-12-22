@@ -11,7 +11,9 @@ use mercs2_engine::save_manager::{LoadSource, SaveManager, RETRY_CAPACITY};
 fn fn_005a4520_names_pick_the_source_and_set_the_flags() {
     let profile = vec![7u8; 20];
     let retry = vec![9u8; 13];
-    let cases: [(&str, bool, bool, Option<&[u8]>, LoadSource); 9] = [
+    /// name, profile loaded, retry flag wanted, retry save stored first, source wanted.
+    type Case<'a> = (&'a str, bool, bool, Option<&'a [u8]>, LoadSource);
+    let cases: [Case; 9] = [
         ("retry", false, true, None, LoadSource::None),
         ("RETRY", false, true, Some(&retry), LoadSource::Packed(retry.clone())),
         ("InitialSaveData", false, false, None, LoadSource::Raw),
