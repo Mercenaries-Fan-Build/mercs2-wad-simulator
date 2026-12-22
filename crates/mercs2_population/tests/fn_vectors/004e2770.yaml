@@ -1,0 +1,19 @@
+name: RuntimeSpawner::skip_roll, FUN_004E2770 (whether this cycle is skipped)
+function: 0x004e2770
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: edx = the spawner block (0x94 bytes). The draw state is the game's global at 0x00DFCBAC (DAT_00DFCBAC, the
+#   state mercs2_core::random::Lcg stands for); the spec gives it a random value, any value is a valid start of the sequence.
+# Order: MaxNoSkips [edx+0x90] > 0 and NoSkipRun [edx+0x92] >= MaxNoSkips -> return true (0x4E2771..0x4E2783).
+#   MaxSkips [edx+0x8F] > 0 and SkipRun [edx+0x91] >= MaxSkips -> return false (0x4E2787..0x4E27F1).
+#   SkipChance [edx+0x78] > 0.0 (0x4E2799 COMISS with 0x00B9B690 = 0.0, JBE -> false, no draw) then one draw U:
+#   the two LCG steps (0x4E27A7..0x4E27C4, the store to 0x00DFCBAC at 0x4E27C4), f32 bits ((x & 0xFFFF01FF) | (u >> 16)) >> 9
+#   | 0x3F800000, minus 1.0 (0x00B9B664 = 0x3F800000, read in the image), and return true when U > SkipChance (0x4E27EF JA).
+# Writes nothing in the block. The function sets AL only (MOV AL,1 / XOR AL,AL): the spec compares AL, the caller tests AL.
+# Calls: none. The harness's eax is a sentinel on entry; the spec does not compare its high bits.
+args:
+  - {name: self, kind: this, size: 148, fill: 0xA5, reg: edx, fields: [{name: skip_chance, offset: 0x78, kind: f32, min: -1, max: 2}, {name: max_skips, offset: 0x8F, kind: u8}, {name: max_no_skips, offset: 0x90, kind: u8}, {name: skip_run, offset: 0x91, kind: u8}, {name: no_skip_run, offset: 0x92, kind: u8}]}
+  - {name: rng, kind: global, address: 0x00DFCBAC, size: 4}
+capture: [this, eax, "mem:0x00DFCBAC:4"]
+generate: {seed: 23, count: 300, edges: true}
