@@ -1,0 +1,50 @@
+name: "0x664DD0 Ribbon record loader: Model, MaterialNode, Color0, Color1 (ints), Life, Length, Width, Frequency, Duration, MinimumSpeed (floats), DisabledAtStart (enum BoolEnum) -> 44-byte record, 0x64A600 insert into 0x17BE8B0"
+function: 0x00664dd0
+convention: cdecl
+fpu_cw: 0x027F
+# As 0x65ECB0 (field table, stream, seek stub, container-count tail) with the enum reader of 0x65EFB0 (entry first, always present, type 1..6).
+# Table order: DisabledAtStart, Model, MaterialNode, Color0, Color1, Life, Length, Width, Frequency, Duration, MinimumSpeed; count 1..11, entry offsets 0.
+stubs:
+  - {name: seek, convention: thiscall, args: [{name: self}, {name: lo}, {name: hi}, {name: whence}], returns: 0}
+  - {name: insert, convention: stdcall, args: [{name: pool, reg: edi}, {name: entity}, {name: rec, bytes: 44}], returns: 0, at: 0x0064A600}
+args:
+  - {name: entity, kind: int}
+  - {name: g_stream, kind: global, address: 0x00EDC6D8, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: stream}]}
+  - {name: g_table, kind: global, address: 0x00EDC6DC, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: table}]}
+  - {name: g_count, kind: global, address: 0x00EDC6E0, size: 4, fields: [{name: n, offset: 0, kind: int, edges: bounded, min: 1, max: 11, default: 11}]}
+  - {name: g_base, kind: global, address: 0x00EDC6C8, size: 4}
+  - {name: g_off, kind: global, address: 0x00EDBABC, size: 4}
+  - {name: stream, kind: heap, size: 0x20, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vt},
+      {name: lo, offset: 0x10, kind: int, edges: bounded, min: 0, max: 0, default: 0},
+      {name: hi, offset: 0x14, kind: int, edges: bounded, min: 0, max: 0, default: 0},
+      {name: buf, offset: 0x18, kind: ptr, to: buf}]}
+  - {name: vt, kind: heap, size: 0x40, fields: [{name: seek, offset: 0x1C, kind: stub, to: seek}]}
+  - {name: buf, kind: heap, size: 44}
+  - {name: table, kind: heap, size: 0xB0, fields: [
+      {name: t0, offset: 0x00, kind: int, edges: bounded, min: 1, max: 6, default: 5},
+      {name: h0, offset: 0x04, kind: int, edges: bounded, min: -862911558, max: -862911558, default: -862911558},
+      {name: t1, offset: 0x10, kind: int, edges: bounded, min: 1, max: 7, default: 5},
+      {name: h1, offset: 0x14, kind: int, edges: bounded, min: 1534214736, max: 1534214736, default: 1534214736},
+      {name: t2, offset: 0x20, kind: int, edges: bounded, min: 1, max: 7, default: 5},
+      {name: h2, offset: 0x24, kind: int, edges: bounded, min: 565303602, max: 565303602, default: 565303602},
+      {name: t3, offset: 0x30, kind: int, edges: bounded, min: 1, max: 7, default: 5},
+      {name: h3, offset: 0x34, kind: int, edges: bounded, min: -2104774442, max: -2104774442, default: -2104774442},
+      {name: t4, offset: 0x40, kind: int, edges: bounded, min: 1, max: 7, default: 5},
+      {name: h4, offset: 0x44, kind: int, edges: bounded, min: -460420685, max: -460420685, default: -460420685},
+      {name: t5, offset: 0x50, kind: int, edges: bounded, min: 1, max: 7, default: 7},
+      {name: h5, offset: 0x54, kind: int, edges: bounded, min: -743544913, max: -743544913, default: -743544913},
+      {name: t6, offset: 0x60, kind: int, edges: bounded, min: 1, max: 7, default: 7},
+      {name: h6, offset: 0x64, kind: int, edges: bounded, min: -1077582547, max: -1077582547, default: -1077582547},
+      {name: t7, offset: 0x70, kind: int, edges: bounded, min: 1, max: 7, default: 7},
+      {name: h7, offset: 0x74, kind: int, edges: bounded, min: -1724744337, max: -1724744337, default: -1724744337},
+      {name: t8, offset: 0x80, kind: int, edges: bounded, min: 1, max: 7, default: 7},
+      {name: h8, offset: 0x84, kind: int, edges: bounded, min: 1106597809, max: 1106597809, default: 1106597809},
+      {name: t9, offset: 0x90, kind: int, edges: bounded, min: 1, max: 7, default: 7},
+      {name: h9, offset: 0x94, kind: int, edges: bounded, min: 560890981, max: 560890981, default: 560890981},
+      {name: t10, offset: 0xA0, kind: int, edges: bounded, min: 1, max: 7, default: 7},
+      {name: h10, offset: 0xA4, kind: int, edges: bounded, min: -389834888, max: -389834888, default: -389834888}]}
+capture: [calls]
+cases:
+  - {}
+generate: {seed: 5, count: 80}
