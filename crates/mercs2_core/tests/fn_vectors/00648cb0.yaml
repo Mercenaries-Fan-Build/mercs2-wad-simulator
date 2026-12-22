@@ -1,0 +1,37 @@
+name: KeyIndex place, 0x648CB0 (the first empty bucket from the key's home takes the dense row)
+function: 0x00648cb0
+convention: thiscall
+fpu_cw: 0x027F
+# Reads: this+0xC (the multiplier, always 0x9E3779B9 in both captures: the default here), this+0x8 (the bucket count),
+# this+0x14 (the slot table), the key (the one stack argument) and EDI (the dense row, not an argument: it is read and
+# stored, never written). Writes: the table entry of the first empty bucket (-1) from home = (mult * key) mod buckets,
+# probing forward with wrap-around, to EDI. Returns 4 bytes (ret 4), eax untouched.
+# Domain: buckets >= 1 (buckets 0 is the exe's divide fault: the one fault row below, not called by the port).
+# A table with no empty bucket loops forever (the exe's `limit`): no such case here.
+# Explicit cases only: the fields not given keep their defaults (mult, every slot -1).
+args:
+  - {name: index, kind: this, size: 24, fields: [{name: buckets, offset: 8, kind: int, default: 8}, {name: mult, offset: 12, kind: int, default: 2654435769}, {name: slots, offset: 20, kind: ptr, to: table}]}
+  - {name: table, kind: heap, size: 32, fill: 0xFF, fields: [{name: s0, offset: 0, kind: int, default: -1}, {name: s1, offset: 4, kind: int, default: -1}, {name: s2, offset: 8, kind: int, default: -1}, {name: s3, offset: 12, kind: int, default: -1}, {name: s4, offset: 16, kind: int, default: -1}, {name: s5, offset: 20, kind: int, default: -1}, {name: s6, offset: 24, kind: int, default: -1}, {name: s7, offset: 28, kind: int, default: -1}]}
+  - {name: key, kind: int}
+  - {name: dense, kind: int, reg: edi}
+capture: ["this", "out:table"]
+cases:
+  - {key: 0, dense: 7}
+  - {key: 3, dense: 7}
+  - {key: 0xFFFFFFFF, dense: 7}
+  - {key: 7, dense: 1, table: {s0: -1}}
+  - {key: 3, dense: 9, table: {s3: 1}}
+  - {key: 7, dense: 9, table: {s7: 1}}
+  - {key: 7, dense: 9, table: {s7: 1, s0: 1, s1: 1}}
+  - {key: 1, dense: 9, table: {s1: 0, s2: 1, s3: 2, s4: 3}}
+  - {key: 5, dense: 9, table: {s5: 9, s6: 9, s7: 9, s0: 9, s1: 9, s2: 9, s3: 9}}
+  - {key: 0, dense: 0, table: {s0: 4}}
+  - {key: 2, dense: 0x7FFFFFFF, table: {s2: 0x7FFFFFFF}}
+  - {key: 2, dense: -1}
+  - {key: 4, dense: 5, index: {buckets: 5}}
+  - {key: 4, dense: 5, index: {buckets: 5}, table: {s0: 1}}
+  - {key: 4, dense: 5, index: {buckets: 5}, table: {s0: 1, s1: 1, s2: 1, s3: 1}}
+  - {key: 9, dense: 5, index: {buckets: 3}, table: {s2: 1, s0: 1}}
+  - {key: 9, dense: 6, index: {buckets: 1}}
+  - {key: 9, dense: 6, index: {buckets: 0}}
+  - {key: 6, dense: 8, index: {buckets: 7}, table: {s6: 2}}
