@@ -1,0 +1,53 @@
+name: "0x8836F0 (hkaAnimatedSkeleton::stepDeltaTime)"
+function: 0x008836f0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# ECX = the skeleton, [esp+4] = dt: each control of +0x10/+0x14 gets its vtable slot +0xC (here the image's 0x883140)
+# with dt. The two profiler records are skipped: the stream's +4 is not below its +0xC.
+imports: auto
+poke:
+  - {address: 0x019F9000, bytes: "01000000"}
+  - {address: 0x00DFE754, bytes: "02000000"}
+thread: {tls_slots: {2: stream}}
+args:
+  - {name: self, kind: this, size: 0x20, fields: [
+      {name: data, offset: 0x10, kind: ptr, to: arr},
+      {name: count, offset: 0x14, kind: int, min: 0, max: 2, default: 2, edges: none}]}
+  - {name: dt, kind: f32, min: -3, max: 3, default: 0.25}
+  - {name: arr, kind: heap, size: 8, fields: [
+      {name: e0, offset: 0, kind: ptr, to: c0},
+      {name: e1, offset: 4, kind: ptr, to: c1}]}
+  - {name: c0, kind: heap, size: 0x90, fields: [
+      {name: vtable, offset: 0, kind: ptr, to: vt},
+      {name: time, offset: 0x08, kind: f32, min: 0, max: 2, default: 0.5},
+      {name: binding, offset: 0x28, kind: ptr, to: bind},
+      {name: master, offset: 0x3C, kind: f32, default: 1.0, min: 1, max: 1},
+      {name: speed, offset: 0x40, kind: f32, min: -2, max: 2, default: 1.0},
+      {name: in2, offset: 0x58, kind: f32, default: 1.0, min: 1, max: 1},
+      {name: in3, offset: 0x5C, kind: f32, default: 1.0, min: 1, max: 1},
+      {name: t, offset: 0x74, kind: f32, default: 1.0, min: 1, max: 1},
+      {name: status, offset: 0x78, kind: int, default: 1, min: 1, max: 1, edges: none}]}
+  - {name: c1, kind: heap, size: 0x90, fields: [
+      {name: vtable, offset: 0, kind: ptr, to: vt},
+      {name: time, offset: 0x08, kind: f32, min: 0, max: 2, default: 1.25},
+      {name: binding, offset: 0x28, kind: ptr, to: bind},
+      {name: master, offset: 0x3C, kind: f32, default: 0.5, min: 0.5, max: 0.5},
+      {name: speed, offset: 0x40, kind: f32, min: -2, max: 2, default: -2.0},
+      {name: in2, offset: 0x58, kind: f32, default: 1.0, min: 1, max: 1},
+      {name: in3, offset: 0x5C, kind: f32, default: 1.0, min: 1, max: 1},
+      {name: t, offset: 0x74, kind: f32, default: 1.0, min: 1, max: 1},
+      {name: status, offset: 0x78, kind: int, default: 1, min: 1, max: 1, edges: none}]}
+  - {name: bind, kind: heap, size: 0x18, fields: [{name: anim, offset: 0, kind: ptr, to: anim}]}
+  - {name: anim, kind: heap, size: 0x20, fields: [{name: duration, offset: 0x0C, kind: f32, min: 0.5, max: 3, default: 2.0}]}
+  - {name: vt, kind: heap, size: 0x10, fields: [{name: update, offset: 0x0C, kind: int, default: "0x00883140", min: 8925504, max: 8925504, edges: none}]}
+  - {name: stream, kind: heap, size: 0x10, fields: [{name: at, offset: 4, kind: int, default: 1, min: 0, max: 0, edges: none}]}
+capture: ["out:c0", "out:c1"]
+cases:
+  - {}
+  - {self: {count: 0}}
+  - {self: {count: 1}}
+  - {dt: 5.0}
+  - {dt: -5.0}
+  - {dt: 0.0}
+generate: {seed: 47, count: 30, edges: false}
