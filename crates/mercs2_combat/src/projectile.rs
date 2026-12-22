@@ -908,6 +908,8 @@ impl Met {
     }
 
     /// A body hit on the ray `request` (`0x00530A3B`–`0x00530B78`): the direction `(to − from) · (1 / len)` (`0x00401630`).
+    /// The copy of the hit record `FUN_00409510` makes at `0x00530A58` (0x2C bytes, the floats through x87 `fld`/`fstp`) is
+    /// the read of `h` in place.
     pub fn body(h: &WorldRayHit, request: &RayRequest, surface: u32) -> Met {
         let (f, t) = (request.from, request.to);
         let d = [t[0] - f[0], t[1] - f[1], t[2] - f[2]];
@@ -1212,6 +1214,20 @@ pub fn head_shot(head: [f32; 3], pos: [f32; 3], dir: [f32; 3]) -> bool {
     let u = p.map(|x| x * (ONE / d));
     let along = ((u[2] * dir[2] + u[1] * dir[1]) + u[0] * dir[0]).abs();
     along >= d / (d * d + HEAD_RADIUS_SQ).sqrt()
+}
+
+/// `FUN_00525930` (`ecx` = [`HitMessage::particle_key`], `edx` = [`HitMessage::damage_key`], `esi` = [`HitMessage::surface_key`], `al`
+/// out): whether the hit consumer `FUN_00525CE0` (`0x005260E3`) runs the second hit on who sits in the car (`FUN_00525AE0`) for
+/// this message. DamageKey `0x74FD1BA9` needs the surface [`SURFACE_KEY_CAR`] (`0x00525952`); DamageKey `0x7F010E06` is true on
+/// [`SURFACE_KEY_CAR`] (`0x00525942`) and goes on to the particle test on surface `0xD9BC5BDA` (`0x0052594A`); the particle test
+/// (`0x0052595A`–`0x0052596C`) holds for the key 0, `0x1BAC1BC7` and `0x3E748631`. Every other DamageKey is false.
+pub fn hits_car_occupant(particle_key: u32, damage_key: u32, surface_key: u32) -> bool {
+    let particle_ok = || particle_key == 0 || particle_key == 0x1BAC_1BC7 || particle_key == 0x3E74_8631;
+    match damage_key {
+        0x74FD_1BA9 => surface_key == SURFACE_KEY_CAR && particle_ok(),
+        0x7F01_0E06 => surface_key == SURFACE_KEY_CAR || (surface_key == 0xD9BC_5BDA && particle_ok()),
+        _ => false,
+    }
 }
 
 /// `0x0068B280`: the struck man's hit record ([`crate::human_hit::HumanHit`]), written over his last one; nothing without a
