@@ -1,0 +1,71 @@
+# 0x0066B910 (37 bytes, stdcall, `ret 4`): deactivate slot (+0x1C) of the activation listener array row 28 (vtable 0xBCCBEC,
+# bit 157; complete 0x66B870): the RtLivingWorld row of the key goes, when the key has a SocialUse row. Instructions
+# (ghidra_disassemble, pc-v10):
+#   push esi ; mov esi,[esp+8]        ; esi = the entity key
+#   mov eax,esi ; mov ecx,0x17BD448   ; the SocialUse container
+#   call 0x5857E0                     ; the row lookup (eax = the row, 0 when the key has none)
+#   test eax,eax ; jz end
+#   push 0x17BFE78 ; mov eax,esi      ; the RtLivingWorld container
+#   call 0x5E0580                     ; the removal (stub: records eax and the pushed container)
+#   end: pop esi ; ret 4
+# 0x5857E0 runs from the exe's bytes on a spec-built SocialUse container (fast path, [ecx+8] bit 3; table at ecx+0x18: size
+# +8 = [cont+0x20], stride i16 = [cont+0x24], shift = [cont+0x26], block = [cont+0x28], mult = [cont+0x2C], key array =
+# [cont+0x34], block pointers = [cont+0x38]; the recipe of 0066aac0.yaml). Keys 1..3 have rows; every other key has none.
+# Reached: no row (key 0, 4..7, big keys) -> no call; a row (keys 1..3) -> one call. Reads before writing: [esp+4], the
+# container words. Writes: nothing but the call. Pops 4.
+function: 0x0066b910
+name: fn_0066b910
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - name: remove
+    convention: stdcall
+    at: 0x005E0580
+    args:
+      - {name: key, reg: eax}
+      - {name: pool}
+    returns: 0
+args:
+  - {name: key, kind: int, min: 0, max: 7, edges: bounded}
+  - name: cont
+    kind: global
+    address: 0x017BD448
+    size: 0x40
+    fields:
+      - {name: flags, offset: 0x08, kind: int, default: 8, min: 8, max: 8, edges: none}
+      - {name: size, offset: 0x20, kind: int, default: 8, min: 8, max: 8, edges: none}
+      - {name: stride, offset: 0x24, kind: u16, default: 0x20, min: 0x20, max: 0x20, edges: none}
+      - {name: shift, offset: 0x26, kind: u8, default: 2, min: 2, max: 2, edges: none}
+      - {name: block, offset: 0x28, kind: int, default: 4, min: 4, max: 4, edges: none}
+      - {name: mult, offset: 0x2C, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: keyarr, offset: 0x34, kind: ptr, to: keys}
+      - {name: blocks, offset: 0x38, kind: ptr, to: blockptrs}
+  - name: keys
+    kind: heap
+    size: 0x20
+    fill: 0xFF
+    fields:
+      - {name: k1, offset: 4, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: k2, offset: 8, kind: int, default: 2, min: 2, max: 2, edges: none}
+      - {name: k3, offset: 12, kind: int, default: 3, min: 3, max: 3, edges: none}
+  - name: blockptrs
+    kind: heap
+    size: 8
+    fields:
+      - {name: p0, offset: 0, kind: ptr, to: rows}
+  - name: rows
+    kind: heap
+    size: 0x80
+    fill: 0xA5
+capture: [calls]
+cases:
+  - {key: 0}
+  - {key: 1}
+  - {key: 2}
+  - {key: 3}
+  - {key: 4}
+  - {key: 5}
+  - {key: 6}
+  - {key: 7}
+generate: {seed: 11, count: 30, edges: false}
