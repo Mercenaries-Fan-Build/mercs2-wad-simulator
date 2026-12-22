@@ -584,6 +584,47 @@ pub(crate) fn spread_link_impulses(list: &mut [Vec3], bodies: &[usize], world: &
     true
 }
 
+/// `0x6929B0(list, ragdoll owner)` (called at `0x6913DB` on the controller's `+0xF0` list, before `0x41C4E0` takes each entry
+/// to its link): scatters the knocks of that list. With S = ΣL_k a zero |S| answers false and leaves the list
+/// (`0x692A2F`). Else each L_k (|L_k| = `0x401740`, M_k the mass of its body, 0 without one) becomes
+/// u_k · ((r − 1) · f_k), u_k = L_k · (1 / |L_k|) (0 for a zero vector), f_k = |L_k| cut to [0, 6 · M_k] (`0x692ADC`..`0x692B04`,
+/// [`LINK_SHARE_MOST`]), r the game's random draw ([`mercs2_core::random::Lcg::next_unit`] adds the `1.0` back, `0x692B88`..`0x692BC6`): one draw per link
+/// whether or not it is a zero vector. True at the end (`0x692C02`).
+pub fn scatter_link_impulses(list: &mut [Vec3], bodies: &[usize], world: &HavokWorld, rng: &mut mercs2_core::random::Lcg) -> bool {
+    let len = |v: Vec3| ((v.x * v.x + v.y * v.y) + v.z * v.z).sqrt();
+    let (mut sx, mut sy, mut sz) = (0.0f32, 0.0f32, 0.0f32);
+    for v in list.iter().take(bodies.len()) {
+        sx = v.x + sx;
+        sy = v.y + sy;
+        sz = v.z + sz;
+    }
+    // `0x692A19`: the squares add z, y, x.
+    if ((sz * sz + sy * sy) + sx * sx).sqrt() == 0.0 {
+        return false;
+    }
+    for (v, &b) in list.iter_mut().zip(bodies) {
+        let l = len(*v);
+        let cap = world.motion(b).mass() * LINK_SHARE_MOST;
+        // `comiss 0, len; jbe` then `comiss len, cap; jbe`: a NaN length is kept
+        let f = if 0.0 > l {
+            0.0
+        } else if l > cap {
+            cap
+        } else {
+            l
+        };
+        let unit = if l != 0.0 {
+            let k = 1.0 / l;
+            Vec3::new(v.x * k, v.y * k, k * v.z)
+        } else {
+            Vec3::ZERO
+        };
+        let factor = rng.next_unit() * f;
+        *v = Vec3::new(factor * unit.x, unit.y * factor, unit.z * factor);
+    }
+    true
+}
+
 /// `0x43E350`: a frame without a length gives no velocity (`+0x2A8` = 0).
 fn dt_is_usable(dt: f32) -> bool {
     dt > 0.0
@@ -647,4 +688,127 @@ pub fn remove(game: &mut HavokGame, world: &mut HavokWorld, guid: u32) {
         game.links.take_off_body(b);
     }
     p.instance.release(world);
+}
+
+/// The exe's own bytes against [`spread_link_impulses`] (`0x692C10`) and [`scatter_link_impulses`] (`0x6929B0`): the vectors
+/// `mercs2_probe fn-vectors` wrote for `tests/fn_vectors/00692c10.yaml` and `006929b0.yaml` (the exe's machine code in an
+/// emulator, `0x401740` and `0x8DF470` included).
+#[cfg(test)]
+mod fn_vectors_i2_engine_05 {
+    use super::*;
+    use mercs2_core::random::Lcg;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+    use mercs2_physics::hkp::{Material, Motion, RigidBody};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str, rows: usize) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert!(v.cases.iter().all(|c| c.end == End::Returned), "every row returned");
+        assert_eq!(v.cases.len(), rows);
+        v
+    }
+
+    fn u32_at(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// A signalling NaN: exponent all ones, mantissa not zero, top mantissa bit clear.
+    fn is_snan(bits: u32) -> bool {
+        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
+    }
+
+    /// One captured float against the port's, bit for bit, with the brief's two named exceptions. A signalling-NaN row
+    /// (`snan`): both NaN values are quieted (top mantissa bit set) first, since the harness keeps a signalling NaN's bits
+    /// through `fld m32` where a real x87 quiets it at the load. An invalid operation gives `0xFFC00000` on x86 and
+    /// `0x7FC00000` on this arm64 host for the same Rust: exactly that pair compares equal, nothing else.
+    fn same_float(port: u32, exe: u32, snan: bool) -> bool {
+        let (p, e) = if snan {
+            let q = |b: u32| if b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0 { b | 0x0040_0000 } else { b };
+            (q(port), q(exe))
+        } else {
+            (port, exe)
+        };
+        p == e || (e == 0xFFC0_0000 && p == 0x7FC0_0000)
+    }
+
+    /// The world of a row: one body per link counted (`[owner + 0x50]`), each with the inverse mass the row's body buffer
+    /// holds at `+0x19C` (`0x8DF470` reads it through `body + 0xD0 + 0xCC`).
+    fn world_of(c: &mercs2_formats::fn_vectors::Case) -> (HavokWorld, Vec<usize>, usize) {
+        let n = u32_at(&c.inputs[1], 0x50) as usize;
+        let mut w = HavokWorld::default();
+        let mut bodies = Vec::new();
+        for k in 0..n {
+            let material = Material { response_type: 1, friction: 0.5, restitution: 0.0 };
+            let e = w.entities.add_body(RigidBody::new(Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material, u32::MAX, 0xFFFF));
+            w.motion_mut(e).set_mass_inv(f32::from_bits(u32_at(&c.inputs[7 + k], 0x19C)));
+            bodies.push(e);
+        }
+        (w, bodies, n)
+    }
+
+    fn list_of(c: &mercs2_formats::fn_vectors::Case) -> (Vec<Vec3>, bool) {
+        let b = &c.inputs[0];
+        let f = |i: usize| f32::from_bits(u32_at(b, 4 * i));
+        let list = (0..4).map(|k| Vec3::new(f(3 * k), f(3 * k + 1), f(3 * k + 2))).collect();
+        let snan = (0..12).any(|i| is_snan(u32_at(b, 4 * i))) || (0..4).any(|k| is_snan(u32_at(&c.inputs[7 + k], 0x19C)));
+        (list, snan)
+    }
+
+    /// `0x692C10` on every row: the answer (`al`) and the 48 bytes of the list, the entries past the count untouched.
+    #[test]
+    fn fn_00692c10_spread_link_impulses() {
+        let v = load(include_str!("../tests/fn_vectors/00692c10.vec"), "0x00692c10", 195);
+        let (mut trues, mut falses) = (0, 0);
+        for c in &v.cases {
+            let (mut list, snan) = list_of(c);
+            let (w, bodies, n) = world_of(c);
+            let got = spread_link_impulses(&mut list[..n], &bodies, &w);
+            assert_eq!(u32::from(got), c.output_u32(0) & 0xFF, "case {} answer", c.index);
+            let out = &c.outputs[1];
+            for (k, p) in list.iter().enumerate() {
+                for (i, x) in [p.x, p.y, p.z].into_iter().enumerate() {
+                    let e = u32_at(out, 4 * (3 * k + i));
+                    assert!(same_float(x.to_bits(), e, snan), "case {} link {k} word {i}: port {:08x} exe {e:08x}", c.index, x.to_bits());
+                }
+            }
+            if got {
+                trues += 1;
+            } else {
+                falses += 1;
+            }
+        }
+        assert!(trues > 0 && falses > 0, "both answers are reached: {trues} true, {falses} false");
+    }
+
+    /// `0x6929B0` on every row: the answer, the list and the random state it leaves at `0xDFCBAC`.
+    #[test]
+    fn fn_006929b0_scatter_link_impulses() {
+        let v = load(include_str!("../tests/fn_vectors/006929b0.vec"), "0x006929b0", 190);
+        let (mut trues, mut falses) = (0, 0);
+        for c in &v.cases {
+            let (mut list, snan) = list_of(c);
+            let (w, bodies, n) = world_of(c);
+            let mut rng = Lcg::new(u32_at(&c.inputs[11], 0));
+            let got = scatter_link_impulses(&mut list[..n], &bodies, &w, &mut rng);
+            assert_eq!(u32::from(got), c.output_u32(0) & 0xFF, "case {} answer", c.index);
+            assert_eq!(rng.state, u32_at(&c.outputs[2], 0), "case {} random state", c.index);
+            let out = &c.outputs[1];
+            for (k, p) in list.iter().enumerate() {
+                for (i, x) in [p.x, p.y, p.z].into_iter().enumerate() {
+                    let e = u32_at(out, 4 * (3 * k + i));
+                    assert!(same_float(x.to_bits(), e, snan), "case {} link {k} word {i}: port {:08x} exe {e:08x}", c.index, x.to_bits());
+                }
+            }
+            if got {
+                trues += 1;
+            } else {
+                falses += 1;
+            }
+        }
+        assert!(trues > 0 && falses > 0, "both answers are reached: {trues} true, {falses} false");
+    }
 }
