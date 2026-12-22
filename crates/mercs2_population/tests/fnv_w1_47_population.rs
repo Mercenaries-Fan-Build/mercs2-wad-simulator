@@ -71,6 +71,7 @@ mod support {
 use mercs2_core::random::Lcg;
 use mercs2_population::anchors::flat_forward;
 use mercs2_population::density::MAX_PLAYERS;
+use mercs2_population::roads::PathSpline;
 use mercs2_formats::fn_vectors::Case;
 use mercs2_population::spawn::{nearest_eye, nearest_eye_rise, turn_about_y, SpawnInputs};
 use support::{load, returned, same_float, signalling_row, word};
@@ -163,6 +164,37 @@ fn fn_00505b80_nearest_eye_rise() {
         let sig = signalling_row(&words);
         same_float(dist, word(&c.outputs[0], 0), sig, &format!("case {} xmm0", c.index));
         same_float(rise, word(&c.outputs[1], 0), sig, &format!("case {} [edi]", c.index));
+    }
+}
+
+/// `0x00461470`, stdcall (`edx` = the path, its point count at +0x1C and its segment shares at +0x34; `edi` = `&segment`;
+/// `xmm0` = `t`; the stack's word = `&u`; `ret 4`): the segment `t` falls in and where in it. The port's item is
+/// `mercs2_population::roads::PathSpline::locate`; the path is built from the count and the shares, the only inputs
+/// `locate` reads. The rows are counts 0..=16, and a NaN `t` passes unclamped on both sides.
+#[test]
+fn fn_00461470_locate() {
+    let v = load(include_str!("fn_vectors/00461470.vec"), "0x00461470");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (57, 0));
+    for c in ok {
+        let n = word(&c.inputs[0], 28) as usize;
+        assert!(n <= 16, "case {} count {n} is past the rows", c.index);
+        let shares = &c.inputs[4];
+        let fractions: Vec<f32> = (0..n.saturating_sub(1)).map(|i| f32_at(shares, 4 * i)).collect();
+        let mut words = vec![word(&c.inputs[2], 0)];
+        words.extend((0..n.saturating_sub(1)).map(|i| word(shares, 4 * i)));
+        let path = PathSpline {
+            points: vec![[0.0; 3]; n],
+            chords: Vec::new(),
+            arcs: Vec::new(),
+            tangents: Vec::new(),
+            fractions,
+            length: 0.0,
+        };
+        let (seg, u) = path.locate(f32_at(&c.inputs[2], 0));
+        let sig = signalling_row(&words);
+        assert_eq!(seg as u32, word(&c.outputs[0], 0), "case {} edi", c.index);
+        same_float(u, word(&c.outputs[1], 0), sig, &format!("case {} u", c.index));
     }
 }
 
