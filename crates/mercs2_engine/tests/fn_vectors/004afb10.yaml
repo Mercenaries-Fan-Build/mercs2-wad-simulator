@@ -2,8 +2,8 @@
 # 0x4ADE90 runs with esi = object+0x6C0BC (the fill record), edx = object+0x6C204 (matrix B), eax = first, edi = second, and the stack
 # (tag, extra) -- stack order read from the pushes at 0x4AFB1A..0x4AFB2C. Cases: first and second NULL with extra 0 (the short
 # path), first only, second only, both, extra non-zero with a binding (the long path). A NULL first with a NULL second and a non-zero
-# extra would call 0x4ADE10 with ecx = 0: the exe faults there, so no case has it. Window: object+0x6C0A0..+0x6C260, the fill record
-# 0x74 bytes at window offset 0x1C and matrix B at 0x164.
+# extra would call 0x4ADE10 with ecx = 0: the exe faults there, so no case has it. Window: object+0x6C0BC..+0x6C224, the fill record
+# 0x74 bytes at window offset 0 and matrix B at 0x148.
 function: 0x004afb10
 name: fn_004afb10
 convention: thiscall
@@ -17,46 +17,9 @@ args:
   - {name: extra, kind: int, default: 0, edges: none}
   - name: win
     kind: dump
-    address: 0x21D17360
-    size: 0x1C0
-    fields:
-      - {name: r0, offset: 0x1c, kind: int}
-      - {name: r1, offset: 0x20, kind: int}
-      - {name: r2, offset: 0x24, kind: int}
-      - {name: r3, offset: 0x28, kind: int}
-      - {name: r4, offset: 0x2c, kind: int}
-      - {name: r5, offset: 0x30, kind: int}
-      - {name: r6, offset: 0x34, kind: int}
-      - {name: r7, offset: 0x38, kind: int}
-      - {name: r8, offset: 0x3c, kind: int}
-      - {name: r9, offset: 0x40, kind: int}
-      - {name: r10, offset: 0x44, kind: int}
-      - {name: r11, offset: 0x48, kind: int}
-      - {name: r12, offset: 0x4c, kind: int}
-      - {name: r13, offset: 0x50, kind: int}
-      - {name: r14, offset: 0x54, kind: int}
-      - {name: r15, offset: 0x58, kind: int}
-      - {name: r16, offset: 0x5c, kind: int}
-      - {name: r17, offset: 0x60, kind: int}
-      - {name: r18, offset: 0x64, kind: int}
-      - {name: r19, offset: 0x68, kind: int}
-      - {name: r20, offset: 0x6c, kind: int}
-      - {name: r21, offset: 0x70, kind: int}
-      - {name: r22, offset: 0x74, kind: int}
-      - {name: r23, offset: 0x78, kind: int}
-      - {name: r24, offset: 0x7c, kind: int}
-      - {name: r25, offset: 0x80, kind: int}
-      - {name: r26, offset: 0x84, kind: int}
-      - {name: r27, offset: 0x88, kind: int}
-      - {name: r28, offset: 0x8c, kind: int}
-      - {name: m0, offset: 0x164, kind: int}
-      - {name: m1, offset: 0x168, kind: int}
-      - {name: m2, offset: 0x16c, kind: int}
-      - {name: m3, offset: 0x170, kind: int}
-      - {name: m4, offset: 0x174, kind: int}
-      - {name: m5, offset: 0x178, kind: int}
-      - {name: m6, offset: 0x17c, kind: int}
-      - {name: m7, offset: 0x180, kind: int}
+    address: 0x21D1737C
+    size: 0x168
+    fields: [{name: r0, offset: 0x00, kind: int}, {name: r1, offset: 0x04, kind: int}, {name: r2, offset: 0x08, kind: int}, {name: r3, offset: 0x0c, kind: int}, {name: r4, offset: 0x10, kind: int}, {name: r5, offset: 0x14, kind: int}, {name: r6, offset: 0x18, kind: int}, {name: r7, offset: 0x1c, kind: int}, {name: r8, offset: 0x20, kind: int}, {name: r9, offset: 0x24, kind: int}, {name: r10, offset: 0x28, kind: int}, {name: r11, offset: 0x2c, kind: int}, {name: r12, offset: 0x30, kind: int}, {name: r13, offset: 0x34, kind: int}, {name: r14, offset: 0x38, kind: int}, {name: r15, offset: 0x3c, kind: int}, {name: r16, offset: 0x40, kind: int}, {name: r17, offset: 0x44, kind: int}, {name: r18, offset: 0x48, kind: int}, {name: r19, offset: 0x4c, kind: int}, {name: r20, offset: 0x50, kind: int}, {name: r21, offset: 0x54, kind: int}, {name: r22, offset: 0x58, kind: int}, {name: r23, offset: 0x5c, kind: int}, {name: r24, offset: 0x60, kind: int}, {name: r25, offset: 0x64, kind: int}, {name: r26, offset: 0x68, kind: int}, {name: r27, offset: 0x6c, kind: int}, {name: r28, offset: 0x70, kind: int}, {name: m0, offset: 0x148, kind: int}, {name: m1, offset: 0x14c, kind: int}, {name: m2, offset: 0x150, kind: int}, {name: m3, offset: 0x154, kind: int}, {name: m4, offset: 0x158, kind: int}, {name: m5, offset: 0x15c, kind: int}, {name: m6, offset: 0x160, kind: int}, {name: m7, offset: 0x164, kind: int}]
 capture: ["out:win"]
 cases:
   - {first: null, second: null, extra: 0}
