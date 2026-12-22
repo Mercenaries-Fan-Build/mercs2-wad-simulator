@@ -1,0 +1,234 @@
+# 0x4FE750: the road graph's link pass (RoadGraph::links): the searched-edge count, then a node and links for every slot of the
+# IntersectionToIntersection container 0x17BD960. stdcall `ret 4`; stack: the graph (0xD6CF28 = [0xED5578], the image's .bss;
+# only the words the function reads and writes are laid out: the edges at +0x10 + 0x14 i, the counts +0x13890 / +0x13894, the nodes
+# at +0x13898 + 0x20 i, the node count u16 +0x1CE98). No return value is read.
+# Read in order (disassembly of 0x4FE750..0x4FEA7D read this session): [+0x13894] = [+0x13890]; the container 0x17BD960 (+8 its
+# size; +0x1C the slot -> key table, -1 empty; +0xC row stride i16, +0xE shift, +0x10 count, +0x20 the page array: row = page
+# [slot >> shift] + ((count - 1) & slot) * stride; two words a row); the iterator 0x407610 skips empty slots; a key of 0 is skipped
+# (`jbe` 0x4FE7AF). The node index pool 0x17C03E0 (flags word [0x17C03D0] bit 3 set: own entries; 0x64A090 slot, row [shift,
+# stride, count, page array at +0x20]; a row is the node index) gives the key's node, else a new node at [+0x1CE98]: key, place
+# (0x665AF0: the transform pool 0xDF9C90), four zero edge words, the count + 1, and 0x64A600(key, &index) inserts the key
+# (row memcpy 0x9EE832, table word, [+4] + 1; the byte [0xCFB58A] = 0 skips 0x665590; [0x17C0410] + 1). Per nonzero word w of
+# the row: 0x4FE6F0(graph, w) = the slot [0x245F9E4] = 0x53C100 (ends either way, all [+0x13890] edges): found -> back length
+# := forward length, the edge's key; none -> a new key [[0x1176108] + 0x10]++, a new edge (key, ends (key, w), 0x4FEA80 length,
+# -1), count + 1, 0x64A600 on the road index pool 0x17C0390 (key -> index), [0x17C03C0] + 1. The edge key goes into the node's
+# first empty word of its four (none: dropped).
+# Cases: no container slot; keys 0 and empty slots; a pool-known node and a new one; an empty graph; a found edge either way; a
+# new edge whose far end has no transform (length -1); a node whose four edges are full; both words zero / one zero; both ends
+# the same key; a link key already in the road index pool. The pools hold 16 slots (grow threshold int(16 * 0.8) = 12 never met).
+function: 0x004fe750
+name: links
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+libraries: [d3dx9_36.dll]
+args:
+  - {name: graph, kind: int, default: 0x00D6CF28, edges: none}
+  - name: edges
+    kind: global
+    address: 0x00D6CF38
+    size: 0xF0
+    fields:
+      - {name: e0k, offset: 0x00, kind: int, default: 0x500}
+      - {name: e0a, offset: 0x04, kind: int, default: 0x19}
+      - {name: e0b, offset: 0x08, kind: int, default: 0x2F}
+      - {name: e0l, offset: 0x0C, kind: int, default: 50}
+      - {name: e0r, offset: 0x10, kind: int, default: 0xFFFFFFFF}
+      - {name: e1k, offset: 0x14, kind: int, default: 0x501}
+      - {name: e1a, offset: 0x18, kind: int, default: 0x11}
+      - {name: e1b, offset: 0x1C, kind: int, default: 0x23}
+      - {name: e1l, offset: 0x20, kind: int, default: 70}
+      - {name: e1r, offset: 0x24, kind: int, default: 71}
+  - {name: counts, kind: global, address: 0x00D807B8, size: 8, fields: [{name: ecnt, offset: 0, kind: int, default: 1}, {name: searched, offset: 4, kind: int, default: 0x77}]}
+  - name: nodes
+    kind: global
+    address: 0x00D807C0
+    size: 0x100
+    fields:
+      - {name: n0k, offset: 0x00, kind: int, default: 0x19}
+      - {name: n0x, offset: 0x04, kind: f32, default: -50.0}
+      - {name: n0y, offset: 0x08, kind: f32, default: 0.0}
+      - {name: n0z, offset: 0x0C, kind: f32, default: 30.0}
+      - {name: n0e0, offset: 0x10, kind: int, default: 0}
+      - {name: n0e1, offset: 0x14, kind: int, default: 0}
+      - {name: n0e2, offset: 0x18, kind: int, default: 0}
+      - {name: n0e3, offset: 0x1C, kind: int, default: 0}
+  - {name: ncount, kind: global, address: 0x00D89DC0, size: 2, fields: [{name: nc, offset: 0, kind: u16, default: 1}]}
+  - name: container
+    kind: global
+    address: 0x017BD960
+    size: 0x28
+    fields:
+      - {name: csize, offset: 0x08, kind: int, default: 8}
+      - {name: cstride, offset: 0x0C, kind: u16, default: 8}
+      - {name: cshift, offset: 0x0E, kind: u8, default: 3}
+      - {name: cmask, offset: 0x10, kind: int, default: 8}
+      - {name: ctablep, offset: 0x1C, kind: ptr, to: ctable}
+      - {name: cpagesp, offset: 0x20, kind: ptr, to: cpagearr}
+  - name: ctable
+    kind: heap
+    size: 0x40
+    fill: 0xFF
+    fields:
+      - {name: c0, offset: 0x00, kind: int, default: 0x11}
+      - {name: c1, offset: 0x04, kind: int, default: 0x19}
+      - {name: c2, offset: 0x08, kind: int, default: 0x2F}
+      - {name: c5, offset: 0x14, kind: int, default: 0xFFFFFFFF}
+  - {name: cpagearr, kind: heap, size: 8, fields: [{name: cpage0, offset: 0, kind: ptr, to: cpage}]}
+  - name: cpage
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: r0a, offset: 0x00, kind: int, default: 0x19}
+      - {name: r0b, offset: 0x04, kind: int, default: 0x2F}
+      - {name: r1a, offset: 0x08, kind: int, default: 0x11}
+      - {name: r1b, offset: 0x0C, kind: int, default: 0}
+      - {name: r2a, offset: 0x10, kind: int, default: 0x11}
+      - {name: r2b, offset: 0x14, kind: int, default: 0x19}
+      - {name: r3a, offset: 0x18, kind: int, default: 0}
+      - {name: r3b, offset: 0x1C, kind: int, default: 0}
+      - {name: r5a, offset: 0x28, kind: int, default: 0x23}
+      - {name: r5b, offset: 0x2C, kind: int, default: 0x23}
+  - name: idxpools
+    kind: global
+    address: 0x017C0390
+    size: 0x88
+    fields:
+      - {name: rcnt, offset: 0x04, kind: int, default: 1}
+      - {name: rsz, offset: 0x08, kind: int, default: 16}
+      - {name: rstr, offset: 0x0C, kind: u16, default: 4}
+      - {name: rsh, offset: 0x0E, kind: u8, default: 4}
+      - {name: rmask, offset: 0x10, kind: int, default: 16}
+      - {name: rmul, offset: 0x14, kind: int, default: 1}
+      - {name: rtabp, offset: 0x1C, kind: ptr, to: rtab}
+      - {name: rpgp, offset: 0x20, kind: ptr, to: rpgarr}
+      - {name: rctr, offset: 0x30, kind: int, default: 0}
+      - {name: nflags, offset: 0x40, kind: int, default: 8}
+      - {name: ncnt, offset: 0x54, kind: int, default: 1}
+      - {name: nsz, offset: 0x58, kind: int, default: 16}
+      - {name: nstr, offset: 0x5C, kind: u16, default: 4}
+      - {name: nsh, offset: 0x5E, kind: u8, default: 4}
+      - {name: nmask, offset: 0x60, kind: int, default: 16}
+      - {name: nmul, offset: 0x64, kind: int, default: 1}
+      - {name: ntabp, offset: 0x6C, kind: ptr, to: ntab}
+      - {name: npgp, offset: 0x70, kind: ptr, to: npgarr}
+      - {name: nctr, offset: 0x80, kind: int, default: 0}
+  - name: rtab
+    kind: heap
+    size: 0x40
+    fill: 0xFF
+    fields:
+      - {name: rt0, offset: 0x00, kind: int, default: 0x500}
+      - {name: rt1, offset: 0x04, kind: int, default: 0x501}
+  - {name: rpgarr, kind: heap, size: 8, fields: [{name: rpg0, offset: 0, kind: ptr, to: rpage}]}
+  - name: rpage
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: rv0, offset: 0x00, kind: int, default: 0}
+      - {name: rv1, offset: 0x04, kind: int, default: 1}
+  - name: ntab
+    kind: heap
+    size: 0x40
+    fill: 0xFF
+    fields:
+      - {name: nt9, offset: 0x24, kind: int, default: 0x19}
+  - {name: npgarr, kind: heap, size: 8, fields: [{name: npg0, offset: 0, kind: ptr, to: npage}]}
+  - name: npage
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: nv9, offset: 0x24, kind: int, default: 0}
+  - {name: keyptr, kind: global, address: 0x01176108, size: 4, fields: [{name: kp, offset: 0, kind: ptr, to: keyctr}]}
+  - name: keyctr
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: kc, offset: 0x10, kind: int, default: 0x1000}
+  - {name: flag, kind: global, address: 0x00CFB58A, size: 1, fields: [{name: fl, offset: 0, kind: u8, default: 0}]}
+  - name: pool
+    kind: global
+    address: 0x00DF9C90
+    size: 0x80
+    fields:
+      - {name: flags, offset: 0x08, kind: int, default: 8}
+      - {name: rows, offset: 0x20, kind: int, default: 8}
+      - {name: stride, offset: 0x24, kind: u16, default: 0x20}
+      - {name: shift, offset: 0x26, kind: u8, default: 3}
+      - {name: hcount, offset: 0x34, kind: int, default: 1}
+      - {name: hsize, offset: 0x3C, kind: int, default: 8}
+      - {name: mult, offset: 0x40, kind: int, default: 1}
+      - {name: keysp, offset: 0x44, kind: ptr, to: keys}
+      - {name: tablep, offset: 0x48, kind: ptr, to: table}
+      - {name: pagesp, offset: 0x70, kind: ptr, to: pagearr}
+  - {name: template, kind: global, address: 0x017C02D8, size: 0x40, fields: [{name: tflags, offset: 0x08, kind: int, default: 8}]}
+  - name: keys
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: k0, offset: 0x00, kind: int, default: 0x11}
+      - {name: k1, offset: 0x04, kind: int, default: 0x19}
+      - {name: k2, offset: 0x08, kind: int, default: 0x2F}
+      - {name: k3, offset: 0x0C, kind: int, default: 0x23}
+  - name: table
+    kind: heap
+    size: 0x20
+    fill: 0xFF
+    fields:
+      - {name: t1, offset: 0x04, kind: int, default: 0}
+      - {name: t2, offset: 0x08, kind: int, default: 1}
+      - {name: t3, offset: 0x0C, kind: int, default: 3}
+      - {name: t7, offset: 0x1C, kind: int, default: 2}
+  - {name: pagearr, kind: heap, size: 8, fields: [{name: page0, offset: 0, kind: ptr, to: page}]}
+  - name: page
+    kind: heap
+    size: 0x100
+    fields:
+      - {name: x0, offset: 0x00, kind: f32, default: 100.0}
+      - {name: y0, offset: 0x04, kind: f32, default: 5.0}
+      - {name: z0, offset: 0x08, kind: f32, default: 200.0}
+      - {name: x1, offset: 0x20, kind: f32, default: -50.0}
+      - {name: y1, offset: 0x24, kind: f32, default: 0.0}
+      - {name: z1, offset: 0x28, kind: f32, default: 30.0}
+      - {name: x2, offset: 0x40, kind: f32, default: 0.0}
+      - {name: y2, offset: 0x44, kind: f32, default: 2.0}
+      - {name: z2, offset: 0x48, kind: f32, default: 0.0}
+      - {name: x3, offset: 0x60, kind: f32, default: 1.0e10}
+      - {name: y3, offset: 0x64, kind: f32, default: 0.0}
+      - {name: z3, offset: 0x68, kind: f32, default: 3.0e9}
+capture: ["out:edges", "out:counts", "out:nodes", "out:ncount", "out:idxpools", "out:rtab", "out:rpage", "out:ntab", "out:npage", "out:keyctr"]
+cases:
+  - {}
+  - {container: {csize: 0}}
+  - {counts: {ecnt: 0}, ncount: {nc: 0}, idxpools: {rcnt: 0, ncnt: 0}, rtab: {rt0: 0xFFFFFFFF, rt1: 0xFFFFFFFF}, ntab: {nt9: 0xFFFFFFFF}}
+  - {ctable: {c0: 0}}
+  - {ctable: {c0: 0, c1: 0, c2: 0}}
+  - {ctable: {c1: 0xFFFFFFFF, c2: 0xFFFFFFFF}}
+  - {ctable: {c5: 0x2F}, cpage: {r5a: 0x11, r5b: 0x19}}
+  - {cpage: {r0a: 0x2F, r0b: 0x19}}
+  - {cpage: {r0a: 0x2F, r0b: 0x2F}}
+  - {cpage: {r0a: 0, r0b: 0, r1a: 0, r2a: 0, r2b: 0}}
+  - {cpage: {r0a: 0x23, r0b: 0x11, r1a: 0x23, r2a: 0x23, r2b: 0x23}}
+  - {cpage: {r0a: 0x77, r0b: 0x78, r1a: 0x77}}
+  - {nodes: {n0e0: 0x500, n0e1: 0x501, n0e2: 0x502, n0e3: 0x503}}
+  - {nodes: {n0e0: 0x500, n0e1: 0x501, n0e2: 0x502}}
+  - {ntab: {nt9: 0xFFFFFFFF}, counts: {ecnt: 2}, ncount: {nc: 1}}
+  - {counts: {ecnt: 2}}
+  - {counts: {ecnt: 2}, edges: {e0a: 0x2F, e0b: 0x19}}
+  - {counts: {ecnt: 2}, edges: {e0a: 0x11, e0b: 0x19, e1a: 0x19, e1b: 0x11}}
+  - {counts: {ecnt: 2}, edges: {e0a: 0x11, e0b: 0x2F, e1a: 0x2F, e1b: 0x11}, rtab: {rt0: 0x500, rt1: 0x501}}
+  - {idxpools: {rctr: 5, nctr: 9}, keyctr: {kc: 0x7FFFFFFF}}
+  - {rtab: {rt0: 0x1000}}
+  - {rtab: {rt0: 0x1000, rt1: 0x1001}, rpage: {rv0: 3, rv1: 4}}
+  - {keyctr: {kc: 0x10}}
+  - {keys: {k0: 0x99}}
+  - {table: {t2: 0xFFFFFFFF}}
+  - {table: {t3: 0xFFFFFFFF}, cpage: {r5a: 0x23, r5b: 0x23}, ctable: {c5: 0x2F}}
+  - {page: {x3: "nan", z3: "inf"}, cpage: {r0a: 0x23}}
+  - {page: {x3: 0.0, y3: 0.0, z3: 0.0, x0: 0.0, y0: 0.0, z0: 0.0}}
+  - {page: {x0: 3.0, y0: 4.0, z0: 12.0, x1: 0.0, y1: 0.0, z1: 0.0}}
+  - {page: {x0: 1.0e19, y0: 1.0e19, z0: 1.0e19}}
+  - {page: {x0: 5.0e18, y0: 5.0e18, z0: 5.0e18}}
+  - {page: {x0: 0.5, y0: 0.0, z0: 0.0, x1: 0.0, y1: 0.0, z1: 0.0}}
