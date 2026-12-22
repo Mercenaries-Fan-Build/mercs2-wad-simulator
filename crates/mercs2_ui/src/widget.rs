@@ -2764,6 +2764,17 @@ mod fn_vectors {
         [6usize, 7, 8].into_iter().take_while(|&i| !c.inputs[i].is_empty()).collect()
     }
 
+    /// Every byte of `output` outside `written` is the byte the object held on entry: the exe's function writes
+    /// nothing else (read from its instructions), so a captured byte that differs is not what the exe produced.
+    fn assert_untouched(case: u32, what: &str, input: &[u8], output: &[u8], written: std::ops::Range<usize>) {
+        assert_eq!(input.len(), output.len(), "case {case} {what}: the object's size");
+        for (i, (a, b)) in input.iter().zip(output).enumerate() {
+            if !written.contains(&i) {
+                assert_eq!(a, b, "case {case} {what}: byte {i:#x} outside the written range");
+            }
+        }
+    }
+
     /// `0x00627690`, the Add-colour core (`WidgetTree::add_color`, vtable `+0x50`): adds the delta to the widget's
     /// colour and to each reached child's, with no clamp, through the same delta pointer.
     #[test]
@@ -2790,6 +2801,10 @@ mod fn_vectors {
                 tree.get_mut(h).expect("child").color = start(&c.inputs[i]);
             }
             tree.add_color(parent, delta);
+            assert_untouched(c.index, "parent", &c.inputs[0], &c.outputs[0], 0x50..0x60);
+            for (n, &i) in kids.iter().enumerate() {
+                assert_untouched(c.index, "child", &c.inputs[i], &c.outputs[1 + n], 0x50..0x60);
+            }
             let exe_parent = colour_words(&c.outputs[0]);
             let port_parent = tree.get(parent).expect("parent").color;
             for ch in 0..4 {
