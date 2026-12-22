@@ -1,0 +1,37 @@
+# 0x00442100 cell_cast (ground.rs cell_cast; FUN_00442100(x, z, &h, &n), edi = the cell). cdecl, plain ret.
+# The root shape of the cell comes from 0x41D1C0 (key 0xEEEEFFFF, flag 0: 0x442117..0x442122), which jumps through the mid-body
+# slot 0x02450110 at 0x41D1D4 (mid-mission, winch, mattias-jacket, new-game and clean-load captures hold 0x004F2A66 there:
+# `cmp esi,[0x245D7B8]; jmp 0x41D1DA`; `slots: auto` follows it) and returns [[cell+0x34]+0x10] for that key without reading the
+# shape registry (0x41D1E6, 0x41D1FB, 0x41D207, 0x41D25C). [0x245D7B8] = 0x0000FFFF in every capture (`dump-read`), poked here.
+# Cell (edi): +0x34 -> info (+0x10 -> the root shape), +0x38 -> body (translation at +0x110..0x118, read at 0x44213E..0x442162).
+# The root is an hkpBoxShape (vtable 0xB56F44, radius +0x10, halfExtents +0x20). Its castRay (vtable +0x20, 0x8A8740) starts a
+# monitor record through the thread's Havok memory block (`TlsGetValue([0xDFE754])`, slot 23 in the captures) and skips it when the
+# block's cursor [+4] is not below its end [+0xC]: the spec gives slot 23 a zeroed block, so no record is written. The ray is
+# (lx, 1000, lz) to (lx, -1000, lz) with lx = x - body.x, lz = z - body.z (0x442195..0x4421B6); a hit gives
+# h = F(F(body.y - F(fraction * 2000)) + 1000) and the hit normal's first three lanes (0x442231..0x442277), al = 1; a miss gives
+# al = 0 and writes neither h nor n.
+function: 0x00442100
+name: cell_cast
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+thread:
+  tls_slots: {15: fls_get_value, 23: block}
+  fls: {6: block}
+slots: auto
+poke: [{address: 0x0245D7B8, bytes: "ffff0000"}]
+args:
+  - {name: x, kind: f32, min: -150, max: 150, default: 0}
+  - {name: z, kind: f32, min: -150, max: 150, default: 0}
+  - {name: h, kind: out, size: 4}
+  - {name: n, kind: out, size: 12}
+  - {name: cell, kind: in, size: 0x48, reg: edi, fields: [{name: f34, offset: 0x34, kind: ptr, to: info}, {name: f38, offset: 0x38, kind: ptr, to: body}]}
+  - {name: info, kind: heap, size: 0x20, fields: [{name: root, offset: 0x10, kind: ptr, to: shape}]}
+  - {name: body, kind: heap, size: 0x120, fields: [{name: ox, offset: 0x110, kind: f32, min: -50, max: 50, default: 0}, {name: oy, offset: 0x114, kind: f32, min: -50, max: 50, default: 0}, {name: oz, offset: 0x118, kind: f32, min: -50, max: 50, default: 0}]}
+  - {name: shape, kind: heap, size: 0x30, fields: [{name: vt, offset: 0, kind: int, min: 0xB56F44, max: 0xB56F44, default: 0xB56F44, edges: none}, {name: radius, offset: 0x10, kind: f32, min: 0, max: 1, default: 0.05}, {name: hx, offset: 0x20, kind: f32, min: 1, max: 100, default: 10}, {name: hy, offset: 0x24, kind: f32, min: 1, max: 100, default: 10}, {name: hz, offset: 0x28, kind: f32, min: 1, max: 100, default: 10}, {name: hw, offset: 0x2C, kind: f32, min: 1, max: 100, default: 10}]}
+capture: [eax, "out:h", "out:n"]
+cases:
+  - {}
+generate: {seed: 442100, count: 120, edges: true}
