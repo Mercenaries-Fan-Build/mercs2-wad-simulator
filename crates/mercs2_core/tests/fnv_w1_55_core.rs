@@ -208,7 +208,7 @@ fn fn_00435030_unit_quaternion() {
     use mercs2_core::hibernation::unit_quaternion;
     let v = support::load(include_str!("fn_vectors/00435030.vec"), "0x00435030");
     let (ok, other) = support::returned(&v);
-    assert_eq!((ok.len(), other), (271, 0));
+    assert_eq!((ok.len(), other), (276, 0));
     let mut snan_rows = 0;
     let mut differ = Vec::new();
     for c in ok {
