@@ -181,6 +181,24 @@ impl ResolvedCue {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CueHandle(pub u32);
 
+/// `0x5FABE0`: writes the game-pause value into the sound object and the sound player when the sound-enabled gate
+/// (byte `[0xDF67F4]`) is non-zero, and does nothing when it is zero. `sound_pause` is the byte at `+0x30` of the
+/// `PgSound` object, `player_pause` the player's pause byte (`[[0x1175FAC]+0x15C]`), `player_changed` the player's
+/// change byte (`+0x15D`), which the write sets to 1 for `PgSoundPlayer::Update` to apply.
+pub fn write_pause_bytes(
+    sound_enabled: bool,
+    paused: u8,
+    sound_pause: &mut u8,
+    player_pause: &mut u8,
+    player_changed: &mut u8,
+) {
+    if sound_enabled {
+        *sound_pause = paused;
+        *player_pause = paused;
+        *player_changed = 1;
+    }
+}
+
 /// An emitter a positional cue plays through: its source holder ([`Holder`]). A cue started at a
 /// position has its own; the cues started on one object share the object's
 /// ([`AudioEngine::cue_sound_on_object`]).
