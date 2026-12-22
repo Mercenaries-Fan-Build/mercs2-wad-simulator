@@ -1,0 +1,17 @@
+name: carry a tensor by a mass from a distance back to the centre, 0x946890 (inertia::shift_to_center)
+function: 0x00946890
+convention: cdecl
+fpu_cw: 0x027F
+# Reads: [esp+4] = arg1, the position v (a pointer to three floats x, y, z at +0, +4, +8); [esp+8] = arg2, the mass m (f32);
+#   [esp+0xC] = arg3, the tensor T (a pointer; its diagonal at +0, +0x14, +0x28 and its products at +4, +8, +0x10, +0x18,
+#   +0x20, +0x24).
+# Writes, all with FSTP / FST (f32): T[0][0] -= (y²+z²)·m (0x946898..0x9468BA: the sum is z²+y², then m), T[1][1] -= (x²+z²)·m
+#   (0x9468BC..0x9468D2), T[2][2] -= (y²+x²)·m (0x9468D5..0x9468EB); the products plus m·(their two): T[0][1] = T[1][0]
+#   (0x9468EE..0x946903: (x·m)·y + T01), T[1][2] = T[2][1] (0x946906..0x94691C: (m·y)·z + T12), T[2][0] = T[0][2]
+#   (0x94691F..0x946932: (m·z)·x + T20). No branch. `RET` pops nothing (cdecl).
+args:
+  - {name: v, kind: in, size: 12}
+  - {name: m, kind: f32, min: -1000, max: 1000, default: 1.0}
+  - {name: t, kind: inout, size: 48}
+capture: ["out:t"]
+generate: {seed: 17, count: 200, edges: true}
