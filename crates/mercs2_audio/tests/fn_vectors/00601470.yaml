@@ -1,0 +1,48 @@
+name: music region, find a state record by name hash, 0x601470 (FUN_00601470)
+function: 0x00601470
+convention: cdecl
+fpu_cw: 0x027F
+# Registers: esi = the region table (`this`), edi = the name hash looked for. No stack arguments; plain `ret`.
+# Reads: [esi+0x1158] = the state count; the records are 0x128 bytes apart from esi+0, the name hash is their first word.
+# The loop (0x601480..0x60148f) compares edi with each of the first `count` records; a hit returns esi + index * 0x128 (0x601494),
+# a miss or a count of 0 or less returns 0 (0x601491).
+# Branches: count <= 0 (case `none`), hit at record 0 (`hit0`), hit at a later record (`hit2`), miss after a full scan (`miss`).
+# The word at +0x119c holds the pool address of the region itself, so a test reads the base from the row's input and turns
+# the returned pointer into an index; the function does not read it.
+args:
+  - {name: region, kind: this, reg: esi, size: 0x11a0, fields: [
+      {name: count, offset: 0x1158, kind: int, min: -2, max: 15, default: 0},
+      {name: base, offset: 0x119c, kind: ptr, to: region},
+      {name: h0, offset: 0x0, kind: int, min: -16, max: 16, default: 0},
+      {name: h1, offset: 0x128, kind: int, min: -16, max: 16, default: 0},
+      {name: h2, offset: 0x250, kind: int, min: -16, max: 16, default: 0},
+      {name: h3, offset: 0x378, kind: int, min: -16, max: 16, default: 0},
+      {name: h4, offset: 0x4a0, kind: int, min: -16, max: 16, default: 0},
+      {name: h5, offset: 0x5c8, kind: int, min: -16, max: 16, default: 0},
+      {name: h6, offset: 0x6f0, kind: int, min: -16, max: 16, default: 0},
+      {name: h7, offset: 0x818, kind: int, min: -16, max: 16, default: 0},
+      {name: h8, offset: 0x940, kind: int, min: -16, max: 16, default: 0},
+      {name: h9, offset: 0xa68, kind: int, min: -16, max: 16, default: 0},
+      {name: h10, offset: 0xb90, kind: int, min: -16, max: 16, default: 0},
+      {name: h11, offset: 0xcb8, kind: int, min: -16, max: 16, default: 0},
+      {name: h12, offset: 0xde0, kind: int, min: -16, max: 16, default: 0},
+      {name: h13, offset: 0xf08, kind: int, min: -16, max: 16, default: 0},
+      {name: h14, offset: 0x1030, kind: int, min: -16, max: 16, default: 0}]}
+  - {name: hash, kind: int, reg: edi, min: -16, max: 16, default: 0}
+capture: [eax]
+cases:
+  # none: a count of 0 and of -1
+  - {region: {count: 0, h0: 5}, hash: 5}
+  - {region: {count: -1, h0: 5}, hash: 5}
+  # hit0
+  - {region: {count: 1, h0: 0x7FFFFFFF}, hash: 0x7FFFFFFF}
+  - {region: {count: 15, h0: 3, h1: 3, h2: 3}, hash: 3}
+  # hit2: the first of two equal hashes wins
+  - {region: {count: 3, h0: 1, h1: 2, h2: 9, h3: 9}, hash: 9}
+  # the last record of a full table, and one past the count (not scanned)
+  - {region: {count: 15, h0: 1, h1: 1, h2: 1, h3: 1, h4: 1, h5: 1, h6: 1, h7: 1, h8: 1, h9: 1, h10: 1, h11: 1, h12: 1, h13: 1, h14: 7}, hash: 7}
+  - {region: {count: 14, h0: 1, h1: 1, h2: 1, h3: 1, h4: 1, h5: 1, h6: 1, h7: 1, h8: 1, h9: 1, h10: 1, h11: 1, h12: 1, h13: 1, h14: 7}, hash: 7}
+  # miss
+  - {region: {count: 4, h0: 1, h1: 2, h2: 3, h3: 4}, hash: 5}
+  - {region: {count: 2, h0: "0x80000000", h1: "0xFFFFFFFF"}, hash: "0x80000000"}
+generate: {seed: 601470, count: 70, edges: false}
