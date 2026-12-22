@@ -130,6 +130,20 @@ pub fn fire_order_over(lua: &Lua, guid: u64, handle: u32, done: bool) -> LuaResu
 /// the next reference.
 type DropZoneCallbacks = Rc<RefCell<(i32, BTreeMap<i32, Function>)>>;
 
+/// `Ai.Enable`'s arguments as `0x5A8AE0` reads them (`0x5A8AFE`–`0x5A8BB2`): the first is a light userdata (type 2; a full
+/// userdata, type 7, reads as the address of its payload and is not modelled here) and the second is nil, which reads
+/// as false, or a boolean; fewer than two arguments, or any other type, refuses the call. Extra arguments are not read.
+fn enable_args(args: &MultiValue) -> Option<(u64, bool)> {
+    let mut it = args.iter();
+    let Value::LightUserData(ud) = it.next()? else { return None };
+    let on = match it.next()? {
+        Value::Nil => false,
+        Value::Boolean(b) => *b,
+        _ => return None,
+    };
+    Some((ud.0 as usize as u64, on))
+}
+
 /// A number as `0x59E250` and `0x59FC30` read one: a number, or a string Lua's `tonumber` reads (`0x869B40`).
 fn number_of(lua: &Lua, v: Value) -> LuaResult<Option<f32>> {
     Ok(match v {
@@ -328,11 +342,13 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(handle.is_some_and(|n| h.borrow_mut().ai_remove_goal(guid, n as u32)))
     })?)?;
 
-    // Ai.Enable(guid, on): an agent that is off does nothing.
+    // Ai.Enable(guid, on) (`0x5A8AE0`): an agent that is off does nothing. Answers whether the arguments read (the exe
+    // answers whether the agent lookup `0x58F5D0` found one too; the host call does not say).
     let h = host.clone();
-    b.real("Enable", lua.create_function(move |_, (guid, on): (Value, Option<bool>)| {
-        h.borrow_mut().ai_enable(guid_of(&guid).raw(), on.unwrap_or(true));
-        Ok(())
+    b.real("Enable", lua.create_function(move |_, args: MultiValue| {
+        let Some((guid, on)) = enable_args(&args) else { return Ok(false) };
+        h.borrow_mut().ai_enable(guid, on);
+        Ok(true)
     })?)?;
 
     // Relation get/set tolerate a nil faction guid (faction-manager setup queries relations for
