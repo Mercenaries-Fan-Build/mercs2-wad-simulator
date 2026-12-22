@@ -1,0 +1,74 @@
+# FUN_005C9170 (pc-v10, 0x5C9170..0x5C91D5, 101 bytes): the Lua binding `Net.GrantAchievement`. It reads argument 1 as
+# a string (0x59FA40: a string, or a number's text) and, when that read succeeds and the pointer is non-null, builds a
+# 0x84-byte record {u32 kind = 0x32; char name[0x7F] = strncpy(arg, 0x7F); byte 0x83 = 0} on its stack and posts it
+# with 0x4BDE40. It pushes nothing and returns 0.
+#
+# Convention: cdecl, one stack argument L; `ret` pops 0.
+# PROVEN from the disassembly:
+#   0x5C9188  edi = 1 (the index), eax = &local L word, [esp+0xC] = L; call 0x59FA40(out = &ptr) (run as code)
+#   0x5C9199  jle skip (the read failed) ; 0x5C919F test ptr ; jz skip
+#   0x5C91AB  [record] = 0x32 ; strncpy(record+4, ptr, 0x7F) via the import [0xB052EC] (modelled by `imports: auto`)
+#   0x5C91C1  byte [record+0x83] = 0 ; call 0x4BDE40(record)  (stubbed: the stub captures the record's 0x84 bytes)
+#   0x5C91CE  eax = 0 ; ret
+# The record's bytes past 0x84 are not written by the caller and not captured.
+#
+# Reading (0x59FA40): a TValue at base+0 holding a string pointer (tag 4): the string's characters begin at +0x10 of
+# the string object. A tag of 3 (number) goes through 0x865B30 (number to text); the cases here use strings, nil
+# (tag 0), a boolean (tag 1) and a light userdata (tag 2) only: the number path is not reached (see the vectors' left).
+#
+# Cases: string "AAA" (len 3), empty, 126, 127 and 128 characters (the strncpy limit 0x7F), 143 characters, tag 0,
+# tag 1, tag 2 (the read fails: no call).
+function: 0x005c9170
+name: fn_005c9170
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - name: post_event
+    convention: stdcall
+    args:
+      - {name: ev, bytes: 132}
+    returns: 0
+    at: 0x004bde40
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: str, offset: 0, kind: ptr, to: s}
+      - {name: tag, offset: 4, kind: int, default: 4, edges: none}
+  - name: s
+    kind: heap
+    size: 0xA0
+    fill: 0x41
+    fields:
+      - {name: e0, offset: 0x10, kind: u8, default: 65, edges: none}
+      - {name: e3, offset: 0x13, kind: u8, default: 65, edges: none}
+      - {name: e126, offset: 0x8E, kind: u8, default: 65, edges: none}
+      - {name: e127, offset: 0x8F, kind: u8, default: 65, edges: none}
+      - {name: e128, offset: 0x90, kind: u8, default: 65, edges: none}
+      - {name: eend, offset: 0x9F, kind: u8, default: 0, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {s: {e3: 0}}
+  - {s: {e0: 0}}
+  - {s: {e126: 0}}
+  - {s: {e127: 0}}
+  - {s: {e128: 0}}
+  - {}
+  - {stk: {tag: 0}, s: {e3: 0}}
+  - {stk: {tag: 1}, s: {e3: 0}}
+  - {stk: {tag: 2}, s: {e3: 0}}
