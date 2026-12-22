@@ -187,10 +187,13 @@ impl ConvexVerticesShape {
     /// centre C = T·aabbCenter (`((T0·c.x + T4·c.y) + T8·c.z) + T12`, `((T5·c.y + T1·c.x) + T9·c.z) +
     /// T13`, `((T6·c.y + T2·c.x) + T10·c.z) + T14`, w 0); max = f32(C + e), min = f32(C + (−e)).
     pub fn get_aabb(&self, t: &Transform, tolerance: f32) -> Aabb {
-        let e = rotated_half_extents(t, &self.aabb_half_extents, st(ld(self.radius) + ld(tolerance)));
+        // x87 `FADD`s: the pad (`FADD [ESP+8]` `0x8BB7C7`) and the six-lane sums max = C + e, min = C + (−e) (`FADD`/`FADDP`
+        // `0x8BC100`..`0x8BC158`), with −e the stored `FCHS` of the lane (`0x8BC05B`, `0x8BC067`, `0x8BC071`, `0x8BC07B`).
+        // An invalid sum (∞ + −∞) is the real indefinite `0xFFC00000` (the exe's `e`), and its `FCHS` is `0x7FC00000`.
+        let e = rotated_half_extents(t, &self.aabb_half_extents, st(fadd(ld(self.radius), ld(tolerance))));
         let c = transform_position(t, &self.aabb_center);
-        let max = [0, 1, 2, 3].map(|k| st(ld(c[k]) + ld(e[k])));
-        let min = [0, 1, 2, 3].map(|k| st(ld(c[k]) + ld(-e[k])));
+        let max = [0, 1, 2, 3].map(|k| st(fadd(ld(c[k]), ld(e[k]))));
+        let min = [0, 1, 2, 3].map(|k| st(fadd(ld(c[k]), ld(-e[k]))));
         Aabb { min, max }
     }
 }
@@ -1031,14 +1034,16 @@ pub fn motion_transform(m: &Motion) -> Transform {
 
 /// `0x88EA10` transformPosition(T, v) (thiscall on the output): x = f32(((T4·y + T0·x) + T8·z) + T12),
 /// y = f32(((T5·y + T1·x) + T9·z) + T13), z = f32(((T2·x + T6·y) + T10·z) + T14), w = +0. The same
-/// grouping is the hull getAabb's centre (`0x8BC098`..).
+/// grouping is the hull getAabb's centre (`0x8BC098`..`0x8BC0F6`: `FMULP`, `FADDP`, `FMUL`, `FADD [EAX+0x30..0x38]`).
+/// Every product and sum is an x87 one ([`fmul`], [`fadd`]): an invalid one (0 · ∞, ∞ − ∞) is the real indefinite
+/// `0xFFC00000`, and two NaNs of different significands keep the larger.
 pub fn transform_position(t: &Transform, v: &Vec4) -> Vec4 {
     let (x, y, z) = (ld(v[0]), ld(v[1]), ld(v[2]));
     let t = t.map(ld);
     [
-        st(((t[4] * y + t[0] * x) + t[8] * z) + t[12]),
-        st(((t[5] * y + t[1] * x) + t[9] * z) + t[13]),
-        st(((t[2] * x + t[6] * y) + t[10] * z) + t[14]),
+        st(fadd(fadd(fadd(fmul(t[4], y), fmul(t[0], x)), fmul(t[8], z)), t[12])),
+        st(fadd(fadd(fadd(fmul(t[5], y), fmul(t[1], x)), fmul(t[9], z)), t[13])),
+        st(fadd(fadd(fadd(fmul(t[2], x), fmul(t[6], y)), fmul(t[10], z)), t[14])),
         0.0,
     ]
 }
