@@ -1,0 +1,15 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x008c2320
+# name: least_rounding_up, 0x8C2320 with the end constant poked to 0.0: branch B (return 1.0) at the first comparison
+# spec_sha256: 0cf7d7f754cf9d69084683c21788109e48aa83dd7eb648c51503ef2f2776e25a
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: 
+# captures: st0
+# cases: 1
+0	returned	-	-	0000000000000080ff3f
