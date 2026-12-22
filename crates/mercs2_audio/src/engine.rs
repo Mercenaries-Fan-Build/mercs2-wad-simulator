@@ -41,7 +41,7 @@ use crate::decks::{MusicCues, MusicMarkers};
 use crate::music::{MusicError, MusicStateMachine, MusicStateParams};
 use crate::sounddb::{CueEntry, SoundDb};
 use crate::select::{self, PalRng, STATE_INIT};
-use crate::soundbank::{CueBody, GroupForm, Soundbank, SoundbankError};
+use crate::soundbank::{Cue, CueBody, GroupForm, Soundbank, SoundbankError};
 use crate::spatial::{ListenerSet, Listener};
 use crate::stream::{StreamError, StreamTable, StreamedPcm, AUDIO_DIR};
 use crate::unplayed::{Unplayed, UnplayedLog};
@@ -657,7 +657,7 @@ impl AudioEngine {
     pub fn load_wavebank(&mut self, body: &[u8]) -> Result<usize, WaveError> {
         let bank = Wavebank::parse(body)?;
         let audible = bank.clips.iter().filter(|c| !c.samples.is_empty()).count();
-        self.wavebanks.insert(bank.self_hash, bank);
+        self.register_wavebank(bank);
         Ok(audible)
     }
 
@@ -670,11 +670,15 @@ impl AudioEngine {
         Ok(cues)
     }
 
-    fn insert_soundbank(&mut self, bank: Soundbank) {
+    /// `0x0082F5E0`: a soundbank joins the end of the engine's soundbank list (its selection states are
+    /// allocated by `0x0082E370` on the way in); the exe answers the bank hash the body repeats at `+0x0C`.
+    fn insert_soundbank(&mut self, bank: Soundbank) -> u32 {
         // A (re)loaded bank starts with fresh selection state, as the engine allocates it per load.
         self.group_state.retain(|(b, _), _| *b != bank.bank_hash);
         self.slot_state.retain(|(b, _, _), _| *b != bank.bank_hash);
-        self.soundbanks.insert(bank.bank_hash, bank);
+        let hash = bank.bank_hash;
+        self.soundbanks.insert(hash, bank);
+        hash
     }
 
     /// Number of resident wave clips across every resident wavebank.
@@ -692,10 +696,7 @@ impl AudioEngine {
     /// (a single-track cue is one sound) → every group the sound can pick → every wave the group can
     /// play → the resident decoded clip. Fails, naming the reason, unless every path resolves.
     pub fn resolve_cue(&self, cue: &CueEntry) -> Result<ResolvedCue, ResolveError> {
-        let bank = self
-            .soundbanks
-            .get(&cue.bank_hash)
-            .ok_or(ResolveError::SoundbankNotResident(cue.bank_hash))?;
+        let bank = self.find_soundbank(cue.bank_hash).ok_or(ResolveError::SoundbankNotResident(cue.bank_hash))?;
         let sb_cue = bank.cues.get(cue.cue_index as usize).ok_or(ResolveError::CueIndexOutOfRange {
             soundbank: cue.bank_hash,
             index: cue.cue_index,
@@ -749,7 +750,7 @@ impl AudioEngine {
     }
 
     fn resolve_choice(&self, soundbank: u32, group_index: u16, weight: f32) -> Result<ResolvedChoice, ResolveError> {
-        let bank = self.soundbanks.get(&soundbank).ok_or(ResolveError::SoundbankNotResident(soundbank))?;
+        let bank = self.find_soundbank(soundbank).ok_or(ResolveError::SoundbankNotResident(soundbank))?;
         let group = bank.groups.get(group_index as usize).ok_or(ResolveError::GroupIndexOutOfRange {
             soundbank,
             index: group_index,
@@ -801,12 +802,105 @@ impl AudioEngine {
 
     /// The resident clip at `(wavebank, index)`.
     pub fn clip(&self, wavebank: u32, index: u32) -> Result<&DecodedClip, ResolveError> {
-        let bank = self.wavebanks.get(&wavebank).ok_or(ResolveError::WavebankNotResident(wavebank))?;
+        let bank = self.find_wavebank(wavebank).ok_or(ResolveError::WavebankNotResident(wavebank))?;
         bank.clips.get(index as usize).ok_or(ResolveError::WaveIndexOutOfRange {
             wavebank,
             index,
             waves: bank.clips.len(),
         })
+    }
+
+    // ---- the engine's bank lists (soundbanks +0x30, wavebanks +0x40) ---------------------------------
+
+    /// `0x0082F960`: the resident soundbank whose body holds `hash` at `+0x04` (the exe walks the list
+    /// at `+0x30` of the bank-list object in insertion order and answers the first match).
+    pub fn find_soundbank(&self, hash: u32) -> Option<&Soundbank> {
+        self.soundbanks.get(&hash)
+    }
+
+    /// `0x0082E820`: the cue `index` of the resident soundbank `bank` (the exe reads the cue count at `+0x0A`
+    /// of the body and answers `body + [+0x18] + [[+0x1C] + 4 * index]`).
+    pub fn soundbank_cue(&self, bank: u32, index: u16) -> Option<&Cue> {
+        self.find_soundbank(bank)?.cues.get(index as usize)
+    }
+
+    /// `0x0082E870`: the resident wavebank whose body holds `hash` at `+0x04` (the list at `+0x40`).
+    pub fn find_wavebank(&self, hash: u32) -> Option<&Wavebank> {
+        self.wavebanks.get(&hash)
+    }
+
+    /// `0x0082E8B0`: whether the resident wavebank `hash` is a streamed one (the byte at `+0x0A` of its body
+    /// is not 0); false when it is not resident.
+    pub fn wavebank_streamed(&self, hash: u32) -> bool {
+        self.find_wavebank(hash).is_some_and(|b| b.stream_name.is_some())
+    }
+
+    /// `0x0082E790`: the clip record `index` of the resident wavebank `hash` (the exe answers
+    /// `body + [+0x10] + stride * index` with no count check).
+    pub fn wavebank_clip(&self, hash: u32, index: u16) -> Option<&DecodedClip> {
+        self.find_wavebank(hash)?.clips.get(index as usize)
+    }
+
+    /// `0x0082F420`: a wavebank joins the end of the engine's wavebank list; the exe answers the bank hash
+    /// the body repeats at `+0x0C`.
+    pub fn register_wavebank(&mut self, bank: Wavebank) -> u32 {
+        let hash = bank.self_hash;
+        self.wavebanks.insert(hash, bank);
+        hash
+    }
+
+    /// `0x0082F640`: the wavebank leaves the list; false when no resident wavebank has `hash`. The exe then
+    /// releases the sound instances that play from the bank (`0x0082F8A0`), which this engine does not do.
+    pub fn unload_wavebank(&mut self, hash: u32) -> bool {
+        let found = self.wavebanks.remove(&hash).is_some();
+        if found {
+            println!("[unported] 0x0082F8A0");
+        }
+        found
+    }
+
+    /// `0x0082F6C0`: the soundbank leaves the list; false when no resident soundbank has `hash`. The exe first
+    /// stops the sound instances of the bank that are playing (`0x00835720`) and releases the rest
+    /// (`0x0082F7E0`), which this engine does not do.
+    pub fn unload_soundbank(&mut self, hash: u32) -> bool {
+        let found = self.soundbanks.remove(&hash).is_some();
+        if found {
+            println!("[unported] 0x0082F7E0");
+        }
+        found
+    }
+
+    /// `0x0082F4B0`: the bytes a wavebank body takes resident, from the body's own header: `stride * count`
+    /// (stride `0x24`, or `0x64` when the byte at `+0x01` is 1) from the record offset at `+0x10`, plus
+    /// every record's word at `+0x18` (a streamed bank's records are walked with stride `0x64` for any
+    /// non-zero byte at `+0x01`); an embedded bank (byte `+0x0A` is 0) rounds up to the multiple
+    /// `alignment()` answers (the exe asks the sound device object `0x019C6170`, vtable `+0x40`, once, and
+    /// only for an embedded bank). `None` when the version byte at `+0x00` is not `0x1D`, or the body ends
+    /// before a field the exe reads.
+    pub fn wavebank_resident_size(body: &[u8], alignment: impl FnOnce() -> u32) -> Option<u32> {
+        use crate::le::{u16_at, u32_at, u8_at};
+        if u8_at(body, 0)? != 0x1D {
+            return None;
+        }
+        let form = u8_at(body, 1)?;
+        let total_stride: u32 = if form == 1 { 0x64 } else { 0x24 };
+        let walk_stride: u32 = if form != 0 { 0x64 } else { 0x24 };
+        let streamed = u8_at(body, 0x0A)? != 0;
+        let count = u32::from(u16_at(body, 0x08)?);
+        let records = u32_at(body, 0x10)?;
+        let mut sum = 0u32;
+        if streamed {
+            for i in 0..count {
+                let record = records.wrapping_add(i.wrapping_mul(walk_stride)) as usize;
+                sum = sum.wrapping_add(u32_at(body, record.checked_add(0x18)?)?);
+            }
+        }
+        let total = total_stride.wrapping_mul(count).wrapping_add(records).wrapping_add(sum);
+        if streamed {
+            return Some(total);
+        }
+        let align = alignment().wrapping_sub(1);
+        Some(total.wrapping_add(align) & !align)
     }
 
     /// Install the parsed sound database (chain: `Sound.AddPgAsset("Mercs2Globals","sounddb")`).
@@ -1301,7 +1395,10 @@ impl AudioEngine {
             .collect()
     }
 
-    /// Whether a started cue is still playing (it has not reached its done state).
+    /// Whether a started cue is still playing (it has not reached its done state). The lookup of a started
+    /// cue by its handle is `0x0082F3F0` (the exe walks the list at `+0x50` for the instance whose id at
+    /// `+0x14C` is the handle; a negative handle finds none): here and in every other method that takes a
+    /// handle the port finds the cue in `playbacks` by `p.handle == handle`.
     pub fn cue_is_playing(&self, handle: CueHandle) -> bool {
         self.playbacks.iter().any(|p| p.handle == handle && p.state != RunState::Done)
     }
@@ -1737,9 +1834,7 @@ impl AudioEngine {
                 let hash = match ty {
                     TYPE_HASH_WAVEBANK => {
                         let bank = Wavebank::parse(&body).map_err(|e| format!("wavebank {name}: {e}"))?;
-                        let h = bank.self_hash;
-                        self.wavebanks.insert(h, bank);
-                        h
+                        self.register_wavebank(bank)
                     }
                     TYPE_HASH_SOUNDBANK => {
                         let bank = Soundbank::parse(&body).map_err(|e| format!("soundbank {name}: {e}"))?;
@@ -1770,10 +1865,10 @@ impl AudioEngine {
             for (ty, table) in self.bank_tables.remove(&(hash, kind)).unwrap_or_default() {
                 match ty {
                     TYPE_HASH_WAVEBANK => {
-                        self.wavebanks.remove(&table);
+                        self.unload_wavebank(table);
                     }
                     TYPE_HASH_SOUNDBANK => {
-                        self.soundbanks.remove(&table);
+                        self.unload_soundbank(table);
                     }
                     _ => {
                         if !self.sounddb.remove_table(table) {
@@ -3476,5 +3571,670 @@ mod playback_tests {
         assert_eq!(eng.listeners.mix_listener().position, Vec3::new(11.0, 2.0, 3.0));
         eng.update_listener(Some(&at(12.0)), 0.5);
         assert_eq!(eng.listeners.mix_listener().position, Vec3::new(12.0, 2.0, 3.0));
+    }
+}
+
+/// Job `e_pal_lists`: the exe's bank-list functions against the exe's own bytes. Each test reads the vectors file
+/// `mercs2_probe fn-vectors` wrote for the function's spec (`tests/fn_vectors/<va>.yaml` -> `<va>.vec`), builds the
+/// port's containers from the bank bodies the row's list holds, calls the port's own item and compares what the exe
+/// answered and wrote that the port keeps.
+#[cfg(test)]
+mod fn_vectors_e_pal_lists {
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    /// Every case, all of which must have returned.
+    fn returned(v: &Vectors, rows: usize) -> Vec<&Case> {
+        assert_eq!(v.cases.len(), rows, "rows in the vectors file");
+        assert!(v.cases.iter().all(|c| c.end == End::Returned), "every row returns");
+        v.cases.iter().collect()
+    }
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// The argument slots of a bank-list spec: the engine buffer, the three list records, the three bank bodies and the
+    /// holder of their addresses (its words, in order: engine, records, bodies).
+    #[derive(Clone, Copy)]
+    struct Slots {
+        eng: usize,
+        rec: [usize; 3],
+        body: &'static [usize],
+        holder: usize,
+    }
+
+    /// The exe's list of three bank records as one case holds it, read from `bufs` (the case's inputs, or its captured
+    /// outputs for the buffers the function wrote).
+    struct World<'a> {
+        bufs: Vec<&'a [u8]>,
+        addr: Vec<u32>,
+        slots: Slots,
+    }
+
+    impl<'a> World<'a> {
+        fn new(inputs: &'a [Vec<u8>], slots: Slots, bufs: Vec<&'a [u8]>) -> World<'a> {
+            let h = &inputs[slots.holder];
+            World { bufs, addr: (0..4 + slots.body.len()).map(|i| word(h, 4 * i)).collect(), slots }
+        }
+
+        fn of_inputs(c: &'a Case, slots: Slots) -> World<'a> {
+            World::new(&c.inputs, slots, c.inputs.iter().map(|b| b.as_slice()).collect())
+        }
+
+        /// The record (0..3) the address names.
+        fn rec_at(&self, addr: u32) -> Option<usize> {
+            (0..3).find(|&k| self.addr[1 + k] == addr)
+        }
+
+        /// The body (0..3) a record points at.
+        fn body_of(&self, rec: usize) -> usize {
+            let p = word(self.bufs[self.slots.rec[rec]], 0);
+            (0..self.slots.body.len()).find(|&m| self.addr[4 + m] == p).expect("a record points at one of the bodies")
+        }
+
+        /// The records on the list whose head is at `head` bytes into the engine buffer, in list order: the walk the exe
+        /// makes, from the head's first link until the head again or an item word of 0.
+        fn list(&self, head: usize) -> Vec<usize> {
+            let eng = self.bufs[self.slots.eng];
+            let sentinel = self.addr[0] + head as u32;
+            let mut node = word(eng, head);
+            let mut out = Vec::new();
+            while node != sentinel {
+                let k = (0..3).find(|&k| self.addr[1 + k] + 4 == node).expect("a node is a record's link");
+                let rec = self.bufs[self.slots.rec[k]];
+                if word(rec, 0xC) == 0 {
+                    break;
+                }
+                out.push(k);
+                node = word(rec, 4);
+                assert!(out.len() <= 3, "the list is circular");
+            }
+            out
+        }
+
+        fn body(&self, m: usize) -> &'a [u8] {
+            self.bufs[self.slots.body[m]]
+        }
+    }
+
+    const SOUNDBANK_SLOTS: Slots = Slots { eng: 0, rec: [2, 3, 4], body: &[5, 6, 7], holder: 8 };
+
+    /// `0x82F960`, [`AudioEngine::find_soundbank`]: the port's engine is given the banks of the exe's list in list order
+    /// ([`AudioEngine::insert_soundbank`], the port's `0x82F5E0`), then asked for the row's hash. Every body holds one cue
+    /// whose guid (`0xA0 + body`) says which body the port answered. A duplicated hash is the one place the two differ:
+    /// the exe answers the first record of that hash, the port's map holds the last one loaded.
+    #[test]
+    fn fn_0082f960_find_soundbank() {
+        let v = load(include_str!("../tests/fn_vectors/0082f960.vec"), "0x0082f960");
+        let (mut hits, mut misses, mut duplicates) = (0, 0, 0);
+        for c in returned(&v, 8) {
+            let w = World::of_inputs(c, SOUNDBANK_SLOTS);
+            let order = w.list(0x30);
+            assert_eq!(order, [0, 1, 2], "case {} list", c.index);
+            let mut eng = AudioEngine::default();
+            for &k in &order {
+                eng.insert_soundbank(Soundbank::parse(w.body(w.body_of(k))).expect("the body is a soundbank"));
+            }
+            let want = word(&c.inputs[1], 0);
+            let port = eng.find_soundbank(want).map(|b| b.cues[0].guid);
+            let body_hash = |m: usize| word(w.body(m), 4);
+            let first = (0..3).find(|&m| body_hash(m) == want);
+            let exe = match c.output_u32(0) {
+                0 => None,
+                a => Some(word(w.body(w.body_of(w.rec_at(a).expect("a record"))), 0x64)),
+            };
+            assert_eq!(exe, first.map(|m| word(w.body(m), 0x64)), "case {} the exe answers the first match", c.index);
+            let matches = (0..3).filter(|&m| body_hash(m) == want).count();
+            if matches > 1 {
+                duplicates += 1;
+                let last = (0..3).rev().find(|&m| body_hash(m) == want).map(|m| word(w.body(m), 0x64));
+                assert_eq!(port, last, "case {} the port holds the last bank loaded under a hash", c.index);
+            } else {
+                assert_eq!(port, exe, "case {} answer", c.index);
+            }
+            if exe.is_some() {
+                hits += 1;
+            } else {
+                misses += 1;
+            }
+        }
+        assert!(hits >= 4 && misses >= 2 && duplicates == 2, "{hits} {misses} {duplicates}");
+    }
+
+    /// The port's engine holding the banks of the case's soundbank list, loaded in list order.
+    fn engine_of_soundbanks(w: &World) -> AudioEngine {
+        let mut eng = AudioEngine::default();
+        for k in w.list(0x30) {
+            eng.insert_soundbank(Soundbank::parse(w.body(w.body_of(k))).expect("the body is a soundbank"));
+        }
+        eng
+    }
+
+    /// `0x82E820`, [`AudioEngine::soundbank_cue`]: the cue the exe answers (a body offset; read its guid, gain and length
+    /// words there) against the cue the port answers for the same `{hash, index word}`. The index is the low half of the
+    /// word at `+4`, as the exe loads it. A duplicated hash: the exe answers the first bank, the port the last.
+    #[test]
+    fn fn_0082e820_soundbank_cue() {
+        let v = load(include_str!("../tests/fn_vectors/0082e820.vec"), "0x0082e820");
+        let (mut hits, mut misses, mut duplicates) = (0, 0, 0);
+        for c in returned(&v, 12) {
+            let w = World::of_inputs(c, SOUNDBANK_SLOTS);
+            let eng = engine_of_soundbanks(&w);
+            let q = &c.inputs[1];
+            let port = (!q.is_empty())
+                .then(|| eng.soundbank_cue(word(q, 0), (word(q, 4) & 0xFFFF) as u16))
+                .flatten()
+                .map(|cue| (cue.guid, cue.gain.to_bits(), cue.length_s.to_bits()));
+            let exe = match c.output_u32(0) {
+                0 => None,
+                a => {
+                    let m = (0..3).find(|&m| (w.addr[4 + m]..w.addr[4 + m] + 0x9C).contains(&a)).expect("inside a body");
+                    let off = (a - w.addr[4 + m]) as usize;
+                    Some((m, (word(w.body(m), off), word(w.body(m), off + 8), word(w.body(m), off + 0xC))))
+                }
+            };
+            let matches: Vec<usize> = if q.is_empty() { Vec::new() } else { (0..3).filter(|&m| word(w.body(m), 4) == word(q, 0)).collect() };
+            let index = q.get(4..8).map(|_| word(q, 4) & 0xFFFF);
+            let present = !matches.is_empty() && index.is_some_and(|i| i < 2);
+            assert_eq!(exe.is_some(), present, "case {} exe answers exactly when the bank and the index are there", c.index);
+            if let Some((m, _)) = exe {
+                assert_eq!(Some(m), matches.first().copied(), "case {} the exe answers the first bank", c.index);
+            }
+            if matches.len() > 1 && exe.is_some() {
+                duplicates += 1;
+                let last = *matches.last().expect("a match");
+                let off = 0x64 + 0x18 * index.expect("an index") as usize;
+                let want = (word(w.body(last), off), word(w.body(last), off + 8), word(w.body(last), off + 0xC));
+                assert_eq!(port, Some(want), "case {} the port holds the last bank loaded under a hash", c.index);
+            } else {
+                assert_eq!(port, exe.map(|(_, cue)| cue), "case {} cue", c.index);
+            }
+            if exe.is_some() {
+                hits += 1;
+            } else {
+                misses += 1;
+            }
+        }
+        assert!(hits >= 6 && misses >= 5 && duplicates == 1, "{hits} {misses} {duplicates}");
+    }
+
+    const WAVEBANK_SLOTS: Slots = Slots { eng: 0, rec: [3, 4, 5], body: &[6, 7, 8], holder: 9 };
+
+    /// The port's engine holding the banks of the case's wavebank list (at `+0x40`), registered in list order.
+    fn engine_of_wavebanks(w: &World) -> AudioEngine {
+        let mut eng = AudioEngine::default();
+        for k in w.list(0x40) {
+            eng.register_wavebank(Wavebank::parse(w.body(w.body_of(k))).expect("the body is a wavebank"));
+        }
+        eng
+    }
+
+    /// The clip hash of a wavebank body's first record, which names the body in these specs.
+    fn first_clip_hash(body: &[u8]) -> u32 {
+        word(body, word(body, 0x10) as usize)
+    }
+
+    /// `0x82E870`, [`AudioEngine::find_wavebank`]: the bank the exe answers (its body) against the bank the port answers for
+    /// the row's hash, named by the clip hash of its first record. The exe's two out words (the record's descriptor words at
+    /// `+0x10` / `+0x14`) are checked against the record's own words; the port keeps no such words. A duplicated hash: the
+    /// exe answers the first bank, the port the last registered.
+    #[test]
+    fn fn_0082e870_find_wavebank() {
+        let v = load(include_str!("../tests/fn_vectors/0082e870.vec"), "0x0082e870");
+        let (mut hits, mut misses, mut duplicates) = (0, 0, 0);
+        for c in returned(&v, 8) {
+            let w = World::of_inputs(c, WAVEBANK_SLOTS);
+            let eng = engine_of_wavebanks(&w);
+            let want = word(&c.inputs[1], 0);
+            let port = eng.find_wavebank(want).map(|b| b.clips[0].clip_hash);
+            let matches: Vec<usize> = (0..3).filter(|&m| word(w.body(m), 4) == want).collect();
+            let out = &c.outputs[1];
+            let exe = match c.output_u32(0) {
+                0 => {
+                    assert_eq!(out[..], [0xCD; 8], "case {} a miss leaves the out words at the spec's fill", c.index);
+                    None
+                }
+                a => {
+                    let m = (0..3).find(|&m| w.addr[4 + m] == a).expect("a body");
+                    let rec = w.bufs[w.slots.rec[(0..3).find(|&k| w.body_of(k) == m).expect("its record")]];
+                    assert_eq!(out[..4], rec[0x10..0x14], "case {} out word 0 is the record's +0x10", c.index);
+                    assert_eq!(out[4..], rec[0x14..0x18], "case {} out word 1 is the record's +0x14", c.index);
+                    Some((m, first_clip_hash(w.body(m))))
+                }
+            };
+            assert_eq!(exe.map(|(m, _)| m), matches.first().copied(), "case {} the exe answers the first match", c.index);
+            if matches.len() > 1 {
+                duplicates += 1;
+                let last = *matches.last().expect("a match");
+                assert_eq!(port, Some(first_clip_hash(w.body(last))), "case {} the port holds the last bank registered", c.index);
+            } else {
+                assert_eq!(port, exe.map(|(_, h)| h), "case {} bank", c.index);
+            }
+            if exe.is_some() {
+                hits += 1;
+            } else {
+                misses += 1;
+            }
+        }
+        assert!((hits, misses, duplicates) == (5, 3, 2), "{hits} {misses} {duplicates}");
+    }
+
+    /// `0x82E8B0`, [`AudioEngine::wavebank_streamed`]: the exe's `al` against the port's answer for the row's hash. The
+    /// reference is a pointer (null in one row). A duplicated hash: the exe answers the first bank, the port the last
+    /// registered; the one row where that changes the answer is counted.
+    #[test]
+    fn fn_0082e8b0_wavebank_streamed() {
+        let slots = Slots { eng: 1, rec: [2, 3, 4], body: &[5, 6, 7], holder: 8 };
+        let v = load(include_str!("../tests/fn_vectors/0082e8b0.vec"), "0x0082e8b0");
+        let (mut streamed, mut embedded, mut absent, mut differs) = (0, 0, 0, 0);
+        for c in returned(&v, 7) {
+            let w = World::of_inputs(c, slots);
+            let eng = engine_of_wavebanks(&w);
+            let q = &c.inputs[0];
+            let exe = c.output_u32(0) & 0xFF;
+            assert!(exe <= 1, "case {} al is a bool", c.index);
+            let matches: Vec<usize> = if q.is_empty() { Vec::new() } else { (0..3).filter(|&m| word(w.body(m), 4) == word(q, 0)).collect() };
+            let want_exe = matches.first().is_some_and(|&m| w.body(m)[0xA] != 0);
+            assert_eq!(exe == 1, want_exe, "case {} the exe answers for the first bank of the hash", c.index);
+            let port = !q.is_empty() && eng.wavebank_streamed(word(q, 0));
+            if matches.len() > 1 && port != want_exe {
+                differs += 1;
+            } else {
+                assert_eq!(port, exe == 1, "case {} streamed", c.index);
+            }
+            match (matches.first(), exe) {
+                (None, _) => absent += 1,
+                (Some(_), 1) => streamed += 1,
+                (Some(_), _) => embedded += 1,
+            }
+        }
+        assert_eq!((streamed, embedded, absent, differs), (2, 3, 2, 1));
+    }
+
+    /// `0x82E790`, [`AudioEngine::wavebank_clip`]: the record the exe answers (a body offset: the first record's offset
+    /// from the body header plus stride times the index) against the clip the port answers, for an index inside the bank.
+    /// The exe does not compare the index with the record count; at or past the count it answers an address past the
+    /// table and the port answers nothing (counted). The exe's two out words are checked against the record's descriptor
+    /// words and the body-to-record distance; the port keeps none of them. A duplicated hash: the exe answers the first
+    /// bank, the port the last registered.
+    #[test]
+    fn fn_0082e790_wavebank_clip() {
+        use crate::wave::{stream_name_field, HEADER_SIZE, RECORD_SIZE};
+        let v = load(include_str!("../tests/fn_vectors/0082e790.vec"), "0x0082e790");
+        let (mut inside, mut past, mut absent, mut duplicates) = (0, 0, 0, 0);
+        for c in returned(&v, 12) {
+            let w = World::of_inputs(c, WAVEBANK_SLOTS);
+            let eng = engine_of_wavebanks(&w);
+            let q = &c.inputs[1];
+            let obj = &c.outputs[1];
+            let index = (!q.is_empty()).then(|| (word(q, 4) & 0xFFFF) as usize);
+            let matches: Vec<usize> = if q.is_empty() { Vec::new() } else { (0..3).filter(|&m| word(w.body(m), 4) == word(q, 0)).collect() };
+            let port = index.and_then(|i| eng.wavebank_clip(word(q, 0), i as u16));
+            let a = c.output_u32(0);
+            let (Some(&m), Some(i)) = (matches.first(), index) else {
+                assert_eq!(a, 0, "case {} no bank, no record", c.index);
+                assert!(port.is_none(), "case {} port: no bank, no clip", c.index);
+                assert_eq!(obj[..], [0xCD; 8], "case {} the out words stay", c.index);
+                absent += 1;
+                continue;
+            };
+            let body = w.body(m);
+            let off = word(body, 0x10) as usize + 0x24 * i;
+            assert_eq!(a, w.addr[4 + m] + off as u32, "case {} the record's address", c.index);
+            let rec = w.bufs[w.slots.rec[(0..3).find(|&k| w.body_of(k) == m).expect("its record")]];
+            assert_eq!(obj[..4], rec[0x10..0x14], "case {} out word 0", c.index);
+            let moved = word(rec, 0x14).wrapping_add(w.addr[4 + m].wrapping_sub(a));
+            assert_eq!(word(obj, 4), moved, "case {} out word 1", c.index);
+            let last = *matches.last().expect("a match");
+            let (bank_m, dup) = if matches.len() > 1 { (last, true) } else { (m, false) };
+            let bank = eng.find_wavebank(word(q, 0)).expect("the port holds the bank");
+            let count = bank.clips.len();
+            if i < count {
+                let clip = port.expect("a clip inside the bank");
+                let bb = w.body(bank_m);
+                assert_eq!(clip.clip_hash, word(bb, word(bb, 0x10) as usize + 0x24 * i), "case {} clip", c.index);
+                if !dup {
+                    let header = match &bank.stream_name {
+                        Some(n) => HEADER_SIZE + stream_name_field(n.len()),
+                        None => HEADER_SIZE,
+                    };
+                    assert_eq!(off, header + RECORD_SIZE * i, "case {} the record's offset from the port's layout", c.index);
+                    inside += 1;
+                } else {
+                    duplicates += 1;
+                }
+            } else {
+                assert!(port.is_none(), "case {} the port has no clip past its records", c.index);
+                past += 1;
+            }
+        }
+        assert_eq!((inside, past, absent, duplicates), (6, 3, 2, 1));
+    }
+
+    /// The case's buffers with the captured outputs `written` (pairs of argument slot and output index) in place of the
+    /// inputs of those slots: what the function left in the buffers it wrote.
+    fn after<'a>(c: &'a Case, slots: Slots, written: &[(usize, usize)]) -> World<'a> {
+        let bufs = (0..c.inputs.len())
+            .map(|i| match written.iter().find(|(slot, _)| *slot == i) {
+                Some(&(_, out)) => c.outputs[out].as_slice(),
+                None => c.inputs[i].as_slice(),
+            })
+            .collect();
+        World::new(&c.inputs, slots, bufs)
+    }
+
+    /// `0x82F420`, [`AudioEngine::register_wavebank`]: the exe adds a record for the request's body at the end of the list
+    /// and answers the hash the body repeats at `+0x0C`; the port is given the same list, then the same body (parsed by
+    /// [`Wavebank::parse`]), and must hold the banks of the exe's list afterwards under the same answer. Compared: the
+    /// answer, the list after (its banks and their order), the count word `+0x4C`; the exe's record words
+    /// (`+0x00`, `+0x10`, `+0x14`) are checked against the request's. Differences, counted: an embedded bank whose request
+    /// word `+8` is 0 is refused by the exe and registered by the port (the port keeps no such word); a body whose
+    /// version byte is not `0x1D` is refused by both.
+    #[test]
+    fn fn_0082f420_register_wavebank() {
+        let slots = Slots { eng: 1, rec: [2, 3, 4], body: &[5, 6, 7, 8], holder: 9 };
+        let v = load(include_str!("../tests/fn_vectors/0082f420.vec"), "0x0082f420");
+        let (mut added, mut gated, mut refused) = (0, 0, 0);
+        for c in returned(&v, 7) {
+            let pre = World::of_inputs(c, slots);
+            assert_eq!((pre.addr[3], pre.addr[6], pre.addr[7]), (0x0E0005F0, 0x0E000A10, 0x0E000B80), "the spec's pool addresses");
+            let mut eng = engine_of_wavebanks(&pre);
+            assert_eq!(eng.wavebanks.len(), 2, "case {} list before", c.index);
+            let req = &c.inputs[0];
+            let m = (0..4).find(|&m| pre.addr[4 + m] == word(req, 0)).expect("the request names a body");
+            let post = after(c, slots, &[(1, 1), (2, 2), (3, 3), (4, 4)]);
+            let exe_list = post.list(0x40);
+            let ret = c.output_u32(0);
+            let parsed = Wavebank::parse(pre.body(m));
+            match (parsed, ret) {
+                (Err(_), r) => {
+                    assert_eq!((r, exe_list.as_slice()), (0, &[0, 1][..]), "case {} both refuse", c.index);
+                    assert_eq!(word(post.bufs[1], 0x4C), 2, "case {} count", c.index);
+                    refused += 1;
+                }
+                (Ok(bank), 0) => {
+                    assert_eq!(exe_list, [0, 1], "case {} the exe refuses and leaves the list", c.index);
+                    assert_eq!(eng.register_wavebank(bank), word(pre.body(m), 0xC), "case {} the port registers it", c.index);
+                    assert_eq!((req[8..12] == [0; 4], pre.body(m)[0xA]), (true, 0), "case {} the exe's gate: embedded, word +8 = 0", c.index);
+                    gated += 1;
+                }
+                (Ok(bank), r) => {
+                    assert_eq!(eng.register_wavebank(bank), r, "case {} answer", c.index);
+                    assert_eq!(exe_list, [0, 1, 2], "case {} list after", c.index);
+                    assert_eq!(word(post.bufs[1], 0x4C), 3, "case {} count after", c.index);
+                    let rec = post.bufs[4];
+                    assert_eq!(word(rec, 0), word(req, 0), "case {} record body", c.index);
+                    assert_eq!((word(rec, 0x10), word(rec, 0x14)), (word(req, 8), word(req, 4)), "case {} record words", c.index);
+                    let hashes: Vec<u32> = exe_list.iter().map(|&k| word(post.body(post.body_of(k)), 4)).collect();
+                    assert_eq!(eng.wavebanks.len(), hashes.len(), "case {} banks after", c.index);
+                    for h in hashes {
+                        assert!(eng.find_wavebank(h).is_some(), "case {} bank {h:#x} resident", c.index);
+                    }
+                    added += 1;
+                }
+            }
+        }
+        assert_eq!((added, gated, refused), (4, 1, 2));
+    }
+
+    /// `0x82F5E0`, [`AudioEngine::insert_soundbank`]: the exe adds a record for the body at the end of the soundbank list
+    /// (allocating the record and, in `0x82E370`, the selection-state arrays) and answers the hash the body repeats at
+    /// `+0x0C`, or 0 for a version byte other than `0x1D`; the port is given the same list and the same body (parsed by
+    /// [`Soundbank::parse`]) and must answer the same hash and hold the banks of the exe's list afterwards. The exe's
+    /// state arrays (count word, then every state `0xFFFFFFFF`) correspond to the port's lazily-initialised state maps,
+    /// which hold nothing for the new bank. The exe's record words are checked against the body and the arrays.
+    #[test]
+    fn fn_0082f5e0_insert_soundbank() {
+        let slots = Slots { eng: 1, rec: [2, 3, 4], body: &[5, 6, 0], holder: 9 };
+        let v = load(include_str!("../tests/fn_vectors/0082f5e0.vec"), "0x0082f5e0");
+        let (mut added, mut refused) = (0, 0);
+        for c in returned(&v, 4) {
+            let pre = World::of_inputs(c, slots);
+            let (rn, st1, st2) = (pre.addr[3], word(&c.inputs[9], 0x1C), word(&c.inputs[9], 0x20));
+            assert_eq!((rn, st1, st2), (0x0E000680, 0x0E000AF0, 0x0E000C30), "the spec's pool addresses");
+            let mut eng = engine_of_soundbanks(&pre);
+            assert_eq!(eng.soundbanks.len(), 2, "case {} list before", c.index);
+            let post = after(c, slots, &[(1, 1), (2, 2), (3, 3), (4, 4)]);
+            let exe_list = post.list(0x30);
+            let ret = c.output_u32(0);
+            match (Soundbank::parse(&c.inputs[0]), ret) {
+                (Err(_), r) => {
+                    assert_eq!((r, exe_list.as_slice()), (0, &[0, 1][..]), "case {} both refuse", c.index);
+                    assert_eq!(word(post.bufs[1], 0x3C), 2, "case {} count", c.index);
+                    refused += 1;
+                }
+                (Ok(bank), r) => {
+                    let cues = bank.cues.len() as u32;
+                    let groups = bank.groups.len() as u32;
+                    let hash = bank.bank_hash;
+                    assert_ne!(r, 0, "case {} the exe adds the bank", c.index);
+                    assert_eq!(eng.insert_soundbank(bank), r, "case {} answer", c.index);
+                    assert_eq!(exe_list, [0, 1, 2], "case {} list after", c.index);
+                    assert_eq!(word(post.bufs[1], 0x3C), 3, "case {} count after", c.index);
+                    let rec = post.bufs[4];
+                    assert_eq!(word(rec, 0), pre.addr[6], "case {} record body", c.index);
+                    assert_eq!((word(rec, 0x20), word(rec, 0x24)), (st1 + 4, st2 + 4), "case {} state arrays", c.index);
+                    let (cue_states, group_states) = (&c.outputs[5], &c.outputs[6]);
+                    assert_eq!((word(cue_states, 0), word(group_states, 0)), (cues, groups), "case {} counts", c.index);
+                    for g in 0..groups as usize {
+                        assert_eq!(word(group_states, 4 + 4 * g), STATE_INIT, "case {} group state {g}", c.index);
+                    }
+                    assert!(eng.group_state.keys().all(|(b, _)| *b != hash), "case {} the port starts with no group state", c.index);
+                    assert!(eng.slot_state.keys().all(|(b, _, _)| *b != hash), "case {} the port starts with no slot state", c.index);
+                    let hashes: Vec<u32> = exe_list.iter().map(|&k| word(post.body(post.body_of(k)), 4)).collect();
+                    assert_eq!(eng.soundbanks.len(), hashes.len(), "case {} banks after", c.index);
+                    for h in hashes {
+                        assert!(eng.find_soundbank(h).is_some(), "case {} bank {h:#x} resident", c.index);
+                    }
+                    added += 1;
+                }
+            }
+        }
+        assert_eq!((added, refused), (2, 2));
+    }
+
+    /// `0x82F640`, [`AudioEngine::unload_wavebank`]: the exe removes the record whose body is the pointer in `edx` and
+    /// answers `al` = 1 (0 when no record has it); the port is given the same list and asked to unload the bank that body
+    /// holds (by its hash: the port keys banks by hash, the exe by body address). Compared: the answer, the banks left
+    /// resident against the exe's list after, the count word. The exe's out words (`body`, the record's `+0x14` and `+0x10`
+    /// words), its call of `0x82F8A0` (once, with the body and the engine) and the freed record are read on the exe's
+    /// side only. Counted differences: with the count word at 0 the exe finds the record but leaves its node linked, and the
+    /// port removes the bank.
+    #[test]
+    fn fn_0082f640_unload_wavebank() {
+        let slots = Slots { eng: 0, rec: [3, 4, 5], body: &[6, 7, 8, 9], holder: 10 };
+        let v = load(include_str!("../tests/fn_vectors/0082f640.vec"), "0x0082f640");
+        let (mut removed, mut absent, mut stale) = (0, 0, 0);
+        for c in returned(&v, 6) {
+            let pre = World::of_inputs(c, slots);
+            assert_eq!((pre.addr[4], pre.addr[5], pre.addr[6], pre.addr[7]), (0x0E000720, 0x0E000890, 0x0E000A10, 0x0E000B60), "the spec's pool addresses");
+            let mut eng = engine_of_wavebanks(&pre);
+            assert_eq!(eng.wavebanks.len(), 3, "case {} list before", c.index);
+            let post = after(c, slots, &[(0, 1), (2, 2), (3, 3), (4, 4), (5, 5)]);
+            let exe_list = post.list(0x40);
+            let found = c.output_u32(0) & 0xFF;
+            let tgt = word(&c.inputs[1], 0);
+            let calls = &c.outputs[7];
+            let m = (0..4).find(|&m| pre.addr[4 + m] == tgt);
+            let listed = m.filter(|&m| m < 3);
+            assert_eq!(found, u32::from(listed.is_some()), "case {} the exe finds exactly the listed bodies", c.index);
+            let out = &c.outputs[2];
+            match listed {
+                Some(m) => {
+                    let rec = pre.bufs[pre.slots.rec[(0..3).find(|&k| pre.body_of(k) == m).expect("its record")]];
+                    assert_eq!(word(out, 0), tgt, "case {} out body", c.index);
+                    assert_eq!((word(out, 4), word(out, 8)), (word(rec, 0x14), word(rec, 0x10)), "case {} out words", c.index);
+                    assert_eq!(word(calls, 0), 1, "case {} releases the bank's instances once", c.index);
+                    assert_eq!((word(calls, 12), word(calls, 16)), (tgt, pre.addr[0]), "case {} release args", c.index);
+                    let hash = word(pre.body(m), 4);
+                    assert!(eng.unload_wavebank(hash), "case {} the port unloads it", c.index);
+                    if word(&c.inputs[0], 0x4C) == 0 {
+                        assert_eq!(exe_list, [0, 1, 2], "case {} the exe leaves the node linked when the count is 0", c.index);
+                        assert_eq!(eng.wavebanks.len(), 2, "case {} the port drops the bank", c.index);
+                        stale += 1;
+                    } else {
+                        let want: Vec<usize> = (0..3).filter(|&k| k != m).collect();
+                        assert_eq!(exe_list, want, "case {} list after", c.index);
+                        assert_eq!(word(post.bufs[0], 0x4C), 2, "case {} count after", c.index);
+                        assert_eq!(eng.wavebanks.len(), exe_list.len(), "case {} banks after", c.index);
+                        for k in exe_list {
+                            assert!(eng.find_wavebank(word(post.body(post.body_of(k)), 4)).is_some(), "case {} bank kept", c.index);
+                        }
+                        removed += 1;
+                    }
+                }
+                None => {
+                    assert_eq!(exe_list, [0, 1, 2], "case {} list untouched", c.index);
+                    assert_eq!(word(calls, 0), 0, "case {} no release call", c.index);
+                    assert_eq!(out[..], [0xCD; 12], "case {} out words untouched", c.index);
+                    if m == Some(3) {
+                        assert!(!eng.unload_wavebank(word(pre.body(3), 4)), "case {} the port holds no such bank", c.index);
+                    }
+                    assert_eq!(eng.wavebanks.len(), 3, "case {} banks after", c.index);
+                    absent += 1;
+                }
+            }
+        }
+        assert_eq!((removed, absent, stale), (3, 2, 1));
+    }
+
+    /// `0x82F6C0`, [`AudioEngine::unload_soundbank`]: the exe removes the record whose body is the pointer in `ecx` and
+    /// answers `al` = 1 (0 when no record has it); the port is given the same list and unloads the bank that body holds
+    /// (by its hash). Compared: the answer, the banks left resident against the exe's list after, the count word. The
+    /// exe's calls are read on its side: for every started cue whose bank is the removed one it stops the cue (`0x835720`,
+    /// argument 1, the instance in `edi`), in list order, then releases the bank's instances once (`0x82F7E0`, with the
+    /// body and the engine); the port stops and releases nothing (it logs `[unported] 0x0082F7E0`).
+    #[test]
+    fn fn_0082f6c0_unload_soundbank() {
+        let slots = Slots { eng: 1, rec: [2, 3, 4], body: &[5, 6, 7, 8], holder: 13 };
+        let v = load(include_str!("../tests/fn_vectors/0082f6c0.vec"), "0x0082f6c0");
+        let (mut removed, mut absent, mut stops) = (0, 0, 0);
+        for c in returned(&v, 6) {
+            let pre = World::of_inputs(c, slots);
+            let h = &c.inputs[13];
+            assert_eq!(
+                [pre.addr[4], pre.addr[5], pre.addr[6], pre.addr[7]],
+                [0x0E000610, 0x0E0007B0, 0x0E000950, 0x0E000AF0],
+                "the spec's pool addresses"
+            );
+            let (i0, i1) = (word(h, 0x20), word(h, 0x24));
+            let mut eng = engine_of_soundbanks(&pre);
+            assert_eq!(eng.soundbanks.len(), 3, "case {} list before", c.index);
+            let post = after(c, slots, &[(1, 1), (2, 2), (3, 3), (4, 4)]);
+            let exe_list = post.list(0x30);
+            let found = c.output_u32(0) & 0xFF;
+            let tgt = word(&c.inputs[0], 0);
+            let calls = &c.outputs[6];
+            let m = (0..4).find(|&m| pre.addr[4 + m] == tgt);
+            let listed = m.filter(|&m| m < 3);
+            assert_eq!(found, u32::from(listed.is_some()), "case {} the exe finds exactly the listed bodies", c.index);
+            match listed {
+                Some(m) => {
+                    let hash = word(pre.body(m), 4);
+                    assert!(eng.unload_soundbank(hash), "case {} the port unloads it", c.index);
+                    let want: Vec<usize> = (0..3).filter(|&k| k != m).collect();
+                    assert_eq!(exe_list, want, "case {} list after", c.index);
+                    assert_eq!(word(post.bufs[1], 0x3C), 2, "case {} count after", c.index);
+                    assert_eq!(eng.soundbanks.len(), exe_list.len(), "case {} banks after", c.index);
+                    for k in exe_list {
+                        assert!(eng.find_soundbank(word(post.body(post.body_of(k)), 4)).is_some(), "case {} bank kept", c.index);
+                    }
+                    // The calls: a stop (stub 0: flag, the cue instance in edi) per cue of the removed bank, then the release.
+                    let cues: Vec<u32> = [(i0, 11), (i1, 12)]
+                        .into_iter()
+                        .filter(|&(_, slot)| word(&c.inputs[slot], 0) == hash)
+                        .map(|(inst, _)| inst)
+                        .collect();
+                    let n = word(calls, 0) as usize;
+                    assert_eq!(n, cues.len() + 1, "case {} calls", c.index);
+                    let at = |i: usize| (word(calls, 4 + 16 * i), word(calls, 12 + 16 * i), word(calls, 16 + 16 * i));
+                    for (i, &inst) in cues.iter().enumerate() {
+                        assert_eq!(at(i), (0, 1, inst), "case {} stop {i}", c.index);
+                    }
+                    assert_eq!(at(cues.len()), (1, tgt, pre.addr[0]), "case {} release", c.index);
+                    stops += cues.len();
+                    removed += 1;
+                }
+                None => {
+                    assert_eq!(exe_list, [0, 1, 2], "case {} list untouched", c.index);
+                    assert_eq!(word(calls, 0), 0, "case {} no calls", c.index);
+                    if m == Some(3) {
+                        assert!(!eng.unload_soundbank(word(pre.body(3), 4)), "case {} the port holds no such bank", c.index);
+                    }
+                    assert_eq!(eng.soundbanks.len(), 3, "case {} banks after", c.index);
+                    absent += 1;
+                }
+            }
+        }
+        assert_eq!((removed, absent, stops), (4, 2, 4));
+    }
+
+    /// `0x82F4B0`, [`AudioEngine::wavebank_resident_size`]: the exe's `al` and out word against the port's answer on the same
+    /// body bytes, the port's alignment closure answering what the exe's device stub does (`0x800`). The exe's calls
+    /// are read: the device's method (stub 2) once for a valid embedded body and never otherwise, which the port's closure
+    /// must match; the one-time device set-up the exe makes before the first such call (`0x830640`, `0x9EE331(0xB03A50)`,
+    /// stubs 0 and 1, when the guard word is clear) is not modelled by the port.
+    #[test]
+    fn fn_0082f4b0_wavebank_resident_size() {
+        let v = load(include_str!("../tests/fn_vectors/0082f4b0.vec"), "0x0082f4b0");
+        let (mut sized, mut refused, mut aligned, mut set_ups) = (0, 0, 0, 0);
+        for c in returned(&v, 12) {
+            let body = &c.inputs[0];
+            let guard_clear = word(&c.inputs[2], 0) & 1 == 0;
+            let mut asked = 0;
+            let port = AudioEngine::wavebank_resident_size(body, || {
+                asked += 1;
+                0x800
+            });
+            let ok = c.output_u32(0) & 0xFF;
+            let calls = &c.outputs[2];
+            let n = word(calls, 0) as usize;
+            let mut at = 4;
+            let mut stubs = Vec::new();
+            for _ in 0..n {
+                let index = word(calls, at);
+                let args = [0usize, 1, 0][index as usize];
+                stubs.push(index);
+                at += 8 + 4 * args;
+            }
+            assert_eq!(at, calls.len(), "case {} calls blob", c.index);
+            let device = stubs.iter().filter(|&&s| s == 2).count();
+            match port {
+                Some(size) => {
+                    assert_eq!(ok, 1, "case {} the exe answers", c.index);
+                    assert_eq!(word(&c.outputs[1], 0), size, "case {} size", c.index);
+                    assert_eq!(device, asked, "case {} the device is asked as often", c.index);
+                    if body[0xA] == 0 {
+                        assert_eq!(device, 1, "case {} an embedded bank asks once", c.index);
+                        aligned += 1;
+                        if guard_clear {
+                            assert_eq!(stubs, [0, 1, 2], "case {} the one-time set-up comes first", c.index);
+                            set_ups += 1;
+                        }
+                    } else {
+                        assert_eq!(stubs, Vec::<u32>::new(), "case {} a streamed bank calls nothing", c.index);
+                    }
+                    sized += 1;
+                }
+                None => {
+                    assert_eq!(ok, 0, "case {} the exe refuses", c.index);
+                    assert_eq!(c.outputs[1][..], [0xCD; 4], "case {} out untouched", c.index);
+                    assert_eq!((n, asked), (0, 0), "case {} nothing called", c.index);
+                    refused += 1;
+                }
+            }
+        }
+        assert_eq!((sized, refused, aligned, set_ups), (11, 1, 5, 2));
     }
 }
