@@ -1,0 +1,28 @@
+name: the instance allocator's ring pop, ring at +0xC4 (FUN_00834720; Ring::pop)
+function: 0x00834720
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Reads: ecx = the allocator; its ring at +0xC4: count +0xC4, cap +0xC8, full byte +0xCC, head +0xD0, tail +0xD4, data pointer +0xD8.
+# Writes (a pop): head = (head+1) % cap (signed idiv), count -= 1, full = 0. Returns eax = data[old head], or 0 with nothing written.
+# Branches: empty (full == 0 and tail == head: JZ taken at 0x834736) = the cases with equal head and tail and full 0;
+#   full byte non-zero (JNZ taken at 0x834728) = the cases with full set; otherwise a pop with full 0 and head != tail.
+# cap is held to 1..8 (zero is a #DE in the exe); head and tail to the 8 data words. ret pops 0.
+args:
+  - {name: alloc, kind: this, size: 0xE0, fields: [
+      {name: count, offset: 0xC4, kind: int, min: -4, max: 20, edges: bounded, default: 3},
+      {name: cap, offset: 0xC8, kind: int, min: 1, max: 8, edges: bounded, default: 8},
+      {name: full, offset: 0xCC, kind: u8, min: 0, max: 255, edges: bounded, default: 0},
+      {name: head, offset: 0xD0, kind: int, min: 0, max: 7, edges: bounded, default: 2},
+      {name: tail, offset: 0xD4, kind: int, min: 0, max: 7, edges: bounded, default: 5},
+      {name: data, offset: 0xD8, kind: ptr, to: slots}]}
+  - {name: slots, kind: heap, size: 0x20}
+capture: [eax, this, "out:slots"]
+cases:
+  - {alloc: {full: 0, head: 3, tail: 3}}
+  - {alloc: {full: 1, head: 3, tail: 3}}
+  - {alloc: {full: 2, head: 7, tail: 7, cap: 8}}
+  - {alloc: {full: 0, head: 7, tail: 1, cap: 8}}
+  - {alloc: {full: 0, head: 0, tail: 1, cap: 1}}
+  - {alloc: {full: 255, head: 5, tail: 5, cap: 3}}
+generate: {seed: 86, count: 120, edges: true}
