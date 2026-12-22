@@ -1,0 +1,31 @@
+name: network manager reset, 0x6C8A20 (Session::reset)
+function: 0x006c8a20
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: eax = the network manager (the static object 0x14CF228; eax is copied to esi at 0x6C8A23). No stack word, no other global.
+# Writes (all from ebx = 0 unless a constant is shown), offsets from the manager:
+#   +0x144 dword 0 (0x6C8A4A, the transport pointer), +0x148, +0x14C, +0x150 byte, +0x154, +0x158 byte 1 (0x6C8A83),
+#   +0x159..+0x15C bytes, +0x160/+0x164 floats 0, +0x168..+0x174, +0x1B8, +0x1BC, +0x1BD, +0x1C0 float 0, +0x1C4 dword 0 (0x6C8ADC, the record
+#   count), +0xDA60/+0xDA64, +0xF125, +0xF128..+0xF134 floats 0, +0xF138/+0xF139 bytes 0, +0xF140/+0xF144/+0xF148, +0xF189 byte 0
+#   (0x6C8B30, the server-online flag), +0xF18A byte 1; and, per record of the 256 at +0x1C8 (stride 0xD8), fields +0xC8.. .
+# memset (0x9EE8D8, cdecl 3 args) is a recording stub: the harness's memset model refuses a write into the image, where the static
+#   manager lives. `calls` holds each (dst, value, length): +0x20 (0xCC), +0x78 (0xCC), +0x178 (0x40), +0xF149 (0x40), 256 x 3
+#   in the record loop, +0xDA65 (0x1680), +0xF0E5 (0x40: player 2's name), +0xD9C8 (0x98).
+# The port models +0x144 (connection), +0x158 (enabled), +0x1C4 (records), +0xF0E5 (player2_name) and +0xF189 (server_online).
+# Inputs: those four scalar fields, so each store shows. One path, no branch except the 256-iteration loop.
+stubs:
+  - {name: memset, convention: cdecl, args: [{name: dst}, {name: val}, {name: n}], returns: 0, at: 0x009EE8D8}
+args:
+  - {name: mgr, kind: int, reg: eax, edges: bounded, min: 0x014CF228, max: 0x014CF228, default: 0x014CF228}
+  - {name: g_conn, kind: global, address: 0x014CF36C, size: 4, fields: [{name: v, offset: 0, kind: int}]}
+  - {name: g_en, kind: global, address: 0x014CF380, size: 1, fields: [{name: v, offset: 0, kind: u8}]}
+  - {name: g_cnt, kind: global, address: 0x014CF3EC, size: 4, fields: [{name: v, offset: 0, kind: int}]}
+  - {name: g_srv, kind: global, address: 0x014DE3B1, size: 1, fields: [{name: v, offset: 0, kind: u8}]}
+capture: ["mem:0x014CF36C:4", "mem:0x014CF380:1", "mem:0x014CF3EC:4", "mem:0x014DE3B1:1", "mem:0x014DE3B2:1", calls]
+cases:
+  - {mgr: "0x014CF228", g_conn: {v: 0}, g_en: {v: 0}, g_cnt: {v: 0}, g_srv: {v: 0}}
+  - {mgr: "0x014CF228", g_conn: {v: 0x1234560}, g_en: {v: 0}, g_cnt: {v: 3}, g_srv: {v: 1}}
+  - {mgr: "0x014CF228", g_conn: {v: -1}, g_en: {v: 1}, g_cnt: {v: 256}, g_srv: {v: 255}}
+  - {mgr: "0x014CF228", g_conn: {v: 0x7FFFFFFF}, g_en: {v: 255}, g_cnt: {v: -1}, g_srv: {v: 2}}
+  - {mgr: "0x014CF228", g_conn: {v: 1}, g_en: {v: 2}, g_cnt: {v: 0x7FFFFFFF}, g_srv: {v: 0}}
