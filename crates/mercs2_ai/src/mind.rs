@@ -170,15 +170,103 @@ pub enum PathEnd {
     Bounce,
 }
 
+/// How long a finished goal is remembered (`[0xB9C174]` = 10.0, `0x567F00`, `0x567E60`).
+const TIMER_LENGTH: f32 = 10.0;
+/// The finished goals one agent remembers at most (`0x567F19`).
+pub const TIMER_CAP: usize = 16;
+
+/// A finished goal and the seconds left until it is forgotten: an entry of the timer list at `+0xE0` of the goal stack (`0x10`
+/// bytes each, the count a dword at `+0x1E0`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GoalTimer {
+    /// `+0x00`: the goal's kind.
+    pub kind: u32,
+    /// `+0x04`: the goal's target.
+    pub target: u32,
+    /// `+0x08`: the goal's running byte (`+0x34` of the goal's record).
+    pub running: bool,
+    /// `+0x0C`: the seconds left.
+    pub remaining: f32,
+}
+
 /// The goal stack (`outer + 0x10`), heaviest first.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Goals {
     list: Vec<Goal>,
     /// `+0x1E6`: the first goal is not the one that was planned for.
     changed: bool,
+    /// `+0xE0`, count at `+0x1E0`: the goals that were finished lately, each for [`TIMER_LENGTH`] seconds.
+    timers: Vec<GoalTimer>,
+}
+
+/// The goals `0x5682B0` and `0x567E60` take for the same: the same kind and target, or both running (whatever the kinds), or
+/// the same kind for an investigation or a scan (`0x17`, `0x23`).
+fn same_goal_key(a: (u32, u32, bool), b: (u32, u32, bool)) -> bool {
+    (a.0 == b.0 && a.1 == b.1) || (a.2 && b.2) || (a.0 == b.0 && matches!(b.0, kind::INVESTIGATE | kind::SCAN))
 }
 
 impl Goals {
+    /// `0x567E60(list, goal, renew)`: whether the timer list has an entry the same as the goal (see `same_goal_key`); with
+    /// `renew` an entry that is found has [`TIMER_LENGTH`] seconds left again.
+    fn find_timer(&mut self, goal: (u32, u32, bool), renew: bool) -> bool {
+        let Some(i) = self.timers.iter().position(|t| same_goal_key((t.kind, t.target, t.running), goal)) else { return false };
+        if renew {
+            self.timers[i].remaining = TIMER_LENGTH;
+        }
+        true
+    }
+
+    /// `0x568000`: the place of the entry with the fewest seconds left, the first of them; 0 for an empty list.
+    fn lightest_timer(&self) -> usize {
+        let mut best = 0;
+        for (i, t) in self.timers.iter().enumerate() {
+            if self.timers[best].remaining > t.remaining {
+                best = i;
+            }
+        }
+        best
+    }
+
+    /// `0x567F00`: a finished goal is remembered for [`TIMER_LENGTH`] seconds: one the same as an entry renews it, another
+    /// goes in at the end, or in the place of the lightest entry when there are [`TIMER_CAP`].
+    pub fn note_finished(&mut self, goal: &Goal) {
+        let key = (goal.kind, goal.target, goal.running);
+        if self.find_timer(key, true) {
+            return;
+        }
+        let new = GoalTimer { kind: key.0, target: key.1, running: key.2, remaining: TIMER_LENGTH };
+        if self.timers.len() >= TIMER_CAP {
+            let at = self.lightest_timer();
+            self.timers[at] = new;
+        } else {
+            self.timers.push(new);
+        }
+    }
+
+    /// `0x567F80(dt)`: every entry has `dt` fewer seconds left, and one with less than 0 goes. The entry that moves up into
+    /// its place is not looked at in this call.
+    pub fn tick_timers(&mut self, dt: f32) {
+        let mut i = 0;
+        while i < self.timers.len() {
+            self.timers[i].remaining -= dt;
+            if 0.0 > self.timers[i].remaining {
+                self.timers.remove(i);
+            }
+            i += 1;
+        }
+    }
+
+    /// The goals that were finished lately.
+    pub fn finished(&self) -> &[GoalTimer] {
+        &self.timers
+    }
+
+    /// `0x568890`: the weight of the first goal. With no goal the exe answers a float read from outside the stack (`[list -
+    /// 0x30] - [0xB929D8]` held between 0 and `[0xB97EEC]`), a value the port has no source for: `None`.
+    pub fn first_weight(&self) -> Option<f32> {
+        self.list.first().map(|g| g.weight)
+    }
+
     pub fn first(&self) -> Option<&Goal> {
         self.list.first()
     }
@@ -192,11 +280,7 @@ impl Goals {
     pub fn push(&mut self, new: Goal) -> bool {
         // `0x5682F1..0x56831C`: the same goal is one with the kind and the target, or one whose plan runs too (both running
         // bytes set, whatever the kinds), or one of the same kind for an investigation or a scan (`0x17`, `0x23`).
-        let same = |g: &Goal| {
-            (g.kind == new.kind && g.target == new.target)
-                || (g.running && new.running)
-                || (g.kind == new.kind && matches!(new.kind, kind::INVESTIGATE | kind::SCAN))
-        };
+        let same = |g: &Goal| same_goal_key((g.kind, g.target, g.running), (new.kind, new.target, new.running));
         if let Some(i) = self.list.iter().position(same) {
             // `0x5683AE..0x568406`: the entry is the new goal, its running byte too. `0x5683A3..0x5683A7`: the flag goes up
             // when the first entry's plan was running, and the new goal's is, and the kinds differ.
@@ -259,6 +343,11 @@ impl Goals {
 
     /// `0x568FE0` / `0x569260`: the first goal is over. A lone idle goal stays and is planned for anew.
     fn pop(&mut self) {
+        // `0x569282`: the goal is noted as finished (`0x567F00`) before it goes, a lone idle goal too. With no goal the exe
+        // notes whatever the first record holds, which the port has no value for: nothing is noted.
+        if let Some(first) = self.list.first().copied() {
+            self.note_finished(&first);
+        }
         let lone_idle = self.list.len() == 1 && self.list[0].kind == kind::IDLE;
         if !lone_idle && !self.list.is_empty() {
             self.list.remove(0);
@@ -581,6 +670,45 @@ pub trait MindWorld {
     fn seat_arc_covers(&mut self, own: u32, target: &Known, scale: f32) -> bool;
 }
 
+/// The shortest and the longest of the turret idle's waits are `[0xB9C174]` = 10.0 and that plus `[0xB9B980]` = 20.0.
+const IDLE_WAIT_LEAST: f32 = 10.0;
+const IDLE_WAIT_SPREAD: f32 = 20.0;
+
+/// `0x551220`: how long the turret's idle waits, seconds: one draw of the game's random numbers (`0xDFCBAC`, two steps) times
+/// [`IDLE_WAIT_SPREAD`] plus [`IDLE_WAIT_LEAST`]. The exe's caller `0x551280` keeps it at `inner + 0x720`.
+pub fn turret_idle_wait(world: &mut dyn MindWorld) -> f32 {
+    world.unit() * IDLE_WAIT_SPREAD + IDLE_WAIT_LEAST
+}
+
+/// `0x5578A0`: the point a soldier looks from: the body's position with the height raised by 0.6 (`[0xD2D840]`) when the
+/// signed 4-bit value in bits 17..20 of the body's dword at `+0x14` is 1 or 2, else by 1.3 (`[0xBEAE28]`). `bits` is that
+/// dword. Unwired: the exe caller is `0x54CD80` (melee); the host's `EYES` height is a fixed 1.3.
+pub fn eye_point(bits: u32, position: Vec3) -> Vec3 {
+    let stance = ((bits << 11) as i32) >> 28;
+    let raise = if stance == 1 || stance == 2 { 0.6 } else { 1.3 };
+    Vec3::new(position.x, position.y + raise, position.z)
+}
+
+/// `0x573340`: the scale a soldier's `level` (the agent's dword at `+0xC38`) gives: 0.9, 0.8, 0.6, 0.4, 0.2 for levels 0 to 4
+/// (`[0xBB3E44]`, `[0xB9852C]`, `[0xD2D840]`, `[0xBA8724]`, `[0xB9854C]`), else 0.5 (`[0xBBB99C]`). With the mode byte (`+0xC6C`)
+/// 0, 6 or 7 that is the answer; with any other it is `(1.0 - c) * 0.4 + c`. Unwired: the exe caller is `0x573130`
+/// (`0x5732B7`), which is not ported.
+pub fn level_scale(level: u32, mode: u8) -> f32 {
+    let c = match level {
+        0 => 0.9,
+        1 => 0.8,
+        2 => 0.6,
+        3 => 0.4,
+        4 => 0.2,
+        _ => 0.5,
+    };
+    if matches!(mode, 0 | 6 | 7) {
+        c
+    } else {
+        (1.0 - c) * 0.4 + c
+    }
+}
+
 /// An order to the person's body or weapon. The first three are the records `0x4BDEE0` queues, by their kind.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
@@ -787,12 +915,16 @@ impl Mind {
         self.plan.as_ref().and_then(|p| p.steps.get(p.at).copied())
     }
 
-    /// `FUN_822B1780`: whether a script's order rules.
+    /// `FUN_822B1780`, PC `0x54B370` (a jump through the slot `0x244FC40`, its body at `0x416AB6`): whether a script's order
+    /// rules. The exe answers false for a first order that weighs less than the first goal or is unordered with it; with no
+    /// goal it compares the order with a float outside the goal stack (`0x568890`, `[list - 0x30] - 0.001` held to
+    /// 0..0.01), which the port does not have: there the order rules.
     fn ordered(&self) -> bool {
         self.orders.first().is_some_and(|o| self.goals.first().is_none_or(|g| g.weight <= o.weight))
     }
 
-    /// The goal that rules.
+    /// `0x569370` (the address of the record: the first order's, `agent + 0x294`, when the orders rule, else the first goal's):
+    /// the goal that rules.
     pub fn goal(&self) -> Option<&Goal> {
         if self.ordered() {
             self.orders.first()
@@ -2444,7 +2576,7 @@ mod fn_vectors {
             assert!(n <= GOAL_CAP, "case {} count {n}", c.index);
             assert!((0..n).all(|j| word(b, 0x38 * j + 0x20) >> 16 == 0), "case {} path bits of a goal", c.index);
             let list: Vec<Goal> = (0..n).map(|j| goal_at(b, 0x38 * j)).collect();
-            let mut goals = Goals { list, changed: b[0x1E6] != 0 };
+            let mut goals = Goals { list, changed: b[0x1E6] != 0, ..Goals::default() };
             let flag_before = goals.changed;
             let new = goal_at(&c.inputs[1], 0);
             let answer = goals.push(new);
@@ -2483,7 +2615,7 @@ mod fn_vectors {
             assert!((0..n).all(|j| word(b, 0x38 * j + 0x20) >> 16 == 0), "case {} path bits of a goal", c.index);
             let list: Vec<Goal> = (0..n).map(|j| goal_at(b, 0x38 * j)).collect();
             let before = list.clone();
-            let mut goals = Goals { list, changed: b[0x1E6] != 0 };
+            let mut goals = Goals { list, changed: b[0x1E6] != 0, ..Goals::default() };
             goals.sort();
             let out = &c.outputs[0];
             let m = u16::from_le_bytes([out[0x1E4], out[0x1E5]]) as usize;
@@ -2497,5 +2629,222 @@ mod fn_vectors {
             }
         }
         assert!(swapped > 0, "no row swapped entries");
+    }
+}
+
+/// The exe's own bytes against the functions the infill lane `i1_ai_mind` ported (`tests/fn_vectors/*.vec`).
+#[cfg(test)]
+mod fn_vectors_i1_ai_mind {
+    use super::*;
+    use crate::fn_vectors_support::{load, returned, same_f32, word};
+
+    /// The timer list of a captured block: the count at `+0x100`, entries of 0x10 bytes.
+    fn timers_of(b: &[u8]) -> Vec<GoalTimer> {
+        (0..word(b, 0x100) as usize)
+            .map(|i| GoalTimer {
+                kind: word(b, 0x10 * i),
+                target: word(b, 0x10 * i + 4),
+                running: b[0x10 * i + 8] != 0,
+                remaining: f32::from_bits(word(b, 0x10 * i + 0xC)),
+            })
+            .collect()
+    }
+
+    /// The port's timers against the captured block `out`: the count, and every entry in it. The flag is compared as the
+    /// low byte, the only byte the exe reads (the new entry of `0x567F00` keeps stack bytes in the other three).
+    fn assert_timers(out: &[u8], port: &[GoalTimer], what: &str) {
+        assert_eq!(word(out, 0x100) as usize, port.len(), "{what}: count");
+        for (i, t) in port.iter().enumerate() {
+            assert_eq!(word(out, 0x10 * i), t.kind, "{what}: entry {i} kind");
+            assert_eq!(word(out, 0x10 * i + 4), t.target, "{what}: entry {i} target");
+            assert_eq!(out[0x10 * i + 8] != 0, t.running, "{what}: entry {i} flag");
+            assert!(same_f32(word(out, 0x10 * i + 0xC), t.remaining), "{what}: entry {i} seconds {:#x} against {:#x}", word(out, 0x10 * i + 0xC), t.remaining.to_bits());
+        }
+    }
+
+    fn goal_of(b: &[u8]) -> (u32, u32, bool) {
+        (word(b, 0), word(b, 4), b[0x34] != 0)
+    }
+
+    /// `0x567F80(list, dt)`: every timer loses `dt` seconds and one below 0 goes, the one that moves up into its place not
+    /// looked at in the call. The rows cover an empty list, a full one, a removal with entries after it and as the last
+    /// entry, two removals in a row, exactly 0 left, and a NaN.
+    #[test]
+    fn fn_00567f80_timer_tick() {
+        let v = load(include_str!("../tests/fn_vectors/00567f80.vec"), "0x00567f80");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (479, 0));
+        let (mut removed, mut kept_after, mut empty, mut nan) = (0, 0, 0, 0);
+        for c in ok {
+            let b = &c.inputs[0];
+            let mut g = Goals { timers: timers_of(b), ..Goals::default() };
+            let before = g.timers.len();
+            g.tick_timers(c.input_f32(1));
+            assert_timers(&c.outputs[0], &g.timers, &format!("case {}", c.index));
+            removed += usize::from(g.timers.len() < before);
+            kept_after += usize::from(g.timers.len() < before && g.timers.len() > 1);
+            empty += usize::from(before == 0);
+            nan += usize::from(g.timers.iter().any(|t| t.remaining.is_nan()));
+        }
+        assert!(removed > 0 && kept_after > 0 && empty > 0 && nan > 0, "removed {removed} with others {kept_after} empty {empty} nan {nan}");
+    }
+
+    /// `0x567E60(list, goal, renew)`: whether the list holds the goal (the same kind and target, both running, or the
+    /// same kind of an investigation or a scan), and with `renew` the found entry's seconds set to 10.0. The exe reads the
+    /// low byte of `renew`.
+    #[test]
+    fn fn_00567e60_timer_find() {
+        let v = load(include_str!("../tests/fn_vectors/00567e60.vec"), "0x00567e60");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (325, 0));
+        let (mut hits, mut renewed, mut misses, mut by_running, mut by_kind) = (0, 0, 0, 0, 0);
+        for c in ok {
+            let mut g = Goals { timers: timers_of(&c.inputs[0]), ..Goals::default() };
+            let goal = goal_of(&c.inputs[1]);
+            let renew = c.input_u32(2) as u8 != 0;
+            let before = g.timers.clone();
+            let found = g.find_timer(goal, renew);
+            assert_eq!(found, c.output_u32(0) as u8 != 0, "case {}: the answer", c.index);
+            assert_timers(&c.outputs[1], &g.timers, &format!("case {}", c.index));
+            hits += usize::from(found);
+            misses += usize::from(!found);
+            renewed += usize::from(found && g.timers != before);
+            by_running += usize::from(found && goal.2 && before.iter().any(|t| t.running));
+            by_kind += usize::from(found && matches!(goal.0, kind::INVESTIGATE | kind::SCAN));
+        }
+        assert!(hits > 0 && misses > 0 && renewed > 0 && by_running > 0 && by_kind > 0, "{hits} {misses} {renewed} {by_running} {by_kind}");
+    }
+
+    /// `0x568000(list)` (`edi`): the place of the timer with the fewest seconds, the first of equals, 0 for none; a NaN
+    /// never replaces the best and is never replaced.
+    #[test]
+    fn fn_00568000_lightest_timer() {
+        let v = load(include_str!("../tests/fn_vectors/00568000.vec"), "0x00568000");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (656, 0));
+        let (mut late, mut nan) = (0, 0);
+        for c in ok {
+            let g = Goals { timers: timers_of(&c.inputs[0]), ..Goals::default() };
+            assert_eq!(g.lightest_timer() as u32, c.output_u32(0), "case {}", c.index);
+            late += usize::from(g.lightest_timer() >= 4);
+            nan += usize::from(g.timers.iter().any(|t| t.remaining.is_nan()));
+        }
+        assert!(late > 0 && nan > 0, "late {late} nan {nan}");
+    }
+
+    /// `0x569370(agent)` (`esi`): the record of the goal that rules, the first order's (`agent + 0x294`) when the orders
+    /// rule, else the first goal's (`agent + 0`). Every row has a goal: with none the exe compares with a float outside the
+    /// stack. The self-pointer at `+0x718` of the input is the agent's address (the harness cannot capture `esi`).
+    #[test]
+    fn fn_00569370_goal_that_rules() {
+        let v = load(include_str!("../tests/fn_vectors/00569370.vec"), "0x00569370");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (154, 0));
+        let (mut by_order, mut by_goal, mut nan) = (0, 0, 0);
+        for c in ok {
+            let b = &c.inputs[0];
+            let goals = u16::from_le_bytes([b[0x1E4], b[0x1E5]]) as usize;
+            let orders = word(b, 0x710) as usize;
+            let mut m = Mind::default();
+            m.goals.list = (0..goals).map(|i| Goal { weight: if i == 0 { f32::from_bits(word(b, 8)) } else { 0.0 }, ..Goal::of(kind::IDLE, i as u32) }).collect();
+            m.orders.list = (0..orders).map(|i| (i as u32 + 1, Goal { weight: if i == 0 { f32::from_bits(word(b, 0x29C)) } else { 0.0 }, ..Goal::of(kind::MOVE, i as u32) })).collect();
+            let at = c.output_u32(0).wrapping_sub(word(b, 0x718));
+            let by_orders = match m.goal() {
+                Some(g) if m.orders.first().is_some_and(|o| std::ptr::eq(o, g)) => true,
+                Some(g) if m.goals.first().is_some_and(|f| std::ptr::eq(f, g)) => false,
+                other => panic!("case {}: the goal that rules is neither the first order nor the first goal: {other:?}", c.index),
+            };
+            assert_eq!(at, if by_orders { 0x294 } else { 0 }, "case {}: the record the exe answers", c.index);
+            by_order += usize::from(by_orders);
+            by_goal += usize::from(!by_orders && orders > 0);
+            nan += usize::from(f32::from_bits(word(b, 8)).is_nan() || f32::from_bits(word(b, 0x29C)).is_nan());
+        }
+        assert!(by_order > 0 && by_goal > 0 && nan > 0, "orders {by_order} goals-with-orders {by_goal} nan {nan}");
+    }
+
+    /// `0x568890(list)` (`ecx`): the first goal's weight, bit for bit. Every row has a goal; with none the exe answers a float
+    /// from outside the stack and the port answers `None`.
+    #[test]
+    fn fn_00568890_first_weight_with_a_goal() {
+        let v = load(include_str!("../tests/fn_vectors/00568890.vec"), "0x00568890");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (93, 0));
+        for c in ok {
+            let b = &c.inputs[0];
+            let n = u16::from_le_bytes([b[0x1E4], b[0x1E5]]) as usize;
+            let list = (0..n).map(|i| Goal { weight: f32::from_bits(word(b, 0x38 * i + 8)), ..Goal::of(kind::IDLE, i as u32) }).collect();
+            let g = Goals { list, ..Goals::default() };
+            assert!(g.first_weight().is_some_and(|w| w.to_bits() == c.output_u32(0)), "case {}", c.index);
+        }
+        assert_eq!(Goals::default().first_weight(), None);
+    }
+
+    /// `0x551220()`: the turret idle's wait, one draw of `[0xDFCBAC]` (stepped twice) times 20.0 plus 10.0, and the state after.
+    #[test]
+    fn fn_00551220_turret_idle_wait() {
+        let v = load(include_str!("../tests/fn_vectors/00551220.vec"), "0x00551220");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (302, 0));
+        for c in ok {
+            let mut world = super::tests::field();
+            world.lcg = Some(mercs2_core::random::Lcg::new(word(&c.inputs[0], 0)));
+            let wait = turret_idle_wait(&mut world);
+            assert!(same_f32(c.output_u32(0), wait), "case {}: {:#x} against {:#x}", c.index, c.output_u32(0), wait.to_bits());
+            assert_eq!(world.lcg.map(|l| l.state), Some(word(&c.outputs[1], 0)), "case {} [0xDFCBAC]", c.index);
+        }
+    }
+
+    /// `0x5578A0(inner)` (`edx`) -> `eax`: the eye point, the position with 0.6 or 1.3 added to the height by the stance.
+    #[test]
+    fn fn_005578a0_eye_point() {
+        let v = load(include_str!("../tests/fn_vectors/005578a0.vec"), "0x005578a0");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (265, 0));
+        for c in ok {
+            let b = &c.inputs[0];
+            let p = Vec3::new(f32::from_bits(word(b, 0x280)), f32::from_bits(word(b, 0x284)), f32::from_bits(word(b, 0x288)));
+            let e = eye_point(word(b, 0x14), p);
+            for (i, f) in [e.x, e.y, e.z].into_iter().enumerate() {
+                assert!(same_f32(word(&c.outputs[0], 4 * i), f), "case {} lane {i}", c.index);
+            }
+        }
+    }
+
+    /// `0x573340(agent)` (`ecx`) -> `xmm0`: the scale from the level and mode.
+    #[test]
+    fn fn_00573340_level_scale() {
+        let v = load(include_str!("../tests/fn_vectors/00573340.vec"), "0x00573340");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (45, 0));
+        for c in ok {
+            let b = &c.inputs[0];
+            let s = level_scale(word(b, 0xC38), b[0xC6C]);
+            assert!(same_f32(c.output_u32(0), s), "case {}: {:#x} against {:#x}", c.index, c.output_u32(0), s.to_bits());
+        }
+    }
+
+    /// `0x567F00(list, goal)` (`eax`, `esi`): a goal noted as finished renews the timer that is the same, or goes in at
+    /// the end, or takes the place of the lightest when there are 16.
+    #[test]
+    fn fn_00567f00_timer_note() {
+        let v = load(include_str!("../tests/fn_vectors/00567f00.vec"), "0x00567f00");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (410, 0));
+        let (mut renewed, mut appended, mut replaced) = (0, 0, 0);
+        for c in ok {
+            let mut g = Goals { timers: timers_of(&c.inputs[0]), ..Goals::default() };
+            let (k, t, running) = goal_of(&c.inputs[1]);
+            let before = g.timers.clone();
+            g.note_finished(&Goal { running, ..Goal::of(k, t) });
+            assert_timers(&c.outputs[0], &g.timers, &format!("case {}", c.index));
+            if g.timers.len() > before.len() {
+                appended += 1;
+            } else if before.len() == TIMER_CAP && g.timers.iter().zip(&before).any(|(a, b)| a.kind != b.kind || a.target != b.target) {
+                replaced += 1;
+            } else if g.timers != before {
+                renewed += 1;
+            }
+        }
+        assert!(renewed > 0 && appended > 0 && replaced > 0, "renewed {renewed} appended {appended} replaced {replaced}");
     }
 }
