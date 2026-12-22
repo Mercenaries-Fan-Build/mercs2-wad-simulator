@@ -1,0 +1,26 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x005f78d0
+# name: fn_005f78d0
+# spec_sha256: a0a4ec6047ac3f6d745737cdf2e180af0772de9f779811374efda1eecd1600e3
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: end:ptr->buf+0x10,begin:ptr->buf+0xf,buf:inout32
+# captures: eax,out:buf
+# cases: 8
+# imports: DeleteCriticalSection=model EnterCriticalSection=model FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetTickCount=model InitializeCriticalSection=model InitializeCriticalSectionAndSpinCount=model LeaveCriticalSection=model QueryPerformanceCounter=model QueryPerformanceFrequency=model SetLastError=model TlsGetValue=model TlsSetValue=model TryEnterCriticalSection=model msvcr80.dll=library
+# library: msvcr80.dll base=0x6cd00000 size=0x9b000 sha256=3bd97d4115f1c22567d0fe5990d4fc64179c588c1e946ce8a65247cd109e1bb1 pages_not_captured=0 source=dump:chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# slots: census_sha256=584261029106b07b38b8ca786fd189cfc48739a462d20f07db27d891edf1fecb dump=chris-jacobs-mid-mission sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+0	returned	-	1001000e,0f01000e,00000000000000000000000000000020ffffffffffffffffffffffffffffffff	1001000e,00000000000000000000000000000020ffffffffffffffffffffffffffffffff
+1	returned	-	1001000e,0f01000e,00000000000000000000000000000061ffffffffffffffffffffffffffffffff	1001000e,00000000000000000000000000000061ffffffffffffffffffffffffffffffff
+2	returned	-	1001000e,0f01000e,ca305f9eb9e15e52c90522f9bc3829513be4867a5491720bd00dfdef5ad14ea0	1001000e,ca305f9eb9e15e52c90522f9bc3829513be4867a5491720bd00dfdef5ad14ea0
+3	returned	-	1001000e,0f01000e,3d5d5d133497e208edfad12d710468a6386d142cf37ec78f6d6fbe035bd0f4a0	1001000e,3d5d5d133497e208edfad12d710468a6386d142cf37ec78f6d6fbe035bd0f4a0
+4	returned	-	1001000e,0f01000e,108d2f097def6321849e22a670c2248758a1bcc6632006545caedff54ec32c97	1001000e,108d2f097def6321849e22a670c2248758a1bcc6632006545caedff54ec32c97
+5	returned	-	1001000e,0f01000e,c3fd3902681899ef43139a4c47e7a2e58219df95fbed8fd07c885be7820add5a	1001000e,c3fd3902681899ef43139a4c47e7a2e58219df95fbed8fd07c885be7820add5a
+6	returned	-	1001000e,0f01000e,799db7307d0f4e8b60d37acf29eaf62223b71fb784160f9c2b51eeacfe08ac9c	1001000e,799db7307d0f4e8b60d37acf29eaf62223b71fb784160f9c2b51eeacfe08ac9c
+7	returned	-	1001000e,0f01000e,67276cb8ca25e0f76568bcd1d697a8d68eeea98ffde2e63feed1e585c393df1e	1001000e,67276cb8ca25e0f76568bcd1d697a8d68eeea98ffde2e63feed1e585c393df1e
