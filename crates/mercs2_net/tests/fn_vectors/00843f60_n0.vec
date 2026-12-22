@@ -1,0 +1,37 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00843f60
+# name: 0x843F60, the lobby handler's game-slot clear: no games (count 0)
+# spec_sha256: e8969e24d2872a91fbff902d54ee48db9d9838eb39d543c82dff81eb0aab4918
+# convention: stdcall
+# pops: 4
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: obj:int,handler:global88@0x01310000
+# captures: mem:0x01310000:88,calls
+# cases: 5
+# stub: 0 core at=0x0096dac0 args=
+# stub: 1 s3c at=0x0d2000f0 args=this:word
+# stub: 2 s20 at=0x0d200080 args=this:word
+# stub: 3 s24 at=0x0d200090 args=this:word,a:word
+# stub: 4 s14 at=0x0d200050 args=this:word
+# stub: 5 g24 at=0x0d210090 args=this:word
+# stub: 6 g30 at=0x0d2100c0 args=this:word,a0:word,a1:word,a2:word,a3:word,a4:word,a5:word,a6:word,a7:word,a8:word,a9:word,a10:word,a11:word,a12:word,a13:word
+# stub_args: 0 core unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x0096dac0 does not say how many arguments its callers push
+# stub_args: 1 s3c unchecked no function of the image stands at 0x0d2000f0 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 2 s20 unchecked no function of the image stands at 0x0d200080 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 3 s24 unchecked no function of the image stands at 0x0d200090 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 4 s14 unchecked no function of the image stands at 0x0d200050 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 5 g24 unchecked no function of the image stands at 0x0d210090 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 6 g30 unchecked no function of the image stands at 0x0d2100c0 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# via: 0-4 | stub corex2
+# via: 0-4 | stub s14x1
+# via: 0-4 | stub s20x1
+# via: 0-4 | stub s3cx2
+0	returned	-	00003101,00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000	00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000,06000000000000006b3f840001000000743f840000003001020000007d3f84000001300100000000e13f840001000000ea3f84000000300104000000f93f840000013001
+1	returned	-	00003101,ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff	ffffffffffffffff00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,06000000000000006b3f840001000000743f840000003001020000007d3f84000001300100000000e13f840001000000ea3f84000000300104000000f93f840000013001
+2	returned	-	00003101,5d921dc4ec482ed2af85d471a12842ac8b397cc98528e0d0c3f702d056c338cfc5a8fc029c624e5c42b13e420f70cb620c720a28ab6226ace9aef1d8b8257e404affb00c026788e0132708d3100dcb05a7526cdd1d10e242	5d921dc4ec482ed200000000a12842ac8b397cc98528e0d0c3f702d056c338cfc5a8fc029c624e5c42b13e420f70cb620c720a28ab6226ace9aef1d8b8257e404affb00c026788e0132708d3100dcb05a7526cdd1d10e242,06000000000000006b3f840001000000743f840000003001020000007d3f84000001300100000000e13f840001000000ea3f84000000300104000000f93f840000013001
+3	returned	-	00003101,285a8d2c9da31083323a27435b42c9606c443e800e4cde2f2745dbd4782bb49cd791856412ccafb38f245f0e208c2d22b2cf3ef15bacfd3e7268748708eb7f1c50a084230953a1b7b1f1e954b69e33e279562e606855d97f	285a8d2c9da31083000000005b42c9606c443e800e4cde2f2745dbd4782bb49cd791856412ccafb38f245f0e208c2d22b2cf3ef15bacfd3e7268748708eb7f1c50a084230953a1b7b1f1e954b69e33e279562e606855d97f,06000000000000006b3f840001000000743f840000003001020000007d3f84000001300100000000e13f840001000000ea3f84000000300104000000f93f840000013001
+4	returned	-	00003101,6a9f6165490933a648812c6bc2dd4a9f0a968a0b6b4bb24a34c559580150085948d3730f3c5ee86ea68f7b957dedbfb0dcaa76951eb757fa9c81f6728aaf19755790073d9991eeea8d15228e30d971aaeb53a0655a19ef24	6a9f6165490933a600000000c2dd4a9f0a968a0b6b4bb24a34c559580150085948d3730f3c5ee86ea68f7b957dedbfb0dcaa76951eb757fa9c81f6728aaf19755790073d9991eeea8d15228e30d971aaeb53a0655a19ef24,06000000000000006b3f840001000000743f840000003001020000007d3f84000001300100000000e13f840001000000ea3f84000000300104000000f93f840000013001
