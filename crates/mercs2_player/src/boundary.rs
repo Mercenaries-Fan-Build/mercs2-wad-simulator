@@ -542,15 +542,19 @@ mod fn_vectors {
         u32::from_le_bytes(block[off..off + 4].try_into().expect("a word is 4 bytes"))
     }
 
-    /// `0x006A4F20` (`step_timer`), the rows the exe returned without a step. The rows that step call the text message
-    /// thunk (slot 0x024E27F0, no native body in the census or the dump) or the death (`0x6A4E00`, which reads state the
-    /// spec does not give): they fault in the harness and are not in the vectors file. The part compared is named in
-    /// the test's name.
+    /// `0x006A4F20` (`step_timer`), every row, steps included. The message thunk `0x60A120` (a SecuROM VM stub in every
+    /// capture: no native body exists) and the death `0x6A4E00` are replaced in the spec by recorders that keep, in the
+    /// player block, the key pointer the call was given (`+0x70`) and whether the death was called with the player
+    /// (`+0x74` is the pushed pointer minus the player, `+0x78` the called flag). The test derives the exe's act from
+    /// those words (the key pointer leads to one of the three strings the spec captures from the image) and compares it
+    /// with the port's acts, then compares the whole block. What the callees do once called is not compared.
     #[test]
-    fn fn_006a4f20_timer_without_a_step() {
+    fn fn_006a4f20_timer_steps_and_their_calls() {
+        const KEYS: [u32; 3] = [0x00BC_E1D8, 0x00BC_E1E8, 0x00BC_E1F8];
         let v = load(include_str!("../tests/fn_vectors/006a4f20.vec"), "0x006a4f20");
-        let mut compared = 0;
-        for c in v.cases.iter().filter(|c| c.end == End::Returned) {
+        let (mut compared, mut messages, mut deaths) = (0, 0, 0);
+        for c in v.cases.iter() {
+            assert_eq!(c.end, End::Returned, "every row returns, case {}", c.index);
             compared += 1;
             let block = &c.inputs[0];
             let mut p = PlayerObject {
@@ -561,29 +565,66 @@ mod fn_vectors {
             let mut acts = Vec::new();
             step_timer(&mut p, c.input_f32(1), &mut acts);
             let out = &c.outputs[1];
-            assert!(acts.is_empty(), "a row the exe did not step makes no act, case {}", c.index);
             assert_eq!(p.mode.0, out[102], "the mode byte, case {}", c.index);
             assert_eq!(p.boundary_time.to_bits(), word_at(out, 104), "the timer in the block, case {}", c.index);
             assert_eq!(p.boundary_time.to_bits(), c.output_u32(0), "the timer as xmm0, case {}", c.index);
-            // The whole block: the input with only the bytes the port writes replaced.
+            // The acts the exe made: the message call (key pointer in +0x70) or the death call (flag at +0x78).
+            let (key_ptr, death_arg, death_called) = (word_at(out, 0x70), word_at(out, 0x74), word_at(out, 0x78));
+            let exe_acts = if death_called == 1 {
+                assert_eq!((key_ptr, death_arg), (0, 0), "the death was given the player, case {}", c.index);
+                deaths += 1;
+                vec![BoundaryAct::Death]
+            } else {
+                assert_eq!((death_arg, death_called), (0, 0), "no death call, case {}", c.index);
+                match KEYS.iter().position(|&k| k == key_ptr) {
+                    Some(i) => {
+                        let s = &c.outputs[2 + i];
+                        let text = std::str::from_utf8(&s[..s.iter().position(|&b| b == 0).expect("a NUL ends the key")]).expect("the key is ASCII");
+                        let message = OUT_MESSAGES.iter().find(|m| **m == text).expect("a key the port has");
+                        messages += 1;
+                        vec![BoundaryAct::Message(message)]
+                    }
+                    None => {
+                        assert_eq!(key_ptr, 0, "no message call, case {}", c.index);
+                        Vec::new()
+                    }
+                }
+            };
+            assert_eq!(acts, exe_acts, "the acts, case {}", c.index);
+            // The whole block: the input with only the bytes the port writes replaced (the recorders' words as the acts say).
             let mut expected = block.clone();
             expected[102] = p.mode.0;
             expected[104..108].copy_from_slice(&p.boundary_time.to_bits().to_le_bytes());
+            match acts.first() {
+                Some(BoundaryAct::Message(m)) => {
+                    let i = OUT_MESSAGES.iter().position(|o| o == m).expect("a known message");
+                    expected[0x70..0x74].copy_from_slice(&KEYS[i].to_le_bytes());
+                }
+                Some(BoundaryAct::Death) => expected[0x78..0x7C].copy_from_slice(&1u32.to_le_bytes()),
+                _ => {}
+            }
             assert_eq!(out, &expected, "the whole player block, case {}", c.index);
         }
-        assert!(compared > 0, "the vectors file has returned rows");
+        assert!(compared > 0, "the vectors file has rows");
+        assert!(messages >= 30 && deaths >= 8, "the vectors reach the steps: {messages} messages, {deaths} deaths");
     }
 
-    /// `0x006A4D20` (`inside`), the camera-clear path: the camera's out byte is 0 on entry, so the exe jumps past the
-    /// effect call (`je 0x6A4DBC`) and clears nothing further. The camera-out path is not in the spec (its effect call
-    /// reads the global `0x01175F30` and the script state), so the test is named for the part compared.
+    /// `0x006A4D20` (`inside`), both paths. With the camera's out byte 0 the exe jumps past the effect call
+    /// (`je 0x6A4DBC`); with it set the exe resets the script's Lua stack, pushes `false` and `0.0` and calls `0x5A0CC0`
+    /// (module `0xA8395434`, name `0xBB55DC`, two arguments), which the spec replaces by a recorder (its words are in
+    /// the player block at `+0x390..+0x39C`). The test compares the port's act with what the exe left on the Lua stack
+    /// and in the recorder, and every block whole. The callback at `+0x380` is kept 0 by the spec, so `report_edges`
+    /// is compared only in its early return.
     #[test]
-    fn fn_006a4d20_inside_camera_clear() {
+    fn fn_006a4d20_inside_both_paths() {
         let v = load(include_str!("../tests/fn_vectors/006a4d20.vec"), "0x006a4d20");
-        let mut compared = 0;
-        for c in v.cases.iter().filter(|c| c.end == End::Returned) {
+        let (mut compared, mut effects) = (0, 0);
+        for c in v.cases.iter() {
+            assert_eq!(c.end, End::Returned, "every row returns, case {}", c.index);
             compared += 1;
-            let (player_in, cam_in) = (&c.inputs[0], &c.inputs[1]);
+            // The inputs in the spec's order: player, cam, script, the global's word, L, ci, stk.
+            let (player_in, cam_in, l_in, stk_in) = (&c.inputs[0], &c.inputs[1], &c.inputs[4], &c.inputs[6]);
+            assert_eq!((player_in.len(), cam_in.len(), l_in.len(), stk_in.len()), (0x3C0, 0x500, 0x30, 0x110), "the spec's blocks");
             let mut p = PlayerObject {
                 mode: PlayerMode(player_in[102]),
                 boundary_time: f32::from_bits(word_at(player_in, 104)),
@@ -598,8 +639,35 @@ mod fn_vectors {
             let mut callbacks = CallbackRegistry::default();
             let mut acts = Vec::new();
             inside(&mut p, &mut callbacks, &mut acts);
-            let (player_out, cam_out) = (&c.outputs[0], &c.outputs[1]);
-            assert!(acts.is_empty(), "the camera was not out, so no effect, case {}", c.index);
+            let (player_out, cam_out, l_out, stk_out) = (&c.outputs[0], &c.outputs[1], &c.outputs[2], &c.outputs[3]);
+            // The exe's effect call: the recorder's called flag, its registers and argument count.
+            let called = word_at(player_out, 0x39C) == 1;
+            assert_eq!(called, cam_in[1269] != 0, "the exe calls the effect exactly when the camera was out, case {}", c.index);
+            let mut expected_l = l_in.clone();
+            let mut expected_stk = stk_in.clone();
+            let mut expected_calls = [0u32; 4];
+            if called {
+                effects += 1;
+                assert_eq!(acts.len(), 1, "one effect act, case {}", c.index);
+                let BoundaryAct::Effect { out, opacity } = acts[0] else { panic!("an Effect act, case {}", c.index) };
+                // The module hash, the name pointer and the two arguments (`0x6A4D44..0x6A4DB7`), then the Lua stack the
+                // call found: the stack reset to its base and the two values pushed (a boolean, a number).
+                expected_calls = [0xA839_5434, 0x00BB_55DC, 2, 1];
+                assert_eq!(word_at(stk_out, 0), u32::from(out), "the boolean pushed, case {}", c.index);
+                assert_eq!(word_at(stk_out, 4), 1, "its tag LUA_TBOOLEAN, case {}", c.index);
+                assert_eq!(word_at(stk_out, 8), opacity.to_bits(), "the number pushed, case {}", c.index);
+                assert_eq!(word_at(stk_out, 12), 3, "its tag LUA_TNUMBER, case {}", c.index);
+                expected_stk[0..4].copy_from_slice(&u32::from(out).to_le_bytes());
+                expected_stk[4..8].copy_from_slice(&1u32.to_le_bytes());
+                expected_stk[8..12].copy_from_slice(&opacity.to_bits().to_le_bytes());
+                expected_stk[12..16].copy_from_slice(&3u32.to_le_bytes());
+                // top = base + 2 values.
+                expected_l[8..12].copy_from_slice(&(word_at(l_in, 12) + 16).to_le_bytes());
+            } else {
+                assert!(acts.is_empty(), "the camera was not out, so no effect, case {}", c.index);
+            }
+            assert_eq!(l_out, &expected_l, "the whole lua_State block, case {}", c.index);
+            assert_eq!(stk_out, &expected_stk, "the whole Lua stack, case {}", c.index);
             assert_eq!(p.mode.0, player_out[102], "the mode, case {}", c.index);
             assert_eq!(p.boundary_time.to_bits(), word_at(player_out, 104), "the timer, case {}", c.index);
             assert_eq!(p.boundary_out, player_out[101] != 0, "boundary_out, case {}", c.index);
@@ -612,11 +680,15 @@ mod fn_vectors {
             expected_player[101] = u8::from(p.boundary_out);
             expected_player[102] = p.mode.0;
             expected_player[104..108].copy_from_slice(&p.boundary_time.to_bits().to_le_bytes());
+            for (i, w) in expected_calls.iter().enumerate() {
+                expected_player[0x390 + 4 * i..0x394 + 4 * i].copy_from_slice(&w.to_le_bytes());
+            }
             assert_eq!(player_out, &expected_player, "the whole player block, case {}", c.index);
             let mut expected_cam = cam_in.clone();
             expected_cam[1269] = u8::from(p.boundary.out_of_bounds);
             assert_eq!(cam_out, &expected_cam, "the whole camera block, case {}", c.index);
         }
-        assert!(compared > 0, "the vectors file has returned rows");
+        assert!(compared > 0, "the vectors file has rows");
+        assert!(effects >= 20 && effects + 20 <= compared, "both paths are reached: {effects} of {compared} rows call the effect");
     }
 }
