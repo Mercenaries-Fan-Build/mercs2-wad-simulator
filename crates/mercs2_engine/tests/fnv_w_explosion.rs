@@ -204,6 +204,8 @@ fn fn_0040b610_box_distance() {
         // the float sum, whose significand is that of the double (the low 11 bits of the 64 are zero) on every finite row.
         if f32::from_bits(exe).is_finite() {
             let root = f64::from(box_distance_squared(point, &model, &bx)).sqrt();
+            let mant = u64::from_le_bytes(c.outputs[0][0..8].try_into().expect("eight bytes"));
+            assert_eq!(mant & 0x7FF, 0, "case {}: st0 is rounded to 53 bits", c.index);
             assert_eq!(support::st0_as_f64(&c.outputs[0]).to_bits(), root.to_bits(), "case {}: st0", c.index);
         }
         assert!(same_with_invalid_nan(exe, port), "case {}: exe 0x{exe:08X}, port 0x{port:08X}", c.index);
