@@ -1,0 +1,92 @@
+name: source music, per-frame update of the queued sources with GetTransform answering true, 0x600790 (FUN_00600790; run by 0x600240 once a frame)
+function: 0x00600790
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+thread:
+  tls_array: {0: block}
+# Same inputs as 00600790.yaml, plus the entity tables GetTransform (0x665AF0) reads, mapped so the real function answers true:
+#   0x665AF0 -> 0x6496B0 -> 0x648D80 look the handle up in the open-addressing table at 0x00DF9C90+0x34 (= 0x00DF9CC4):
+#     [+0x0] non-zero, [+0x8] = size 8, [+0xC] = multiplier 1, [+0x10] = the key array, [+0x14] = the bucket array. The slot is
+#     (handle * 1) % 8; the bucket word is the entity reference r (or -1, empty), and key[r] must equal the handle. The same word
+#     0x00DF9CD8 (= table +0x14) is read again by 0x665B06 as the bucket array: EDX = r.
+#   0x665B0F..0x665B33: the record is [0x00DF9D00][r >> 8] + (r & 0xFF) * 0x38 (the image holds mask+1 0x100, stride 0x38, shift 8
+#     at 0x00DF9CB0 / 0x00DF9CB4 / 0x00DF9CB6); its floats +0, +4, +8 are the position copied to the caller's buffer.
+# Handles 1, 2, 3 map to r = 0, 1, 2 (slots 1, 2, 3 of the table); a handle of 0 is skipped by 0x600790 and anything else (4)
+#   is not in the table, so the lookup misses and GetTransform falls to 0x005857E0 (its second table is empty in the image).
+# The queue here holds three entries (handles h0..h2, 0 to 3, the rest zero), each with a radius (0 to 100) and a playlist hash (1 to 3);
+#   the listener and the three records are within +-50 of the origin. The playlist at slot 3 (block + 0x134) has hash 1 to 3.
+#   The active entry word +0x80 is entry 0's address (0x0118D350) or, in the explicit rows, 0.
+args:
+  - {name: blockp, kind: int, min: 0x0118D350, max: 0x0118D350, default: 0x0118D350, edges: none}
+  - {name: dt, kind: f32, min: 0, max: 2}
+  - {name: region, kind: int, min: 0x01190000, max: 0x01190000, default: 0x01190000, edges: none}
+  - {name: block, kind: global, address: 0x0118D350, size: 0x544, fields: [
+      {name: h0, offset: 0x00, kind: int, min: 0, max: 3}, {name: pl0, offset: 0x04, kind: int, min: 1, max: 3}, {name: rad0, offset: 0x08, kind: f32, min: 0, max: 100},
+      {name: h1, offset: 0x10, kind: int, min: 0, max: 3}, {name: pl1, offset: 0x14, kind: int, min: 1, max: 3}, {name: rad1, offset: 0x18, kind: f32, min: 0, max: 100},
+      {name: h2, offset: 0x20, kind: int, min: 0, max: 3}, {name: pl2, offset: 0x24, kind: int, min: 1, max: 3}, {name: rad2, offset: 0x28, kind: f32, min: 0, max: 100},
+      {name: entry, offset: 0x80, kind: int, min: 0x0118D350, max: 0x0118D350, default: 0x0118D350, edges: none},
+      {name: listener, offset: 0x84, kind: int, min: -1, max: -1, default: -1, edges: none},
+      {name: srcstate, offset: 0x88, kind: int, min: 1, max: 3, default: 1, edges: bounded},
+      {name: es0, offset: 0x8C, kind: int, min: 0, max: 3}, {name: es1, offset: 0x90, kind: int, min: 0, max: 3},
+      {name: es2, offset: 0x94, kind: int, min: 0, max: 3}, {name: es3, offset: 0x98, kind: int, min: 0, max: 3},
+      {name: resume, offset: 0x9C, kind: int, min: 0, max: 3}, {name: escount, offset: 0xA0, kind: u8, min: 0, max: 4},
+      {name: ph3, offset: 0x134, kind: int, min: 1, max: 3},
+      {name: c0, offset: 0x138, kind: int, min: 1, max: 6}, {name: c1, offset: 0x13C, kind: int, min: 1, max: 6},
+      {name: c2, offset: 0x140, kind: int, min: 1, max: 6}, {name: c3, offset: 0x144, kind: int, min: 1, max: 6},
+      {name: c4, offset: 0x148, kind: int, min: 1, max: 6}, {name: c5, offset: 0x14C, kind: int, min: 1, max: 6},
+      {name: c6, offset: 0x150, kind: int, min: 1, max: 6}, {name: c7, offset: 0x154, kind: int, min: 1, max: 6},
+      {name: pcount, offset: 0x158, kind: int, min: 1, max: 8, default: 4}, {name: pdelay, offset: 0x15C, kind: f32, min: 0, max: 3},
+      {name: pcur, offset: 0x160, kind: int, min: 100, max: 100, default: 100, edges: none},
+      {name: playing, offset: 0x524, kind: int, min: 0x0118D484, max: 0x0118D484, default: 0x0118D484, edges: none}, {name: key, offset: 0x528, kind: int},
+      {name: cue, offset: 0x52C, kind: int, min: 0, max: 3, edges: bounded}, {name: sent, offset: 0x530, kind: u8, min: 0, max: 1},
+      {name: ptime, offset: 0x534, kind: f32, min: 0, max: 3}, {name: rtime, offset: 0x538, kind: f32, min: 0, max: 2},
+      {name: last, offset: 0x53C, kind: int, min: 1, max: 3}, {name: inrange, offset: 0x540, kind: u8, min: 0, max: 1}]}
+  - {name: reg, kind: global, address: 0x0119115C, size: 0x28, fields: [
+      {name: requested, offset: 0x00, kind: int}, {name: pending, offset: 0x07, kind: u8, min: 0, max: 1},
+      {name: statep, offset: 0x08, kind: int, min: 0x01192000, max: 0x01192000, default: 0x01192000, edges: none},
+      {name: held, offset: 0x24, kind: int, min: 0, max: 1, edges: bounded}]}
+  - {name: state, kind: global, address: 0x01192000, size: 4, fields: [{name: hash, offset: 0, kind: int, min: 1, max: 3}]}
+  - {name: camp, kind: global, address: 0x01175FAC, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x01193000, max: 0x01193000, default: 0x01193000, edges: none}]}
+  - {name: camcount, kind: global, address: 0x0119311C, size: 4, fields: [{name: count, offset: 0, kind: int, min: 1, max: 1, default: 1, edges: none}]}
+  - {name: campos, kind: global, address: 0x0119309C, size: 12, fields: [
+      {name: x, offset: 0, kind: f32, min: -50, max: 50}, {name: y, offset: 4, kind: f32, min: -50, max: 50}, {name: z, offset: 8, kind: f32, min: -50, max: 50}]}
+  - {name: rng, kind: global, address: 0x00DFCBAC, size: 4, fields: [{name: state, offset: 0, kind: int}]}
+  - {name: tbl, kind: global, address: 0x00DF9CC4, size: 0x18, fields: [
+      {name: n, offset: 0x00, kind: int, min: 1, max: 1, default: 1, edges: none}, {name: size, offset: 0x08, kind: int, min: 8, max: 8, default: 8, edges: none},
+      {name: mult, offset: 0x0C, kind: int, min: 1, max: 1, default: 1, edges: none},
+      {name: keys, offset: 0x10, kind: int, min: 0x01194100, max: 0x01194100, default: 0x01194100, edges: none},
+      {name: bkt, offset: 0x14, kind: int, min: 0x01194200, max: 0x01194200, default: 0x01194200, edges: none}]}
+  - {name: blkp, kind: global, address: 0x00DF9D00, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x01194400, max: 0x01194400, default: 0x01194400, edges: none}]}
+  - {name: keys, kind: global, address: 0x01194100, size: 12, fields: [
+      {name: k0, offset: 0, kind: int, min: 1, max: 1, default: 1, edges: none}, {name: k1, offset: 4, kind: int, min: 2, max: 2, default: 2, edges: none},
+      {name: k2, offset: 8, kind: int, min: 3, max: 3, default: 3, edges: none}]}
+  - {name: bkt, kind: global, address: 0x01194200, size: 0x20, fields: [
+      {name: b0, offset: 0x00, kind: int, min: -1, max: -1, default: -1, edges: none}, {name: b1, offset: 0x04, kind: int, min: 0, max: 0, default: 0, edges: none},
+      {name: b2, offset: 0x08, kind: int, min: 1, max: 1, default: 1, edges: none}, {name: b3, offset: 0x0C, kind: int, min: 2, max: 2, default: 2, edges: none},
+      {name: b4, offset: 0x10, kind: int, min: -1, max: -1, default: -1, edges: none}, {name: b5, offset: 0x14, kind: int, min: -1, max: -1, default: -1, edges: none},
+      {name: b6, offset: 0x18, kind: int, min: -1, max: -1, default: -1, edges: none}, {name: b7, offset: 0x1C, kind: int, min: -1, max: -1, default: -1, edges: none}]}
+  - {name: blks, kind: global, address: 0x01194400, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x01194500, max: 0x01194500, default: 0x01194500, edges: none}]}
+  - {name: recs, kind: global, address: 0x01194500, size: 0xA8, fields: [
+      {name: x0, offset: 0x00, kind: f32, min: -50, max: 50}, {name: y0, offset: 0x04, kind: f32, min: -50, max: 50}, {name: z0, offset: 0x08, kind: f32, min: -50, max: 50},
+      {name: x1, offset: 0x38, kind: f32, min: -50, max: 50}, {name: y1, offset: 0x3C, kind: f32, min: -50, max: 50}, {name: z1, offset: 0x40, kind: f32, min: -50, max: 50},
+      {name: x2, offset: 0x70, kind: f32, min: -50, max: 50}, {name: y2, offset: 0x74, kind: f32, min: -50, max: 50}, {name: z2, offset: 0x78, kind: f32, min: -50, max: 50}]}
+capture: ["mem:0x0118D350:1348", "mem:0x0119115C:8", "mem:0x00DFCBAC:4", "mem:0x0122CEF8:4", "mem:0x0122CF20:28"]
+# Explicit rows (entry and playing as stated, otherwise the defaults). Region state (state.hash 1..3, srcstate 1..3, escount/es* choose
+#   whether the state is a known entry state): the entering rows need the in-range byte stood for 1.5 s (rtime 1.5, inrange 1 with an
+#   entry in range, so the byte does not change and the timer stays), a known or source state, and a playlist of that hash (ph3 = pl0).
+cases:
+  - {}
+  - {block: {entry: 0, playing: 0, h0: 1, h1: 0, h2: 0, pl0: 2, ph3: 2, rad0: 100, srcstate: 1, escount: 1, es0: 2, resume: 0, rtime: 1.5, inrange: 1, cue: 0, sent: 0, last: 2}, state: {hash: 2}, reg: {held: 0}, dt: 0.1}
+  - {block: {entry: 0, playing: 0, h0: 1, h1: 0, h2: 0, pl0: 2, ph3: 2, rad0: 100, srcstate: 2, escount: 0, rtime: 1.5, inrange: 1, cue: 0, sent: 0, last: 2}, state: {hash: 2}, reg: {held: 0}, dt: 0.1}
+  - {block: {entry: 0, playing: 0, h0: 1, h1: 0, h2: 0, pl0: 1, ph3: 2, rad0: 100, srcstate: 1, escount: 1, es0: 2, rtime: 1.5, inrange: 1, cue: 0, sent: 0, last: 2}, state: {hash: 2}, reg: {held: 0}, dt: 0.1}
+  - {block: {entry: 0, playing: 0, h0: 1, h1: 0, h2: 0, pl0: 2, ph3: 2, rad0: 100, srcstate: 1, escount: 1, es0: 3, rtime: 1.5, inrange: 1, cue: 0, sent: 0, last: 2}, state: {hash: 2}, reg: {held: 0}, dt: 0.1}
+  - {block: {entry: 0, playing: 0, h0: 1, h1: 0, h2: 0, pl0: 2, ph3: 2, rad0: 100, srcstate: 1, escount: 1, es0: 2, rtime: 0.5, inrange: 0, cue: 0, sent: 0, last: 2}, state: {hash: 2}, reg: {held: 0}, dt: 0.1}
+  - {block: {entry: 0, playing: 0, h0: 1, h1: 2, h2: 3, pl0: 3, pl1: 2, pl2: 2, ph3: 2, rad0: 5, rad1: 100, rad2: 100, srcstate: 1, escount: 2, es0: 3, es1: 2, rtime: 1.5, inrange: 1, cue: 0, sent: 0, last: 2}, state: {hash: 2}, reg: {held: 0}, dt: 0.1}
+  - {block: {entry: 0x0118D350, playing: 0x0118D484, h0: 1, h1: 0, h2: 0, rad0: 0, srcstate: 2, rtime: 1.5, inrange: 1, cue: 0, sent: 0, last: 2}, state: {hash: 2}, reg: {held: 0}, dt: 0.1}
+  - {block: {entry: 0x0118D350, playing: 0x0118D484, h0: 1, h1: 0, h2: 0, rad0: 0, srcstate: 2, resume: 3, rtime: 1.5, inrange: 0, cue: 1, sent: 0, last: 2}, state: {hash: 2}, reg: {held: 1}, dt: 0.1}
+  - {block: {entry: 0x0118D350, playing: 0x0118D484, h0: 1, h1: 0, h2: 0, rad0: 0, srcstate: 2, resume: 3, rtime: 1.5, inrange: 0, cue: 1, sent: 0, last: 2}, state: {hash: 1}, reg: {held: 0}, dt: 0.1}
+  - {block: {entry: 0x0118D350, playing: 0x0118D484, h0: 1, h1: 0, h2: 0, rad0: 100, srcstate: 2, rtime: 1.5, inrange: 1, cue: 0, sent: 0, last: 2}, state: {hash: 2}, reg: {held: 0}, dt: 0.1}
+  - {block: {entry: 0, playing: 0, h0: 1, h1: 0, h2: 0, rad0: 100, rtime: 1.0, inrange: 0, cue: 0, last: 1}, state: {hash: 1}, dt: 0.6}
+generate: {seed: 6264161, count: 90, edges: false}
