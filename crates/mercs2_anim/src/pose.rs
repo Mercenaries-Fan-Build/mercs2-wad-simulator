@@ -574,6 +574,34 @@ pub(crate) fn qs_set_mul(p: &BonePose, l: &BonePose) -> BonePose {
     }
 }
 
+/// `[0xBF65E0]`, the transform `0x87ADC0` hands `0x87ABC0` as the parent of every root: no translation, the identity
+/// rotation, and a scale whose fourth lane is 0.
+const ROOT_PARENT: BonePose = BonePose { translation: [0.0; 4], rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0, 1.0, 1.0, 0.0] };
+
+/// `0x87ABC0(count, parents, world, local, out)`: the model-space records of a whole skeleton from its local records.
+/// For each bone in order, `parent * local` as [`qs_set_mul`] composes it, the parent being `world` for a bone whose
+/// parent index is -1 and otherwise the record `out` already holds at that index (a parent that has not been composed
+/// yet gives what `out` held before the call). The count is `parents`'; an index the exe would read beside an array is
+/// an error.
+pub fn local_to_model(parents: &[i16], world: &BonePose, local: &[BonePose], out: &mut [BonePose]) -> Result<(), String> {
+    for (b, &p) in parents.iter().enumerate() {
+        let parent = if p == -1 {
+            *world
+        } else {
+            *usize::try_from(p).ok().and_then(|p| out.get(p)).ok_or_else(|| format!("0x87ABC0: bone {b} has the parent {p}, of {} records", out.len()))?
+        };
+        let l = *local.get(b).ok_or_else(|| format!("0x87ABC0: local record {b} of {}", local.len()))?;
+        let slot = out.get_mut(b).ok_or_else(|| format!("0x87ABC0: model record {b} of {}", parents.len()))?;
+        *slot = qs_set_mul(&parent, &l);
+    }
+    Ok(())
+}
+
+/// `0x87ADC0(count, parents, local, out)`: [`local_to_model`] with the roots under [`ROOT_PARENT`] (`[0xBF65E0]`).
+pub fn local_to_model_at_origin(parents: &[i16], local: &[BonePose], out: &mut [BonePose]) -> Result<(), String> {
+    local_to_model(parents, &ROOT_PARENT, local, out)
+}
+
 /// The transform inverse both `0x879E60` (`0x879F59..0x87A11E`) and `0x9EFD00` (`0x9EFD10..0x9EFEFE`) inline:
 /// translation `-rotate_inverse(q, t)`, rotation `conj(q)`, scale `1 / s` per lane (`fld1; fdivr`) with a zero fourth
 /// lane.
