@@ -206,19 +206,42 @@ fn read_imports(image: &mercs2_exemap::image::Image) -> (Named, Named) {
     (out, slots)
 }
 
-/// The first guest write to a page keeps the page, so the case can be undone.
+/// The first write to a page in a case keeps the page, so the case can be undone (guest writes come here from the write hooks
+/// over every page that outlives a case; a model's writes go through [`fn_services::keep_pages`] too).
 fn track_dirty(uc: &mut Unicorn<State>, address: u64, size: usize) {
-    let first = address & !(PAGE - 1);
-    let last = (address + size as u64 - 1) & !(PAGE - 1);
-    let mut page = first;
-    while page <= last {
-        if !uc.get_data().dirty.contains_key(&page) {
-            if let Ok(original) = uc.mem_read_as_vec(page, PAGE as usize) {
-                uc.get_data_mut().dirty.insert(page, original);
-            }
+    fn_services::keep_pages(uc, address, size);
+}
+
+/// A hook that ends the case, named, on any data read or write that overlaps `[begin, begin+len)`: code the harness placed
+/// (a stub page, or the bytes of a stub that replaces the exe's own) is not memory the function may look at or change. A write
+/// keeps the page first, so the stub is whole again for the next case.
+fn guard_data(emu: &mut Unicorn<'static, State>, begin: u64, len: u64, what: &'static str) -> Result<UcHookId, String> {
+    let end = begin + len;
+    let from = if len < PAGE { begin.saturating_sub(15) } else { begin };
+    emu.add_mem_hook(HookType::MEM_READ | HookType::MEM_WRITE, from, end - 1, move |uc, kind, address, size, _| {
+        if address + size as u64 <= begin || address >= end || uc.get_data().stop.is_some() {
+            return true;
         }
-        page += PAGE;
-    }
+        let write = kind == MemType::WRITE;
+        if write {
+            track_dirty(uc, address, size);
+        }
+        let eip = uc.reg_read(RegisterX86::EIP).unwrap_or(0);
+        let text = format!("data {} of {size}B at 0x{address:08X}, by 0x{eip:08X}: {}: {what}; only execution at a stub's registered address is admitted", if write { "write" } else { "read" }, insn_text(uc, eip));
+        uc.get_data_mut().stop = Some(Stop::Fault(text));
+        let _ = uc.emu_stop();
+        true
+    })
+    .map_err(fail("guard stub bytes"))
+}
+
+/// A write hook that keeps pages, over `[begin, end]`.
+fn guard_range(emu: &mut Unicorn<'static, State>, begin: u64, end: u64, what: &'static str) -> Result<UcHookId, String> {
+    emu.add_mem_hook(HookType::MEM_WRITE, begin, end, |uc, _kind, address, size, _| {
+        track_dirty(uc, address, size);
+        true
+    })
+    .map_err(fail(what))
 }
 
 /// What one case sets up.
@@ -241,6 +264,8 @@ pub struct Setup {
     pub xmm: Vec<(usize, [u8; 16])>,
     /// MXCSR at entry.
     pub mxcsr: u32,
+    /// Thread-block words the spec names by buffer, resolved to this case's addresses: `(table, index, value)`.
+    pub thread_words: Vec<(fn_services::ThreadTable, u32, u32)>,
 }
 
 /// How a run stopped.
@@ -267,6 +292,8 @@ pub struct Run {
     pub via: Vec<String>,
     /// Where the emulator differs from a processor in this case.
     pub marks: Vec<Mark>,
+    /// The calls the recording stubs received, in call order.
+    pub calls: Vec<fn_services::Call>,
 }
 
 /// The instructions a traced machine executed, and which instruction followed which.
@@ -292,6 +319,9 @@ struct State {
 }
 
 impl SvcHost for State {
+    fn dirty(&mut self) -> &mut BTreeMap<u64, Vec<u8>> {
+        &mut self.dirty
+    }
     fn svc(&mut self) -> &mut Option<Box<Active>> {
         &mut self.svc
     }
@@ -416,6 +446,16 @@ impl Machine {
         self.slots.iter().zip(self.base_imports.iter()).map(|((slot, n), (v, _))| (*slot, *v, n.clone())).collect()
     }
 
+    /// `n` bytes of the exe's image at `addr` as the machine holds them (none when they are not all inside the image). Read
+    /// before a spec's services are configured: configuring puts stubs over the image's code.
+    pub fn image_bytes(&self, addr: u32, n: usize) -> Option<Vec<u8>> {
+        let (begin, end) = self.emu.get_data().image_span;
+        if addr < begin || addr as u64 + n as u64 > end as u64 {
+            return None;
+        }
+        self.emu.mem_read_as_vec(addr as u64, n).ok()
+    }
+
     /// The SecuROM section `[begin, end)` of the image, when it has one.
     pub fn securom(&self) -> Option<(u32, u32)> {
         self.securom
@@ -516,12 +556,12 @@ impl Machine {
                 self.map_range(*va as u64, bytes.len() as u64)?;
                 self.emu.mem_write(*va as u64, bytes).map_err(fail("load a library"))?;
             }
-            let (b, e) = (lib.base as u64, lib.base as u64 + lib.size as u64 - 1);
-            let id = self.emu.add_mem_hook(HookType::MEM_WRITE, b, e, |uc, _k, address, size, _| {
-                track_dirty(uc, address, size);
-                true
-            });
-            self.hooks.push(id.map_err(fail("hook library writes"))?);
+            // every page the module holds, not only `base..base+size`: a write anywhere on a mapped page is undone with the case
+            for (va, bytes) in &lib.runs {
+                let end = *va as u64 + (bytes.len() as u64).next_multiple_of(PAGE) - 1;
+                let id = guard_range(&mut self.emu, *va as u64, end, "hook library writes")?;
+                self.hooks.push(id);
+            }
             s.active.lib_ranges.push((lib.base, lib.base + lib.size));
             for (va, name) in &lib.entries {
                 s.active.lib_entries.insert(*va, name.clone());
@@ -536,6 +576,26 @@ impl Machine {
         self.emu.get_data_mut().extra_imports.extend(s.extra_imports.iter().cloned());
         if s.replace_imports {
             self.emu.get_data_mut().imports.clear();
+        }
+        // ranges of the dump at their original addresses: pages the harness or a library already holds are never shared
+        for m in &s.dump_maps {
+            for (va, bytes) in &m.runs {
+                let mut page = *va as u64;
+                while page < *va as u64 + bytes.len() as u64 {
+                    if self.is_mapped(page) {
+                        return Err(format!("dump range {}: page 0x{page:08X} is already mapped (the image, a library or the harness)", m.name));
+                    }
+                    page += PAGE;
+                }
+                self.emu.mem_map(*va as u64, (bytes.len() as u64).next_multiple_of(PAGE), Prot::ALL).map_err(fail("map a dump range"))?;
+                self.mapped.push((*va as u64, (bytes.len() as u64).next_multiple_of(PAGE)));
+                self.emu.mem_write(*va as u64, bytes).map_err(fail("load a dump range"))?;
+                // the whole mapped extent, not the declared `[address, address+size)`: the pages are mapped whole, and a write
+                // anywhere on one is undone with the case
+                let end = *va as u64 + (bytes.len() as u64).next_multiple_of(PAGE) - 1;
+                let id = guard_range(&mut self.emu, *va as u64, end, "hook dump range writes")?;
+                self.hooks.push(id);
+            }
         }
         // the thread block, its segment and the GDT behind it
         if s.active.has_thread {
@@ -554,6 +614,8 @@ impl Machine {
             gdt[21] = 0x93;
             gdt[22] = 0xCF;
             self.emu.mem_write(fn_services::GDT_BASE as u64, &gdt).map_err(fail("write the GDT"))?;
+            let id = guard_range(&mut self.emu, fn_services::GDT_BASE as u64, fn_services::GDT_BASE as u64 + PAGE - 1, "hook GDT writes")?;
+            self.hooks.push(id);
             let mut mmr = vec![0u8; 24];
             mmr[8..16].copy_from_slice(&(fn_services::GDT_BASE as u64).to_le_bytes());
             mmr[16..20].copy_from_slice(&23u32.to_le_bytes());
@@ -612,19 +674,39 @@ impl Machine {
             }
             if self.is_mapped(va as u64) && !stub_pages.contains(&first) {
                 self.write_undoable(va as u64, &code)?;
+                // the bytes the stub replaces are not the exe's: a data access to them ends the case
+                let id = guard_data(&mut self.emu, va as u64, code.len() as u64, "the bytes a stub replaces in mapped memory")?;
+                self.hooks.push(id);
             } else {
                 self.emu.mem_write(va as u64, &code).map_err(fail("write a stub"))?;
             }
             let id = match kind {
                 fn_services::StubKind::Model => self.emu.add_code_hook(va as u64, va as u64, |uc, address, _| fn_services::run_model(uc, address as u32)),
                 fn_services::StubKind::Alloc => self.emu.add_code_hook(va as u64, va as u64, |uc, address, _| fn_services::run_alloc(uc, address as u32)),
+                fn_services::StubKind::Recorder => {
+                    if code.len() > 1 {
+                        // execution enters a stub only at its own address: the bytes after it are not code to run
+                        let inner = self.emu.add_code_hook(va as u64 + 1, va as u64 + code.len() as u64 - 1, |uc, address, _| {
+                            if uc.get_data().stop.is_none() {
+                                uc.get_data_mut().stop = Some(Stop::Fault(format!("execution entered 0x{address:08X}, inside a recording stub, at an address that is not the stub's own")));
+                                let _ = uc.emu_stop();
+                            }
+                        });
+                        self.hooks.push(inner.map_err(fail("guard a recording stub"))?);
+                    }
+                    self.emu.add_code_hook(va as u64, va as u64, |uc, address, _| fn_services::run_recorder(uc, address as u32))
+                }
             };
             self.hooks.push(id.map_err(fail("hook a stub"))?);
         }
         for page in stub_pages {
+            // only execution at a registered stub address is admitted: the page is filled with `int3`, so a data read would
+            // return 0xCCCCCCCC as if the exe held it, and a data write would change the stub
+            let id = guard_data(&mut self.emu, page, PAGE, "a stub page: code the harness placed, not memory of the exe")?;
+            self.hooks.push(id);
             let id = self.emu.add_code_hook(page, page + PAGE - 1, |uc, address, _| {
                 let at = address as u32;
-                let registered = uc.get_data().svc.as_ref().is_some_and(|a| a.models.contains_key(&at) || a.entries.contains_key(&at));
+                let registered = uc.get_data().svc.as_ref().is_some_and(|a| a.models.contains_key(&at) || a.entries.contains_key(&at) || a.recorders.contains_key(&at));
                 if registered || uc.get_data().stop.is_some() {
                     return;
                 }
@@ -758,7 +840,15 @@ impl Machine {
             let mut teb = vec![0u8; 0x3000];
             if let Some(a) = emu.get_data_mut().svc.as_mut() {
                 a.begin_case();
+                spans.extend(a.map_spans.iter().copied());
                 a.spans = spans;
+                for (table, index, value) in &case.thread_words {
+                    if *table == fn_services::ThreadTable::Fls {
+                        if let Some(slot) = a.fls.get_mut(*index as usize) {
+                            *slot = *value;
+                        }
+                    }
+                }
                 if a.has_thread {
                     teb[0x18..0x1C].copy_from_slice(&fn_services::TEB_BASE.to_le_bytes());
                     teb[0x2C..0x30].copy_from_slice(&fn_services::TLS_ARRAY.to_le_bytes());
@@ -770,6 +860,16 @@ impl Machine {
                     }
                     for (i, v) in a.tls_array.iter().enumerate() {
                         teb[0x1000 + 4 * i..0x1004 + 4 * i].copy_from_slice(&v.to_le_bytes());
+                    }
+                    // the words the spec gave as buffer names: this case's buffer addresses
+                    for (table, index, value) in &case.thread_words {
+                        let at = match table {
+                            fn_services::ThreadTable::TlsSlot => 0xE10 + 4 * *index as usize,
+                            fn_services::ThreadTable::TlsArray => 0x1000 + 4 * *index as usize,
+                            fn_services::ThreadTable::Teb => *index as usize,
+                            fn_services::ThreadTable::Fls => continue,
+                        };
+                        teb[at..at + 4].copy_from_slice(&value.to_le_bytes());
                     }
                 }
                 let _ = &a;
@@ -828,10 +928,12 @@ impl Machine {
             memory,
             via: Vec::new(),
             marks: Vec::new(),
+            calls: Vec::new(),
         };
         let mut run = run;
         if let Some(a) = self.emu.get_data_mut().svc.as_mut() {
             run.via = a.via();
+            run.calls = a.calls.clone();
         }
         run.marks = std::mem::take(&mut self.emu.get_data_mut().marks);
         self.restore();
@@ -867,7 +969,21 @@ pub(crate) mod fixture {
     pub const ALLOC_CALL: u32 = 0x0040_1260;
     pub const ALLOC_FN: u32 = 0x0040_1300;
     pub const UNMODELLED_CALL: u32 = 0x0040_1320;
+    pub const STUB_CALL: u32 = 0x0040_1340;
+    pub const CALL_AUTO_STUB_INNER: u32 = 0x0040_1380;
+    pub const CALL_IMAGE_STUB_INNER: u32 = 0x0040_13A0;
+    pub const GROW_CALL: u32 = 0x0040_13C0;
+    pub const INC_AT: u32 = 0x0040_13E0;
+    pub const INTERLOCKED_CALL: u32 = 0x0040_1400;
+    pub const READ_STUB_PAGE: u32 = 0x0040_1420;
+    pub const WRITE_STUB_PAGE: u32 = 0x0040_1440;
+    pub const FRAME_STUB_CALL: u32 = 0x0040_1460;
+    pub const READ_IMAGE_STUB: u32 = 0x0040_1480;
+    pub const CALL_AUTO_STUB: u32 = 0x0040_14A0;
+    pub const STDCALL4: u32 = 0x0040_14C0;
     pub const GLOBAL: u32 = 0x0040_2000;
+    /// The address `InterlockedIncrement` has in the fixture's import table, on a page of its own.
+    pub const INTERLOCKED_AT: u32 = 0x7778_0000;
 
     pub fn image() -> MappedImage {
         let mut b = vec![0u8; 0x3000];
@@ -919,6 +1035,31 @@ pub(crate) mod fixture {
         put(ALLOC_FN, &[0x33, 0xC0, 0xC3]);
         // call [0x0040202C] (an import with no model, on the page of the models' stubs); ret
         put(UNMODELLED_CALL, &[0xFF, 0x15, 0x2C, 0x20, 0x40, 0x00, 0xC3]);
+        // f(obj): mov ecx,[esp+4]; mov edx,[ecx]; push 0x22; push ecx; call [edx+0x10]; ret   (a thiscall virtual call, callee pops 8)
+        put(STUB_CALL, &[0x8B, 0x4C, 0x24, 0x04, 0x8B, 0x11, 0x6A, 0x22, 0x51, 0xFF, 0x52, 0x10, 0xC3]);
+        // mov eax,0x0D200001 (one byte into the first auto stub); call eax; ret
+        put(CALL_AUTO_STUB_INNER, &[0xB8, 0x01, 0x00, 0x20, 0x0D, 0xFF, 0xD0, 0xC3]);
+        // mov eax,STDCALL4+1; call eax; ret
+        put(CALL_IMAGE_STUB_INNER, &[0xB8, 0xC1, 0x14, 0x40, 0x00, 0xFF, 0xD0, 0xC3]);
+        // stdcall f(a): mov eax,[esp+4]; ret 4
+        put(STDCALL4, &[0x8B, 0x44, 0x24, 0x04, 0xC2, 0x04, 0x00]);
+        // f(rec): mov eax,[esp+4]; push 4; push eax; call ALLOC_FN; add esp,8; ret
+        put(GROW_CALL, &[0x8B, 0x44, 0x24, 0x04, 0x6A, 0x04, 0x50, 0xE8, 0x34, 0xFF, 0xFF, 0xFF, 0x83, 0xC4, 0x08, 0xC3]);
+        // f(p): mov ecx,[esp+4]; inc dword [ecx]; mov eax,[ecx]; ret   (a guest write through a pointer)
+        put(INC_AT, &[0x8B, 0x4C, 0x24, 0x04, 0xFF, 0x01, 0x8B, 0x01, 0xC3]);
+        // f(p): push dword [esp+4]; call [0x00402030] (InterlockedIncrement); ret   (a write by a model; stdcall: the callee pops the argument)
+        put(INTERLOCKED_CALL, &[0xFF, 0x74, 0x24, 0x04, 0xFF, 0x15, 0x30, 0x20, 0x40, 0x00, 0xC3]);
+        // mov eax,[0x0D200804]; ret   (a data read of the page of the auto-placed stubs)
+        put(READ_STUB_PAGE, &[0xA1, 0x04, 0x08, 0x20, 0x0D, 0xC3]);
+        // mov dword [0x0D200000],0x90909090; ret   (a data write over the first auto-placed stub)
+        put(WRITE_STUB_PAGE, &[0xC7, 0x05, 0x00, 0x00, 0x20, 0x0D, 0x90, 0x90, 0x90, 0x90, 0xC3]);
+        // push ebp; mov ebp,esp; push 1; push 2; mov eax,0x0D200000; call eax; mov esp,ebp; pop ebp; ret   (a frame pointer hides what the callee popped)
+        put(FRAME_STUB_CALL, &[0x55, 0x89, 0xE5, 0x6A, 0x01, 0x6A, 0x02, 0xB8, 0x00, 0x00, 0x20, 0x0D, 0xFF, 0xD0, 0x89, 0xEC, 0x5D, 0xC3]);
+        // mov eax,[ALLOC_FN]; ret   (a data read of the bytes a stub placed in the image replaces)
+        put(READ_IMAGE_STUB, &[0xA1, 0x00, 0x13, 0x40, 0x00, 0xC3]);
+        // mov eax,0x0D200000; call eax; ret
+        put(CALL_AUTO_STUB, &[0xB8, 0x00, 0x00, 0x20, 0x0D, 0xFF, 0xD0, 0xC3]);
+        put(GLOBAL + 0x30, &INTERLOCKED_AT.to_le_bytes());
         put(GLOBAL + 0x2C, &0x7777_1040u32.to_le_bytes());
         put(GLOBAL, &0.1f32.to_le_bytes());
         put(GLOBAL + 0x10, &0x7777_0000u32.to_le_bytes());
@@ -932,6 +1073,7 @@ pub(crate) mod fixture {
             (GLOBAL + 0x24, 0x7777_1010, "KERNEL32.dll!TlsGetValue"),
             (GLOBAL + 0x28, 0x7777_1020, "MSVCR80.dll!memset"),
             (GLOBAL + 0x2C, 0x7777_1040, "KERNEL32.dll!GetCurrentProcess"),
+            (GLOBAL + 0x30, INTERLOCKED_AT, "KERNEL32.dll!InterlockedIncrement"),
         ] {
             image.imports.push((value, name.to_string()));
             image.slots.push((slot, name.to_string()));
@@ -952,6 +1094,7 @@ pub(crate) mod fixture {
             st0: None,
             xmm: Vec::new(),
             mxcsr: 0x1F80,
+            thread_words: Vec::new(),
         }
     }
 }
@@ -1083,6 +1226,111 @@ mod tests {
         let first = m.run(&setup(STALE, &[])).unwrap();
         let second = m.run(&setup(STALE, &[])).unwrap();
         assert_eq!((first.eax, second.eax), (0, 0));
+    }
+
+    /// A machine whose spec asks for `keys`, with a hand-built range of "the dump" at `0x1C9D2000` (its declared part is
+    /// `0x1C9D2020..+0x40`) and a hand-built library page at `0x6CD00000`; no dump file is needed.
+    fn machine_with_pages(keys: &str) -> Machine {
+        use crate::fn_services::{Ctx, ImageFacts, MapData, ServiceKeys};
+        let mut m = Machine::new(&image()).unwrap();
+        let keys: ServiceKeys = serde_norway::from_str(keys).unwrap();
+        let table = m.import_table();
+        let mut s = crate::fn_services::build(&keys, &ImageFacts { imports: &table, securom: None }, &Ctx { spec_dir: std::path::Path::new("."), dump: None }).unwrap().expect("services");
+        s.dump_maps.push(MapData { name: "world".into(), address: 0x1C9D_2020, size: 0x40, runs: vec![(0x1C9D_2000, vec![0x11; 0x1000])] });
+        s.active.map_spans.push((0x1C9D_2020, 0x1C9D_2060));
+        s.libs.push(std::rc::Rc::new(crate::fn_libs::LoadedLib {
+            name: "lib.dll".into(),
+            base: 0x6CD0_0000,
+            size: 0x2000,
+            runs: vec![(0x6CD0_0000, vec![0x22; 0x2000])],
+            missing_pages: 0,
+            sha256: String::new(),
+            source: String::new(),
+            entries: Vec::new(),
+            imports: Vec::new(),
+        }));
+        m.configure(Some(s)).unwrap();
+        m
+    }
+
+    /// Run the same case `n` times on one machine and give each run's `eax`.
+    fn same_case_twice(m: &mut Machine, entry: u32, arg: u32) -> Vec<u32> {
+        (0..2)
+            .map(|_| {
+                let r = m.run(&setup(entry, &[arg])).unwrap();
+                assert_eq!(r.stop, Stop::Returned, "{:?}", r.stop);
+                r.eax
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_guest_write_in_the_declared_part_of_a_dump_range_is_undone_for_the_next_case() {
+        let mut m = machine_with_pages("thread: {}\n");
+        assert_eq!(same_case_twice(&mut m, INC_AT, 0x1C9D_2040), [0x1111_1112; 2]);
+    }
+
+    #[test]
+    fn a_guest_write_on_a_mapped_page_outside_the_declared_part_of_a_dump_range_is_undone_for_the_next_case() {
+        let mut m = machine_with_pages("thread: {}\n");
+        assert_eq!(same_case_twice(&mut m, INC_AT, 0x1C9D_2800), [0x1111_1112; 2], "after the declared range");
+        assert_eq!(same_case_twice(&mut m, INC_AT, 0x1C9D_2010), [0x1111_1112; 2], "before the declared range");
+    }
+
+    #[test]
+    fn a_guest_write_to_a_library_page_is_undone_for_the_next_case() {
+        let mut m = machine_with_pages("thread: {}\n");
+        assert_eq!(same_case_twice(&mut m, INC_AT, 0x6CD0_0100), [0x2222_2223; 2]);
+    }
+
+    #[test]
+    fn a_models_write_to_a_dump_range_is_undone_for_the_next_case() {
+        let mut m = machine_with_pages("imports: [InterlockedIncrement]\n");
+        assert_eq!(same_case_twice(&mut m, INTERLOCKED_CALL, 0x1C9D_2040), [0x1111_1112; 2]);
+        // a model reads and writes only the declared range: outside it the case ends, named, and the page is not touched
+        let r = m.run(&setup(INTERLOCKED_CALL, &[0x1C9D_2800])).unwrap();
+        assert!(matches!(&r.stop, Stop::Fault(t) if t.contains("outside the argument buffers")), "{:?}", r.stop);
+        assert_eq!(same_case_twice(&mut m, INC_AT, 0x1C9D_2800), [0x1111_1112; 2]);
+    }
+
+    #[test]
+    fn a_models_write_to_a_library_page_is_undone_for_the_next_case() {
+        let mut m = machine_with_pages("imports: [InterlockedIncrement]\n");
+        assert_eq!(same_case_twice(&mut m, INTERLOCKED_CALL, 0x6CD0_0100), [0x2222_2223; 2]);
+    }
+
+    #[test]
+    fn a_models_write_to_the_cases_buffer_and_a_poke_do_not_survive_either() {
+        let mut m = machine_with_pages("imports: [InterlockedIncrement]\n");
+        let mut s = setup(INTERLOCKED_CALL, &[POOL_BASE]);
+        s.buffers.push((POOL_BASE, vec![5, 0, 0, 0]));
+        let first = m.run(&s).unwrap();
+        let second = m.run(&s).unwrap();
+        assert_eq!((first.eax, second.eax), (6, 6));
+    }
+
+    #[test]
+    fn a_data_read_or_write_of_a_stub_page_ends_the_case_named_and_the_stub_is_intact_afterwards() {
+        let mut m = machine_with_pages("stubs: [{name: m, convention: cdecl, args: [], returns: 7}]\n");
+        match m.run(&setup(READ_STUB_PAGE, &[])).unwrap().stop {
+            Stop::Fault(t) => assert!(t.contains("data read") && t.contains("0x0D200804") && t.contains("stub page"), "{t}"),
+            other => panic!("a data read of a stub page returned or left: {other:?}"),
+        }
+        match m.run(&setup(WRITE_STUB_PAGE, &[])).unwrap().stop {
+            Stop::Fault(t) => assert!(t.contains("data write") && t.contains("0x0D200000") && t.contains("stub page"), "{t}"),
+            other => panic!("a data write of a stub page returned or left: {other:?}"),
+        }
+        let r = m.run(&setup(CALL_AUTO_STUB, &[])).unwrap();
+        assert_eq!((r.stop, r.eax), (Stop::Returned, 7), "the write was undone: the stub still answers");
+    }
+
+    #[test]
+    fn a_data_read_of_the_bytes_a_stub_replaced_in_the_image_ends_the_case_named() {
+        let mut m = machine_with_pages(&format!("stubs: [{{name: m, at: 0x{ALLOC_FN:08x}, convention: cdecl, args: [], returns: 7}}]\n"));
+        match m.run(&setup(READ_IMAGE_STUB, &[])).unwrap().stop {
+            Stop::Fault(t) => assert!(t.contains("data read") && t.contains("stub"), "{t}"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

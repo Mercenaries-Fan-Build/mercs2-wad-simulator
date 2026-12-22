@@ -50,6 +50,57 @@
 //! slots it jumps through; they are documented in [`crate::fn_services`], [`crate::fn_libs`] and [`crate::fn_slots`].
 //! A spec without them behaves as before: a call through an import ends the row `left`, named.
 //!
+//! # Recording stubs, dump ranges, pointer arguments
+//!
+//! ```yaml
+//! stubs:                                  # code the function calls that records each call and answers with the spec's value
+//!   - name: castray
+//!     convention: thiscall                # cdecl | stdcall | thiscall (first 4-byte argument in ecx) | fastcall (ecx, edx)
+//!     args: [{name: shape}, {name: ray, bytes: 48}, {name: collector}]   # a word each; `bytes: N` also records N bytes behind the pointer; `reg:` names a register
+//!     returns: 0                          # eax: one value for every call, or a list taken one per call (a call past its end ends the row)
+//!     # at: 0x…                           # absent: 0x0D200000 + 0x10 * its position in the list; an address in the image replaces the code there
+//! args:
+//!   - {name: vt, kind: heap, size: 0x20, fields: [{name: slot4, offset: 0x10, kind: stub, to: castray}]}   # a vtable slot holding the stub's address
+//!   - {name: world, kind: dump, address: 0x1C9D2000, size: 0x2000, fields: [{name: x, offset: 0x40, kind: f32}]}   # a range of the dump at its own addresses
+//!   - {name: obj, kind: ptr, to: world, at: 0x20}                      # an argument that is the address of another argument's buffer, `at` bytes in
+//! thread: {tls_slots: {22: tls, 3: "buf+8"}}                          # a thread-block word that is a buffer's address (this case's), `name+N` for N bytes in
+//! capture: [calls, "calls:castray"]                                   # the recorded calls: all stubs, or one
+//! ```
+//!
+//! # What the tool can and cannot know about a stub's argument count
+//!
+//! A stub records the words it finds where its declaration says the arguments are. The stub cannot see how many arguments its caller
+//! pushed: a caller that keeps a frame pointer (`push ebp; mov ebp,esp; … mov esp,ebp; pop ebp`) restores `esp` itself, so a stub declared
+//! with 3 stdcall arguments called with 2 pushed returns normally and records the caller's saved `ebp` as its third argument, and the row
+//! ends `returned`. Only the exe's code can say, and only where there is code to read:
+//!
+//! * a stub with `at:` on the address of a function of the image is **checked** when the spec loads: every `ret` the function's own
+//!   branches reach must pop the bytes the stub declares (`ret imm16` for a callee-cleans function, a plain `ret` for `cdecl`), and for
+//!   `stdcall`/`thiscall`/`fastcall` the declared stack arguments must be that many bytes. A mismatch refuses the spec, naming the stub,
+//!   the address and the `ret`. The header line is `# stub_args: <i> <name> checked ret=<bytes> at=0x<function>`;
+//! * a stub that is a vtable slot (`kind: stub` field, or any address with no function of the image behind it) has **no source but the
+//!   spec's author**. The same is true of a `cdecl` stub at a real function (its plain `ret` does not say how many arguments its callers
+//!   push), and of a function whose code does not settle the matter (an indirect jump, rets that pop different amounts). The vectors file
+//!   says so, one line per such stub: `# stub_args: <i> <name> unchecked <reason>`
+//!   ([`mercs2_formats::fn_vectors::Vectors::stub_arg_checks`]), so a reader of the file sees which recorded argument counts are the spec's
+//!   word. A call that pushes another number of arguments than declared is **not detected** for these stubs; read the caller's code for it.
+//!
+//! A stub is entered only at its own address: any other address of its bytes ends the case, named. The page of a stub is not memory the
+//! function may read or write: a data read or write of a page the harness filled with stubs, or of the bytes a stub replaces in the image,
+//! ends the case, named (`data read of 4B at 0x…: … a stub page …`); a write is undone for the next case. A pointer argument with `bytes` whose
+//! bytes the case's buffers, the stack, the allocator's blocks, the dump ranges and the image do not hold ends the case, named.
+//! The `calls` output is `u32 count` then per call `u32 stub index, u32 return address`, and per argument `u32 word` and (with `bytes`)
+//! the bytes; the `# stub:` header lines declare the layout and [`mercs2_formats::fn_vectors::Vectors::calls`] decodes it. The words are the
+//! emulator's addresses: a test compares the bytes and the plain words, not pointers.
+//!
+//! A `dump` range is mapped (page by page, at its own addresses, from the capture named by `--dump`/`dump:`) and is not an argument; its
+//! `fields` replace the dump's bytes per case (a field with no `default` keeps the dump's bytes until a case sets it; `ptr` and `stub` fields
+//! hold addresses) and `out:<name>` captures the range. The range is page-granular: the pages hold the dump's bytes throughout. A page the
+//! dump did not capture is unmapped, and an access to it (or to any address outside the mapped pages, including a pointer inside the range
+//! that leaves it) ends the row `fault`, naming the address: nothing reads as zeros. A range may not overlap the image, a library or the
+//! harness's own ranges (`0x0C000000..0x0C100000`, `0x0D000000..0x0D300000`, `0x0E000000..0x10000000`). The header carries
+//! `# dump_map: <name> address=… size=… sha256=… pages_not_captured=N dump=<label> dump_sha256=…`.
+//!
 //! Arg kinds: `int` (4 bytes; `min`/`max` default the i32 range), `f32`, `f64` (default range ±1000),
 //! `in` / `out` / `inout` (a pointer to a `size`-byte buffer; `in` and `inout` are generated, `out` starts
 //! as `fill`, default 0xCD), `this` (as `inout`), `heap` and `global` (buffers that are not arguments). A
@@ -89,7 +140,7 @@ use serde_norway::Value;
 use sha2::{Digest, Sha256};
 
 use crate::fn_emu::{Machine, MappedImage, Reg, Run, Setup, Stop, POOL_BASE, STACK_TOP};
-use crate::fn_services::{AllocSpec, Ctx, ImageFacts, ImportsSpec, ServiceKeys, SlotsSpec, ThreadSpec, Win32Spec};
+use crate::fn_services::{AllocSpec, Ctx, DumpMapReq, ImageFacts, ImportsSpec, MapData, NamedWord, ServiceKeys, SlotsSpec, StubSpec, ThreadSpec, Win32Spec};
 
 const FORMAT: u32 = 1;
 const USAGE: &str = "usage: mercs2_probe fn-vectors <spec.yaml> --image <exe or image.bin> [--out <vectors.tsv>]";
@@ -119,11 +170,18 @@ struct Spec {
     libraries: Option<Vec<String>>,
     slots: Option<SlotsSpec>,
     dump: Option<String>,
+    stubs: Option<Vec<StubSpec>>,
 }
 
 impl Spec {
-    fn service_keys(&self) -> ServiceKeys {
-        ServiceKeys {
+    fn service_keys(&self) -> Result<ServiceKeys, String> {
+        let mut dump_maps = Vec::new();
+        for a in self.args.iter().filter(|a| a.kind == "dump") {
+            let address = a.address.as_ref().ok_or_else(|| format!("arg {}: a dump range needs address", a.name))?.get()? as u32;
+            let size = a.size.ok_or_else(|| format!("arg {}: a dump range needs size", a.name))? as u32;
+            dump_maps.push(DumpMapReq { name: a.name.clone(), address, size });
+        }
+        Ok(ServiceKeys {
             imports: self.imports.clone(),
             win32: self.win32.clone(),
             thread: self.thread.clone(),
@@ -131,7 +189,9 @@ impl Spec {
             libraries: self.libraries.clone(),
             slots: self.slots.clone(),
             dump: self.dump.clone(),
-        }
+            stubs: self.stubs.clone(),
+            dump_maps,
+        })
     }
 }
 
@@ -172,6 +232,9 @@ struct ArgSpec {
     #[serde(default)]
     fields: Vec<FieldSpec>,
     edges: Option<EdgesSpec>,
+    /// For kind `ptr`: the buffer, heap, `this` or `dump` argument whose address the argument holds (`at` bytes into it).
+    to: Option<String>,
+    at: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -308,9 +371,18 @@ enum ArgKind {
     Global,
     /// Not an argument: a `size`-byte object in the pool that `ptr` fields of other arguments point to.
     Heap,
+    /// Not an argument: `size` bytes of the memory dump at `address`, mapped at that address; `fields` override
+    /// individual words per case, the rest stay as the dump has them.
+    Dump,
+    /// A pointer argument: the address of another argument's buffer (or dump range) plus `at`.
+    Ptr,
 }
 
 struct Arg {
+    /// For `Ptr`: the target's name, the target's index (set once every argument is known) and the offset into it.
+    to: Option<String>,
+    target: Option<usize>,
+    at: usize,
     name: String,
     kind: ArgKind,
     reg: Option<Reg>,
@@ -349,6 +421,10 @@ struct Slot {
     ptr_name: Option<String>,
     /// A `ptr` field's offset into its target.
     ptr_at: usize,
+    /// A field the spec fixes (a `stub` field holds its stub's address): draws and edges leave it alone.
+    fixed: bool,
+    /// A field of a `dump` range with no `default`: a case that does not set it keeps the dump's bytes.
+    keep: bool,
 }
 
 fn value_f64(v: &Value) -> Result<f64, String> {
@@ -505,20 +581,25 @@ impl Slot {
         if mode == EdgeMode::None {
             edges.clear();
         }
-        Ok(Slot { arg, offset, kind: Some(kind), len: kind.width(), min, max, default, edges, field, ptr_to: None, ptr_name: None, ptr_at: 0 })
+        Ok(Slot { arg, offset, kind: Some(kind), len: kind.width(), min, max, default, edges, field, ptr_to: None, ptr_name: None, ptr_at: 0, fixed: false, keep: false })
+    }
+
+    /// A field that holds a fixed word (a recording stub's address).
+    fn fixed_word(arg: usize, offset: usize, field: String, word: u32) -> Slot {
+        Slot { arg, offset, kind: Some(Kind::Int), len: 4, min: None, max: None, default: word.to_le_bytes().to_vec(), edges: Vec::new(), field: Some(field), ptr_to: None, ptr_name: None, ptr_at: 0, fixed: true, keep: false }
     }
 
     fn raw(arg: usize, len: usize, fill: u8, mode: EdgeMode) -> Slot {
         let edges = if mode == EdgeMode::None { Vec::new() } else { vec![vec![0; len], vec![0xFF; len]] };
-        Slot { arg, offset: 0, kind: None, len, min: None, max: None, default: vec![fill; len], edges, field: None, ptr_to: None, ptr_name: None, ptr_at: 0 }
+        Slot { arg, offset: 0, kind: None, len, min: None, max: None, default: vec![fill; len], edges, field: None, ptr_to: None, ptr_name: None, ptr_at: 0, fixed: false, keep: false }
     }
 
     fn pointer(arg: usize, offset: usize, field: String, to: String, at: usize) -> Slot {
-        Slot { arg, offset, kind: Some(Kind::Int), len: 4, min: None, max: None, default: vec![0; 4], edges: Vec::new(), field: Some(field), ptr_to: None, ptr_name: Some(to), ptr_at: at }
+        Slot { arg, offset, kind: Some(Kind::Int), len: 4, min: None, max: None, default: vec![0; 4], edges: Vec::new(), field: Some(field), ptr_to: None, ptr_name: Some(to), ptr_at: at, fixed: false, keep: false }
     }
 
     fn draw(&self, rng: &mut Rng) -> Vec<u8> {
-        if self.ptr_name.is_some() {
+        if self.ptr_name.is_some() || self.fixed {
             return self.default.clone();
         }
         match self.kind {
@@ -569,6 +650,8 @@ enum Capture {
     Xmm0Lo64,
     Buffer(usize),
     Mem(u32, u32),
+    /// The calls recording stubs received (all stubs, or one by index), in call order.
+    Calls(Option<u32>),
 }
 
 fn plan(spec: &Spec) -> Result<Plan, String> {
@@ -581,6 +664,10 @@ fn plan(spec: &Spec) -> Result<Plan, String> {
     };
     let mut args = Vec::new();
     let mut slots = Vec::new();
+    let mut stub_at: Vec<(String, u32)> = Vec::new();
+    for (i, s) in spec.stubs.iter().flatten().enumerate() {
+        stub_at.push((s.name.clone(), crate::fn_services::stub_address(s, i)?));
+    }
     for (i, a) in spec.args.iter().enumerate() {
         let (kind, buffer) = match a.kind.as_str() {
             "in" => (ArgKind::In, true),
@@ -589,8 +676,16 @@ fn plan(spec: &Spec) -> Result<Plan, String> {
             "this" => (ArgKind::This, true),
             "global" => (ArgKind::Global, true),
             "heap" => (ArgKind::Heap, true),
+            "dump" => (ArgKind::Dump, true),
+            "ptr" => (ArgKind::Ptr, false),
             s => (ArgKind::Scalar(Kind::parse(s)?), false),
         };
+        if kind == ArgKind::Ptr && a.to.is_none() {
+            return Err(format!("arg {}: a ptr argument needs to (the argument whose address it holds)", a.name));
+        }
+        if kind != ArgKind::Ptr && (a.to.is_some() || a.at.is_some()) {
+            return Err(format!("arg {}: to and at belong to the ptr kind", a.name));
+        }
         let st0 = a.reg.as_deref() == Some("st0");
         if st0 && !matches!(kind, ArgKind::Scalar(Kind::F32 | Kind::F64)) {
             return Err(format!("arg {}: reg st0 is for f32 and f64 arguments", a.name));
@@ -627,14 +722,25 @@ fn plan(spec: &Spec) -> Result<Plan, String> {
         }
         match kind {
             ArgKind::Scalar(k) => slots.push(Slot::scalar(i, 0, k, Bounds { min: a.min.as_ref(), max: a.max.as_ref(), default: a.default.as_ref() }, None, EdgesSpec::mode(&a.edges)?)?),
+            ArgKind::Ptr => {}
             ArgKind::Out => {
                 if !a.fields.is_empty() {
                     return Err(format!("arg {}: an out buffer has no input fields", a.name));
                 }
             }
+            ArgKind::Dump if a.fields.is_empty() => {}
             _ if a.fields.is_empty() => slots.push(Slot::raw(i, size, fill, EdgesSpec::mode(&a.edges)?)),
             _ => {
                 for f in &a.fields {
+                    if f.kind == "stub" {
+                        let to = f.to.as_deref().ok_or_else(|| format!("arg {}: stub field {} needs to (the stub's name)", a.name, f.name))?;
+                        let at = stub_at.iter().find(|(n, _)| n == to).ok_or_else(|| format!("arg {}: field {}: no stub named {to:?}", a.name, f.name))?.1;
+                        if f.offset + 4 > size {
+                            return Err(format!("arg {}: field {} runs past the {size}-byte buffer", a.name, f.name));
+                        }
+                        slots.push(Slot::fixed_word(i, f.offset, f.name.clone(), at));
+                        continue;
+                    }
                     if f.kind == "ptr" {
                         let to = f.to.clone().ok_or_else(|| format!("arg {}: ptr field {} needs to", a.name, f.name))?;
                         if f.offset + 4 > size {
@@ -650,22 +756,39 @@ fn plan(spec: &Spec) -> Result<Plan, String> {
                     if f.offset + k.width() > size {
                         return Err(format!("arg {}: field {} runs past the {size}-byte buffer", a.name, f.name));
                     }
-                    slots.push(Slot::scalar(i, f.offset, k, Bounds { min: f.min.as_ref(), max: f.max.as_ref(), default: f.default.as_ref() }, Some(f.name.clone()), EdgesSpec::mode(&f.edges)?)?);
+                    let mut slot = Slot::scalar(i, f.offset, k, Bounds { min: f.min.as_ref(), max: f.max.as_ref(), default: f.default.as_ref() }, Some(f.name.clone()), EdgesSpec::mode(&f.edges)?)?;
+                    if kind == ArgKind::Dump && f.default.is_none() {
+                        slot.default = Vec::new();
+                        slot.keep = true;
+                    }
+                    slots.push(slot);
                 }
             }
         }
         let address = match (&a.address, kind) {
-            (Some(n), ArgKind::Global) => n.get()? as u32,
-            (None, ArgKind::Global) => return Err(format!("arg {}: a global needs address", a.name)),
-            (Some(_), _) => return Err(format!("arg {}: address belongs to the global kind", a.name)),
+            (Some(n), ArgKind::Global | ArgKind::Dump) => n.get()? as u32,
+            (None, ArgKind::Global | ArgKind::Dump) => return Err(format!("arg {}: a {} needs address", a.name, a.kind)),
+            (Some(_), _) => return Err(format!("arg {}: address belongs to the global and dump kinds", a.name)),
             _ => 0,
         };
-        args.push(Arg { name: a.name.clone(), kind, reg, st0, xmm, size, fill, address });
+        args.push(Arg { to: a.to.clone(), target: None, at: a.at.unwrap_or(0), name: a.name.clone(), kind, reg, st0, xmm, size, fill, address });
+    }
+    for i in 0..args.len() {
+        if let Some(name) = args[i].to.clone() {
+            let target = args.iter().position(|a| a.name == name).ok_or_else(|| format!("arg {}: points to {name:?}: no such argument", args[i].name))?;
+            if matches!(args[target].kind, ArgKind::Scalar(_) | ArgKind::Global | ArgKind::Ptr) {
+                return Err(format!("arg {}: points to {name:?}, which has no address of its own", args[i].name));
+            }
+            if args[i].at > args[target].size {
+                return Err(format!("arg {}: points {} bytes into {name:?}, which has {} bytes", args[i].name, args[i].at, args[target].size));
+            }
+            args[i].target = Some(target);
+        }
     }
     for slot in slots.iter_mut() {
         if let Some(name) = slot.ptr_name.clone() {
             let target = args.iter().position(|a| a.name == name).ok_or_else(|| format!("ptr field points to {name:?}: no such argument"))?;
-            if matches!(args[target].kind, ArgKind::Scalar(_) | ArgKind::Global) {
+            if matches!(args[target].kind, ArgKind::Scalar(_) | ArgKind::Global | ArgKind::Ptr) {
                 return Err(format!("ptr field points to {name:?}, which has no pool address"));
             }
             if slot.ptr_at > args[target].size {
@@ -693,7 +816,13 @@ fn plan(spec: &Spec) -> Result<Plan, String> {
                 if args[i].size == 0 {
                     return Err(format!("capture {s}: {name} is not a buffer"));
                 }
-                if args[i].kind == ArgKind::Global { Capture::Mem(args[i].address, args[i].size as u32) } else { Capture::Buffer(i) }
+                if matches!(args[i].kind, ArgKind::Global | ArgKind::Dump) { Capture::Mem(args[i].address, args[i].size as u32) } else { Capture::Buffer(i) }
+            }
+            "calls" => Capture::Calls(None),
+            s if s.starts_with("calls:") => {
+                let name = &s[6..];
+                let i = stub_at.iter().position(|(n, _)| n == name).ok_or_else(|| format!("capture {s}: no stub named {name:?}"))?;
+                Capture::Calls(Some(i as u32))
             }
             s if s.starts_with("mem:") => {
                 let rest: Vec<&str> = s[4..].split(':').collect();
@@ -707,7 +836,7 @@ fn plan(spec: &Spec) -> Result<Plan, String> {
     }
     let stack_bytes: u32 = {
         let regs = register_args(convention, &args);
-        args.iter().enumerate().filter(|(i, a)| regs[*i].is_none() && !a.st0 && a.xmm.is_none() && !matches!(a.kind, ArgKind::Global | ArgKind::Heap)).map(|(_, a)| arg_width(a) as u32).sum()
+        args.iter().enumerate().filter(|(i, a)| regs[*i].is_none() && !a.st0 && a.xmm.is_none() && !matches!(a.kind, ArgKind::Global | ArgKind::Heap | ArgKind::Dump)).map(|(_, a)| arg_width(a) as u32).sum()
     };
     let pops = spec.pops.unwrap_or(if convention == Convention::Cdecl { 0 } else { stack_bytes });
     let mut pokes = Vec::new();
@@ -745,7 +874,7 @@ fn register_args(convention: Convention, args: &[Arg]) -> Vec<Option<Reg>> {
     };
     let mut free = free.iter().filter(|r| !args.iter().any(|a| a.reg == Some(**r)));
     for (i, a) in args.iter().enumerate() {
-        if out[i].is_none() && arg_width(a) == 4 && !a.st0 && a.xmm.is_none() && !matches!(a.kind, ArgKind::Global | ArgKind::Heap) {
+        if out[i].is_none() && arg_width(a) == 4 && !a.st0 && a.xmm.is_none() && !matches!(a.kind, ArgKind::Global | ArgKind::Heap | ArgKind::Dump) {
             if let Some(r) = free.next() {
                 out[i] = Some(*r);
             }
@@ -789,7 +918,7 @@ struct Explicit {
 fn explicit(plan: &Plan, row: &Value, n: usize) -> Result<Explicit, String> {
     // A list gives the call's arguments in order (out, global and heap arguments take none); a map gives
     // any argument by name and leaves the rest at their defaults.
-    let positional: Vec<usize> = (0..plan.args.len()).filter(|i| !matches!(plan.args[*i].kind, ArgKind::Out | ArgKind::Global | ArgKind::Heap)).collect();
+    let positional: Vec<usize> = (0..plan.args.len()).filter(|i| !matches!(plan.args[*i].kind, ArgKind::Out | ArgKind::Global | ArgKind::Heap | ArgKind::Dump)).collect();
     let given: Vec<(usize, &Value)> = match row {
         Value::Sequence(list) => {
             if list.len() != positional.len() {
@@ -819,10 +948,14 @@ fn explicit(plan: &Plan, row: &Value, n: usize) -> Result<Explicit, String> {
             if matches!(plan.args[ai].kind, ArgKind::Scalar(_)) {
                 return Err(format!("case {n}: null for scalar {}", plan.args[ai].name));
             }
+            if plan.args[ai].kind == ArgKind::Dump {
+                return Err(format!("case {n}: {} is a range of the dump: it cannot be null", plan.args[ai].name));
+            }
             null[ai] = true;
             continue;
         }
         match plan.args[ai].kind {
+            ArgKind::Ptr => return Err(format!("case {n} {}: a ptr argument takes null (or nothing)", plan.args[ai].name)),
             ArgKind::Scalar(k) => values[arg_slots[0]] = scalar_bytes(k, v).map_err(|e| format!("case {n} {}: {e}", plan.args[ai].name))?,
             _ => match v {
                 Value::String(h) => {
@@ -875,7 +1008,7 @@ fn sanitize(s: &str) -> String {
 }
 
 /// Run one case and format its row.
-fn run_case(plan: &Plan, machine: &mut Machine, index: usize, ex: &Explicit) -> Result<(String, Vec<String>, Vec<Mark>), String> {
+fn run_case(plan: &Plan, machine: &mut Machine, index: usize, ex: &Explicit, maps: &[MapData], named: &[(NamedWord, usize)]) -> Result<(String, Vec<String>, Vec<Mark>), String> {
     let regs = register_args(plan.convention, &plan.args);
     let mut reg_values = Vec::new();
     let mut stack = Vec::new();
@@ -891,9 +1024,44 @@ fn run_case(plan: &Plan, machine: &mut Machine, index: usize, ex: &Explicit) -> 
             buffer_addr[i] = next;
             next = (next + a.size as u32 + 0x100 + 0xF) & !0xF;
         }
+        if a.kind == ArgKind::Dump {
+            buffer_addr[i] = a.address;
+        }
+    }
+    let mut thread_words = Vec::new();
+    for (w, ai) in named {
+        let base = buffer_addr[*ai];
+        thread_words.push((w.table, w.index, if base == 0 { 0 } else { base + w.add }));
     }
     for (i, a) in plan.args.iter().enumerate() {
         let word: Vec<u8> = match a.kind {
+            ArgKind::Dump => {
+                let map = maps.iter().find(|m| m.name == a.name).ok_or_else(|| format!("no dump range {}", a.name))?;
+                let mut shown = String::new();
+                for (si, s) in plan.slots.iter().enumerate().filter(|(_, s)| s.arg == i) {
+                    let at = a.address + s.offset as u32;
+                    let value: Vec<u8> = if let Some(t) = s.ptr_to {
+                        let to = if buffer_addr[t] == 0 { 0 } else { buffer_addr[t] + s.ptr_at as u32 };
+                        to.to_le_bytes().to_vec()
+                    } else if ex.values[si].is_empty() {
+                        map.bytes_at(at, s.len as u32).ok_or_else(|| format!("dump range {}: field {} at 0x{at:08X} is on a page the dump did not capture", a.name, s.field.as_deref().unwrap_or("?")))?
+                    } else {
+                        ex.values[si].clone()
+                    };
+                    if s.ptr_to.is_some() || !ex.values[si].is_empty() {
+                        pokes.push((at, value.clone()));
+                    }
+                    shown.push_str(&encode_hex(&value));
+                }
+                inputs.push(shown);
+                continue;
+            }
+            ArgKind::Ptr => {
+                let t = a.target.expect("a ptr argument has its target");
+                let to = if ex.null[i] || buffer_addr[t] == 0 { 0 } else { buffer_addr[t] + a.at as u32 };
+                inputs.push(encode_hex(&to.to_le_bytes()));
+                to.to_le_bytes().to_vec()
+            }
             ArgKind::Scalar(_) => {
                 let si = plan.slots.iter().position(|s| s.arg == i).expect("a scalar has its slot");
                 let v = ex.values[si].clone();
@@ -954,7 +1122,7 @@ fn run_case(plan: &Plan, machine: &mut Machine, index: usize, ex: &Explicit) -> 
             _ => {}
         }
     }
-    let run = machine.run(&Setup { entry: plan.entry, regs: reg_values, stack, buffers, control_word: plan.control_word, max_steps: plan.max_steps, watch, pokes, st0, xmm, mxcsr: plan.mxcsr })?;
+    let run = machine.run(&Setup { entry: plan.entry, regs: reg_values, stack, buffers, control_word: plan.control_word, max_steps: plan.max_steps, watch, pokes, st0, xmm, mxcsr: plan.mxcsr, thread_words })?;
     let (end, detail) = classify(plan, &run);
     let outputs = if matches!(end, End::Returned | End::BadStack) { outputs(plan, &run) } else { "-".to_string() };
     let inputs = if inputs.is_empty() { "-".to_string() } else { inputs.join(",") };
@@ -994,6 +1162,14 @@ fn outputs(plan: &Plan, run: &Run) -> String {
             Capture::Xmm0Lo32 => encode_hex(&run.xmm0[..4]),
             Capture::Xmm0Lo64 => encode_hex(&run.xmm0[..8]),
             Capture::Buffer(_) | Capture::Mem(..) => encode_hex(mem.next().expect("a watched range per memory capture")),
+            Capture::Calls(only) => {
+                let calls: Vec<&crate::fn_services::Call> = run.calls.iter().filter(|c| only.is_none_or(|i| c.stub == i)).collect();
+                let mut b = (calls.len() as u32).to_le_bytes().to_vec();
+                for c in calls {
+                    c.encode(&mut b);
+                }
+                encode_hex(&b)
+            }
         })
         .collect();
     parts.join(",")
@@ -1051,16 +1227,71 @@ pub struct Counts {
 fn text_for(spec: &Spec, spec_text: &str, plan: &Plan, machine: &mut Machine, image_sha: &str, layout: &str, ctx: &Ctx) -> Result<(String, Counts), String> {
     let facts_imports: Vec<(u32, u32, String)> = machine.import_table();
     let facts = ImageFacts { imports: &facts_imports, securom: machine.securom() };
-    let services = crate::fn_services::build(&spec.service_keys(), &facts, ctx)?;
-    let services_header = services.as_ref().map(|s| s.header.clone()).unwrap_or_default();
+    let services = crate::fn_services::build(&spec.service_keys()?, &facts, ctx)?;
+    let mut prepared = Prepared { header: services.as_ref().map(|s| s.header.clone()).unwrap_or_default(), maps: services.as_ref().map(|s| s.dump_maps.clone()).unwrap_or_default(), named: Vec::new() };
+    for w in services.as_ref().map(|s| s.named.clone()).unwrap_or_default() {
+        let ai = plan.args.iter().position(|a| a.name == w.name).ok_or_else(|| format!("thread word {:?}: no argument named {:?}", w, w.name))?;
+        if matches!(plan.args[ai].kind, ArgKind::Scalar(_) | ArgKind::Global | ArgKind::Ptr) {
+            return Err(format!("thread word {:?}: {:?} has no address of its own", w, w.name));
+        }
+        prepared.named.push((w, ai));
+    }
+    // before the stubs are put over the image: a stub standing at a function of the exe is checked against that function
+    prepared.header.extend(check_stubs(spec, machine)?);
     machine.configure(services)?;
     machine.enable_marks()?;
-    let result = text_inner(spec, spec_text, plan, machine, image_sha, layout, &services_header);
+    let result = text_inner(spec, spec_text, plan, machine, (image_sha, layout), &prepared);
     machine.configure(None)?;
     result
 }
 
-fn text_inner(spec: &Spec, spec_text: &str, plan: &Plan, machine: &mut Machine, image_sha: &str, layout: &str, services_header: &[String]) -> Result<(String, Counts), String> {
+/// What the tool can know about each recording stub's argument count, as the `# stub_args:` header lines: a stub that stands at
+/// the address of a function of the image is checked against that function's own `ret` (the bytes it pops must be the bytes the
+/// stub pops, and for a callee-cleans convention the declared stack arguments), and a mismatch refuses the spec. Where the stub
+/// is a vtable slot or any address with no function of the image behind it, or a caller-cleans function whose plain `ret` says
+/// nothing about how many arguments its callers push, nothing in the exe tells the count: the line says `unchecked` and why.
+fn check_stubs(spec: &Spec, machine: &Machine) -> Result<Vec<String>, String> {
+    let read = |a: u32, n: usize| machine.image_bytes(a, n);
+    let ret_text = |n: u32| if n == 0 { "a plain `ret`".to_string() } else { format!("`ret {n}`") };
+    let mut lines = Vec::new();
+    for (i, s) in spec.stubs.iter().flatten().enumerate() {
+        let at = crate::fn_services::stub_address(s, i)?;
+        let (pops, stack) = crate::fn_services::stub_declared_bytes(s, i)?;
+        let unchecked = |why: String| format!("stub_args: {i} {} unchecked {}", s.name, sanitize(&why));
+        if read(at, 1).is_none() {
+            lines.push(unchecked(format!("no function of the image stands at 0x{at:08x} (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected")));
+            continue;
+        }
+        match crate::fn_services::function_pops(&read, at) {
+            Err(why) => lines.push(unchecked(format!("the exe's code at 0x{at:08x} does not settle it: {why}"))),
+            Ok(ret) if ret != pops => {
+                return Err(format!(
+                    "stub {} at 0x{at:08x}: the spec declares a stub that pops {pops} bytes ({}, {} stack arguments), but the function of the image at that address returns with {}",
+                    s.name,
+                    s.convention,
+                    stack / 4,
+                    ret_text(ret)
+                ));
+            }
+            Ok(ret) if s.convention != "cdecl" && stack != ret => {
+                return Err(format!("stub {} at 0x{at:08x}: the spec declares {} bytes of stack arguments, but the function of the image at that address returns with {}", s.name, stack, ret_text(ret)));
+            }
+            Ok(_) if s.convention == "cdecl" => lines.push(unchecked(format!("cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x{at:08x} does not say how many arguments its callers push"))),
+            Ok(ret) => lines.push(format!("stub_args: {i} {} checked ret={ret} at=0x{at:08x}", s.name)),
+        }
+    }
+    Ok(lines)
+}
+
+/// What the services of a spec give the cases: header lines, mapped dump ranges, thread words named by buffer.
+struct Prepared {
+    header: Vec<String>,
+    maps: Vec<MapData>,
+    named: Vec<(NamedWord, usize)>,
+}
+
+fn text_inner(spec: &Spec, spec_text: &str, plan: &Plan, machine: &mut Machine, (image_sha, layout): (&str, &str), prepared: &Prepared) -> Result<(String, Counts), String> {
+    let (services_header, maps, named) = (&prepared.header[..], &prepared.maps[..], &prepared.named[..]);
     let mut cases: Vec<Explicit> = Vec::new();
     for (n, row) in spec.cases.iter().enumerate() {
         cases.push(explicit(plan, row, n)?);
@@ -1087,6 +1318,8 @@ fn text_inner(spec: &Spec, spec_text: &str, plan: &Plan, machine: &mut Machine, 
                 ArgKind::This => format!("this{}", a.size),
                 ArgKind::Global => format!("global{}@0x{:08x}", a.size, a.address),
                 ArgKind::Heap => format!("heap{}", a.size),
+                ArgKind::Dump => format!("dump{}@0x{:08x}", a.size, a.address),
+                ArgKind::Ptr => format!("ptr->{}+0x{:x}", a.to.as_deref().unwrap_or("?"), a.at),
             };
             format!("{}:{kind}", a.name)
         })
@@ -1107,7 +1340,7 @@ fn text_inner(spec: &Spec, spec_text: &str, plan: &Plan, machine: &mut Machine, 
     let mut via: BTreeMap<String, Vec<u32>> = BTreeMap::new();
     let mut nan: BTreeMap<String, Vec<u32>> = BTreeMap::new();
     for (i, c) in cases.iter().enumerate() {
-        let (row, case_via, marks) = run_case(plan, machine, i, c)?;
+        let (row, case_via, marks) = run_case(plan, machine, i, c, maps, named)?;
         let end = row.split('\t').nth(1).unwrap_or("");
         match End::parse(end)? {
             End::Returned => counts.returned += 1,
@@ -1463,6 +1696,184 @@ mod tests {
         assert!(v.is_evidence(1));
     }
 
+    const STUB_SPEC: &str = r#"
+function: STUB_FN
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: m, convention: thiscall, args: [{name: this}, {name: p, bytes: PBYTES}, {name: n}], returns: RETURNS}
+args:
+  - {name: obj, kind: in, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: vt, kind: heap, size: 0x20, fields: [{name: m, offset: 0x10, kind: stub, to: m}]}
+capture: [eax, calls]
+cases: [{}]
+"#;
+
+    fn stub_spec(pbytes: &str, returns: &str) -> String {
+        use crate::fn_emu::fixture::STUB_CALL;
+        STUB_SPEC.replace("STUB_FN", &format!("0x{STUB_CALL:08x}")).replace("PBYTES", pbytes).replace("RETURNS", returns)
+    }
+
+    #[test]
+    fn a_recording_stub_in_a_vtable_slot_records_the_call_and_answers_with_the_specs_value() {
+        let (text, c) = run_spec(&stub_spec("4", "[0x55, 0x66]"));
+        assert_eq!((c.returned, c.fault), (1, 0), "{text}");
+        let v = Vectors::parse(&text).unwrap();
+        assert_eq!(v.cases[0].output_u32(0), 0x55, "the first call answers the first value");
+        let stubs = v.stubs().unwrap();
+        assert_eq!((stubs.len(), stubs[0].name.as_str(), stubs[0].at), (1, "m", 0x0D20_0000));
+        let calls = v.calls(0, 1).unwrap();
+        assert_eq!(calls.len(), 1, "{text}");
+        let call = &calls[0];
+        assert_eq!(call.stub, "m");
+        assert_eq!(call.args.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["this", "p", "n"]);
+        // obj is the first pool buffer (0x0E000100), vt the second (0x0E000210)
+        assert_eq!(call.args[0].word, 0x0E00_0100, "this arrives in ecx");
+        assert_eq!(call.args[1].word, 0x0E00_0100, "p is the pointer pushed");
+        assert_eq!(call.args[1].bytes, 0x0E00_0210u32.to_le_bytes(), "the 4 bytes behind p are obj's first word, the vtable pointer");
+        assert_eq!(call.args[2].word, 0x22);
+        assert!(v.via(0).contains(&"stub mx1"), "{:?}", v.via(0));
+    }
+
+    #[test]
+    fn a_recording_stub_that_cannot_answer_or_read_its_pointer_ends_the_row_named() {
+        let (text, c) = run_spec(&stub_spec("4", "[]"));
+        assert_eq!((c.fault, c.returned), (1, 0), "{text}");
+        assert!(text.contains("stub m: call 1 but `returns` lists 0 values"), "{text}");
+        let (text, c) = run_spec(&stub_spec("0x400", "0"));
+        assert_eq!((c.fault, c.returned), (1, 0), "{text}");
+        assert!(text.contains("stub m argument p: read 1024B outside the argument buffers"), "{text}");
+    }
+
+    #[test]
+    fn a_recording_stub_is_entered_only_at_its_own_address() {
+        use crate::fn_emu::fixture::*;
+        let auto = format!("function: 0x{CALL_AUTO_STUB_INNER:08x}\nconvention: cdecl\nfpu_cw: 0x027F\nstubs: [{{name: m, convention: stdcall, args: [{{name: a}}], returns: 1}}]\nargs: []\ncapture: [eax]\ncases: [[]]\n");
+        // STDCALL4 is `ret 4`: a stub standing there declares one stack argument, or the spec is refused (see `a_stub_at_a_function_of_the_image_is_checked_against_its_ret`)
+        let (text, c) = run_spec(&auto);
+        assert_eq!((c.fault, c.returned), (1, 0), "{text}");
+        assert!(text.contains("0x0D200001, inside a recording stub, at an address that is not the stub's own"), "{text}");
+        let image = format!("function: 0x{CALL_IMAGE_STUB_INNER:08x}\nconvention: cdecl\nfpu_cw: 0x027F\nstubs: [{{name: m, at: 0x{STDCALL4:08x}, convention: stdcall, args: [{{name: a}}], returns: 1}}]\nargs: []\ncapture: [eax]\ncases: [[]]\n");
+        let (text, c) = run_spec(&image);
+        assert_eq!((c.fault, c.returned), (1, 0), "{text}");
+        assert!(text.contains("inside a recording stub"), "{text}");
+        let refused = |text: &str| {
+            let spec: Spec = serde_norway::from_str(text).unwrap();
+            vectors_for(&spec, text, &fixture::image(), "00", "raw", &Ctx { spec_dir: Path::new("."), dump: None }).expect_err("refused")
+        };
+        let same_at = auto.replace("returns: 1}]", "returns: 1}, {name: m2, at: 0x0D200000, convention: cdecl, returns: 2}]");
+        assert!(refused(&same_at).contains("is already another stub's"), "{}", refused(&same_at));
+        let same_name = auto.replace("returns: 1}]", "returns: 1}, {name: m, convention: cdecl, returns: 2}]");
+        assert!(refused(&same_name).contains("two stubs are named \"m\""), "{}", refused(&same_name));
+    }
+
+    fn stub_at(function: u32, at: Option<u32>, convention: &str, args: usize) -> String {
+        let at = at.map(|a| format!("at: 0x{a:08x}, ")).unwrap_or_default();
+        let args = (0..args).map(|i| format!("{{name: a{i}}}")).collect::<Vec<_>>().join(", ");
+        format!("function: 0x{function:08x}\nconvention: cdecl\nfpu_cw: 0x027F\nstubs: [{{name: m, {at}convention: {convention}, args: [{args}], returns: 7}}]\nargs: []\ncapture: [eax, calls]\ncases: [[]]\n")
+    }
+
+    fn refusal(text: &str) -> String {
+        let spec: Spec = serde_norway::from_str(text).unwrap();
+        match vectors_for(&spec, text, &fixture::image(), "00", "raw", &Ctx { spec_dir: Path::new("."), dump: None }) {
+            Ok(_) => String::new(),
+            Err(e) => e,
+        }
+    }
+
+    #[test]
+    fn a_stub_at_a_function_of_the_image_is_checked_against_its_ret() {
+        use crate::fn_emu::fixture::*;
+        // STDCALL is `ret 8`, ALLOC_FN a plain `ret`
+        let (text, _) = run_spec(&stub_at(ADD, Some(STDCALL), "stdcall", 2));
+        assert!(text.contains("# stub_args: 0 m checked ret=8 at=0x004010a0"), "{text}");
+        for args in [1, 3] {
+            let e = refusal(&stub_at(ADD, Some(STDCALL), "stdcall", args));
+            assert!(e.contains("stub m") && e.contains("0x004010a0") && e.contains("ret 8"), "{args} arguments: {e:?}");
+        }
+        let e = refusal(&stub_at(ADD, Some(STDCALL), "cdecl", 2));
+        assert!(e.contains("ret 8"), "a cdecl stub where the function pops 8: {e:?}");
+        let e = refusal(&stub_at(ADD, Some(ALLOC_FN), "stdcall", 1));
+        assert!(e.contains("ret 4") || e.contains("plain `ret`"), "a stub that pops 4 where the function is a plain ret: {e:?}");
+        // a plain ret and no arguments agree, but a caller-cleans function does not say how many arguments it takes
+        let (text, _) = run_spec(&stub_at(ADD, Some(ALLOC_FN), "cdecl", 2));
+        assert!(text.contains("# stub_args: 0 m unchecked"), "{text}");
+        assert!(text.contains("caller cleans"), "the reason names the caller-cleans convention: {text}");
+    }
+
+    #[test]
+    fn a_stub_with_no_function_behind_it_is_listed_as_unchecked_and_a_frame_pointer_does_not_change_that() {
+        use crate::fn_emu::fixture::*;
+        // the audit's case: the stub is declared with 3 stdcall arguments, the caller pushed 2 and keeps a frame pointer
+        let (text, c) = run_spec(&stub_at(FRAME_STUB_CALL, None, "stdcall", 3));
+        assert_eq!(c.returned, 1, "the frame pointer hides the mismatch from inside the stub: {text}");
+        let v = Vectors::parse(&text).unwrap();
+        let checks = v.stub_arg_checks().unwrap();
+        assert_eq!(checks.len(), 1, "{text}");
+        assert_eq!((checks[0].name.as_str(), checks[0].checked_ret), ("m", None), "{text}");
+        assert!(checks[0].reason.contains("no function of the image"), "{}", checks[0].reason);
+    }
+
+    #[test]
+    fn a_data_read_of_a_stub_page_ends_the_row() {
+        use crate::fn_emu::fixture::*;
+        let (text, c) = run_spec(&stub_at(READ_STUB_PAGE, None, "cdecl", 0));
+        assert_eq!((c.fault, c.returned), (1, 0), "{text}");
+        assert!(text.contains("data read") && text.contains("0x0D200804") && text.contains("stub page"), "{text}");
+    }
+
+    #[test]
+    fn the_array_grow_entry_doubles_the_record_copies_the_elements_and_refuses_what_it_cannot_free() {
+        use crate::fn_emu::fixture::*;
+        let spec = |flags: &str, cases: &str| {
+            format!(
+                "function: 0x{GROW_CALL:08x}\nconvention: cdecl\nfpu_cw: 0x027F\nallocator: {{kind: bump, entries: [{{at: 0x{ALLOC_FN:08x}, op: grow, ptr: \"stack:0\", size: \"stack:1\"}}]}}\nargs:\n  - {{name: rec, kind: inout, size: 12, fields: [{{name: data, offset: 0, kind: ptr, to: arr}}, {{name: count, offset: 4, kind: int, min: 0, max: 8, default: 2}}, {{name: flags, offset: 8, kind: int, default: \"{flags}\"}}]}}\n  - {{name: arr, kind: heap, size: 16, fill: 0x5A}}\ncapture: [\"out:rec\", \"mem:0x0C000000:12\"]\ncases: {cases}\n"
+            )
+        };
+        let (text, c) = run_spec(&spec("0x80000000", "[{}, {rec: {count: 0}}]"));
+        assert_eq!((c.returned, c.fault), (2, 0), "{text}");
+        let v = Vectors::parse(&text).unwrap();
+        let rec = |i: usize| -> Vec<u32> { v.cases[i].outputs[0].chunks(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect() };
+        assert_eq!(rec(0), [0x0C00_0000, 2, 4], "a record of 2 elements grows to 4; the new data is the first bump block; bit 31 (static) is gone");
+        assert_eq!(&v.cases[0].outputs[1][..8], &[0x5A; 8], "the 2 elements of 4 bytes were copied");
+        assert_eq!(&v.cases[0].outputs[1][8..], &[0; 4], "the rest of the new block is zero (the exe's pool leaves it unspecified)");
+        assert_eq!(rec(1), [0x0C00_0000, 0, 1], "an empty record grows to 1 element");
+        assert!(v.via(0).iter().any(|s| s.starts_with("grow 0x") && s.ends_with("2 -> 4 elements of 4")), "{:?}", v.via(0));
+        let (text, c) = run_spec(&spec("0", "[{}]"));
+        assert_eq!((c.fault, c.returned), (1, 0), "a record that owns its data frees it to the pool: {text}");
+        assert!(text.contains("owns its data (bit 31 clear)"), "{text}");
+    }
+
+    #[test]
+    fn a_thread_word_names_a_buffer_and_gets_its_address_in_every_case() {
+        use crate::fn_emu::fixture::*;
+        let spec = |tls: &str, cases: &str| {
+            format!("function: 0x{TLS_CALL:08x}\nconvention: cdecl\nfpu_cw: 0x027F\nimports: [TlsGetValue]\nthread: {{tls_slots: {{3: {tls}}}}}\nargs: [{{name: first, kind: heap, size: 16}}, {{name: buf, kind: heap, size: 16}}]\ncapture: [eax]\ncases: {cases}\n")
+        };
+        let eax = |tls: &str, cases: &str| {
+            let (text, c) = run_spec(&spec(tls, cases));
+            assert_eq!(c.fault, 0, "{text}");
+            Vectors::parse(&text).unwrap().cases.iter().map(|c| c.output_u32(0)).collect::<Vec<u32>>()
+        };
+        // first sits at 0x0E000100 and buf after it: (0x0E000100 + 16 + 0x100 + 0xF) & !0xF
+        assert_eq!(eax("buf", "[{}]"), [0x0E00_0210], "the slot holds buf's address, not the first buffer's");
+        assert_eq!(eax("\"buf+0x8\"", "[{}]"), [0x0E00_0218]);
+        assert_eq!(eax("buf", "[{buf: null}]"), [0], "a NULL buffer is a NULL word");
+        let bad = spec("nope", "[{}]");
+        let parsed: Spec = serde_norway::from_str(&bad).unwrap();
+        let err = vectors_for(&parsed, &bad, &fixture::image(), "00", "raw", &Ctx { spec_dir: Path::new("."), dump: None }).expect_err("refused");
+        assert!(err.contains("no argument named \"nope\""), "{err}");
+    }
+
+    #[test]
+    fn a_dump_range_without_a_dump_is_refused_by_name() {
+        use crate::fn_emu::fixture::*;
+        let text = format!("function: 0x{ADD:08x}\nconvention: cdecl\nfpu_cw: 0x027F\nargs: [{{name: w, kind: dump, address: 0x1C9D2000, size: 0x1000}}]\ncapture: [eax]\ncases: [{{}}]\n");
+        let spec: Spec = serde_norway::from_str(&text).unwrap();
+        let err = vectors_for(&spec, &text, &fixture::image(), "00", "raw", &Ctx { spec_dir: Path::new("."), dump: None }).expect_err("refused");
+        assert!(err.contains("needs a dump"), "{err}");
+    }
+
     /// Tests on the retail exe and a memory dump: run with `--features retail`; a missing file fails the test.
     #[cfg(feature = "retail")]
     mod retail {
@@ -1509,6 +1920,133 @@ mod tests {
             assert_eq!(st0(3), "0000000000000080ff7f", "sqrt(+inf)");
             assert_eq!(st0(5), "00000000000000000080", "sqrt(-0)");
             assert!(v.via(0).contains(&"FlsGetValue(6)") && v.via(0).contains(&"GetLastError"), "the errno path ran: {:?}", v.via(0));
+        }
+
+        #[test]
+        fn a_live_object_from_the_dump_runs_and_a_pointer_that_leaves_the_mapped_pages_ends_the_row_named() {
+            // 0xA12640 on the live object at 0x1C9D2020 (vtable 0xB6C588): its words, its MOPP code and its code info are on the mapped page
+            let spec = |code_info: &str| {
+                format!("function: 0x00A12640\nconvention: thiscall\npops: 12\nfpu_cw: 0x027F\nimports: auto\npoke: [{{address: 0x00DFE754, bytes: \"16000000\"}}, {{address: 0x00E78B7D, bytes: \"01\"}}]\nthread: {{tls_slots: {{22: tls}}}}\nargs:\n  - {{name: world, kind: dump, address: 0x1C9D2000, size: 0x1000, fields: [{{name: code_info, offset: 0x54, kind: int, default: {code_info}}}]}}\n  - {{name: obj, kind: ptr, to: world, at: 0x20}}\n  - {{name: ctx, kind: out, size: 0x80, fill: 0}}\n  - {{name: ray, kind: in, size: 0x28, fields: [{{name: f1, offset: 4, kind: f32, default: 0.2}}]}}\n  - {{name: hits, kind: inout, size: 0x80}}\n  - {{name: tls, kind: heap, size: 0x20, fields: [{{name: cursor, offset: 4, kind: ptr, to: tlsrec}}, {{name: end, offset: 0xC, kind: ptr, to: tlsrec, at: 0x30}}]}}\n  - {{name: tlsrec, kind: heap, size: 0x40}}\ncapture: [eax]\ncases: [{{}}]\n")
+            };
+            let (t, c) = run_real(&spec("0x1C9D20D0"));
+            assert_eq!((c.returned, c.fault), (1, 0), "{t}");
+            let v = Vectors::parse(&t).unwrap();
+            assert!(v.header.iter().any(|(k, val)| k == "dump_map" && val.starts_with("world address=0x1c9d2000 size=0x1000 sha256=") && val.contains("pages_not_captured=0")), "{t}");
+            assert!(v.via(0).contains(&"TlsGetValue(22)"), "the TLS slot named a buffer: {:?}", v.via(0));
+            let (t, c) = run_real(&spec("0x2A000000"));
+            assert_eq!((c.returned, c.fault), (0, 1), "{t}");
+            assert!(t.contains("unmapped 0x2A0000"), "an address outside the mapped pages is a fault with the address, not a zero page: {t}");
+        }
+
+        #[test]
+        fn the_loader_models_answer_from_the_dump_and_strtod_runs_through_the_real_decode_pointer() {
+            let spec = "function: 0x00869B40\nconvention: cdecl\nfpu_cw: 0x027F\nimports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]\nlibraries: [msvcr80.dll, ntdll.dll]\nthread: {fls: {6: block}}\nargs:\n  - {name: s, kind: in, size: 32, reg: esi}\n  - {name: f, kind: out, size: 4, reg: edi}\n  - {name: locale, kind: dump, address: 0x05890000, size: 0x4000}\ncapture: [eax, \"out:f\"]\ncases:\n  - {s: \"31322e3500000000000000000000000000000000000000000000000000000000\"}\n  - {s: \"6162630000000000000000000000000000000000000000000000000000000000\"}\n";
+            let (t, c) = run_real(spec);
+            assert_eq!((c.returned, c.fault, c.left), (2, 0, 0), "{t}");
+            let v = Vectors::parse(&t).unwrap();
+            assert_eq!((v.cases[0].output_u32(0) & 0xFF, v.cases[0].outputs[1].clone()), (1, 12.5f32.to_le_bytes().to_vec()), "strtod(\"12.5\")");
+            assert_eq!(v.cases[1].output_u32(0) & 0xFF, 0, "\"abc\" is not a number");
+            let via = v.via(0);
+            assert!(via.contains(&"GetModuleHandleA(\"KERNEL32.DLL\")=0x76800000"), "{via:?}");
+            assert!(via.contains(&"GetProcAddress(0x76800000,\"DecodePointer\")=0x77c6aef0"), "kernel32 forwards DecodePointer to ntdll's RtlDecodePointer: {via:?}");
+            assert!(via.contains(&"ntdll.dll!RtlDecodePointerx1"), "the pointer was decoded by ntdll's own code with the dump's cookie: {via:?}");
+        }
+
+        /// The `eax` of every row of a vectors text (the first capture), as a word.
+        fn eax_rows(t: &str) -> Vec<u32> {
+            Vectors::parse(t).unwrap().cases.iter().map(|c| if c.outputs.is_empty() { 0xDEAD_0000 } else { c.output_u32(0) }).collect()
+        }
+
+        // The same case twice (the `dummy` argument keeps the spec from dropping the second as a duplicate) must give the same row.
+
+        #[test]
+        fn a_write_to_a_dump_page_outside_the_declared_range_does_not_reach_the_next_case() {
+            // mov ecx,[esp+4]; mov edx,[esp+8]; mov eax,[edx]; mov dword [ecx],0x11223344; ret
+            let spec = "function: 0x00403ff6\nconvention: cdecl\nfpu_cw: 0x027F\npoke: [{address: 0x00403ff6, bytes: \"8B4C24048B5424088B02C70144332211C3\"}]\nargs: [{name: world, kind: dump, address: 0x1C9D2020, size: 0x40}, {name: p, kind: int}, {name: q, kind: int}, {name: dummy, kind: int}]\ncapture: [eax]\ncases:\n  - [\"0x1C9D2040\", \"0x1C9D2040\", 0]\n  - [\"0x1C9D2040\", \"0x1C9D2040\", 1]\n  - [\"0x1C9D2800\", \"0x1C9D2800\", 0]\n  - [\"0x1C9D2800\", \"0x1C9D2800\", 1]\n  - [\"0x1C9D2010\", \"0x1C9D2010\", 0]\n  - [\"0x1C9D2010\", \"0x1C9D2010\", 1]\n";
+            let (t, c) = run_real(spec);
+            assert_eq!(c.returned, 6, "{t}");
+            let e = eax_rows(&t);
+            assert_eq!((e[0], e[2], e[4]), (e[1], e[3], e[5]), "each pair is one case twice: {e:x?}");
+        }
+
+        #[test]
+        fn a_model_write_to_dump_data_does_not_reach_the_next_case() {
+            // push [esp+4]; call [InterlockedIncrement]; ret  (the new value comes back)
+            let spec = "function: 0x00403ff6\nconvention: cdecl\nfpu_cw: 0x027F\npoke: [{address: 0x00403ff6, bytes: \"FF742404FF153451B000C3\"}]\nimports: [auto, InterlockedIncrement]\nargs: [{name: world, kind: dump, address: 0x1C9D2000, size: 0x1000}, {name: p, kind: int}, {name: dummy, kind: int}]\ncapture: [eax, \"out:world\"]\ncases:\n  - {p: \"0x1C9D2040\", dummy: 0}\n  - {p: \"0x1C9D2040\", dummy: 1}\n  - {p: \"0x1C9D2040\", dummy: 2}\n  - {p: \"0x1C9D2800\", dummy: 0}\n  - {p: \"0x1C9D2800\", dummy: 1}\n";
+            let (t, c) = run_real(spec);
+            assert_eq!(c.returned, 5, "{t}");
+            let v = Vectors::parse(&t).unwrap();
+            let rows: Vec<(&[u8], &[u8])> = v.cases.iter().map(|c| (&c.outputs[0][..], &c.outputs[1][..])).collect();
+            assert!(rows[0] == rows[1] && rows[1] == rows[2], "the same case three times: {rows:x?}");
+            assert!(rows[3] == rows[4], "the same case twice, on a page outside the declared range: {rows:x?}");
+        }
+
+        #[test]
+        fn a_model_write_to_a_library_page_does_not_reach_the_next_case() {
+            // the dword at 0x6CD8F1F0 is the C runtime's `__flsindex`, in the dump's msvcr80 pages
+            let spec = "function: 0x00403ff6\nconvention: cdecl\nfpu_cw: 0x027F\npoke: [{address: 0x00403ff6, bytes: \"FF742404FF153451B000C3\"}]\nlibraries: [msvcr80.dll]\nimports: [auto, InterlockedIncrement]\nargs: [{name: p, kind: int}, {name: dummy, kind: int}]\ncapture: [eax]\ncases:\n  - {p: \"0x6CD8F1F0\", dummy: 0}\n  - {p: \"0x6CD8F1F0\", dummy: 1}\n  - {p: \"0x6CD8F1F0\", dummy: 2}\n";
+            let (t, c) = run_real(spec);
+            assert_eq!(c.returned, 3, "{t}");
+            let e = eax_rows(&t);
+            assert!(e[0] == e[1] && e[1] == e[2], "{e:x?}");
+        }
+
+        #[test]
+        fn the_locale_reference_count_the_c_runtime_takes_is_the_same_in_every_case() {
+            let strings = ["31322e35", "30783146", "20372020", "61626300", "31653430", "00000000", "312e3578", "696e6600", "2d312e32"];
+            let cases: String = strings.iter().map(|s| format!("  - {{s: \"{s}{}\"}}\n", "00".repeat(32 - 4))).collect();
+            let spec = format!("function: 0x00869b40\nconvention: cdecl\nfpu_cw: 0x027F\nimports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]\nlibraries: [msvcr80.dll, ntdll.dll]\nthread: {{fls: {{6: block}}}}\nargs:\n  - {{name: s, kind: in, size: 32, reg: esi}}\n  - {{name: f, kind: out, size: 4, reg: edi}}\n  - {{name: locale, kind: dump, address: 0x05890000, size: 0x4000}}\ncapture: [eax, \"out:locale\"]\ncases:\n{cases}");
+            let (t, c) = run_real(&spec);
+            assert_eq!((c.returned, c.fault), (9, 0), "{t}");
+            let v = Vectors::parse(&t).unwrap();
+            let count: Vec<&[u8]> = v.cases.iter().map(|c| &c.outputs[1][0x1778..0x177C]).collect();
+            assert!(count.windows(2).all(|w| w[0] == w[1]), "the count the first case saw is the count every case sees: {count:x?}");
+        }
+
+        fn name_hex(s: &str) -> String {
+            let mut b = s.as_bytes().to_vec();
+            b.resize(96, 0);
+            encode_hex(&b)
+        }
+
+        fn module_handle_rows(names: &[&str]) -> (String, Counts) {
+            let cases: String = names.iter().map(|n| format!("  - {{s: \"{}\"}}\n", name_hex(n))).collect();
+            // push [esp+4]; call [GetModuleHandleA]; mov esi,eax; call [GetLastError]; mov edx,eax; mov eax,esi; ret
+            let spec = format!("function: 0x00403ff6\nconvention: cdecl\nfpu_cw: 0x027F\npoke: [{{address: 0x00403ff6, bytes: \"FF742404FF156C51B00089C6FF156051B00089C289F0C3\"}}]\nimports: [auto, GetModuleHandleA]\nargs: [{{name: s, kind: in, size: 96}}]\ncapture: [\"edx:eax\"]\ncases:\n{cases}");
+            run_real(&spec)
+        }
+
+        #[test]
+        fn get_module_handle_matches_a_name_as_windows_does_and_ends_the_row_for_a_form_it_cannot_cite() {
+            let names = [
+                "kernel32.dll",                       // 0 the file name
+                "KERNEL32",                           // 1 no extension: `.dll` appended
+                "C:\\Windows\\System32\\kernel32.dll", // 2 the dump's own path
+                "c:\\windows\\system32\\KERNEL32.DLL", // 3 case independent
+                "C:\\Windows\\System32\\kernel32",    // 4 a path without the extension
+                "C:\\Windows\\System32\\ntdll.dll",    // 5 another module, by its path
+                "kernel32.",                          // 6 a trailing point: the name has no extension, no such module
+                "C:\\Other\\kernel32.dll",             // 7 the file name of a loaded module in another directory
+                "C:/Windows/System32/kernel32.dll",   // 8 forward slashes
+                "..\\System32\\kernel32.dll",          // 9 a relative path
+                "",                                   // 10 empty
+                "nonexistent.dll",                    // 11 not loaded
+            ];
+            let (t, _) = module_handle_rows(&names);
+            let v = Vectors::parse(&t).unwrap();
+            let got = |i: usize| -> Option<(u32, u32)> { v.cases[i].outputs.first().map(|o| (u32::from_le_bytes(o[..4].try_into().unwrap()), u32::from_le_bytes(o[4..8].try_into().unwrap()))) };
+            for i in [0, 1, 2, 3, 4] {
+                assert_eq!(got(i), Some((0x7680_0000, 0)), "name {:?}: {t}", names[i]);
+            }
+            let ntdll = got(5).expect("ntdll by its path").0;
+            assert!(ntdll != 0 && ntdll != 0x7680_0000, "{t}");
+            for i in [6, 11] {
+                assert_eq!(got(i), Some((0, 126)), "name {:?} is not a loaded module: {t}", names[i]);
+            }
+            for i in [7, 8, 9, 10] {
+                assert_eq!(v.cases[i].end, mercs2_formats::fn_vectors::End::Fault, "name {:?} has no rule Microsoft documents, so the row ends: {t}", names[i]);
+                assert!(v.cases[i].detail.contains("GetModuleHandleA"), "{}", v.cases[i].detail);
+            }
         }
 
         #[test]
