@@ -1177,4 +1177,44 @@ mod fn_vectors {
             assert_eq!(time.to_bits(), word_at(node_out, 0x107C), "case {} sampler time", c.index);
         }
     }
+
+    const VECTORS_LEAVE_BACK: &str = include_str!("../tests/fn_vectors/0073ed70.vec");
+
+    /// The exe's `0x73ED70` vectors (`tests/fn_vectors/0073ed70.yaml`): the backwards leave. The 13 track objects are
+    /// `inputs[1..=13]` (the spec's order is [`LEAVE_BACK`]); per row the port's tracks after the call hold the progress,
+    /// rate and flags the exe's objects hold (`outputs[1..=13]`), and the three velocity words equal `outputs[0]`'s.
+    /// Branches: each track's flag bit 0x08 set and clear (the random rows cover both).
+    #[test]
+    fn fn_0073ed70_leave_back_fades_out_thirteen_tracks() {
+        let v = Vectors::parse(VECTORS_LEAVE_BACK).expect("the vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0073ed70"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert!(!v.cases.is_empty());
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let mut node = LandMovement::new(0).expect("a stance node");
+            for (k, &word) in LEAVE_BACK.iter().enumerate() {
+                let obj = &c.inputs[k + 1];
+                let t = node.track(word).expect("a track");
+                t.progress = f32::from_bits(word_at(obj, 8));
+                t.rate = f32::from_bits(word_at(obj, 12));
+                t.flags = obj[30];
+            }
+            for off in [0x1568_u32, 0x156C, 0x1570] {
+                node.set_field(off, f32::from_bits(word_at(&c.inputs[0], off as usize)));
+            }
+            node.leave_back().expect("leave_back");
+            let out = &c.outputs[0];
+            for (k, &word) in LEAVE_BACK.iter().enumerate() {
+                let obj = &c.outputs[k + 1];
+                let t = node.track_of(word).expect("a track");
+                assert_eq!(t.progress.to_bits(), word_at(obj, 8), "case {} track +0x{word:X} progress", c.index);
+                assert_eq!(t.rate.to_bits(), word_at(obj, 12), "case {} track +0x{word:X} rate", c.index);
+                assert_eq!(t.flags, obj[30], "case {} track +0x{word:X} flags", c.index);
+            }
+            for off in [0x1568_u32, 0x156C, 0x1570] {
+                assert_eq!(node.field(off).to_bits(), word_at(out, off as usize), "case {} +0x{off:X}", c.index);
+            }
+        }
+    }
 }
