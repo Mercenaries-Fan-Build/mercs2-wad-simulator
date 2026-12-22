@@ -18,6 +18,7 @@
 //! the body clip gives that bone: the game writes it over the bone's slot of the local pose buffer
 //! with X mirrored (`0x6877de`–`0x68784d`).
 
+use crate::facefx_graph::{FaceGraphState, NodeWords};
 use mercs2_formats::anim::QsTransform;
 use mercs2_formats::facefx::{Actor, Anim, AnimGroup, Curve, NodeKind};
 
@@ -127,9 +128,114 @@ pub fn evaluate_anim(anim: &Anim, t: f32, mut sink: impl FnMut(usize, f32)) -> R
     Ok(true)
 }
 
+/// `[0xBEAFA4]`: the default of the anim's float at `+0x20` (`0.16`).
+pub const DEFAULT_F20: f32 = f32::from_bits(0x3E23_D70A);
+/// `[0xBEB588]`: the default of the anim's float at `+0x24` (`0.22`).
+pub const DEFAULT_F24: f32 = f32::from_bits(0x3E61_47AE);
+/// `[0xB9B664]`: the default end time at `+0x1C` (`1.0`).
+const DEFAULT_END: f32 = 1.0;
+
+/// The exe's anim object (`0x58` bytes, vtable `0xBD24FC`, base class vtable `0xBD2674`). The parsed form is
+/// [`Anim`]; the start and end times and the link flag sit beside it here. The interned-name handle at `+4` of every
+/// SDK object is a [`String`] (the null name `[0x17CF0E0]` is the empty string); a handle's reference count has no
+/// counterpart.
+///
+/// Offsets: `+0x04` name handle ([`Anim::name`]), `+0x08` word (0 from the constructor), `+0x0C` curve array
+/// (data, capacity, count; [`Anim::curves`]), `+0x18` start time, `+0x1C` end time, `+0x20` / `+0x24`
+/// ([`Anim::f20`] / [`Anim::f24`]), `+0x28` bone-weight array (data, capacity, count; [`Anim::bone_weights`]), `+0x34` the
+/// link flag (a byte), `+0x38` and `+0x44` two FxStrings (data, capacity, length; [`Anim::s38`] / [`Anim::s44`]),
+/// `+0x50` [`Anim::u50`] (`0xFFFFFFFF` is `None`), `+0x54` a word (0 from the constructor).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FxAnimObject {
+    /// The parsed fields the object holds.
+    pub anim: Anim,
+    /// `+0x18`.
+    pub start: f32,
+    /// `+0x1C`.
+    pub end: f32,
+    /// `+0x34`: set once the anim's curves are bound to the face graph's nodes.
+    pub linked: bool,
+    /// `+0x08`.
+    pub word8: u32,
+    /// `+0x54`.
+    pub word54: u32,
+}
+
+impl FxAnimObject {
+    /// The anim constructor `0x72AD90`: no curves, no weights, empty names, start 0, end `1.0`, the floats at `+0x20` /
+    /// `+0x24` at their defaults, not linked, `+0x50` unset.
+    pub fn new() -> FxAnimObject {
+        FxAnimObject {
+            anim: Anim {
+                name: String::new(),
+                curves: Vec::new(),
+                f20: DEFAULT_F20,
+                f24: DEFAULT_F24,
+                bone_weights: Vec::new(),
+                s38: String::new(),
+                s44: String::new(),
+                u50: None,
+            },
+            start: 0.0,
+            end: DEFAULT_END,
+            linked: false,
+            word8: 0,
+            word54: 0,
+        }
+    }
+
+    /// The anim copy constructor `0x72AE50`: the name (`0x728160`), the word at `+8`, the curve array (`0x72BB10`), the
+    /// floats at `+0x18`, `+0x1C`, `+0x20`, `+0x24`, the bone-weight array (`0x72BB80`), the link flag, the two FxStrings
+    /// at `+0x38` / `+0x44` (`0x728DC0`), `+0x50` and `+0x54` of `self`. The exe moves the four floats through the x87
+    /// stack, which quiets a signalling NaN; the copy here keeps the bits.
+    pub fn duplicate(&self) -> FxAnimObject {
+        FxAnimObject {
+            anim: Anim {
+                name: self.anim.name.clone(),
+                curves: self.anim.curves.clone(),
+                f20: self.anim.f20,
+                f24: self.anim.f24,
+                bone_weights: self.anim.bone_weights.clone(),
+                s38: self.anim.s38.clone(),
+                s44: self.anim.s44.clone(),
+                u50: self.anim.u50,
+            },
+            start: self.start,
+            end: self.end,
+            linked: self.linked,
+            word8: self.word8,
+            word54: self.word54,
+        }
+    }
+}
+
+impl Default for FxAnimObject {
+    fn default() -> FxAnimObject {
+        FxAnimObject::new()
+    }
+}
+
+/// The anim group the exe allocates (`0x72AC90`: `new` of `0x14` bytes through `0x72DF00`, then the constructor): the
+/// null name at `+4` and an empty anim array at `+8` (data, capacity, count). The exe's result is null when the
+/// allocation fails; an allocation here cannot.
+pub fn new_anim_group() -> AnimGroup {
+    AnimGroup { name: String::new(), anims: Vec::new() }
+}
+
 struct Link {
     input: usize,
     params: Vec<f32>,
+}
+
+/// Which `GetValue` (vtable `+0x18`) a node's class has.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Evaluation {
+    /// `0x729B80`: the base class's, which the bone-pose, combiner and target nodes keep.
+    Links,
+    /// `0x731220`: `FxDeltaNode`.
+    Delta,
+    /// `0x7348A0`: `FxCurrentTimeNode`.
+    CurrentTime,
 }
 
 struct Node {
@@ -137,6 +243,7 @@ struct Node {
     max: f32,
     sum: bool,
     links: Vec<Link>,
+    evaluation: Evaluation,
 }
 
 /// One bone-pose node's hold on a master bone (`0x72ea80`): its offset from the reference pose and
@@ -210,7 +317,12 @@ impl FaceRig {
                 let input = find(&l.input).ok_or_else(|| format!("node {:?}: link from {:?}, no such node", n.name, l.input))?;
                 links.push(Link { input, params: l.params.clone() });
             }
-            nodes.push(Node { min: n.min, max: n.max, sum, links });
+            let evaluation = match n.kind {
+                NodeKind::Delta => Evaluation::Delta,
+                NodeKind::CurrentTime => Evaluation::CurrentTime,
+                NodeKind::BonePose(_) | NodeKind::Combiner | NodeKind::GenericTarget | NodeKind::MorphTarget => Evaluation::Links,
+            };
+            nodes.push(Node { min: n.min, max: n.max, sum, links, evaluation });
         }
         let poses: Vec<usize> =
             actor.nodes.iter().enumerate().filter(|(_, n)| matches!(n.kind, NodeKind::BonePose(_))).map(|(i, _)| i).collect();
@@ -257,30 +369,48 @@ impl FaceRig {
         self.poses.iter().map(|&n| self.names[n].as_str())
     }
 
-    /// Solve the face at anim time `t` (seconds). Past the anim's end ([`Anim::bounds`]) nothing is
-    /// evaluated (`0x72af60`), so every node is 0 and the bones sit at the reference pose.
+    /// The words of this rig's nodes as a new actor holds them.
+    fn new_words(&self) -> Vec<NodeWords> {
+        vec![NodeWords::new(); self.nodes.len()]
+    }
+
+    /// Solve the face at anim time `t` (seconds) on new node words. Past the anim's end ([`Anim::bounds`]) nothing
+    /// is evaluated (`0x72af60`), so no node has a track value and, the retail graphs holding only bone-pose and
+    /// combiner nodes, the bones sit at the reference pose.
     pub fn solve(&self, bound: &BoundAnim, t: f32) -> Result<Vec<FaceBonePose>, String> {
-        let mut track = vec![None; self.nodes.len()];
+        let mut words = self.new_words();
         evaluate_anim(bound.anim, t, |i, v| {
             if let Some(n) = bound.targets[i] {
-                track[n] = Some(v);
+                words[n].track = v;
             }
         })?;
-        Ok(self.solve_tracks(&track))
+        Ok(self.solve_words(&mut words))
+    }
+
+    /// Solve the face from an actor's graph as [`FxPlayer::update_graph`] left it. `graph` is the state of the actor
+    /// this rig was made from.
+    pub fn solve_state(&self, graph: &mut FaceGraphState) -> Vec<FaceBonePose> {
+        self.solve_words(&mut graph.nodes)
+    }
+
+    /// Node `node`'s `GetValue` (vtable `+0x18`) on `graph`'s words, the state of the actor this rig was made from;
+    /// none when the rig has no such node.
+    pub fn node_value(&self, node: usize, graph: &mut FaceGraphState) -> Option<f32> {
+        (node < self.nodes.len() && graph.nodes.len() == self.nodes.len()).then(|| self.value(node, &mut graph.nodes))
     }
 
     /// Solve the face with node `name`'s track at 1 and every other track unset: one pose at full
     /// weight (and whatever it drives through the graph's links).
     pub fn hold(&self, name: &str) -> Result<Vec<FaceBonePose>, String> {
         let n = self.names.iter().position(|m| m == name).ok_or_else(|| format!("no node {name:?}"))?;
-        let mut track = vec![None; self.nodes.len()];
-        track[n] = Some(1.0);
-        Ok(self.solve_tracks(&track))
+        let mut words = self.new_words();
+        words[n].track = 1.0;
+        Ok(self.solve_words(&mut words))
     }
 
-    fn solve_tracks(&self, track: &[Option<f32>]) -> Vec<FaceBonePose> {
-        let mut value = vec![None; self.nodes.len()];
-        let weights: Vec<f32> = self.poses.iter().map(|&n| self.value(n, track, &mut value)).collect();
+    /// The pose weights are the bone-pose nodes' values in face-graph order (`0x686ce0`), then each bone is blended.
+    fn solve_words(&self, words: &mut [NodeWords]) -> Vec<FaceBonePose> {
+        let weights: Vec<f32> = self.poses.iter().map(|&n| self.value(n, words)).collect();
         self.bones.iter().map(|b| FaceBonePose { name: b.name.clone(), local: blend(b, &weights) }).collect()
     }
 
@@ -290,34 +420,119 @@ impl FaceRig {
         self.bones.iter().map(|b| FaceBonePose { name: b.name.clone(), local: blend(b, &weights) }).collect()
     }
 
-    /// A node's value (`0x729b80`), memoised for the frame.
-    fn value(&self, n: usize, track: &[Option<f32>], value: &mut [Option<f32>]) -> f32 {
-        if let Some(v) = value[n] {
-            return v;
+    /// What a link's `linear` function (`0x731950`) leaves in `st0` for input value `x`: with two parameters
+    /// `x * p0 + p1`, with one `x * p0`, else `x`. The function runs at the main thread's 53-bit control word and its
+    /// result is not rounded to f32 before the caller uses it, so it is an f64 here.
+    fn link_value(&self, l: &Link, words: &mut [NodeWords]) -> f64 {
+        let x = f64::from(self.value(l.input, words));
+        match *l.params.as_slice() {
+            [p0, p1] => x * f64::from(p0) + f64::from(p1),
+            [p0] => x * f64::from(p0),
+            _ => x,
+        }
+    }
+
+    /// A node's `GetValue` (vtable `+0x18`): the value at `+0x0C` when set, else the class's evaluation, which sets
+    /// it. A word is unset when it equals [`UNSET_TIME_F32`] (a NaN is set).
+    fn value(&self, n: usize, words: &mut [NodeWords]) -> f32 {
+        let node = &self.nodes[n];
+        match node.evaluation {
+            Evaluation::Links => self.link_node_value(n, words),
+            Evaluation::Delta => {
+                // `0x731220`: only the first link; no clamp, and neither the track nor the user value.
+                if words[n].value == UNSET_TIME_F32 {
+                    if let Some(l) = node.links.first() {
+                        let y = self.link_value(l, words) as f32;
+                        let w = &mut words[n];
+                        w.value = if w.previous == UNSET_TIME_F32 { 0.0 } else { y - w.previous };
+                        w.previous = y;
+                    }
+                }
+                let w = &mut words[n];
+                if w.value == UNSET_TIME_F32 {
+                    w.value = 0.0;
+                }
+                w.value
+            }
+            Evaluation::CurrentTime => {
+                // `0x7348a0`: the track value joined by the user value; no links and no clamp.
+                let w = &mut words[n];
+                if w.value == UNSET_TIME_F32 {
+                    w.value = w.track;
+                    if w.user != UNSET_TIME_F32 {
+                        match w.user_op {
+                            0 => w.value = w.user + w.track,
+                            1 => w.value = w.user * w.track,
+                            2 => w.value = w.user,
+                            _ => {}
+                        }
+                    }
+                }
+                if w.value == UNSET_TIME_F32 {
+                    w.value = 0.0;
+                }
+                w.value
+            }
+        }
+    }
+
+    /// `0x729b80`: the links' sum or product plus the track value, or the track value alone without links; the user
+    /// value joins it; then the clamp to the node's range. A node with neither links, track nor user value is 0,
+    /// unclamped. A link whose function has the correction flag (function `+0x20`, `0x733de0`) does not occur: the
+    /// only function read is `linear`.
+    fn link_node_value(&self, n: usize, words: &mut [NodeWords]) -> f32 {
+        if words[n].value != UNSET_TIME_F32 {
+            return words[n].value;
         }
         let node = &self.nodes[n];
-        let v = if node.links.is_empty() {
-            track[n]
-        } else {
-            let mut acc = if node.sum { 0.0 } else { 1.0 };
-            for l in &node.links {
-                let x = self.value(l.input, track, value);
-                let y = match l.params.as_slice() {
-                    [p0, p1] => x * p0 + p1,
-                    [p0] => x * p0,
-                    _ => x,
-                };
-                if node.sum {
-                    acc += y;
-                } else {
-                    acc *= y;
+        if node.links.is_empty() {
+            let w = &mut words[n];
+            if w.track != UNSET_TIME_F32 {
+                w.value = w.track;
+            }
+            if w.user != UNSET_TIME_F32 {
+                if w.value == UNSET_TIME_F32 {
+                    w.value = if w.user_op == 0 { 0.0 } else { 1.0 };
+                }
+                // `0x729d5c` / `0x729d63`: the user value is the instruction's destination operand.
+                let base = w.value;
+                match w.user_op {
+                    0 => w.value = w.user + base,
+                    1 => w.value = w.user * base,
+                    2 => w.value = w.user,
+                    _ => {}
                 }
             }
-            Some(track[n].map_or(acc, |t| t + acc))
-        };
-        let v = v.map_or(0.0, |v| v.min(node.max).max(node.min));
-        value[n] = Some(v);
-        v
+        } else {
+            // `0x729c27` / `0x729c56`: `acc` is rounded to f32 once per link, after the add or multiply.
+            let mut acc: f32 = if node.sum { 0.0 } else { 1.0 };
+            for l in &node.links {
+                let y = self.link_value(l, words);
+                acc = if node.sum { (y + f64::from(acc)) as f32 } else { (y * f64::from(acc)) as f32 };
+            }
+            let w = &mut words[n];
+            // `0x729cb1`, `0x729cda` / `0x729ce0`: the track, then the user value, are the destination operands.
+            let tracked = if w.track != UNSET_TIME_F32 { w.track + acc } else { acc };
+            w.value = if w.user == UNSET_TIME_F32 {
+                tracked
+            } else {
+                match w.user_op {
+                    0 => w.user + tracked,
+                    1 => w.user * tracked,
+                    2 => w.user,
+                    _ => tracked,
+                }
+            };
+        }
+        let w = &mut words[n];
+        if w.value == UNSET_TIME_F32 {
+            w.value = 0.0;
+            return 0.0;
+        }
+        // `0x729d88`-`0x729da7`: two `comiss`, each keeping the value only when the compare is ordered and true.
+        let v = if node.max >= w.value { w.value } else { node.max };
+        w.value = if v >= node.min { v } else { node.min };
+        w.value
     }
 }
 
@@ -501,18 +716,40 @@ impl<'a> FxPlayer<'a> {
     /// non-NaN `anim_time` below 0 on a playing anim whose time has passed its end ends the play:
     /// state [`player_state::ENDING`] for a looping player, else Stop.
     ///
-    /// Not here: the three blocks that work on the actor's face graph, which run before the state
-    /// switch whenever the player has an actor and an anim. `0x728ee0`-`0x728f7a` sets `+0xc`, `+0x10`
-    /// and `+0x1c` of every node of the array at `actor+0x2c` to [`UNSET_TIME_F32`]; `0x728f80`-`0x7290e4`
-    /// copies each master bone's (`actor+0x10`, 0x58 bytes) `+0x44` to `+0x48`, then stores each of the
-    /// anim's (name, weight) entries (`anim+0x28`, count `anim+0x30`) in `+0x48` of the bone of that name;
-    /// `0x7290ea`-`0x72919c` writes the clock, as an f32, to `+0x10` of every node of the node group at
-    /// `actor+0x38 + 0x10 * [actor+0x44]` (when that index is not -1). The port has no runtime node
-    /// (only `FaceRig::solve`'s transient track and value vectors, which stand for `+0x10` and `+0x1c`),
-    /// no `+0x48` on [`FaceRig`]'s bones and no node group: [`Actor`] is the parsed archive and the
-    /// player holds it by shared reference. The curve values [`evaluate_anim`] gives go nowhere.
+    /// This form is for a caller that holds no [`FaceGraphState`]: the three blocks the exe runs on the actor's face
+    /// graph before the state switch, and the curve values it writes to the nodes, are left out. The whole function
+    /// is [`FxPlayer::update_graph`].
     pub fn update(&mut self, anim_time: f32, clock: f64) -> i32 {
         let (Some(_), Some(anim)) = (self.actor, self.anim) else { return self.state };
+        self.step(anim, anim_time, clock, anim_in_range)
+    }
+
+    /// The update (`0x728ec0`) on the actor's face graph. `graph` holds the words of the player's actor and `rig` is
+    /// that actor's rig.
+    ///
+    /// With an actor and an anim, whatever the state: every node's value, track and user words become unset
+    /// ([`FaceGraphState::reset_nodes`]), the bones take the anim's weights
+    /// ([`FaceGraphState::set_bone_weights`]) and the current-time nodes take the clock
+    /// ([`FaceGraphState::set_time`]). Then the state machine of [`FxPlayer::update`]; while playing, each curve's
+    /// value at the anim time is the track value of the node it is bound to (`0x72af60`, [`evaluate_anim`]).
+    pub fn update_graph(&mut self, graph: &mut FaceGraphState, rig: &FaceRig, anim_time: f32, clock: f64) -> i32 {
+        let (Some(actor), Some(anim)) = (self.actor, self.anim) else { return self.state };
+        graph.reset_nodes();
+        graph.set_bone_weights(actor, &anim.bone_weights);
+        graph.set_time(clock);
+        let bound = rig.bind(anim);
+        self.step(anim, anim_time, clock, |anim, t| {
+            let evaluated = evaluate_anim(anim, t, |i, v| {
+                if let Some(w) = bound.targets[i].and_then(|n| graph.nodes.get_mut(n)) {
+                    w.track = v;
+                }
+            });
+            matches!(evaluated, Ok(true))
+        })
+    }
+
+    /// The state switch of `0x728ec0` (`0x7291a0` on). `evaluate` is `0x72af60` at the anim time: false past the end.
+    fn step(&mut self, anim: &'a Anim, anim_time: f32, clock: f64, evaluate: impl FnOnce(&Anim, f32) -> bool) -> i32 {
         match self.state {
             player_state::PLAYING => {
                 let band = self.start - UNSET_TIME;
@@ -527,8 +764,7 @@ impl<'a> FxPlayer<'a> {
                     self.anim_time = anim_time;
                     self.start = clock - f64::from(anim_time) - f64::from(self.lead_in);
                 }
-                // `0x72af60`: the gate; its curve values ([`evaluate_anim`]) go to the nodes' `+0x10`.
-                let in_range = anim_in_range(anim, self.anim_time);
+                let in_range = evaluate(anim, self.anim_time);
                 if !in_range && 0.0f32 > anim_time {
                     if self.looping {
                         self.state = player_state::ENDING;
