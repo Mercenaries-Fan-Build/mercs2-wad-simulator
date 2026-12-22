@@ -457,6 +457,18 @@ impl BoxShape {
         let min = [0, 1, 2, 3].map(|k| st(fadd(ld(t[12 + k]), ld(-e[k]))));
         Aabb { min, max }
     }
+
+    /// The vtable's slot 11 (`0xB56F44 + 0x2C`, `0x8A81B0`, `ret 4`): the four words at `this + 0x20` (halfExtents, w
+    /// included) copied to the out vector, each through an x87 `fld dword` / `fstp dword`.
+    pub fn positive_extent(&self) -> Vec4 {
+        self.half_extents.map(|x| st(ld(x)))
+    }
+
+    /// The vtable's slot 15 (`0xB56F44 + 0x3C`, `0x8A82E0`, `ret 4`): getCentre, (+0, +0, +0, +0) (`fldz`, then
+    /// `fst` of the four words).
+    pub fn centre(&self) -> Vec4 {
+        [0.0; 4]
+    }
 }
 
 impl ConvexShape for BoxShape {
@@ -513,6 +525,17 @@ impl SphereShape {
     pub fn get_aabb(&self, t: &Transform, tolerance: f32) -> Aabb {
         let r = ld(st(fadd(ld(self.radius), ld(tolerance))));
         Aabb { min: [0, 1, 2, 3].map(|k| st(fsub(ld(t[12 + k]), r))), max: [0, 1, 2, 3].map(|k| st(fadd(ld(t[12 + k]), r))) }
+    }
+
+    /// The vtable's slot 11 (`0xB56F9C + 0x2C`, `0x8A9200`, `ret 4`): (+0, +0, +0, +0) (`fldz`, then `fst` of the
+    /// four words); the sphere has no vertex.
+    pub fn positive_extent(&self) -> Vec4 {
+        [0.0; 4]
+    }
+
+    /// The vtable's slot 15 (`0xB56F9C + 0x3C`, `0x8A91E0`, `ret 4`): getCentre, (+0, +0, +0, +0).
+    pub fn centre(&self) -> Vec4 {
+        [0.0; 4]
     }
 }
 
