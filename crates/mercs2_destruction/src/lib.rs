@@ -128,14 +128,17 @@ pub fn queued_record(rng: &mut Lcg, popped: [u32; 4], guid: u32) -> QueuedRecord
 }
 
 /// What `0x004D34D0` finds for one entry of the collected list: the object's word (`iVar8` at `0x004D35D5`, the word the
-/// queue record's `+0` holds) and the first word of each of its part rows, in row order (the object's `+0x588` count
-/// masked with `0x7F`, 12-byte rows from `object + 0`; `0x004D3773`, `0x004D37E1`).
+/// queue record's `+0` holds), the raw word at the object's `+0x588` and its part rows (12 bytes each from `object + 0`, the
+/// node hash first; `0x004D3773`, `0x004D37E1`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ObjectParts {
     /// The word the object is known by in the message queue record.
     pub object: u32,
-    /// The part node hashes, row order. At most `0x7F` are read (the count's mask).
-    pub nodes: Vec<u32>,
+    /// The raw word at `+0x588`, unmasked: the exe uses `& 0x7F` of it as the row count (`0x004D3773`, `0x004D37DE`).
+    pub count_word: u32,
+    /// The part rows in order, three words each; as many as the caller can read (the exe reads rows `0..count`, and for a count
+    /// past `rows.len()` the port stops at the last row it was given).
+    pub rows: Vec<[u32; 3]>,
 }
 
 /// One 12-byte record `0x004D51E0` puts on the message queue `0x0123B040` from the stack the handler built: `+0` the
@@ -161,7 +164,8 @@ pub fn message_collected(collected: &mut Vec<u32>, word: u32, mut find: impl FnM
     let mut out = Vec::new();
     for entry in collected.drain(..) {
         let Some(found) = find(entry) else { continue };
-        out.extend(found.nodes.iter().take(0x7F).map(|&node| PartMessage { object: found.object, node, word }));
+        let count = (found.count_word & 0x7F) as usize; // `test [eax+0x588],0x7F` 0x4D3773; `and edx,0x7F` 0x4D37DE
+        out.extend(found.rows.iter().take(count).map(|row| PartMessage { object: found.object, node: row[0], word }));
     }
     out
 }
