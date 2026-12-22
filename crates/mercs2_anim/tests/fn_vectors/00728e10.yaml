@@ -1,0 +1,18 @@
+name: "FxPlayer constructor, 0x728E10 (FUN_00728E10, port FxPlayer::new)"
+function: 0x00728e10
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: eax = the player (a 0x40-byte object); writes +0 vtable 0xBD2484, +8 actor 0, +0xC and +0x10 the null name
+# (the handle at [0x17CF0E0], whose count at [[handle]+4] it raises), +0x14 anim 0, +0x18 / +0x20 / +0x28 f64 [0xBD7BF0] =
+# -2^31, +0x30 / +0x34 f32 [0xB97814] = -2^31, +0x38 / +0x39 / +0x3A bytes 0, +0x3C state 4. +4 is not written. Globals poked as in 00728ec0.yaml: [0x17CF0E0] = E = 0x17CF100, [E] = T = 0x17CF120, [T+4] = 16.
+# One path: the null name is non-null (the global is poked), so the two `jz` over the count are not taken; with the global 0
+# the count is skipped (the exe never runs so: it is set by the string system before any player is made).
+poke:
+  - {address: 0x017CF0E0, bytes: "00f17c01"}
+  - {address: 0x017CF100, bytes: "20f17c01"}
+  - {address: 0x017CF124, bytes: "10000000"}
+args:
+  - {name: self, kind: inout, size: 64, reg: eax}
+capture: ["out:self"]
+generate: {seed: 5, count: 40, edges: true}
