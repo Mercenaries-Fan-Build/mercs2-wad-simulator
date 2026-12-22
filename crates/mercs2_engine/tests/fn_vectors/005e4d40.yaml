@@ -1,0 +1,33 @@
+name: Sys.IsLoadingOrStreaming, 0x5E4D40 (script_host.rs GameScriptHost::sys_is_loading_or_streaming)
+function: 0x005e4d40
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Argument (cdecl, one stack word): the Lua state L, read at [esp+0xC] after its two pushes (0x5E4D62).
+# Reads, PROVEN from the bytes:
+#   [0x01175C7C] = the current play-state object (0x5E4D40); its +4 word is the state's name hash (0x5E4D4B).
+#   hash == 0x96FB0F27 (0x5E4D4E) or hash == 0x7E289119 (0x5E4D55) sets BL = 1 (0x5E4D60); else BL = 0 (0x5E4D5C).
+#   A NULL state object gives BL = 0 (0x5E4D49 jumps to 0x5E4D5C); that path is not in these cases.
+#   L+8 = top of the Lua stack, L+0xC = base, L+0x14 = the frame object, L+0x1C = the stack end (0x5E4D79, 0x85D5D0).
+# Reserve, PROVEN from 0x0085D5D0 with EAX = 1 slot: used = (top - base) >> 3; fails when used + 1 > 0x800 (returns 0);
+#   on the fast path end - top > 8 it leaves top alone, stores top + 8 into [frame+8] when that word is below it, returns 1.
+# Push, PROVEN: record at the old top: [top] = BL as a word (SETNZ CL, 0x5E4D80), [top+4] = 1 (0x5E4D83);
+#   then [L+8] += 8 (0x5E4D8C); returns EAX = 1 (0x5E4D91).
+# Cases: the three hash classes. The state object is a heap buffer whose +4 word is the hash under test.
+#   The stack buffer is an out buffer: the record it receives is the output.
+# Not in these cases: the reserve's failure path (EAX = 0, no push), the NULL state object, and the grow path 0x868160.
+args:
+  - {name: L, kind: inout, size: 48, fields: [
+      {name: top, offset: 8, kind: ptr, to: stack_buf},
+      {name: base, offset: 12, kind: ptr, to: stack_buf},
+      {name: frame, offset: 20, kind: ptr, to: frame_obj},
+      {name: end, offset: 28, kind: int, min: 2147483647, max: 2147483647, default: 2147483647}]}
+  - {name: cur, kind: global, address: 0x01175C7C, size: 4, fields: [{name: st, offset: 0, kind: ptr, to: state}]}
+  - {name: state, kind: heap, size: 8, fields: [{name: hash, offset: 4, kind: int, default: 0}]}
+  - {name: frame_obj, kind: heap, size: 16, fields: [{name: hw, offset: 8, kind: int, default: 0}]}
+  - {name: stack_buf, kind: out, size: 16}
+capture: ["eax", "out:stack_buf"]
+cases:
+  - {state: {hash: 0x96fb0f27}}
+  - {state: {hash: 0x7e289119}}
+  - {state: {hash: 0x12345678}}
