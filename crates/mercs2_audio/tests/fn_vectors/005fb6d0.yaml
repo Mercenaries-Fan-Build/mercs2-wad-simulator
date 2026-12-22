@@ -1,0 +1,114 @@
+name: the material level of a surface (FUN_005FB6D0 -> splice 0x4B1126 -> body 0x5FB6D5)
+function: 0x005fb6d0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# 0x5FB6D0 is `JMP 0x4B1126`; the splice is `MOV EDX,[0x245D6B4]` (bytes 01 00 00 00, read from the image, written by nothing: xrefs show
+#   only this read) then `JMP 0x5FB6D5`, the body.
+# Reads: eax = the surface material hash; edx = 1 (the splice); byte [0x198E188] (the scale's init guard: TEST [0x198E188],DL);
+#   f32 [0x198E184] (the scale), set to 0.2f (f32 at 0xB9854C = 0x3E4CCCCD) with the guard when the guard bit is clear.
+# Writes: the guard bit (OR [0x198E188],EDX) and the scale when the guard is clear. Returns xmm0 = steps * scale, steps (ecx) = 0 by
+#   default, 1 / 2 / 3 / 4 for the hash sets the compare tree reaches (JZ 0x5FB9A0 -> ecx = edx = 1; 0x5FB951 -> 2; 0x5FB9B6 -> 3; 0x5FB963 -> 4).
+# Branches: guard clear (case guard "00") / set (guard "01"); every hash of the four sets and the unlisted hashes (the default 0 and the
+#   neighbours of 0x67005058) reach the compare tree's leaves.
+args:
+  - {name: m, kind: int, reg: eax}
+  - {name: guard, kind: global, address: 0x0198E188, size: 4}
+  - {name: scale, kind: global, address: 0x0198E184, size: 4}
+capture: [xmm0_lo32, "mem:0x0198E188:4", "mem:0x0198E184:4"]
+cases:
+  - {m: "0x01B774FC", guard: "00000000", scale: "00000000"}
+  - {m: "0x01B774FC", guard: "01000000", scale: "0000003f"}
+  - {m: "0x0EEC28B8", guard: "00000000", scale: "00000000"}
+  - {m: "0x0EEC28B8", guard: "01000000", scale: "0000003f"}
+  - {m: "0x171A3B8E", guard: "00000000", scale: "00000000"}
+  - {m: "0x171A3B8E", guard: "01000000", scale: "0000003f"}
+  - {m: "0x1C7273B4", guard: "00000000", scale: "00000000"}
+  - {m: "0x1C7273B4", guard: "01000000", scale: "0000003f"}
+  - {m: "0x1D1BF411", guard: "00000000", scale: "00000000"}
+  - {m: "0x1D1BF411", guard: "01000000", scale: "0000003f"}
+  - {m: "0x26FE046C", guard: "00000000", scale: "00000000"}
+  - {m: "0x26FE046C", guard: "01000000", scale: "0000003f"}
+  - {m: "0x286115A2", guard: "00000000", scale: "00000000"}
+  - {m: "0x286115A2", guard: "01000000", scale: "0000003f"}
+  - {m: "0x30E6DADE", guard: "00000000", scale: "00000000"}
+  - {m: "0x30E6DADE", guard: "01000000", scale: "0000003f"}
+  - {m: "0x349E446A", guard: "00000000", scale: "00000000"}
+  - {m: "0x349E446A", guard: "01000000", scale: "0000003f"}
+  - {m: "0x409D41CE", guard: "00000000", scale: "00000000"}
+  - {m: "0x409D41CE", guard: "01000000", scale: "0000003f"}
+  - {m: "0x44D6AB50", guard: "00000000", scale: "00000000"}
+  - {m: "0x44D6AB50", guard: "01000000", scale: "0000003f"}
+  - {m: "0x4CDB6B73", guard: "00000000", scale: "00000000"}
+  - {m: "0x4CDB6B73", guard: "01000000", scale: "0000003f"}
+  - {m: "0x5497915D", guard: "00000000", scale: "00000000"}
+  - {m: "0x5497915D", guard: "01000000", scale: "0000003f"}
+  - {m: "0x63E11A24", guard: "00000000", scale: "00000000"}
+  - {m: "0x63E11A24", guard: "01000000", scale: "0000003f"}
+  - {m: "0x6624A04F", guard: "00000000", scale: "00000000"}
+  - {m: "0x6624A04F", guard: "01000000", scale: "0000003f"}
+  - {m: "0x67005058", guard: "00000000", scale: "00000000"}
+  - {m: "0x67005058", guard: "01000000", scale: "0000003f"}
+  - {m: "0x75E2BF9C", guard: "00000000", scale: "00000000"}
+  - {m: "0x75E2BF9C", guard: "01000000", scale: "0000003f"}
+  - {m: "0x8A394748", guard: "00000000", scale: "00000000"}
+  - {m: "0x8A394748", guard: "01000000", scale: "0000003f"}
+  - {m: "0xA44C4ED1", guard: "00000000", scale: "00000000"}
+  - {m: "0xA44C4ED1", guard: "01000000", scale: "0000003f"}
+  - {m: "0xA90C7469", guard: "00000000", scale: "00000000"}
+  - {m: "0xA90C7469", guard: "01000000", scale: "0000003f"}
+  - {m: "0xB5C68379", guard: "00000000", scale: "00000000"}
+  - {m: "0xB5C68379", guard: "01000000", scale: "0000003f"}
+  - {m: "0xBBE26F59", guard: "00000000", scale: "00000000"}
+  - {m: "0xBBE26F59", guard: "01000000", scale: "0000003f"}
+  - {m: "0xBCDA2BE7", guard: "00000000", scale: "00000000"}
+  - {m: "0xBCDA2BE7", guard: "01000000", scale: "0000003f"}
+  - {m: "0xBE745C9D", guard: "00000000", scale: "00000000"}
+  - {m: "0xBE745C9D", guard: "01000000", scale: "0000003f"}
+  - {m: "0xEC3CDFEB", guard: "00000000", scale: "00000000"}
+  - {m: "0xEC3CDFEB", guard: "01000000", scale: "0000003f"}
+  - {m: "0xF23AA29B", guard: "00000000", scale: "00000000"}
+  - {m: "0xF23AA29B", guard: "01000000", scale: "0000003f"}
+  - {m: "0xFF30AFE5", guard: "00000000", scale: "00000000"}
+  - {m: "0xFF30AFE5", guard: "01000000", scale: "0000003f"}
+  - {m: "0xBD923D99", guard: "00000000", scale: "00000000"}
+  - {m: "0xBD923D99", guard: "01000000", scale: "0000003f"}
+  - {m: "0x16117A0B", guard: "00000000", scale: "00000000"}
+  - {m: "0x16117A0B", guard: "01000000", scale: "0000003f"}
+  - {m: "0x236D008B", guard: "00000000", scale: "00000000"}
+  - {m: "0x236D008B", guard: "01000000", scale: "0000003f"}
+  - {m: "0x2AB27544", guard: "00000000", scale: "00000000"}
+  - {m: "0x2AB27544", guard: "01000000", scale: "0000003f"}
+  - {m: "0x3B60032F", guard: "00000000", scale: "00000000"}
+  - {m: "0x3B60032F", guard: "01000000", scale: "0000003f"}
+  - {m: "0x4224488A", guard: "00000000", scale: "00000000"}
+  - {m: "0x4224488A", guard: "01000000", scale: "0000003f"}
+  - {m: "0x6674BB3B", guard: "00000000", scale: "00000000"}
+  - {m: "0x6674BB3B", guard: "01000000", scale: "0000003f"}
+  - {m: "0x6F4F283E", guard: "00000000", scale: "00000000"}
+  - {m: "0x6F4F283E", guard: "01000000", scale: "0000003f"}
+  - {m: "0x8BADEBCF", guard: "00000000", scale: "00000000"}
+  - {m: "0x8BADEBCF", guard: "01000000", scale: "0000003f"}
+  - {m: "0xB7278F60", guard: "00000000", scale: "00000000"}
+  - {m: "0xB7278F60", guard: "01000000", scale: "0000003f"}
+  - {m: "0xB3A7E6C1", guard: "00000000", scale: "00000000"}
+  - {m: "0xB3A7E6C1", guard: "01000000", scale: "0000003f"}
+  - {m: "0xC9687379", guard: "00000000", scale: "00000000"}
+  - {m: "0xC9687379", guard: "01000000", scale: "0000003f"}
+  - {m: "0xE7299BD8", guard: "00000000", scale: "00000000"}
+  - {m: "0xE7299BD8", guard: "01000000", scale: "0000003f"}
+  - {m: "0xFFCF647E", guard: "00000000", scale: "00000000"}
+  - {m: "0xFFCF647E", guard: "01000000", scale: "0000003f"}
+  - {m: "0xBFFDE8F8", guard: "00000000", scale: "00000000"}
+  - {m: "0xBFFDE8F8", guard: "01000000", scale: "0000003f"}
+  - {m: "0x00000000", guard: "00000000", scale: "00000000"}
+  - {m: "0x00000000", guard: "01000000", scale: "0000003f"}
+  - {m: "0xFFFFFFFF", guard: "00000000", scale: "00000000"}
+  - {m: "0xFFFFFFFF", guard: "01000000", scale: "0000003f"}
+  - {m: "0x12345678", guard: "00000000", scale: "00000000"}
+  - {m: "0x12345678", guard: "01000000", scale: "0000003f"}
+  - {m: "0x67005059", guard: "00000000", scale: "00000000"}
+  - {m: "0x67005059", guard: "01000000", scale: "0000003f"}
+  - {m: "0x67005057", guard: "00000000", scale: "00000000"}
+  - {m: "0x67005057", guard: "01000000", scale: "0000003f"}
+generate: {seed: 9, count: 60, edges: true}
