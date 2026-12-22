@@ -1855,4 +1855,88 @@ mod fn_vectors {
         }
         assert!(yes > 0 && no > 0, "the vectors reach both answers");
     }
+
+    /// `0x0041B490(node, box, parent, enable)`, cdecl, void: the tree box. For a node with a shape record whose HIER bit is
+    /// enabled, the shape's getAabb (the box shape's, vtable `0xB56F44`, run from the image) widens the box by the node's
+    /// local transform; then the children are walked. The vectors hold a root with and without a shape and its enable bit,
+    /// a child walked with no shape, the box's initial values, and a rotated and a translated node. The port's
+    /// [`ModelPhysics::tree_box`] is run on the model those inputs describe. The shape block's vtable word (`+0x00`) is the
+    /// spec's 0xB56F44; the port's box has no vtable word, so the test asserts it and does not compare it. The parent matrix
+    /// is read only by the world-matrix multiply for the children, not by the box, and is not compared.
+    #[test]
+    fn fn_0041b490_widens_the_box_by_the_node_shapes_and_walks_the_children() {
+        let v = load(include_str!("../../tests/fn_vectors/0041b490.vec"), "0x0041b490");
+        let ok = returned(&v);
+        assert_eq!(ok.len(), 9);
+        let (mut widened, mut kept) = (0usize, 0usize);
+        for c in ok {
+            // The inputs in the spec's order: 0 the node, 1 the box, 2 the parent matrix, 3 the enable table, 4 the shape
+            // record, 5 the shape, 6 the child.
+            let (node_b, box_in, enable_b, shape_b, child_b) = (&c.inputs[0], &c.inputs[1], &c.inputs[3], &c.inputs[5], &c.inputs[6]);
+            assert_eq!(word(shape_b, 0), 0xB5_6F44, "the spec's shape object is the box shape at 0xB56F44");
+            let translation = |b: &[u8]| [f32::from_bits(word(b, 4)), f32::from_bits(word(b, 8)), f32::from_bits(word(b, 12))];
+            let root = Node {
+                translation: translation(node_b),
+                rotation: lanes(node_b, 0x10),
+                hash: 0,
+                hier_index: word(node_b, 0x24) as i32,
+                mass: None,
+                shape: (word(node_b, 0x2C) != 0).then_some(0),
+                joint: None,
+                parent: None,
+                first_child: Some(1),
+                next_sibling: None,
+            };
+            let child = Node {
+                translation: translation(child_b),
+                rotation: lanes(child_b, 0x10),
+                hash: 0,
+                hier_index: word(child_b, 0x24) as i32,
+                mass: None,
+                shape: None,
+                joint: None,
+                parent: None,
+                first_child: None,
+                next_sibling: None,
+            };
+            let shape_record = mercs2_formats::phy2_wrapper::ShapeRecord { words: [0; 25], materials: Vec::new() };
+            let box_shape = BoxShape { radius: f32::from_bits(word(shape_b, 0x10)), half_extents: lanes(shape_b, 0x20) };
+            let model = ModelPhysics {
+                records: Phy2Records {
+                    header: mercs2_formats::phy2_wrapper::Phy2Header {
+                        word00: 0,
+                        name_hash: 0,
+                        node_count: 2,
+                        mass_count: 0,
+                        shape_count: 1,
+                        joint_count: 0,
+                        words18: [0; 2],
+                        packfile_size: 0,
+                        words24: [0; 3],
+                    },
+                    nodes: vec![root, child],
+                    masses: Vec::new(),
+                    shapes: vec![shape_record],
+                    joints: Vec::new(),
+                    records_start: 0,
+                    trailer_len: 0,
+                },
+                shapes: vec![BodyShape::Convex(Convex::Box(box_shape))],
+            };
+            let enable = EnableBits { words: vec![word(enable_b, 4), word(enable_b, 8)] };
+            let mut b: [f32; 6] = core::array::from_fn(|k| f32::from_bits(word(box_in, 4 * k)));
+            model.tree_box(0, &enable, &mut b).expect("the tree box of the model of the vectors");
+            let mut port = box_in.clone();
+            for (k, lane) in b.iter().enumerate() {
+                port[4 * k..4 * k + 4].copy_from_slice(&lane.to_bits().to_le_bytes());
+            }
+            assert_agree(&c.outputs[0], &port, signalling_nan_row(c));
+            if port != *box_in {
+                widened += 1;
+            } else {
+                kept += 1;
+            }
+        }
+        assert!(widened > 0 && kept > 0, "the vectors reach a widened box and an unchanged one");
+    }
 }
