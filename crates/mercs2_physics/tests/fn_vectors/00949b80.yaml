@@ -1,0 +1,72 @@
+# 0x949B80: a capsule's mass properties (the arm of 0x94AF80 for shape type 6; also 0x94BAF0's sphere-sweep arm), cdecl,
+#   plain `ret` (the caller pops 0x14). Callers: 1 (0x94B4AC in 0x94AF80).
+# Thread: body and shape construction (the main thread, INFERRED as for 0x948EB0): fpu_cw 0x027F.
+# Reads: [ebp+8] = a, [ebp+0xC] = b (four floats each), [ebp+0x10] = r (f32), [ebp+0x14] = m (f32), [ebp+0x18] = out (0x50
+#   bytes). Globals (constants): 0.99999 as a double at 0xB11B90, qwords 0xB5AD10 (4pi/3 as a float), 0xB59660 (pi as a
+#   float), 0xBEA9F8 (3.0), 0xBEB478 (0.25), 0xBEA940 (0.5), 0xB5AD38 / 0xB5AD40 (-0.375 / 0.375), f32 0xB1499C (0.5), the axis
+#   (0, 0, 1) at 0xBF65C0.
+# Calls: 0x9EE730 (_CIsqrt), 0x41F110 (acos), 0x88D400 / 0x88D070 (the axis-angle quaternion and its matrix), 0x41DE00 (the
+#   transform copy), 0x94BD90 / 0x94BD10 (the element constructor and its properties copy), 0x9465C0 (the sphere), 0x946890,
+#   0x894390 (the tensor times the mass), 0x947B60 (the combiner), 0x88CF20 (the elements' array grow), 0x88CBD0 (its free).
+# Writes: out (volume +0, mass +4, centre +0x10..+0x1C, tensor +0x20..+0x4C) through 0x947B60; EAX = 1 and nothing written
+#   when !(0 < m) or !(0 < r) (a NaN passes); EAX = 0 otherwise, whether or not the combiner refused (out untouched then).
+# Branches and the cases that reach them: m refused (m = 0, -1), r refused (r = 0, -1); a length h of 0 (a = b: no rotation, the
+#   JNP at 0x949C30 is taken; a NaN coordinate), the rotation (the default case and the seeded ones), |dot| >= 0.99999 the
+#   identity (b - a along +z and -z, a hair off z); the sphere refusing its halved mass (0x9465C0, mass or radius NaN... a
+#   NaN passes it); the combiner refusing (a total mass not above 0).
+function: 0x00949b80
+name: fn_00949b80
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+slots: auto
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+allocator:
+  kind: bump
+  entries:
+    # 0x88CB70 thiscall(this, size, tag), `ret 8` (decompile FUN_0088cb70)
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    # 0x88CBD0 thiscall(this, ptr, size, tag), frees ptr (decompile FUN_0088cbd0)
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+    # 0x88CF20 (ptr, element size), the array grow
+    - {at: 0x0088CF20, op: grow, ptr: "stack:0", size: "stack:1"}
+poke: [{address: 0x00b11b90, bytes: "00000000ebffef3f"}, {address: 0x00b1499c, bytes: "0000003f"}, {address: 0x00b579f0, bytes: "000000a09999d93f"}, {address: 0x00b59660, bytes: "00000060fb210940"}, {address: 0x00b5ad10, bytes: "0000004052c11040"}, {address: 0x00b5ad38, bytes: "000000000000d8bf000000000000d83f"}, {address: 0x00bea940, bytes: "000000000000e03f"}, {address: 0x00bea9f8, bytes: "0000000000000840"}, {address: 0x00beb478, bytes: "000000000000d03f"}, {address: 0x00dfe750, bytes: "15000000"}]
+args:
+  - {name: a, kind: in, size: 16, fields: [{name: ax, offset: 0, kind: f32, min: -4, max: 4, default: 0.0}, {name: ay, offset: 4, kind: f32, min: -4, max: 4, default: 0.0}, {name: az, offset: 8, kind: f32, min: -4, max: 4, default: 0.0}, {name: aw, offset: 12, kind: f32, min: -4, max: 4, default: 0.0}]}
+  - {name: b, kind: in, size: 16, fields: [{name: bx, offset: 0, kind: f32, min: -4, max: 4, default: 1.0}, {name: by, offset: 4, kind: f32, min: -4, max: 4, default: 2.0}, {name: bz, offset: 8, kind: f32, min: -4, max: 4, default: 3.0}, {name: bw, offset: 12, kind: f32, min: -4, max: 4, default: 0.0}]}
+  - {name: r, kind: f32, min: -4, max: 4, default: 0.5}
+  - {name: m, kind: f32, min: -4, max: 4, default: 2.0}
+  - {name: out, kind: out, size: 0x50, fill: 0xCD}
+capture: [eax, "out:out"]
+cases:
+  - {}
+  - {m: 0.0}
+  - {m: -1.0}
+  - {r: 0.0}
+  - {r: -1.0}
+  - {m: "nan"}
+  - {r: "nan"}
+  - {b: {bx: 0, by: 0, bz: 0}}
+  - {b: {bx: "nan"}}
+  - {b: {bz: "inf"}}
+  - {b: {bx: 0, by: 0, bz: 1}}
+  - {b: {bx: 0, by: 0, bz: -1}}
+  - {b: {bx: 0, by: 0, bz: 3}}
+  - {b: {bx: 0, by: 0.0001, bz: 1}}
+  - {b: {bx: 0, by: 0.004, bz: 1}}
+  - {b: {bx: 0, by: 0.0045, bz: 1}}
+  - {b: {bx: 0, by: 0.005, bz: 1}}
+  - {b: {bx: 0, by: 0.01, bz: 1}}
+  - {b: {bx: 1, by: 0, bz: 0}}
+  - {b: {bx: 0, by: 1, bz: 0}}
+  - {a: {ax: 1, ay: -2, az: 0.5}, b: {bx: 1, by: -2, bz: 4.5}}
+  - {a: {ax: 1, ay: -2, az: 0.5, aw: 2}, b: {bx: -1, by: 3, bz: 0.5, bw: 5}}
+  - {b: {bx: 1e-20, by: 0, bz: 0}}
+  - {m: "inf"}
+  - {r: "inf"}
+  - {m: 1.0e-30, r: 1.0e-20}
+  - {m: 1.0e30, r: 1.0e10}
+generate: {seed: 949, count: 120, edges: true}
