@@ -1,0 +1,51 @@
+name: "0x843F60, the lobby handler's game-slot clear: three slots, games G1, NULL, G2"
+function: 0x00843f60
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Entry: [esp+4] = the handler object (fixed at 0x01310000, a 0x58-byte global filled by the generator); ebx, edi, esi are saved and
+#   restored. Writes +8 = the game count (0x843F81) and reads it back at every loop test (0x843FD6).
+# Fake world (tests/fn_vectors/README is this header): objects at 0x01300000 + 0x100*k, K0-3 with vtable A (slot S -> stub 0x0D200000 + 4*S),
+#   K4-7 with vtable B (slot S -> stub 0x0D210000 + 4*S); both poked into free .bss. core = K0, list L = K1 (table A), games G1 = K4,
+#   G2 = K5 (table B: their slot +0x24 takes no argument, the list's takes the index, so the two need different stubs).
+# Calls: 0x96DAC0() -> core; core.+0x3C() -> L; L.+0x20() -> n, stored at +8. While i < n (signed, JL at 0x843FD9): 0x96DAC0();
+#   core.+0x3C(); L.+0x24(i) -> game; a game that is not NULL gets +0x30 (14 words, the 13th is 0x40) then +0x24 (JZ at 0x843FA3).
+#   After the loop: 0x96DAC0(); core.+0x3C() -> L; L.+0x14() when L is not NULL (JZ at 0x843FEE).
+# Variants: n0 (n = 0: JLE at 0x843F84 skips the loop), n_neg (n = -5: the same jump), n3 (games G1, NULL, G2: both arms of 0x843FA3),
+#   n1_nolist (the list is NULL at the end: JZ at 0x843FEE taken). This variant: n3.
+stubs:
+  - {name: core, convention: cdecl, returns: 0x01300000, at: 0x0096DAC0}
+  - {name: s3c, convention: thiscall, args: [{name: this}], returns: 0x01300100, at: 0x0D2000F0}
+  - {name: s20, convention: thiscall, args: [{name: this}], returns: 3, at: 0x0D200080}
+  - {name: s24, convention: thiscall, args: [{name: this}, {name: a}], returns: [0x01300400, 0, 0x01300500], at: 0x0D200090}
+  - {name: s14, convention: thiscall, args: [{name: this}], returns: 0, at: 0x0D200050}
+  - {name: g24, convention: thiscall, args: [{name: this}], returns: 0, at: 0x0D210090}
+  - {name: g30, convention: thiscall, args: [{name: this}, {name: a0}, {name: a1}, {name: a2}, {name: a3}, {name: a4}, {name: a5}, {name: a6}, {name: a7}, {name: a8}, {name: a9}, {name: a10}, {name: a11}, {name: a12}, {name: a13}], returns: 0, at: 0x0D2100C0}
+poke:
+  - {address: 0x01300000, bytes: "00103001"}
+  - {address: 0x01300100, bytes: "00103001"}
+  - {address: 0x01300200, bytes: "00103001"}
+  - {address: 0x01300300, bytes: "00103001"}
+  - {address: 0x01300400, bytes: "00203001"}
+  - {address: 0x01300500, bytes: "00203001"}
+  - {address: 0x01300600, bytes: "00203001"}
+  - {address: 0x01300700, bytes: "00203001"}
+  - {address: 0x01300800, bytes: "00303001"}
+  - {address: 0x01300900, bytes: "00303001"}
+  - {address: 0x01300A00, bytes: "00303001"}
+  - {address: 0x01300B00, bytes: "00303001"}
+  - {address: 0x01300C00, bytes: "00403001"}
+  - {address: 0x01300D00, bytes: "00403001"}
+  - {address: 0x01300E00, bytes: "00403001"}
+  - {address: 0x01300F00, bytes: "00403001"}
+  - {address: 0x01301000, bytes: "0000200d1000200d2000200d3000200d4000200d5000200d6000200d7000200d8000200d9000200da000200db000200dc000200dd000200de000200df000200d0001200d1001200d2001200d3001200d4001200d5001200d6001200d7001200d8001200d9001200da001200db001200dc001200dd001200de001200df001200d0002200d1002200d2002200d3002200d4002200d5002200d6002200d7002200d8002200d9002200da002200db002200dc002200dd002200de002200df002200d"}
+  - {address: 0x01302000, bytes: "0000210d1000210d2000210d3000210d4000210d5000210d6000210d7000210d8000210d9000210da000210db000210dc000210dd000210de000210df000210d0001210d1001210d2001210d3001210d4001210d5001210d6001210d7001210d8001210d9001210da001210db001210dc001210dd001210de001210df001210d0002210d1002210d2002210d3002210d4002210d5002210d6002210d7002210d8002210d9002210da002210db002210dc002210dd002210de002210df002210d"}
+  - {address: 0x01303000, bytes: "0000220d1000220d2000220d3000220d4000220d5000220d6000220d7000220d8000220d9000220da000220db000220dc000220dd000220de000220df000220d0001220d1001220d2001220d3001220d4001220d5001220d6001220d7001220d8001220d9001220da001220db001220dc001220dd001220de001220df001220d0002220d1002220d2002220d3002220d4002220d5002220d6002220d7002220d8002220d9002220da002220db002220dc002220dd002220de002220df002220d"}
+  - {address: 0x01304000, bytes: "0000230d1000230d2000230d3000230d4000230d5000230d6000230d7000230d8000230d9000230da000230db000230dc000230dd000230de000230df000230d0001230d1001230d2001230d3001230d4001230d5001230d6001230d7001230d8001230d9001230da001230db001230dc001230dd001230de001230df001230d0002230d1002230d2002230d3002230d4002230d5002230d6002230d7002230d8002230d9002230da002230db002230dc002230dd002230de002230df002230d"}
+args:
+  - {name: obj, kind: int, min: 0x01310000, max: 0x01310000, edges: bounded}
+  - {name: handler, kind: global, address: 0x01310000, size: 0x58}
+capture: ["mem:0x01310000:88", calls]
+cases:
+  - [0x01310000]
+generate: {seed: 0x843F60, count: 3, edges: true}
