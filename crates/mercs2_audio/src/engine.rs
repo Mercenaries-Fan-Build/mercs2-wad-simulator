@@ -216,10 +216,126 @@ struct ObjectEmitter {
 /// A cue link in an object's emitter record (`0x00593BA0`): link `+0x00` is the cue hash it was
 /// started with (`mov [esi], edi` at `0x00593C39`, `edi` being the hash `FUN_00835A70` looked up),
 /// link `+0x08` the started cue instance.
+///
+/// The link's held byte (`+0x07`) is [`ObjectCue::held`]: [`toggle_object_held`] (`0x00603E30`) flips it.
 #[derive(Clone, Copy)]
-struct ObjectCue {
-    cue: u32,
-    handle: CueHandle,
+pub struct ObjectCue {
+    /// The cue hash (`+0x00`).
+    pub cue: u32,
+    /// The started cue instance (`+0x08`).
+    pub handle: CueHandle,
+    /// The held byte (`+0x07`): 1 once [`toggle_object_held`] paused the instance, 0 after it resumed it.
+    pub held: bool,
+}
+
+/// `0x00603E30` (called by `0x00607610`): for each cue link of an object's emitter record, in list order, whose hash is
+/// `hash`: the link's held byte is read and `pausing` (the byte is zero) decided. A link whose handle is not negative
+/// asks `pause(handle, arg)` to find the cue instance with that handle in the sound player's instance list and to
+/// pause (`arg` low byte 1) or resume (0) it through `0x00835680`; `arg` is the word the exe pushes, the argument's
+/// slot with its low byte replaced, so its upper three bytes are those of `hash`. When `pause` finds the instance
+/// (returns `true`) the held byte becomes `pausing`; otherwise it is left as it was. An empty record (the exe's count
+/// at `+0x10` or its first list node is empty) does nothing.
+pub fn toggle_object_held(links: &mut [ObjectCue], hash: u32, mut pause: impl FnMut(CueHandle, u32) -> bool) {
+    for link in links.iter_mut().filter(|l| l.cue == hash) {
+        let pausing = !link.held;
+        let arg = (hash & 0xFFFF_FF00) | u32::from(pausing);
+        if (link.handle.0 as i32) >= 0 && pause(link.handle, arg) {
+            link.held = pausing;
+        }
+    }
+}
+
+/// `0x0083C500` (called by `0x008359C0`, a multi-track cue's `+0x14` setter): the track's start seconds (`+0xBC`) take
+/// `seconds`; a track holding an instance (its count at `+0xB4` is non-zero) also writes them to the instance's `+0x7C`
+/// (`instance`) and, when the instance has a wave (`+0x30`), calls the wave's vtable slot `+0x88` with them
+/// (`wave_set`). The value reaches that call through the x87 stack, so a signalling NaN arrives quiet. Returns `true`.
+pub fn set_track_start(start_s: &mut f32, instance: Option<TrackInstance<'_>>, seconds: f32) -> bool {
+    *start_s = seconds;
+    if let Some(TrackInstance { start, wave_set }) = instance {
+        *start = seconds;
+        if let Some(set) = wave_set {
+            set(if seconds.is_nan() { f32::from_bits(seconds.to_bits() | 0x0040_0000) } else { seconds });
+        }
+    }
+    true
+}
+
+/// The instance a multi-track cue's track holds (`0x0083C500`).
+pub struct TrackInstance<'a> {
+    /// The instance's `+0x7C`.
+    pub start: &'a mut f32,
+    /// The wave's vtable slot `+0x88`, when the instance has a wave (`+0x30`).
+    pub wave_set: Option<&'a mut dyn FnMut(f32)>,
+}
+
+/// What `0x005FAB20` calls, in the order it calls them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoundResetStep {
+    /// `0x006034B0(sound_5c, 0.0, 1)`: the object cues walk, with the word at the sound object's `+0x5C`.
+    ObjectCues { sound_5c: u32 },
+    /// `0x0082FBF0` with `eax` the word at `+4` of the Pal engine (`[0x011763FC]`) and 1 on the stack.
+    PalSources { pal_4: u32 },
+    /// `0x00600350` with `esi` the word at the sound object's `+0x48`.
+    MusicDecks { sound_48: u32 },
+    /// `0x00607360` with `esi` the sound player (`[0x01175FAC]`).
+    Player,
+    /// `0x006060E0` with the sound system object (`[0x01175FA8]`) on the stack.
+    System,
+}
+
+/// The words `0x005FAB20` hands its callees from the sound object and the Pal engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SoundResetWords {
+    /// The sound object's `+0x5C`.
+    pub sound_5c: u32,
+    /// The Pal engine's `+4`.
+    pub pal_4: u32,
+    /// The sound object's `+0x48`.
+    pub sound_48: u32,
+}
+
+/// `0x005FAB20` (callers `0x004BCE2F`, `0x004C0839`): the sound reset. With the sound-enabled gate (`[0x00DF67F4]`)
+/// zero it does nothing. Otherwise it makes the calls [`SoundResetStep::ObjectCues`], [`SoundResetStep::PalSources`],
+/// [`SoundResetStep::MusicDecks`], [`SoundResetStep::Player`] through `step`, then writes the bank manager
+/// (`[0x01175F9C]`, `bank`): the dword `0x37750257` at `+0`, zero bytes at `+4`, `+0x724`, `+0x8B4` and `+0x10B8`, the
+/// dword 0 at `+0x818` and the dword 1 at `+0x81C` and `+0x820`. With the system object (`[0x01175FA8]`, `system`) holding
+/// a non-zero byte at `+0xA1` and 1 at `+0xA4`, the player's dword at `+0x1A0` becomes 1 and the system's `+0xA4`
+/// becomes 2. A zero byte at the system's `+0x30` then makes the call [`SoundResetStep::System`]; the system's byte
+/// `+0xA0` becomes 1.
+pub fn reset_sound(
+    sound_enabled: bool,
+    words: SoundResetWords,
+    bank: &mut [u8],
+    system: &mut [u8],
+    player: &mut [u8],
+    mut step: impl FnMut(SoundResetStep),
+) {
+    fn put(b: &mut [u8], at: usize, v: u32) {
+        b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    if !sound_enabled {
+        return;
+    }
+    step(SoundResetStep::ObjectCues { sound_5c: words.sound_5c });
+    step(SoundResetStep::PalSources { pal_4: words.pal_4 });
+    step(SoundResetStep::MusicDecks { sound_48: words.sound_48 });
+    step(SoundResetStep::Player);
+    put(bank, 0, 0x3775_0257);
+    bank[0x4] = 0;
+    bank[0x724] = 0;
+    put(bank, 0x818, 0);
+    put(bank, 0x81C, 1);
+    put(bank, 0x820, 1);
+    bank[0x8B4] = 0;
+    bank[0x10B8] = 0;
+    if system[0xA1] != 0 && u32::from_le_bytes([system[0xA4], system[0xA5], system[0xA6], system[0xA7]]) == 1 {
+        put(player, 0x1A0, 1);
+        put(system, 0xA4, 2);
+    }
+    if system[0x30] == 0 {
+        step(SoundResetStep::System);
+    }
+    system[0xA0] = 1;
 }
 
 /// Why a cue did not start.
@@ -872,7 +988,7 @@ impl AudioEngine {
         };
         let position = self.holders[&emitter].position;
         let handle = self.start_playback(&cue, resolved, Some(position), params, None, Some(emitter));
-        self.objects[record].cues.push(ObjectCue { cue: cue_id, handle });
+        self.objects[record].cues.push(ObjectCue { cue: cue_id, handle, held: false });
         Ok(handle)
     }
 
@@ -918,9 +1034,9 @@ impl AudioEngine {
     pub fn set_object_params(&mut self, object: u64, params: &[(u32, f32)]) {
         let Some(record) = self.objects.iter().find(|o| o.object == object) else { return };
         let mut cues = record.cues.clone();
-        while let Some(ObjectCue { cue, handle }) = cues.pop() {
+        while let Some(ObjectCue { cue, handle, .. }) = cues.pop() {
             let Some(pb) = self.playbacks.iter_mut().find(|p| p.handle == handle) else { continue };
-            cues.extend(pb.child.map(|handle| ObjectCue { cue, handle }));
+            cues.extend(pb.child.map(|handle| ObjectCue { cue, handle, held: false }));
             let Some(m) = &pb.resolved.multitrack else { continue };
             let mut refused = Vec::new();
             for &(param, value) in params.iter().filter(|(p, _)| m.params.contains(p)) {
@@ -1790,6 +1906,21 @@ impl AudioEngine {
         let mut music = std::mem::take(&mut self.music);
         music.set_decks_paused(paused, self);
         self.music = music;
+    }
+
+    /// `0x00603E30` on `object`'s emitter record: the object's cues started with `hash` are paused when they were not
+    /// held and resumed when they were ([`toggle_object_held`]); a cue the engine no longer holds is left as it was.
+    pub fn toggle_object_cues_held(&mut self, object: u64, hash: u32) {
+        let Some(record) = self.objects.iter().position(|o| o.object == object) else { return };
+        let mut links = std::mem::take(&mut self.objects[record].cues);
+        toggle_object_held(&mut links, hash, |handle, arg| {
+            if !self.playbacks.iter().any(|p| p.handle == handle) {
+                return false;
+            }
+            MusicCues::set_paused(self, handle, arg & 0xFF != 0);
+            true
+        });
+        self.objects[record].cues = links;
     }
 
     /// Whether the game's time stands for the sound player ([`Self::set_game_pause`]).
