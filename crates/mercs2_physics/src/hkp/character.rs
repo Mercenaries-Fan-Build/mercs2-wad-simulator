@@ -1190,6 +1190,7 @@ mod fn_vectors_p2_physics_3 {
     fn fn_0094ce90_on_ground_constants_the_port_keeps() {
         let c = one_row(include_str!("../../tests/fn_vectors/0094ce90.vec"), "0x0094ce90");
         let s = &c.outputs[0];
+        assert_eq!(word(s, 0), 0x00B5_AF30, "the constructor's vtable word (0x94CEAD), asserted on the exe's side only");
         assert_eq!(word(s, 8), ON_GROUND_GAIN.to_bits(), "+8 gain");
         assert_eq!(word(s, 0x10), ON_GROUND_10.to_bits(), "+0x10");
         assert_eq!(word(s, 0x14), 1, "+0x14..+0x17 (port on_ground[3])");
