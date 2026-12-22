@@ -821,3 +821,78 @@ mod tests {
         assert_eq!(s.0[3], 9);
     }
 }
+
+/// The private items of this file against the exe's own bytes: each test reads the vectors file `mercs2_probe fn-vectors`
+/// wrote for the function's spec (`tests/fn_vectors/<va>.yaml` -> `<va>.vec`), feeds the same inputs to the port's item and
+/// compares every returned row bit for bit.
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// Parse a vectors file and check it is for `function` and for the image above; the cases that returned.
+    fn returned_cases(text: &str, function: &str) -> (Vectors, usize) {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        let ok = v.cases.iter().filter(|c| c.end == End::Returned).count();
+        let other = v.cases.len() - ok;
+        (v, other)
+    }
+
+    /// The little-endian word at `off` of a captured buffer.
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// The x86 indefinite NaN `0xFFC00000` the exe's SSE makes for an invalid operation; arm64 (this host) makes `0x7FC00000`.
+    /// IEEE 754 leaves that sign to the host, so that pair may differ and nothing else.
+    fn same_f32(rust: f32, exe_bits: u32) -> bool {
+        rust.to_bits() == exe_bits || (exe_bits == 0xFFC0_0000 && rust.to_bits() == 0x7FC0_0000)
+    }
+
+    /// `0x452FE0`, `HeliActor::yaw_rate(s)`: the exe reads the actor in eax and `s` in xmm0; the record words are the actor's
+    /// `+0x6C + 4i` (`record[i]`), so the test fills `record` from the case's buffer at those offsets. All 310 returned rows
+    /// are compared; the cases reach the three branches of the exe function (the spec's comments name them).
+    #[test]
+    fn fn_00452fe0_yaw_rate() {
+        let (v, other) = returned_cases(include_str!("../tests/fn_vectors/00452fe0.vec"), "0x00452fe0");
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), other), (310, 0));
+        for c in ok {
+            let buf = &c.inputs[0];
+            let mut record = [0.0f32; 20];
+            for (i, r) in record.iter_mut().enumerate() {
+                *r = f32::from_bits(word(buf, 0x6C + 4 * i));
+            }
+            let a = HeliActor {
+                inputs: [0.0; 4],
+                climb: 0.0,
+                rotor: 0.0,
+                spin: 0,
+                state: 0,
+                crashing: false,
+                hit: false,
+                ground_time: 0.0,
+                air_time: 0.0,
+                sway: [0.0; 2],
+                drift: [0.0; 3],
+                has_driver: false,
+                record,
+                kick_back: false,
+                sway_params: [0.0; 5],
+                hit_time: 0.0,
+                rotor_height: 0.0,
+                rest_check: false,
+                flag_e5: false,
+                guid: 0,
+            };
+            let s = f32::from_bits(c.input_u32(1));
+            let got = a.yaw_rate(s);
+            assert!(same_f32(got, c.output_u32(0)), "case {} yaw_rate({s:?}) = {got:?}", c.index);
+        }
+    }
+}
