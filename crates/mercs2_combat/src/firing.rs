@@ -152,6 +152,20 @@ pub fn shot_cone(rwp: &mut RuntimeWeaponProjectile, rng: &mut Lcg, muzzle: &Weap
     }
 }
 
+/// `FUN_00520D10`: claim the lowest clear bit of the channel byte `[0x0126A504]` (`mask`) and answer `!index` (`-(index + 1)`),
+/// the handle `FUN_0051CE40` stores at `+0x1C` of the weapon event registry (`0x0051CE6B`). With the eight bits taken it
+/// answers 0 and leaves the byte as it is (`0x00520D2E`).
+pub fn claim_channel(mask: &mut u8) -> i32 {
+    for index in 0..8 {
+        let bit = 1u8 << index;
+        if *mask & bit == 0 {
+            *mask |= bit;
+            return !index;
+        }
+    }
+    0
+}
+
 /// `[0x00DFDB5C]` = -1.0: the aim distance the tick passes to TriggerRelease (`0x0051AED8`) and the fourth word
 /// of its aim-wait post (`0x0051A970`).
 pub const RELEASE_AIM: f32 = -1.0;
