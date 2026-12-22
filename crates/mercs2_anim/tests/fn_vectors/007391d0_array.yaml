@@ -1,0 +1,47 @@
+# 0x7391D0 with the blend's track array set ([+0x1A0] a pointer into a buffer whose word before it is the element count, read at
+# 0x739269): 0x407A20(array, 0x24, count, 0x738190) then the free 0x84ACD0 with esi = array - 4. See 007391d0.yaml.
+function: 0x007391d0
+name: fn_007391d0_civ_destruct_array
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: unlink
+    convention: stdcall
+    at: 0x00736950
+    args: [{name: src, reg: ecx}, {name: slot}]
+    returns: 0
+  - name: foot
+    convention: cdecl
+    at: 0x00744F40
+    args: [{name: this, reg: ecx}]
+    returns: 0
+  - name: arrdel
+    convention: stdcall
+    at: 0x00407A20
+    args: [{name: p}, {name: size}, {name: count}, {name: dtor}]
+    returns: 0
+  - name: free
+    convention: cdecl
+    at: 0x0084ACD0
+    args: [{name: p, reg: esi}]
+    returns: 0
+  - name: sampler
+    convention: cdecl
+    at: 0x00745800
+    args: [{name: this, reg: ecx}]
+    returns: 0
+args:
+  - {name: node, kind: inout, size: 0x300, reg: ecx, fields: [
+      {name: head0, offset: 0x08, kind: u16, default: 0x000B},
+      {name: head1, offset: 0x180, kind: u16, default: 0x000B},
+      {name: head2, offset: 0x204, kind: u16, default: 0x000B},
+      {name: head3, offset: 0x2D4, kind: u16, default: 0x000B},
+      {name: link1, offset: 0x238, kind: int, default: 0, edges: none},
+      {name: link2, offset: 0x2F8, kind: int, default: 0, edges: none},
+      {name: array, offset: 0x1A0, kind: ptr, to: arr, at: 4}]}
+  - {name: arr, kind: heap, size: 0x20, fields: [{name: count, offset: 0, kind: int, default: 4, edges: none}]}
+capture: ["out:node", calls]
+cases:
+  - {}
+  - {arr: {count: 0}}
+  - {node: {link1: 5, link2: 6}, arr: {count: 12}}
