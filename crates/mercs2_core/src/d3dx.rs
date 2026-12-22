@@ -31,7 +31,8 @@ const QUAT_NEG_HALF: f64 = -0.5;
 /// `−0 − x` as the exe's `SUBSS` gives it (`FUN_008231D0` loads `−0.0` from `[0xBEAA2C]` as the minuend and subtracts
 /// the product): for a number this is `−x`; for a NaN `x` SUBSS returns that NaN itself, quieted, with its sign kept.
 /// A Rust `−0.0 − x` compiles to a sign flip, which flips the sign of a NaN `x`, so the NaN case is written out.
-fn neg_zero_minus(x: f32) -> f32 {
+#[doc(hidden)]
+pub fn neg_zero_minus(x: f32) -> f32 {
     if x.is_nan() {
         f32::from_bits(x.to_bits() | 0x0040_0000)
     } else {
@@ -196,13 +197,24 @@ pub fn matrix_inverse(m: &[f32; 16]) -> [f32; 16] {
     o
 }
 
+/// A model of the `RSQRTSS` instruction (`D3DXQuaternionNormalize` runs it at `0x6CC9CA9B` in the library's mapped image):
+/// `f32(1 / f32(√x))`. `RSQRTSS` is an approximation whose low bits differ between processor makes, as `RCPPS` does
+/// ([`RCPPS_ONE_CAPTURE_CPU`]), so the original itself gave no single answer on every machine. This is the value the
+/// harness's emulator gives, and with it the port's normalise equals the library's own output on every row that is evidence
+/// of the 307 of `tests/fn_vectors/0096bc7c.vec` (review of lane `p2_ai_formats`, `qn_compare.txt`: 244 of 244 non-NaN rows
+/// bit for bit, where the f64 root the port used before matched 219). No table of a particular processor is modelled.
+pub fn rsqrtss(x: f32) -> f32 {
+    1.0f32 / x.sqrt()
+}
+
 /// `D3DXQuaternionNormalize` (`d3dx9_36.dll`; imported through IAT `0xB05650`, thunk `0x96BC7C`): the
 /// SSE path, RSQRTSS of the pairwise sum `(x² + y²) + (z² + w²)` plus one Newton step,
-/// `((3 − s·r²)·0.5)·r`. The CPU's RSQRTSS table is not reproduced; the correctly rounded reciprocal
-/// square root stands in.
+/// `((3 − s·r²)·0.5)·r` (library instructions `0x6CC9CA9B..0x6CC9CABF`), then four `f32` multiplies; no guard for a zero
+/// sum (a zero quaternion gives `0xFFC00000` in all four words, a NaN component reaches all four). The root is
+/// [`rsqrtss`].
 pub fn quaternion_normalize(q: [f32; 4]) -> [f32; 4] {
     let s2 = (q[0] * q[0] + q[1] * q[1]) + (q[2] * q[2] + q[3] * q[3]);
-    let r = (1.0f64 / f64::from(s2).sqrt()) as f32;
+    let r = rsqrtss(s2);
     let kk = ((3.0f32 - s2 * (r * r)) * 0.5) * r;
     [q[0] * kk, q[1] * kk, q[2] * kk, q[3] * kk]
 }
