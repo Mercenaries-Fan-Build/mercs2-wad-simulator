@@ -1,0 +1,35 @@
+# 0x00482870: fills the wake quads' vertex buffer from the wake list (the caller 0x00482FA0 holds the water object in eax
+# and the time in xmm4). Reads: eax+0x214 = the locked vertex buffer, eax+0x260 -> a pointer to the first list node;
+# a node is {+0 next node, +8 record}; the list ends at the node whose record is 0. Record floats: +4 x, +0xC z,
+# +0x10 start time, +0x14 amplitude, +0x18 speed, +0x1C lifetime. Constants (image bytes, read with ghidra_read_bytes):
+# 0x00B9285C = 0x40490FDB (pi), 0x00B9B664 = 0x3F800000 (1.0). xmm4 = the time, xmm5 = 1.0, xmm6 = pi, xmm3 = 0 are set
+# inside the function from the constants / the caller's xmm4. Writes per record 0x70 bytes of the buffer (4 corners
+# of 0x1C bytes: position xyz at +0x1C*k, then x, amplitude*(1-age/lifetime), z, speed*age at +0xC+0x1C*k).
+# Branches: loop exit on a null record (case d0 null: no node; d1 null: one node; the generated cases: two nodes);
+# the 0x7000-byte cap is reached by 00482870_cap.yaml (a node whose next is itself).
+# Float inputs are drawn finite (edges: none) plus explicit zero, negative, infinite-quotient cases: 0/0 is not drawn
+# (an invalid operation gives the processor's NaN, a different bit pattern on the machine the tests run on).
+function: 0x00482870
+name: fn_00482870
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: now, kind: f32, reg: xmm4, min: -100, max: 100, edges: none}
+  - {name: obj, kind: in, size: 0x270, reg: eax, fields: [{name: f214, offset: 0x214, kind: ptr, to: verts}, {name: f260, offset: 0x260, kind: ptr, to: head}]}
+  - {name: verts, kind: heap, size: 0x150}
+  - {name: head, kind: heap, size: 4, fields: [{name: f0, offset: 0, kind: ptr, to: n0}]}
+  - {name: n0, kind: heap, size: 0x10, fields: [{name: next, offset: 0, kind: ptr, to: n1}, {name: rec, offset: 8, kind: ptr, to: d0}]}
+  - {name: n1, kind: heap, size: 0x10, fields: [{name: next, offset: 0, kind: ptr, to: n2}, {name: rec, offset: 8, kind: ptr, to: d1}]}
+  - {name: n2, kind: heap, size: 0x10, fields: [{name: rec, offset: 8, kind: int, default: 0, min: 0, max: 0, edges: none}]}
+  - {name: d0, kind: heap, size: 0x20, fields: [{name: x, offset: 4, kind: f32, min: -4000, max: 4000, edges: none}, {name: z, offset: 0xC, kind: f32, min: -4000, max: 4000, edges: none}, {name: t0, offset: 0x10, kind: f32, min: -100, max: 100, edges: none}, {name: amp, offset: 0x14, kind: f32, min: -10, max: 10, edges: none}, {name: speed, offset: 0x18, kind: f32, min: -10, max: 10, edges: none}, {name: life, offset: 0x1C, kind: f32, min: 0.1, max: 20, edges: none}]}
+  - {name: d1, kind: heap, size: 0x20, fields: [{name: x, offset: 4, kind: f32, min: -4000, max: 4000, edges: none}, {name: z, offset: 0xC, kind: f32, min: -4000, max: 4000, edges: none}, {name: t0, offset: 0x10, kind: f32, min: -100, max: 100, edges: none}, {name: amp, offset: 0x14, kind: f32, min: -10, max: 10, edges: none}, {name: speed, offset: 0x18, kind: f32, min: -10, max: 10, edges: none}, {name: life, offset: 0x1C, kind: f32, min: 0.1, max: 20, edges: none}]}
+capture: ["out:verts"]
+cases:
+  - {d0: null}
+  - {d1: null}
+  - {now: 1.0, d0: {x: 10.0, z: 20.0, t0: 0.5, amp: 2.0, speed: 3.0, life: 4.0}, d1: {x: -5.0, z: 7.0, t0: 1.0, amp: 1.0, speed: 0.0, life: 1.0}}
+  - {now: 0.0, d0: {x: 0.0, z: 0.0, t0: 0.0, amp: 0.0, speed: 0.0, life: 1.0}, d1: {x: "-0", z: "-0", t0: "-0", amp: "-0", speed: "-0", life: 1.0}}
+  - {now: 2.0, d0: {x: 1.0, z: 1.0, t0: 1.0, amp: 1.0, speed: 1.0, life: 0.0}, d1: {x: 1.0, z: 1.0, t0: 3.0, amp: 1.0, speed: 1.0, life: "-0"}}
+  - {now: 2.0, d0: {x: "inf", z: "-inf", t0: 1.0, amp: 1.0, speed: 1.0, life: 1.0}, d1: {x: 1.0, z: 1.0, t0: "inf", amp: 1.0, speed: 1.0, life: 1.0}}
+  - {now: 3.0, d0: {x: 1.0, z: 1.0, t0: 1.0, amp: "inf", speed: "-inf", life: 1.0}, d1: {x: 1.0, z: 1.0, t0: 1.0, amp: 0.0, speed: 0.0, life: "inf"}}
+generate: {seed: 482870, count: 120, edges: false}
