@@ -24,9 +24,9 @@
 //! the sunk records) is returned ([`BuoyancyEffects`]).
 
 use super::body::{d3dx_vec3_transform_coord, d3dx_vec3_transform_normal, Matrix, IDENTITY_TRANSFORM, RCPPS_ONE_CAPTURE_CPU};
-use super::shape::Aabb;
+use super::shape::{transform_position, Aabb, Transform};
 use super::sse::{add, div, mul, sub};
-use super::x87::{fsqrt, ld, nan as x87, st};
+use super::x87::{fdiv, fmul, fsqrt, ld, nan as x87, st};
 use super::{HavokWorld, Motion, StepInfo};
 
 /// The action's vtable.
@@ -67,6 +67,9 @@ const NEG_ZERO: f32 = -0.0;
 /// `f32 [0xBBC7EC]`: 0.25; `[0xBAAFA4]`: 8.0, the depth past which a sunk vehicle is left alone.
 const QUARTER: f32 = 0.25;
 const EIGHT: f32 = 8.0;
+/// `f32 [0xBBB99C]`: 0.5. `f32 [0xBEAA5C]`: −2.0, the factor of the lowest corner's height in the submerged share.
+const HALF: f32 = 0.5;
+const NEG_TWO: f32 = -2.0;
 
 /// The `Buoyancy` component's five floats when the entity and its template have none (`0x457CB5`–
 /// `0x457CEB`).
@@ -560,6 +563,89 @@ impl BuoyancyAction {
         }
     }
 
+    /// Vtable slot 11 of the action (`0x458270`, `ret 0x10`; ECX = the action, stack: the record `r`, the body, the
+    /// out force, the step info): the force on one record's point. The point's world position (`0x88EA10` with the
+    /// body's transform) goes to `r.world`, `r.fraction` to 0 and the force to 0; a point the water query
+    /// (`FUN_00480440(point, &h, 1)`, `water`) does not report, or whose depth `(h − y) − minY` (`minY` the lowest
+    /// corner of the record's quarter extents, `0x458910`) is not above 0, gets no force. Else the point's velocity
+    /// (`0x412710`; to `r.velocity`) and its direction (`0x401630`); the share `t` of the octant under water is
+    /// `depth / (minY · −2)` clamped to 0..1 (to `r.fraction`); drag on the flow-facing area by the speed capped at
+    /// [`SPEED_CAP`], and buoyancy by `(1 − flood) · rho · t · volume · 980` times the record's scale (no flooding
+    /// cut-off); the whole is scaled to length `f32(mass · invDt · 0.5)` when it is longer, with the root compared on the
+    /// x87 stack.
+    pub fn point_force_slot11(&self, r: &mut Record, motion: &Motion, water: &dyn BuoyancyWater, info: &StepInfo) -> [f32; 3] {
+        let mut t: Transform = [0.0; 16];
+        for k in 0..3 {
+            t[4 * k..4 * k + 4].copy_from_slice(&motion.rotation[k]);
+        }
+        t[12..16].copy_from_slice(&motion.translation);
+        let w = transform_position(&t, &[r.local[0], r.local[1], r.local[2], 0.0]);
+        r.world = [w[0], w[1], w[2]];
+        r.fraction = 0.0;
+        let none = [0.0f32; 3];
+        let Some(h) = water.full(r.world) else { return none };
+        let m = body_matrix(motion);
+        let min_y = min_corner_y(r.quarter, &m);
+        let depth = sub(sub(h, w[1]), min_y);
+        // `comiss depth, 0; jbe`: a NaN depth also returns.
+        if depth.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+            return none;
+        }
+        let v4 = motion.point_velocity([w[0], w[1], w[2], 0.0]);
+        let v = [v4[0], v4[1], v4[2]];
+        let n = normalise_401630(v);
+        let speed = st(fsqrt(add(add(mul(v[2], v[2]), mul(v[1], v[1])), mul(v[0], v[0]))));
+        r.velocity = v;
+        let q = r.quarter;
+        let volume = mul(mul(mul(q[2], q[1]), q[0]), EIGHT);
+        let rot = &motion.rotation;
+        let a0 = mul(abs_bits(add(add(mul(n[0], rot[0][0]), mul(n[2], rot[0][2])), mul(n[1], rot[0][1]))), r.area[0]);
+        let a2 = mul(abs_bits(add(add(mul(rot[2][1], n[1]), mul(rot[2][2], n[2])), mul(rot[2][0], n[0]))), r.area[2]);
+        let a1 = mul(abs_bits(add(add(mul(rot[1][1], n[1]), mul(rot[1][2], n[2])), mul(rot[1][0], n[0]))), r.area[1]);
+        let area = add(add(a0, a2), a1);
+        r.fraction = clamp01(div(depth, mul(min_y, NEG_TWO)));
+        let submerged = mul(r.fraction, volume);
+        let mass = motion.mass();
+        let rho = st(fmul(fdiv(ld(mass), ld(volume)), ld(f32::from_bits(DENSITY))));
+        let g1 = sub(1.0, r.flood);
+        let up = mul(mul(mul(g1, rho), submerged), LIFT);
+        let lateral = mul(up, 0.0);
+        let x = fmul(ld(mass), ld(volume));
+        let x = fmul(x, ld(HALF));
+        let xf = st(x);
+        let k1 = if x < 0.0 {
+            0.0
+        } else if xf > 1.0 {
+            1.0
+        } else {
+            xf
+        };
+        let c5 = mul(mul(self.drag_scale, k1), HALF);
+        let cap = f32::from_bits(SPEED_CAP);
+        let sp = if 0.0 > speed {
+            0.0
+        } else if speed > cap {
+            cap
+        } else {
+            speed
+        };
+        let drag = mul(mul(mul(mul(mul(sp, sp), c5), rho), area), DRAG);
+        let nd = sub(NEG_ZERO, drag);
+        let g = mul(g1, r.buoyancy);
+        let mut f = [
+            add(mul(g, lateral), mul(mul(n[0], nd), r.drag)),
+            add(mul(up, g), mul(mul(n[1], nd), r.drag)),
+            add(mul(lateral, g), mul(mul(n[2], nd), r.drag)),
+        ];
+        let limit = st(fmul(fmul(ld(mass), ld(info.inv_delta_time)), ld(HALF)));
+        let mag2 = add(add(mul(f[0], f[0]), mul(f[1], f[1])), mul(f[2], f[2]));
+        if fsqrt(mag2) > ld(limit) {
+            let d = normalise_401630(f);
+            f = [mul(limit, d[0]), mul(d[1], limit), mul(d[2], limit)];
+        }
+        f
+    }
+
     /// The splash `FUN_00459200`: the fastest point among record 0 and the records more than a tenth
     /// under water; above 1 m/s, on a body whose link has an owner, the record for `FUN_004598F0`.
     fn splash(&self, target: &dyn ActionBody, link: Option<&BuoyancyLink>) -> Option<SplashRecord> {
@@ -592,6 +678,23 @@ impl BuoyancyAction {
 fn body_matrix(motion: &Motion) -> Matrix {
     let (r, t) = (motion.rotation, motion.translation);
     [r[0][0], r[0][1], r[0][2], 0.0, r[1][0], r[1][1], r[1][2], 0.0, r[2][0], r[2][1], r[2][2], 0.0, t[0], t[1], t[2], 1.0]
+}
+
+/// `andps` with the mask `[0xBEAB80]` (0x7FFFFFFF): the sign bit cleared, a NaN's payload kept.
+fn abs_bits(x: f32) -> f32 {
+    f32::from_bits(x.to_bits() & 0x7FFF_FFFF)
+}
+
+/// `0x401630` (EDI = the vector, ESI = the result, EAX = ESI): the vector's direction. The root of
+/// `(x² + y²) + z²` is `0x401740` (x87), a zero root gives the zero vector, else 1/f32(root) times each lane (x · inv for x,
+/// inv · y and inv · z for the packed and scalar multiplies of the tail).
+fn normalise_401630(v: [f32; 3]) -> [f32; 3] {
+    let root = fsqrt(add(add(mul(v[0], v[0]), mul(v[1], v[1])), mul(v[2], v[2])));
+    if root == 0.0 {
+        return [0.0; 3];
+    }
+    let inv = div(1.0, st(root));
+    [mul(v[0], inv), mul(inv, v[1]), mul(inv, v[2])]
 }
 
 /// `FUN_00458910(q, M)`: the lowest y of the 8 corners (±qx, ±qy, ±qz) through
