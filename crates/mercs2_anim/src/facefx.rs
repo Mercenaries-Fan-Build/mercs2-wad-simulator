@@ -819,13 +819,13 @@ mod fn_vectors_ap_facefx_curve {
                 let exe_node = word(&curves_out[36 * i..], 0x20);
                 let want = (0..count).find(|&k| word(nodes_in, 4 * k) == exe_node);
                 assert_eq!(bound.targets[i], want, "case {}: curve {i} ({:?}) takes this node", c.index, anim.curves[i].name);
-                if want.is_none() {
-                    assert_eq!(exe_node, 0, "case {}: curve {i}: the exe stores 0 when no node matches", c.index);
-                    unbound_rows += 1;
-                } else {
+                if let Some(first) = want {
                     bound_rows += 1;
                     let same = |k: usize| actor.nodes[k].name == anim.curves[i].name;
-                    first_of_equal += usize::from((want.expect("bound") + 1..count).any(same));
+                    first_of_equal += usize::from((first + 1..count).any(same));
+                } else {
+                    assert_eq!(exe_node, 0, "case {}: curve {i}: the exe stores 0 when no node matches", c.index);
+                    unbound_rows += 1;
                 }
             }
             // The words the exe leaves alone and the byte it sets.
