@@ -1,0 +1,34 @@
+# Which goal rules (PC v1.0, `0x00569370`), plain `ret`, register ESI = the agent (the goal stack at +0, the orders' block at
+# +0x290). Reads before any write: `0x54B370(eax = esi)` (a jump through the slot 0x0244FC40, its body at 0x416AB6 in the
+# memory dump: `slots: auto`) answers AL = 1 when the orders rule: the orders' count (+0x710) above 0 and the first order's
+# weight (+0x29C) not below (COMISS: below or unordered is "no") the first goal's weight (+0x08) when the goal stack's count
+# (u16 +0x1E4) is above 0. With no goal the body reads a float outside the block (`[esi - 0x30]`, 0x54B3A3), so every row
+# has a goal. Returns EAX = esi + 0x294 when the orders rule (the first order's goal record), else esi (the first goal's).
+# Globals: [0xB929D8] and [0xB97EEC] are read only on the no-goal path (not reached). Writes nothing.
+# Branches: orders count 0 (JLE 0x54B3D1); order weight below / equal / above the goal's weight; NaN either side.
+function: 0x00569370
+name: fn_00569370
+convention: fastcall
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+args:
+  - name: agent
+    kind: in
+    reg: esi
+    size: 0x720
+    fields:
+      - {name: goals, offset: 0x1E4, kind: u16, min: 1, max: 4, edges: bounded}
+      - {name: gw, offset: 0x08, kind: f32, min: -1.0, max: 20.0}
+      - {name: orders, offset: 0x710, kind: int, min: 0, max: 16, edges: bounded}
+      - {name: ow, offset: 0x29C, kind: f32, min: -1.0, max: 20.0}
+      - {name: me, offset: 0x718, kind: ptr, to: agent}
+capture: [eax]
+cases:
+  - {agent: {goals: 1, gw: 4.0, orders: 0, ow: 9.0}}
+  - {agent: {goals: 1, gw: 4.0, orders: 1, ow: 9.0}}
+  - {agent: {goals: 1, gw: 4.0, orders: 1, ow: 4.0}}
+  - {agent: {goals: 2, gw: 4.0, orders: 3, ow: 3.9}}
+  - {agent: {goals: 1, gw: "nan", orders: 1, ow: 4.0}}
+  - {agent: {goals: 1, gw: 4.0, orders: 1, ow: "nan"}}
+generate: {seed: 61, count: 100}
