@@ -1,0 +1,19 @@
+# 0x008835B0 larger of two floats, cdecl (pops 0), x87. Listing (ghidra_disassemble, pc-v10):
+#   fld [esp+4] (x); fld [esp+8] (y); fcom st1 (compares y with x); fnstsw ax; test ah,5; jp 0x8835CC;
+#   fstp st0 (drop x: y < x, so the answer is x); fstp [esp+4]; fld [esp+4]; ret
+#   0x8835CC (equal or unordered): fstp st1 (drop x, keep y); fstp [esp+4]; fld [esp+4]; ret
+# So the result is x when y < x, else y (equal and unordered give y). Both branches are reached by the cases below.
+function: 0x008835b0
+name: fn_008835b0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: x, kind: f32, default: 0.0}
+  - {name: y, kind: f32, default: 0.0}
+capture: [eax, st0]
+cases:
+  - {}
+  - {x: 0.5, y: 0.25}
+  - {x: 0.25, y: 0.5}
+  - {x: 1.0, y: 1.0}
+generate: {seed: 1, count: 60, edges: true}
