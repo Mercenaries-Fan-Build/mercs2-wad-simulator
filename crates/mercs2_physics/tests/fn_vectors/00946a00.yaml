@@ -1,0 +1,19 @@
+# 0x946A00: hkpInertiaTensorComputer projection integrals of one triangle, thiscall, `ret 4`.
+# Reads: ecx = the integrals object: the axis words A at +0 and B at +4 (ints; the port's `Integrals.a` and `.b`), and
+#   +0xC..+0x30, which it zeroes first; [esp+4] = the three points (stride 0x10; lanes x, y, z read at A and B); the
+#   qwords [0xB11F48], [0xB57FD0], [0xB5A228], [0xB5AD18..], [0xBEA940], [0xBEA9F8], [0xBEAA38], [0xBEB678], [0xBEB948]
+#   (read from the image; none poked).
+# Writes: +0xC..+0x30 (P1, Pa, Pb, Paa, Pab, Pbb, Paaa, Paab, Pabb, Pbbb). The whole object is captured.
+# Axes are 0..2 (the port's lane index; the exe's own callers pass 0, 1, 2).
+# Branches: a loop of three edges (`jl` back at the loop's tail), no other branch: every case runs all of it.
+function: 0x00946a00
+name: fn_00946a00
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: obj, kind: this, size: 0x90, fields: [{name: a, offset: 0, kind: int, min: 0, max: 2, edges: bounded, default: 0}, {name: b, offset: 4, kind: int, min: 0, max: 2, edges: bounded, default: 1}]}
+  - {name: pts, kind: in, size: 0x30, fields: [{name: p0_0, offset: 0, kind: f32, min: -4, max: 4}, {name: p0_4, offset: 4, kind: f32, min: -4, max: 4}, {name: p0_8, offset: 8, kind: f32, min: -4, max: 4}, {name: p1_0, offset: 16, kind: f32, min: -4, max: 4}, {name: p1_4, offset: 20, kind: f32, min: -4, max: 4}, {name: p1_8, offset: 24, kind: f32, min: -4, max: 4}, {name: p2_0, offset: 32, kind: f32, min: -4, max: 4}, {name: p2_4, offset: 36, kind: f32, min: -4, max: 4}, {name: p2_8, offset: 40, kind: f32, min: -4, max: 4}]}
+capture: [eax, "out:obj"]
+cases:
+  - {}
+generate: {seed: 3, count: 250, edges: true}
