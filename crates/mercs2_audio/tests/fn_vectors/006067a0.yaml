@@ -1,0 +1,19 @@
+name: the engine-init descriptor's callback, 0x6067A0 (FUN_006067A0, spatial::descriptor_callback)
+function: 0x006067a0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# 0x6067B0 stores 0x6067A0 at [esp+0x30] of its stack descriptor (0x606838, the only reference). No arguments, no registers read.
+# Reads: the global [0x011763DC] (written once by 0x6067B0 at 0x6067F2 with 0x198DA60, the static object 0x82C080 constructs),
+#   then [obj+0x30] and [obj+0x34].
+# Returns: eax = [obj+0x30], edx = [obj+0x34]. Writes nothing. One path.
+args:
+  - {name: obj, kind: heap, size: 0x40, fields: [{name: w30, offset: 0x30, kind: int}, {name: w34, offset: 0x34, kind: int}]}
+  - {name: g, kind: global, address: 0x011763DC, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: obj}]}
+capture: [eax, edx]
+cases:
+  - {obj: {w30: 0, w34: 0}}
+  - {obj: {w30: 1, w34: 2}}
+  - {obj: {w30: "0xFFFFFFFF", w34: "0x80000000"}}
+  - {obj: {w30: "0x80000000", w34: "0xFFFFFFFF"}}
+generate: {seed: 31, count: 30, edges: true}
