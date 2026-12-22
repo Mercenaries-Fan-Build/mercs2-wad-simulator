@@ -93,7 +93,8 @@ fn fn_004e4af0_spawner_is_unique() {
     let (rows, other) = returned(&v);
     assert_eq!(other, 0, "every row of the exe run returned");
     assert!(!rows.is_empty());
-    let (mut unique, mut duplicate) = (0, 0);
+    let (mut unique, mut duplicate, mut walked_unique) = (0, 0, 0);
+    let mut by_family = [0usize; 4];
     for c in rows {
         let owner = c.input_u32(0);
         let candidate = spawner(0, word(&c.inputs[2], 0x20));
@@ -110,9 +111,18 @@ fn fn_004e4af0_spawner_is_unique() {
         assert_eq!(got, (c.output_u32(0) & 0xFF) != 0, "case {}: AL", c.index);
         if got {
             unique += 1;
+            // A unique answer with some family's key table holding the owner: that family's list was walked in full.
+            if (0..4).any(|f| tables[f].find(owner).is_some()) {
+                walked_unique += 1;
+            }
         } else {
             duplicate += 1;
+            // The first family whose table holds the owner and whose list holds the name decides: the exe's order.
+            let f = (0..4).find(|&f| tables[f].find(owner).is_some() && lists[f].iter().any(|s| s.owner == owner && s.spawner_name == candidate.spawner_name));
+            by_family[f.expect("a duplicate answer has a deciding family")] += 1;
         }
     }
     assert!(unique > 20 && duplicate > 20, "the rows reach both answers: {unique} unique, {duplicate} duplicate");
+    assert!(by_family.iter().all(|&n| n > 5), "every family decides some duplicate row: {by_family:?}");
+    assert!(walked_unique > 20, "unique answers include rows that walked a list: {walked_unique}");
 }
