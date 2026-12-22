@@ -1,0 +1,17 @@
+function: 0x007106B0
+name: CameraCollision::grow_near_rectangle (FUN_007106B0), camera.rs:602
+# stdcall, one stack argument (this, the CameraCollision at +0x4D0 / +0x4D4). The render root global 0x00DFC2F8 holds a pointer
+# to the render view (frame); the function copies the 0x218 bytes at frame+0xEC8 (the render slot) and reads its near corners:
+# c0 = frame+0xED4, c1 = frame+0xEE0, c2 = frame+0xEEC (3 floats each; the offsets from the bytes at 0x7106D9..0x7106F7).
+# diagonal = |c2 - c0| and height = |c1 - c0| (0x401740 = sqrt), each kept when the old maximum is larger (comiss; ja).
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - {name: this, kind: this, size: 0x520, fields: [{name: near_diagonal, offset: 0x4D0, kind: f32, edges: all}, {name: near_height, offset: 0x4D4, kind: f32, edges: all}]}
+  - {name: root, kind: global, address: 0x00DFC2F8, size: 4, fields: [{name: frame, offset: 0, kind: ptr, to: frame}]}
+  - {name: frame, kind: heap, size: 0x10E0, fields: [{name: c0x, offset: 0xED4, kind: f32, edges: all}, {name: c0y, offset: 0xED8, kind: f32, edges: all}, {name: c0z, offset: 0xEDC, kind: f32, edges: all}, {name: c1x, offset: 0xEE0, kind: f32, edges: all}, {name: c1y, offset: 0xEE4, kind: f32, edges: all}, {name: c1z, offset: 0xEE8, kind: f32, edges: all}, {name: c2x, offset: 0xEEC, kind: f32, edges: all}, {name: c2y, offset: 0xEF0, kind: f32, edges: all}, {name: c2z, offset: 0xEF4, kind: f32, edges: all}]}
+capture: [this]
+cases:
+  - {}
+generate: {seed: 7, count: 200, edges: true}
