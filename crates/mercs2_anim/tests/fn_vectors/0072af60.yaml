@@ -1,0 +1,63 @@
+name: "FxAnim evaluate, 0x72AF60 (FUN_0072AF60, port evaluate_anim)"
+function: 0x0072af60
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# Reads (stack): [esp+4] = anim, [esp+8] = f32 t. Anim: +0x1C f32 end, +0x14 curve count, +0xC curves (0x24 bytes each).
+# comiss t, [anim+0x1C]; jbe: t > end returns 0 (al = 0), else every curve is evaluated by 0x7341A0(curve, t) (its value goes to
+# [[curve+0x20]+0x10], the curve's node, when the curve has one) and al = 1; a NaN t evaluates.
+# Curve (0x7341A0): +0xC keys (0x14 bytes each: time, value, slope in at +8, slope out at +0xC), +0x14 key count,
+# +0x18 cached segment index (written; the port keeps none), +0x1C interpolation (0 Hermite, 1 linear), +0x20 node.
+# Here: one curve of 3 keys (times 0.5, 1.5, 3.0; the anim's end is 3.0 so the port's Anim::bounds gives the same end), a node.
+args:
+  - name: anim
+    kind: inout
+    size: 32
+    fields:
+      - {name: curves, offset: 12, kind: ptr, to: curve}
+      - {name: ncurves, offset: 20, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: end, offset: 28, kind: f32, min: 3.0, max: 3.0, default: 3.0, edges: none}
+  - {name: t, kind: f32, min: -1, max: 5, default: 1.0}
+  - name: curve
+    kind: heap
+    size: 36
+    fields:
+      - {name: keys, offset: 12, kind: ptr, to: keys}
+      - {name: nkeys, offset: 20, kind: int, min: 3, max: 3, default: 3, edges: none}
+      - {name: cache, offset: 24, kind: int, min: -1, max: -1, default: -1, edges: none}
+      - {name: interp, offset: 28, kind: int, min: 0, max: 1, default: 0, edges: bounded}
+      - {name: node, offset: 32, kind: ptr, to: node}
+  - name: keys
+    kind: heap
+    size: 60
+    fields:
+      - {name: t0, offset: 0, kind: f32, min: 0.5, max: 0.5, default: 0.5, edges: none}
+      - {name: v0, offset: 4, kind: f32, min: -2, max: 2, default: 0.25, edges: none}
+      - {name: i0, offset: 8, kind: f32, min: -2, max: 2, default: 0.0, edges: none}
+      - {name: o0, offset: 12, kind: f32, min: -2, max: 2, default: 1.0, edges: none}
+      - {name: t1, offset: 20, kind: f32, min: 1.5, max: 1.5, default: 1.5, edges: none}
+      - {name: v1, offset: 24, kind: f32, min: -2, max: 2, default: 1.0, edges: none}
+      - {name: i1, offset: 28, kind: f32, min: -2, max: 2, default: -0.5, edges: none}
+      - {name: o1, offset: 32, kind: f32, min: -2, max: 2, default: 0.5, edges: none}
+      - {name: t2, offset: 40, kind: f32, min: 3.0, max: 3.0, default: 3.0, edges: none}
+      - {name: v2, offset: 44, kind: f32, min: -2, max: 2, default: -1.0, edges: none}
+      - {name: i2, offset: 48, kind: f32, min: -2, max: 2, default: 0.75, edges: none}
+      - {name: o2, offset: 52, kind: f32, min: -2, max: 2, default: 0.0, edges: none}
+  - {name: node, kind: heap, size: 32, fill: 0x7A}
+capture: [eax, "out:node"]
+cases:
+  - {t: -1.0}
+  - {t: 0.5}
+  - {t: 1.0}
+  - {t: 1.5}
+  - {t: 2.0, curve: {interp: 1}}
+  - {t: 1.0, curve: {interp: 1}}
+  - {t: 3.0}
+  - {t: 3.0001}
+  - {t: 4.0}
+  - {t: "nan"}
+  - {t: "inf"}
+  - {t: "-inf"}
+  - {t: 0.75}
+  - {t: 2.9999}
+generate: {seed: 9, count: 300, edges: true}
