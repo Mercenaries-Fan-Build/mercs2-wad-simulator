@@ -1,6 +1,6 @@
 # 0x004AF620, PgScaleform::set matrix B: ecx = the object, stack = pointer to eight words, ret 4.
 # Four movq pairs (SSE2, bits kept), [src+8k] -> [ecx+0x6C204+8k]; no branch. The window is the live instance's block in the
-# mid-mission dump (object 0x21CAB2C0, first word 0x00BAD188): object+0x6C0A0..+0x6C260.
+# mid-mission dump (object 0x21CAB2C0, first word 0x00BAD188): object+0x6C204..+0x6C224.
 function: 0x004af620
 name: fn_004af620
 convention: thiscall
@@ -9,7 +9,7 @@ fpu_cw: 0x027F
 args:
   - {name: obj, kind: int, default: 0x21CAB2C0, min: 0x21CAB2C0, max: 0x21CAB2C0, edges: bounded}
   - {name: src, kind: in, size: 0x20, fields: [{name: a0, offset: 0, kind: int}, {name: a1, offset: 4, kind: int}, {name: a2, offset: 8, kind: int}, {name: a3, offset: 12, kind: int}, {name: a4, offset: 16, kind: int}, {name: a5, offset: 20, kind: int}, {name: a6, offset: 24, kind: int}, {name: a7, offset: 28, kind: int}]}
-  - {name: win, kind: dump, address: 0x21D17360, size: 0x1C0}
+  - {name: win, kind: dump, address: 0x21D174C4, size: 0x20}
 capture: ["out:win"]
 cases:
   - {}
