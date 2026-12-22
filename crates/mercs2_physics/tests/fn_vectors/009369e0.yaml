@@ -1,0 +1,27 @@
+name: "Recursive Hoare quicksort of 4-byte endpoints by their u16 value, 0x9369E0 (FUN_009369e0)"
+function: 0x009369e0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Disassembly (ghidra_disassemble pc-v10, 0x9369E0..0x936A64). cdecl, RET pops nothing. Stack arguments:
+#   [ebp+8] = base (dwords), [ebp+0xC] = lo, [ebp+0x10] = hi, [ebp+0x14] = a fourth argument that the function only passes on
+#   to its recursive call (0x936A4B) and never reads: it does not change the output.
+# Same control flow as FUN_008f21a0 (0x8F21A0, the pair sort): the pivot is the dword at mid = (lo + hi) >> 1 (SAR), and the
+#   scans compare the WORD at +0 of each dword with the pivot's low word (CMP word ptr, CX: unsigned). The high word of an
+#   item is not compared. Exchanges move the whole dword (0x936A24..0x936A33).
+# i loop 0x936A00..0x936A0D; j loop 0x936A0F..0x936A1C; j < i (JL 0x936A40) ends the pass; j == i (JZ 0x936A36) no exchange;
+#   j > i exchanges; then j--, i++ and the inner loop repeats while i <= j (JLE 0x936A00 at 0x936A3E).
+# Recursion (base, lo, j, arg4) when lo < j (0x936A40..0x936A50); the pass repeats with lo = i when i < hi (0x936A53..0x936A5C),
+#   else return (0x936A5E).
+# Writes: the dwords of lo..hi only. Branches: (a) i advances, (b) j advances, (c) j < i, (d) j == i, (e) j > i, (f) i > j,
+#   (g) lo < j recursion, (h) i < hi repeats, (i) return. The keys are the low words, bounded 0..7 so equal keys (the
+#   non-stable order) are common; the high word is 0..65535 so a difference in what moves is seen.
+# lo is fixed at 0 (the broadphase sorts its endpoints from 0: broadphase.rs:1125 `hoare_quicksort(&mut e[1..], .., 0, k - 1)`);
+#   hi is 0..15.
+args:
+  - {name: items, kind: inout, size: 64, fields: [{name: v0, offset: 0, kind: u16, min: 0, max: 7, default: 0, edges: bounded}, {name: o0, offset: 2, kind: u16, min: 0, max: 65535, default: 0}, {name: v1, offset: 4, kind: u16, min: 0, max: 7, default: 0, edges: bounded}, {name: o1, offset: 6, kind: u16, min: 0, max: 65535, default: 0}, {name: v2, offset: 8, kind: u16, min: 0, max: 7, default: 0, edges: bounded}, {name: o2, offset: 10, kind: u16, min: 0, max: 65535, default: 0}, {name: v3, offset: 12, kind: u16, min: 0, max: 7, default: 0, edges: bounded}, {name: o3, offset: 14, kind: u16, min: 0, max: 65535, default: 0}, {name: v4, offset: 16, kind: u16, min: 0, max: 7, default: 0, edges: bounded}, {name: o4, offset: 18, kind: u16, min: 0, max: 65535, default: 0}, {name: v5, offset: 20, kind: u16, min: 0, max: 7, default: 0, edges: bounded}, {name: o5, offset: 22, kind: u16, min: 0, max: 65535, default: 0}, {name: v6, offset: 24, kind: u16, min: 0, max: 7, default: 0, edges: bounded}, {name: o6, offset: 26, kind: u16, min: 0, max: 65535, default: 0}, {name: v7, offset: 28, kind: u16, min: 0, max: 7, default: 0, edges: bounded}, {name: o7, offset: 30, kind: u16, min: 0, max: 65535, default: 0}, {name: v8, offset: 32, kind: u16, min: 0, max: 7, default: 0, edges: bounded}, {name: o8, offset: 34, kind: u16, min: 0, max: 65535, default: 0}, {name: v9, offset: 36, kind: u16, min: 0, max: 7, default: 0, edges: bounded}, {name: o9, offset: 38, kind: u16, min: 0, max: 65535, default: 0}, {name: v10, offset: 40, kind: u16, min: 0, max: 7, default: 0, edges: bounded}, {name: o10, offset: 42, kind: u16, min: 0, max: 65535, default: 0}, {name: v11, offset: 44, kind: u16, min: 0, max: 7, default: 0, edges: bounded}, {name: o11, offset: 46, kind: u16, min: 0, max: 65535, default: 0}, {name: v12, offset: 48, kind: u16, min: 0, max: 7, default: 0, edges: bounded}, {name: o12, offset: 50, kind: u16, min: 0, max: 65535, default: 0}, {name: v13, offset: 52, kind: u16, min: 0, max: 7, default: 0, edges: bounded}, {name: o13, offset: 54, kind: u16, min: 0, max: 65535, default: 0}, {name: v14, offset: 56, kind: u16, min: 0, max: 7, default: 0, edges: bounded}, {name: o14, offset: 58, kind: u16, min: 0, max: 65535, default: 0}, {name: v15, offset: 60, kind: u16, min: 0, max: 7, default: 0, edges: bounded}, {name: o15, offset: 62, kind: u16, min: 0, max: 65535, default: 0}]}
+  - {name: lo, kind: int, min: 0, max: 0, default: 0, edges: none}
+  - {name: hi, kind: int, min: 0, max: 15, default: 15, edges: bounded}
+  - {name: arg4, kind: int, min: 0, max: 0, default: 0, edges: none}
+capture: ["out:items"]
+generate: {seed: 1, count: 300, edges: true}
