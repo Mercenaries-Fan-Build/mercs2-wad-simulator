@@ -224,3 +224,70 @@ fn fn_008df470_body_mass() {
     }
     assert!(zeros > 0 && reciprocals > 0 && snan_rows > 0, "both answers and a signalling NaN reached: {zeros} {reciprocals} {snan_rows}");
 }
+
+/// `0x406700`: the link-event queue's unsubscribe (`SubscriberQueue::<Link>::unsubscribe`), entered at its top: `push
+/// ebp`, the handle word through the pointer on the stack, the zero test, `ecx = !handle`, then the jump at `0x406710`
+/// through `0x506833` (eax = `[0x245D81C]`, 1 in every capture) into the tail `0x406715`, the body the lane names. Compared
+/// over every returned case: the handle word, the count, the mask, the counts, the first four slots (their floats under
+/// the signalling-NaN rule of the lane brief) and the flags. The handles given are 0 or `!k` for `k` in 0..15, the ones an
+/// unsubscribe is given; the port answers an error for others (`subscriber_queue.rs:284`), which the exe has no value for.
+#[test]
+fn fn_00406700_link_unsubscribe() {
+    use mercs2_engine::subscriber_queue::{LinkEvent, LinkQueue};
+
+    let v = support::load(include_str!("fn_vectors/00406700.vec"), "0x00406700");
+    let (ok, other) = support::returned(&v);
+    assert_eq!(other, 0);
+    assert_eq!(ok.len(), 472);
+    let word = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().expect("four bytes"));
+    let short = |b: &[u8], o: usize| u16::from_le_bytes(b[o..o + 2].try_into().expect("two bytes"));
+    let (mut zero_handles, mut snan_rows) = (0, 0);
+    for c in ok {
+        let link_in: &[u8] = &c.inputs[2];
+        let flags_in: &[u8] = &c.inputs[3];
+        let handle_in = word(&c.inputs[0], 0);
+        assert_eq!(word(&c.inputs[1], 0), 1, "case {}: the word the prefix loads into eax", c.index);
+        zero_handles += usize::from(handle_in == 0);
+        let snan_row = (0..4).any(|i| (0..3).any(|p| support::is_snan_f32(word(link_in, 0x48 + 0x24 * i + 4 * p))));
+        snan_rows += usize::from(snan_row);
+
+        // The port's state from the exe's bytes: the count, the mask, the counts, the first four slots and flags.
+        let mut q = LinkQueue::default();
+        q.count = word(link_in, 0) as i32;
+        q.mask = short(link_in, 4);
+        for (j, p) in q.pending.iter_mut().enumerate() {
+            *p = word(link_in, 8 + 4 * j) as i32;
+        }
+        for i in 0..4 {
+            let base = 0x48 + 0x24 * i;
+            let bytes: [u8; 0x24] = link_in[base..base + 0x24].try_into().expect("0x24 bytes");
+            q.slots[i] = LinkEvent::from_bytes(&bytes);
+            q.flags[i] = short(flags_in, 2 * i);
+        }
+        let mut handle = handle_in;
+        q.unsubscribe(&mut handle).expect("a handle the subscribe answers, or 0");
+
+        assert_eq!(word(&c.outputs[0], 0), handle, "case {}: the handle word", c.index);
+        let link_out: &[u8] = &c.outputs[1];
+        assert_eq!(word(link_out, 0) as i32, q.count, "case {}: the count", c.index);
+        assert_eq!(short(link_out, 4), q.mask, "case {}: the mask", c.index);
+        for (j, p) in q.pending.iter().enumerate() {
+            assert_eq!(word(link_out, 8 + 4 * j) as i32, *p, "case {}: counts[{j}]", c.index);
+        }
+        for i in 0..4 {
+            let base = 0x48 + 0x24 * i;
+            let port = q.slots[i].to_bytes();
+            for w in 0..9 {
+                let exe = word(link_out, base + 4 * w);
+                let rust = word(&port, 4 * w);
+                let same = if w < 3 { support::same_f32(exe, rust, snan_row) } else { exe == rust };
+                assert!(same, "case {}: slot {i} word {w}: exe {exe:#010x} rust {rust:#010x}", c.index);
+            }
+        }
+        let flags_out: &[u8] = &c.outputs[2];
+        for (i, f) in q.flags.iter().take(4).enumerate() {
+            assert_eq!(short(flags_out, 2 * i), *f, "case {}: flag {i}", c.index);
+        }
+    }
+    assert!(zero_handles > 0 && snan_rows > 0, "the zero handle and a signalling NaN reached: {zero_handles} {snan_rows}");
+}
