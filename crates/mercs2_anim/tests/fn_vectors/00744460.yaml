@@ -1,0 +1,51 @@
+name: GlobalSRT node init entry, 0x744460 (FUN_00744460; its jump 0x51DC88 enters the body at 0x744479)
+function: 0x00744460
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Reads (PROVEN from the disassembly 0x744460..0x744479 and 0x744479..0x744513):
+#   edi = the GlobalSRT node: flag byte +0x1C (ANDed with 0x87), counter +0x4C (read before the stores).
+#   [esp+4] = the request (stdcall, one stack argument, popped by the body's RET 4): +0x14 slot count, +0x1C values base,
+#     +0x20 slot hashes base, +0x24 the value a missing hash takes. It is read into eax/esi and pushed/jumped on.
+#   global [0x0245D88C] (dword) = the key: its file bytes are 51EBC1CB = 0xCBC1EB51 (read from the image, PROVEN); the only
+#     reader is 0x51DC88 (xref), no exe code writes it. Recorded in the output through "mem:0x0245D88C:4".
+# Callee 0x8242B0 (probe: ecx = key, esi = slot hashes, stack = count) returns the slot index or -1; the body sends the
+#   case to values[idx] (word at base + 4*idx) when idx >= 0 (JGE 0x744483), else to the missing word at +0x24.
+# Writes: [edi+0x1C] &= 0x87; [edi+0x28] = that bone; [edi+0x2C],[+0x30],[+0x34] = 0.0; [edi+0x40..+0x48] = 0.0;
+#   [edi+0x50..+0x5C] = (0,0,0, 1.0) (1.0 from [0x00B9B664] = 0x3F800000, file bytes, PROVEN);
+#   [edi+0x4C] = c+1 when c > 0x3F800001 (JA 0x7444F8 not taken to 0x744508 path), else 0x3F800002.
+# Branches reached (cases named T1..T11 below): probe found at the fast path's k = 0 (T1), 1 (T2), 4 (T3), 7 (T4),
+#   the slow path from start+8 (T5), the wrap to slot 0 (T6); missing by a zero stop (T8), a full table without the key
+#   (T9), an empty table (T7), count 1 (T10, T11). Counter c <= 0x3F800001 (JBE taken) and c > 0x3F800001 (incl. 0xFFFFFFFF).
+# The hash table's words are globals written per case: key 0xCBC1EB51 at the probe's start, others 0x11111111 etc.
+args:
+  - {name: node, kind: inout, size: 96, reg: edi, fields: [{name: flags, offset: 28, kind: u8, default: 0}, {name: bone, offset: 40, kind: int, default: 0}, {name: yaw, offset: 44, kind: f32, default: 0.0}, {name: lean, offset: 48, kind: f32, default: 0.0}, {name: yoff, offset: 52, kind: f32, default: 0.0}, {name: tr0, offset: 64, kind: f32, default: 0.0}, {name: tr1, offset: 68, kind: f32, default: 0.0}, {name: tr2, offset: 72, kind: f32, default: 0.0}, {name: counter, offset: 76, kind: int, default: 1}, {name: rot0, offset: 80, kind: f32, default: 0.0}, {name: rot1, offset: 84, kind: f32, default: 0.0}, {name: rot2, offset: 88, kind: f32, default: 0.0}, {name: rot3, offset: 92, kind: f32, default: 0.0}]}
+  - {name: req, kind: in, size: 48, fields: [{name: count, offset: 20, kind: int, default: 12}, {name: values, offset: 28, kind: int, default: "0x00DFCC40"}, {name: hashes, offset: 32, kind: int, default: "0x00DFCC00"}, {name: missing, offset: 36, kind: int, default: 0}]}
+  - {name: tbl_hashes, kind: global, address: 0x00DFCC00, size: 48, fields: [{name: h0, offset: 0, kind: int, default: 0}, {name: h1, offset: 4, kind: int, default: 0}, {name: h2, offset: 8, kind: int, default: 0}, {name: h3, offset: 12, kind: int, default: 0}, {name: h4, offset: 16, kind: int, default: 0}, {name: h5, offset: 20, kind: int, default: 0}, {name: h6, offset: 24, kind: int, default: 0}, {name: h7, offset: 28, kind: int, default: 0}, {name: h8, offset: 32, kind: int, default: 0}, {name: h9, offset: 36, kind: int, default: 0}, {name: h10, offset: 40, kind: int, default: 0}, {name: h11, offset: 44, kind: int, default: 0}]}
+  - {name: tbl_values, kind: global, address: 0x00DFCC40, size: 48}
+capture: ["out:node", "mem:0x0245D88C:4"]
+cases:
+  # T1: count 12, key % 12 = 1: the key in slot 1, found at the first probe slot.
+  - {node: {flags: "0xFF", counter: 1}, req: {count: 12, missing: "0xFFFFFFFF"}, tbl_hashes: {h1: "0xCBC1EB51"}, tbl_values: "400000004100000042000000430000004400000045000000460000004700000048000000490000004a0000004b000000"}
+  # T2: found at slot 2 after an occupied slot 1; counter at 0x3F800001 (JBE taken).
+  - {node: {counter: "0x3F800001"}, req: {count: 12, missing: "0x12345678"}, tbl_hashes: {h1: "0x11111111", h2: "0xCBC1EB51"}, tbl_values: "400000004100000042000000430000004400000045000000460000004700000048000000490000004a0000004b000000"}
+  # T2b: the same probe with counter 0x3F800002 (JBE not taken).
+  - {node: {counter: "0x3F800002", flags: "0x0F"}, req: {count: 12, missing: "0x12345678"}, tbl_hashes: {h1: "0x11111111", h2: "0xCBC1EB51"}, tbl_values: "400000004100000042000000430000004400000045000000460000004700000048000000490000004a0000004b000000"}
+  # T3: found at slot 5 (fast path k = 4), flag byte 0x78.
+  - {node: {counter: "0x3F800002", flags: "0x78"}, req: {count: 12, missing: "0"}, tbl_hashes: {h1: "0x11111111", h2: "0x22222222", h3: "0x33333333", h4: "0x11111111", h5: "0xCBC1EB51"}, tbl_values: "400000004100000042000000430000004400000045000000460000004700000048000000490000004a0000004b000000"}
+  # T4: found at slot 8 (fast path k = 7, the last unrolled slot).
+  - {node: {counter: "0x80000000"}, req: {count: 12, missing: "0"}, tbl_hashes: {h1: "0x11111111", h2: "0x22222222", h3: "0x33333333", h4: "0x11111111", h5: "0x22222222", h6: "0x33333333", h7: "0x11111111", h8: "0xCBC1EB51"}, tbl_values: "400000004100000042000000430000004400000045000000460000004700000048000000490000004a0000004b000000"}
+  # T5: found at slot 9 by the slow path's loop (slots 1..8 occupied, start + 8 = 9).
+  - {node: {counter: "0"}, req: {count: 12, missing: "0"}, tbl_hashes: {h1: "0x11111111", h2: "0x22222222", h3: "0x33333333", h4: "0x11111111", h5: "0x22222222", h6: "0x33333333", h7: "0x11111111", h8: "0x22222222", h9: "0xCBC1EB51"}, tbl_values: "400000004100000042000000430000004400000045000000460000004700000048000000490000004a0000004b000000"}
+  # T6: count 4 (key % 4 = 1): slots 1, 2, 3 occupied, the probe wraps to slot 0 and finds the key there.
+  - {node: {counter: "0x3F800000"}, req: {count: 4, missing: "0x55AA55AA"}, tbl_hashes: {h0: "0xCBC1EB51", h1: "0x11111111", h2: "0x22222222", h3: "0x33333333"}, tbl_values: "400000004100000042000000430000004400000045000000460000004700000048000000490000004a0000004b000000"}
+  # T7: an empty table: slot 1 is zero, the probe stops with no key.
+  - {node: {counter: "0x7FFFFFFF"}, req: {count: 12, missing: "0xFFFFFFFF"}, tbl_hashes: {h0: "0"}, tbl_values: "400000004100000042000000430000004400000045000000460000004700000048000000490000004a0000004b000000"}
+  # T8: slot 1 occupied, slot 2 zero: the fast path's zero stop, missing.
+  - {node: {counter: "0xFFFFFFFF", flags: "0x0F"}, req: {count: 12, missing: "0xFFFFFFFF"}, tbl_hashes: {h1: "0x11111111"}, tbl_values: "400000004100000042000000430000004400000045000000460000004700000048000000490000004a0000004b000000"}
+  # T9: count 4, all four slots occupied, no key: the wrap scan ends without a zero, missing.
+  - {node: {counter: "1"}, req: {count: 4, missing: "0x55AA55AA"}, tbl_hashes: {h0: "0x11111111", h1: "0x22222222", h2: "0x33333333", h3: "0x11111111"}, tbl_values: "400000004100000042000000430000004400000045000000460000004700000048000000490000004a0000004b000000"}
+  # T10: count 1, the key in slot 0: found (JGE), counter 0xFFFFFFFE (above the threshold: +1).
+  - {node: {counter: "0xFFFFFFFE"}, req: {count: 1, missing: "0x7"}, tbl_hashes: {h0: "0xCBC1EB51"}, tbl_values: "400000004100000042000000430000004400000045000000460000004700000048000000490000004a0000004b000000"}
+  # T11: count 1, slot 0 occupied by another hash: missing (the missing word at +0x24).
+  - {node: {counter: "5"}, req: {count: 1, missing: "0x7"}, tbl_hashes: {h0: "0x11111111"}, tbl_values: "400000004100000042000000430000004400000045000000460000004700000048000000490000004a0000004b000000"}
