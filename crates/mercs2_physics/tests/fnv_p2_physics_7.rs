@@ -63,6 +63,7 @@ use mercs2_physics::hkp::gsk::GskCache;
 use mercs2_physics::hkp::input::ContactMgr;
 use mercs2_physics::hkp::manifold::{match_point, remove_all, Manifold, ManifoldPoint, NO_CONTACT_POINT_ID};
 use mercs2_physics::hkp::motion::Motion;
+use mercs2_physics::hkp::sort::hoare_quicksort;
 use support::{all_returned, assert_words, is_signalling, load, quieted_all, word};
 
 /// `0x896A20` (`FUN_00896a20`, 19 bytes, cdecl): `[obj+0x4C] = s0`, `[obj+0x5C] = s1`, `eax = obj`. The object is the
@@ -311,4 +312,63 @@ fn fn_008ebd70_final_energy_test() {
     assert!(by_count.iter().all(|&k| k > 0), "every count n = 0..=3 is in the vectors: {by_count:?}");
     assert!(yes > 0 && no > 0, "both answers are in the vectors ({yes} true, {no} false)");
     assert!(capped > 0, "the radius cap (r > 1) is exercised by some rows");
+}
+
+/// `0x8F8360` (`FUN_008F8360`, cdecl, pops 0): the Hoare quicksort of the deferred pairs, `(items, lo, hi, cmp)` with
+/// `cmp = 0x8F6AF0` in every row (`fn_vectors/008f8360.yaml`). The port's item is [`hoare_quicksort`] (`sort.rs`). The
+/// comparator the exe calls is the real `0x8F6AF0`; the Rust `less` below is that function's rule (listing `0x8F6B20`..
+/// `0x8F6B83`: keys `key(a) < key(a')`, then `key(b) < key(b')` on a tie, signed compares) over the spec's objects, where
+/// the flag is 1 and the relative bytes are 0, so each key is the dword at object `+0xC0`. Its relative-pointer branches
+/// are not exercised by these rows. The items are records `{a, b}` of object pointers; the pointer values are the
+/// harness's, so each is mapped to its object's key through the spec's fixed wiring (record k is `{o_k, o_(k+1) mod 4}`).
+/// Compared: the whole 32-byte items block the exe leaves (a permutation of the input records).
+#[test]
+fn fn_008f8360_hoare_quicksort() {
+    let v = load(include_str!("fn_vectors/008f8360.vec"), "0x008f8360");
+    let rows = all_returned(&v);
+    assert_eq!(rows.len(), 295);
+    let mut by_hi = [0usize; 4];
+    let (mut ties, mut moved) = (0, 0);
+    for c in rows {
+        assert_eq!(c.input_u32(1), 0, "case {} lo is 0", c.index);
+        assert_eq!(c.input_u32(3), 0x008F_6AF0, "case {} the comparator is 0x8F6AF0", c.index);
+        let hi = c.input_u32(2) as i32;
+        assert!((1..=3).contains(&hi), "case {} hi is bounded by the spec", c.index);
+        by_hi[hi as usize] += 1;
+        let items_in = &c.inputs[0];
+        // The object keys: the dword at +0xC0 of o0..o3 (the args 4..7).
+        let key: Vec<i32> = (0..4).map(|k| word(&c.inputs[4 + k], 0xC0) as i32).collect();
+        let mut sorted = key.clone();
+        sorted.sort();
+        if sorted.windows(2).any(|w| w[0] == w[1]) {
+            ties += 1;
+        }
+        // Pointer value -> key, through the wiring: record k holds o_k (its a) and o_(k+1) mod 4 (its b).
+        let mut key_of: std::collections::HashMap<u32, i32> = std::collections::HashMap::new();
+        for k in 0..4 {
+            for (word_at, obj) in [(8 * k, k), (8 * k + 4, (k + 1) % 4)] {
+                let p = word(items_in, word_at);
+                let prev = *key_of.entry(p).or_insert(key[obj]);
+                assert_eq!(prev, key[obj], "case {} one pointer is one object", c.index);
+            }
+        }
+        let mut items: Vec<(u32, u32)> = (0..4).map(|k| (word(items_in, 8 * k), word(items_in, 8 * k + 4))).collect();
+        let less = |x: &(u32, u32), y: &(u32, u32)| {
+            let (kx, ky) = (key_of[&x.0], key_of[&y.0]);
+            if kx != ky {
+                kx < ky
+            } else {
+                key_of[&x.1] < key_of[&y.1]
+            }
+        };
+        hoare_quicksort(&mut items, &less, 0, hi);
+        let want: Vec<u8> = items.iter().flat_map(|(a, b)| a.to_le_bytes().into_iter().chain(b.to_le_bytes())).collect();
+        assert_eq!(c.outputs[0], want, "case {} the items block after the sort", c.index);
+        if want != *items_in {
+            moved += 1;
+        }
+    }
+    assert!(by_hi[1..].iter().all(|&k| k > 0), "every hi 1..=3 is in the vectors: {by_hi:?}");
+    assert!(ties > 0, "some rows have equal keys (the tie branch of the comparator)");
+    assert!(moved > 0, "some rows reorder the items");
 }
