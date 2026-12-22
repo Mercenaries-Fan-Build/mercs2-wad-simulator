@@ -1,0 +1,15 @@
+name: scale a mass properties block by a factor, 0x9469E0 (inertia::scale_properties)
+function: 0x009469e0
+convention: cdecl
+fpu_cw: 0x027F
+# Reads: eax = hkpMassProperties (0x50 bytes: +0 volume, +4 mass, +0x10 centre of mass, +0x20 inertia tensor),
+#   [esp+4] = the factor s (f32).
+# Writes: [eax+4] = mass * s (`FMUL float [EAX+4]`, `FSTP float [EAX+4]`), then the inertia tensor's twelve floats at
+#   +0x20..+0x4C are scaled through the call to 0x894390 (ECX = EAX+0x20, the factor s passed on the stack). Volume (+0)
+#   and centre of mass (+0x10..+0x1F) are not written; the gap +0x08..+0x0F is not written either.
+# No branch. cdecl: the caller pops the factor (`RET`, no operand).
+args:
+  - {name: mp, kind: inout, size: 80, reg: eax}
+  - {name: s, kind: f32, min: -1000, max: 1000, default: 1.0}
+capture: ["out:mp"]
+generate: {seed: 5, count: 200, edges: true}
