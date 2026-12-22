@@ -33,7 +33,8 @@ use support::{floats, load, returned};
 
 /// `0x00A495C0`, `obb_query_bounds` (mopp.rs): the oriented-box MOPP query's set-up. All 458 cases returned (the spec
 /// runs the msvcr80 library from the dump for the Havok key gate the exe's VM entry calls). Compared: the six integer
-/// bounds the exe writes at `this+0x10..0x18` and `this+0x20..0x28`, bit for bit. Not compared: `this+0x34` (the chunk
+/// bounds the exe writes at `this+0x10..0x18` and `this+0x20..0x28`, bit for bit; and `this+0` against the
+/// output-sink argument it stores there (the port's bounds function has no sink). Not compared: `this+0x34` (the chunk
 /// mask, `code[0] != 0x0D`) and the VM's walk, which is the code `query_aabb` already runs (the spec's code buffer is
 /// one Return, or a chunk header then Return, so the walk emits nothing). The spec's `# nan:` rows differ only in the
 /// emulator's signalling-NaN load; every such row ends in the integer indefinite on both sides, so no rule is needed.
@@ -53,6 +54,7 @@ fn fn_00a495c0_obb_query_bounds_part() {
         let (qmin, qmax) = obb_query_bounds(&info, &rows, [m[12], m[13], m[14]], half, radius);
         let this = &c.outputs[1];
         let word = |at: usize| i32::from_le_bytes(this[at..at + 4].try_into().expect("four bytes"));
+        assert_eq!(word(0) as u32, c.input_u32(6), "case {}: the exe stores its output-sink argument at this+0", c.index);
         let want_max = [word(0x10), word(0x14), word(0x18)];
         let want_min = [word(0x20), word(0x24), word(0x28)];
         assert_eq!((qmin, qmax), (want_min, want_max), "case {}: exe min {want_min:?} max {want_max:?}, port min {qmin:?} max {qmax:?}", c.index);
