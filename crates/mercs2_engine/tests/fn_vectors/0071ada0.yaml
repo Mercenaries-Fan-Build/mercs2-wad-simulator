@@ -1,0 +1,15 @@
+# 0x71ADA0 (fastcall, ecx = the stick block): straight-line reset, one path (every case reaches all 15 instructions).
+# Reads: [0xBB3E44] (0.9) and [0xDFDDE0] (0.975), both .rdata constants poked from the image's own bytes.
+# Writes the block's words +0x00..+0x0C, +0x1C, +0x20, +0x24..+0x30; leaves +0x10, +0x14, +0x18 (random inputs show it).
+# Returns nothing (eax / xmm0 are not captured: the function does not set them). Main thread, fpu_cw 0x027F (no x87 here).
+function: 0x0071ada0
+name: fn_0071ada0
+convention: thiscall
+fpu_cw: 0x027F
+poke: [{address: 0x00bb3e44, bytes: "6666663f"}, {address: 0x00dfdde0, bytes: "9a99793f"}]
+args:
+  - {name: ecx, kind: this, size: 0x40}
+capture: ["out:ecx"]
+cases:
+  - {}
+generate: {seed: 1, count: 60, edges: true}
