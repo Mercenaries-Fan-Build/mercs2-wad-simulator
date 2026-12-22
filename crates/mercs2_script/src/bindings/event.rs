@@ -3060,8 +3060,8 @@ mod fn_vectors_script_event {
             KIND_OBJECT_TOWED,
             |lua| vec![guid(a), guid(b), Value::String(lua.create_string("Attach").expect("a string"))],
             &[
-                &|lua| drop(fire_object_towed(lua, a as u64, b as u64, 1).expect("fires")),
-                &|lua| drop(fire_object_towed(lua, b as u64, a as u64, 1).expect("fires")),
+                &|lua| _ = fire_object_towed(lua, a as u64, b as u64, 1).expect("fires"),
+                &|lua| _ = fire_object_towed(lua, b as u64, a as u64, 1).expect("fires"),
             ],
         );
         assert_eq!(got, [0, 1]);
@@ -3076,8 +3076,8 @@ mod fn_vectors_script_event {
             KIND_OBJECT_WINCHED,
             |lua| vec![guid(cargo), guid(owner), Value::String(lua.create_string("a").expect("a string"))],
             &[
-                &|lua| drop(fire_object_winched(lua, cargo as u64, owner as u64, 1).expect("fires")),
-                &|lua| drop(fire_object_winched(lua, owner as u64, cargo as u64, 1).expect("fires")),
+                &|lua| _ = fire_object_winched(lua, cargo as u64, owner as u64, 1).expect("fires"),
+                &|lua| _ = fire_object_winched(lua, owner as u64, cargo as u64, 1).expect("fires"),
             ],
         );
         assert_eq!(got, [0, 1]);
@@ -3091,8 +3091,8 @@ mod fn_vectors_script_event {
             KIND_PLAYER,
             |_| vec![guid(a), guid(b)],
             &[
-                &|lua| drop(fire_player_event(lua, b as u64, a as u64).expect("fires")),
-                &|lua| drop(fire_player_event(lua, a as u64, b as u64).expect("fires")),
+                &|lua| _ = fire_player_event(lua, b as u64, a as u64).expect("fires"),
+                &|lua| _ = fire_player_event(lua, a as u64, b as u64).expect("fires"),
             ],
         );
         assert_eq!(got, [0, 1]);
