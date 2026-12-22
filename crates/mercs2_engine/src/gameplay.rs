@@ -1222,9 +1222,9 @@ impl GameplaySystems {
 
 /// What the vehicle-disguise tick (`0x006AC020`) reads of the world: the RuntimePhysicalLink relation `0x00DF9160` the
 /// frame carries, and the streaming world's `VehicleDisguiseScale` rows and seat relations.
-struct DisguiseWorld<'a> {
-    links: &'a mercs2_core::RuntimePhysicalLinks,
-    stream: Option<&'a crate::game_world::StreamingWorld>,
+pub(crate) struct DisguiseWorld<'a> {
+    pub(crate) links: &'a mercs2_core::RuntimePhysicalLinks,
+    pub(crate) stream: Option<&'a crate::game_world::StreamingWorld>,
 }
 
 impl mercs2_player::disguise::DisguiseWorld for DisguiseWorld<'_> {
@@ -1251,10 +1251,9 @@ impl mercs2_player::disguise::DisguiseWorld for DisguiseWorld<'_> {
         let stream = self.stream?;
         Some(stream.association_root(key))
     }
-    fn awareness_record(&self, _: u32) -> Option<u8> {
+    fn clear_alert_record(&self, _: u32) {
         static LOGGED: std::sync::Once = std::sync::Once::new();
-        LOGGED.call_once(|| println!("[unported] 0x0058C5D0 disguise tick: the record table 0x017B8450 (made by 0x00588D90) has no producer, so no record is found and the callback is not called"));
-        None
+        LOGGED.call_once(|| println!("[unported] 0x0058C5D0 disguise tick: the AI's alert-record table 0x017B8450 (made by 0x00588D90) is not ported, so no record's +0x78/+0x7C is zeroed"));
     }
 }
 
