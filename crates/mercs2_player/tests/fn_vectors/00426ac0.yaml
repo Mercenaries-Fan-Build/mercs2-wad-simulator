@@ -1,0 +1,37 @@
+# FUN_00426AC0 (pc-v10, 0x426AC0..0x426B24, 101 bytes): the human actor's vtable slot +0x1C (vtable 0xBA8D90; constructor 0x4255C0).
+# thiscall, ecx = the actor (PA); returns al. esi, ebx saved.
+#   0x426AC3  call 0x4301A0 (ecx = PA; returns al: the phantom physics switched on) -- STUBBED, returning 1 here (00426ac0_off.yaml: 0)
+#   al == 0   -> return (al = 0, nothing written)
+#   else      [PA+0x174] = 0; [PA+0x170] = 0; [[PA+0x2DC] + 0x28] = [0xBEA9AC] (0x7F7FFFFF, read from the image);
+#             [PA+0x178] != 0 -> call 0x42AD40 (eax = PA; STUBBED, records its calls); [PA+0x178] = 0; [PA+0x41A] = 0;
+#             [PA+0x1CC] = 0x7FFFFFFF; [PA+0x1D0] = 0.0; al = 1.
+# Words read: PA+0x178 (byte), PA+0x2DC (pointer to a block with a float at +0x28). Written: PA+0x170, 0x174, 0x178, 0x1CC, 0x1D0,
+# 0x41A, the float at +0x28 of the block. Returned: eax low byte.
+#   B1 physics-on call returned 0 -> 00426ac0_off.yaml
+#   B2 returned 1, PA+0x178 == 0 (no land call) / != 0 (the land call)      cases with b178 0 and 1 (and 0x80, 0xFF: any nonzero byte)
+function: 0x00426ac0
+name: fn_00426ac0
+convention: thiscall
+fpu_cw: 0x027F
+stubs:
+  - {name: powered, convention: thiscall, args: [{name: self}], returns: 1, at: 0x004301a0}
+  - {name: land, convention: cdecl, args: [{name: self, reg: eax}], returns: 0, at: 0x0042ad40}
+args:
+  - {name: pa, kind: this, size: 0x430, fields: [
+      {name: s170, offset: 0x170, kind: int, min: 0, max: 5, edges: bounded, default: 0},
+      {name: s174, offset: 0x174, kind: int, min: 0, max: 5, edges: bounded, default: 0},
+      {name: b178, offset: 0x178, kind: u8, default: 0},
+      {name: w1cc, offset: 0x1CC, kind: int, default: 0},
+      {name: f1d0, offset: 0x1D0, kind: f32, default: 0},
+      {name: p2dc, offset: 0x2DC, kind: ptr, to: block},
+      {name: b41a, offset: 0x41A, kind: u8, min: 0, max: 1, edges: bounded, default: 0}]}
+  - {name: block, kind: heap, size: 0x40, fields: [{name: f28, offset: 0x28, kind: f32, default: 1.5}]}
+capture: [eax, this, "out:block", "calls:land"]
+cases:
+  - {pa: {b178: 0}}
+  - {pa: {b178: 1}}
+  - {pa: {b178: 0x80}}
+  - {pa: {b178: 0xFF}}
+  - {pa: {b178: 1, s170: 3, s174: 4, w1cc: 5, f1d0: 2.5, b41a: 1}, block: {f28: -7.25}}
+  - {pa: {b178: 0, s170: 2, s174: 5, w1cc: -1, f1d0: -0, b41a: 1}}
+generate: {seed: 19, count: 60, edges: true}
