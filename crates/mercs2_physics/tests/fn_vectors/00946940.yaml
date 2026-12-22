@@ -1,0 +1,16 @@
+name: carry a tensor by a mass to a distance, 0x946940 (inertia::shift_from_center)
+function: 0x00946940
+convention: cdecl
+fpu_cw: 0x027F
+# Reads: [esp+4] = arg1, the distance d (a pointer to three floats x, y, z at +0, +4, +8); [esp+8] = arg2, the mass m (f32);
+#   [esp+0xC] = arg3, the tensor T (a pointer; its diagonal at +0, +0x14, +0x28 and its products at +4, +8, +0x10, +0x18,
+#   +0x20, +0x24).
+# Writes, all with FSTP (f32): T[0][0] += (y²+z²)·m (0x946964), T[1][1] += (x²+z²)·m (0x946978), T[2][2] += (x²+y²)·m
+#   (0x94698D); the products less m·(their two): T[0][1] (0x9469A4..0x9469A7 `FST [EAX+4]`, `FSTP [EAX+0x10]` for the two
+#   places), T[1][2] (`[EAX+0x18]`, `[EAX+0x24]`), T[2][0] (`[EAX+0x20]`, `[EAX+8]`). No branch. `RET` pops nothing (cdecl).
+args:
+  - {name: d, kind: in, size: 12}
+  - {name: m, kind: f32, min: -1000, max: 1000, default: 1.0}
+  - {name: t, kind: inout, size: 48}
+capture: ["out:t"]
+generate: {seed: 17, count: 200, edges: true}
