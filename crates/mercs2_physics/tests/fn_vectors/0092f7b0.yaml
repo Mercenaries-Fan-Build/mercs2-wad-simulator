@@ -1,0 +1,30 @@
+# FUN_0092F7B0 (`Broadphase::apply_effective_shift`, the part after the slot +0x48 call; thiscall, `ret 0xC`, 357 bytes; slot +0x4C shiftBroadPhase), x87.
+# Reads: ecx = this: [+0] the vtable (slot +0x48 = 0x9315E0, called at 0x92F7F7 with (negated shift pointer, effective-shift out, arg3)), [+0x40..+0x4C], [+0x60..+0x68],
+#   [+0x70..+0x7C], [+0x90..+0x98] (floats), and what 0x9315E0 reads: [+0x60..+0x68], [+0xAC]/[+0xB0], [+0xB8]/[+0xBC], [+0xC4]/[+0xC8] (the endpoint arrays: size 2 here,
+#   so its endpoint loops `1 < count - 1` never run: no endpoint moves, no handle is reported through arg3). Stack: arg1 = the shift (four f32), arg2 = the out (four f32),
+#   arg3 = the array of handles that left the world (untouched here).
+# Flow: the shift's lanes are negated (0x92F7BF..0x92F7F1) and 0x9315E0 quantises them (round(scale * x) & ~1 per x, y, z; w passes), writes the effective shift e
+#   (four lanes) to a local and the endpoint moves; then +0x40 += e (four lanes), +0x50_k = f32(f32(1/+0x60_k) + +0x40_k), +0x5C = f32(+0x4C + 1.0), +0x70 += e,
+#   +0x80_k = f32(+0x70_k + f32(1/+0x90_k)), +0x8C = f32(1.0 + +0x7C) (0x92F7F9..0x92F8F1), and the out = -e (four `fchs` at 0x92F8F8..0x92F90C).
+# The effective shift is not an input of this spec: 0x9315E0 computes it. The test recovers e = -out (the sign bit flipped) and applies the port's function to the object's
+#   words; the port's function never calls 0x9315E0. What the rows compare is every word the function writes: +0x40..+0x4F, +0x50..+0x5F, +0x70..+0x7F, +0x80..+0x8F and the out.
+# Branches of 0x92F7B0: none (straight line). The vtable slot is the real 0x9315E0 (9639392 = 0x9315E0). The shift's lanes are drawn over a range wide enough to give every
+#   rounding case of the quantisation (0x9315E0's FISTP) and the edges (infinities and NaNs: the integer indefinite 0x80000000 results).
+function: 0x0092f7b0
+name: fn_0092f7b0
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+args:
+  - {name: this, kind: this, size: 0xE0, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}, {name: f40, offset: 64, kind: f32, min: -4096, max: 4096}, {name: f44, offset: 68, kind: f32, min: -4096, max: 4096}, {name: f48, offset: 72, kind: f32, min: -4096, max: 4096}, {name: f4c, offset: 76, kind: f32, default: 0.0}, {name: f60, offset: 96, kind: f32, min: 0.5, max: 100}, {name: f64, offset: 100, kind: f32, min: 0.5, max: 100}, {name: f68, offset: 104, kind: f32, min: 0.5, max: 100}, {name: f70, offset: 112, kind: f32, min: -4096, max: 4096}, {name: f74, offset: 116, kind: f32, min: -4096, max: 4096}, {name: f78, offset: 120, kind: f32, min: -4096, max: 4096}, {name: f7c, offset: 124, kind: f32, default: 0.0}, {name: f90, offset: 144, kind: f32, min: 0.5, max: 100}, {name: f94, offset: 148, kind: f32, min: 0.5, max: 100}, {name: f98, offset: 152, kind: f32, min: 0.5, max: 100}, {name: pex, offset: 172, kind: ptr, to: ex}, {name: xn, offset: 176, kind: int, min: 2, max: 2, edges: none}, {name: pey, offset: 184, kind: ptr, to: ey}, {name: yn, offset: 188, kind: int, min: 2, max: 2, edges: none}, {name: pez, offset: 196, kind: ptr, to: ez}, {name: zn, offset: 200, kind: int, min: 2, max: 2, edges: none}]}
+  - {name: shift, kind: in, size: 16, fields: [{name: x, offset: 0, kind: f32, min: -1000, max: 1000}, {name: y, offset: 4, kind: f32, min: -1000, max: 1000}, {name: z, offset: 8, kind: f32, min: -1000, max: 1000}, {name: w, offset: 12, kind: f32, min: -1000, max: 1000}]}
+  - {name: eff, kind: out, size: 16}
+  - {name: handles, kind: inout, size: 16, fields: [{name: data, offset: 0, kind: int, min: 0, max: 0, edges: none}, {name: size, offset: 4, kind: int, min: 0, max: 0, edges: none}, {name: cap, offset: 8, kind: int, min: -2147483640, max: -2147483640, edges: none}]}
+  - {name: vtab, kind: heap, size: 0x60, fields: [{name: slot48, offset: 72, kind: int, min: 9639392, max: 9639392, edges: none}]}
+  - {name: ex, kind: heap, size: 8}
+  - {name: ey, kind: heap, size: 8}
+  - {name: ez, kind: heap, size: 8}
+capture: ["out:this", "out:eff"]
+cases:
+  - {}
+generate: {seed: 29, count: 300, edges: true}
