@@ -401,3 +401,58 @@ fn fn_004df3b0_lane_bounds() {
         }
     }
 }
+
+/// `FUN_004DFF10`: `placer::route_candidates` on every row of `004dff10.vec`. Inputs: the route list (0, 2096 bytes: count at
+/// +0, start at +4, length at +8, forward at +0xC, entries of 16 bytes at +0x10, order dwords at +0x810), the four out arrays
+/// (1..4, no input), the key (5, f32). Outputs: road, t, heading and side, each 128 bytes (32 dwords) in capture order. The
+/// exe's arrays hold the candidates the port returns, and every slot past them keeps the harness fill.
+#[test]
+fn fn_004dff10_route_candidates() {
+    use mercs2_population::placer::{RouteEntry, RouteList};
+    let v = load(include_str!("fn_vectors/004dff10.vec"), "0x004dff10");
+    let (rows, other) = returned(&v);
+    assert_eq!(other, 0, "every row of the exe run returned");
+    assert!(!rows.is_empty());
+    let mut with_candidates = 0usize;
+    for c in rows {
+        let b = &c.inputs[0];
+        let count = word(b, 0) as usize;
+        let list = RouteList {
+            start: float(b, 4),
+            length: float(b, 8),
+            forward: word(b, 0xC),
+            entries: (0..count)
+                .map(|i| {
+                    let base = 0x10 + 16 * i;
+                    RouteEntry {
+                        from: float(b, base),
+                        to: float(b, base + 4),
+                        road: word(b, base + 8),
+                        b12: b[base + 12],
+                        dir: b[base + 13],
+                        heading: u16::from_le_bytes([b[base + 14], b[base + 15]]) as i16,
+                    }
+                })
+                .collect(),
+            order: (0..count).map(|k| word(b, 0x810 + 4 * k)).collect(),
+        };
+        let got = mercs2_population::placer::route_candidates(&list, c.input_f32(5)).expect("route list is well formed");
+        with_candidates += usize::from(!got.is_empty());
+        for j in 0..4 {
+            assert_eq!(c.outputs[j].len(), 128, "case {}: out array {j} is 32 dwords", c.index);
+        }
+        assert!(got.len() <= 32, "case {}: {} candidates do not fit the exe's arrays", c.index, got.len());
+        for (k, cand) in got.iter().enumerate() {
+            assert_eq!(word(&c.outputs[0], 4 * k), cand.road, "case {}: road {k}", c.index);
+            assert!(support::same_f32_bits(word(&c.outputs[1], 4 * k), cand.t.to_bits()), "case {}: t {k}", c.index);
+            assert_eq!(word(&c.outputs[2], 4 * k), cand.heading as u32, "case {}: heading {k}", c.index);
+            assert_eq!(word(&c.outputs[3], 4 * k), cand.side as u32, "case {}: side {k}", c.index);
+        }
+        for k in got.len()..32 {
+            for j in 0..4 {
+                assert_eq!(c.outputs[j][4 * k..4 * k + 4], OUT_FILL, "case {}: out {j} slot {k} is not written", c.index);
+            }
+        }
+    }
+    assert!(with_candidates > 0, "the rows must reach the candidate path (none of them gave a candidate)");
+}
