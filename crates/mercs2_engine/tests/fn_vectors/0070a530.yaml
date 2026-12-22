@@ -1,0 +1,15 @@
+name: shake block inherit, 0x70A530 (Shake::inherit, camera_shake.rs)
+function: 0x0070a530
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Reads: edi = the destination block (dst, 0x450 bytes), one stack argument = the source block (old). The exe keeps ecx.
+# Layout of a block (PROVEN from the copies): 16 entries of 0x38 bytes at +0x000 (each copied by 0x70A730), count (i32)
+#   at +0x380, six scalars at +0x384..+0x398, 15 oscillators at +0x39C + 12·i (u at +4, x at +8; the first word of each
+#   is not copied). The exe ends `pop ecx; ret 4`. The harness generates the blocks as raw bytes (their floats take every
+#   bit pattern, including NaN and infinity).
+args:
+  - {name: dst, kind: inout, size: 1104, reg: edi}
+  - {name: old, kind: in, size: 1104}
+capture: ["out:dst"]
+generate: {seed: 31, count: 200, edges: false}
