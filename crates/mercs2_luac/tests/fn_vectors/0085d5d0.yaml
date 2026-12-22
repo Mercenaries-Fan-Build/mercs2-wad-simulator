@@ -1,0 +1,53 @@
+# FUN_0085D5D0 (pc-v10, 0x85D5D0..0x85D62D): `lua_checkstack` (lapi.c). Custom convention (PROVEN, disassembly): EAX = n,
+# ECX = L (`mov esi,ecx`), result in EAX (1 / 0); saves ESI and EDI; `ret` pops 0. Its 0x868160 call is luaD_growstack-style
+# growth with L in ESI and n on the stack (`push eax; call 0x868160; add esp,4`): stubbed here, so a case that needs growth records
+# the call and the stack is not really grown (the port's own growth is not comparable and is not compared).
+#
+# Reads: L+8 top, L+0xC base, L+0x1C stack_last, L+0x2C stacksize (the grow size: 2*stacksize when n <= stacksize else
+# stacksize+n), L+0x14 ci, ci+8 frame top. Writes: ci+8 = top + 8*n when lower (unsigned compare `jnc`).
+# Branches and the cases that reach them:
+#   (top-base)/8 + n > 0x800 refuses (EAX 0)           n 2045 (4+2045 = 2049), 2046, 7996, 7997, 8000
+#   room (stack_last - top > 8n): no growth            n 0, 1, 2, 57, negatives
+#   no room: growth call, n <= stacksize (2*size)      n 58 (stacksize 100) ; n > stacksize (size+n)  n 101, 2044
+#   ci->top raised when below top+8n                   every n > 0 (the frame top input is 0)
+function: 0x0085d5d0
+name: fn_0085d5d0
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: grow
+    convention: cdecl
+    args: [{name: n}, {name: L, reg: esi}]
+    returns: 0
+    at: 0x00868160
+args:
+  - {name: n, kind: int, reg: eax, edges: none, default: 1}
+  - name: L
+    kind: inout
+    reg: ecx
+    size: 0x80
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x20}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x1f0}
+      - {name: stacksize, offset: 0x2c, kind: int, default: 100, edges: none}
+  - {name: ci, kind: heap, size: 0x20, fields: [{name: frame_top, offset: 8, kind: int, default: 0, edges: none}]}
+  - {name: stk, kind: heap, size: 0x200}
+capture: [eax, "out:L", "out:ci", calls]
+cases:
+  - {n: 0}
+  - {n: 1}
+  - {n: 2}
+  - {n: 57}
+  - {n: 58}
+  - {n: 101}
+  - {n: 2040}
+  - {n: 2044}
+  - {n: 2045}
+  - {n: 2046}
+  - {n: 7996}
+  - {n: 7997}
+  - {n: 8000}
+  - {n: -1}
+  - {n: -5}
