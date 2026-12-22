@@ -1803,8 +1803,8 @@ mod fn_vectors {
                 let (port, exe_w) = (norm(x.to_bits()), norm(u32_at(exe, at)));
                 assert!(same_word(port, exe_w), "case {}: point word {k}: port {port:#010x}, exe {exe_w:#010x}", c.index);
             }
-            for k in 0..4 {
-                assert_eq!(norm(u32_at(exe, 4 * k)), norm(src[k].to_bits()), "case {}: the copy of src, word {k}", c.index);
+            for (k, s) in src.iter().enumerate() {
+                assert_eq!(norm(u32_at(exe, 4 * k)), norm(s.to_bits()), "case {}: the copy of src, word {k}", c.index);
             }
             assert_eq!(norm(u32_at(exe, 0x20)), norm(src[3].to_bits()), "case {}: pts + 0x20 = d", c.index);
         }
