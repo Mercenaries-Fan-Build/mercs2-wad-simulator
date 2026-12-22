@@ -420,6 +420,12 @@ pub trait EngineHost {
         let _ = guid;
         false
     }
+    /// `guid`'s RuntimeNodeHealth row (container `0x017BEFC8`) as `(node hash, current health)` in entry order (the u16 at
+    /// `+6` of each 12-byte entry, `0x5F12D0`); `None` for an object with no row. A host without objects has none.
+    fn object_part_healths(&self, guid: u64) -> Option<Vec<(u32, f32)>> {
+        let _ = guid;
+        None
+    }
     /// The controller slot `slot`'s state (`[0xED1D08]+8`, its state object at `+0`) as the exe's button queries read
     /// it (`0x4BEAB0`, `0x4BEB50`, `0x4BEBF0`). `None` is a slot with no state: the exe's null pointer, skipped. A host
     /// without controllers has none.
