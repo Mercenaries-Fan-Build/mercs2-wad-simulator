@@ -1,0 +1,29 @@
+name: "0x6d77e0 session object destructor"
+function: 0x006d77e0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# The object at 0x1600000 (a fixed address, so +0x34 = address + 0x38 is comparable), size 0x5EC8. 0x6D77E0 (eax = object):
+# vtable words, 0x6CCE70 (edi = object, stub), [+0x5EC4] != 0: call [[[obj+0x5EC4]]] with ecx = that object and 1 (stub), [+0x5EC4] =
+# 0; [+0x3C] = 0; falls into 0x6D7DA0 (ecx = object): vtable words, 0x6CCE70, [+0x34] = obj+0x38, 0x6D8A80 (ecx = obj+0x94, stub),
+# vtable words, 0x6CCE70, [+0x38] = 0xBD0744, [+4] = 0xBD0850, [+0] = 0xBD073C. 0x6D7DA0 alone starts at its own entry.
+stubs:
+  - {name: s6cce70, convention: cdecl, args: [{name: obj, reg: edi}], returns: 0, at: 0x006CCE70}
+  - {name: s6d8a80, convention: thiscall, args: [{name: self}], returns: 0, at: 0x006D8A80}
+  - {name: sdtor, convention: thiscall, args: [{name: self}, {name: flag}], returns: 0}
+args:
+  - {name: ea, kind: int, reg: eax, min: 0x01600000, max: 0x01600000, default: 0x01600000, edges: none}
+  - name: obj
+    kind: global
+    address: 0x01600000
+    size: 0x5EC8
+    fill: 0xAB
+    fields:
+      - {name: sp, offset: 0x5EC4, kind: ptr, to: sendobj}
+      - {name: w3c, offset: 0x3C, kind: int}
+  - {name: sendobj, kind: heap, size: 0x10, fields: [{name: vp, offset: 0, kind: ptr, to: vt2}]}
+  - {name: vt2, kind: heap, size: 0x10, fields: [{name: d, offset: 0, kind: stub, to: sdtor}]}
+capture: ["mem:0x01600000:24264", calls]
+cases:
+  - {}
+generate: {seed: 0x6d77e0, count: 3, edges: false}
