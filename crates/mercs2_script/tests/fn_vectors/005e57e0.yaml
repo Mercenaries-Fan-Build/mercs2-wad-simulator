@@ -1,0 +1,73 @@
+# FUN_005E57E0 (pc-v10, 0x5E57E0..0x5E582E, 79 bytes): the Lua binding `Sys.TimeStampMark` (luareg 0x00B98A78 Sys #38).
+# Porter's spec, signed by hand from the disassembly (mcp__corpus__ghidra_disassemble, image pc-v10).
+#
+# Convention: cdecl. One stack argument, the lua_State L (`mov ecx,[esp+4]`). `ret` pops 0.
+#
+# PROVEN from the disassembly:
+#   0x5E57E4  eax = [L+0xC] (base), edx = [L+8] (top); ecx = 0xB9228C (the nil constant) when base >= top (unsigned), else ecx = base;
+#             ecx = [ecx+4] = the argument's tag.
+#   0x5E57F8  tag 7 (userdata) or tag 2 (light userdata) go on; any other tag: `xor eax,eax; ret`.
+#   0x5E5802  eax = the base slot again (the nil constant slot when base >= top); ecx = tag - 2: tag 2: eax = [slot]; tag 7: eax = [slot] + 0x18.
+#   0x5E5821  eax == 0: return 0 values. Else ecx = [eax+4] (the counter's address), edx = [ecx] (its word), [eax] = edx: the stamp's tick word
+#             is set to the counter's word. A NULL counter address would fault in the exe; a stamp always holds one (0x5E5780, 0x5E57B0).
+#   0x5E582C  eax = 0; ret: no value in every case.
+#
+# State: the stamp struct {ticks u32 @0, counter pointer @4}; the counter's word. The `ud` buffer holds a struct at +0 (light userdata, tag 2)
+# and at +0x18 (full userdata, tag 7): the same buffer serves both. The lua_State block: +8 top (stk+0x48: one argument at stk+0x40), +0xC base.
+#
+# Branches and the cases that reach them:
+#   B1 tag 7 or 2 with a struct: ticks := counter word               default case; tag 7 case; generated
+#   B2 any other tag (0 nil, 3 number, 5 table, 1 boolean): nothing   tag cases 3, 5, 0, 1
+#   B3 tag 2 with a NULL pointer: nothing                              case val "0x0"
+#   B4 base >= top (no argument: the nil constant slot): NOT reached; the lua_State's top is a fixed pointer, and the nil constant's tag 0 is
+#      the same exit as B2.
+function: 0x005e57e0
+name: fn_005e57e0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x48}
+      - {name: base, offset: 12, kind: ptr, to: stk, at: 0x40}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: val, offset: 0x40, kind: ptr, to: ud}
+      - {name: tag, offset: 0x44, kind: int, default: 2, min: 2, max: 7}
+  - name: ud
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: ticks_a, offset: 0, kind: int, default: 0}
+      - {name: cpa, offset: 4, kind: ptr, to: cnt}
+      - {name: ticks_b, offset: 0x18, kind: int, default: 0}
+      - {name: cpb, offset: 0x1c, kind: ptr, to: cnt}
+  - name: cnt
+    kind: heap
+    size: 8
+    fields:
+      - {name: n, offset: 0, kind: int, default: 0}
+capture: [eax, "out:L", "out:ud", "out:stk"]
+cases:
+  - {}
+  - {stk: {tag: 7}}
+  - {stk: {tag: 3}}
+  - {stk: {tag: 5}}
+  - {stk: {tag: 0}}
+  - {stk: {tag: 1}}
+  - {stk: {tag: 4}}
+  - {stk: {tag: 6}}
+  - {stk: {val: "0x0"}}
+  - {cnt: {n: 1}}
+  - {cnt: {n: 3000}}
+  - {cnt: {n: -1}}
+  - {cnt: {n: 2147483647}, ud: {ticks_a: -2147483648}}
+  - {cnt: {n: -2147483648}, ud: {ticks_a: 2147483647}}
+  - {cnt: {n: 16777217}, ud: {ticks_a: 5}}
+  - {stk: {tag: 7}, cnt: {n: 123456789}, ud: {ticks_b: 5}}
+  - {cnt: {n: 100}, ud: {ticks_a: 4294967295}}
+generate: {seed: 38, count: 16, edges: true}
