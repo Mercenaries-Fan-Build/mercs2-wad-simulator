@@ -27,12 +27,25 @@ fn same_invalid_op_nan(exe: u32, port: u32) -> bool {
     exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
 }
 
+/// Bytes `FUN_0070FC40` writes that the port's struct has no field for (`dis_0070fc40.txt`): the counter at `+0x30`
+/// (`+= 1`), `+0x24..+0x30`, `+0x34..+0x44`, `+0x64..+0x80`, `+0x4EC..+0x4FC`, `+0x4FD`, `+0x500..+0x504` and
+/// `+0x514..+0x518`. They are not compared.
+const EXE_WRITES_UNMODELLED: [std::ops::Range<usize>; 8] = [
+    0x24..0x30,
+    0x30..0x34,
+    0x34..0x44,
+    0x64..0x80,
+    0x4EC..0x4FC,
+    0x4FD..0x4FE,
+    0x500..0x504,
+    0x514..0x518,
+];
+
 /// `FUN_0070FC40` (`CameraCollision` reset, vtable `+4`), the `thiscall` on a `0x520`-byte object. The port's
-/// [`CameraCollision::default`] models the fields `+0x4D0` (near diagonal), `+0x4D4` (near height), `+0x4D8`
-/// (pull), `+0x4DC` (occluder cached), `+0x508` (under water) and `+0x50C` (above water); those six are compared.
-/// Not compared: the exe's other writes (`+0x30` counter `+= 1`, and `+0x24..+0x3C`, `+0x40`, `+0x64..+0x7C`,
-/// `+0x4EC..+0x514` zeroed or set), which the port's struct has no field for, and the occluder point `+0x4E0..+0x4E8`,
-/// which the exe leaves as it was.
+/// [`CameraCollision::default`] models `+0x4D0` (near diagonal), `+0x4D4` (near height), `+0x4D8` (pull), `+0x4DC`
+/// (occluder cached), `+0x508` (under water) and `+0x50C` (above water). Every other byte outside
+/// [`EXE_WRITES_UNMODELLED`] must equal the input object: the exe does not write it (the occluder point `+0x4E0..+0x4E8`
+/// is left as it was). So the whole output block is compared, bit for bit, except those named writes.
 #[test]
 fn fn_0070fc40_reset() {
     let v = Vectors::parse(include_str!("fn_vectors/0070fc40.vec")).expect("vectors file parses");
@@ -42,13 +55,23 @@ fn fn_0070fc40_reset() {
     assert_eq!(v.cases.len(), 133);
     let reset = CameraCollision::default();
     for c in &v.cases {
+        let this = &c.inputs[0];
         let out = &c.outputs[0];
-        assert_eq!(f32_at(out, 0x4D0).to_bits(), reset.near_diagonal.to_bits(), "case {} +0x4D0", c.index);
-        assert_eq!(f32_at(out, 0x4D4).to_bits(), reset.near_height.to_bits(), "case {} +0x4D4", c.index);
-        assert_eq!(f32_at(out, 0x4D8).to_bits(), reset.pull.to_bits(), "case {} +0x4D8", c.index);
-        assert_eq!(out[0x4DC] != 0, reset.occluder.cached, "case {} +0x4DC", c.index);
-        assert_eq!(f32_at(out, 0x508).to_bits(), reset.under_water.to_bits(), "case {} +0x508", c.index);
-        assert_eq!(f32_at(out, 0x50C).to_bits(), reset.above_water.to_bits(), "case {} +0x50C", c.index);
+        assert_eq!(this.len(), 0x520, "case {} this size", c.index);
+        assert_eq!(out.len(), 0x520, "case {} output size", c.index);
+        let mut want = this.clone();
+        put_f32(&mut want, 0x4D0, reset.near_diagonal);
+        put_f32(&mut want, 0x4D4, reset.near_height);
+        put_f32(&mut want, 0x4D8, reset.pull);
+        want[0x4DC] = u8::from(reset.occluder.cached);
+        put_f32(&mut want, 0x508, reset.under_water);
+        put_f32(&mut want, 0x50C, reset.above_water);
+        for (o, (got, exp)) in out.iter().zip(&want).enumerate() {
+            if EXE_WRITES_UNMODELLED.iter().any(|r| r.contains(&o)) {
+                continue;
+            }
+            assert_eq!(got, exp, "case {} +{o:#x}", c.index);
+        }
     }
 }
 
