@@ -1,0 +1,31 @@
+name: "0x6CC520 (events 0x43 and 0x5A; seeded cases, seed 11; the vectors file stays under 1 MB because each row carries the 0xF200-byte manager buffer)"
+function: 0x006cc520
+convention: stdcall
+pops: 48
+fpu_cw: 0x027F
+# Same entry and body as 006cc520_short.yaml: seeded draws of arg3, arg4, arg9, arg10, arg11 and the name buffer's random cells.
+imports: auto
+stubs:
+  - {name: post_wide, convention: stdcall, args: [{name: ev, bytes: 0x120}], returns: 0, at: 0x004BDDA0}
+  - {name: post_narrow, convention: stdcall, args: [{name: ev, bytes: 0xD0}], returns: 0, at: 0x004BDE40}
+args:
+  - {name: mgr, kind: heap, size: 0xF200}
+  - {name: self, kind: ptr, to: mgr, reg: ecx}
+  - {name: arg0, kind: int, edges: none}
+  - {name: arg1, kind: int, edges: none}
+  - {name: arg2, kind: int, edges: none}
+  - {name: arg3, kind: int, edges: none}
+  - {name: arg4, kind: int, edges: none}
+  - {name: arg5, kind: int, edges: none}
+  - {name: arg6, kind: int, edges: none}
+  - {name: name, kind: in, size: 0x80, fields: [
+      {name: c0, offset: 0, kind: u8}, {name: c1, offset: 1, kind: u8}, {name: c2, offset: 2, kind: u8}, {name: c3, offset: 3, kind: u8},
+      {name: e0, offset: 0x3E, kind: u8}, {name: e1, offset: 0x3F, kind: u8}, {name: e2, offset: 0x40, kind: u8}]}
+  - {name: arg8, kind: int, edges: none}
+  - {name: arg9, kind: int, edges: none}
+  - {name: arg10, kind: int, edges: none}
+  - {name: arg11, kind: int, edges: none}
+capture: [calls]
+cases:
+  - {}
+generate: {seed: 11, count: 6, edges: false}
