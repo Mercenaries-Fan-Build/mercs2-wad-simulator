@@ -523,8 +523,10 @@ impl Player {
             "_global" => Value::Object(self.global.clone()),
             n if level_target(n).is_some() => self.level_value(n),
             "_xmouse" | "_ymouse" => {
+                // `GFxASCharacter::GetStandardMember` `0x77F1E0` (cases at `0x77F747` and `0x77F7BA`): the mouse in twips
+                // through `TransformByInverse` of the character's world matrix, the component times `[0xB98748]` = 0.05f32.
                 let at = self.global_matrix(target)?.transform_by_inverse(self.mouse[0] * 20.0, self.mouse[1] * 20.0);
-                Value::Number(at[(name == "_ymouse") as usize] as f64 / 20.0)
+                Value::Number((at[(name == "_ymouse") as usize] * 0.05f32) as f64)
             }
             "_currentframe" | "_totalframes" | "_framesloaded" => {
                 let Value::Clip(id) = target else { return Ok(None) };
@@ -690,11 +692,13 @@ impl Player {
         Ok(out)
     }
 
-    /// A stage point in `target`'s space, in pixels: the point in twips through the inverse of `target`'s global matrix as
-    /// `GMatrix2D::TransformByInverse` (`0x75FB10`) does it, which `0x7A5790` (the mouse point through the world matrix)
-    /// calls. A singular matrix keeps an identity linear part and the translation `(-tx, -ty)`.
+    fn global_to_local(&self, target: &Value) -> Result<Matrix, String> {
+        self.global_matrix(target)?.inverse().ok_or_else(|| "a clip with a singular matrix".to_string())
+    }
+
+    /// A stage point in `target`'s space, in pixels.
     pub fn stage_to_local(&self, target: &Value, x: f32, y: f32) -> Result<[f32; 2], String> {
-        let [lx, ly] = self.global_matrix(target)?.transform_by_inverse(x * 20.0, y * 20.0);
+        let [lx, ly] = self.global_to_local(target)?.apply(x * 20.0, y * 20.0);
         Ok([lx / 20.0, ly / 20.0])
     }
 
@@ -1214,7 +1218,7 @@ impl Player {
     /// character compares the two `ToNumber`s (`0x760E50`), and two NaNs are equal. A string against a number or boolean
     /// compares numbers; against a string or character it compares `ToString` (a character's is its path, so a character
     /// on the left of a string compares false: the exe reads the string's payload as a character handle). An object
-    /// against a number, string or boolean is replaced by its `ToPrimitive` (`0x762090`: its `valueOf`, else its string),
+    /// against a number, string or boolean is replaced by its `ToPrimitive` (`0x762090`: its `valueOf`; the fallback is not ported),
     /// and the compare is made again when that is a null, boolean, number or string (`0x760290`), false otherwise. Two
     /// objects are equal when they are the same object; two characters when their handles' path strings are the same.
     fn equals(&mut self, a: &Value, b: &Value) -> Result<bool, String> {
@@ -1268,12 +1272,18 @@ impl Player {
         }
     }
 
-    /// `ToPrimitive` of an object, `0x762090`: the result of its `valueOf` when it has one, else its string.
+    /// `ToPrimitive` of an object, `0x762090`: the result of its `valueOf` member when it has one. Without one the exe takes
+    /// the string of the object's embedded part (the slot at `[[obj+0x10]+4]`, for an object) or `ToString` `0x760AC0` (for a
+    /// function); the port has no item for either, logs `[unported] 0x762090` and answers `undefined`, which the caller does
+    /// not take for a primitive, so the comparison that needed it is false.
     fn primitive_of(&mut self, v: &Value) -> Result<Value, String> {
         let Value::Object(o) = v else { return Ok(v.clone()) };
         match o.get("valueOf") {
             Some(f) => self.call(&f, v, &[]),
-            None => Ok(Value::Str(self.to_text(v)?)),
+            None => {
+                println!("[unported] 0x00762090 ToPrimitive of an object without valueOf: the exe's vtable string is not ported, the comparison is false");
+                Ok(Value::Undefined)
+            }
         }
     }
 
@@ -2565,6 +2575,19 @@ mod tests {
         p.mouse = [30.0, 40.0];
         assert_eq!(num(p.get_member(&Value::Clip(b), "_xmouse").expect("_xmouse")), 30.0 - 10.0);
         assert_eq!(num(p.get_member(&Value::Clip(b), "_ymouse").expect("_ymouse")), 40.0 - 5.0);
+    }
+
+    /// `0x761820`: two NaN are equal; an object without `valueOf` is not equal to a number or a string (its `ToPrimitive`
+    /// fallback `0x762090` is not ported, so the answer is false, not the object's text).
+    #[test]
+    fn equals_follows_the_exe_for_nan_and_unported_objects() {
+        let mut p = player(vec![vec![]]);
+        assert!(p.equals(&Value::Number(f64::NAN), &Value::Number(f64::NAN)).unwrap());
+        assert!(!p.equals(&Value::Number(f64::NAN), &Value::Number(1.0)).unwrap());
+        let object = Value::Object(p.new_object());
+        assert!(!p.equals(&object, &Value::Str("[object Object]".into())).unwrap());
+        assert!(!p.equals(&Value::Number(0.0), &object).unwrap());
+        assert!(p.equals(&object, &object.clone()).unwrap());
     }
 
     #[test]
