@@ -42,34 +42,69 @@ fn dot(a: Quat, b: Quat) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
 }
 
-/// A curve's value at `t` (`0x7341a0`): held at the first and last key, Hermite (interpolation 0)
-/// or linear (1) between keys, with the outgoing and incoming slopes scaled by the segment length.
-pub fn curve_value(c: &Curve, t: f32) -> Result<f32, String> {
+/// The segment cache of a curve (`curve+0x18`): the key index the last search ended on, `u32::MAX`
+/// (`-1`) from the loader (`0x734100`).
+pub const NO_SEGMENT: u32 = u32::MAX;
+
+/// A curve's value at `t` (`0x7341a0`, `esi` the curve, `xmm1` = `t`, the value in `xmm0`), and the
+/// cache the exe keeps at `curve+0x18`.
+///
+/// No key: 0. `t` at or before the first key (an ordered compare): the first key's value. `t` at or
+/// after the last key, or one key: the last key's value. Else the search for the segment `i` with
+/// `time[i] <= t < time[i+1]` starts at the cached index when `t >= time[cache]` and at 0 otherwise,
+/// walks up the keys and, finding no window (a NaN `t`, keys out of order), takes the last segment
+/// (keys `n-2`, `n-1`). The index it ends on is stored in `cache`. Every compare is an unordered
+/// `comiss`, so a NaN `t` takes none of the early returns and the arithmetic on the last segment
+/// returns the NaN. Interpolation 0 is Hermite, 1 linear, any other 0. For keys in non-decreasing
+/// order the value does not depend on `cache`; for keys out of order it does.
+///
+/// A `cache` that is no key index (the loader's `-1`) starts the search at 0.
+pub fn curve_evaluate(c: &Curve, t: f32, cache: &mut u32) -> f32 {
     let k = &c.keys;
-    let Some(first) = k.first() else { return Ok(0.0) };
-    let last = k[k.len() - 1];
-    if t <= first.time() || k.len() == 1 {
-        return Ok(first.value());
+    let n = k.len();
+    if n == 0 {
+        return 0.0;
     }
-    if t >= last.time() {
-        return Ok(last.value());
+    if k[0].time() >= t {
+        return k[0].value();
     }
-    let i = k.windows(2).position(|w| w[0].time() <= t && t < w[1].time()).expect("t lies between the first and last key");
-    let ([t0, v0, _, out0], [t1, v1, in1, _]) = (k[i].0, k[i + 1].0);
-    let dt = t1 - t0;
+    if t >= k[n - 1].time() {
+        return k[n - 1].value();
+    }
+    if n == 1 {
+        return k[0].value();
+    }
+    let last = n - 1;
+    let mut i = match k.get(*cache as usize) {
+        Some(cached) if t >= cached.time() => *cache as usize,
+        _ => 0,
+    };
+    while i < last && !(t >= k[i].time() && k[i + 1].time() > t) {
+        i += 1;
+    }
+    *cache = i as u32;
+    let seg = if i == last { last - 1 } else { i };
+    let ([t0, v0, _, out0], [t1, v1, in1, _]) = (k[seg].0, k[seg + 1].0);
     match c.interpolation {
         0 => {
+            let dt = t1 - t0;
             let s = (t - t0) / dt;
             let (m0, m1) = (out0 * dt, in1 * dt);
             // `0x734314`-`0x734320`: the incoming slope is added before the outgoing one.
             let a = 2.0 * v0 - 2.0 * v1 + m1 + m0;
             let b = 3.0 * v1 - 3.0 * v0 - 2.0 * m0 - m1;
-            Ok(((a * s + b) * s + m0) * s + v0)
+            ((a * s + b) * s + m0) * s + v0
         }
-        1 => Ok(v0 + (t - t0) / dt * (v1 - v0)),
-        // The game returns 0 for any other interpolator; no retail curve has one.
-        n => Err(format!("curve {:?}: interpolation {n} is neither Hermite (0) nor linear (1)", c.name)),
+        1 => (t - t0) / (t1 - t0) * (v1 - v0) + v0,
+        _ => 0.0,
     }
+}
+
+/// A curve's value at `t` (`0x7341a0`) with the segment cache at its loader value: [`curve_evaluate`].
+/// Always `Ok`; the signature keeps the earlier callers compiling.
+pub fn curve_value(c: &Curve, t: f32) -> Result<f32, String> {
+    let mut cache = NO_SEGMENT;
+    Ok(curve_evaluate(c, t, &mut cache))
 }
 
 /// Whether anim time `t` is within the anim (`0x72af60`, its first test): `comiss t, [anim+0x1c];
@@ -85,12 +120,6 @@ pub fn anim_in_range(anim: &Anim, t: f32) -> bool {
 pub fn evaluate_anim(anim: &Anim, t: f32, mut sink: impl FnMut(usize, f32)) -> Result<bool, String> {
     if !anim_in_range(anim, t) {
         return Ok(false);
-    }
-    if t.is_nan() {
-        // `curve_value` has no answer for a NaN time (the exe's search in `0x7341a0` runs on the unordered compare
-        // and gives a key-dependent value): no curve's value is handed on.
-        eprintln!("[unported] 0x7341a0 curve value at a NaN time");
-        return Ok(true);
     }
     for (i, c) in anim.curves.iter().enumerate() {
         sink(i, curve_value(c, t)?);
@@ -214,7 +243,10 @@ impl FaceRig {
         self.bones.iter().map(|b| b.name.as_str())
     }
 
-    /// Bind `anim`'s curves to this actor's nodes by exact name (`FindNode`: the first match).
+    /// Bind `anim`'s curves to this actor's nodes by exact name: the work of `FxAnim::Link` (`0x72afb0`),
+    /// which gives each curve the node `FindNode` (`0x72d2c0`) returns, the first node of the container
+    /// whose name equals the curve's, or none. The exe keeps the result in the curve (`+0x20`); this
+    /// returns it, so a binding is made at each use.
     pub fn bind<'a>(&self, anim: &'a Anim) -> BoundAnim<'a> {
         let targets = anim.curves.iter().map(|c| self.names.iter().position(|n| *n == c.name)).collect();
         BoundAnim { anim, targets }
@@ -464,11 +496,16 @@ impl<'a> FxPlayer<'a> {
     /// non-NaN `anim_time` below 0 on a playing anim whose time has passed its end ends the play:
     /// state [`player_state::ENDING`] for a looping player, else Stop.
     ///
-    /// Not here: the three blocks that work on the actor's face graph (`0x728ee0`-`0x728f7a` sets
-    /// every node's `+0xc`/`+0x10`/`+0x1c` to [`UNSET_TIME_F32`], `0x728f80`-`0x7290e4` copies the
-    /// graph nodes' `+0x44` to `+0x48` and applies the anim's bone weights, `0x7290ea`-`0x72919c`
-    /// writes the time into the node group at `actor+0x44`): the port's [`FaceRig`] keeps no node
-    /// state between solves. The curve values [`evaluate_anim`] gives go nowhere.
+    /// Not here: the three blocks that work on the actor's face graph, which run before the state
+    /// switch whenever the player has an actor and an anim. `0x728ee0`-`0x728f7a` sets `+0xc`, `+0x10`
+    /// and `+0x1c` of every node of the array at `actor+0x2c` to [`UNSET_TIME_F32`]; `0x728f80`-`0x7290e4`
+    /// copies each master bone's (`actor+0x10`, 0x58 bytes) `+0x44` to `+0x48`, then stores each of the
+    /// anim's (name, weight) entries (`anim+0x28`, count `anim+0x30`) in `+0x48` of the bone of that name;
+    /// `0x7290ea`-`0x72919c` writes the clock, as an f32, to `+0x10` of every node of the node group at
+    /// `actor+0x38 + 0x10 * [actor+0x44]` (when that index is not -1). The port has no runtime node
+    /// (only `FaceRig::solve`'s transient track and value vectors, which stand for `+0x10` and `+0x1c`),
+    /// no `+0x48` on [`FaceRig`]'s bones and no node group: [`Actor`] is the parsed archive and the
+    /// player holds it by shared reference. The curve values [`evaluate_anim`] gives go nowhere.
     pub fn update(&mut self, anim_time: f32, clock: f64) -> i32 {
         let (Some(_), Some(anim)) = (self.actor, self.anim) else { return self.state };
         match self.state {
@@ -485,13 +522,8 @@ impl<'a> FxPlayer<'a> {
                     self.anim_time = anim_time;
                     self.start = clock - f64::from(anim_time) - f64::from(self.lead_in);
                 }
-                let in_range = match evaluate_anim(anim, self.anim_time, |_, _| {}) {
-                    Ok(b) => b,
-                    Err(e) => {
-                        eprintln!("[facefx] 0x7341a0 {e}: the exe's value for this curve is not ported");
-                        true
-                    }
-                };
+                // `0x72af60`: the gate; its curve values ([`evaluate_anim`]) go to the nodes' `+0x10`.
+                let in_range = anim_in_range(anim, self.anim_time);
                 if !in_range && 0.0f32 > anim_time {
                     if self.looping {
                         self.state = player_state::ENDING;
@@ -707,5 +739,120 @@ mod tests {
         assert_eq!(p.translation, [-1.0, 1.25, 3.0]);
         a.nodes[0].links[0].function = "quadratic".into();
         assert!(FaceRig::new(&a).err().unwrap().contains("\"quadratic\" is not evaluated"));
+    }
+}
+
+/// `FxAnim::Link` (`0x72afb0`) against the exe: [`FaceRig::bind`] gives each curve the node the exe stores at `curve+0x20`.
+#[cfg(test)]
+mod fn_vectors_ap_facefx_curve {
+    use super::*;
+    use mercs2_formats::facefx::{Key, Node as FxNode};
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const FN_72AFB0: &str = include_str!("../tests/fn_vectors/0072afb0.vec");
+    /// `mercs2_unpacked.exe`, the image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+    /// The null name's handle (`[0x17cf0e0]`): a node whose name variable is 0 is given it.
+    const NULL_HANDLE: u32 = 0x017C_F100;
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// The name a handle of the spec's table stands for: `N_k` = `0x17CF200 + 0x10 * k` is "n<k>", except `N5`
+    /// (`0x17CF250`), which holds the interned name of `N0`; 0 and the null handle are the null name, "".
+    fn name_of(handle: u32) -> String {
+        match handle {
+            0 | NULL_HANDLE => String::new(),
+            0x017C_F250 => "n0".into(),
+            h => format!("n{}", (h - 0x017C_F200) / 0x10),
+        }
+    }
+
+    fn node(name: String) -> FxNode {
+        FxNode { class: String::new(), name, min: 0.0, max: 1.0, input_operation: 0, links: vec![], properties: vec![], kind: NodeKind::Delta }
+    }
+
+    /// 0x72AFB0 against the exe: curve `i` is bound to the first node of the container (within its count) whose name equals the
+    /// curve's, and to none when there is none; the exe stores that node (or 0) at `curve+0x20`, sets the anim's byte `+0x34`
+    /// (also with no curves) and gives a nameless node the null name. The port binds without storing: the rows compare which
+    /// node each curve takes and that the exe's other words are as the spec's inputs have them.
+    #[test]
+    fn fn_0072afb0_link_is_bind() {
+        let v = Vectors::parse(FN_72AFB0).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0072afb0"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let (mut bound_rows, mut unbound_rows, mut first_of_equal, mut null_named, mut no_curves) = (0, 0, 0, 0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} ended {:?}", c.index, c.end);
+            let (anim_in, container, curves_in, nodes_in) = (&c.inputs[0], &c.inputs[1], &c.inputs[2], &c.inputs[3]);
+            let (anim_out, curves_out) = (&c.outputs[0], &c.outputs[1]);
+            let (ncurves, count) = (word(anim_in, 20) as usize, word(container, 12) as usize);
+            let node_inputs: Vec<&Vec<u8>> = (0..4).map(|k| &c.inputs[4 + k]).collect();
+            let node_outputs: Vec<&Vec<u8>> = (0..4).map(|k| &c.outputs[2 + k]).collect();
+
+            let actor = Actor {
+                name: String::new(),
+                master_bones: vec![],
+                nodes: (0..count).map(|k| node(name_of(word(node_inputs[k], 4)))).collect(),
+                groups: vec![],
+                names: vec![],
+                phoneme_map: None,
+            };
+            let rig = FaceRig::new(&actor).expect("a graph of unlinked nodes");
+            let anim = Anim {
+                name: String::new(),
+                curves: (0..ncurves)
+                    .map(|i| Curve { name: name_of(word(curves_in, 36 * i + 4)), interpolation: 0, keys: Vec::<Key>::new() })
+                    .collect(),
+                f20: 0.0,
+                f24: 0.0,
+                bone_weights: vec![],
+                s38: String::new(),
+                s44: String::new(),
+                u50: None,
+            };
+            let bound = rig.bind(&anim);
+            assert_eq!(bound.targets.len(), ncurves, "case {}", c.index);
+
+            for i in 0..ncurves {
+                let exe_node = word(&curves_out[36 * i..], 0x20);
+                let want = (0..count).find(|&k| word(nodes_in, 4 * k) == exe_node);
+                assert_eq!(bound.targets[i], want, "case {}: curve {i} ({:?}) takes this node", c.index, anim.curves[i].name);
+                if want.is_none() {
+                    assert_eq!(exe_node, 0, "case {}: curve {i}: the exe stores 0 when no node matches", c.index);
+                    unbound_rows += 1;
+                } else {
+                    bound_rows += 1;
+                    let same = |k: usize| actor.nodes[k].name == anim.curves[i].name;
+                    first_of_equal += usize::from((want.expect("bound") + 1..count).any(same));
+                }
+            }
+            // The words the exe leaves alone and the byte it sets.
+            assert_eq!(anim_out[0x34], 1, "case {}: linked", c.index);
+            assert_eq!(anim_out[..0x34], anim_in[..0x34], "case {}: the anim before +0x34", c.index);
+            assert_eq!(anim_out[0x35..], anim_in[0x35..], "case {}: the anim after +0x34", c.index);
+            for i in 0..3 {
+                let at = 36 * i;
+                if i < ncurves {
+                    assert_eq!(curves_out[at..at + 0x20], curves_in[at..at + 0x20], "case {}: curve {i} before +0x20", c.index);
+                } else {
+                    assert_eq!(curves_out[at..at + 36], curves_in[at..at + 36], "case {}: curve {i} beyond the count", c.index);
+                }
+            }
+            for k in 0..4 {
+                let (before, after) = (node_inputs[k], node_outputs[k]);
+                assert_eq!(after[..4], before[..4], "case {}: node {k} +0..4", c.index);
+                assert_eq!(after[8..], before[8..], "case {}: node {k} +8..", c.index);
+                // The exe's loop gives the null name to a nameless node that it looks at: the nodes in the count up to the
+                // first match of each curve; the port has the name "" for it already.
+                let was = word(before, 4);
+                let now = word(after, 4);
+                assert!(now == was || (was == 0 && now == NULL_HANDLE), "case {}: node {k} name {was:#x} -> {now:#x}", c.index);
+                null_named += usize::from(now != was);
+            }
+            no_curves += usize::from(ncurves == 0);
+        }
+        assert!(bound_rows > 0 && unbound_rows > 0 && first_of_equal > 0 && null_named > 0 && no_curves > 0);
     }
 }
