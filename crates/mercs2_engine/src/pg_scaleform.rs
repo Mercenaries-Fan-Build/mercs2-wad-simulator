@@ -4,7 +4,7 @@
 //! `0x84EC60`, `0x854620`, the LTI buffers `0x7520xx`).
 //!
 //! The object is modelled from its constructor: only the fields the ported methods touch, each with its offset in the
-//! object. Elements are `0x1B0` bytes each, `0x400` of them from object offset `0x50`; the block from `+0x6C000` holds the
+//! object. Elements are `0x1B0` bytes each, `0x400` of them from object offset `0x30` (`lea eax,[esi+0x30]` in `0x4AD540`); the block from `+0x6C000` holds the
 //! per-frame state. Where a method reaches the render core, the port function does the work up to the call, prints one
 //! `[unported] 0x<callee>` line and leaves out what depends on the call.
 
@@ -13,7 +13,7 @@ pub const ELEMENT_SIZE: usize = 0x1B0;
 /// Number of elements built by the base-class constructor `0x4AD540`.
 pub const ELEMENT_COUNT: usize = 0x400;
 /// Object offset of element 0.
-pub const ELEMENT_BASE: usize = 0x50;
+pub const ELEMENT_BASE: usize = 0x30;
 
 /// The single-precision `1.0` at `[0x00B9B664]` (bytes `0000803F`).
 pub const ONE_BITS: u32 = 0x3F80_0000;
@@ -128,10 +128,10 @@ pub fn write_command_type3(
     record.words[0] = 3;
 }
 
-/// One element of the array at object offset `+0x50` (`0x1B0` bytes); only the fields the ported methods touch.
+/// One element of the array at object offset `+0x30` (`0x1B0` bytes); only the fields the ported methods touch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Element {
-    /// Element `+0x182` (object `+0x1D2` for element 0): the blend word `0x4AE6C0` selects.
+    /// Element `+0x1A2` (object `+0x1D2` for element 0): the blend word `0x4AE6C0` selects.
     pub blend: u16,
 }
 
@@ -161,7 +161,7 @@ pub struct PgScaleform {
     pub buffer_index: u32,
     /// `+0x14`, two words: the element count of each half of the double buffer.
     pub element_counts: [u32; 2],
-    /// Elements from `+0x50`, `0x1B0` bytes each.
+    /// Elements from `+0x30`, `0x1B0` bytes each.
     pub elements: Vec<Element>,
     /// `+0x6C0A4`: the dynamic vertex buffer, 16-byte vertices.
     pub vertex_buf: Vec<[u32; 4]>,
