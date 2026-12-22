@@ -1,0 +1,12 @@
+name: "0x4C9FE0 (vtable 0xBB0814 slots +4 and +8): clears the 0x3C-byte singleton's +8..+0x38"
+function: 0x004c9fe0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Entry: ECX = the record. Writes six zero qwords at +8, +0x10, +0x18, +0x20, +0x28, +0x30 (0x4C9FE4..0x4CA001), that is +8..+0x38. Reads nothing.
+args:
+  - {name: rec, kind: this, size: 0x3C}
+capture: [this]
+cases:
+  - {}
+generate: {seed: 0x4C9FE0, count: 30, edges: true}
