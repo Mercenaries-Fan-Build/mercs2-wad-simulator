@@ -1,0 +1,26 @@
+name: RuntimeSpawner::play_wakeup_effect, FUN_004E0CA0 (no transform is given, ecx = 0, so the owner's comes from 0x4E3CD0)
+function: 0x004e0ca0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+libraries: [d3dx9_36.dll]
+imports: auto
+# Same layout and comments as 004e0ca0_miss.yaml. ecx = 0 (0x4E0CC2 TEST ECX,ECX; JZ 0x4E0CD1): 0x4E0CD3 calls 0x4E3CD0 (stub, cdecl: &local block, the spawner; the caller pops 8)
+# and the exe goes on with the local block as the stub left it (stack junk). Only the first call of a case is compared, which is the 0x4E3CD0 one; the port reports it
+# and stops. Cases: flags 1 with an effect, flags 2 and 3, and flags 0 with an effect (a spawner that does nothing is not asked: the test of 0x4E0CAF returns first).
+stubs:
+  - {name: marker, convention: stdcall, args: [{name: owner}, {name: pool, reg: eax}, {name: hash, reg: ecx}], returns: 0, at: 0x00649440}
+  - {name: hit, convention: stdcall, args: [{name: zero, bytes: 4}, {name: position, bytes: 12}, {name: normal, bytes: 12}, {name: key}, {name: owner}, {name: a}, {name: b}], returns: 0, at: 0x00497180}
+  - {name: spawn, convention: stdcall, args: [{name: manager}, {name: effect}, {name: at, bytes: 32}, {name: a}, {name: b}, {name: c}], returns: 0, at: 0x006746D0}
+  - {name: owner_at, convention: cdecl, args: [{name: block}, {name: spawner}], returns: 0, at: 0x004E3CD0}
+args:
+  - {name: spawner, kind: inout, size: 0x94, reg: eax, fields: [{name: owner, offset: 0x24, kind: int}, {name: effect, offset: 0x3C, kind: int}, {name: flags, offset: 0x93, kind: u8, min: 0, max: 3, edges: bounded}]}
+  - {name: src, kind: in, size: 0x20, reg: ecx}
+  - {name: manager, kind: global, address: 0x01176108, size: 4}
+capture: [calls, "out:spawner"]
+cases:
+  - {src: null, spawner: {flags: 1, effect: 0x1234}}
+  - {src: null, spawner: {flags: 2, effect: 0}}
+  - {src: null, spawner: {flags: 3, effect: 0x1234}}
+  - {src: null, spawner: {flags: 0, effect: 0x1234}}
+  - {src: null, spawner: {flags: 0, effect: 0}}
