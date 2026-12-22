@@ -8,6 +8,42 @@
 //! ([`State::Throw`], [`crate::lob`]). Not here: the states 13 and 14 (ids 12 and 13), which only HumanTakeCover and
 //! HumanRadioIn start.
 //!
+//! # The record against the exe's block
+//!
+//! The record is the 0x130 bytes at `inner + 0x130`. Each row names the exe address that reads or writes the field (the
+//! instruction, not the function); the enter and leave functions the port has an item for are named in the last column.
+//! The tests of `fn_vectors` below run the exe's bytes of each item on a block and read the same rows.
+//!
+//! | `+` | width | in the port | proven at | items |
+//! |---|---|---|---|---|
+//! | `0x00` | 3 x f32 | [`Place::at`] | `0x55E86C` (every enter and leave copies the agent's `+0x280`, `+0x284`, `+0x288`); read `0x54CE73` | all but `0x55DE60`, `0x560880` |
+//! | `0x0C` | f32 | [`Place::speed`] | `0x55EE6E` (the agent's `+0x9A8` at `0x55EE50` and `0x55FB20`); init `0x55DE8F` | `init`, `leave_stand`, `enter_kneel` |
+//! | `0x10..0x5C` | 0x4C | `cover` (the [`Cover`] record) | `0x55F6E5` (the place of a dive is `+0x10`) | none writes it |
+//! | `0x5C` bit 0 | 1 bit | `cover.is_some()` | `0x55DE86` and `0x55F71B` clear it; read `0x55E306`, `0x55E979` | `init`, `leave_dive` |
+//! | `0x60` | ptr | not held: [`Place::cover`] stands for it; the exe tests it at `0x55F0C3`, `0x55F156`, `0x55E2F5` | `0x55DE62` | `init` |
+//! | `0x64` | ptr | not held: the weapon record `0x5614B7` sets each think; the port has `Own::weapon` | `0x55DEE9` | `init` |
+//! | `0x68..0x78` | 4 words | [`Place::state`], as the row of the state's table entry (enter, leave, run, id) | `0x56165A`..`0x561673` | `init` (0: none) |
+//! | `0x78` | id | `then` | `0x56167D`; `0x55F0FC` reads it (0 for the state's own choice) | `init` |
+//! | `0x7C..0x8C` | row, id | `next`: the row of the state asked for and its `then` | `0x55DEB0`..`0x55DEBD`, `0x56165A` | `init` |
+//! | `0x90` | u32 | `posture` | `0x55DECE`; `0x55FCB4` | `init`, `enter_prone` |
+//! | `0x94`, `0x98`, `0x9C`, `0xA0` | f32 | `in_state`, `away`, `held`, `blind` | `0x561685`..`0x56169D` (zeroed at a change of state) | `init` (`away`) |
+//! | `0xA4` | u32 | `side`, `up` or `throwing`, by the state | `0x55F7C4`, `0x560882`, `0x5616A5` | `enter_popup`, `enter_step_aside` |
+//! | `0xA8` | u32 | not held: written `0x561029`, `0x561142`, `0x5611AA`, read `0x560FFE`, `0x56112D` (the claim of a place) | `0x55DED4` | `init` |
+//! | `0xAC`, `0xB0` | f32 | `look`, `search_wait` | `0x55DF06`, `0x55DF0E`; `0x55E85E` | `init`, `enter_choose` |
+//! | `0xB4`, `0xC0` | f32 | `throw_wait`, `aside` | `0x55DD60` (not `0x55DE60`) | none of the fifteen |
+//! | `0xB8` | f32 | `wait` | `0x55E8D6` | `init`, `enter_choose` |
+//! | `0xBC` | u32 | `asked` | `0x55DEE0`; `0x560888` | `init`, `enter_step_aside` |
+//! | `0xC4..0xE0` | 0x1C | `lob` | | none writes it |
+//! | `0xE0` | u32 | not held: written `0x56040B`, `0x5604DF`, `0x5605DB`, read `0x56071E` (the throw) | `0x55DEDA` | `init` |
+//! | `0xE4..0x124` | 4 x 0x10 | `given_up` | `0x55DD60` | none writes it |
+//! | `0x124` | bits | `flags`; the bits below | | |
+//!
+//! The bits of `+0x124` ([`flag`]): 0 [`flag::FIRES`], 1 and 3 [`flag::AIMS`] (read `0x54CE10`, `0x54CE14`), 2
+//! [`flag::LOOKS`] (read `0x54CE39`, nothing in the port reads it), 4 [`Place::search`] being asked (`0x55E728` sets, `0x55E782`
+//! clears; the port keeps it in `search`, never in `flags`), 5 to 8, 10 [`flag::BEHIND`], [`flag::STEP_OUT`], [`flag::STEP_IN`],
+//! [`flag::DIVE`], [`flag::THROW`]: the state's event has been taken, 9 [`flag::STEPPED`], 14 [`flag::FIRED`], 11 to 13, 15
+//! and 16: no reader in the port (16 is "his call was made", read `0x55EF1B`, set `0x55EF3E`, the unported `0x56AF60`).
+//!
 //! The x360 twins hold the same record in clear: `FUN_822C4BA8` (choose), `FUN_822C53F8` (stand), `FUN_822C6868` (kneel),
 //! `FUN_822C6AA0` (prone), `FUN_822C7730` (the step aside), `FUN_822C57D8`, `FUN_822C5920`, `FUN_822C5C80`, `FUN_822C5E38`,
 //! `FUN_822C6028`, `FUN_822C6208`, `FUN_822C6728` and `FUN_822C6398` (cover).
@@ -47,6 +83,37 @@ pub mod event {
     pub const SCAN_RIGHT: u32 = 0x3A05_4530;
     /// What he does when he has looked for someone and found nobody (`0x54E60B`); its name is not known.
     pub const SEEK_OVER: u32 = 0x16F1_77D2;
+}
+
+/// The bits of the record's flag word (`+0x124`, `inner + 0x254`); the module doc has the table.
+pub mod flag {
+    /// 0: the trigger may go down (`0x5639EA`).
+    pub const FIRES: u32 = 1 << 0;
+    /// 1 and 3: he aims at his enemy while both are set and he is not on his way (`0x54CE10`, `0x54CE14`).
+    pub const AIMS: u32 = (1 << 1) | (1 << 3);
+    /// 2: read at `0x54CE39`; nothing in the port reads it.
+    pub const LOOKS: u32 = 1 << 2;
+    /// 0 to 3: what every change of state sets (`0x561661`).
+    pub const CHANGED: u32 = 0xF;
+    /// 5, 6, 7, 8: the event of the state has been taken (`0x55F28A`, `0x55F404`, `0x55F624`, `0x55F759`).
+    pub const BEHIND: u32 = 1 << 5;
+    pub const STEP_OUT: u32 = 1 << 6;
+    pub const STEP_IN: u32 = 1 << 7;
+    pub const DIVE: u32 = 1 << 8;
+    /// 9: the step aside has begun (`0x560D4E`).
+    pub const STEPPED: u32 = 1 << 9;
+    /// 10: the event of the throw has been taken (`0x560652`).
+    pub const THROW: u32 = 1 << 10;
+    /// 14: his trigger has been down outside (`0x55F9D6`).
+    pub const FIRED: u32 = 1 << 14;
+    /// 15: set when the record starts (`0x55DEF8`), cleared when he leaves [`super::State::Choose`] (`0x55E90B`).
+    pub const CHOOSING: u32 = 1 << 15;
+    /// 16: his call was made (`0x55EF1B`, `0x55EF3E`).
+    pub const CALLED: u32 = 1 << 16;
+    /// 12, 13 and 16, which the start clears (`0x55DEF2`).
+    pub const START_CLEARS: u32 = (1 << 12) | (1 << 13) | CALLED;
+    /// 0, 1, 2 and 15, which the start sets (`0x55DEF8`).
+    pub const START_SETS: u32 = FIRES | (1 << 1) | LOOKS | CHOOSING;
 }
 
 /// The actions a person is not disturbed in (`0x559C90` -> `0x592020`; the PC's one word in a data slot, `0x4809F990`, from
@@ -132,6 +199,53 @@ enum State {
     StepAside,
 }
 
+impl State {
+    /// The id of the state's row in the table at `0xD17BF8` (the fourth word; `+0x78` holds one for `then`, 0 for none).
+    #[cfg(test)]
+    const fn id(self) -> u32 {
+        match self {
+            State::None => 0,
+            State::Choose => 1,
+            State::Stand => 2,
+            State::GoTo => 3,
+            State::Behind => 4,
+            State::StepOut => 5,
+            State::Outside => 6,
+            State::StepIn => 7,
+            State::Dive => 8,
+            State::Lost => 9,
+            State::Kneel => 0xA,
+            State::Prone => 0xB,
+            State::Throw => 0xE,
+            State::StepAside => 0xF,
+            State::Popup => 0x11,
+        }
+    }
+
+    /// The row: enter, leave, run, id (`0xD17BF8` plus 0x14 a row). The state none is the four zeros of `+0x68`.
+    #[cfg(test)]
+    const fn row(self) -> [u32; 4] {
+        let id = self.id();
+        match self {
+            State::None => [0; 4],
+            State::Choose => [0x55E850, 0x55E8F0, 0x55E920, id],
+            State::Stand => [0x55EE20, 0x55EE50, 0x55EE80, id],
+            State::GoTo => [0x55F070, 0x55FCE0, 0x55F0C0, id],
+            State::Behind => [0x55F120, 0x55FCE0, 0x55F150, id],
+            State::StepOut => [0x55F390, 0x55FCE0, 0x55F3C0, id],
+            State::Outside => [0x55F480, 0x55FCE0, 0x55F4B0, id],
+            State::StepIn => [0x55F5C0, 0x55FCE0, 0x55F5F0, id],
+            State::Dive => [0x55F6B0, 0x55F700, 0x55F730, id],
+            State::Lost => [0x55FCE0, 0x55FCE0, 0x55FAD0, id],
+            State::Kneel => [0x55FB20, 0x55EE50, 0x55FB60, id],
+            State::Prone => [0x55FCB0, 0x55FCE0, 0x55FD10, id],
+            State::Throw => [0x560400, 0x5604D0, 0x560550, id],
+            State::StepAside => [0x560880, 0x848E30, 0x5608B0, id],
+            State::Popup => [0x55F7C0, 0x55F7F0, 0x55F830, id],
+        }
+    }
+}
+
 /// The step aside (`+0xA4`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Side {
@@ -214,23 +328,15 @@ pub struct Place {
     side: Side,
     /// `+0xBC`: the two ways are being looked at.
     asked: bool,
-    /// `+0x124` bit 9: the step has begun.
-    stepped: bool,
-    /// `+0x124` bits 1 to 3, which every change of state sets.
-    set: bool,
-    /// `+0x124` bit 0, which every change of state sets: the trigger may go down.
-    fires: bool,
-    /// `+0x10..+0x5C`: the place behind something he has.
+    /// `+0x124`: [`flag`], but for bit 4, which `search` holds.
+    flags: u32,
+    /// `+0x10..+0x5C` and `+0x5C` bit 0: the place behind something he has.
     cover: Option<Cover>,
     search: Search,
     /// `+0xB0`: no new search while this is above 0.
     search_wait: f32,
     /// `+0xAC`: until the place is looked at again.
     look: f32,
-    /// `+0x124` bits 5 to 8: the event of the state has been taken.
-    acted: bool,
-    /// `+0x124` bit 14: his trigger has been down outside.
-    fired: bool,
     up: Up,
     /// `+0xB4`: no grenade while this is not below 0.
     throw_wait: f32,
@@ -345,9 +451,10 @@ impl Anchor {
 const MOVES_AT_ALL: f32 = 1.0e-4;
 
 impl Default for Place {
-    /// `0x55DE60`
+    /// A record as the agent's constructor leaves it (`0x556B78` calls `0x55DD60`): `0x55DE60`, and the waits and the places
+    /// given up at zero (`0x55DD60` itself, from `0x55DD7F`).
     fn default() -> Place {
-        Place {
+        let mut place = Place {
             at: Vec3::ZERO,
             speed: 0.0,
             state: State::None,
@@ -362,25 +469,29 @@ impl Default for Place {
             aside: 0.0,
             side: Side::Open,
             asked: false,
-            stepped: false,
-            set: false,
-            fires: false,
+            flags: 0,
             cover: None,
             search: Search::None,
             search_wait: 0.0,
             look: 0.0,
-            acted: false,
-            fired: false,
             up: Up::Down,
             throw_wait: 0.0,
             lob: Lob::default(),
             throwing: Throwing::Begins,
-            given_up: [(Vec3::ZERO, 0.0); 4],
+            given_up: [(START_AT, 0.0); 4],
             others: Vec::new(),
             was: Vec3::ZERO,
-        }
+        };
+        place.init();
+        place
     }
 }
+
+/// The vector at `0x11766F0` that `0x55DE60` copies to `at` and `0x55DD60` to each place given up. Nothing writes it (the
+/// cross-references of the address are all reads) and the image holds zeros there.
+const START_AT: Vec3 = Vec3::ZERO;
+/// How fast he goes before a fight has told him (`0xBA8724`, read at `0x55DE8F`).
+const START_SPEED: f32 = 0.4;
 
 /// What the aim found this think.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -403,7 +514,112 @@ impl Place {
 
     /// `inner + 0x254` bit 0: the trigger may go down.
     pub fn may_fire(&self) -> bool {
-        self.fires
+        self.flags & flag::FIRES != 0
+    }
+
+    /// `0x55DE60`: the record as a fight finds it. It does not touch the times of the fight (`+0x94`, `+0x9C`, `+0xA0`), the
+    /// throw and aside waits, the lob, the places given up or the weapon.
+    fn init(&mut self) {
+        self.cover = None;
+        self.at = START_AT;
+        self.speed = START_SPEED;
+        (self.state, self.then) = (State::None, State::None);
+        self.next = Some((State::Choose, State::None));
+        self.posture = 0;
+        self.away = 0.0;
+        self.look = 0.0;
+        self.search_wait = 0.0;
+        self.wait = 0.0;
+        self.asked = false;
+        self.flags = (self.flags & !flag::START_CLEARS) | flag::START_SETS;
+    }
+
+    /// `0x55E850`, the enter of [`State::Choose`]: no search is asked for, none is waited for, and the wait before he
+    /// chooses is a draw of the game's generator, 1 to 2 times [`CHOOSE_WAIT`].
+    fn enter_choose(&mut self, own: &Own, world: &mut dyn MindWorld) {
+        self.search = Search::None;
+        self.search_wait = 0.0;
+        self.at = own.pos;
+        self.wait = (world.unit() + 1.0) * CHOOSE_WAIT;
+    }
+
+    /// `0x55E8F0`, the leave of [`State::Choose`].
+    fn leave_choose(&mut self, own: &Own) {
+        self.at = own.pos;
+        self.flags &= !flag::CHOOSING;
+    }
+
+    /// `0x55EE20`, the enter of [`State::Stand`].
+    fn enter_stand(&mut self, own: &Own) {
+        self.flags &= !flag::CALLED;
+        self.at = own.pos;
+    }
+
+    /// `0x55EE50`, the leave of [`State::Stand`] and [`State::Kneel`]: he goes at the speed of a fight.
+    fn leave_stand(&mut self, own: &Own) {
+        self.at = own.pos;
+        self.speed = own.speeds.fight;
+    }
+
+    /// `0x55F120`, the enter of [`State::Behind`].
+    fn enter_behind(&mut self, own: &Own) {
+        self.at = own.pos;
+        self.flags &= !flag::BEHIND;
+    }
+
+    /// `0x55F390`, the enter of [`State::StepOut`]: the trigger stays up until he is out.
+    fn enter_step_out(&mut self, own: &Own) {
+        self.at = own.pos;
+        self.flags &= !(flag::FIRES | flag::STEP_OUT);
+    }
+
+    /// `0x55F480`, the enter of [`State::Outside`].
+    fn enter_outside(&mut self, own: &Own) {
+        self.flags &= !flag::FIRED;
+        self.at = own.pos;
+    }
+
+    /// `0x55F5C0`, the enter of [`State::StepIn`].
+    fn enter_step_in(&mut self, own: &Own) {
+        self.at = own.pos;
+        self.flags &= !(flag::FIRES | flag::STEP_IN);
+    }
+
+    /// `0x55F700`, the leave of [`State::Dive`]: the place is no more his.
+    fn leave_dive(&mut self, own: &Own) {
+        self.at = own.pos;
+        self.cover = None;
+    }
+
+    /// `0x55F7C0`, the enter of [`State::Popup`].
+    fn enter_popup(&mut self, own: &Own) {
+        self.up = Up::Down;
+        self.at = own.pos;
+    }
+
+    /// `0x55FB20`, the enter of [`State::Kneel`].
+    fn enter_kneel(&mut self, own: &Own) {
+        self.at = own.pos;
+        self.speed = own.speeds.fight;
+        self.flags &= !flag::CALLED;
+    }
+
+    /// `0x55FCB0`, the enter of [`State::Prone`]: he lies.
+    fn enter_prone(&mut self, own: &Own) {
+        self.posture = 2;
+        self.at = own.pos;
+    }
+
+    /// `0x55FCE0`, the leave of every state that has no more to do, and the enter of [`State::Lost`].
+    fn here(&mut self, own: &Own) {
+        self.at = own.pos;
+    }
+
+    /// `0x560880`, the enter of [`State::StepAside`].
+    fn enter_step_aside(&mut self) {
+        self.side = Side::Open;
+        self.asked = false;
+        self.flags = (self.flags & !flag::STEPPED) | (1 << 1);
     }
 
     /// The search he waits for: what the cover manager works on (`0x55E759`).
@@ -421,7 +637,7 @@ impl Place {
 
     /// The weapon is aimed, and he looks at his enemy: he stands at his place or moves (`0x54CE0A`..`0x54CE59`).
     pub fn aims(&self) -> bool {
-        self.set && self.away == 0.0
+        self.flags & flag::AIMS == flag::AIMS && self.away == 0.0
     }
 
     /// `0x564000`: he is there.
@@ -473,7 +689,7 @@ impl Place {
                 State::StepOut => {
                     (self.at, self.away) = (own.pos, 0.0);
                     let event = self.cover.map_or(0, |c| c.step_out);
-                    if !reloads(own) && self.act(event, own.action == event, out) && !busy(own.action) {
+                    if !reloads(own) && self.act(flag::STEP_OUT, event, own.action == event, out) && !busy(own.action) {
                         self.go(State::Outside, State::None);
                     }
                 }
@@ -481,15 +697,15 @@ impl Place {
                 State::StepIn => {
                     (self.at, self.away) = (own.pos, 0.0);
                     let event = self.cover.map_or(0, |c| c.step_in);
-                    let was_in = self.acted;
-                    if self.act(event, own.action == event || in_cover(own.stance), out) && was_in && !busy(own.action) {
+                    let was_in = self.flags & flag::STEP_IN != 0;
+                    if self.act(flag::STEP_IN, event, own.action == event || in_cover(own.stance), out) && was_in && !busy(own.action) {
                         self.go(State::Behind, State::None);
                     }
                 }
                 State::Dive => {
                     self.at = own.pos;
                     let event = self.cover.map_or(0, |c| c.step_out);
-                    if self.act(event, own.action == event, out) && !busy(own.action) {
+                    if self.act(flag::DIVE, event, own.action == event, out) && !busy(own.action) {
                         self.go_on(State::Stand);
                     }
                 }
@@ -506,61 +722,59 @@ impl Place {
             }
         }
         let Some((state, then)) = self.next.take() else { return };
-        // the leave of every state but the step aside
-        if !matches!(self.state, State::None | State::StepAside) {
-            self.at = own.pos;
-        }
+        // the leave of the state he is in (`0x561654`), the table's second word
         match self.state {
-            State::Dive => self.cover = None,
-            State::Popup => out.push(Command::Act(event::EXIT_COVER)),
+            State::None | State::StepAside => {}
+            State::Choose => self.leave_choose(own),
+            State::Stand | State::Kneel => self.leave_stand(own),
+            State::Dive => self.leave_dive(own),
+            State::Popup => {
+                self.here(own);
+                out.push(Command::Act(event::EXIT_COVER));
+            }
             State::Throw => {
+                self.here(own);
                 if let Some(t) = own.thrown {
                     out.push(Command::Throw { weapon: t.weapon, dir: self.lob.dir, speed: self.lob.speed });
                 }
                 self.lob = Lob::default();
             }
-            _ => {}
+            State::GoTo | State::Behind | State::StepOut | State::Outside | State::StepIn | State::Lost | State::Prone => self.here(own),
         }
         (self.state, self.then) = (state, then);
         (self.in_state, self.away, self.held, self.blind) = (0.0, 0.0, 0.0, 0.0);
-        (self.set, self.fires, self.acted) = (true, true, false);
+        self.flags |= flag::CHANGED;
         self.side = Side::Open;
+        // the enter of the new one (`0x5616B0`), the table's first word
         match state {
             State::None => {}
             State::GoTo => {
                 self.at = self.cover.map_or(own.pos, |c| c.at);
                 self.speed = own.speeds.fight;
             }
-            State::Behind | State::Lost => self.at = own.pos,
-            State::StepOut | State::StepIn => (self.at, self.fires) = (own.pos, false),
-            State::Outside => (self.at, self.fired) = (own.pos, false),
+            State::Behind => self.enter_behind(own),
+            State::Lost => self.here(own),
+            State::StepOut => self.enter_step_out(own),
+            State::StepIn => self.enter_step_in(own),
+            State::Outside => self.enter_outside(own),
             State::Dive => {
-                (self.at, self.fires) = (own.pos, false);
+                (self.at, self.flags) = (own.pos, self.flags & !(flag::FIRES | flag::DIVE));
                 if let Some(c) = self.cover {
                     self.give_up(c.at, DIVED_FOR);
                 }
             }
-            State::Popup => (self.at, self.up) = (own.pos, Up::Down),
-            State::Choose => {
-                self.search_wait = 0.0;
-                self.search = Search::None;
-                self.at = own.pos;
-                self.wait = (world.unit() + 1.0) * CHOOSE_WAIT;
-            }
-            State::Stand | State::Kneel => {
-                self.at = own.pos;
-                self.speed = own.speeds.fight;
-            }
-            State::Prone => {
-                self.at = own.pos;
-                self.posture = 2;
-            }
+            State::Popup => self.enter_popup(own),
+            State::Choose => self.enter_choose(own, world),
+            State::Stand => self.enter_stand(own),
+            State::Kneel => self.enter_kneel(own),
+            State::Prone => self.enter_prone(own),
             State::Throw => {
+                self.flags &= !flag::THROW;
                 self.throwing = Throwing::Begins;
                 *world.throw_wait() = world.unit() * ALL_BEGUN;
                 world.unported("his call before a grenade", 0x56_0494);
             }
-            State::StepAside => (self.asked, self.stepped) = (false, false),
+            State::StepAside => self.enter_step_aside(),
         }
     }
 
@@ -656,13 +870,16 @@ impl Place {
         past || (cover.at - own.pos).with_y(0.0).length_squared() <= near
     }
 
-    /// Posts the event of the state until it `took`; whether it has. A place without the event never does.
-    fn act(&mut self, event: u32, took: bool, out: &mut Vec<Command>) -> bool {
-        if !self.acted && event != 0 {
+    /// Posts the event of the state until it `took` (the state's own bit of the flags is then set); whether it has. A place
+    /// without the event never does.
+    fn act(&mut self, bit: u32, event: u32, took: bool, out: &mut Vec<Command>) -> bool {
+        if self.flags & bit == 0 && event != 0 {
             out.push(Command::Act(event));
-            self.acted = took;
+            if took {
+                self.flags |= bit;
+            }
         }
-        self.acted
+        self.flags & bit != 0
     }
 
     /// `0x55F150`
@@ -678,8 +895,8 @@ impl Place {
             return;
         }
         if cover.behind != 0 {
-            self.fires = false;
-            if !self.act(cover.behind, own.action == cover.behind || in_cover(own.stance), out) {
+            self.flags &= !flag::FIRES;
+            if !self.act(flag::BEHIND, cover.behind, own.action == cover.behind || in_cover(own.stance), out) {
                 return;
             }
         }
@@ -702,7 +919,7 @@ impl Place {
             return;
         }
         self.at = own.pos;
-        if self.fired {
+        if self.flags & flag::FIRED != 0 {
             if shot.over {
                 if self.grenade(own, target, shot, world) {
                     self.go(State::Throw, State::StepIn);
@@ -710,8 +927,8 @@ impl Place {
                     self.go(State::StepIn, State::None);
                 }
             }
-        } else {
-            self.fired = shot.down;
+        } else if shot.down {
+            self.flags |= flag::FIRED;
         }
     }
 
@@ -729,7 +946,7 @@ impl Place {
         let hit = own.weapon.is_some_and(|w| w.empty) || reloads(own);
         match self.up {
             Up::Down => {
-                self.fires = true;
+                self.flags |= flag::FIRES;
                 if !down {
                     out.extend(self.cover.map(|c| Command::Act(c.behind)));
                     self.held = 0.0;
@@ -738,27 +955,30 @@ impl Place {
                 }
             }
             Up::Waits => {
-                self.fires = false;
+                self.flags &= !flag::FIRES;
                 if self.held > DOWN_FOR && !hit {
                     self.up = Up::Rises;
                 }
             }
             Up::Rises => {
-                self.fires = false;
+                self.flags &= !flag::FIRES;
                 if down {
                     out.push(Command::Act(event::EXIT_COVER));
                     self.held = 0.0;
                 } else if !busy(own.action) {
-                    (self.up, self.held, self.fired) = (Up::Stands, 0.0, false);
+                    (self.up, self.held) = (Up::Stands, 0.0);
+                    self.flags &= !flag::FIRED;
                     if self.grenade(own, target, shot, world) {
                         self.go(State::Throw, State::Popup);
                     }
                 }
             }
             Up::Stands => {
-                self.fires = true;
-                let over = self.fired && shot.over;
-                self.fired |= shot.down;
+                self.flags |= flag::FIRES;
+                let over = self.flags & flag::FIRED != 0 && shot.over;
+                if shot.down {
+                    self.flags |= flag::FIRED;
+                }
                 if over || hit {
                     self.up = Up::Down;
                 }
@@ -798,7 +1018,7 @@ impl Place {
         }
         if self.throwing == Throwing::Grabs {
             out.push(Command::Look(self.lob.dir));
-            if !self.acted {
+            if self.flags & flag::THROW == 0 {
                 // `0x56AD60` until it takes, then `0x56AE00`: the trigger of the grenade goes down and up again
                 if thrown.held {
                     out.push(Command::Throw { weapon: thrown.weapon, dir: self.lob.dir, speed: self.lob.speed });
@@ -810,7 +1030,7 @@ impl Place {
                 if own.action != event::AI_GRAB_GRENADE {
                     return;
                 }
-                self.acted = true;
+                self.flags |= flag::THROW;
             }
             (self.throwing, self.held) = (Throwing::Has, 0.0);
         }
@@ -917,11 +1137,11 @@ impl Place {
             return;
         }
         self.at = own.pos;
-        if !self.stepped {
+        if self.flags & flag::STEPPED == 0 {
             let step = if self.side == Side::Left { event::SIDESTEP_LEFT } else { event::SIDESTEP_RIGHT };
             out.push(Command::Act(step));
             if own.action == step || in_cover(own.stance) {
-                self.stepped = true;
+                self.flags |= flag::STEPPED;
                 self.aside = world.unit() * ASIDE_MORE + ASIDE_LEAST;
                 self.held = 0.0;
                 return;
@@ -930,5 +1150,258 @@ impl Place {
         if !busy(own.action) && self.held >= ASIDE_FOR {
             self.go_on(State::Prone);
         }
+    }
+}
+
+/// Each function of the record against the exe's own bytes (`tests/fn_vectors/<va>.yaml`, run by `mercs2_probe fn-vectors`
+/// on the PC v1.0 image into `<va>.vec`). The rows of the block that `Place` holds are [`ROWS`], the table of the module
+/// doc as code; every other word of the block must come out as it went in, but for the words in `missing`, which the exe
+/// writes and the port holds no field for (and what it writes there).
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use crate::fn_vectors_support::{load, returned, word};
+    use crate::mind::tests::{field, own, Field};
+
+    /// The offset of the block, and the bits of its word the port holds.
+    const ROWS: [(usize, u32); 12] = [
+        (0x00, !0),
+        (0x04, !0),
+        (0x08, !0),
+        (0x0C, !0),
+        (0x5C, 1),
+        (0x90, !0),
+        (0x98, !0),
+        (0xAC, !0),
+        (0xB0, !0),
+        (0xB8, !0),
+        (0xBC, !0),
+        (0x124, !0),
+    ];
+
+    /// Which field holds the dword at `+0xA4`, which three states share.
+    #[derive(Clone, Copy, PartialEq)]
+    enum A4 {
+        Nobody,
+        Up,
+        Side,
+    }
+
+    fn bits(b: &[u8], off: usize) -> f32 {
+        f32::from_bits(word(b, off))
+    }
+
+    /// The port's value for the row at `off`; `+0xA4` is whether it is not 0, `+0x124` has bit 4 from the search.
+    fn project(p: &Place, off: usize, a4: A4) -> u32 {
+        match off {
+            0x00 => p.at.x.to_bits(),
+            0x04 => p.at.y.to_bits(),
+            0x08 => p.at.z.to_bits(),
+            0x0C => p.speed.to_bits(),
+            0x5C => u32::from(p.cover.is_some()),
+            0x90 => p.posture,
+            0x98 => p.away.to_bits(),
+            0xA4 => u32::from(match a4 {
+                A4::Up => p.up != Up::Down,
+                A4::Side => p.side != Side::Open,
+                A4::Nobody => unreachable!("no owner of +0xA4"),
+            }),
+            0xAC => p.look.to_bits(),
+            0xB0 => p.search_wait.to_bits(),
+            0xB8 => p.wait.to_bits(),
+            0xBC => u32::from(p.asked),
+            0x124 => p.flags | (u32::from(p.search != Search::None) << 4),
+            _ => unreachable!("no row at {off:#x}"),
+        }
+    }
+
+    /// The exe's word for the row at `off`, in the same terms as [`project`].
+    fn exe(b: &[u8], off: usize) -> u32 {
+        match off {
+            0x5C => word(b, off) & 1,
+            0xA4 => u32::from(word(b, off) != 0),
+            0xBC => u32::from(word(b, off) != 0),
+            _ => word(b, off),
+        }
+    }
+
+    /// A place as the exe's block says it is (what the rows hold; the rest is how `Place::default` leaves it).
+    fn place_of(b: &[u8], a4: A4) -> Place {
+        let cover = Cover {
+            at: Vec3::ZERO,
+            out_at: Vec3::ZERO,
+            object: 0,
+            step_in: 0,
+            behind: 0,
+            step_out: 0,
+            faces: None,
+            way: Way::None,
+        };
+        let mut p = Place {
+            at: Vec3::new(bits(b, 0x00), bits(b, 0x04), bits(b, 0x08)),
+            speed: bits(b, 0x0C),
+            cover: (b[0x5C] & 1 != 0).then_some(cover),
+            posture: word(b, 0x90),
+            away: bits(b, 0x98),
+            look: bits(b, 0xAC),
+            search_wait: bits(b, 0xB0),
+            wait: bits(b, 0xB8),
+            asked: word(b, 0xBC) != 0,
+            flags: word(b, 0x124) & !(1 << 4),
+            search: if word(b, 0x124) & (1 << 4) != 0 { Search::Done(None) } else { Search::None },
+            ..Place::default()
+        };
+        let set = word(b, 0xA4) != 0;
+        match a4 {
+            A4::Up => p.up = if set { Up::Waits } else { Up::Down },
+            A4::Side => p.side = if set { Side::Left } else { Side::Open },
+            A4::Nobody => {}
+        }
+        p
+    }
+
+    /// The agent as `src` says (`+0x280..` his position, `+0x9A8` the speed of a fight).
+    fn own_of(src: Option<&Vec<u8>>) -> Own {
+        let mut o = own();
+        if let Some(s) = src {
+            o.pos = Vec3::new(bits(s, 640), bits(s, 644), bits(s, 648));
+            if s.len() > 2472 {
+                o.speeds.fight = bits(s, 2472);
+            }
+        }
+        o
+    }
+
+    /// Run `act` on every case of the vectors in `text` and compare it with what the exe left in the block.
+    fn check(va: &str, text: &str, cases: usize, a4: A4, missing: &[(usize, u32)], lcg: bool, act: impl Fn(&mut Place, &Own, &mut Field)) {
+        let v = load(text, &format!("0x{va}"));
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (cases, 0), "{va}: cases");
+        for c in ok {
+            let (before, after) = (&c.inputs[0], &c.outputs[0]);
+            let own = own_of(c.inputs.get(1));
+            let mut place = place_of(before, a4);
+            let mut f = field();
+            if lcg {
+                f.lcg = Some(mercs2_core::random::Lcg::new(c.input_u32(2)));
+            }
+            act(&mut place, &own, &mut f);
+            for (off, mask) in ROWS {
+                assert_eq!(project(&place, off, a4), exe(after, off), "{va} case {}: +{off:#x}", c.index);
+                assert_eq!((word(before, off) ^ word(after, off)) & !mask, 0, "{va} case {}: +{off:#x} outside the port's bits", c.index);
+            }
+            if a4 != A4::Nobody {
+                assert_eq!(project(&place, 0xA4, a4), exe(after, 0xA4), "{va} case {}: +0xa4", c.index);
+            }
+            if lcg {
+                let state = f.lcg.expect("the generator is kept").state;
+                assert_eq!(state, word(&c.outputs[1], 0), "{va} case {}: generator", c.index);
+            }
+            for off in (0..0x130).step_by(4) {
+                if ROWS.iter().any(|r| r.0 == off) || (off == 0xA4 && a4 != A4::Nobody) {
+                    continue;
+                }
+                match missing.iter().find(|m| m.0 == off) {
+                    Some(&(_, value)) => assert_eq!(word(after, off), value, "{va} case {}: +{off:#x} is written as the exe does", c.index),
+                    None => assert_eq!(word(before, off), word(after, off), "{va} case {}: +{off:#x} is not in the port and changed", c.index),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fn_0055de60_init() {
+        // The words the exe writes that the port holds as state, not as a row: the cleared state (enter, leave, run at
+        // `+0x68..+0x70`; `0x55DE60` leaves the id at `+0x74` as it was, and the check below that every other word is
+        // unchanged proves it), `then` and `next`. +0x60, +0x64, +0xA8 and +0xE0 are written 0: the port holds no field for
+        // them (handover: missing state).
+        let none = State::None.row();
+        let choose = State::Choose.row();
+        let missing = [
+            (0x60, 0),
+            (0x64, 0),
+            (0xA8, 0),
+            (0xE0, 0),
+            (0x68, none[0]),
+            (0x6C, none[1]),
+            (0x70, none[2]),
+            (0x78, State::None.id()),
+            (0x7C, choose[0]),
+            (0x80, choose[1]),
+            (0x84, choose[2]),
+            (0x88, choose[3]),
+            (0x8C, State::None.id()),
+        ];
+        check("0055de60", include_str!("../tests/fn_vectors/0055de60.vec"), 302, A4::Nobody, &missing, false, |p, _, _| p.init());
+    }
+
+    #[test]
+    fn fn_0055e850_enter_choose() {
+        check("0055e850", include_str!("../tests/fn_vectors/0055e850.vec"), 359, A4::Nobody, &[], true, |p, o, f| p.enter_choose(o, f));
+    }
+
+    #[test]
+    fn fn_0055e8f0_leave_choose() {
+        check("0055e8f0", include_str!("../tests/fn_vectors/0055e8f0.vec"), 358, A4::Nobody, &[], false, |p, o, _| p.leave_choose(o));
+    }
+
+    #[test]
+    fn fn_0055ee20_enter_stand() {
+        check("0055ee20", include_str!("../tests/fn_vectors/0055ee20.vec"), 358, A4::Nobody, &[], false, |p, o, _| p.enter_stand(o));
+    }
+
+    #[test]
+    fn fn_0055ee50_leave_stand() {
+        check("0055ee50", include_str!("../tests/fn_vectors/0055ee50.vec"), 372, A4::Nobody, &[], false, |p, o, _| p.leave_stand(o));
+    }
+
+    #[test]
+    fn fn_0055f120_enter_behind() {
+        check("0055f120", include_str!("../tests/fn_vectors/0055f120.vec"), 358, A4::Nobody, &[], false, |p, o, _| p.enter_behind(o));
+    }
+
+    #[test]
+    fn fn_0055f390_enter_step_out() {
+        check("0055f390", include_str!("../tests/fn_vectors/0055f390.vec"), 358, A4::Nobody, &[], false, |p, o, _| p.enter_step_out(o));
+    }
+
+    #[test]
+    fn fn_0055f480_enter_outside() {
+        check("0055f480", include_str!("../tests/fn_vectors/0055f480.vec"), 358, A4::Nobody, &[], false, |p, o, _| p.enter_outside(o));
+    }
+
+    #[test]
+    fn fn_0055f5c0_enter_step_in() {
+        check("0055f5c0", include_str!("../tests/fn_vectors/0055f5c0.vec"), 358, A4::Nobody, &[], false, |p, o, _| p.enter_step_in(o));
+    }
+
+    #[test]
+    fn fn_0055f700_leave_dive() {
+        check("0055f700", include_str!("../tests/fn_vectors/0055f700.vec"), 358, A4::Nobody, &[], false, |p, o, _| p.leave_dive(o));
+    }
+
+    #[test]
+    fn fn_0055f7c0_enter_popup() {
+        check("0055f7c0", include_str!("../tests/fn_vectors/0055f7c0.vec"), 358, A4::Up, &[], false, |p, o, _| p.enter_popup(o));
+    }
+
+    #[test]
+    fn fn_0055fb20_enter_kneel() {
+        check("0055fb20", include_str!("../tests/fn_vectors/0055fb20.vec"), 372, A4::Nobody, &[], false, |p, o, _| p.enter_kneel(o));
+    }
+
+    #[test]
+    fn fn_0055fcb0_enter_prone() {
+        check("0055fcb0", include_str!("../tests/fn_vectors/0055fcb0.vec"), 358, A4::Nobody, &[], false, |p, o, _| p.enter_prone(o));
+    }
+
+    #[test]
+    fn fn_0055fce0_leave_here() {
+        check("0055fce0", include_str!("../tests/fn_vectors/0055fce0.vec"), 358, A4::Nobody, &[], false, |p, o, _| p.here(o));
+    }
+
+    #[test]
+    fn fn_00560880_enter_step_aside() {
+        check("00560880", include_str!("../tests/fn_vectors/00560880.vec"), 304, A4::Side, &[], false, |p, _, _| p.enter_step_aside());
     }
 }
