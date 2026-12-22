@@ -1,0 +1,66 @@
+# GetLabeledFrame of a sprite definition with number translation, 0x7C0C20 (reached from GotoFrame2 through the
+# definition's vtable +0x30, 0x7BF230). eax = the label text; three stack arguments: the label table, the frame
+# out, translate (1 here, as GotoFrame2 passes it). Plain ret (the caller cleans 0xC bytes).
+# A text that is not a number goes to the label table: the string constructor 0x777CA0 and the table lookup
+# 0x7C3B40 are stubs, and the lookup answers "not found"; the recorded calls say that the label path was taken.
+# strtod is the C runtime's, run from the dump. FPU: main thread.
+function: 0x007c0c20
+name: GetLabeledFrame with number translation
+convention: cdecl
+fpu_cw: 0x027F
+max_steps: 20000
+imports: [auto, InterlockedIncrement, InterlockedDecrement]
+libraries: [msvcr80.dll]
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+stubs:
+  - {name: find_label, convention: stdcall, args: [{name: out}], returns: 0, at: 0x007c3b40}
+  # The heap object [0x00CFB25C] the string constructor 0x777CA0 allocates from: +4 alloc, +8 free.
+  - {name: heap_alloc, convention: thiscall, args: [{name: this}, {name: size}], returns: 0x019F0300}
+  - {name: heap_free, convention: thiscall, args: [{name: this}, {name: block}], returns: 0}
+args:
+  - {name: table, kind: int, default: 0x019F0200}
+  - {name: out, kind: int, default: 0x019F0100}
+  - {name: translate, kind: int, default: 1}
+  - {name: eax_len, kind: int, reg: eax, default: 0x019F0000}
+  - {name: text, kind: global, address: 0x019F0000, size: 32}
+  - {name: frame, kind: global, address: 0x019F0100, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x55555555}]}
+  - {name: labels, kind: global, address: 0x019F0200, size: 4}
+  - {name: string_object, kind: global, address: 0x019F0300, size: 64}
+  - {name: heap_pointer, kind: global, address: 0x00CFB25C, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x019F0400}]}
+  - {name: heap_object, kind: global, address: 0x019F0400, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x019F0410}]}
+  - {name: heap_vt, kind: global, address: 0x019F0410, size: 16, fields: [{name: a, offset: 4, kind: stub, to: heap_alloc}, {name: f, offset: 8, kind: stub, to: heap_free}]}
+  # The C runtime's locale record strtod reads, at its place in the capture.
+  - {name: locale, kind: dump, address: 0x05891000, size: 0x1000}
+capture: [eax, calls, "mem:0x019F0100:4"]
+cases:
+  - {text: "0000000000000000000000000000000000000000000000000000000000000000"}
+  - {text: "3100000000000000000000000000000000000000000000000000000000000000"}
+  - {text: "3300000000000000000000000000000000000000000000000000000000000000"}
+  - {text: "3130000000000000000000000000000000000000000000000000000000000000"}
+  - {text: "3030370000000000000000000000000000000000000000000000000000000000"}
+  - {text: "2037000000000000000000000000000000000000000000000000000000000000"}
+  - {text: "3720000000000000000000000000000000000000000000000000000000000000"}
+  - {text: "0939000000000000000000000000000000000000000000000000000000000000"}
+  - {text: "2b34000000000000000000000000000000000000000000000000000000000000"}
+  - {text: "2d32000000000000000000000000000000000000000000000000000000000000"}
+  - {text: "2d30000000000000000000000000000000000000000000000000000000000000"}
+  - {text: "3000000000000000000000000000000000000000000000000000000000000000"}
+  - {text: "2d00000000000000000000000000000000000000000000000000000000000000"}
+  - {text: "2b00000000000000000000000000000000000000000000000000000000000000"}
+  - {text: "3132610000000000000000000000000000000000000000000000000000000000"}
+  - {text: "6131000000000000000000000000000000000000000000000000000000000000"}
+  - {text: "312e350000000000000000000000000000000000000000000000000000000000"}
+  - {text: "3165330000000000000000000000000000000000000000000000000000000000"}
+  - {text: "2020000000000000000000000000000000000000000000000000000000000000"}
+  - {text: "352b000000000000000000000000000000000000000000000000000000000000"}
+  - {text: "2b20350000000000000000000000000000000000000000000000000000000000"}
+  - {text: "2b2b310000000000000000000000000000000000000000000000000000000000"}
+  - {text: "202b380000000000000000000000000000000000000000000000000000000000"}
+  - {text: "696e74726f000000000000000000000000000000000000000000000000000000"}
+  - {text: "5f6f757400000000000000000000000000000000000000000000000000000000"}
+  - {text: "3939393939393939393939000000000000000000000000000000000000000000"}
+  - {text: "3231343734383336343800000000000000000000000000000000000000000000"}
+  - {text: "6e616e0000000000000000000000000000000000000000000000000000000000"}
+  - {text: "696e660000000000000000000000000000000000000000000000000000000000"}
+  - {text: "3078313000000000000000000000000000000000000000000000000000000000"}
+  - {text: "3520000000000000000000000000000000000000000000000000000000000000"}
