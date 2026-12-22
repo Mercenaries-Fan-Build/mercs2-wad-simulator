@@ -1,0 +1,65 @@
+# FUN_0085F135 (pc-v10, 0x85F135..0x85F19C): the body of `luaL_error` (lauxlib.c); its entry 0x85F130 is `jmp 0x4A35BD`, which loads
+# ECX from [0x0245D69C] (the dump holds 1: the level) and jumps here.
+#   luaL_where(L, 1); va_start(argp, fmt); lua_pushvfstring(L, fmt, argp); va_end(argp); lua_concat(L, 2); return lua_error(L);
+# Convention (PROVEN, disassembly): ESI = L, ECX = the level (1, from the splice), the stack holds the return address then `fmt`
+# (`mov eax,[esp+4]`) and the variadic arguments from `[esp+8]` (`lea edx,[esp+8]` is `argp`), `ret` pops 0, EAX = 0 at the `ret`.
+# The callees are recording stubs: luaL_where 0x85F0A0 (EAX = L, ECX = level), luaO_pushvfstring 0x869C50 (EAX = fmt, ECX = L, stack
+# = argp; 16 bytes behind argp are recorded), luaV_concat 0x866430 (stack: L, 2, (top - base) / 8 - 1), luaG_errormsg 0x85EEA0
+# (EAX = L; the real one never returns) and the collector step 0x86B260 (not reached: g+0x44 < g+0x40).
+function: 0x0085f135
+name: fn_0085f135
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: where
+    convention: cdecl
+    args: [{name: L, reg: eax}, {name: level, reg: ecx}]
+    returns: 0
+    at: 0x0085f0a0
+  - name: pushvfstring
+    convention: cdecl
+    args: [{name: fmt, reg: eax, bytes: 32}, {name: L, reg: ecx}, {name: argp, bytes: 16}]
+    returns: 0
+    at: 0x00869c50
+  - name: concat
+    convention: cdecl
+    args: [{name: L}, {name: total}, {name: last}]
+    returns: 0
+    at: 0x00866430
+  - name: errormsg
+    convention: cdecl
+    args: [{name: L, reg: eax}]
+    returns: 0
+    at: 0x0085eea0
+  - name: step
+    convention: cdecl
+    args: [{name: L}]
+    returns: 0
+    at: 0x0086b260
+args:
+  - name: L
+    kind: in
+    reg: esi
+    size: 0x80
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x18}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: g, offset: 16, kind: ptr, to: g}
+  - {name: level, kind: int, reg: ecx, edges: none, default: 1}
+  - name: fmt
+    kind: in
+    size: 0x20
+    fields:
+      - {name: w0, offset: 0, kind: int, default: 0x64253d6e, edges: none}
+      - {name: w1, offset: 4, kind: int, default: 0x253d6d20, edges: none}
+      - {name: w2, offset: 8, kind: int, default: 0x64, edges: none}
+  - {name: a1, kind: int, edges: none, default: 5}
+  - {name: a2, kind: int, edges: none, default: 7}
+  - {name: g, kind: heap, size: 0x80, fields: [{name: threshold, offset: 0x40, kind: int, default: 0x7fffffff, edges: none}, {name: total, offset: 0x44, kind: int, default: 0, edges: none}]}
+  - {name: stk, kind: heap, size: 0x80}
+capture: [eax, calls]
+cases:
+  - {}
+  - {fmt: {w1: 0, w2: 0}, a1: -3}
+  - {fmt: {w1: 0, w2: 0}, a1: 9999999}
+  - {fmt: {w0: 0x69616c70, w1: 0x6e, w2: 0}}
