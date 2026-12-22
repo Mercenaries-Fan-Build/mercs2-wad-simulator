@@ -1,0 +1,31 @@
+# Written by hand: fn-spec cannot draft it (FUN_009f0ee0 calls through the object's vtable; the spec puts the interleaved
+# class's real vtable 0x00B6A9A0 in the image's read-only data, so the exe's own slot 7 = 0x9F0F80 runs).
+# Reads: ecx = the interleaved object: [+0x00] vtable, [+0x0C] duration f32, [+0x10] numTT, [+0x14] numFT, [+0x24] the
+# transforms address, [+0x28] their count, [+0x2C] the floats address, [+0x30] their count; stack s0 = time f32, s1 = out
+# pointer, s2 = an argument the function never reads (ret 0xC).
+# Writes out: [+0x00] = the object's address (pool-dependent, taken from the row), [+0x04] = 0x40; when numTT > 0 (signed):
+# [+0x0C] = numTT * frame * 0x30 + [+0x24], [+0x10] = numTT * 0x60; when numFT > 0: at the next free slot (+0x18 after a
+# transforms part, else +0x0C): [+0] = at & ~15 where at = [+0x2C] + numFT * frame * 4, [+4] = ((at & 15) + 15 + numFT * 8) & ~15,
+# byte [+8] = at & 15. The rest of out stays 0xCD. frame comes from FUN_009f0ee0 over the frame count of 0x9F0F80 (a zero
+# divisor in it faults: rows with both track counts 0).
+# Branches: numTT > 0 / not, numFT > 0 / not: explicit cases 1-4.
+function: 0x009f11b0
+name: fn_009f11b0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x40, fields: [{name: vt, offset: 0, kind: int, default: 0x00b6a9a0, min: 0x00b6a9a0, max: 0x00b6a9a0, edges: none}, {name: dur, offset: 12, kind: f32, default: 2.0, min: 0.5, max: 4}, {name: ntt, offset: 16, kind: int, default: 2, min: -2, max: 6, edges: bounded}, {name: nft, offset: 20, kind: int, default: 3, min: -2, max: 6, edges: bounded}, {name: tp, offset: 36, kind: int, default: 0x10001234}, {name: tc, offset: 40, kind: int, default: 12, min: 0, max: 40, edges: bounded}, {name: fp, offset: 44, kind: int, default: 0x20005678}, {name: fc, offset: 48, kind: int, default: 12, min: 0, max: 40, edges: bounded}]}
+  - {name: time, kind: f32, min: -1, max: 5, default: 1.0}
+  - {name: out, kind: out, size: 0x40}
+  - {name: unused, kind: int, min: 0, max: 0, default: 0, edges: none}
+capture: ["out:out"]
+cases:
+  - {}
+  - {ecx: {nft: 0}}
+  - {ecx: {ntt: 0}}
+  - {ecx: {ntt: 0, nft: 0}}
+  - {ecx: {ntt: -1, nft: -1}}
+  - {ecx: {ntt: 1, nft: 1, tc: 6, fc: 6, fp: 0x20005679}, time: 3.0}
+  - {time: nan}
+  - {time: 100.0}
+generate: {seed: 21, count: 120, edges: true}
