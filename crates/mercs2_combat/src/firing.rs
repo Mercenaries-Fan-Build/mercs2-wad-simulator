@@ -119,6 +119,7 @@ fn cone_matrix(tilt: f32, theta: f32) -> Mat {
 /// `FUN_00466010(x, y)`: the CRT wrapper of `pow`. Both floats widen to double (`cvtss2sd` at `0x466016` and
 /// `0x46601A`), the double `pow` runs through the import thunk at `0x466020` (`call 0x00A74BA0`), and the result
 /// narrows back to float (`cvtsd2ss` at `0x466023`).
+#[doc(hidden)]
 pub fn crt_pow(x: f32, y: f32) -> f32 {
     ((x as f64).powf(y as f64)) as f32
 }
