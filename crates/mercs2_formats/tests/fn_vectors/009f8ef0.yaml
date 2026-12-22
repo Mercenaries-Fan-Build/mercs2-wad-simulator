@@ -1,0 +1,29 @@
+# FUN_009f8ef0 (cdecl, plain ret; after `push ebx; push ebp; push esi; push edi`): s0 = the cursor cell's address (edi), s1 = &count (ecx),
+# s2 = &degree (ebp), s3 = t (low byte), s4 = scale (float, fld [esp+0x24]), s5 = the output floats. Returns the span (eax) of FUN_009f8de0.
+# Reads: at *cursor a u16 count `a`, a byte `n`, then a + n + 1 knot bytes; writes *cursor (= base + a + n + 2), *s1 = a, *s2 = n, 2n floats
+# `knot[base - n + k + span + 1] * scale` (fild; fmul st1; fstp). The cursor is the address of the start of `data` (16-aligned, checked by
+# the test). Calls FUN_009f8de0 (the exe's own runs). The data: count <= 12, degree <= 3, 24 random knot bytes (some rows loop in the
+# exe's bisection and end `limit`: the test pins them as None); the explicit rows give sorted knots.
+# Branches: 2n <= 0 skips the loop (degree 0: case 0); else the loop (cases 1..).
+function: 0x009f8ef0
+name: fn_009f8ef0_spline_read_knots
+convention: cdecl
+fpu_cw: 0x027F
+max_steps: 5000
+args:
+  - {name: cur, kind: inout, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: data, at: 0}]}
+  - {name: count, kind: out, size: 4}
+  - {name: degree, kind: out, size: 4}
+  - {name: t, kind: int, min: 0, max: 255, default: 100, edges: bounded}
+  - {name: scale, kind: f32, min: 0.0, max: 2.0, default: 1.0}
+  - {name: outf, kind: out, size: 0x40}
+  - {name: data, kind: heap, size: 0x40, fields: [{name: lo, offset: 0, kind: u8, min: 0, max: 12, default: 8}, {name: hi, offset: 1, kind: u8, min: 0, max: 0}, {name: deg, offset: 2, kind: u8, min: 0, max: 3, default: 2}, {name: k0, offset: 3, kind: u8}, {name: k1, offset: 4, kind: u8}, {name: k2, offset: 5, kind: u8}, {name: k3, offset: 6, kind: u8}, {name: k4, offset: 7, kind: u8}, {name: k5, offset: 8, kind: u8}, {name: k6, offset: 9, kind: u8}, {name: k7, offset: 10, kind: u8}, {name: k8, offset: 11, kind: u8}, {name: k9, offset: 12, kind: u8}, {name: k10, offset: 13, kind: u8}, {name: k11, offset: 14, kind: u8}, {name: k12, offset: 15, kind: u8}, {name: k13, offset: 16, kind: u8}, {name: k14, offset: 17, kind: u8}, {name: k15, offset: 18, kind: u8}, {name: k16, offset: 19, kind: u8}, {name: k17, offset: 20, kind: u8}, {name: k18, offset: 21, kind: u8}, {name: k19, offset: 22, kind: u8}, {name: k20, offset: 23, kind: u8}, {name: k21, offset: 24, kind: u8}, {name: k22, offset: 25, kind: u8}, {name: k23, offset: 26, kind: u8}]}
+capture: [eax, "out:cur", "out:count", "out:degree", "out:outf"]
+cases:
+  - {data: {lo: 4, deg: 0}, t: 5}
+  - {data: {lo: 8, deg: 2, k0: 0, k1: 10, k2: 20, k3: 30, k4: 40, k5: 50, k6: 60, k7: 70, k8: 80, k9: 90, k10: 100, k11: 110}, t: 55, scale: 0.5}
+  - {data: {lo: 8, deg: 2, k0: 0, k1: 10, k2: 20, k3: 30, k4: 40, k5: 50, k6: 60, k7: 70, k8: 80, k9: 90, k10: 100, k11: 110}, t: 0, scale: 1.0}
+  - {data: {lo: 8, deg: 2, k0: 0, k1: 10, k2: 20, k3: 30, k4: 40, k5: 50, k6: 60, k7: 70, k8: 80, k9: 90, k10: 100, k11: 110}, t: 255, scale: 1.5}
+  - {data: {lo: 8, deg: 3, k0: 0, k1: 10, k2: 20, k3: 30, k4: 40, k5: 50, k6: 60, k7: 70, k8: 80, k9: 90, k10: 100, k11: 110, k12: 120}, t: 33, scale: 0.25}
+  - {data: {lo: 8, deg: 1, k0: 0, k1: 10, k2: 20, k3: 30, k4: 40, k5: 50, k6: 60, k7: 70, k8: 80, k9: 90, k10: 100, k11: 110}, t: 95, scale: 2.0}
+generate: {seed: 22, count: 120, edges: true}
