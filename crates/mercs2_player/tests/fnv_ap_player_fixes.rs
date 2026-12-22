@@ -94,6 +94,7 @@ fn fn_006a1ec0_map_mode_existence_and_centre() {
         p.pda_map.exists = word_at(before, 0x1A8) != 0;
         p.pda_map.active = p.pda_map.exists;
         let was = p.pda_map.exists;
+        let state_before = p.pda_map;
         if on != 0 {
             // A NULL centre is a fresh object's zero centre (`0x011766F0`..: the exe never stores one).
             let f = |i: usize| if centre_in.is_empty() { 0.0 } else { f32::from_bits(word_at(centre_in, 4 * i)) };
@@ -126,14 +127,17 @@ fn fn_006a1ec0_map_mode_existence_and_centre() {
             (true, false) => {
                 freed += 1;
                 assert_eq!(seq, vec![PRE_FREE, FREE_OBJ], "the teardown calls, case {}", c.index);
+                assert_eq!(p.pda_map, mercs2_player::object::PdaMapMode::default(), "the freed object takes its payload with it, case {}", c.index);
             }
             (true, true) => {
                 ignored += 1;
                 assert!(seq.is_empty(), "an engage with the object present writes nothing, case {}", c.index);
+                assert_eq!(p.pda_map, state_before, "the port keeps the first view too, case {}", c.index);
             }
             (false, false) => {
                 idle += 1;
                 assert!(seq.is_empty(), "a teardown with no object does nothing, case {}", c.index);
+                assert_eq!(p.pda_map, state_before, "case {}", c.index);
             }
         }
     }
