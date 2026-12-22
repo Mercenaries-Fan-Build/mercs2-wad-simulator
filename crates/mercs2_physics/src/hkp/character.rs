@@ -209,6 +209,12 @@ impl CharacterController {
         let extra = st(ld(self.keep_contact_tolerance) + ld(self.keep_distance));
         world.set_phantom_position(self.shape_phantom, position, extra, l);
     }
+
+    /// `0x94DBD0(velocity)` (`thiscall`, `ret 4`), the proxy's velocity setter: the four lanes of the vector at the
+    /// argument, each loaded and stored as one float (`fld dword` / `fstp dword`), go to the proxy's `+0x10`..`+0x1C`.
+    pub fn set_velocity(&mut self, velocity: Vec4) {
+        self.velocity = std::array::from_fn(|k| st(ld(velocity[k])));
+    }
 }
 
 /// `hkpCharacterContext` (vtable `0xB5AF58`, 0x28 bytes) as `FUN_0094D2E0(stateManager, 2)` builds it.
@@ -971,6 +977,36 @@ pub(crate) fn add_max_slope_plane(up: &Vec4, max_slope_cosine: f32, constraints:
     true
 }
 
+/// `0x94DF40(maxSlopeCosine, constraints)` with `eax` = the constraint's index and `edi` = the up vector (`cdecl`, the
+/// caller pops): Havok's own addMaxSlopePlane, the x87 twin of [`add_max_slope_plane`] without its `add` flag. Whether the
+/// surface is steeper than the character climbs (`up_dot` between `EXTRA_PENETRATION` and `maxSlopeCosine`, both strictly
+/// and ordered, the dot `(p1 u1 + u0 p0) + p2 u2` at 53 bits stored as one float, `0x94DF64`); then a copy of the constraint
+/// goes in at the end of the vector (`0x42C800`; the vector grows through `0x88CF20` on a full one), its plane stood upright
+/// as `plane + (-up_dot) up` per lane (stored as floats, `0x94DFE1`..`0x94DFFF`), its length2 `(x² + y²) + z²` at 53 bits
+/// stored as one float (`0x94E01C`), the scale `1 / F(sqrt(length2))` (`_CIsqrt` `0x9EE730`, the root stored as a float,
+/// then the quotient stored) or 0 when length2 equals 0 (`fucom`, `0x94E028`; a NaN length2 takes the root), and the four
+/// lanes times the scale, stored as floats. Answers whether the copy was made.
+pub fn add_max_slope_plane_x87(up: &Vec4, max_slope_cosine: f32, constraints: &mut Vec<SurfaceConstraint>, index: usize) -> bool {
+    let p = constraints[index].plane;
+    let up_dot = st(fadd(fadd(fmul(ld(p[1]), ld(up[1])), fmul(ld(up[0]), ld(p[0]))), fmul(ld(p[2]), ld(up[2]))));
+    if !(EXTRA_PENETRATION < up_dot && up_dot < max_slope_cosine) {
+        return false;
+    }
+    let mut s = constraints[index];
+    let down = -up_dot;
+    for (lane, u) in s.plane.iter_mut().zip(up.iter()) {
+        *lane = st(fadd(fmul(ld(down), ld(*u)), ld(*lane)));
+    }
+    let [x, y, z, _] = s.plane;
+    let length2 = st(fadd(fadd(fmul(ld(x), ld(x)), fmul(ld(y), ld(y))), fmul(ld(z), ld(z))));
+    let scale = if length2 == 0.0 { 0.0 } else { st(fdiv(1.0, ld(st(fsqrt(length2))))) };
+    for lane in s.plane.iter_mut() {
+        *lane = st(fmul(ld(*lane), ld(scale)));
+    }
+    constraints.push(s);
+    true
+}
+
 fn dot3(a: &Vec4, b: &Vec4) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
@@ -1572,5 +1608,145 @@ mod fn_vectors_p2_physics_3 {
         assert_eq!(word(&c.outputs[1], 0), IN_AIR_GAIN.to_bits(), "effective +8: the value 0x426078 passes to 0x94D760");
         assert_eq!(u16::from_le_bytes([s[6], s[7]]), 1, "+6");
         assert_ne!(word(s, 8), IN_AIR_GAIN.to_bits(), "the constructor's own +8 is the 0.05 the caller overwrites");
+    }
+}
+
+/// The tests of the functions the infill lane `i1_physics_character` added to this file.
+#[cfg(test)]
+mod fn_vectors_i1_physics_character {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// The signalling-NaN allowance (BRIEF_LANE.md, "Signalling NaNs"): the harness's emulator keeps a signalling NaN's bits
+    /// through a load and the processor quiets it, and the port follows the processor. On a row with a signalling NaN among
+    /// its float inputs only, a NaN word gets its top fraction bit set on both sides before the comparison.
+    fn snan_rule(bits: u32, loosen: bool) -> u32 {
+        if loosen && bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 {
+            bits | 0x0040_0000
+        } else {
+            bits
+        }
+    }
+
+    fn has_snan(b: &[u8]) -> bool {
+        (0..b.len() / 4).map(|i| word(b, 4 * i)).any(|w| w & 0x7F80_0000 == 0x7F80_0000 && w & 0x007F_FFFF != 0 && w & 0x0040_0000 == 0)
+    }
+
+    /// A proxy over a fresh phantom; `set_velocity` reads and writes nothing else.
+    fn controller() -> CharacterController {
+        let filter = crate::hkp::narrowphase::GroupFilter { layer_table: crate::hkp::narrowphase::OPENING_LEVEL_LAYER_TABLE };
+        let mut w = HavokWorld::new(
+            crate::hkp::world::World::default(),
+            crate::hkp::input::CollisionInput::opening_level(),
+            crate::hkp::input::QualityInputs::opening_level(),
+            filter,
+            crate::hkp::broadphase::Broadphase::opening_level(),
+        );
+        let identity: Transform = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let shape = Convex::Capsule(capsule([0.0; 4], [0.0, 1.0, 0.0, 0.0], 0.5));
+        let phantom = w.create_phantom(CachingShapePhantom::new(RootShape::Convex(shape), &identity, 0));
+        let cinfo = CharacterProxyCinfo {
+            position: [0.0; 4],
+            velocity: [0.0; 4],
+            dynamic_friction: 0.0,
+            static_friction: 0.0,
+            keep_contact_tolerance: 0.0,
+            up: [0.0, 1.0, 0.0, 0.0],
+            extra_up_static_friction: 0.0,
+            extra_down_static_friction: 0.0,
+            shape_phantom: phantom,
+            keep_distance: 0.0,
+            contact_angle_sensitivity: 0.0,
+            user_planes: 0,
+            max_character_speed_for_solver: 0.0,
+            character_strength: 0.0,
+            character_mass: 0.0,
+            max_slope: 0.0,
+            penetration_recovery_speed: 0.0,
+            max_cast_iterations: 0,
+            refresh_manifold_in_check_support: false,
+        };
+        CharacterController::new(&cinfo, &mut w)
+    }
+
+    /// `0x94DBD0` (`FUN_0094dbd0`), `set_velocity`: the block after the exe's run is the input block with `+0x10..+0x20`
+    /// replaced by the port's velocity, bit for bit, on every row (edge values and signalling NaNs included, the latter under
+    /// the signalling-NaN allowance). The spec's control word is 0x027F (the proxy's setter runs on the main thread, in the
+    /// character job `0x424600`); the function does no x87 arithmetic, so the word cannot change a copy.
+    #[test]
+    fn fn_0094dbd0_set_velocity() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/0094dbd0.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0094dbd0"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert!(!v.cases.is_empty());
+        let mut snan_rows = 0;
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            // inputs: [0] = the proxy block (0x20 bytes), [1] = the vector; outputs: [0] = the proxy block
+            let mut proxy = controller();
+            proxy.set_velocity(std::array::from_fn(|k| f32::from_bits(word(&c.inputs[1], 4 * k))));
+            let mut expect = c.inputs[0].clone();
+            for (k, x) in proxy.velocity.iter().enumerate() {
+                expect[0x10 + 4 * k..0x14 + 4 * k].copy_from_slice(&x.to_bits().to_le_bytes());
+            }
+            let loosen = has_snan(&c.inputs[1]);
+            snan_rows += usize::from(loosen);
+            assert_eq!(c.outputs[0].len(), expect.len());
+            for o in (0..expect.len()).step_by(4) {
+                assert_eq!(snan_rule(word(&c.outputs[0], o), loosen), snan_rule(word(&expect, o), loosen), "case {} word at {o:#x}", c.index);
+            }
+        }
+        assert!(snan_rows > 0, "the signalling-NaN rule is exercised by some rows");
+    }
+
+    /// `0x94DF40` (`FUN_0094df40`) as `add_max_slope_plane_x87`: the return (`al`), the vector's count and capacity words and the
+    /// element array (the copy at the end, every lane of it), bit for bit. Every row has its index below its count and is
+    /// compared. The x87 helpers of `hkp::x87` give the exe's NaN bits, so no NaN allowance is needed.
+    #[test]
+    fn fn_0094df40_add_max_slope_plane_x87() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/0094df40.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0094df40"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let f = |b: &[u8], o: usize| f32::from_bits(word(b, o));
+        assert!(!v.cases.is_empty());
+        let (mut added, mut refused, mut zero_scale) = (0, 0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            assert_eq!(c.outputs.len(), 3, "captures: eax, vec, arr");
+            let index = word(&c.inputs[4], 0) as usize;
+            let count = word(&c.inputs[1], 4) as usize;
+            assert!(index < count, "case {} index {index} count {count}", c.index);
+            let arr = &c.inputs[2];
+            let up: Vec4 = std::array::from_fn(|k| f(&c.inputs[3], 4 * k));
+            let mut cons: Vec<SurfaceConstraint> = (0..count).map(|k| SurfaceConstraint { plane: std::array::from_fn(|j| f(arr, 0x40 * k + 4 * j)), ..Default::default() }).collect();
+            let ret = add_max_slope_plane_x87(&up, f(&c.inputs[0], 0), &mut cons, index);
+            let mut expect = arr.clone();
+            if ret {
+                added += 1;
+                let copy = arr[0x40 * index..0x40 * index + 0x40].to_vec();
+                expect[0x40 * count..0x40 * count + 0x40].copy_from_slice(&copy);
+                for (j, x) in cons[count].plane.iter().enumerate() {
+                    expect[0x40 * count + 4 * j..0x40 * count + 4 * j + 4].copy_from_slice(&x.to_le_bytes());
+                }
+                zero_scale += usize::from(cons[count].plane.iter().all(|x| *x == 0.0));
+            } else {
+                refused += 1;
+            }
+            assert_eq!(c.outputs[0][0] != 0, ret, "case {} return (al)", c.index);
+            assert_eq!(word(&c.outputs[1], 4) as usize, count + usize::from(ret), "case {} count", c.index);
+            assert_eq!(word(&c.outputs[1], 8), word(&c.inputs[1], 8), "case {} capacity", c.index);
+            for o in (0..expect.len()).step_by(4) {
+                assert_eq!(word(&c.outputs[2], o), word(&expect, o), "case {} element array word at {o:#x} (index {index}, count {count})", c.index);
+            }
+        }
+        eprintln!("0x94DF40 rows: with the copy {added}, refused {refused}, zero scale {zero_scale}");
+        assert!(added > 0 && refused > 0 && zero_scale > 0, "rows: with the copy {added}, refused {refused}, zero scale {zero_scale}");
     }
 }
