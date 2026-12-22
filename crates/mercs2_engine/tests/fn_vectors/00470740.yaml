@@ -1,0 +1,22 @@
+name: LOD rung and fraction, 0x470740 (rung, render_state.rs)
+function: 0x00470740
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+# Reads: xmm0 = the metric (f32), [esp+4] = k (f32, the stack argument; `ret 4` pops it), edx = the model object:
+#   [edx+0x7C] rung count (int), [edx+0x80] min LOD (int), [edx+0x84] unit (f32).
+#   x = metric / (unit * k); x = 0.2 (the constant at [0xB9854C], file bytes) unless x > 0.2 (a NaN takes the floor).
+#   r = exponent(x) - 126, read as a signed byte; clamped to [min LOD, rung count - 1]; stored to [esi] (byte).
+#   If r == min LOD: [edi] = 0.0 (xorps), return. Else p = 1 << (r - 1) (the 32-bit shift masks CL to 5 bits, cvtsi2ss),
+#   [edi] = x - p.
+# Writes: the byte at [esi] and the float at [edi] (every path writes it). Nothing else. No calls.
+# Branches reached by the seeded cases: x NaN or <= 0.2 (floor), r below min (clamped to min), r above the top (clamped),
+#   r == min (the zero fraction), and the general fraction.
+args:
+  - {name: metric, kind: f32, reg: xmm0, min: -1000, max: 1000}
+  - {name: k, kind: f32, min: -10, max: 10}
+  - {name: model, kind: in, size: 136, reg: edx, fields: [{name: rung_count, offset: 0x7C, kind: int, min: 0, max: 20}, {name: min_lod, offset: 0x80, kind: int, min: -4, max: 10}, {name: unit, offset: 0x84, kind: f32, min: 1, max: 1000}]}
+  - {name: r, kind: out, size: 1, reg: esi}
+  - {name: frac, kind: out, size: 4, reg: edi}
+capture: ["out:r", "out:frac"]
+generate: {seed: 23, count: 400, edges: true}
