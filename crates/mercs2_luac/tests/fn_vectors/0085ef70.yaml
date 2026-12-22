@@ -1,0 +1,64 @@
+# FUN_0085EF70 (pc-v10, 0x85EF70..0x85F042): `luaL_argerror` (lauxlib.c).
+#   lua_Debug ar; if (!lua_getstack(L, 0, &ar)) return luaL_error(L, "bad argument #%d (%s)", narg, extramsg);
+#   lua_getinfo(L, "n", &ar);
+#   if (strcmp(ar.namewhat, "method") == 0) { narg--; if (narg == 0) return luaL_error(L, "calling " LUA_QS " on bad self (%s)", ar.name, extramsg); }
+#   if (ar.name == NULL) ar.name = "?";
+#   return luaL_error(L, "bad argument #%d to " LUA_QS " (%s)", narg, ar.name, extramsg);
+# cdecl, three stack arguments (L, narg, extramsg); `ret` pops 0 (PROVEN, disassembly: the `[esp+0x70]`, `[esp+0x74]`, `[esp+0x7c]`
+# reads after the prologue). lua_getstack(L, 0, &ar) is inlined: `L->ci > L->base_ci` (+0x14, +0x28) and `ar.i_ci = (ci - base_ci) / 0x18`.
+# lua_getinfo 0x85E540 runs as the exe's own code (ECX = L, EAX = &ar, stack = "n" PTR 0xBB23B8): with the frame's function a C
+# function and the caller frame (base_ci) not a Lua function it gives no name (`ar.name` NULL, namewhat ""), so the name is "?".
+# luaL_error 0x85F130 (ESI = L; stack = format PTR, the arguments) is a recording stub: formats 0xBE8B84 / 0xBE8B9C / 0xBE8BBC.
+# Reached: the third call (format 0xBE8BBC) with a frame (every case). NOT reached, and why: the first call (no frame:
+# `ci <= base_ci`) because the vendored function cannot be run with no frame (an error with no protected call aborts the process);
+# the "method" branches because they need a Lua function calling this one (a Proto with code).
+# `extra` is the message text as words: w0..w5 "number expected, got nil" (case 0), "x" (case 2), "" (case 3).
+function: 0x0085ef70
+name: fn_0085ef70
+convention: cdecl
+fpu_cw: 0x027F
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {fls: {6: block}}
+stubs:
+  - name: error
+    convention: cdecl
+    args: [{name: fmt, bytes: 32}, {name: a}, {name: b, bytes: 16}, {name: c, bytes: 32}]
+    returns: 0
+    at: 0x0085f130
+args:
+  - name: L
+    kind: in
+    size: 0x80
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x10}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: cis, at: 0x18}
+      - {name: base_ci, offset: 0x28, kind: ptr, to: cis}
+  - {name: narg, kind: int, edges: none, default: 1}
+  - name: extra
+    kind: in
+    size: 0x30
+    fields:
+      - {name: w0, offset: 0, kind: int, default: 0x626d756e, edges: none}
+      - {name: w1, offset: 4, kind: int, default: 0x65207265, edges: none}
+      - {name: w2, offset: 8, kind: int, default: 0x63657078, edges: none}
+      - {name: w3, offset: 12, kind: int, default: 0x2c646574, edges: none}
+      - {name: w4, offset: 16, kind: int, default: 0x746f6720, edges: none}
+      - {name: w5, offset: 20, kind: int, default: 0x6c696e20, edges: none}
+  - name: cis
+    kind: heap
+    size: 0x80
+    fields:
+      - {name: base_func, offset: 4, kind: ptr, to: nilv}
+      - {name: ci_func, offset: 0x1c, kind: ptr, to: fnv}
+  - {name: nilv, kind: heap, size: 0x10}
+  - {name: fnv, kind: heap, size: 0x10, fields: [{name: clo, offset: 0, kind: ptr, to: clo}, {name: tag, offset: 4, kind: int, default: 6, edges: none}]}
+  - {name: clo, kind: heap, size: 0x40, fields: [{name: isc, offset: 6, kind: u8, default: 1, edges: none}]}
+  - {name: stk, kind: heap, size: 0x40}
+capture: [calls]
+cases:
+  - {}
+  - {narg: 2}
+  - {narg: 7, extra: {w0: 0x78, w1: 0, w2: 0, w3: 0, w4: 0, w5: 0}}
+  - {narg: -1, extra: {w0: 0, w1: 0, w2: 0, w3: 0, w4: 0, w5: 0}}
