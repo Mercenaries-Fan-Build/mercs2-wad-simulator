@@ -1,0 +1,37 @@
+# FUN_005E50B0 (pc-v10): `Sys.SetLevelName` called with NO argument (L->top == L->base): the reader 0x59F8C0 refuses (index 1 beyond the
+# count 0), the buffer keeps its content and the answer follows it (nil for an empty buffer, true otherwise). See `005e50b0.yaml`.
+function: 0x005e50b0
+name: fn_005e50b0_n0
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+args:
+  - name: L
+    kind: inout
+    size: 0x50
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 0x14, kind: ptr, to: cib}
+      - {name: stack_last, offset: 0x1C, kind: ptr, to: stk, at: 0x100}
+  - name: cib
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+  - name: name
+    kind: global
+    address: 0x01175AB8
+    size: 0x80
+    fields:
+      - {name: w0, offset: 0, kind: int, default: 0, edges: none}
+      - {name: w1, offset: 4, kind: int, default: 0, edges: none}
+capture: [eax, "out:L", "out:stk", "out:name"]
+cases:
+  - {}
+  - {name: {w0: 0x00007a76}}
+  - {name: {w0: 0x6e69616d, w1: 0x756e656d}}
