@@ -63,6 +63,9 @@ fn spawner_of(b: &[u8]) -> RuntimeSpawner {
         door: word(b, 0x30),
         squad_name: word(b, 0x34),
         wakeup_effect: word(b, 0x3C),
+        unit: word(b, 0x40),
+        released_unit: word(b, 0x50),
+        unit_timer: float(b, 0x58),
         node_key: word(b, 0x48) as i32,
         seat: word(b, 0x4C) as i32,
         cycle: float(b, 0x5C),
@@ -107,6 +110,9 @@ fn spawner_block(s: &RuntimeSpawner, base: &[u8]) -> Vec<u8> {
     put(&mut b, 0x30, s.door);
     put(&mut b, 0x34, s.squad_name);
     put(&mut b, 0x3C, s.wakeup_effect);
+    put(&mut b, 0x40, s.unit);
+    put(&mut b, 0x50, s.released_unit);
+    put(&mut b, 0x58, s.unit_timer.to_bits());
     put(&mut b, 0x48, s.node_key as u32);
     put(&mut b, 0x4C, s.seat as u32);
     put(&mut b, 0x5C, s.cycle.to_bits());
