@@ -1,0 +1,17 @@
+# 0x946DD0: hkpInertiaTensorComputer face integrals of one triangle, thiscall, `ret 8`.
+# Reads: ecx = the integrals object (A +0, B +4, C +8, ints); [esp+4] = the three points (stride 0x10); [esp+8] = the face's
+#   normal (x, y, z). It calls 0x946A00 (the projection integrals, in the exe's code) and reads the image's qwords.
+# Writes: +0xC..+0x30 (through 0x946A00) and the face integrals +0x34..+0x60. The whole object is captured.
+# Axes 0..2. A branch-free body except the callee's loop: every case runs all of it.
+function: 0x00946dd0
+name: fn_00946dd0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: obj, kind: this, size: 0x90, fields: [{name: a, offset: 0, kind: int, min: 0, max: 2, edges: bounded, default: 0}, {name: b, offset: 4, kind: int, min: 0, max: 2, edges: bounded, default: 1}, {name: c, offset: 8, kind: int, min: 0, max: 2, edges: bounded, default: 2}]}
+  - {name: pts, kind: in, size: 0x30, fields: [{name: p0_0, offset: 0, kind: f32, min: -4, max: 4}, {name: p0_4, offset: 4, kind: f32, min: -4, max: 4}, {name: p0_8, offset: 8, kind: f32, min: -4, max: 4}, {name: p1_0, offset: 16, kind: f32, min: -4, max: 4}, {name: p1_4, offset: 20, kind: f32, min: -4, max: 4}, {name: p1_8, offset: 24, kind: f32, min: -4, max: 4}, {name: p2_0, offset: 32, kind: f32, min: -4, max: 4}, {name: p2_4, offset: 36, kind: f32, min: -4, max: 4}, {name: p2_8, offset: 40, kind: f32, min: -4, max: 4}]}
+  - {name: n, kind: in, size: 0x10, fields: [{name: x, offset: 0, kind: f32, min: -4, max: 4, default: 1.0}, {name: y, offset: 4, kind: f32, min: -4, max: 4}, {name: z, offset: 8, kind: f32, min: -4, max: 4}]}
+capture: [eax, "out:obj"]
+cases:
+  - {}
+generate: {seed: 3, count: 250, edges: true}
