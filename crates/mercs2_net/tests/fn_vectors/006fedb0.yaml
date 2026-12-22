@@ -1,0 +1,16 @@
+name: "0x6FEDB0, the 0x1D8-byte record's reset (vtable 0xBB0794 slots +4 and +8)"
+function: 0x006fedb0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Entry: ECX = the record (0x1D8 bytes). memset(+8, 0, 0xE8) and memset(+0xF0, 0, 0xE8) (import `memset`, `imports: auto`), then bytes
+#   +0x1D6 and +0xEE, then four times (p = +0x108, +0x140, +0x178, +0x1B0): +p+0x1A; three words at p-0xC and three bytes at p; p+3;
+#   twelve bytes at p+0xE; p-0xCE; three words at p-0xF4 and three bytes at p-0xE8; p-0xE5; twelve bytes at p-0xDA. All writes are 0.
+# Writes: +8..+0x1D8 (a record's +0..+8 are not touched). No branches; the generated cases carry random bytes in the record.
+imports: auto
+args:
+  - {name: rec, kind: this, size: 0x1D8}
+capture: [this]
+cases:
+  - {}
+generate: {seed: 0x6FEDB0, count: 30, edges: true}
