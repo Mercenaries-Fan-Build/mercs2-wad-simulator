@@ -1,0 +1,28 @@
+# 0x0057DEF0: the route splice, the tail of the slot body 0x035C0000 of 0x0057A710 (called by it through `push ret; push 0x57DEF0; ret`).
+# Reads (all registers, no stack arguments, plain `ret`):
+#   esi = A: a route record {+0 first node, +4 last node}; edi = B: another record, same layout.
+#   [0x01175E28] (the global the exe ORs shifted by 16 into every node it touches at +0x50).
+#   A.first +0x2C (dirty bits), B.last, B.first: node words +0x00 next, +0x04 prev, +0x2C dirty, +0x50 stamp.
+# Writes: A.first, A.last (when it was 0); A.first.prev, B.last.next, B.first.prev, the last node's next when A.last was 0;
+#   +0x2C bits 1 and 4; +0x50 |= global << 16 on every node touched.
+# Branches and the cases that reach them (every one both ways; the edges give null and non-null for each ptr field):
+#   0x57DEFE A.first null / not; 0x57DF05 B.last null / not (prev set with / without dirty bit 1); 0x57DF1A B.last null / not;
+#   0x57DF2F B.first null / not; 0x57DF44 A.last zero / not; 0x57DF4E B.last null / not on the A.last-zero path.
+# The node words +0x00 and +0x04 of every node start at 0 (the exe never reads them here); the aliasing of B.first and B.last
+#   is the sibling spec 0057def0_b.yaml.
+# Thread: the route code runs in the agent's frame on the main thread (0x027F); no float is touched.
+function: 0x0057def0
+name: fn_0057def0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: esi, kind: inout, size: 0x10, reg: esi, fields: [{name: f0, offset: 0, kind: ptr, to: esi_0}, {name: f4, offset: 4, kind: int, default: 0}]}
+  - {name: edi, kind: in, size: 0x10, reg: edi, fields: [{name: f0, offset: 0, kind: ptr, to: edi_0}, {name: f4, offset: 4, kind: ptr, to: edi_4}]}
+  - {name: esi_0, kind: heap, size: 0x60, fields: [{name: f2c, offset: 44, kind: int, default: 0}, {name: f50, offset: 80, kind: int, default: 0}]}
+  - {name: edi_4, kind: heap, size: 0x60, fields: [{name: f2c, offset: 44, kind: int, default: 0}, {name: f50, offset: 80, kind: int, default: 0}]}
+  - {name: edi_0, kind: heap, size: 0x60, fields: [{name: f2c, offset: 44, kind: int, default: 0}, {name: f50, offset: 80, kind: int, default: 0}]}
+  - {name: stamp, kind: global, address: 0x01175E28, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0}]}
+capture: ["out:esi", "out:esi_0", "out:edi_4", "out:edi_0"]
+cases:
+  - {}
+generate: {seed: 1, count: 120, edges: true}
