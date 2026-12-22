@@ -1,0 +1,18 @@
+name: "0x6CC610 (posts event 0x15 with dword +8 = arg3 when arg1 equals [arg0+0x28]; the equal side)"
+function: 0x006cc610
+convention: stdcall
+pops: 16
+fpu_cw: 0x027F
+# Entry: arg0 = [ebp+8] a pointer to an object, arg1 = [ebp+0xC], arg2 = [ebp+0x10] (not read), arg3 = [ebp+0x14]. Branch: arg1 vs [arg0+0x28]; equal -> event 0x15 with +8 = arg3 and a post. This spec: arg1 is set to the object's word.
+stubs:
+  - {name: post_wide, convention: stdcall, args: [{name: ev, bytes: 0x120}], returns: 0, at: 0x004BDDA0}
+args:
+  - {name: obj, kind: in, size: 0x40, fields: [{name: w28, offset: 0x28, kind: int}]}
+  - {name: arg1, kind: int}
+  - {name: arg2, kind: int}
+  - {name: arg3, kind: int}
+capture: [calls]
+cases:
+  - {obj: {w28: 0}, arg1: 0, arg3: 0}
+  - {obj: {w28: "0x7FFFFFFF"}, arg1: "0x7FFFFFFF", arg3: "0xCAFEF00D"}
+  - {obj: {w28: "0xFFFFFFFF"}, arg1: "0xFFFFFFFF", arg3: 7}
