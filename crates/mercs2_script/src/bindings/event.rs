@@ -2771,9 +2771,24 @@ mod fn_vectors_script_event {
     /// The host the registrations run on; every method the parses reach keeps the trait's default.
     struct NoHost {
         guids: Rc<RefCell<mercs2_core::GuidMap>>,
+        /// The guid each object filter holds; a filter's handle is its index plus 1.
+        filters: Vec<u64>,
     }
 
     impl EngineHost for NoHost {
+        fn object_filter_create(&mut self) -> u64 {
+            self.filters.push(0);
+            self.filters.len() as u64
+        }
+        fn object_filter_add(&mut self, handle: u64, guid: u64, _exclude: bool) {
+            self.filters[handle as usize - 1] = guid;
+        }
+        fn object_filter_live(&self, handle: u64) -> bool {
+            handle >= 1 && handle <= self.filters.len() as u64
+        }
+        fn object_filter_eval(&self, handle: u64, guid: u64) -> bool {
+            self.filters[handle as usize - 1] == guid
+        }
         fn pg_spawn_from_camera(&mut self, _: &crate::CameraSpawnArgs) -> Result<u64, String> {
             Err("this host models no camera".to_string())
         }
@@ -2856,7 +2871,7 @@ mod fn_vectors_script_event {
     /// whether a handle came back. `None` when `items` does (a value the port cannot be handed).
     fn register(kind: i64, items: impl FnOnce(&Lua) -> Option<Vec<Value>>) -> Option<(Mgr, bool)> {
         let lua = Lua::new().expect("a Lua state");
-        let host: SharedHost = Rc::new(RefCell::new(NoHost { guids: Rc::default() }));
+        let host: SharedHost = Rc::new(RefCell::new(NoHost { guids: Rc::default(), filters: Vec::new() }));
         let mgr: Mgr = Rc::new(RefCell::new(EventManager { host: Some(host.clone()), ..EventManager::default() }));
         let params = lua.create_table().expect("a table");
         for (i, v) in items(&lua)?.into_iter().enumerate() {
@@ -3007,5 +3022,79 @@ mod fn_vectors_script_event {
         // The second filter is required (`0x5F47BE`, `0x5F47C2`: the answer is its read's `>= 1`); read, not in the vectors.
         let (_, one) = register(KIND_PLAYER, |_| Some(vec![guid(0x4000_0010)])).expect("one guid");
         assert!(!one);
+    }
+
+    /// How many handlers each post in `posts` fires for one persistent registration of `kind` on `items`.
+    fn fired_per_post(kind: i64, items: impl FnOnce(&Lua) -> Vec<Value>, posts: &[&dyn Fn(&Lua)]) -> Vec<u32> {
+        let lua = Lua::new().expect("a Lua state");
+        let host: SharedHost = Rc::new(RefCell::new(NoHost { guids: Rc::default(), filters: Vec::new() }));
+        let mgr: Mgr = Rc::new(RefCell::new(EventManager { host: Some(host.clone()), ..EventManager::default() }));
+        lua.set_app_data(mgr.clone());
+        let params = lua.create_table().expect("a table");
+        for (i, v) in items(&lua).into_iter().enumerate() {
+            params.set(i + 1, v).expect("a table slot");
+        }
+        let count = Rc::new(std::cell::Cell::new(0));
+        let seen = count.clone();
+        let callback = lua.create_function(move |_, ()| {
+            seen.set(seen.get() + 1);
+            Ok(())
+        });
+        let made = make(&mgr, &host, kind, params, callback.expect("a function"), None, true).expect("make answers");
+        assert!(made.is_some(), "the registration is made");
+        posts
+            .iter()
+            .map(|post| {
+                count.set(0);
+                post(&lua);
+                count.get()
+            })
+            .collect()
+    }
+
+    /// Argument 1 of `Event.ObjectTowed` is tested on message word 1 and argument 2 on word 0 (`0x5F2176`, `0x5F2190`).
+    #[test]
+    fn fire_object_towed_gives_each_filter_its_message_word() {
+        let (a, b) = (0x4000_0010, 0x4000_0020);
+        let got = fired_per_post(
+            KIND_OBJECT_TOWED,
+            |lua| vec![guid(a), guid(b), Value::String(lua.create_string("Attach").expect("a string"))],
+            &[
+                &|lua| drop(fire_object_towed(lua, a as u64, b as u64, 1).expect("fires")),
+                &|lua| drop(fire_object_towed(lua, b as u64, a as u64, 1).expect("fires")),
+            ],
+        );
+        assert_eq!(got, [0, 1]);
+    }
+
+    /// `Event.ObjectWinched {cargo, owner, word}` on the winch's post `{owner, cargo, kind}` (`0x443422`–`0x44343F`): the
+    /// cargo is tested on word 1 and the owner on word 0 (`0x5F2076`, `0x5F2090`).
+    #[test]
+    fn fire_object_winched_gives_each_filter_its_message_word() {
+        let (cargo, owner) = (0x4000_0010, 0x4000_0020);
+        let got = fired_per_post(
+            KIND_OBJECT_WINCHED,
+            |lua| vec![guid(cargo), guid(owner), Value::String(lua.create_string("a").expect("a string"))],
+            &[
+                &|lua| drop(fire_object_winched(lua, cargo as u64, owner as u64, 1).expect("fires")),
+                &|lua| drop(fire_object_winched(lua, owner as u64, cargo as u64, 1).expect("fires")),
+            ],
+        );
+        assert_eq!(got, [0, 1]);
+    }
+
+    /// Argument 1 of `Event.Player` is tested on message word 0 and argument 2 on word 1 (`0x5F47D6`, `0x5F47EE`).
+    #[test]
+    fn fire_player_event_gives_each_filter_its_message_word() {
+        let (a, b) = (0x4000_0010, 0x4000_0020);
+        let got = fired_per_post(
+            KIND_PLAYER,
+            |_| vec![guid(a), guid(b)],
+            &[
+                &|lua| drop(fire_player_event(lua, b as u64, a as u64).expect("fires")),
+                &|lua| drop(fire_player_event(lua, a as u64, b as u64).expect("fires")),
+            ],
+        );
+        assert_eq!(got, [0, 1]);
     }
 }
