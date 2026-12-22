@@ -1,0 +1,39 @@
+name: "0x8463d0 (stack: arg): peer address getter, slot 0x20 of the peer's object, variant v1"
+function: 0x008463d0
+convention: stdcall
+fpu_cw: 0x027F
+# Entry: [esp+4] = arg; ret 4. Walks core C (0x96DAC0) -> slot 0x40 -> A -> slot 0x40 -> S; S == 0 returns 0 (eax = S);
+#   P = S slot 0x4C (arg); P == 0 returns 0; R = S slot 0x38; P == R returns 0; N = P slot 0x38; N == 0 returns 0; else returns N slot 0x20.
+# Variants: v1 S = 0; v2 S, P = 0; v3 P == R; v4 P != R, N = 0; v5 the whole path.
+# Fixed objects: C 0x017D0C00, A 0x017D0D00, S 0x017D0E00, P 0x017D0F00, N 0x017D1400.
+stubs:
+  - {name: dac0, convention: cdecl, args: [], returns: 0x017D0C00, at: 0x0096DAC0}
+  - {name: c40, convention: thiscall, args: [{name: this}], returns: 0x017D0D00}
+  - {name: a40, convention: thiscall, args: [{name: this}], returns: 0}
+  - {name: s4c, convention: thiscall, args: [{name: this}, {name: arg}], returns: 0}
+  - {name: s38, convention: thiscall, args: [{name: this}], returns: 0}
+  - {name: p38, convention: thiscall, args: [{name: this}], returns: 0}
+  - {name: nslot, convention: thiscall, args: [{name: this}], returns: 0x55}
+args:
+  - {name: arg, kind: int}
+  - {name: obj_c, kind: global, address: 0x017D0C00, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D1000, max: 0x017D1000, edges: bounded, default: 0x017D1000}]}
+  - {name: vt_c, kind: global, address: 0x017D1000, size: 0x60, fields: [{name: s40, offset: 0x40, kind: stub, to: c40}]}
+  - {name: obj_a, kind: global, address: 0x017D0D00, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D1100, max: 0x017D1100, edges: bounded, default: 0x017D1100}]}
+  - {name: vt_a, kind: global, address: 0x017D1100, size: 0x60, fields: [{name: s40, offset: 0x40, kind: stub, to: a40}]}
+  - {name: obj_s, kind: global, address: 0x017D0E00, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D1200, max: 0x017D1200, edges: bounded, default: 0x017D1200}]}
+  - name: vt_s
+    kind: global
+    address: 0x017D1200
+    size: 0x60
+    fields:
+      - {name: s38, offset: 0x38, kind: stub, to: s38}
+      - {name: s4c, offset: 0x4C, kind: stub, to: s4c}
+  - {name: obj_p, kind: global, address: 0x017D0F00, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D1300, max: 0x017D1300, edges: bounded, default: 0x017D1300}]}
+  - {name: vt_p, kind: global, address: 0x017D1300, size: 0x60, fields: [{name: s38, offset: 0x38, kind: stub, to: p38}]}
+  - {name: obj_n, kind: global, address: 0x017D1400, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D1500, max: 0x017D1500, edges: bounded, default: 0x017D1500}]}
+  - {name: vt_n, kind: global, address: 0x017D1500, size: 0x60, fields: [{name: s, offset: 0x20, kind: stub, to: nslot}]}
+capture: [eax, calls]
+cases:
+  - {arg: 0}
+  - {arg: 0x12345678}
+  - {arg: 0xFFFFFFFF}
