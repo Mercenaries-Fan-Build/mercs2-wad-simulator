@@ -27,7 +27,7 @@
 use super::aabb::{quantize, Aabb32};
 use super::shape::Vec4;
 use super::sort::hoare_quicksort;
-use super::x87::{ld, st};
+use super::x87::{fadd, fdiv, fmul, fsub, ld, st};
 use std::collections::HashMap;
 use std::hash::Hash;
 
@@ -316,8 +316,8 @@ impl<H: Copy + Eq + Hash + Ord + std::fmt::Debug> Broadphase<H> {
     /// (`0x8D9749`..`0x8D9754`, [`Self::set_32bit_offset_and_scale`]).
     ///
     /// The constructor copies min and max to `+0x20`/`+0x30`; its marker count is 2^⌊log2 m⌋ − 1 with
-    /// m = numMarkers, 1 when numMarkers is 0 (`0x934855`..`0x934889`; `+0xD0`); a nonzero count is a
-    /// hard error (markers are not ported). It appends node 0 with minY = minZ = minX = 0 and pushes
+    /// m = numMarkers, 1 when numMarkers is 0 (`0x934855`..`0x934889`; `+0xD0`); a nonzero count logs
+    /// one `[unported]` line and builds without markers (the world builder asks for 0). It appends node 0 with minY = minZ = minX = 0 and pushes
     /// the endpoint {0, node 0} on each axis, then sets node 0's maxX, maxY, maxZ to the axes' counts
     /// (1) and pushes {0xFFFD, node 0} on each (`0x934A00`..`0x934CDD`). The constructor's own values at
     /// `+0x40`..`+0x6C` are overwritten by slot `+0x68`; the `+0xDC` its loop `0x93491C`..`0x934999`
@@ -331,7 +331,7 @@ impl<H: Copy + Eq + Hash + Ord + std::fmt::Debug> Broadphase<H> {
         }
         let markers = if shift < 0 { -1 } else { (1i32 << shift) - 1 };
         if markers != 0 {
-            panic!("hkp3AxisSweep 0x9347E0: numMarkers {num_markers} makes {markers} markers (+0xD0); the marker nodes (0x934B35..0x934C6F) and every marker branch are not ported");
+            eprintln!("[unported] 0x009347E0 hkp3AxisSweep: numMarkers {num_markers} makes {markers} markers (+0xD0); the marker nodes (0x934B35..0x934C6F) and every marker branch are not ported; built without markers");
         }
         let sentinel = Node { index: [0, 0, 1, 1, 0, 1], handle: None };
         let ends = vec![Endpoint { value: 0, node: 0 }, Endpoint { value: SENTINEL_MAX, node: 0 }];
@@ -377,12 +377,15 @@ impl<H: Copy + Eq + Hash + Ord + std::fmt::Debug> Broadphase<H> {
         self.offset_high32 = info.offset_high;
         self.scale32 = info.scale;
         self.offset_low = info.offset_low;
-        let span = [0, 1, 2, 3].map(|k| st(ld(self.aabb_max[k]) - ld(self.aabb_min[k])));
+        // `0x92F266`..`0x92F289` (`FSUB`), `0x92F292`..`0x92F2BC` (`FMUL`), `0x92F2C7`..`0x92F2E5` (`FADD`), `0x92F2EC`..
+        // `0x92F322` (`FDIVRP`, `FDIVR`, `FDIVP`, then `FMUL`): each a stored x87 operation, so a NaN keeps the larger
+        // significand ([`fsub`] and the others).
+        let span = [0, 1, 2, 3].map(|k| st(fsub(ld(self.aabb_max[k]), ld(self.aabb_min[k]))));
         let r = f64::from_bits(AABB16_ROUNDING_BITS);
-        let rounding = span.map(|s| st(ld(s) * r));
-        self.offset_high = [0, 1, 2, 3].map(|k| st(ld(self.offset_low[k]) + ld(rounding[k])));
-        for k in 0..3 {
-            self.scale[k] = st(ld(st(1.0 / ld(span[k]))) * AABB16_SCALE_NUMERATOR);
+        let rounding = span.map(|s| st(fmul(ld(s), r)));
+        self.offset_high = [0, 1, 2, 3].map(|k| st(fadd(ld(self.offset_low[k]), ld(rounding[k]))));
+        for (scale, s) in self.scale.iter_mut().zip(span).take(3) {
+            *scale = st(fmul(ld(st(fdiv(1.0, ld(s)))), AABB16_SCALE_NUMERATOR));
         }
         self.scale[3] = 0.0;
         self.offset_low[3] = 0.0;
