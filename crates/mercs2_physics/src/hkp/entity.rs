@@ -555,10 +555,12 @@ mod fn_vectors_world_ops {
             assert_eq!(new_dyn == 0, !is_dynamic_type(t), "row {i}: the flag is the type's");
             assert_eq!(old_dyn != 0, is_dynamic_type(body.motion.motion_type), "row {i}: the flag is the old type's");
             body.swap_motion(&mut quality, t, None);
+            assert_eq!(word(e_out, 0), word(e_in, 0), "row {i}: the entity's vtable is untouched");
             assert_eq!(body.motion, motion_at(e_out, 0xD0), "row {i}: the motion");
             assert_eq!(quality, half(e_out, 0x2A), "row {i}: the quality type");
             if new_dyn == 0 && old_dyn != 0 {
                 kinds[0] += 1;
+                assert_eq!(word(mem, 0), word(e_in, 0xD0), "row {i}: the saved block keeps the old motion's vtable");
                 assert_eq!(body.saved_motion.as_deref(), Some(&motion_at(mem, 0)), "row {i}: the saved motion");
                 assert_eq!(body.saved_quality, half(e_out, 0x1EC), "row {i}: the saved quality type");
             } else if new_dyn == 0 {
