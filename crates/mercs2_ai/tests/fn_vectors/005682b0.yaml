@@ -1,0 +1,69 @@
+# Goal push (PC v1.0, `0x005682B0`), stdcall, RET 8. Reads, before any write: EAX = the goal list (agent +0x0, goals of 0x38
+# bytes from +0; count i16 at +0x1E4); [ESP+4] = the goal (pointer), [ESP+8] = the flag byte (its use is below).
+#   Kind 0x17 (`CMP [EBP],0x17`): JMP through slot 0x02450138, not covered: no case here has kind 0x17.
+#   Match, per entry i in order: the running byte of entry i and of the goal (+0x34) both set (`0x5682F1..0x568313`), or
+#     the kind equal and the target equal, or the kind equal and the kind 0x17 or 0x23 (`0x568315..0x56831C`).
+#   Found at index i (EDX): the entry is replaced by the goal in full (`0x5683AE..0x568406`, which copies +0x34 and +0x35
+#     from the goal too). The flag +0x1E6 is raised only when: the old entry's running and the goal's running are both set,
+#     the kinds differ and i == 0 (`0x5683A3..0x5683A7`).
+#   Replace of an IDLE (0x11) entry by an IDLE goal also erases the later IDLE entries (`0x568409..0x568442`, erase 0x5689E0,
+#     CRT memset: not runnable here, no case here).
+#   Replace at i == 0 with target 0 and the flag set: the per-kind object at `[list + kind*4 + 0x1EC]` is written when that
+#     pointer is not 0 (`0x56845C..0x5684AF`). Every case here has it 0.
+#   Not found: insert at the place the weights give (`0x568358..0x568376`), or at the end when there is room, or refused.
+#     Insert runs the shift `0x5681C0`, which calls memset on every path: not runnable here, no insert case.
+#   Refused (full, nothing lighter): returns 0 with no write (`0x568563`).
+#   Then the sort `0x568640` with dt = 0: no fade (`[0xB9B690]` is 0.0), the timer tick `0x567F80` on `+0xE0` (count at
+#   +0x1E0, zero here), a bubble sort by weight (first kept against a 1.05 margin, `[0xB9B890]`), and +0x1E8 = 0 + old,
+#   zero when count > 0 (+0x1E8 is not in Goal; not compared).
+# Returns al = 0 here (the replace and the refusal); the insert answers 1 and is not in these cases.
+# The per-entry fields the test compares are kind, target, weight, keep, running; the rest of each record is compared by
+# the mapping in `fn_vectors_support::goal_at`.
+name: 005682b0
+function: 0x005682b0
+fpu_cw: 0x027F
+convention: stdcall
+args:
+  - name: list
+    kind: inout
+    size: 0x720
+    reg: eax
+    fields:
+      - {name: count, offset: 0x1E4, kind: u16, min: 0, max: 4}
+      - {name: changed, offset: 0x1E6, kind: u8, min: 0, max: 1}
+      - {name: dt, offset: 0x1E8, kind: f32, min: 0.0, max: 0.0}
+      - {name: e0_kind, offset: 0x00, kind: int, min: 0, max: 0x40}
+      - {name: e0_target, offset: 0x04, kind: int, min: 0, max: 20}
+      - {name: e0_weight, offset: 0x08, kind: f32, min: 0.0, max: 10.0}
+      - {name: e0_keep, offset: 0x0C, kind: f32, min: 0.0, max: 1.0}
+      - {name: e0_running, offset: 0x34, kind: u8, min: 0, max: 1}
+      - {name: e1_kind, offset: 0x38, kind: int, min: 0, max: 0x40}
+      - {name: e1_target, offset: 0x3C, kind: int, min: 0, max: 20}
+      - {name: e1_weight, offset: 0x40, kind: f32, min: 0.0, max: 10.0}
+      - {name: e1_keep, offset: 0x44, kind: f32, min: 0.0, max: 1.0}
+      - {name: e1_running, offset: 0x6C, kind: u8, min: 0, max: 1}
+      - {name: e2_kind, offset: 0x70, kind: int, min: 0, max: 0x40}
+      - {name: e2_target, offset: 0x74, kind: int, min: 0, max: 20}
+      - {name: e2_weight, offset: 0x78, kind: f32, min: 0.0, max: 10.0}
+      - {name: e3_kind, offset: 0xA8, kind: int, min: 0, max: 0x40}
+      - {name: e3_target, offset: 0xAC, kind: int, min: 0, max: 20}
+      - {name: e3_weight, offset: 0xB0, kind: f32, min: 0.0, max: 10.0}
+  - name: goal
+    kind: in
+    size: 0x38
+    fields:
+      - {name: kind, offset: 0x00, kind: int, min: 0, max: 0x40}
+      - {name: target, offset: 0x04, kind: int, min: 0, max: 20}
+      - {name: weight, offset: 0x08, kind: f32, min: 0.0, max: 10.0}
+      - {name: keep, offset: 0x0C, kind: f32, min: 0.0, max: 1.0}
+      - {name: running, offset: 0x34, kind: u8, min: 0, max: 1}
+  - {name: flag, kind: int, min: 0, max: 1}
+capture: [eax, "out:list"]
+cases:
+  - [{count: 2, e0_kind: 0x20, e0_target: 7, e0_weight: 3.0, e0_keep: 1.0, e1_kind: 0x11, e1_weight: 1.0, e1_keep: 1.0, changed: 0}, {kind: 0x20, target: 7, weight: 2.5, keep: 0.5, running: 0}, 0]
+  - [{count: 2, e0_kind: 0x20, e0_target: 7, e0_weight: 3.0, e0_keep: 1.0, e0_running: 1, e1_kind: 0x11, e1_weight: 1.0, e1_keep: 1.0, changed: 0}, {kind: 0x15, target: 9, weight: 2.0, keep: 1.0, running: 1}, 0]
+  - [{count: 2, e0_kind: 0x20, e0_target: 7, e0_weight: 3.0, e0_keep: 1.0, e1_kind: 0x11, e1_weight: 1.0, e1_keep: 1.0, e1_running: 1, changed: 0}, {kind: 0x15, target: 9, weight: 0.5, keep: 1.0, running: 1}, 0]
+  - [{count: 2, e0_kind: 0x23, e0_target: 5, e0_weight: 1.0, e0_keep: 1.0, e1_kind: 0x11, e1_weight: 0.5, e1_keep: 1.0, changed: 0}, {kind: 0x23, target: 9, weight: 2.0, keep: 1.0, running: 0}, 0]
+  - [{count: 4, e0_kind: 0x11, e0_weight: 4.0, e0_keep: 1.0, e1_kind: 0x11, e1_target: 1, e1_weight: 3.0, e1_keep: 1.0, e2_kind: 0x11, e2_target: 2, e2_weight: 2.0, e3_kind: 0x11, e3_target: 3, e3_weight: 1.0, changed: 1}, {kind: 0x20, target: 7, weight: 0.5, keep: 1.0, running: 0}, 0]
+  - [{count: 2, e0_kind: 0x11, e0_weight: 1.0, e0_keep: 1.0, e1_kind: 0x20, e1_target: 7, e1_weight: 3.0, e1_keep: 1.0, changed: 0}, {kind: 0x20, target: 7, weight: 6.0, keep: 1.0, running: 0}, 0]
+  - [{count: 1, e0_kind: 0x11, e0_target: 0, e0_weight: 1.0, e0_keep: 1.0, changed: 0}, {kind: 0x11, target: 0, weight: 0.8, keep: 1.0, running: 0}, 1]
