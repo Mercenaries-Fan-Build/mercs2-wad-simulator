@@ -193,4 +193,15 @@ cases:
   - {player: {xcount: 1}, sx0: {kind: 2, holds: 1}, row: {flags: "0xFCDF"}}
   - {player: {xcount: 1}, sx0: {kind: 2, holds: 1}, gui: {row: 0}}
   - {player: {icount: 1}, si0: {kind: 2, holds: 0}, row: {flags: "0x300"}}
+  # a null shape pointer is skipped in both walks (0x6A4B4B, 0x6A4CC2). A list whose every inclusion record is null is not
+  # a row: the exe finds the player out (count above 0, nothing holds), which the port's lists cannot represent because
+  # AddBoundary's body 0x2D20000 never gives 0x6A4850 a null shape.
+  - {player: {icount: 2}, si0: null, si1: {kind: 2, holds: 1}, cam: {out: 1}}
+  - {player: {icount: 2}, si0: {kind: 2, holds: 1}, si1: null}
+  - {player: {icount: 2}, si0: null, si1: {kind: 2, holds: 0}}
+  - {player: {icount: 2}, si0: {kind: 2, holds: 0}, si1: null}
+  - {player: {xcount: 2}, sx0: null, sx1: {kind: 2, holds: 1}}
+  - {player: {xcount: 2}, sx0: {kind: 2, holds: 0}, sx1: null}
+  - {player: {xcount: 1}, sx0: null}
+  - {player: {icount: 1, xcount: 1}, si0: {kind: 2, holds: 1}, sx0: null}
 generate: {seed: 13, count: 24, edges: false}
