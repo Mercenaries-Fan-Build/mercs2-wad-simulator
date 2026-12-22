@@ -221,6 +221,17 @@ impl HavokGame {
         a.command(rec.id, rec.payload);
     }
 
+    /// The helicopter owner's message handler `0x4397A0` for a message to `guid`: nothing without a helicopter or an
+    /// actor (`[owner+0x140]` null, `0x4397A6`); else [`HeliActor::owner_message`] with the vector and the body's motion
+    /// `+0xF0`, the reference `0x4515E0` reads. The senders, `0x4B16B0` on the state machine's controller events, are
+    /// not ported: nothing calls this in play.
+    pub fn heli_message(&mut self, world: &HavokWorld, guid: u32, key: u32, vector: [f32; 3]) {
+        let Some(h) = self.helis.get_mut(&guid) else { return };
+        let Some(a) = h.actor.as_mut() else { return };
+        let r = world.motion(h.bodies[0]).deactivation_ref_position[0];
+        a.owner_message(key, vector, [r[0], r[1], r[2]]);
+    }
+
     /// The links and the actor of one built helicopter; its physics off until [`Self::sync_helis`] turns it on.
     fn put_heli(&mut self, world: &mut HavokWorld, entity: Entity, at: (Vec3, Quat), b: HeliBuilt) -> Result<(), String> {
         let HeliBuilt { bodies, buoyancy, owner, records, winch_point, hook, groups } = b;
@@ -237,6 +248,8 @@ impl HavokGame {
             return Err(format!("helicopter 0x{guid:08X}: {} bodies and {} buoyancy actions", bodies.len(), buoyancy.len()));
         }
         self.note_built(guid);
+        static SENDER_LOGGED: std::sync::Once = std::sync::Once::new();
+        SENDER_LOGGED.call_once(|| println!("[unported] 0x004B16B0 the model state machine's controller events (damage states) are not run in play, so nothing sends a helicopter 0x840FD56A (crash), 0xC43322C3 (destroyed) or 0x28AC1A25 (hit spin) to its owner's handler 0x4397A0 ([`HavokGame::heli_message`]): no helicopter crashes, runs down destroyed or spins when hit (owner: vehicles/damage)"));
         // The activate `0x439540`'s actor, unless the owner's `+0x15` is set (`0x439569`): its init `0x453090` reads
         // the driver (`0x5362E0`) and casts for the ground under link 0's body.
         let pilot = self.links.owner_flag_40(guid).unwrap_or(false);
