@@ -1,0 +1,82 @@
+# FUN_006ac020 (the vehicle-disguise tick): EAX = the object at player+0x3A8, stack arg dt, ret 4.
+# Reads before writing: eax (the object: +0x00 guid, +0x08 ramp-up, +0x0C ramp-down, +0x10 hold, +0x14 level,
+#   +0x18 timer, +0x1C.. eight 12-byte entries (guid, score, timer), +0x7C count, +0x80 rate, +0x88/+0x8C stored callback,
+#   +0x90 flags, +0xA0 has-disguised), dt, [0xDFBD77], [0xB92870] top, [0xB92874] hold reset, [0xB9B700] timer cap,
+#   [0xB977D0] threshold, [0xBEAA2C] -0.0, [0x1176106] gate, [0x1175E54] the Players container (count at +0x410).
+# Writes: the object (+0x10, +0x14, +0x18, +0x7C, entries, +0x80, +0x90, +0xA0), the awareness record's +0x78/+0x7C.
+# State the spec gives: the character's object does not resolve (table 0xDF9160 and the pools empty), so 0x6AC550 ends in
+#   0x6ABCA0; the Players container holds no player (count 0), so 0x58EF20 and the [player+0x17DD] loops do nothing and
+#   0x6CDAC0 answers 0; no callback is stored (+0x88 = +0x8C = 0); the awareness record is the default one
+#   ([0x24605F4] -> [0xDF9E00] = record at 0xDF9E20, so AL = 0x20), because the table 0x17B8450 is empty.
+# Branches the spec cannot reach: the resolvable-character branches of 0x6AC550 (needs the 0x33F0000 predicate and the
+#   VehicleDisguiseScale table), so +0x10 hold countdown, bit 0 set, bit 2 set and the ramp-up rate are open here.
+function: 0x006ac020
+name: fn_006ac020
+convention: fastcall
+fpu_cw: 0x027F
+poke: [{address: 0x01175e54, bytes: "106a4a01"}, {address: 0x00b977d0, bytes: "0000f041"}, {address: 0x00b9b700, bytes: "0000a040"}, {address: 0x00beaa2c, bytes: "00000080"}, {address: 0x00b92870, bytes: "0000c84200000040"}, {address: 0x00df9160, bytes: "00000000"}, {address: 0x00df9ba8, bytes: "00000000"}, {address: 0x01176106, bytes: "00"}, {address: 0x01176128, bytes: "0000000000000000"}, {address: 0x014a6e20, bytes: "00000000"}, {address: 0x017b6ffc, bytes: "00000000"}, {address: 0x024605f4, bytes: "009edf00"}, {address: 0x00df9e00, bytes: "209edf00"}, {address: 0x00df9e98, bytes: "ffffffffffffffff"}]
+args:
+  - {name: ecx, kind: int, min: -16, max: 16, default: 0}
+  - {name: edx, kind: int, min: -16, max: 16, default: 0}
+  - name: eax
+    kind: inout
+    size: 0x3d0
+    reg: eax
+    fields:
+      - {name: f0, offset: 0, kind: int, min: -16, max: 16, default: 0}
+      - {name: f8, offset: 8, kind: f32, default: 10.0}
+      - {name: fc, offset: 12, kind: f32, default: 40.0}
+      - {name: f10, offset: 16, kind: f32, default: 0.0}
+      - {name: f14, offset: 20, kind: f32, default: 0.0}
+      - {name: f18, offset: 24, kind: f32, default: 0.0}
+      - {name: e0g, offset: 28, kind: int, min: -16, max: 16, default: 0}
+      - {name: e0s, offset: 32, kind: f32, default: 0.0}
+      - {name: e0t, offset: 36, kind: f32, default: 0.0}
+      - {name: e1g, offset: 40, kind: int, min: -16, max: 16, default: 0}
+      - {name: e1s, offset: 44, kind: f32, default: 0.0}
+      - {name: e1t, offset: 48, kind: f32, default: 0.0}
+      - {name: e2g, offset: 52, kind: int, min: -16, max: 16, default: 0}
+      - {name: e2s, offset: 56, kind: f32, default: 0.0}
+      - {name: e2t, offset: 60, kind: f32, default: 0.0}
+      - {name: f7c, offset: 124, kind: int, min: 0, max: 3, default: 0}
+      - {name: f80, offset: 128, kind: f32, default: 0.0}
+      - {name: f90, offset: 144, kind: int, min: 0, max: 15, default: 0}
+      - {name: fa0, offset: 160, kind: int, min: 0, max: 1, default: 0}
+  - {name: esi, kind: int, reg: esi, min: -16, max: 16, default: 0}
+  - {name: ebp, kind: int, reg: ebp, min: -16, max: 16, default: 0}
+  - {name: s0, kind: f32, default: 0.0}
+  - {name: g_00dfbd77, kind: global, address: 0x00dfbd77, size: 1}
+capture: [eax, edx, xmm0, "out:eax"]
+cases:
+  # dt = 0 returns at once
+  - {s0: 0.0, eax: {f14: 50.0, f90: 2}}
+  # dt = -0.0: ucomiss equal, returns
+  - {s0: "0x80000000", eax: {f14: 50.0, f90: 2}}
+  # path A: rate*dt + level, in range / below 0 / above top / NaN level
+  - {s0: 0.5, g_00dfbd77: "01", eax: {f14: 10.0, f80: 20.0}}
+  - {s0: 0.5, g_00dfbd77: "01", eax: {f14: 1.0, f80: -20.0}}
+  - {s0: 0.5, g_00dfbd77: "01", eax: {f14: 99.0, f80: 20.0}}
+  - {s0: 0.5, g_00dfbd77: "01", eax: {f14: "0x7fc00000", f80: 20.0}}
+  - {s0: "0x7fc00000", g_00dfbd77: "01", eax: {f14: 10.0, f80: 20.0}}
+  # path B, nothing listed: the condition fails (no character), 0x6ABCA0 runs
+  - {s0: 0.5}
+  - {s0: 0.5, eax: {f90: 4, f14: 30.0, f10: 1.0}}
+  # path B with bit 1 set: the reset drops it, 0x58EF20 / 0x6AC770 / the change block run
+  - {s0: 0.5, eax: {f90: 2, f14: 100.0, f18: 5.0}}
+  - {s0: 0.5, eax: {f90: 2, f14: 100.0, f18: 1.0, fa0: 1}}
+  - {s0: 0.5, eax: {f90: 10, f14: 100.0, f18: 1.0}}
+  # path B with entries: the count down, the expiry, the move of the last entry
+  - {s0: 0.5, eax: {f7c: 1, e0g: 3, e0s: 10.0, e0t: 0.25}}
+  - {s0: 0.5, eax: {f7c: 2, e0g: 3, e0s: 10.0, e0t: 0.25, e1g: 4, e1s: 50.0, e1t: 9.0}}
+  - {s0: 0.5, eax: {f7c: 3, e0g: 3, e0s: 10.0, e0t: 0.25, e1g: 4, e1s: 50.0, e1t: 0.25, e2g: 5, e2s: 20.0, e2t: 7.0}}
+  - {s0: 0.5, eax: {f7c: 3, e0g: 3, e0t: 9.0, e1g: 4, e1t: 9.0, e2g: 5, e2t: 0.25}}
+  - {s0: 0.5, eax: {f7c: 1, e0t: "0x7fc00000"}}
+  - {s0: 0.5, eax: {f7c: 1, e0t: 0.5}}
+  # timer below the cap grows; at the cap it does not
+  - {s0: 0.5, eax: {f18: 4.5}}
+  - {s0: 0.5, eax: {f18: 5.0}}
+  - {s0: 0.5, eax: {f18: "0x7fc00000"}}
+  # NaN dt, huge dt
+  - {s0: "0x7fc00000", eax: {f14: 50.0, f90: 2}}
+  - {s0: 1000.0, eax: {f14: 50.0, f90: 6, f7c: 1, e0t: 5000.0}}
+generate: {seed: 1, count: 30, edges: false}
