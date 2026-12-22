@@ -6518,7 +6518,7 @@ fn unloading_update(host: &Rc<RefCell<GameScriptHost>>, dt: f32) {
 }
 
 /// `[0x1175FBE]` open, `[0x1175FC0..0x1175FD8]` the question and the hash of its name, `[0x1175FE4]` which
-/// command asked it.
+/// command asked it. `Default` is the reset `0x615970`, which zeroes all of them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct MessageBox {
     open: bool,
@@ -12091,5 +12091,161 @@ mod fn_vectors {
             let untouched = |i: &usize| !(*i == 43109 || (43140..43144).contains(i));
             assert!((0..c.outputs[3].len()).filter(untouched).all(|i| c.outputs[3][i] == c.inputs[3][i]), "the exe changes no other byte of the profile manager");
         }
+    }
+}
+
+/// The lane `i2_engine_02` functions: the game-state handlers `script_host.rs` holds as arms of `state_enter`, `state_exit`
+/// and the update functions, each checked against the exe's own bytes through the vectors `mercs2_probe fn-vectors` wrote
+/// for its spec (`tests/fn_vectors/<va>.yaml` -> `<va>.vec`).
+#[cfg(test)]
+mod fn_vectors_i2_engine_02 {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    fn word_at(b: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(b[at..at + 4].try_into().expect("four bytes"))
+    }
+
+    /// The profile manager's widget word `[+0xA884]` and flag `[+0xA865]`, which the port holds as `profile_widget` and
+    /// `profile_widget_found`: the host the exe's input bytes describe.
+    fn host_with_profile_pair(manager: &[u8]) -> GameScriptHost {
+        let mut host = GameScriptHost::new("");
+        let widget = word_at(manager, 43140);
+        host.profile_widget = if widget == 0 { None } else { Some(u64::from(widget)) };
+        host.profile_widget_found = manager[43109] != 0;
+        host
+    }
+
+    fn assert_pair_matches(h: &GameScriptHost, manager_after: &[u8]) {
+        assert_eq!(h.profile_widget.map_or(0, |w| w as u32), word_at(manager_after, 43140), "the profile manager's widget word after the exe's write");
+        assert_eq!(u8::from(h.profile_widget_found), manager_after[43109], "the profile manager's flag after the exe's write");
+    }
+
+    /// The exit `0x4BDC20` of the state hashed `0xED87E746` (`lti_precache`, vtable `0xBB03F4`): the profile manager's widget
+    /// word and flag, nothing else; the exe calls nothing. Every returned word of the manager is compared.
+    #[test]
+    fn fn_004bdc20_precache_exit() {
+        let v = load(include_str!("../tests/fn_vectors/004bdc20.vec"), "0x004bdc20");
+        assert_eq!(v.cases.len(), 3, "three cases");
+        assert_eq!(pandemic_hash_m2("lti_precache"), 0xED87_E746, "the name the exit is called with hashes to the state's hash");
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "the exe returns");
+            let host = Rc::new(RefCell::new(host_with_profile_pair(&c.inputs[1])));
+            state_exit(&host, "lti_precache");
+            let h = host.borrow();
+            assert_pair_matches(&h, &c.outputs[0]);
+            assert!((0..c.outputs[0].len()).filter(|i| !(*i == 43109 || (43140..43144).contains(i))).all(|i| c.outputs[0][i] == c.inputs[1][i]), "the exe changes no other byte of the manager");
+        }
+    }
+
+    /// The shell's exit `0x4B8CD0` (the `STATE_SHELL` arm of `state_exit`): `[0x01175F2F]` and `[0x01175A8D]` to 0 (the port's
+    /// `shell_state` and `paused`) and the profile manager's pair. The exe also zeroes `[0x01175A78]` (no port field) and
+    /// calls `0x4FB600` four times and `0x634070` once the manager's `+0xA858` is zero (both logged `[unported]`): the calls
+    /// are checked on the exe's side only (their count), so the test covers the two flags and the pair:
+    /// `fn_004b8cd0_part_flags_and_profile_pair`.
+    #[test]
+    fn fn_004b8cd0_part_flags_and_profile_pair() {
+        let v = load(include_str!("../tests/fn_vectors/004b8cd0.vec"), "0x004b8cd0");
+        assert_eq!(v.cases.len(), 4, "four cases");
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "the exe returns");
+            let mut host = host_with_profile_pair(&c.inputs[1]);
+            host.shell_state = true;
+            host.paused = true;
+            let host = Rc::new(RefCell::new(host));
+            state_exit(&host, "shell");
+            let h = host.borrow();
+            assert_eq!(u8::from(h.shell_state), c.outputs[1][0], "[0x01175F2F] after the exe's write");
+            assert_eq!(u8::from(h.paused), c.outputs[2][0], "[0x01175A8D] after the exe's write");
+            assert_pair_matches(&h, &c.outputs[3]);
+            assert_eq!(c.outputs[0].as_slice(), &0.0f32.to_bits().to_le_bytes()[..], "the exe zeroes [0x01175A78]");
+            // The exe's calls: 0x4FB600 four times, 0x634070 once when the manager's +0xA858 is zero.
+            let calls = word_at(&c.outputs[4], 0);
+            assert_eq!(calls, if word_at(&c.inputs[1], 43096) == 0 { 5 } else { 4 }, "the exe's call count");
+        }
+    }
+
+    /// The ingame state's update `0x4BD500`: with `[0x01176120]` (the PDA widget, the port's `pda_player`) non-zero the
+    /// keyboard reads the menu actions (`[[0xED4574]+0x18] = 2`, `+0x88 = 1`; the port's `menu_key_frames` = 2). The exe's
+    /// call to `0x635CF0` (the profile manager's step) is not in the port. Covers the menu-action half:
+    /// `fn_004bd500_part_menu_actions`.
+    #[test]
+    fn fn_004bd500_part_menu_actions() {
+        let v = load(include_str!("../tests/fn_vectors/004bd500.vec"), "0x004bd500");
+        assert_eq!(v.cases.len(), 4, "four cases");
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "the exe returns");
+            assert_eq!(word_at(&c.outputs[1], 0), 1, "the exe makes its one call, 0x635CF0");
+            let pda = word_at(&c.inputs[1], 0);
+            let mut host = GameScriptHost::new("");
+            host.pda_player = if pda == 0 { None } else { Some(u64::from(pda)) };
+            let host = Rc::new(RefCell::new(host));
+            ingame_update(&host);
+            let h = host.borrow();
+            let (act, flag) = (word_at(&c.outputs[0], 0x18), word_at(&c.outputs[0], 0x88));
+            assert_eq!((act, flag), if pda == 0 { (0, 0) } else { (2, 1) }, "the exe's writes by the widget word");
+            assert_eq!(h.menu_key_frames, act, "the menu actions: +0x18 after the exe's write");
+            assert!(h.pending_game_states.is_empty(), "no start press: no state is asked for");
+        }
+    }
+
+    /// The pda state's update `0x4BD810`: with the exit's flag (`+8` of the state object, the port's `pda_state_left`) set,
+    /// the request `ingame` (`0x57B5E35A`) goes on the state-request queue by `0x4BDD10`; always `[[0xED4574]+0x18] = 2`
+    /// and `+0x88 = 1` (the port's `menu_key_frames` = 2). Compared: the queue's count and first hash, and the menu word.
+    #[test]
+    fn fn_004bd810_pda_update() {
+        let v = load(include_str!("../tests/fn_vectors/004bd810.vec"), "0x004bd810");
+        assert_eq!(v.cases.len(), 3, "three cases");
+        assert_eq!(pandemic_hash_m2("ingame"), 0x57B5_E35A, "the request the exe queues is ingame");
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "the exe returns");
+            let mut host = GameScriptHost::new("");
+            host.pda_state_left = c.inputs[0][8] != 0;
+            let host = Rc::new(RefCell::new(host));
+            pda_update(&host);
+            let h = host.borrow();
+            let queued = word_at(&c.outputs[1], 0) as usize;
+            assert_eq!(h.pending_game_states.len(), queued, "the state-request queue's count");
+            if queued == 1 {
+                assert_eq!(pandemic_hash_m2(&h.pending_game_states[0]), word_at(&c.outputs[2], 0), "the queued request's hash");
+            }
+            assert_eq!(h.menu_key_frames, word_at(&c.outputs[0], 0x18), "[[0xED4574]+0x18] after the exe's write");
+            assert_eq!(word_at(&c.outputs[0], 0x88), 1, "[[0xED4574]+0x88] after the exe's write");
+        }
+    }
+
+    /// The profile manager's message-box reset `0x615970`: the open byte `[0x1175FBE]`, the question's words `[0x1175FC0..
+    /// 0x1175FD8]` (title, text, yes, no, name hash, buttons, priority) and the command id `[0x1175FE4]` go to 0, and the two
+    /// words `[0x1175FDC]`, `[0x1175FE0]` are left. That is `MessageBox::default()`, which the pause exit assigns.
+    #[test]
+    fn fn_00615970_message_box_reset() {
+        let v = load(include_str!("../tests/fn_vectors/00615970.vec"), "0x00615970");
+        assert_eq!(v.cases.len(), 1, "one case");
+        let c = &v.cases[0];
+        assert_eq!(c.end, End::Returned, "the exe returns");
+        let mem = &c.outputs[0];
+        let b = MessageBox::default();
+        let at = |address: usize| &mem[address - 0x0117_5FBE..];
+        assert_eq!(mem[0], u8::from(b.open), "[0x1175FBE]");
+        assert_eq!(word_at(at(0x0117_5FC0), 0), b.ask.title, "[0x1175FC0] title");
+        assert_eq!(word_at(at(0x0117_5FC4), 0), b.ask.text, "[0x1175FC4] text");
+        assert_eq!(word_at(at(0x0117_5FC8), 0), b.ask.yes, "[0x1175FC8] yes");
+        assert_eq!(word_at(at(0x0117_5FCC), 0), b.ask.no, "[0x1175FCC] no");
+        assert_eq!(word_at(at(0x0117_5FD0), 0), b.name, "[0x1175FD0] name hash");
+        assert_eq!(word_at(at(0x0117_5FD4), 0) as i32, b.ask.buttons, "[0x1175FD4] buttons");
+        assert_eq!(word_at(at(0x0117_5FD8), 0) as i32, b.ask.priority, "[0x1175FD8] priority");
+        assert_eq!(word_at(at(0x0117_5FE4), 0), b.id, "[0x1175FE4] id");
+        assert_eq!(word_at(at(0x0117_5FDC), 0), 0xFFFF_FFFF, "[0x1175FDC] is not written");
+        assert_eq!(word_at(at(0x0117_5FE0), 0), 0xFFFF_FFFF, "[0x1175FE0] is not written");
     }
 }
