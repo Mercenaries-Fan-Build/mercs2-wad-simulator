@@ -15,7 +15,20 @@
 //! * `outputs` is one hex byte string per entry of the header's `captures`, joined by `,`, and `-` for a
 //!   case that neither returned nor came back with a bad stack.
 //!
-//! Only `std`; the file is meant to be read by a test with `Vectors::parse(include_str!(…))`.
+//! A spec that asks for services (imports, libraries, SecuROM slots, a thread block) adds header lines and no row
+//! fields, so a reader that ignores unknown header keys reads the file as before:
+//!
+//! * `# imports:` the models and libraries the spec made available; `# library:` each mapped module's base, size,
+//!   sha256 and source dump; `# services:` the fixed values of the Windows models; `# slots:` the census and dump;
+//! * `# via: <cases> | <what>` what the listed cases ran through: [`Vectors::via`];
+//! * `# nan: <cases> | <kind>@0x<address>` the cases that met a place where the emulator is not the processor:
+//!   [`Vectors::marks`] and [`Vectors::is_evidence`] (see [`MarkKind`]). Every spec gets these lines, services or not.
+//!
+//! * `# fpsw: emulator …` a spec that captures `fpsw` gets this line: the x87 status word's exception flags are QEMU's,
+//!   not a processor's (an inexact result does not set the precision flag), so a test must not compare them.
+//!
+//! `<cases>` is a list like `0-3,7`. Only `std`; the file is meant to be read by a test with
+//! `Vectors::parse(include_str!(…))`.
 
 /// How a case ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +154,103 @@ impl Vectors {
     pub fn header(&self, key: &str) -> Option<&str> {
         self.header.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
     }
+
+    /// The marks of case `index`: the places where the emulator is not the processor (see [`MarkKind`]). A marked
+    /// case is not evidence for a port that follows the processor.
+    pub fn marks(&self, index: u32) -> Vec<Mark> {
+        let mut out = Vec::new();
+        for (k, v) in &self.header {
+            if k != "nan" {
+                continue;
+            }
+            let Some((cases, what)) = v.split_once(" | ") else { continue };
+            if !case_list_has(cases, index) {
+                continue;
+            }
+            let Some((kind, at)) = what.split_once("@0x") else { continue };
+            if let (Some(kind), Ok(at)) = (MarkKind::parse(kind), u32::from_str_radix(at.trim(), 16)) {
+                out.push(Mark { kind, at });
+            }
+        }
+        out
+    }
+
+    /// Whether case `index` is free of every mark.
+    pub fn is_evidence(&self, index: u32) -> bool {
+        self.marks(index).is_empty()
+    }
+
+    /// What case `index` ran through: the models, library code, thread-block and TLS words, allocator blocks and
+    /// SecuROM slots the `# via:` lines list for it.
+    pub fn via(&self, index: u32) -> Vec<&str> {
+        self.header
+            .iter()
+            .filter(|(k, _)| k == "via")
+            .filter_map(|(_, v)| v.split_once(" | ").filter(|(cases, _)| case_list_has(cases, index)).map(|(_, what)| what))
+            .collect()
+    }
+}
+
+/// Where the emulator differs from what the processor does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkKind {
+    /// `fld m32` / `fld m64` of a signalling NaN: the emulator keeps the bits, a processor quiets the NaN.
+    X87SignallingLoad,
+    /// An SSE arithmetic instruction with two NaN operands of different payloads: the emulator keeps the larger
+    /// significand (the x87 rule), the manual says SSE keeps the first operand.
+    SseTwoNans,
+    /// An x87 arithmetic instruction with two NaN operands of the same significand and opposite signs: the
+    /// emulator keeps the one with the sign clear; no hardware run has confirmed it.
+    X87NanTie,
+}
+
+impl MarkKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            MarkKind::X87SignallingLoad => "x87-snan-load",
+            MarkKind::SseTwoNans => "sse-two-nans",
+            MarkKind::X87NanTie => "x87-nan-tie",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<MarkKind> {
+        Some(match s.trim() {
+            "x87-snan-load" => MarkKind::X87SignallingLoad,
+            "sse-two-nans" => MarkKind::SseTwoNans,
+            "x87-nan-tie" => MarkKind::X87NanTie,
+            _ => return None,
+        })
+    }
+}
+
+/// One mark of a case: what happened and the address of the instruction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mark {
+    pub kind: MarkKind,
+    pub at: u32,
+}
+
+/// `0-3,7,9-10` as a set of case indexes.
+pub fn case_list_has(list: &str, index: u32) -> bool {
+    list.split(',').any(|part| match part.trim().split_once('-') {
+        Some((a, b)) => matches!((a.parse::<u32>(), b.parse::<u32>()), (Ok(a), Ok(b)) if a <= index && index <= b),
+        None => part.trim().parse::<u32>() == Ok(index),
+    })
+}
+
+/// Case indexes as the shortest `a-b,c` list.
+pub fn case_list(indexes: &[u32]) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < indexes.len() {
+        let mut j = i;
+        while j + 1 < indexes.len() && indexes[j + 1] == indexes[j] + 1 {
+            j += 1;
+        }
+        out.push(if j == i { indexes[i].to_string() } else { format!("{}-{}", indexes[i], indexes[j]) });
+        i = j + 1;
+    }
+    out.join(",")
 }
 
 #[cfg(test)]
@@ -158,6 +268,19 @@ mod tests {
         assert_eq!(v.cases[0].input_u32(0), 1);
         assert_eq!(v.cases[1].end, End::Fault);
         assert!(v.cases[1].outputs.is_empty());
+    }
+
+    #[test]
+    fn marks_and_via_lines_are_header_lines_an_old_reader_ignores() {
+        let text = "# fn-vectors: 1\n# nan: 0-1,5 | x87-snan-load@0x00401234\n# nan: 5 | sse-two-nans@0x00401240\n# via: 0-9 | EnterCriticalSectionx2\n0\treturned\t-\t01000000\t00\n5\treturned\t-\t01000000\t00\n";
+        let v = Vectors::parse(text).unwrap();
+        assert_eq!(v.cases.len(), 2);
+        assert_eq!(v.marks(0), vec![Mark { kind: MarkKind::X87SignallingLoad, at: 0x0040_1234 }]);
+        assert_eq!(v.marks(5).len(), 2);
+        assert!(v.marks(3).is_empty() && v.is_evidence(3) && !v.is_evidence(5));
+        assert_eq!(v.via(7), vec!["EnterCriticalSectionx2"]);
+        assert_eq!(case_list(&[0, 1, 2, 5, 7, 8]), "0-2,5,7-8");
+        assert!(case_list_has("0-2,5,7-8", 8) && !case_list_has("0-2,5,7-8", 6));
     }
 
     #[test]

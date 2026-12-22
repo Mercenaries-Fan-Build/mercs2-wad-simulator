@@ -1,9 +1,16 @@
 //! `fn-spec`: draft the `fn-vectors` spec of one exe function by running it.
 //!
 //! ```text
-//! mercs2_probe fn-spec <va> --image <exe or image.bin> [--functions <functions.jsonl>] [--out <spec.yaml>]
-//! mercs2_probe fn-spec --list <file of addresses> --image <exe or image.bin> [--functions <functions.jsonl>] --out-dir <dir>
+//! mercs2_probe fn-spec <va> --image <exe or image.bin> [--functions <functions.jsonl>] [--services <keys.yaml>] [--dump <memory dump>] [--out <spec.yaml>]
+//! mercs2_probe fn-spec --list <file of addresses> --image <exe or image.bin> [--functions <functions.jsonl>] [--services <keys.yaml>] [--dump <memory dump>] --out-dir <dir>
 //! ```
+//!
+//! `--services` is a YAML file of the service keys of [`crate::fn_services`] (`imports`, `win32`, `thread`,
+//! `allocator`, `libraries`, `slots`, `dump`). The search for cases runs on a machine configured with them and every
+//! drafted spec carries them, so a function that calls an import, reads `fs:` or jumps through a SecuROM slot is drafted
+//! with the models, libraries or slots its rows ran through instead of refused. Discovery of a function's inputs still
+//! stops at such a call, so inputs only read after it are not named: the draft says so in its `# UNSETTLED:` lines.
+//! `--dump` is the memory dump `libraries` and `slots` read.
 //!
 //! `--image` is a PE file (`MZ`) or a raw `image.bin` at 0x400000. `--functions` is the Ghidra export
 //! (`output/_ghidra_exports/pc-v10.functions.jsonl`): it gives a function's size and its call sites; without it
@@ -38,7 +45,7 @@ use crate::fn_emu::{Machine, MappedImage, Setup, Stop, POOL_BASE, STACK_TOP};
 use crate::fn_trace::{class_of, decode_at, image_bytes, Body, Cls, Input, Report, Tracer, FIRST_CHILD, GPR, GPR_NAMES, ROOTS, STACK_ROOT0, STACK_WORDS};
 use crate::fn_vectors::{sha256_of, vectors_on, Counts};
 
-const USAGE: &str = "usage: mercs2_probe fn-spec <va> --image <exe or image.bin> [--functions <functions.jsonl>] [--out <spec.yaml>]\n       mercs2_probe fn-spec --list <file of addresses> --image <exe or image.bin> [--functions <functions.jsonl>] --out-dir <dir>";
+const USAGE: &str = "usage: mercs2_probe fn-spec <va> --image <exe or image.bin> [--functions <functions.jsonl>] [--services <keys.yaml>] [--dump <memory dump>] [--out <spec.yaml>]\n       mercs2_probe fn-spec --list <file of addresses> --image <exe or image.bin> [--functions <functions.jsonl>] [--services <keys.yaml>] [--dump <memory dump>] --out-dir <dir>";
 const RUN_BUDGET: usize = 12_000;
 const FRONTIER: usize = 10;
 const ARRAY_FIELDS: usize = 8192;
@@ -1282,6 +1289,8 @@ struct Gen {
 struct Header<'a> {
     unsettled: &'a BTreeSet<String>,
     info: &'a [String],
+    /// The service keys (`imports:`, `libraries:`, `slots:`, …) written into the spec as given to `--services`.
+    services: &'a str,
 }
 
 fn emit(d: &Draft, slots: &[Slot], cases: &[Case], gen: Option<Gen>, header: &Header, layout_raw: Option<&Path>) -> String {
@@ -1295,6 +1304,12 @@ fn emit(d: &Draft, slots: &[Slot], cases: &[Case], gen: Option<Gen>, header: &He
     s.push_str(&format!("function: 0x{:08x}\nname: fn_{:08x}\nconvention: {}\nfpu_cw: 0x027F\n", d.va, d.va, d.convention));
     if d.pops_explicit {
         s.push_str(&format!("pops: {}\n", d.pops));
+    }
+    if !header.services.is_empty() {
+        s.push_str(header.services);
+        if !header.services.ends_with('\n') {
+            s.push('\n');
+        }
     }
     if let Some(p) = layout_raw {
         s.push_str(&format!("image: {{path: \"{}\", layout: raw}}\n", p.display()));
@@ -1492,6 +1507,10 @@ pub struct Env {
     tracer: Tracer,
     machine: Machine,
     functions: BTreeMap<u32, FnInfo>,
+    /// The service keys every draft carries (`--services`), as text, and parsed.
+    services_text: String,
+    service_keys: Option<crate::fn_services::ServiceKeys>,
+    dump: Option<PathBuf>,
 }
 
 fn writable_ranges(file: &[u8], raw: bool, image: &MappedImage) -> Result<Vec<(u32, u32)>, String> {
@@ -1507,7 +1526,24 @@ impl Env {
         let bytes = std::fs::read(image_path).map_err(|e| format!("read {}: {e}", image_path.display()))?;
         let raw = bytes.get(..2) != Some(b"MZ");
         let image = if raw { MappedImage::raw(0x0040_0000, &bytes) } else { MappedImage::pe(&bytes)? };
-        let writable = writable_ranges(&bytes, raw, &image)?;
+        // an import slot holds the address of a library function, not a value the function takes as input
+        let mut writable = writable_ranges(&bytes, raw, &image)?;
+        for (slot, _) in &image.slots {
+            let mut next = Vec::new();
+            for (b, e) in writable {
+                if *slot + 4 <= b || *slot >= e {
+                    next.push((b, e));
+                } else {
+                    if b < *slot {
+                        next.push((b, *slot));
+                    }
+                    if *slot + 4 < e {
+                        next.push((*slot + 4, e));
+                    }
+                }
+            }
+            writable = next;
+        }
         let tracer = Tracer::new(&image, writable)?;
         let mut machine = Machine::new(&image)?;
         machine.trace_on()?;
@@ -1516,8 +1552,34 @@ impl Env {
             None => BTreeMap::new(),
         };
         let abs = std::fs::canonicalize(image_path).unwrap_or_else(|_| image_path.to_path_buf());
-        Ok(Env { image, image_sha: sha256_of(&bytes), layout: if raw { "raw" } else { "pe" }, image_path: abs, tracer, machine, functions })
+        Ok(Env { image, image_sha: sha256_of(&bytes), layout: if raw { "raw" } else { "pe" }, image_path: abs, tracer, machine, functions, services_text: String::new(), service_keys: None, dump: None })
     }
+
+    /// Every draft runs under (and carries) the service keys in `services_file`, with `dump` for libraries and slots.
+    pub fn with_services(mut self, services_file: Option<&Path>, dump: Option<PathBuf>) -> Result<Env, String> {
+        if let Some(p) = services_file {
+            let text = std::fs::read_to_string(p).map_err(|e| format!("read {}: {e}", p.display()))?;
+            let keys: crate::fn_services::ServiceKeys = serde_norway::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+            self.services_text = text;
+            self.service_keys = Some(keys);
+        }
+        self.dump = dump;
+        Ok(self)
+    }
+
+    /// Put the services on the machine the search runs on.
+    fn configure_services(&mut self) -> Result<(), String> {
+        let Some(keys) = &self.service_keys else { return Ok(()) };
+        let table = self.machine.import_table();
+        let facts = crate::fn_services::ImageFacts { imports: &table, securom: self.machine.securom() };
+        let ctx = draft_ctx(&self.dump);
+        let services = crate::fn_services::build(keys, &facts, &ctx)?;
+        self.machine.configure(services)
+    }
+}
+
+fn draft_ctx(dump: &Option<PathBuf>) -> crate::fn_services::Ctx<'_> {
+    crate::fn_services::Ctx { spec_dir: Path::new("."), dump: dump.as_deref() }
 }
 
 fn stop_name(s: &Stop) -> String {
@@ -1764,6 +1826,7 @@ pub fn draft(env: &mut Env, va: u32) -> Result<(Option<String>, Row), String> {
         Err(e) => return Ok((None, fail_row(va, e))),
     };
     let mut shape = discover(&mut env.tracer, &body)?;
+    env.configure_services()?;
     let c = consts(&body, &env.image);
     // search, then run what the search found through the tracer: inputs only a found case reaches join the draft, and the search runs again
     let (mut d, mut slots, mut found);
@@ -1846,8 +1909,8 @@ pub fn draft(env: &mut Env, va: u32) -> Result<(Option<String>, Row), String> {
             if let Some(g) = gen.as_mut() {
                 // keep the vectors file under the limit
                 loop {
-                    let text = emit(&d, &slots, &explicit, Some(*g), &Header { unsettled: &unsettled, info: &[] }, layout_raw.as_deref());
-                    let (v, _) = vectors_on(&text, &mut env.machine, &env.image_sha, env.layout)?;
+                    let text = emit(&d, &slots, &explicit, Some(*g), &Header { unsettled: &unsettled, info: &[], services: &env.services_text }, layout_raw.as_deref());
+                    let (v, _) = vectors_on(&text, &mut env.machine, &env.image_sha, env.layout, &draft_ctx(&env.dump))?;
                     let _ = env.machine.take_trace();
                     if v.len() <= VECTORS_LIMIT || g.count == 0 {
                         break;
@@ -1859,8 +1922,8 @@ pub fn draft(env: &mut Env, va: u32) -> Result<(Option<String>, Row), String> {
                     }
                 }
             }
-            let text = emit(&d, &slots, &explicit, gen, &Header { unsettled: &unsettled, info: &[] }, layout_raw.as_deref());
-            let (v, counts) = vectors_on(&text, &mut env.machine, &env.image_sha, env.layout)?;
+            let text = emit(&d, &slots, &explicit, gen, &Header { unsettled: &unsettled, info: &[], services: &env.services_text }, layout_raw.as_deref());
+            let (v, counts) = vectors_on(&text, &mut env.machine, &env.image_sha, env.layout, &draft_ctx(&env.dump))?;
             let _ = env.machine.take_trace();
             let total = counts.returned + counts.badstack + counts.fault + counts.left + counts.limit;
             if counts.returned == total && v.len() <= VECTORS_LIMIT {
@@ -1899,7 +1962,7 @@ pub fn draft(env: &mut Env, va: u32) -> Result<(Option<String>, Row), String> {
     }
     // coverage and one-way branches of the final spec, from one traced run of it
     let _ = env.machine.take_trace();
-    let (_, final_counts) = vectors_on(&text, &mut env.machine, &env.image_sha, env.layout)?;
+    let (_, final_counts) = vectors_on(&text, &mut env.machine, &env.image_sha, env.layout, &draft_ctx(&env.dump))?;
     let trace = env.machine.take_trace();
     let executed: BTreeSet<u32> = trace.executed.iter().copied().filter(|a| body.insns.contains_key(a)).collect();
     let mut one_way: Vec<String> = Vec::new();
@@ -1925,9 +1988,9 @@ pub fn draft(env: &mut Env, va: u32) -> Result<(Option<String>, Row), String> {
         info_lines.push(format!("{dropped} searched cases did not return under fn-vectors and were dropped"));
     }
     info_lines.push(format!("search: {} runs, {} cases", found.runs, found.cases.len()));
-    let mut text = emit(&d, &slots, &explicit, chosen_gen, &Header { unsettled: &unsettled, info: &info_lines }, layout_raw.as_deref());
+    let mut text = emit(&d, &slots, &explicit, chosen_gen, &Header { unsettled: &unsettled, info: &info_lines, services: &env.services_text }, layout_raw.as_deref());
     // the header changed, nothing else: the run above is the final run
-    let (final_vec, _) = vectors_on(&text, &mut env.machine, &env.image_sha, env.layout)?;
+    let (final_vec, _) = vectors_on(&text, &mut env.machine, &env.image_sha, env.layout, &draft_ctx(&env.dump))?;
     let _ = env.machine.take_trace();
     if !text.ends_with('\n') {
         text.push('\n');
@@ -1967,9 +2030,12 @@ fn read_list(path: &Path) -> Result<Vec<u32>, String> {
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let (mut va, mut image, mut functions, mut out, mut list, mut out_dir) = (None, None, None, None, None, None);
+    let (mut services, mut dump): (Option<PathBuf>, Option<PathBuf>) = (None, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
+            "--services" => services = Some(PathBuf::from(it.next().ok_or("--services needs a path")?)),
+            "--dump" => dump = Some(PathBuf::from(it.next().ok_or("--dump needs a path")?)),
             "--image" => image = Some(PathBuf::from(it.next().ok_or("--image needs a path")?)),
             "--functions" => functions = Some(PathBuf::from(it.next().ok_or("--functions needs a path")?)),
             "--out" => out = Some(PathBuf::from(it.next().ok_or("--out needs a path")?)),
@@ -1984,7 +2050,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     match (va, list) {
         (Some(va), None) => {
             let wanted: BTreeSet<u32> = [va].into_iter().collect();
-            let mut env = Env::open(&image, functions.as_deref(), &wanted)?;
+            let mut env = Env::open(&image, functions.as_deref(), &wanted)?.with_services(services.as_deref(), dump)?;
             let (text, row) = draft(&mut env, va)?;
             eprint!("{}{}", Row::HEADER, row.line());
             match text {
@@ -2001,7 +2067,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
             let vas = read_list(&list)?;
             let wanted: BTreeSet<u32> = vas.iter().copied().collect();
-            let mut env = Env::open(&image, functions.as_deref(), &wanted)?;
+            let mut env = Env::open(&image, functions.as_deref(), &wanted)?.with_services(services.as_deref(), dump)?;
             let mut table = String::from(Row::HEADER);
             for va in vas {
                 let (text, row) = match draft(&mut env, va) {
@@ -2061,8 +2127,14 @@ mod tests {
         put(0x0040_1100, &[0xA1, 0x00, 0x20, 0x40, 0x00, 0xA3, 0x04, 0x20, 0x40, 0x00, 0xC3]);
         // cmp dword [0x00402000],5; jne +6; mov eax,1; ret; xor eax,eax; ret   (a global that picks the path)
         put(0x0040_1120, &[0x83, 0x3D, 0x00, 0x20, 0x40, 0x00, 0x05, 0x75, 0x06, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3, 0x33, 0xC0, 0xC3]);
+        // push 0x402100; call [0x00402020]; mov eax,[esp+4]; ret   (EnterCriticalSection, then an input)
+        put(0x0040_1140, &[0x68, 0x00, 0x21, 0x40, 0x00, 0xFF, 0x15, 0x20, 0x20, 0x40, 0x00, 0x8B, 0x44, 0x24, 0x04, 0xC3]);
+        b[0x2020..0x2024].copy_from_slice(&0x7777_1000u32.to_le_bytes());
         let mut image = MappedImage::raw(BASE, &b);
         image.imports.push((0x7777_0000, "kernel32.dll!Sleep".to_string()));
+        image.imports.push((0x7777_1000, "KERNEL32.dll!EnterCriticalSection".to_string()));
+        image.slots.push((BASE + 0x2010, "kernel32.dll!Sleep".to_string()));
+        image.slots.push((BASE + 0x2020, "KERNEL32.dll!EnterCriticalSection".to_string()));
         image
     }
 
@@ -2073,10 +2145,29 @@ mod tests {
         bytes[0x2010..0x2014].copy_from_slice(&0x7777_0000u32.to_le_bytes());
         let mut image = MappedImage::raw(BASE, &bytes);
         image.imports.push((0x7777_0000, "kernel32.dll!Sleep".to_string()));
+        image.imports.push((0x7777_1000, "KERNEL32.dll!EnterCriticalSection".to_string()));
+        image.slots.push((BASE + 0x2010, "kernel32.dll!Sleep".to_string()));
+        image.slots.push((BASE + 0x2020, "KERNEL32.dll!EnterCriticalSection".to_string()));
         let tracer = Tracer::new(&image, vec![(BASE + 0x2000, BASE + 0x3000)]).unwrap();
         let mut machine = Machine::new(&image).unwrap();
         machine.trace_on().unwrap();
-        Env { image, image_sha: "00".into(), layout: "raw", image_path: PathBuf::from("/nonexistent/image.bin"), tracer, machine, functions: BTreeMap::new() }
+        Env { image, image_sha: "00".into(), layout: "raw", image_path: PathBuf::from("/nonexistent/image.bin"), tracer, machine, functions: BTreeMap::new(), services_text: String::new(), service_keys: None, dump: None }
+    }
+
+    #[test]
+    fn fn_a_call_through_a_modelled_import_is_refused_until_the_draft_runs_under_services() {
+        let mut env = env_for();
+        let (t, r) = draft(&mut env, 0x0040_1140).expect("draft");
+        assert!(t.is_none() && r.note.contains("calls through an import") && r.note.contains("EnterCriticalSection"), "{}", r.note);
+        let dir = std::env::temp_dir().join("fn_spec_services_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = dir.join("keys.yaml");
+        std::fs::write(&keys, "imports: auto\n").unwrap();
+        let mut env = env_for().with_services(Some(&keys), None).unwrap();
+        let (t, r) = draft(&mut env, 0x0040_1140).expect("draft");
+        let t = t.unwrap_or_else(|| panic!("no spec: {}", r.note));
+        assert!(t.contains("imports: auto"), "the spec carries the keys it ran under: {t}");
+        assert!(r.ended.starts_with("returned=") && r.ended.contains("left=0"), "{}", r.ended);
     }
 
     fn drafted(va: u32) -> (String, Row) {
