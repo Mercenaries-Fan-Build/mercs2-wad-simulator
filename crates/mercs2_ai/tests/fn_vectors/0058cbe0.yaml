@@ -1,0 +1,101 @@
+# 0x58CBE0 Store::table_erase (stimulus.rs): takes a key out of the stimulus records' id table and puts back the run behind it.
+# Registers/stack read before writing: ecx = key; nothing on the stack (cdecl, plain ret). esi, ebx are pushed and popped.
+# It reads: the keys 0x17B8450 (0x514 slots, 4 bytes), the values 0x17B7000 (0x514 slots, 4 bytes: the block ends where the keys begin),
+#   the count [0x17B6FF8]. Calls 0x8242B0 (key probe; esi = the table, stack 0x514; pops 4 by the caller) and 0x58C980 (insert; ecx = key,
+#   stack = pointer to the value; reads the value through the pointer, writes key and value at the first free slot from key % 0x514, count + 1).
+# Returns al: 0 for key 0 (0x58CBE5 JZ), 0 for a miss (0x58CC00 JL), 1 when the key was found (0x58CC1B / 0x58CC69). Upper bytes of eax are
+#   not the function's (the test compares al).
+# Writes: keys[slot] = 0 (0x58CC02), [0x17B6FF8] -= 1 (0x58CC14), then for each following non-empty slot (0x58CC30..0x58CC66): the key is
+#   cleared, the count lowered, 0x58C980 puts it in again (count + 1 and key/value written at its first free slot from its home).
+# The table is given as two windows (slots 0..13 and slots 0x510..0x513); the slots between hold 0 (the image's bss) in every case, so the
+#   probe and the run walk only these windows. Every key's home (key % 0x514) lies inside a window (low keys 0..13, high keys 0x510..0x521,
+#   whose homes are 0x510..0x513 and 0..13) and a re-inserted key lands between its home and the slot it left, so every slot the function
+#   writes is in a captured window.
+# Cases that reach each branch: key 0 (key: 0); a miss (key 14 with nothing there, the generated cases); a hit with an empty slot behind it
+#   (hit alone); a hit with a run behind it whose members stay (home = own slot) and ones that move back (home before the slot); a run that
+#   wraps from slot 0x513 to slot 0 (the wrap case).
+name: fn_0058cbe0
+function: 0x0058cbe0
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+max_steps: 20000
+args:
+  - {name: key, kind: int, reg: ecx, min: 0, max: 14, edges: bounded, default: 5}
+  - name: g_keys
+    kind: global
+    address: 0x017B8450
+    size: 0x38
+    fields:
+      - {name: k0, offset: 0x0, kind: int, min: 0, max: 13, edges: none, default: 0}
+      - {name: k1, offset: 0x4, kind: int, min: 0, max: 13, edges: none, default: 0}
+      - {name: k2, offset: 0x8, kind: int, min: 0, max: 13, edges: none, default: 0}
+      - {name: k3, offset: 0xC, kind: int, min: 0, max: 13, edges: none, default: 0}
+      - {name: k4, offset: 0x10, kind: int, min: 0, max: 13, edges: none, default: 0}
+      - {name: k5, offset: 0x14, kind: int, min: 0, max: 13, edges: none, default: 5}
+      - {name: k6, offset: 0x18, kind: int, min: 0, max: 13, edges: none, default: 6}
+      - {name: k7, offset: 0x1C, kind: int, min: 0, max: 13, edges: none, default: 5}
+      - {name: k8, offset: 0x20, kind: int, min: 0, max: 13, edges: none, default: 0}
+      - {name: k9, offset: 0x24, kind: int, min: 0, max: 13, edges: none, default: 0}
+      - {name: k10, offset: 0x28, kind: int, min: 0, max: 13, edges: none, default: 0}
+      - {name: k11, offset: 0x2C, kind: int, min: 0, max: 13, edges: none, default: 0}
+      - {name: k12, offset: 0x30, kind: int, min: 0, max: 13, edges: none, default: 0}
+      - {name: k13, offset: 0x34, kind: int, min: 0, max: 13, edges: none, default: 0}
+  - name: g_keys_hi
+    kind: global
+    address: 0x017B9890
+    size: 0x10
+    fields:
+      - {name: h510, offset: 0x0, kind: int, min: 0x510, max: 0x521, edges: none, default: 0}
+      - {name: h511, offset: 0x4, kind: int, min: 0x510, max: 0x521, edges: none, default: 0}
+      - {name: h512, offset: 0x8, kind: int, min: 0x510, max: 0x521, edges: none, default: 0}
+      - {name: h513, offset: 0xC, kind: int, min: 0x510, max: 0x521, edges: none, default: 0}
+  - name: g_vals
+    kind: global
+    address: 0x017B7000
+    size: 0x38
+    fields:
+      - {name: v0, offset: 0x0, kind: int, min: 100, max: 200, edges: none, default: 100}
+      - {name: v1, offset: 0x4, kind: int, min: 100, max: 200, edges: none, default: 101}
+      - {name: v2, offset: 0x8, kind: int, min: 100, max: 200, edges: none, default: 102}
+      - {name: v3, offset: 0xC, kind: int, min: 100, max: 200, edges: none, default: 103}
+      - {name: v4, offset: 0x10, kind: int, min: 100, max: 200, edges: none, default: 104}
+      - {name: v5, offset: 0x14, kind: int, min: 100, max: 200, edges: none, default: 105}
+      - {name: v6, offset: 0x18, kind: int, min: 100, max: 200, edges: none, default: 106}
+      - {name: v7, offset: 0x1C, kind: int, min: 100, max: 200, edges: none, default: 107}
+      - {name: v8, offset: 0x20, kind: int, min: 100, max: 200, edges: none, default: 108}
+      - {name: v9, offset: 0x24, kind: int, min: 100, max: 200, edges: none, default: 109}
+      - {name: v10, offset: 0x28, kind: int, min: 100, max: 200, edges: none, default: 110}
+      - {name: v11, offset: 0x2C, kind: int, min: 100, max: 200, edges: none, default: 111}
+      - {name: v12, offset: 0x30, kind: int, min: 100, max: 200, edges: none, default: 112}
+      - {name: v13, offset: 0x34, kind: int, min: 100, max: 200, edges: none, default: 113}
+  - name: g_vals_hi
+    kind: global
+    address: 0x017B8440
+    size: 0x10
+    fields:
+      - {name: w510, offset: 0x0, kind: int, min: 300, max: 400, edges: none, default: 310}
+      - {name: w511, offset: 0x4, kind: int, min: 300, max: 400, edges: none, default: 311}
+      - {name: w512, offset: 0x8, kind: int, min: 300, max: 400, edges: none, default: 312}
+      - {name: w513, offset: 0xC, kind: int, min: 300, max: 400, edges: none, default: 313}
+  - {name: g_count, kind: global, address: 0x017B6FF8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 3, max: 30, default: 3, edges: none}]}
+capture: [eax, "mem:0x017B8450:0x38", "mem:0x017B7000:0x38", "mem:0x017B9890:0x10", "mem:0x017B8440:0x10", "mem:0x017B6FF8:4"]
+cases:
+  # default: key 5 at slot 5, key 6 at its home 6, key 5 (displaced) at 7: erasing 5 moves the displaced one back to 5.
+  - {}
+  - {key: 0}
+  - {key: 14}
+  - {key: 6}
+  - {key: 7}
+  # hit with nothing behind it
+  - {key: 9, g_keys: {k9: 9, k5: 0, k6: 0, k7: 0}}
+  # a run whose members stay
+  - {key: 8, g_keys: {k8: 8, k9: 9, k10: 10, k11: 11, k5: 0, k6: 0, k7: 0}}
+  # a run that wraps from slot 0x513 to 0 (key 0xA27 has home 0x513): erasing 0x513 moves it back to slot 0x513
+  - {key: 0x513, g_keys: {k0: 0xA27, k5: 0, k6: 0, k7: 0}, g_keys_hi: {h513: 0x513}}
+  # a run in the high window: slot 0x510 with its home, 0x511 holds key 0xA25 (home 0x511 too: it stays), 0x512 holds 0x511 (displaced)
+  - {key: 0x510, g_keys: {k5: 0, k6: 0, k7: 0}, g_keys_hi: {h510: 0x510, h511: 0xA25, h512: 0x511}}
+  # the key 0xA27 (above the table size) itself, home 0x513, sitting at slot 0
+  - {key: 0xA27, g_keys: {k0: 0xA27, k5: 0, k6: 0, k7: 0}, g_keys_hi: {h513: 0x513}}
+generate: {seed: 21, count: 120, edges: true}
