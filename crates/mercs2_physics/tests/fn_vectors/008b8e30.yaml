@@ -1,0 +1,12 @@
+# fn-spec: coverage 8/8 instructions (100.0%) by the cases below and the generated ones
+# fn-spec: search: 1 runs, 1 cases
+function: 0x008b8e30
+name: fn_008b8e30
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: s0, kind: out, size: 0x20}
+capture: [eax, "out:s0"]
+cases:
+  - {}
+generate: {seed: 1, count: 60, edges: true}
