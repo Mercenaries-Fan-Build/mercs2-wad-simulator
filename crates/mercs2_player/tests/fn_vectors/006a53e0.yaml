@@ -1,0 +1,71 @@
+# FUN_006A53E0 (pc-v10, 0x6A53E0..0x6A541B, 60 bytes): copies the inclusion keys of a player's boundary set into a
+# caller buffer and returns their count clamped to 0x40 (`BoundarySet::inclusion_keys`, boundary.rs). Porter's spec, signed
+# by hand from the disassembly (evidence/p2_player/dis_006a53e0.txt).
+#
+# Convention: cdecl with no stack arguments, `ret` pops 0. The record is in esi (the player's boundary set, the
+# `+0x260` lists), the out buffer in edi (the caller's array of dwords). eax = the count on entry to the loop.
+#
+# PROVEN from the disassembly:
+#   0x6A53E0 mov eax,[esi+0x2E8]         count of the inclusion list
+#   0x6A53E6..0x6A53EB                   eax = min(count, 0x40) (`cmp eax,0x40; jbe`, unsigned)
+#   0x6A53F2 test eax,eax; jbe 0x6A541B  nothing copied for a count of 0 (eax left as it was: 0 or the count)
+#   0x6A53F6..0x6A5400                   edx = [esi+ecx*8+0x260] while ecx < [esi+0x2E8] (signed `jl`)
+#   0x6A5409                             edx = &[esi+0x2E0] (the default record) when ecx >= count (signed):
+#                                        reached only when count is negative (unsigned eax clamps to 0x40 and ecx 0 is
+#                                        not below count); a record count is never negative, see the test
+#   0x6A5411                             out[ecx] = key; ecx++ while ecx < eax (unsigned `jb`)
+#   returns eax = min(count, 0x40) for a positive count, eax = count (0) for a zero one.
+#
+# Globals: none read.
+#
+# Branches and the cases that reach them:
+#   B1 0x6A53E9 count <= 0x40 (no clamp) / count > 0x40 (clamp)       explicit: 16 (no clamp), 64 (no clamp, edge), 70 (clamp)
+#   B2 0x6A53F4 count == 0 (nothing) / > 0 (copy)                         explicit: 0, 1
+#   B3 0x6A53FA signed ecx < count (record) / not (default record)        generated, and explicit negative count 0xFFFFFFFF
+#                                                                         (the default record branch: a negative count)
+#
+# Inputs the exe reads: the count (+0x2E8) and the keys (+0x260 + 8*i, i < 16), the default record's key (+0x2E0).
+# The fields k16..k63 (+0x2E8..) of the port's set do not exist as records: the exe reads the count word there for
+# keys past 16, so those reads are a layout fact of the exe's list, not a state the port can hold.
+function: 0x006a53e0
+name: fn_006a53e0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: rec
+    kind: in
+    size: 0x460
+    reg: esi
+    fields:
+      - {name: k0, offset: 608, kind: int, default: 0}
+      - {name: k1, offset: 616, kind: int, default: 0}
+      - {name: k2, offset: 624, kind: int, default: 0}
+      - {name: k3, offset: 632, kind: int, default: 0}
+      - {name: k4, offset: 640, kind: int, default: 0}
+      - {name: k5, offset: 648, kind: int, default: 0}
+      - {name: k6, offset: 656, kind: int, default: 0}
+      - {name: k7, offset: 664, kind: int, default: 0}
+      - {name: k8, offset: 672, kind: int, default: 0}
+      - {name: k9, offset: 680, kind: int, default: 0}
+      - {name: k10, offset: 688, kind: int, default: 0}
+      - {name: k11, offset: 696, kind: int, default: 0}
+      - {name: k12, offset: 704, kind: int, default: 0}
+      - {name: k13, offset: 712, kind: int, default: 0}
+      - {name: k14, offset: 720, kind: int, default: 0}
+      - {name: k15, offset: 728, kind: int, default: 0}
+      - {name: def, offset: 736, kind: int, default: 0}
+      - {name: count, offset: 744, kind: int, min: 0, max: 16, edges: bounded, default: 0}
+  - name: out
+    kind: out
+    size: 0x100
+    reg: edi
+capture: [eax, "out:out"]
+cases:
+  - {rec: {count: 0}}
+  - {rec: {count: 1}}
+  - {rec: {count: 16}}
+  - {rec: {count: 17}}
+  - {rec: {count: 64}}
+  - {rec: {count: 70}}
+  - {rec: {count: "0xffffffff"}}
+generate: {seed: 1, count: 60, edges: true}
