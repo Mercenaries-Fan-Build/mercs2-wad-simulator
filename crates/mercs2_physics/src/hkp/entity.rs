@@ -6,7 +6,7 @@
 //! the manager functions at `0x8D3DA0`–`0x8D4930` read in the asm).
 
 use super::contact::{ContactPointAddedEvent, ContactPointConfirmedEvent, ContactPointRemovedEvent, ContactProcessEvent};
-use super::motion::{Motion, MOTION_FIXED};
+use super::motion::{Motion, MOTION_FIXED, MOTION_KEYFRAMED};
 use super::world::SolverInfo;
 
 /// `hkpMaterial` at entity `+0x80`.
@@ -122,6 +122,28 @@ pub struct RigidBody {
     /// taken out by removeProperty `0x8DC800` ([`Self::remove_property`]), read by `0x407BC0` ([`Self::property`]) and `0x40E910` ([`Self::has_property`]). The game's link
     /// (key `0x2001`) is not held here: the engine keeps the links by body.
     pub properties: Vec<EntityProperty>,
+    /// `+0x1E8` the saved motion (the entity's `SavedMotion`, a heap `hkpMaxSizeMotion` of 0x120 bytes): the dynamic motion
+    /// a body had when `0x6B2140` made it fixed or keyframed, which setMotionType to a dynamic type puts back.
+    pub(crate) saved_motion: Option<Box<Motion>>,
+    /// `+0x1EC` the quality type (`+0x2A`) the body had when its motion was saved.
+    pub(crate) saved_quality: u16,
+}
+
+/// Whether motion type `t` is neither keyframed (6) nor fixed (7): the `0x6B15E0` tests `cmp t, 7` / `cmp t, 6` that make
+/// the two flags it hands `0x6B2140`.
+pub(crate) fn is_dynamic_type(t: u8) -> bool {
+    t != MOTION_FIXED && t != MOTION_KEYFRAMED
+}
+
+/// What [`RigidBody::set_motion_type`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MotionTypeChange {
+    /// The motion is what it was: the type was the body's already, or a dynamic type was asked of a body with no saved motion.
+    Unchanged,
+    /// The motion was swapped.
+    Changed,
+    /// A dynamic body was asked for another dynamic type, which is not ported; only a restore of the saved motion happened.
+    DynamicToDynamic,
 }
 
 /// One entry of a world object's property array (16 bytes: the key at `+0`, the value at `+8`; `+4` is not
@@ -186,6 +208,8 @@ impl RigidBody {
             storage_index: NO_STORAGE_INDEX,
             references: 1,
             properties: Vec::new(),
+            saved_motion: None,
+            saved_quality: 0,
         }
     }
 
@@ -256,6 +280,83 @@ impl RigidBody {
     /// accumulator 0 in the solve (its `+0x90` stays 0).
     pub fn is_fixed(&self) -> bool {
         self.motion.motion_type == MOTION_FIXED
+    }
+
+    /// setMotionType `0x6B15E0(this, type, activation, full_check)` for a body in no world (`[this+8]` = 0), the part that
+    /// changes the body: the same type changes nothing (`0x6B15F3`); a dynamic type asked of a fixed or keyframed body
+    /// that has no saved motion changes nothing (`0x6B1645`); else [`Self::swap_motion`] with no world. `quality_type`
+    /// is the collidable's `+0x2A`.
+    pub fn set_motion_type(&mut self, quality_type: &mut u16, new_type: u8) -> MotionTypeChange {
+        if self.motion.motion_type == new_type {
+            return MotionTypeChange::Unchanged;
+        }
+        if is_dynamic_type(new_type) && !is_dynamic_type(self.motion.motion_type) && self.saved_motion.is_none() {
+            return MotionTypeChange::Unchanged;
+        }
+        self.swap_motion(quality_type, new_type, None)
+    }
+
+    /// The motion swap `0x6B2140(type, new_dynamic, old_dynamic, world)` (its `ESI` is the body), without the bounding-volume
+    /// reset `0x8DD7D0` and the keyframed step `0x8978E0` of a body that has stepped, which the caller makes. With `si`
+    /// the world's solver info (`world + 0x2C5`..`0x2C7`), the new motion takes the world's select flags (`0x6AF2D0`, at
+    /// `0x6B2556`).
+    ///
+    /// - A fixed or keyframed target (`0x6B2140` with `new_dynamic` 0): the new motion is the constructor of the type
+    ///   (`0x8EF470`, `0x8F4740`) at the old motion's translation (`+0x110`) and rotation (`+0x150`), over the old
+    ///   motion's state ([`Motion::copy_state_from`], `0x6B2590`) and counter (`+0x09`); a keyframed one also takes the two
+    ///   velocities (`0x8DF680`). A body that was dynamic keeps its old motion as the saved motion and its quality type
+    ///   as the saved one, and its quality type becomes `(type != 7) + 1`: 1 fixed, 2 keyframed; one that was
+    ///   fixed or keyframed keeps what it saved.
+    /// - A dynamic target of a fixed or keyframed body: the saved motion is the motion again and the saved quality type
+    ///   the quality type.
+    /// - A dynamic target of a dynamic body, and a motion that is not the requested type after the restore, build the
+    ///   new motion by the motion factory `0x8D4E90` from the old one's inertia: not ported, it prints one `[unported]`
+    ///   line and leaves the motion.
+    pub(crate) fn swap_motion(&mut self, quality_type: &mut u16, new_type: u8, si: Option<&SolverInfo>) -> MotionTypeChange {
+        let old_dynamic = is_dynamic_type(self.motion.motion_type);
+        let mut change = MotionTypeChange::Changed;
+        if !is_dynamic_type(new_type) {
+            let temp = self.motion.clone();
+            let (position, rotation) = (temp.translation, temp.rot1);
+            let mut new = if new_type == MOTION_FIXED {
+                Motion::new_fixed(position, rotation, temp.max_linear_velocity, temp.max_angular_velocity, temp.deactivation_class)
+            } else {
+                Motion::new_keyframed(position, rotation, temp.max_linear_velocity, temp.max_angular_velocity, temp.deactivation_class)
+            };
+            new.copy_state_from(&temp);
+            new.deactivation_integrate_counter = temp.deactivation_integrate_counter;
+            if new_type == MOTION_FIXED {
+                if temp.com1[3] != 0.0 {
+                    println!("[unported] 0x008978E0 the keyframed step of a body that has stepped: the fixed motion keeps the transform it was copied with");
+                }
+            } else {
+                new.linear_velocity = temp.linear_velocity;
+                new.angular_velocity = temp.angular_velocity;
+            }
+            if old_dynamic {
+                self.saved_motion = Some(Box::new(temp));
+                self.saved_quality = *quality_type;
+            }
+            *quality_type = u16::from(new_type != MOTION_FIXED) + 1;
+            self.motion = new;
+        } else {
+            if !old_dynamic {
+                if let Some(mut saved) = self.saved_motion.take() {
+                    saved.copy_state_from(&self.motion);
+                    saved.deactivation_num_inactive_frames = [0, 0];
+                    self.motion = *saved;
+                    *quality_type = self.saved_quality;
+                }
+            }
+            if self.motion.motion_type != new_type && new_type != 1 {
+                println!("[unported] 0x006B2140 dynamic motion type {} to {new_type}: the new motion is built by the motion factory 0x8D4E90 from the old one's inertia; the motion keeps its type", self.motion.motion_type);
+                change = MotionTypeChange::DynamicToDynamic;
+            }
+        }
+        if let Some(si) = si {
+            stamp_world_select_flags(&mut self.motion, si);
+        }
+        change
     }
 
     /// The listener count at `+0x1F4`.
@@ -376,5 +477,99 @@ mod tests {
         assert_eq!(b.motion.deactivation_num_inactive_frames, [0xC000, 0xC000]);
         b.set_deactivator(Deactivator::Never, None);
         assert_eq!((b.motion.deactivation_integrate_counter, b.motion.deactivation_num_inactive_frames), (0xFF, [0, 0]));
+    }
+}
+
+#[cfg(test)]
+mod fn_vectors_world_ops {
+    //! `0x6B2140` against [`RigidBody::swap_motion`], and the guards of `0x6B15E0` against [`RigidBody::set_motion_type`].
+    //! The exe's motion is the 0x120-byte object at the entity's `+0xD0`; [`motion_at`] reads the port's [`Motion`] out of
+    //! one, field by field, at the offsets the struct documents.
+
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn half(b: &[u8], off: usize) -> u16 {
+        u16::from_le_bytes([b[off], b[off + 1]])
+    }
+
+    fn lane4(b: &[u8], off: usize) -> [f32; 4] {
+        [0, 4, 8, 12].map(|k| f32::from_bits(word(b, off + k)))
+    }
+
+    /// The motion object at `off` of `b`: type `+0x08`, counter `+0x09`, the inactive counts `+0x0A`, `+0x0C`, the state from
+    /// `+0x10`, the inertia and mass `+0xC0`, the velocities `+0xD0`, `+0xE0` and the deactivation reference `+0xF0`..`+0x114`.
+    fn motion_at(b: &[u8], off: usize) -> Motion {
+        Motion {
+            motion_type: b[off + 8],
+            deactivation_integrate_counter: b[off + 9],
+            deactivation_num_inactive_frames: [half(b, off + 0xA), half(b, off + 0xC)],
+            rotation: [lane4(b, off + 0x10), lane4(b, off + 0x20), lane4(b, off + 0x30)],
+            translation: lane4(b, off + 0x40),
+            com0: lane4(b, off + 0x50),
+            com1: lane4(b, off + 0x60),
+            rot0: lane4(b, off + 0x70),
+            rot1: lane4(b, off + 0x80),
+            com_local: lane4(b, off + 0x90),
+            delta_angle: lane4(b, off + 0xA0),
+            object_radius: f32::from_bits(word(b, off + 0xB0)),
+            linear_damping: f32::from_bits(word(b, off + 0xB4)),
+            angular_damping: f32::from_bits(word(b, off + 0xB8)),
+            max_linear_velocity: b[off + 0xBC],
+            max_angular_velocity: b[off + 0xBD],
+            deactivation_class: b[off + 0xBE],
+            inertia_and_mass_inv: lane4(b, off + 0xC0),
+            linear_velocity: lane4(b, off + 0xD0),
+            angular_velocity: lane4(b, off + 0xE0),
+            deactivation_ref_position: [lane4(b, off + 0xF0), lane4(b, off + 0x100)],
+            deactivation_ref_orientation: [word(b, off + 0x110), word(b, off + 0x114)],
+        }
+    }
+
+    #[test]
+    fn fn_006b2140_swaps_the_motion_of_a_body_in_no_world() {
+        let text = include_str!("../../tests/fn_vectors/006b2140.vec");
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x006b2140"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let mut kinds = [0usize; 3];
+        for (i, c) in v.cases.iter().enumerate() {
+            assert_eq!(c.end, End::Returned, "row {i} returned: {}", c.detail);
+            let (e_in, e_out, mem) = (&c.inputs[0], &c.outputs[1], &c.outputs[2]);
+            let (t, new_dyn, old_dyn) = (c.input_u32(1) as u8, c.input_u32(2), c.input_u32(3));
+            assert_eq!(c.input_u32(4), 0, "row {i}: no world");
+            let mut body = RigidBody::new(motion_at(e_in, 0xD0), Material { response_type: 1, friction: 0.0, restitution: 0.0 }, 0, 0);
+            let mut quality = half(e_in, 0x2A);
+            let had_saved = word(e_in, 0x1E8) != 0 && old_dyn == 0;
+            if had_saved {
+                body.saved_motion = Some(Box::new(motion_at(&c.inputs[5], 0)));
+                body.saved_quality = half(e_in, 0x1EC);
+            }
+            assert_eq!(new_dyn == 0, !is_dynamic_type(t), "row {i}: the flag is the type's");
+            assert_eq!(old_dyn != 0, is_dynamic_type(body.motion.motion_type), "row {i}: the flag is the old type's");
+            body.swap_motion(&mut quality, t, None);
+            assert_eq!(body.motion, motion_at(e_out, 0xD0), "row {i}: the motion");
+            assert_eq!(quality, half(e_out, 0x2A), "row {i}: the quality type");
+            if new_dyn == 0 && old_dyn != 0 {
+                kinds[0] += 1;
+                assert_eq!(body.saved_motion.as_deref(), Some(&motion_at(mem, 0)), "row {i}: the saved motion");
+                assert_eq!(body.saved_quality, half(e_out, 0x1EC), "row {i}: the saved quality type");
+            } else if new_dyn == 0 {
+                kinds[1] += 1;
+                assert_eq!(word(e_out, 0x1E8), word(e_in, 0x1E8), "row {i}: the exe keeps the saved motion");
+                assert_eq!(body.saved_motion.as_deref(), Some(&motion_at(&c.inputs[5], 0)), "row {i}: and so does the port");
+            } else {
+                kinds[2] += 1;
+                assert!(body.saved_motion.is_none(), "row {i}: the saved motion is put back");
+            }
+        }
+        assert!(kinds.iter().all(|&k| k >= 1) && kinds[0] > 40, "{kinds:?}");
     }
 }
