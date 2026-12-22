@@ -1,0 +1,35 @@
+name: "0x8F9BC0 (FUN_008f9bc0): the tail the phantom's three broadcasts jump to with eax = &array (data +0, count +4, capacity +8)"
+function: 0x008f9bc0
+convention: stdcall
+pops: 0
+# fpu_cw 0x027F: no arithmetic in the part of the function that is readable (the count minus one and a sign test).
+# Reads (PROVEN, disassembly 0x8F9BC0..0x8F9BFF): eax = the array header; esi = [eax+4] - 1; js 0x8F9BFE (pop esi; ret) when the count
+# is 0; else push ebx and `jmp [0x24552BC]` = 0x24BBA90, a SecuROM VM entry in every capture (`push 0x24BBA9A; call 0x1AAFF10`).
+# The VM body is not readable; what it did to the array is read here from the rows (the splice emulator runs it through slots: auto).
+# Compared: the header's count word and the entries.
+fpu_cw: 0x027F
+slots: auto
+args:
+  - {name: arr, kind: inout, size: 12, reg: eax, fields: [
+      {name: data, offset: 0, kind: ptr, to: ents},
+      {name: count, offset: 4, kind: int, min: 0, max: 8, edges: bounded},
+      {name: cap, offset: 8, kind: int, min: 0x80000008, max: 0x80000008}]}
+  - {name: ents, kind: heap, size: 32, fields: [
+      {name: e0, offset: 0, kind: int},
+      {name: e1, offset: 4, kind: int},
+      {name: e2, offset: 8, kind: int},
+      {name: e3, offset: 12, kind: int},
+      {name: e4, offset: 16, kind: int},
+      {name: e5, offset: 20, kind: int},
+      {name: e6, offset: 24, kind: int},
+      {name: e7, offset: 28, kind: int}]}
+capture: ["out:arr", "out:ents"]
+cases:
+  - {arr: {count: 0}}
+  - {arr: {count: 1}, ents: {e0: 0}}
+  - {arr: {count: 1}, ents: {e0: 5}}
+  - {arr: {count: 4}, ents: {e0: 1, e1: 0, e2: 2, e3: 0}}
+  - {arr: {count: 4}, ents: {e0: 0, e1: 0, e2: 0, e3: 0}}
+  - {arr: {count: 5}, ents: {e0: 1, e1: 2, e2: 3, e3: 4, e4: 0, e5: 9}}
+  - {arr: {count: 8}, ents: {e0: 0, e1: 2, e2: 3, e3: 0, e4: 5, e5: 0, e6: 7, e7: 8}}
+generate: {seed: 3, count: 40, edges: true}
