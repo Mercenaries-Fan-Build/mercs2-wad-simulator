@@ -1,0 +1,22 @@
+# Written by hand. FUN_009f7590 (cdecl, ret plain): s0 = element size, s1 = the address of the cursor cell. Size 1: the cursor moves
+# on by 1 (the jump at 0x9F7598); size 2: the two bytes at the cursor are swapped (0x9F75A0..0x9F75AB), then the cursor moves by 2;
+# size 4: the four bytes are reversed (0x9F75BA..0x9F75D7), then the cursor moves by 4; any other size: the cursor moves by `size`
+# (0x9F75DF). The cursor cell holds the address 2 bytes into `data` (which the test checks is 16-aligned at its start); the data is
+# 0x20 random bytes, captured whole with the cursor cell. The size is bounded at 12 so every write stays inside the data.
+function: 0x009f7590
+name: fn_009f7590
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: size, kind: int, min: 0, max: 12, default: 0, edges: bounded}
+  - {name: cur, kind: inout, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: data, at: 2}]}
+  - {name: data, kind: heap, size: 0x20}
+capture: ["out:cur", "out:data"]
+cases:
+  - {size: 1}
+  - {size: 2}
+  - {size: 3}
+  - {size: 4}
+  - {size: 0}
+  - {size: 8}
+generate: {seed: 22, count: 60, edges: true}
