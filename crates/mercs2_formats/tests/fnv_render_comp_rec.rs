@@ -6,6 +6,9 @@
 //! a trampoline over the first bytes of `FUN_0064A600` that makes its insert add a key when the case says so.
 //! The recording stubs behind them capture what the reader hands on. The test builds the same calls from the
 //! port's reader item and compares them to the exe's, plus the size the reader asked the stream for.
+//!
+//! The vectors do not reach a row's `class`, `version` or `converter`: those are the registrar
+//! `FUN_0064EE60`'s values.
 
 use mercs2_formats::fn_vectors::{End, Vectors};
 use mercs2_formats::template_records::{reader_at, Call, Reader, State, Store};
@@ -65,6 +68,7 @@ mod support {
             u32::from_le_bytes(take(b, 4).try_into().expect("a word"))
         }
         let n = word(&mut b);
+        assert!(n <= 2, "a reader makes at most an upsert and a notify, the capture counts {n}");
         let mut out = Vec::new();
         for _ in 0..n {
             let stub = word(&mut b) as usize;
@@ -135,7 +139,9 @@ fn check(va: u32, vectors: &str) {
         assert_eq!(case.end, End::Returned, "case {}: {}", case.index, case.detail);
         assert_eq!(word(&case.outputs[0]), 1, "case {}: the reader returns 1", case.index);
         let key = word(&case.inputs[key_at]);
-        let second = slot("second").map_or(0, |i| word(&case.inputs[i]));
+        // A reader without a third argument pushes the literal 0, so the port is handed a nonzero word there:
+        // a table row that wrongly forwards it then differs from the exe's call.
+        let second = slot("second").map_or(0x5EC0_4D00, |i| word(&case.inputs[i]));
         let src = &case.inputs[src_at];
         let raw = calls(&stubs, &case.outputs[1]);
         let size = word(case.outputs.last().expect("the read size capture"));
@@ -310,9 +316,10 @@ mod retail {
 
     /// Every retail group of a class the readers load carries the reader's registered `info` version and
     /// records of exactly the reader's size, so the port's generic read keeps the bytes the reader stores,
-    /// except `EquipmentLink` (`FUN_0063A290`): its retail group has version 0x50 and a 16-byte payload
-    /// stride, and the reader reads 12 bytes. The test names that class and its stride; it does not
-    /// accept any other difference.
+    /// except `EquipmentLink` (`FUN_0063A290`), the one keyed group among them (`info` flags bit 0). For a
+    /// keyed group `FUN_00654940` reads the payload's first dword itself and hands it to the reader as
+    /// `second` (`0x654DB9` … `0x654DD6`), so the reader's 12 bytes are the other 12 of the 16-byte payload.
+    /// `group_records` does not split that dword off and returns an error for the group.
     #[test]
     fn retail_groups_carry_each_readers_version_and_record_size() {
         let c = retail_worldentity();
@@ -327,6 +334,8 @@ mod retail {
         }
         let classes: Vec<&str> = problems.iter().map(|(c, _)| *c).collect();
         assert_eq!(classes, ["EquipmentLink"], "{problems:#?}");
+        let keyed: Vec<&str> = READERS.iter().filter(|r| we.groups_of(r.class).any(|g| g.keyed)).map(|r| r.class).collect();
+        assert_eq!(keyed, ["EquipmentLink"], "the keyed groups among the readers' classes");
         let c = we.groups_of("EquipmentLink").next().expect("an EquipmentLink group");
         let fields: Vec<(u16, u8, u8)> = c.schema.fields.iter().map(|f| (f.byte_offset, f.bit_start, f.bit_width)).collect();
         println!("EquipmentLink: version {}, payload stride {}, fields {fields:?}", c.version, c.schema.payload_stride);
