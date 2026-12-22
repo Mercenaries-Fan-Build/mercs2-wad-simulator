@@ -1,7 +1,8 @@
 # 0x00414360, thiscall, RET 0 (the stack arguments are the caller's): record_point_fraction(from = ECX, to = EDI,
 # out = ESI, hf, from_user, to_user). Returns the fraction in XMM0 and writes the point P to [ESI].
 #
-# Listing (pc-v10, read in pass 2; the block 0x414506..0x414520 is not in Ghidra's listing and is read from the dump):
+# Listing (pc-v10, read in pass 2). Ghidra's listing has no instructions at 0x414506..0x414520; the harness executes
+# that block from the image bytes (coverage 125 of 130 instructions; the 5 not executed are 0x4144FE..0x414505):
 #   [ebp+8] = hf (f32); [ebp+0xC] = from_user (pointer, EBX); [ebp+0x10] = to_user (pointer, EAX)
 #   0x414369..0x41438B  x, y, z, w of to - from, clipped: P = from + hf * (to - from) on four lanes, stored at [esi]
 #   0x4143FD  CALL 0x417030 (same_point(from, from_user, eps = [0xB929D8] = 0x3A83126F = 1e-3)); if it is false,
