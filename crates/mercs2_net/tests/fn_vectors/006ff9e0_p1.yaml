@@ -1,0 +1,34 @@
+name: "0x6FF9E0 (class 0xBB0874 sender): one player, 0x6BA020 never called; as 006ff9e0_p2_ok.yaml"
+function: 0x006ff9e0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: players, convention: cdecl, returns: 1, at: 0x006CDAC0}
+  - {name: send, convention: stdcall, args: [{name: msg, bytes: 60}, {name: edi, reg: edi}], returns: 1, at: 0x006BA020}
+args:
+  - name: rec
+    kind: this
+    size: 0x78
+    fields:
+      - {name: dirty, offset: 4, kind: u8, min: 0, max: 255, default: 1}
+      - {name: w40, offset: 0x40, kind: int}
+      - {name: w44, offset: 0x44, kind: int}
+      - {name: w48, offset: 0x48, kind: int}
+      - {name: w4c, offset: 0x4C, kind: int}
+      - {name: w50, offset: 0x50, kind: int}
+      - {name: w54, offset: 0x54, kind: int}
+      - {name: w58, offset: 0x58, kind: int}
+      - {name: w5c, offset: 0x5C, kind: int}
+      - {name: w60, offset: 0x60, kind: int}
+      - {name: w64, offset: 0x64, kind: int}
+      - {name: w68, offset: 0x68, kind: int}
+      - {name: w6c, offset: 0x6C, kind: int}
+      - {name: w70, offset: 0x70, kind: int}
+      - {name: w74, offset: 0x74, kind: int}
+capture: [this, calls]
+cases:
+  - {rec: {dirty: 0}}
+  - {rec: {dirty: 1}}
+generate: {seed: 0x6FF9E2, count: 20, edges: true}
