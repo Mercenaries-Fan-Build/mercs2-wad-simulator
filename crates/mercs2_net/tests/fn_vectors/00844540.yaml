@@ -3,15 +3,17 @@ function: 0x00844540
 convention: thiscall
 pops: 12
 fpu_cw: 0x027F
-# Entry: ecx = the handler (fixed at 0x01310000, a 0x58-byte global; +8 = the listener L = K1, 0x01300100, table A), [esp+4] = the array of
-#   game objects (0x01320200: K4, NULL, K5, K6 poked there; K4-K6 use table B), [esp+8] = their count (unsigned, JBE at 0x844553 and JC
-#   at 0x844593), [esp+12] = an argument the function pops and never reads. ebp is the frame; esp is aligned to 8 (AND at 0x844543).
-# Per non-NULL game G (CMP at 0x844558): G.+0x38() -> edx:eax (the id); G.+0x34(eax, edx) -> name; L.+0x1C(name) where L = [handler+8]
-#   read at 0x844562 and again at 0x844588. The stubs answer the id's low word 0x1000 + k for the k-th call.
+# Entry: ecx = the object whose vtable 0xBE2BE4 holds this function at +4 (the constructor writes that vtable at handler+4, 0x8448DF), so
+#   ecx+8 is the handler's +0xC, the listener pointer (0x8448F3 sets it to handler+0x10, vtable 0xBE2B30). Here: a 0x58-byte global at
+#   0x01310000 with the listener L = 0x01300100 at +8. [esp+4] = the array of objects (0x01320200: K4, NULL, K5, K6; 0x01320220: NULL,
+#   K5, K6; 0x01320240: K4, K5, K6), [esp+8] = their count (unsigned, JBE at 0x844553, JC at 0x844593), [esp+12] = popped, never read.
+# Per non-NULL object G: G.+0x38() -> edx:eax (the id), pushed; G.+0x34() with NO stack argument -> name; L.+0x1C(name, lo, hi).
+#   Stack: [ESP+0x18] at 0x844584 is the saved ecx only if +0x34 pops nothing, and the loop then balances only if +0x1C pops 12.
+#   The default listener's +0x1C is 0x848E20, `ret 0xC`.
 stubs:
   - {name: s38, convention: thiscall, args: [{name: this}], returns: [0x1111, 0x2222, 0x3333], at: 0x0D2100E0}
-  - {name: s34, convention: cdecl, args: [{name: this, reg: ecx}, {name: lo}, {name: hi}], returns: [0x4444, 0x5555, 0x6666], at: 0x0D2100D0}
-  - {name: s1c, convention: thiscall, args: [{name: this}, {name: name}], returns: 0, at: 0x0D200070}
+  - {name: s34, convention: thiscall, args: [{name: this}], returns: [0x4444, 0x5555, 0x6666], at: 0x0D2100D0}
+  - {name: s1c, convention: thiscall, args: [{name: this}, {name: name}, {name: lo}, {name: hi}], returns: 0, at: 0x0D200070}
 poke:
   - {address: 0x01300000, bytes: "00103001"}
   - {address: 0x01300100, bytes: "00103001"}
@@ -35,6 +37,7 @@ poke:
   - {address: 0x01304000, bytes: "0000230d1000230d2000230d3000230d4000230d5000230d6000230d7000230d8000230d9000230da000230db000230dc000230dd000230de000230df000230d0001230d1001230d2001230d3001230d4001230d5001230d6001230d7001230d8001230d9001230da001230db001230dc001230dd001230de001230df001230d0002230d1002230d2002230d3002230d4002230d5002230d6002230d7002230d8002230d9002230da002230db002230dc002230dd002230de002230df002230d"}
   - {address: 0x01320200, bytes: "00043001000000000005300100063001"}
   - {address: 0x01320220, bytes: "000000000005300100063001"}
+  - {address: 0x01320240, bytes: "000430010005300100063001"}
 args:
   - {name: self, kind: int, min: 0x01310000, max: 0x01310000, edges: bounded}
   - {name: games, kind: int}
@@ -49,3 +52,5 @@ cases:
   - [0x01310000, 0x01320220, 1, -1]
   - [0x01310000, 0x01320220, 2, 3]
   - [0x01310000, 0, 0, 5]
+  - [0x01310000, 0x01320240, 2, 0]
+  - [0x01310000, 0x01320240, 3, 7]
