@@ -1,0 +1,21 @@
+# 0x583740: the point of a line nearest to a point (search.rs `nearest_on_line`).
+# Reads: ecx -> the direction d (x, y, z); edx -> the point p; esi -> the origin o; the stack word [esp+4] -> the out vector
+# (12 bytes). Uses no global. Writes the out vector: o + d * t, with t = (d.x*(p-o).x + (p-o).z*d.z + (p-o).y*d.y) / |d|²
+# (|d|² summed x, y, z) and t = 0 when |d|² is not above 0 (0x58379A `comiss` / `jbe`).
+# Leaves eax as the caller had it and returns with a plain `ret` (pops 0).
+# Branches: |d|² <= 0 or NaN (case {} and the generated zero / NaN rows) and |d|² > 0 (every other generated row).
+name: 00583740
+function: 0x00583740
+fpu_cw: 0x027F
+convention: fastcall
+pops: 0
+args:
+  - {name: d, kind: this, size: 0x10, fields: [{name: x, offset: 0, kind: f32, default: 0.0}, {name: y, offset: 4, kind: f32, default: 0.0}, {name: z, offset: 8, kind: f32, default: 0.0}]}
+  - {name: p, kind: in, size: 0x10, fields: [{name: x, offset: 0, kind: f32, default: 0.0}, {name: y, offset: 4, kind: f32, default: 0.0}, {name: z, offset: 8, kind: f32, default: 0.0}]}
+  - {name: o, kind: in, size: 0x10, reg: esi, fields: [{name: x, offset: 0, kind: f32, default: 0.0}, {name: y, offset: 4, kind: f32, default: 0.0}, {name: z, offset: 8, kind: f32, default: 0.0}]}
+  - {name: out, kind: out, size: 0x10}
+capture: ["out:out"]
+cases:
+  - {}
+  - {d: {x: 0.5}}
+generate: {seed: 1, count: 60, edges: true}
