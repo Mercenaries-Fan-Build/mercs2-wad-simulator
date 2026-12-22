@@ -1,0 +1,38 @@
+name: make a deck's cue without playing it, 0x82DA60 (FUN_0082da60, decks::Deck::start_cue)
+function: 0x0082da60
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Registers: esi = the deck (0x28 bytes; +0 handle, +4 cue hash, +8 group id, +0xC state), edi = the cue hash. No stack argument; a plain `ret`.
+# Reads: [esi+8] (the deck's group id). Globals: [0x011763FC] (the Pal machine `M`, ebx, passed to the cue start), [0x019C65CC] bit 0 (the
+#   one-time init guard of the singleton at 0x019C6170), [0x019C6170] (the singleton's vtable pointer; the singleton's address is 0x019C6170
+#   itself, the `this` the vtable call gets).
+# Does: if [esi+8] == 0: if [0x019C65CC] bit 0 is clear { set it; call 0x00830640; call 0x009EE331(0x00B03A50) }; then
+#   [esi+8] = vtable[+0xC](this = 0x019C6170). Then [esi] = 0x0082E960(M, cue, [esi+8], 1, 0, 0, 1, 0) and [esi+4] = cue.
+# Stubs: 0x0082E960 stdcall, 8 stack words (`ret 0x20`, checked by the tool), returns the handle 0x1234; 0x00830640 and 0x009EE331 (the
+#   init, stood for); the vtable slot +0xC returns the group id 0x77. `calls` records every call with its argument words.
+# Writes: the deck's handle, cue and (when it was 0) group id; the guard word. Returns nothing.
+# Branches: group id non-zero (cases with group != 0: the cue start only); group id 0 with the guard set (cases flag 1 and 3, group 0:
+#   the vtable call, no init); group id 0 with the guard clear (cases flag 0 and 2, group 0: the init calls, then the vtable call).
+stubs:
+  - {name: start, at: 0x0082E960, convention: stdcall, args: [{name: pal}, {name: cue}, {name: group}, {name: a4}, {name: a5}, {name: a6}, {name: a7}, {name: a8}], returns: 0x1234}
+  - {name: init_a, at: 0x00830640, convention: cdecl, returns: 0}
+  - {name: init_b, at: 0x009EE331, convention: cdecl, args: [{name: fn}], returns: 0}
+  - {name: group, convention: thiscall, args: [{name: this}], returns: 0x77}
+args:
+  - {name: deck, kind: inout, size: 0x10, reg: esi, fields: [{name: handle, offset: 0, kind: int}, {name: cue, offset: 4, kind: int}, {name: group, offset: 8, kind: int, min: 0, max: 3, edges: bounded, default: 0}, {name: state, offset: 0xC, kind: int, min: 0, max: 5, edges: bounded, default: 1}]}
+  - {name: cue, kind: int, reg: edi}
+  - {name: palm, kind: global, address: 0x011763FC, size: 4, fields: [{name: m, offset: 0, kind: int, default: 0x5000}]}
+  - {name: flag, kind: global, address: 0x019C65CC, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: single, kind: global, address: 0x019C6170, size: 4, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: vt, kind: heap, size: 0x10, fields: [{name: slot, offset: 0xC, kind: stub, to: group}]}
+capture: ["out:deck", calls, "mem:0x019C65CC:4"]
+cases:
+  - {deck: {group: 0, handle: "0xFFFFFFFF", cue: "0xFFFFFFFF"}, cue: "0xA1", flag: {v: 1}}
+  - {deck: {group: 0, handle: 7, cue: 8}, cue: "0xA2", flag: {v: 0}}
+  - {deck: {group: 0, handle: 7, cue: 8}, cue: "0xA3", flag: {v: 2}}
+  - {deck: {group: 0, handle: 7, cue: 8}, cue: "0xA4", flag: {v: 3}}
+  - {deck: {group: 1, handle: 7, cue: 8}, cue: "0xA5", flag: {v: 0}}
+  - {deck: {group: 3, handle: "0xFFFFFFFF", cue: "0xFFFFFFFF"}, cue: "0xFFFFFFFF", flag: {v: 1}}
+  - {deck: {group: 2, handle: 0, cue: 0}, cue: 0, flag: {v: 0}}
+generate: {seed: 31, count: 60, edges: true}
