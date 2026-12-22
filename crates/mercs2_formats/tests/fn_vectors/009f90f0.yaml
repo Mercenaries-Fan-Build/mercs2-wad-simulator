@@ -1,0 +1,20 @@
+# FUN_009f90f0 (thiscall, ecx = the spline animation object, plain ret): reads [this+0x44] (the number of block offsets, a loop of
+# `do .. while (--n)` that is skipped for 0), the offsets at [this+0x40] and the data size [this+0x74]. Returns eax =
+# ((largest block length, never below 0 and signed) + 0xF & ~0xF) + 0x90. Walks the offsets from the last: length = next - offset
+# (next = data size for the last). Branches: n = 0 (case 0: returns 0x90); n >= 1 with `largest <= length` taken or not (generated).
+function: 0x009f90f0
+name: fn_009f90f0_spline_max_block_buffer
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: this, kind: this, size: 0x80, fields: [{name: offs, offset: 0x40, kind: ptr, to: table}, {name: n, offset: 0x44, kind: int, min: 0, max: 6, default: 3, edges: bounded}, {name: size, offset: 0x74, kind: int, min: 0, max: 100000, default: 5000}]}
+  - {name: table, kind: heap, size: 0x40, fields: [{name: o0, offset: 0, kind: int, min: 0, max: 100000}, {name: o1, offset: 4, kind: int, min: 0, max: 100000}, {name: o2, offset: 8, kind: int, min: 0, max: 100000}, {name: o3, offset: 12, kind: int, min: 0, max: 100000}, {name: o4, offset: 16, kind: int, min: 0, max: 100000}, {name: o5, offset: 20, kind: int, min: 0, max: 100000}]}
+capture: [eax]
+cases:
+  - {this: {n: 0}}
+  - {this: {n: 1, size: 100}, table: {o0: 0}}
+  - {this: {n: 3, size: 5000}, table: {o0: 0, o1: 1000, o2: 3000}}
+  - {this: {n: 3, size: 5000}, table: {o0: 0, o1: 4000, o2: 4500}}
+  - {this: {n: 2, size: 10}, table: {o0: 100, o1: 200}}
+  - {this: {n: 6, size: 100000}, table: {o0: 0, o1: 16, o2: 32, o3: 48, o4: 64, o5: 80}}
+generate: {seed: 25, count: 100, edges: true}
