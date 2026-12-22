@@ -73,7 +73,7 @@ mod support {
 }
 
 use mercs2_anim::graph::{draw_playback_rate, Blend, BoneTable, GlobalSrt, Sampler, SamplerClip, Track, WEIGHT_EPSILON};
-use mercs2_anim::pose::quat_angle;
+use mercs2_anim::pose::{quat_angle, quat_normalize};
 use mercs2_formats::fn_vectors::End;
 use support::{all_returned, f32_at, load, same_f32, snan_row, word};
 
@@ -84,6 +84,7 @@ const FN_7383C0: &str = include_str!("fn_vectors/007383c0.vec");
 const FN_41F090: &str = include_str!("fn_vectors/0041f090.vec");
 const FN_744390: &str = include_str!("fn_vectors/00744390.vec");
 const FN_7385A0: &str = include_str!("fn_vectors/007385a0.vec");
+const FN_423EB0: &str = include_str!("fn_vectors/00423eb0.vec");
 const FN_745600: &str = include_str!("fn_vectors/00745600.vec");
 const FN_743950: &str = include_str!("fn_vectors/00743950.vec");
 
@@ -374,6 +375,35 @@ fn fn_7385a0_free_slot_branch() {
         assert_eq!(word(blend_out, 44 + 4 * count), eax, "{what}: the active entry is the track");
     }
     assert!(full >= 1 && free >= 1, "the cases reach both outcomes: full {full}, free {free}");
+}
+
+/// `0x423EB0` (`quat_normalize`): the four lanes scaled by `1 / sqrt(n)`, `n` the sum of squares in the exe's order, and
+/// factor 0 when `n` is zero. Every lane is compared bit for bit against the port's `quat_normalize`; the zero, unit and
+/// NaN branches are each reached.
+#[test]
+fn fn_423eb0_quat_normalize() {
+    let v = load(FN_423EB0, "0x00423eb0");
+    all_returned(&v.cases);
+    let (mut zero, mut unit, mut nan) = (0usize, 0usize, 0usize);
+    for case in &v.cases {
+        let q_in = &case.inputs[0];
+        let bits = [word(q_in, 0), word(q_in, 4), word(q_in, 8), word(q_in, 12)];
+        let q = bits.map(f32::from_bits);
+        let n = ((q[0] * q[0] + q[1] * q[1]) + q[2] * q[2]) + q[3] * q[3];
+        if n == 0.0 {
+            zero += 1;
+        } else if n.is_nan() {
+            nan += 1;
+        } else {
+            unit += 1;
+        }
+        let snan = snan_row(&bits);
+        let out = quat_normalize(q);
+        for (i, lane) in out.iter().enumerate() {
+            same_f32(&format!("case {}: lane {i}", case.index), word(&case.outputs[0], 4 * i), lane.to_bits(), snan);
+        }
+    }
+    assert!(zero >= 1 && unit >= 1 && nan >= 1, "the cases reach the zero, unit and NaN branches: {zero}, {unit}, {nan}");
 }
 
 /// `0x7383C0` (`Track::FadeOut`): the progress `+0x08`, eased weight `+0x10` (instant only), rate `+0x0C` and flag byte
