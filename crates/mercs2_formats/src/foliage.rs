@@ -194,6 +194,18 @@ pub fn box_frustum_class(bounds: &[f32; 6], planes: &[[f32; 8]; 4]) -> i32 {
     (all < 0) as i32 - (any < 0) as i32
 }
 
+/// `FUN_004A2E70`: whether any of the first `count` points (16 bytes each, `x y z` first) lies within the species'
+/// squared range of `pos`. Per point, in single precision, `d2 = ((dz*dz) + (dy*dy)) + (dx*dx)` with each delta
+/// `point - pos`; the point counts when `radius_sq > d2` (an ordered compare: false when either side is a NaN). A
+/// `count` of 0 or less tests nothing.
+pub fn any_point_within_radius_sq(pos: [f32; 3], radius_sq: f32, points: &[[f32; 4]], count: i32) -> bool {
+    let n = usize::try_from(count).unwrap_or(0).min(points.len());
+    points[..n].iter().any(|p| {
+        let (dz, dy, dx) = (p[2] - pos[2], p[1] - pos[1], p[0] - pos[0]);
+        radius_sq > (dz * dz + dy * dy) + dx * dx
+    })
+}
+
 /// A node on the way down: its box, its depth, the counts that size its subtree, and where its first
 /// bit is.
 #[derive(Clone, Copy)]
