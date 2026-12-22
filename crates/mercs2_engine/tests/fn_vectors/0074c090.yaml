@@ -1,0 +1,24 @@
+# 0x0074C090: EAX = adapter record; reads dword [eax+0x42C], returns 1 for 0x7146 0x7166 0x7142 0x7180 0x7183 0x7187
+# 0x7162 0x71A0 0x71A3 0x71A7 (cmp/jz pairs 0x74C096..0x74C0D5), else 0 (0x74C0DC). Each id has a case.
+function: 0x0074c090
+name: fn_0074c090
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: eax, kind: in, size: 0x430, reg: eax, fields: [{name: f42c, offset: 1068, kind: int, default: 0}]}
+capture: [eax]
+cases:
+  - {}
+  - {eax: {f42c: 0x7146}}
+  - {eax: {f42c: 0x7166}}
+  - {eax: {f42c: 0x7142}}
+  - {eax: {f42c: 0x7180}}
+  - {eax: {f42c: 0x7183}}
+  - {eax: {f42c: 0x7187}}
+  - {eax: {f42c: 0x7162}}
+  - {eax: {f42c: 0x71A0}}
+  - {eax: {f42c: 0x71A3}}
+  - {eax: {f42c: 0x71A7}}
+  - {eax: {f42c: 0x7147}}
+  - {eax: {f42c: 0x71A4}}
+generate: {seed: 17, count: 30, edges: true}
