@@ -1,0 +1,52 @@
+# Goal sort (PC v1.0, `0x00568640`), stdcall, RET 8. Reads, before any write: [ESP+4] = the goal list (a pointer, `MOV EBP,[ESP+0x48]`
+# after its pushes), [ESP+8] = dt (`MOVSS XMM3,[ESP+8]`).
+#   dt > 0: CALL 0x00568840 (the fade). Not covered: every row has dt = 0 (`COMISS XMM3,[0xB9B690]`, which is 0.0 in the
+#   dump, so the fade is skipped).
+#   CALL 0x00567F80 with ECX = list + 0xE0, XMM1 = dt: the timer list (count dword at +0x1E0, entries of 0x10 bytes from
+#   +0xEC, value at entry+0xC): each value less dt is cut; a negative one removes its entry. Every row has the count 0.
+#   Bubble sort on weights, heaviest first: the first entry against the next with a 1.05 margin (`[0xB9B890]`), the rest
+#   with 1.0. A swap copies the whole 0x38-byte record (`MOVSD.REP` at `0x5686F0`, then the fields). The flag +0x1E6 is
+#   written at `0x5687D2` (`MOV byte [EBP+0x1E6],BL`) when the index is 0 and the copy did not run (`TEST CL,CL`), as the
+#   rows show.
+#   +0x1E8 := dt + old; set to 0 when the count is above 0 (`0x56880D..0x56882A`). Not in Goal: not compared.
+# Writes checked by the test: the entries (mapped fields), the count is unchanged, +0x1E6.
+name: 00568640
+function: 0x00568640
+fpu_cw: 0x027F
+convention: stdcall
+args:
+  - name: list
+    kind: inout
+    size: 0x720
+    fields:
+      - {name: count, offset: 0x1E4, kind: u16, min: 0, max: 4}
+      - {name: changed, offset: 0x1E6, kind: u8, min: 0, max: 1}
+      - {name: acc, offset: 0x1E8, kind: f32, min: 0.0, max: 0.0}
+      - {name: e0_kind, offset: 0x00, kind: int, min: 0, max: 0x40}
+      - {name: e0_target, offset: 0x04, kind: int, min: 0, max: 20}
+      - {name: e0_weight, offset: 0x08, kind: f32, min: 0.0, max: 10.0}
+      - {name: e0_keep, offset: 0x0C, kind: f32, min: 0.0, max: 1.0}
+      - {name: e0_running, offset: 0x34, kind: u8, min: 0, max: 1}
+      - {name: e1_kind, offset: 0x38, kind: int, min: 0, max: 0x40}
+      - {name: e1_target, offset: 0x3C, kind: int, min: 0, max: 20}
+      - {name: e1_weight, offset: 0x40, kind: f32, min: 0.0, max: 10.0}
+      - {name: e1_keep, offset: 0x44, kind: f32, min: 0.0, max: 1.0}
+      - {name: e1_running, offset: 0x6C, kind: u8, min: 0, max: 1}
+      - {name: e2_kind, offset: 0x70, kind: int, min: 0, max: 0x40}
+      - {name: e2_target, offset: 0x74, kind: int, min: 0, max: 20}
+      - {name: e2_weight, offset: 0x78, kind: f32, min: 0.0, max: 10.0}
+      - {name: e2_keep, offset: 0x7C, kind: f32, min: 0.0, max: 1.0}
+      - {name: e3_kind, offset: 0xA8, kind: int, min: 0, max: 0x40}
+      - {name: e3_target, offset: 0xAC, kind: int, min: 0, max: 20}
+      - {name: e3_weight, offset: 0xB0, kind: f32, min: 0.0, max: 10.0}
+      - {name: e3_keep, offset: 0xB4, kind: f32, min: 0.0, max: 1.0}
+  - {name: dt, kind: f32, min: 0.0, max: 0.0}
+capture: ["out:list"]
+cases:
+  - [{count: 3, e0_kind: 0x11, e0_weight: 1.0, e0_keep: 1.0, e1_kind: 0x20, e1_target: 1, e1_weight: 2.0, e1_keep: 1.0, e2_kind: 0x15, e2_target: 2, e2_weight: 3.0, e2_keep: 1.0, changed: 0}, 0.0]
+  - [{count: 2, e0_kind: 0x11, e0_weight: 1.0, e0_keep: 1.0, e1_kind: 0x20, e1_target: 1, e1_weight: 1.04, e1_keep: 1.0, changed: 0}, 0.0]
+  - [{count: 2, e0_kind: 0x11, e0_weight: 2.0, e0_keep: 1.0, e1_kind: 0x20, e1_target: 1, e1_weight: 2.0, e1_keep: 1.0, changed: 0}, 0.0]
+  - [{count: 4, e0_kind: 0x11, e0_weight: 0.5, e0_keep: 1.0, e1_kind: 0x20, e1_target: 1, e1_weight: 4.0, e1_keep: 1.0, e2_kind: 0x15, e2_target: 2, e2_weight: 2.5, e2_keep: 1.0, e3_kind: 0x23, e3_target: 3, e3_weight: 3.5, e3_keep: 1.0, changed: 0}, 0.0]
+  - [{count: 0, changed: 1}, 0.0]
+  - [{count: 1, e0_kind: 0x11, e0_weight: 1.0, e0_keep: 1.0, e0_running: 1, changed: 0}, 0.0]
+  - [{count: 3, e0_kind: 0x11, e0_weight: 1.0, e0_keep: 1.0, e1_kind: 0x20, e1_target: 1, e1_weight: 2.0, e1_keep: 1.0, e2_kind: 0x15, e2_target: 2, e2_weight: 0.2, e2_keep: 1.0, changed: 1}, 0.0]
