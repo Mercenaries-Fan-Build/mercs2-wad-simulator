@@ -1,0 +1,35 @@
+name: a track's stop flag, 0x83C430 (FUN_0083c430, playback::TrackPlayback::set_stop_flag)
+function: 0x0083c430
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = the track object; stack [esp+4] = the flag (only its low byte is stored: the spec gives 0 and 1, the values
+#   the callers push); +0xCC = the child cue handle (-1 = none, compared as a signed word). Global [0x011763FC] (loaded
+#   into eax for the child call; its value is not read by this function and the stub below does not look at it).
+# Writes: +0xD6 = the flag byte (0x83C43F); calls 0x840310 (eax = this+0x88, stack: the flag; `ret 4`) with the flag
+#   (0x83C445); when [+0xCC] != -1 calls 0x82EBC0 (eax = [0x11763FC], edx = [+0xCC], stack: the flag; `ret 4`)
+#   (0x83C45B). Returns nothing the callers read.
+# Both callees take their object in a register (eax, edx), which a stub's call record does not carry; the record holds
+#   the stack word (the flag) and which stub ran, in order. So the test compares the order and the flag words, and the
+#   child decision (0x82EBC0 called or not); the register words are not compared.
+# Cases: child -1 (no 0x82EBC0 call), child 0, 1, 0x7FFFFFFF, 0x80000000 (negative, not -1: the call is made), flag 0 and 1.
+stubs:
+  - {name: sounds_flag, convention: stdcall, args: [{name: flag}], returns: 0, at: 0x00840310}
+  - {name: cue_flag, convention: stdcall, args: [{name: flag}], returns: 0, at: 0x0082ebc0}
+args:
+  - {name: self, kind: inout, size: 0x100, reg: ecx, fields: [{name: child, offset: 0xCC, kind: int, default: 0xFFFFFFFF}, {name: stop, offset: 0xD6, kind: u8, default: 0}]}
+  - {name: flag, kind: int, edges: none, min: 0, max: 1, default: 0}
+capture: [calls, "out:self"]
+cases:
+  - {flag: 0}
+  - {flag: 1}
+  - {flag: 1, self: {child: 0xFFFFFFFF}}
+  - {flag: 0, self: {child: 0}}
+  - {flag: 1, self: {child: 0}}
+  - {flag: 1, self: {child: 1}}
+  - {flag: 0, self: {child: 1, stop: 1}}
+  - {flag: 1, self: {child: 0x7FFFFFFF}}
+  - {flag: 0, self: {child: 0x80000000}}
+  - {flag: 1, self: {child: 0x80000000}}
+  - {flag: 0, self: {child: 0xFFFFFFFE}}
+generate: {seed: 5, count: 20, edges: false}
