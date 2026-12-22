@@ -1,0 +1,100 @@
+name: "FaceFX actor instance refresh of node values, 0x727840 (FUN_00727840, port FxActorInstance::refresh_nodes)"
+function: 0x00727840
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Reads: ecx = this (esi). Entries: +0x50 data, +0x58 count; each entry 8 bytes = {node, value}; the loop (0x727850..0x72789F)
+# takes four entries a pass while 4 <= count - ecx, then the tail one at a time (0x7278A5..0x7278B9): value = float [node+0x50]
+# (fld / fstp, exact bit copy except that a processor quiets a signalling NaN). Registers: +0x5C data, +0x64 count; each 0x28
+# bytes = {node, value, ...}; value = [node]->vtable[+0x18]() returned in st0 (call at 0x7278D2, fstp at 0x7278D4), no argument
+# but ecx = node (the virtual call's this): the slot's code is `fld dword [ecx+0x50]; ret` (D9 41 50 C3), poked into the heap
+# buffer `getter` below: the node class's GetValue is a test input here, the port takes it as a closure.
+# Cases: count 0 (neither loop), 1..3 (tail only), 4..9 (unrolled pass(es) and a tail of 0..3), registers 0..4.
+args:
+  - name: self
+    kind: this
+    size: 104
+    fields:
+      - {name: ents, offset: 80, kind: ptr, to: ents}
+      - {name: ncap, offset: 84, kind: int, min: 16, max: 16, default: 16, edges: none}
+      - {name: ncount, offset: 88, kind: int, min: 0, max: 9, edges: bounded}
+      - {name: regs, offset: 92, kind: ptr, to: regs}
+      - {name: rcap, offset: 96, kind: int, min: 16, max: 16, default: 16, edges: none}
+      - {name: rcount, offset: 100, kind: int, min: 0, max: 4, edges: bounded}
+  - name: ents
+    kind: inout
+    size: 72
+    fields:
+      - {name: p0, offset: 0, kind: ptr, to: n0}
+      - {name: v0, offset: 4, kind: f32, default: 7.5, edges: none}
+      - {name: p1, offset: 8, kind: ptr, to: n1}
+      - {name: v1, offset: 12, kind: f32, default: 7.5, edges: none}
+      - {name: p2, offset: 16, kind: ptr, to: n2}
+      - {name: v2, offset: 20, kind: f32, default: 7.5, edges: none}
+      - {name: p3, offset: 24, kind: ptr, to: n0}
+      - {name: v3, offset: 28, kind: f32, default: 7.5, edges: none}
+      - {name: p4, offset: 32, kind: ptr, to: n1}
+      - {name: v4, offset: 36, kind: f32, default: 7.5, edges: none}
+      - {name: p5, offset: 40, kind: ptr, to: n2}
+      - {name: v5, offset: 44, kind: f32, default: 7.5, edges: none}
+      - {name: p6, offset: 48, kind: ptr, to: n2}
+      - {name: v6, offset: 52, kind: f32, default: 7.5, edges: none}
+      - {name: p7, offset: 56, kind: ptr, to: n1}
+      - {name: v7, offset: 60, kind: f32, default: 7.5, edges: none}
+      - {name: p8, offset: 64, kind: ptr, to: n0}
+      - {name: v8, offset: 68, kind: f32, default: 7.5, edges: none}
+  - name: regs
+    kind: inout
+    size: 160
+    fields:
+      - {name: p0, offset: 0, kind: ptr, to: n1}
+      - {name: v0, offset: 4, kind: f32, default: 7.5, edges: none}
+      - {name: p1, offset: 40, kind: ptr, to: n2}
+      - {name: v1, offset: 44, kind: f32, default: 7.5, edges: none}
+      - {name: p2, offset: 80, kind: ptr, to: n0}
+      - {name: v2, offset: 84, kind: f32, default: 7.5, edges: none}
+      - {name: p3, offset: 120, kind: ptr, to: n1}
+      - {name: v3, offset: 124, kind: f32, default: 7.5, edges: none}
+  - name: n0
+    kind: heap
+    size: 96
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vt}
+      - {name: word50, offset: 80, kind: f32, min: -100, max: 100}
+  - name: n1
+    kind: heap
+    size: 96
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vt}
+      - {name: word50, offset: 80, kind: f32, min: -100, max: 100}
+  - name: n2
+    kind: heap
+    size: 96
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vt}
+      - {name: word50, offset: 80, kind: f32, min: -100, max: 100}
+  - name: vt
+    kind: heap
+    size: 32
+    fields:
+      - {name: getvalue, offset: 24, kind: ptr, to: getter}
+  - name: getter
+    kind: heap
+    size: 16
+    fields:
+      - {name: b0, offset: 0, kind: u8, min: 0xD9, max: 0xD9, default: 0xD9, edges: none}
+      - {name: b1, offset: 1, kind: u8, min: 0x41, max: 0x41, default: 0x41, edges: none}
+      - {name: b2, offset: 2, kind: u8, min: 0x50, max: 0x50, default: 0x50, edges: none}
+      - {name: b3, offset: 3, kind: u8, min: 0xC3, max: 0xC3, default: 0xC3, edges: none}
+capture: ["out:self", "out:ents", "out:regs"]
+cases:
+  - {self: {ncount: 0, rcount: 0}}
+  - {self: {ncount: 1, rcount: 0}}
+  - {self: {ncount: 3, rcount: 1}}
+  - {self: {ncount: 4, rcount: 2}}
+  - {self: {ncount: 5, rcount: 3}}
+  - {self: {ncount: 7, rcount: 4}}
+  - {self: {ncount: 8, rcount: 0}}
+  - {self: {ncount: 9, rcount: 2}}
+  - {self: {ncount: 0, rcount: 4}}
+generate: {seed: 727840, count: 60, edges: true}
