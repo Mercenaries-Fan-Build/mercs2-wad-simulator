@@ -2237,6 +2237,8 @@ mod fn_vectors_i2_physics_01a {
             let out = &c.outputs[0];
             let len = 2 * count + 2;
             for a in 0..3 {
+                assert_eq!(word(out, 12 * a) - word(out, 0), (4 * len * a) as u32, "case {} axis {a}'s data pointer lies {} bytes past axis 0's", c.index, 4 * len * a);
+                assert_eq!(word(out, 12 * a + 8), len as u32 | 0x8000_0000, "case {} axis {a}'s capacity word", c.index);
                 assert_eq!(cache.axes[a].len(), word(out, 12 * a + 4) as usize, "case {} axis {a}'s size word", c.index);
                 check_endpoints(c.index, &format!("axis {a}"), &cache.axes[a], &out[0x24 + 4 * len * a..]);
             }
