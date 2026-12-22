@@ -75,6 +75,39 @@ fn fn_006042e0_stalled() {
     assert!(yes > 0 && no > 0, "the rows give both answers: {yes} yes, {no} no");
 }
 
+/// `0x83F860`, the automation oscillator (`automation.rs`): a nonzero low byte of `mode` gives 1.0; otherwise
+/// `table × depth + 1.0` at the table index the phase gives. The port's [`oscillator`] is called on each row's record
+/// fields and time; an invalid operation's NaN takes the exe's sign (`fpu.rs`). Both kinds of row are checked.
+#[test]
+fn fn_0083f860_oscillator() {
+    use mercs2_audio::automation::oscillator;
+    let v = load(include_str!("fn_vectors/0083f860.vec"), "0x0083f860");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (281, 0));
+    let (mut flat, mut wave) = (0, 0);
+    for c in ok {
+        let inp = &c.inputs[0];
+        let mode = u32::from(inp[0x8]);
+        let start = f32::from_bits(word(inp, 0x4));
+        let period = f32::from_bits(word(inp, 0x14));
+        let depth = f32::from_bits(word(inp, 0x18));
+        let t = f32::from_bits(word(&c.inputs[1], 0));
+        let want = oscillator(t, start, mode, period, depth);
+        assert_eq!(
+            c.output_u32(0),
+            want.to_bits(),
+            "case {} t {t:?} start {start:?} period {period:?} depth {depth:?} mode {mode}",
+            c.index
+        );
+        if mode & 0xFF != 0 {
+            flat += 1;
+        } else {
+            wave += 1;
+        }
+    }
+    assert!(flat > 0 && wave > 0, "both branches: {flat} flat, {wave} wave");
+}
+
 /// `0x834A80`, the generator's draw (`select.rs:4`): the port's [`PalRng`] is `mercs2_core::random::Lcg`, and the draw in
 /// `[0, 1)` and the state it leaves at `[0xDFCD1C]` are compared with the exe's for every row. The spec and vectors are the
 /// same files `mercs2_core` checks (`tests/fn_vectors/00834a80.*`); the port reaches the generator through this crate.
