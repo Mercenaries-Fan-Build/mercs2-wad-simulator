@@ -1,0 +1,48 @@
+# 0x00627D50: the deactivation byte set and the widget re-linked on the update list when it still qualifies. A fragment
+# the compiler shares between callers (the delete 0x00618D50 at 0x00618DA4 and the activate/deactivate 0x00618DFA at
+# 0x00618E1A, 0x00618E5F, 0x00618E81 and 0x00618CF0 at 0x00618D28 call it); registers in, none out. Read from the exe
+# (pc-v10, ghidra_disassemble 0x00627D50..0x00627D90):
+#   in:  ESI = the widget; AL = the new value of the deactivation byte +0x64.
+#   0x00627D50 CMP [ESI+0xE4],0       the update-reference count; flags kept for the JZ at 0x00627D5A
+#   0x00627D57 MOV [ESI+0x64],AL      the one write of the function (deactivating = AL)
+#   0x00627D5A JZ ret                 no reference: done                        (case: refs = 0)
+#   0x00627D5C..63 CALL [vtable+0x64] -> AL = +0x63 (the widget is on the draw list; base slot 0x0061B030)
+#   0x00627D67 JZ ret                 (case: active = 0)
+#   0x00627D69 CMP [ESI+0xE0],0 ; JNZ ret   skipped by the passes: done          (case: no_update != 0)
+#   0x00627D74..79 CALL [vtable+0x6C] -> AL = +0x21 (the sleep byte; base slot 0x0061B040)
+#   0x00627D7D JNZ ret                asleep: done                             (case: sleep != 0)
+#   0x00627D7F CMP [ESI+0x64],AL ; JNZ ret   AL is 0 here, so a set deactivation byte ends it (case: al != 0)
+#   0x00627D84 MOV EAX,[0x01175FB0] ; MOV EDX,ESI ; JMP 0x0060A1A0   the link (stubbed: called, with EAX = the manager
+#                                     global, EDX = the widget; 0x0060A1A0 itself tests +0xE8 and links)
+# Global read: [0x01175FB0], the GUI manager pointer, passed on in EAX; the value does not change what happens here.
+# Stack: nothing read or popped; the JMP leaves the stub's RET to return to the caller.
+# The vtable is the real base widget vtable's two getter slots (0x0061B030, 0x0061B040), set to their own addresses below.
+function: 0x00627d50
+name: fn_00627d50_set_deactivating
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: link, convention: cdecl, args: [], returns: 0, at: 0x0060a1a0}
+args:
+  - {name: al, kind: int, reg: eax, min: 0, max: 1, edges: bounded}
+  - {name: w, kind: inout, size: 0xf0, reg: esi, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vt},
+      {name: sleep, offset: 0x21, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: active, offset: 0x63, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: deactivating, offset: 0x64, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: no_update, offset: 0xE0, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: refs, offset: 0xE4, kind: int, min: 0, max: 3, edges: bounded},
+      {name: on_list, offset: 0xE8, kind: u8, min: 0, max: 1, edges: bounded}]}
+  - {name: vt, kind: heap, size: 0x70, fields: [
+      {name: s64, offset: 0x64, kind: int, min: 0x0061B030, max: 0x0061B030, edges: bounded},
+      {name: s6c, offset: 0x6C, kind: int, min: 0x0061B040, max: 0x0061B040, edges: bounded}]}
+capture: ["out:w", calls]
+cases:
+  - {al: 0, w: {sleep: 0, active: 1, deactivating: 0, no_update: 0, refs: 1}}
+  - {al: 1, w: {sleep: 0, active: 1, deactivating: 0, no_update: 0, refs: 1}}
+  - {al: 0, w: {sleep: 0, active: 1, deactivating: 1, no_update: 0, refs: 1, on_list: 1}}
+  - {al: 0, w: {sleep: 0, active: 1, deactivating: 0, no_update: 0, refs: 0}}
+  - {al: 0, w: {sleep: 0, active: 0, deactivating: 0, no_update: 0, refs: 2}}
+  - {al: 0, w: {sleep: 0, active: 1, deactivating: 0, no_update: 1, refs: 2}}
+  - {al: 0, w: {sleep: 1, active: 1, deactivating: 0, no_update: 0, refs: 2}}
+generate: {seed: 5, count: 120, edges: true}
