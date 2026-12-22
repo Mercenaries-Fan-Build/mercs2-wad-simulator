@@ -57,6 +57,25 @@ pub fn press_secondary(out: &mut Vec<Command>, vehicle: u32) {
     ring(out, vehicle, SECONDARY_SWITCH, 1.0);
 }
 
+/// `0x56B7D0(this = the agent, y, 0)`: the climb control that takes the helicopter to the height `y` (the attack run's,
+/// `0x54A57E`). The exe tests `cmp byte ptr [esp+0x20], 0`, the low byte of the first stack word, which is `y`'s bits (the
+/// call pushes `y` first and a 0 second): with that byte 0 and the least height over the ground (`+0x58`) over his own
+/// (`+0x04`), the height is that least height over the larger of the ground (`+0x08`) and 10 m under it (`+0x0C`); otherwise
+/// `y`. The climb is the height's error from his height now (`+0x10`) by a half, and the difference of the error from the
+/// frame before's (`+0x14`) by 25 (`[0xBD2154]`), clamped to ±1 and times the share of the controls when the record has a
+/// winch cargo (flag bit 1, `+0xC4`).
+pub fn climb_to(out: &mut Vec<Command>, f: &HeliFacts, p: &Pilot, y: f32) {
+    let floor = p.tuning[FLOOR];
+    let height = if y.to_bits() & 0xFF == 0 && floor > p.agl {
+        floor + if p.ground > p.below { p.ground } else { p.below }
+    } else {
+        y
+    };
+    let (a, b) = (height - p.y, height - p.prev_y);
+    let x = clamp1((a - b) * 25.0 + a * 0.5);
+    ring(out, f.vehicle, control::CLIMB, if p.flags & 2 != 0 { p.scale * x } else { x });
+}
+
 /// The seat kind of a helicopter's pilot (`inner + 0x14`).
 pub const PILOT_KIND: u8 = 3;
 /// The layers of the pilot's rays (`0x6008651E`, `0x54A7D0`, `0x56C410`).
@@ -1447,5 +1466,99 @@ mod fn_vectors {
             let agrees = same_f32(want[0], got.x) && same_f32(want[1], got.y) && same_f32(want[2], got.z);
             assert!(agrees, "case {}: exe {:x?} port {:?}", c.index, want, [got.x, got.y, got.z]);
         }
+    }
+}
+
+/// The exe's own bytes against `climb_to` and `Fly::descend` (`tests/fn_vectors/0056b7d0.vec`, `0056d5b0.vec`, made by
+/// `mercs2_probe fn-vectors`; the ring post `0x538C00` is a recording stub in both specs).
+#[cfg(test)]
+mod fn_vectors_i2_ai_01 {
+    use super::*;
+    use crate::fn_vectors_support::{load, returned, same_f32, word};
+
+    /// The calls the stub `ring` recorded: `u32 count`, then per call `u32 stub index`, `u32 return address`, the register
+    /// word `esi` and the 16 bytes behind it ({vehicle, control, value, 0}).
+    fn ring_calls(b: &[u8]) -> Vec<[u32; 4]> {
+        let n = word(b, 0) as usize;
+        let mut at = 4;
+        let mut calls = Vec::new();
+        for _ in 0..n {
+            at += 12;
+            calls.push([word(b, at), word(b, at + 4), word(b, at + 8), word(b, at + 12)]);
+            at += 16;
+        }
+        assert_eq!(at, b.len(), "the calls output is exactly its calls");
+        calls
+    }
+
+    /// What the port posted, as the stub records it.
+    fn posted(out: &[Command]) -> Vec<[u32; 4]> {
+        out.iter()
+            .map(|c| match c {
+                Command::Heli { vehicle, control, value } => [*vehicle, *control, value.to_bits(), 0],
+                other => panic!("not a helicopter post: {other:?}"),
+            })
+            .collect()
+    }
+
+    fn same_posts(exe: &[[u32; 4]], port: &[[u32; 4]]) -> bool {
+        exe.len() == port.len() && exe.iter().zip(port).all(|(e, p)| e[0] == p[0] && e[1] == p[1] && same_f32(e[2], f32::from_bits(p[2])) && e[3] == p[3])
+    }
+
+    /// `0x56B7D0`: the climb post. Input 0 is the agent (`+0x39C` the vehicle), input 1 the height's bits, input 3 the
+    /// pilot record (the words `climb_to` reads: `+4`, `+8`, `+0xC`, `+0x10`, `+0x14`, `+0x58`, `+0xC4`, `+0xD0`).
+    #[test]
+    fn fn_0056b7d0_climb_to() {
+        let v = load(include_str!("../tests/fn_vectors/0056b7d0.vec"), "0x0056b7d0");
+        let (ok, other) = returned(&v);
+        assert_eq!(other, 0);
+        let (mut floor_taken, mut scaled, mut clamped) = (0, 0, 0);
+        for c in &ok {
+            let (inner, rec) = (&c.inputs[0], &c.inputs[3]);
+            let fl = |o: usize| f32::from_bits(word(rec, o));
+            let f = HeliFacts { vehicle: word(inner, 0x39C), ..tests::alouette() };
+            let mut p = Pilot::default();
+            (p.agl, p.ground, p.below, p.y, p.prev_y) = (fl(0x04), fl(0x08), fl(0x0C), fl(0x10), fl(0x14));
+            (p.tuning[FLOOR], p.scale, p.flags) = (fl(0x58), fl(0xC4), rec[0xD0]);
+            let mut out = Vec::new();
+            climb_to(&mut out, &f, &p, c.input_f32(1));
+            let want = ring_calls(&c.outputs[0]);
+            assert!(same_posts(&want, &posted(&out)), "case {}: exe {:x?} port {:x?}", c.index, want, posted(&out));
+            floor_taken += usize::from(c.input_u32(1) & 0xFF == 0 && p.tuning[FLOOR] > p.agl);
+            scaled += usize::from(p.flags & 2 != 0);
+            clamped += usize::from(out.iter().any(|c| matches!(c, Command::Heli { value, .. } if value.abs() == 1.0 || value.abs() == p.scale)));
+        }
+        assert!(floor_taken > 3 && scaled > 10 && clamped > 10, "floor {floor_taken} scaled {scaled} clamped {clamped}");
+    }
+
+    /// `0x56D5B0`: the four posts (yaw, right, forward, climb) and the right control the record keeps (`+0xCC`). Input 0 is
+    /// the agent (`+0x290` the turn, `+0x39C` the vehicle, `+0x508` the frame time, `+0x518` the heading before), input 1 the
+    /// pilot record (`+4`, `+0x38`, `+0x3C`, `+0xC4`, `+0xCC`, `+0xD0`); output 0 the recorded posts, output 1 the record.
+    #[test]
+    fn fn_0056d5b0_descend() {
+        let v = load(include_str!("../tests/fn_vectors/0056d5b0.vec"), "0x0056d5b0");
+        let (ok, other) = returned(&v);
+        assert_eq!(other, 0);
+        let (mut near, mut far, mut smooth, mut scaled) = (0, 0, 0, 0);
+        for c in &ok {
+            let (inner, rec) = (&c.inputs[0], &c.inputs[1]);
+            let fl = |b: &[u8], o: usize| f32::from_bits(word(b, o));
+            let rotation = Quat::from_xyzw(fl(inner, 0x290), fl(inner, 0x294), fl(inner, 0x298), fl(inner, 0x29C));
+            let f = HeliFacts { vehicle: word(inner, 0x39C), rotation, ..tests::alouette() };
+            let mut p = Pilot::default();
+            (p.agl, p.speed, p.scale, p.right_held, p.flags) = (fl(rec, 4), [fl(rec, 0x3C), 0.0, fl(rec, 0x38)], fl(rec, 0xC4), fl(rec, 0xCC), rec[0xD0]);
+            p.last_heading = fl(inner, 0x518);
+            let mut world = crate::mind::tests::field();
+            let mut out = Vec::new();
+            Fly { p: &mut p, f: &f, dt: fl(inner, 0x508), out: &mut out, world: &mut world }.descend();
+            let want = ring_calls(&c.outputs[0]);
+            assert!(same_posts(&want, &posted(&out)), "case {}: exe {:x?} port {:x?}", c.index, want, posted(&out));
+            assert!(same_f32(word(&c.outputs[1], 0xCC), p.right_held), "case {}: right held", c.index);
+            near += usize::from(p.agl <= DESCEND_FLOOR);
+            far += usize::from(p.agl > DESCEND_FLOOR);
+            smooth += usize::from(p.flags >> 6 & 1 != 0);
+            scaled += usize::from(p.flags & 2 != 0);
+        }
+        assert!(near > 3 && far > 3 && smooth > 3 && scaled > 3, "near {near} far {far} smooth {smooth} scaled {scaled}");
     }
 }
