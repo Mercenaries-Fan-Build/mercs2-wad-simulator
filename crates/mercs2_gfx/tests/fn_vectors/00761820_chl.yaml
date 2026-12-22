@@ -1,0 +1,19 @@
+# GASValue::IsEqual, a character (type 6) on the left against a boolean or number; layout and globals as in
+# 00761820_num.yaml. The 0x761aef block: this handle (ecx +4) non-null and the other value's +4 = 0 (a boolean's byte / a number's
+# unused word) -> the pointers differ -> false. The environment is NULL.
+function: 0x00761820
+name: fn_00761820_chl
+convention: thiscall
+fpu_cw: 0x027F
+poke: [{address: 0x00b93b78, bytes: "000000000000f8ff"}, {address: 0x00bea990, bytes: "000000000000f03f"}]
+args:
+  - {name: ecx, kind: this, size: 0x10, fields: [{name: t, offset: 0, kind: u8, min: 6, max: 6, edges: bounded, default: 6}, {name: h, offset: 4, kind: ptr, to: ha}, {name: n, offset: 8, kind: f64}]}
+  - {name: env, kind: int, default: 0, edges: none}
+  - {name: s1, kind: in, size: 0x10, fields: [{name: t, offset: 0, kind: u8, min: 2, max: 3, edges: bounded}, {name: w, offset: 4, kind: int, min: 0, max: 0, edges: bounded}, {name: n, offset: 8, kind: f64}]}
+  - {name: ha, kind: heap, size: 0x20, fields: [{name: path, offset: 12, kind: int}]}
+capture: [eax]
+cases:
+  - {}
+  - {s1: {t: 3, n: 1.5}}
+  - {s1: {t: 2}}
+generate: {seed: 13, count: 40, edges: true}
