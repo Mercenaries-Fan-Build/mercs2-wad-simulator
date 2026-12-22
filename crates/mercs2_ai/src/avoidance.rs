@@ -142,8 +142,15 @@ fn sqrt53(s: f32) -> f64 {
 }
 
 /// MSVCR80 `__libm_sse2_atan2` through `0xA74B6C` (y in xmm0, x in xmm1, both from `cvtps2pd`), stored with
-/// `cvtsd2ss`.
+/// `cvtsd2ss`. A NaN operand gives the NaN itself, quieted: y's when y is a NaN, else x's (`00823d00.vec`, the rows
+/// with a NaN z or x: the exe's sign and payload are y's or x's, not the sign the host libm gives).
 fn atan2(y: f32, x: f32) -> f32 {
+    if y.is_nan() {
+        return f32::from_bits(y.to_bits() | 0x0040_0000);
+    }
+    if x.is_nan() {
+        return f32::from_bits(x.to_bits() | 0x0040_0000);
+    }
     f64::from(y).atan2(f64::from(x)) as f32
 }
 
@@ -180,12 +187,23 @@ fn normalize_xz(v: [f32; 3]) -> [f32; 3] {
     [v[0] * inv, 0.0, inv * v[2]]
 }
 
+/// `−0 − a` as the exe's `subss` gives it: a NaN `a` is the result itself, quieted, with its sign. The port's `NEG0 - a` for
+/// a NaN is LLVM's `-a`, which flips the sign, so the heading's two negations go through this (`00823d00.vec`, rows with
+/// a NaN x or z: the exe's NaN keeps its sign through both).
+fn neg0_minus(a: f32) -> f32 {
+    if a.is_nan() {
+        f32::from_bits(a.to_bits() | 0x0040_0000)
+    } else {
+        NEG0 - a
+    }
+}
+
 /// `0x823D00` (EAX = v): the heading of v, `−0 − atan2(−0 − x, z)`, the atan2 skipped (0) when both are zero.
 fn heading(v: [f32; 3]) -> f32 {
-    let nx = NEG0 - v[0];
+    let nx = neg0_minus(v[0]);
     let z = v[2];
     let r = if z == 0.0 && nx == 0.0 { 0.0 } else { atan2(nx, z) };
-    NEG0 - r
+    neg0_minus(r)
 }
 
 /// `0x823BC0` (EAX = q): the yaw of a quaternion. k = 2 / |q|², a = x·(z·k) + y·(w·k), b = (z·(z·k) + w·(w·k)) − 1;
@@ -718,5 +736,209 @@ impl Avoidance for AgentAvoidance<'_> {
         self.block.update(self.agent, &mut v, self.world)?;
         *move_vector = Vec3::from_array(v);
         Ok(())
+    }
+}
+
+/// `0x0055D090` and `0x0055D0F0` against the exe's own bytes: the vectors in `tests/fn_vectors/<va>.vec`, read by the
+/// harness (`mercs2_probe fn-vectors`) from the spec beside them. Private items, so the tests live here.
+#[cfg(test)]
+mod fn_vectors {
+    use super::{AvoidAgent, AvoidBlock};
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(b[at..at + 4].try_into().expect("four bytes"))
+    }
+
+    fn float(b: &[u8], at: usize) -> f32 {
+        f32::from_bits(word(b, at))
+    }
+
+    fn is_nan(bits: u32) -> bool {
+        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0
+    }
+
+    /// A signalling NaN: exponent all ones, mantissa not zero, top mantissa bit clear. The harness keeps its bits through
+    /// `fld m32`, and a real x87 quiets it at the load (Intel's manual, INFERRED: nobody has run it on hardware), so on a
+    /// row with one the NaN outputs are compared with the top mantissa bit set on both sides (main, 2026-12-21).
+    fn signalling(bits: u32) -> bool {
+        is_nan(bits) && bits & 0x0040_0000 == 0
+    }
+
+    /// Whether the exe's float output word `exe` and the port's `port` agree. Bit for bit, with two narrow allowances:
+    /// on a signalling-NaN row both NaNs are quieted first, and the exe's `0xFFC00000` (the NaN an invalid operation gives
+    /// on any x86 processor) equals the port's `0x7FC00000` (what the arm64 machine the tests run on gives for the same
+    /// Rust). Nothing else is loosened (main, 2026-12-21 and 2026-12-22).
+    fn same(exe: u32, port: u32, signalling_row: bool) -> bool {
+        let quiet = |b: u32| if signalling_row && is_nan(b) { b | 0x0040_0000 } else { b };
+        let (e, p) = (quiet(exe), quiet(port));
+        e == p || (e == 0xFFC0_0000 && p == 0x7FC0_0000)
+    }
+
+    /// `0x0055D090`, `take_direction`: the block (its bytes as the exe had them) and the vector v give the held target,
+    /// the flags, the age and turn zeroed, and the unit direction. Compared: every field the exe writes (dir at +4, target
+    /// at +0x10, turn at +0x38, age at +0x3C, flags at +0x44), and the exe's other bytes are the input's.
+    #[test]
+    fn fn_0055d090_take_direction() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/0055d090.vec")).expect("the 0055d090 vectors parse");
+        assert_eq!(v.header("function"), Some("0x0055d090"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert!(!v.cases.is_empty(), "the vectors hold cases");
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}: the exe did not return", c.index);
+            let block = &c.inputs[0];
+            let vin = &c.inputs[1];
+            let out = &c.outputs[0];
+            let sig = (0..3).any(|k| signalling(word(vin, 4 * k)));
+            let mut b = AvoidBlock { flags: block[0x44], turn: float(block, 0x38), age: float(block, 0x3c), ..Default::default() };
+            b.take_direction([float(vin, 0), float(vin, 4), float(vin, 8)]);
+            for k in 0..3 {
+                let dir = (word(out, 4 + 4 * k), b.dir[k].to_bits());
+                assert!(same(dir.0, dir.1, sig), "case {}: dir[{k}] exe {:#010x} port {:#010x}", c.index, dir.0, dir.1);
+                let tgt = (word(out, 0x10 + 4 * k), b.target[k].to_bits());
+                assert!(same(tgt.0, tgt.1, sig), "case {}: target[{k}] exe {:#010x} port {:#010x}", c.index, tgt.0, tgt.1);
+            }
+            let turn = (word(out, 0x38), b.turn.to_bits());
+            assert!(same(turn.0, turn.1, sig), "case {}: turn exe {:#010x} port {:#010x}", c.index, turn.0, turn.1);
+            let age = (word(out, 0x3C), b.age.to_bits());
+            assert!(same(age.0, age.1, sig), "case {}: age exe {:#010x} port {:#010x}", c.index, age.0, age.1);
+            assert_eq!(out[0x44], b.flags, "case {}: flags exe {:#04x} port {:#04x}", c.index, out[0x44], b.flags);
+            for i in 0..0x48 {
+                let written = (0x04..0x10).contains(&i) || (0x10..0x1C).contains(&i) || (0x38..0x40).contains(&i) || i == 0x44;
+                if !written {
+                    assert_eq!(out[i], block[i], "case {}: byte {i:#x} changed", c.index);
+                }
+            }
+        }
+    }
+
+    /// The harness's buffer placement: argument buffer k sits at the k-th address, from `0x0E000100`, with
+    /// `next = (next + size + 0x100 + 0xF) & !0xF` (mercs2_probe `fn_vectors.rs`).
+    fn harness_addresses(sizes: &[u32]) -> Vec<u32> {
+        let mut next = 0x0E00_0000 + 0x100;
+        sizes
+            .iter()
+            .map(|&size| {
+                let at = next;
+                next = (next + size + 0x100 + 0xF) & !0xF;
+                at
+            })
+            .collect()
+    }
+
+    /// `0x0055D0F0`, `take_point`: ESI is the block, whose +0 is the agent; EAX is the point p. The agent's position is the
+    /// unit's origin. Compared: every field the exe writes (dir at +4, target at +0x10, turn at +0x38, age at +0x3C, flags at
+    /// +0x44 with the target-point and detour bits set), and the exe's other bytes are the input's.
+    #[test]
+    fn fn_0055d0f0_take_point() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/0055d0f0.vec")).expect("the 0055d0f0 vectors parse");
+        assert_eq!(v.header("function"), Some("0x0055d0f0"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert!(!v.cases.is_empty(), "the vectors hold cases");
+        // Argument slots: block (ESI), p (EAX), and the agent the block's +0 names.
+        let addrs = harness_addresses(&[0x48, 12, 0x290]);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}: the exe did not return", c.index);
+            let block = &c.inputs[0];
+            let p_in = &c.inputs[1];
+            let agent_buf = &c.inputs[2];
+            assert_eq!(word(block, 0), addrs[2], "case {}: block+0 is the agent buffer", c.index);
+            let out = &c.outputs[1];
+            let sig = (0..3).any(|k| signalling(word(p_in, 4 * k)))
+                || (0..3).any(|k| signalling(word(agent_buf, 0x280 + 4 * k)));
+            let agent = AvoidAgent {
+                entity: 0,
+                vehicle: 0,
+                pos: [float(agent_buf, 0x280), float(agent_buf, 0x284), float(agent_buf, 0x288)],
+                quat: [0.0; 4],
+                box_min: [0.0; 3],
+                box_max: [0.0; 3],
+                normal: [0.0; 3],
+                dt: 0.0,
+            };
+            let mut b = AvoidBlock { flags: block[0x44], turn: float(block, 0x38), age: float(block, 0x3c), ..Default::default() };
+            b.take_point(&agent, [float(p_in, 0), float(p_in, 4), float(p_in, 8)]);
+            for k in 0..3 {
+                let dir = (word(out, 4 + 4 * k), b.dir[k].to_bits());
+                assert!(same(dir.0, dir.1, sig), "case {}: dir[{k}] exe {:#010x} port {:#010x}", c.index, dir.0, dir.1);
+                let tgt = (word(out, 0x10 + 4 * k), b.target[k].to_bits());
+                assert!(same(tgt.0, tgt.1, sig), "case {}: target[{k}] exe {:#010x} port {:#010x}", c.index, tgt.0, tgt.1);
+            }
+            let turn = (word(out, 0x38), b.turn.to_bits());
+            assert!(same(turn.0, turn.1, sig), "case {}: turn exe {:#010x} port {:#010x}", c.index, turn.0, turn.1);
+            let age = (word(out, 0x3C), b.age.to_bits());
+            assert!(same(age.0, age.1, sig), "case {}: age exe {:#010x} port {:#010x}", c.index, age.0, age.1);
+            assert_eq!(out[0x44], b.flags, "case {}: flags exe {:#04x} port {:#04x}", c.index, out[0x44], b.flags);
+            for i in 0..0x48 {
+                let written = (0x04..0x10).contains(&i) || (0x10..0x1C).contains(&i) || (0x38..0x40).contains(&i) || i == 0x44;
+                if !written {
+                    assert_eq!(out[i], block[i], "case {}: byte {i:#x} changed", c.index);
+                }
+            }
+        }
+    }
+
+    /// The x87 extended value the harness captured as st0 (ten bytes: a 64-bit significand, then sign and exponent), as the
+    /// f64 it equals. The test asserts the value is exact in f64: a row the f64 cannot hold is a difference, not a rounding.
+    fn ext80_to_f64(b: &[u8]) -> f64 {
+        let mant = u64::from_le_bytes(b[0..8].try_into().expect("eight bytes"));
+        let se = u16::from_le_bytes(b[8..10].try_into().expect("two bytes"));
+        let neg = se & 0x8000 != 0;
+        let e = i32::from(se & 0x7FFF);
+        if mant == 0 && e == 0 {
+            return if neg { -0.0 } else { 0.0 };
+        }
+        assert!(e != 0 && e != 0x7FFF, "st0 is {se:#06x}: a denormal, infinity or NaN is not in this vector set");
+        let tz = mant.trailing_zeros();
+        let m = mant >> tz;
+        assert!(m < 1u64 << 53, "st0 {mant:#018x} x 2^{} is not exact in an f64", e - 16383 - 63);
+        let v = m as f64 * 2f64.powi(e - 16383 - 63 + tz as i32);
+        if neg {
+            -v
+        } else {
+            v
+        }
+    }
+
+    /// `0x00822CB0`, `wrap64` (cdecl, one f32 argument): the x87 value st0 holds on return, compared bit for bit with the
+    /// port's `wrap64`. The vectors are the harness's own (210 rows; the π and 1/2π constants poked from the image).
+    #[test]
+    fn fn_00822cb0_wrap64() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/00822cb0.vec")).expect("the 00822cb0 vectors parse");
+        assert_eq!(v.header("function"), Some("0x00822cb0"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert!(!v.cases.is_empty(), "the vectors hold cases");
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}: the exe did not return", c.index);
+            let x = float(&c.inputs[0], 0);
+            let exe = ext80_to_f64(&c.outputs[0]);
+            let port = super::wrap64(x);
+            assert_eq!(port.to_bits(), exe.to_bits(), "case {}: x {:#010x}: exe {exe:e} port {port:e}", c.index, x.to_bits());
+        }
+    }
+
+    /// `0x00823D00`, `heading` (cdecl, EAX = the vector: x at +0, z at +8; the middle word is not read): the f32 in xmm0
+    /// on return, compared with the port's `heading` bit for bit (`same`: the NaN rules of the module).
+    #[test]
+    fn fn_00823d00_heading() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/00823d00.vec")).expect("the 00823d00 vectors parse");
+        assert_eq!(v.header("function"), Some("0x00823d00"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert!(!v.cases.is_empty(), "the vectors hold cases");
+        let mut bad = Vec::new();
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}: the exe did not return", c.index);
+            let vin = &c.inputs[0];
+            let sig = signalling(word(vin, 0)) || signalling(word(vin, 8));
+            let exe = word(&c.outputs[0], 0);
+            let port = super::heading([float(vin, 0), 0.0, float(vin, 8)]).to_bits();
+            if !same(exe, port, sig) {
+                bad.push(format!("case {}: x {:#010x} z {:#010x}: exe {exe:#010x} port {port:#010x}", c.index, word(vin, 0), word(vin, 8)));
+            }
+        }
+        assert!(bad.is_empty(), "{} of {} rows differ:\n{}", bad.len(), v.cases.len(), bad.join("\n"));
     }
 }
