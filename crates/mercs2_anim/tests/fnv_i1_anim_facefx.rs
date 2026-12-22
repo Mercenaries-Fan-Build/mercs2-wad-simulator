@@ -340,8 +340,9 @@ fn same_player(case: u32, exe: &[u8], input: &[u8], p: &FxPlayer) {
     assert_eq!(word(exe, 0x3c) as i32, p.state, "{}", at("state"));
 }
 
-/// 0x728EC0 against the exe: every state of the machine and every branch the spec's comments name. The three graph
-/// blocks of the exe are not in the port; the spec gives the actor no graph, so they do nothing in the exe either.
+/// 0x728EC0 against the exe: every state of the machine and every branch the spec's comments name, on the form that
+/// takes no graph; the spec gives the actor no graph, so the exe's three graph blocks do nothing either. The blocks are
+/// compared in `fnv_ap_facefx_graph2.rs`.
 #[test]
 fn fn_00728ec0_update_state_machine() {
     let v = load(FN_728EC0, "0x00728ec0");
