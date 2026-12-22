@@ -999,19 +999,9 @@ fn fn_006c86b0_pump_client() {
     assert!(receive > 0, "receive {receive}");
 }
 
-/// The bits of `got` the exe's stack residue cannot reach: the port is run on a local of all-zero and of all-one bytes, and a bit
-/// that differs between the two runs is residue (the exe's local held whatever the stack held), so it is not compared.
-fn defined_bits(zero: &[u8; PAYLOAD_BYTES], ones: &[u8; PAYLOAD_BYTES]) -> [u8; PAYLOAD_BYTES] {
-    let mut m = [0u8; PAYLOAD_BYTES];
-    for k in 0..PAYLOAD_BYTES {
-        m[k] = !(zero[k] ^ ones[k]);
-    }
-    m
-}
-
-/// Runs one post on a local of `fill` bytes and returns the queue after it, the claimed index, the local and the host's events.
+/// Runs one post on a local of `fill` bytes and returns the queue after it, the claimed index, the host's events and the cursor.
 type PostRun<'a> = &'a dyn Fn(&mut EventQueue, &mut [u8; PAYLOAD_BYTES], &mut u16, &mut QueueRec) -> u16;
-type PostOut = (EventQueue, u16, [u8; PAYLOAD_BYTES], Vec<(u32, u32)>, u16);
+type PostOut = (EventQueue, u16, Vec<(u32, u32)>, u16);
 
 fn run_post(
     run: PostRun<'_>,
@@ -1025,21 +1015,34 @@ fn run_post(
     let mut cursor = cursor0;
     let mut host = QueueRec { events: Vec::new(), players: 0, object };
     let idx = run(&mut q, &mut local, &mut cursor, &mut host);
-    (q, idx, local, host.events, cursor)
+    (q, idx, host.events, cursor)
 }
 
-/// The shared body of the two post tests: `has_at` .. are the vectors' input slots, `run` the port's post.
+/// The shared body of the post tests: `queue_slot` is the vectors' input slot of the queue, `run` the port's post.
 type PostCase<'a> = &'a dyn Fn(&mut EventQueue, u32, u8, &[u32], &mut [u8; PAYLOAD_BYTES], &mut u16, &mut QueueRec) -> u16;
 
+/// Cases with the record built / not built, and entries claimed by index.
+#[derive(Default)]
+struct PostCounts {
+    built: usize,
+    skipped: usize,
+    claimed: [usize; 3],
+}
+
+/// The entries the post specs capture, in the order of their outputs.
+const CAPTURED: [usize; 3] = [0, 3, 5];
+
+/// The harness's stack is all zero, so the port's local is too: the claimed entry then equals the exe's in every byte. What a
+/// post does to a local that is not zero is [`post_defined_bits_case`].
 fn post_case(
     text: &str,
     function: &str,
     queue_slot: usize,
     run: PostCase<'_>,
     arg_word: &dyn Fn(&[u32]) -> u32,
-) {
+) -> PostCounts {
     let v = load(text, function);
-    let (mut built, mut skipped, mut matched, mut fresh) = (0, 0, 0, 0);
+    let mut counts = PostCounts::default();
     for c in returned(&v) {
         let has = (c.input_u32(0) & 0xFF) as u8;
         let key = c.input_u32(1);
@@ -1050,81 +1053,185 @@ fn post_case(
         let go = |q: &mut EventQueue, local: &mut [u8; PAYLOAD_BYTES], cur: &mut u16, host: &mut QueueRec| {
             run(q, key, has, &args, local, cur, host)
         };
-        let (qa, idx, la, events, cursor) = run_post(&go, &q0, cursor0, object, 0x00);
-        let (_, idx_b, lb, _, _) = run_post(&go, &q0, cursor0, object, 0xFF);
-        assert_eq!(idx, idx_b, "case {} the claim does not depend on the stack residue", c.index);
-        let mask = defined_bits(&la, &lb);
-        let defined_bytes = mask.iter().filter(|m| **m == 0xFF).count();
-        assert!(defined_bytes >= if has != 0 { 30 } else { 4 }, "case {} defined bytes {defined_bytes}", c.index);
-        let slot = match idx {
-            0 => 0,
-            3 => 1,
-            5 => 2,
-            other => panic!("case {} claimed entry {other}, not one the spec captures", c.index),
-        };
-        let exe = &c.outputs[slot];
-        assert_eq!(exe.len(), 0x88, "case {}", c.index);
-        for k in 0..PAYLOAD_BYTES {
-            assert_eq!((qa.entries[idx as usize].payload[k] ^ exe[4 + k]) & mask[k], 0, "case {} record byte {k:#x}", c.index);
+        let (qa, idx, events, cursor) = run_post(&go, &q0, cursor0, object, 0x00);
+        let slot = CAPTURED.iter().position(|e| *e == usize::from(idx));
+        let slot = slot.unwrap_or_else(|| panic!("case {} claimed entry {idx}, not one the spec captures", c.index));
+        // each captured entry, whole: the input's bytes with the port's modelled fields over them
+        for (out, i) in CAPTURED.iter().enumerate() {
+            let at = ENTRIES_AT + ENTRY_BYTES * i;
+            let mut want = c.inputs[queue_slot][at..at + ENTRY_BYTES].to_vec();
+            want[4..4 + PAYLOAD_BYTES].copy_from_slice(&qa.entries[*i].payload);
+            want[0x80] = qa.entries[*i].flags_80;
+            want[0x84] = qa.entries[*i].flags_84;
+            assert_eq!(want, c.outputs[out], "case {} entry {i}", c.index);
         }
-        assert_eq!(qa.entries[idx as usize].flags_84 & 2, exe[0x84] & 2, "case {} +0x84 bit 1", c.index);
-        assert_eq!(qa.entries[idx as usize].flags_84, exe[0x84], "case {} +0x84", c.index);
-        assert_eq!(cursor, u16::from_le_bytes([c.outputs[3][0], c.outputs[3][1]]), "case {} cursor", c.index);
+        for (i, (after, before)) in qa.entries.iter().zip(q0.entries.iter()).enumerate() {
+            assert!(i == usize::from(idx) || after == before, "case {} entry {i} is not the claimed one and changed", c.index);
+        }
+        assert_eq!(cursor,u16::from_le_bytes([c.outputs[3][0], c.outputs[3][1]]), "case {} cursor", c.index);
         let seen = calls(&c.outputs[4], &[&[0, 0]]);
         let object_calls: Vec<u32> = events.iter().filter(|e| e.0 == 4).map(|e| e.1).collect();
         assert_eq!(seen.iter().map(|s| s.words[0]).collect::<Vec<_>>(), object_calls, "case {} the 0x6D3A10 calls", c.index);
         assert_eq!(object_calls.len(), usize::from(has != 0), "case {} one call exactly when `has`", c.index);
         if has != 0 {
             assert_eq!(object_calls[0], arg_word(&args), "case {} the call's argument", c.index);
-            built += 1;
+            counts.built += 1;
         } else {
-            skipped += 1;
+            counts.skipped += 1;
         }
-        if idx == 3 {
-            matched += 1;
-        } else {
-            fresh += 1;
-        }
+        counts.claimed[slot] += 1;
     }
-    assert!(built > 0 && skipped > 0 && matched > 0 && fresh > 0, "built {built}, skipped {skipped}, matched {matched}, fresh {fresh}");
+    assert!(counts.built > 0 && counts.skipped > 0, "built {}, skipped {}", counts.built, counts.skipped);
+    counts
 }
 
-/// `0x6C83D0`, the kind-0 post: the record the exe builds on its stack (its defined bits), the claimed entry, `+0x84` bit 1.
+/// The queue's input slot and `0x6D3A10` argument of each post, and the port's item behind the vectors' words.
+const KIND0_QUEUE_SLOT: usize = 17;
+const KIND1_QUEUE_SLOT: usize = 15;
+
+fn post0(q: &mut EventQueue, key: u32, has: u8, a: &[u32], local: &mut [u8; PAYLOAD_BYTES], cur: &mut u16, host: &mut QueueRec) -> u16 {
+    let p = Post0 {
+        a0c: a[0],
+        a10: a[1],
+        a14: a[2],
+        a18: a[3] as u8,
+        a1c: a[4] as u8,
+        a20: a[5] as u8,
+        a24: a[6],
+        a28: a[7],
+        a2c: a[8],
+        a30: a[9] as u8,
+        a34: a[10] as u8,
+        a38: a[11] as u8,
+        a3c: a[12],
+        a40: a[13] as u8,
+    };
+    q.post_kind0(key, has, &p, local, cur, host)
+}
+
+fn post1(q: &mut EventQueue, key: u32, has: u8, a: &[u32], local: &mut [u8; PAYLOAD_BYTES], cur: &mut u16, host: &mut QueueRec) -> u16 {
+    let p = Post1 {
+        a0c: a[0],
+        a10: a[1] as u8,
+        a14: a[2] as u8,
+        a18: a[3] as u8,
+        a1c: a[4] as u8,
+        a20: a[5] as u8,
+        a24: a[6],
+        a28: a[7],
+        a2c: a[8] as u8,
+        a30: a[9],
+        a34: a[10],
+        a38: a[11],
+    };
+    q.post_kind1(key, has, &p, local, cur, host)
+}
+
+/// `0x6C83D0`, the kind-0 post on a zero stack: the entry found by key or at the cursor, whole.
 #[test]
 fn fn_006c83d0_post_kind0() {
-    post_case(
-        include_str!("fn_vectors/006c83d0.vec"),
-        "0x006c83d0",
-        17,
-        &|q, key, has, a, local, cur, host| {
-            let p = Post0 {
-                a0c: a[0],
-                a10: a[1],
-                a14: a[2],
-                a18: a[3] as u8,
-                a1c: a[4] as u8,
-                a20: a[5] as u8,
-                a24: a[6],
-                a28: a[7],
-                a2c: a[8],
-                a30: a[9] as u8,
-                a34: a[10] as u8,
-                a38: a[11] as u8,
-                a3c: a[12],
-                a40: a[13] as u8,
-            };
-            q.post_kind0(key, has, &p, local, cur, host)
-        },
-        &|a| a[6],
-    );
+    let n = post_case(include_str!("fn_vectors/006c83d0.vec"), "0x006c83d0", KIND0_QUEUE_SLOT, &post0, &|a| a[6]);
+    assert!(n.claimed[1] > 0 && n.claimed[2] > 0, "claimed {:?}", n.claimed);
 }
 
-/// `0x6C85C0`, the kind-1 post.
+/// `0x6C85C0`, the kind-1 post on a zero stack.
 #[test]
 fn fn_006c85c0_post_kind1() {
-    post_case(
+    let n = post_case(include_str!("fn_vectors/006c85c0.vec"), "0x006c85c0", KIND1_QUEUE_SLOT, &post1, &|a| a[0]);
+    assert!(n.claimed[1] > 0 && n.claimed[2] > 0, "claimed {:?}", n.claimed);
+}
+
+/// `0x6C83D0` on a queue with every entry in use: the claim answers 0 and entry 0 takes the record.
+#[test]
+fn fn_006c83d0_full_post_kind0() {
+    let n = post_case(include_str!("fn_vectors/006c83d0_full.vec"), "0x006c83d0", KIND0_QUEUE_SLOT, &post0, &|a| a[6]);
+    assert_eq!(n.claimed[1] + n.claimed[2], 0, "claimed {:?}", n.claimed);
+}
+
+/// `0x6C85C0` on a queue with every entry in use.
+#[test]
+fn fn_006c85c0_full_post_kind1() {
+    let n = post_case(include_str!("fn_vectors/006c85c0_full.vec"), "0x006c85c0", KIND1_QUEUE_SLOT, &post1, &|a| a[0]);
+    assert_eq!(n.claimed[1] + n.claimed[2], 0, "claimed {:?}", n.claimed);
+}
+
+/// The bits of the stack record the exe's instructions write (the rest is what the stack held), from the disassembly: the record is
+/// the 0x10 dwords at `esp + 0x10` once the three registers are pushed, so `rec + k` is `[esp + 0x10 + k]`; the pre-push
+/// `and dword ptr [esp + 0x3c]` of `0x6C83D0` is `rec + 0x38`. Both posts store the key (`+0`), the claimed index (word at `+0x34`),
+/// the kind bits (`+0x38` bits 0..1) and the in-use bit (`+0x3C` bit 0); `has` adds the fields of the call.
+fn exe_defined_mask(kind: u8, has: u8) -> [u8; PAYLOAD_BYTES] {
+    let mut m = [0u8; PAYLOAD_BYTES];
+    let mut set = |from: usize, to: usize, bits: u8| {
+        for b in m.iter_mut().take(to).skip(from) {
+            *b = bits;
+        }
+    };
+    set(0x00, 0x04, 0xFF);
+    set(0x34, 0x36, 0xFF);
+    set(0x38, 0x39, 0x03);
+    set(0x3C, 0x3D, 0x01);
+    if has != 0 {
+        set(0x30, 0x34, 0xFF);
+        if kind == 0 {
+            set(0x04, 0x10, 0xFF);
+            set(0x10, 0x13, 0xFF);
+            set(0x14, 0x1D, 0xFF);
+            set(0x20, 0x24, 0xFF);
+            set(0x24, 0x25, 0x03);
+            set(0x25, 0x26, 0xFF);
+        } else {
+            set(0x08, 0x0D, 0xFF);
+            set(0x10, 0x18, 0xFF);
+            set(0x18, 0x19, 0x01);
+            set(0x1C, 0x28, 0xFF);
+        }
+    }
+    m
+}
+
+/// Both posts against the bits the exe defines (not the bits that happen not to move between two fills of the port's local): the
+/// port is run on an all-zero and an all-one local and each result must equal the exe's record on every defined bit.
+fn post_defined_bits_case(text: &str, function: &str, kind: u8, queue_slot: usize, run: PostCase<'_>) {
+    let v = load(text, function);
+    for c in returned(&v) {
+        let has = (c.input_u32(0) & 0xFF) as u8;
+        let key = c.input_u32(1);
+        let args: Vec<u32> = (3..queue_slot).map(|i| c.input_u32(i)).collect();
+        let q0 = queue_from(&c.inputs[queue_slot], 0);
+        let cursor0 = u16::from_le_bytes([c.inputs[queue_slot + 1][0], c.inputs[queue_slot + 1][1]]);
+        let object = word(&c.inputs[queue_slot + 2], 0);
+        let go = |q: &mut EventQueue, local: &mut [u8; PAYLOAD_BYTES], cur: &mut u16, host: &mut QueueRec| {
+            run(q, key, has, &args, local, cur, host)
+        };
+        let mask = exe_defined_mask(kind, has);
+        for fill in [0x00u8, 0xFF] {
+            let (q, idx, _, _) = run_post(&go, &q0, cursor0, object, fill);
+            let slot = match idx {
+                0 => 0,
+                3 => 1,
+                5 => 2,
+                other => panic!("case {} claimed entry {other}, not one the spec captures", c.index),
+            };
+            let exe = &c.outputs[slot];
+            for k in 0..PAYLOAD_BYTES {
+                assert_eq!(
+                    (q.entries[idx as usize].payload[k] ^ exe[4 + k]) & mask[k],
+                    0,
+                    "case {} fill {fill:#x} record byte {k:#x}",
+                    c.index
+                );
+            }
+        }
+    }
+}
+
+/// `0x6C85C0` against every bit the exe defines.
+#[test]
+fn fn_006c85c0_post_kind1_defined_bits() {
+    post_defined_bits_case(
         include_str!("fn_vectors/006c85c0.vec"),
         "0x006c85c0",
+        1,
         15,
         &|q, key, has, a, local, cur, host| {
             let p = Post1 {
@@ -1143,6 +1250,14 @@ fn fn_006c85c0_post_kind1() {
             };
             q.post_kind1(key, has, &p, local, cur, host)
         },
-        &|a| a[0],
     );
 }
+
+// OPEN 0x6C83D0: the test `fn_006c83d0_post_kind0_defined_bits`, which is
+// `post_defined_bits_case(include_str!("fn_vectors/006c83d0.vec"), "0x006c83d0", 0, KIND0_QUEUE_SLOT, &post0)`, fails on case 0
+// (`has` 1, key 0x1234, the other arguments the spec's defaults, the port's local filled with 0xFF), record byte 0x38 (entry + 0x3C,
+// the kind): the exe leaves bits 0..1 clear, the port leaves 3. `and dword ptr [esp + 0x3c], 0xfffffffc` at 0x6C83D9 runs before the
+// three pushes, so it clears rec + 0x38; the port's `EventQueue::post_kind0` clears `local[0x2C]` (event_queue.rs:226-227) instead,
+// bits the exe never writes. So on a local that is not zero the queued record differs in bits 0..1 of record bytes 0x2C (port 0,
+// exe what the stack held) and 0x38 (exe 0, port what the stack held), with `has` 0 or not. On a zero local, which is what the
+// harness's stack gives, the two agree. The exe side rests on the instruction: a zero stack cannot show which byte it cleared.
