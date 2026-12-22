@@ -1,0 +1,30 @@
+name: the automation oscillator, 0x83F860 (FUN_0083f860, automation::oscillator)
+function: 0x0083f860
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Stack after the return address: [esp+4] = t (f32). ecx = the record (`this`). `RET 4` pops t.
+# Reads:
+#   [ecx+0x8] byte = mode. Nonzero: xmm0 = 1.0 and the function returns (the other fields are not read).
+#   zero: xmm0 = t - [ecx+0x4] (start); xmm1 = 1.0; xmm2 = 1.0 / [ecx+0x14] (period); xmm0 *= xmm2;
+#     xmm2 = 8192 / [0xDFCF40]; xmm0 *= xmm2; xmm0 *= [0xBEAB58]; xmm0 += [0xBBB99C] (0.5);
+#     eax = cvttss2si(xmm0) & 0x1FFF; xmm0 = table[eax] * [ecx+0x18] (depth); xmm0 += xmm1 (1.0).
+# Constants (PROVEN, ghidra read-bytes): [0x00BEA9A8] = 0x46000000 (8192.0), [0x00DFCF40] = 0x40C90FDB (2π),
+#   [0x00BEAB58] = 0x40C90FDB (2π), [0x00BBB99C] = 0x3F000000 (0.5), [0x00B9B664] = 1.0 (read in the disassembly).
+#   The table is the engine's sine table at 0x00CE8F08 (8192 floats; the port's `sine_table` is checked against it).
+# Returns: xmm0. No other register or memory is written.
+args:
+  - {name: self, kind: this, size: 0x20, fields: [{name: start, offset: 0x4, kind: f32, min: -10, max: 10, default: 0.0}, {name: mode, offset: 0x8, kind: u8, default: 0}, {name: period, offset: 0x14, kind: f32, min: -10, max: 10, default: 1.0}, {name: depth, offset: 0x18, kind: f32, min: -10, max: 10, default: 1.0}]}
+  - {name: t, kind: f32, min: -100, max: 100, default: 0.0}
+capture: ["xmm0_lo32"]
+cases:
+  - {self: {mode: 1, period: 1.0, depth: 1.0}, t: 0.5}
+  - {self: {mode: 0, start: 0.0, period: 1.0, depth: 1.0}, t: 0.0}
+  - {self: {mode: 0, start: 0.0, period: 1.0, depth: 1.0}, t: 0.25}
+  - {self: {mode: 0, start: 0.0, period: 1.0, depth: 1.0}, t: 1.0}
+  - {self: {mode: 0, start: 0.5, period: 0.0, depth: 1.0}, t: 1.0}
+  - {self: {mode: 0, start: 0.0, period: 1.0, depth: "inf"}, t: 0.5}
+  - {self: {mode: 0, start: 0.0, period: 1.0, depth: "nan"}, t: 0.5}
+  - {self: {mode: 0, start: 0.0, period: 1.0, depth: 1.0}, t: "nan"}
+  - {self: {mode: 0, start: 0.0, period: 1.0, depth: 1.0}, t: "inf"}
+generate: {seed: 17, count: 200, edges: true}
