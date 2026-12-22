@@ -1,0 +1,27 @@
+name: "point in triangle: the sign sum of the triple products is >= 0, then two same-side tests from corner 0 (FUN_0049A7A0)"
+function: 0x0049a7a0
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+# The exe (356 bytes at 0x49A7A0): EAX = the point c (three floats), [ESP+4] = the triangle (three corners, 36 bytes).
+# With T0, T1, T2 the corners, u = T2 - T1, v = T0 - T1, w = c - T1:
+#   s = (tz*cz + tx*cx) + ty*cy, where cross(u,w) = (cx, cy, cz) and cross(u,v) = (tx, ty, tz) are formed component by
+#   component in the order of 0x49A802–0x49A8BA (cx = uy*wz - uz*wy; cy = wx*uz - ux*wz; cz = ux*wy - wx*uy;
+#   tx = uy*vz - uz*vy; ty = uz*vx - vz*ux; tz = vy*ux - uy*vx).
+#   0x49A8C2 COMISS s against [0xB9B690] (0.0): JC 0x49A8F9 answers 0 (s below 0 or unordered).
+#   Otherwise same_side(T0, c, T2, T1) (0x49A8CE) and same_side(T0, c, T1, T2) (0x49A8DF) must both hold: AL = 1, else 0.
+# Writes nothing. Calls 0x49A670 twice. Answers AL; EAX's upper bytes are the caller's.
+# Branch reach: s below 0 (first exit), s >= 0 with the first same-side false, and both true (answer 1).
+args:
+  - {name: c, kind: in, reg: eax, size: 12, fields: [{name: x, offset: 0, kind: f32}, {name: y, offset: 4, kind: f32}, {name: z, offset: 8, kind: f32}]}
+  - {name: tri, kind: in, size: 36, fields: [{name: t0x, offset: 0, kind: f32}, {name: t0y, offset: 4, kind: f32}, {name: t0z, offset: 8, kind: f32}, {name: t1x, offset: 12, kind: f32}, {name: t1y, offset: 16, kind: f32}, {name: t1z, offset: 20, kind: f32}, {name: t2x, offset: 24, kind: f32}, {name: t2y, offset: 28, kind: f32}, {name: t2z, offset: 32, kind: f32}]}
+capture: [eax]
+# Explicit cases that reach each exit. The triangle T0 (0,1,0), T1 (0,0,0), T2 (1,0,0):
+#   c (0.2, -0.2, 1): s = -0.2 < 0, the first exit (0x49A8F9, answer 0).
+#   c (0.2, 0.2, 0): inside the triangle, s = 0.2 and both same-side tests hold (answer 1).
+#   c (2, 2, 0): s = 2 >= 0, outside: a same-side test fails (answer 0).
+cases:
+  - {c: {x: 0.2, y: -0.2, z: 1.0}, tri: {t0x: 0.0, t0y: 1.0, t0z: 0.0, t1x: 0.0, t1y: 0.0, t1z: 0.0, t2x: 1.0, t2y: 0.0, t2z: 0.0}}
+  - {c: {x: 0.2, y: 0.2, z: 0.0}, tri: {t0x: 0.0, t0y: 1.0, t0z: 0.0, t1x: 0.0, t1y: 0.0, t1z: 0.0, t2x: 1.0, t2y: 0.0, t2z: 0.0}}
+  - {c: {x: 2.0, y: 2.0, z: 0.0}, tri: {t0x: 0.0, t0y: 1.0, t0z: 0.0, t1x: 0.0, t1y: 0.0, t1z: 0.0, t2x: 1.0, t2y: 0.0, t2z: 0.0}}
+generate: {seed: 31, count: 400, edges: true}
