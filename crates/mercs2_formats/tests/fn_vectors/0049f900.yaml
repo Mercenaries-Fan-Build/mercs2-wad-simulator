@@ -1,0 +1,26 @@
+# 0x0049F900: write a 4-bit field into the tree's bit stream. pc-v10 disassembly read 2026-12-22; it calls 0xA74B40 (a 64-bit
+# left shift helper), which runs as the exe's own code. eax = the field's bit index; edi = the bit buffer (little-endian u32
+# words, word i is the HIGH half of the 64-bit window at i, word i+1 the low half, as 0x49F700 reads it); [esp+4] = the value
+# (not masked: every set bit lands in the window). shift = 0x3C - (bit & 31); window = ((value << shift) as 64-bit);
+# mask = 0xF << shift; word[i] = (word[i] & ~mask.hi) | window.hi; word[i+1] = (word[i+1] & ~mask.lo) | window.lo.
+# Plain RET (cdecl); esi is saved and restored; edx and ecx are scratch. Straight-line: every instruction is reached by every
+# case. Cases: every bit&31 phase (0..31) through the generated bit values, values 0..15 and wider words.
+function: 0x0049f900
+name: write_tree_flags
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: bit, kind: int, reg: eax, min: 0, max: 400, edges: bounded}
+  - {name: bits, kind: inout, size: 0x40, reg: edi}
+  - {name: value, kind: int}
+capture: ["out:bits"]
+cases:
+  - {bit: 0, value: 0xf}
+  - {bit: 0, value: 0}
+  - {bit: 28, value: 0xa}
+  - {bit: 29, value: 0xa}
+  - {bit: 31, value: 0x5}
+  - {bit: 32, value: 0xf}
+  - {bit: 60, value: 0x9}
+  - {bit: 4, value: "0xffffffff"}
+generate: {seed: 21, count: 600, edges: true}
