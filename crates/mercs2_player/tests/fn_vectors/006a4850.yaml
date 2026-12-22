@@ -1,0 +1,101 @@
+# FUN_006A4850 (pc-v10, 0x6A4850..0x6A48C4, 119 bytes): appends a region record {key, shape} to the player's inclusion
+# list (flag 0) or exclusion list (flag not 0) while the list is under its capacity (`BoundarySet::push`, boundary.rs).
+# Porter's spec, signed by hand from the disassembly (evidence/p2_player/dis_006a4850.txt).
+#
+# Convention: thiscall. ecx = the player's boundary block, edi = the key, esi = the shape handle (stored as given),
+# one stack argument, the exclusion flag, which the exe reads as a BYTE (`cmp byte [esp+4],0`). `ret 4` pops it.
+#
+# PROVEN from the disassembly:
+#   0x6A4850 cmp byte [esp+4],0 ; eax = 1 ; je 0x6A488F      flag byte 0 -> inclusion list, anything else -> exclusion
+#   inclusion (0x6A488F..0x6A48BF): edx = [ecx+0x2EC] - [ecx+0x2E8] (capacity minus count); 0 -> 0x6A48C2 (eax = 0)
+#                                   edx = count; count >= capacity (signed jge) -> return eax (= 1, no write)
+#                                   else [ecx+edx*8+0x260] = edi (key), [ecx+edx*8+0x264] = esi (shape), [ecx+0x2E8] += 1
+#   exclusion (0x6A485C..0x6A488C): the same with [ecx+0x37C] capacity, [ecx+0x378] count, records at +0x2F0 / +0x2F4
+#   return: `ret 4`, eax = 1 when added (or when count > capacity), 0 when the list is full (capacity == count).
+#
+# Globals: none read. The capacities +0x2EC and +0x37C are given as 16 (the port's REGION_SLOTS): the port's
+# `REGION_SLOTS` doc says 16 in every capture (b_dr_players_vz.txt). A count above the capacity (17 here) returns 1
+# without writing (the `jge` at 0x6A48A9 and 0x6A4876): no port state has such a count, see the test.
+#
+# Branches and the cases that reach them:
+#   B1 flag 0 (inclusion) / not 0 (exclusion)                       explicit: flag 0 and 1, and 0x100 (low byte 0)
+#   B2 capacity == count (full, eax = 0)                            explicit: inclusion count 16, exclusion count 16
+#   B3 count < capacity (the write)                                 explicit: 0, 15; generated
+#   B4 count > capacity (returns 1, no write)                       explicit: count 17; generated (counts up to 17)
+#
+# The record words the exe reads for the list's other slots are declared (keys k0..k15 and x0..x15), so the exe's
+# buffer holds them as the spec's state.
+function: 0x006a4850
+name: fn_006a4850
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - name: rec
+    kind: this
+    size: 0x380
+    fields:
+      - {name: k0, offset: 608, kind: int, default: 0}
+      - {name: k1, offset: 616, kind: int, default: 0}
+      - {name: k2, offset: 624, kind: int, default: 0}
+      - {name: k3, offset: 632, kind: int, default: 0}
+      - {name: k4, offset: 640, kind: int, default: 0}
+      - {name: k5, offset: 648, kind: int, default: 0}
+      - {name: k6, offset: 656, kind: int, default: 0}
+      - {name: k7, offset: 664, kind: int, default: 0}
+      - {name: k8, offset: 672, kind: int, default: 0}
+      - {name: k9, offset: 680, kind: int, default: 0}
+      - {name: k10, offset: 688, kind: int, default: 0}
+      - {name: k11, offset: 696, kind: int, default: 0}
+      - {name: k12, offset: 704, kind: int, default: 0}
+      - {name: k13, offset: 712, kind: int, default: 0}
+      - {name: k14, offset: 720, kind: int, default: 0}
+      - {name: k15, offset: 728, kind: int, default: 0}
+      - {name: inc_count, offset: 744, kind: int, min: 0, max: 17, edges: bounded, default: 0}
+      - {name: inc_cap, offset: 748, kind: int, min: 16, max: 16, edges: none, default: 16}
+      - {name: x0, offset: 752, kind: int, default: 0}
+      - {name: x1, offset: 760, kind: int, default: 0}
+      - {name: x2, offset: 768, kind: int, default: 0}
+      - {name: x3, offset: 776, kind: int, default: 0}
+      - {name: x4, offset: 784, kind: int, default: 0}
+      - {name: x5, offset: 792, kind: int, default: 0}
+      - {name: x6, offset: 800, kind: int, default: 0}
+      - {name: x7, offset: 808, kind: int, default: 0}
+      - {name: x8, offset: 816, kind: int, default: 0}
+      - {name: x9, offset: 824, kind: int, default: 0}
+      - {name: x10, offset: 832, kind: int, default: 0}
+      - {name: x11, offset: 840, kind: int, default: 0}
+      - {name: x12, offset: 848, kind: int, default: 0}
+      - {name: x13, offset: 856, kind: int, default: 0}
+      - {name: x14, offset: 864, kind: int, default: 0}
+      - {name: x15, offset: 872, kind: int, default: 0}
+      - {name: exc_count, offset: 888, kind: int, min: 0, max: 17, edges: bounded, default: 0}
+      - {name: exc_cap, offset: 892, kind: int, min: 16, max: 16, edges: none, default: 16}
+  - {name: key, kind: int, reg: edi}
+  - {name: shape, kind: int, reg: esi}
+  - {name: flag, kind: int, min: 0, max: 1, edges: bounded}
+capture: [eax, this]
+cases:
+  # inclusion, empty list: the first record at slot 0
+  - {rec: {inc_count: 0}, key: 5, shape: 7, flag: 0}
+  # inclusion, fifteen records: the sixteenth is added at slot 15
+  - {rec: {inc_count: 15}, key: 99, shape: 1000, flag: 0}
+  # inclusion, full (capacity 16): refused, eax 0, nothing written
+  - {rec: {inc_count: 16}, key: 99, shape: 1000, flag: 0}
+  # inclusion, count above the capacity: returns 1 and writes nothing
+  - {rec: {inc_count: 17}, key: 99, shape: 1000, flag: 0}
+  # exclusion, empty list
+  - {rec: {exc_count: 0}, key: 6, shape: 8, flag: 1}
+  # exclusion, full: refused
+  - {rec: {exc_count: 16}, key: 6, shape: 8, flag: 1}
+  # exclusion, count above the capacity
+  - {rec: {exc_count: 17}, key: 6, shape: 8, flag: 1}
+  # flag 0x100: its low byte is 0, so the inclusion list
+  - {rec: {inc_count: 3, exc_count: 3}, key: 12, shape: 13, flag: "0x100"}
+  # flag 0x1 with the inclusion list full: the exclusion list takes the record
+  - {rec: {inc_count: 16, exc_count: 2}, key: 12, shape: 13, flag: 1}
+  # the counts the seeded draws missed: inclusion 10 and 11, exclusion 13
+  - {rec: {inc_count: 10}, key: 1, shape: 2, flag: 0}
+  - {rec: {inc_count: 11}, key: 1, shape: 2, flag: 0}
+  - {rec: {exc_count: 13}, key: 1, shape: 2, flag: 1}
+generate: {seed: 1, count: 80, edges: true}
