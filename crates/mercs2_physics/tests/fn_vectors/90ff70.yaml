@@ -1,0 +1,47 @@
+name: "GSK closest points 0x90FF70 (copies the core's out to pts and writes pts' point; port gsk.rs closest_point, cut out of closest_points)"
+function: 0x0090ff70
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x90FF70..0x910027): ECX = the GSK object; [esp+4] = src (EDX: four floats, the core's out
+#   (n.xyz, d)); [esp+8] = pts (EAX). RET 8.
+#   [ECX] = dim_a and [ECX+4] = dim_b (CMP with 1 at 0x90FF94 and 0x90FFB4); A0 at [ECX+0x20..0x2C] (dim_a = 1, 0x90FF99..);
+#   B0 at [ECX+0xA0..0xAC] (dim_b = 1, read with d at 0x90FFCB..0x90FFFD); the segment point at [ECX+0x130..0x13C] (the
+#   else, 0x910003..0x910024).
+# Writes (PROVEN): pts+0x00..0x0C = src (copied at 0x90FF74..0x90FF91), pts+0x10..0x1C = the point, pts+0x20 = src.w (d).
+# Branches: dim_a = 1 (JNZ 0x90FFB4 not taken); dim_a != 1 and dim_b = 1 (JNZ 0x910003 not taken); else the segment point.
+# Captures: pts only (the 0x24 bytes). EAX and EDX are not captured: the function returns nothing in them.
+args:
+  - name: g
+    kind: this
+    size: 0x140
+    fields:
+      - {name: dim_a, offset: 0x00, kind: int, min: 0, max: 2, edges: bounded}
+      - {name: dim_b, offset: 0x04, kind: int, min: 0, max: 2, edges: bounded}
+      - {name: a0x, offset: 0x20, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: a0y, offset: 0x24, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: a0z, offset: 0x28, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: a0w, offset: 0x2C, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b0x, offset: 0xA0, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b0y, offset: 0xA4, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b0z, offset: 0xA8, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b0w, offset: 0xAC, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: sx, offset: 0x130, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: sy, offset: 0x134, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: sz, offset: 0x138, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: sw, offset: 0x13C, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+  - name: src
+    kind: in
+    size: 0x10
+    fields:
+      - {name: nx, offset: 0x0, kind: f32, min: -1.0, max: 1.0, default: 0.0}
+      - {name: ny, offset: 0x4, kind: f32, min: -1.0, max: 1.0, default: 0.0}
+      - {name: nz, offset: 0x8, kind: f32, min: -1.0, max: 1.0, default: 0.0}
+      - {name: d, offset: 0xC, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+  - name: pts
+    kind: out
+    size: 0x24
+capture: ["out:pts"]
+cases:
+  - {}
+generate: {seed: 7, count: 200, edges: true}
