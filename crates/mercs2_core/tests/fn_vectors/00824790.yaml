@@ -1,0 +1,17 @@
+name: transform copy with the serial stamp, 0x824790 (the copy FUN_00824790 of the physical link and scene records)
+function: 0x00824790
+convention: cdecl
+fpu_cw: 0x027F
+# Reads: src (ecx): [+0..0xC] (x, y, z), [+0x10..0x20] (the quaternion x, y, z, w), [+0xC] (the serial); dst (eax):
+# [+0xC] (the serial). Writes: dst [+0..0xC] = src's x, y, z; dst [+0x10..0x20] = src's quaternion; dst [+0xC] =
+# max_u(dst serial, src serial) + 1 (unsigned: `cmp edx, ecx; jbe`). No stack argument; ret pops 0.
+# The `dst` and `src` buffers are raw (32 bytes): the edge bytes (all 0x00, all 0xFF) and seeded bytes take the serials
+# through every order, including the wrap of 0xFFFFFFFF + 1. The explicit case is the one `attached_at` relies on: the
+# record's serial 0, the identity's serial 1 (the exe's counter after 0x42C1E0 with its input 0), which must give 2.
+args:
+  - {name: dst, kind: inout, size: 32, reg: eax}
+  - {name: src, kind: in, size: 32, reg: ecx}
+capture: ["out:dst"]
+cases:
+  - {dst: "0000000000000000000000000000000000000000000000000000000000000000", src: "0000000000000000000000000100000000000000000000000000000000000000"}
+generate: {seed: 37, count: 60}
