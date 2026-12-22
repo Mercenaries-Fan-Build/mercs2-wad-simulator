@@ -1,0 +1,54 @@
+name: "0x6D0860, every channel call answers true: ESI = session, one stacked player index"
+function: 0x006d0860
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ESI session +0x40 links (may be NULL); links +0x24 per-player channel (may be NULL), read twice; the stacked index.
+#   Channel vtable slot +4 ready() and slot +8 open(index) (thiscall, one stacked argument popped by the callee); AL results.
+#   Returns AL. The channel buffers after the index are extra stacked arguments the function never reads.
+# Branches: links NULL -> false; per-player NULL -> false; ready false (r1f) -> false; open false (o1f) -> false; all true -> true.
+stubs:
+  - {name: ready, convention: thiscall, args: [{name: this, bytes: 8}], returns: [1]}
+  - {name: open, convention: thiscall, args: [{name: this, bytes: 8}, {name: idx}], returns: [0]}
+args:
+  - name: sess
+    kind: inout
+    reg: esi
+    size: 0x44
+    fields:
+      - {name: links, offset: 0x40, kind: ptr, to: links}
+  - name: index
+    kind: int
+  - name: links
+    kind: in
+    size: 0x30
+    fields:
+      - {name: per, offset: 0x24, kind: ptr, to: chq}
+      - {name: prim, offset: 0x28, kind: ptr, to: chp}
+  - name: chp
+    kind: in
+    size: 8
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vt}
+      - {name: id, offset: 4, kind: int, default: 0xA1, edges: none}
+  - name: chq
+    kind: in
+    size: 8
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vt}
+      - {name: id, offset: 4, kind: int, default: 0xB2, edges: none}
+  - name: vt
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: s4, offset: 4, kind: stub, to: ready}
+      - {name: s8, offset: 8, kind: stub, to: open}
+capture: [eax, "out:sess", calls]
+cases:
+  - {index: 0}
+  - {index: 5}
+  - {index: -3}
+  - {links: null, index: 2}
+  - {chq: null, index: 2}
+  - {chp: null, index: 2}
+generate: {seed: 0x6D0860, count: 8, edges: true}
