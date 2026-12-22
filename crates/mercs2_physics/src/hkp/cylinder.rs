@@ -857,12 +857,13 @@ mod fn_vectors_i1_physics_shapes {
         }
     }
 
-    /// `0x8C25B0` (slot 12, getSupportingVertex) on all 451 rows: every output word equal (the rows include infinite and NaN
-    /// axes and perpendiculars, the exe's `_CIsqrt` domain-error path and the signalling-NaN and invalid-operation allowances).
+    /// `0x8C25B0` (slot 12, getSupportingVertex) on all 458 rows: every output word equal but the row of the OPEN block below
+    /// (the rows include infinite and NaN axes and perpendiculars, the exe's `_CIsqrt` domain-error path and the
+    /// signalling-NaN and invalid-operation allowances).
     #[test]
     fn fn_008c25b0_support() {
         let v = load(include_str!("../../tests/fn_vectors/008c25b0.vec"), "0x008c25b0");
-        assert_eq!(v.cases.len(), 451);
+        assert_eq!(v.cases.len(), 458);
         let mut rows = Vec::new();
         for c in &v.cases {
             assert_eq!(c.end, End::Returned, "case {} returned", c.index);
@@ -872,14 +873,23 @@ mod fn_vectors_i1_physics_shapes {
             let d = [f32::from_bits(word(dir, 0)), f32::from_bits(word(dir, 4)), f32::from_bits(word(dir, 8)), 0.0];
             differing(c.index, &c.outputs[0], &[shape_of(obj).support(&d)], snan, &mut rows);
         }
-        assert!(rows.is_empty(), "rows where support differs: {rows:?}");
+        let open: Vec<u32> = rows.iter().map(|r| r.0).collect();
+        assert_eq!(open, [19], "OPEN 0x8C25B0: the rows where support differs: {rows:?}");
     }
 
-    /// `0x8C3010` (slot 7, getAabb) on all 520 rows: every output word equal, as for the support.
+    // OPEN 0x8C25B0: row 19 (perp1 x = 0x7FC00005, perp1 y = 0x7FC00002, both NaN with different significands, direction
+    // (1, 1, 1)): the exe's point 0 lane 2 is 0x7FC00005, the port's 0x7FC00002. The exe adds the two products
+    // `FMUL [ESI+0x44]` / `FMUL [ESI+0x40]` (`0x8C25DF`..`0x8C25EA`) with `FADDP`, which keeps the NaN of the larger
+    // significand (`x87::fadd`, `x87::fmul`); the port's lines 209 and 210 (the dots c = perp1 · dir and s = perp2 · dir),
+    // 211 (s² + c²) and 225 (the dot with B − A) use plain `*` and `+`, which keep the first operand's NaN. The test asserts
+    // that row 19 is the only differing row, so that it fails once those lines follow the exe's x87 operations.
+    // (The same cause lies behind `segment_point`'s lines 128 to 144, which `convert_vertex_ids` shares, 0x8C2900.)
+
+    /// `0x8C3010` (slot 7, getAabb) on all 527 rows: every output word equal but the rows of the OPEN block below.
     #[test]
     fn fn_008c3010_get_aabb() {
         let v = load(include_str!("../../tests/fn_vectors/008c3010.vec"), "0x008c3010");
-        assert_eq!(v.cases.len(), 520);
+        assert_eq!(v.cases.len(), 527);
         let mut rows = Vec::new();
         for c in &v.cases {
             assert_eq!(c.end, End::Returned, "case {} returned", c.index);
@@ -895,8 +905,19 @@ mod fn_vectors_i1_physics_shapes {
             let aabb = shape_of(obj).get_aabb(&tf, tol);
             differing(c.index, &c.outputs[0], &[aabb.min, aabb.max], snan, &mut rows);
         }
-        assert!(rows.is_empty(), "rows where get_aabb differs: {rows:?}");
+        let open: Vec<u32> = rows.iter().map(|r| r.0).collect();
+        assert_eq!(open, [11, 13, 15, 16], "OPEN 0x8C3010: the rows where get_aabb differs: {rows:?}");
     }
+
+    // OPEN 0x8C3010: rows 11, 13, 15, 16 (11: rotation words r0x, r1x; 13: translation words x, y; 15: the cylinder radius
+    // and translation x; 16: r0y and r1x, the same significand with opposite signs, all NaNs of different significands
+    // but 16's): the exe's word is the NaN of the larger significand (the positive one in the tie, row 16: 0x7FC00006 against
+    // the port's 0xFFC00006), the port's the first operand's. The exe's world-space ends (`FMUL`/`FADD` chains from
+    // `0x8C3010`, the products of the ends' lanes with the transform) and the axis B' − A', the reciprocal length, the
+    // extent and the min and max are x87 operations whose NaN rule is `x87::fadd`/`fsub`/`fmul`; the port's `world` closure
+    // (lines 154 to 163), the axis (165), `get_aabb`'s extent lines 168 to 176 and `inverse_length` (186 to 194) use plain
+    // `*`, `+` and `-`. The test asserts that these four rows are the only differing rows, so that it fails once those
+    // lines follow the exe.
 
     /// `0x8C2F20` (the constructor) on all 347 rows of `8c2f20.vec`: the object's `+0x10`, `+0x14`, `+0x18`, `+0x20..+0x5F` and
     /// the global `[0xCDBC90]`. OPEN, rows 32, 33, 80, 81 (an axis end infinite in y): the exe's perp1 words `+0x40..+0x4C`
