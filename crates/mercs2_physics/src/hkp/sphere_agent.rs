@@ -330,6 +330,11 @@ mod fn_vectors_agent2 {
             let (a, b) = (sphere(&c.inputs[1]), sphere(&c.inputs[2]));
             let (ta, tb) = (transform(&c.inputs[3]), transform(&c.inputs[4]));
             let got = sphere_sphere_penetrates(&a, &b, &ta, &tb);
+            // the collector stub records the two bodies it got at sink `+0`/`+4` only when it is called: otherwise the exe
+            // leaves those words as they were
+            if !got && c.outputs[0][..8] != c.inputs[6][..8] {
+                bad.push(format!("case {}: no call, but the exe changed sink +0..+8", c.index));
+            }
             // the sink is a global the case may have filled: the count of calls is its `+8` word after minus before
             let exe_calls = word(&c.outputs[0], 8).wrapping_sub(word(&c.inputs[6], 8));
             if exe_calls > 1 || (exe_calls == 1) != got {
@@ -371,6 +376,10 @@ mod fn_vectors_agent2 {
             let (ta, tb) = (transform(&c.inputs[3]), transform(&c.inputs[4]));
             let tol = f32::from_bits(word(&c.inputs[first + 2], 4));
             let calls = word(&c.outputs[0], 8).wrapping_sub(word(&c.inputs[6], 8));
+            // the stubs write nothing at sink `+0`..`+8`: the exe leaves those words as they were
+            if c.outputs[0][..8] != c.inputs[6][..8] {
+                bad.push(format!("case {}: the exe changed sink +0..+8", c.index));
+            }
             let got = sphere_sphere_closest_points(&a, &b, &ta, &tb, tol);
             match (calls, got) {
                 (0, None) => none += 1,
