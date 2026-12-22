@@ -38,6 +38,9 @@ mod support {
 }
 
 use mercs2_physics::hkp::activation::set_time_words;
+use mercs2_physics::hkp::contact::ContactPoint;
+use mercs2_physics::hkp::input::ContactMgr;
+use mercs2_physics::hkp::manifold::{remove_all, Manifold, ManifoldPoint, NO_CONTACT_POINT_ID};
 use mercs2_physics::hkp::motion::Motion;
 use support::{all_returned, load};
 
@@ -71,4 +74,63 @@ fn fn_00896a20_set_time_words() {
         assert_eq!(got, expect, "case {} the out block (com0.w at +0x4C, com1.w at +0x5C)", c.index);
     }
     assert!(snan_rows > 0, "the signalling-NaN rule is exercised by some rows");
+}
+
+/// The port's manager for these rows: it records each removal. Nothing is added: `remove_all` only removes.
+#[derive(Default)]
+struct Removals(Vec<u16>);
+
+impl ContactMgr for Removals {
+    fn add_contact_point(&mut self, _point: &ContactPoint) -> u16 {
+        panic!("remove_all never adds a contact point");
+    }
+    fn remove_contact_point(&mut self, id: u16) {
+        self.0.push(id);
+    }
+}
+
+/// `0x914980` (`FUN_00914980`, cdecl, 78 bytes): for each point k < np with an id other than `0xFFFF`, the manager's
+/// removeContactPoint (`mgr->vtable[+0x14](id, owner)`, `0x8D4180`); then nA (`+0`), nB (`+1`) and np (`+2`) = 0. The
+/// spec's vectors give every point the id `0xFFFF` (see `fn_vectors/00914980.yaml`), so the exe makes no call on any of
+/// these rows. The call path is open: its target needs a live manager. This test compares the three counts; the point
+/// records and the ids table, which the exe leaves in place, are not compared (see the handover).
+#[test]
+fn fn_00914980_remove_all_without_calls() {
+    let v = load(include_str!("fn_vectors/00914980.vec"), "0x00914980");
+    let rows = all_returned(&v);
+    assert_eq!(rows.len(), 84);
+    let mut np_seen = [false; 5];
+    for c in rows {
+        let man = &c.inputs[0];
+        let np = man[2] as usize;
+        assert!(np <= 4, "case {} np is bounded by the spec", c.index);
+        np_seen[np] = true;
+        let point = |k: usize| {
+            let at = 4 + 8 * k;
+            ManifoldPoint {
+                dim_a: man[at],
+                dim_b: man[at + 1],
+                contact_point_id: u16::from_le_bytes([man[at + 2], man[at + 3]]),
+                vertices: [man[at + 4], man[at + 5], man[at + 6], man[at + 7]],
+            }
+        };
+        let points: Vec<ManifoldPoint> = (0..np).map(point).collect();
+        assert!(
+            points.iter().all(|p| p.contact_point_id == NO_CONTACT_POINT_ID),
+            "case {} every point has no contact id, so the exe makes no call",
+            c.index
+        );
+        let mut manifold = Manifold { num_a: man[0], num_b: man[1], points, ids: Vec::new() };
+        let mut mgr = Removals::default();
+        remove_all(&mut manifold, &mut mgr);
+        assert!(mgr.0.is_empty(), "case {} the port makes no removal call", c.index);
+        let out = &c.outputs[0];
+        assert_eq!(
+            [out[0], out[1], out[2]],
+            [manifold.num_a, manifold.num_b, manifold.num_points()],
+            "case {} the counts nA, nB, np",
+            c.index
+        );
+    }
+    assert!(np_seen.iter().all(|&s| s), "every count np = 0..=4 is in the vectors");
 }
