@@ -1,0 +1,26 @@
+# 0x65C180 (see 0065c180_a.yaml for the function): the readers answer values that tell the fields apart. The float reader returns
+# the float of the address of the field's name (edx: movd xmm0,edx; cvtdq2ps xmm0,xmm0; ret); the vector reader returns a pointer
+# to three words that are the address of the field's name and the two after it; the integer reader answers 0x11111111 and the
+# enumeration reader 2, 3, 1, 4 and 5 for its five calls (in the order the function makes them: the type, the rating, the
+# animation, the two bits).
+name: 0x0065c180 distinct values
+function: 0x0065c180
+fpu_cw: 0x027F
+convention: cdecl
+poke:
+  - {address: 0x00656320, bytes: "660f6ec20f5bc0c3"}
+  - {address: 0x00656610, bytes: "8bc689168d4a01894e048d4a02894e08c3"}
+stubs:
+  - {name: int, convention: cdecl, args: [{name: field, reg: edx, bytes: 16}, {name: default}], returns: 0x11111111, at: 0x00656210}
+  - {name: enum, convention: cdecl, args: [{name: field, reg: edx, bytes: 16}, {name: kind, bytes: 16}, {name: default, bytes: 16}], returns: [2, 3, 1, 4, 5], at: 0x00656720}
+  - {name: insert, convention: stdcall, args: [{name: container}, {name: guid}, {name: zero}, {name: key}, {name: record, bytes: 64}], returns: 1, at: 0x00649180}
+  - {name: seek, convention: thiscall, args: [{name: stream}, {name: lo}, {name: hi}, {name: whence}], returns: 0}
+args:
+  - {name: guid, kind: int}
+  - {name: stream, kind: global, address: 0x00EDC6D8, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: stm}]}
+  - {name: base, kind: global, address: 0x00EDC6C8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0x1000, edges: bounded}]}
+  - {name: size, kind: global, address: 0x00EDBABC, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0x1000, edges: bounded}]}
+  - {name: stm, kind: heap, size: 0x20, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: vt, kind: heap, size: 0x40, fields: [{name: seek, offset: 0x1c, kind: stub, to: seek}]}
+capture: [eax, calls]
+generate: {seed: 15, count: 6}
