@@ -1,0 +1,19 @@
+# fn-spec draft (coverage 62/62 instructions), masks array made 16 words (0x20 bytes, raw bytes: edge buffers are all 0x00 / all 0xFF).
+# Reads: stack s0 = pointer to u16 masks, s1 = n (unsigned loop count; 0 skips), s2 = out pointer (cdecl, pops nothing).
+# Writes out[+0x1C] += (m>>8 &1)+(m>>7 &1)+(m>>6 &1), out[+0x20] += bits 12,11,10,9, out[+0x24] += bits 15,14,13, after
+# zeroing the three. Case {} reaches the n == 0 exit; every other case runs the loop. n is bounded at 16 (the masks array).
+# The harness fills the out buffer with 0xCD; only the three words are written: the rest is compared as unchanged.
+function: 0x009fa770
+name: fn_009fa770
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: s0, kind: in, size: 0x20}
+  - {name: s1, kind: int, min: 0, max: 16, default: 0, edges: bounded}
+  - {name: s2, kind: out, size: 0x30}
+capture: ["out:s2"]
+cases:
+  - {}
+  - {s0: "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", s1: 16}
+  - {s0: "00010002000400080010002000400080000100020004000800100020004000ff", s1: 16}
+generate: {seed: 1, count: 60, edges: true}
