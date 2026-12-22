@@ -40,7 +40,13 @@ pub struct Session {
     pub connection: Option<Connection>,
     /// `+0xF189`, what `0x6C9700` answers once connected.
     pub server_online: bool,
+    /// `+0x1C8`: the manager's records, [`RECORD_SIZE`] bytes each; the count at `+0x1C4` is the length (the reset
+    /// `0x6C8ADC` zeroes it). Each starts with a NUL-terminated name (`0x6C95E0` looks a record up by it).
+    pub records: Vec<[u8; RECORD_SIZE]>,
 }
+
+/// The size of one record of the manager's array at `+0x1C8`, the stride of `0x6C95E0` (`add esi,0xD8`).
+pub const RECORD_SIZE: usize = 0xD8;
 
 /// What [`Session::connected`] reads of the transport: its mode `[0x17C0BC8]` (written with
 /// `[0x17C0BC0]` at `0x6B30A2`), `+0x9` and `[+0x3C]+0x24`. The captures hold mode 1, up, state 0.
@@ -59,7 +65,7 @@ impl Default for Session {
 
 impl Session {
     fn with(role: Role, slots: [Option<u32>; MAX_PLAYERS]) -> Session {
-        Session { role, slots, enabled: true, player2_name: String::new(), connection: None, server_online: false }
+        Session { role, slots, enabled: true, player2_name: String::new(), connection: None, server_online: false, records: Vec::new() }
     }
 
     /// The network manager as its static constructor `0x6C8C60` and reset `0x6C8A20` leave it, before any
@@ -80,10 +86,52 @@ impl Session {
         Session::with(Role::Client, [Some(host_player), Some(local_player)])
     }
 
-    /// `0x6C8A20`: `+0x158` back to 1 and player 2's name cleared.
+    /// `0x6C8A20`: `+0x158` back to 1, player 2's name cleared and the record count (`+0x1C4`) back to 0.
     pub fn reset(&mut self) {
         self.enabled = true;
         self.player2_name.clear();
+        self.records.clear();
+    }
+
+    /// `0x6C95E0` (`edx` = the manager, the name's address on the stack, `ret 4`): the index of the **last** record whose
+    /// NUL-terminated name equals `name` (compared byte by byte up to and including the NUL), or `None`: the exe returns the
+    /// record's address, or 0 for none, and for a count of 0 or less. `name` is the bytes before the NUL; the exe reads on
+    /// into the next record when a record has no NUL within its [`RECORD_SIZE`] bytes, and a record that runs past the
+    /// last one counts as different.
+    pub fn find_record(&self, name: &[u8]) -> Option<usize> {
+        let name = name.split(|b| *b == 0).next().unwrap_or(&[]);
+        let flat = |i: usize| self.records.get(i / RECORD_SIZE).map(|r| r[i % RECORD_SIZE]);
+        let mut found = None;
+        for r in 0..self.records.len() {
+            let start = r * RECORD_SIZE;
+            let mut k = 0;
+            let same = loop {
+                let (a, b) = (flat(start + k), name.get(k).copied().unwrap_or(0));
+                match a {
+                    Some(a) if a == b && b == 0 => break true,
+                    Some(a) if a == b => k += 1,
+                    _ => break false,
+                }
+            };
+            if same {
+                found = Some(r);
+            }
+        }
+        found
+    }
+
+    /// `0x6C8DE0` (vtable `+0x14` of the manager, `ecx` = the manager): `+0x158` is set to 1, then back to 0 when
+    /// `net_flag` (`[0x17C0BC0]`) is 0. When it is not 0 and `net_mode` (`[0x17C0BC8]`) is 1 the exe goes on to
+    /// `0x6C8EE0` and posts the event with type `0x44` through `0x4BDE40`; neither is ported, each is one
+    /// `[unported]` line here, and the return value says whether the exe makes those calls.
+    pub fn refresh_enabled(&mut self, net_flag: u32, net_mode: u32) -> bool {
+        self.enabled = net_flag != 0;
+        let goes_on = net_flag != 0 && net_mode == 1;
+        if goes_on {
+            println!("[unported] 0x006C8EE0 network manager hook run by 0x6C8DE0");
+            println!("[unported] 0x004BDE40 post of event 0x44 by 0x6C8DE0");
+        }
+        goes_on
     }
 
     /// `0x6C96C0`: `[0xDFBD74]` (`net_enabled`), `+0x158`, and a transport in mode 1 that is up in state 2.
