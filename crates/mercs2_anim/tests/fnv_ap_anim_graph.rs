@@ -233,6 +233,9 @@ fn fn_00745570_sampler_ctor_fields() {
         sampler.construct();
         let out = &c.outputs[1];
         let at = |off: usize| word(out, off);
+        // The node header the type has no field for, as the exe writes it (documented here, not compared with the port).
+        assert_eq!(at(0x00), 0x00BD_34B0, "case {}: the vtable word", c.index);
+        assert_eq!((out[0x04], u16::from_le_bytes([out[0x08], out[0x09]])), (5, 0x0B), "case {}: type byte and word", c.index);
         assert_eq!(sampler.time.to_bits(), at(0x30), "case {}: time", c.index);
         assert_eq!(sampler.rate.to_bits(), at(0x34), "case {}: rate", c.index);
         assert_eq!(sampler.inv_rate.to_bits(), at(0x38), "case {}: inverse rate", c.index);
