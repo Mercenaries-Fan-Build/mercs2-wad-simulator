@@ -1767,3 +1767,55 @@ fn widget_setters_answer_one_nil_on_their_failure_paths() {
     assert_eq!(count(&format!("_GuiInternal.SetFlashSwfFile({flash}, 'a.swf')")), 0);
     assert_eq!(h.borrow_mut().hud.take_flash_requests().len(), 1, "a Flash widget queues its Open");
 }
+
+/// `Player.SetVehicleDisguise` (`0x005E00B0`): no argument leaves the gate and answers one nil (`0x005E00D7..0x005E00ED`); a
+/// boolean or nil stores it (`0x005E0100`) and answers true (`0x005E0112`); `GetVehicleDisguise` (`0x005E0130`) reads it.
+/// READ from the instructions, not run against the exe.
+#[test]
+fn set_vehicle_disguise_without_an_argument_leaves_the_gate_and_answers_nil() {
+    let (sh, _h) = setup();
+    let n: i64 = sh.eval("return select('#', Player.SetVehicleDisguise())").unwrap();
+    assert_eq!(n, 1);
+    assert!(sh.eval::<bool>("return Player.SetVehicleDisguise() == nil").unwrap());
+    assert!(!sh.eval::<bool>("return Player.GetVehicleDisguise()").unwrap(), "the gate was not turned on");
+    assert!(sh.eval::<bool>("return Player.SetVehicleDisguise(true) == true").unwrap());
+    assert!(sh.eval::<bool>("return Player.GetVehicleDisguise()").unwrap());
+    assert!(sh.eval::<bool>("return Player.SetVehicleDisguise(false) == true").unwrap());
+    assert!(!sh.eval::<bool>("return Player.GetVehicleDisguise()").unwrap());
+    sh.exec("Player.SetVehicleDisguise(true)", "@gate").unwrap();
+    assert!(sh.eval::<bool>("return Player.SetVehicleDisguise(nil) == true").unwrap(), "nil is read as false and stored");
+    assert!(!sh.eval::<bool>("return Player.GetVehicleDisguise()").unwrap());
+}
+
+/// `Player.VehicleDisguise` (`0x005E02A0`) and `Player.GetVehicleDisguiseState` (`0x005E0470`): a Callback is required, bit 3
+/// is set to AutoRemove (not toggled), the answer is true; `Remove` answers no value and clears only the callback; the
+/// state is the gate and bit 1 (`0x006ABC30`), two values in the exe of which only the first is answered (the second
+/// logs `[unported]`); an unresolved player answers no value. READ from the instructions, not run against the exe.
+#[test]
+fn vehicle_disguise_stores_the_callback_and_the_state_reads_the_gate_and_bit_one() {
+    let (sh, h) = setup();
+    let bit3 = |h: &Rc<RefCell<HarnessHost>>| h.borrow().player.borrow().roster.local().map(|p| p.disguise.flag_bit3).unwrap();
+    sh.exec("uRider = Player.GetLocalCharacter()", "@rider").unwrap();
+    let n: i64 = sh.eval("return select('#', Player.VehicleDisguise({Player = uRider}))").unwrap();
+    assert_eq!(n, 0, "no Callback: no value");
+    assert!(sh.eval::<bool>("return Player.VehicleDisguise({Player = uRider, Callback = function() end}) == true").unwrap());
+    assert!(!bit3(&h), "the tutorial's Callback-only call leaves bit 3 at 0");
+    assert!(sh.eval::<bool>("return Player.VehicleDisguise({Player = uRider, Callback = function() end, AutoRemove = true}) == true").unwrap());
+    assert!(bit3(&h));
+    assert!(sh.eval::<bool>("return Player.VehicleDisguise({Player = uRider, Callback = function() end}) == true").unwrap());
+    assert!(!bit3(&h), "a set, not a toggle");
+    sh.exec("Player.VehicleDisguise({Player = uRider, Callback = function() end, AutoRemove = true})", "@auto").unwrap();
+    let n: i64 = sh.eval("return select('#', Player.VehicleDisguise({Player = uRider, Remove = true}))").unwrap();
+    assert_eq!(n, 0, "Remove answers no value");
+    assert!(bit3(&h), "Remove leaves bit 3");
+    assert!(h.borrow().player.borrow().callbacks.bound_count() == 0, "Remove clears the stored callback");
+    // the state: the gate and bit 1, never bit 3; the first of the exe's two values
+    sh.exec("Player.SetVehicleDisguise(true)", "@gate").unwrap();
+    assert!(!sh.eval::<bool>("return Player.GetVehicleDisguiseState({Player = uRider})").unwrap(), "bit 3 is not the state");
+    h.borrow().player.borrow_mut().roster.get_mut(0).unwrap().disguise.flag_bit1 = true;
+    assert!(sh.eval::<bool>("return Player.GetVehicleDisguiseState({Player = uRider})").unwrap());
+    sh.exec("Player.SetVehicleDisguise(false)", "@gate").unwrap();
+    assert!(!sh.eval::<bool>("return Player.GetVehicleDisguiseState({Player = uRider})").unwrap(), "the gate off");
+    let n: i64 = sh.eval("return select('#', Player.GetVehicleDisguiseState({Player = 0x1234}))").unwrap();
+    assert_eq!(n, 0, "a player that does not resolve answers no value");
+}
