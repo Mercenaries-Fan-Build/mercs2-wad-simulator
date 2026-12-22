@@ -1,0 +1,39 @@
+# 0x41F180 (FUN_0041f180, quat_unit_axis_positive_w), 0x41F180..0x41F26F, 0x4C bytes of code, ends `ret 4` at 0x41F26F.
+# Convention: thiscall, ECX = src (4 floats, read at 0x41F189 `mov edi,ecx`), one stack argument = dst (4 floats written),
+#   `ret 4` pops 4. Registers clobbered: eax is not set; xmm0..xmm5, esi, edi restored (esi, edi pushed/popped).
+# Reads: src+0, +4, +8, +0xC (fld dword at 0x41F18B, 0x41F193, 0x41F1A2, 0x41F1B0, and `comiss xmm5,[edi+0xC]` at 0x41F233);
+#   the constant f32 [0xBEAA2C] = -0.0 (00000080, read with ghidra_read_bytes; poked below), used as the minuend of `subss` at
+#   0x41F239..0x41F25B (written by the exe's data section; also read by FUN_008231D0 as its -0 - x).
+# Calls: 0x401740 (x87 `fld; fsqrt`, result in st0), at 0x41F1E0, then fld1; fdivrp; fstp dword [esp+0xC] (0x41F1E5..0x41F1F8).
+# Writes: dst+0..+0xC, each stored twice (the copy `fstp` at 0x41F18D, 0x41F19A, 0x41F1A8, 0x41F1BA; then the scaled `movss` at
+#   0x41F220..0x41F22E, and in the w < 0 path again at 0x41F24F..0x41F268). Compared: dst, all 16 bytes.
+# Branches: n = (x*x + y*y) + z*z (SSE; w left out). (a) `ucomiss n, 0; lahf; test ah,0x44; jnp 0x41F1FB`: n == 0 takes the
+#   jump, scale 0 (reached by the all-zero case and any case with x = y = z = 0, and by -0). Otherwise (n != 0 or NaN) the scale
+#   is 1 / sqrt(n) (all other cases, NaN rows from the generator's edges). (b) `comiss 0, [src+0xC]; jbe 0x41F26D`: w below
+#   0 negates every lane (cases with w < 0), w >= 0 or NaN skips (cases with w >= 0 and the NaN rows).
+# Control word 0x027F: the main thread, INFERRED from the callers (0x883C89 in 0x883780, 0x88B12F in 0x88ABC0, 0x898154 in
+#   0x898080, 0x944A6B in 0x944970, 0x94523B in 0x944FB0, 0x9456A1 in 0x9452A0): the anim, ragdoll and Havok code the main thread
+#   runs, the neighbours of 0x886240 (gated at 0x027F by tests/foot_ik_gates.rs).
+function: 0x0041f180
+name: fn_0041f180_quat_unit_axis_positive_w
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+poke: [{address: 0x00beaa2c, bytes: "00000080"}]
+args:
+  - {name: src, kind: in, size: 16, reg: ecx, fields: [{name: x, offset: 0, kind: f32, default: 0.0}, {name: y, offset: 4, kind: f32, default: 0.0}, {name: z, offset: 8, kind: f32, default: 0.0}, {name: w, offset: 12, kind: f32, default: 0.0}]}
+  - {name: dst, kind: out, size: 16}
+capture: ["out:dst"]
+cases:
+  - {}
+  - {src: {w: 1.0}}
+  - {src: {w: -1.0}}
+  - {src: {x: -0.0, y: -0.0, z: -0.0, w: -0.0}}
+  - {src: {x: 0.5, y: 0.5, z: 0.5, w: 0.5}}
+  - {src: {x: 0.5, y: 0.5, z: 0.5, w: -0.5}}
+  - {src: {x: 1.0, y: 0.0, z: 0.0, w: 0.0}}
+  - {src: {x: 0.0, y: 0.0, z: 3.0, w: -2.0}}
+  - {src: {x: 1.0e-30, y: 0.0, z: 0.0, w: 1.0}}
+  - {src: {x: 1.0e30, y: 1.0e30, z: 0.0, w: -1.0}}
+  - {src: {x: 1.0e-20, y: 1.0e-20, z: 1.0e-20, w: 1.0}}
+generate: {seed: 7, count: 160, edges: true}
