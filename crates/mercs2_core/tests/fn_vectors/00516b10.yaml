@@ -1,0 +1,57 @@
+name: quantise a position into the grid entry, 0x516B10 (FUN_00516B10, hibernation::quantize and Quantized)
+function: 0x00516b10
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: ecx = the position (x at +0, y at +4, z at +8), eax = the entry (bytes +0 and +1 and the word +2 are written),
+# [esp+4] = pointer to the y-low byte out, [esp+8] = pointer to the cell dword out, [esp+0xC] = r14.
+# Globals the exe reads (set in every case below; a default on a global is not applied in a map case):
+#   [0x179C7B4] shift 8 (word): the exponent of the .rdata float at 0xBEA9D4 (0x43800000 = 256.0), from file bytes.
+#   [0x179C7B6] DIM 32 (word): written at grid init by FUN_005168B0 from the world, not captured; the port's GRID_DIM.
+#   [0x179C7BC] origin x and [0x179C7C4] origin z (f32): -4096.0; written at grid init by FUN_005168B0 from the world,
+#       not captured; the port's GRID_ORIGIN.
+#   [0x179C7D4] cell 256 (dword): stored literally at 0x5169F7 by FUN_005168B0.
+#   [0x179C7DC] sub-cell encoding 0.99609375 (f32 0x3F7F0000): the .rdata float at 0xBEAEAC, from file bytes.
+#   [0x179C7E0] Y_MIN -512 (word) and [0x179C7E2] Y_MAX 512 (word): stored literally at 0x516A0A and 0x516A01.
+# Y: iy = trunc(y). iy >= Y_MAX: low byte 0xFF, word high bits 3. iy <= Y_MIN: low byte 0, high bits 0.
+#    else v = iy - Y_MIN: low byte = v & 0xFF, word high bits = v >> 8 (ORed with the entry's old high bits).
+# X and Z: d = coord - origin; c = trunc(d) >> 8 (SAR); b = trunc((d - c*CELL) * SUB) stored as one byte.
+# cell = DIM * row + col. Writes [eax] = bx, [eax+1] = bz; word [eax+2] = (old high bits | yhi<<14) with the
+# low 14 bits set to r14 & 0x3FFF on every path.
+# The entry's old high bits are zero in every case: the exe ORs them in on the mid-range path, the port has no such input.
+args:
+  - {name: pos, kind: in, size: 12, reg: ecx, fields: [{name: x, offset: 0, kind: f32, min: -5000, max: 5000, default: 0.0}, {name: y, offset: 4, kind: f32, min: -1000, max: 1000, default: 0.0}, {name: z, offset: 8, kind: f32, min: -5000, max: 5000, default: 0.0}]}
+  - {name: entry, kind: inout, size: 4, reg: eax}
+  - {name: ylo, kind: out, size: 1}
+  - {name: cell, kind: out, size: 4}
+  - {name: r14, kind: int, min: 0, max: 65535, default: 0}
+  - {name: g_shift, kind: global, address: 0x0179C7B4, size: 2}
+  - {name: g_dim, kind: global, address: 0x0179C7B6, size: 2}
+  - {name: g_ox, kind: global, address: 0x0179C7BC, size: 4}
+  - {name: g_oz, kind: global, address: 0x0179C7C4, size: 4}
+  - {name: g_cell, kind: global, address: 0x0179C7D4, size: 4}
+  - {name: g_sub, kind: global, address: 0x0179C7DC, size: 4}
+  - {name: g_ylo, kind: global, address: 0x0179C7E0, size: 2}
+  - {name: g_yhi, kind: global, address: 0x0179C7E2, size: 2}
+capture: ["out:entry", "out:ylo", "out:cell"]
+cases:
+  - {pos: {x: 0.0, y: 0.0, z: 0.0}, r14: 0, entry: "00000000", g_shift: "0800", g_dim: "2000", g_ox: "000080c5", g_oz: "000080c5", g_cell: "00010000", g_sub: "00007f3f", g_ylo: "00fe", g_yhi: "0002"}
+  - {pos: {x: 100.0, y: 0.0, z: 100.0}, r14: 16383, entry: "00000000", g_shift: "0800", g_dim: "2000", g_ox: "000080c5", g_oz: "000080c5", g_cell: "00010000", g_sub: "00007f3f", g_ylo: "00fe", g_yhi: "0002"}
+  - {pos: {x: -4096.0, y: -513.0, z: -4096.0}, r14: 16384, entry: "00000000", g_shift: "0800", g_dim: "2000", g_ox: "000080c5", g_oz: "000080c5", g_cell: "00010000", g_sub: "00007f3f", g_ylo: "00fe", g_yhi: "0002"}
+  - {pos: {x: 4095.5, y: 512.0, z: 4095.5}, r14: 65535, entry: "00000000", g_shift: "0800", g_dim: "2000", g_ox: "000080c5", g_oz: "000080c5", g_cell: "00010000", g_sub: "00007f3f", g_ylo: "00fe", g_yhi: "0002"}
+  - {pos: {x: 255.9, y: -512.0, z: 256.0}, r14: 1, entry: "00000000", g_shift: "0800", g_dim: "2000", g_ox: "000080c5", g_oz: "000080c5", g_cell: "00010000", g_sub: "00007f3f", g_ylo: "00fe", g_yhi: "0002"}
+  - {pos: {x: -0.5, y: -511.0, z: -0.5}, r14: 2, entry: "00000000", g_shift: "0800", g_dim: "2000", g_ox: "000080c5", g_oz: "000080c5", g_cell: "00010000", g_sub: "00007f3f", g_ylo: "00fe", g_yhi: "0002"}
+  - {pos: {x: 1.0, y: 511.0, z: 1.0}, r14: 3, entry: "00000000", g_shift: "0800", g_dim: "2000", g_ox: "000080c5", g_oz: "000080c5", g_cell: "00010000", g_sub: "00007f3f", g_ylo: "00fe", g_yhi: "0002"}
+  - {pos: {x: 1.0, y: 511.9, z: 1.0}, r14: 0, entry: "00000000", g_shift: "0800", g_dim: "2000", g_ox: "000080c5", g_oz: "000080c5", g_cell: "00010000", g_sub: "00007f3f", g_ylo: "00fe", g_yhi: "0002"}
+  - {pos: {x: 1.0, y: 513.0, z: 1.0}, r14: 0, entry: "00000000", g_shift: "0800", g_dim: "2000", g_ox: "000080c5", g_oz: "000080c5", g_cell: "00010000", g_sub: "00007f3f", g_ylo: "00fe", g_yhi: "0002"}
+  - {pos: {x: "nan", y: 0.0, z: 0.0}, r14: 0, entry: "00000000", g_shift: "0800", g_dim: "2000", g_ox: "000080c5", g_oz: "000080c5", g_cell: "00010000", g_sub: "00007f3f", g_ylo: "00fe", g_yhi: "0002"}
+  - {pos: {x: "inf", y: "-inf", z: "inf"}, r14: 5, entry: "00000000", g_shift: "0800", g_dim: "2000", g_ox: "000080c5", g_oz: "000080c5", g_cell: "00010000", g_sub: "00007f3f", g_ylo: "00fe", g_yhi: "0002"}
+  - {pos: {x: "-inf", y: "nan", z: "-inf"}, r14: 65535, entry: "00000000", g_shift: "0800", g_dim: "2000", g_ox: "000080c5", g_oz: "000080c5", g_cell: "00010000", g_sub: "00007f3f", g_ylo: "00fe", g_yhi: "0002"}
+  - {pos: {x: -3000.25, y: 37.5, z: 2500.75}, r14: 12345, entry: "00000000", g_shift: "0800", g_dim: "2000", g_ox: "000080c5", g_oz: "000080c5", g_cell: "00010000", g_sub: "00007f3f", g_ylo: "00fe", g_yhi: "0002"}
+  - {pos: {x: 1234.5, y: -256.25, z: -3999.0}, r14: 999, entry: "00000000", g_shift: "0800", g_dim: "2000", g_ox: "000080c5", g_oz: "000080c5", g_cell: "00010000", g_sub: "00007f3f", g_ylo: "00fe", g_yhi: "0002"}
+  - {pos: {x: -1.0, y: -1.0, z: 0.001}, r14: 8192, entry: "00000000", g_shift: "0800", g_dim: "2000", g_ox: "000080c5", g_oz: "000080c5", g_cell: "00010000", g_sub: "00007f3f", g_ylo: "00fe", g_yhi: "0002"}
+  - {pos: {x: 4096.0, y: 0.0, z: -4096.0}, r14: 42, entry: "00000000", g_shift: "0800", g_dim: "2000", g_ox: "000080c5", g_oz: "000080c5", g_cell: "00010000", g_sub: "00007f3f", g_ylo: "00fe", g_yhi: "0002"}
+  - {pos: {x: 3839.99, y: 300.0, z: -3839.99}, r14: 7, entry: "00000000", g_shift: "0800", g_dim: "2000", g_ox: "000080c5", g_oz: "000080c5", g_cell: "00010000", g_sub: "00007f3f", g_ylo: "00fe", g_yhi: "0002"}
+  - {pos: {x: -256.0, y: 1.0, z: 255.99}, r14: 16383, entry: "00000000", g_shift: "0800", g_dim: "2000", g_ox: "000080c5", g_oz: "000080c5", g_cell: "00010000", g_sub: "00007f3f", g_ylo: "00fe", g_yhi: "0002"}
+  - {pos: {x: 0.9961, y: -511.5, z: -0.9961}, r14: 4096, entry: "00000000", g_shift: "0800", g_dim: "2000", g_ox: "000080c5", g_oz: "000080c5", g_cell: "00010000", g_sub: "00007f3f", g_ylo: "00fe", g_yhi: "0002"}
+  - {pos: {x: -2048.5, y: 511.99, z: 2048.5}, r14: 30000, entry: "00000000", g_shift: "0800", g_dim: "2000", g_ox: "000080c5", g_oz: "000080c5", g_cell: "00010000", g_sub: "00007f3f", g_ylo: "00fe", g_yhi: "0002"}
