@@ -1,0 +1,16 @@
+name: oscillator A, a damped spring, 0x70B530 (Oscillator::step_a, camera_shake.rs)
+function: 0x0070b530
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = the oscillator (u at +4, x at +8), [esp+4] = dt (f32). No branch. Straight-line SSE:
+#   xmm1 = x (+8), xmm2 = dt, xmm0 = u (+4)
+#   xmm3 = x * dt * [0xBAD270]  (0xBAD270 = 0x43960000 = 300.0, file bytes, PROVEN)  ;  u' = u - xmm3
+#   xmm3 = u' * dt * [0xBB3E80] (0xBB3E80 = 0x40E00000 = 7.0, file bytes, PROVEN)     ;  u'' = u' - xmm3
+# Writes: [ecx+4] = u'' (f32), [ecx+8] = u'' * dt + x (f32). Nothing else. Returns with ret 4 (pops dt).
+# Globals: the two constants only, read from the image (no pokes).
+args:
+  - {name: self, kind: this, size: 12, fields: [{name: u, offset: 4, kind: f32, min: -1000, max: 1000, default: 0.0}, {name: x, offset: 8, kind: f32, min: -1000, max: 1000, default: 0.0}]}
+  - {name: dt, kind: f32, min: -2, max: 2, default: 0.0}
+capture: ["this"]
+generate: {seed: 7, count: 300, edges: true}
