@@ -1,0 +1,12 @@
+name: "0x700280, the element constructor of class 0xBB07B4 (0x28-byte records): +4 = 0, vtable word 0xBB07B4"
+function: 0x00700280
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Entry: ECX = the record. Writes the byte +4 = 0 and the word +0 = 0xBB07B4; returns EAX = ECX. Reads nothing.
+args:
+  - {name: rec, kind: this, size: 0x28}
+capture: [eax, this]
+cases:
+  - {}
+generate: {seed: 0x700280, count: 12, edges: true}
