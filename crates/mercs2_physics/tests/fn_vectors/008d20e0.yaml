@@ -1,0 +1,72 @@
+# FUN_008D20E0, the create of agent3 #1 (the bridge to the agent2 family), cdecl, `ret`, args (in3, entry, data). The port's items are
+# `bridge_select` and `Agent2Instance::create` (agent2.rs), `BRIDGE_ENTRY_COMMAND` and `BRIDGE_ENTRY_BYTE_2`.
+# in3 = {cdBodyA +0, cdBodyB +4, input +8, contact manager +0xC}. typeA = [[cdA] + 0xC], typeB = [[cdB] + 0xC] (the shape types). The input's +0 is
+# the dispatcher, its +0x10 the continuous flag: nonzero -> the table at dispatcher + 0x5A0, zero -> dispatcher + 0x1A0 (0x8D20EA, 0x8D2107..0x8D2115).
+# t = byte [table + 32*typeA + typeB]; the object = [dispatcher + 0x9A0 + 0x14*t](cdA, cdB, input, manager) (cdecl, 0x8D2130); *data = it;
+# entry[0] = 6 (0x8D2142), entry[2] = 0xFF (0x8D2145); answers data + 0x10 (0x8D2149).
+# The dispatcher here is a heap with the table cells of the shape types 0..3 in both tables (values 0..3) and the four records' create slots,
+# each a stub poked into the image at 0x00DFE800 + 0x40*k that records (cdA, cdB, input, manager) at S.. (S = 0x00DFE900), its own number at S+0x10,
+# and answers 0xAA00 + k.
+function: 0x008D20E0
+name: fn_008d20e0
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00DFE800, bytes: "8B442404A300E9DF008B442408A304E9DF008B44240CA308E9DF008B442410A30CE9DF00C70510E9DF0000000000B800AA0000C3"}
+  - {address: 0x00DFE840, bytes: "8B442404A300E9DF008B442408A304E9DF008B44240CA308E9DF008B442410A30CE9DF00C70510E9DF0001000000B801AA0000C3"}
+  - {address: 0x00DFE880, bytes: "8B442404A300E9DF008B442408A304E9DF008B44240CA308E9DF008B442410A30CE9DF00C70510E9DF0002000000B802AA0000C3"}
+  - {address: 0x00DFE8C0, bytes: "8B442404A300E9DF008B442408A304E9DF008B44240CA308E9DF008B442410A30CE9DF00C70510E9DF0003000000B803AA0000C3"}
+args:
+  - {name: disp, kind: heap, size: 0xE00, fields: [
+      {name: d00, offset: 0x1A0, kind: u8, edges: none, min: 0, max: 3, default: 0}, {name: d01, offset: 0x1A1, kind: u8, edges: none, min: 0, max: 3, default: 1},
+      {name: d02, offset: 0x1A2, kind: u8, edges: none, min: 0, max: 3, default: 2}, {name: d03, offset: 0x1A3, kind: u8, edges: none, min: 0, max: 3, default: 3},
+      {name: d10, offset: 0x1C0, kind: u8, edges: none, min: 0, max: 3, default: 1}, {name: d11, offset: 0x1C1, kind: u8, edges: none, min: 0, max: 3, default: 2},
+      {name: d12, offset: 0x1C2, kind: u8, edges: none, min: 0, max: 3, default: 3}, {name: d13, offset: 0x1C3, kind: u8, edges: none, min: 0, max: 3, default: 0},
+      {name: d20, offset: 0x1E0, kind: u8, edges: none, min: 0, max: 3, default: 2}, {name: d21, offset: 0x1E1, kind: u8, edges: none, min: 0, max: 3, default: 3},
+      {name: d22, offset: 0x1E2, kind: u8, edges: none, min: 0, max: 3, default: 1}, {name: d23, offset: 0x1E3, kind: u8, edges: none, min: 0, max: 3, default: 0},
+      {name: d30, offset: 0x200, kind: u8, edges: none, min: 0, max: 3, default: 3}, {name: d31, offset: 0x201, kind: u8, edges: none, min: 0, max: 3, default: 0},
+      {name: d32, offset: 0x202, kind: u8, edges: none, min: 0, max: 3, default: 1}, {name: d33, offset: 0x203, kind: u8, edges: none, min: 0, max: 3, default: 2},
+      {name: c00, offset: 0x5A0, kind: u8, edges: none, min: 0, max: 3, default: 3}, {name: c01, offset: 0x5A1, kind: u8, edges: none, min: 0, max: 3, default: 2},
+      {name: c02, offset: 0x5A2, kind: u8, edges: none, min: 0, max: 3, default: 1}, {name: c03, offset: 0x5A3, kind: u8, edges: none, min: 0, max: 3, default: 0},
+      {name: c10, offset: 0x5C0, kind: u8, edges: none, min: 0, max: 3, default: 2}, {name: c11, offset: 0x5C1, kind: u8, edges: none, min: 0, max: 3, default: 1},
+      {name: c12, offset: 0x5C2, kind: u8, edges: none, min: 0, max: 3, default: 0}, {name: c13, offset: 0x5C3, kind: u8, edges: none, min: 0, max: 3, default: 3},
+      {name: c20, offset: 0x5E0, kind: u8, edges: none, min: 0, max: 3, default: 1}, {name: c21, offset: 0x5E1, kind: u8, edges: none, min: 0, max: 3, default: 0},
+      {name: c22, offset: 0x5E2, kind: u8, edges: none, min: 0, max: 3, default: 3}, {name: c23, offset: 0x5E3, kind: u8, edges: none, min: 0, max: 3, default: 2},
+      {name: c30, offset: 0x600, kind: u8, edges: none, min: 0, max: 3, default: 0}, {name: c31, offset: 0x601, kind: u8, edges: none, min: 0, max: 3, default: 3},
+      {name: c32, offset: 0x602, kind: u8, edges: none, min: 0, max: 3, default: 2}, {name: c33, offset: 0x603, kind: u8, edges: none, min: 0, max: 3, default: 1},
+      {name: r0, offset: 0x9A0, kind: int, edges: none, min: 0x00DFE800, max: 0x00DFE800, default: 0x00DFE800},
+      {name: r1, offset: 0x9B4, kind: int, edges: none, min: 0x00DFE840, max: 0x00DFE840, default: 0x00DFE840},
+      {name: r2, offset: 0x9C8, kind: int, edges: none, min: 0x00DFE880, max: 0x00DFE880, default: 0x00DFE880},
+      {name: r3, offset: 0x9DC, kind: int, edges: none, min: 0x00DFE8C0, max: 0x00DFE8C0, default: 0x00DFE8C0}]}
+  - {name: shape_a, kind: heap, size: 0x20, fields: [
+      {name: ta, offset: 0xC, kind: int, edges: none, min: 0, max: 3, default: 2}]}
+  - {name: shape_b, kind: heap, size: 0x20, fields: [
+      {name: tb, offset: 0xC, kind: int, edges: none, min: 0, max: 3, default: 2}]}
+  - {name: cd_a_body, kind: heap, size: 0x10, fields: [
+      {name: shape, offset: 0, kind: ptr, to: shape_a}]}
+  - {name: cd_b_body, kind: heap, size: 0x10, fields: [
+      {name: shape, offset: 0, kind: ptr, to: shape_b}]}
+  - {name: input_body, kind: heap, size: 0x20, fields: [
+      {name: dispatcher, offset: 0, kind: ptr, to: disp},
+      {name: continuous, offset: 0x10, kind: int, edges: bounded, min: 0, max: 2, default: 0}]}
+  - {name: sink, kind: global, address: 0x00DFE900, size: 0x20}
+  - {name: in3, kind: in, size: 0x10, fields: [
+      {name: cd_a, offset: 0, kind: ptr, to: cd_a_body},
+      {name: cd_b, offset: 4, kind: ptr, to: cd_b_body},
+      {name: input, offset: 8, kind: ptr, to: input_body},
+      {name: manager, offset: 0xC, kind: int, min: 1, max: 0x7FFFFFFF, default: 0x1234}]}
+  - {name: entry, kind: in, size: 0x10}
+  - {name: data, kind: in, size: 0x20}
+capture: ["eax", "mem:0x00DFE900:32", "out:entry", "out:data"]
+cases:
+  # 0: the defaults (discrete, types (2, 2)): d22 = 1 -> record 1's stub; entry[0] = 6, entry[2] = 0xFF.
+  - {}
+  # 1: the continuous flag set (1): the +0x5A0 table, c22 = 3 -> record 3.
+  - {input_body: {continuous: 1}}
+  # 2: the flag 2 (any nonzero dword): the continuous table.
+  - {input_body: {continuous: 2}}
+  # 3: types (0, 3): d03 = 3 -> record 3.
+  - {shape_a: {ta: 0}, shape_b: {tb: 3}}
+  # 4: types (3, 0) on the continuous table: c30 = 0 -> record 0.
+  - {shape_a: {ta: 3}, shape_b: {tb: 0}, input_body: {continuous: 1}}
+generate: {seed: 36, count: 200, edges: true}
