@@ -60,9 +60,13 @@ pub fn st(x: f64) -> f32 {
 /// known in the ported code) is quieted in the result; its fraction's top bit is clear, so "larger significand"
 /// already gives the table's "SNaN and QNaN → the QNaN".
 ///
-/// Two NaNs with the same significand and opposite signs (a tie): the SDM states no rule and no hardware run has
-/// shown one, so it panics, a hard error, until a real x86 run settles it (Rosetta's x87 is not trusted). Two
-/// equal NaNs are that NaN.
+/// Two NaNs with the same significand and opposite signs (a tie): the SDM states no rule. The exe's vectors, run by the
+/// harness's emulator (Unicorn, QEMU's model of the x87; not a processor), keep the NaN whose sign bit is clear,
+/// whichever operand it is: `008a81d0.vec` case 297 (`FADD` `0x8A8E14`, positive is the destination),
+/// `00893280.vec` case 2 (`FADDP` `0x89331E`, positive is the source), `009470b0.vec` cases 0, 1 and 14 (`FMULP`
+/// `0x94715C`, positive is the destination in case 0 and the source in case 1). So the tie keeps the positive one. That
+/// is INFERRED for hardware, not proven: a run on a real x86 is still wanted to confirm it. Two equal NaNs are that
+/// NaN.
 ///
 /// The result is built from bits: the operand's, quieted, or [`INDEFINITE`]; `r` is returned only as a number.
 #[inline]
@@ -81,8 +85,10 @@ pub fn nan(r: f64, a: f64, b: f64) -> f64 {
                 ab
             } else if fb > fa {
                 bb
+            } else if ab >> 63 == 0 {
+                ab
             } else {
-                panic!("x87 QNaN tie: hardware rule unproven (SDM Vol. 1 §4.8.3.5 states none): operands {ab:016X} and {bb:016X}")
+                bb
             }
         }
         (false, false) => INDEFINITE,
@@ -172,10 +178,12 @@ mod tests {
         assert_eq!(nan(f64::NAN, f64::from_bits(0x7FF0_0000_0000_0001), 1.0).to_bits(), 0x7FF8_0000_0000_0001, "a signalling f64 operand is quieted");
     }
 
-    /// The tie (same significand, opposite signs), which the SDM leaves open, is a hard error.
+    /// The tie (same significand, opposite signs), which the SDM leaves open: the emulator's vectors keep the NaN with
+    /// the sign bit clear, in either operand order.
     #[test]
-    #[should_panic(expected = "x87 QNaN tie: hardware rule unproven")]
-    fn the_qnan_tie_is_a_hard_error() {
-        fadd(q(0xFFF8_0000_0000_0000), q(0x7FF8_0000_0000_0000));
+    fn the_qnan_tie_keeps_the_positive_nan() {
+        let (neg, pos) = (0xFFF8_0000_0000_0000, 0x7FF8_0000_0000_0000);
+        assert_eq!(fadd(q(neg), q(pos)).to_bits(), pos, "positive second");
+        assert_eq!(fmul(q(pos), q(neg)).to_bits(), pos, "positive first");
     }
 }
