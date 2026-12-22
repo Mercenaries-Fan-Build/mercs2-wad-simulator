@@ -20,6 +20,9 @@ pops: 12
 fpu_cw: 0x027F
 imports: auto
 libraries: [msvcr80.dll, d3dx9_36.dll]
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
 allocator:
   kind: bump
   entries:
