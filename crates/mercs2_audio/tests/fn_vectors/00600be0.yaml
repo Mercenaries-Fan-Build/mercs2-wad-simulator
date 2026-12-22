@@ -1,0 +1,26 @@
+name: source music, send the stop event, 0x600BE0 (FUN_00600be0)
+function: 0x00600be0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+# The push (0x544226) reads fs:[0x2C] (the module TLS array), its first block's word at +8 and stores it at 0x0122DDA4:
+#   the spec gives the array's slot 0 the thread block's page.
+thread:
+  tls_array: {0: block}
+# esi = the source-music block (M+0xD350); no stack arguments, plain `ret`.
+# Reads [block+0x528] (the key) and [block+0x52C] (the cue) and the float at 0x00DFDB5C (-1.0 in the image).
+# Pushes through 0x00446340 (a SecuROM-slot jump; its body is 0x544226, run through `slots: auto` with the mid-mission dump) the
+#   0x1C-byte event {1, key, 2, 0, -1.0, cue, byte 1}: the exe copies it to the event queue record 0x0122CF20 + 0x1C * count and
+#   adds 1 to the count word 0x0122CEF8 (both zero in the image). Then writes byte [block+0x530] = 1.
+# The block is at 0x0118D350; the words +0x524..+0x544 are a global window. Straight-line code: every row reaches every instruction.
+args:
+  - {name: block, kind: int, reg: esi, min: 0x0118D350, max: 0x0118D350, default: 0x0118D350, edges: none}
+  - {name: win, kind: global, address: 0x0118D874, size: 0x20, fields: [
+      {name: playing, offset: 0x00, kind: int, min: 0, max: 1, default: 0, edges: bounded}, {name: listener, offset: 0x04, kind: int},
+      {name: cue, offset: 0x08, kind: int}, {name: sent, offset: 0x0C, kind: u8, min: 0, max: 1, default: 0, edges: bounded},
+      {name: time, offset: 0x10, kind: f32, min: -10, max: 10}]}
+capture: ["mem:0x0118D874:32", "mem:0x0122CEF8:4", "mem:0x0122CF20:28"]
+cases:
+  - {win: {listener: 0x11223344, cue: 0x55667788}}
+generate: {seed: 6264000, count: 20, edges: false}
