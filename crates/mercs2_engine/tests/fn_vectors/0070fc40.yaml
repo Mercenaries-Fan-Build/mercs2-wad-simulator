@@ -1,0 +1,16 @@
+function: 0x0070FC40
+name: CameraCollision reset (FUN_0070FC40), camera.rs:577 Default; the exe's object is 0x520 bytes at ecx
+# thiscall, no stack arguments. Writes (read from the bytes at 0x70FC40..0x70FD39): counter +0x30 += 1; 0 at +0x24, +0x28, +0x2C,
+# +0x34, +0x38, +0x3C, +0x64..+0x7C, +0x4D8, +0x4DC (cached byte), +0x4EC, +0x4F0, +0x4F4..+0x4F7, +0x4F8, +0x4FD, +0x514;
+# 1.0 at +0x40 and +0x500 ([0xB9B664]); +0x4D0 and +0x4D4 = 0.0001 ([0xB977F8] = 0x38D1B717); +0x508 = 0.0 (under water);
+# +0x50C = 1000.0 ([0xDFDDC8]), the above-water reset.
+# The pre-state fields below are generated so that each modelled field is shown to be set whatever it was before.
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: this, kind: this, size: 0x520, fields: [{name: counter, offset: 0x30, kind: int, edges: none}, {name: pre_near_d, offset: 0x4D0, kind: f32, edges: all}, {name: pre_near_h, offset: 0x4D4, kind: f32, edges: all}, {name: pre_pull, offset: 0x4D8, kind: f32, edges: all}, {name: pre_cached, offset: 0x4DC, kind: u8, edges: none}, {name: pre_under, offset: 0x508, kind: f32, edges: all}, {name: pre_above, offset: 0x50C, kind: f32, edges: all}]}
+capture: [this]
+cases:
+  - {}
+generate: {seed: 7, count: 60, edges: true}
