@@ -1,0 +1,79 @@
+# fn_007e5490: a GFx text field's bounds setter (exe 0x007E5490, 413 bytes; `ret 0x4`, eax = the field, ecx = the new rect, one stack word).
+# Reads before writing: eax (esi = the field), ecx (rect: 4 floats x0,y0,x1,y1 at +0,+4,+8,+0xC), [esp+4] (flag, compared to 1).
+# Field words read: +0xE0/+0xE4/+0xE8/+0xEC (stored rect, UCOMISS), +0x109 (bit 3 = 8), +0x10A (bits 0-1), +0x104 (u16, += 1), +0x4C, +0x38 (u32).
+# Global read: 0xB9B724 = 40.0f (text.rs GUTTER). Writes: +0xE0..+0xEC = the rect, +0x3C = x0 + 40, +0x40 = y0 + 40, +0x44 = x1 - 40, +0x48 = y1 - 40
+# (ADDSS/SUBSS at 0x7E5567..0x7E5577, stores at 0x7E557B..0x7E558A); then, when flag == 1, +0x10A bit 1 (0x7E55D0), +0x104, +0x10A &= 0xFC (0x7E55F8).
+# Calls (stubbed, calls captured): 0x7E7550 (thiscall, push 0), 0x7E83E0 / 0x7E84A0 (thiscall, return an unsigned count), 0x7E82B0 (this=ecx, edi) and
+# 0x7E8300 (this=eax, edi). Returns nothing in eax/st0; pops 4.
+# fpu_cw 0x027F: the main thread's word (the text field setter is script-driven, INFERRED; the function's own FISTP sets truncation and restores it).
+# Branches and the case that reaches each (cases below, in order):
+#   rect equal to the stored one on all four words -> returns at 0x7E5625 without a store: case 0 and the equal-rect edge row of the generated set.
+#   x0 differs / x1 differs / y0 differs / y1 differs (the four UCOMISS exits): cases 1..4. NaN in a word (JP, unordered counts as different): generated edges.
+#   flag != 1 (JNZ 0x7E5625 after the stores): cases 1..4 (flag 0) and 5.
+#   flag == 1, +0x109 bit 3 clear -> straight to 0x7E55DF: case 6.
+#   flag == 1, bit 3 set, truncated width equal -> 0x7E55DF: case 7; truncated width differs -> +0x10A |= 2 and return: case 8.
+#   +0x10A & 3 != 0 -> 0x7E7550 then clear: case 9; == 0 -> skipped: case 6.
+#   0x7E83E0 count (5) below +0x4C -> 0x7E82B0: case 10; not below: case 6.  0x7E84A0 count (5) below +0x38 -> 0x7E8300: case 11; not below: case 6.
+function: 0x007e5490
+name: fn_007e5490
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+args:
+  - name: self
+    kind: inout
+    size: 0x110
+    reg: eax
+    fields:
+      - {name: sx0, offset: 0xE0, kind: f32, min: -1000, max: 1000}
+      - {name: sy0, offset: 0xE4, kind: f32, min: -1000, max: 1000}
+      - {name: sx1, offset: 0xE8, kind: f32, min: -1000, max: 1000}
+      - {name: sy1, offset: 0xEC, kind: f32, min: -1000, max: 1000}
+      - {name: ix0, offset: 0x3C, kind: f32, min: -1000, max: 1000}
+      - {name: iy0, offset: 0x40, kind: f32, min: -1000, max: 1000}
+      - {name: ix1, offset: 0x44, kind: f32, min: -1000, max: 1000}
+      - {name: iy1, offset: 0x48, kind: f32, min: -1000, max: 1000}
+      - {name: flags109, offset: 0x109, kind: u8, min: 0, max: 255, default: 0}
+      - {name: flags10a, offset: 0x10A, kind: u8, min: 0, max: 255, default: 0}
+      - {name: counter, offset: 0x104, kind: u16}
+      - {name: lines_a, offset: 0x4C, kind: int, min: 0, max: 10, edges: bounded, default: 0}
+      - {name: lines_b, offset: 0x38, kind: int, min: 0, max: 10, edges: bounded, default: 0}
+  - name: rect
+    kind: in
+    size: 16
+    reg: ecx
+    fields:
+      - {name: x0, offset: 0, kind: f32, min: -1000, max: 1000}
+      - {name: y0, offset: 4, kind: f32, min: -1000, max: 1000}
+      - {name: x1, offset: 8, kind: f32, min: -1000, max: 1000}
+      - {name: y1, offset: 12, kind: f32, min: -1000, max: 1000}
+  - {name: flag, kind: int, min: 0, max: 1, edges: bounded}
+stubs:
+  - {name: relayout, convention: thiscall, at: 0x007e7550, args: [{name: this}, {name: z}], returns: 0}
+  - {name: count_a, convention: thiscall, at: 0x007e83e0, args: [{name: this}], returns: 5}
+  - {name: count_b, convention: cdecl, at: 0x007e84a0, args: [{name: esi, reg: esi}], returns: 5}
+  - {name: trim_a, convention: cdecl, at: 0x007e82b0, args: [{name: this, reg: ecx}, {name: n, reg: edi}], returns: 0}
+  - {name: trim_b, convention: cdecl, at: 0x007e8300, args: [{name: this, reg: eax}, {name: n, reg: edi}], returns: 0}
+capture: ["out:self", calls]
+cases:
+  # 0: rect equal to the stored (all zero) rect: nothing is stored.
+  - {flag: 1}
+  # 1..4: one rect word differs, flag 0 -> stores, no relayout.
+  - {rect: {x0: 3.0}, flag: 0}
+  - {rect: {y0: 3.0}, flag: 0}
+  - {rect: {x1: 3.0}, flag: 0}
+  - {rect: {y1: 3.0}, flag: 0}
+  # 5: a different rect, flag 1 would relayout; flag 0 here again with a wide rect.
+  - {rect: {x0: -100.0, y0: -50.0, x1: 400.0, y1: 250.5}, flag: 0}
+  # 6: flag 1, +0x109 bit 3 clear, +0x10A clear, counts (5) not below +0x4C / +0x38 (0): the counter is bumped, nothing else.
+  - {rect: {x1: 3.0}, flag: 1}
+  # 7: flag 1, bit 3 set, the truncated width is unchanged (stored width 0, new width 0.5 truncates to 0).
+  - {self: {flags109: 8}, rect: {x1: 0.5}, flag: 1}
+  # 8: flag 1, bit 3 set, the truncated width changes: +0x10A |= 2, return before the counter.
+  - {self: {flags109: 8}, rect: {x1: 7.5}, flag: 1}
+  # 9: flag 1, +0x10A & 3 != 0: 0x7E7550 is called and the two low bits are cleared.
+  - {self: {flags10a: 3}, rect: {x1: 3.0}, flag: 1}
+  # 10: 0x7E83E0 (5) is below +0x4C (9): 0x7E82B0 runs.   11: 0x7E84A0 (5) is below +0x38 (9): 0x7E8300 runs.
+  - {self: {lines_a: 9}, rect: {x1: 3.0}, flag: 1}
+  - {self: {lines_b: 9}, rect: {x1: 3.0}, flag: 1}
+generate: {seed: 5490, count: 400, edges: true}
