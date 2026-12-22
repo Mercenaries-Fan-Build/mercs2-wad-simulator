@@ -1,0 +1,35 @@
+# fn-spec for 0x008231D0, the matrix to quaternion (FUN_008231d0), signed by the porter (lane w1_56_core).
+#
+# Instructions (pc-v10, 100 instructions; ghidra_disassemble):
+#   convention  stdcall: ESI = the matrix (a 4x4 D3D row-major block), one stack argument = the out pointer at [esp+4], RET 0x4.
+#   reads       ESI+0, +4, +8, +0x10, +0x14, +0x18, +0x20, +0x24, +0x28: the nine floats of the 3x3 rotation (row 3, the
+#               translation at +0x30..+0x3C, is never read). Row r, column c is at ESI + 0x10·r + 4·c.
+#   constants   f32 [0xB9B664] = 1.0 (0000803f), f32 [0xB9B690] = 0.0 (00000000, the trace test), f32 [0xBBB99C] = 0.5 (0000003f),
+#               f32 [0xBEAA2C] = -0.0 (00000080), i32 [0xCF28F4..0xCF28FF] = {1, 2, 0} (the next-axis table), f32 [0xDFDCA4] = -0.5
+#               (000000bf). Each read back with ghidra_read_bytes; the pokes below carry those bytes.
+#   calls       0x401740 (the in-exe square root helper, x87 fsqrt, result left in st0 and stored as a float); not an import.
+#   writes      out+0 = x, out+4 = y, out+8 = z, out+0xC = w (the quaternion, four floats).
+#   branch A    trace t = (m00 + m11) + m22 above 0 (COMISS against 0.0): s = sqrt(t + 1), w = s·0.5, k = 0.5 / s,
+#               x = -0 - (m21 - m12)·k, y = -0 - (m02 - m20)·k, z = -0 - (m10 - m01)·k. Reached by the cases whose trace is positive.
+#   branch B    otherwise the largest diagonal i (1 when m11 > m00, then 2 when m22 > m_ii), j and k the next two (the table at
+#               0xCF28F4): s = sqrt(((m_ii + 1) - m_jj) - m_kk), q_i = s·-0.5, r = 0.5 / s, w = (m_kj - m_jk)·r,
+#               q_j = -0 - (m_ji + m_ij)·r, q_k = -0 - (m_ki + m_ik)·r. Reached by the non-positive-trace cases with each i in 0..2.
+#
+# Reach: the 4 explicit cases and the 60 generated (seed 1, edges) cases give 100% of the instructions (fn-spec coverage 100/100)
+# and every branch above. Both sides of the comparison are the out buffer only; the function's scratch registers (eax, edx) are
+# not its output and are not compared.
+function: 0x008231d0
+name: fn_008231d0
+convention: stdcall
+fpu_cw: 0x027F
+poke: [{address: 0x00b9b664, bytes: "0000803f"}, {address: 0x00b9b690, bytes: "00000000"}, {address: 0x00bbb99c, bytes: "0000003f"}, {address: 0x00beaa2c, bytes: "00000080"}, {address: 0x00cf28f4, bytes: "010000000200000000000000"}, {address: 0x00dfdca4, bytes: "000000bf"}]
+args:
+  - {name: esi, kind: in, size: 0x30, reg: esi, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: f10, offset: 16, kind: f32, default: 0.0}, {name: f14, offset: 20, kind: f32, default: 0.0}, {name: f18, offset: 24, kind: f32, default: 0.0}, {name: f20, offset: 32, kind: f32, default: 0.0}, {name: f24, offset: 36, kind: f32, default: 0.0}, {name: f28, offset: 40, kind: f32, default: 0.0}]}
+  - {name: s0, kind: out, size: 0x10}
+capture: ["out:s0"]
+cases:
+  - {}
+  - {esi: {f0: 0.5}}
+  - {esi: {f0: -0.5}}
+  - {esi: {f0: -0.5, f14: -0.5}}
+generate: {seed: 1, count: 60, edges: true}
