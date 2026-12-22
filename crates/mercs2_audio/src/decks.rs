@@ -232,6 +232,14 @@ impl Decks {
         live.map_or(0, |d| d.cue.unwrap_or(u32::MAX))
     }
 
+    /// Test-only: set deck `i`'s state and cue hash (`None` for the exe's -1), so the vectors of `0x0082D920` reach
+    /// [`Decks::current_cue`] with the exe's deck words.
+    #[doc(hidden)]
+    pub fn set_deck_for_test(&mut self, i: usize, state: DeckState, cue: Option<u32>) {
+        self.decks[i].state = state;
+        self.decks[i].cue = cue;
+    }
+
     /// `0x0082D7A0`: give `cue` to the idle deck and send the other one out. `at_once` leaves at the
     /// current position instead of the next marker. Nothing happens before the tables are attached or
     /// while neither deck is idle. Returns the deck that took the cue.
