@@ -1,0 +1,38 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006ce150
+# name: 0x6CE150 claim the lowest clear bit of the low 16 bits of [0x17C3C3C]
+# spec_sha256: 58205454e5f2a5c7676ad63165ab35017adec3fb1cba1538f4468b2e6470ca0b
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: g:global4@0x017c3c3c
+# captures: eax,mem:0x017C3C3C:4
+# cases: 24
+0	returned	-	00000000	ffffffff,01000000
+1	returned	-	01000000	feffffff,03000000
+2	returned	-	ff7f0000	f0ffffff,ffff0000
+3	returned	-	feff0000	ffffffff,ffff0000
+4	returned	-	ffff0000	00000000,ffff0000
+5	returned	-	0000ffff	ffffffff,0100ffff
+6	returned	-	ffffffff	00000000,ffffffff
+7	returned	-	ff7fffff	f0ffffff,ffffffff
+8	returned	-	55550000	feffffff,57550000
+9	returned	-	aaaa0000	ffffffff,abaa0000
+10	returned	-	fffe0000	f7ffffff,ffff0000
+11	returned	-	ff0f0000	f3ffffff,ff1f0000
+12	returned	-	4fc82393	fbffffff,5fc82393
+13	returned	-	010282d5	feffffff,030282d5
+14	returned	-	afb27455	fbffffff,bfb27455
+15	returned	-	b68b581f	ffffffff,b78b581f
+16	returned	-	e70cd757	fcffffff,ef0cd757
+17	returned	-	9c3fe2f6	ffffffff,9d3fe2f6
+18	returned	-	ad75d8ac	feffffff,af75d8ac
+19	returned	-	f9184d72	feffffff,fb184d72
+20	returned	-	364b7f8c	ffffffff,374b7f8c
+21	returned	-	5b366179	fdffffff,5f366179
+22	returned	-	dacb28c5	ffffffff,dbcb28c5
+23	returned	-	dc042d53	ffffffff,dd042d53
