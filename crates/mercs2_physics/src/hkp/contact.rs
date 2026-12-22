@@ -743,4 +743,48 @@ mod fn_vectors {
         }
         assert!(head_null > 0 && head_match > 0 && child_match > 0 && none > 0 && wide > 0, "the rows reach every answer: {head_null} {head_match} {child_match} {none} {wide}");
     }
+
+    /// `0x8FB190` (the callback flags of one chain atom, `ConstraintModifier::callback_flags`), the part the port holds:
+    /// the flags of the atoms the port has, 0x17 (soft contact, 2) and 0x18 (mass changer, 0), are compared bit for bit
+    /// with the port's `callback_flags`. The exe's other answers are checked as the exe's own facts with no port call,
+    /// because the port has no atom of those types: 0x19 answers 2 like 0x17, 0x1A answers 0 like 0x18, the others 0
+    /// (0x1B walks the chain and has no row). The exe also adds 0x50 to the info record's `+4` for 0x18 and 0x1A and
+    /// writes nothing else; the port keeps no solver-size accounting, so that write has no port item and the function
+    /// is open (`fn_008fb190_flags_0x17_0x18` covers the flags only).
+    #[test]
+    fn fn_008fb190_flags_0x17_0x18() {
+        let v = load(include_str!("../../tests/fn_vectors/008fb190.vec"), "0x008fb190");
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every row returned");
+        let (mut soft, mut mass, mut other) = (0, 0, 0);
+        for c in ok {
+            let (atom_in, info_in, info_out) = (&c.inputs[0], &c.inputs[1], &c.outputs[2]);
+            let t = u16::from_le_bytes([atom_in[0], atom_in[1]]);
+            let size_in = word(info_in, 4);
+            let size_out = word(info_out, 4);
+            let exe_flags = c.output_u32(0);
+            match t {
+                0x17 => {
+                    soft += 1;
+                    let port = ConstraintModifier::SoftContact { factor_a: 0.0, factor_b: 0.0 };
+                    assert_eq!(u32::from(port.callback_flags()), exe_flags, "case {} soft contact flags", c.index);
+                    assert_eq!(size_out, size_in, "case {} the 0x17 row writes no size", c.index);
+                }
+                0x18 => {
+                    mass += 1;
+                    let port = ConstraintModifier::MassChanger { factor_a: 0.0, factor_b: 0.0 };
+                    assert_eq!(u32::from(port.callback_flags()), exe_flags, "case {} mass changer flags", c.index);
+                    assert_eq!(size_out, size_in.wrapping_add(0x50), "case {} the 0x18 row adds 0x50", c.index);
+                }
+                _ => {
+                    other += 1;
+                    let want = if t == 0x19 { 2 } else { 0 };
+                    assert_eq!(exe_flags, want, "case {} type {t:#x} (no port atom)", c.index);
+                    let grows = t == 0x1A;
+                    assert_eq!(size_out, size_in.wrapping_add(if grows { 0x50 } else { 0 }), "case {} type {t:#x} size write", c.index);
+                }
+            }
+        }
+        assert!(soft > 0 && mass > 0 && other > 0, "the rows hit 0x17, 0x18 and the rest ({soft} {mass} {other})");
+    }
 }
