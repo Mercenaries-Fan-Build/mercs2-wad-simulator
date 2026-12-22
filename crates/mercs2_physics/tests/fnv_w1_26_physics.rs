@@ -67,6 +67,7 @@ mod support {
 }
 
 use mercs2_physics::hkp::entity::stamp_select_flags;
+use mercs2_physics::hkp::epa::dot_rows;
 use mercs2_physics::hkp::motion::Motion;
 use mercs2_physics::hkp::entity::EntityProperty;
 use mercs2_physics::hkp::solver::QueryIn;
@@ -130,6 +131,32 @@ fn fn_008f4590_query_in_new() {
         }
         // The bytes the exe does not write come back as they went in (the object is filled 0x5A).
         assert_eq!(out[0x28..0x40], this_in[0x28..0x40], "case {} bytes +0x28..+0x40", c.index);
+    }
+    assert!(snan_rows > 0, "the cases include signalling-NaN rows ({snan_rows})");
+}
+
+/// `0x41BC80`, the three SSE dot products (`epa.rs` `dot_rows`, the distance test of `Ctx::expand`): ecx = out (four f32),
+/// the matrix's three rows (x, y, z of each, the fourth lane unread) and the vector v on the stack, `ret 8`. Writes
+/// out[k] = (m_k.z·v.z + m_k.y·v.y) + m_k.x·v.x for k = 0..2 and out[3] = +0.0, each operation one f32 SSE operation.
+/// The function has 36 callers; the port's one caller is `Ctx::expand`. Branches: none.
+#[test]
+fn fn_0041bc80_dot_rows() {
+    let v = load(include_str!("fn_vectors/0041bc80.vec"), "0x0041bc80");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (485, 0));
+    let f = |b: &[u8], off: usize| f32::from_bits(word(b, off));
+    let mut snan_rows = 0;
+    for c in ok {
+        let (m_in, v_in, out) = (&c.inputs[1], &c.inputs[2], &c.outputs[0]);
+        let m_offsets = [0x00, 0x04, 0x08, 0x10, 0x14, 0x18, 0x20, 0x24, 0x28];
+        let snan_row = m_offsets.iter().map(|&o| word(m_in, o)).chain((0..3).map(|k| word(v_in, 4 * k))).any(is_snan32);
+        snan_rows += usize::from(snan_row);
+        let m = [0x00, 0x10, 0x20].map(|row| [f(m_in, row), f(m_in, row + 4), f(m_in, row + 8), 0.0]);
+        let vec = [f(v_in, 0), f(v_in, 4), f(v_in, 8)];
+        let got = dot_rows(&m, &vec);
+        for (k, port) in got.iter().enumerate() {
+            assert_f32_bits(&format!("case {} out[{k}]", c.index), word(out, 4 * k), port.to_bits(), snan_row);
+        }
     }
     assert!(snan_rows > 0, "the cases include signalling-NaN rows ({snan_rows})");
 }
