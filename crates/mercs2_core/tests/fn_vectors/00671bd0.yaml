@@ -1,0 +1,34 @@
+name: RuntimeSceneObject listener, 0x671BD0 (GuidMap::remove_unbound_runtime_scene, entry 0xBCD234 of the listener table 0xBCD21C)
+function: 0x00671bd0
+convention: stdcall
+pops: 16
+# Integer code only; 0x027F is the main thread's control word (see 004f5b30.yaml).
+fpu_cw: 0x027F
+# Reads: four stack arguments (RET 0x10): [esp+4] = the key (pushed again for the call), [esp+8] and [esp+0xC] never read,
+#   [esp+0x10] = the record (a RuntimeSceneObject record, 0x38 bytes: +0x30 the model instance, +0x34 the render object).
+#   `cmp [rec+0x34],0; jnz ret; cmp [rec+0x30],0; jnz ret`, then `edx = [0xDF9C90]` (the container's vtable pointer),
+#   `eax = [edx+0x64]`, `ecx = 0xDF9C90`, `push key`, `call eax` (FUN_00649410: look the key up and remove its record).
+# Writes nothing itself. Result: the container's +0x64 method is called once, with this = 0xDF9C90 and the key, exactly when
+#   both words are 0.
+# The container's method is a recording stub in a vtable slot (kind: stub), the vtable a heap buffer that [0xDF9C90] points to.
+# Branches: +0x34 != 0 (jnz at 0x671BD8), +0x34 == 0 and +0x30 != 0 (jnz at 0x671BDE), both 0 (the call): the first
+#   four cases, then the generated edge values.
+stubs:
+  - {name: remove, convention: thiscall, args: [{name: this}, {name: key}], returns: 0}
+args:
+  - {name: key, kind: int}
+  - {name: a2, kind: int, edges: none}
+  - {name: a3, kind: int, edges: none}
+  - {name: rec, kind: in, size: 0x38, fields: [{name: model, offset: 0x30, kind: int, min: -1, max: 1}, {name: render, offset: 0x34, kind: int, min: -1, max: 1}]}
+  - {name: vt, kind: heap, size: 0x70, fields: [{name: slot64, offset: 0x64, kind: stub, to: remove}]}
+  - {name: obj, kind: global, address: 0x00DF9C90, size: 4, fields: [{name: vtp, offset: 0, kind: ptr, to: vt}]}
+capture: [calls]
+cases:
+  - {key: 7, rec: {model: 0, render: 0}}
+  - {key: 7, rec: {model: 1, render: 0}}
+  - {key: 7, rec: {model: 0, render: 1}}
+  - {key: 7, rec: {model: 1, render: 1}}
+  - {key: "0xFFFFFFFF", rec: {model: 0, render: 0}}
+  - {key: 0, rec: {model: -1, render: 0}}
+  - {key: "0x80000000", rec: {model: 0, render: -1}}
+generate: {seed: 41, count: 60, edges: true}
