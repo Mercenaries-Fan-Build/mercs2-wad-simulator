@@ -1,0 +1,20 @@
+# 0x008D4C90 penetration depth, fastcall (ret 0; the two stack words are its own locals): ECX = the extents (x, y, z read
+# at +0, +4, +8; the fourth lane is not read), EDX = the entity (writes the depth at entity +0x48).
+# Listing (ghidra_disassemble, pc-v10): e = min(x, y, z) by two FCOM/JNZ steps (keep the smaller; the comparison keeps the
+# first operand unless the second is below it, equal and unordered keep the second); then FCOM against 0.5 (`0xB1499C`);
+# below 0.5 (no JP): e * 0.2 (double `0xB58B80`) stored as a float at [edx+0x48]; otherwise 0.1 (float `0xB11FD8`) stored
+# at [edx+0x48]. The cases reach both branches (the edge values and the seeded ones) and every min step.
+# The captures: eax (the x87 status word that FNSTSW AX leaves in AX: not a result) and the entity buffer.
+function: 0x008d4c90
+name: fn_008d4c90
+convention: fastcall
+fpu_cw: 0x027F
+args:
+  - {name: ext, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}]}
+  - {name: entity, kind: inout, size: 0x50}
+capture: [eax, "out:entity"]
+cases:
+  - {}
+  - {ext: {f0: -0.5}}
+  - {ext: {f8: 0.25}}
+generate: {seed: 1, count: 60, edges: true}
