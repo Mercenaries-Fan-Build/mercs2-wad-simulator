@@ -845,9 +845,10 @@ pub trait EngineHost {
     fn sys_is_loading_or_streaming(&self) -> bool {
         false
     }
-    /// `Sys.GuidToString`.
+    /// `Sys.GuidToString` (`0x5E4A40`; v1.1 `0x5E49E0`: `sprintf(buf, "0x%08X", guid)`): the shipped scripts compare
+    /// the text with upper-case, eight-digit literals (`oilrig.lua`: `"0x28825D4C"`).
     fn sys_guid_to_string(&self, guid: u64) -> String {
-        format!("{guid:#x}")
+        format!("0x{:08X}", guid as u32)
     }
     /// `Sys.WriteToConsole(msg)` — write a line to the engine console (routed to the log sink).
     fn sys_write_to_console(&mut self, msg: &str) {
@@ -4281,5 +4282,52 @@ mod tests {
         drop(held);
         // No crash line asserted (the drop is intentional under contention); the test asserts
         // reaching this line at all.
+    }
+
+    /// `Sys.GuidToString` is `sprintf("0x%08X")` (`0x5E4A40`): the text the shipped `OnStateChange` handlers compare with.
+    #[test]
+    fn guid_to_string_is_eight_upper_case_digits() {
+        let h = host_with_bindings();
+        assert_eq!(h.eval::<String>("return Sys.GuidToString(Sys.StringToGuid('0x28825d4c'))").unwrap(), "0x28825D4C");
+        assert_eq!(h.eval::<String>("return Sys.GuidToString(Sys.StringToGuid('0xB637B'))").unwrap(), "0x000B637B");
+    }
+
+    /// Every shipped `OnStateChange` (`rg OnStateChange docs/mercs2-luacd/src`) is called as `0x4D41BA` calls it,
+    /// `(guid, node, state)` as three handles, with the states its branches test; none raises.
+    #[test]
+    fn the_shipped_on_state_change_handlers_run_against_the_bindings() {
+        use mercs2_luac::rt::{Function, IntoLua};
+        let h = host_with_bindings();
+        let hash = pandemic_hash_m2;
+        let cases: [(&str, u32, u32); 14] = [
+            ("fueltank", 0x1, 0x7687_DF41),
+            ("fueltank", 0x1, 0x1234_5678),
+            ("oilrig", 0x1, 0x2882_5D4C),
+            ("oilrig", 0x1, 0x6946_83EB),
+            ("shootinggallerytarget", 0x1, 0x7687_DF41),
+            ("shootinggallerytarget", 0x1, 0xACB5_1200),
+            ("islandfortress", 0xCF37_044A, 0x6946_83EB),
+            ("treetrunk", 0x1, hash("FireDebrisState")),
+            ("treetrunkpalm", 0x1, hash("FireDestroyedState")),
+            ("materialanimation_largecanopy01", hash("Slice00"), hash("CollapseFireState")),
+            ("materialanimation_largecanopy02", 0x1, hash("CollapseState")),
+            ("materialanimation_treeplaza02", 0x1, hash("FireDebrisState")),
+            ("treetrunk", 0x1, 0x1234_5678),
+            ("islandfortress", 0x1, 0x6946_83EB),
+        ];
+        h.exec("import = function() end MrxLayerManager = {Remove = function() end} tTGLayers = {['0x000B637B'] = 'vz_state_mer_oilrig_pristine'} _tOilrigEvents = {} tFortressNodes = {}", "stubs").unwrap();
+        let mut failures = Vec::new();
+        for (script, node, state) in cases {
+            let path = format!("{}/corpus/mercs2-luacd/src/resident/{script}.lua", env!("CARGO_MANIFEST_DIR"));
+            let src = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+            h.exec(&src, script).unwrap();
+            h.exec("if Init then Init() end Init = nil", "init").unwrap();
+            let f: Function = h.eval("return OnStateChange").unwrap();
+            let args = [0x000B_637Bu64, u64::from(node), u64::from(state)].map(|g| Guid(g).into_lua(h.lua()).unwrap());
+            if let Err(e) = f.call::<()>(mercs2_luac::rt::Variadic::from_iter(args)) {
+                failures.push(format!("{script} state 0x{state:08X}: {e:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 }
