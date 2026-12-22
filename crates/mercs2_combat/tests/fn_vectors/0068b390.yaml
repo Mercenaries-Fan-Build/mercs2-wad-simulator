@@ -1,0 +1,40 @@
+# fn_0068b390: which way the shot went past the man's heading (exe 0x0068B390, 255 bytes, cdecl-like with `ret 4`:
+# eax = the HumanHit record, one stack argument from_behind (a byte the exe reads as `cmp byte [esp+4], al`).
+# Fields read (ghidra_disassemble, pc-v10): +0x14 yaw, +0x24 dir.x, +0x2C dir.z (the record is the port's HumanHit at +0x40).
+# Constants (image data, read this session): STEPS = [0x00BEA9A8] / [0x00D2FA5C] (8192 / 2pi); HALF = [0x00BBB99C] = 0.5;
+# QUARTER = [0x00DF9EE8] = pi/2; FRONT = [0x00BEAE50] = -0.707...; BACK = [0x00DFDCD0] = +0.707...; -0.0 = [0x00BEAA2C];
+# the compare zero = [0x00B9B690] = 0.0 (the one at 0x68B44F is read the other way round: `comiss xmm1,xmm0` with xmm1 = 0).
+# Trig: i = cvttss2si(yaw * STEPS + HALF), sin_i = table[i & 0x1FFF], cos_i' = -0.0 - table[(i - 0x800) & 0x1FFF]
+#       (table 0x00CF2900, image data); j = cvttss2si((yaw + QUARTER) * STEPS + HALF) with sin_j and cos_j' likewise.
+# along = dir.z * cos_i' + dir.x * sin_i; along < FRONT -> 0 (`comiss`, the FRONT branch); along > BACK -> from_behind
+# (the byte's low bit, `setnz`); else 2 when 0.0 > dir.z * cos_j' + dir.x * sin_j, 3 otherwise (`ja` / `mov eax,3`).
+# The return value is the whole eax (0..3). The exe reads from_behind's low bit only: the port takes a bool, so the
+# spec gives 0 or 1 (edges bounded).
+function: 0x0068b390
+name: fn_0068b390
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+args:
+  - {name: rec, kind: in, size: 0x30, reg: eax, fields: [
+      {name: yaw, offset: 0x14, kind: f32, default: 0.0},
+      {name: dir_x, offset: 0x24, kind: f32, default: 0.0},
+      {name: dir_z, offset: 0x2C, kind: f32, default: 0.0}]}
+  - {name: from_behind, kind: int, min: 0, max: 1, edges: bounded}
+capture: [eax]
+cases:
+  # Along the heading (yaw 0: sin_i = 1 with dir.x, cos_i' = 0 with dir.z).
+  - {rec: {yaw: 0.0, dir_x: 1.0}, from_behind: 0}
+  - {rec: {yaw: 0.0, dir_x: 1.0}, from_behind: 1}
+  - {rec: {yaw: 0.0, dir_x: -1.0}, from_behind: 1}
+  # Across the man: the middle band (along about 0), 2 or 3 by the sign of the quarter-turn projection.
+  - {rec: {yaw: 0.0, dir_z: 1.0}, from_behind: 0}
+  - {rec: {yaw: 0.0, dir_z: -1.0}, from_behind: 0}
+  - {rec: {yaw: 3.14159265, dir_x: 0.5, dir_z: 0.5}, from_behind: 1}
+  # NaN along: the comiss tests are unordered.
+  - {rec: {yaw: 0.0, dir_x: "nan"}, from_behind: 0}
+  - {rec: {yaw: "nan", dir_x: 1.0}, from_behind: 1}
+  # An out-of-range yaw: cvttss2si gives 0x80000000 (index 0).
+  - {rec: {yaw: 1000000000.0, dir_x: 1.0}, from_behind: 0}
+  - {rec: {yaw: -1000000000.0, dir_z: 1.0}, from_behind: 1}
+generate: {seed: 1, count: 60, edges: true}
