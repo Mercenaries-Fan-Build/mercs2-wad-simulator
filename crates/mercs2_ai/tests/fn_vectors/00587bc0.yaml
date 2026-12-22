@@ -1,0 +1,47 @@
+# 0x587BC0 WeaponHint::burst (fight.rs): the burst and the pause at a distance, with the hint record given in eax.
+# Reads (disassembly 2026-12-22; eax = the hint record or 0, stack args pushed left to right, RET 0x14):
+#   eax: the hint record (0x17BE348 table row). With eax = 0 it is found by 0x5857E0 from [[esp+4]]; these rows give a record.
+#   record +0x0C min range, +0x10 range, +0x18 burst on, +0x1C burst off, +0x20 (== 1: one shot), +0x2C on at min, +0x30 off at min.
+#   [esp+4] a pointer to the weapon key (read only when eax = 0), [esp+8] the distance, [esp+0xC] a pointer to the shooter's
+#   position (own + 0x280; passed on to 0x591A60), [esp+0x10] and [esp+0x14] pointers to the two results (on, off).
+#   Globals read: 0x00DFDB5C = -1.0 (the "no difference" word), 0x00B9B664 = 1.0, 0x00B92874 = 2.0, all read from the image.
+#   [0x01175E54] the AI manager: 0x591A60 walks its viewers (count at +0x4BC, entries 0x54 apart from +0x454) and answers
+#   whether any of them has the position in its cone (0x583E90). With no viewer the answer is 0 and the pause doubles
+#   (0x587CCD, MULSS by 2.0). With a viewer the pause is as the record says (JNZ 0x587CD5).
+# Writes: [esp+0x10] = on, [esp+0x14] = off.
+# Branches reached: eax != 0 (every row); single = 1 (field single = 1) and 0; on_close == -1 and not (explicit and generated);
+#   off_close == -1 and not; t < 0, 0 <= t <= 1, t > 1 (min/range/dist generated across them); no viewer (count 0) and a viewer.
+#   The eax = 0 branch (0x587BC7..0x587BF1) reads the hint table through 0x5857E0 and is not in these rows.
+name: fn_00587bc0
+function: 0x00587bc0
+fpu_cw: 0x027F
+convention: stdcall
+imports: auto
+libraries: [msvcr80.dll]
+args:
+  - {name: hint, kind: in, reg: eax, size: 0x34, fields: [{name: min, offset: 0x0C, kind: f32, min: -10, max: 100, default: 1.0}, {name: range, offset: 0x10, kind: f32, min: -10, max: 200, default: 70.0}, {name: on, offset: 0x18, kind: f32, min: 0, max: 10, default: 0.8}, {name: off, offset: 0x1C, kind: f32, min: 0, max: 30, default: 10.8}, {name: single, offset: 0x20, kind: int, min: 0, max: 2, edges: bounded, default: 0}, {name: on_close, offset: 0x2C, kind: f32, min: -2, max: 10, default: -1.0}, {name: off_close, offset: 0x30, kind: f32, min: -2, max: 30, default: -1.0}]}
+  - {name: key, kind: in, size: 4}
+  - {name: dist, kind: f32, min: -50, max: 300, default: 12.0}
+  - {name: pos, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -20, max: 20, default: 0.0}, {name: y, offset: 4, kind: f32, min: -20, max: 20, default: 0.0}, {name: z, offset: 8, kind: f32, min: -20, max: 20, default: 0.0}]}
+  - {name: on_out, kind: out, size: 4}
+  - {name: off_out, kind: out, size: 4}
+  - {name: mgr_word, kind: global, address: 0x01175E54, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: mgr}]}
+  - {name: mgr, kind: heap, size: 0x560, fields: [{name: count, offset: 0x4BC, kind: int, min: 0, max: 1, edges: bounded, default: 0}]}
+capture: ["out:on_out", "out:off_out"]
+cases:
+  - {}
+  - {dist: 1.0}
+  - {dist: 70.0}
+  - {dist: 100.0}
+  - {dist: -5.0}
+  - {hint: {on_close: 0.3, off_close: 1.8}, dist: 12.0}
+  - {hint: {on_close: 0.3, off_close: 1.8, single: 1}, dist: 12.0}
+  - {hint: {on_close: 0.3}, dist: 40.0}
+  - {hint: {off_close: 1.8}, dist: 40.0}
+  - {hint: {on_close: 0.3, off_close: 1.8}, dist: 12.0, mgr: {count: 1}}
+  - {hint: {min: 5.0, range: 5.0}, dist: 5.0}
+  - {hint: {min: 5.0, range: 5.0}, dist: 9.0}
+  - {hint: {on_close: 0.3, off_close: 1.8}, dist: "nan"}
+  - {hint: {range: "inf"}, dist: 12.0}
+  - {hint: {on_close: "nan", off_close: "inf"}, dist: 12.0}
+generate: {seed: 5, count: 120, edges: false}
