@@ -364,6 +364,29 @@ fn fn_008df420_set_position_and_rotation() {
     }
 }
 
+/// `0xA06F60`, the motion-state block of `Motion::new` (`motion.rs`): with ECX at the motion's com0 (`+0x50`), the exe writes
+/// com0 = (p, 0), com1 = (p, 0), rot0 = rot1 = q and comLocal = 0 (`+0x40` of the block). The port's [`Motion::new`] sets
+/// these fields in the same way. The translation, the rotation matrix and deltaAngle are other functions' work in the exe
+/// and are not compared here. A row with a signalling-NaN input compares after `quieted` on both sides.
+#[test]
+fn fn_00a06f60_motion_state_block() {
+    let v = load(include_str!("fn_vectors/00a06f60.vec"), "0x00a06f60");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (321, 0));
+    for c in ok {
+        let out = &c.outputs[0];
+        let p = vec4(&c.inputs[1], 0);
+        let q = vec4(&c.inputs[2], 0);
+        let m = Motion::new(p, q, 0, 0, 0);
+        let snan = snan_row((0..4).map(|k| word(&c.inputs[1], 4 * k)).chain((0..4).map(|k| word(&c.inputs[2], 4 * k))));
+        check_lanes(out, 0x00, &m.com0, "com0", c.index, snan);
+        check_lanes(out, 0x10, &m.com1, "com1", c.index, snan);
+        check_lanes(out, 0x20, &m.rot0, "rot0", c.index, snan);
+        check_lanes(out, 0x30, &m.rot1, "rot1", c.index, snan);
+        check_lanes(out, 0x40, &m.com_local, "comLocal", c.index, snan);
+    }
+}
+
 /// `0x893AD0`, the transpose copy of a transform's 3x3 rotation (`shape.rs`, the rotation part of `FUN_008931E0`'s rigid inverse,
 /// run as [`inverse`]): out[4c+r] = t[4r+c] for c, r in 0..3, the w lanes +0 (`+0xC`, `+0x1C`, `+0x2C`). The translation (`+0x30`)
 /// is not written by this function: the exe leaves those bytes as they were, and that is checked; the port's [`inverse`] computes
