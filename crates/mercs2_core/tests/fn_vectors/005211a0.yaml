@@ -1,0 +1,32 @@
+# fn-spec for 0x005211A0, the look-at frame (FUN_005211a0), signed by the porter (lane w1_56_core).
+#
+# Instructions (pc-v10, 113 instructions; ghidra_disassemble):
+#   convention  cdecl. EAX = the direction d (a pointer to three floats, read at +0, +4, +8). Stack arguments, after the return
+#               address: [ebp+8] = out (a 4x4 block, 0x40 bytes, written), [ebp+0xC] = up (read at +0, +4, +8),
+#               [ebp+0x10] = position (read at +0, +4, +8). RET with pops 0.
+#   calls       0x401630 (normalise at 0x5211B5, the port's d3dx::normalize, FUN_00401630), and 0x401740 (the x87 square root of the
+#               cross product's squared length, at 0x52123E). Both are in-exe code, not imports.
+#   writes      out+0x00..+0x0C = r0 (the normalised cross product up x d, or zero) and 0; out+0x10..+0x1C = u (n x r) and 0;
+#               out+0x20..+0x2C = n (normalise(d)) and 0; out+0x30..+0x38 = position (copied with fld / fstp); out+0x3C = 1.0.
+#   constant    f32 [0xB9B664] = 1.0 (0000803f, ghidra_read_bytes): the 1.0 written at out+0x3C.
+#
+# Reach: 113/113 instructions by the two explicit cases and the 60 generated (seed 1, edges) cases; a zero cross product (the
+# zero-root branch), the NaN and infinity edges are among them.
+#
+# Output: the out block only (the 4x4 matrix, sixteen words). The scratch registers eax and xmm0 are not the function's output
+# and are not captured.
+function: 0x005211a0
+name: fn_005211a0
+convention: cdecl
+fpu_cw: 0x027F
+poke: [{address: 0x00b9b664, bytes: "0000803f"}]
+args:
+  - {name: eax, kind: in, size: 0x10, reg: eax, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}]}
+  - {name: s0, kind: out, size: 0x40}
+  - {name: s1, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}]}
+  - {name: s2, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}]}
+capture: ["out:s0"]
+cases:
+  - {}
+  - {eax: {f0: "0x7f800000"}}
+generate: {seed: 1, count: 60, edges: true}
