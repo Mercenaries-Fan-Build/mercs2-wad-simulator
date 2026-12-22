@@ -11644,3 +11644,137 @@ mod seat_tests {
         );
     }
 }
+
+/// The lane `w1_02_engine` functions this file names in comments, checked against the exe's own bytes: each test reads the
+/// vectors file `mercs2_probe fn-vectors` wrote for the function's spec (`tests/fn_vectors/<va>.yaml` -> `<va>.vec`, the exe's
+/// machine code run in the emulator on the spec's cases), feeds the same inputs to the port's own item, and compares the
+/// captured outputs bit for bit. Regenerate a file with
+/// `mercs2_probe fn-vectors tests/fn_vectors/<va>.yaml --image <mercs2_unpacked.exe> --out tests/fn_vectors/<va>.vec`.
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// Parse a vectors file and check it is for `function` and for the image above.
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    /// `Pg.ResetSingletonDone` (`0x005D4BE0`). The exe writes `[0x01175A7D]` and `[0x01175A7E]` to 1 and returns 1; the port
+    /// holds the first flag only (the second byte, read at `0x004BC7AF`, has no port field) and has no Lua result. Covers the
+    /// first byte alone: `fn_005d4be0_part_first_flag_byte`.
+    #[test]
+    fn fn_005d4be0_part_first_flag_byte() {
+        let v = load(include_str!("../tests/fn_vectors/005d4be0.vec"), "0x005d4be0");
+        assert_eq!(v.cases.len(), 1, "one case");
+        let c = &v.cases[0];
+        assert_eq!(c.end, End::Returned, "the exe returns");
+        let mut host = GameScriptHost::new("");
+        host.reset_singleton_done();
+        assert_eq!(c.outputs[1].as_slice(), &[u8::from(host.reset_singleton_done)][..], "[0x01175A7D] after the exe's write");
+    }
+
+    /// The pda state's exit, `0x4BD7F0` (the `STATE_PDA` arm of `state_exit`). The exe clears the paused byte `[0x01175A8D]`
+    /// and sets the flag at `+8` of the state object; the port holds both (`paused`, `pda_state_left`). The exe also zeroes
+    /// `[0x01175A78]`, which the port does not hold as a word. Covers the two flags alone: `fn_004bd7f0_part_pause_and_pda_flags`.
+    #[test]
+    fn fn_004bd7f0_part_pause_and_pda_flags() {
+        let v = load(include_str!("../tests/fn_vectors/004bd7f0.vec"), "0x004bd7f0");
+        assert_eq!(v.cases.len(), 2, "two cases");
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "the exe returns");
+            let mut host = GameScriptHost::new("");
+            host.paused = true;
+            host.pda_state_left = false;
+            let host = Rc::new(RefCell::new(host));
+            state_exit(&host, "pda");
+            let h = host.borrow();
+            assert_eq!(c.outputs[0][8], u8::from(h.pda_state_left), "the pda state object's +8 after the exe's write");
+            assert_eq!(c.outputs[2].as_slice(), &[u8::from(h.paused)][..], "[0x01175A8D] after the exe's write");
+        }
+    }
+
+    /// The pda state's enter, `0x4BD7D0` (the `STATE_PDA` arm of `state_enter`). The exe clears the flag at `+8` of the state
+    /// object and sets the paused byte `[0x01175A8D]`; the port holds both. The exe also zeroes `[0x01175A78]` and sets the
+    /// pads' byte `[[0x01175F7C]+0x32]`, which the port does not hold (the pads' write is logged `[unported]`). Covers the
+    /// two flags alone: `fn_004bd7d0_part_pda_flag_and_paused`.
+    #[test]
+    fn fn_004bd7d0_part_pda_flag_and_paused() {
+        let v = load(include_str!("../tests/fn_vectors/004bd7d0.vec"), "0x004bd7d0");
+        assert_eq!(v.cases.len(), 2, "two cases");
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "the exe returns");
+            let mut host = GameScriptHost::new("");
+            host.paused = false;
+            host.pda_state_left = true;
+            let host = Rc::new(RefCell::new(host));
+            state_enter(&host, "pda");
+            let h = host.borrow();
+            assert_eq!(c.outputs[0][8], u8::from(h.pda_state_left), "the pda state object's +8 after the exe's write");
+            assert_eq!(c.outputs[2].as_slice(), &[u8::from(h.paused)][..], "[0x01175A8D] after the exe's write");
+        }
+    }
+
+    /// `Sys.IsLoadingOrStreaming` (`0x005E4D40`). The exe compares the current play state's name hash with `loading`
+    /// (`0x96FB0F27`) and `waitforstreaming` (`0x7E289119`) and pushes the boolean on the Lua stack: the record's value word
+    /// is 1 for those two and 0 otherwise, its tag word is 1, and the function returns 1. The port's
+    /// `sys_is_loading_or_streaming` holds the decision; the reserve and the push are not in the port. Covers the decision
+    /// alone: `fn_005e4d40_part_loading_decision`.
+    #[test]
+    fn fn_005e4d40_part_loading_decision() {
+        let v = load(include_str!("../tests/fn_vectors/005e4d40.vec"), "0x005e4d40");
+        assert_eq!(v.cases.len(), 3, "three cases");
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "the exe returns");
+            assert_eq!(u32::from_le_bytes(c.outputs[0][..4].try_into().expect("eax is a word")), 1, "the exe returns 1 after the push");
+            // The state object is input 2 (L, cur, state, frame_obj, stack_buf); its name hash is the word at +4.
+            let hash = u32::from_le_bytes(c.inputs[2][4..8].try_into().expect("the state's hash word"));
+            let name = match hash {
+                0x96FB_0F27 => "loading",
+                0x7E28_9119 => "waitforstreaming",
+                _ => "no_such_state",
+            };
+            if name != "no_such_state" {
+                assert_eq!(pandemic_hash_m2(name), hash, "the name maps to the hash the exe tests");
+            }
+            let mut host = GameScriptHost::new("");
+            host.play_state = Some((name.to_string(), 0, 0.0));
+            assert_eq!(u32::from_le_bytes(c.outputs[1][4..8].try_into().expect("the record's tag word")), 1, "the record's tag is a boolean");
+            let exe_bool = u32::from_le_bytes(c.outputs[1][..4].try_into().expect("the record's value word"));
+            assert_eq!(u32::from(host.sys_is_loading_or_streaming()), exe_bool, "the exe's boolean for this state");
+        }
+    }
+
+    /// The lobby's exit `0x4BD100` (the `STATE_LOBBY` arm of `state_exit`). The exe clears the profile manager's widget word
+    /// `[[0x1176054]+0xA884]` and sets its flag `[+0xA865]` when the word is zero or the flag is set, else it writes nothing
+    /// there. The port holds that pair as `profile_widget` and `profile_widget_found`. The exe also zeroes `[0x01175A78]` and
+    /// `[0x00ED1D0C]` and writes four records at `[0x00ED1D08]`, which the port does not hold: the lobby exit does not log
+    /// them. Covers the profile manager's pair alone: `fn_004bd100_part_profile_manager_flags`.
+    #[test]
+    fn fn_004bd100_part_profile_manager_flags() {
+        let v = load(include_str!("../tests/fn_vectors/004bd100.vec"), "0x004bd100");
+        assert_eq!(v.cases.len(), 3, "three cases");
+        assert_eq!(pandemic_hash_m2("lobby"), STATE_LOBBY, "the name the exit is called with hashes to the lobby state");
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "the exe returns");
+            // Inputs: ed1d08 (global), recs, mgr_global (global), mgr. Outputs: mem 0x01175A78, mem 0x00ED1D0C, recs, mgr.
+            let word_at = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().expect("four bytes"));
+            let (dword_in, byte_in) = (word_at(&c.inputs[3], 43140), c.inputs[3][43109]);
+            let mut host = GameScriptHost::new("");
+            host.profile_widget = if dword_in == 0 { None } else { Some(u64::from(dword_in)) };
+            host.profile_widget_found = byte_in != 0;
+            let host = Rc::new(RefCell::new(host));
+            state_exit(&host, "lobby");
+            let h = host.borrow();
+            let dword_out = word_at(&c.outputs[3], 43140);
+            assert_eq!(h.profile_widget.map_or(0, |w| w as u32), dword_out, "the profile manager's widget word after the exe's write");
+            assert_eq!(u8::from(h.profile_widget_found), c.outputs[3][43109], "the profile manager's flag after the exe's write");
+        }
+    }
+}
