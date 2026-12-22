@@ -1,0 +1,41 @@
+# 0x4D49E0: a destruction-machine command handler, registered under the key 0xBD3403A0 by FUN_004D0980 (the
+# `mov [eax*4+0x16CEE0], 0x4D49E0` at the end of that table's slot for 0xBD3403A0: xref 0x4D0xxx, read with
+# mcp__corpus__ghidra_xrefs_to). cdecl (ctx, guid). It has no direct callers: the interpreter calls it through
+# the 64-slot hash table (keys 0x16CEFE0, handlers 0x16CEEE0). The interpreter runs inside the object's state
+# change (FUN_004D4010), on the thread that delivers the message.
+#
+# Listing (mcp__corpus__ghidra_disassemble, read):
+#   pops four values from the interpreter stack ctx (the stack's top index is [ctx+4], the values from ctx+8):
+#   p1 (first popped), p2, p3, p4. [ctx+4] ends at its value minus 4.
+#   u = seed * 0x19660D + 0x3C6EF35F; x = u * 0x19660D + 0x3C6EF35F; [0xDFCBAC] = x
+#   t = float(((x & 0xFFFF01FF) | (u >> 16)) >> 9 | 0x3F800000) - 1.0            ([0xB9B664] = 1.0)
+#   lerp = (p4 - p3) * t + p3                                                       (p3, p4 read as floats)
+#   record = { lerp, guid, p1, p2 }                                                 (24 bytes: +0x10 and +0x14 = 0)
+#   call 0x4D5460 with ESI = &record: it counts [0x16CF2E8]++, allocs 0x18 bytes (0x84AC20), copies the 16
+#   bytes, zeroes +0x10/+0x14 and links it at the tail ([0x16CF2EC] head, [0x16CF2F0] tail).
+# The spec runs 0x4D5460 as it is (it takes a register argument, which a recording stub cannot see) with the
+# bump allocator at 0x84AC20 (size = first stack argument, the call at 0x4D5478 pushes 0x18 then 1), the queue
+# empty ([0x16CF2F0] = 0: the branch at 0x4D5476 that stores the first record), and compares the record's bytes.
+# Branches of 0x4D49E0: none. Cases: every edge value of the four stacked words (NaN, infinities, zero) and
+# seeds with their edges.
+function: 0x004D49E0
+name: destruction command 0xBD3403A0 (FUN_004D49E0)
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+poke: [{address: 0x00b9b664, bytes: "0000803f"}]
+args:
+  - {name: ctx, kind: inout, size: 0x410, fields: [{name: sp, offset: 4, kind: int, min: 4, max: 8, edges: bounded, default: 4}, {name: v0, offset: 8, kind: f32}, {name: v1, offset: 12, kind: f32}, {name: v2, offset: 16, kind: f32}, {name: v3, offset: 20, kind: f32}, {name: v4, offset: 24, kind: f32}, {name: v5, offset: 28, kind: f32}, {name: v6, offset: 32, kind: f32}, {name: v7, offset: 36, kind: f32}]}
+  - {name: guid, kind: int}
+  - {name: seed, kind: global, address: 0x00DFCBAC, size: 4, fields: [{name: s, offset: 0, kind: int}]}
+  - {name: qcount, kind: global, address: 0x016CF2E8, size: 4, fields: [{name: n, offset: 0, kind: int, min: 0, max: 0, edges: bounded, default: 0}]}
+  - {name: qhead, kind: global, address: 0x016CF2EC, size: 4, fields: [{name: h, offset: 0, kind: int, min: 0, max: 0, edges: bounded, default: 0}]}
+  - {name: qtail, kind: global, address: 0x016CF2F0, size: 4, fields: [{name: t, offset: 0, kind: int, min: 0, max: 0, edges: bounded, default: 0}]}
+capture: ["out:ctx", "out:seed", "out:qcount", "out:qhead", "out:qtail", "mem:0x0C000000:24"]
+# mem:0x0C000000 is the block the bump allocator hands out first (the qhead/qtail words of every row are
+# 0x0C000000): the queued record. Its +0x10 and +0x14 words are 0x4D5460's zeroes.
+generate: {seed: 5, count: 300, edges: true}
