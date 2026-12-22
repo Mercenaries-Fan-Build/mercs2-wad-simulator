@@ -1,7 +1,7 @@
 //! The job convex_toi's exe functions against the exe's own bytes. Each test reads the vectors file `mercs2_probe fn-vectors`
 //! wrote for the function's spec (`tests/fn_vectors/<va>.yaml` -> `<va>.vec`: the exe's machine code run in the emulator on
 //! the spec's cases), feeds the same inputs to the port's own item that does the function's work, and compares every
-//! captured output bit for bit.
+//! result it returns or writes bit for bit.
 //!
 //! Regenerate a file with
 //! `mercs2_probe fn-vectors tests/fn_vectors/<va>.yaml --image <mercs2_unpacked.exe> --out tests/fn_vectors/<va>.vec`
@@ -40,33 +40,6 @@ mod support {
 
     pub fn vec3(b: &[u8], off: usize) -> [f32; 3] {
         [float(b, off), float(b, off + 4), float(b, off + 8)]
-    }
-
-    /// A signalling single: exponent all ones, fraction not zero, top fraction bit clear.
-    fn is_signalling(bits: u32) -> bool {
-        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
-    }
-
-    /// Whether any word of a row's inputs is a signalling NaN.
-    pub fn snan_row(inputs: &[Vec<u8>]) -> bool {
-        inputs.iter().any(|bytes| bytes.as_chunks::<4>().0.iter().any(|w| is_signalling(u32::from_le_bytes(*w))))
-    }
-
-    /// The signalling-NaN rule (BRIEF_LANE.md "Signalling NaNs"): the harness keeps a signalling NaN's bits through `fld m32`,
-    /// and the x87 quiets them at the load, as the port's `ld` does. On a row with a signalling-NaN input the top fraction bit
-    /// of every NaN word is set on both sides before comparing; every other row compares bit for bit.
-    pub fn quieted(bits: u32) -> u32 {
-        if bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 {
-            bits | 0x0040_0000
-        } else {
-            bits
-        }
-    }
-
-    /// The invalid-operation NaN (BRIEF_LANE.md "The NaN an invalid operation gives"): the exe's `0xFFC00000` and the arm64
-    /// port's `0x7FC00000` for the same invalid operation compare equal; nothing else is loosened.
-    pub fn same_word(port: u32, exe: u32) -> bool {
-        port == exe || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
     }
 
     /// The x87 `st0` a row captures (ten bytes: the 64-bit significand, then sign and 15-bit exponent) as the
@@ -109,13 +82,14 @@ mod support {
 }
 
 use mercs2_physics::hkp::convex_agent::plane_speed_distance;
-use support::{all_returned, float, load, motion_block, quieted, same_word, snan_row, st0_f32_bits, vec3};
+use support::{all_returned, float, load, motion_block, st0_f32_bits, vec3};
 
 /// `0x00918BF0` (`FUN_00918bf0`): registers `ecx` = the two angular rates (A's at `+0`, B's at `+0x10`), `edx` = the direction,
 /// `esi` = B's motion block, `edi` = the point; stack `(A's block, the velocity vec3, the time)`; the float answer is in st0
 /// (stored as an f32 and reloaded). The port's item is `convex_agent::plane_speed_distance`. Every row compares the answer's
-/// bits; both signs of each of the two scaled terms are reached (counted). Spec control word `0x027F` (the physics step runs
-/// on the main thread: `READ_PHYSICS_THREAD.md`).
+/// raw bits, NaN rows and rows with a signalling input included; `eax` at exit is the `fnstsw` leftover, not a result. The
+/// rows take both branches of each scaled term (positive, negative, both zeros and NaN). Spec control word `0x027F` (the
+/// physics step runs on the main thread: `READ_PHYSICS_THREAD.md`).
 #[test]
 fn fn_00918bf0_plane_speed_distance() {
     let v = load(include_str!("fn_vectors/00918bf0.vec"), "0x00918bf0");
@@ -125,10 +99,8 @@ fn fn_00918bf0_plane_speed_distance() {
         let (rates, dir, body_b, point, body_a, vel) = (&c.inputs[0], &c.inputs[1], &c.inputs[2], &c.inputs[3], &c.inputs[4], &c.inputs[5]);
         let rates = [vec3(rates, 0), vec3(rates, 0x10)];
         let got = plane_speed_distance(&motion_block(body_a), &motion_block(body_b), &vec3(vel, 0), float(&c.inputs[6], 0), &vec3(dir, 0), &vec3(point, 0), &rates);
-        let snan = snan_row(&c.inputs);
-        let norm = |w: u32| if snan { quieted(w) } else { w };
-        let (port, exe) = (norm(got.to_bits()), norm(st0_f32_bits(&c.outputs[1])));
-        assert!(same_word(port, exe), "case {}: port {port:#010x}, exe {exe:#010x}", c.index);
+        let (port, exe) = (got.to_bits(), st0_f32_bits(&c.outputs[1]));
+        assert_eq!(port, exe, "case {}: port {port:#010x}, exe {exe:#010x}", c.index);
         compared += 1;
         nan_rows += usize::from(f32::from_bits(exe).is_nan());
         numbers += usize::from(f32::from_bits(exe).is_finite() && f32::from_bits(exe) != 0.0);
