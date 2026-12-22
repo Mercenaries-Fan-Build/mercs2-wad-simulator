@@ -167,7 +167,8 @@ fn fn_0092f1e0_set_32bit_offset_and_scale() {
         let mut bp = Broadphase::<BroadphaseHandle>::new(min, max, 0, &Aabb32Info::from_world_aabb(min, max));
         bp.set_32bit_offset_and_scale(&info);
         let out = &c.outputs[0];
-        let exe = |off: usize| -> [u32; 4] { [0, 4, 8, 12].map(|k| word(out, off + k)) };
+        // the capture is `mem:0x0E000140` = this+0x40 (this sits at 0x0E000100), so the offsets start at 0x40
+        let exe = |off: usize| -> [u32; 4] { [0, 4, 8, 12].map(|k| word(out, off - 0x40 + k)) };
         assert_eq!(bp.offset_low.map(f32::to_bits), exe(0x40), "case {} offsetLow +0x40", c.index);
         assert_eq!(bp.offset_high.map(f32::to_bits), exe(0x50), "case {} offsetHigh +0x50", c.index);
         assert_eq!(bp.scale.map(f32::to_bits), exe(0x60), "case {} scale +0x60", c.index);
@@ -202,7 +203,8 @@ fn fn_008f7220_sort_deferred_pairs_by_uid() {
         let before = pairs.clone();
         sort_deferred_pairs(&mut pairs, |h: usize| uid[h]);
         let out = &c.outputs[0];
-        let exe: Vec<(usize, usize)> = (0..count).map(|p| (entity(word(out, 0x700 + 8 * p)), entity(word(out, 0x704 + 8 * p)))).collect();
+        // the capture is the pair array alone: `mem:0x0E000800` is the buffer's +0x700 (the buffer sits at 0x0E000100)
+        let exe: Vec<(usize, usize)> = (0..count).map(|p| (entity(word(out, 8 * p)), entity(word(out, 4 + 8 * p)))).collect();
         assert_eq!(pairs, exe, "case {} the pairs after the sort (count {count})", c.index);
         if pairs != before {
             reordered += 1;
