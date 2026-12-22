@@ -1,0 +1,17 @@
+# 0x008DF3C0 centre-of-mass forwarder, thiscall (ret 4): ECX = the motion, [esp+4] = com (a pointer to four floats).
+# Listing (ghidra_disassemble, pc-v10): eax = [esp+4] (the com pointer, passed through in eax); ecx += 0x10 (the
+# motion's hkMotionState); push ecx; push eax; call 0x896A40 (spec 00896a40.yaml); add esp,8; ret 4.
+# So the forwarder's work is to hand 0x896A40 the com pointer and this+0x10: the buffer it changes is the motion's
+# state region this+0x10..this+0xA0 (0x90 bytes). The captures: eax (the com pointer, passed through) and the motion.
+function: 0x008df3c0
+name: fn_008df3c0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - {name: motion, kind: this, size: 0xa0}
+  - {name: com, kind: in, size: 0x10}
+capture: [eax, "out:motion"]
+cases:
+  - {}
+generate: {seed: 1, count: 60, edges: true}
