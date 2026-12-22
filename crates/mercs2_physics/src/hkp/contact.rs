@@ -687,4 +687,60 @@ mod fn_vectors {
         }
         assert!(live > 0 && free > 0, "the cases hit live and free ids ({live} live, {free} free)");
     }
+
+    /// `0x8E0EC0` (`find_modifier`, the walk of an instance's modifier chain; `ContactManager::find_modifier` is the
+    /// port's). The walk: the head `[inst+0x10]` is compared with the type whatever its type; each child `+0x14` below
+    /// type 0x17 ends the walk with null (the contact atom, 0x16, is the chain's end and the port does not hold it);
+    /// a child of the type answers the child. The vectors' chain is a1 -> a2 -> a3 -> a4, a4 the terminator.
+    /// The test rebuilds the port's chain from the exe's atoms up to the terminator, and asserts the answer's index
+    /// in it is the exe's. Two limits, both asserted rather than skipped: the port holds only types 0x17 and 0x18 (a
+    /// row with any other type before the terminator panics), and its type is a u16, so a query above 0xFFFF (which the
+    /// exe compares as a dword and never matches) is asserted null without a port call. The rows reach the four answers:
+    /// head null, head matches, a child matches, no match.
+    #[test]
+    fn fn_008e0ec0_find_modifier() {
+        let v = load(include_str!("../../tests/fn_vectors/008e0ec0.vec"), "0x008e0ec0");
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every row returned");
+        let (mut head_null, mut head_match, mut child_match, mut none, mut wide) = (0, 0, 0, 0, 0);
+        for c in ok {
+            let inst = &c.inputs[0];
+            let q = c.input_u32(1);
+            let atoms = [&c.inputs[2], &c.inputs[3], &c.inputs[4], &c.inputs[5]];
+            let addr = [word(inst, 0x10), word(atoms[0], 0x14), word(atoms[1], 0x14), word(atoms[2], 0x14)];
+            let exe_found = c.output_u32(0);
+            let exe_index = if exe_found == 0 { None } else { Some(addr.iter().position(|&a| a == exe_found).expect("the answer is a chain atom")) };
+            match (addr[0] == 0, exe_index) {
+                (true, _) => head_null += 1,
+                (false, Some(0)) => head_match += 1,
+                (false, Some(_)) => child_match += 1,
+                (false, None) => none += 1,
+            }
+            if q > 0xFFFF {
+                wide += 1;
+                assert_eq!(exe_found, 0, "case {} a query above 0xFFFF matches no word", c.index);
+                continue;
+            }
+            let mut chain = Vec::new();
+            if addr[0] != 0 {
+                for (k, atom) in atoms.iter().take(3).enumerate() {
+                    let t = u16::from_le_bytes([atom[0], atom[1]]);
+                    if k > 0 && t < 0x17 {
+                        break;
+                    }
+                    chain.push(match t {
+                        ConstraintModifier::SOFT_CONTACT => ConstraintModifier::SoftContact { factor_a: 0.0, factor_b: 0.0 },
+                        ConstraintModifier::MASS_CHANGER => ConstraintModifier::MassChanger { factor_a: 0.0, factor_b: 0.0 },
+                        other => panic!("case {}: atom {k} type {other:#x} is outside the port's chain", c.index),
+                    });
+                }
+            }
+            let mut m = ContactManager::new(0, 0, 0);
+            m.modifiers = chain;
+            let base = m.modifiers.as_ptr() as usize;
+            let got = m.find_modifier(q as u16).map(|r| (std::ptr::from_ref(r) as usize - base) / std::mem::size_of::<ConstraintModifier>());
+            assert_eq!(got, exe_index, "case {} query {q:#x}", c.index);
+        }
+        assert!(head_null > 0 && head_match > 0 && child_match > 0 && none > 0 && wide > 0, "the rows reach every answer: {head_null} {head_match} {child_match} {none} {wide}");
+    }
 }
