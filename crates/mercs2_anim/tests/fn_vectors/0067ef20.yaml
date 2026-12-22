@@ -1,0 +1,51 @@
+name: "FUN_0067EF20 (LookAtController::pose, vtable 0xBCD6D0 slot 5): turn a node's model record to face another node"
+function: 0x0067EF20
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x67EF20..0x67F36A; ECX = the controller, stack = arg1, arg2):
+#   controller: [+0x14] the node's hash, [+0x18] the target's hash ([+0x1C] is the priority, not read here); [0xB977F8] = 1e-4, [0xB9B664] = 1.0.
+#   arg1 (`ctx`): [+0x14] the key table's slot count (pushed to 0x8242B0), [+0x1C] the values, [+0x20] the keys, [+0x24] the value of a miss.
+#   arg2 (`pose`): [+0] -> a skeleton with [+4] the parent indices (u16) and [+0x10] the bone count; [+4] the local records, [+0x10] the
+#     model records, [+0x1C] the flags words, byte [+0x28], byte [+0x29].
+# Branches and the case that reaches each:
+#   node index or target index negative (JL 0x67F364): values drawn from -1..2 and the miss value from -1..2.
+#   flags bit 1 of the node's / the target's word set (0x8783B0 first): flags drawn from 0..15.
+#   |dx| > eps or |dz| > eps (0x67F14A): the seeded cases (translations drawn from -2..2); up = (0, 1, 0).
+#   |dx| <= eps, |dz| <= eps, |dy| > eps (0x67F09A): the explicit cases at the end (equal x and z, different y); up = (0, 0, 1).
+#   all three <= eps (0x67F0E4): the seeded cases where both keys name one bone (d = 0), and an explicit case; identity rotation via 0x41BE30.
+#   the walk over later bones: as 0x67EC80's (the parent == 0xFFFF branch tests the flags word before the array and is not reached: no bone
+#     after the first has parent -1 here).
+# Writes: the node's MODEL record (12 words), its flags word (= 1), byte [pose+0x29] (= 0), and the walk's records, flags and byte [pose+0x28].
+# Services: D3DX (0x96BC7C, 0x96BC82), 0x401630, 0x401740 and 0x8231D0 run as the code the game ran.
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+args:
+  - {name: self, kind: inout, reg: ecx, size: 0x20, fields: [{name: node, offset: 20, kind: int, min: 0, max: 5}, {name: target, offset: 24, kind: int, min: 0, max: 5}]}
+  - {name: ctx, kind: in, size: 0x28, fields: [{name: slots, offset: 20, kind: int, min: 4, max: 4, edges: none}, {name: values, offset: 28, kind: ptr, to: values}, {name: keys, offset: 32, kind: ptr, to: keys}, {name: miss, offset: 36, kind: int, min: -1, max: 2}]}
+  - {name: pose, kind: inout, size: 0x30, fields: [{name: skel, offset: 0, kind: ptr, to: skel2}, {name: local, offset: 4, kind: ptr, to: local}, {name: model, offset: 16, kind: ptr, to: model}, {name: flags, offset: 28, kind: ptr, to: flags}, {name: in_sync_model, offset: 40, kind: u8, min: 0, max: 1}, {name: in_sync_local, offset: 41, kind: u8, min: 0, max: 1}]}
+  - {name: values, kind: heap, size: 16, fields: [{name: v0, offset: 0, kind: int, min: -1, max: 2}, {name: v1, offset: 4, kind: int, min: -1, max: 2}, {name: v2, offset: 8, kind: int, min: -1, max: 2}, {name: v3, offset: 12, kind: int, min: -1, max: 2}]}
+  - {name: keys, kind: heap, size: 16, fields: [{name: k0, offset: 0, kind: int, min: 0, max: 5}, {name: k1, offset: 4, kind: int, min: 0, max: 5}, {name: k2, offset: 8, kind: int, min: 0, max: 5}, {name: k3, offset: 12, kind: int, min: 0, max: 5}]}
+  - {name: skel2, kind: heap, size: 0x20, fields: [{name: parents, offset: 4, kind: ptr, to: parents}, {name: count, offset: 16, kind: int, min: 3, max: 3, edges: none}]}
+  - {name: parents, kind: heap, size: 8, fields: [{name: p0, offset: 0, kind: u16, min: 65535, max: 65535, edges: none}, {name: p1, offset: 2, kind: u16, min: 0, max: 0, edges: none}, {name: p2, offset: 4, kind: u16, min: 0, max: 1, edges: bounded}]}
+  - {name: local, kind: heap, size: 0x90, fields: [{name: t0x, offset: 0, kind: f32, min: -2, max: 2}, {name: t0y, offset: 4, kind: f32, min: -2, max: 2}, {name: t0z, offset: 8, kind: f32, min: -2, max: 2}, {name: q0x, offset: 16, kind: f32, min: -1, max: 1}, {name: q0y, offset: 20, kind: f32, min: -1, max: 1}, {name: q0z, offset: 24, kind: f32, min: -1, max: 1}, {name: q0w, offset: 28, kind: f32, min: -1, max: 1}, {name: s0x, offset: 32, kind: f32, min: 0.5, max: 2}, {name: s0y, offset: 36, kind: f32, min: 0.5, max: 2}, {name: s0z, offset: 40, kind: f32, min: 0.5, max: 2}, {name: t1x, offset: 48, kind: f32, min: -2, max: 2}, {name: t1y, offset: 52, kind: f32, min: -2, max: 2}, {name: t1z, offset: 56, kind: f32, min: -2, max: 2}, {name: q1x, offset: 64, kind: f32, min: -1, max: 1}, {name: q1y, offset: 68, kind: f32, min: -1, max: 1}, {name: q1z, offset: 72, kind: f32, min: -1, max: 1}, {name: q1w, offset: 76, kind: f32, min: -1, max: 1}, {name: s1x, offset: 80, kind: f32, min: 0.5, max: 2}, {name: s1y, offset: 84, kind: f32, min: 0.5, max: 2}, {name: s1z, offset: 88, kind: f32, min: 0.5, max: 2}, {name: t2x, offset: 96, kind: f32, min: -2, max: 2}, {name: t2y, offset: 100, kind: f32, min: -2, max: 2}, {name: t2z, offset: 104, kind: f32, min: -2, max: 2}, {name: q2x, offset: 112, kind: f32, min: -1, max: 1}, {name: q2y, offset: 116, kind: f32, min: -1, max: 1}, {name: q2z, offset: 120, kind: f32, min: -1, max: 1}, {name: q2w, offset: 124, kind: f32, min: -1, max: 1}, {name: s2x, offset: 128, kind: f32, min: 0.5, max: 2}, {name: s2y, offset: 132, kind: f32, min: 0.5, max: 2}, {name: s2z, offset: 136, kind: f32, min: 0.5, max: 2}]}
+  - {name: model, kind: heap, size: 0x90, fields: [{name: t0x, offset: 0, kind: f32, min: -2, max: 2}, {name: t0y, offset: 4, kind: f32, min: -2, max: 2}, {name: t0z, offset: 8, kind: f32, min: -2, max: 2}, {name: q0x, offset: 16, kind: f32, min: -1, max: 1}, {name: q0y, offset: 20, kind: f32, min: -1, max: 1}, {name: q0z, offset: 24, kind: f32, min: -1, max: 1}, {name: q0w, offset: 28, kind: f32, min: -1, max: 1}, {name: s0x, offset: 32, kind: f32, min: 0.5, max: 2}, {name: s0y, offset: 36, kind: f32, min: 0.5, max: 2}, {name: s0z, offset: 40, kind: f32, min: 0.5, max: 2}, {name: t1x, offset: 48, kind: f32, min: -2, max: 2}, {name: t1y, offset: 52, kind: f32, min: -2, max: 2}, {name: t1z, offset: 56, kind: f32, min: -2, max: 2}, {name: q1x, offset: 64, kind: f32, min: -1, max: 1}, {name: q1y, offset: 68, kind: f32, min: -1, max: 1}, {name: q1z, offset: 72, kind: f32, min: -1, max: 1}, {name: q1w, offset: 76, kind: f32, min: -1, max: 1}, {name: s1x, offset: 80, kind: f32, min: 0.5, max: 2}, {name: s1y, offset: 84, kind: f32, min: 0.5, max: 2}, {name: s1z, offset: 88, kind: f32, min: 0.5, max: 2}, {name: t2x, offset: 96, kind: f32, min: -2, max: 2}, {name: t2y, offset: 100, kind: f32, min: -2, max: 2}, {name: t2z, offset: 104, kind: f32, min: -2, max: 2}, {name: q2x, offset: 112, kind: f32, min: -1, max: 1}, {name: q2y, offset: 116, kind: f32, min: -1, max: 1}, {name: q2z, offset: 120, kind: f32, min: -1, max: 1}, {name: q2w, offset: 124, kind: f32, min: -1, max: 1}, {name: s2x, offset: 128, kind: f32, min: 0.5, max: 2}, {name: s2y, offset: 132, kind: f32, min: 0.5, max: 2}, {name: s2z, offset: 136, kind: f32, min: 0.5, max: 2}]}
+  - {name: flags, kind: heap, size: 12, fields: [{name: f0, offset: 0, kind: int, min: 0, max: 15}, {name: f1, offset: 4, kind: int, min: 0, max: 15}, {name: f2, offset: 8, kind: int, min: 0, max: 15}]}
+capture: ["out:self", "out:pose", "out:local", "out:model", "out:flags"]
+cases:
+  # up = (0, 0, 1): node key 1 -> bone 1 at (1, 5, 2), target key 2 -> bone 2 at (1, 8, 2): dx = dz = 0, dy = 3. Keys [4, 1, 2, 3] sit at their own slots.
+  - {self: {node: 1, target: 2}, values: {v0: 0, v1: 1, v2: 2, v3: 0}, keys: {k0: 4, k1: 1, k2: 2, k3: 3}, parents: {p2: 1}, model: {t1x: 1.0, t1y: 5.0, t1z: 2.0, q1w: 1.0, s1x: 1.0, s1y: 1.0, s1z: 1.0, t2x: 1.0, t2y: 8.0, t2z: 2.0, q2w: 1.0, s2x: 1.0, s2y: 1.0, s2z: 1.0, q0w: 1.0, s0x: 1.0, s0y: 1.0, s0z: 1.0}, flags: {f0: 0, f1: 0, f2: 0}, ctx: {miss: -1}}
+  # up = (0, 0, 1) with differences below eps in x and z (|dx| = 5e-5): bone 2 at (1.00005, 8, 2).
+  - {self: {node: 1, target: 2}, values: {v0: 0, v1: 1, v2: 2, v3: 0}, keys: {k0: 4, k1: 1, k2: 2, k3: 3}, parents: {p2: 1}, model: {t1x: 1.0, t1y: 5.0, t1z: 2.0, q1w: 1.0, s1x: 1.0, s1y: 1.0, s1z: 1.0, t2x: 1.00005, t2y: 8.0, t2z: 2.0, q2w: 1.0, s2x: 1.0, s2y: 1.0, s2z: 1.0, q0w: 1.0, s0x: 1.0, s0y: 1.0, s0z: 1.0}, flags: {f0: 0, f1: 0, f2: 0}, ctx: {miss: -1}}
+  # identity rotation: d = 0 (both keys name bone 1).
+  - {self: {node: 1, target: 1}, values: {v0: 0, v1: 1, v2: 2, v3: 0}, keys: {k0: 4, k1: 1, k2: 2, k3: 3}, parents: {p2: 1}, model: {t1x: 1.0, t1y: 5.0, t1z: 2.0, q1w: 1.0, s1x: 1.0, s1y: 1.0, s1z: 1.0, q0w: 1.0, s0x: 1.0, s0y: 1.0, s0z: 1.0, q2w: 1.0, s2x: 1.0, s2y: 1.0, s2z: 1.0}, flags: {f0: 0, f1: 0, f2: 0}, ctx: {miss: -1}}
+  # identity rotation: |d| just under eps on every axis (target at (1.00005, 5.00005, 2.00005)).
+  - {self: {node: 1, target: 2}, values: {v0: 0, v1: 1, v2: 2, v3: 0}, keys: {k0: 4, k1: 1, k2: 2, k3: 3}, parents: {p2: 1}, model: {t1x: 1.0, t1y: 5.0, t1z: 2.0, q1w: 1.0, s1x: 1.0, s1y: 1.0, s1z: 1.0, t2x: 1.00005, t2y: 5.00005, t2z: 2.00005, q2w: 1.0, s2x: 1.0, s2y: 1.0, s2z: 1.0, q0w: 1.0, s0x: 1.0, s0y: 1.0, s0z: 1.0}, flags: {f0: 0, f1: 0, f2: 0}, ctx: {miss: -1}}
+generate: {seed: 6784, count: 420, edges: false}
