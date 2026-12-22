@@ -8,9 +8,14 @@
 //! A route node here carries the fields the builders set: position, clearance and key. The game's node
 //! is 0x58 bytes (README §9.3); its follower fields belong to the follower.
 
+use std::collections::BTreeMap;
+
 use mercs2_core::broadcast::{BroadcastQueue, Posted};
 use mercs2_core::glam::Vec3;
 use mercs2_core::random::Lcg;
+use mercs2_core::{WorldBox, WorldBoxQuery};
+
+use crate::search::WayWorld;
 
 /// A point closer than this (squared) to the route's last node is not appended (`FUN_0057C850`,
 /// `DAT_00B9B688` = 0.3).
@@ -80,6 +85,8 @@ pub struct Route {
     pool: Vec<RouteNode>,
     first: Option<usize>,
     last: Option<usize>,
+    /// The nodes' word at `+0x50` that the splice [`Route::prepend`] sets bits in, by node; a node with no entry holds 0.
+    stamps: BTreeMap<usize, u32>,
 }
 
 impl Route {
@@ -89,7 +96,67 @@ impl Route {
 
     /// A route over given nodes (a capture's), with its first and last.
     pub fn from_pool(pool: Vec<RouteNode>, first: Option<usize>, last: Option<usize>) -> Self {
-        Route { pool, first, last }
+        Route { pool, first, last, stamps: BTreeMap::new() }
+    }
+
+    /// Node `i`'s word at `+0x50` (0 until a bit is set in it).
+    pub fn stamp(&self, i: usize) -> u32 {
+        self.stamps.get(&i).copied().unwrap_or(0)
+    }
+
+    /// Set node `i`'s word at `+0x50`.
+    pub fn set_stamp(&mut self, i: usize, word: u32) {
+        if word == 0 {
+            self.stamps.remove(&i);
+        } else {
+            self.stamps.insert(i, word);
+        }
+    }
+
+    /// Bring the route `front` in front of this one: `0x57A710` (the SecuROM slot body `0x035C0000`, called by `0x5588F0` at
+    /// `0x558942` with agent `+0x2C4`: `self` is the route record the pair's first word names, `front` the one at `+0x2C8`).
+    /// The body runs the link `0x57DEF0`, sets `front`'s first to 0, releases the record (`0x57C750`, `0x84ACD0`: its nodes
+    /// are not released with it) and clears `+0x2C8`; here `front`'s nodes move into this route's pool and `front` is dropped.
+    /// The link: `front`'s last node gets this route's first as its next (`+0x00`), and this route's first gets `front`'s
+    /// last as its previous (`+0x04`), with bit 1 in its `+0x2C` word when `front` has a last node; `front`'s last takes bit 4. This
+    /// route's first becomes `front`'s first, with no previous node. When this route had no last node, its last becomes
+    /// `front`'s last, with no next node, and that node takes bit 4 again. Every node it writes gets `stamp << 16` set in its
+    /// `+0x50` word, `stamp` being the global at `0x1175E28`.
+    pub fn prepend(&mut self, front: Route, stamp: u32) {
+        let base = self.pool.len();
+        let shift = |i: Option<usize>| i.map(|i| i + base);
+        self.pool.extend(front.pool.iter().map(|n| RouteNode { next: shift(n.next), prev: shift(n.prev), ..*n }));
+        for (i, word) in front.stamps {
+            self.stamps.insert(i + base, word);
+        }
+        let (front_first, front_last) = (shift(front.first), shift(front.last));
+        let bits = stamp << 16;
+        let old_first = self.first;
+        if let Some(a) = old_first {
+            self.pool[a].prev = front_last;
+            if front_last.is_some() {
+                self.pool[a].dirty |= 1;
+            }
+            self.set_stamp(a, self.stamp(a) | bits);
+        }
+        if let Some(b) = front_last {
+            self.pool[b].dirty |= 4;
+            self.pool[b].next = old_first;
+            self.set_stamp(b, self.stamp(b) | bits);
+        }
+        self.first = front_first;
+        if let Some(b) = front_first {
+            self.set_stamp(b, self.stamp(b) | bits);
+            self.pool[b].prev = None;
+        }
+        if self.last.is_none() {
+            self.last = front_last;
+            if let Some(b) = front_last {
+                self.pool[b].dirty |= 4;
+                self.set_stamp(b, self.stamp(b) | bits);
+                self.pool[b].next = None;
+            }
+        }
     }
 
     /// The route a search found (`0x5588F0` -> `0x57DE90`): its nodes linked in order, every one to be worked out anew.
@@ -100,7 +167,7 @@ impl Route {
             // a node is made with bit 1 (x360 `0x822E4AA0`), and gets bit 2 as it is linked (`0x558978`)
             n.dirty |= DIRTY_TANGENT & 6;
         }
-        Route { first: last.map(|_| 0), last, pool }
+        Route { first: last.map(|_| 0), last, pool, stamps: BTreeMap::new() }
     }
 
     pub fn first(&self) -> Option<usize> {
@@ -1116,6 +1183,143 @@ pub fn append_path(route: &mut Route, points: &[[f32; 3]], at: &EntityTransform,
         i += dir;
     }
     Ok(())
+}
+
+/// The layer mask of the box `0x57B180` queries (`mov [esp+0x10], 0x6008651E` at `0x57B2EA`).
+pub const CLEAR_BOX_MASK: u32 = 0x6008_651E;
+/// The box `0x57B180` asks the world about is this wide (`DAT_00B9852C`) and this high (`DAT_00B9C650`); its length is the
+/// distance between the two points.
+pub const CLEAR_BOX_WIDTH: f32 = 0.8;
+pub const CLEAR_BOX_HEIGHT: f32 = 1.5;
+/// The box's centre is this far above the middle of the segment (`DAT_00B9B890`, 1.05, along the frame's own y).
+pub const CLEAR_BOX_LIFT: f32 = 1.05;
+/// `DAT_00DFDB5C`: the second axis `0x825540` turns about when the direction is straight up or down.
+const AIM_UP_VERTICAL: f32 = -1.0;
+/// `DAT_00BAAFA4`: how far along the way `0x57A4E0` takes its first probe point past the look-ahead point.
+pub const REPAIR_PROBE: f32 = 8.0;
+/// `DAT_00BEAA84`: how much farther past the blocked stretch `0x57A4E0` puts the repair's goal.
+pub const REPAIR_EXTRA: f32 = 1.6;
+
+/// `0x825540` (eax = `to`, arguments the output and `from`; `ret 8`): the frame at `from` that looks along `to − from`, as
+/// the D3D row-major 4×4 the exe writes. The direction is the difference over its length (the root `0x401740` at 53 bits,
+/// stored as a float; zero when the root is exactly 0); with its squared length under 1e-4 the frame is the identity, else
+/// row 0 is the normalised (`0x401630`) `(u·z − y·0, x·0 − z·v, y·v − u·x)` for `(u, v)` = `(1, 0)`, or `(0, −1)` when
+/// `x² + z²` is under 1e-4, row 2 the direction and row 1 row 2 × row 0. Row 3 is `from`, the fourth column `(0, 0, 0, 1)`.
+fn aim_matrix(to: [f32; 3], from: [f32; 3]) -> [f32; 16] {
+    let (dz, dy, dx) = (to[2] - from[2], to[1] - from[1], to[0] - from[0]);
+    let len = f64::from(dz * dz + dy * dy + dx * dx).sqrt();
+    let [x, y, z] = if len == 0.0 {
+        [0.0; 3]
+    } else {
+        let k = 1.0 / (len as f32);
+        [k * dx, dy * k, dz * k]
+    };
+    let mut m = [0.0f32; 16];
+    m[12..15].copy_from_slice(&from);
+    m[15] = 1.0;
+    if TARGET_DOT_EPSILON > y * y + x * x + z * z {
+        m[0] = 1.0;
+        m[5] = 1.0;
+        m[10] = 1.0;
+        return m;
+    }
+    let (u, v) = if TARGET_DOT_EPSILON > x * x + z * z { (0.0, AIM_UP_VERTICAL) } else { (1.0, 0.0) };
+    let r = mercs2_core::d3dx::normalize([u * z - y * 0.0, x * 0.0 - z * v, y * v - u * x]);
+    m[0..3].copy_from_slice(&r);
+    m[4] = r[2] * y - r[1] * z;
+    m[5] = z * r[0] - r[2] * x;
+    m[6] = r[1] * x - y * r[0];
+    m[8..11].copy_from_slice(&[x, y, z]);
+    m
+}
+
+/// `0x824F50` (eax = a place's record with its orientation at `+0x10`, esi = out, argument `v`; `ret 4`): `v` turned by the
+/// inverse of that orientation: `D3DXQuaternionNormalize` of `(−0 − x, −0 − y, −0 − z, w)`, `D3DXMatrixRotationQuaternion`,
+/// `D3DXVec3TransformNormal`.
+fn rotate_inverse(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    use mercs2_core::d3dx::{matrix_rotation_quaternion, neg_zero_minus, quaternion_normalize, vec3_transform_normal};
+    let conjugate = [neg_zero_minus(q[0]), neg_zero_minus(q[1]), neg_zero_minus(q[2]), q[3]];
+    let r = matrix_rotation_quaternion(quaternion_normalize(conjugate));
+    let m = [r[0][0], r[0][1], r[0][2], 0.0, r[1][0], r[1][1], r[1][2], 0.0, r[2][0], r[2][1], r[2][2], 0.0, 0.0, 0.0, 0.0, 1.0];
+    vec3_transform_normal(v, &m)
+}
+
+/// `0x57B180` (eax = `a`, ecx = `b`; the float comes back in xmm0): how far the objects between the two points reach
+/// along the way from `b` to `a`, 0 when nothing is in the way or the points are less than 1e-4 apart. The box
+/// [`CLEAR_BOX_WIDTH`] × [`CLEAR_BOX_HEIGHT`] × the distance, in the frame [`aim_matrix`] makes at `b` looking at `a`,
+/// raised [`CLEAR_BOX_LIFT`] and half its length along that frame, goes to the world's box query with the mask
+/// [`CLEAR_BOX_MASK`]. Each owner it lists with a guid above 0 and a place and box (`0x665AF0`, `0x433EB0`: [`WayWorld::object`])
+/// gives the corner of its box farthest along the way: the box's half sizes take the signs of the way's direction in the
+/// object's own axes (`0x824F50`), and the corner's projection on the way, from `b`, is its reach; the answer is the largest
+/// reach, or 0 when it is not above 0. The owner list's nodes go back to the free list at `0x1175024`: that is the
+/// allocator's bookkeeping, which the port has no counterpart for. The lazy initialisation `0x407AC0` of the query's
+/// pool (flag `0x1175028`) runs on the first call and has no counterpart either. Runs on the main thread (x87 at 53 bits).
+pub fn blocked_depth(a: Vec3, b: Vec3, boxes: &mut dyn WorldBoxQuery, world: &mut dyn WayWorld) -> Result<f32, String> {
+    let (dz, dy, dx) = (a.z - b.z, a.y - b.y, a.x - b.x);
+    let distance = f64::from(dz * dz + dy * dy + dx * dx).sqrt();
+    if f64::from(TARGET_DOT_EPSILON) > distance {
+        return Ok(0.0);
+    }
+    let distance = distance as f32;
+    let mut m = aim_matrix(a.to_array(), b.to_array());
+    let lift = mercs2_core::d3dx::vec3_transform_normal([0.0, CLEAR_BOX_LIFT, distance * 0.5], &m);
+    m[12] += lift[0];
+    m[13] += lift[1];
+    m[14] += lift[2];
+    let found = boxes.box_penetrations(&WorldBox {
+        size: Vec3::new(CLEAR_BOX_WIDTH, CLEAR_BOX_HEIGHT, distance),
+        matrix: [[m[0], m[1], m[2], m[3]], [m[4], m[5], m[6], m[7]], [m[8], m[9], m[10], m[11]], [m[12], m[13], m[14], m[15]]],
+        layer_mask: CLEAR_BOX_MASK,
+    })?;
+    let way = [m[8], m[9], m[10]];
+    let from = (b.y * way[1] + b.z * way[2]) + b.x * way[0];
+    let mut best = f32::from_bits(0xFF7F_FFFF);
+    for owner in &found.owners {
+        if (owner.guid as i32) <= 0 {
+            continue;
+        }
+        let Some(object) = world.object(owner.guid) else { continue };
+        let l = rotate_inverse(object.quat.to_array(), way);
+        let (lo, hi) = (object.min, object.max);
+        let half = [(hi.x - lo.x) * 0.5, (hi.y - lo.y) * 0.5, (hi.z - lo.z) * 0.5];
+        let centre = [(hi.x + lo.x) * 0.5, (hi.y + lo.y) * 0.5, (hi.z + lo.z) * 0.5];
+        let signed = |l: f32, h: f32| if 0.0 > l { mercs2_core::d3dx::neg_zero_minus(h) } else { h };
+        let (hx, hy, hz) = (signed(l[0], half[0]), signed(l[1], half[1]), signed(l[2], half[2]));
+        let at = (object.pos.y * way[1] + object.pos.z * way[2]) + object.pos.x * way[0];
+        let corner = ((centre[2] + hz) * l[2] + (centre[1] + hy) * l[1]) + (hx + centre[0]) * l[0];
+        let reach = (at - from) + corner;
+        if reach > best {
+            best = reach;
+        }
+    }
+    Ok(if best > 0.0 { best } else { 0.0 })
+}
+
+impl Follower {
+    /// `0x57A4E0` (edi = the follower block at agent `+0x2C4`; arguments the point and the cursor it gives, `ret 8`): where
+    /// a repair of the way is to lead to. `None` when he has no look-ahead node (`+0x2D4`), the outputs untouched. Else
+    /// the look-ahead cursor is moved [`REPAIR_PROBE`] along the route (`0x5799C0`, no step limit, from his last target
+    /// and look-ahead tangent) and [`blocked_depth`] asks how far the objects reach between that point and his target
+    /// (`+0x2DC`). With nothing in the way (a depth not above 0, or no number) the answer is the look-ahead cursor and his
+    /// target; else the look-ahead cursor again, moved the depth plus [`REPAIR_EXTRA`] along the route, and the point
+    /// there. His own fields are not written; the route's nodes are brought up to date as the move needs them.
+    pub fn repair_goal(&self, route: &mut Route, boxes: &mut dyn WorldBoxQuery, world: &mut dyn WayWorld) -> Result<Option<(Cursor, Vec3)>, String> {
+        if self.ahead.node.is_none() {
+            return Ok(None);
+        }
+        let old = (self.target, self.ahead_tangent);
+        let mut probe = self.ahead;
+        let (reach, _, _) = route.advance(&mut probe, REPAIR_PROBE, 0.0, self.tension, self.offset, old);
+        let depth = blocked_depth(reach, self.target, boxes, world)?;
+        let (cursor, point) = if depth > 0.0 {
+            let mut c = self.ahead;
+            let (p, _, _) = route.advance(&mut c, depth + REPAIR_EXTRA, 0.0, self.tension, self.offset, old);
+            (c, p)
+        } else {
+            (self.ahead, self.target)
+        };
+        Ok(cursor.node.map(|_| (cursor, point)))
+    }
 }
 
 #[cfg(test)]
