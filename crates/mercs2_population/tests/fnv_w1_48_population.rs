@@ -378,3 +378,26 @@ fn fn_00502650_lane_select() {
         }
     }
 }
+
+/// `FUN_004DF3B0`: `placer::lane_bounds` on every row of `004df3b0.vec`. Inputs: mask, lo (outs, no input), the lanes block
+/// (ecx, 64 bytes), hi (edi, out). Outputs: the block (unchanged), AL (1), the mask bytes, lo (4 f32), hi (4 f32). The exe
+/// writes all four lanes' mask, lo and hi on every path, so no out keeps the harness fill.
+#[test]
+fn fn_004df3b0_lane_bounds() {
+    let v = load(include_str!("fn_vectors/004df3b0.vec"), "0x004df3b0");
+    let (rows, other) = returned(&v);
+    assert_eq!(other, 0, "every row of the exe run returned");
+    assert!(!rows.is_empty());
+    for c in rows {
+        let (mask, lo, hi) = mercs2_population::placer::lane_bounds(&lanes_of(&c.inputs[2]));
+        assert_eq!(c.outputs[0], c.inputs[2], "case {}: the lanes block is not written", c.index);
+        // AL: the function returns 1 with every pointer non-null
+        assert_eq!(c.output_u32(1) & 0xFF, 1, "case {}: al", c.index);
+        let want_mask: Vec<u8> = mask.to_vec();
+        assert_eq!(c.outputs[2], want_mask, "case {}: the mask bytes", c.index);
+        for k in 0..4 {
+            assert!(support::same_f32_bits(word(&c.outputs[3], 4 * k), lo[k].to_bits()), "case {}: lo[{k}]", c.index);
+            assert!(support::same_f32_bits(word(&c.outputs[4], 4 * k), hi[k].to_bits()), "case {}: hi[{k}]", c.index);
+        }
+    }
+}
