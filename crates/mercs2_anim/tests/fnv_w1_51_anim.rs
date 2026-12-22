@@ -76,7 +76,7 @@ use mercs2_anim::graph::{
     draw_playback_rate, event_window, Blend, BoneTable, ClipEvent, ClipEventQueue, GlobalSrt, Sampler, SamplerClip, Track,
     ADVANCE_EVENTS, ADVANCE_LOOP, WEIGHT_EPSILON,
 };
-use mercs2_anim::pose::{quat_angle, quat_normalize, quat_perpendicular, quat_set_mul};
+use mercs2_anim::pose::{quat_angle, quat_normalize, quat_perpendicular, quat_set_mul, qs_transform_position};
 use mercs2_formats::fn_vectors::End;
 use support::{all_returned, f32_at, load, same_f32, snan_row, word};
 
@@ -92,6 +92,7 @@ const FN_88D960: &str = include_str!("fn_vectors/0088d960.vec");
 const FN_67AF20: &str = include_str!("fn_vectors/0067af20.vec");
 const FN_745680: &str = include_str!("fn_vectors/00745680.vec");
 const FN_423F80: &str = include_str!("fn_vectors/00423f80.vec");
+const FN_88EC30: &str = include_str!("fn_vectors/0088ec30.vec");
 const FN_745600: &str = include_str!("fn_vectors/00745600.vec");
 const FN_743950: &str = include_str!("fn_vectors/00743950.vec");
 
@@ -550,6 +551,33 @@ fn fn_745680_advance() {
         }
     }
     assert!(returned >= 1 && faulted >= 1, "the cases reach both outcomes: returned {returned}, faulted {faulted}");
+}
+
+/// `0x88EC30` (`qs_transform_position`, thiscall: the output through ecx, the transform and the vector on the stack): the
+/// translation plus the rotation of the scaled vector, lane by lane, against the port's `qs_transform_position(t, v)`. No
+/// calls, so every row returns; the pose's translation, rotation and scale lanes are read at `+0x00`, `+0x10` and `+0x20`.
+#[test]
+fn fn_88ec30_qs_transform_position() {
+    let v = load(FN_88EC30, "0x0088ec30");
+    all_returned(&v.cases);
+    let lanes = |b: &[u8], off: usize| [0usize, 4, 8, 12].map(|k| word(b, off + k));
+    for case in &v.cases {
+        let what = format!("case {}", case.index);
+        let t_in = &case.inputs[1];
+        let v_in = &case.inputs[2];
+        let (tr, rot, sc, vec) = (lanes(t_in, 0), lanes(t_in, 16), lanes(t_in, 32), lanes(v_in, 0));
+        let bits: Vec<u32> = tr.iter().chain(rot.iter()).chain(sc.iter()).chain(vec.iter()).copied().collect();
+        let snan = snan_row(&bits);
+        let pose = mercs2_anim::graph::BonePose {
+            translation: tr.map(f32::from_bits),
+            rotation: rot.map(f32::from_bits),
+            scale: sc.map(f32::from_bits),
+        };
+        let r = qs_transform_position(&pose, vec.map(f32::from_bits));
+        for (i, lane) in r.iter().enumerate() {
+            same_f32(&format!("{what}: lane {i}"), word(&case.outputs[0], 4 * i), lane.to_bits(), snan);
+        }
+    }
 }
 
 /// `0x423F80` (`quat_set_mul`, thiscall with the output through ecx and two quaternion pointers on the stack): the product
