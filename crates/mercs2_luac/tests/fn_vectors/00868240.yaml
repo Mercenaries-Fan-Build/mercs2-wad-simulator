@@ -1,0 +1,43 @@
+# FUN_00868240 (pc-v10, 0x868240..0x86828B): `growCI` (ldo.c:157, static). Convention (PROVEN, disassembly): EAX = L (`mov esi,eax`), no
+# stack arguments, result in EAX (the new `L->ci`), `ret` pops 0.
+# Body: eax = L->size_ci (+0x30); if size_ci > 20000 (`cmp eax,0x4E20; jle`) luaD_throw(L, 5) (0x868010, stubbed, recorded; the real one
+# does not return). Then EDI = 2 * size_ci and luaD_reallocCI (0x8681C0, run as the exe's code: ESI = L, EDI = newsize; it calls the
+# allocator 0x86D390 (luaM_realloc_(L, block, osize, nsize, file, line), cdecl, stubbed, answers a fixed address), stores base_ci (+0x28),
+# size_ci (+0x30), ci (+0x14) and end_ci (+0x24)). Then if the new L->size_ci > 20000 luaG_runerror(L, 0xBE99C8 "stack overflow")
+# (0x85EF30, stubbed, recorded). Then L->ci += 0x18 and returns it.
+# No pointer is read through: base_ci / ci are plain numbers. Cases: size_ci on the chain the vendored C walks (8 * 2^k: 8, 64, 4096, 8192,
+# 16384 -> 32768 overflows, 32768 throws) and off it (10000 -> 20000 not above, 10001 -> 20002 overflow, 20000, 20001 throws, 0x7fffffff).
+function: 0x00868240
+name: fn_00868240
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: throw, convention: cdecl, args: [{name: L}, {name: code}], returns: 0, at: 0x00868010}
+  - name: alloc
+    convention: cdecl
+    args: [{name: L}, {name: block}, {name: osize}, {name: nsize}, {name: file}, {name: line}]
+    returns: 0x0E300000
+    at: 0x0086d390
+  - {name: runerror, convention: cdecl, args: [{name: L}, {name: fmt, bytes: 16}], returns: 0, at: 0x0085ef30}
+args:
+  - name: L
+    kind: inout
+    size: 0x80
+    reg: eax
+    fields:
+      - {name: ci, offset: 0x14, kind: int, default: "0x0E1000A8", edges: none}
+      - {name: base_ci, offset: 0x28, kind: int, default: "0x0E100000", edges: none}
+      - {name: size_ci, offset: 0x30, kind: int, default: 8, edges: none}
+capture: [eax, "out:L", calls]
+cases:
+  - {L: {size_ci: 8, ci: "0x0E1000A8"}}
+  - {L: {size_ci: 64, ci: "0x0E1005E8"}}
+  - {L: {size_ci: 4096, ci: "0x0E117FE8"}}
+  - {L: {size_ci: 8192, ci: "0x0E12FFE8"}}
+  - {L: {size_ci: 16384, ci: "0x0E15FFE8"}}
+  - {L: {size_ci: 32768, ci: "0x0E1BFFE8"}}
+  - {L: {size_ci: 10000, ci: "0x0E1000A8"}}
+  - {L: {size_ci: 10001, ci: "0x0E1000A8"}}
+  - {L: {size_ci: 20000, ci: "0x0E1000A8"}}
+  - {L: {size_ci: 20001, ci: "0x0E1000A8"}}
+  - {L: {size_ci: 0x7fffffff, ci: "0x0E1000A8"}}
