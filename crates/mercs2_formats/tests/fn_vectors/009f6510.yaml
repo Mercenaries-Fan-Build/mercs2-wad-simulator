@@ -1,0 +1,31 @@
+# Written by hand. FUN_009f6510 (cdecl, ret plain): s0 = mask (low byte), s1 = n, s2 = value kind, s3 = the address of the cursor cell.
+# Mask 0: nothing (0x9F6516). Else the cursor is rounded up to the kind's alignment (dwords at 0xB6B550: 4 1 2 1 2 4) and stored
+# (0x9F6539). With a mask bit in 4..7 (TEST DL,0xF0): n < 0 (signed, JL at 0x9F6543) leaves; else n+1 times FUN_009f64f0(kind, cursor)
+# then cursor += size (dwords at 0xB6B568: 4 5 6 3 2 16). Without: one FUN_009f64f0 and one step.
+# The kind is 0..5: the alignment and size tables hold other data past 6 entries. The cursor cell holds the address 2 bytes into
+# `data` (16-aligned at its start, checked by the test); data is 0x400 random bytes: n <= 30 keeps every write inside
+# (the alignment moves the cursor by at most 3, 31 values of at most 16 bytes).
+function: 0x009f6510
+name: fn_009f6510
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: mask, kind: int, min: 0, max: 255, default: 0, edges: bounded}
+  - {name: n, kind: int, min: -1, max: 30, default: 0, edges: bounded}
+  - {name: kind, kind: int, min: 0, max: 5, default: 0, edges: bounded}
+  - {name: cur, kind: inout, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: data, at: 2}]}
+  - {name: data, kind: heap, size: 0x400}
+capture: ["out:cur", "out:data"]
+cases:
+  - {mask: 0}
+  - {mask: 0x01, n: 0, kind: 0}
+  - {mask: 0x01, n: 0, kind: 1}
+  - {mask: 0x01, n: 0, kind: 2}
+  - {mask: 0x01, n: 0, kind: 3}
+  - {mask: 0x01, n: 0, kind: 4}
+  - {mask: 0x01, n: 0, kind: 5}
+  - {mask: 0x10, n: 0, kind: 5}
+  - {mask: 0x10, n: 3, kind: 2}
+  - {mask: 0x10, n: 30, kind: 5}
+  - {mask: 0xf0, n: -1, kind: 0}
+generate: {seed: 25, count: 120, edges: true}
