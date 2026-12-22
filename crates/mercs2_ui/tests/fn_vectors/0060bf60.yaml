@@ -1,0 +1,68 @@
+# fn_0060bf60: the PDA map's UpdatePdaBlip core, 0x60BF60 (FUN_0060bf60, 140 bytes, `ret 0x18`).
+# Read this session (ghidra_disassemble pc-v10 0x60BF60..0x60BFE9, decompile FUN_0060bf60; its one caller is 0x5BC8D0):
+#   esi = the texture (ASCII). Stack: [esp+4] store, [esp+8] name, [esp+0xC] x, [esp+0x10] z, [esp+0x14] rotation (floats, each
+#   through fld / fstp on the way to the callees), [esp+0x18] sticky.
+#   _stricmp("marker_mc" @0xBBBDDC, esi) == 0 -> al = 0 (0x60BF7E). Else 0x60BEB0(store, name, x, z, rotation): al != 0 -> al = 1.
+#   Else _stricmp again (the same answer) and 0x60B840(store, name, esi, x, z, rotation, sticky), al = 0.
+# The CRT's _stricmp runs from msvcr80.dll in the dump; 0x60B840 as in 0060b840.yaml (the intern table's slot body, the probe's
+# count word 0x24608B0, a bump block at 0x0C000000). Cases and the branch each reaches: marker_mc in two spellings (al = 0, nothing
+# changes), a match in the first / second / third record (al = 1, the record moved), no match with the table present (a new record
+# at store[count], al = 0), no match with a null table (nothing added), an empty and a hoverable texture, a name present in the
+# store with a marker texture (the marker check wins), count 0, NaN / infinite floats.
+# The exe's count up to 3 only: the loop reads records the spec gives; the full store is 0060b840's.
+function: 0x0060bf60
+name: fn_0060bf60
+convention: stdcall
+pops: 24
+fpu_cw: 0x027F
+poke: [{address: 0x024608B0, bytes: "00020000"}]
+slots: auto
+imports: auto
+libraries: [msvcr80.dll, ntdll.dll]
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+args:
+  - {name: texture, kind: in, size: 16, reg: esi}
+  - {name: store, kind: inout, size: 0x808, fields: [
+      {name: count, offset: 0x800, kind: int, min: 0, max: 3},
+      {name: r0, offset: 0, kind: ptr, to: rec0},
+      {name: r1, offset: 4, kind: ptr, to: rec1},
+      {name: r2, offset: 8, kind: ptr, to: rec2},
+      {name: table, offset: 0x804, kind: ptr, to: table}]}
+  - {name: name, kind: in, size: 16}
+  - {name: x, kind: f32}
+  - {name: z, kind: f32}
+  - {name: rotation, kind: f32}
+  - {name: sticky, kind: int, min: 0, max: 1}
+  - {name: rec0, kind: inout, size: 0x28, fields: [{name: n, offset: 8, kind: ptr, to: n0}, {name: px, offset: 0x10, kind: f32}, {name: pz, offset: 0x14, kind: f32}, {name: pr, offset: 0x20, kind: f32}]}
+  - {name: rec1, kind: inout, size: 0x28, fields: [{name: n, offset: 8, kind: ptr, to: n1}, {name: px, offset: 0x10, kind: f32}, {name: pz, offset: 0x14, kind: f32}, {name: pr, offset: 0x20, kind: f32}]}
+  - {name: rec2, kind: inout, size: 0x28, fields: [{name: n, offset: 8, kind: ptr, to: n2}, {name: px, offset: 0x10, kind: f32}, {name: pz, offset: 0x14, kind: f32}, {name: pr, offset: 0x20, kind: f32}]}
+  - {name: n0, kind: in, size: 16}
+  - {name: n1, kind: in, size: 16}
+  - {name: n2, kind: in, size: 16}
+  - {name: table, kind: inout, size: 0x200C}
+capture: ["eax", "out:store", "out:rec0", "out:rec1", "out:rec2", "out:table", "mem:0x0C000000:40"]
+cases:
+  # marker_mc: al = 0 and nothing changes, even for a name the store holds
+  - {texture: "6d61726b65725f6d6300000000000000", name: "61000000000000000000000000000000", store: {count: 1}, x: 1.0, z: 2.0, rotation: 3.0, sticky: 1, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, n0: "61000000000000000000000000000000", n1: "62000000000000000000000000000000", n2: "63000000000000000000000000000000"}
+  - {texture: "4d61726b65725f4d4300000000000000", name: "7a000000000000000000000000000000", store: {count: 0}, x: 1.0, z: 2.0, rotation: 3.0, sticky: 1, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, n0: "61000000000000000000000000000000", n1: "62000000000000000000000000000000", n2: "63000000000000000000000000000000"}
+  # a match in the first / second / third record (the texture is not looked at once the name is found)
+  - {texture: "69636f6e5f79656c6c6f775f6d630000", name: "61000000000000000000000000000000", store: {count: 3}, x: 1.0, z: 2.0, rotation: 3.0, sticky: 1, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, rec1: {px: 20.0, pz: 21.0, pr: 22.0}, rec2: {px: 30.0, pz: 31.0, pr: 32.0}, n0: "61000000000000000000000000000000", n1: "62000000000000000000000000000000", n2: "63000000000000000000000000000000"}
+  - {texture: "69636f6e5f79656c6c6f775f6d630000", name: "62000000000000000000000000000000", store: {count: 3}, x: 1.0, z: 2.0, rotation: 3.0, sticky: 0, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, rec1: {px: 20.0, pz: 21.0, pr: 22.0}, rec2: {px: 30.0, pz: 31.0, pr: 32.0}, n0: "61000000000000000000000000000000", n1: "62000000000000000000000000000000", n2: "63000000000000000000000000000000"}
+  - {texture: "00000000000000000000000000000000", name: "63000000000000000000000000000000", store: {count: 3}, x: 1.0, z: 2.0, rotation: 3.0, sticky: 0, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, rec1: {px: 20.0, pz: 21.0, pr: 22.0}, rec2: {px: 30.0, pz: 31.0, pr: 32.0}, n0: "61000000000000000000000000000000", n1: "62000000000000000000000000000000", n2: "63000000000000000000000000000000"}
+  # no match: a new record (hoverable texture, an unhoverable one, an empty one), at count 0, 1, 3
+  - {texture: "69636f6e5f79656c6c6f775f6d630000", name: "7a000000000000000000000000000000", store: {count: 0}, x: 1.5, z: -2.5, rotation: 0.25, sticky: 1, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, n0: "61000000000000000000000000000000", n1: "62000000000000000000000000000000", n2: "63000000000000000000000000000000"}
+  - {texture: "706c61796572315f6d63000000000000", name: "7a000000000000000000000000000000", store: {count: 1}, x: 1.5, z: -2.5, rotation: 0.25, sticky: 0, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, n0: "61000000000000000000000000000000", n1: "62000000000000000000000000000000", n2: "63000000000000000000000000000000"}
+  - {texture: "00000000000000000000000000000000", name: "7a000000000000000000000000000000", store: {count: 3}, x: 1.5, z: -2.5, rotation: 0.25, sticky: 1, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, rec1: {px: 20.0, pz: 21.0, pr: 22.0}, rec2: {px: 30.0, pz: 31.0, pr: 32.0}, n0: "61000000000000000000000000000000", n1: "62000000000000000000000000000000", n2: "63000000000000000000000000000000"}
+  # no match with no intern table: 0x60B840 returns at once
+  - {texture: "69636f6e5f79656c6c6f775f6d630000", name: "7a000000000000000000000000000000", store: {count: 1, table: 0}, x: 1.5, z: -2.5, rotation: 0.25, sticky: 1, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, n0: "61000000000000000000000000000000", n1: "62000000000000000000000000000000", n2: "63000000000000000000000000000000"}
+  # a match with no table still moves the record
+  - {texture: "69636f6e5f79656c6c6f775f6d630000", name: "61000000000000000000000000000000", store: {count: 1, table: 0}, x: 1.5, z: -2.5, rotation: 0.25, sticky: 1, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, n0: "61000000000000000000000000000000", n1: "62000000000000000000000000000000", n2: "63000000000000000000000000000000"}
+  # floats on the move path and on the add path: infinities, quiet and signalling NaN, minus zero, denormal
+  - {texture: "69636f6e5f79656c6c6f775f6d630000", name: "61000000000000000000000000000000", store: {count: 1}, x: "inf", z: "-inf", rotation: "nan", sticky: 1, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, n0: "61000000000000000000000000000000", n1: "62000000000000000000000000000000", n2: "63000000000000000000000000000000"}
+  - {texture: "69636f6e5f79656c6c6f775f6d630000", name: "7a000000000000000000000000000000", store: {count: 1}, x: "inf", z: "-inf", rotation: "nan", sticky: 1, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, n0: "61000000000000000000000000000000", n1: "62000000000000000000000000000000", n2: "63000000000000000000000000000000"}
+  - {texture: "69636f6e5f79656c6c6f775f6d630000", name: "61000000000000000000000000000000", store: {count: 1}, x: "0x7F800001", z: "0xFFC00001", rotation: "0x00000001", sticky: 0, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, n0: "61000000000000000000000000000000", n1: "62000000000000000000000000000000", n2: "63000000000000000000000000000000"}
+  - {texture: "69636f6e5f79656c6c6f775f6d630000", name: "7a000000000000000000000000000000", store: {count: 1}, x: "0x7F800001", z: "0xFFC00001", rotation: "0x00000001", sticky: 0, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, n0: "61000000000000000000000000000000", n1: "62000000000000000000000000000000", n2: "63000000000000000000000000000000"}
+  - {texture: "69636f6e5f79656c6c6f775f6d630000", name: "7a000000000000000000000000000000", store: {count: 1}, x: "-0", z: 3.4028235e38, rotation: -3.4028235e38, sticky: 1, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, n0: "61000000000000000000000000000000", n1: "62000000000000000000000000000000", n2: "63000000000000000000000000000000"}
