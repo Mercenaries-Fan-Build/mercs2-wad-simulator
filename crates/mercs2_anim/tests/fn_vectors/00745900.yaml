@@ -1,0 +1,39 @@
+# 0x745900: Sampler::build_track_map. `this` is in edi (no stack argument, `ret`; the `ecx`/`ebx`/`esi` pushes are restored).
+# Reads: [edi+0x28] (the clip), [clip+0x18] (the clip's track-hash table), [clip+0x1C] (the animation object, its track count at
+#   +0x10), [edi+0x3C] (the skeleton object: its hash array at +0x10 and the skeleton at +4), [skeleton+0x10] (the bone count).
+# Writes: [edi+0x2C] = a new block from 0x84AC20 (`bones*2` bytes), then one u16 per bone: the index of the bone's hash in the
+#   clip's table (first match), or 0xFFFF. Every case has [edi+0x2C] zero on entry, so the free at 0x84ACD0 is not reached.
+# The track count is read from the animation object (+0x1C, +0x10); the cases keep it equal to the table's used length.
+# The bone count is 8 in every case, so the map block (the first allocation) sits at the same address in every case.
+function: 0x00745900
+name: fn_00745900_track_map
+convention: cdecl
+fpu_cw: 0x027F
+allocator:
+  kind: bump
+  entries:
+    # 0x84AC20: size is the first stack argument; returns the block in eax; the caller pops (ADD ESP,8 at 0x74593F).
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+args:
+  - {name: s, kind: inout, size: 0x40, reg: edi, fields: [{name: clip, offset: 40, kind: ptr, to: clip}, {name: map, offset: 44, kind: int, default: 0}, {name: skelobj, offset: 60, kind: ptr, to: skelobj}]}
+  - {name: clip, kind: heap, size: 0x20, fields: [{name: tbl, offset: 24, kind: ptr, to: tbl}, {name: anim, offset: 28, kind: ptr, to: anim}]}
+  - {name: anim, kind: heap, size: 0x20, fields: [{name: ntracks, offset: 16, kind: int, default: 0}]}
+  - {name: tbl, kind: heap, size: 0x40, fields: [{name: t0, offset: 0, kind: int, default: 0}, {name: t1, offset: 4, kind: int, default: 0}, {name: t2, offset: 8, kind: int, default: 0}, {name: t3, offset: 12, kind: int, default: 0}, {name: t4, offset: 16, kind: int, default: 0}, {name: t5, offset: 20, kind: int, default: 0}, {name: t6, offset: 24, kind: int, default: 0}, {name: t7, offset: 28, kind: int, default: 0}, {name: t8, offset: 32, kind: int, default: 0}, {name: t9, offset: 36, kind: int, default: 0}, {name: t10, offset: 40, kind: int, default: 0}, {name: t11, offset: 44, kind: int, default: 0}, {name: t12, offset: 48, kind: int, default: 0}, {name: t13, offset: 52, kind: int, default: 0}, {name: t14, offset: 56, kind: int, default: 0}, {name: t15, offset: 60, kind: int, default: 0}]}
+  - {name: skelobj, kind: heap, size: 0x20, fields: [{name: skel, offset: 4, kind: ptr, to: skel}, {name: hashes, offset: 16, kind: ptr, to: bh}]}
+  - {name: skel, kind: heap, size: 0x20, fields: [{name: bones, offset: 16, kind: int, default: 8}]}
+  - {name: bh, kind: heap, size: 0x40, fields: [{name: h0, offset: 0, kind: int, default: 0}, {name: h1, offset: 4, kind: int, default: 0}, {name: h2, offset: 8, kind: int, default: 0}, {name: h3, offset: 12, kind: int, default: 0}, {name: h4, offset: 16, kind: int, default: 0}, {name: h5, offset: 20, kind: int, default: 0}, {name: h6, offset: 24, kind: int, default: 0}, {name: h7, offset: 28, kind: int, default: 0}]}
+# The map block: the first bump allocation, 0x0C000000 in every case (the vectors' header says `block 0x0C000000+16`).
+capture: ["out:s", "mem:0x0C000000:16"]
+cases:
+  # no tracks: every bone is 0xFFFF
+  - {anim: {ntracks: 0}, bh: {h0: 1, h1: 2, h2: 3, h3: 4, h4: 5, h5: 6, h6: 7, h7: 8}}
+  # three tracks; a repeated bone hash, one absent
+  - {anim: {ntracks: 3}, tbl: {t0: 0x10, t1: 0x20, t2: 0x30}, bh: {h0: 0x30, h1: 0x10, h2: 0x99, h3: 0x20, h4: 0x30, h5: 0, h6: 0x20, h7: 0x10}}
+  # a repeated table value: the first match wins
+  - {anim: {ntracks: 4}, tbl: {t0: 0x10, t1: 0x20, t2: 0x10, t3: 0x40}, bh: {h0: 0x10, h1: 0x40, h2: 0x20, h3: 0x77, h4: 0x40, h5: 0x10, h6: 0x20, h7: 0x10}}
+  # the full table of 16 tracks
+  - {anim: {ntracks: 16}, tbl: {t0: 0x100, t1: 0x101, t2: 0x102, t3: 0x103, t4: 0x104, t5: 0x105, t6: 0x106, t7: 0x107, t8: 0x108, t9: 0x109, t10: 0x10A, t11: 0x10B, t12: 0x10C, t13: 0x10D, t14: 0x10E, t15: 0x10F}, bh: {h0: 0x10F, h1: 0x100, h2: 0x1FF, h3: 0x108, h4: 0x105, h5: 0x10A, h6: 0x101, h7: 0x10E}}
+  # the all-ones hash in the table and in the bones: track 0
+  - {anim: {ntracks: 1}, tbl: {t0: -1}, bh: {h0: -1, h1: 0, h2: -1, h3: 1, h4: -1, h5: 0, h6: 0, h7: -1}}
+  # one hash in every bone, two tracks
+  - {anim: {ntracks: 2}, tbl: {t0: 0x55, t1: 0x66}, bh: {h0: 0x55, h1: 0x55, h2: 0x55, h3: 0x55, h4: 0x55, h5: 0x55, h6: 0x55, h7: 0x55}}
