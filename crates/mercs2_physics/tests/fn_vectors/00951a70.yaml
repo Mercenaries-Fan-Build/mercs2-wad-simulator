@@ -1,0 +1,74 @@
+name: "apart, the manifold distance of two contacts, 0x951A70 (FUN_00951a70): normal turn times T squared, the velocity difference's square over ten, and the distance difference squared"
+function: 0x00951a70
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x951A70..0x951B90, dump chris-jacobs-mid-mission):
+#   ecx = this (CharacterController), [this+0x60] = T (f32). [ebp+8] = s0 (contact a), [ebp+0xC] = s1 (contact b). Both
+#   contacts: position xyz at +0,+4,+8; normal xyz at +0x10,+0x14,+0x18; normal w (distance) at +0x1C; collidable pointer at +0x28.
+#   Collidable (0x240 block): owner offset int8 at +0x10 (the body is collidable + offset; 0 here, the owner is the collidable
+#   itself); type byte at +0x18 (the broadphase handle's type byte: handle = collidable+0x14, type at handle+4). Type 1 = an
+#   entity: its velocity is the point velocity 0x412710 (the body's centre +0x130, linear +0x1A0, angular +0x1B0, at the
+#   contact's position). Any other type: zero velocity (the exe's fldz).
+# The formula, in the x87 order of the exe (fpu_cw 0x027F: 53-bit, so the port's f64 model is exact):
+#   d = (s1.n_y*s0.n_y + s1.n_x*s0.n_x) + s1.n_z*s0.n_z, stored as f32; W = 1 - d (f32);
+#   term1 = T*T*W (f32); e = s0.w - s1.w (f32); e2 = e*e (f32);
+#   dv = v0 - v1 (per xyz, each f32), S = (dvx*dvx + dvy*dvy) + dvz*dvz (f32);
+#   result = (S*0.1 + term1*10) + e2, stored as f32 and returned in st0.
+# The constants: 0xB57F98 = qword 0x3FB99999A0000000 (the double at 0xB57F98, read from the dump), 0xBEABD0 = 10.0.
+# Frame: all reads of a stack slot are after its write (checked on the disassembly); no uninitialised read.
+# eax, edx, xmm0 are not the function's outputs (the returned value is st0 only).
+args:
+  - {name: self, kind: this, size: 0x70, fields: [
+      {name: sens, offset: 0x60, kind: f32, min: -2, max: 2}]}
+  - {name: s0, kind: in, size: 0x30, fields: [
+      {name: p0x, offset: 0x00, kind: f32, min: -10, max: 10},
+      {name: p0y, offset: 0x04, kind: f32, min: -10, max: 10},
+      {name: p0z, offset: 0x08, kind: f32, min: -10, max: 10},
+      {name: n0x, offset: 0x10, kind: f32, min: -1, max: 1},
+      {name: n0y, offset: 0x14, kind: f32, min: -1, max: 1},
+      {name: n0z, offset: 0x18, kind: f32, min: -1, max: 1},
+      {name: n0w, offset: 0x1C, kind: f32, min: -2, max: 2},
+      {name: c0, offset: 0x28, kind: ptr, to: col0}]}
+  - {name: s1, kind: in, size: 0x30, fields: [
+      {name: p1x, offset: 0x00, kind: f32, min: -10, max: 10},
+      {name: p1y, offset: 0x04, kind: f32, min: -10, max: 10},
+      {name: p1z, offset: 0x08, kind: f32, min: -10, max: 10},
+      {name: n1x, offset: 0x10, kind: f32, min: -1, max: 1},
+      {name: n1y, offset: 0x14, kind: f32, min: -1, max: 1},
+      {name: n1z, offset: 0x18, kind: f32, min: -1, max: 1},
+      {name: n1w, offset: 0x1C, kind: f32, min: -2, max: 2},
+      {name: c1, offset: 0x28, kind: ptr, to: col1}]}
+  - {name: col0, kind: heap, size: 0x240, fields: [
+      {name: owner, offset: 0x10, kind: u8, min: 0, max: 0},
+      {name: type0, offset: 0x18, kind: u8, min: 0, max: 3},
+      {name: c0x, offset: 0x130, kind: f32, min: -10, max: 10},
+      {name: c0y, offset: 0x134, kind: f32, min: -10, max: 10},
+      {name: c0z, offset: 0x138, kind: f32, min: -10, max: 10},
+      {name: l0x, offset: 0x1A0, kind: f32, min: -5, max: 5},
+      {name: l0y, offset: 0x1A4, kind: f32, min: -5, max: 5},
+      {name: l0z, offset: 0x1A8, kind: f32, min: -5, max: 5},
+      {name: l0w, offset: 0x1AC, kind: f32, min: -5, max: 5},
+      {name: a0x, offset: 0x1B0, kind: f32, min: -2, max: 2},
+      {name: a0y, offset: 0x1B4, kind: f32, min: -2, max: 2},
+      {name: a0z, offset: 0x1B8, kind: f32, min: -2, max: 2}]}
+  - {name: col1, kind: heap, size: 0x240, fields: [
+      {name: owner, offset: 0x10, kind: u8, min: 0, max: 0},
+      {name: type1, offset: 0x18, kind: u8, min: 0, max: 3},
+      {name: c1x, offset: 0x130, kind: f32, min: -10, max: 10},
+      {name: c1y, offset: 0x134, kind: f32, min: -10, max: 10},
+      {name: c1z, offset: 0x138, kind: f32, min: -10, max: 10},
+      {name: l1x, offset: 0x1A0, kind: f32, min: -5, max: 5},
+      {name: l1y, offset: 0x1A4, kind: f32, min: -5, max: 5},
+      {name: l1z, offset: 0x1A8, kind: f32, min: -5, max: 5},
+      {name: l1w, offset: 0x1AC, kind: f32, min: -5, max: 5},
+      {name: a1x, offset: 0x1B0, kind: f32, min: -2, max: 2},
+      {name: a1y, offset: 0x1B4, kind: f32, min: -2, max: 2},
+      {name: a1z, offset: 0x1B8, kind: f32, min: -2, max: 2}]}
+capture: [st0]
+cases:
+  - {}
+  - {col0: {type0: 1}}
+  - {col1: {type1: 1}}
+  - {col0: {type0: 1}, col1: {type1: 1}}
+generate: {seed: 1, count: 200, edges: false}
