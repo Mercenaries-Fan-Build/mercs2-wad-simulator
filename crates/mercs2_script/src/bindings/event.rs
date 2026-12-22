@@ -561,7 +561,12 @@ struct HealthCondition {
     subject: u64,
     threshold: f32,
     flags: u8,
+    /// `+0x28`: the node hash of the four-argument form (`0x59FB00`), 0 for the whole object.
+    node: u32,
 }
+
+/// `pandemic_hash_m2("*")`, the node `0x5F12D0` (`0x5F1304`) and the parse `0x5F1530` (`0x5F1618`) compare with: every part.
+const NODE_ANY: u32 = 0x27DE_7135;
 
 impl HealthCondition {
     /// `comparator(a = health, b = threshold)` by the flags: `=` `0x5EDD70` (`ucomiss`, unordered is false), `<=`
@@ -617,8 +622,8 @@ enum HealthParse {
     /// A read the exe's reader rejects: `Event.Create` returns nil (`0x5F1599`, no message), or a guid with no health
     /// record ("Invalid object", printed by [`parse_health`]).
     Rejected,
-    /// Registered and never answered; the reason is logged once at `Event.Create`. The four-argument form reads one
-    /// node's health (`0x59FB00`, then `0x5F12D0` with `+0x28` set), and the sentinels walk the roster; neither is ported.
+    /// Registered and never answered; the reason is logged once at `Event.Create`. The sentinels walk the roster
+    /// (`0x5F172A`); that is not ported.
     Unanswered(&'static str),
     Answered(HealthCondition),
 }
@@ -633,8 +638,13 @@ fn parse_health(params: &Table, host: &SharedHost) -> LuaResult<HealthParse> {
         return Ok(HealthParse::Rejected);
     }
     let four = params.len() >= 4;
-    if four && params.get::<f32>(2).is_err() {
-        return Ok(HealthParse::Rejected);
+    // `0x59FB00`: the node name argument hashed (`0x824270`); no readable name or a hash of 0 is the exe's `< 1`.
+    let mut node = 0;
+    if four {
+        match params.get::<String>(2) {
+            Ok(name) if mercs2_formats::hash::pandemic_hash_m2(&name) != 0 => node = mercs2_formats::hash::pandemic_hash_m2(&name),
+            _ => return Ok(HealthParse::Rejected),
+        }
     }
     let (op_index, threshold_index) = if four { (3, 4) } else { (2, 3) };
     let Ok(op) = params.get::<String>(op_index) else { return Ok(HealthParse::Rejected) };
@@ -644,13 +654,16 @@ fn parse_health(params: &Table, host: &SharedHost) -> LuaResult<HealthParse> {
         eprintln!("[ObjectHealth] Invalid object: guid {subject:#x} has no health record (0xBBAFAC): Event.Create returns nil");
         return Ok(HealthParse::Rejected);
     }
-    if four {
-        return Ok(HealthParse::Unanswered("the four-argument form (one node's health) is not ported"));
-    }
     if sentinel {
         return Ok(HealthParse::Unanswered("a roster sentinel subject (every character) is not ported"));
     }
-    Ok(HealthParse::Answered(HealthCondition { subject, threshold, flags: health_op_flags(&op) }))
+    // `0x5F1530` (`0x5F1618`-`0x5F1650`): a node other than `*` needs the object's NodeHealth rows (`0x649440`), else
+    // "Nodehealth not found" (`0xBBAFBC`) and the parse is false.
+    if node != 0 && node != NODE_ANY && host.borrow().object_part_healths(subject).is_none() {
+        eprintln!("[ObjectHealth] Nodehealth not found: guid {subject:#x} has no node health rows (0xBBAFBC): Event.Create returns nil");
+        return Ok(HealthParse::Rejected);
+    }
+    Ok(HealthParse::Answered(HealthCondition { subject, threshold, flags: health_op_flags(&op), node }))
 }
 
 /// An `Event.ObjectIsReady` registration, read by the parse `0x5F2670`: the guid (`+0x20`), the model detail `n`
@@ -1444,10 +1457,25 @@ fn test_cat7(mgr: &Mgr, host: &SharedHost, h: i64) -> LuaResult<Option<Due>> {
         // The exe's read `0x5F12D0` fails for a guid without a record: the test is false (`0x5F16D0`).
         let observed = {
             let h = host.borrow();
-            if !h.object_has_health_record(c.subject) {
-                return Ok(None);
+            // `0x5F12D0` with a node: an object with a RuntimeNodeHealth row answers from it (`0x5F1315`-`0x5F1380`): the
+            // node's entry (`0x435140`; none: false) or, for `*`, the first entry the comparator passes (none: false).
+            // An object without a row falls through to its whole-object health (`0x5F13A0`).
+            match (c.node != 0).then(|| h.object_part_healths(c.subject)).flatten() {
+                Some(parts) if c.node == NODE_ANY => match parts.iter().find(|(_, cur)| c.holds(*cur)) {
+                    Some((_, cur)) => *cur,
+                    None => return Ok(None),
+                },
+                Some(parts) => match parts.iter().find(|(node, _)| *node == c.node) {
+                    Some((_, cur)) => *cur,
+                    None => return Ok(None),
+                },
+                None => {
+                    if !h.object_has_health_record(c.subject) {
+                        return Ok(None);
+                    }
+                    h.object_health(c.subject)
+                }
             }
-            h.object_health(c.subject)
         };
         if !c.holds(observed) {
             return Ok(None);
@@ -2284,7 +2312,7 @@ mod health_op_tests {
     /// Each comparator is the exe's (`0x5EDD70`..`0x5EDCF0`); `=` is false for NaN (`ucomiss`).
     #[test]
     fn each_comparator_is_the_flags_comparator() {
-        let c = |flags| HealthCondition { subject: 1, threshold: 50.0, flags };
+        let c = |flags| HealthCondition { subject: 1, threshold: 50.0, flags, node: 0 };
         assert!(c(1).holds(50.0) && !c(1).holds(49.0) && !c(1).holds(f32::NAN));
         assert!(c(3).holds(50.0) && c(3).holds(49.0) && !c(3).holds(51.0));
         assert!(c(4).holds(51.0) && !c(4).holds(50.0));
