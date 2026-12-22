@@ -632,6 +632,7 @@ fn sort_cands(c: &mut [Cand]) {
 /// otherwise (`x` zero, above zero or NaN, `0x937E32`) a `y` above 0 answers `y` and any other `y` (zero, below
 /// zero, NaN) answers 4.0 − `y` (`[0xB57FD0]`, `0x937E41`). The answer is stored as an f32 (`0x937E29`,
 /// `0x937E47`).
+#[doc(hidden)]
 pub fn pseudo_angle(x: f32, y: f32) -> f32 {
     let mut f = Fpu::new();
     f.fldz();
@@ -2533,6 +2534,7 @@ const PLANE_MIN_LEN2: u64 = 0x3F1A_36E2_E000_0000;
 ///
 /// `planes` is the hkArray's items; the array's growth (`0x88CEA0`, new capacity the larger of twice the
 /// capacity and the new size, `0x93976D`–`0x939777`) is the Vec's own.
+#[doc(hidden)]
 pub fn planar_face_plane(v: &[f32; 3], p: &[f32; 4], q: &[f32; 4], r: &[f32; 4], planes: &mut Vec<[f32; 4]>) -> Result<(), String> {
     let mut f = Fpu::new();
     // 0x939793: d = p − q
@@ -2688,6 +2690,7 @@ pub fn planar_face_plane(v: &[f32; 3], p: &[f32; 4], q: &[f32; 4], r: &[f32; 4],
 /// twins leave two different vertices, and the second check (`0x93862D`–`0x938707`) passes for (e3, e5, e6)
 /// and for (e3, e5, e4). `edges` holds each edge's (vertex, twin) (u16 at `+0` and `+2` of the 8-byte
 /// records); an edge is named by its index (the exe's pointer equality is index equality).
+#[doc(hidden)]
 pub fn edge_pairs(edges: &[(u16, u16)], e: [usize; 4]) -> Result<bool, String> {
     let at = |i: usize| edges.get(i).copied().ok_or_else(|| path(0x93_8520));
     let v = |i: usize| at(i).map(|r| r.0);
@@ -2722,6 +2725,7 @@ pub fn edge_pairs(edges: &[(u16, u16)], e: [usize; 4]) -> Result<bool, String> {
 /// - (a₀, b₀, a₁, b₁) or (a₀, b₀, a₁, b₂): p, q, r = vertex of a₀, a₁, a₂ (`0x93C6FA`);
 /// - (a₀, b₀, a₂, b₁) or (a₀, b₀, a₂, b₂): p, q, r = a₀, a₂, a₁ (`0x93C7AE`);
 /// - (a₁, b₀, a₂, b₁), (a₁, b₀, a₂, b₂) or (a₁, b₁, a₂, b₂): p, q, r = a₁, a₂, a₀ (`0x93C89B`).
+#[doc(hidden)]
 pub fn planar_side_planes(
     b_plane: &[f32; 4],
     a: [usize; 3],
@@ -2752,6 +2756,7 @@ pub fn planar_side_planes(
 /// The plane `0x93C0B0` writes to its `&out` when the planar flag is set (`0x93C917`–`0x93CA9B`): the normal
 /// (v₀ − v₂) × (v₀ − v₁)'s lanes `(d₂ᵧ…)` as the code orders them, scaled by 1/√|n|² (0 for a zero length, `0x93CA32`),
 /// w = −(n·v₀); `v0`, `v1`, `v2` are the first three vertices of the geometry.
+#[doc(hidden)]
 pub fn planar_normal(v0: &[f32; 4], v1: &[f32; 4], v2: &[f32; 4]) -> Result<[f32; 4], String> {
     let mut f = Fpu::new();
     let mut out = [0f32; 4];
