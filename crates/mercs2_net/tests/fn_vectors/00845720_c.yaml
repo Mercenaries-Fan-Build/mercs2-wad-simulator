@@ -1,0 +1,23 @@
+name: "0x845720 (stack: object): the wait-queue text; slot 0x0C answers 0x7FFFFFFF, slot 0x08 answers 0x80000000"
+function: 0x00845720
+convention: stdcall
+fpu_cw: 0x027F
+# Entry: [esp+4] = object S (0x017D0000, vtable 0x017D0100). Calls S slot 0xC then slot 8, then sprintf(local, "You are number %i in a wait queue of %i\n",
+#   slot8, slotC) (0x9EE344, stubbed: the text goes to a stack buffer nothing reads). Straight-line. Variants _a, _b, _c give the slots other answers.
+stubs:
+  - {name: sC, convention: thiscall, args: [{name: this}], returns: 0x7FFFFFFF}
+  - {name: s8, convention: thiscall, args: [{name: this}], returns: 0x80000000}
+  - {name: fmt, convention: cdecl, args: [{name: buf}, {name: f, bytes: 44}, {name: a}, {name: b}], returns: 0, at: 0x009EE344}
+args:
+  - {name: obj, kind: int, min: 0x017D0000, max: 0x017D0000, edges: bounded, default: 0x017D0000}
+  - {name: obj_s, kind: global, address: 0x017D0000, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D0100, max: 0x017D0100, edges: bounded, default: 0x017D0100}]}
+  - name: vt_s
+    kind: global
+    address: 0x017D0100
+    size: 0x20
+    fields:
+      - {name: v08, offset: 8, kind: stub, to: s8}
+      - {name: v0c, offset: 0xC, kind: stub, to: sC}
+capture: [calls]
+cases:
+  - {}
