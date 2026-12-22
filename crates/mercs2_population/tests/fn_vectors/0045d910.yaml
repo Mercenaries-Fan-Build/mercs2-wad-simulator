@@ -1,0 +1,23 @@
+# Signed by the porter (lane w1_47_population). Exe bytes, 0x0045D910 (cdecl, ret pops 0):
+#   eax = [0xDFCBAC]; u = eax*0x0019660D + 0x3C6EF35F; ecx = u; x = u*0x0019660D + 0x3C6EF35F;
+#   [0xDFCBAC] = x; eax = (x & 0xFFFF0000) | (u >> 16); edx = 0; eax /= [esp+4] (unsigned DIV);
+#   eax = edx (the remainder).
+# The divisor 0 faults in the exe (#DE): it is no row here (the port's caller never draws modulo 0).
+# The function is straight-line: one path, every instruction reached by every case.
+function: 0x0045d910
+name: fn_0045d910
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: s0, kind: int, min: 1, max: 100000, default: 1}
+  - {name: g_00dfcbac, kind: global, address: 0x00dfcbac, size: 4}
+capture: [eax, "mem:0x00dfcbac:4"]
+cases:
+  - {s0: 1, g_00dfcbac: "00000000"}
+  - {s0: 2, g_00dfcbac: "ffffffff"}
+  - {s0: 3, g_00dfcbac: "00000080"}
+  - {s0: 65535, g_00dfcbac: "ffff0000"}
+  - {s0: 65536, g_00dfcbac: "0000ffff"}
+  - {s0: 100000, g_00dfcbac: "ffff7f7f"}
+  - {s0: 1, g_00dfcbac: "e67e6ed3"}
+generate: {seed: 1, count: 60, edges: false}
