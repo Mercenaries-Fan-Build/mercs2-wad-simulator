@@ -1,0 +1,19 @@
+name: the damage-queue copy of a 64-byte damage message, 0x4070C0 (FUN_004070C0; DamageMessage::to_slot / from_slot)
+function: 0x004070c0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: ecx = the source message (64 bytes), eax = the destination slot (64 bytes, read for its bits 6..31 of +0x3C and its
+#   +0x16/+0x17, which it keeps). No stack arguments; ret 0 (0x40716A `ret`, after `pop esi` at 0x407169; pops nothing beyond the return address).
+# Writes, by the exe's instructions (PROVEN from the disassembly):
+#   +0x00, +0x04, +0x0C, +0x10, +0x18..+0x1C, +0x20 dwords copied; +0x08 (float), +0x24, +0x28, +0x2C, +0x30, +0x34, +0x38
+#     floats copied through x87 (FLD/FSTP m32: the emulator keeps a signalling NaN's bits, see the lane brief).
+#   +0x14 word copied (DX), +0x16/+0x17 NOT written.
+#   +0x3C: bits 0..5 copied from the source (each by a sign-extend-and-mask select: 0x407121..0x407166), bits 6..31 NOT written.
+# No globals, no calls, no branches. Cases: the edge bytes (all 0x00, all 0xFF per buffer and per field) and 300 seeded random
+#   sources and destinations (generate: seed 7). Every bit of +0x3C is a random draw in some case.
+args:
+  - {name: src, kind: in, size: 64, reg: ecx}
+  - {name: dst, kind: inout, size: 64, reg: eax}
+capture: ["out:dst"]
+generate: {seed: 7, count: 300, edges: true}
