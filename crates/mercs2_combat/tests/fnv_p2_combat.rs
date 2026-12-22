@@ -73,3 +73,37 @@ fn fn_00466010_crt_pow_matches_the_exe_bit_for_bit() {
         assert!(same_f32(exe, port, snan), "case {}: x {:?} y {:?}: exe {:08x} port {:08x}", c.index, x, y, exe, port.to_bits());
     }
 }
+
+/// `FUN_004FD6E0` (thiscall: `ecx` = the SceneObject row's 0x20-byte buffer, `eax` = the 0x20-byte frame; `ret` pops 0).
+/// The spec is `tests/fn_vectors/004fd6e0.yaml`. The exe writes the position (three floats through x87, `+0x00`–`+0x0C`)
+/// and the rotation (four i16 of x × 32000, `+0x0C`–`+0x14`); the port's item is `round_spawn::scene_row_frame`, which the
+/// two callers in `round_spawn.rs` now use (cut out of their inline pair, no change of behaviour). The bytes from `+0x14`
+/// on are not written by the exe: they must hold the bytes the row had before the call (the case's input).
+#[test]
+fn fn_004fd6e0_scene_row_frame_matches_the_exe_bit_for_bit() {
+    use mercs2_combat::round_spawn::scene_row_frame;
+    let v = load(include_str!("fn_vectors/004fd6e0.vec"), "0x004fd6e0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (166, 0));
+    for c in ok {
+        let src = &c.inputs[1];
+        assert_eq!(src.len(), 0x20, "case {}: the frame is 0x20 bytes", c.index);
+        let f = |at: usize| f32::from_le_bytes([src[at], src[at + 1], src[at + 2], src[at + 3]]);
+        let pos = [f(0), f(4), f(8)];
+        let quat = [f(0x10), f(0x14), f(0x18), f(0x1C)];
+        let input_bits: Vec<u32> = pos.iter().chain(quat.iter()).map(|x| x.to_bits()).collect();
+        let snan = is_signalling_nan_row(&input_bits);
+        let (row_pos, row_quat) = scene_row_frame(pos, quat);
+        let exe = &c.outputs[0];
+        assert_eq!(exe.len(), 0x20, "case {}: the row is 0x20 bytes", c.index);
+        for (i, p) in row_pos.iter().enumerate() {
+            let e = u32::from_le_bytes([exe[4 * i], exe[4 * i + 1], exe[4 * i + 2], exe[4 * i + 3]]);
+            assert!(same_f32(e, *p, snan), "case {}: position {i}: exe {e:08x} port {:08x}", c.index, p.to_bits());
+        }
+        let port_quat: Vec<u8> = row_quat.iter().flat_map(|q| q.to_le_bytes()).collect();
+        assert_eq!(&exe[0x0C..0x14], port_quat.as_slice(), "case {}: rotation i16s, pos {:?} quat {:?}", c.index, pos, quat);
+        let dst_in = &c.inputs[0];
+        assert_eq!(dst_in.len(), 0x20, "case {}: the row is 0x20 bytes", c.index);
+        assert_eq!(&exe[0x14..], &dst_in[0x14..], "case {}: the exe writes only +0x00..+0x14", c.index);
+    }
+}
