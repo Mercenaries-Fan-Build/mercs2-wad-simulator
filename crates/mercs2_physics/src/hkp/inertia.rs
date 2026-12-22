@@ -1158,7 +1158,7 @@ mod fn_vectors {
 
     /// The little-endian words of a byte buffer.
     fn words(b: &[u8]) -> Vec<u32> {
-        b.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect()
+        b.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect()
     }
 
     /// A signalling single: exponent all ones, fraction not zero, top fraction bit clear.
@@ -1329,7 +1329,9 @@ mod fn_vectors {
             let n = c.input_u32(1) as usize;
             let used = &c.inputs[0][..16 * n];
             let points: Vec<[f32; 4]> = used
-                .chunks_exact(16)
+                .as_chunks::<16>()
+                .0
+                .iter()
                 .map(|p| [f32_at(p, 0), f32_at(p, 4), f32_at(p, 8), f32_at(p, 12)])
                 .collect();
             let (center, extent) = aabb(&points);
@@ -1359,7 +1361,9 @@ mod fn_vectors {
             let n = i32::from_le_bytes([this[0x4C], this[0x4D], this[0x4E], this[0x4F]]);
             let blocks_read = (n.max(0) as usize).div_ceil(4);
             let blocks: Vec<[[f32; 4]; 3]> = rot
-                .chunks_exact(0x30)
+                .as_chunks::<0x30>()
+                .0
+                .iter()
                 .map(|b| [0, 1, 2].map(|r| [0, 1, 2, 3].map(|k| f32_at(b, 16 * r + 4 * k))))
                 .collect();
             let shape = crate::hkp::shape::ConvexVerticesShape {
