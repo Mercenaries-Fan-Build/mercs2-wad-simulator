@@ -550,6 +550,17 @@ impl Objectives {
         self.active.retain(|node| node.flags & flags::REMOVE == 0);
     }
 
+    /// `0x006209F0` (the stack argument the Minimap; the Minimap destructor `0x0061F860` calls it): every node of the
+    /// drawn list and then of the pending list, each from its head, leaves the name table (`0x006218D0`, its name
+    /// in `ECX`), has its animations destroyed in list order (vtable slot 0 with 1) and is freed; both heads end 0.
+    pub fn clear(&mut self) {
+        for list in [&mut self.active, &mut self.pending] {
+            for mut node in std::mem::take(list) {
+                node.end_all_anims();
+            }
+        }
+    }
+
     /// The draw's order (`0x0061FD10`): layer 7 down to 1, each in list order.
     pub fn draw_order(&self) -> impl Iterator<Item = &Objective> {
         (1..=7i8).rev().flat_map(move |layer| self.active.iter().filter(move |o| o.layer == layer))
