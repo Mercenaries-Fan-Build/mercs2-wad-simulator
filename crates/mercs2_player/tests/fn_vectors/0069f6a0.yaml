@@ -1,0 +1,12 @@
+# fn-spec: coverage 6/6 instructions (100.0%) by the cases below and the generated ones
+# fn-spec: search: 2 runs, 1 cases
+function: 0x0069f6a0
+name: fn_0069f6a0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x10}
+capture: [eax, xmm0, "out:ecx"]
+cases:
+  - {}
+generate: {seed: 1, count: 60, edges: true}
