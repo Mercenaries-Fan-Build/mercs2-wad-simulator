@@ -229,15 +229,16 @@ fn fn_00648cf0_empty_bucket() {
     }
 }
 
-/// `0x5F8790`, `ObjectFilter::coop_player_guid` (`FUN_005F8790`). The exe tests flag bit value 2 (`TEST [ecx+0x22],2`).
-/// Array path (bit clear): the exe walks the guid array `[ecx]` for `count` (`+0x1E`, `& 0x1F`) entries and returns the first
-/// player sentinel (`0xF0000000` or `0xF0000001`), else 0. The port keeps a set as an include and an exclude list; the
-/// array's entries go into the include list in order, which is one list, so this checks the walk within one set. Inline
-/// path (bit set): the exe returns `[ecx]` when it is a sentinel, else 0; the rows here hold the array pointer at `[ecx]`,
-/// so the port's set holding that one value must give None. The inline path with a sentinel at `[ecx]` is not in these
-/// rows (the harness's first field is a pointer, which cannot hold a raw guid): the function is open for that path.
+/// `0x5F8790`, `ObjectFilter::coop_player_guid` (`FUN_005F8790`), the array walk only. The exe tests flag bit value 2
+/// (`TEST [ecx+0x22],2`). This test covers the bit-clear path: the exe walks the guid array `[ecx]` for `count` (`+0x1E`,
+/// `& 0x1F`) entries and returns the first player sentinel (`0xF0000000` or `0xF0000001`), else 0. The test builds the
+/// port's set from the exe's flag and count, so it checks the walk of one list against the exe's answer; it does not check
+/// the port's layout beyond that. NOT covered: (1) the inline mode, flag bit 2 set, where `[ecx]` itself is the guid: the
+/// rows here only hold the array pointer there, and a sentinel at `[ecx]` cannot be expressed (the harness's first field is
+/// a pointer); (2) the order across the port's include and exclude lists, against the exe's single array, which the port
+/// does not model. The function stays open until both are covered.
 #[test]
-fn fn_005f8790_coop_player_guid_walk() {
+fn fn_005f8790_array_walk_only() {
     use mercs2_core::object_filter::ObjectFilter;
     let v = load(include_str!("fn_vectors/005f8790.vec"), "0x005f8790");
     let (ok, other) = returned(&v);
