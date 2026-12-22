@@ -1,0 +1,20 @@
+# 0x55EB30 (see 0055eb30_c.yaml for the function): a target, and 0x561260 (leave cover) answers 1: the run returns at once,
+# the block and the agent untouched (seek is not reached).
+name: run 0x0055eb30 leave 1
+function: 0x0055eb30
+fpu_cw: 0x027F
+convention: thiscall
+poke:
+  - {address: 0x00561260, bytes: "b001c3"}
+args:
+  - {name: obj, kind: this, size: 0x130, fields: [
+      {name: valid, offset: 0x5c, kind: int}, {name: target, offset: 0x60, kind: ptr, to: tgt},
+      {name: then, offset: 0x78, kind: int, min: 0, max: 15, edges: bounded},
+      {name: posture, offset: 0x90, kind: int, min: 5, max: 5},
+      {name: in_state, offset: 0x94, kind: f32, min: 0, max: 8},
+      {name: away, offset: 0x98, kind: f32, min: 0, max: 10},
+      {name: flags, offset: 0x124, kind: int}]}
+  - {name: agent, kind: inout, size: 0x80, fields: []}
+  - {name: tgt, kind: heap, size: 0x20, fields: [{name: x, offset: 8, kind: f32}, {name: y, offset: 0xc, kind: f32}, {name: z, offset: 0x10, kind: f32}]}
+capture: ["out:obj", "out:agent"]
+generate: {seed: 7, count: 30}
