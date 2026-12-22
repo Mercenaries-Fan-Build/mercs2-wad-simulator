@@ -92,7 +92,7 @@ pub mod flag {
     pub const FIRES: u32 = 1 << 0;
     /// 1 and 3: he aims at his enemy while both are set and he is not on his way (`0x54CE10`, `0x54CE14`).
     pub const AIMS: u32 = (1 << 1) | (1 << 3);
-    /// 2: read at `0x54CE39`; nothing in the port reads it.
+    /// 2: read at `0x54CE39`, by [`Place::looks`]: the look point is the enemy.
     pub const LOOKS: u32 = 1 << 2;
     /// 0 to 3: what every change of state sets (`0x561661`).
     pub const CHANGED: u32 = 0xF;
@@ -1126,6 +1126,8 @@ impl Place {
                     return;
                 }
                 self.flags |= flag::THROW;
+                // `0x5606BF`..`0x5606E8`: the bit is set as the grab is the action, and `0x56AF60` is called (hash `0x4872AC15`)
+                world.unported("his call as the grenade is in his hand", 0x56_06E8);
             }
             (self.throwing, self.held) = (Throwing::Has, 0.0);
         }
@@ -1176,7 +1178,8 @@ impl Place {
                 // called with the hash `0xBF0C1F5D`
                 if self.flags & flag::CALLED == 0 {
                     self.flags |= flag::CALLED;
-                    world.unported("his call at the place he is sent to", 0x55_EF57);
+                    // the same call in the run of the kneel, at `0x55FC1D`
+                    world.unported("his call at the place he is sent to", if self.state == State::Kneel { 0x55_FC1D } else { 0x55_EF57 });
                 }
             }
             return;
@@ -1394,6 +1397,8 @@ mod fn_vectors {
         if let Some(s) = src {
             o.pos = Vec3::new(bits(s, 640), bits(s, 644), bits(s, 648));
             (o.action, o.stance) = (word(s, 0x0C), word(s, 0x10));
+            // `+0x4EC`, what he has to throw: only whether it is set is read by the items tested
+            o.thrown = (word(s, 0x4EC) != 0).then_some(crate::mind::ThrownFacts { weapon: 0, held: false, free: false, in_hand: false });
             if s.len() > 2472 {
                 o.speeds.fight = bits(s, 2472);
             }
@@ -1403,7 +1408,7 @@ mod fn_vectors {
 
     /// Run `act` on every case of the vectors in `text` and compare it with what the exe left in the block.
     fn check(va: &str, text: &str, cases: usize, a4: A4, missing: &[(usize, u32)], lcg: bool, act: impl Fn(&mut Place, &Own, &mut Field)) {
-        check_with(va, text, cases, Opts { a4, missing, lcg, held: &[], post: &|_, _| {}, setup: &|_, _| {} }, act);
+        check_with(va, text, cases, Opts { a4, missing, lcg, held: &[], post: &|_, _| {}, setup: &|_, _| {}, fields: &|_, _| {} }, act);
     }
 
     /// The state of a row of the table by its id (`+0x74`, `+0x78`, `+0x88`, `+0x8C`).
@@ -1422,11 +1427,13 @@ mod fn_vectors {
         post: &'a dyn Fn(&Place, &[u8]),
         /// Sets the port's place from the block before the call, for what [`place_of`] leaves out.
         setup: &'a dyn Fn(&mut Place, &[u8]),
+        /// Compares what the port holds outside the place (the field) with the case's captured outputs.
+        fields: &'a dyn Fn(&mut Field, &[Vec<u8>]),
     }
 
     /// [`check`] with [`Opts`].
     fn check_with(va: &str, text: &str, cases: usize, opts: Opts, act: impl Fn(&mut Place, &Own, &mut Field)) {
-        let Opts { a4, missing, lcg, held, post, setup } = opts;
+        let Opts { a4, missing, lcg, held, post, setup, fields } = opts;
         let rows = rows();
         let v = load(text, &format!("0x{va}"));
         let (ok, other) = returned(&v);
@@ -1449,6 +1456,7 @@ mod fn_vectors {
                 assert_eq!(project(&place, 0xA4, a4), exe(after, 0xA4), "{va} case {}: +0xa4", c.index);
             }
             post(&place, after);
+            fields(&mut f, &c.outputs);
             if lcg {
                 let state = f.lcg.expect("the generator is kept").state;
                 assert_eq!(state, word(&c.outputs[1], 0), "{va} case {}: generator", c.index);
@@ -1494,7 +1502,7 @@ mod fn_vectors {
             "0055de60",
             include_str!("../tests/fn_vectors/0055de60.vec"),
             302,
-            Opts { a4: A4::Nobody, missing: &[(0x60, 0), (0x64, 0), (0xA8, 0)], lcg: false, held: &held, post: &post, setup: &|_, _| {} },
+            Opts { a4: A4::Nobody, missing: &[(0x60, 0), (0x64, 0), (0xA8, 0)], lcg: false, held: &held, post: &post, setup: &|_, _| {}, fields: &|_, _| {} },
             |p, _, _| p.init(),
         );
     }
@@ -1517,28 +1525,38 @@ mod fn_vectors {
             va,
             text,
             cases,
-            Opts { a4: A4::Nobody, missing: &[], lcg: false, held: &[0x7C, 0x80, 0x84, 0x88, 0x8C], post: &post, setup: &setup },
+            Opts { a4: A4::Nobody, missing: &[], lcg: false, held: &[0x7C, 0x80, 0x84, 0x88, 0x8C], post: &post, setup: &setup, fields: &|_, _| {} },
             |p, o, f| act(p, o, f, &mut Vec::new()),
         );
     }
 
+    /// `0x55F3C0` with `0x56AA70` and `0x559C90` stubbed (the first returns, the second answers busy for the action
+    /// `0x3B811F2C`). The vectors do not vary the event of the cover (it is non-zero), the cover (it is valid) or a reload
+    /// action of the weapon, so what the run does for those is not compared.
     #[test]
-    fn fn_0055f3c0_run_step_out() {
+    fn fn_0055f3c0_run_step_out_stubbed_callees() {
         check_run("0055f3c0", include_str!("../tests/fn_vectors/0055f3c0.vec"), 24, |p, o, _, out| p.run_step_out(o, out));
     }
 
+    /// `0x55F5F0` with `0x56AA70` and `0x559C90` stubbed as for `0x55F3C0`. The vectors do not vary the event of the cover
+    /// (non-zero), the cover (valid) or a reload action.
     #[test]
-    fn fn_0055f5f0_run_step_in() {
+    fn fn_0055f5f0_run_step_in_stubbed_callees() {
         check_run("0055f5f0", include_str!("../tests/fn_vectors/0055f5f0.vec"), 24, |p, o, _, out| p.run_step_in(o, out));
     }
 
+    /// `0x55F730` with `0x56AA70` and `0x559C90` stubbed as for `0x55F3C0`. The vectors do not vary the event of the cover
+    /// (non-zero), the cover (valid) or a reload action.
     #[test]
-    fn fn_0055f730_run_dive() {
+    fn fn_0055f730_run_dive_stubbed_callees() {
         check_run("0055f730", include_str!("../tests/fn_vectors/0055f730.vec"), 24, |p, o, _, out| p.run_dive(o, out));
     }
 
+    /// `0x55FAD0` with `0x56AA70`, `0x559C90` and `0x561260` stubbed: the last answers 0 in one set of vectors and 1 in the
+    /// other (`_b`), which the port takes as `left`. The vectors do not vary the event of the cover (non-zero), the cover
+    /// (valid) or a reload action.
     #[test]
-    fn fn_0055fad0_run_lost() {
+    fn fn_0055fad0_run_lost_stubbed_callees() {
         check_run("0055fad0", include_str!("../tests/fn_vectors/0055fad0.vec"), 12, |p, _, _, _| p.run_lost(false));
         check_run("0055fad0", include_str!("../tests/fn_vectors/0055fad0_b.vec"), 12, |p, _, _, _| p.run_lost(true));
     }
@@ -1573,10 +1591,17 @@ mod fn_vectors {
             for (off, port) in [(0x94, p.in_state), (0x9C, p.held), (0xA0, p.blind)] {
                 assert_eq!(port.to_bits(), word(after, off), "+{off:#x}");
             }
+            // `+0xA4` is one word the step, the climb and the throw share: the three fields of the port are all set or all
+            // clear as the word is
+            let set = word(after, 0xA4) != 0;
+            assert_eq!((p.side != Side::Open, p.up != Up::Down, p.throwing != Throwing::Begins), (set, set, set), "+0xa4 in the three fields");
         };
         let setup = |p: &mut Place, b: &[u8]| {
             if word(b, 0x70) != 0 {
                 p.state = state_of(word(b, 0x74));
+            }
+            if word(b, 0xA4) != 0 {
+                (p.side, p.up, p.throwing) = (Side::Left, Up::Waits, Throwing::Grabs);
             }
             p.then = state_of(word(b, 0x78));
             p.in_state = bits(b, 0x94);
@@ -1588,7 +1613,7 @@ mod fn_vectors {
             "00561490",
             include_str!("../tests/fn_vectors/00561490.vec"),
             435,
-            Opts { a4: A4::Side, missing: &[(0x60, 0), (0x64, 0), (0xA8, 0)], lcg: true, held: &held, post: &post, setup: &setup },
+            Opts { a4: A4::Side, missing: &[(0x60, 0), (0x64, 0), (0xA8, 0)], lcg: true, held: &held, post: &post, setup: &setup, fields: &|_, _| {} },
             |p, o, f| {
                 p.tick(0.25);
                 if p.state != State::None {
@@ -1667,9 +1692,35 @@ mod fn_vectors {
         check("0055f070", include_str!("../tests/fn_vectors/0055f070.vec"), 375, A4::Nobody, &[], false, |p, o, f| p.enter_goto(o, f));
     }
 
+    /// The wait of everybody before the next throw (`0x1175E0C`) the exe left, against the port's `throw_wait`.
+    fn same_wait(f: &mut Field, outputs: &[Vec<u8>]) {
+        assert_eq!(f.throw_wait().to_bits(), word(&outputs[2], 0), "the wait before the next throw");
+    }
+
+    /// `+0x4EC` is 0 in these vectors, so `0x51DFA0` does not run.
     #[test]
     fn fn_00560400_enter_throw() {
-        check("00560400", include_str!("../tests/fn_vectors/00560400.vec"), 376, A4::Throwing, &[], true, |p, o, f| p.enter_throw(o, f));
+        check_with(
+            "00560400",
+            include_str!("../tests/fn_vectors/00560400.vec"),
+            376,
+            Opts { a4: A4::Throwing, missing: &[], lcg: true, held: &[], post: &|_, _| {}, setup: &|_, _| {}, fields: &same_wait },
+            |p, o, f| p.enter_throw(o, f),
+        );
+    }
+
+    /// `+0x4EC` is 1 in these vectors: `0x51DFA0` runs in the exe, and the port logs it as unported (`0x5604B9`) and
+    /// does what the caller does with nothing from it. The rows of the block, the wait and the generator agree, which
+    /// shows `0x51DFA0` writes none of them; what it writes elsewhere (the thrown weapon's record) is not compared.
+    #[test]
+    fn fn_00560400_enter_throw_with_a_grenade() {
+        check_with(
+            "00560400",
+            include_str!("../tests/fn_vectors/00560400_b.vec"),
+            377,
+            Opts { a4: A4::Throwing, missing: &[], lcg: true, held: &[], post: &|_, _| {}, setup: &|_, _| {}, fields: &same_wait },
+            |p, o, f| p.enter_throw(o, f),
+        );
     }
 
     #[test]
