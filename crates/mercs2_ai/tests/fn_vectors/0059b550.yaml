@@ -1,0 +1,61 @@
+# 0x59B550: `Reactor::pend`. Puts the guid (the one stack argument, `[esp+4]`) in the first zero slot of the 32-word pending list at
+# [0x01175E80], and does nothing when none is free. Pops nothing (`ret`).
+# Captures the list (128 bytes). The list starts full (every word 1); a case clears the slots it names.
+# Branches: a free slot at 0, in the middle, at 31 (the last), none free (the default), a guid of 0.
+function: 0x0059B550
+name: fn_0059b550
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: guid, kind: int, edges: bounded, min: 0, max: 9, default: 7}
+  - name: pend
+    kind: global
+    address: 0x01175E80
+    size: 128
+    fill: 0x01
+    fields:
+      - {name: s0, offset: 0, kind: int, min: 1, max: 1}
+      - {name: s1, offset: 4, kind: int, min: 1, max: 1}
+      - {name: s2, offset: 8, kind: int, min: 1, max: 1}
+      - {name: s3, offset: 12, kind: int, min: 1, max: 1}
+      - {name: s4, offset: 16, kind: int, min: 1, max: 1}
+      - {name: s5, offset: 20, kind: int, min: 1, max: 1}
+      - {name: s6, offset: 24, kind: int, min: 1, max: 1}
+      - {name: s7, offset: 28, kind: int, min: 1, max: 1}
+      - {name: s8, offset: 32, kind: int, min: 1, max: 1}
+      - {name: s9, offset: 36, kind: int, min: 1, max: 1}
+      - {name: s10, offset: 40, kind: int, min: 1, max: 1}
+      - {name: s11, offset: 44, kind: int, min: 1, max: 1}
+      - {name: s12, offset: 48, kind: int, min: 1, max: 1}
+      - {name: s13, offset: 52, kind: int, min: 1, max: 1}
+      - {name: s14, offset: 56, kind: int, min: 1, max: 1}
+      - {name: s15, offset: 60, kind: int, min: 1, max: 1}
+      - {name: s16, offset: 64, kind: int, min: 1, max: 1}
+      - {name: s17, offset: 68, kind: int, min: 1, max: 1}
+      - {name: s18, offset: 72, kind: int, min: 1, max: 1}
+      - {name: s19, offset: 76, kind: int, min: 1, max: 1}
+      - {name: s20, offset: 80, kind: int, min: 1, max: 1}
+      - {name: s21, offset: 84, kind: int, min: 1, max: 1}
+      - {name: s22, offset: 88, kind: int, min: 1, max: 1}
+      - {name: s23, offset: 92, kind: int, min: 1, max: 1}
+      - {name: s24, offset: 96, kind: int, min: 1, max: 1}
+      - {name: s25, offset: 100, kind: int, min: 1, max: 1}
+      - {name: s26, offset: 104, kind: int, min: 1, max: 1}
+      - {name: s27, offset: 108, kind: int, min: 1, max: 1}
+      - {name: s28, offset: 112, kind: int, min: 1, max: 1}
+      - {name: s29, offset: 116, kind: int, min: 1, max: 1}
+      - {name: s30, offset: 120, kind: int, min: 1, max: 1}
+      - {name: s31, offset: 124, kind: int, min: 1, max: 1}
+capture: ["mem:0x01175E80:128"]
+cases:
+  - {guid: 7}
+  - {guid: 7, pend: {s0: 0}}
+  - {guid: 7, pend: {s0: 0, s1: 0, s2: 0, s3: 0, s4: 0, s5: 0, s6: 0, s7: 0, s8: 0, s9: 0, s10: 0, s11: 0, s12: 0, s13: 0, s14: 0, s15: 0, s16: 0, s17: 0, s18: 0, s19: 0, s20: 0, s21: 0, s22: 0, s23: 0, s24: 0, s25: 0, s26: 0, s27: 0, s28: 0, s29: 0, s30: 0, s31: 0}}
+  - {guid: 7, pend: {s5: 0}}
+  - {guid: 7, pend: {s5: 0, s9: 0}}
+  - {guid: 7, pend: {s31: 0}}
+  - {guid: 7, pend: {s30: 0, s31: 0}}
+  - {guid: 0, pend: {s3: 0}}
+  - {guid: 9, pend: {s0: 0, s1: 0, s2: 0}}
+generate: {seed: 5, count: 12, edges: true}
