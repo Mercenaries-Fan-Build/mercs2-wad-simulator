@@ -1,0 +1,17 @@
+name: "0x6CC650 (posts event 0x5B with bytes +8, +9 and dword +0xC through 0x4BDDA0)"
+function: 0x006cc650
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+# Entry: arg0 = [ebp+8] (low byte -> +8), arg1 = [ebp+0xC] (low byte -> +9), arg2 = [ebp+0x10] (dword -> +0xC).
+stubs:
+  - {name: post_wide, convention: stdcall, args: [{name: ev, bytes: 0x120}], returns: 0, at: 0x004BDDA0}
+args:
+  - {name: arg0, kind: int}
+  - {name: arg1, kind: int}
+  - {name: arg2, kind: int}
+capture: [calls]
+cases:
+  - {arg0: 0, arg1: 0, arg2: 0}
+  - {arg0: "0xFFFFFF01", arg1: "0xFFFFFF02", arg2: "0xCAFEF00D"}
+generate: {seed: 4, count: 40, edges: true}
