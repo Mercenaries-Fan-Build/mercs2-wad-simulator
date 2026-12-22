@@ -1,0 +1,24 @@
+# FUN_00426AC0 as in 00426ac0.yaml (see its comments), with the stub of 0x4301A0 returning 0: the phantom physics is not on, the
+# function returns with al = 0 and writes nothing (branch B1 at 0x426ACA: `test al,al; jnz`).
+function: 0x00426ac0
+name: fn_00426ac0_off
+convention: thiscall
+fpu_cw: 0x027F
+stubs:
+  - {name: powered, convention: thiscall, args: [{name: self}], returns: 0, at: 0x004301a0}
+  - {name: land, convention: cdecl, args: [{name: self, reg: eax}], returns: 0, at: 0x0042ad40}
+args:
+  - {name: pa, kind: this, size: 0x430, fields: [
+      {name: s170, offset: 0x170, kind: int, min: 0, max: 5, edges: bounded, default: 0},
+      {name: s174, offset: 0x174, kind: int, min: 0, max: 5, edges: bounded, default: 0},
+      {name: b178, offset: 0x178, kind: u8, default: 0},
+      {name: w1cc, offset: 0x1CC, kind: int, default: 0},
+      {name: f1d0, offset: 0x1D0, kind: f32, default: 0},
+      {name: p2dc, offset: 0x2DC, kind: ptr, to: block},
+      {name: b41a, offset: 0x41A, kind: u8, min: 0, max: 1, edges: bounded, default: 0}]}
+  - {name: block, kind: heap, size: 0x40, fields: [{name: f28, offset: 0x28, kind: f32, default: 1.5}]}
+capture: [eax, this, "out:block", "calls:land"]
+cases:
+  - {pa: {b178: 0}}
+  - {pa: {b178: 1, s170: 3, s174: 4, w1cc: 5, f1d0: 2.5, b41a: 1}}
+generate: {seed: 23, count: 20, edges: true}
