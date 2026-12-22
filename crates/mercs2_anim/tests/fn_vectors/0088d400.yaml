@@ -15,6 +15,11 @@ convention: thiscall
 fpu_cw: 0x027F
 imports: auto
 libraries: [msvcr80.dll]
+# The C runtime's error path (an infinite or NaN angle): _errno -> _getptd_noexit reads TLS slot 15 (FlsGetValue's cached
+# address) with __flsindex 6 and finds a zeroed per-thread block (handoff/parity/ws-harness2/specs/r2_cisqrt_errno.yaml).
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
 args:
   - {name: out, kind: out, size: 16, reg: ecx}
   - {name: axis, kind: in, size: 16, fields: [{name: x, offset: 0, kind: f32, default: 0.0}, {name: y, offset: 4, kind: f32, default: 0.0}, {name: z, offset: 8, kind: f32, default: 0.0}, {name: w, offset: 12, kind: f32, default: 0.0}]}
