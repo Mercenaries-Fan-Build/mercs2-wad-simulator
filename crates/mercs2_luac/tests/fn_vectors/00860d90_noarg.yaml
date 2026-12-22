@@ -1,0 +1,33 @@
+# FUN_00860D90 `luaB_pairs`, the no-argument branch: L->top == L->base (`cmp eax,[esi+8]; jnc` at 0x860D98), so luaL_typerror
+# is called (the stub records it) with narg 1 and the type name "table". See 00860d90.yaml for the function and the stub.
+function: 0x00860d90
+name: fn_00860d90_noarg
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: typerror
+    convention: cdecl
+    args: [{name: L, reg: eax}, {name: narg, reg: edi}, {name: tname, bytes: 8}]
+    returns: 0
+    at: 0x0085f050
+args:
+  - name: L
+    kind: inout
+    size: 0x80
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+  - {name: ci, kind: heap, size: 0x20, fields: [{name: func, offset: 4, kind: ptr, to: fnv}]}
+  - {name: fnv, kind: heap, size: 0x10, fields: [{name: clo, offset: 0, kind: ptr, to: clo}, {name: tag, offset: 4, kind: int, default: 6, edges: none}]}
+  - name: clo
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: nups, offset: 7, kind: u8, default: 1, edges: none}
+      - {name: up0, offset: 0x14, kind: int, default: 0x0e00beef, edges: none}
+      - {name: up0tag, offset: 0x18, kind: int, default: 6, edges: none}
+  - {name: stk, kind: heap, size: 0x40}
+capture: [eax, "out:L", calls]
+cases:
+  - {}
