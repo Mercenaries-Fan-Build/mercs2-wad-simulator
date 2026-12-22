@@ -63,6 +63,12 @@ pub fn in_pmc_record(rec: &InputRecord, in_pmc: bool) -> InputRecord {
     InputRecord { mask: u64::from(rec.mask as u32 & !IN_PMC_CLEARED), ..*rec }
 }
 
+/// The record the game gives the on-foot mapper: [`in_pmc_record`] with the local player's `player+0x463`
+/// (`Player.SetInPmc`); no local player, no mask (`0x6AA750` reads the player the state belongs to).
+pub fn mapper_record(rec: &InputRecord, local: Option<&mercs2_player::PlayerObject>) -> InputRecord {
+    in_pmc_record(rec, local.is_some_and(|p| p.in_pmc))
+}
+
 /// The pad bytes the on-foot mapper reads besides the vehicle mappers' ([`pad`]).
 pub mod onfoot_pad {
     /// `Sprint`.
@@ -894,6 +900,25 @@ mod tests {
         assert_eq!(m.map(&rec, ctx(&p), DT, &mut Unarmed).unwrap().reload.posts, vec![[HERO, EVENT_MELEE, 0]], "and not outside it");
         let walk = record(&[action::FORWARD], 0);
         assert_eq!(in_pmc_record(&walk, true).axis(pad::FORWARD, pad::BACKWARD), walk.axis(pad::FORWARD, pad::BACKWARD));
+    }
+
+    /// What the game calls: the local player with `SetInPmc` set (as the binding sets it, `p.in_pmc = true`) gives the
+    /// mapper the record with exactly `0x007601C0` cleared from the mask, and the caller's record, which everything else
+    /// reads, is unchanged. A player without the flag, or no player, gives the record as it is.
+    #[test]
+    fn the_mapper_record_follows_the_local_players_in_pmc() {
+        let all: Vec<usize> = (0..25).collect();
+        let rec = record(&all, 0);
+        let rec = InputRecord { mask: 0x0000_0001_FFFF_FFFF, ..rec };
+        let mut p = mercs2_player::PlayerObject::joined_local(0, 0x2);
+        assert_eq!(mapper_record(&rec, Some(&p)), rec, "flag clear");
+        assert_eq!(mapper_record(&rec, None), rec, "no local player");
+        p.in_pmc = true;
+        let out = mapper_record(&rec, Some(&p));
+        assert_eq!(out.mask, 0xFFFF_FFFF & !0x007601C0u64, "exactly the eight bits go, the high word is 0");
+        assert_eq!(out.held, rec.held);
+        assert_eq!(out.pad, rec.pad);
+        assert_eq!(rec.mask, 0x0000_0001_FFFF_FFFF, "the caller's record is untouched");
     }
 
     /// Sprint is requested with Sprint held and nothing blocking it.
