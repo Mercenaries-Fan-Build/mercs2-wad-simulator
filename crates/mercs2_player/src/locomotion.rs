@@ -350,6 +350,10 @@ pub struct PlayerController {
     stood_on_body: bool,
     /// [`PlayerController::stepped_from`].
     stepped_from: Vec3,
+    /// `PA+0x19D`: the aim record's mode is on ([`PlayerController::aim_record`]).
+    pub aim_on: bool,
+    /// `PA+0x1B0`: set by an aim record of kind 3 while the mode is on and the human's `RtHuman` flag word `+0x3E` has bit 1.
+    pub aim_hold: bool,
 }
 
 /// `a` wrapped to [−π, π).
@@ -418,6 +422,8 @@ impl PlayerController {
             body_ground: None,
             stood_on_body: false,
             stepped_from: spawn_pos,
+            aim_on: false,
+            aim_hold: false,
         }
     }
 
@@ -480,6 +486,27 @@ impl PlayerController {
     /// above the air time — supported, or within that grace of leaving support.
     pub fn may_jump(&self) -> bool {
         (self.physics().jump_grace_seconds - 0.25).max(0.0) > self.air_time
+    }
+
+    /// `FUN_004270E0`: one aim record of the mapper (record kind at `+4`) against the human's `RtHuman` row (`None` when
+    /// the pool has no row for the human). Kind 0 turns the mode on (`PA+0x19D`) and sets bit 0 of the row's flag word
+    /// `+0x3E`, unless it is on; kind 1 turns it off and clears bit 0, kind 2 clears bit 1 (the mode stays on), both only
+    /// while it is on; kind 3 sets `PA+0x1B0` while it is on and bit 1 of the flag word is set. Other kinds change nothing.
+    pub fn aim_record(&mut self, kind: u32, row: Option<&mut RtHuman>) {
+        let Some(row) = row else { return };
+        match kind {
+            0 if !self.aim_on => {
+                row.flags_3e |= 1;
+                self.aim_on = true;
+            }
+            1 if self.aim_on => {
+                row.flags_3e &= 0xFFFE;
+                self.aim_on = false;
+            }
+            2 if self.aim_on => row.flags_3e &= 0xFFFD,
+            3 if self.aim_on && row.flags_3e & 2 != 0 => self.aim_hold = true,
+            _ => {}
+        }
     }
 
     /// The maximum speed (`PA+0x258`): the larger of the run and sprint speeds, the ground state's
