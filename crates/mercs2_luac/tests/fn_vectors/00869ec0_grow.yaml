@@ -1,0 +1,53 @@
+# FUN_00869EC0 -> 0x869C50 / 0x869BE0 with `stack_last - top == 8`, the boundary of the stack check (`<= 8` grows): every push asks
+# 0x868160 (`luaD_reallocstack`, a recording stub) for `2 * stacksize` slots, or `stacksize + 1` when stacksize < 1. Convention, callees,
+# strings and reads as in 00869ec0.yaml.
+function: 0x00869ec0
+name: fn_00869ec0_grow
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+slots: auto
+thread: {fls: {6: block}}
+poke:
+  - {address: 0x00be9e40, bytes: "00"}
+  - {address: 0x00be9e50, bytes: "61626300"}
+  - {address: 0x00be9e70, bytes: "61257362256400"}
+  - {address: 0x00be9ed0, bytes: "68656c6c6f00"}
+stubs:
+  - name: newlstr
+    convention: cdecl
+    args: [{name: L}, {name: str, bytes: 16}, {name: len}]
+    returns: [0x1000, 0x1020, 0x1040, 0x1060, 0x1080, 0x10a0, 0x10c0, 0x10e0]
+    at: 0x0086a2b0
+  - name: concat
+    convention: cdecl
+    args: [{name: L}, {name: total}, {name: last}]
+    returns: 0
+    at: 0x00866430
+  - name: growstack
+    convention: cdecl
+    args: [{name: size}]
+    returns: 0
+    at: 0x00868160
+args:
+  - name: L
+    kind: inout
+    reg: ecx
+    size: 0x40
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk}
+      - {name: base, offset: 0xc, kind: ptr, to: stk}
+      - {name: last, offset: 0x1c, kind: ptr, to: stk, at: 8}
+      - {name: stacksize, offset: 0x2c, kind: int, default: 45, edges: none}
+  - {name: fmt, kind: int, default: "0x00be9e40", edges: none}
+  - {name: a1, kind: int, default: 0, edges: none}
+  - {name: a2, kind: int, default: 0, edges: none}
+  - {name: stk, kind: heap, size: 0x100}
+capture: [eax, calls, "out:stk", "out:L"]
+cases:
+  - {fmt: "0x00be9e50", L: {stacksize: 45}}
+  - {fmt: "0x00be9e50", L: {stacksize: 0}}
+  - {fmt: "0x00be9e50", L: {stacksize: 1}}
+  - {fmt: "0x00be9e50", L: {stacksize: 2}}
+  - {fmt: "0x00be9e70", a1: "0x00be9ed0", a2: 3, L: {stacksize: 3}}
