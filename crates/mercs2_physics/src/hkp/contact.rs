@@ -763,7 +763,7 @@ mod fn_vectors {
             let table_in = c.inputs[2].clone();
             let mut m = ContactManager::new(0, 0, 0);
             m.id_table = table_in[..n].to_vec();
-            let had_free = m.id_table.iter().any(|&t| t == 0xFF);
+            let had_free = m.id_table.contains(&0xFF);
             let id = m.new_id(index);
             let count_after = word(&c.outputs[1], 4) as usize;
             assert_eq!(u32::from(id), c.output_u32(0), "case {} the id", c.index);
