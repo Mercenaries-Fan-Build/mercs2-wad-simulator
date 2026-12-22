@@ -1,0 +1,48 @@
+# 0x00826E60: fill a stream read node (0x38 bytes) and allocate its sector-aligned buffer when none is given.
+#
+# Registers: ESI = the node, EAX = the buffer the caller supplies (0 = allocate). Stack, 6 words, popped by `ret 0x18`:
+#   a1 [esp+4]  -> node +0x10 (file handle)         a2 [esp+8]  -> node +0x08 (offset, low word)
+#   a3 [esp+0xC] -> node +0x0C (offset, high word)  a4 [esp+0x10] -> node +0x14 (size)
+#   a5 byte [esp+0x14] -> node +0x28 (priority)     a6 byte [esp+0x18]: bit 0 is stored in node +0x21 bit 0
+# Reads: node +0x21 (the flag byte keeps its other bits), the allocator pointer [0x00FC3024] (written once by FUN_004BEF00
+# with 0x008445B0, so the spec pokes it and stubs 0x008445B0).
+# Writes: +0x00 buffer start, +0x04 allocation, +0x08 offset low word with the low 11 bits cleared, +0x0C, +0x10, +0x14 size
+# (rounded up to whole 0x800 sectors from the offset's low 11 bits when a buffer is allocated), +0x18 = 0, +0x1C = 0,
+# +0x20 = 1 (0 once the buffer is allocated here), +0x21 bit 0, +0x24 = 0, +0x28, +0x2C..+0x34 = 0. Returns the node in EAX.
+# Branches: eax != 0 (buffer given: nothing allocated) and eax == 0 (allocated: offset low bits and size rounding), reached by
+# the case lists below; a6 bit 0 set and clear, and a flag byte with other bits set, by the generated cases.
+function: 0x00826E60
+name: stream read node init
+convention: stdcall
+pops: 24
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00FC3024, bytes: "b0458400"}
+stubs:
+  - {name: alloc, convention: cdecl, args: [{name: size}], returns: 0x12345600, at: 0x008445B0}
+args:
+  - name: buffer
+    kind: int
+    reg: eax
+    edges: bounded
+    min: 0
+    max: 3
+  - name: node
+    kind: inout
+    reg: esi
+    size: 0x38
+    fields:
+      - {name: flags, offset: 0x21, kind: u8}
+  - {name: a1, kind: int}
+  - {name: a2, kind: int}
+  - {name: a3, kind: int}
+  - {name: a4, kind: int, min: 0, max: 0x200000, edges: bounded}
+  - {name: a5, kind: int, min: 0, max: 0x1FF}
+  - {name: a6, kind: int, min: 0, max: 0x1FF}
+capture: ["out:node", "eax", "calls"]
+cases:
+  - {buffer: 0, a1: 0x80000001, a2: 0x1234, a3: 7, a4: 0x100, a5: 3, a6: 1}
+  - {buffer: 0, a1: 2, a2: 0x800, a3: 0, a4: 0x800, a5: 0, a6: 0}
+  - {buffer: 0, a1: 2, a2: 0x7FF, a3: 0, a4: 1, a5: 0xFF, a6: 0xFFFFFFFF}
+  - {buffer: 0x4000, a1: 5, a2: 0x1801, a3: 1, a4: 0x2000, a5: 9, a6: 1}
+generate: {seed: 8266, count: 300}
