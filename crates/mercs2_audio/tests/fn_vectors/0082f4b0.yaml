@@ -1,0 +1,56 @@
+name: the resident size of a wavebank body, 0x82F4B0 (FUN_0082f4b0, engine.rs AudioEngine::wavebank_resident_size)
+function: 0x0082f4b0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Registers: ecx = `body`, the wavebank body. Stack: one argument, `out`, a word. `ret 4`; ebx, ebp, esi, edi are saved.
+# Reads: body[0] (0x1D), body[1] (the form byte), body+8 (u16 record count), body[0xA] (streamed byte), body+0x10 (the record offset), and
+#   for a streamed bank with a non-zero count each record's word at +0x18 (record i at body + [body+0x10] + i * W, W = 0x64 when the
+#   form byte is not 0, else 0x24).
+# Returns al = 0 when the version byte is not 0x1D (out untouched), else writes out = T + the sum of the record words, with
+#   T = [body+0x10] + count * (0x64 when the form byte is 1, else 0x24), and returns al = 1. An embedded bank (byte +0xA = 0) is rounded
+#   up to a multiple of A, where A = the answer of the sound device's method [0x019C6170] -> vtable +0x40 (thiscall, no argument),
+#   asked once; before the first such call the guard [0x019C65CC] bit 0 is set and 0x830640 and 0x9EE331(0xB03A50) are called.
+# The stubs: 0x830640 (init, no arguments), 0x9EE331 (cdecl, one argument), and the device's method (answers 0x800).
+# Branches: version byte wrong (case 6); streamed with a non-zero count and form byte 0 / 1 / 2 (cases 0, 1, 2, 10: the walk's stride
+#   and the total's stride differ for form 2); streamed with count 0 (case 3); embedded: guard clear (cases 4, 8: the init calls
+#   happen), guard set (cases 5, 7, 9), a total already a multiple of 0x800 (case 5), count 0 (case 8), form byte 1 (case 7).
+stubs:
+  - {name: init, convention: cdecl, args: [], returns: 0, at: 0x00830640}
+  - {name: atexit, convention: cdecl, args: [{name: f}], returns: 0, at: 0x009EE331}
+  - {name: align, convention: thiscall, args: [], returns: 0x800}
+args:
+  - name: body
+    kind: in
+    size: 0x200
+    fields:
+      - {name: bv, offset: 0, kind: u8, default: 0x1D}
+      - {name: bform, offset: 1, kind: u8, default: 0}
+      - {name: bcount, offset: 8, kind: u16, default: 3}
+      - {name: bstream, offset: 0xA, kind: u8, default: 1}
+      - {name: brec, offset: 0x10, kind: int, default: 0x28}
+      - {name: w0, offset: 0x40, kind: int, default: 0x100}
+      - {name: w24_1, offset: 0x64, kind: int, default: 0x200}
+      - {name: w24_2, offset: 0x88, kind: int, default: 0x400}
+      - {name: w24_3, offset: 0xAC, kind: int, default: 0x800}
+      - {name: w24_4, offset: 0xD0, kind: int, default: 0x1000}
+      - {name: w64_1, offset: 0xA4, kind: int, default: 0x2000}
+      - {name: w64_2, offset: 0x108, kind: int, default: 0x4000}
+  - {name: out, kind: out, size: 4, fill: 0xCD}
+  - {name: guard, kind: global, address: 0x019C65CC, size: 4, fields: [{name: g, offset: 0, kind: int, default: 1}]}
+  - {name: dev, kind: global, address: 0x019C6170, size: 4, fields: [{name: vtp, offset: 0, kind: ptr, to: vt}]}
+  - {name: vt, kind: heap, size: 0x80, fields: [{name: slot, offset: 0x40, kind: stub, to: align}]}
+capture: [eax, "out:out", "calls"]
+cases:
+  - {}
+  - {body: {bform: 1}}
+  - {body: {bform: 2}}
+  - {body: {bcount: 0}}
+  - {body: {bstream: 0, bcount: 2, brec: 0x18}, guard: {g: 0}}
+  - {body: {bstream: 0, bcount: 2, brec: 0x7B8}}
+  - {body: {bv: 0x1E}}
+  - {body: {bstream: 0, bcount: 2, brec: 0x18, bform: 1}}
+  - {body: {bstream: 0, bcount: 0, brec: 0x18}, guard: {g: 0}}
+  - {body: {bstream: 0, bcount: 0xFFFF, brec: 0x18}}
+  - {body: {bcount: 5}}
+  - {body: {bstream: 0xFF, bcount: 1}}
