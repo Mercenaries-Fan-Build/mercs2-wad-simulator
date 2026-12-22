@@ -190,6 +190,94 @@ fn place_key(p: Vec3, scale: f32) -> u32 {
     h.max(1)
 }
 
+/// `0x583480`: the squared distance of the point `a` (`eax`) from the segment `c` to `b` (`ecx`, and the stack's pointer).
+/// Behind `c` (the dot of `b - c` with `a - c`, summed x, z, y, is not above 0) it is the distance to `c`; beyond `b` (the
+/// squared length of `b - c` not above the dot, or a NaN) the distance to `b`, summed z, y, x; between them the distance to
+/// the line, `|a - c|² - dot · (dot / |b - c|²)`.
+pub fn point_segment_distance_squared(a: Vec3, b: Vec3, c: Vec3) -> f32 {
+    let (ax, ay, az) = (a.x - c.x, a.y - c.y, a.z - c.z);
+    let (bx, by, bz) = (b.x - c.x, b.y - c.y, b.z - c.z);
+    let dot = (bx * ax + bz * az) + by * ay;
+    if dot <= 0.0 {
+        return (ax * ax + az * az) + ay * ay;
+    }
+    let length = (bx * bx + bz * bz) + by * by;
+    if length > dot {
+        return ((ax * ax + az * az) + ay * ay) - (dot / length) * dot;
+    }
+    let (ex, ey, ez) = (a.x - b.x, a.y - b.y, a.z - b.z);
+    (ez * ez + ey * ey) + ex * ex
+}
+
+/// `0x583740`: the point of the line from `origin` (`esi`) along `dir` (`ecx`) nearest to `p` (`edx`): `origin + dir · t`
+/// with `t = (dir · (p - origin)) / |dir|²`, summed x, z, y, and 0 when `|dir|²` (x, y, z) is not above 0.
+pub fn nearest_on_line(dir: Vec3, p: Vec3, origin: Vec3) -> Vec3 {
+    let length = (dir.x * dir.x + dir.y * dir.y) + dir.z * dir.z;
+    let t = if length > 0.0 { ((dir.x * (p.x - origin.x) + (p.z - origin.z) * dir.z) + (p.y - origin.y) * dir.y) / length } else { 0.0 };
+    Vec3::new(origin.x + dir.x * t, origin.y + t * dir.y, origin.z + t * dir.z)
+}
+
+/// `0x583920`: how well the record `a` (`eax`) fits the record `b` (`esi`), three words each. A word `+0` or `+4` of 1 or less
+/// in either (unset) weighs 0.9 (`0xBB3E44`); otherwise equal words weigh 1.0 and unequal ones 0.0 for `+0` (`0xB9B664`),
+/// 0.3 for `+4` (`0xB9B688`). The word `+8` of `b` (1 to 4) picks a pair of bits of `+8` of `a` (bits 0, 2, 4 or 6); a pair
+/// above 0 gives `(pair + 1) · 0.25` (`0xBBC7EC`), anything else 0.1 (`0xB92B58`); the result is that times the two weights.
+pub fn record_fit(a: [u32; 3], b: [u32; 3]) -> f32 {
+    let (a0, a4, b0, b4) = (a[0] as i32, a[1] as i32, b[0] as i32, b[1] as i32);
+    let first = if a0 <= 1 || b0 <= 1 {
+        f32::from_bits(0x3F66_6666)
+    } else if a0 == b0 {
+        1.0
+    } else {
+        0.0
+    };
+    let second = if a4 <= 1 || b4 <= 1 {
+        f32::from_bits(0x3F66_6666)
+    } else if a4 == b4 {
+        1.0
+    } else {
+        f32::from_bits(0x3E99_999A)
+    };
+    let pick = b[2].wrapping_sub(1);
+    if pick <= 3 {
+        let pair = (a[2] >> (2 * pick)) & 3;
+        if pair != 0 {
+            return ((pair + 1) as f32 * 0.25) * second * first;
+        }
+    }
+    f32::from_bits(0x3DCC_CCCD) * second * first
+}
+
+/// `0x583E90`: whether the direction from `b` (`ecx`) to the point `a` (`eax`), as unit x and z over the full length (x87 root
+/// `0x401740`, stored as f32; 0 when it is 0), lies within the cone round `c` (`esi`, x and z): `c.z · z + c.x · x` above
+/// the cosine of `angle` radians, `-0 - sine[(trunc(angle · 8192 / 2π + 0.5) - 0x800) & 0x1FFF]` (the table `0xCF2900`). A NaN
+/// is not within.
+pub fn within_cone(a: Vec3, b: Vec3, c: Vec3, angle: f32) -> bool {
+    let (dx, dy, dz) = (a.x - b.x, a.y - b.y, a.z - b.z);
+    let root = (((dz * dz + dx * dx) + dy * dy) as f64).sqrt();
+    let (nx, nz) = if root == 0.0 {
+        (0.0, 0.0)
+    } else {
+        let inv = 1.0 / root as f32;
+        (inv * dx, dz * inv)
+    };
+    let steps = 8192.0f32 / f32::from_bits(0x40C9_0FDB) * angle + 0.5;
+    let index = if steps.is_finite() && steps > -2_147_483_648.0 && steps < 2_147_483_648.0 { steps as i32 } else { i32::MIN };
+    let cosine = -0.0f32 - mercs2_core::sine::sine(index.wrapping_sub(0x800) as u32);
+    (c.z * nz + c.x * nx) > cosine
+}
+
+/// `0x583F90`: whether the point `a` (`eax`) lies within `angle` of the way the object at `pos` (`ecx`) faces: its
+/// quaternion (`+0x10` x, `+0x14` y, `+0x18` z, `+0x1C` w) gives the direction
+/// `(x·zs + y·ws, y·zs - x·ws, z·zs + w·ws - 1)` with `s = 2 / |q|²` ([`within_cone`], `0x583E90`, with `b` the position).
+pub fn within_facing(pos: Vec3, quat: [f32; 4], a: Vec3, angle: f32) -> bool {
+    let [x, y, z, w] = quat;
+    let n = ((x * x + y * y) + z * z) + w * w;
+    let s = 2.0 / n;
+    let (zs, ws) = (z * s, w * s);
+    let dir = Vec3::new(x * zs + y * ws, y * zs - x * ws, (z * zs + w * ws) - 1.0);
+    within_cone(a, pos, dir, angle)
+}
+
 /// The steps of the search a frame has for each of `waiting` requests (`0x57FD90`: 1.5 times 8 shared among them, and 2).
 pub fn steps_a_frame(waiting: usize) -> u32 {
     (12.0 / waiting.max(1) as f32) as u32 + 2
