@@ -1,0 +1,31 @@
+name: pda state update, 0x4BD810 (script_host.rs pda_update)
+function: 0x004bd810
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+# Reads, PROVEN from the bytes (0x4BD810..0x4BD84E):
+#   ecx = the pda state object; the byte at +8 (set by the exit 0x4BD7F0) is compared with 0 (0x4BD815).
+#   [0x00ED4574] = the input record pointer (0x4BD835); +0x18 and +0x88 are written.
+# Calls: with the byte non-zero, 0x4BDD10 with ESI = a four-word request {0x57B5E35A = pandemic_hash_m2("ingame"), ?, 0, 0}
+#   (0x4BD81F..0x4BD82B). 0x4BDD10 appends the request to the state-request queue: count [0x0120F4E8] (limit 0x14), record i at
+#   0x0120F510 + 16*i. It enters the critical section 0x0120F66C and reads the thread's id through fs:[0x2c] (slot 0, +8).
+# Writes: [[0x00ED4574]+0x18] = 2, [[0x00ED4574]+0x88] = 1 on both paths; the queue (count and record 0) on the +8 != 0 path.
+# The stack argument (ret 4) is not read.
+# Cases: case 0: +8 = 0 (JZ taken, no request); case 1: +8 = 1 (request queued); case 2: +8 = 0x80 (the compare is on the whole byte).
+thread: {tls_array: {0: tls0}}
+poke:
+  - {address: 0x00ED4574, bytes: "00000000"}
+  - {address: 0x0120F4E8, bytes: "00000000"}
+  - {address: 0x0120F664, bytes: "00"}
+args:
+  - {name: self, kind: this, size: 0x10, fields: [{name: f8, offset: 8, kind: u8, min: 0, max: 255, edges: none, default: 0}]}
+  - {name: s0, kind: int, min: 0, max: 0, default: 0}
+  - {name: input_global, kind: global, address: 0x00ED4574, size: 4, fields: [{name: input, offset: 0, kind: ptr, to: input}]}
+  - {name: input, kind: inout, size: 0x90, fill: 0}
+  - {name: tls0, kind: heap, size: 0x20}
+capture: ["out:input", "mem:0x0120F4E8:4", "mem:0x0120F510:16"]
+cases:
+  - {self: {f8: 0}}
+  - {self: {f8: 1}}
+  - {self: {f8: 0x80}}
