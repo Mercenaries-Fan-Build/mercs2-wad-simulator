@@ -1,0 +1,9 @@
+name: 00560880
+function: 0x00560880
+fpu_cw: 0x027F
+convention: thiscall
+args:
+  - {name: obj, kind: this, size: 0x130}
+  - {name: src, kind: in, size: 0x9b0}
+capture: ["out:obj"]
+generate: {seed: 5, count: 300}
