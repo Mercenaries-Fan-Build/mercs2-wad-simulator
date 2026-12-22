@@ -78,8 +78,11 @@ impl LinkRecord {
 }
 
 /// One key index: `{+0 count, +4 dense capacity, +8 buckets, +0xC mult, +0x10 keys, +0x14 slots}`.
+///
+/// Public so the exe-vector tests can run the bucket functions on a table of a given size: a relation's own tables
+/// are sized by its capacity, so no public path sets a small one (`tests/fn_vectors.rs`).
 #[derive(Clone, Debug, Default, PartialEq)]
-struct KeyIndex {
+pub struct KeyIndex {
     /// `+0x10`: the key of each dense row.
     keys: Vec<u32>,
     /// `+0x14`: bucket → dense row, `-1` empty.
@@ -87,6 +90,16 @@ struct KeyIndex {
 }
 
 impl KeyIndex {
+    /// An index in a given state: the keys of its dense rows and its bucket table.
+    pub fn from_state(keys: Vec<u32>, slots: Vec<i32>) -> KeyIndex {
+        KeyIndex { keys, slots }
+    }
+
+    /// `+0x14`: bucket → dense row, `-1` empty.
+    pub fn slots(&self) -> &[i32] {
+        &self.slots
+    }
+
     fn home(&self, key: u32) -> usize {
         (MULT.wrapping_mul(key) % self.slots.len() as u32) as usize
     }
@@ -112,7 +125,7 @@ impl KeyIndex {
     }
 
     /// `FUN_00648CB0`: the first empty bucket from `key`'s home gets `dense`.
-    fn place(&mut self, key: u32, dense: usize) {
+    pub fn place(&mut self, key: u32, dense: usize) {
         let mut b = self.home(key);
         while self.slots[b] != EMPTY {
             b = self.next(b);
