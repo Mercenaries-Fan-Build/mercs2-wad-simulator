@@ -83,6 +83,7 @@ mod support {
     }
 }
 
+use mercs2_physics::hkp::body::matrix_to_transform;
 use mercs2_physics::hkp::motion::Motion;
 use mercs2_physics::hkp::ufloat8::encode;
 use support::{assert_agree, lanes, load, put_lanes, put_u32, returned, signalling_nan_row, word};
@@ -173,5 +174,31 @@ fn fn_008f6030_builds_the_box_motion_at_the_position_turned_by_the_rotation() {
         write_motion(&m, &mut port);
         port[0..8].copy_from_slice(&exe[0..8]);
         assert_agree(exe, &port, signalling_nan_row(c));
+    }
+}
+
+/// `0x00407730(matrix in eax, transform in edi)`, cdecl: the `hkTransform` of a matrix, its rotation from the quaternion
+/// `0x8231D0` gives (the exe runs that callee and `0x88D070` as they are), its translation the matrix's row 3 with w = 0.
+/// The captures `eax`, `edx` and `xmm0` are the exe's scratch registers at the return (a quaternion pointer, a register, the
+/// zeroed w): not results, not compared. The transform (`edi`, 0x40 bytes) is compared whole with the port's
+/// [`mercs2_physics::hkp::body::matrix_to_transform`].
+#[test]
+fn fn_00407730_turns_a_matrix_into_the_transform_of_its_rotation_and_translation() {
+    let v = load(include_str!("fn_vectors/00407730.vec"), "0x00407730");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (62, 0));
+    for c in ok {
+        let mut m = [0.0f32; 16];
+        for (i, lane) in m.iter_mut().enumerate() {
+            *lane = f32::from_bits(word(&c.inputs[0], 4 * i));
+        }
+        let t = matrix_to_transform(&m);
+        // The transform is an `out` argument, so the caller's buffer starts as zeros here; the port writes all sixteen
+        // floats (rotation +0x00..+0x2F, translation and w +0x30..+0x3F), which is every byte the exe's writes cover.
+        let mut port = vec![0u8; 0x40];
+        for (i, lane) in t.iter().enumerate() {
+            put_u32(&mut port, 4 * i, lane.to_bits());
+        }
+        assert_agree(&c.outputs[3], &port, signalling_nan_row(c));
     }
 }
