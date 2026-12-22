@@ -1,0 +1,33 @@
+# 0x008430C0: ListenerSet::remove. esi = the handle to remove (no stack arguments, plain ret); edx is scratch (set to -1, then the found index).
+# Reads [0x01176424] (count, signed), [0x01176428] (cursor), the array at 0x00FF34B0 and the word in front of it, 0x00FF34AC.
+# Writes: when count > 1 the last entry ([0xFF34AC + 4*count]) is stored at [0xFF34B0 + 4*index], index -1 when not found (so at
+# 0xFF34AC); count -= 1; cursor = 0 when cursor >= count (signed).
+# Branches: count <= 0 skips the search (case count 0); found / not found (handles 1..4 are in the array, 5 is not); count > 1 / count == 1;
+# cursor < new count (kept) / cursor >= new count (cleared). Globals are the exe's: written at their addresses before the call.
+function: 0x008430C0
+name: fn_008430c0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: esi, kind: int, reg: esi, min: 1, max: 5, edges: bounded, default: 1}
+  - {name: arr, kind: global, address: 0x00FF34AC, size: 0x24, fields: [
+      {name: before, offset: 0, kind: int, min: 100, max: 109, edges: bounded, default: 100},
+      {name: i0, offset: 4, kind: int, min: 1, max: 4, edges: bounded, default: 1}, {name: i1, offset: 8, kind: int, min: 1, max: 4, edges: bounded, default: 2},
+      {name: i2, offset: 12, kind: int, min: 1, max: 4, edges: bounded, default: 3}, {name: i3, offset: 16, kind: int, min: 1, max: 4, edges: bounded, default: 4},
+      {name: i4, offset: 20, kind: int, min: 1, max: 4, edges: bounded, default: 1}, {name: i5, offset: 24, kind: int, min: 1, max: 4, edges: bounded, default: 2},
+      {name: i6, offset: 28, kind: int, min: 1, max: 4, edges: bounded, default: 3}, {name: i7, offset: 32, kind: int, min: 1, max: 4, edges: bounded, default: 4}]}
+  - {name: cnt, kind: global, address: 0x01176424, size: 4, fields: [{name: n, offset: 0, kind: int, min: 0, max: 8, edges: bounded, default: 0}]}
+  - {name: cur, kind: global, address: 0x01176428, size: 4, fields: [{name: c, offset: 0, kind: int, min: 0, max: 8, edges: bounded, default: 0}]}
+capture: ["out:arr", "out:cnt", "out:cur"]
+cases:
+  - {}
+  - {esi: 2, cnt: {n: 4}, cur: {c: 2}}
+  - {esi: 4, cnt: {n: 4}, cur: {c: 3}}
+  - {esi: 5, cnt: {n: 4}, cur: {c: 1}}
+  - {esi: 1, cnt: {n: 1}, cur: {c: 0}}
+  - {esi: 1, cnt: {n: 1}, cur: {c: 5}}
+  - {esi: 3, cnt: {n: 8}, cur: {c: 7}}
+  - {esi: 5, cnt: {n: 8}, cur: {c: 2}}
+  - {esi: 1, cnt: {n: 0}, cur: {c: 0}}
+  - {esi: 1, cnt: {n: 2}, cur: {c: 1}}
+generate: {seed: 17, count: 120, edges: true}
