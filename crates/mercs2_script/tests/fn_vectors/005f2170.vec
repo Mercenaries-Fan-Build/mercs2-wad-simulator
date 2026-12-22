@@ -4,7 +4,7 @@
 # image_layout: pe
 # function: 0x005f2170
 # name: fn_005f2170
-# spec_sha256: 052b88c2e76ec2e6added2386543eeba7b073bd586b48a57e615af9b7cf1207c
+# spec_sha256: 5314702c92e1d8b3f4efa15d484ba21ab40c24b552ecc81e61d6ffb4d4cce772
 # convention: thiscall
 # pops: 8
 # fpu_cw: 0x027f
