@@ -1,0 +1,39 @@
+name: the cue table binary search, 0x83C610 (FUN_0083c610, sounddb::binary_search)
+function: 0x0083c610
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Stack argument [esp+4] = the table object's address (`span`, 0x00DF0100: the object is a global at that address).
+# Key in edi (unsigned). Object: +0x8 u16 count; +0x10 int offset `off` of the entries from the object; entries 12 bytes
+#   at object+off+12i: guid at +0, value at +4. Search: hi = count-1 (signed), lo = 0; mid = lo + (hi-lo)/2; key > guid
+#   -> lo = mid+1; key < guid -> hi = mid-1; equal -> found. Returns eax = object+off+12*mid+4 (the entry's value word), or 0.
+# The object is global (not an argument): the test reads it from the `mem:` capture, which the search does not write.
+# The entries are fixed at the object's fields; the fields not given keep their defaults (0).
+args:
+  - {name: span, kind: int, default: 0x00DF0100}
+  - {name: obj, kind: global, address: 0x00DF0100, size: 0x80, fields: [{name: count, offset: 0x8, kind: u16, default: 0}, {name: off, offset: 0x10, kind: int, default: 0x20}, {name: g0, offset: 0x20, kind: int, default: 0}, {name: v0, offset: 0x24, kind: int, default: 0}, {name: g1, offset: 0x2C, kind: int, default: 0}, {name: v1, offset: 0x30, kind: int, default: 0}, {name: g2, offset: 0x38, kind: int, default: 0}, {name: v2, offset: 0x3C, kind: int, default: 0}, {name: g3, offset: 0x44, kind: int, default: 0}, {name: v3, offset: 0x48, kind: int, default: 0}, {name: g4, offset: 0x50, kind: int, default: 0}, {name: v4, offset: 0x54, kind: int, default: 0}, {name: g5, offset: 0x5C, kind: int, default: 0}, {name: v5, offset: 0x60, kind: int, default: 0}, {name: g6, offset: 0x68, kind: int, default: 0}, {name: v6, offset: 0x6C, kind: int, default: 0}, {name: g7, offset: 0x74, kind: int, default: 0}, {name: v7, offset: 0x78, kind: int, default: 0}]}
+  - {name: key, kind: int, reg: edi}
+capture: ["eax", "mem:0x00DF0100:128"]
+cases:
+  - {obj: {count: 0}, key: 5}
+  - {obj: {count: 1, g0: 5, v0: 100}, key: 5}
+  - {obj: {count: 1, g0: 5, v0: 100}, key: 6}
+  - {obj: {count: 1, g0: 5, v0: 100}, key: 4}
+  - {obj: {count: 4, g0: 10, v0: 1, g1: 20, v1: 2, g2: 30, v2: 3, g3: 40, v3: 4}, key: 10}
+  - {obj: {count: 4, g0: 10, v0: 1, g1: 20, v1: 2, g2: 30, v2: 3, g3: 40, v3: 4}, key: 30}
+  - {obj: {count: 4, g0: 10, v0: 1, g1: 20, v1: 2, g2: 30, v2: 3, g3: 40, v3: 4}, key: 40}
+  - {obj: {count: 4, g0: 10, v0: 1, g1: 20, v1: 2, g2: 30, v2: 3, g3: 40, v3: 4}, key: 25}
+  - {obj: {count: 4, g0: 10, v0: 1, g1: 20, v1: 2, g2: 30, v2: 3, g3: 40, v3: 4}, key: 0}
+  - {obj: {count: 4, g0: 10, v0: 1, g1: 20, v1: 2, g2: 30, v2: 3, g3: 40, v3: 4}, key: 0xFFFFFFFF}
+  - {obj: {count: 3, g0: 9, v0: 1, g1: 3, v1: 2, g2: 7, v2: 3}, key: 7}
+  - {obj: {count: 3, g0: 9, v0: 1, g1: 3, v1: 2, g2: 7, v2: 3}, key: 9}
+  - {obj: {count: 8, g0: 10, g1: 20, g2: 30, g3: 40, g4: 50, g5: 60, g6: 70, g7: 80, v0: 1, v1: 2, v2: 3, v3: 4, v4: 5, v5: 6, v6: 7, v7: 8}, key: 60}
+  - {obj: {count: 8, g0: 10, g1: 20, g2: 30, g3: 40, g4: 50, g5: 60, g6: 70, g7: 80, v0: 1, v1: 2, v2: 3, v3: 4, v4: 5, v5: 6, v6: 7, v7: 8}, key: 10}
+  - {obj: {count: 8, g0: 10, g1: 20, g2: 30, g3: 40, g4: 50, g5: 60, g6: 70, g7: 80, v0: 1, v1: 2, v2: 3, v3: 4, v4: 5, v5: 6, v6: 7, v7: 8}, key: 80}
+  - {obj: {count: 8, g0: 10, g1: 20, g2: 30, g3: 40, g4: 50, g5: 60, g6: 70, g7: 80, v0: 1, v1: 2, v2: 3, v3: 4, v4: 5, v5: 6, v6: 7, v7: 8}, key: 75}
+  - {obj: {count: 8, g0: 10, g1: 20, g2: 30, g3: 40, g4: 50, g5: 60, g6: 70, g7: 80, v0: 1, v1: 2, v2: 3, v3: 4, v4: 5, v5: 6, v6: 7, v7: 8}, key: 5}
+  - {obj: {count: 5, g0: 1, g1: 2, g2: 3, g3: 4, g4: 5}, key: 4}
+  - {obj: {count: 6, g0: 2, g1: 4, g2: 6, g3: 8, g4: 10, g5: 12}, key: 12}
+  - {obj: {count: 2, g0: 0xFFFFFFFF, g1: 3}, key: 0xFFFFFFFF}
+  - {obj: {count: 2, g0: 0xFFFFFFFF, g1: 3}, key: 3}
+generate: {seed: 1, count: 0, edges: false}
