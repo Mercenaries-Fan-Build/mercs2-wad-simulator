@@ -1,0 +1,14 @@
+# fn-spec: coverage 14/14 instructions (100.0%) by the cases below and the generated ones
+# fn-spec: search: 32 runs, 2 cases
+function: 0x00439250
+name: fn_00439250
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x150, fields: [{name: f140, offset: 320, kind: ptr, to: ecx_140}]}
+  - {name: ecx_140, kind: heap, size: 0x40, fields: [{name: f3c, offset: 60, kind: f32, default: 0.0}]}
+capture: [eax, st0, xmm0]
+cases:
+  - {}
+  - {ecx_140: null}
+generate: {seed: 1, count: 60, edges: true}
