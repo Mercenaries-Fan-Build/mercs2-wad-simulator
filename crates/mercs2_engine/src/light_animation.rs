@@ -200,7 +200,7 @@ mod fn_vectors {
                 span: fl(0x24),
                 runs: None,
             };
-            let snan = (0..10).map(|i| word(st, 4 * i)).any(|b| is_snan(b));
+            let snan = (0..10).map(|i| word(st, 4 * i)).any(is_snan);
             let got = la.scales();
             let out = &c.outputs[0];
             for (i, g) in got.iter().enumerate() {
