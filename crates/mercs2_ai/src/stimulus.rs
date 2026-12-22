@@ -292,6 +292,545 @@ pub fn emitter_position(rotation: [f32; 4], e: &mut Emitter, listener: Option<&d
     true
 }
 
+/// What `0x665AF0` leaves in the 0x20-byte buffer its caller gives it: the place of a guid. `+0x00` the position, `+0x0C` the
+/// counter (the larger of what the buffer held and the row's, plus one), `+0x10` the rotation quaternion.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Transform {
+    pub pos: [f32; 3],
+    pub stamp: u32,
+    pub rot: [f32; 4],
+}
+
+/// What the makers ask of the world: a guid's place (`0x665AF0`) and its row of the `Stimulus` table (`0x5857E0` on `0x17BD308`:
+/// how far it is seen and heard, `+0x00` and `+0x04`).
+pub trait Places {
+    /// `0x665AF0`: the place of `guid`, none when it has no transform.
+    fn transform(&self, guid: u32) -> Option<Transform>;
+    /// `0x5857E0` on `0x17BD308`: `[seen, heard]` of `guid`'s row.
+    fn stimulus_row(&self, guid: u32) -> Option<[f32; 2]>;
+}
+
+/// `[0x2460510]`: the list of a record that is in none.
+const NOT_LISTED: i32 = -1;
+/// `[0x246017C]`: the lowest id the pool gives (`0xFFFFF000`).
+const POOL_FIRST_ID: i32 = -0x1000;
+/// Slots of the table of records by id (`0x17B8450` keys, `0x17B7000` values; the probe is `0x58C980` / `0x58CBE0`).
+const TABLE_SLOTS: usize = 0x514;
+/// `0x589000` makes no record once the table holds this many (`cmp [0x17B6FF8], 0x3CF`).
+const MAX_RECORDS: i32 = 0x3CF;
+/// `[0x24605CC]`: the bits of the flags word `0x579830` tests.
+const KIND_MASK: u32 = 6;
+/// The key of an id in the table (`imul ecx, 0x9E3779B9`, `0x606C72`, `0x2918035`).
+const KEY_MUL: u32 = 0x9E37_79B9;
+/// How many ids of dead records `0x58B1B0` keeps (`0x17B6BB0`, `cmp [0x17B6FB0], 0x100`).
+const EXPIRED_CAPACITY: usize = 0x100;
+/// `[0xB9B688]`, `[0xB9B68C]`, `[0xDF5B1C]`: the shortest life of a record, the longest (`86400.0`), and the range that means "no end".
+const SHORTEST_LIFE: f32 = 0.3;
+const LONGEST_LIFE: f32 = 86400.0;
+const FOREVER: f32 = 86401.0;
+/// `[0xBEA9AC]`: the value `+0x80` is run down from while it is below it (`FLT_MAX`).
+const NEVER_FADES: f32 = f32::MAX;
+
+/// A stimulus record: what one thing that can be seen or heard tells the soldiers (0x98 bytes, `0x589000`). The offsets are
+/// those the exe's `0x589060`, `0x588D90`, `0x58A3E0`, `0x589310` and `0x588ED0` write and read; bytes none of them touch
+/// (`+0x85..+0x87`, `+0x94..+0x97`) are not kept. The list node at `+0x88..+0x93` is the position in [`Store`]'s lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Record {
+    /// `+0x00`: what it is (`0x23` a hit, `0x2B` a death, `0x3B` a person's call); bit 0 set means a made one, bit 5 dead,
+    /// bit 25 has an id from the caller, bit 28 armed.
+    pub flags: u32,
+    /// `+0x04`: bit 3 the thing hit is a vehicle row, bit 4, bit 5, bit 6 a player's.
+    pub flags2: u32,
+    /// `+0x08`, `+0x0C`, `+0x10`: where its owner stood (`0x665AF0`).
+    pub at: [f32; 3],
+    /// `+0x14`: the transform's counter.
+    pub stamp: u32,
+    /// `+0x18`..`+0x27`: the owner's rotation.
+    pub rot: [f32; 4],
+    /// `+0x28`, `+0x2C`, `+0x30`: where it sounds from; the list rule reads its square as a speed.
+    pub sound: [f32; 3],
+    /// `+0x34`, `+0x38`, `+0x3C`.
+    pub spot: [f32; 3],
+    /// `+0x40`: its id, from [`IdPool`].
+    pub id: i32,
+    /// `+0x44`: whose it is.
+    pub owner: u32,
+    /// `+0x48`: who caused it.
+    pub source: u32,
+    /// `+0x4C`: bit 1 is set on every record.
+    pub bits: u32,
+    /// `+0x50`: 0 no range, 1 a range, 2 forever.
+    pub kind: u32,
+    /// `+0x54`: its list, -1 in none.
+    pub list: i32,
+    /// `+0x58`, `+0x5C`: from how far it is seen and heard.
+    pub seen: f32,
+    pub heard: f32,
+    /// `+0x60`: its age.
+    pub age: f32,
+    /// `+0x64`: how long it lives.
+    pub life: f32,
+    /// `+0x68`, `+0x6C`, `+0x70`: the middle of the listener's box (`0x58AF00`).
+    pub centre: [f32; 3],
+    /// `+0x74`
+    pub centred: u8,
+    /// `+0x78`, `+0x7C`: until its owner's record is brought up to date; `+0x80`: a fade that is run down by the age step.
+    pub timers: [f32; 3],
+    /// `+0x84`: 1 from the start.
+    pub live: u8,
+}
+
+impl Record {
+    /// Its size, the allocation of `0x589000`.
+    pub const SIZE: usize = 0x98;
+
+    /// The record as its 0x98 bytes lie in the exe, little endian; the list node (`+0x88..+0x93`) and the bytes no function
+    /// touches are 0.
+    pub fn to_bytes(&self) -> [u8; Record::SIZE] {
+        let mut b = [0u8; Record::SIZE];
+        let mut put = |o: usize, w: u32| b[o..o + 4].copy_from_slice(&w.to_le_bytes());
+        put(0x00, self.flags);
+        put(0x04, self.flags2);
+        for i in 0..3 {
+            put(0x08 + 4 * i, self.at[i].to_bits());
+            put(0x28 + 4 * i, self.sound[i].to_bits());
+            put(0x34 + 4 * i, self.spot[i].to_bits());
+            put(0x68 + 4 * i, self.centre[i].to_bits());
+            put(0x78 + 4 * i, self.timers[i].to_bits());
+        }
+        put(0x14, self.stamp);
+        for i in 0..4 {
+            put(0x18 + 4 * i, self.rot[i].to_bits());
+        }
+        put(0x40, self.id as u32);
+        put(0x44, self.owner);
+        put(0x48, self.source);
+        put(0x4C, self.bits);
+        put(0x50, self.kind);
+        put(0x54, self.list as u32);
+        put(0x58, self.seen.to_bits());
+        put(0x5C, self.heard.to_bits());
+        put(0x60, self.age.to_bits());
+        put(0x64, self.life.to_bits());
+        b[0x74] = self.centred;
+        b[0x84] = self.live;
+        b
+    }
+
+    /// `0x589060` (`ecx` = the record; `flags`, `flags2` the stack words, `count` = `edx`, `range` = `xmm1`; `ret 8`): the
+    /// fields a new record starts with. The ranges and the age are 0, owner and source 0, the timers 0, `+0x4C |= 2`, the
+    /// centre not taken, live. `+0x50` is 0 for no range, 2 for [`FOREVER`], else 1; `+0x64` the range kept between
+    /// [`SHORTEST_LIFE`] and [`LONGEST_LIFE`], else the shortest. Both positions are the origin `[0x11766F0]`. With `count`
+    /// 0 the id is taken from the pool (`IdPool::take`); a positive `count` is the id, with bit 25 of the flags set and
+    /// `+0x44` = the id (`0x58B880` then runs: not ported); a negative one is the id only.
+    pub fn init(&mut self, flags: u32, flags2: u32, count: i32, range: f32, pool: &mut IdPool) {
+        self.flags = flags;
+        self.flags2 = flags2;
+        self.seen = 0.0;
+        self.heard = 0.0;
+        self.age = 0.0;
+        self.owner = 0;
+        self.source = 0;
+        self.timers = [0.0; 3];
+        self.centre = [0.0; 3];
+        self.bits |= 2;
+        self.centred = 0;
+        self.live = 1;
+        self.kind = if range == 0.0 {
+            0
+        } else if range == FOREVER {
+            2
+        } else {
+            1
+        };
+        self.life = if SHORTEST_LIFE > range || range > LONGEST_LIFE { SHORTEST_LIFE } else { range };
+        self.sound = NO_POSITION;
+        self.spot = NO_POSITION;
+        if count == 0 {
+            self.id = pool.take();
+            return;
+        }
+        self.id = count;
+        if count > 0 {
+            self.flags |= 0x200_0000;
+            self.owner = count as u32;
+            println!("[unported] 0x0058B880 brings the record of {count:#x} up to date");
+        }
+    }
+
+    /// `0x579830` (body `0x4E5640`): whether the flags word has bit 0 and bit 1 but not bit 2 (`and eax, [0x24605CC]` = 6, then 2).
+    fn is_call(flags: u32) -> bool {
+        flags & 1 != 0 && flags & KIND_MASK == 2
+    }
+
+    /// `0x588ED0` (the record and a byte on the stack, `ret 8`; every caller passes `[0x245FE00]` = 1 as `armed_counts`): the
+    /// list the record belongs in, which `0x5892A0` then puts it in. `+0x50` = 0: list 0. A made one (flags bit 0): list 0 when
+    /// [`Record::is_call`], else 1, and nothing more. Otherwise a player's (`+4` bit 6) or one with flags bit 31 is in list 0; the
+    /// rest by the square of `+0x28..+0x30`: above 81 list 1, above 2.25 list 2, else 3. With `armed_counts` or flags bits 27, 28
+    /// the list is one lower but not below 1, and flags bit 5 (dead) with `armed_counts` makes it 0; `+4` bit 4 makes it 0; a
+    /// record younger than [`SHORTEST_LIFE`] is in list 1 at most.
+    pub fn list_for(&self, armed_counts: bool) -> usize {
+        if self.kind == 0 {
+            return 0;
+        }
+        let (f, f2) = (self.flags, self.flags2);
+        if f & 1 != 0 {
+            return if Record::is_call(f) { 0 } else { 1 };
+        }
+        if f2 & 0x40 != 0 || f & 0x8000_0000 != 0 {
+            return 0;
+        }
+        let [x, y, z] = self.sound;
+        let speed = (x * x + y * y) + z * z;
+        let mut list = 3usize;
+        if speed > 2.25 {
+            list = if speed > 81.0 { 1 } else { 2 };
+        }
+        if armed_counts || f & 0x1800_0000 != 0 {
+            if list > 1 {
+                list -= 1;
+            }
+            if armed_counts && f & 0x20 != 0 {
+                list = 0;
+            }
+        }
+        if f2 & 0x10 != 0 {
+            list = 0;
+        }
+        if SHORTEST_LIFE > self.age && list > 1 {
+            list = 1;
+        }
+        list
+    }
+}
+
+impl IdPool {
+    /// `0x589060` `0x589168`..`0x589186`: the id is `base + first`; the first free index moves on to the entry it holds, unless it
+    /// is the last one (then the same id is given again).
+    pub fn take(&mut self) -> i32 {
+        let first = self.first;
+        let id = self.base.wrapping_add(first as i32);
+        if first != self.last {
+            self.first = self.next.get(first as usize).copied().map_or(0, u32::from);
+        }
+        id
+    }
+
+    /// `0x606C10`, its start: a negative id not below [`POOL_FIRST_ID`] is given back: its index is put after the last free one.
+    pub fn give_back(&mut self, id: i32) {
+        if (POOL_FIRST_ID..0).contains(&id) {
+            let index = id.wrapping_sub(self.base) as u32;
+            if let Some(e) = self.next.get_mut(self.last as usize) {
+                *e = index as u16;
+            }
+            self.last = index;
+        }
+    }
+}
+
+/// A handle of a record in the [`Store`] (the exe's pointer to the 0x98 bytes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RecId(usize);
+
+/// `0x8242B0` over a table of `keys`: the slot of `key` (from `key % size`, to the end, then from the front, stopping at the key
+/// or at an empty slot), none for a key of 0 or a miss.
+fn probe(keys: &[u32], key: u32) -> Option<usize> {
+    let size = keys.len();
+    if key == 0 || size == 0 {
+        return None;
+    }
+    let start = key as usize % size;
+    for slot in (start..size).chain(0..start) {
+        match keys[slot] {
+            k if k == key => return Some(slot),
+            0 => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// What `0x588D90` is asked for: `eax` = `guid`; the stack's `flags`, `flags2`, `range` and `row` (the caller's ranges
+/// `[seen, heard]`, or none).
+#[derive(Clone, Copy, Debug)]
+pub struct Making {
+    pub guid: u32,
+    pub flags: u32,
+    pub flags2: u32,
+    pub range: f32,
+    pub row: Option<[f32; 2]>,
+}
+
+/// The exe's store of stimulus records: the four lists (`0x17B6FB8`, 16 bytes each, a record's node at `+0x88`), the table of
+/// records by id (`0x17B8450` keys, `0x17B7000` values, count `[0x17B6FF8]`), the ids of the made records that ran out
+/// (`0x17B6BB0`, count `[0x17B6FB0]`), the frame counter `[0x17BA4A0]`, and the system's own globals ([`StimulusSystem`]).
+#[derive(Clone, Debug)]
+pub struct Store {
+    /// `[0x1175DD7]`, `[0x1175E48]`, `[0x1175E4C]`, `[0x1175E50]` and the seven objects.
+    pub system: StimulusSystem,
+    slab: Vec<Option<Record>>,
+    /// `0x17B6FB8 + 16 * i`: the records of each list in the order of the node chain (first to last).
+    lists: [Vec<RecId>; 4],
+    /// `0x17B8450`: the keys of the table, 0 where empty.
+    keys: [u32; TABLE_SLOTS],
+    /// `0x17B7000`: the value of each slot.
+    vals: [Option<RecId>; TABLE_SLOTS],
+    /// `[0x17B6FF8]`: how many keys the table holds.
+    pub table_count: i32,
+    /// `0x17B6BB0`: the ids of the records that ran out and were not made ones (bit 0 clear), up to 0x100.
+    pub expired: Vec<i32>,
+    /// `[0x17BA4A0]`: counts 0x100 more in every frame.
+    pub frames: u32,
+}
+
+impl Default for Store {
+    fn default() -> Store {
+        Store {
+            system: StimulusSystem::default(),
+            slab: Vec::new(),
+            lists: Default::default(),
+            keys: [0; TABLE_SLOTS],
+            vals: [None; TABLE_SLOTS],
+            table_count: 0,
+            expired: Vec::new(),
+            frames: 0,
+        }
+    }
+}
+
+impl Store {
+    pub fn record(&self, id: RecId) -> Option<&Record> {
+        self.slab.get(id.0).and_then(Option::as_ref)
+    }
+
+    pub fn record_mut(&mut self, id: RecId) -> Option<&mut Record> {
+        self.slab.get_mut(id.0).and_then(Option::as_mut)
+    }
+
+    /// The records of list `i`, first to last (the order `0x58B1B0` walks them in).
+    pub fn list(&self, i: usize) -> &[RecId] {
+        self.lists.get(i).map_or(&[], Vec::as_slice)
+    }
+
+    /// The record the table holds for `id` (`0x8242B0` on `0x17B8450` with key `id * 0x9E3779B9`).
+    pub fn find(&self, id: i32) -> Option<RecId> {
+        probe(&self.keys, (id as u32).wrapping_mul(KEY_MUL)).and_then(|s| self.vals[s])
+    }
+
+    /// `0x589000` (slot body `0x248E0E0`): a new record, none on a client (`[0xDFBD77]`), when the table holds 0x3CF keys, or
+    /// when the exe's allocation fails (the port's does not). The record is zero; the exe's bytes are what its heap block held
+    /// before, of which `0x589060`, `0x588D90` and `0x58A3E0` read only `+0x14` and `+0x4C`.
+    pub fn alloc(&mut self, client: bool) -> Option<RecId> {
+        if client || self.table_count >= MAX_RECORDS {
+            return None;
+        }
+        let at = self.slab.iter().position(Option::is_none).unwrap_or(self.slab.len());
+        if at == self.slab.len() {
+            self.slab.push(None);
+        }
+        self.slab[at] = Some(Record::default());
+        Some(RecId(at))
+    }
+
+    /// `0x58C980`: the key into the table at its first free slot from `key % 0x514` on, with the value.
+    fn table_insert(&mut self, key: u32, value: Option<RecId>) {
+        let mut slot = key as usize % TABLE_SLOTS;
+        while self.keys[slot] != 0 {
+            slot = (slot + 1) % TABLE_SLOTS;
+        }
+        self.keys[slot] = key;
+        self.vals[slot] = value;
+        self.table_count += 1;
+    }
+
+    /// `0x58CBE0`: the key leaves the table; the keys after it in the run are taken out and put in again.
+    fn table_erase(&mut self, key: u32) -> bool {
+        if key == 0 {
+            return false;
+        }
+        let Some(slot) = probe(&self.keys, key) else { return false };
+        self.keys[slot] = 0;
+        self.table_count -= 1;
+        let mut i = (slot + 1) % TABLE_SLOTS;
+        while self.keys[i] != 0 {
+            let (k, v) = (self.keys[i], self.vals[i]);
+            self.keys[i] = 0;
+            self.table_count -= 1;
+            self.table_insert(k, v);
+            i = (i + 1) % TABLE_SLOTS;
+        }
+        true
+    }
+
+    /// `0x5892A0` (slot body `0x697690`): the record goes to the tail of list `to`, out of the one it was in. No change when it is
+    /// in that list already.
+    pub fn move_to_list(&mut self, id: RecId, to: usize) {
+        let Some(rec) = self.record(id) else { return };
+        let from = rec.list;
+        if from == to as i32 || to >= self.lists.len() {
+            return;
+        }
+        if from != NOT_LISTED {
+            if let Some(l) = self.lists.get_mut(from as usize) {
+                l.retain(|r| *r != id);
+            }
+        }
+        self.lists[to].push(id);
+        if let Some(r) = self.record_mut(id) {
+            r.list = to as i32;
+        }
+    }
+
+    /// `0x5891C0` (slot body `0x2918000`; `esi` = the record, stack: `flags`, `flags2`, `edx` = `count`, `xmm1` = `range`): the
+    /// system is marked not ready (`[0x1175E50] = 0`), the record has no list, `0x589060` fills it, it is put in the table under
+    /// its id, in the list `0x588ED0` chooses (`[0x245FE00]` = 1), and the count of records goes up.
+    pub fn insert(&mut self, id: RecId, flags: u32, flags2: u32, count: i32, range: f32) {
+        self.system.ready = false;
+        let Some(mut rec) = self.slab.get(id.0).copied().flatten() else { return };
+        rec.list = NOT_LISTED;
+        let Some(pool) = self.system.pool.as_mut() else {
+            println!("[stimulus] 0x00589060 reads the id pool [0x1175E4C] before the system has made it: no record is made");
+            self.slab[id.0] = None;
+            return;
+        };
+        rec.init(flags, flags2, count, range, pool);
+        let key = (rec.id as u32).wrapping_mul(KEY_MUL);
+        self.slab[id.0] = Some(rec);
+        self.table_insert(key, Some(id));
+        if rec.list == NOT_LISTED {
+            let list = rec.list_for(true);
+            self.move_to_list(id, list);
+        }
+        self.system.records += 1;
+    }
+
+    /// `0x589220` (slot body `0x606C10`; `eax` = the record): its id goes back to the pool, it leaves its list and the table, and
+    /// the count of records goes down. The record itself is let go (`0x84ACD0` in `0x58B1B0`).
+    pub fn release(&mut self, id: RecId) {
+        let Some(rec) = self.record(id).copied() else { return };
+        if let Some(pool) = self.system.pool.as_mut() {
+            pool.give_back(rec.id);
+        }
+        if rec.list >= 0 {
+            if let Some(l) = self.lists.get_mut(rec.list as usize) {
+                l.retain(|r| *r != id);
+            }
+        }
+        self.table_erase((rec.id as u32).wrapping_mul(KEY_MUL));
+        self.system.records -= 1;
+        self.slab[id.0] = None;
+    }
+
+    /// `0x588D90` with its arguments in [`Making`]: a record at `guid`'s place, heard and seen from the
+    /// ranges of `row` (the caller's, else the `Stimulus` row of `guid`; with none, `[heard, seen]` = `[0, range]`). None when
+    /// the guid has no transform, when neither range is above 0, or when no record can be made. The record has the flags, the
+    /// ranges at `+0x58` and `+0x5C`, the place and rotation of the guid, `+0x14` one above the larger of 0 (its heap's word)
+    /// and the transform's counter, and `+0x28..+0x30` the origin.
+    pub fn make(&mut self, places: &dyn Places, client: bool, want: Making) -> Option<RecId> {
+        let tr = places.transform(want.guid)?;
+        let row = want.row.or_else(|| places.stimulus_row(want.guid));
+        let (seen, heard) = row.map_or((want.range, 0.0), |r| (r[0], r[1]));
+        if !(seen > 0.0 || heard > 0.0) {
+            return None;
+        }
+        let id = self.alloc(client)?;
+        self.insert(id, want.flags, want.flags2, 0, 0.0);
+        let rec = self.record_mut(id)?;
+        rec.heard = heard;
+        rec.seen = seen;
+        rec.at = tr.pos;
+        rec.rot = tr.rot;
+        rec.stamp = rec.stamp.max(tr.stamp).wrapping_add(1);
+        rec.sound = NO_POSITION;
+        Some(id)
+    }
+
+    /// `0x58A760` (`eax` = `guid`, 0 for `owner`; stack `owner`, `byte`; `edi` = `source`): a record with the flags `0x3B`
+    /// (`0x800003B` when `byte` is set), no row, range 0, whose `+0x44` is `owner` and `+0x48` `source`; the message `0xAC892801`
+    /// to the players (`0x4F10D0`) is not posted. Gives the record.
+    pub fn make_call(&mut self, places: &dyn Places, client: bool, guid: u32, owner: u32, byte: bool, source: u32) -> Option<RecId> {
+        let flags = if byte { 0x800_003B } else { 0x3B };
+        let guid = if guid == 0 { owner } else { guid };
+        let made = self.make(places, client, Making { guid, flags, flags2: 0, range: 0.0, row: None });
+        if let Some(r) = made.and_then(|m| self.record_mut(m)) {
+            r.owner = owner;
+            r.source = source;
+        }
+        println!("[unported] 0x004F10D0 posts message 0xAC892801 of owner 0x{owner:08X} to the players");
+        made
+    }
+
+    /// `0x589310` (`esi` = the record, `xmm2` = `dt`; `al` back): the record gets older by `dt`, its `+0x80` runs down while
+    /// it is below [`NEVER_FADES`], and a record of a person (an owner, bit 0 and `+4` bit 4 clear) counts its two timers down
+    /// and is brought up to date when the first is out (`0x58B0E0`, `0x58B880`: not ported). True when the record is alive:
+    /// `+0x50` is 2 or its life is above its age.
+    pub fn age(&mut self, id: RecId, dt: f32, unit: &mut dyn FnMut() -> f32) -> bool {
+        let Some(r) = self.record_mut(id) else { return false };
+        r.age += dt;
+        if NEVER_FADES > r.timers[2] {
+            r.timers[2] -= dt;
+        }
+        if r.owner != 0 && r.flags & 1 == 0 && r.flags2 & 0x10 == 0 {
+            r.timers[0] -= dt;
+            r.timers[1] -= dt;
+            let (list, first, second) = (r.list, r.timers[0], r.timers[1]);
+            if !(list == 3 && 0.0 < second) {
+                if first > 0.0 {
+                    println!("[unported] 0x0058B0E0 runs for the record {:#x}", r.id);
+                } else {
+                    r.flags &= 0x200_0000;
+                    r.flags2 &= 0x20;
+                    println!("[unported] 0x0058B880 brings the record {:#x} up to date", r.id);
+                    r.timers[0] = (unit() + list as f32 + 1.0) * 0.5;
+                }
+                if r.list == 3 {
+                    r.timers[1] = unit() * 0.2 + SHORTEST_LIFE;
+                }
+            }
+        }
+        r.kind == 2 || r.life > r.age
+    }
+
+    /// `0x58B1B0` (the argument is `dt` on the stack, `ret`): the system's frame. Nothing when it does not run
+    /// (`[0x1175DD7]`). A system that is ready on a client is stopped (`0x58B450`) and nothing more; one that is not ready on a
+    /// client is left; one that is not ready on a server is started (`0x58B410`). Then `0x589470` and `0x58D320` (not ported),
+    /// the frame counter goes up by 0x100, `makers(store, dt == 0)` is `0x58A800`, and each list is walked from its first
+    /// record: `0x589310` ages it, and a record that is not alive is let go (`0x589220`, `0x84ACD0`) after its id is put in
+    /// [`Store::expired`] when it is not a made one (bit 0 clear) and there is room.
+    pub fn frame(&mut self, dt: f32, client: bool, unit: &mut dyn FnMut() -> f32, makers: &mut dyn FnMut(&mut Store, bool)) {
+        if !self.system.running {
+            return;
+        }
+        if self.system.ready {
+            if client {
+                self.system.stop();
+                return;
+            }
+        } else {
+            if client {
+                return;
+            }
+            self.system.start();
+        }
+        println!("[unported] 0x00589470 runs down the table at 0x17C05C8; 0x0058D320 holds the budget of the lists");
+        self.frames = self.frames.wrapping_add(0x100);
+        makers(self, dt == 0.0);
+        for list in 0..4 {
+            let walk: Vec<RecId> = self.lists[list].clone();
+            for id in walk {
+                if self.age(id, dt, unit) {
+                    continue;
+                }
+                let Some(r) = self.record(id).copied() else { continue };
+                if r.flags & 1 == 0 && self.expired.len() < EXPIRED_CAPACITY {
+                    self.expired.push(r.id);
+                }
+                self.release(id);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,5 +871,165 @@ mod tests {
         let first = (1..600).find(|_| looks.due(DT)[2]);
         assert_eq!(first, Some(109));
         assert!(looks.due(DT)[0] && !looks.due(DT)[1]);
+    }
+}
+
+/// The exe's own bytes against the store: each test reads the vectors file `mercs2_probe fn-vectors` wrote for a spec in
+/// `tests/fn_vectors/`, builds the port's inputs from the case, calls the port's item and compares every captured word.
+#[cfg(test)]
+mod fn_vectors_stimulus3 {
+    use super::*;
+    use crate::fn_vectors_support::{load, returned, word};
+
+    /// The allocator's first block (`0x0C000000`), which is every new record's address in a case.
+    const BLOCK: u32 = 0x0C00_0000;
+    /// `0x17B6FB8`: the head of list 0 in the exe.
+    const HEADS: u32 = 0x017B_6FB8;
+
+    fn f(b: &[u8], o: usize) -> f32 {
+        f32::from_bits(word(b, o))
+    }
+
+    /// The world of spec `00588d90.yaml`: `0x665AF0` answers from the block at `0x017C9000` (its first byte, then the 0x20 bytes it
+    /// leaves) and the Stimulus table at `0x17BD320` holds the keys `skeys` and the rows `srows` (four slots, a row of 8 bytes each).
+    struct SpecPlaces<'a> {
+        tr: &'a [u8],
+        skeys: &'a [u8],
+        srows: &'a [u8],
+    }
+
+    impl Places for SpecPlaces<'_> {
+        fn transform(&self, _guid: u32) -> Option<Transform> {
+            (self.tr[0] != 0).then(|| Transform { pos: [f(self.tr, 4), f(self.tr, 8), f(self.tr, 12)], stamp: word(self.tr, 16), rot: [f(self.tr, 20), f(self.tr, 24), f(self.tr, 28), f(self.tr, 32)] })
+        }
+
+        /// `0x5857E0`: the probe `0x64A090` (start `guid mod 4`, a slot of -1 ends it) and the row at `(slot & 3) * 8`.
+        fn stimulus_row(&self, guid: u32) -> Option<[f32; 2]> {
+            let mut slot = guid as usize % 4;
+            for _ in 0..4 {
+                match word(self.skeys, 4 * slot) {
+                    k if k == guid => return Some([f(self.srows, 8 * slot), f(self.srows, 8 * slot + 4)]),
+                    0xFFFF_FFFF => return None,
+                    _ => slot = (slot + 1) % 4,
+                }
+            }
+            None
+        }
+    }
+
+    /// The store of a case before the call, from the case's inputs; `d` is how many arguments fewer the spec has before its globals
+    /// than `00588d90.yaml` (five: guid, flags, flags2, range, row).
+    fn store_of(c: &mercs2_formats::fn_vectors::Case, d: usize) -> Store {
+        let (pool, nexts) = (&c.inputs[13 - d], &c.inputs[14 - d]);
+        let mut s = Store::default();
+        s.system.running = true;
+        s.system.records = word(&c.inputs[15 - d], 0) as i32;
+        s.system.ready = c.inputs[16 - d][0] != 0;
+        s.table_count = word(&c.inputs[17 - d], 0) as i32;
+        s.system.pool = Some(IdPool { next: (0..8).map(|i| u16::from_le_bytes([nexts[2 * i], nexts[2 * i + 1]])).collect(), base: word(pool, 4) as i32, first: word(pool, 8), last: word(pool, 12) });
+        for i in 0..4 {
+            s.keys[248 + i] = word(&c.inputs[18 - d], 4 * i);
+        }
+        s
+    }
+
+    /// The captures after the call, from output `o` (the record's 0x98 bytes; then `[0x1175E48]`, `[0x1175E50]`, `[0x17B6FF8]`, the
+    /// list heads, the id table's keys and values at slots 248 and 705, the pool's address and the pool), against the store.
+    fn compare_store(c: &mercs2_formats::fn_vectors::Case, s: &Store, got: Option<RecId>, o: usize) {
+        assert_eq!(s.system.records as u32, word(&c.outputs[o + 1], 0), "case {} [0x1175E48]", c.index);
+        assert_eq!(u8::from(s.system.ready), c.outputs[o + 2][0], "case {} [0x1175E50]", c.index);
+        assert_eq!(s.table_count as u32, word(&c.outputs[o + 3], 0), "case {} [0x17B6FF8]", c.index);
+        let heads = &c.outputs[o + 4];
+        for l in 0..4 {
+            let (mine, count) = (s.list(l).len() as u32, word(heads, 16 * l + 12));
+            assert_eq!(mine, count, "case {} list {l} count", c.index);
+        }
+        for i in 0..8 {
+            assert_eq!(s.keys[248 + i], word(&c.outputs[o + 5], 4 * i), "case {} key {}", c.index, 248 + i);
+            assert_eq!(u32::from(s.vals[248 + i].is_some()) * BLOCK, word(&c.outputs[o + 6], 4 * i), "case {} value {}", c.index, 248 + i);
+        }
+        for i in 0..4 {
+            assert_eq!(s.keys[705 + i], word(&c.outputs[o + 7], 4 * i), "case {} key {}", c.index, 705 + i);
+            assert_eq!(u32::from(s.vals[705 + i].is_some()) * BLOCK, word(&c.outputs[o + 8], 4 * i), "case {} value {}", c.index, 705 + i);
+        }
+        let pool = s.system.pool.as_ref().expect("the pool stays");
+        let exe_pool = &c.outputs[o + 10];
+        assert_eq!((pool.first, pool.last, pool.base as u32), (word(exe_pool, 8), word(exe_pool, 12), word(exe_pool, 4)), "case {} the id pool", c.index);
+        let Some(id) = got else { return };
+        let rec = s.record(id).expect("the record is held");
+        let want = &c.outputs[o];
+        for (i, (g, w)) in rec.to_bytes().chunks(4).zip(want.chunks(4)).enumerate() {
+            if (0x88..0x94).contains(&(4 * i)) {
+                continue;
+            }
+            assert_eq!(word(g, 0), word(w, 0), "case {} record +{:#x}", c.index, 4 * i);
+        }
+        let list = rec.list as usize;
+        let head = HEADS + 16 * list as u32;
+        assert_eq!((word(want, 0x88), word(want, 0x8C), word(want, 0x90)), (head, head, BLOCK), "case {} the node", c.index);
+        assert_eq!((word(heads, 16 * list), word(heads, 16 * list + 4), word(heads, 16 * list + 8)), (BLOCK + 0x88, BLOCK + 0x88, 0), "case {} the head", c.index);
+        assert_eq!(s.list(list), [id]);
+    }
+
+    /// `0x588D90`, `0x589000`, `0x5891C0`, `0x589060`, `0x58C980`, `0x588ED0`, `0x579830`, `0x5892A0`, the record's 0x98 bytes (the
+    /// list node's three words checked against the list head), the counters, the id table and the id pool, in every case.
+    #[test]
+    fn fn_00588d90_make() {
+        let v = load(include_str!("../tests/fn_vectors/00588d90.vec"), "0x00588d90");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (v.cases.len(), 0));
+        let (mut made, mut none, mut probed, mut from_row, mut from_range) = (0, 0, 0, 0, 0);
+        for c in ok {
+            let mut s = store_of(c, 0);
+            let places = SpecPlaces { tr: &c.inputs[19], skeys: &c.inputs[9], srows: &c.inputs[11] };
+            let row = (c.inputs[4].len() == 8).then(|| [f(&c.inputs[4], 0), f(&c.inputs[4], 4)]);
+            let client = c.inputs[6][0] != 0;
+            let want = Making { guid: word(&c.inputs[0], 0), flags: word(&c.inputs[1], 0), flags2: word(&c.inputs[2], 0), range: f(&c.inputs[3], 0), row };
+            let got = s.make(&places, client, want);
+            let exe = c.output_u32(0);
+            assert_eq!(exe != 0, got.is_some(), "case {} the answer", c.index);
+            if got.is_none() {
+                none += 1;
+            } else {
+                made += 1;
+                assert_eq!(exe, BLOCK);
+            }
+            compare_store(c, &s, got, 1);
+            if got.is_some() && s.keys[248] != 0 && word(&c.inputs[18], 0) != 0 {
+                probed += 1;
+            }
+            if got.is_some() && (row.is_some() || places.stimulus_row(word(&c.inputs[0], 0)).is_some()) {
+                from_row += 1;
+            } else if got.is_some() {
+                from_range += 1;
+            }
+        }
+        assert!(made > 40 && none > 30, "both answers are reached: {made} {none}");
+        assert!(probed > 0 && from_row > 20 && from_range > 0, "the probe and both range sources are reached: {probed} {from_row} {from_range}");
+    }
+
+    /// `0x58A760` with `0x4F10D0` (the message to the players) replaced by `ret 4` in the spec: the record it makes, whole, and the
+    /// store, in every case; the owner/guid choice and both flag words are reached.
+    #[test]
+    fn fn_0058a760_make_call() {
+        let v = load(include_str!("../tests/fn_vectors/0058a760.vec"), "0x0058a760");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (v.cases.len(), 0));
+        let (mut made, mut none, mut owner_used, mut byte_set) = (0, 0, 0, 0);
+        for c in ok {
+            let mut s = store_of(c, 1);
+            let places = SpecPlaces { tr: &c.inputs[18], skeys: &c.inputs[8], srows: &c.inputs[10] };
+            let (guid, owner, byte, source) = (word(&c.inputs[0], 0), word(&c.inputs[1], 0), word(&c.inputs[2], 0) as u8 != 0, word(&c.inputs[3], 0));
+            let got = s.make_call(&places, c.inputs[5][0] != 0, guid, owner, byte, source);
+            if got.is_some() {
+                made += 1;
+                owner_used += usize::from(guid == 0);
+                byte_set += usize::from(byte);
+            } else {
+                none += 1;
+            }
+            compare_store(c, &s, got, 0);
+        }
+        assert!(made > 10 && none > 5 && owner_used > 0 && byte_set > 0, "{made} {none} {owner_used} {byte_set}");
     }
 }
