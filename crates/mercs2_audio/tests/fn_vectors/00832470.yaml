@@ -1,0 +1,63 @@
+name: fill the EAX 2 preset table (FUN_00832470, called by 0x832030 for version 2)
+function: 0x00832470
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Entry: [esp+4] = the audio system object (EBP). ESI is set to it before each call of 0x831F60. ret 4.
+# Reads: [obj+0x388] the property set (vtable slots 0xC Get, 0x10 Set), [obj+0x74] listener 0's preset row, the ids at
+#   0xCF1334 + 0xB0 * n (the image's), the float 1.0 at 0xB9B664.
+# Writes: [obj+0x38C] (16 bytes from 0xB6A840: 0x832470..0x83249B), the 26 rows' +8 values (0xCF1338 + 0xB0 * n, 14 dwords copied
+#   from the stack buffer of the Get with no check of its answer), [obj+0x220/0x290/0x300] (14 dwords each), [obj+0x70] = 1.0,
+#   [obj+0x78] = [obj+0x79] = 0.
+# Calls (all stubs here): Set (slot 0x10) and Get (slot 0xC), stdcall; 0x831F60 (hr check, ESI = obj). Per row:
+#   Set(ps, guid, 0xB, 0, 0, &id, 4), hr_ok, Get(ps, guid, 1, 0, 0, buf, 0x38, &retlen), hr_ok; then Set(ps, guid, 1, 0, 0, obj+0x220, 0x38), hr_ok.
+# Returns AL = the last hr_ok's result.
+# The Get is the code poked at 0x19FAC00 (as in 008325a0.yaml), so the stack buffer the exe copies into the row is the pattern.
+# Branches: the loop (26 rows, no condition), the listener preset in the table (0..25).
+poke:
+  - {address: 0x019FAC00, bytes: "578b7c241c8b4c2420c1e902ff0508ad9f01a108ad9f01c1e010030504ad9f01890783c70405010101014975f38b542424a100ad9f0189025fe9d253800b"}
+stubs:
+  - name: ps_set
+    convention: stdcall
+    args: [{name: this}, {name: guid, bytes: 16}, {name: prop}, {name: inst}, {name: instlen}, {name: data, bytes: 0x70}, {name: len}]
+    returns: 0
+  - name: ps_get
+    convention: stdcall
+    args: [{name: this}, {name: guid, bytes: 16}, {name: prop}, {name: inst}, {name: instlen}, {name: data}, {name: len}, {name: retlen}]
+    returns: 0
+  - name: hr_ok
+    convention: stdcall
+    at: 0x00831F60
+    args: [{name: hr}, {name: obj, reg: esi}]
+    returns: 1
+args:
+  - name: self
+    kind: inout
+    size: 0x440
+    fill: 0xA5
+    fields:
+      - {name: preset0, offset: 0x74, kind: int, min: 0, max: 25, edges: bounded, default: 3}
+      - {name: ps, offset: 0x388, kind: ptr, to: psobj}
+  - {name: psobj, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}]}
+  - name: vtab
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: get, offset: 0xC, kind: int, min: 0x019FAC00, max: 0x019FAC00, edges: none, default: 0x019FAC00}
+      - {name: set, offset: 0x10, kind: stub, to: ps_set}
+  - name: g
+    kind: global
+    address: 0x019FAD00
+    size: 0x10
+    fields:
+      - {name: retlen, offset: 0, kind: int, min: 0x38, max: 0x38, edges: none, default: 0x38}
+      - {name: pattern, offset: 4, kind: int, edges: none}
+      - {name: calls, offset: 8, kind: int, min: 0, max: 0, default: 0}
+capture: [eax, "out:self", "mem:0x00CF1330:4576", calls]
+cases:
+  - {}
+  - {g: {pattern: "0x11223344"}}
+  - {self: {preset0: 0}}
+  - {self: {preset0: 25}}
+  - {self: {preset0: 13}}
+generate: {seed: 8324, count: 5, edges: true}
