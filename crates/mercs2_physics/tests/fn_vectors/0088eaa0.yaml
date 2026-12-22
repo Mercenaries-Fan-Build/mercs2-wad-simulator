@@ -1,0 +1,17 @@
+name: a point in a body's frame, 0x88EAA0 (joint::to_local)
+function: 0x0088eaa0
+convention: stdcall
+fpu_cw: 0x027F
+# Reads: ecx = the output (four floats), [esp+4] = arg1 the transform T (its three axes: rows of four floats at +0, +0x10,
+#   +0x20 (axis k's three components at 16·k, 16·k+4, 16·k+8); its translation at +0x30, +0x34, +0x38), [esp+8] = arg2 the
+#   point p (three floats).
+# Body: d = p − translation (FSUB [EAX+0x30..0x38], stored at [esp+0], [esp+4], [esp+8]); then out.x = ((m0·d0 + m4·d1) +
+#   m8·d2) at 0x88EACC..0x88EAEA, out.y and out.z the same over the rows at +0x10 and +0x20, each stored with FSTP
+#   (0x88EAEC, 0x88EB01, 0x88EB17); then out.w = +0.0 (`FLDZ; FSTP [ECX+0xC]`). `POP ECX; RET 0x8`.
+# Branch: none. The pops are the two stack arguments.
+args:
+  - {name: out, kind: out, size: 16, reg: ecx}
+  - {name: t, kind: in, size: 64}
+  - {name: p, kind: in, size: 12}
+capture: ["out:out"]
+generate: {seed: 13, count: 200, edges: true}
