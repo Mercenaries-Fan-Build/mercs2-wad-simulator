@@ -1,0 +1,44 @@
+name: ConstraintAccess::find_modifier / ContactManager::find_modifier, 0x8E0EC0 (FUN_008e0ec0, contact.rs:211, 325)
+function: 0x008e0ec0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: [esp+4] = the instance (inst); [esp+8] = the type (a dword, compared as a dword with the word of each atom).
+#   eax = [inst+0x10] = the chain head. Null: return 0.
+#   head: if word [head] == type, return head (the head's type is compared whatever it is).
+#   child loop: child = [eax+0x14]; if word [child] < 0x17 (unsigned), return 0 (the chain's end: the contact atom,
+#   type 0x16, sits below the modifiers); if word [child] == type, return child; else eax = child and repeat.
+# Writes nothing. Returns eax = the atom found or 0. Atoms are 0x30 bytes: word +0 = type, dword +0x14 = child.
+# Branches: head null (return 0); head matches (return head); a child below 0x17 (return 0); a child matches (return
+# child); the walk ends with a non-matching child below 0x17.
+# The chain is fixed at four atoms a1 -> a2 -> a3 -> a4, a4 the terminator (type 0x16 by default). The head field
+# [inst+0x10] is an int, not a pointer, so the cases can make it NULL (0) or a1's pool address: the harness places a1
+# at 0x0E000220 in every case (the first row's capture, a fixed layout), and a wrong address makes the exe fault
+# or answer differently, which the test would see. The rows below are explicit, so each answer is reached by a named case.
+args:
+  - {name: inst, kind: this, size: 32, fields: [{name: chain, offset: 0x10, kind: int, min: 0, max: 0, default: 0}]}
+  - {name: type, kind: int, min: 23, max: 24, default: 23}
+  - {name: a1, kind: heap, size: 48, fields: [{name: type, offset: 0, kind: u16, min: 23, max: 24, default: 23}, {name: child, offset: 0x14, kind: ptr, to: a2}]}
+  - {name: a2, kind: heap, size: 48, fields: [{name: type, offset: 0, kind: u16, min: 23, max: 24, default: 23}, {name: child, offset: 0x14, kind: ptr, to: a3}]}
+  - {name: a3, kind: heap, size: 48, fields: [{name: type, offset: 0, kind: u16, min: 23, max: 24, default: 23}, {name: child, offset: 0x14, kind: ptr, to: a4}]}
+  - {name: a4, kind: heap, size: 48, fields: [{name: type, offset: 0, kind: u16, min: 0, max: 22, default: 22}]}
+capture: [eax, this]
+cases:
+  - {inst: {chain: 0}, type: 23}
+  - {inst: {chain: "0x0E000220"}, type: 23}
+  - {inst: {chain: "0x0E000220"}, type: 24}
+  - {inst: {chain: "0x0E000220"}, type: 24, a2: {type: 24}}
+  - {inst: {chain: "0x0E000220"}, type: 24, a3: {type: 24}}
+  - {inst: {chain: "0x0E000220"}, type: 23, a1: {type: 24}}
+  - {inst: {chain: "0x0E000220"}, type: 24, a1: {type: 24}}
+  - {inst: {chain: "0x0E000220"}, type: 24, a1: {type: 23}, a2: {type: 16}}
+  - {inst: {chain: "0x0E000220"}, type: 24, a2: {type: 16}}
+  - {inst: {chain: "0x0E000220"}, type: 23, a1: {type: 24}, a2: {type: 23}}
+  - {inst: {chain: "0x0E000220"}, type: 24, a1: {type: 23}, a2: {type: 24}}
+  - {inst: {chain: "0x0E000220"}, type: 24, a1: {type: 23}, a2: {type: 23}, a3: {type: 24}}
+  - {inst: {chain: "0x0E000220"}, type: 23, a1: {type: 23}, a2: {type: 23}, a3: {type: 23}}
+  - {inst: {chain: "0x0E000220"}, type: 24, a1: {type: 23}, a2: {type: 23}, a3: {type: 23}}
+  - {inst: {chain: "0x0E000220"}, type: 23, a1: {type: 23}, a2: {type: 23}, a3: {type: 23}, a4: {type: 16}}
+  - {inst: {chain: "0x0E000220"}, type: 65559}
+  - {inst: {chain: "0x0E000220"}, type: -1}
+  - {inst: {chain: "0x0E000220"}, type: 23, a1: {type: 24}, a4: {type: 0}}
