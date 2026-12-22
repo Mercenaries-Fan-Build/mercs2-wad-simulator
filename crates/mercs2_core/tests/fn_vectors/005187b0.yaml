@@ -1,0 +1,19 @@
+name: any of four floats is a NaN, 0x5187B0 (FUN_005187b0)
+function: 0x005187b0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Instructions read this session (ghidra_disassemble, pc-v10). esi = a pointer to four floats; the one caller is 0x517374 in 0x5171D0 (its
+# quaternion check). For each of +0, +4, +8, +0xC in order: movss, cvtps2pd (the double of that float), `call [0xB052F0]` with the double on the
+# stack (`sub esp,8; movsd [esp],xmm0`), `add esp,8`; a non-zero answer jumps to `mov al,1`. All four answering zero ends `xor al,0`. The import at
+# 0xB052F0 holds 0x70449DE5, `_isnan` in msvcr80 (libraries: [msvcr80.dll] runs it as the code the game ran; the dump is on the command line).
+# Returns al (eax: the exe leaves the upper bytes as `_isnan`'s answers and the earlier call left them; only the low byte is compared).
+# Branches: each of the four floats being the first NaN (the NaN edge of each field with the others ordinary), none (the other edges).
+imports: auto
+libraries: [msvcr80.dll]
+args:
+  - {name: q, kind: in, size: 16, reg: esi, fields: [
+      {name: x, offset: 0, kind: f32, default: 0.5}, {name: y, offset: 4, kind: f32, default: 0.5},
+      {name: z, offset: 8, kind: f32, default: 0.5}, {name: w, offset: 12, kind: f32, default: 0.5}]}
+capture: [eax]
+generate: {seed: 5187, count: 40}
