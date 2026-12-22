@@ -1,0 +1,39 @@
+# FUN_00869670 (pc-v10, 0x869670..0x8696D2): `luaH_free` (ltable.c:~420). Convention (PROVEN, disassembly): ESI = Table*, EDI = L; `ret` pops 0 (the function pushes
+# six words per call and pops them itself: `add esp,0x18` / `add esp,0x30`). Reads: node vector (+0x10), lsizenode (+7), array (+0xC), sizearray (+0x1C).
+# It makes three calls to luaM_realloc_ 0x86D390 (cdecl, six stack words: L, block, osize, nsize, file, line), a recording stub here:
+#   1. only if the node vector is not 0xB92294 (dummynode): (L, node, 20 << lsizenode, 0, "ltable.c"@0xBE9BD4, 0)         (`cmp edx,0xb92294` at 0x869673)
+#   2. (L, array, 8 * sizearray, 0, file@0xBE9C10, 0)     (the three `add ecx,ecx` at 0x8696A8..0x8696B3 make 8 * n)
+#   3. (L, table, 0x20, 0, file@0xBE9C4C, 0)
+# Cases: a table with a node vector of 1, 2, 4, 8 nodes and an array of 0, 1, 3, 100 slots; the dummy node vector with and without an array.
+function: 0x00869670
+name: fn_00869670
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: realloc
+    convention: cdecl
+    args: [{name: L}, {name: block}, {name: osize}, {name: nsize}, {name: file}, {name: line}]
+    returns: 0
+    at: 0x0086d390
+args:
+  - {name: L, kind: int, reg: edi, default: "0x1234", edges: none}
+  - name: tab
+    kind: in
+    reg: esi
+    size: 0x40
+    fields:
+      - {name: lsize, offset: 7, kind: u8, default: 2, edges: none}
+      - {name: arr, offset: 0xc, kind: ptr, to: arr}
+      - {name: node, offset: 0x10, kind: ptr, to: nodes}
+      - {name: sizearray, offset: 0x1c, kind: int, default: 3, edges: none}
+  - {name: arr, kind: in, size: 0x20}
+  - {name: nodes, kind: in, size: 0x20}
+capture: [calls]
+cases:
+  - {tab: {lsize: 0, sizearray: 0}}
+  - {tab: {lsize: 1, sizearray: 1}}
+  - {tab: {lsize: 2, sizearray: 3}}
+  - {tab: {lsize: 3, sizearray: 0}}
+  - {tab: {lsize: 3, sizearray: 100}}
+  - {tab: {lsize: 4, sizearray: 7}}
+  - {tab: {lsize: 0, sizearray: 5}}
