@@ -215,45 +215,77 @@ fn rec<const N: usize>(b: &[u8]) -> Record<N> {
 }
 
 /// `0x6F5940` (`ecx` = the 8-byte record of vtable `0xBB0974`): type 3 carrying the byte at `+6` through the net object chain.
+fn chain_006f5940(variant: Variant) -> support::Reached {
+    check_chain_sender("0x006f5940", 4, &[variant], |b, h| {
+        let mut r: Record08 = rec(b);
+        r.send_chain(h);
+        r.bytes.to_vec()
+    })
+}
+
+/// Two players, the net object takes the message: sent, the dirty byte cleared; a chain without a net object clears it unsent.
 #[test]
-fn fn_006f5940_record08_send_through_chain() {
-    let r = check_chain_sender(
-        "0x006f5940",
-        4,
-        &[
-            Variant { text: include_str!("fn_vectors/006f5940_ok.vec"), players: 2, busy: false, accepts: true, rows: 55 },
-            Variant { text: include_str!("fn_vectors/006f5940_busy.vec"), players: 2, busy: true, accepts: true, rows: 55 },
-            Variant { text: include_str!("fn_vectors/006f5940_refuse.vec"), players: 2, busy: false, accepts: false, rows: 55 },
-            Variant { text: include_str!("fn_vectors/006f5940_p1.vec"), players: 1, busy: false, accepts: true, rows: 55 },
-        ],
-        |b, h| {
-            let mut r: Record08 = rec(b);
-            r.send_chain(h);
-            r.bytes.to_vec()
-        },
-    );
-    assert!(r.sent > 0 && r.cleared_after_send > 0 && r.kept_after_refusal > 0 && r.busy_calls > 0 && r.absent_cleared > 0 && r.one_player > 0, "{r:?}");
+fn fn_006f5940_ok_record08_send_through_chain() {
+    let r = chain_006f5940(Variant { text: include_str!("fn_vectors/006f5940_ok.vec"), players: 2, busy: false, accepts: true, rows: 55 });
+    assert!(r.sent > 0 && r.cleared_after_send > 0 && r.absent_cleared > 0 && r.busy_calls > 0, "{r:?}");
+}
+
+/// The net object is busy: nothing is sent and the record stays.
+#[test]
+fn fn_006f5940_busy_record08_send_through_chain() {
+    let r = chain_006f5940(Variant { text: include_str!("fn_vectors/006f5940_busy.vec"), players: 2, busy: true, accepts: true, rows: 55 });
+    assert!(r.sent == 0 && r.busy_calls > 0, "{r:?}");
+}
+
+/// `0x6BB060` refuses: the record keeps its dirty byte.
+#[test]
+fn fn_006f5940_refuse_record08_send_through_chain() {
+    let r = chain_006f5940(Variant { text: include_str!("fn_vectors/006f5940_refuse.vec"), players: 2, busy: false, accepts: false, rows: 55 });
+    assert!(r.sent > 0 && r.kept_after_refusal > 0 && r.cleared_after_send == 0, "{r:?}");
+}
+
+/// One player: the sender returns after the player count.
+#[test]
+fn fn_006f5940_p1_record08_send_through_chain() {
+    let r = chain_006f5940(Variant { text: include_str!("fn_vectors/006f5940_p1.vec"), players: 1, busy: false, accepts: true, rows: 55 });
+    assert!(r.sent == 0 && r.one_player > 0, "{r:?}");
 }
 
 /// `0x6F5260` (`ecx` = the 0x50-byte record of vtable `0xBB0994`): type 4 carrying `+0x30..+0x50` through the net object chain.
+fn chain_006f5260(variant: Variant) -> support::Reached {
+    check_chain_sender("0x006f5260", 8, &[variant], |b, h| {
+        let mut r: Record50 = rec(b);
+        r.send_chain(h);
+        r.bytes.to_vec()
+    })
+}
+
+/// Two players, the net object takes the message: sent, the dirty byte cleared; a chain without a net object clears it unsent.
 #[test]
-fn fn_006f5260_record50_send_through_chain() {
-    let r = check_chain_sender(
-        "0x006f5260",
-        8,
-        &[
-            Variant { text: include_str!("fn_vectors/006f5260_ok.vec"), players: 2, busy: false, accepts: true, rows: 84 },
-            Variant { text: include_str!("fn_vectors/006f5260_busy.vec"), players: 2, busy: true, accepts: true, rows: 84 },
-            Variant { text: include_str!("fn_vectors/006f5260_refuse.vec"), players: 2, busy: false, accepts: false, rows: 84 },
-            Variant { text: include_str!("fn_vectors/006f5260_p1.vec"), players: 1, busy: false, accepts: true, rows: 84 },
-        ],
-        |b, h| {
-            let mut r: Record50 = rec(b);
-            r.send_chain(h);
-            r.bytes.to_vec()
-        },
-    );
-    assert!(r.sent > 0 && r.cleared_after_send > 0 && r.kept_after_refusal > 0 && r.busy_calls > 0 && r.absent_cleared > 0 && r.one_player > 0, "{r:?}");
+fn fn_006f5260_ok_record50_send_through_chain() {
+    let r = chain_006f5260(Variant { text: include_str!("fn_vectors/006f5260_ok.vec"), players: 2, busy: false, accepts: true, rows: 84 });
+    assert!(r.sent > 0 && r.cleared_after_send > 0 && r.absent_cleared > 0 && r.busy_calls > 0, "{r:?}");
+}
+
+/// The net object is busy: nothing is sent and the record stays.
+#[test]
+fn fn_006f5260_busy_record50_send_through_chain() {
+    let r = chain_006f5260(Variant { text: include_str!("fn_vectors/006f5260_busy.vec"), players: 2, busy: true, accepts: true, rows: 84 });
+    assert!(r.sent == 0 && r.busy_calls > 0, "{r:?}");
+}
+
+/// `0x6BB060` refuses: the record keeps its dirty byte.
+#[test]
+fn fn_006f5260_refuse_record50_send_through_chain() {
+    let r = chain_006f5260(Variant { text: include_str!("fn_vectors/006f5260_refuse.vec"), players: 2, busy: false, accepts: false, rows: 84 });
+    assert!(r.sent > 0 && r.kept_after_refusal > 0 && r.cleared_after_send == 0, "{r:?}");
+}
+
+/// One player: the sender returns after the player count.
+#[test]
+fn fn_006f5260_p1_record50_send_through_chain() {
+    let r = chain_006f5260(Variant { text: include_str!("fn_vectors/006f5260_p1.vec"), players: 1, busy: false, accepts: true, rows: 84 });
+    assert!(r.sent == 0 && r.one_player > 0, "{r:?}");
 }
 
 /// Run every row of a one-record method spec: `run` takes the input record and returns its bytes; the row's output is the record.
