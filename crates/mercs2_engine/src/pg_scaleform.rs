@@ -178,7 +178,8 @@ pub struct RenderStats {
 pub struct PgScaleform {
     /// `+0`: the vtable pointer.
     pub vtable: u32,
-    /// `+4`, `+8`, `+0xC`: the interface identity words and the reference count the header constructor `0x46AB30` writes.
+    /// `+4`, `+8`, `+0xC`: the interface identity words and the word the header constructor `0x46AB30` zeroes, the
+    /// pointer to the object's [`WeakProxy`].
     pub ident: [u32; 3],
     /// `+0x10`: the double-buffer index, 0 or 1.
     pub buffer_index: u32,
@@ -191,6 +192,15 @@ pub struct PgScaleform {
     /// `+0x6C030..+0x6C050`: eight words, the last four of which are an empty circular list (`+0x6C040` and `+0x6C044` hold
     /// the address of `+0x6C040`).
     pub list_block: [u32; 8],
+    /// The entries of the list at `+0x6C030` (count word `list_block[0]`, tail, head; nodes `{entry, next, previous}`),
+    /// as texture object addresses from the head.
+    pub held_textures: Vec<u32>,
+    /// The entries of the circular list at `+0x6C040`, as texture object addresses from the head's next (each object
+    /// is linked through its own words `+0x10` and `+0x14`).
+    pub textures: Vec<u32>,
+    /// The entries of the circular list anchored at `+0x6D090` (`+0x6D098` points at the anchor's link), from the
+    /// anchor's next.
+    pub cache: Vec<CacheEntry>,
     /// `+0x6C050`, `+0x6C054`: the viewport width and height.
     pub viewport: [u32; 2],
     /// `+0x6C0A4`: the dynamic vertex buffer, 16-byte vertices.
@@ -252,6 +262,8 @@ impl PgScaleform {
         }
         let list = object_address.wrapping_add(0x6C040);
         self.list_block = [0, 0, 0, 0, list, list, 0, 0];
+        self.held_textures.clear();
+        self.textures.clear();
         self.viewport = [0x500, 0x2D0];
         self.element_counts = [0, 0];
         self.tail_words = [0; 4];
@@ -493,6 +505,165 @@ impl BufferCache {
         self.keys[slot] = key;
         self.values[slot] = value;
         self.count = self.count.wrapping_add(1);
+    }
+}
+
+/// One entry of the cache list at `+0x6D090`; only the words `0x4B07D0` reads or writes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CacheEntry {
+    /// The two words at `[entry + 0xC]`, `None` when `+0xC` is zero.
+    pub holder: Option<HeldSlot>,
+    /// `+0x10`: the word passed with the holder to the release.
+    pub key: u32,
+    /// `+0x1C`: the number of passes the entry has been through.
+    pub age: u32,
+    /// The word at `+0xC` of the object `[[entry + 0x24]]` points at: `None` when `+0x24` is zero, `Some(0)` when
+    /// `[+0x24]` is zero.
+    pub bytes: Option<u32>,
+}
+
+/// The cache is trimmed when its entries' sizes add up to more than this (`cmp [..], 0x4E20` at `0x4B0858`).
+pub const CACHE_LIMIT: u32 = 0x4E20;
+/// An entry is a candidate for release only when its age is above this (`cmp esi, 5` at `0x4B082D`).
+pub const CACHE_MIN_AGE: u32 = 5;
+/// Address of the two-word release slot `0x4B07D0` empties on every call (`[0x0144EE04]`, `[0x0144EE08]`).
+pub const PENDING_RELEASE_ADDRESS: u32 = 0x0144_EE04;
+
+/// A Scaleform weak-pointer proxy, the object `+0xC` of a renderer points at.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WeakProxy {
+    /// `+0`: the number of references.
+    pub refs: u32,
+    /// `+4`: non-zero while the object it stands for lives.
+    pub alive: u8,
+}
+
+static ELEMENT_RELEASE_LOGGED: AtomicBool = AtomicBool::new(false);
+
+impl PgScaleform {
+    /// `0x004AD720` (vtable slot `+0x84`; stack = a texture object): appends the texture to the list at `+0x6C030`
+    /// (`0x4ADAE0`, SecuROM slot `[0x0245DF24]` to `0x4BEDE0`), then calls the function `[[texture + 8]]` on it, here
+    /// `hook`. The exe's branches for a failed node allocation have no counterpart.
+    pub fn hold_texture(&mut self, texture: u32, hook: &mut dyn FnMut(u32)) {
+        self.held_textures.push(texture);
+        self.list_block[0] = self.list_block[0].wrapping_add(1);
+        hook(texture);
+    }
+
+    /// `0x004AD750` (vtable slot `+0x80`): calls vtable slot `+0x30` (`release`) on every entry of the list at
+    /// `+0x6C030` from its head, then empties the list (`0x4079D0`, SecuROM slot `[0x0245DEC0]` to `0x47B2D0`).
+    pub fn release_held_textures(&mut self, release: &mut dyn FnMut(u32)) {
+        for &t in &self.held_textures {
+            release(t);
+        }
+        self.clear_held_textures();
+    }
+
+    /// `0x0047B2D0` (`edi` = the list): frees every node, taking one off the count for each.
+    fn clear_held_textures(&mut self) {
+        self.list_block[0] = self.list_block[0].wrapping_sub(self.held_textures.len() as u32);
+        self.held_textures.clear();
+    }
+
+    /// `0x004B07D0` (stack = the renderer): one pass over the cache list at `+0x6D090`. Every entry's age goes up by
+    /// one; the sizes of the entries that have a holder and a buffer are added up. When the sum is above
+    /// [`CACHE_LIMIT`], the entry of those with the greatest age above [`CACHE_MIN_AGE`] (compared as signed, the first
+    /// of equals) is released through vtable slot `+0x38` (`0x4AFC60`, [`release_held`]) and its holder's two words are
+    /// zeroed. Then, whatever the sum, the slot `pending` at [`PENDING_RELEASE_ADDRESS`] is emptied: when its first word
+    /// is non-zero, that object's vtable slot `+0x38` (`release_pending`: the object, the slot's address, `1`) runs on it.
+    pub fn trim_cache(
+        &mut self,
+        pending: &mut [u32; 2],
+        destroy: &mut dyn FnMut(u32, u32),
+        release_pending: &mut dyn FnMut(u32, u32, u32),
+    ) {
+        let mut total = 0u32;
+        let mut best = 0i32;
+        let mut victim = None;
+        for (i, e) in self.cache.iter_mut().enumerate() {
+            e.age = e.age.wrapping_add(1);
+            let mut old = 0u32;
+            if let (Some(bytes), Some(_)) = (e.bytes, e.holder) {
+                if e.age > CACHE_MIN_AGE {
+                    old = e.age;
+                }
+                total = total.wrapping_add(bytes);
+            }
+            if old as i32 > best {
+                best = old as i32;
+                victim = Some(i);
+            }
+        }
+        if total > CACHE_LIMIT {
+            if let Some(holder) = victim.and_then(|i| self.cache[i].holder.as_mut()) {
+                release_held(holder, destroy);
+                *holder = HeldSlot::default();
+            }
+        }
+        if pending[0] != 0 {
+            release_pending(pending[0], PENDING_RELEASE_ADDRESS, 1);
+        }
+        *pending = [0, 0];
+    }
+
+    /// `0x004AD680`, the destructor's body: `+0` = `0xBACEC8`; while the list at `+0x6C040` has an entry, its vtable
+    /// slot `+0x2C` (`detach`) runs on it, and takes it off the list; the list at `+0x6C030` is emptied (`0x4079D0`);
+    /// `0x84E620` releases the record at `+0x20` of each element from the last to the first (not ported, as the records
+    /// `0x84E180` builds are not: one `[unported]` line is printed for the whole run); `+0` = `0xBD7BA4`; the weak
+    /// proxy at `+0xC` is marked dead and loses one reference. Returns whether that was the last, on which the exe
+    /// frees the proxy.
+    pub fn destroy(&mut self, detach: &mut dyn FnMut(&mut PgScaleform, u32), proxy: Option<&mut WeakProxy>) -> bool {
+        self.vtable = 0x00BA_CEC8;
+        while let Some(&t) = self.textures.first() {
+            detach(self, t);
+        }
+        self.clear_held_textures();
+        if !ELEMENT_RELEASE_LOGGED.swap(true, Ordering::Relaxed) {
+            println!("[unported] 0x0084E620 release of the element records (element +0x20)");
+        }
+        self.vtable = 0x00BD_7BA4;
+        match proxy {
+            Some(p) => {
+                p.alive = 0;
+                p.refs = p.refs.wrapping_sub(1);
+                p.refs == 0
+            }
+            None => false,
+        }
+    }
+}
+
+/// The type word of a texture asset, `pandemic_hash_m2("texture")`, as `0x4AD8E0` passes it to `0x874150`.
+pub const TEXTURE_ASSET_TYPE: u32 = 0xF011_157A;
+
+/// The renderer's texture object (vtable `0xBACF50`); only the words the ported methods touch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PgTexture {
+    /// The object's address, by which the renderer's lists know it.
+    pub address: u32,
+    /// `+0x30`: the texture asset's name hash.
+    pub name: u32,
+}
+
+impl PgTexture {
+    /// `0x004AD8E0` (vtable slot `+0x18`): looks the asset up with `0x874150` on `{name, TEXTURE_ASSET_TYPE}` (under the
+    /// critical section at `0x1174FFC`) and returns whether there is one whose 16-bit word at `+0x14` is 2 or 4. `find`
+    /// is the lookup: that word of the asset found, `None` when there is none.
+    pub fn asset_is_kind_2_or_4(&self, find: &mut dyn FnMut([u32; 2]) -> Option<u16>) -> bool {
+        matches!(find([self.name, TEXTURE_ASSET_TYPE]), Some(2 | 4))
+    }
+
+    /// `0x004AD940` (vtable slot `+0x2C`; `renderer` is the object `+0x24` points at): takes the first node of the
+    /// renderer's list at `+0x6C030` that holds this texture off it (`0x416B80`, SecuROM slot `[0x02459198]` to
+    /// `0x656930`), if there is one, then runs vtable slot `+0x30` (`release`) on the texture in every case.
+    pub fn detach(&self, renderer: Option<&mut PgScaleform>, release: &mut dyn FnMut(u32)) {
+        if let Some(r) = renderer {
+            if let Some(i) = r.held_textures.iter().position(|&t| t == self.address) {
+                r.held_textures.remove(i);
+                r.list_block[0] = r.list_block[0].wrapping_sub(1);
+            }
+        }
+        release(self.address);
     }
 }
 
