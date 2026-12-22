@@ -33,9 +33,19 @@ mod support {
     pub fn float(b: &[u8], off: usize) -> f32 {
         f32::from_bits(word(b, off))
     }
+
+    /// Whether an f32 the exe wrote and one the port computed are the same bits, or the one pair this lane accepts: an
+    /// invalid operation (infinity minus infinity, ...) gives `0xFFC00000` on any x86 processor, the exe's value, and
+    /// `0x7FC00000` on the arm64 machine the tests run on, for the same Rust. Nothing else is loosened: any other NaN
+    /// payload, or the pair the other way round, is a difference (main, 2026-12-22, BRIEF_LANE.md).
+    pub fn same_f32_bits(exe: u32, port: u32) -> bool {
+        exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
+    }
 }
 
+use mercs2_core::glam::Vec3;
 use mercs2_core::random::Lcg;
+use mercs2_formats::fn_vectors::End;
 use mercs2_population::runtime_spawner::RuntimeSpawner;
 use support::{float, load, returned, word};
 
@@ -207,5 +217,96 @@ fn fn_004e2770_skip_roll() {
         assert_eq!(got as u32, c.output_u32(1) & 0xFF, "case {}: al", c.index);
         assert_eq!(c.outputs[0], *input, "case {}: the block is not written", c.index);
         assert_eq!(word(&c.outputs[2], 0), rng.state, "case {}: the draw state", c.index);
+    }
+}
+
+/// `FUN_004E26F0`: `RuntimeSpawner::deactivates_after_spawn` on every row of `004e26f0.vec`, with the draw state as
+/// for `skip_roll` (the game's global at `0x00DFCBAC`).
+#[test]
+fn fn_004e26f0_deactivates_after_spawn() {
+    let v = load(include_str!("fn_vectors/004e26f0.vec"), "0x004e26f0");
+    let (rows, other) = returned(&v);
+    assert_eq!(other, 0, "every row of the exe run returned");
+    assert!(!rows.is_empty());
+    for c in rows {
+        let input = &c.inputs[0];
+        let s = spawner_of(input);
+        let mut rng = Lcg::new(word(&c.inputs[1], 0));
+        let got = s.deactivates_after_spawn(&mut rng);
+        // the exe sets AL only (MOV AL,1 / SETZ AL) and clobbers DL; the caller tests AL
+        assert_eq!(got as u32, c.output_u32(1) & 0xFF, "case {}: al", c.index);
+        assert_eq!(c.outputs[0], *input, "case {}: the block is not written", c.index);
+        assert_eq!(word(&c.outputs[2], 0), rng.state, "case {}: the draw state", c.index);
+    }
+}
+
+/// `FUN_004E11F0`: `RuntimeSpawner::cycle_countdown` on every row of `004e11f0.vec`. The door request the exe posts
+/// (`CALL 0x4E57D0`, whose body reads `fs:[2Ch]`) is not modelled by the harness: every row where the port posts a door
+/// request ends `fault` at 0x004E57DD. Those rows are checked as exactly the posting rows; the rest are compared bit for
+/// bit, with the posted struct (`[1, owner, door, 0]`) read from the stack window.
+#[test]
+fn fn_004e11f0_cycle_countdown() {
+    let v = load(include_str!("fn_vectors/004e11f0.vec"), "0x004e11f0");
+    let (rows, other) = returned(&v);
+    assert!(!rows.is_empty());
+    for c in rows {
+        let input = &c.inputs[0];
+        let mut s = spawner_of(input);
+        let (running, door) = s.cycle_countdown(c.input_f32(1));
+        let have = spawner_block(&s, input);
+        let want = &c.outputs[0];
+        // only the Cycle float is written; the rest of the block compares as bytes
+        assert_eq!(have[..0x5C], want[..0x5C], "case {}: the block before Cycle", c.index);
+        assert_eq!(have[0x60..], want[0x60..], "case {}: the block after Cycle", c.index);
+        assert!(support::same_f32_bits(word(want, 0x5C), word(&have, 0x5C)), "case {}: Cycle", c.index);
+        assert_eq!(c.output_u32(1), running as u32, "case {}: eax", c.index);
+        // [esp+8] at entry is STACK_TOP - 0x10 = 0x0F0EFFF0 (the harness's STACK_TOP is 0x0F0F0000): the struct the exe
+        // writes: the constant 1, owner, door, and the byte 0 at +0xC.
+        let want_struct = match door {
+            Some(d) => {
+                let mut m = vec![0u8; 16];
+                m[0..4].copy_from_slice(&1u32.to_le_bytes());
+                m[4..8].copy_from_slice(&d.owner.to_le_bytes());
+                m[8..12].copy_from_slice(&d.door.to_le_bytes());
+                m
+            }
+            None => vec![0u8; 16],
+        };
+        assert_eq!(c.outputs[2], want_struct, "case {}: the door request struct", c.index);
+    }
+    assert!(other > 0, "the posting rows are the exe's fault rows");
+    for c in v.cases.iter().filter(|c| c.end != End::Returned) {
+        assert_eq!(c.end, End::Fault, "case {}", c.index);
+        assert!(c.detail.contains("0x004E57DD"), "case {}: {}", c.index, c.detail);
+        let mut s = spawner_of(&c.inputs[0]);
+        let (_, door) = s.cycle_countdown(c.input_f32(1));
+        assert!(door.is_some(), "case {}: the exe faults in the post, so the port posts here", c.index);
+    }
+}
+
+/// `FUN_004E38D0`: `RuntimeSpawner::in_active_range` on every row of `004e38d0.vec`. The anchors are the one array at
+/// `0x01796530` (`[0..cameras_n]` is the cameras list, `[3..3 + players_n]` the players list: the exe's players base
+/// `0x01796554` is entry 3).
+#[test]
+fn fn_004e38d0_in_active_range() {
+    let v = load(include_str!("fn_vectors/004e38d0.vec"), "0x004e38d0");
+    let (rows, other) = returned(&v);
+    assert_eq!(other, 0, "every row of the exe run returned");
+    assert!(!rows.is_empty());
+    for c in rows {
+        let input = &c.inputs[1];
+        let s = spawner_of(input);
+        let pos = Vec3::new(float(&c.inputs[0], 0), float(&c.inputs[0], 4), float(&c.inputs[0], 8));
+        let a = &c.inputs[4];
+        let anchors: Vec<Vec3> = (0..8)
+            .map(|k| Vec3::new(float(a, 12 * k), float(a, 12 * k + 4), float(a, 12 * k + 8)))
+            .collect();
+        let n_cam = word(&c.inputs[2], 0) as usize;
+        let n_pl = word(&c.inputs[3], 0) as usize;
+        let got = s.in_active_range(pos, &anchors[..n_cam], &anchors[3..3 + n_pl]);
+        // the exe sets AL only (MOV EAX,1 / XOR EAX,EAX / the JC returns) and the caller tests AL
+        assert_eq!(got as u32, c.output_u32(1) & 0xFF, "case {}: al", c.index);
+        assert_eq!(c.outputs[0], *input, "case {}: the block is not written", c.index);
+        assert_eq!(c.outputs[2], c.inputs[2], "case {}: the cameras count is not written", c.index);
     }
 }
