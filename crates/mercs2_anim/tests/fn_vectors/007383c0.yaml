@@ -1,0 +1,31 @@
+name: "Track::FadeOut, 0x7383C0 (FUN_007383C0): fade-out progress, rate and eased weight of one track"
+function: 0x007383C0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x7383C0..0x738418): eax = the track (reg eax); xmm1 = the duration (f32, reg xmm1); the
+#   track's [eax+0x08] progress and [eax+0x1E] flag byte; [0x00B977F8] = WEIGHT_EPSILON (f32, read by COMISS; value captured
+#   below); [0x00B9B664] = 1.0 (f32 0x3F800000). No stack argument, RET (pops 0).
+# Branches:
+#   instant (COMISS: epsilon > duration, JBE at 0x7383CB not taken): [eax+0x1E] &= 0xF7 (clears 0x08), [eax+0x08] = 1.0,
+#     [eax+0x10] = 0.0, [eax+0x0C] = 0.0. Reached by duration 0, -0, denormals.
+#   not instant (JBE taken, at 0x7383EC): if bit 0x08 of [eax+0x1E] is set, [eax+0x08] = 1.0 - [eax+0x08] (SUBSS, at
+#     0x7383FC); then [eax+0x1E] &= 0xF7 and [eax+0x0C] = 1.0 / duration (DIVSS). [eax+0x10] is not written. Reached by
+#     duration exactly WEIGHT_EPSILON (0x38D1B717), by 2.0 with the flag set and clear, by +inf (rate 0.0), and by NaN.
+# Writes: progress (+0x08), rate (+0x0C), eased (+0x10; instant only), flag byte (+0x1E). Nothing else.
+args:
+  - {name: self, kind: this, reg: eax, size: 32, fields: [{name: progress, offset: 8, kind: f32}, {name: rate, offset: 12, kind: f32}, {name: eased, offset: 16, kind: f32}, {name: flags, offset: 30, kind: u8}]}
+  - {name: duration, kind: f32, reg: xmm1, min: -10, max: 10}
+capture: ["out:self", "mem:0x00B977F8:4"]
+cases:
+  - {self: {progress: 0.25, rate: 3.0, eased: 0.5, flags: 0}, duration: 0.0}
+  - {self: {progress: 0.25, rate: 3.0, eased: 0.5, flags: 8}, duration: 0.0}
+  - {self: {progress: 0.25, rate: 3.0, eased: 0.5, flags: 8}, duration: "-0"}
+  - {self: {progress: 0.25, rate: 3.0, eased: 0.5, flags: 0}, duration: 2.0}
+  - {self: {progress: 0.25, rate: 3.0, eased: 0.5, flags: 8}, duration: 2.0}
+  - {self: {progress: 0.25, rate: 3.0, eased: 0.5, flags: 47}, duration: 4.0}
+  - {self: {progress: 0.25, rate: 3.0, eased: 0.5, flags: 0}, duration: "0x38D1B717"}
+  - {self: {progress: 0.25, rate: 3.0, eased: 0.5, flags: 8}, duration: "0x38D1B717"}
+  - {self: {progress: 0.25, rate: 3.0, eased: 0.5, flags: 8}, duration: "inf"}
+  - {self: {progress: 0.25, rate: 3.0, eased: 0.5, flags: 8}, duration: "nan"}
+generate: {seed: 54, count: 120, edges: true}
