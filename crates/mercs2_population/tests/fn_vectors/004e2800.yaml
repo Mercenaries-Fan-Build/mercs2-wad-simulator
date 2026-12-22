@@ -1,0 +1,16 @@
+name: RuntimeSpawner::record_skip, FUN_004E2800 (a skipped cycle)
+function: 0x004e2800
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: eax = the spawner object (the RuntimeSpawner block, 0x94 bytes). Reads only the MaxSkips byte [eax+0x8F] (signed).
+# Writes: [eax+0x92] (NoSkipRun) = 0 on every path (0x4E2808). Then `cmp [eax+0x8F],0` (0x4E2802): when MaxSkips <= 0
+#   (0x4E280E JLE) nothing else; when MaxSkips > 0, [eax+0x91] (SkipRun) += 1 (0x4E2810, a byte add, wraps at 0xFF).
+# Every other byte of the block is untouched (the spec fills them with 0xA5 and the test checks them).
+# Calls: none. Clobbers ecx (XOR CL,CL). eax is not changed. Ret pops 0 (cdecl, no arguments).
+# Branches: MaxSkips <= 0 is reached by the edge values 0x00, 0x80 (-128), 0xFF (-1); MaxSkips > 0 by 0x01, 0x7F (127).
+#   SkipRun wrap (0xFF + 1 = 0x00) is reached by the edge case of the SkipRun byte 0xFF with MaxSkips > 0.
+args:
+  - {name: self, kind: this, size: 148, fill: 0xA5, reg: eax, fields: [{name: max_skips, offset: 0x8F, kind: u8}, {name: max_no_skips, offset: 0x90, kind: u8}, {name: skip_run, offset: 0x91, kind: u8}, {name: no_skip_run, offset: 0x92, kind: u8}]}
+capture: [this]
+generate: {seed: 7, count: 200, edges: true}
