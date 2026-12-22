@@ -39,13 +39,18 @@ fn fistp(x: f64) -> i32 {
 
 /// `0x8C2320`: the least float, counted up from 0 by 0.01, that rounds to an integer other than 0 (1.0 past 1.1).
 fn least_rounding_up() -> f64 {
+    search_least_rounding_up(ROUND_END)
+}
+
+/// `0x8C2320` with the end word `[0xB57FAC]` passed in as `end` (the image holds [`ROUND_END`]; the vectors poke another).
+fn search_least_rounding_up(end: f32) -> f64 {
     let mut f = 0.0f32;
     loop {
         if fistp(ld(f)) != 0 {
             return ld(f);
         }
-        f = st(ld(f) + ROUND_STEP);
-        if ROUND_END <= f || f.is_nan() {
+        f = st(fadd(ld(f), ROUND_STEP));
+        if end <= f || f.is_nan() {
             return 1.0;
         }
     }
@@ -413,5 +418,40 @@ mod fn_vectors {
             assert_eq!(got, expect, "case {} whole object", c.index);
         }
         assert!(snan_rows > 0, "the signalling-NaN rule is exercised by some rows");
+    }
+
+    /// The 80-bit x87 register image (10 bytes, little-endian) as an f64. Exact for the finite values these vectors hold
+    /// (their significands are 24 bits at most).
+    fn ext_to_f64(b: &[u8]) -> f64 {
+        let m = u64::from_le_bytes(b[0..8].try_into().expect("8 bytes"));
+        let se = u16::from_le_bytes([b[8], b[9]]);
+        let sign = if se & 0x8000 != 0 { -1.0 } else { 1.0 };
+        let e = i32::from(se & 0x7FFF);
+        if m == 0 {
+            return sign * 0.0;
+        }
+        sign * (m as f64) * 2f64.powi(e - 16383 - 63)
+    }
+
+    /// `fn_008c2320_least_rounding_up`: `0x8C2320` on its two specs, each one case with no arguments. `008c2320.vec` runs on
+    /// the image's constants: the search returns at the first f that rounds to 1, after the loop has gone round. The
+    /// second spec pokes the end word `[0xB57FAC]` to 0.0 (its yaml says so; the test checks that line), so the first
+    /// comparison takes the 1.0 branch. Together the two reach every branch of the exe.
+    #[test]
+    fn fn_008c2320_least_rounding_up() {
+        let image = Vectors::parse(include_str!("../../tests/fn_vectors/008c2320.vec")).expect("vectors file parses");
+        let poked = Vectors::parse(include_str!("../../tests/fn_vectors/008c2320_round_end0.vec")).expect("vectors file parses");
+        let poke_yaml = include_str!("../../tests/fn_vectors/008c2320_round_end0.yaml");
+        assert!(poke_yaml.contains("address: 0x00B57FAC, bytes: \"00000000\""), "the poked spec sets the end word to 0.0");
+        for (v, end) in [(&image, ROUND_END), (&poked, 0.0f32)] {
+            assert_eq!(v.header("function"), Some("0x008c2320"), "vectors file is for another function");
+            assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+            assert_eq!(v.cases.len(), 1);
+            for c in &v.cases {
+                assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+                let want = ext_to_f64(&c.outputs[0]);
+                assert_eq!(search_least_rounding_up(end).to_bits(), want.to_bits(), "st0 of case {}", c.index);
+            }
+        }
     }
 }
