@@ -392,6 +392,41 @@ pub fn quat_swing(p: [f32; 4], v: [f32; 4]) -> [f32; 4] {
     quat_axis_angle([st(s * e0), st(s * e1), st(s * e2), st(s * 0.0)], theta)
 }
 
+/// `0x41F160` (`FUN_0041f160`, one stack argument): `_CIacos` (`0x9EE82C`, MSVCR80's) of the float `x`, left in `st0`
+/// as the double, the exe's `fld dword; call _CIacos` and nothing after it. A NaN argument comes back as itself
+/// (quiet); a magnitude above 1 gives the invalid-operation NaN. The finite values are the host's double `acos`, which
+/// is within one unit in the last place of MSVCR80's `__libm_sse2_acos` and not always equal to it.
+pub fn acos_41f160(x: f32) -> f64 {
+    let v = ld(x);
+    if v.is_nan() {
+        return f64::from_bits(v.to_bits() | 0x0008_0000_0000_0000);
+    }
+    v.acos()
+}
+
+/// `0x41F180` (`FUN_0041f180`, `ecx` = `src`, one stack argument = the output, `ret 4`): `src` copied (`fld; fstp`),
+/// then every lane scaled by `s`, where `n` = `(x² + y²) + z²` (SSE, the `w` lane left out) and `s` is 0 when `n` is
+/// 0 (`ucomiss; lahf; test ah, 0x44; jnp`), else `1 / 0x401740(n)` (`fld; fsqrt` at 53 bits, `fld1; fdivrp`, stored as
+/// a float). When `src.w` is below 0 (`comiss 0, [src+0xC]; jbe`) each scaled lane `v` becomes `-0.0 - v` (`subss`
+/// from `[0xBEAA2C]` = -0.0, [`mercs2_core::d3dx::neg_zero_minus`]).
+pub fn quat_unit_axis_positive_w(src: [f32; 4]) -> [f32; 4] {
+    let c = [st(ld(src[0])), st(ld(src[1])), st(ld(src[2])), st(ld(src[3]))];
+    let n = (c[0] * c[0] + c[1] * c[1]) + c[2] * c[2];
+    let s = if n == 0.0 { 0.0 } else { st(1.0 / ld(n).sqrt()) };
+    let scaled = [c[0] * s, c[1] * s, c[2] * s, c[3] * s];
+    if 0.0 > src[3] {
+        scaled.map(mercs2_core::d3dx::neg_zero_minus)
+    } else {
+        scaled
+    }
+}
+
+/// `0x41F280` (`FUN_0041f280`): `ESI` = a 4x4 matrix, `EDI` = the output; `0x8231D0` ([`mercs2_core::d3dx::matrix_to_quaternion`])
+/// of the matrix, its four floats copied to `[edi]`, `eax` = `edi`.
+pub fn matrix_to_quaternion_41f280(m: &[f32; 16]) -> [f32; 4] {
+    mercs2_core::d3dx::matrix_to_quaternion(m)
+}
+
 /// `0x41F090`: the rotation angle of a quaternion, `2 acos(|w|)` with `|w|` stored as a float and the CRT's double
 /// `acos` (`__libm_sse2_acos`, `cvtsd2ss`); 0 when `|w| ≥ 1` (`0x41F0C7`: the `> 0` branch keeps the zeroed `xmm0`).
 pub fn quat_angle(q: [f32; 4]) -> f32 {
