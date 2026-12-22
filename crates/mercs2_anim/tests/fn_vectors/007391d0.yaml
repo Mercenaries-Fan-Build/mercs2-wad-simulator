@@ -1,0 +1,56 @@
+# 0x7391D0: the destructor of the civilian land-movement node (vtable 0xBD2ED0), called by 0x738E00's delete path. Registers:
+# ecx = the node (edi, 0x7391D3); no stack arguments; plain `ret`; saves ebx/esi/edi.
+# Order (all four embedded teardowns, then the samplers): the Result-side node at +0x2CC (link word [+0x2F8], unlink 0x736950 with
+# esi = +0x2F4 when set; header word +0x2D4 &= 0xFFFC; vtable +0x2CC = 0xBD2CCC), Foot Placement 0x744F40 (ecx = +0x25C), the
+# GlobalSrt-side node at +0x1FC (link word [+0x238], unlink 0x736950 with esi = +0x234; header +0x204; vtable +0x1FC = 0xBD2CCC),
+# the blend at +0x178 (track array [+0x1A0]: when set, 0x407A20(array, 0x24, [array-4], 0x738190) then the free 0x84ACD0 with
+# esi = array-4; header +0x180; vtable +0x178 = 0xBD2CCC), the four samplers' destructor body 0x745800 with ecx = +0x128, +0xD8,
+# +0x88, +0x38, then header +0x08 &= 0xFFFC and vtable +0x00 = 0xBD2CCC.
+# Every callee is a recording stub (0x745800 is the sampler destructor body, tested in 00745800.yaml). The Foot Placement call is
+# the anchor that gives the node's address (ecx - 0x25C).
+# This file: no track array (the JZ at 0x739267), the two link words clear and set. The array path is 007391d0_array.yaml.
+function: 0x007391d0
+name: fn_007391d0_civ_destruct
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: unlink
+    convention: stdcall
+    at: 0x00736950
+    args: [{name: src, reg: ecx}, {name: slot}]
+    returns: 0
+  - name: foot
+    convention: cdecl
+    at: 0x00744F40
+    args: [{name: this, reg: ecx}]
+    returns: 0
+  - name: arrdel
+    convention: stdcall
+    at: 0x00407A20
+    args: [{name: p}, {name: size}, {name: count}, {name: dtor}]
+    returns: 0
+  - name: free
+    convention: cdecl
+    at: 0x0084ACD0
+    args: [{name: p, reg: esi}]
+    returns: 0
+  - name: sampler
+    convention: cdecl
+    at: 0x00745800
+    args: [{name: this, reg: ecx}]
+    returns: 0
+args:
+  - {name: node, kind: inout, size: 0x300, reg: ecx, fields: [
+      {name: head0, offset: 0x08, kind: u16, default: 0x000B},
+      {name: head1, offset: 0x180, kind: u16, default: 0x000B},
+      {name: head2, offset: 0x204, kind: u16, default: 0x000B},
+      {name: head3, offset: 0x2D4, kind: u16, default: 0x000B},
+      {name: link1, offset: 0x238, kind: int, default: 0, edges: none},
+      {name: link2, offset: 0x2F8, kind: int, default: 0, edges: none},
+      {name: array, offset: 0x1A0, kind: int, default: 0, edges: none}]}
+capture: ["out:node", calls]
+cases:
+  - {}
+  - {node: {link1: 5}}
+  - {node: {link2: 6}}
+  - {node: {link1: 5, link2: 6, head0: "0xFFFF", head1: "0xFFFF", head2: 0, head3: 3}}
