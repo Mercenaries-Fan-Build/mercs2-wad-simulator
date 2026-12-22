@@ -1127,7 +1127,7 @@ mod fn_vectors_w_timer {
     /// `[0x1175DA0]` / `[0x1176170]` and the networked session's answer of `0x6CECF0` are not compared (the spec replaces it by
     /// the identity on the steps).
     #[test]
-    fn fn_004f5530_mode_1_step_timer_with_a_controller() {
+    fn fn_004f5530_mode1_step_timer_with_a_controller() {
         let (mut kept, mut rebuilt, mut dropped) = (0, 0, 0);
         for c in load(include_str!("../tests/fn_vectors/004f5530_mode1.vec"), 118) {
             let t = run(&c, 1);
@@ -1160,7 +1160,7 @@ mod fn_vectors_w_timer {
     /// `0x4F5530`, `Time::step_timer`, framerate mode 1 with no controller: built from the settings (`0x4F55BB..0x4F563F`) and
     /// run for the frame. The same PARTIAL as above; the new object's own bytes are not captured (its address is the allocator's).
     #[test]
-    fn fn_004f5530_mode_1_step_timer_builds_the_controller() {
+    fn fn_004f5530_mode1_new_step_timer_builds_the_controller() {
         let mut built = 0;
         for c in load(include_str!("../tests/fn_vectors/004f5530_mode1_new.vec"), 112) {
             let t = run(&c, 0);
