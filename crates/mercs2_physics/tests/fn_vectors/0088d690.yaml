@@ -1,0 +1,62 @@
+name: "hkQuaternion::set(const hkRotation&) through the forwarder 0x88D690 (motion.rs matrix_to_quat): ECX = out, [esp+4] = the rotation's three columns"
+function: 0x0088D690
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# 0x88D690 (PROVEN, disassembly 0x88D690..0x88D69F): push esi; mov esi,[esp+8] (the rotation pointer, the stack argument);
+#   push ecx (the out pointer, from the register); call 0x88D4F0; add esp,4; pop esi; ret 4.
+# 0x88D4F0 (PROVEN, disassembly 0x88D4F0..0x88D682; cdecl, plain RET): ESI = the rotation: three columns of four f32 lanes
+#   (column c at byte 16c, row r at 4r), so the reads are r0c0 [0x00], r1c0 [0x04], r2c0 [0x08], r0c1 [0x10], r1c1 [0x14],
+#   r2c1 [0x18], r0c2 [0x20], r1c2 [0x24], r2c2 [0x28]. The out pointer is [ebp+8] at 0x88D4F0 (the pushed ECX); it receives
+#   four f32 words at +0, +4, +8, +C.
+# Trace (PROVEN, 0x88D4F9..0x88D516): trace = F((r0c0 + r1c1) + r2c2), compared with 0.0 (fcom; test ah,0x41; jnz 0x88D584:
+#   zero and NaN take the second path).
+# Positive path (0x88D518..0x88D57F, 0x88D65F..0x88D682): the square root of trace + 1.0 (double [0xBEA990] = 1.0) through
+#   CALL 0x9EE730 (_CIsqrt, JMP [0xB053AC] in msvcr80.dll), f = 0.5 / s (double [0xBEA940] = 0.5).
+# Non-positive path (0x88D584..0x88D65B): i = 1 when r0c0 < r1c1, then i = 2 when r_ii < r2c2 (ordered compares; NaN keeps
+#   i); j, k the next two of (1, 2, 0); s = _CIsqrt((r_ii - (r_kk + r_jj)) + 1.0); the rest as the port's comment at
+#   motion.rs:18-27 says. Its sqrt argument can be negative only when a diagonal is NaN, so the error path (errno, TLS slot
+#   15 and FLS index 6, as in r2_cisqrt_errno.yaml) is reached only through NaN rows; the thread block below serves it.
+# Branches reached by the cases (each named where it is taken):
+#   positive path (trace > 0): case "identity", case "positive trace with off-diagonals".
+#   trace = 0 (the zero compare, branch 0x88D516 taken): case "zero trace".
+#   i = 0 (r0c0 >= r1c1 and r0c0 >= r2c2): case "pivot 0".
+#   i = 1 (r0c0 < r1c1, and r1c1 >= r2c2): case "pivot 1".
+#   i = 2 by the first compare then the second (r0c0 < r1c1 < r2c2): case "pivot 2 by both".
+#   i = 2 by the second compare alone (r0c0 >= r1c1, r0c0 < r2c2): case "pivot 2 by second".
+#   NaN in a diagonal (the unordered compare keeps i, and the sqrt gets NaN): the NaN cases.
+args:
+  - {name: out, kind: out, reg: ecx, size: 16}
+  - name: m
+    kind: in
+    size: 48
+    fields:
+      - {name: r0c0, offset: 0x00, kind: f32, min: -4.0, max: 4.0, default: 0.0}
+      - {name: r1c0, offset: 0x04, kind: f32, min: -4.0, max: 4.0, default: 0.0}
+      - {name: r2c0, offset: 0x08, kind: f32, min: -4.0, max: 4.0, default: 0.0}
+      - {name: r0c1, offset: 0x10, kind: f32, min: -4.0, max: 4.0, default: 0.0}
+      - {name: r1c1, offset: 0x14, kind: f32, min: -4.0, max: 4.0, default: 0.0}
+      - {name: r2c1, offset: 0x18, kind: f32, min: -4.0, max: 4.0, default: 0.0}
+      - {name: r0c2, offset: 0x20, kind: f32, min: -4.0, max: 4.0, default: 0.0}
+      - {name: r1c2, offset: 0x24, kind: f32, min: -4.0, max: 4.0, default: 0.0}
+      - {name: r2c2, offset: 0x28, kind: f32, min: -4.0, max: 4.0, default: 0.0}
+capture: ["out:out"]
+cases:
+  - {m: {r0c0: 1.0, r1c1: 1.0, r2c2: 1.0}}
+  - {m: {r0c0: 0.0, r1c1: 0.0, r2c2: 0.0}}
+  - {m: {r0c0: 1.0, r1c1: -0.5, r2c2: -0.5}}
+  - {m: {r0c0: 0.1, r1c1: -0.5, r2c2: -0.5}}
+  - {m: {r0c0: -0.5, r1c1: 0.1, r2c2: -0.5}}
+  - {m: {r0c0: -0.5, r1c1: -0.4, r2c2: 0.1}}
+  - {m: {r0c0: -0.4, r1c1: -0.5, r2c2: 0.1}}
+  - {m: {r0c0: 0.3, r1c1: 0.4, r2c2: 0.5, r1c0: 0.6, r0c1: -0.1, r2c0: 0.3, r2c1: -0.2, r1c2: 0.2, r0c2: 0.1}}
+  - {m: {r0c0: "nan", r1c1: 0.5, r2c2: 0.5}}
+  - {m: {r0c0: 0.5, r1c1: "nan", r2c2: 0.5}}
+  - {m: {r0c0: -0.5, r1c1: -0.5, r2c2: "nan"}}
+  - {m: {r0c0: "inf", r1c1: "-inf", r2c2: 0.5}}
+generate: {seed: 7, count: 200, edges: true}
+libraries: [msvcr80.dll]
+imports: auto
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
