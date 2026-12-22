@@ -1,0 +1,48 @@
+name: network manager lobby tick, 0x6C9B00 (Session::lobby_tick)
+function: 0x006c9b00
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = manager + 0x14 (this; esi = edi - 0x14 = the manager for the first call), one unused stack word (ret 4), [0x17C0BC8] dword.
+# When [0x17C0BC8] == 1: with a transport (this+0x130 = manager +0x144) whose byte +9 is 0, +0x158 (this+0x144) = 1 and 0x6C8EE0 is
+#   called with esi = the manager (cdecl, no stack word; the stub does nothing). Then the transport is read again: when it is not 0,
+#   its +9 is not 0 and [[transport+0x3C]+0x24] != 2: +0x159 (this+0x145) = 1 and, when [[transport+0x3C]+8] != 0 and
+#   [transport+0x1C] != 2, 0x847550 is called with ecx = [0x1175A6C], eax = inner + 0xC and the stack word
+#   [0xCF281C + 4 * [[0x1176018]]] (a pointer table in the image: 0xBBCAE4, 0xBE13CC, 0xBE13C4, 0xBE13BC, 0xBE13B4, 0xBE13A8,
+#   0xBE139C, 0xBE1394, 0xBE138C; the index is bounded to 0..8), the callee popping the word, and [transport+0x1C] = 2.
+#   Then +0x15C (this+0x148) = 0 and +0x160 (this+0x14C) = (float) the int at [0x17C0DF4] (cvtsi2ss).
+# Branches: mode != 1, transport null, up 0 (the first call), up != 0 with state 2 and not, inner_ready 0 and not, phase 2 and not.
+stubs:
+  - {name: hook, convention: cdecl, args: [{name: s, reg: esi}], returns: 0, at: 0x006C8EE0}
+  - {name: text, convention: stdcall, args: [{name: c, reg: ecx}, {name: e, reg: eax}, {name: t}], returns: 0, at: 0x00847550}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF23C, max: 0x014CF23C, default: 0x014CF23C}
+  - {name: arg, kind: int}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: up, offset: 9, kind: u8, min: 0, max: 2, edges: bounded, default: 1}, {name: ph, offset: 0x1C, kind: int, min: 0, max: 3, edges: bounded, default: 0}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: rdy, offset: 8, kind: u8, min: 0, max: 2, edges: bounded, default: 1}, {name: state, offset: 0x24, kind: int, min: 0, max: 4, edges: bounded, default: 0}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 2, edges: bounded, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_flag, kind: global, address: 0x017C0BC0, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: trn}]}
+  - {name: g_m, kind: global, address: 0x014CF380, size: 0x60, fill: 0xAA, fields: [{name: en, offset: 0, kind: u8, min: 0, max: 1, edges: bounded, default: 0}]}
+  - {name: g_m2, kind: global, address: 0x014CF3E0, size: 0x10, fill: 0xAA}
+  - {name: g_a6c, kind: global, address: 0x01175A6C, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x5555}]}
+  - {name: g_tab, kind: global, address: 0x01176018, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: idx}]}
+  - {name: idx, kind: heap, size: 0x10, fields: [{name: i, offset: 0, kind: int, min: 0, max: 8, edges: bounded, default: 0}]}
+  - {name: g_df4, kind: global, address: 0x017C0DF4, size: 4, fields: [{name: v, offset: 0, kind: int, default: 7}]}
+capture: ["mem:0x014CF380:0x60", "out:trn", calls]
+cases:
+  - {}
+  - {g_mode: {v: 0}}
+  - {trn: null}
+  - {trn: {up: 0}}
+  - {trn: {up: 0}, g_m: {en: 1}}
+  - {stt: {state: 2}}
+  - {stt: {state: 1}}
+  - {stt: {rdy: 0}}
+  - {trn: {ph: 2}}
+  - {trn: {ph: 1}, idx: {i: 8}}
+  - {idx: {i: 4}, g_df4: {v: 0x7FFFFFFF}}
+  - {g_df4: {v: -1}}
+  - {g_df4: {v: 0x01000001}}
+generate: {seed: 520, count: 50, edges: true}
