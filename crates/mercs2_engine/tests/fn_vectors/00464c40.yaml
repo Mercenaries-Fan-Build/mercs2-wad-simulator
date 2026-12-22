@@ -1,0 +1,20 @@
+function: 0x00464c40
+name: sphere_dir (FUN_00464C40) in atmosphere_regions.rs line 710, the direction of zenith and azimuth written as four floats to esi, and the same azimuth at the zenith turned by plus or minus 1.5705 written to edi (+0xE0..+0xEC)
+# esi and edi are the caller's output blocks, set by the caller. The two stack floats are the zenith and the azimuth. The sine and cosine are msvcr80 imports (__libm_sse2_sin and __libm_sse2_cos, reached through the thunks at 0x00A74BAC and 0x00A74BB2); the harness runs them as the exe calls them.
+convention: stdcall
+pops: 8
+fpu_cw: 0x027f
+imports: auto
+libraries: [msvcr80.dll]
+args:
+  - {name: out_a, kind: out, reg: esi, size: 16}
+  - {name: out_b, kind: out, reg: edi, size: 240}
+  - {name: zen, kind: f32, default: 0.0, edges: all}
+  - {name: az, kind: f32, default: 0.0, edges: all}
+capture: ["out:out_a", "out:out_b"]
+cases:
+  - {zen: 0.0, az: 0.0}
+  - {zen: 1.0, az: 0.5}
+  - {zen: 1.5705, az: 2.0}
+  - {zen: 3.0, az: -2.5}
+generate: {seed: 7, count: 300, edges: true}
