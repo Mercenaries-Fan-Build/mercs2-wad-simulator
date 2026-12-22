@@ -554,7 +554,7 @@ pub fn character_pass(ecs: &mut mercs2_core::World, game: &mut crate::havok::Hav
                 continue;
             }
             let (on_ground, on_body) = controller.map_or((true, false), |c| c.standing());
-            let gravity = controller.map_or(mercs2_physics::DEFAULT_GRAVITY, |c| c.physics().gravity);
+            let gravity = controller.map_or(actor.gravity, |c| c.physics().gravity);
             entities.push(e);
             let from = controller.map(|c| c.stepped_from());
             moves.push(HumanMove { actor, from, target: t.translation, gravity, floor: (on_ground && !on_body).then_some(t.translation.y), on_body });
