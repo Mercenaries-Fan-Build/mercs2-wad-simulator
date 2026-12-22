@@ -1,0 +1,35 @@
+# 0x40BE70 with the voice lookup 0x4B0D00 answering 0 (no voice holds the handle): see 0040be70.yaml for the function, its reads,
+# writes and branches. Here the volume path forgets the handle without a stop (0x40BEF7 jz 0x40BEDE).
+function: 0x0040BE70
+name: fn_0040be70_none
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+stubs:
+  - {name: stop, at: 0x004B0CC0, convention: cdecl, args: [{name: handle, reg: esi}, {name: table, reg: edx}], returns: 0}
+  - {name: slot_of, at: 0x004B0D00, convention: cdecl, args: [{name: table, reg: esi}, {name: handle, reg: edx}], returns: 0}
+args:
+  - name: self
+    kind: inout
+    reg: edi
+    size: 0x240
+    edges: none
+    fields:
+      - {name: age, offset: 0x08, kind: f32, min: -2, max: 6}
+      - {name: handle, offset: 0x234, kind: int, min: -1, max: 9}
+      - {name: length, offset: 0x23C, kind: f32, min: 0.1, max: 5}
+  - {name: root, kind: global, address: 0x00E7ADFC, size: 4, fields: [{name: a, offset: 0, kind: ptr, to: mgr}]}
+  - {name: mgr, kind: heap, size: 0x200, fields: [{name: b, offset: 0x104, kind: ptr, to: ctx}]}
+  - {name: ctx, kind: heap, size: 0x200, fields: [{name: table, offset: 0x178, kind: ptr, to: voices}]}
+  - {name: voices, kind: heap, size: 0x100}
+capture: [calls, "out:self"]
+cases:
+  - {self: {age: 1.0, handle: -1, length: 2.0}}
+  - {self: {age: 0.0, handle: 3, length: 2.0}}
+  - {self: {age: 2.0, handle: 4, length: 2.0}}
+  - {self: {age: 5.0, handle: 7, length: 2.0}}
+  - {self: {age: -1.0, handle: 2, length: 2.0}}
+  - {self: {age: 0.0, handle: 1, length: 0.0}}
+  - {self: {age: 0.995, handle: 6, length: 1.0}}
+  - {self: {age: 0.9942, handle: 6, length: 1.0}}
+generate: {seed: 12, count: 60, edges: false}
