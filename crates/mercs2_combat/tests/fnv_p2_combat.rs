@@ -255,8 +255,8 @@ fn fn_00671cb0_proj_base_record_matches_the_exe_bit_for_bit() {
 /// `FUN_00519250` (cdecl, `eax` = the RuntimeWeaponProjectile row, ret 0): the default-built row. The spec is
 /// `tests/fn_vectors/00519250.yaml`; its row starts as zero. The port's item is `RuntimeWeaponProjectile::default`. PART
 /// ONLY: this test compares the words the port's struct holds, `+0x04` (the handle key, 0) and `+0x30..+0x58` (the zero
-/// fields, with the flags word's stale bits zero). Not compared, and not in the port's default: the vtable at `+0x00`,
-/// the counter-derived handle words at `+0x08`, `+0x18` and `+0x28` (`[0x00DF9CC0]`, `[0x017BC810]`, `[0x017BC6D0]` minus
+/// fields, with the flags word's stale bits zero). The vtable at `+0x00` is pinned to the exe's constant, not compared with
+/// the port (the port has no vtable). Not compared, and not in the port's default: the counter-derived handle words at `+0x08`, `+0x18` and `+0x28` (`[0x00DF9CC0]`, `[0x017BC810]`, `[0x017BC6D0]` minus
 /// 1), the scatter container handle at `+0x10` (`0x017BC7C8`, where the port has `scatter: None`) and the container at
 /// `+0x20` (`0x017BC688`). The function is open for those words.
 #[test]
@@ -286,6 +286,9 @@ fn fn_00519250_row_default_matches_the_exe_in_the_ported_fields() {
     assert_eq!(exe.len(), 0x60, "the row is 0x60 bytes");
     assert_eq!(&exe[0x04..0x08], &port[0x04..0x08], "the handle key at +0x04");
     assert_eq!(&exe[0x30..0x58], &port[0x30..0x58], "the fields +0x30..+0x58");
+    // The port has no vtable: this pins the exe's own fixed word at +0x00 (`MOV dword ptr [EAX],0xDF9C90`, 0x00519252), so
+    // the vectors' first output byte is checked too. It compares the exe with the exe's constant, not with the port.
+    assert_eq!(&exe[0x00..0x04], &0x00DF_9C90u32.to_le_bytes(), "the vtable the exe writes at +0x00");
 }
 
 /// `FUN_004D5880` (cdecl with four stack floats, `ret 0x10`; `eax` = the node, `esi` = the 12-byte record): a part's health
