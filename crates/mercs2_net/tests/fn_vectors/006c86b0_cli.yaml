@@ -1,0 +1,25 @@
+name: event queue pump, 0x6C86B0 (EventQueue::pump), the client branch
+function: 0x006c86b0
+convention: cdecl
+fpu_cw: 0x027F
+# As 006c86b0_one.yaml with [0xDFBD78] == 0: [0xDFBD77] == 0 returns (0x6C86F2); otherwise every entry whose +0x80 bit 0 or +0x40 bit 0 is
+#   set has its vtable +0x1C method (0x6FA5E0) called (0x6C8700..0x6C8714).
+# The entries' fill is 0x01 (both bits set); a case clears +0x40 and +0x80 of entry 0 (neither set: skipped), of entry 1 (+0x40 only
+#   set: called), of entry 2 (+0x80 only set: called) and of entry 0x1FF.
+# Offsets: entry i +0x40 at 0x40 + 0x88 i, +0x80 at 0x80 + 0x88 i: entry 0: 0x40, 0x80; entry 1: 0xC8, 0x108; entry 2: 0x150, 0x190;
+#   entry 0x1FF (0x10F78): 0x10FB8, 0x10FF8.
+stubs:
+  - {name: players, convention: cdecl, args: [], returns: [1, 1, 1, 1], at: 0x006CDAC0}
+  - {name: serve, convention: thiscall, args: [{name: entry}], returns: 0}
+  - {name: receive, convention: thiscall, args: [{name: entry}], returns: 0}
+args:
+  - {name: entries, kind: global, address: 0x014FF4B8, size: 0x11000, fill: 0x01, fields: [{name: a0, offset: 0x40, kind: u8, default: 1}, {name: b0, offset: 0x80, kind: u8, default: 1}, {name: a1, offset: 0xC8, kind: u8, default: 1}, {name: b1, offset: 0x108, kind: u8, default: 1}, {name: a2, offset: 0x150, kind: u8, default: 1}, {name: b2, offset: 0x190, kind: u8, default: 1}, {name: a511, offset: 0x10FB8, kind: u8, default: 1}, {name: b511, offset: 0x10FF8, kind: u8, default: 1}]}
+  - {name: vt, kind: global, address: 0x01010101, size: 0x20, fields: [{name: s18, offset: 0x18, kind: stub, to: serve}, {name: s1c, offset: 0x1C, kind: stub, to: receive}]}
+  - {name: net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8}]}
+  - {name: client, kind: global, address: 0x00DFBD77, size: 1, fields: [{name: v, offset: 0, kind: u8}]}
+  - {name: server, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: v, offset: 0, kind: u8}]}
+capture: [calls]
+cases:
+  - {net: {v: 1}, server: {v: 0}, client: {v: 0}}
+  - {net: {v: 1}, server: {v: 0}, client: {v: 1}, entries: {a0: 0, b0: 0, a1: 0, b2: 0, a511: 0, b511: 0}}
+  - {net: {v: 1}, server: {v: 0}, client: {v: 7}}
