@@ -1,0 +1,23 @@
+name: hkpRagdollLimitsData cone offset-memory setter, 0x8E9870 (RagdollLimits::set_cone_offset_memory, joint.rs)
+function: 0x008e9870
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Entry: ECX = this (the data), [esp+4] = flag (one stack word; only its low byte is read: CMP byte ptr [ESP+4], 0).
+# Body: SETNZ AL; SHL AL, 4; MOV [ECX+0x9A], AL. Writes: this+0x9A = 0x10 for a nonzero low byte, else 0. Nothing else.
+#   EAX is left at the shifted byte's register value (not captured). RET 4. No branch.
+# Cases: flag 0, 1, 2, 0x100 and 0x80000000 (the low byte zero with the higher bytes set: the zero path), 0xFF, 0x1FF, then
+#   the generated edge and seeded rows.
+args:
+  - {name: self, kind: this, size: 0xa0}
+  - {name: flag, kind: int, default: 0}
+capture: ["out:self"]
+cases:
+  - {flag: 0}
+  - {flag: 1}
+  - {flag: 2}
+  - {flag: 0x100}
+  - {flag: "0x80000000"}
+  - {flag: 0xff}
+  - {flag: 0x1ff}
+generate: {seed: 1, count: 40, edges: true}
