@@ -8076,6 +8076,37 @@ mod tests {
         }
     }
 
+    /// A human with no controller stands on a dynamic block and `crate::locomotion::character_pass` (line 557's
+    /// `controller.map_or(actor.gravity, ..)`) hands the character code his own record gravity, a positive magnitude
+    /// (`0x4261FF`, negated at use `0x42D7FE`), so the weight impulse (`character.rs` `weight = -gravity * dt * n.y`) reaches
+    /// the block: it is pushed down. With the old fallback, the constant -9.81, the weight is positive and the impulse is
+    /// dropped: the block does not move.
+    #[test]
+    fn a_human_with_no_controller_presses_a_dynamic_block_with_his_own_gravity() {
+        use mercs2_physics::hkp::character::HumanPhysicsActor;
+        let press = |gravity: Option<f32>| {
+            let mut r = Rig::default();
+            let half = Vec3::new(2.0, 0.5, 2.0);
+            let b = r.unit(5, vec![block(Vec3::ZERO, Quat::IDENTITY, half, 1000.0, Vec3::ZERO, Vec3::ZERO)], ORIGIN)[0];
+            r.game.flush(&mut r.world);
+            let stand = Vec3::new(0.0, 0.5, 0.0);
+            let e = r.ecs.spawn((mercs2_core::Transform::from_translation(stand),));
+            crate::locomotion::activate_human(&mut r.ecs, &mut r.game, &mut r.world, e, 0x4000_5398, &mattias(), stand, crate::locomotion::Riding::OnFoot).unwrap_or_else(|e| panic!("{e}"));
+            if let Some(g) = gravity {
+                r.ecs.get::<&mut HumanPhysicsActor>(e).expect("activated").gravity = g;
+            }
+            assert_eq!(r.ecs.get::<&HumanPhysicsActor>(e).expect("activated").gravity.to_bits() == 16.5f32.to_bits(), gravity.is_none(), "the record's 16.5, positive");
+            for _ in 0..3 {
+                crate::locomotion::character_pass(&mut r.ecs, &mut r.game, &mut r.world, crate::locomotion::Walkers::Others(None), 1.0 / 60.0);
+            }
+            r.world.motion(b).linear_velocity.map(f32::to_bits)
+        };
+        let own = press(None);
+        let old_fallback = press(Some(-9.81));
+        assert_ne!(own, [0; 4], "the human's weight reaches the block he stands on");
+        assert_eq!(old_fallback, [0; 4], "the old constant -9.81 gives a positive weight, which is dropped");
+    }
+
     /// A human's activation (`crate::locomotion::activate_human`): standing on a fixed block, its
     /// phantom is in the world with the block among its cached agents, its link carries the GUID and
     /// kind 1 with `+0x64` set (the captured hero's link), and it has the four references every captured
