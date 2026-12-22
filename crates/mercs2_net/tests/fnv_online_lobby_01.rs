@@ -359,6 +359,7 @@ fn fn_008445d0_start() {
             assert_calls(&host, &exe, &callees, &[byte_stub], &format!("{name} case {}", c.index));
             // The one call the port does itself: `_snprintf(+0x164, 0x3F, "%s_ver_%d", "mercs2-pc", version)`.
             let fmt = exe.last().expect("the exe calls snprintf last");
+            assert_eq!(fmt.words[0], lob.addr.wrapping_add(0x164), "{name} case {}: the buffer the exe formats into", c.index);
             assert_eq!(fmt.words[1], 0x3F);
             let text = |b: &[u8]| String::from_utf8(b[..b.iter().position(|x| *x == 0).unwrap()].to_vec()).unwrap();
             let want = text(&fmt.bytes[2]).replacen("%s", &text(&fmt.bytes[3]), 1).replacen("%d", &(fmt.words[4] as i32).to_string(), 1);
