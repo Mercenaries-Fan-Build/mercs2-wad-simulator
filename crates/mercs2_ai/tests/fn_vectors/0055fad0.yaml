@@ -1,0 +1,46 @@
+name: run 0x0055fad0
+function: 0x0055fad0
+fpu_cw: 0x027F
+convention: thiscall
+poke:
+  - {address: 0x0056aa70, bytes: "c3"}
+  - {address: 0x00559c90, bytes: "8b400c3d2c1f813b0f94c0c3"}
+  - {address: 0x00561260, bytes: "b000c3"}
+args:
+  - {name: obj, kind: this, size: 0x130, fields: [
+      {name: valid, offset: 0x5c, kind: int, min: 1, max: 1}, {name: handle, offset: 0x60, kind: int, min: 1, max: 1},
+      {name: step_in, offset: 0x3c, kind: int, min: 0, max: 0, default: 0x11223344}, {name: step_out, offset: 0x48, kind: int, min: 0, max: 0, default: 0x11223344},
+      {name: then, offset: 0x78, kind: int}, {name: posture, offset: 0x90, kind: int, min: 0, max: 0, default: 5},
+      {name: away, offset: 0x98, kind: f32, min: 0, max: 0, default: 2.5}, {name: search_wait, offset: 0xb0, kind: f32, min: 0, max: 0, default: 4.0},
+      {name: ax, offset: 0, kind: f32, min: 0, max: 0, default: 9.0}, {name: ay, offset: 4, kind: f32, min: 0, max: 0, default: 8.0}, {name: az, offset: 8, kind: f32, min: 0, max: 0, default: 7.0},
+      {name: flags, offset: 0x124, kind: int}]}
+  - {name: src, kind: in, size: 0x9b0, fields: [
+      {name: action, offset: 0xc, kind: int}, {name: stance, offset: 0x10, kind: int},
+      {name: x, offset: 640, kind: f32, min: 0, max: 0, default: 3.5}, {name: y, offset: 644, kind: f32, min: 0, max: 0, default: 1.0},
+      {name: z, offset: 648, kind: f32, min: 0, max: 0, default: -7.25}, {name: guid, offset: 0x27c, kind: int, min: 0, max: 0, default: 77}]}
+capture: ["out:obj"]
+cases:
+  - {obj: {flags: 0, then: 0}, src: {action: 287454020, stance: 1077514728}}
+  - {obj: {flags: 0, then: 3}, src: {action: 287454020, stance: 1077514728}}
+  - {obj: {flags: 0, then: 0}, src: {action: 287454020, stance: 314604312}}
+  - {obj: {flags: 0, then: 3}, src: {action: 287454020, stance: 314604312}}
+  - {obj: {flags: 0, then: 0}, src: {action: 998317868, stance: 1077514728}}
+  - {obj: {flags: 0, then: 3}, src: {action: 998317868, stance: 1077514728}}
+  - {obj: {flags: 0, then: 0}, src: {action: 998317868, stance: 314604312}}
+  - {obj: {flags: 0, then: 3}, src: {action: 998317868, stance: 314604312}}
+  - {obj: {flags: 0, then: 0}, src: {action: 16909060, stance: 1077514728}}
+  - {obj: {flags: 0, then: 3}, src: {action: 16909060, stance: 1077514728}}
+  - {obj: {flags: 0, then: 0}, src: {action: 16909060, stance: 314604312}}
+  - {obj: {flags: 0, then: 3}, src: {action: 16909060, stance: 314604312}}
+  - {obj: {flags: 0, then: 0}, src: {action: 287454020, stance: 1077514728}}
+  - {obj: {flags: 0, then: 3}, src: {action: 287454020, stance: 1077514728}}
+  - {obj: {flags: 0, then: 0}, src: {action: 287454020, stance: 314604312}}
+  - {obj: {flags: 0, then: 3}, src: {action: 287454020, stance: 314604312}}
+  - {obj: {flags: 0, then: 0}, src: {action: 998317868, stance: 1077514728}}
+  - {obj: {flags: 0, then: 3}, src: {action: 998317868, stance: 1077514728}}
+  - {obj: {flags: 0, then: 0}, src: {action: 998317868, stance: 314604312}}
+  - {obj: {flags: 0, then: 3}, src: {action: 998317868, stance: 314604312}}
+  - {obj: {flags: 0, then: 0}, src: {action: 16909060, stance: 1077514728}}
+  - {obj: {flags: 0, then: 3}, src: {action: 16909060, stance: 1077514728}}
+  - {obj: {flags: 0, then: 0}, src: {action: 16909060, stance: 314604312}}
+  - {obj: {flags: 0, then: 3}, src: {action: 16909060, stance: 314604312}}
