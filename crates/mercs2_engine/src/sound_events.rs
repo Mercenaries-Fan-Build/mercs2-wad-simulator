@@ -1298,8 +1298,13 @@ mod fn_vectors_w_sound {
         assert_eq!(ACTION_LINK_KIND_3_4, h("trailer_attach"));
     }
 
-    /// The posts the handlers make reach the sound player in the exe's order: the second queue's cue records come after the table
-    /// messages, a start plays the cue on no object and a stop ends it.
+    // OPEN 0x00603D20: no test calls `perform` with a cue record, so what a start and a stop of the second queue do to the audio
+    // engine is untested. Read, not run: the exe's stop passes over a link whose cue is in state 2 or 3 (`0x00603DD0..0x00603DDD`) and
+    // walks on; `perform_cue` takes the first handle `cue_is_playing` answers for, which a released cue still fading is. Start,
+    // stop, start, stop inside the fade: the exe ends the second cue, the port calls `stop_sound` on the first again.
+
+    /// The stance cue's posts land on the translator's two queues with their orders, and a full second queue drops the post. The
+    /// sound player's side (`perform`) is not run here.
     #[test]
     fn the_stance_cue_posts_reach_the_translators_queues() {
         let mut t = SoundTranslator::default();
