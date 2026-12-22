@@ -1,0 +1,173 @@
+# FUN_00700AB0 (pc-v10, 0x700AB0..0x700B04, 85 bytes): the per-client broadcast that `Player.RemoveAllBoundary` makes
+# (its one exe caller is 0x6A4AB0, called at 0x6A4ACE under `[0xDFBD78] != 0`, `[player+0x30] != -1`, `[player+0x58] == 0`
+# and `[0x11761A0] != 0`). Porter's spec, signed by hand from the disassembly (mcp__corpus__ghidra_disassemble, image pc-v10).
+#
+# Convention: custom. `eax` = the net object (`mov esi,eax`). cdecl otherwise: no stack argument. `ret` pops 0.
+#
+# PROVEN from the disassembly:
+#   0x700ABD  bl = 0 (the slot index); esi = eax + 0x11164 (slot 0)
+#   0x700AC5  if [esi+0x10] == 0 the slot is skipped (0x700AF4)
+#   0x700ACB  edx = [[esi]+0x14] : slot virtual method +0x14; a message block of 8 bytes on the stack (esp+8): all zero, then
+#             the byte at +4 set to bl (`al ^= ((al ^ bl) & 0x7F)` on a zero byte = bl for bl < 0x80); push &message; ecx = esi
+#             (this = the slot); call edx (callee pops the argument: `ret 4`; no `add esp` follows)
+#   0x700AF4  bl += 1 ; esi += 0x18 ; loop while bl < 0x40 (unsigned)
+#
+# State read: for each of 64 slots (stride 0x18 from net+0x11164): the word at +0 (the slot's vtable pointer) and the word at
+# +0x10 (non-zero: the slot is in use). The spec's vtable holds the stub at +0x14: each call is recorded with its `this` and the
+# 8 message bytes. The message's other 7 bytes are the stack's zero block (the `movq` of xmm0 = 0 at 0x700AD4).
+#
+# Branches and the cases that reach them:
+#   B1 slot in use: the virtual call with the message          default case (all 64 in use) and generated
+#   B2 slot not in use: skipped                                generated cases (each flag drawn 0 or 1)
+function: 0x00700ab0
+name: fn_00700ab0
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: send
+    convention: thiscall
+    args: [{name: self}, {name: msg, bytes: 8}]
+    returns: 0
+args:
+  - name: net
+    kind: in
+    reg: eax
+    size: 0x11764
+    fields:
+      - {name: v0, offset: 0x11164, kind: ptr, to: vt}
+      - {name: a0, offset: 0x11174, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v1, offset: 0x1117c, kind: ptr, to: vt}
+      - {name: a1, offset: 0x1118c, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v2, offset: 0x11194, kind: ptr, to: vt}
+      - {name: a2, offset: 0x111a4, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v3, offset: 0x111ac, kind: ptr, to: vt}
+      - {name: a3, offset: 0x111bc, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v4, offset: 0x111c4, kind: ptr, to: vt}
+      - {name: a4, offset: 0x111d4, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v5, offset: 0x111dc, kind: ptr, to: vt}
+      - {name: a5, offset: 0x111ec, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v6, offset: 0x111f4, kind: ptr, to: vt}
+      - {name: a6, offset: 0x11204, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v7, offset: 0x1120c, kind: ptr, to: vt}
+      - {name: a7, offset: 0x1121c, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v8, offset: 0x11224, kind: ptr, to: vt}
+      - {name: a8, offset: 0x11234, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v9, offset: 0x1123c, kind: ptr, to: vt}
+      - {name: a9, offset: 0x1124c, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v10, offset: 0x11254, kind: ptr, to: vt}
+      - {name: a10, offset: 0x11264, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v11, offset: 0x1126c, kind: ptr, to: vt}
+      - {name: a11, offset: 0x1127c, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v12, offset: 0x11284, kind: ptr, to: vt}
+      - {name: a12, offset: 0x11294, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v13, offset: 0x1129c, kind: ptr, to: vt}
+      - {name: a13, offset: 0x112ac, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v14, offset: 0x112b4, kind: ptr, to: vt}
+      - {name: a14, offset: 0x112c4, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v15, offset: 0x112cc, kind: ptr, to: vt}
+      - {name: a15, offset: 0x112dc, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v16, offset: 0x112e4, kind: ptr, to: vt}
+      - {name: a16, offset: 0x112f4, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v17, offset: 0x112fc, kind: ptr, to: vt}
+      - {name: a17, offset: 0x1130c, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v18, offset: 0x11314, kind: ptr, to: vt}
+      - {name: a18, offset: 0x11324, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v19, offset: 0x1132c, kind: ptr, to: vt}
+      - {name: a19, offset: 0x1133c, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v20, offset: 0x11344, kind: ptr, to: vt}
+      - {name: a20, offset: 0x11354, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v21, offset: 0x1135c, kind: ptr, to: vt}
+      - {name: a21, offset: 0x1136c, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v22, offset: 0x11374, kind: ptr, to: vt}
+      - {name: a22, offset: 0x11384, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v23, offset: 0x1138c, kind: ptr, to: vt}
+      - {name: a23, offset: 0x1139c, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v24, offset: 0x113a4, kind: ptr, to: vt}
+      - {name: a24, offset: 0x113b4, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v25, offset: 0x113bc, kind: ptr, to: vt}
+      - {name: a25, offset: 0x113cc, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v26, offset: 0x113d4, kind: ptr, to: vt}
+      - {name: a26, offset: 0x113e4, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v27, offset: 0x113ec, kind: ptr, to: vt}
+      - {name: a27, offset: 0x113fc, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v28, offset: 0x11404, kind: ptr, to: vt}
+      - {name: a28, offset: 0x11414, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v29, offset: 0x1141c, kind: ptr, to: vt}
+      - {name: a29, offset: 0x1142c, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v30, offset: 0x11434, kind: ptr, to: vt}
+      - {name: a30, offset: 0x11444, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v31, offset: 0x1144c, kind: ptr, to: vt}
+      - {name: a31, offset: 0x1145c, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v32, offset: 0x11464, kind: ptr, to: vt}
+      - {name: a32, offset: 0x11474, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v33, offset: 0x1147c, kind: ptr, to: vt}
+      - {name: a33, offset: 0x1148c, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v34, offset: 0x11494, kind: ptr, to: vt}
+      - {name: a34, offset: 0x114a4, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v35, offset: 0x114ac, kind: ptr, to: vt}
+      - {name: a35, offset: 0x114bc, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v36, offset: 0x114c4, kind: ptr, to: vt}
+      - {name: a36, offset: 0x114d4, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v37, offset: 0x114dc, kind: ptr, to: vt}
+      - {name: a37, offset: 0x114ec, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v38, offset: 0x114f4, kind: ptr, to: vt}
+      - {name: a38, offset: 0x11504, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v39, offset: 0x1150c, kind: ptr, to: vt}
+      - {name: a39, offset: 0x1151c, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v40, offset: 0x11524, kind: ptr, to: vt}
+      - {name: a40, offset: 0x11534, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v41, offset: 0x1153c, kind: ptr, to: vt}
+      - {name: a41, offset: 0x1154c, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v42, offset: 0x11554, kind: ptr, to: vt}
+      - {name: a42, offset: 0x11564, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v43, offset: 0x1156c, kind: ptr, to: vt}
+      - {name: a43, offset: 0x1157c, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v44, offset: 0x11584, kind: ptr, to: vt}
+      - {name: a44, offset: 0x11594, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v45, offset: 0x1159c, kind: ptr, to: vt}
+      - {name: a45, offset: 0x115ac, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v46, offset: 0x115b4, kind: ptr, to: vt}
+      - {name: a46, offset: 0x115c4, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v47, offset: 0x115cc, kind: ptr, to: vt}
+      - {name: a47, offset: 0x115dc, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v48, offset: 0x115e4, kind: ptr, to: vt}
+      - {name: a48, offset: 0x115f4, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v49, offset: 0x115fc, kind: ptr, to: vt}
+      - {name: a49, offset: 0x1160c, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v50, offset: 0x11614, kind: ptr, to: vt}
+      - {name: a50, offset: 0x11624, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v51, offset: 0x1162c, kind: ptr, to: vt}
+      - {name: a51, offset: 0x1163c, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v52, offset: 0x11644, kind: ptr, to: vt}
+      - {name: a52, offset: 0x11654, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v53, offset: 0x1165c, kind: ptr, to: vt}
+      - {name: a53, offset: 0x1166c, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v54, offset: 0x11674, kind: ptr, to: vt}
+      - {name: a54, offset: 0x11684, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v55, offset: 0x1168c, kind: ptr, to: vt}
+      - {name: a55, offset: 0x1169c, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v56, offset: 0x116a4, kind: ptr, to: vt}
+      - {name: a56, offset: 0x116b4, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v57, offset: 0x116bc, kind: ptr, to: vt}
+      - {name: a57, offset: 0x116cc, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v58, offset: 0x116d4, kind: ptr, to: vt}
+      - {name: a58, offset: 0x116e4, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v59, offset: 0x116ec, kind: ptr, to: vt}
+      - {name: a59, offset: 0x116fc, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v60, offset: 0x11704, kind: ptr, to: vt}
+      - {name: a60, offset: 0x11714, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v61, offset: 0x1171c, kind: ptr, to: vt}
+      - {name: a61, offset: 0x1172c, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v62, offset: 0x11734, kind: ptr, to: vt}
+      - {name: a62, offset: 0x11744, kind: int, default: 1, min: 0, max: 1, edges: none}
+      - {name: v63, offset: 0x1174c, kind: ptr, to: vt}
+      - {name: a63, offset: 0x1175c, kind: int, default: 1, min: 0, max: 1, edges: none}
+  - name: vt
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: send_slot, offset: 0x14, kind: stub, to: send}
+capture: [calls]
+cases:
+  - {}
+generate: {seed: 11, count: 3, edges: false}
