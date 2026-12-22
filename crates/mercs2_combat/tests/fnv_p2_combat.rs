@@ -107,3 +107,50 @@ fn fn_004fd6e0_scene_row_frame_matches_the_exe_bit_for_bit() {
         assert_eq!(&exe[0x14..], &dst_in[0x14..], "case {}: the exe writes only +0x00..+0x14", c.index);
     }
 }
+
+/// `FUN_00531620` (cdecl: `template` and `model` on the stack, the key in `esi`; `ret` pops 0): put a round in the pool.
+/// The spec is `tests/fn_vectors/00531620.yaml`: the table `0x00ED9718` (80 rows of 16 bytes), the count `0x01175DEC` and
+/// the next key `0x01175DF0` are globals the spec gives, and the exe reads and writes them. The port's item is
+/// `RoundPool::add`; the pool is built from the case's table bytes and the answer is the exe's `al`, the table, the count
+/// and the next key. The exe's `model` byte is read as its low bit (`and bl,1`); the port takes a bool, so the spec gives
+/// 0 or 1 only. The row's `+0x0E` (age) is the port's field and is kept as the slot held it.
+#[test]
+fn fn_00531620_pool_add_matches_the_exe_bit_for_bit() {
+    use mercs2_combat::round_spawn::{PoolEntry, RoundPool};
+    const ROWS: usize = 0x500 / 16;
+    let v = load(include_str!("fn_vectors/00531620.vec"), "0x00531620");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (110, 0));
+    for c in ok {
+        let template = c.input_u32(0);
+        let model = c.input_u32(1);
+        assert!(model <= 1, "case {}: the caller passes a bool", c.index);
+        let key = c.input_u32(2);
+        let table_in = &c.inputs[3];
+        assert_eq!(table_in.len(), 0x500, "case {}: the table is 0x500 bytes", c.index);
+        let word = |b: &[u8], at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+        let half = |b: &[u8], at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
+        let entries: Vec<PoolEntry> = (0..ROWS)
+            .map(|i| {
+                let r = &table_in[16 * i..16 * i + 16];
+                PoolEntry { template: word(r, 0), key: word(r, 4), instance: word(r, 8), flags: half(r, 0xC), age: half(r, 0xE) }
+            })
+            .collect();
+        let mut pool = RoundPool { entries, count: c.input_u32(4), next_key: c.input_u32(5) };
+        let port = pool.add(template, model != 0, key);
+        let exe_table = &c.outputs[0];
+        assert_eq!(exe_table.len(), 0x500, "case {}: the table is captured whole", c.index);
+        assert_eq!(c.output_u32(3) & 0xFF, u32::from(port), "case {}: the answer (template {template}, key {key}, model {model})", c.index);
+        let mut port_table = Vec::with_capacity(0x500);
+        for e in &pool.entries {
+            port_table.extend_from_slice(&e.template.to_le_bytes());
+            port_table.extend_from_slice(&e.key.to_le_bytes());
+            port_table.extend_from_slice(&e.instance.to_le_bytes());
+            port_table.extend_from_slice(&e.flags.to_le_bytes());
+            port_table.extend_from_slice(&e.age.to_le_bytes());
+        }
+        assert_eq!(port_table.as_slice(), exe_table.as_slice(), "case {}: the table after the add", c.index);
+        assert_eq!(pool.count, c.output_u32(1), "case {}: the count", c.index);
+        assert_eq!(pool.next_key, c.output_u32(2), "case {}: the next key", c.index);
+    }
+}
