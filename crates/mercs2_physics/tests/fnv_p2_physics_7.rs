@@ -35,14 +35,34 @@ mod support {
         }
         out
     }
+    /// Every 4-byte word of a float block quieted (the signalling-NaN rule over a whole output block).
+    pub fn quieted_all(buf: &[u8]) -> Vec<u8> {
+        let offsets: Vec<usize> = (0..buf.len()).step_by(4).collect();
+        quieted(buf, &offsets)
+    }
+    // The invalid-operation NaN (BRIEF_LANE.md "The NaN an invalid operation gives"): an invalid operation gives
+    // 0xFFC00000 on x86 (x87 and SSE alike); the arm64 machine that runs the tests gives 0x7FC00000 for the same Rust.
+    // The exe's word 0xFFC00000 against the port's 0x7FC00000 is therefore the same answer; any other pair is a difference.
+    pub fn same_word(exe: u32, port: u32) -> bool {
+        exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
+    }
+    /// The port's words against the exe's, word by word, under [`same_word`].
+    pub fn assert_words(got: &[u8], want: &[u8], what: &str) {
+        assert_eq!(got.len(), want.len(), "{what}: the block sizes");
+        for o in (0..got.len()).step_by(4) {
+            let (e, p) = (word(got, o), word(want, o));
+            assert!(same_word(e, p), "{what} word at +{o:#x}: the exe {e:#010x}, the port {p:#010x}");
+        }
+    }
 }
 
 use mercs2_physics::hkp::activation::set_time_words;
+use mercs2_physics::hkp::broadphase::{Aabb32Info, Broadphase};
 use mercs2_physics::hkp::contact::ContactPoint;
 use mercs2_physics::hkp::input::ContactMgr;
 use mercs2_physics::hkp::manifold::{remove_all, Manifold, ManifoldPoint, NO_CONTACT_POINT_ID};
 use mercs2_physics::hkp::motion::Motion;
-use support::{all_returned, load};
+use support::{all_returned, assert_words, is_signalling, load, quieted_all, word};
 
 /// `0x896A20` (`FUN_00896a20`, 19 bytes, cdecl): `[obj+0x4C] = s0`, `[obj+0x5C] = s1`, `eax = obj`. The object is the
 /// motion's state base (`motion + 0x10`), so `+0x4C` is `com0.w` and `+0x5C` is `com1.w` (the same offsets the
@@ -133,4 +153,44 @@ fn fn_00914980_remove_all_without_calls() {
         );
     }
     assert!(np_seen.iter().all(|&s| s), "every count np = 0..=4 is in the vectors");
+}
+
+fn vec4_bytes(v: [f32; 4]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_bits().to_le_bytes()).collect()
+}
+
+/// `0x92F690` (`FUN_0092f690`, thiscall, `ret 8`, x87): the broadphase's getExtents. Reads this+0x40..0x4C (offsetLow)
+/// and this+0x60..0x68 (scale x, y, z); writes min = −offsetLow to `out min` and max_k = f32(f32(f32(1/scale_k)·65532)
+/// + min_k), max.w = f32(65532 + min.w), to `out max`. The port's item is [`Broadphase::extents`] (`broadphase.rs`);
+/// the fields it reads are public, so the test sets them on a broadphase built by the port's constructor.
+#[test]
+fn fn_0092f690_extents() {
+    let v = load(include_str!("fn_vectors/0092f690.vec"), "0x0092f690");
+    let rows = all_returned(&v);
+    assert_eq!(rows.len(), 157);
+    // outputs: [0] = eax, [1] = edx (the harness's out-block addresses, the same in every row), [2] = out:s0 (min),
+    // [3] = out:s1 (max). The exe's `ret 8` pops the two out pointers; the port's item returns the two blocks.
+    let (eax0, edx0) = (rows[0].outputs[0].clone(), rows[0].outputs[1].clone());
+    let mut snan_rows = 0;
+    for c in rows {
+        assert_eq!(c.outputs[0], eax0, "case {} eax, the out max address, the same in every row", c.index);
+        assert_eq!(c.outputs[1], edx0, "case {} edx, the out min address, the same in every row", c.index);
+        let obj = &c.inputs[0];
+        let f = |o: usize| f32::from_bits(word(obj, o));
+        let info = Aabb32Info::from_world_aabb([-4096.0, -512.0, -4096.0, 0.0], [4096.0, 512.0, 4096.0, 0.0]);
+        let mut bp = Broadphase::<u32>::new([-4096.0, -512.0, -4096.0, 0.0], [4096.0, 512.0, 4096.0, 0.0], 0, &info);
+        bp.offset_low = [f(0x40), f(0x44), f(0x48), f(0x4C)];
+        bp.scale = [f(0x60), f(0x64), f(0x68), f(0x6C)];
+        let (min, max) = bp.extents();
+        let signalling = [0x40, 0x44, 0x48, 0x4C, 0x60, 0x64, 0x68].iter().any(|&o| is_signalling(word(obj, o)));
+        let (got_min, got_max, want_min, want_max) = if signalling {
+            snan_rows += 1;
+            (quieted_all(&c.outputs[2]), quieted_all(&c.outputs[3]), quieted_all(&vec4_bytes(min)), quieted_all(&vec4_bytes(max)))
+        } else {
+            (c.outputs[2].clone(), c.outputs[3].clone(), vec4_bytes(min), vec4_bytes(max))
+        };
+        assert_words(&got_min, &want_min, &format!("case {} out min", c.index));
+        assert_words(&got_max, &want_max, &format!("case {} out max", c.index));
+    }
+    assert!(snan_rows > 0, "the signalling-NaN rule is exercised by some rows");
 }
