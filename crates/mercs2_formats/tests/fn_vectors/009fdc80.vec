@@ -1,0 +1,62 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x009fdc80
+# name: fn_009fdc80
+# spec_sha256: bd41f5aae8fbb263fde5ccfcd7158c63c6298fb84c5979b1c16eea1e43e89211
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: key:global4@0x00ba8874,flag:global4@0x00e76f04
+# captures: mem:0x00e76f04:1
+# cases: 48
+0	returned	-	dac5fd59,00000000	01
+1	returned	-	dac5fd59,01000000	01
+2	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	dac5fdd9,00000000	-
+3	left	0x70404A20 MSVCR80.dll!memset from 0x70404A20	00000000,00000000	-
+4	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	ffffffff,00000000	-
+5	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	00000080,00000000	-
+6	returned	-	00000000,ffffffff	ff
+7	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	ffffffff,ffffffff	-
+8	returned	-	c1675e0b,b980a575	b9
+9	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	a89661fe,c08aa83b	-
+10	returned	-	63f1ee08,469ccdac	46
+11	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	9ff735ab,278a84ba	-
+12	returned	-	6d1c170c,f5c1183c	f5
+13	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	860763b2,81385e96	-
+14	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	737a74e5,f8908faf	-
+15	returned	-	afcc5252,147fbc5b	14
+16	returned	-	62acf36b,a9bb6187	a9
+17	returned	-	75730e43,53be559d	53
+18	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	39e1d7f2,09b1796e	-
+19	returned	-	5c40a83e,c24baef8	c2
+20	returned	-	8190f251,01535b92	01
+21	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	250b6fd6,6c7b5a26	-
+22	returned	-	5ea21712,2fc402bb	2f
+23	returned	-	22de9f70,70d39d44	70
+24	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	85f8ed96,704095d6	-
+25	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	d213ecf2,eab32315	-
+26	returned	-	8de4bd7f,04969fb1	04
+27	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	c6ec6896,4da9f424	-
+28	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	d040abcf,5aa725f3	-
+29	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	45b5f99c,b64fe6db	-
+30	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	5b63dafc,5b6da956	-
+31	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	85e239d7,9940ee70	-
+32	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	a6823890,45859a5d	-
+33	returned	-	2ee0671d,f37f3be5	f3
+34	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	c4d90be1,8dd86d24	-
+35	returned	-	938db911,1e91476b	1e
+36	returned	-	6bb56179,6f51c7aa	6f
+37	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	d01cc0eb,be180ade	-
+38	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	20c437e1,c3b3d46a	-
+39	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	1eac1ba1,77c5f62a	-
+40	returned	-	53f97370,de080809	de
+41	returned	-	67baf52a,59453dc5	59
+42	returned	-	aeb00955,5a81ecd7	5a
+43	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	139260b2,7e785cee	-
+44	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	decc0abc,5c03d978	-
+45	left	0x70442857 MSVCR80.dll!_time64 from 0x70442857	c3411fa9,a80574b2	-
+46	returned	-	91404a27,4ffa7b2d	4f
+47	returned	-	3ff6f060,741ae30d	74
