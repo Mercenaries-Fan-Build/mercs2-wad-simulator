@@ -1233,3 +1233,71 @@ mod tests {
         assert!(out[0..3].iter().chain(&out[4..9]).all(|x| x.is_finite()), "{out:?}");
     }
 }
+
+/// The exe's own bytes for the functions of this file (`tests/fn_vectors/<va>.yaml` -> `<va>.vec`, made by
+/// `mercs2_probe fn-vectors`), each read and compared bit for bit against the port's item below.
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// Parse a vectors file and check it is for `function` and for the image above.
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    /// The cases that returned, and how many did not.
+    fn returned(v: &Vectors) -> (Vec<&Case>, usize) {
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        let other = v.cases.len() - ok.len();
+        (ok, other)
+    }
+
+    /// The x87 extended value an `st0` capture holds (10 bytes: the 64-bit significand, then sign and 15-bit exponent),
+    /// as the f32 it is. The exe's code leaves a float there (`FSTP float` then `FLD float`), so its significand has 24
+    /// significant bits; a value with more is not an f32 and the function panics rather than round it.
+    fn st0_f32(b: &[u8]) -> f32 {
+        let mant = u64::from_le_bytes(b[0..8].try_into().expect("8 significand bytes"));
+        let se = u16::from_le_bytes([b[8], b[9]]);
+        let negative = se & 0x8000 != 0;
+        let exp = i32::from(se & 0x7FFF);
+        if mant == 0 {
+            return if negative { -0.0 } else { 0.0 };
+        }
+        assert_eq!(mant & ((1 << 40) - 1), 0, "st0 holds more than an f32's 24 significant bits: {b:02x?}");
+        assert!(exp != 0x7FFF && exp != 0, "st0 is a finite normal value here: {b:02x?}");
+        // mant = significand * 2^63 with the integer bit at 63; the 24-bit significand is mant >> 40
+        let k = exp - 16383 - 23;
+        let v = ((mant >> 40) as f64) * 2f64.powi(k);
+        let v = if negative { -v } else { v };
+        v as f32
+    }
+
+    /// `0x9407B0`, the epa's pseudo-random step (`lcg`): `eax = n` in, `st0` = `(f32)((0x3039 - n*0x3E39B193) & 0x7FFFFFFF) *
+    /// 2^-31` out. The masking takes both sign outcomes over the cases (checked below).
+    #[test]
+    fn fn_009407b0_lcg() {
+        let v = load(include_str!("../../tests/fn_vectors/009407b0.vec"), "0x009407b0");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (305, 0));
+        let (mut high_bit_set, mut high_bit_clear) = (0, 0);
+        for c in ok {
+            let n = c.input_u32(0) as i32;
+            let sub = LCG_ADD.wrapping_sub(n.wrapping_mul(LCG_MUL));
+            if sub < 0 {
+                high_bit_set += 1;
+            } else {
+                high_bit_clear += 1;
+            }
+            let want = st0_f32(&c.outputs[0]);
+            assert_eq!(lcg(n).to_bits(), want.to_bits(), "case {} n {n}", c.index);
+        }
+        assert!(high_bit_set > 0 && high_bit_clear > 0, "the cases reach both sides of the mask ({high_bit_set}, {high_bit_clear})");
+    }
+}
