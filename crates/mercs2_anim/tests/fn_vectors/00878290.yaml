@@ -1,0 +1,21 @@
+# 0x878290: hkaPose, every bone marked "local record stale" (flags = 1), the model array returned for writing.
+# Convention (PROVEN, decompile + the 11 instructions): ecx = the pose, no stack argument, plain `ret`; eax = this + 0x10.
+# Reads: [this+0] the skeleton, its bone count at [skeleton+0x10]; [this+0x1C] the flags array.
+# Writes: flags[i] = 1 for i in 0..count; [this+0x29] = 0 (byte); [this+0x28] = 1 (byte).
+# Branches: count <= 0 (no flag written) -> count 0 and negative; the loop -> counts 1..16.
+function: 0x00878290
+name: fn_00878290_access_all_model_space
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: self, kind: this, size: 0x30, fields: [{name: skel, offset: 0, kind: ptr, to: skel}, {name: flags, offset: 28, kind: ptr, to: flags}, {name: sync28, offset: 40, kind: u8, default: 0}, {name: sync29, offset: 41, kind: u8, default: 0}]}
+  - {name: skel, kind: heap, size: 0x20, fields: [{name: count, offset: 16, kind: int, min: -2, max: 16, edges: bounded, default: 0}]}
+  - {name: flags, kind: heap, size: 0x40}
+capture: [eax, "out:flags", this]
+cases:
+  - {}
+  - {skel: {count: -1}}
+  - {skel: {count: 1}}
+  - {skel: {count: 3}}
+  - {skel: {count: 16}}
+generate: {seed: 7, count: 60, edges: true}
