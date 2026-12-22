@@ -1,0 +1,54 @@
+# FUN_00423B70 (pc-v10, 0x423B70..0x423C6B, 252 bytes): a client takes its next record from the broadcast queue at 0x12761B0.
+# Convention: stdcall, `eax` = the client's handle (= ~client, from 0x423C70), one stack argument = a 16-byte buffer, `ret 4`.
+# eax out = the number of records written to the buffer (0 or 1). Reads: [0x1276260] (closed byte; nonzero -> return 0 at once),
+# fs:[0x2C] -> [0] -> +8 (the thread's static TLS block word; stored to [0x1276264] right after the closed test; the spec points
+# the TLS array's entry 0 (`tls_array`) at a buffer whose word +8 it sets), [0x12761B8 + 4 client] (pending), [0x12761B0] (count), the mask bytes
+# [0x1276258 + i], the records [0x12761D8 + 16 i]. Writes: [0x1276264], the first matching mask byte (&= ~bit), the buffer (16
+# bytes), [0x12761B8 + 4 client] (-1 or 0), and through the callee 0x423E00 (compaction, run as the exe has it) the count,
+# records and masks. The client index is bounded 0..7 (the exe indexes memory past the table for others).
+#   B1 closed != 0                                            case closed 1
+#   B2 pending <= 0 (return 0, only the TLS word stored)       pending 0 / -1
+#   B3 count <= 0 (pending zeroed, 0)                          count 0 / -2 with pending 1
+#   B4 a record holds the bit: mask emptied (-> compaction) / not emptied; the first of several matches only
+#   B5 no record holds the bit: pending zeroed, return 0
+function: 0x00423b70
+name: fn_00423b70
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+thread: {tls_array: {0: tlsblock}}
+args:
+  - {name: eax, kind: int, reg: eax, min: -8, max: -1, edges: bounded, default: -1}
+  - {name: out, kind: out, size: 16, fill: 0xCD}
+  - {name: tlsblock, kind: heap, size: 0x20, fields: [{name: w8, offset: 8, kind: int, default: 0}]}
+  - {name: closed, kind: global, address: 0x01276260, size: 1, fields: [{name: b, offset: 0, kind: u8, min: 0, max: 1, edges: bounded, default: 0}]}
+  - {name: reader, kind: global, address: 0x01276264, size: 4}
+  - {name: count, kind: global, address: 0x012761b0, size: 4, fields: [{name: n, offset: 0, kind: int, min: -2, max: 8, edges: bounded, default: 3}]}
+  - {name: pending, kind: global, address: 0x012761b8, size: 32, fields: [
+      {name: p0, offset: 0, kind: int, min: -1, max: 3, edges: bounded, default: 1},
+      {name: p1, offset: 4, kind: int, min: -1, max: 3, edges: bounded, default: 1},
+      {name: p2, offset: 8, kind: int, min: -1, max: 3, edges: bounded, default: 1},
+      {name: p3, offset: 12, kind: int, min: -1, max: 3, edges: bounded, default: 1},
+      {name: p4, offset: 16, kind: int, min: -1, max: 3, edges: bounded, default: 1},
+      {name: p5, offset: 20, kind: int, min: -1, max: 3, edges: bounded, default: 1},
+      {name: p6, offset: 24, kind: int, min: -1, max: 3, edges: bounded, default: 1},
+      {name: p7, offset: 28, kind: int, min: -1, max: 3, edges: bounded, default: 1}]}
+  - {name: records, kind: global, address: 0x012761d8, size: 128}
+  - {name: masks, kind: global, address: 0x01276258, size: 8}
+capture: [eax, "out:out", "mem:0x01276260:8", "mem:0x012761b0:4", "mem:0x012761b8:32", "mem:0x012761d8:128", "mem:0x01276258:8"]
+cases:
+  - {eax: -1, closed: {b: 1}, tlsblock: {w8: 77}}
+  - {eax: -1, closed: {b: 0}, tlsblock: {w8: 78}, pending: {p0: 0}}
+  - {eax: -1, tlsblock: {w8: 79}, pending: {p0: -1}}
+  - {eax: -1, tlsblock: {w8: 80}, pending: {p0: 1}, count: {n: 0}}
+  - {eax: -1, tlsblock: {w8: 81}, pending: {p0: 1}, count: {n: -2}}
+  - {eax: -1, pending: {p0: 1}, count: {n: 3}, masks: "0100010000000000"}
+  - {eax: -1, pending: {p0: 2}, count: {n: 3}, masks: "0301030000000000"}
+  - {eax: -1, pending: {p0: 2}, count: {n: 3}, masks: "0201020000000000"}
+  - {eax: -2, pending: {p1: 3}, count: {n: 4}, masks: "0102020303000000"}
+  - {eax: -2, pending: {p1: 1}, count: {n: 4}, masks: "0402020303000000"}
+  - {eax: -3, pending: {p2: 1}, count: {n: 8}, masks: "0404040404040404"}
+  - {eax: -8, pending: {p7: 1}, count: {n: 8}, masks: "8080808080808080"}
+  - {eax: -8, pending: {p7: 2}, count: {n: 8}, masks: "0000000000000081"}
+  - {eax: -4, pending: {p3: 2}, count: {n: 5}, masks: "0001000200000000"}
+generate: {seed: 9, count: 300, edges: true}
