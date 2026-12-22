@@ -1,0 +1,135 @@
+# 0x0057A4E0: where a repair of the way is to lead to (the follower block at agent +0x2C4 in edi; stdcall, two stack arguments:
+# [esp+4] the out point (ebp), [esp+8] the out cursor pair {node, t} (ebx); `ret 8`; al = whether there is a look-ahead node).
+# Reads: edi+0x10 (look-ahead node), +0x14 (its t), +0x18 (the steering target, 3 floats), +0x24 (look-ahead tangent, 3 floats),
+#   +0x90 (the sideways offset), +0x94 (the tension); the route's nodes through the look-ahead node (0x58-byte nodes: +0x00 next,
+#   +0x08 position, +0x14 tangent, +0x28 arc length, +0x2C dirty bits (0 here: no refresh), +0x44 cusp byte).
+# Calls (run as they are): 0x5799C0 twice (the cursor advanced by 8.0, then by depth + 1.6 when 0x57B180 > 0), 0x57B180 once. 0x57B180 runs with
+#   the same world shims as 0057b180_world.yaml (0x404630, 0x665AF0, 0x433EB0 poked: the owners are the case's); see that spec.
+# Writes: the two outs (the pair takes the cursor: eax / ecx of the copy, the point three floats); nothing of the follower.
+# Branches and the cases that reach them: `ahead.node == 0` (0x57A4F2: {n0: null}); `depth > 0` both ways (0x57A54E: owners with a reach above 0 and none);
+#   the pair / point outs null are not reached (both callers pass pointers). The advance's own branches (the route's end, a node
+#   crossed, the arc split) by the arcs, t and the 8.0 / depth + 1.6 distances over the four nodes.
+#   The last node n3 has arc length 0, as a refreshed route's last node always has (FUN_0057E340 sets it, `Route::tangent`).
+# Thread: main (0x027F).
+function: 0x0057a4e0
+name: fn_0057a4e0
+convention: stdcall
+fpu_cw: 0x027F
+poke:
+  - {address: 0x01175028, bytes: "01"}
+  - {address: 0x0117504C, bytes: "78563412"}
+  - {address: 0x00404630, bytes: "8B4424088B0D1060170189480431C0C20C00"}
+  - {address: 0x00665AF0, bytes: "A100601701FF050060170189C2C1E0058D80006117018B08890E8B4804894E048B4808894E088B480C894E0C8B4810894E108B4814894E148B4818894E188B481C894E1C8A8200621701C3"}
+  - {address: 0x00433EB0, bytes: "8B462089078B46248947048B46288947088B462C89470C8B46308947108B4634894714C3"}
+imports: auto
+libraries: [d3dx9_36.dll]
+args:
+  - {name: fol, kind: inout, size: 0xA0, reg: edi, fields: [{name: node, offset: 0x10, kind: ptr, to: n0}, {name: t, offset: 0x14, kind: f32, min: 0, max: 1, edges: none}, {name: tx, offset: 0x18, kind: f32, min: -50, max: 50, edges: none}, {name: ty, offset: 0x1C, kind: f32, min: -50, max: 50, edges: none}, {name: tz, offset: 0x20, kind: f32, min: -50, max: 50, edges: none}, {name: ax, offset: 0x24, kind: f32, min: -1, max: 1, edges: none}, {name: ay, offset: 0x28, kind: f32, min: -1, max: 1, edges: none}, {name: az, offset: 0x2C, kind: f32, min: -1, max: 1, edges: none}, {name: offset, offset: 0x90, kind: f32, min: -2, max: 2, edges: none}, {name: tension, offset: 0x94, kind: f32, min: 0, max: 1, edges: none}]}
+  - {name: point, kind: out, size: 12, fill: 0xCD}
+  - {name: pair, kind: out, size: 8, fill: 0xCD}
+  - {name: cnt, kind: global, address: 0x01176000, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0, min: 0, max: 0, edges: none}]}
+  - {name: head, kind: global, address: 0x01176010, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: node0}]}
+  - name: xf
+    kind: global
+    address: 0x01176100
+    size: 0x40
+    fields:
+      - {name: p0x, offset: 0x00, kind: f32, min: -50, max: 50, edges: none}
+      - {name: p0y, offset: 0x04, kind: f32, min: -50, max: 50, edges: none}
+      - {name: p0z, offset: 0x08, kind: f32, min: -50, max: 50, edges: none}
+      - {name: q0x, offset: 0x10, kind: f32, min: -1, max: 1, edges: none}
+      - {name: q0y, offset: 0x14, kind: f32, min: -1, max: 1, edges: none}
+      - {name: q0z, offset: 0x18, kind: f32, min: -1, max: 1, edges: none}
+      - {name: q0w, offset: 0x1C, kind: f32, min: -1, max: 1, edges: none}
+      - {name: p1x, offset: 0x20, kind: f32, min: -50, max: 50, edges: none}
+      - {name: p1y, offset: 0x24, kind: f32, min: -50, max: 50, edges: none}
+      - {name: p1z, offset: 0x28, kind: f32, min: -50, max: 50, edges: none}
+      - {name: q1x, offset: 0x30, kind: f32, min: -1, max: 1, edges: none}
+      - {name: q1y, offset: 0x34, kind: f32, min: -1, max: 1, edges: none}
+      - {name: q1z, offset: 0x38, kind: f32, min: -1, max: 1, edges: none}
+      - {name: q1w, offset: 0x3C, kind: f32, min: -1, max: 1, edges: none}
+  - {name: okf, kind: global, address: 0x01176200, size: 8, fields: [{name: ok0, offset: 0, kind: u8, min: 0, max: 1, default: 1}, {name: ok1, offset: 1, kind: u8, min: 0, max: 1, default: 1}]}
+  - {name: node0, kind: heap, size: 8, fields: [{name: owner, offset: 0, kind: ptr, to: owner0}, {name: next, offset: 4, kind: ptr, to: node1}]}
+  - {name: node1, kind: heap, size: 8, fields: [{name: owner, offset: 0, kind: ptr, to: owner1}]}
+  - name: owner0
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: guid, offset: 0x10, kind: int, min: 1, max: 1000, edges: none}
+      - {name: lx, offset: 0x20, kind: f32, min: -5, max: 0, edges: none}
+      - {name: ly, offset: 0x24, kind: f32, min: -5, max: 0, edges: none}
+      - {name: lz, offset: 0x28, kind: f32, min: -5, max: 0, edges: none}
+      - {name: hx, offset: 0x2C, kind: f32, min: 0, max: 5, edges: none}
+      - {name: hy, offset: 0x30, kind: f32, min: 0, max: 5, edges: none}
+      - {name: hz, offset: 0x34, kind: f32, min: 0, max: 5, edges: none}
+  - name: owner1
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: guid, offset: 0x10, kind: int, min: 1, max: 1000, edges: none}
+      - {name: lx, offset: 0x20, kind: f32, min: -5, max: 0, edges: none}
+      - {name: ly, offset: 0x24, kind: f32, min: -5, max: 0, edges: none}
+      - {name: lz, offset: 0x28, kind: f32, min: -5, max: 0, edges: none}
+      - {name: hx, offset: 0x2C, kind: f32, min: 0, max: 5, edges: none}
+      - {name: hy, offset: 0x30, kind: f32, min: 0, max: 5, edges: none}
+      - {name: hz, offset: 0x34, kind: f32, min: 0, max: 5, edges: none}
+  - name: n0
+    kind: heap
+    size: 0x60
+    fields:
+      - {name: next, offset: 0x00, kind: ptr, to: n1}
+      - {name: px, offset: 0x08, kind: f32, min: -50, max: 50, edges: none}
+      - {name: py, offset: 0x0C, kind: f32, min: -50, max: 50, edges: none}
+      - {name: pz, offset: 0x10, kind: f32, min: -50, max: 50, edges: none}
+      - {name: tgx, offset: 0x14, kind: f32, min: -1, max: 1, edges: none}
+      - {name: tgy, offset: 0x18, kind: f32, min: -1, max: 1, edges: none}
+      - {name: tgz, offset: 0x1C, kind: f32, min: -1, max: 1, edges: none}
+      - {name: arc, offset: 0x28, kind: f32, min: 0.5, max: 15, edges: none}
+      - {name: cusp, offset: 0x44, kind: u8, min: 0, max: 1, edges: none}
+  - name: n1
+    kind: heap
+    size: 0x60
+    fields:
+      - {name: next, offset: 0x00, kind: ptr, to: n2}
+      - {name: prev, offset: 0x04, kind: ptr, to: n0}
+      - {name: px, offset: 0x08, kind: f32, min: -50, max: 50, edges: none}
+      - {name: py, offset: 0x0C, kind: f32, min: -50, max: 50, edges: none}
+      - {name: pz, offset: 0x10, kind: f32, min: -50, max: 50, edges: none}
+      - {name: tgx, offset: 0x14, kind: f32, min: -1, max: 1, edges: none}
+      - {name: tgy, offset: 0x18, kind: f32, min: -1, max: 1, edges: none}
+      - {name: tgz, offset: 0x1C, kind: f32, min: -1, max: 1, edges: none}
+      - {name: arc, offset: 0x28, kind: f32, min: 0.5, max: 15, edges: none}
+      - {name: cusp, offset: 0x44, kind: u8, min: 0, max: 1, edges: none}
+  - name: n2
+    kind: heap
+    size: 0x60
+    fields:
+      - {name: next, offset: 0x00, kind: ptr, to: n3}
+      - {name: prev, offset: 0x04, kind: ptr, to: n1}
+      - {name: px, offset: 0x08, kind: f32, min: -50, max: 50, edges: none}
+      - {name: py, offset: 0x0C, kind: f32, min: -50, max: 50, edges: none}
+      - {name: pz, offset: 0x10, kind: f32, min: -50, max: 50, edges: none}
+      - {name: tgx, offset: 0x14, kind: f32, min: -1, max: 1, edges: none}
+      - {name: tgy, offset: 0x18, kind: f32, min: -1, max: 1, edges: none}
+      - {name: tgz, offset: 0x1C, kind: f32, min: -1, max: 1, edges: none}
+      - {name: arc, offset: 0x28, kind: f32, min: 0.5, max: 15, edges: none}
+      - {name: cusp, offset: 0x44, kind: u8, min: 0, max: 1, edges: none}
+  - name: n3
+    kind: heap
+    size: 0x60
+    fields:
+      - {name: prev, offset: 0x04, kind: ptr, to: n2}
+      - {name: px, offset: 0x08, kind: f32, min: -50, max: 50, edges: none}
+      - {name: py, offset: 0x0C, kind: f32, min: -50, max: 50, edges: none}
+      - {name: pz, offset: 0x10, kind: f32, min: -50, max: 50, edges: none}
+      - {name: tgx, offset: 0x14, kind: f32, min: -1, max: 1, edges: none}
+      - {name: tgy, offset: 0x18, kind: f32, min: -1, max: 1, edges: none}
+      - {name: tgz, offset: 0x1C, kind: f32, min: -1, max: 1, edges: none}
+      - {name: cusp, offset: 0x44, kind: u8, min: 0, max: 1, edges: none}
+capture: [eax, "out:point", "out:pair", "mem:0x01176000:4"]
+cases:
+  - {}
+  - {n0: null}
+  - {node0: null}
+  - {owner1: null}
+generate: {seed: 7, count: 300, edges: false}
