@@ -1,0 +1,79 @@
+# 0x008BF450 addRayHit of the closest-hit collector (PC v1.0), `thiscall(this = the collector's hit record, cdBody, out)`,
+# `ret 8`. The record: +4 earlyOutHitFraction, +0x10 normal (4 f32), +0x20 hitFraction, +0x24 extraInfo, +0x28 and +0x2C
+# (copied from the output's +0x18 and +0x1C), +0x30 shapeKeys (8 dwords, by `0x8D1EA0`), +0x60 the root (the top cdBody
+# of the hit's chain). The cdBody: +4 key, +0xC parent (0 at the root). The output: +0 normal, +0x10 hitFraction, +0x14
+# extraInfo, +0x18 and +0x1C padding words.
+#
+# Listing: the hit is taken when `out.hitFraction < this.hitFraction` (`(float)param_3[4] < *(this+0x20)`, 0x8BF45D);
+# then the normal, fraction, extraInfo and the two padding words are copied (0x8BF463..0x8BF48C), the keys are gathered
+# by `0x8D1EA0(this+0x30, 8, cdBody)` (0x8BF49A), the root is the top of the cdBody chain (0x8BF4A8..0x8BF4B5, stored at
+# +0x60), and earlyOut = the fraction (+4). The keys gathered are the levels below the root, nearest the root first,
+# then 0xFFFFFFFF, and the slots after it keep what they held.
+#
+# The chains here are three long (body → p1 → p2, p2 the root); the walk's other lengths are not in these rows. The
+# output's shape keys (+0x20) are not read by this function (the keys come from the chain); the rows give them zeros.
+# Equal and unordered fractions are refused, which the explicit cases cover. Edges are off: the values are finite.
+function: 0x008bf450
+name: fn_008bf450
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - name: self
+    kind: this
+    size: 0x64
+    fields:
+      - {name: early, offset: 4, kind: f32, min: 0, max: 1}
+      - {name: n0, offset: 16, kind: f32, min: -1, max: 1}
+      - {name: n1, offset: 20, kind: f32, min: -1, max: 1}
+      - {name: n2, offset: 24, kind: f32, min: -1, max: 1}
+      - {name: n3, offset: 28, kind: f32, min: 0, max: 0}
+      - {name: fraction, offset: 32, kind: f32, min: 0, max: 1}
+      - {name: extra, offset: 36, kind: int, min: 0, max: 100000}
+      - {name: pad0, offset: 40, kind: int, min: 0, max: 0, default: 0}
+      - {name: pad1, offset: 44, kind: int, min: 0, max: 0, default: 0}
+      - {name: k0, offset: 48, kind: int, min: 0, max: 100000}
+      - {name: k1, offset: 52, kind: int, min: 0, max: 100000}
+      - {name: k2, offset: 56, kind: int, min: 0, max: 100000}
+      - {name: k3, offset: 60, kind: int, min: 0, max: 100000}
+      - {name: k4, offset: 64, kind: int, min: 0, max: 100000}
+      - {name: k5, offset: 68, kind: int, min: 0, max: 100000}
+      - {name: k6, offset: 72, kind: int, min: 0, max: 100000}
+      - {name: k7, offset: 76, kind: int, min: 0, max: 100000}
+      - {name: root, offset: 96, kind: int, min: 0, max: 0, default: 0}
+  - name: body
+    kind: in
+    size: 16
+    fields:
+      - {name: bkey, offset: 4, kind: int, min: 0, max: 100000}
+      - {name: bparent, offset: 12, kind: ptr, to: p1}
+  - name: out
+    kind: in
+    size: 0x44
+    fields:
+      - {name: o0, offset: 0, kind: f32, min: -1, max: 1}
+      - {name: o1, offset: 4, kind: f32, min: -1, max: 1}
+      - {name: o2, offset: 8, kind: f32, min: -1, max: 1}
+      - {name: o3, offset: 12, kind: f32, min: 0, max: 0}
+      - {name: ofraction, offset: 16, kind: f32, min: 0, max: 1}
+      - {name: oextra, offset: 20, kind: int, min: 0, max: 100000}
+      - {name: opad0, offset: 24, kind: int, min: 0, max: 100000}
+      - {name: opad1, offset: 28, kind: int, min: 0, max: 100000}
+  - name: p1
+    kind: heap
+    size: 16
+    fields:
+      - {name: p1key, offset: 4, kind: int, min: 0, max: 100000}
+      - {name: p1parent, offset: 12, kind: ptr, to: p2}
+  - name: p2
+    kind: heap
+    size: 16
+    fields:
+      - {name: p2key, offset: 4, kind: int, min: 0, max: 100000}
+      - {name: p2parent, offset: 12, kind: int, min: 0, max: 0, default: 0}
+capture: ["out:self"]
+cases:
+  - {}
+  - {self: {fraction: "0x3F000000"}, out: {ofraction: "0x3F000000"}}
+  - {self: {fraction: "0x3F800000", root: 0}, out: {ofraction: "0x3F000000"}}
+  - {self: {fraction: "0x3F000000"}, out: {ofraction: "0x3F800000"}}
+generate: {seed: 23, count: 300, edges: false}
