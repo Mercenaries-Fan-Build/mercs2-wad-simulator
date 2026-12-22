@@ -5,8 +5,7 @@
 //! `sqrt` (`0x9EE730` → `_CIsqrt`) is the x87 `fsqrt` at 53 bits.
 
 use super::shape::{vertex_id_w, Aabb, ConvexShape, Transform, Vec4};
-use super::x87::{fadd, ld, st};
-use super::x87::{fmul, fsub};
+use super::x87::{fadd, fdiv, fmul, fsqrt, fsub, ld, st};
 
 /// `hkpShapeType` 3, `HK_SHAPE_CYLINDER` (`0x8C2F39`).
 pub const SHAPE_CYLINDER: u8 = 3;
@@ -102,9 +101,9 @@ impl CylinderShape {
     /// (the third zero), made unit; perp2 = n × perp1.
     fn preset_perpendiculars(&mut self) {
         let (a, b) = (self.vertex_a, self.vertex_b);
-        let d: Vec4 = [0, 1, 2, 3].map(|k| st(ld(b[k]) - ld(a[k])));
+        let d: Vec4 = [0, 1, 2, 3].map(|k| st(fsub(ld(b[k]), ld(a[k]))));
         let inv = inverse_length(&d);
-        let n: Vec4 = d.map(|v| st(ld(inv) * ld(v)));
+        let n: Vec4 = d.map(|v| st(fmul(ld(inv), ld(v))));
         let abs = [n[0].abs(), n[1].abs(), n[2].abs()];
         // `0x8C246F`: |nx| > |ny| keeps y as the smaller
         let (larger, smaller, smaller_abs) = if abs[0] > abs[1] { (0, 1, abs[1]) } else { (1, 0, abs[0]) };
@@ -114,10 +113,16 @@ impl CylinderShape {
         p[larger] = n[smaller];
         p[smaller] = -n[larger];
         let inv = inverse_length(&p);
-        self.perp1 = p.map(|v| st(ld(inv) * ld(v)));
+        self.perp1 = p.map(|v| st(fmul(ld(inv), ld(v))));
         let p = self.perp1;
         let (nx, ny, nz) = (ld(n[0]), ld(n[1]), ld(n[2]));
-        self.perp2 = [st(ny * ld(p[2]) - nz * ld(p[1])), st(nz * ld(p[0]) - ld(p[2]) * nx), st(nx * ld(p[1]) - ny * ld(p[0])), 0.0];
+        // `0x8C2555` (y), `0x8C2563` (z), `0x8C2571` (x): each a difference of two products.
+        self.perp2 = [
+            st(fsub(fmul(ny, ld(p[2])), fmul(nz, ld(p[1])))),
+            st(fsub(fmul(nz, ld(p[0])), fmul(ld(p[2]), nx))),
+            st(fsub(fmul(nx, ld(p[1])), fmul(ny, ld(p[0])))),
+            0.0,
+        ];
     }
 
     /// The point of segment id `id` (support `0x8C2725`–`0x8C28EC`, convert `0x8C2924`–`0x8C2AE3`): the end A when
@@ -125,8 +130,10 @@ impl CylinderShape {
     /// v = (k + 0.5)·step and w = √(1 − v²), bit 4 puts v in s (else in c), and bits 6 and 5 the signs of s and c.
     fn segment_point(&self, id: u32) -> Vec4 {
         let k = id & 0xF;
-        let v = st(ld(st(f64::from(k) + HALF)) * ld(SEGMENT_STEP));
-        let w = st(ld(st(1.0 - ld(v) * ld(v))).sqrt());
+        // `0x8C2936`..`0x8C296D`: (k + ½) stored, times the step, stored; `0x8C2971`..`0x8C2988`: the root (`_CIsqrt`) of
+        // 1 − v·v stored; a negative argument (k >= 3) gives the indefinite.
+        let v = st(fmul(ld(st(fadd(f64::from(k), HALF))), ld(SEGMENT_STEP)));
+        let w = st(fsqrt(st(fsub(1.0, fmul(ld(v), ld(v))))));
         let (mut s, mut c) = if id & 0x10 != 0 { (v, w) } else { (w, v) };
         if id >> 6 & 1 == 0 {
             s = -s;
@@ -138,10 +145,11 @@ impl CylinderShape {
         let r = ld(self.cylinder_radius);
         let mut out = [0.0f32; 4];
         for k in 0..4 {
-            let t1 = st(ld(self.perp1[k]) * ld(c));
-            let t2 = st(ld(self.perp2[k]) * ld(s));
-            let sum = st(ld(t2) + ld(t1));
-            out[k] = st(ld(end[k]) + ld(st(ld(sum) * r)));
+            // `0x8C2A0A`..`0x8C2AE3`: perp1·c and perp2·s stored, their sum stored, times r stored, added to the end.
+            let t1 = st(fmul(ld(self.perp1[k]), ld(c)));
+            let t2 = st(fmul(ld(self.perp2[k]), ld(s)));
+            let sum = st(fadd(ld(t2), ld(t1)));
+            out[k] = st(fadd(ld(end[k]), ld(st(fmul(ld(sum), r)))));
         }
         out[3] = vertex_id_w(id);
         out
@@ -154,30 +162,32 @@ impl CylinderShape {
         let world = |v: &Vec4| -> Vec4 {
             let (x, y, z) = (ld(v[0]), ld(v[1]), ld(v[2]));
             let m = |i: usize| ld(t[i]);
+            // `0x8C30A0`..`0x8C3121`: each lane a chain of products and sums kept on the x87 stack, stored once; the
+            // x87 `fadd` and `fmul` keep the NaN of the larger significand.
             [
-                st(((y * m(4) + x * m(0)) + z * m(8)) + m(12)),
-                st(((m(5) * y + m(1) * x) + m(9) * z) + m(13)),
-                st(((y * m(6) + x * m(2)) + z * m(10)) + m(14)),
+                st(fadd(fadd(fadd(fmul(y, m(4)), fmul(x, m(0))), fmul(z, m(8))), m(12))),
+                st(fadd(fadd(fadd(fmul(m(5), y), fmul(m(1), x)), fmul(m(9), z)), m(13))),
+                st(fadd(fadd(fadd(fmul(y, m(6)), fmul(x, m(2))), fmul(z, m(10))), m(14))),
                 0.0,
             ]
         };
         let (b, a) = (world(&self.vertex_b), world(&self.vertex_a));
-        let axis: Vec4 = [0, 1, 2, 3].map(|k| st(ld(b[k]) - ld(a[k])));
+        // `0x8C312C`..`0x8C3158`: the axis B' − A', each lane stored.
+        let axis: Vec4 = [0, 1, 2, 3].map(|k| st(fsub(ld(b[k]), ld(a[k]))));
         let inv = inverse_length(&axis);
-        let n: Vec4 = axis.map(|v| st(ld(inv) * ld(v)));
+        let n: Vec4 = axis.map(|v| st(fmul(ld(inv), ld(v))));
         let r = ld(self.cylinder_radius);
-        let e: Vec4 = [
-            st(r * ld(st(ld(st(AABB_ONE - ld(n[0]) * ld(n[0]))).sqrt()))),
-            st(ld(st(ld(st(AABB_ONE - ld(n[1]) * ld(n[1]))).sqrt())) * r),
-            st(ld(st(ld(st(AABB_ONE - ld(n[2]) * ld(n[2]))).sqrt())) * r),
-            st(r * ld(n[3])),
-        ];
-        let pad = st(ld(self.radius) + ld(tolerance));
-        let ext: Vec4 = [st(ld(pad) + ld(e[0])), st(ld(e[1]) + ld(pad)), st(ld(e[2]) + ld(pad)), st(ld(pad) + ld(e[3]))];
+        // `0x8C31D2`..`0x8C323D`: 1.01 − n² stored, its root stored; `0x8C3241`..`0x8C326E`: times the radius, stored.
+        let root = |k: usize| ld(st(fsqrt(st(fsub(AABB_ONE, fmul(ld(n[k]), ld(n[k])))))));
+        let e: Vec4 = [st(fmul(r, root(0))), st(fmul(root(1), r)), st(fmul(root(2), r)), st(fmul(r, ld(n[3])))];
+        // `0x8C3272`..`0x8C32A2`: radius + tolerance stored, then added to each extent.
+        let pad = st(fadd(ld(self.radius), ld(tolerance)));
+        let ext: Vec4 = [st(fadd(ld(pad), ld(e[0]))), st(fadd(ld(e[1]), ld(pad))), st(fadd(ld(e[2]), ld(pad))), st(fadd(ld(pad), ld(e[3])))];
         // `0x8C32AE`..: ties and unordered lanes take B'
         let lo: Vec4 = [0, 1, 2, 3].map(|k| if b[k] > a[k] { a[k] } else { b[k] });
         let hi: Vec4 = [0, 1, 2, 3].map(|k| if k == 0 { if a[k] > b[k] { a[k] } else { b[k] } } else if b[k] < a[k] { a[k] } else { b[k] });
-        Aabb { min: [0, 1, 2, 3].map(|k| st(ld(lo[k]) - ld(ext[k]))), max: [0, 1, 2, 3].map(|k| st(ld(ext[k]) + ld(hi[k]))) }
+        // `0x8C332F`..`0x8C3361` (`FSUBP`) and `0x8C33EA`..`0x8C3407` (`FADDP`, `FADD`).
+        Aabb { min: [0, 1, 2, 3].map(|k| st(fsub(ld(lo[k]), ld(ext[k])))), max: [0, 1, 2, 3].map(|k| st(fadd(ld(ext[k]), ld(hi[k])))) }
     }
 }
 
@@ -185,11 +195,11 @@ impl CylinderShape {
 /// 0 for 0 (`fucom; test ah, 0x44; jnp`), else 1 / f32(√).
 fn inverse_length(v: &Vec4) -> f32 {
     let (x, y, z) = (ld(v[0]), ld(v[1]), ld(v[2]));
-    let sq = st((y * y + x * x) + z * z);
+    let sq = st(fadd(fadd(fmul(y, y), fmul(x, x)), fmul(z, z)));
     if sq == 0.0 {
         0.0
     } else {
-        st(1.0 / ld(st(ld(sq).sqrt())))
+        st(fdiv(1.0, ld(st(fsqrt(sq)))))
     }
 }
 
@@ -203,29 +213,34 @@ impl ConvexShape for CylinderShape {
     /// (s ≥ 0) << 6 | (c ≥ 0) << 5 | (|c| ≥ |s|) << 4, plus k ([`Self::segment_point`]).
     fn support(&self, dir: &Vec4) -> Vec4 {
         let (a, b) = (self.vertex_a, self.vertex_b);
-        let e = [0, 1, 2].map(|k| st(ld(b[k]) - ld(a[k])));
+        let e = [0, 1, 2].map(|k| st(fsub(ld(b[k]), ld(a[k]))));
         let (p1, p2) = (self.perp1, self.perp2);
         let (dx, dy, dz) = (ld(dir[0]), ld(dir[1]), ld(dir[2]));
-        let mut c = st((ld(p1[1]) * dy + ld(p1[0]) * dx) + ld(p1[2]) * dz);
-        let mut s = st((ld(p2[1]) * dy + dx * ld(p2[0])) + ld(p2[2]) * dz);
-        let q = st(ld(s) * ld(s) + ld(c) * ld(c));
+        // `0x8C25DF`..`0x8C260D`: c and s, each (y term + x term) + z term on the x87 stack, stored once.
+        let mut c = st(fadd(fadd(fmul(ld(p1[1]), dy), fmul(ld(p1[0]), dx)), fmul(ld(p1[2]), dz)));
+        let mut s = st(fadd(fadd(fmul(ld(p2[1]), dy), fmul(dx, ld(p2[0]))), fmul(ld(p2[2]), dz)));
+        // `0x8C2611`..`0x8C2621`: s·s + c·c.
+        let q = st(fadd(fmul(ld(s), ld(s)), fmul(ld(c), ld(c))));
         let s_positive = if q < ON_AXIS || q.is_nan() {
             (c, s) = (1.0, 0.0);
             true
         } else {
-            let inv = st(1.0 / ld(st(ld(q).sqrt())));
-            s = st(ld(inv) * ld(s));
-            c = st(ld(inv) * ld(c));
+            // `0x8C263A`..`0x8C265D`: the root stored, 1 / root stored, times s and c stored.
+            let inv = st(fdiv(1.0, ld(st(fsqrt(q)))));
+            s = st(fmul(ld(inv), ld(s)));
+            c = st(fmul(ld(inv), ld(c)));
             s >= 0.0
         };
         let c_positive = c >= 0.0;
         let (ac, as_) = (c.abs(), s.abs());
         let c_larger = ac >= as_;
         let m = if c_larger { as_ } else { ac };
-        let dot = st((dy * ld(e[1]) + dx * ld(e[0])) + dz * ld(e[2]));
+        // `0x8C26E8`..`0x8C2700`: the dot with B − A.
+        let dot = st(fadd(fadd(fmul(dy, ld(e[1])), fmul(dx, ld(e[0]))), fmul(dz, ld(e[2]))));
         let bits = u32::from(c_larger) | u32::from(c_positive) << 1 | u32::from(s_positive) << 2 | u32::from(dot <= 0.0) << 3;
         let round_up = round_up_threshold();
-        let t = st((ld(SEGMENT_SCALE) * ld(m) - ld(round_up)) + SEGMENT_BIAS);
+        // `0x8C2718`..`0x8C272E`: scale · m − threshold + 0.05, stored.
+        let t = st(fadd(fsub(fmul(ld(SEGMENT_SCALE), ld(m)), ld(round_up)), SEGMENT_BIAS));
         let id = (bits << 4).wrapping_add(fistp(ld(t)) as u32);
         self.segment_point(id)
     }
@@ -627,8 +642,6 @@ mod fn_vectors_p2_physics_7 {
         exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
     }
 
-    const OPEN_ROWS: [u32; 103] = [8, 9, 10, 12, 14, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 82, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 100, 101, 102, 104, 105, 106, 107, 108, 110, 111, 112, 113, 114, 115, 116, 117, 120, 121, 123, 124, 125];
-
     /// `0x8C2900` (`FUN_008c2900`, thiscall, `ret 0xC`): for each of the `count` ids, the segment point (`segment_point`)
     /// in 16-byte lanes at `out`, w = bits(id | 0x3F000000). The exe takes `_CIsqrt(1 − v²)` for each id, and for an id with
     /// k = id & 0xF ≥ 3 that argument is negative: msvcr80's domain-error path (errno through the thread's FLS block, the
@@ -641,8 +654,7 @@ mod fn_vectors_p2_physics_7 {
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
         assert_eq!(v.cases.len(), 127);
         let (mut returned, mut domain_rows) = (0, 0);
-        let mut open_rows: Vec<u32> = Vec::new();
-        let mut open_words: Vec<String> = Vec::new();
+        let mut differing: Vec<String> = Vec::new();
         for c in &v.cases {
             let count = c.input_u32(2) as usize;
             let ids: Vec<u16> = (0..count).map(|i| u16::from_le_bytes([c.inputs[1][2 * i], c.inputs[1][2 * i + 1]])).collect();
@@ -687,22 +699,26 @@ mod fn_vectors_p2_physics_7 {
                 if same_word(e, p) {
                     continue;
                 }
-                // OPEN 0x008C2900: 103 rows (OPEN_ROWS, 1197 words) differ and the other 24 are bit-equal. The exe runs x87
-                // instructions where `segment_point` has plain f32/f64 arithmetic, so the invalid-operation NaN of the square
-                // root of a negative number (id k >= 3) and what follows it differ:
-                //   case 8 words 12..14 (vertex 3, k >= 3): the exe 0x7fc00000 (the x86 default NaN 0xffc00000 after the `fchs`
-                //     of `s = -s`), the port 0xffc00000 (the host's 0x7fc00000 after the negation);
-                //   case 61 word 1: the exe 0x7fd416b2 (the NaN input's payload), the port 0xffc00000;
-                //   case 70 word 0: the exe 0x7fc00000, the port 0xffd13cc2; case 80 word 8: the exe 0xffc7dfc1, the port 0xffc00000.
-                // The port's `x87::` operations at these instructions are ordered; the test then compares every row in full.
-                if !open_rows.contains(&c.index) {
-                    open_rows.push(c.index);
-                }
-                open_words.push(format!("case {} word {} exe {e:#010x} port {p:#010x}", c.index, o / 4));
+                differing.push(format!("case {} word {} exe {e:#010x} port {p:#010x}", c.index, o / 4));
             }
         }
-        assert_eq!((open_rows.as_slice(), open_words.len()), (OPEN_ROWS.as_slice(), 1197), "the rows and words of OPEN 0x008C2900");
-        assert_eq!(returned - open_rows.len(), 24, "rows compared in full");
+        // OPEN 0x8C2900: three rows whose perpendicular or B input is a signalling NaN (case 53 perp2.x 0xff803532, case 61
+        // perp1.y 0x7f9416b2, case 70 B.x 0xff913cc2). The exe's `fmulp` of the loaded word with s or c (0x8C2A0A..0x8C2A2C)
+        // meets the indefinite or its negation: the harness's emulator keeps the signalling NaN through `fld m32` and answers
+        // the quiet one, while a processor quiets the loaded word and the larger significand wins (BRIEF_LANE.md), which is
+        // the port's word (the same class as 0x9470B0). Every other word of every row is exact; these seven are asserted as
+        // they are, so the test fails if any other word differs or any of these changes.
+        let open = [
+            "case 53 word 0 exe 0x7fc00000 port 0xffc03532",
+            "case 53 word 8 exe 0x7fc00000 port 0xffc03532",
+            "case 53 word 20 exe 0xffc00000 port 0xffc03532",
+            "case 53 word 28 exe 0x7fc00000 port 0xffc03532",
+            "case 61 word 5 exe 0xffc00000 port 0x7fd416b2",
+            "case 70 word 0 exe 0x7fc00000 port 0xffd13cc2",
+            "case 70 word 8 exe 0xffc00000 port 0xffd13cc2",
+        ];
+        assert_eq!(differing, open, "0x8C2900: the words that differ");
+        assert_eq!(returned, 127, "rows compared in full");
         assert!(domain_rows > 100, "the vectors hold rows with an id on the domain-error path ({domain_rows})");
     }
 }
@@ -857,9 +873,9 @@ mod fn_vectors_i1_physics_shapes {
         }
     }
 
-    /// `0x8C25B0` (slot 12, getSupportingVertex) on all 458 rows: every output word equal but the row of the OPEN block below
-    /// (the rows include infinite and NaN axes and perpendiculars, the exe's `_CIsqrt` domain-error path and the
-    /// signalling-NaN and invalid-operation allowances).
+    /// `0x8C25B0` (slot 12, getSupportingVertex) on all 458 rows: every output word equal (the rows include infinite and
+    /// NaN axes and perpendiculars, rows with two NaNs of different significands, the exe's `_CIsqrt` domain-error path and
+    /// the signalling-NaN and invalid-operation allowances).
     #[test]
     fn fn_008c25b0_support() {
         let v = load(include_str!("../../tests/fn_vectors/008c25b0.vec"), "0x008c25b0");
@@ -873,19 +889,10 @@ mod fn_vectors_i1_physics_shapes {
             let d = [f32::from_bits(word(dir, 0)), f32::from_bits(word(dir, 4)), f32::from_bits(word(dir, 8)), 0.0];
             differing(c.index, &c.outputs[0], &[shape_of(obj).support(&d)], snan, &mut rows);
         }
-        let open: Vec<u32> = rows.iter().map(|r| r.0).collect();
-        assert_eq!(open, [19], "OPEN 0x8C25B0: the rows where support differs: {rows:?}");
+        assert!(rows.is_empty(), "0x8C25B0: the rows where support differs: {rows:?}");
     }
 
-    // OPEN 0x8C25B0: row 19 (perp1 x = 0x7FC00005, perp1 y = 0x7FC00002, both NaN with different significands, direction
-    // (1, 1, 1)): the exe's point 0 lane 2 is 0x7FC00005, the port's 0x7FC00002. The exe adds the two products
-    // `FMUL [ESI+0x44]` / `FMUL [ESI+0x40]` (`0x8C25DF`..`0x8C25EA`) with `FADDP`, which keeps the NaN of the larger
-    // significand (`x87::fadd`, `x87::fmul`); the port's lines 209 and 210 (the dots c = perp1 · dir and s = perp2 · dir),
-    // 211 (s² + c²) and 225 (the dot with B − A) use plain `*` and `+`, which keep the first operand's NaN. The test asserts
-    // that row 19 is the only differing row, so that it fails once those lines follow the exe's x87 operations.
-    // (The same cause lies behind `segment_point`'s lines 128 to 144, which `convert_vertex_ids` shares, 0x8C2900.)
-
-    /// `0x8C3010` (slot 7, getAabb) on all 527 rows: every output word equal but the rows of the OPEN block below.
+    /// `0x8C3010` (slot 7, getAabb) on all 527 rows: every output word equal.
     #[test]
     fn fn_008c3010_get_aabb() {
         let v = load(include_str!("../../tests/fn_vectors/008c3010.vec"), "0x008c3010");
@@ -905,34 +912,17 @@ mod fn_vectors_i1_physics_shapes {
             let aabb = shape_of(obj).get_aabb(&tf, tol);
             differing(c.index, &c.outputs[0], &[aabb.min, aabb.max], snan, &mut rows);
         }
-        let open: Vec<u32> = rows.iter().map(|r| r.0).collect();
-        assert_eq!(open, [11, 13, 15, 16], "OPEN 0x8C3010: the rows where get_aabb differs: {rows:?}");
+        assert!(rows.is_empty(), "0x8C3010: the rows where get_aabb differs: {rows:?}");
     }
 
-    // OPEN 0x8C3010: rows 11, 13, 15, 16 (11: rotation words r0x, r1x; 13: translation words x, y; 15: the cylinder radius
-    // and translation x; 16: r0y and r1x, the same significand with opposite signs, all NaNs of different significands
-    // but 16's): the exe's word is the NaN of the larger significand (the positive one in the tie, row 16: 0x7FC00006 against
-    // the port's 0xFFC00006), the port's the first operand's. The exe's world-space ends (`FMUL`/`FADD` chains from
-    // `0x8C3010`, the products of the ends' lanes with the transform) and the axis B' − A', the reciprocal length, the
-    // extent and the min and max are x87 operations whose NaN rule is `x87::fadd`/`fsub`/`fmul`; the port's `world` closure
-    // (lines 154 to 163), the axis (165), `get_aabb`'s extent lines 168 to 176 and `inverse_length` (186 to 194) use plain
-    // `*`, `+` and `-`. The test asserts that these four rows are the only differing rows, so that it fails once those
-    // lines follow the exe.
-
     /// `0x8C2F20` (the constructor) on all 347 rows of `8c2f20.vec`: the object's `+0x10`, `+0x14`, `+0x18`, `+0x20..+0x5F` and
-    /// the global `[0xCDBC90]`. OPEN, rows 32, 33, 80, 81 (an axis end infinite in y): the exe's perp1 words `+0x40..+0x4C`
-    /// and perp2 words `+0x54`, `+0x58` are `0x7FC00000` where the port's are `0xFFC00000` (`0x8C2404`..`0x8C241B` make n =
-    /// 0 · inf, the indefinite, and `0x8C24BD`'s `fchs` makes `0x7FC00000`; `preset_perpendiculars` multiplies and
-    /// subtracts in plain `f64`, where the arm64 NaN is positive, so its negation is `0xFFC00000`: the pair the allowance
-    /// does not cover). The test asserts that these four rows, 24 words, are the only difference; the rule that closes them
-    /// is `fnv_p2_physics_6.rs`'s note (the x87 operations at the lines it lists).
+    /// the global `[0xCDBC90]`, every word on every row (the rows with an axis end infinite in y make n = 0 · inf, the
+    /// indefinite, at `0x8C2404`..`0x8C241B`, and `0x8C24BD`'s `fchs` flips it: `preset_perpendiculars` follows the x87 there).
     #[test]
-    fn fn_008c2f20_new_all_rows_but_32_33_80_81() {
-        const OPEN_ROWS: [u32; 4] = [32, 33, 80, 81];
+    fn fn_008c2f20_new() {
         let v = load(include_str!("../../tests/fn_vectors/8c2f20.vec"), "0x008c2f20");
         assert_eq!(v.cases.len(), 347);
-        let mut open_words = 0;
-        let mut open_rows: Vec<u32> = Vec::new();
+        let mut differing_words: Vec<(u32, usize)> = Vec::new();
         let (mut computed, mut kept) = (0, 0);
         for c in &v.cases {
             assert_eq!(c.end, End::Returned, "case {} returned", c.index);
@@ -948,10 +938,7 @@ mod fn_vectors_i1_physics_shapes {
             }
             for (at, port) in words {
                 if !same(word(obj, at), port, snan) {
-                    open_words += 1;
-                    if !open_rows.contains(&c.index) {
-                        open_rows.push(c.index);
-                    }
+                    differing_words.push((c.index, at));
                 }
             }
             let mem = word(&c.outputs[2], 0);
@@ -963,7 +950,7 @@ mod fn_vectors_i1_physics_shapes {
                 kept += 1;
             }
         }
-        assert_eq!((open_rows.as_slice(), open_words), (OPEN_ROWS.as_slice(), 24), "the rows and words of OPEN 0x008C2F20");
+        assert!(differing_words.is_empty(), "0x8C2F20: (row, object offset) of the words that differ: {differing_words:?}");
         assert!(computed > 0 && kept > 0, "rows that compute the global ({computed}) and keep it ({kept}) both occur");
     }
 }
