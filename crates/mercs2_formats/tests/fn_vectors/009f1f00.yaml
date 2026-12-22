@@ -1,0 +1,27 @@
+# fn-spec draft (coverage 33/33 instructions); the explicit cases below reach both branches.
+# Reads (0x9F1F00..): ecx = the delta animation object: [+0x40] quantIdx, [+0x58] totalBlockSize, [+0x5C] lastBlockSize,
+# [+0x60] data address; stack s0 = block index (edi), s1 = block count, s2 = out pointer (ret 0xC pops the three).
+# Writes: [out+0] = (total*index + [+0x60] + [+0x40]) & ~0xF; byte [out+8] = that & 0xF; [out+4] = (misalign + size + 0xF) & ~0xF
+# where size = [+0x5C] when index == count-1 (the fall-through at 0x9F1F2C) else [+0x58] (the jump to 0x9F1F43).
+# Case 4 (index 3, count 4) reaches the last-block branch, case 5 (index 0, count 4) the other. No global, no call.
+# edx (the low-byte copy / MOVZX) is clobbered and not compared; eax is not set by the function but is captured as the register it leaves.
+function: 0x009f1f00
+name: fn_009f1f00
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x70, fields: [{name: f40, offset: 64, kind: int, default: 0}, {name: f58, offset: 88, kind: int, default: 0}, {name: f5c, offset: 92, kind: int, default: 0}, {name: f60, offset: 96, kind: int, default: 0}]}
+  - {name: s0, kind: int, default: 0}
+  - {name: s1, kind: int, default: 0}
+  - {name: s2, kind: out, size: 0x10}
+capture: ["out:s2"]
+cases:
+  - {}
+  - {s0: "0xffffffff"}
+  - {ecx: {f40: 0x1234, f58: 0x300, f5c: 0x2a0, f60: 0x00500007}, s0: 3, s1: 4}
+  - {ecx: {f40: 0x1234, f58: 0x300, f5c: 0x2a0, f60: 0x00500007}, s0: 0, s1: 4}
+  - {ecx: {f40: 0x1234, f58: 0x300, f5c: 0x2a0, f60: 0x00500007}, s0: 3, s1: 5}
+  - {ecx: {f40: 0x0, f58: 0x10, f5c: 0x10, f60: 0x0}, s0: 0, s1: 1}
+  - {ecx: {f40: 0xFFFFFFFF, f58: 0xFFFFFFFF, f5c: 0xFFFFFFFF, f60: 0xFFFFFFFF}, s0: 0xFFFFFFFF, s1: 0}
+  - {ecx: {f40: 0x7FFFFFFF, f58: 0x7FFFFFFF, f5c: 0x80000000, f60: 0x7FFFFFFF}, s0: 2, s1: 3}
+generate: {seed: 1, count: 80, edges: true}
