@@ -219,6 +219,194 @@ pub fn sphere_capsule_penetrates(a: &SphereShape, b: &CapsuleShape, world_from_a
     sum_r2 > len2
 }
 
+/// agent2 #31's getPenetrations `0x8B2040(cdBodyA, cdBodyB, input, collector)` (`hkpSphereSphereAgent`), whether it
+/// hands the pair to the collector's slot 1 (`0x8B20B0`..): D = f32(tB − tA) in the three lanes (`fld [B+0x30+4k]; fsub
+/// [A+0x30+4k]; fstp`), sumR = f32(rA + rB) (radii at `shape+0x10`), len² = f32((D.x² + D.y²) + D.z²); the pair goes
+/// to the collector only when len² < sumR² (the product of the two f32 held in the x87 register, not stored;
+/// `fcomp; test ah, 5; jp`: not on equal or a NaN). The input's tolerance is not read.
+pub fn sphere_sphere_penetrates(a: &SphereShape, b: &SphereShape, world_from_a: &Transform, world_from_b: &Transform) -> bool {
+    let d = [0, 1, 2].map(|k| ld(st(fsub(ld(world_from_b[12 + k]), ld(world_from_a[12 + k])))));
+    let sum_r = ld(st(fadd(ld(a.radius), ld(b.radius))));
+    let len2 = ld(st(fadd(fadd(fmul(d[0], d[0]), fmul(d[1], d[1])), fmul(d[2], d[2]))));
+    len2 < fmul(sum_r, sum_r)
+}
+
+/// What agent2 #31 finds for a sphere pair (`0x8B2130`, `0x8B2380`, `0x8B2580`): the unit normal from B towards A
+/// (four lanes), the point on B's surface along it, and the two separations the callers store as the normal's w lane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SphereSphereHit {
+    /// `f32(n·rB + tB)` in the four lanes (`0x8B2290`.. in the process, `0x8B24F0`.. in the closest points).
+    pub position: Vec4,
+    /// n's three lanes; the fourth is +0 (the zero path's n is (1, 0, 0, 0), the normal path's d lane 3 · inv).
+    pub normal: Vec4,
+    /// The w lane of the contact `0x8B2130` stores: f32(f32-held inv·len² − (rA + rB)), −(rA + rB) on the zero path.
+    pub process_w: f32,
+    /// The w lane `0x8B2380`/`0x8B2580` hand the collector: f32(dist − (rB + rA)) with dist = f32(inv·len²), +0 on the
+    /// zero path.
+    pub closest_w: f32,
+}
+
+/// The shared body of agent2 #31's process `0x8B2130` and getClosestPoints `0x8B2380`/`0x8B2580`: d = f32(tA − tB) in
+/// four lanes, len² = f32((dx² + dy²) + dz²), sumR = f32((rA + rB) + tolerance); nothing unless len² < sumR² (x87
+/// product, ordered). When 0 < len²: len = f32(√len²) (`_CIsqrt`), inv = f32(1/len), n = f32(d·inv) per lane; else n =
+/// (1, 0, 0, 0) (`f32 [0xBF65A0]`..`[0xBF65AC]`). The position is f32(n·rB + tB) per lane, taken with n's lane 3 before
+/// the w lane replaces it.
+pub fn sphere_sphere_hit(a: &SphereShape, b: &SphereShape, world_from_a: &Transform, world_from_b: &Transform, tolerance: f32) -> Option<SphereSphereHit> {
+    let d = [0, 1, 2, 3].map(|k| st(fsub(ld(world_from_a[12 + k]), ld(world_from_b[12 + k]))));
+    let l2 = len2(&d);
+    let sum = st(fadd(fadd(ld(a.radius), ld(b.radius)), ld(tolerance)));
+    // `fcomp; test ah, 5; jp`: a pair only when len² < sum² (ordered)
+    if ld(l2).partial_cmp(&fmul(ld(sum), ld(sum))) != Some(std::cmp::Ordering::Less) {
+        return None;
+    }
+    let (n, process_w, closest_w) = if 0.0 < ld(l2) {
+        let len = st(fsqrt(l2));
+        let inv = ld(st(fdiv(1.0, ld(len))));
+        let n = d.map(|x| st(fmul(ld(x), inv)));
+        let dist = st(fmul(inv, ld(l2)));
+        (n, st(fsub(fmul(inv, ld(l2)), fadd(ld(a.radius), ld(b.radius)))), st(fsub(ld(dist), fadd(ld(b.radius), ld(a.radius)))))
+    } else {
+        ([UNIT_X[0], UNIT_X[1], UNIT_X[2], UNIT_X[3]], st(-fadd(ld(a.radius), ld(b.radius))), st(fsub(0.0, fadd(ld(b.radius), ld(a.radius)))))
+    };
+    let position = [0, 1, 2, 3].map(|k| st(fadd(fmul(ld(n[k]), ld(b.radius)), ld(world_from_b[12 + k]))));
+    Some(SphereSphereHit { position, normal: [n[0], n[1], n[2], 0.0], process_w, closest_w })
+}
+
+/// `f32 [0xBF65A0..0xBF65AC]` = (1, 0, 0, 0): the normal the zero path of agent2 #31 uses.
+const UNIT_X: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
+
+/// agent2 #31's getClosestPoints `0x8B2380` (the instance's slot `+0x10`) and `0x8B2580` (the record's slot `+8`;
+/// the same body, cdecl): the point [`sphere_sphere_hit`] finds, as the collector's addCdPoint takes it
+/// (position, normal xyz and the closest w).
+pub fn sphere_sphere_closest_points(a: &SphereShape, b: &SphereShape, world_from_a: &Transform, world_from_b: &Transform, tolerance: f32) -> Option<CastPoint> {
+    sphere_sphere_hit(a, b, world_from_a, world_from_b, tolerance).map(|h| CastPoint { position: h.position, normal: [h.normal[0], h.normal[1], h.normal[2], h.closest_w] })
+}
+
+/// Lane agent2: the exe's own bytes (`tests/fn_vectors/<va>.vec`) against agent2 #31's functions.
+#[cfg(test)]
+mod fn_vectors_agent2 {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// The case indices a `# nan: a,b | why` header line marks (the emulator's known NaN differences).
+    fn nan_rows(v: &Vectors) -> Vec<u32> {
+        v.header.iter().filter(|(k, _)| k == "nan").flat_map(|(_, s)| s.split(" | ").next().unwrap_or("").split(',').filter_map(|i| i.trim().parse().ok()).collect::<Vec<u32>>()).collect()
+    }
+
+    fn transform(b: &[u8]) -> Transform {
+        let mut t = [0.0f32; 16];
+        for (i, x) in t.iter_mut().enumerate() {
+            *x = f32::from_bits(word(b, 4 * i));
+        }
+        t
+    }
+
+    fn sphere(b: &[u8]) -> SphereShape {
+        SphereShape { radius: f32::from_bits(word(b, 0x10)) }
+    }
+
+    /// `0x8B2040`, agent2 #31's getPenetrations record: the pair reaches the collector's slot 1 (the stub counts the
+    /// call at sink `+8`) exactly when the port's [`sphere_sphere_penetrates`] says so; the two bodies the stub
+    /// received are the call's (`cd_a`, `cd_b`) when it did.
+    #[test]
+    fn fn_008b2040_sphere_sphere_penetrates() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/008b2040.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x008b2040"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        let skip = nan_rows(&v);
+        let (mut called, mut not_called) = (0, 0);
+        let mut bad: Vec<String> = Vec::new();
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            if skip.contains(&c.index) {
+                continue;
+            }
+            let (a, b) = (sphere(&c.inputs[1]), sphere(&c.inputs[2]));
+            let (ta, tb) = (transform(&c.inputs[3]), transform(&c.inputs[4]));
+            let got = sphere_sphere_penetrates(&a, &b, &ta, &tb);
+            // the sink is a global the case may have filled: the count of calls is its `+8` word after minus before
+            let exe_calls = word(&c.outputs[0], 8).wrapping_sub(word(&c.inputs[6], 8));
+            if exe_calls > 1 || (exe_calls == 1) != got {
+                bad.push(format!("case {}: exe collector calls {exe_calls}, port {got}", c.index));
+            }
+            if got {
+                called += 1;
+            } else {
+                not_called += 1;
+            }
+        }
+        assert!(bad.is_empty(), "{} cases differ: {bad:#?}", bad.len());
+        assert!(called > 0 && not_called > 0, "both branches reached: {called} called, {not_called} not");
+    }
+
+    /// The one allowance of BRIEF_LANE.md "The NaN an invalid operation gives": the exe's `0xFFC00000` against the port's
+    /// `0x7FC00000` compare equal. Every other pair is a difference.
+    fn same_bits(exe: u32, port: u32) -> bool {
+        exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
+    }
+
+    /// The closest-points vectors of `0x8B2580` / `0x8B2380` (`first` is the index of the first case-body `in` argument:
+    /// 7 for the cdecl record, 8 after the instance's `this`): the stub counted one addCdPoint call (sink `+8` after minus
+    /// before) exactly when the port finds a point, and the 0x20 bytes it copied (sink `+0x10`) are the port's position
+    /// and normal bit for bit.
+    fn closest_points_case(file: &str, text: &str, function: &str, first: usize) {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function ({file})");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        let skip = nan_rows(&v);
+        let (mut found, mut none, mut zero_path) = (0, 0, 0);
+        let mut bad: Vec<String> = Vec::new();
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            if skip.contains(&c.index) {
+                continue;
+            }
+            let (a, b) = (sphere(&c.inputs[1]), sphere(&c.inputs[2]));
+            let (ta, tb) = (transform(&c.inputs[3]), transform(&c.inputs[4]));
+            let tol = f32::from_bits(word(&c.inputs[first + 2], 4));
+            let calls = word(&c.outputs[0], 8).wrapping_sub(word(&c.inputs[6], 8));
+            let got = sphere_sphere_closest_points(&a, &b, &ta, &tb, tol);
+            match (calls, got) {
+                (0, None) => none += 1,
+                (1, Some(p)) => {
+                    found += 1;
+                    if ta[12..16] == tb[12..16] {
+                        zero_path += 1;
+                    }
+                    let want: [u32; 8] = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| word(&c.outputs[0], 0x10 + 4 * i));
+                    let have = [p.position[0], p.position[1], p.position[2], p.position[3], p.normal[0], p.normal[1], p.normal[2], p.normal[3]].map(f32::to_bits);
+                    for (i, (e, g)) in want.into_iter().zip(have).enumerate() {
+                        if !same_bits(e, g) {
+                            bad.push(format!("case {} word {i}: exe {e:#010x}, port {g:#010x}", c.index));
+                        }
+                    }
+                }
+                (calls, got) => bad.push(format!("case {}: exe collector calls {calls}, port {got:?}", c.index)),
+            }
+        }
+        assert!(bad.is_empty(), "{} words differ: {bad:#?}", bad.len());
+        assert!(found > 0 && none > 0 && zero_path > 0, "all branches reached: {found} points, {none} none, {zero_path} on the zero path");
+    }
+
+    /// `0x8B2580`, agent2 #31's getClosestPoints record (cdecl).
+    #[test]
+    fn fn_008b2580_sphere_sphere_closest_points() {
+        closest_points_case("008b2580.vec", include_str!("../../tests/fn_vectors/008b2580.vec"), "0x008b2580", 7);
+    }
+
+    /// `0x8B2380`, agent2 #31's instance getClosestPoints (thiscall, `this` unused): the same port item as the record.
+    #[test]
+    fn fn_008b2380_sphere_sphere_closest_points() {
+        closest_points_case("008b2380.vec", include_str!("../../tests/fn_vectors/008b2380.vec"), "0x008b2380", 8);
+    }
+}
+
 /// Lane p2_physics_5: the exe's own bytes (`tests/fn_vectors/<va>.vec`) against the port's private `triangle_cache`.
 #[cfg(test)]
 mod fn_vectors_p2_physics_5 {
