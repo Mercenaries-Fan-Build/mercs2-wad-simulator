@@ -286,6 +286,49 @@ impl HeliActor {
         self.kick_back = record.kick_back != 0;
     }
 
+    /// The owner's message handler `0x4397A0` (`[owner+0x140]` is this actor; the caller checks it exists), message key
+    /// at `+4`, its vector at `+8`..`+0x10`. `0x840FD56A` (`0x439841`): crashing, and the rest test on. `0xC43322C3`
+    /// (`0x4397F0`): destroyed (`+0x44` 2), `+0xC4` 1.5 (`[0xB9C650]`), `+0xC8` 1.0 (`[0xB9B664]`), `+0xCC` 4.0
+    /// (`[0xB97744]`), `+0xC0` 0.5 (`[0xBBB99C]`), the rest test on. `0x28AC1A25` (`0x4397D1`): `0x4515E0` with the
+    /// vector. Any other key does nothing. `reference` is the body's motion `+0xF0` (deactivationRefPosition, sample 0).
+    pub fn owner_message(&mut self, key: u32, vector: [f32; 3], reference: [f32; 3]) {
+        match key {
+            0x840F_D56A => {
+                self.crashing = true;
+                self.rest_check = true;
+            }
+            0xC433_22C3 => {
+                self.state = 2;
+                self.sway_params[1] = 1.5;
+                self.sway_params[2] = 1.0;
+                self.sway_params[3] = 4.0;
+                self.sway_params[0] = 0.5;
+                self.rest_check = true;
+            }
+            0x28AC_1A25 => self.start_hit(vector, reference),
+            _ => {}
+        }
+    }
+
+    /// `0x4515E0`: once (`+0x49` not yet set) a hit helicopter takes its spin direction, 1 when the vector's dot with
+    /// the reference position (`+0xF8`·z, then `+0xF4`·y added, then `+0xF0`·x added) is not below 0 (NaN too:
+    /// `COMISS` and `JBE`, `0x451638`), sets `+0x49`, `+0xC4` and `+0xCC` to 3.0 (`[0xBA8990]`), `+0xC8` 1.0, `+0xC0`
+    /// 0.5, the rest test on, and the time since the hit to 0.
+    fn start_hit(&mut self, v: [f32; 3], r: [f32; 3]) {
+        if self.hit {
+            return;
+        }
+        let dot = (r[2] * v[2] + r[1] * v[1]) + r[0] * v[0];
+        self.spin = if 0.0 > dot { 0 } else { 1 };
+        self.hit = true;
+        self.sway_params[1] = 3.0;
+        self.sway_params[3] = 3.0;
+        self.sway_params[2] = 1.0;
+        self.sway_params[0] = 0.5;
+        self.rest_check = true;
+        self.hit_time = 0.0;
+    }
+
     /// The command handler `0x4396C0`: `true` when the id is the helicopter's. The caller wakes the body for a
     /// payload other than 0 (`0x4396D8`–`0x4396EF`), before the id is looked at.
     pub fn command(&mut self, id: u32, payload: f32) -> bool {
@@ -745,6 +788,67 @@ pub fn counts_as_ground(normal: [f32; 3], up: [f32; 3], other_mass: f32, other_k
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn flying() -> HeliActor {
+        let rec = mercs2_formats::heli_physics::HeliPhysics {
+            mass: 0.0,
+            max_elevation_speed: 20.0,
+            max_fwd_speed: 25.0,
+            max_right_speed: 25.0,
+            fwd_speed_acc: 0.5,
+            right_speed_acc: 1.0,
+            max_yaw_speed: 4.0,
+            yaw_acc: 4.5,
+            yaw_damp: 9.0,
+            max_pitch: 0.55,
+            pitch_accel: 1.0,
+            max_roll_fwd: 0.59,
+            max_roll_side: 0.4,
+            roll_accel: 0.85,
+            low_speed_yaw_speed: 5.0,
+            low_speed_limit: 10.0,
+            hi_speed_yaw_loss: 0.5,
+            bank_speed_limit: 25.0,
+            max_roll_bank: 0.3,
+            bank_yaw_amplification: 3.0,
+            fwd_speed_no_input_inertia: 0.6,
+            kick_back: 1,
+        };
+        HeliActor::new(&rec, 1, true, false)
+    }
+
+    /// `0x4397A0`'s three keys, read from its instructions (`0x439841`, `0x4397F0`, `0x4397D1`) and `0x4515E0`.
+    #[test]
+    fn the_owner_message_enters_crash_destroyed_and_hit_spin() {
+        let mut a = flying();
+        a.owner_message(0x840F_D56A, [1.0, 0.0, 0.0], [0.0; 3]);
+        assert!(a.crashing && a.rest_check && !a.hit && a.state == 0);
+
+        let mut a = flying();
+        a.owner_message(0xC433_22C3, [1.0, 0.0, 0.0], [0.0; 3]);
+        assert_eq!(a.state, 2);
+        assert_eq!(a.sway_params, [0.5, 1.5, 1.0, 4.0, 0.5], "+0xC0, +0xC4, +0xC8, +0xCC from [0xBBB99C] [0xB9C650] [0xB9B664] [0xB97744]; +0xD0 stays");
+        assert!(a.rest_check && !a.crashing);
+
+        let mut a = flying();
+        a.hit_time = 7.0;
+        a.owner_message(0x28AC_1A25, [1.0, 0.0, 0.0], [2.0, 5.0, 5.0]);
+        assert!(a.hit && a.spin == 1 && a.rest_check && a.hit_time == 0.0);
+        assert_eq!(a.sway_params, [0.5, 3.0, 1.0, 3.0, 0.5], "[0xBA8990] is 3.0");
+        a.spin = 7;
+        a.owner_message(0x28AC_1A25, [-1.0, 0.0, 0.0], [2.0, 5.0, 5.0]);
+        assert_eq!(a.spin, 7, "a helicopter already hit (+0x49) is left alone");
+        let mut b = flying();
+        b.owner_message(0x28AC_1A25, [1.0, 0.0, 0.0], [-2.0, 0.0, 0.0]);
+        assert_eq!(b.spin, 0, "a negative dot spins the other way");
+        let mut c = flying();
+        c.owner_message(0x28AC_1A25, [1.0, 0.0, 0.0], [f32::NAN, 0.0, 0.0]);
+        assert_eq!(c.spin, 1, "COMISS unordered takes the JBE");
+
+        let mut d = flying();
+        d.owner_message(0x1234_5678, [1.0, 0.0, 0.0], [0.0; 3]);
+        assert_eq!(d, flying(), "any other key does nothing");
+    }
 
     /// The sway of the flown helicopter of `20261021_chris-jacobs-flying-winch` (actor `0x1D610B00`, owner guid
     /// `0x000F9A2A`): `+0x54` = `0xBCC80DB8` and `+0x58` = `0x3C79ECD6` from the capture's `[0xDFBD84]` =
