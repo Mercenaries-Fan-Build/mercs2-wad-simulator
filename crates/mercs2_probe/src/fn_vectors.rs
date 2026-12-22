@@ -67,7 +67,27 @@
 //! capture: [calls, "calls:castray"]                                   # the recorded calls: all stubs, or one
 //! ```
 //!
-//! A stub is entered only at its own address: any other address of its bytes ends the case, named. A pointer argument with `bytes` whose
+//! # What the tool can and cannot know about a stub's argument count
+//!
+//! A stub records the words it finds where its declaration says the arguments are. The stub cannot see how many arguments its caller
+//! pushed: a caller that keeps a frame pointer (`push ebp; mov ebp,esp; … mov esp,ebp; pop ebp`) restores `esp` itself, so a stub declared
+//! with 3 stdcall arguments called with 2 pushed returns normally and records the caller's saved `ebp` as its third argument, and the row
+//! ends `returned`. Only the exe's code can say, and only where there is code to read:
+//!
+//! * a stub with `at:` on the address of a function of the image is **checked** when the spec loads: every `ret` the function's own
+//!   branches reach must pop the bytes the stub declares (`ret imm16` for a callee-cleans function, a plain `ret` for `cdecl`), and for
+//!   `stdcall`/`thiscall`/`fastcall` the declared stack arguments must be that many bytes. A mismatch refuses the spec, naming the stub,
+//!   the address and the `ret`. The header line is `# stub_args: <i> <name> checked ret=<bytes> at=0x<function>`;
+//! * a stub that is a vtable slot (`kind: stub` field, or any address with no function of the image behind it) has **no source but the
+//!   spec's author**. The same is true of a `cdecl` stub at a real function (its plain `ret` does not say how many arguments its callers
+//!   push), and of a function whose code does not settle the matter (an indirect jump, rets that pop different amounts). The vectors file
+//!   says so, one line per such stub: `# stub_args: <i> <name> unchecked <reason>`
+//!   ([`mercs2_formats::fn_vectors::Vectors::stub_arg_checks`]), so a reader of the file sees which recorded argument counts are the spec's
+//!   word. A call that pushes another number of arguments than declared is **not detected** for these stubs; read the caller's code for it.
+//!
+//! A stub is entered only at its own address: any other address of its bytes ends the case, named. The page of a stub is not memory the
+//! function may read or write: a data read or write of a page the harness filled with stubs, or of the bytes a stub replaces in the image,
+//! ends the case, named (`data read of 4B at 0x…: … a stub page …`); a write is undone for the next case. A pointer argument with `bytes` whose
 //! bytes the case's buffers, the stack, the allocator's blocks, the dump ranges and the image do not hold ends the case, named.
 //! The `calls` output is `u32 count` then per call `u32 stub index, u32 return address`, and per argument `u32 word` and (with `bytes`)
 //! the bytes; the `# stub:` header lines declare the layout and [`mercs2_formats::fn_vectors::Vectors::calls`] decodes it. The words are the
@@ -1216,11 +1236,51 @@ fn text_for(spec: &Spec, spec_text: &str, plan: &Plan, machine: &mut Machine, im
         }
         prepared.named.push((w, ai));
     }
+    // before the stubs are put over the image: a stub standing at a function of the exe is checked against that function
+    prepared.header.extend(check_stubs(spec, machine)?);
     machine.configure(services)?;
     machine.enable_marks()?;
     let result = text_inner(spec, spec_text, plan, machine, (image_sha, layout), &prepared);
     machine.configure(None)?;
     result
+}
+
+/// What the tool can know about each recording stub's argument count, as the `# stub_args:` header lines: a stub that stands at
+/// the address of a function of the image is checked against that function's own `ret` (the bytes it pops must be the bytes the
+/// stub pops, and for a callee-cleans convention the declared stack arguments), and a mismatch refuses the spec. Where the stub
+/// is a vtable slot or any address with no function of the image behind it, or a caller-cleans function whose plain `ret` says
+/// nothing about how many arguments its callers push, nothing in the exe tells the count: the line says `unchecked` and why.
+fn check_stubs(spec: &Spec, machine: &Machine) -> Result<Vec<String>, String> {
+    let read = |a: u32, n: usize| machine.image_bytes(a, n);
+    let ret_text = |n: u32| if n == 0 { "a plain `ret`".to_string() } else { format!("`ret {n}`") };
+    let mut lines = Vec::new();
+    for (i, s) in spec.stubs.iter().flatten().enumerate() {
+        let at = crate::fn_services::stub_address(s, i)?;
+        let (pops, stack) = crate::fn_services::stub_declared_bytes(s, i)?;
+        let unchecked = |why: String| format!("stub_args: {i} {} unchecked {}", s.name, sanitize(&why));
+        if read(at, 1).is_none() {
+            lines.push(unchecked(format!("no function of the image stands at 0x{at:08x} (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected")));
+            continue;
+        }
+        match crate::fn_services::function_pops(&read, at) {
+            Err(why) => lines.push(unchecked(format!("the exe's code at 0x{at:08x} does not settle it: {why}"))),
+            Ok(ret) if ret != pops => {
+                return Err(format!(
+                    "stub {} at 0x{at:08x}: the spec declares a stub that pops {pops} bytes ({}, {} stack arguments), but the function of the image at that address returns with {}",
+                    s.name,
+                    s.convention,
+                    stack / 4,
+                    ret_text(ret)
+                ));
+            }
+            Ok(ret) if s.convention != "cdecl" && stack != ret => {
+                return Err(format!("stub {} at 0x{at:08x}: the spec declares {} bytes of stack arguments, but the function of the image at that address returns with {}", s.name, stack, ret_text(ret)));
+            }
+            Ok(_) if s.convention == "cdecl" => lines.push(unchecked(format!("cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x{at:08x} does not say how many arguments its callers push"))),
+            Ok(ret) => lines.push(format!("stub_args: {i} {} checked ret={ret} at=0x{at:08x}", s.name)),
+        }
+    }
+    Ok(lines)
 }
 
 /// What the services of a spec give the cases: header lines, mapped dump ranges, thread words named by buffer.
@@ -1689,10 +1749,11 @@ cases: [{}]
     fn a_recording_stub_is_entered_only_at_its_own_address() {
         use crate::fn_emu::fixture::*;
         let auto = format!("function: 0x{CALL_AUTO_STUB_INNER:08x}\nconvention: cdecl\nfpu_cw: 0x027F\nstubs: [{{name: m, convention: stdcall, args: [{{name: a}}], returns: 1}}]\nargs: []\ncapture: [eax]\ncases: [[]]\n");
+        // STDCALL4 is `ret 4`: a stub standing there declares one stack argument, or the spec is refused (see `a_stub_at_a_function_of_the_image_is_checked_against_its_ret`)
         let (text, c) = run_spec(&auto);
         assert_eq!((c.fault, c.returned), (1, 0), "{text}");
         assert!(text.contains("0x0D200001, inside a recording stub, at an address that is not the stub's own"), "{text}");
-        let image = format!("function: 0x{CALL_IMAGE_STUB_INNER:08x}\nconvention: cdecl\nfpu_cw: 0x027F\nstubs: [{{name: m, at: 0x{ALLOC_FN:08x}, convention: stdcall, args: [{{name: a}}], returns: 1}}]\nargs: []\ncapture: [eax]\ncases: [[]]\n");
+        let image = format!("function: 0x{CALL_IMAGE_STUB_INNER:08x}\nconvention: cdecl\nfpu_cw: 0x027F\nstubs: [{{name: m, at: 0x{STDCALL4:08x}, convention: stdcall, args: [{{name: a}}], returns: 1}}]\nargs: []\ncapture: [eax]\ncases: [[]]\n");
         let (text, c) = run_spec(&image);
         assert_eq!((c.fault, c.returned), (1, 0), "{text}");
         assert!(text.contains("inside a recording stub"), "{text}");
@@ -1704,6 +1765,61 @@ cases: [{}]
         assert!(refused(&same_at).contains("is already another stub's"), "{}", refused(&same_at));
         let same_name = auto.replace("returns: 1}]", "returns: 1}, {name: m, convention: cdecl, returns: 2}]");
         assert!(refused(&same_name).contains("two stubs are named \"m\""), "{}", refused(&same_name));
+    }
+
+    fn stub_at(function: u32, at: Option<u32>, convention: &str, args: usize) -> String {
+        let at = at.map(|a| format!("at: 0x{a:08x}, ")).unwrap_or_default();
+        let args = (0..args).map(|i| format!("{{name: a{i}}}")).collect::<Vec<_>>().join(", ");
+        format!("function: 0x{function:08x}\nconvention: cdecl\nfpu_cw: 0x027F\nstubs: [{{name: m, {at}convention: {convention}, args: [{args}], returns: 7}}]\nargs: []\ncapture: [eax, calls]\ncases: [[]]\n")
+    }
+
+    fn refusal(text: &str) -> String {
+        let spec: Spec = serde_norway::from_str(text).unwrap();
+        match vectors_for(&spec, text, &fixture::image(), "00", "raw", &Ctx { spec_dir: Path::new("."), dump: None }) {
+            Ok(_) => String::new(),
+            Err(e) => e,
+        }
+    }
+
+    #[test]
+    fn a_stub_at_a_function_of_the_image_is_checked_against_its_ret() {
+        use crate::fn_emu::fixture::*;
+        // STDCALL is `ret 8`, ALLOC_FN a plain `ret`
+        let (text, _) = run_spec(&stub_at(ADD, Some(STDCALL), "stdcall", 2));
+        assert!(text.contains("# stub_args: 0 m checked ret=8 at=0x004010a0"), "{text}");
+        for args in [1, 3] {
+            let e = refusal(&stub_at(ADD, Some(STDCALL), "stdcall", args));
+            assert!(e.contains("stub m") && e.contains("0x004010a0") && e.contains("ret 8"), "{args} arguments: {e:?}");
+        }
+        let e = refusal(&stub_at(ADD, Some(STDCALL), "cdecl", 2));
+        assert!(e.contains("ret 8"), "a cdecl stub where the function pops 8: {e:?}");
+        let e = refusal(&stub_at(ADD, Some(ALLOC_FN), "stdcall", 1));
+        assert!(e.contains("ret 4") || e.contains("plain `ret`"), "a stub that pops 4 where the function is a plain ret: {e:?}");
+        // a plain ret and no arguments agree, but a caller-cleans function does not say how many arguments it takes
+        let (text, _) = run_spec(&stub_at(ADD, Some(ALLOC_FN), "cdecl", 2));
+        assert!(text.contains("# stub_args: 0 m unchecked"), "{text}");
+        assert!(text.contains("caller cleans"), "the reason names the caller-cleans convention: {text}");
+    }
+
+    #[test]
+    fn a_stub_with_no_function_behind_it_is_listed_as_unchecked_and_a_frame_pointer_does_not_change_that() {
+        use crate::fn_emu::fixture::*;
+        // the audit's case: the stub is declared with 3 stdcall arguments, the caller pushed 2 and keeps a frame pointer
+        let (text, c) = run_spec(&stub_at(FRAME_STUB_CALL, None, "stdcall", 3));
+        assert_eq!(c.returned, 1, "the frame pointer hides the mismatch from inside the stub: {text}");
+        let v = Vectors::parse(&text).unwrap();
+        let checks = v.stub_arg_checks().unwrap();
+        assert_eq!(checks.len(), 1, "{text}");
+        assert_eq!((checks[0].name.as_str(), checks[0].checked_ret), ("m", None), "{text}");
+        assert!(checks[0].reason.contains("no function of the image"), "{}", checks[0].reason);
+    }
+
+    #[test]
+    fn a_data_read_of_a_stub_page_ends_the_row() {
+        use crate::fn_emu::fixture::*;
+        let (text, c) = run_spec(&stub_at(READ_STUB_PAGE, None, "cdecl", 0));
+        assert_eq!((c.fault, c.returned), (1, 0), "{text}");
+        assert!(text.contains("data read") && text.contains("0x0D200804") && text.contains("stub page"), "{text}");
     }
 
     #[test]
@@ -1834,6 +1950,103 @@ cases: [{}]
             assert!(via.contains(&"GetModuleHandleA(\"KERNEL32.DLL\")=0x76800000"), "{via:?}");
             assert!(via.contains(&"GetProcAddress(0x76800000,\"DecodePointer\")=0x77c6aef0"), "kernel32 forwards DecodePointer to ntdll's RtlDecodePointer: {via:?}");
             assert!(via.contains(&"ntdll.dll!RtlDecodePointerx1"), "the pointer was decoded by ntdll's own code with the dump's cookie: {via:?}");
+        }
+
+        /// The `eax` of every row of a vectors text (the first capture), as a word.
+        fn eax_rows(t: &str) -> Vec<u32> {
+            Vectors::parse(t).unwrap().cases.iter().map(|c| if c.outputs.is_empty() { 0xDEAD_0000 } else { c.output_u32(0) }).collect()
+        }
+
+        // The same case twice (the `dummy` argument keeps the spec from dropping the second as a duplicate) must give the same row.
+
+        #[test]
+        fn a_write_to_a_dump_page_outside_the_declared_range_does_not_reach_the_next_case() {
+            // mov ecx,[esp+4]; mov edx,[esp+8]; mov eax,[edx]; mov dword [ecx],0x11223344; ret
+            let spec = "function: 0x00403ff6\nconvention: cdecl\nfpu_cw: 0x027F\npoke: [{address: 0x00403ff6, bytes: \"8B4C24048B5424088B02C70144332211C3\"}]\nargs: [{name: world, kind: dump, address: 0x1C9D2020, size: 0x40}, {name: p, kind: int}, {name: q, kind: int}, {name: dummy, kind: int}]\ncapture: [eax]\ncases:\n  - [\"0x1C9D2040\", \"0x1C9D2040\", 0]\n  - [\"0x1C9D2040\", \"0x1C9D2040\", 1]\n  - [\"0x1C9D2800\", \"0x1C9D2800\", 0]\n  - [\"0x1C9D2800\", \"0x1C9D2800\", 1]\n  - [\"0x1C9D2010\", \"0x1C9D2010\", 0]\n  - [\"0x1C9D2010\", \"0x1C9D2010\", 1]\n";
+            let (t, c) = run_real(spec);
+            assert_eq!(c.returned, 6, "{t}");
+            let e = eax_rows(&t);
+            assert_eq!((e[0], e[2], e[4]), (e[1], e[3], e[5]), "each pair is one case twice: {e:x?}");
+        }
+
+        #[test]
+        fn a_model_write_to_dump_data_does_not_reach_the_next_case() {
+            // push [esp+4]; call [InterlockedIncrement]; ret  (the new value comes back)
+            let spec = "function: 0x00403ff6\nconvention: cdecl\nfpu_cw: 0x027F\npoke: [{address: 0x00403ff6, bytes: \"FF742404FF153451B000C3\"}]\nimports: [auto, InterlockedIncrement]\nargs: [{name: world, kind: dump, address: 0x1C9D2000, size: 0x1000}, {name: p, kind: int}, {name: dummy, kind: int}]\ncapture: [eax, \"out:world\"]\ncases:\n  - {p: \"0x1C9D2040\", dummy: 0}\n  - {p: \"0x1C9D2040\", dummy: 1}\n  - {p: \"0x1C9D2040\", dummy: 2}\n  - {p: \"0x1C9D2800\", dummy: 0}\n  - {p: \"0x1C9D2800\", dummy: 1}\n";
+            let (t, c) = run_real(spec);
+            assert_eq!(c.returned, 5, "{t}");
+            let v = Vectors::parse(&t).unwrap();
+            let rows: Vec<(&[u8], &[u8])> = v.cases.iter().map(|c| (&c.outputs[0][..], &c.outputs[1][..])).collect();
+            assert!(rows[0] == rows[1] && rows[1] == rows[2], "the same case three times: {rows:x?}");
+            assert!(rows[3] == rows[4], "the same case twice, on a page outside the declared range: {rows:x?}");
+        }
+
+        #[test]
+        fn a_model_write_to_a_library_page_does_not_reach_the_next_case() {
+            // the dword at 0x6CD8F1F0 is the C runtime's `__flsindex`, in the dump's msvcr80 pages
+            let spec = "function: 0x00403ff6\nconvention: cdecl\nfpu_cw: 0x027F\npoke: [{address: 0x00403ff6, bytes: \"FF742404FF153451B000C3\"}]\nlibraries: [msvcr80.dll]\nimports: [auto, InterlockedIncrement]\nargs: [{name: p, kind: int}, {name: dummy, kind: int}]\ncapture: [eax]\ncases:\n  - {p: \"0x6CD8F1F0\", dummy: 0}\n  - {p: \"0x6CD8F1F0\", dummy: 1}\n  - {p: \"0x6CD8F1F0\", dummy: 2}\n";
+            let (t, c) = run_real(spec);
+            assert_eq!(c.returned, 3, "{t}");
+            let e = eax_rows(&t);
+            assert!(e[0] == e[1] && e[1] == e[2], "{e:x?}");
+        }
+
+        #[test]
+        fn the_locale_reference_count_the_c_runtime_takes_is_the_same_in_every_case() {
+            let strings = ["31322e35", "30783146", "20372020", "61626300", "31653430", "00000000", "312e3578", "696e6600", "2d312e32"];
+            let cases: String = strings.iter().map(|s| format!("  - {{s: \"{s}{}\"}}\n", "00".repeat(32 - 4))).collect();
+            let spec = format!("function: 0x00869b40\nconvention: cdecl\nfpu_cw: 0x027F\nimports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]\nlibraries: [msvcr80.dll, ntdll.dll]\nthread: {{fls: {{6: block}}}}\nargs:\n  - {{name: s, kind: in, size: 32, reg: esi}}\n  - {{name: f, kind: out, size: 4, reg: edi}}\n  - {{name: locale, kind: dump, address: 0x05890000, size: 0x4000}}\ncapture: [eax, \"out:locale\"]\ncases:\n{cases}");
+            let (t, c) = run_real(&spec);
+            assert_eq!((c.returned, c.fault), (9, 0), "{t}");
+            let v = Vectors::parse(&t).unwrap();
+            let count: Vec<&[u8]> = v.cases.iter().map(|c| &c.outputs[1][0x1778..0x177C]).collect();
+            assert!(count.windows(2).all(|w| w[0] == w[1]), "the count the first case saw is the count every case sees: {count:x?}");
+        }
+
+        fn name_hex(s: &str) -> String {
+            let mut b = s.as_bytes().to_vec();
+            b.resize(96, 0);
+            encode_hex(&b)
+        }
+
+        fn module_handle_rows(names: &[&str]) -> (String, Counts) {
+            let cases: String = names.iter().map(|n| format!("  - {{s: \"{}\"}}\n", name_hex(n))).collect();
+            // push [esp+4]; call [GetModuleHandleA]; mov esi,eax; call [GetLastError]; mov edx,eax; mov eax,esi; ret
+            let spec = format!("function: 0x00403ff6\nconvention: cdecl\nfpu_cw: 0x027F\npoke: [{{address: 0x00403ff6, bytes: \"FF742404FF156C51B00089C6FF156051B00089C289F0C3\"}}]\nimports: [auto, GetModuleHandleA]\nargs: [{{name: s, kind: in, size: 96}}]\ncapture: [\"edx:eax\"]\ncases:\n{cases}");
+            run_real(&spec)
+        }
+
+        #[test]
+        fn get_module_handle_matches_a_name_as_windows_does_and_ends_the_row_for_a_form_it_cannot_cite() {
+            let names = [
+                "kernel32.dll",                       // 0 the file name
+                "KERNEL32",                           // 1 no extension: `.dll` appended
+                "C:\\Windows\\System32\\kernel32.dll", // 2 the dump's own path
+                "c:\\windows\\system32\\KERNEL32.DLL", // 3 case independent
+                "C:\\Windows\\System32\\kernel32",    // 4 a path without the extension
+                "C:\\Windows\\System32\\ntdll.dll",    // 5 another module, by its path
+                "kernel32.",                          // 6 a trailing point: the name has no extension, no such module
+                "C:\\Other\\kernel32.dll",             // 7 the file name of a loaded module in another directory
+                "C:/Windows/System32/kernel32.dll",   // 8 forward slashes
+                "..\\System32\\kernel32.dll",          // 9 a relative path
+                "",                                   // 10 empty
+                "nonexistent.dll",                    // 11 not loaded
+            ];
+            let (t, _) = module_handle_rows(&names);
+            let v = Vectors::parse(&t).unwrap();
+            let got = |i: usize| -> Option<(u32, u32)> { v.cases[i].outputs.first().map(|o| (u32::from_le_bytes(o[..4].try_into().unwrap()), u32::from_le_bytes(o[4..8].try_into().unwrap()))) };
+            for i in [0, 1, 2, 3, 4] {
+                assert_eq!(got(i), Some((0x7680_0000, 0)), "name {:?}: {t}", names[i]);
+            }
+            let ntdll = got(5).expect("ntdll by its path").0;
+            assert!(ntdll != 0 && ntdll != 0x7680_0000, "{t}");
+            for i in [6, 11] {
+                assert_eq!(got(i), Some((0, 126)), "name {:?} is not a loaded module: {t}", names[i]);
+            }
+            for i in [7, 8, 9, 10] {
+                assert_eq!(v.cases[i].end, mercs2_formats::fn_vectors::End::Fault, "name {:?} has no rule Microsoft documents, so the row ends: {t}", names[i]);
+                assert!(v.cases[i].detail.contains("GetModuleHandleA"), "{}", v.cases[i].detail);
+            }
         }
 
         #[test]
