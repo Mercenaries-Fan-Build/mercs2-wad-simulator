@@ -1,0 +1,16 @@
+name: the walk's atan2 of (y, x), 0xA07480 (joint::angle)
+function: 0x00a07480
+convention: cdecl
+fpu_cw: 0x027F
+# Reads: [esp+8] = arg1 y, [esp+0xC] = arg2 x (after `push ecx`); both f32.
+# Writes: nothing to memory but the stack scratch; returns st0 (the angle, an f32 value).
+# The steps (f32 stores at each FSTP): |y| and |x|; swapped = not (|x| >= |y|) (`fcom`, `test ah,1` at 0xA074AF..0xA074B6);
+#   small/(large + 2^-23) (0xA074B8..0xA074C6, the large is |x| unswapped, |y| swapped); q = t - (t·C1)·t (0xA074CA..0xA074DC);
+#   r = q - ((t·C2)·t)·t (0xA074E0..0xA074EC); swapped: r = π/2 - r (0xA07530..0xA0753A); x < 0: r = π - r (0xA0753E..0xA07555,
+#   `fcom` with 0, `test ah,0x41`); y < 0: r = -r (0xA07559..0xA07568). NaN passes the tests that take the `test ah,0x41`
+#   branch unnegated. `RET` pops nothing (cdecl).
+args:
+  - {name: y, kind: f32, min: -1000, max: 1000, default: 1.0}
+  - {name: x, kind: f32, min: -1000, max: 1000, default: 1.0}
+capture: [st0]
+generate: {seed: 17, count: 300, edges: true}
