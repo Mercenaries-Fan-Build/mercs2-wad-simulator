@@ -310,3 +310,30 @@ fn fn_004e38d0_in_active_range() {
         assert_eq!(c.outputs[2], c.inputs[2], "case {}: the cameras count is not written", c.index);
     }
 }
+
+/// `FUN_004E0C00`: `RuntimeSpawner::throttle` on every row of `004e0c00.vec`. `dt` is the inout float (its after-value is
+/// captured as `outputs[1]`), AL is `outputs[2]`, and the draw state is the game's global (`outputs[3]`, `0x00DFCBAC`).
+#[test]
+fn fn_004e0c00_throttle() {
+    let v = load(include_str!("fn_vectors/004e0c00.vec"), "0x004e0c00");
+    let (rows, other) = returned(&v);
+    assert_eq!(other, 0, "every row of the exe run returned");
+    assert!(!rows.is_empty());
+    for c in rows {
+        let input = &c.inputs[0];
+        let mut s = spawner_of(input);
+        let mut dt = c.input_f32(1);
+        let mut rng = Lcg::new(word(&c.inputs[2], 0));
+        let got = s.throttle(&mut dt, &mut rng);
+        let have = spawner_block(&s, input);
+        // the exe writes Throttle (0x64) and ThrottleAcc (0x68) only; the port's block is the same bytes elsewhere
+        assert_eq!(have[..0x64], c.outputs[0][..0x64], "case {}: the block before Throttle", c.index);
+        assert_eq!(have[0x6C..], c.outputs[0][0x6C..], "case {}: the block after ThrottleAcc", c.index);
+        assert!(support::same_f32_bits(word(&c.outputs[0], 0x64), word(&have, 0x64)), "case {}: Throttle", c.index);
+        assert!(support::same_f32_bits(word(&c.outputs[0], 0x68), word(&have, 0x68)), "case {}: ThrottleAcc", c.index);
+        assert!(support::same_f32_bits(word(&c.outputs[1], 0), dt.to_bits()), "case {}: dt", c.index);
+        // the exe sets AL only (MOV AL,1 / XOR AL,AL); the caller tests AL
+        assert_eq!(got as u32, c.output_u32(2) & 0xFF, "case {}: al", c.index);
+        assert_eq!(word(&c.outputs[3], 0), rng.state, "case {}: the draw state", c.index);
+    }
+}
