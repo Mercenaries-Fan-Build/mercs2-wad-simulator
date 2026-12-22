@@ -1,0 +1,21 @@
+# fn-spec draft (coverage 28/28 instructions), masks array made 16 words.
+# Reads: stack s0 = pointer to u16 masks, s1 = n, s2 = floatTracks, s3 = out pointer (cdecl). Calls FUN_009fa770(masks, n, out)
+# (writes out +0x1C/+0x20/+0x24), then out[+0x28] = the number of masks[n .. n+floatTracks) that are 0 (the compare is on the u16;
+# the loop runs while the index is unsigned-below n + floatTracks). n and floatTracks are bounded so n + floatTracks <= 16.
+# Case {} reaches the empty loop; the others the loop with zero and non-zero masks (the all-0xFF edge buffer has none zero).
+function: 0x009fa810
+name: fn_009fa810
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: s0, kind: in, size: 0x20}
+  - {name: s1, kind: int, min: 0, max: 8, default: 0, edges: bounded}
+  - {name: s2, kind: int, min: 0, max: 8, default: 0, edges: bounded}
+  - {name: s3, kind: out, size: 0x30}
+capture: ["out:s3"]
+cases:
+  - {}
+  - {s0: "00000000000000000000000000000000ffffffffffffffffffffffffffffffff", s1: 8, s2: 8}
+  - {s0: "0000000000000000000000000000000000000000000000000000000000000000", s1: 8, s2: 8}
+  - {s0: "ffffffffffffffffffffffffffffffff0100000000000200000000000000ff00", s1: 8, s2: 8}
+generate: {seed: 1, count: 60, edges: true}
