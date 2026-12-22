@@ -1,0 +1,28 @@
+name: "0x6D0AD0: EAX = destination, one stacked pointer to three floats; packs them through 0x6D30F0"
+function: 0x006d0ad0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: EAX destination pointer; [esp+4] pointer to 3 floats. Loads XMM4/XMM3/XMM2 = 50.0 (0xB984AC), XMM1/XMM7 = -50.0
+#   (0xBEAC30), XMM5 = -100.0 (0xBEAAE8) (not observable by a stub; read from 0x6D0AD0..0x6D0AF3), pushes EAX and calls 0x6D30F0
+#   with EAX = the float pointer. The stub (stdcall, EAX = floats, one stacked destination) records the 12 bytes and the
+#   destination word. Returns nothing. No branch.
+stubs:
+  - {name: vel, convention: stdcall, at: 0x006d30f0, args: [{name: v, reg: eax, bytes: 12}, {name: dest}], returns: 0}
+args:
+  - name: dest
+    kind: inout
+    reg: eax
+    size: 8
+  - name: v
+    kind: in
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -100, max: 100, edges: none}
+      - {name: y, offset: 4, kind: f32, min: -100, max: 100, edges: none}
+      - {name: z, offset: 8, kind: f32, min: -100, max: 100, edges: none}
+capture: ["out:dest", calls]
+cases:
+  - {v: {x: 0, y: 0, z: 0}}
+  - {v: {x: nan, y: inf, z: -0}}
+generate: {seed: 0x6D0AD0, count: 12, edges: false}
