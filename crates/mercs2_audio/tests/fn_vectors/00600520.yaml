@@ -1,0 +1,30 @@
+name: source music, pick a random cue other than the current one, 0x600520 (FUN_00600520)
+function: 0x00600520
+convention: cdecl
+fpu_cw: 0x027F
+# esi = the playlist record (0x30 bytes); no stack arguments, plain `ret`.
+# Reads: [esi+0x24] the cue count (<= 0: no list), the cue words [esi+4+4*i] for i < count, [esi+0x2C] the current cue, and the game's
+#   random state [0x00DFCBAC]. Builds the list of the cues that differ from the current one (n of them), takes two steps of
+#   x = x * 0x19660D + 0x3C6EF35F (the state is stored after the second), draws (x & 0xFFFF0000) | (first >> 16), and takes the
+#   draw modulo n (DIV: n = 0 faults, so every row has a cue other than the current one).
+# Writes [esi+0x2C] = (count <= 1 ? 0 : list[draw % n]) and [0x00DFCBAC] = the new state. Returns eax = list[draw % n].
+# Branches: count 1 (cases 2, 3: the current cue is set to 0), count > 1 (the rest); cues equal to the current one are left
+#   out of the list (cases 0, 1, 4); the random draws pick any count 1..8 with the current cue 100, which no cue equals.
+args:
+  - {name: pl, kind: inout, reg: esi, size: 0x30, fields: [
+      {name: c0, offset: 0x04, kind: int, min: 1, max: 6}, {name: c1, offset: 0x08, kind: int, min: 1, max: 6},
+      {name: c2, offset: 0x0C, kind: int, min: 1, max: 6}, {name: c3, offset: 0x10, kind: int, min: 1, max: 6},
+      {name: c4, offset: 0x14, kind: int, min: 1, max: 6}, {name: c5, offset: 0x18, kind: int, min: 1, max: 6},
+      {name: c6, offset: 0x1C, kind: int, min: 1, max: 6}, {name: c7, offset: 0x20, kind: int, min: 1, max: 6},
+      {name: count, offset: 0x24, kind: int, min: 1, max: 8, default: 4, edges: bounded},
+      {name: delay, offset: 0x28, kind: f32, min: -10, max: 10},
+      {name: cur, offset: 0x2C, kind: int, min: 100, max: 100, default: 100, edges: none}]}
+  - {name: rng, kind: global, address: 0x00DFCBAC, size: 4, fields: [{name: state, offset: 0, kind: int}]}
+capture: [eax, "out:pl", "mem:0x00DFCBAC:4"]
+cases:
+  - {pl: {count: 5, c0: 3, c1: 3, c2: 4, c3: 3, c4: 5, cur: 3}}
+  - {pl: {count: 8, c0: 2, c1: 2, c2: 2, c3: 2, c4: 2, c5: 2, c6: 2, c7: 6, cur: 2}}
+  - {pl: {count: 1, c0: 4, cur: 3}}
+  - {pl: {count: 1, c0: 4, cur: 100}, rng: {state: "0x00000001"}}
+  - {pl: {count: 2, c0: 1, c1: 2, cur: 1}, rng: {state: "0xFFFFFFFF"}}
+generate: {seed: 6263968, count: 60, edges: false}
