@@ -1,0 +1,22 @@
+name: "sort_deferred_pairs, 0x8F7220 (FUN_008f7220): each deferred pair is put in uid order, then the pairs are sorted by the comparator 0x8F6AF0 through 0x8F8360"
+function: 0x008f7220
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Disassembly (ghidra_disassemble pc-v10, 0x8F7220..0x8F72B1). cdecl, one stack argument: the pair vector {[+0] = pair data,
+#   [+4] = count}. Pairs are 8 bytes: {a, b} dwords, each a pointer to an entity.
+# Uid of an entity E (0x8F7240..0x8F7275): E' = E + sbyte[E+5]; the flag byte at E'+0x18 must be 1 (else the uid read is at
+#   address 0xC0, a fault); E'' = E' + sbyte[E'+0x10]; uid = dword [E''+0xC0] (signed compare).
+# Swap (0x8F7277..0x8F7282): when uid(a) > uid(b) the pair becomes (b, a): the test is `uid(b) < uid(a)`.
+# Then, when count > 1 (0x8F7296..0x8F72A9): CALL 0x8F8360(data, 0, count-1, 0x8F6AF0) (cdecl, 4 args, ADD ESP,0x10).
+#   The port's sort is hoare_quicksort (sort.rs:18) with the comparator `less` of sort_deferred_pairs (broadphase.rs:1429),
+#   which is the comparator 0x8F6AF0 read as: uid(a) < uid(a') or (equal and uid(b) < uid(b')). The whole call chain, with the
+#   sort and the comparator run by the exe, is what this spec compares; 0x8F8360 has no separate port item.
+# Layout: the whole state is one buffer of 0x800 bytes: the vector header at +0 (data pointer to +0x700, count at +4), the six
+#   entities at 0x100, 0x200, ..., 0x600 (the uid at +0xC0, the uid chain bytes at +5 = 0x40, +0x10 = -0x40 (0xC0), +0x18 = 1,
+#   fixed), the pairs at +0x700 (pair p: a = entity p+1, b = entity (p+1) mod 6 + 1). Uids are 0..7 so ties are common.
+# Writes: the swaps of the pairs and the sort's movement of the pairs. Nothing else (the entities are read only).
+args:
+  - {name: vec, kind: inout, size: 0x800, fields: [{name: data, offset: 0, kind: ptr, to: vec, at: 0x700}, {name: count, offset: 4, kind: int, min: 0, max: 6, edges: none}, {name: uid0, offset: 0x1C0, kind: int, min: 0, max: 7, edges: none}, {name: d0, offset: 0x105, kind: u8, min: 64, max: 64, edges: none}, {name: f0, offset: 0x158, kind: u8, min: 1, max: 1, edges: none}, {name: e0, offset: 0x150, kind: u8, min: 192, max: 192, edges: none}, {name: uid1, offset: 0x2C0, kind: int, min: 0, max: 7, edges: none}, {name: d1, offset: 0x205, kind: u8, min: 64, max: 64, edges: none}, {name: f1, offset: 0x258, kind: u8, min: 1, max: 1, edges: none}, {name: e1, offset: 0x250, kind: u8, min: 192, max: 192, edges: none}, {name: uid2, offset: 0x3C0, kind: int, min: 0, max: 7, edges: none}, {name: d2, offset: 0x305, kind: u8, min: 64, max: 64, edges: none}, {name: f2, offset: 0x358, kind: u8, min: 1, max: 1, edges: none}, {name: e2, offset: 0x350, kind: u8, min: 192, max: 192, edges: none}, {name: uid3, offset: 0x4C0, kind: int, min: 0, max: 7, edges: none}, {name: d3, offset: 0x405, kind: u8, min: 64, max: 64, edges: none}, {name: f3, offset: 0x458, kind: u8, min: 1, max: 1, edges: none}, {name: e3, offset: 0x450, kind: u8, min: 192, max: 192, edges: none}, {name: uid4, offset: 0x5C0, kind: int, min: 0, max: 7, edges: none}, {name: d4, offset: 0x505, kind: u8, min: 64, max: 64, edges: none}, {name: f4, offset: 0x558, kind: u8, min: 1, max: 1, edges: none}, {name: e4, offset: 0x550, kind: u8, min: 192, max: 192, edges: none}, {name: uid5, offset: 0x6C0, kind: int, min: 0, max: 7, edges: none}, {name: d5, offset: 0x605, kind: u8, min: 64, max: 64, edges: none}, {name: f5, offset: 0x658, kind: u8, min: 1, max: 1, edges: none}, {name: e5, offset: 0x650, kind: u8, min: 192, max: 192, edges: none}, {name: pa0, offset: 0x700, kind: ptr, to: vec, at: 0x100}, {name: pb0, offset: 0x704, kind: ptr, to: vec, at: 0x200}, {name: pa1, offset: 0x708, kind: ptr, to: vec, at: 0x200}, {name: pb1, offset: 0x70C, kind: ptr, to: vec, at: 0x300}, {name: pa2, offset: 0x710, kind: ptr, to: vec, at: 0x300}, {name: pb2, offset: 0x714, kind: ptr, to: vec, at: 0x400}, {name: pa3, offset: 0x718, kind: ptr, to: vec, at: 0x400}, {name: pb3, offset: 0x71C, kind: ptr, to: vec, at: 0x500}, {name: pa4, offset: 0x720, kind: ptr, to: vec, at: 0x500}, {name: pb4, offset: 0x724, kind: ptr, to: vec, at: 0x600}, {name: pa5, offset: 0x728, kind: ptr, to: vec, at: 0x600}, {name: pb5, offset: 0x72C, kind: ptr, to: vec, at: 0x100}]}
+capture: ["out:vec"]
+generate: {seed: 1, count: 300, edges: false}
