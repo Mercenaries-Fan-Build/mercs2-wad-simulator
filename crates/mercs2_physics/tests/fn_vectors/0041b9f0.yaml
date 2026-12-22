@@ -1,0 +1,20 @@
+# 0x0041B9F0 attachment-layer test, cdecl (ret 0): EAX = the body (collisionFilterInfo at +0x2C, the child pointer at
+# +0x10). Listing (ghidra_disassemble, pc-v10): if [eax+0x2C] & 0x1F == 0x13 return 1; else the child at [eax+0x10] is
+# null: return 0; else the list walk through the global state chain ([0x117504C]+0x23C, +0x74, +0x110 table) and the
+# list's vtable (calls at 0x41BA32, 0x41BA48, 0x41BA59), which is not covered here: only the two answers the body's own
+# layer and a null child decide are drafted, so the spec has only cases, no generated rows (the state chain is runtime data
+# the dump holds, and the list's vtable calls run real list methods over list objects the spec does not build).
+# Captures: eax (its low byte is the answer, al; the upper bytes are not compared).
+function: 0x0041b9f0
+name: fn_0041b9f0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: eax, kind: in, size: 0x30, reg: eax, fields: [{name: f10, offset: 16, kind: ptr, to: eax_10}, {name: f2c, offset: 44, kind: int, default: 0}]}
+  - {name: eax_10, kind: heap, size: 0x10, fields: [{name: fc, offset: 12, kind: int, default: 0}]}
+capture: [eax]
+cases:
+  - {eax_10: null, eax: {f2c: 0}}
+  - {eax_10: null, eax: {f2c: 18}}
+  - {eax: {f2c: 19}}
+  - {eax: {f2c: 51}}
