@@ -307,12 +307,12 @@ pub fn name_or_hex_hash(text: &[u8]) -> u32 {
     let hash = mercs2_formats::hash::pandemic_hash_m2_bytes(text);
     let hex_form = text.len() == 10
         && text[0] == b'0'
-        && text[1].to_ascii_lowercase() == b'x'
+        && text[1].eq_ignore_ascii_case(&b'x')
         && text[2..].iter().all(|c| c.to_ascii_lowercase().is_ascii_hexdigit());
     if !hex_form {
         return hash;
     }
-    text[2..].iter().fold(0u32, |acc, c| acc.wrapping_mul(16).wrapping_add(u32::from((*c as char).to_digit(16).unwrap_or(0))))
+    text[2..].iter().fold(0u32, |acc, c| acc.wrapping_mul(16).wrapping_add((*c as char).to_digit(16).unwrap_or(0)))
 }
 
 /// The cfuncs of this file that call engine code and answer true: `(verb, original cfunc, the calls it makes)`.
@@ -394,7 +394,12 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     b.real("ConnectToServer", lua.create_function(move |_, hn: Option<String>| { h.borrow_mut().net_session_start("client", hn.as_deref()); Ok(()) })?)?;
     let h = host.clone();
     // `0x5C69E0`: posts net event 0 ([`enter_lobby`]; the host's session start stands for it) and pushes true.
-    b.real("EnterLobby", lua.create_function(move |_, _: mercs2_luac::rt::MultiValue| { h.borrow_mut().net_session_start("lobby", None); Ok(true) })?)?;
+    let said_lobby = std::cell::RefCell::new(Vec::<u32>::new());
+    b.real("EnterLobby", lua.create_function(move |_, _: mercs2_luac::rt::MultiValue| {
+        say_unported(&enter_lobby(), &said_lobby);
+        h.borrow_mut().net_session_start("lobby", None);
+        Ok(true)
+    })?)?;
     // Questions, not commands: `0x5C6850` answers false and `ShellBootstrap.Start` branches on it.
     for name in ["AutoServer", "AutoClient", "AutoLobby"] {
         b.real(name, lua.create_function(|_, _: mercs2_luac::rt::MultiValue| Ok(false))?)?;
