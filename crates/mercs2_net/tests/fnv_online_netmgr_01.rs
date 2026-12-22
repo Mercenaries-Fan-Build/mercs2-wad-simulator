@@ -150,9 +150,8 @@ fn common(c: &Case) -> (Session, Host, Bases, u32) {
     (s, host, b, word(&c.inputs[1], 0))
 }
 
-/// The session a case describes, given the manager's bytes from `+0x158` (`m`, 0x60) and `+0x1B8` (`m2`, 0x10 or none) and the
-/// transport pointer; the transport, the object at its `+0x3C` and the globals are inputs 2 to 6.
-fn build(c: &Case, m: &[u8], m2: &[u8], transport: u32) -> (Session, Host, Bases) {
+/// The manager's own fields from its bytes at `+0x158` (`m`, 0x60) and `+0x1B8` (`m2`, 0x10 or none).
+fn session_from(m: &[u8], m2: &[u8]) -> Session {
     let mut s = Session::new();
     s.enabled = m[0] != 0;
     s.lobby.flag_159 = m[1];
@@ -166,14 +165,21 @@ fn build(c: &Case, m: &[u8], m2: &[u8], transport: u32) -> (Session, Host, Bases
     s.lobby.field_170 = word(m, 0x18);
     s.lobby.field_174 = word(m, 0x1C);
     s.lobby.name_178.copy_from_slice(&m[0x20..0x60]);
+    if m2.len() >= 5 {
+        s.lobby.field_1b8 = word(m2, 0);
+        s.lobby.field_1bc = m2[4];
+    }
+    s
+}
+
+/// The session a case describes, given the manager's bytes from `+0x158` (`m`, 0x60) and `+0x1B8` (`m2`, 0x10 or none) and the
+/// transport pointer; the transport, the object at its `+0x3C` and the globals are inputs 2 to 6.
+fn build(c: &Case, m: &[u8], m2: &[u8], transport: u32) -> (Session, Host, Bases) {
+    let mut s = session_from(m, m2);
     if transport != 0 {
         s.connection = Some(Connection { mode: word(&c.inputs[5], 0), up: c.inputs[2][9] != 0, state: word(&c.inputs[3], 0x24) });
         s.transport.phase = word(&c.inputs[2], 0x1C);
         s.transport.inner_ready = c.inputs[3][8];
-    }
-    if m2.len() >= 5 {
-        s.lobby.field_1b8 = word(m2, 0);
-        s.lobby.field_1bc = m2[4];
     }
     let host = Host {
         loads: vec![(0xDFBD74, c.inputs[4][0] as u32), (0x17C0BC8, word(&c.inputs[5], 0)), (0x17C0BC0, word(&c.inputs[6], 0))],
@@ -347,27 +353,39 @@ fn fn_006c8a20_reset() {
     let v = load(include_str!("fn_vectors/006c8a20.vec"), "0x006c8a20");
     let (ok, other) = returned(&v);
     assert_eq!((ok.len(), other), (5, 0));
-    // inputs: 0 mgr, 1 +0x144, 2 +0x158, 3 +0x1C4, 4 +0xF189; outputs: 0 +0x144, 1 +0x158, 2 +0x1C4, 3 +0xF189, 4 +0xF18A, 5 calls
+    // inputs: 0 mgr, 1 +0x144, 2 +0x158.. (0x60), 3 +0x1B8.. (0x10), 4 +0xF189, 5 +0xDA64, 6 +0xF125;
+    // outputs: 0 +0x144, 1 +0x158.., 2 +0x1B8.., 3 +0xF189, 4 +0xF18A, 5 +0xDA64, 6 +0xF125, 7 calls
     for c in ok {
-        let memsets = calls(&c.outputs[5], &[&[0, 0, 0]]);
-        let name = memsets.iter().find(|m| m.words[0] == MANAGER + 0xF0E5).expect("the reset clears player 2's name");
-        assert_eq!((name.words[1], name.words[2]), (0, 64), "case {} memset of the name", c.index);
-        let mut s = Session::new();
-        s.enabled = c.inputs[2][0] != 0;
+        let memsets = calls(&c.outputs[7], &[&[0, 0, 0]]);
+        for (dst, len) in [(0xF0E5, 0x40), (0x178, 0x40), (0xDA65, 0x1680)] {
+            let m = memsets.iter().find(|m| m.words[0] == MANAGER + dst).expect("the reset clears the field");
+            assert_eq!((m.words[1], m.words[2]), (0, len), "case {} memset at +{dst:#x}", c.index);
+        }
+        let mut s = session_from(&c.inputs[2], &c.inputs[3]);
         s.player2_name = "x".into();
         s.server_online = c.inputs[4][0] != 0;
+        s.lobby.field_da64 = c.inputs[5][0];
+        s.lobby.field_f125 = c.inputs[6][0];
+        s.lobby.block_da65.fill(0xAA);
         if word(&c.inputs[1], 0) != 0 {
             s.connection = Some(Connection { mode: 1, up: true, state: 2 });
         }
-        for _ in 0..word(&c.inputs[3], 0).min(3) {
+        for _ in 0..word(&c.inputs[3], 0xC).min(3) {
             s.records.push([1; RECORD_SIZE]);
         }
         s.reset();
         assert_eq!(s.connection.is_some(), word(&c.outputs[0], 0) != 0, "case {} +0x144", c.index);
-        assert_eq!(u8::from(s.enabled), c.outputs[1][0], "case {} +0x158", c.index);
-        assert_eq!(s.records.len() as u32, word(&c.outputs[2], 0), "case {} +0x1C4", c.index);
+        assert_eq!(s.records.len() as u32, word(&c.outputs[2], 0xC), "case {} +0x1C4", c.index);
         assert_eq!(u8::from(s.server_online), c.outputs[3][0], "case {} +0xF189", c.index);
+        assert_eq!(s.lobby.field_da64, c.outputs[5][0], "case {} +0xDA64", c.index);
+        assert_eq!(s.lobby.field_f125, c.outputs[6][0], "case {} +0xF125", c.index);
         assert!(s.player2_name.is_empty(), "case {} player 2's name", c.index);
+        assert!(s.lobby.block_da65.iter().all(|b| *b == 0), "case {} +0xDA65", c.index);
+        assert!(s.lobby.name_178.iter().all(|b| *b == 0), "case {} +0x178", c.index);
+        // +0x158..+0x1B8 as the exe leaves it, except the memset'd name (a recording stub in the exe's run)
+        let (m, m2) = regions_from(&c.inputs[2], &c.inputs[3], &s);
+        assert_eq!(m[..0x20], c.outputs[1][..0x20], "case {} +0x158..+0x178", c.index);
+        assert_eq!(m2[..5], c.outputs[2][..5], "case {} +0x1B8, +0x1BC", c.index);
         assert!(!s.online(true), "case {} offline after the reset", c.index);
     }
 }
@@ -864,4 +882,46 @@ fn fn_006c9e70_quick_match_ask_1() {
 #[test]
 fn fn_006c9e70_quick_match_ask_0() {
     quick_match_rows(include_str!("fn_vectors/006c9e70_ask0.vec"), 63, 0);
+}
+
+/// `0x6CBAE0`: see the spec. Inputs: 1 the row, 2 the transport, 3 its inner object, 4 `+0x144`, 5 `+0x158..`, 6 `[0x1176054]`,
+/// 7 the 8 bytes at `0x14DC590` (`[0x1176054]` + `0x3590`); the floats are all edge values, so NaNs and out-of-range values occur.
+#[test]
+fn fn_006cbae0_lobby_player_row() {
+    let v = load(include_str!("fn_vectors/006cbae0.vec"), "0x006cbae0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (104, 0));
+    let (mut equal, mut other_name, mut special, mut plain) = (0, 0, 0, 0);
+    for c in ok {
+        let mut s = session_from(&c.inputs[5], &[]);
+        let transport = word(&c.inputs[4], 0);
+        s.connection = Some(Connection { mode: 1, up: true, state: 2 });
+        let mut host = Host { loads: vec![(0x1176054, word(&c.inputs[6], 0))], ..Host::default() };
+        let row = &c.inputs[1];
+        let named = s.lobby.name_178[0] != 0;
+        s.lobby_player_row(&mut host, row);
+        let exe = calls(&c.outputs[2], &[&[0, 0, 0], &[0, 0x40, 0]]);
+        same_calls(c.index, &exe, &[0x9EE8D8, 0x8468F0], &[0], &host.calls, &Bases { transport, inner: word(&c.inputs[2], 0x3C) });
+        let memsets: Vec<&Call> = exe.iter().filter(|x| x.stub == 0).collect();
+        assert_eq!(memsets.len(), usize::from(named), "case {} the name's memset", c.index);
+        for m in &memsets {
+            assert_eq!(m.words, [MANAGER + 0x178, 0, 0x40], "case {} the memset", c.index);
+        }
+        assert_eq!(s.lobby.name_178.iter().all(|b| *b == 0), named || c.inputs[5][0x20..0x60].iter().all(|b| *b == 0), "case {} the name", c.index);
+        let (m, _) = regions_from(&c.inputs[5], &[], &s);
+        assert_eq!(m[..0x20], c.outputs[0][..0x20], "case {} +0x158..+0x178", c.index);
+        let mut rec = c.inputs[7].clone();
+        for (addr, val) in &host.stores {
+            let at = (addr - 0x14D_C590) as usize;
+            rec[at..at + 4].copy_from_slice(&val.to_le_bytes());
+        }
+        assert_eq!(rec, c.outputs[1], "case {} the game record", c.index);
+        match (named, f32::from_bits(word(row, 4)) == 0.0, !host.stores.is_empty()) {
+            (true, true, _) => equal += 1,
+            (true, false, _) => other_name += 1,
+            (false, _, true) if &row[8..11] == b"BC\0" => special += 1,
+            _ => plain += 1,
+        }
+    }
+    assert!(equal > 0 && other_name > 0 && special > 0 && plain > 0, "branches {equal} {other_name} {special} {plain}");
 }
