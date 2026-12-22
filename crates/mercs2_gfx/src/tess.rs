@@ -227,13 +227,15 @@ fn paint_of(fill: &Fill) -> Result<Paint, String> {
     Ok(match fill {
         Fill::Solid(c) => Paint::Solid(*c),
         Fill::Gradient(Gradient { kind, matrix, spread, stops, focal, .. }) => {
-            // The gradient square spans ±16384 twips before its matrix.
-            let square = Matrix { a: 16384.0, d: 16384.0, ..Matrix::IDENTITY };
-            let to_unit = matrix.then(&square).inverse().ok_or("a gradient with a singular matrix")?;
+            // The gradient square spans ±16384 twips before its matrix. The fill's matrix is inverted on its own, as
+            // `0x7DEE10` does (a singular one keeps an identity linear part and the translation `(-tx, -ty)`,
+            // `0x75FC30`), and the square's scale (a power of two, exact) comes after.
+            let unsquare = Matrix { a: 1.0 / 16384.0, d: 1.0 / 16384.0, ..Matrix::IDENTITY };
+            let to_unit = unsquare.then(&matrix.set_inverse());
             Paint::Gradient { ramp: ramp(stops), kind: *kind, to_unit, spread: *spread, focal: *focal }
         }
         Fill::Bitmap { id, matrix, clamp, smooth } => {
-            Paint::Bitmap { id: *id, to_pixels: matrix.inverse().ok_or("a bitmap fill with a singular matrix")?, clamp: *clamp, smooth: *smooth }
+            Paint::Bitmap { id: *id, to_pixels: matrix.set_inverse(), clamp: *clamp, smooth: *smooth }
         }
     })
 }
@@ -518,6 +520,26 @@ mod tests {
         let Paint::Gradient { to_unit, .. } = paint_of(&fill).expect("paint") else { panic!("a gradient") };
         assert_eq!(to_unit.apply(1000.0 + 8192.0, 0.0)[0], 1.0);
         assert_eq!(to_unit.apply(1000.0 - 8192.0, 0.0)[0], -1.0);
+    }
+
+    /// `0x7DEE10` inverts a fill's matrix with `GMatrix2D::SetInverse` (`0x75FC30`), which keeps an identity linear part
+    /// and the translation `(-tx, -ty)` for a singular matrix; a gradient or bitmap fill with one is painted, not refused.
+    #[test]
+    fn a_fill_with_a_singular_matrix_is_painted_through_the_exe_inverse() {
+        let singular = Matrix { a: 2.0, b: 4.0, c: 1.0, d: 2.0, tx: 30.0, ty: -50.0 };
+        let bitmap = Fill::Bitmap { id: 7, matrix: singular, clamp: false, smooth: true };
+        let Paint::Bitmap { to_pixels, .. } = paint_of(&bitmap).expect("a bitmap fill") else { panic!("a bitmap") };
+        assert_eq!(to_pixels, Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: -30.0, ty: 50.0 });
+        let gradient = Fill::Gradient(Gradient {
+            kind: GradientKind::Radial,
+            matrix: singular,
+            spread: 0,
+            interpolation: 0,
+            stops: vec![(0, [0; 4]), (255, [255; 4])],
+            focal: 0.0,
+        });
+        let Paint::Gradient { to_unit, .. } = paint_of(&gradient).expect("a gradient fill") else { panic!("a gradient") };
+        assert_eq!(to_unit.apply(0.0, 0.0), [-30.0 / 16384.0, 50.0 / 16384.0]);
     }
 
     #[test]
