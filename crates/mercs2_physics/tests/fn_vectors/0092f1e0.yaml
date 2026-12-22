@@ -22,4 +22,16 @@ capture: ["mem:0x0E000140:0x60"]
 cases:
   - {self: {mn0: 5.0, mn1: 5.0, mn2: 5.0, mn3: 0.0, mx0: 5.0, mx1: 5.0, mx2: 5.0, mx3: 0.0}, offset_low: {x0: 1.0, x1: 2.0, x2: 3.0, x3: 4.0}, offset_high: {x0: 1.0, x1: 2.0, x2: 3.0, x3: 4.0}, scale: {x0: 1.0, x1: 2.0, x2: 3.0, x3: 4.0}}
   - {self: {mn0: -3000.0, mn1: -1.5, mn2: 0.25, mn3: 7.0, mx0: 3000.0, mx1: 1.5, mx2: 900.0, mx3: -2.0}, offset_low: {x0: -10.0, x1: 20.0, x2: 0.5, x3: 1.0}, offset_high: {x0: 4.0, x1: -4.0, x2: 0.0, x3: 9.0}, scale: {x0: 0.5, x1: -0.25, x2: 3.0, x3: 6.0}}
+  # Review (p2_physics_5): infinities, NaNs and signed zeros, which the +-4000 draws never reach. Every operation on these lanes is
+  # x87 (FSUB 0x92F269.., FMUL 0x92F298.., FADD 0x92F2C7.., FDIVRP 0x92F2F0, FDIVR 0x92F2F8, FDIVP 0x92F2FE, FMUL 0x92F30E..).
+  # A: span x = inf - inf (invalid), y = nan - nan (equal), z = -nan(1) - +nan(1) (a tie: the x87 keeps the positive one), w = inf - -inf.
+  - {self: {mn0: inf, mn1: nan, mn2: "0x7FC00001", mn3: -inf, mx0: inf, mx1: nan, mx2: "0xFFC00001", mx3: inf}, offset_low: {x0: 1.0, x1: 2.0, x2: 3.0, x3: 4.0}, offset_high: {x0: 1.0, x1: 2.0, x2: 3.0, x3: 4.0}, scale: {x0: 1.0, x1: 2.0, x2: 3.0, x3: 4.0}}
+  # B: the offsetHigh add meets two NaNs of equal significand and opposite sign in both orders: lane 0 offsetLow -nan(1) + rounding
+  # +nan(1) (the span is +nan(1)); lane 1 offsetLow +nan(1) + rounding -nan(1); lane 2 offsetLow -inf + rounding inf (invalid);
+  # lane 3 a number plus a NaN.
+  - {self: {mn0: "0x7FC00001", mn1: "0xFFC00001", mn2: -inf, mn3: "0x7FC00002", mx0: 1.0, mx1: 1.0, mx2: inf, mx3: 1.0}, offset_low: {x0: "0xFFC00001", x1: "0x7FC00001", x2: -inf, x3: 4.0}, offset_high: {x0: 1.0, x1: 2.0, x2: 3.0, x3: 4.0}, scale: {x0: "nan", x1: "-nan", x2: 3.0, x3: 4.0}}
+  # C: zero spans of both signs (1/+0 = +inf, 1/-0 = -inf), and an infinite offset.
+  - {self: {mn0: "-0", mn1: 0.0, mn2: 1.0, mn3: 0.0, mx0: "-0", mx1: "-0", mx2: 1.0, mx3: 0.0}, offset_low: {x0: -inf, x1: inf, x2: "-0", x3: 0.0}, offset_high: {x0: 1.0, x1: 2.0, x2: 3.0, x3: 4.0}, scale: {x0: inf, x1: -inf, x2: 3.0, x3: 4.0}}
+  # D: a NaN offsetLow with a finite span; a negative span (max below min).
+  - {self: {mn0: 5.0, mn1: 5.0, mn2: -5.0, mn3: 0.0, mx0: -5.0, mx1: -5.0, mx2: 5.0, mx3: 0.0}, offset_low: {x0: nan, x1: "-nan", x2: "0x7FC00003", x3: 4.0}, offset_high: {x0: 1.0, x1: 2.0, x2: 3.0, x3: 4.0}, scale: {x0: 1.0, x1: 2.0, x2: 3.0, x3: 4.0}}
 generate: {seed: 1, count: 300, edges: false}
