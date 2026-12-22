@@ -1580,6 +1580,186 @@ pub fn sphere_of(b: &Aabb) -> ([f32; 3], f32) {
     (c, (h[0] * h[0] + h[1] * h[1] + h[2] * h[2]).sqrt())
 }
 
+// ─────────────────────────────────────────────────────── runtime patch ──
+
+/// The distances `0x4AA640` (the terrain patch constructor, vtable `0xBACCF0`) derives from its five
+/// `TerrainFade` floats and stores at patch `+0x1F0 .. +0x20C`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FadeDistances {
+    /// `+0x1F0`, `+0x1F4`: `TerrainFade::global_start`, `global_end`.
+    pub global_start: f32,
+    pub global_end: f32,
+    /// `+0x1F8`: `1 / (global_end - global_start)`.
+    pub global_inv_range: f32,
+    /// `+0x200`, `+0x204`: `TerrainFade::detail_start`, `detail_end`.
+    pub detail_start: f32,
+    pub detail_end: f32,
+    /// `+0x208`: `1 / (detail_end - detail_start)`.
+    pub detail_inv_range: f32,
+    /// `+0x20C`: `1 / detail_size`.
+    pub inv_detail_size: f32,
+}
+
+impl TerrainFade {
+    /// The values `0x4AA640` stores from this record (`SUBSS`, `DIVSS` by the constant `1.0` at
+    /// `0xB9B664`, all single precision). The caller of the retail constructor passes the five floats in
+    /// this struct's field order.
+    pub fn distances(&self) -> FadeDistances {
+        let one = 1.0f32;
+        FadeDistances {
+            global_start: self.global_start,
+            global_end: self.global_end,
+            global_inv_range: one / (self.global_end - self.global_start),
+            detail_start: self.detail_start,
+            detail_end: self.detail_end,
+            detail_inv_range: one / (self.detail_end - self.detail_start),
+            inv_detail_size: one / self.detail_size,
+        }
+    }
+}
+
+/// `0x4A4470` as the table at `0xE90B00` holds it: the half-precision value `h` as a single, a half NaN
+/// keeping its mantissa bits (shifted up 13) with no quiet bit forced, a half denormal normalised. The
+/// loop `0x46A440` fills indices `0 ..= 0xFFFE`; index `0xFFFF` is never written and reads `0.0`.
+fn half_table(h: u16) -> f32 {
+    let sign = (h as u32 >> 15) << 31;
+    let exp = (h as u32 >> 10) & 0x1F;
+    let man = h as u32 & 0x3FF;
+    if h == 0xFFFF {
+        return 0.0;
+    }
+    let bits = match exp {
+        0 if man == 0 => sign,
+        0 => {
+            let mut m = man;
+            let mut e = 0i32;
+            while m & 0x400 == 0 {
+                m += m;
+                e -= 1;
+            }
+            e += 1;
+            sign | ((m & !0x400) << 13) | (((e + 0x70) as u32) << 23)
+        }
+        0x1F if man == 0 => sign | 0x7F80_0000,
+        0x1F => sign | (man << 13) | 0x7F80_0000,
+        _ => sign | (man << 13) | ((exp + 0x70) << 23),
+    };
+    f32::from_bits(bits)
+}
+
+/// The bounding volumes `0x4A9DA0` (the `PRMG` chunk loader; its tail is `0x4AA009`) builds for one
+/// draw. `sphere` is `{centre x, y, z, radius}`; `aabb` is `{min, max}` and is `None` for a draw with
+/// `prim_count == 0`, whose box slot the exe never writes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DrawBounds {
+    pub sphere: [f32; 4],
+    pub aabb: Option<([f32; 3], [f32; 3])>,
+}
+
+/// `COMISS cur, v; JBE skip; cur = v`: `v` replaces `cur` only when `cur > v` is ordered true.
+fn lower(cur: f32, v: f32) -> f32 {
+    if cur > v {
+        v
+    } else {
+        cur
+    }
+}
+
+/// `COMISS v, cur; JBE skip; cur = v`: `v` replaces `cur` only when `v > cur` is ordered true.
+fn raise(cur: f32, v: f32) -> f32 {
+    if v > cur {
+        v
+    } else {
+        cur
+    }
+}
+
+/// `0x4A9DA0` / `0x4AA009`: for every draw with `prim_count != 0`, the box over the positions of vertices
+/// `min_index ..= max_index` and its sphere, from the raw vertex bytes.
+///
+/// The exe reads a vertex's position as three half floats at `index * 0x14 + {0, 2, 4}` whatever the
+/// stream's stride, and looks each up in the half table `0xE90B00` ([`half_table`]); a stream of any other
+/// stride gets bounds from the wrong bytes. A box starts at `min = +60000.0` (`0xBEB704`) and `max =
+/// -60000.0` (`0xBEB700`). The sphere centre is `(max + min) * 0.5` per axis and the radius is
+/// `sqrt((dx² + dz²) + dy²) * 0.5` (`0xBBB99C` is 0.5), `d` being `max - min`, the root through `0x401740`.
+/// A draw without primitives keeps the slot's initial sphere `{0, 0, 0, 1.0}` (`0xB9B664`).
+///
+/// An index past the end of `vertices` is an error: the exe reads whatever follows.
+pub fn draw_bounds(draws: &[Draw], vertices: &[u8]) -> Result<Vec<DrawBounds>, String> {
+    const STRIDE: usize = 0x14;
+    let pos = |idx: usize, axis: usize| -> Result<f32, String> {
+        let at = idx * STRIDE + axis * 2;
+        let b = vertices.get(at..at + 2).ok_or_else(|| format!("draw bounds: vertex {idx} lies past the {} vertex bytes", vertices.len()))?;
+        Ok(half_table(u16::from_le_bytes([b[0], b[1]])))
+    };
+    let mut out = Vec::with_capacity(draws.len());
+    for d in draws {
+        if d.prim_count == 0 {
+            out.push(DrawBounds { sphere: [0.0, 0.0, 0.0, 1.0], aabb: None });
+            continue;
+        }
+        let mut min = [60000.0f32; 3];
+        let mut max = [-60000.0f32; 3];
+        for idx in d.min_index as usize..=d.max_index as usize {
+            for axis in 0..3 {
+                let v = pos(idx, axis)?;
+                min[axis] = lower(min[axis], v);
+                max[axis] = raise(max[axis], v);
+            }
+        }
+        let dx = max[0] - min[0];
+        let dy = max[1] - min[1];
+        let dz = max[2] - min[2];
+        let radius = ((dx * dx + dz * dz) + dy * dy).sqrt() * 0.5;
+        let centre = [0, 1, 2].map(|k| (max[k] + min[k]) * 0.5);
+        out.push(DrawBounds { sphere: [centre[0], centre[1], centre[2], radius], aabb: Some((min, max)) });
+    }
+    Ok(out)
+}
+
+/// The three words `0x4A9D50` compares in a 20-byte draw record. After the `PRMT` chunk is read the
+/// record's first word is the loaded vertex-shader object's address (not the shader hash), the second is
+/// the material index, and the `u16` at `+0xC` is the primitive count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DrawSortKey {
+    pub shader: u32,
+    pub material: i32,
+    pub prim_count: u16,
+}
+
+/// `0x4A9D50`, the `qsort` comparator over draw records: the shader word unsigned ascending, then the
+/// material signed ascending, then the primitive count unsigned descending. Returns `-1`, `0` or `1`.
+pub fn draw_order(a: &DrawSortKey, b: &DrawSortKey) -> i32 {
+    if a.shader != b.shader {
+        return if a.shader < b.shader { -1 } else { 1 };
+    }
+    if a.material != b.material {
+        return if a.material >= b.material { 1 } else { -1 };
+    }
+    if a.prim_count == b.prim_count {
+        0
+    } else if a.prim_count < b.prim_count {
+        1
+    } else {
+        -1
+    }
+}
+
+/// `0x4AA02D`: the loader sorts a patch's draws with [`draw_order`] only when the vertex stream's stride
+/// (`[stream + 8]`) is `0x14`, and only the first `count - 2` records (`qsort(draws, count - 2, 0x14)`).
+/// Records with equal keys keep their order here; the CRT's `qsort` does not promise that.
+pub fn sort_draws<T>(draws: &mut [T], key: impl Fn(&T) -> DrawSortKey, stream_stride: u32) -> Result<(), String> {
+    if stream_stride != 0x14 {
+        return Ok(());
+    }
+    let n = draws.len();
+    if n < 2 {
+        return Err(format!("draw sort: the exe's qsort count {n} - 2 wraps below zero"));
+    }
+    draws[..n - 2].sort_by(|a, b| draw_order(&key(a), &key(b)).cmp(&0));
+    Ok(())
+}
+
 // ───────────────────────────────────────────────────────── collision ──
 
 impl TerrainCell {
@@ -2064,5 +2244,41 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod fn_vectors_render_terrain {
+    use super::half_table;
+    use crate::fn_vectors::{End, Vectors};
+
+    /// `0x004A4470`, the half to float conversion whose results the table `0xE90B00` holds (`half_table`). Every case
+    /// returned. Compared, bit for bit: xmm0 for every half `0..=0xFFFE`, the entries `0x46A440` writes. The half `0xFFFF` is
+    /// not written by that loop, so the table holds 0.0 there while the function itself gives a NaN: the test checks both.
+    #[test]
+    fn fn_004a4470_half_to_float() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/004a4470.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x004a4470"));
+        assert_eq!(v.header("image_sha256"), Some("8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba"));
+        assert!(v.cases.iter().all(|c| c.end == End::Returned));
+        let mut nan_cases = 0;
+        let mut denormal_cases = 0;
+        for c in &v.cases {
+            let h = c.input_u32(0) as u16;
+            let exe = c.output_u32(0);
+            if h == 0xFFFF {
+                assert!(f32::from_bits(exe).is_nan(), "the function's own value for 0xFFFF is a NaN");
+                assert_eq!(half_table(h).to_bits(), 0, "the table never gets entry 0xFFFF");
+                continue;
+            }
+            assert_eq!(half_table(h).to_bits(), exe, "case {}: half {h:#06X}", c.index);
+            if f32::from_bits(exe).is_nan() {
+                nan_cases += 1;
+            }
+            if h & 0x7C00 == 0 && h & 0x3FF != 0 {
+                denormal_cases += 1;
+            }
+        }
+        assert!(nan_cases > 50 && denormal_cases > 50, "nan {nan_cases} denormal {denormal_cases}");
     }
 }
