@@ -17,7 +17,7 @@ use crate::Guid;
 pub const CAPACITY: usize = 16;
 
 /// One stored action. The exe's record keeps the label (`+0`, 0x7F chars), the range float (`Pg.AddContextAction`'s third
-/// argument, default 1.0, read by `0x59F780` at `0x5D76E9`) and the object guid.
+/// argument, default 2.0, read by `0x59F780` at `0x5D76E9`) and the object guid.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActionRecord {
     pub object: u64,
