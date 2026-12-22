@@ -143,7 +143,7 @@ impl FrameRate {
         }
     }
 
-    /// `0x4F54B0` (`0x4CEF80`, reached through the SecuROM slot `0x24E3C50`): the most steps a frame.
+    /// `0x4F54B0` (a SecuROM slot: `jmp [0x245A2C4]` to the thunk `0x24E3C50`, whose VM body gives the value): the most steps a frame.
     pub fn most_steps(&self, networked: bool) -> i32 {
         match self.mode_for(networked) {
             1 | 2 if networked => self.net_max_steps,
