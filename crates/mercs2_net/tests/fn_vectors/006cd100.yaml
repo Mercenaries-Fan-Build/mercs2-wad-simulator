@@ -1,0 +1,15 @@
+name: "0x6CD100 roster: +0x18 = 0x60CF90(), +0x1C = 0x5ED360()"
+function: 0x006cd100
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Reads ecx. Calls 0x60CF90 then 0x5ED360 (both stubbed, no arguments, cdecl); stores their eax at +0x18, +0x1C.
+stubs:
+  - {name: claim, convention: cdecl, returns: 0xA5A50001, at: 0x0060CF90}
+  - {name: acquire, convention: cdecl, returns: 0x5A5A0002, at: 0x005ED360}
+args:
+  - {name: self, kind: this, size: 0x40}
+capture: [this, calls]
+cases:
+  - {}
+generate: {seed: 0x6CD100, count: 6, edges: true}
