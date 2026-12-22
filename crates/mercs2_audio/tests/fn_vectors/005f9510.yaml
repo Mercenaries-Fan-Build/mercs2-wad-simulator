@@ -1,0 +1,17 @@
+name: music state record constructor, 0x5F9510 (FUN_005f9510)
+function: 0x005f9510
+convention: thiscall
+fpu_cw: 0x027F
+# ecx = the 0x128-byte state record. Plain `ret`. No other input is read: the function only writes.
+# Calls 0x401860 (a jump through a SecuROM slot to the array-constructor loop) with the 15 transition slots at record+4,
+#   size 0x10, constructor 0x5F94F0 (each slot: +0 zero, +4 the float at 0x00B9B664 (1.0), +8 and +0xC zero);
+#   it then writes: +0x0 = 0, +0xF4 = 0 (transition count), +0x11C byte = 0 (flags), +0x104 = 0 (cue count),
+#   +0x108 = 0.0, +0x10C = -1, +0x110 / +0x114 / +0x118 = 0.0, +0x120 / +0x124 = 0.0. +0xF8..+0x103 (the cue hashes) and
+#   +0x11D..+0x11F are not written.
+# Straight-line code: every row reaches every instruction; the buffer starts as random bytes so each write is seen.
+# `slots: auto` is run with the memory dump on the command line (--dump).
+slots: auto
+args:
+  - {name: rec, kind: this, size: 0x130}
+capture: ["out:rec"]
+generate: {seed: 5878032, count: 20, edges: true}
