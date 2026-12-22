@@ -1,0 +1,24 @@
+name: where a cue's multi-track body starts, 0x82E230 (FUN_0082e230, multitrack::body_start)
+function: 0x0082e230
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Register: eax = the cue (a pointer). No stack argument; a plain `ret`.
+# Reads: byte [eax+5] and byte [eax+4]. Writes nothing.
+# Returns eax: the static record 0x0198DAEC when [eax+5] == 0; else eax + 0x10, plus 0x40 when [eax+4] != 0.
+# `holder` is a buffer that holds the address of the cue buffer, captured after the run, so that a test can turn the returned
+#   pointer into an offset into the cue.
+# Branches: [eax+5] == 0 (cases with f5 = 0); [eax+5] != 0 with [eax+4] == 0; with [eax+4] != 0 (cases below, and bytes 0x80, 0xFF).
+args:
+  - {name: cue, kind: in, size: 0x20, reg: eax, fields: [{name: f4, offset: 4, kind: u8, default: 0}, {name: f5, offset: 5, kind: u8, default: 0}]}
+  - {name: holder, kind: inout, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: cue}]}
+capture: [eax, "out:holder"]
+cases:
+  - {cue: {f4: 0, f5: 0}}
+  - {cue: {f4: 1, f5: 0}}
+  - {cue: {f4: 0, f5: 1}}
+  - {cue: {f4: 1, f5: 1}}
+  - {cue: {f4: 0x80, f5: 0xFF}}
+  - {cue: {f4: 0xFF, f5: 0x80}}
+  - {cue: {f4: 0x40, f5: 0x01}}
+generate: {seed: 3, count: 60, edges: true}
