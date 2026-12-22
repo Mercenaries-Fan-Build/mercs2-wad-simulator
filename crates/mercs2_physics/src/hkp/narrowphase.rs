@@ -2165,3 +2165,157 @@ mod tests {
         assert_eq!(st(ld(qi.min_separation) * RESET_FACTOR).to_bits(), 0xDE8A_C723);
     }
 }
+
+/// Lane p2_physics_5: `FUN_00908DA0` (`find_entry`) against the exe's bytes. In this file because the entries it scans,
+/// `CollisionBody::collision_entries`, are `pub(crate)`: a test outside the crate cannot give two bodies their entries.
+#[cfg(test)]
+mod fn_vectors_p2_physics_5 {
+    use super::*;
+    use crate::hkp::input::{CollisionInput, QualityInputs};
+    use crate::hkp::shape::{BoxShape, Convex};
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+    /// The harness puts the argument buffers in its pool: buffer `a` at `POOL_BASE + 0x100` (0x0E00_0000 + 0x100), buffer `b`
+    /// after it at the size `0x60` plus `0x100`, rounded up to 16 (`mercs2_probe` `fn_vectors.rs` `run_case`, the placement loop).
+    /// The list pointers of `a` and `b` point at their own buffers; the list records hold these two addresses as partners.
+    const A_ADDR: u32 = 0x0E00_0100;
+    const B_ADDR: u32 = 0x0E00_0260;
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// The partner word of a record as the port's partner: the other body's handle (2 for B, 1 for A), and 9 for any other
+    /// address (the record names neither body; the spec's non-matching partners are `B + 0x10` and `A + 0x10`).
+    fn partner_handle(word: u32) -> usize {
+        match word {
+            B_ADDR => 2,
+            A_ADDR => 1,
+            _ => 9,
+        }
+    }
+
+    /// Fills `body`'s collisionEntries from the exe's list: the first `count` records, {agent entry, partner}.
+    fn entries_of(list: &[u8], count: usize) -> Vec<(u64, usize)> {
+        (0..count).map(|i| (u64::from(word(list, 8 * i)), partner_handle(word(list, 8 * i + 4)))).collect()
+    }
+
+    #[test]
+    fn fn_00908da0_find_entry() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/00908da0.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00908da0"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let (mut jg_taken, mut jg_not, mut none_scanned, mut first, mut later, mut absent) = (0, 0, 0, 0, 0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let (a, b, la, lb) = (&c.inputs[0], &c.inputs[1], &c.inputs[2], &c.inputs[3]);
+            let (ca, cb) = (word(a, 0x50) as i32, word(b, 0x50) as i32);
+            let count_of = |n: i32| n.clamp(0, 8) as usize;
+            let mut np = Narrowphase::new(CollisionInput::opening_level(), QualityInputs::opening_level(), GroupFilter { layer_table: OPENING_LEVEL_LAYER_TABLE });
+            let shape = || RootShape::Convex(Convex::Box(BoxShape::new([1.0, 1.0, 1.0, 0.0], 0.0)));
+            np.add_body(CollisionBody::new(1, shape(), 0, 0));
+            np.add_body(CollisionBody::new(2, shape(), 0, 0));
+            np.body_mut(1).collision_entries = entries_of(la, count_of(ca));
+            np.body_mut(2).collision_entries = entries_of(lb, count_of(cb));
+            let got = np.find_entry(1, 2);
+            // The exe's scan (0x908DA4..0x908DE3): the body with fewer entries (B when A holds more) is scanned for the other.
+            let (scan_list, scan_n, other) = if ca > cb { jg_taken += 1; (lb, count_of(cb), A_ADDR) } else { jg_not += 1; (la, count_of(ca), B_ADDR) };
+            match (0..scan_n).find(|&i| word(scan_list, 8 * i + 4) == other) {
+                _ if scan_n == 0 => none_scanned += 1,
+                Some(0) => first += 1,
+                Some(_) => later += 1,
+                None => absent += 1,
+            }
+            let eax = c.outputs[0].clone();
+            let want = word(&eax, 0);
+            assert_eq!(got.is_some(), want != 0, "case {} found (the exe's eax {want:#x})", c.index);
+            assert_eq!(got.map_or(0, |id| id as u32), want, "case {} the agent entry", c.index);
+            assert_eq!(c.outputs[1], *a, "case {} body a is left as it was", c.index);
+            assert_eq!(c.outputs[2], *b, "case {} body b is left as it was", c.index);
+        }
+        assert!(jg_taken > 0 && jg_not > 0, "both JG directions are reached: taken {jg_taken}, not {jg_not}");
+        assert!(none_scanned > 0 && first > 0 && later > 0 && absent > 0, "every branch is reached: count<=0 {none_scanned}, first {first}, later {later}, absent {absent}");
+    }
+
+    /// The pool addresses of the flip's bodies: `in` at `POOL_BASE + 0x100`, `out` after it, then `body_a` and `body_b`
+    /// (`fn_vectors.rs` `run_case`: each buffer at the previous one plus its size plus 0x100, rounded up to 16).
+    const FLIP_BODY_A: u32 = 0x0E00_03E0;
+    const FLIP_BODY_B: u32 = 0x0E00_05E0;
+
+    fn snan(bits: u32) -> bool {
+        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
+    }
+
+    /// The comparison the BRIEF's two NaN rules allow, and nothing else. (1) On a row where a float input is a signalling
+    /// NaN, the top fraction bit of every NaN output is set on both sides (the emulator keeps an SNaN's bits; the processor
+    /// quiets them at the load). (2) The invalid operation's NaN: the exe's `0xFFC00000` against the port's `0x7FC00000`
+    /// (arm64 gives the second for the same Rust, the x86 processor the first).
+    fn float_matches(exe: u32, port: f32, quiet_nans: bool) -> bool {
+        let quiet = |b: u32| if quiet_nans && f32::from_bits(b).is_nan() { b | 0x0040_0000 } else { b };
+        let (e, p) = (quiet(exe), quiet(port.to_bits()));
+        e == p || (exe == 0xFFC0_0000 && port.to_bits() == 0x7FC0_0000)
+    }
+
+    /// `FUN_0090C140` (`In3::flipped`): the out's bodies are the in's swapped, its aTb is the inverse, its lin.xyz is negated.
+    /// The words the port's In3 does not hold (`+0x08`, `+0x0C`, `+0x54`) are not compared.
+    #[test]
+    fn fn_0090c140_in3_flipped() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/0090c140.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0090c140"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let sphere = Convex::Sphere(crate::hkp::shape::SphereShape { radius: 0.5 });
+        let ident: Transform = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let mut snan_rows = 0;
+        let mut ties = 0;
+        let mut bad: Vec<String> = Vec::new();
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let inp = &c.inputs[0];
+            let out = &c.outputs[0];
+            assert_eq!((word(inp, 0), word(inp, 4)), (FLIP_BODY_A, FLIP_BODY_B), "case {} the bodies are at the harness's addresses", c.index);
+            assert_eq!((word(out, 0), word(out, 4)), (FLIP_BODY_B, FLIP_BODY_A), "case {} out holds the bodies swapped", c.index);
+            let f32_at = |off: usize| f32::from_bits(word(inp, off));
+            let float_words: Vec<u32> = (0x08..0x70).step_by(4).filter(|o| *o != 0x50).map(|o| word(inp, o)).collect();
+            let quiet = float_words.iter().any(|&b| snan(b));
+            if quiet {
+                snan_rows += 1;
+            }
+            let mut t: Transform = [0.0; 16];
+            for (k, slot) in t.iter_mut().enumerate() {
+                *slot = f32_at(0x10 + 4 * k);
+            }
+            let lin: Vec4 = [f32_at(0x60), f32_at(0x64), f32_at(0x68), f32_at(0x6C)];
+            let ra = CdBody::root(CdShape::Convex(&sphere), &ident, 1.0, 1, None);
+            let rb = CdBody::root(CdShape::Convex(&sphere), &ident, 1.0, 2, None);
+            let f = In3 { a: &ra, b: &rb, a_t_b: t, lin }.flipped();
+            assert_eq!((f.a.info_at_root(), f.b.info_at_root()), (2, 1), "case {} the bodies are swapped", c.index);
+            for k in 0..16 {
+                let exe = word(out, 0x10 + 4 * k);
+                // The x87 NaN tie (`# nan: 335-336 | x87-nan-tie@0x00893...`): the translation's -R^T t sums two quiet NaNs of
+                // equal payload and opposite sign (the rows' +0x7FC00000 and the negated -0xFFC00000 operands). The exe's
+                // emulated answer is the positive NaN; the port's is the negative one (host NaN propagation on this arm64
+                // machine). Neither BRIEF rule covers the pair, so these six words are not compared; they must differ in the
+                // sign bit alone and nowhere else, and any other word of these rows is compared.
+                if matches!(c.index, 335 | 336) && (12..=14).contains(&k) {
+                    assert_eq!(exe ^ f.a_t_b[k].to_bits(), 0x8000_0000, "case {} aTb word {k}: the tie differs in the sign bit only", c.index);
+                    ties += 1;
+                    continue;
+                }
+                if !float_matches(exe, f.a_t_b[k], quiet) {
+                    bad.push(format!("case {} aTb word {k}: exe {exe:#010x}, port {:#010x}", c.index, f.a_t_b[k].to_bits()));
+                }
+            }
+            for k in 0..4 {
+                let exe = word(out, 0x60 + 4 * k);
+                if !float_matches(exe, f.lin[k], quiet) {
+                    bad.push(format!("case {} lin word {k}: exe {exe:#010x}, port {:#010x}", c.index, f.lin[k].to_bits()));
+                }
+            }
+        }
+        assert!(v.cases.len() == 639, "the vectors file has 639 rows: {}", v.cases.len());
+        assert!(snan_rows > 0, "the signalling-NaN rule is exercised ({snan_rows} rows)");
+        assert_eq!(ties, 6, "the x87 tie words are exactly rows 335 and 336, aTb words 12..14");
+        assert!(bad.is_empty(), "{} words differ: {bad:#?}", bad.len());
+    }
+}
