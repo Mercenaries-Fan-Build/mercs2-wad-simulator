@@ -1,0 +1,116 @@
+# FUN_00869950 (pc-v10, 0x869950..0x8699A5): `luaH_set` (ltable.c:503). Convention (PROVEN, disassembly): EAX = Table*, ESI = key (TValue*), stack:
+# [esp+4] = L; result in EAX (the TValue slot to write); `ret` pops 0. It runs luaH_get 0x8698A0, clears t->flags (+6), returns a found slot, else
+# refuses a nil or NaN key through luaG_runerror 0x85EF30 (a recording stub: the message) and calls newkey 0x8696E0, which runs as it is (no case of
+# this file fills the hash part; the full-table path is in 008696e0.yaml).
+# Table (32-bit): +5 marked, +6 flags, +7 lsizenode, +0x10 node vector, +0x14 lastfree, +0x1C sizearray. Node 0x14 bytes: value (word, tag), key word +8,
+# key tag +0xC, next +0x10. The node vector is at 0x0E000300 here (the case's `nodes` block), node i at +0x14 * i. G (= [L+0x10]): +0x28 grayagain.
+# Main positions in four nodes: a number is its float's bits mod 3 (1.0 -> 2, 2.0 -> 1, 3.0 -> 2, 4.0 -> 0, 7.0 -> 0); a boolean is b & 3; the one-character
+# strings at `ks` have the exe's string hash (1 ^ (32 + c)): "a" = 128 -> 0, "b" = 131 -> 3.
+function: 0x00869950
+name: fn_00869950
+convention: cdecl
+fpu_cw: 0x027F
+poke: [{address: 0x00b9b690, bytes: "00000000"}]
+stubs:
+  - name: runerror
+    convention: cdecl
+    args: [{name: L}, {name: msg, bytes: 24}]
+    returns: 0
+    at: 0x0085ef30
+args:
+  - name: tab
+    kind: inout
+    reg: eax
+    size: 0x20
+    fields:
+      - {name: marked, offset: 5, kind: u8, default: 0, edges: none}
+      - {name: flags, offset: 6, kind: u8, default: 0xff, edges: none}
+      - {name: lsize, offset: 7, kind: u8, default: 2, edges: none}
+      - {name: arr, offset: 0xc, kind: ptr, to: arr}
+      - {name: node, offset: 0x10, kind: ptr, to: nodes}
+      - {name: lastfree, offset: 0x14, kind: int, default: "0x0e0004a0", edges: none}
+      - {name: sizearray, offset: 0x1c, kind: int, default: 0, edges: none}
+  - name: key
+    kind: in
+    reg: esi
+    size: 8
+    fields:
+      - {name: w, offset: 0, kind: int, default: "0x3f800000", edges: none}
+      - {name: t, offset: 4, kind: int, default: 3, edges: none}
+  - name: L
+    kind: in
+    size: 0x20
+    fields:
+      - {name: kp, offset: 0, kind: ptr, to: ks}
+      - {name: g, offset: 0x10, kind: ptr, to: g}
+  - name: nodes
+    kind: inout
+    size: 0x50
+    fields:
+      - {name: v0, offset: 0x00, kind: int, default: 0, edges: none}
+      - {name: vt0, offset: 0x04, kind: int, default: 0, edges: none}
+      - {name: k0, offset: 0x08, kind: int, default: 0, edges: none}
+      - {name: t0, offset: 0x0c, kind: int, default: 0, edges: none}
+      - {name: n0, offset: 0x10, kind: int, default: 0, edges: none}
+      - {name: v1, offset: 0x14, kind: int, default: 0, edges: none}
+      - {name: vt1, offset: 0x18, kind: int, default: 0, edges: none}
+      - {name: k1, offset: 0x1c, kind: int, default: 0, edges: none}
+      - {name: t1, offset: 0x20, kind: int, default: 0, edges: none}
+      - {name: n1, offset: 0x24, kind: int, default: 0, edges: none}
+      - {name: v2, offset: 0x28, kind: int, default: 0, edges: none}
+      - {name: vt2, offset: 0x2c, kind: int, default: 0, edges: none}
+      - {name: k2, offset: 0x30, kind: int, default: 0, edges: none}
+      - {name: t2, offset: 0x34, kind: int, default: 0, edges: none}
+      - {name: n2, offset: 0x38, kind: int, default: 0, edges: none}
+      - {name: v3, offset: 0x3c, kind: int, default: 0, edges: none}
+      - {name: vt3, offset: 0x40, kind: int, default: 0, edges: none}
+      - {name: k3, offset: 0x44, kind: int, default: 0, edges: none}
+      - {name: t3, offset: 0x48, kind: int, default: 0, edges: none}
+      - {name: n3, offset: 0x4c, kind: int, default: 0, edges: none}
+  - name: g
+    kind: inout
+    size: 0x40
+    fields:
+      - {name: grayagain, offset: 0x28, kind: int, default: "0x11111111", edges: none}
+  - name: ks
+    kind: in
+    size: 0x20
+    fields:
+      - {name: marked, offset: 5, kind: u8, default: 1, edges: none}
+      - {name: hash, offset: 8, kind: int, default: 128, edges: none}
+      - {name: len, offset: 12, kind: int, default: 1, edges: none}
+      - {name: c0, offset: 16, kind: int, default: 0x61, edges: none}
+  - name: arr
+    kind: in
+    size: 0x10
+    fields:
+      - {name: a0, offset: 0, kind: int, default: "0x41200000", edges: none}
+      - {name: a0t, offset: 4, kind: int, default: 3, edges: none}
+capture: [eax, "out:tab", "out:nodes", "out:g", calls]
+cases:
+  # Branches / the cases that reach each (order below, from 0):
+  #   new key, main position free (number, boolean true, boolean false, string, -0.0)   0..4
+  #   found: in the hash, in the array part, a string                                    5..7
+  #   collision, colliding node in its main position (no chain yet; with a chain)        8, 9
+  #   collision, colliding node out of its main position (head of chain; further down)   10, 11
+  #   the main position holds a dead key (value nil): reused                             12
+  #   barrier: black table and white string key (13), black table and non-white string (14), black table and number key (15)
+  #   refused keys: nil, NaN                                                             16, 17
+  - {}
+  - {key: {w: 1, t: 1}}
+  - {key: {w: 0, t: 1}}
+  - {key: {w: "0x0e0006e0", t: 4}}
+  - {key: {w: "0x80000000"}}
+  - {nodes: {v2: "0x40a00000", vt2: 3, k2: "0x3f800000", t2: 3}}
+  - {tab: {sizearray: 1}}
+  - {key: {w: "0x0e0006e0", t: 4}, nodes: {v0: "0x40a00000", vt0: 3, k0: "0x0e0006e0", t0: 4}}
+  - {key: {w: "0x40400000"}, nodes: {v2: "0x3f800000", vt2: 3, k2: "0x3f800000", t2: 3}}
+  - {key: {w: "0x41000000"}, nodes: {v2: "0x3f800000", vt2: 3, k2: "0x3f800000", t2: 3, n2: "0x0e00048c", v3: "0x40000000", vt3: 3, k3: "0x40400000", t3: 3}}
+  - {key: {w: "0x0e0006e0", t: 4}, ks: {hash: 131, c0: 0x62}, tab: {lastfree: "0x0e00048c"}, nodes: {v0: "0x3f800000", vt0: 3, k0: "0x40800000", t0: 3, n0: "0x0e00048c", v3: "0x40000000", vt3: 3, k3: "0x40e00000", t3: 3}}
+  - {key: {w: "0x0e0006e0", t: 4}, ks: {hash: 131, c0: 0x62}, tab: {lastfree: "0x0e000478"}, nodes: {v0: "0x3f800000", vt0: 3, k0: "0x40800000", t0: 3, n0: "0x0e000478", v2: "0x40400000", vt2: 3, k2: "0x41100000", t2: 3, n2: "0x0e00048c", v3: "0x40000000", vt3: 3, k3: "0x40e00000", t3: 3}}
+  - {key: {w: "0x40400000"}, nodes: {k2: "0x3f800000", t2: 3}}
+  - {key: {w: "0x0e0006e0", t: 4}, tab: {marked: 4}}
+  - {key: {w: "0x0e0006e0", t: 4}, tab: {marked: 4}, ks: {marked: 0}}
+  - {tab: {marked: 4}}
+  - {key: {w: 0, t: 0}}
+  - {key: {w: "0x7fc00000"}}
