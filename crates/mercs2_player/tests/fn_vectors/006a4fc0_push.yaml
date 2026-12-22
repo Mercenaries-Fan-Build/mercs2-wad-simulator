@@ -1,0 +1,297 @@
+# FUN_006A4FC0 (pc-v10, 0x6A4FC0..0x6A538C), the vehicle push 0x6A507C..0x6A5385: `BoundarySet::vehicle_push` in mercs2_player
+# boundary.rs. Porter ap_boundary_region's spec, signed by hand from the disassembly (evidence/ap_boundary_region/). The
+# effect part (0x6A4FC1..0x6A507C) is the other spec of this function, 006a4fc0.yaml; here the function runs from the top the
+# same way and the test compares the push.
+#
+# Convention: one stack argument, the player block; `ret 4` pops it. ebp = the player block through the body.
+#
+# PROVEN from the disassembly (0x6A5077..0x6A5385):
+#   0x6A507C  [player+0x24] > 0 (signed) else return
+#   0x6A5086  0x648D80(character [player+0x20]) -> index, < 0 -> return; row = [[0xDF9174] + 4*index]; guid = [[0xDF9154] +
+#             4*row], <= 0 -> return; ebx = 0x432740 (edi = guid) the entity, 0 -> return; edi = vtable [[ebx]+0xF4](ecx = ebx)
+#             the main body, 0 -> return; [edi+0x38] (its physics object) 0 -> return
+#   0x6A50E7  V = [0x11766F0..8] (zeros); 0x6A5650(player, &V) writes V when a boundary point is found (its xmm0 unused)
+#   0x6A5110  P = 0x41D8B0(edi) (the main body's position: [[edi+0x38]+0x110..0x118]); W = 0x41D780(edi) (its velocity:
+#             [[edi+0x38]+0x1A0..0x1A8])
+#   0x6A5120..0x6A51B5  a = (W.x+P.x)-V.x, b = (W.y+P.y)-P.y, c = P.x-V.x, d = (P.z+W.z)-V.z, e = P.z-V.z;
+#             `comiss (d*d+b*b)+a*a, (e*e+0)+c*c; jbe` -> return unless the first is greater
+#   0x6A51BB  D = (c, 0, e); V := 0x401630(D) (the unit vector); along = (V.z*W.z + V.y*W.y) + V.x*W.x, `ja` else 0
+#   0x6A5217  share = ((e*e + 0) + c*c) / [[0x11761B0]+0x1ED8], `ja` 0 else 0
+#   0x6A5263  m = (0x466010(along, [0xB98748] = 0.05) * share) * [0xBBC7EC] (0.25)
+#   0x6A5281  count = [ebx+0x50] <= 0 -> return; direction = (-0.0 - V.x, -0.0 - V.y, -0.0 - V.z) ([0xBEAA2C] = 80000000)
+#   0x6A52E3  per body i below the count: body = [ebx+0x54] == 0 ? [ebx+0x4C] : [[ebx+0x4C] + 4i]; its physics object [body+0x38]:
+#             present -> 0x8DF470([physics+0xD0]) else 0; record {[ebx+0x10], that * m, direction, FLT_MAX x3 ([0xBEA9AC]), i, 0};
+#             0x42BD90(esi = the record, 9 words)
+#
+# Stand-ins: 0x648D80 returns [ebp+0x3A4]; 0x432740 returns [ebp+0x3A8]; the vtable slot [+0xF4] holds 0x500000, poked to
+# `mov eax,[ecx+0x58]; ret`; 0x8DF470 returns the float at [ecx+0xCC] unchanged (the port's value for a body); 0x42BD90 (a jump
+# through the slot [0x24551C4] to the native body 0x414BBB..0x42BE5A: a plain `ret`, the register esi, it copies the ten words at
+# esi into a queue; evidence/ap_boundary_region/d_414bbb.txt) is a recording stub of 40 bytes; 0x5A0CC0 as in 006a4dd0.yaml. Real: 0x41D8B0, 0x41D780, 0x401630,
+# 0x401740 (x87 fsqrt), 0x466010 (the CRT pow, from msvcr80), 0x6A5650 with 0x665AF0 as in 006a5650.yaml and 0x45EDA0/0x45EE50/0x45EBB0.
+#
+# Branches and the cases that reach them: seat <= 0, index < 0, guid <= 0, no entity, no main body, main body without a physics
+# object, moving toward / away from the boundary, along <= 0, share <= 0, no bodies / 1..3 bodies, the single body (flag 0) /
+# the body array (flag 1), a body without physics: the explicit rows and the generated ones.
+function: 0x006a4fc0
+name: fn_006a4fc0_push
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+libraries: [msvcr80.dll]
+poke:
+  - {address: 0x005A0CC0, bytes: "8B5424048B12894220894A248B4C2408894A28C7422C01000000C21000"}
+  - {address: 0x00648D80, bytes: "8B85A4030000C20400"}
+  - {address: 0x00432740, bytes: "8B85A8030000C3"}
+  - {address: 0x00500000, bytes: "8B4158C3"}
+  - {address: 0x008DF470, bytes: "D981CC000000C3"}
+  - {address: 0x00665AF0, bytes: "A1B05F17018B4854890E8B4858894E048B485C894E088A4050C3"}
+stubs:
+  - {name: impulse, convention: cdecl, args: [{name: record, reg: esi, bytes: 40}], returns: 0, at: 0x0042BD90}
+args:
+  - name: player
+    kind: inout
+    size: 0x3C0
+    fields:
+      - {name: character, offset: 0x20, kind: int, min: 0x1234, max: 0x1234, edges: none, default: 0x1234}
+      - {name: seat, offset: 0x24, kind: int, min: 1, max: 1, edges: none, default: 1}
+      - {name: f68, offset: 104, kind: f32, min: -2.0, max: 20.0, default: 3.0}
+      - {name: ikey0, offset: 0x260, kind: int, min: 1, max: 1, edges: none, default: 1}
+      - {name: ishape0, offset: 0x264, kind: ptr, to: si0}
+      - {name: icount, offset: 0x2E8, kind: int, min: 0, max: 1, edges: bounded, default: 1}
+      - {name: xkey0, offset: 0x2F0, kind: int, min: 3, max: 3, edges: none, default: 3}
+      - {name: xshape0, offset: 0x2F4, kind: ptr, to: sx0}
+      - {name: xcount, offset: 0x378, kind: int, min: 0, max: 1, edges: bounded, default: 0}
+      - {name: lookup, offset: 0x3A4, kind: int, min: -1, max: 3, edges: bounded, default: 0}
+      - {name: entity, offset: 0x3A8, kind: ptr, to: veh}
+  - name: si0
+    kind: heap
+    size: 0x48
+    fields:
+      - {name: kind, offset: 0x14, kind: u16, min: 0, max: 4, edges: bounded, default: 2}
+      - {name: count, offset: 0x1C, kind: int, min: 0, max: 4, edges: bounded, default: 4}
+      - {name: pts, offset: 0x20, kind: ptr, to: pi0, at: 8}
+      - {name: maxx, offset: 0x34, kind: f32, min: 50.0, max: 50.0, edges: none, default: 50.0}
+      - {name: maxz, offset: 0x38, kind: f32, min: 50.0, max: 50.0, edges: none, default: 50.0}
+      - {name: minx, offset: 0x3C, kind: f32, min: -50.0, max: -50.0, edges: none, default: -50.0}
+      - {name: minz, offset: 0x40, kind: f32, min: -50.0, max: -50.0, edges: none, default: -50.0}
+  - name: sx0
+    kind: heap
+    size: 0x48
+    fields:
+      - {name: kind, offset: 0x14, kind: u16, min: 0, max: 4, edges: bounded, default: 2}
+      - {name: count, offset: 0x1C, kind: int, min: 0, max: 4, edges: bounded, default: 4}
+      - {name: pts, offset: 0x20, kind: ptr, to: px0, at: 8}
+      - {name: maxx, offset: 0x34, kind: f32, min: 50.0, max: 50.0, edges: none, default: 50.0}
+      - {name: maxz, offset: 0x38, kind: f32, min: 50.0, max: 50.0, edges: none, default: 50.0}
+      - {name: minx, offset: 0x3C, kind: f32, min: -50.0, max: -50.0, edges: none, default: -50.0}
+      - {name: minz, offset: 0x40, kind: f32, min: -50.0, max: -50.0, edges: none, default: -50.0}
+  - name: pi0
+    kind: heap
+    size: 40
+    fields: &pts4
+      - {name: p0x, offset: 8, kind: f32, min: -15.0, max: 15.0, default: -5.0}
+      - {name: p0z, offset: 12, kind: f32, min: -15.0, max: 15.0, default: -5.0}
+      - {name: p1x, offset: 16, kind: f32, min: -15.0, max: 15.0, default: 5.0}
+      - {name: p1z, offset: 20, kind: f32, min: -15.0, max: 15.0, default: -5.0}
+      - {name: p2x, offset: 24, kind: f32, min: -15.0, max: 15.0, default: 5.0}
+      - {name: p2z, offset: 28, kind: f32, min: -15.0, max: 15.0, default: 5.0}
+      - {name: p3x, offset: 32, kind: f32, min: -15.0, max: 15.0, default: -5.0}
+      - {name: p3z, offset: 36, kind: f32, min: -15.0, max: 15.0, default: 5.0}
+  - name: px0
+    kind: heap
+    size: 40
+    fields: *pts4
+  - name: gui
+    kind: heap
+    size: 0x60
+    fields:
+      - {name: gotplace, offset: 0x50, kind: u8, min: 0, max: 1, edges: bounded, default: 1}
+      - {name: px, offset: 0x54, kind: f32, min: -8.0, max: 8.0, default: 0.5}
+      - {name: py, offset: 0x58, kind: f32, min: 0.0, max: 0.0, edges: none, default: 0.0}
+      - {name: pz, offset: 0x5C, kind: f32, min: -8.0, max: 8.0, default: 0.5}
+  - name: gguiptr
+    kind: global
+    address: 0x01175FB0
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: ptr, to: gui}
+  - name: script
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: lua, offset: 0x18, kind: ptr, to: L}
+  - name: gscript
+    kind: global
+    address: 0x01175F30
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: ptr, to: script}
+  - name: L
+    kind: heap
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+  - name: rowtbl
+    kind: heap
+    size: 16
+    fields:
+      - {name: r0, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 0}
+      - {name: r1, offset: 4, kind: int, min: 0, max: 3, edges: bounded, default: 1}
+      - {name: r2, offset: 8, kind: int, min: 0, max: 3, edges: bounded, default: 2}
+      - {name: r3, offset: 12, kind: int, min: 0, max: 3, edges: bounded, default: 3}
+  - name: grow
+    kind: global
+    address: 0x00DF9174
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: ptr, to: rowtbl}
+  - name: pool
+    kind: heap
+    size: 16
+    fields:
+      - {name: g0, offset: 0, kind: int, min: -1, max: 5, edges: bounded, default: 1}
+      - {name: g1, offset: 4, kind: int, min: -1, max: 5, edges: bounded, default: 1}
+      - {name: g2, offset: 8, kind: int, min: -1, max: 5, edges: bounded, default: 1}
+      - {name: g3, offset: 12, kind: int, min: -1, max: 5, edges: bounded, default: 1}
+  - name: gpool
+    kind: global
+    address: 0x00DF9154
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: ptr, to: pool}
+  - name: veh
+    kind: heap
+    size: 0x60
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vt}
+      - {name: target, offset: 0x10, kind: int, min: 1, max: 0x7FFFFFFF, default: 0x4000014}
+      - {name: bodies, offset: 0x4C, kind: ptr, to: ba}
+      - {name: count, offset: 0x50, kind: int, min: 0, max: 3, edges: bounded, default: 2}
+      - {name: flag, offset: 0x54, kind: int, min: 0, max: 1, edges: bounded, default: 1}
+      - {name: main, offset: 0x58, kind: ptr, to: mb}
+  - name: vt
+    kind: heap
+    size: 0x100
+    fields:
+      - {name: getbody, offset: 0xF4, kind: int, min: 0x500000, max: 0x500000, edges: none, default: 0x500000}
+  - name: ba
+    kind: heap
+    size: 0x60
+    fields:
+      - {name: b0, offset: 0, kind: ptr, to: b0}
+      - {name: b1, offset: 4, kind: ptr, to: b1}
+      - {name: b2, offset: 8, kind: ptr, to: b2}
+      - {name: phys, offset: 0x38, kind: ptr, to: q0}
+  - name: b0
+    kind: heap
+    size: 0x60
+    fields:
+      - {name: phys, offset: 0x38, kind: ptr, to: q0}
+  - name: b1
+    kind: heap
+    size: 0x60
+    fields:
+      - {name: phys, offset: 0x38, kind: ptr, to: q1}
+  - name: b2
+    kind: heap
+    size: 0x60
+    fields:
+      - {name: phys, offset: 0x38, kind: ptr, to: q2}
+  - name: mb
+    kind: heap
+    size: 0x60
+    fields:
+      - {name: phys, offset: 0x38, kind: ptr, to: pm}
+  - name: pm
+    kind: heap
+    size: 0x1B0
+    fields:
+      - {name: px, offset: 0x110, kind: f32, min: -30.0, max: 30.0, default: 12.0}
+      - {name: py, offset: 0x114, kind: f32, min: -3.0, max: 3.0, default: 0.0}
+      - {name: pz, offset: 0x118, kind: f32, min: -30.0, max: 30.0, default: 0.5}
+      - {name: vx, offset: 0x1A0, kind: f32, min: -10.0, max: 10.0, default: 2.0}
+      - {name: vy, offset: 0x1A4, kind: f32, min: -10.0, max: 10.0, default: 0.0}
+      - {name: vz, offset: 0x1A8, kind: f32, min: -10.0, max: 10.0, default: 0.0}
+  - name: q0
+    kind: heap
+    size: 0x1B0
+    fields: &inv
+      - {name: inv, offset: 0x19C, kind: f32, min: 0.0, max: 4.0, default: 0.5}
+  - name: q1
+    kind: heap
+    size: 0x1B0
+    fields: *inv
+  - name: q2
+    kind: heap
+    size: 0x1B0
+    fields: *inv
+  - name: gobj
+    kind: heap
+    size: 0x1F00
+    fields:
+      - {name: div, offset: 0x1ED8, kind: f32, min: 0.5, max: 50.0, default: 4.0}
+  - name: ggobj
+    kind: global
+    address: 0x011761B0
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: ptr, to: gobj}
+capture: ["out:player", calls]
+cases:
+  # seat above 0, a vehicle moving away from the boundary: two bodies through the array
+  - {}
+  # one body, the single-body form (flag 0)
+  - {veh: {count: 1, flag: 0}}
+  - {veh: {count: 3, flag: 1}}
+  - {veh: {count: 3, flag: 0}}
+  - {veh: {count: 0}}
+  - {veh: {count: -1}}
+  # a body without a physics object (flag 1: body 1, body 0; flag 0: the array's own, shared by every body). A null body
+  # pointer is not a row: the exe reads [body+0x38] at 0x6A5306 with no test.
+  - {veh: {count: 3, flag: 1}, q1: null}
+  - {veh: {count: 3, flag: 1}, q0: null}
+  - {veh: {count: 2, flag: 0}, q0: null}
+  # inverse masses at 0, NaN, infinity
+  - {q0: {inv: "0x00000000"}}
+  - {q0: {inv: "nan"}}
+  - {q0: {inv: "inf"}}
+  # moving toward the boundary (the position inside the square and the velocity toward the edge)
+  - {pm: {px: 4.0, pz: 0.5, vx: 3.0}}
+  # moving away with a position and velocity: along 0 (velocity across the direction), share 0 via a huge divisor
+  - {pm: {px: 12.0, pz: 0.5, vx: 0.0, vz: 0.0}}
+  - {pm: {px: 12.0, pz: 0.5, vx: 0.0, vz: 4.0}}
+  - {gobj: {div: "inf"}}
+  - {gobj: {div: "0x00000000"}}
+  - {gobj: {div: "-1.0"}}
+  # the gates
+  - {player: {seat: 0}}
+  - {player: {seat: -1}}
+  - {player: {lookup: -1}}
+  - {pool: {g0: 0}}
+  - {pool: {g0: -1}}
+  - {player: {lookup: 1}, pool: {g1: 0}}
+  - {player: {lookup: 2}, rowtbl: {r2: 3}, pool: {g3: 4}}
+  - {player: {entity: 0}}
+  - {mb: null}
+  - {pm: null}
+  # the boundary: none / exclusion only / both, no place for the character
+  - {player: {icount: 0, xcount: 0}}
+  - {player: {icount: 0, xcount: 1}, px0: {p0x: 8.0, p1x: 20.0, p2x: 20.0, p3x: 8.0}}
+  - {player: {icount: 0, xcount: 1}}
+  - {player: {icount: 1, xcount: 1}, gui: {gotplace: 0}}
+  - {gui: {gotplace: 0}}
+  - {player: {icount: 1}, si0: null}
+generate: {seed: 51, count: 160, edges: false}
