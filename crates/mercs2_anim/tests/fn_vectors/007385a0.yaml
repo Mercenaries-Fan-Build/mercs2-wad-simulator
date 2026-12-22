@@ -1,0 +1,36 @@
+name: "FUN_007385A0 (Blend::AddTrack at weight 1.0): take the first unallocated track slot and activate it"
+function: 0x007385A0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x7385A0..0x73862B): ecx = the blend (reg ecx); [ecx+0x6C] = max slots (signed byte, MOVSX);
+#   [ecx+0x6D] = count (unsigned byte); [ecx+0x28] = the track array (36-byte tracks, `0x24` each); [ecx+0x24] = the owner
+#   word (copied into each track's +0x20). Each track's flag byte at +0x1E: bit 0x20 (TRACK_ALLOCATED) marks a taken slot.
+#   [0x00B9B664] = 1.0 (f32 0x3F800000). No stack argument, RET (pops 0). The one stack argument below is the track array
+#   itself (passed so its contents are captured); the function does not read it.
+# Writes (PROVEN):
+#   first slot with (flags & 0x20) == 0 (the loop 0x7385B2..0x7385C3): slot S = base + 36*index;
+#     S+0x00 = 0; S+0x04 = 0 (source none); S+0x08 = 1.0 (progress); S+0x0C = 0.0 (rate); S+0x10 = 1.0 (eased);
+#     S+0x14 = 1.0 (weight, from XMM0 in 0x7385E6, not the argument: this entry is the 1.0 variant); S+0x18 = 0 (mask);
+#     S+0x1C word = 0; S+0x1E = (old & 0xE8) | 0x28; S+0x20 = owner.
+#   then the active list: [blend+0x2C + 4*count] = S; count += 1; EAX = S (0x7385D0..0x7385DC).
+#   no free slot (every track's bit 0x20 set, or max = 0): EAX = 0, and the 0 is appended to the active list with count += 1
+#   (the exe does not check; 0x7385D0 runs regardless). The port's `Blend::add_track` returns an error there: a difference.
+# Branches reached by the explicit cases: slot 0 free (case 0), slot 1 free (2 and 6), slot 2 free (3), all taken with max 3
+#   (case 4), max 0 (case 5), max 2 with both slots taken (case 7: flags 0xFF and 0xDF, both with 0x20), flag bits kept by
+#   the 0xE8 mask (flag byte 0x17 in case 1: bits 0x08 and 0x10 survive the mask). Seeded cases draw max and count in 0..3.
+args:
+  - {name: self, kind: this, reg: ecx, size: 112, fields: [{name: owner, offset: 36, kind: int}, {name: slots, offset: 40, kind: ptr, to: slots}, {name: max, offset: 108, kind: u8, min: 0, max: 3}, {name: count, offset: 109, kind: u8, min: 0, max: 3}]}
+  - {name: slots, kind: inout, size: 108, fields: [{name: f0, offset: 30, kind: u8}, {name: f1, offset: 66, kind: u8}, {name: f2, offset: 102, kind: u8}]}
+capture: ["out:self", "out:slots", "eax"]
+cases:
+  - {self: {max: 3, count: 0}, slots: {f0: 0, f1: 0, f2: 0}}
+  - {self: {max: 3, count: 0}, slots: {f0: 23, f1: 0, f2: 0}}
+  - {self: {max: 3, count: 0}, slots: {f0: 32, f1: 0, f2: 0}}
+  - {self: {max: 3, count: 1}, slots: {f0: 32, f1: 32, f2: 0}}
+  - {self: {max: 3, count: 2}, slots: {f0: 32, f1: 32, f2: 32}}
+  - {self: {max: 0, count: 0}, slots: {f0: 0, f1: 0, f2: 0}}
+  - {self: {max: 2, count: 0}, slots: {f0: 32, f1: 0, f2: 0}}
+  - {self: {max: 2, count: 0}, slots: {f0: 255, f1: 223, f2: 0}}
+  - {self: {max: 3, count: 0}, slots: {f0: 255, f1: 255, f2: 255}}
+generate: {seed: 58, count: 60, edges: false}
