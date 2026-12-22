@@ -1,0 +1,45 @@
+name: population regions any_inside, FUN_004D6790 (a player's look-ahead point inside the widened rect makes the region active)
+function: 0x004d6790
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: esi = the region slot (`this`): the widened rect pad at +0x00 (min x, min z, max x, max z; f32). The player count is
+#   the dword global [0x01175D80] (0x4D6790 `mov edx,[0x1175D80]`). The look-ahead points are the global array at 0x0179650C
+#   (12 bytes per player: x at +0, y at +4, z at +8; `mov ecx,0x179650C` at 0x4D67A0).
+# Writes: [esi+0x34] (state, dword): 3 when some player i < count has x >= pad.minx, x <= pad.maxx, z >= pad.minz and
+#   z <= pad.maxz (0x4D67B0..0x4D67D6; COMISS sets CF on a NaN, so a NaN fails each test), else 2 (0x4D67E2). Nothing else.
+# Returns al = 1 when found (0x4D67F3), else 0 (0x4D67E9). Ret pops 0. Clobbers ecx, edx, xmm0..3. Calls: none.
+# Branches (the explicit case that reaches each is named in the cases below):
+#   count <= 0 -> state 2, al 0 (0x4D679A JLE 0x4D67E2)          : case "count 0"
+#   player 0 inside -> state 3, al 1 (0x4D67EC)                  : case "inside, player 0"
+#   player 0 low x (0x4D67BC), high x (0x4D67C6), low z (0x4D67CC), high z (0x4D67D6) -> next player: cases "low x", ...
+#   player 1 inside after player 0 misses (0x4D67E0 loop)        : case "player 1 inside"
+#   no player inside -> state 2, al 0                            : case "none inside"
+#   a NaN look-ahead x or z fails the test (COMISS unordered)    : cases "nan x", "nan z"
+# Not generated: edge values. The harness's edge list for an int slot holds 0xFFFFFFFF, 0x80000000 and 0x7FFFFFFF, and
+#   the exe then walks that many players (past the 3-point array, to 100000 instructions: `limit`). The count is 0..3 here.
+#   Floats are seeded from the ranges and the explicit cases carry the NaN and signalling-NaN values.
+# The port takes the count as usize; the exe's negative counts take the JLE path (count <= 0 covers them in the exe); the
+#   port's caller never passes a count below 1 past region_select's `players <= 0` guard.
+args:
+  - {name: r, kind: this, size: 72, reg: esi, fields: [{name: pad_minx, offset: 0, kind: f32, min: -5000, max: 5000, default: 0.0}, {name: pad_minz, offset: 4, kind: f32, min: -5000, max: 5000, default: 0.0}, {name: pad_maxx, offset: 8, kind: f32, min: -5000, max: 5000, default: 0.0}, {name: pad_maxz, offset: 12, kind: f32, min: -5000, max: 5000, default: 0.0}, {name: state, offset: 0x34, kind: int, default: 1}]}
+  - {name: players, kind: global, address: 0x01175D80, size: 4, fields: [{name: n, offset: 0, kind: int, min: 0, max: 3, default: 1}]}
+  - {name: look, kind: global, address: 0x0179650C, size: 36, fields: [{name: p0x, offset: 0, kind: f32, min: -20, max: 20, default: 0.0}, {name: p0y, offset: 4, kind: f32, min: -1000, max: 1000, default: 0.0}, {name: p0z, offset: 8, kind: f32, min: -20, max: 20, default: 0.0}, {name: p1x, offset: 12, kind: f32, min: -20, max: 20, default: 0.0}, {name: p1y, offset: 16, kind: f32, min: -1000, max: 1000, default: 0.0}, {name: p1z, offset: 20, kind: f32, min: -20, max: 20, default: 0.0}, {name: p2x, offset: 24, kind: f32, min: -20, max: 20, default: 0.0}, {name: p2y, offset: 28, kind: f32, min: -1000, max: 1000, default: 0.0}, {name: p2z, offset: 32, kind: f32, min: -20, max: 20, default: 0.0}]}
+capture: [eax, this]
+cases:
+  - {r: {pad_minx: 0.0, pad_minz: 0.0, pad_maxx: 10.0, pad_maxz: 10.0, state: 1}, players: {n: 0}, look: {p0x: 5.0, p0z: 5.0}}
+  - {r: {pad_minx: 0.0, pad_minz: 0.0, pad_maxx: 10.0, pad_maxz: 10.0, state: 1}, players: {n: 1}, look: {p0x: 5.0, p0z: 5.0}}
+  - {r: {pad_minx: 0.0, pad_minz: 0.0, pad_maxx: 10.0, pad_maxz: 10.0, state: 3}, players: {n: 1}, look: {p0x: 0.0, p0z: 10.0}}
+  - {r: {pad_minx: 0.0, pad_minz: 0.0, pad_maxx: 10.0, pad_maxz: 10.0, state: 1}, players: {n: 1}, look: {p0x: -0.5, p0z: 5.0}}
+  - {r: {pad_minx: 0.0, pad_minz: 0.0, pad_maxx: 10.0, pad_maxz: 10.0, state: 1}, players: {n: 1}, look: {p0x: 10.5, p0z: 5.0}}
+  - {r: {pad_minx: 0.0, pad_minz: 0.0, pad_maxx: 10.0, pad_maxz: 10.0, state: 1}, players: {n: 1}, look: {p0x: 5.0, p0z: -0.5}}
+  - {r: {pad_minx: 0.0, pad_minz: 0.0, pad_maxx: 10.0, pad_maxz: 10.0, state: 1}, players: {n: 1}, look: {p0x: 5.0, p0z: 10.5}}
+  - {r: {pad_minx: 0.0, pad_minz: 0.0, pad_maxx: 10.0, pad_maxz: 10.0, state: 1}, players: {n: 2}, look: {p0x: 50.0, p0z: 50.0, p1x: 10.0, p1z: 10.0}}
+  - {r: {pad_minx: 0.0, pad_minz: 0.0, pad_maxx: 10.0, pad_maxz: 10.0, state: 1}, players: {n: 3}, look: {p2x: 0.0, p2z: 0.0}}
+  - {r: {pad_minx: 0.0, pad_minz: 0.0, pad_maxx: 10.0, pad_maxz: 10.0, state: 1}, players: {n: 2}, look: {p0x: 50.0, p0z: 50.0, p1x: 50.0, p1z: 50.0}}
+  - {r: {pad_minx: 0.0, pad_minz: 0.0, pad_maxx: 10.0, pad_maxz: 10.0, state: 1}, players: {n: 3}, look: {p2x: "nan", p2z: 5.0}}
+  - {r: {pad_minx: 0.0, pad_minz: 0.0, pad_maxx: 10.0, pad_maxz: 10.0, state: 1}, players: {n: 1}, look: {p0x: 5.0, p0z: "nan"}}
+  - {r: {pad_minx: 0.0, pad_minz: 0.0, pad_maxx: 10.0, pad_maxz: 10.0, state: 1}, players: {n: 1}, look: {p0x: "0x7FA00000", p0z: 5.0}}
+  - {r: {pad_minx: "nan", pad_minz: 0.0, pad_maxx: 10.0, pad_maxz: 10.0, state: 1}, players: {n: 1}, look: {p0x: 5.0, p0z: 5.0}}
+  - {r: {pad_minx: -1.0, pad_minz: -1.0, pad_maxx: "inf", pad_maxz: "inf", state: 0}, players: {n: 3}, look: {p0x: "-inf", p0z: 5.0, p1x: 0.0, p1z: 0.0}}
+generate: {seed: 17, count: 300, edges: false}
