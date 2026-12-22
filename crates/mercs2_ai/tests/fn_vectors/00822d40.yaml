@@ -1,0 +1,22 @@
+# 0x822D40 any_non_finite (stimulus.rs): 1 when any of three floats at [EAX], [EAX+4], [EAX+8] has all exponent bits set
+# (an infinity or a NaN), else 0. Reads: EAX = pointer to the three floats (register argument); RET pops nothing; the
+# answer is the whole of EAX (0 or 1). Writes nothing but the stack slot it pushes/pops.
+# Branches: 0x822D59 first float non-finite -> 1; 0x822D74 second -> 1; 0x822D8D third -> 1; fall through -> 0.
+# Cases: index 0 is the defaults (all 0.0 -> 0); the generator's edges put +-0, +-1, denormals, +-max, +-inf, a quiet and a
+# signalling NaN in each of the three slots in turn (every one of the three branches taken, and the all-finite path),
+# then seeded draws. The explicit cases put a non-finite value in each slot alone and in the last slot with the others finite.
+name: fn_00822d40
+function: 0x00822d40
+fpu_cw: 0x027F
+convention: cdecl
+args:
+  - {name: p, kind: in, reg: eax, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -100, max: 100, default: 0.0}, {name: y, offset: 4, kind: f32, min: -100, max: 100, default: 0.0}, {name: z, offset: 8, kind: f32, min: -100, max: 100, default: 0.0}]}
+capture: [eax]
+cases:
+  - {}
+  - {p: {x: "inf", y: 1.0, z: 2.0}}
+  - {p: {x: 1.0, y: "-inf", z: 2.0}}
+  - {p: {x: 1.0, y: 2.0, z: "nan"}}
+  - {p: {x: 1.0, y: 2.0, z: 3.0}}
+  - {p: {x: "0x7F7FFFFF", y: "0x00000001", z: "-0"}}
+generate: {seed: 3, count: 60, edges: true}
