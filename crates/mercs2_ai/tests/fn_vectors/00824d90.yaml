@@ -1,0 +1,24 @@
+# 0x00824D90 (road_graph.rs `to_world`): a point of a transform's local space in world space. Disassembled 2026-12-22
+# (pc-v10, 0x824D90..0x824E1B): EDI = the transform {position f32[3] at +0, rotation quaternion x y z w at +0x10},
+# stack arg 1 (stdcall, `ret 4`) = v, a pointer to three float32, ESI = the three-float output, returned in EAX.
+# Calls D3DXQuaternionNormalize(E0, EDI+0x10) (0x824DA2), D3DXMatrixRotationQuaternion (0x824DAD), stores 0, 0, 0 and
+# [0xB9B664] (1.0) into the matrix's row 3, D3DXVec3TransformNormal(out, v, m) (0x824DE3), then out[i] = EDI[i] + out[i]
+# (ADDSS). The three D3DX calls run from d3dx9_36.dll in the dump.
+function: 0x00824d90
+name: to_world
+convention: stdcall
+fpu_cw: 0x027F
+libraries: [d3dx9_36.dll]
+imports: auto
+args:
+  - {name: v, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -1000, max: 1000}, {name: y, offset: 4, kind: f32, min: -1000, max: 1000}, {name: z, offset: 8, kind: f32, min: -1000, max: 1000}]}
+  - {name: xf, kind: in, size: 32, reg: edi, fields: [{name: px, offset: 0, kind: f32, min: -1000, max: 1000}, {name: py, offset: 4, kind: f32, min: -1000, max: 1000}, {name: pz, offset: 8, kind: f32, min: -1000, max: 1000}, {name: qx, offset: 16, kind: f32, min: -1, max: 1}, {name: qy, offset: 20, kind: f32, min: -1, max: 1}, {name: qz, offset: 24, kind: f32, min: -1, max: 1}, {name: qw, offset: 28, kind: f32, min: -1, max: 1}]}
+  - {name: dst, kind: out, size: 12, reg: esi}
+capture: ["out:dst"]
+cases:
+  - {v: {x: 0, y: 0, z: 0}, xf: {px: 0, py: 0, pz: 0, qx: 0, qy: 0, qz: 0, qw: 1}}
+  - {v: {x: 1, y: 0, z: 0}, xf: {px: 10, py: 20, pz: 30, qx: 0, qy: 0, qz: 0, qw: 1}}
+  - {v: {x: 0, y: 1, z: 0}, xf: {px: 1, py: 2, pz: 3, qx: 0, qy: 0, qz: 0.70710677, qw: 0.70710677}}
+  - {v: {x: 3, y: 4, z: 5}, xf: {px: 1, py: 2, pz: 3, qx: 0, qy: 0, qz: 0, qw: 0}}
+  - {v: {x: 3, y: 4, z: 5}, xf: {px: 1, py: 2, pz: 3, qx: 0.2, qy: -0.3, qz: 0.4, qw: 0.8}}
+generate: {seed: 2, count: 150, edges: true}
