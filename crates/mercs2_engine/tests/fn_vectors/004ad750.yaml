@@ -1,0 +1,41 @@
+# 0x004AD750, renderer vtable slot +0x80: ecx = the renderer, plain ret. For each node of the list at this+0x6C030 from its head
+# (+8), calls vtable slot +0x30 of [node] with ecx = [node]; then 0x4079D0 (SecuROM slot to 0x47B2D0, edi = the list): while the
+# head is non-zero, count -= 1, the node is taken off and freed (0x84ACD0, esi = the node), then head = tail = 0.
+# The list {count, tail, head} is the dump's live block 0x21D172F0; nodes 0x21CAC000/D000/E000 {value, next, previous}; textures
+# 0x21CAF000, 0x21CB0000, 0x21CB1000 with one vtable 0x21CB2000 whose slot +0x30 is a recording stub; 0x84ACD0 a recording stub of
+# esi.
+# Cases: no node, one, two, three; counts that do not equal the node count (0, 0xFFFFFFFF).
+function: 0x004ad750
+name: fn_004ad750
+convention: thiscall
+fpu_cw: 0x027F
+slots: auto
+stubs:
+  - {name: free, at: 0x0084ACD0, convention: cdecl, args: [{name: node, reg: esi}], returns: 0}
+  - {name: release, convention: thiscall, args: [{name: this}], returns: 0}
+args:
+  - {name: renderer, kind: int, default: 0x21CAB2C0, min: 0x21CAB2C0, max: 0x21CAB2C0, edges: bounded}
+  - name: list
+    kind: dump
+    address: 0x21D172F0
+    size: 0xC
+    fields:
+      - {name: count, offset: 0, kind: int, default: 3}
+      - {name: tail, offset: 4, kind: int, default: 0x21CAE000, min: 0x21CAE000, max: 0x21CAE000, edges: none}
+      - {name: head, offset: 8, kind: int, default: 0x21CAC000, min: 0x21CAC000, max: 0x21CAC000, edges: none}
+  - {name: n0, kind: dump, address: 0x21CAC000, size: 0xC, fields: [{name: value, offset: 0, kind: int, default: 0x21CAF000, min: 0x21CAF000, max: 0x21CAF000, edges: none}, {name: next, offset: 4, kind: int, default: 0x21CAD000, min: 0x21CAD000, max: 0x21CAD000, edges: none}, {name: prev, offset: 8, kind: int, default: 0, min: 0, max: 0, edges: none}]}
+  - {name: n1, kind: dump, address: 0x21CAD000, size: 0xC, fields: [{name: value, offset: 0, kind: int, default: 0x21CB0000, min: 0x21CB0000, max: 0x21CB0000, edges: none}, {name: next, offset: 4, kind: int, default: 0x21CAE000, min: 0x21CAE000, max: 0x21CAE000, edges: none}, {name: prev, offset: 8, kind: int, default: 0x21CAC000, min: 0x21CAC000, max: 0x21CAC000, edges: none}]}
+  - {name: n2, kind: dump, address: 0x21CAE000, size: 0xC, fields: [{name: value, offset: 0, kind: int, default: 0x21CB1000, min: 0x21CB1000, max: 0x21CB1000, edges: none}, {name: next, offset: 4, kind: int, default: 0, min: 0, max: 0, edges: none}, {name: prev, offset: 8, kind: int, default: 0x21CAD000, min: 0x21CAD000, max: 0x21CAD000, edges: none}]}
+  - {name: t0, kind: dump, address: 0x21CAF000, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x21CB2000, min: 0x21CB2000, max: 0x21CB2000, edges: none}]}
+  - {name: t1, kind: dump, address: 0x21CB0000, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x21CB2000, min: 0x21CB2000, max: 0x21CB2000, edges: none}]}
+  - {name: t2, kind: dump, address: 0x21CB1000, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x21CB2000, min: 0x21CB2000, max: 0x21CB2000, edges: none}]}
+  - {name: vt, kind: dump, address: 0x21CB2000, size: 0x34, fields: [{name: slot30, offset: 0x30, kind: stub, to: release}]}
+capture: ["out:list", calls]
+cases:
+  - {}
+  - {list: {count: 0, tail: 0, head: 0}}
+  - {list: {count: 1, tail: 0x21CAC000}, n0: {next: 0}}
+  - {list: {count: 2, tail: 0x21CAD000}, n1: {next: 0}}
+  - {list: {count: 0}}
+  - {list: {count: "0xFFFFFFFF"}}
+  - {list: {count: 9, tail: 0, head: 0}}
