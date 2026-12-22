@@ -1,0 +1,78 @@
+# 0x738660 (Blend::describe_track), the weights where the C runtime's `%.3f` and Rust's `{:.3}` differ, and the rounding of the
+# 17-digit string: exact binary ties at the fourth decimal (n/16 with n odd: the runtime rounds the digit string half up, Rust
+# rounds an exact tie to even), values a hair either side of 0.0005 and of 0.9995, tiny values (the digit count 3 + decpt goes
+# negative), a carry into a new leading digit, and magnitudes from 2^43 up to the float range's top (the runtime prints 17 digits
+# and then zeros). The weight is the product `weight * eased`, one single-precision multiply (`mulss`, 0x73866D).
+# Same function, specification and C-runtime setup as 00738660.yaml; only the cases differ.
+function: 0x00738660
+name: fn_00738660_track_describe_round
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: this, kind: this, size: 0x40, fields: [{name: t0, offset: 0x2C, kind: ptr, to: track0}, {name: t1, offset: 0x30, kind: ptr, to: track1}]}
+  - {name: index, kind: int, min: 0, max: 1, edges: bounded, default: 0}
+  - {name: track0, kind: heap, size: 0x24, fields: [{name: eased, offset: 0x10, kind: f32, default: 1.0}, {name: weight, offset: 0x14, kind: f32, default: 1.0}]}
+  - {name: track1, kind: heap, size: 0x24, fields: [{name: eased, offset: 0x10, kind: f32, default: 0.5}, {name: weight, offset: 0x14, kind: f32, default: 0.5}]}
+  - {name: text, kind: global, address: 0x019C5E10, size: 0x80}
+  - {name: crt, kind: dump, address: 0x05890000, size: 0x10000}
+capture: [eax, "out:text"]
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+cases:
+  - {track0: {weight: 0.0625}}
+  - {track0: {weight: 0.1875}}
+  - {track0: {weight: 0.3125}}
+  - {track0: {weight: 0.4375}}
+  - {track0: {weight: 0.5625}}
+  - {track0: {weight: 0.6875}}
+  - {track0: {weight: 0.8125}}
+  - {track0: {weight: 0.9375}}
+  - {track0: {weight: -0.0625}}
+  - {track0: {weight: -0.3125}}
+  - {track0: {weight: 2.0625}}
+  - {track0: {weight: 100.0625}}
+  - {track0: {weight: 1024.0625}}
+  - {track0: {weight: 1048576.0625}}
+  - {track0: {weight: 0.25, eased: 0.25}}
+  - {track0: {weight: 0.5, eased: 0.125}}
+  - {track0: {weight: 0.0005}}
+  - {track0: {weight: 0.0015}}
+  - {track0: {weight: 0.00049999}}
+  - {track0: {weight: 0.00050001}}
+  - {track0: {weight: 0.0004}}
+  - {track0: {weight: 0.0006}}
+  - {track0: {weight: -0.0004}}
+  - {track0: {weight: -0.0006}}
+  - {track0: {weight: 0.00005}}
+  - {track0: {weight: 0.00006}}
+  - {track0: {weight: 0.000001}}
+  - {track0: {weight: 0.0000000001}}
+  - {track0: {weight: 0.0078125}}
+  - {track0: {weight: 0.0009765625}}
+  - {track0: {weight: 0.9995}}
+  - {track0: {weight: 0.99951}}
+  - {track0: {weight: 0.9999}}
+  - {track0: {weight: 9.9995}}
+  - {track0: {weight: 9.9996}}
+  - {track0: {weight: 99.9996}}
+  - {track0: {weight: 0.3, eased: 0.7}}
+  - {track0: {weight: 0.1, eased: 0.1}}
+  - {track0: {weight: 1.1, eased: 1.1}}
+  - {track0: {weight: 123456.789}}
+  - {track0: {weight: 16777216.0}}
+  - {track0: {weight: 8796093022208.0}}
+  - {track0: {weight: 140737488355328.0}}
+  - {track0: {weight: 9007199254740992.0}}
+  - {track0: {weight: 1152921504606846976.0}}
+  - {track0: {weight: 1.0e20}}
+  - {track0: {weight: 1.0e25}}
+  - {track0: {weight: 1.0e30, eased: 3.0}}
+  - {track0: {weight: -1.0e30, eased: 3.0}}
+  - {track0: {weight: 1.0e30, eased: 1.0e30}}
+  - {track0: {weight: -1.0e30, eased: 1.0e30}}
+  - {track0: {weight: 1.1805916207174113e21}}
+  - {track0: {weight: 1.2676506002282294e30}}
+  - {track0: {weight: 1.7014118346046923e38}}
