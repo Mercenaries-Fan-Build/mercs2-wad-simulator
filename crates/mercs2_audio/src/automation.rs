@@ -48,7 +48,6 @@
 use std::sync::OnceLock;
 
 use crate::multitrack::{Automation, CurveKind, Target};
-use crate::fpu::invalid_op_nan;
 use crate::select::PalRng;
 
 /// Entries in the engine's sine table.
@@ -205,7 +204,9 @@ fn cvttss2si(v: f32) -> i32 {
 }
 
 /// `FUN_0083f860`: the oscillator value at time `t`. Its `mode` is the record's low byte (`[ecx+8]`, read as a byte).
-/// The exe's `table × depth + 1.0` is SSE, so an invalid operation there (`0 × inf`) gives the x86 default NaN.
+/// The exe's `table × depth + 1.0` is SSE, so an invalid operation there (`0 × inf`) gives the x86 default NaN; the port
+/// keeps the host's (`support::host_default_nan`).
+#[doc(hidden)]
 pub fn oscillator(t: f32, start: f32, mode: u32, period: f32, depth: f32) -> f32 {
     if mode & 0xFF != 0 {
         return 1.0;
@@ -213,7 +214,7 @@ pub fn oscillator(t: f32, start: f32, mode: u32, period: f32, depth: f32) -> f32
     let scale = 8192.0f32 / std::f32::consts::TAU;
     let phase = (t - start) * (1.0f32 / period) * scale * std::f32::consts::TAU + 0.5;
     let idx = (cvttss2si(phase) & 0x1FFF) as usize;
-    invalid_op_nan(sine_table()[idx] * depth + 1.0, &[t, start, period, depth])
+    sine_table()[idx] * depth + 1.0
 }
 
 /// `FUN_0083f8e0`: a kind-4 record's six output-channel multipliers. Record channel `k` has a flag
@@ -239,6 +240,7 @@ pub fn channel_multipliers(words: &[u32; 17], rng: &mut PalRng) -> [f32; 6] {
 }
 
 /// `FUN_0083f7e0`: a curve at `x`.
+#[doc(hidden)]
 pub fn curve(points: &[(f32, f32)], param: u32, x: f32) -> Result<f32, AutomationError> {
     let Some(&(x0, y0)) = points.first() else {
         return Err(AutomationError::PastLastPoint { param, value: x });
