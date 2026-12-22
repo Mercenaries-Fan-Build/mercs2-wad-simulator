@@ -31,8 +31,11 @@
 //! * `imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange,
 //!   InterlockedExchangeAdd, InterlockedCompareExchange]`: models `auto` leaves out (a vectors file already in a port's tests ends rows
 //!   `left` at them), so a spec names them. They need the dump. `GetModuleHandleA(NULL)` is the exe's base, `GetModuleHandleA(name)` the base the
-//!   dump's module list gives (`.dll` appended to a name with no extension; a module the process did not have answers 0 and
-//!   `ERROR_MOD_NOT_FOUND`), `GetProcAddress(module, name or ordinal)` the address the module's export table in the dump gives, a forwarded
+//!   dump's module list gives, matched as Microsoft's page for the function says ([`crate::fn_libs::resolve_module_name`]: the file-name part
+//!   without regard to case, `.dll` appended when it has no `.`, a trailing `.` meaning no extension, a full path equal to the loaded
+//!   module's path; a module the process did not have answers 0 and `ERROR_MOD_NOT_FOUND`; a path whose directory differs from the loaded
+//!   module's, forward slashes, relative paths, an empty name and a bare name two modules share are not answered on that page, so the row
+//!   ends, named), `GetProcAddress(module, name or ordinal)` the address the module's export table in the dump gives, a forwarded
 //!   export answered with the target's address (`kernel32!DecodePointer` is `ntdll!RtlDecodePointer`); a module base that is not in the list, or
 //!   a table or forward target the dump did not capture, ends the row. The names the models cover are also placed at the dump's `kernel32.dll`
 //!   export addresses, since a program that found a function by name calls that address. The `Interlocked*` models are exact; they also
@@ -78,6 +81,13 @@
 //! names the address. Nothing can run through the page, whatever the page holds.
 //! Nothing here approximates a library function: `floor`, `_CIsqrt`, the sine and power thunks and D3DX have no
 //! model and run only through `libraries:`.
+//!
+//! # Every case starts from the same memory
+//!
+//! A write to any page that outlives a case is undone when the case ends, whoever made it: the guest's own write (hooks over the whole
+//! mapped extent of the image, of each library and of each dump range, not only its declared `[address, address+size)`, and over the
+//! stub pages) and the write of a model (`memset`, the `Interlocked*` family, the allocator entries, `SetLastError`, `TlsSetValue`: all
+//! through [`keep_pages`]). SecuROM slot bodies are the exception by design: a slot is resolved once per spec and stays resolved.
 //!
 //! # The thread block
 //!
@@ -526,10 +536,38 @@ impl Default for Active {
 
 /// The host a model runs in: the machine's unicorn state.
 pub trait SvcHost {
+    /// The pages the case has written, as they were before their first write: what [`Machine::run`](crate::fn_emu::Machine::run) puts back.
+    fn dirty(&mut self) -> &mut BTreeMap<u64, Vec<u8>>;
     fn svc(&mut self) -> &mut Option<Box<Active>>;
     fn svc_ref(&self) -> &Option<Box<Active>>;
     fn raise(&mut self, text: String);
     fn image_span(&self) -> (u32, u32);
+}
+
+/// Keep every page of `[address, address+size)` as it is now, unless the case already kept it: the first write of a case
+/// to a page calls this (the machine's write hooks for a guest write, [`put`] for the write of a model), and the machine
+/// puts the kept pages back when the case ends, so the next case starts from the memory this one started from.
+pub fn keep_pages<S: SvcHost>(uc: &mut Unicorn<'_, S>, address: u64, size: usize) {
+    const PAGE: u64 = 0x1000;
+    if size == 0 {
+        return;
+    }
+    let mut page = address & !(PAGE - 1);
+    let last = (address + size as u64 - 1) & !(PAGE - 1);
+    while page <= last {
+        if !uc.get_data_mut().dirty().contains_key(&page) {
+            if let Ok(original) = uc.mem_read_as_vec(page, PAGE as usize) {
+                uc.get_data_mut().dirty().insert(page, original);
+            }
+        }
+        page += PAGE;
+    }
+}
+
+/// A write a model makes to the case's memory: the pages are kept first, so it is undone with the case like a guest write.
+fn put<S: SvcHost>(uc: &mut Unicorn<'_, S>, addr: u32, bytes: &[u8]) -> Result<(), unicorn_engine::uc_error> {
+    keep_pages(uc, addr as u64, bytes.len());
+    uc.mem_write(addr as u64, bytes)
 }
 
 fn reg_u32<S>(uc: &Unicorn<S>, r: RegisterX86) -> u32 {
@@ -592,7 +630,7 @@ fn model_write<'a, S: SvcHost>(uc: &mut Unicorn<'a, S>, name: &str, addr: u32, b
         fault(uc, format!("{name}: write {}B outside the argument buffers at 0x{addr:08X}", bytes.len()));
         return false;
     }
-    if uc.mem_write(addr as u64, bytes).is_err() {
+    if put(uc, addr, bytes).is_err() {
         fault(uc, format!("{name}: write {}B unmapped 0x{addr:08X}", bytes.len()));
         return false;
     }
@@ -644,7 +682,7 @@ pub fn run_model<'a, S: SvcHost>(uc: &mut Unicorn<'a, S>, va: u32) {
         }
         Model::LastErrorSet => {
             let v = arg(uc, 0);
-            let _ = uc.mem_write((TEB_BASE + TEB_LAST_ERROR) as u64, &v.to_le_bytes());
+            let _ = put(uc, TEB_BASE + TEB_LAST_ERROR, &v.to_le_bytes());
             if let Some(a) = uc.get_data_mut().svc().as_mut() {
                 a.note(format!("SetLastError(0x{v:x})"));
             }
@@ -675,7 +713,7 @@ pub fn run_model<'a, S: SvcHost>(uc: &mut Unicorn<'a, S>, va: u32) {
                 fault(uc, format!("TlsSetValue({i}): the thread block has {TLS_SLOTS} slots"));
                 return;
             }
-            let _ = uc.mem_write((TEB_BASE + TEB_TLS_SLOTS + 4 * i) as u64, &v.to_le_bytes());
+            let _ = put(uc, TEB_BASE + TEB_TLS_SLOTS + 4 * i, &v.to_le_bytes());
             if let Some(a) = uc.get_data_mut().svc().as_mut() {
                 a.note(format!("TlsSetValue({i})"));
             }
@@ -797,7 +835,7 @@ pub fn run_model<'a, S: SvcHost>(uc: &mut Unicorn<'a, S>, va: u32) {
                 _ => (if old == arg(uc, 2) { arg(uc, 1) } else { old }, old),
             };
             if in_library {
-                let _ = uc.mem_write(p as u64, &new.to_le_bytes());
+                let _ = put(uc, p, &new.to_le_bytes());
             } else if !model_write(uc, &name, p, &new.to_le_bytes()) {
                 return;
             }
@@ -845,9 +883,9 @@ pub fn run_model<'a, S: SvcHost>(uc: &mut Unicorn<'a, S>, va: u32) {
 }
 
 /// `SetLastError`'s effect on the thread block: a value, or (on success, `None`) the word left as it was.
-fn set_last_error<S>(uc: &mut Unicorn<S>, v: Option<u32>) {
+fn set_last_error<S: SvcHost>(uc: &mut Unicorn<'_, S>, v: Option<u32>) {
     if let Some(v) = v {
-        let _ = uc.mem_write((TEB_BASE + TEB_LAST_ERROR) as u64, &v.to_le_bytes());
+        let _ = put(uc, TEB_BASE + TEB_LAST_ERROR, &v.to_le_bytes());
     }
 }
 
@@ -897,7 +935,7 @@ fn alloc_block<'a, S: SvcHost>(uc: &mut Unicorn<'a, S>, label: &str, size: u32) 
         fault(uc, format!("{label}: the bump pool of {HEAP_SIZE:#x} bytes is full"));
         return None;
     };
-    let _ = uc.mem_write(block as u64, &vec![0u8; size as usize]);
+    let _ = put(uc, block, &vec![0u8; size as usize]);
     Some(block)
 }
 
@@ -957,7 +995,7 @@ pub fn run_alloc<'a, S: SvcHost>(uc: &mut Unicorn<'a, S>, va: u32) {
                     };
                     let n = ob.size.min(size) as usize;
                     if let Ok(bytes) = uc.mem_read_as_vec(old as u64, n) {
-                        let _ = uc.mem_write(block as u64, &bytes);
+                        let _ = put(uc, block, &bytes);
                     }
                     if let Some(a) = uc.get_data_mut().svc().as_mut() {
                         if let Some(b) = a.blocks.iter_mut().find(|b| b.addr == old) {
@@ -1417,6 +1455,68 @@ pub fn stub_address(s: &StubSpec, index: usize) -> Result<u32, String> {
     }
 }
 
+/// What a stub spec declares: the bytes the stub pops when it returns and the bytes of stack arguments it records.
+pub fn stub_declared_bytes(s: &StubSpec, index: usize) -> Result<(u32, u32), String> {
+    let (rec, pops) = recorder_of(s, index as u32)?;
+    Ok((pops, 4 * rec.args.iter().filter(|a| a.reg.is_none()).count() as u32))
+}
+
+/// How many bytes of stack the function at `entry` pops when it returns, read from its code: every `ret` the function's own
+/// branches reach (calls are not followed; a `jmp` to another address is, since that code returns for this function). `read` gives
+/// up to `n` bytes of the exe's code at an address. `Err` says why the code does not settle it: an address that is not code, an
+/// indirect jump, no `ret` reached, or rets that pop different amounts.
+pub fn function_pops(read: &dyn Fn(u32, usize) -> Option<Vec<u8>>, entry: u32) -> Result<u32, String> {
+    use iced_x86::FlowControl;
+    const LIMIT: usize = 20_000;
+    let mut seen: BTreeSet<u32> = BTreeSet::new();
+    let mut work = vec![entry];
+    let mut pops: BTreeSet<u16> = BTreeSet::new();
+    while let Some(mut at) = work.pop() {
+        loop {
+            if !seen.insert(at) {
+                break;
+            }
+            if seen.len() > LIMIT {
+                return Err(format!("the code reached from 0x{entry:08x} is longer than {LIMIT} instructions"));
+            }
+            let Some(bytes) = (1..=15).rev().find_map(|n| read(at, n).map(|b| (b, n))) else {
+                return Err(format!("0x{at:08x} is not code of the exe"));
+            };
+            let mut padded = bytes.0.clone();
+            padded.resize(15, 0);
+            let insn = Decoder::with_ip(32, &padded, at as u64, DecoderOptions::NONE).decode();
+            if insn.is_invalid() || insn.len() > bytes.1 {
+                return Err(format!("no instruction decodes at 0x{at:08x}"));
+            }
+            let target = || (insn.op0_kind() == OpKind::NearBranch32).then(|| insn.near_branch32());
+            match insn.flow_control() {
+                FlowControl::Return => {
+                    pops.insert(if insn.op_count() == 1 { insn.immediate16() } else { 0 });
+                    break;
+                }
+                FlowControl::Next | FlowControl::Call | FlowControl::IndirectCall => at = at.wrapping_add(insn.len() as u32),
+                FlowControl::ConditionalBranch => {
+                    let Some(t) = target() else { return Err(format!("the branch at 0x{at:08x} has no near target")) };
+                    work.push(t);
+                    at = at.wrapping_add(insn.len() as u32);
+                }
+                FlowControl::UnconditionalBranch => match target() {
+                    Some(t) => at = t,
+                    None => return Err(format!("the jump at 0x{at:08x} has no near target")),
+                },
+                FlowControl::IndirectBranch => return Err(format!("an indirect jump at 0x{at:08x}: where it goes is not in the code")),
+                FlowControl::Interrupt | FlowControl::Exception => break,
+                other => return Err(format!("{other:?} at 0x{at:08x}")),
+            }
+        }
+    }
+    match pops.len() {
+        0 => Err(format!("no ret is reached from 0x{entry:08x}")),
+        1 => Ok(*pops.iter().next().expect("one") as u32),
+        _ => Err(format!("the rets reached from 0x{entry:08x} pop different amounts: {pops:?}")),
+    }
+}
+
 /// The recorder a stub spec describes, and the bytes its `ret n` pops.
 fn recorder_of(s: &StubSpec, index: u32) -> Result<(Recorder, u32), String> {
     if s.name.is_empty() || !s.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
@@ -1759,4 +1859,49 @@ pub fn build(keys: &ServiceKeys, facts: &ImageFacts, ctx: &Ctx) -> Result<Option
         svc.active.slots = Some(crate::fn_slots::SlotState::new(primary, census));
     }
     Ok(Some(svc))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::function_pops;
+
+    /// Code at 0x1000.
+    fn pops(code: &[u8]) -> Result<u32, String> {
+        let read = |va: u32, n: usize| {
+            let o = va.checked_sub(0x1000)? as usize;
+            code.get(o..o + n).map(|s| s.to_vec())
+        };
+        function_pops(&read, 0x1000)
+    }
+
+    #[test]
+    fn a_functions_ret_says_how_many_bytes_it_pops() {
+        assert_eq!(pops(&[0x33, 0xC0, 0xC3]), Ok(0), "xor eax,eax; ret");
+        assert_eq!(pops(&[0x8B, 0x44, 0x24, 0x04, 0xC2, 0x0C, 0x00]), Ok(12), "ret 12");
+    }
+
+    #[test]
+    fn every_ret_the_branches_reach_must_agree() {
+        // test eax,eax; jz +3; ret 8; (pad) ... jz target: ret 8
+        let same = [0x85, 0xC0, 0x74, 0x03, 0xC2, 0x08, 0x00, 0xC2, 0x08, 0x00];
+        assert_eq!(pops(&same), Ok(8));
+        let differ = [0x85, 0xC0, 0x74, 0x03, 0xC2, 0x08, 0x00, 0xC2, 0x04, 0x00];
+        assert!(pops(&differ).unwrap_err().contains("different amounts"));
+    }
+
+    #[test]
+    fn calls_are_not_followed_and_a_tail_jump_is_followed() {
+        // call +0x20 (outside the code, never read); ret 4
+        assert_eq!(pops(&[0xE8, 0x20, 0x00, 0x00, 0x00, 0xC2, 0x04, 0x00]), Ok(4));
+        // jmp +1; int3; ret 16
+        assert_eq!(pops(&[0xEB, 0x01, 0xCC, 0xC2, 0x10, 0x00]), Ok(16));
+    }
+
+    #[test]
+    fn code_that_does_not_settle_it_says_why() {
+        assert!(pops(&[0xFF, 0x20]).unwrap_err().contains("indirect jump"), "jmp [eax]");
+        assert!(pops(&[0xEB, 0xFE]).unwrap_err().contains("no ret"), "jmp $");
+        assert!(pops(&[0xEB, 0x7E]).unwrap_err().contains("not code"), "a jump out of the code");
+        assert!(pops(&[0xCC]).unwrap_err().contains("no ret"), "int3");
+    }
 }
