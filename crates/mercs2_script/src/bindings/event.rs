@@ -70,6 +70,16 @@ const KIND_BUTTON: i64 = 11;
 const KIND_CONTEXT_ACTION: i64 = 12;
 /// `Event.ObjectWinched`.
 const KIND_OBJECT_WINCHED: i64 = 27;
+/// `Event.ObjectTowed` (factory `0x5F2250`, vtable `0xBBB434`, name at `0xBBACF4`).
+const KIND_OBJECT_TOWED: i64 = 28;
+/// `Event.HumanAnimationNearlyCompleted` (factory `0x5F4EB0`, vtable `0xBBB568`).
+const KIND_HUMAN_ANIMATION_NEARLY_COMPLETED: i64 = 19;
+/// `Event.AnimationEvent` (factory `0x5F4B20`, vtable `0xBBB540`).
+const KIND_ANIMATION_EVENT: i64 = 20;
+/// `Event.ObjectHealthLessThan` (factory `0x5F1500`, vtable `0xBBB3BC`).
+const KIND_OBJECT_HEALTH_LESS_THAN: i64 = 22;
+/// `Event.Player` (factory `0x5F4760`, vtable `0xBBB504`, name at `0xBB9890`).
+const KIND_PLAYER: i64 = 38;
 /// Kind 14 of the exe's table (factory `0x5F4D90`, vtable `0xBBB554`); the port's id keeps the table's order.
 const KIND_HUMAN_STATE_TRANSITION: i64 = 17;
 /// Kind 13 of the exe's table (factory `0x5F58C0`, vtable `0xBBB590`).
@@ -429,16 +439,17 @@ const KINDS: &[(&str, i64)] = &[
     ("WeaponEvent", 14),
     ("HumanStateTransition", KIND_HUMAN_STATE_TRANSITION),
     ("HumanActionComplete", KIND_HUMAN_ACTION_COMPLETE),
-    ("HumanAnimationNearlyCompleted", 19),
-    ("AnimationEvent", 20),
-    ("ObjectHealthLessThan", 22),
+    ("HumanAnimationNearlyCompleted", KIND_HUMAN_ANIMATION_NEARLY_COMPLETED),
+    ("AnimationEvent", KIND_ANIMATION_EVENT),
+    ("ObjectHealthLessThan", KIND_OBJECT_HEALTH_LESS_THAN),
     ("ObjectDelete", 23),
     ("ObjectIsReady", KIND_OBJECT_IS_READY),
     ("ObjectIsGrounded", 25),
     ("ObjectIsVisible", 26),
-    ("ObjectWinched", 27),
+    ("ObjectWinched", KIND_OBJECT_WINCHED),
+    ("ObjectTowed", KIND_OBJECT_TOWED),
     ("Minigame", 34),
-    ("Player", 38),
+    ("Player", KIND_PLAYER),
 ];
 
 /// The vehicle argument of an `Event.ObjectInSeat` filter (see [`InSeatFilter`]).
@@ -920,9 +931,12 @@ struct EventReg {
     in_seat: Option<InSeatFilter>,
     // ContextAction (kind 6, factory `0x5F4880`): `{player, object}`; `subject` holds the player, this the object.
     context_object: Option<u64>,
-    // ObjectWinched (kind 27): `{cargo, winch owner, "Attach"|"Detach"}`; `subject` holds the cargo, this the owner and
-    // the event kind the winch posts (`0x4463E0`: 1 attach, 2 detach).
-    winched: Option<(Option<u64>, Option<u32>)>,
+    // ObjectWinched (kind 27): `{cargo, winch owner, word}`; `subject` holds the cargo, this the owner and the mask
+    // (`+0x28`, [`winch_mask_of_word`]) tested against the event kind the winch posts (`0x4463E0`: 1 attach, 2 detach).
+    winched: Option<(Option<u64>, u32)>,
+    // AnimationEvent, ObjectTowed, ObjectHealthLessThan, HumanAnimationNearlyCompleted: see [`Rec`]. Player (kind 38)
+    // keeps its two filters in `death_filters[0]` (`+0x20`) and `death_filters[1]` (`+0x24`).
+    rec: Option<Rec>,
     // ObjectDeath: the filters of `{filter, [filter2], [filter3]}`; slot k tests record word k (`0x005F1960`).
     // HumanStateTransition: slot 0 is the person's filter (`+0x20`), tested by `0x5F8390` against the record's guid.
     death_filters: [Option<DeathFilter>; 3],
@@ -1014,6 +1028,96 @@ fn parse_state_pair(text: &str) -> (u32, u32) {
         None => (half(text), 0),
         Some((stance, action)) => (half(stance), half(action)),
     }
+}
+
+/// The test of an `Event.AnimationEvent` registration (vtable slot 2 of `0xBBB540`, `0x5F4AF0`, thiscall, `ret 8`):
+/// the registration's subject word (`+0x20`) and the message's first word (`+0x00`) must agree unless either is 0 (a 0
+/// word is a wildcard), and the registration's event word (`+0x24`) must equal the message's third word (`+0x08`).
+/// Returns the bool the exe leaves in `al`.
+pub fn animation_event_matches(subject: u32, event: u32, message: [u32; 3]) -> bool {
+    if subject != 0 && message[0] != 0 && subject != message[0] {
+        return false;
+    }
+    event == message[2]
+}
+
+/// The attach/detach mask the parse `0x5F1FC0` leaves at `+0x28` of an `Event.ObjectWinched` registration, from the
+/// word of its third argument: a first letter that folds to `a` (`0x5F202A`) gives 1, plus 2 when the second letter
+/// folds to `n` (`0x5F203B`); any other first letter gives 2. So `"a"` and `"Attach"` are attach only (1), `"any"` is
+/// both (3), `"Detach"` and every other word is detach (2). The bytes are the word's, the terminator past its end.
+pub fn winch_mask_of_word(word: &[u8]) -> u32 {
+    let at = |i: usize| word.get(i).copied().unwrap_or(0).to_ascii_lowercase();
+    if at(0) != b'a' {
+        return 2;
+    }
+    1 + 2 * u32::from(at(1) == b'n')
+}
+
+/// `pandemic_hash_m2("Attach")`: the word hash for which the parse `0x5F20E0` leaves mask 1 (`0x5F2137`).
+pub const TOW_WORD_ATTACH: u32 = 0x3FAB_092A;
+/// `pandemic_hash_m2("Detach")`: the word hash for which the parse `0x5F20E0` leaves mask 2 (`0x5F214F`).
+pub const TOW_WORD_DETACH: u32 = 0x6A75_ED48;
+
+/// The mask the parse `0x5F20E0` leaves at `+0x28` of an `Event.ObjectTowed` registration, from the hash of its third
+/// argument (`0x59FB00`): 1 for `Attach`, 2 for `Detach`, 3 for every other word.
+pub fn tow_mask_of_hash(hash: u32) -> u32 {
+    if hash == TOW_WORD_ATTACH {
+        return 1;
+    }
+    2 + u32::from(hash != TOW_WORD_DETACH)
+}
+
+/// The test of an `Event.Player` registration (`0x5F47D0`, vtable `0xBBB504`) from what its two filters answer: the
+/// filter at `+0x24` on the message's second word, then the filter at `+0x20` on its first.
+pub fn pair_matches(second_passes: bool, first_passes: bool) -> bool {
+    second_passes && first_passes
+}
+
+/// The test of an `Event.ObjectWinched` registration (`0x5F2070`) and of an `Event.ObjectTowed` registration (`0x5F2170`,
+/// the same code): both filters pass ([`pair_matches`]) and the registration's mask (`+0x28`) shares a bit with the
+/// message's third word (1 attach, 2 detach).
+pub fn winch_matches(mask: u32, kind: u32, second_passes: bool, first_passes: bool) -> bool {
+    pair_matches(second_passes, first_passes) && mask & kind != 0
+}
+
+/// The test of an `Event.ObjectHealthLessThan` registration (`0x5F14A0`, vtable `0xBBB3BC`): the message's first word is
+/// the registration's guid (`+0x24`), and then the exe's health read `0x5F12D0` on that guid decides: a read that finds
+/// nothing is true, otherwise true when the threshold (`+0x20`) is greater than the health (`comiss`; unordered is false).
+pub fn health_less_than_matches(guid: u32, threshold: f32, message_guid: u32, health: Option<f32>) -> bool {
+    if message_guid != guid {
+        return false;
+    }
+    health.is_none_or(|h| threshold > h)
+}
+
+/// The name argument at `index` as `0x59FB00` reads it: the C string of a string (or a number's text), hashed by `0x824270`
+/// (`pandemic_hash_m2`, the bytes up to the first NUL). `None` for a value that is not a string or number, and for a hash
+/// of 0: the exe's reader returns false for both.
+fn name_hash_arg(params: &Table, index: usize) -> LuaResult<Option<u32>> {
+    let bytes = match params.get::<Value>(index)? {
+        Value::String(s) => s.as_bytes(),
+        Value::Number(_) => match params.get::<String>(index) {
+            Ok(text) => text.into_bytes(),
+            Err(_) => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    let text = bytes.split(|&b| b == 0).next().unwrap_or(&[]);
+    Ok(Some(mercs2_formats::hash::pandemic_hash_m2_bytes(text)).filter(|&h| h != 0))
+}
+
+/// What a registration of one of the record kinds below holds (the exe's record words).
+#[derive(Debug, Clone)]
+enum Rec {
+    /// `Event.AnimationEvent` (parse `0x5F4AB0`): `+0x20` the subject (0 = any), `+0x24` the event name's hash.
+    Animation { subject: u32, event: u32 },
+    /// `Event.ObjectTowed` (parse `0x5F20E0`): `first` the first argument (`+0x20`, tested on message word 0), `second`
+    /// the second (`+0x24`, message word 1), `mask` `+0x28`. A guid that is 0 or absent is any.
+    Towed { first: Option<u64>, second: Option<u64>, mask: u32 },
+    /// `Event.ObjectHealthLessThan` (parse `0x5F1410`): `+0x24` the guid, `+0x20` the threshold.
+    HealthLessThan { guid: u32, threshold: f32 },
+    /// `Event.HumanAnimationNearlyCompleted` (parse `0x5F4DC0`): `+0x20` the guid, `+0x24` the fraction.
+    NearlyCompleted { guid: u32, fraction: f32 },
 }
 
 /// One filter slot of an `Event.ObjectDeath` registration (the exe's `+0x20`, `+0x24`, `+0x28`).
@@ -1157,7 +1261,8 @@ fn make(
     // Set only by the ObjectInSeat / ObjectHibernation arms; kept out of the tuple.
     let mut in_seat: Option<InSeatFilter> = None;
     let mut context_object: Option<u64> = None;
-    let mut winched: Option<(Option<u64>, Option<u32>)> = None;
+    let mut winched: Option<(Option<u64>, u32)> = None;
+    let mut rec: Option<Rec> = None;
     let mut death_filters: [Option<DeathFilter>; 3] = Default::default();
     let mut transition: Option<TransitionFilter> = None;
     let mut hibernation: Option<HibernationCondition> = None;
@@ -1261,23 +1366,65 @@ fn make(
         context_object = params.get::<Guid>(2).unwrap_or(Guid::NONE).opt();
         (None, None, None, None, params.get::<Guid>(1).unwrap_or(Guid::NONE).opt(), None)
     } else if kind == KIND_OBJECT_WINCHED {
-        // params = { cargo, winch owner, "Attach" | "Detach" } (`mrxsupportdelivery.lua:195`), fired by
-        // `fire_object_winched` from the winch's post `0x4463E0`. A missing guid or word is a wildcard. INFERRED: the
-        // exe's factory for kind 27 is not read; the words are the two the shipped scripts pass.
-        let word = match params.get::<Option<String>>(3)? {
-            // `crate.lua:15` and `mrxtaskobjectivedeliver.lua:280` register "any", `wifpmcgarage.lua:418` "a" (INFERRED:
-            // either kind)
-            None => None,
-            Some(w) if w.eq_ignore_ascii_case("any") || w.eq_ignore_ascii_case("a") => None,
-            Some(w) if w.eq_ignore_ascii_case("attach") => Some(1),
-            Some(w) if w.eq_ignore_ascii_case("detach") => Some(2),
-            Some(w) => {
-                println!("[event] Event.ObjectWinched: the word \"{w}\" is neither Attach nor Detach; the registration never fires");
-                Some(0)
-            }
+        // params = { cargo, winch owner, word } (`mrxsupportdelivery.lua:195`), fired by `fire_object_winched` from the
+        // winch's post `0x4463E0`. The parse `0x5F1FC0` reads the word with `0x59FA40` (a string or a number; anything
+        // else makes the parse false, so `Create` answers nil) and keeps the mask [`winch_mask_of_word`] gives. A missing
+        // guid is a wildcard.
+        let mask = match params.get::<Value>(3)? {
+            Value::String(s) => winch_mask_of_word(&s.as_bytes()),
+            // `0x59FA40` also reads a number, as its text, which starts with a digit, `-`, `i` or `n`, never `a`.
+            Value::Number(_) => 2,
+            _ => return Ok(None),
         };
-        winched = Some((params.get::<Guid>(2).unwrap_or(Guid::NONE).opt(), word));
+        winched = Some((params.get::<Guid>(2).unwrap_or(Guid::NONE).opt(), mask));
         (None, None, None, None, params.get::<Guid>(1).unwrap_or(Guid::NONE).opt(), None)
+    } else if kind == KIND_OBJECT_TOWED {
+        // params = { first, second, word } — the parse `0x5F20E0`: the first argument into `+0x20`, the second into
+        // `+0x24`, the word hashed (`0x59FB00`; a missing word or a hash of 0 makes the parse false), the mask
+        // [`tow_mask_of_hash`]. A missing guid is a wildcard.
+        let Some(hash) = name_hash_arg(&params, 3)? else { return Ok(None) };
+        rec = Some(Rec::Towed {
+            first: params.get::<Guid>(1).unwrap_or(Guid::NONE).opt(),
+            second: params.get::<Guid>(2).unwrap_or(Guid::NONE).opt(),
+            mask: tow_mask_of_hash(hash),
+        });
+        (None, None, None, None, None, None)
+    } else if kind == KIND_ANIMATION_EVENT {
+        // params = { subject, "event name" } — the parse `0x5F4AB0`: the subject (`0x5A01A0`) into `+0x20` (0 is any),
+        // the name hashed (`0x59FB00`; a missing name or a hash of 0 makes the parse false) into `+0x24`.
+        let subject = record_word(params.get::<Guid>(1).unwrap_or(Guid::NONE).raw()).map_err(mercs2_luac::rt::Error::RuntimeError)?;
+        let Some(event) = name_hash_arg(&params, 2)? else { return Ok(None) };
+        rec = Some(Rec::Animation { subject, event });
+        (None, None, None, None, None, None)
+    } else if kind == KIND_OBJECT_HEALTH_LESS_THAN {
+        // params = { guid, threshold } — the parse `0x5F1410`: a guid (`0x59FF50`: a light userdata) into `+0x24`, a number
+        // (`0x59F780`) into `+0x20`; a guid with no health record is "Invalid object" (`0xBBAF9C`) and the parse is false.
+        let Value::LightUserData(_) = params.get::<Value>(1)? else { return Ok(None) };
+        let guid = params.get::<Guid>(1)?.raw();
+        let Ok(threshold) = params.get::<f32>(2) else { return Ok(None) };
+        if !host.borrow().object_has_health_record(guid) {
+            eprintln!("[ObjectHealthLessThan] Invalid object: guid {guid:#x} has no health record (0xBBAF9C): Event.Create returns nil");
+            return Ok(None);
+        }
+        let guid = record_word(guid).map_err(mercs2_luac::rt::Error::RuntimeError)?;
+        rec = Some(Rec::HealthLessThan { guid, threshold });
+        (None, None, None, None, None, None)
+    } else if kind == KIND_HUMAN_ANIMATION_NEARLY_COMPLETED {
+        // params = { guid, fraction } — the parse `0x5F4DC0`: a guid (`0x59FF50`) into `+0x20`, a number (`0x59F780`) into
+        // `+0x24`. The test `0x5F4E20` asks the character's animation controller (entity `+0xA0`, virtual `+0x2C`), which the
+        // host has no query for.
+        let Value::LightUserData(_) = params.get::<Value>(1)? else { return Ok(None) };
+        let guid = record_word(params.get::<Guid>(1)?.raw()).map_err(mercs2_luac::rt::Error::RuntimeError)?;
+        let Ok(fraction) = params.get::<f32>(2) else { return Ok(None) };
+        rec = Some(Rec::NearlyCompleted { guid, fraction });
+        (None, None, None, None, None, None)
+    } else if kind == KIND_PLAYER {
+        // params = { filter, filter } — the parse `0x5F4790`: two filters (`0x5A00A0`), the first into `+0x20` (tested on
+        // message word 0), the second into `+0x24` (word 1). A script's later arguments (`"Enter"`) are not read.
+        let Some(first) = death_filter(&params, 1, host)? else { return Ok(None) };
+        death_filters[0] = Some(first);
+        death_filters[1] = death_filter(&params, 2, host)?;
+        (None, None, None, None, None, None)
     } else if GuiEvent::of_kind(kind).is_some() {
         // params = { uOwnerGuid } (`mrxguibase.lua:533`): the character the checker watches.
         let owner = params.get::<Guid>(1).unwrap_or(Guid::NONE);
@@ -1334,6 +1481,7 @@ fn make(
             in_seat,
             context_object,
             winched,
+            rec,
             death_filters,
             transition,
             death_logged: false,
@@ -2261,8 +2409,9 @@ pub fn fire_object_winched(lua: &Lua, owner: u64, cargo: u64, kind: u32) -> LuaR
         .iter()
         .filter(|(_, r)| {
             r.kind == KIND_OBJECT_WINCHED
-                && r.subject.is_none_or(|s| s == cargo)
-                && r.winched.is_some_and(|(o, k)| o.is_none_or(|o| o == owner) && k.is_none_or(|k| k == kind))
+                && r.winched.is_some_and(|(o, mask)| {
+                    winch_matches(mask, kind, r.subject.is_none_or(|s| s == cargo), o.is_none_or(|o| o == owner))
+                })
         })
         .map(|(h, r)| (*h, r.callback.clone(), r.cbargs.clone(), r.persistent))
         .collect();
@@ -2277,6 +2426,86 @@ pub fn fire_object_winched(lua: &Lua, owner: u64, cargo: u64, kind: u32) -> LuaR
         }
     }
     Ok(n)
+}
+
+/// Call the handlers of `kind` whose registration `pass` accepts, each with its own arguments; a one-shot handler is
+/// removed. Returns how many fired. The manager borrow is dropped before any callback runs.
+fn fire_kind(
+    lua: &Lua,
+    kind: i64,
+    label: &'static str,
+    pass: impl Fn(&mut EventReg, &SharedHost) -> bool,
+) -> LuaResult<usize> {
+    let mgr: Mgr = match lua.app_data_ref::<Mgr>() {
+        Some(m) => (*m).clone(),
+        None => return Ok(0),
+    };
+    let fired: Vec<(i64, Function, Vec<Value>, bool)> = {
+        let mut m = mgr.borrow_mut();
+        let Some(host) = m.host.clone() else { return Ok(0) };
+        m.regs
+            .iter_mut()
+            .filter(|(_, r)| r.kind == kind)
+            .filter_map(|(h, r)| pass(r, &host).then(|| (*h, r.callback.clone(), r.cbargs.clone(), r.persistent)))
+            .collect()
+    };
+    let n = fired.len();
+    for (h, callback, cbargs, persistent) in fired {
+        call_handler(&callback, Variadic::from_iter(cbargs), label);
+        if !persistent {
+            mgr.borrow_mut().regs.remove(&h);
+        }
+    }
+    Ok(n)
+}
+
+/// Fire every `AnimationEvent` handler whose test `0x5F4AF0` accepts the message `[subject, _, event]` (the animation
+/// system's post: the character's guid and the event name's hash). The handler gets its own arguments only.
+pub fn fire_animation_event(lua: &Lua, subject: u32, event: u32) -> LuaResult<usize> {
+    fire_kind(lua, KIND_ANIMATION_EVENT, "Event.AnimationEvent", |r, _| {
+        matches!(r.rec, Some(Rec::Animation { subject: s, event: e }) if animation_event_matches(s, e, [subject, 0, event]))
+    })
+}
+
+/// Fire every `ObjectTowed` handler whose test `0x5F2170` accepts the message `[word0, word1, kind]` (1 attach, 2
+/// detach). A registration's guid of 0 or none is any. The handler gets its own arguments only.
+pub fn fire_object_towed(lua: &Lua, word0: u64, word1: u64, kind: u32) -> LuaResult<usize> {
+    fire_kind(lua, KIND_OBJECT_TOWED, "Event.ObjectTowed", |r, _| {
+        matches!(r.rec, Some(Rec::Towed { first, second, mask })
+            if winch_matches(mask, kind, second.is_none_or(|s| s == word1), first.is_none_or(|f| f == word0)))
+    })
+}
+
+/// Fire every `Event.Player` handler whose test `0x5F47D0` accepts the message `[word0, word1]`: the filter at `+0x24`
+/// on `word1`, then the filter at `+0x20` on `word0`. The handler gets its own arguments only.
+pub fn fire_player_event(lua: &Lua, word0: u64, word1: u64) -> LuaResult<usize> {
+    fire_kind(lua, KIND_PLAYER, "Event.Player", |r, host| death_filters_pass(host, r, [word0, word1, 0]))
+}
+
+/// The per-tick walk's test of every `HumanAnimationNearlyCompleted` registration (`0x5F4E20`): the exe finds the
+/// character's entity (`0x6496B0` on the guid at `+0x20`) and asks the animation controller at entity `+0xA0`, virtual
+/// `+0x2C`, whether the fraction at `+0x24` is reached. The host has no such query, so no registration is answered; each
+/// is named once. Returns 0.
+pub fn poll_human_animation_nearly_completed(lua: &Lua) -> LuaResult<usize> {
+    fire_kind(lua, KIND_HUMAN_ANIMATION_NEARLY_COMPLETED, "Event.HumanAnimationNearlyCompleted", |r, _| {
+        let Some(Rec::NearlyCompleted { guid, fraction }) = r.rec else { return false };
+        if !std::mem::replace(&mut r.death_logged, true) {
+            eprintln!("[unported] 0x005F4E20 Event.HumanAnimationNearlyCompleted on {guid:#x} fraction {fraction}: the animation controller's virtual +0x2C (entity +0xA0) has no host query: not answered");
+        }
+        false
+    })
+}
+
+/// Fire every `ObjectHealthLessThan` handler whose test `0x5F14A0` accepts the message `[guid]`: the exe's health read
+/// (`0x5F12D0`, node 0) through the host's `object_has_health_record` and `object_health`. The handler gets its own
+/// arguments only.
+pub fn fire_object_health_less_than(lua: &Lua, guid: u32) -> LuaResult<usize> {
+    fire_kind(lua, KIND_OBJECT_HEALTH_LESS_THAN, "Event.ObjectHealthLessThan", |r, host| {
+        let Some(Rec::HealthLessThan { guid: g, threshold }) = r.rec else { return false };
+        let h = host.borrow();
+        let health = h.object_has_health_record(u64::from(g)).then(|| h.object_health(u64::from(g)));
+        health_less_than_matches(g, threshold, guid, health)
+    })
 }
 
 /// Number of event handlers still registered. The engine doesn't need this; tooling does — a script
@@ -2478,5 +2707,256 @@ mod fn_vectors {
                 case.index
             );
         }
+    }
+}
+
+/// The registrations' parses (`0x5F1FC0`, `0x5F20E0`, `0x5F4AB0`, `0x5F4DC0`, `0x5F4790`) against the exe's vectors: each
+/// row's fake lua_State stack is rebuilt as the Lua arguments of `Event.Create`, `make` runs on them, and the answer (a
+/// registration or none) and the words the parse left in the record are compared with what the exe returned and wrote.
+#[cfg(test)]
+mod fn_vectors_script_event {
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+    use mercs2_luac::rt::LightUserData;
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// The host the registrations run on; every method the parses reach keeps the trait's default.
+    struct NoHost {
+        guids: Rc<RefCell<mercs2_core::GuidMap>>,
+    }
+
+    impl EngineHost for NoHost {
+        fn pg_spawn_from_camera(&mut self, _: &crate::CameraSpawnArgs) -> Result<u64, String> {
+            Err("this host models no camera".to_string())
+        }
+        fn pg_find_point_from_camera(&mut self, _: &crate::CameraPointArgs) -> Result<Option<[f32; 3]>, String> {
+            Err("this host models no camera".to_string())
+        }
+        fn log(&mut self, _source: &str, _msg: &str) {}
+        fn guids(&self) -> Rc<RefCell<mercs2_core::GuidMap>> {
+            self.guids.clone()
+        }
+        fn object_activation_state(&self, _guid: u64) -> Option<u8> {
+            None
+        }
+        fn object_has_ai_row(&self, _guid: u64) -> bool {
+            false
+        }
+        fn object_ai_agent_live(&self, _guid: u64) -> bool {
+            false
+        }
+        fn object_physics_owner_links(&self, _guid: u64) -> Option<usize> {
+            None
+        }
+        fn object_hibernation_distance(&self, _guid: u64) -> f32 {
+            -1.0
+        }
+        fn get_level_name(&self) -> String {
+            "vz".into()
+        }
+        fn guid_by_name(&mut self, _name: &str) -> u64 {
+            0
+        }
+        fn pg_spawn(&mut self, _spawn: &crate::SpawnArgs) -> Result<u64, String> {
+            Ok(1)
+        }
+        fn object_set_name(&mut self, _guid: u64, _name: &str) {}
+        fn object_set_position(&mut self, _guid: u64, _pos: [f32; 3]) {}
+        fn object_set_yaw(&mut self, _guid: u64, _yaw: f32) {}
+        fn teleport_hero(&mut self, _pos: [f32; 3]) {}
+    }
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert!(v.cases.iter().all(|c| c.end == End::Returned), "every row of {function} must return");
+        v
+    }
+
+    fn word(block: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes(block[off..off + 4].try_into().expect("a word is 4 bytes"))
+    }
+
+    /// The C string at `+0x10` of a TString buffer the spec built.
+    fn c_string(buffer: &[u8]) -> Vec<u8> {
+        buffer[0x10..].iter().copied().take_while(|&b| b != 0).collect()
+    }
+
+    /// A fake lua_State stack slot (value word, tag word) as the Lua value the port is given; `None` for a tag the port
+    /// cannot be handed (a full userdata, tag 7: the port mints none). A string's bytes come from `strings`.
+    fn slot_value(lua: &Lua, stk: &[u8], i: usize, strings: Option<&[u8]>) -> Option<Value> {
+        let (value, tag) = (word(stk, 8 * i), word(stk, 8 * i + 4));
+        Some(match tag {
+            0 => Value::Nil,
+            1 => Value::Boolean(value != 0),
+            2 => Value::LightUserData(LightUserData(value as usize as *mut std::ffi::c_void)),
+            3 => Value::Number(f32::from_bits(value)),
+            4 => Value::String(lua.create_string(strings.map_or_else(|| b"x".to_vec(), c_string)).ok()?),
+            5 => Value::Table(lua.create_table().ok()?),
+            6 => Value::Function(lua.create_function(|_, ()| Ok(())).ok()?),
+            _ => return None,
+        })
+    }
+
+    /// A light userdata guid.
+    fn guid(g: usize) -> Value {
+        Value::LightUserData(LightUserData(g as *mut std::ffi::c_void))
+    }
+
+    /// `make` on `kind` with the registration's arguments built by `items` in the one Lua state: the manager, and
+    /// whether a handle came back. `None` when `items` does (a value the port cannot be handed).
+    fn register(kind: i64, items: impl FnOnce(&Lua) -> Option<Vec<Value>>) -> Option<(Mgr, bool)> {
+        let lua = Lua::new().expect("a Lua state");
+        let host: SharedHost = Rc::new(RefCell::new(NoHost { guids: Rc::default() }));
+        let mgr: Mgr = Rc::new(RefCell::new(EventManager { host: Some(host.clone()), ..EventManager::default() }));
+        let params = lua.create_table().expect("a table");
+        for (i, v) in items(&lua)?.into_iter().enumerate() {
+            params.set(i + 1, v).expect("a table slot");
+        }
+        let callback = lua.create_function(|_, ()| Ok(())).expect("a function");
+        let made = make(&mgr, &host, kind, params, callback, None, false).expect("make answers");
+        Some((mgr, made.is_some()))
+    }
+
+    /// A registration's kind, its record and its winch mask.
+    type RegView = (i64, Option<Rec>, Option<(Option<u64>, u32)>);
+
+    /// What the registration `register` made holds.
+    fn only_reg(mgr: &Mgr) -> RegView {
+        let m = mgr.borrow();
+        let r = m.regs.values().next().expect("one registration");
+        (r.kind, r.rec.clone(), r.winched)
+    }
+
+    /// One row of a parse that reads `n` arguments from the fake stack in input 3 (`stk`) and, for a string, the buffer in
+    /// input 4 (`word`), when it has one.
+    fn row_items(lua: &Lua, case: &Case, n: usize, with_word: bool) -> Option<Vec<Value>> {
+        let strings = with_word.then(|| case.inputs[4].as_slice());
+        (0..n).map(|i| slot_value(lua, &case.inputs[3], i, strings)).collect()
+    }
+
+    /// The row's NaN rule (BRIEF_LANE.md, "Signalling NaNs"): when the row's float input is a signalling NaN the exe's
+    /// emulator keeps its bits and the processor quiets it; set the top mantissa bit of a NaN on both sides.
+    fn quiet_if_signalling(input: u32, bits: u32) -> u32 {
+        let is_snan = |b: u32| (b & 0x7F80_0000) == 0x7F80_0000 && (b & 0x007F_FFFF) != 0 && (b & 0x0040_0000) == 0;
+        if is_snan(input) && (bits & 0x7F80_0000) == 0x7F80_0000 && (bits & 0x007F_FFFF) != 0 {
+            bits | 0x0040_0000
+        } else {
+            bits
+        }
+    }
+
+    /// `0x005F1FC0`: the winch parse. The filter reader `0x5A00A0` is a stub in the vectors, so the two filters are
+    /// guids here that make a registration; the word's mask at `+0x28` and the answer are compared.
+    #[test]
+    fn fn_005f1fc0_winch_parse_agrees_on_the_word() {
+        let v = load(include_str!("../../tests/fn_vectors/005f1fc0.vec"), "0x005f1fc0");
+        assert_eq!(v.header("captures"), Some("eax,this,calls"));
+        let mut made = 0;
+        for case in &v.cases {
+            // Arguments 1 and 2 are the stubbed filter reads: the port reads a guid there.
+            let made_row = register(KIND_OBJECT_WINCHED, |lua| {
+                let mut items = row_items(lua, case, 3, true)?;
+                items[0] = guid(0x4000_0010);
+                items[1] = guid(0x4000_0020);
+                Some(items)
+            });
+            let Some((mgr, got)) = made_row else { continue };
+            assert_eq!(got, case.output_u32(0) & 0xFF == 1, "row {}: answer", case.index);
+            if got {
+                made += 1;
+                assert_eq!(only_reg(&mgr).2.map(|(_, m)| m), Some(word(&case.outputs[1], 0x28)), "row {}: mask", case.index);
+            }
+        }
+        assert!(made >= 15, "{made} rows made a registration");
+    }
+
+    /// `0x005F20E0`: the tow parse: the mask at `+0x28` and the answer.
+    #[test]
+    fn fn_005f20e0_tow_parse_agrees_on_the_word() {
+        let v = load(include_str!("../../tests/fn_vectors/005f20e0.vec"), "0x005f20e0");
+        let mut made = 0;
+        for case in &v.cases {
+            let made_row = register(KIND_OBJECT_TOWED, |lua| {
+                let mut items = row_items(lua, case, 3, true)?;
+                items[0] = guid(0x4000_0010);
+                items[1] = guid(0x4000_0020);
+                Some(items)
+            });
+            let Some((mgr, got)) = made_row else { continue };
+            assert_eq!(got, case.output_u32(0) & 0xFF == 1, "row {}: answer", case.index);
+            if got {
+                made += 1;
+                let Some(Rec::Towed { mask, .. }) = only_reg(&mgr).1 else { panic!("a Towed record") };
+                assert_eq!(mask, word(&case.outputs[1], 0x28), "row {}: mask", case.index);
+            }
+        }
+        assert!(made >= 8, "{made} rows made a registration");
+    }
+
+    /// `0x005F4AB0`: the animation-event parse: the event hash at `+0x24` and the answer (the subject read at `+0x20` is a
+    /// stub in the vectors).
+    #[test]
+    fn fn_005f4ab0_animation_event_parse_agrees_on_the_hash() {
+        let v = load(include_str!("../../tests/fn_vectors/005f4ab0.vec"), "0x005f4ab0");
+        let mut made = 0;
+        for case in &v.cases {
+            let made_row = register(KIND_ANIMATION_EVENT, |lua| {
+                let mut items = row_items(lua, case, 2, true)?;
+                items[0] = guid(0x4000_0010);
+                Some(items)
+            });
+            let Some((mgr, got)) = made_row else { continue };
+            assert_eq!(got, case.output_u32(0) & 0xFF == 1, "row {}: answer", case.index);
+            if got {
+                made += 1;
+                let Some(Rec::Animation { event, .. }) = only_reg(&mgr).1 else { panic!("an Animation record") };
+                assert_eq!(event, word(&case.outputs[1], 0x24), "row {}: event hash", case.index);
+            }
+        }
+        assert!(made >= 5, "{made} rows made a registration");
+    }
+
+    /// `0x005F4DC0`: the nearly-completed parse: a light userdata guid into `+0x20`, a number into `+0x24`. A row whose
+    /// argument is a full userdata (tag 7, which `0x59FF50` accepts) is skipped: the port is never handed one.
+    #[test]
+    fn fn_005f4dc0_nearly_completed_parse_agrees() {
+        let v = load(include_str!("../../tests/fn_vectors/005f4dc0.vec"), "0x005f4dc0");
+        let (mut made, mut skipped) = (0, 0);
+        for case in &v.cases {
+            let Some((mgr, got)) = register(KIND_HUMAN_ANIMATION_NEARLY_COMPLETED, |lua| row_items(lua, case, 2, false)) else {
+                skipped += 1;
+                continue;
+            };
+            assert_eq!(got, case.output_u32(0) & 0xFF == 1, "row {}: answer", case.index);
+            if got {
+                made += 1;
+                let Some(Rec::NearlyCompleted { guid, fraction }) = only_reg(&mgr).1 else { panic!("a NearlyCompleted record") };
+                assert_eq!(guid, word(&case.outputs[1], 0x20), "row {}: guid", case.index);
+                let input = word(&case.inputs[3], 8);
+                assert_eq!(
+                    quiet_if_signalling(input, fraction.to_bits()),
+                    quiet_if_signalling(input, word(&case.outputs[1], 0x24)),
+                    "row {}: fraction",
+                    case.index
+                );
+            }
+        }
+        assert!(made >= 8 && skipped <= 12, "{made} made, {skipped} skipped");
+    }
+
+    /// `0x005F4790`: the `Event.Player` parse on two guids: the exe answers 1 (its filter reader is a stub) and the port
+    /// registers.
+    #[test]
+    fn fn_005f4790_player_parse_registers_two_filters() {
+        let v = load(include_str!("../../tests/fn_vectors/005f4790.vec"), "0x005f4790");
+        assert_eq!(v.cases.len(), 1);
+        assert_eq!(v.cases[0].output_u32(0) & 0xFF, 1);
+        let (mgr, got) = register(KIND_PLAYER, |_| Some(vec![guid(0x4000_0010), guid(0x4000_0020)])).expect("two guids");
+        assert!(got);
+        assert_eq!(only_reg(&mgr).0, KIND_PLAYER);
     }
 }
