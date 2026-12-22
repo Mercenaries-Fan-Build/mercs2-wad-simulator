@@ -1,0 +1,57 @@
+name: "0x6D09E0: EAX = a (3 floats), ECX = b (3 floats), ESI = destination; packs a - b when every axis is within 500"
+function: 0x006d09e0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: EAX 3 floats, ECX 3 floats; constants 0xBEAC34 = -500.0 (0xC3FA0000) and 0xD2D820 = 500.0 (0x43FA0000), read by the
+#   exe's own code. Computes d = a - b (SUBSS). Returns AL = 0 when -500 > d[i] or d[i] > 500 for any axis (COMISS, so a NaN
+#   passes); else calls 0x6D2DD0 with EAX = &d, ESI = the caller's ESI, XMM1/XMM5/XMM7 = -500, XMM4/XMM2/XMM3 = 500, and returns 1.
+#   The stub records EAX's 12 bytes and ESI. The range registers are not observable by a stub: the instructions at 0x6D0A47..0x6D0A50
+#   (MOVAPS XMM3,XMM4 / XMM7,XMM1 / XMM2,XMM4 / XMM5,XMM1 after MOVSS XMM1,[0xBEAC34] and XMM4,[0xD2D820]) set them.
+# Branches: d.x < -500 (case 3), d.x > 500 (4), d.y < -500 (5), d.y > 500 (6), d.z < -500 (7), d.z > 500 (8), a NaN axis passes (9),
+#   all in range -> pack (0, 1, 2).
+stubs:
+  - name: pack
+    convention: cdecl
+    at: 0x006d2dd0
+    args: [{name: v, reg: eax, bytes: 12}, {name: dest, reg: esi}]
+    returns: 0
+args:
+  - name: a
+    kind: in
+    reg: eax
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -400, max: 400, edges: none}
+      - {name: y, offset: 4, kind: f32, min: -400, max: 400, edges: none}
+      - {name: z, offset: 8, kind: f32, min: -400, max: 400, edges: none}
+  - name: b
+    kind: in
+    reg: ecx
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -400, max: 400, edges: none}
+      - {name: y, offset: 4, kind: f32, min: -400, max: 400, edges: none}
+      - {name: z, offset: 8, kind: f32, min: -400, max: 400, edges: none}
+  - name: dest
+    kind: inout
+    reg: esi
+    size: 8
+capture: [eax, calls]
+cases:
+  - {a: {x: 0, y: 0, z: 0}, b: {x: 0, y: 0, z: 0}}
+  - {a: {x: 1.5, y: -2.5, z: 3.5}, b: {x: 0.25, y: 0.5, z: -0.75}}
+  - {a: {x: 500, y: -500, z: 500}, b: {x: 0, y: 0, z: 0}}
+  - {a: {x: -500.5, y: 0, z: 0}, b: {x: 0, y: 0, z: 0}}
+  - {a: {x: 500.5, y: 0, z: 0}, b: {x: 0, y: 0, z: 0}}
+  - {a: {x: 0, y: -500.5, z: 0}, b: {x: 0, y: 0, z: 0}}
+  - {a: {x: 0, y: 500.5, z: 0}, b: {x: 0, y: 0, z: 0}}
+  - {a: {x: 0, y: 0, z: -500.5}, b: {x: 0, y: 0, z: 0}}
+  - {a: {x: 0, y: 0, z: 500.5}, b: {x: 0, y: 0, z: 0}}
+  - {a: {x: nan, y: 0, z: 0}, b: {x: 0, y: 0, z: 0}}
+  - {a: {x: 0, y: nan, z: 0}, b: {x: 0, y: 0, z: 0}}
+  - {a: {x: 0, y: 0, z: nan}, b: {x: 0, y: 0, z: 0}}
+  - {a: {x: inf, y: 0, z: 0}, b: {x: 0, y: 0, z: 0}}
+  - {a: {x: -inf, y: 0, z: 0}, b: {x: 0, y: 0, z: 0}}
+  - {a: {x: 300, y: 0, z: 0}, b: {x: -300, y: 0, z: 0}}
+generate: {seed: 0x6D09E0, count: 60, edges: false}
