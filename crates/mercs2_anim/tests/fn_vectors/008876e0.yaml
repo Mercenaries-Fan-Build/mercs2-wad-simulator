@@ -1,0 +1,77 @@
+name: "0x8876E0 (apply the sampled transforms on top of the pose)"
+function: 0x008876e0
+convention: cdecl
+fpu_cw: 0x027F
+# cdecl (params, pose); params as 0x886F40, the map read without a test (0x88770B), so always given. 0x887A22 negates the
+# fade when the two rotations' dot is below 0. Calls 0x423F80 (quaternion product) and 0x423EB0 (normalise).
+args:
+  - {name: params, kind: in, size: 0x18, fields: [
+      {name: src, offset: 0, kind: ptr, to: src},
+      {name: last, offset: 4, kind: int, min: -1, max: 1, edges: bounded},
+      {name: slots, offset: 8, kind: int, min: 0, max: 2, edges: bounded},
+      {name: weight, offset: 0xC, kind: f32, min: -0.5, max: 1.5, default: 0.7},
+      {name: bytes, offset: 0x10, kind: ptr, to: bytes},
+      {name: map, offset: 0x14, kind: ptr, to: map}]}
+  - {name: pose, kind: inout, size: 96, fields: [
+      {name: pt0, offset: 0x00, kind: f32, min: -10, max: 10},
+      {name: pt1, offset: 0x04, kind: f32, min: -10, max: 10},
+      {name: pt2, offset: 0x08, kind: f32, min: -10, max: 10},
+      {name: pt3, offset: 0x0C, kind: f32, min: -10, max: 10},
+      {name: pr0, offset: 0x10, kind: f32, min: -1, max: 1},
+      {name: pr1, offset: 0x14, kind: f32, min: -1, max: 1},
+      {name: pr2, offset: 0x18, kind: f32, min: -1, max: 1},
+      {name: pr3, offset: 0x1C, kind: f32, min: -1, max: 1},
+      {name: ps0, offset: 0x20, kind: f32, min: -2, max: 2},
+      {name: ps1, offset: 0x24, kind: f32, min: -2, max: 2},
+      {name: ps2, offset: 0x28, kind: f32, min: -2, max: 2},
+      {name: ps3, offset: 0x2C, kind: f32, min: -2, max: 2},
+      {name: qt0, offset: 0x30, kind: f32, min: -10, max: 10},
+      {name: qt1, offset: 0x34, kind: f32, min: -10, max: 10},
+      {name: qt2, offset: 0x38, kind: f32, min: -10, max: 10},
+      {name: qr0, offset: 0x40, kind: f32, min: -1, max: 1},
+      {name: qr1, offset: 0x44, kind: f32, min: -1, max: 1},
+      {name: qr2, offset: 0x48, kind: f32, min: -1, max: 1},
+      {name: qr3, offset: 0x4C, kind: f32, min: -1, max: 1},
+      {name: qs0, offset: 0x50, kind: f32, min: -2, max: 2}]}
+  - {name: src, kind: heap, size: 96, fields: [
+      {name: st0, offset: 0x00, kind: f32, min: -10, max: 10},
+      {name: st1, offset: 0x04, kind: f32, min: -10, max: 10},
+      {name: st2, offset: 0x08, kind: f32, min: -10, max: 10},
+      {name: st3, offset: 0x0C, kind: f32, min: -10, max: 10},
+      {name: sr0, offset: 0x10, kind: f32, min: -1, max: 1},
+      {name: sr1, offset: 0x14, kind: f32, min: -1, max: 1},
+      {name: sr2, offset: 0x18, kind: f32, min: -1, max: 1},
+      {name: sr3, offset: 0x1C, kind: f32, min: -1, max: 1},
+      {name: ss0, offset: 0x20, kind: f32, min: -2, max: 2},
+      {name: ss1, offset: 0x24, kind: f32, min: -2, max: 2},
+      {name: ss2, offset: 0x28, kind: f32, min: -2, max: 2},
+      {name: ss3, offset: 0x2C, kind: f32, min: -2, max: 2},
+      {name: tt0, offset: 0x30, kind: f32, min: -10, max: 10},
+      {name: tt1, offset: 0x34, kind: f32, min: -10, max: 10},
+      {name: tt2, offset: 0x38, kind: f32, min: -10, max: 10},
+      {name: tr0, offset: 0x40, kind: f32, min: -1, max: 1},
+      {name: tr1, offset: 0x44, kind: f32, min: -1, max: 1},
+      {name: tr2, offset: 0x48, kind: f32, min: -1, max: 1},
+      {name: tr3, offset: 0x4C, kind: f32, min: -1, max: 1},
+      {name: ts0, offset: 0x50, kind: f32, min: -2, max: 2}]}
+  - {name: bytes, kind: heap, size: 2, fields: [
+      {name: b0, offset: 0, kind: u8, default: 255},
+      {name: b1, offset: 1, kind: u8, default: 100}]}
+  - {name: map, kind: heap, size: 4, fields: [
+      {name: m0, offset: 0, kind: u16, min: 0, max: 2, default: 1},
+      {name: m1, offset: 2, kind: u16, min: 0, max: 2, default: 0}]}
+capture: ["out:pose"]
+cases:
+  - {params: {last: -1, slots: 2}}
+  - {params: {last: 1, slots: 2}}
+  - {params: {last: 1, slots: 1}}
+  - {params: {last: 1, slots: 2}, map: {m0: 0xFFFF, m1: 2}}
+  - {params: {last: 1, slots: 2}, bytes: null, src: {st0: 1.5, st1: -2.5, st2: 0.7, sr0: 0.31, sr1: -0.22, sr2: 0.13, sr3: 0.91, ss0: 1.1, tt0: 4.5, tr1: 0.6, tr3: 0.8, ts0: 0.9}, pose: {pt0: 2.5, pt1: -1.25, pt2: 0.75, pt3: 3.5, pr0: -0.41, pr1: 0.4, pr2: 0.21, pr3: 0.8, ps0: 1.2, qt1: 5.5, qr2: 0.7, qr3: -0.7, qs0: 1.3}}
+  - {params: {last: 0, slots: 2, weight: 0.5}, map: {m0: 0}, pose: {pr0: 0.0, pr1: 0.0, pr2: 0.0, pr3: 1.0}, src: {sr0: 0.0, sr1: 0.0, sr2: 0.0, sr3: -1.0}}
+  - {params: {last: 1, slots: 2, weight: 0.0}}
+  - {params: {last: 1, slots: 2, weight: 1.0}, bytes: null}
+  - {params: {last: 1, slots: 2, weight: "inf"}}
+  - {params: {last: 0, slots: 2, weight: 1.0}, map: {m0: 0}, pose: {pr0: 0.0, pr1: 0.0, pr2: 0.0, pr3: 0.0}}
+  - {params: {last: 0, slots: 2}, map: {m0: 0}, pose: {pt0: "inf"}}
+  - {params: {last: 0, slots: 2}, map: {m0: 0}, src: {sr3: "nan"}}
+generate: {seed: 17, count: 100, edges: false}
