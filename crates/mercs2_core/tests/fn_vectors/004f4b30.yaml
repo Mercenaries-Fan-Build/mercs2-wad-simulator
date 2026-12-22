@@ -1,0 +1,35 @@
+name: controller constructor 0x4F4B30 (FrameController::new), the mode 1 frame-rate controller, through the ring init 0x4F5BF0
+function: 0x004f4b30
+convention: stdcall
+pops: 32
+# x87 and pow run in the callee 0x4F5BF0 (004f5bf0.yaml): 0x027F, the main thread's control word.
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+# Registers and stack: edi = the object (0x4F55C5 `call 0x84AC20`, `mov edi,eax` at 0x4F5638); esi is saved and used as the ring
+# (`lea esi,[edi+0x20]`). Eight stack arguments, `ret 0x20`, the object back in eax (0x4F4BB5):
+#   arg 0 rate (int) -> +0; arg 1 -> +4 (fewest); arg 2 -> +8 (most); arg 3 f32 -> +0xC; arg 4 f32 -> +0x10; arg 5 f32 -> +0x14;
+#   arg 6 f32 -> +0x18; arg 7 (a dword whose low byte is stored) -> +0x1C.
+# Also writes +0xC8 +0xCC +0xD0 +0 (words), +0xD4 byte 0, +0xC0 +0xC4 0, +0xB8 +0xBC = arg 1, and the ring init's words
+# (+0x20 byte, +0x24, +0x28 +0x2C +0x30, +0x34 byte, the weights at +0x78..+0xB8). Every other byte is left as the case gave it
+# (random bytes: the buffer has no fields).
+# Cases: the exe's own arguments (0x4F55D1..0x4F5638) for the presets of FrameRate, then edge and random values.
+args:
+  - {name: obj, kind: inout, size: 0x8d8, reg: edi}
+  - {name: rate, kind: int, min: 0, max: 120, edges: bounded, default: 60}
+  - {name: fewest, kind: int, min: -2, max: 8, edges: bounded, default: 1}
+  - {name: most, kind: int, min: -2, max: 8, edges: bounded, default: 6}
+  - {name: ma, kind: f32, min: 0, max: 1, default: 0.1}
+  - {name: mb, kind: f32, min: 0, max: 1, default: 0.1}
+  - {name: wf, kind: f32, min: 0, max: 600, default: 60}
+  - {name: wm, kind: f32, min: 0, max: 600, default: 0}
+  - {name: strict, kind: int, min: 0, max: 255, edges: bounded, default: 0}
+capture: ["out:obj", eax]
+cases:
+  - {}
+  - {rate: 60, fewest: 1, most: 6, ma: 0.1, mb: 0.1, wf: 60, wm: 0, strict: 0}
+  - {rate: 20, fewest: 3, most: 3, ma: 0.1, mb: 0.1, wf: 20, wm: 0, strict: 0}
+  - {rate: 30, fewest: 2, most: 2, ma: 0.0, mb: 0.0, wf: 0, wm: 0, strict: 1}
+  - {strict: 256}
+  - {strict: 257}
+generate: {seed: 4430, count: 40, edges: false}
