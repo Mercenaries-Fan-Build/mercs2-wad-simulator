@@ -4,51 +4,79 @@ convention: stdcall
 pops: 4
 fpu_cw: 0x027F
 # Reads: ecx = the TINY record (+4 the container key, +9 the drawn count, a u8), edx = the drawn flag (DL, 0 or 1),
-#   edi = the slot's float pointer ([edi] is the slot state). One stack argument, `ret 4`, is never read.
+#   edi = the slot's float pointer ([edi] is the slot state). One stack argument (`ret 4`): `push esi; mov esi,[esp+8]` at 0x50F5FB..0x50F5FC loads it
+#   into esi, and the notify call at 0x50F683 / 0x50F69A reads esi: it is the world object the notify scans (below). An
+#   earlier version of this spec passed 0 for it ("never read"), which made every notify row fault at 0x4E8E38.
 # Constants (PROVEN, ghidra_read_bytes): [0xB9B664] = 1.0, [0xB92874] = 2.0, [0xBA8990] = 3.0, [0xB97744] = 4.0.
 # shown = the slot is 1.0 or 3.0 by ordered equality (`ucomiss`; NaN is neither); `cmp al, dl; jz ret`:
 #   when shown equals the drawn flag the slot and the count are left alone (no write, no call).
 # Else ruined = the slot is not 1.0 or 2.0 by ordered equality; the new slot value is 1.0 / 2.0 / 3.0 / 4.0 by
 #   (drawn, ruined) (0x50F5E0 writes [edi] at 0x50F666). The count is `[ecx+9] += (drawn ? 1 : -1)` (u8, wraps).
 # Notify: when the new count is 1 after a draw, `push 1; push [ecx+4]; call 0x50F9E0`; when it is 0 after an undraw,
-#   `push 0; push [ecx+4]; call 0x50F9E0`. A call that leaves the image stops the harness run as `left` with the
-#   target 0x50F9E0; those rows carry the notify, not a return. The notify's own arguments and effect are not compared.
+#   `push 0; push [ecx+4]; call 0x50F9E0`. The notify runs in the harness on the `world` argument below, so every row
+#   returns and the notify's effect on the matching object's flags word is captured.
 args:
   - {name: record, kind: inout, size: 16, reg: ecx, fields: [{name: key, offset: 4, kind: u32, min: 0, max: 2147483647, default: 4096}, {name: count, offset: 9, kind: u8, min: 0, max: 255, default: 1}]}
   - {name: drawn, kind: int, reg: edx, min: 0, max: 1, default: 0}
   - {name: slot, kind: inout, size: 4, reg: edi, fields: [{name: f, offset: 0, kind: f32, min: -4, max: 6, default: 1.0}]}
-  - {name: unused, kind: int, min: 0, max: 0, default: 0}
-capture: ["out:record", "out:slot"]
+  # The notify 0x50F9E0 (a `jmp` through SecuROM slot 0x0245E7AC to the native body 0x4E8E20, PROVEN: pc-v10.slot_census.tsv,
+  #   `mercs2_probe dump-disasm`) takes esi = the stack argument, the world object: count i32 at +0x2BF8, object pointers at +0x1614 + 4·i.
+  #   It scans i < count for the first object with a nonzero [obj+0x1E0] whose [that+4] equals the key (first argument,
+  #   the record's key); on a match it clears bit 0 of the word at [obj+0x10] when the second argument (the draw flag) is
+  #   nonzero, else sets it. Two objects model that: obj0 (default key 7, no match) and obj1 (default key 4096, the
+  #   record's default key). The notify also decrements the global at 0x24F4BD4 (a counter; not compared).
+  - {name: world, kind: in, size: 0x2C00, fields: [{name: count, offset: 0x2BF8, kind: int, min: 0, max: 2, default: 2}, {name: p0, offset: 0x1614, kind: ptr, to: obj0}, {name: p1, offset: 0x1618, kind: ptr, to: obj1}]}
+  - {name: obj0, kind: heap, size: 0x200, fields: [{name: flags, offset: 0x10, kind: u16, min: 0, max: 65535, default: 0}, {name: node, offset: 0x1E0, kind: ptr, to: node0}]}
+  - {name: node0, kind: heap, size: 8, fields: [{name: key, offset: 4, kind: u32, min: 0, max: 2147483647, default: 7}]}
+  - {name: obj1, kind: heap, size: 0x200, fields: [{name: flags, offset: 0x10, kind: u16, min: 0, max: 65535, default: 0}, {name: node, offset: 0x1E0, kind: ptr, to: node1}]}
+  - {name: node1, kind: heap, size: 8, fields: [{name: key, offset: 4, kind: u32, min: 0, max: 2147483647, default: 4096}]}
+capture: ["out:record", "out:slot", "out:obj0", "out:obj1"]
 cases:
-  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: 0.0}, unused: 0}
-  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: 0.0}, unused: 0}
-  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: 1.0}, unused: 0}
-  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: 1.0}, unused: 0}
-  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: 2.0}, unused: 0}
-  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: 2.0}, unused: 0}
-  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: 3.0}, unused: 0}
-  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: 3.0}, unused: 0}
-  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: 4.0}, unused: 0}
-  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: 4.0}, unused: 0}
-  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: -0.0}, unused: 0}
-  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: -0.0}, unused: 0}
-  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: 5.0}, unused: 0}
-  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: 5.0}, unused: 0}
-  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: .nan}, unused: 0}
-  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: .nan}, unused: 0}
-  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: .inf}, unused: 0}
-  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: .inf}, unused: 0}
-  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: -.inf}, unused: 0}
-  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: -.inf}, unused: 0}
-  - {record: {count: 0, key: 4096}, drawn: 1, slot: {f: 1.0}, unused: 0}
-  - {record: {count: 0, key: 4096}, drawn: 1, slot: {f: 2.0}, unused: 0}
-  - {record: {count: 0, key: 4096}, drawn: 1, slot: {f: 3.0}, unused: 0}
-  - {record: {count: 1, key: 4096}, drawn: 0, slot: {f: 1.0}, unused: 0}
-  - {record: {count: 1, key: 4096}, drawn: 0, slot: {f: 3.0}, unused: 0}
-  - {record: {count: 1, key: 4096}, drawn: 0, slot: {f: 2.0}, unused: 0}
-  - {record: {count: 255, key: 4096}, drawn: 0, slot: {f: 1.0}, unused: 0}
-  - {record: {count: 255, key: 4096}, drawn: 1, slot: {f: 2.0}, unused: 0}
-  - {record: {count: 254, key: 4096}, drawn: 1, slot: {f: 0.0}, unused: 0}
+  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: 0.0}}
+  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: 0.0}}
+  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: 1.0}}
+  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: 1.0}}
+  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: 2.0}}
+  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: 2.0}}
+  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: 3.0}}
+  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: 3.0}}
+  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: 4.0}}
+  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: 4.0}}
+  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: -0.0}}
+  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: -0.0}}
+  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: 5.0}}
+  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: 5.0}}
+  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: .nan}}
+  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: .nan}}
+  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: .inf}}
+  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: .inf}}
+  - {record: {count: 5, key: 4096}, drawn: 0, slot: {f: -.inf}}
+  - {record: {count: 5, key: 4096}, drawn: 1, slot: {f: -.inf}}
+  - {record: {count: 0, key: 4096}, drawn: 1, slot: {f: 1.0}}
+  - {record: {count: 0, key: 4096}, drawn: 1, slot: {f: 2.0}}
+  - {record: {count: 0, key: 4096}, drawn: 1, slot: {f: 3.0}}
+  - {record: {count: 1, key: 4096}, drawn: 0, slot: {f: 1.0}}
+  - {record: {count: 1, key: 4096}, drawn: 0, slot: {f: 3.0}}
+  - {record: {count: 1, key: 4096}, drawn: 0, slot: {f: 2.0}}
+  - {record: {count: 255, key: 4096}, drawn: 0, slot: {f: 1.0}}
+  - {record: {count: 255, key: 4096}, drawn: 1, slot: {f: 2.0}}
+  - {record: {count: 254, key: 4096}, drawn: 1, slot: {f: 0.0}}
+  # Notify rows over the world object: a draw (count 0 -> 1, arg 1) and an undraw (count 1 -> 0, arg 0) against a match in the
+  # second object (the defaults), in the first object, in neither, with no objects, and with one object; flag words vary.
+  - {record: {count: 0, key: 4096}, drawn: 1, slot: {f: 0.0}, obj1: {flags: 1}}
+  - {record: {count: 0, key: 4096}, drawn: 1, slot: {f: 0.0}, obj1: {flags: 0xFFFF}}
+  - {record: {count: 1, key: 4096}, drawn: 0, slot: {f: 1.0}, obj1: {flags: 0}}
+  - {record: {count: 1, key: 4096}, drawn: 0, slot: {f: 1.0}, obj1: {flags: 0xFFFE}}
+  - {record: {count: 0, key: 4096}, drawn: 1, slot: {f: 0.0}, node0: {key: 4096}, obj0: {flags: 1}, obj1: {flags: 1}}
+  - {record: {count: 1, key: 4096}, drawn: 0, slot: {f: 3.0}, node0: {key: 4096}, obj0: {flags: 0x00F0}, obj1: {flags: 0x00F0}}
+  - {record: {count: 0, key: 99}, drawn: 1, slot: {f: 2.0}, obj0: {flags: 0x0100}, obj1: {flags: 0x0100}}
+  - {record: {count: 1, key: 99}, drawn: 0, slot: {f: 1.0}, obj0: {flags: 0x0100}, obj1: {flags: 0x0100}}
+  - {record: {count: 0, key: 4096}, drawn: 1, slot: {f: 0.0}, world: {count: 0}, obj1: {flags: 0x8001}}
+  - {record: {count: 1, key: 4096}, drawn: 0, slot: {f: 1.0}, world: {count: 0}, obj1: {flags: 0x8000}}
+  - {record: {count: 0, key: 4096}, drawn: 1, slot: {f: 0.0}, world: {count: 1}, obj1: {flags: 0x8001}}
+  - {record: {count: 1, key: 4096}, drawn: 0, slot: {f: 1.0}, world: {count: 1}, obj1: {flags: 0x8000}}
+  - {record: {count: 0, key: 4096}, drawn: 1, slot: {f: 0.0}, world: {count: 1}, node0: {key: 4096}, obj0: {flags: 0x8001}}
+  - {record: {count: 1, key: 4096}, drawn: 0, slot: {f: 1.0}, world: {count: 1}, node0: {key: 4096}, obj0: {flags: 0x8000}}
 # The drawn flag is 0 or 1 (the port takes a bool). The count and float ranges are generated; the explicit rows
 # above cover the edges (NaN, infinities, the count at 0, 1 and 255, and the notify transitions).
 generate: {seed: 17, count: 200, edges: false}
