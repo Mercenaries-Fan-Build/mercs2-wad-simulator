@@ -3750,8 +3750,7 @@ impl Mercs2Game {
                     let guids = self.guids.clone();
                     let onfoot = &mut self.onfoot;
                     // `FUN_006AA740` (`0x6AA750`): `player+0x463` masks the record for the mapper's call only.
-                    let in_pmc = self.script_host.borrow().player().roster.local().is_some_and(|p| p.in_pmc);
-                    let mapped = mercs2_engine::onfoot::in_pmc_record(&record, in_pmc);
+                    let mapped = mercs2_engine::onfoot::mapper_record(&record, self.script_host.borrow().player().roster.local());
                     let frame = {
                         let w = ctx.world.borrow();
                         let mut reported = std::mem::take(&mut self.mapper_reported);
