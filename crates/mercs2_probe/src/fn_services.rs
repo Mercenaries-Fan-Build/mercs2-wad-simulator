@@ -15,6 +15,7 @@
 //!   tls_slots: {3: 0x0D102000}       #   TlsGetValue(3); the TEB's TlsSlots at +0xE10
 //!   tls_array: {0: block}            #   fs:[0x2C] points at this array of module TLS blocks; `block` is 0x0D102000
 //!   teb: {0x24: 0x1234}              #   any dword of the thread block page
+//!   fls: {6: block}                  #   FlsGetValue(6); `fls_get_value` as a TLS slot value is the model's address
 //! allocator:                         # the exe's allocator entry points replaced by a bump allocator
 //!   kind: bump
 //!   entries:
@@ -38,12 +39,23 @@
 //!   returns `win32.thread_id` (default 1); `GetTickCount` returns `win32.tick` (default 0).
 //! * `TlsGetValue` / `TlsSetValue` read and write the 64 slots of the thread block (`TEB+0xE10`); a slot a
 //!   spec does not fill is 0.
+//! * `GetLastError` / `SetLastError` read and write the thread block's `LastErrorValue` (`TEB+0x34`, 0 at the
+//!   start of a case; `thread: {teb: {0x34: N}}` sets it).
+//! * `FlsGetValue(i)` answers `thread.fls[i]` (0 if unset). It is not an import of the exe: the C runtime finds it by
+//!   name and caches its address in a TLS slot, so a spec that runs the runtime's per-thread data (the `errno` path
+//!   of `_CIsqrt` on a negative input) sets `thread: {tls_slots: {N: fls_get_value}, fls: {I: block}}` with `N` the
+//!   runtime's `__getvalueindex` and `I` its `__flsindex`, both read from the dump.
 //! * The C runtime's `memset`, `memcpy`, `memmove`, `strlen`, `strncpy` are exact models (their results are fixed
 //!   by the C standard). `memcpy` and `strncpy` over overlapping ranges are undefined by the standard, so the
 //!   model refuses them with a fault instead of choosing. A model reads and writes only the case's buffers, the
 //!   stack, the allocator's live blocks and (reads) the image; any other byte is a fault.
 //!
-//! Anything else a function calls through an import ends the row `left` with the import's name, as before.
+//! Anything else a function calls through an import ends the row `left` with the import's name, as before. A stub is
+//! a `ret` at the import's exact address on a page of its own filled with `int3`, and every page of stubs is guarded
+//! by a code hook: execution may enter it only at a registered stub's address. Any other address of the page (an
+//! import with no model that lies on the same page, a byte inside a stub, a slide through the fill) ends the case
+//! before that instruction runs, `left` with the import's name when the address is an import's, else a fault that
+//! names the address. Nothing can run through the page, whatever the page holds.
 //! Nothing here approximates a library function: `floor`, `_CIsqrt`, the sine and power thunks and D3DX have no
 //! model and run only through `libraries:`.
 //!
@@ -96,11 +108,15 @@ use crate::fn_vectors::Num;
 pub const TEB_BASE: u32 = 0x0D10_0000;
 pub const TLS_ARRAY: u32 = 0x0D10_1000;
 pub const TLS_BLOCK: u32 = 0x0D10_2000;
+/// The harness's `FlsGetValue`: the address a library finds by name at run time (the C runtime caches it in a TLS slot).
+pub const FLS_GET_VALUE: u32 = 0x0D10_4000;
 pub const GDT_BASE: u32 = 0x0D11_0000;
 pub const HEAP_BASE: u32 = 0x0C00_0000;
 pub const HEAP_SIZE: u32 = 0x0010_0000;
 const TLS_SLOTS: usize = 64;
 const TEB_TLS_SLOTS: u32 = 0xE10;
+/// `TEB.LastErrorValue`, the word `GetLastError` / `SetLastError` read and write.
+const TEB_LAST_ERROR: u32 = 0x34;
 const MAX_MODEL_BYTES: u32 = 0x0100_0000;
 
 // ---------------------------------------------------------------------------------------------------------
@@ -131,6 +147,9 @@ pub struct ThreadSpec {
     pub tls_array: BTreeMap<u32, Num>,
     #[serde(default)]
     pub teb: BTreeMap<u32, Num>,
+    /// `FlsGetValue(index)` answers; a value `block` is the thread block's third page ([`TLS_BLOCK`]).
+    #[serde(default)]
+    pub fls: BTreeMap<u32, Num>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -190,6 +209,9 @@ pub enum Model {
     TlsGet,
     TlsSet,
     ThreadId,
+    LastErrorGet,
+    LastErrorSet,
+    FlsGet,
     Tick,
     Memset,
     Memcpy,
@@ -212,6 +234,9 @@ pub fn model_table() -> Vec<(&'static str, Model, u32)> {
         ("TlsGetValue", Model::TlsGet, 4),
         ("TlsSetValue", Model::TlsSet, 8),
         ("GetCurrentThreadId", Model::ThreadId, 0),
+        ("GetLastError", Model::LastErrorGet, 0),
+        ("SetLastError", Model::LastErrorSet, 4),
+        ("FlsGetValue", Model::FlsGet, 4),
         ("GetTickCount", Model::Tick, 0),
         ("memset", Model::Memset, 0),
         ("memcpy", Model::Memcpy, 0),
@@ -268,6 +293,7 @@ pub struct Active {
     pub has_thread: bool,
     pub tls_slots: [u32; TLS_SLOTS],
     pub tls_array: [u32; TLS_SLOTS],
+    pub fls: [u32; TLS_SLOTS],
     pub teb_words: BTreeMap<u32, u32>,
     pub bump: bool,
     // per case
@@ -296,6 +322,7 @@ impl Active {
             has_thread: false,
             tls_slots: [0; TLS_SLOTS],
             tls_array: [0; TLS_SLOTS],
+            fls: [0; TLS_SLOTS],
             teb_words: BTreeMap::new(),
             bump: false,
             blocks: Vec::new(),
@@ -448,6 +475,32 @@ pub fn run_model<'a, S: SvcHost>(uc: &mut Unicorn<'a, S>, va: u32) {
             let (p, v) = (arg(uc, 0), uc.get_data().svc_ref().as_ref().map_or(0, |a| a.qpf));
             if model_write(uc, &name, p, &v.to_le_bytes()) {
                 set_eax(uc, 1);
+            }
+        }
+        Model::LastErrorGet => {
+            let v = read_u32(uc, TEB_BASE + TEB_LAST_ERROR).unwrap_or(0);
+            if let Some(a) = uc.get_data_mut().svc().as_mut() {
+                a.note("GetLastError".to_string());
+            }
+            set_eax(uc, v);
+        }
+        Model::FlsGet => {
+            let i = arg(uc, 0);
+            let v = uc.get_data().svc_ref().as_ref().and_then(|a| a.fls.get(i as usize).copied());
+            let Some(v) = v else {
+                fault(uc, format!("FlsGetValue({i}): the thread block has {TLS_SLOTS} slots"));
+                return;
+            };
+            if let Some(a) = uc.get_data_mut().svc().as_mut() {
+                a.note(format!("FlsGetValue({i})"));
+            }
+            set_eax(uc, v);
+        }
+        Model::LastErrorSet => {
+            let v = arg(uc, 0);
+            let _ = uc.mem_write((TEB_BASE + TEB_LAST_ERROR) as u64, &v.to_le_bytes());
+            if let Some(a) = uc.get_data_mut().svc().as_mut() {
+                a.note(format!("SetLastError(0x{v:x})"));
             }
         }
         Model::ThreadId => {
@@ -860,6 +913,7 @@ fn place_of(s: &str) -> Result<Where, String> {
 fn word_or_block(n: &Num) -> Result<u32, String> {
     match n {
         Num::Str(s) if s == "block" => Ok(TLS_BLOCK),
+        Num::Str(s) if s == "fls_get_value" => Ok(FLS_GET_VALUE),
         other => num(other),
     }
 }
@@ -914,6 +968,9 @@ pub fn build(keys: &ServiceKeys, facts: &ImageFacts, ctx: &Ctx) -> Result<Option
             }
             a.teb_words.insert(*o, word_or_block(v)?);
         }
+        for (i, v) in &t.fls {
+            *a.fls.get_mut(*i as usize).ok_or_else(|| format!("thread.fls: index {i} of {TLS_SLOTS}"))? = word_or_block(v)?;
+        }
     }
     // libraries (from the dump) and the exe's import table of that run
     let dump_path = keys.dump.as_ref().map(|d| ctx.spec_dir.join(d)).or_else(|| ctx.dump.map(|p| p.to_path_buf()));
@@ -964,6 +1021,12 @@ pub fn build(keys: &ServiceKeys, facts: &ImageFacts, ctx: &Ctx) -> Result<Option
     }
     for l in &svc.libs {
         models.push(format!("{}=library", l.name));
+    }
+    if wanted.contains("FlsGetValue") {
+        // not an import of the exe: the C runtime finds it by name and keeps its address in a TLS slot (`thread: {tls_slots: {N: fls_get_value}}`)
+        stubs.insert(FLS_GET_VALUE, (vec![0xC2, 0x04, 0x00], StubKind::Model));
+        svc.active.models.insert(FLS_GET_VALUE, ("FlsGetValue".to_string(), Model::FlsGet));
+        models.push("FlsGetValue=model".to_string());
     }
     // the allocator
     if let Some(al) = &keys.allocator {
