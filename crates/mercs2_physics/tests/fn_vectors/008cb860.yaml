@@ -1,0 +1,72 @@
+name: hkpConvexTranslateShape::convertVertexIds, 0x8CB860 (ConvexTranslateShape::convert_vertex_ids, shape.rs)
+function: 0x008cb860
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+# Entry: ECX = this (the translate shape), [esp+4] = ids (a pointer; the child reads it), [esp+8] = n (an int), [esp+0xC] = out
+#   (a pointer, 16 bytes per vertex).
+# Body: ESI = this, EDI = n, EBX = out, EDX = ids. ECX = this+0x18 (the child), EAX = [child] (its vtable) + 0x34 (slot 13, the
+#   convert): `push out, push n, push ids; call` (the child's convert, stdcall `ret 0xC`). Child vtables, read from the image
+#   (ghidra_read_bytes 0xB56F78 = 0x008A8300 for 0xB56F44 (hkpBoxShape), 0xB56FD0 = 0x008A91B0 for 0xB56F9C (hkpSphereShape)):
+#   the box convert 0x8A8300 reads the ids (even, 0..14); the sphere convert 0x8A91B0 never reads them and writes zeros.
+# After the child: for each of the n vertices, xyz = f32(t + v) (FLD [esi+0x20] / FADD [out+..] / FSTP per lane, the
+#   translation t = this+0x20..0x28; w untouched). The loop is 4 vertices per pass (`cmp edi, 4; jl` to the tail, the pass
+#   count (n-4)/4 + 1 from `lea ecx, [edi-4]; shr ecx, 2; add ecx, 1`), then a tail of n - 4·passes vertices (0x8CB914..0x8CB944).
+#   Every one of the n vertices is written once; n <= 0 writes nothing here (the child also writes nothing for n < 0).
+# Reads: this+0x18 (child), this+0x20..0x28 (translation), ids (only through the box child), the child object.
+# Writes: out (n vertices' xyz; the child writes the vertices first, the zero children write w = 0, the box child writes the id word).
+# Branches: n < 0 (no vertices), n < 4 (tail only), n >= 4 (unrolled passes, then a tail when n is not a multiple of 4).
+#   Explicit rows reach each: n = -1 and n = 0 (none), n = 1 (tail only), n = 4 (one pass, no tail), n = 5 (a pass and a tail of
+#   one), n = 8 (two passes), n = 9 (two passes and a tail of one). The child is the box (ids read) or the sphere (ids not read).
+args:
+  - {name: self, kind: inout, size: 0x30, reg: ecx, fields: [
+      {name: child, offset: 0x18, kind: ptr, to: child},
+      {name: tx, offset: 0x20, kind: f32, min: -1000, max: 1000, default: 0.0},
+      {name: ty, offset: 0x24, kind: f32, min: -1000, max: 1000, default: 0.0},
+      {name: tz, offset: 0x28, kind: f32, min: -1000, max: 1000, default: 0.0}]}
+  - {name: ids, kind: in, size: 32, fields: [
+      {name: id0, offset: 0x00, kind: u16, min: 0, max: 14, default: 0},
+      {name: id1, offset: 0x02, kind: u16, min: 0, max: 14, default: 0},
+      {name: id2, offset: 0x04, kind: u16, min: 0, max: 14, default: 0},
+      {name: id3, offset: 0x06, kind: u16, min: 0, max: 14, default: 0},
+      {name: id4, offset: 0x08, kind: u16, min: 0, max: 14, default: 0},
+      {name: id5, offset: 0x0A, kind: u16, min: 0, max: 14, default: 0},
+      {name: id6, offset: 0x0C, kind: u16, min: 0, max: 14, default: 0},
+      {name: id7, offset: 0x0E, kind: u16, min: 0, max: 14, default: 0},
+      {name: id8, offset: 0x10, kind: u16, min: 0, max: 14, default: 0},
+      {name: id9, offset: 0x12, kind: u16, min: 0, max: 14, default: 0},
+      {name: id10, offset: 0x14, kind: u16, min: 0, max: 14, default: 0},
+      {name: id11, offset: 0x16, kind: u16, min: 0, max: 14, default: 0},
+      {name: id12, offset: 0x18, kind: u16, min: 0, max: 14, default: 0},
+      {name: id13, offset: 0x1A, kind: u16, min: 0, max: 14, default: 0},
+      {name: id14, offset: 0x1C, kind: u16, min: 0, max: 14, default: 0},
+      {name: id15, offset: 0x1E, kind: u16, min: 0, max: 14, default: 0}]}
+  - {name: n, kind: int, min: -1, max: 9, default: 1}
+  - {name: out, kind: out, size: 144, fill: 0xCD}
+  - {name: child, kind: heap, size: 0x40, fields: [
+      {name: vtbl, offset: 0, kind: int, min: 11890588, max: 11890588},
+      {name: radius, offset: 0x10, kind: f32, min: 0, max: 10, default: 1.0},
+      {name: hx, offset: 0x20, kind: f32, min: 0, max: 10, default: 1.0},
+      {name: hy, offset: 0x24, kind: f32, min: 0, max: 10, default: 1.0},
+      {name: hz, offset: 0x28, kind: f32, min: 0, max: 10, default: 1.0},
+      {name: hw, offset: 0x2C, kind: f32, min: 0, max: 10, default: 1.0}]}
+capture: ["out:out"]
+# Edges are off: the vtable word is pinned to the sphere table in the generated rows (min = max = 0xB56F9C), and the count is
+#   not given the integer edges (INT_MIN and INT_MAX write 2^31 vertices and fault on the 144-byte out).
+# Explicit rows, in order: 1 box child, n = 1, ids (0), t = (1, 2, 3); 2 box child, n = 4, ids (0, 2, 4, 6); 3 box child,
+#   n = 5, ids (8, 10, 12, 14, 0); 4 box child, n = 8, ids (0, 2, ..., 14); 5 box child, n = 9, ids (0, 2, ..., 14, 0);
+#   6 box child, n = 0; 7 box child, n = -1; 8 sphere child, n = 4, t = (inf, -inf, nan); 9 sphere child, n = 9, t = (-0, 1, -0);
+#   10 sphere child, n = -2 (nothing written).
+# Generated rows: seed 7, 200 rows, edges off, sphere child (the ids are not read by the sphere, so they are generated as they are).
+cases:
+  - {self: {tx: 1.0, ty: 2.0, tz: 3.0}, ids: {id0: 0}, n: 1, child: {vtbl: "0x00b56f44", hx: 1.0, hy: 2.0, hz: 3.0}}
+  - {self: {tx: 1.0, ty: 2.0, tz: 3.0}, ids: {id0: 0, id1: 2, id2: 4, id3: 6}, n: 4, child: {vtbl: "0x00b56f44", hx: 1.0, hy: 2.0, hz: 3.0}}
+  - {self: {tx: 1.0, ty: 2.0, tz: 3.0}, ids: {id0: 8, id1: 10, id2: 12, id3: 14, id4: 0}, n: 5, child: {vtbl: "0x00b56f44", hx: 1.0, hy: 2.0, hz: 3.0}}
+  - {self: {tx: 1.0, ty: 2.0, tz: 3.0}, ids: {id0: 0, id1: 2, id2: 4, id3: 6, id4: 8, id5: 10, id6: 12, id7: 14}, n: 8, child: {vtbl: "0x00b56f44", hx: 1.0, hy: 2.0, hz: 3.0}}
+  - {self: {tx: 1.0, ty: 2.0, tz: 3.0}, ids: {id0: 0, id1: 2, id2: 4, id3: 6, id4: 8, id5: 10, id6: 12, id7: 14, id8: 0}, n: 9, child: {vtbl: "0x00b56f44", hx: 1.0, hy: 2.0, hz: 3.0}}
+  - {self: {tx: 1.0, ty: 2.0, tz: 3.0}, ids: {id0: 0}, n: 0, child: {vtbl: "0x00b56f44", hx: 1.0, hy: 2.0, hz: 3.0}}
+  - {self: {tx: 1.0, ty: 2.0, tz: 3.0}, ids: {id0: 0}, n: -1, child: {vtbl: "0x00b56f44", hx: 1.0, hy: 2.0, hz: 3.0}}
+  - {self: {tx: "inf", ty: "-inf", tz: "nan"}, ids: {id0: 0}, n: 4, child: {vtbl: "0x00b56f9c"}}
+  - {self: {tx: "-0", ty: 1.0, tz: "-0"}, ids: {id0: 0}, n: 9, child: {vtbl: "0x00b56f9c"}}
+  - {self: {tx: 1.0, ty: 2.0, tz: 3.0}, ids: {id0: 0}, n: -2, child: {vtbl: "0x00b56f9c"}}
+generate: {seed: 7, count: 200, edges: false}
