@@ -326,7 +326,8 @@ impl Anim {
         }
     }
 
-    /// The destructor (vtable `+0`).
+    /// The destructor (vtable `+0`): a size animation puts the node's size back (`0x0061ECF0`), an alpha animation its
+    /// colour (`0x0061EE50`); the free the exe's version ends with is the Rust drop.
     fn finish(&self, node: &mut NodeFields) {
         match &self.kind {
             AnimKind::Size(s) => *node.size = s.saved,
@@ -1019,5 +1020,196 @@ mod fn_vectors {
         }
         assert_eq!((v.cases.len(), compared), (600, 600), "rows");
         assert!(snan_rows > 0, "the rows reach a signalling-NaN input");
+    }
+}
+
+/// The exe's own machine code (`mercs2_probe fn-vectors` on `tests/fn_vectors/*.yaml`) for the lane `i2_ui_01`'s items of
+/// this file, row by row: the exe's captured bytes against the port's values, bit for bit.
+#[cfg(test)]
+mod fn_vectors_i2_ui_01 {
+    use super::{Anim, AnimKind, AlphaAnim, NodeFields, SizeAnim, SonarAnim, SonarArgs};
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors parse");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        for case in &v.cases {
+            assert_eq!(case.end, End::Returned, "case {}: the exe did not return", case.index);
+        }
+        v
+    }
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// A signalling NaN: exponent all ones, mantissa not zero, top mantissa bit clear.
+    fn is_signalling(bits: u32) -> bool {
+        (bits & 0x7F80_0000) == 0x7F80_0000 && (bits & 0x007F_FFFF) != 0 && (bits & 0x0040_0000) == 0
+    }
+
+    /// One float word against the port's, bit for bit, under the two NaN allowances main set: on a row with a
+    /// signalling-NaN input the NaN outputs of both sides get the top mantissa bit set first (the harness keeps a
+    /// signalling NaN through an x87 load, a processor quiets it), and an invalid operation gives `0xFFC00000` on an
+    /// x86 processor but `0x7FC00000` on the arm64 machine the tests run on, so that pair compares equal.
+    fn same_f32(snan_row: bool, exe: u32, port: u32) -> bool {
+        let q = |b: u32| if snan_row && f32::from_bits(b).is_nan() { b | 0x0040_0000 } else { b };
+        let (e, p) = (q(exe), q(port));
+        e == p || (e == 0xFFC0_0000 && p == 0x7FC0_0000)
+    }
+
+    /// The recording stub's calls: `u32 count`, then per call `u32 stub index, u32 return address` and one word per
+    /// argument (`argc` words here).
+    fn calls(blob: &[u8], argc: usize) -> Vec<Vec<u32>> {
+        let n = word(blob, 0) as usize;
+        (0..n).map(|i| (0..argc).map(|k| word(blob, 4 + i * (8 + 4 * argc) + 8 + 4 * k)).collect()).collect()
+    }
+
+    /// `0x0061ECF0`: the size animation's destructor puts the node's size back from `+0x30` / `+0x34` (the port's
+    /// `Anim::finish`); the exe's own writes to the vtable word and its free (a stub here, called exactly when bit 0
+    /// of the flags is set) are the Rust drop's.
+    #[test]
+    fn fn_0061ecf0_size_anim_destroy() {
+        let v = load(include_str!("../tests/fn_vectors/0061ecf0.vec"), "0x0061ecf0");
+        for case in &v.cases {
+            let (a, owner, flags) = (&case.inputs[0], &case.inputs[1], word(&case.inputs[2], 0));
+            let (a_out, owner_out) = (&case.outputs[0], &case.outputs[1]);
+            let saved = [word(a, 0x30), word(a, 0x34)];
+            let snan_row = saved.iter().chain(&[word(owner, 0x10), word(owner, 0x14)]).any(|&w| is_signalling(w));
+            for (i, (x, y)) in owner.iter().zip(owner_out).enumerate() {
+                if !(0x10..0x18).contains(&i) {
+                    assert_eq!(x, y, "case {}: owner byte {i:#x} outside the size", case.index);
+                }
+            }
+            for (i, (x, y)) in a.iter().zip(a_out).enumerate() {
+                if !(0..4).contains(&i) {
+                    assert_eq!(x, y, "case {}: animation byte {i:#x} outside the vtable word", case.index);
+                }
+            }
+            assert_eq!(word(a_out, 0), 0x00BB_C8F4, "case {}: the vtable word the exe leaves", case.index);
+            let made = calls(&case.outputs[2], 0);
+            assert_eq!(made.len() as u32, flags & 1, "case {}: the free is called when flags bit 0 is set", case.index);
+            let anim = Anim {
+                duration: 0.0,
+                kind: AnimKind::Size(SizeAnim { min: [0.0; 2], max: [0.0; 2], speed: [0.0; 2], one_way: false, saved: saved.map(f32::from_bits) }),
+            };
+            let mut size = [f32::from_bits(word(owner, 0x10)), f32::from_bits(word(owner, 0x14))];
+            let mut colour = 0u32;
+            anim.finish(&mut NodeFields { size: &mut size, colour: &mut colour });
+            for (k, port) in size.iter().enumerate() {
+                let exe = word(owner_out, 0x10 + 4 * k);
+                assert!(same_f32(snan_row, exe, port.to_bits()), "case {}: size[{k}] exe {exe:#010x} port {:#010x}", case.index, port.to_bits());
+            }
+            assert_eq!(colour, 0, "case {}: the size animation leaves the colour", case.index);
+        }
+        assert!(v.cases.len() >= 60, "rows: {}", v.cases.len());
+    }
+
+    /// `0x0061EE50`: the alpha animation's destructor puts the node's colour back from the four saved bytes
+    /// `+0x24..+0x30` (`Anim::finish`); the exe ORs the dwords unmasked, which the port's shifts do the same.
+    #[test]
+    fn fn_0061ee50_alpha_anim_destroy() {
+        let v = load(include_str!("../tests/fn_vectors/0061ee50.vec"), "0x0061ee50");
+        for case in &v.cases {
+            let (a, owner, flags) = (&case.inputs[0], &case.inputs[1], word(&case.inputs[2], 0));
+            let (a_out, owner_out) = (&case.outputs[0], &case.outputs[1]);
+            for (i, (x, y)) in owner.iter().zip(owner_out).enumerate() {
+                if !(0..4).contains(&i) {
+                    assert_eq!(x, y, "case {}: owner byte {i:#x} outside the colour", case.index);
+                }
+            }
+            for (i, (x, y)) in a.iter().zip(a_out).enumerate() {
+                if !(0..4).contains(&i) {
+                    assert_eq!(x, y, "case {}: animation byte {i:#x} outside the vtable word", case.index);
+                }
+            }
+            assert_eq!(word(a_out, 0), 0x00BB_C8F4, "case {}: the vtable word the exe leaves", case.index);
+            assert_eq!(calls(&case.outputs[2], 0).len() as u32, flags & 1, "case {}: the free is called when flags bit 0 is set", case.index);
+            let anim = Anim {
+                duration: 0.0,
+                kind: AnimKind::Alpha(AlphaAnim {
+                    min: 0.0,
+                    max: 0.0,
+                    speed: 0.0,
+                    one_way: false,
+                    saved: [word(a, 0x24), word(a, 0x28), word(a, 0x2C), word(a, 0x30)],
+                    alpha: 0.0,
+                }),
+            };
+            let mut size = [0.0f32; 2];
+            let mut colour = word(owner, 0);
+            anim.finish(&mut NodeFields { size: &mut size, colour: &mut colour });
+            assert_eq!(word(owner_out, 0), colour, "case {}: colour exe {:#010x} port {colour:#010x}", case.index, word(owner_out, 0));
+            assert_eq!(size, [0.0; 2], "case {}: the alpha animation leaves the size", case.index);
+        }
+        assert!(v.cases.len() >= 60, "rows: {}", v.cases.len());
+    }
+
+    /// `0x0061EF70`: the sonar animation's constructor body (`SonarAnim::new`), every word it writes. The exe's
+    /// request of the texture from the GUI's texture manager (`0x00618760`, a stub here) is not the port's: the exe
+    /// makes it exactly when `[[0x01175FB0]+0x60]` is nonzero, with the texture hash as the second argument.
+    #[test]
+    fn fn_0061ef70_sonar_new() {
+        let v = load(include_str!("../tests/fn_vectors/0061ef70.vec"), "0x0061ef70");
+        let (mut laid_out, mut asked) = (0, 0);
+        for case in &v.cases {
+            let (a, tex, visible) = (&case.inputs[0], case.input_u32(1), case.input_u32(2) as i32);
+            let args = SonarArgs {
+                texture: tex,
+                total: word(&case.inputs[4], 0) as i32,
+                visible,
+                min: f32::from_bits(word(&case.inputs[3], 0)),
+                max: f32::from_bits(word(&case.inputs[5], 0)),
+                delay: f32::from_bits(word(&case.inputs[6], 0)),
+                alpha_at_min: f32::from_bits(word(&case.inputs[7], 0)),
+                alpha_at_max: f32::from_bits(word(&case.inputs[8], 0)),
+                grow: f32::from_bits(word(&case.inputs[9], 0)),
+                colour: word(&case.inputs[10], 0),
+            };
+            assert!(a.iter().all(|&b| b == 0), "case {}: the binding hands the constructor a zeroed object", case.index);
+            let out = &case.outputs[0];
+            let s = SonarAnim::new(args);
+            let written = |i: usize| (0x14..0x38).contains(&i) || (0x40..0x50).contains(&i) || (0x54..0x58).contains(&i) || (0x5C..0x7C).contains(&i);
+            for (i, b) in out.iter().enumerate() {
+                if !written(i) {
+                    assert_eq!(*b, 0, "case {}: byte {i:#x} outside the written ranges", case.index);
+                }
+            }
+            let mut want: Vec<(usize, u32, bool)> = vec![
+                (0x14, s.texture, false),
+                (0x18, s.total as u32, false),
+                (0x1C, s.visible as u32, false),
+                (0x20, s.min.to_bits(), true),
+                (0x24, s.max.to_bits(), true),
+                (0x28, s.delay.to_bits(), true),
+                (0x2C, s.alpha_at_min.to_bits(), true),
+                (0x30, s.alpha_at_max.to_bits(), true),
+                (0x34, s.grow.to_bits(), true),
+                (0x54, s.spawned as u32, false),
+                (0x50, s.timer.to_bits(), true),
+                (0x58, s.count as u32, false),
+            ];
+            want.extend(s.rgba.iter().enumerate().map(|(k, f)| (0x40 + 4 * k, f.to_bits(), true)));
+            want.extend(s.blips.iter().enumerate().map(|(k, f)| (0x5C + 4 * k, f.to_bits(), true)));
+            for (off, port, float) in want {
+                let exe = word(out, off);
+                let ok = if float { same_f32(false, exe, port) } else { exe == port };
+                assert!(ok, "case {} word {off:#x}: exe {exe:#010x} port {port:#010x} (visible {visible}, grow {:#010x})", case.index, word(&case.inputs[9], 0));
+            }
+            let made = calls(&case.outputs[1], 2);
+            // The dump argument's input is its one overridden field, `[[0x01175FB0]+0x60]`.
+            let manager_has_textures = word(&case.inputs[11], 0) != 0;
+            assert_eq!(made.len(), usize::from(manager_has_textures), "case {}: the texture request", case.index);
+            asked += made.len();
+            if let Some(call) = made.first() {
+                assert_eq!(call[1], tex, "case {}: the request names the texture", case.index);
+            }
+            laid_out += usize::from(s.spawned > 0);
+        }
+        assert!(laid_out > 0 && asked > 0, "the rows reach the blip layout ({laid_out}) and the texture request ({asked})");
     }
 }
