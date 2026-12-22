@@ -1,0 +1,18 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x004afc60
+# name: fn_004afc60
+# spec_sha256: a1db22cb78cade9614e2c951607f6c6a5186db9decb5a5ed04739e4abfcf12e9
+# convention: stdcall
+# pops: 8
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: slot:inout8,ignored:int
+# captures: out:slot,calls
+# cases: 2
+# stub: 0 dtor at=0x0d200000 args=this:word,flag:word
+# stub_args: 0 dtor unchecked no function of the image stands at 0x0d200000 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+0	returned	-	0000000000000000,00000000	0000000000000000,00000000
+1	returned	-	ffffffff00000000,00000000	ffffffff00000000,00000000
