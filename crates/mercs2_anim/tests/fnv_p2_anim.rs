@@ -69,13 +69,54 @@ mod support {
     }
 }
 
-use mercs2_anim::graph::BonePose;
+use mercs2_anim::graph::{BoneTable, BonePose, Track};
 use mercs2_anim::pose::{quat_axis_angle, HkaPose};
 use mercs2_formats::fn_vectors::End;
 use support::{all_returned, floats, load, same_f32, snan_row, word};
 
 const FN_8781C0: &str = include_str!("fn_vectors/008781c0.vec");
 const FN_88D400: &str = include_str!("fn_vectors/0088d400.vec");
+const FN_738290: &str = include_str!("fn_vectors/00738290.vec");
+
+/// `0x738290` (the track's bone-mask fill: the first `bones` words of the mask take the float argument, the count word
+/// and the mask pointer are kept on this path) against the port's `Track::set_bone_mask`, which is the caller `0x7381D0`
+/// with fill 0.0. Tested-part: the four rows whose fill is `+0.0` are compared (the mask's sixteen words, bit for bit,
+/// and the track's count word and pointer, which the exe leaves alone); the two rows with fill `1.0` and `-0.5` are not:
+/// the port has no item that fills with another value (the exe's caller `0x738320` pushes 1.0, pass-1). The allocation
+/// path (bones above the count word) is not in the vectors: the harness cannot capture a block its allocator returns.
+#[test]
+fn fn_00738290_fill_mask() {
+    let v = load(FN_738290, "0x00738290");
+    assert_eq!(v.cases.len(), 6, "the spec's six cases");
+    all_returned(&v.cases);
+    let (mut compared, mut not_compared) = (0, 0);
+    for c in &v.cases {
+        // Inputs: edi (32 bytes: mask pointer at +0x18, count word at +0x1C), s0 (16), fill (4), skel (32: bone count at
+        // +0x10), maskbuf (64). Outputs: edi, maskbuf.
+        let count_word = u16::from_le_bytes([c.inputs[0][28], c.inputs[0][29]]) as usize;
+        let bones = word(&c.inputs[3], 16) as usize;
+        assert!(bones <= count_word, "case {}: a bone count above the count word takes the allocation path", c.index);
+        let fill = word(&c.inputs[2], 0);
+        // The exe leaves the count word and the mask pointer on this path.
+        assert_eq!(&c.outputs[0][24..30], &c.inputs[0][24..30], "case {}: the count word and mask pointer kept", c.index);
+        if fill != 0 {
+            not_compared += 1;
+            continue;
+        }
+        let mut track = Track::free();
+        track.mask = Some(floats(&c.inputs[4]).iter().map(|&b| f32::from_bits(b)).collect());
+        let table = BoneTable::new(Vec::new(), Vec::new(), BoneTable::SKELETON_MISSING).expect("an empty table");
+        track.set_bone_mask(bones, &[], &table).expect("the mask is in place");
+        let mask = track.mask.expect("the mask stays");
+        let exe = floats(&c.outputs[1]);
+        assert_eq!(mask.len(), 16, "case {}: the mask keeps its sixteen words", c.index);
+        for (i, f) in mask.iter().enumerate() {
+            same_f32(&format!("case {} mask word {i}", c.index), exe[i], f.to_bits(), false);
+        }
+        compared += 1;
+    }
+    assert_eq!((compared, not_compared), (4, 2), "the +0.0 fills compared, the other fills not");
+}
 
 /// `0x88D400` (the quaternion of an angle about an axis, `(axis.xyz * sin(h), cos(h))`, `h = angle / 2`) against the
 /// port's `quat_axis_angle`. Tested-part:
