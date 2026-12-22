@@ -1,0 +1,18 @@
+# 0x8C2B00: hkpCylinderShape slot 15 (vtable 0xB57FE4 + 0x3C), thiscall, `ret 4` (the out pointer pops).
+# Reads: ecx = this: A = +0x20..+0x2C, B = +0x30..+0x3C (four floats each); [esp+4] = out (16 bytes);
+#   f64 [0xBEA940] = 0.5 (read by the exe; the image holds it, poked here with the same bytes).
+# Per lane k: out[k] = float(A[k] + B[k]) (FLD, FADD, FSTP dword); then each out lane is reloaded and multiplied by 0.5
+#   (FMUL ST1,ST0 for x, FMUL ST0,ST1 for y and z, FMUL m32 for w) and stored again. EAX = out (unchanged).
+# No branch: every case runs all of it; the edge rows (NaNs of both significands, infinities, -0) reach the NaN rules.
+function: 0x008c2b00
+name: fn_008c2b00
+convention: thiscall
+fpu_cw: 0x027F
+poke: [{address: 0x00bea940, bytes: "000000000000e03f"}]
+args:
+  - {name: ecx, kind: this, size: 0x40, fields: [{name: f20, offset: 32, kind: f32, default: 0.0}, {name: f24, offset: 36, kind: f32, default: 0.0}, {name: f28, offset: 40, kind: f32, default: 0.0}, {name: f2c, offset: 44, kind: f32, default: 0.0}, {name: f30, offset: 48, kind: f32, default: 0.0}, {name: f34, offset: 52, kind: f32, default: 0.0}, {name: f38, offset: 56, kind: f32, default: 0.0}, {name: f3c, offset: 60, kind: f32, default: 0.0}]}
+  - {name: s0, kind: out, size: 0x10}
+capture: [eax, "out:s0"]
+cases:
+  - {}
+generate: {seed: 1, count: 200, edges: true}
