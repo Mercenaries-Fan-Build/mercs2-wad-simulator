@@ -1,0 +1,42 @@
+name: the epa's three SSE dot products, 0x41BC80 (epa.rs Ctx::expand's distance test, the dot_rows helper)
+function: 0x0041bc80
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# fpu_cw: not used. The function is SSE scalar code (MOVSS, MULSS, ADDSS, XORPS); the x87 control word has no effect on it.
+#   MXCSR is the harness default 0x1F80 (round to nearest, every exception masked, flush-to-zero off).
+# Reads: ecx = the output (four f32, out[0..3]); stack [esp+4] = arg1, the matrix M (three rows of four f32, row k at
+#   +0x10·k; the columns read are x (+0), y (+4), z (+8) of each row, the fourth lane is not read); stack [esp+8] =
+#   arg2, the vector v (x +0, y +4, z +8).
+# Writes: out[k] = f32((M_k.z·v.z + M_k.y·v.y) + M_k.x·v.x) for k = 0, 1, 2, each product and sum one SSE f32 operation,
+#   in that order: the first sum is z-term + y-term, then the x-term is added. The row sums are written in the order
+#   listed. out[3] = +0.0 (XORPS, MOVSS to +0xC).
+# Returns: ret 8. Nothing else is written or read.
+# Branches: none. Every case takes the one path; the edge values cover zero, the signs, denormals, infinities and NaNs.
+#   The NaN rules: a case whose float inputs hold a signalling NaN follows the brief's rule "Signalling NaNs" (the top
+#   mantissa bit is set on both sides' NaN outputs); the invalid operation's NaN pair is the brief's "The NaN an invalid
+#   operation gives".
+args:
+  - {name: out, kind: this, size: 16, fill: 0x5A}
+  - name: m
+    kind: in
+    size: 0x30
+    fields:
+      - {name: m00, offset: 0x00, kind: f32, min: -1000, max: 1000}
+      - {name: m01, offset: 0x04, kind: f32, min: -1000, max: 1000}
+      - {name: m02, offset: 0x08, kind: f32, min: -1000, max: 1000}
+      - {name: m10, offset: 0x10, kind: f32, min: -1000, max: 1000}
+      - {name: m11, offset: 0x14, kind: f32, min: -1000, max: 1000}
+      - {name: m12, offset: 0x18, kind: f32, min: -1000, max: 1000}
+      - {name: m20, offset: 0x20, kind: f32, min: -1000, max: 1000}
+      - {name: m21, offset: 0x24, kind: f32, min: -1000, max: 1000}
+      - {name: m22, offset: 0x28, kind: f32, min: -1000, max: 1000}
+  - name: v
+    kind: in
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -1000, max: 1000}
+      - {name: y, offset: 4, kind: f32, min: -1000, max: 1000}
+      - {name: z, offset: 8, kind: f32, min: -1000, max: 1000}
+capture: [this]
+generate: {seed: 13, count: 300, edges: true}
