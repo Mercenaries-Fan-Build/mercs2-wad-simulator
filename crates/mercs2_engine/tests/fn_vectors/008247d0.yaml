@@ -1,0 +1,37 @@
+# 0x8247D0: the pose record's matrix (the port's pose_record_matrix, game_world.rs:1169 in the function FUN_0068FBC0's
+# part). Pass-2 spec, signed by the porter. Disassembly (ghidra_disassemble pc-v10, 21 instructions):
+#   83 EC 14          SUB ESP,0x14             local 16 bytes at ESP+4 for the normalised quaternion
+#   8D 47 10          LEA EAX,[EDI+0x10]       EAX = the record's quaternion (x,y,z,w)
+#   50                PUSH EAX                 q
+#   8D 4C 24 04       LEA ECX,[ESP+4]          ECX = the normalised quaternion's buffer
+#   51                PUSH ECX                 out
+#   E8 .. 0x0096BC7C CALL                      stdcall D3DXQuaternionNormalize(out, q): eax = out on return
+#   50                PUSH EAX                 the normalised quaternion
+#   56                PUSH ESI                 the matrix out
+#   E8 .. 0x0096BC82 CALL                      stdcall D3DXMatrixRotationQuaternion(matrix, quaternion)
+#   D9 07             FLD [EDI]                pos x
+#   F3 0F 10 05 64 B6 B9 00  MOVSS XMM0,[0x00B9B664]   the constant 1.0 (image data, not set by the game)
+#   D9 5E 30          FSTP [ESI+0x30]          row 3 x = pos x
+#   D9 47 04          FLD [EDI+4]
+#   8B C6             MOV EAX,ESI
+#   D9 5E 34          FSTP [ESI+0x34]          row 3 y = pos y
+#   D9 47 08          FLD [EDI+8]
+#   F3 0F 11 46 3C   MOVSS [ESI+0x3C],XMM0    [15] = 1.0
+#   D9 5E 38          FSTP [ESI+0x38]          row 3 z = pos z
+#   83 C4 14          ADD ESP,0x14
+#   C3                RET                      cdecl, pops 0 (the args are registers only)
+# Reads: edi (the record: pos at +0..+0xC, quaternion at +0x10..+0x1C), esi (the matrix out), the constant 1.0 at
+# 0x00B9B664 (read from the image), and the two D3DX calls. Writes: the matrix at esi (all 16 floats through the
+# D3DX rotation, then row 3 and [15]), eax = esi on return (the port's array return is the matrix alone).
+# Branches: none, so the cases reach every instruction; the D3DX bodies are the imports the libraries key runs.
+function: 0x008247d0
+name: fn_008247d0
+convention: cdecl
+fpu_cw: 0x027F
+libraries: [d3dx9_36.dll]
+imports: auto
+args:
+  - {name: m, kind: out, size: 0x40, reg: esi, fill: 0xCD}
+  - {name: rec, kind: in, size: 0x20, reg: edi, fields: [{name: x, offset: 0, kind: f32, min: -4000, max: 4000}, {name: y, offset: 4, kind: f32, min: -4000, max: 4000}, {name: z, offset: 8, kind: f32, min: -4000, max: 4000}, {name: qx, offset: 0x10, kind: f32, min: -2, max: 2}, {name: qy, offset: 0x14, kind: f32, min: -2, max: 2}, {name: qz, offset: 0x18, kind: f32, min: -2, max: 2}, {name: qw, offset: 0x1C, kind: f32, min: -2, max: 2}]}
+capture: [eax, "out:m"]
+generate: {seed: 1, count: 60, edges: true}
