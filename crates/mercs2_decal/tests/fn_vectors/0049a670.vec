@@ -3,8 +3,8 @@
 # image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
 # image_layout: pe
 # function: 0x0049a670
-# name: same-side test: the dot of cross(p1-p0, q-p0) and cross(p1-p0, p2-p0) is >= 0 (FUN_0049A670)
-# spec_sha256: 4d30b8f3b075f907e44dcef60baee564e9874b3761413a73cdcc338d4b7581e1
+# name: same-side test: the dot of cross(p2-p0, q-p0) and cross(p2-p0, p1-p0) is >= 0, i.e. q and p1 on one side of the line p0 p2 (FUN_0049A670)
+# spec_sha256: 033614db104116273ef6502a280086faa39b9cba074d2d1d6ac18133f733c9fd
 # convention: cdecl
 # pops: 0
 # fpu_cw: 0x027f
