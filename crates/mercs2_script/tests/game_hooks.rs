@@ -1549,3 +1549,20 @@ fn game_hook_catalog() {
         HOOKS.len()
     );
 }
+
+/// `Player.SetScopeEnabled` (`0x006A21E0`): enable adds 1 to the count at `+0x19C` (`0x006A21F2`); disable
+/// subtracts 1 and clamps at 0 (`0x006A220D`..`0x006A2217`, `SETLE` / `SUB 1` / `AND`). READ from the instructions,
+/// not run against the exe; the `[+0x1B8]->[+0x10] = 1` write (`0x006A21EE`) has no counterpart and logs `[unported]`.
+#[test]
+fn scope_enable_count_clamps_at_zero() {
+    let (sh, h) = setup();
+    let count = |h: &Rc<RefCell<HarnessHost>>| h.borrow().player.borrow().roster.local().map(|p| p.scope_refcount).unwrap();
+    sh.exec("Player.SetScopeEnabled(Player.GetLocalPlayer(), false)", "@scope").unwrap();
+    assert_eq!(count(&h), 0, "an unbalanced disable stays at 0");
+    sh.exec("Player.SetScopeEnabled(Player.GetLocalPlayer(), true)", "@scope").unwrap();
+    assert_eq!(count(&h), 1, "the next enable turns the scope on");
+    sh.exec("Player.SetScopeEnabled(Player.GetLocalPlayer(), true); Player.SetScopeEnabled(Player.GetLocalPlayer(), false)", "@scope").unwrap();
+    assert_eq!(count(&h), 1);
+    sh.exec("Player.SetScopeEnabled(Player.GetLocalPlayer(), false); Player.SetScopeEnabled(Player.GetLocalPlayer(), false)", "@scope").unwrap();
+    assert_eq!(count(&h), 0);
+}
