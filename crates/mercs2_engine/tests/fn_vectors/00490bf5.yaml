@@ -46,4 +46,14 @@ cases:
   - {table: {count: 12}, pool: {k0: 1.0, k1: 10.0, k2: 2.0, k3: 20.0, k4: 3.0, k5: 30.0, k6: 4.0, k7: 40.0, k8: 5.0, k9: 50.0, k10: 6.0, k11: 60.0}, age: .nan, eax: {variance: 2.0}, edx: 10}
   - {table: {count: 12}, pool: {k0: 1.0, k1: 10.0, k2: 2.0, k3: 20.0, k4: 3.0, k5: 30.0, k6: 4.0, k7: 40.0, k8: 5.0, k9: 50.0, k10: 6.0, k11: 60.0}, age: 0.03, eax: {variance: .inf}, edx: 128}
   - {table: {count: 12}, pool: {k0: 1.0, k1: .inf, k2: 2.0, k3: 20.0}, age: 0.0, eax: {variance: 2.0}, edx: 10}
+  - {table: {count: 6}, pool: {k0: 0.37, k1: 1.13, k2: 2.71, k3: 5.9, k4: 4.1, k5: 0.77}, age: 0.01073, eax: {variance: 3.7}, edx: 37}
+  - {table: {count: 6}, pool: {k0: 0.37, k1: 1.13, k2: 2.71, k3: 5.9, k4: 4.1, k5: 0.77}, age: 0.01221, eax: {variance: 3.7}, edx: 91}
+  - {table: {count: 6}, pool: {k0: 0.37, k1: 1.13, k2: 2.71, k3: 5.9, k4: 4.1, k5: 0.77}, age: 0.01443, eax: {variance: 3.7}, edx: 173}
+  - {table: {count: 6}, pool: {k0: 0.37, k1: 1.13, k2: 2.71, k3: 5.9, k4: 4.1, k5: 0.77}, age: 0.01628, eax: {variance: 0.31}, edx: 211}
+  - {table: {count: 6}, pool: {k0: 0.37, k1: 1.13, k2: 2.71, k3: 5.9, k4: 4.1, k5: 0.77}, age: 0.0185, eax: {variance: 0.31}, edx: 5}
+  - {table: {count: 6}, pool: {k0: 0.37, k1: 1.13, k2: 2.71, k3: 5.9, k4: 4.1, k5: 0.77}, age: 0.02072, eax: {variance: 0.31}, edx: 254}
+  - {eax: {flags: 0, value: 1.7, variance: 3.7}, edx: 37}
+  - {eax: {flags: 0, value: 1.7, variance: 3.7}, edx: 91}
+  - {eax: {flags: 0, value: 1.7, variance: 3.7}, edx: 173}
+  - {eax: {flags: 0, value: 1.7, variance: 0.31}, edx: 211}
 generate: {seed: 5, count: 150, edges: true}
