@@ -112,7 +112,7 @@ const AI_LOD_FLOOR: f32 = 0.25;
 
 /// The language names `FUN_00826A10` matches `DefaultLanguage` against (the pointer table at
 /// `0xCF281C`).
-const LANGUAGES: [&str; 9] = ["english", "spanish", "italian", "french", "german", "japanese", "english_uk", "allcaps", "russian"];
+pub(crate) const LANGUAGES: [&str; 9] = ["english", "spanish", "italian", "french", "german", "japanese", "english_uk", "allcaps", "russian"];
 
 /// The exe's startup config record: everything `FUN_004C2C20` stores, over every source read.
 #[derive(Clone, Debug, Default)]
