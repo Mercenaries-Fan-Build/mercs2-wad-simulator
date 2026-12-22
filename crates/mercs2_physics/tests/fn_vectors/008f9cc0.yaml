@@ -1,0 +1,38 @@
+name: "hkpPhantom broadcast 0x8F9CC0 (FUN_008f9cc0): from the last +0x8C entry to the first, call slot +4 of each non-null listener with the phantom, then tail-jump to 0x8F9BC0 with eax = phantom+0x8C"
+function: 0x008f9cc0
+convention: thiscall
+pops: 0
+# As 008f9c80.yaml with slot +4 (callers 0x8D7760, 0x8DB280: the world's addPhantom). fpu_cw 0x027F: an integer loop and indirect calls.
+# Reads (PROVEN, disassembly 0x8F9CC0..0x8F9CF8): ecx = the phantom (kept in esi); edi = [esi+0x90] - 1, then while edi >= 0:
+# eax = [esi+0x8C] + edi*4; if [eax] != 0: ecx = [eax]; call [[ecx] + 4] with the phantom pushed; edi -= 1. Then eax = esi + 0x8C and
+# `jmp 0x8F9BC0` (008f9bc0.yaml). Here every listener's slot +4 is 0x8F9E00 (addPhantomListener), which appends the phantom to the
+# listener's own +0x8C array; compared: each listener's count word and larr[0], the phantom's own count word and entries after the tail.
+fpu_cw: 0x027F
+slots: auto
+args:
+  - {name: this, kind: this, size: 0xA0, fields: [
+      {name: data, offset: 0x8C, kind: ptr, to: ents},
+      {name: count, offset: 0x90, kind: int, min: 0, max: 8, edges: bounded}]}
+  - {name: ents, kind: heap, size: 32, fields: [
+      {name: e0, offset: 0, kind: ptr, to: l0},
+      {name: e1, offset: 4, kind: ptr, to: l1},
+      {name: e2, offset: 8, kind: ptr, to: l2},
+      {name: e3, offset: 12, kind: ptr, to: l3}]}
+  - {name: l0, kind: heap, size: 0xA0, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}, {name: d, offset: 0x8C, kind: ptr, to: larr}, {name: c, offset: 0x90, kind: int, min: 0, max: 0}, {name: cap, offset: 0x94, kind: int, min: 16, max: 16}]}
+  - {name: l1, kind: heap, size: 0xA0, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}, {name: d, offset: 0x8C, kind: ptr, to: larr}, {name: c, offset: 0x90, kind: int, min: 0, max: 0}, {name: cap, offset: 0x94, kind: int, min: 16, max: 16}]}
+  - {name: l2, kind: heap, size: 0xA0, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}, {name: d, offset: 0x8C, kind: ptr, to: larr}, {name: c, offset: 0x90, kind: int, min: 0, max: 0}, {name: cap, offset: 0x94, kind: int, min: 16, max: 16}]}
+  - {name: l3, kind: heap, size: 0xA0, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}, {name: d, offset: 0x8C, kind: ptr, to: larr}, {name: c, offset: 0x90, kind: int, min: 0, max: 0}, {name: cap, offset: 0x94, kind: int, min: 16, max: 16}]}
+  - {name: vtab, kind: heap, size: 0x14, fields: [{name: slot4, offset: 0x04, kind: int, min: 0x8F9E00, max: 0x8F9E00}]}
+  - {name: larr, kind: heap, size: 64}
+capture: ["out:l0", "out:l1", "out:l2", "out:l3", "out:larr", "this", "out:ents"]
+cases:
+  - {this: {count: 0}}
+  - {this: {count: 4}}
+  - {this: {count: 3}}
+  - {this: {count: 1}}
+  - {this: {count: 5}}
+  - {this: {count: 8}}
+  - {this: {count: 6}}
+  - {this: {count: 4}, l1: null}
+  - {this: {count: 4}, l0: null, l2: null}
+generate: {seed: 9, count: 20, edges: false}
