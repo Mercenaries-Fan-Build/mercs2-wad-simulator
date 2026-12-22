@@ -1,0 +1,88 @@
+# X overlap bits, 0x92FB40 (Broadphase::x_overlap_bits in src/hkp/broadphase.rs, the no-marker path). thiscall with five
+# stack arguments: pops 20. The drafter faulted on the object's endpoint pointer at +0xAC (no spec), so the endpoint array and
+# the node are given by hand.
+#
+# What the exe reads (decompile FUN_0092fb40, Ghidra):
+#   this +0xAC = the X endpoint array: 4-byte entries, value (u16 at +0; bit 0 of its low byte is the min/max flag) and
+#     node (u16 at +2); entry 0 is the sentinel the loops skip.
+#   this +0xD0 = the marker count: 0 here. The marker branch (d0 != 0, through this +0xD4 and +0xD8) is NOT in this spec:
+#     the port's x_overlap_bits has no item for it, so the rows cover only the d0 == 0 path (named in the handover).
+#   node = the node struct on the stack: min X index (u16 at +8), max X index (u16 at +10), with min < max (a node's min
+#     endpoint is before its max endpoint in the array, which the broadphase keeps).
+#   count (stack 1) = 6 nodes; minXValue (stack 2) and the excluded node id (stack 4) are read only by the marker branch.
+#   bits (stack 5) = the output bitfield: zeroed (count >> 7 + 1) blocks of 16 bytes, then each endpoint of the node's
+#     X range toggles its node's bit (entries 1 .. min - 1, then the min endpoints in min+1 .. max - 1). 16 bytes out.
+#
+# The node's min/max words are given as explicit cases (the generator cannot keep min < max), 21 pairs with two endpoint
+# arrays each: variant A, entry k = (k mod 6) << 16 | (k & 1); variant B, the flag bit inverted. Node word = min | max << 16.
+function: 0x0092fb40
+name: fn_0092fb40
+convention: thiscall
+pops: 20
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+allocator:
+  kind: bump
+  entries:
+    # 0x84AC20: size is the first stack argument (the entry's `mov ebp,[esp+0xc]` after two pushes), returns the block in eax, `ret`
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+    # 0x88CB70 thiscall(this, size, tag), `ret 8` (decompile FUN_0088cb70)
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    # 0x88CBD0 thiscall(this, ptr, size, tag), frees ptr (decompile FUN_0088cbd0)
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+args:
+  - {name: this, kind: this, size: 0xD8, fields: [{name: arr, offset: 172, kind: ptr, to: endpoints}, {name: d0, offset: 208, kind: int, default: 0}]}
+  - {name: count, kind: int, default: 6}
+  - {name: min_value, kind: int, default: 0}
+  - {name: node, kind: in, size: 12, fields: [{name: f8, offset: 8, kind: int, default: 0}]}
+  - {name: excluded, kind: int, default: 0}
+  - {name: bits, kind: out, size: 16}
+  - {name: endpoints, kind: heap, size: 32, fields: [{name: f0, offset: 0, kind: int, default: 0}, {name: f4, offset: 4, kind: int, default: 0}, {name: f8, offset: 8, kind: int, default: 0}, {name: f12, offset: 12, kind: int, default: 0}, {name: f16, offset: 16, kind: int, default: 0}, {name: f20, offset: 20, kind: int, default: 0}, {name: f24, offset: 24, kind: int, default: 0}, {name: f28, offset: 28, kind: int, default: 0}]}
+capture: ["out:bits"]
+cases:
+  # variant A, node word = min + max * 65536
+  - {node: {f8: 131073}, endpoints: {f0: 0, f4: 65537, f8: 131072, f12: 196609, f16: 262144, f20: 327681, f24: 0, f28: 65537}}
+  - {node: {f8: 196609}, endpoints: {f0: 0, f4: 65537, f8: 131072, f12: 196609, f16: 262144, f20: 327681, f24: 0, f28: 65537}}
+  - {node: {f8: 262145}, endpoints: {f0: 0, f4: 65537, f8: 131072, f12: 196609, f16: 262144, f20: 327681, f24: 0, f28: 65537}}
+  - {node: {f8: 327681}, endpoints: {f0: 0, f4: 65537, f8: 131072, f12: 196609, f16: 262144, f20: 327681, f24: 0, f28: 65537}}
+  - {node: {f8: 393217}, endpoints: {f0: 0, f4: 65537, f8: 131072, f12: 196609, f16: 262144, f20: 327681, f24: 0, f28: 65537}}
+  - {node: {f8: 458753}, endpoints: {f0: 0, f4: 65537, f8: 131072, f12: 196609, f16: 262144, f20: 327681, f24: 0, f28: 65537}}
+  - {node: {f8: 196610}, endpoints: {f0: 0, f4: 65537, f8: 131072, f12: 196609, f16: 262144, f20: 327681, f24: 0, f28: 65537}}
+  - {node: {f8: 262146}, endpoints: {f0: 0, f4: 65537, f8: 131072, f12: 196609, f16: 262144, f20: 327681, f24: 0, f28: 65537}}
+  - {node: {f8: 327682}, endpoints: {f0: 0, f4: 65537, f8: 131072, f12: 196609, f16: 262144, f20: 327681, f24: 0, f28: 65537}}
+  - {node: {f8: 393218}, endpoints: {f0: 0, f4: 65537, f8: 131072, f12: 196609, f16: 262144, f20: 327681, f24: 0, f28: 65537}}
+  - {node: {f8: 458754}, endpoints: {f0: 0, f4: 65537, f8: 131072, f12: 196609, f16: 262144, f20: 327681, f24: 0, f28: 65537}}
+  - {node: {f8: 262147}, endpoints: {f0: 0, f4: 65537, f8: 131072, f12: 196609, f16: 262144, f20: 327681, f24: 0, f28: 65537}}
+  - {node: {f8: 327683}, endpoints: {f0: 0, f4: 65537, f8: 131072, f12: 196609, f16: 262144, f20: 327681, f24: 0, f28: 65537}}
+  - {node: {f8: 393219}, endpoints: {f0: 0, f4: 65537, f8: 131072, f12: 196609, f16: 262144, f20: 327681, f24: 0, f28: 65537}}
+  - {node: {f8: 458755}, endpoints: {f0: 0, f4: 65537, f8: 131072, f12: 196609, f16: 262144, f20: 327681, f24: 0, f28: 65537}}
+  - {node: {f8: 327684}, endpoints: {f0: 0, f4: 65537, f8: 131072, f12: 196609, f16: 262144, f20: 327681, f24: 0, f28: 65537}}
+  - {node: {f8: 393220}, endpoints: {f0: 0, f4: 65537, f8: 131072, f12: 196609, f16: 262144, f20: 327681, f24: 0, f28: 65537}}
+  - {node: {f8: 458756}, endpoints: {f0: 0, f4: 65537, f8: 131072, f12: 196609, f16: 262144, f20: 327681, f24: 0, f28: 65537}}
+  - {node: {f8: 393221}, endpoints: {f0: 0, f4: 65537, f8: 131072, f12: 196609, f16: 262144, f20: 327681, f24: 0, f28: 65537}}
+  - {node: {f8: 458757}, endpoints: {f0: 0, f4: 65537, f8: 131072, f12: 196609, f16: 262144, f20: 327681, f24: 0, f28: 65537}}
+  - {node: {f8: 458758}, endpoints: {f0: 0, f4: 65537, f8: 131072, f12: 196609, f16: 262144, f20: 327681, f24: 0, f28: 65537}}
+  # variant B, the flag bit of every entry inverted
+  - {node: {f8: 131073}, endpoints: {f0: 1, f4: 65536, f8: 131073, f12: 196608, f16: 262145, f20: 327680, f24: 1, f28: 65536}}
+  - {node: {f8: 196609}, endpoints: {f0: 1, f4: 65536, f8: 131073, f12: 196608, f16: 262145, f20: 327680, f24: 1, f28: 65536}}
+  - {node: {f8: 262145}, endpoints: {f0: 1, f4: 65536, f8: 131073, f12: 196608, f16: 262145, f20: 327680, f24: 1, f28: 65536}}
+  - {node: {f8: 327681}, endpoints: {f0: 1, f4: 65536, f8: 131073, f12: 196608, f16: 262145, f20: 327680, f24: 1, f28: 65536}}
+  - {node: {f8: 393217}, endpoints: {f0: 1, f4: 65536, f8: 131073, f12: 196608, f16: 262145, f20: 327680, f24: 1, f28: 65536}}
+  - {node: {f8: 458753}, endpoints: {f0: 1, f4: 65536, f8: 131073, f12: 196608, f16: 262145, f20: 327680, f24: 1, f28: 65536}}
+  - {node: {f8: 196610}, endpoints: {f0: 1, f4: 65536, f8: 131073, f12: 196608, f16: 262145, f20: 327680, f24: 1, f28: 65536}}
+  - {node: {f8: 262146}, endpoints: {f0: 1, f4: 65536, f8: 131073, f12: 196608, f16: 262145, f20: 327680, f24: 1, f28: 65536}}
+  - {node: {f8: 327682}, endpoints: {f0: 1, f4: 65536, f8: 131073, f12: 196608, f16: 262145, f20: 327680, f24: 1, f28: 65536}}
+  - {node: {f8: 393218}, endpoints: {f0: 1, f4: 65536, f8: 131073, f12: 196608, f16: 262145, f20: 327680, f24: 1, f28: 65536}}
+  - {node: {f8: 458754}, endpoints: {f0: 1, f4: 65536, f8: 131073, f12: 196608, f16: 262145, f20: 327680, f24: 1, f28: 65536}}
+  - {node: {f8: 262147}, endpoints: {f0: 1, f4: 65536, f8: 131073, f12: 196608, f16: 262145, f20: 327680, f24: 1, f28: 65536}}
+  - {node: {f8: 327683}, endpoints: {f0: 1, f4: 65536, f8: 131073, f12: 196608, f16: 262145, f20: 327680, f24: 1, f28: 65536}}
+  - {node: {f8: 393219}, endpoints: {f0: 1, f4: 65536, f8: 131073, f12: 196608, f16: 262145, f20: 327680, f24: 1, f28: 65536}}
+  - {node: {f8: 458755}, endpoints: {f0: 1, f4: 65536, f8: 131073, f12: 196608, f16: 262145, f20: 327680, f24: 1, f28: 65536}}
+  - {node: {f8: 327684}, endpoints: {f0: 1, f4: 65536, f8: 131073, f12: 196608, f16: 262145, f20: 327680, f24: 1, f28: 65536}}
+  - {node: {f8: 393220}, endpoints: {f0: 1, f4: 65536, f8: 131073, f12: 196608, f16: 262145, f20: 327680, f24: 1, f28: 65536}}
+  - {node: {f8: 458756}, endpoints: {f0: 1, f4: 65536, f8: 131073, f12: 196608, f16: 262145, f20: 327680, f24: 1, f28: 65536}}
+  - {node: {f8: 393221}, endpoints: {f0: 1, f4: 65536, f8: 131073, f12: 196608, f16: 262145, f20: 327680, f24: 1, f28: 65536}}
+  - {node: {f8: 458757}, endpoints: {f0: 1, f4: 65536, f8: 131073, f12: 196608, f16: 262145, f20: 327680, f24: 1, f28: 65536}}
+  - {node: {f8: 458758}, endpoints: {f0: 1, f4: 65536, f8: 131073, f12: 196608, f16: 262145, f20: 327680, f24: 1, f28: 65536}}
