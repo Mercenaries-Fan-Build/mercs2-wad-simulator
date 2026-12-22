@@ -1,0 +1,75 @@
+name: timer step 0x4F5530 (Time::step_timer), modes 0 and the default arm; the mode 2 cases are 004f5530_hybrid.yaml
+function: 0x004f5530
+convention: stdcall
+pops: 16
+# 0x4F5530 runs on the main thread: 0x4F5530 <- 0x4C16E0 (Time::frame_step, the sole caller) <- 0x630EF0 <- 0x631670, the
+# WinMain body (PROVEN by the xref chain), so 0x027F. The body is SSE (movss/mulss/comiss/cvtsi2ss) apart from the two
+# `fld`/`fstp` of 0x4F578x in the mode 1 arm (not run here), so the control word does not enter the result.
+fpu_cw: 0x027F
+# Arguments (RET 0x10): [esp+4] the timer object (ebp), [esp+8] the frame's measured time (f32, movss xmm2 at 0x4F5724 and
+# fld at 0x4F5783), [esp+0xC] the pause byte (`cmp byte [esp+0x20],0` at 0x4F582A, after 5 pushes), [esp+0x10] the
+# in-state byte (0x4F5840).
+# Timer object (the fields the port's `Time` holds): +0x10 steps, +0x14 substeps, +0x18 sim time, +0x1C sim dt, +0x20 frame
+# dt, +0x28 the mode-1 controller pointer (kept 0: the controller branches are the unported mode 1), +0x2C a critical
+# section (imports: auto), +0x44 the ramp word (1 = taken).
+# Globals read: [0x1175D2A] running; [0xDFBD75] networked; the [framerate] block 0x175186C..0x175189A; [0x1175CDC] -> the
+# game's clock object whose +0x3C is the time scale (0x4F5803..0x4F580E); [0xDFDC98] the second scale; [0x1175DA0] and
+# [0x1176170] (0 here: the calls 0x50C830 and 0x6C8F20 they guard are not part of the port's step) and the constants
+# [0xBCD278], [0xB977F8], [0xB92B58], [0xBEAB10], [0xB9854C], [0xB9B664], [0xB9B690] from the image.
+# Globals written: [0x1175D38] = the mode the step ran in, [0xD1E63C] = 30.0 (no controller; 0x4F56A8), [0xD1EA6C] = rate,
+# [0x1175D2B] = the sim dt is 0, [0xDFDC98] (the ramp), and the timer fields above.
+# Callees: 0x4F54B0 / 0x4F54F0 (the most/fewest steps: SecuROM slots the harness runs as the image has them),
+# 0x6CECF0 (the networked session's step hand-back, `eax` = [0x1176184], one stack argument): replaced by `mov eax,[esp+4];
+# ret 4`, the identity on the steps, which is the port's model (without a client session it hands the steps back; it also
+# rewrites [0xDFBD74..] from the session, which the identity does not), and the critical section calls through
+# [0xB05128] / [0xB0512C] (imports: auto).
+# NOT covered here: mode 1 (the controller: 0x4F4B30, 0x4F4BC0, 0x4F5960, the slot 0x4F5DD0 and 0x8405C0 are unported or stubs in
+# every capture), a non-zero [0x1175DA0] / [0x1176170], a non-zero controller pointer +0x28, and the networked session's own
+# answer of 0x6CECF0.
+# Branches and the cases: not running (running 0, edge), mode 0 (below DT_MIN, in range, above DT_MAX, NaN), networked and
+# not, paused and not, in_state, the time scale products below the floor 0.005 and above it, the 1e-4 test, the ramp
+# word 1 / not 1, the default arm (mode 3, -1; explicit cases at the end).
+imports: auto
+poke:
+  - {address: 0x006CECF0, bytes: "8B442404C20400"}
+args:
+  - {name: timer, kind: inout, size: 0x60, fields: [{name: steps, offset: 0x10, kind: int, min: -3, max: 8}, {name: substeps, offset: 0x14, kind: int, min: -3, max: 8}, {name: elapsed, offset: 0x18, kind: f32, min: -10, max: 10, default: 0.5}, {name: dt, offset: 0x1C, kind: f32, min: -10, max: 10, default: 0.25}, {name: fdt, offset: 0x20, kind: f32, min: -10, max: 10, default: 0.25}, {name: ramp, offset: 0x44, kind: int, min: 0, max: 2, default: 1}]}
+  - {name: real_dt, kind: f32, min: -0.2, max: 0.5, default: 0.0166}
+  - {name: paused, kind: int, min: 0, max: 1, default: 0}
+  - {name: in_state, kind: int, min: 0, max: 1, default: 1}
+  - {name: rz, kind: global, address: 0x01175D2A, size: 2, fields: [{name: running, offset: 0, kind: u8, min: 0, max: 1, default: 1}, {name: zdt, offset: 1, kind: u8, min: 0, max: 1, default: 0}]}
+  - {name: net, kind: global, address: 0x00DFBD75, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 0}]}
+  - {name: cfg, kind: global, address: 0x0175186C, size: 0x30, fields: [{name: mode, offset: 0, kind: int, min: 0, max: 0, edges: bounded, default: 0}, {name: nmode, offset: 4, kind: int, min: 0, max: 0, edges: bounded, default: 0}, {name: rate, offset: 8, kind: f32, min: 10, max: 120, default: 60.0}, {name: smin, offset: 12, kind: int, min: 0, max: 4, edges: bounded, default: 1}, {name: smax, offset: 16, kind: int, min: 0, max: 8, edges: bounded, default: 6}, {name: nsmin, offset: 20, kind: int, min: 0, max: 4, edges: bounded, default: 2}, {name: nsmax, offset: 24, kind: int, min: 0, max: 8, edges: bounded, default: 6}, {name: mup, offset: 28, kind: f32, min: 0, max: 100, default: 10.0}, {name: mdown, offset: 32, kind: f32, min: 0, max: 100, default: 10.0}, {name: wdown, offset: 36, kind: f32, min: 0, max: 10, default: 1.0}, {name: wup, offset: 40, kind: f32, min: 0, max: 10, default: 0.0}, {name: b898, offset: 44, kind: u8, min: 0, max: 1}, {name: nowait, offset: 45, kind: u8, min: 0, max: 1, default: 1}, {name: strict, offset: 46, kind: u8, min: 0, max: 1}]}
+  - {name: ts, kind: heap, size: 0x40, fields: [{name: scale, offset: 0x3C, kind: f32, min: 0, max: 4, default: 1.0}]}
+  - {name: tsp, kind: global, address: 0x01175CDC, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: ts}]}
+  - {name: sscale, kind: global, address: 0x00DFDC98, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0.25, max: 4, default: 1.0}]}
+  - {name: g_da0, kind: global, address: 0x01175DA0, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0, edges: bounded}]}
+  - {name: g_170, kind: global, address: 0x01176170, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0, edges: bounded}]}
+  - {name: m38, kind: global, address: 0x01175D38, size: 4, fields: [{name: v, offset: 0, kind: int, min: -5, max: 5, default: 4}]}
+  - {name: r63c, kind: global, address: 0x00D1E63C, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 100, default: 7.0}]}
+  - {name: r6c, kind: global, address: 0x00D1EA6C, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 100, default: 9.0}]}
+capture: ["out:timer", "mem:0x01175D2A:2", "mem:0x01175D38:4", "mem:0x00D1E63C:4", "mem:0x00D1EA6C:4", "mem:0x00DFDC98:4"]
+cases:
+  - {}
+  - {rz: {running: 0}}
+  - {real_dt: 0.0001, paused: 0}
+  - {real_dt: 0.5, paused: 0}
+  - {real_dt: "nan", paused: 0}
+  - {real_dt: 0.0166, paused: 1}
+  - {real_dt: 0.0166, paused: 1, net: {v: 1}, in_state: 1}
+  - {real_dt: 0.0166, paused: 1, net: {v: 1}, in_state: 0}
+  - {real_dt: 0.0166, paused: 0, net: {v: 1}}
+  - {ts: {scale: 0.0}, real_dt: 0.0166}
+  - {ts: {scale: 0.001}, real_dt: 0.0166}
+  - {ts: {scale: 0.1}, real_dt: 0.0166}
+  - {ts: {scale: "nan"}, real_dt: 0.0166}
+  - {timer: {ramp: 0}, real_dt: 0.0166}
+  - {timer: {ramp: 2}, real_dt: 0.0166}
+  - {sscale: {v: 0.0}, real_dt: 0.0166}
+  - {cfg: {mode: 3}, real_dt: 0.0166}
+  - {cfg: {mode: -1}, timer: {steps: 4, substeps: 2, dt: 0.01, fdt: 0.03}}
+  - {cfg: {mode: 2147483647}, timer: {steps: -3}, real_dt: 0.01}
+  - {cfg: {mode: 5}, net: {v: 1}, timer: {steps: 9}}
+  - {cfg: {nmode: 3}, net: {v: 1}, timer: {steps: 2}}
+  - {cfg: {nmode: -2}, net: {v: 1}, timer: {steps: 2}, real_dt: 0.02}
+generate: {seed: 51, count: 120, edges: true}
