@@ -20,7 +20,7 @@ use super::shape::{CapsuleShape, Convex, RootShape, Transform, Vec4};
 use super::shape_cast::{phantom_linear_cast, CastPoints, CdPoint};
 use super::simplex::{self, SimplexInput, SurfaceConstraint};
 use super::sort::hoare_quicksort;
-use super::x87::{fadd, fmul, fsub, ld, st};
+use super::x87::{fadd, fdiv, fmul, fsqrt, fsub, ld, st};
 
 /// Default gravity magnitude (world units/s²), downward.
 ///
@@ -556,10 +556,7 @@ impl CharacterController {
         );
         refused.extend(errors);
         sort_cast_hits(&mut points.cast);
-        for p in &mut points.cast {
-            p.position[3] = p.normal[3];
-            p.normal[3] *= -dot3(&p.normal, path);
-        }
+        distances_along(&mut points.cast, path);
         points
     }
 
@@ -686,21 +683,7 @@ impl CharacterController {
     /// The game's addMaxSlopePlane `0x42C650(maxSlopeCosine, constraints, add)`: whether the surface is steeper
     /// than the character climbs; with `add`, a copy of it stood upright goes in as well.
     fn slope_plane(&self, constraints: &mut Vec<SurfaceConstraint>, index: usize, add: bool) -> bool {
-        let up_dot = dot3(&constraints[index].plane, &self.up);
-        if !(EXTRA_PENETRATION < up_dot && up_dot < self.max_slope_cosine) {
-            return false;
-        }
-        if add {
-            let mut s = constraints[index];
-            for k in 0..4 {
-                s.plane[k] -= self.up[k] * up_dot;
-            }
-            let length2 = dot3(&s.plane, &s.plane);
-            let scale = if length2 == 0.0 { 0.0 } else { 1.0 / length2.sqrt() };
-            s.plane = s.plane.map(|x| x * scale);
-            constraints.push(s);
-        }
-        true
+        add_max_slope_plane(&self.up, self.max_slope_cosine, constraints, index, add)
     }
 
     /// Part A `0x42CFC0`: the initial cast's hits into the manifold, its contacts as planes, the simplex solve
@@ -950,6 +933,44 @@ pub fn character_pass(world: &mut HavokWorld, humans: &mut [HumanMove], dt: f32,
     (moved, refused)
 }
 
+/// `0x94D9F0(records, count, path)` (`stdcall`, `ret 0xC`): each cast hit's position w takes its normal w, and its normal
+/// w becomes `-(normal . path) * normal w`. The dot is x87 at 53 bits, lanes in the exe's order `(n0 p0 + n1 p1) + n2 p2`,
+/// stored as one float (`fstp dword`, `0x94DA5C`); the product is stored as one float (`0x94DA68`). Every record is
+/// visited once, in order (the four-way unroll and the tail).
+pub(crate) fn distances_along<H>(points: &mut [CdPoint<H>], path: &Vec4) {
+    for p in points.iter_mut() {
+        let n = p.normal;
+        let dot = st(fadd(fadd(fmul(ld(n[0]), ld(path[0])), fmul(ld(n[1]), ld(path[1]))), fmul(ld(n[2]), ld(path[2]))));
+        p.position[3] = n[3];
+        p.normal[3] = st(fmul(ld(n[3]), -ld(dot)));
+    }
+}
+
+/// The game's addMaxSlopePlane `0x42C650(maxSlopeCosine, constraints, add)` (`cdecl`), at constraint `index` (the caller's
+/// element, `eax`): whether its surface is steeper than the character climbs (`up_dot`, f32 SSE in the order
+/// `(z uz + y uy) + x ux`, between `EXTRA_PENETRATION` and `maxSlopeCosine`); with `add`, a copy stood upright goes in:
+/// `plane - up * up_dot` in f32, its scale `1 / sqrt(length2)` (`length2` in f32 SSE, `(z z + y y) + x x`; the root and
+/// the quotient in x87 at 53 bits, `0x401740`, stored as one float; 0 when `length2` is zero or NaN), the four lanes
+/// times that scale. The vector grows by the copy at its end (`0x88CF20` on a full vector, not in the vectors).
+pub(crate) fn add_max_slope_plane(up: &Vec4, max_slope_cosine: f32, constraints: &mut Vec<SurfaceConstraint>, index: usize, add: bool) -> bool {
+    let p = constraints[index].plane;
+    let up_dot = (p[2] * up[2] + p[1] * up[1]) + p[0] * up[0];
+    if !(EXTRA_PENETRATION < up_dot && up_dot < max_slope_cosine) {
+        return false;
+    }
+    if add {
+        let mut s = constraints[index];
+        for (lane, u) in s.plane.iter_mut().zip(up.iter()) {
+            *lane -= u * up_dot;
+        }
+        let length2 = (s.plane[2] * s.plane[2] + s.plane[1] * s.plane[1]) + s.plane[0] * s.plane[0];
+        let scale = if length2 > 0.0 { st(fdiv(1.0, fsqrt(length2))) } else { 0.0 };
+        s.plane = s.plane.map(|x| x * scale);
+        constraints.push(s);
+    }
+    true
+}
+
 fn dot3(a: &Vec4, b: &Vec4) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
@@ -1176,6 +1197,94 @@ mod fn_vectors {
                 assert_eq!(h.root_b, word(&c.outputs[0], 0x30 * k + 0x20), "case {} tag {k}", c.index);
             }
         }
+    }
+
+    /// `0x42C650` (`FUN_0042c650`, addMaxSlopePlane) as `add_max_slope_plane`: the return (`al`), the vector's count and
+    /// capacity words, and the element array (the upright copy at the end of the vector, every lane of it), bit for bit.
+    /// Rows with the index at or past the count are counted, not compared: the vector holds `count` elements, and the exe
+    /// reads the element at the index whatever the count is. The rows that run cover both returns, with and without `add`.
+    #[test]
+    fn fn_0042c650_add_max_slope_plane() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/0042c650.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0042c650"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let word = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+        let f = |b: &[u8], o: usize| f32::from_bits(word(b, o));
+        assert!(!v.cases.is_empty());
+        let (mut compared, mut skipped, mut added, mut refused) = (0, 0, 0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            assert_eq!(c.outputs.len(), 3, "captures: eax, vec, arr");
+            let index = word(&c.inputs[4], 0) as usize;
+            let count = word(&c.inputs[1], 4) as usize;
+            if index >= count {
+                skipped += 1;
+                continue;
+            }
+            let arr = &c.inputs[2];
+            let up: Vec4 = std::array::from_fn(|k| f(&c.inputs[3], 4 * k));
+            let add = word(&c.inputs[5], 0) != 0;
+            let mut cons: Vec<SurfaceConstraint> = (0..count)
+                .map(|k| SurfaceConstraint { plane: std::array::from_fn(|j| f(arr, 0x40 * k + 4 * j)), ..Default::default() })
+                .collect();
+            let ret = add_max_slope_plane(&up, f(&c.inputs[0], 0), &mut cons, index, add);
+            let mut expect = arr.clone();
+            if ret && add {
+                added += 1;
+                let copy = arr[0x40 * index..0x40 * index + 0x40].to_vec();
+                expect[0x40 * count..0x40 * count + 0x40].copy_from_slice(&copy);
+                for (j, x) in cons[count].plane.iter().enumerate() {
+                    expect[0x40 * count + 4 * j..0x40 * count + 4 * j + 4].copy_from_slice(&x.to_le_bytes());
+                }
+            } else if !ret {
+                refused += 1;
+            }
+            assert_eq!(c.outputs[0][0] != 0, ret, "case {} return (al)", c.index);
+            assert_eq!(word(&c.outputs[1], 4) as usize, count + usize::from(ret && add), "case {} count", c.index);
+            assert_eq!(word(&c.outputs[1], 8), word(&c.inputs[1], 8), "case {} capacity", c.index);
+            assert_eq!(c.outputs[2], expect, "case {} element array (index {index}, count {count}, add {add})", c.index);
+            compared += 1;
+        }
+        eprintln!("0x42C650 rows: compared {compared}, with the copy {added}, refused {refused}, skipped (index past count) {skipped}");
+        assert!(compared > 0 && added > 0 && refused > 0, "rows: compared {compared}, with the copy {added}, refused {refused}, skipped {skipped}");
+    }
+
+    /// `0x94D9F0` (`FUN_0094d9f0`): the cast hits' distances along the path, as `distances_along`. The block after the exe's
+    /// run, bit for bit, is the input block with the position w and the normal w of each record in `0..count` replaced by the
+    /// port's values; every other byte is the input's. The rows cover counts 0..8 (the four-way unroll at 4 and up, the tail below).
+    #[test]
+    fn fn_0094d9f0_distances_along() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/0094d9f0.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0094d9f0"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let word = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+        assert!(!v.cases.is_empty());
+        let (mut unrolled, mut tail) = (0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let count = word(&c.inputs[1], 0) as usize;
+            if count >= 4 {
+                unrolled += 1;
+            } else if count > 0 {
+                tail += 1;
+            }
+            let path: Vec4 = std::array::from_fn(|k| f32::from_bits(word(&c.inputs[2], 4 * k)));
+            let mut hits: Vec<CdPoint<u32>> = (0..count)
+                .map(|k| {
+                    let o = 0x30 * k;
+                    let f = |p: usize| f32::from_bits(word(&c.inputs[0], o + p));
+                    CdPoint { position: [f(0), f(4), f(8), f(12)], normal: [f(0x10), f(0x14), f(0x18), f(0x1C)], root_b: 0, key_b: 0 }
+                })
+                .collect();
+            distances_along(&mut hits, &path);
+            let mut expect = c.inputs[0].clone();
+            for (k, h) in hits.iter().enumerate() {
+                expect[0x30 * k + 0xC..0x30 * k + 0x10].copy_from_slice(&h.position[3].to_le_bytes());
+                expect[0x30 * k + 0x1C..0x30 * k + 0x20].copy_from_slice(&h.normal[3].to_le_bytes());
+            }
+            assert_eq!(c.outputs[0], expect, "case {} (count {count})", c.index);
+        }
+        assert!(unrolled > 0 && tail > 0, "rows cover the four-way unroll ({unrolled}) and the tail ({tail})");
     }
 
     /// `0x8A9D00` (`FUN_008a9d00`), the capsule constructor: radius at `+0x10`, vertexA and vertexB copied whole from the two
