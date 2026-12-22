@@ -1,0 +1,25 @@
+name: "0x848900, clear the account and tell the front end"
+function: 0x00848900
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Entry: ecx = the login screen (fixed at 0x01310000, a 0x18-byte global), [esp+4] = state; the function pops 4. Writes +0x10 = state,
+#   +0xD = 0, the first byte of the account name (0x1176460) and of the password (0x1176480) = 0; reads [0x1176054] (poked: 0x01330000) and
+#   [that + 0xA884] (poked at 0x0133A884: 0x777) into esi. Calls 0x61C550 (stdcall, esi = movie, edi = 0xBE31F8, stack: array, 0, 0) once; the
+#   array's first word is 0 (the rest of its 16 bytes is stack the function leaves as it was). Straight-line.
+stubs:
+  - {name: invoke, convention: stdcall, args: [{name: esi, reg: esi}, {name: edi, reg: edi}, {name: arr, bytes: 4}, {name: count}, {name: flag}], returns: 0, at: 0x0061C550}
+poke:
+  - {address: 0x01176054, bytes: "00003301"}
+  - {address: 0x0133A884, bytes: "77070000"}
+args:
+  - {name: self, kind: int, min: 0x01310000, max: 0x01310000, edges: bounded}
+  - {name: state, kind: int}
+  - {name: screen, kind: global, address: 0x01310000, size: 0x18, fill: 0x5A, fields: [{name: x, offset: 0, kind: u8, default: 0x5A}]}
+  - {name: region, kind: global, address: 0x0117645B, size: 0x47, fill: 0x5A, fields: [{name: x, offset: 0x30, kind: u8, default: 0x5A}]}
+capture: ["mem:0x01310000:24", "mem:0x0117645B:71", calls]
+cases:
+  - [0x01310000, 0]
+  - [0x01310000, 1]
+  - [0x01310000, -1]
+generate: {seed: 0x848900, count: 5, edges: false}
