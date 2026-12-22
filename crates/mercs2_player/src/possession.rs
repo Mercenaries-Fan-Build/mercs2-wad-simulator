@@ -120,8 +120,41 @@ fn apply_attach(p: &mut PlayerObject, character: u64, _cheats: CheatFlags) {
 ///
 /// Retail reaches this through the same `FUN_006A4060` with a zero `charGuid`: the `if (old && charGuid
 /// != old)` teardown branch runs, then `[ebx+0x20]` is written with 0 and `[ebx+0x24]` cleared.
+///
+/// This is the `0x006A4060(player, 0)` half of `0x005DE5D0`; the carried-object release before it is
+/// [`detach_from_character_core`], and the exe does nothing at all on a call with no argument.
 pub fn detach_from_character(roster: &mut PlayerRoster, slot: u32) -> bool {
     let Some(p) = roster.get_mut(slot) else { return false };
+    apply_attach(p, 0, CheatFlags::default());
+    true
+}
+
+/// The `RTHuman` row's `u16` at `+0x3C`: bit `0x800` is the carrying bit. The detach tests it at `0x005DE64A`
+/// (`test word [ecx+0x3C], 0x800`) on the row `0x005857E0` finds for the character in the pool `0x017BF9C8`.
+pub const RTHUMAN_CARRYING: u16 = 0x800;
+
+/// The core of `Player.DetachFromCharacter(slot)` — `0x005DE5D0`, after the Lua arguments are read.
+///
+/// With a character attached (`[player+0x20] != 0`, `0x005DE636`), `row_flags` gives the character's `RTHuman` row word at
+/// `+0x3C` (`None` when `0x005857E0` finds no row); when the row exists and has [`RTHUMAN_CARRYING`], `release_carried` runs
+/// first with the character: `0x004F9E10(1)` (`ecx` = the row, `eax` = the character), which returns 0 at `0x004F9E1B` when the
+/// row's `+0x40` is 0 and otherwise runs a SecuROM-virtualised body. Then `0x006A4060(player, 0)`, the detach itself.
+///
+/// Returns `false` when the slot resolves to no record (`0x006CDAF0` gives 0).
+pub fn detach_from_character_core(
+    roster: &mut PlayerRoster,
+    slot: u32,
+    row_flags: impl FnOnce(u64) -> Option<u16>,
+    release_carried: impl FnOnce(u64),
+) -> bool {
+    let Some(p) = roster.get_mut(slot) else { return false };
+    if p.character != 0 {
+        if let Some(flags) = row_flags(p.character) {
+            if flags & RTHUMAN_CARRYING != 0 {
+                release_carried(p.character);
+            }
+        }
+    }
     apply_attach(p, 0, CheatFlags::default());
     true
 }
@@ -241,6 +274,27 @@ mod tests {
         assert_eq!(r.get(0).unwrap().character, 0);
         assert!(r.by_character(0x1234).is_none());
         assert!(r.by_character(0).is_none(), "character 0 must not resolve to the detached record");
+    }
+
+    /// `0x005DE5D0`: the carried-object release runs first, only for an attached character whose row has `0x800` at `+0x3C`.
+    #[test]
+    fn the_detach_core_releases_a_carried_object_before_detaching() {
+        let mut r = PlayerRoster::single_player(0x4000_0001);
+        attach_to_character(&mut r, 0, 0x1234, CheatFlags::default());
+        let mut released = Vec::new();
+        assert!(detach_from_character_core(&mut r, 0, |_| Some(0x0800 | 0x0001), |c| released.push(c)));
+        assert_eq!(released, vec![0x1234]);
+        assert_eq!(r.get(0).unwrap().character, 0);
+
+        attach_to_character(&mut r, 0, 0x1234, CheatFlags::default());
+        assert!(detach_from_character_core(&mut r, 0, |_| Some(0xF7FF), |c| released.push(c)));
+        attach_to_character(&mut r, 0, 0x1234, CheatFlags::default());
+        assert!(detach_from_character_core(&mut r, 0, |_| None, |c| released.push(c)));
+        assert_eq!(released, vec![0x1234], "no flag, or no row: no release");
+
+        assert!(detach_from_character_core(&mut r, 0, |_| Some(RTHUMAN_CARRYING), |c| released.push(c)));
+        assert_eq!(released.len(), 1, "no character attached: the row is not even looked up");
+        assert!(!detach_from_character_core(&mut r, 5, |_| Some(RTHUMAN_CARRYING), |c| released.push(c)));
     }
 
     /// An out-of-range slot is a `false`, not a panic — the binding turns it into a silent no-op, which
