@@ -1,0 +1,65 @@
+# FUN_006A4D20 (pc-v10, 0x6A4D20..0x6A4DCF, 175 bytes): back inside the boundary, `inside` in mercs2_player boundary.rs.
+# Porter's spec, signed by hand (evidence/p2_player/dis_006a4d20.txt; the drafter's convention reading was fastcall, which the
+# disassembly does not show: the player is in eax and the function takes no stack arguments).
+#
+# Convention: cdecl, `pops` 0. The player block is in eax (`this`, copied to esi at 0x6A4D28).
+#
+# PROVEN from the disassembly:
+#   0x6A4D2A  ebx = [esi+0x08]: the player's boundary sub-object (the camera block, `cam` below)
+#   0x6A4D2D  byte [esi+0x65] := 0 (boundary_out)
+#   0x6A4D31  float [esi+0x68] := 0.0 (xmm0 is zeroed at 0x6A4D20; the boundary timer)
+#   0x6A4D36  byte [esi+0x66] := 0 (the mode)
+#   0x6A4D3A  if byte [ebx+0x4F5] == 0 (camera not out): jump to 0x6A4DBC
+#   0x6A4D44..0x6A4DB7  camera was out: the Lua-side effect SetBoundaryEffect(false, 0) through 0x5A0CC0 (module hash
+#                     0xA8395434, name at 0xBB55DC, args push 0, push 0, push 2): the state the effect code reads is the
+#                     script stack (0x59DD70, 0x85D5D0), not captured here beyond what the callee writes in the player block
+#   0x6A4DBC  byte [ebx+0x4F5] := 0 (camera out cleared; the sub-object's warning byte +0x4F7 is not written here)
+#   0x6A4DC3  call 0x6A5420 (report_edges): a thunk through slot 0x02458FB0, native body 0x02477F50 (census row); it returns
+#             at once when the callback at +0x380 is 0 (the body reads +0x380 and +0x384 first), which the cases keep at 0
+#
+# The player block's bytes the function reads or writes: +0x08 (the sub-object pointer), +0x65, +0x66, +0x68, +0x380,
+# +0x384, +0x388 and +0x389 (the reported edges, which the empty callback leaves). The sub-object's bytes: +0x4F5 (out),
+# +0x4F7 (warning).
+#
+# Branches and the cases that reach them:
+#   B1 camera byte zero (no effect call, the early jump to 0x6A4DBC)   cases 1-6, generated
+#   B2 camera byte nonzero (the effect call and the global 0x01175F30)  NOT in this spec: open (the rows fault in the
+#      harness: the code reads [0x01175F30]+0x18 and calls 0x59DD70, which need the script state; see the blockers)
+function: 0x006a4d20
+name: fn_006a4d20
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+args:
+  - name: player
+    kind: inout
+    reg: eax
+    size: 0x390
+    fields:
+      - {name: cam, offset: 8, kind: ptr, to: cam}
+      - {name: b65, offset: 101, kind: u8, default: 0}
+      - {name: b66, offset: 102, kind: u8, default: 0}
+      - {name: f68, offset: 104, kind: f32, default: 0.0}
+      - {name: cb380, offset: 896, kind: int, min: 0, max: 0, edges: none, default: 0}
+      - {name: cb384, offset: 900, kind: int, min: 0, max: 0, edges: none, default: 0}
+      - {name: b388, offset: 904, kind: u8, default: 0}
+      - {name: b389, offset: 905, kind: u8, default: 0}
+  - name: cam
+    kind: heap
+    size: 0x500
+    fields:
+      # Pinned to 0 (min = max = 0, no edges): this spec covers the camera-clear path (B1) only. The camera-out path (B2)
+      # is not in this spec: it reads the global 0x01175F30 and calls 0x59DD70 and 0x5A0CC0, which need the script state
+      # (see the spec's blockers); with the byte at 1 the rows fault in the harness.
+      - {name: out, offset: 1269, kind: u8, min: 0, max: 0, edges: none, default: 0}
+      - {name: warn, offset: 1271, kind: u8, default: 0}
+capture: ["out:player", "out:cam"]
+cases:
+  - {player: {b66: 3, f68: "0x41880000"}, cam: {warn: 0}}
+  - {player: {b66: 0, f68: "0x00000000"}, cam: {warn: 1}}
+  - {player: {b66: 2, b65: 1, f68: "0x40400000"}, cam: {warn: 1}}
+  - {player: {b66: 255, f68: "nan", b388: 1, b389: 1}, cam: {warn: 0}}
+  - {player: {b388: 1, b389: 0}, cam: {warn: 0}}
+  - {player: {b66: 4, f68: "0x41800000", b65: 1}, cam: {warn: 0}}
+generate: {seed: 1, count: 40, edges: false}
