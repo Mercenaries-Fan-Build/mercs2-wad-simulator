@@ -1,0 +1,21 @@
+# 0x00842430: Transport::slot_status, the path where [[this]+4]() answers true and [[this]+8](index) answers true: eax = 2, the slot is not read.
+# See 00842430_slots.yaml for the registers and layout.
+function: 0x00842430
+name: fn_00842430_busy
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - {name: ready, convention: thiscall, args: [{name: self}], returns: 1}
+  - {name: busy, convention: thiscall, args: [{name: self}, {name: index}], returns: 1}
+args:
+  - {name: vt, kind: heap, size: 0x10, fields: [{name: s4, offset: 4, kind: stub, to: ready}, {name: s8, offset: 8, kind: stub, to: busy}]}
+  - {name: ecx, kind: this, size: 0x400, fields: [
+      {name: vtp, offset: 0, kind: ptr, to: vt},
+      {name: st1, offset: 0xE0, kind: int, min: 0, max: 4, edges: bounded, default: 1}]}
+  - {name: s0, kind: int, min: 0, max: 3, edges: bounded, default: 0}
+capture: [eax, calls]
+cases:
+  - {}
+  - {s0: 1}
+  - {s0: 3, ecx: {st1: 3}}
