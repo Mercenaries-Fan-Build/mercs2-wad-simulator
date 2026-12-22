@@ -66,7 +66,7 @@ fn cursor_of(frame: &[u8]) -> mercs2_formats::foliage::Cursor {
 
 /// An exe output buffer of 16-byte vertices as `[f32; 4]`s.
 fn vertices(buf: &[u8]) -> Vec<[f32; 4]> {
-    buf.chunks_exact(16).map(|v| floats::<4>(v)).collect()
+    buf.as_chunks::<16>().0.iter().map(|v| floats::<4>(v)).collect()
 }
 
 /// The bits of every vertex, for an exact comparison (a float compare would equate -0 and 0).
