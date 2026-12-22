@@ -83,7 +83,7 @@ mod support {
     }
 }
 
-use mercs2_physics::hkp::body::matrix_to_transform;
+use mercs2_physics::hkp::body::{matrix_to_transform, Cinfo};
 use mercs2_physics::hkp::motion::Motion;
 use mercs2_physics::hkp::ufloat8::encode;
 use support::{assert_agree, lanes, load, put_lanes, put_u32, returned, signalling_nan_row, word};
@@ -200,5 +200,58 @@ fn fn_00407730_turns_a_matrix_into_the_transform_of_its_rotation_and_translation
             put_u32(&mut port, 4 * i, lane.to_bits());
         }
         assert_agree(&c.outputs[3], &port, signalling_nan_row(c));
+    }
+}
+
+/// `0x008D4AD0`, thiscall, `ret 0`: the cinfo constructor. It writes the identity inertia at `+0x50`, `+0x60`, `+0x70`
+/// (the diagonal ones), zero com at `+0x80`, mass 1.0 at `+0x90`, the damping, friction, restitution and velocity limits
+/// from the image's constants, the motion type byte 1 at `+0xB0` and the quality byte 0 at `+0xB3`. The port's [`Cinfo::new`]
+/// holds every one of those. The exe also writes bytes the port's `Cinfo` has no field for: `+0x04` (zero), `+0x08` (byte 1),
+/// `+0x0A` (word 0xFFFF), `+0x30..+0x4C` (zero), `+0xAC` (the constant `0xB12A50`, -1.0), `+0xB1`, `+0xB2` (bytes 2) and
+/// `+0xB4..+0xB6` (zero). The test asserts those exe values and copies them into the port's buffer; `+0x0C..+0x0F` the exe
+/// leaves as the caller had them. `eax` ends as the buffer pointer: compared as the same in every row.
+#[test]
+fn fn_008d4ad0_fills_the_cinfo_with_the_identity_inertia_and_the_defaults() {
+    let v = load(include_str!("fn_vectors/008d4ad0.vec"), "0x008d4ad0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (62, 0));
+    let eax0 = word(&ok[0].outputs[0], 0);
+    for c in ok {
+        assert_eq!(word(&c.outputs[0], 0), eax0, "eax ends as the buffer pointer, the same in every row");
+        let exe = &c.outputs[1];
+        let caller = &c.inputs[0];
+        assert_eq!(word(exe, 0x04), 0, "the exe writes zero at +0x04");
+        assert_eq!(exe[0x08], 1, "the exe writes the byte 1 at +0x08");
+        assert_eq!(&exe[0x0A..0x0C], &[0xFF, 0xFF], "the exe writes the word 0xFFFF at +0x0A");
+        assert_eq!(&exe[0x0C..0x10], &caller[0x0C..0x10], "the exe leaves +0x0C..+0x0F as the caller had them");
+        for off in (0x30..0x50).step_by(4) {
+            assert_eq!(word(exe, off), 0, "the exe writes zero at {off:#x}");
+        }
+        assert_eq!(word(exe, 0xAC), 0xBF80_0000, "the exe writes [0xB12A50] (-1.0) at +0xAC");
+        assert_eq!(&exe[0xB1..0xB3], &[2, 2], "the exe writes the bytes 2 at +0xB1 and +0xB2");
+        assert_eq!(&exe[0xB4..0xB7], &[0, 0, 0], "the exe writes zero bytes at +0xB4..+0xB6");
+
+        let cinfo = Cinfo::new();
+        let mut port = caller.clone();
+        for r in [0x04..0x08, 0x08..0x09, 0x0A..0x0C, 0x30..0x50, 0xAC..0xB0, 0xB1..0xB3, 0xB4..0xB7] {
+            port[r.clone()].copy_from_slice(&exe[r]);
+        }
+        put_u32(&mut port, 0x00, cinfo.filter_info);
+        put_lanes(&mut port, 0x10, cinfo.position);
+        put_lanes(&mut port, 0x20, cinfo.rotation);
+        for (r, row) in cinfo.inertia.iter().enumerate() {
+            put_lanes(&mut port, 0x50 + 0x10 * r, *row);
+        }
+        put_lanes(&mut port, 0x80, cinfo.com);
+        put_u32(&mut port, 0x90, cinfo.mass.to_bits());
+        put_u32(&mut port, 0x94, cinfo.linear_damping.to_bits());
+        put_u32(&mut port, 0x98, cinfo.angular_damping.to_bits());
+        put_u32(&mut port, 0x9C, cinfo.friction.to_bits());
+        put_u32(&mut port, 0xA0, cinfo.restitution.to_bits());
+        put_u32(&mut port, 0xA4, cinfo.max_linear_velocity.to_bits());
+        put_u32(&mut port, 0xA8, cinfo.max_angular_velocity.to_bits());
+        port[0xB0] = cinfo.motion_type;
+        port[0xB3] = cinfo.quality as u8;
+        assert_agree(exe, &port, signalling_nan_row(c));
     }
 }
