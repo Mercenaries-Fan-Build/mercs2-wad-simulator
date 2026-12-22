@@ -1,0 +1,49 @@
+name: spawner_is_unique, FUN_004E4AF0 (is the new runtime spawner's owner+name absent from the four family lists)
+function: 0x004e4af0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Reads: ecx = owner key; [esp+4] = the new spawner block (0x94 bytes), of which only +0x20 (name) is read (0x4E4B39).
+# For each family in order Window, Path, Hardpoint, NoModel (0x4E4AFC / 0x4E4B51 / 0x4E4BA4 / 0x4E4BF3):
+#   key table probe 0x8242B0 (table ESI, size = the pushed 0x100 / 0x80, key ecx): a miss (<0) skips the family.
+#   Else the list [queue] with its count [count]: an entry E whose [E+0x24] == ecx and [E+0x20] == [candidate+0x20] -> AL = 0 (0x4E4C45).
+#   Every family done without a match -> AL = 1 (0x4E4C3F).
+# Tables (0x16D9BA0 / 0x16DADB8 / 0x16DA7B0 / 0x16DA1A8): the first 8 key slots are given; every other slot of the tables is 0 in the
+# image (ghidra_read_bytes of 0x16D9BA0..0x16D9C20 and 0x16D9F80..0x16D9FA0 read all zero), which ends a probe. Owners 0..3, names 0..1:
+# slot i holds a value 0..3 so probes find, hit an empty slot, or run past a non-matching key. Queues (0xDCCB00 / 0xDCD300 / 0xDCCFD0 /
+# 0xDCCE30): 3 entries each (pointers to the heap blocks), counts (0xDCCE24 / 0xDCD404 / 0xDCD2F4 / 0xDCCFC4) 0..3. The blocks are 0x28
+# bytes: the exe reads only +0x20 and +0x24 of them.
+# Branches: ecx 0 -> probe miss; found + empty list; found + owner match + name match (AL 0); found + owner match, name differs;
+# found + owner differs; count 0; every family in turn reached by earlier families' misses.
+# Calls: 0x8242B0 only (runs as it is in the exe).
+# AL is the only register the exe writes of the result; eax is captured whole.
+args:
+  - {name: ecx, kind: int, reg: ecx, min: 0, max: 7}
+  - {name: cand, kind: ptr, to: candbuf}
+  - {name: candbuf, kind: heap, size: 40, fill: 0, fields: [{name: name, offset: 0x20, kind: int, min: 0, max: 1}]}
+  - {name: t_w, kind: global, address: 0x016d9ba0, size: 32, fields: [{name: k0, offset: 0, kind: int, min: 0, max: 3}, {name: k1, offset: 4, kind: int, min: 0, max: 3}, {name: k2, offset: 8, kind: int, min: 0, max: 3}, {name: k3, offset: 12, kind: int, min: 0, max: 3}, {name: k4, offset: 16, kind: int, min: 0, max: 3}, {name: k5, offset: 20, kind: int, min: 0, max: 3}, {name: k6, offset: 24, kind: int, min: 0, max: 3}, {name: k7, offset: 28, kind: int, min: 0, max: 3}]}
+  - {name: q_w, kind: global, address: 0x00dccb00, size: 12, fields: [{name: e0, offset: 0, kind: ptr, to: w0}, {name: e1, offset: 4, kind: ptr, to: w1}, {name: e2, offset: 8, kind: ptr, to: w2}]}
+  - {name: c_w, kind: global, address: 0x00dcce24, size: 4, fields: [{name: n, offset: 0, kind: int, min: 0, max: 3}]}
+  - {name: w0, kind: heap, size: 40, fill: 0, fields: [{name: name, offset: 0x20, kind: int, min: 0, max: 1}, {name: owner, offset: 0x24, kind: int, min: 0, max: 3}]}
+  - {name: w1, kind: heap, size: 40, fill: 0, fields: [{name: name, offset: 0x20, kind: int, min: 0, max: 1}, {name: owner, offset: 0x24, kind: int, min: 0, max: 3}]}
+  - {name: w2, kind: heap, size: 40, fill: 0, fields: [{name: name, offset: 0x20, kind: int, min: 0, max: 1}, {name: owner, offset: 0x24, kind: int, min: 0, max: 3}]}
+  - {name: t_p, kind: global, address: 0x016dadb8, size: 32, fields: [{name: k0, offset: 0, kind: int, min: 0, max: 3}, {name: k1, offset: 4, kind: int, min: 0, max: 3}, {name: k2, offset: 8, kind: int, min: 0, max: 3}, {name: k3, offset: 12, kind: int, min: 0, max: 3}, {name: k4, offset: 16, kind: int, min: 0, max: 3}, {name: k5, offset: 20, kind: int, min: 0, max: 3}, {name: k6, offset: 24, kind: int, min: 0, max: 3}, {name: k7, offset: 28, kind: int, min: 0, max: 3}]}
+  - {name: q_p, kind: global, address: 0x00dcd300, size: 12, fields: [{name: e0, offset: 0, kind: ptr, to: p0}, {name: e1, offset: 4, kind: ptr, to: p1}, {name: e2, offset: 8, kind: ptr, to: p2}]}
+  - {name: c_p, kind: global, address: 0x00dcd404, size: 4, fields: [{name: n, offset: 0, kind: int, min: 0, max: 3}]}
+  - {name: p0, kind: heap, size: 40, fill: 0, fields: [{name: name, offset: 0x20, kind: int, min: 0, max: 1}, {name: owner, offset: 0x24, kind: int, min: 0, max: 3}]}
+  - {name: p1, kind: heap, size: 40, fill: 0, fields: [{name: name, offset: 0x20, kind: int, min: 0, max: 1}, {name: owner, offset: 0x24, kind: int, min: 0, max: 3}]}
+  - {name: p2, kind: heap, size: 40, fill: 0, fields: [{name: name, offset: 0x20, kind: int, min: 0, max: 1}, {name: owner, offset: 0x24, kind: int, min: 0, max: 3}]}
+  - {name: t_h, kind: global, address: 0x016da7b0, size: 32, fields: [{name: k0, offset: 0, kind: int, min: 0, max: 3}, {name: k1, offset: 4, kind: int, min: 0, max: 3}, {name: k2, offset: 8, kind: int, min: 0, max: 3}, {name: k3, offset: 12, kind: int, min: 0, max: 3}, {name: k4, offset: 16, kind: int, min: 0, max: 3}, {name: k5, offset: 20, kind: int, min: 0, max: 3}, {name: k6, offset: 24, kind: int, min: 0, max: 3}, {name: k7, offset: 28, kind: int, min: 0, max: 3}]}
+  - {name: q_h, kind: global, address: 0x00dccfd0, size: 12, fields: [{name: e0, offset: 0, kind: ptr, to: h0}, {name: e1, offset: 4, kind: ptr, to: h1}, {name: e2, offset: 8, kind: ptr, to: h2}]}
+  - {name: c_h, kind: global, address: 0x00dcd2f4, size: 4, fields: [{name: n, offset: 0, kind: int, min: 0, max: 3}]}
+  - {name: h0, kind: heap, size: 40, fill: 0, fields: [{name: name, offset: 0x20, kind: int, min: 0, max: 1}, {name: owner, offset: 0x24, kind: int, min: 0, max: 3}]}
+  - {name: h1, kind: heap, size: 40, fill: 0, fields: [{name: name, offset: 0x20, kind: int, min: 0, max: 1}, {name: owner, offset: 0x24, kind: int, min: 0, max: 3}]}
+  - {name: h2, kind: heap, size: 40, fill: 0, fields: [{name: name, offset: 0x20, kind: int, min: 0, max: 1}, {name: owner, offset: 0x24, kind: int, min: 0, max: 3}]}
+  - {name: t_n, kind: global, address: 0x016da1a8, size: 32, fields: [{name: k0, offset: 0, kind: int, min: 0, max: 3}, {name: k1, offset: 4, kind: int, min: 0, max: 3}, {name: k2, offset: 8, kind: int, min: 0, max: 3}, {name: k3, offset: 12, kind: int, min: 0, max: 3}, {name: k4, offset: 16, kind: int, min: 0, max: 3}, {name: k5, offset: 20, kind: int, min: 0, max: 3}, {name: k6, offset: 24, kind: int, min: 0, max: 3}, {name: k7, offset: 28, kind: int, min: 0, max: 3}]}
+  - {name: q_n, kind: global, address: 0x00dcce30, size: 12, fields: [{name: e0, offset: 0, kind: ptr, to: n0}, {name: e1, offset: 4, kind: ptr, to: n1}, {name: e2, offset: 8, kind: ptr, to: n2}]}
+  - {name: c_n, kind: global, address: 0x00dccfc4, size: 4, fields: [{name: n, offset: 0, kind: int, min: 0, max: 3}]}
+  - {name: n0, kind: heap, size: 40, fill: 0, fields: [{name: name, offset: 0x20, kind: int, min: 0, max: 1}, {name: owner, offset: 0x24, kind: int, min: 0, max: 3}]}
+  - {name: n1, kind: heap, size: 40, fill: 0, fields: [{name: name, offset: 0x20, kind: int, min: 0, max: 1}, {name: owner, offset: 0x24, kind: int, min: 0, max: 3}]}
+  - {name: n2, kind: heap, size: 40, fill: 0, fields: [{name: name, offset: 0x20, kind: int, min: 0, max: 1}, {name: owner, offset: 0x24, kind: int, min: 0, max: 3}]}
+capture: [eax]
+generate: {seed: 4, count: 500, edges: false}
