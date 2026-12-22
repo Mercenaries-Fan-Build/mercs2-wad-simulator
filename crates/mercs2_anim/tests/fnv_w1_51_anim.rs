@@ -72,7 +72,7 @@ mod support {
     }
 }
 
-use mercs2_anim::graph::{draw_playback_rate, BoneTable, GlobalSrt, Sampler, SamplerClip, Track, WEIGHT_EPSILON};
+use mercs2_anim::graph::{draw_playback_rate, Blend, BoneTable, GlobalSrt, Sampler, SamplerClip, Track, WEIGHT_EPSILON};
 use mercs2_anim::pose::quat_angle;
 use mercs2_formats::fn_vectors::End;
 use support::{all_returned, f32_at, load, same_f32, snan_row, word};
@@ -83,6 +83,7 @@ const FN_738360: &str = include_str!("fn_vectors/00738360.vec");
 const FN_7383C0: &str = include_str!("fn_vectors/007383c0.vec");
 const FN_41F090: &str = include_str!("fn_vectors/0041f090.vec");
 const FN_744390: &str = include_str!("fn_vectors/00744390.vec");
+const FN_7385A0: &str = include_str!("fn_vectors/007385a0.vec");
 const FN_745600: &str = include_str!("fn_vectors/00745600.vec");
 const FN_743950: &str = include_str!("fn_vectors/00743950.vec");
 
@@ -312,6 +313,67 @@ fn fn_743950_draw_playback_rate() {
     }
     assert!(point >= 1 && body >= 1, "the cases reach the point and the body: point {point}, body {body}");
     assert!(perm_reached.iter().all(|&r| r), "every table entry is reached: {perm_reached:?}");
+}
+
+/// `0x7385A0` (`Blend::AddTrack` at weight 1.0), the free-slot branch only (partial: the function stays open). The exe takes
+/// the first track whose `0x20` flag bit is clear, fills it as a faded-in track of weight 1.0 with the blend's owner, and
+/// returns its address. Checked: that slot's index, its fields (progress, rate, eased, weight, flag byte, owner, source
+/// none, mask none) and the appended active entry, against `Blend::add_track(1.0)`. A blend with no free slot (exe
+/// returns 0) is checked only for the port's error: the exe also appends that 0 to the active list, which the port does not.
+#[test]
+fn fn_7385a0_free_slot_branch() {
+    let v = load(FN_7385A0, "0x007385a0");
+    all_returned(&v.cases);
+    let (mut full, mut free) = (0usize, 0usize);
+    for case in &v.cases {
+        let blend_in = &case.inputs[0];
+        let slots_in = &case.inputs[1];
+        let blend_out = &case.outputs[0];
+        let slots_out = &case.outputs[1];
+        let eax = word(&case.outputs[2], 0);
+        let what = format!("case {}", case.index);
+        let max = blend_in[108] as usize;
+        let count = blend_in[109] as usize;
+        let owner = word(blend_in, 36);
+        let base = word(blend_out, 40);
+        let slots: Vec<Track> = (0..max)
+            .map(|i| Track {
+                source: None,
+                progress: 0.0,
+                rate: 0.0,
+                eased: 0.0,
+                weight: 0.0,
+                mask: None,
+                flags: slots_in[36 * i + 30],
+                owner: 0,
+            })
+            .collect();
+        let mut blend = Blend::from_state(slots, Vec::new(), None, owner).expect("a blend with no active tracks");
+        let rust = blend.add_track(1.0);
+        if eax == 0 {
+            full += 1;
+            assert!(rust.is_err(), "{what}: no free slot: the port errors (the exe appends a null track)");
+            continue;
+        }
+        free += 1;
+        let off = eax.checked_sub(base).unwrap_or_else(|| panic!("{what}: the returned track lies before the array"));
+        assert_eq!(off % 36, 0, "{what}: the returned address is a track's");
+        let idx = (off / 36) as usize;
+        assert_eq!(rust, Ok(idx), "{what}: the slot index");
+        let o = 36 * idx;
+        let t = &blend.slots()[idx];
+        same_f32(&format!("{what}: progress (+0x08)"), word(slots_out, o + 8), t.progress.to_bits(), false);
+        same_f32(&format!("{what}: rate (+0x0C)"), word(slots_out, o + 12), t.rate.to_bits(), false);
+        same_f32(&format!("{what}: eased (+0x10)"), word(slots_out, o + 16), t.eased.to_bits(), false);
+        same_f32(&format!("{what}: weight (+0x14)"), word(slots_out, o + 20), t.weight.to_bits(), false);
+        assert_eq!(slots_out[o + 30], t.flags, "{what}: the flag byte (+0x1E)");
+        assert_eq!(word(slots_out, o + 32), owner, "{what}: the owner (+0x20)");
+        assert_eq!(word(slots_out, o + 4), 0, "{what}: the source is none");
+        assert_eq!(word(slots_out, o + 24), 0, "{what}: the mask is none");
+        assert_eq!(blend_out[109] as usize, count + 1, "{what}: the active count (+0x6D) grows by one");
+        assert_eq!(word(blend_out, 44 + 4 * count), eax, "{what}: the active entry is the track");
+    }
+    assert!(full >= 1 && free >= 1, "the cases reach both outcomes: full {full}, free {free}");
 }
 
 /// `0x7383C0` (`Track::FadeOut`): the progress `+0x08`, eased weight `+0x10` (instant only), rate `+0x0C` and flag byte
