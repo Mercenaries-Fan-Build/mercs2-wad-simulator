@@ -1,0 +1,22 @@
+# 0x558B70 (agent.rs `FacingWatch::look`): how often his heading has changed by more than 0.8 within a second.
+# Registers: eax = the agent (+0x27C his guid), esi = the 0x18-byte record {+0x00 x, +0x04 y, +0x08 z, +0x0C count (int),
+# +0x10 flag (byte), +0x14 time}. Plain `ret`. Reads: the pool row of the guid (0x5857E0 with ecx = 0x17BF9C8, stubbed: it
+# answers the address of the `row` global, whose +0x20 is the heading); the globals [0x1175E6C] (the game's time, written by
+# the clock every frame), [0xBEA9A8] 8192.0, [0xD2FA5C] 2*pi, [0xBBB99C] 0.5, [0xBEAA2C] -0.0, [0xBEAC84] 0.64, [0xB9B664]
+# 1.0 (all constants of the image) and the sine table at 0xCF2900. Writes: record +0x00, +0x04 (0), +0x08; +0x0C, +0x14
+# when the squared change is above 0.64; +0x0C = 0 when the time is more than 1.0 past +0x14; +0x10 = 1 when +0x0C >= 10.
+# Branches: the stub's `_b` spec answers 0 (no row: returns at once); otherwise change above / not above 0.64, time past /
+# not past, count >= 10 / below (a count with edges -2..12 bounded, the time and the record's time random in -4..4).
+name: 00558b70
+function: 0x00558b70
+fpu_cw: 0x027F
+convention: cdecl
+stubs:
+  - {name: lookup, convention: cdecl, args: [{name: table, reg: ecx}, {name: guid, reg: eax}], returns: 0x01175F00, at: 0x005857E0}
+args:
+  - {name: agent, kind: in, reg: eax, size: 0x290, fields: [{name: guid, offset: 0x27C, kind: int}]}
+  - {name: rec, kind: inout, reg: esi, size: 0x18, fields: [{name: x, offset: 0, kind: f32, min: -1, max: 1}, {name: y, offset: 4, kind: f32, min: -1, max: 1}, {name: z, offset: 8, kind: f32, min: -1, max: 1}, {name: count, offset: 12, kind: int, min: -2, max: 12, edges: bounded}, {name: flag, offset: 16, kind: u8}, {name: time, offset: 20, kind: f32, min: -4, max: 4}]}
+  - {name: now, kind: global, address: 0x01175E6C, size: 4, fields: [{name: t, offset: 0, kind: f32, min: -4, max: 4}]}
+  - {name: row, kind: global, address: 0x01175F00, size: 0x40, fields: [{name: yaw, offset: 0x20, kind: f32, min: -20, max: 20}]}
+capture: ["out:rec", calls]
+generate: {seed: 53, count: 150}
