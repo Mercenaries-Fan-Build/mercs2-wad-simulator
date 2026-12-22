@@ -1,0 +1,40 @@
+name: set a category's volume, 0x82F280 (FUN_0082f280, categories::CategoryTable::set_volume)
+function: 0x0082F280
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Registers: eax = M, the Pal machine (the spec's `mach`); ecx = the category guid; xmm0 = the level. No stack argument. The tail call
+#   `jmp 0x8303C0` leaves with the callee's eax, so the function's own result is nothing.
+# M: +4 = the slots object (slot i at +4 + 0x2C * i), +8 = the record array, +0xC = the record count, +0x10 = the sound database D
+#   (u16 key count at D+0xA, u32 key table offset at D+0x14, 8-byte entries, key first). Records are 16 bytes: +0 parent, +4 volume, +8 pitch.
+# Does: the level is clamped (COMISS: below 0 -> 0.0, above 1.0 (0xB9B664) -> 1.0, NaN unchanged); 0x83C570 (the exe's own code) finds the
+#   key's index; with D, index < count and a record: the first 16 slots are searched for `[slot + 0] == record address`; none: [record + 4] = level;
+#   then the slots are searched again and a hit tail-calls 0x8303C0 with eax = the slot's address, xmm0 = the level.
+# Stub: 0x8303C0 (unported; `eax` = the slot, `xmm0` = the level; its code is not run; it returns 0).
+# Writes: [record + 4] only. Records: record 0 and 5 are not linked from the first sixteen slots (slot 16 links record 0: a slot past the search);
+#   slot 0 -> record 1, slot 1 -> record 3, slot 2 -> record 4, slot 15 -> record 2 (the last slot searched).
+# Branches (cases that reach each):
+#   level < 0 / level > 1 / NaN / in range: explicit cases 4 (1.5) and 5 (-0.5), the edge values of the level (0, 1, -1, 2, NaN) and the generated ones.
+#   no database (D null): explicit case 0. index >= count: explicit case 1.
+#   found record, no slot (store [record + 4]): explicit case 2 (record 0, linked only by slot 16, which is not searched).
+#   found record with a slot (tail call): explicit cases 3 (guid 5 -> record 2, slot 15), 4 (guid 3 -> record 1, slot 0), 5 (guid 7 -> record 3, slot 1).
+# Control word 0x027F (INFERRED main thread; this function uses SSE only).
+stubs:
+  - {name: slotlevel, at: 0x008303C0, convention: cdecl, args: [{name: slot, reg: eax}], returns: 0}
+args:
+  - {name: mach, kind: this, size: 0x20, reg: eax, fields: [{name: slotp, offset: 4, kind: ptr, to: slots}, {name: recp, offset: 8, kind: ptr, to: recs}, {name: count, offset: 0xC, kind: int, min: 0, max: 5, edges: bounded, default: 5}, {name: dbp, offset: 0x10, kind: ptr, to: db}]}
+  - {name: guid, kind: int, reg: ecx, min: 0, max: 9, edges: bounded}
+  - {name: level, kind: f32, reg: xmm0, min: -2, max: 3}
+  - {name: slots, kind: heap, size: 0x2D0, fields: [{name: l0, offset: 0x04, kind: ptr, to: recs, at: 0x10}, {name: l1, offset: 0x30, kind: ptr, to: recs, at: 0x30}, {name: l2, offset: 0x5C, kind: ptr, to: recs, at: 0x40}, {name: l15, offset: 0x29E, kind: ptr, to: recs, at: 0x20}, {name: l16, offset: 0x2C4, kind: ptr, to: recs, at: 0x00}]}
+  - {name: recs, kind: heap, size: 0x60, fields: [{name: v0, offset: 0x04, kind: f32, min: -2, max: 2}, {name: v1, offset: 0x14, kind: f32, min: -2, max: 2}, {name: v2, offset: 0x24, kind: f32, min: -2, max: 2}, {name: v3, offset: 0x34, kind: f32, min: -2, max: 2}, {name: v4, offset: 0x44, kind: f32, min: -2, max: 2}, {name: v5, offset: 0x54, kind: f32, min: -2, max: 2}]}
+  - {name: db, kind: heap, size: 0x40, fields: [{name: n, offset: 0xA, kind: u16, min: 0, max: 4, edges: bounded, default: 4}, {name: off, offset: 0x14, kind: int, min: 0x20, max: 0x20, edges: bounded, default: 0x20}, {name: k0, offset: 0x20, kind: int, min: 0, max: 9, edges: bounded}, {name: k1, offset: 0x28, kind: int, min: 0, max: 9, edges: bounded}, {name: k2, offset: 0x30, kind: int, min: 0, max: 9, edges: bounded}, {name: k3, offset: 0x38, kind: int, min: 0, max: 9, edges: bounded}]}
+# The stub cannot record xmm0; the capture of xmm0_lo32 at the return gives the level the tail call carried (the stub leaves xmm0 alone).
+capture: ["out:mach", "out:recs", calls, xmm0_lo32]
+cases:
+  - {guid: 3, level: 0.5, db: null}
+  - {guid: 4, level: 0.5, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
+  - {guid: 1, level: 0.25, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
+  - {guid: 5, level: 0.5, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
+  - {guid: 3, level: 1.5, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
+  - {guid: 7, level: -0.5, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
+generate: {seed: 82280, count: 60, edges: true}
