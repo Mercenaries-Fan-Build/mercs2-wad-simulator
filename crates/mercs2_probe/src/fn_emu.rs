@@ -241,6 +241,8 @@ pub struct Setup {
     pub xmm: Vec<(usize, [u8; 16])>,
     /// MXCSR at entry.
     pub mxcsr: u32,
+    /// Thread-block words the spec names by buffer, resolved to this case's addresses: `(table, index, value)`.
+    pub thread_words: Vec<(fn_services::ThreadTable, u32, u32)>,
 }
 
 /// How a run stopped.
@@ -267,6 +269,8 @@ pub struct Run {
     pub via: Vec<String>,
     /// Where the emulator differs from a processor in this case.
     pub marks: Vec<Mark>,
+    /// The calls the recording stubs received, in call order.
+    pub calls: Vec<fn_services::Call>,
 }
 
 /// The instructions a traced machine executed, and which instruction followed which.
@@ -537,6 +541,27 @@ impl Machine {
         if s.replace_imports {
             self.emu.get_data_mut().imports.clear();
         }
+        // ranges of the dump at their original addresses: pages the harness or a library already holds are never shared
+        for m in &s.dump_maps {
+            for (va, bytes) in &m.runs {
+                let mut page = *va as u64;
+                while page < *va as u64 + bytes.len() as u64 {
+                    if self.is_mapped(page) {
+                        return Err(format!("dump range {}: page 0x{page:08X} is already mapped (the image, a library or the harness)", m.name));
+                    }
+                    page += PAGE;
+                }
+                self.emu.mem_map(*va as u64, (bytes.len() as u64).next_multiple_of(PAGE), Prot::ALL).map_err(fail("map a dump range"))?;
+                self.mapped.push((*va as u64, (bytes.len() as u64).next_multiple_of(PAGE)));
+                self.emu.mem_write(*va as u64, bytes).map_err(fail("load a dump range"))?;
+            }
+            let (b, e) = (m.address as u64, m.address as u64 + m.size as u64 - 1);
+            let id = self.emu.add_mem_hook(HookType::MEM_WRITE, b, e, |uc, _k, address, size, _| {
+                track_dirty(uc, address, size);
+                true
+            });
+            self.hooks.push(id.map_err(fail("hook dump range writes"))?);
+        }
         // the thread block, its segment and the GDT behind it
         if s.active.has_thread {
             self.map_range(fn_services::TEB_BASE as u64, 0x3000)?;
@@ -618,13 +643,26 @@ impl Machine {
             let id = match kind {
                 fn_services::StubKind::Model => self.emu.add_code_hook(va as u64, va as u64, |uc, address, _| fn_services::run_model(uc, address as u32)),
                 fn_services::StubKind::Alloc => self.emu.add_code_hook(va as u64, va as u64, |uc, address, _| fn_services::run_alloc(uc, address as u32)),
+                fn_services::StubKind::Recorder => {
+                    if code.len() > 1 {
+                        // execution enters a stub only at its own address: the bytes after it are not code to run
+                        let inner = self.emu.add_code_hook(va as u64 + 1, va as u64 + code.len() as u64 - 1, |uc, address, _| {
+                            if uc.get_data().stop.is_none() {
+                                uc.get_data_mut().stop = Some(Stop::Fault(format!("execution entered 0x{address:08X}, inside a recording stub, at an address that is not the stub's own")));
+                                let _ = uc.emu_stop();
+                            }
+                        });
+                        self.hooks.push(inner.map_err(fail("guard a recording stub"))?);
+                    }
+                    self.emu.add_code_hook(va as u64, va as u64, |uc, address, _| fn_services::run_recorder(uc, address as u32))
+                }
             };
             self.hooks.push(id.map_err(fail("hook a stub"))?);
         }
         for page in stub_pages {
             let id = self.emu.add_code_hook(page, page + PAGE - 1, |uc, address, _| {
                 let at = address as u32;
-                let registered = uc.get_data().svc.as_ref().is_some_and(|a| a.models.contains_key(&at) || a.entries.contains_key(&at));
+                let registered = uc.get_data().svc.as_ref().is_some_and(|a| a.models.contains_key(&at) || a.entries.contains_key(&at) || a.recorders.contains_key(&at));
                 if registered || uc.get_data().stop.is_some() {
                     return;
                 }
@@ -758,7 +796,15 @@ impl Machine {
             let mut teb = vec![0u8; 0x3000];
             if let Some(a) = emu.get_data_mut().svc.as_mut() {
                 a.begin_case();
+                spans.extend(a.map_spans.iter().copied());
                 a.spans = spans;
+                for (table, index, value) in &case.thread_words {
+                    if *table == fn_services::ThreadTable::Fls {
+                        if let Some(slot) = a.fls.get_mut(*index as usize) {
+                            *slot = *value;
+                        }
+                    }
+                }
                 if a.has_thread {
                     teb[0x18..0x1C].copy_from_slice(&fn_services::TEB_BASE.to_le_bytes());
                     teb[0x2C..0x30].copy_from_slice(&fn_services::TLS_ARRAY.to_le_bytes());
@@ -770,6 +816,16 @@ impl Machine {
                     }
                     for (i, v) in a.tls_array.iter().enumerate() {
                         teb[0x1000 + 4 * i..0x1004 + 4 * i].copy_from_slice(&v.to_le_bytes());
+                    }
+                    // the words the spec gave as buffer names: this case's buffer addresses
+                    for (table, index, value) in &case.thread_words {
+                        let at = match table {
+                            fn_services::ThreadTable::TlsSlot => 0xE10 + 4 * *index as usize,
+                            fn_services::ThreadTable::TlsArray => 0x1000 + 4 * *index as usize,
+                            fn_services::ThreadTable::Teb => *index as usize,
+                            fn_services::ThreadTable::Fls => continue,
+                        };
+                        teb[at..at + 4].copy_from_slice(&value.to_le_bytes());
                     }
                 }
                 let _ = &a;
@@ -828,10 +884,12 @@ impl Machine {
             memory,
             via: Vec::new(),
             marks: Vec::new(),
+            calls: Vec::new(),
         };
         let mut run = run;
         if let Some(a) = self.emu.get_data_mut().svc.as_mut() {
             run.via = a.via();
+            run.calls = a.calls.clone();
         }
         run.marks = std::mem::take(&mut self.emu.get_data_mut().marks);
         self.restore();
@@ -867,6 +925,10 @@ pub(crate) mod fixture {
     pub const ALLOC_CALL: u32 = 0x0040_1260;
     pub const ALLOC_FN: u32 = 0x0040_1300;
     pub const UNMODELLED_CALL: u32 = 0x0040_1320;
+    pub const STUB_CALL: u32 = 0x0040_1340;
+    pub const CALL_AUTO_STUB_INNER: u32 = 0x0040_1380;
+    pub const CALL_IMAGE_STUB_INNER: u32 = 0x0040_13A0;
+    pub const GROW_CALL: u32 = 0x0040_13C0;
     pub const GLOBAL: u32 = 0x0040_2000;
 
     pub fn image() -> MappedImage {
@@ -919,6 +981,14 @@ pub(crate) mod fixture {
         put(ALLOC_FN, &[0x33, 0xC0, 0xC3]);
         // call [0x0040202C] (an import with no model, on the page of the models' stubs); ret
         put(UNMODELLED_CALL, &[0xFF, 0x15, 0x2C, 0x20, 0x40, 0x00, 0xC3]);
+        // f(obj): mov ecx,[esp+4]; mov edx,[ecx]; push 0x22; push ecx; call [edx+0x10]; ret   (a thiscall virtual call, callee pops 8)
+        put(STUB_CALL, &[0x8B, 0x4C, 0x24, 0x04, 0x8B, 0x11, 0x6A, 0x22, 0x51, 0xFF, 0x52, 0x10, 0xC3]);
+        // mov eax,0x0D200001 (one byte into the first auto stub); call eax; ret
+        put(CALL_AUTO_STUB_INNER, &[0xB8, 0x01, 0x00, 0x20, 0x0D, 0xFF, 0xD0, 0xC3]);
+        // mov eax,ALLOC_FN+1; call eax; ret
+        put(CALL_IMAGE_STUB_INNER, &[0xB8, 0x01, 0x13, 0x40, 0x00, 0xFF, 0xD0, 0xC3]);
+        // f(rec): mov eax,[esp+4]; push 4; push eax; call ALLOC_FN; add esp,8; ret
+        put(GROW_CALL, &[0x8B, 0x44, 0x24, 0x04, 0x6A, 0x04, 0x50, 0xE8, 0x34, 0xFF, 0xFF, 0xFF, 0x83, 0xC4, 0x08, 0xC3]);
         put(GLOBAL + 0x2C, &0x7777_1040u32.to_le_bytes());
         put(GLOBAL, &0.1f32.to_le_bytes());
         put(GLOBAL + 0x10, &0x7777_0000u32.to_le_bytes());
@@ -952,6 +1022,7 @@ pub(crate) mod fixture {
             st0: None,
             xmm: Vec::new(),
             mxcsr: 0x1F80,
+            thread_words: Vec::new(),
         }
     }
 }
