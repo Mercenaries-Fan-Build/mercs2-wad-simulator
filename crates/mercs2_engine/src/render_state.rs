@@ -90,8 +90,9 @@ pub fn rung(metric: f32, k: f32, rung_count: i32, min_lod: i32, unit: f32) -> (i
     let r = (((x.to_bits() >> 23) as u8).wrapping_sub(0x7E)) as i8 as i32;
     let r = if r < min_lod {
         min_lod
-    } else if r > rung_count - 1 {
-        rung_count - 1
+    } else if r > rung_count.wrapping_sub(1) {
+        // `sub ecx, 1` at `0x47077F` wraps in 32 bits.
+        rung_count.wrapping_sub(1)
     } else {
         r
     };
