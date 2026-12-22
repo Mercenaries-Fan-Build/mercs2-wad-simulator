@@ -1118,8 +1118,21 @@ fn unit(e: [f32; 3]) -> [f32; 3] {
 }
 
 /// `FUN_0090E010` (cdecl P, s; edx = T): the tie breaker of the tetrahedron reducer on a copy of the
-/// face values s.
-fn tet_tie(p: &Vec4, mut s: [f32; 4], tv: &[Vec4; 4]) -> i32 {
+/// face values s: the marks ([`tet_tie_marks`], `0x90E010`..`0x90E1B2`), then the first positive face.
+fn tet_tie(p: &Vec4, s: [f32; 4], tv: &[Vec4; 4]) -> i32 {
+    let s = tet_tie_marks(p, s, tv);
+    // 0x90E1B2..0x90E1E6: the first strictly positive face.
+    for (i, si) in s.iter().take(3).enumerate() {
+        if *si > 0.0 {
+            return i as i32;
+        }
+    }
+    -1
+}
+
+/// The face marks of `FUN_0090E010` (`0x90E010`..`0x90E1B2`) on the copy `s`, returned marked. Cut out of [`tet_tie`]
+/// without a change of behaviour, so that a test can read the marks the exe writes into its `s` (`0x90E184`).
+fn tet_tie_marks(p: &Vec4, mut s: [f32; 4], tv: &[Vec4; 4]) -> [f32; 4] {
     for i in 0..3 {
         let (j, k) = (NEXT[i], PREV[i]);
         // 0x90E034 / 0x90E045: `fcom 0, s; test ah, 0x41; jp` skips below 0 or unordered.
@@ -1142,13 +1155,7 @@ fn tet_tie(p: &Vec4, mut s: [f32; 4], tv: &[Vec4; 4]) -> i32 {
             s[k] = MINUS_ONE;
         }
     }
-    // 0x90E1B2..0x90E1E6: the first strictly positive face.
-    for (i, si) in s.iter().take(3).enumerate() {
-        if *si > 0.0 {
-            return i as i32;
-        }
-    }
-    -1
+    s
 }
 
 /// `FUN_009219B0` (cdecl P0, d1, Q0, d2, out): the closest points of segments P0 + s·d1 and
@@ -1808,5 +1815,83 @@ mod fn_vectors {
             }
             assert_eq!(norm(u32_at(exe, 0x20)), norm(src[3].to_bits()), "case {}: pts + 0x20 = d", c.index);
         }
+    }
+}
+
+/// Lane p2_physics_7: the exe's own bytes (`tests/fn_vectors/0090e010.vec`, run by `mercs2_probe fn-vectors`) against
+/// the port's tet_tie and its cut-out marks, in the file that holds them.
+#[cfg(test)]
+mod fn_vectors_p2_physics_7 {
+    use super::{tet_tie, tet_tie_marks, Vec4};
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn vec4_at(b: &[u8], off: usize) -> Vec4 {
+        [0, 1, 2, 3].map(|k| f32::from_bits(word(b, off + 4 * k)))
+    }
+
+    fn is_signalling(bits: u32) -> bool {
+        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
+    }
+
+    /// The invalid-operation NaN (BRIEF_LANE.md): the exe's `0xFFC00000` and the port's `0x7FC00000` are the same answer.
+    fn same_word(exe: u32, port: u32) -> bool {
+        exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
+    }
+
+    /// The signalling-NaN rule (BRIEF_LANE.md): on a row whose float inputs hold a signalling NaN, the top fraction bit
+    /// of every NaN output word is set on both sides (the emulator keeps the bits; a real x87 load quiets them).
+    fn quieted(bytes: &[u8]) -> Vec<u8> {
+        let mut out = bytes.to_vec();
+        for o in (0..bytes.len()).step_by(4) {
+            let b = word(bytes, o);
+            if b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0 {
+                out[o..o + 4].copy_from_slice(&(b | 0x0040_0000).to_le_bytes());
+            }
+        }
+        out
+    }
+
+    /// `0x90E010` (`FUN_0090e010`, cdecl, pops 0; edx = T): the tie breaker. Arguments: P (`[esp+4]`), s (`[esp+8]`, the
+    /// caller's local copy, written in place) and T (edx). Each row's `out:s` is compared word by word with the marks
+    /// [`tet_tie_marks`] gives (`0x90E184`), and eax with [`tet_tie`]'s answer, which is the first strictly positive face
+    /// of the marked s among its first three entries, or -1.
+    #[test]
+    fn fn_0090e010_tet_tie() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/0090e010.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0090e010"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        // answers: index 0 for -1, 1 for face 0, 2 for face 1, 3 for face 2
+        let mut answers = [0usize; 4];
+        let mut marked_rows = 0;
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let (p_bytes, s_bytes, t_bytes) = (&c.inputs[0], &c.inputs[1], &c.inputs[2]);
+            let p = vec4_at(p_bytes, 0);
+            let s = vec4_at(s_bytes, 0);
+            let t = [0, 16, 32, 48].map(|o| vec4_at(t_bytes, o));
+            let signalling = [p_bytes, s_bytes, t_bytes].iter().any(|b| (0..b.len()).step_by(4).any(|o| is_signalling(word(b, o))));
+            let marks = tet_tie_marks(&p, s, &t);
+            if marks != s {
+                marked_rows += 1;
+            }
+            let want_s: Vec<u8> = marks.iter().flat_map(|x| x.to_bits().to_le_bytes()).collect();
+            let got_s = &c.outputs[1];
+            let (got, want) = if signalling { (quieted(got_s), quieted(&want_s)) } else { (got_s.clone(), want_s) };
+            for o in (0..want.len()).step_by(4) {
+                let (e, q) = (word(&got, o), word(&want, o));
+                assert!(same_word(e, q), "case {} s word {} the exe {e:#010x}, the port {q:#010x}", c.index, o / 4);
+            }
+            let index = tet_tie(&p, s, &t);
+            assert_eq!(c.output_u32(0) as i32, index, "case {} the answer (eax)", c.index);
+            answers[(index + 1) as usize] += 1;
+        }
+        assert!(answers.iter().all(|&n| n > 0), "every answer -1, 0, 1, 2 is in the vectors: {answers:?}");
+        assert!(marked_rows > 0, "some rows mark a face");
     }
 }
