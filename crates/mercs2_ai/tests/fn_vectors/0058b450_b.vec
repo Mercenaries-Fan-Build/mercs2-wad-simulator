@@ -1,0 +1,21 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x0058b450
+# name: fn_0058b450_b
+# spec_sha256: 86063a2f00feeafac6ef8b3d538e14462a83a7e2756534f87e603d107a880bec
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: g_pool:global4@0x01175e4c,g_ready:global1@0x01175e50
+# captures: mem:0x01175E4C:4,mem:0x01175E50:1,mem:0x00ED9C60:0x1C
+# cases: 2
+# imports: DeleteCriticalSection=model EnterCriticalSection=model FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetTickCount=model InitializeCriticalSection=model InitializeCriticalSectionAndSpinCount=model LeaveCriticalSection=model QueryPerformanceCounter=model QueryPerformanceFrequency=model TlsGetValue=model TlsSetValue=model TryEnterCriticalSection=model memcpy=model memmove=model memset=model strlen=model strncpy=model
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# slots: census_sha256=584261029106b07b38b8ca786fd189cfc48739a462d20f07db27d891edf1fecb dump=chris-jacobs-mid-mission sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# via: 1 | slot 0x024586BC -> 0x0246E940 (dump mattias-nilson-jacket-skin)
+# via: 0 | slot 0x024586BC -> 0x0246E940 (dump mattias-nilson-jacket-skin, 0 bytes of body differ from the file)
+0	returned	-	00000000,01	00000000,00,00000000000000000000000000000000000000000000000000000000
+1	returned	-	00000000,00	00000000,00,00000000000000000000000000000000000000000000000000000000
