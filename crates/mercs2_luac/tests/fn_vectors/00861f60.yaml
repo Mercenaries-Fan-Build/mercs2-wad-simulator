@@ -1,0 +1,63 @@
+# FUN_00861F60 (pc-v10, 0x861F60..0x8620F8): `base_open` (lbaselib.c, `static`; reached through `luaopen_base`):
+#   lua_pushvalue(L, LUA_GLOBALSINDEX); lua_setglobal(L, "_G"); luaL_register(L, "_G", base_funcs);
+#   lua_pushliteral(L, LUA_VERSION); lua_setglobal(L, "_VERSION");
+#   auxopen(L, "ipairs", luaB_ipairs, ipairsaux); auxopen(L, "pairs", luaB_pairs, luaB_next);
+#   lua_createtable(L, 0, 1); lua_pushvalue(L, -1); lua_setmetatable(L, -2); lua_pushliteral(L, "kv"); lua_setfield(L, -2, "__mode");
+#   lua_pushcclosure(L, luaB_newproxy, 1); lua_setglobal(L, "newproxy");
+# Convention (PROVEN, disassembly): EAX = L (`mov esi,eax`), no stack argument, `ret` pops 0. The pushes of L's stack are inline
+# (`L->top` at +8: the globals table is copied from L+0x44/+0x48; each push first checks the collector's threshold: g = L+0x10,
+# `g+0x44 >= g+0x40` calls luaC_step 0x86B260, kept below the threshold here). The callees are recording stubs, and the test
+# compares their sequence with the vendored function's effects: lua_setfield 0x85DCD0 (ECX = index, EDI = name PTR), luaL_register
+# 0x85F500 (EAX = libname, ECX = L, stack = base_funcs: 24 rows and the NUL row, 200 bytes), luaS_newlstr 0x86A2B0 (stack: L, PTR,
+# len), lua_pushcclosure 0x85DA90 (EAX = n upvalues, stack = the function), luaH_new 0x869600 (stack: L, narray, nhash), lua_setmetatable
+# 0x85DDF0 (ECX = index). The names' bytes are captured from the image ranges the rows point to.
+function: 0x00861f60
+name: fn_00861f60
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: setfield
+    convention: cdecl
+    args: [{name: idx, reg: ecx}, {name: name, reg: edi, bytes: 16}]
+    returns: 0
+    at: 0x0085dcd0
+  - name: register
+    convention: cdecl
+    args: [{name: libname, reg: eax, bytes: 16}, {name: L, reg: ecx}, {name: l, bytes: 200}]
+    returns: 0
+    at: 0x0085f500
+  - name: newlstr
+    convention: cdecl
+    args: [{name: L}, {name: s, bytes: 16}, {name: len}]
+    returns: 0x00001000
+    at: 0x0086a2b0
+  - name: pushcclosure
+    convention: cdecl
+    args: [{name: n, reg: eax}, {name: f}]
+    returns: 0
+    at: 0x0085da90
+  - name: newtable
+    convention: cdecl
+    args: [{name: L}, {name: narr}, {name: nrec}]
+    returns: 0x00002000
+    at: 0x00869600
+  - name: setmetatable
+    convention: cdecl
+    args: [{name: idx, reg: ecx}]
+    returns: 0
+    at: 0x0085ddf0
+args:
+  - name: L
+    kind: in
+    reg: eax
+    size: 0x80
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x20}
+      - {name: g, offset: 16, kind: ptr, to: g}
+      - {name: gt_v, offset: 0x44, kind: int, default: 0x0e00c000, edges: none}
+      - {name: gt_t, offset: 0x48, kind: int, default: 5, edges: none}
+  - {name: g, kind: heap, size: 0x80, fields: [{name: threshold, offset: 0x40, kind: int, default: 0x7fffffff, edges: none}, {name: total, offset: 0x44, kind: int, default: 0, edges: none}]}
+  - {name: stk, kind: heap, size: 0x100}
+capture: [calls, "mem:0x00bb4540:0x30", "mem:0x00bdf2c0:0x10", "mem:0x00bd9a90:0x10", "mem:0x00bbb200:0x10", "mem:0x00be8c80:0x120", "mem:0x00be8fa0:0x40"]
+cases:
+  - {}
