@@ -1,0 +1,20 @@
+# Written by hand. FUN_009f5460 (wavelet vtable 0xB6AEFC slot 5), the twin of 0x9F2660: s0, s1 unused (ret 0x10 pops all four),
+# s2 = count (unsigned: 0 skips the loop, JBE at 0x9F5466), s3 = destination. Per element at 0x30 bytes: floats 0 at +0x00..+0x18
+# (seven), 1 at +0x1C..+0x2C (five), by FLDZ/FLD1 with FXCH. Out buffer: 8 transforms of 0x30 and a 0x20 guard filled 0xCD; count
+# bounded at 8. Case {} reaches the count == 0 jump, {s2: 1} and the generated ones the loop.
+function: 0x009f5460
+name: fn_009f5460
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - {name: s0, kind: int, min: 0, max: 0, default: 0}
+  - {name: s1, kind: int, min: 0, max: 0, default: 0}
+  - {name: s2, kind: int, min: 0, max: 8, default: 0, edges: bounded}
+  - {name: s3, kind: out, size: 0x1A0}
+capture: ["out:s3"]
+cases:
+  - {}
+  - {s2: 1}
+  - {s2: 2}
+  - {s2: 8}
+generate: {seed: 1, count: 40, edges: true}
