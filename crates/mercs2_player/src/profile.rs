@@ -122,6 +122,15 @@ impl PlayerProfile {
         self.dirty && self.autosave_enabled
     }
 
+    /// `FUN_006345B0`, the profile's reset of its flag bytes: clears `+0xA867`, runs `0x00634990` on `profile+0x18`, then sets
+    /// the dirty byte `+0x11` to 1, `+0x13` to 1, and clears `+0x10` ([`server_online`](Self::server_online)), `+0x12`, `+0x14`,
+    /// `+0x15` and `+0x16`. The bytes `+0x12`..`+0x16` and `+0xA867` are not held here, and `0x00634990` is not ported.
+    pub fn reset_flags(&mut self) {
+        println!("[unported] 0x00634990 profile+0x18 clear, run by the profile flag reset 0x006345B0");
+        self.dirty = true;
+        self.server_online = 0;
+    }
+
     /// `Player.SetCash(n [, suppress])` — `FUN_005DF480`.
     ///
     /// ⚠ **Two faithful quirks.** `suppress` is an undocumented optional Lua boolean that skips the
