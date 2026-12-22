@@ -1,0 +1,19 @@
+# FUN_00a00350 (entry 5 of the rotation unpacker table 0xCDF5F4, kind 5): the four floats at src copied to dst.
+# Convention: cdecl, src at [esp+4], dst at [esp+8], plain ret. Each lane is `fld m32; fstp m32` (a signalling NaN comes out quiet on a
+#   processor; the harness's emulator keeps its bits, so the test applies the signalling-NaN rule of BRIEF_LANE.md).
+# Reads src[0..16], writes dst[0..16]. No branches. Cases: ordinary values, +-0, +-inf, quiet and signalling NaN lanes (all
+#   0x00 / 0xFF buffers are the generator's edges).
+function: 0x00a00350
+name: fn_00a00350_spline_unpack_uncompressed
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: src, kind: in, size: 16}
+  - {name: dst, kind: out, size: 16}
+capture: ["out:dst"]
+cases:
+  - {src: "0000803f000000c0000060400000803e"}
+  - {src: "0100807f0000c07f000080ff00000080"}
+  - {src: "0000807f000080ff0000008000000000"}
+  - {src: "0100c07f0200807f0300807f0400807f"}
+generate: {seed: 16, count: 100, edges: true}
