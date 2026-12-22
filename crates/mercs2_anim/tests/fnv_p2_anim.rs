@@ -32,13 +32,93 @@ mod support {
     pub fn floats(b: &[u8]) -> Vec<u32> {
         b.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect()
     }
+
+    /// A signalling NaN: exponent all ones, mantissa not zero, top mantissa bit clear.
+    fn is_snan(bits: u32) -> bool {
+        (bits & 0x7F80_0000) == 0x7F80_0000 && (bits & 0x007F_FFFF) != 0 && (bits & 0x0040_0000) == 0
+    }
+
+    /// Signalling-NaN rows (main, 2026-12-21): the harness's emulator keeps a signalling NaN's bits through `fld`, and a
+    /// real x87 quiets it at the load (Intel's manual, INFERRED: nobody has run it on hardware). The port follows the
+    /// processor, so the port is never changed to match such a row. A row is one where a float input is one.
+    pub fn snan_row(float_inputs: &[u32]) -> bool {
+        float_inputs.iter().any(|&b| is_snan(b))
+    }
+
+    /// The bits of a float with its top mantissa bit set when it is a NaN (the quieting a real x87 does at a load).
+    fn quieted(bits: u32) -> u32 {
+        if f32::from_bits(bits).is_nan() {
+            bits | 0x0040_0000
+        } else {
+            bits
+        }
+    }
+
+    /// Compare one float output bit for bit. On a signalling-NaN row both NaN sides are quieted first. The invalid-
+    /// operation NaN (main, 2026-12-22): the exe's `0xFFC00000` against the arm64 port's `0x7FC00000`, in that order,
+    /// compares equal; nothing else is loosened.
+    pub fn same_f32(what: &str, exe: u32, rust: u32, snan: bool) {
+        if exe == 0xFFC0_0000 && rust == 0x7FC0_0000 {
+            return;
+        }
+        if snan {
+            assert_eq!(quieted(exe), quieted(rust), "{what} (a signalling-NaN row: both NaN sides quieted)");
+        } else {
+            assert_eq!(exe, rust, "{what}");
+        }
+    }
 }
 
 use mercs2_anim::graph::BonePose;
-use mercs2_anim::pose::HkaPose;
-use support::{all_returned, floats, load, word};
+use mercs2_anim::pose::{quat_axis_angle, HkaPose};
+use mercs2_formats::fn_vectors::End;
+use support::{all_returned, floats, load, same_f32, snan_row, word};
 
 const FN_8781C0: &str = include_str!("fn_vectors/008781c0.vec");
+const FN_88D400: &str = include_str!("fn_vectors/0088d400.vec");
+
+/// `0x88D400` (the quaternion of an angle about an axis, `(axis.xyz * sin(h), cos(h))`, `h = angle / 2`) against the
+/// port's `quat_axis_angle`. Tested-part:
+/// - Compared bit for bit (the four output words; a signalling-NaN row by the rule above): every returned row with
+///   `|angle| < 2^64`, which is 266 rows.
+/// - Not compared, 4 rows: `angle = +-f32::MAX`, so `h >= 2^63`. There the exe's CRT sine and cosine (`_CIsin` /
+///   `_CIcos`, msvcr80.dll, run in the harness) return values the port's f64 `sin` / `cos` do not: the port reduces the
+///   argument correctly and the exe's x87-range path does not. Open: matching it means modelling that x87 path (the
+///   harness's x87 is the emulator's, INFERRED for real hardware), and no check here says a game path reaches such an
+///   angle.
+/// - Not compared, 8 rows: `angle` infinite or NaN; the CRT's error path calls `GetModuleHandleA`, which the harness has
+///   no model for (`left`).
+#[test]
+fn fn_0088d400_quat_axis_angle() {
+    let v = load(FN_88D400, "0x0088d400");
+    let (mut compared, mut left, mut huge) = (0, 0, 0);
+    for c in &v.cases {
+        // Inputs: out (empty: an output), axis (16 bytes: x, y, z, w; the w word is read by the exe and never reaches
+        // the output), angle (4 bytes).
+        let axis_words = floats(&c.inputs[1]);
+        let angle_bits = word(&c.inputs[2], 0);
+        let angle = f32::from_bits(angle_bits);
+        if c.end != End::Returned {
+            assert!(!angle.is_finite(), "case {} ended {:?} on a finite angle", c.index, c.end);
+            left += 1;
+            continue;
+        }
+        if angle.abs() >= 18_446_744_073_709_551_616.0 {
+            assert_eq!(angle.abs(), f32::MAX, "case {}: the only huge angles in the vectors are +-f32::MAX", c.index);
+            huge += 1;
+            continue;
+        }
+        let snan = snan_row(&[axis_words[0], axis_words[1], axis_words[2], axis_words[3], angle_bits]);
+        let axis = [0, 1, 2, 3].map(|i| f32::from_bits(axis_words[i]));
+        let rust = quat_axis_angle(axis, angle);
+        let exe = floats(&c.outputs[0]);
+        for i in 0..4 {
+            same_f32(&format!("case {} lane {i}", c.index), exe[i], rust[i].to_bits(), snan);
+        }
+        compared += 1;
+    }
+    assert_eq!((compared, huge, left), (266, 4, 8), "the rows compared, the huge angles not compared, the infinite and NaN angles left");
+}
 
 /// The twelve floats of a bone record, bit for bit, in the order the exe lays them out (`+0x00`, `+0x10`, `+0x20`).
 fn bone_bits(p: &BonePose) -> Vec<u32> {
