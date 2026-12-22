@@ -52,6 +52,14 @@ mod support {
         (if sign == 1 { -value } else { value } as f32).to_bits()
     }
 
+    /// The finite `st0` as a double: the 64-bit significand times its power of two (exact where the low 11 bits are zero).
+    pub fn st0_as_f64(b: &[u8]) -> f64 {
+        let mant = u64::from_le_bytes(b[0..8].try_into().expect("eight bytes"));
+        let se = u16::from_le_bytes([b[8], b[9]]);
+        let value = if mant == 0 { 0.0 } else { mant as f64 * 2f64.powi(i32::from(se & 0x7FFF) - 16383 - 63) };
+        if se >> 15 == 1 { -value } else { value }
+    }
+
     /// An invalid operation gives `0xFFC00000` on any x86 processor and `0x7FC00000` on the arm64 machine the tests run on
     /// (BRIEF_LANE.md, "The NaN an invalid operation gives"): those two compare equal, nothing else is loosened.
     pub fn same_with_invalid_nan(exe: u32, port: u32) -> bool {
@@ -180,7 +188,7 @@ use support::{floats, load, returned, same_with_invalid_nan, st0_as_f32};
 /// and the count checks that the answers include 0 and non-zero values.
 #[test]
 fn fn_0040b610_box_distance() {
-    use mercs2_engine::explosion::box_distance;
+    use mercs2_engine::explosion::{box_distance, box_distance_squared};
     let v = load(include_str!("fn_vectors/0040b610.vec"), "0x0040b610");
     let (ok, other) = returned(&v);
     assert_eq!(other, 0);
@@ -192,6 +200,12 @@ fn fn_0040b610_box_distance() {
         let bx = floats::<6>(&c.inputs[2]);
         let exe = st0_as_f32(&c.outputs[0]);
         let port = box_distance(point, &model, &bx).to_bits();
+        // All ten bytes of `st0`: the exe's `fsqrt` under the 53-bit control word is the correctly rounded double root of
+        // the float sum, whose significand is that of the double (the low 11 bits of the 64 are zero) on every finite row.
+        if f32::from_bits(exe).is_finite() {
+            let root = f64::from(box_distance_squared(point, &model, &bx)).sqrt();
+            assert_eq!(support::st0_as_f64(&c.outputs[0]).to_bits(), root.to_bits(), "case {}: st0", c.index);
+        }
         assert!(same_with_invalid_nan(exe, port), "case {}: exe 0x{exe:08X}, port 0x{port:08X}", c.index);
         if f32::from_bits(exe) == 0.0 {
             zero += 1;
