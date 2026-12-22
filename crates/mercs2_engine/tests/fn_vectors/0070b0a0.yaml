@@ -1,0 +1,19 @@
+name: "blend channel set: override target + blend from the output, 0x70B0A0 (BlendChannel::set, projection.rs:152)"
+function: 0x0070b0a0
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+# Reads: edx = the channel C (0x160 bytes), eax = the source record S (params at S+0x40..+0x64), [esp+4] = seconds (f32).
+# Writes: [C+0x158] = 1 (byte, 0x70B0A2); if S != C, C+0x40..+0x64 = S+0x40..+0x64 (0x70B0A9..0x70B0E4, ten dwords);
+#   then 0x70B460 (the rebase, called with [esp] = seconds, ecx = C+0x70 (from), eax = C+0xE0 (out)): [C+0x150] = 0.0,
+#   [C+0x154] = seconds, and C+0x70+0x40..+0x64 = C+0xE0+0x40..+0x64 (out copied to from). It returns 4 (pops its arg).
+# This function pops 4 (its seconds argument); the call to 0x70B460 pops its own (4) and the stack is back at the return.
+# Callee 0x70B460 reads and writes only the channel. No globals are read. The `S != C` case is not generated: the harness
+# gives the two buffers separate addresses, so only the copy path is reached; the aliasing skip (0x70B0A9 JZ) is
+# covered by the port, which takes its source by value.
+args:
+  - {name: c, kind: this, reg: edx, size: 0x160}
+  - {name: s, kind: in, size: 0x68, reg: eax}
+  - {name: seconds, kind: f32, min: -10, max: 10}
+capture: [this]
+generate: {seed: 7, count: 300, edges: true}
