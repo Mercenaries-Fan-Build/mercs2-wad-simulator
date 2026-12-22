@@ -1,0 +1,26 @@
+# A scale from a soldier's level and mode (PC v1.0, `0x00573340`), plain `ret`, thiscall, ECX = the agent. Reads the dword at
+# +0xC38 (0 -> [0xBB3E44] 0.9, 1 -> [0xB9852C] 0.8, 2 -> [0xD2D840] 0.6, 3 -> [0xBA8724] 0.4, 4 -> [0xB9854C] 0.2, else
+# [0xBBB99C] 0.5) and the byte at +0xC6C: 0, 6 and 7 return that value; any other returns (1.0 - c) * 0.4 + c in single
+# floats. Returns XMM0. Caller: 0x573130 (0x5732B7).
+# Branches: every level 0..4 and above 4, the byte 0, 6, 7 and others.
+function: 0x00573340
+name: fn_00573340
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - name: agent
+    kind: in
+    reg: ecx
+    size: 0xC70
+    fields:
+      - {name: level, offset: 0xC38, kind: int, min: 0, max: 6, edges: bounded}
+      - {name: mode, offset: 0xC6C, kind: u8, min: 0, max: 8, edges: bounded}
+capture: [xmm0_lo32]
+cases:
+  - {agent: {level: 0, mode: 0}}
+  - {agent: {level: 1, mode: 1}}
+  - {agent: {level: 2, mode: 6}}
+  - {agent: {level: 3, mode: 7}}
+  - {agent: {level: 4, mode: 3}}
+  - {agent: {level: 5, mode: 2}}
+generate: {seed: 91, count: 80}
