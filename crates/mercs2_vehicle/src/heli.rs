@@ -973,7 +973,7 @@ mod fn_vectors {
     /// and `ESI+0x1B0` (angular). The exe writes `this+0xE4` only when the count is above 0, and otherwise keeps the byte.
     /// PART ONLY: the port's `rest_check` is a `bool`, so this test compares the rest byte on the rows where its entry value
     /// is 0 or 1. The one row whose entry byte is 200 with no contacts (the exe keeps 200; the port holds `true`) is
-    /// counted and not compared: it is the open difference, named in the handover. All 311 returned rows run; the spec's
+    /// counted and not compared: it is the open difference, named in the handover. All 322 returned rows run; the spec's
     /// comments name the case that reaches each branch.
     #[test]
     fn fn_00453670_check_rest_byte_0_or_1() {
@@ -985,7 +985,7 @@ mod fn_vectors {
         }
         let (v, other) = returned_cases(include_str!("../tests/fn_vectors/00453670.vec"), "0x00453670");
         let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
-        assert_eq!((ok.len(), other), (311, 0));
+        assert_eq!((ok.len(), other), (322, 0));
         let mut seen = [0usize; 5];
         let mut excluded = 0usize;
         for c in ok {
