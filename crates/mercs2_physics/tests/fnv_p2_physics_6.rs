@@ -77,6 +77,7 @@ mod support {
 
 use support::{f32_at, harness_addresses, load, returned, same_word, u32_at};
 use mercs2_physics::hkp::cylinder::{round_up_threshold, CylinderShape};
+use mercs2_physics::hkp::shape::{ConvexShape, ConvexVerticesShape};
 
 /// `0x8DE6B0` (`hkpAabbPhantom` calcAabb, `AabbPhantom::calc_aabb`): the eight floats of the box at `this+0xA0..0xBC`
 /// copied to `out`, min then max. Every returned row is compared bit for bit on all eight words.
@@ -185,4 +186,43 @@ fn fn_008c2f20_cylinder_new() {
     }
     assert!(computed > 0 && kept > 0, "rows that compute the global ({computed}) and keep it ({kept}) both occur");
     eprintln!("fn_008c2f20: {reverse_pair_words} words in the invalid-operation NaN reverse pair, not compared");
+}
+
+/// `0x8BB230` (the hull's vertex conversion, `ConvexShape::convert_vertex_ids` of `ConvexVerticesShape`): each id's vertex,
+/// the lane `id & 3` of block `id >> 2` (x, y, z at the block's 0x00, 0x10, 0x20) and w = bits(id | 0x3F000000). The
+/// exe's inputs: obj (the hull, its table pointer at +0x40), ids (u16), n, out, and the vertex table (four blocks, the
+/// heap buffer the spec gives). Every returned row is compared on the n vertices it writes, bit for bit.
+#[test]
+fn fn_008bb230_convert_vertex_ids() {
+    let v = load(include_str!("fn_vectors/8bb230.vec"), "0x008bb230");
+    let ok = returned(&v);
+    assert_eq!((ok.len(), v.cases.len()), (916, 916), "every row returns");
+    for c in ok {
+        assert_eq!(c.inputs.len(), 5, "case {}: obj, ids, n, out, vertex_table", c.index);
+        let (ids_bytes, table) = (&c.inputs[1], &c.inputs[4]);
+        let n = u32_at(&c.inputs[2], 0) as usize;
+        let ids: Vec<u16> = (0..n).map(|k| u16::from_le_bytes([ids_bytes[2 * k], ids_bytes[2 * k + 1]])).collect();
+        let blocks: Vec<[[f32; 4]; 3]> = (0..4)
+            .map(|b| [0, 1, 2].map(|comp| core::array::from_fn(|lane| f32_at(table, 0x30 * b + 0x10 * comp + 4 * lane))))
+            .collect();
+        let snan = (0..table.len() / 4).any(|w| support::is_snan(u32_at(table, 4 * w)));
+        let shape = ConvexVerticesShape {
+            radius: 0.0,
+            aabb_half_extents: [0.0; 4],
+            aabb_center: [0.0; 4],
+            rotated_vertices: blocks,
+            num_vertices: 16,
+            plane_equations: Vec::new(),
+        };
+        let mut out = vec![[0.0f32; 4]; 8];
+        shape.convert_vertex_ids(&ids, &mut out);
+        let norm = |w: u32| if snan { support::quieted(w) } else { w };
+        for (k, vertex) in out.iter().take(n).enumerate() {
+            for (w, x) in vertex.iter().enumerate() {
+                let at = 16 * k + 4 * w;
+                let (port, exe) = (norm(x.to_bits()), norm(u32_at(&c.outputs[0], at)));
+                assert!(support::same_word(port, exe), "case {}: vertex {k} word {w}: port {port:#010x}, exe {exe:#010x}", c.index);
+            }
+        }
+    }
 }
