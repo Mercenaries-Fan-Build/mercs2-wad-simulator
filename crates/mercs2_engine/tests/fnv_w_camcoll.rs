@@ -73,6 +73,7 @@ mod support {
             .collect();
         let word = |at: usize| u32::from_le_bytes([blob[at], blob[at + 1], blob[at + 2], blob[at + 3]]);
         let (count, mut at) = (word(0) as usize, 4);
+        assert!(count <= (blob.len() - 4) / 8, "{count} calls in a blob of {} bytes", blob.len());
         let mut out = Vec::new();
         for _ in 0..count {
             let (index, _ret) = (word(at) as usize, word(at + 4));
@@ -167,6 +168,8 @@ fn fn_0070fd40_base_camera_tail() {
         let mut rec = Recorder::default();
         base_camera_tail(&mut camera, dt, INV_TAU, &mut rec);
         let mut block = input.clone();
+        // The frame's pose is written back too: the exe leaves it as it was, so a port that changes it differs.
+        write_state(&mut block, 0x24, &camera.frame);
         write_state(&mut block, 0x44, &camera.previous);
         for (i, f) in camera.velocity.turn.iter().chain(camera.velocity.linear.iter()).enumerate() {
             block[4 * (0x19 + i)..4 * (0x1A + i)].copy_from_slice(&f.to_bits().to_le_bytes());
@@ -243,7 +246,7 @@ fn fn_007239a0_turret_water_slot() {
 }
 
 /// `0x710490`: the three output floats of every row against [`followed_anchor`]. The spec replaces `0x665AF0`
-/// (GetTransform) with a 27-byte shim that hands back the record at `this+0x1A0` when `this+0x1F0` is set; the port's
+/// (GetTransform) with a 39-byte shim that hands back the record at `this+0x1A0` when `this+0x1F0` is set; the port's
 /// item takes that record's position.
 #[test]
 fn fn_00710490_followed_anchor() {
