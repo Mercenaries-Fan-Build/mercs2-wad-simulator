@@ -31,6 +31,10 @@ pub fn points(body: &[u8]) -> Result<Vec<[f32; 2]>, String> {
     Ok((0..count).map(|i| [f(HEADER + i * POINT), f(HEADER + i * POINT + 4)]).collect())
 }
 
+/// The two floats `0x45EDA0` starts its nearest point from (`[0x1176710]`, `[0x1176714]`): a pair of `.bss` zeros: zero in the
+/// image and in the mid-mission capture.
+pub const NEAREST_SEED: [f32; 2] = [0.0, 0.0];
+
 /// A loaded `lineregion` asset as the engine holds it: its kind (`+0x14`), its points placed in world XZ (`+0x1C` count,
 /// `+0x20` points), its bounds (`+0x3C` min X, `+0x34` max X, `+0x40` min Z, `+0x38` max Z) and whether it has been
 /// placed (`+0x44`).
@@ -125,6 +129,62 @@ impl LineShape {
             }
         }
         count & 1 == 1
+    }
+
+    /// `FUN_0045EE50` (`eax` = the shape, `edx` = the point `(x, z)`, stack: edge index and out pointer; `ret 8`; the squared
+    /// distance in xmm0): the nearest point of edge `i`, from point `i` to the next (the first after the last), to `p`.
+    /// With `d` = `p` - start and `e` = end - start, `dot` = `e.z * d.z + d.x * e.x`: `dot <= 0` (`0x45EEBD`, `jc` not taken)
+    /// takes the start, `dot >= e.x * e.x + e.z * e.z` (`0x45EEFC`, `jc` not taken) the end, and a NaN either way goes on;
+    /// an edge of length 0 (`0x45EF40`) answers `[0xBEA9AC]` (`f32::MAX`) and leaves `out` alone; else the point is the start
+    /// plus `e` scaled by `dot` and by `[0xB9B664]` (1.0) over the length. `out` receives the point; the answer is the
+    /// squared distance from `p` to it, `z` term first. `None` for an `i` past the points (the exe reads past the array).
+    pub fn edge_nearest(&self, i: usize, p: [f32; 2], out: &mut [f32; 2]) -> Option<f32> {
+        let a = *self.points.get(i)?;
+        let next = if i + 1 >= self.points.len() { 0 } else { i + 1 };
+        let b = *self.points.get(next)?;
+        let (dx, dz) = (p[0] - a[0], p[1] - a[1]);
+        let (ez, ex) = (b[1] - a[1], b[0] - a[0]);
+        let dot = ez * dz + dx * ex;
+        if dot <= 0.0 {
+            *out = a;
+            return Some(dz * dz + dx * dx);
+        }
+        let len2 = ez * ez + ex * ex;
+        if dot >= len2 {
+            *out = b;
+            let (bz, bx) = (p[1] - b[1], p[0] - b[0]);
+            return Some(bz * bz + bx * bx);
+        }
+        if len2 == 0.0 {
+            return Some(f32::MAX);
+        }
+        let t = 1.0 / len2;
+        let along_z = ez * dot * t;
+        let along_x = t * (ex * dot);
+        let point = [a[0] + along_x, a[1] + along_z];
+        *out = point;
+        let (rx, rz) = (p[0] - point[0], p[1] - point[1]);
+        Some(rz * rz + rx * rx)
+    }
+
+    /// `FUN_0045EDA0` (`eax` = the place `(x, y, z)`, stack: the shape and the out pointer; `ret 8`; the distance in xmm0):
+    /// the least [`Self::edge_nearest`] over the edges `0..count` at `(x, z)` and its point. A distance replaces the best
+    /// when `best > distance` (`comiss; jbe`), so a NaN or a tie keeps the first. The best starts at `[0xBEA9AC]`
+    /// (`f32::MAX`) and its point at the two floats of `[0x1176710]` ([`NEAREST_SEED`]); an edge that leaves its point
+    /// alone passes the previous edge's on. The point comes back as `(x, 0, z)` (`0x45EE2D` writes `out[1] := 0`).
+    pub fn nearest_point(&self, at: [f32; 3]) -> (f32, [f32; 3]) {
+        let p = [at[0], at[2]];
+        let mut edge_point = NEAREST_SEED;
+        let mut best = f32::MAX;
+        let mut best_point = NEAREST_SEED;
+        for i in 0..self.points.len() {
+            let Some(distance) = self.edge_nearest(i, p, &mut edge_point) else { break };
+            if best > distance {
+                best = distance;
+                best_point = edge_point;
+            }
+        }
+        (best, [best_point[0], 0.0, best_point[1]])
     }
 
     /// `Pg.GetLineRegionPoints`'s lists (`FUN_005D7160`): the x and the z of each point, `None` for 2 points or fewer
