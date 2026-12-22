@@ -420,17 +420,25 @@ mod fn_vectors {
         assert!(snan_rows > 0, "the signalling-NaN rule is exercised by some rows");
     }
 
-    /// The 80-bit x87 register image (10 bytes, little-endian) as an f64. Exact for the finite values these vectors hold
-    /// (their significands are 24 bits at most).
-    fn ext_to_f64(b: &[u8]) -> f64 {
-        let m = u64::from_le_bytes(b[0..8].try_into().expect("8 bytes"));
-        let se = u16::from_le_bytes([b[8], b[9]]);
-        let sign = if se & 0x8000 != 0 { -1.0 } else { 1.0 };
-        let e = i32::from(se & 0x7FFF);
-        if m == 0 {
-            return sign * 0.0;
-        }
-        sign * (m as f64) * 2f64.powi(e - 16383 - 63)
+    /// The 80-bit x87 register image (10 bytes, little-endian: 64-bit significand with its integer bit, then sign and
+    /// 15-bit exponent) of a finite `f64`, exact. The comparison is on these bytes so that every captured bit counts (an
+    /// f64 conversion of the captured image drops the low bits of the significand).
+    fn f64_to_ext(x: f64) -> [u8; 10] {
+        assert!(x.is_finite(), "a finite st0");
+        let bits = x.to_bits();
+        let sign = (bits >> 63) as u16;
+        let e = ((bits >> 52) & 0x7FF) as i32;
+        let frac = bits & 0x000F_FFFF_FFFF_FFFF;
+        let (m, se) = if e == 0 {
+            assert_eq!(frac, 0, "a normal number or zero");
+            (0u64, sign << 15)
+        } else {
+            ((1u64 << 63) | (frac << 11), sign << 15 | (e - 1023 + 16383) as u16)
+        };
+        let mut out = [0u8; 10];
+        out[0..8].copy_from_slice(&m.to_le_bytes());
+        out[8..10].copy_from_slice(&se.to_le_bytes());
+        out
     }
 
     /// `fn_008c2320_least_rounding_up`: `0x8C2320` on its two specs, each one case with no arguments. `008c2320.vec` runs on
@@ -449,8 +457,7 @@ mod fn_vectors {
             assert_eq!(v.cases.len(), 1);
             for c in &v.cases {
                 assert_eq!(c.end, End::Returned, "case {} returned", c.index);
-                let want = ext_to_f64(&c.outputs[0]);
-                assert_eq!(search_least_rounding_up(end).to_bits(), want.to_bits(), "st0 of case {}", c.index);
+                assert_eq!(f64_to_ext(search_least_rounding_up(end)).as_slice(), c.outputs[0].as_slice(), "st0 of case {}", c.index);
             }
         }
     }
