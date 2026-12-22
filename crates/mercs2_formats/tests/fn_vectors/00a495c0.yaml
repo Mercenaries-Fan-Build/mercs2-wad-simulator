@@ -1,0 +1,41 @@
+# 0x00A495C0: the oriented-box variant of the MOPP query's set-up (hkpMoppObbVirtualMachine query object), its sibling of
+# the AABB set-up 0x00A49960. pc-v10 disassembly read 2026-12-22. thiscall, ecx = the query object `this` (0x40), 5
+# stack words, `ret 0x14`:
+#   s0 (+8)  = the MOPP code object: f32 origin at +0x10..+0x18, f32 ints-per-unit at +0x1C, pointer at +0x20 to the code bytes.
+#   s1 (+0xC)  = a 3x4 float block: rows at +0x00/+0x10/+0x20 (3 floats each), translation at +0x30..+0x38.
+#   s2 (+0x10) = f32 half-extent vector.   s3 (+0x14) = f32 radius.   s4 (+0x18) = stored at [this].
+#   [this+0x30] = s0.
+#   per axis j: row_k[j] * v[k] products each stored as f32 (|.| taken), e[j] = ((|row1[j]*v1| + |row0[j]*v0|) + |row2[j]*v2|) + radius;
+#   c[j] = translation[j] - origin[j]; hi[j] = (c[j] + e[j]) * scale; lo[j] = (-e[j] + c[j]) * scale (f32 each);
+#   [this+0x10/+0x14/+0x18] = fistp(hi[x/y/z]) + 1 ; [this+0x20/+0x24/+0x28] = fistp(lo[x/y/z]) - 1 (fistp: round to nearest even,
+#   0x80000000 outside the i32 range or NaN, control word 0x027F);
+#   then the root state {H = (hi>>16)+1, L = lo>>16 (words read back from the object), zeros} goes to FUN_00A48E10 with the code
+#   pointer and 0; [this+0x34] = (code[0] != 0x0D) - 1.
+# Globals: [0xE78B7C] = 1 and the three pokes below are what the drafter found the Havok key gate (FUN_00A3EA60, reached from
+# 0xA48E10 at 0xA48E1C) needs to pass: strstr of the licence string; the port's query_aabb does not model the gate.
+# Branches: [this+0x34] on code[0]: case with code byte 0x0D (c0) and without. The VM then returns at once (byte 0 = Return; 0x0D is
+# the 5-byte chunk header followed by a 0 Return), so the output array [this] is never written.
+function: 0x00a495c0
+name: obb_query_bounds
+convention: thiscall
+imports: auto
+libraries: [msvcr80.dll]
+fpu_cw: 0x027F
+poke: [{address: 0x00b6d760, bytes: "51efe672"}, {address: 0x00ba8848, bytes: "434c49454e542e"}, {address: 0x00ba8874, bytes: "dac5fd59"}]
+args:
+  - {name: ecx, kind: this, size: 0x40}
+  - {name: ebx, kind: int, reg: ebx, default: 0}
+  - {name: s0, kind: in, size: 0x30, fields: [{name: f10, offset: 16, kind: f32, min: -20, max: 20}, {name: f14, offset: 20, kind: f32, min: -20, max: 20}, {name: f18, offset: 24, kind: f32, min: -20, max: 20}, {name: f1c, offset: 28, kind: f32, min: 0.5, max: 64}, {name: f20, offset: 32, kind: ptr, to: s0_20}]}
+  - {name: s1, kind: in, size: 0x40, fields: [{name: f0, offset: 0, kind: f32, min: -3, max: 3}, {name: f4, offset: 4, kind: f32, min: -3, max: 3}, {name: f8, offset: 8, kind: f32, min: -3, max: 3}, {name: f10, offset: 16, kind: f32, min: -3, max: 3}, {name: f14, offset: 20, kind: f32, min: -3, max: 3}, {name: f18, offset: 24, kind: f32, min: -3, max: 3}, {name: f20, offset: 32, kind: f32, min: -3, max: 3}, {name: f24, offset: 36, kind: f32, min: -3, max: 3}, {name: f28, offset: 40, kind: f32, min: -3, max: 3}, {name: f30, offset: 48, kind: f32, min: -50, max: 50}, {name: f34, offset: 52, kind: f32, min: -50, max: 50}, {name: f38, offset: 56, kind: f32, min: -50, max: 50}]}
+  - {name: s2, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, min: -3, max: 3}, {name: f4, offset: 4, kind: f32, min: -3, max: 3}, {name: f8, offset: 8, kind: f32, min: -3, max: 3}]}
+  - {name: s3, kind: f32, min: 0, max: 2}
+  - {name: s4, kind: int, default: 0}
+  - {name: s0_20, kind: heap, size: 0x10, fields: [{name: f0, offset: 0, kind: u8, min: 0, max: 0, edges: bounded}]}
+  - {name: g_00e78b7c, kind: global, address: 0x00e78b7c, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 1, max: 1, edges: bounded}]}
+capture: [eax, "out:ecx"]
+cases:
+  - {g_00e78b7c: {v: 1}}
+  - {g_00e78b7c: {v: 1}, s0_20: {f0: 13}}
+  - {g_00e78b7c: {v: 1}, s0: {f10: 1, f14: 2, f18: 3, f1c: 4}, s1: {f0: 1, f14: 1, f28: 1, f30: 10, f34: 10, f38: 10}, s2: {f0: 1, f4: 1, f8: 1}, s3: 0.25}
+  - {g_00e78b7c: {v: 1}, s0_20: {f0: 13}, s0: {f10: 1, f14: 2, f18: 3, f1c: 4}, s1: {f0: 1, f14: 1, f28: 1, f30: 10, f34: 10, f38: 10}, s2: {f0: -1, f4: -1, f8: -1}, s3: 0.25}
+generate: {seed: 3, count: 150, edges: true}
