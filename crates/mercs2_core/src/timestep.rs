@@ -167,6 +167,8 @@ pub struct Time {
     /// Timer `+0x10`: the steps the frame's dt holds; `+0x14` the steps of the fixed-step modes.
     pub steps: i32,
     pub substeps: i32,
+    /// Timer `+0x24`, a byte: the resets `0x4F5B30` and `0x4F5B70` clear it.
+    pub flag_24: bool,
     /// `[0x1175D2A]`: the timer runs (`0x4F5BC0`; `0x4F5BD0` stops it).
     pub running: bool,
     /// `[0x1175D2B]`: the sim dt is 0.
@@ -214,6 +216,7 @@ impl Default for Time {
             elapsed: 0.0,
             steps: 1,
             substeps: 1,
+            flag_24: false,
             running: false,
             zero_dt: false,
             mode: 0,
@@ -241,6 +244,25 @@ impl Time {
     /// A clock on `frame_rate`, not yet running.
     pub fn new(frame_rate: FrameRate) -> Self {
         Self { frame_rate, ..Self::default() }
+    }
+
+    /// Timer vtable `+0x0C`, `0x4F5B30`: the timer's fields go back to a timer that has not stepped: the sim time 0,
+    /// both step counts 1, the sim dt `[0xBCD278]` ([`NOT_RUNNING_DT`]), the frame dt `[0xB977F8]` ([`DT_MIN`]) and the
+    /// byte `+0x24` ([`Time::flag_24`]) clear. The controller word at `+0x28` is cleared as well, which the port does
+    /// not hold.
+    pub fn reset(&mut self) {
+        self.elapsed = 0.0;
+        (self.steps, self.substeps) = (1, 1);
+        self.dt = NOT_RUNNING_DT;
+        self.frame_dt = DT_MIN;
+        self.flag_24 = false;
+    }
+
+    /// Timer vtable `+0x10`, `0x4F5B70`: the mode-1 controller at `+0x28`, when there is one, is torn down
+    /// (`0x4F5960`) and the fields go back as [`Time::reset`] sets them. The port holds no controller, so there is
+    /// nothing to tear down.
+    pub fn release(&mut self) {
+        self.reset();
     }
 
     /// Timer vtable `+0x14`, `0x4F5BC0`: the sim time restarts and the timer runs.
@@ -342,8 +364,10 @@ impl Time {
             self.dt = 0.0;
         }
         // `0x6CECF0` hands the steps back unchanged without a client session (`+0xC` = 1); the clamp after it.
-        let limit = if matches!(mode, 1 | 2) { cfg.most_steps(self.networked) } else { 1 } + 1;
-        let n = self.steps.clamp(0, limit.max(0));
+        // `0x4F58AD..0x4F58BB`: `ecx = most + 1` wraps, and a negative steps gives 0, else steps above `ecx` gives `ecx`,
+        // which is negative when the most steps is -2 or less.
+        let limit = (if matches!(mode, 1 | 2) { cfg.most_steps(self.networked) } else { 1 }).wrapping_add(1);
+        let n = if self.steps < 0 { 0 } else if self.steps > limit { limit } else { self.steps };
         self.dt *= n as f32;
         self.elapsed += self.dt;
         self.zero_dt = self.dt == 0.0;
@@ -457,5 +481,136 @@ mod tests {
         assert_eq!((t.substeps, t.dt), (2, 2.0 * (1.0 / 60.0)));
         t.frame_step(0.050, false, true);
         assert_eq!((t.substeps, t.dt), (2, 0.050));
+    }
+}
+
+#[cfg(test)]
+mod fn_vectors_i2_core_01 {
+    //! `0x4F5530` against the exe's own bytes (`tests/fn_vectors/004f5530.yaml` and `004f5530_hybrid.yaml`, written by
+    //! `mercs2_probe fn-vectors`): the step's private item `Time::step_timer`, on the timer object and globals each case
+    //! gives, compared word by word with what the exe left.
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x004f5530"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    fn word(b: &[u8], o: usize) -> u32 {
+        u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+    }
+
+    /// An invalid operation gives `0xFFC00000` on any x86 processor and `0x7FC00000` on the arm64 machine the tests run on
+    /// (BRIEF_LANE.md, "The NaN an invalid operation gives"); where the exe's word is exactly the first and the port's
+    /// exactly the second they are the same result. Nothing else is loosened.
+    fn same_f32(want: u32, got: u32) -> bool {
+        want == got || (want == 0xFFC0_0000 && got == 0x7FC0_0000)
+    }
+
+    /// The port's `Time` as the case's globals hold it, and the step's three arguments `(real_dt, paused, in_state)`.
+    /// Inputs in the spec's order: timer, real_dt, paused, in_state, `[0x1175D2A]` (running, zero dt), `[0xDFBD75]`, the
+    /// `[framerate]` block, the clock object (time scale at `+0x3C`), its pointer, `[0xDFDC98]`, `[0x1175DA0]`,
+    /// `[0x1176170]`, `[0x1175D38]`, `[0xD1E63C]`, `[0xD1EA6C]`.
+    fn time_of(c: &Case) -> (Time, f32, bool, bool) {
+        let (timer, cfg, ts) = (&c.inputs[0], &c.inputs[6], &c.inputs[7]);
+        let f = |b: &[u8], o: usize| f32::from_bits(word(b, o));
+        let frame_rate = FrameRate {
+            mode: word(cfg, 0x00) as i32,
+            net_mode: word(cfg, 0x04) as i32,
+            rate: f(cfg, 0x08),
+            min_steps: word(cfg, 0x0C) as i32,
+            max_steps: word(cfg, 0x10) as i32,
+            net_min_steps: word(cfg, 0x14) as i32,
+            net_max_steps: word(cfg, 0x18) as i32,
+            margin_up: f(cfg, 0x1C),
+            margin_down: f(cfg, 0x20),
+            wait_down: f(cfg, 0x24),
+            wait_up: f(cfg, 0x28),
+            b898: cfg[0x2C] != 0,
+            no_wait: cfg[0x2D] != 0,
+            strict: cfg[0x2E] != 0,
+        };
+        let t = Time {
+            steps: word(timer, 0x10) as i32,
+            substeps: word(timer, 0x14) as i32,
+            elapsed: f(timer, 0x18),
+            dt: f(timer, 0x1C),
+            frame_dt: f(timer, 0x20),
+            flag_24: timer[0x24] != 0,
+            running: c.inputs[4][0] != 0,
+            zero_dt: c.inputs[4][1] != 0,
+            mode: word(&c.inputs[12], 0) as i32,
+            networked: c.inputs[5][0] != 0,
+            timescale: f(ts, 0x3C),
+            second_scale: f(&c.inputs[9], 0),
+            ramp_done: word(timer, 0x44) == 1,
+            step_rate: f(&c.inputs[13], 0),
+            rate: f(&c.inputs[14], 0),
+            frame_rate,
+            ..Time::default()
+        };
+        (t, f(&c.inputs[1], 0), word(&c.inputs[2], 0) & 0xFF != 0, word(&c.inputs[3], 0) & 0xFF != 0)
+    }
+
+    fn check(text: &str, rows: usize) {
+        let v = load(text);
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len() - ok.len()), (rows, 0));
+        let (mut not_running, mut stepped) = (0, 0);
+        for c in ok {
+            let (mut t, real_dt, paused, in_state) = time_of(c);
+            let was = t;
+            t.step_timer(real_dt, paused, in_state);
+            let (timer, rz) = (&c.outputs[0], &c.outputs[1]);
+            let n = c.index;
+            let before = &c.inputs[0];
+            assert_eq!(word(timer, 0x10), t.steps as u32, "case {n} +0x10 steps");
+            assert_eq!(word(timer, 0x14), t.substeps as u32, "case {n} +0x14 substeps");
+            for (o, want, name) in [(0x18, t.elapsed, "sim time"), (0x1C, t.dt, "sim dt"), (0x20, t.frame_dt, "frame dt")] {
+                assert!(same_f32(word(timer, o), want.to_bits()), "case {n} +{o:#X} {name}: exe {:#010X}, port {:#010X}", word(timer, o), want.to_bits());
+            }
+            assert_eq!(&timer[0x24..0x44], &before[0x24..0x44], "case {n} the timer's bytes +0x24..+0x44 (the controller pointer and the critical section) are untouched");
+            assert_eq!(word(timer, 0x44) == 1, t.ramp_done, "case {n} +0x44 the ramp word is 1 exactly when it is taken");
+            if !was.ramp_done {
+                assert!(word(timer, 0x44) == 1 || !t.running, "case {n} +0x44 set when the timer runs");
+            }
+            assert_eq!(&timer[0x48..], &before[0x48..], "case {n} the timer's bytes past +0x48 are untouched");
+            assert_eq!(rz[0] != 0, t.running, "case {n} [0x1175D2A]");
+            assert_eq!(rz[1] != 0, t.zero_dt, "case {n} [0x1175D2B]");
+            assert_eq!(word(&c.outputs[2], 0), t.mode as u32, "case {n} [0x1175D38]");
+            assert!(same_f32(word(&c.outputs[3], 0), t.step_rate.to_bits()), "case {n} [0xD1E63C]");
+            assert!(same_f32(word(&c.outputs[4], 0), t.rate.to_bits()), "case {n} [0xD1EA6C]");
+            assert!(same_f32(word(&c.outputs[5], 0), t.second_scale.to_bits()), "case {n} [0xDFDC98]");
+            if was.running {
+                stepped += 1;
+            } else {
+                not_running += 1;
+            }
+        }
+        assert!(stepped > 0 && not_running > 0, "the cases reach the not-running return and the step");
+    }
+
+    /// `0x4F5530`, `Time::step_timer`, framerate mode 0 (Variable) and the default arm (any other mode): the timer object, the
+    /// pause and in-state bytes, the running byte, the networked byte, the `[framerate]` block, the time scale and the second
+    /// scale are read; the timer's step counts and times, `[0x1175D2B]`, `[0x1175D38]`, `[0xD1E63C]`, `[0xD1EA6C]` and
+    /// `[0xDFDC98]` are written. PARTIAL: the mode 1 controller arm, a non-zero `[0x1175DA0]` / `[0x1176170]` (the calls
+    /// `0x50C830` and `0x6C8F20`, which the port does not make), a non-zero controller pointer `+0x28`, and the networked
+    /// session's answer of `0x6CECF0` (the spec replaces it by the identity on the steps) are not compared.
+    #[test]
+    fn fn_004f5530_step_timer_variable_and_default_arm() {
+        check(include_str!("../tests/fn_vectors/004f5530.vec"), 400);
+    }
+
+    /// `0x4F5530`, `Time::step_timer`, framerate mode 2 (hybrid): the arm that takes the first whole multiple of `1 / rate`
+    /// over the frame, within the fewest and most steps (`0x4F54F0`, `0x4F54B0`, which the harness runs as the image has
+    /// them). The same PARTIAL as above.
+    #[test]
+    fn fn_004f5530_hybrid_step_timer() {
+        check(include_str!("../tests/fn_vectors/004f5530_hybrid.vec"), 401);
     }
 }
