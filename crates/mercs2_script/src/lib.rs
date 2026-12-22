@@ -377,6 +377,20 @@ pub trait EngineHost {
         println!("[unported] 0x02D20000 AddBoundary of region {region:#x}: this host has no world for the LineRegion record 0x17BDC68 and BoundaryData 0x17BDCB8");
         None
     }
+    /// Whether net client slot `slot` (`0..`[`NET_CLIENT_SLOTS`]) is in use: the word at `+0x10` of the 0x18-byte slot at
+    /// `+0x11164 + 0x18 * slot` of the net object (`0x700AC5`). A host with no net clients has none.
+    fn net_client_slot_in_use(&self, slot: u8) -> bool {
+        thread_local! { static SAID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) } }
+        if slot == 0 && !SAID.with(|s| s.replace(true)) {
+            println!("[unported] 0x00700AB0 net client slots (net object +0x11164): this host has no net clients, so no slot is sent to");
+        }
+        false
+    }
+    /// The virtual method at `+0x14` of net client slot `slot` (`0x700ACB`), called with the 8-byte message block
+    /// `message`. Never reached on a host whose slots are not in use.
+    fn net_client_send(&mut self, slot: u8, message: [u8; 8]) {
+        println!("[unported] virtual +0x14 of net client slot {slot} (called at 0x00700AF2): message {message:02x?} is not sent");
+    }
     /// `MrxUtil._TeleportHero` — move the player to a world position. (Lua binding wired in a later
     /// phase, once its C-binding bottom-out is pinned; the seam is final.)
     fn teleport_hero(&mut self, pos: [f32; 3]);
@@ -2744,6 +2758,24 @@ impl Loader {
 
 fn rt_err(msg: impl Into<String>) -> mercs2_luac::rt::Error {
     mercs2_luac::rt::Error::RuntimeError(msg.into())
+}
+
+/// The net object's client slot count (`0x700AFA`: `cmp bl,0x40`).
+pub const NET_CLIENT_SLOTS: u8 = 0x40;
+
+/// `0x00700AB0` (`eax` = the net object): for each of the [`NET_CLIENT_SLOTS`] client slots in use, call the slot's
+/// virtual method `+0x14` with an 8-byte message block whose bytes are zero except the one at `+4`, which holds the slot
+/// index (`0x700AD0..0x700AE7`: `al ^= (al ^ bl) & 0x7F` on a zero byte). `Player.RemoveAllBoundary`'s server path
+/// reaches it through `0x6A4AB0`.
+pub fn net_send_to_clients(host: &mut dyn EngineHost) {
+    for slot in 0..NET_CLIENT_SLOTS {
+        if host.net_client_slot_in_use(slot) {
+            let byte = 0u8;
+            let mut message = [0u8; 8];
+            message[4] = byte ^ ((byte ^ slot) & 0x7F);
+            host.net_client_send(slot, message);
+        }
+    }
 }
 
 /// The engine's Lua script host.
