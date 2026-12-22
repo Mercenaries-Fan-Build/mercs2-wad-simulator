@@ -1,0 +1,22 @@
+name: "0x885CA0 (hkaAnimatedSkeleton slot 7: sample one float slot)"
+function: 0x00885ca0
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+# ECX = the skeleton; stack: out float, slot, cache. Calls 0x884270 (a recording stub) with (0, 0, 0, 1, &slot, out, cache).
+stubs:
+  - name: combine
+    convention: thiscall
+    at: 0x00884270
+    args: [{name: self}, {name: nb}, {name: bones}, {name: out}, {name: nf}, {name: slots, bytes: 4}, {name: fout}, {name: cache}]
+    returns: 0
+args:
+  - {name: self, kind: this, size: 0x28}
+  - {name: out, kind: int}
+  - {name: slot, kind: int}
+  - {name: cache, kind: int}
+capture: [calls]
+cases:
+  - {out: "0x11111111", slot: 5, cache: "0x22222222"}
+  - {out: 0, slot: -1, cache: 0}
+generate: {seed: 67, count: 10, edges: false}
