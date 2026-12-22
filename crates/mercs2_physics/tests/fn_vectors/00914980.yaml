@@ -2,12 +2,12 @@
 # (the manager's removeContactPoint, 0x8D4180), then nA = nB = np = 0. Stack args: [esp+4] = man, [esp+8] = mgr,
 # [esp+0xC] = owner. Reads: man+0 (nA), man+1 (nB), man+2 (np), man+4+8k+2 (the id of point k, u16, for k < np).
 # Writes: man+0 = 0, man+2 = 0, man+1 = 0. Point records and the ids table are not written.
-# Branches (the draft's coverage 12/33 said so): the loop skip at 0x91499E (id == 0xFFFF: no call) and the loop
-# exit at 0x9149BB; the CALL at 0x9149AD (id != 0xFFFF) is NOT reached by these cases, because the call goes through
-# mgr's vtable, whose target (0x8D4180, the live ContactManager's removeContactPoint) needs a live manager object the
-# harness cannot build from here. Every id in the vectors is therefore 0xFFFF. mgr and owner are only passed on the
-# stack: the function reads them only on the call path, so on these rows neither is dereferenced.
-# The function is open for the call path: see the test's name (fn_00914980_remove_all_without_calls).
+# Branches: the loop skip at 0x91499E (id == 0xFFFF: no call), the CALL at 0x9149AD (id != 0xFFFF) and the loop exit at 0x9149BB.
+# The call goes through mgr's vtable (+0x14, 0x8D4180 in the game); here mgr is a buffer whose first word points at a vtable
+# buffer whose +0x14 is the exe's own `ret 8` at 0x41D1E3 (`c2 08 00`, the end of FUN_0041D1C0), which takes the two pushed
+# words and returns, so the call is made and its arguments are not recorded. The ids a row's calls carried are therefore
+# compared as the points' own ids (every point with an id other than 0xFFFF is removed, in point order), not read from the
+# exe. mgr and owner are only passed on the stack.
 function: 0x00914980
 name: fn_00914980
 convention: cdecl
@@ -21,13 +21,18 @@ args:
       - {name: nA, offset: 0x00, kind: u8, min: 0, max: 255, default: 0}
       - {name: nB, offset: 0x01, kind: u8, min: 0, max: 255, default: 0}
       - {name: np, offset: 0x02, kind: u8, min: 0, max: 4, default: 0, edges: bounded}
-      - {name: id0, offset: 0x06, kind: u16, min: 65535, max: 65535, default: 65535, edges: bounded}
-      - {name: id1, offset: 0x0E, kind: u16, min: 65535, max: 65535, default: 65535, edges: bounded}
-      - {name: id2, offset: 0x16, kind: u16, min: 65535, max: 65535, default: 65535, edges: bounded}
-      - {name: id3, offset: 0x1E, kind: u16, min: 65535, max: 65535, default: 65535, edges: bounded}
-  - {name: mgr, kind: int, default: 0}
+      - {name: id0, offset: 0x06, kind: u16, min: 0, max: 65535, default: 65535, edges: bounded}
+      - {name: id1, offset: 0x0E, kind: u16, min: 0, max: 65535, default: 65535, edges: bounded}
+      - {name: id2, offset: 0x16, kind: u16, min: 0, max: 65535, default: 65535, edges: bounded}
+      - {name: id3, offset: 0x1E, kind: u16, min: 0, max: 65535, default: 65535, edges: bounded}
+  - {name: mgr, kind: in, size: 16, fields: [{name: vt, offset: 0, kind: ptr, to: vtbl}]}
   - {name: owner, kind: int, default: 0}
+  - {name: vtbl, kind: in, size: 0x20, fields: [{name: rm, offset: 0x14, kind: int, min: 0x41D1E3, max: 0x41D1E3, default: 0x41D1E3, edges: none}]}
 capture: ["out:man"]
 cases:
   - {}
+  - {man: {np: 4, id0: 65535, id1: 17, id2: 65535, id3: 300}}
+  - {man: {np: 2, id0: 5, id1: 65535}}
+  - {man: {np: 3, id0: 65535, id1: 65535, id2: 9}}
+  - {man: {np: 4, id0: 1, id1: 2, id2: 3, id3: 4}}
 generate: {seed: 1, count: 60, edges: true}
