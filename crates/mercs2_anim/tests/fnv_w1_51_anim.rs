@@ -72,7 +72,7 @@ mod support {
     }
 }
 
-use mercs2_anim::graph::{draw_playback_rate, Blend, BoneTable, GlobalSrt, Sampler, SamplerClip, Track, WEIGHT_EPSILON};
+use mercs2_anim::graph::{draw_playback_rate, event_window, Blend, BoneTable, ClipEvent, GlobalSrt, Sampler, SamplerClip, Track, WEIGHT_EPSILON};
 use mercs2_anim::pose::{quat_angle, quat_normalize, quat_perpendicular};
 use mercs2_formats::fn_vectors::End;
 use support::{all_returned, f32_at, load, same_f32, snan_row, word};
@@ -86,6 +86,7 @@ const FN_744390: &str = include_str!("fn_vectors/00744390.vec");
 const FN_7385A0: &str = include_str!("fn_vectors/007385a0.vec");
 const FN_423EB0: &str = include_str!("fn_vectors/00423eb0.vec");
 const FN_88D960: &str = include_str!("fn_vectors/0088d960.vec");
+const FN_67AF20: &str = include_str!("fn_vectors/0067af20.vec");
 const FN_745600: &str = include_str!("fn_vectors/00745600.vec");
 const FN_743950: &str = include_str!("fn_vectors/00743950.vec");
 
@@ -442,6 +443,54 @@ fn fn_88d960_quat_perpendicular() {
         }
     }
     assert!(returned >= 1 && left >= 1, "the cases reach both sides: returned {returned}, left {left}");
+}
+
+/// `0x67AF20` (`event_window`, stdcall, no calls): the events a step passes over, written by the exe as addresses into the
+/// clip's event array. Each address is mapped back to its index (`(address - array) / 12`) and the event there is compared
+/// with the port's `event_window` result, in order; the count (EAX) is compared too. The asset's duration is 4.0 and the
+/// events are fixed in the spec, so the test reads both from the case's own buffers. The step is XMM3 (the exe's input).
+#[test]
+fn fn_67af20_event_window() {
+    let v = load(FN_67AF20, "0x0067af20");
+    all_returned(&v.cases);
+    let (mut empty, mut nonempty, mut wrapped) = (0usize, 0usize, 0usize);
+    for case in &v.cases {
+        let what = format!("case {}", case.index);
+        let clip = &case.inputs[0];
+        let asset = &case.inputs[1];
+        let events_in = &case.inputs[2];
+        let count = word(clip, 36) as usize;
+        let base = word(clip, 40);
+        let duration = f32_at(asset, 12);
+        assert_eq!(duration.to_bits(), 4.0f32.to_bits(), "{what}: the spec's duration");
+        let time = f32_at(&case.inputs[3], 0);
+        let step = f32_at(&case.inputs[4], 0);
+        let looped = word(&case.inputs[6], 0) != 0;
+        let events: Vec<ClipEvent> = (0..count)
+            .map(|i| ClipEvent { time: f32_at(events_in, 12 * i), a: word(events_in, 12 * i + 4), b: word(events_in, 12 * i + 8) })
+            .collect();
+        let rust = event_window(&events, duration, time, step, looped).expect("the spec's duration is positive");
+        let n = word(&case.outputs[1], 0) as usize;
+        assert_eq!(n, rust.len(), "{what}: the count (EAX)");
+        if n == 0 {
+            empty += 1;
+        } else {
+            nonempty += 1;
+        }
+        if looped && step >= duration {
+            wrapped += 1;
+        }
+        for (k, ev) in rust.iter().enumerate() {
+            let addr = word(&case.outputs[0], 4 * k);
+            let off = addr.checked_sub(base).unwrap_or_else(|| panic!("{what}: entry {k} lies before the event array"));
+            assert_eq!(off % 12, 0, "{what}: entry {k} is an event's address");
+            let idx = (off / 12) as usize;
+            assert!(idx < count, "{what}: entry {k} is inside the clip's {count} events");
+            assert_eq!(ev.time.to_bits(), events[idx].time.to_bits(), "{what}: entry {k} time");
+            assert_eq!((ev.a, ev.b), (events[idx].a, events[idx].b), "{what}: entry {k} payload");
+        }
+    }
+    assert!(empty >= 1 && nonempty >= 1 && wrapped >= 1, "the cases reach empty, nonempty and the looped whole-clip branch: {empty}, {nonempty}, {wrapped}");
 }
 
 /// `0x7383C0` (`Track::FadeOut`): the progress `+0x08`, eased weight `+0x10` (instant only), rate `+0x0C` and flag byte
