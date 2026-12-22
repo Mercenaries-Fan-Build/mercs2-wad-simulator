@@ -1,0 +1,37 @@
+# 0x008429C0: the transport's first claimable connection slot.
+# Reads: edx = the transport (0x7450-byte object, allocated by 0x6C8CD0); [edx+0x7410] = slot count (u32, unsigned
+# compare); slot i is the 0x74 bytes at edx + 0x10 + 0x74*i, and its bytes at edx + 0x80 + 0x74*i (state flag) and
+# + 0x81 (second flag). Walks slots from 0 and stops at the first with [+0x80] != 0 and [+0x81] == 0.
+# Returns eax = that index, or 0xFFFFFFFF when the count is 0 or no slot matches. Writes nothing; ecx = the walked
+# index on exit and esi/edx are scratch (not outputs). Callers: 0x842A00 (1).
+# Branches: count 0 -> the explicit empty case and every case whose count is 0; [+0x81] != 0 skip -> generated cases
+# with f81 = 1; [+0x80] == 0 skip -> f80 = 0; a hit -> slots with f80 = 1, f81 = 0; no hit -> all slots skipped.
+function: 0x008429C0
+name: fn_008429c0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: edx, kind: inout, reg: edx, size: 0x7450, fields: [
+      {name: count, offset: 0x7410, kind: int, min: 0, max: 8, default: 0},
+      {name: s0a, offset: 0x80, kind: u8, min: 0, max: 1, default: 0}, {name: s0b, offset: 0x81, kind: u8, min: 0, max: 1, default: 0},
+      {name: s1a, offset: 0xF4, kind: u8, min: 0, max: 1, default: 0}, {name: s1b, offset: 0xF5, kind: u8, min: 0, max: 1, default: 0},
+      {name: s2a, offset: 0x168, kind: u8, min: 0, max: 1, default: 0}, {name: s2b, offset: 0x169, kind: u8, min: 0, max: 1, default: 0},
+      {name: s3a, offset: 0x1DC, kind: u8, min: 0, max: 1, default: 0}, {name: s3b, offset: 0x1DD, kind: u8, min: 0, max: 1, default: 0},
+      {name: s4a, offset: 0x250, kind: u8, min: 0, max: 1, default: 0}, {name: s4b, offset: 0x251, kind: u8, min: 0, max: 1, default: 0},
+      {name: s5a, offset: 0x2C4, kind: u8, min: 0, max: 1, default: 0}, {name: s5b, offset: 0x2C5, kind: u8, min: 0, max: 1, default: 0},
+      {name: s6a, offset: 0x338, kind: u8, min: 0, max: 1, default: 0}, {name: s6b, offset: 0x339, kind: u8, min: 0, max: 1, default: 0},
+      {name: s7a, offset: 0x3AC, kind: u8, min: 0, max: 1, default: 0}, {name: s7b, offset: 0x3AD, kind: u8, min: 0, max: 1, default: 0}]}
+capture: [eax]
+# Cases are explicit and few: the object is 0x7450 bytes and the vectors file holds every input in full (under 1 MB).
+cases:
+  - {}
+  - {edx: {count: 1, s0a: 1, s0b: 0}}
+  - {edx: {count: 1, s0a: 0, s0b: 0}}
+  - {edx: {count: 1, s0a: 1, s0b: 1}}
+  - {edx: {count: 3, s0a: 1, s0b: 1, s1a: 0, s1b: 0, s2a: 1, s2b: 0}}
+  - {edx: {count: 8, s0a: 1, s0b: 1, s1a: 1, s1b: 1, s2a: 1, s2b: 1, s3a: 1, s3b: 1, s4a: 1, s4b: 1, s5a: 1, s5b: 1, s6a: 1, s6b: 1, s7a: 1, s7b: 0}}
+  - {edx: {count: 8}}
+  - {edx: {count: 2, s2a: 1, s2b: 0}}
+  - {edx: {count: 8, s3a: 1, s3b: 1, s5a: 1, s5b: 0, s6a: 1, s6b: 0}}
+  - {edx: {count: 4, s1a: 1, s1b: 0}}
+  - {edx: {count: 8, s0b: 1, s1a: 1, s2b: 1, s4a: 1, s4b: 1}}
