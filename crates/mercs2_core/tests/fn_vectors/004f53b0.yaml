@@ -1,0 +1,15 @@
+name: framerate preset, 0x4F53B0 (FrameRate::preset)
+function: 0x004f53b0
+convention: stdcall
+fpu_cw: 0x027F
+# Reads: the preset number n (the one stack argument). It calls 0x4F4AA0 first (the defaults), then a jump table on n-1
+#   (cases 1..7; any other n leaves the defaults). Writes: [0x175186C] mode, [0x1751878] / [0x175187C] the fewest and most
+#   steps, [0x1751880] / [0x1751884] the same while networked, [0x1751888] / [0x175188C] / [0x1751890] the margins and the
+#   wait, [0x175189A] the strict byte, plus whatever 0x4F4AA0 sets. The capture is the whole 0x30-byte block from
+#   0x175186C; the port's FrameRate fields are compared against it, offset by offset.
+# Ret 4 (stdcall, one stack argument).
+args:
+  - {name: n, kind: int, min: -2, max: 10}
+capture: ["mem:0x0175186C:48"]
+cases: [[1], [2], [3], [4], [5], [6], [7], [8], [0], [-1]]
+generate: {seed: 5, count: 40, edges: true}
