@@ -1,0 +1,153 @@
+# GASActionBuffer::Execute 0x76AB40, on small action blocks: the cases StringLength (0x76AFC5), RemoveSprite
+# (0x76B6FE), Delete2 (0x76C09A), GotoFrame2 (0x76F0BD) and the no-handler paths (low 0x76DBB6, high 0x76F245).
+#
+# stdcall, six stack arguments (RET 0x18): buffer, env, start, length, result, type; eax = the with stack.
+# The environment is made of fixed image addresses; the target's virtual methods and the callees that need a
+# movie are recording stubs. The value stack K holds 16-byte values; the top is at K+0x20 (env+8), the one
+# below at K+0x10. env+0xC = K (no stack page to pop). Verbose logging is off (P+0xC8 = 0).
+#   E 0x019F1100: +8 top, +0xC page start, +0x74 target T, +0x78 context C
+#   T 0x019F0800: +0 vtable 0x019F0900 (+0x30, +0x38, +0xE8 GetLabeledFrame, +0xEC GotoFrame, +0xF0 SetPlayState)
+#   T+0x64 the object GetMember (+0x24) is called on (vtable per case: has or has not)
+#   S 0x019F0300: the clip a character value resolves to (0x761370 stubbed): +0 vtable (+4 name), +0x18 depth,
+#   +0x64 its object part (vtable per case: DeleteMember +0x18 succeeds or fails)
+#   B 0x019F1400: +0x10 -> D (+0x10 code address, +0x14 size)
+#   strings: +0 chars, +0xC references, +0x10 flags, +0x14 byte size. C+0xA4 = "undefined".
+function: 0x0076ab40
+name: GASActionBuffer::Execute, four opcode cases and the no-handler path
+convention: stdcall
+pops: 24
+fpu_cw: 0x027F
+max_steps: 20000
+poke:
+  # _ftol2 0x9EE780 takes the cvttsd2si path when the SSE2 flag is set, as on any processor the game runs on.
+  - {address: 0x019F9000, bytes: "01000000"}
+  # "undefined", the characters of the string at context+0xA4 (the exe's own builtin string).
+  - {address: 0x019F1040, bytes: "756e646566696e656400"}
+stubs:
+  - {name: target_display, convention: thiscall, args: [], returns: 0x019F0000}
+  - {name: target_root, convention: thiscall, args: [], returns: 0x019F0100}
+  - {name: swf_version, convention: thiscall, args: [], returns: 8}
+  # A thiscall stub's first argument is the ecx object. The name argument of a member function is a pointer to a
+  # string (one word, the string object).
+  - {name: goto_frame, convention: thiscall, args: [{name: this}, {name: frame}], returns: 0}
+  - {name: set_play_state, convention: thiscall, args: [{name: this}, {name: state}], returns: 0}
+  - {name: labeled_frame, convention: thiscall, args: [{name: this}, {name: label, bytes: 4}, {name: out}, {name: translate}], returns: 1}
+  - {name: clip_name, convention: thiscall, args: [], returns: 0x019F0400}
+  - {name: get_member_yes, convention: thiscall, args: [{name: this}, {name: psc}, {name: name, bytes: 4}, {name: out}], returns: 1}
+  - {name: get_member_no, convention: thiscall, args: [{name: this}, {name: psc}, {name: name, bytes: 4}, {name: out}], returns: 0}
+  - {name: delete_yes, convention: thiscall, args: [{name: this}, {name: psc}, {name: name, bytes: 4}], returns: 1}
+  - {name: delete_no, convention: thiscall, args: [{name: this}, {name: psc}, {name: name, bytes: 4}], returns: 0}
+  - {name: log_context, convention: cdecl, args: [], returns: 0, at: 0x007635a0}
+  - {name: resolve_character, convention: cdecl, args: [], returns: 0x019F0300, at: 0x00761370}
+  - {name: remove_clip, convention: cdecl, args: [{name: clip, reg: eax}], returns: 0, at: 0x0077fa20}
+  - {name: log_clip, convention: cdecl, args: [{name: format, bytes: 24}, {name: name}], returns: 0, at: 0x00773750}
+  - {name: log_error, convention: cdecl, args: [{name: format, bytes: 24}], returns: 0, at: 0x007736e0}
+  - {name: owner_handle, convention: stdcall,args: [{name: sprite}], returns: 0x019F0700, at: 0x0077d7e0}
+args:
+  - {name: buffer, kind: int, default: 0x019F1400}
+  - {name: env, kind: int, default: 0x019F1100}
+  - {name: start, kind: int, default: 0}
+  - {name: a_len, kind: int, default: 0}
+  - {name: result, kind: int, default: 0x019F1800}
+  - {name: type, kind: int, default: 0}
+  - {name: with_stack, kind: int, reg: eax, default: 0x019F1700}
+  - {name: display, kind: global, address: 0x019F0000, size: 0x100, fields: [{name: verbose, offset: 0xC8, kind: u8, default: 0}]}
+  - {name: root, kind: global, address: 0x019F0100, size: 0x10, fields: [{name: vt, offset: 0, kind: int, default: 0x019F0200}]}
+  - {name: root_vt, kind: global, address: 0x019F0200, size: 0x10, fields: [{name: s, offset: 0xC, kind: stub, to: swf_version}]}
+  - {name: sprite, kind: global, address: 0x019F0300, size: 0x80, fields: [{name: vt, offset: 0, kind: int, default: 0x019F0500}, {name: depth, offset: 0x18, kind: int, default: 0x4000}, {name: part, offset: 0x64, kind: int, default: 0x019F0D00}]}
+  - {name: name_ref, kind: global, address: 0x019F0400, size: 0x10, fields: [{name: p, offset: 0, kind: int, default: 0x019F0410}]}
+  - {name: name_string, kind: global, address: 0x019F0410, size: 0x10, fields: [{name: p, offset: 0, kind: int, default: 0x019F0420}]}
+  - {name: name_chars, kind: global, address: 0x019F0420, size: 8}
+  - {name: sprite_vt, kind: global, address: 0x019F0500, size: 0x10, fields: [{name: s, offset: 4, kind: stub, to: clip_name}]}
+  - {name: handle, kind: global, address: 0x019F0700, size: 0x10, fields: [{name: refs, offset: 0, kind: int, default: 100}]}
+  - {name: target, kind: global, address: 0x019F0800, size: 0x80, fields: [{name: vt, offset: 0, kind: int, default: 0x019F0900}, {name: part, offset: 0x64, kind: int, default: 0x019F0A00}]}
+  - {name: target_vt, kind: global, address: 0x019F0900, size: 0x100, fields: [{name: a, offset: 0x30, kind: stub, to: target_display}, {name: b, offset: 0x38, kind: stub, to: target_root}, {name: c, offset: 0xE8, kind: stub, to: labeled_frame}, {name: d, offset: 0xEC, kind: stub, to: goto_frame}, {name: e, offset: 0xF0, kind: stub, to: set_play_state}]}
+  - {name: has_vt, kind: global, address: 0x019F0A00, size: 0x40, fields: [{name: s, offset: 0x24, kind: stub, to: get_member_yes}]}
+  - {name: hasnot_vt, kind: global, address: 0x019F0B00, size: 0x40, fields: [{name: s, offset: 0x24, kind: stub, to: get_member_no}]}
+  - {name: context, kind: global, address: 0x019F0C00, size: 0x300, fields: [{name: empty, offset: 0x10, kind: int, default: 0x019F1080}, {name: undefined, offset: 0xA4, kind: int, default: 0x019F1000}]}
+  - {name: empty_string, kind: global, address: 0x019F1080, size: 0x18, fields: [{name: chars, offset: 0, kind: int, default: 0x019F1040}, {name: refs, offset: 0xC, kind: int, default: 100}]}
+  - {name: deletes_vt, kind: global, address: 0x019F0D00, size: 0x40, fields: [{name: s, offset: 0x18, kind: stub, to: delete_yes}]}
+  - {name: keeps_vt, kind: global, address: 0x019F0E00, size: 0x40, fields: [{name: s, offset: 0x18, kind: stub, to: delete_no}]}
+  - {name: undefined_string, kind: global, address: 0x019F1000, size: 0x18, fields: [{name: chars, offset: 0, kind: int, default: 0x019F1040}, {name: refs, offset: 0xC, kind: int, default: 100}, {name: size, offset: 0x14, kind: int, default: 9}]}
+  - {name: environment, kind: global, address: 0x019F1100, size: 0x90, fields: [{name: top, offset: 8, kind: int, default: 0x019F1320}, {name: page, offset: 0xC, kind: int, default: 0x019F1300}, {name: target, offset: 0x74, kind: int, default: 0x019F0800}, {name: context, offset: 0x78, kind: int, default: 0x019F0C00}]}
+  # The two stack slots; by default each holds the string value (type 4) of strobj.
+  - {name: below, kind: global, address: 0x019F1310, size: 0x10, fields: [{name: t, offset: 0, kind: u8, default: 4}, {name: p, offset: 4, kind: int, default: 0x019F1600}]}
+  - {name: top, kind: global, address: 0x019F1320, size: 0x10, fields: [{name: t, offset: 0, kind: u8, default: 4}, {name: p, offset: 4, kind: int, default: 0x019F1600}, {name: n, offset: 8, kind: f64}]}
+  - {name: actions, kind: global, address: 0x019F1400, size: 0x20, fields: [{name: data, offset: 0x10, kind: int, default: 0x019F1440}]}
+  - {name: actions_data, kind: global, address: 0x019F1440, size: 0x20, fields: [{name: code, offset: 0x10, kind: int, default: 0x019F1500}, {name: size, offset: 0x14, kind: int, default: 16}]}
+  - {name: code, kind: global, address: 0x019F1500, size: 16}
+  - {name: strobj, kind: global, address: 0x019F1600, size: 24, fields: [{name: chars, offset: 0, kind: int, default: 0x019F1640}, {name: refs, offset: 0xC, kind: int, default: 100}, {name: size, offset: 0x14, kind: int, default: 0}]}
+  - {name: chars, kind: global, address: 0x019F1640, size: 32}
+  - {name: with_array, kind: global, address: 0x019F1700, size: 0x10}
+  - {name: result_value, kind: global, address: 0x019F1800, size: 0x10}
+capture: [calls, "mem:0x019F1108:4", "mem:0x019F1300:0x40"]
+cases:
+  # StringLength 0x76AFC5: "", "abc", two multibyte characters and "x", an embedded NUL, 28 bytes, undefined.
+  - {a_len: 2, code: "14000000000000000000000000000000", strobj: {size: 0}}
+  - {a_len: 2, code: "14000000000000000000000000000000", strobj: {size: 3}, chars: "6162630000000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 2, code: "14000000000000000000000000000000", strobj: {size: 6}, chars: "c3a9e282ac780000000000000000000000000000000000000000000000000000"}
+  - {a_len: 2, code: "14000000000000000000000000000000", strobj: {size: 5}, chars: "6162006364000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 2, code: "14000000000000000000000000000000", strobj: {size: 28}, chars: "4d657263656e6172696573203220576f726c6420696e20466c616d6500000000"}
+  - {a_len: 2, code: "14000000000000000000000000000000", top: {t: 0, p: 0}}
+  # No handler, low opcodes (entry 0x76DBB6, and above 0x69), then StringLength of "abcd".
+  - {a_len: 3, code: "01140000000000000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 3, code: "02140000000000000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 3, code: "03140000000000000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 3, code: "08140000000000000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 3, code: "09140000000000000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 3, code: "16140000000000000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 3, code: "19140000000000000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 3, code: "1b140000000000000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 3, code: "1e140000000000000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 3, code: "2d140000000000000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 3, code: "38140000000000000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 3, code: "56140000000000000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 3, code: "5f140000000000000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 3, code: "6a140000000000000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 3, code: "7f140000000000000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  # No handler, long opcodes (0x76F245): a two-byte body of StringLength bytes, then one StringLength.
+  - {a_len: 7, code: "80020014141400000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 7, code: "82020014141400000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 7, code: "84020014141400000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 7, code: "86020014141400000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 7, code: "89020014141400000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 7, code: "90020014141400000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 7, code: "95020014141400000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 7, code: "9c020014141400000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 7, code: "a0020014141400000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  - {a_len: 7, code: "ff020014141400000000000000000000", strobj: {size: 4}, chars: "6162636400000000000000000000000000000000000000000000000000000000"}
+  # GotoFrame2 0x76F0BD, numbers: 1, 3, 5, 9, 0, 0.5, 2.9, -3, NaN, inf, -inf, 1e10, -1e10.
+  - {a_len: 5, code: "9f010000000000000000000000000000", top: {t: 3, p: 0, n: 1}}
+  - {a_len: 5, code: "9f010000000000000000000000000000", top: {t: 3, p: 0, n: 3}}
+  - {a_len: 5, code: "9f010000000000000000000000000000", top: {t: 3, p: 0, n: 5}}
+  - {a_len: 5, code: "9f010000000000000000000000000000", top: {t: 3, p: 0, n: 9}}
+  - {a_len: 5, code: "9f010000000000000000000000000000", top: {t: 3, p: 0, n: 0}}
+  - {a_len: 5, code: "9f010000000000000000000000000000", top: {t: 3, p: 0, n: 0.5}}
+  - {a_len: 5, code: "9f010000000000000000000000000000", top: {t: 3, p: 0, n: 2.9}}
+  - {a_len: 5, code: "9f010000000000000000000000000000", top: {t: 3, p: 0, n: -3}}
+  - {a_len: 5, code: "9f010000000000000000000000000000", top: {t: 3, p: 0, n: "nan"}}
+  - {a_len: 5, code: "9f010000000000000000000000000000", top: {t: 3, p: 0, n: "inf"}}
+  - {a_len: 5, code: "9f010000000000000000000000000000", top: {t: 3, p: 0, n: "-inf"}}
+  - {a_len: 5, code: "9f010000000000000000000000000000", top: {t: 3, p: 0, n: 1.0e10}}
+  - {a_len: 5, code: "9f010000000000000000000000000000", top: {t: 3, p: 0, n: -1.0e10}}
+  # Play bit; scene bias 2; both; bias with NaN.
+  - {a_len: 5, code: "9f010001000000000000000000000000", top: {t: 3, p: 0, n: 3}}
+  - {a_len: 7, code: "9f030002020000000000000000000000", top: {t: 3, p: 0, n: 2}}
+  - {a_len: 7, code: "9f030003020000000000000000000000", top: {t: 3, p: 0, n: 1}}
+  - {a_len: 7, code: "9f030002020000000000000000000000", top: {t: 3, p: 0, n: "nan"}}
+  # A boolean, undefined and null are only popped.
+  - {a_len: 5, code: "9f010001000000000000000000000000", top: {t: 2, p: 1}}
+  - {a_len: 5, code: "9f010001000000000000000000000000", top: {t: 0, p: 0}}
+  - {a_len: 5, code: "9f010001000000000000000000000000", top: {t: 1, p: 0}}
+  # RemoveSprite 0x76B6FE of a clip at exe depth 0x4000, 0x4005, 0x3FFF, 1, -1 (the root), then StringLength of
+  # "abc" below; last, a number as the target.
+  - {a_len: 3, code: "25140000000000000000000000000000", top: {t: 6, p: 0x019F0700}, strobj: {size: 3}, chars: "6162630000000000000000000000000000000000000000000000000000000000", sprite: {depth: 16384}}
+  - {a_len: 3, code: "25140000000000000000000000000000", top: {t: 6, p: 0x019F0700}, strobj: {size: 3}, chars: "6162630000000000000000000000000000000000000000000000000000000000", sprite: {depth: 16389}}
+  - {a_len: 3, code: "25140000000000000000000000000000", top: {t: 6, p: 0x019F0700}, strobj: {size: 3}, chars: "6162630000000000000000000000000000000000000000000000000000000000", sprite: {depth: 16383}}
+  - {a_len: 3, code: "25140000000000000000000000000000", top: {t: 6, p: 0x019F0700}, strobj: {size: 3}, chars: "6162630000000000000000000000000000000000000000000000000000000000", sprite: {depth: 1}}
+  - {a_len: 3, code: "25140000000000000000000000000000", top: {t: 6, p: 0x019F0700}, strobj: {size: 3}, chars: "6162630000000000000000000000000000000000000000000000000000000000", sprite: {depth: -1}}
+  - {a_len: 3, code: "25140000000000000000000000000000", top: {t: 3, p: 0, n: 4}, strobj: {size: 3}, chars: "6162630000000000000000000000000000000000000000000000000000000000"}
+  # Delete2 0x76C09A: found on the target and deleted; found and kept; found nowhere.
+  - {a_len: 2, code: "3b000000000000000000000000000000", strobj: {size: 12}, chars: "6f6e456e7465724672616d650000000000000000000000000000000000000000"}
+  - {a_len: 2, code: "3b000000000000000000000000000000", strobj: {size: 3}, chars: "6b69640000000000000000000000000000000000000000000000000000000000", sprite: {part: 0x019F0E00}}
+  - {a_len: 2, code: "3b000000000000000000000000000000", strobj: {size: 7}, chars: "6e6f7468696e6700000000000000000000000000000000000000000000000000", target: {part: 0x019F0B00}}
