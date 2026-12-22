@@ -1,0 +1,18 @@
+name: "modifier velocity record, opcode 0x18, 0xA22260"
+function: 0x00a22260
+convention: cdecl
+fpu_cw: 0x027F
+# Main thread: the physics step runs there at 0x027F (handoff/parity/lanes/i1/READ_PHYSICS_THREAD.md points 1-2).
+# Reads: arg1 four floats, arg2 a word, arg3 the cursor. Writes: the four floats (fld/fstp) at *cursor, arg2 at +0x10, the first
+#   float += 2^-23 with low byte 0x18; *cursor += 0x20; +0x14..+0x1F are not written. Globals: [0xBEAA68]. No branch, no call.
+args:
+  - {name: v, kind: in, size: 0x10, fields: [{name: x, offset: 0, kind: f32, min: -100, max: 100}, {name: y, offset: 4, kind: f32, min: -100, max: 100}, {name: z, offset: 8, kind: f32, min: -100, max: 100}, {name: w, offset: 12, kind: f32, min: -100, max: 100}]}
+  - {name: word, kind: int}
+  - {name: cursor, kind: inout, size: 0x10, fields: [{name: f0, offset: 0, kind: ptr, to: rows}]}
+  - {name: rows, kind: heap, size: 0x20}
+poke: [{address: 0x00beaa68, bytes: "000000000000803e"}]
+capture: ["out:cursor", "out:rows"]
+cases:
+  - {v: {x: "0x7FC00001", y: "0xFFC00002", z: "0x7F800000", w: "0xFF800000"}, word: 0}
+  - {v: {x: "0x7FA00000", y: "0x7FA00001", z: "-0", w: 1.0}, word: 1}
+generate: {seed: 17, count: 60, edges: true}
