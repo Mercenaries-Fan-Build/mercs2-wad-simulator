@@ -81,8 +81,73 @@ mod support {
     }
 }
 
-use mercs2_formats::texture::pool_bucket;
+use mercs2_formats::texture::{material_uv_transform, pool_bucket};
 use support::{bytes_of, load, pool_from, returned};
+
+/// The exe's sine table `0xCF2900` (the same 32768 bytes `mercs2_core::sine` embeds).
+static SINE_TABLE: &[u8; 8192 * 4] = include_bytes!("../../mercs2_core/data/sine_table_cf2900.bin");
+
+fn table_sine(i: u32) -> f32 {
+    let at = 4 * (i as usize);
+    f32::from_le_bytes(SINE_TABLE[at..at + 4].try_into().expect("four bytes"))
+}
+
+/// Whether `bits` is a signalling NaN (exponent all ones, mantissa non-zero, top mantissa bit clear).
+fn is_signalling(bits: u32) -> bool {
+    bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
+}
+
+/// The two NaN allowances of BRIEF_LANE.md, as one comparison of an exe word with the port's. On a row with a
+/// signalling-NaN float input (`snan_row`) the exe's x87 and the emulator disagree on the quieting, so the top mantissa
+/// bit of any NaN is set on both sides first. The machine the tests run on is arm64, whose invalid operations give
+/// `0x7FC00000` where an x86 processor gives `0xFFC00000`: those two compare equal. Nothing else is loosened.
+fn same_word(exe: u32, port: u32, snan_row: bool) -> bool {
+    let quiet = |w: u32| if snan_row && f32::from_bits(w).is_nan() { w | 0x0040_0000 } else { w };
+    let (exe, port) = (quiet(exe), quiet(port));
+    exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
+}
+
+/// `0x0084EB50`, the material's texture-coordinate transform, against `material_uv_transform` with the exe's table.
+/// All rows returned; the function has no branch. Compared: the six floats the exe writes at `+0x80`, `+0x84`, `+0x8C`,
+/// `+0x90`, `+0x94`, `+0x9C`, bit for bit apart from the two NaN allowances above (named in the handover).
+#[test]
+fn fn_0084eb50_material_uv_transform() {
+    let v = load(include_str!("fn_vectors/0084eb50.vec"), "0x0084eb50");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (485, 0));
+    for c in ok {
+        let m = &c.inputs[0];
+        let f = |at: usize| u32::from_le_bytes(m[at..at + 4].try_into().expect("four bytes"));
+        let (a, b, d, e, g) = (f(0x68), f(0x6C), f(0x70), f(0x74), f(0x78));
+        let snan = [a, b, d, e, g].iter().any(|&w| is_signalling(w));
+        let got = material_uv_transform(
+            f32::from_bits(a),
+            f32::from_bits(b),
+            f32::from_bits(d),
+            f32::from_bits(e),
+            f32::from_bits(g),
+            table_sine,
+        );
+        let out = &c.outputs[0];
+        let w = |at: usize| u32::from_le_bytes(out[at..at + 4].try_into().expect("four bytes"));
+        for (name, at, port) in [
+            ("+0x80", 0x80, got.m80),
+            ("+0x84", 0x84, got.m84),
+            ("+0x8c", 0x8C, got.m8c),
+            ("+0x90", 0x90, got.m90),
+            ("+0x94", 0x94, got.m94),
+            ("+0x9c", 0x9C, got.m9c),
+        ] {
+            assert!(
+                same_word(w(at), port.to_bits(), snan),
+                "case {} {name}: exe {:#010x} port {:#010x} (inputs {a:#x} {b:#x} {d:#x} {e:#x} {g:#x})",
+                c.index,
+                w(at),
+                port.to_bits()
+            );
+        }
+    }
+}
 
 /// `0x0085D090`, the index-buffer pool release, and `0x0085CFC0`, the vertex-buffer pool release (the same code on the
 /// other pair of chain tables), against `ResourcePool::release` on the bucket of `GetDesc`'s Size. Compared: the node
