@@ -1,0 +1,56 @@
+# 0x59B270: `Reactor::find`. The actor with the guid `edx` (the second fastcall argument; `ecx` is not read).
+# Reads: the actor count [0x01175E7C] (signed: `test ecx,ecx; jle` at 0x59B278), the table [0x00ED9C80 + 4i], each actor's guid at +0x70.
+# Returns eax = the actor's address (the first match), 0 for none. Pops nothing (`ret`).
+# Branches: count <= 0 (cases with count 0 or -1), a hit at index 0..3 (cases that name a guid of an actor), a miss (the others),
+# a duplicate guid (the first answers).
+function: 0x0059B270
+name: fn_0059b270
+convention: fastcall
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: unused, kind: int, default: 0}
+  - {name: guid, kind: int, edges: bounded, min: 0, max: 8}
+  - name: count
+    kind: global
+    address: 0x01175E7C
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, min: -1, max: 4, edges: bounded, default: 4}]
+  - name: table
+    kind: global
+    address: 0x00ED9C80
+    size: 16
+    fields:
+      - {name: p0, offset: 0, kind: ptr, to: a0}
+      - {name: p1, offset: 4, kind: ptr, to: a1}
+      - {name: p2, offset: 8, kind: ptr, to: a2}
+      - {name: p3, offset: 12, kind: ptr, to: a3}
+  - name: a0
+    kind: heap
+    size: 0x80
+    fields: [{name: guid, offset: 0x70, kind: int, min: 0, max: 8, edges: bounded}]
+  - name: a1
+    kind: heap
+    size: 0x80
+    fields: [{name: guid, offset: 0x70, kind: int, min: 0, max: 8, edges: bounded}]
+  - name: a2
+    kind: heap
+    size: 0x80
+    fields: [{name: guid, offset: 0x70, kind: int, min: 0, max: 8, edges: bounded}]
+  - name: a3
+    kind: heap
+    size: 0x80
+    fields: [{name: guid, offset: 0x70, kind: int, min: 0, max: 8, edges: bounded}]
+capture: [eax]
+cases:
+  - {guid: 5, count: {v: 0}, a0: {guid: 5}}
+  - {guid: 5, count: {v: -1}, a0: {guid: 5}}
+  - {guid: 5, count: {v: 4}, a0: {guid: 5}, a1: {guid: 6}, a2: {guid: 7}, a3: {guid: 8}}
+  - {guid: 6, count: {v: 4}, a0: {guid: 5}, a1: {guid: 6}, a2: {guid: 7}, a3: {guid: 8}}
+  - {guid: 7, count: {v: 4}, a0: {guid: 5}, a1: {guid: 6}, a2: {guid: 7}, a3: {guid: 8}}
+  - {guid: 8, count: {v: 4}, a0: {guid: 5}, a1: {guid: 6}, a2: {guid: 7}, a3: {guid: 8}}
+  - {guid: 9, count: {v: 4}, a0: {guid: 5}, a1: {guid: 6}, a2: {guid: 7}, a3: {guid: 8}}
+  - {guid: 8, count: {v: 3}, a0: {guid: 5}, a1: {guid: 6}, a2: {guid: 7}, a3: {guid: 8}}
+  - {guid: 6, count: {v: 4}, a0: {guid: 5}, a1: {guid: 6}, a2: {guid: 6}, a3: {guid: 8}}
+  - {guid: 0, count: {v: 4}, a0: {guid: 5}, a1: {guid: 0}, a2: {guid: 7}, a3: {guid: 8}}
+generate: {seed: 11, count: 60, edges: true}
