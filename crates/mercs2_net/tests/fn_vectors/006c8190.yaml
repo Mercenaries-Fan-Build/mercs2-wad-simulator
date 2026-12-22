@@ -1,0 +1,15 @@
+name: event queue constructor, 0x6C8190 (EventQueue::construct)
+function: 0x006c8190
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+# No input but the static queue 0x14FF4A0 (raw bytes: the all-zero and all-0xFF rows). [0x14FF4A4] &= 0xFC; [0x14FF4B0] = 0; vtable
+#   words at +0 and +0x14; 0x401860(0x14FF4B8, 0x88, 0x200, 0x6C8200): the array constructor (a jump through the SecuROM slot [0x244F59C],
+#   run here from the dump) calls the element constructor 0x6C8200 on each of the 0x200 entries: it sets the entry's vtable word and
+#   clears bit 0 of +0x84; then [0x15104B8] = 0 (+0x11018); eax = 0x14FF4A0.
+# One straight-line path.
+args:
+  - {name: queue, kind: global, address: 0x014FF4A0, size: 0x11020}
+capture: [eax, "mem:0x014FF4A0:0x11020"]
+cases: []
+generate: {seed: 1, count: 0, edges: true}
