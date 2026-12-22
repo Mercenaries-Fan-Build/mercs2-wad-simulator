@@ -1,0 +1,59 @@
+# FUN_005CB950 (pc-v10, 0x5CB950..0x5CB9A5, 86 bytes): the Lua binding `Net.IsReadyToTether`. When [0xDFBD74] and
+# [0xDFBD77] are both non-zero it returns ([ [0x1176158] + 0x39 ] != 0) as the NUMBER OF RESULTS and pushes nothing.
+# Otherwise it pushes the boolean true and returns 1 (a refusal of 0x85D5D0 returns 0 with nothing pushed).
+#
+# Convention: cdecl, one stack argument L, `ret` pops 0.
+# PROVEN from the disassembly:
+#   0x5CB950  cmp [0xDFBD74],0 ; jz 0x5CB974                            B1 gate 74 zero: push true
+#   0x5CB959  cmp [0xDFBD77],0 ; jz 0x5CB974                            B2 gate 77 zero: push true
+#   0x5CB962  ecx = [0x1176158] ; eax = (byte [ecx+0x39] != 0) ; ret   B3 both set: count, nothing pushed
+#   0x5CB974  esi = L ; eax = 1 ; call 0x85D5D0 ; top = [L+8] ; [top] = 1 ; [top+4] = 1 ; [L+8] += 8 ; eax = 1
+# [0xDFBD74] and [0xDFBD77] are written by 0x6CECF0 (0xDFBD77 = session mode == 1).
+function: 0x005cb950
+name: fn_005cb950
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: gate
+    kind: global
+    address: 0x00dfbd74
+    size: 4
+    fields:
+      - {name: b74, offset: 0, kind: u8, min: 0, max: 255}
+      - {name: b77, offset: 3, kind: u8, min: 0, max: 255}
+  - name: slot
+    kind: global
+    address: 0x01176158
+    size: 4
+    fields:
+      - {name: obj, offset: 0, kind: ptr, to: obj}
+  - name: obj
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: f39, offset: 0x39, kind: u8, min: 0, max: 255}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+capture: [eax, "out:L", "out:stk"]
+cases:
+  - {gate: {b74: 0, b77: 0}, obj: {f39: 0}}
+  - {gate: {b74: 1, b77: 0}, obj: {f39: 1}}
+  - {gate: {b74: 0, b77: 1}, obj: {f39: 1}}
+  - {gate: {b74: 1, b77: 1}, obj: {f39: 0}}
+  - {gate: {b74: 1, b77: 1}, obj: {f39: 1}}
+  - {gate: {b74: 255, b77: 255}, obj: {f39: 255}}
+generate: {seed: 1, count: 3, edges: false}
