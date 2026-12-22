@@ -1,0 +1,24 @@
+name: the biquad's byte setter, 0x83F2B0 (FUN_0083F2B0, filter::Biquad::set_flag)
+function: 0x0083f2b0
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# Slot 5 of the vtables 0xBE265C and 0xBE2678 (xrefs from 0xBE2670, 0xBE268C). ecx = the object.
+# Reads: the low byte of the first stack argument [esp+4] (MOV AL,[ESP+4]); the second stack dword is not read
+#   (`ret 8` pops two).
+# Writes: the byte [ecx+4] (0x83F2B4). Nothing else; eax is the byte just loaded in its low part (not a result).
+# One branch-free path: every case runs it; cases with the upper 24 bits of the argument set show that only the low byte is stored.
+args:
+  - {name: self, kind: this, size: 0x20, fields: [{name: flag, offset: 4, kind: u8, default: 0}, {name: next, offset: 5, kind: u8, default: 0x77}]}
+  - {name: value, kind: int, default: 0}
+  - {name: unused, kind: int, default: 0}
+capture: [this]
+cases:
+  - {value: 0}
+  - {value: 1}
+  - {value: 255}
+  - {value: 256}
+  - {value: "0xFFFFFF00"}
+  - {value: "0xFFFFFFFF"}
+  - {value: "0x12345678", self: {flag: 9}}
+generate: {seed: 22, count: 40, edges: true}
