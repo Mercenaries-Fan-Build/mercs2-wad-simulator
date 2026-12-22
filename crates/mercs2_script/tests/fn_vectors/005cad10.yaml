@@ -1,0 +1,44 @@
+# FUN_005CAD10 (pc-v10, 0x5CAD10..0x5CAD4D, 62 bytes): the Lua binding shared by `Net.IsPlatformConnected`,
+# `Net.IsConnectedToInternet` and `Net.IsOnlineConnected` (luareg 0xB998D0 rows 0, 2 and 14). It pushes the boolean
+# ([0x17C0BBF] != 0) and returns 1; a refusal of 0x85D5D0 returns 0 with nothing pushed.
+#
+# Convention: cdecl, one stack argument L, `ret` pops 0.
+# PROVEN from the disassembly:
+#   0x5CAD11  bl = byte [0x17C0BBF]   (written by 0x6C8F3C in 0x6C8F20: setnz of the result of 0x6C96C0)
+#   0x5CAD1C  eax = 1 ; ecx = L ; call 0x85D5D0 (run as code)          refusal not reached (Lua stack over 0x800)
+#   0x5CAD2F  top = [L+8]; ecx = (bl != 0); [top+4] = 1; [top] = ecx; [L+8] += 8; eax = 1
+function: 0x005cad10
+name: fn_005cad10
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: flag
+    kind: global
+    address: 0x017c0bbf
+    size: 1
+    fields:
+      - {name: b, offset: 0, kind: u8, min: 0, max: 255}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+capture: [eax, "out:L", "out:stk"]
+cases:
+  - {flag: {b: 0}}
+  - {flag: {b: 1}}
+  - {flag: {b: 2}}
+  - {flag: {b: 0x80}}
+  - {flag: {b: 255}}
+generate: {seed: 1, count: 3, edges: false}
