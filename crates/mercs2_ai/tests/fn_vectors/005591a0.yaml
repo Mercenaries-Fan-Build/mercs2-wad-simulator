@@ -1,0 +1,38 @@
+# 0x5591A0 (fight.rs `look_away`): how far the enemy looks away from the agent, times the skill word.
+# Reads (disassembly 2026-12-22; one stack argument `outer`, RET 4; the answer in xmm0):
+#   [outer + 0x7F4] the enemy's record (null: 0); +0x04 bit 0x40 clear: 0; +0x00 bit 0 clear and (+0x00 & 0x1E) == 4: 0.
+#   0x538E00 (record +0x40) answers a pointer to the enemy's body word, 0x6A38C0 (that word) a pointer to the bone block whose
+#   first word is an index: the forward is at block + index * 0x70 + 0x30. Both are SecuROM thunks: they are recording stubs
+#   here, so the forward is the spec's (index 0). The other branch of the forward (0x824960, 6A38C0 answering 0) is not reached.
+#   record +0x50..+0x58 the vector to him (written by 0x580560: the person's place less the agent's eyes), +0x5C its length.
+#   0xB977F8 = 1e-4, 0xB9B664 = 1.0, 0xBBB99C = 0.5; a share below 0 is 0.
+#   [outer + 0x274] the Ai record: +0x1728 the unfair word, +0x172C the joined game's (used when [0x1175E51] != 0 and it is not -1).
+name: fn_005591a0
+function: 0x005591a0
+fpu_cw: 0x027F
+convention: stdcall
+pops: 4
+stubs:
+  - {name: body, at: 0x00538E00, convention: cdecl, returns: 0x00DF9BD0}
+  - {name: bones, at: 0x006A38C0, convention: cdecl, returns: 0x00DF9B90}
+args:
+  - {name: outer, kind: in, size: 0x7F8, fields: [{name: rec, offset: 0x7F4, kind: ptr, to: look}, {name: ai, offset: 0x274, kind: ptr, to: skill}]}
+  - {name: look, kind: heap, size: 0x60, fields: [{name: w0, offset: 0, kind: int, min: 0, max: 31, default: 0}, {name: w1, offset: 4, kind: int, min: 64, max: 64, default: 64, edges: bounded}, {name: vx, offset: 0x50, kind: f32, min: -40, max: 40}, {name: vy, offset: 0x54, kind: f32, min: -10, max: 10}, {name: vz, offset: 0x58, kind: f32, min: -40, max: 40}, {name: dist, offset: 0x5C, kind: f32, min: 0, max: 60}]}
+  - {name: skill, kind: heap, size: 0x1730, fields: [{name: solo, offset: 0x1728, kind: f32, min: -1, max: 2, default: 0.8}, {name: joined, offset: 0x172C, kind: f32, min: -2, max: 2, default: -1.0}]}
+  - {name: bone, kind: global, address: 0x00DF9B90, size: 0x44, fields: [{name: index, offset: 0, kind: int, min: 0, max: 0, default: 0}, {name: fx, offset: 0x30, kind: f32, min: -1, max: 1}, {name: fy, offset: 0x34, kind: f32, min: -1, max: 1}, {name: fz, offset: 0x38, kind: f32, min: -1, max: 1}, {name: body, offset: 0x40, kind: int, min: 1, max: 1, default: 1, edges: bounded}]}
+  - {name: coop, kind: global, address: 0x01175E51, size: 1, fields: [{name: flag, offset: 0, kind: u8, min: 0, max: 1, edges: bounded, default: 0}]}
+capture: [xmm0_lo32]
+cases:
+  - {look: {vx: 0, vy: 0, vz: 12, dist: 12}, bone: {fx: 0, fy: 0, fz: 1}}
+  - {look: {vx: 0, vy: 0, vz: 12, dist: 12}, bone: {fx: 0, fy: 0, fz: -1}}
+  - {look: {vx: 12, vy: 0.3, vz: 0, dist: 12.004}, bone: {fx: 0, fy: 0, fz: 1}}
+  - {look: {vx: 0, vy: 0, vz: 12, dist: 6}, bone: {fx: 0, fy: 0, fz: -1}}
+  - {look: {vx: 0, vy: 0, vz: 0, dist: 0}, bone: {fx: 0, fy: 0, fz: 1}}
+  - {outer: {rec: 0}}
+  - {look: {w1: 0, vz: 12, dist: 12}, bone: {fz: 1}}
+  - {look: {w0: 4, vz: 12, dist: 12}, bone: {fz: 1}}
+  - {look: {w0: 5, vz: 12, dist: 12}, bone: {fz: 1}}
+  - {coop: {flag: 1}, look: {vz: 12, dist: 12}, bone: {fz: 1}}
+  - {coop: {flag: 1}, skill: {joined: 0.25}, look: {vz: 12, dist: 12}, bone: {fz: 1}}
+  - {coop: {flag: 0}, skill: {joined: 0.25}, look: {vz: 12, dist: 12}, bone: {fz: 1}}
+generate: {seed: 11, count: 60, edges: false}
