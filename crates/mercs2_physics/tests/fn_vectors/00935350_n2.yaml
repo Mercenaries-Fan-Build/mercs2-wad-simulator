@@ -1,0 +1,24 @@
+# FUN_00935350 (`Broadphase::defragment`) with two nodes (n = [this+0xA4] = 2): the branch where no sort runs (`1 < n - 1` is false at 0x9354xx).
+# Everything else as 00935350.yaml: the nodes are the sentinel and node 1, both of whose index words are 0..1 into the four-entry endpoint
+# arrays, and the endpoints' node words are 0..1 (the remap table has two entries). Node 1's handle pointer is hs + 4.
+function: 0x00935350
+name: fn_00935350_n2
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+imports: auto
+thread:
+  tls_slots: {21: pool}
+args:
+  - {name: this, kind: this, size: 0xE0, fields: [{name: pn, offset: 160, kind: ptr, to: nodes}, {name: cnt, offset: 164, kind: int, min: 2, max: 2, edges: none}, {name: ncap, offset: 168, kind: int, min: 8, max: 8, edges: none}, {name: pex, offset: 172, kind: ptr, to: ex}, {name: xn, offset: 176, kind: int, min: 4, max: 4, edges: none}, {name: pey, offset: 184, kind: ptr, to: ey}, {name: yn, offset: 188, kind: int, min: 4, max: 4, edges: none}, {name: pez, offset: 196, kind: ptr, to: ez}, {name: zn, offset: 200, kind: int, min: 4, max: 4, edges: none}, {name: mk, offset: 208, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: nodes, kind: heap, size: 64, fields: [{name: n0_0, offset: 0, kind: u16, min: 0, max: 3, edges: bounded}, {name: n0_1, offset: 2, kind: u16, min: 0, max: 3, edges: bounded}, {name: n0_2, offset: 4, kind: u16, min: 0, max: 3, edges: bounded}, {name: n0_3, offset: 6, kind: u16, min: 0, max: 3, edges: bounded}, {name: n0_4, offset: 8, kind: u16, min: 0, max: 3, edges: bounded}, {name: n0_5, offset: 10, kind: u16, min: 0, max: 3, edges: bounded}, {name: h0, offset: 12, kind: ptr, to: hs, at: 0}, {name: n1_0, offset: 16, kind: u16, min: 0, max: 3, edges: bounded}, {name: n1_1, offset: 18, kind: u16, min: 0, max: 3, edges: bounded}, {name: n1_2, offset: 20, kind: u16, min: 0, max: 3, edges: bounded}, {name: n1_3, offset: 22, kind: u16, min: 0, max: 3, edges: bounded}, {name: n1_4, offset: 24, kind: u16, min: 0, max: 3, edges: bounded}, {name: n1_5, offset: 26, kind: u16, min: 0, max: 3, edges: bounded}, {name: h1, offset: 28, kind: ptr, to: hs, at: 4}]}
+  - {name: hs, kind: heap, size: 16, fields: [{name: i0, offset: 0, kind: int, min: 0, max: 0, edges: none}, {name: i1, offset: 4, kind: int, min: 1, max: 1, edges: none}]}
+  - {name: ex, kind: heap, size: 16, fields: [{name: v0, offset: 0, kind: u16, min: 0, max: 65535, edges: none}, {name: k0, offset: 2, kind: u16, min: 0, max: 1, edges: bounded}, {name: v1, offset: 4, kind: u16, min: 0, max: 65535, edges: none}, {name: k1, offset: 6, kind: u16, min: 0, max: 1, edges: bounded}, {name: v2, offset: 8, kind: u16, min: 0, max: 65535, edges: none}, {name: k2, offset: 10, kind: u16, min: 0, max: 1, edges: bounded}, {name: v3, offset: 12, kind: u16, min: 0, max: 65535, edges: none}, {name: k3, offset: 14, kind: u16, min: 0, max: 1, edges: bounded}]}
+  - {name: ey, kind: heap, size: 16, fields: [{name: v0, offset: 0, kind: u16, min: 0, max: 65535, edges: none}, {name: k0, offset: 2, kind: u16, min: 0, max: 1, edges: bounded}, {name: v1, offset: 4, kind: u16, min: 0, max: 65535, edges: none}, {name: k1, offset: 6, kind: u16, min: 0, max: 1, edges: bounded}, {name: v2, offset: 8, kind: u16, min: 0, max: 65535, edges: none}, {name: k2, offset: 10, kind: u16, min: 0, max: 1, edges: bounded}, {name: v3, offset: 12, kind: u16, min: 0, max: 65535, edges: none}, {name: k3, offset: 14, kind: u16, min: 0, max: 1, edges: bounded}]}
+  - {name: ez, kind: heap, size: 16, fields: [{name: v0, offset: 0, kind: u16, min: 0, max: 65535, edges: none}, {name: k0, offset: 2, kind: u16, min: 0, max: 1, edges: bounded}, {name: v1, offset: 4, kind: u16, min: 0, max: 65535, edges: none}, {name: k1, offset: 6, kind: u16, min: 0, max: 1, edges: bounded}, {name: v2, offset: 8, kind: u16, min: 0, max: 65535, edges: none}, {name: k2, offset: 10, kind: u16, min: 0, max: 1, edges: bounded}, {name: v3, offset: 12, kind: u16, min: 0, max: 65535, edges: none}, {name: k3, offset: 14, kind: u16, min: 0, max: 1, edges: bounded}]}
+  - {name: arena, kind: heap, size: 0x100}
+  - {name: pool, kind: heap, size: 0x30, fields: [{name: top, offset: 0x20, kind: ptr, to: arena}, {name: last, offset: 0x28, kind: int, min: 0, max: 0, edges: none}, {name: limit, offset: 0x2C, kind: ptr, to: arena, at: 0x100}]}
+capture: ["out:nodes", "out:hs", "out:ex", "out:ey", "out:ez", "out:this"]
+cases:
+  - {}
+generate: {seed: 17, count: 120, edges: true}
