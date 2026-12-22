@@ -1817,4 +1817,42 @@ mod fn_vectors {
         }
         assert!(yes > 0 && no > 0, "the vectors reach both answers");
     }
+
+    /// `0x0041B9F0(body)`, cdecl, `eax` = the body: the attachment test. The body's own layer (`+0x2C`, low five bits) 19
+    /// answers 1 at once; else a null child at `+0x10` answers 0. The vectors cover those two answers (layer 19 and 51,
+    /// which masks to 19; and layer 0 and 18 with the child null). The walk over a list child (the global state chain and
+    /// the list's vtable calls) is not in the vectors, and the port's list branch is not checked here. The captures are
+    /// `eax`, of which the low byte is the answer (`al`).
+    #[test]
+    fn fn_0041b9f0_attachment_layer_is_the_body_layer_19_masked() {
+        let v = load(include_str!("../../tests/fn_vectors/0041b9f0.vec"), "0x0041b9f0");
+        let ok = returned(&v);
+        assert_eq!(ok.len(), 4);
+        let (mut yes, mut no) = (0usize, 0usize);
+        for c in ok {
+            let layer = word(&c.inputs[0], 0x2C);
+            let body = BuiltBody {
+                node: 0,
+                shape: None,
+                collision_filter_info: layer,
+                quality_type: 0,
+                allowed_penetration_depth: 0.0,
+                body: RigidBody::new(
+                    Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0, 0, 0),
+                    Material { response_type: RESPONSE_SIMPLE_CONTACT, friction: 0.0, restitution: 0.0 },
+                    0,
+                    0,
+                ),
+                link_shape: None,
+            };
+            let port = has_attachment_layer(&body);
+            assert_eq!(c.outputs[0][0], u8::from(port), "layer {layer:#x}: the exe's answer is the port's");
+            if port {
+                yes += 1;
+            } else {
+                no += 1;
+            }
+        }
+        assert!(yes > 0 && no > 0, "the vectors reach both answers");
+    }
 }
