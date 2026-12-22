@@ -1,0 +1,54 @@
+name: hkpCapsuleShape::support, 0x8A9680 (CapsuleShape::support, shape.rs)
+function: 0x008a9680
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# Entry: ECX = this (the capsule), [esp+4] = dir (a pointer, 16 bytes; only x, y, z are read), [esp+8] = out (a pointer).
+# Body: e.x, e.y, e.z = f32(B − A) per lane (FLD [ECX+0x30] FSUB [ECX+0x20], and so on; each difference FSTP'd to f32 at
+#   [esp+0x10..0x18]). dot = f32((d.y·e.y + d.x·e.x) + d.z·e.z) (FMUL/FADDP in the asm's order, FSTP to [esp+0xC]).
+#   FCOMP [0xB11AD0] (the f32 zero, file bytes 00000000 PROVEN) then FNSTSW AX; TEST AH,5; JP: the jump is taken unless
+#   C0 is set alone, so only dot strictly below 0 falls through to path A; NaN (unordered) and dot >= 0 take path B.
+# Path A (dot < 0): out.xyz = A.xyz (FLD/FSTP per lane, no rounding), out.w := bits 0x3F000000 (the FSTP of A.w is
+#   overwritten by the MOV; A.w is read and never kept).
+# Path B (otherwise): out.xyz = B.xyz, out.w := bits 0x3F000010.
+# Reads: this+0x20..0x2C (A), this+0x30..0x3C (B), dir x, y, z. Not read: this+0x10 (radius), dir w.
+# Writes: out (16 bytes, all four words). ret 8 pops both pointers.
+# Branches: dot < 0 (path A) against everything else (path B, including NaN, +0 and -0).
+args:
+  - {name: self, kind: inout, size: 0x40, reg: ecx, fields: [
+      {name: radius, offset: 0x10, kind: f32, min: 0, max: 10, default: 1.0},
+      {name: ax, offset: 0x20, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: ay, offset: 0x24, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: az, offset: 0x28, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: aw, offset: 0x2C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: bx, offset: 0x30, kind: f32, min: -10, max: 10, default: 1.0},
+      {name: by, offset: 0x34, kind: f32, min: -10, max: 10, default: 2.0},
+      {name: bz, offset: 0x38, kind: f32, min: -10, max: 10, default: 3.0},
+      {name: bw, offset: 0x3C, kind: f32, min: -10, max: 10, default: 0.0}]}
+  - {name: dir, kind: in, size: 16, fields: [
+      {name: dx, offset: 0x0, kind: f32, min: -100, max: 100, default: 1.0},
+      {name: dy, offset: 0x4, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: dz, offset: 0x8, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: dw, offset: 0xC, kind: f32, min: -10, max: 10, default: 0.0}]}
+  - {name: out, kind: out, size: 16, fill: 0xCD}
+capture: ["out:out"]
+# Explicit rows, in order: 1 dot < 0 (path A, A = (5, 6, 7)); 2 dot > 0 (path B); 3 dot exactly +0 (A = B, path B);
+#   4 dot -0 (path B, -0 is not below 0); 5 dir x NaN (path B); 6 B.x = +inf with dir x = 0 (0 * inf, NaN, path B);
+#   7 A.x = +inf, dir (1,0,0), dot -inf (path A, out.x = inf); 8 A.w signalling NaN, path A (A.w is never output);
+#   9 B.x signalling NaN, path B (copied, quieted by the exe's FLD/FSTP); 10 dir x signalling NaN (NaN dot, path B);
+#   11 every dir word 0xFFFFFFFF (NaN lanes, path B); 12 dir (-1,0,0) with B = (1,2,3) and A = 0 (dot -1, path A).
+# Generated rows: seed 7, 200 rows, edges on.
+cases:
+  - {self: {ax: 5.0, ay: 6.0, az: 7.0, bx: 1.0, by: 2.0, bz: 3.0}, dir: {dx: 1.0, dy: 0.0, dz: 0.0}}
+  - {self: {ax: 0.0, ay: 0.0, az: 0.0, bx: 1.0, by: 2.0, bz: 3.0}, dir: {dx: 1.0, dy: 1.0, dz: 1.0}}
+  - {self: {ax: 0.0, ay: 0.0, az: 0.0, bx: 0.0, by: 0.0, bz: 0.0}, dir: {dx: 1.0, dy: 2.0, dz: 3.0}}
+  - {self: {ax: 0.0, ay: 0.0, az: 0.0, bx: 1.0, by: 1.0, bz: 1.0}, dir: {dx: "-0", dy: "-0", dz: "-0"}}
+  - {self: {ax: 0.0, ay: 0.0, az: 0.0, bx: 1.0, by: 2.0, bz: 3.0}, dir: {dx: "nan", dy: 0.0, dz: 0.0}}
+  - {self: {ax: 0.0, ay: 0.0, az: 0.0, bx: "inf", by: 0.0, bz: 0.0}, dir: {dx: 0.0, dy: 0.0, dz: 0.0}}
+  - {self: {ax: "inf", ay: 0.0, az: 0.0, bx: 1.0, by: 2.0, bz: 3.0}, dir: {dx: 1.0, dy: 0.0, dz: 0.0}}
+  - {self: {ax: 5.0, ay: 6.0, az: 7.0, aw: "0x7fa00000", bx: 1.0, by: 2.0, bz: 3.0}, dir: {dx: 1.0, dy: 0.0, dz: 0.0}}
+  - {self: {ax: 0.0, ay: 0.0, az: 0.0, bx: "0x7fa00000", by: 2.0, bz: 3.0}, dir: {dx: 1.0, dy: 0.0, dz: 0.0}}
+  - {self: {ax: 0.0, ay: 0.0, az: 0.0, bx: 1.0, by: 2.0, bz: 3.0}, dir: {dx: "0x7fa00000", dy: 0.0, dz: 0.0}}
+  - {self: {ax: 0.0, ay: 0.0, az: 0.0, bx: 1.0, by: 2.0, bz: 3.0}, dir: {dx: "0xffffffff", dy: "0xffffffff", dz: "0xffffffff", dw: "0xffffffff"}}
+  - {self: {ax: 0.0, ay: 0.0, az: 0.0, bx: 1.0, by: 2.0, bz: 3.0}, dir: {dx: -1.0, dy: 0.0, dz: 0.0}}
+generate: {seed: 7, count: 200, edges: true}
