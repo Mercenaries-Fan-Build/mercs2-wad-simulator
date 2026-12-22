@@ -6025,10 +6025,15 @@ pub fn drain_object_scripts(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>,
     let mut run = ObjectScriptRun::default();
     let ops = stream.borrow_mut().take_object_script_ops();
     for op in ops {
+        let mut change = None;
         let (guid, record, name, release) = match op {
             ObjectScriptOp::Activate { guid, record } => (guid, record, "OnActivate", false),
             ObjectScriptOp::Deactivate { guid, record } => (guid, record, "OnDeactivate", true),
             ObjectScriptOp::Death { guid, record } => (guid, record, "OnDeath", false),
+            ObjectScriptOp::StateChange { guid, node, state, record } => {
+                change = Some((node, state));
+                (guid, record, "OnStateChange", false)
+            }
         };
         if name == "OnActivate" {
             host.borrow_mut().object_script_of.insert(u64::from(guid), record.script);
@@ -6046,6 +6051,12 @@ pub fn drain_object_scripts(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>,
         let script = sh.script_name(record.script).unwrap_or_else(|| format!("0x{:08X}", record.script));
         let args = (|| -> Result<Vec<Value>, mercs2_script::mercs2_luac::rt::Error> {
             let mut v = vec![mercs2_script::Guid(u64::from(guid)).into_lua(sh.lua())?];
+            // The machine's call pushes the guid, the node and the state, each as the same kind of value (`0x4D4153..0x4D41A1`).
+            if let Some((node, state)) = change {
+                v.push(mercs2_script::Guid(u64::from(node)).into_lua(sh.lua())?);
+                v.push(mercs2_script::Guid(u64::from(state)).into_lua(sh.lua())?);
+                return Ok(v);
+            }
             // The kill handler's call passes `(guid, (float)Param)` (`0x5246B1..0x5246CC`); the listener's two pass the owner between.
             if name != "OnDeath" {
                 v.push(mercs2_script::Guid(u64::from(owner.unwrap_or(0))).into_lua(sh.lua())?);
