@@ -1,0 +1,34 @@
+# FUN_008C2370 (`CylinderShape::preset_perpendiculars`, thiscall, `ret`, 540 bytes). The port's item is the private
+# method `preset_perpendiculars` (cylinder.rs), tested by the in-file `fn_vectors` module of that file.
+# Reads (this = ecx): vertex A = [this+0x20..0x2C] (x, y, z, w), vertex B = [this+0x30..0x3C]. The w lanes are not read.
+# Writes: perp1 = [this+0x40..0x4C], perp2 = [this+0x50..0x5C]. Nothing else in the block is written.
+# Callees: inverse length of d = B − A, and of the perp1 vector, each `1 / f32(sqrt(|v|²))` through `_CIsqrt`
+# (msvcr80.dll, the import at 0x9EE730 `jmp [0xB053AC]`; library run with `libraries: [msvcr80.dll]`, `imports: auto`).
+# Branches: the zero-length axis (sq == 0: the inverse is 0, `fucom; test ah,0x44; jnp`) and the two comparisons that pick
+# the perpendicular's axes (0x8C246F: |nx| > |ny|; 0x8C248D: the smaller of x and y against |nz|). The first case
+# ({}: all zero, the zero axis) and the generated cases reach all of them (coverage 190/190 instructions).
+# eax and edx are the exe's scratch: the function returns nothing, so the caller reads neither; they are not captured.
+function: 0x008c2370
+name: fn_008c2370
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+allocator:
+  kind: bump
+  entries:
+    # 0x84AC20: size is the first stack argument (the entry's `mov ebp,[esp+0xc]` after two pushes), returns the block in eax, `ret`
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+    # 0x88CB70 thiscall(this, size, tag), `ret 8` (decompile FUN_0088cb70)
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    # 0x88CBD0 thiscall(this, ptr, size, tag), frees ptr (decompile FUN_0088cbd0)
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+args:
+  - {name: ecx, kind: this, size: 0x60, fields: [{name: f20, offset: 32, kind: f32, default: 0.0}, {name: f24, offset: 36, kind: f32, default: 0.0}, {name: f28, offset: 40, kind: f32, default: 0.0}, {name: f2c, offset: 44, kind: f32, default: 0.0}, {name: f30, offset: 48, kind: f32, default: 0.0}, {name: f34, offset: 52, kind: f32, default: 0.0}, {name: f38, offset: 56, kind: f32, default: 0.0}, {name: f3c, offset: 60, kind: f32, default: 0.0}]}
+capture: ["out:ecx"]
+cases:
+  - {}
+  - {ecx: {f20: 0.5}}
+  - {ecx: {f20: 0.5, f24: 0.5}}
+generate: {seed: 1, count: 60, edges: false}
