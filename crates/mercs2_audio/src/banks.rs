@@ -224,7 +224,7 @@ impl BankManager {
         }
     }
 
-    /// `0x82364CA0`: clear every wanted entry of `owner`; each becomes free.
+    /// `0x82364CA0`, PC `FUN_00602110`: clear every wanted entry of `owner`; each becomes free (hash 0, type 0, owner 4).
     pub fn wanted_clear_owner(&mut self, owner: u32) {
         for w in self.wanted.iter_mut() {
             if w.is_some_and(|e| e.owner == owner) {
@@ -329,7 +329,8 @@ impl BankManager {
         names
     }
 
-    /// `FUN_823650C8`'s clear of one wanted entry: the entry with this hash, type and owner becomes free.
+    /// `FUN_823650C8`'s clear of one wanted entry, PC `FUN_006020D0`: the entry with this hash, type and owner becomes
+    /// free (hash 0, type 0, owner 4).
     fn wanted_clear_matching(&mut self, hash: u32, type_hash: u32, owner: u32) {
         for w in self.wanted.iter_mut() {
             if w.is_some_and(|e| e.hash == hash && e.type_hash == type_hash && e.owner == owner) {
@@ -415,11 +416,21 @@ impl BankManager {
         }
     }
 
+    /// `FUN_00602E90`: queue a callback to fire at the next drain. The exe keeps 128 entries of `{name hash, type hash,
+    /// callback words A and B}` at the bank manager's `+0x8B8` (`+0x10B8` counts the queued ones) and stores the call in the
+    /// first entry whose hash is 0. The port keeps one callback id per queued call; the exe's cap of 128 entries, which drops
+    /// the 129th, is not applied.
+    pub fn queue_callback(&mut self, callback: CallbackId) {
+        self.fired.push(callback);
+    }
+
     /// `Sound.UnloadSoundBank`/`UnloadBankWithCallback`: request an unload (`FUN_00602880`) of the slot of this
     /// name and kind, whatever its owner. The request's callback is queued at once, slot or not (`0x602E90`).
     /// Returns whether a slot was held.
     pub fn unload(&mut self, name: &str, kind: BankKind, callback: Option<CallbackId>) -> bool {
-        self.fired.extend(callback);
+        if let Some(callback) = callback {
+            self.queue_callback(callback);
+        }
         match self.slots.get_mut(&(pandemic_hash_m2(name), kind)) {
             Some(s) => {
                 s.state = LoadState::Unloading;
@@ -429,10 +440,18 @@ impl BankManager {
         }
     }
 
+    /// `FUN_00602AC0`: free the slot of this hash and kind, as a slot goes back to the free state (the exe zeroes the
+    /// slot's words, sets its owner to 4 and takes one off the manager's count at `+5`, which wraps from 0; the port's
+    /// count stops at 0). Returns the slot, `None` when no slot of this hash and kind is held.
+    pub fn release_slot(&mut self, hash: u32, kind: BankKind) -> Option<BankSlot> {
+        let slot = self.slots.remove(&(hash, kind))?;
+        self.submitted = self.submitted.saturating_sub(1);
+        Some(slot)
+    }
+
     /// Release completion for an `Unloading` slot — removes it, fires its callbacks.
     pub fn complete_unload_key(&mut self, key: &SlotKey) {
-        if let Some(s) = self.slots.remove(key) {
-            self.submitted = self.submitted.saturating_sub(1);
+        if let Some(s) = self.release_slot(key.0, key.1) {
             self.fired.extend(s.callbacks);
         }
     }
@@ -620,5 +639,214 @@ mod tests {
         assert!(!m.is_loaded_by_hash(0x6666));
         m.complete_load_key(&(0x6666, BankKind::Wave));
         assert!(m.is_loaded_by_hash(0x6666));
+    }
+}
+
+/// Job `b_chunks`: the bank manager's small functions against the exe's own bytes (`mercs2_probe fn-vectors`; the specs
+/// and vectors are `tests/fn_vectors/<va>.yaml` and `.vec`). Each test builds the port's manager from the row's input
+/// words, calls the port's item and compares what the port holds with the exe's output words.
+#[cfg(test)]
+mod fn_vectors_b_chunks {
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert!(v.cases.iter().all(|c| c.end == End::Returned), "every row returned");
+        v
+    }
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// The exe's wanted table (20 entries of `{hash, type, owner}` at `+0x728`) as the port holds it: an entry whose
+    /// hash is 0 is free.
+    fn wanted_of(mgr: &[u8]) -> [Option<WantedBank>; WANTED_SLOTS] {
+        let mut table = [None; WANTED_SLOTS];
+        for (i, entry) in table.iter_mut().enumerate() {
+            let at = 0x728 + 12 * i;
+            let (hash, type_hash, owner) = (word(mgr, at), word(mgr, at + 4), word(mgr, at + 8));
+            *entry = (hash != 0).then_some(WantedBank { hash, type_hash, owner });
+        }
+        table
+    }
+
+    /// A wanted-table row: the port's table after the call equals the exe's output table, every byte outside the table
+    /// is unchanged, and an entry the exe changed is the free entry `{0, 0, 4}`.
+    fn check_wanted_row(c: &Case, port: &BankManager) -> usize {
+        let (input, out) = (&c.inputs[0], &c.outputs[0]);
+        assert_eq!(port.wanted, wanted_of(out), "case {} the wanted table", c.index);
+        assert_eq!(input[..0x728], out[..0x728], "case {} bytes before the table", c.index);
+        assert_eq!(input[0x728 + 240..], out[0x728 + 240..], "case {} bytes after the table", c.index);
+        let mut cleared = 0;
+        for i in 0..WANTED_SLOTS {
+            let at = 0x728 + 12 * i;
+            if input[at..at + 12] != out[at..at + 12] {
+                assert_eq!((word(out, at), word(out, at + 4), word(out, at + 8)), (0, 0, OWNER_SCRIPT), "case {} entry {i}", c.index);
+                cleared += 1;
+            }
+        }
+        cleared
+    }
+
+    /// `0x6020D0`: [`BankManager::wanted_clear_matching`] with the owner in `esi`, the type in `edi` and the hash on the stack.
+    #[test]
+    fn fn_006020d0_wanted_clear_matching() {
+        let v = load(include_str!("../tests/fn_vectors/006020d0.vec"), "0x006020d0");
+        assert_eq!(v.cases.len(), 97);
+        let (mut changed, mut untouched) = (0, 0);
+        for c in &v.cases {
+            let (owner, type_hash, hash) = (c.input_u32(1), c.input_u32(2), c.input_u32(3));
+            let mut port = BankManager::new();
+            port.wanted = wanted_of(&c.inputs[0]);
+            port.wanted_clear_matching(hash, type_hash, owner);
+            if check_wanted_row(c, &port) > 0 {
+                changed += 1;
+            } else {
+                untouched += 1;
+            }
+        }
+        assert!(changed > 20 && untouched > 20, "rows that clear: {changed}, rows that keep: {untouched}");
+    }
+
+    /// `0x602110`: [`BankManager::wanted_clear_owner`] with the owner in `edx`.
+    #[test]
+    fn fn_00602110_wanted_clear_owner() {
+        let v = load(include_str!("../tests/fn_vectors/00602110.vec"), "0x00602110");
+        assert_eq!(v.cases.len(), 94);
+        let (mut changed, mut untouched) = (0, 0);
+        for c in &v.cases {
+            let mut port = BankManager::new();
+            port.wanted = wanted_of(&c.inputs[0]);
+            port.wanted_clear_owner(c.input_u32(1));
+            if check_wanted_row(c, &port) > 0 {
+                changed += 1;
+            } else {
+                untouched += 1;
+            }
+        }
+        assert!(changed > 20 && untouched >= 2, "rows that clear: {changed}, rows that keep: {untouched}");
+    }
+
+    /// The exe's type words of the specs: the function compares a slot's type word for equality only, so the spec's small
+    /// values stand for the two bank types the port keeps (1 the soundbank, 2 the wavebank).
+    fn kind_of(type_word: u32) -> Option<BankKind> {
+        match type_word {
+            1 => Some(BankKind::Sound),
+            2 => Some(BankKind::Wave),
+            _ => None,
+        }
+    }
+
+    /// `0x602AC0`: [`BankManager::release_slot`]. The manager's 65 slots (`+8`, 0x1C bytes: hash, type, +8, +0xC, byte,
+    /// f32, owner at +0x18) become the port's slots; a slot of type 0 is free. The count byte at `+5` is the port's
+    /// outstanding count; the exe's wraps from 0 to 0xFF, the port's stops at 0.
+    #[test]
+    fn fn_00602ac0_release_slot() {
+        let v = load(include_str!("../tests/fn_vectors/00602ac0.vec"), "0x00602ac0");
+        assert_eq!(v.cases.len(), 41);
+        let (mut released, mut kept, mut wrapped) = (0, 0, 0);
+        for c in &v.cases {
+            let (input, out) = (&c.inputs[0], &c.outputs[0]);
+            let (hash, type_word) = (c.input_u32(1), c.input_u32(2));
+            let mut port = BankManager::new();
+            port.submitted = usize::from(input[5]);
+            for i in 0..BANK_SLOTS {
+                let at = 8 + 0x1C * i;
+                let Some(kind) = kind_of(word(input, at + 4)) else {
+                    assert_eq!(word(input, at), 0, "case {} slot {i}: a free slot has no hash", c.index);
+                    continue;
+                };
+                let key = (word(input, at), kind);
+                let slot = BankSlot {
+                    name: String::new(),
+                    hash: key.0,
+                    kind,
+                    owner: word(input, at + 0x18),
+                    state: LoadState::Loaded,
+                    callbacks: Vec::new(),
+                    timer: 0.0,
+                    seq: i as u64,
+                };
+                assert!(port.slots.insert(key, slot).is_none(), "case {} slot {i}: the key is held twice", c.index);
+            }
+            let held_before = port.slot_count();
+            let freed = port.release_slot(hash, kind_of(type_word).expect("a type of the spec"));
+
+            // The slots the exe holds after the call are the port's, and every byte but the freed slot's and the count's is kept.
+            let mut want = input.clone();
+            for i in 0..BANK_SLOTS {
+                let at = 8 + 0x1C * i;
+                if word(input, at) == hash && word(input, at + 4) == type_word {
+                    want[at..at + 0x18].fill(0);
+                    want[at + 0x18..at + 0x1C].copy_from_slice(&4u32.to_le_bytes());
+                    break;
+                }
+            }
+            want[5] = input[5].wrapping_sub(u8::from(freed.is_some()));
+            assert_eq!(*out, want, "case {} manager bytes", c.index);
+            assert_eq!(port.slot_count(), held_before - usize::from(freed.is_some()), "case {} slot count", c.index);
+            for i in 0..BANK_SLOTS {
+                let at = 8 + 0x1C * i;
+                let held = kind_of(word(out, at + 4)).is_some_and(|kind| port.holds(word(out, at), kind));
+                assert_eq!(held, kind_of(word(out, at + 4)).is_some(), "case {} slot {i} held", c.index);
+            }
+            if freed.is_some() {
+                released += 1;
+                if input[5] == 0 {
+                    // The exe's count byte wraps to 0xFF; the port's count stops at 0.
+                    assert_eq!((out[5], port.outstanding()), (0xFF, 0), "case {} count from 0", c.index);
+                    wrapped += 1;
+                } else {
+                    assert_eq!(usize::from(out[5]), port.outstanding(), "case {} count", c.index);
+                }
+            } else {
+                kept += 1;
+                assert_eq!((input[5], usize::from(input[5])), (out[5], port.outstanding()), "case {} count kept", c.index);
+            }
+        }
+        assert!(released >= 5 && kept >= 5 && wrapped == 1, "released {released}, kept {kept}, wrapped {wrapped}");
+    }
+
+    /// `0x602E90`: [`BankManager::queue_callback`]. The exe's 128 entries (`+0x8B8`, 16 bytes, hash first, free when the
+    /// hash is 0) are the port's queue: the port queues one id per call. Rows with a free entry agree: the exe stores the
+    /// call (hash, type, A, B) in the lowest free entry and counts it at `+0x10B8`; the port's queue grows by one and holds
+    /// A. A full table is the difference: the exe drops the call and the port, which has no cap, queues it.
+    #[test]
+    fn fn_00602e90_queue_callback() {
+        let v = load(include_str!("../tests/fn_vectors/00602e90.vec"), "0x00602e90");
+        assert_eq!(v.cases.len(), 37);
+        let (mut stored, mut dropped) = (0, 0);
+        for c in &v.cases {
+            let (input, out) = (&c.inputs[0], &c.outputs[0]);
+            let (a, b, hash, type_word) = (c.input_u32(1), c.input_u32(2), c.input_u32(3), c.input_u32(4));
+            let occupied = (0..128).filter(|i| word(input, 0x8B8 + 16 * i) != 0).count();
+            let mut port = BankManager::new();
+            port.fired = vec![0; occupied];
+            port.queue_callback(a);
+            assert_eq!(port.fired.len(), occupied + 1, "case {} the port queues", c.index);
+            assert_eq!(port.fired.last(), Some(&a), "case {} the queued id", c.index);
+
+            let mut want = input.clone();
+            if let Some(i) = (0..128).find(|i| word(input, 0x8B8 + 16 * i) == 0) {
+                let at = 0x8B8 + 16 * i;
+                for (k, w) in [hash, type_word, a, b].into_iter().enumerate() {
+                    want[at + 4 * k..at + 4 * k + 4].copy_from_slice(&w.to_le_bytes());
+                }
+                want[0x10B8] = input[0x10B8].wrapping_add(1);
+                stored += 1;
+            } else {
+                assert_eq!(occupied, 128, "case {} full table", c.index);
+                dropped += 1;
+            }
+            assert_eq!(*out, want, "case {} manager bytes", c.index);
+        }
+        assert!(stored >= 8 && dropped >= 1, "stored {stored}, dropped {dropped}");
     }
 }
