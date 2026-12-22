@@ -1,0 +1,23 @@
+name: "least_rounding_up, 0x8C2320 (FUN_008c2320): the least float counted up from 0 by 0.01 that rounds to an integer other than 0, or 1.0 once the end is reached"
+function: 0x008c2320
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# No arguments. The function reads two .rdata constants of the image (not poked here):
+#   [0xB57FB0] f64 step 0.01 (0x3F847AE140000000, the port's ROUND_STEP)
+#   [0xB57FAC] f32 end 1.1 (0x3F8CCCCD, the port's ROUND_END)
+# Instructions:
+#   0x8C2320 sub esp,8; fldz; fstp [esp]                   f = 0.0 (float)
+#   0x8C2330 fld [esp]; fistp [esp+4]                       n = round-to-nearest-even(f)
+#   0x8C2337 cmp [esp+4],0; jnz 0x8C2360                    BRANCH A: n != 0 -> fld [esp] (return f)
+#   0x8C233E fld [esp]; fadd qword [0xB57FB0]; fstp [esp]  f = f32(f + 0.01)
+#   0x8C234A fld [0xB57FAC]; fcomp [esp]; fnstsw; test ah,0x41; jz 0x8C2330
+#                                                           BRANCH B: ROUND_END <= f or unordered -> fld1 (return 1.0)
+#                                                           otherwise (ROUND_END > f) the loop goes on (LOOP)
+# Returns st0 = f (A) or 1.0 (B); esp is restored by the return.
+# With the image's constants the search returns at A (f = 0.51 is the first that rounds to 1). Branch B needs the end
+# constant at or below the search's first f: the second spec (008c2320_round_end0.yaml). Together the two specs reach
+# A, LOOP and B.
+capture: ["st0"]
+args: []
+cases: [[]]
