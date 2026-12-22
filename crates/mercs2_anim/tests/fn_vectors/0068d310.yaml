@@ -1,0 +1,20 @@
+name: "FUN_0068D310 (JostleController ctor, vtable 0xBCDB28)"
+function: 0x0068D310
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x68D310..0x68D4B6): EAX = the object (0xC0 bytes), EDX = the entity, one stack argument = the value stored at +0x18
+#   (`ret 4`). The three floats at [0x11766F0..0x11766F8] (the engine's zero vector: 190 other functions read them; 0.0 0.0 0.0 in the
+#   mid-mission dump, `mercs2_probe dump-read ... 0x11766F0 12`) and [0xB9B664] (= 1.0) are read.
+# Writes: vtable +0x00 (0xBCDB28), +0x04, +0x08, +0x0C = 0, +0x14 = EDX, +0x18 = the argument, +0x1C = 0, +0x2C = 0, the five vectors at
+#   +0x30, +0x3C, +0x48, +0x54, +0x60 and the one at +0xB0 = the zero vector, the identity matrix at +0x70, byte +0xBC = 0, byte +0xBD = 1.
+#   The records' pointers (+0x20, +0x24, +0x28) are not written: the buffer's other bytes (random) are compared whole.
+# There is no branch: every case runs the same path.
+poke:
+  - {address: 0x011766F0, bytes: "000000000000000000000000"}
+args:
+  - {name: self, kind: inout, reg: eax, size: 0xC0}
+  - {name: entity, kind: int, reg: edx, edges: none}
+  - {name: param, kind: int, edges: none}
+capture: ["out:self"]
+generate: {seed: 6831, count: 60, edges: false}
