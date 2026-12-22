@@ -89,12 +89,17 @@ pub enum GridBuild {
     Visible(GridWords),
 }
 
+/// `!(a > b)` as the listing's `comiss` branches take it: true unless `a > b`, a NaN operand included.
+fn not_above(a: f32, b: f32) -> bool {
+    a.partial_cmp(&b) != Some(std::cmp::Ordering::Greater)
+}
+
 /// `comiss`-style running extents: `min` takes `v` unless `v > min`; `max` keeps itself if `max > v`.
 fn widen(min: &mut f32, max: &mut f32, v: f32) {
-    if !(v > *min) {
+    if not_above(v, *min) {
         *min = v;
     }
-    if !(*max > v) {
+    if not_above(*max, v) {
         *max = v;
     }
 }
@@ -141,10 +146,10 @@ fn height_band(map: &Watermap, min: [f32; 3], max: [f32; 3]) -> (f32, f32) {
         for iz in iz0..=iz1 {
             for ix in ix0..=ix1 {
                 let v = map.heights()[iz * nx + ix];
-                if !(hi > v) {
+                if not_above(hi, v) {
                     hi = v;
                 }
-                if !(v > lo) {
+                if not_above(v, lo) {
                     lo = v;
                 }
             }
