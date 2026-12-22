@@ -420,7 +420,7 @@ impl HavokWorld {
         }
     }
 
-    /// `0x8F8530(Q; rec)`: the record appended, `[world + 0x80] += 1`, a reference taken on each
+    /// `0x8D6390(rec)` (`mov ecx,[ecx+0x7C]; jmp 0x8F8530`, the world's queue form) and `0x8F8530(Q; rec)`: the record appended, `[world + 0x80] += 1`, a reference taken on each
     /// object it names; a merge queued while the defer flag is set goes to the deferred list
     /// (`0x8F86AB`–`0x8F86FA`; its count stays).
     fn queue(&mut self, op: Operation) {
@@ -2899,5 +2899,126 @@ mod world_ops_scenes {
         assert!(w.narrowphase.find_entry(c, ground).is_some(), "no update asked: the agent stays");
         w.set_collision_filter(GroupFilter { layer_table: OPENING_LEVEL_LAYER_TABLE }, true, false, 1, &mut NoListener);
         assert!(w.narrowphase.find_entry(c, ground).is_none());
+    }
+}
+
+#[cfg(test)]
+mod fn_vectors_world_ops {
+    //! `0x8DBC46` updateCollisionFilterOnWorld (through its stub `0x544266`) on worlds whose islands hold no entity,
+    //! no track and no phantom: the lock test and the queue form (the record of type 0x14 appended by `0x8D6390` →
+    //! `0x8F8530`), the hold byte `+0x8C`, the lock count of the track form, and the pending run at the end. The
+    //! per-entity `0x8D9FE0`, per-phantom `0x8D9DA0` and per-entry `0x8EB480` / `0x908C00` calls are not run by these
+    //! vectors (an island with entries needs the exe's filter object and agents).
+
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> i32 {
+        i32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// `0x8D6390` (`mov ecx,[ecx+0x7C]; jmp 0x8F8530`) against [`HavokWorld::queue`]: the pending count and the
+    /// queue's length rise by one, an entity record (type 0x12) takes a reference on a body whose `+4` word is not 0
+    /// (the port counts every body, `entity.rs` `references`: those rows only check the exe's counts), and a world
+    /// record (type 0x14) takes none. A phantom record (type 0x13) has no port object a test can build here: its rows
+    /// check the exe's counts only.
+    #[test]
+    fn fn_008d6390_queue_appends_the_record_and_takes_the_reference() {
+        use crate::hkp::entity::{Material, RigidBody, RESPONSE_SIMPLE_CONTACT};
+        use crate::hkp::motion::Motion;
+        use crate::hkp::shape::{BoxShape, Convex};
+        let text = include_str!("../../tests/fn_vectors/008d6390.vec");
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x008d6390"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let (mut entity_rows, mut world_rows, mut phantom_rows) = (0, 0, 0);
+        for (i, c) in v.cases.iter().enumerate() {
+            assert_eq!(c.end, End::Returned, "row {i} returned");
+            let (this, rec, q, ent) = (&c.inputs[0], &c.inputs[1], &c.inputs[2], &c.inputs[4]);
+            let (after, q_after, ent_after) = (&c.outputs[0], &c.outputs[1], &c.outputs[3]);
+            assert_eq!(word(q_after, 4), word(q, 4) + 1, "row {i}: the exe's queue count rises");
+            assert_eq!(word(after, 0x80), word(this, 0x80) + 1, "row {i}: the exe's pending count rises");
+            let mut w = HavokWorld::default();
+            w.pending_count = word(this, 0x80);
+            let material = Material { response_type: RESPONSE_SIMPLE_CONTACT, friction: 1.0, restitution: 0.0 };
+            let body = RigidBody::new(Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material, 2, 0xFFFF);
+            let e = w.create_entity(body, RootShape::Convex(Convex::Box(BoxShape::new([1.0, 1.0, 1.0, 0.0], 0.0))), 0x1, 1);
+            let refs = u16::from_le_bytes([ent[6], ent[7]]);
+            w.entities.bodies[e].references = refs;
+            let op = match rec[0] {
+                0x12 => Operation::UpdateFilterOnEntity { entity: e, full_check: rec[1] != 0, update_shape_collection_filter: rec[2] != 0 },
+                0x14 => Operation::UpdateFilterOnWorld { scan_tracks: rec[1] != 0, collection: rec[2] },
+                _ => {
+                    phantom_rows += 1;
+                    continue;
+                }
+            };
+            w.queue(op);
+            assert_eq!(w.pending_count, word(after, 0x80), "row {i}: pending count");
+            assert_eq!(w.operations.len(), 1, "row {i}: one record queued");
+            if rec[0] == 0x12 {
+                entity_rows += 1;
+                if u16::from_le_bytes([ent[4], ent[5]]) != 0 {
+                    assert_eq!(w.entities.bodies[e].references, u16::from_le_bytes([ent_after[6], ent_after[7]]), "row {i}: the reference taken");
+                } else {
+                    assert_eq!(ent, ent_after, "row {i}: the exe leaves a +4 == 0 object as it is");
+                }
+            } else {
+                world_rows += 1;
+                assert_eq!(w.entities.bodies[e].references, refs, "row {i}: a world record takes no reference");
+                assert_eq!(ent, ent_after, "row {i}: the exe touches no object for a world record");
+            }
+        }
+        assert!(entity_rows > 5 && world_rows > 5 && phantom_rows > 0, "{entity_rows} entity, {world_rows} world, {phantom_rows} phantom rows");
+    }
+
+    #[test]
+    fn fn_008dbc46_world_update_lock_queue_and_hold_on_empty_islands() {
+        let text = include_str!("../../tests/fn_vectors/008dbc46.vec");
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00544266"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let (mut queued, mut ran_pending, mut tracks) = (0, 0, 0);
+        for (i, c) in v.cases.iter().enumerate() {
+            assert_eq!(c.end, End::Returned, "row {i} returned");
+            let (this, q) = (&c.inputs[0], &c.inputs[3]);
+            let (scan, coll) = (c.input_u32(1), c.input_u32(2));
+            let (n_act, n_ina, pending, lock) = (word(this, 0x2C), word(this, 0x38), word(this, 0x80), word(this, 0x84));
+            let cnt = word(q, 4);
+            let mut w = HavokWorld::default();
+            for _ in 0..n_act {
+                let island = w.islands.insert(Island::new());
+                w.active.push(island);
+            }
+            for _ in 0..n_ina {
+                let island = w.islands.insert(Island::new());
+                w.inactive.push(island);
+            }
+            w.lock_count = lock;
+            w.pending_count = pending;
+            w.operations_held = this[0x8C] != 0;
+            for _ in 0..cnt {
+                w.operations.push(Operation::UpdateFilterOnWorld { scan_tracks: false, collection: 0 });
+            }
+            w.update_collision_filter_on_world(scan != 0, coll as u8, &mut NoListener);
+            let (after, q_after, qa_after) = (&c.outputs[0], &c.outputs[1], &c.outputs[2]);
+            assert_eq!(w.lock_count, word(after, 0x84), "row {i}: lock count");
+            assert_eq!(w.pending_count, word(after, 0x80), "row {i}: pending count");
+            assert_eq!(w.operations_held, after[0x8C] != 0, "row {i}: hold byte");
+            assert_eq!(w.operations.len() as i32, word(q_after, 4), "row {i}: queue length");
+            if lock != 0 {
+                let rec = cnt as usize * 20;
+                assert_eq!(qa_after[rec], 0x14, "row {i}: the exe's record type");
+                assert_eq!(w.operations.last(), Some(&Operation::UpdateFilterOnWorld { scan_tracks: qa_after[rec + 1] != 0, collection: qa_after[rec + 2] }), "row {i}: the record's two bytes");
+                queued += 1;
+            } else {
+                ran_pending += (pending != 0) as i32;
+                tracks += (scan != 0) as i32;
+            }
+        }
+        assert!(queued > 5 && ran_pending > 3 && tracks > 5, "{queued} queued, {ran_pending} ran pending, {tracks} track rows");
     }
 }
