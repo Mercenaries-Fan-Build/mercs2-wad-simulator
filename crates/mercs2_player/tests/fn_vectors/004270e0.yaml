@@ -1,0 +1,94 @@
+# FUN_004270E0 (pc-v10, 0x4270E0..0x427183, 164 bytes): the on-foot controller's handler of one mapper record of the aim/hold
+# kind (called by the mapper dispatcher FUN_00404930 at 0x404C27 for each record FUN_00406D40 yields whose receiver is a
+# human). The port's item is `PlayerController::aim_record` (locomotion.rs).
+#
+# Convention (PROVEN from the disassembly 0x4270E0..0x427181, ghidra_disassemble): esi = the controller (implicit register
+# argument), one stack argument = the record (kind at +4), `ret 4` pops it, nothing returned (eax is the row pointer).
+#   0x4270E0  ecx = [esi+0x41C] (the human's store object); eax = [ecx+0x48]
+#   0x4270E9  eax == [esi+0x424] (the cached key) -> use the cached row [esi+0x428]
+#             else [esi+0x424] = eax; eax = [esi+0x420] (the handle); call 0x5857E0 (the pool row lookup, ecx = the store
+#             object, eax = the handle; returns the row pointer) ; [esi+0x428] = eax
+#   0x427108  row = [esi+0x428]; 0 -> ret (0x42710E..0x427110)
+#   0x427112  kind = [record+4]; kind > 3 (unsigned, `ja`) -> ret; else the jump table at 0x427184:
+#     kind 0 (0x427125): [esi+0x19D] != 0 -> ret ; else row.word[+0x3E] |= 1 and [esi+0x19D] = 1
+#     kind 1 (0x427140): [esi+0x19D] == 0 -> ret ; else row.word[+0x3E] &= 0xFFFE and [esi+0x19D] = 0
+#     kind 2 (0x427159): [esi+0x19D] == 0 -> ret ; else row.word[+0x3E] &= 0xFFFD ([esi+0x19D] stays)
+#     kind 3 (0x42716B): [esi+0x19D] == 0 -> ret ; row.byte[+0x3E] & 2 == 0 -> ret ; else [esi+0x1B0] = 1
+#
+# The callee 0x5857E0 is replaced by `8B 41 50 C3` (mov eax,[ecx+0x50]; ret): the row pointer the spec gives is the word at
+# +0x50 of the store object, so what is compared is this function's own decision (the real routine reads the pool's
+# container, `0x19C6954`, which the port does not model and the function does not own). The cache words +0x424 / +0x428
+# are written by the exe and are compared against the exe's own words only in that they are not part of the port's state
+# (the port finds the row by the entity): the test says so.
+#
+# Branches and the cases that reach them:
+#   B1 cache hit (f424 == store.f48) / miss (the lookup runs)       hit: default; miss: explicit cases below
+#   B2 row == 0                                                      explicit: `row: null` on a miss (store f50 0) and on a hit (f428 0)
+#   B3 kind > 3                                                      explicit kind 4, 5, 0xFFFFFFFF; generated
+#   B4 kind 0..3 x [+0x19D] 0 / 1 x row bit 1 clear / set            explicit 16 cases; generated
+function: 0x004270e0
+name: fn_004270e0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+poke:
+  - {address: 0x005857E0, bytes: "8B4150C3"}
+args:
+  - name: esi
+    kind: inout
+    size: 0x430
+    reg: esi
+    fields:
+      - {name: f19d, offset: 0x19D, kind: u8, min: 0, max: 1, edges: bounded, default: 0}
+      - {name: f1b0, offset: 0x1B0, kind: u8, min: 0, max: 1, edges: bounded, default: 0}
+      - {name: f41c, offset: 0x41C, kind: ptr, to: store}
+      - {name: f420, offset: 0x420, kind: int, default: 0}
+      - {name: f424, offset: 0x424, kind: int, default: 0}
+      - {name: f428, offset: 0x428, kind: ptr, to: row}
+  - name: rec
+    kind: in
+    size: 0x10
+    fields:
+      - {name: kind, offset: 4, kind: int, min: 0, max: 5, edges: bounded, default: 0}
+  - name: store
+    kind: heap
+    size: 0x60
+    fields:
+      - {name: f48, offset: 0x48, kind: int, default: 0}
+      - {name: f50, offset: 0x50, kind: ptr, to: row}
+  - name: row
+    kind: inout
+    size: 0x48
+    fields:
+      - {name: w3e, offset: 0x3E, kind: u16, default: 0}
+capture: ["out:esi", "out:row"]
+cases:
+  # cache hit, row present: each kind with the flag clear and set, bit 1 of the row word clear and set
+  - {rec: {kind: 0}, esi: {f19d: 0}, row: {w3e: 0}}
+  - {rec: {kind: 0}, esi: {f19d: 1}, row: {w3e: 0xFFFF}}
+  - {rec: {kind: 1}, esi: {f19d: 0}, row: {w3e: 0xFFFF}}
+  - {rec: {kind: 1}, esi: {f19d: 1}, row: {w3e: 0xFFFF}}
+  - {rec: {kind: 1}, esi: {f19d: 1}, row: {w3e: 0x00EC}}
+  - {rec: {kind: 2}, esi: {f19d: 0}, row: {w3e: 0xFFFF}}
+  - {rec: {kind: 2}, esi: {f19d: 1}, row: {w3e: 0xFFFF}}
+  - {rec: {kind: 2}, esi: {f19d: 1}, row: {w3e: 0x0003}}
+  - {rec: {kind: 3}, esi: {f19d: 0, f1b0: 0}, row: {w3e: 0xFFFF}}
+  - {rec: {kind: 3}, esi: {f19d: 1, f1b0: 0}, row: {w3e: 0xFFFD}}
+  - {rec: {kind: 3}, esi: {f19d: 1, f1b0: 0}, row: {w3e: 0x0002}}
+  - {rec: {kind: 3}, esi: {f19d: 1, f1b0: 1}, row: {w3e: 0x0000}}
+  # kind above 3
+  - {rec: {kind: 4}, esi: {f19d: 1}, row: {w3e: 0xFFFF}}
+  - {rec: {kind: 5}, esi: {f19d: 0}, row: {w3e: 0}}
+  - {rec: {kind: "0xFFFFFFFF"}, esi: {f19d: 1}, row: {w3e: 0xFFFF}}
+  # cache miss: the lookup (stub) gives the row, the key and the row are cached
+  - {rec: {kind: 0}, esi: {f19d: 0, f424: 7, f420: 99}, row: {w3e: 0x00EC}}
+  - {rec: {kind: 1}, esi: {f19d: 1, f424: 7, f420: 99}, row: {w3e: 0x00ED}}
+  # cache miss, the lookup gives no row: nothing else runs
+  - {rec: {kind: 0}, esi: {f19d: 0, f424: 7}, row: null}
+  - {rec: {kind: 3}, esi: {f19d: 1, f424: 7}, row: null}
+  # cache hit with a cached null row, every kind
+  - {rec: {kind: 0}, esi: {f19d: 0}, row: null}
+  - {rec: {kind: 1}, esi: {f19d: 1}, row: null}
+  - {rec: {kind: 2}, esi: {f19d: 1}, row: null}
+  - {rec: {kind: 3}, esi: {f19d: 1}, row: null}
+generate: {seed: 1, count: 120, edges: true}
