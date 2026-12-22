@@ -426,6 +426,13 @@ pub trait EngineHost {
         let _ = guid;
         None
     }
+    /// `0x649440(guid, node)`, the lookup `0x5F1530` makes in the NodeHealth component class (`0xDF8890`) for a node
+    /// other than `*`: whether `guid`'s type declares an entry for that node hash, at whatever health. A host without
+    /// objects declares none.
+    fn object_has_node_health(&self, guid: u64, node: u32) -> bool {
+        let _ = (guid, node);
+        false
+    }
     /// The controller slot `slot`'s state (`[0xED1D08]+8`, its state object at `+0`) as the exe's button queries read
     /// it (`0x4BEAB0`, `0x4BEB50`, `0x4BEBF0`). `None` is a slot with no state: the exe's null pointer, skipped. A host
     /// without controllers has none.
@@ -1673,7 +1680,9 @@ pub trait EngineHost {
         let _ = success;
     }
     /// `Report.GetInfractions(reporter)` (`0x5E0720`): the reporter's record as the seven `(key, [a, b])` entries in the
-    /// exe's emit order, `b` being what the shipped script reads as `[2]`; `None` when no record is found (the exe pushes nil).
+    /// exe's emit order (DamagePerson, DestroyPerson, DamageObject, DestroyObject, Hijack, Trespassing, SpecialEvent):
+    /// `a` is the entry's int count word as a float (`[1]`), `b` its float sum word (`[2]`, what the shipped script
+    /// weights; `0x56A540` adds the amount to it and 1 to the count). `None` when no record is found: the exe returns no value.
     fn report_infractions(&self, reporter: u64) -> Option<Vec<(&'static str, [f32; 2])>> {
         let _ = reporter;
         None
