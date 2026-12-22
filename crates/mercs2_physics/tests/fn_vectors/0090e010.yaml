@@ -1,0 +1,24 @@
+# 0x0090E010 tet_tie (the GSK tetrahedron reducer's tie breaker, FUN_0090E010; gsk.rs tet_tie). cdecl, pops 0, x87 CW 0x027F.
+# Arguments as the caller pushes them (listing 0x90EA7B..0x90EAA1: a local copy of the caller's s, then P in ecx):
+#   [esp+4] P (a Vec4 pointer, ecx at the call), [esp+8] s (the caller's local 4-float copy: written in place), edx = T
+#   (the four tetrahedron vertices, 16 bytes each). The caller returns the callee's eax unchanged, and the local copy is
+#   discarded: the in-place writes are not visible to the game (INFERRED from 0x90EA7B..0x90EAAD; the caller reads nothing
+#   after the call).
+# Branches (listing): face loop i = 0..3 (0x90E034 / 0x90E045 skip when s[j] or s[k] is below 0 or unordered, the
+#   `continue`); det sign (0x90E184: det < 0 marks s[k], otherwise s[j], with f32 -1.0 from [0xB12A50]); the first
+#   strictly positive s[0..3) (0x90E1B2..0x90E1E6); -1 when none. Random draws over the three arguments reach all of these.
+# No poke: the constants the code reads (-1.0 at 0xB12A50 = 000080bf, the index tables at 0xB5A570 = 02 00 01 02 00) are the
+# image's own bytes (checked with ghidra_read_bytes, image pc-v10).
+function: 0x0090e010
+name: tet_tie
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: p, kind: in, size: 16, fields: [{name: x, offset: 0, kind: f32, min: -10, max: 10, default: 0.0}, {name: y, offset: 4, kind: f32, min: -10, max: 10, default: 0.0}, {name: z, offset: 8, kind: f32, min: -10, max: 10, default: 0.0}, {name: w, offset: 12, kind: f32, min: -10, max: 10, default: 0.0}]}
+  - {name: s, kind: inout, size: 16, fields: [{name: s0, offset: 0, kind: f32, min: -2, max: 2, default: 0.0}, {name: s1, offset: 4, kind: f32, min: -2, max: 2, default: 0.0}, {name: s2, offset: 8, kind: f32, min: -2, max: 2, default: 0.0}, {name: s3, offset: 12, kind: f32, min: -2, max: 2, default: 0.0}]}
+  - {name: t, kind: in, size: 64, reg: edx, fields: [{name: t00, offset: 0, kind: f32, min: -10, max: 10, default: 0.0}, {name: t01, offset: 4, kind: f32, min: -10, max: 10, default: 0.0}, {name: t02, offset: 8, kind: f32, min: -10, max: 10, default: 0.0}, {name: t03, offset: 12, kind: f32, min: -10, max: 10, default: 0.0}, {name: t10, offset: 16, kind: f32, min: -10, max: 10, default: 0.0}, {name: t11, offset: 20, kind: f32, min: -10, max: 10, default: 0.0}, {name: t12, offset: 24, kind: f32, min: -10, max: 10, default: 0.0}, {name: t13, offset: 28, kind: f32, min: -10, max: 10, default: 0.0}, {name: t20, offset: 32, kind: f32, min: -10, max: 10, default: 0.0}, {name: t21, offset: 36, kind: f32, min: -10, max: 10, default: 0.0}, {name: t22, offset: 40, kind: f32, min: -10, max: 10, default: 0.0}, {name: t23, offset: 44, kind: f32, min: -10, max: 10, default: 0.0}, {name: t30, offset: 48, kind: f32, min: -10, max: 10, default: 0.0}, {name: t31, offset: 52, kind: f32, min: -10, max: 10, default: 0.0}, {name: t32, offset: 56, kind: f32, min: -10, max: 10, default: 0.0}, {name: t33, offset: 60, kind: f32, min: -10, max: 10, default: 0.0}]}
+capture: [eax, "out:s"]
+cases:
+  - {}
+generate: {seed: 1, count: 200, edges: true}
