@@ -1,0 +1,23 @@
+# 0x004B0750, buffer cache insert: ecx = the table (count at +0, values from +8, keys from +0x5008, 0x1400 slots), esi = key,
+# stack = pointer to the value word, ret 4. slot = key % 0x1400 (mulhi by 0xCCCCCCCD, shr 12, imul 0x1400), then while
+# keys[slot] != 0 the slot goes up by one modulo 0x1400 (0x4B077D..0x4B07A4); the key, the value and count + 1 are stored.
+# The exe also decrements two probe counters in SecuROM's data at 0x24F4315 and 0x24F431C (and reloads them with 0x13B at zero);
+# they are not part of the table and the spec does not capture them.
+# Cases: a free first slot (key 7, no probe), occupied slots 0 and 1 (key 0x1400: probes twice), 0x13FF and 0 (key 0x13FF: wraps
+# from slot 0x13FF to slot 0), keys at the top of the 32-bit range (the mulhi path). The table is 0xA010 bytes a case, so the file holds five cases.
+function: 0x004b0750
+name: fn_004b0750
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - {name: tbl, kind: this, size: 0xA010, fields: [{name: count, offset: 0, kind: int, default: 0, edges: bounded, min: 0, max: 100}, {name: k0, offset: 0x5008, kind: int, default: 0, edges: bounded, min: 0, max: 5}, {name: k1, offset: 0x500C, kind: int, default: 0, edges: bounded, min: 0, max: 5}, {name: k800, offset: 0x7008, kind: int, default: 0, edges: bounded, min: 0, max: 5}, {name: k13ff, offset: 0xA004, kind: int, default: 0, edges: bounded, min: 0, max: 5}]}
+  - {name: key, kind: int, reg: esi, default: 1}
+  - {name: val, kind: in, size: 4, fields: [{name: v, offset: 0, kind: int}]}
+capture: ["out:tbl"]
+cases:
+  - {key: 7}
+  - {key: 0x1400, tbl: {k0: 3, k1: 4}}
+  - {key: 0x13FF, tbl: {k13ff: 1, k0: 1}}
+  - {key: "0xFFFFFFFF"}
+  - {key: "0x80000000", tbl: {count: 5}}
