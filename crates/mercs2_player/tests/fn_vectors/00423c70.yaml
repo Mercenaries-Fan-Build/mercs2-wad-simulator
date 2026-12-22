@@ -1,0 +1,29 @@
+# FUN_00423C70 (pc-v10, 0x423C70..0x423C9B, 44 bytes): registers a client of the broadcast queue at 0x12761B0. No arguments; reads
+# and writes the byte [0x12761B4] (one bit per client; written by this function, 0x423CA0's body 0x6B9CF0 and the queue's
+# initialisers 0x459A50 / 0x45A170). Walks the bits 0..7 from the low one: the first clear bit is set and eax = ~index (-1 - index);
+# all 8 set returns 0 and writes nothing. cdecl, pops nothing. The `lea ebx,[ebx]` is a padding nop; ecx / edx are scratch.
+#   B1 a clear bit found at index i (writes the byte, returns ~i)   cases: every byte value below
+#   B2 all 8 bits set (returns 0, no write)                          case 0xFF
+function: 0x00423c70
+name: fn_00423c70
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: clients, kind: global, address: 0x012761b4, size: 1}
+capture: [eax, "mem:0x012761b4:1"]
+cases:
+  - {clients: "00"}
+  - {clients: "01"}
+  - {clients: "03"}
+  - {clients: "07"}
+  - {clients: "0f"}
+  - {clients: "1f"}
+  - {clients: "3f"}
+  - {clients: "7f"}
+  - {clients: "ff"}
+  - {clients: "fe"}
+  - {clients: "fd"}
+  - {clients: "80"}
+  - {clients: "55"}
+  - {clients: "aa"}
+generate: {seed: 3, count: 100, edges: true}
