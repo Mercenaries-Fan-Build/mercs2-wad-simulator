@@ -6,6 +6,8 @@
 //! (`0x5873E0`), the thrown and the lock-on weapons' branches.
 
 use mercs2_core::glam::{Vec2, Vec3};
+use mercs2_core::sine::sine;
+use mercs2_core::x86::cvttss2si;
 
 use crate::mind::{Command, Known, MindWorld, Own};
 use crate::place::Shot;
@@ -41,16 +43,21 @@ impl WeaponHint {
             charge: w(0x28),
             burst_on_close: w(0x2C),
             burst_off_close: w(0x30),
-            single_shot: b[0x20] == 1,
+            single_shot: w(0x20).to_bits() == 1,
         }
     }
 
-    /// `0x587BC0`: the burst and the pause at a distance.
-    pub fn burst(&self, distance: f32) -> (f32, f32) {
+    /// `0x587BC0` with the record in `eax`: the burst and the pause at a distance. The share `t` of the way from `min_range`
+    /// to `range` (`0` below, `1` above, as `COMISS` leaves a NaN) takes each pair from its value at `min_range` (`-1`, `0xDFDB5C`,
+    /// for none) to its value at `range`; a single shot has no burst (`0x587C7C`). `seen` is the answer of `0x591A60`: whether any of
+    /// the AI manager's viewers (`[0x1175E54]`, count at `+0x4BC`) has the shooter's position (`own + 0x280`) in its cone; with none
+    /// the pause is doubled (`0x587CCD`, by `0xB92874`).
+    pub fn burst(&self, distance: f32, seen: bool) -> (f32, f32) {
         let t = ((distance - self.min_range) / (self.range - self.min_range)).clamp(0.0, 1.0);
         let between = |close: f32, far: f32| if close == -1.0 { far } else { (far - close) * t + close };
         let on = if self.single_shot { 0.0 } else { between(self.burst_on_close, self.burst_on) };
-        (on, between(self.burst_off_close, self.burst_off))
+        let off = between(self.burst_off_close, self.burst_off);
+        (on, if seen { off } else { off * 2.0 })
     }
 }
 
@@ -146,6 +153,7 @@ impl Aim {
             }
         } else {
             self.look(own, target, dt, world);
+            world.unported("the pause doubled for a shooter no viewer's cone holds (0x591A60)", 0x59_1A60);
             self.trigger(own, weapon, target, may_fire, dt, out);
         }
         Shot { clear: self.clear, far: self.far, down: self.trigger == Trigger::Down, over: self.clock <= 0.0 }
@@ -201,7 +209,7 @@ impl Aim {
             _ => {}
         }
         let flat = Vec3::new(target.pos.x - own.pos.x, 0.0, target.pos.z - own.pos.z).length();
-        let (on, off) = weapon.hint.burst(target.distance);
+        let (on, off) = weapon.hint.burst(target.distance, true);
         if self.clock < FRESH_BELOW {
             self.clock = f64::from((FIRST_DELAY - off).min(0.0));
         }
@@ -286,15 +294,128 @@ pub struct Wander {
 const ERROR_AT_LEAST: f32 = 0.7;
 /// `0xBEB5C8`: how much wider it is for an enemy who looks away.
 const UNFAIR_WIDER: f32 = 14.0;
-/// The pull to the place, the brake, and the most it moves a second (`0xB9B688`, `0xB984AC`, `0xBD2154`).
+/// The pull to the place, the brake, the square of the most it moves a second and the length it is brought to
+/// (`0xB9B688`, `0xB984AC`, `0xBD2154`, `0xB9B700`).
 const PULL: f32 = 0.3;
 const BRAKE: f32 = 50.0;
+const FASTEST_SQUARED: f32 = 25.0;
 const FASTEST: f32 = 5.0;
+/// Added under the root of the speed's square before it is scaled to [`FASTEST`] (`0xB977F8`), and to the distance in
+/// `0x5591A0`'s quotient.
+const TINY: f32 = f32::from_bits(0x38D1_B717);
 /// No error nearer than the first, all of it from the second on (`0xB92874`, `0xB9B724`, and 1 / 38 at `0xBEB2F8`).
 const NO_ERROR_AT: f32 = 2.0;
 const FULL_ERROR_AT: f32 = 40.0;
+const ONE_OVER_38: f32 = f32::from_bits(0x3CD7_9436);
+/// The place is reached when what is left is under `spread · 0.1 + 0.05` squared (`0xB92B58`, `0xB98748`).
+const REACHED_PER_SPREAD: f32 = f32::from_bits(0x3DCC_CCCD);
+const REACHED_AT_LEAST: f32 = f32::from_bits(0x3D4C_CCCD);
 /// Someone who stands is aimed at this much lower than his hard point (`0xDFDCA0`).
 const STANDING_LIFT: f32 = -0.75;
+/// `0xD2D840` (0.6), `0xDF5828` (π / 2), `0xB9852C` (0.8), `0xBEAA84` (1.6): the angle and the width of a drawn place.
+const ANGLE_SPREAD: f32 = f32::from_bits(0x3F19_999A);
+const QUARTER_TURN: f32 = f32::from_bits(0x3FC9_0FDB);
+const WIDTH_SLOPE: f32 = f32::from_bits(0x3F4C_CCCD);
+const WIDTH_BASE: f32 = f32::from_bits(0x3FCC_CCCD);
+/// `0xBEA9A8` and `0xD2FA5C`: the table `0xCF2900` holds 8192 sines to the turn of 2π.
+const SINES: f32 = 8192.0;
+const TURN: f32 = f32::from_bits(0x40C9_0FDB);
+
+/// What `0x559570` is given: where the point is about (`base`), where he stands (`outer + 0x280`), the two widths of the
+/// drawn place, the step and the enemy record's `+0x5C` distance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placing {
+    pub base: Vec3,
+    pub own_pos: Vec3,
+    pub far: f32,
+    pub spread: f32,
+    pub dt: f32,
+    pub distance: f32,
+}
+
+/// The word of the `Ai` record at `solo` (`+0x1720`, `+0x1728`) or, in a game of more than one player (the byte `[0x1175E51]`)
+/// whose own word at `joined` (`+0x1724`, `+0x172C`) is not -1 (`0xDFDB5C`; a NaN counts as not), that one (`0x5592C7`..`0x5592F3`,
+/// `0x559329`..`0x559355`).
+pub fn skill_word(solo: f32, joined: f32, more_than_one_player: bool) -> f32 {
+    if more_than_one_player && joined != -1.0 {
+        joined
+    } else {
+        solo
+    }
+}
+
+/// `0x5591A0` after it has the enemy's forward `face`, the vector `to_him` at `rec + 0x50` (from the agent's eyes to his enemy),
+/// its length `distance` at `rec + 0x5C` and the skill's word `unfair`: how much the enemy looks away from him, from 0 (at him)
+/// to `unfair` (straight away). A negative share is 0. The exe leaves with 0 before this when the record has no body or is not
+/// a person in the way that the word `+0x04` bit `0x40` says, and takes `face` from the enemy's body (`0x538E00`, `0x6A38C0`,
+/// `0x824960`).
+pub fn look_away(face: Vec3, to_him: Vec3, distance: f32, unfair: f32) -> f32 {
+    let dot = (to_him.y * face.y + to_him.z * face.z) + face.x * to_him.x;
+    let share = (dot / (distance + TINY) + 1.0) * 0.5;
+    if 0.0 > share {
+        return 0.0;
+    }
+    unfair * share
+}
+
+/// `0x559320`: the error and the width of the wandering point from `away` (`0x5591A0`) and the skill's `steady` word: the least
+/// error is `(1 - steady) · 0.7`, the error is that and `away` of the rest, the width is `(0.25 - (error - 0.5)²) · 2`.
+pub fn error_and_spread(away: f32, steady: f32) -> (f32, f32) {
+    let least = (1.0 - steady) * ERROR_AT_LEAST;
+    let error = (1.0 - least) * away + least;
+    let off = error - 0.5;
+    (error, (0.25 - off * off) * 2.0)
+}
+
+/// `0x5593B0`: the place the wandering point is drawn to. `a` and `b` are the first and the second normal draw (`0x825190`). The
+/// angle is `(a · 0.6 + 1) · π/2` and goes through the sine table `0xCF2900` as the exe's index `trunc(8192 / 2π · angle + 0.5)`
+/// does; the distance is `(b · spread + far) / (sin · 0.8 + 1.6)`; the place is `(cos · distance, distance · sin)`.
+pub fn draw_place(far: f32, spread: f32, a: f32, b: f32) -> Vec2 {
+    let angle = (a * ANGLE_SPREAD + 1.0) * QUARTER_TURN;
+    let index = cvttss2si(SINES / TURN * angle + 0.5) as u32;
+    let sin = sine(index);
+    let cos = -0.0 - sine(index.wrapping_sub(0x800));
+    let reach = (b * spread + far) / (sin * WIDTH_SLOPE + WIDTH_BASE);
+    Vec2::new(cos * reach, reach * sin)
+}
+
+/// `0x401630`: the unit vector by `1 / len` with the length from the x87 root at 53 bits of `(x² + y²) + z²`; zero for a zero
+/// length.
+fn unit(v: Vec3) -> Vec3 {
+    let sum = (v.x * v.x + v.y * v.y) + v.z * v.z;
+    let len = f64::from(sum).sqrt() as f32;
+    if len == 0.0 {
+        return Vec3::ZERO;
+    }
+    let inv = 1.0 / len;
+    Vec3::new(v.x * inv, inv * v.y, inv * v.z)
+}
+
+/// The rows of `0x825540(eye, at)` that `0x559570` reads: his right, up and forward as seen along the way from `at` to `eye`
+/// (the rows are `normalize(up × f)`, `f × right` and `f`; the world's up is `(0, 1, 0)`, or `(-1, 0, 0)` when `f` is within
+/// `0xB977F8` of straight up or down; a way too short for a direction gives the identity rows).
+pub fn look_rows(eye: Vec3, at: Vec3) -> [Vec3; 3] {
+    let (dx, dy, dz) = (eye.x - at.x, eye.y - at.y, eye.z - at.z);
+    let sum = (dz * dz + dy * dy) + dx * dx;
+    let len = f64::from(sum).sqrt() as f32;
+    let f = if len == 0.0 {
+        Vec3::ZERO
+    } else {
+        let inv = 1.0 / len;
+        Vec3::new(inv * dx, dy * inv, dz * inv)
+    };
+    let squared = (f.y * f.y + f.x * f.x) + f.z * f.z;
+    if TINY > squared {
+        return [Vec3::X, Vec3::Y, Vec3::Z];
+    }
+    let flat = f.x * f.x + f.z * f.z;
+    let (u, w) = if TINY > flat { (0.0, -1.0) } else { (1.0, 0.0) };
+    let zero = 0.0f32;
+    let c = Vec3::new(u * f.z - f.y * zero, f.x * zero - f.z * w, f.y * w - u * f.x);
+    let n = unit(c);
+    let up = Vec3::new(n.z * f.y - n.y * f.z, f.z * n.x - n.z * f.x, n.y * f.x - f.y * n.x);
+    [n, up, f]
+}
 
 impl Wander {
     /// `0x54D066`: a fight begins with a new place to be drawn to.
@@ -302,49 +423,80 @@ impl Wander {
         self.to = None;
     }
 
-    /// `0x563BC0`: the wandering point about `base`, where `target` is (`rec + 0x24`).
+    /// `0x563BC0` (its test of the record's bit `0x10` and the weapon's turn to the point, `0x51FE70`, are the caller's): the
+    /// wandering point about `base`, where `target` is (`rec + 0x24`): [`Wander::point`] with the record's lift added to its
+    /// height (`0x563BF6`).
     pub fn aim_at(&mut self, own: &Own, target: &Known, base: Vec3, dt: f32, world: &mut dyn MindWorld) -> Vec3 {
         // `0x56338D`..`0x563401`; it stays as it was for one who does not stand
         if target.upright {
             self.lift = STANDING_LIFT;
         }
-        let way = base - own.pos;
-        // `0x5591A0`: 1 for one who looks straight away from him
-        let away = (target.facing.dot(way) / (way.length() + 1.0e-4) + 1.0) * 0.5 * own.speeds.skill.unfair;
-        // `0x559320`
-        let least = (1.0 - own.speeds.skill.steady) * ERROR_AT_LEAST;
-        let error = (1.0 - least) * away + least;
-        let spread = (0.25 - (error - 0.5).powi(2)) * 2.0;
+        let p = self.point(own, target, base, dt, world);
+        Vec3::new(p.x, self.lift + p.y, p.z)
+    }
+
+    /// `0x559470` for an enemy he has: `0x559320` gives the error and the width from how far the enemy looks away
+    /// (`0x5591A0`: his forward against the vector from the eyes to him, `target.pos - own.eyes`, and `target.distance`); the
+    /// error is widened by `away · 14 + 1` (`0xBEB5C8`) and [`Wander::place`] draws, moves and places the point.
+    pub fn point(&mut self, own: &Own, target: &Known, base: Vec3, dt: f32, world: &mut dyn MindWorld) -> Vec3 {
+        let skill = own.speeds.skill;
+        let away = look_away(target.facing, target.pos - own.eyes, target.distance, skill.unfair);
+        let (error, spread) = error_and_spread(away, skill.steady);
         if error > 0.5 {
             world.unported("a miss on purpose, at what stands beside his enemy", 0x55_8F90);
         }
+        let far = error * (away * UNFAIR_WIDER + 1.0);
+        let mut spare = self.spare;
+        let p = self.place(&Placing { base, own_pos: own.pos, far, spread, dt, distance: target.distance }, &mut || world.normal(&mut spare));
+        self.spare = spare;
+        p
+    }
+
+    /// `0x559570(out, base, far, spread)` with the enemy's record at `distance`: the place it is drawn to (`0x5593B0` through
+    /// [`draw_place`], from two draws, when it has none), the pull to it with the brake (`+0x8E8` speed, `+0x8E0` what was missing),
+    /// the speed brought to [`FASTEST`] when it is over, the step by `dt`, and the place let go when it is reached; then the
+    /// point is `base` and the offset in his right and up (`0x825540`, [`look_rows`] along the way from `own_pos` to `base`) for
+    /// the share of the distance between 2 and 40 m (the exe multiplies by 1 / 38 `0xBEB2F8`).
+    pub fn place(&mut self, at: &Placing, draw: &mut dyn FnMut() -> f32) -> Vec3 {
         let to = match self.to {
             Some(to) => to,
             None => {
-                // `0x5593B0`
-                let angle = (world.normal(&mut self.spare) * 0.6 + 1.0) * std::f32::consts::FRAC_PI_2;
-                let far = (world.normal(&mut self.spare) * spread + error * (away * UNFAIR_WIDER + 1.0)) / (angle.sin() * 0.8 + 1.6);
-                let to = Vec2::new(angle.cos(), angle.sin()) * far;
+                let a = draw();
+                let b = draw();
+                let to = draw_place(at.far, at.spread, a, b);
                 self.to = Some(to);
                 to
             }
         };
         let missing = to - self.off;
-        self.speed += (missing * PULL + (missing - self.missing) * BRAKE) * dt;
+        let brake = (missing - self.missing) * BRAKE;
         self.missing = missing;
-        if self.speed.length_squared() > FASTEST * FASTEST {
-            self.speed = self.speed.normalize() * FASTEST;
+        let mut speed = Vec2::new(
+            self.speed.x + (missing.x * PULL + brake.x) * at.dt,
+            self.speed.y + (missing.y * PULL + brake.y) * at.dt,
+        );
+        let square = speed.x * speed.x + speed.y * speed.y;
+        if square > FASTEST_SQUARED {
+            let k = FASTEST / (square + TINY).sqrt();
+            speed = Vec2::new(speed.x * k, speed.y * k);
         }
-        self.off += self.speed * dt;
-        if (to - self.off).length_squared() < spread * 0.1 + 0.05 {
+        self.speed = speed;
+        self.off = Vec2::new(self.off.x + speed.x * at.dt, self.off.y + speed.y * at.dt);
+        let left = to - self.off;
+        if at.spread * REACHED_PER_SPREAD + REACHED_AT_LEAST > left.y * left.y + left.x * left.x {
             self.to = None;
         }
-        // `0x825540`: to his right and up, seen along the way to the enemy
-        let ahead = way.normalize_or_zero();
-        let right = Vec3::new(ahead.z, 0.0, -ahead.x).normalize_or_zero();
-        let up = ahead.cross(right);
-        let share = ((target.distance - NO_ERROR_AT) / (FULL_ERROR_AT - NO_ERROR_AT)).clamp(0.0, 1.0);
-        base + (right * self.off.x + up * self.off.y) * share + Vec3::Y * self.lift
+        let [right, up, _] = look_rows(at.base, at.own_pos);
+        let share = if NO_ERROR_AT >= at.distance {
+            0.0
+        } else if at.distance >= FULL_ERROR_AT {
+            1.0
+        } else {
+            (at.distance - NO_ERROR_AT) * ONE_OVER_38
+        };
+        let (ox, oy) = (self.off.x, self.off.y);
+        let offset = Vec3::new(right.x * ox + up.x * oy, right.y * ox + up.y * oy, right.z * ox + up.z * oy);
+        Vec3::new(at.base.x + offset.x * share, at.base.y + offset.y * share, at.base.z + offset.z * share)
     }
 }
 
@@ -400,7 +552,7 @@ mod tests {
             }
         }
         let mut w = Wander { off: Vec2::new(-0.1935, 0.0496), to: Some(Vec2::new(0.0709, 0.5045)), ..Wander::default() };
-        let own = Own { pos: Vec3::new(0.0, 1.66, 12.0), ..crate::mind::tests::own() };
+        let own = Own { pos: Vec3::new(0.0, 1.66, 12.0), eyes: Vec3::new(0.0, 1.66, 12.0), ..crate::mind::tests::own() };
         let target = Known { pos: Vec3::new(0.0, 1.66, 0.0), distance: 12.0, facing: Vec3::Z, upright: true, ..crate::mind::tests::known() };
         let p = w.aim_at(&own, &target, target.pos, 0.0, &mut Still) - target.pos;
         assert!((p - Vec3::new(0.0509, -0.737, 0.0)).length() < 1e-3, "{p}");
@@ -421,8 +573,228 @@ mod tests {
         }
         let h = WeaponHint::from_le(&b);
         assert_eq!((h.min_range, h.range, h.single_shot), (1.0, 70.0, false));
-        let (on, off) = h.burst(12.0);
+        let (on, off) = h.burst(12.0, true);
         assert!((on - 0.8).abs() < 1e-6 && (off - 3.2348).abs() < 1e-3, "{on} {off}");
-        assert_eq!(h.burst(100.0), (0.8, 10.8));
+        assert_eq!(h.burst(100.0, true), (0.8, 10.8));
+    }
+}
+
+/// The wandering point's integrator (`0x559570`, private state) against the exe's bytes: `tests/fn_vectors/00559570.vec`, its
+/// draws from `00825190.vec` (the same 48 seeds, in the same order).
+#[cfg(test)]
+mod fn_vectors_r2_shot_spread {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        v
+    }
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn float(b: &[u8], off: usize) -> f32 {
+        f32::from_bits(word(b, off))
+    }
+
+    /// An invalid operation gives `0xFFC00000` on any x86 processor and `0x7FC00000` on an arm64 one: the pair compares equal.
+    fn same(exe: u32, port: u32) -> bool {
+        exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
+    }
+
+    /// `0x559570`: every row returned; the point, the offset, what was missing, the speed and whether the place is kept are the
+    /// exe's, bit for bit. The draws are the two normal numbers `0x825190` gives for the row's seed.
+    #[test]
+    fn fn_00559570_wandering_point_place_and_step() {
+        let v = load(include_str!("../tests/fn_vectors/00559570.vec"), "0x00559570");
+        let draws = load(include_str!("../tests/fn_vectors/00825190.vec"), "0x00825190");
+        assert_eq!((v.cases.len(), v.cases.iter().filter(|c| c.end == End::Returned).count()), (48, 48));
+        let (mut redrawn, mut kept, mut let_go, mut fast) = (0, 0, 0, 0);
+        for c in &v.cases {
+            let (outer, target, base, st) = (&c.inputs[0], &c.inputs[1], &c.inputs[3], &c.inputs[6]);
+            let d = draws.cases.iter().find(|d| word(&d.inputs[0], 0) == word(st, 0)).expect("a draw row for the seed");
+            let mut pending = [float(&d.outputs[0], 0), float(&d.outputs[1], 8)].into_iter();
+            let had_place = outer[0x70D] & 0x20 != 0;
+            let mut w = Wander {
+                off: Vec2::new(float(outer, 0x8D8), float(outer, 0x8DC)),
+                missing: Vec2::new(float(outer, 0x8E0), float(outer, 0x8E4)),
+                speed: Vec2::new(float(outer, 0x8E8), float(outer, 0x8EC)),
+                to: had_place.then(|| Vec2::new(float(outer, 0x8F0), float(outer, 0x8F4))),
+                ..Wander::default()
+            };
+            let at = Placing {
+                base: Vec3::new(float(base, 0), float(base, 4), float(base, 8)),
+                own_pos: Vec3::new(float(outer, 0x280), float(outer, 0x284), float(outer, 0x288)),
+                far: f32::from_bits(word(&c.inputs[4], 0)),
+                spread: f32::from_bits(word(&c.inputs[5], 0)),
+                dt: float(outer, 0xA4),
+                distance: float(target, 0x5C),
+            };
+            let got = w.place(&at, &mut || pending.next().expect("two draws at most"));
+            let (out_pt, after) = (&c.outputs[0], &c.outputs[1]);
+            let want = [word(out_pt, 0), word(out_pt, 4), word(out_pt, 8)];
+            assert!(
+                [got.x, got.y, got.z].iter().zip(want).all(|(g, e)| same(e, g.to_bits())),
+                "case {}: point {got:?} against {want:x?}",
+                c.index
+            );
+            let state = [(w.off.x, 0x8D8), (w.off.y, 0x8DC), (w.missing.x, 0x8E0), (w.missing.y, 0x8E4), (w.speed.x, 0x8E8), (w.speed.y, 0x8EC)];
+            for (g, o) in state {
+                assert!(same(word(after, o), g.to_bits()), "case {}: state word {o:#x}: {g} against {:#x}", c.index, word(after, o));
+            }
+            let place_after = after[0x70D] & 0x20 != 0;
+            assert_eq!(w.to.is_some(), place_after, "case {}: the place is kept", c.index);
+            if let Some(to) = w.to {
+                assert!(same(word(after, 0x8F0), to.x.to_bits()) && same(word(after, 0x8F4), to.y.to_bits()), "case {}: the place", c.index);
+            }
+            redrawn += usize::from(!had_place);
+            kept += usize::from(place_after);
+            let_go += usize::from(had_place && !place_after);
+            fast += usize::from(w.speed.length() > 4.9);
+        }
+        assert!(redrawn > 10 && kept > 10 && let_go > 3 && fast > 3, "redrawn {redrawn} kept {kept} let go {let_go} fast {fast}");
+    }
+
+    /// A world whose normal draws are the two the exe's `0x825190` made for the row's seed.
+    struct Fed(std::collections::VecDeque<f32>);
+
+    impl MindWorld for Fed {
+        fn throw_wait(&mut self) -> &mut f32 {
+            unreachable!()
+        }
+        fn free(&mut self, _: u32, _: u32, _: Vec3, _: Vec3) -> bool {
+            true
+        }
+        fn sees(&mut self, _: u32, _: u32, _: Vec3, _: Vec3) -> bool {
+            true
+        }
+        fn melee_sight(&mut self, _: u32, _: Vec3, _: Vec3) -> bool {
+            true
+        }
+        fn in_the_way(&mut self, _: u32, _: u32, _: Vec3, _: Vec3) -> Option<Struck> {
+            None
+        }
+        fn claim(&mut self, _: u32, _: &crate::cover::Cover, _: f32) -> bool {
+            true
+        }
+        fn claim_seat(&mut self, _: u32, _: u32, _: f32, _: f32) -> bool {
+            true
+        }
+        fn unit(&mut self) -> f32 {
+            unreachable!()
+        }
+        fn normal(&mut self, _: &mut Option<f32>) -> f32 {
+            self.0.pop_front().expect("two draws at most")
+        }
+        fn draw(&mut self) -> u32 {
+            0
+        }
+        fn unported(&mut self, _: &'static str, _: u32) {}
+        fn drop_zones(&mut self) -> std::rc::Rc<std::cell::RefCell<crate::drop_zone::DropZoneQueue>> {
+            Default::default()
+        }
+        fn seat_arc_covers(&mut self, _: u32, _: &crate::mind::Known, _: f32) -> bool {
+            true
+        }
+        fn ray(&mut self, _: Vec3, _: Vec3, _: u32, _: u32) -> Option<crate::search::Struck> {
+            None
+        }
+        fn sweep_box(&mut self, _: Vec3, _: mercs2_core::glam::Quat, _: Vec3, _: Vec3, _: u32, _: &[u32]) -> Option<crate::search::Struck> {
+            None
+        }
+    }
+
+    /// `0x559470` for an enemy he has, on rows where `0x5591A0` answers 0 (the exe has no body record for the enemy; the port's
+    /// skill word for it is 0): the point, the offset, what was missing, the speed and whether the place is kept, bit for bit.
+    #[test]
+    fn fn_00559470_wandering_point_about_the_enemy() {
+        let v = load(include_str!("../tests/fn_vectors/00559470.vec"), "0x00559470");
+        let draws = load(include_str!("../tests/fn_vectors/00825190.vec"), "0x00825190");
+        assert_eq!((v.cases.len(), v.cases.iter().filter(|c| c.end == End::Returned).count()), (48, 48));
+        let (mut wide, mut narrow) = (0, 0);
+        for c in &v.cases {
+            let (outer, target, skill, base, st) = (&c.inputs[0], &c.inputs[1], &c.inputs[2], &c.inputs[4], &c.inputs[6]);
+            let d = draws.cases.iter().find(|d| word(&d.inputs[0], 0) == word(st, 0)).expect("a draw row for the seed");
+            let mut world = Fed([float(&d.outputs[0], 0), float(&d.outputs[1], 8)].into_iter().collect());
+            let had_place = outer[0x70D] & 0x20 != 0;
+            let mut w = Wander {
+                off: Vec2::new(float(outer, 0x8D8), float(outer, 0x8DC)),
+                missing: Vec2::new(float(outer, 0x8E0), float(outer, 0x8E4)),
+                speed: Vec2::new(float(outer, 0x8E8), float(outer, 0x8EC)),
+                to: had_place.then(|| Vec2::new(float(outer, 0x8F0), float(outer, 0x8F4))),
+                ..Wander::default()
+            };
+            let pos = Vec3::new(float(outer, 0x280), float(outer, 0x284), float(outer, 0x288));
+            let mut own = Own { pos, eyes: pos, ..crate::mind::tests::own() };
+            own.speeds.skill = Skill { steady: skill_word(float(skill, 0x1720), float(skill, 0x1724), false), unfair: 0.0 };
+            let known = Known { pos: Vec3::new(0.0, 1.0, 0.0), facing: Vec3::Z, distance: float(target, 0x5C), ..crate::mind::tests::known() };
+            let base = Vec3::new(float(base, 0), float(base, 4), float(base, 8));
+            let got = w.point(&own, &known, base, float(outer, 0xA4), &mut world);
+            let (out_pt, after) = (&c.outputs[0], &c.outputs[1]);
+            let want = [word(out_pt, 0), word(out_pt, 4), word(out_pt, 8)];
+            assert!([got.x, got.y, got.z].iter().zip(want).all(|(g, e)| same(e, g.to_bits())), "case {}: point {got:?} against {want:x?}", c.index);
+            let state = [(w.off.x, 0x8D8), (w.off.y, 0x8DC), (w.missing.x, 0x8E0), (w.missing.y, 0x8E4), (w.speed.x, 0x8E8), (w.speed.y, 0x8EC)];
+            for (g, o) in state {
+                assert!(same(word(after, o), g.to_bits()), "case {}: state word {o:#x}: {g} against {:#x}", c.index, word(after, o));
+            }
+            assert_eq!(w.to.is_some(), after[0x70D] & 0x20 != 0, "case {}: the place is kept", c.index);
+            let (error, _) = error_and_spread(0.0, own.speeds.skill.steady);
+            if error > 0.5 {
+                wide += 1;
+            } else {
+                narrow += 1;
+            }
+        }
+        assert!(wide > 5 && narrow > 5, "wide {wide} narrow {narrow}");
+    }
+
+    /// `0x563BC0`, through its SecuROM slot's native body: with the record's bit `0x10` set the point `0x559470` makes is written
+    /// at `rec + 0x24` with the lift (`rec + 0x44`) added to its height and the bit is cleared; with it clear the record is left as
+    /// it was (the caller [`crate::mind`] makes the call only when the aim think set the bit, `0x5639E5`). The turn of the weapon
+    /// (`0x51FE70`) is not in these rows ([outer + 0x4E8] = -1) and is the caller's `Command::AimAt`.
+    #[test]
+    fn fn_00563bc0_wandering_point_of_the_aim_record() {
+        let v = load(include_str!("../tests/fn_vectors/00563bc0.vec"), "0x00563bc0");
+        let draws = load(include_str!("../tests/fn_vectors/00825190.vec"), "0x00825190");
+        assert_eq!((v.cases.len(), v.cases.iter().filter(|c| c.end == End::Returned).count()), (40, 40));
+        let (mut made, mut left) = (0, 0);
+        for c in &v.cases {
+            let (rec, outer, target, skill, st) = (&c.inputs[0], &c.inputs[1], &c.inputs[2], &c.inputs[3], &c.inputs[5]);
+            let (rec_after, outer_after) = (&c.outputs[0], &c.outputs[1]);
+            if rec[0xD0] & 0x10 == 0 {
+                assert_eq!(rec_after[..], rec[..], "case {}: a record without the bit is left alone", c.index);
+                assert_eq!(outer_after[..], outer[..], "case {}: and so is the agent", c.index);
+                left += 1;
+                continue;
+            }
+            let d = draws.cases.iter().find(|d| word(&d.inputs[0], 0) == word(st, 0)).expect("a draw row for the seed");
+            let mut world = Fed([float(&d.outputs[0], 0), float(&d.outputs[1], 8)].into_iter().collect());
+            let had_place = outer[0x70D] & 0x20 != 0;
+            let mut w = Wander {
+                off: Vec2::new(float(outer, 0x8D8), float(outer, 0x8DC)),
+                missing: Vec2::new(float(outer, 0x8E0), float(outer, 0x8E4)),
+                speed: Vec2::new(float(outer, 0x8E8), float(outer, 0x8EC)),
+                to: had_place.then(|| Vec2::new(float(outer, 0x8F0), float(outer, 0x8F4))),
+                lift: float(rec, 0x44),
+                ..Wander::default()
+            };
+            let pos = Vec3::new(float(outer, 0x280), float(outer, 0x284), float(outer, 0x288));
+            let mut own = Own { pos, eyes: pos, ..crate::mind::tests::own() };
+            own.speeds.skill = Skill { steady: skill_word(float(skill, 0x1720), float(skill, 0x1724), false), unfair: 0.0 };
+            let known = Known { pos: Vec3::new(0.0, 1.0, 0.0), facing: Vec3::Z, distance: float(target, 0x5C), upright: false, ..crate::mind::tests::known() };
+            let base = Vec3::new(float(rec, 0x18), float(rec, 0x1C), float(rec, 0x20));
+            let got = w.aim_at(&own, &known, base, float(outer, 0xA4), &mut world);
+            let want = [word(rec_after, 0x24), word(rec_after, 0x28), word(rec_after, 0x2C)];
+            assert!([got.x, got.y, got.z].iter().zip(want).all(|(g, e)| same(e, g.to_bits())), "case {}: point {got:?} against {want:x?}", c.index);
+            assert_eq!(rec_after[0xD0], rec[0xD0] & 0xEF, "case {}: the bit is cleared", c.index);
+            made += 1;
+        }
+        assert!(made > 25 && left > 5, "made {made} left {left}");
     }
 }
