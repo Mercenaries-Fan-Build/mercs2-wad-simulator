@@ -10,7 +10,10 @@ name: fn_0086b420
 convention: cdecl
 fpu_cw: 0x027F
 imports: auto
-# The last two cases use a recording stub as the reader (NULL), so the reader's arguments are compared.
+# Two cases use a recording stub as the reader (NULL), so the reader's arguments are compared. The last case's reader is
+# poked code that writes size 0 and returns a buffer (`mov ecx,[esp+0xc]; mov dword [ecx],0; mov eax,0x5000; ret`): the
+# size-0 branch at 0x86B452.
+poke: [{address: 0x00860270, bytes: "8b4c240cc70100000000b800500000c3"}]
 stubs:
   - name: rnull
     convention: cdecl
@@ -66,3 +69,4 @@ cases:
   - {n: 0x30, zio: {n: 12}, ud: {size: 16}}
   - {n: 5, zio: {n: 0, reader: 0x860240}}
   - {n: 6, zio: {n: 4, reader: 0x860240}}
+  - {n: 6, zio: {n: 4, reader: 0x860270}}
