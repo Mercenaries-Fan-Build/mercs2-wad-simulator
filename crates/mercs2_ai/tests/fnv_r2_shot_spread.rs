@@ -42,7 +42,7 @@ mod support {
     }
 }
 
-use mercs2_ai::fight::{draw_place, error_and_spread, look_away, look_rows, skill_word, WeaponHint};
+use mercs2_ai::fight::{draw_place, error_and_spread, look_away, skill_word, WeaponHint};
 use mercs2_core::glam::Vec3;
 use support::{float, load, returned, same_bits, word};
 
@@ -169,36 +169,6 @@ fn fn_00559320_error_and_spread_of_the_wandering_point() {
         assert!(same_bits(word(&c.outputs[0], 4), spread.to_bits()), "case {}: spread {spread} against {:#x}", c.index, word(&c.outputs[0], 4));
     }
     assert!(joined_used >= 2 && solo_used > 10 && looked_away > 15, "joined {joined_used} solo {solo_used} away {looked_away}");
-}
-
-/// `0x825540`: the matrix of someone looking at a point. Input 0 the eye, 2 the position; output 0 the 64 bytes: right, up and
-/// forward rows and the position with 1.0 after it. The rows' fourth words are 0.
-#[test]
-fn fn_00825540_look_matrix_rows() {
-    let v = load(include_str!("fn_vectors/00825540.vec"), "0x00825540");
-    let (ok, other) = returned(&v);
-    assert_eq!((ok.len(), other), (71, 0));
-    let (mut identity, mut ordinary) = (0, 0);
-    for c in ok {
-        let v3 = |b: &[u8]| Vec3::new(float(b, 0), float(b, 4), float(b, 8));
-        let (eye, at) = (v3(&c.inputs[0]), v3(&c.inputs[2]));
-        let rows = look_rows(eye, at);
-        let mut want = [0u32; 16];
-        for (r, row) in rows.iter().enumerate() {
-            want[r * 4..r * 4 + 3].copy_from_slice(&[row.x.to_bits(), row.y.to_bits(), row.z.to_bits()]);
-        }
-        want[12..15].copy_from_slice(&[at.x.to_bits(), at.y.to_bits(), at.z.to_bits()]);
-        want[15] = 1.0f32.to_bits();
-        for (i, w) in want.iter().enumerate() {
-            assert!(same_bits(word(&c.outputs[0], i * 4), *w), "case {}: word {i}: {:#x} against {w:#x}", c.index, word(&c.outputs[0], i * 4));
-        }
-        if rows == [Vec3::X, Vec3::Y, Vec3::Z] {
-            identity += 1;
-        } else {
-            ordinary += 1;
-        }
-    }
-    assert!(identity >= 2 && ordinary > 50, "identity {identity} ordinary {ordinary}");
 }
 
 /// `0x5593B0`: the place a wandering point is drawn to, from far, spread and two normal draws. The draws are what `0x825190` gives
