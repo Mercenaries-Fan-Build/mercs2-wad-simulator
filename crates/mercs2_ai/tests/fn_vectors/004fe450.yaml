@@ -1,0 +1,42 @@
+# 0x4FE450: the node nearest each of two points. fastcall: ecx = `from` (3 floats, x z read at +0 and +8), edx = `to`;
+# stack: graph, out1, out2; `ret 0xC`. Reads graph +0x1CE98 (u16 node count) and, per node, floats at +0x1389C + 0x20*i
+# (x) and +0x138A4 + 0x20*i (z). Both outs start 0xFFFF. out1 takes the node nearest `to` (edx), out2 the one nearest
+# `from` (ecx), each by |dz| + |dx| (x87 fabs 0x401750, fadd, fistp with the control word's rounding set to truncate, low
+# word kept), the first of equals kept (`cmp ebp, eax; jbe` skips an equal or larger one).
+# The graph is 0x1CE9A bytes and a case's buffer is 118 KB in the vectors file (118 KB again in the capture): the file holds
+# three hand-made cases and stays under 1 MB, which a seeded sweep of the node array cannot.
+# Branches: count 0 (`jbe 0x4FE5AE`, case 0); both outs updated and not updated (case 1: nodes farther than the best so far
+# and nodes nearer); an equal distance after truncation (case 1: nodes 2 and 3 truncate to the same distance from `from`, the
+# first stays); the out-of-range fistp (case 2: an infinite x and a huge z give the integer indefinite, whose low word is 0,
+# so that node is the nearest; a NaN sum too).
+function: 0x004fe450
+name: nearest_nodes
+convention: fastcall
+fpu_cw: 0x027F
+args:
+  - {name: from, kind: in, size: 12, fields: [{name: fx, offset: 0, kind: f32}, {name: fz, offset: 8, kind: f32}]}
+  - {name: to, kind: in, size: 12, fields: [{name: tx, offset: 0, kind: f32}, {name: tz, offset: 8, kind: f32}]}
+  - name: graph
+    kind: inout
+    size: 0x1CE9C
+    fields:
+      - {name: n, offset: 0x1CE98, kind: u16}
+      - {name: x0, offset: 0x1389C, kind: f32}
+      - {name: z0, offset: 0x138A4, kind: f32}
+      - {name: x1, offset: 0x138BC, kind: f32}
+      - {name: z1, offset: 0x138C4, kind: f32}
+      - {name: x2, offset: 0x138DC, kind: f32}
+      - {name: z2, offset: 0x138E4, kind: f32}
+      - {name: x3, offset: 0x138FC, kind: f32}
+      - {name: z3, offset: 0x13904, kind: f32}
+      - {name: x4, offset: 0x1391C, kind: f32}
+      - {name: z4, offset: 0x13924, kind: f32}
+      - {name: x5, offset: 0x1393C, kind: f32}
+      - {name: z5, offset: 0x13944, kind: f32}
+  - {name: out1, kind: out, size: 2, fill: 0xCD}
+  - {name: out2, kind: out, size: 2, fill: 0xCD}
+capture: ["out:out1", "out:out2"]
+cases:
+  - {from: {fx: 1.0, fz: 1.0}, to: {tx: 2.0, tz: 2.0}, graph: {n: 0, x0: 1.0, z0: 1.0}}
+  - {from: {fx: 0.0, fz: 0.0}, to: {tx: 20.0, tz: 20.0}, graph: {n: 6, x0: 10.0, z0: 10.0, x1: 3.9, z1: 4.1, x2: 3.2, z2: 4.7, x3: 7.2, z3: 0.5, x4: 19.5, z4: 19.9, x5: 0.25, z5: 30.0}}
+  - {from: {fx: 0.0, fz: 0.0}, to: {tx: 20.0, tz: 20.0}, graph: {n: 4, x0: 10.0, z0: 10.0, x1: "inf", z1: 5.0, x2: 3.0, z2: 1.0e30, x3: "nan", z3: 1.0}}
