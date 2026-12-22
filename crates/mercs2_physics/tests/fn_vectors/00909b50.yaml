@@ -3,8 +3,9 @@
 # entries, src's last entry is copied to dst's end by 0x9093D0 (which also points both of the entry's entities' tables
 # [[entity+0x4C] + index*8] at the copy, 0x909407..); src's emptied sector is freed (0x88CBD0, tag 0x27); then src's remaining
 # sector pointers are appended to dst's array (0x90A930), dst's bytes used becomes src's, src is left empty (0x200, 0 sectors).
-# A src sector the moves empty is freed by the real pool free 0x88CBD0, which needs the game's pool (the bump model refuses a
-# block it did not hand out): no case here empties a src sector, so that branch is not run (see the handover).
+# A src sector the moves empty is freed by the pool free 0x88CBD0 (thiscall(pool, ptr, 0x200, 0x27)); the bump model refuses a
+# block it did not hand out, so the call is a recording stub and the `calls` capture holds the pointer, size and tag (cases
+# 16-23 empty a src sector).
 # Capacity words are 0x80000010 (not owned, room for 16), so neither the shrink 0x88CFC0 nor the grow runs.
 # Entries are 0x80 bytes: +0x10 and +0x14 the two entities (here one object whose +0x4C points at a table), +0x20 an id the
 # test follows. Branches: dst used 0x200 or no src sector (explicit cases 1-4), dst filled with src entries left (the rest;
@@ -129,7 +130,9 @@ args:
     fields:
       - {name: tab, offset: 0x4C, kind: ptr, to: tab}
   - {name: tab, kind: inout, size: 0x80}
-capture: ["out:dst", "out:src", "out:darr", "out:d0", "out:d1", "out:s0", "out:s1", "out:s2"]
+capture: ["out:dst", "out:src", "out:darr", "out:d0", "out:d1", "out:s0", "out:s1", "out:s2", "calls"]
+stubs:
+  - {name: pool_free, convention: thiscall, args: [{name: pool}, {name: ptr}, {name: size}, {name: tag}], returns: 0, at: 0x0088CBD0}
 imports: auto
 thread:
   tls_slots: {0x15: block, 0x16: block}
@@ -156,3 +159,11 @@ cases:
   - {dst: {used: 0x200, n: 2}, src: {used: 0x80, n: 2}}
   - {dst: {used: 0x180, n: 1}, src: {used: 0x200, n: 3}}
   - {dst: {used: 0x80, n: 2}, src: {used: 0x200, n: 3}}
+  - {dst: {used: 0x180, n: 1}, src: {used: 0x80, n: 1}}
+  - {dst: {used: 0x80, n: 1}, src: {used: 0x80, n: 1}}
+  - {dst: {used: 0x80, n: 1}, src: {used: 0x80, n: 2}}
+  - {dst: {used: 0x100, n: 1}, src: {used: 0x100, n: 2}}
+  - {dst: {used: 0x80, n: 1}, src: {used: 0x80, n: 3}}
+  - {dst: {used: 0x80, n: 2}, src: {used: 0x100, n: 1}}
+  - {dst: {used: 0x100, n: 2}, src: {used: 0x80, n: 3}}
+  - {dst: {used: 0x180, n: 2}, src: {used: 0x80, n: 2}}
