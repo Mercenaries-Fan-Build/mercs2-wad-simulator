@@ -25,7 +25,7 @@ use super::narrowphase::{CdShape, GroupFilter};
 use super::penetrations::Side;
 use super::raycast::{clip_segment, cut_segment, record_point_fraction, Collidable, NO_KEY};
 use super::shape::{a_inverse_times_b, ChildShape, Convex, ConvexShape, MoppBvTreeShape, Transform, TriangleShape, Vec4};
-use super::sphere_agent::sphere_triangle_closest_points;
+use super::sphere_agent::{sphere_sphere_closest_points, sphere_triangle_closest_points};
 use super::sse;
 use super::x87::{fadd, fdiv, fmul, fsqrt, fsub, ld, st};
 use mercs2_formats::havok::MeshShape;
@@ -72,6 +72,7 @@ const MESH_CHILD_FILTER_INFO: u32 = 0;
 const CLOSEST_CONVEX: u32 = 0x8CEB30;
 const CLOSEST_SPHERE_TRIANGLE: u32 = 0x8B4810;
 const CLOSEST_CAPSULE_CAPSULE: u32 = 0x8B7130;
+const CLOSEST_SPHERE_SPHERE: u32 = 0x8B2580;
 /// The box pair's and the sphere and box's own getClosestPoints. STAND-IN: both are asked of the convex pair's
 /// `0x8CEB30`, which finds the same nearest points of the same two bodies, but not bit for bit.
 const CLOSEST_BOX_BOX: u32 = 0x8B1860;
@@ -324,8 +325,8 @@ fn negated(input: &LinearCastInput) -> LinearCastInput {
 /// The linearCast of (a, b): `[dispatcher + 0x9AC + 0x14·t]` with t = the agent2 table's
 /// `[dispatcher + 0x1A0 + 32·a.type + b.type]` (`0x8BF1E4`..`0x8BF212`; the workers' `0x8AC7EE`..,
 /// `0x8C7718`..), called `fn(a, b, input, castCollector, startCollector = 0)`:
-/// - `0x8CF700` ([`linear_cast`]) with the pair's getClosestPoints: #29's `0x8CEB30` ([`get_closest_points`])
-///   or #35's `0x8B4810` ([`sphere_triangle_closest_points`]);
+/// - `0x8CF700` ([`linear_cast`]) with the pair's getClosestPoints: #29's `0x8CEB30` ([`get_closest_points`]),
+///   #31's `0x8B2580` ([`sphere_sphere_closest_points`]) or #35's `0x8B4810` ([`sphere_triangle_closest_points`]);
 /// - `0x8ACFB0`: a [`Flip`] round the collector and `0x8AC740(b, a)` ([`list_linear_cast`]) with the path
 ///   negated; `0x8AC740`: the worker as given;
 /// - `0x8AA780` (agent #13, a list's MOPP child against the sphere): with startCollector NULL (`0x8AA809`), the
@@ -364,6 +365,10 @@ fn linear_cast_pair<H: Copy>(a: &Body<H>, b: &Body<H>, input: &LinearCastInput, 
                     CLOSEST_SPHERE_TRIANGLE => match (a.shape, b.shape) {
                         (CdShape::Convex(Convex::Sphere(s)), CdShape::Triangle(tri)) => Ok(sphere_triangle_closest_points(s, tri, world_from_a, &b.transform, tolerance)),
                         _ => Err(format!("0x8B4810 on shape types ({ta}, {tb})")),
+                    },
+                    CLOSEST_SPHERE_SPHERE => match (a.shape, b.shape) {
+                        (CdShape::Convex(Convex::Sphere(s)), CdShape::Convex(Convex::Sphere(r))) => Ok(sphere_sphere_closest_points(s, r, world_from_a, &b.transform, tolerance)),
+                        _ => Err(format!("0x8B2580 on shape types ({ta}, {tb})")),
                     },
                     CLOSEST_CAPSULE_CAPSULE => match (a.shape, b.shape) {
                         (CdShape::Convex(Convex::Capsule(c)), CdShape::Convex(Convex::Capsule(d))) => Ok(capsule_capsule_closest_points(c, d, world_from_a, &b.transform, tolerance)),
