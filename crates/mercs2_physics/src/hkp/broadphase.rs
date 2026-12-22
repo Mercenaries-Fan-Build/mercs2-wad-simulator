@@ -2604,6 +2604,7 @@ mod fn_vectors_bp_c058 {
             let min = [0, 4, 8, 12].map(|o| f32::from_bits(word(boxx, o)));
             let max = [16, 20, 24, 28].map(|o| f32::from_bits(word(boxx, o)));
             let listener = &c.outputs[0];
+            assert_eq!(word(listener, 0), word(&c.inputs[3], 0), "case {} the listener's vtable word is not written", c.index);
             let count = word(listener, 4) as usize;
             let exe: Vec<usize> = (0..count).map(|i| word(listener, 8 + 4 * i) as usize).collect();
             let mut got = Vec::new();
