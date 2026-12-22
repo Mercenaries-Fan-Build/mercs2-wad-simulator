@@ -4,7 +4,7 @@
 # image_layout: pe
 # function: 0x0068bf70
 # name: row_changed
-# spec_sha256: 8de999780171f85c668f3b4bfbb002dc78f6ebdd6e1a6274407549ce41f062c5
+# spec_sha256: 7175b2d9dcd8a5993cce0114da6369e0c62f2abc2cd27b5e46fdac84eceac402
 # convention: cdecl
 # pops: 0
 # fpu_cw: 0x027f
