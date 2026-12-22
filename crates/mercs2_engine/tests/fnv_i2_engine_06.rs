@@ -37,32 +37,42 @@ mod support {
         v.marks(c.index).iter().any(|m| m.kind == MarkKind::X87SignallingLoad)
     }
 
-    /// The `f32` bits of an x87 80-bit value that came from an `f32` (`fld m32`): exact for every value an `f32` holds.
-    pub fn f32_of_f80(b: &[u8]) -> u32 {
-        let mant = u64::from_le_bytes(b[..8].try_into().expect("an f80 is 10 bytes"));
-        let se = u16::from_le_bytes([b[8], b[9]]);
-        let sign = u32::from(se >> 15) << 31;
-        let exp = i32::from(se & 0x7FFF);
-        if exp == 0x7FFF {
-            return sign | 0x7F80_0000 | ((mant >> 40) & 0x7F_FFFF) as u32;
-        }
-        if mant == 0 {
-            return sign;
-        }
-        let e = exp - 16383 + 127;
-        if e >= 1 {
-            sign | ((e as u32) << 23) | ((mant >> 40) & 0x7F_FFFF) as u32
-        } else {
-            sign | (mant >> (40 + 1 - e)) as u32
-        }
+    /// The 80-bit value x87 `fld m32` makes of an `f32`, as the ten bytes `st0` is captured in (a NaN quieted, as the
+    /// processor does).
+    pub fn f80_of_f32(b: u32) -> [u8; 10] {
+        let sign = (b >> 31) as u16;
+        let (exp, frac) = ((b >> 23) & 0xFF, u64::from(b & 0x7F_FFFF));
+        let (e, mant): (u16, u64) = match (exp, frac) {
+            (0, 0) => (0, 0),
+            (0, f) => {
+                let msb = 63 - f.leading_zeros() as u16;
+                (msb + 16383 - 149, f << (63 - msb))
+            }
+            (0xFF, 0) => (0x7FFF, 1 << 63),
+            (0xFF, f) => (0x7FFF, (1 << 63) | (1 << 62) | (f << 40)),
+            (x, f) => (x as u16 - 127 + 16383, (1 << 63) | (f << 40)),
+        };
+        let mut out = [0u8; 10];
+        out[..8].copy_from_slice(&mant.to_le_bytes());
+        out[8..].copy_from_slice(&((sign << 15) | e).to_le_bytes());
+        out
     }
 
-    /// Whether the port's `f32` and the exe's agree. Two allowances only, both from the lane brief: on a row that loads a
-    /// signalling NaN, the top mantissa bit of a NaN is set on both sides (the emulator keeps the bits, the processor
-    /// quiets them); and the NaN an invalid operation gives is `0xFFC00000` on x86 and `0x7FC00000` on this arm64 machine.
-    pub fn same_f32(rust: u32, exe: u32, snan_row: bool) -> bool {
-        let quiet = |b: u32| if b & 0x7F80_0000 == 0x7F80_0000 && b & 0x7F_FFFF != 0 { b | 0x40_0000 } else { b };
-        rust == exe || (snan_row && quiet(rust) == quiet(exe)) || (exe == 0xFFC0_0000 && rust == 0x7FC0_0000)
+    /// Whether the port's `f32` and the exe's `st0` (ten bytes, compared whole) agree. Two allowances only, both from the lane
+    /// brief: on a row that loads a signalling NaN, the top mantissa bit of a NaN is set on both sides (the emulator keeps
+    /// the bits, the processor quiets them); and the NaN an invalid operation gives is `0xFFC00000` on x86 and `0x7FC00000`
+    /// on this arm64 machine.
+    pub fn same_st0(rust: u32, exe: &[u8], snan_row: bool) -> bool {
+        let quiet = |mut b: [u8; 10]| {
+            let m = u64::from_le_bytes(b[..8].try_into().expect("eight bytes"));
+            if u16::from_le_bytes([b[8], b[9]]) & 0x7FFF == 0x7FFF && m & 0x3FFF_FFFF_FFFF_FFFF != 0 {
+                b[..8].copy_from_slice(&(m | 1 << 62).to_le_bytes());
+            }
+            b
+        };
+        let Ok(got) = <[u8; 10]>::try_from(exe) else { return false };
+        let want = f80_of_f32(rust);
+        want == got || (snan_row && quiet(want) == quiet(got)) || (got == f80_of_f32(0xFFC0_0000) && rust == 0x7FC0_0000)
     }
 }
 
@@ -124,8 +134,7 @@ fn fn_00439250_heli_rotor_speed() {
         };
         let snan = support::snan_load(&v, c);
         snan_rows += usize::from(snan);
-        let exe = support::f32_of_f80(&c.outputs[1]);
-        assert!(support::same_f32(rust.to_bits(), exe, snan), "case {}: rust {:#010x} exe {:#010x}", c.index, rust.to_bits(), exe);
+        assert!(support::same_st0(rust.to_bits(), &c.outputs[1], snan), "case {}: rust {:#010x} exe st0 {:02x?}", c.index, rust.to_bits(), c.outputs[1]);
     }
     assert!(with_actor > 0 && without > 0 && snan_rows > 0, "an actor {with_actor}, none {without}, signalling-NaN rows {snan_rows}");
 }
@@ -199,8 +208,7 @@ fn fn_00455210_tank_probe_point_speed() {
         no_body += usize::from(body.is_none());
         slots[(a + 2 * b) as usize] = true;
         let rust = actor.probe_point_speed(body.as_ref(), a, b).expect("the slot is one of the six probes");
-        let exe = support::f32_of_f80(&c.outputs[2]);
-        assert!(support::same_f32(rust.to_bits(), exe, support::snan_load(&v, c)), "case {} a {a} b {b}: rust {:#010x} exe {exe:#010x}", c.index, rust.to_bits());
+        assert!(support::same_st0(rust.to_bits(), &c.outputs[2], support::snan_load(&v, c)), "case {} a {a} b {b}: rust {:#010x} exe st0 {:02x?}", c.index, rust.to_bits(), c.outputs[2]);
         compared += 1;
     }
     assert!(no_body > 0 && slots.iter().all(|&s| s), "no body {no_body}, slots {slots:?}");
@@ -210,7 +218,7 @@ fn fn_00455210_tank_probe_point_speed() {
 /// `0x624690` on the rows that returned: code 0, `0x4F` and every code above `0x50` (the empty string: `eax` 0, the destination
 /// untouched past its first byte). The other 673 rows of the vectors end `left` at the C runtime's `sprintf`: its first-use
 /// path (`GetModuleHandleA` then a function pointer the harness's import table does not list, `0x77C6AEF0`) has no model, so
-/// the strings of codes `1..=0x4E` and `0x50` are not run; [`fn_00624690_token_strings_are_the_image_bytes`] compares them
+/// the strings of codes `1..=0x4E` and `0x50` are not run; [`token_text_strings_are_the_image_bytes_of_0x624690`] compares them
 /// with the image's bytes instead.
 #[test]
 fn fn_00624690_token_text_empty_rows() {
@@ -236,7 +244,7 @@ const TOKEN_BYTES: &str = "5b626172256400005b307825303878005b726564000000005b677
 /// The address of each code's string in `0x624690`'s switch, code `1` first (the decompile's `pcVar3` of each case): the
 /// strings of codes `1..=0x4D` of [`mercs2_engine::widget_pass::token_text`] against the image's bytes there.
 #[test]
-fn fn_00624690_token_strings_are_the_image_bytes() {
+fn token_text_strings_are_the_image_bytes_of_0x624690() {
     const ADDR: [u32; 0x4D] = [
         0xBBCAFC, 0xBBCB04, 0xBBCB0C, 0xBBCB14, 0xBBCB1C, 0xBBCB24, 0xBBCB2C, 0xBBCB34, 0xBBCB40, 0xBBCB48, 0xBBCB54, 0xBBCB60, 0xBBCB6C, 0xBBCB7C, 0xBBCB9C, 0xBBCBA8, 0xBBCB8C, 0xBBCBB0, 0xBBCBBC, 0xBBCBC8, 0xBBCBD4,
         0xBBCBE0, 0xBBCBEC, 0xBBCBF8, 0xBBCC04, 0xBBCC10, 0xBBCC20, 0xBBCC30, 0xBBCC40, 0xBBCC4C, 0xBBCC58, 0xBBCC64, 0xBBCC70, 0xBBCC78, 0xBBCC84, 0xBBCC90, 0xBBCCA0, 0xBBCCA8, 0xBBCCB4, 0xBBCCBC, 0xBBCCC8, 0xBBCCD0,
