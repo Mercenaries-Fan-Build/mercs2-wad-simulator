@@ -1022,7 +1022,7 @@ mod fn_vectors {
 
     /// The little-endian words of a byte buffer.
     fn words(b: &[u8]) -> Vec<u32> {
-        b.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect()
+        b.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect()
     }
 
     /// A signalling single: exponent all ones, fraction not zero, top fraction bit clear.
