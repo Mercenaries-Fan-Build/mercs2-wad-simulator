@@ -60,10 +60,6 @@ const RECORDED: &[(&str, u32)] = &[
     ("SendEvent_SetOccupiedDangerousBuilding", 0x005C94C0),
     ("SendEvent_AddRandomDangerousBuilding", 0x005C9560),
     ("SendEvent_TextFanfare", 0x005C9600),
-    ("SendEvent_CardFanfare", 0x005C97D0),
-    ("SendEvent_HVTFanfare", 0x005C9990),
-    ("SendEvent_UnlockFanfare", 0x005C9B20),
-    ("SendEvent_BatchUnlockFanfare", 0x005C9CD0),
     ("SetPursuitReportingState", 0x005CA020),
     ("SendEvent_AddHqPdaBlip", 0x005CA490),
     ("SendEvent_AddPmcPdaBlip", 0x005CA760),
@@ -188,6 +184,13 @@ pub struct NetGates {
 impl NetGates {
     /// The bytes in the mid-mission single-player memory dump (`dump-read 0xDFBD74`: `01 00 00 00 01 01`).
     pub const SINGLE_PLAYER: NetGates = NetGates { b74: 1, b77: 0, b78: 1 };
+
+    /// The gates of the host's session: `[0xDFBD77]` is set when the session mode is 1 (`Net.IsClient`) and `[0xDFBD78]`
+    /// when it is 2 (`Net.IsServer`), both stored by `0x6CECF0`. `[0xDFBD74]` (the session object exists with flags
+    /// `& 3 == 3`) has no host method: it is taken as set, as in the single-player dump.
+    pub fn from_host(client: bool, server: bool) -> NetGates {
+        NetGates { b74: 1, b77: u8::from(client), b78: u8::from(server) }
+    }
 }
 
 /// One argument of a call into engine code that another area holds.
@@ -493,6 +496,298 @@ pub fn pursuit_message(g: NetGates, parsed: Option<(i32, Option<&[u8]>, i32)>, a
     Some(calls)
 }
 
+/// The argument readers `0x59F820`, `0x59F780`, `0x59FA40`, `0x59F6D0` and `0x5A0000` walking the arguments of a cfunc:
+/// a good read takes one argument and moves the index on; the cfunc decides what a failed read does (stop, or skip the
+/// argument and use a default).
+pub struct ArgCursor<'a> {
+    lua: &'a Lua,
+    vals: Vec<mercs2_luac::rt::Value>,
+    idx: usize,
+}
+
+impl<'a> ArgCursor<'a> {
+    /// Starts at argument 1.
+    pub fn new(lua: &'a Lua, args: &mercs2_luac::rt::MultiValue) -> Self {
+        ArgCursor { lua, vals: args.iter().cloned().collect(), idx: 0 }
+    }
+
+    fn cur(&self) -> Option<&mercs2_luac::rt::Value> {
+        self.vals.get(self.idx)
+    }
+
+    fn one(&self) -> mercs2_luac::rt::MultiValue {
+        mercs2_luac::rt::MultiValue::from_vec(self.cur().cloned().into_iter().collect())
+    }
+
+    /// Moves past one argument the cfunc did not read.
+    pub fn skip(&mut self) {
+        self.idx += 1;
+    }
+
+    /// `0x59F820`.
+    pub fn int(&mut self) -> Option<i32> {
+        let r = read_int_arg(self.lua, &self.one());
+        if r.is_some() {
+            self.idx += 1;
+        }
+        r
+    }
+
+    /// `0x59F780`.
+    pub fn float(&mut self) -> Option<f32> {
+        let r = super::number_args::<1>(self.lua, &self.one()).map(|[f]| f);
+        if r.is_some() {
+            self.idx += 1;
+        }
+        r
+    }
+
+    /// `0x59FA40`.
+    pub fn string(&mut self) -> LuaResult<Option<Vec<u8>>> {
+        let r = read_string_arg(self.lua, self.cur())?;
+        if r.is_some() {
+            self.idx += 1;
+        }
+        Ok(r)
+    }
+
+    /// `0x59F6D0`.
+    pub fn boolean(&mut self) -> Option<bool> {
+        let r = read_bool_arg(self.cur());
+        if r.is_some() {
+            self.idx += 1;
+        }
+        r
+    }
+
+    /// `0x5A0000`: a light userdata reads as its 32-bit word.
+    pub fn userdata(&mut self) -> Option<u32> {
+        let r = match self.cur() {
+            Some(mercs2_luac::rt::Value::LightUserData(ud)) => Some(ud.0 as usize as u32),
+            _ => None,
+        };
+        if r.is_some() {
+            self.idx += 1;
+        }
+        r
+    }
+}
+
+/// A zeroed 0x3C-byte record, as the fanfare cfuncs build on their stack before the record builder fills it.
+fn zero_record() -> CallArg {
+    CallArg::Bytes(vec![0u8; 0x3C])
+}
+
+/// The call that posts a fanfare record (`0x6B9F90`).
+fn post_record() -> EngineCall {
+    EngineCall { callee: 0x006B_9F90, args: vec![zero_record()] }
+}
+
+/// What `0x5C9990` (`Net.SendEvent_HVTFanfare`) reads: an integer, two strings (the first is read and not used) and
+/// three integers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HvtFanfare {
+    /// Argument 1.
+    pub first: i32,
+    /// Argument 3.
+    pub text: Vec<u8>,
+    /// Arguments 4..6.
+    pub rest: [i32; 3],
+}
+
+/// `0x5C9990`'s argument reads; any failed read is `None` (the cfunc pushes nil).
+pub fn read_hvt_fanfare(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> LuaResult<Option<HvtFanfare>> {
+    let mut c = ArgCursor::new(lua, args);
+    let Some(first) = c.int() else { return Ok(None) };
+    if c.string()?.is_none() {
+        return Ok(None);
+    }
+    let Some(text) = c.string()? else { return Ok(None) };
+    let (Some(a), Some(b), Some(d)) = (c.int(), c.int(), c.int()) else { return Ok(None) };
+    Ok(Some(HvtFanfare { first, text, rest: [a, b, d] }))
+}
+
+fn int_word(v: i32) -> CallArg {
+    CallArg::Word(u32::from_le_bytes(v.to_le_bytes()))
+}
+
+/// `0x5C9990` `Net.SendEvent_HVTFanfare`: with `[0xDFBD74]` set and the arguments read (`None` makes the cfunc push nil),
+/// calls `0x6FBFD0` (`edi` = a zeroed 0x3C-byte record; stack: the first integer, the text, the three integers) and
+/// `0x6B9F90` with the record; the cfunc then pushes true.
+pub fn hvt_fanfare(g: NetGates, parsed: Option<&HvtFanfare>) -> Option<Vec<EngineCall>> {
+    if g.b74 == 0 {
+        return Some(vec![]);
+    }
+    let p = parsed?;
+    Some(vec![
+        EngineCall {
+            callee: 0x006F_BFD0,
+            args: vec![zero_record(), int_word(p.first), CallArg::Text(p.text.clone()), int_word(p.rest[0]), int_word(p.rest[1]), int_word(p.rest[2])],
+        },
+        post_record(),
+    ])
+}
+
+/// What `0x5C9B20` (`Net.SendEvent_UnlockFanfare`) reads: a string, two strings (empty when unreadable), an integer, a
+/// light userdata word and an integer (each 0 when unreadable).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnlockFanfare {
+    /// Argument 1.
+    pub first: Vec<u8>,
+    /// Arguments 2 and 3.
+    pub names: [Option<Vec<u8>>; 2],
+    /// Argument 4.
+    pub int4: i32,
+    /// Argument 5.
+    pub word5: u32,
+    /// Argument 6.
+    pub int6: i32,
+}
+
+/// `0x5C9B20`'s argument reads; a failed first read is `None`.
+pub fn read_unlock_fanfare(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> LuaResult<Option<UnlockFanfare>> {
+    let mut c = ArgCursor::new(lua, args);
+    let Some(first) = c.string()? else { return Ok(None) };
+    let mut names = [None, None];
+    for slot in names.iter_mut() {
+        *slot = c.string()?;
+        if slot.is_none() {
+            c.skip();
+        }
+    }
+    let int4 = c.int().unwrap_or_else(|| {
+        c.skip();
+        0
+    });
+    let word5 = c.userdata().unwrap_or_else(|| {
+        c.skip();
+        0
+    });
+    let int6 = c.int().unwrap_or(0);
+    Ok(Some(UnlockFanfare { first, names, int4, word5, int6 }))
+}
+
+/// `0x5C9B20` `Net.SendEvent_UnlockFanfare`: with `[0xDFBD74]` set and the first string read (`None` makes the cfunc push
+/// nil), calls `0x6FC020` (`eax` = the first string; stack: a zeroed 0x3C-byte record, the two names, the integer, the
+/// word, the integer) and `0x6B9F90` with the record; the cfunc then pushes true.
+pub fn unlock_fanfare(g: NetGates, parsed: Option<&UnlockFanfare>) -> Option<Vec<EngineCall>> {
+    if g.b74 == 0 {
+        return Some(vec![]);
+    }
+    let p = parsed?;
+    Some(vec![
+        EngineCall {
+            callee: 0x006F_C020,
+            args: vec![
+                CallArg::Text(p.first.clone()),
+                zero_record(),
+                name_or_empty(p.names[0].as_deref()),
+                name_or_empty(p.names[1].as_deref()),
+                int_word(p.int4),
+                CallArg::Word(p.word5),
+                int_word(p.int6),
+            ],
+        },
+        post_record(),
+    ])
+}
+
+/// What `0x5C9CD0` (`Net.SendEvent_BatchUnlockFanfare`) reads: a boolean (passed in `cl`), three strings (empty when
+/// unreadable), an integer (0) and a boolean (false when unreadable).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchUnlockFanfare {
+    /// Argument 1.
+    pub first: bool,
+    /// Arguments 2..4.
+    pub names: [Option<Vec<u8>>; 3],
+    /// Argument 5.
+    pub int5: i32,
+    /// Argument 6.
+    pub flag: bool,
+}
+
+/// `0x5C9CD0`'s argument reads; a failed first read is `None`.
+pub fn read_batch_unlock_fanfare(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> LuaResult<Option<BatchUnlockFanfare>> {
+    let mut c = ArgCursor::new(lua, args);
+    let Some(first) = c.boolean() else { return Ok(None) };
+    let mut names = [None, None, None];
+    for slot in names.iter_mut() {
+        *slot = c.string()?;
+        if slot.is_none() {
+            c.skip();
+        }
+    }
+    let int5 = c.int().unwrap_or_else(|| {
+        c.skip();
+        0
+    });
+    let flag = c.boolean().unwrap_or(false);
+    Ok(Some(BatchUnlockFanfare { first, names, int5, flag }))
+}
+
+/// `0x5C9CD0` `Net.SendEvent_BatchUnlockFanfare`: with `[0xDFBD74]` set and the first boolean read (`None` makes the
+/// cfunc push nil), calls `0x6FC100` (`eax` = the first string, `cl` = the first boolean; stack: a zeroed 0x3C-byte record, the
+/// second and third strings, the integer, a dword whose low byte is the flag) and `0x6B9F90` with the record; the cfunc
+/// then pushes true.
+pub fn batch_unlock_fanfare(g: NetGates, parsed: Option<&BatchUnlockFanfare>) -> Option<Vec<EngineCall>> {
+    if g.b74 == 0 {
+        return Some(vec![]);
+    }
+    let p = parsed?;
+    let flag = u8::from(p.flag);
+    Some(vec![
+        EngineCall {
+            callee: 0x006F_C100,
+            args: vec![
+                name_or_empty(p.names[0].as_deref()),
+                CallArg::LowByte(u8::from(p.first)),
+                zero_record(),
+                name_or_empty(p.names[1].as_deref()),
+                name_or_empty(p.names[2].as_deref()),
+                int_word(p.int5),
+                CallArg::LowByte(flag),
+            ],
+        },
+        post_record(),
+    ])
+}
+
+/// What `0x5C97D0` (`Net.SendEvent_CardFanfare`) reads: seven strings and a float.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CardFanfare {
+    /// Arguments 1..7.
+    pub strings: [Vec<u8>; 7],
+    /// Argument 8.
+    pub float: f32,
+}
+
+/// `0x5C97D0`'s argument reads; any failed read is `None` (the cfunc pushes nil).
+pub fn read_card_fanfare(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> LuaResult<Option<CardFanfare>> {
+    let mut c = ArgCursor::new(lua, args);
+    let mut strings: Vec<Vec<u8>> = Vec::with_capacity(7);
+    for _ in 0..7 {
+        let Some(s) = c.string()? else { return Ok(None) };
+        strings.push(s);
+    }
+    let Some(float) = c.float() else { return Ok(None) };
+    let Ok(strings) = <[Vec<u8>; 7]>::try_from(strings) else { return Ok(None) };
+    Ok(Some(CardFanfare { strings, float }))
+}
+
+/// `0x5C97D0` `Net.SendEvent_CardFanfare`: with `[0xDFBD74]` set and the arguments read (`None` makes the cfunc push
+/// nil), calls `0x6FBF60` (`eax` = the first string, `esi` = a zeroed 0x3C-byte record; stack: strings 2..7, then the
+/// float's bits) and `0x6B9F90` with the record; the cfunc then pushes true.
+pub fn card_fanfare(g: NetGates, parsed: Option<&CardFanfare>) -> Option<Vec<EngineCall>> {
+    if g.b74 == 0 {
+        return Some(vec![]);
+    }
+    let p = parsed?;
+    let mut args = vec![CallArg::Text(p.strings[0].clone()), zero_record()];
+    args.extend(p.strings[1..].iter().map(|s| CallArg::Text(s.clone())));
+    args.push(CallArg::Word(p.float.to_bits()));
+    Some(vec![EngineCall { callee: 0x006F_BF60, args }, post_record()])
+}
+
 /// `0x5CA900` `Net.SendEvent_RemovePmcPdaBlip`: with both gates set and the object word `[0x11761A0]` non-zero
 /// (`obj_present`), calls the method at slot `+0x14` of the member object at `obj + 0xEC18` (`0x4C9F80` in the memory
 /// dump) with `ecx` = the member and a zeroed 0x38-byte record on the stack; the cfunc then pushes true.
@@ -567,7 +862,6 @@ const PUSH_TRUE: &[(&str, u32, PushTrue)] = &[
     ("EndLayerEventGroup", 0x005C9130, end_layer_event_group),
     ("ApplyCachedFactionRelations", 0x005C9210, |_| apply_cached_faction_relations()),
     ("SendEvent_ForceClientTether", 0x005C9E80, force_client_tether),
-    ("SendEvent_JoinPOForceRequest", 0x005CB800, |g| join_po_force_request(g).0),
     ("SendEvent_RemovePmcPdaBlip", 0x005CA900, |g| remove_pmc_pda_blip(g, true)),
 ];
 
@@ -666,9 +960,31 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     for &name in OFFLINE_FALSE {
         b.real(name, lua.create_function(|_, ()| Ok(false))?)?;
     }
-    // `0x5CB950`: with the single-player gates (`[0xDFBD77]` = 0) the cfunc pushes true.
-    b.real("IsReadyToTether", lua.create_function(|_, ()| {
-        Ok(matches!(is_ready_to_tether(NetGates::SINGLE_PLAYER, 0), CfuncReturn::Pushed(true)))
+    // The gates each verb below tests, read from the host's session at the call. `[0xDFBD74]` has no host method.
+    let said_b74 = std::rc::Rc::new(std::cell::Cell::new(false));
+    let gates: std::rc::Rc<dyn Fn() -> NetGates> = {
+        let h = host.clone();
+        std::rc::Rc::new(move || {
+            if !said_b74.replace(true) {
+                println!("[unported] 0x006CECF0 [0xDFBD74]");
+            }
+            let h = h.borrow();
+            NetGates::from_host(h.net_is_client(), h.net_is_server())
+        })
+    };
+
+    // `0x5CB950`: true unless `[0xDFBD77]` (client mode) is set. In a client session the exe returns the count
+    // `[[0x1176158]+0x39] != 0` and pushes nothing; that object is not in the port, so nothing is answered there.
+    let g = gates.clone();
+    let said_tether = said.clone();
+    b.real("IsReadyToTether", lua.create_function(move |_, ()| {
+        Ok(match is_ready_to_tether(g(), 0) {
+            CfuncReturn::Pushed(v) => mercs2_luac::rt::MultiValue::from_vec(vec![mercs2_luac::rt::Value::Boolean(v)]),
+            CfuncReturn::Count(_) => {
+                say_unported(&[EngineCall { callee: 0x0117_6158, args: vec![] }], &said_tether);
+                mercs2_luac::rt::MultiValue::new()
+            }
+        })
     })?)?;
 
     // `0x5C9250` pushes true and does nothing else.
@@ -681,8 +997,9 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     for &(name, _cfunc, calls) in PUSH_TRUE {
         let h = host.clone();
         let said = said.clone();
+        let g = gates.clone();
         b.real(name, lua.create_function(move |_, args: mercs2_luac::rt::MultiValue| {
-            say_unported(&calls(NetGates::SINGLE_PLAYER), &said);
+            say_unported(&calls(g()), &said);
             let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
             h.borrow_mut().net_event(name, sa);
             Ok(true)
@@ -707,26 +1024,29 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // (`[0x117618C]`, `[0x11761A0]`) is taken as present.
     let h = host.clone();
     let said_unload = said.clone();
+    let g = gates.clone();
     b.real("UnloadMissionSpiel", lua.create_function(move |_, args: mercs2_luac::rt::MultiValue| {
-        say_unported(&unload_mission_spiel(NetGates::SINGLE_PLAYER, read_bool_arg(args.iter().next()), true), &said_unload);
+        say_unported(&unload_mission_spiel(g(), read_bool_arg(args.iter().next()), true), &said_unload);
         let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
         h.borrow_mut().net_event("UnloadMissionSpiel", sa);
         Ok(true)
     })?)?;
     let h = host.clone();
     let said_interior = said.clone();
+    let g = gates.clone();
     b.real("SetBriefingInterior", lua.create_function(move |lua, args: mercs2_luac::rt::MultiValue| {
         let name = read_string_arg(lua, args.iter().next())?;
-        say_unported(&set_briefing_interior(NetGates::SINGLE_PLAYER, name.as_deref(), true), &said_interior);
+        say_unported(&set_briefing_interior(g(), name.as_deref(), true), &said_interior);
         let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
         h.borrow_mut().net_event("SetBriefingInterior", sa);
         Ok(true)
     })?)?;
     let h = host.clone();
     let said_tutorial = said.clone();
+    let g = gates.clone();
     b.real("SetTutorialMessage", lua.create_function(move |lua, args: mercs2_luac::rt::MultiValue| {
         let name = read_string_arg(lua, args.iter().next())?;
-        say_unported(&set_tutorial_message(NetGates::SINGLE_PLAYER, name.as_deref(), true), &said_tutorial);
+        say_unported(&set_tutorial_message(g(), name.as_deref(), true), &said_tutorial);
         let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
         h.borrow_mut().net_event("SetTutorialMessage", sa);
         Ok(true)
@@ -739,9 +1059,10 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     ] {
         let h = host.clone();
         let said = said.clone();
+        let g = gates.clone();
         b.real(name, lua.create_function(move |lua, args: mercs2_luac::rt::MultiValue| {
             let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
-            let answer = match verb(NetGates::SINGLE_PLAYER, read_int_arg(lua, &args)) {
+            let answer = match verb(g(), read_int_arg(lua, &args)) {
                 Some(calls) => {
                     say_unported(&calls, &said);
                     mercs2_luac::rt::Value::Boolean(true)
@@ -753,16 +1074,76 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         })?)?;
     }
 
-    // `0x5C9EF0`: the arguments are read; `0x6FC5C0` (the answer that lets the message post) is another area's, so the
-    // post through `0x6B9F90` is left out.
+    // The fanfares `0x5C97D0`, `0x5C9990`, `0x5C9B20`, `0x5C9CD0`: the arguments are read; the record builder and the
+    // post through `0x6B9F90` are left out. A failed read answers nil, otherwise true.
+    fn fanfare_answer(calls: Option<Vec<EngineCall>>, said: &std::cell::RefCell<Vec<u32>>) -> mercs2_luac::rt::Value {
+        match calls {
+            Some(calls) => {
+                say_unported(&calls, said);
+                mercs2_luac::rt::Value::Boolean(true)
+            }
+            None => mercs2_luac::rt::Value::Nil,
+        }
+    }
+    let (h, said_f, g) = (host.clone(), said.clone(), gates.clone());
+    b.real("SendEvent_CardFanfare", lua.create_function(move |lua, args: mercs2_luac::rt::MultiValue| {
+        let parsed = read_card_fanfare(lua, &args)?;
+        let answer = fanfare_answer(card_fanfare(g(), parsed.as_ref()), &said_f);
+        let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
+        h.borrow_mut().net_event("SendEvent_CardFanfare", sa);
+        Ok(answer)
+    })?)?;
+    let (h, said_f, g) = (host.clone(), said.clone(), gates.clone());
+    b.real("SendEvent_HVTFanfare", lua.create_function(move |lua, args: mercs2_luac::rt::MultiValue| {
+        let parsed = read_hvt_fanfare(lua, &args)?;
+        let answer = fanfare_answer(hvt_fanfare(g(), parsed.as_ref()), &said_f);
+        let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
+        h.borrow_mut().net_event("SendEvent_HVTFanfare", sa);
+        Ok(answer)
+    })?)?;
+    let (h, said_f, g) = (host.clone(), said.clone(), gates.clone());
+    b.real("SendEvent_UnlockFanfare", lua.create_function(move |lua, args: mercs2_luac::rt::MultiValue| {
+        let parsed = read_unlock_fanfare(lua, &args)?;
+        let answer = fanfare_answer(unlock_fanfare(g(), parsed.as_ref()), &said_f);
+        let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
+        h.borrow_mut().net_event("SendEvent_UnlockFanfare", sa);
+        Ok(answer)
+    })?)?;
+    let (h, said_f, g) = (host.clone(), said.clone(), gates.clone());
+    b.real("SendEvent_BatchUnlockFanfare", lua.create_function(move |lua, args: mercs2_luac::rt::MultiValue| {
+        let parsed = read_batch_unlock_fanfare(lua, &args)?;
+        let answer = fanfare_answer(batch_unlock_fanfare(g(), parsed.as_ref()), &said_f);
+        let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
+        h.borrow_mut().net_event("SendEvent_BatchUnlockFanfare", sa);
+        Ok(answer)
+    })?)?;
+
+    // `0x5CB800`: true when both gates are set (the call to `0x6C2930` is left out), false otherwise.
+    let h = host.clone();
+    let said_join = said.clone();
+    let g = gates.clone();
+    b.real("SendEvent_JoinPOForceRequest", lua.create_function(move |_, args: mercs2_luac::rt::MultiValue| {
+        let (calls, pushed) = join_po_force_request(g());
+        say_unported(&calls, &said_join);
+        let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
+        h.borrow_mut().net_event("SendEvent_JoinPOForceRequest", sa);
+        Ok(pushed)
+    })?)?;
+
+    // `0x5C9EF0`: the arguments are read. Whether the message posts through `0x6B9F90` depends on the answer of
+    // `0x6FC5C0` (another area's, unknown here): the post is left out and logged.
     let h = host.clone();
     let said_pursuit = said.clone();
+    let g = gates.clone();
     b.real("SendEvent_PursuitMessage", lua.create_function(move |lua, args: mercs2_luac::rt::MultiValue| {
         let parsed = read_pursuit_args(lua, &args)?;
         let view = parsed.as_ref().map(|(first, name, last)| (*first, name.as_deref(), *last));
-        let answer = match pursuit_message(NetGates::SINGLE_PLAYER, view, false) {
+        let answer = match pursuit_message(g(), view, false) {
             Some(calls) => {
                 say_unported(&calls, &said_pursuit);
+                if !calls.is_empty() {
+                    say_unported(&[EngineCall { callee: 0x006B_9F90, args: vec![] }], &said_pursuit);
+                }
                 mercs2_luac::rt::Value::Boolean(true)
             }
             None => mercs2_luac::rt::Value::Nil,
@@ -923,6 +1304,8 @@ mod fn_vectors_i2_script_01 {
     /// The host the bindings run on; every method the `Net` verbs under test reach keeps the trait's default.
     struct NetHost {
         guids: Rc<RefCell<mercs2_core::GuidMap>>,
+        /// `Net.IsClient` / `Net.IsServer` of the host's session.
+        modes: (bool, bool),
     }
 
     impl EngineHost for NetHost {
@@ -964,10 +1347,21 @@ mod fn_vectors_i2_script_01 {
         fn object_set_position(&mut self, _guid: u64, _pos: [f32; 3]) {}
         fn object_set_yaw(&mut self, _guid: u64, _yaw: f32) {}
         fn teleport_hero(&mut self, _pos: [f32; 3]) {}
+        fn net_is_client(&self) -> bool {
+            self.modes.0
+        }
+        fn net_is_server(&self) -> bool {
+            self.modes.1
+        }
     }
 
     pub(super) fn bare_host() -> ScriptHost {
-        let host: SharedHost = Rc::new(RefCell::new(NetHost { guids: Rc::default() }));
+        host_in_mode(false, true)
+    }
+
+    /// A host whose session is a client (`Net.IsClient`) and/or the server (`Net.IsServer`).
+    pub(super) fn host_in_mode(client: bool, server: bool) -> ScriptHost {
+        let host: SharedHost = Rc::new(RefCell::new(NetHost { guids: Rc::default(), modes: (client, server) }));
         let sh = ScriptHost::bare().expect("bare host");
         sh.register_engine_reported(host).expect("register engine");
         sh
@@ -1148,7 +1542,7 @@ mod fn_vectors_i2_script_01 {
 /// loader and call-recording helpers it reuses).
 #[cfg(test)]
 mod fn_vectors_script_c025 {
-    use mercs2_formats::fn_vectors::Case;
+    use mercs2_formats::fn_vectors::{Case, Vectors};
 
     use super::fn_vectors_i2_script_01::{all_returned, bare_host, binding_pushes_true, calls, load, pushed_true, same_calls, word_at};
     use super::*;
@@ -1362,6 +1756,114 @@ mod fn_vectors_script_c025 {
                 }
             }
         }
+    }
+
+    /// The first `n` argument TValues of a vectors case's stack block (`{value word, tag word}` each) as Lua values; a
+    /// string (tag 4) takes its characters from the object block `objs[i]` (+0x10).
+    fn lua_values(sh: &crate::ScriptHost, stk: &[u8], objs: &[Option<&[u8]>]) -> mercs2_luac::rt::MultiValue {
+        use mercs2_luac::rt::Value;
+        let mut out = Vec::new();
+        for (i, obj) in objs.iter().enumerate() {
+            let (word, tag) = (word_at(stk, i * 8), word_at(stk, i * 8 + 4));
+            out.push(match tag {
+                0 => Value::Nil,
+                1 => Value::Boolean(word != 0),
+                2 => Value::LightUserData(mercs2_luac::rt::LightUserData(word as usize as *mut std::ffi::c_void)),
+                3 => Value::Number(f32::from_bits(word)),
+                4 => Value::String(sh.lua().create_string(arg_string(&stk[i * 8..], obj.expect("a string object")).expect("a string tag")).expect("string")),
+                other => panic!("tag {other} is not in these vectors"),
+            });
+        }
+        mercs2_luac::rt::MultiValue::from_vec(out)
+    }
+
+    /// The port's answer against the exe's push and calls for one case: true with the calls, or nil with none.
+    fn check_fanfare(v: &Vectors, c: &Case, port: Option<Vec<EngineCall>>) {
+        match port {
+            Some(port) => {
+                pushed_true(c, 1, 1, 2);
+                same_calls(&port, &calls(v, c, 3), &[], c.index);
+            }
+            None => {
+                pushed_nil(c, 1);
+                assert!(calls(v, c, 3).is_empty(), "no call after a failed read, case {}", c.index);
+            }
+        }
+    }
+
+    /// `0x005C9990` `Net.SendEvent_HVTFanfare`.
+    #[test]
+    fn fn_005c9990_hvt_fanfare() {
+        let v = load(include_str!("../../tests/fn_vectors/005c9990.vec"), "0x005c9990");
+        let sh = bare_host();
+        for c in all_returned(&v) {
+            // inputs: gate, L, ci, stk, s, u. The strings are arguments 2 and 3.
+            let g = NetGates { b74: c.inputs[0][0], b77: 0, b78: 0 };
+            let mv = lua_values(&sh, &c.inputs[3], &[None, Some(&c.inputs[4]), Some(&c.inputs[5]), None, None, None]);
+            let parsed = read_hvt_fanfare(sh.lua(), &mv).expect("read");
+            check_fanfare(&v, c, hvt_fanfare(g, parsed.as_ref()));
+        }
+    }
+
+    /// `0x005C9B20` `Net.SendEvent_UnlockFanfare`.
+    #[test]
+    fn fn_005c9b20_unlock_fanfare() {
+        let v = load(include_str!("../../tests/fn_vectors/005c9b20.vec"), "0x005c9b20");
+        let sh = bare_host();
+        for c in all_returned(&v) {
+            // inputs: gate, L, ci, stk, s, u, v. The strings are arguments 1..3.
+            let g = NetGates { b74: c.inputs[0][0], b77: 0, b78: 0 };
+            let objs = [Some(&c.inputs[4][..]), Some(&c.inputs[5][..]), Some(&c.inputs[6][..]), None, None, None];
+            let parsed = read_unlock_fanfare(sh.lua(), &lua_values(&sh, &c.inputs[3], &objs)).expect("read");
+            check_fanfare(&v, c, unlock_fanfare(g, parsed.as_ref()));
+        }
+    }
+
+    /// `0x005C9CD0` `Net.SendEvent_BatchUnlockFanfare`.
+    #[test]
+    fn fn_005c9cd0_batch_unlock_fanfare() {
+        let v = load(include_str!("../../tests/fn_vectors/005c9cd0.vec"), "0x005c9cd0");
+        let sh = bare_host();
+        for c in all_returned(&v) {
+            // inputs: gate, L, ci, stk, s, u, v. The strings are arguments 2..4.
+            let g = NetGates { b74: c.inputs[0][0], b77: 0, b78: 0 };
+            let objs = [None, Some(&c.inputs[4][..]), Some(&c.inputs[5][..]), Some(&c.inputs[6][..]), None, None];
+            let parsed = read_batch_unlock_fanfare(sh.lua(), &lua_values(&sh, &c.inputs[3], &objs)).expect("read");
+            check_fanfare(&v, c, batch_unlock_fanfare(g, parsed.as_ref()));
+        }
+    }
+
+    /// `0x005C97D0` `Net.SendEvent_CardFanfare`.
+    #[test]
+    fn fn_005c97d0_card_fanfare() {
+        let v = load(include_str!("../../tests/fn_vectors/005c97d0.vec"), "0x005c97d0");
+        let sh = bare_host();
+        for c in all_returned(&v) {
+            // inputs: gate, L, ci, stk, then seven string objects. Arguments 1..7 are strings, argument 8 a float.
+            let g = NetGates { b74: c.inputs[0][0], b77: 0, b78: 0 };
+            let objs: Vec<Option<&[u8]>> = (4..11).map(|i| Some(&c.inputs[i][..])).chain(std::iter::once(None)).collect();
+            let parsed = read_card_fanfare(sh.lua(), &lua_values(&sh, &c.inputs[3], &objs)).expect("read");
+            check_fanfare(&v, c, card_fanfare(g, parsed.as_ref()));
+        }
+    }
+
+    /// The bindings read `[0xDFBD77]` (client) and `[0xDFBD78]` (server) from the host's session, not from a fixed
+    /// single-player value: a client session answers `IsReadyToTether` with no pushed value (the exe returns a count) and
+    /// `SendEvent_JoinPOForceRequest` with false.
+    #[test]
+    fn bindings_take_the_gates_from_the_host() {
+        let sp = bare_host();
+        let tether: bool = sp.eval("return Net.IsReadyToTether()").expect("eval");
+        assert!(tether, "a single-player session answers true");
+        let join: bool = sp.eval("return Net.SendEvent_JoinPOForceRequest()").expect("eval");
+        assert!(join, "a server session answers true");
+        let client = super::fn_vectors_i2_script_01::host_in_mode(true, false);
+        let none: f64 = client.eval("return select('#', Net.IsReadyToTether())").expect("eval");
+        assert_eq!(none, 0.0, "a client session pushes nothing from IsReadyToTether");
+        let join: bool = client.eval("return Net.SendEvent_JoinPOForceRequest()").expect("eval");
+        assert!(!join, "[0xDFBD78] clear: false");
+        let layer: bool = client.eval("return Net.BeginLayerEventGroup()").expect("eval");
+        assert!(layer, "BeginLayerEventGroup still answers true (it tests [0xDFBD77] == 0 only for its call)");
     }
 
     /// `0x005CA900` `Net.SendEvent_RemovePmcPdaBlip`: the virtual call on the member object of `[0x11761A0]`; pushes true.
