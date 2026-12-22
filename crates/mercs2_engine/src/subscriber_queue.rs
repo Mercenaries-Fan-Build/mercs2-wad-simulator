@@ -1108,6 +1108,97 @@ pub const KNOCK_PUMP: usize = 0;
 /// [`KNOCK_SUBSCRIBERS`]' index of the animation system's reader.
 pub const KNOCK_ANIM: usize = 1;
 
+/// The knock queue `0x11A4890`'s instance of the mechanism ([`KnockQueue`]): 0x400 slots of 0x28 bytes at `0x11A48B8`,
+/// flag bytes `0x11AE8B8[n]`, an eight-bit mask `[0x11A4894]`, counts `0x11A4898[k]`, gate byte `[0x11AECB8]`. The exe
+/// has no unsubscribe for it (nothing but the subscribe `0x406350` and the reset `0x45A170` writes the mask).
+#[derive(Clone, Copy, Debug)]
+pub struct Knock;
+
+/// One knock queue slot's bytes ([`KnockRecord`]'s 0x28).
+pub type KnockSlot = [u8; 0x28];
+
+impl Layout for Knock {
+    type Slot = KnockSlot;
+    const NAME: &'static str = "the knock queue 0x11A4890";
+    const CAPACITY: usize = 0x400;
+    /// The subscribe `0x406350` walks eight bits (`cmp eax, 8` at `0x406369`).
+    const WIDTH: usize = 8;
+    const COUNTS: u32 = 0x011A_4898;
+    const POP: u32 = 0x0040_6200;
+    /// The exe has no unsubscribe for this queue.
+    const UNSUBSCRIBE: u32 = 0;
+    fn blank() -> KnockSlot {
+        [0; 0x28]
+    }
+    /// The move of the compactor `0x407170` (`0x407192`–`0x4071C6`): the words `+0x00`, `+0x20`, `+0x24`, and the floats
+    /// `+0x04`..`+0x1C` through the x87 (`fld` / `fstp` m32: a signalling NaN is quieted).
+    fn copy(dst: &mut KnockSlot, src: &KnockSlot) {
+        let word = |s: &KnockSlot, o: usize| u32::from_le_bytes([s[o], s[o + 1], s[o + 2], s[o + 3]]);
+        for o in [0x00, 0x20, 0x24] {
+            dst[o..o + 4].copy_from_slice(&word(src, o).to_le_bytes());
+        }
+        for o in [0x04, 0x08, 0x0C, 0x10, 0x14, 0x18, 0x1C] {
+            dst[o..o + 4].copy_from_slice(&x87_f32_copy(word(src, o)).to_le_bytes());
+        }
+    }
+}
+
+/// The knock queue `0x11A4890`: subscribe `0x406350`, compactor `0x407170` (the pop `0x406200` is
+/// [`KnockQueueGame::pop`]'s).
+pub type KnockQueue = SubscriberQueue<Knock>;
+
+/// The queue of 0x18-byte records at `0x11AED00` that the physics pump object `0x404930` subscribes to at `0x4048F8`
+/// (its handle at `+0x23E4`, [`PumpQueue`]): count `[0x11AECD8]`, flag bytes `0x11B4D00[n]`, an eight-bit mask
+/// `[0x11AECDC]`, counts `0x11AECE0[k]`, gate byte `[0x11B5100]`. The exe has no unsubscribe for it.
+#[derive(Clone, Copy, Debug)]
+pub struct Pump;
+
+/// One slot of the [`PumpQueue`]: 0x18 bytes.
+pub type PumpSlot = [u8; 0x18];
+
+impl Layout for Pump {
+    type Slot = PumpSlot;
+    const NAME: &'static str = "the physics pump's queue 0x11AECD8";
+    /// The slots (`0x11AED00`) and the flags (`0x11B4D00`) are 0x6000 bytes apart: 0x400 slots of 0x18.
+    const CAPACITY: usize = 0x400;
+    /// The subscribe `0x406510` walks eight bits (`cmp eax, 8` at `0x406529`).
+    const WIDTH: usize = 8;
+    const COUNTS: u32 = 0x011A_ECE0;
+    const POP: u32 = 0x0040_63F0;
+    /// The exe has no unsubscribe for this queue.
+    const UNSUBSCRIBE: u32 = 0;
+    fn blank() -> PumpSlot {
+        [0; 0x18]
+    }
+    /// The move of the compactor `0x407200` (`0x407222`–`0x407241`) and of the pop `0x4063F0` (`0x406475`–`0x40649E`):
+    /// the words `+0x00` and `+0x14`, the floats `+0x04`..`+0x10` through the x87.
+    fn copy(dst: &mut PumpSlot, src: &PumpSlot) {
+        let word = |s: &PumpSlot, o: usize| u32::from_le_bytes([s[o], s[o + 1], s[o + 2], s[o + 3]]);
+        for o in [0x00, 0x14] {
+            dst[o..o + 4].copy_from_slice(&word(src, o).to_le_bytes());
+        }
+        for o in [0x04, 0x08, 0x0C, 0x10] {
+            dst[o..o + 4].copy_from_slice(&x87_f32_copy(word(src, o)).to_le_bytes());
+        }
+    }
+}
+
+/// The physics pump's queue `0x11AECD8`: subscribe `0x406510`, compactor `0x407200`, pop `0x4063F0`.
+pub type PumpQueue = SubscriberQueue<Pump>;
+
+impl PumpQueue {
+    /// The pop `0x4063F0` (`eax` the handle, the buffer on the stack, `ret 4`): it takes one slot at most (the loop stops
+    /// when the buffer's one slot is full, `0x406451`–`0x406456`), the walk of [`SubscriberQueue::pop`] with a buffer of
+    /// one. Answers the slot taken, or `None` for 0. The exe also stores `fs:[0x2C]`'s first word's `+8` at `[0x11B5104]`
+    /// (`0x406406`–`0x406416`, once the gate byte is clear): a word of the thread's TLS block, which the port has no
+    /// counterpart for and which no instruction reads by its address (xrefs: this store and the reset `0x459A50`), so it is left out.
+    pub fn pop_one(&mut self, handle: u32) -> Result<Option<PumpSlot>, String> {
+        let mut buffer = [Pump::blank()];
+        let n = self.pop(handle, &mut buffer)?;
+        Ok((n == 1).then_some(buffer[0]))
+    }
+}
+
 /// The knock queue (post `0x42BD90` → `0x42BD96`, pop `0x406200`, compact `0x407170`, subscribe `0x406350`): count
 /// `[0x11A4890]`, mask `[0x11A4894]` (a byte), counts `0x11A4898`, 0x400 records of 0x28 bytes at `0x11A48B8`, flag
 /// bytes `0x11AE8B8`, gate byte `[0x11AECB8]`. A post to a full queue is dropped (`0x42BDC3`); each pop takes one record.
