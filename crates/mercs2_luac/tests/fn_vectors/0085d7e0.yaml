@@ -1,0 +1,72 @@
+# FUN_0085D7E0 (pc-v10, 0x85D7E0..0x85D832): `lua_tointeger` (lapi.c). Same convention and layout as 0085d780.yaml (ECX = idx,
+# EDX = L, index2adr 0x85D540, strings through luaO_str2d 0x869B40); the result is `cvttss2si eax,[eax]` (a 32-bit truncation,
+# 0x80000000 for NaN / out of range / infinities) in EAX; any tag other than number / string, or a failed str2d, returns 0.
+# Branches: number (idx 1), string converted (idx 3), string not a number ("abc"), other tags (t0 0,1,2,5), out of range idx 5.
+# Out-of-int32 floats are included on purpose (0x4f000000 = 2^31, 3e9, 1e10, inf, NaN): the exe's lua_Integer is 32 bits.
+function: 0x0085d7e0
+name: fn_0085d7e0
+convention: fastcall
+fpu_cw: 0x027F
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {fls: {6: block}}
+poke:
+  - {address: 0x0245d6d0, bytes: "8c22b900"}
+  - {address: 0x00b92290, bytes: "00000000"}
+args:
+  - {name: idx, kind: int, reg: ecx, edges: none, default: 1}
+  - name: L
+    kind: in
+    reg: edx
+    size: 0x80
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x20}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: g, offset: 16, kind: ptr, to: g}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: gt_v, offset: 0x44, kind: ptr, to: gt}
+      - {name: gt_t, offset: 0x48, kind: int, default: 5, edges: none}
+  - name: stk
+    kind: heap
+    size: 0x100
+    fields:
+      - {name: n0, offset: 0, kind: f32, default: 0.0, edges: none}
+      - {name: t0, offset: 4, kind: int, default: 3, edges: none}
+      - {name: n1, offset: 8, kind: f32, default: 0.0, edges: none}
+      - {name: t1, offset: 12, kind: int, default: 3, edges: none}
+      - {name: s2, offset: 16, kind: ptr, to: sa}
+      - {name: t2, offset: 20, kind: int, default: 4, edges: none}
+      - {name: s3, offset: 24, kind: ptr, to: sb}
+      - {name: t3, offset: 28, kind: int, default: 4, edges: none}
+  - {name: sa, kind: heap, size: 0x30}
+  - {name: sb, kind: heap, size: 0x30}
+  - {name: g, kind: heap, size: 0x80}
+  - {name: ci, kind: heap, size: 0x20}
+  - {name: gt, kind: heap, size: 0x20}
+  - {name: locale, kind: dump, address: 0x05890000, size: 0x4000}
+capture: [eax]
+cases:
+  - {idx: 1, stk: {n0: "0x3fc00000"}}
+  - {idx: 1, stk: {n0: "0xbfc00000"}}
+  - {idx: 1, stk: {n0: "0x00000000"}}
+  - {idx: 1, stk: {n0: "0x80000000"}}
+  - {idx: 1, stk: {n0: "0x3f7fffff"}}
+  - {idx: 1, stk: {n0: "0x4eff0000"}}
+  - {idx: 1, stk: {n0: "0xcf000000"}}
+  - {idx: 1, stk: {n0: "0x4f000000"}}
+  - {idx: 1, stk: {n0: "0x4f32d05e"}}
+  - {idx: 1, stk: {n0: "0x501502f9"}}
+  - {idx: 1, stk: {n0: "0x7f800000"}}
+  - {idx: 1, stk: {n0: "0xff800000"}}
+  - {idx: 1, stk: {n0: "0x7fc00000"}}
+  - {idx: -3, stk: {n1: "0x41200000"}}
+  - {idx: 1, stk: {t0: 0, n0: "0x3fc00000"}}
+  - {idx: 1, stk: {t0: 1, n0: "0x00000001"}}
+  - {idx: 1, stk: {t0: 2, n0: "0x3fc00000"}}
+  - {idx: 1, stk: {t0: 5, n0: "0x3fc00000"}}
+  - {idx: 5}
+  - {idx: 3, sa: "0000000000000000000000000400000031322e3500000000000000000000000000000000000000000000000000000000"}   # "12.5"
+  - {idx: 3, sa: "000000000000000000000000040000003078314600000000000000000000000000000000000000000000000000000000"}   # "0x1F"
+  - {idx: 3, sa: "000000000000000000000000030000006162630000000000000000000000000000000000000000000000000000000000"}   # "abc"
+  - {idx: 3, sa: "000000000000000000000000050000003165343030000000000000000000000000000000000000000000000000000000"}   # "1e400"
+  - {idx: 4, sb: "000000000000000000000000080000002d312e3235652d33000000000000000000000000000000000000000000000000"}   # "-1.25e-3"
