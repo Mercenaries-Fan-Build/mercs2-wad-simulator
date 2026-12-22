@@ -181,3 +181,32 @@ fn fn_0068b520_hit_side_matches_the_exe_bit_for_bit() {
         assert_eq!(c.output_u32(0), port, "case {}: yaw {} pos {:?} at {:?}", c.index, f(0x14), [f(0x18), f(0x20)], [f(0x08), f(0x10)]);
     }
 }
+
+/// `FUN_0068B390` (`eax` = the HumanHit record, one stack argument `from_behind`; `ret 4`): which way the shot went past the
+/// man's heading, 0 to 3. The spec is `tests/fn_vectors/0068b390.yaml`: the record's `yaw` (`+0x14`) and `dir` (`+0x24` the x
+/// and `+0x2C` the z, the port's `dir[0]` and `dir[2]`); the port's item is `HumanHit::shot_side`. The exe reads only the low
+/// bit of `from_behind`, the port takes a bool, so the spec gives 0 or 1.
+#[test]
+fn fn_0068b390_shot_side_matches_the_exe_bit_for_bit() {
+    use mercs2_combat::human_hit::HumanHit;
+    let v = load(include_str!("fn_vectors/0068b390.vec"), "0x0068b390");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (116, 0));
+    for c in ok {
+        let r = &c.inputs[0];
+        assert_eq!(r.len(), 0x30, "case {}: the record is 0x30 bytes", c.index);
+        let f = |at: usize| f32::from_le_bytes([r[at], r[at + 1], r[at + 2], r[at + 3]]);
+        let from_behind = c.input_u32(1);
+        assert!(from_behind <= 1, "case {}: the caller passes a bool", c.index);
+        let hit = HumanHit {
+            age: 0.0,
+            at: [0.0; 3],
+            yaw: f(0x14),
+            pos: [0.0; 3],
+            dir: [f(0x24), 0.0, f(0x2C)],
+            head: false,
+        };
+        let port = hit.shot_side(from_behind != 0) as u32;
+        assert_eq!(c.output_u32(0), port, "case {}: yaw {} dir {:?} from_behind {}", c.index, f(0x14), [f(0x24), f(0x2C)], from_behind);
+    }
+}
