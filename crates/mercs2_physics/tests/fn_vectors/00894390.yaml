@@ -1,0 +1,16 @@
+name: scale a 3x4 matrix by a factor, 0x894390 (inertia::scale)
+function: 0x00894390
+convention: stdcall
+fpu_cw: 0x027F
+# Reads: ecx = the matrix (12 floats, rows of four: +0x00..+0x2C), [esp+4] = the factor s (f32).
+# Each of the twelve floats is loaded, multiplied by s and stored back (`FMUL ST1`, `FSTP dword`): float * s rounded to
+# f32, in the order `FLD [ECX]; FLD s; FLD ST0; FMULP ST2` (0x894390..0x89439C) and then `FMUL ST1` for +0x04..+0x1C,
+# `FMUL float [ECX+0x20]` (0x8943D8) and `FMUL float [ECX+0x24]` (0x8943E0) and `FMUL ST1` for +0x28, then
+# `FMUL float [ECX+0x2C]` (0x8943EE). No branch. `RET 0x4` pops the factor.
+# Cases: the raw buffer (all 0x00, all 0xFF, then random bytes, so every float class occurs: zeros, denormals,
+# infinities, NaNs), and the factor at its edges (±0, ±1, the denormals, ±max, ±inf, NaN).
+args:
+  - {name: m, kind: inout, size: 48, reg: ecx}
+  - {name: s, kind: f32, min: -1000, max: 1000, default: 1.0}
+capture: ["out:m"]
+generate: {seed: 3, count: 200, edges: true}
