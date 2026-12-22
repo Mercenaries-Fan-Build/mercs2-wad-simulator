@@ -26,3 +26,25 @@ pub fn returned(v: &Vectors) -> (Vec<&Case>, usize) {
 pub fn word(b: &[u8], off: usize) -> u32 {
     u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
 }
+
+/// Whether `bits` (an f32) is a signalling NaN: exponent all ones, mantissa nonzero, top mantissa bit clear.
+pub fn is_snan(bits: u32) -> bool {
+    (bits & 0x7F80_0000) == 0x7F80_0000 && (bits & 0x007F_FFFF) != 0 && (bits & 0x0040_0000) == 0
+}
+
+/// Whether a row is a signalling-NaN row: any of its float inputs (given as f32 bits) is a signalling NaN.
+pub fn snan_row(float_inputs: &[u32]) -> bool {
+    float_inputs.iter().any(|&b| is_snan(b))
+}
+
+/// The signalling-NaN rule (main, 2026-12-21): the emulator keeps a signalling NaN's bits through a load, while a real
+/// x87 or SSE load with the invalid exception masked quiets it (Intel SDM; INFERRED, not run on hardware), and the port
+/// follows the processor. So on a signalling-NaN row, the top mantissa bit of every NaN float output is set on both sides
+/// before the bits are compared. Every other row is compared bit for bit. `quiet_if` applies the rule to one word.
+pub fn quiet_if(snan: bool, bits: u32) -> u32 {
+    if snan && (bits & 0x7F80_0000) == 0x7F80_0000 && (bits & 0x007F_FFFF) != 0 {
+        bits | 0x0040_0000
+    } else {
+        bits
+    }
+}
