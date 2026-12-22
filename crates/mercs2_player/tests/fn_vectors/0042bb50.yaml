@@ -71,4 +71,28 @@ cases:
   - {ecx: {f20: 1.0, f24: 2.0, f28: 3.0, f2c: 4.0}, eax: {f258: "inf", f25c: "inf"}}
   # case 10: sprint quiet NaN (not above run: -1 branch)
   - {ecx: {f20: 1.0, f24: 2.0, f28: 5.0, f2c: "0x7fc00000"}, eax: {f258: 10.0, f25c: 10.0}}
+  # case 11: a soldier's speeds, max the sprint
+  - {ecx: {f20: 1.2, f24: 2.5, f28: 5.0, f2c: 10.0, f30: 1.0, f34: 2.0, f38: 3.0, f3c: 4.0}, eax: {f258: 10.0, f25c: 5.0}}
+  # case 12..13: speeds whose fractions differ between dividing and multiplying by the reciprocal (walk, jog, run)
+  - {ecx: {f20: 0.83, f24: 3.28, f28: 7.33, f2c: 7.5}, eax: {f258: 7.5}}
+  - {ecx: {f20: 0.86, f24: 1.28, f28: 1.7, f2c: 3.0}, eax: {f258: 3.0}}
+  # case 14..15: the max passed is not the larger of run and sprint (below sprint; above it)
+  - {ecx: {f20: 1.5, f24: 4.5, f28: 5.5, f2c: 10.0}, eax: {f258: 7.0}}
+  - {ecx: {f20: 1.5, f24: 4.5, f28: 5.5, f2c: 10.0}, eax: {f258: 12.5}}
+  # case 16: walk quiet NaN with a good max
+  - {ecx: {f20: "0x7fc00000", f24: 4.5, f28: 5.5, f2c: 10.0}, eax: {f258: 10.0}}
+  # case 17: walk signalling NaN with a good max (the SSE multiply quiets it)
+  - {ecx: {f20: "0x7fa00000", f24: 4.5, f28: 5.5, f2c: 10.0}, eax: {f258: 10.0}}
+  # case 18: walk +inf with max +inf (inf times a zero reciprocal: the invalid-operation NaN)
+  - {ecx: {f20: "inf", f24: 4.5, f28: 5.5, f2c: 10.0}, eax: {f258: "inf"}}
+  # case 19: max just above the floor (about 2e-4): large fractions
+  - {ecx: {f20: 1.5, f24: 4.5, f28: 5.5, f2c: 10.0}, eax: {f258: 0.0002}}
+  # case 20: max huge: tiny fractions
+  - {ecx: {f20: 1.5, f24: 4.5, f28: 5.5, f2c: 10.0}, eax: {f258: 3.0e38}}
+  # case 21: negative speeds, max 10 (sprint not above run)
+  - {ecx: {f20: -1.5, f24: -4.5, f28: -5.5, f2c: -10.0}, eax: {f258: 10.0}}
+  # case 22: run NaN, sprint above it as a number (the compare is unordered: -1 branch)
+  - {ecx: {f20: 1.5, f24: 4.5, f28: "0x7fc00000", f2c: 10.0}, eax: {f258: 10.0}}
+  # case 23: sprint one ulp above run
+  - {ecx: {f20: 1.5, f24: 4.5, f28: 5.5, f2c: "0x40b00001"}, eax: {f258: 5.5}}
 generate: {seed: 1, count: 20, edges: true}
