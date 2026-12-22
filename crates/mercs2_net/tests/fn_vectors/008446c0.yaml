@@ -1,0 +1,59 @@
+name: "0x8446C0 (esi = lobby, stack: flag byte): starts the FESL service manager and its component creators"
+function: 0x008446c0
+convention: stdcall
+fpu_cw: 0x027F
+# Entry: esi = the lobby, [esp+4] = flag (compared as a byte: cmp byte ptr [esp+4], 0).
+# Calls: 0x983460("15727" 0xB927E8, "1.0" 0xB927F0, "mercs2-pc" 0xB927F4, 0x4916, 1) cdecl 5 args -> manager M, stored at [esi].
+#   flag byte set: M slot 0x30 -> component -> 0x975470(ecx = component); then, unconditionally and in this order, M slot 0x30 ->
+#   0x9754E0, 0x975400, 0x975550, 0x975240, 0x9752B0, 0x975340 (thiscall, ecx = component). Then M slot 0x14 -> X; tail-jumps to X slot 0
+#   with [esp+4] = 0 (stub x00 pops it: the spec's pops 4).
+# Fixed objects: M 0x017D0200 (vtable 0x017D0300), X 0x017D0600 (vtable 0x017D0700), component 0x017D0400.
+# Cases: flag byte 0 (the creators 1..6 only), non-zero (all seven), 0x100 (low byte 0 with a set upper bit).
+stubs:
+  - {name: mk, convention: cdecl, args: [{name: a}, {name: b}, {name: c}, {name: d}, {name: e}], returns: 0x017D0200, at: 0x00983460}
+  - {name: m30, convention: thiscall, args: [{name: this}], returns: 0x017D0400}
+  - {name: m14, convention: thiscall, args: [{name: this}], returns: 0x017D0600}
+  - {name: x00, convention: thiscall, args: [{name: this}, {name: a}], returns: 0x55}
+  - {name: c0, convention: thiscall, args: [{name: this}], returns: 0, at: 0x00975470}
+  - {name: c1, convention: thiscall, args: [{name: this}], returns: 0, at: 0x009754E0}
+  - {name: c2, convention: thiscall, args: [{name: this}], returns: 0, at: 0x00975400}
+  - {name: c3, convention: thiscall, args: [{name: this}], returns: 0, at: 0x00975550}
+  - {name: c4, convention: thiscall, args: [{name: this}], returns: 0, at: 0x00975240}
+  - {name: c5, convention: thiscall, args: [{name: this}], returns: 0, at: 0x009752B0}
+  - {name: c6, convention: thiscall, args: [{name: this}], returns: 0, at: 0x00975340}
+args:
+  - {name: lob, kind: inout, reg: esi, size: 0x200}
+  - {name: flag, kind: int, edges: none, default: 1}
+  - name: obj_m
+    kind: global
+    address: 0x017D0200
+    size: 0x10
+    fields:
+      - {name: vt, offset: 0, kind: int, min: 0x017D0300, max: 0x017D0300, edges: bounded, default: 0x017D0300}
+  - name: vt_m
+    kind: global
+    address: 0x017D0300
+    size: 0x60
+    fields:
+      - {name: s14, offset: 0x14, kind: stub, to: m14}
+      - {name: s30, offset: 0x30, kind: stub, to: m30}
+  - name: obj_x
+    kind: global
+    address: 0x017D0600
+    size: 0x10
+    fields:
+      - {name: vt, offset: 0, kind: int, min: 0x017D0700, max: 0x017D0700, edges: bounded, default: 0x017D0700}
+  - name: vt_x
+    kind: global
+    address: 0x017D0700
+    size: 0x10
+    fields:
+      - {name: s00, offset: 0, kind: stub, to: x00}
+capture: ["out:lob", calls, eax]
+cases:
+  - {flag: 0}
+  - {flag: 1}
+  - {flag: 0x100}
+  - {flag: 0x101}
+  - {flag: 0xFF}
+  - {flag: 0x80000000}
