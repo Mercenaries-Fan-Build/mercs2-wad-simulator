@@ -1,0 +1,45 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00738630
+# name: fn_00738630_blend_describe_null
+# spec_sha256: f6dee97fdcf4a4bf53b733800787f6b9716643ad97d97b03e496b756ceeba95e
+# convention: thiscall
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: this:this128,namebuf:heap32,text:global48@0x0198e0e8,crt:dump65536@0x05890000
+# captures: eax,out:text
+# cases: 2
+# imports: FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetModuleHandleA=model GetProcAddress=model GetTickCount=model InitializeCriticalSectionAndSpinCount=model InterlockedCompareExchange=model InterlockedDecrement=model InterlockedExchange=model InterlockedExchangeAdd=model InterlockedIncrement=model QueryPerformanceCounter=model QueryPerformanceFrequency=model SetLastError=model TlsGetValue=model TlsSetValue=model msvcr80.dll=library ntdll.dll=library
+# library: msvcr80.dll base=0x6cd00000 size=0x9b000 sha256=3bd97d4115f1c22567d0fe5990d4fc64179c588c1e946ce8a65247cd109e1bb1 pages_not_captured=0 source=dump:chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# library: ntdll.dll base=0x77c00000 size=0x1b2000 sha256=8d15b33843aae5e560f769f7c10a181da63471f2a3baf1ee744ad0ebad622929 pages_not_captured=0 source=dump:chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# dump_map: crt address=0x05890000 size=0x10000 sha256=f3a318f30b1408b8571d6912179a2f435e052504839b6e0273b170ab6fa0a6f2 pages_not_captured=3 dump=chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# via: 0-1 | FlsGetValue(6)
+# via: 0-1 | FlsGetValuex3
+# via: 0-1 | GetLastError
+# via: 0-1 | GetLastErrorx3
+# via: 0-1 | InterlockedIncrementx3
+# via: 0-1 | SetLastError(0x0)
+# via: 0-1 | SetLastErrorx3
+# via: 0-1 | TlsGetValue(15)
+# via: 0-1 | TlsGetValuex3
+# via: 0-1 | msvcr80.dll!__set_flsgetvaluex3
+# via: 0-1 | msvcr80.dll!_getptdx3
+# via: 0-1 | msvcr80.dll!_isleadbyte_lx11
+# via: 0-1 | msvcr80.dll!_lockx2
+# via: 0-1 | msvcr80.dll!_unlockx2
+# via: 0-1 | msvcr80.dll!sprintfx1
+# via: 0-1 | ntdll.dll!RtlEnterCriticalSectionx2
+# via: 0-1 | ntdll.dll!RtlLeaveCriticalSectionx2
+# via: 0-1 | read teb+0x0 (4B)
+# via: 0-1 | read teb+0x18 (4B)
+# via: 0-1 | read teb+0x24 (4B)
+# via: 0-1 | read tls_array[1050] (4B)
+# via: 0-1 | read tls_array[1051] (4B)
+# via: 0-1 | read tls_array[1052] (1B)
+# via: 0-1 | read tls_array[1052] (4B)
+0	returned	-	0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000400000000000000000000000000000000000000,null,000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000,	e8e09801,426c656e6420286e756c6c29206d61783d34000000000000000000000000000000000000000000000000000000000000
+1	returned	-	000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000ff00000000000000000000000000000000000000,null,000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000,	e8e09801,426c656e6420286e756c6c29206d61783d2d310000000000000000000000000000000000000000000000000000000000
