@@ -73,9 +73,11 @@ fn fn_007106b0_grow_near_rectangle() {
             .iter()
             .map(|&o| [f32_at(frame, o), f32_at(frame, o + 4), f32_at(frame, o + 8)])
             .collect();
-        let mut cc = CameraCollision::default();
-        cc.near_diagonal = f32_at(this, 0x4D0);
-        cc.near_height = f32_at(this, 0x4D4);
+        let mut cc = CameraCollision {
+            near_diagonal: f32_at(this, 0x4D0),
+            near_height: f32_at(this, 0x4D4),
+            ..Default::default()
+        };
         cc.grow_near_rectangle(&corners);
         let mut got = this.clone();
         put_f32(&mut got, 0x4D0, cc.near_diagonal);
