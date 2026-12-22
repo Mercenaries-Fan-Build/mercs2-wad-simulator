@@ -39,8 +39,7 @@
 //! | `0x124` | bits | `flags`; the bits below | | |
 //!
 //! The bits of `+0x124` ([`flag`]): 0 [`flag::FIRES`], 1 and 3 [`flag::AIMS`] (read `0x54CE10`, `0x54CE14`), 2
-//! [`flag::LOOKS`] (read `0x54CE39`, which takes `bit 2 or (bit 3 and away == 0)` to pick the look point; the port's
-//! `mind.rs` does not read it), 4 [`Place::search`] being asked (`0x55E728` sets, `0x55E782`
+//! [`flag::LOOKS`] (read `0x54CE39`, which takes `bit 2 or (bit 3 and away == 0)` to pick the look point: [`Place::looks`]), 4 [`Place::search`] being asked (`0x55E728` sets, `0x55E782`
 //! clears; the port keeps it in `search`, never in `flags`), 5 to 8, 10 [`flag::BEHIND`], [`flag::STEP_OUT`], [`flag::STEP_IN`],
 //! [`flag::DIVE`], [`flag::THROW`]: the state's event has been taken, 9 [`flag::STEPPED`], 14 [`flag::FIRED`], 11 to 13, 15
 //! and 15: no reader in the port, 16 [`flag::CALLED`] is "his call was made" (read `0x55EF1B`, set `0x55EF3E`; `stand` holds
@@ -700,6 +699,11 @@ impl Place {
     /// The weapon is aimed, and he looks at his enemy: he stands at his place or moves (`0x54CE0A`..`0x54CE59`).
     pub fn aims(&self) -> bool {
         self.flags & flag::AIMS == flag::AIMS && self.away == 0.0
+    }
+
+    /// `0x54CE33`..`0x54CE59`: he looks at his enemy, not at his place: bit 2, or bit 3 and no way to go.
+    pub fn looks(&self) -> bool {
+        self.flags & flag::LOOKS != 0 || (self.flags & (1 << 3) != 0 && self.away == 0.0)
     }
 
     /// `0x564000`: he is there.
@@ -1474,6 +1478,19 @@ mod fn_vectors {
             Opts { a4: A4::Nobody, missing: &[(0x60, 0), (0x64, 0), (0xA8, 0)], lcg: false, held: &held, post: &post, setup: &|_, _| {} },
             |p, _, _| p.init(),
         );
+    }
+
+    /// `0x54CE33`..`0x54CE59` read as code: `test al,4; jne yes; test al,8; je no; ucomiss [+0x98],0; jnp yes`, where `jnp`
+    /// is taken when the compare says equal (the flags of `lahf; test ah,0x44` leave PF clear only for ZF = 1, PF = 0).
+    #[test]
+    fn looks_is_bit_2_or_bit_3_with_no_way_to_go() {
+        for flags in 0..16u32 {
+            for away in [0.0f32, -0.0, 0.5, f32::NAN] {
+                let p = Place { flags, away, ..Place::default() };
+                let (b2, b3) = (flags & 4 != 0, flags & 8 != 0);
+                assert_eq!(p.looks(), b2 || (b3 && away == 0.0), "flags {flags:#x} away {away}");
+            }
+        }
     }
 
     /// `0x561490` with `+0x70` set to a bare return (patched in the spec) and the posture the agent's: the waits run
