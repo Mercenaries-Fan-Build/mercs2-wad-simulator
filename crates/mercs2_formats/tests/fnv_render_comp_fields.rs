@@ -62,7 +62,9 @@ mod support {
         let b = &case.outputs[0];
         let mut at = 4usize;
         let mut out = Vec::new();
-        for _ in 0..le(b) {
+        let count = le(b) as usize;
+        assert!(count <= (b.len() - 4) / 8, "the recorded call count {count} does not fit {} bytes", b.len());
+        for _ in 0..count {
             let idx = le(&b[at..]);
             at += 8;
             let stub = stubs.iter().find(|s| s.0 == idx).expect("a declared stub");
@@ -95,6 +97,7 @@ mod support {
     impl<'a> SeqReader<'a> {
         /// `table`: the 16-byte entries `{type, hash, -, u16 offset at +0xC}`, the first `count` of them live.
         pub fn new(table: &[u8], count: u32, buf: &'a [u8], base: u32, off: u32) -> Self {
+            assert!(count as usize <= table.len() / 16, "field count {count} beyond the {}-byte table", table.len());
             let entries = (0..count as usize)
                 .map(|i| {
                     let e = &table[16 * i..16 * i + 16];
@@ -179,6 +182,78 @@ mod support {
 
         fn seek_record(&mut self) {
             self.seek_to(self.off.wrapping_add(self.base));
+        }
+    }
+
+    /// A reader with no field present: ints and floats answer their defaults, an enum records what the loader asked
+    /// for and answers 7, as the spec's stub of `0x656720` does.
+    #[derive(Default)]
+    struct AskReader {
+        enums: Vec<(String, String, Option<String>)>,
+        record_seeks: usize,
+    }
+
+    impl FieldReader for AskReader {
+        fn int(&mut self, _name: &str, default: i32) -> i32 {
+            default
+        }
+
+        fn float(&mut self, _name: &str, default: f32) -> f32 {
+            default
+        }
+
+        fn enumeration(&mut self, name: &str, table: &str, default: Option<&str>) -> u32 {
+            self.enums.push((name.to_string(), table.to_string(), default.map(str::to_string)));
+            7
+        }
+
+        fn bit(&mut self, name: &str, _default: i32) -> i32 {
+            panic!("the bit reader {name} is not run")
+        }
+
+        fn seek_record(&mut self) {
+            self.record_seeks += 1;
+        }
+    }
+
+    fn cstr(b: &[u8]) -> String {
+        let end = b.iter().position(|&c| c == 0).expect("a terminated string");
+        String::from_utf8(b[..end].to_vec()).expect("an ASCII string")
+    }
+
+    /// The loader's enum reads and its defaults, against a spec that stubs `0x656720`: the field name, table and default
+    /// name of every enum read in order, the one seek, and the insert with every field at its default.
+    pub fn check_enum(loader: &Loader, text: &str, function: &str, keyed: bool) {
+        let v = load(text, function);
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (17, 0), "rows returned / not");
+        for c in ok {
+            let mut r = AskReader::default();
+            let got = loader.load(c.input_u32(0), &mut r);
+            let calls = calls(text, c);
+            let asked: Vec<(String, String, Option<String>)> = calls
+                .iter()
+                .filter(|k| k.stub == "enum")
+                .map(|k| {
+                    let def = (k.word("def") != 0).then(|| cstr(k.bytes("def")));
+                    (cstr(k.bytes("name")), cstr(k.bytes("table")), def)
+                })
+                .collect();
+            assert!(!asked.is_empty(), "case {}: no enum read recorded", c.index);
+            assert_eq!(r.enums, asked, "case {}: enum reads (field, table, default)", c.index);
+            let seeks: Vec<u32> = calls.iter().filter(|k| k.stub == "seek").map(|k| k.word("lo")).collect();
+            assert_eq!(seeks, [c.input_u32(3).wrapping_add(c.input_u32(4))], "case {}: the record seek", c.index);
+            assert_eq!(r.record_seeks, 1);
+            let ins = calls.last().expect("an insert");
+            assert_eq!(ins.stub, "insert", "case {}: the insert is the last call", c.index);
+            assert_eq!(got.container, ins.word("pool"), "case {}: container", c.index);
+            assert_eq!(got.entity, ins.word("entity"), "case {}: entity", c.index);
+            assert_eq!(got.key, keyed.then(|| ins.word("key")), "case {}: key", c.index);
+            let rec = ins.bytes("rec");
+            assert_eq!(rec.len(), 4 * got.record.len(), "case {}: record size", c.index);
+            for (i, cell) in got.record.iter().enumerate() {
+                assert_eq!(*cell, Cell::Set(le(&rec[4 * i..])), "case {}: record word {i}", c.index);
+            }
         }
     }
 
@@ -523,4 +598,42 @@ fn fn_00664ca0_grapple_parameters() {
 #[test]
 fn fn_00664dd0_ribbon() {
     support::check(&tf::RIBBON, include_str!("fn_vectors/00664dd0.vec"), "0x00664dd0", 110, false);
+}
+
+/// What each enum loader hands `0x656720` (stubbed): field name, table and default name, plus the record with no field
+/// present.
+macro_rules! enum_reads {
+    ($($test:ident: $loader:ident, $va:literal, $keyed:literal;)*) => {$(
+        #[test]
+        fn $test() {
+            support::check_enum(
+                &tf::$loader,
+                include_str!(concat!("fn_vectors/", $va, "_enum.vec")),
+                concat!("0x", $va),
+                $keyed,
+            );
+        }
+    )*};
+}
+
+enum_reads! {
+    fn_0065efb0_enum_reads: CONTROLLER_TURRET, "0065efb0", true;
+    fn_0065f030_enum_reads: WEAPON_COUPLING, "0065f030", true;
+    fn_0065f0c0_enum_reads: TURRET_COUPLING, "0065f0c0", true;
+    fn_00661320_enum_reads: OBJECT_MATERIAL, "00661320", false;
+    fn_006613b0_enum_reads: MATERIAL_MAPPING, "006613b0", true;
+    fn_00661430_enum_reads: MODIFIER_KEY, "00661430", true;
+    fn_006614b0_enum_reads: PARTICLE_KEY, "006614b0", true;
+    fn_00661530_enum_reads: SOUND_KEY, "00661530", true;
+    fn_006615b0_enum_reads: SOUND_RUIN_KEY, "006615b0", false;
+    fn_00662a60_enum_reads: OBJECT_HINT, "00662a60", false;
+    fn_00662b20_enum_reads: RED_EFFECT_COMPONENT, "00662b20", false;
+    fn_00662dc0_enum_reads: EFFECT_MODEL, "00662dc0", true;
+    fn_006632b0_enum_reads: SCALE_ANIMATION, "006632b0", false;
+    fn_00663630_enum_reads: BUILDING_COLLAPSE_ANIM, "00663630", true;
+    fn_00664b00_enum_reads: DISABLE_MATERIAL_EFFECT, "00664b00", true;
+    fn_00664bd0_enum_reads: DISABLE_DAMAGE_EFFECT, "00664bd0", true;
+    fn_00664ca0_enum_reads: GRAPPLE_PARAMETERS, "00664ca0", false;
+    fn_00664dd0_enum_reads: RIBBON, "00664dd0", false;
+    fn_006650d0_enum_reads: MASSIVE_COMPONENT, "006650d0", false;
 }
