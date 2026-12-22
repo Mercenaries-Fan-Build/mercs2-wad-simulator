@@ -1,0 +1,46 @@
+# FUN_005E6040 (pc-v10, 0x5E6040..0x5E606A, 42 bytes): the Lua binding `Sys.TutorialsEnabled` (luareg 0x00B98A78 Sys #44).
+# Porter's spec, signed by hand from the disassembly (mcp__corpus__ghidra_disassemble, image pc-v10).
+#
+# Convention: cdecl. One stack argument, the lua_State L (`mov eax,[esp+4]`). `ret` pops 0. No stack check: the push is unconditional.
+#
+# PROVEN from the disassembly:
+#   0x5E6044  ecx = L->top; esi = [0x1175D3C] (a pointer to the settings block); edx = (byte [esi+0x10] != 0)
+#   0x5E6053  [ecx+4] = 1 (LUA_TBOOLEAN); [ecx] = edx; L->top += 8; eax = 1; ret
+#
+# Globals: [0x1175D3C] (the settings block pointer; xrefs: set by the startup, not by a script); the byte at +0x10 is the tutorials flag
+# (Sys.SetTutorialsEnabled 0x5E6070 reaches it through the setter 0x634A30).
+#
+# Branches and the cases that reach them:
+#   B1 byte == 0: false     case flag 0
+#   B2 byte != 0: true      cases flag 1, 2, 0x80, 0xFF
+function: 0x005e6040
+name: fn_005e6040
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+  - name: stk
+    kind: heap
+    size: 0x50
+  - name: cfg
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: flag, offset: 0x10, kind: u8, default: 0}
+  - name: cfgp
+    kind: global
+    address: 0x01175D3C
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: ptr, to: cfg}
+capture: [eax, "out:L", "out:stk"]
+cases:
+  - {}
+  - {cfg: {flag: 1}}
+  - {cfg: {flag: 2}}
+  - {cfg: {flag: 0x80}}
+  - {cfg: {flag: 0xFF}}
