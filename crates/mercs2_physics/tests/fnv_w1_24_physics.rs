@@ -406,6 +406,24 @@ fn fn_0088eb30_rotate() {
     }
 }
 
+/// `0x88EA10`, `transformPosition(T, v)` (`shape.rs`, `transform_position`): the point turned by the rotation part and moved by
+/// the translation, out = (x, y, z, +0). The port's sums are the asm's grouping; the rows compare all four lanes.
+#[test]
+fn fn_0088ea10_transform_position() {
+    use mercs2_physics::hkp::shape::transform_position;
+    let v = load(include_str!("fn_vectors/0088ea10.vec"), "0x0088ea10");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (503, 0));
+    for c in ok {
+        let out = &c.outputs[0];
+        let t: Transform = core::array::from_fn(|k| f32::from_bits(word(&c.inputs[1], 4 * k)));
+        let p = vec4(&c.inputs[2], 0);
+        let got = transform_position(&t, &p);
+        let snan = snan_row((0..16).map(|k| word(&c.inputs[1], 4 * k)).chain((0..3).map(|k| word(&c.inputs[2], 4 * k))));
+        check_lanes(out, 0, &got, "transformed point", c.index, snan);
+    }
+}
+
 /// `0x893AD0`, the transpose copy of a transform's 3x3 rotation (`shape.rs`, the rotation part of `FUN_008931E0`'s rigid inverse,
 /// run as [`inverse`]): out[4c+r] = t[4r+c] for c, r in 0..3, the w lanes +0 (`+0xC`, `+0x1C`, `+0x2C`). The translation (`+0x30`)
 /// is not written by this function: the exe leaves those bytes as they were, and that is checked; the port's [`inverse`] computes
