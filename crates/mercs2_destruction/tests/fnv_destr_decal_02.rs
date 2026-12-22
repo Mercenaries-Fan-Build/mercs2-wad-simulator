@@ -41,9 +41,8 @@ const FOUND: [((u32, u32), (u32, usize)); 5] = [
 /// run (the function writes none of them). Compared: the stack's top and the two scratch words the pushes leave above it,
 /// the queue's count and its 0x200 bytes of records, the list's count. Not compared: the cursor's free-list bookkeeping
 /// (`[0xEDBAC0]`, the node's refcount, `[0xDF915C]`), which the port's walk replaces.
-#[test]
-fn fn_004d34d0_message_collected() {
-    let v = support::load(include_str!("fn_vectors/004d34d0.vec"), "0x004d34d0");
+fn check(text: &str) {
+    let v = support::load(text, "0x004d34d0");
     assert!(!v.cases.is_empty());
     let mut messages_seen = 0;
     for c in &v.cases {
@@ -85,4 +84,17 @@ fn fn_004d34d0_message_collected() {
         assert!(collected.is_empty(), "case {} the port's list", c.index);
     }
     assert!(messages_seen > 0);
+}
+
+/// The set's flag word `[0x17BEFD0]` as the dump holds it (bit 3 set).
+#[test]
+fn fn_004d34d0_message_collected() {
+    check(include_str!("fn_vectors/004d34d0.vec"));
+}
+
+/// The same cases with bit 3 clear: a key the set does not hold takes the exe's fallback, and the dump's rows find no object
+/// there, so the port's answer for it is the same `None`.
+#[test]
+fn fn_004d34d0_noflag_message_collected() {
+    check(include_str!("fn_vectors/004d34d0_noflag.vec"));
 }
