@@ -12,20 +12,24 @@ fpu_cw: 0x027F
 # memset (0x9EE8D8, cdecl 3 args) is a recording stub: the harness's memset model refuses a write into the image, where the static
 #   manager lives. `calls` holds each (dst, value, length): +0x20 (0xCC), +0x78 (0xCC), +0x178 (0x40), +0xF149 (0x40), 256 x 3
 #   in the record loop, +0xDA65 (0x1680), +0xF0E5 (0x40: player 2's name), +0xD9C8 (0x98).
-# The port models +0x144 (connection), +0x158 (enabled), +0x1C4 (records), +0xF0E5 (player2_name) and +0xF189 (server_online).
-# Inputs: those four scalar fields, so each store shows. One path, no branch except the 256-iteration loop.
+# The port models +0x144 (connection), +0x158..+0x178 and +0x1B8/+0x1BC (the Lobby fields), +0x178 (the name, a memset), +0x1C4
+#   (records), +0xDA64, +0xDA65 (a memset), +0xF0E5 (player2_name, a memset), +0xF125 and +0xF189 (server_online).
+# Inputs: those fields (+0x158..+0x1B8 as g_m, +0x1B8..+0x1C8 as g_m2 with the record count at +0xC), so each store shows.
+#   One path, no branch except the 256-iteration loop.
 stubs:
   - {name: memset, convention: cdecl, args: [{name: dst}, {name: val}, {name: n}], returns: 0, at: 0x009EE8D8}
 args:
   - {name: mgr, kind: int, reg: eax, edges: bounded, min: 0x014CF228, max: 0x014CF228, default: 0x014CF228}
   - {name: g_conn, kind: global, address: 0x014CF36C, size: 4, fields: [{name: v, offset: 0, kind: int}]}
-  - {name: g_en, kind: global, address: 0x014CF380, size: 1, fields: [{name: v, offset: 0, kind: u8}]}
-  - {name: g_cnt, kind: global, address: 0x014CF3EC, size: 4, fields: [{name: v, offset: 0, kind: int}]}
+  - {name: g_m, kind: global, address: 0x014CF380, size: 0x60, fill: 0xAA, fields: [{name: en, offset: 0, kind: u8, min: 0, max: 1, edges: bounded, default: 0}, {name: f159, offset: 1, kind: u8}, {name: f15a, offset: 2, kind: u8}, {name: f15b, offset: 3, kind: u8}, {name: f15c, offset: 4, kind: u8}]}
+  - {name: g_m2, kind: global, address: 0x014CF3E0, size: 0x10, fill: 0xAA, fields: [{name: cnt, offset: 0xC, kind: int}]}
   - {name: g_srv, kind: global, address: 0x014DE3B1, size: 1, fields: [{name: v, offset: 0, kind: u8}]}
-capture: ["mem:0x014CF36C:4", "mem:0x014CF380:1", "mem:0x014CF3EC:4", "mem:0x014DE3B1:1", "mem:0x014DE3B2:1", calls]
+  - {name: g_da64, kind: global, address: 0x014DCC8C, size: 1, fill: 0xAA}
+  - {name: g_f125, kind: global, address: 0x014DE34D, size: 1, fill: 0xAA}
+capture: ["mem:0x014CF36C:4", "mem:0x014CF380:0x60", "mem:0x014CF3E0:0x10", "mem:0x014DE3B1:1", "mem:0x014DE3B2:1", "mem:0x014DCC8C:1", "mem:0x014DE34D:1", calls]
 cases:
-  - {mgr: "0x014CF228", g_conn: {v: 0}, g_en: {v: 0}, g_cnt: {v: 0}, g_srv: {v: 0}}
-  - {mgr: "0x014CF228", g_conn: {v: 0x1234560}, g_en: {v: 0}, g_cnt: {v: 3}, g_srv: {v: 1}}
-  - {mgr: "0x014CF228", g_conn: {v: -1}, g_en: {v: 1}, g_cnt: {v: 256}, g_srv: {v: 255}}
-  - {mgr: "0x014CF228", g_conn: {v: 0x7FFFFFFF}, g_en: {v: 255}, g_cnt: {v: -1}, g_srv: {v: 2}}
-  - {mgr: "0x014CF228", g_conn: {v: 1}, g_en: {v: 2}, g_cnt: {v: 0x7FFFFFFF}, g_srv: {v: 0}}
+  - {}
+  - {g_conn: {v: 0x1234560}, g_m: {en: 0}, g_m2: {cnt: 3}, g_srv: {v: 1}}
+  - {g_conn: {v: -1}, g_m: {en: 1}, g_m2: {cnt: 256}, g_srv: {v: 255}}
+  - {g_conn: {v: 0x7FFFFFFF}, g_m2: {cnt: -1}, g_srv: {v: 2}}
+  - {g_conn: {v: 1}, g_m2: {cnt: 0x7FFFFFFF}, g_srv: {v: 0}}
