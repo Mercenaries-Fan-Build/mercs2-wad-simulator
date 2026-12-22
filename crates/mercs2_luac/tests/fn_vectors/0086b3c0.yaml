@@ -1,0 +1,52 @@
+# FUN_0086B3C0 (pc-v10, 0x86B3C0..0x86B412): `luaZ_lookahead` (lzio.c:35). Convention (PROVEN, disassembly): ESI = ZIO*, no stack argument,
+# `ret` pops 0; result in EAX. ZIO (lzio.h:138, 32-bit): n +0, p +4, reader +8, data +0xC, L +0x10.
+# Body: n != 0 -> EAX = zero-extended byte at p, nothing written. n == 0 -> `reader(L, data, &size)` (the exe's getS 0x860220 as in
+# 0086b380.yaml): NULL or size 0 -> -1, ZIO untouched; else n = size - 1, p = buff + 1, then (the byte is not EOZ: `cmp edx,-1` after
+# a `movzx` is never equal) n + 1 and p - 1 put it back: n = size, p = buff, EAX = the first byte.
+# Cases: n = 2 (no reader call), n = 1, n = 0 with a chunk of 1 / 4 / 16 bytes, n = 0 and an empty reader (-1), a first byte of 0xFF,
+# a 0xFF byte at p with n != 0 (255).
+function: 0x0086b3c0
+name: fn_0086b3c0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: zio
+    kind: inout
+    size: 0x14
+    reg: esi
+    fields:
+      - {name: n, offset: 0, kind: int, default: 0, edges: none}
+      - {name: p, offset: 4, kind: ptr, to: buf1}
+      - {name: reader, offset: 8, kind: int, default: 0x860220, edges: none}
+      - {name: data, offset: 0xc, kind: ptr, to: ud}
+      - {name: L, offset: 0x10, kind: int, default: 0x1234, edges: none}
+  - name: ud
+    kind: heap
+    size: 8
+    fields:
+      - {name: buff, offset: 0, kind: ptr, to: buf2}
+      - {name: size, offset: 4, kind: int, default: 4, edges: none}
+  - name: buf1
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: w0, offset: 0, kind: int, default: 0x0d0c0b0a, edges: none}
+      - {name: w1, offset: 4, kind: int, default: 0x11100f0e, edges: none}
+  - name: buf2
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: w0, offset: 0, kind: int, default: 0xff332211, edges: none}
+      - {name: w1, offset: 4, kind: int, default: 0x88776655, edges: none}
+      - {name: w2, offset: 8, kind: int, default: 0xccbbaa99, edges: none}
+      - {name: w3, offset: 12, kind: int, default: 0x00efdd00, edges: none}
+capture: [eax, "out:zio", "out:ud"]
+cases:
+  - {zio: {n: 2}}
+  - {zio: {n: 1}, ud: {size: 0}}
+  - {zio: {n: 0}, ud: {size: 0}}
+  - {zio: {n: 0}, ud: {size: 1}}
+  - {zio: {n: 0}, ud: {size: 4}}
+  - {zio: {n: 0}, ud: {size: 16}}
+  - {zio: {n: 0}, ud: {size: 4}, buf2: {w0: 0x332211ff}}
+  - {zio: {n: 3}, buf1: {w0: 0x0d0c0bff}}
