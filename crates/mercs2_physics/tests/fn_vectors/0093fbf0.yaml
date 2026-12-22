@@ -1,0 +1,64 @@
+# 0x0093FBF0 Hoare quicksort of 20-byte items with a comparator passed in (PC v1.0). cdecl, pops 0.
+# Stack: [ebp+8] items (base; item k is 20 bytes at 20k: four f32 a, b, c, d, then the key f32 at +0x10), [ebp+0xC] lo,
+# [ebp+0x10] hi (inclusive), [ebp+0x14] the comparator (called through `call [ebp+0x14]` with three stack args: out byte,
+# a, b, where a and b are item addresses; out = a < b on the item's key).
+# The spec passes the comparator 0x9387E0 (`FUN_009387E0`: out = the f32 at +0x10 of a is below that of b; the angle
+# comparator of the gift-wrap merge, `geometry.rs` `merge`).
+#
+# Listing (the frame at 0x93FBF0, the same shape as 0x93FD80 and 0x936AF0 with 20-byte stride): pivot = copy of item
+# (lo + hi) >> 1 (`sar`, the `iVar3 = param_2 + param_3 >> 1` line of the decompile); i = lo, j = hi; loop: while
+# cmp(item_i, pivot) i++; while cmp(pivot, item_j) j--; if j < i end the pass; if i == j nothing is exchanged, else the
+# two items are exchanged whole (five dwords each); then j--, i++, repeat while i <= j. Recursion on (lo, j) when lo < j;
+# loop on (i, hi) when i < hi.
+#
+# The cases: one and two items, sub-ranges, all-equal keys with distinct a..d (the equal keys take the i == j and swap
+# paths), keys with ties and signs, and generated orders (edges off: the values are finite). The generated lo is 0..1
+# and hi 3..4, so every generated row sorts a sub-range of the five items.
+# EAX and ECX are scratch; the function returns nothing and writes only the items.
+function: 0x0093fbf0
+name: fn_0093fbf0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: items
+    kind: inout
+    size: 0x64
+    fields:
+      - {name: a0, offset: 0x00, kind: f32, min: -3, max: 3}
+      - {name: b0, offset: 0x04, kind: f32, min: -3, max: 3}
+      - {name: c0, offset: 0x08, kind: f32, min: -3, max: 3}
+      - {name: d0, offset: 0x0C, kind: f32, min: -3, max: 3}
+      - {name: k0, offset: 0x10, kind: f32, min: -3, max: 3}
+      - {name: a1, offset: 0x14, kind: f32, min: -3, max: 3}
+      - {name: b1, offset: 0x18, kind: f32, min: -3, max: 3}
+      - {name: c1, offset: 0x1C, kind: f32, min: -3, max: 3}
+      - {name: d1, offset: 0x20, kind: f32, min: -3, max: 3}
+      - {name: k1, offset: 0x24, kind: f32, min: -3, max: 3}
+      - {name: a2, offset: 0x28, kind: f32, min: -3, max: 3}
+      - {name: b2, offset: 0x2C, kind: f32, min: -3, max: 3}
+      - {name: c2, offset: 0x30, kind: f32, min: -3, max: 3}
+      - {name: d2, offset: 0x34, kind: f32, min: -3, max: 3}
+      - {name: k2, offset: 0x38, kind: f32, min: -3, max: 3}
+      - {name: a3, offset: 0x3C, kind: f32, min: -3, max: 3}
+      - {name: b3, offset: 0x40, kind: f32, min: -3, max: 3}
+      - {name: c3, offset: 0x44, kind: f32, min: -3, max: 3}
+      - {name: d3, offset: 0x48, kind: f32, min: -3, max: 3}
+      - {name: k3, offset: 0x4C, kind: f32, min: -3, max: 3}
+      - {name: a4, offset: 0x50, kind: f32, min: -3, max: 3}
+      - {name: b4, offset: 0x54, kind: f32, min: -3, max: 3}
+      - {name: c4, offset: 0x58, kind: f32, min: -3, max: 3}
+      - {name: d4, offset: 0x5C, kind: f32, min: -3, max: 3}
+      - {name: k4, offset: 0x60, kind: f32, min: -3, max: 3}
+  - {name: lo, kind: int, min: 0, max: 1, default: 0}
+  - {name: hi, kind: int, min: 3, max: 4, default: 4}
+  - {name: cmp, kind: int, min: 9668576, max: 9668576, default: 9668576}
+capture: ["out:items"]
+cases:
+  - {}
+  - {lo: 0, hi: 0}
+  - {lo: 0, hi: 1}
+  - {lo: 2, hi: 4}
+  - {lo: 1, hi: 3}
+  - {items: {a0: "0x40000000", b0: "0x0", c0: "0x0", d0: "0x0", k0: "0x3F800000", a1: "0x40400000", b1: "0x0", c1: "0x0", d1: "0x0", k1: "0x3F800000", a2: "0x40800000", b2: "0x0", c2: "0x0", d2: "0x0", k2: "0x3F800000", a3: "0x40A00000", b3: "0x0", c3: "0x0", d3: "0x0", k3: "0x3F800000", a4: "0x40C00000", b4: "0x0", c4: "0x0", d4: "0x0", k4: "0x3F800000"}}
+  - {items: {a0: "0x40000000", b0: "0x0", c0: "0x0", d0: "0x0", k0: "0x3F800000", a1: "0x40400000", b1: "0x0", c1: "0x0", d1: "0x0", k1: "0xBF800000", a2: "0x40800000", b2: "0x0", c2: "0x0", d2: "0x0", k2: "0x3F800000", a3: "0x40A00000", b3: "0x0", c3: "0x0", d3: "0x0", k3: "0x0", a4: "0x40C00000", b4: "0x0", c4: "0x0", d4: "0x0", k4: "0xBF800000"}}
+generate: {seed: 11, count: 200, edges: false}
