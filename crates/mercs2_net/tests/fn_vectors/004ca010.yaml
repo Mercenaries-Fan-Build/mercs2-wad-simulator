@@ -1,0 +1,12 @@
+name: "0x4CA010 (vtable 0xBB0834 slots +4 and +8): clears the 0x10-byte singleton's +8 and +0xC"
+function: 0x004ca010
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Entry: ECX = the record. Writes the words +8 and +0xC as 0 (EAX = 0). Reads nothing. Every byte of the record is generated, so a byte it leaves alone shows.
+args:
+  - {name: rec, kind: this, size: 0x10}
+capture: [this]
+cases:
+  - {}
+generate: {seed: 0x4CA010, count: 30, edges: true}
