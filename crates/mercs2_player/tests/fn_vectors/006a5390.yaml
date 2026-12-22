@@ -1,0 +1,69 @@
+# FUN_006A5390 (pc-v10, 0x6A5390..0x6A53D4, 71 bytes): the player's camera takes another camera object's out byte
+# (`adopt_camera_out` in mercs2_player boundary.rs; the only caller is 0x6A1CD0 at 0x6A1E6A).
+# Porter ap_player_boundary's spec, signed by hand from the disassembly (evidence/ap_player_boundary/).
+#
+# Convention: eax = the source camera object (esi), one stack argument, the player block; `ret 4` pops it.
+#
+# PROVEN from the disassembly:
+#   0x6A5394  esi == 0 -> ret
+#   0x6A5398  call [[esi]+0x2C] (a vtable method, thiscall, no argument): the camera's kind; == 4 -> ret
+#   0x6A53A6  bl = byte [esi+0x4F5] (the source's out byte); esi = [player+0x08] (the player's camera); 0 -> ret
+#   0x6A53B7  the player's camera byte != bl and bl == 0: call 0x714390(camera in eax, 0) (stubbed: SetBoundaryEffect(false, 0))
+#   0x6A53CC  byte [camera+0x4F5] := bl
+# The vtable method is code kept in the `code` buffer: `mov eax,[ecx+0x4F8]; ret` (8B 81 F8 04 00 00 C3), so the kind is
+# the word at +0x4F8 of the source block. The out bytes are kept 0 or 1: the port holds the camera's byte as a bool.
+function: 0x006a5390
+name: fn_006a5390
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - {name: camera_effect_clear, convention: stdcall, args: [{name: camera, reg: eax}, {name: zero}], returns: 0, at: 0x00714390}
+args:
+  - name: src
+    kind: inout
+    reg: eax
+    size: 0x500
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vt}
+      - {name: out, offset: 0x4F5, kind: u8, min: 0, max: 1, edges: bounded, default: 0}
+      - {name: kind, offset: 0x4F8, kind: int, min: 0, max: 6, edges: bounded, default: 0}
+  - name: player
+    kind: inout
+    size: 0x20
+    fields:
+      - {name: cam, offset: 8, kind: ptr, to: cam}
+  - name: cam
+    kind: heap
+    size: 0x500
+    fields:
+      - {name: out, offset: 0x4F5, kind: u8, min: 0, max: 1, edges: bounded, default: 0}
+  - name: vt
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: m2c, offset: 0x2C, kind: ptr, to: code}
+  - name: code
+    kind: heap
+    size: 8
+    fields:
+      - {name: c0, offset: 0, kind: u8, min: 0x8B, max: 0x8B, edges: none, default: 0x8B}
+      - {name: c1, offset: 1, kind: u8, min: 0x81, max: 0x81, edges: none, default: 0x81}
+      - {name: c2, offset: 2, kind: u8, min: 0xF8, max: 0xF8, edges: none, default: 0xF8}
+      - {name: c3, offset: 3, kind: u8, min: 0x04, max: 0x04, edges: none, default: 0x04}
+      - {name: c4, offset: 4, kind: u8, min: 0, max: 0, edges: none, default: 0}
+      - {name: c5, offset: 5, kind: u8, min: 0, max: 0, edges: none, default: 0}
+      - {name: c6, offset: 6, kind: u8, min: 0xC3, max: 0xC3, edges: none, default: 0xC3}
+capture: ["out:player", "out:cam", calls]
+cases:
+  - {src: null}
+  - {src: {kind: 4, out: 0}, cam: {out: 1}}
+  - {src: {kind: 3, out: 0}, cam: {out: 1}}
+  - {src: {kind: 3, out: 0}, cam: {out: 0}}
+  - {src: {kind: 3, out: 1}, cam: {out: 0}}
+  - {src: {kind: 3, out: 1}, cam: {out: 1}}
+  - {src: {kind: 0, out: 0}, cam: {out: 1}}
+  - {src: {kind: 5, out: 1}, cam: {out: 0}}
+  - {src: {kind: 3, out: 0}, player: {cam: 0}}
+  - {src: {kind: 4, out: 1}, cam: {out: 0}}
+generate: {seed: 11, count: 40, edges: false}
