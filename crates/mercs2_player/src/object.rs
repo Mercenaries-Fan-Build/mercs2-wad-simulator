@@ -167,6 +167,39 @@ pub struct PlayerDisguise {
     /// `+0x438` **bit 1** (`[+0x3A8 object + 0x90]` bit 1): the disguised flag `Object.IsDisguised` (`FUN_005CEF20`, `& 2`) and
     /// `FUN_006ABC30` (`0x006ABC39`) test. The exe's writer of this bit is not ported, so nothing here sets it.
     pub flag_bit1: bool,
+    /// `+0x90` bit 0: the condition holds (`0x006AC550`, `0x006AC020` path A).
+    pub flag_bit0: bool,
+    /// `+0x90` bit 2: ramping up allowed (`0x006AC550` sets it when the hold timer runs out).
+    pub flag_bit2: bool,
+    /// `+0x04` threshold, `+0x08` ramp-up time, `+0x0C` ramp-down time (`0x006AC440`, `0x006ABAB0`).
+    pub threshold: f32,
+    pub ramp_up: f32,
+    pub ramp_down: f32,
+    /// `+0x10` hold timer.
+    pub hold: f32,
+    /// `+0x14` ramp level.
+    pub level: f32,
+    /// `+0x18` timer.
+    pub timer: f32,
+    /// `+0x1C..+0x7C`: eight entries of twelve bytes (guid, timer, third dword); `+0x7C` the count.
+    pub list: [DisguiseEntry; 8],
+    pub list_count: i32,
+    /// `+0x80` level rate; `+0x84` is cleared by `0x006ABAB0`.
+    pub rate: f32,
+    pub field_84: f32,
+    /// `+0xA0`: disguised since the last reset (`0x006AC775`, `0x006ABAB0`).
+    pub has_disguised: bool,
+    /// The `0x006AC440` start has been run for this object (the mapper's `Enter`, `0x006AA900`, is not ported).
+    pub entered: bool,
+}
+
+/// One of the eight 12-byte list entries at `+0x1C` of the disguise object: the guid, the value `0x006ABC00` compares
+/// with the threshold (`+4`, so object `+0x20`) and the countdown `0x006AC3B0` runs (`+8`, so object `+0x24`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DisguiseEntry {
+    pub guid: u32,
+    pub score: f32,
+    pub timer: f32,
 }
 
 /// The retail player object — the ≥[`PLAYER_OBJECT_MIN_SIZE`]-byte controller record in the `Players`
