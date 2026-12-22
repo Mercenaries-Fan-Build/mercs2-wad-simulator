@@ -1,0 +1,20 @@
+name: the source holder's reset, 0x8381E0 (FUN_008381e0, emitter::Holder::reset; PalSoundSource vtable 0xBE21C4 slot +0x18 at 0xBE21DC)
+function: 0x008381e0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Reads: ecx = the holder object (0xA0 bytes). Reads two globals: [0xDFDB5C] = -1.0 (bytes 000080bf, written to +0x70) and
+#   [0xB92B58] = 0.1 (bytes cdcccc3d, written to +0x78 and +0x7C); both are image bytes and nothing writes them at run time
+#   (the poke lines restate the image's bytes).
+# Writes (all unconditional, one straight-line path, no branch): +0x90 = 1, +0x91 = 0, +0x92 = 1, +0x93 = 0; floats 0.0 at
+#   +0x2C..+0x58 (twelve words) and +0x5C, +0x60, +0x64, +0x74, +0x80; +0x24, +0x68, +0x6C = 0; +0x70 = -1.0; +0x78, +0x7C = 0.1;
+#   +0x8C = 0xFFFFFFFF. Returns nothing (eax = 0 from XOR). Callers: 0x838110 (the constructor, 0x83816E) and 0x838180 (the
+#   destructor body, 0x8381AF).
+# No branch: the generated cases (random bytes in the object) reach every instruction.
+poke: [{address: 0x00b92b58, bytes: "cdcccc3d"}, {address: 0x00dfdb5c, bytes: "000080bf"}]
+args:
+  - {name: ecx, kind: this, size: 0xa0}
+capture: [eax, edx, xmm0, "out:ecx"]
+cases:
+  - {}
+generate: {seed: 1, count: 60, edges: true}
