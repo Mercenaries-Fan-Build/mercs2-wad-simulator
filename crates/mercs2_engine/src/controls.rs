@@ -1197,3 +1197,45 @@ mod tests {
         assert_eq!(device.binds[pad_slot(1)], 5);
     }
 }
+
+/// The exe's own bytes against the port's control commands (vectors in `tests/fn_vectors/`). The fields these
+/// tests read are private, so the tests live here.
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `0x5C2950`: the arm `LTIInputKMExit` of `Controls::call` (`FUN_005C2950`). The exe reads the controls
+    /// singleton from the global `0x00ED3B1C`, writes the dword at `+0xFC0` (the remap page flag, the port's
+    /// `km_page`) to 0 and returns 0 in `eax`. Compared over all 45 cases: `eax` = 0 (the port's arm answers an
+    /// empty reply, the port's form of "nothing to the caller"), the flag word = the port's `km_page` after the
+    /// call (false), and every other byte of the object unchanged (the exe's claim, checked as its own output).
+    #[test]
+    fn fn_005c2950_km_exit_clears_the_remap_flag() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/005c2950.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x005c2950"));
+        assert_eq!(v.header("image_sha256"), Some("8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba"));
+        let mut answers = [0usize; 2];
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let (obj_in, obj_out) = (&c.inputs[1], &c.outputs[1]);
+            assert_eq!(obj_in.len(), 0x1000, "case {}: the object is 0x1000 bytes", c.index);
+            let flag_in = u32::from_le_bytes(obj_in[0xFC0..0xFC4].try_into().expect("four bytes"));
+            let mut controls = Controls::detached(HashMap::new());
+            controls.km_page = flag_in != 0;
+            let mut record = crate::options::tests::record();
+            let reply = controls
+                .call("LTIInputKMExit", None, &mut record)
+                .expect("the command runs")
+                .expect("the command is a control one");
+            assert_eq!(c.output_u32(0), 0, "case {}: the exe returns 0", c.index);
+            assert_eq!(reply, Reply::default(), "case {}: the arm answers no effect", c.index);
+            assert_eq!(&obj_out[0xFC0..0xFC4], &(controls.km_page as u32).to_le_bytes(), "case {}: the page flag", c.index);
+            for i in (0..obj_in.len()).filter(|i| !(0xFC0..0xFC4).contains(i)) {
+                assert_eq!(obj_out[i], obj_in[i], "case {}: byte {i:#06x} is outside the flag", c.index);
+            }
+            answers[(flag_in != 0) as usize] += 1;
+        }
+        assert!(answers[0] > 0 && answers[1] > 0, "both flag values reached: {answers:?}");
+    }
+}
