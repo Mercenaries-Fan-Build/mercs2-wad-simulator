@@ -141,6 +141,22 @@ pub struct MusicState {
     pub action_thresholds: [f32; 2],
 }
 
+impl MusicState {
+    /// A state record as the exe's record constructor `0x005F9510` leaves it: name hash 0 (`+0x0`), no
+    /// transitions (`+0xF4`, each slot built by `0x005F94F0`), no cues (`+0x104`), the numbers
+    /// `+0x108` 0.0, `+0x10C` -1, `+0x110` / `+0x114` / `+0x118` 0.0, the flags `+0x11C` 0, and both
+    /// thresholds (`+0x120`, `+0x124`) 0.0.
+    pub fn initial() -> MusicState {
+        MusicState {
+            name_hash: 0,
+            transitions: Vec::new(),
+            cues: Vec::new(),
+            params: MusicStateParams { p1: 0.0, p2: -1, p3: 0.0, p4: 0.0, p5: 0, p6: 0.0 },
+            action_thresholds: [0.0; 2],
+        }
+    }
+}
+
 /// The address of a state record: the region table it sits in and its index there. A region's
 /// `+0x1164` holds such an address, and `0x00601350` copies it to another region unchanged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,11 +199,35 @@ pub struct MusicRegion {
     /// Region `+0x1160`: the dynamic flag `Sound.SetDynamicMusic` writes. It gates the automatic choices of
     /// the region update (`FUN_00600F80` at `0x601085`). The region init `FUN_00600C40` sets it to 1.
     dynamic: bool,
+    /// Region `+0x1161`: the flag `Sound.SetTimerUpdateMusic` (`0x005E17A0` → `0x005FB3F0`) writes. The region
+    /// init (`0x005F9440`, `0x00600C40`) sets it to 1.
+    timer_update: bool,
 }
 
 impl MusicRegion {
+    /// A region as the exe's region constructor `0x005F9440` leaves it: no states (`+0x1158`), no request
+    /// (`+0x115C` zero) but one pending (`+0x1163` = 1), the dynamic flag (`+0x1160`) and the timer-update
+    /// flag (`+0x1161`) set, and no place in any state (`+0x1164..+0x117C`, `+0x1180..+0x1198` zero).
+    pub fn initial() -> MusicRegion {
+        MusicRegion {
+            states: Vec::new(),
+            progress: Progress::default(),
+            held: None,
+            requested: 0,
+            request_pending: true,
+            dynamic: true,
+            timer_update: true,
+        }
+    }
+
+    /// The timer-update flag (`+0x1161`).
+    pub fn timer_update(&self) -> bool {
+        self.timer_update
+    }
+
     /// Index of the first state with this name hash (every lookup of `0x00600D30`..`0x00600F00`
-    /// scans from the first record).
+    /// scans from the first record). `0x00601470` is that scan: it returns the record's address for
+    /// the first of the region's `+0x1158` records whose name hash matches, and 0 when none does.
     pub fn state_index(&self, hash: u32) -> Option<usize> {
         self.states.iter().position(|s| s.name_hash == hash)
     }
@@ -299,7 +339,7 @@ impl Default for MusicStateMachine {
         MusicStateMachine {
             region_names: Vec::new(),
             // The region init `FUN_00600C40` writes `+0x1160 = 1`.
-            regions: vec![MusicRegion { dynamic: true, ..MusicRegion::default() }; MAX_REGIONS],
+            regions: vec![MusicRegion { dynamic: true, timer_update: true, ..MusicRegion::default() }; MAX_REGIONS],
             current_region: 0,
             faction_locked: false,
             action_level_locked: false,
@@ -568,9 +608,38 @@ impl MusicStateMachine {
         }
     }
 
+    /// `Sound.SetTimerUpdateMusic(bEnable)` (`0x005E17A0` → `0x005FB3F0`): writes the byte `+0x1161` of
+    /// each of the `+0xD8C4` regions the music system holds (one per `AddFactionMusic`). The caller
+    /// hands the function the Lua boolean, so the byte is 0 or 1.
+    pub fn set_timer_update(&mut self, enable: bool) {
+        let held = self.region_names.len();
+        for region in self.regions.iter_mut().take(held) {
+            region.timer_update = enable;
+        }
+    }
+
     /// `Sound.IsDynamicMusic` (`0x005E1740`): the current region's `+0x1160`.
     pub fn is_dynamic(&self) -> bool {
         self.region().dynamic
+    }
+
+    /// `0x00600350`: the music system's reset. No region is held (`+0xD8C4`, the 12 names at `+0xD894`) and the first
+    /// one is current (`+0xD8C8`); the faction lock (byte `+0xD910`), the root and active region hashes (`+0xD914`,
+    /// `+0xD918`) are cleared and the hijack states take their start values (`+0xD91C`, `+0xD920`); every region table
+    /// is built afresh by `0x00600C40` ([`MusicRegion::initial`]). The action levels and the action-level lock
+    /// (`+0xD8CC..+0xD910`, `+0xD911`) are not written. The function ends by jumping to `0x006005A0` with the
+    /// source-music block (`+0xD350`).
+    pub fn reset(&mut self) {
+        self.region_names.clear();
+        self.current_region = 0;
+        self.faction_locked = false;
+        self.root_region = 0;
+        self.active_region = 0;
+        self.hijack_states = [DEFAULT_HIJACK_SUCCESS_STATE, DEFAULT_HIJACK_RESUME_STATE];
+        for region in &mut self.regions {
+            *region = MusicRegion::initial();
+        }
+        println!("[unported] 0x006005A0 the source-music block (+0xD350) is not reset");
     }
 
     /// The decks.
@@ -805,10 +874,17 @@ impl MusicStateMachine {
     /// runs later from `MusicManager::Update`. Returns the requested state hash.
     pub fn request_state(&mut self, state: &str) -> u32 {
         let hash = pandemic_hash_m2(state);
+        self.request_hash(hash);
+        hash
+    }
+
+    /// `0x005FB430`: write a state hash into the current region's request (`+0x115C`) and set the
+    /// pending byte (`+0x1163`). The exe's function does nothing while the byte at `0x00DF67F4`
+    /// is zero; the port does not model that byte.
+    pub fn request_hash(&mut self, hash: u32) {
         let region = self.region_mut();
         region.requested = hash;
         region.request_pending = true;
-        hash
     }
 }
 
@@ -1137,5 +1213,257 @@ mod tests {
         assert_eq!(hash, pandemic_hash_m2("misc_1"));
         assert_eq!(m.region().requested(), hash);
         assert!(m.region().request_pending());
+    }
+}
+
+/// The exe's own bytes against the items above: each test reads the vectors file `mercs2_probe fn-vectors` wrote for one
+/// function's spec (`tests/fn_vectors/<va>.yaml` -> `<va>.vec`), feeds the row's inputs to the port's item and compares
+/// every captured output bit for bit.
+#[cfg(test)]
+mod fn_vectors_i1_audio {
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert!(v.cases.iter().all(|c| c.end == End::Returned), "every row returned");
+        v
+    }
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// A state record that carries only a name hash.
+    fn named(hash: u32) -> MusicState {
+        MusicState { name_hash: hash, ..MusicState::initial() }
+    }
+
+    /// `0x00601470` against `MusicRegion::state_index`: a hit returns the record's address, anything else 0.
+    #[test]
+    fn fn_00601470_find_state_by_hash() {
+        let v = load(include_str!("../tests/fn_vectors/00601470.vec"), "0x00601470");
+        assert_eq!(v.cases.len(), 79);
+        let (mut none, mut first, mut later, mut miss) = (0, 0, 0, 0);
+        for c in &v.cases {
+            let (region, hash) = (&c.inputs[0], c.input_u32(1));
+            let base = word(region, 0x119C);
+            let count = word(region, 0x1158) as i32;
+            let r = MusicRegion {
+                states: (0..count.max(0) as usize).map(|i| named(word(region, i * 0x128))).collect(),
+                ..MusicRegion::default()
+            };
+            let want = r.state_index(hash).map_or(0, |i| base.wrapping_add(i as u32 * 0x128));
+            assert_eq!(c.output_u32(0), want, "case {} count {count} hash {hash:#x}", c.index);
+            match r.state_index(hash) {
+                _ if count <= 0 => none += 1,
+                Some(0) => first += 1,
+                Some(_) => later += 1,
+                None => miss += 1,
+            }
+        }
+        assert!(none > 0 && first > 0 && later > 0 && miss > 0, "every branch: {none} none, {first} first, {later} later, {miss} miss");
+    }
+
+    /// The three 8-byte windows `[region + 0x115C ..)` of `0x005FB430` as the port holds them: the request word, the dynamic
+    /// and timer-update bytes, the unmodelled byte as the exe's input has it, and the pending byte.
+    fn window_8(r: &MusicRegion, input: &[u8]) -> Vec<u8> {
+        let mut b = r.requested.to_le_bytes().to_vec();
+        b.extend([u8::from(r.dynamic), u8::from(r.timer_update), input[6], u8::from(r.request_pending)]);
+        b
+    }
+
+    fn load_windows(m: &mut MusicStateMachine, c: &Case, first: usize, skip: usize) {
+        for j in 0..3 {
+            let w = &c.inputs[first + j];
+            let r = &mut m.regions[j];
+            if skip == 0 {
+                r.requested = word(w, 0);
+            }
+            r.dynamic = w[4 - skip] != 0;
+            r.timer_update = w[5 - skip] != 0;
+            r.request_pending = w[7 - skip] != 0;
+        }
+    }
+
+    /// `0x005FB430` against `MusicStateMachine::request_hash`: the current region's request word and pending byte; the
+    /// other bytes of every region as they were. Rows run with the gate byte `0x00DF67F4` set (the port has no such gate).
+    #[test]
+    fn fn_005fb430_request_hash() {
+        let v = load(include_str!("../tests/fn_vectors/005fb430.vec"), "0x005fb430");
+        assert_eq!(v.cases.len(), 107);
+        let mut seen = [0usize; 3];
+        for c in &v.cases {
+            let mut m = MusicStateMachine::new();
+            for name in ["a", "b", "c"] {
+                m.add_faction_music(name).unwrap();
+            }
+            let cur = word(&c.inputs[2], 0) as usize;
+            m.current_region = cur;
+            load_windows(&mut m, c, 3, 0);
+            m.request_hash(c.input_u32(1));
+            for j in 0..3 {
+                assert_eq!(c.outputs[j], window_8(&m.regions[j], &c.inputs[3 + j]), "case {} region {j} current {cur}", c.index);
+            }
+            seen[cur] += 1;
+        }
+        assert!(seen.iter().all(|&n| n > 0), "every region was the current one: {seen:?}");
+    }
+
+    /// `0x005FB3F0` against `MusicStateMachine::set_timer_update`: byte `+0x1161` of the first `count` regions; every other
+    /// byte as it was. Rows run with the gate byte `0x00DF67F4` set (the port has no such gate).
+    #[test]
+    fn fn_005fb3f0_set_timer_update() {
+        let v = load(include_str!("../tests/fn_vectors/005fb3f0.vec"), "0x005fb3f0");
+        assert_eq!(v.cases.len(), 74);
+        let (mut counts, mut flags) = ([0usize; 5], [0usize; 2]);
+        for c in &v.cases {
+            let count = word(&c.inputs[2], 0) as i32;
+            let flag = c.inputs[1][0] != 0;
+            let mut m = MusicStateMachine::new();
+            for i in 0..count.max(0) {
+                m.add_faction_music(&format!("r{i}")).unwrap();
+            }
+            load_windows(&mut m, c, 3, 4);
+            m.set_timer_update(flag);
+            for j in 0..3 {
+                let r = &m.regions[j];
+                let want = [u8::from(r.dynamic), u8::from(r.timer_update), c.inputs[3 + j][2], u8::from(r.request_pending)];
+                assert_eq!(c.outputs[j], want, "case {} region {j} count {count} flag {flag}", c.index);
+            }
+            counts[(count + 1) as usize] += 1;
+            flags[usize::from(flag)] += 1;
+        }
+        assert!(counts.iter().all(|&n| n > 0) && flags.iter().all(|&n| n > 0), "every count and flag: {counts:?} {flags:?}");
+    }
+
+    /// The words of a state record that the port holds, as `MusicState::initial` has them: every one compared with the
+    /// 0x128 bytes the exe left. The transition slots (`+0x4..+0xF4`), the cue words (`+0xF8..+0x104`) and the three bytes
+    /// after the flags are not in the port's record (its lists hold only what was added).
+    fn record_bytes(s: &MusicState) -> Vec<(usize, Vec<u8>)> {
+        vec![
+            (0x0, s.name_hash.to_le_bytes().to_vec()),
+            (0xF4, (s.transitions.len() as u32).to_le_bytes().to_vec()),
+            (0x104, (s.cues.len() as u32).to_le_bytes().to_vec()),
+            (0x108, s.params.p1.to_bits().to_le_bytes().to_vec()),
+            (0x10C, s.params.p2.to_le_bytes().to_vec()),
+            (0x110, s.params.p3.to_bits().to_le_bytes().to_vec()),
+            (0x114, s.params.p4.to_bits().to_le_bytes().to_vec()),
+            (0x118, s.params.p6.to_bits().to_le_bytes().to_vec()),
+            (0x11C, vec![s.params.p5]),
+            (0x120, s.action_thresholds[0].to_bits().to_le_bytes().to_vec()),
+            (0x124, s.action_thresholds[1].to_bits().to_le_bytes().to_vec()),
+        ]
+    }
+
+    /// The words and bytes of a region table's tail (`+0x1158..+0x119C`) that the port holds, at their offsets: the state
+    /// count, the request, the flag bytes, the place in the current state and the place of the state a holding one will
+    /// return to (zero when none). The bytes `+0x1162`, `+0x1176..+0x1177` and `+0x1178` are not in the port; the
+    /// byte `+0x1162` and the word `+0x1178` are listed as zero, which is what both region initialisers write there.
+    fn region_fields(r: &MusicRegion) -> Vec<(usize, Vec<u8>)> {
+        let place = |at: usize, p: &Progress| {
+            vec![
+                (at, vec![0u8; 4]),
+                (at + 4, p.time.to_bits().to_le_bytes().to_vec()),
+                (at + 8, p.level_time.to_bits().to_le_bytes().to_vec()),
+                (at + 12, p.stay.to_bits().to_le_bytes().to_vec()),
+                (at + 16, vec![u8::from(p.picked), u8::from(p.heard)]),
+                (at + 20, vec![0u8; 4]),
+                (at + 24, vec![u8::from(p.timed_out)]),
+            ]
+        };
+        let mut fields = vec![
+            (0x1158, (r.states.len() as u32).to_le_bytes().to_vec()),
+            (0x115C, r.requested.to_le_bytes().to_vec()),
+            (0x1160, vec![u8::from(r.dynamic), u8::from(r.timer_update), 0, u8::from(r.request_pending)]),
+        ];
+        assert!(r.progress.state.is_none() && r.held.is_none(), "a fresh region is in no state and holds none");
+        fields.extend(place(0x1164, &r.progress));
+        fields.extend(place(0x1180, &Progress::default()));
+        fields
+    }
+
+    /// `0x00600350` against `MusicStateMachine::reset`: a machine that holds regions, states, locks, hashes and action
+    /// levels, reset, and the fields of the music block the function writes: the 12 names, the count, the current region,
+    /// the faction lock, the root, active and hijack hashes and the 12 region tables' tails. The action levels and the
+    /// action-level lock stay as they were (the exe's bytes there are still the pattern the spec poked).
+    #[test]
+    fn fn_00600350_reset_part() {
+        let v = load(include_str!("../tests/fn_vectors/00600350.vec"), "0x00600350");
+        assert_eq!(v.cases.len(), 1);
+        let c = &v.cases[0];
+        let mut m = MusicStateMachine::new();
+        for name in ["pmc", "china", "ua"] {
+            m.add_faction_music(name).unwrap();
+            m.add_music_state("s", MusicStateParams::default()).unwrap();
+        }
+        m.lock_faction_music(true);
+        m.lock_action_level_music(true);
+        m.set_action_levels([1.0, 2.0, 3.0, 4.0]);
+        m.set_root_faction_region("pmc");
+        m.activate_faction_region();
+        m.set_hijack_music("a", "b");
+        m.reset();
+        let sys = &c.outputs[0];
+        // Window `+0xD894..+0xD924`: names, count, current region, action levels (untouched), the lock bytes and hashes.
+        assert!(sys[..0x30].iter().all(|&b| b == 0) && m.region_names().is_empty(), "no region name");
+        assert_eq!(word(sys, 0x30), m.region_names().len() as u32, "region count");
+        assert_eq!(word(sys, 0x34), m.current_region_index() as u32, "current region");
+        assert_eq!(sys[0x7C], u8::from(m.is_faction_locked()), "faction lock");
+        assert_eq!((sys[0x7D], m.is_action_level_locked()), (0x5A, true), "the action-level lock is not written");
+        assert_eq!(m.action_levels(), [1.0, 2.0, 3.0, 4.0], "the action levels are not written");
+        assert!(sys[0x38..0x78].iter().all(|&b| b == 0x5A), "the exe leaves the action levels as they were");
+        assert_eq!(word(sys, 0x80), m.root_region, "root region");
+        assert_eq!(word(sys, 0x84), m.active_region, "active region");
+        assert_eq!([word(sys, 0x88), word(sys, 0x8C)], m.hijack_states(), "hijack states");
+        for (i, region) in m.regions.iter().enumerate() {
+            let window = &c.outputs[1 + i];
+            for (at, bytes) in region_fields(region) {
+                let at = at - 0x1158;
+                assert_eq!(&window[at..at + bytes.len()], &bytes[..], "region {i} offset {:#x}", at + 0x1158);
+            }
+        }
+    }
+
+    /// `0x005F9510` against `MusicState::initial`: every field the port holds. The exe's transition slots each hold
+    /// `{0, 1.0, 0, 0}` (`0x005F94F0`); the port has no slot to compare.
+    #[test]
+    fn fn_005f9510_state_record_initial_part() {
+        let v = load(include_str!("../tests/fn_vectors/005f9510.vec"), "0x005f9510");
+        assert_eq!(v.cases.len(), 22);
+        let want = MusicState::initial();
+        for c in &v.cases {
+            let out = &c.outputs[0];
+            for (at, bytes) in record_bytes(&want) {
+                assert_eq!(&out[at..at + bytes.len()], &bytes[..], "case {} offset {at:#x}", c.index);
+            }
+        }
+    }
+
+    /// `0x005F9440` against `MusicRegion::initial` and `MusicState::initial`: the 15 state records (each as the record
+    /// constructor leaves it) and every field of the region the port holds. The exe's bytes `+0x1162` and `+0x1178` (not in
+    /// the port) are zero on every row.
+    #[test]
+    fn fn_005f9440_region_initial_part() {
+        let v = load(include_str!("../tests/fn_vectors/005f9440.vec"), "0x005f9440");
+        assert_eq!(v.cases.len(), 14);
+        let fields = region_fields(&MusicRegion::initial());
+        for c in &v.cases {
+            let out = &c.outputs[0];
+            for i in 0..MAX_STATES {
+                for (at, bytes) in record_bytes(&MusicState::initial()) {
+                    let at = i * 0x128 + at;
+                    assert_eq!(&out[at..at + bytes.len()], &bytes[..], "case {} record {i} offset {:#x}", c.index, at - i * 0x128);
+                }
+            }
+            for (at, bytes) in &fields {
+                assert_eq!(&out[*at..*at + bytes.len()], &bytes[..], "case {} offset {at:#x}", c.index);
+            }
+        }
     }
 }
