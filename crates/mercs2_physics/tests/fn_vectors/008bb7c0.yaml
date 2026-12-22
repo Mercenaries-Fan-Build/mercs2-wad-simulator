@@ -1,0 +1,20 @@
+name: "ConvexVerticesShape::get_aabb wrapper, 0x8BB7C0 (FUN_008bb7c0): pad = f32(radius + tol), then the callee 0x8BBE50 with this+0x20, this+0x30, the transform and the out"
+function: 0x008bb7c0
+convention: cdecl
+pops: 12
+fpu_cw: 0x027F
+# Reads: ecx = this (the hull). fld [ecx+0x10] (radius); [esp+0xC] = A3 (the out pointer), [esp+8] = A2 (tol, f32), [esp+4] = A1
+#   (the transform, 16 floats). st0 = radius + tol (the fadd), pushed with the args below.
+# Stack, as the call sees it (the callee 0x8BBE50 is cdecl, the caller pops 0x14 after it): A1 (transform), this+0x20, this+0x30,
+#   pad (fstp, f32), A3 (out).
+# Writes: the callee writes the 32-byte out at A3 (min, max); the wrapper writes [ecx] nothing. The wrapper itself has no branch.
+# Callee 0x8BBE50 (straight-line, no branch; cdecl, 5 args): reads the transform (arg1, 16 floats: [0..0x38]), this+0x20 as 12
+#   floats (arg2: [0..0x2C] of it, i.e. this+0x20..this+0x4C), this+0x30 as 3 floats (arg3), pad (arg4), writes arg5 [0..0x1C].
+# Object: 96 bytes (the class's 0x60); the float fields the exe reads are generated, the rest stays zero.
+args:
+  - {name: self, kind: inout, size: 96, reg: ecx, fields: [{name: radius, offset: 0x10, kind: f32, min: 0, max: 0.2, default: 0.0}, {name: halfext_x, offset: 0x20, kind: f32, min: -10, max: 10, default: 0.0}, {name: halfext_y, offset: 0x24, kind: f32, min: -10, max: 10, default: 0.0}, {name: halfext_z, offset: 0x28, kind: f32, min: -10, max: 10, default: 0.0}, {name: halfext_w, offset: 0x2C, kind: f32, min: -10, max: 10, default: 0.0}, {name: center_x, offset: 0x30, kind: f32, min: -5, max: 5, default: 0.0}, {name: center_y, offset: 0x34, kind: f32, min: -5, max: 5, default: 0.0}, {name: center_z, offset: 0x38, kind: f32, min: -5, max: 5, default: 0.0}, {name: center_w, offset: 0x3C, kind: f32, min: -5, max: 5, default: 0.0}, {name: rot_40, offset: 0x40, kind: f32, min: -1, max: 1, default: 0.0}, {name: rot_44, offset: 0x44, kind: f32, min: -1, max: 1, default: 0.0}, {name: rot_48, offset: 0x48, kind: f32, min: -1, max: 1, default: 0.0}, {name: rot_4c, offset: 0x4C, kind: f32, min: -1, max: 1, default: 0.0}]}
+  - {name: transform, kind: in, size: 64, fields: [{name: t0, offset: 0, kind: f32, min: -1, max: 1, default: 0.0}, {name: t1, offset: 4, kind: f32, min: -1, max: 1, default: 0.0}, {name: t2, offset: 8, kind: f32, min: -1, max: 1, default: 0.0}, {name: t3, offset: 12, kind: f32, min: -1, max: 1, default: 0.0}, {name: t4, offset: 16, kind: f32, min: -1, max: 1, default: 0.0}, {name: t5, offset: 20, kind: f32, min: -1, max: 1, default: 0.0}, {name: t6, offset: 24, kind: f32, min: -1, max: 1, default: 0.0}, {name: t7, offset: 28, kind: f32, min: -1, max: 1, default: 0.0}, {name: t8, offset: 32, kind: f32, min: -1, max: 1, default: 0.0}, {name: t9, offset: 36, kind: f32, min: -1, max: 1, default: 0.0}, {name: t10, offset: 40, kind: f32, min: -1, max: 1, default: 0.0}, {name: t11, offset: 44, kind: f32, min: -1, max: 1, default: 0.0}, {name: t12, offset: 48, kind: f32, min: -3000, max: 3000, default: 0.0}, {name: t13, offset: 52, kind: f32, min: -3000, max: 3000, default: 0.0}, {name: t14, offset: 56, kind: f32, min: -3000, max: 3000, default: 0.0}, {name: t15, offset: 60, kind: f32, min: -1, max: 1, default: 0.0}]}
+  - {name: tol, kind: f32, min: 0, max: 0.2, default: 0.0}
+  - {name: out, kind: out, size: 32, fill: 0}
+capture: ["out:out", "out:self"]
+generate: {seed: 1, count: 200, edges: true}
