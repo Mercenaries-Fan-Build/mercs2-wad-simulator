@@ -1,0 +1,14 @@
+# The turret idle's wait (PC v1.0, `0x00551220`), plain `ret`, no arguments. Reads the game's random state [0xDFCBAC]
+# (0x551221) and steps it twice (`x = x * 0x19660D + 0x3C6EF35F`, 0x551226..0x55123E; the state is written back after the
+# second step). The float is the mantissa from both new states, `((x2 & 0xFFFF01FF) | (x1 >> 16)) >> 9 | 0x3F800000` in
+# [1, 2) (0x551243..0x551250); XMM0 = (that - [0xB9B664] (1.0)) * [0xB9B980] (20.0) + [0xB9C174] (10.0), SSE single
+# (SUBSS, MULSS, ADDSS: 0x55125D..0x55126D). Returns it in XMM0 (the caller 0x551280 stores it at the agent's +0x720).
+# Branches: none (straight line); the state takes any value.
+function: 0x00551220
+name: fn_00551220
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: lcg, kind: global, address: 0x00DFCBAC, size: 4}
+capture: [xmm0_lo32, "mem:0x00DFCBAC:4"]
+generate: {seed: 81, count: 300}
