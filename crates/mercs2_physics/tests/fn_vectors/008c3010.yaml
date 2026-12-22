@@ -1,0 +1,41 @@
+# 0x8C3010: hkpCylinderShape slot 7 (vtable 0xB57FE4 + 0x1C), getAabb(localToWorld, tolerance, out), thiscall, `ret 0xC`.
+# Reads: ecx = this: radius +0x10, cylinder radius +0x14, A +0x20, B +0x30 (x, y, z); [esp+4] = the transform (16 floats, the
+#   rotation's rows at 0, 4, 8 and the translation at 12; lane w of the first three is not read); [esp+8] = tolerance (a
+#   float on the stack); [esp+0xC] = out (min +0, max +0x10). f64 [0xB58028] = 1.01 as a float (the image's).
+#   The roots (0x9EE730) run as the dump holds them, with the domain-error path's thread block as in 008c2900.yaml.
+# Writes: out (8 floats). Branches: the min/max selects (`jp`/`ja` pairs at 0x8C32AE..): ties and unordered lanes take B';
+#   the inverse length's zero case (A' = B': the case with A = B).
+function: 0x008c3010
+name: fn_008c3010
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+args:
+  - {name: ecx, kind: this, size: 0x60, fields: [{name: radius, offset: 0x10, kind: f32, min: -4, max: 4, default: 0.5}, {name: cr, offset: 0x14, kind: f32, min: -4, max: 4, default: 1.0}, {name: ax, offset: 0x20, kind: f32, min: -4, max: 4}, {name: ay, offset: 36, kind: f32, min: -4, max: 4}, {name: az, offset: 40, kind: f32, min: -4, max: 4}, {name: bx, offset: 0x30, kind: f32, min: -4, max: 4}, {name: by, offset: 52, kind: f32, min: -4, max: 4}, {name: bz, offset: 56, kind: f32, min: -4, max: 4}]}
+  - {name: t, kind: in, size: 0x40, fields: [{name: r0x, offset: 0, kind: f32, min: -4, max: 4}, {name: r0y, offset: 4, kind: f32, min: -4, max: 4}, {name: r0z, offset: 8, kind: f32, min: -4, max: 4}, {name: r1x, offset: 16, kind: f32, min: -4, max: 4}, {name: r1y, offset: 20, kind: f32, min: -4, max: 4}, {name: r1z, offset: 24, kind: f32, min: -4, max: 4}, {name: r2x, offset: 32, kind: f32, min: -4, max: 4}, {name: r2y, offset: 36, kind: f32, min: -4, max: 4}, {name: r2z, offset: 40, kind: f32, min: -4, max: 4}, {name: trx, offset: 48, kind: f32, min: -4, max: 4}, {name: try, offset: 52, kind: f32, min: -4, max: 4}, {name: trz, offset: 56, kind: f32, min: -4, max: 4}]}
+  - {name: tol, kind: f32, min: -1, max: 1, default: 0.25}
+  - {name: out, kind: out, size: 0x20}
+capture: ["out:out"]
+cases:
+  - {}
+  - {ecx: {bz: 3.0}, t: {r0x: 1.0, r1y: 1.0, r2z: 1.0}}
+  - {ecx: {bx: 2.0, by: 1.0, bz: 3.0}, t: {r0x: 1.0, r1y: 1.0, r2z: 1.0, trx: 5.0}}
+  - {ecx: {ay: "inf", bz: 3.0}, t: {r0x: 1.0, r1y: 1.0, r2z: 1.0}}
+  - {ecx: {ay: "-inf", bz: 3.0}, t: {r0x: 1.0, r1y: 1.0, r2z: 1.0}}
+  - {ecx: {by: "inf"}, t: {r0x: 1.0, r1y: 1.0, r2z: 1.0}}
+  - {ecx: {by: "-inf"}, t: {r0x: 1.0, r1y: 1.0, r2z: 1.0}}
+  - {ecx: {ay: "inf", by: "inf"}, t: {r0x: 1.0, r1y: 1.0, r2z: 1.0}}
+  - {ecx: {ax: "inf", bx: "inf", az: 1.0}, t: {r0x: 1.0, r1y: 1.0, r2z: 1.0}}
+  - {ecx: {bz: 3.0}, t: {r0x: "inf", r1y: 1.0, r2z: 1.0}}
+  - {ecx: {bz: 3.0}, t: {r0x: 1.0, r1y: "-inf", r2z: 1.0, try: "inf"}}
+generate: {seed: 32, count: 200, edges: true}
