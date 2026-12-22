@@ -1,0 +1,21 @@
+name: event queue shutdown, 0x6C8290 (EventQueue::shutdown)
+function: 0x006c8290
+convention: thiscall
+fpu_cw: 0x027F
+# Reads: ecx = the queue (esi, the static 0x14FF4A0). Calls 0x60CFC0 with the address of the id word at +0x11018 (stdcall, one argument;
+#   a recording stub, the 4 bytes behind the pointer are the id), then [+0x11018] = 0; then each of the 0x200 entries' vtable +8
+#   (0x6FA550 for the element vtable): every entry's first word is 0x01010101, a fake vtable global whose +4 and +8 are the recording stub.
+# One straight-line path; the id takes the values 0, a negative id and a large one.
+stubs:
+  - {name: release, convention: stdcall, args: [{name: idp, bytes: 4}], returns: 0, at: 0x0060CFC0}
+  - {name: entry_down, convention: thiscall, args: [{name: entry}], returns: 0}
+args:
+  - {name: this, kind: int, reg: ecx, edges: bounded, min: 0x014FF4A0, max: 0x014FF4A0, default: 0x014FF4A0}
+  - {name: queue, kind: global, address: 0x014FF4A0, size: 0x11020, fill: 0x01, fields: [{name: id, offset: 0x11018, kind: int, default: 0x55AA55AA}]}
+  - {name: vt, kind: global, address: 0x01010101, size: 0x20, fields: [{name: s1, offset: 4, kind: stub, to: entry_down}, {name: s2, offset: 8, kind: stub, to: entry_down}]}
+capture: ["mem:0x015104B8:4", calls]
+cases:
+  - {queue: {id: 0}}
+  - {queue: {id: -1}}
+  - {queue: {id: "0x7FFFFFFF"}}
+  - {queue: {id: "0x80000000"}}
