@@ -137,6 +137,22 @@ pub struct SatelliteScan {
     pub targets: Vec<u64>,
 }
 
+/// The object at `player+0x1B8`, made by `FUN_006A2120` (`0x30` bytes, vtable `0x00BCE730`) and enabled by `FUN_006A21E0`
+/// (`+0x10`). The dwords at `+0x0C` and `+0x14` start 0 and are not held here.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScopeObject {
+    /// `+0x10` — the enable byte `FUN_006A21E0` sets to 1; 0 when made.
+    pub enabled: bool,
+    /// `+0x11` — the first argument of `FUN_006A2120`, a byte.
+    pub flag: u8,
+    /// `+0x1C`, `+0x20`, `+0x24` — the second to fourth arguments.
+    pub params: [f32; 3],
+    /// `+0x28` — the fifth argument.
+    pub param_28: f32,
+    /// `+0x2C` — the sixth argument, a byte.
+    pub flag_2c: u8,
+}
+
 /// The survival-mode pair at `player+0x180`/`+0x198`, written through `FUN_006A2340`. Confidence **L**
 /// — the *presence* of a pair is read; which half means what is positional.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -292,6 +308,8 @@ pub struct PlayerObject {
     /// also sets `[player+0x1B8]->[+0x10] = 1`. Confidence **M**. Refcounted, not boolean: two enables
     /// need two disables.
     pub scope_refcount: i32,
+    /// `+0x1B8` — the object `FUN_006A2120` makes, `None` while the pointer is 0.
+    pub scope_object: Option<ScopeObject>,
     /// The survival-mode pair (`+0x180`/`+0x198`). Confidence **L**.
     pub survival: SurvivalState,
     /// `+0x45D`/`+0x45E`/`+0x45F` — **three seat movement locks, each defaulting to 1** when the Lua
@@ -392,6 +410,7 @@ impl Default for PlayerObject {
             grapple_enabled: false,
             health_clamp: false,
             scope_refcount: 0,
+            scope_object: None,
             survival: SurvivalState::default(),
             // Each lock defaults to 1 in retail when the Lua argument is absent
             // (`SetSeatMovementLocks` 0x005DD295–0x005DD2A1).
@@ -442,6 +461,18 @@ impl PlayerObject {
     /// in the game answer `true`.
     pub fn is_remote(&self) -> bool {
         self.is_joined() && self.remote
+    }
+
+    /// `FUN_006A2120` — make the `+0x1B8` object. It does nothing for a joined remote player (`0x006A212B`), when the object
+    /// already exists (`0x006A2135`) or when the scope refcount `+0x19C` is not 0 (`0x006A2142`). Otherwise it makes the object
+    /// from the six arguments (`0x006A2163`..`0x006A21B2`), stores it at `+0x1B8` and runs `0x006A0570` on it, which is not
+    /// ported. The exe's failed allocation (`0x006A21C8`: a null `+0x1B8` and `0x006A0570` on null) has no counterpart here.
+    pub fn make_scope_object(&mut self, flag: u8, params: [f32; 3], param_28: f32, flag_2c: u8) {
+        if self.is_remote() || self.scope_object.is_some() || self.scope_refcount != 0 {
+            return;
+        }
+        self.scope_object = Some(ScopeObject { enabled: false, flag, params, param_28, flag_2c });
+        println!("[unported] 0x006A0570 the call on the new +0x1B8 object made by 0x006A2120");
     }
 
     /// `Player.InCinematicMode` — the `+0x1B4` counter is non-zero (`0x005DC146`).
