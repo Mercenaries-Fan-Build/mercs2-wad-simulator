@@ -468,6 +468,7 @@ mod fn_vectors {
 #[cfg(test)]
 mod fn_vectors_p2_physics_7 {
     use super::CylinderShape;
+    use crate::hkp::shape::ConvexShape;
     use mercs2_formats::fn_vectors::{End, Vectors};
 
     const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
@@ -507,5 +508,97 @@ mod fn_vectors_p2_physics_7 {
             }
             assert_eq!(c.outputs[0], want, "case {} the block (perp1 at +0x40, perp2 at +0x50)", c.index);
         }
+    }
+
+    /// The signalling-NaN rule (BRIEF_LANE.md): a signalling NaN input's bits are kept by the emulator and quieted by a real
+    /// x87 load (INFERRED); on such a row the top fraction bit of every NaN output word is set on both sides.
+    fn is_signalling(bits: u32) -> bool {
+        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
+    }
+
+    fn quieted_all(buf: &[u8]) -> Vec<u8> {
+        let mut out = buf.to_vec();
+        for o in (0..buf.len()).step_by(4) {
+            let b = word(buf, o);
+            if b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0 {
+                out[o..o + 4].copy_from_slice(&(b | 0x0040_0000).to_le_bytes());
+            }
+        }
+        out
+    }
+
+    /// The invalid-operation NaN (BRIEF_LANE.md): the exe's `0xFFC00000` and the port's `0x7FC00000` on the arm64 test
+    /// machine are the same answer; any other pair is a difference.
+    fn same_word(exe: u32, port: u32) -> bool {
+        exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
+    }
+
+    /// `0x8C2900` (`FUN_008c2900`, thiscall, `ret 0xC`): for each of the `count` ids, the segment point (`segment_point`)
+    /// in 16-byte lanes at `out`, w = bits(id | 0x3F000000). The exe takes `_CIsqrt(1 − v²)` for each id, and for an id with
+    /// k = id & 0xF ≥ 3 that argument is negative: msvcr80's domain-error path then calls KERNEL32 `GetModuleHandleA`, which
+    /// the harness has no model for, so those rows end `left` (open, see the handover). The `returned` rows are compared
+    /// word by word; the bytes after `count·16` must still hold the harness's 0xCD fill (the exe writes nothing there).
+    #[test]
+    fn fn_008c2900_convert_vertex_ids_without_domain_error() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/008c2900.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x008c2900"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        let (mut returned, mut left) = (0, 0);
+        for c in &v.cases {
+            let count = c.input_u32(2) as usize;
+            let ids: Vec<u16> = (0..count).map(|i| u16::from_le_bytes([c.inputs[1][2 * i], c.inputs[1][2 * i + 1]])).collect();
+            match c.end {
+                End::Left => {
+                    assert!(c.detail.contains("GetModuleHandleA"), "case {} left at {}", c.index, c.detail);
+                    assert!(
+                        ids.iter().any(|id| id & 0xF >= 3),
+                        "case {} left at the domain error only if an id has k >= 3 (1 - v² < 0)",
+                        c.index
+                    );
+                    left += 1;
+                    continue;
+                }
+                End::Returned => {}
+                other => panic!("case {} ended {other:?}", c.index),
+            }
+            assert!(ids.iter().all(|id| id & 0xF < 3), "case {} returned: no id takes the domain error", c.index);
+            returned += 1;
+            let obj = &c.inputs[0];
+            let f = |o: usize| f32::from_bits(word(obj, o));
+            let lanes = |o: usize| [f(o), f(o + 4), f(o + 8), f(o + 12)];
+            let s = CylinderShape {
+                radius: f(0x10),
+                cylinder_radius: f(0x14),
+                base_radius_factor: f(0x18),
+                vertex_a: lanes(0x20),
+                vertex_b: lanes(0x30),
+                perp1: lanes(0x40),
+                perp2: lanes(0x50),
+            };
+            let mut out = vec![[0.0f32; 4]; count];
+            s.convert_vertex_ids(&ids, &mut out);
+            let mut got_port = Vec::new();
+            for lane in &out {
+                for x in lane {
+                    got_port.extend_from_slice(&x.to_bits().to_le_bytes());
+                }
+            }
+            let exe = &c.outputs[0];
+            let (written, tail) = exe.split_at(16 * count);
+            assert!(tail.iter().all(|&b| b == 0xCD), "case {} the exe writes nothing past count·16 bytes", c.index);
+            // the float inputs convert reads: the cylinder radius (+0x14) and all four lanes of A, B, perp1 and perp2
+            let signalling = [0x14].into_iter().chain((0x20..0x60).step_by(4)).any(|o| is_signalling(word(obj, o)));
+            let (exe_words, port_words) = if signalling {
+                (quieted_all(written), quieted_all(&got_port))
+            } else {
+                (written.to_vec(), got_port)
+            };
+            assert_eq!(exe_words.len(), port_words.len());
+            for o in (0..port_words.len()).step_by(4) {
+                let (e, p) = (word(&exe_words, o), word(&port_words, o));
+                assert!(same_word(e, p), "case {} out word {} the exe {e:#010x}, the port {p:#010x}", c.index, o / 4);
+            }
+        }
+        assert!(returned > 0 && left > 0, "the vectors hold returned rows ({returned}) and left rows ({left})");
     }
 }
