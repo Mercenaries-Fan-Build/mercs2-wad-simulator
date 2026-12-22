@@ -268,6 +268,30 @@ pub fn binary_search(table: &[CueEntry], guid: u32) -> Option<usize> {
     None
 }
 
+/// `FUN_0083c5c0`: the exe's binary search over a table's parameter-name hashes (the table at `+0x18` of
+/// the table object, `u32` hashes ascending, unsigned compare; the count is the `u16` at `+0x0C`, so only
+/// the low 16 bits of the parameter count are searched). The middle is `lo + (hi - lo) / 2` with `hi`
+/// starting at `count - 1`. Returns the index (`AX`), or `None` where the exe leaves `AX = 0xFFFF`.
+#[doc(hidden)]
+pub fn param_search(params: &[u32], hash: u32) -> Option<u16> {
+    let count = params.len() as u16;
+    let searched = &params[..usize::from(count)];
+    let mut lo: i32 = 0;
+    let mut hi: i32 = i32::from(count) - 1;
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let key = searched[mid as usize];
+        if hash > key {
+            lo = mid + 1;
+        } else if hash < key {
+            hi = mid - 1;
+        } else {
+            return Some(mid as u16);
+        }
+    }
+    None
+}
+
 /// The parsed sound database: one table as it sits on disk, or the catalog the parser builds in
 /// memory — every loaded table, whole and in load order (`PalGlobalTable`, audio_code_map.md §11.2).
 #[derive(Clone, Debug, Default, PartialEq)]
