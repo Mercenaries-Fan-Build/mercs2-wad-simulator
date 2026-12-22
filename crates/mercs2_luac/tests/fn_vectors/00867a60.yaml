@@ -1,0 +1,50 @@
+# FUN_00867A60 (pc-v10, 0x867A60..0x867B05): `luaF_newLclosure` (lfunc.c:34). Convention (PROVEN, disassembly): cdecl, stack arguments
+# L (+8), nelems (+0xC), e (+0x10); result in EAX; `ret` pops 0.
+#   size = 4*nelems + 0x14 (sizeLclosure: the header 0x10, `p` at +0x10, `upvals[nelems]` from +0x14)
+#   p = G->frealloc(G->ud, 0, 0, size, "<file>", 0)  (as 008679e0.yaml)
+#   p == NULL and (nelems & 0x3FFFFFFF) != 0x3FFFFFFB -> luaD_throw    not reached
+#   G->totalbytes += size; p->next = G->rootgc; G->rootgc = p; p->marked = G->currentwhite & 3; p->tt = 6; p->isC (+6) = 0
+#   p->env (+0xC) = e; p->nupvalues (+7) = (byte)nelems; upvals[nelems-1 .. 0] = NULL (the loop from +0x14 + 4*nelems down)
+# The new object is captured from the allocator's first block.
+function: 0x00867a60
+name: fn_00867a60
+convention: cdecl
+fpu_cw: 0x027F
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+args:
+  - name: L
+    kind: in
+    size: 0x80
+    fields:
+      - {name: g, offset: 16, kind: ptr, to: g}
+  - {name: nelems, kind: int, edges: none, min: 0, max: 255, default: 1}
+  - {name: e, kind: ptr, to: env}
+  - name: g
+    kind: inout
+    size: 0x100
+    fields:
+      - {name: frealloc, offset: 0xc, kind: int, default: "0x005a15a0", edges: none, min: 0x005a15a0, max: 0x005a15a0}
+      - {name: ud, offset: 0x10, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: currentwhite, offset: 0x14, kind: int, default: 0x21, edges: none}
+      - {name: rootgc, offset: 0x1c, kind: ptr, to: root}
+      - {name: totalbytes, offset: 0x44, kind: int, default: 0x1000, edges: none}
+  - {name: env, kind: heap, size: 0x40}
+  - {name: root, kind: heap, size: 0x20}
+capture: [eax, "out:g", "mem:0x0C000000:0x60"]
+cases:
+  - {nelems: 0}
+  - {nelems: 1}
+  - {nelems: 2}
+  - {nelems: 3}
+  - {nelems: 8}
+  - {nelems: 17}
+  - {nelems: 60}
+  - {nelems: 255}
+  - {nelems: 1, g: {currentwhite: 0x02}}
+  - {nelems: 1, g: {currentwhite: 0x01}}
+  - {nelems: 1, g: {currentwhite: 0x23}}
+  - {nelems: 1, g: {currentwhite: 0x00}}
+  - {nelems: 4, g: {totalbytes: 0}}
