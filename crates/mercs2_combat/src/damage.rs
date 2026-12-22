@@ -133,9 +133,12 @@ pub struct PartHealth {
 impl PartHealth {
     /// `FUN_004D5880(health, health, pass-through, threshold)`.
     pub fn new(node: u32, health: f32, pass: f32, threshold: f32) -> PartHealth {
-        let max = health.clamp(1.0, 65535.0).floor();
+        // The exe divides the threshold by the clamped health before its floor (`0x004D5961` reads the clamped
+        // `[esp+0x10]`, not the floored `max` written at `0x004D58FA`), so the divisor is kept unfloored here.
+        let clamped = health.clamp(1.0, 65535.0);
+        let max = clamped.floor();
         let share = |x: f32| (x.clamp(0.0, 1.0) * 255.0).floor() as u8;
-        PartHealth { node, max: max as u16, cur: max as u16, pass: share(pass), threshold: share(threshold / max) }
+        PartHealth { node, max: max as u16, cur: max as u16, pass: share(pass), threshold: share(threshold / clamped) }
     }
 }
 
