@@ -1,0 +1,39 @@
+name: "FUN_00743950 (draw_playback_rate): the playback rate of one clip on one entity in [min, max]"
+function: 0x00743950
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x743950..0x7439B0): ecx = guid (reg ecx); [esp+4] at entry = clip (the one stack argument,
+#   read as [esp+0x0C] after its SUB ESP,8); xmm2 = min, xmm1 = max (f32); [0x00BEABFC] = 1/7 as f32 (value captured below).
+# Branches:
+#   min == max, ordered (UCOMISS XMM2,XMM1; LAHF; TEST AH,0x44; JP not taken: flags ZF=1, PF=0): return min (MOVAPS).
+#     Reached by the explicit cases with equal min and max, and by seeded equal pairs.
+#   otherwise (JP taken: min < max, min > max, or NaN either side): index = (guid ^ clip) & 7; the table
+#     [5,2,7,1,4,0,6,3] (bytes at [esp..esp+7], written 0x743967..0x74398C) gives perm; result =
+#     (float(perm) * (1/7)) * (max - min) + min, in this order (MULSS, MULSS, ADDSS). Reached by the explicit cases with
+#     guid 0..7 (each of the eight perm entries), and by NaN min or max.
+# Writes: nothing. Returns xmm0 (f32). Pops 0: the caller pops the clip argument.
+args:
+  - {name: guid, kind: int, reg: ecx}
+  - {name: clip, kind: int}
+  - {name: min, kind: f32, reg: xmm2, min: -10, max: 10}
+  - {name: max, kind: f32, reg: xmm1, min: -10, max: 10}
+capture: ["xmm0_lo32", "mem:0x00BEABFC:4"]
+cases:
+  - {guid: 0, clip: 0, min: 0.25, max: 2.0}
+  - {guid: 1, clip: 0, min: 0.25, max: 2.0}
+  - {guid: 2, clip: 0, min: 0.25, max: 2.0}
+  - {guid: 3, clip: 0, min: 0.25, max: 2.0}
+  - {guid: 4, clip: 0, min: 0.25, max: 2.0}
+  - {guid: 5, clip: 0, min: 0.25, max: 2.0}
+  - {guid: 6, clip: 0, min: 0.25, max: 2.0}
+  - {guid: 7, clip: 0, min: 0.25, max: 2.0}
+  - {guid: 9, clip: 8, min: 0.5, max: 0.5}
+  - {guid: 9, clip: 8, min: 2.0, max: 0.5}
+  - {guid: 9, clip: 8, min: "-0", max: 0.0}
+  - {guid: 9, clip: 8, min: "nan", max: 1.0}
+  - {guid: 9, clip: 8, min: 1.0, max: "nan"}
+  - {guid: 9, clip: 8, min: "inf", max: "inf"}
+  - {guid: 9, clip: 8, min: "-inf", max: "inf"}
+  - {guid: -1, clip: -1, min: -1.0, max: 1.0}
+generate: {seed: 55, count: 120, edges: true}
