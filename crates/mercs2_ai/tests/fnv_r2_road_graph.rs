@@ -120,6 +120,7 @@ mod support {
         }
         let state = u16::from_le_bytes([object[0x14], object[0x15]]);
         let count = word(object, 0x1C) as usize;
+        assert!(count <= points.len() / 12, "path point count {count} is past the laid-out points");
         let points = (0..count).map(|i| [float(points, 12 * i), float(points, 12 * i + 4), float(points, 12 * i + 8)]).collect();
         Some(PathData { length: 0.0, state, points })
     }
@@ -136,6 +137,8 @@ mod support {
     /// `u32` count, then per call the stub index, the return address and the argument words (+ the request's 8 bytes).
     pub fn calls_of(calls: &[u8]) -> Vec<(u32, Vec<u32>)> {
         let n = word(calls, 0) as usize;
+        // The shortest record is 20 bytes: a count past that is not this capture's.
+        assert!(n <= (calls.len() - 4) / 20, "call count {n} is past the capture");
         let mut at = 4;
         let mut out = Vec::new();
         for _ in 0..n {
@@ -156,6 +159,7 @@ mod support {
     /// (name, type).
     pub fn asset_calls(calls: &[u8]) -> Vec<(u32, u32)> {
         let n = word(calls, 0) as usize;
+        assert!(n <= (calls.len() - 4) / 24, "call count {n} is past the capture");
         (0..n).map(|i| (word(calls, 4 + 24 * i + 16), word(calls, 4 + 24 * i + 20))).collect()
     }
 }
@@ -286,6 +290,9 @@ fn fn_004ff6a0_request() {
     let (ok, other) = returned(&v);
     assert_eq!((ok.len(), other), (v.cases.len(), 0));
     let (mut busy, mut stored, mut search) = (0, 0, 0);
+    // Searches whose end node is neither the stored one nor the nearest one: the node was replaced by the road's first end
+    // (`0x4FF7F2`, `0x4FF87E`); searches that kept a newly looked up nearest node passed the refinement by.
+    let (mut replaced, mut kept) = ([0, 0], [0, 0]);
     for c in ok {
         assert!(v.marks(c.index).is_empty(), "case {} has an emulator mark", c.index);
         let world = road_world(c, 9);
@@ -294,10 +301,11 @@ fn fn_004ff6a0_request() {
         let (hdr, parent, estimate, cost, guess) = (&c.inputs[3], &c.inputs[4], &c.inputs[5], &c.inputs[6], &c.inputs[7]);
         let u16_at = |b: &[u8], o: usize| u16::from_le_bytes([b[o], b[o + 1]]);
         let count = u16_at(&c.inputs[12], 0) as usize;
+        assert!(count <= 5, "case {}: the spec lays five nodes, not {count}", c.index);
         let graph = RoadGraph {
             edges: (0..4).map(|i| RoadEdge { key: word(&c.inputs[9], 0x14 * i), ends: [word(&c.inputs[9], 0x14 * i + 4), 0], ..RoadEdge::default() }).collect(),
             searched_edges: word(&c.inputs[10], 0) as usize,
-            nodes: (0..count.min(5)).map(|i| RoadNode { pos: [float(&c.inputs[11], 0x20 * i + 4), float(&c.inputs[11], 0x20 * i + 8), float(&c.inputs[11], 0x20 * i + 0xC)], ..RoadNode::default() }).collect(),
+            nodes: (0..count).map(|i| RoadNode { pos: [float(&c.inputs[11], 0x20 * i + 4), float(&c.inputs[11], 0x20 * i + 8), float(&c.inputs[11], 0x20 * i + 0xC)], ..RoadNode::default() }).collect(),
         };
         let mut path = RoadPath {
             ready: hdr[4] != 0,
@@ -322,6 +330,18 @@ fn fn_004ff6a0_request() {
             path.parent[i] = u16_at(parent, 2 * i);
         }
         let got = path.request(&graph, &world, from, to);
+        if got == Request::Search {
+            let nearest = graph.nearest_nodes(from, to);
+            for (end, (node, near, old)) in [(path.start, nearest.0, u16_at(hdr, 6)), (path.goal, nearest.1, u16_at(hdr, 8))].into_iter().enumerate() {
+                if node != old {
+                    if node == near {
+                        kept[end] += 1;
+                    } else {
+                        replaced[end] += 1;
+                    }
+                }
+            }
+        }
         let al = c.output_u32(0) & 0xFF;
         match got {
             Request::Busy => {
@@ -367,6 +387,7 @@ fn fn_004ff6a0_request() {
         assert_eq!(exe_names, port_names, "case {}: the path asset requests", c.index);
     }
     assert!(busy >= 2 && stored >= 8 && search >= 15, "busy {busy} stored {stored} search {search}");
+    assert!(replaced.iter().chain(&kept).all(|&n| n > 0), "start and goal replaced {replaced:?} kept {kept:?}");
 }
 
 /// A 16-slot index pool a case laid out (slot -> key table, -1 empty, and the page of 4-byte rows): its key -> value map.
@@ -403,6 +424,7 @@ fn fn_004fe750_links() {
             .collect();
         let world = World { transforms: transform_pool(&i[21], &i[22], &i[23], &i[24]), link_slots: slots, ..World::default() };
         let (ecnt, ncount) = (word(&i[2], 0) as usize, u16_at(&i[4], 0) as usize);
+        assert!(ecnt <= i[1].len() / 0x14 && ncount <= i[3].len() / 0x20, "case {}: {ecnt} edges, {ncount} nodes past the laid-out graph", c.index);
         let mut graph = RoadGraph { edges: (0..ecnt).map(|n| edge_at(&i[1], n)).collect(), nodes: (0..ncount).map(|n| node_at(&i[3], n)).collect(), ..RoadGraph::default() };
         let mut road_index = index_pool(&i[10], &i[12]);
         let mut node_index = index_pool(&i[13], &i[15]);
