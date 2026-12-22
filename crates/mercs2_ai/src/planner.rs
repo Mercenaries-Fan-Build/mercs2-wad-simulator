@@ -107,6 +107,14 @@ impl Search {
         self.nodes.len() - 1
     }
 
+    /// `0x582640`: a node with no continuation, action, cost, references or hash, whose state is the 24 bytes at `edi` (`+0x08`
+    /// care, `+0x10` value, `+0x18` target). The exe takes it off the pool's free list (`[[this + 0x9260] + 0x118]`), growing the
+    /// pool through `0x588A30` when the list is empty.
+    fn state_node(&mut self, state: &State) -> usize {
+        self.nodes.push(Node { parent: None, state: *state, action: None, f: 0.0, refs: 0, hash: 0 });
+        self.nodes.len() - 1
+    }
+
     /// `FUN_822EA1F8`
     fn set_parent(&mut self, node: usize, parent: Option<usize>) {
         self.nodes[node].parent = parent;
@@ -133,19 +141,28 @@ impl Search {
     }
 
     /// PC `0x582460`, x360 `FUN_822EAFB8`: a reference less; the last one frees the node, and with it one of its continuation's.
-    /// The exe also takes the open list's reference of a freed node that is on it (a second decrement, of a node that is gone)
-    /// and puts the node on the pool's free list (`[[this + 0x14] + 0x9260] + 0x118`); `0x582930` runs for each freed node.
-    fn release(&mut self, node: Option<usize>) {
+    /// A freed node leaves the open list (the first link that is it, `+0x00` is the next), goes on the pool's free list
+    /// (`[[this + 0x14] + 0x9260] + 0x118`) and its hash (`+0x2C`) leaves the table of finalized nodes (`0x582930`, which
+    /// removes the entry of that key whichever node it holds). Returns the freed nodes in the order they were freed. The exe
+    /// also takes the open list's reference of a freed node that is on it (`0x58249B`, a second decrement of a node that is
+    /// gone); the nodes here are not reused, so that count is not kept.
+    fn release(&mut self, node: Option<usize>) -> Vec<usize> {
+        let mut freed = Vec::new();
         let mut next = node;
         while let Some(n) = next {
             self.nodes[n].refs -= 1;
             if self.nodes[n].refs > 0 {
-                return;
+                break;
             }
-            self.open.retain(|&o| o != n);
-            self.ring.retain(|&(_, r)| r != n);
+            if let Some(i) = self.open.iter().position(|&o| o == n) {
+                self.open.remove(i);
+            }
+            let key = self.nodes[n].hash;
+            self.ring.retain(|&(h, _)| h != key);
+            freed.push(n);
             next = self.nodes[n].parent;
         }
+        freed
     }
 
     /// `FUN_822EA278`: what is left to meet is now what the action itself needs, and the cost is the action's on
@@ -309,12 +326,15 @@ impl Search {
 /// `0x6A48E0` with `FUN_822EA340` before and `FUN_822EA598` after it: the cheapest row of actions that makes
 /// `goal` true from `start`, in the order they are run; `None` when there is none. `chain` is a list of action
 /// names a goal may bring with it (goal kinds 0x07 and 0x25): the search then starts from what the first needs.
-/// `may_leave_seat`: [`Search::fits`]. The START and GOAL nodes are made as `0x582640` makes them (a node off the pool's free
-/// list at `[this + 0x9260] + 0x118`, its state copied from the argument, the continuation, action, cost, references and hash
-/// zero) with the reference of the plan's own hold on top.
+/// `may_leave_seat`: [`Search::fits`]. The START and GOAL nodes are made by `0x582640` ([`Search::state_node`]) with the
+/// reference of the plan's own hold on top (x360 `FUN_822EA340` adds one at `+0x28` of each, after `FUN_822EB1C0`, the twin of
+/// `0x582640`).
 pub fn plan(start: &State, goal: &State, chain: &[u32], may_leave_seat: bool) -> Option<Vec<&'static Action>> {
-    let fixed = |state: &State| Node { parent: None, state: *state, action: None, f: 0.0, refs: 1, hash: 0 };
-    let mut s = Search { nodes: vec![fixed(start), fixed(goal)], open: Vec::new(), ring: Vec::new(), may_leave_seat, depth: 0 };
+    let mut s = Search { nodes: Vec::new(), open: Vec::new(), ring: Vec::new(), may_leave_seat, depth: 0 };
+    for state in [start, goal] {
+        let n = s.state_node(state);
+        s.nodes[n].refs += 1;
+    }
     let mut head = GOAL;
     for &key in chain.iter().rev() {
         head = s.put_before(key, head);
@@ -643,5 +663,173 @@ mod fn_vectors {
             }
         }
         assert!(best > 0 && none > 0, "best {best} none {none}");
+    }
+}
+
+/// The exe's own bytes against the node pool's functions (`tests/fn_vectors/*.vec`, made by `mercs2_probe fn-vectors`).
+#[cfg(test)]
+mod fn_vectors_r2_planner {
+    use super::*;
+    use crate::fn_vectors_support::{load, returned, word};
+
+    /// `0x582640(eax = P, edi = state)`: `[P + 0x9260]` is the pool Q, `[Q + 0x118]` its free list. The node comes off the list; an
+    /// empty list grows the pool (`0x588A30`, body `0x4D9460`, through the allocator `0x84AC20`: the vectors ran it with a bump
+    /// allocator whose first block is at `0x0C000000`); a pool of `0x40` blocks gives none. The pool has no Rust value, so the
+    /// rows where the exe gives no node, and the free list's new head, are checked on the exe's words only.
+    #[test]
+    fn fn_00582640_state_node() {
+        let v = load(include_str!("../tests/fn_vectors/00582640.vec"), "0x00582640");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (77, 0));
+        let (mut listed, mut grown, mut none) = (0, 0, 0);
+        for c in ok {
+            // inputs: [0] P's word `+0x9260`, [1] the state, [2] that word, [3] Q, [4] the first free node; outputs: that node, Q, the second, the block at 0x0C000000
+            let (state, q, n1) = (&c.inputs[1], &c.inputs[3], &c.inputs[4]);
+            let (free, blocks) = (word(q, 0x118), word(q, 0x100));
+            let exe: Option<&[u8]> = if free != 0 {
+                listed += 1;
+                assert_eq!(word(&c.outputs[1], 0x118), word(n1, 0), "case {}: the list's head is the node's old next", c.index);
+                Some(&c.outputs[0])
+            } else if blocks < 0x40 {
+                grown += 1;
+                Some(&c.outputs[3])
+            } else {
+                none += 1;
+                None
+            };
+            let Some(exe) = exe else { continue };
+            let two = |o: usize| u64::from(word(state, o)) | u64::from(word(state, o + 4)) << 32;
+            let given = State { care: two(0), value: two(8), target: word(state, 16) as i32 };
+            let mut search = Search { nodes: Vec::new(), open: Vec::new(), ring: Vec::new(), may_leave_seat: false, depth: 0 };
+            let n = search.state_node(&given);
+            let got = &search.nodes[n];
+            let words = |o: usize| u64::from(word(exe, o)) | u64::from(word(exe, o + 4)) << 32;
+            assert_eq!(word(exe, 0x00), 0, "case {}: +0", c.index);
+            assert_eq!(got.parent, None, "case {}", c.index);
+            assert_eq!(word(exe, 0x04), 0, "case {}: +4", c.index);
+            assert_eq!((words(0x08), words(0x10), word(exe, 0x18) as i32), (got.state.care, got.state.value, got.state.target), "case {}: state", c.index);
+            assert_eq!(word(exe, 0x20), 0, "case {}: +0x20", c.index);
+            assert!(got.action.is_none(), "case {}", c.index);
+            assert_eq!(word(exe, 0x24), got.f.to_bits(), "case {}: +0x24", c.index);
+            assert_eq!(word(exe, 0x28) as i32, got.refs, "case {}: +0x28", c.index);
+            assert_eq!(word(exe, 0x2C), got.hash, "case {}: +0x2C", c.index);
+        }
+        assert!(listed > 20 && grown > 0 && none > 0, "listed {listed} grown {grown} none {none}");
+        println!("0x582640: rows 77, node from the free list {listed}, node from a grown pool {grown}, no node (pool at 0x40 blocks) {none}");
+    }
+
+    /// The four nodes of a vectors row (`n0..n3`, `0x34` bytes each, empty when the case gave NULL), the search `s` and the directory
+    /// of their addresses `dir` (the words that every pointer of the row is compared against), as a [`Search`]: the open list
+    /// from `S+0x08` through the nodes' `+0x00`, the finalized nodes from the table at `S+0x18` (values `S+0x20`, keys `S+0x220`).
+    struct Row {
+        search: Search,
+        /// The free list at `[[S+0x14]+0x9260]+0x118`, head first, as node numbers.
+        free: Vec<usize>,
+    }
+
+    fn row(s: &[u8], q: &[u8], nodes: [&[u8]; 4], dir: &[u8]) -> Row {
+        let dirs: Vec<u32> = (0..4).map(|i| word(dir, 4 * i)).collect();
+        let at = |p: u32| if p == 0 { None } else { dirs.iter().position(|&d| d == p) };
+        let list: Vec<Node> = nodes
+            .iter()
+            .map(|n| {
+                if n.is_empty() {
+                    Node { parent: None, state: State::NONE, action: None, f: 0.0, refs: 0, hash: 0 }
+                } else {
+                    Node { parent: at(word(n, 4)), state: State::NONE, action: None, f: 0.0, refs: word(n, 0x28) as i32, hash: word(n, 0x2C) }
+                }
+            })
+            .collect();
+        let chain = |head: u32| {
+            let mut out = Vec::new();
+            let mut cur = at(head);
+            while let Some(i) = cur {
+                assert!(out.len() < 8, "a loop in the chain");
+                out.push(i);
+                cur = at(word(nodes[i], 0));
+            }
+            out
+        };
+        let open = chain(word(s, 8));
+        let ring = (0..128)
+            .filter(|&slot| word(s, 0x220 + 4 * slot) != 0)
+            .map(|slot| (word(s, 0x220 + 4 * slot), at(word(s, 0x20 + 4 * slot)).unwrap_or(usize::MAX)))
+            .collect();
+        Row { search: Search { nodes: list, open, ring, may_leave_seat: false, depth: 0 }, free: chain(word(q, 0x118)) }
+    }
+
+    /// `0x582460(eax = node, [esp+4] = S)` with the table delete `0x582930` (a SecuROM slot, body `0x02F20000`, run from the dump),
+    /// on a graph of four nodes, the open list, the table of finalized nodes and the pool's free list. Inputs: `[0]` node, `[1]` S,
+    /// `[2]` word `+0x9260`, `[3]` Q, `[4..8]` the nodes, `[8]` the directory; outputs: S, Q, the nodes. Not compared: a freed
+    /// node's own `+0x28` when the exe took the open list's reference of it (`0x58249B`: the port's one less, see
+    /// [`Search::release`]), the table's count `[S+0x18]` and the slots a cluster's entries sit in (the table compares as a set).
+    fn release_vectors(vec: &str, spec: &str) {
+        let v = load(vec, "0x00582460");
+        let (ok, other) = returned(&v);
+        assert_eq!(other, 0, "{spec}");
+        let (mut freed_rows, mut survived, mut nothing, mut on_open, mut by_key, mut deep) = (0, 0, 0, 0, 0, 0);
+        for c in &ok {
+            let (s, q) = (&c.inputs[1], &c.inputs[3]);
+            let nodes_in = [&c.inputs[4][..], &c.inputs[5], &c.inputs[6], &c.inputs[7]];
+            let dir = &c.inputs[8];
+            let before = row(s, q, nodes_in, dir);
+            let dirs: Vec<u32> = (0..4).map(|i| word(dir, 4 * i)).collect();
+            let first = (c.inputs[0].len() >= 4).then(|| word(&c.inputs[0], 0)).filter(|&p| p != 0).and_then(|p| dirs.iter().position(|&d| d == p));
+            let nodes_out = [&c.outputs[2][..], &c.outputs[3], &c.outputs[4], &c.outputs[5]];
+            let exe = row(&c.outputs[0], &c.outputs[1], nodes_out, dir);
+
+            let mut port = Search { nodes: before.search.nodes.iter().map(|n| Node { parent: n.parent, state: n.state, action: None, f: 0.0, refs: n.refs, hash: n.hash }).collect(), open: before.search.open.clone(), ring: before.search.ring.clone(), may_leave_seat: false, depth: 0 };
+            let freed = port.release(first);
+
+            assert_eq!(port.open, exe.search.open, "{spec} case {}: the open list", c.index);
+            let (mut a, mut b) = (port.ring.clone(), exe.search.ring.clone());
+            a.sort_unstable();
+            b.sort_unstable();
+            assert_eq!(a, b, "{spec} case {}: the finalized nodes", c.index);
+            let mut pushed: Vec<usize> = freed.clone();
+            pushed.reverse();
+            assert_eq!(pushed, exe.free, "{spec} case {}: the free list, last freed first", c.index);
+            for i in 0..4 {
+                if nodes_in[i].is_empty() {
+                    continue;
+                }
+                let was_on_open = before.search.open.contains(&i);
+                let second = i32::from(freed.contains(&i) && was_on_open);
+                assert_eq!(word(nodes_out[i], 0x28) as i32, port.nodes[i].refs - second, "{spec} case {}: refs of node {i}", c.index);
+                assert_eq!(word(nodes_out[i], 4), word(nodes_in[i], 4), "{spec} case {}: parent of node {i}", c.index);
+                assert_eq!(word(nodes_out[i], 0x2C), word(nodes_in[i], 0x2C), "{spec} case {}: key of node {i}", c.index);
+                on_open += usize::from(freed.contains(&i) && was_on_open);
+            }
+            let hit = |k: u32| before.search.ring.iter().find(|r| r.0 == k).map(|r| r.1);
+            if let Some(&f) = freed.first() {
+                if let Some(r) = hit(before.search.nodes[f].hash) {
+                    by_key += usize::from(r != f);
+                }
+            }
+            freed_rows += usize::from(!freed.is_empty());
+            nothing += usize::from(first.is_none());
+            survived += usize::from(first.is_some() && freed.is_empty());
+            deep += usize::from(freed.len() > 1);
+        }
+        assert!(freed_rows > 10 && survived > 3 && nothing > 0 && on_open > 0 && deep > 0, "{spec}: freed {freed_rows} survived {survived} nothing {nothing} on open {on_open} deep {deep} by key {by_key}");
+        println!("{spec}: rows {} freed {freed_rows} survived {survived} null node {nothing} freed from the open list {on_open} more than one freed {deep} entry of another node removed {by_key}", ok.len());
+    }
+
+    /// The open list `n1, n2, n0, n3` and the parents `n0 -> n1 -> n2 -> n3`.
+    #[test]
+    fn fn_00582460_release_a() {
+        release_vectors(include_str!("../tests/fn_vectors/00582460.vec"), "A");
+    }
+
+    /// The node is the head of the open list `n0, n3, n2`; the table holds `n2` under the node's key.
+    #[test]
+    fn fn_00582460_release_b_head_and_entry_of_another_node() {
+        release_vectors(include_str!("../tests/fn_vectors/00582460_b.vec"), "B");
+    }
+
+    /// The open list `n1, n2` does not hold the node.
+    #[test]
+    fn fn_00582460_release_c_node_not_on_the_open_list() {
+        release_vectors(include_str!("../tests/fn_vectors/00582460_c.vec"), "C");
     }
 }
