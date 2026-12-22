@@ -1,0 +1,12 @@
+name: wave object, set the float at +0xB4, 0x839320 (FUN_00839320)
+function: 0x00839320
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# ecx = the wave object (`this`); [esp+4] = the float, loaded with `movss` (a bit copy, no arithmetic). `RET 4`.
+# Writes [ecx+0xB4] = the float. Nothing else is read or written. Straight-line code.
+args:
+  - {name: wave, kind: this, size: 0xC0}
+  - {name: v, kind: f32}
+capture: ["out:wave"]
+generate: {seed: 8688416, count: 30, edges: true}
