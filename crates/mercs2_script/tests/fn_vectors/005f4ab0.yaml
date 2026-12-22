@@ -1,0 +1,37 @@
+# 0x005F4AB0: the parse of an Event.AnimationEvent registration (factory 0x5F4B20, vtable 0xBBB540 slot 0).
+# thiscall, `ret 4`: ECX = the registration record, [esp+4] = the argument table (a pointer to a word that holds the lua_State).
+# Reads the lua_State (L+8 top, L+0xC base; TValue = value word + tag word; tag 4 string, TString data at +0x10).
+# The subject reader 0x5A01A0 (ecx = the argument table, esi = index 1, pushes &record+0x20) runs as a STUB that answers 1:
+# the real reader is a SecuROM-obfuscated body this spec does not run, so the word it would write at +0x20 is not compared.
+# Then the event name: the name reader 0x59FB00 (eax = index 2, esi = the argument table, pushes &record+0x24) runs as real
+# code over the fake lua_State (string -> C string at TString+0x10, hashed by 0x824270 = pandemic_hash_m2; a hash of 0
+# returns false) and writes the hash at +0x24. Returns al = (0x59FB00's answer >= 1).
+# Branches reached: name string with a non-zero hash (1), empty string (hash 0: 0), name not a string (0).
+# Not reached: the subject read failing (the stub answers 1).
+function: 0x005f4ab0
+name: fn_005f4ab0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x30, fields: [{name: f20, offset: 0x20, kind: int, default: 0}, {name: f24, offset: 0x24, kind: int, default: 0}]}
+  - {name: args, kind: in, size: 4, fields: [{name: L, offset: 0, kind: ptr, to: lua}]}
+  - {name: lua, kind: heap, size: 0x40, fields: [{name: top, offset: 8, kind: ptr, to: stk, at: 16}, {name: base, offset: 0xC, kind: ptr, to: stk}, {name: ci, offset: 0x14, kind: ptr, to: stk}, {name: last, offset: 0x1C, kind: ptr, to: stk, at: 0x80}]}
+  - {name: stk, kind: heap, size: 0x80, fields: [{name: v0, offset: 0, kind: int, default: 0}, {name: t0, offset: 4, kind: int, default: 2}, {name: v1, offset: 8, kind: ptr, to: word}, {name: t1, offset: 12, kind: int, min: 0, max: 2, edges: bounded, default: 4}]}
+  - {name: word, kind: heap, size: 0x40, fields: [{name: s0, offset: 0x10, kind: u8, default: 0x43}, {name: s1, offset: 0x11, kind: u8, default: 0x69}, {name: s2, offset: 0x12, kind: u8, default: 0x6e}, {name: s3, offset: 0x13, kind: u8, default: 0x65}, {name: s4, offset: 0x14, kind: u8, default: 0x6d}, {name: s5, offset: 0x15, kind: u8, default: 0x61}, {name: s6, offset: 0x16, kind: u8, default: 0x74}, {name: s7, offset: 0x17, kind: u8, default: 0x69}, {name: s8, offset: 0x18, kind: u8, default: 0x63}, {name: s9, offset: 0x19, kind: u8, default: 0x53}, {name: s10, offset: 0x1a, kind: u8, default: 0x74}, {name: s11, offset: 0x1b, kind: u8, default: 0x61}, {name: s12, offset: 0x1c, kind: u8, default: 0x72}, {name: s13, offset: 0x1d, kind: u8, default: 0x74}, {name: s14, offset: 0x1e, kind: u8, default: 0}]}
+imports: auto
+slots: auto
+stubs:
+  - {name: subject_reader, convention: thiscall, args: [{name: argtab}, {name: out}, {name: index, reg: esi}], returns: [1], at: 0x005A01A0}
+capture: [eax, this]
+cases:
+  - {}
+  - {word: {s0: 0x63, s1: 0x69, s2: 0x6e, s3: 0x65, s4: 0x6d, s5: 0x61, s6: 0x74, s7: 0x69, s8: 0x63, s9: 0x65, s10: 0x6e, s11: 0x64, s12: 0, s13: 0, s14: 0}}
+  - {word: {s0: 0}}
+  - {word: {s0: 0x78, s1: 0}}
+  - {word: {s0: 0xff, s1: 0xfe, s2: 0}}
+  - {word: {s0: 0x41, s1: 0x42, s2: 0x2a, s3: 0}}
+  - {stk: {t1: 0}}
+  - {stk: {t1: 1}}
+  - {stk: {t1: 2}}
+  - {stk: {v0: "0x12345678"}}
+generate: {seed: 31, count: 10, edges: false}
