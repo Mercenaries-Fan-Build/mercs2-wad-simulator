@@ -351,3 +351,53 @@ fn fn_00470740_rung() {
     }
     assert!(zero_frac > 0 && general > 0 && top > 0, "every path is reached: zero {zero_frac}, general {general}, top {top}");
 }
+
+/// `0x70BAC0`, the shake block's reset (`Shake::default`'s reset, `camera_shake.rs`), PART ONLY so the function is OPEN: the
+/// reset writes the scalars and the 16 entries except their flags words, and it does not touch the oscillator groups (the
+/// constructor's). Compared: the port's `Shake::default` on those fields, bit for bit. The flags words are the exe's fact
+/// (left as the input had them); the port's default writes 0 there (see the handover).
+#[test]
+fn fn_0070bac0_reset_part() {
+    use mercs2_engine::camera_shake::Shake;
+    let v = load(include_str!("fn_vectors/0070bac0.vec"), "0x0070bac0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (200, 0));
+    for c in ok {
+        let (inp, out) = (&c.inputs[0], &c.outputs[0]);
+        let s = Shake::default();
+        for (i, e) in s.entries.iter().enumerate() {
+            let o = 0x38 * i;
+            let want = [
+                (0x00, e.pos[0].to_bits()),
+                (0x04, e.pos[1].to_bits()),
+                (0x08, e.pos[2].to_bits()),
+                (0x0C, e.dur1.to_bits()),
+                (0x10, e.dur2.to_bits()),
+                (0x14, e.amp.to_bits()),
+                (0x18, e.key),
+                (0x20, e.out[0].to_bits()),
+                (0x24, e.out[1].to_bits()),
+                (0x28, e.out[2].to_bits()),
+                (0x2C, e.t.to_bits()),
+                (0x30, e.fade_in.to_bits()),
+                (0x34, e.age.to_bits()),
+            ];
+            for (off, bits) in want {
+                assert_eq!(word(out, o + off), bits, "case {} entry {i} at +{off:#x}", c.index);
+            }
+            assert_eq!(word(out, o + 0x1C), word(inp, o + 0x1C), "case {} entry {i} flags: the exe leaves them", c.index);
+        }
+        let scalars = [
+            (0x380, s.count as u32),
+            (0x384, s.max_out2.to_bits()),
+            (0x388, s.max_out3.to_bits()),
+            (0x38C, s.aim_yaw.to_bits()),
+            (0x390, s.aim_pitch.to_bits()),
+            (0x394, s.scale.to_bits()),
+            (0x398, s.scale2.to_bits()),
+        ];
+        for (off, bits) in scalars {
+            assert_eq!(word(out, off), bits, "case {} scalar at +{off:#x}", c.index);
+        }
+    }
+}
