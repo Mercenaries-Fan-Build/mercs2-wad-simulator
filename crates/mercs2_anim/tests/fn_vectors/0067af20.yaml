@@ -1,0 +1,40 @@
+name: "FUN_0067AF20 (event_window): the clip events a step passes over, as pointers into the clip's event list, at most 16"
+function: 0x0067AF20
+convention: stdcall
+pops: 16
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x67AF20..0x67AFFE; no calls, so the harness runs it in full): the clip object (stack arg 0)
+#   with [+0x24] = the event count, [+0x28] = the event array (12-byte events, time f32 at +0), [+0x1C] = the asset whose
+#   duration is at +0x0C. The window time (stack arg 1, [esp+0x14] after its pushes) and looped (stack arg 3, a byte) are on
+#   the stack; the step is XMM3 (the caller computes rate * dt there). Output: the pointer array at arg 2, EAX = its length.
+# Caps: at most min(count, 16) events; count 0 returns 0 without touching the output.
+# Writes (PROVEN): [out + 4k] = the address of each event taken, in order; EAX = the count written.
+# Branches: step >= duration and looped: the first min(count, 16) events (0x67AF3F..0x67AF6F). Otherwise the start is
+#   reduced into [0, duration) (SUBSS while start >= duration); the events with start <= time < start + step are taken
+#   (COMISS order: NaN takes the skip); when start + step > duration and looped, the events with time < start + step - duration
+#   are taken as well (0x67AFC3..0x67AFFA).
+# The asset's duration is fixed at 4.0 (min = max in the spec), and the events are fixed (the test rebuilds them from here):
+#   time of event i = EVENT_TIMES[i] below (unsorted at index 3, so the scan's order matters).
+args:
+  - {name: clip, kind: in, size: 48, fields: [{name: asset, offset: 28, kind: ptr, to: asset}, {name: count, offset: 36, kind: int, min: 0, max: 16}, {name: events, offset: 40, kind: ptr, to: events}]}
+  - {name: asset, kind: heap, size: 16, fields: [{name: duration, offset: 12, kind: f32, min: 4.0, max: 4.0}]}
+  - {name: events, kind: heap, size: 192, fields: [{name: t0, offset: 0, kind: f32, min: 0.0, max: 0.0}, {name: t1, offset: 12, kind: f32, min: 0.5, max: 0.5}, {name: t2, offset: 24, kind: f32, min: 1.0, max: 1.0}, {name: t3, offset: 36, kind: f32, min: 0.25, max: 0.25}, {name: t4, offset: 48, kind: f32, min: 2.0, max: 2.0}, {name: t5, offset: 60, kind: f32, min: 2.5, max: 2.5}, {name: t6, offset: 72, kind: f32, min: 3.0, max: 3.0}, {name: t7, offset: 84, kind: f32, min: 3.5, max: 3.5}, {name: t8, offset: 96, kind: f32, min: 4.0, max: 4.0}, {name: t9, offset: 108, kind: f32, min: 4.5, max: 4.5}, {name: t10, offset: 120, kind: f32, min: 5.0, max: 5.0}, {name: t11, offset: 132, kind: f32, min: 5.5, max: 5.5}, {name: t12, offset: 144, kind: f32, min: 6.0, max: 6.0}, {name: t13, offset: 156, kind: f32, min: 6.5, max: 6.5}, {name: t14, offset: 168, kind: f32, min: 7.0, max: 7.0}, {name: t15, offset: 180, kind: f32, min: 7.5, max: 7.5}]}
+  - {name: time, kind: f32, min: 0.0, max: 8.0}
+  - {name: step, kind: f32, reg: xmm3, min: 0.0, max: 8.0}
+  - {name: out, kind: out, size: 64, fill: 0}
+  - {name: looped, kind: int, min: 0, max: 1}
+capture: ["out:out", "eax"]
+cases:
+  - {clip: {count: 0}, time: 1.0, step: 0.5, looped: 1}
+  - {clip: {count: 4}, time: 0.0, step: 0.3, looped: 0}
+  - {clip: {count: 4}, time: 0.0, step: 4.0, looped: 1}
+  - {clip: {count: 4}, time: 0.0, step: 4.0, looped: 0}
+  - {clip: {count: 16}, time: 5.0, step: 1.0, looped: 0}
+  - {clip: {count: 16}, time: 3.5, step: 1.5, looped: 1}
+  - {clip: {count: 16}, time: 0.0, step: "nan", looped: 1}
+  - {clip: {count: 16}, time: 2.0, step: 0.5, looped: 1}
+  - {clip: {count: 9}, time: 0.0, step: 8.0, looped: 1}
+  - {clip: {count: 9}, time: 0.0, step: 8.0, looped: 0}
+  - {clip: {count: 16}, time: 0.25, step: 0.0, looped: 1}
+  - {clip: {count: 16}, time: 4.0, step: 0.5, looped: 1}
+generate: {seed: 67, count: 80, edges: false}
