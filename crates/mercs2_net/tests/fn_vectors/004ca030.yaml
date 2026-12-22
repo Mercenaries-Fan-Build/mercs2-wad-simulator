@@ -1,0 +1,13 @@
+name: "0x4CA030 (vtable 0xBB0854 slots +4 and +8): clears the 0x60-byte singleton's +8..+0x34 and +0x34..+0x60"
+function: 0x004ca030
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+imports: auto
+# Entry: ECX = the record. memset(+8, 0, 0x2C) then memset(+0x34, 0, 0x2C) (0x9EE8D8, the C runtime's memset: modelled). Reads nothing.
+args:
+  - {name: rec, kind: this, size: 0x60}
+capture: [this]
+cases:
+  - {}
+generate: {seed: 0x4CA030, count: 30, edges: true}
