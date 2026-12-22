@@ -1448,6 +1448,15 @@ impl Player {
                     let v = Self::pop(&mut stack);
                     stack.push(Value::Bool(!to_bool(&v)));
                 }
+                // StringLength `0x76AFC5`: the top becomes the character count of its string (`ToString` `0x760E00`,
+                // the UTF-8 count `0x775690` to the first NUL). Every shipped movie is SWF 8, where `undefined`
+                // is the string "undefined".
+                0x14 => {
+                    let v = Self::pop(&mut stack);
+                    let text = self.to_text(&v)?;
+                    let count = text.split('\0').next().unwrap_or("").chars().count();
+                    stack.push(Value::Number(count as f64));
+                }
                 0x17 => {
                     Self::pop(&mut stack);
                 }
@@ -1492,6 +1501,33 @@ impl Player {
                     let name = NAMES.get(index).ok_or_else(|| format!("GetProperty index {index}"))?;
                     stack.push(self.get_member(&target, name)?);
                 }
+                // RemoveSprite `0x76B6FE`: the popped clip, or the clip a target path names (`0x770A40`). A clip below
+                // exe depth `0x4000` (this port's depth 0), or a root, is refused with a log line, and the refusal
+                // ends the block (`0x76F2D3` runs into the epilogue at `0x76F2F1`).
+                0x25 => {
+                    let target = Self::pop(&mut stack);
+                    let found = match &target {
+                        Value::Str(path) => self.target_of(frame.clip, path)?,
+                        Value::Clip(_) | Value::Field(..) => Some(target.clone()),
+                        _ => {
+                            self.log.push("Error: invalid path; neither string nor object".to_string());
+                            None
+                        }
+                    };
+                    if let Some(found) = found.filter(|v| !matches!(v, Value::Clip(id) if !self.movie.exists(*id))) {
+                        match self.child_slot(&found)? {
+                            Some((parent, depth)) if depth >= 0 => self.movie.remove(parent, depth)?,
+                            slot => {
+                                let name = match slot {
+                                    Some((parent, depth)) => self.movie.clip(parent)?.children.get(&depth).and_then(|c| c.name.clone()),
+                                    None => None,
+                                };
+                                self.log.push(format!("removeMovieClip(\"{}\") failed - depth must be >= 0", name.unwrap_or_default()));
+                                return Ok(Value::Undefined);
+                            }
+                        }
+                    }
+                }
                 0x26 => {
                     let v = Self::pop(&mut stack);
                     let text = self.to_text(&v)?;
@@ -1510,6 +1546,23 @@ impl Player {
                         Value::Object(o) => o.delete(&name),
                         Value::Clip(id) => self.vars(*id).delete(&name),
                         _ => false,
+                    };
+                    stack.push(Value::Bool(removed));
+                }
+                // Delete2 `0x76C09A`: the owner of the popped name is searched (`0x76FF40`: the `with` objects, of
+                // which this port has none, then the current clip, then `_global`; no function locals) and the name
+                // deleted from it (the owner's vtable `+0x18`, as Delete does). The result is pushed.
+                0x3B => {
+                    let name = Self::pop(&mut stack);
+                    let name = self.to_text(&name)?;
+                    let removed = if !self.movie.exists(frame.clip) {
+                        false
+                    } else if self.vars(frame.clip).get(&name).is_some()
+                        || !matches!(self.get_member(&Value::Clip(frame.clip), &name)?, Value::Undefined)
+                    {
+                        self.vars(frame.clip).delete(&name)
+                    } else {
+                        self.global.delete(&name)
                     };
                     stack.push(Value::Bool(removed));
                 }
@@ -1755,10 +1808,122 @@ impl Player {
                         frame.pc = (frame.pc as isize + offset) as usize;
                     }
                 }
+                // GotoFrame2 `0x76F0BD`: flag bit 0 plays, bit 1 says a `u16` scene bias follows. A number is a
+                // one-based frame of the current clip (`ftol` `0x9EE780`: NaN and out of range give `INT_MIN`, and
+                // the subtraction wraps); a string is `[target:]frame`; any other value is only popped. The frame
+                // is clamped to the timeline (`0x791630`), and only a goto that happens sets the play state.
+                0x9F => {
+                    let flags = body[0];
+                    let bias = if flags & 2 != 0 { i32::from(u16::from_le_bytes([body[1], body[2]])) } else { 0 };
+                    let found = match Self::pop(&mut stack) {
+                        Value::Number(n) => {
+                            let whole = if n > -2_147_483_649.0 && n < 2_147_483_648.0 { n as i32 } else { i32::MIN };
+                            Some((frame.clip, whole.wrapping_add(bias).wrapping_sub(1)))
+                        }
+                        Value::Str(text) => self.labeled_target(frame.clip, &text)?.map(|(clip, at)| (clip, at.wrapping_add(bias))),
+                        _ => None,
+                    };
+                    if let Some((clip, at)) = found.filter(|(clip, _)| self.movie.exists(*clip)) {
+                        self.movie.goto(clip, at.clamp(0, i32::from(u16::MAX)) as u16)?;
+                        self.movie.clip_mut(clip)?.playing = flags & 1 != 0;
+                    }
+                }
                 other => return Err(format!("opcode 0x{other:02X} at {at}")),
             }
         }
         Ok(Value::Undefined)
+    }
+
+    /// The clip and zero-based frame a GotoFrame2 string names (`0x76F0FC`..`0x76F1F9`). Each `:` is tried in turn
+    /// until the text before it names a target; without a `:` the target is `clip`. `None` when nothing resolves or
+    /// the target has no such frame.
+    fn labeled_target(&mut self, clip: ClipId, text: &str) -> Result<Option<(ClipId, i32)>, String> {
+        let mut found = Some((Value::Clip(clip), text));
+        for (i, _) in text.match_indices(':') {
+            found = self.target_of(clip, &text[..i])?.map(|target| (target, &text[i + 1..]));
+            if found.is_some() {
+                break;
+            }
+        }
+        let Some((Value::Clip(target), label)) = found else { return Ok(None) };
+        if !self.movie.exists(target) {
+            return Ok(None);
+        }
+        Ok(self.labeled_frame(target, label)?.map(|at| (target, at)))
+    }
+
+    /// `GetLabeledFrame` with number translation, `0x7C0C20`: text of digits, spaces, tabs and leading signs is a
+    /// one-based frame number, which `strtod` has to read to the end; any other text is a frame label.
+    fn labeled_frame(&mut self, clip: ClipId, text: &str) -> Result<Option<i32>, String> {
+        if text.is_empty() {
+            return Ok(None);
+        }
+        let mut digit = false;
+        let numeric = text.chars().all(|c| {
+            digit |= c.is_ascii_digit();
+            c.is_ascii_digit() || c == ' ' || c == '\t' || ((c == '+' || c == '-') && !digit)
+        });
+        if !numeric {
+            return Ok(self.movie.label(clip, text)?.map(i32::from));
+        }
+        let Ok(number) = text.trim_start_matches([' ', '\t']).parse::<f64>() else { return Ok(None) };
+        // `fistp qword` and the low word: `INT64_MIN`, whose low word is 0, when out of range.
+        let whole = if number.abs() < 9.2e18 { number as i64 } else { i64::MIN };
+        Ok(Some((whole as i32).wrapping_sub(1)))
+    }
+
+    /// The clip or text field a target path names from `clip`, `0x771140`: components separated by `/` or a single
+    /// `.`, a leading `/` for the root, each one looked up by `GetRelativeTarget` `0x793420`, never through variables.
+    fn target_of(&mut self, clip: ClipId, path: &str) -> Result<Option<Value>, String> {
+        if path.is_empty() {
+            println!("[unported] 0x024551E0 the target an empty path names (slot body not read): no target");
+            return Ok(None);
+        }
+        if !self.movie.exists(clip) {
+            return Ok(None);
+        }
+        let (mut at, mut rest) = match path.strip_prefix('/') {
+            Some(rest) => (Value::Clip(self.root_for(clip)), rest),
+            None => (Value::Clip(clip), path),
+        };
+        loop {
+            let bytes = rest.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() && bytes[i] != b'/' && !(bytes[i] == b'.' && bytes.get(i + 1) != Some(&b'.')) {
+                i += if bytes[i] == b'.' { 2 } else { 1 };
+            }
+            let (part, next) = if i < bytes.len() { (&rest[..i], Some(&rest[i + 1..])) } else { (rest, None) };
+            // An empty component before a separator is logged and leaves the target where it is (`0x771320`).
+            if part.is_empty() && next.is_some() {
+                self.log.push(format!("Error: invalid path '{path}'"));
+                return Ok(Some(at));
+            }
+            let Value::Clip(here) = at else { return Ok(None) };
+            at = match part {
+                "this" => at,
+                "_parent" | ".." => match self.movie.clip(here)?.parent {
+                    Some(parent) => Value::Clip(parent),
+                    None => return Ok(None),
+                },
+                "_root" => Value::Clip(self.root_for(here)),
+                level if level_target(level).is_some() => self.level_value(level),
+                name => match self.movie.find_child(here, name)? {
+                    Some((depth, child)) => match child.node {
+                        Node::Clip(id) => Value::Clip(id),
+                        Node::Text(_) => Value::Field(here, depth),
+                        _ => return Ok(None),
+                    },
+                    None => return Ok(None),
+                },
+            };
+            if matches!(at, Value::Undefined) {
+                return Ok(None);
+            }
+            match next {
+                Some(next) => rest = next,
+                None => return Ok(Some(at)),
+            }
+        }
     }
 
     /// What a `GetProperty` target string or value names.
@@ -2759,5 +2924,480 @@ mod fn_vectors_flash_fix_1 {
     #[test]
     fn fn_00761820_nur_undefined_or_null_on_the_right() {
         check("nur", include_str!("../tests/fn_vectors/00761820_nur.vec"), [None, None], 10, true, true);
+    }
+}
+
+/// `tests/fn_vectors/0076ab40.vec`: the exe's `GASActionBuffer::Execute` run on small action blocks (the spec says
+/// what the environment is made of), and `007c0c20.vec`: its `GetLabeledFrame` with number translation. Each test
+/// gives the port the same values and the same action bytes and compares what is left on the stack and what was
+/// asked of the movie. The `movie_*` tests run the byte sequences of shipped movies.
+#[cfg(test)]
+mod fn_vectors_flash_ops {
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+    use mercs2_formats::gfx_def::{Character, Control, Cxform, MovieDef, Place, Timeline};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+    /// Where the spec puts the value stack; the environment's top pointer is compared with it.
+    const STACK: u32 = 0x019F_1300;
+    /// The frames of the test movie's root.
+    const FRAMES: u16 = 10;
+
+    fn word(b: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(b[at..at + 4].try_into().expect("a word is 4 bytes"))
+    }
+
+    fn vectors(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert!(v.cases.iter().all(|c| c.end == End::Returned), "every row returns");
+        v
+    }
+
+    /// The bytes of the input argument `name`.
+    fn input<'a>(v: &Vectors, c: &'a Case, name: &str) -> &'a [u8] {
+        let at = v.header("args").expect("args header").split(',').position(|a| a.split(':').next() == Some(name));
+        &c.inputs[at.expect("a named argument")]
+    }
+
+    /// One recorded call: the stub's name and each argument's word and the bytes behind it.
+    type Call = (String, Vec<(u32, Vec<u8>)>);
+
+    /// The `calls` output, laid out by the `# stub:` header lines.
+    fn calls(v: &Vectors, output: &[u8]) -> Vec<Call> {
+        let stubs: Vec<(String, Vec<usize>)> = v
+            .header
+            .iter()
+            .filter(|(key, _)| key == "stub")
+            .map(|(_, line)| {
+                let name = line.split_whitespace().nth(1).expect("a stub's name").to_string();
+                let args = line.split("args=").nth(1).unwrap_or("");
+                let sizes = args.split(',').filter(|a| !a.is_empty()).map(|a| a.rsplit(':').next().and_then(|n| n.parse().ok()).unwrap_or(0));
+                (name, sizes.collect())
+            })
+            .collect();
+        let count = word(output, 0);
+        assert!(count <= 64, "a row records a handful of calls");
+        let mut at = 4;
+        (0..count)
+            .map(|_| {
+                let (name, sizes) = &stubs[word(output, at) as usize];
+                at += 8;
+                let args = sizes
+                    .iter()
+                    .map(|&size| {
+                        let out = (word(output, at), output[at + 4..at + 4 + size].to_vec());
+                        at += 4 + size;
+                        out
+                    })
+                    .collect();
+                (name.clone(), args)
+            })
+            .collect()
+    }
+
+    fn player(frames: Vec<Control>, labels: &[(&str, u16)]) -> Player {
+        let mut def = MovieDef { stage: [0, 12800, 0, 7200], frame_rate: 30.0, ..MovieDef::default() };
+        def.characters.insert(2, Character::Sprite(Timeline { declared_frames: 1, frames: vec![vec![]], ..Timeline::default() }));
+        def.exports.insert("thing".into(), 2);
+        def.timeline.frames = (0..FRAMES).map(|_| Vec::new()).collect();
+        def.timeline.frames[0] = frames;
+        def.timeline.labels = labels.iter().map(|(name, at)| (name.to_string(), *at)).collect();
+        Player::new(Movie::new(Rc::new(def)).expect("movie")).expect("player")
+    }
+
+    fn placed(depth: u16, name: &str) -> Control {
+        Control::Place(Place { depth, character: Some(2), name: Some(name.into()), ..Place::default() })
+    }
+
+    fn push(code: &mut Vec<u8>, kind: u8, data: &[u8]) {
+        code.push(0x96);
+        code.extend((data.len() as u16 + 1).to_le_bytes());
+        code.push(kind);
+        code.extend(data);
+    }
+
+    fn push_str(code: &mut Vec<u8>, s: &str) {
+        push(code, 0, &[s.as_bytes(), &[0]].concat());
+    }
+
+    fn push_int(code: &mut Vec<u8>, n: i32) {
+        push(code, 7, &n.to_le_bytes());
+    }
+
+    /// Run `code` on the root's timeline with `register1` in register 1, as a frame script does.
+    fn run(p: &mut Player, register1: Value, code: Vec<u8>) -> Value {
+        run_with(p, register1, Value::Undefined, code)
+    }
+
+    fn run_with(p: &mut Player, register1: Value, register2: Value, code: Vec<u8>) -> Value {
+        let end = code.len();
+        let clip = p.movie.root;
+        let mut frame = Activation {
+            code: Rc::new(code),
+            pc: 0,
+            end,
+            pool: Rc::new(Vec::new()),
+            registers: vec![Value::Undefined, register1, register2, Value::Undefined],
+            scope: Vec::new(),
+            function: false,
+            this: Value::Clip(clip),
+            clip,
+        };
+        p.run(&mut frame).expect("the block runs")
+    }
+
+    /// One row of `0076ab40.vec`: the action bytes without their `End`, the string the spec made, what the exe left.
+    struct Row {
+        index: u32,
+        actions: Vec<u8>,
+        text: String,
+        top: Vec<u8>,
+        /// The values the exe left on the stack, and the top one.
+        depth: u32,
+        left: Vec<u8>,
+        calls: Vec<Call>,
+    }
+
+    fn rows(select: impl Fn(u8) -> bool) -> (Vectors, Vec<(Row, usize)>) {
+        let v = vectors(include_str!("../tests/fn_vectors/0076ab40.vec"), "0x0076ab40");
+        let mut out = Vec::new();
+        for (i, c) in v.cases.iter().enumerate() {
+            let length = word(input(&v, c, "a_len"), 0) as usize;
+            assert!((1..=16).contains(&length), "case {i}: the code buffer holds 16 bytes");
+            let code = &input(&v, c, "code")[..length];
+            if !select(code[0]) {
+                continue;
+            }
+            let size = word(input(&v, c, "strobj"), 20) as usize;
+            assert!(size <= 32, "case {i}: the chars buffer holds 32 bytes");
+            let pointer = word(&c.outputs[1], 0);
+            assert!(pointer == STACK + 0x10 || pointer == STACK + 0x20, "case {i}: the stack holds one or two values");
+            let at = (pointer - STACK) as usize;
+            let row = Row {
+                index: c.index,
+                actions: code[..length - 1].to_vec(),
+                text: String::from_utf8(input(&v, c, "chars")[..size].to_vec()).expect("the case's string is UTF-8"),
+                top: input(&v, c, "top").to_vec(),
+                depth: (pointer - STACK) / 0x10,
+                left: c.outputs[2][at..at + 16].to_vec(),
+                calls: calls(&v, &c.outputs[0]),
+            };
+            out.push((row, i));
+        }
+        (v, out)
+    }
+
+    /// The port's stack after `row`'s actions, top first and ending in the sentinel; `top` is pushed by `push_top`.
+    /// `Value::Undefined` when the block ended before the tail ran.
+    fn stack_after(p: &mut Player, row: &Row, register1: Value, push_top: impl FnOnce(&mut Vec<u8>)) -> Value {
+        let mut code = Vec::new();
+        push_str(&mut code, "sentinel");
+        // The string comes from register 2: a pushed string cannot hold a NUL.
+        push(&mut code, 4, &[2]);
+        push_top(&mut code);
+        code.extend(&row.actions);
+        push_int(&mut code, row.depth as i32 + 1);
+        code.extend([0x42, 0x3E]);
+        run_with(p, register1, Value::Str(row.text.as_str().into()), code)
+    }
+
+    /// The stack array's items; checks the port holds as many values as the exe did.
+    fn items(row: &Row, stack: &Value) -> Vec<Value> {
+        let Value::Object(o) = stack else { panic!("case {}: the block ran to its end, got no array", row.index) };
+        let items = match &o.0.borrow().kind {
+            Kind::Array(items) => items.clone(),
+            _ => panic!("case {}: an array", row.index),
+        };
+        assert!(matches!(items.last(), Some(Value::Str(s)) if &**s == "sentinel"), "case {}: the stack's depth differs", row.index);
+        items
+    }
+
+    fn number(v: &Value) -> f64 {
+        match v {
+            Value::Number(n) => *n,
+            _ => panic!("not a number"),
+        }
+    }
+
+    #[test]
+    fn fn_0076ab40_string_length() {
+        let (_, rows) = rows(|op| op == 0x14);
+        assert_eq!(rows.len(), 6);
+        for (row, _) in &rows {
+            assert_eq!((row.left[0], !row.calls.is_empty()), (3, true), "case {}: the exe leaves a number", row.index);
+            let mut p = player(vec![], &[]);
+            let undefined = row.top[0] == 0;
+            let stack = stack_after(&mut p, row, Value::Undefined, |code| {
+                if undefined {
+                    push(code, 3, &[]);
+                } else {
+                    push(code, 4, &[2]);
+                }
+            });
+            let exe = f64::from_le_bytes(row.left[8..16].try_into().expect("a double"));
+            assert_eq!(number(&items(row, &stack)[0]), exe, "case {}: length of {:?}", row.index, row.text);
+        }
+    }
+
+    #[test]
+    fn fn_0076ab40_goto_frame2() {
+        let (_, rows) = rows(|op| op == 0x9F);
+        assert_eq!(rows.len(), 20);
+        let (mut gone, mut popped) = (0, 0);
+        for (row, _) in &rows {
+            let flags = row.actions[3];
+            let goto = row.calls.iter().find(|(name, _)| name == "goto_frame").map(|(_, a)| a[1].0 as i32);
+            let state = row.calls.iter().find(|(name, _)| name == "set_play_state").map(|(_, a)| a[1].0);
+            assert_eq!(goto.is_some(), state.is_some());
+            let mut p = player(vec![], &[]);
+            let root = p.movie.root;
+            // Start in the state the call would change.
+            let before = flags & 1 == 0;
+            p.movie.clip_mut(root).expect("root").playing = before;
+            let (kind, value) = (row.top[0], f64::from_le_bytes(row.top[8..16].try_into().expect("a double")));
+            let stack = stack_after(&mut p, row, Value::Undefined, |code| match kind {
+                // A pushed double has its words swapped.
+                3 => {
+                    let b = value.to_le_bytes();
+                    push(code, 6, &[b[4], b[5], b[6], b[7], b[0], b[1], b[2], b[3]]);
+                }
+                2 => push(code, 5, &[row.top[4]]),
+                1 => push(code, 2, &[]),
+                _ => push(code, 3, &[]),
+            });
+            // The slot below the popped value is what is left on top.
+            assert!(matches!(&items(row, &stack)[0], Value::Str(s) if **s == *row.text), "case {}: pop", row.index);
+            let clip = p.movie.clip(root).expect("root");
+            match (goto, state) {
+                (Some(frame), Some(state)) => {
+                    // `GFxSprite::GotoFrame` 0x791630 clamps the signed frame to the timeline.
+                    let expected = frame.clamp(0, i32::from(FRAMES) - 1) as u16;
+                    assert_eq!((clip.frame, clip.playing), (expected, state == 0), "case {}: {value}", row.index);
+                    gone += 1;
+                }
+                _ => {
+                    assert_eq!((clip.frame, clip.playing), (0, before), "case {}: nothing happens", row.index);
+                    popped += 1;
+                }
+            }
+        }
+        assert_eq!((gone, popped), (17, 3));
+    }
+
+    #[test]
+    fn fn_0076ab40_remove_sprite() {
+        let (v, rows) = rows(|op| op == 0x25);
+        assert_eq!(rows.len(), 6);
+        let (mut removed, mut refused, mut invalid) = (0, 0, 0);
+        for (row, i) in &rows {
+            let called = |stub: &str| row.calls.iter().any(|(name, _)| name == stub);
+            let depth = word(input(&v, &v.cases[*i], "sprite"), 0x18) as i32;
+            let clip_target = row.top[0] == 6;
+            // Exe depth 0x4000 is the port's depth 0; -1 is the root's.
+            let mut p = if (0..0x4000).contains(&depth) { player(vec![placed(depth as u16, "c")], &[]) } else { player(vec![], &[]) };
+            let root = p.movie.root;
+            if clip_target && depth >= 0x4000 {
+                p.movie.script_child(root, 2, "c", depth - 0x4000, Matrix::IDENTITY, Cxform::IDENTITY).expect("child");
+            }
+            let target = if !clip_target {
+                Value::Undefined
+            } else if depth == -1 {
+                Value::Clip(root)
+            } else {
+                let (_, child) = p.movie.find_child(root, "c").expect("find").expect("the clip is placed");
+                let Node::Clip(id) = child.node else { panic!("a clip") };
+                Value::Clip(id)
+            };
+            let kept = target.clone();
+            let stack = stack_after(&mut p, row, target, |code| {
+                if clip_target {
+                    push(code, 4, &[1]);
+                } else {
+                    push_int(code, 4);
+                }
+            });
+            if called("remove_clip") {
+                let Value::Clip(id) = kept else { panic!("a clip") };
+                assert!(!p.movie.exists(id), "case {}: removed", row.index);
+                assert_eq!(row.left[0], 3);
+                assert_eq!(number(&items(row, &stack)[0]), 3.0, "case {}: the block goes on", row.index);
+                removed += 1;
+            } else if called("log_clip") {
+                let Value::Clip(id) = kept else { panic!("a clip") };
+                assert!(p.movie.exists(id), "case {}: kept", row.index);
+                // The exe's StringLength never ran: the value below is still the string, the target still above it.
+                assert_eq!((row.depth, row.left[0]), (2, 6), "case {}", row.index);
+                assert!(matches!(stack, Value::Undefined), "case {}: the block ends", row.index);
+                let format = &row.calls.iter().find(|(name, _)| name == "log_clip").expect("logged").1[0].1;
+                let format = String::from_utf8_lossy(format);
+                let head = format.split('%').next().expect("a format");
+                assert!(p.log.iter().any(|l| l.starts_with(head) && l.contains("depth must be >= 0")), "case {}: {:?}", row.index, p.log);
+                refused += 1;
+            } else {
+                assert!(called("log_error"), "case {}", row.index);
+                assert_eq!(number(&items(row, &stack)[0]), 3.0, "case {}: the block goes on", row.index);
+                assert!(p.log.iter().any(|l| l.starts_with("Error: invalid path; neither string nor object")));
+                invalid += 1;
+            }
+        }
+        assert_eq!((removed, refused, invalid), (2, 3, 1));
+    }
+
+    #[test]
+    fn fn_0076ab40_delete2() {
+        let (v, rows) = rows(|op| op == 0x3B);
+        assert_eq!(rows.len(), 3);
+        for (row, i) in &rows {
+            let case = &v.cases[*i];
+            let has = word(input(&v, case, "target"), 0x64) == 0x019F_0A00;
+            let deletes = word(input(&v, case, "sprite"), 0x64) == 0x019F_0D00;
+            assert_eq!(row.left[0], 2, "case {}: the exe leaves a boolean", row.index);
+            // Found and deletable: a variable of the clip. Found and kept: a child's name. Not found: nothing.
+            let mut p = if has && !deletes { player(vec![placed(1, &row.text)], &[]) } else { player(vec![], &[]) };
+            let root = p.movie.root;
+            if has && deletes {
+                p.vars(root).set(&row.text, Value::Number(1.0));
+            }
+            let mut code = Vec::new();
+            push_str(&mut code, &row.text);
+            code.extend(&row.actions);
+            code.push(0x3E);
+            let got = run(&mut p, Value::Undefined, code);
+            assert!(matches!(got, Value::Bool(b) if b == (row.left[4] != 0)), "case {}: delete {}", row.index, row.text);
+            assert!(p.vars(root).get(&row.text).is_none(), "case {}: no variable is left", row.index);
+            assert_eq!(p.movie.find_child(root, &row.text).expect("find").is_some(), has && !deletes);
+        }
+    }
+
+    #[test]
+    fn fn_007c0c20_labeled_frame() {
+        let v = vectors(include_str!("../tests/fn_vectors/007c0c20.vec"), "0x007c0c20");
+        let (mut numbers, mut labels, mut none) = (0, 0, 0);
+        for c in &v.cases {
+            let bytes = input(&v, c, "text");
+            let length = bytes.iter().position(|b| *b == 0).expect("a terminated string");
+            let text = std::str::from_utf8(&bytes[..length]).expect("UTF-8");
+            let found = c.outputs[0][0] != 0;
+            let looked_up = calls(&v, &c.outputs[1]).iter().any(|(name, _)| name == "find_label");
+            // The movie has a label spelt as the text, at frame 7: the port finds it when it takes the label path.
+            let mut p = player(vec![], &[(text, 7)]);
+            let root = p.movie.root;
+            let got = p.labeled_frame(root, text).expect("labeled frame");
+            let expected = if looked_up {
+                assert!(!found, "case {}: the stubbed lookup finds nothing", c.index);
+                labels += 1;
+                Some(7)
+            } else if found {
+                numbers += 1;
+                Some(word(&c.outputs[2], 0) as i32)
+            } else {
+                none += 1;
+                None
+            };
+            assert_eq!(got, expected, "case {}: {text:?}", c.index);
+        }
+        assert_eq!(numbers + labels + none, 31);
+        assert!(numbers > 0 && labels > 0 && none > 0);
+    }
+
+    /// Database.gfx builds a label and plays from it: `... Add2, Push "back", Add2, GotoFrame2` with flags 1
+    /// (43 sites, bytes `47 9F 01 00 01`).
+    #[test]
+    fn movie_database_goto_frame2_of_a_built_label() {
+        let mut p = player(vec![], &[("_category2_3back", 6)]);
+        let root = p.movie.root;
+        p.movie.clip_mut(root).expect("root").playing = false;
+        let mut code = Vec::new();
+        push_str(&mut code, "_category2_");
+        push_int(&mut code, 3);
+        code.push(0x47);
+        push_str(&mut code, "back");
+        code.extend([0x47, 0x9F, 1, 0, 1]);
+        run(&mut p, Value::Undefined, code);
+        let clip = p.movie.clip(root).expect("root");
+        assert_eq!((clip.frame, clip.playing), (6, true));
+    }
+
+    /// The same opcode with a target path before the frame.
+    #[test]
+    fn goto_frame2_takes_a_target_before_a_colon() {
+        let mut p = player(vec![placed(1, "c")], &[("there", 4)]);
+        let root = p.movie.root;
+        for (text, at) in [("c:1", 0), ("_root:there", 4), ("_level0:3", 2), ("nobody:2", 0), ("c/..:2", 1)] {
+            p.movie.goto(root, 0).expect("back");
+            let mut code = Vec::new();
+            push_str(&mut code, text);
+            code.extend([0x9F, 1, 0, 0]);
+            run(&mut p, Value::Undefined, code);
+            assert_eq!(p.movie.clip(root).expect("root").frame, at, "{text}");
+        }
+    }
+
+    /// fanfare_contract.gfx ends its count with `Push "onEnterFrame", Delete2, Pop` inside that handler.
+    #[test]
+    fn movie_fanfare_delete2_of_on_enter_frame() {
+        let mut p = player(vec![], &[]);
+        let root = p.movie.root;
+        p.vars(root).set("onEnterFrame", Value::Number(1.0));
+        let mut code = Vec::new();
+        push_str(&mut code, "onEnterFrame");
+        code.extend([0x3B, 0x17]);
+        run(&mut p, Value::Undefined, code);
+        assert!(p.vars(root).get("onEnterFrame").is_none());
+    }
+
+    /// fanfare_contract.gfx measures an array element: `GetMember, StringLength, DefineLocal`.
+    #[test]
+    fn movie_fanfare_string_length_of_a_description() {
+        let mut p = player(vec![], &[]);
+        let list = p.new_array(vec![Value::Str("Capture the officer.".into())]);
+        let mut code = Vec::new();
+        push_str(&mut code, "descriptionLength");
+        push(&mut code, 4, &[1]);
+        push_int(&mut code, 0);
+        code.extend([0x4E, 0x14, 0x3C]);
+        run(&mut p, list, code);
+        let root = Value::Clip(p.movie.root);
+        assert_eq!(number(&p.get_member(&root, "descriptionLength").expect("get")), 20.0);
+    }
+
+    /// store.gfx removes an attached icon by its clip value: `GetMember "icon_mc", RemoveSprite`.
+    #[test]
+    fn movie_store_remove_sprite_of_an_attached_icon() {
+        let mut p = player(vec![placed(1, "iconholder_new2_mc")], &[]);
+        let root = p.movie.root;
+        let (_, holder) = p.movie.find_child(root, "iconholder_new2_mc").expect("find").expect("placed");
+        let Node::Clip(holder) = holder.node else { panic!("a clip") };
+        let icon = p.movie.attach(holder, "thing", "icon_mc", 1).expect("attach").expect("a clip");
+        let mut code = Vec::new();
+        push_str(&mut code, "iconholder_new2_mc");
+        code.push(0x1C);
+        push_str(&mut code, "icon_mc");
+        code.extend([0x4E, 0x25]);
+        run(&mut p, Value::Undefined, code);
+        assert!(!p.movie.exists(icon));
+        assert!(p.movie.exists(holder));
+    }
+
+    /// The string form of RemoveSprite resolves a path as `FindTarget` does, not through variables.
+    #[test]
+    fn remove_sprite_takes_a_target_path() {
+        let mut p = player(vec![], &[]);
+        let root = p.movie.root;
+        let a = p.movie.empty_child(root, "a", 0).expect("a");
+        let b = p.movie.empty_child(a, "b", 0).expect("b");
+        p.vars(root).set("alias", Value::Clip(b));
+        let mut code = Vec::new();
+        push_str(&mut code, "alias");
+        code.push(0x25);
+        run(&mut p, Value::Undefined, code);
+        assert!(p.movie.exists(b));
+        let mut code = Vec::new();
+        push_str(&mut code, "/a.b");
+        code.push(0x25);
+        run(&mut p, Value::Undefined, code);
+        assert!(!p.movie.exists(b) && p.movie.exists(a));
     }
 }
