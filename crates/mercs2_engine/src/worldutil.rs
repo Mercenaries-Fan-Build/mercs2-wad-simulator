@@ -439,6 +439,8 @@ pub struct TemplateRecords {
     pub relationships: Vec<(u32, u32, f32)>,
     /// `Perception`: `Vision`, `Hearing` and `VisionFOV` (degrees) of a template.
     pub perceptions: std::collections::BTreeMap<u32, [f32; 3]>,
+    /// `VehicleDisguiseScale` (container `0x017BD5D8`, `0x6413F0`): `InvestigationDistance`, `GainTime`, `LoseTime` of a template.
+    pub vehicle_disguise_scales: std::collections::BTreeMap<u32, [f32; 3]>,
     /// `AiBehavior`: what the AI of a template may not do.
     pub ai_behaviors: std::collections::BTreeMap<u32, crate::ai::AiBehavior>,
     /// `CoverHintOffset` (container `0xDF8008`): where one can stand behind an object of the template, in record order.
@@ -605,6 +607,7 @@ impl TemplateRecords {
         let mut weapon_hints = BTreeMap::new();
         let mut relationships = Vec::new();
         let mut perceptions = BTreeMap::new();
+        let mut vehicle_disguise_scales = BTreeMap::new();
         let mut ai_behaviors = BTreeMap::new();
         let mut cover_hints: BTreeMap<u32, Vec<crate::ai::cover::CoverHint>> = BTreeMap::new();
         let mut stimuli = BTreeMap::new();
@@ -661,6 +664,7 @@ impl TemplateRecords {
                             false
                         }
                         ("Perception", Payload::Fixed(b)) if b.len() == 20 => perceptions.insert(k, perception_record(b)).is_some(),
+                        ("VehicleDisguiseScale", Payload::Fixed(b)) if b.len() == 12 => vehicle_disguise_scales.insert(k, vehicle_disguise_scale_record(b)).is_some(),
                         ("AiBehavior", Payload::Fixed(b)) if b.len() == 48 => {
                             let mut w = [0u8; 48];
                             w.copy_from_slice(b);
@@ -800,6 +804,7 @@ impl TemplateRecords {
             weapon_hints,
             relationships,
             perceptions,
+            vehicle_disguise_scales,
             ai_behaviors,
             cover_hints,
             stimuli,
@@ -1108,6 +1113,13 @@ fn perception_record(b: &[u8]) -> [f32; 3] {
     [word(0), word(4), word(12)]
 }
 
+/// A `VehicleDisguiseScale` record (12 bytes, `0x6413F0`'s stride `0xC`, a raw copy): the three floats `0x6AC440` and
+/// `0x6AC550` read at `+0/+4/+8` (`InvestigationDistance`, `GainTime`, `LoseTime`).
+fn vehicle_disguise_scale_record(b: &[u8]) -> [f32; 3] {
+    let word = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    [word(0), word(4), word(8)]
+}
+
 /// A `Stimulus` record (12 bytes): `Visibility`, `Audibility`.
 fn stimulus_record(b: &[u8]) -> [f32; 2] {
     let word = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
@@ -1124,6 +1136,7 @@ pub struct OwnHumanRecords {
     pub anchor: Option<crate::ai::AnchorRecord>,
     pub ai_behavior: Option<crate::ai::AiBehavior>,
     pub perception: Option<[f32; 3]>,
+    pub vehicle_disguise_scale: Option<[f32; 3]>,
     pub stimulus: Option<[f32; 2]>,
     pub stimulus_modifier: Option<crate::ai::stimulus::Modifier>,
     /// `Association`, raw.
@@ -1168,6 +1181,9 @@ pub fn placed_human_records(block: &[u8]) -> Result<std::collections::HashMap<u3
     }
     for (k, b) in rows("Perception", 20)? {
         one(&mut out.entry(k).or_default().perception, perception_record(&b), "Perception", k)?;
+    }
+    for (k, b) in rows("VehicleDisguiseScale", 12)? {
+        one(&mut out.entry(k).or_default().vehicle_disguise_scale, vehicle_disguise_scale_record(&b), "VehicleDisguiseScale", k)?;
     }
     for (k, b) in rows("Stimulus", 12)? {
         one(&mut out.entry(k).or_default().stimulus, stimulus_record(&b), "Stimulus", k)?;
