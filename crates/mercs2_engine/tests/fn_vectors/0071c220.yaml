@@ -1,0 +1,24 @@
+# 0x71C220 (fastcall; ecx = the row `target` (12 floats), edx = the row `x` (12 floats); stack: [esp+4] = out pointer, [esp+8] = dt; RET 8;
+# returns eax = out): for i in 0..12, out[i] = FUN_00714D90 (the retention smoother) with x = edx[i], target = ecx[i], k = [0xBBB99C] (0.5)
+# in xmm0, dt in xmm2. Every callee runs as the exe's own code. Reads: [0xBBB99C], and in 0x714D90 [0xBEAA78], [0xB92B3C], [0xBEAA74],
+# [0xB9B664], [0xBCD278], [0xBEAA70] (poked from the image's bytes below). Writes: only out[0..12]. The one exe caller is the camera's
+# update 0x71DC40 (0x71DD39), which runs on the main thread: fpu_cw 0x027F.
+# Branches of 0x714D90 (dt over [0xBEAA78], k over/under [0xBEAA74], the overshoot test against [0xB92B3C]·k, the loop over [0xBCD278])
+# are reached by the generated edge cases and seeded draws; the drafter reported 100 % of 100 instructions.
+function: 0x0071c220
+name: fn_0071c220
+convention: fastcall
+fpu_cw: 0x027F
+poke: [{address: 0x00b92b3c, bytes: "acc52737"}, {address: 0x00b9b664, bytes: "0000803f"}, {address: 0x00bbb99c, bytes: "0000003f"}, {address: 0x00bcd278, bytes: "8988883c"}, {address: 0x00beaa70, bytes: "ffff6f4272f97f3f56558541"}]
+args:
+  - {name: ecx, kind: this, size: 0x30, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: fc, offset: 12, kind: f32, default: 0.0}, {name: f10, offset: 16, kind: f32, default: 0.0}, {name: f14, offset: 20, kind: f32, default: 0.0}, {name: f18, offset: 24, kind: f32, default: 0.0}, {name: f1c, offset: 28, kind: f32, default: 0.0}, {name: f20, offset: 32, kind: f32, default: 0.0}, {name: f24, offset: 36, kind: f32, default: 0.0}, {name: f28, offset: 40, kind: f32, default: 0.0}, {name: f2c, offset: 44, kind: f32, default: 0.0}]}
+  - {name: edx, kind: in, size: 0x30, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: fc, offset: 12, kind: f32, default: 0.0}, {name: f10, offset: 16, kind: f32, default: 0.0}, {name: f14, offset: 20, kind: f32, default: 0.0}, {name: f18, offset: 24, kind: f32, default: 0.0}, {name: f1c, offset: 28, kind: f32, default: 0.0}, {name: f20, offset: 32, kind: f32, default: 0.0}, {name: f24, offset: 36, kind: f32, default: 0.0}, {name: f28, offset: 40, kind: f32, default: 0.0}, {name: f2c, offset: 44, kind: f32, default: 0.0}]}
+  - {name: s0, kind: out, size: 0x30}
+  - {name: s1, kind: f32, default: 0.0}
+capture: [eax, "out:s0"]
+cases:
+  - {}
+  - {s1: 0.0166667, ecx: {f0: 1.0, f4: 2.0, f8: 3.0, fc: 4.0, f10: 5.0, f14: 6.0, f18: 7.0, f1c: 8.0, f20: 9.0, f24: 10.0, f28: 11.0, f2c: 12.0}}
+  - {s1: 0.0083333, ecx: {f0: 1.0, f4: -2.0, f8: 30.0, fc: 0.5, f10: 5.0, f14: 6.0, f18: 7.0, f1c: 8.0, f20: 9.0, f24: 10.0, f28: 11.0, f2c: 12.0}, edx: {f0: 3.0, f4: 2.0, f8: 1.0, fc: 0.25, f10: 0.0, f14: -6.0, f18: 70.0, f1c: 8.0, f20: 9.0, f24: 10.0, f28: 11.0, f2c: 12.0}}
+  - {s1: 0.1, ecx: {f0: 1.0, f4: -2.0, f8: 30.0}, edx: {f0: 300.0, f4: 2.0, f8: 1.0}}
+generate: {seed: 1, count: 60, edges: true}
