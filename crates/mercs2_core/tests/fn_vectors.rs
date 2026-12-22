@@ -274,3 +274,33 @@ fn fn_0040b470_axis_angle() {
         }
     }
 }
+
+/// `0x517150`, `hibernation::any_viewer_within` (`FUN_00517150`): whether an active viewer of the table at `0x179C800` is
+/// closer than r to the point (`eax`, `xmm3`). The exe's answer is `al`; the port takes the viewers as slots (`Some` where the
+/// slot's active byte is nonzero), the mapping `set_viewers` makes from the table. `Viewer::local` is not read by this
+/// function and is set to false. The rows must include both answers.
+#[test]
+fn fn_00517150_any_viewer_within() {
+    use mercs2_core::hibernation::{any_viewer_within, Viewer, MAX_VIEWERS};
+    let v = load(include_str!("fn_vectors/00517150.vec"), "0x00517150");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (176, 0));
+    let (mut yes, mut no) = (0, 0);
+    for c in ok {
+        let table = &c.inputs[1];
+        let viewers: [Option<Viewer>; MAX_VIEWERS] = std::array::from_fn(|i| {
+            (table[48 + i] != 0).then(|| Viewer { position: [0usize, 4, 8].map(|o| f32::from_bits(word(table, 12 * i + o))), local: false })
+        });
+        let p = [0usize, 4, 8].map(|o| f32::from_bits(word(&c.inputs[0], o)));
+        let r = f32::from_bits(word(&c.inputs[2], 0));
+        let want = any_viewer_within(&viewers, p, r);
+        let al = (c.output_u32(0) & 0xFF) as u8;
+        assert_eq!(al, want as u8, "case {} p {p:?} r {r:?}", c.index);
+        if want {
+            yes += 1;
+        } else {
+            no += 1;
+        }
+    }
+    assert!(yes > 0 && no > 0, "the rows give both answers: {yes} yes, {no} no");
+}
