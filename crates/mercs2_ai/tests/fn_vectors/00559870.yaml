@@ -1,0 +1,29 @@
+# 0x559870 AgentBody::front (nav.rs): the body's front point, and into the out buffer the count and the quaternion.
+# Reads, from the exe's disassembly (2026-12-22; thiscall: ECX = the agent, EAX = the out buffer, RET pops nothing):
+#   [ECX+0x280], [ECX+0x284], [ECX+0x288]: the position x, y, z (out +0, +4, +8).
+#   [ECX+0x28C]: the count. CMP EDX,1 / JNC 0x5598D4: a count below 1 (unsigned) is read as 1; out +0xC gets that + 1
+#     (0x559881..0x5598D6, ADD EDX,1 at 0x5599A0, MOV [EAX+0xC],EDX at 0x5599A7).
+#   [ECX+0x290..0x29C]: the quaternion x, y, z, w (out +0x10..+0x1C, MOVQ at 0x5598B3..0x5598CF).
+#   [ECX+0x2B4]: the box's max z, l.
+#   Constants, read from the image with ghidra_read_bytes (not poked): 0xB92874 = 2.0 (00000040), 0xB9B664 = 1.0 (0000803f).
+# Writes: out +0 to +0x1C (eight words; the port's front returns the point, the words +0xC to +0x1C are not ported).
+# Branch: JNC at 0x5598D4 only (the count). Cases 1 (count 0: below 1), 2 (count 1: not below 1), 3 (count 0xFFFFFFFF).
+# The quaternion zero (case 4) makes 2/|q|² = 2/0 = +inf: the products are invalid operations, which the exe gives as 0xFFC00000.
+name: fn_00559870
+function: 0x00559870
+fpu_cw: 0x027F
+convention: thiscall
+args:
+  - {name: ecx, kind: this, size: 0x2c0, fields: [{name: pos_x, offset: 640, kind: f32, min: -100, max: 100, default: 0.0}, {name: pos_y, offset: 644, kind: f32, min: -10, max: 400, default: 0.0}, {name: pos_z, offset: 648, kind: f32, min: -100, max: 100, default: 0.0}, {name: count, offset: 652, kind: int, default: 0}, {name: qx, offset: 656, kind: f32, min: -1, max: 1, default: 0.0}, {name: qy, offset: 660, kind: f32, min: -1, max: 1, default: 0.0}, {name: qz, offset: 664, kind: f32, min: -1, max: 1, default: 0.0}, {name: qw, offset: 668, kind: f32, min: -1, max: 1, default: 1.0}, {name: box_max_z, offset: 692, kind: f32, min: -5, max: 5, default: 1.0}]}
+  - {name: eax, kind: out, size: 0x20, reg: eax}
+capture: [edx, xmm0_lo32, "out:eax"]
+cases:
+  - {ecx: {pos_x: 1.0, pos_y: 2.0, pos_z: 3.0, count: 0, qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0, box_max_z: 2.0}}
+  - {ecx: {pos_x: 1.0, pos_y: 2.0, pos_z: 3.0, count: 1, qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0, box_max_z: 2.0}}
+  - {ecx: {pos_x: 1.0, pos_y: 2.0, pos_z: 3.0, count: 4294967295,qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0, box_max_z: 2.0}}
+  - {ecx: {pos_x: 1.0, pos_y: 2.0, pos_z: 3.0, count: 5, qx: 0.0, qy: 0.0, qz: 0.0, qw: 0.0, box_max_z: 2.0}}
+  - {ecx: {pos_x: 1.0, pos_y: 2.0, pos_z: 3.0, count: 5, qx: 0.3, qy: 0.2, qz: 0.1, qw: 0.9, box_max_z: -2.0}}
+  - {ecx: {pos_x: "nan", pos_y: 2.0, pos_z: 3.0, count: 2, qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0, box_max_z: 2.0}}
+  - {ecx: {pos_x: 1.0, pos_y: 2.0, pos_z: 3.0, count: 2, qx: "inf", qy: 0.0, qz: 0.0, qw: 1.0, box_max_z: 2.0}}
+  - {ecx: {pos_x: 1.0, pos_y: 2.0, pos_z: 3.0, count: 2, qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0, box_max_z: "inf"}}
+generate: {seed: 1, count: 60, edges: true}
