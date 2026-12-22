@@ -1,0 +1,17 @@
+# fn_00408a50: the world-ray slot reset (exe 0x00408A50, 116 bytes, thiscall: ecx = the 0x74-byte slot).
+# Writes (all read from the disassembly this session): +0x18,+0x1C,+0x20,+0x24 dwords = 0; +0x28,+0x29,+0x2A bytes = 0;
+# +0x44 &= 0xFB then &= 0xF8; +0x30 = [0x00BEAA50] (0xFF7FFFFF = -FLT_MAX); +0x2C = 0; +0x38,+0x3C,+0x40 = [0x011766F0..F8]
+# (a zero vector, never written: all xrefs are reads); +0x34 = [0x00BEA9AC] (0x7F7FFFFF = +FLT_MAX); +0x64,+0x66 words = 0;
+# +0x68 byte = 0; +0x70 dword = 0. Leaves ecx = 0 in eax? (eax = ecx = slot; ecx = 0). Straight-line: one path, every random
+# word of the slot is a case (the written ones are overwritten, the others must stay).
+function: 0x00408a50
+name: fn_00408a50
+convention: thiscall
+fpu_cw: 0x027F
+poke: [{address: 0x00bea9ac, bytes: "ffff7f7f"}, {address: 0x00beaa50, bytes: "ffff7fff"}, {address: 0x011766f0, bytes: "000000000000000000000000"}]
+args:
+  - {name: ecx, kind: this, size: 0x80, fields: [{name: w0, offset: 0, kind: u32, default: 0},{name: w4, offset: 4, kind: u32, default: 0},{name: w8, offset: 8, kind: u32, default: 0},{name: wc, offset: 12, kind: u32, default: 0},{name: w10, offset: 16, kind: u32, default: 0},{name: w14, offset: 20, kind: u32, default: 0},{name: w18, offset: 24, kind: u32, default: 0},{name: w1c, offset: 28, kind: u32, default: 0},{name: w20, offset: 32, kind: u32, default: 0},{name: w24, offset: 36, kind: u32, default: 0},{name: w28, offset: 40, kind: u32, default: 0},{name: w2c, offset: 44, kind: u32, default: 0},{name: w30, offset: 48, kind: u32, default: 0},{name: w34, offset: 52, kind: u32, default: 0},{name: w38, offset: 56, kind: u32, default: 0},{name: w3c, offset: 60, kind: u32, default: 0},{name: w40, offset: 64, kind: u32, default: 0},{name: w44, offset: 68, kind: u32, default: 0},{name: w48, offset: 72, kind: u32, default: 0},{name: w4c, offset: 76, kind: u32, default: 0},{name: w50, offset: 80, kind: u32, default: 0},{name: w54, offset: 84, kind: u32, default: 0},{name: w58, offset: 88, kind: u32, default: 0},{name: w5c, offset: 92, kind: u32, default: 0},{name: w60, offset: 96, kind: u32, default: 0},{name: w64, offset: 100, kind: u32, default: 0},{name: w68, offset: 104, kind: u32, default: 0},{name: w6c, offset: 108, kind: u32, default: 0},{name: w70, offset: 112, kind: u32, default: 0},{name: w74, offset: 116, kind: u32, default: 0},{name: w78, offset: 120, kind: u32, default: 0},{name: w7c, offset: 124, kind: u32, default: 0}]}
+capture: [eax, "out:ecx"]
+cases:
+  - {}
+generate: {seed: 408, count: 60, edges: true}
