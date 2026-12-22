@@ -117,6 +117,14 @@ fn bone_chain(parents: &[i16], start: usize, end: usize) -> Vec<usize> {
     out
 }
 
+/// `0x87A430(skeleton, name, compare)` as `0x87DDA0` calls it: the index of the first bone with that name, `None`
+/// where the exe answers -1. The exe compares the bones' name strings (`[skeleton+0xC][i]+0`, `+0x10` of them) through
+/// `compare` (0: equal; a null `compare` takes the function in slot `[0x245D698]`); the port's skeletons name their
+/// bones by hash.
+pub fn find_bone(names: &[u32], name: u32) -> Option<usize> {
+    names.iter().position(|n| *n == name)
+}
+
 /// `0x87C1C0`: the shortest turn from one direction to another.
 fn turn(from: Vec3, to: Vec3) -> Quat {
     match (from.try_normalize(), to.try_normalize()) {
@@ -132,7 +140,7 @@ impl SkeletonMap {
     pub fn between(source: &MapSkeleton, target: &MapSkeleton, ragdoll_is_source: bool) -> Result<SkeletonMap, String> {
         let (s, t) = (model_pose(&source.parents, &source.reference), model_pose(&target.parents, &target.reference));
         let (bodies, person) = if ragdoll_is_source { (source, target) } else { (target, source) };
-        let of_person = |body: usize| person.names.iter().position(|n| *n == bodies.names[body]).ok_or_else(|| format!("0x87DDA0: the skeleton has no bone 0x{:08X}, which the ragdoll needs", bodies.names[body]));
+        let of_person = |body: usize| find_bone(&person.names, bodies.names[body]).ok_or_else(|| format!("0x87DDA0: the skeleton has no bone 0x{:08X}, which the ragdoll needs", bodies.names[body]));
         let entry = |body: usize| -> Result<Simple, String> {
             let bone = of_person(body)?;
             let (from, to) = if ragdoll_is_source { (body, bone) } else { (bone, body) };
@@ -276,6 +284,36 @@ pub fn bone_chain_87bba5(parents: &[i16], start: u16, end: u16) -> Result<(Vec<u
     let mut run = vec![start];
     run.extend(walked.iter().rev());
     Ok((run, (reached as i16) >= 0))
+}
+
+/// `0x87BC10(skeleton, start, out)`: appends to `out` every bone below `start`, in index order, `start` itself left
+/// out and what `out` holds kept. One flag byte per bone (the count is `parents`'), `start`'s set; each later bone whose
+/// parent's flag is set takes a flag and is appended. A `start` of -1 (`0xFFFF`) sets the byte before the flags, which
+/// is the one a root's parent index -1 reads, so every bone is appended. With any other `start` the exe reads that byte
+/// unset by it, for a root after `start`: an error here, as is every other index the exe would use beside an array.
+pub fn bone_descendants(parents: &[i16], start: u16, out: &mut Vec<u16>) -> Result<(), String> {
+    let from_root = start == u16::MAX;
+    let mut below = vec![false; parents.len()];
+    if !from_root {
+        let first = below.get_mut(usize::from(start)).ok_or_else(|| format!("0x87BC10: bone {} of {}", start as i16, parents.len()))?;
+        *first = true;
+    }
+    let mut b = start.wrapping_add(1);
+    while i32::from(b as i16) < parents.len() as i32 {
+        let index = usize::try_from(b as i16).map_err(|_| format!("0x87BC10: bone {} of {}", b as i16, parents.len()))?;
+        let parent = parents[index];
+        let marked = match usize::try_from(parent) {
+            Ok(p) => *below.get(p).ok_or_else(|| format!("0x87BC10: bone {index} has the parent {p}, of {}", parents.len()))?,
+            Err(_) if parent == -1 && from_root => true,
+            Err(_) => return Err(format!("0x87BC10: bone {index} has the parent {parent} below start {}", start as i16)),
+        };
+        if marked {
+            below[index] = true;
+            out.push(b);
+        }
+        b = b.wrapping_add(1);
+    }
+    Ok(())
 }
 
 /// The direction `0x87C560` takes between two points: each of the four lanes `a - b` stored as a float.
