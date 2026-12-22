@@ -1,0 +1,25 @@
+# 0x0049FA60: a box against four planes. pc-v10 disassembly read 2026-12-22 (straight-line SSE, no branch; every
+# instruction is reached by every case).
+#   ecx = the box: f32 min[3] at +0x0, max[3] at +0x0C.
+#   eax = four planes of 0x20 bytes at +0x00/+0x20/+0x40/+0x60: normal (+0,+4,+8), distance (+0x0C), and the
+#         absolute-valued normal (+0x10,+0x14,+0x18).
+#   half = (max-min) * [0x00BBB99C] (0.5, poked: it is a .rdata float); c = min + half.
+#   per plane: s = ((n.z*c.z + n.y*c.y) + c.x*n.x) + d ; r = ((a.z*h.z + a.y*h.y) + h.x*a.x);
+#              cls = (r < s) - (s + r < 0)   (compares are SSE: false on a NaN)
+#   result = ((-c0 & -c1 & -c2 & -c3) < 0) - ((c0 | c1 | c2 | c3) < 0), in eax; edx and xmm0 are scratch.
+# Callers: 0x49FF10 (call at 0x49FF81). No other global is read.
+function: 0x0049fa60
+name: box_frustum_class
+convention: thiscall
+fpu_cw: 0x027F
+poke: [{address: 0x00bbb99c, bytes: "0000003f"}]
+args:
+  - {name: ecx, kind: this, size: 0x20, fields: [{name: x0, offset: 0, kind: f32, min: -8, max: 8}, {name: y0, offset: 4, kind: f32, min: -8, max: 8}, {name: z0, offset: 8, kind: f32, min: -8, max: 8}, {name: x1, offset: 12, kind: f32, min: -8, max: 8}, {name: y1, offset: 16, kind: f32, min: -8, max: 8}, {name: z1, offset: 20, kind: f32, min: -8, max: 8}]}
+  - {name: eax, kind: in, size: 0x80, reg: eax, fields: [{name: p0_00, offset: 0, kind: f32, min: -4, max: 4}, {name: p0_04, offset: 4, kind: f32, min: -4, max: 4}, {name: p0_08, offset: 8, kind: f32, min: -4, max: 4}, {name: p0_0c, offset: 12, kind: f32, min: -4, max: 4}, {name: p0_10, offset: 16, kind: f32, min: -4, max: 4}, {name: p0_14, offset: 20, kind: f32, min: -4, max: 4}, {name: p0_18, offset: 24, kind: f32, min: -4, max: 4}, {name: p1_00, offset: 32, kind: f32, min: -4, max: 4}, {name: p1_04, offset: 36, kind: f32, min: -4, max: 4}, {name: p1_08, offset: 40, kind: f32, min: -4, max: 4}, {name: p1_0c, offset: 44, kind: f32, min: -4, max: 4}, {name: p1_10, offset: 48, kind: f32, min: -4, max: 4}, {name: p1_14, offset: 52, kind: f32, min: -4, max: 4}, {name: p1_18, offset: 56, kind: f32, min: -4, max: 4}, {name: p2_00, offset: 64, kind: f32, min: -4, max: 4}, {name: p2_04, offset: 68, kind: f32, min: -4, max: 4}, {name: p2_08, offset: 72, kind: f32, min: -4, max: 4}, {name: p2_0c, offset: 76, kind: f32, min: -4, max: 4}, {name: p2_10, offset: 80, kind: f32, min: -4, max: 4}, {name: p2_14, offset: 84, kind: f32, min: -4, max: 4}, {name: p2_18, offset: 88, kind: f32, min: -4, max: 4}, {name: p3_00, offset: 96, kind: f32, min: -4, max: 4}, {name: p3_04, offset: 100, kind: f32, min: -4, max: 4}, {name: p3_08, offset: 104, kind: f32, min: -4, max: 4}, {name: p3_0c, offset: 108, kind: f32, min: -4, max: 4}, {name: p3_10, offset: 112, kind: f32, min: -4, max: 4}, {name: p3_14, offset: 116, kind: f32, min: -4, max: 4}, {name: p3_18, offset: 120, kind: f32, min: -4, max: 4}]}
+capture: [eax]
+cases:
+  - {}
+  - {ecx: {x0: -1, y0: -1, z0: -1, x1: 1, y1: 1, z1: 1}, eax: {p0_00: 1, p0_0c: 5, p0_10: 1, p1_04: 1, p1_0c: 5, p1_14: 1, p2_08: 1, p2_0c: 5, p2_18: 1, p3_00: -1, p3_0c: 5, p3_10: 1}}
+  - {ecx: {x0: -1, y0: -1, z0: -1, x1: 1, y1: 1, z1: 1}, eax: {p0_00: 1, p0_0c: -9, p0_10: 1, p1_04: 1, p1_0c: 5, p1_14: 1, p2_08: 1, p2_0c: 5, p2_18: 1, p3_00: -1, p3_0c: 5, p3_10: 1}}
+  - {ecx: {x0: -1, y0: -1, z0: -1, x1: 1, y1: 1, z1: 1}, eax: {p0_00: 1, p0_0c: 0, p0_10: 1, p1_04: 1, p1_0c: 5, p1_14: 1, p2_08: 1, p2_0c: 5, p2_18: 1, p3_00: -1, p3_0c: 5, p3_10: 1}}
+generate: {seed: 7, count: 400, edges: true}
