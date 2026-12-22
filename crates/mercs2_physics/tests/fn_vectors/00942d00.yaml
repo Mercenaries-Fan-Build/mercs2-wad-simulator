@@ -1,0 +1,46 @@
+# 0x00942D00 shared_edges (PC v1.0), `0x942D00(&ok, a, b, &e01, &e02, &e12)`. cdecl, pops 0. Stack arguments: [esp+4] ok
+# (a byte, set to 1 on entry), [esp+8] a and [esp+0xC] b (each a struct of three word pointers: +0x10, +0x14, +0x18 point
+# at the face's three u16 vertex indices), [esp+0x10] e01, [esp+0x14] e02, [esp+0x18] e12 (the bytes that mark the
+# edges). The three vertex buffers of a and of b are the heap buffers listed after the arguments.
+#
+# Listing (after the frame, four pushes EBX, EBP, ESI, EDI):
+#   a0 = [a+0x10], a1 = [a+0x14], a2 = [a+0x18] (MOVZX words); likewise b0, b1, b2 (EDX/EDI/EBX as loaded).
+#   ok = 1                                   (0x942D3A)
+#   if a0 == b0 (0x942D23, JNZ 0x942D79 when not):
+#       if a1 == b1 or a1 == b2  -> mark e01 (0x942D41..0x942D45, 0x942D51)
+#       if a2 == b1 or a2 == b2  -> mark e02 (0x942D5C..0x942D62, 0x942D6E)
+#   if a0 == b1 (0x942D79):
+#       if a1 == b2  -> mark e01 (0x942D7D, 0x942D8A)
+#       if a2 == b2  -> mark e02 (0x942D90, 0x942D9D)
+#   if a1 == b0 and (a2 == b1 or a2 == b2), or a1 == b1 and a2 == b2  -> mark e12 (0x942DA3..0x942DB5, 0x942DC0)
+#   mark(k): if the flag is already nonzero, ok = 0 (0x942D51, 0x942D6E, 0x942D8A, 0x942D9D, 0x942DC0); then flag = 1.
+# EAX is scratch (the last pointer loaded or the ok address): the function returns nothing, so EAX is not captured.
+#
+# Captured: out:ok, out:e01, out:e02, out:e12. Branches covered: a0 == b0 and a0 == b1 each both ways; each of the three
+# mark groups both ways; a repeated edge (ok = 0 and the flag already set) by the explicit identical faces and by the
+# generated rows with preset flags. Vertex indices are 0..3, so equal indices are common.
+function: 0x00942d00
+name: fn_00942d00
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: ok, kind: out, size: 4}
+  - {name: a, kind: in, size: 0x1C, fields: [{name: pa0, offset: 0x10, kind: ptr, to: a0}, {name: pa1, offset: 0x14, kind: ptr, to: a1}, {name: pa2, offset: 0x18, kind: ptr, to: a2}]}
+  - {name: b, kind: in, size: 0x1C, fields: [{name: pb0, offset: 0x10, kind: ptr, to: b0}, {name: pb1, offset: 0x14, kind: ptr, to: b1}, {name: pb2, offset: 0x18, kind: ptr, to: b2}]}
+  - {name: e01, kind: inout, size: 4, fields: [{name: f, offset: 0, kind: u8, min: 0, max: 1, default: 0}]}
+  - {name: e02, kind: inout, size: 4, fields: [{name: f, offset: 0, kind: u8, min: 0, max: 1, default: 0}]}
+  - {name: e12, kind: inout, size: 4, fields: [{name: f, offset: 0, kind: u8, min: 0, max: 1, default: 0}]}
+  - {name: a0, kind: heap, size: 2, fields: [{name: v, offset: 0, kind: u16, min: 0, max: 3, default: 0}]}
+  - {name: a1, kind: heap, size: 2, fields: [{name: v, offset: 0, kind: u16, min: 0, max: 3, default: 0}]}
+  - {name: a2, kind: heap, size: 2, fields: [{name: v, offset: 0, kind: u16, min: 0, max: 3, default: 0}]}
+  - {name: b0, kind: heap, size: 2, fields: [{name: v, offset: 0, kind: u16, min: 0, max: 3, default: 0}]}
+  - {name: b1, kind: heap, size: 2, fields: [{name: v, offset: 0, kind: u16, min: 0, max: 3, default: 0}]}
+  - {name: b2, kind: heap, size: 2, fields: [{name: v, offset: 0, kind: u16, min: 0, max: 3, default: 0}]}
+capture: ["out:ok", "out:e01", "out:e02", "out:e12"]
+cases:
+  - {}
+  - {a0: {v: 0}, a1: {v: 0}, a2: {v: 0}, b0: {v: 0}, b1: {v: 0}, b2: {v: 0}}
+  - {a0: {v: 0}, a1: {v: 1}, a2: {v: 2}, b0: {v: 0}, b1: {v: 1}, b2: {v: 2}}
+  - {a0: {v: 1}, a1: {v: 2}, a2: {v: 0}, b0: {v: 0}, b1: {v: 1}, b2: {v: 2}}
+  - {a0: {v: 0}, a1: {v: 1}, a2: {v: 2}, b0: {v: 1}, b1: {v: 2}, b2: {v: 0}, e01: {f: 1}}
+generate: {seed: 1, count: 300, edges: true}
