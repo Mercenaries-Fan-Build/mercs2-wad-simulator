@@ -1,0 +1,67 @@
+# Ground collector's ground record, 0x425410 (GroundCollector::record_ground). Register convention: eax = the point
+# (normal at +0x10, +0x14, +0x18), edx = the point's second collidable, esi = the collector, [esp+4] = the point's +0x2C word,
+# `ret 4`. Callers: 0x425510 (slot +8 of the collector's vtable, the add) in the character step 0x424600, the game's main
+# thread (READ_JOB_424600_THREAD.md, INFERRED). fpu_cw 0x027F: the function uses SSE only (the control word does not reach it).
+# Reads (PROVEN, 0x425410..0x425509): the normal; [esi+0x1B8]; byte [edx+0x10] (the offset from the collidable to the entity;
+#   entity = edx + offset, a zero sum ends the function: unreachable here, edx is a pool address and the offset is pinned 0x20);
+#   0x407BC0(entity, 0x2001), which scans the entity's property array ([entity+0x74] data, [entity+0x78] count, 0x10-byte
+#   entries: key +0, value +8, second word +0xC) and gives {value, second} or {0, 0}; [value+0x40] (the component; zero ends);
+#   the component's virtual +0xB8 (the table is pinned to 0x424500, `mov eax,[ecx+0x3F8]; ret`: al = byte [component+0x3F8]);
+#   [component+0x10].
+# Writes: +0x1A8 dword (accepted: word 0, word key>>24; refused: 0xFFFF, 0xEEEE), +0x1AC word (the second word & 0xFF00),
+#   +0x1B8 (the dot), +0x1B0 (component+0x10), +0x1B4 (the value). Nothing else (stack temporaries aside).
+# The dot is ((nz*0 + nx*0) + ny) in SSE; held < dot, or an unordered pair, goes on (comiss + jnc).
+# Entities: the properties array holds three entries: entry 0 and 2 point at an object whose +0x40 is the component, entry 1
+#   at an all-zero object (the null-component end).
+function: 0x00425410
+name: fn_00425410
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - {name: rec, kind: inout, size: 0x30, reg: eax, fields: [
+      {name: nx, offset: 0x10, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: ny, offset: 0x14, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: nz, offset: 0x18, kind: f32, min: -1, max: 1, default: 0.0}]}
+  - {name: coll, kind: inout, size: 0xA0, reg: edx, fields: [
+      {name: off, offset: 0x10, kind: int, min: 0x20, max: 0x20},
+      {name: props, offset: 0x94, kind: ptr, to: props},
+      {name: count, offset: 0x98, kind: int, min: 0, max: 3, edges: bounded}]}
+  - {name: col, kind: inout, size: 0x1E0, reg: esi, fields: [
+      {name: count, offset: 0x14, kind: int, min: 0, max: 8},
+      {name: held, offset: 0x1B8, kind: f32, min: -1, max: 1, default: 0.0}]}
+  - {name: key, kind: int}
+  - {name: props, kind: heap, size: 0x30, fields: [
+      {name: e0k, offset: 0x00, kind: int, min: 0x2000, max: 0x2002},
+      {name: e0v, offset: 0x08, kind: ptr, to: obj},
+      {name: e0x, offset: 0x0C, kind: int},
+      {name: e1k, offset: 0x10, kind: int, min: 0x2000, max: 0x2002},
+      {name: e1v, offset: 0x18, kind: ptr, to: obj0},
+      {name: e1x, offset: 0x1C, kind: int},
+      {name: e2k, offset: 0x20, kind: int, min: 0x2000, max: 0x2002},
+      {name: e2v, offset: 0x28, kind: ptr, to: obj},
+      {name: e2x, offset: 0x2C, kind: int}]}
+  - {name: obj, kind: heap, size: 0x50, fields: [
+      {name: comp, offset: 0x40, kind: ptr, to: comp}]}
+  - {name: obj0, kind: heap, size: 0x50, fields: [
+      {name: comp, offset: 0x40, kind: int, min: 0, max: 0}]}
+  - {name: comp, kind: heap, size: 0x400, fields: [
+      {name: vt, offset: 0x00, kind: ptr, to: vt},
+      {name: id, offset: 0x10, kind: int},
+      {name: flag, offset: 0x3F8, kind: int, min: 0, max: 0x300}]}
+  - {name: vt, kind: heap, size: 0xC0, fields: [
+      {name: getter, offset: 0xB8, kind: int, min: 0x424500, max: 0x424500}]}
+capture: ["out:col"]
+cases:
+  - {rec: {ny: 1.0}, col: {held: -1.0, count: 0}, key: 0x7F000000, props: {e0k: 0x2001}, coll: {count: 1}, comp: {flag: 1}}
+  - {rec: {ny: 1.0}, col: {held: -1.0, count: 0}, key: 0x03000000, props: {e0k: 0x2001}, coll: {count: 1}, comp: {flag: 0}}
+  - {rec: {ny: 1.0}, col: {held: -1.0, count: 0}, key: 0x03000000, props: {e0k: 0x2001}, coll: {count: 1}, comp: {flag: 0x100}}
+  - {rec: {ny: 1.0}, col: {held: 2.0, count: 0}, key: 0x03000000, props: {e0k: 0x2001}, coll: {count: 1}, comp: {flag: 1}}
+  - {rec: {ny: "nan"}, col: {held: 2.0, count: 0}, key: 0x03000000, props: {e0k: 0x2001}, coll: {count: 1}, comp: {flag: 1}}
+  - {rec: {ny: 0.5}, col: {held: "nan", count: 0}, key: 0x03000000, props: {e0k: 0x2001}, coll: {count: 1}, comp: {flag: 1}}
+  - {rec: {nx: "inf", ny: 0.5, nz: 0.5}, col: {held: 0.0, count: 0}, key: 0x03000000, props: {e0k: 0x2001}, coll: {count: 1}, comp: {flag: 1}}
+  - {rec: {ny: 0.5, nz: "-inf"}, col: {held: 0.0, count: 0}, key: 0x03000000, props: {e0k: 0x2001}, coll: {count: 1}, comp: {flag: 1}}
+  - {rec: {ny: 1.0}, col: {held: -1.0, count: 0}, key: 0x03000000, props: {e0k: 0x2000, e1k: 0x2001}, coll: {count: 2}, comp: {flag: 1}}
+  - {rec: {ny: 1.0}, col: {held: -1.0, count: 0}, key: 0x03000000, props: {e0k: 0x2000, e1k: 0x2002, e2k: 0x2001}, coll: {count: 3}, comp: {flag: 1}}
+  - {rec: {ny: 1.0}, col: {held: -1.0, count: 0}, key: 0x03000000, props: {e0k: 0x2001}, coll: {count: 0}, comp: {flag: 1}}
+generate: {seed: 9, count: 150, edges: false}
