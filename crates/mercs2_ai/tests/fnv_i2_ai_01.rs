@@ -34,15 +34,16 @@ use mercs2_ai::road_graph::{RoadGraph, RoadNode};
 use support::{load, returned, word};
 
 /// `0x4FE450`: the node nearest each of two points. The exe's graph is 0x1CE9A bytes (118 KB a case in the vectors file), so the
-/// file holds three hand-made cases (no nodes; six nodes with equal truncated distances and nodes nearer later; an infinite
-/// x, a huge z and a NaN, whose sums the `fistp` turns into the integer indefinite). Input 0 is `from` (ecx), 1 `to` (edx), 2 the
+/// file holds four hand-made cases (no nodes; six nodes with equal truncated distances and nodes nearer later; an infinite
+/// x, a huge z and a NaN, whose sums the `fistp` turns into the integer indefinite; finite sums over 16 bits, whose low word
+/// is what is compared). Input 0 is `from` (ecx), 1 `to` (edx), 2 the
 /// graph (`+0x1CE98` the count, `+0x1389C + 0x20 i` a node's x, `+0x138A4 + 0x20 i` its z); output 0 is the word nearest
 /// `to` (`out1`), output 1 the word nearest `from` (`out2`).
 #[test]
 fn fn_004fe450_nearest_nodes() {
     let v = load(include_str!("fn_vectors/004fe450.vec"), "0x004fe450");
     let (ok, other) = returned(&v);
-    assert_eq!((ok.len(), other), (3, 0));
+    assert_eq!((ok.len(), other), (4, 0));
     for c in ok {
         let (from, to, graph) = (&c.inputs[0], &c.inputs[1], &c.inputs[2]);
         let fl = |b: &[u8], o: usize| f32::from_bits(word(b, o));
