@@ -1,0 +1,107 @@
+# 0x00942DD0 inside (PC v1.0), `0x942DD0(&ok, &points, &geometry, &planes, tolerance)`. cdecl, pops 0.
+# Stack: [esp+4] ok (a byte, set to 1 on entry, then to the result of each test), [esp+8] points, [esp+0xC] geometry,
+# [esp+0x10] planes (each a struct {base pointer +0, count +4}; the records are 16-byte [f32; 4]), [esp+0x14] tolerance (f32).
+#
+# Listing: ok = 1. For each plane i in planes (0x942DEC..0x942ED3, stride 0x10, while count > i):
+#   while ok: for each point j in points (0x942E0D..0x942EC6): d = ((p.y·n.y + p.x·n.x) + p.z·n.z) + n.w (x87, that order,
+#     0x942E25..0x942E39), pass = d < tolerance (FCOMP, the JP test 0x942E48: C0 set and C2 clear); ok = pass; stop at the
+#     first point that fails (JNZ 0x942E0D falls out).
+#   if ok: for each vertex v in geometry (0x942E73..0x942EC6): the same test on v (0x942E87..0x942EAD).
+#   Each record's test is read from the record's 16 bytes; the loop ends when ok is 0.
+# ok ends as 0 when any point or vertex fails for any plane, else 1. The port's `inside` returns Err at the first failure
+# and Ok otherwise, so the test compares the Result with the ok byte.
+# EAX at return is EDX (the ok address, a harness address) and is not compared.
+#
+# Branches: every plane count (0..4), point count and vertex count (0..4); passing and failing points and vertices (the
+# generated tolerance and coordinates give both). Edges are off: the coordinates are finite, so no NaN row.
+function: 0x00942dd0
+name: fn_00942dd0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: ok, kind: out, size: 4}
+  - name: points
+    kind: in
+    size: 8
+    fields:
+      - {name: pbase, offset: 0, kind: ptr, to: pts}
+      - {name: pcount, offset: 4, kind: int, min: 0, max: 4}
+  - name: geometry
+    kind: in
+    size: 8
+    fields:
+      - {name: gbase, offset: 0, kind: ptr, to: vts}
+      - {name: gcount, offset: 4, kind: int, min: 0, max: 4}
+  - name: planes
+    kind: in
+    size: 8
+    fields:
+      - {name: nbase, offset: 0, kind: ptr, to: pls}
+      - {name: ncount, offset: 4, kind: int, min: 0, max: 4}
+  - {name: tolerance, kind: f32, min: -0.5, max: 2.0}
+  - name: pts
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: p0x, offset: 0x00, kind: f32, min: -2, max: 2}
+      - {name: p0y, offset: 0x04, kind: f32, min: -2, max: 2}
+      - {name: p0z, offset: 0x08, kind: f32, min: -2, max: 2}
+      - {name: p0w, offset: 0x0C, kind: f32, min: -2, max: 2}
+      - {name: p1x, offset: 0x10, kind: f32, min: -2, max: 2}
+      - {name: p1y, offset: 0x14, kind: f32, min: -2, max: 2}
+      - {name: p1z, offset: 0x18, kind: f32, min: -2, max: 2}
+      - {name: p1w, offset: 0x1C, kind: f32, min: -2, max: 2}
+      - {name: p2x, offset: 0x20, kind: f32, min: -2, max: 2}
+      - {name: p2y, offset: 0x24, kind: f32, min: -2, max: 2}
+      - {name: p2z, offset: 0x28, kind: f32, min: -2, max: 2}
+      - {name: p2w, offset: 0x2C, kind: f32, min: -2, max: 2}
+      - {name: p3x, offset: 0x30, kind: f32, min: -2, max: 2}
+      - {name: p3y, offset: 0x34, kind: f32, min: -2, max: 2}
+      - {name: p3z, offset: 0x38, kind: f32, min: -2, max: 2}
+      - {name: p3w, offset: 0x3C, kind: f32, min: -2, max: 2}
+  - name: vts
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: v0x, offset: 0x00, kind: f32, min: -2, max: 2}
+      - {name: v0y, offset: 0x04, kind: f32, min: -2, max: 2}
+      - {name: v0z, offset: 0x08, kind: f32, min: -2, max: 2}
+      - {name: v0w, offset: 0x0C, kind: f32, min: -2, max: 2}
+      - {name: v1x, offset: 0x10, kind: f32, min: -2, max: 2}
+      - {name: v1y, offset: 0x14, kind: f32, min: -2, max: 2}
+      - {name: v1z, offset: 0x18, kind: f32, min: -2, max: 2}
+      - {name: v1w, offset: 0x1C, kind: f32, min: -2, max: 2}
+      - {name: v2x, offset: 0x20, kind: f32, min: -2, max: 2}
+      - {name: v2y, offset: 0x24, kind: f32, min: -2, max: 2}
+      - {name: v2z, offset: 0x28, kind: f32, min: -2, max: 2}
+      - {name: v2w, offset: 0x2C, kind: f32, min: -2, max: 2}
+      - {name: v3x, offset: 0x30, kind: f32, min: -2, max: 2}
+      - {name: v3y, offset: 0x34, kind: f32, min: -2, max: 2}
+      - {name: v3z, offset: 0x38, kind: f32, min: -2, max: 2}
+      - {name: v3w, offset: 0x3C, kind: f32, min: -2, max: 2}
+  - name: pls
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: n0x, offset: 0x00, kind: f32, min: -1, max: 1}
+      - {name: n0y, offset: 0x04, kind: f32, min: -1, max: 1}
+      - {name: n0z, offset: 0x08, kind: f32, min: -1, max: 1}
+      - {name: n0w, offset: 0x0C, kind: f32, min: -2, max: 2}
+      - {name: n1x, offset: 0x10, kind: f32, min: -1, max: 1}
+      - {name: n1y, offset: 0x14, kind: f32, min: -1, max: 1}
+      - {name: n1z, offset: 0x18, kind: f32, min: -1, max: 1}
+      - {name: n1w, offset: 0x1C, kind: f32, min: -2, max: 2}
+      - {name: n2x, offset: 0x20, kind: f32, min: -1, max: 1}
+      - {name: n2y, offset: 0x24, kind: f32, min: -1, max: 1}
+      - {name: n2z, offset: 0x28, kind: f32, min: -1, max: 1}
+      - {name: n2w, offset: 0x2C, kind: f32, min: -2, max: 2}
+      - {name: n3x, offset: 0x30, kind: f32, min: -1, max: 1}
+      - {name: n3y, offset: 0x34, kind: f32, min: -1, max: 1}
+      - {name: n3z, offset: 0x38, kind: f32, min: -1, max: 1}
+      - {name: n3w, offset: 0x3C, kind: f32, min: -2, max: 2}
+capture: ["out:ok"]
+cases:
+  - {}
+  - {points: {pcount: 0}, geometry: {gcount: 0}, planes: {ncount: 0}}
+  - {points: {pcount: 0}, geometry: {gcount: 0}, planes: {ncount: 1}, pls: {n0w: 0}}
+generate: {seed: 7, count: 300, edges: false}
