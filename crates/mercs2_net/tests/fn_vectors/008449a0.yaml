@@ -1,0 +1,22 @@
+name: "0x8449A0: scalar deleting destructor of the lobby (ecx = lobby, stack: flags)"
+function: 0x008449a0
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+# Entry: ecx = the lobby, [esp+4] = flags (test byte ptr [esp+4], 1). Writes +0x124, +0xB8 (twice), +0xC4, +0xB4 and +0 (vtables); bit 0 set
+#   calls 0x84ACD0 (the free, stubbed), clear skips it. Returns eax = ecx.
+stubs:
+  - {name: free, convention: cdecl, args: [], returns: 0, at: 0x0084ACD0}
+args:
+  - {name: obj, kind: this, size: 0x200}
+  - {name: flags, kind: int, edges: none, default: 0}
+capture: [eax, "out:obj", calls]
+cases:
+  - {flags: 0}
+  - {flags: 1}
+  - {flags: 2}
+  - {flags: 3}
+  - {flags: 0xFE}
+  - {flags: 0xFF}
+  - {flags: 0x100}
+  - {flags: 0x101}
