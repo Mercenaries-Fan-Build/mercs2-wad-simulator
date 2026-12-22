@@ -1,0 +1,44 @@
+name: the parameter-name table's binary search, 0x83C5C0 (FUN_0083c5c0, sounddb::param_search)
+function: 0x0083c5c0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Reads: eax = the table object's address (callers 0x607428 passes [0x011763fc], the global catalog); stack [esp+4] =
+#   the key (unsigned). Object: +0xC u16 count (the u32 parameter count's low word); +0x18 int offset `off` of the u32
+#   name hashes from the object. Search: hi = count-1 (signed), lo = 0 (JS at 0x83c5d5 on count 0); mid = lo + (hi-lo)/2;
+#   key > hash[mid] -> lo = mid+1 (0x83c5e9); key < hash[mid] -> hi = mid-1 (0x83c5f0); equal -> return eax = mid
+#   (0x83c5ee JNC). Loop ends when lo > hi (0x83c5f5 JLE not taken): falls to 0x83c5f7 `or ax,0xffff`.
+# Returns ax = index or 0xFFFF; the upper half of eax is not part of the result (callers MOVZX EAX,AX).
+# Writes nothing. The object is global at 0x00DF0100; its fields not given keep 0.
+# Cases: count 0 -> JS branch; count 1 hit / miss-above / miss-below; 4, 3, 8 entries hit first/middle/last and misses;
+#   0xFFFFFFFF and 0 keys (unsigned compare); a count whose high word is set (+0xC = 0x10002: only the low word counts).
+args:
+  - {name: obj_ptr, kind: int, default: 0x00DF0100, reg: eax}
+  - {name: key, kind: int}
+  - {name: obj, kind: global, address: 0x00DF0100, size: 0x80, fields: [{name: count, offset: 0xC, kind: u16, default: 0}, {name: hicount, offset: 0xE, kind: u16, default: 0}, {name: off, offset: 0x18, kind: int, default: 0x20}, {name: h0, offset: 0x20, kind: int, default: 0}, {name: h1, offset: 0x24, kind: int, default: 0}, {name: h2, offset: 0x28, kind: int, default: 0}, {name: h3, offset: 0x2C, kind: int, default: 0}, {name: h4, offset: 0x30, kind: int, default: 0}, {name: h5, offset: 0x34, kind: int, default: 0}, {name: h6, offset: 0x38, kind: int, default: 0}, {name: h7, offset: 0x3C, kind: int, default: 0}]}
+capture: ["eax", "mem:0x00DF0100:128"]
+cases:
+  - {obj: {count: 0}, key: 5}
+  - {obj: {count: 1, h0: 5}, key: 5}
+  - {obj: {count: 1, h0: 5}, key: 6}
+  - {obj: {count: 1, h0: 5}, key: 4}
+  - {obj: {count: 4, h0: 10, h1: 20, h2: 30, h3: 40}, key: 10}
+  - {obj: {count: 4, h0: 10, h1: 20, h2: 30, h3: 40}, key: 30}
+  - {obj: {count: 4, h0: 10, h1: 20, h2: 30, h3: 40}, key: 40}
+  - {obj: {count: 4, h0: 10, h1: 20, h2: 30, h3: 40}, key: 25}
+  - {obj: {count: 4, h0: 10, h1: 20, h2: 30, h3: 40}, key: 0}
+  - {obj: {count: 4, h0: 10, h1: 20, h2: 30, h3: 40}, key: 0xFFFFFFFF}
+  - {obj: {count: 3, h0: 3, h1: 7, h2: 9}, key: 7}
+  - {obj: {count: 3, h0: 3, h1: 7, h2: 9}, key: 9}
+  - {obj: {count: 8, h0: 10, h1: 20, h2: 30, h3: 40, h4: 50, h5: 60, h6: 70, h7: 80}, key: 60}
+  - {obj: {count: 8, h0: 10, h1: 20, h2: 30, h3: 40, h4: 50, h5: 60, h6: 70, h7: 80}, key: 10}
+  - {obj: {count: 8, h0: 10, h1: 20, h2: 30, h3: 40, h4: 50, h5: 60, h6: 70, h7: 80}, key: 80}
+  - {obj: {count: 8, h0: 10, h1: 20, h2: 30, h3: 40, h4: 50, h5: 60, h6: 70, h7: 80}, key: 75}
+  - {obj: {count: 8, h0: 10, h1: 20, h2: 30, h3: 40, h4: 50, h5: 60, h6: 70, h7: 80}, key: 5}
+  - {obj: {count: 5, h0: 1, h1: 2, h2: 3, h3: 4, h4: 5}, key: 4}
+  - {obj: {count: 6, h0: 2, h1: 4, h2: 6, h3: 8, h4: 10, h5: 12}, key: 12}
+  - {obj: {count: 2, h0: 3, h1: 0xFFFFFFFF}, key: 0xFFFFFFFF}
+  - {obj: {count: 2, h0: 3, h1: 0xFFFFFFFF}, key: 0x80000000}
+  - {obj: {count: 2, hicount: 1, h0: 3, h1: 9}, key: 9}
+  - {obj: {count: 8, h0: 0x80000000, h1: 0x90000000, h2: 0xA0000000, h3: 0xB0000000, h4: 0xC0000000, h5: 0xD0000000, h6: 0xE0000000, h7: 0xF0000000}, key: 0xB0000000}
+generate: {seed: 1, count: 0, edges: false}
