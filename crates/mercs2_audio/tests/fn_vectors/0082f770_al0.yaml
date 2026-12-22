@@ -1,0 +1,17 @@
+name: reset the category slots, 0x82F770 (FUN_0082f770, categories::CategoryTable::reset_slots), 0x835DA0 answers AL = 0
+function: 0x0082F770
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+poke: [{address: 0x00B9B664, bytes: "0000803f"}]
+# As 0082f770.yaml (read its comments), with the stub answering eax = 0xFFFFFF00: AL == 0, so the function returns after the call and writes nothing,
+# whatever the record count and the slots hold (the generated cases carry counts 0, 1, 2 and raw slot bytes).
+stubs:
+  - {name: remove, at: 0x00835DA0, convention: stdcall, args: [{name: field}], returns: 0xFFFFFF00}
+args:
+  - {name: mach, kind: this, size: 0x20, reg: eax, fields: [{name: slotp, offset: 4, kind: ptr, to: slots}, {name: count, offset: 0xC, kind: int, min: 0, max: 2, edges: bounded, default: 0}]}
+  - {name: slots, kind: heap, size: 0x600}
+capture: ["out:mach", "out:slots", calls]
+cases:
+  - {}
+generate: {seed: 82771, count: 8, edges: true}
