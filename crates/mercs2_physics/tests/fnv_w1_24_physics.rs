@@ -234,28 +234,29 @@ fn fn_008a9220_sphere_get_aabb() {
 /// `0x8A81D0`, `BoxShape::get_aabb` (`shape.rs`): r = f32(radius + tol), then the helper `0x8A8BC0` (run as it is) gives
 /// the rotated half extents and the box's aabb, read here through the port's [`BoxShape::get_aabb`].
 ///
-/// PARTIAL, function open: a row where two NaN operands of the same significand and opposite sign meet in one x87 operation
-/// makes `x87::nan` panic by design (its tie rule is unproven, `x87.rs`). Those rows are not compared; the test asserts that
-/// the rows that panic are exactly `TIE_ROWS`. The rule the exe's rows show for the tie is in `REVIEW_w1_24_physics.md`.
-/// Case 298 (signalling NaNs everywhere) is not a hardware tie: the emulator keeps a signalling NaN through `fld`, so it
-/// meets a quiet NaN there and returns the quiet one, where the port, which quiets at `ld`, meets a tie.
+/// Row 297 is a tie (`FADD` `0x8A8E14`, `t` = +NaN, `-e` = -NaN of the same significand), decided by `x87::nan`'s rule
+/// (the positive NaN is kept): it is compared.
+///
+/// OPEN, row 298 (every operand the signalling NaN `0x7FA00000`) is not compared: min lane 0 is exe `0xFFE00000`, port
+/// `0x7FE00000`. The port quiets at `fld` (`x87::ld`), as a processor does, so its `FADD` at `0x8A8E14` meets two quiet
+/// NaNs of one significand (`t` = `0x7FE00000`, `-e` = `0xFFE00000` from the `FCHS` at `0x8A8DC3`) and keeps the positive
+/// one, as in row 297. The emulator keeps `t` signalling through `FLD [EAX+0x30]` (`0x8A8E11`), so its `FADD` meets a
+/// signalling and a quiet NaN and returns the quiet one, the negative. The exe's `0xFFE00000` is therefore the emulator's
+/// signalling-NaN handling, not a rule the vectors show for quiet NaNs; modelling it would mean keeping signalling NaNs
+/// through `ld`, which a processor does not.
 #[test]
-fn fn_008a81d0_box_get_aabb_all_rows_but_the_nan_ties() {
-    const TIE_ROWS: [u32; 2] = [297, 298];
+fn fn_008a81d0_box_get_aabb_all_rows_but_298() {
+    const OPEN_ROW: u32 = 298;
     let v = load(include_str!("fn_vectors/008a81d0.vec"), "0x008a81d0");
     let (ok, other) = returned(&v);
     assert_eq!((ok.len(), other), (421, 0));
-    let mut tie_rows = Vec::new();
-    for c in ok {
+    for c in ok.into_iter().filter(|c| c.index != OPEN_ROW) {
         let he: Vec4 = vec4(&c.inputs[0], 0x20);
         let radius_bits = word(&c.inputs[0], 0x10);
         let b = BoxShape { radius: f32::from_bits(radius_bits), half_extents: he };
         let t: Transform = core::array::from_fn(|k| f32::from_bits(word(&c.inputs[1], 4 * k)));
         let tol_bits = word(&c.inputs[2], 0);
-        let Ok(got) = std::panic::catch_unwind(|| b.get_aabb(&t, f32::from_bits(tol_bits))) else {
-            tie_rows.push(c.index);
-            continue;
-        };
+        let got = b.get_aabb(&t, f32::from_bits(tol_bits));
         let snan = snan_row(
             [radius_bits, tol_bits]
                 .into_iter()
@@ -265,7 +266,6 @@ fn fn_008a81d0_box_get_aabb_all_rows_but_the_nan_ties() {
         check_lanes(&c.outputs[0], 0, &got.min, "min", c.index, snan);
         check_lanes(&c.outputs[0], 0x10, &got.max, "max", c.index, snan);
     }
-    assert_eq!(tie_rows, TIE_ROWS, "the rows the x87 model cannot decide");
 }
 
 /// `0x8CB820`, `ConvexTranslateShape::support` (`shape.rs`): the child's support along `dir` (its vtable slot +0x30, which is
@@ -606,29 +606,22 @@ fn fn_0088ea10_transform_position() {
 /// (`0x89336D`..`0x89338F`). All sixteen lanes of `out` are written by the exe, so the input bytes of `out` are not compared
 /// against. A row with a signalling-NaN input compares after `quieted` on both sides.
 ///
-/// PARTIAL, function open: case 2 (an infinity times minus infinity with a NaN in B's translation) makes the x87 model
-/// meet a positive input NaN and its indefinite NaN in one addition, which the model panics on by design (the tie rule is
-/// unproven, `x87.rs`). That case is not compared here; the test asserts it is the only such row, so nothing else is skipped.
+/// Case 2 (an infinity times minus infinity with a NaN in B's translation) meets a positive input NaN and the indefinite
+/// in the `FADDP` at `0x89331E`; the rule for that tie is `x87::nan`'s (the positive NaN is kept).
 #[test]
-fn fn_00893280_set_mul_all_rows_but_the_nan_tie() {
+fn fn_00893280_set_mul() {
     use mercs2_physics::hkp::shape::set_mul;
     let v = load(include_str!("fn_vectors/00893280.vec"), "0x00893280");
     let (ok, other) = returned(&v);
     assert_eq!((ok.len(), other), (670, 0));
-    let mut tie_rows = Vec::new();
     for c in ok {
         let out = &c.outputs[0];
         let a: Transform = core::array::from_fn(|k| f32::from_bits(word(&c.inputs[1], 4 * k)));
         let b: Transform = core::array::from_fn(|k| f32::from_bits(word(&c.inputs[2], 4 * k)));
-        match std::panic::catch_unwind(|| set_mul(&a, &b)) {
-            Ok(got) => {
-                let snan = snan_row((0..16).map(|k| word(&c.inputs[1], 4 * k)).chain((0..16).map(|k| word(&c.inputs[2], 4 * k))));
-                check_lanes(out, 0, &got, "product", c.index, snan);
-            }
-            Err(_) => tie_rows.push(c.index),
-        }
+        let got = set_mul(&a, &b);
+        let snan = snan_row((0..16).map(|k| word(&c.inputs[1], 4 * k)).chain((0..16).map(|k| word(&c.inputs[2], 4 * k))));
+        check_lanes(out, 0, &got, "product", c.index, snan);
     }
-    assert_eq!(tie_rows, vec![2], "the only row the x87 model cannot decide must be case 2");
 }
 
 /// `0x893AD0`, the transpose copy of a transform's 3x3 rotation (`shape.rs`, the rotation part of `FUN_008931E0`'s rigid inverse,
