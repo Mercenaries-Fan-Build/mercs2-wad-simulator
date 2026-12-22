@@ -1,0 +1,242 @@
+# 0x4FED00 (its body, entered through the jump at 0x4FED07 -> 0x54B441 `mov ecx,[0x245D8F4]` -> 0x4FED0C): the road's path point
+# nearest a point, its distance and its place in the world. The port item is RoadGraph::road_distance.
+# stdcall `ret 0xC`; eax = the road's key; stack: a1 = the point (3 floats; the exe reuses this slot as its best-index local),
+# a2 = the out place (3 floats, written at 0x4FEE3D..0x4FEE4A), a3 = the out distance (one float, written at 0x4FEDB2 and
+# 0x4FEE10); al = 1 when it answered, 0 (0x4FEE57) when it did not.
+# What it reads, in the order it reads it (disassembly of 0x4FED00..0x4FEE60 read this session):
+#  - ecx = [0x245D8F4] = the Road pool 0x17BD8F8 (the word is a slot the dump resolves to that address, so the spec lays the
+#    pool out there: the global `road`). 0x5857E0(eax = key): with flags bit 3
+#    ([pool+8] >> 3 & 1) set it asks 0x64A090 on pool+0x18 (slot = (mult [+0x2C] * key) % size [+0x20], probing the slot -> key
+#    table [+0x34] until the key or -1), and the row is page [+0x38][slot >> shift [+0x26]] + ((count [+0x28] - 1) & slot) * i16
+#    stride [+0x24]; a slot whose table word is -1 (or an empty table: size 0) gives no row (eax 0).
+#  - row word 0 = the path's name; 0 (`jbe` at 0x4FED1F) -> false.
+#  - 0x463DC0(eax = name) is `jmp [0x24585F8]` -> the slot body 0x5E6830 (dump-disasm): EnterCriticalSection(0x1174FFC),
+#    then 0x874150({name, type 0xBCFE6314}) with edi = [0x1176630], leave. 0x874150 probes the 0x100-word table at edi+0x408 by the
+#    type (0x8242B0) and calls [[edi + 8 + 4*index]] vtable slot +8 (this = the handler object, one stack word = the request) -
+#    the handler is the `path` asset type's lookup by name, which is a stub here (returns the resident path object at 0x1800000);
+#    no entry for the type: eax = [edi+4] = 0 -> false (0x4FED2E).
+#  - path object: u16 state at +0x14 (2 or 4 only, 0x4FED38..0x4FED42), count at +0x1C, points (12 bytes each) at [+0x24].
+#  - 0x665AF0(key) -> the transform (the pool 0xDF9C90 laid out as 004fea80.yaml says); false -> false (0x4FED53).
+#  - 0x824E20(eax = transform, ecx = a1) -> the point in the road's frame (D3DX, the dump's d3dx9_36); then per point
+#    |px - lx| (0x401750 fabs) + |pz - lz|, stored as a float to a3 for point 0 (0x4FEDB2) and, from point 1 on, compared
+#    `fcomip` against the stored float and stored when it is smaller (0x4FEDFE..0x4FEE10); the place is 0x824D90 of the best
+#    point (0x4FEE32), copied to a2.
+# Cases: found with states 2 and 4; state 0/3/1 (false); road absent; road word 0 = 0; no `path` type in the registry; no
+# transform; ties (the first kept); the nearest the last, the middle and the first; rotated frames; non-unit and zero
+# quaternions; NaN / infinite / huge points; a probe that wraps and one that collides.
+# A road path with no points is not run: the exe reads point 0 of whatever is behind the pointer (0x4FED70), which the port
+# does not have.
+function: 0x004fed00
+name: road_distance
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+libraries: [d3dx9_36.dll]
+stubs:
+  - name: asset
+    convention: thiscall
+    args: [{name: handler}, {name: request, bytes: 8}]
+    returns: 0x01800000
+args:
+  - {name: key, kind: int, reg: eax, edges: none}
+  - {name: at, kind: in, size: 12, fields: [{name: ax, offset: 0, kind: f32, default: 12.0}, {name: ay, offset: 4, kind: f32, default: 0.0}, {name: az, offset: 8, kind: f32, default: 205.0}]}
+  - {name: place, kind: out, size: 12, fill: 0xCD}
+  - {name: dist, kind: out, size: 4, fill: 0xCD}
+  - name: road
+    kind: global
+    address: 0x017BD8F8
+    size: 0x80
+    fields:
+      - {name: rflags, offset: 0x08, kind: int, default: 8}
+      - {name: rstride, offset: 0x24, kind: u16, default: 0x10}
+      - {name: rshift, offset: 0x26, kind: u8, default: 3}
+      - {name: rcount, offset: 0x28, kind: int, default: 8}
+      - {name: rsize, offset: 0x20, kind: int, default: 8}
+      - {name: rmult, offset: 0x2C, kind: int, default: 1}
+      - {name: rtablep, offset: 0x34, kind: ptr, to: rtable}
+      - {name: rpagesp, offset: 0x38, kind: ptr, to: rpagearr}
+  - name: rtable
+    kind: heap
+    size: 0x20
+    fill: 0xFF
+    fields:
+      - {name: rt0, offset: 0x00, kind: int, default: 0xFFFFFFFF}
+      - {name: rt1, offset: 0x04, kind: int, default: 0x11}
+      - {name: rt2, offset: 0x08, kind: int, default: 0x19}
+      - {name: rt7, offset: 0x1C, kind: int, default: 0x2F}
+  - name: rpagearr
+    kind: heap
+    size: 8
+    fields: [{name: rpage0, offset: 0, kind: ptr, to: rpage}]
+  - name: rpage
+    kind: heap
+    size: 0x80
+    fields:
+      - {name: rn0, offset: 0x00, kind: int, default: 0x1237}
+      - {name: rn1, offset: 0x10, kind: int, default: 0x1234}
+      - {name: rn2, offset: 0x20, kind: int, default: 0x1235}
+      - {name: rn7, offset: 0x70, kind: int, default: 0x1236}
+  - {name: registry_ptr, kind: global, address: 0x01176630, size: 4, fields: [{name: regp, offset: 0, kind: ptr, to: registry}]}
+  - {name: critical, kind: global, address: 0x01174FFC, size: 0x28}
+  - name: registry
+    kind: heap
+    size: 0x810
+    fields:
+      - {name: regtype, offset: 0x458, kind: int, default: 0xBCFE6314}
+      - {name: reghandler, offset: 0x58, kind: ptr, to: handler}
+  - name: handler
+    kind: heap
+    size: 8
+    fields: [{name: vtp, offset: 0, kind: ptr, to: vtable}]
+  - name: vtable
+    kind: heap
+    size: 0x10
+    fields: [{name: slot8, offset: 8, kind: stub, to: asset}]
+  - name: pathobj
+    kind: global
+    address: 0x01800000
+    size: 0x40
+    fields:
+      - {name: state, offset: 0x14, kind: u16, default: 2}
+      - {name: count, offset: 0x1C, kind: int, default: 5}
+      - {name: pointsp, offset: 0x24, kind: ptr, to: points}
+  - name: points
+    kind: heap
+    size: 0x60
+    fields:
+      - {name: p0x, offset: 0x00, kind: f32, default: 0.0}
+      - {name: p0y, offset: 0x04, kind: f32, default: 0.0}
+      - {name: p0z, offset: 0x08, kind: f32, default: 0.0}
+      - {name: p1x, offset: 0x0C, kind: f32, default: 10.0}
+      - {name: p1y, offset: 0x10, kind: f32, default: 0.0}
+      - {name: p1z, offset: 0x14, kind: f32, default: 0.0}
+      - {name: p2x, offset: 0x18, kind: f32, default: 10.0}
+      - {name: p2y, offset: 0x1C, kind: f32, default: 1.5}
+      - {name: p2z, offset: 0x20, kind: f32, default: 10.0}
+      - {name: p3x, offset: 0x24, kind: f32, default: 20.0}
+      - {name: p3y, offset: 0x28, kind: f32, default: 0.0}
+      - {name: p3z, offset: 0x2C, kind: f32, default: 10.0}
+      - {name: p4x, offset: 0x30, kind: f32, default: 20.0}
+      - {name: p4y, offset: 0x34, kind: f32, default: 0.0}
+      - {name: p4z, offset: 0x38, kind: f32, default: 20.0}
+      - {name: p5x, offset: 0x3C, kind: f32, default: 30.0}
+      - {name: p5y, offset: 0x40, kind: f32, default: 0.0}
+      - {name: p5z, offset: 0x44, kind: f32, default: 20.0}
+  - name: pool
+    kind: global
+    address: 0x00DF9C90
+    size: 0x80
+    fields:
+      - {name: flags, offset: 0x08, kind: int, default: 8}
+      - {name: rows, offset: 0x20, kind: int, default: 8}
+      - {name: stride, offset: 0x24, kind: u16, default: 0x20}
+      - {name: shift, offset: 0x26, kind: u8, default: 3}
+      - {name: hcount, offset: 0x34, kind: int, default: 1}
+      - {name: hsize, offset: 0x3C, kind: int, default: 8}
+      - {name: mult, offset: 0x40, kind: int, default: 1}
+      - {name: keysp, offset: 0x44, kind: ptr, to: keys}
+      - {name: tablep, offset: 0x48, kind: ptr, to: table}
+      - {name: pagesp, offset: 0x70, kind: ptr, to: pagearr}
+  - {name: template, kind: global, address: 0x017C02D8, size: 0x40, fields: [{name: tflags, offset: 0x08, kind: int, default: 8}]}
+  - name: keys
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: k0, offset: 0x00, kind: int, default: 0x11}
+      - {name: k1, offset: 0x04, kind: int, default: 0x19}
+      - {name: k2, offset: 0x08, kind: int, default: 0x2F}
+  - name: table
+    kind: heap
+    size: 0x20
+    fill: 0xFF
+    fields:
+      - {name: t1, offset: 0x04, kind: int, default: 0}
+      - {name: t2, offset: 0x08, kind: int, default: 1}
+      - {name: t7, offset: 0x1C, kind: int, default: 2}
+  - name: pagearr
+    kind: heap
+    size: 8
+    fields: [{name: page0, offset: 0, kind: ptr, to: page}]
+  - name: page
+    kind: heap
+    size: 0x100
+    fields:
+      - {name: x0, offset: 0x00, kind: f32, default: 100.0}
+      - {name: y0, offset: 0x04, kind: f32, default: 5.0}
+      - {name: z0, offset: 0x08, kind: f32, default: 200.0}
+      - {name: qx0, offset: 0x10, kind: f32, default: 0.0}
+      - {name: qy0, offset: 0x14, kind: f32, default: 0.0}
+      - {name: qz0, offset: 0x18, kind: f32, default: 0.0}
+      - {name: qw0, offset: 0x1C, kind: f32, default: 1.0}
+      - {name: x1, offset: 0x20, kind: f32, default: -50.0}
+      - {name: y1, offset: 0x24, kind: f32, default: 0.0}
+      - {name: z1, offset: 0x28, kind: f32, default: 30.0}
+      - {name: qx1, offset: 0x30, kind: f32, default: 0.0}
+      - {name: qy1, offset: 0x34, kind: f32, default: 0.7071068}
+      - {name: qz1, offset: 0x38, kind: f32, default: 0.0}
+      - {name: qw1, offset: 0x3C, kind: f32, default: 0.7071068}
+      - {name: x2, offset: 0x40, kind: f32, default: 0.0}
+      - {name: y2, offset: 0x44, kind: f32, default: 0.0}
+      - {name: z2, offset: 0x48, kind: f32, default: 0.0}
+      - {name: qx2, offset: 0x50, kind: f32, default: 0.1}
+      - {name: qy2, offset: 0x54, kind: f32, default: 0.2}
+      - {name: qz2, offset: 0x58, kind: f32, default: 0.3}
+      - {name: qw2, offset: 0x5C, kind: f32, default: 0.9}
+capture: [eax, "out:place", "out:dist", calls]
+cases:
+  - {key: 0x11}
+  - {key: 0x11, pathobj: {state: 4}}
+  - {key: 0x11, pathobj: {state: 0}}
+  - {key: 0x11, pathobj: {state: 1}}
+  - {key: 0x11, pathobj: {state: 3}}
+  - {key: 0x11, pathobj: {state: 6}}
+  - {key: 0x77}
+  - {key: 0x11, rpage: {rn1: 0}}
+  - {key: 0x11, registry: {regtype: 0x1234}}
+  - {key: 0x11, registry: {regtype: 0}}
+  - {key: 0x11, table: {t1: 0xFFFFFFFF}}
+  - {key: 0x19}
+  - {key: 0x2F}
+  - {key: 0x19, at: {ax: 0.0, az: 0.0}}
+  - {key: 0x2F, at: {ax: 5.0, ay: 9.0, az: 5.0}}
+  - {key: 0x11, at: {ax: 100.0, ay: 5.0, az: 200.0}}
+  - {key: 0x11, at: {ax: 130.0, az: 220.0}}
+  - {key: 0x11, at: {ax: 120.0, az: 210.0}}
+  - {key: 0x11, at: {ax: 110.0, az: 200.0}}
+  - {key: 0x11, at: {ax: 110.0, az: 205.0}}
+  - {key: 0x11, at: {ax: 103.0, az: 200.0}}
+  - {key: 0x11, at: {ax: 105.0, az: 203.0}}
+  - {key: 0x11, pathobj: {count: 1}}
+  - {key: 0x11, pathobj: {count: 2}}
+  - {key: 0x11, pathobj: {count: 6}}
+  - {key: 0x11, pathobj: {count: 6}, at: {ax: 130.0, az: 220.0}}
+  - {key: 0x11, points: {p1x: 0.0, p1z: 0.0}}
+  - {key: 0x11, points: {p1x: 0.0, p1z: 0.0, p2x: 0.0, p2z: 0.0, p3x: 0.0, p3z: 0.0, p4x: 0.0, p4z: 0.0}}
+  - {key: 0x11, points: {p0x: 50.0, p0z: 50.0}}
+  - {key: 0x11, at: {ax: "nan"}}
+  - {key: 0x11, at: {az: "nan"}}
+  - {key: 0x11, at: {ax: "inf"}}
+  - {key: 0x11, at: {ax: "-inf", az: "inf"}}
+  - {key: 0x11, at: {ax: 1.0e30, az: 1.0e30}}
+  - {key: 0x11, at: {ay: 1000.0}}
+  - {key: 0x11, points: {p2x: "nan"}}
+  - {key: 0x11, points: {p0x: "nan"}}
+  - {key: 0x11, points: {p3z: "inf"}}
+  - {key: 0x11, page: {x0: 0.0, y0: 0.0, z0: 0.0}}
+  - {key: 0x11, page: {qx0: 0.0, qy0: 0.0, qz0: 0.0, qw0: 0.0}}
+  - {key: 0x11, page: {qx0: 0.5, qy0: 0.5, qz0: 0.5, qw0: 0.5}}
+  - {key: 0x11, page: {qx0: 0.0, qy0: 1.0, qz0: 0.0, qw0: 0.0}}
+  - {key: 0x11, page: {qx0: 3.0, qy0: 0.0, qz0: 4.0, qw0: 0.0}}
+  - {key: 0x11, page: {qx0: "nan"}}
+  - {key: 0x19, at: {ax: -40.0, az: 40.0}}
+  - {key: 0x19, at: {ax: -45.0, az: 25.0}}
+  - {key: 0x2F, at: {ax: 12.0, az: 3.0}}
+  - {key: 0x2F, page: {qx2: 0.0, qy2: 0.0, qz2: 0.0, qw2: 1.0}, at: {ax: 21.0, az: 19.0}}
+  - {key: 0x11, at: {ax: 100.0, az: 190.0}, points: {p0x: 0.0, p0z: 0.0}}
+  - {key: 0x11, at: {ax: 111.0, az: 205.0}, pathobj: {count: 3}}
+  - {key: 0x11, at: {ax: 125.0, az: 225.0}, pathobj: {count: 4}}
+  - {key: 0x11, at: {ax: 135.0, az: 230.0}, pathobj: {count: 6}}
+  - {key: 0x11, at: {ax: 135.0, az: 230.0}, pathobj: {count: 6}, points: {p5x: 1000.0}}
+  - {key: 0x11, at: {ax: 100.5, az: 200.5}}
