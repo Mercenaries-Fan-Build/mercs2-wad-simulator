@@ -83,9 +83,8 @@ fn fn_005dd830_is_coop_multiplayer() {
     assert!(absent >= 2, "a missing player is reached: {absent}");
 }
 
-/// `0x006345B0` (the profile's flag reset): the dirty byte `+0x11` and the server byte `+0x10` of the port's profile are the exe's
-/// bytes after the call, the exe wrote nothing else outside `+0x12`..`+0x16` and `+0xA867` (which the port does not hold), and
-/// the exe ran `0x00634990` once. Only those two bytes are the port's; the other six are not compared with anything.
+/// `0x006345B0` (the profile's flag reset): bytes `+0x10`..`+0x16` and `+0xA867` of the port's profile are the exe's bytes after
+/// the call, the exe wrote nothing else, and the exe ran `0x00634990` once (the port logs it, not ported).
 #[test]
 fn fn_006345b0_reset_flags_part() {
     let text = include_str!("fn_vectors/006345b0.vec");
@@ -95,21 +94,23 @@ fn fn_006345b0_reset_flags_part() {
     assert_eq!(ok.len(), 6, "the vectors file has its cases");
     for c in ok {
         let (before, after, calls) = (&c.inputs[0], &c.outputs[0], &c.outputs[1]);
-        let mut p = PlayerProfile { dirty: before[0x11] != 0, server_online: before[0x10], ..PlayerProfile::default() };
+        let mut p = PlayerProfile {
+            dirty: before[0x11] != 0,
+            server_online: before[0x10],
+            flags_12_16: [before[0x12], before[0x13], before[0x14], before[0x15], before[0x16]],
+            flag_a867: before[0xA867],
+            ..PlayerProfile::default()
+        };
         p.reset_flags();
         assert_eq!(after[0x11], u8::from(p.dirty), "+0x11 dirty, case {}", c.index);
         assert_eq!(after[0x10], p.server_online, "+0x10 server, case {}", c.index);
+        assert_eq!(&after[0x12..0x17], &p.flags_12_16, "+0x12..+0x16, case {}", c.index);
+        assert_eq!(after[0xA867], p.flag_a867, "+0xA867, case {}", c.index);
         let mut rest = after.clone();
         for off in [0x10usize, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0xA867] {
             rest[off] = before[off];
         }
         assert_eq!(&rest, before, "no other byte of the profile is written, case {}", c.index);
-        assert_eq!(
-            [after[0x12], after[0x13], after[0x14], after[0x15], after[0x16], after[0xA867]],
-            [0, 1, 0, 0, 0, 0],
-            "the bytes the port does not hold, case {}",
-            c.index
-        );
         assert_eq!(call_count(calls), 1, "0x00634990 runs once, case {}", c.index);
     }
 }
