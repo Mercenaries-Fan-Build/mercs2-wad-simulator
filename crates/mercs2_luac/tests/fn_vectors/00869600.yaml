@@ -1,0 +1,46 @@
+# FUN_00869600 (pc-v10, 0x869600..0x86966B): `luaH_new` (ltable.c:366); the list row 0x869610 is its tail (the exe's code from the `call 0x86D390` for the table on:
+# 0x869600 is `push ebx; push ebp; mov ebp,[esp+0xc]; push esi; push edi; xor ebx,ebx; push ebx; push file; push ebx; push ebx; push ebp ...` and falls through to
+# 0x869610). Convention (PROVEN, disassembly): cdecl, stack: [esp+4] = L, [esp+8] = narray, [esp+0xC] = nhash; result in EAX (the new Table*); `ret` pops 0.
+# Body: t = luaM_realloc_(L, NULL, 0, 0x20, file, line) (0x86D390, a recording stub: the six words; it answers the table block); t->next (+0) = G->rootgc (+0x1C of
+# G = [L+0x10]); G->rootgc = t; t->marked (+5) = G->currentwhite (+0x14) & 3; t->tt (+4) = 5; t->metatable (+8) = 0; t->flags (+6) = 0xFF; t->array (+0xC) = 0;
+# t->sizearray (+0x1C) = 0; t->lsizenode (+7) = 0; t->node (+0x10) = 0xB92294 (dummynode); then setarrayvector 0x869180 (EDI = narray, ESI = t: realloc of the array part
+# (the stub: L, 0, 0, 8 * narray... see the recorded words), the new slots' tags set to nil (0), sizearray = narray) and setnodevector 0x8691F0 (EAX = nhash, EDI = t:
+# nhash 0 -> dummynode, lsizenode 0, lastfree = node + 0 (+0x14); else lsize = ceil(log2(nhash)) (> 26 -> error), node vector from the stub, every node
+# (value tag nil, key tag nil, next NULL), lastfree (+0x14) = node + size * 0x14).
+# The stub answers, in call order: the table block, the array block, the node block (heap blocks `tb`, `ab`, `nb` of the spec).
+# Cases: (narray, nhash) = (3, 4), (1, 1), (5, 2), (2, 3) (3 nodes -> 4), (7, 8), (4, 0) (dummy node vector).
+function: 0x00869600
+name: fn_00869600
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: realloc
+    convention: cdecl
+    args: [{name: L}, {name: block}, {name: osize}, {name: nsize}, {name: file}, {name: line}]
+    returns: [0x0e0003c0, 0x0e000500, 0x0e000700]
+    at: 0x0086d390
+args:
+  - {name: L, kind: in, size: 0x40, fields: [{name: g, offset: 0x10, kind: ptr, to: g}]}
+  - {name: narray, kind: int, default: 3, edges: none}
+  - {name: nhash, kind: int, default: 4, edges: none}
+  - name: g
+    kind: inout
+    size: 0x80
+    fields:
+      - {name: cw, offset: 0x14, kind: u8, default: 0x01, edges: none}
+      - {name: root, offset: 0x1c, kind: int, default: "0x0e000007", edges: none}
+      - {name: ptb, offset: 0x60, kind: ptr, to: tb}
+      - {name: pab, offset: 0x64, kind: ptr, to: ab}
+      - {name: pnb, offset: 0x68, kind: ptr, to: nb}
+  - {name: tb, kind: inout, size: 0x40, fill: 0xCD}
+  - {name: ab, kind: inout, size: 0x100, fill: 0xCD}
+  - {name: nb, kind: inout, size: 0x400, fill: 0xCD}
+capture: [eax, "out:g", "out:tb", "out:ab", "out:nb", calls]
+cases:
+  - {narray: 3, nhash: 4}
+  - {narray: 1, nhash: 1}
+  - {narray: 5, nhash: 2}
+  - {narray: 2, nhash: 3}
+  - {narray: 7, nhash: 8}
+  - {narray: 4, nhash: 0}
+  - {narray: 30, nhash: 16}
