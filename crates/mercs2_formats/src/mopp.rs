@@ -1053,6 +1053,12 @@ pub fn query_aabb_steps(
         vm.qmin[k] = fistp(quantize(cmin[k], info.offset[k], info.ints_per_unit)).wrapping_sub(1);
         vm.qmax[k] = fistp(quantize(cmax[k], info.offset[k], info.ints_per_unit)).wrapping_add(1);
     }
+    run_quantized(vm, code)
+}
+
+/// The tail both set-ups share: the root state from the quantized bounds in `vm` and the VM run
+/// (`FUN_00A49960` @`0xA49A4F..0xA49AC0`; `FUN_00A495C0` @`0xA498C4..0xA4994D`).
+fn run_quantized(mut vm: QueryVm<'_>, code: &[u8]) -> Result<(Vec<u32>, usize), String> {
     let root = QueryState {
         h: vm.qmax.map(|q| (q >> 16).wrapping_add(1)), // @0xA49A5B..0xA49A83
         l: vm.qmin.map(|q| q >> 16),                   // @0xA49A4F, 0xA49A66, 0xA49A7C
@@ -1068,6 +1074,33 @@ pub fn query_aabb_steps(
     };
     vm.run(root, 0, 0)?;
     Ok((vm.keys, vm.steps))
+}
+
+/// `FUN_00A495C0`: the integer bounds of an oriented box in the MOPP's frame, `(qmin, qmax)` as it stores them at
+/// `this+0x20` and `this+0x10`. The box is the extent `half` taken through the 3x4 transform (`rows` and
+/// `translation`, at `+0x00/+0x10/+0x20` and `+0x30` of the block) and grown by `radius`. Per axis `j`, each
+/// product `rows[k][j] * half[k]` is stored as an f32 and made positive; `e = ((|rows[1][j]*half[1]| +
+/// |rows[0][j]*half[0]|) + |rows[2][j]*half[2]|) + radius`; the centre is `c = translation[j] - info.offset[j]`; the
+/// bounds are `fistp((c + e) * ints_per_unit) + 1` and `fistp((-e + c) * ints_per_unit) - 1`, every step rounded to f32,
+/// `fistp` as [`query_aabb`]'s.
+pub fn obb_query_bounds(info: &MoppInfo, rows: &[[f32; 3]; 3], translation: [f32; 3], half: [f32; 3], radius: f32) -> ([i32; 3], [i32; 3]) {
+    let (mut qmin, mut qmax) = ([0i32; 3], [0i32; 3]);
+    for j in 0..3 {
+        let term = |k: usize| (rows[k][j] * half[k]).abs();
+        let e = ((term(1) + term(0)) + term(2)) + radius;
+        let c = translation[j] - info.offset[j];
+        qmax[j] = fistp((c + e) * info.ints_per_unit).wrapping_add(1);
+        qmin[j] = fistp((-e + c) * info.ints_per_unit).wrapping_sub(1);
+    }
+    (qmin, qmax)
+}
+
+/// `FUN_00A495C0` as the MOPP query: [`query_aabb`] for an oriented box ([`obb_query_bounds`]). The keys the VM
+/// returns, as the AABB query returns them.
+pub fn query_obb(code: &[u8], info: &MoppInfo, rows: &[[f32; 3]; 3], translation: [f32; 3], half: [f32; 3], radius: f32) -> Result<Vec<u32>, String> {
+    let (qmin, qmax) = obb_query_bounds(info, rows, translation, half, radius);
+    let vm = QueryVm { code, qmin, qmax, chunk_mask: 0, keys: Vec::new(), steps: 0 };
+    run_quantized(vm, code).map(|(keys, _)| keys)
 }
 
 /// `FUN_00A12380` @`0xA1238C..0xA12490`: bound the query's min from below by the frame origin and its
