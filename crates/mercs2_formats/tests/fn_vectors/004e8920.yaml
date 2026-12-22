@@ -1,0 +1,35 @@
+# 0x004E8920: the HealthLow pick of a population unit list (the `HEALTH_LOW` arm of RuntimeUnitList::draw_health,
+# unit_list.rs:160). Instructions read (pc-v10, decompiled 2026-12-22; FUN_004e8920):
+#   ecx  = the weights base P (signed dwords, one per unit; element j is P[j]).
+#   edi  = n, the unit count (the loop starts at n).
+#   xmm0 = health (f32); t = health * DAT_00B92870 (100.0 in the port's HEALTH_SCALE). Compare: t < (float)P[j].
+#   Count k: starting at element n-1, take elements from the end while t < P[j]; the loop stops at element 0.
+#   If k == 0 the function returns -1 and takes no draw. Else it steps the game LCG [0xDFCBAC] twice:
+#     u = s * 0x19660D + 0x3C6EF35F; s' = u * 0x19660D + 0x3C6EF35F; store s' at [0xDFCBAC];
+#     r = ((s' & 0xFFFF0000) | (u >> 16)) mod k (unsigned DIV); return n - 1 - r.
+#   The returned index is into the list: the port returns the unit, and the test gives unit id = index.
+# The weights array is a global at 0x00DFD000, a mapped image address no part of this function reads (the array has to
+# sit in mapped memory: the loop's last test reads P[-1] when every element exceeds t, and the harness has no mapping
+# before a heap or argument buffer). The explicit case with health 0 and weights 10..40 reads P[-1] = 0x00DFCFFC (every
+# weight exceeds t there), and its row returned, so that address is mapped in the harness.
+# Global written: [0xDFCBAC] (the spec's `seed`, captured with `mem:`).
+function: 0x004e8920
+name: health_low_pick
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: P, kind: int, reg: ecx, min: 0x00DFD000, max: 0x00DFD000, edges: bounded}
+  - {name: n, kind: int, reg: edi, min: 1, max: 4, edges: bounded}
+  - {name: health, kind: f32, reg: xmm0, min: 0, max: 1.5}
+  - {name: weights, kind: global, address: 0x00DFD000, size: 0x10, fields: [{name: w0, offset: 0, kind: int, min: -50, max: 150}, {name: w1, offset: 4, kind: int, min: -50, max: 150}, {name: w2, offset: 8, kind: int, min: -50, max: 150}, {name: w3, offset: 0xC, kind: int, min: -50, max: 150}]}
+  - {name: seed, kind: global, address: 0x00DFCBAC, size: 4}
+capture: [eax, "mem:0x00DFCBAC:4"]
+cases:
+  - {weights: {w0: 0, w1: 0, w2: 0, w3: 0}, n: 1, health: 0}
+  - {weights: {w0: 10, w1: 20, w2: 30, w3: 40}, n: 4, health: 0.25}
+  - {weights: {w0: 10, w1: 20, w2: 30, w3: 40}, n: 4, health: 0.5}
+  - {weights: {w0: 10, w1: 20, w2: 30, w3: 40}, n: 4, health: 1.0}
+  - {weights: {w0: 10, w1: 20, w2: 30, w3: 40}, n: 4, health: 0.0}
+  - {weights: {w0: 40, w1: 30, w2: 20, w3: 10}, n: 3, health: 0.2}
+  - {weights: {w0: 5, w1: 5, w2: 50, w3: 50}, n: 4, health: 0.3}
+generate: {seed: 1, count: 120, edges: true}
