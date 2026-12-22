@@ -19,7 +19,7 @@ use super::joint::Joint;
 use super::slab::Slab;
 use super::ufloat8;
 use super::world::{SolverInfo, Step};
-use super::x87::{ld, st};
+use super::x87::{fadd, fmul, ld, st};
 
 /// `qword 0xBEAA68`: FLT_EPSILON = 2⁻²³, added to K and to a record's first float before its opcode.
 pub(crate) const EPS: f64 = 1.192_092_895_507_812_5e-7;
@@ -173,7 +173,7 @@ impl Accumulator {
             return v;
         }
         let c = &self.rotation;
-        [0, 1, 2].map(|k| st((ld(c[1][k]) * ld(v[1]) + ld(v[0]) * ld(c[0][k])) + ld(c[2][k]) * ld(v[2])))
+        [0, 1, 2].map(|k| st(fadd(fadd(fmul(ld(c[1][k]), ld(v[1])), fmul(ld(v[0]), ld(c[0][k]))), fmul(ld(c[2][k]), ld(v[2])))))
     }
 }
 
@@ -474,16 +474,16 @@ fn build_chain(chain: &[ConstraintModifier], atom: &mut ContactAtom, q: &QueryIn
 /// the mass for the rolling row. The friction rows add (s_y + s_x) first, which gives the same bits.
 pub(crate) fn effective_mass_sum(a: &Accumulator, b: &Accumulator, ang_a: &[f32], ang_b: &[f32], with_mass: bool) -> f32 {
     let s = [0, 1, 2].map(|j| {
-        let qa = st(ld(ang_a[j]) * ld(ang_a[j]));
-        let qb = st(ld(ang_b[j]) * ld(ang_b[j]));
-        let sa = st(ld(a.inv_inertia_and_mass[j]) * ld(qa));
-        let sb = st(ld(b.inv_inertia_and_mass[j]) * ld(qb));
-        ld(st(ld(sb) + ld(sa)))
+        let qa = st(fmul(ld(ang_a[j]), ld(ang_a[j])));
+        let qb = st(fmul(ld(ang_b[j]), ld(ang_b[j])));
+        let sa = st(fmul(ld(a.inv_inertia_and_mass[j]), ld(qa)));
+        let sb = st(fmul(ld(b.inv_inertia_and_mass[j]), ld(qb)));
+        ld(st(fadd(ld(sb), ld(sa))))
     });
-    let sum = (s[0] + s[1]) + s[2];
+    let sum = fadd(fadd(s[0], s[1]), s[2]);
     if with_mass {
-        let m = st(ld(b.inv_inertia_and_mass[3]) + ld(a.inv_inertia_and_mass[3]));
-        st(sum + ld(m))
+        let m = st(fadd(ld(b.inv_inertia_and_mass[3]), ld(a.inv_inertia_and_mass[3])));
+        st(fadd(sum, ld(m)))
     } else {
         st(sum)
     }
