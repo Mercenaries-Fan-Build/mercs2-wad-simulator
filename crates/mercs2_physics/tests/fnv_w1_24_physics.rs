@@ -387,6 +387,25 @@ fn fn_00a06f60_motion_state_block() {
     }
 }
 
+/// `0x88EB30`, `rotate` (`shape.rs`): the vector turned by the transform's rotation part, out = (x, y, z, +0). The port's
+/// [`rotate`] is the same three sums in the asm's operand order; the w lane is the exe's +0.
+#[test]
+fn fn_0088eb30_rotate() {
+    use mercs2_physics::hkp::shape::rotate;
+    let v = load(include_str!("fn_vectors/0088eb30.vec"), "0x0088eb30");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (502, 0));
+    for c in ok {
+        let out = &c.outputs[0];
+        let t: Transform = core::array::from_fn(|k| f32::from_bits(word(&c.inputs[1], 4 * k)));
+        let vec3: [f32; 3] = core::array::from_fn(|k| f32::from_bits(word(&c.inputs[2], 4 * k)));
+        let got = rotate(&t, &vec3);
+        let snan = snan_row((0..16).map(|k| word(&c.inputs[1], 4 * k)).chain((0..3).map(|k| word(&c.inputs[2], 4 * k))));
+        check_lanes(out, 0, &got, "rotated vector", c.index, snan);
+        check_lanes(out, 12, &[0.0], "w", c.index, snan);
+    }
+}
+
 /// `0x893AD0`, the transpose copy of a transform's 3x3 rotation (`shape.rs`, the rotation part of `FUN_008931E0`'s rigid inverse,
 /// run as [`inverse`]): out[4c+r] = t[4r+c] for c, r in 0..3, the w lanes +0 (`+0xC`, `+0x1C`, `+0x2C`). The translation (`+0x30`)
 /// is not written by this function: the exe leaves those bytes as they were, and that is checked; the port's [`inverse`] computes
