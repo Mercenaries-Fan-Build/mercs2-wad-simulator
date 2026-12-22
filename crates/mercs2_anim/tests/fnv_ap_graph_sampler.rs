@@ -86,8 +86,22 @@ const REBUILD_STUB: u32 = 1;
 const ACQUIRE_STUB: u32 = 2;
 const FREE_STUB: u32 = 1;
 
+/// The word every spec seeds at the global `[0x01176630]`: `0x7458C6` loads it and passes it as the release's stack argument,
+/// which the port's release callback does not take (the callback's owner is the asset registry).
+const MGR_WORD: u32 = 0x5A5A_1234;
+
 /// A hold event as the exe makes it: `(acquire?, asset id, priority)`.
 type Event = (bool, u32, usize);
+
+/// Every byte of `out` equals `before` outside the listed ranges (the words the exe's function writes).
+fn only_written(case: u32, before: &[u8], out: &[u8], written: &[std::ops::Range<usize>]) {
+    assert_eq!(before.len(), out.len(), "case {case}: node size");
+    for i in 0..before.len() {
+        if !written.iter().any(|r| r.contains(&i)) {
+            assert_eq!(out[i], before[i], "case {case}: byte +0x{i:X} is not written by the function");
+        }
+    }
+}
 
 fn clip(id: u32) -> SamplerClip {
     SamplerClip { hash: id, duration: 1.0, root_speed: 1.0, events: Vec::new(), track_bones: vec![0xB0, 0xB1] }
@@ -116,6 +130,7 @@ fn exe_bind_events(cs: &[Call]) -> (Vec<Event>, bool) {
         match c.stub {
             RELEASE_STUB => {
                 assert_eq!(c.words[0], 3, "the release names priority 3 in ecx");
+                assert_eq!(c.words[2], MGR_WORD, "the release's stack word is the global [0x1176630]");
                 events.push((false, asset_id(&c.bytes[1]), c.words[0] as usize));
             }
             ACQUIRE_STUB => {
@@ -156,6 +171,7 @@ fn compare_bind(case: u32, node_in: &[u8], node_out: &[u8], new_word: u32, held_
         assert_eq!(s.track_map, vec![9, 9, 9], "case {case}: map kept");
     }
     assert_eq!(word(node_out, 0x3C), word(node_in, 0x3C), "case {case}: the context word is kept");
+    only_written(case, node_in, node_out, &[0x28..0x2C]);
 }
 
 /// `0x745860` with a held asset and a different new one, and with no new one: the held asset's hold is released (priority 3), the
@@ -217,6 +233,7 @@ fn fn_007458c0_release_asset() {
         let s = sampler(Some(id), false);
         let mut events = Vec::new();
         s.release_asset(|h, p| events.push((h, p)));
+        assert!(cs.iter().all(|k| k.words[2] == MGR_WORD), "case {}: the release's stack word is the global [0x1176630]", c.index);
         let exe: Vec<(u32, usize)> = cs.iter().map(|k| (asset_id(&k.bytes[1]), k.words[0] as usize)).collect();
         assert_eq!(events, exe, "case {}: release calls", c.index);
         assert_eq!(c.outputs[0], c.inputs[0], "case {}: the node is untouched", c.index);
@@ -231,6 +248,7 @@ fn compare_destruct(case: u32, node_in: &[u8], node_out: &[u8]) {
     assert_eq!(u16::from_le_bytes([node_out[8], node_out[9]]), head_in & 0xFFFC, "case {case}: header word");
     assert_eq!(word(node_out, 0x28), word(node_in, 0x28), "case {case}: the asset word stays");
     assert_eq!(word(node_out, 0x2C), word(node_in, 0x2C), "case {case}: the map word stays");
+    only_written(case, node_in, node_out, &[0..4, 8..10]);
 }
 
 fn run_destruct(node_in: &[u8], asset_id_in: u32) -> (Vec<(u32, usize)>, Sampler) {
@@ -245,6 +263,7 @@ fn run_destruct(node_in: &[u8], asset_id_in: u32) -> (Vec<(u32, usize)>, Sampler
 
 fn check_destruct_row(case: u32, node_in: &[u8], asset_id_in: u32, cs: &[Call], flag_free: bool) {
     let (events, s) = run_destruct(node_in, asset_id_in);
+    assert!(cs.iter().filter(|c| c.stub == RELEASE_STUB).all(|c| c.words[2] == MGR_WORD), "case {case}: the release's stack word is the global [0x1176630]");
     let exe_events: Vec<(u32, usize)> = cs.iter().filter(|c| c.stub == RELEASE_STUB).map(|c| (asset_id(&c.bytes[1]), c.words[0] as usize)).collect();
     assert_eq!(events, exe_events, "case {case}: release calls");
     let map_set = word(node_in, 0x2C) != 0;
