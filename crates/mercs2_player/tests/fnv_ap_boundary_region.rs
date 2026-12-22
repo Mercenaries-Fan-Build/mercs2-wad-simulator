@@ -227,7 +227,7 @@ fn fn_006a5420_report_edges() {
 #[test]
 fn fn_006a56a0_nearest_boundary_point() {
     let v = load(include_str!("fn_vectors/006a56a0.vec"), "0x006a56a0");
-    let (mut found, mut none, mut nulls_total, mut excl_found) = (0, 0, 0, 0);
+    let (mut found, mut none, mut nulls_total, mut excl_found, mut ties) = (0, 0, 0, 0, 0);
     for c in &v.cases {
         // The inputs in the spec's order: player, place, out, si0, si1, sx0, sx1, pi0, pi1, px0, px1.
         let (player, place, out_in) = (&c.inputs[0], &c.inputs[1], &c.inputs[2]);
@@ -238,6 +238,24 @@ fn fn_006a56a0_nearest_boundary_point() {
         let (best, point) = set.nearest_boundary_point(at);
         assert_eq!(best.to_bits(), c.output_u32(0), "the distance in xmm0, case {}", c.index);
         assert_eq!(&c.outputs[1], &out_block(out_in, point), "the whole out block, case {}", c.index);
+        // A tie the `best > distance` test decides: two regions the walk takes (inclusion of kind 2 or 4, exclusion that holds
+        // the place) at the least distance with different points.
+        let mut tied = Vec::new();
+        for (base, count_at, shapes, exclusion) in [(0x260, 0x2E8, &inc, false), (0x2F0, 0x378, &exc, true)] {
+            for (i, (record, pts)) in shapes.iter().enumerate().take((word_at(player, count_at) as usize).min(2)) {
+                if word_at(player, base + 8 * i + 4) == 0 {
+                    continue;
+                }
+                let shape = support::shape(record, pts);
+                if shape.kind_ok() && (!exclusion || shape.holds(at[0], at[2])) {
+                    let (d, p) = shape.nearest_point(at);
+                    if d.to_bits() == best.to_bits() && best != f32::MAX {
+                        tied.push(p.map(f32::to_bits));
+                    }
+                }
+            }
+        }
+        ties += usize::from(tied.iter().any(|t| *t != tied[0]));
         nulls_total += nulls;
         if point.is_some() {
             found += 1;
@@ -246,7 +264,7 @@ fn fn_006a56a0_nearest_boundary_point() {
             none += 1;
         }
     }
-    assert!(found >= 40 && none >= 10 && nulls_total >= 8 && excl_found >= 5, "paths reached: {found} found, {none} none, {nulls_total} null records, {excl_found} exclusion-only answers");
+    assert!(found >= 40 && none >= 10 && nulls_total >= 8 && excl_found >= 5 && ties >= 1, "paths reached: {found} found, {none} none, {nulls_total} null records, {excl_found} exclusion-only answers, {ties} ties of two regions");
 }
 
 /// `0x006A5650` (`BoundarySet::nearest_point_to_character`), every row: the character's place from the recorder of
