@@ -1,0 +1,38 @@
+name: the instance allocator's instance release (FUN_008345C0; InstanceAllocator::release)
+function: 0x008345c0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+imports: auto
+# Reads: eax = the instance (null: nothing but the lock), esi = the allocator: critical section +0x110 (modelled by imports: auto),
+#   byte +0x128, u16 +0x130, the ring at +0x7C (count +0x7C, cap +0x80, full +0x84, head +0x88, tail +0x8C, data pointer +0x90).
+# Writes: byte +0x128 != 0: calls the instance's vtable slot 0 with 1 (thiscall, ecx = instance; the stub) and +0x130 = +0x130 + 0xFFFF as a u16;
+#   byte +0x128 == 0: pushes the instance onto the ring at +0x7C (0x834930, run as the exe has it). Returns nothing.
+# Branches: instance null (JZ taken at 0x8345D7) = the {inst: null} case; +0x128 != 0 (0x8345E0 not taken) = the cases with pool 1 / 255;
+#   +0x128 == 0 = the cases with pool 0 (the push, its full branch by the ring fields).
+# The stub for vtable slot 0 is `destroy`: one thiscall argument (the flag) after ecx; the exe pops 4 (callee-cleaned).
+stubs:
+  - {name: destroy, convention: thiscall, args: [{name: self}, {name: flag}], returns: 0}
+args:
+  - {name: alloc, kind: inout, reg: esi, size: 0x150, fields: [
+      {name: count, offset: 0x7C, kind: int, min: -4, max: 20, edges: bounded, default: 3},
+      {name: cap, offset: 0x80, kind: int, min: 1, max: 8, edges: bounded, default: 8},
+      {name: full, offset: 0x84, kind: u8, min: 0, max: 255, edges: bounded, default: 0},
+      {name: head, offset: 0x88, kind: int, min: 0, max: 7, edges: bounded, default: 2},
+      {name: tail, offset: 0x8C, kind: int, min: 0, max: 7, edges: bounded, default: 5},
+      {name: data, offset: 0x90, kind: ptr, to: slots},
+      {name: pool, offset: 0x128, kind: u8, min: 0, max: 255, edges: bounded, default: 0},
+      {name: live, offset: 0x130, kind: u16, min: 0, max: 65535, edges: bounded, default: 4},
+      {name: instp, offset: 0x140, kind: ptr, to: inst}]}
+  - {name: slots, kind: heap, size: 0x20}
+  - {name: inst, kind: inout, reg: eax, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vtable}]}
+  - {name: vtable, kind: heap, size: 8, fields: [{name: slot0, offset: 0, kind: stub, to: destroy}]}
+capture: ["out:alloc", "out:slots", "calls"]
+cases:
+  - {inst: null}
+  - {alloc: {pool: 0}}
+  - {alloc: {pool: 1, live: 0}}
+  - {alloc: {pool: 255, live: 65535}}
+  - {alloc: {pool: 0, full: 1, head: 3, tail: 3}}
+  - {alloc: {pool: 0, full: 0, head: 0, tail: 0, cap: 1}}
+generate: {seed: 90, count: 100, edges: true}
