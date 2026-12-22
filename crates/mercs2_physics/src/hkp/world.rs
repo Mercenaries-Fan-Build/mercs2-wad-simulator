@@ -12,7 +12,7 @@
 //! manager `0x1FFDFF10`) where the reimplementation's data carries none, as each field says.
 
 use super::motion::Motion;
-use super::x87::{ld, st};
+use super::x87::{fdiv, fmul, ld, st};
 
 /// `hkStepInfo` (`hkpWorld` `+0x190`, copied to the collision input's `+0x50`): the step's start and
 /// end on the simulation's clock, its length and that length's inverse.
@@ -119,13 +119,13 @@ impl SolverInfo {
     /// (`0x8D5F80`–`0x8D5FF1`; `de fb` at `0x8D5FB1` is st(3)/st(0), `de f2` at `0x8D5FC2` st(0)/st(2)).
     pub fn set_tau_and_damping(&mut self, tau: f32, damping: f32) {
         self.tau = tau;
-        let friction_tau = st(0.5 * ld(tau));
+        let friction_tau = st(fmul(0.5, ld(tau)));
         self.friction_tau = friction_tau;
         self.damping = damping;
-        self.damp_div_tau = st(ld(damping) / ld(tau));
-        self.damp_div_friction_tau = st(ld(damping) / ld(friction_tau));
-        self.tau_div_damp = st(ld(tau) / ld(damping));
-        self.friction_tau_div_damp = st(ld(friction_tau) / ld(damping));
+        self.damp_div_tau = st(fdiv(ld(damping), ld(tau)));
+        self.damp_div_friction_tau = st(fdiv(ld(damping), ld(friction_tau)));
+        self.tau_div_damp = st(fdiv(ld(tau), ld(damping)));
+        self.friction_tau_div_damp = st(fdiv(ld(friction_tau), ld(damping)));
         self.integrate_velocity_factor = [self.tau_div_damp; 4];
         self.inv_integrate_velocity_factor = [self.damp_div_tau; 4];
     }
@@ -373,5 +373,84 @@ mod tests {
         assert_eq!(seen[7], ([3, 0], 8));
         assert_eq!(seen[11], ([2, 0], 12));
         assert_eq!(seen[15], ([0, 1], 0));
+    }
+}
+
+/// The exe's own bytes against the port's setter: `mercs2_probe fn-vectors` runs `0x8D5F80` on the spec's cases
+/// (`tests/fn_vectors/008d5f80.yaml` -> `.vec`), and the test feeds the same tau and damping to
+/// [`SolverInfo::set_tau_and_damping`] and compares the whole object bit for bit.
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// The signalling-NaN rule (BRIEF_LANE.md "Signalling NaNs"): see `cylinder::fn_vectors::is_signalling`.
+    fn is_signalling(bits: u32) -> bool {
+        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
+    }
+
+    /// The top fraction bit set on each NaN float at `offsets` of `buf` (the signalling-NaN rule).
+    fn quieted(buf: &[u8], offsets: &[usize]) -> Vec<u8> {
+        let mut out = buf.to_vec();
+        for &o in offsets {
+            let b = word(buf, o);
+            if b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0 {
+                out[o..o + 4].copy_from_slice(&(b | 0x0040_0000).to_le_bytes());
+            }
+        }
+        out
+    }
+
+    fn put(b: &mut [u8], off: usize, x: f32) {
+        b[off..off + 4].copy_from_slice(&x.to_le_bytes());
+    }
+
+    /// `fn_008d5f80_set_tau_and_damping`: `0x8D5F80` on all 343 rows (300 generated, the edge rows among them: zeros,
+    /// the ends of the range, infinities and NaNs). The words it writes are compared with the port's fields; the rest of
+    /// the object is the exe's input, and the test checks the exe left it as it was.
+    #[test]
+    fn fn_008d5f80_set_tau_and_damping() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/008d5f80.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x008d5f80"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.cases.len(), 343);
+        // the words the exe writes: tau, damping, frictionTau, the two lane arrays, and the four derived fields
+        const WRITTEN: [usize; 15] = [0x04, 0x08, 0x0C, 0x30, 0x34, 0x38, 0x3C, 0x40, 0x44, 0x48, 0x4C, 0x50, 0x54, 0x58, 0x5C];
+        let mut snan_rows = 0;
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let (inp, out) = (&c.inputs[0], &c.outputs[0]);
+            let (tau, damping) = (c.input_f32(1), c.input_f32(2));
+            let mut s = World::default().solver_info;
+            s.set_tau_and_damping(tau, damping);
+            let mut want = inp.clone();
+            put(&mut want, 0x04, s.tau);
+            put(&mut want, 0x08, s.damping);
+            put(&mut want, 0x0C, s.friction_tau);
+            for k in 0..4 {
+                put(&mut want, 0x30 + 4 * k, s.integrate_velocity_factor[k]);
+                put(&mut want, 0x40 + 4 * k, s.inv_integrate_velocity_factor[k]);
+            }
+            put(&mut want, 0x50, s.damp_div_tau);
+            put(&mut want, 0x54, s.tau_div_damp);
+            put(&mut want, 0x58, s.damp_div_friction_tau);
+            put(&mut want, 0x5C, s.friction_tau_div_damp);
+            let snan_row = is_signalling(tau.to_bits()) || is_signalling(damping.to_bits());
+            let (got, expect) = if snan_row {
+                snan_rows += 1;
+                (quieted(out, &WRITTEN), quieted(&want, &WRITTEN))
+            } else {
+                (out.clone(), want)
+            };
+            assert_eq!(got, expect, "case {} the object", c.index);
+        }
+        assert!(snan_rows > 0, "the signalling-NaN rule is exercised by some rows");
     }
 }
