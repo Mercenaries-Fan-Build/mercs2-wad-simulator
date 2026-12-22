@@ -1,0 +1,93 @@
+name: "0x8873B0 (blend the sampled transforms by weight)"
+function: 0x008873b0
+convention: cdecl
+fpu_cw: 0x027F
+# cdecl (params, pose, accumulated); params as 0x886F40. 0x8873BB splits on the map (mapped path 0x8873CC, unmapped
+# 0x887531); 0x8874BC negates the weight when the dot of the two rotations is below 0 (both signs come out of the
+# seeded rotations and the explicit opposite one). 3 transforms of 0x30 bytes each side; last <= 2, slots <= 3.
+# The defaults give every explicit case (the only ones with a null map or null byte weights) distinct non-zero lanes.
+args:
+  - {name: params, kind: in, size: 0x18, fields: [
+      {name: src, offset: 0, kind: ptr, to: src},
+      {name: last, offset: 4, kind: int, min: -1, max: 2, edges: bounded},
+      {name: slots, offset: 8, kind: int, min: 0, max: 3, edges: bounded},
+      {name: weight, offset: 0xC, kind: f32, min: -0.5, max: 1.5, default: 0.7},
+      {name: bytes, offset: 0x10, kind: ptr, to: bytes},
+      {name: map, offset: 0x14, kind: ptr, to: map}]}
+  - {name: pose, kind: inout, size: 144, fields: [
+      {name: pt0, offset: 0x00, kind: f32, min: -10, max: 10, default: 1.1},
+      {name: pt1, offset: 0x04, kind: f32, min: -10, max: 10, default: -2.2},
+      {name: pt2, offset: 0x08, kind: f32, min: -10, max: 10, default: 3.3},
+      {name: pt3, offset: 0x0C, kind: f32, min: -10, max: 10, default: -4.4},
+      {name: pr0, offset: 0x10, kind: f32, min: -1, max: 1, default: 0.13},
+      {name: pr1, offset: 0x14, kind: f32, min: -1, max: 1, default: -0.29},
+      {name: pr2, offset: 0x18, kind: f32, min: -1, max: 1, default: 0.41},
+      {name: pr3, offset: 0x1C, kind: f32, min: -1, max: 1, default: 0.57},
+      {name: ps0, offset: 0x20, kind: f32, min: -2, max: 2, default: 0.91},
+      {name: ps1, offset: 0x24, kind: f32, min: -2, max: 2, default: 0.83},
+      {name: ps2, offset: 0x28, kind: f32, min: -2, max: 2, default: 0.77},
+      {name: ps3, offset: 0x2C, kind: f32, min: -2, max: 2, default: 0.69},
+      {name: qt0, offset: 0x30, kind: f32, min: -10, max: 10, default: 5.5},
+      {name: qr0, offset: 0x40, kind: f32, min: -1, max: 1, default: -0.61},
+      {name: qr1, offset: 0x44, kind: f32, min: -1, max: 1, default: 0.23},
+      {name: qr2, offset: 0x48, kind: f32, min: -1, max: 1, default: 0.37},
+      {name: qr3, offset: 0x4C, kind: f32, min: -1, max: 1, default: -0.53},
+      {name: qs0, offset: 0x50, kind: f32, min: -2, max: 2, default: 0.63},
+      {name: ut0, offset: 0x60, kind: f32, min: -10, max: 10, default: -6.6},
+      {name: ur0, offset: 0x70, kind: f32, min: -1, max: 1, default: 0.71},
+      {name: ur3, offset: 0x7C, kind: f32, min: -1, max: 1, default: 0.47},
+      {name: us2, offset: 0x88, kind: f32, min: -2, max: 2, default: 0.59}]}
+  - {name: accum, kind: inout, size: 12, fields: [
+      {name: a0, offset: 0, kind: f32, min: 0, max: 2, default: 0.11},
+      {name: a1, offset: 4, kind: f32, min: 0, max: 2, default: 0.22},
+      {name: a2, offset: 8, kind: f32, min: 0, max: 2, default: 0.33}]}
+  - {name: src, kind: heap, size: 144, fields: [
+      {name: st0, offset: 0x00, kind: f32, min: -10, max: 10, default: 0.17},
+      {name: st1, offset: 0x04, kind: f32, min: -10, max: 10, default: 7.9},
+      {name: st2, offset: 0x08, kind: f32, min: -10, max: 10, default: -8.3},
+      {name: st3, offset: 0x0C, kind: f32, min: -10, max: 10, default: 9.1},
+      {name: sr0, offset: 0x10, kind: f32, min: -1, max: 1, default: -0.19},
+      {name: sr1, offset: 0x14, kind: f32, min: -1, max: 1, default: -0.31},
+      {name: sr2, offset: 0x18, kind: f32, min: -1, max: 1, default: 0.43},
+      {name: sr3, offset: 0x1C, kind: f32, min: -1, max: 1, default: -0.79},
+      {name: ss0, offset: 0x20, kind: f32, min: -2, max: 2, default: 1.01},
+      {name: ss1, offset: 0x24, kind: f32, min: -2, max: 2, default: 1.03},
+      {name: ss2, offset: 0x28, kind: f32, min: -2, max: 2, default: 1.07},
+      {name: ss3, offset: 0x2C, kind: f32, min: -2, max: 2, default: 1.09},
+      {name: tt0, offset: 0x30, kind: f32, min: -10, max: 10, default: -1.9},
+      {name: tr0, offset: 0x40, kind: f32, min: -1, max: 1, default: 0.51},
+      {name: tr1, offset: 0x44, kind: f32, min: -1, max: 1, default: 0.53},
+      {name: tr2, offset: 0x48, kind: f32, min: -1, max: 1, default: -0.67},
+      {name: tr3, offset: 0x4C, kind: f32, min: -1, max: 1, default: 0.73},
+      {name: ts0, offset: 0x50, kind: f32, min: -2, max: 2, default: 1.13},
+      {name: vt0, offset: 0x60, kind: f32, min: -10, max: 10, default: 2.9},
+      {name: vr0, offset: 0x70, kind: f32, min: -1, max: 1, default: -0.83},
+      {name: vr3, offset: 0x7C, kind: f32, min: -1, max: 1, default: -0.89},
+      {name: vs2, offset: 0x88, kind: f32, min: -2, max: 2, default: 1.17}]}
+  - {name: bytes, kind: heap, size: 3, fields: [
+      {name: b0, offset: 0, kind: u8, default: 255},
+      {name: b1, offset: 1, kind: u8, default: 128},
+      {name: b2, offset: 2, kind: u8, default: 1}]}
+  - {name: map, kind: heap, size: 6, fields: [
+      {name: m0, offset: 0, kind: u16, min: 0, max: 3, default: 2},
+      {name: m1, offset: 2, kind: u16, min: 0, max: 3, default: 0},
+      {name: m2, offset: 4, kind: u16, min: 0, max: 3, default: 1}]}
+capture: ["out:pose", "out:accum"]
+cases:
+  - {params: {last: -1, slots: 3}}
+  - {params: {last: 2, slots: 3}}
+  - {params: {last: 2, slots: 2}}
+  - {params: {last: 2, slots: 3}, map: {m0: 0xFFFF, m2: 3}}
+  - {params: {last: 2, slots: 3}, bytes: null}
+  - {params: {last: 0, slots: 3, weight: 0.5}, map: {m0: 0}, pose: {pr0: 0.0, pr1: 0.0, pr2: 0.0, pr3: 1.0}, src: {sr0: 0.0, sr1: 0.0, sr2: 0.0, sr3: -1.0}}
+  - {params: {last: 0, slots: 3, weight: 0.5}, map: {m0: 0}, pose: {pr0: 1.0, pr1: 0.0, pr2: 0.0, pr3: 0.0}, src: {sr0: 0.0, sr1: 1.0, sr2: 0.0, sr3: 0.0}}
+  - {params: {last: 2, slots: 3, weight: "inf"}}
+  - {params: {last: 2, slots: 3, weight: "-0"}}
+  - {params: {last: 2, slots: 3}, map: null}
+  - {params: {last: 2, slots: 3, weight: -0.4}, map: null}
+  - {params: {last: 2, slots: 3}, map: null, bytes: null}
+  - {params: {last: 2, slots: 3}, map: null, accum: null}
+  - {params: {last: 0, slots: 3, weight: 0.25}, map: null, accum: null}
+  - {params: {last: -1, slots: 3}, map: null}
+  - {params: {last: 1, slots: 3}, map: null, src: {sr0: "nan"}, pose: {pt0: "inf"}}
+generate: {seed: 13, count: 60, edges: false}
