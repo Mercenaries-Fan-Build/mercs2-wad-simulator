@@ -42,7 +42,7 @@ pub(crate) fn same_f32(exe: u32, port: f32) -> bool {
 
 /// The goal record of `0x38` bytes at `off`, as the port's [`Goal`] carries it: kind `+0x00`, target `+0x04`, weight
 /// `+0x08`, keep `+0x0C`, the place `+0x10..+0x1C`, seats `+0x1C`, the path's start (low word of `+0x20`), haste `+0x24`,
-/// timeout `+0x28`, running `+0x34`. Not mapped: `+0x2C`, `+0x30`, `+0x35` and the 12 bytes after an order's goal (their
+/// timeout `+0x28`, running `+0x34`, marked `+0x35`. Not mapped: `+0x2C`, `+0x30` and the 12 bytes after an order's goal (their
 /// meaning is not read), and bits 16 and up of `+0x20` (the end and the reverse of a path, whose codes are not read; a test
 /// asserts they are 0 in every record it reads, so this function's `after` and `reverse` are not compared). The drop height
 /// is not read from the record and is not compared.
@@ -63,6 +63,7 @@ pub(crate) fn goal_at(b: &[u8], off: usize) -> Goal {
             timeout: f(0x28),
         }),
         running: b[off + 0x34] != 0,
+        marked: b[off + 0x35] != 0,
         drop_height: 0.0,
     }
 }
