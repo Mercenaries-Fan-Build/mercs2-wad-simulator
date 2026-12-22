@@ -294,7 +294,7 @@ impl RoadGraph {
         self.nodes.get(usize::from(node)).map(|n| n.pos)
     }
 
-    /// `0x4FED00` (`eax` = road key; point, out distance, out place; `ecx` = `[0x245D8F4]`): the road's path point
+    /// `0x4FED00` (its body continues at `0x4FED0C`; `eax` = road key; point, out distance, out place; `ecx` = `[0x245D8F4]`): the road's path point
     /// nearest `at` in the road's frame by `|dx| + |dz|` (the first of equals kept), its distance stored as a float and
     /// its place in the world (`0x824D90`). `None` (false) with no `Road` row, a path name of 0, no resident path, a
     /// state not 2 or 4, or no transform.
