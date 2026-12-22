@@ -1,0 +1,8 @@
+name: 0055de60
+function: 0x0055de60
+fpu_cw: 0x027F
+convention: cdecl
+args:
+  - {name: obj, kind: inout, size: 0x130, reg: eax}
+capture: ["out:obj"]
+generate: {seed: 3, count: 300}
