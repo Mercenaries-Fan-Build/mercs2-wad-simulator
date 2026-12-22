@@ -1,0 +1,16 @@
+# fn-spec: coverage 10/10 instructions (100.0%) by the cases below and the generated ones
+# fn-spec: search: 18 runs, 1 cases
+# 0x004ADB90, 2x3 matrix block init: ecx = the block. Reads [0x00B9B664] (1.0f, bytes 0000803F in the image, poked below),
+# writes [ecx+4] = [ecx+0x14] = 1.0 and [ecx+8], +0xC, +0x10, +0x18 = 0.0; returns ecx in eax. Straight code (10 instructions): every
+# case reaches all of it; the block's other bytes (+0, +0x1C) are generated and must stay.
+function: 0x004adb90
+name: fn_004adb90
+convention: thiscall
+fpu_cw: 0x027F
+poke: [{address: 0x00b9b664, bytes: "0000803f"}]
+args:
+  - {name: ecx, kind: this, size: 0x20}
+capture: [eax, xmm0, "out:ecx"]
+cases:
+  - {}
+generate: {seed: 1, count: 60, edges: true}
