@@ -346,6 +346,27 @@ fn fn_006fee70_record1d8_send() {
     assert!(sent > 0);
 }
 
+/// `0x6FEE70` keeps one message buffer: the vectors hold rows where the exe sends type 0x10 and then type 0x12 in one call
+/// and the 0x12 message carries bytes 2 and 3 of the 0x10 word (message bytes 6 and 7), so the test above compares them.
+#[test]
+fn fn_006fee70_vectors_reach_the_shared_buffer() {
+    let v = load(include_str!("fn_vectors/006fee70_p2_ok.vec"), "0x006fee70");
+    let (ok, _) = returned(&v);
+    let mut leftover = 0;
+    for c in ok {
+        let exe = calls(&c.outputs[1], &[&[], &[60, 0]]);
+        let sends: Vec<&support::Call> = exe.iter().filter(|k| k.stub == 1).collect();
+        if sends.len() == 2 && support::word(&sends[0].bytes[0], 0) == 0x10 && support::word(&sends[1].bytes[0], 0) == 0x12 {
+            let (a, b) = (&sends[0].bytes[0], &sends[1].bytes[0]);
+            assert_eq!(a[6..8], b[6..8], "case {}: the 0x12 message keeps the 0x10 word's bytes 2 and 3", c.index);
+            if a[6..8] != [0, 0] {
+                leftover += 1;
+            }
+        }
+    }
+    assert!(leftover > 0, "no row of the vectors reaches the shared buffer");
+}
+
 /// `0x6FEDB0` (`ecx` = the 0x1D8-byte record): zero `+8..+0x1D8`.
 #[test]
 fn fn_006fedb0_record1d8_reset() {
@@ -424,7 +445,7 @@ fn fn_006ffe40_record3c_clear_accepted() {
 /// `0x6FF7D0` (`ecx` = the 0x10-byte singleton): the apply of class `0xBB0834`, which posts event `0xAE9A259B`.
 #[test]
 fn fn_006ff7d0_record10_apply() {
-    let mut posted = 0;
+    let (mut posted, mut nil, mut keyed, mut refused, mut unchanged) = (0, 0, 0, 0, 0);
     for (text, known, rows) in [
         (include_str!("fn_vectors/006ff7d0_known.vec"), true, 66),
         (include_str!("fn_vectors/006ff7d0_unknown.vec"), false, 45),
@@ -455,9 +476,13 @@ fn fn_006ff7d0_record10_apply() {
                 .collect();
             assert_eq!(host.ev, want, "case {}: the event calls in order", c.index);
             posted += host.ev.iter().filter(|e| e[0] == 4).count();
+            nil += host.ev.iter().filter(|e| e[0] == 2).count();
+            keyed += host.ev.iter().filter(|e| e[0] == 3).count();
+            refused += usize::from(!known && host.ev.iter().any(|e| e[0] == 1));
+            unchanged += usize::from(c.inputs[0][8..12] == c.inputs[0][12..16] && !host.server);
         }
     }
-    assert!(posted > 0);
+    assert!(posted > 0 && nil > 0 && keyed > 0 && refused > 0 && unchanged > 0, "{posted} {nil} {keyed} {refused} {unchanged}");
 }
 
 /// `0x6FE900` (`eax` = key): a non-zero key whose `0x432740` answers non-zero.
