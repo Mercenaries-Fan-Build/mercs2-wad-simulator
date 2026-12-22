@@ -1,0 +1,73 @@
+# The timer list's find (PC v1.0, `0x00567E60`), stdcall, `ret 0xC`. Arguments on the stack: [esp+4] = the timer list (ECX at
+# once, the goal stack's `+0xE0`; entries of 0x10 bytes {kind +0, target +4, flag dword +8 (its low byte is read), seconds
+# +0xC}, the count a dword at +0x100), [esp+8] = the goal (EBP; kind +0, target +4, running byte +0x34), [esp+0xC] = renew
+# (its low byte, `CMP byte ptr [ESP+0x1C],0` at 0x567ED5). Walks the entries in order (`0x567E80`): the entry's flag byte
+# (+8) and the goal's running byte (+0x34) both non-zero make `DL` = 1; a hit is: kind equal and target equal (0x567E96..
+# 0x567E9E), or DL (0x567EA5), or kind equal and kind 0x17 or 0x23 (0x567EAB, 0x567EB0). On a hit at index i: with renew
+# the entry's seconds (+0xC) are written `[0xB9C174]` (= 10.0, `0x567EE0`); AL = 1. No hit, or count <= 0: AL = 0, nothing
+# written. EAX's upper bytes are scratch. Globals read: [0xB9C174] (a constant, 10.0 in the image).
+# Branches: count <= 0 (JLE at 0x567E76: count 0); the entry kind != goal kind (0x567E96 not taken) with DL = 0 and a
+# kind that is not 0x17 / 0x23; DL = 1 (flag and running both set); kind equal with target equal; kind 0x17 and 0x23
+# with other targets (explicit cases); renew 0 and renew 1 (JZ at 0x567EDA).
+function: 0x00567e60
+name: fn_00567e60
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - name: list
+    kind: inout
+    size: 0x110
+    fields:
+      - {name: count, offset: 0x100, kind: int, min: 0, max: 16, edges: bounded}
+      - {name: k0, offset: 0x00, kind: int, min: 0, max: 0x24, edges: none}
+      - {name: t0, offset: 0x04, kind: int, min: 0, max: 3, edges: none}
+      - {name: f0, offset: 0x08, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r0, offset: 0x0C, kind: f32, min: 0.0, max: 5.0, edges: none}
+      - {name: k1, offset: 0x10, kind: int, min: 0, max: 0x24, edges: none}
+      - {name: t1, offset: 0x14, kind: int, min: 0, max: 3, edges: none}
+      - {name: f1, offset: 0x18, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r1, offset: 0x1C, kind: f32, min: 0.0, max: 5.0, edges: none}
+      - {name: k2, offset: 0x20, kind: int, min: 0, max: 0x24, edges: none}
+      - {name: t2, offset: 0x24, kind: int, min: 0, max: 3, edges: none}
+      - {name: f2, offset: 0x28, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r2, offset: 0x2C, kind: f32, min: 0.0, max: 5.0, edges: none}
+      - {name: k3, offset: 0x30, kind: int, min: 0, max: 0x24, edges: none}
+      - {name: t3, offset: 0x34, kind: int, min: 0, max: 3, edges: none}
+      - {name: f3, offset: 0x38, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r3, offset: 0x3C, kind: f32, min: 0.0, max: 5.0, edges: none}
+      - {name: k15, offset: 0xF0, kind: int, min: 0, max: 0x24, edges: none}
+      - {name: t15, offset: 0xF4, kind: int, min: 0, max: 3, edges: none}
+      - {name: f15, offset: 0xF8, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r15, offset: 0xFC, kind: f32, min: 0.0, max: 5.0, edges: none}
+  - name: goal
+    kind: in
+    size: 0x38
+    fields:
+      - {name: kind, offset: 0x00, kind: int, min: 0, max: 0x24, edges: none}
+      - {name: target, offset: 0x04, kind: int, min: 0, max: 3, edges: none}
+      - {name: running, offset: 0x34, kind: u8, min: 0, max: 1, edges: none}
+  - {name: renew, kind: int, min: 0, max: 1}
+capture: [eax, "out:list"]
+cases:
+  # count 0
+  - [{count: 0, k0: 5, t0: 1, r0: 1.0}, {kind: 5, target: 1}, 1]
+  # same kind and target at index 1, renewed / not renewed
+  - [{count: 3, k0: 5, t0: 1, r0: 1.0, k1: 6, t1: 2, r1: 2.0, k2: 7, t2: 3, r2: 3.0}, {kind: 6, target: 2}, 1]
+  - [{count: 3, k0: 5, t0: 1, r0: 1.0, k1: 6, t1: 2, r1: 2.0, k2: 7, t2: 3, r2: 3.0}, {kind: 6, target: 2}, 0]
+  # the renew argument is its low byte: 0x100 renews nothing
+  - [{count: 3, k0: 5, t0: 1, r0: 1.0, k1: 6, t1: 2, r1: 2.0, k2: 7, t2: 3, r2: 3.0}, {kind: 6, target: 2}, 0x100]
+  # no match: other kinds, none 0x17 or 0x23
+  - [{count: 3, k0: 5, t0: 1, k1: 6, t1: 2, k2: 7, t2: 3}, {kind: 8, target: 1}, 1]
+  # same kind, other target: no match
+  - [{count: 2, k0: 5, t0: 1, k1: 6, t1: 2}, {kind: 5, target: 3}, 1]
+  # flag set on an entry and running set on the goal: a match whatever the kinds (the flag byte of entry 2)
+  - [{count: 3, k0: 5, t0: 1, k1: 6, t1: 2, k2: 7, t2: 3, f2: 1, r2: 4.0}, {kind: 9, target: 0, running: 1}, 1]
+  # flag set but the goal is not running: no match
+  - [{count: 3, k0: 5, t0: 1, k1: 6, t1: 2, k2: 7, t2: 3, f2: 1}, {kind: 9, target: 0}, 1]
+  # kind 0x17 and 0x23 with other targets match; another kind does not
+  - [{count: 2, k0: 0x17, t0: 1, k1: 0x23, t1: 1}, {kind: 0x17, target: 3}, 1]
+  - [{count: 2, k0: 0x17, t0: 1, k1: 0x23, t1: 1}, {kind: 0x23, target: 3}, 1]
+  - [{count: 2, k0: 0x16, t0: 1, k1: 0x24, t1: 1}, {kind: 0x16, target: 3}, 1]
+  # a full list, the match at the last entry
+  - [{count: 16, k15: 5, t15: 1, r15: 1.0}, {kind: 5, target: 1}, 1]
+generate: {seed: 31, count: 300}
