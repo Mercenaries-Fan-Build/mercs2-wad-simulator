@@ -68,6 +68,71 @@ pub fn row_lookup(row: Option<&LookupRow>, rng: &mut mercs2_core::random::Lcg) -
     Ok(ClipLookup { clip: row.clip_at(rng.next_draw()), min: row.min_time_scale, max: row.max_time_scale })
 }
 
+/// The C runtime's (`msvcr80`) `%.3f` of a double, the text `sprintf` writes at `0x738687`. The runtime converts the value to
+/// 17 significant decimal digits first and rounds that digit string (half up) at the third decimal, so digits past the
+/// 17th are zeros and a tie in the digit string rounds up.
+fn fixed3(x: f64) -> String {
+    let sign = if x.is_sign_negative() { "-" } else { "" };
+    if x.is_infinite() {
+        return format!("{sign}1.#IO");
+    }
+    if x.is_nan() {
+        let bits = x.to_bits();
+        let kind = if bits == 0xFFF8_0000_0000_0000 {
+            return "-1.#IO".to_string();
+        } else if bits & 0x0008_0000_0000_0000 != 0 {
+            "Q"
+        } else {
+            "S"
+        };
+        return format!("{sign}1.#{kind}O");
+    }
+    let a = x.abs();
+    if a == 0.0 {
+        return format!("{sign}0.000");
+    }
+    let sci = format!("{a:.16e}");
+    let (mantissa, exp) = sci.split_once('e').unwrap_or((sci.as_str(), "0"));
+    let mut digits: Vec<u8> = mantissa.bytes().filter(u8::is_ascii_digit).map(|b| b - b'0').collect();
+    let mut decpt: i32 = exp.parse::<i32>().unwrap_or(0) + 1;
+    let keep = decpt + 3;
+    if keep < 17 {
+        let round_up = usize::try_from(keep).ok().and_then(|k| digits.get(k)).is_some_and(|&d| d >= 5);
+        digits.truncate(usize::try_from(keep).unwrap_or(0));
+        if round_up {
+            let mut k = digits.len();
+            loop {
+                if k == 0 {
+                    digits.insert(0, 1);
+                    decpt += 1;
+                    break;
+                }
+                k -= 1;
+                if digits[k] == 9 {
+                    digits[k] = 0;
+                } else {
+                    digits[k] += 1;
+                    break;
+                }
+            }
+        }
+    }
+    let digit_at = |k: i32| usize::try_from(k).ok().and_then(|k| digits.get(k)).copied().unwrap_or(0);
+    let mut out = String::from(sign);
+    if decpt <= 0 {
+        out.push('0');
+    } else {
+        for k in 0..decpt {
+            out.push(char::from(b'0' + digit_at(k)));
+        }
+    }
+    out.push('.');
+    for j in 1..=3 {
+        out.push(char::from(b'0' + digit_at(decpt - 1 + j)));
+    }
+    out
+}
+
 /// One track of a blend node (`0x24` bytes).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Track {
@@ -136,6 +201,41 @@ impl Track {
         self.rate = rate;
     }
 
+    /// `0x738290` (`edi` = the track, the skeleton's bone count `[[block+4]+0x10]`): a mask smaller than the bone count is freed
+    /// (`0x7382AA`, `+0x18` cleared), a missing one is allocated at `bone_count` entries with the count word `+0x1C` set to it
+    /// (`0x7382BC..0x7382E8`), then the first `bone_count` entries take `fill` (`0x738300..0x73830E`). A larger mask a track
+    /// already holds stays, with its larger count.
+    pub fn fill_mask(&mut self, bone_count: usize, fill: f32) -> Result<(), String> {
+        if matches!(&self.mask, Some(m) if m.len() < bone_count) {
+            self.mask = None;
+        }
+        let mask = self.mask.get_or_insert_with(|| vec![0.0; bone_count & 0xFFFF]);
+        if mask.len() < bone_count {
+            return Err(format!("0x738300: a {bone_count}-bone mask in an allocation of {} entries (the count word is 16 bits)", mask.len()));
+        }
+        mask[..bone_count].fill(fill);
+        Ok(())
+    }
+
+    /// `0x738320` (`ecx` = the track, `eax` = the skeleton block, stack: bone index, weight): the one bone's weight in the mask.
+    /// A missing mask, or one smaller than the skeleton's bone count (`0x738323`, `0x738333`), is first filled with 1.0 by
+    /// `0x738290` ([`Track::fill_mask`], `fld1` at `0x738335`); then `mask[index] = weight` (`0x73834E`). The exe checks no
+    /// bound on `index`: one past the mask is a heap overrun, an error here.
+    pub fn set_bone_weight(&mut self, bone_count: usize, index: u32, weight: f32) -> Result<(), String> {
+        let short = match &self.mask {
+            None => true,
+            Some(m) => m.len() < bone_count,
+        };
+        if short {
+            self.fill_mask(bone_count, 1.0)?;
+        }
+        let mask = self.mask.as_mut().ok_or_else(|| "0x738341: the mask is missing after the fill".to_string())?;
+        let len = mask.len();
+        let slot = mask.get_mut(index as usize).ok_or_else(|| format!("0x73834E: bone index {index} writes past a mask of {len} entries"))?;
+        *slot = weight;
+        Ok(())
+    }
+
     /// `0x7381D0(skeleton, table)` (`eax` = the track): the per-bone weight mask from a `{bone hash, weight}` table (zero
     /// hash ends it). A mask smaller than the skeleton's `bone_count` (`[[skeleton+4]+0x10]`) is freed (`0x7381F2`, then the
     /// SecuROM forwarder `0x5484D3` clears `+0x18`); a missing one is allocated at `bone_count` entries, the count kept in
@@ -144,14 +244,8 @@ impl Track {
     /// finds (`0x8242B0`, else `+0x24`) at a non-negative value takes its weight. The exe writes `mask[value]` with no bound
     /// check: a value past the mask is a heap overrun, an error here.
     pub fn set_bone_mask(&mut self, bone_count: usize, table: &[(u32, f32)], bones: &BoneTable) -> Result<(), String> {
-        if matches!(&self.mask, Some(m) if m.len() < bone_count) {
-            self.mask = None;
-        }
-        let mask = self.mask.get_or_insert_with(|| vec![0.0; bone_count & 0xFFFF]);
-        if mask.len() < bone_count {
-            return Err(format!("0x738300: a {bone_count}-bone mask in an allocation of {} entries (the count word is 16 bits)", mask.len()));
-        }
-        mask[..bone_count].fill(0.0);
+        self.fill_mask(bone_count, 0.0)?;
+        let mask = self.mask.as_mut().ok_or_else(|| "0x7381D0: the mask is missing after the fill".to_string())?;
         for &(hash, weight) in table {
             let value = bones.lookup(hash);
             if (value as i32) < 0 {
@@ -191,12 +285,34 @@ pub struct Blend {
     active: Vec<usize>,
     single: Option<usize>,
     owner: u32,
+    /// `+0x70`: the node's name, the constructor's stack argument (`0x738435`); `None` is a null pointer.
+    name: Option<String>,
 }
 
 impl Blend {
-    /// An empty blend of `max_tracks` slots (`0x738420`: count 0, single none).
+    /// An empty blend of `max_tracks` slots (`0x738420`: count 0, single none, no name).
     pub fn new(max_tracks: usize, owner: u32) -> Blend {
-        Blend { slots: vec![Track::free(); max_tracks], active: Vec::new(), single: None, owner }
+        Blend { slots: vec![Track::free(); max_tracks], active: Vec::new(), single: None, owner, name: None }
+    }
+
+    /// The blend with the name `+0x70` holds.
+    pub fn with_name(mut self, name: &str) -> Blend {
+        self.name = Some(name.to_string());
+        self
+    }
+
+    /// `0x738630` (vtable `0xBD2DA0` slot 7): the node's description, `sprintf(0x198E0E8, "Blend %s max=%d", name, max)`
+    /// with the signed byte `+0x6C` as the maximum. A null name prints as the C runtime's `(null)`.
+    pub fn describe(&self) -> String {
+        format!("Blend {} max={}", self.name.as_deref().unwrap_or("(null)"), self.slots.len() as u8 as i8)
+    }
+
+    /// `0x738660` (vtable `0xBD2DA0` slot 8): the description of the active track at `index`,
+    /// `sprintf(0x19C5E10, "Track weight=%.3f", double(weight * eased))`; the product is one single-precision multiply
+    /// (`0x73866D`). An index past the active list reads a pointer the exe does not have: an error.
+    pub fn describe_track(&self, index: usize) -> Result<String, String> {
+        let slot = *self.active.get(index).ok_or_else(|| format!("0x738664: active track {index} of {}", self.active.len()))?;
+        Ok(format!("Track weight={}", fixed3(f64::from(self.slots[slot].effective_weight()))))
     }
 
     /// A blend holding `slots` with the first `active` of them... in the given active order, for a state
@@ -205,7 +321,7 @@ impl Blend {
         if let Some(&bad) = active.iter().find(|&&s| s >= slots.len()) {
             return Err(format!("blend active list names slot {bad} of {}", slots.len()));
         }
-        Ok(Blend { slots, active, single, owner })
+        Ok(Blend { slots, active, single, owner, name: None })
     }
 
     /// `0x738500`: take the first free slot as a fully faded-in track of weight `weight`
@@ -871,6 +987,30 @@ impl Sampler {
     /// time 0, rate 1.0 (`[0xB9B664]`), flags 3, no owner, no handle.
     pub fn new() -> Sampler {
         Sampler { clip: None, time: 0.0, rate: 1.0, inv_rate: 1.0, flags: 0x03, owner: 0, handle: 0, bones: None, track_map: Vec::new() }
+    }
+
+    /// `0x7457D0` (slot 7 of vtable `0xBD3330` and of `0xBD34B0`): the sampler's description,
+    /// `sprintf(0x198E068, "Animation Sampler anim=%s tsize=%d", s, 0)` with `s` the string `(no anim)` (`0xBD347C`) when no
+    /// asset is bound (`+0x28` zero) and the empty string (`0xBA8B09`) otherwise.
+    pub fn describe(&self) -> String {
+        let anim = if self.clip.is_none() { "(no anim)" } else { "" };
+        format!("Animation Sampler anim={anim} tsize=0")
+    }
+
+    /// `0x745570` (`esi` = the node, `edx` = the asset handed to the bind `0x745860`): the constructor of the sampler of vtable
+    /// `0xBD34B0` on the node's memory as it stands. No asset (`+0x28` 0; the bind with the asset in `edx` is
+    /// [`Sampler::bind`]'s work), time `+0x30` 0.0, rate `+0x34` and its inverse `+0x38` 1.0 (`[0xB9B664]`), the evaluation
+    /// context `+0x3C` and the track map `+0x2C` empty, and the flag byte `+0x40` keeps bits 3..7 and takes bit 2 clear and
+    /// bits 0 and 1 set (`(f & 0xFB) | 3`, `0x74557B..0x745593`). The node header (type byte `+0x04` = 5, word `+0x08` = 0xB,
+    /// `+0x1C` masked with `0x80`, the owner word `+0x24`, the vtable) is not a field of this type.
+    pub fn construct(&mut self) {
+        self.flags = (self.flags & 0xFB) | 0x03;
+        self.time = 0.0;
+        self.rate = 1.0;
+        self.inv_rate = 1.0;
+        self.clip = None;
+        self.bones = None;
+        self.track_map.clear();
     }
 
     /// `0x745900`: the track map against the skeleton's bone hashes. Each bone takes the first clip track whose bone hash equals its own,
