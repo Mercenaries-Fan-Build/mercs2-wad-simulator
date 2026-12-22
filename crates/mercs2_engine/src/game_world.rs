@@ -2058,7 +2058,9 @@ impl Activator<'_> {
     /// ([`StreamingWorld::road_begin`], [`StreamingWorld::population_density_begin`],
     /// [`StreamingWorld::line_region_begin`]), each whatever the others answer; a missing asset writes the
     /// entity to the latch `0xED3B18`. Then each link child's begin walk (`0x4F738F`), which writes the
-    /// latch the same way, so a child's missing asset leaves the latch naming the child.
+    /// latch the same way, so a child's missing asset leaves the latch naming the child. The state 1 is the
+    /// HibernationControl listener's begin `0x66AA60` (vtable `0xBCC9AC` `+0xC`): the SceneObject row's `+0x18` bits 12..13
+    /// become 1, the other bits kept.
     fn begin_tree(&mut self, key: u32, latch: &mut Option<u32>) -> Result<(), String> {
         if self.sw.state(key) != 0 {
             return Ok(());
@@ -2208,7 +2210,8 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
     /// [`StreamingWorld::road_deactivate`]) and the `PopulationDensity` region remove (72) ([`StreamingWorld::population_density_deactivate`]); a human's listeners its
     /// complete queued and no drain has run yet go ([`StreamingWorld::drop_pending_human_complete`]). Then each link
     /// child is deactivated whatever the entity's state (`0x4F6C8F`), a child not asleep leaving the pending
-    /// queue first.
+    /// queue first. The state 0 is the HibernationControl listener's deactivate `0x66AAC0` (vtable `0xBCC9AC` `+0x1C`):
+    /// the SceneObject row's `+0x18` bits 12..13 become 0, the other bits kept.
     fn deactivate(&mut self, key: u32) {
         if self.sw.state(key) != 0 {
             self.sw.guids.borrow_mut().set_state(key, 0);
