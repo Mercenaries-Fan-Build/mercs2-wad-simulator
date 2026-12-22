@@ -183,6 +183,15 @@ fn d4(p: &Vec4, q: &Vec4) -> Vec4 {
     [0, 1, 2, 3].map(|k| st(ld(p[k]) - ld(q[k])))
 }
 
+/// `FUN_0041BC80` (SSE scalar; ecx = out, the matrix and the vector on the stack, `ret 8`): out[k] =
+/// (m_k.z·v.z + m_k.y·v.y) + m_k.x·v.x for the three rows, every operation one f32 SSE operation (`mulss`, `addss`,
+/// in that order), and out[3] = +0.0. The x87 control word plays no part.
+#[doc(hidden)]
+pub fn dot_rows(m: &[Vec4; 3], v: &[f32; 3]) -> [f32; 4] {
+    let row = |r: &Vec4| (r[2] * v[2] + r[1] * v[1]) + r[0] * v[0];
+    [row(&m[0]), row(&m[1]), row(&m[2]), 0.0]
+}
+
 /// `(y² + x²) + z²` of three f32 lanes, stored.
 fn norm2(v: &[f32]) -> f32 {
     st((ld(v[1]) * ld(v[1]) + ld(v[0]) * ld(v[0])) + ld(v[2]) * ld(v[2]))
@@ -842,14 +851,10 @@ impl Ctx<'_, '_> {
     fn expand(&mut self, poly: &mut Poly, face: usize, v: usize, res: &mut i32) -> i32 {
         let n = poly.faces[face].n;
         let vm = poly.vrecs[v].m;
-        let mut conv = false;
-        for i in 0..3 {
-            let w = d4(&vm, &poly.vrec_of(3 * face + i).m);
-            // 0x41BC80: (w.z·n.z + w.y·n.y) + w.x·n.x, every operation f32.
-            let dist = (w[2] * n[2] + w[1] * n[1]) + w[0] * n[0];
-            // 0x940A9D / 0x940AB5 / 0x940ACE: `fcompp eps, dist; test ah, 0x41` — a bit on eps > dist.
-            conv |= self.eps > dist;
-        }
+        let w = [0, 1, 2].map(|i| d4(&vm, &poly.vrec_of(3 * face + i).m));
+        let dists = dot_rows(&w, &[n[0], n[1], n[2]]);
+        // 0x940A9D / 0x940AB5 / 0x940ACE: `fcompp eps, dist; test ah, 0x41` — a bit on eps > dist.
+        let conv = dists[..3].iter().any(|&dist| self.eps > dist);
         if conv {
             *res = 0;
             return 1;
