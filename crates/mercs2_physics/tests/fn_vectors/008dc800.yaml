@@ -1,0 +1,57 @@
+name: hkpWorldObject::removeProperty, 0x8DC800 (RigidBody::remove_property, entity.rs)
+function: 0x008dc800
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# Reads: ecx = the object; [ecx+0x74] = the property array (16-byte entries), [ecx+0x78] = its count.
+#   [esp+4] = out (an 8-byte answer), [esp+8] = key (dword). The key is read from [esp+0x24] after the three pushes.
+#   edx is set to 0 at 0x8DC809 before any read, so the array's register is not read (the array is passed in edx
+#   only so that its bytes are captured).
+# Entry (16 bytes): +0 key (dword), +4 a dword that addProperty never writes (the exe's shift moves it; the port's
+#   EntityProperty has no such field), +8 value low dword, +0xC value high dword.
+# Writes: found (first entry of key, at index idx): the count is decremented (0x8DC858), entries idx+1..count-1 move
+#   down one (0x8DC870..0x8DC896), out = (value lo, value hi) (0x8DC8A2, 0x8DC89E). Not found (0x8DC826): count unchanged,
+#   array unchanged, out = 0.
+# Branches, by explicit case: count 0, not found (case 1); found at index 1 of 3 with one move (case 2); found at index 0
+#   of 3 with two moves (case 3); found at the last index, no move (case 4); a duplicate key, the first one taken (case 5);
+#   a missing key among non-zero counts (case 6). The count is generated in 0..4, the array's capacity.
+# The array used in every case (4 entries, 64 bytes):
+#   E0 key 0x2003 pad 0x11111111 value 0x1_00000007 (case 1..6 index 0)
+#   E1 key 0x2007 pad 0x22222222 value 0x0_00000009
+#   E2 key 0x200A pad 0x33333333 value 0x2_0000000C
+#   E3 key 0x2003 pad 0x44444444 value 0x0_00000005 (the duplicate)
+args:
+  - name: obj
+    kind: this
+    size: 0x80
+    fill: 0x3C
+    fields:
+      - {name: props, offset: 0x74, kind: ptr, to: arr}
+      - {name: cnt, offset: 0x78, kind: int, min: 0, max: 4}
+  - name: out
+    kind: out
+    size: 8
+  - name: key
+    kind: int
+  - name: arr
+    kind: inout
+    size: 64
+    reg: edx
+capture: [this, "out:arr", "out:out"]
+cases:
+  # case 1: count 0: not found, out 0.
+  - {obj: {cnt: 0}, key: 8195, arr: "03200000111111110700000001000000072000002222222209000000000000000a200000333333330c0000000200000003200000444444440500000000000000"}
+  # case 2: key 0x2007 at index 1 of 3: entry 2 moves down to index 1; count 2.
+  - {obj: {cnt: 3}, key: 8199, arr: "03200000111111110700000001000000072000002222222209000000000000000a200000333333330c0000000200000003200000444444440500000000000000"}
+  # case 3: key 0x2003 at index 0 of 3: entries 1 and 2 move down; out = 0x1_00000007.
+  - {obj: {cnt: 3}, key: 8195, arr: "03200000111111110700000001000000072000002222222209000000000000000a200000333333330c0000000200000003200000444444440500000000000000"}
+  # case 4: key 0x200A at index 2 of 3: no move; count 2.
+  - {obj: {cnt: 3}, key: 8202, arr: "03200000111111110700000001000000072000002222222209000000000000000a200000333333330c0000000200000003200000444444440500000000000000"}
+  # case 5: key 0x2003 with count 4: index 0 taken, the duplicate (index 3) moves to index 2; count 3.
+  - {obj: {cnt: 4}, key: 8195, arr: "03200000111111110700000001000000072000002222222209000000000000000a200000333333330c0000000200000003200000444444440500000000000000"}
+  # case 6: key 0x2001 missing among count 3: not found, out 0.
+  - {obj: {cnt: 3}, key: 8193, arr: "03200000111111110700000001000000072000002222222209000000000000000a200000333333330c0000000200000003200000444444440500000000000000"}
+# edges: false. The integer edges of the count (0x7FFFFFFF, -1, i32 min) are not counts the 64-byte array can hold: the
+# exe reads past the array and those rows fault (the first run had two). The explicit cases reach count 0 (case 1),
+# count 3 (cases 2, 3, 4, 6) and count 4 (case 5); the generated draws are uniform over 0..4, so counts 1 and 2 come from them.
+generate: {seed: 3, count: 300, edges: false}
