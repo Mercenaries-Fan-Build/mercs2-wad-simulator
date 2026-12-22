@@ -1,0 +1,32 @@
+name: "getNumChildShapes 0x725590 (mesh container): the sum of the triangle counts of the first n subparts (havok.rs MeshShape::num_triangles)"
+function: 0x00725590
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x725590..0x7255AA): ECX = this; EDX = [this+0x10] (the subpart count n); ECX = [this+0x0C]+0x24
+#   (the first subpart's triangle count); EAX = 0; while EDX != 0 (n > 0): EAX += [ECX], ECX += 0x30, EDX -= 1. RET (plain, no pop).
+#   JLE 0x7255AA when n <= 0 leaves EAX = 0. The subpart array is the heap buffer `subpart_array` (eight 0x30-byte entries;
+#   only the first n are read); this's +0x0C holds its harness address.
+# Branches reached: n <= 0 (the JLE; the count edge 0 and the negative-free draws); n > 0 (the loop), with n = 1 (the edge 1)
+#   and the larger counts of the seeded draws.
+args:
+  - name: self
+    kind: this
+    size: 0x14
+    fields:
+      - {name: subparts, offset: 0x0C, kind: ptr, to: subpart_array}
+      - {name: count, offset: 0x10, kind: int, min: 0, max: 8, edges: bounded}
+  - name: subpart_array
+    kind: heap
+    size: 0x180
+    fields:
+      - {name: t0, offset: 0x24, kind: int, min: 0, max: 1000, edges: bounded}
+      - {name: t1, offset: 0x54, kind: int, min: 0, max: 1000, edges: bounded}
+      - {name: t2, offset: 0x84, kind: int, min: 0, max: 1000, edges: bounded}
+      - {name: t3, offset: 0xB4, kind: int, min: 0, max: 1000, edges: bounded}
+      - {name: t4, offset: 0xE4, kind: int, min: 0, max: 1000, edges: bounded}
+      - {name: t5, offset: 0x114, kind: int, min: 0, max: 1000, edges: bounded}
+      - {name: t6, offset: 0x144, kind: int, min: 0, max: 1000, edges: bounded}
+      - {name: t7, offset: 0x174, kind: int, min: 0, max: 1000, edges: bounded}
+capture: ["eax"]
+generate: {seed: 9, count: 200, edges: true}
