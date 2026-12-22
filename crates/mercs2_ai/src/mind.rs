@@ -3352,6 +3352,66 @@ mod fn_vectors_i1_mind_b {
         assert!(lone.timers.is_empty() && lone.list.len() == 1 && lone.changed);
     }
 
+    /// `0x555A52`..`0x555A80` (inside `0x554E70`, not runnable by the harness; read from its instructions): the state hash goes
+    /// through `CMP 0xC8886020 / JZ 1`, `CMP 0x403991E8 / JZ 1`, `CMP 0x614DB965 / JZ 2`, `CMP 0xFC8D859D / JZ 2`, else 0. Every
+    /// other state a soldier has (upright, the two upright covers, cower, in a vehicle, the wildcard, 0) is 0.
+    #[test]
+    fn eye_stance_is_the_exes_four_compares() {
+        for (state, bits) in [(0xC888_6020, 1), (0x4039_91E8, 1), (0x614D_B965, 2), (0xFC8D_859D, 2)] {
+            assert_eq!(eye_stance(state), bits, "state {state:#x}");
+        }
+        for state in [stance::UPRIGHT, stance::COWER, stance::UPRIGHT_COVER_LEFT, stance::UPRIGHT_COVER_RIGHT, 0x5E2C_D838, 0x27DE_7135, 0x4BE8_214B, 0xE7B6_4876, 0] {
+            assert_eq!(eye_stance(state), 0, "state {state:#x}");
+        }
+    }
+
+    /// `0x568FE0(flag)` run on the exe (`00568fe0.yaml`; the spec pokes `XOR EAX,EAX; RET` over the SecuROM slot `0x54B370`, so
+    /// the goal is not an order's): the goals, the flag byte `+0x1E6` and the timer list (`+0xE0`, count `+0x1E0`) of the port's
+    /// `Goals::pop(done)` against the exe's block, for the flag clear and set. Not run: the orders path, and a count of 0 (the
+    /// exe notes the bytes of record 0, the port has no value for them: nothing is noted).
+    #[test]
+    fn fn_00568fe0_pop_on_the_exe() {
+        let v = load(include_str!("../tests/fn_vectors/00568fe0.vec"), "0x00568fe0");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (321, 0));
+        let (mut noted, mut unnoted, mut renewed, mut lone, mut replaced) = (0, 0, 0, 0, 0);
+        for c in ok {
+            let b = &c.inputs[0];
+            let done = c.input_u32(1) as u8 != 0;
+            let timers: Vec<GoalTimer> = (0..word(b, 0x1E0) as usize)
+                .map(|i| GoalTimer {
+                    kind: word(b, 0xE0 + 0x10 * i),
+                    target: word(b, 0xE0 + 0x10 * i + 4),
+                    running: b[0xE0 + 0x10 * i + 8] != 0,
+                    remaining: f(b, 0xE0 + 0x10 * i + 0xC),
+                })
+                .collect();
+            let mut g = goals_of(b);
+            g.timers = timers.clone();
+            g.changed = b[0x1E6] != 0;
+            g.pop(done);
+            let out = &c.outputs[0];
+            assert_goals(out, &g, &format!("case {}", c.index));
+            assert_eq!(out[0x1E6] != 0, g.changed, "case {}: the flag byte", c.index);
+            assert_eq!(word(out, 0x1E0) as usize, g.timers.len(), "case {}: timer count", c.index);
+            for (i, t) in g.timers.iter().enumerate() {
+                let at = 0xE0 + 0x10 * i;
+                assert_eq!((word(out, at), word(out, at + 4), out[at + 8] != 0), (t.kind, t.target, t.running), "case {} timer {i}", c.index);
+                assert!(crate::fn_vectors_support::same_f32(word(out, at + 0xC), t.remaining), "case {} timer {i} seconds", c.index);
+            }
+            if done {
+                unnoted += 1;
+                assert_eq!(word(out, 0x1E0), word(b, 0x1E0), "case {}: a goal finished with the flag is not noted", c.index);
+            } else if g.timers.len() != timers.len() {
+                noted += 1;
+            } else if g.timers != timers {
+                if timers.len() == TIMER_CAP { replaced += 1 } else { renewed += 1 }
+            }
+            lone += usize::from(word(b, 0x1E4) as u16 == 1 && word(b, 0) == kind::IDLE);
+        }
+        assert!(noted > 0 && unnoted > 0 && renewed > 0 && lone > 0 && replaced > 0, "noted {noted} unnoted {unnoted} renewed {renewed} lone {lone} replaced {replaced}");
+    }
+
     /// `0x54CD80` looks from `0x5578A0`'s point: the exe's own eye points of the rows of `005578a0.vec` for the stance values 0
     /// (standing), 1 (crouched) and 2 (prone), the look the port gives for that body position and stance. The sight ray and
     /// `Own::eyes` keep the 1.3: the look is the only thing that moves. `0x401630`'s normalisation is the port's own here.
