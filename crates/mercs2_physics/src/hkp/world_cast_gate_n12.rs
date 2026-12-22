@@ -384,18 +384,13 @@ fn g4_answer(r: &mut Reader) -> Option<G4Answer> {
     }
 }
 
-/// Whether `f` stops with [`super::x87::nan`]'s hard error at the x87 QNaN tie; any other panic goes on.
-fn stops_at_x87_tie<T>(f: impl FnOnce() -> T) -> bool {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
-        Ok(_) => false,
-        Err(p) => {
-            let msg = p.downcast_ref::<String>().cloned().unwrap_or_default();
-            if !msg.starts_with("x87 QNaN tie") {
-                std::panic::resume_unwind(p);
-            }
-            true
-        }
-    }
+/// Whether `f` runs through without a panic. Used on the rows the generator left unresolved: they have no exe answer
+/// (the generator's old emulator refused at the x87 NaN tie), so nothing else is compared on them. The port applies the
+/// tie rule read from the fn-vectors harness's emulator ([`super::x87::nan`]: the NaN with the sign bit clear is kept;
+/// rows in its doc); its answers on these rows are UNVERIFIED until the rows are regenerated with an emulator that
+/// resolves the tie, or run on hardware.
+fn runs_through_x87_tie<T>(f: impl FnOnce() -> T) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_ok()
 }
 
 struct G4Row {
@@ -543,8 +538,9 @@ fn the_shape_cast_rays_equal_the_executable() {
     for (i, row) in t.rows.iter().enumerate() {
         *cats.entry(row.category.as_str()).or_default() += 1;
         let Some(want) = row.want else {
-            // The exe's run reached the x87 QNaN tie, which its emulator refuses: the port stops there too.
-            assert!(stops_at_x87_tie(|| g4_cast(&t, row)), "row {i} ({}): unresolved for the exe, the port ran through", row.category);
+            // The exe's run reached the x87 QNaN tie, which the generator's emulator refused: no exe answer, so the port
+            // is only required to run through here (its answer is unverified).
+            assert!(runs_through_x87_tie(|| g4_cast(&t, row)), "row {i} ({}): unresolved for the exe, the port panicked", row.category);
             *unresolved.entry(row.category.as_str()).or_default() += 1;
             continue;
         };
@@ -573,7 +569,8 @@ fn the_shape_cast_rays_equal_the_executable() {
 }
 
 /// G4a rows whose exe run reaches an x87 operation on two NaNs of equal significand and opposite signs, which the
-/// generator's emulator refuses (no hardware rule is known): unresolved on both sides.
+/// generator's old emulator refused: these rows have no exe answer. The port applies [`super::x87::nan`]'s tie rule
+/// and its answers there are UNVERIFIED (see `runs_through_x87_tie`).
 const G4_UNRESOLVED: usize = 60;
 
 /// Each negative table: the rows whose answer changes when one exe instruction is changed; the port must
@@ -597,9 +594,8 @@ fn the_shape_cast_rays_fail_each_negative_control() {
             let i = r.u32() as usize;
             let mutated = g4_answer(&mut r);
             if t.rows[i].want.is_none() {
-                // Unresolved for the exe (the x87 QNaN tie): the port stops there (G4a checks it), so it answers
-                // nothing the mutated exe could equal.
-                assert!(stops_at_x87_tie(|| g4_cast(&t, &t.rows[i])), "{name}: row {i}: unresolved for the exe, the port ran through");
+                // Unresolved for the exe (the x87 QNaN tie): no exe answer, nothing to compare; the port runs through.
+                assert!(runs_through_x87_tie(|| g4_cast(&t, &t.rows[i])), "{name}: row {i}: unresolved for the exe, the port panicked");
                 continue;
             }
             let got = g4_cast(&t, &t.rows[i]).unwrap_or_else(|e| panic!("{name}: row {i}: {e}"));
@@ -754,7 +750,8 @@ impl RayHitCollector for Recorder {
     }
 }
 
-/// G4a rows whose G4b run (castRayWithCollector) the generator's emulator refused at the x87 QNaN tie.
+/// G4a rows whose G4b run (castRayWithCollector) the generator's old emulator refused at the x87 QNaN tie: no exe
+/// answer; the port's answers there are UNVERIFIED (see `runs_through_x87_tie`).
 const G4B_UNRESOLVED: usize = 60;
 
 /// The root cdBody's key in G4b (`HK_INVALID_SHAPE_KEY`).
@@ -795,8 +792,8 @@ fn the_collector_casts_equal_the_executable() {
     for (i, (row, (motion, exe))) in t.rows.iter().zip(&g.rows).enumerate() {
         let input = g4_input(&t, row.from, row.to, row.filter_info, row.filter, row.table);
         let Some(exe) = exe else {
-            // Unresolved for the exe at the x87 QNaN tie: the port stops there too.
-            assert!(stops_at_x87_tie(|| g4b_collect(&t.shapes[row.shape], &input, row.hit_fraction, &g.motions[*motion])), "row {i} ({}): unresolved for the exe, the port ran through", row.category);
+            // Unresolved for the exe at the x87 QNaN tie: no exe answer, nothing to compare; the port runs through.
+            assert!(runs_through_x87_tie(|| g4b_collect(&t.shapes[row.shape], &input, row.hit_fraction, &g.motions[*motion])), "row {i} ({}): unresolved for the exe, the port panicked", row.category);
             unresolved += 1;
             continue;
         };
