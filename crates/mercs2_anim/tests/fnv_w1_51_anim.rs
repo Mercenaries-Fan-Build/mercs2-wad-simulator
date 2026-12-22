@@ -73,7 +73,7 @@ mod support {
 }
 
 use mercs2_anim::graph::{draw_playback_rate, Blend, BoneTable, GlobalSrt, Sampler, SamplerClip, Track, WEIGHT_EPSILON};
-use mercs2_anim::pose::{quat_angle, quat_normalize};
+use mercs2_anim::pose::{quat_angle, quat_normalize, quat_perpendicular};
 use mercs2_formats::fn_vectors::End;
 use support::{all_returned, f32_at, load, same_f32, snan_row, word};
 
@@ -85,6 +85,7 @@ const FN_41F090: &str = include_str!("fn_vectors/0041f090.vec");
 const FN_744390: &str = include_str!("fn_vectors/00744390.vec");
 const FN_7385A0: &str = include_str!("fn_vectors/007385a0.vec");
 const FN_423EB0: &str = include_str!("fn_vectors/00423eb0.vec");
+const FN_88D960: &str = include_str!("fn_vectors/0088d960.vec");
 const FN_745600: &str = include_str!("fn_vectors/00745600.vec");
 const FN_743950: &str = include_str!("fn_vectors/00743950.vec");
 
@@ -404,6 +405,43 @@ fn fn_423eb0_quat_normalize() {
         }
     }
     assert!(zero >= 1 && unit >= 1 && nan >= 1, "the cases reach the zero, unit and NaN branches: {zero}, {unit}, {nan}");
+}
+
+/// `0x88D960` (`quat_perpendicular`, thiscall: the output through ecx, the input pointer on the stack): the axis `c` with
+/// `c[j] = v[k]`, `c[k] = -v[j]`, scaled by `1 / sqrt(n)` with `w = +0`, against the port's `quat_perpendicular`. Partial, so
+/// the function stays open: the rows whose sum of squares is zero return and are compared lane by lane (the zero factor,
+/// the j/k selection and the signs of zero). A nonzero sum takes the normalisation's sqrt through the CRT import
+/// `MSVCR80.dll!_CIsqrt` (`0x9EE730`), which the harness reports as `left`; those rows are checked to be exactly the rows
+/// that leave, where the port's axis is nonzero.
+#[test]
+fn fn_88d960_quat_perpendicular() {
+    let v = load(FN_88D960, "0x0088d960");
+    let (mut returned, mut left) = (0usize, 0usize);
+    for case in &v.cases {
+        let what = format!("case {}", case.index);
+        let input = &case.inputs[1];
+        let (x, y, z) = (f32_at(input, 0), f32_at(input, 4), f32_at(input, 8));
+        match case.end {
+            End::Returned => {
+                returned += 1;
+                let snan = snan_row(&[word(input, 0), word(input, 4), word(input, 8)]);
+                let rust = quat_perpendicular([x, y, z, 0.0]);
+                for (i, lane) in rust.iter().enumerate() {
+                    same_f32(&format!("{what}: lane {i}"), word(&case.outputs[0], 4 * i), lane.to_bits(), snan);
+                }
+            }
+            End::Left => {
+                left += 1;
+                assert!(case.detail.contains("MSVCR80.dll!_CIsqrt"), "{what}: leaves at the sqrt import, not {}", case.detail);
+                assert!(
+                    quat_perpendicular([x, y, z, 0.0]).iter().any(|&lane| lane != 0.0),
+                    "{what}: the port's axis is nonzero where the exe takes the sqrt"
+                );
+            }
+            other => panic!("{what} ended {other:?}"),
+        }
+    }
+    assert!(returned >= 1 && left >= 1, "the cases reach both sides: returned {returned}, left {left}");
 }
 
 /// `0x7383C0` (`Track::FadeOut`): the progress `+0x08`, eased weight `+0x10` (instant only), rate `+0x0C` and flag byte
