@@ -1,0 +1,35 @@
+name: D3DXQuaternionNormalize through the exe's jmp thunk 0x96BC7C (d3dx9_36 code from the dump), widened by the review of p2_ai_formats
+function: 0x0096BC7C
+convention: stdcall
+fpu_cw: 0x027F
+libraries: [d3dx9_36.dll]
+imports: auto
+args:
+  - {name: out, kind: out, size: 16}
+  - {name: q, kind: in, size: 16, fields: [{name: x, offset: 0, kind: f32, min: -2, max: 2}, {name: y, offset: 4, kind: f32, min: -2, max: 2}, {name: z, offset: 8, kind: f32, min: -2, max: 2}, {name: w, offset: 12, kind: f32, min: -2, max: 2}]}
+capture: [eax, "out:out"]
+cases:
+  - {q: {x: 0.0, y: 0.0, z: 0.0, w: 0.0}}
+  - {q: {x: -0.0, y: -0.0, z: -0.0, w: -0.0}}
+  - {q: {x: 0.0, y: 0.0, z: 0.0, w: 2.0}}
+  - {q: {x: 1.0, y: 2.0, z: 3.0, w: 4.0}}
+  - {q: {x: nan, y: 1.0, z: 0.0, w: 0.0}}
+  - {q: {x: 0.0, y: -nan, z: 0.0, w: 1.0}}
+  - {q: {x: 0.0, y: 0.0, z: "0x7fa00000", w: 1.0}}
+  - {q: {x: inf, y: 0.0, z: 0.0, w: 1.0}}
+  - {q: {x: -inf, y: inf, z: 0.0, w: 0.0}}
+  - {q: {x: "0x00000001", y: 0.0, z: 0.0, w: 0.0}}
+  - {q: {x: "0x00000001", y: "0x00000001", z: "0x00000001", w: "0x00000001"}}
+  - {q: {x: "0x007fffff", y: "0x007fffff", z: 0.0, w: 0.0}}
+  - {q: {x: "0x00800000", y: 0.0, z: 0.0, w: 0.0}}
+  - {q: {x: "0x1e000000", y: "0x1e000000", z: "0x1e000000", w: "0x1e000000"}}
+  - {q: {x: 1.0e-20, y: 2.0e-20, z: 3.0e-20, w: 4.0e-20}}
+  - {q: {x: 1.0e-30, y: 0.0, z: 0.0, w: 0.0}}
+  - {q: {x: 1.0e-19, y: 0.0, z: 0.0, w: 0.0}}
+  - {q: {x: 1.0e19, y: 2.0e19, z: 3.0e19, w: 4.0e19}}
+  - {q: {x: 1.0e20, y: 1.0e20, z: 1.0e20, w: 1.0e20}}
+  - {q: {x: 1.0e30, y: 2.0e30, z: 3.0e30, w: 4.0e30}}
+  - {q: {x: 3.0e38, y: 3.0e38, z: 3.0e38, w: 3.0e38}}
+  - {q: {x: 3.4028235e38, y: 0.0, z: 0.0, w: 0.0}}
+  - {q: {x: 1.0e-40, y: 1.0e-40, z: 1.0e-40, w: 1.0e-40}}
+generate: {seed: 3, count: 220, edges: true}
