@@ -1,0 +1,64 @@
+name: "hkpCharacterProxy phantom listener phantomDeleted, 0x94EE80 (FUN_0094ee80): drop the deleted phantom's listener entry, the contacts with it and the phantom from the +0x98 array"
+function: 0x0094ee80
+convention: thiscall
+pops: 4
+# fpu_cw 0x027F: the point copies are x87 fld/fstp of single floats and no arithmetic; the game's character step runs on the main thread.
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x94EE80..0x94F1D0): ecx = the proxy's phantom-listener sub-object (proxy + 0xC, kept in esi), [esp+4] = the deleted phantom (ebx).
+# 1. 0x8F9D40(phantom, listener = esi, or 0 when esi == 0xC): the phantom's removePhantomListener (tested in 008f9d40.yaml); the spec stubs it.
+# 2. The manifold (data [esi+0x68] = proxy+0x74, count [esi+0x6C] = proxy+0x78, 0x30-byte points) is swept from the last point to the first: the owner
+#    of the point's second collidable ([point+0x28]) is the collidable + signed byte [+0x10] when the byte [+0x18] is 2, else 0; when it equals the
+#    phantom, the count drops by one and the point at the new count (twelve words, the eight float words through fld/fstp) is copied over it.
+# 3. The phantom array (data [esi+0x8C] = proxy+0x98, count [esi+0x90] = proxy+0x9C) is scanned from 0 for the phantom (index -1 when absent), the
+#    count drops by one and data[index] = data[count].
+# The layout is that of 0094eb20.yaml: cc holds four collidables, X0 type 1 owner cc+0x20, X1 type 2 owner cc+0x20 (the phantom), X2 type 1 other owner,
+# X3 type 2 other owner; the five points refer to X0, X2, X1, X0, X3. The phantom array holds another owner, the phantom, a random word, the phantom.
+stubs:
+  - {name: phantom_remove_listener, at: 0x008F9D40, convention: thiscall, args: [{name: phantom}, {name: listener}], returns: 0}
+args:
+  - {name: self, kind: ptr, to: prox, at: 0xC, reg: ecx}
+  - {name: target, kind: ptr, to: cc, at: 0x20}
+  - {name: prox, kind: heap, size: 0xF0, fields: [
+      {name: md, offset: 0x74, kind: ptr, to: pts},
+      {name: mc, offset: 0x78, kind: int, min: 0, max: 5, edges: bounded},
+      {name: mcap, offset: 0x7C, kind: int, min: 8, max: 8},
+      {name: pd, offset: 0x98, kind: ptr, to: arr, at: 4},
+      {name: pc, offset: 0x9C, kind: int, min: 0, max: 4, edges: bounded},
+      {name: pcap, offset: 0xA0, kind: int, min: 8, max: 8}]}
+  - {name: pts, kind: heap, size: 0xF0, fields: [
+      {name: a0, offset: 0x00, kind: int}, {name: a1, offset: 0x04, kind: int}, {name: a2, offset: 0x08, kind: int}, {name: a3, offset: 0x0C, kind: int},
+      {name: a4, offset: 0x10, kind: int}, {name: a5, offset: 0x14, kind: int}, {name: a6, offset: 0x18, kind: int}, {name: a7, offset: 0x1C, kind: int},
+      {name: a8, offset: 0x20, kind: int}, {name: a9, offset: 0x24, kind: int}, {name: ap, offset: 0x28, kind: ptr, to: cc, at: 0x00}, {name: ab, offset: 0x2C, kind: int},
+      {name: b0, offset: 0x30, kind: int}, {name: b1, offset: 0x34, kind: int}, {name: b2, offset: 0x38, kind: int}, {name: b3, offset: 0x3C, kind: int},
+      {name: b4, offset: 0x40, kind: int}, {name: b5, offset: 0x44, kind: int}, {name: b6, offset: 0x48, kind: int}, {name: b7, offset: 0x4C, kind: int},
+      {name: b8, offset: 0x50, kind: int}, {name: b9, offset: 0x54, kind: int}, {name: bp, offset: 0x58, kind: ptr, to: cc, at: 0x80}, {name: bb, offset: 0x5C, kind: int},
+      {name: c0, offset: 0x60, kind: int}, {name: c1, offset: 0x64, kind: int}, {name: c2, offset: 0x68, kind: int}, {name: c3, offset: 0x6C, kind: int},
+      {name: c4, offset: 0x70, kind: int}, {name: c5, offset: 0x74, kind: int}, {name: c6, offset: 0x78, kind: int}, {name: c7, offset: 0x7C, kind: int},
+      {name: c8, offset: 0x80, kind: int}, {name: c9, offset: 0x84, kind: int}, {name: cp, offset: 0x88, kind: ptr, to: cc, at: 0x40}, {name: cb, offset: 0x8C, kind: int},
+      {name: d0, offset: 0x90, kind: int}, {name: d1, offset: 0x94, kind: int}, {name: d2, offset: 0x98, kind: int}, {name: d3, offset: 0x9C, kind: int},
+      {name: d4, offset: 0xA0, kind: int}, {name: d5, offset: 0xA4, kind: int}, {name: d6, offset: 0xA8, kind: int}, {name: d7, offset: 0xAC, kind: int},
+      {name: d8, offset: 0xB0, kind: int}, {name: d9, offset: 0xB4, kind: int}, {name: dp, offset: 0xB8, kind: ptr, to: cc, at: 0x00}, {name: db, offset: 0xBC, kind: int},
+      {name: e0, offset: 0xC0, kind: int}, {name: e1, offset: 0xC4, kind: int}, {name: e2, offset: 0xC8, kind: int}, {name: e3, offset: 0xCC, kind: int},
+      {name: e4, offset: 0xD0, kind: int}, {name: e5, offset: 0xD4, kind: int}, {name: e6, offset: 0xD8, kind: int}, {name: e7, offset: 0xDC, kind: int},
+      {name: e8, offset: 0xE0, kind: int}, {name: e9, offset: 0xE4, kind: int}, {name: ep, offset: 0xE8, kind: ptr, to: cc, at: 0xC0}, {name: eb, offset: 0xEC, kind: int}]}
+  - {name: cc, kind: heap, size: 0x100, fields: [
+      {name: o0, offset: 0x10, kind: int, min: 0x20, max: 0x20}, {name: t0, offset: 0x18, kind: int, min: 1, max: 1},
+      {name: o1, offset: 0x50, kind: int, min: 0xE0, max: 0xE0}, {name: t1, offset: 0x58, kind: int, min: 2, max: 2},
+      {name: o2, offset: 0x90, kind: int, min: 0x20, max: 0x20}, {name: t2, offset: 0x98, kind: int, min: 1, max: 1},
+      {name: o3, offset: 0xD0, kind: int, min: 0, max: 0}, {name: t3, offset: 0xD8, kind: int, min: 2, max: 2}]}
+  - {name: arr, kind: heap, size: 0x24, fields: [
+      {name: s0, offset: 4, kind: ptr, to: cc, at: 0x50},
+      {name: s1, offset: 8, kind: ptr, to: cc, at: 0x20},
+      {name: s2, offset: 12, kind: int},
+      {name: s3, offset: 16, kind: ptr, to: cc, at: 0x20}]}
+capture: ["out:prox", "out:pts", "out:arr", "calls"]
+cases:
+  - {prox: {mc: 0, pc: 0}}
+  - {prox: {mc: 1, pc: 1}}
+  - {prox: {mc: 2, pc: 2}}
+  - {prox: {mc: 3, pc: 3}}
+  - {prox: {mc: 4, pc: 4}}
+  - {prox: {mc: 5, pc: 4}}
+  - {prox: {mc: 5, pc: 0}}
+  - {prox: {mc: 4, pc: 1}}
+generate: {seed: 12, count: 60, edges: false}
