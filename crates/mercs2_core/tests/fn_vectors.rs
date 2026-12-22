@@ -83,6 +83,40 @@ fn fn_004f4190_subscribe_u16() {
     }
 }
 
+/// `0x42C1E0`, the identity transform: the position is zero, the rotation (x, y, z, w) is (0, 0, 0, 1), and the object's
+/// counter at +0xC goes up by one (the `add`). `LinkRecord::attached_at` (`physical_link.rs`) builds the record `Object.Attach`
+/// makes from it, its position and rotation as the exe writes them. Its serial is the copy `0x824790` stamps on the
+/// counter: `max_u(R, I + 1) + 1`, with R the record's serial and I the counter as it was. Both are uninitialised on the
+/// retail path; `attached_at` takes them as 0. The second test checks that stand-in against the exe: the serial matches
+/// the exe exactly when I = 0, and the exe's own stamp row (0x824790's first case: R = 0, I + 1 = 1) gives 2.
+#[test]
+fn fn_0042c1e0_identity_record() {
+    use mercs2_core::physical_link::LinkRecord;
+    let v = load(include_str!("fn_vectors/0042c1e0.vec"), "0x0042c1e0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (68, 0));
+    let rec = LinkRecord::attached_at(0, 0);
+    for c in ok {
+        let (inp, out) = (&c.inputs[0], &c.outputs[0]);
+        assert_eq!(word(out, 0xC), word(inp, 0xC).wrapping_add(1), "case {} the counter goes up by one", c.index);
+        for (i, p) in rec.position.iter().enumerate() {
+            assert_eq!(word(out, 4 * i), p.to_bits(), "case {} position {i}", c.index);
+        }
+        for (i, q) in rec.rotation.iter().enumerate() {
+            assert_eq!(word(out, 0x10 + 4 * i), q.to_bits(), "case {} rotation {i}", c.index);
+        }
+        // the stamp over R = 0 and the counter the exe left: max_u(0, I + 1) + 1
+        let stamp = word(out, 0xC).wrapping_add(1);
+        assert_eq!(rec.serial == stamp, word(inp, 0xC) == 0, "case {} the serial matches the exe's stamp only when I = 0", c.index);
+    }
+    let s = load(include_str!("fn_vectors/00824790.vec"), "0x00824790");
+    let (sok, sother) = returned(&s);
+    assert_eq!((sok.len(), sother), (65, 0));
+    let first = &s.cases[0];
+    assert_eq!((word(&first.inputs[0], 0xC), word(&first.inputs[1], 0xC)), (0, 1), "the explicit case is R = 0, I + 1 = 1");
+    assert_eq!(rec.serial, word(&first.outputs[0], 0xC), "the serial attached_at gives is the exe's stamp of that case");
+}
+
 /// `0x648CB0`, `KeyIndex::place`: the first empty bucket from the key's home, `(mult · key) mod buckets` probing forward
 /// with wrap-around, takes the dense row. The one fault row is buckets 0 (the exe's divide fault), outside the port's
 /// domain: a relation's table is never empty. The index is not written; the table beyond the buckets is not written.
