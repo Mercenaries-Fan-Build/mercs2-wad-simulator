@@ -1289,8 +1289,8 @@ mod fn_vectors {
 
     /// `0x8A9D00` (`FUN_008a9d00`), the capsule constructor: radius at `+0x10`, vertexA and vertexB copied whole from the two
     /// pointers with their w lanes set to the radius, and the shape type word `+0xC` = 6. The port's item is `capsule`. The
-    /// vtable at `+0` and the words at `+6` and `+8` are the exe's object header, which the port's `CapsuleShape` does not hold:
-    /// not compared. Signalling-NaN rule (BRIEF_LANE.md): on a row with a signalling NaN among the float inputs, the NaN outputs
+    /// exe's own header writes (`0x8A9D0D` word `+6` = 1, `0x8A9D13` dword `+8` = 0, `0x8A9D21` vtable `+0` = `0xB5701C`) are
+    /// compared against the exe's constants; the port's `CapsuleShape` holds none of them. Signalling-NaN rule (BRIEF_LANE.md): on a row with a signalling NaN among the float inputs, the NaN outputs
     /// get the top fraction bit on both sides (the x87 load quiets it; the copy keeps the bits).
     #[test]
     fn fn_008a9d00_capsule_ctor() {
@@ -1328,6 +1328,9 @@ mod fn_vectors {
             let got: Vec<u32> = [0x10, 0x20, 0x24, 0x28, 0x2C, 0x30, 0x34, 0x38, 0x3C].iter().map(|&o| norm(word(exe, o))).collect();
             assert_eq!(got, want, "case {} the radius and both vertices", c.index);
             assert_eq!(word(exe, 0xC), u32::from(Convex::Capsule(port.clone()).shape_type()), "case {} the shape type", c.index);
+            assert_eq!(word(exe, 0), 0x00B5_701C, "case {} the vtable written at 0x8A9D21", c.index);
+            assert_eq!(u16::from_le_bytes([exe[6], exe[7]]), 1, "case {} the word at +6 written at 0x8A9D0D", c.index);
+            assert_eq!(word(exe, 8), 0, "case {} the dword at +8 written at 0x8A9D13", c.index);
         }
         assert!(snan_rows > 0, "the signalling-NaN rule is exercised by some rows");
     }
