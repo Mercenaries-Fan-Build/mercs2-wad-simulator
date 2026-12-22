@@ -1,0 +1,55 @@
+# FUN_005CB900 (pc-v10, 0x5CB900..0x5CB94D, 78 bytes): the Lua binding `Net.DoneReloadingLayers`. When [0xDFBD78] is
+# non-zero it clears two bytes of the object at [0x1176164]: [obj+0x5550] = 0 and [obj+0x5552] = 0. It then pushes the
+# boolean true and returns 1; a refusal of 0x85D5D0 returns 0 with nothing pushed.
+#
+# Convention: cdecl, one stack argument L, `ret` pops 0.
+# PROVEN from the disassembly:
+#   0x5CB900  cmp [0xDFBD78],0 ; jz 0x5CB91C                            B1 gate zero: no write
+#   0x5CB909  eax = [0x1176164] ; byte [eax+0x5550] = 0 ; byte [eax+0x5552] = 0     B2 gate set
+#   0x5CB91C  esi = L ; eax = 1 ; ecx = esi ; call 0x85D5D0 (run as code)   refusal not reached (Lua stack over 0x800)
+#   0x5CB933  top = [L+8]; [top] = 1; [top+4] = 1 ; [L+8] += 8 ; eax = 1
+# [0xDFBD78] is written by 0x6CECF0; the object [0x1176164] is the one the ring verbs of this file use (0x6C8330 ..).
+# The object block is filled with 0xAA so only the two bytes written show; the block is captured whole.
+function: 0x005cb900
+name: fn_005cb900
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: gate
+    kind: global
+    address: 0x00dfbd78
+    size: 1
+    fields:
+      - {name: b78, offset: 0, kind: u8, min: 0, max: 255}
+  - name: slot
+    kind: global
+    address: 0x01176164
+    size: 4
+    fields:
+      - {name: obj, offset: 0, kind: ptr, to: obj}
+  - name: obj
+    kind: heap
+    size: 0x5560
+    fill: 0xAA
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+capture: [eax, "out:L", "out:stk", "out:obj"]
+cases:
+  - {gate: {b78: 0}}
+  - {gate: {b78: 1}}
+  - {gate: {b78: 255}}
+generate: {seed: 1, count: 2, edges: false}
