@@ -1,0 +1,18 @@
+name: "0x6CE300 state block: release"
+function: 0x006ce300
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# ecx = the block. [+0x18] != 0: 0x4F30D0 with esi = the 8-byte record {key, 0, 0, 0, 0} (stub), [+0x18] = 0. Then
+# 0x60CFC0(&+0x1C) (stub), [+0x1C] = 0, memset(+0x20, 0, 0x100), [+0x124] = [+0x120] = 0. Reaches: key zero / non-zero.
+imports: auto
+stubs:
+  - {name: delete, convention: cdecl, args: [{name: rec, reg: esi, bytes: 8}], returns: 0, at: 0x004F30D0}
+  - {name: release, convention: stdcall, args: [{name: slot, bytes: 4}], returns: 0, at: 0x0060CFC0}
+args:
+  - {name: self, kind: this, size: 0x128, fields: [{name: key, offset: 0x18, kind: int}, {name: id, offset: 0x1C, kind: int}]}
+capture: [this, calls]
+cases:
+  - {self: {key: 0}}
+  - {self: {key: 1}}
+generate: {seed: 0x6CE300, count: 4, edges: true}
