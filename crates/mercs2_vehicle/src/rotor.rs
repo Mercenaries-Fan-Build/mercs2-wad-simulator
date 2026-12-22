@@ -270,9 +270,10 @@ impl HeliRotor {
         }
     }
 
-    /// `FUN_004B16B0` → actor slot `+0xEC` (`0x004397A0`): the controller events that reach the
-    /// helicopter physics. `0xB4A26AA7` (main rotor destroyed) loses the rotor; `0x9CC8AF58` latches
-    /// mode 2. Others do nothing to the speed.
+    /// The controller events `FUN_004B16B0` takes (`0x4B16B0`), whose posts to the actor's owner handler `0x4397A0`
+    /// are `0x840FD56A` for `0xB4A26AA7` (main rotor destroyed: loses the rotor, `+0x48`) and `0xC43322C3` for
+    /// `0x9CC8AF58` (latches mode 2, `+0x44`); `0x4397A0`'s own keys are those posts, not these events
+    /// ([`HeliActor::owner_message`](crate::heli::HeliActor::owner_message)). Others do nothing to the speed.
     pub fn on_controller_event(&mut self, event: u32) {
         match event {
             0xB4A2_6AA7 => self.rotor_lost = true,
