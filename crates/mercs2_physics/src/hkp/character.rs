@@ -17,6 +17,7 @@ use super::input::AgentConfig;
 use super::motion::{MOTION_FIXED, MOTION_KEYFRAMED};
 use super::phantom::CachingShapePhantom;
 use super::shape::{CapsuleShape, Convex, RootShape, Transform, Vec4};
+use super::raycast::NO_KEY;
 use super::shape_cast::{phantom_linear_cast, CastPoints, CdPoint};
 use super::simplex::{self, SimplexInput, SurfaceConstraint};
 use super::sort::hoare_quicksort;
@@ -464,14 +465,32 @@ const LEAST_IMPULSE: f32 = 1e-4;
 /// How far a human's step may start from its proxy, per axis, before it counts as placed there (the port's).
 const PLACED: f32 = 0.01;
 
-/// One contact of the proxy's manifold (`+0x74`, 0x30 bytes): its point, its normal (off the other body, toward
-/// the character) with the distance in w, and the other body.
+/// One contact of the proxy's manifold (`+0x74`, 0x30 bytes, the exe's hkpRootCdPoint): its point `+0x00`, its normal
+/// `+0x10` (off the other body, toward the character) with the distance in w, the first body's root collidable `+0x20`
+/// and shape key `+0x24`, the other body's root `+0x28` and shape key `+0x2C`. The exe copies all twelve words whenever it
+/// moves a point (`0x94FCF9`, `0x94EB20`, `0x94EE80`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ManifoldPoint {
+    /// `+0x00`.
     pub position: Vec4,
+    /// `+0x10`.
     pub normal: Vec4,
+    /// `+0x20`: the first body's root collidable. For the character's own casts it is the cast's query collidable
+    /// (`0x4076D0`, a temporary that has no identity in the port, `shape_cast.rs`'s `Side::Query`): `None`.
+    pub root_a: Option<u32>,
+    /// `+0x24`: the first body's shape key, [`NO_KEY`] for the query collidable (`shape_cast.rs`: its body's key).
+    pub key_a: u32,
+    /// `+0x28`: the other body's root collidable.
     pub body: BroadphaseHandle,
+    /// `+0x2C`: its shape key.
     pub key: u32,
+}
+
+impl ManifoldPoint {
+    /// A contact of the character's own cast: the first body is the cast's query collidable ([`ManifoldPoint::root_a`]).
+    pub fn of_cast(position: Vec4, normal: Vec4, body: BroadphaseHandle, key: u32) -> ManifoldPoint {
+        ManifoldPoint { position, normal, root_a: None, key_a: NO_KEY, body, key }
+    }
 }
 
 /// One character's move while the pass runs it (the job `+0xE0`, 0x420 bytes, that `0x42C520` allocates).
@@ -608,7 +627,7 @@ impl CharacterController {
     /// registers on the touched bodies only take a deleted body's contacts out; here a contact with a body that
     /// is none of `others` (the cast's collidables) goes first.
     fn update_manifold(&mut self, world: &HavokWorld, others: &[BroadphaseHandle], points: &CastPoints<BroadphaseHandle>) {
-        let of = |p: &CdPoint<BroadphaseHandle>| ManifoldPoint { position: p.position, normal: p.normal, body: p.root_b, key: p.key_b };
+        let of = |p: &CdPoint<BroadphaseHandle>| ManifoldPoint::of_cast(p.position, p.normal, p.root_b, p.key_b);
         let mut start: Vec<ManifoldPoint> = points.start.iter().map(of).collect();
         let least = start.iter().map(|p| p.normal[3]).fold(f32::MAX, f32::min);
         let mut manifold = std::mem::take(&mut self.manifold);
@@ -789,7 +808,7 @@ impl CharacterController {
         let mut part = 1.0;
         if !job.still {
             let points = self.cast(world, job, &path, refused);
-            let hit = points.cast.iter().map(|p| ManifoldPoint { position: p.position, normal: p.normal, body: p.root_b, key: p.key_b }).find(|p| self.nearest(world, p, &self.manifold, SAME_CONTACT).is_none());
+            let hit = points.cast.iter().map(|p| ManifoldPoint::of_cast(p.position, p.normal, p.root_b, p.key_b)).find(|p| self.nearest(world, p, &self.manifold, SAME_CONTACT).is_none());
             if let Some(hit) = hit {
                 let length = dot3(&path, &path).sqrt();
                 let cosine = -dot3(&hit.normal, &path) / length;
@@ -1417,7 +1436,8 @@ mod fn_vectors {
         } else {
             BroadphaseHandle::Phantom(0)
         };
-        ManifoldPoint { position: [f(s, 0), f(s, 4), f(s, 8), 0.0], normal: [f(s, 0x10), f(s, 0x14), f(s, 0x18), f(s, 0x1C)], body, key: 0 }
+        let w = |o: usize| u32::from_le_bytes([s[o], s[o + 1], s[o + 2], s[o + 3]]);
+        ManifoldPoint { position: [f(s, 0), f(s, 4), f(s, 8), 0.0], normal: [f(s, 0x10), f(s, 0x14), f(s, 0x18), f(s, 0x1C)], root_a: Some(w(0x20)), key_a: w(0x24), body, key: w(0x2C) }
     }
 
     /// The x87 `st0` a row stores (10 bytes: the 64-bit significand, then the sign and the 15-bit exponent). The function
