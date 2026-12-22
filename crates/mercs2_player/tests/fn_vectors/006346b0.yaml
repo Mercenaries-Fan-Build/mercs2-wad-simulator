@@ -1,0 +1,43 @@
+# FUN_006346B0 (pc-v10, 0x6346B0..0x634700, 81 bytes): the number of flagged records in the profile's 200-record table. The port's item
+# is `mercs2_player::profile::PlayerProfile::flagged_record_count`. `ecx` = the profile (`[0x01176054]`), the count comes back in eax.
+#
+# Convention: fastcall in effect (ecx = profile, nothing else read), plain `ret` at 0x6346FE: `pops: 0`.
+#
+# PROVEN from the disassembly (ghidra_disassemble 0x6346B0): ecx += 0x38B0; edx = 0x28 loop counter; each of the 40 iterations tests the
+# five bytes [ecx-0x90], [ecx], [ecx+0x90], [ecx+0x120], [ecx+0x1B0] (profile + 0x3820 + 0x90*i for i = 5k..5k+4) and adds 1 to eax for each
+# non-zero one; ecx += 0x2D0. So the bytes read are profile + 0x3820 + 0x90*i, i = 0..199. It writes nothing but eax.
+#
+# Branches: each of the five tests (zero and non-zero) in the first iteration, a middle one and the last: the cases below set the flag
+# bytes of records 0..4 (first iteration), 100 (a middle one) and 195..199 (the last), each at 0 and at non-zero, and the generated cases
+# draw the same bytes at random. Every other flag byte is 0.
+function: 0x006346b0
+name: fn_006346b0
+convention: fastcall
+pops: 0
+fpu_cw: 0x027F
+args:
+  - name: profile
+    kind: in
+    reg: ecx
+    size: 0xA880
+    fields:
+      - {name: f0, offset: 0x3820, kind: u8}
+      - {name: f1, offset: 0x38B0, kind: u8}
+      - {name: f2, offset: 0x3940, kind: u8}
+      - {name: f3, offset: 0x39D0, kind: u8}
+      - {name: f4, offset: 0x3A60, kind: u8}
+      - {name: f100, offset: 0x7060, kind: u8}
+      - {name: f195, offset: 0xA5D0, kind: u8}
+      - {name: f196, offset: 0xA660, kind: u8}
+      - {name: f197, offset: 0xA6F0, kind: u8}
+      - {name: f198, offset: 0xA780, kind: u8}
+      - {name: f199, offset: 0xA810, kind: u8}
+capture: ["eax"]
+cases:
+  - {profile: {}}
+  - {profile: {f0: 1, f1: 1, f2: 1, f3: 1, f4: 1, f100: 1, f195: 1, f196: 1, f197: 1, f198: 1, f199: 1}}
+  - {profile: {f0: 255, f4: 128}}
+  - {profile: {f100: 7}}
+  - {profile: {f195: 1, f199: 2}}
+  - {profile: {f1: 1, f2: 0, f3: 1, f196: 0, f197: 3, f198: 0}}
+generate: {seed: 5, count: 3, edges: false}
