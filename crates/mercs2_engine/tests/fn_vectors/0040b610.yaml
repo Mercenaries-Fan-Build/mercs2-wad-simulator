@@ -1,0 +1,101 @@
+# 0x40B610: the explosion push's distance from a point to a model's box (`explosion.rs box_distance`). Pass-2 spec, written by
+# hand from the disassembly (`ghidra_disassemble 0x40b610`, pc-v10); the drafter cannot set a pointer in edi.
+# Calling shape: EAX = the point (3 floats, read only); ECX = the model matrix (16 floats, row-major, read only: the callee
+# 0x4017A0 copies all 16 to a stack block, swaps the 3x3's off-diagonal pairs, and sets the translation of the copy); EDI = the
+# box (6 floats: min x, y, z, max x, y, z; read only); `ret` pops nothing. The answer is in st0 (the caller, 0x40C5CC, does
+# `fstp [esp+0x10]`: a float).
+# Reads: [eax+0..8]; [ecx+0x30..0x38] (the translation: d = p - t, SUBSS at 0x40B61D/0x40B62D/0x40B63D); the 3x3 of [ecx];
+# the box [edi+0..0x17]. Calls: 0x4017A0 (the rigid inverse), D3DXVec3TransformNormal through the thunk 0x96BC76 (d3dx9_36
+# from the dump), 0x401740 (the x87 sqrt of a float, `fld; fsqrt`).
+# Per axis (z: 0x40B6B0.., y: 0x40B69C.., x: 0x40B67D..): hi = v > max ? v : max, lo = min > v ? v : min (COMISS/JBE: a NaN keeps
+# the box's edge), gap = (hi - lo) - (max - min); the sum is (gz² + gy²) + gx² (0x40B70B, 0x40B723, 0x40B727, 0x40B732, 0x40B737).
+# Thread: 0x40C3F0 runs from the world's slot +0x14 step `0x405B10`, called by 0x403630 from the per-frame update 0x4C9740 on the
+# main thread (the control word there is 0x027F, see the handover), so fpu_cw 0x027F.
+# Branches (JBE at 0x40B691, 0x40B6A5, 0x40B6B9, 0x40B6C7, 0x40B6D5, 0x40B6E3: each axis has one test for the high edge and one
+# for the low edge, taken and not taken): the cases name them:
+#   inside the box (no axis beyond an edge: gap 0), beyond max on x only, y only, z only (the +z face), beyond min on each axis,
+#   a point beyond several edges, a rotated model (a quarter turn about y and about z), a model off the origin, a degenerate box.
+function: 0x0040B610
+name: fn_0040b610
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+libraries: [d3dx9_36.dll]
+imports: auto
+args:
+  - name: point
+    kind: in
+    reg: eax
+    size: 12
+    edges: none
+    fields:
+      - {name: px, offset: 0, kind: f32, min: -30, max: 30}
+      - {name: py, offset: 4, kind: f32, min: -30, max: 30}
+      - {name: pz, offset: 8, kind: f32, min: -30, max: 30}
+  - name: model
+    kind: in
+    reg: ecx
+    size: 64
+    edges: none
+    fields:
+      - {name: m0, offset: 0x00, kind: f32, min: -1, max: 1}
+      - {name: m1, offset: 0x04, kind: f32, min: -1, max: 1}
+      - {name: m2, offset: 0x08, kind: f32, min: -1, max: 1}
+      - {name: m3, offset: 0x0C, kind: f32, min: 0, max: 0}
+      - {name: m4, offset: 0x10, kind: f32, min: -1, max: 1}
+      - {name: m5, offset: 0x14, kind: f32, min: -1, max: 1}
+      - {name: m6, offset: 0x18, kind: f32, min: -1, max: 1}
+      - {name: m7, offset: 0x1C, kind: f32, min: 0, max: 0}
+      - {name: m8, offset: 0x20, kind: f32, min: -1, max: 1}
+      - {name: m9, offset: 0x24, kind: f32, min: -1, max: 1}
+      - {name: m10, offset: 0x28, kind: f32, min: -1, max: 1}
+      - {name: m11, offset: 0x2C, kind: f32, min: 0, max: 0}
+      - {name: tx, offset: 0x30, kind: f32, min: -20, max: 20}
+      - {name: ty, offset: 0x34, kind: f32, min: -20, max: 20}
+      - {name: tz, offset: 0x38, kind: f32, min: -20, max: 20}
+      - {name: m15, offset: 0x3C, kind: f32, min: 1, max: 1}
+  - name: box
+    kind: in
+    reg: edi
+    size: 24
+    edges: none
+    fields:
+      - {name: x0, offset: 0x00, kind: f32, min: -5, max: 0}
+      - {name: y0, offset: 0x04, kind: f32, min: -5, max: 0}
+      - {name: z0, offset: 0x08, kind: f32, min: -5, max: 0}
+      - {name: x1, offset: 0x0C, kind: f32, min: 0, max: 5}
+      - {name: y1, offset: 0x10, kind: f32, min: 0, max: 5}
+      - {name: z1, offset: 0x14, kind: f32, min: 0, max: 5}
+capture: [st0]
+cases:
+  # inside the box, identity at the origin: every axis takes the "not beyond" side of both tests, the answer is 0
+  - {point: {px: 0.0, py: 0.0, pz: 0.0}, model: {m0: 1.0, m1: 0.0, m2: 0.0, m4: 0.0, m5: 1.0, m6: 0.0, m8: 0.0, m9: 0.0, m10: 1.0, tx: 0.0, ty: 0.0, tz: 0.0}, box: {x0: -1.0, y0: -2.0, z0: -3.0, x1: 1.0, y1: 2.0, z1: 3.0}}
+  # beyond max x only (gap 4)
+  - {point: {px: 5.0, py: 0.0, pz: 0.0}, model: {m0: 1.0, m1: 0.0, m2: 0.0, m4: 0.0, m5: 1.0, m6: 0.0, m8: 0.0, m9: 0.0, m10: 1.0, tx: 0.0, ty: 0.0, tz: 0.0}, box: {x0: -1.0, y0: -2.0, z0: -3.0, x1: 1.0, y1: 2.0, z1: 3.0}}
+  # beyond max y only (gap 3)
+  - {point: {px: 0.0, py: 5.0, pz: 0.0}, model: {m0: 1.0, m1: 0.0, m2: 0.0, m4: 0.0, m5: 1.0, m6: 0.0, m8: 0.0, m9: 0.0, m10: 1.0, tx: 0.0, ty: 0.0, tz: 0.0}, box: {x0: -1.0, y0: -2.0, z0: -3.0, x1: 1.0, y1: 2.0, z1: 3.0}}
+  # beyond max z only, the +z face (gap 7: 0x52A760 puts this gap in the y slot)
+  - {point: {px: 0.0, py: 0.0, pz: 10.0}, model: {m0: 1.0, m1: 0.0, m2: 0.0, m4: 0.0, m5: 1.0, m6: 0.0, m8: 0.0, m9: 0.0, m10: 1.0, tx: 0.0, ty: 0.0, tz: 0.0}, box: {x0: -1.0, y0: -2.0, z0: -3.0, x1: 1.0, y1: 2.0, z1: 3.0}}
+  # beyond min x only, beyond min y only, beyond min z only
+  - {point: {px: -6.0, py: 0.0, pz: 0.0}, model: {m0: 1.0, m1: 0.0, m2: 0.0, m4: 0.0, m5: 1.0, m6: 0.0, m8: 0.0, m9: 0.0, m10: 1.0, tx: 0.0, ty: 0.0, tz: 0.0}, box: {x0: -1.0, y0: -2.0, z0: -3.0, x1: 1.0, y1: 2.0, z1: 3.0}}
+  - {point: {px: 0.0, py: -6.0, pz: 0.0}, model: {m0: 1.0, m1: 0.0, m2: 0.0, m4: 0.0, m5: 1.0, m6: 0.0, m8: 0.0, m9: 0.0, m10: 1.0, tx: 0.0, ty: 0.0, tz: 0.0}, box: {x0: -1.0, y0: -2.0, z0: -3.0, x1: 1.0, y1: 2.0, z1: 3.0}}
+  - {point: {px: 0.0, py: 0.0, pz: -9.0}, model: {m0: 1.0, m1: 0.0, m2: 0.0, m4: 0.0, m5: 1.0, m6: 0.0, m8: 0.0, m9: 0.0, m10: 1.0, tx: 0.0, ty: 0.0, tz: 0.0}, box: {x0: -1.0, y0: -2.0, z0: -3.0, x1: 1.0, y1: 2.0, z1: 3.0}}
+  # beyond a corner (max, max, max) and the opposite corner (min, min, min)
+  - {point: {px: 4.0, py: 6.0, pz: 11.0}, model: {m0: 1.0, m1: 0.0, m2: 0.0, m4: 0.0, m5: 1.0, m6: 0.0, m8: 0.0, m9: 0.0, m10: 1.0, tx: 0.0, ty: 0.0, tz: 0.0}, box: {x0: -1.0, y0: -2.0, z0: -3.0, x1: 1.0, y1: 2.0, z1: 3.0}}
+  - {point: {px: -4.0, py: -6.0, pz: -11.0}, model: {m0: 1.0, m1: 0.0, m2: 0.0, m4: 0.0, m5: 1.0, m6: 0.0, m8: 0.0, m9: 0.0, m10: 1.0, tx: 0.0, ty: 0.0, tz: 0.0}, box: {x0: -1.0, y0: -2.0, z0: -3.0, x1: 1.0, y1: 2.0, z1: 3.0}}
+  # the model off the origin: p - t is what is tested (point 12, 5, 10 less t 10, 5, 3 = 2, 0, 7)
+  - {point: {px: 12.0, py: 5.0, pz: 10.0}, model: {m0: 1.0, m1: 0.0, m2: 0.0, m4: 0.0, m5: 1.0, m6: 0.0, m8: 0.0, m9: 0.0, m10: 1.0, tx: 10.0, ty: 5.0, tz: 3.0}, box: {x0: -1.0, y0: -2.0, z0: -3.0, x1: 1.0, y1: 2.0, z1: 3.0}}
+  # a quarter turn about y (rows: (0,0,-1), (0,1,0), (1,0,0)): a point on +x of the world is on the model's z
+  - {point: {px: 8.0, py: 0.0, pz: 0.0}, model: {m0: 0.0, m1: 0.0, m2: -1.0, m4: 0.0, m5: 1.0, m6: 0.0, m8: 1.0, m9: 0.0, m10: 0.0, tx: 0.0, ty: 0.0, tz: 0.0}, box: {x0: -1.0, y0: -2.0, z0: -3.0, x1: 1.0, y1: 2.0, z1: 3.0}}
+  # a quarter turn about z (rows: (0,1,0), (-1,0,0), (0,0,1)) with a point beyond y of the world
+  - {point: {px: 1.0, py: 9.0, pz: 1.0}, model: {m0: 0.0, m1: 1.0, m2: 0.0, m4: -1.0, m5: 0.0, m6: 0.0, m8: 0.0, m9: 0.0, m10: 1.0, tx: 0.0, ty: 0.0, tz: 0.0}, box: {x0: -1.0, y0: -2.0, z0: -3.0, x1: 1.0, y1: 2.0, z1: 3.0}}
+  # a box that is a point (min = max = 0): the distance is the point's own length
+  - {point: {px: 3.0, py: 4.0, pz: 12.0}, model: {m0: 1.0, m1: 0.0, m2: 0.0, m4: 0.0, m5: 1.0, m6: 0.0, m8: 0.0, m9: 0.0, m10: 1.0, tx: 0.0, ty: 0.0, tz: 0.0}, box: {x0: 0.0, y0: 0.0, z0: 0.0, x1: 0.0, y1: 0.0, z1: 0.0}}
+  # the point on a face (equal to max: not beyond), and on the min edge
+  - {point: {px: 1.0, py: 2.0, pz: 3.0}, model: {m0: 1.0, m1: 0.0, m2: 0.0, m4: 0.0, m5: 1.0, m6: 0.0, m8: 0.0, m9: 0.0, m10: 1.0, tx: 0.0, ty: 0.0, tz: 0.0}, box: {x0: -1.0, y0: -2.0, z0: -3.0, x1: 1.0, y1: 2.0, z1: 3.0}}
+  - {point: {px: -1.0, py: -2.0, pz: -3.0}, model: {m0: 1.0, m1: 0.0, m2: 0.0, m4: 0.0, m5: 1.0, m6: 0.0, m8: 0.0, m9: 0.0, m10: 1.0, tx: 0.0, ty: 0.0, tz: 0.0}, box: {x0: -1.0, y0: -2.0, z0: -3.0, x1: 1.0, y1: 2.0, z1: 3.0}}
+  # a point at infinity on x: the gap is infinity, the sum infinity
+  - {point: {px: "inf", py: 0.0, pz: 0.0}, model: {m0: 1.0, m1: 0.0, m2: 0.0, m4: 0.0, m5: 1.0, m6: 0.0, m8: 0.0, m9: 0.0, m10: 1.0, tx: 0.0, ty: 0.0, tz: 0.0}, box: {x0: -1.0, y0: -2.0, z0: -3.0, x1: 1.0, y1: 2.0, z1: 3.0}}
+  # a quiet NaN on x: the compares keep the box's edge, the gap is NaN-free only where the transform keeps it (the NaN spreads through the transform)
+  - {point: {px: "0x7FC00000", py: 0.0, pz: 0.0}, model: {m0: 1.0, m1: 0.0, m2: 0.0, m4: 0.0, m5: 1.0, m6: 0.0, m8: 0.0, m9: 0.0, m10: 1.0, tx: 0.0, ty: 0.0, tz: 0.0}, box: {x0: -1.0, y0: -2.0, z0: -3.0, x1: 1.0, y1: 2.0, z1: 3.0}}
+generate: {seed: 7, count: 300, edges: false}
