@@ -610,19 +610,31 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(())
     })?)?;
     let h = host.clone();
-    // Refcounted (`+0x19C`, +1/-1 via `FUN_006A21E0`), not boolean: two enables need two disables.
-    b.real("SetScopeEnabled", lua.create_function(move |_, (player, on): (Guid, Option<bool>)| {
+    // `0x005DFFA0`: the boolean at index 2 is read by `0x0059F6D0` (`0x005E001D`); an absent or non-boolean, non-nil value
+    // answers one nil and changes nothing (`0x005E0027`). The byte it reads is `dl` of `0x006A21E0`: nil/false = 0.
+    // dl = 0 (`0x006A21EE`..`0x006A21F2`): write [[+0x1B8]+0x10] = 1 when that object exists, then count +1 at `+0x19C`.
+    // dl != 0 (`0x006A21FE`..`0x006A2217`): count -1, clamped at 0. A player that does not resolve answers one nil
+    // (`0x005E0061`); otherwise the answer is true (`0x005E0092`).
+    b.real("SetScopeEnabled", lua.create_function(move |_, (player, flag): (Guid, MultiValue)| {
+        let dl = match flag.get(0) {
+            _ if flag.is_empty() => None,
+            Value::Nil => Some(false),
+            Value::Boolean(b) => Some(b),
+            _ => None,
+        };
+        let Some(dl) = dl else { return Ok(MultiValue::from_vec(vec![Value::Nil])) };
+        let mut resolved = false;
         on_player_mut(&h, player, |p| {
-            // 0x6A21E0: enable adds 1 (0x6A21F2), after writing [[+0x1B8]+0x10] = 1 when that object exists (0x6A21EE);
-            // disable subtracts 1 and clamps at 0 (0x6A220D..0x6A2217: SETLE/SUB 1/AND)
-            if on.unwrap_or(true) {
+            resolved = true;
+            if dl {
+                p.scope_refcount = (p.scope_refcount - 1).max(0)
+            } else {
                 println!("[unported] 0x006A21EE SetScopeEnabled: the object at the player's +0x1B8 has no counterpart here, so its +0x10 byte is not set to 1");
                 p.scope_refcount += 1
-            } else {
-                p.scope_refcount = (p.scope_refcount - 1).max(0)
             }
         });
-        Ok(())
+        if !resolved { return Ok(MultiValue::from_vec(vec![Value::Nil])) }
+        Ok(MultiValue::from_vec(vec![Value::Boolean(true)]))
     })?)?;
     let h = host.clone();
     // ⚠ THREE independent locks (`+0x45D/E/F`), each defaulting to 1 when its argument is absent. The
