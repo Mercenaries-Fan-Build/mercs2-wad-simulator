@@ -76,6 +76,19 @@ pub fn stick_byte(b: u8) -> u8 {
     ((b as i32 - dz) as f32 / (255 - dz) as f32 * 255.0) as i32 as u8
 }
 
+/// A stick direction's byte after the pad record's sensitivity (`FUN_00829130`, `0x829225`..`0x829234`,
+/// `0x8291D3`..`0x8291F5`, the same for all eight stick directions of an XInput pad): the dead-zoned
+/// byte ([`stick_byte`]) times the record's `+0x33C` (`[Joystick] Sensitivity` n × 0.05 + 0.5,
+/// `FUN_0082A960`), as single floats; above 255.0 it is 255, else truncated.
+pub fn stick_byte_scaled(b: u8, scale: f32) -> u8 {
+    let v = f32::from(stick_byte(b)) * scale;
+    if v > 255.0 {
+        255
+    } else {
+        v as i32 as u8
+    }
+}
+
 /// One player's input record for a frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct InputRecord {
