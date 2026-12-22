@@ -1,0 +1,42 @@
+name: "0x846010 (stack: lobby, a2, a3, a4): sends to the peer through the peer object's slot 0x2C, variant v1"
+function: 0x00846010
+convention: stdcall
+fpu_cw: 0x027F
+# Entry: [esp+4] = lobby (reads byte +0x16C), [esp+8] = a2, [esp+0xC] = a3, [esp+0x10] = a4; ret 0x10; returns al. The `push esi` before the call of slot 0x4C saves esi (the slot pops one argument); esi is not an input.
+
+# Walk: core C (0x96DAC0) slot 0x40 -> X (zero returns 0); C slot 0x40 -> A, A slot 0x40 -> E (zero returns 0); P = E slot 0x4C (a2)
+#   (zero returns 0); R = E slot 0x38; P == R returns 0; res = P slot 0x2C (a3, a4, 0, byte [lobby+0x16C]); al = (res != -1).
+# C slot 0x40 answers A (0x017D0D00) both times, so X = A. Variants: v1 X = 0; v2 E = 0; v3 P = 0; v4 P == R; v5 res = -1; v6 res = 0; v7 res = 0xFFFFFFFE.
+# Fixed objects: C 0x017D0C00, A 0x017D0D00, E 0x017D0E00, P 0x017D0F00.
+stubs:
+  - {name: dac0, convention: cdecl, args: [], returns: 0x017D0C00, at: 0x0096DAC0}
+  - {name: c40, convention: thiscall, args: [{name: this}], returns: 0}
+  - {name: a40, convention: thiscall, args: [{name: this}], returns: 0}
+  - {name: e4c, convention: thiscall, args: [{name: this}, {name: a}], returns: 0}
+  - {name: e38, convention: thiscall, args: [{name: this}], returns: 0}
+  - {name: p2c, convention: thiscall, args: [{name: this}, {name: a}, {name: b}, {name: c}, {name: d}], returns: 0}
+args:
+  - {name: lob, kind: inout, size: 0x200}
+  - {name: a2, kind: int}
+  - {name: a3, kind: int}
+  - {name: a4, kind: int}
+  - {name: obj_c, kind: global, address: 0x017D0C00, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2000, max: 0x017D2000, edges: bounded, default: 0x017D2000}]}
+  - {name: vt_c, kind: global, address: 0x017D2000, size: 0x60, fields: [{name: s40, offset: 0x40, kind: stub, to: c40}]}
+  - {name: obj_a, kind: global, address: 0x017D0D00, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2100, max: 0x017D2100, edges: bounded, default: 0x017D2100}]}
+  - {name: vt_a, kind: global, address: 0x017D2100, size: 0x60, fields: [{name: s40, offset: 0x40, kind: stub, to: a40}]}
+  - {name: obj_e, kind: global, address: 0x017D0E00, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2200, max: 0x017D2200, edges: bounded, default: 0x017D2200}]}
+  - name: vt_e
+    kind: global
+    address: 0x017D2200
+    size: 0x60
+    fields:
+      - {name: s38, offset: 0x38, kind: stub, to: e38}
+      - {name: s4c, offset: 0x4C, kind: stub, to: e4c}
+  - {name: obj_p, kind: global, address: 0x017D0F00, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2300, max: 0x017D2300, edges: bounded, default: 0x017D2300}]}
+  - {name: vt_p, kind: global, address: 0x017D2300, size: 0x60, fields: [{name: s2c, offset: 0x2C, kind: stub, to: p2c}]}
+capture: [eax, calls]
+cases:
+  - {a2: 0, a3: 0, a4: 0}
+  - {a2: 0x22222222, a3: 0x33333333, a4: 0x44444444}
+  - {a2: 0xFFFFFFFF, a3: 0xFFFFFFFF, a4: 0xFFFFFFFF}
+generate: {seed: 0x846010, count: 3, edges: false}
