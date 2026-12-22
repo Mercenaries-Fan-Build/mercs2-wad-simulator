@@ -1,0 +1,20 @@
+# 0x00896A40 centre-of-mass update, cdecl (pops 0): [esp+4] = com (a pointer to four floats), [esp+8] = the motion's
+# hkMotionState (the motion at entity +0xD0, state at its +0x10). Listing (ghidra_disassemble, pc-v10):
+#   eax = [com]; f = (f32)(com.x - comLocal.x) ... for the four lanes against state+0x80 (comLocal);
+#   state+0x80..0x8C = com (the four lanes); the rotation of d = (dx, dy, dz) by the three columns at
+#   state+0x00/0x10/0x20 through FUN_0088EB30 (its own spec, 0088eb30.yaml), then
+#   com0 (state+0x40, +0x44, +0x48, ...) += r, com1 (state+0x50 ...) += r, lane by lane, as f32.
+# Reads: state+0x00..0x2C (the rotation columns), state+0x30 (translation, not read), state+0x40..0x5C (com0, com1),
+# state+0x60..0x7C (rot0, rot1: read by no path here), state+0x80..0x8C (comLocal). Writes: state+0x40..0x5C, state+0x80..0x8C.
+# The state is `inout`: the output buffer is the whole 0x90 bytes, so an unwritten lane must come back unchanged.
+function: 0x00896a40
+name: fn_00896a40
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: com, kind: in, size: 0x10}
+  - {name: state, kind: inout, size: 0x90}
+capture: [eax, "out:state"]
+cases:
+  - {}
+generate: {seed: 1, count: 60, edges: true}
