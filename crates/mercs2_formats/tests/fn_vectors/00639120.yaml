@@ -1,0 +1,30 @@
+# 0x00639120 _HelicopterPhysicsAi: native template reader, 0x54 record bytes, stored with FUN_0064A600 (pool).
+# Stand-ins: poke 0x019F0000 is the stream's read slot (vtable+0x14): thiscall read(buf,size,flag), ret 0xC, copies size bytes from [stream+0x18] to buf,
+#   and stores size at 0x019F0100 (the harness's stubs cannot fill a buffer; the exe's stream class is not run).
+function: 0x00639120
+convention: cdecl
+fpu_cw: 0x027F
+# Pool: FUN_0064A600 (ret 8, edi = container, args key + record: its callers push 2 words and never pop) is entered through a trampoline poked over its first bytes:
+#   cmp byte [0x019F0210],0 ; jz skip ; inc dword [edi+4] ; jmp stub 'upsert'. The nonzero byte makes the insert 'add a key' (the container's count word changes),
+#   which is the condition the reader tests after the call (cmp esi,[container+4]); the recording stub captures key, record and edi.
+poke: [{address: 0x019F0000, bytes: "56578B71188B7C240C8B4C2410890D00019F018A06880746474975F75F5EB001C20C00"}, {address: 0x0064A600, bytes: "803D10029F01007403FF4704E9ef59bb0c"}]
+stubs:
+  - {name: upsert, convention: stdcall, args: [{name: key}, {name: rec, bytes: 84}, {name: edi, reg: edi}], returns: 0}
+  - {name: notify, at: 0x00665590, convention: cdecl, args: [{name: key}, {name: id}], returns: 0}
+args:
+  - {name: key, kind: int}
+  - {name: stream, kind: this, size: 0x20, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: base, offset: 0x18, kind: ptr, to: src}]}
+  - {name: vt, kind: heap, size: 0x20, fields: [{name: read, offset: 0x14, kind: int, min: 0x019F0000, max: 0x019F0000, edges: bounded}]}
+  - {name: src, kind: heap, size: 84}
+  - {name: grew, kind: global, address: 0x019F0210, size: 1}
+  - {name: notify_on, kind: global, address: 0x00CFB58A, size: 1}
+  - {name: id, kind: global, address: 0x017BC36C, size: 2}
+  - {name: count, kind: global, address: 0x017BC384, size: 4}
+  - {name: counter, kind: global, address: 0x017BC3B0, size: 4}
+capture: [eax, calls, "mem:0x017BC3B0:4", "mem:0x019F0100:4"]
+cases:
+  - {key: 0x80009120, grew: "00", notify_on: "00"}
+  - {key: 0x80009120, grew: "00", notify_on: "01"}
+  - {key: 0x80009120, grew: "01", notify_on: "00"}
+  - {key: 0x80009120, grew: "01", notify_on: "01"}
+generate: {seed: 7, count: 24, edges: true}
