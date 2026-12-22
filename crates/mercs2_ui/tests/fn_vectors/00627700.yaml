@@ -1,0 +1,51 @@
+# 0x00627700 = WidgetTree::set_visible's exe twin, the SetVisible core (vtable +0x54 of a widget).
+# Read from the exe (pc-v10, ghidra_disassemble 0x00627700..0x00627729):
+#   push ebx; ebx = [esp+8]            the flag, a dword argument (RET 4 pops it)
+#   esi = [ecx+0xF0]                   the children list head node: {next at +0, item at +8}
+#   [ecx+0x20] = bl                    the widget's visible byte gets the flag's LOW byte
+#   loop: ecx = [esi+8]; if 0 exit; eax = [ecx]; edx = [eax+0x54]; push ebx; call edx
+#         (each child's vtable +0x54 gets the whole dword); esi = [esi]; ecx = [esi+8]; loop while nonzero
+# Reads: [ecx+0xF0], each node's +0 and +8, each child's vtable pointer at +0 and its slot at +0x54.
+# Writes: [ecx+0x20] (byte). Calls: the children's +0x54 only; no imports. Returns: eax, edx, ecx left as the
+# last call left them (not captured). The flag's high bytes never reach the widget: only the low byte is stored.
+#
+# Branches and the case that reaches each:
+#   JZ 0x00627727 (ecx == 0 at the first node, empty list)            -> {flag: 0, head: {item: null}}
+#   JZ after the first child (second node's item null, one child)     -> {flag: 0, n2: {item: null}}
+#   the same after two children                                       -> {flag: 0, n3: {item: null}}
+#   the loop back-edge after three children (n4 terminates)           -> {flag: 0}
+# flag 0 and flag 1 both run every structure. The Lua binder reads a bool (mercs2_script hud.rs:919), so the
+# port's input is 0 or 1; a dword with other low bytes never reaches the port, so these cases do not use one.
+#
+# Each child is a widget object whose vtable slot +0x54 is this same function (0x00627700): the exe's
+# SetVisible core calls it on the children, so the recursion is the exe's own code, not a stand-in.
+function: 0x00627700
+name: fn_00627700_set_visible
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: obj, kind: this, size: 0x100, fields: [{name: list, offset: 240, kind: ptr, to: head}]}
+  - {name: flag, kind: int, min: 0, max: 1}
+  - {name: head, kind: heap, size: 0x10, fields: [{name: next, offset: 0, kind: ptr, to: n2}, {name: item, offset: 8, kind: ptr, to: child1}]}
+  - {name: n2, kind: heap, size: 0x10, fields: [{name: next, offset: 0, kind: ptr, to: n3}, {name: item, offset: 8, kind: ptr, to: child2}]}
+  - {name: n3, kind: heap, size: 0x10, fields: [{name: next, offset: 0, kind: ptr, to: n4}, {name: item, offset: 8, kind: ptr, to: child3}]}
+  - {name: n4, kind: heap, size: 0x10, fields: [{name: next, offset: 0, kind: int, default: 0}, {name: item, offset: 8, kind: int, default: 0}]}
+  - {name: child1, kind: heap, size: 0x100, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: list, offset: 240, kind: ptr, to: empty}]}
+  - {name: child2, kind: heap, size: 0x100, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: list, offset: 240, kind: ptr, to: empty}]}
+  - {name: child3, kind: heap, size: 0x100, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: list, offset: 240, kind: ptr, to: empty}]}
+  - {name: empty, kind: heap, size: 0x10, fields: [{name: next, offset: 0, kind: int, default: 0}, {name: item, offset: 8, kind: int, default: 0}]}
+  - {name: vt, kind: heap, size: 0x60, fields: [{name: set_visible, offset: 84, kind: int, default: "0x00627700"}]}
+capture: [this, "out:child1", "out:child2", "out:child3"]
+cases:
+  # `child1: null` NULLs the only pointer to child1 (head.item): an empty list
+  - {flag: 0, child1: null}
+  - {flag: 1, child1: null}
+  # `child2: null` NULLs n2.item: one child (child1)
+  - {flag: 0, child2: null}
+  - {flag: 1, child2: null}
+  # `child3: null` NULLs n3.item: two children (child1, child2)
+  - {flag: 0, child3: null}
+  - {flag: 1, child3: null}
+  # three children (child1, child2, child3), then n4 ends the list
+  - {flag: 0}
+  - {flag: 1}
