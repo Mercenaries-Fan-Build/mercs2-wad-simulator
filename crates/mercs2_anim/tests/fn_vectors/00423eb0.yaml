@@ -1,0 +1,30 @@
+name: "FUN_00423EB0 (quat_normalize): the quaternion scaled to unit length, in place"
+function: 0x00423EB0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x423EB0..0x423F7D): ecx = the quaternion (reg ecx), x = [ecx], y = [+4], z = [+8], w = [+0xC].
+#   n = ((x*x + y*y) + z*z) + w*w in SSE single precision (MULSS/ADDSS in that order).
+# Branches: n compares equal to 0 (UCOMISS n, 0; LAHF; TEST AH,0x44; JNP 0x423F53 taken): factor 0.0 (XMM5).
+#   Otherwise (n > 0, or unordered when n is NaN): factor = 1 / sqrt(n) through the sqrt helper 0x401740 (FLD n; FSQRT),
+#   then FLD1; FDIVRP; FSTP float (0x423F1B..0x423F47).
+# Writes: [ecx] = x * factor, [+4] = y * factor, [+8] = z * factor, [+0xC] = w * factor (MULSS, single precision), in place.
+# Edge cases: zero (+0 and -0 lanes), a unit axis, a lane of +-inf (n = inf: factor 0, inf*0 is an invalid operation: the
+#   default NaN, 0xFFC00000 on x86, see the test's invalid-operation pair), a NaN lane, denormals, the largest float.
+args:
+  - {name: q, kind: inout, reg: ecx, size: 16, fields: [{name: x, offset: 0, kind: f32}, {name: y, offset: 4, kind: f32}, {name: z, offset: 8, kind: f32}, {name: w, offset: 12, kind: f32}]}
+capture: ["out:q"]
+cases:
+  - {q: {x: 0.0, y: 0.0, z: 0.0, w: 0.0}}
+  - {q: {x: "-0", y: "-0", z: "-0", w: "-0"}}
+  - {q: {x: 1.0, y: 0.0, z: 0.0, w: 0.0}}
+  - {q: {x: 0.0, y: 0.0, z: 0.0, w: 2.0}}
+  - {q: {x: 3.0, y: 4.0, z: 0.0, w: 0.0}}
+  - {q: {x: 0.5, y: 0.5, z: 0.5, w: 0.5}}
+  - {q: {x: "inf", y: 0.0, z: 0.0, w: 0.0}}
+  - {q: {x: "nan", y: 1.0, z: 0.0, w: 0.0}}
+  - {q: {x: "0x00000001", y: 0.0, z: 0.0, w: 0.0}}
+  - {q: {x: "0x7F7FFFFF", y: "0x7F7FFFFF", z: 0.0, w: 0.0}}
+  - {q: {x: "0x7F7FFFFF", y: 0.0, z: 0.0, w: 0.0}}
+  - {q: {x: "0x7F800001", y: 1.0, z: 0.0, w: 0.0}}
+generate: {seed: 60, count: 120, edges: true}
