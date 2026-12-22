@@ -1,0 +1,55 @@
+name: hkpConvexTransformShape::support, 0x8CCA20 (ConvexTransformShape::support, shape.rs; the direction turned by Lᵀ, the child's support on it, then the result turned by L)
+function: 0x008cca20
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# Entry: ECX = this (the transform shape), [esp+4] = dir (a vector: x, y, z read; w not read), [esp+8] = out (a vector). ret 8.
+# Body: ESI = this. The local direction at the frame's +0xC..+0x18 is Lᵀ·dir: x = ((L1·y + L0·x) + L2·z), y = ((L5·y + L4·x) + L6·z),
+#   z = ((L8·x + L9·y) + L10·z), w = +0 (FLDZ). The child (this+0x18) is called through its vtable slot +0x30 as support(local, v):
+#   the child's out v is at the frame's +0x1C. Then out.xyz = ((L4·vy + L0·vx) + L8·vz) + L12 for x, the same pattern for y (L5, L1, L9, L13)
+#   and z (L2, L6, L10, L14), each a f32 store; out.w = v.w (`0x8CCB34`).
+# Reads: this+0x18 (child pointer), this+0x20..0x5F (L), dir x, y, z, the child object. Writes: out (four lanes).
+# Branches: none here; the child's support has its own branches (run as they are).
+# Edges are off: the child's vtable word would take the integer edges and read through a garbage table (as 0x8CC4E0 does).
+# Child vtable: 0xB56F44 (box, slot +0x30 = 0x8A8200) or 0xB56F9C (sphere, slot +0x30 = 0x8A9190), both read from the image.
+args:
+  - {name: self, kind: inout, size: 0x60, reg: ecx, fields: [
+      {name: child, offset: 0x18, kind: ptr, to: child},
+      {name: l0, offset: 0x20, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: l1, offset: 0x24, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: l2, offset: 0x28, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: l3, offset: 0x2C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: l4, offset: 0x30, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: l5, offset: 0x34, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: l6, offset: 0x38, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: l7, offset: 0x3C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: l8, offset: 0x40, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: l9, offset: 0x44, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: l10, offset: 0x48, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: l11, offset: 0x4C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: l12, offset: 0x50, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: l13, offset: 0x54, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: l14, offset: 0x58, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: l15, offset: 0x5C, kind: f32, min: -10, max: 10, default: 0.0}]}
+  - {name: dir, kind: in, size: 16, fields: [
+      {name: dx, offset: 0x0, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: dy, offset: 0x4, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: dz, offset: 0x8, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: dw, offset: 0xC, kind: f32, min: -10, max: 10, default: 0.0}]}
+  - {name: out, kind: out, size: 16, fill: 0xCD}
+  - {name: child, kind: heap, size: 0x40, fields: [
+      {name: vtbl, offset: 0, kind: int, min: 11890500, max: 11890500},
+      {name: radius, offset: 0x10, kind: f32, min: 0, max: 10, default: 1.0},
+      {name: hx, offset: 0x20, kind: f32, min: 0, max: 10, default: 1.0},
+      {name: hy, offset: 0x24, kind: f32, min: 0, max: 10, default: 1.0},
+      {name: hz, offset: 0x28, kind: f32, min: 0, max: 10, default: 1.0},
+      {name: hw, offset: 0x2C, kind: f32, min: 0, max: 10, default: 1.0}]}
+capture: ["out:out"]
+cases:
+  - {self: {l0: 1.0, l5: 1.0, l10: 1.0, l15: 1.0}, dir: {dx: 1.0, dy: 2.0, dz: 3.0}, child: {hx: 1.0, hy: 2.0, hz: 3.0}}
+  - {self: {l0: 1.0, l5: 1.0, l10: 1.0, l12: 10.0, l13: 20.0, l14: 30.0, l15: 1.0}, dir: {dx: -1.0, dy: 0.5, dz: -2.0}, child: {vtbl: "0x00b56f9c", radius: 0.5}}
+  - {self: {l0: "nan", l5: 1.0, l10: 1.0, l15: 1.0}, dir: {dx: 1.0, dy: 1.0, dz: 1.0}, child: {vtbl: "0x00b56f9c"}}
+  - {self: {}, dir: {}, child: {hx: 0.0, hy: 0.0, hz: 0.0, radius: 0.0}}
+  - {self: {l0: -0.0, l5: -0.0, l10: 1.0, l15: 1.0}, dir: {dx: "-0", dy: "-0", dz: 1.0}, child: {hx: 2.0, hy: 3.0, hz: 4.0}}
+  - {self: {l0: 1.0, l5: 1.0, l10: 1.0, l15: 1.0}, dir: {dx: 1.0, dy: 2.0, dz: 3.0}, child: {hx: "nan", hy: 1.0, hz: 1.0}}
+generate: {seed: 7, count: 200, edges: false}
