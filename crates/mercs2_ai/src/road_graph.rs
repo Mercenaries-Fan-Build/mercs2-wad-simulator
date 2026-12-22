@@ -211,7 +211,8 @@ impl RoadGraph {
     /// its row links it to `w`: the first edge between the two keys either way (`0x4FE6F0` = `0x53C100`) gets its
     /// back length from its forward one; with none, a new edge with a fresh key from `next_key`, ends (key, `w`),
     /// forward length `0x4FEA80` and the back way barred. The link's edge key goes in the node's first empty slot.
-    fn links(&mut self, src: &dyn GraphSource, road_index: &mut HashMap<u32, u32>, node_index: &mut HashMap<u32, u32>, next_key: &mut dyn FnMut() -> u32) {
+    #[doc(hidden)]
+    pub fn links(&mut self, src: &dyn GraphSource, road_index: &mut HashMap<u32, u32>, node_index: &mut HashMap<u32, u32>, next_key: &mut dyn FnMut() -> u32) {
         self.searched_edges = self.edges.len();
         for (key, row) in src.slots(GraphContainer::IntersectionToIntersection) {
             if key == 0 {
@@ -404,7 +405,8 @@ fn word(row: &[u32], i: usize) -> u32 {
 
 /// `0x4FEA80` (`eax` = key `a`; key `b`): the straight length between the two keys' places, `sqrt((dz² + dy²) + dx²)`
 /// (`mulss` / `addss`, the root `0x401740` on the x87) truncated; -1 when either has no transform.
-fn link_length(src: &dyn GraphSource, a: u32, b: u32) -> u32 {
+#[doc(hidden)]
+pub fn link_length(src: &dyn GraphSource, a: u32, b: u32) -> u32 {
     let (Some(pa), Some(pb)) = (src.transform(a), src.transform(b)) else { return BARRED };
     let (pa, pb) = (pa.0, pb.0);
     let (dx, dy, dz) = (pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]);
@@ -499,7 +501,10 @@ impl RoadPath {
             dz * dz + dx * dx
         };
         let (d_from, d_to) = (sq(from, self.from), sq(to, self.to));
-        let (start, goal) = if MOVE_SQ <= d_from || MOVE_SQ <= d_to {
+        // `comiss 1.0, d; jbe` (0x4FF704..0x4FF71B, 0x4FF71D..0x4FF720) takes the lookup unless 1.0 is above d: an unordered
+        // compare (a NaN end) takes it.
+        let lookup = |d: f32| d.is_nan() || MOVE_SQ <= d;
+        let (start, goal) = if lookup(d_from) || lookup(d_to) {
             let (mut start, mut goal) = graph.nearest_nodes(from, to);
             let refine = |node: &mut u16, at: [f32; 3]| {
                 let (edge, reach) = graph.nearest_edge(src, at);
