@@ -95,6 +95,7 @@ mod ragdoll_probe;
 mod shaderforge;
 mod survey_frankenstein;
 mod terrain_cell;
+mod display_compare;
 mod gfx_golden;
 mod gfx_swap;
 mod retail_movies;
@@ -1222,6 +1223,9 @@ fn main() {
     }
     if cmd == "prof-samples" {
         std::process::exit(prof_samples::main(&args));
+    }
+    if cmd == "gfx-display-compare" {
+        std::process::exit(display_compare::run(&args));
     }
     if cmd == "gfx-run" {
         let (Some(dir), Some(frames)) = (args.first(), args.get(1).and_then(|f| f.parse::<u32>().ok())) else {
