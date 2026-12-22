@@ -1,0 +1,14 @@
+name: "Sampler::SetRate, 0x745640 (FUN_00745640): store the rate and its reciprocal"
+function: 0x00745640
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x745640..0x74565C): ecx = the sampler; [esp+4] = the rate (f32); the constant 1.0 at
+#   [0x00B9B664] = 0x3F800000 (file bytes, PROVEN: "0000803F").
+# Writes: [ecx+0x34] = rate (f32); [ecx+0x38] = 1.0 / rate (DIVSS, single precision); nothing else. RET 4.
+# Edge rates: 0 (inf), -0 (-inf), denormals, +-1, +-max, +-inf (1/inf = 0), NaN, plus seeded draws.
+args:
+  - {name: self, kind: this, size: 64, fields: [{name: time, offset: 48, kind: f32, default: 0.0}, {name: rate, offset: 52, kind: f32, default: 1.0}, {name: inv_rate, offset: 56, kind: f32, default: 1.0}]}
+  - {name: rate, kind: f32, min: -1000, max: 1000}
+capture: ["out:self"]
+generate: {seed: 51, count: 120, edges: true}
