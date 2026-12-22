@@ -1,0 +1,61 @@
+# 0x56D5B0: the pilot comes down: keeps his heading (yaw 0x56B8A0), right control to 0 (0x56BA30, smoothed when P+0xD0 bit 6),
+# forward control to 0 (0x56B9B0), then the climb from his height over the ground (P+4) against [0xB9854C]. cdecl without
+# stack arguments: eax = the agent `inner` (esi inside); `ret`.
+# Reads: inner+0x290..+0x29C (the turn: 0x823BC0 takes its heading), +0x39C (the vehicle), +0x508 (the frame time, 0x56BA30),
+#   +0x518 (his heading in the frame before, 0x56B8A0), +0x960 (the pilot record P); P+0x04 (height over the ground), +0x38 /
+#   +0x3C (his speeds forward / right), +0xC4 (share), +0xCC (the right control as last posted), +0xD0 (flags: bit 1 applies
+#   the share, bit 6 smooths the right control).
+# Writes: P+0xCC (the right control, 0x56BA9D). Posts four times through 0x538C00 (recording stub `ring`, esi = {vehicle,
+#   control, value, 0}): yaw, right, forward, climb, in that order.
+# Branches: P+4 over [0xB9854C] (the climb falls with the height over it, capped) and at or under it (one fixed fall) by the
+#   height range; bit 1 and bit 6 of P+0xD0 both ways by the random flag byte; the clamps of 0x56B8A0 / 0x56BA30 / 0x56B9B0 by
+#   the wide speed range.
+function: 0x0056d5b0
+name: descend
+convention: cdecl
+fpu_cw: 0x027F
+# 0x823BC0 (the heading) calls msvcr80's __libm_sse2_atan2: the C runtime runs as the code the game ran, from the mid-mission dump.
+# (its first call goes through _decode_pointer: GetModuleHandleA / GetProcAddress / RtlDecodePointer, answered from the dump)
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+stubs:
+  - name: ring
+    convention: cdecl
+    at: 0x00538c00
+    args:
+      - {name: block, reg: esi, bytes: 16}
+    returns: 0
+args:
+  - name: inner
+    kind: inout
+    size: 0x964
+    reg: eax
+    fields:
+      # edges: none: a NaN or infinite turn sends atan2 into the C runtime's errno path (a thread block and a heap the spec does not set up)
+      - {name: qx, offset: 0x290, kind: f32, min: -1, max: 1, default: 0, edges: none}
+      - {name: qy, offset: 0x294, kind: f32, min: -1, max: 1, default: 0, edges: none}
+      - {name: qz, offset: 0x298, kind: f32, min: -1, max: 1, default: 0, edges: none}
+      - {name: qw, offset: 0x29c, kind: f32, min: -1, max: 1, default: 1, edges: none}
+      - {name: vehicle, offset: 0x39c, kind: int, default: 9}
+      - {name: dt, offset: 0x508, kind: f32, min: 0, max: 0.1}
+      # edges: none: a NaN or infinite heading sends the wrap's `floor` into the C runtime's errno path (a thread block and a heap the spec does not set up)
+      - {name: last, offset: 0x518, kind: f32, min: -4, max: 4, edges: none}
+      - {name: pilot, offset: 0x960, kind: ptr, to: rec}
+  - name: rec
+    kind: heap
+    size: 0xD4
+    fields:
+      - {name: agl, offset: 0x04, kind: f32, min: -2, max: 12}
+      - {name: sf, offset: 0x38, kind: f32, min: -30, max: 30}
+      - {name: sr, offset: 0x3C, kind: f32, min: -30, max: 30}
+      - {name: scale, offset: 0xC4, kind: f32, min: 0, max: 2}
+      - {name: held, offset: 0xCC, kind: f32, min: -1, max: 1}
+      - {name: flags, offset: 0xD0, kind: u8, min: 0, max: 255, edges: bounded}
+capture: [calls, "out:rec"]
+cases:
+  - {inner: {qx: 0, qy: 0, qz: 0, qw: 1, dt: 0.016, last: 0.0}, rec: {agl: 0.1, sf: 1.0, sr: 1.0, scale: 0.5, held: 0.25, flags: 0x40}}
+  - {inner: {qx: 0, qy: 0.3, qz: 0, qw: 0.95, dt: 0.016, last: 0.2}, rec: {agl: 5.0, sf: 3.0, sr: -2.0, scale: 0.5, held: 0.25, flags: 0x42}}
+  - {inner: {qx: 0, qy: 0.3, qz: 0, qw: 0.95, dt: 0.016, last: 0.2}, rec: {agl: 12.0, sf: 3.0, sr: -2.0, scale: 0.5, held: 0.25, flags: 0x00}}
+  - {inner: {qx: 0, qy: 0.3, qz: 0, qw: 0.95, dt: 0.016, last: 0.2}, rec: {agl: 0.2, sf: 3.0, sr: -2.0, scale: 0.5, held: 0.25, flags: 0x42}}
+generate: {seed: 41, count: 10, edges: true}
