@@ -1,0 +1,39 @@
+# FUN_00867B10 (pc-v10, 0x867B10..0x867B6D): `luaF_newupval` (lfunc.c:46). Convention (PROVEN, disassembly): EDI = L, no stack argument;
+# result in EAX; saves ESI; `ret` pops 0.
+#   p = G->frealloc(G->ud, 0, 0, 0x14, "<file>", 0) (G = L->l_G at +0x10; the exe's allocator 0x5A15A0 -> the bump allocator)
+#   p == NULL -> luaD_throw(L, LUA_ERRMEM)                     not reached
+#   G->totalbytes (+0x44) += 0x14; p->next (+0) = G->rootgc (G+0x1C); G->rootgc = p; p->marked (+5) = G->currentwhite (G+0x14) & 3
+#   p->tt (+4) = 10 (LUA_TUPVAL); p->v (+8) = &p->u.value (p + 0xC); p->u.value.tt (+0x10) = 0 (nil)
+function: 0x00867b10
+name: fn_00867b10
+convention: cdecl
+fpu_cw: 0x027F
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+args:
+  - name: L
+    kind: in
+    reg: edi
+    size: 0x80
+    fields:
+      - {name: g, offset: 16, kind: ptr, to: g}
+  - name: g
+    kind: inout
+    size: 0x100
+    fields:
+      - {name: frealloc, offset: 0xc, kind: int, default: "0x005a15a0", edges: none, min: 0x005a15a0, max: 0x005a15a0}
+      - {name: ud, offset: 0x10, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: currentwhite, offset: 0x14, kind: int, default: 0x21, edges: none}
+      - {name: rootgc, offset: 0x1c, kind: ptr, to: root}
+      - {name: totalbytes, offset: 0x44, kind: int, default: 0x1000, edges: none}
+  - {name: root, kind: heap, size: 0x20}
+capture: [eax, "out:g", "mem:0x0C000000:0x14"]
+cases:
+  - {}
+  - {g: {currentwhite: 0x02}}
+  - {g: {currentwhite: 0x01}}
+  - {g: {currentwhite: 0x23}}
+  - {g: {currentwhite: 0x00}}
+  - {g: {totalbytes: 0}}
