@@ -1,0 +1,40 @@
+name: 00938740
+function: 0x00938740
+# FUN_00938740(out, a, b) (cdecl, ret 0): writes one byte at out, the quicksort comparator of the hull's points
+# (`less_xyz`). Reads the f32 at +0, +4, +8 of a and b. Code (pc-v10, ghidra_disassemble):
+#   0x938744..0x938750  x: fld a.x; fld b.x; fcompp; test ah,0x41; jnz 0x93875D; else write 1 (0x938755)  [b.x > a.x]
+#   0x93875D..0x938768  fucompp x again (equal or unordered): JP 0x938779 when unordered
+#   0x93876A..0x938774  equal x: fcompp y; test ah,0x41; jz 0x938755 (write 1)  [b.y > a.y]
+#   0x938779..0x938784  fucompp x; JP 0x9387A4 (write 0) when unordered
+#   0x938786..0x938793  fucompp y; JP 0x9387A4 when unordered
+#   0x938795..0x9387A2  fcompp z; test ah,0x41; jz 0x938755 (write 1)  [b.z > a.z]
+#   0x9387A4..0x9387AB  write 0 (ret)
+# The fall-through at 0x938774 (b.y <= a.y, x equal) goes to 0x938779 and on to the z compare: the exe does not test
+# that b.y < a.y means a is not less. The explicit cases below reach it (a.y > b.y with equal x, and b.z > a.z).
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: out, kind: out, size: 1, fill: 0xCD}
+  - name: a
+    kind: in
+    size: 16
+    fields: [{name: x, offset: 0, kind: f32}, {name: y, offset: 4, kind: f32}, {name: z, offset: 8, kind: f32}]
+  - name: b
+    kind: in
+    size: 16
+    fields: [{name: x, offset: 0, kind: f32}, {name: y, offset: 4, kind: f32}, {name: z, offset: 8, kind: f32}]
+capture: ["out:out"]
+cases:
+  - {a: {x: 1.0, y: 2.0, z: 3.0}, b: {x: 1.0, y: 3.0, z: 0.0}}
+  - {a: {x: 1.0, y: 3.0, z: 0.0}, b: {x: 1.0, y: 2.0, z: 5.0}}
+  - {a: {x: 1.0, y: 2.0, z: 3.0}, b: {x: 1.0, y: 2.0, z: 4.0}}
+  - {a: {x: 1.0, y: 2.0, z: 3.0}, b: {x: 1.0, y: 2.0, z: 3.0}}
+  - {a: {x: 1.0, y: 2.0, z: 5.0}, b: {x: 1.0, y: 2.0, z: 4.0}}
+  - {a: {x: 1.0, y: 3.0, z: 1.0}, b: {x: 1.0, y: 2.0, z: 9.0}}
+  - {a: {x: "nan", y: 0.0, z: 0.0}, b: {x: 0.0, y: 0.0, z: 0.0}}
+  - {a: {x: 0.0, y: "nan", z: 0.0}, b: {x: 0.0, y: 1.0, z: 0.0}}
+  - {a: {x: 0.0, y: 0.0, z: "nan"}, b: {x: 0.0, y: 0.0, z: 1.0}}
+  - {a: {x: 0.0, y: 0.0, z: 1.0}, b: {x: 0.0, y: 0.0, z: "nan"}}
+  - {a: {x: -1.0, y: 5.0, z: 5.0}, b: {x: 0.0, y: -5.0, z: -5.0}}
+  - {a: {x: 2.0, y: 2.0, z: 2.0}, b: {x: 2.0, y: 2.0, z: 2.0}}
+generate: {seed: 7, count: 200, edges: true}
