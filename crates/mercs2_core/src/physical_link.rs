@@ -110,7 +110,7 @@ impl KeyIndex {
 
     /// `FUN_00648D80`: from `start` (the home bucket when `None`) to the first empty bucket, the first
     /// bucket whose row has `key`.
-    fn probe(&self, key: u32, start: Option<usize>) -> Option<usize> {
+    pub fn probe(&self, key: u32, start: Option<usize>) -> Option<usize> {
         if self.keys.is_empty() {
             return None;
         }
@@ -148,7 +148,7 @@ impl KeyIndex {
 
     /// `FUN_00648CF0` (Xbox 360 `0x823D9668`): empty bucket `b`, then take out and re-place each following
     /// bucket of the cluster, in cluster order, up to the first empty one.
-    fn empty_bucket(&mut self, b: usize) {
+    pub fn empty_bucket(&mut self, b: usize) {
         self.slots[b] = EMPTY;
         let mut i = self.next(b);
         while self.slots[i] != EMPTY {
