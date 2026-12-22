@@ -1,0 +1,18 @@
+# 0x00842410: Transport::slot_open_flag. thiscall: ecx = the transport, one stack argument (the slot index), ret 4.
+# Returns al = the byte at ecx + index * 0x74 + 0x81; the rest of eax is index * 0x74 (imul leaves it), so the test compares al.
+# No branches. The transport is shortened to 0x400 bytes and the index bounded to 0..7: the function reads only that byte.
+function: 0x00842410
+name: fn_00842410
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x400, fields: [
+      {name: b0, offset: 0x81, kind: u8}, {name: b1, offset: 0xF5, kind: u8}, {name: b2, offset: 0x169, kind: u8}, {name: b3, offset: 0x1DD, kind: u8},
+      {name: b4, offset: 0x251, kind: u8}, {name: b5, offset: 0x2C5, kind: u8}, {name: b6, offset: 0x339, kind: u8}, {name: b7, offset: 0x3AD, kind: u8}]}
+  - {name: s0, kind: int, min: 0, max: 7, edges: bounded, default: 0}
+capture: [eax]
+cases:
+  - {}
+  - {s0: 7}
+generate: {seed: 16, count: 60, edges: true}
