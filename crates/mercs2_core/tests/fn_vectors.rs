@@ -29,8 +29,7 @@ fn fn_004f5bc0_timer_start() {
     assert_eq!((ok.len(), other), (55, 0));
     for c in ok {
         let (inp, out) = (&c.inputs[0], &c.outputs[0]);
-        let mut t = Time::default();
-        t.elapsed = f32::from_bits(word(inp, 0x18));
+        let mut t = Time { elapsed: f32::from_bits(word(inp, 0x18)), ..Time::default() };
         t.start();
         assert_eq!(t.elapsed.to_bits(), word(out, 0x18), "case {} elapsed", c.index);
         assert_eq!(u8::from(t.running), c.outputs[1][0], "case {} [0x1175D2A]", c.index);
