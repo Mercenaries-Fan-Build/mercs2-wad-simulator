@@ -1,0 +1,20 @@
+# 0x00842CC0: PacketBuffer full reset. ecx = the 0x24-byte buffer; reads nothing (the one input read is [ecx+0x10], masked);
+# writes +0 +4 (-1), +8 +0xA (u16 0), +0xC +0x18 +0x1C (0), +0x10 (&= 0xFFFE0000 via a u16 store of 0 and an AND), +0x14 (byte 0),
+# +0x20 (byte 0). No branches. The buffer is 0x30 bytes so the bytes past +0x24 show that nothing else is touched.
+function: 0x00842CC0
+name: fn_00842cc0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x30, fields: [
+      {name: id0, offset: 0, kind: int}, {name: id1, offset: 4, kind: int},
+      {name: pos, offset: 8, kind: u16}, {name: cap, offset: 0xA, kind: u16},
+      {name: f0c, offset: 0xC, kind: int}, {name: f10, offset: 0x10, kind: int},
+      {name: f14, offset: 0x14, kind: u8}, {name: f18, offset: 0x18, kind: int},
+      {name: f1c, offset: 0x1C, kind: int}, {name: f20, offset: 0x20, kind: u8},
+      {name: f24, offset: 0x24, kind: int}, {name: f28, offset: 0x28, kind: int}, {name: f2c, offset: 0x2C, kind: int}]}
+capture: [eax, "out:ecx"]
+cases:
+  - {}
+  - {ecx: {id0: 7, id1: 9, pos: 5, cap: 8, f0c: 1, f10: "0xFFFFFFFF", f14: 3, f18: 4, f1c: "0x12345678", f20: 1}}
+generate: {seed: 11, count: 40, edges: true}
