@@ -1,0 +1,61 @@
+# 0x00827460: close a stream file's two OS handles and put its slot back on the free-slot stack.
+#
+# Registers: EAX = the stream file handle (`slot | 0x80000000`). ESI = EAX & 0x7FFFFFFF (the slot), EDI = [0x00B05148] (the
+# CloseHandle import, poked to a stub). No stack arguments, plain `ret`.
+# Reads: slot table [0x00FC2FC8 + slot*8] and [0x00FC2FCC + slot*8] (the two handles it closes), the stack's count word
+# [0x00FC3028] (written by the exe's slot allocator FUN_00827340 and by this function).
+# Writes: count -= 1, then stack word [0x00FC302C + count*4] = slot.
+# Calls: CloseHandle on each of the two handles, the first handle first.
+# The count is kept at 1 or more (a count of 0 would store before the stack's first word); a handle with bit 31 set and one
+# without both reach the same slot.
+function: 0x00827460
+name: stream file slot release
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00B05148, bytes: "0000200d"}
+stubs:
+  - {name: close_handle, convention: stdcall, args: [{name: h}], returns: 1}
+args:
+  - name: handle
+    kind: int
+    reg: eax
+    min: 0
+    max: 7
+    edges: bounded
+  - name: table
+    kind: global
+    address: 0x00FC2FC8
+    size: 0x40
+    fields:
+      - {name: t0, offset: 0x00, kind: int}
+      - {name: t1, offset: 0x08, kind: int}
+      - {name: t2, offset: 0x10, kind: int}
+      - {name: t3, offset: 0x18, kind: int}
+      - {name: t4, offset: 0x20, kind: int}
+      - {name: t5, offset: 0x28, kind: int}
+      - {name: t6, offset: 0x30, kind: int}
+      - {name: t7, offset: 0x38, kind: int}
+      - {name: u0, offset: 0x04, kind: int}
+      - {name: u1, offset: 0x0C, kind: int}
+      - {name: u2, offset: 0x14, kind: int}
+      - {name: u3, offset: 0x1C, kind: int}
+      - {name: u4, offset: 0x24, kind: int}
+      - {name: u5, offset: 0x2C, kind: int}
+      - {name: u6, offset: 0x34, kind: int}
+      - {name: u7, offset: 0x3C, kind: int}
+  - name: count
+    kind: global
+    address: 0x00FC3028
+    size: 4
+    fields:
+      - {name: n, offset: 0, kind: int, min: 1, max: 8, edges: bounded}
+  - name: stack
+    kind: global
+    address: 0x00FC302C
+    size: 0x20
+capture: ["out:count", "out:stack", "calls"]
+cases:
+  - {handle: "0x80000003", count: {n: 8}}
+  - {handle: 0, count: {n: 1}}
+generate: {seed: 827460, count: 120}
