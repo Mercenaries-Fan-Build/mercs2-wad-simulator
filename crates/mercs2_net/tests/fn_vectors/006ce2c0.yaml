@@ -1,0 +1,15 @@
+name: "0x6CE2C0 state block: init"
+function: 0x006ce2c0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# ecx = the block. [this+0x1C] = 0x60CF90() (stub), memset(this+0x20, 0, 0x100), [+0x124] = [+0x120] = [+0x18] = 0.
+imports: auto
+stubs:
+  - {name: claim, convention: cdecl, returns: 0x3C3C0007, at: 0x0060CF90}
+args:
+  - {name: self, kind: this, size: 0x128}
+capture: [this, calls]
+cases:
+  - {}
+generate: {seed: 0x6CE2C0, count: 4, edges: true}
