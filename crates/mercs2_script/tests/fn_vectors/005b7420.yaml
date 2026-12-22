@@ -1,0 +1,114 @@
+# FUN_005B7420 (pc-v10, 0x5B7420..0x5B75B6, 406 bytes): the Lua binding `_GuiInternal.SetImageTextureCoordinates`
+# (luareg row 40 of the table 0xB99FF8). Porter's spec, signed by hand from the disassembly
+# (evidence/i2_script_03/dis_005b7420.txt).
+#
+# Convention: cdecl, one stack argument, the lua_State L (`mov ebx,[ebp+8]`). `ret` pops 0.
+#
+# PROVEN from the disassembly:
+#   0x5B7433..0x5B7449  [esp+0x1c] = L, [esp+0x20] = 0 (the pair `edi` points at); esi = 1; call 0x5A0000 (the widget-id
+#                       reader: argument 1 must be a light userdata, tag 2; value stored at [esp+0x1c], returns 1 or 0).
+#   0x5B744E            eax < 1 (no id): lua_checkstack(1) (0x85D5D0); refusal -> return 0; else push nil, return 1.
+#   0x5B747A..0x5B749A  esi = eax+1; mgr = [[0x1175FB0]+0x68]; id < 0 or id > [mgr+0x4C] -> push nil, return 1 (as above);
+#                       edi = [[mgr+0x44]+id*4]; edi == 0 -> push nil, return 1.
+#   0x5B74CA            [edi+0x10] != 1 (not an Image) -> 0x4B2A50 (push nil, return 1).
+#   0x5B74E0..0x5B75A5  the four floats at [edi+0x140..+0x14C] are copied aside; 0x59F780 (number reader, args idx esi, &out,
+#                       returns 1 on a number or numeric string, else 0) is called once per float; on 0 the stored value is
+#                       kept; esi advances by the reader's result, or by 1 on 0; the four are written back; return 0.
+#
+# Globals: [0x1175FB0] = the object whose +0x68 is the widget manager (written by the HUD init, 0x0061xxxx); the spec
+# builds that chain: objA -> mgr (+0x44 slot array, +0x4C capacity index) -> slot array of widget pointers.
+#
+# Branches and the cases that reach them (cases list below, then the generated ones):
+#   no id (arg 1 not a light userdata) ........ case "noid"
+#   id < 0 ...................................... case "neg"
+#   id > capacity ............................... case "big"
+#   null slot ................................... case "nullslot"
+#   not an Image ................................ case "text"
+#   Image, all four numbers, partial, none ...... cases "all4", "two", "none"
+#   checkstack refusal (0x85D5D0 with top near stack_last) NOT reached: the spec's `top` is a fixed pointer with room
+#   (see 005ddf90.yaml); the port has no stack-room state.
+function: 0x005b7420
+name: fn_005b7420
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x28}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v0, offset: 0, kind: int, min: -2, max: 5, edges: bounded}
+      - {name: t0, offset: 4, kind: int, min: 0, max: 2, edges: bounded, default: 2}
+      - {name: v1, offset: 8, kind: f32, min: -2, max: 2}
+      - {name: t1, offset: 12, kind: int, min: 0, max: 3, edges: bounded, default: 3}
+      - {name: v2, offset: 16, kind: f32, min: -2, max: 2}
+      - {name: t2, offset: 20, kind: int, min: 0, max: 3, edges: bounded, default: 3}
+      - {name: v3, offset: 24, kind: f32, min: -2, max: 2}
+      - {name: t3, offset: 28, kind: int, min: 0, max: 3, edges: bounded, default: 3}
+      - {name: v4, offset: 32, kind: f32, min: -2, max: 2}
+      - {name: t4, offset: 36, kind: int, min: 0, max: 3, edges: bounded, default: 3}
+  - name: objA
+    kind: heap
+    size: 0x70
+    fields:
+      - {name: mgr, offset: 0x68, kind: ptr, to: mgr}
+  - name: mgr
+    kind: heap
+    size: 0x50
+    fields:
+      - {name: arr, offset: 0x44, kind: ptr, to: arr}
+      - {name: cap, offset: 0x4C, kind: int, min: 0, max: 3, edges: bounded, default: 3}
+  - name: arr
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: e1, offset: 4, kind: ptr, to: w1}
+      - {name: e2, offset: 8, kind: ptr, to: w2}
+      - {name: e3, offset: 12, kind: ptr, to: w1}
+  - name: w1
+    kind: heap
+    size: 0x150
+    fields:
+      - {name: type, offset: 0x10, kind: int, min: 0, max: 8, edges: bounded, default: 1}
+      - {name: u0, offset: 0x140, kind: f32, min: -2, max: 2}
+      - {name: v0, offset: 0x144, kind: f32, min: -2, max: 2}
+      - {name: u1, offset: 0x148, kind: f32, min: -2, max: 2}
+      - {name: v1, offset: 0x14C, kind: f32, min: -2, max: 2}
+  - name: w2
+    kind: heap
+    size: 0x150
+    fields:
+      - {name: type, offset: 0x10, kind: int, default: 2}
+      - {name: u0, offset: 0x140, kind: f32, default: 0.25}
+  - name: gmgr
+    kind: global
+    address: 0x01175FB0
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: ptr, to: objA}
+capture: [eax, "out:L", "out:stk", "out:w1", "out:w2"]
+cases:
+  - {stk: {t0: 0}}
+  - {stk: {v0: -1}}
+  - {stk: {v0: 5}}
+  - {stk: {v0: 0}}
+  - {stk: {v0: 2}}
+  - {stk: {v0: 1, v1: 0.5, v2: 0.25, v3: 0.75, v4: 1.5}}
+  - {stk: {v0: 3, v1: 0.5, v2: 0.25, t3: 0, t4: 0}}
+  - {stk: {v0: 1, t1: 0, t2: 0, t3: 0, t4: 0}}
+  - {stk: {v0: 1, t1: 1, t2: 2, t3: 0, v4: 0.125}}
+generate: {seed: 5, count: 60, edges: false}
