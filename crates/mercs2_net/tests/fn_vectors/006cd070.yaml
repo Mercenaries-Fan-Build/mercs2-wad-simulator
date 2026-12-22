@@ -1,0 +1,16 @@
+name: "0x6CD070 roster static constructor"
+function: 0x006cd070
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads no register and no stack word. Reads byte [0x14CA1B4] (flag, bits 0..1 cleared). Writes [0x14CA1B4] &= 0xFC,
+# [0x14CA1C0] = 0, [0x14CA1B0] = 0xBD010C, [0x14CA1C4] = 0xBD0138, calls 0x401860(0x14CA1E4, 0x4C, 2, 0x6CD060) (stubbed,
+# stdcall 4 words), clears dwords [0x14CA1C8..0x14CA1DC] (+0x18..+0x2C). Returns eax = 0x14CA1B0. One path.
+stubs:
+  - {name: array_ctor, convention: stdcall, args: [{name: arr}, {name: size}, {name: count}, {name: ctor}], returns: 0, at: 0x00401860}
+args:
+  - {name: roster, kind: global, address: 0x014CA1B0, size: 0x34}
+capture: [eax, "mem:0x014CA1B0:52", calls]
+cases:
+  - {}
+generate: {seed: 0x6CD070, count: 6, edges: true}
