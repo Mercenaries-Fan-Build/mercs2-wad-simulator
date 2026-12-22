@@ -78,8 +78,11 @@
 //! [`sounddb`] + [`wave`]) can build with `default-features = false` and avoid linking `alsa-sys`,
 //! which breaks the 32-bit cross build.
 //!
-//! Parity gaps that are *not* faithfulness blockers (EAX reverb, `.pws` stream voices, per-region music
-//! machines, the device fold-down) are enumerated in `DEFERRED.md`.
+//! [`reverb`] holds the EAX layer's preset table and what the exe's setup, fill and environment-select
+//! functions compute and send to the card; the mixer applies none of it.
+//!
+//! Parity gaps that are *not* faithfulness blockers (the mixer's EAX reverb, `.pws` stream voices, per-region
+//! music machines, the device fold-down) are enumerated in `DEFERRED.md`.
 
 pub mod backend;
 pub mod automation;
@@ -96,6 +99,7 @@ mod le;
 pub mod mixer;
 pub mod multitrack;
 pub mod playback;
+pub mod reverb;
 pub mod music;
 pub mod route;
 pub mod select;
