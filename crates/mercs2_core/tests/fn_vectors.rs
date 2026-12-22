@@ -304,3 +304,37 @@ fn fn_00517150_any_viewer_within() {
     }
     assert!(yes > 0 && no > 0, "the rows give both answers: {yes} yes, {no} no");
 }
+
+/// `0x4F4AA0`, `timestep::FrameRate::default` (`FUN_004F4AA0`): the `[framerate]` settings the exe writes at
+/// `0x175186C..0x175189A`. The test lays the port's defaults out at the addresses the struct documents and compares the 47
+/// bytes the exe leaves. The pre-state is random per row, so every byte is shown to be written.
+#[test]
+fn fn_004f4aa0_frame_rate_defaults() {
+    use mercs2_core::timestep::FrameRate;
+    let v = load(include_str!("fn_vectors/004f4aa0.vec"), "0x004f4aa0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (22, 0));
+    let f = FrameRate::default();
+    let mut want = [0u8; 47];
+    let put = |want: &mut [u8; 47], addr: u32, bytes: &[u8]| {
+        let o = (addr - 0x0175_186C) as usize;
+        want[o..o + bytes.len()].copy_from_slice(bytes);
+    };
+    put(&mut want, 0x0175_186C, &f.mode.to_le_bytes());
+    put(&mut want, 0x0175_1870, &f.net_mode.to_le_bytes());
+    put(&mut want, 0x0175_1874, &f.rate.to_le_bytes());
+    put(&mut want, 0x0175_1878, &f.min_steps.to_le_bytes());
+    put(&mut want, 0x0175_187C, &f.max_steps.to_le_bytes());
+    put(&mut want, 0x0175_1880, &f.net_min_steps.to_le_bytes());
+    put(&mut want, 0x0175_1884, &f.net_max_steps.to_le_bytes());
+    put(&mut want, 0x0175_1888, &f.margin_up.to_le_bytes());
+    put(&mut want, 0x0175_188C, &f.margin_down.to_le_bytes());
+    put(&mut want, 0x0175_1890, &f.wait_down.to_le_bytes());
+    put(&mut want, 0x0175_1894, &f.wait_up.to_le_bytes());
+    put(&mut want, 0x0175_1898, &[u8::from(f.b898)]);
+    put(&mut want, 0x0175_1899, &[u8::from(f.no_wait)]);
+    put(&mut want, 0x0175_189A, &[u8::from(f.strict)]);
+    for c in ok {
+        assert_eq!(c.outputs[0], want, "case {} the framerate bytes", c.index);
+    }
+}
