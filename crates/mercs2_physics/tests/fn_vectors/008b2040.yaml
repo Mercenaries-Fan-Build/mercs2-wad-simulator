@@ -1,0 +1,61 @@
+# FUN_008B2040, the getPenetrations of agent2 #31 `hkpSphereSphereAgent` (record +0x04 of 0x8B2000's row), cdecl,
+# `ret`, args (cdBodyA, cdBodyB, input, collector). The port's item is `sphere_sphere_penetrates` (sphere_agent.rs).
+# Reads: cdBody +0 (shape: radius f32 at +0x10) and +8 (transform: translation, four lanes at +0x30..+0x3C); the input is not read.
+# d = f32(tB - tA) per lane 0..2, sum = f32(rA + rB), len2 = f32((dx*dx + dy*dy) + dz*dz) (x87, 53-bit control word 0x027F);
+# when len2 < sum*sum (FCOMPP, `test ah,5; jp`: ordered and strictly below) the collector's slot +4 (addCdBodyPair) is called thiscall
+# with (cdBodyA, cdBodyB), `ret 8`. The profiler records (TlsGetValue([0xDFE754]) buffer) are skipped by a zeroed buffer: [+4] = [+0xC] = 0.
+# The collector's vtable slot +4 is a stub poked into the image at STUB: `mov eax,[esp+4]; mov [S],eax; mov eax,[esp+8]; mov [S+4],eax;
+# inc dword [S+8]; ret 8` with S = 0x00DFE900, the capture below reads S..S+0xC (cdBodyA, cdBodyB, call count).
+function: 0x008B2040
+name: fn_008b2040
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00DFE754, bytes: "16000000"}
+  - {address: 0x00DFE800, bytes: "8B442404A300E9DF008B442408A304E9DF00FF0508E9DF00C20800"}
+imports: auto
+thread:
+  tls_slots: {22: 0x0E000100}
+args:
+  - {name: trace, kind: heap, size: 0x20, fields: [
+      {name: cursor, offset: 4, kind: int, edges: none, min: 0, max: 0, default: 0},
+      {name: end, offset: 0xC, kind: int, edges: none, min: 0, max: 0, default: 0}]}
+  - {name: shape_a, kind: heap, size: 0x20, fields: [
+      {name: ra, offset: 0x10, kind: f32, min: 0, max: 4, default: 1.0}]}
+  - {name: shape_b, kind: heap, size: 0x20, fields: [
+      {name: rb, offset: 0x10, kind: f32, min: 0, max: 4, default: 1.0}]}
+  - {name: tf_a, kind: heap, size: 0x40, fields: [
+      {name: ax, offset: 0x30, kind: f32, min: -8, max: 8, default: 0.0},
+      {name: ay, offset: 0x34, kind: f32, min: -8, max: 8, default: 0.0},
+      {name: az, offset: 0x38, kind: f32, min: -8, max: 8, default: 0.0},
+      {name: aw, offset: 0x3C, kind: f32, min: -8, max: 8, default: 1.0}]}
+  - {name: tf_b, kind: heap, size: 0x40, fields: [
+      {name: bx, offset: 0x30, kind: f32, min: -8, max: 8, default: 1.5},
+      {name: by, offset: 0x34, kind: f32, min: -8, max: 8, default: 0.0},
+      {name: bz, offset: 0x38, kind: f32, min: -8, max: 8, default: 0.0},
+      {name: bw, offset: 0x3C, kind: f32, min: -8, max: 8, default: 1.0}]}
+  - {name: vt, kind: heap, size: 0x10, fields: [
+      {name: slot4, offset: 4, kind: int, edges: none, min: 0x00DFE800, max: 0x00DFE800, default: 0x00DFE800}]}
+  - {name: sink, kind: global, address: 0x00DFE900, size: 0x10}
+  - {name: cd_a, kind: in, size: 0x10, fields: [
+      {name: shape, offset: 0, kind: ptr, to: shape_a},
+      {name: tf, offset: 8, kind: ptr, to: tf_a}]}
+  - {name: cd_b, kind: in, size: 0x10, fields: [
+      {name: shape, offset: 0, kind: ptr, to: shape_b},
+      {name: tf, offset: 8, kind: ptr, to: tf_b}]}
+  - {name: input, kind: in, size: 0x10}
+  - {name: collector, kind: in, size: 0x10, fields: [
+      {name: vtable, offset: 0, kind: ptr, to: vt}]}
+capture: ["mem:0x00DFE900:12"]
+cases:
+  # 0: the defaults, d = 1.5 against sum = 2 (len2 2.25 < 4): the collector is called (0x8B20F1..0x8B20FB).
+  - {}
+  # 1: d = 5 (25 > 4): `jp 0x8B20FD`, no call.
+  - {tf_b: {bx: 5.0}}
+  # 2: len2 = sum*sum = 4 exactly (d = 2): FCOMPP equal, no call (the test is strict).
+  - {tf_b: {bx: 2.0}}
+  # 3: a NaN coordinate: unordered, no call.
+  - {tf_b: {bx: "nan"}}
+  # 4: the same pair with A and B swapped in x (d = -1.5): the squares agree, a call.
+  - {tf_a: {ax: 1.5}, tf_b: {bx: 0.0}}
+generate: {seed: 31, count: 300, edges: true}
