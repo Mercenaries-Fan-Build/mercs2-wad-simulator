@@ -1552,3 +1552,71 @@ mod tests {
         assert_eq!(rows, 3);
     }
 }
+
+/// The vectors of the exe's own functions that this file's items port (`tests/fn_vectors/`).
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// The little-endian word at `off` of a captured buffer.
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// A signalling NaN: exponent all ones, mantissa not zero, top mantissa bit clear.
+    fn is_snan_bits(b: u32) -> bool {
+        (b & 0x7F80_0000) == 0x7F80_0000 && (b & 0x007F_FFFF) != 0 && (b & 0x0040_0000) == 0
+    }
+
+    /// Whether a row has a signalling-NaN float input. The harness's `fld m32` keeps a signalling NaN's bits, where the real
+    /// x87 quiets it at the load (main, 2026-12-21, the brief's signalling-NaN rule; INFERRED from Intel's manual, not run on
+    /// hardware). On such a row, `same_f32` sets the top mantissa bit of every NaN on both sides before it compares.
+    fn row_has_snan(input_bits: &[u32]) -> bool {
+        input_bits.iter().any(|&b| is_snan_bits(b))
+    }
+
+    /// Bit-for-bit, with two allowances and no others. The first: on a signalling-NaN row (`snan_row`) the top mantissa bit is
+    /// set on both sides first. The second: the x86 indefinite NaN `0xFFC00000` the exe's SSE and x87 make for an invalid
+    /// operation, against `0x7FC00000`, which arm64 (this host) makes for the same Rust. IEEE 754 leaves that sign to the
+    /// host; that exact pair is the only pair allowed, the other way round is a difference.
+    fn same_f32(rust: f32, exe_bits: u32, snan_row: bool) -> bool {
+        const QUIET: u32 = 0x0040_0000;
+        let (mut r, mut e) = (rust.to_bits(), exe_bits);
+        if snan_row {
+            if rust.is_nan() {
+                r |= QUIET;
+            }
+            if f32::from_bits(e).is_nan() {
+                e |= QUIET;
+            }
+        }
+        r == e || (e == 0xFFC0_0000 && r == 0x7FC0_0000)
+    }
+
+    /// `0x88A860`, `times_conjugate(a, b)`: the exe reads `a` and `b` through two stack pointers and writes four floats
+    /// through the out pointer in `ecx`. The function has no branches; the edge values and the seeded rows reach every
+    /// operation. All 427 returned rows are compared, bit for bit (with the rules above).
+    #[test]
+    fn fn_0088a860_times_conjugate() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/0088a860.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0088a860"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len() - ok.len()), (427, 0));
+        for c in ok {
+            let (a_in, b_in) = (&c.inputs[0], &c.inputs[1]);
+            let a: [f32; 4] = std::array::from_fn(|i| f32::from_bits(word(a_in, 4 * i)));
+            let b: [f32; 4] = std::array::from_fn(|i| f32::from_bits(word(b_in, 4 * i)));
+            let got = times_conjugate(a, b);
+            let inputs: Vec<u32> = (0..4).map(|i| word(a_in, 4 * i)).chain((0..4).map(|i| word(b_in, 4 * i))).collect();
+            let snan = row_has_snan(&inputs);
+            for (i, g) in got.into_iter().enumerate() {
+                assert!(same_f32(g, word(&c.outputs[0], 4 * i), snan), "case {} component {i}: a {a:?} b {b:?} = {g:?}", c.index);
+            }
+        }
+    }
+}
