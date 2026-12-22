@@ -1,0 +1,42 @@
+name: ring runs 0x4F5DD0 (FrameRing::segments), a SecuROM VM entry, the slot jmp [0x245A2B8] to 0x24F02D0, run from the image
+function: 0x004f5dd0
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+slots: auto
+# Registers and stack, read from the one caller 0x4F5D40 (0x4F5D52..0x4F5D6C): ecx = the ring + 8 (`lea ecx,[ebx+8]`: the
+# words head +0, tail +4, count +8, the full byte +0xC); esi = &ptr2, edi = &n2 (`lea esi,[esp+0x18]`, `lea edi,[esp+0x1c]`);
+# stack arg 1 = &ptr1, stack arg 2 = &n1 (`ret 8`). Writes through them: ptr1 = the address of the first run's first slot
+# (ring + 0x18 + 4 * tail) or 0, n1 its length, ptr2 the second run's (ring + 0x18) or 0, n2 its length.
+# The ring buffer `rg` is a heap block (the ring's +0 .. +0x88); its own address sits at +0x80 so that the capture holds it;
+# the test turns each pointer into a slot index with it.
+# Cases: counts 0..16 on every tail (no run, one run, a wrap), head and the full byte independent of the count (random rows).
+# The first row of every run through this slot ends `fault` at 0x024F02DA: see the handover.
+args:
+  - {name: rg, kind: heap, size: 0x88, fields: [{name: self, offset: 0x80, kind: ptr, to: rg}, {name: head, offset: 8, kind: int, min: 0, max: 15, edges: bounded}, {name: tail, offset: 12, kind: int, min: 0, max: 15, edges: bounded}, {name: count, offset: 16, kind: int, min: 0, max: 16, edges: bounded}, {name: full, offset: 20, kind: u8, min: 0, max: 1}]}
+  - {name: o1, kind: out, size: 0x10, fill: 0xE1}
+  - {name: o2, kind: out, size: 0x10, fill: 0xE2}
+  - {name: o3, kind: out, size: 0x10, fill: 0xE3}
+  - {name: o4, kind: out, size: 0x10, fill: 0xE4}
+  - {name: ring, kind: ptr, to: rg, at: 8, reg: ecx}
+  - {name: a1, kind: ptr, to: o1}
+  - {name: a2, kind: ptr, to: o2}
+  - {name: rsi, kind: ptr, to: o3, reg: esi}
+  - {name: rdi, kind: ptr, to: o4, reg: edi}
+capture: ["out:o1", "out:o2", "out:o3", "out:o4", "out:rg"]
+cases:
+  - {rg: {head: 5, tail: 5, count: 2, full: 0}}
+  - {rg: {head: 7, tail: 3, count: 4, full: 0}}
+  - {rg: {head: 4, tail: 12, count: 8, full: 0}}
+  - {rg: {head: 0, tail: 0, count: 0, full: 0}}
+  - {rg: {head: 9, tail: 1, count: 8, full: 0}}
+  - {rg: {head: 1, tail: 9, count: 8, full: 0}}
+  - {rg: {head: 0, tail: 0, count: 16, full: 1}}
+  - {rg: {head: 7, tail: 7, count: 16, full: 1}}
+  - {rg: {head: 7, tail: 7, count: 0, full: 1}}
+  - {rg: {head: 15, tail: 15, count: 1, full: 0}}
+  - {rg: {head: 0, tail: 15, count: 1, full: 0}}
+  - {rg: {head: 0, tail: 15, count: 2, full: 0}}
+generate: {seed: 5750, count: 300, edges: true}
