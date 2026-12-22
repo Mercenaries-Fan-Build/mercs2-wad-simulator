@@ -83,6 +83,80 @@ impl CoverHint {
     }
 }
 
+/// What the native reader of the component (`0x65C180`) asks of the fields of a `CoverHintOffset` record: each by its name, with
+/// the default it takes when the record does not have the field. The readers are `0x656210` ([`Self::int`]), `0x656720`
+/// ([`Self::enumeration`]), `0x656320` ([`Self::float`]) and `0x656610` ([`Self::vec3`]).
+pub trait HintFields {
+    /// `0x656210`: an integer field.
+    fn int(&mut self, field: &'static str, default: u32) -> u32;
+    /// `0x656720`: a field of the enumeration `kind`, as its value; `default` is the name of the value taken when the record has
+    /// none.
+    fn enumeration(&mut self, field: &'static str, kind: &'static str, default: &'static str) -> u32;
+    /// `0x656320`: a float field.
+    fn float(&mut self, field: &'static str, default: f32) -> f32;
+    /// `0x656610`: a field of three floats, zeros when the record has none.
+    fn vec3(&mut self, field: &'static str) -> Vec3;
+    /// The stream moves on past the record (`0x65C2DD`..`0x65C301`, the stream object's vtable `+0x1C`), after the last field.
+    fn end_of_record(&mut self);
+}
+
+/// A `CoverHintOffset` record as the native reader builds it: the 64 bytes [`CoverHint::from_le`] reads, and the key it is
+/// inserted under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeHint {
+    /// `Name`, the key of the row (`0x649180`'s fourth argument) and the word at `+0x3C` of the record.
+    pub key: u32,
+    pub record: [u8; 64],
+}
+
+/// `CoverFireTimer` when the record has none (`0xB92874`), `CoverRange` (`0xBEAC80`) and `RestrictRadius` (`0xB984AC`).
+const FIRE_TIMER: f32 = 2.0;
+const COVER_RANGE: f32 = 90.0;
+const RESTRICT_RADIUS: f32 = 50.0;
+
+impl CoverHint {
+    /// `0x65C180`: the record, its fields read in the order `Name`, `Type`, `Rating`, `CoverAnimation`, `CoverFireTimer`,
+    /// `CoverPosition`, `FirePosition`, `FacingYawOrRadius` (0 when the record has none), `CoverRange`, `RestrictRadius`,
+    /// `NoCoverX`, `NoCoverZ`, into the layout of [`CoverHint::from_le`] (`+0x00` type, `+0x04` rating, `+0x08` animation,
+    /// `+0x0C` fire timer, `+0x10` position, `+0x1C` fire position, `+0x28` facing, `+0x2C` range, `+0x30` restrict radius,
+    /// `+0x34` and `+0x38` the two bits, `+0x3C` the name); the stream is moved past the record, and the row is inserted into the
+    /// container `0xDF8008` under the guid and the name (`0x649180`, which the caller does).
+    pub fn read_native(fields: &mut dyn HintFields) -> NativeHint {
+        let key = fields.int("Name", 0);
+        let shape = fields.enumeration("Type", "CoverTypeEnum", "Offset");
+        let rating = fields.enumeration("Rating", "CoverRatingEnum", "None");
+        let way = fields.enumeration("CoverAnimation", "CoverAnimEnum", "None");
+        let fire_timer = fields.float("CoverFireTimer", FIRE_TIMER);
+        let at = fields.vec3("CoverPosition");
+        let fire_at = fields.vec3("FirePosition");
+        let facing = fields.float("FacingYawOrRadius", 0.0);
+        let range = fields.float("CoverRange", COVER_RANGE);
+        let restrict = fields.float("RestrictRadius", RESTRICT_RADIUS);
+        let no_x = fields.enumeration("NoCoverX", "BoolEnum", "False");
+        let no_z = fields.enumeration("NoCoverZ", "BoolEnum", "False");
+        fields.end_of_record();
+        let mut record = [0u8; 64];
+        let mut put = |at: usize, word: u32| record[at..at + 4].copy_from_slice(&word.to_le_bytes());
+        put(0x00, shape);
+        put(0x04, rating);
+        put(0x08, way);
+        put(0x0C, fire_timer.to_bits());
+        for (i, v) in at.to_array().into_iter().enumerate() {
+            put(0x10 + 4 * i, v.to_bits());
+        }
+        for (i, v) in fire_at.to_array().into_iter().enumerate() {
+            put(0x1C + 4 * i, v.to_bits());
+        }
+        put(0x28, facing.to_bits());
+        put(0x2C, range.to_bits());
+        put(0x30, restrict.to_bits());
+        put(0x34, no_x);
+        put(0x38, no_z);
+        put(0x3C, key);
+        NativeHint { key, record }
+    }
+}
+
 /// What a request carries (`0x55E39D`..`0x55E759`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Request {
