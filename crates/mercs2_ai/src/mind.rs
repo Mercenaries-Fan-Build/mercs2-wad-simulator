@@ -187,13 +187,24 @@ impl Goals {
         &self.list
     }
 
-    /// `0x5682B0`: the same goal (kind and target) is replaced where it is; another goes in before the first that weighs
-    /// less, or last while there is room. True when it went in as a new one.
+    /// `0x5682B0`: a goal the same as one in the list (see `same` below) replaces it where it is, and the answer is false;
+    /// another goes in before the first that weighs less, or last while there is room. True when it went in as a new one.
     pub fn push(&mut self, new: Goal) -> bool {
-        let same = |g: &Goal| g.kind == new.kind && (g.target == new.target || matches!(new.kind, kind::INVESTIGATE | kind::SCAN));
+        // `0x5682F1..0x56831C`: the same goal is one with the kind and the target, or one whose plan runs too (both running
+        // bytes set, whatever the kinds), or one of the same kind for an investigation or a scan (`0x17`, `0x23`).
+        let same = |g: &Goal| {
+            (g.kind == new.kind && g.target == new.target)
+                || (g.running && new.running)
+                || (g.kind == new.kind && matches!(new.kind, kind::INVESTIGATE | kind::SCAN))
+        };
         if let Some(i) = self.list.iter().position(same) {
-            // the plan goes on for it: the running flag is the stack's own
-            self.list[i] = Goal { running: self.list[i].running, ..new };
+            // `0x5683AE..0x568406`: the entry is the new goal, its running byte too. `0x5683A3..0x5683A7`: the flag goes up
+            // when the first entry's plan was running, and the new goal's is, and the kinds differ.
+            let old = self.list[i];
+            if i == 0 && old.running && new.running && old.kind != new.kind {
+                self.changed = true;
+            }
+            self.list[i] = new;
             self.sort();
             return false;
         }
@@ -2411,5 +2422,44 @@ mod fn_vectors {
             }
         }
         assert!(raised > 0 && kept > 0 && cleared > 0, "raised {raised} kept {kept} cleared {cleared}");
+    }
+
+    /// `0x5682B0(goal, flag)` on the goal list (`eax` = the list, the goal and the flag on the stack, `RET 8`): the replace of
+    /// a goal it matches, the sort after it, and the refusal of a goal that weighs less than a full list. The insert is not
+    /// among the rows: its shift (`0x5681C0`) calls the CRT memset. Not compared: `+0x1E8` (the sort's accumulator, not in
+    /// `Goal`), the timer list at `+0x1E0` (0 in every row, so its tick does nothing), and the per-kind object at
+    /// `+0x1EC + kind*4` (0 in every row, so the flag does nothing).
+    #[test]
+    fn fn_005682b0_goal_push() {
+        let v = load(include_str!("../tests/fn_vectors/005682b0.vec"), "0x005682b0");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (7, 0));
+        let (mut replaced, mut raised) = (0, 0);
+        for c in ok {
+            let b = &c.inputs[0];
+            let n = u16::from_le_bytes([b[0x1E4], b[0x1E5]]) as usize;
+            assert!(n <= GOAL_CAP, "case {} count {n}", c.index);
+            assert!((0..n).all(|j| word(b, 0x38 * j + 0x20) >> 16 == 0), "case {} path bits of a goal", c.index);
+            let list: Vec<Goal> = (0..n).map(|j| goal_at(b, 0x38 * j)).collect();
+            let mut goals = Goals { list, changed: b[0x1E6] != 0 };
+            let flag_before = goals.changed;
+            let new = goal_at(&c.inputs[1], 0);
+            let answer = goals.push(new);
+            assert_eq!(answer, c.output_u32(0) as u8 != 0, "case {} the answer", c.index);
+            let out = &c.outputs[1];
+            let m = u16::from_le_bytes([out[0x1E4], out[0x1E5]]) as usize;
+            assert_eq!(m, goals.all().len(), "case {} count", c.index);
+            assert_eq!(out[0x1E6] != 0, goals.changed, "case {} +0x1E6", c.index);
+            for (j, g) in goals.all().iter().enumerate() {
+                assert!(same_goal(&goal_at(out, 0x38 * j), g), "case {} entry {j}", c.index);
+            }
+            if goals.changed && !flag_before {
+                raised += 1;
+            }
+            if out[..0x38 * n] != b[..0x38 * n] {
+                replaced += 1;
+            }
+        }
+        assert!(raised > 0 && replaced > 0, "raised {raised} replaced {replaced}");
     }
 }
