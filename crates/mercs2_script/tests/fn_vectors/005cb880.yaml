@@ -1,0 +1,82 @@
+# FUN_005CB880 (pc-v10, 0x5CB880..0x5CB8F6, 119 bytes): the Lua binding `Net.SetTutorialMessage`. When [0xDFBD74] and
+# [0xDFBD78] are both non-zero it reads argument 1 as a string (0x59FA40; the empty string 0xBA8B09 when the read
+# fails) and, when the object word [0x11761A0] is non-zero, calls 0x700770(eax = the string's characters; obj). It
+# pushes the boolean true and returns 1 (a refusal of 0x85D5D0 returns 0 with nothing pushed).
+#
+# Convention: cdecl, one stack argument L, `ret` pops 0.
+# PROVEN from the disassembly:
+#   0x5CB881  cmp [0xDFBD74],0 ; jz 0x5CB8CF ; 0x5CB894 cmp [0xDFBD78],0 ; jz 0x5CB8CF     B1/B2 either byte zero: no read
+#   0x5CB89D  edi = 1 ; eax = &L slot ; push &str ; call 0x59FA40 (run as code)
+#   0x5CB8B2  eax = 0xBA8B09 ; jle 0x5CB8BD ; eax = str                                     B3 read failed / read
+#   0x5CB8BD  ecx = [0x11761A0] ; test ; jz 0x5CB8D4                                         B4 object word zero: no call
+#   0x5CB8C7  push ecx ; call 0x700770 (eax = name)                                          B5 the call
+#   0x5CB8D4  ... call 0x85D5D0 ; [top] = 1 ; [top+4] = 1 ; eax = 1
+# 0x59FA40 as in 005cb080.yaml. 0x700770 belongs to another area; stubbed with eax (32 bytes behind it captured) and
+# one stack word.
+function: 0x005cb880
+name: fn_005cb880
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: tutorial_message
+    convention: stdcall
+    args:
+      - {name: name, reg: eax, bytes: 32}
+      - {name: obj}
+    returns: 0
+    at: 0x00700770
+args:
+  - name: gate
+    kind: global
+    address: 0x00dfbd74
+    size: 8
+    fields:
+      - {name: b74, offset: 0, kind: u8, min: 0, max: 255}
+      - {name: b78, offset: 4, kind: u8, min: 0, max: 255}
+  - name: slot
+    kind: global
+    address: 0x011761a0
+    size: 4
+    fields:
+      - {name: w, offset: 0, kind: int, default: 0x01234560, edges: none}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: str, offset: 0, kind: ptr, to: s}
+      - {name: tag, offset: 4, kind: int, default: 4, edges: none}
+  - name: s
+    kind: heap
+    size: 0x60
+    fill: 0x41
+    fields:
+      - {name: e0, offset: 0x10, kind: u8, default: 65, edges: none}
+      - {name: e3, offset: 0x13, kind: u8, default: 65, edges: none}
+      - {name: e18, offset: 0x28, kind: u8, default: 65, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {gate: {b74: 0, b78: 0}, s: {e3: 0}}
+  - {gate: {b74: 1, b78: 0}, s: {e3: 0}}
+  - {gate: {b74: 0, b78: 1}, s: {e3: 0}}
+  - {gate: {b74: 1, b78: 1}, s: {e3: 0}}
+  - {gate: {b74: 1, b78: 1}, s: {e0: 0}}
+  - {gate: {b74: 1, b78: 1}, s: {e18: 0}}
+  - {gate: {b74: 1, b78: 1}, s: {e3: 0}, slot: {w: 0}}
+  - {gate: {b74: 1, b78: 1}, s: {e3: 0}, stk: {tag: 0}}
+  - {gate: {b74: 1, b78: 1}, s: {e3: 0}, stk: {tag: 1}}
+  - {gate: {b74: 1, b78: 1}, s: {e3: 0}, stk: {tag: 2}}
+  - {gate: {b74: 1, b78: 1}, s: {e3: 0}, stk: {tag: 2}, slot: {w: 0}}
+  - {gate: {b74: 255, b78: 255}, s: {e3: 0}}
