@@ -3130,6 +3130,7 @@ impl Mercs2Game {
         self.impact_pictures = std::mem::take(&mut data.impact_pictures);
         self.impact_puffs = std::mem::take(&mut data.impact_puffs);
         self.impact_effects = std::mem::take(&mut data.impact_effects);
+        self.script_host.borrow_mut().set_node_health_rows(data.weapon_templates.node_health.clone());
         self.runtime.gameplay.set_weapon_templates(data.weapon_templates);
         // The fire path's hardpoints (the streaming world's model instances) and shot cones (the game's random state).
         let rng = self.script_host.borrow().game_rng();
