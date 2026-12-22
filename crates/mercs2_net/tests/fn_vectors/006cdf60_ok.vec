@@ -1,0 +1,22 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006cdf60
+# name: 0x6CDF60 entity table holder: allocate (allocator answers a block)
+# spec_sha256: ce7ec6f12500735d216b07ab2e93605c443b045f3e58bb2e9f4856fd7f8193e4
+# convention: thiscall
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: self:this32
+# captures: this
+# cases: 5
+# imports: 0x0084ac20=bump-alloc
+# via: 0-4 | block 0x0C000000+94216
+# via: 0-4 | bump@0x0084AC20x1
+0	returned	-	0000000000000000000000000000000000000000000000000000000000000000	000000000000000000000000000000000000000000000000000000000000000c
+1	returned	-	ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff	ffffffffffffffffffffffffffffffffffffffffffffffffffffffff0000000c
+2	returned	-	b6ac2882ec1aabfb767371a67957b84ac534b6d985a440079d6d3b5b82ab934a	b6ac2882ec1aabfb767371a67957b84ac534b6d985a440079d6d3b5b0000000c
+3	returned	-	ce0af8d908b558408964e443f0bc9f7941f98f1040f741eb955a8b7d4d3161c5	ce0af8d908b558408964e443f0bc9f7941f98f1040f741eb955a8b7d0000000c
+4	returned	-	3bd31bbe51d90594f0c63d67ee47dbdad0c14a28627fed1e0f719db60aa8d636	3bd31bbe51d90594f0c63d67ee47dbdad0c14a28627fed1e0f719db60000000c
