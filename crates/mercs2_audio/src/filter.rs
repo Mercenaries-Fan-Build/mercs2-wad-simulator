@@ -34,6 +34,16 @@ fn trunc_i32(v: f32) -> i32 {
     }
 }
 
+/// The x86 SSE result of an operation that was invalid (`inf - inf`, `0 * inf`) with no NaN operand: the default
+/// NaN, sign bit set (`0xFFC00000`). A NaN operand passes through as it is, as SSE propagates it.
+fn x86_invalid_nan(result: f32, operands: &[f32]) -> f32 {
+    if result.is_nan() && !operands.iter().any(|x| x.is_nan()) {
+        f32::from_bits(0xFFC0_0000)
+    } else {
+        result
+    }
+}
+
 /// The filter's state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Biquad {
@@ -46,7 +56,8 @@ pub struct Biquad {
     b2: f32,
     a1: f32,
     a2: f32,
-    stale: bool,
+    /// The stale byte at `+0x144`: `0x83F670` writes 1; the coefficients are recomputed while it is nonzero.
+    stale: u8,
     /// Per run: `[x₁, x₂, y₁, y₂]`.
     history: [[i32; 4]; HISTORIES],
 }
@@ -70,7 +81,7 @@ impl Biquad {
             b2: 0.0,
             a1: 0.0,
             a2: 0.0,
-            stale: false,
+            stale: 0,
             history: [[0; 4]; HISTORIES],
         };
         f.coefficients();
@@ -78,15 +89,18 @@ impl Biquad {
     }
 
     /// `SetParam` (`0x0083F670`): parameter 0 sets the cutoff, 1 the resonance term; others do nothing.
+    /// The exe runs these as SSE `mulss`/`addss`; an invalid operation (`inf - inf`) gives the x86 default NaN,
+    /// `0xFFC00000`, where an ARM host gives `0x7FC00000`, so that NaN is set to the exe's bits.
     pub fn set_param(&mut self, param: u32, v: f32) {
         match param {
             0 => {
-                self.cutoff = -(100.0f32 - self.nyquist) * (v - 1.0) + self.nyquist;
-                self.stale = true;
+                let nyquist = self.nyquist;
+                self.cutoff = x86_invalid_nan(-(100.0f32 - nyquist) * (v - 1.0) + nyquist, &[nyquist, v]);
+                self.stale = 1;
             }
             1 => {
-                self.q = -(f32::from_bits(0x3F35_04F3) - 2.0) * (v - 1.0) + 2.0;
-                self.stale = true;
+                self.q = x86_invalid_nan(-(f32::from_bits(0x3F35_04F3) - 2.0) * (v - 1.0) + 2.0, &[v]);
+                self.stale = 1;
             }
             _ => {}
         }
@@ -102,6 +116,22 @@ impl Biquad {
         (self.cutoff, self.q)
     }
 
+    /// Test-only: load the fields `0x83F670` reads and writes (`cutoff` at `+0x8`, `q` at `+0xC`, `nyquist` at `+0x14`,
+    /// the stale byte at `+0x144`). Used by the `fn_vectors` test of `0x83F670`, which starts each row from the exe's input.
+    #[doc(hidden)]
+    pub fn set_state_for_test(&mut self, cutoff: f32, q: f32, nyquist: f32, stale: u8) {
+        self.cutoff = cutoff;
+        self.q = q;
+        self.nyquist = nyquist;
+        self.stale = stale;
+    }
+
+    /// Test-only: the stale byte (`[ecx+0x144]`, written by `0x83F670`).
+    #[doc(hidden)]
+    pub fn stale_byte(&self) -> u8 {
+        self.stale
+    }
+
     fn coefficients(&mut self) {
         let w = (self.cutoff / self.rate) * std::f32::consts::PI;
         let k = f64::from(w).tan() as f32;
@@ -115,7 +145,7 @@ impl Biquad {
         self.b2 = b0;
         self.a1 = ((kk - 1.0) * n) * 2.0;
         self.a2 = (d - qk * 2.0) * n;
-        self.stale = false;
+        self.stale = 0;
     }
 
     /// `FUN_0083f430`: filter `channels` runs of `count` samples of `buffer` in place, at `rate` Hz.
@@ -126,9 +156,9 @@ impl Biquad {
         if r != self.rate {
             self.rate = r;
             self.nyquist = r * 0.5;
-            self.stale = true;
+            self.stale = 1;
         }
-        if self.stale {
+        if self.stale != 0 {
             self.coefficients();
         }
         if buffer.len() < channels * count {
