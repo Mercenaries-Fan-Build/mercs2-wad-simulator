@@ -288,6 +288,41 @@ fn fn_008cb820_convex_translate_support() {
     }
 }
 
+/// `0x8CB860`, `ConvexTranslateShape::convert_vertex_ids` (`shape.rs`): the child's convert (the box `0x8A8300` reads the ids,
+/// the sphere `0x8A91B0` does not), then xyz = f32(t + v) on each of the n vertices. All nine vertices are compared, so the
+/// fill of the vertices the exe does not write is compared too. A negative n writes nothing in the exe; the port's count is
+/// a slice length, so that row asserts the exe's nothing and no port call is made.
+#[test]
+fn fn_008cb860_convex_translate_convert_ids() {
+    const BOX_VTABLE: u32 = 0x00B5_6F44;
+    const SPHERE_VTABLE: u32 = 0x00B5_6F9C;
+    let v = load(include_str!("fn_vectors/008cb860.vec"), "0x008cb860");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (210, 0));
+    for c in ok {
+        let (sf, ids_b, child_b, exe_out) = (&c.inputs[0], &c.inputs[1], &c.inputs[4], &c.outputs[0]);
+        let n = c.input_u32(2) as i32;
+        if n < 0 {
+            assert!(exe_out.iter().all(|&b| b == 0xCD), "case {} n {n}: the exe writes nothing", c.index);
+            continue;
+        }
+        let radius = f32::from_bits(word(child_b, 0x10));
+        let child = match word(child_b, 0) {
+            BOX_VTABLE => Convex::Box(BoxShape { radius, half_extents: vec4(child_b, 0x20) }),
+            SPHERE_VTABLE => Convex::Sphere(SphereShape { radius }),
+            other => panic!("case {}: child vtable {other:#x} is neither the box nor the sphere table", c.index),
+        };
+        let s = ConvexTranslateShape::new(child, vec4(sf, 0x20));
+        let ids: Vec<u16> = (0..n as usize).map(|k| u16::from_le_bytes([ids_b[2 * k], ids_b[2 * k + 1]])).collect();
+        let mut out = [[f32::from_bits(0xCDCD_CDCD); 4]; 9];
+        s.convert_vertex_ids(&ids, &mut out);
+        let snan = snan_row((0..3).map(|k| word(sf, 0x20 + 4 * k)).chain((0..4).map(|k| word(child_b, 0x20 + 4 * k))));
+        for (k, vtx) in out.iter().enumerate() {
+            check_lanes(exe_out, 16 * k, vtx, &format!("n {n} vertex {k}"), c.index, snan);
+        }
+    }
+}
+
 /// `0x8DF590`, the motion base constructor (`motion.rs`), the part the port has: the zero-flag path (byte +9 = 0xFF, the
 /// `push 0` of `0x8F6035`) with the state initialiser `0xA071D0`. Compared: the deactivation counter, the deactivation
 /// counts, the rotation (`0x88D070` in the exe), translation, com0, com1, rot0, rot1, comLocal, deltaAngle, objectRadius,
