@@ -429,7 +429,7 @@ mod tests {
 /// inputs to the private item that does the function's work (private, so the test lives here).
 #[cfg(test)]
 mod fn_vectors {
-    use super::turn_x;
+    use super::{bezier, turn_x};
     use mercs2_formats::fn_vectors::{End, Vectors};
 
     /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
@@ -479,6 +479,30 @@ mod fn_vectors {
             let vec = [f32::from_bits(word(vin, 0)), f32::from_bits(word(vin, 4)), f32::from_bits(word(vin, 8))];
             let snan = [word(vin, 0), word(vin, 4), word(vin, 8), angle.to_bits()].into_iter().any(is_snan);
             let got = turn_x(vec, angle);
+            let out = &c.outputs[0];
+            for (i, g) in got.iter().enumerate() {
+                assert!(same_float(*g, word(out, 4 * i), snan), "case {} component {i}: rust {:#010x} exe {:#010x}", c.index, g.to_bits(), word(out, 4 * i));
+            }
+        }
+    }
+
+    /// `0x70CCA0`, the glide's quadratic Bezier (`bezier`, camera_glide.rs): `t` in xmm0, the start `a` in edx, the
+    /// control point in esi, the end in ecx, the point written to the caller's buffer. The exe's operation order is the
+    /// port's (`a + (control − a)·t`, then `control + (end − control)·t`, then the blend), so every row is bit for bit.
+    /// The vectors cover `t < 0` (the start), `t > 1` (the end) and NaN and infinite `t` and coordinates.
+    #[test]
+    fn fn_0070cca0_bezier() {
+        let v = load(include_str!("../tests/fn_vectors/0070cca0.vec"), "0x0070cca0");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len() - ok.len()), (471, 0));
+        for c in ok {
+            // Input 0 is the empty slot of the `out` argument; `t` is input 1, the three points are inputs 2..=4.
+            let t = c.input_f32(1);
+            let point = |i: usize| [f32::from_bits(word(&c.inputs[i], 0)), f32::from_bits(word(&c.inputs[i], 4)), f32::from_bits(word(&c.inputs[i], 8))];
+            let (a, control, end) = (point(2), point(3), point(4));
+            let floats: Vec<u32> = std::iter::once(t.to_bits()).chain((2..5).flat_map(|i| (0..3).map(move |k| word(&c.inputs[i], 4 * k)))).collect();
+            let snan = floats.into_iter().any(is_snan);
+            let got = bezier(t, a, control, end);
             let out = &c.outputs[0];
             for (i, g) in got.iter().enumerate() {
                 assert!(same_float(*g, word(out, 4 * i), snan), "case {} component {i}: rust {:#010x} exe {:#010x}", c.index, g.to_bits(), word(out, 4 * i));
