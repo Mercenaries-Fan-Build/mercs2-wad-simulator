@@ -1370,9 +1370,11 @@ mod fn_vectors {
 
     /// `0x942570`, the visibility test (`Poly::visible`): the face (this), v, poly (its tol), &minv, and v0's record (the
     /// face's first vertex, through its pointer). The code in eax and the tol and minv the function writes are compared
-    /// bit for bit. Vectors at the main thread's control word 0x027F (see the spec's header).
+    /// bit for bit. Covers ONLY the x87 control word 0x027F (53-bit precision, the main thread's); at 0x007F (24-bit, the
+    /// Pimp worker's) the exe's `minv` differs in its low bits on some rows. Which thread runs the EPA is not settled, so
+    /// 0x942570 stays open.
     #[test]
-    fn fn_00942570_visible() {
+    fn fn_00942570_visible_cw_027f_only() {
         let v = load(include_str!("../../tests/fn_vectors/00942570.vec"), "0x00942570");
         let (ok, other) = returned(&v);
         assert_eq!((ok.len(), other), (461, 0));
