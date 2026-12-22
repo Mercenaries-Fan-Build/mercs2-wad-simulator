@@ -1,0 +1,99 @@
+# 0x4D34D0: destruction command 0x03E481C0, `FUN_004D0980` files it under that key (the store at 0x4D0FAB). cdecl (ctx, guid), plain
+# `ret`, no result in EAX. Listing 0x4D34D0..0x4D3808 read this session (mcp__corpus__ghidra_disassemble, pc-v10).
+#
+# Inputs it reads:
+#   ctx   [ebp+8]: the interpreter's context, top index at [ctx+4], words from ctx+8: it pops one word,
+#         word = [ctx+8+4*([ctx+4]-1)] and stores [ctx+4]-1 (0x4D34DF..0x4D34E6).
+#   guid  [ebp+0xC]: the owner whose link rows are searched.
+#   [0x1175CE4] the collected list's count (signed compare, `jg` at 0x4D34FA; <= 0 clears it and returns), 0xED2260 the entries.
+#         Writers of the list: 0x4D33E0 (CollectLinked) fills it, 0x4D3820 and this handler empty it.
+#   The link relation `RuntimePhysicalLink` (container 0xDF9110): the owner's rows are walked with the cursor 0x649A80; a row
+#         matches when its column +0x6C word equals the list entry; the column +0x60 word of the row is the object's word
+#         (iVar8, EBX). A row-less or unmatched entry leaves iVar8 = 0 and is skipped (0x4D360A).
+#   The object set `RuntimeNodeHealth` (container 0x17BEFC8, set 0x17BEFD0 at 0x4D3612..0x4D3761): iVar8 -> the record's word
+#         (a pointer), whose first word is the node table's address; none: skipped (0x4D3763, 0x4D376D).
+#   The node table: word [+0x588] & 0x7F rows of 12 bytes from +0, the node hash first.
+# Writes, per matched part (0x4D3790..0x4D37EA), the interpreter stack scratch: stack[t0] = word, stack[t0+1] = node (t0 = the
+# popped top), the queue 0x0123B040 through 0x4D51E0 (count at +0, the 12-byte record {object word, node, word} at 0x123B068 + 12*n,
+# the group byte [0x123B044] kept per record at 0x123C868 + n, the byte's bits added to the counters at 0x123B048..), the cursor's
+# free-list node (0xEDBAC0 head: popped and pushed back, node +0 refcount, +8, +0x14, and [0xDF915C]). Ends with [0x1175CE4] = 0.
+# This spec runs the exe's own walk and lookups on the memory dump (`--dump ...mid-mission.dmp`): the heap range below is the
+# dump's, the image-resident words of the containers are poked from the dump with the addresses below (dump-read of each).
+#
+# Branches and the cases that reach them:
+#   count <= 0 (0x4D34FA not taken)            cases 8 (0), 9 (-1)
+#   row found / not found for the entry         found: 1..7, 12; not found: 10 (owner without rows), 11 (entry not among its rows)
+#   object word 0 skipped (0x4D360A)            10, 11
+#   object not in the set (0x4D3763)            13 (owner 0x8807D, entry 0x40000016: a link row whose child has no node health)
+#   node table count 0 (0x4D3785)               6 (object 5: its word 0x80 &0x7F = 0), 7
+#   several parts / mask bit 7 ignored          2 (3 parts), 3 (word 0x85 -> 5 parts); 4, 5, 12 (several objects in order)
+#   the loop's repeat (0x4D37EA) and the list loop (0x4D37FD)   4, 5, 12
+# Not reached: the first test of 0x17BEFD0 bit 3 clear (0x4D3624 taken, the route through 0x6654B0 / 0x64A090) and the set's
+# bucket count 0 (0x4D3628, 0x4D369C): see 004d34d0_noflag.yaml for the first.
+# The stack words of ctx: the popped word (a hexadecimal word the cases give in three forms: 0xC6507EE1, 0, 0xFFFFFFFF).
+# The thread: 0x4D51E0 reads fs:[0x2C] (the TLS array), its slot 0 and [slot+8] (the thread word it stores at 0x123CA6C): the
+# harness's TLS array slot 0 points at `tlsblk`. The queue's critical section 0x123CA70 and the free-list's 0xEDBAA4 are the
+# harness's `imports: auto` models.
+# Thread: INFERRED, the thread delivering the message (the interpreter runs inside the object's state change), main for a
+# script message; the function holds no x87 or SSE arithmetic (only integer ops and the DIV at 0x4D3634), so 0x027F and 0x007F give
+# the same rows.
+function: 0x004d34d0
+name: destruction command 0x03E481C0 (FUN_004D34D0)
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+thread: {tls_array: {0: tlsblk}}
+args:
+  - {name: tlsblk, kind: heap, size: 0x20}
+  - {name: ctx, kind: inout, size: 0x40}
+  - {name: guid, kind: int}
+  # The dump's heap (the link relation's column arrays, the set's key and page arrays, the node tables). Object 2's count word
+  # (0x1E49D448) is set to 0x83, object 3's (0x1E5490C8) to 0x85, object 5's (0x1DD71668) to 0x80; objects 1 and 4 keep the dump's.
+  - {name: heap, kind: dump, address: 0x1C000000, size: 0x5000000, fields: [{name: cnt2, offset: 0x249D448, kind: int, default: 0x83}, {name: cnt3, offset: 0x25490C8, kind: int, default: 0x85}, {name: cnt5, offset: 0x1D71668, kind: int, default: 0x80}]}
+  - {name: count, kind: global, address: 0x01175CE4, size: 4}
+  - {name: list, kind: global, address: 0x00ED2260, size: 32}
+poke:
+  - {address: 0x00DF9110, bytes: "901fbc00ffffdb000b00000000590000"}
+  - {address: 0x00DF9120, bytes: "640477fe03000000d63f000000590000"}
+  - {address: 0x00DF9130, bytes: "0001000028000800b979379eaa760000"}
+  - {address: 0x00DF9140, bytes: "f0160100d63f000000590000aa760000"}
+  - {address: 0x00DF9150, bytes: "b979379e7082b52070e6b6201091df00"}
+  - {address: 0x00DF9160, bytes: "d63f000000590000aa760000b979379e"}
+  - {address: 0x00DF9170, bytes: "20c1b8202025ba201091df00701eb420"}
+  - {address: 0x00DF9180, bytes: "00cef71ffcebdc000000000000000000"}
+  - {address: 0x017BEFD0, bytes: "0800000000050000f57b927603000000"}
+  - {address: 0x017BEFE0, bytes: "f85fbc00650200000005000004000800"}
+  - {address: 0x017BEFF0, bytes: "00010000b979379e3b6f0000d0e43220"}
+  - {address: 0x017BF000, bytes: "40adf81ff457bc000005000000000000"}
+  - {address: 0x00EDBAC0, bytes: "3c0b7c01"}
+  - {address: 0x017C0B3C, bytes: "8bdf8102000100000700000000f0ed1f00e8ed1f1096df00200b7c01"}
+  - {address: 0x0123B040, bytes: "000000007f000000"}
+capture: ["out:ctx", "mem:0x0123B040:4", "mem:0x0123B068:0x200", "mem:0x01175CE4:4", "mem:0x00EDBAC0:4", "mem:0x1E568B40:0x600", "mem:0x1E49CEC0:0x600", "mem:0x1E548B40:0x600", "mem:0x1DA90000:0x600", "mem:0x1DD710E0:0x600"]
+cases:
+  # ctx forms: &w1 pops 0xC6507EE1 (top 5 -> reads index 4 = ctx+0x18), &w0 pops 0, &wf pops 0xFFFFFFFF.
+  # 1: owner 0x122502, entry 0xDCD8DA86 -> object 0x40049385 (1 part)
+  - {ctx: &w1 "000000000500000000000000000000000000000000000000e17e50c6000000000000000000000000000000000000000000000000000000000000000000000000", guid: 0x122502, count: "01000000", list: "86dad8dc00000000000000000000000000000000000000000000000000000000"}
+  # 2: owner 0xFB01E, entry 0x199250EA -> object 0x400491EB (word 0x83: 3 parts)
+  - {ctx: *w1, guid: 0xfb01e, count: "01000000", list: "ea50921900000000000000000000000000000000000000000000000000000000"}
+  # 3: entry 0xB9A0C454 -> object 0x400491E5 (word 0x85: 5 parts); the popped word 0
+  - {ctx: &w0 "00000000050000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", guid: 0xfb01e, count: "01000000", list: "54c4a0b900000000000000000000000000000000000000000000000000000000"}
+  # 4: both, in list order: 3 parts then 5; the popped word 0xFFFFFFFF
+  - {ctx: &wf "000000000500000000000000000000000000000000000000ffffffff000000000000000000000000000000000000000000000000000000000000000000000000", guid: 0xfb01e, count: "02000000", list: "ea50921954c4a0b9000000000000000000000000000000000000000000000000"}
+  # 5: entries 0xB9A0C454, 0x12345678 (not a row of the owner: skipped), 0x199250EA: 5 parts, nothing, 3 parts
+  - {ctx: *w1, guid: 0xfb01e, count: "03000000", list: "54c4a0b978563412ea5092190000000000000000000000000000000000000000"}
+  # 6: owner 0x40049E7C, entries 0x0337A96D (object 4, its parts) and 0xDF0C7B6A (object 5, word 0x80: none)
+  - {ctx: *w1, guid: 0x40049e7c, count: "02000000", list: "6da937036a7b0cdf000000000000000000000000000000000000000000000000"}
+  # 7: object 5 alone: no part, the list is emptied
+  - {ctx: *w1, guid: 0x40049e7c, count: "01000000", list: "6a7b0cdf00000000000000000000000000000000000000000000000000000000"}
+  # 8: count 0 with an entry in the array: nothing is read, the count stays 0
+  - {ctx: *w1, guid: 0x122502, count: "00000000", list: "86dad8dc00000000000000000000000000000000000000000000000000000000"}
+  # 9: count -1 (the compare is signed)
+  - {ctx: *w1, guid: 0x122502, count: "ffffffff", list: "86dad8dc00000000000000000000000000000000000000000000000000000000"}
+  # 10: an owner with no link rows
+  - {ctx: *w1, guid: 0x1, count: "01000000", list: "86dad8dc00000000000000000000000000000000000000000000000000000000"}
+  # 11: an entry the owner's rows do not hold
+  - {ctx: *w1, guid: 0x122502, count: "01000000", list: "1111111100000000000000000000000000000000000000000000000000000000"}
+  # 12: four entries, 3 + 5 + 3 + 5 parts
+  - {ctx: *w1, guid: 0xfb01e, count: "04000000", list: "ea50921954c4a0b9ea50921954c4a0b900000000000000000000000000000000"}
+  # 13: a row whose object word is not in the set
+  - {ctx: *w1, guid: 0x8807d, count: "01000000", list: "1600004000000000000000000000000000000000000000000000000000000000"}
