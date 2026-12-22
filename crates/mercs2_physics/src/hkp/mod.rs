@@ -91,6 +91,7 @@ pub mod geometry;
 pub mod fake_continuous;
 pub mod gravity_scaler;
 pub mod ground;
+pub mod ground_collector;
 pub mod inertia;
 pub mod gsk;
 pub mod havok_world;
