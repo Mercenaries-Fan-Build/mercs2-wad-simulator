@@ -394,7 +394,8 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     b.real("ConnectToServer", lua.create_function(move |_, hn: Option<String>| { h.borrow_mut().net_session_start("client", hn.as_deref()); Ok(()) })?)?;
     let h = host.clone();
     // `0x5C69E0`: posts net event 0 ([`enter_lobby`]; the host's session start stands for it) and pushes true.
-    let said_lobby = std::cell::RefCell::new(Vec::<u32>::new());
+    let said = std::rc::Rc::new(std::cell::RefCell::new(Vec::<u32>::new()));
+    let said_lobby = said.clone();
     b.real("EnterLobby", lua.create_function(move |_, _: mercs2_luac::rt::MultiValue| {
         say_unported(&enter_lobby(), &said_lobby);
         h.borrow_mut().net_session_start("lobby", None);
@@ -429,7 +430,6 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
 
     // The cfuncs that call engine code of other areas and push true: each says `[unported] 0x<callee>` for the call it
     // leaves out (the first time) and records the verb on `net_event`.
-    let said = std::rc::Rc::new(std::cell::RefCell::new(Vec::<u32>::new()));
     for &(name, _cfunc, calls) in PUSH_TRUE {
         let h = host.clone();
         let said = said.clone();
