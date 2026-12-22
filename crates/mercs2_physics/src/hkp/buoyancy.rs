@@ -702,7 +702,7 @@ mod fn_vectors_p2_physics_5 {
         let v = Vectors::parse(include_str!("../../tests/fn_vectors/00458910.vec")).expect("vectors file parses");
         assert_eq!(v.header("function"), Some("0x00458910"), "vectors file is for another function");
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
-        assert_eq!(v.cases.len(), 300);
+        assert_eq!(v.cases.len(), 310);
         for c in &v.cases {
             assert_eq!(c.end, End::Returned, "case {} returned", c.index);
             let q = [0, 4, 8].map(|o| f32::from_bits(word(&c.inputs[0], o)));
@@ -711,7 +711,15 @@ mod fn_vectors_p2_physics_5 {
                 *e = f32::from_bits(word(&c.inputs[1], 4 * i));
             }
             let got = min_corner_y(q, &m);
-            assert_eq!(got.to_bits(), word(&c.outputs[0], 0), "case {} the lowest corner y (q {q:?})", c.index);
+            let exe = word(&c.outputs[0], 0);
+            assert!(same_bits(exe, got.to_bits()), "case {} the lowest corner y (q {q:?}): exe {exe:#010x}, port {:#010x}", c.index, got.to_bits());
         }
+    }
+
+    /// The one allowance of BRIEF_LANE.md "The NaN an invalid operation gives": the exe's `0xFFC00000` (x86 gives it for an
+    /// invalid operation) against the port's `0x7FC00000` (the arm64 test machine gives that for the same Rust) compare
+    /// equal. Every other pair is a difference.
+    fn same_bits(exe: u32, port: u32) -> bool {
+        exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
     }
 }
