@@ -1,0 +1,29 @@
+name: _ftol2_sse, 0x9EE780 (the SSE2 path, [0x19F9000] = 1)
+function: 0x009ee780
+convention: cdecl
+fpu_cw: 0x027F
+# Reads: st0 (the double); the global [0x19F9000] (the SSE2 flag, poked to 1: the zero path jumps to 0x9EE7B6, outside
+# this function, the x87 path, not covered here). No stack argument: the ret pops 0.
+# Writes: the 4-byte truncation in eax; fstp pops the x87 stack (the one value is taken).
+# Instructions: cmp [0x19F9000],0; jz; push ebp; mov ebp,esp; sub esp,8; and esp,-8; fstp qword [esp];
+# cvttsd2si eax,[esp]; leave; ret.
+poke: [{address: 0x019F9000, bytes: "01000000"}]
+args:
+  - {name: x, kind: f64, reg: st0, min: -4000000000, max: 4000000000}
+capture: [eax]
+cases:
+  - [0]
+  - [-0.0]
+  - [0.5]
+  - [-0.5]
+  - [2.9]
+  - [-1.5]
+  - [2147483647.9]
+  - [2147483648.0]
+  - [-2147483648.0]
+  - [-2147483648.9]
+  - [-2147483649.0]
+  - ["inf"]
+  - ["-inf"]
+  - ["nan"]
+generate: {seed: 9, count: 100}
