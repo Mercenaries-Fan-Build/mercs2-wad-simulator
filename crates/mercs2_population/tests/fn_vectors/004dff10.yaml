@@ -1,0 +1,70 @@
+name: "placer route_candidates, FUN_004DFF10 (the candidates of a route list for a key)"
+function: 0x004dff10
+convention: cdecl
+pops: 16
+fpu_cw: 0x027F
+# Arguments: arg0 = the route list pointer [E+4] (read only: nothing stores through it, the disassembly has no write to it);
+#   arg1 = the road out array [E+8] (dwords: the entry's road word, `MOV [param_2 + 4i], road` at 0x4E0005 / 0x4E00B4); arg2 = the t out array
+#   [E+0xC] (floats); arg3 = the heading out array [E+0x10] (dwords); edi = the side out array (dwords, sign-extended dir byte
+#   or the +-1 of the first road); xmm4 = the key (f32). `RET 0x10` (0x4E00A4): the callee pops the four stack words.
+# The list (the port's RouteList): [+0] the entry count (the loop runs over it; the harness spec fixes it at 8, so every row has
+#   8 entries and every order index is in 0..7); [+4] the start (f32, `MOVSS XMM0,[ESP+0x14]`-style reads of param_1[1]); [+8] the
+#   length (param_1[2]); [+0xC] forward (param_1[3]); entries at +0x10 + 16i: from (f32, +0), to (f32, +4), road (+8), the
+#   byte at +0xC (not read), dir (byte, +0xD: 0xFF runs backwards, `CMP CL,0xFF` at 0x4E00AD, the sign-extended value is the
+#   side), heading (i16, +0xE: MOVSX at 0x4DFF96); the order: 8 dwords at +0x810 (`piVar8 = param_1 + 0x204`).
+# Per order index, in order: from > key (`COMISS from,key; JA 0x4E009E`) stops the scan (return); key > to (`JA 0x4E0090`) skips
+#   the entry; both unordered tests do not take their JA, so a NaN key or bound is processed.
+#   Heading != 0 (0x4E00A7): one candidate: road, heading (sign-extended i16), side = dir sign-extended, t = (key - from)/(to -
+#   from), or 1 - t when dir == 0xFF (`CMP CL,0xFF` at 0x4E00AD on the byte at +0x1D; `DIVSS` at 0x4E00C5).
+#   Heading 0 (the first road): with forward (param_1[3]): ahead = length * (1 - start) when forward != 0, else length * start
+#   (0x4DFFB0..0x4DFFD8). Front (heading 1, side +1 when forward else -1): when ahead >= 1e-4 (`COMISS 1e-4, ahead; JA` skips when
+#   1e-4 > ahead) and key <= ahead (`COMISS key, ahead; JA` skips when key > ahead): t = start + key/ahead when forward else
+#   start - key/ahead. Back (heading -1, side -1 when forward else +1): behind = length * (start when forward, else 1 - start); when
+#   1e-4 <= behind and key <= behind: t = start - key/behind when forward else start + key/behind. The back candidate needs fewer
+#   than 0x80 candidates so far (`CMP EAX,0x80`, 0x4E002B).
+# The scan stops at 0x80 candidates (`CMP EAX,0x80` at 0x4DFF54 / 0x4E002B). Eight entries give at most 16 candidates, so the
+#   cap is NOT reached by any row of this spec (a list of 65 or more entries would be needed; not covered, see the handover).
+# Writes: road, t, heading and side for each candidate (the candidate's index in each array); nothing else. The exe returns no
+#   count: the port's Vec length is the candidate count, and the slots past it keep the harness fill (0xCD).
+# Calls: none. The harness runs it as it is.
+# Branch coverage (cases named by their explicit row):
+#   case 0: first road, forward, key in front and behind (front and back candidates); entry 1 starts past the key (the stop).
+#   case 1: heading 1 with dir 0xFF (t = 1 - t, side -1); the scan goes on to entry 1 which stops it.
+#   case 2: key below the first entry (the stop at once: no candidate).
+#   case 3: key above entry 0's end (skipped), entry 1 heading 2 (heading path, side +1, t = (key-from)/(to-from)).
+#   case 4: NaN key: no stop, no skip; the candidates have NaN t.
+#   case 5: NaN start: ahead and behind are NaN; the front is pushed (the JA tests are not taken on NaN), the back too.
+#   case 6: zero length: ahead and behind are 0; no first-road candidate.
+#   case 7: heading -1 (0xFFFF) on an entry (heading path with a negative heading).
+#   The generated rows reach the rest (both forward values, dir both ways, every heading of 0..3, the stops and skips).
+args:
+  - {name: list, kind: in, size: 2096, fields: [
+      {name: count, offset: 0, kind: int, min: 8, max: 8, default: 8},
+      {name: start, offset: 4, kind: f32, min: 0, max: 1},
+      {name: length, offset: 8, kind: f32, min: 0, max: 20},
+      {name: forward, offset: 12, kind: int, min: 0, max: 1},
+      {name: from0, offset: 16, kind: f32, min: -10, max: 30}, {name: to0, offset: 20, kind: f32, min: -10, max: 30}, {name: road0, offset: 24, kind: int, min: 0, max: 5}, {name: dir0, offset: 29, kind: u8, min: 0, max: 255}, {name: heading0, offset: 30, kind: u16, min: 0, max: 3},
+      {name: from1, offset: 32, kind: f32, min: -10, max: 30}, {name: to1, offset: 36, kind: f32, min: -10, max: 30}, {name: road1, offset: 40, kind: int, min: 0, max: 5}, {name: dir1, offset: 45, kind: u8, min: 0, max: 255}, {name: heading1, offset: 46, kind: u16, min: 0, max: 3},
+      {name: from2, offset: 48, kind: f32, min: -10, max: 30}, {name: to2, offset: 52, kind: f32, min: -10, max: 30}, {name: road2, offset: 56, kind: int, min: 0, max: 5}, {name: dir2, offset: 61, kind: u8, min: 0, max: 255}, {name: heading2, offset: 62, kind: u16, min: 0, max: 3},
+      {name: from3, offset: 64, kind: f32, min: -10, max: 30}, {name: to3, offset: 68, kind: f32, min: -10, max: 30}, {name: road3, offset: 72, kind: int, min: 0, max: 5}, {name: dir3, offset: 77, kind: u8, min: 0, max: 255}, {name: heading3, offset: 78, kind: u16, min: 0, max: 3},
+      {name: from4, offset: 80, kind: f32, min: -10, max: 30}, {name: to4, offset: 84, kind: f32, min: -10, max: 30}, {name: road4, offset: 88, kind: int, min: 0, max: 5}, {name: dir4, offset: 93, kind: u8, min: 0, max: 255}, {name: heading4, offset: 94, kind: u16, min: 0, max: 3},
+      {name: from5, offset: 96, kind: f32, min: -10, max: 30}, {name: to5, offset: 100, kind: f32, min: -10, max: 30}, {name: road5, offset: 104, kind: int, min: 0, max: 5}, {name: dir5, offset: 109, kind: u8, min: 0, max: 255}, {name: heading5, offset: 110, kind: u16, min: 0, max: 3},
+      {name: from6, offset: 112, kind: f32, min: -10, max: 30}, {name: to6, offset: 116, kind: f32, min: -10, max: 30}, {name: road6, offset: 120, kind: int, min: 0, max: 5}, {name: dir6, offset: 125, kind: u8, min: 0, max: 255}, {name: heading6, offset: 126, kind: u16, min: 0, max: 3},
+      {name: from7, offset: 128, kind: f32, min: -10, max: 30}, {name: to7, offset: 132, kind: f32, min: -10, max: 30}, {name: road7, offset: 136, kind: int, min: 0, max: 5}, {name: dir7, offset: 141, kind: u8, min: 0, max: 255}, {name: heading7, offset: 142, kind: u16, min: 0, max: 3},
+      {name: order0, offset: 2064, kind: int, min: 0, max: 7}, {name: order1, offset: 2068, kind: int, min: 0, max: 7}, {name: order2, offset: 2072, kind: int, min: 0, max: 7}, {name: order3, offset: 2076, kind: int, min: 0, max: 7}, {name: order4, offset: 2080, kind: int, min: 0, max: 7}, {name: order5, offset: 2084, kind: int, min: 0, max: 7}, {name: order6, offset: 2088, kind: int, min: 0, max: 7}, {name: order7, offset: 2092, kind: int, min: 0, max: 7}]}
+  - {name: road, kind: out, size: 128}
+  - {name: t, kind: out, size: 128}
+  - {name: heading, kind: out, size: 128}
+  - {name: side, kind: out, size: 128, reg: edi}
+  - {name: key, kind: f32, reg: xmm4, min: -5, max: 35}
+capture: ["out:road", "out:t", "out:heading", "out:side"]
+cases:
+  - {list: {forward: 1, start: 0.5, length: 10, from0: 0, to0: 10, road0: 1, heading0: 0, dir0: 0, from1: 20, to1: 30, heading1: 0, order0: 0, order1: 1, order2: 2, order3: 3, order4: 4, order5: 5, order6: 6, order7: 7}, key: 2}
+  - {list: {forward: 0, start: 0.5, length: 10, from0: 0, to0: 10, road0: 4, heading0: 1, dir0: 255, from1: 20, to1: 30, heading1: 0, order0: 0, order1: 1, order2: 2, order3: 3, order4: 4, order5: 5, order6: 6, order7: 7}, key: 3}
+  - {list: {forward: 1, start: 0.5, length: 10, from0: 0, to0: 10, road0: 1, heading0: 0, dir0: 0, from1: 20, to1: 30, heading1: 0, order0: 0, order1: 1, order2: 2, order3: 3, order4: 4, order5: 5, order6: 6, order7: 7}, key: -1}
+  - {list: {forward: 1, start: 0.5, length: 10, from0: 0, to0: 1, road0: 1, heading0: 0, dir0: 0, from1: 0, to1: 10, road1: 2, heading1: 2, dir1: 0, from2: 20, to2: 30, heading2: 0, order0: 0, order1: 1, order2: 2, order3: 3, order4: 4, order5: 5, order6: 6, order7: 7}, key: 5}
+  - {list: {forward: 1, start: 0.5, length: 10, from0: 0, to0: 10, road0: 1, heading0: 1, dir0: 0, from1: 20, to1: 30, heading1: 0, order0: 0, order1: 1, order2: 2, order3: 3, order4: 4, order5: 5, order6: 6, order7: 7}, key: "nan"}
+  - {list: {forward: 1, start: "nan", length: 10, from0: 0, to0: 10, road0: 1, heading0: 0, dir0: 0, from1: 20, to1: 30, heading1: 0, order0: 0, order1: 1, order2: 2, order3: 3, order4: 4, order5: 5, order6: 6, order7: 7}, key: 2}
+  - {list: {forward: 1, start: 0.5, length: 0, from0: 0, to0: 10, road0: 1, heading0: 0, dir0: 0, from1: 20, to1: 30, heading1: 0, order0: 0, order1: 1, order2: 2, order3: 3, order4: 4, order5: 5, order6: 6, order7: 7}, key: 2}
+  - {list: {forward: 0, start: 0.5, length: 10, from0: 0, to0: 10, road0: 1, heading0: 65535, dir0: 0, from1: 20, to1: 30, heading1: 0, order0: 0, order1: 1, order2: 2, order3: 3, order4: 4, order5: 5, order6: 6, order7: 7}, key: 2}
+generate: {seed: 47, count: 150, edges: false}
