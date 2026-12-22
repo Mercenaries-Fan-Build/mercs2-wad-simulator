@@ -1,0 +1,36 @@
+name: "0x6FF7D0, the singleton 0x14F7AD4's apply (vtable 0xBB0834 slot +0x1C): 0x7002D0 accepts the event"
+function: 0x006ff7d0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Entry: ECX = the record (0x10 bytes). Reads [0xDFBD78] (byte, set = return at 0x6FF7DB), the words +8 and +0xC (equal = return at
+#   0x6FF7E3), [0x1175F30] then +0x18 of it (the script event stack, held in a local passed to 0x59DD70 in EAX).
+# Calls, in order: 0x59DD70(eax = &local) (0x6FF7F6); 0x7002D0(0xAE9A259B) stdcall (0x6FF800), AL == 0 returns at 0x6FF807 (the stub
+#   answers 1 here, 0 in 006ff7d0_unknown.yaml); 0x4B2A50 (esi = the argument frame) when +8 is 0 (0x6FF81D) or 0x4B1270 (esi,
+#   edi = +8) otherwise (0x6FF816); 0x5A0CC0(eax = 0xAE9A259B, ecx = 0xBD1CE8, [&frame, 1, 0, 0]) (0x6FF837, callee pops 16);
+#   then +0xC = +8 (0x6FF840). Writes +0xC only.
+# The stubs take register arguments with `reg:`; the frame address words are the emulator's and are not compared.
+stubs:
+  - {name: begin, convention: cdecl, args: [{name: eax, reg: eax}], returns: 0, at: 0x0059DD70}
+  - {name: known, convention: stdcall, args: [{name: hash}], returns: 1, at: 0x007002D0}
+  - {name: nil, convention: cdecl, args: [{name: esi, reg: esi}], returns: 0, at: 0x004B2A50}
+  - {name: key, convention: cdecl, args: [{name: esi, reg: esi}, {name: edi, reg: edi}], returns: 0, at: 0x004B1270}
+  - {name: post, convention: stdcall, args: [{name: eax, reg: eax}, {name: ecx, reg: ecx}, {name: frame}, {name: count}, {name: a}, {name: b}], returns: 0, at: 0x005A0CC0}
+args:
+  - name: rec
+    kind: this
+    size: 0x10
+    fields:
+      - {name: w8, offset: 8, kind: int}
+      - {name: wc, offset: 0xC, kind: int}
+  - {name: ep, kind: heap, size: 0x20, fields: [{name: stack, offset: 0x18, kind: int}]}
+  - {name: g_srv, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 2, default: 0}]}
+  - {name: g_ep, kind: global, address: 0x01175F30, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: ep}]}
+capture: [this, calls]
+cases:
+  - {g_srv: {v: 1}}
+  - {rec: {w8: 5, wc: 5}}
+  - {rec: {w8: 5, wc: 6}}
+  - {rec: {w8: 0, wc: 6}}
+  - {rec: {w8: 0, wc: 0}}
+generate: {seed: 0x6FF7D0, count: 40, edges: true}
