@@ -238,7 +238,10 @@ pub struct WeaponScatter {
 }
 
 /// `WeaponBarrel` (container `0x017BC728`, stride 4): the muzzle hardpoint, a HIER node name of the
-/// weapon's own model (`hp_barreltip_a` `0xB1486EF3` on hand guns).
+/// weapon's own model (`hp_barreltip_a` `0xB1486EF3` on hand guns). The exe's loader is `FUN_0065C9E0` (component table
+/// `0x00650748`): the schema field `Hardpoint` (`0x00BC7760`) read by name with the default 0 (`FUN_00656210`), the row inserted
+/// into `0x017BC728` (`FUN_0064A600`), the row count `0x017BC770` raised for a new row and, with `[0x00CFB58A]` set, the key
+/// reported to `FUN_00665590` with the container's id `[0x017BC72C]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WeaponBarrel {
     pub hard_point: u32,
@@ -375,7 +378,11 @@ pub fn read_equipment_docks(we: &WorldEntity) -> Result<BTreeMap<u32, Vec<Equipm
     Ok(out)
 }
 
-/// `ProjectilePhysics` (container `0x017BCB88`, stride 0x28): the round's damage and ballistics.
+/// `ProjectilePhysics` (container `0x017BCB88`, stride 0x28): the round's damage and ballistics. The exe's loader is
+/// `FUN_0065DC00` (the same insert and count as [`WeaponBarrel`]'s, into `0x017BCB88`, count `0x017BCBD0`, id `0x017BCB8C`):
+/// each field read by name with a default when the schema lacks it (`FUN_00656320`): `Mass` 0.02 (`0x00BBB9D0`), `Damage`
+/// 10.0 (`0x00B9C174`), `DamageDropoff` 0, `DamageDropoffStart` 0, `DamageDropoffStop` 0, `DamageMinimum` 10.0, `GravityScale`
+/// 0, `HeroMultiplier` 1.0, and the enum `FiredFromWeapon` (`FUN_00656720`, enum names at `0x00BC607C`/`0x00BC6084`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ProjectilePhysics {
     /// `+0x00` Mass.
@@ -923,7 +930,11 @@ pub struct HomingStats {
     pub lock_on_max_distance: f32,
     /// `LockOnTime` (field 5), s the reticle must hold the target to acquire. Default 1.0.
     pub lock_on_time: f32,
-    // --- HomingProjectile (0xe81b2874, stride 0x0c) — guided flight (defaults 10.0, 0.3, 0.3) ---
+    // --- HomingProjectile (0xe81b2874, stride 0x0c) — guided flight. The exe's loader `FUN_0065DA40` (container
+    // `0x017BE668`, count `0x017BE6B0`) reads `MaxAngle` (default 10.0, `0x00B9C174`), `TurnSpeed` (default 5.0,
+    // `0x00B9B700`) and `DetonationDistance` (default 5.0); the `HomingTarget` component (`FUN_0065DB10`, container
+    // `0x017BE6B8`) reads `Heat` (0.25, `0x00BBC7EC`), `Radar` (0.2, `0x00B9854C`), `Grapple` (0) and the flag `NeedsDriver`
+    // (`FUN_00656890`, default false) ---
     /// `TurnSpeed` — the guided-flight steering rate (`FUN_0052e1f0` cross-product term). Default 10.0.
     pub turn_speed: f32,
     /// Detonation proximity distance to the target (HomingTarget field, default ~0.2 → widened to a
