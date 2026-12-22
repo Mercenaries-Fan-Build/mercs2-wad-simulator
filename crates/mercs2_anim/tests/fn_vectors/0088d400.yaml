@@ -1,0 +1,30 @@
+# 0x88D400: quaternion of an angle about an axis, `(axis.xyz * sin(h), cos(h))` with h = angle / 2.
+# Convention: ecx = the output pointer (16 bytes, written in full: `mov esi,ecx` at 0x88D40C); two stack arguments,
+#   the axis pointer at [esp+4] (x, y, z at [eax], [eax+4], [eax+8] (0x88D42B..0x88D446); the word at [eax+0xC] is read
+#   by `fmul` at 0x88D449 and its product is overwritten by cos(h) at 0x88D460, so it never reaches the output) and the
+#   angle float at [esp+8] (0x88D401: `fld [esp+0xc]` after its push); `ret 8` (pops 8).
+# Reads: the angle; the half-angle factor 0.5 at [0xBEA940] (double, `fmul` at 0x88D406: read from the image).
+# Writes: out[0..3] = axis * s (with s = sin(h) rounded to a float at 0x88D41B), out[3] = cos(h) (`fstp [esi+0xc]`
+#   at 0x88D460, from the CALL 0x9EE838 result). The stored half angle is a float (0x88D40E).
+# Calls: 0x9EE83E (sin) and 0x9EE838 (cos): the CRT's `_CIsin` / `_CIcos` through msvcr80.dll (the import services).
+# Branches: none in the function itself; every case runs the same path. Cases: zero, the half-angle edges (+-pi, +-2pi,
+#   tiny values), a zero axis, and seeded values; the generator's edges give the infinities and NaNs.
+function: 0x0088d400
+name: fn_0088d400_quat_axis_angle
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+args:
+  - {name: out, kind: out, size: 16, reg: ecx}
+  - {name: axis, kind: in, size: 16, fields: [{name: x, offset: 0, kind: f32, default: 0.0}, {name: y, offset: 4, kind: f32, default: 0.0}, {name: z, offset: 8, kind: f32, default: 0.0}, {name: w, offset: 12, kind: f32, default: 0.0}]}
+  - {name: angle, kind: f32, default: 0.0}
+capture: ["out:out"]
+cases:
+  - {}
+  - {angle: 3.1415927, axis: {x: 0.0, y: 1.0, z: 0.0}}
+  - {angle: -3.1415927, axis: {x: 1.0, y: 0.0, z: 0.0}}
+  - {angle: 6.2831855, axis: {x: 0.0, y: 0.0, z: 1.0}}
+  - {angle: 0.5, axis: {x: 0.0, y: 0.0, z: 0.0}}
+  - {angle: 1.0e-30, axis: {x: 0.6, y: 0.8, z: 0.0}}
+generate: {seed: 1, count: 200, edges: true}
