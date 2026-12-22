@@ -1,0 +1,56 @@
+# 0x68BF70 (50 bytes): `row_changed(new, old)`, whether the query's row asks for a switch. Port: `spawn::row_changed`.
+#
+# Reads before writing: eax = new (the row object), ecx = old (the row object, 0 for none). Both rows are read through their
+# `+4` word, the record pointer (`MOV EAX,[EAX+4]` at 0x68BF7B, `MOV ECX,[ECX+4]` at 0x68BF81). The record words read are
+# +0x18 (0x68BF84), +0x1C (0x68BF8C), +4 (0x68BF94), +0 (0x68BF9B). Nothing else is read; no global; no call.
+# Returns: al = 0 or 1 (`MOV AL,1` / `XOR AL,AL`), cdecl, `RET` pops nothing.
+# The port's four words (stance, action, action_direction, damage_direction) are read here as record +0x18, +0x1C, +4, +0.
+# That mapping is the port's (`spawn.rs` `row_changed` words); the spec states the exe's own offsets.
+#
+# Branches, as the bytes give them (every one has a case below):
+#   0x68BF72 ecx == 0                         -> 1 (`JZ 0x68BF9F`)
+#   0x68BF76 eax == ecx (same row object)     -> 0 (`XOR AL,AL` at 0x68BF78)
+#   0x68BF87 +0x18 differ                     -> 0x68BF91
+#   0x68BF8F +0x1C equal (+0x18 equal)        -> 1 (`JZ 0x68BF9F`)
+#   0x68BF97 +4 differ                        -> 1 (`JNZ 0x68BF9F`)
+#   0x68BF9D +0 equal                         -> 0 (`JZ 0x68BF78`); else 1
+#
+# Argument layout: the two row objects are `in` buffers of 8 bytes whose `+4` word points at a record argument (`recN`)
+# of 0x20 bytes holding the four words. The record arguments are stack arguments the function does not read.
+function: 0x0068bf70
+name: row_changed
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: new, kind: in, reg: eax, size: 8, fields: [{name: rec, offset: 4, kind: ptr, to: rec_new}]}
+  - {name: old, kind: in, reg: ecx, size: 8, fields: [{name: rec, offset: 4, kind: ptr, to: rec_old}]}
+  - {name: rec_new, kind: in, size: 0x20, fields: [{name: d0, offset: 0, kind: int}, {name: d4, offset: 4, kind: int}, {name: s18, offset: 0x18, kind: int}, {name: a1c, offset: 0x1c, kind: int}]}
+  - {name: rec_old, kind: in, size: 0x20, fields: [{name: d0, offset: 0, kind: int}, {name: d4, offset: 4, kind: int}, {name: s18, offset: 0x18, kind: int}, {name: a1c, offset: 0x1c, kind: int}]}
+capture: [eax]
+cases:
+  # the old row absent (ecx 0): 1
+  - {old: null, rec_new: {d0: 4, d4: 3, s18: 1, a1c: 2}}
+  # every subset of the four words differing (bit 0 s18, bit 1 a1c, bit 2 d4, bit 3 d0): old = new + 1 in each word that differs
+  - {rec_new: {d0: 4, d4: 3, s18: 1, a1c: 2}, rec_old: {d0: 4, d4: 3, s18: 1, a1c: 2}}
+  - {rec_new: {d0: 4, d4: 3, s18: 1, a1c: 2}, rec_old: {d0: 4, d4: 3, s18: 2, a1c: 2}}
+  - {rec_new: {d0: 4, d4: 3, s18: 1, a1c: 2}, rec_old: {d0: 4, d4: 3, s18: 1, a1c: 3}}
+  - {rec_new: {d0: 4, d4: 3, s18: 1, a1c: 2}, rec_old: {d0: 4, d4: 4, s18: 1, a1c: 2}}
+  - {rec_new: {d0: 4, d4: 3, s18: 1, a1c: 2}, rec_old: {d0: 5, d4: 3, s18: 1, a1c: 2}}
+  - {rec_new: {d0: 4, d4: 3, s18: 1, a1c: 2}, rec_old: {d0: 4, d4: 3, s18: 2, a1c: 3}}
+  - {rec_new: {d0: 4, d4: 3, s18: 1, a1c: 2}, rec_old: {d0: 4, d4: 4, s18: 2, a1c: 2}}
+  - {rec_new: {d0: 4, d4: 3, s18: 1, a1c: 2}, rec_old: {d0: 4, d4: 4, s18: 1, a1c: 3}}
+  - {rec_new: {d0: 4, d4: 3, s18: 1, a1c: 2}, rec_old: {d0: 5, d4: 3, s18: 2, a1c: 2}}
+  - {rec_new: {d0: 4, d4: 3, s18: 1, a1c: 2}, rec_old: {d0: 5, d4: 3, s18: 1, a1c: 3}}
+  - {rec_new: {d0: 4, d4: 3, s18: 1, a1c: 2}, rec_old: {d0: 5, d4: 4, s18: 1, a1c: 2}}
+  - {rec_new: {d0: 4, d4: 3, s18: 1, a1c: 2}, rec_old: {d0: 4, d4: 4, s18: 2, a1c: 3}}
+  - {rec_new: {d0: 4, d4: 3, s18: 1, a1c: 2}, rec_old: {d0: 5, d4: 4, s18: 2, a1c: 2}}
+  - {rec_new: {d0: 4, d4: 3, s18: 1, a1c: 2}, rec_old: {d0: 5, d4: 4, s18: 1, a1c: 3}}
+  - {rec_new: {d0: 4, d4: 3, s18: 1, a1c: 2}, rec_old: {d0: 5, d4: 4, s18: 2, a1c: 3}}
+  # the four words all zero, and the extremes
+  - {rec_new: {d0: 0, d4: 0, s18: 0, a1c: 0}, rec_old: {d0: 0, d4: 0, s18: 0, a1c: 0}}
+  - {rec_new: {d0: 0, d4: 0, s18: 0, a1c: 0}, rec_old: {d0: 1, d4: 0, s18: 0, a1c: 0}}
+  - {rec_new: {d0: 0, d4: 0, s18: 0, a1c: 0}, rec_old: {d0: 0, d4: 0, s18: 1, a1c: 0}}
+  - {rec_new: {d0: "0xFFFFFFFF", d4: "0xFFFFFFFF", s18: "0xFFFFFFFF", a1c: "0xFFFFFFFF"}, rec_old: {d0: "0xFFFFFFFF", d4: "0xFFFFFFFF", s18: "0xFFFFFFFF", a1c: "0xFFFFFFFF"}}
+  - {rec_new: {d0: "0xFFFFFFFF", d4: "0xFFFFFFFF", s18: "0xFFFFFFFF", a1c: "0xFFFFFFFF"}, rec_old: {d0: 0, d4: 0, s18: 0, a1c: 0}}
+generate: {seed: 7, count: 200, edges: true}
