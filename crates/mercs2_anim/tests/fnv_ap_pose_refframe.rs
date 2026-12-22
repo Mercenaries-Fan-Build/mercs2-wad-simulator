@@ -213,6 +213,12 @@ fn fn_0087c560_report_of_skeleton_map_map_against_the_exe() {
         }
         rows += 1;
         let mode = word(&case.inputs[4], 0) as i32;
+        // the faithful item is the reference of every row below: it equals the exe's bytes on all of them
+        let mut faithful = poses_of(&[0xCD; 0xC0], 4);
+        mapper.map_pose(&source, &locals, &mut faithful, mode).unwrap_or_else(|e| panic!("case {}: {e}", case.index));
+        for (b, pose) in faithful.iter().enumerate() {
+            same_pose(&format!("case {} bone {b}", case.index), &case.outputs[0][0x30 * b..], pose, false);
+        }
         lock_modes[mode.clamp(0, 2) as usize] += 1;
         unmapped_off += usize::from(!mapper.run_unmapped && !mapper.unmapped.is_empty());
         let target = &mapper.target;
