@@ -1,0 +1,30 @@
+# 0x0084EE70: the material flag mapper Mtrl_Parse calls on the on-disk flags@104 word. Port: texture.rs:167
+# runtime_material_flags. Instructions read (pc-v10, disassembled 2026-12-22):
+#   ecx      the on-disk flags word (the only input; thiscall with no stack arguments, ret 0)
+#   eax      the result. Bits 0..11 of ecx are the only ones read (AND 0x7, 0x818, 0x780, >>1 then 0x30), so an
+#            input above 0xFFFF cannot change the result; the spec draws the input from 0..0xFFFF, the word's width.
+#   edx      the one-hot blend mode, set by the jump table at 0x84EEC4 indexed by (ecx & 7) - 1 when that is 0..3;
+#            any other (ecx & 7) takes the JA at 0x84EE7D to 0x84EEA0 with edx = 0.
+# Branches: table entry 0 (ecx&7 = 1) at 0x84EE86 edx=1; entry 1 (2) at 0x84EE8D edx=2; entry 2 (3) at 0x84EE94
+# edx=4; entry 3 (4) at 0x84EE9B edx=8; default (0, 5, 6, 7) at 0x84EEA0 edx=0. The cases list names each.
+function: 0x0084ee70
+name: runtime_material_flags
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: flags, kind: int, reg: ecx, min: 0, max: 65535, edges: bounded}
+capture: [eax]
+cases:
+  - [0]        # default branch, ecx&7 = 0
+  - [1]        # table entry 0: mode 1
+  - [2]        # table entry 1: mode 2
+  - [3]        # table entry 2: mode 4
+  - [4]        # table entry 3: mode 8
+  - [5]        # default branch, ecx&7 = 5
+  - [6]        # default branch, ecx&7 = 6
+  - [7]        # default branch, ecx&7 = 7
+  - [0x818]    # the bits the AND at 0x84EEA2 keeps
+  - [0x780]    # the bits the AND at 0x84EEAE keeps
+  - [0x30]     # the bits the AND at 0x84EEBA keeps (after SHR 1)
+  - [0xFFFF]   # every bit set
+generate: {seed: 1, count: 200, edges: true}
