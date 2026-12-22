@@ -1,0 +1,39 @@
+# Signed by the porter (lane w1_47_population). Exe bytes, 0x00461470 (stdcall, ret 4): `t` (xmm0) clamped to [0, 1]
+#   (comiss; a NaN is not covered here); the path's point count at +0x1C (edx) and its segment shares at +0x34 (the
+#   pointer edx_34, one float per segment, count - 1 of them). The segment in edi: the first whose running sum of the
+#   shares is at least the clamped t, else max(count - 2, 0). `u` (the stack's pointer, s0): (t - the sum before it) /
+#   that share, 0.0 when the share is 0, and 1.0 when no segment is taken.
+# The port's PathSpline::locate takes points.len() as the count (usize), so the count is 0..16 here; the exe reads the
+# same shares for each count. The shares past count - 1 are not read and stay at the harness fill.
+# Generation is seeded, with the counts bounded to 0..16 and the shares given as fields of the pointed-to array.
+poke: [{address: 0x00b9b664, bytes: "0000803f"}]
+function: 0x00461470
+name: fn_00461470
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - {name: edx, kind: in, size: 0x40, reg: edx, fields: [{name: f1c, offset: 28, kind: int, min: 0, max: 16, default: 0}, {name: f34, offset: 52, kind: ptr, to: edx_34}]}
+  - {name: edi, kind: out, size: 4, reg: edi}
+  - {name: xmm0, kind: f32, reg: xmm0, default: 0.0}
+  - {name: s0, kind: out, size: 4}
+  - {name: edx_34, kind: heap, size: 0x40, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: fc, offset: 12, kind: f32, default: 0.0}, {name: f10, offset: 16, kind: f32, default: 0.0}, {name: f14, offset: 20, kind: f32, default: 0.0}, {name: f18, offset: 24, kind: f32, default: 0.0}, {name: f1c, offset: 28, kind: f32, default: 0.0}, {name: f20, offset: 32, kind: f32, default: 0.0}, {name: f24, offset: 36, kind: f32, default: 0.0}, {name: f28, offset: 40, kind: f32, default: 0.0}, {name: f2c, offset: 44, kind: f32, default: 0.0}, {name: f30, offset: 48, kind: f32, default: 0.0}, {name: f34, offset: 52, kind: f32, default: 0.0}, {name: f38, offset: 56, kind: f32, default: 0.0}, {name: f3c, offset: 60, kind: f32, default: 0.0}]}
+capture: ["out:edi", "out:s0"]
+cases:
+  - {edx: {f1c: 0}, xmm0: 0.5}
+  - {edx: {f1c: 1}, xmm0: 0.5}
+  - {edx: {f1c: 2}, xmm0: 0.25, edx_34: {f0: 0.5}}
+  - {edx: {f1c: 2}, xmm0: 2.0, edx_34: {f0: 0.5}}
+  - {edx: {f1c: 3}, xmm0: 0.5, edx_34: {f0: 0.25, f4: 0.75}}
+  - {edx: {f1c: 3}, xmm0: 0.0, edx_34: {f0: 0.0, f4: 1.0}}
+  - {edx: {f1c: 3}, xmm0: -1.0, edx_34: {f0: 0.5, f4: 0.5}}
+  - {edx: {f1c: 4}, xmm0: 1.0, edx_34: {f0: 0.2, f4: 0.3, f8: 0.5}}
+  - {edx: {f1c: 4}, xmm0: 0.9, edx_34: {f0: 0.2, f4: 0.3, f8: 0.5}}
+  - {edx: {f1c: 5}, xmm0: 0.5, edx_34: {f0: 0.4, f4: 0.0, f8: 0.6}}
+  - {edx: {f1c: 3}, xmm0: 0.5, edx_34: {f0: 0.5, f4: 0.0}}
+  - {edx: {f1c: 2}, xmm0: 0.5, edx_34: {f0: 0.0}}
+  - {edx: {f1c: 16}, xmm0: 0.5, edx_34: {f0: 0.0625, f4: 0.0625, f8: 0.0625, fc: 0.0625, f10: 0.0625, f14: 0.0625, f18: 0.0625, f1c: 0.0625, f20: 0.0625, f24: 0.0625, f28: 0.0625, f2c: 0.0625, f30: 0.0625, f34: 0.0625, f38: 0.0625}}
+  - {edx: {f1c: 16}, xmm0: 1.0, edx_34: {f0: 0.0625, f4: 0.0625, f8: 0.0625, fc: 0.0625, f10: 0.0625, f14: 0.0625, f18: 0.0625, f1c: 0.0625, f20: 0.0625, f24: 0.0625, f28: 0.0625, f2c: 0.0625, f30: 0.0625, f34: 0.0625, f38: 0.0625}}
+  - {edx: {f1c: 4}, xmm0: "0x7fc00000", edx_34: {f0: 0.2, f4: 0.3, f8: 0.5}}
+  - {edx: {f1c: 4}, xmm0: "0x7fc00000", edx_34: {f0: 1.0}}
+  - {edx: {f1c: 4}, xmm0: "0xffc00000", edx_34: {f0: 1.0}}
+generate: {seed: 1, count: 40, edges: false}
