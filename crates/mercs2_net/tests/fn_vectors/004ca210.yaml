@@ -1,0 +1,12 @@
+name: "0x4CA210 (vtable 0xBB07D4 and 0xBB0974 slots +4 and +8): clears the 8-byte record's +5 and +6"
+function: 0x004ca210
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Entry: ECX = the record. Writes the bytes +5 and +6 as 0 (AL = 0). Reads nothing. Every byte of the record is generated, so a byte it leaves alone shows.
+args:
+  - {name: rec, kind: this, size: 8}
+capture: [this]
+cases:
+  - {}
+generate: {seed: 0x4CA210, count: 30, edges: true}
