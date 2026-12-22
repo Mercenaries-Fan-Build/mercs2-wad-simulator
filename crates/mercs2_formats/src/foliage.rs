@@ -206,6 +206,76 @@ pub fn any_point_within_radius_sq(pos: [f32; 3], radius_sq: f32, points: &[[f32;
     })
 }
 
+/// `FUN_004A4470`: an IEEE half to the bits of an f32 (the exe also stores them at `0x00E90AF8` and returns them in
+/// `xmm0`). Zero keeps its sign; a subnormal is normalised (its mantissa shifted up until bit 10 is set, the exponent
+/// lowered once per shift); an exponent of 31 is an infinity (mantissa 0) or a NaN with the quiet bits `0x3FC00` set
+/// before the shift; anything else is `((sign << 18 | mantissa) << 13) | ((exponent + 0x70) << 23)`.
+pub fn half_to_f32_bits(half: u16) -> u32 {
+    let h = u32::from(half);
+    let (sign, mut exp, mut man) = (h >> 15, (h >> 10) & 0x1f, h & 0x3ff);
+    if exp == 0 {
+        if man == 0 {
+            return sign << 31;
+        }
+        loop {
+            man += man;
+            exp = exp.wrapping_sub(1);
+            if man & 0x400 != 0 {
+                break;
+            }
+        }
+        exp = exp.wrapping_add(1);
+        man &= !0x400;
+    } else if exp == 0x1f {
+        if man == 0 {
+            return sign << 31 | 0x7f80_0000;
+        }
+        return (sign << 18 | man | 0x3fc00) << 13;
+    }
+    (sign << 18 | man) << 13 | exp.wrapping_add(0x70) << 23
+}
+
+/// `FUN_004A4530`: the bits of an f32 to an IEEE half, as the exe leaves it in `ax` (the upper half of `eax` is not part
+/// of the result). With `e` the biased exponent less `0x70` and `m` the 23-bit mantissa: `e < -10` gives 0 (the sign is
+/// dropped); `e` in `-10..=0` shifts `m | 0x800000` right by `1 - e` (arithmetic) and rounds on bit 12 by adding
+/// `0x2000`; an exponent field of 255 gives an infinity (`m == 0`) or a NaN whose low bit is set when the 10 kept
+/// mantissa bits are 0; otherwise `m` is rounded the same way (a carry out of bit 23 clears `m` and raises `e`), `e > 30`
+/// gives an infinity, and the half is `(m >> 13) | (e << 10) | sign`.
+pub fn f32_bits_to_half(x: u32) -> u16 {
+    let sign = (x >> 16) & 0x8000;
+    let mut e = ((x >> 23) & 0xff) as i32 - 0x70;
+    let mut m = x & 0x7f_ffff;
+    if e <= 0 {
+        if e < -10 {
+            return 0;
+        }
+        m |= 0x80_0000;
+        m >>= (1 - e) as u32;
+        if m & 0x1000 != 0 {
+            m += 0x2000;
+        }
+        return ((m >> 13) | sign) as u16;
+    }
+    if e == 0x8f {
+        if m == 0 {
+            return (sign | 0x7c00) as u16;
+        }
+        let kept = m >> 13;
+        return (kept | u32::from(kept == 0) | sign | 0x7c00) as u16;
+    }
+    if m & 0x1000 != 0 {
+        m += 0x2000;
+        if m & 0x80_0000 != 0 {
+            m = 0;
+            e += 1;
+        }
+    }
+    if e > 0x1e {
+        return (sign | 0x7c00) as u16;
+    }
+    ((m >> 13) | ((e as u32) << 10) | sign) as u16
+}
+
 /// A node on the way down: its box, its depth, the counts that size its subtree, and where its first
 /// bit is.
 #[derive(Clone, Copy)]
