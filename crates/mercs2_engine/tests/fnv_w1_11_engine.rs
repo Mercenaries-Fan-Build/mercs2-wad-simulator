@@ -199,3 +199,42 @@ fn fn_0070a730_entry_copy() {
         assert_eq!(e.flags, word(out, 0x1C), "case {} flags word at +0x1C", c.index);
     }
 }
+
+/// `0x477860`, the SEGM row's record (`render_state.rs` `row_record`). PART ONLY, so the function is OPEN for the id value:
+/// this checks the decision. The exe returns the id word the record holds for the row (at +0x5E when the masked view state
+/// equals the coarser rung, +0x5C when it equals a nonzero finer rung, else +0x60); the port returns the record's kind
+/// (`RECORD_COARSER`, `RECORD_FINER`, `RECORD_SHARED`) and keeps no id words. Per row, the kind must name the slot whose
+/// word the exe returned. Every kind is reached by some row, and the record is read at 36·index as the exe reads it.
+#[test]
+fn fn_00477860_record_choice_part() {
+    use mercs2_engine::render_state::{row_record, ViewLod, RECORD_COARSER, RECORD_FINER, RECORD_SHARED};
+    let v = load(include_str!("fn_vectors/00477860.vec"), "0x00477860");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (309, 0));
+    let mut kinds = [0usize; 3];
+    for c in ok {
+        let (view, recs, seg) = (&c.inputs[0], &c.inputs[2], &c.inputs[3]);
+        let r = 36 * usize::from(u16::from_le_bytes([view[0x2B92], view[0x2B93]]));
+        let rec = &recs[r..];
+        let u16_at = |o: usize| u16::from_le_bytes([rec[o], rec[o + 1]]);
+        let lod = ViewLod {
+            this_rung: u16_at(0x4C),
+            finer_rung: u16_at(0x4E),
+            coarser_rung: u16_at(0x50),
+            view_state: u16_at(0x52),
+            rung: rec[0x54] as i8,
+            frac: f32::from_bits(word(rec, 0x58)),
+        };
+        let kind = row_record(&lod, seg[3]);
+        let slot = match kind {
+            RECORD_COARSER => 0x5E,
+            RECORD_FINER => 0x5C,
+            RECORD_SHARED => 0x60,
+            other => unreachable!("row_record returns one of three kinds, not {other}"),
+        };
+        kinds[kind as usize] += 1;
+        let want = u32::from(u16::from_le_bytes([rec[slot], rec[slot + 1]]));
+        assert_eq!(c.output_u32(0), want, "case {} kind {kind} names the slot +{slot:#x}", c.index);
+    }
+    assert!(kinds.iter().all(|&n| n > 0), "every kind is reached: {kinds:?}");
+}
