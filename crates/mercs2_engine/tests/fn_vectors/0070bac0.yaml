@@ -1,0 +1,17 @@
+name: shake block reset, 0x70BAC0 (Shake::default's reset, camera_shake.rs)
+function: 0x0070bac0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: eax = the shake block. Writes, with no reads: +0x380 = 0 (count), +0x384 = 0.0, +0x388 = 0.0, +0x38C = 0.0,
+#   +0x390 = 0.0, +0x394 = 1.0, +0x398 = 1.0 (constant [0xB9B664]). Then for the 16 entries (stride 0x38 from +0):
+#   +0x00, +0x04, +0x08 (pos), +0x0C (dur1), +0x10 (dur2), +0x14 (amp), +0x18 (key, 0), +0x20, +0x24, +0x28 (out),
+#   +0x2C (t), +0x30 (fade_in), +0x34 (age) = 0. It does NOT write +0x1C (the flags word of each entry).
+# Does not touch the oscillator groups (+0x39C and up). Returns eax = obj + 0x388 (the loop pointer after 16 entries of
+# stride 0x38 from obj + 8); the caller does not use it.
+# Only the block below 0x39C is given to the spec: the oscillator groups are the constructor's writes (0x70F9D0).
+# Callers: 0x70F9D0 only (PROVEN, ghidra_function). Covered with the constructor in fn_0070f9d0_shake_block_ctor_part.
+args:
+  - {name: obj, kind: inout, size: 924, reg: eax}
+capture: ["out:obj"]
+generate: {seed: 31, count: 200, edges: false}
