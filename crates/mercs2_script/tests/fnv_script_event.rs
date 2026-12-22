@@ -117,6 +117,7 @@ fn fn_005f47d0_player_event_test_agrees() {
 fn exe_filter_calls(case: &mercs2_formats::fn_vectors::Case) -> Vec<(FilterSlot, usize)> {
     let (record, message, calls) = (&case.inputs[0], &case.inputs[2], &case.outputs[1]);
     let n = support::word_at(calls, 0) as usize;
+    assert!(n <= calls.len().saturating_sub(4) / 16, "row {}: {n} calls do not fit the capture", case.index);
     (0..n)
         .map(|i| {
             let base = 4 + 16 * i;
