@@ -152,3 +152,39 @@ fn fn_004e2820_record_spawn() {
         assert_eq!(spawner_block(&s, input), c.outputs[0], "case {}", c.index);
     }
 }
+
+/// The sixteen dwords of a lanes block (the 64-byte heap the lane specs give the LaneData pointer).
+fn lanes_of(heap: &[u8]) -> [u32; 16] {
+    std::array::from_fn(|k| word(heap, 4 * k))
+}
+
+/// `FUN_00500100`: `placer::people_lane` on every row of `00500100.vec`.
+#[test]
+fn fn_00500100_people_lane() {
+    let v = load(include_str!("fn_vectors/00500100.vec"), "0x00500100");
+    let (rows, other) = returned(&v);
+    assert_eq!(other, 0, "every row of the exe run returned");
+    assert!(!rows.is_empty());
+    for c in rows {
+        // inputs: obj (the LaneData row, 20 bytes), lanes (the 64-byte block its +0x10 points to)
+        let got = mercs2_population::placer::people_lane(&lanes_of(&c.inputs[1]));
+        assert_eq!(got, c.output_u32(0) as i32, "case {}: eax", c.index);
+        assert_eq!(c.outputs[1], c.inputs[0], "case {}: the row is not written", c.index);
+    }
+}
+
+/// `FUN_00500090`: `placer::vehicle_lane` on every row of `00500090.vec`.
+#[test]
+fn fn_00500090_vehicle_lane() {
+    let v = load(include_str!("fn_vectors/00500090.vec"), "0x00500090");
+    let (rows, other) = returned(&v);
+    assert_eq!(other, 0, "every row of the exe run returned");
+    assert!(!rows.is_empty());
+    for c in rows {
+        // inputs: from (eax), obj (ecx, 20 bytes), lanes (the 64-byte block its +0x10 points to)
+        let from = c.input_u32(0) as i32;
+        let got = mercs2_population::placer::vehicle_lane(&lanes_of(&c.inputs[2]), from);
+        assert_eq!(got, c.output_u32(0) as i32, "case {}: eax", c.index);
+        assert_eq!(c.outputs[1], c.inputs[1], "case {}: the row is not written", c.index);
+    }
+}
