@@ -1,0 +1,66 @@
+# 0x00620830, the companion of 00620830.yaml (read its comments for the function): here the dword at 0x00BBC900 (= the GUI
+# manager's +0x60, the texture manager) is poked to 0, so the texture request 0x00618760 is NOT made even when the texture is not
+# 0 (0x006209DB JZ). Rows: a texture on a new node, a texture on a found node, no texture.
+function: 0x00620830
+name: fn_00620830_objective_add_no_texture_manager
+convention: stdcall
+pops: 56
+fpu_cw: 0x027F
+poke: [{address: 0x01175fb0, bytes: "a0c8bb00"}, {address: 0x00bbc900, bytes: "00000000"}]
+stubs:
+  - {name: place, convention: stdcall, args: [{name: map}, {name: node}], returns: 0, at: 0x00620620}
+  - {name: steps, convention: stdcall, args: [{name: node}, {name: dt}], returns: 0, at: 0x0061f490}
+  - {name: texture, convention: stdcall, args: [{name: manager}, {name: hash}], returns: 0, at: 0x00618760}
+allocator:
+  kind: bump
+  entries: [{at: 0x0084AC20, op: alloc, size: "stack:0", pops: 0}]
+args:
+  - {name: map, kind: inout, size: 0x7F0, fields: [
+      {name: count, offset: 0x1DC, kind: int, min: 0, max: 0xC2, edges: bounded},
+      {name: sentinel, offset: 0x1E0, kind: int, min: 0, max: 0, edges: bounded},
+      {name: node64, offset: 0x2E4, kind: ptr, to: na},
+      {name: node80, offset: 0x324, kind: ptr, to: np},
+      {name: key64, offset: 0x5E4, kind: int, min: 0, max: 0, edges: bounded},
+      {name: key80, offset: 0x624, kind: int, min: 0, max: 0, edges: bounded},
+      {name: drawn, offset: 0x7E4, kind: ptr, to: na},
+      {name: pending, offset: 0x7E8, kind: ptr, to: np}]}
+  - {name: name, kind: int}
+  - {name: px, kind: f32}
+  - {name: py, kind: f32}
+  - {name: pz, kind: f32}
+  - {name: colour, kind: int}
+  - {name: sx, kind: f32}
+  - {name: sy, kind: f32}
+  - {name: texture, kind: int}
+  - {name: guid, kind: int}
+  - {name: sticky, kind: int}
+  - {name: rotate, kind: int}
+  - {name: oriented, kind: int}
+  - {name: layer, kind: int}
+  - {name: na, kind: heap, size: 0x44, fields: [
+      {name: colour, offset: 0, kind: int}, {name: px, offset: 4, kind: f32}, {name: py, offset: 8, kind: f32}, {name: pz, offset: 0xC, kind: f32},
+      {name: sx, offset: 0x10, kind: f32}, {name: sy, offset: 0x14, kind: f32}, {name: angle, offset: 0x18, kind: f32},
+      {name: scx, offset: 0x1C, kind: f32}, {name: scy, offset: 0x20, kind: f32},
+      {name: name, offset: 0x24, kind: int}, {name: texture, offset: 0x28, kind: int}, {name: guid, offset: 0x2C, kind: int},
+      {name: layer, offset: 0x30, kind: u8, min: 1, max: 7, edges: bounded},
+      {name: next, offset: 0x34, kind: int, min: 0, max: 0, edges: bounded},
+      {name: prev, offset: 0x38, kind: int, min: 0, max: 0, edges: bounded},
+      {name: anims, offset: 0x3C, kind: int, min: 0, max: 0, edges: bounded},
+      {name: flags, offset: 0x40, kind: u8}]}
+  - {name: np, kind: heap, size: 0x44, fields: [
+      {name: colour, offset: 0, kind: int}, {name: px, offset: 4, kind: f32}, {name: py, offset: 8, kind: f32}, {name: pz, offset: 0xC, kind: f32},
+      {name: sx, offset: 0x10, kind: f32}, {name: sy, offset: 0x14, kind: f32}, {name: angle, offset: 0x18, kind: f32},
+      {name: scx, offset: 0x1C, kind: f32}, {name: scy, offset: 0x20, kind: f32},
+      {name: name, offset: 0x24, kind: int}, {name: texture, offset: 0x28, kind: int}, {name: guid, offset: 0x2C, kind: int},
+      {name: layer, offset: 0x30, kind: u8, min: 1, max: 7, edges: bounded},
+      {name: next, offset: 0x34, kind: int, min: 0, max: 0, edges: bounded},
+      {name: prev, offset: 0x38, kind: int, min: 0, max: 0, edges: bounded},
+      {name: anims, offset: 0x3C, kind: int, min: 0, max: 0, edges: bounded},
+      {name: flags, offset: 0x40, kind: u8}]}
+capture: ["out:map", "out:na", "out:np", "mem:0x0C000000:0x44", calls]
+cases:
+  - {map: {count: 0}, name: 0x200, px: 1.0, py: 2.0, pz: 3.0, colour: 0xAABBCCDD, sx: 4.0, sy: 5.0, texture: 0x99, guid: 5, sticky: 1, rotate: 1, oriented: 1, layer: 1}
+  - {map: {count: 2, key64: 0x100}, name: 0x100, texture: 0x5555, sticky: 1, rotate: 0, oriented: 1, layer: 3, na: {name: 0x100, flags: 0x0F}}
+  - {map: {count: 0}, name: 0x200, texture: 0, sticky: 0, rotate: 0, oriented: 0, layer: 4}
+  - {map: {count: 0xBF}, name: 0x200, texture: 0x12, sticky: 1, rotate: 1, oriented: 1, layer: 4}
+generate: {seed: 62, count: 8, edges: false}
