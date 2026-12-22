@@ -4,7 +4,7 @@
 # image_layout: pe
 # function: 0x005fcc00
 # name: fn_005fcc00_stance_cue
-# spec_sha256: d791ad4ef729841757f28ee532480c471e6a38e66e91f73ee2178be1072a88d6
+# spec_sha256: f3ec9eb2d7e8568994cfad72e62a6fcdb93c95625c671a5d2bc27a4f66af574d
 # convention: cdecl
 # pops: 0
 # fpu_cw: 0x027f
