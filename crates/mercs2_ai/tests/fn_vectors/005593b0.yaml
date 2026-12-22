@@ -1,0 +1,71 @@
+# 0x5593B0 fight.rs `draw_place`: the place the wandering point is drawn to (an offset to his right and up at 40 m).
+# Reads (disassembly 2026-12-22; stack [esp+4] far, [esp+8] spread, RET 8; it sets esi = 0xDFCBAC, the game's draw state, itself):
+#   two calls of 0x825190 (the first draw a, the second b); constants from the image: 0xD2D840 = 0.6, 0xB9B664 = 1.0, 0xDF5828 = pi/2,
+#   0xBEA9A8 = 8192, 0xD2FA5C = 2 pi, 0xBBB99C = 0.5, 0xB9852C = 0.8, 0xBEAA84 = 1.6, 0xBEAA2C = -0.0; the table 0xCF2900 (8192 floats).
+#   angle = (a * 0.6 + 1) * pi/2; i = trunc(8192 / 2 pi * angle + 0.5); sin = [0xCF2900 + 4 (i & 0x1FFF)];
+#   cos = -0.0 - [0xCF2900 + 4 ((i - 0x800) & 0x1FFF)]; reach = (b * spread + far) / (sin * 0.8 + 1.6); out = (cos * reach, reach * sin).
+# Writes: [edi] (the out pair; edi is the caller's, 8 bytes) = x, y; eax = edi.
+# The draws come from 0x825190 in the same rows (00825190.yaml, same 48 seeds, flag clear): a is its first answer, b is the kept
+#   number it leaves at +8.
+name: fn_005593b0
+function: 0x005593b0
+fpu_cw: 0x027F
+convention: stdcall
+pops: 8
+imports: auto
+libraries: [msvcr80.dll]
+args:
+  - {name: far, kind: f32, min: -2, max: 15, default: 1.0}
+  - {name: spread, kind: f32, min: 0, max: 0.6, default: 0.2}
+  - {name: out, kind: out, reg: edi, size: 8}
+  - {name: st, kind: global, address: 0x00DFCBAC, size: 12, fields: [{name: seed, offset: 0, kind: int}, {name: flag, offset: 4, kind: int, min: 0, max: 1, edges: bounded}, {name: spare, offset: 8, kind: f32, min: -3, max: 3}]}
+capture: ["out:out"]
+cases:
+  - {st: {seed: 12345, flag: 0, spare: 0.0}, far: -0.1, spread: 0.11}
+  - {st: {seed: -1640519190, flag: 0, spare: 0.0}, far: 0.8, spread: 0.22}
+  - {st: {seed: 1013916571, flag: 0, spare: 0.0}, far: 1.7, spread: 0.33}
+  - {st: {seed: -626614964, flag: 0, spare: 0.0}, far: 2.6, spread: 0.44}
+  - {st: {seed: 2027820797, flag: 0, spare: 0.0}, far: 3.5, spread: 0}
+  - {st: {seed: 387289262, flag: 0, spare: 0.0}, far: 4.4, spread: 0.11}
+  - {st: {seed: -1253242273, flag: 0, spare: 0.0}, far: -1, spread: 0.22}
+  - {st: {seed: 1401193488, flag: 0, spare: 0.0}, far: -0.1, spread: 0.33}
+  - {st: {seed: -239338047, flag: 0, spare: 0.0}, far: 0.8, spread: 0.44}
+  - {st: {seed: -1879869582, flag: 0, spare: 0.0}, far: 1.7, spread: 0}
+  - {st: {seed: 774566179, flag: 0, spare: 0.0}, far: 2.6, spread: 0.11}
+  - {st: {seed: -865965356, flag: 0, spare: 0.0}, far: 3.5, spread: 0.22}
+  - {st: {seed: 1788470405, flag: 0, spare: 0.0}, far: 4.4, spread: 0.33}
+  - {st: {seed: 147938870, flag: 0, spare: 0.0}, far: -1, spread: 0.44}
+  - {st: {seed: -1492592665, flag: 0, spare: 0.0}, far: -0.1, spread: 0}
+  - {st: {seed: 1161843096, flag: 0, spare: 0.0}, far: 0.8, spread: 0.11}
+  - {st: {seed: -478688439, flag: 0, spare: 0.0}, far: 1.7, spread: 0.22}
+  - {st: {seed: -2119219974, flag: 0, spare: 0.0}, far: 2.6, spread: 0.33}
+  - {st: {seed: 535215787, flag: 0, spare: 0.0}, far: 3.5, spread: 0.44}
+  - {st: {seed: -1105315748, flag: 0, spare: 0.0}, far: 4.4, spread: 0}
+  - {st: {seed: 1549120013, flag: 0, spare: 0.0}, far: -1, spread: 0.11}
+  - {st: {seed: -91411522, flag: 0, spare: 0.0}, far: -0.1, spread: 0.22}
+  - {st: {seed: -1731943057, flag: 0, spare: 0.0}, far: 0.8, spread: 0.33}
+  - {st: {seed: 922492704, flag: 0, spare: 0.0}, far: 1.7, spread: 0.44}
+  - {st: {seed: -718038831, flag: 0, spare: 0.0}, far: 2.6, spread: 0}
+  - {st: {seed: 1936396930, flag: 0, spare: 0.0}, far: 3.5, spread: 0.11}
+  - {st: {seed: 295865395, flag: 0, spare: 0.0}, far: 4.4, spread: 0.22}
+  - {st: {seed: -1344666140, flag: 0, spare: 0.0}, far: -1, spread: 0.33}
+  - {st: {seed: 1309769621, flag: 0, spare: 0.0}, far: -0.1, spread: 0.44}
+  - {st: {seed: -330761914, flag: 0, spare: 0.0}, far: 0.8, spread: 0}
+  - {st: {seed: -1971293449, flag: 0, spare: 0.0}, far: 1.7, spread: 0.11}
+  - {st: {seed: 683142312, flag: 0, spare: 0.0}, far: 2.6, spread: 0.22}
+  - {st: {seed: -957389223, flag: 0, spare: 0.0}, far: 3.5, spread: 0.33}
+  - {st: {seed: 1697046538, flag: 0, spare: 0.0}, far: 4.4, spread: 0.44}
+  - {st: {seed: 56515003, flag: 0, spare: 0.0}, far: -1, spread: 0}
+  - {st: {seed: -1584016532, flag: 0, spare: 0.0}, far: -0.1, spread: 0.11}
+  - {st: {seed: 1070419229, flag: 0, spare: 0.0}, far: 0.8, spread: 0.22}
+  - {st: {seed: -570112306, flag: 0, spare: 0.0}, far: 1.7, spread: 0.33}
+  - {st: {seed: 2084323455, flag: 0, spare: 0.0}, far: 2.6, spread: 0.44}
+  - {st: {seed: 443791920, flag: 0, spare: 0.0}, far: 3.5, spread: 0}
+  - {st: {seed: -1196739615, flag: 0, spare: 0.0}, far: 4.4, spread: 0.11}
+  - {st: {seed: 1457696146, flag: 0, spare: 0.0}, far: -1, spread: 0.22}
+  - {st: {seed: -182835389, flag: 0, spare: 0.0}, far: -0.1, spread: 0.33}
+  - {st: {seed: -1823366924, flag: 0, spare: 0.0}, far: 0.8, spread: 0.44}
+  - {st: {seed: 831068837, flag: 0, spare: 0.0}, far: 1.7, spread: 0}
+  - {st: {seed: -809462698, flag: 0, spare: 0.0}, far: 2.6, spread: 0.11}
+  - {st: {seed: 1844973063, flag: 0, spare: 0.0}, far: 3.5, spread: 0.22}
+  - {st: {seed: 204441528, flag: 0, spare: 0.0}, far: 4.4, spread: 0.33}
