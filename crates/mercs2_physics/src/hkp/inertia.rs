@@ -161,12 +161,13 @@ fn sphere(r: f32, m: f32) -> Option<MassProperties> {
         return None;
     }
     let (rr, mm) = (ld(r), ld(m));
-    let i = st(((rr * mm) * rr) * TWO_FIFTHS);
+    let i = st(fmul(fmul(fmul(rr, mm), rr), TWO_FIFTHS));
     let mut inertia = [[0.0f32; 4]; 3];
     for (k, row) in inertia.iter_mut().enumerate() {
         row[k] = i;
     }
-    Some(MassProperties { volume: st(((rr * SPHERE_VOLUME) * rr) * rr), mass: m, com: [0.0; 4], inertia })
+    let volume = st(fmul(rr, fmul(fmul(rr, SPHERE_VOLUME), rr)));
+    Some(MassProperties { volume, mass: m, com: [0.0; 4], inertia })
 }
 
 /// `0x88D400` then `0x88D070`: the rotation of `angle` about `axis` (its w lane included in the sine's product, as the
@@ -1121,7 +1122,7 @@ mod tests {
 /// each returned case's inputs go to the port's item, and every captured output is compared bit for bit.
 #[cfg(test)]
 mod fn_vectors {
-    use super::{rotate_tensor, scale, scale_properties, shift_from_center, shift_to_center, MassProperties, Mat34};
+    use super::{rotate_tensor, scale, scale_properties, shift_from_center, shift_to_center, sphere, MassProperties, Mat34};
     use mercs2_formats::fn_vectors::{End, Vectors};
 
     /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
@@ -1299,5 +1300,41 @@ mod fn_vectors {
             let float_offsets: Vec<usize> = (0..48).step_by(4).collect();
             compare(&mat_bytes(&t), &c.outputs[0], &input_words, &float_offsets, c.index);
         }
+    }
+
+    /// 0x9465C0 (`inertia::sphere`): a solid sphere's properties into the 0x50-byte block. EAX is 1 and nothing is written
+    /// for a radius or a mass that is 0 or negative (the port's `None`); EAX is 0 and the block is written otherwise. The
+    /// gap +8..+0x10 is not written by the exe and the port's block carries the input's bytes there.
+    #[test]
+    fn fn_009465c0_sphere() {
+        let v = load(include_str!("../../tests/fn_vectors/009465c0.vec"), "0x009465c0");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every case returns");
+        assert!(!ok.is_empty());
+        let mut written = 0;
+        for c in ok {
+            let input = &c.inputs[2];
+            let exe_eax = words(&c.outputs[0])[0];
+            let mut port = input.clone();
+            match sphere(c.input_f32(0), c.input_f32(1)) {
+                Some(mp) => {
+                    written += 1;
+                    assert_eq!(exe_eax, 0, "case {}: the exe refused a sphere the port writes", c.index);
+                    port[0..4].copy_from_slice(&mp.volume.to_le_bytes());
+                    port[4..8].copy_from_slice(&mp.mass.to_le_bytes());
+                    let com: Vec<u8> = mp.com.iter().flat_map(|x| x.to_le_bytes()).collect();
+                    port[0x10..0x20].copy_from_slice(&com);
+                    port[0x20..0x50].copy_from_slice(&mat_bytes(&mp.inertia));
+                }
+                None => assert_eq!(exe_eax, 1, "case {}: the port refuses a sphere the exe writes", c.index),
+            }
+            // The float words of the input are r, m and the block; the gap words are not floats.
+            let mut input_words = words(input);
+            input_words.push(c.input_u32(0));
+            input_words.push(c.input_u32(1));
+            let float_offsets: Vec<usize> = (0..0x50).step_by(4).filter(|o| !(8..0x10).contains(o)).collect();
+            compare(&port, &c.outputs[1], &input_words, &float_offsets, c.index);
+        }
+        assert!(written > 0, "some case writes a sphere");
     }
 }
