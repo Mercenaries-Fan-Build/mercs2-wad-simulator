@@ -1,0 +1,44 @@
+# 0x00414360, thiscall, RET 0 (the stack arguments are the caller's): record_point_fraction(from = ECX, to = EDI,
+# out = ESI, hf, from_user, to_user). Returns the fraction in XMM0 and writes the point P to [ESI].
+#
+# Listing (pc-v10, read in pass 2; the block 0x414506..0x414520 is not in Ghidra's listing and is read from the dump):
+#   [ebp+8] = hf (f32); [ebp+0xC] = from_user (pointer, EBX); [ebp+0x10] = to_user (pointer, EAX)
+#   0x414369..0x41438B  x, y, z, w of to - from, clipped: P = from + hf * (to - from) on four lanes, stored at [esi]
+#   0x4143FD  CALL 0x417030 (same_point(from, from_user, eps = [0xB929D8] = 0x3A83126F = 1e-3)); if it is false,
+#             0x414406 CALL 0x417030 (same_point(to, to_user, eps)); both true: 0x41441F returns hf in XMM0
+#   0x414429..0x414489  d1 = to_user - from_user (four lanes), len = sqrt(|d1|^2) (x87 fsqrt via 0x401740) at [esp+0x20]
+#   0x41449D  compares len with [0xB977F8] = 1e-4: len <= 1e-4 goes to 0x414521 and returns the zero stored at [esp+0xC]
+#   0x4144A3..0x4144EB  r = sqrt(|P - from_user|^2) / len (x87 FDIV by [esp+0x20])
+#   0x4144F2..0x4144FC  stores r; compares 0 with r: r > 0 (or unordered) goes to 0x414506 (clamp to 1.0 at [0xB9B664]),
+#             otherwise 0x4144FE returns +0.0
+#   The return for the in-range r is r itself.
+#
+# Branches: the 0x4144FE..0x414505 block (r < 0, returns +0.0) cannot be reached: r is a square root over a quotient of
+# square roots, never negative (x87 fsqrt of a negative gives a NaN, which goes to 0x414506). The spec's coverage stops at
+# those five instructions for that reason; see the handover.
+# Reads before writing: ECX, EDI, ESI, [ebp+8], [ebp+0xC], [ebp+0x10] and the constants above. Callee: 0x417030, 0x401740.
+# Writes: [ESI] (four lanes) and the stack scratch. Returns XMM0 = the fraction. EAX and EDX are scratch (not captured).
+function: 0x00414360
+name: record_point_fraction
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+poke: [{address: 0x00b929d8, bytes: "6f12833a"}, {address: 0x00b977f8, bytes: "17b7d138"}, {address: 0x00b9b664, bytes: "0000803f"}]
+args:
+  - {name: from, kind: this, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: fc, offset: 12, kind: f32, default: 0.0}]}
+  - {name: out, kind: out, size: 0x10, reg: esi}
+  - {name: to, kind: in, size: 0x10, reg: edi, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: fc, offset: 12, kind: f32, default: 0.0}]}
+  - {name: hf, kind: f32, default: 0.0}
+  - {name: from_user, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: fc, offset: 12, kind: f32, default: 0.0}]}
+  - {name: to_user, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: fc, offset: 12, kind: f32, default: 0.0}]}
+capture: [xmm0_lo32, "out:out"]
+cases:
+  - {}
+  - {from: {f0: 0.5}}
+  - {hf: 0.5, from_user: {f0: 0.5}}
+  - {hf: 0.5, to_user: {f0: 2.0}, from_user: {f0: 0.0}}
+  - {hf: 0.5, to_user: {f0: 1.0}, from_user: {f0: 0.0}, from: {f0: 0.0}, to: {f0: 4.0}}
+  - {hf: 0.5, to_user: {f0: 1.0}, from_user: {f0: 0.0}, from: {f0: 0.0}, to: {f0: 0.0}}
+  - {hf: 1.0, to_user: {f0: 1.0}, from_user: {f0: 0.0}, from: {f0: 0.0}, to: {f0: 0.0005}}
+  - {hf: 0.25, to_user: {f0: 1.0, f4: 1.0}, from_user: {f0: 0.0}, from: {f0: 0.0}, to: {f0: 0.5, f4: 0.5}}
+generate: {seed: 1, count: 60, edges: true}
