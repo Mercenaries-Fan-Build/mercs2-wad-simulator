@@ -1,0 +1,94 @@
+# FUN_00868E50 (pc-v10, 0x868E50..0x868F11): `findindex` (ltable.c, static). Convention (PROVEN, disassembly): ESI = key (TValue*),
+# stack: [esp+4] = L (only passed on to the error raiser), [esp+8] = Table*; result in EAX, `ret` pops 0 (cdecl in the harness).
+# Table (32-bit): +7 lsizenode (u8), +0x10 node array, +0x1C sizearray. Node = 0x14 bytes: value (8), key value +8, key tag +0xC,
+# next +0x10 (pointer). Tags: 0 nil, 1 boolean, 2 light userdata, 3 number, 11 dead key (0xB, reached only for a collected key).
+# Reads: key tag ([esi+4]); number tag -> cvttss2si / cvtsi2ss / ucomiss: an integer value k with 0 < k <= sizearray returns k-1 (0x868E86);
+# else mainposition 0x868D90 (EAX = table, EDX = key; node address in EAX), then the chain walk: same tag and (tag 0: equal, tag 3:
+# float equal (ucomiss, NaN never), others: value word equal) returns (node - nodearray)/0x14 + sizearray; a chain end (next == 0)
+# calls luaG_runerror(L, 0xBE9A80 "invalid key to 'next'") (0x85EF30, stubbed here, recorded) and returns 0 (0x868F0E).
+# nil key returns -1 (0x868E5D). Every table below has lsizenode 2 (four nodes), so mainposition is bits % 3 for numbers and light
+# userdata, & 3 for booleans, and the chain of nodes 0..2 ends in node 3 (the free position, taken from the end): that is the
+# layout the vendored C builds for the same keys; the test checks the vendored traversal order against the node keys of the case.
+# Branches / the cases that reach them (case numbers in the vectors file):
+#   nil key                      case 0
+#   array part (k <= sizearray)  array cases (sizearray 2, keys 1.0 and 2.0)
+#   not integer / k = 0 / k > sizearray / negative / NaN   hash path cases
+#   found at the main position, found after one chain hop, absent -> error, boolean, light userdata, -0.0 against 0.0
+function: 0x00868e50
+name: fn_00868e50
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: runerror
+    convention: cdecl
+    args: [{name: L}, {name: fmt, bytes: 22}]
+    returns: 0
+    at: 0x0085ef30
+args:
+  - {name: key, kind: in, size: 0x10, reg: esi, fields: [{name: v, offset: 0, kind: int, default: 0, edges: none}, {name: t, offset: 4, kind: int, default: 0, edges: none}]}
+  - {name: L, kind: int, default: 0x1234, edges: none}
+  - name: tab
+    kind: in
+    size: 0x40
+    fields:
+      - {name: lsize, offset: 7, kind: u8, default: 2, edges: none}
+      - {name: node, offset: 0x10, kind: ptr, to: nodes}
+      - {name: sizearray, offset: 0x1c, kind: int, default: 0, edges: none}
+  - name: nodes
+    kind: in
+    size: 0x50
+    fields:
+      - {name: k0, offset: 8, kind: int, default: 0, edges: none}
+      - {name: t0, offset: 12, kind: int, default: 0, edges: none}
+      - {name: n0, offset: 16, kind: ptr, to: nodes, at: 0x3c}
+      - {name: k1, offset: 0x1c, kind: int, default: 0, edges: none}
+      - {name: t1, offset: 0x20, kind: int, default: 0, edges: none}
+      - {name: n1, offset: 0x24, kind: ptr, to: nodes, at: 0x3c}
+      - {name: k2, offset: 0x30, kind: int, default: 0, edges: none}
+      - {name: t2, offset: 0x34, kind: int, default: 0, edges: none}
+      - {name: n2, offset: 0x38, kind: ptr, to: nodes, at: 0x3c}
+      - {name: k3, offset: 0x44, kind: int, default: 0, edges: none}
+      - {name: t3, offset: 0x48, kind: int, default: 0, edges: none}
+capture: [eax, calls]
+cases:
+  # nil key: start of the traversal
+  - {}
+  # L1: sizearray 0; nodes 1.5 | 3.5 | 6.5 | 2.5 (collides with 1.5)
+  - {key: {v: "0x3fc00000", t: 3}, tab: {sizearray: 0}, nodes: {k0: "0x3fc00000", t0: 3, k1: "0x40600000", t1: 3, k2: "0x40d00000", t2: 3, k3: "0x40200000", t3: 3}}
+  - {key: {v: "0x40600000", t: 3}, tab: {sizearray: 0}, nodes: {k0: "0x3fc00000", t0: 3, k1: "0x40600000", t1: 3, k2: "0x40d00000", t2: 3, k3: "0x40200000", t3: 3}}
+  - {key: {v: "0x40d00000", t: 3}, tab: {sizearray: 0}, nodes: {k0: "0x3fc00000", t0: 3, k1: "0x40600000", t1: 3, k2: "0x40d00000", t2: 3, k3: "0x40200000", t3: 3}}
+  - {key: {v: "0x40200000", t: 3}, tab: {sizearray: 0}, nodes: {k0: "0x3fc00000", t0: 3, k1: "0x40600000", t1: 3, k2: "0x40d00000", t2: 3, k3: "0x40200000", t3: 3}}
+  # absent keys: the chain ends, the error is raised
+  - {key: {v: "0x40900000", t: 3}, tab: {sizearray: 0}, nodes: {k0: "0x3fc00000", t0: 3, k1: "0x40600000", t1: 3, k2: "0x40d00000", t2: 3, k3: "0x40200000", t3: 3}}
+  - {key: {v: "0x40b00000", t: 3}, tab: {sizearray: 0}, nodes: {k0: "0x3fc00000", t0: 3, k1: "0x40600000", t1: 3, k2: "0x40d00000", t2: 3, k3: "0x40200000", t3: 3}}
+  - {key: {v: "0x7fc00000", t: 3}, tab: {sizearray: 0}, nodes: {k0: "0x3fc00000", t0: 3, k1: "0x40600000", t1: 3, k2: "0x40d00000", t2: 3, k3: "0x40200000", t3: 3}}
+  - {key: {v: "0xffc00000", t: 3}, tab: {sizearray: 0}, nodes: {k0: "0x3fc00000", t0: 3, k1: "0x40600000", t1: 3, k2: "0x40d00000", t2: 3, k3: "0x40200000", t3: 3}}
+  # L2: 0.0 | 3.5 | 6.5 | (empty); -0.0 finds 0.0 at node 0
+  - {key: {v: "0x00000000", t: 3}, tab: {sizearray: 0}, nodes: {k0: "0x00000000", t0: 3, k1: "0x40600000", t1: 3, k2: "0x40d00000", t2: 3}}
+  - {key: {v: "0x80000000", t: 3}, tab: {sizearray: 0}, nodes: {k0: "0x00000000", t0: 3, k1: "0x40600000", t1: 3, k2: "0x40d00000", t2: 3}}
+  - {key: {v: "0x40d00000", t: 3}, tab: {sizearray: 0}, nodes: {k0: "0x00000000", t0: 3, k1: "0x40600000", t1: 3, k2: "0x40d00000", t2: 3}}
+  # L3: sizearray 2; nodes 7.0 | 6.0 | 8.0 | 9.0 (collides with 7.0)
+  - {key: {v: "0x3f800000", t: 3}, tab: {sizearray: 2}, nodes: {k0: "0x40e00000", t0: 3, k1: "0x40c00000", t1: 3, k2: "0x41000000", t2: 3, k3: "0x41100000", t3: 3}}
+  - {key: {v: "0x40000000", t: 3}, tab: {sizearray: 2}, nodes: {k0: "0x40e00000", t0: 3, k1: "0x40c00000", t1: 3, k2: "0x41000000", t2: 3, k3: "0x41100000", t3: 3}}
+  - {key: {v: "0x40e00000", t: 3}, tab: {sizearray: 2}, nodes: {k0: "0x40e00000", t0: 3, k1: "0x40c00000", t1: 3, k2: "0x41000000", t2: 3, k3: "0x41100000", t3: 3}}
+  - {key: {v: "0x40c00000", t: 3}, tab: {sizearray: 2}, nodes: {k0: "0x40e00000", t0: 3, k1: "0x40c00000", t1: 3, k2: "0x41000000", t2: 3, k3: "0x41100000", t3: 3}}
+  - {key: {v: "0x41000000", t: 3}, tab: {sizearray: 2}, nodes: {k0: "0x40e00000", t0: 3, k1: "0x40c00000", t1: 3, k2: "0x41000000", t2: 3, k3: "0x41100000", t3: 3}}
+  - {key: {v: "0x41100000", t: 3}, tab: {sizearray: 2}, nodes: {k0: "0x40e00000", t0: 3, k1: "0x40c00000", t1: 3, k2: "0x41000000", t2: 3, k3: "0x41100000", t3: 3}}
+  # absent with sizearray 2: 3.0 (above the array), 0.0, 1.5, -1.0
+  - {key: {v: "0x40400000", t: 3}, tab: {sizearray: 2}, nodes: {k0: "0x40e00000", t0: 3, k1: "0x40c00000", t1: 3, k2: "0x41000000", t2: 3, k3: "0x41100000", t3: 3}}
+  - {key: {v: "0x00000000", t: 3}, tab: {sizearray: 2}, nodes: {k0: "0x40e00000", t0: 3, k1: "0x40c00000", t1: 3, k2: "0x41000000", t2: 3, k3: "0x41100000", t3: 3}}
+  - {key: {v: "0x3fc00000", t: 3}, tab: {sizearray: 2}, nodes: {k0: "0x40e00000", t0: 3, k1: "0x40c00000", t1: 3, k2: "0x41000000", t2: 3, k3: "0x41100000", t3: 3}}
+  - {key: {v: "0xbf800000", t: 3}, tab: {sizearray: 2}, nodes: {k0: "0x40e00000", t0: 3, k1: "0x40c00000", t1: 3, k2: "0x41000000", t2: 3, k3: "0x41100000", t3: 3}}
+  # sizearray 3: key 3.0 is the last array slot, 4.0 is in no part
+  - {key: {v: "0x40400000", t: 3}, tab: {sizearray: 3}, nodes: {k0: "0x40e00000", t0: 3, k1: "0x40c00000", t1: 3, k2: "0x41000000", t2: 3, k3: "0x41100000", t3: 3}}
+  - {key: {v: "0x40800000", t: 3}, tab: {sizearray: 3}, nodes: {k0: "0x40e00000", t0: 3, k1: "0x40c00000", t1: 3, k2: "0x41000000", t2: 3, k3: "0x41100000", t3: 3}}
+  # L4: sizearray 0; nodes false | true | 6.5 | light 0x1234 (collides with true)
+  - {key: {v: 0, t: 1}, tab: {sizearray: 0}, nodes: {k0: 0, t0: 1, k1: 1, t1: 1, k2: "0x40d00000", t2: 3, k3: "0x1234", t3: 2}}
+  - {key: {v: 1, t: 1}, tab: {sizearray: 0}, nodes: {k0: 0, t0: 1, k1: 1, t1: 1, k2: "0x40d00000", t2: 3, k3: "0x1234", t3: 2}}
+  - {key: {v: "0x40d00000", t: 3}, tab: {sizearray: 0}, nodes: {k0: 0, t0: 1, k1: 1, t1: 1, k2: "0x40d00000", t2: 3, k3: "0x1234", t3: 2}}
+  - {key: {v: "0x1234", t: 2}, tab: {sizearray: 0}, nodes: {k0: 0, t0: 1, k1: 1, t1: 1, k2: "0x40d00000", t2: 3, k3: "0x1234", t3: 2}}
+  - {key: {v: "0x1235", t: 2}, tab: {sizearray: 0}, nodes: {k0: 0, t0: 1, k1: 1, t1: 1, k2: "0x40d00000", t2: 3, k3: "0x1234", t3: 2}}
+  - {key: {v: "0x1233", t: 2}, tab: {sizearray: 0}, nodes: {k0: 0, t0: 1, k1: 1, t1: 1, k2: "0x40d00000", t2: 3, k3: "0x1234", t3: 2}}
+  # a boolean/number with the same value word is not the same key: boolean 1 against a table without it
+  - {key: {v: 1, t: 1}, tab: {sizearray: 0}, nodes: {k0: "0x3fc00000", t0: 3, k1: "0x40600000", t1: 3, k2: "0x40d00000", t2: 3, k3: "0x40200000", t3: 3}}
+  - {key: {v: "0x40d00000", t: 2}, tab: {sizearray: 0}, nodes: {k0: "0x3fc00000", t0: 3, k1: "0x40600000", t1: 3, k2: "0x40d00000", t2: 3, k3: "0x40200000", t3: 3}}
