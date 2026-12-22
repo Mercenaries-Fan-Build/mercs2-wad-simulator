@@ -1,0 +1,37 @@
+name: driver level_word, FUN_00503D90 (the level word the mode and the stack word give; stored in [0xED27B8])
+function: 0x00503d90
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Reads: eax = the mode (signed); the stack word [esp+4] at entry (the one stdcall argument, `ret 4`).
+# Code: ADD EAX,-3 / CMP EAX,5 / JA 0x503DC6 (0x503D90..0x503D96); else JMP [EAX*4 + 0x503E00] (0x503D98), whose six entries
+#   are: mode 3 -> 0x503DAC (writes 1), mode 4 -> 0x503DC6 (the word path), mode 5 -> 0x503DAC (writes 1), mode 6 ->
+#   0x503DB9 (writes 2), mode 7 -> 0x503D9F (writes 0), mode 8 -> 0x503D9F (writes 0).
+# Outside 3..8 (unsigned, so modes below 3 too): 0x503DC6 MOV EAX,[ESP+4]; word 0 -> 0x503DF3 (writes 3); word 1 -> 0x503DE6
+#   (writes 4); word 2 -> 0x503DD9 (writes 5); any other word -> 0x503DF3 (writes 3). The exe writes the global
+#   [0x00ED27B8] (a dword) on every path and returns nothing (eax is left as the code leaves it: not captured).
+# Writes: [0x00ED27B8] only. Ret pops 4.
+# Branches: each jump-table entry (modes 3, 4, 5, 6, 7, 8) and the default (modes 2, -5, i32 MIN, 9, i32 MAX); the word path's
+#   0, 1, 2 and other words. The explicit cases reach each; the seeded draws add more.
+args:
+  - {name: mode, kind: int, reg: eax, min: -4, max: 12, default: 3}
+  - {name: word_4c, kind: int, min: -2, max: 4, default: 0}
+capture: ["mem:0x00ED27B8:4"]
+cases:
+  - {mode: 3, word_4c: 0}
+  - {mode: 4, word_4c: 0}
+  - {mode: 4, word_4c: 1}
+  - {mode: 4, word_4c: 2}
+  - {mode: 4, word_4c: 3}
+  - {mode: 4, word_4c: -1}
+  - {mode: 5, word_4c: 0}
+  - {mode: 6, word_4c: 0}
+  - {mode: 7, word_4c: 0}
+  - {mode: 8, word_4c: 0}
+  - {mode: 9, word_4c: 1}
+  - {mode: 2, word_4c: 1}
+  - {mode: -5, word_4c: 2}
+  - {mode: "0x80000000", word_4c: 2}
+  - {mode: "0x7FFFFFFF", word_4c: 1}
+  - {mode: 3, word_4c: "0x7FFFFFFF"}
+generate: {seed: 37, count: 80, edges: true}
