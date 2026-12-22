@@ -258,8 +258,8 @@ fn check_view_light_choice(text: &str, function: &str, rows: usize, shift: usize
             assert_eq!(got, want, "case {} packet builder arguments", c.index);
             assert_eq!(p.bytes[0x38], 1, "case {} flag byte", c.index);
         }
-        for i in 0..count.min(4) {
-            assert_eq!(word(&c.outputs[3 + i], 0x1D0), lights[i].last_visible_frame, "case {} light {} frame", c.index, i);
+        for (i, light) in lights.iter().enumerate().take(4) {
+            assert_eq!(word(&c.outputs[3 + i], 0x1D0), light.last_visible_frame, "case {} light {} frame", c.index, i);
         }
     }
     assert!(packs >= 8, "rows that reach the packet builder: {packs}");
