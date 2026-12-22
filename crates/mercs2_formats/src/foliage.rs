@@ -171,9 +171,12 @@ pub struct BillboardView {
     pub uvs: [[f32; 2]; 4],
 }
 
-/// `1 / (2^width − 1)`, the `.rdata` table at `0xB9C538`.
+/// `1 / (2^width − 1)`, the `.rdata` table at `0xB9C538` (entry 0 is 0.0).
 fn step_of(width: u32) -> f32 {
-    1.0 / ((1u64 << width) - 1) as f32
+    match (1u64 << width) - 1 {
+        0 => 0.0,
+        span => 1.0 / span as f32,
+    }
 }
 
 /// `FUN_0049FA60`: the box `{min, max}` against four planes: `1` when all four classes are `+1`, `-1` when any is
@@ -276,25 +279,61 @@ pub fn f32_bits_to_half(x: u32) -> u16 {
     ((m >> 13) | ((e as u32) << 10) | sign) as u16
 }
 
-/// A node on the way down: its box, its depth, the counts that size its subtree, and where its first
-/// bit is.
-#[derive(Clone, Copy)]
-struct Cursor {
-    min: [f32; 3],
-    max: [f32; 3],
-    depth: usize,
-    leaves: u32,
-    shallow_leaves: u32,
-    last_splits: u32,
-    upper_bits: u32,
-    bit: u32,
+/// `FUN_0049F900`: writes the 4-bit field at `bit` of a tree's bit stream (little-endian `u32` words, the first of the pair the
+/// high half of the 64-bit window, as [`Tree::read`] joins them). With `shift = 0x3C - (bit & 31)` the field's mask is `0xF <<
+/// shift` and the window is `value << shift`; the two words become `(word & !mask) | window`. `value` is not masked, so
+/// bits above the low four land in the window as they do in the exe. A second word past the end of `bits` is read as 0
+/// (as [`Tree::read`] reads it) and is an error only when the write would change it.
+pub fn write_tree_flags(bits: &mut [u8], bit: u32, value: u32) -> Result<(), String> {
+    let i = (bit >> 5) as usize * 4;
+    let shift = 0x3c - (bit & 31);
+    let (mask, window) = (0xf_u64 << shift, u64::from(value) << shift);
+    let hi = bits.get(i..i + 4).ok_or_else(|| format!("bit {bit} is past the {} bytes of the stream", bits.len()))?;
+    let hi = u32::from_le_bytes([hi[0], hi[1], hi[2], hi[3]]);
+    let lo = bits.get(i + 4..i + 8).map_or(0, |w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]));
+    let new_hi = hi & !((mask >> 32) as u32) | (window >> 32) as u32;
+    let new_lo = lo & !(mask as u32) | window as u32;
+    if new_lo != lo {
+        let len = bits.len();
+        bits.get_mut(i + 4..i + 8).ok_or_else(|| format!("bit {bit}: the low word is past the {len} bytes of the stream"))?.copy_from_slice(&new_lo.to_le_bytes());
+    }
+    bits[i..i + 4].copy_from_slice(&new_hi.to_le_bytes());
+    Ok(())
+}
+
+/// `FUN_004A42B0`: a flag word with bit 0 clear whose bits under `mask` are exactly `2`, where `mask` is the global word at
+/// `0x02460724` (a SecuROM-region data word; `0x1E` in the retail captures).
+pub fn flag_word_masks_to_two(flags: u32, mask: u32) -> bool {
+    flags & 1 == 0 && flags & mask == 2
+}
+
+/// A node on the way down, the 0x30-byte frame the exe walks with: its box (`min` at `+0x00`, `max` at `+0x0C`), its depth
+/// (`+0x18`), the counts that size its subtree (`leaves` `+0x1C`, `shallow_leaves` `+0x20`, `last_splits` `+0x24`,
+/// `upper_bits` `+0x28`), and where its first bit is (`+0x2C`). The tree object holds the root frame in its first 0x30 bytes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cursor {
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+    pub depth: u32,
+    pub leaves: u32,
+    pub shallow_leaves: u32,
+    pub last_splits: u32,
+    pub upper_bits: u32,
+    pub bit: u32,
+}
+
+impl Cursor {
+    /// A node with no splits under it: `last_splits + upper_bits` is 0 (`0x49FF70`, `0x4A00F0`).
+    pub fn is_leaf(&self) -> bool {
+        self.last_splits.wrapping_add(self.upper_bits) == 0
+    }
 }
 
 impl Tree {
     /// `width` bits at `bit`, as `FUN_0049f700` reads a field: most significant first, from two
     /// consecutive little-endian words.
     fn read(&self, bit: u32, width: u32) -> Result<u32, String> {
-        if bit + width > self.bit_count {
+        if width > 32 || bit.checked_add(width).is_none_or(|end| end > self.bit_count) {
             return Err(format!("{width} bits at {bit} run past the {} of the tree", self.bit_count));
         }
         let word = |i: usize| -> u32 {
@@ -305,51 +344,80 @@ impl Tree {
         };
         let i = (bit >> 5) as usize;
         let joined = (word(i) as u64) << 32 | word(i + 1) as u64;
-        Ok((joined >> (64 - (bit & 31) - width)) as u32 & ((1u32 << width) - 1))
+        Ok((joined >> (64 - (bit & 31) - width)) as u32 & 1u32.wrapping_shl(width).wrapping_sub(1))
     }
 
     /// The bits of a subtree with these counts, as `FUN_0049fd70` skips it.
     fn subtree_bits(&self, leaves: u32, shallow_leaves: u32, last_splits: u32, upper_bits: u32) -> u32 {
         let [deep, shallow, split] = [self.root[5], self.root[6], self.root[7]];
-        shallow * shallow_leaves + split * last_splits + deep * (leaves - shallow_leaves) + upper_bits
+        shallow
+            .wrapping_mul(shallow_leaves)
+            .wrapping_add(split.wrapping_mul(last_splits))
+            .wrapping_add(deep.wrapping_mul(leaves.wrapping_sub(shallow_leaves)))
+            .wrapping_add(upper_bits)
     }
 
-    fn walk(&self, c: Cursor, out: &mut Vec<Leaf>) -> Result<(), String> {
-        if c.last_splits + c.upper_bits == 0 {
-            let flags = self.read(c.bit, 4)?;
-            let mut bit = c.bit + 4;
-            let mut position = [0.0; 3];
-            for (k, p) in position.iter_mut().enumerate() {
-                let width = *self.levels.get(c.depth * 3 + k).ok_or_else(|| format!("no level {}", c.depth))?;
-                let v = self.read(bit, width)?;
-                *p = c.min[k] + v as f32 * ((c.max[k] - c.min[k]) * step_of(width));
-                bit += width;
-            }
-            let yaw = self.read(bit, 4)? as f32 * step_of(4);
-            out.push(Leaf { position, flags: flags as u8, yaw });
-            return Ok(());
-        }
-        let axis = *self.axes.get(c.depth).ok_or_else(|| format!("no axis at depth {}", c.depth))? as usize;
+    /// `FUN_0049FD70`: the two children of a split node. The axis is `axes[depth]` and the split is one `leaf_words[axis]`-bit
+    /// plane `q` read at the node's first bit. With `step = (max - min) * step_of(width)` in single precision (`0x49F5B0`'s
+    /// SSE), the first child's `max[axis]` is `min + (q + 1) * step` and the second's `min[axis]` is `min + q * step`, each
+    /// summed in the x87's 53-bit mantissa (`FILD`, `FMUL`, `FADD` under control word `0x027F`) and stored as an f32. The
+    /// counts follow `0x49FDB1..0x49FEFB`: leaves go `(n + 1) >> 1` / `n >> 1`, shallow leaves `n >> 1` / `(n + 1) >> 1`, last
+    /// splits `(n + 1) >> 1` (zero when `upper_bits` is 0) / `n >> 1`, upper bits `(n - width) >> 1` (zero when 0), all in
+    /// 32-bit wrapping arithmetic; the first child starts `width` bits on and the second after the first's whole subtree.
+    pub fn split(&self, c: &Cursor) -> Result<(Cursor, Cursor), String> {
+        let axis = *self.axes.get(c.depth as usize).ok_or_else(|| format!("no axis at depth {}", c.depth))? as usize;
         let width = *self.leaf_words.get(axis).ok_or_else(|| format!("axis {axis}"))?;
         let q = self.read(c.bit, width)?;
-        let step = (c.max[axis] - c.min[axis]) * step_of(width);
-        let (mut first, mut second) = (c, c);
-        first.max[axis] = c.min[axis] + (q + 1) as f32 * step;
-        second.min[axis] = c.min[axis] + q as f32 * step;
-        let upper_bits = if c.upper_bits != 0 { (c.upper_bits - width) >> 1 } else { 0 };
-        let first_splits = if c.upper_bits != 0 { c.last_splits.div_ceil(2) } else { 0 };
-        first.leaves = c.leaves.div_ceil(2);
+        let (min, step) = (c.min.get(axis).copied().ok_or_else(|| format!("axis {axis}"))?, (c.max[axis] - c.min[axis]) * step_of(width));
+        let (mut first, mut second) = (*c, *c);
+        first.max[axis] = (f64::from(q.wrapping_add(1)) * f64::from(step) + f64::from(min)) as f32;
+        second.min[axis] = (f64::from(q) * f64::from(step) + f64::from(min)) as f32;
+        let (upper_bits, first_splits) = if c.upper_bits != 0 {
+            (c.upper_bits.wrapping_sub(width) >> 1, c.last_splits.wrapping_add(1) >> 1)
+        } else {
+            (0, 0)
+        };
+        first.leaves = c.leaves.wrapping_add(1) >> 1;
         first.shallow_leaves = c.shallow_leaves >> 1;
         first.last_splits = first_splits;
         second.leaves = c.leaves >> 1;
-        second.shallow_leaves = c.shallow_leaves.div_ceil(2);
+        second.shallow_leaves = c.shallow_leaves.wrapping_add(1) >> 1;
         second.last_splits = c.last_splits >> 1;
         first.upper_bits = upper_bits;
         second.upper_bits = upper_bits;
-        first.depth = c.depth + 1;
-        second.depth = c.depth + 1;
-        first.bit = c.bit + width;
-        second.bit = first.bit + self.subtree_bits(first.leaves, first.shallow_leaves, first.last_splits, upper_bits);
+        first.depth = c.depth.wrapping_add(1);
+        second.depth = first.depth;
+        first.bit = c.bit.wrapping_add(width);
+        second.bit = first.bit.wrapping_add(self.subtree_bits(first.leaves, first.shallow_leaves, first.last_splits, upper_bits));
+        Ok((first, second))
+    }
+
+    /// `FUN_0049F700`: the leaf record at the frame's first bit: 4 flag bits, then `x`, `y`, `z` as wide as the depth's three
+    /// `levels` entries, then 4 yaw bits. A position is `f32(((max - min) * step_of(width)) * v + min)` evaluated in the x87's
+    /// 53-bit mantissa (`FSUB`, `FMUL`, `FILD`, `FMUL`, `FADD` under control word `0x027F`, `v` unsigned); the yaw is `value *
+    /// step_of(4)` in single precision (`0xB9C548`). The exe returns whether `flags & mask` is non-zero and writes the rest
+    /// to a 16-byte record `{x, y, z, yaw}`; here it is the [`Leaf`].
+    pub fn leaf_at(&self, c: &Cursor) -> Result<Leaf, String> {
+        let flags = self.read(c.bit, 4)?;
+        let mut bit = c.bit.wrapping_add(4);
+        let mut position = [0.0; 3];
+        for (k, p) in position.iter_mut().enumerate() {
+            let width = *self.levels.get(c.depth as usize * 3 + k).ok_or_else(|| format!("no level {}", c.depth))?;
+            let v = self.read(bit, width)?;
+            let range = (f64::from(c.max[k]) - f64::from(c.min[k])) * f64::from(step_of(width));
+            *p = (range * f64::from(v) + f64::from(c.min[k])) as f32;
+            bit = bit.wrapping_add(width);
+        }
+        let yaw = self.read(bit, 4)? as f32 * step_of(4);
+        Ok(Leaf { position, flags: flags as u8, yaw })
+    }
+
+    fn walk(&self, c: Cursor, out: &mut Vec<Leaf>) -> Result<(), String> {
+        if c.is_leaf() {
+            out.push(self.leaf_at(&c)?);
+            return Ok(());
+        }
+        let (first, second) = self.split(&c)?;
         self.walk(first, out)?;
         self.walk(second, out)
     }
@@ -376,6 +444,92 @@ impl Tree {
             return Err(format!("the root sizes {held} bits, the stream holds {}", self.bit_count));
         }
         Ok(out)
+    }
+}
+
+/// The flag bits a leaf needs to be drawn: `FUN_0049F700` is called with this mask by `0x49FF10` and `0x4A0090`.
+pub const DRAWN_LEAF_FLAG: u32 = 2;
+
+/// `1.0`, `[0xB9B664]`, added to the yaw by the second vertex of a leaf's strip.
+const STRIP_STEP_A: f32 = 1.0;
+/// `2.0`, `[0xB92874]`, added by the third.
+const STRIP_STEP_B: f32 = 2.0;
+
+impl Tree {
+    /// One leaf's six strip vertices at `out[at..at + 6]`, `{x, y, z, w}` each, with `w` the leaf's yaw for the first two, then
+    /// `a = w + 1`, `b = a + 2`, `c = b - 1` (single precision) for the third, fourth, and the last two (`0x49FFD8..0x4A006E`,
+    /// `0x4A012B..0x4A01C1`). Nothing is written when the leaf's flags do not meet [`DRAWN_LEAF_FLAG`] or when `at > limit`;
+    /// the return is the next vertex index.
+    fn emit_leaf(&self, c: &Cursor, out: &mut [[f32; 4]], at: usize, limit: usize) -> Result<usize, String> {
+        let leaf = self.leaf_at(c)?;
+        if u32::from(leaf.flags) & DRAWN_LEAF_FLAG == 0 || at > limit {
+            return Ok(at);
+        }
+        let [x, y, z] = leaf.position;
+        let w = leaf.yaw;
+        let a = w + STRIP_STEP_A;
+        let b = a + STRIP_STEP_B;
+        let cc = b - STRIP_STEP_A;
+        let len = out.len();
+        let quad = out.get_mut(at..at + 6).ok_or_else(|| format!("a leaf at vertex {at} does not fit the {len} vertices"))?;
+        for (v, w) in quad.iter_mut().zip([w, w, a, b, cc, cc]) {
+            *v = [x, y, z, w];
+        }
+        Ok(at + 6)
+    }
+
+    /// `FUN_004A0090` (`planes` is `None`) and `FUN_0049FF10` (`planes` is `Some`): the strip vertices of every drawn leaf under
+    /// `root`, first child before second, starting at vertex `start`; returns the vertex after the last one written. A leaf
+    /// is written only while the next vertex is not past `limit`. With planes, a split node's box is classified by
+    /// [`box_frustum_class`]: wholly inside (`1`) draws the whole subtree without further tests (`0x4A0090`), straddling
+    /// (`0`) is split and walked, wholly outside (`-1`) is skipped; a leaf is read without a box test.
+    pub fn emit_leaf_strips(
+        &self,
+        root: &Cursor,
+        planes: Option<&[[f32; 8]; 4]>,
+        out: &mut [[f32; 4]],
+        start: usize,
+        limit: usize,
+    ) -> Result<usize, String> {
+        let mut at = start;
+        let mut stack = vec![*root];
+        while let Some(c) = stack.pop() {
+            if c.is_leaf() {
+                at = self.emit_leaf(&c, out, at, limit)?;
+                continue;
+            }
+            if let Some(p) = planes {
+                let class = box_frustum_class(&[c.min[0], c.min[1], c.min[2], c.max[0], c.max[1], c.max[2]], p);
+                if class > 0 {
+                    at = self.emit_leaf_strips(&c, None, out, at, limit)?;
+                    continue;
+                }
+                if class < 0 {
+                    continue;
+                }
+            }
+            let (first, second) = self.split(&c)?;
+            stack.push(second);
+            stack.push(first);
+        }
+        Ok(at)
+    }
+
+    /// `FUN_004A2D80` (`mask` as given) and `FUN_004A2C10` (`mask` is 4): clears the `mask` bits of every leaf's 4 flag bits
+    /// under `root`, writing `flags & !mask & 0xF` back through [`write_tree_flags`], first child before second.
+    pub fn clear_leaf_flags(&mut self, root: &Cursor, mask: u32) -> Result<(), String> {
+        let mut stack = vec![*root];
+        while let Some(c) = stack.pop() {
+            if c.is_leaf() {
+                let flags = self.read(c.bit, 4)?;
+                write_tree_flags(&mut self.bits, c.bit, flags & !mask & 0xf)?;
+                continue;
+            }
+            let (first, second) = self.split(&c)?;
+            stack.push(second);
+            stack.push(first);
+        }
+        Ok(())
     }
 }
 
