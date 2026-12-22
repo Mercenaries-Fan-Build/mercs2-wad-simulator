@@ -1,0 +1,17 @@
+# The copy of one known-person record over another (PC v1.0, `0x0056DE80`), plain `ret`, registers: EAX = the destination,
+# ECX = the source (records of 0xF0 bytes; the port's `Known`).
+# Writes: dst +0x00, +0x04 (dwords), +0x08, +0x0C, +0x10 (x87 loads and stores), +0x18..+0x28 (two 8-byte moves), +0x14 :=
+# max(dst +0x14, src +0x14) + 1 (unsigned: `CMP ESI,EDX; JBE`), +0x28..+0x3C (x87 loads and stores) and then +0x34..+0x4C (dword
+# moves over the same words), +0x4C: bit 0 and bit 1 from the source (`XOR/AND 1`, `XOR/AND 2`), the other bits kept.
+# The source is not written. Every other byte of the destination is left as it was.
+# Branches: dst +0x14 above the source's, equal, below; the all-ones and all-zero edge buffers (+0x14 = 0xFFFFFFFF wraps to 0);
+# flags +0x4C of the two with each bit pattern in bits 0 and 1 (raw bytes).
+function: 0x0056de80
+name: fn_0056de80
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - {name: dst, kind: inout, reg: eax, size: 0xF0}
+  - {name: src, kind: in, reg: ecx, size: 0xF0}
+capture: ["out:dst"]
+generate: {seed: 56, count: 400}
