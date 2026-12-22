@@ -1,0 +1,53 @@
+# 0x56B7D0: the pilot's climb control toward a height, posted to the helicopter ring (0x538C00). thiscall without a callee pop
+# (`ret`): ecx = the agent `inner`; stack [esp+4] = the height y (f32), [esp+8] = 0 (the call at 0x54A57E pushes a second word that
+# the body never reads). The body tests `cmp byte ptr [esp+0x20], 0`, which is the LOW BYTE of the first stack word, y's bits.
+# Reads: inner+0x960 (the pilot record P), inner+0x39C (the vehicle); P+4 (height over the ground), +8 (ground), +0xC (10 m under it),
+#   +0x10 (his height now), +0x14 (the frame before), +0x58 (the least height over the ground), +0xC4 (share of the controls),
+#   +0xD0 (flags; bit 1 applies the share).
+# Branches: low byte of y's bits != 0 (jne 0x56B804: the height is y) by generated floats; low byte 0 with P+0x58 over P+4 (the
+#   height is P+0x58 plus the larger of P+8 and P+0xC, `ja` both ways) and low byte 0 with P+0x58 not over P+4 (y again) by the
+#   explicit cases and the float edges (0, 1, -1: low byte 0); the clamp at [0xDFDB5C] and [0xB9B664] both ways and NaN (neither
+#   `ja` taken); P+0xD0 bit 1 set / clear.
+# The post (0x538C00 takes esi = a 16-byte block {vehicle, control, value, 0}) is the stub `ring`, which records it.
+function: 0x0056b7d0
+name: climb_to
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: ring
+    convention: cdecl
+    at: 0x00538c00
+    args:
+      - {name: block, reg: esi, bytes: 16}
+    returns: 0
+args:
+  - name: inner
+    kind: inout
+    size: 0x964
+    reg: ecx
+    fields:
+      - {name: vehicle, offset: 0x39c, kind: int, default: 9}
+      - {name: pilot, offset: 0x960, kind: ptr, to: rec}
+  - {name: y, kind: f32, min: -100, max: 100}
+  - {name: unused, kind: int, default: 0, edges: none}
+  - name: rec
+    kind: heap
+    size: 0xD4
+    fields:
+      - {name: agl, offset: 0x04, kind: f32, min: -50, max: 50}
+      - {name: ground, offset: 0x08, kind: f32, min: -50, max: 50}
+      - {name: below, offset: 0x0C, kind: f32, min: -50, max: 50}
+      - {name: cy, offset: 0x10, kind: f32, min: -50, max: 50}
+      - {name: py, offset: 0x14, kind: f32, min: -50, max: 50}
+      - {name: floor, offset: 0x58, kind: f32, min: -50, max: 50}
+      - {name: scale, offset: 0xC4, kind: f32, min: 0, max: 2}
+      - {name: flags, offset: 0xD0, kind: u8, min: 0, max: 3, edges: bounded}
+capture: [calls]
+cases:
+  - {y: "0x41200000", rec: {agl: 1.0, ground: 3.0, below: 5.0, cy: 2.0, py: 1.0, floor: 10.0, scale: 0.5, flags: 2}}
+  - {y: "0x41200000", rec: {agl: 1.0, ground: 7.0, below: 5.0, cy: 2.0, py: 1.0, floor: 10.0, scale: 0.5, flags: 0}}
+  - {y: "0x41200000", rec: {agl: 11.0, ground: 7.0, below: 5.0, cy: 2.0, py: 1.0, floor: 10.0, scale: 0.5, flags: 0}}
+  - {y: "0x41200001", rec: {agl: 1.0, ground: 3.0, below: 5.0, cy: 2.0, py: 1.0, floor: 10.0, scale: 0.5, flags: 0}}
+  - {y: "nan", rec: {agl: 1.0, ground: 3.0, below: 5.0, cy: 2.0, py: 1.0, floor: 10.0, scale: 0.5, flags: 2}}
+  - {y: 0.0, rec: {agl: 1.0, ground: 3.0, below: 5.0, cy: 0.0, py: 0.0, floor: 0.0, scale: 0.5, flags: 2}}
+generate: {seed: 31, count: 24, edges: true}
