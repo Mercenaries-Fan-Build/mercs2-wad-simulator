@@ -73,6 +73,13 @@
 
 use crate::le::{f32_at, put_f32, put_u16, put_u32, u16_at, u32_at, u8_at};
 
+/// `0x0082E230`: where a cue's multi-track body starts, as an offset into the cue. `multi_track` is the cue's `+0x05`
+/// byte; when it is 0 the cue has no body of its own and the exe answers its static record `0x0198DAEC`, here `None`.
+/// Otherwise the body is at `+0x10`, `0x40` further when the cue's `+0x04` byte (`extended`) is non-zero.
+pub fn body_start(extended: u8, multi_track: u8) -> Option<usize> {
+    (multi_track != 0).then_some(0x10 + if extended != 0 { 0x40 } else { 0 })
+}
+
 /// Size of the multi-track header, and the start of its first table.
 pub const HEADER_END: usize = 0x44;
 /// Size of a track header, and the start of its automation table.
