@@ -4,7 +4,7 @@
 # image_layout: pe
 # function: 0x0070b610
 # name: oscillator C, critically damped return, 0x70B610 (Oscillator::step_c, camera_shake.rs)
-# spec_sha256: 685724c579f9780067fadd3cd3c3d53cf554fcba0933ce0130cd60f3649c54bf
+# spec_sha256: b9a884b1269f365e2c30c221c432d1dfd83a462aa44971a2a63993f17b6338c2
 # convention: thiscall
 # pops: 4
 # fpu_cw: 0x027f
