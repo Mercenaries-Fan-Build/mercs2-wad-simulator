@@ -1,0 +1,30 @@
+name: hkpBoxShape::getAabb, 0x8A81D0 (BoxShape::get_aabb, shape.rs; calls 0x8A8BC0 as the rotated-extents helper)
+function: 0x008a81d0
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+# Entry: ECX = this (the box), [esp+4] = t (transform), [esp+8] = tol (f32), [esp+0xC] = out.
+#   r = f32(this+0x10 radius + tol). The helper 0x8A8BC0(t, this+0x20 (halfExtents), r, out) is called with cdecl
+#   pushes (0x8A81F1) and the caller pops 0x10 (ADD ESP,0x10), then ret 0xC pops the three stack args.
+# Reads: this+0x10, this+0x20..0x2C (through the helper), t, tol. Writes: out (through the helper).
+# Branches: none here; the helper's own branches are the exe's 0x8A8BC0 (called as it is).
+args:
+  - {name: self, kind: inout, size: 64, reg: ecx, fields: [
+      {name: radius, offset: 0x10, kind: f32, min: 0, max: 100, default: 0.0},
+      {name: hx, offset: 0x20, kind: f32, min: 0, max: 100, default: 1.0},
+      {name: hy, offset: 0x24, kind: f32, min: 0, max: 100, default: 1.0},
+      {name: hz, offset: 0x28, kind: f32, min: 0, max: 100, default: 1.0},
+      {name: hw, offset: 0x2C, kind: f32, min: 0, max: 100, default: 1.0}]}
+  - {name: t, kind: in, size: 64, fields: [
+      {name: tx, offset: 0x30, kind: f32, min: -1000, max: 1000, default: 0.0},
+      {name: ty, offset: 0x34, kind: f32, min: -1000, max: 1000, default: 0.0},
+      {name: tz, offset: 0x38, kind: f32, min: -1000, max: 1000, default: 0.0},
+      {name: tw, offset: 0x3C, kind: f32, min: -1000, max: 1000, default: 1.0}]}
+  - {name: tol, kind: f32, min: 0, max: 10, default: 0.0}
+  - {name: out, kind: out, size: 32, fill: 0xCD}
+capture: ["out:out"]
+cases:
+  - {self: {radius: 0.0, hx: 1.0, hy: 1.0, hz: 1.0}, t: {tx: 0.0, ty: 0.0, tz: 0.0, tw: 1.0}, tol: 0.0}
+  - {self: {radius: 0.5, hx: 2.0, hy: 3.0, hz: 4.0}, t: {tx: 10.0, ty: -3.0, tz: 7.5, tw: 1.0}, tol: 0.0}
+  - {self: {radius: 0.0, hx: 0.0, hy: 0.0, hz: 0.0}, t: {tx: 0.0, ty: 0.0, tz: 0.0, tw: 0.0}, tol: 0.0}
+generate: {seed: 7, count: 120, edges: true}
