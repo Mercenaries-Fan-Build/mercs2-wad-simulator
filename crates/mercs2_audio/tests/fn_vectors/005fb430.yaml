@@ -9,8 +9,8 @@ fpu_cw: 0x027F
 # The block M is at 0x01180000 in the image (the function touches nothing else there); it is given as small globals:
 #   the index word and, for regions 0..2, the window [region+0x115C .. +0x1164) (request word, +0x1160 dynamic byte,
 #   +0x1161 timer-update byte, +0x1162 an unmodelled byte, +0x1163 pending byte).
-# Branches: only the gate on 0x00DF67F4 (set to 1 here: the port has no such gate) and the straight line.
-poke: [{address: 0x00DF67F4, bytes: "01"}]
+# Branches: the gate on 0x00DF67F4 (a one-byte global, 0 or 1; its start value in the image is 1, the only writer is the
+#   config parser 0x4C2C20 at 0x4C3416) and the straight line.
 args:
   - {name: sys, kind: in, reg: eax, size: 0x50, fields: [{name: music, offset: 0x48, kind: int, min: 0x01180000, max: 0x01180000, default: 0x01180000, edges: none}]}
   - {name: hash, kind: int}
@@ -18,9 +18,11 @@ args:
   - {name: r0, kind: global, address: 0x0118115C, size: 8, fields: [{name: req, offset: 0, kind: int}, {name: dyn, offset: 4, kind: u8, min: 0, max: 1, default: 1, edges: bounded}, {name: timer, offset: 5, kind: u8, min: 0, max: 1, default: 1, edges: bounded}, {name: pad, offset: 6, kind: u8}, {name: pend, offset: 7, kind: u8, min: 0, max: 1, default: 0, edges: bounded}]}
   - {name: r1, kind: global, address: 0x011822F8, size: 8, fields: [{name: req, offset: 0, kind: int}, {name: dyn, offset: 4, kind: u8, min: 0, max: 1, default: 1, edges: bounded}, {name: timer, offset: 5, kind: u8, min: 0, max: 1, default: 1, edges: bounded}, {name: pad, offset: 6, kind: u8}, {name: pend, offset: 7, kind: u8, min: 0, max: 1, default: 0, edges: bounded}]}
   - {name: r2, kind: global, address: 0x01183494, size: 8, fields: [{name: req, offset: 0, kind: int}, {name: dyn, offset: 4, kind: u8, min: 0, max: 1, default: 1, edges: bounded}, {name: timer, offset: 5, kind: u8, min: 0, max: 1, default: 1, edges: bounded}, {name: pad, offset: 6, kind: u8}, {name: pend, offset: 7, kind: u8, min: 0, max: 1, default: 0, edges: bounded}]}
+  - {name: gate, kind: global, address: 0x00DF67F4, size: 1, fields: [{name: g, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: bounded}]}
 capture: ["mem:0x0118115C:8", "mem:0x011822F8:8", "mem:0x01183494:8"]
 cases:
   - {hash: 0x12345678, cur: {index: 0}}
   - {hash: 0, cur: {index: 1}}
   - {hash: "0xFFFFFFFF", cur: {index: 2}}
+  - {hash: 0x12345678, cur: {index: 1}, gate: {g: 0}}
 generate: {seed: 5880880, count: 60, edges: true}
