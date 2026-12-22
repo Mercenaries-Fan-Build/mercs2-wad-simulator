@@ -1,2 +1,305 @@
 //! The game-session object (state at `+0xC`, send channels through `+0x40`) and the player-pose packing reached from
 //! `0x707820` (exe `0x6D0000..0x6D1CB0`).
+//!
+//! The session object of `0x6D0150` has the game-session state at `+0xC` (1, 2 or 3: `0x6D06F0` switches on it), the player
+//! count at `+0x10`, a pair of send channels behind `+0x40` (`+0x24` is the per-player channel, `+0x28` the primary one) and
+//! a state machine at `+0x160` (the current state index, then one object per state, the state listener at `+0x404`).
+//!
+//! The pose record is the per-player replicated pose the packers fill: `+0..8` the packed position delta (`0x6D2DD0`),
+//! `+8..` the packed velocity (`0x6D30F0`), `+0xC` flag bits, `+0x11..0x19` the packed zero delta of `0x6D1620`,
+//! `+0x19/+0x1A/+0x1B` three angle bytes, `+0x1C` flag bits (u16). The two packers are not in the port: the functions here
+//! reach them through [`PoseHost`], whose logging implementation prints one `[unported]` line per call.
+
+use mercs2_core::math::floor;
+
+/// `0x6D0000`: bytes copied between two pose records.
+pub const POSE_COPY_LEN: usize = 0x74;
+
+/// The offsets (words) of [`POSE_COPY_LEN`] that `0x6D0000` moves as integers with `mov`; every other word moves as an
+/// x87 `fld` / `fstp` of a single.
+const POSE_COPY_INT_WORDS: [usize; 8] = [0x00, 0x04, 0x14, 0x24, 0x34, 0x44, 0x54, 0x64];
+
+/// A single through `fld m32` / `fstp m32`: a signalling NaN leaves quiet (the processor sets the top mantissa bit at the
+/// load), every other value is unchanged.
+fn x87_copy_f32(bits: u32) -> u32 {
+    let is_nan = (bits & 0x7F80_0000) == 0x7F80_0000 && (bits & 0x007F_FFFF) != 0;
+    if is_nan {
+        bits | 0x0040_0000
+    } else {
+        bits
+    }
+}
+
+/// `0x6D0000` (`eax` = destination, `ecx` = source): copies a 0x74-byte pose record word by word, the integer words
+/// (`+0`, `+4`, `+0x14`, `+0x24`, `+0x34`, `+0x44`, `+0x54`, `+0x64`) with `mov`, the other twenty-one with `fld` / `fstp`.
+pub fn copy_pose_record(dst: &mut [u8; POSE_COPY_LEN], src: &[u8; POSE_COPY_LEN]) {
+    for at in (0..POSE_COPY_LEN).step_by(4) {
+        let w = u32::from_le_bytes([src[at], src[at + 1], src[at + 2], src[at + 3]]);
+        let w = if POSE_COPY_INT_WORDS.contains(&at) { w } else { x87_copy_f32(w) };
+        dst[at..at + 4].copy_from_slice(&w.to_le_bytes());
+    }
+}
+
+/// One send channel of the session's `+0x40` pair, as the exe calls it through its vtable.
+pub trait SessionChannel {
+    /// Vtable slot `+4`: whether the channel can send.
+    fn ready(&mut self) -> bool;
+    /// Vtable slot `+8` (one pushed argument, popped by the callee): opens the channel for player `index`; false when it
+    /// is refused.
+    fn open(&mut self, index: i32) -> bool;
+}
+
+/// The pair `[session+0x40]` points to.
+pub struct SessionLinks {
+    /// `+0x24`: the per-player channel.
+    pub per_player: Option<Box<dyn SessionChannel>>,
+    /// `+0x28`: the primary channel.
+    pub primary: Option<Box<dyn SessionChannel>>,
+}
+
+/// A state object of the session's state machine (`+0x164 + 4 * state`).
+pub trait SessionState {
+    /// Vtable slot `+0`, run when the machine enters the state.
+    fn enter(&mut self);
+    /// Vtable slot `+4`, run when the machine leaves the state.
+    fn leave(&mut self);
+}
+
+/// The listener at `+0x404` of the state table; the exe passes it the table's address, the previous state and the new one.
+pub trait StateListener {
+    /// Vtable slot `+4`.
+    fn changed(&mut self, from: i32, to: i32);
+}
+
+/// The state table at session `+0x160`: `current` (`-1` before the first state), the state objects, the listener.
+pub struct StateMachine {
+    /// `+0x160`.
+    pub current: i32,
+    /// `+0x164 + 4 * i`.
+    pub states: Vec<Box<dyn SessionState>>,
+    /// `+0x404`.
+    pub listener: Option<Box<dyn StateListener>>,
+}
+
+/// The game-session object.
+pub struct GameSession {
+    /// `+0xC`.
+    pub state: i32,
+    /// `+0x10`.
+    pub player_count: i32,
+    /// `[+0x40]`.
+    pub links: Option<SessionLinks>,
+    /// `+0x160`.
+    pub machine: StateMachine,
+}
+
+/// The state index `0x6D0810` moves the machine to.
+pub const SESSION_STATE_3: usize = 3;
+
+impl GameSession {
+    /// `0x6D06F0` (`edx` = the session, `ecx` = `index`): whether the channel for player `index` is ready and opens,
+    /// by the session state (`+0xC`): 1: `index` 0 and the primary channel ready and opened for 0; 2: `index` 0: primary
+    /// ready and opened for 0, then per-player ready and opened for 0; `index` above 0 (below the player count): the
+    /// per-player channel opened for `index`; 3: the per-player channel opened for `index` (any `index` below the player
+    /// count, 0 included); any other state: false.
+    pub fn slot_open(&mut self, index: i32) -> bool {
+        let player_count = self.player_count;
+        let (per_player, primary) = match self.links.as_mut() {
+            Some(l) => (l.per_player.as_mut(), l.primary.as_mut()),
+            None => (None, None),
+        };
+        let indexed = |per_player: Option<&mut Box<dyn SessionChannel>>| -> bool {
+            if index < 0 || index >= player_count {
+                return false;
+            }
+            match per_player {
+                Some(p) => p.open(index),
+                None => false,
+            }
+        };
+        match self.state {
+            1 => {
+                if index != 0 {
+                    return false;
+                }
+                match primary {
+                    Some(p) => p.ready() && p.open(0),
+                    None => false,
+                }
+            }
+            2 => {
+                if index != 0 {
+                    return indexed(per_player);
+                }
+                let Some(p) = primary else { return false };
+                if !p.ready() || !p.open(0) {
+                    return false;
+                }
+                match per_player {
+                    Some(q) => q.ready() && q.open(0),
+                    None => false,
+                }
+            }
+            3 => indexed(per_player),
+            _ => false,
+        }
+    }
+
+    /// `0x6D07B0` (`esi` = the session): the primary channel ready and opened for player 0.
+    pub fn primary_open(&mut self) -> bool {
+        match self.links.as_mut().and_then(|l| l.primary.as_mut()) {
+            Some(p) => p.ready() && p.open(0),
+            None => false,
+        }
+    }
+
+    /// `0x6D0860` (`esi` = the session, one stacked argument): the per-player channel ready and opened for `index`.
+    pub fn per_player_open(&mut self, index: i32) -> bool {
+        match self.links.as_mut().and_then(|l| l.per_player.as_mut()) {
+            Some(p) => p.ready() && p.open(index),
+            None => false,
+        }
+    }
+
+    /// `0x6D0810` (`eax` = the session): sets the state machine's current state to [`SESSION_STATE_3`]; when there was a
+    /// state before (not `-1`) its object is left, the new state's object is entered, then the listener is told (previous
+    /// state, 3).
+    pub fn enter_state_3(&mut self) {
+        let from = self.machine.current;
+        self.machine.current = SESSION_STATE_3 as i32;
+        if from != -1 {
+            if let Some(s) = usize::try_from(from).ok().and_then(|i| self.machine.states.get_mut(i)) {
+                s.leave();
+            }
+        }
+        if let Some(s) = self.machine.states.get_mut(SESSION_STATE_3) {
+            s.enter();
+        }
+        if from != -1 {
+            if let Some(l) = self.machine.listener.as_mut() {
+                l.changed(from, SESSION_STATE_3 as i32);
+            }
+        }
+    }
+}
+
+/// `0x6D08B0` (`ecx` = `count`, `esi` = the array): sorts `items[..count]` by `key` from the largest down, a quicksort
+/// that takes the middle element's key as the pivot and keeps its ranges on an explicit stack; returns the number of
+/// swaps made. `count` of 1 or less sorts nothing and returns 0. The exe's items are pointers to records whose float at
+/// `+8` is the key (the per-player relevance of `0x6CF080`).
+pub fn sort_by_key_descending<T>(items: &mut [T], count: i32, key: impl Fn(&T) -> f32) -> i32 {
+    if count <= 1 {
+        return 0;
+    }
+    let mut swaps = 0i32;
+    let mut ranges: Vec<(i32, i32)> = vec![(0, count - 1)];
+    while let Some((lo, hi)) = ranges.pop() {
+        let mut i = lo;
+        let mut j = hi;
+        if lo <= hi {
+            let pivot = key(&items[((lo + hi) >> 1) as usize]);
+            loop {
+                while key(&items[i as usize]) > pivot {
+                    i += 1;
+                }
+                while pivot > key(&items[j as usize]) {
+                    j -= 1;
+                }
+                if i > j {
+                    break;
+                }
+                items.swap(i as usize, j as usize);
+                swaps += 1;
+                i += 1;
+                j -= 1;
+                if i > j {
+                    break;
+                }
+            }
+        }
+        if lo < j {
+            ranges.push((lo, j));
+        }
+        if i < hi {
+            ranges.push((i, hi));
+        }
+    }
+    swaps
+}
+
+/// The length of a pose record up to and including the flag word at `+0x1C`.
+pub const POSE_RECORD_LEN: usize = 0x1E;
+
+/// A pose record: the bytes `0x6D0B60`, `0x6D1620`, `0x6D1070` and `0x6D1CB0` touch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoseRecord {
+    pub bytes: [u8; POSE_RECORD_LEN],
+}
+
+/// The two packers the pose functions call; neither is in the port.
+pub trait PoseHost {
+    /// `0x6D2DD0` (`eax` = the three floats, `esi` = `dest`, eight bytes written): each float's offset from the lower end
+    /// of its range over the range's width, clamped to `0..1`, scaled and packed. Every range is -500 to 500.
+    fn pack_position(&mut self, delta: [f32; 3], dest: &mut [u8]);
+    /// `0x6D30F0` (`eax` = the three floats, one stacked `dest`): the velocity packer. Its ranges: x -50 to 50, y -100 to
+    /// 50, z -50 to 50.
+    fn pack_velocity(&mut self, v: [f32; 3], dest: &mut [u8]);
+}
+
+/// The host that stands where the packers are: logs one `[unported]` line per call and writes nothing.
+pub struct UnportedPoseHost;
+
+impl PoseHost for UnportedPoseHost {
+    fn pack_position(&mut self, delta: [f32; 3], _dest: &mut [u8]) {
+        println!("[unported] 0x006D2DD0 pose position pack of {:?}: record bytes not written", delta);
+    }
+
+    fn pack_velocity(&mut self, v: [f32; 3], _dest: &mut [u8]) {
+        println!("[unported] 0x006D30F0 pose velocity pack of {:?}: record bytes not written", v);
+    }
+}
+
+/// The range edge `0x6D09E0` and `0x6D0B60` test and pack against: -500 (`0xBEAC34`) and 500 (`0xD2D820`).
+pub const POSE_POSITION_LIMIT: f32 = 500.0;
+
+/// `0x6D09E0` (`eax` = `a`, `ecx` = `b`, `esi` = `dest`): the offset `a - b` per axis; false when any axis lies outside
+/// -500..500 (a NaN passes: the exe tests `-500 > d` and `d > 500` with `comiss`); otherwise packs the offset into `dest`
+/// through [`PoseHost::pack_position`] and returns true.
+pub fn pose_position_pack(host: &mut dyn PoseHost, a: &[f32; 3], b: &[f32; 3], dest: &mut [u8]) -> bool {
+    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    for v in d {
+        if -POSE_POSITION_LIMIT > v || v > POSE_POSITION_LIMIT {
+            return false;
+        }
+    }
+    host.pack_position(d, dest);
+    true
+}
+
+/// `0x6D0AD0` (`eax` = `dest`, one stacked pointer to the three floats `v`): packs `v` through
+/// [`PoseHost::pack_velocity`].
+pub fn pose_velocity_pack(host: &mut dyn PoseHost, v: &[f32; 3], dest: &mut [u8]) {
+    host.pack_velocity(*v, dest);
+}
+
+/// `0x6D0B60` (`eax` = the record): packs a zero position into `+0` and a zero velocity into `+8`, then sets bit 0 of
+/// the flag byte at `+0xC` and keeps bits 0 and 7 only (`(b & 0x81) | 1`).
+pub fn pose_reset(host: &mut dyn PoseHost, rec: &mut PoseRecord) {
+    host.pack_position([0.0; 3], &mut rec.bytes[0..8]);
+    host.pack_velocity([0.0; 3], &mut rec.bytes[8..]);
+    rec.bytes[0xC] = (rec.bytes[0xC] & 0x81) | 1;
+}
+
+/// `0x6D1620` (`eax` = the record): [`pose_reset`], clears the low four bits of the u16 at `+0x1C`, writes the byte
+/// `trunc(floor(127.5))` (`0x7F`; `floor` = `0x407840`, `fistp` with the truncating control word) to `+0x19`, `+0x1A` and
+/// `+0x1B`, and packs a zero position into `+0x11`.
+pub fn pose_defaults(host: &mut dyn PoseHost, rec: &mut PoseRecord) {
+    pose_reset(host, rec);
+    let flags = u16::from_le_bytes([rec.bytes[0x1C], rec.bytes[0x1D]]) & 0xFFF0;
+    rec.bytes[0x1C..0x1E].copy_from_slice(&flags.to_le_bytes());
+    let angle = floor(f64::from(127.5f32)) as i32 as u8;
+    rec.bytes[0x1B] = angle;
+    rec.bytes[0x19] = angle;
+    rec.bytes[0x1A] = angle;
+    host.pack_position([0.0; 3], &mut rec.bytes[0x11..0x19]);
+}
