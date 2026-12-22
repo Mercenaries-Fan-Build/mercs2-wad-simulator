@@ -1282,9 +1282,7 @@ mod fn_vectors_stimulus3_review {
             assert_eq!((pool.base as u32, pool.first, pool.last), (word(&o[10], 4), word(&o[10], 8), word(&o[10], 12)), "case {} the pool", c.index);
             let entries: Vec<u8> = pool.next.iter().flat_map(|e| e.to_le_bytes()).collect();
             assert_eq!(entries, o[11], "case {} the pool's entries", c.index);
-            for i in 0..0x88 {
-                assert_eq!(c.inputs[1][i], o[0][i], "case {} the record's byte {i:#x} is unchanged", c.index);
-            }
+            assert_eq!(c.inputs[1][..0x88], o[0][..0x88], "case {} the record's bytes before the node are unchanged", c.index);
             assert_eq!(word(&o[0], 0x90), 0, "case {} the record's node is cleared (+0x90)", c.index);
             let next_out = [word(&o[0], 0x88), word(&o[1], 0), word(&o[2], 0)];
             for l in 0..4 {
