@@ -56,7 +56,7 @@ mod support {
     }
 }
 
-use mercs2_physics::hkp::activation::set_time_words;
+use mercs2_physics::hkp::activation::{final_energy_test, set_time_words};
 use mercs2_physics::hkp::broadphase::{Aabb32Info, Broadphase};
 use mercs2_physics::hkp::contact::ContactPoint;
 use mercs2_physics::hkp::gsk::GskCache;
@@ -261,4 +261,54 @@ fn fn_00914800_match_point() {
 
 fn word16(b: &[u8], off: usize) -> u16 {
     u16::from_le_bytes([b[off], b[off + 1]])
+}
+
+/// The motion block `Q` of the exe's `0x8EBD70` (offsets from `Q`, see `fn_vectors/008ebd70.yaml`): radius `+0xB0`, the
+/// two deactivation counts (u16 at `+0xA` and `+0xC`; the exe reads their low bytes), linear velocity `+0xD0`, angular
+/// velocity `+0xE0`, the references' w at `+0xFC` and `+0x10C`.
+fn motion_from_block(q: &[u8]) -> Motion {
+    let f = |o: usize| f32::from_bits(word(q, o));
+    let mut m = Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2);
+    m.object_radius = f(0xB0);
+    m.deactivation_num_inactive_frames = [u16::from(q[0xA]) | (u16::from(q[0xB]) << 8), u16::from(q[0xC]) | (u16::from(q[0xD]) << 8)];
+    m.linear_velocity = [f(0xD0), f(0xD4), f(0xD8), f(0xDC)];
+    m.angular_velocity = [f(0xE0), f(0xE4), f(0xE8), f(0xEC)];
+    m.deactivation_ref_position = [[0.0, 0.0, 0.0, f(0xFC)], [0.0, 0.0, 0.0, f(0x10C)]];
+    m
+}
+
+/// `0x8EBD70` (`FUN_008EBD70`, cdecl, pops 0, x87): the final energy test of an island's motions. Arguments: stepInfo
+/// (not read), entities (n object pointers, in order), n and the stride 0xD0. Each object's motion block is `object +
+/// 0xD0` ([`motion_from_block`]); the port's item is [`final_energy_test`] (`activation.rs`). The answer is `al`, the
+/// bool (`0x8EBE6C`, `0x8EBE70`). No float is an output, so the signalling-NaN rule does not apply: a signalling and a
+/// quiet NaN are both unordered for the comparisons on both sides.
+#[test]
+fn fn_008ebd70_final_energy_test() {
+    let v = load(include_str!("fn_vectors/008ebd70.vec"), "0x008ebd70");
+    let rows = all_returned(&v);
+    assert_eq!(rows.len(), 723);
+    let (mut yes, mut no) = (0, 0);
+    let mut by_count = [0usize; 4];
+    let mut capped = 0;
+    for c in rows {
+        let n = c.input_u32(2) as usize;
+        assert!(n <= 3, "case {} n is bounded by the spec", c.index);
+        assert_eq!(c.input_u32(3), 0xD0, "case {} the stride is 0xD0", c.index);
+        by_count[n] += 1;
+        let objects = [&c.inputs[4], &c.inputs[5], &c.inputs[6]];
+        let motions: Vec<Motion> = (0..n).map(|k| motion_from_block(&objects[k][0xD0..])).collect();
+        if motions.iter().any(|m| m.object_radius > 1.0) {
+            capped += 1;
+        }
+        let answer = final_energy_test(&motions);
+        assert_eq!(c.output_u32(0) & 0xFF, u32::from(answer), "case {} the bool answer in al", c.index);
+        if answer {
+            yes += 1;
+        } else {
+            no += 1;
+        }
+    }
+    assert!(by_count.iter().all(|&k| k > 0), "every count n = 0..=3 is in the vectors: {by_count:?}");
+    assert!(yes > 0 && no > 0, "both answers are in the vectors ({yes} true, {no} false)");
+    assert!(capped > 0, "the radius cap (r > 1) is exercised by some rows");
 }
