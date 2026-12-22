@@ -363,7 +363,7 @@ fn spline_object(this: &[u8]) -> SplineSwapObject {
 fn fn_009f7ad0_spline_endian_swap() {
     let v = load(include_str!("fn_vectors/009f7ad0.vec"), "0x009f7ad0");
     let (ok, other) = split(&v);
-    let mut changed = 0;
+    let (mut changed, mut hand_laid) = (0, 0);
     for c in &ok {
         let this = &c.inputs[0];
         assert_eq!(word(this, 0x70) % 16, 0, "row {}: the data buffer is not 16-aligned", c.index);
@@ -371,9 +371,15 @@ fn fn_009f7ad0_spline_endian_swap() {
         assert_eq!(spline_endian_swap(&spline_object(this), &words(&c.inputs[1]), &mut data), Some(()), "row {}", c.index);
         assert_eq!(data, c.outputs[0], "row {}", c.index);
         changed += usize::from(data != c.inputs[2]);
+        // rows 10..=17 are the hand-laid headers that vary the value kind and the flags: each swaps something
+        if (10..=17).contains(&c.index) {
+            assert_ne!(data, c.inputs[2], "row {} swapped nothing", c.index);
+            hand_laid += 1;
+        }
     }
     // the hand-laid cases (the generated ones fault or run out of steps before they return)
-    assert!(changed >= 3, "{changed} rows changed the data");
+    assert_eq!(hand_laid, 8);
+    assert!(changed >= 11, "{changed} rows changed the data");
     let (mut faults, mut limits) = (0, 0);
     for c in &other {
         match c.end {
