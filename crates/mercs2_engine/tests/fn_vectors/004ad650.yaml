@@ -1,0 +1,22 @@
+# 0x004AD650, element constructor (the per-element callback of 0x4AD540's array constructor): ecx = the element, plain ret,
+# eax = ecx. esi = ecx + 0x20 and edi = ecx; call 0x84E180 (esi = the record at element+0x20; a recording stub here: it takes its
+# argument in esi, so its writes and its argument are outside this test), then [esi+0x180] = 0xFFFF (word, element+0x1A0) and
+# [esi+0x182] = [0x196DCA8] (word, element+0x1A2: the default blend word, a global the render code fills).
+# The element is a 0x1B0-byte block: the test compares the whole block, so the bytes the stub leaves are the input's 0xCD fill.
+# Cases: the global 0, 0xFFFF, 0x1234, and generated words.
+function: 0x004ad650
+name: fn_004ad650
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+stubs:
+  - {name: rec, at: 0x0084E180, convention: cdecl, returns: 0}
+args:
+  - {name: elem, kind: inout, size: 0x1B0, reg: ecx, fill: 0xCD}
+  - {name: g_blend, kind: global, address: 0x0196DCA8, size: 2, fields: [{name: v, offset: 0, kind: u16}]}
+capture: [eax, "out:elem", calls]
+cases:
+  - {g_blend: {v: 0}}
+  - {g_blend: {v: 0xFFFF}}
+  - {g_blend: {v: 0x1234}}
+generate: {seed: 4, count: 12, edges: true}
