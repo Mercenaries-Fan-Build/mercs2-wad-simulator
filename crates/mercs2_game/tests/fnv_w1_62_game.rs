@@ -33,7 +33,8 @@ use mercs2_engine::vehicle::controls::{InputRecord, PAD_LEN};
 
 /// `0x004FB090`, the pad record's bits: `held` is bit `i` of pad byte `i` above `0x80` (`i < 0x1A`), `pressed` is
 /// `held` & !`previous`, `released` is `previous` & !`held`. Compared: the LOW words of the three bit fields at the
-/// record's `+0x20` (pressed), `+0x28` (held) and `+0x30` (released). Open, not compared: the high words (the port
+/// record's `+0x20` (pressed), `+0x28` (held) and `+0x30` (released), and the pad bytes `0..0x1A`, which the exe leaves
+/// unchanged. Open, not compared: the high words (the port
 /// keeps 32 bits; the exe's high word of `held` is always 0), the menu flag byte `+0x1A` and the globals
 /// `0x014A3830`, `0x014A3818`, `0x014A381C` and the `+0x3B4` read at `0x4FB147`, which the port does not model.
 #[test]
@@ -49,6 +50,8 @@ fn fn_004fb090_button_bits() {
         let port = InputRecord::new(device, [false; 25], [0.0, 0.0], 0.0, 0, previous);
         // Output 2 is the record after the call.
         let record_out = &c.outputs[2];
+        // The exe leaves the pad bytes `0..0x1A` as they were (it writes `+0x1A` and the words from `+0x20`).
+        assert_eq!(&port.pad[..], &record_out[..PAD_LEN], "case {}: pad bytes", c.index);
         assert_eq!(port.pressed, support::word(record_out, 0x20), "case {}: pressed (low word)", c.index);
         assert_eq!(port.held, support::word(record_out, 0x28), "case {}: held (low word)", c.index);
         assert_eq!(port.released, support::word(record_out, 0x30), "case {}: released (low word)", c.index);
