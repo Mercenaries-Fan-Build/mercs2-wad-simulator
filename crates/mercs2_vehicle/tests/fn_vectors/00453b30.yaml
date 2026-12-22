@@ -1,0 +1,45 @@
+name: helicopter rotor/current decay, 0x453B30 (FUN_00453B30, heli::decay)
+function: 0x00453b30
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: [esp+4] = current (f32, the first stack argument); xmm0 = factor (f32); xmm2 = dt (f32). xmm1 and xmm3 are scratch.
+# Constants read from the image (.rdata, not written by this function):
+#   [0xBCD278] = the 1/60 s step (`step`, 0x3C888889), [0xB92B3C] = 1e-5 (0x3727C5AC, the floor's factor),
+#   [0xBEAA78] = 16.67 s (0x41855556, the dt cap), [0xBEAA74] = 0.9999 (0x3F7FF972), [0xBEAA2C] = -0.0,
+#   [0xB9B664] = 1.0, [0xBEAA70] = the share factor (0x426FFFFF, 59.99999 as the exe holds it).
+# Steps (x87-free SSE, each store a float):
+#   floor = factor * 1e-5 (0x453B3A).
+#   dt > 16.67 (0x453B42 JBE falls through): factor > 0.9999 returns current (0x453B4D), else 0 (0x453B54).
+#   else step loop: while dt > step (0x453BAE/0x453BB1 back edge to 0x453B81): if floor^2 > (-0.0 - c)^2 (0x453B94 JA) return 0;
+#   c = (-0.0 - c)*keep + c with keep = 1 - factor (0x453B99-0x453BA4); dt -= step (0x453BA7).
+#   Final (dt <= step, 0x453BB3-0x453BDB): share = dt*s; return ((-0.0 - c)*keep + c)*share + (1 - share)*c.
+# Branches and the cases that reach them (the explicit cases below, in order):
+#   0 dt 20, factor 1.0: over the cap, factor over 0.9999 -> current (0x453B4D).
+#   1 dt 20, factor 0.5: over the cap, factor under -> 0 (0x453B54).
+#   2 dt 0.001 (<= step): the final part with no loop (0x453BB3).
+#   3 dt 0.1, current 1e-6, factor 0.5: the loop's first floor check returns 0 (0x453B94 JA taken).
+#   4 dt 0.1, current 1.0, factor 0.5: loop runs, then the final part.
+#   5 dt = step exactly: JBE at 0x453B78 with dt == step (final part).
+#   6 dt = 16.67 exactly: the cap's JBE (not over the cap) -> loop path.
+#   7 NaN dt and NaN factor: the unordered compares.
+# Non-finite and edge values come from the generator (f32 edges on every argument).
+args:
+  - {name: current, kind: f32, min: -10, max: 10, default: 0.0}
+  - {name: factor, kind: f32, reg: xmm0, min: 0, max: 1, default: 0.5}
+  - {name: dt, kind: f32, reg: xmm2, min: 0, max: 20, default: 0.1}
+capture: [xmm0_lo32]
+cases:
+  - {current: 3.0, factor: 1.0, dt: 20.0}
+  - {current: 3.0, factor: 0.5, dt: 20.0}
+  - {current: 2.0, factor: 0.5, dt: 0.001}
+  - {current: 1.0e-6, factor: 0.5, dt: 0.1}
+  - {current: 1.0, factor: 0.5, dt: 0.1}
+  - {current: 1.0, factor: 0.5, dt: "0x3C888889"}
+  - {current: 1.0, factor: 0.5, dt: "0x41855556"}
+  - {current: 1.0, factor: 0.5, dt: "nan"}
+  - {current: "nan", factor: 0.5, dt: 0.1}
+  - {current: 1.0, factor: "nan", dt: 0.1}
+  - {current: "-0", factor: 0.5, dt: 0.1}
+  - {current: 0.25, factor: 0.99, dt: 16.6666}
+generate: {seed: 3453, count: 200, edges: true}
