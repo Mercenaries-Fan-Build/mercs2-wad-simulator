@@ -421,6 +421,36 @@ pub fn layer2_sample(map: &Watermap, x: f32, z: f32) -> f32 {
     (bottom - top) * pz + top
 }
 
+/// `FUN_004819C0(point in EAX, map in ECX)` (called at `0x487045` by the reflection pass `FUN_00486FA0`): the
+/// bilinear of the watermap's coarse height grid (u16, `[map+0x4C]`) under `(x, z)`, in metres: each corner is
+/// `value · [+0x54] + [+0x50]` ([`WatrTail::coarse_scale`], [`WatrTail::coarse_bias`]). The grid's cell is
+/// `[+0x2C]` ([`WatrTail::coarse_cell`]) and its origin the map's own (`[+0x30]`, `[+0x38]`). The x index is
+/// clamped to `[+0x24] − 1` and is the row stride; the z index is clamped to `[+0x20] − 1`: the header's word
+/// `+32` ([`WatrTail::coarse_height`]) counts x and word `+28` ([`WatrTail::coarse_width`]) counts z, as
+/// [`static_height`]'s grid does. `None`: the map has no coarse grid, or a clamped corner lies outside the
+/// array (the executable reads past it; the grid counts of a loaded map keep every corner inside).
+pub fn coarse_height_sample(map: &Watermap, x: f32, z: f32) -> Option<f32> {
+    let tail = map.tail()?;
+    let (nx, nz) = (tail.coarse_height as i32, tail.coarse_width as i32);
+    let inv = C_ONE / tail.coarse_cell; // 0x4819D9
+    let fx = (x - map.origin_x) * inv; // [+0x30]
+    let fz = (z - map.origin_z) * inv; // [+0x38]
+    let px = fx - floor_407840(fx);
+    let pz = fz - floor_407840(fz);
+    let (i, j) = (cvttss2si(fx), cvttss2si(fz));
+    // 0x481A4F..0x481A9B: signed clamps to [0, n - 1]; the `+ 1` wraps as the `lea` does.
+    let clamp = |v: i32, n: i32| if v < 0 { 0 } else if v > n - 1 { n - 1 } else { v };
+    let (i0, j0, i1, j1) = (clamp(i, nx), clamp(j, nz), clamp(i.wrapping_add(1), nx), clamp(j.wrapping_add(1), nz));
+    let corner = |i: i32, j: i32| -> Option<f32> {
+        let k = usize::try_from(nx.wrapping_mul(j).wrapping_add(i)).ok()?;
+        Some(f32::from(*tail.coarse.get(k)?) * tail.coarse_scale + tail.coarse_bias)
+    };
+    let (v00, v01, v10, v11) = (corner(i0, j0)?, corner(i1, j0)?, corner(i0, j1)?, corner(i1, j1)?);
+    let a = (v01 - v00) * px + v00;
+    let b = (v11 - v10) * px + v10;
+    Some((b - a) * pz + a)
+}
+
 impl Waterline<'_> {
     /// [`static_height`] on this watermap; `None` with no watermap, as with four dry cells.
     pub fn static_height(&self, x: f32, z: f32) -> Option<f32> {
