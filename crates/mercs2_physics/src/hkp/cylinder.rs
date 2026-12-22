@@ -462,3 +462,50 @@ mod fn_vectors {
         }
     }
 }
+
+/// Lane p2_physics_7: the exe's own bytes for `preset_perpendiculars` (`tests/fn_vectors/008c2370.vec`, run by
+/// `mercs2_probe fn-vectors`), against the private method.
+#[cfg(test)]
+mod fn_vectors_p2_physics_7 {
+    use super::CylinderShape;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// `0x8C2370` (`FUN_008c2370`, thiscall, `ret`): perp1 = `[this+0x40]`, perp2 = `[this+0x50]`, from the axis
+    /// B − A (`[this+0x20]` and `[this+0x30]`). The whole block is compared: the exe writes nothing else.
+    #[test]
+    fn fn_008c2370_preset_perpendiculars() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/008c2370.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x008c2370"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.cases.len(), 63);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let obj = &c.inputs[0];
+            let f = |o: usize| f32::from_bits(word(obj, o));
+            let lanes = |o: usize| [f(o), f(o + 4), f(o + 8), f(o + 12)];
+            let mut s = CylinderShape {
+                radius: f(0x10),
+                cylinder_radius: f(0x14),
+                base_radius_factor: f(0x18),
+                vertex_a: lanes(0x20),
+                vertex_b: lanes(0x30),
+                perp1: [0.0; 4],
+                perp2: [0.0; 4],
+            };
+            s.preset_perpendiculars();
+            let mut want = obj.clone();
+            for (base, perp) in [(0x40, s.perp1), (0x50, s.perp2)] {
+                for (k, x) in perp.iter().enumerate() {
+                    want[base + 4 * k..base + 4 * k + 4].copy_from_slice(&x.to_bits().to_le_bytes());
+                }
+            }
+            assert_eq!(c.outputs[0], want, "case {} the block (perp1 at +0x40, perp2 at +0x50)", c.index);
+        }
+    }
+}
