@@ -1,0 +1,13 @@
+name: __libm_sse2_atan2 0x6CD55D38, one operand denormal or huge against an ordinary one (0x6CD56033 with one side scaled)
+function: 0x6CD55D38
+convention: cdecl
+fpu_cw: 0x027F
+# Same routine and conventions as 6cd55d38.yaml; y is below 1e-300, x an ordinary draw, so the exponent gap is past the
+# table and the by-exponent answers 0x6CD55FC9 are reached with either sign of x.
+args:
+  - {name: y, kind: f64, reg: xmm0, min: -1e-300, max: 1e-300}
+  - {name: x, kind: f64, reg: xmm1, min: -1000, max: 1000}
+capture: [xmm0_lo64]
+generate: {seed: 26, count: 600}
+libraries: [msvcr80.dll]
+imports: auto
