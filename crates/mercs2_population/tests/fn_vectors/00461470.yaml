@@ -1,5 +1,5 @@
 # Signed by the porter (lane w1_47_population). Exe bytes, 0x00461470 (stdcall, ret 4): `t` (xmm0) clamped to [0, 1]
-#   (comiss; a NaN is not covered here); the path's point count at +0x1C (edx) and its segment shares at +0x34 (the
+#   (comiss; a NaN passes both compares unchanged); the path's point count at +0x1C (edx) and its segment shares at +0x34 (the
 #   pointer edx_34, one float per segment, count - 1 of them). The segment in edi: the first whose running sum of the
 #   shares is at least the clamped t, else max(count - 2, 0). `u` (the stack's pointer, s0): (t - the sum before it) /
 #   that share, 0.0 when the share is 0, and 1.0 when no segment is taken.
@@ -36,4 +36,19 @@ cases:
   - {edx: {f1c: 4}, xmm0: "0x7fc00000", edx_34: {f0: 0.2, f4: 0.3, f8: 0.5}}
   - {edx: {f1c: 4}, xmm0: "0x7fc00000", edx_34: {f0: 1.0}}
   - {edx: {f1c: 4}, xmm0: "0xffc00000", edx_34: {f0: 1.0}}
+  # Rows added at review. A negative count (`jle` at 0x4614A3 taken, then the max(count-2, 0) tail 0x4614C6: segment 0,
+  # u 1.0; the port holds it as no points); t = +-infinity (clamped), t = -0.0 (passes the clamp unchanged), t exactly 1.0;
+  # a share of -0.0 (ucomiss equal: u 0.0), a negative share, an infinite share, a NaN share (the sum is NaN and never
+  # reaches t: the tail), inexact sums, a subnormal t.
+  - {edx: {f1c: -1}, xmm0: 0.5}
+  - {edx: {f1c: 3}, xmm0: "0x7f800000", edx_34: {f0: 0.5, f4: 0.5}}
+  - {edx: {f1c: 3}, xmm0: "0xff800000", edx_34: {f0: 0.5, f4: 0.5}}
+  - {edx: {f1c: 3}, xmm0: -0.0, edx_34: {f0: 0.5, f4: 0.5}}
+  - {edx: {f1c: 3}, xmm0: 1.0, edx_34: {f0: 0.5, f4: 0.5}}
+  - {edx: {f1c: 3}, xmm0: 0.0, edx_34: {f0: -0.0, f4: 1.0}}
+  - {edx: {f1c: 3}, xmm0: 0.5, edx_34: {f0: -0.5, f4: 2.0}}
+  - {edx: {f1c: 2}, xmm0: 0.5, edx_34: {f0: "0x7f800000"}}
+  - {edx: {f1c: 3}, xmm0: 0.5, edx_34: {f0: "0x7fc00000", f4: 0.7}}
+  - {edx: {f1c: 4}, xmm0: 0.3, edx_34: {f0: 0.1, f4: 0.1, f8: 0.1}}
+  - {edx: {f1c: 3}, xmm0: 1.0e-40, edx_34: {f0: 0.5, f4: 0.5}}
 generate: {seed: 1, count: 40, edges: false}
