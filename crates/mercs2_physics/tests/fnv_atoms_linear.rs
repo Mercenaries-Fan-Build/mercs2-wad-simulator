@@ -125,8 +125,184 @@ mod support {
     }
 }
 
-use mercs2_physics::hkp::joint::{linear_axis_row, linear_axis_row_with_rhs, linear_row_op6, linear_row_op7, linear_row_op8, linear_row_op9_tail, linear_row_plain};
-use support::{accumulator, compare_row, compare_untouched, cursor_moved, float, load, query, returned, snan_row, vec3};
+use mercs2_formats::fn_vectors::Case;
+use mercs2_physics::hkp::joint::{
+    distance_row, linear_atom_row, linear_atom_row_op6, linear_atom_row_op7, linear_axis_row, linear_axis_row_with_rhs, linear_motor_row, linear_row_op6, linear_row_op7, linear_row_op8,
+    linear_row_op9_tail, linear_row_plain, LinearMotorAtom, LinearMotorRuntime, PositionMotor,
+};
+use mercs2_physics::hkp::solver::{joint_header_words, modifier_velocity_record, SchemaRecord};
+use support::{accumulator, compare_row, compare_untouched, cursor_moved, float, load, query, quieted, returned, same_word, snan_row, vec3, word};
+
+/// The exe's words at the start of `exe` against the port's, after the NaN rules.
+fn compare_words(c: &Case, exe: &[u8], port: &[u32]) {
+    let row: Vec<f32> = port.iter().map(|&w| f32::from_bits(w)).collect();
+    compare_row(c.index, snan_row(&c.inputs), exe, &row);
+}
+
+/// The columns and the origin of a 0x40-byte transform block.
+fn frame(b: &[u8]) -> ([[f32; 3]; 3], [f32; 3]) {
+    ([vec3(b, 0), vec3(b, 0x10), vec3(b, 0x20)], vec3(b, 0x30))
+}
+
+/// The wrappers of an atom's row, `(tfa, tfb, atom, query, cursor, rows, acc_a, acc_b)`: `port` builds the row from the
+/// port's inputs, the exe's row is `len` floats of a `size`-byte record.
+fn atom_rows(text: &str, va: &str, len: usize, size: u32, port: impl Fn(&Case) -> Vec<f32>) {
+    let v = load(text, va);
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (v.cases.len(), 0), "every row returns");
+    let mut axes = [0usize; 3];
+    for c in &ok {
+        assert_eq!((c.inputs.len(), c.outputs.len()), (8, 2), "case {}: the arguments in, cursor and rows out", c.index);
+        let row = port(c);
+        assert_eq!(row.len(), len);
+        compare_row(c.index, snan_row(&c.inputs), &c.outputs[1], &row);
+        compare_untouched(c.index, &c.inputs[5], &c.outputs[1], len, 16);
+        cursor_moved(c.index, &c.inputs[4], &c.outputs[0], size);
+        let axis = c.inputs[2][2];
+        if axis < 3 {
+            axes[usize::from(axis)] += 1;
+        }
+    }
+    if va != "0x00a17860" {
+        assert!(axes.iter().all(|&n| n > 0), "each axis of the frame is read {axes:?}");
+    }
+}
+
+fn bodies(c: &Case, at: usize) -> (mercs2_physics::hkp::solver::Accumulator, mercs2_physics::hkp::solver::Accumulator) {
+    (accumulator(&c.inputs[at]), accumulator(&c.inputs[at + 1]))
+}
+
+/// `0x00A179D0`: the port's item is `joint::linear_atom_row`.
+#[test]
+fn fn_00a179d0_linear_atom_row() {
+    atom_rows(include_str!("fn_vectors/00a179d0.vec"), "0x00a179d0", 12, 0x30, |c| {
+        let ((_, pa), (fb, pb), (a, b)) = (frame(&c.inputs[0]), frame(&c.inputs[1]), bodies(c, 6));
+        linear_atom_row(&a, &b, pa, &fb, pb, c.inputs[2][2], &query(&c.inputs[3])).to_vec()
+    });
+}
+
+/// `0x00A19A20`: the port's item is `joint::linear_atom_row_op6`.
+#[test]
+fn fn_00a19a20_linear_atom_row_op6() {
+    atom_rows(include_str!("fn_vectors/00a19a20.vec"), "0x00a19a20", 14, 0x40, |c| {
+        let ((_, pa), (fb, pb), (a, b), atom) = (frame(&c.inputs[0]), frame(&c.inputs[1]), bodies(c, 6), &c.inputs[2]);
+        linear_atom_row_op6(&a, &b, [pa, pb], &fb, atom[2],[float(atom, 4), float(atom, 8)], &query(&c.inputs[3])).to_vec()
+    });
+}
+
+/// `0x00A19AB0`: the port's item is `joint::linear_atom_row_op7`. One word of case 2 is the emulator's, not the
+/// processor's: the atom's float `+4` there is a signalling NaN, which the harness keeps through the wrapper's
+/// `fld`/`fstp` (`0xA19AFF`), so `FMUL` in `0xA239D0` meets a signalling and a quiet NaN and keeps the quiet one. An x87
+/// quiets it at that load, and of the two quiet NaNs keeps the larger significand, as the port does. Both values are
+/// asserted; every other word of the row, and every other case, compares.
+#[test]
+fn fn_00a19ab0_linear_atom_row_op7() {
+    atom_rows(include_str!("fn_vectors/00a19ab0.vec"), "0x00a19ab0", 14, 0x40, |c| {
+        let ((_, pa), (fb, pb), (a, b), atom) = (frame(&c.inputs[0]), frame(&c.inputs[1]), bodies(c, 6), &c.inputs[2]);
+        let mut row = linear_atom_row_op7(&a, &b, [pa, pb], &fb, atom[2],[float(atom, 4), float(atom, 8)], &query(&c.inputs[3])).to_vec();
+        if c.index == 2 {
+            assert_eq!(word(atom, 4), 0x7FA0_0000, "case 2 is the signalling-NaN case");
+            assert_eq!((row[12].to_bits(), word(&c.outputs[1], 0x30)), (0x7FE0_0000, 0xFFC0_0008), "case 2: the two sides' word 12");
+            row[12] = f32::from_bits(word(&c.outputs[1], 0x30));
+        }
+        row
+    });
+}
+
+/// `0x00A17860`: the port's item is `joint::distance_row`. Both sides of its compare are reached.
+#[test]
+fn fn_00a17860_distance_row() {
+    let n = std::cell::Cell::new((0, 0));
+    atom_rows(include_str!("fn_vectors/00a17860.vec"), "0x00a17860", 12, 0x30, |c| {
+        let ((_, pa), (_, pb), (a, b)) = (frame(&c.inputs[0]), frame(&c.inputs[1]), bodies(c, 6));
+        let (above, not) = n.get();
+        n.set(if pa == pb { (above, not + 1) } else { (above + 1, not) });
+        distance_row(&a, &b, pa, pb, float(&c.inputs[2], 4), &query(&c.inputs[3])).to_vec()
+    });
+    assert!(n.get().0 > 0 && n.get().1 > 0, "distances above 0 and not: {:?}", n.get());
+}
+
+/// `0x00A1C7E0`, `(q, A, B, &cursor)` with the atom in `esi`: the port's item is `joint::linear_motor_row`. A row compares
+/// the 0x44 bytes written and the runtime block; where the port answers `None` the exe writes the opcode-3 record that
+/// passes one result (`SchemaRecord::Skip { results: 1 }`) and no runtime value.
+#[test]
+fn fn_00a1c7e0_linear_motor_row() {
+    let v = load(include_str!("fn_vectors/00a1c7e0.vec"), "0x00a1c7e0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (v.cases.len(), 0), "every row returns");
+    let (mut off, mut kept, mut stored, mut first) = (0, 0, 0, 0);
+    for c in &ok {
+        assert_eq!((c.inputs.len(), c.outputs.len()), (10, 3), "case {}: atom, q, A, B, cursor, rows, motor, rt, acc_a, acc_b in", c.index);
+        let [atom, q_bytes, tfa, tfb, cursor, rows, motor, rt, _, _] = std::array::from_fn(|k| c.inputs[k].as_slice());
+        assert_eq!((word(atom, 4), motor[8]), (0x000C_0008, 1), "case {}: the runtime offsets and the motor's type", c.index);
+        let mut q = query(q_bytes);
+        (q.frame_delta_time, q.frame_inv_delta_time) = (float(q_bytes, 0xC), float(q_bytes, 0x10));
+        let motor_object = PositionMotor::new(float(motor, 0xC), float(motor, 0x10), float(motor, 0x14), float(motor, 0x18), float(motor, 0x1C), float(motor, 0x20));
+        let port_atom = LinearMotorAtom { enabled: atom[2] != 0, axis: atom[3], target: float(atom, 8) };
+        let columns = [0, 16, 32].map(|at| [float(tfb, at), float(tfb, at + 4), float(tfb, at + 8), float(tfb, at + 12)]);
+        let mut runtime = LinearMotorRuntime { initialised: rt[8], last_target: float(rt, 12), memory: float(rt, 4) };
+        let has_motor = word(atom, 12) != 0;
+        let (a, b) = bodies(c, 8);
+        let answer = linear_motor_row((&a, &b),&port_atom, has_motor.then_some(&motor_object), &columns, [vec3(tfa, 0x30), vec3(tfb, 0x30)], &mut runtime, &q);
+        let snan = snan_row(&c.inputs);
+        let norm = |w: u32| if snan { quieted(w) } else { w };
+        let (out_rows, out_rt) = (&c.outputs[1], &c.outputs[2]);
+        for at in [8, 12] {
+            let port = if at == 8 { u32::from(runtime.initialised) | (word(rt, 8) & !0xFF) } else { runtime.last_target.to_bits() };
+            assert!(same_word(norm(port), norm(word(out_rt, at))), "case {}: runtime +{at}: port {port:#010x}, exe {:#010x}", c.index, word(out_rt, at));
+        }
+        assert_eq!((&out_rt[..8], &out_rt[16..]), (&rt[..8], &rt[16..]), "case {}: the runtime's other bytes", c.index);
+        match answer {
+            None => {
+                off += 1;
+                assert_eq!((out_rows[0], out_rows[4]), (3, 1), "case {}: opcode 3 passing one result", c.index);
+                compare_untouched(c.index, rows, out_rows, 2, 20);
+                cursor_moved(c.index, cursor, &c.outputs[0], 0x10);
+            }
+            Some(record) => {
+                first += usize::from(rt[8] == 0);
+                kept += usize::from(rt[8] != 0 && float(atom, 8) == float(rt, 12));
+                stored += usize::from(rt[8] != 0 && float(atom, 8) != float(rt, 12));
+                compare_row(c.index, snan, out_rows, &record);
+                compare_untouched(c.index, rows, out_rows, 17, 20);
+                cursor_moved(c.index, cursor, &c.outputs[0], 0x50);
+            }
+        }
+    }
+    assert!(off >= 2 && first > 0 && kept > 0 && stored > 0, "off {off}, first {first}, kept {kept}, stored {stored}");
+}
+
+/// `0x00A22260`: the port's item is `solver::modifier_velocity_record`.
+#[test]
+fn fn_00a22260_modifier_velocity_record() {
+    let v = load(include_str!("fn_vectors/00a22260.vec"), "0x00a22260");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (v.cases.len(), 0), "every row returns");
+    for c in &ok {
+        assert_eq!((c.inputs.len(), c.outputs.len()), (4, 2), "case {}: v, word, cursor, rows in", c.index);
+        let velocity = std::array::from_fn(|k| float(&c.inputs[0], 4 * k));
+        compare_words(c, &c.outputs[1], &modifier_velocity_record(velocity, word(&c.inputs[1], 0)));
+        compare_untouched(c.index, &c.inputs[3], &c.outputs[1], 5, 8);
+        cursor_moved(c.index, &c.inputs[2], &c.outputs[0], 0x20);
+    }
+}
+
+/// `0x00A1C790`: the port's record is `SchemaRecord::JointHeader`, in the exe's bytes by `solver::joint_header_words`.
+#[test]
+fn fn_00a1c790_joint_header_words() {
+    let v = load(include_str!("fn_vectors/00a1c790.vec"), "0x00a1c790");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (v.cases.len(), 0), "every row returns");
+    for c in &ok {
+        assert_eq!((c.inputs.len(), c.outputs.len()), (5, 2), "case {}: q, cursor, runtime, stride, rows in", c.index);
+        let q = &c.inputs[0];
+        let record = SchemaRecord::JointHeader { acc_a: word(q, 0x50) as usize, acc_b: word(q, 0x54) as usize, joint: word(q, 0x48) as usize };
+        let words = joint_header_words(&record, float(&c.inputs[4], 0), c.inputs[3][0], word(&c.inputs[2], 0)).expect("a joint header");
+        compare_words(c, &c.outputs[1], &words);
+        compare_untouched(c.index, &c.inputs[4], &c.outputs[1], 4, 8);
+        cursor_moved(c.index, &c.inputs[1], &c.outputs[0], 0x10);
+    }
+}
 
 /// The bodies' two identity branches each reached: `(idle_a, idle_b, full)` counts.
 fn branches(a: &mercs2_physics::hkp::solver::Accumulator, b: &mercs2_physics::hkp::solver::Accumulator, n: &mut (usize, usize, usize)) {
