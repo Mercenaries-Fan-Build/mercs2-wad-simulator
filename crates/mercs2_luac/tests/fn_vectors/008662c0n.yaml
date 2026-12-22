@@ -1,0 +1,35 @@
+# FUN_008662C0 (pc-v10) `lessequal` (lvm.c:239), the number branch: see 008662c0.yaml for the convention. Both TValues are numbers;
+# `comiss xmm0 = [edi] (r), [ebx] (l); jc` gives 0 when r < l and when either is NaN (unordered sets CF), else 1.
+function: 0x008662c0
+name: fn_008662c0n
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: L, kind: in, reg: eax, size: 0x80}
+  - name: l
+    kind: in
+    size: 8
+    fields:
+      - {name: v, offset: 0, kind: f32, default: 0.0, edges: none}
+      - {name: t, offset: 4, kind: int, default: 3, edges: none}
+  - name: r
+    kind: in
+    size: 8
+    reg: edi
+    fields:
+      - {name: v, offset: 0, kind: f32, default: 0.0, edges: none}
+      - {name: t, offset: 4, kind: int, default: 3, edges: none}
+capture: [eax]
+cases:
+  - {l: {v: "0x3f800000"}, r: {v: "0x40000000"}}   # 1 <= 2
+  - {l: {v: "0x40000000"}, r: {v: "0x3f800000"}}   # 2 <= 1
+  - {l: {v: "0x3f800000"}, r: {v: "0x3f800000"}}   # 1 <= 1
+  - {l: {v: "0x80000000"}, r: {v: "0x00000000"}}   # -0 <= 0
+  - {l: {v: "0x00000000"}, r: {v: "0x80000000"}}   # 0 <= -0
+  - {l: {v: "0x7fc00000"}, r: {v: "0x3f800000"}}   # NaN <= 1
+  - {l: {v: "0x3f800000"}, r: {v: "0x7fc00000"}}   # 1 <= NaN
+  - {l: {v: "0x7fc00000"}, r: {v: "0x7fc00000"}}   # NaN <= NaN
+  - {l: {v: "0xff800000"}, r: {v: "0x7f800000"}}   # -inf <= inf
+  - {l: {v: "0x7f800000"}, r: {v: "0x7f800000"}}   # inf <= inf
+  - {l: {v: "0x00000001"}, r: {v: "0x00000002"}}   # denormal <= denormal
+  - {l: {v: "0xbf800000"}, r: {v: "0x3f800000"}}   # -1 <= 1
