@@ -1,0 +1,74 @@
+# The goal stack's removal of goal i (PC v1.0, `0x005689E0`), plain `ret`, registers: ESI = the goal stack (the agent's block at
+# +0x10: records of 0x38 bytes, the count a signed word at +0x1E4, the flag byte +0x1E6), EDI = i.
+# EDI == 0: `JMP [0x0244F7C8]`, a SecuROM virtual-machine stub (`0x24B84F0`) in every dump: NOT run here, every case has i >= 1.
+# EDI != 0 (`0x5689F7`): memset(record i, 0, 0x38) (`CALL 0x009EE8D8`, the C runtime's memset, `imports: auto`), whatever the
+#   count is. Then, with i below the count (`CMP EDI,ECX; JGE`): the count goes down by one; every record from i to the new count
+#   takes the next one's words +0x00..+0x34 and bytes +0x34, +0x35; the vacated last record is memset to 0 (0x38 bytes). With i not
+#   below the count only the first memset ran. The flag +0x1E6 is set only when i == 0 (`TEST EDI,EDI; JNZ`), so never here.
+# Branches: i below the count, in the middle and as the last; i equal to the count and past it (the memset only); a count of 1
+# and of 4.
+function: 0x005689e0
+name: fn_005689e0
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+args:
+  - name: list
+    kind: inout
+    reg: esi
+    size: 0x1F0
+    fields:
+      - {name: count, offset: 0x1E4, kind: u16, min: 0, max: 4, edges: bounded}
+      - {name: changed, offset: 0x1E6, kind: u8, min: 0, max: 1, edges: none}
+      - {name: k0, offset: 0x00, kind: int, min: 1, max: 0x40, edges: none}
+      - {name: t0, offset: 0x04, kind: int, min: 0, max: 20, edges: none}
+      - {name: w0, offset: 0x08, kind: f32, min: 0.0, max: 10.0, edges: none}
+      - {name: x0, offset: 0x10, kind: f32, min: -10.0, max: 10.0, edges: none}
+      - {name: s0, offset: 0x1C, kind: int, min: -1, max: 7, edges: none}
+      - {name: a0, offset: 0x2C, kind: int, min: 1, max: 99, edges: none}
+      - {name: b0, offset: 0x30, kind: int, min: 1, max: 99, edges: none}
+      - {name: r0, offset: 0x34, kind: u8, min: 1, max: 1, edges: none}
+      - {name: m0, offset: 0x35, kind: u8, min: 0, max: 1, edges: none}
+      - {name: k1, offset: 0x38, kind: int, min: 1, max: 0x40, edges: none}
+      - {name: t1, offset: 0x3C, kind: int, min: 0, max: 20, edges: none}
+      - {name: w1, offset: 0x40, kind: f32, min: 0.0, max: 10.0, edges: none}
+      - {name: x1, offset: 0x48, kind: f32, min: -10.0, max: 10.0, edges: none}
+      - {name: s1, offset: 0x54, kind: int, min: -1, max: 7, edges: none}
+      - {name: a1, offset: 0x64, kind: int, min: 1, max: 99, edges: none}
+      - {name: b1, offset: 0x68, kind: int, min: 1, max: 99, edges: none}
+      - {name: r1, offset: 0x6C, kind: u8, min: 0, max: 1, edges: none}
+      - {name: m1, offset: 0x6D, kind: u8, min: 0, max: 1, edges: none}
+      - {name: k2, offset: 0x70, kind: int, min: 1, max: 0x40, edges: none}
+      - {name: t2, offset: 0x74, kind: int, min: 0, max: 20, edges: none}
+      - {name: w2, offset: 0x78, kind: f32, min: 0.0, max: 10.0, edges: none}
+      - {name: x2, offset: 0x80, kind: f32, min: -10.0, max: 10.0, edges: none}
+      - {name: s2, offset: 0x8C, kind: int, min: -1, max: 7, edges: none}
+      - {name: a2, offset: 0x9C, kind: int, min: 1, max: 99, edges: none}
+      - {name: b2, offset: 0xA0, kind: int, min: 1, max: 99, edges: none}
+      - {name: r2, offset: 0xA4, kind: u8, min: 0, max: 1, edges: none}
+      - {name: m2, offset: 0xA5, kind: u8, min: 0, max: 1, edges: none}
+      - {name: k3, offset: 0xA8, kind: int, min: 1, max: 0x40, edges: none}
+      - {name: t3, offset: 0xAC, kind: int, min: 0, max: 20, edges: none}
+      - {name: w3, offset: 0xB0, kind: f32, min: 0.0, max: 10.0, edges: none}
+      - {name: x3, offset: 0xB8, kind: f32, min: -10.0, max: 10.0, edges: none}
+      - {name: s3, offset: 0xC4, kind: int, min: -1, max: 7, edges: none}
+      - {name: a3, offset: 0xD4, kind: int, min: 1, max: 99, edges: none}
+      - {name: b3, offset: 0xD8, kind: int, min: 1, max: 99, edges: none}
+      - {name: r3, offset: 0xDC, kind: u8, min: 0, max: 1, edges: none}
+      - {name: m3, offset: 0xDD, kind: u8, min: 0, max: 1, edges: none}
+  - {name: at, kind: int, reg: edi, min: 1, max: 6, edges: bounded}
+capture: ["out:list"]
+cases:
+  # the middle of three
+  - [{count: 3, k0: 0x11, k1: 0x20, t1: 5, w1: 2.0, x1: 1.5, s1: 4, a1: 7, b1: 8, r1: 1, m1: 1, k2: 0x15, t2: 6, w2: 3.0, x2: 2.5, s2: 2, a2: 9, b2: 10, r2: 1, m2: 1}, 1]
+  # the last of three
+  - [{count: 3, k0: 0x11, k1: 0x20, t1: 5, k2: 0x15, t2: 6, w2: 3.0, a2: 9, r2: 1}, 2]
+  # the last of four, and the second of four
+  - [{count: 4, k0: 0x11, k1: 0x20, k2: 0x15, k3: 0x23, t3: 3, w3: 1.0, a3: 4, m3: 1}, 3]
+  - [{count: 4, k0: 0x11, k1: 0x20, t1: 9, k2: 0x15, t2: 2, k3: 0x23, t3: 3, w3: 1.0, a3: 4, m3: 1}, 1]
+  # i equal to the count, and past it: the memset only
+  - [{count: 2, k0: 0x11, k1: 0x20, k2: 0x15, t2: 6, w2: 3.0, k3: 0x23}, 2]
+  - [{count: 2, k0: 0x11, k1: 0x20, k2: 0x15, t2: 6, w2: 3.0, k3: 0x23}, 3]
+  # a count of 1, i past it
+  - [{count: 1, k0: 0x11, k1: 0x20}, 1]
+generate: {seed: 5689, count: 150}
