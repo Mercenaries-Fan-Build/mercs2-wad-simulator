@@ -1,0 +1,24 @@
+name: "invert 0x894140 (3x3 inverse in place by cofactors; port chain.rs invert)"
+function: 0x00894140
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x894140..0x8942A4): ECX = the matrix, three columns of four floats (column j at 0x10*j):
+#   the nine xyz floats at 0x00..0x08, 0x10..0x18, 0x20..0x28. Cofactors from those nine; the determinant's first row.
+# Globals: [0xB132E0] (f32) = 0x1D000000 = 2^-69, the floor the determinant is raised to (FLD at 0x894220); the double
+#   [0xB132E8] = 2^-69 (0x3BA0000000000000), the compare value (FCOMP at 0x894213); [0xBEA968] (f64) = +0.0, the fourth
+#   float's factor (FLD at 0x894250). Verified in the image by ghidra_read_bytes: 0xB132E0 `0000001d 00000000 000000000000a03b`,
+#   0xBEA968 `0000000000000000`. The pokes below write those same bytes.
+# Writes (PROVEN): the nine xyz of the inverse at the same offsets, and each column's fourth float = f32(0 * (1/det)) (0x894260,
+#   0x89427E, 0x89429E).
+# Branches: the floor (JP 0x89421E: a determinant ordered below the floor, C0, is replaced; equal, above, and unordered keep it).
+# Calls: none. Captures: the matrix only. EAX is not captured: the function is void.
+poke:
+  - {address: 0x00b132e0, bytes: "0000001d00000000000000000000a03b"}
+  - {address: 0x00bea968, bytes: "0000000000000000"}
+args:
+  - {name: m, kind: this, size: 0x30, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: f10, offset: 16, kind: f32, default: 0.0}, {name: f14, offset: 20, kind: f32, default: 0.0}, {name: f18, offset: 24, kind: f32, default: 0.0}, {name: f20, offset: 32, kind: f32, default: 0.0}, {name: f24, offset: 36, kind: f32, default: 0.0}, {name: f28, offset: 40, kind: f32, default: 0.0}]}
+capture: ["out:m"]
+cases:
+  - {}
+generate: {seed: 1, count: 120, edges: true}
