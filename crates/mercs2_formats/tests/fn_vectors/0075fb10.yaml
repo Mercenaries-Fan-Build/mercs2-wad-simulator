@@ -1,0 +1,26 @@
+# fn-spec: coverage 69/69 instructions (100.0%) by the cases below and the generated ones
+# fn-spec: search: 328 runs, 2 cases
+function: 0x0075fb10
+name: fn_0075fb10
+convention: thiscall
+fpu_cw: 0x027F
+poke: [{address: 0x00b9b664, bytes: "0000803f"}, {address: 0x00beaa2c, bytes: "00000080"}]
+args:
+  - {name: ecx, kind: this, size: 0x20, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: fc, offset: 12, kind: f32, default: 0.0}, {name: f10, offset: 16, kind: f32, default: 0.0}, {name: f14, offset: 20, kind: f32, default: 0.0}]}
+  - {name: s0, kind: out, size: 0x10}
+  - {name: s1, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}]}
+capture: [eax, xmm0_lo32, "out:s0"]
+# GMatrix2D::TransformByInverse (thiscall, ECX = matrix, [esp+4] = result point, [esp+8] = point, ret 8). Reads the matrix's
+# six floats (m11 +0 ... m23 +0x14), the point's two floats, [0xB9B664] = 1.0 and [0xBEAA2C] = -0.0; writes the result's two
+# floats. SSE single: fpu_cw does not affect it.
+# Branches: det == 0.0 (0x75FB52 not taken) by the case {} and the explicit singular cases below; det != 0 or NaN (jp taken
+# to 0x75FB76) by the infinity case and every seeded case.
+cases:
+  - {}
+  - {ecx: {f0: "0x7f800000"}}
+  - {ecx: {f0: 1.0, f4: 2.0, fc: 2.0, f10: 4.0, f8: 3.0, f14: -5.0}, s1: {f0: 7.0, f4: 11.0}}
+  - {ecx: {f0: 0.0, f4: 0.0, fc: 0.0, f10: 0.0, f8: -0.0, f14: 0.0}, s1: {f0: -0.0, f4: 0.0}}
+  - {ecx: {f0: 2.0, f4: 0.0, fc: 0.0, f10: 4.0, f8: 3.0, f14: -5.0}, s1: {f0: 7.0, f4: 11.0}}
+  - {ecx: {f0: 1.0, f4: 0.0, fc: 0.0, f10: 1.0, f8: 10.0, f14: 20.0}, s1: {f0: 5.0, f4: 6.0}}
+  - {ecx: {f0: 0.0, f4: 1.0, fc: 1.0, f10: 0.0, f8: 4.0, f14: 8.0}, s1: {f0: "0x7f800000", f4: 3.0}}
+generate: {seed: 1, count: 60, edges: true}
