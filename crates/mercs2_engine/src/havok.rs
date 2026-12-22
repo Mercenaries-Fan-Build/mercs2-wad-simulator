@@ -662,6 +662,7 @@ pub fn prop_unit(model: &UnitModel, guid: u32, physics: &crate::worldutil::Entit
     }
     let (mut built, slots) = build_bodies(&model.physics, &build_args(&record, matrix, enable)?, groups)?;
     if first_link_sets_motion_type(&built, mass) {
+        println!("[unported] 0x006B15E0 setMotionType(7) of CreatePhysics with mass 0 (0x41D490 -> 0x8D50D0)");
         return Ok(PropUnit::Interim(format!("node {}: the _PropPhysics Mass is 0 on the first link's body, which moves, for which CreatePhysics calls FUN_0041D490 (hkpRigidBody::setMotionType(7), 0x8D50D0), which is not ported", built[0].node)));
     }
     first_link_mass(&model.physics, &mut built, mass)?;
