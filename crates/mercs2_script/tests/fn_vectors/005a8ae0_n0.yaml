@@ -1,0 +1,36 @@
+# FUN_005A8AE0 `Ai.Enable`, the call with NO argument on the Lua stack (`top == base`): `1 > nargs` at 0x5A8AFE refuses it,
+# so the exe pushes false and calls nothing. See 005a8ae0_n2.yaml for the whole function's reading. Branch reached: B1.
+function: 0x005a8ae0
+name: fn_005a8ae0_n0
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00b9228f, bytes: "0000000000"}
+  - {address: 0x00b927cc, bytes: "ee"}
+stubs:
+  - {name: agent_of, convention: stdcall, args: [{name: mgr}, {name: guid, reg: edi}], returns: 0x00B92000, at: 0x0058f5d0}
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+  - name: mgr
+    kind: global
+    address: 0x01175e54
+    size: 4
+    fields: [{name: word, offset: 0, kind: int, default: 0x12345678}]
+capture: [eax, "out:L", "out:stk", "mem:0x00B927CC:1", calls]
+cases:
+  - {}
