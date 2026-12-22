@@ -1,0 +1,29 @@
+# 0x00480E90 = grid_corner (the water grid's corner: the point where the near-to-far line of (u, v) under M meets the
+# plane y = h * w; the port's grid.rs grid_corner). Read from the exe (pc-v10, ghidra_disassemble 0x00480E90..0x00480FA4):
+#   cdecl (plain RET; the caller pops): h is the stack argument at [EBP+8].
+#   register inputs: XMM1 = u, XMM2 = v (the first two floats), EDI = M (the matrix, 16 floats, row-major, D3DX row vectors),
+#   ESI = the output pointer; EAX returns ESI.
+#   p0 = D3DXVec4Transform((u, v, -1, 1), M) and p1 = D3DXVec4Transform((u, v, 1, 1), M), both through the IAT thunk
+#   0x00480EE4 / 0x00480F00 -> 0x0096BCA0 (d3dx9_36.dll, stdcall: each call pops its three pointers).
+#   t = (p0.w*h - p0.y) / ((p1.y - p0.y) - (p1.w - p0.w)*h); out[c] = (p1[c] - p0[c]) * t + p0[c] for c = x, y, z, w.
+#   The constants are [0x00DFDB5C] (the z of the near corner) and [0x00B9B664] (the w of both corners and the z of far).
+# Writes: [ESI..ESI+0x10]. Reads: the stack argument, XMM1, XMM2, EDI, and the D3DX calls (their own code from the dump).
+function: 0x00480e90
+name: fn_00480e90_grid_corner
+convention: cdecl
+fpu_cw: 0x027F
+libraries: [d3dx9_36.dll]
+imports: auto
+args:
+  - {name: u, kind: f32, reg: xmm1, min: -2, max: 2}
+  - {name: v, kind: f32, reg: xmm2, min: -2, max: 2}
+  - {name: h, kind: f32, min: -2, max: 2}
+  - {name: m, kind: in, reg: edi, size: 64, fields: [{name: m00, offset: 0, kind: f32, min: -10, max: 10}, {name: m01, offset: 4, kind: f32, min: -10, max: 10}, {name: m02, offset: 8, kind: f32, min: -10, max: 10}, {name: m03, offset: 12, kind: f32, min: -10, max: 10}, {name: m10, offset: 16, kind: f32, min: -10, max: 10}, {name: m11, offset: 20, kind: f32, min: -10, max: 10}, {name: m12, offset: 24, kind: f32, min: -10, max: 10}, {name: m13, offset: 28, kind: f32, min: -10, max: 10}, {name: m20, offset: 32, kind: f32, min: -10, max: 10}, {name: m21, offset: 36, kind: f32, min: -10, max: 10}, {name: m22, offset: 40, kind: f32, min: -10, max: 10}, {name: m23, offset: 44, kind: f32, min: -10, max: 10}, {name: m30, offset: 48, kind: f32, min: -10, max: 10}, {name: m31, offset: 52, kind: f32, min: -10, max: 10}, {name: m32, offset: 56, kind: f32, min: -10, max: 10}, {name: m33, offset: 60, kind: f32, min: -10, max: 10}]}
+  - {name: out, kind: out, reg: esi, size: 16}
+capture: [eax, "out:out"]
+cases:
+  # identity-like: M = I, so p0 = (u, v, -1, 1) and p1 = (u, v, 1, 1)
+  - {m: {m00: 1.0, m01: 0.0, m02: 0.0, m03: 0.0, m10: 0.0, m11: 1.0, m12: 0.0, m13: 0.0, m20: 0.0, m21: 0.0, m22: 1.0, m23: 0.0, m30: 0.0, m31: 0.0, m32: 0.0, m33: 1.0}, h: 0.5, u: 0.25, v: -0.5}
+  # a view-like matrix with a translation row (the w column is not 1)
+  - {m: {m00: 2.0, m01: 0.0, m02: 0.0, m03: 0.0, m10: 0.0, m11: 2.0, m12: 0.0, m13: 0.0, m20: 0.0, m21: 0.0, m22: 3.0, m23: 1.0, m30: 4.0, m31: 5.0, m32: 6.0, m33: 1.0}, h: 1.0, u: 1.0, v: 1.0}
+generate: {seed: 17, count: 200, edges: false}
