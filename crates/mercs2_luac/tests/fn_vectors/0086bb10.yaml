@@ -1,0 +1,29 @@
+# FUN_0086BB10 (pc-v10, 0x86BB10..0x86BB4C): `luaX_init` (llex.c:64). Convention (PROVEN, disassembly): EDI = L, no stack argument, `ret` pops 0.
+# Body: for i in 0..21 (NUM_RESERVED, `cmp ebx,0x15`): s = the i-th pointer of the token table at 0xB92100 ("and", "break", ..., "while"); len =
+# strlen(s) (the `mov cl,[eax]` loop at 0x86BB20); ts = luaS_newlstr(L, s, len) (0x86A2B0, cdecl, three stack arguments, caller pops: here the
+# stub `newlstr`); ts.marked (+5) |= 0x20 (luaS_fix: FIXEDBIT); ts.reserved (+6) = i + 1.
+# The stub returns the i-th 16-byte entry of the heap block `ts` (the block's address, 0x0E000210, is the one the harness gives it: the first run
+# printed it through `tsaddr`); the entries' +5 and +6 bytes are captured.
+function: 0x0086bb10
+name: fn_0086bb10
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: newlstr
+    convention: cdecl
+    args: [{name: L}, {name: s, bytes: 9}, {name: len}]
+    returns: [0x0E000210, 0x0E000220, 0x0E000230, 0x0E000240, 0x0E000250, 0x0E000260, 0x0E000270, 0x0E000280, 0x0E000290, 0x0E0002A0, 0x0E0002B0, 0x0E0002C0, 0x0E0002D0, 0x0E0002E0, 0x0E0002F0, 0x0E000300, 0x0E000310, 0x0E000320, 0x0E000330, 0x0E000340, 0x0E000350]
+    at: 0x0086a2b0
+args:
+  - {name: L, kind: int, reg: edi, default: 0x1234, edges: none}
+  - name: tsaddr
+    kind: in
+    size: 8
+    fields:
+      - {name: p, offset: 0, kind: ptr, to: ts}
+  - name: ts
+    kind: heap
+    size: 0x150
+capture: [calls, "out:ts"]
+cases:
+  - {}
