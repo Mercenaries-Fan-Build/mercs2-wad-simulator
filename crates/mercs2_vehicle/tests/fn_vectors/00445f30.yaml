@@ -1,0 +1,107 @@
+name: "0x445F30 the winch's cable snapshot: the cable's link points into the record {count, points} (the rope's point list)"
+function: 0x00445f30
+# Entry: EAX = the winch (esi inside), EDI = the record {+0 count, +4 points}; no stack arguments, a plain `ret` (pops 0).
+# Reads (winch): +0x50 segments, +0x4C/+0x54 the link container (+0x54 != 0: an array of link pointers, +0x4C its data; +0x54 == 0:
+# +0x4C is the one link itself, whatever the index: 0x445F9A-0x445FA8, 0x4460D0-0x4460DC), +0x150 (0.08), +0x160 the most
+# segments, +0x16C the part, +0x1DC/+0x1E0/+0x1E4 the winch bone's place in the world.
+# Each link: +0x38 its body; body: rows +0xE0, +0xF0, +0x100 (x y z each), place +0x110 (x y z).
+# Writes: the record (count, points), and through 0x84AC20 / 0x84ACD0 (allocator model below) the points block:
+#   0x445F3C  segments < 2           -> 0x44614A: with count != 0 the block is freed (0x84ACD0, esi = block), points = 0; count = 0
+#                                       (cases: segments -1, 0, 1 with count 0, which touch nothing; with count 5 and points 0, where the
+#                                       free is of a null block: the harness frees only blocks its own allocator made, so the free of a live
+#                                       block is not reached)
+#   0x445F46  count == 0             -> 0x84AC20(size = (max segments + 1) * 12, 1) (cases: count 0; the block is then the record's points);
+#                                       count != 0 reuses the record's block (cases with count 3). The size saturates at -1 when the
+#                                       product overflows (0x445F5D-0x445F64): not reached, the bump pool is full at that size.
+#   0x445F7C  count = segments, +1 when the part == 0.0 (ucomiss; jp): part 0, -0, 0.5, NaN
+#   0x445F94  segments > 1 (always here): link 1's matrix, the vector (0, -0 - [+0x150], 0) through D3DXVec3TransformCoord
+#             (0x96BC70) -> point 0
+#   0x4460C0  the points 1 .. count-2 are links 1.. (count - 1 <= 1: none: segments 2 with part != 0)
+#   0x446122  the last point is the winch's place in the world (x87 fld / fstp: the signalling NaN is quieted)
+# fpu_cw 0x027F: the code is SSE except the three fld/fstp that copy the last point, which the control word does not change.
+# The record's points word is the pool address of `buf` (234886112 = 0x0E0013E0, read from the first run's inputs).
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+imports: auto
+libraries: [d3dx9_36.dll]
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0", pops: 8}
+    - {at: 0x0084ACD0, op: free, ptr: esi}
+args:
+  - {name: w, kind: in, size: 0x210, reg: eax, fields: [
+      {name: f4c, offset: 0x4C, kind: ptr, to: arr},
+      {name: f50, offset: 0x50, kind: int, min: -1, max: 4, default: 3, edges: bounded},
+      {name: f54, offset: 0x54, kind: int, min: 0, max: 1, default: 1, edges: bounded},
+      {name: f150, offset: 0x150, kind: f32, min: 0.08, max: 0.08, default: 0.08, edges: none},
+      {name: f160, offset: 0x160, kind: int, min: 5, max: 9, default: 6, edges: bounded},
+      {name: f16c, offset: 0x16C, kind: f32, min: -1, max: 1, default: 0.25},
+      {name: at0, offset: 0x1DC, kind: f32, min: -1000, max: 1000, default: 1.0},
+      {name: at1, offset: 0x1E0, kind: f32, min: -1000, max: 1000, default: 2.0},
+      {name: at2, offset: 0x1E4, kind: f32, min: -1000, max: 1000, default: 3.0}]}
+  - {name: rec, kind: inout, size: 8, reg: edi, fields: [
+      {name: count, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none},
+      {name: points, offset: 4, kind: int, min: 234886112, max: 234886112, default: 234886112, edges: none}]}
+  - {name: arr, kind: heap, size: 0x40, fields: [
+      {name: l0, offset: 0, kind: ptr, to: link0},
+      {name: l1, offset: 4, kind: ptr, to: link1},
+      {name: l2, offset: 8, kind: ptr, to: link2},
+      {name: l3, offset: 12, kind: ptr, to: link3},
+      {name: body, offset: 0x38, kind: ptr, to: body0}]}
+  - {name: link0, kind: heap, size: 0x40, fields: [{name: body, offset: 0x38, kind: ptr, to: body0}]}
+  - {name: link1, kind: heap, size: 0x40, fields: [{name: body, offset: 0x38, kind: ptr, to: body1}]}
+  - {name: link2, kind: heap, size: 0x40, fields: [{name: body, offset: 0x38, kind: ptr, to: body2}]}
+  - {name: link3, kind: heap, size: 0x40, fields: [{name: body, offset: 0x38, kind: ptr, to: body3}]}
+  - {name: body0, kind: in, size: 0x120, fields: [
+      {name: r00, offset: 0xE0, kind: f32, min: -1, max: 1, default: 1.0}, {name: r01, offset: 0xE4, kind: f32, min: -1, max: 1, default: 0.0}, {name: r02, offset: 0xE8, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: r10, offset: 0xF0, kind: f32, min: -1, max: 1, default: 0.0}, {name: r11, offset: 0xF4, kind: f32, min: -1, max: 1, default: 1.0}, {name: r12, offset: 0xF8, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: r20, offset: 0x100, kind: f32, min: -1, max: 1, default: 0.0}, {name: r21, offset: 0x104, kind: f32, min: -1, max: 1, default: 0.0}, {name: r22, offset: 0x108, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: p0, offset: 0x110, kind: f32, min: -1000, max: 1000, default: 10.0}, {name: p1, offset: 0x114, kind: f32, min: -1000, max: 1000, default: 20.0}, {name: p2, offset: 0x118, kind: f32, min: -1000, max: 1000, default: 30.0}]}
+  - {name: body1, kind: in, size: 0x120, fields: [
+      {name: r00, offset: 0xE0, kind: f32, min: -1, max: 1, default: 1.0}, {name: r01, offset: 0xE4, kind: f32, min: -1, max: 1, default: 0.0}, {name: r02, offset: 0xE8, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: r10, offset: 0xF0, kind: f32, min: -1, max: 1, default: 0.0}, {name: r11, offset: 0xF4, kind: f32, min: -1, max: 1, default: 1.0}, {name: r12, offset: 0xF8, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: r20, offset: 0x100, kind: f32, min: -1, max: 1, default: 0.0}, {name: r21, offset: 0x104, kind: f32, min: -1, max: 1, default: 0.0}, {name: r22, offset: 0x108, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: p0, offset: 0x110, kind: f32, min: -1000, max: 1000, default: 11.0}, {name: p1, offset: 0x114, kind: f32, min: -1000, max: 1000, default: 21.0}, {name: p2, offset: 0x118, kind: f32, min: -1000, max: 1000, default: 31.0}]}
+  - {name: body2, kind: in, size: 0x120, fields: [
+      {name: r00, offset: 0xE0, kind: f32, min: -1, max: 1, default: 1.0}, {name: r01, offset: 0xE4, kind: f32, min: -1, max: 1, default: 0.0}, {name: r02, offset: 0xE8, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: r10, offset: 0xF0, kind: f32, min: -1, max: 1, default: 0.0}, {name: r11, offset: 0xF4, kind: f32, min: -1, max: 1, default: 1.0}, {name: r12, offset: 0xF8, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: r20, offset: 0x100, kind: f32, min: -1, max: 1, default: 0.0}, {name: r21, offset: 0x104, kind: f32, min: -1, max: 1, default: 0.0}, {name: r22, offset: 0x108, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: p0, offset: 0x110, kind: f32, min: -1000, max: 1000, default: 12.0}, {name: p1, offset: 0x114, kind: f32, min: -1000, max: 1000, default: 22.0}, {name: p2, offset: 0x118, kind: f32, min: -1000, max: 1000, default: 32.0}]}
+  - {name: body3, kind: in, size: 0x120, fields: [
+      {name: r00, offset: 0xE0, kind: f32, min: -1, max: 1, default: 1.0}, {name: r01, offset: 0xE4, kind: f32, min: -1, max: 1, default: 0.0}, {name: r02, offset: 0xE8, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: r10, offset: 0xF0, kind: f32, min: -1, max: 1, default: 0.0}, {name: r11, offset: 0xF4, kind: f32, min: -1, max: 1, default: 1.0}, {name: r12, offset: 0xF8, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: r20, offset: 0x100, kind: f32, min: -1, max: 1, default: 0.0}, {name: r21, offset: 0x104, kind: f32, min: -1, max: 1, default: 0.0}, {name: r22, offset: 0x108, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: p0, offset: 0x110, kind: f32, min: -1000, max: 1000, default: 13.0}, {name: p1, offset: 0x114, kind: f32, min: -1000, max: 1000, default: 23.0}, {name: p2, offset: 0x118, kind: f32, min: -1000, max: 1000, default: 33.0}]}
+  - {name: buf, kind: heap, size: 0x100, fill: 0xEE}
+capture: ["out:rec", "out:buf", "mem:0x0C000000:0x80"]
+cases:
+  - {}
+  - {w: {f50: 2}}
+  - {w: {f50: 4}}
+  - {w: {f50: 2, f16c: "0"}}
+  - {w: {f50: 2, f16c: "-0"}}
+  - {w: {f50: 3, f16c: "0"}}
+  - {w: {f50: 4, f16c: "-0"}}
+  - {w: {f50: 3, f16c: "nan"}}
+  - {w: {f50: 3, f16c: "inf"}}
+  - {w: {f50: 3, f54: 0}}
+  - {w: {f50: 4, f54: 0, f16c: "0"}}
+  - {w: {f50: -1}}
+  - {w: {f50: 0}}
+  - {w: {f50: 1}}
+  - {w: {f50: 1, f160: 9}}
+  - {w: {f50: 3, f160: "0x7FFFFFFF"}, rec: {count: 3}}
+  - {rec: {count: 3}}
+  - {rec: {count: 3}, w: {f50: 4, f16c: "0"}}
+  - {rec: {count: 5, points: 0}, w: {f50: 1}}
+  - {rec: {count: 5, points: 0}, w: {f50: 0}}
+  - {rec: {count: 1, points: 0}, w: {f50: -1}}
+  - {w: {at0: "0x7FA00001", at1: "0xFFC00002", at2: "0x7F800000"}}
+  - {w: {f50: 2, at0: "0x7FA00001", at1: "-0", at2: "0x00000001"}}
+  - {w: {f50: 3}, body1: {r00: "-1", r11: "-1", r22: "-1", p0: 500.0}}
+  - {w: {f50: 3}, body1: {r00: 0.0, r01: 1.0, r10: -1.0, r11: 0.0, p1: -3.0}}
+  - {w: {f50: 4}, body1: {p0: "0x7FA00001", p1: "-0", p2: "0x00000001"}}
+  - {w: {f50: 4}, body2: {p0: "0x7FA00001"}, body3: {p2: "0xFFC00003"}}
+generate: {seed: 445930, count: 90, edges: false}
