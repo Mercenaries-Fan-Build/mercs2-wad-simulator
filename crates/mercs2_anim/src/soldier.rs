@@ -1256,3 +1256,40 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// The exe's `0x73C760` vectors (`tests/fn_vectors/0073c760.yaml`, run with `mercs2_probe fn-vectors`).
+    const VECTORS_FIDGET: &str = include_str!("../tests/fn_vectors/0073c760.vec");
+    /// The exe the vectors were run on (the header's `image_sha256`).
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word_at(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes(b[off..off + 4].try_into().expect("4 bytes"))
+    }
+
+    /// `0x73C760` (`fidget_delays`): the LCG state at `0xDFCBAC` is the seed the spec feeds (`inputs[1]`). Per row, the
+    /// port draws from a [`Lcg`] with that state and writes the node's `+0x1590` and `+0x1594`; the exe's `this` after the
+    /// call holds the same two words, and the exe's state after the call equals the port's state. The port writes no other
+    /// field, so the rest of the node is not compared.
+    #[test]
+    fn fn_0073c760_fidget_delays() {
+        let v = Vectors::parse(VECTORS_FIDGET).expect("the vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0073c760"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert!(!v.cases.is_empty());
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let mut rng = Lcg { state: word_at(&c.inputs[1], 0) };
+            let mut node = LandMovement::new(0).expect("a stance node");
+            node.fidget_delays(&mut rng);
+            let this_after = &c.outputs[0];
+            assert_eq!(node.field(0x1590).to_bits(), word_at(this_after, 0x1590), "case {} +0x1590", c.index);
+            assert_eq!(node.field(0x1594).to_bits(), word_at(this_after, 0x1594), "case {} +0x1594", c.index);
+            assert_eq!(rng.state, word_at(&c.outputs[1], 0), "case {} LCG state", c.index);
+        }
+    }
+}
