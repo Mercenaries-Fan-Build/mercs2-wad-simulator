@@ -358,3 +358,28 @@ fn fn_00714d90_smooth() {
         assert!(got == exe || host_default_nan(got, exe), "case {} x {} target {} k {} dt {}", c.index, f(0), f(1), f(2), f(3));
     }
 }
+
+/// `0x516B10`, `hibernation::quantize` (`FUN_00516B10`): the cell, the sub-cell bytes `bx`/`bz`, and the y split into a low
+/// byte (`ylo`) and the two high bits (`yhi`) that the exe packs into the entry's word `+2` with r14. The exe's grid globals
+/// (origin, DIM) are the port's constants here: the exe writes them at grid init from the world (`FUN_005168B0`), and no
+/// capture holds them yet, so the rows check the arithmetic under the port's grid. The word's low 14 bits must be r14's, the
+/// high two bits the `yhi` the port gives. The entry's old high bits are zero in every row (see the spec).
+#[test]
+fn fn_00516b10_quantize() {
+    use mercs2_core::hibernation::quantize;
+    let v = load(include_str!("fn_vectors/00516b10.vec"), "0x00516b10");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (20, 0));
+    for c in ok {
+        let pos = [0usize, 4, 8].map(|o| f32::from_bits(word(&c.inputs[0], o)));
+        let q = quantize(pos);
+        let entry = &c.outputs[0];
+        let exe_word = u16::from_le_bytes([entry[2], entry[3]]);
+        assert_eq!(entry[0], q.bx, "case {} bx", c.index);
+        assert_eq!(entry[1], q.bz, "case {} bz", c.index);
+        assert_eq!(c.outputs[1][0], q.ylo, "case {} ylo", c.index);
+        assert_eq!(c.output_u32(2) as i32, q.cell, "case {} cell", c.index);
+        assert_eq!(u32::from(exe_word & 0x3FFF), word(&c.inputs[4], 0) & 0x3FFF, "case {} r14 in the low 14 bits", c.index);
+        assert_eq!(exe_word >> 14, u16::from(q.yhi), "case {} yhi", c.index);
+    }
+}
