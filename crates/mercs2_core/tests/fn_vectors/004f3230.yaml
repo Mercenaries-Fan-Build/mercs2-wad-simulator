@@ -1,0 +1,57 @@
+name: out-of-bounds delete, 0x4F3230 (DeleteQueue::push_out_of_bounds, an entry of the data table at 0xBB1458)
+function: 0x004f3230
+convention: stdcall
+pops: 16
+# Integer and SSE code; 0x027F is the main thread's control word (see 004f5b30.yaml); the compares are comiss.
+fpu_cw: 0x027F
+# Reads: four stack arguments (RET 0x10): [ebp+8] = guid (passed to 0x69FD30 and written into the queued record),
+#   [ebp+0xC], [ebp+0x10] (never read), [ebp+0x14] = the scene handle (moved into ecx for 0x434F10, which returns a frame
+#   whose +4 float is the height y). Constants: [0xBEB54C] = -2048.0 (0xC5000000) and [0xBEB548] = 2048.0 (0x45000000).
+# Flow: y1 = 0x434F10(arg4)[+4]; `comiss -2048, y1; ja` -> out of range (-2048 > y). Otherwise y2 = 0x434F10(arg4)[+4] again;
+#   `comiss y2, 2048; jbe` -> in range, return; else (y > 2048) out of range. An unordered compare (NaN) falls to the return:
+#   the `ja` is not taken for NaN and the `jbe` is taken. Out of range: al = 0x69FD30(guid) (cdecl, 1 argument); if al != 0
+#   return; else a record {guid, 4 zero bytes} is built on the stack and `esi` = its address, and 0x4F30D0 (the push,
+#   DeleteQueue::push) is called.
+# The callees are not the item's: 0x434F10 is the position fetch (the port's GuidMap::scene_frame, the caller's); 0x69FD30 is
+#   a SecuROM slot (jmp [0x245F380], native body 0x24657E0) that no port item holds; 0x4F30D0 is DeleteQueue::push.
+#   In this spec:
+#   - 0x434F10 is replaced by `mov [esi+4],ecx; mov eax,esi; ret`, so the height is the bits of argument 4 (a float);
+#   - 0x69FD30 is replaced by `inc [0x017117C4]; mov eax,[0x017117C0]; ret`: the spec's `ans` word is eax (the exe tests AL
+#     only, so 0x100 is "false"), `[0x017117C4]` counts the calls (0 or 1 in a case);
+#   - 0x4F30D0 is a recording stub with esi as its argument (the 8 bytes behind it are the record).
+# Every branch has a case: in range (0, -2048, 2048, NaN), below (-2049, -inf), above (2049, inf), exempt (ans 1, 0xFF,
+#   0x100 is not exempt), and the generated edge values.
+poke:
+  - {address: 0x00434F10, bytes: "894E048BC6C3"}
+  - {address: 0x0069FD30, bytes: "FF05C4177101A1C0177101C3"}
+stubs:
+  - {name: push, convention: cdecl, args: [{name: rec, reg: esi, bytes: 8}], returns: 0, at: 0x004F30D0}
+args:
+  - {name: guid, kind: int}
+  - {name: a2, kind: int, edges: none}
+  - {name: a3, kind: int, edges: none}
+  - {name: y, kind: f32, min: -4000, max: 4000}
+  - {name: ans, kind: global, address: 0x017117C0, size: 8, fields: [{name: answer, offset: 0, kind: int}, {name: calls, offset: 4, kind: int, min: 0, max: 0, edges: bounded}]}
+capture: ["mem:0x017117C4:4", calls]
+cases:
+  - {guid: 5, y: 0.0, ans: {answer: 0}}
+  - {guid: 5, y: -2048.0, ans: {answer: 0}}
+  - {guid: 5, y: 2048.0, ans: {answer: 0}}
+  - {guid: 5, y: "nan", ans: {answer: 0}}
+  - {guid: 5, y: "0xFFC00001", ans: {answer: 0}}
+  - {guid: 5, y: "0x7F800001", ans: {answer: 0}}
+  - {guid: 6, y: -2049.0, ans: {answer: 0}}
+  - {guid: 6, y: "0xC5000001", ans: {answer: 0}}
+  - {guid: 6, y: "0xC4FFFFFF", ans: {answer: 0}}
+  - {guid: 7, y: "-inf", ans: {answer: 0}}
+  - {guid: 8, y: 2049.0, ans: {answer: 0}}
+  - {guid: 8, y: "0x45000001", ans: {answer: 0}}
+  - {guid: 8, y: "0x44FFFFFF", ans: {answer: 0}}
+  - {guid: 9, y: "inf", ans: {answer: 0}}
+  - {guid: 10, y: 3000.0, ans: {answer: 1}}
+  - {guid: 11, y: -3000.0, ans: {answer: 255}}
+  - {guid: 12, y: 3000.0, ans: {answer: 256}}
+  - {guid: 13, y: -3000.0, ans: {answer: -1}}
+  - {guid: 14, y: 3000.0, ans: {answer: "0x80000000"}}
+  - {guid: 15, y: -0.0, ans: {answer: 1}}
+generate: {seed: 31, count: 120, edges: true}
