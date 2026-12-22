@@ -31,6 +31,40 @@ mod support {
 
 use support::{floats, load, returned};
 
+/// `0x004A4470`, `half_to_f32_bits` (foliage.rs): an IEEE half to f32 bits. All 3884 cases returned; the cases reach the
+/// zero, subnormal, infinity, NaN and normal paths. Compared: xmm0 (low 32 bits) and the word the exe stores at
+/// `0x00E90AF8`, both against the port's bits.
+#[test]
+fn fn_004a4470_half_to_f32_bits() {
+    use mercs2_formats::foliage::half_to_f32_bits;
+    let v = load(include_str!("fn_vectors/004a4470.vec"), "0x004a4470");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (3884, 0));
+    for c in ok {
+        let h = c.input_u32(0) as u16;
+        let got = half_to_f32_bits(h);
+        assert_eq!(got, c.output_u32(0), "case {}: half {h:#06x}: exe xmm0 {:#010x} port {got:#010x}", c.index, c.output_u32(0));
+        assert_eq!(got, c.output_u32(1), "case {}: half {h:#06x}: exe global {:#010x} port {got:#010x}", c.index, c.output_u32(1));
+    }
+}
+
+/// `0x004A4530`, `f32_bits_to_half` (foliage.rs): f32 bits to an IEEE half, through the SecuROM slot `0x244FBBC` (body
+/// `0x500282`, run from the memory dump). All 3029 cases returned. Compared: ax, the half the function returns; the upper
+/// half of eax is the leftover mantissa on the underflow exit and is not part of the result.
+#[test]
+fn fn_004a4530_f32_bits_to_half() {
+    use mercs2_formats::foliage::f32_bits_to_half;
+    let v = load(include_str!("fn_vectors/004a4530.vec"), "0x004a4530");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (3029, 0));
+    for c in ok {
+        let x = c.input_u32(0);
+        let got = f32_bits_to_half(x);
+        let want = c.output_u32(0) as u16;
+        assert_eq!(got, want, "case {}: f32 {x:#010x}: exe {want:#06x} port {got:#06x}", c.index);
+    }
+}
+
 /// `0x004A2E70`, `any_point_within_radius_sq` (foliage.rs): any of n points within the squared radius of a position.
 /// Every case returned; the cases reach the n <= 0 exit, the loop running out, and a hit on the first, a later and the
 /// last point (the spec's header names each). Compared: al (bit 0..7 of eax) against the port's bool; the high bytes of
