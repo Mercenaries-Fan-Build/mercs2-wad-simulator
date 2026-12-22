@@ -1,0 +1,67 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x004ae760
+# name: fn_004ae760
+# spec_sha256: 6d3278e7f98b691e01965dce4b3f66581bc92354064abe86af1604c2dbf61797
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: base:global4@0x00ff46c0,count:global4@0x00ff46d4
+# captures: mem:0x01175a54:4
+# cases: 53
+0	returned	-	00000000,00000000	00000000
+1	returned	-	01000000,00000000	01000000
+2	returned	-	ffffffff,00000000	ffffffff
+3	returned	-	00000080,00000000	00000080
+4	returned	-	ffffff7f,00000000	ffffff7f
+5	returned	-	00000000,01000000	04000000
+6	returned	-	00000000,ffffffff	fcffffff
+7	returned	-	00000000,00000080	00000000
+8	returned	-	00000000,ffffff7f	fcffffff
+9	returned	-	01000000,01000000	05000000
+10	returned	-	ffffffff,ffffffff	fbffffff
+11	returned	-	00000080,00000080	00000080
+12	returned	-	ffffff7f,ffffff7f	fbffff7f
+13	returned	-	ca2f580a,46ce26ee	e268f3c2
+14	returned	-	3d4aecaa,0893ebc9	5d969ad2
+15	returned	-	c81c92d2,faeb43de	b0cca14b
+16	returned	-	e5ddd9f9,3d38737b	d9bea6e7
+17	returned	-	28410e68,3d3542da	1c1617d1
+18	returned	-	80ec3198,70028bd2	40f65de2
+19	returned	-	ac2fdbf9,72d9bd83	7495d208
+20	returned	-	18320746,798335a9	fc3fddea
+21	returned	-	6c1244ba,c367aea4	78b1fd4c
+22	returned	-	e770cb35,141ad5e6	37d91fd1
+23	returned	-	1e54e0fd,74a377ac	eee1beaf
+24	returned	-	a18af28e,4bfcc2fe	cd7bfe89
+25	returned	-	9b4dd68d,52cb60c2	e37a5997
+26	returned	-	6e322354,e72b2ec9	0ae2db78
+27	returned	-	389a8bb6,22597ad5	c0fe740c
+28	returned	-	7bb62ff2,3272af11	437fed38
+29	returned	-	566e401f,c39595de	62c59699
+30	returned	-	0872f1d4,c1592d97	0cd9a631
+31	returned	-	e8cd60f6,c5ddd29a	fc44ac61
+32	returned	-	ed1ff0ad,ab3286ab	99ea085c
+33	returned	-	4fb36fdc,1a06e436	b7cbffb7
+34	returned	-	a2ae0ab9,62138956	2afc2e13
+35	returned	-	85c6c741,ab251a99	315d30a6
+36	returned	-	c6d624d3,a8ac7836	668907ad
+37	returned	-	0d5f7db2,38a7adbb	edfb33a1
+38	returned	-	cbbd83b4,8bf79d1a	f79bfb1e
+39	returned	-	d446a16d,c8a52a56	f4dd4bc6
+40	returned	-	38216464,93fcba1e	841350df
+41	returned	-	1700600e,23da2b83	a3680f1b
+42	returned	-	26d1f20f,9bcf89d3	920f1a5e
+43	returned	-	3033fb38,bc2083ef	20b607f7
+44	returned	-	c9d08651,f6373120	a1b04bd2
+45	returned	-	9c48f679,f105bb91	6060e2c0
+46	returned	-	46d23a1d,60a19318	c657897f
+47	returned	-	9470a7e2,4a1434ed	bcc17797
+48	returned	-	cc297adf,6933cddb	70f7ae4e
+49	returned	-	1f2eda63,8337c8b6	2b0cfb3e
+50	returned	-	3c9a57fa,ae8238bd	f4a439ef
+51	returned	-	6c20f9d5,56934fc5	c46d37eb
+52	returned	-	35db877b,586d113a	9590cd63
