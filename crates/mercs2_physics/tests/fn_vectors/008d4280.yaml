@@ -1,0 +1,27 @@
+name: ContactManager::contact_point_properties (getContactPointProperties), 0x8D4280 (FUN_008d4280, contact.rs:349)
+function: 0x008d4280
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads, in order:
+#   ecx = the manager (this). [ecx+0x20] = the id table (one byte per id; 0xFF = free).
+#   [esp+4] = the id, read as a word (MOVZX EAX,word ptr [ESP+4]); the high 16 bits are ignored.
+#   byte table[id] (CMP EDX,0xFF). A free id: XOR EAX,EAX and RET 4, so the answer is NULL.
+#   Otherwise atom = [ecx+0x3C]; reserved = word [atom+6] (numReservedContactPoints); stride = byte [atom+0xA].
+#   eax = atom + 0x30 + reserved * 32 + index * stride (the properties follow the reserved points).
+#   The atom's word at +4 (numContactPoints) and +0xC (maxNum) are not read here.
+# Branches: the free id (table byte 0xFF, the NULL answer, JNZ not taken) and the live id (JNZ taken, the address).
+# The explicit cases use an identity table (byte i = i, so 0xFF sits at index 255): case 0 is the free id 255, cases
+# 1 and 2 live ids (7 and 254, with the id's high 16 bits set). The generated rows draw the table from the seed, so
+# they are live in practice (a free id is 1 in 256 per row) and cover the address path.
+args:
+  - {name: this, kind: this, size: 64, fields: [{name: ids, offset: 0x20, kind: ptr, to: ids}, {name: atom, offset: 0x3C, kind: ptr, to: atom}]}
+  - {name: id, kind: int, min: 0, max: 255, default: 0}
+  - {name: ids, kind: heap, size: 256}
+  - {name: atom, kind: heap, size: 64, fields: [{name: reserved, offset: 6, kind: u16, min: 0, max: 300, default: 0}, {name: stride, offset: 0xA, kind: u8, min: 0, max: 255, default: 0x14}]}
+capture: [eax, this]
+cases:
+  - {id: "0x000000FF", ids: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"}
+  - {id: "0x00010007", ids: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"}
+  - {id: "0xFFFF00FE", ids: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"}
+generate: {seed: 1, count: 200, edges: false}
