@@ -1,4 +1,4 @@
-# FUN_00918BF0 (the convex agent's time-of-impact scalar, one caller: 0x91A920 inside 0x919A50).
+# FUN_00918BF0 (the convex agent's time-of-impact scalar; callers 0x91C4A5 inside 0x91AAC0 and 0x91A920 inside 0x919A50).
 # Registers and stack at entry (read from the caller's setup 0x91A8CA..0x91A91C and from the body):
 #   ecx = [ebp+0x1C] of the caller: two angular rates, A's at +0..+8 and B's at +0x10..+0x18 (floats).
 #   edx = a vec3 (the direction dotted with q, 0x918C1A, 0x918CF1, 0x918D88..), edi = a vec3 (the point).
