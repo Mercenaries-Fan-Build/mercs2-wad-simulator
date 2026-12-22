@@ -1,0 +1,26 @@
+# 0x005F2170 (Event.ObjectTowed test) with the filter 0x5F8390 as a STUB that answers 1: what is recorded is the ORDER of its
+# calls and what each is given (eax = the filter record pointer, esi = the message word tested).
+# Read from the instructions: ESI = [msg+4] (0x5F2176) and EAX = [record+0x20] (0x5F217C) for the first call; then
+# ESI = [msg] (0x5F2190) and EAX = [record+0x24] (0x5F2192); then (mask [record+0x28] & [msg+8]) != 0.
+# The message words are distinct in every case, so a call's word says which message word it was given. Returns al.
+# Branches: both filters answer 1 and the mask shares a bit with word 2 (1), and does not (0). The filter-fails-first
+# branches are in 005f2170.yaml (real 0x5F8390).
+function: 0x005f2170
+name: fn_005f2170_order
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x30, fields: [{name: f20, offset: 0x20, kind: ptr, to: fa}, {name: f24, offset: 0x24, kind: ptr, to: fb}, {name: f28, offset: 0x28, kind: int, min: 0, max: 3, default: 3}]}
+  - {name: s0, kind: int, min: 0, max: 0, default: 0}
+  - {name: msg, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: int, default: "0x11111111"}, {name: f4, offset: 4, kind: int, default: "0x22222222"}, {name: f8, offset: 8, kind: int, default: 1}]}
+  - {name: fa, kind: heap, size: 0x30}
+  - {name: fb, kind: heap, size: 0x30}
+stubs:
+  - {name: filter, convention: cdecl, args: [{name: record, reg: eax}, {name: value, reg: esi}], returns: [1, 1], at: 0x005F8390}
+capture: [eax, calls]
+cases:
+  - {}
+  - {ecx: {f28: 1}, msg: {f8: 2}}
+  - {ecx: {f28: 2}, msg: {f8: 2}}
+  - {ecx: {f28: 0}, msg: {f8: 3}}
+  - {msg: {f0: "0xdeadbeef", f4: "0x01020304", f8: 3}}
