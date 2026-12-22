@@ -565,6 +565,40 @@ impl Place {
         self.at = own.pos;
     }
 
+    /// `0x55EAB0`, the enter of the state with id 12 (the row `0x55EAB0`, `0x55FCE0`, `0x55EB30`): no search is asked for or
+    /// waited for, he wants to be where he stands, goes at the speed after an enemy, bit 1 of the flags is cleared, and his
+    /// call `0xA2097691` is made (`0x56AF60` with six zeros).
+    pub fn enter_state_12(&mut self, own: &Own, world: &mut dyn MindWorld) {
+        self.search = Search::None;
+        self.search_wait = 0.0;
+        self.at = own.pos;
+        self.speed = own.speeds.after;
+        self.flags &= !(1 << 1);
+        world.unported("his call as the state begins", 0x55_EB17);
+    }
+
+    /// `0x55EC30`, the enter of the state with id 13 (the row `0x55EC30`, `0x55EC90`, `0x55ECF0`): no search is asked for or
+    /// waited for, he wants to be where he stands, bits 1 and 11 of the flags are cleared and bit 12 set, and the manager at
+    /// `[0x1175E54]` is told of him with 1 (`0x58D9B0`).
+    pub fn enter_state_13(&mut self, own: &Own, world: &mut dyn MindWorld) {
+        self.search = Search::None;
+        self.search_wait = 0.0;
+        self.at = own.pos;
+        self.flags = (self.flags & !((1 << 1) | (1 << 11))) | (1 << 12);
+        world.unported("what the manager is told as the state begins", 0x55_EC84);
+    }
+
+    /// `0x55EC90`, the leave of the state with id 13: he wants to be where he stands, and, while bit 12 of the flags is
+    /// clear, the manager is told of him with 2 (`0x58D9B0`). The exe also posts an event (`0x56AA70`, `0x3FA8873A`) when the
+    /// byte at `inner + 0x14` is 0; the port holds no field for that byte and the post is left out.
+    pub fn leave_state_13(&mut self, own: &Own, world: &mut dyn MindWorld) {
+        self.at = own.pos;
+        world.unported("the event of his leaving, when his byte at +0x14 is 0", 0x55_ECC3);
+        if self.flags & (1 << 12) == 0 {
+            world.unported("what the manager is told as the state ends", 0x55_ECE5);
+        }
+    }
+
     /// `0x55EE50`, the leave of [`State::Stand`] and [`State::Kneel`]: he goes at the speed of a fight.
     fn leave_stand(&mut self, own: &Own) {
         self.at = own.pos;
@@ -1268,7 +1302,7 @@ mod fn_vectors {
     use crate::mind::tests::{field, own, Field};
 
     /// The offsets of the block, and the bits of each word the port holds: the table of the module doc as code.
-    fn rows() -> Vec<(usize, u32)> {
+    pub(super) fn rows() -> Vec<(usize, u32)> {
         let mut rows = vec![(0x00, !0), (0x04, !0), (0x08, !0), (0x0C, !0), (0x10, !0), (0x14, !0), (0x18, !0), (0x5C, 1)];
         rows.extend([0x90, 0x98, 0xAC, 0xB0, 0xB4, 0xB8, 0xBC, 0xC0].map(|o| (o, !0)));
         // the lob (`+0xC4..+0xE0`), `+0xE0`, and the four places given up (`+0xE4..+0x124`, four words each)
@@ -1279,7 +1313,7 @@ mod fn_vectors {
 
     /// Which field holds the dword at `+0xA4`, which three states share.
     #[derive(Clone, Copy, PartialEq)]
-    enum A4 {
+    pub(super) enum A4 {
         Nobody,
         Up,
         Side,
@@ -1291,7 +1325,7 @@ mod fn_vectors {
     }
 
     /// The port's value for the row at `off`; `+0xA4` is whether it is not 0, `+0x124` has bit 4 from the search.
-    fn project(p: &Place, off: usize, a4: A4) -> u32 {
+    pub(super) fn project(p: &Place, off: usize, a4: A4) -> u32 {
         match off {
             0x00 => p.at.x.to_bits(),
             0x04 => p.at.y.to_bits(),
@@ -1333,7 +1367,7 @@ mod fn_vectors {
     }
 
     /// The exe's word for the row at `off`, in the same terms as [`project`].
-    fn exe(b: &[u8], off: usize) -> u32 {
+    pub(super) fn exe(b: &[u8], off: usize) -> u32 {
         match off {
             0x5C => word(b, off) & 1,
             0xA4 => u32::from(word(b, off) != 0),
@@ -1343,7 +1377,7 @@ mod fn_vectors {
     }
 
     /// A place as the exe's block says it is (what the rows hold; the rest is how `Place::default` leaves it).
-    fn place_of(b: &[u8], a4: A4) -> Place {
+    pub(super) fn place_of(b: &[u8], a4: A4) -> Place {
         let cover = Cover {
             at: Vec3::ZERO,
             out_at: Vec3::ZERO,
@@ -1392,7 +1426,7 @@ mod fn_vectors {
     }
 
     /// The agent as `src` says (`+0x280..` his position, `+0x9A8` the speed of a fight).
-    fn own_of(src: Option<&Vec<u8>>) -> Own {
+    pub(super) fn own_of(src: Option<&Vec<u8>>) -> Own {
         let mut o = own();
         if let Some(s) = src {
             o.pos = Vec3::new(bits(s, 640), bits(s, 644), bits(s, 648));
@@ -1751,5 +1785,187 @@ mod fn_vectors {
     #[test]
     fn fn_00560880_enter_step_aside() {
         check("00560880", include_str!("../tests/fn_vectors/00560880.vec"), 304, A4::Side, &[], false, |p, _, _| p.enter_step_aside());
+    }
+}
+
+/// The functions of the states with ids 12 and 13 against the exe's own bytes (`tests/fn_vectors/<va>.yaml`). They use the
+/// block mapping of [`fn_vectors`]; the calls the exe makes (stubbed in the specs) are decoded from the vectors and compared
+/// with what the port logs as unported.
+#[cfg(test)]
+mod fn_vectors_i2_ai_02 {
+    use super::fn_vectors::{exe, own_of, place_of, project, rows, A4};
+    use super::*;
+    use crate::fn_vectors_support::{load, returned, word};
+
+    /// A world that answers nothing and records the addresses the port logs as unported.
+    #[derive(Default)]
+    struct Recorder {
+        logged: Vec<u32>,
+        wait: f32,
+    }
+
+    impl MindWorld for Recorder {
+        fn throw_wait(&mut self) -> &mut f32 {
+            &mut self.wait
+        }
+        fn free(&mut self, _: u32, _: u32, _: Vec3, _: Vec3) -> bool {
+            true
+        }
+        fn sees(&mut self, _: u32, _: u32, _: Vec3, _: Vec3) -> bool {
+            true
+        }
+        fn melee_sight(&mut self, _: u32, _: Vec3, _: Vec3) -> bool {
+            true
+        }
+        fn in_the_way(&mut self, _: u32, _: u32, _: Vec3, _: Vec3) -> Option<crate::search::Struck> {
+            None
+        }
+        fn claim(&mut self, _: u32, _: &Cover, _: f32) -> bool {
+            true
+        }
+        fn claim_seat(&mut self, _: u32, _: u32, _: f32, _: f32) -> bool {
+            true
+        }
+        fn unit(&mut self) -> f32 {
+            0.0
+        }
+        fn draw(&mut self) -> u32 {
+            0
+        }
+        fn unported(&mut self, _: &'static str, address: u32) {
+            self.logged.push(address);
+        }
+        fn drop_zones(&mut self) -> std::rc::Rc<std::cell::RefCell<crate::drop_zone::DropZoneQueue>> {
+            Default::default()
+        }
+        fn ray(&mut self, _: Vec3, _: Vec3, _: u32, _: u32) -> Option<crate::search::Struck> {
+            None
+        }
+        fn sweep_box(&mut self, _: Vec3, _: mercs2_core::glam::Quat, _: Vec3, _: Vec3, _: u32, _: &[u32]) -> Option<crate::search::Struck> {
+            None
+        }
+        fn seat_arc_covers(&mut self, _: u32, _: &Known, _: f32) -> bool {
+            true
+        }
+    }
+
+    /// A signalling NaN: exponent all ones, mantissa not zero, top mantissa bit clear.
+    fn signalling(w: u32) -> bool {
+        w & 0x7F80_0000 == 0x7F80_0000 && w & 0x007F_FFFF != 0 && w & 0x0040_0000 == 0
+    }
+
+    /// The x87 `fld m32` quiets a signalling NaN and the harness's emulator keeps its bits (BRIEF_LANE, "Signalling NaNs"): on
+    /// a row whose copied floats include one, a NaN word of either side is compared with its top mantissa bit set.
+    fn same_float(snan_row: bool, exe: u32, port: u32) -> bool {
+        let quiet = |w: u32| if snan_row && w & 0x7F80_0000 == 0x7F80_0000 && w & 0x007F_FFFF != 0 { w | 0x0040_0000 } else { w };
+        quiet(exe) == quiet(port)
+    }
+
+    /// The calls the exe's stubs recorded in one case: per call the stub's index, the return address, and `words[stub]` words.
+    fn calls(bytes: &[u8], words: &[usize]) -> Vec<(u32, Vec<u32>)> {
+        let n = word(bytes, 0) as usize;
+        let mut at = 4;
+        let mut out = Vec::new();
+        for _ in 0..n {
+            let stub = word(bytes, at);
+            let args = (0..words[stub as usize]).map(|i| word(bytes, at + 8 + 4 * i)).collect();
+            at += 8 + 4 * words[stub as usize];
+            out.push((stub, args));
+        }
+        assert_eq!(at, bytes.len(), "the calls output is read to its end");
+        out
+    }
+
+    /// Run `act` on every case of the vectors; the block's rows are compared with the exe's, every other word must be as it
+    /// was, and `with_calls` gets the exe's calls and what the port logged.
+    fn check(va: &str, text: &str, cases: usize, act: impl Fn(&mut Place, &Own, &mut Recorder), mut with_calls: impl FnMut(&[u8], &[u8], &Own, &[u32])) {
+        let rows = rows();
+        let v = load(text, &format!("0x{va}"));
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (cases, 0), "{va}: cases");
+        for c in ok {
+            let (before, src, after) = (&c.inputs[0], &c.inputs[1], &c.outputs[0]);
+            let mut own = own_of(Some(src));
+            own.guid = word(src, 0x27C);
+            own.speeds.after = f32::from_bits(word(src, 0x9A4));
+            let mut place = place_of(before, A4::Nobody);
+            let mut world = Recorder::default();
+            act(&mut place, &own, &mut world);
+            let copied = [word(src, 640), word(src, 644), word(src, 648), word(src, 0x9A4)];
+            let snan_row = copied.iter().any(|w| signalling(*w));
+            for &(off, _) in &rows {
+                let (port, want) = (project(&place, off, A4::Nobody), exe(after, off));
+                let floats = matches!(off, 0x00 | 0x04 | 0x08 | 0x0C);
+                assert!(if floats { same_float(snan_row, want, port) } else { port == want }, "{va} case {}: +{off:#x} port {port:#x} exe {want:#x}", c.index);
+            }
+            for off in (0..0x130).step_by(4) {
+                if !rows.iter().any(|r| r.0 == off) {
+                    assert_eq!(word(before, off), word(after, off), "{va} case {}: +{off:#x} is not in the port and changed", c.index);
+                }
+            }
+            with_calls(before, &c.outputs[1], &own, &world.logged);
+        }
+    }
+
+    /// `0x55EAB0` with `0x56AF60` stubbed: one call, the hash `0xA2097691`, his guid and six zeros; the port logs it once.
+    #[test]
+    fn fn_0055eab0_enter_state_12_stubbed_call() {
+        check(
+            "0055eab0",
+            include_str!("../tests/fn_vectors/0055eab0.vec"),
+            106,
+            |p, o, w| p.enter_state_12(o, w),
+            |_, out, own, logged| {
+                assert_eq!(calls(out, &[8]), vec![(0, vec![own.guid, 0xA209_7691, 0, 0, 0, 0, 0, 0])]);
+                assert_eq!(logged, [0x55_EB17]);
+            },
+        );
+    }
+
+    /// `0x55EC30` with `0x58D9B0` stubbed: one call with the manager, his guid and 1; the port logs it once.
+    #[test]
+    fn fn_0055ec30_enter_state_13_stubbed_call() {
+        check(
+            "0055ec30",
+            include_str!("../tests/fn_vectors/0055ec30.vec"),
+            85,
+            |p, o, w| p.enter_state_13(o, w),
+            |_, out, own, logged| {
+                let c = calls(out, &[3]);
+                assert_eq!(c.len(), 1);
+                assert_eq!(&c[0].1[1..], [own.guid, 1]);
+                assert_eq!(logged, [0x55_EC84]);
+            },
+        );
+    }
+
+    /// `0x55EC90` with `0x56AA70` and `0x58D9B0` stubbed. The exe posts `0x3FA8873A` when the byte at `inner + 0x14` is 0 (the
+    /// port holds no such byte: it logs the post at every leave and the test checks the exe's calls only); the manager's
+    /// call with 2 is made when bit 12 of the flags is clear, and the port logs `0x55ECE5` exactly then.
+    #[test]
+    fn fn_0055ec90_leave_state_13_stubbed_calls() {
+        let (mut posted, mut told) = (0, 0);
+        check(
+            "0055ec90",
+            include_str!("../tests/fn_vectors/0055ec90.vec"),
+            102,
+            |p, o, w| p.leave_state_13(o, w),
+            |before, out, own, logged| {
+                let c = calls(out, &[2, 3]);
+                let byte_zero = c.iter().any(|(s, _)| *s == 0);
+                let bit_clear = word(before, 0x124) & 0x1000 == 0;
+                assert_eq!(c.iter().filter(|(s, _)| *s == 1).count(), usize::from(bit_clear));
+                for (s, a) in &c {
+                    match s {
+                        0 => assert_eq!(a[..], [own.guid, 0x3FA8_873A]),
+                        _ => assert_eq!(a[1..], [own.guid, 2]),
+                    }
+                }
+                posted += usize::from(byte_zero);
+                told += usize::from(bit_clear);
+                assert_eq!(logged.contains(&0x55_ECE5), bit_clear);
+            },
+        );
+        assert!(posted > 0 && told > 0, "both branches are reached: {posted} {told}");
     }
 }
