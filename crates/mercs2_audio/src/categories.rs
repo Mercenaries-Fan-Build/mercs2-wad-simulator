@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 use mercs2_formats::hash::pandemic_hash_m2;
 
-use crate::sounddb::param_search;
+use crate::sounddb::{param_search, SoundDb};
 
 /// Max category param changes applied per frame (`FUN_00607960` double-buffered pending list).
 pub const MAX_CATEGORY_APPLIES_PER_FRAME: usize = 10;
@@ -300,8 +300,6 @@ pub trait SlotCallees {
     fn set_slot_level(&mut self, slot: usize, level: f32);
     /// `0x0082FBF0` (`eax` = the slots object, `[esp]` = 1): the master fade case of `0x6079C0`.
     fn master_fade(&mut self);
-    /// `0x00835DA0` (`[esp]` = the address of the table's `+8` field): the low byte of `eax`, non-zero when a table was removed.
-    fn remove_table(&mut self) -> bool;
 }
 
 /// The callees as the port has them: each logs its address and does nothing.
@@ -327,10 +325,6 @@ impl SlotCallees for UnportedSlotCallees {
     fn master_fade(&mut self) {
         println!("[unported] 0x0082FBF0 master fade");
     }
-    fn remove_table(&mut self) -> bool {
-        println!("[unported] 0x00835DA0 table removal");
-        false
-    }
 }
 
 /// The category part of the Pal machine (`[0x011763FC]`): `+4` the slots object, `+8` the record array with its count at
@@ -338,7 +332,8 @@ impl SlotCallees for UnportedSlotCallees {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CategoryTable {
     /// `+0x10`: the category keys of the sound database (`0x83C570` searches `[db + [db + 0x14]]`, 8-byte entries, count
-    /// the `u16` at `db + 0xA`; the key is the entry's first word); `None` for a null pointer.
+    /// the `u16` at `db + 0xA`; the key is the entry's first word): [`SoundDb::categories`]' `category` words, the table
+    /// [`SoundDb::parse`] reads at `+0xA` and `+0x14`; `None` for a null pointer.
     pub db: Option<Vec<u32>>,
     /// `+8`, `+0xC` entries: `records[i]` sits at `record_base + 16 * i`.
     pub records: Vec<CategoryRecord>,
@@ -444,10 +439,17 @@ impl CategoryTable {
         }
     }
 
-    /// `0x0082F770` (`eax` = the machine): when `0x835DA0` removes a table and the record count is 0, every slot of the two
-    /// banks (`i` and `i + 16` for `i < 16`) gets `+0 = 0`, `+4 = 1.0`, `+8 = 1.0`, `+0xC = 2`, `+0x14 = 0`.
-    pub fn reset_slots(&mut self, ops: &mut dyn SlotCallees) {
-        if !ops.remove_table() || !self.records.is_empty() {
+    /// `0x0082F770` (`eax` = the machine): `0x835DA0` removes the table `table_hash` from `catalog` ([`SoundDb::remove_table`]);
+    /// when it removed one and the record count is 0, every slot of the two banks (`i` and `i + 16` for `i < 16`) gets
+    /// `+0 = 0`, `+4 = 1.0`, `+8 = 1.0`, `+0xC = 2`, `+0x14 = 0`. When the removed table is the category database the exe's
+    /// `0x835DA0` also frees the record array and sets the record count (`+0xC`) to 0; that part of the callee is not ported
+    /// and its line is logged when a table was removed.
+    pub fn reset_slots(&mut self, catalog: &mut SoundDb, table_hash: u32) {
+        if !catalog.remove_table(table_hash) {
+            return;
+        }
+        println!("[unported] 0x00835DA0 category records and count teardown of the removed database table");
+        if !self.records.is_empty() {
             return;
         }
         for i in 0..CATEGORY_SLOT_COUNT / 2 {
