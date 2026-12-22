@@ -176,6 +176,24 @@ fn step_of(width: u32) -> f32 {
     1.0 / ((1u64 << width) - 1) as f32
 }
 
+/// `FUN_0049FA60`: the box `{min, max}` against four planes: `1` when all four classes are `+1`, `-1` when any is
+/// `-1` (the second term wins when both hold), else `0`. A plane is 8 floats `{nx, ny, nz, d, |nx|, |ny|, |nz|, unused}`; the box's half
+/// size is `(max - min) * 0.5` (`[0xBBB99C]`) and its centre is `min` plus that. Per plane `s = ((nz*cz + ny*cy) +
+/// cx*nx) + d` and `r = ((|nz|*hz + |ny|*hy) + hx*|nx|)`; the plane's class is `(r < s) - (s + r < 0)`. The result
+/// is `(all four classes positive) - (any class negative)`, as the exe's mask of the four words gives it.
+pub fn box_frustum_class(bounds: &[f32; 6], planes: &[[f32; 8]; 4]) -> i32 {
+    let h = [0, 1, 2].map(|k| (bounds[3 + k] - bounds[k]) * 0.5);
+    let c = [0, 1, 2].map(|k| bounds[k] + h[k]);
+    let class = planes.map(|p| {
+        let s = ((p[2] * c[2] + p[1] * c[1]) + c[0] * p[0]) + p[3];
+        let r = (p[6] * h[2] + p[5] * h[1]) + h[0] * p[4];
+        (r < s) as i32 - (s + r < 0.0) as i32
+    });
+    let all = class.iter().fold(-1i32, |a, &k| a & k.wrapping_neg());
+    let any = class.iter().fold(0i32, |a, &k| a | k);
+    (all < 0) as i32 - (any < 0) as i32
+}
+
 /// A node on the way down: its box, its depth, the counts that size its subtree, and where its first
 /// bit is.
 #[derive(Clone, Copy)]
