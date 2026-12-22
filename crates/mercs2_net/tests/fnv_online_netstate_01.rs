@@ -41,6 +41,8 @@ mod support {
     /// Decode a `calls` output. `layout[stub]` lists each argument's byte count (0 = a word only).
     pub fn calls(out: &[u8], layout: &[&[usize]]) -> Vec<Call> {
         let n = word(out, 0) as usize;
+        // each record is at least its two header words: a count the output cannot hold sizes nothing
+        assert!(n <= out.len() / 8, "{n} calls in {} bytes", out.len());
         let mut at = 4;
         let mut v = Vec::with_capacity(n);
         for _ in 0..n {
@@ -400,6 +402,7 @@ fn drop_expired_case(text: &str, answers: &[bool]) {
         let cache_out = &c.outputs[0];
         let arr_out = &c.outputs[1];
         let count = word(cache_in, 0x30) as i32;
+        assert!(count <= 8, "case {} count {count}: the specs' counts are at most 8", c.index);
         let mut cache = cache_from(cache_in);
         cache.entries = (0..count.max(0) as usize)
             .map(|i| {
@@ -1190,7 +1193,8 @@ fn exe_defined_mask(kind: u8, has: u8) -> [u8; PAYLOAD_BYTES] {
 }
 
 /// Both posts against the bits the exe defines (not the bits that happen not to move between two fills of the port's local): the
-/// port is run on an all-zero and an all-one local and each result must equal the exe's record on every defined bit.
+/// port is run on an all-zero and an all-one local; each result must equal the exe's record on every defined bit and keep the
+/// local's bytes on every other.
 fn post_defined_bits_case(text: &str, function: &str, kind: u8, queue_slot: usize, run: PostCase<'_>) {
     let v = load(text, function);
     for c in returned(&v) {
@@ -1218,6 +1222,12 @@ fn post_defined_bits_case(text: &str, function: &str, kind: u8, queue_slot: usiz
                     (q.entries[idx as usize].payload[k] ^ exe[4 + k]) & mask[k],
                     0,
                     "case {} fill {fill:#x} record byte {k:#x}",
+                    c.index
+                );
+                assert_eq!(
+                    (q.entries[idx as usize].payload[k] ^ fill) & !mask[k],
+                    0,
+                    "case {} fill {fill:#x} record byte {k:#x}: a bit the exe leaves as the stack had it",
                     c.index
                 );
             }
