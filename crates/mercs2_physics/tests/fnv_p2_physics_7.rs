@@ -162,8 +162,7 @@ fn vec4_bytes(v: [f32; 4]) -> Vec<u8> {
 }
 
 /// `0x92F690` (`FUN_0092f690`, thiscall, `ret 8`, x87): the broadphase's getExtents. Reads this+0x40..0x4C (offsetLow)
-/// and this+0x60..0x68 (scale x, y, z); writes min = −offsetLow to `out min` and max_k = f32(f32(f32(1/scale_k)·65532)
-/// + min_k), max.w = f32(65532 + min.w), to `out max`. The port's item is [`Broadphase::extents`] (`broadphase.rs`);
+/// and this+0x60..0x68 (scale x, y, z); writes min = −offsetLow to `out min` and max_k = f32(f32(f32(1/scale_k)·65532) + min_k), max.w = f32(65532 + min.w), to `out max`. The port's item is [`Broadphase::extents`] (`broadphase.rs`);
 /// the fields it reads are public, so the test sets them on a broadphase built by the port's constructor.
 #[test]
 fn fn_0092f690_extents() {
