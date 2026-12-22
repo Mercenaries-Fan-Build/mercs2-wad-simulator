@@ -158,9 +158,12 @@ fn field(i: usize) -> Vec3 {
     Vec3::new((i / 3) as f32 - 1.0, 0.0, (i % 3) as f32 - 1.0)
 }
 
-/// The field round the box a point is in (`0x5656xx`, x360 `FUN_822CC670`); 4 is the box itself.
+/// The field round the box a point is in (`0x565600`, x360 `FUN_822CC670`); 4 is the box itself. `half` is half the box's
+/// extent (the exe takes the box and halves it with the constant at `0xBBB99C`), `p` the point in the box's own axes. A
+/// coordinate is in the first third only when `-half` is above it and in the last only when it is above `half`: a NaN is
+/// in the middle one (the exe's `comiss` and `jbe` take an unordered pair as below or equal).
 fn field_of(half: Vec3, p: Vec3) -> usize {
-    let third = |v: f32, h: f32| if v < -h { 0 } else if v <= h { 1 } else { 2 };
+    let third = |v: f32, h: f32| if -h > v { 0 } else if v > h { 2 } else { 1 };
     third(p.x, half.x) * 3 + third(p.z, half.z)
 }
 
@@ -471,5 +474,35 @@ mod tests {
         assert!(claims.claim(2, 9, Vec3::X * 5.0, 40.0));
         claims.tick(2.1);
         assert!(claims.claim(2, 9, Vec3::X * 0.5, 40.0));
+    }
+}
+
+/// The exe's functions of this file against the exe's own bytes (`tests/fn_vectors/<va>.yaml`, run by `mercs2_probe
+/// fn-vectors` on the PC v1.0 image into `<va>.vec`).
+#[cfg(test)]
+mod fn_vectors_i2_ai_02 {
+    use super::*;
+    use crate::fn_vectors_support::{load, returned, word};
+
+    /// `0x565600`: the field of the box a point is in, from the box's `min x`, `min z`, `max x`, `max z` (`+0x00`, `+0x08`,
+    /// `+0x0C`, `+0x14`) and the point's `x`, `z` (`+0x00`, `+0x08`). The exe halves the extent itself; the callers of
+    /// `field_of` pass the halved extent, so the test does the same with the box's own corners.
+    #[test]
+    fn fn_00565600_field_of() {
+        let v = load(include_str!("../tests/fn_vectors/00565600.vec"), "0x00565600");
+        let (ok, other) = returned(&v);
+        assert_eq!(other, 0);
+        assert_eq!(ok.len(), 500);
+        let mut seen = [0usize; 9];
+        for c in ok {
+            let (b, p) = (&c.inputs[0], &c.inputs[1]);
+            let f = |bytes: &Vec<u8>, off: usize| f32::from_bits(word(bytes, off));
+            let (min, max) = (Vec3::new(f(b, 0), 0.0, f(b, 8)), Vec3::new(f(b, 12), 0.0, f(b, 20)));
+            let half = (max - min) * 0.5;
+            let got = field_of(half, Vec3::new(f(p, 0), 0.0, f(p, 8)));
+            assert_eq!(got as u32, c.output_u32(0), "case {}", c.index);
+            seen[got] += 1;
+        }
+        assert!(seen.iter().all(|&n| n > 0), "every field is reached: {seen:?}");
     }
 }
