@@ -1238,4 +1238,44 @@ mod fn_vectors {
         }
         assert!(answers[0] > 0 && answers[1] > 0, "both flag values reached: {answers:?}");
     }
+
+    fn dword(b: &[u8], i: usize) -> u32 {
+        u32::from_le_bytes(b[0xEA0 + 4 * i..0xEA4 + 4 * i].try_into().expect("four bytes"))
+    }
+
+    /// `0x004FB890`: `resolve_conflicts` against the exe over every case of `tests/fn_vectors/004fb890.yaml` (421 returned,
+    /// no fault). The table is the 70 dwords at object +0xEA0, row-major (dword 2 * row + col). The exe's flag and the
+    /// table after the call are compared with the port's `Keys` bit for bit, and every byte outside the table is checked
+    /// unchanged. Both flag values are reached.
+    #[test]
+    fn fn_004fb890_resolve_conflicts() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/004fb890.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x004fb890"));
+        assert_eq!(v.header("image_sha256"), Some("8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba"));
+        let mut answers = [0usize; 2];
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let (obj_in, obj_out) = (&c.inputs[0], &c.outputs[1]);
+            assert_eq!(obj_in.len(), 0x1000, "case {}: the object is 0x1000 bytes", c.index);
+            assert_eq!(obj_out.len(), 0x1000, "case {}: the object is 0x1000 bytes", c.index);
+            let mut keys: Keys = [[0; 2]; 35];
+            for (row, cols) in keys.iter_mut().enumerate() {
+                for (col, key) in cols.iter_mut().enumerate() {
+                    *key = u16::try_from(dword(obj_in, 2 * row + col)).expect("a key id fits in 16 bits");
+                }
+            }
+            let changed = resolve_conflicts(&mut keys);
+            assert_eq!(c.output_u32(0), u32::from(changed), "case {}: the flag", c.index);
+            for (row, cols) in keys.iter().enumerate() {
+                for (col, key) in cols.iter().enumerate() {
+                    assert_eq!(dword(obj_out, 2 * row + col), u32::from(*key), "case {}: row {row} column {col}", c.index);
+                }
+            }
+            for i in (0..obj_in.len()).filter(|i| !(0xEA0..0xFB8).contains(i)) {
+                assert_eq!(obj_out[i], obj_in[i], "case {}: byte {i:#06x} is outside the table", c.index);
+            }
+            answers[usize::from(changed)] += 1;
+        }
+        assert!(answers[0] > 0 && answers[1] > 0, "both flag values reached: {answers:?}");
+    }
 }
