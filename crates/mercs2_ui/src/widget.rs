@@ -620,7 +620,7 @@ impl Widget {
         self.corrected_location = rect;
     }
 
-    /// `0x006275B0` (a slot of the widget vtables `0xBBC824`,`0xBBC8A4`, `0xBBC994`, `0xBBCA14`, `0xBBCA94`,
+    /// `0x006275B0` (a slot of the widget vtables `0xBBC824`, `0xBBC8A4`, `0xBBC994`, `0xBBCA14`, `0xBBCA94`,
     /// `0xBBCE94`, `0xBBCF14`): the authored rect's height set from the vertical anchor `+0x70`. A bottom anchor (4)
     /// keeps the bottom edge and moves the top to `y1 - h`; a top anchor (3) keeps the top and moves the bottom to
     /// `y0 + h`; a centre anchor (2) stores `h * 0.5 + (y1 + y0) * 0.5` in the top edge (`[0xBBB99C]` = 0.5);
