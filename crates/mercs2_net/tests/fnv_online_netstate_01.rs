@@ -1,0 +1,1130 @@
+//! The replication tables of the network manager's band (`0x6C6220..0x6C8A00`: the transform cache `0x14A2824`, the net
+//! state table `[0x1176164]`, the event queue `0x14FF4A0`) against the exe's own bytes: each test reads the vectors file
+//! `mercs2_probe fn-vectors` wrote for the function's spec (`tests/fn_vectors/<va>.yaml` -> `<va>.vec`), feeds the same
+//! inputs to the port's own item and compares every captured output and every call the exe made to the services it reaches.
+//!
+//! Regenerate a file with
+//! `mercs2_probe fn-vectors tests/fn_vectors/<va>.yaml --image <mercs2_unpacked.exe> --out tests/fn_vectors/<va>.vec`.
+
+mod support {
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    pub const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// Parse a vectors file and check it is for `function` and for the image above.
+    pub fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    /// The cases that returned; every case of every file here must have.
+    pub fn returned(v: &Vectors) -> Vec<&Case> {
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every row returned");
+        ok
+    }
+
+    pub fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// One call a recording stub saw (the layout `mercs2_probe`'s `fn_vectors` module doc gives for `calls`).
+    pub struct Call {
+        pub stub: u32,
+        pub words: Vec<u32>,
+        pub bytes: Vec<Vec<u8>>,
+    }
+
+    /// Decode a `calls` output. `layout[stub]` lists each argument's byte count (0 = a word only).
+    pub fn calls(out: &[u8], layout: &[&[usize]]) -> Vec<Call> {
+        let n = word(out, 0) as usize;
+        let mut at = 4;
+        let mut v = Vec::with_capacity(n);
+        for _ in 0..n {
+            let stub = word(out, at);
+            at += 8;
+            let mut words = Vec::new();
+            let mut bytes = Vec::new();
+            for &len in layout[stub as usize] {
+                words.push(word(out, at));
+                at += 4;
+                bytes.push(out[at..at + len].to_vec());
+                at += len;
+            }
+            v.push(Call { stub, words, bytes });
+        }
+        assert_eq!(at, out.len(), "the calls output is decoded to its end");
+        v
+    }
+
+    /// A free-list link in the exe: an address in the pool at `base`, `0` for none; in the port `index + 1`, `0` for none.
+    pub fn link_of(ptr: u32, base: u32) -> u32 {
+        if ptr == 0 {
+            0
+        } else {
+            (ptr.wrapping_sub(base)) / 0x28 + 1
+        }
+    }
+}
+
+use mercs2_net::net_state::{
+    ChannelHost, ChannelSlot, NetStateTable, CHANNELS,
+    sort_by_priority, IndexPool, PoolRecord, TransformCache, TransformHost, INDEX_SLOTS, POOL_RECORDS,
+};
+use mercs2_net::event_queue::{
+    EventEntry, EventQueue, Post0, Post1, QueueHost, ENTRIES, ENTRIES_AT, ENTRY_BYTES, PAYLOAD_BYTES,
+};
+use support::{calls, link_of, load, returned, word};
+
+/// A host that records the calls the transform cache's functions make and answers from lists.
+#[derive(Default)]
+struct Host {
+    slot_calls: usize,
+    inserts: Vec<(u32, u32)>,
+    expired: Vec<[u32; 7]>,
+    answers: Vec<bool>,
+}
+
+impl TransformHost for Host {
+    fn slot_6c6fb0(&mut self) {
+        self.slot_calls += 1;
+    }
+    fn index_insert(&mut self, container: u32, record: u32) {
+        self.inserts.push((container, record));
+    }
+    fn entry_expired(&mut self, entry: &[u32; 7]) -> bool {
+        let n = self.expired.len();
+        self.expired.push(*entry);
+        self.answers.get(n).copied().unwrap_or(false)
+    }
+    fn object_key(&mut self, _id: u32) -> Option<u32> {
+        None
+    }
+}
+
+/// The cache of `bytes` (the static object, `0x3C` bytes): the words as the exe holds them, counts as lengths of at most 7.
+fn cache_from(b: &[u8]) -> TransformCache {
+    TransformCache {
+        flags: b[4],
+        flag_10: b[0x10],
+        index_pool: word(b, 0x14),
+        pool_ptr: word(b, 0x18),
+        pool: Vec::new(),
+        free_head: word(b, 0x1C),
+        pend_ptr: word(b, 0x20),
+        pend: vec![0; (word(b, 0x24) & 7) as usize],
+        pend_cap: word(b, 0x28) as i32,
+        entries_ptr: word(b, 0x2C),
+        entries: vec![[0; 7]; (word(b, 0x30) & 7) as usize],
+        entries_cap: word(b, 0x34) as i32,
+        field_38: word(b, 0x38),
+    }
+}
+
+/// `0x6C6220`, the constructor of the static cache: `+4 &= 0xFC`, `+0x10` and the words `+0x14..+0x38` cleared, `eax` the object.
+#[test]
+fn fn_006c6220_construct() {
+    let v = load(include_str!("fn_vectors/006c6220.vec"), "0x006c6220");
+    let mut flags_seen = [false; 4];
+    for c in returned(&v) {
+        let input = &c.inputs[0];
+        let out = &c.outputs[1];
+        let mut cache = cache_from(input);
+        cache.construct();
+        assert_eq!(c.output_u32(0), 0x014A_2824, "case {} eax", c.index);
+        assert_eq!(cache.flags, out[4], "case {} +4", c.index);
+        assert_eq!(cache.flag_10, out[0x10], "case {} +0x10", c.index);
+        assert_eq!(cache.index_pool, word(out, 0x14), "case {} +0x14", c.index);
+        assert_eq!(cache.pool_ptr, word(out, 0x18), "case {} +0x18", c.index);
+        assert_eq!(cache.free_head, word(out, 0x1C), "case {} +0x1C", c.index);
+        assert_eq!(cache.pend_ptr, word(out, 0x20), "case {} +0x20", c.index);
+        assert_eq!(cache.pend.len() as u32, word(out, 0x24), "case {} +0x24", c.index);
+        assert_eq!(cache.pend_cap as u32, word(out, 0x28), "case {} +0x28", c.index);
+        assert_eq!(cache.entries_ptr, word(out, 0x2C), "case {} +0x2C", c.index);
+        assert_eq!(cache.entries.len() as u32, word(out, 0x30), "case {} +0x30", c.index);
+        assert_eq!(cache.entries_cap as u32, word(out, 0x34), "case {} +0x34", c.index);
+        assert_eq!(cache.field_38, word(out, 0x38), "case {} +0x38", c.index);
+        assert_eq!(word(out, 0), 0x00BC_F6F8, "case {} the vtable word the exe writes", c.index);
+        flags_seen[(input[4] & 3) as usize] = true;
+    }
+    assert!(flags_seen.iter().all(|s| *s), "all four values of the low two bits of +4 occur");
+}
+
+/// `0x6C6E20` (`ecx` = the cache, one unused stack argument): the bytes the cache's allocations take, `eax`.
+#[test]
+fn fn_006c6e20_required_bytes() {
+    let v = load(include_str!("fn_vectors/006c6e20.vec"), "0x006c6e20");
+    let mut seen = std::collections::BTreeSet::new();
+    for c in returned(&v) {
+        let cache = cache_from(&c.inputs[0]);
+        assert_eq!(cache.required_bytes(), c.output_u32(0), "case {}", c.index);
+        seen.insert(c.output_u32(0));
+    }
+    assert!(seen.contains(&0) && seen.contains(&0x1008) && seen.contains(&0x3808), "the base sums occur: {seen:?}");
+}
+
+/// `0x6C6E70` (`ecx` = the cache): calls the slot `0x6C6FB0` once, then clears `+0x14..+0x38`.
+#[test]
+fn fn_006c6e70_release() {
+    let v = load(include_str!("fn_vectors/006c6e70.vec"), "0x006c6e70");
+    for c in returned(&v) {
+        let mut cache = cache_from(&c.inputs[0]);
+        let mut host = Host::default();
+        cache.release(&mut host);
+        let out = &c.outputs[0];
+        let seen = calls(&c.outputs[1], &[&[]]);
+        assert_eq!(seen.len(), host.slot_calls, "case {} the slot calls", c.index);
+        assert_eq!(seen.len(), 1, "case {} one call", c.index);
+        assert_eq!(cache.index_pool, word(out, 0x14), "case {}", c.index);
+        assert_eq!(cache.pool_ptr, word(out, 0x18), "case {}", c.index);
+        assert_eq!(cache.free_head, word(out, 0x1C), "case {}", c.index);
+        assert_eq!(cache.pend_ptr, word(out, 0x20), "case {}", c.index);
+        assert_eq!(cache.pend.len() as u32, word(out, 0x24), "case {}", c.index);
+        assert_eq!(cache.pend_cap as u32, word(out, 0x28), "case {}", c.index);
+        assert_eq!(cache.entries_ptr, word(out, 0x2C), "case {}", c.index);
+        assert_eq!(cache.entries.len() as u32, word(out, 0x30), "case {}", c.index);
+        assert_eq!(cache.entries_cap as u32, word(out, 0x34), "case {}", c.index);
+        assert_eq!(cache.field_38, word(out, 0x38), "case {}", c.index);
+        assert_eq!(cache.flags, out[4], "case {} +4 stays", c.index);
+        assert_eq!(cache.flag_10, out[0x10], "case {} +0x10 stays", c.index);
+    }
+}
+
+/// The pool of `bytes` (`0x100` records of `0x28`): the fields the port models; the bytes it does not model are compared by
+/// the caller.
+fn pool_from(b: &[u8]) -> Vec<PoolRecord> {
+    (0..POOL_RECORDS)
+        .map(|i| {
+            let r = &b[i * 0x28..(i + 1) * 0x28];
+            PoolRecord {
+                key: word(r, 0),
+                body: [word(r, 4), word(r, 8), word(r, 12), word(r, 16), word(r, 20)],
+                flag_18: r[0x18],
+                field_20: word(r, 0x20),
+                flag_24: r[0x24],
+            }
+        })
+        .collect()
+}
+
+/// `0x6C7000` (`edi` = the cache): the pool's `0x100` records linked into the free list; `+0x1C` the first.
+#[test]
+fn fn_006c7000_link_free_list() {
+    let v = load(include_str!("fn_vectors/006c7000.vec"), "0x006c7000");
+    for c in returned(&v) {
+        let self_in = &c.inputs[0];
+        let pool_in = &c.inputs[1];
+        let self_out = &c.outputs[0];
+        let pool_out = &c.outputs[1];
+        let base = word(self_out, 0x1C);
+        assert_eq!(base, word(self_in, 0x18), "case {} the exe's first record is the pool", c.index);
+        let mut cache = TransformCache { pool: pool_from(pool_in), ..TransformCache::default() };
+        cache.link_free_list();
+        assert_eq!(cache.free_head, link_of(base, base), "case {} +0x1C", c.index);
+        for (i, rec) in cache.pool.iter().enumerate() {
+            let at = i * 0x28;
+            let out = &pool_out[at..at + 0x28];
+            assert_eq!(rec.key, word(out, 0), "case {} record {i} key", c.index);
+            assert_eq!(rec.body[0], link_of(word(out, 4), base), "case {} record {i} link", c.index);
+            for k in 1..5 {
+                assert_eq!(rec.body[k], word(out, 4 + 4 * k), "case {} record {i} body {k}", c.index);
+            }
+            assert_eq!(rec.flag_18, out[0x18], "case {} record {i} +0x18", c.index);
+            assert_eq!(rec.field_20, word(out, 0x20), "case {} record {i} +0x20", c.index);
+            assert_eq!(rec.flag_24, out[0x24], "case {} record {i} +0x24", c.index);
+            // the bytes the port does not model stay as they were in the exe
+            for k in [0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x21, 0x22, 0x23, 0x25, 0x26, 0x27] {
+                assert_eq!(out[k], pool_in[at + k], "case {} record {i} byte {k:#x} untouched", c.index);
+            }
+        }
+    }
+}
+
+/// `0x6C66F0` (`edx` = the key, `ecx` = 20 payload bytes): takes the head of the free list, `eax` the record or 0; calls
+/// `0x50B250` (thiscall, `ecx` = `+0x14`, the address of a local holding the record).
+#[test]
+fn fn_006c66f0_take_record() {
+    let v = load(include_str!("fn_vectors/006c66f0.vec"), "0x006c66f0");
+    let (mut empty, mut taken, mut chained) = (0, 0, 0);
+    for c in returned(&v) {
+        let key = c.input_u32(0);
+        let payload = &c.inputs[1];
+        let cache_in = &c.inputs[2];
+        let pool_in = &c.inputs[3];
+        let cache_out = &c.outputs[1];
+        let pool_out = &c.outputs[2];
+        let head = word(cache_in, 0x1C);
+        let base = 0x014A_3000; // the spec's pool global
+        let mut cache = cache_from(cache_in);
+        cache.free_head = if head == 0 { 0 } else { 1 };
+        cache.pool = (0..2)
+            .map(|i| {
+                let r = &pool_in[i * 0x28..(i + 1) * 0x28];
+                PoolRecord {
+                    key: word(r, 0),
+                    body: [link_of(word(r, 4), base), word(r, 8), word(r, 12), word(r, 16), word(r, 20)],
+                    flag_18: r[0x18],
+                    field_20: word(r, 0x20),
+                    flag_24: r[0x24],
+                }
+            })
+            .collect();
+        let words = [word(payload, 0), word(payload, 4), word(payload, 8), word(payload, 12), word(payload, 16)];
+        let mut host = Host::default();
+        let got = cache.take_record(key, &words, &mut host);
+        let seen = calls(&c.outputs[3], &[&[0, 4]]);
+        match got {
+            None => {
+                empty += 1;
+                assert_eq!(c.output_u32(0), 0, "case {} eax", c.index);
+                assert!(seen.is_empty() && host.inserts.is_empty(), "case {} no call", c.index);
+            }
+            Some(i) => {
+                taken += 1;
+                assert_eq!(c.output_u32(0), base + i * 0x28, "case {} eax", c.index);
+                assert_eq!(seen.len(), 1, "case {} one call", c.index);
+                assert_eq!(seen[0].stub, 0, "case {} the insert stub", c.index);
+                assert_eq!(host.inserts, vec![(seen[0].words[0], i)], "case {} the call", c.index);
+                assert_eq!(seen[0].words[0], word(cache_in, 0x14), "case {} ecx of the call is +0x14", c.index);
+                assert_eq!(word(&seen[0].bytes[1], 0), base + i * 0x28, "case {} the local holds the record", c.index);
+                let out = &pool_out[0..0x28];
+                assert_eq!(cache.pool[0].key, word(out, 0), "case {} key", c.index);
+                for k in 0..5 {
+                    assert_eq!(cache.pool[0].body[k], word(out, 4 + 4 * k), "case {} body {k}", c.index);
+                }
+                assert_eq!(cache.pool[0].flag_18, out[0x18], "case {} +0x18", c.index);
+                assert_eq!(cache.pool[0].field_20, word(out, 0x20), "case {} +0x20", c.index);
+                assert_eq!(cache.pool[0].flag_24, out[0x24], "case {} +0x24", c.index);
+                if word(pool_in, 4) != 0 {
+                    chained += 1;
+                }
+            }
+        }
+        assert_eq!(cache.free_head, link_of(word(cache_out, 0x1C), base), "case {} +0x1C", c.index);
+        assert_eq!(cache_out[0x14..0x1C], cache_in[0x14..0x1C], "case {} +0x14/+0x18 stay", c.index);
+        assert_eq!(cache_out[0x20..0x3C], cache_in[0x20..0x3C], "case {} the rest stays", c.index);
+        assert_eq!(pool_out[0x28..], pool_in[0x28..], "case {} the second record stays", c.index);
+    }
+    assert!(empty > 0 && taken > 0 && chained > 0, "empty {empty}, taken {taken}, chained {chained}");
+}
+
+/// `0x6C67B0` (`edx` = a record, `xmm0` = a float): stores the float at `+0x1C`, then adds the record to the pending array
+/// unless it is there or the array is full.
+#[test]
+fn fn_006c67b0_add_pending() {
+    let v = load(include_str!("fn_vectors/006c67b0.vec"), "0x006c67b0");
+    let (mut found, mut added, mut full) = (0, 0, 0);
+    for c in returned(&v) {
+        let rec_in = &c.inputs[0];
+        let prio = c.input_u32(1);
+        let cache_in = &c.inputs[2];
+        let pend_in = &c.inputs[3];
+        let rec = c.output_u32(0);
+        let cache_out = &c.outputs[1];
+        let pend_out = &c.outputs[2];
+        let rec_out = &c.outputs[3];
+        let count = word(cache_in, 0x24) as i32;
+        assert!((0..=7).contains(&count), "case {} count", c.index);
+        let mut cache = cache_from(cache_in);
+        cache.pend = (0..count as usize).map(|i| word(pend_in, i * 4)).collect();
+        let before = cache.pend.len();
+        let mut stored = f32::from_bits(word(rec_in, 0x1C));
+        cache.add_pending(rec, f32::from_bits(prio), &mut stored);
+        assert_eq!(stored.to_bits(), word(rec_out, 0x1C), "case {} the float stored at +0x1C", c.index);
+        assert_eq!(&rec_out[..0x1C], &rec_in[..0x1C], "case {} the record's other bytes", c.index);
+        assert_eq!(cache.pend.len() as u32, word(cache_out, 0x24), "case {} count", c.index);
+        assert_eq!(cache.pend_cap as u32, word(cache_out, 0x28), "case {} capacity", c.index);
+        for (i, p) in cache.pend.iter().enumerate() {
+            assert_eq!(*p, word(pend_out, i * 4), "case {} element {i}", c.index);
+        }
+        assert_eq!(pend_out[cache.pend.len() * 4..], pend_in[cache.pend.len() * 4..], "case {} the rest stays", c.index);
+        if (0..before).any(|i| word(pend_in, i * 4) == rec) {
+            found += 1;
+        } else if cache.pend.len() > before {
+            added += 1;
+        } else {
+            full += 1;
+        }
+    }
+    assert!(found > 0 && added > 0 && full > 0, "found {found}, added {added}, full {full}");
+}
+
+/// `0x6C6EB0` (`esi` = the cache, `+0x14` = the index pool, `+0x18` = the record pool): clears the index pool, relinks the
+/// free list, zeroes `+0x24`, `+0x30`, `+0x38`.
+#[test]
+fn fn_006c6eb0_reset() {
+    let v = load(include_str!("fn_vectors/006c6eb0.vec"), "0x006c6eb0");
+    for c in returned(&v) {
+        let self_in = &c.inputs[0];
+        let idx_in = &c.inputs[1];
+        let pool_in = &c.inputs[2];
+        let self_out = &c.outputs[0];
+        let idx_out = &c.outputs[1];
+        let pool_out = &c.outputs[2];
+        let base = word(self_in, 0x18);
+        let mut cache = cache_from(self_in);
+        cache.pool = pool_from(pool_in);
+        cache.pend = vec![1];
+        cache.entries = vec![[1; 7]];
+        let mut index = IndexPool { head: word(idx_in, 0), slots: (0..INDEX_SLOTS).map(|i| word(idx_in, 0x808 + 4 * i)).collect() };
+        cache.reset(&mut index);
+        assert_eq!(index.head, word(idx_out, 0), "case {} index +0", c.index);
+        assert_eq!(index.slots.len(), INDEX_SLOTS, "case {}", c.index);
+        for (i, s) in index.slots.iter().enumerate() {
+            assert_eq!(*s, word(idx_out, 0x808 + 4 * i), "case {} index slot {i}", c.index);
+        }
+        assert_eq!(idx_out[4..0x808], idx_in[4..0x808], "case {} the bytes between stay", c.index);
+        assert_eq!(cache.free_head, link_of(word(self_out, 0x1C), base), "case {} +0x1C", c.index);
+        assert_eq!(cache.pend.len() as u32, word(self_out, 0x24), "case {} +0x24", c.index);
+        assert_eq!(cache.entries.len() as u32, word(self_out, 0x30), "case {} +0x30", c.index);
+        assert_eq!(cache.field_38, word(self_out, 0x38), "case {} +0x38", c.index);
+        for (i, rec) in cache.pool.iter().enumerate() {
+            let out = &pool_out[i * 0x28..(i + 1) * 0x28];
+            assert_eq!(rec.key, word(out, 0), "case {} record {i} key", c.index);
+            assert_eq!(rec.body[0], link_of(word(out, 4), base), "case {} record {i} link", c.index);
+            assert_eq!(rec.body[1], word(out, 8), "case {} record {i} body", c.index);
+        }
+    }
+}
+
+/// The entry sweep `0x6C6A50` against one vectors file; `answers` is the list the spec's stub returned, one per call.
+fn drop_expired_case(text: &str, answers: &[bool]) {
+    let v = load(text, "0x006c6a50");
+    let (mut removed, mut kept, mut skipped) = (0, 0, 0);
+    for c in returned(&v) {
+        let cache_in = &c.inputs[0];
+        let arr_in = &c.inputs[1];
+        let cache_out = &c.outputs[0];
+        let arr_out = &c.outputs[1];
+        let count = word(cache_in, 0x30) as i32;
+        let mut cache = cache_from(cache_in);
+        cache.entries = (0..count.max(0) as usize)
+            .map(|i| {
+                let mut e = [0u32; 7];
+                for (k, w) in e.iter_mut().enumerate() {
+                    *w = word(arr_in, i * 28 + 4 * k);
+                }
+                e
+            })
+            .collect();
+        let mut host = Host { answers: answers.to_vec(), ..Host::default() };
+        cache.drop_expired(&mut host);
+        let seen = calls(&c.outputs[2], &[&[28]]);
+        assert_eq!(seen.len(), host.expired.len(), "case {} call count", c.index);
+        for (k, (call, entry)) in seen.iter().zip(host.expired.iter()).enumerate() {
+            let bytes: Vec<u8> = entry.iter().flat_map(|w| w.to_le_bytes()).collect();
+            assert_eq!(call.bytes[0], bytes, "case {} call {k} entry", c.index);
+        }
+        let want_count = if count <= 0 { count as u32 } else { cache.entries.len() as u32 };
+        assert_eq!(want_count, word(cache_out, 0x30), "case {} +0x30", c.index);
+        for (i, e) in cache.entries.iter().enumerate() {
+            for (k, w) in e.iter().enumerate() {
+                assert_eq!(*w, word(arr_out, i * 28 + 4 * k), "case {} entry {i} word {k}", c.index);
+            }
+        }
+        // slots between the new and the old count keep the stale copies the exe left (the port drops them); slots past the
+        // old count are never touched
+        let touched = count.max(0) as usize * 28;
+        assert_eq!(arr_out[touched..], arr_in[touched..], "case {} the rest of the array stays", c.index);
+        removed += count.max(0) as usize - cache.entries.len();
+        kept += cache.entries.len();
+        skipped += usize::from(count <= 0);
+    }
+    assert!(skipped > 0, "a case with no loop");
+    assert!(removed > 0 || answers.iter().all(|a| !a), "removals occur when the stub says so");
+    assert!(kept > 0 || answers.iter().all(|a| *a), "keeps occur when the stub says so");
+}
+
+/// `0x6C6A50` with `0x6F9260` answering 0 for every entry: nothing is removed.
+#[test]
+fn fn_006c6a50_drop_expired_none() {
+    drop_expired_case(include_str!("fn_vectors/006c6a50_none.vec"), &[false; 10]);
+}
+
+/// `0x6C6A50` with `0x6F9260` answering 1 for every entry: every entry is removed, the copied-in entry asked next.
+#[test]
+fn fn_006c6a50_drop_expired_all() {
+    drop_expired_case(include_str!("fn_vectors/006c6a50_all.vec"), &[true; 10]);
+}
+
+/// `0x6C6A50` with a mixed answer list.
+#[test]
+fn fn_006c6a50_drop_expired_mix() {
+    drop_expired_case(
+        include_str!("fn_vectors/006c6a50_mix.vec"),
+        &[true, false, false, true, false, true, true, false, false, false],
+    );
+}
+
+/// A host whose `0x6CDAF0` stub answers an object, nothing, an object, ... as the spec's list does.
+struct ObjectHost {
+    object_word: u32,
+    asked: Vec<u32>,
+}
+
+impl TransformHost for ObjectHost {
+    fn slot_6c6fb0(&mut self) {}
+    fn index_insert(&mut self, _container: u32, _record: u32) {}
+    fn entry_expired(&mut self, _entry: &[u32; 7]) -> bool {
+        false
+    }
+    fn object_key(&mut self, id: u32) -> Option<u32> {
+        let n = self.asked.len();
+        self.asked.push(id);
+        if n.is_multiple_of(2) {
+            Some(self.object_word)
+        } else {
+            None
+        }
+    }
+}
+
+/// `0x6C6AD0` (`edi` = the cache, `id` on the stack): removes the first entry whose first word resolves to `id`.
+#[test]
+fn fn_006c6ad0_remove_by_id() {
+    let v = load(include_str!("fn_vectors/006c6ad0.vec"), "0x006c6ad0");
+    let (mut removed, mut kept, mut via_table, mut via_object) = (0, 0, 0, 0);
+    for c in returned(&v) {
+        let cache_in = &c.inputs[0];
+        let id = c.input_u32(1);
+        let arr_in = &c.inputs[2];
+        let table: Vec<u32> = (0..0x200).map(|k| word(&c.inputs[5], 4 + 4 * k)).collect();
+        let has_table = word(&c.inputs[3], 0) != 0;
+        let count = word(cache_in, 0x30) as usize;
+        assert!(count <= 4, "case {}", c.index);
+        let mut cache = cache_from(cache_in);
+        cache.entries = (0..count)
+            .map(|i| {
+                let mut e = [0u32; 7];
+                for (k, w) in e.iter_mut().enumerate() {
+                    *w = word(arr_in, i * 28 + 4 * k);
+                }
+                e
+            })
+            .collect();
+        let mut host = ObjectHost { object_word: word(&c.inputs[6], 0x20), asked: Vec::new() };
+        cache.remove_by_id(id, if has_table { Some(&table) } else { None }, &mut host);
+        let seen = calls(&c.outputs[2], &[&[0]]);
+        assert_eq!(seen.iter().map(|s| s.words[0]).collect::<Vec<_>>(), host.asked, "case {} the 0x6CDAF0 calls", c.index);
+        assert_eq!(cache.entries.len() as u32, word(&c.outputs[0], 0x30), "case {} +0x30", c.index);
+        for (i, e) in cache.entries.iter().enumerate() {
+            for (k, w) in e.iter().enumerate() {
+                assert_eq!(*w, word(&c.outputs[1], i * 28 + 4 * k), "case {} entry {i} word {k}", c.index);
+            }
+        }
+        let touched = count * 28;
+        assert_eq!(c.outputs[1][touched..], arr_in[touched..], "case {} the rest of the array stays", c.index);
+        removed += usize::from(cache.entries.len() < count);
+        kept += usize::from(cache.entries.len() == count);
+        via_table += usize::from((0..count).any(|i| word(arr_in, i * 28) & 0xC000_0000 == 0x4000_0000));
+        via_object += usize::from(!host.asked.is_empty());
+    }
+    assert!(removed > 0 && kept > 0 && via_table > 0 && via_object > 0, "{removed} {kept} {via_table} {via_object}");
+}
+
+/// `0x6C7030` (`ecx` = n, `esi` = n record pointers): the quicksort by the float at `+0x1C`, `eax` the swap count.
+#[test]
+fn fn_006c7030_sort_by_priority() {
+    let v = load(include_str!("fn_vectors/006c7030.vec"), "0x006c7030");
+    let (mut swapped, mut nan_rows) = (0, 0);
+    for c in returned(&v) {
+        let n = c.input_u32(0) as usize;
+        assert!(n <= 6, "case {}", c.index);
+        let arr_in = &c.inputs[1];
+        let key = |h: u32| f32::from_bits(word(&c.inputs[2 + h as usize], 0x1C));
+        let mut handles: Vec<u32> = (0..n as u32).collect();
+        let swaps = sort_by_priority(&mut handles, &key);
+        assert_eq!(swaps, c.output_u32(0), "case {} swaps", c.index);
+        let out = &c.outputs[1];
+        for (k, h) in handles.iter().enumerate() {
+            assert_eq!(word(out, k * 4), word(arr_in, *h as usize * 4), "case {} element {k}", c.index);
+        }
+        assert_eq!(out[n * 4..], arr_in[n * 4..], "case {} the rest stays", c.index);
+        swapped += usize::from(swaps > 0);
+        nan_rows += usize::from((0..n as u32).any(|h| key(h).is_nan()));
+    }
+    assert!(swapped > 0 && nan_rows > 0, "swapped {swapped}, nan rows {nan_rows}");
+}
+
+/// The net state table out of `b`: the bytes of the static table, `shift` = how far into the table `b` starts (0 for the table
+/// itself, `0x14` for the embedded object `0x6C7320` is called on); fields below `shift` read as 0.
+fn table_from(b: &[u8], shift: usize) -> NetStateTable {
+    let at = |x: usize| x - shift;
+    let byte = |x: usize| if x >= shift { b[at(x)] } else { 0 };
+    let w = |x: usize| if x >= shift { word(b, at(x)) } else { 0 };
+    let h = |x: usize| u16::from_le_bytes([b[at(x)], b[at(x) + 1]]);
+    NetStateTable {
+        flags: byte(4),
+        flag_10: byte(0x10),
+        flag_18: byte(0x18),
+        word_1c: w(0x1C),
+        slots: (0..CHANNELS)
+            .map(|k| {
+                let o = 0x20 + 0x18 * k;
+                ChannelSlot { key: w(o + 4), id: h(o + 8), flags: h(o + 0xA), flags_14: b[at(o + 0x14)] }
+            })
+            .collect(),
+        block: b[at(0x54B0)..at(0x54B0) + 0x80].to_vec(),
+        quad: [0, 8, 16, 24].map(|k| u64::from_le_bytes(b[at(0x5530) + k..at(0x5530) + k + 8].try_into().unwrap_or([0; 8]))),
+        flag_5550: b[at(0x5550)],
+        flag_5551: b[at(0x5551)],
+        flag_5552: b[at(0x5552)],
+        flag_5553: b[at(0x5553)],
+        mask_id: w(0x5554) as i32,
+    }
+}
+
+/// Every modelled byte of `t` against the exe's `out` bytes (same `shift` as [`table_from`]).
+fn assert_table(case: u32, t: &NetStateTable, out: &[u8], shift: usize) {
+    let at = |x: usize| x - shift;
+    for (k, s) in t.slots.iter().enumerate() {
+        let o = 0x20 + 0x18 * k;
+        assert_eq!(s.key, word(out, at(o + 4)), "case {case} slot {k} key");
+        assert_eq!(s.id, u16::from_le_bytes([out[at(o + 8)], out[at(o + 9)]]), "case {case} slot {k} id");
+        assert_eq!(s.flags, u16::from_le_bytes([out[at(o + 0xA)], out[at(o + 0xB)]]), "case {case} slot {k} flags");
+        assert_eq!(s.flags_14, out[at(o + 0x14)], "case {case} slot {k} +0x14");
+    }
+    assert_eq!(t.block, out[at(0x54B0)..at(0x54B0) + 0x80], "case {case} +0x54B0 block");
+    for (k, q) in t.quad.iter().enumerate() {
+        assert_eq!(q.to_le_bytes(), out[at(0x5530) + 8 * k..at(0x5530) + 8 * k + 8], "case {case} quad {k}");
+    }
+    assert_eq!(t.flag_5550, out[at(0x5550)], "case {case} +0x5550");
+    assert_eq!(t.flag_5551, out[at(0x5551)], "case {case} +0x5551");
+    assert_eq!(t.flag_5552, out[at(0x5552)], "case {case} +0x5552");
+    assert_eq!(t.flag_5553, out[at(0x5553)], "case {case} +0x5553");
+    assert_eq!(t.mask_id as u32, word(out, at(0x5554)), "case {case} +0x5554");
+    if shift == 0 {
+        assert_eq!(t.flags, out[4], "case {case} +4");
+        assert_eq!(t.flag_10, out[0x10], "case {case} +0x10");
+        assert_eq!(t.flag_18, out[0x18], "case {case} +0x18");
+        assert_eq!(t.word_1c, word(out, 0x1C), "case {case} +0x1C");
+    }
+}
+
+/// `0x6C7120`, the table constructor: flag bytes, the element constructor over the slots, the id word, `+0x18`, `+0x1C`.
+#[test]
+fn fn_006c7120_construct() {
+    let v = load(include_str!("fn_vectors/006c7120.vec"), "0x006c7120");
+    for c in returned(&v) {
+        let mut t = table_from(&c.inputs[0], 0);
+        t.construct();
+        let out = &c.outputs[1];
+        assert_eq!(c.output_u32(0), 0x014F_9F48, "case {} eax", c.index);
+        assert_table(c.index, &t, out, 0);
+        assert_eq!(word(out, 0), 0x00BC_F724, "case {} vtable word", c.index);
+        assert_eq!(word(out, 0x14), 0x00BC_F750, "case {} embedded vtable word", c.index);
+        for k in 0..CHANNELS {
+            assert_eq!(word(out, 0x20 + 0x18 * k), 0x00BB_0A34, "case {} slot {k} vtable word", c.index);
+        }
+    }
+}
+
+/// A host recording the table's calls in order: `(kind, value)`, kind 0 = release (the id), 1 = send, 2 = a slot's init/shutdown.
+#[derive(Default)]
+struct TableHost {
+    events: Vec<(u32, u32)>,
+}
+
+impl ChannelHost for TableHost {
+    fn slot_init(&mut self, index: u32) {
+        self.events.push((2, index));
+    }
+    fn slot_shutdown(&mut self, index: u32) {
+        self.events.push((2, index));
+    }
+    fn release_id(&mut self, id: i32) {
+        self.events.push((0, id as u32));
+    }
+    fn call_700650(&mut self, arg: u32) {
+        self.events.push((1, arg));
+    }
+}
+
+/// `0x6C71D0`: every slot's init, the id from the mask, the flag bytes, the cleared tail.
+#[test]
+fn fn_006c71d0_init() {
+    let v = load(include_str!("fn_vectors/006c71d0.vec"), "0x006c71d0");
+    let (mut holes, mut full) = (0, 0);
+    for c in returned(&v) {
+        let mut t = table_from(&c.inputs[0], 0);
+        let mut mask = word(&c.inputs[2], 0);
+        let mut host = TableHost::default();
+        t.init(&mut mask, &mut host);
+        let seen = calls(&c.outputs[2], &[&[0]]);
+        assert_eq!(seen.len(), CHANNELS, "case {} one call per slot", c.index);
+        let this = seen[0].words[0] - 0x20;
+        for (k, call) in seen.iter().enumerate() {
+            assert_eq!(call.words[0], this + 0x20 + 0x18 * k as u32, "case {} call {k}", c.index);
+            assert_eq!(host.events[k], (2, k as u32), "case {} event {k}", c.index);
+        }
+        assert_eq!(host.events.len(), CHANNELS, "case {} events", c.index);
+        assert_table(c.index, &t, &c.outputs[0], 0);
+        assert_eq!(mask, word(&c.outputs[1], 0), "case {} the mask", c.index);
+        if word(&c.inputs[2], 0) == u32::MAX {
+            full += 1;
+        } else {
+            holes += 1;
+        }
+    }
+    assert!(holes > 0 && full > 0, "holes {holes}, full {full}");
+}
+
+/// `0x6C7280`: the id released and cleared, every slot's shutdown, the flag bytes, `0x700650(1)` when `+0x5553` is set.
+#[test]
+fn fn_006c7280_shutdown() {
+    let v = load(include_str!("fn_vectors/006c7280.vec"), "0x006c7280");
+    let (mut sent, mut quiet) = (0, 0);
+    for c in returned(&v) {
+        let mut t = table_from(&c.inputs[0], 0);
+        let mut host = TableHost::default();
+        let pending = t.flag_5553 != 0;
+        t.shutdown(&mut host);
+        let seen = calls(&c.outputs[1], &[&[4], &[0], &[0]]);
+        assert_eq!(seen.len(), host.events.len(), "case {} call count", c.index);
+        let this = seen[1].words[0] - 0x20;
+        for (k, (call, ev)) in seen.iter().zip(host.events.iter()).enumerate() {
+            let got = match call.stub {
+                0 => (0, word(&call.bytes[0], 0)),
+                1 => (1, call.words[0]),
+                _ => (2, (call.words[0] - this - 0x20) / 0x18),
+            };
+            assert_eq!(got, *ev, "case {} call {k}", c.index);
+        }
+        assert_table(c.index, &t, &c.outputs[0], 0);
+        if pending {
+            sent += 1;
+        } else {
+            quiet += 1;
+        }
+    }
+    assert!(sent > 0 && quiet > 0, "sent {sent}, quiet {quiet}");
+}
+
+/// `0x6C7320` (`ecx` = the table + 0x14, `[0xDFBD78]`): bit 1 of `+0x14` on the slots in use when the flag is set; the tail cleared.
+#[test]
+fn fn_006c7320_mark_resend() {
+    let v = load(include_str!("fn_vectors/006c7320.vec"), "0x006c7320");
+    let (mut marked, mut left) = (0, 0);
+    for c in returned(&v) {
+        let mut t = table_from(&c.inputs[0], 0x14);
+        let server = c.inputs[2][0] != 0;
+        t.mark_resend(server);
+        assert_table(c.index, &t, &c.outputs[0], 0x14);
+        if server {
+            marked += 1;
+        } else {
+            left += 1;
+        }
+    }
+    assert!(marked > 0 && left > 0, "marked {marked}, left {left}");
+}
+
+/// `0x6C7880` (`edi` = the table, `edx` = the key, `[0x1176194]` the cursor): a slot by key, else a free slot from the cursor.
+#[test]
+fn fn_006c7880_find_slot() {
+    let v = load(include_str!("fn_vectors/006c7880.vec"), "0x006c7880");
+    let (mut by_key, mut at_cursor, mut walked, mut none) = (0, 0, 0, 0);
+    for c in returned(&v) {
+        let key = c.input_u32(0);
+        let t = table_from(&c.inputs[1], 0);
+        let cursor_in = u16::from_le_bytes([c.inputs[2][0], c.inputs[2][1]]);
+        let mut cursor = cursor_in;
+        let got = t.find_slot(key, &mut cursor);
+        assert_eq!(u32::from(got), c.output_u32(0), "case {} eax", c.index);
+        assert_eq!(cursor, u16::from_le_bytes([c.outputs[1][0], c.outputs[1][1]]), "case {} cursor", c.index);
+        if t.slots.iter().take(0x384).any(|s| s.key == key) {
+            by_key += 1;
+        } else if got == 0 {
+            none += 1;
+        } else if got == cursor_in {
+            at_cursor += 1;
+        } else {
+            walked += 1;
+        }
+    }
+    assert!(by_key > 0 && at_cursor > 0 && walked > 0 && none > 0, "{by_key} {at_cursor} {walked} {none}");
+}
+
+/// The event queue out of `b`: the bytes of the static queue, `shift` = how far into the queue `b` starts (0, or `0x18` for the
+/// entries alone); the id word is read when `b` reaches `+0x11018`.
+fn queue_from(b: &[u8], shift: usize) -> EventQueue {
+    let at = |x: usize| x - shift;
+    EventQueue {
+        flags: if shift == 0 { b[4] } else { 0 },
+        flag_10: if shift == 0 { b[0x10] } else { 0 },
+        entries: (0..ENTRIES)
+            .map(|i| {
+                let o = ENTRIES_AT + ENTRY_BYTES * i;
+                EventEntry {
+                    payload: b[at(o + 4)..at(o + 4) + PAYLOAD_BYTES].try_into().unwrap_or([0; PAYLOAD_BYTES]),
+                    flags_80: b.get(at(o + 0x80)).copied().unwrap_or(0),
+                    flags_84: b.get(at(o + 0x84)).copied().unwrap_or(0),
+                }
+            })
+            .collect(),
+        mask_id: if b.len() >= at(0x11020) { word(b, at(0x11018)) as i32 } else { 0 },
+    }
+}
+
+/// Every modelled byte of `q` against the exe's `out` bytes (same `shift` as [`queue_from`]); `with_id` when `out` has `+0x11018`.
+fn assert_queue(case: u32, q: &EventQueue, out: &[u8], shift: usize, with_id: bool) {
+    let at = |x: usize| x - shift;
+    for (i, e) in q.entries.iter().enumerate() {
+        let o = ENTRIES_AT + ENTRY_BYTES * i;
+        assert_eq!(e.payload[..], out[at(o + 4)..at(o + 4) + PAYLOAD_BYTES], "case {case} entry {i} record");
+        assert_eq!(e.flags_80, out.get(at(o + 0x80)).copied().unwrap_or(0), "case {case} entry {i} +0x80");
+        assert_eq!(e.flags_84, out.get(at(o + 0x84)).copied().unwrap_or(0), "case {case} entry {i} +0x84");
+    }
+    if with_id {
+        assert_eq!(q.mask_id as u32, word(out, at(0x11018)), "case {case} +0x11018");
+    }
+    if shift == 0 {
+        assert_eq!(q.flags, out[4], "case {case} +4");
+        assert_eq!(q.flag_10, out[0x10], "case {case} +0x10");
+    }
+}
+
+/// A host recording the queue's calls in order: `(kind, value)`, 0 = release (the id), 1 = an entry's init / shutdown / serve,
+/// 2 = an entry's receive, 3 = the player count.
+struct QueueRec {
+    events: Vec<(u32, u32)>,
+    players: i32,
+    object: u32,
+}
+
+impl QueueHost for QueueRec {
+    fn entry_init(&mut self, index: u32) {
+        self.events.push((1, index));
+    }
+    fn entry_shutdown(&mut self, index: u32) {
+        self.events.push((1, index));
+    }
+    fn release_id(&mut self, id: i32) {
+        self.events.push((0, id as u32));
+    }
+    fn player_count(&mut self) -> i32 {
+        self.events.push((3, 0));
+        self.players
+    }
+    fn entry_serve(&mut self, index: u32) {
+        self.events.push((1, index));
+    }
+    fn entry_receive(&mut self, index: u32) {
+        self.events.push((2, index));
+    }
+    fn object_word(&mut self, arg: u32) -> u32 {
+        self.events.push((4, arg));
+        self.object
+    }
+}
+
+/// `0x6C8190`, the queue constructor: flag bytes, the element constructor over the entries, the id word.
+#[test]
+fn fn_006c8190_construct() {
+    let v = load(include_str!("fn_vectors/006c8190.vec"), "0x006c8190");
+    for c in returned(&v) {
+        let mut q = queue_from(&c.inputs[0], 0);
+        q.construct();
+        let out = &c.outputs[1];
+        assert_eq!(c.output_u32(0), 0x014F_F4A0, "case {} eax", c.index);
+        assert_queue(c.index, &q, out, 0, true);
+        assert_eq!(word(out, 0), 0x00BC_F9B8, "case {} vtable word", c.index);
+        assert_eq!(word(out, 0x14), 0x00BC_F9E8, "case {} embedded vtable word", c.index);
+        for i in 0..ENTRIES {
+            assert_eq!(word(out, 0x18 + 0x88 * i), 0x00BB_0A74, "case {} entry {i} vtable word", c.index);
+        }
+    }
+}
+
+/// `0x6C8230`: every entry's init, the id from the mask.
+#[test]
+fn fn_006c8230_init() {
+    let v = load(include_str!("fn_vectors/006c8230.vec"), "0x006c8230");
+    let (mut holes, mut full) = (0, 0);
+    for c in returned(&v) {
+        let mut q = queue_from(&c.inputs[1], 0);
+        let mut mask = word(&c.inputs[3], 0);
+        let mut host = QueueRec { events: Vec::new(), players: 0, object: 0 };
+        q.init(&mut mask, &mut host);
+        let seen = calls(&c.outputs[2], &[&[0]]);
+        assert_eq!(seen.len(), ENTRIES, "case {} one call per entry", c.index);
+        for (i, call) in seen.iter().enumerate() {
+            assert_eq!(call.words[0], 0x014F_F4B8 + 0x88 * i as u32, "case {} call {i}", c.index);
+            assert_eq!(host.events[i], (1, i as u32), "case {} event {i}", c.index);
+        }
+        assert_eq!(q.mask_id as u32, word(&c.outputs[0], 0), "case {} the id", c.index);
+        assert_eq!(mask, word(&c.outputs[1], 0), "case {} the mask", c.index);
+        if word(&c.inputs[3], 0) == u32::MAX {
+            full += 1;
+        } else {
+            holes += 1;
+        }
+    }
+    assert!(holes > 0 && full > 0, "holes {holes}, full {full}");
+}
+
+/// `0x6C8290`: the id released and cleared, every entry's shutdown.
+#[test]
+fn fn_006c8290_shutdown() {
+    let v = load(include_str!("fn_vectors/006c8290.vec"), "0x006c8290");
+    for c in returned(&v) {
+        let mut q = queue_from(&c.inputs[1], 0);
+        let mut host = QueueRec { events: Vec::new(), players: 0, object: 0 };
+        q.shutdown(&mut host);
+        let seen = calls(&c.outputs[1], &[&[4], &[0]]);
+        assert_eq!(seen.len(), host.events.len(), "case {} call count", c.index);
+        for (k, (call, ev)) in seen.iter().zip(host.events.iter()).enumerate() {
+            let got = if call.stub == 0 { (0, word(&call.bytes[0], 0)) } else { (1, (call.words[0] - 0x014F_F4B8) / 0x88) };
+            assert_eq!(got, *ev, "case {} call {k}", c.index);
+        }
+        assert_eq!(q.mask_id as u32, word(&c.outputs[0], 0), "case {} the id", c.index);
+    }
+}
+
+/// `0x6C82D0` (`ecx` = the queue + 0x14, `[0xDFBD78]`): bit 1 of `+0x84` on the entries in use when the flag is set.
+#[test]
+fn fn_006c82d0_mark_resend() {
+    let v = load(include_str!("fn_vectors/006c82d0.vec"), "0x006c82d0");
+    let (mut marked, mut left, mut changed) = (0, 0, 0);
+    for c in returned(&v) {
+        let before = queue_from(&c.inputs[2], 0x18);
+        let mut q = before.clone();
+        let server = c.inputs[3][0] != 0;
+        q.mark_resend(server);
+        assert_queue(c.index, &q, &c.outputs[0], 0x18, false);
+        changed += usize::from(q != before);
+        if server {
+            marked += 1;
+        } else {
+            left += 1;
+        }
+    }
+    assert!(marked > 0 && left > 0 && changed > 0, "marked {marked}, left {left}, changed {changed}");
+}
+
+/// `0x6C8330` (`edi` = the queue, `esi` = the key, one stack byte, `[0x1176198]`): an entry by key and kind, else a free one.
+#[test]
+fn fn_006c8330_claim() {
+    let v = load(include_str!("fn_vectors/006c8330.vec"), "0x006c8330");
+    let (mut by_key, mut at_cursor, mut walked, mut none) = (0, 0, 0, 0);
+    for c in returned(&v) {
+        let key = c.input_u32(0);
+        let q = queue_from(&c.inputs[1], 0);
+        let kind = c.input_u32(2) as u8;
+        let cursor_in = u16::from_le_bytes([c.inputs[3][0], c.inputs[3][1]]);
+        let mut cursor = cursor_in;
+        let got = q.claim(key, kind, &mut cursor);
+        assert_eq!(u32::from(got), c.output_u32(0) & 0xFFFF, "case {} eax", c.index);
+        assert_eq!(cursor, u16::from_le_bytes([c.outputs[1][0], c.outputs[1][1]]), "case {} cursor", c.index);
+        let hit = q.entries.iter().any(|e| e.flags_40() & 1 != 0 && (e.kind() & 3) == u32::from(kind) && kind <= 2 && e.key() == key);
+        if hit {
+            by_key += 1;
+        } else if got == 0 && cursor == cursor_in && q.entries[cursor_in as usize].flags_40() & 1 != 0 {
+            none += 1;
+        } else if got == cursor_in {
+            at_cursor += 1;
+        } else {
+            walked += 1;
+        }
+    }
+    assert!(by_key > 0 && at_cursor > 0 && walked > 0 && none > 0, "{by_key} {at_cursor} {walked} {none}");
+}
+
+/// The pump `0x6C86B0` against one vectors file; `players` is the count the spec's `0x6CDAC0` stub returned.
+fn pump_case(text: &str, players: i32) -> (usize, usize) {
+    let v = load(text, "0x006c86b0");
+    let (mut serve, mut receive) = (0, 0);
+    for c in returned(&v) {
+        let q = queue_from(&c.inputs[0], 0x18);
+        let (net, client, server) = (c.inputs[2][0] != 0, c.inputs[3][0] != 0, c.inputs[4][0] != 0);
+        let mut host = QueueRec { events: Vec::new(), players, object: 0 };
+        q.pump(net, server, client, &mut host);
+        let seen = calls(&c.outputs[0], &[&[], &[0], &[0]]);
+        assert_eq!(seen.len(), host.events.len(), "case {} call count", c.index);
+        for (k, (call, ev)) in seen.iter().zip(host.events.iter()).enumerate() {
+            let at = |w: u32| (w - 0x014F_F4B8) / 0x88;
+            let got = match call.stub {
+                0 => (3, 0),
+                1 => (1, at(call.words[0])),
+                _ => (2, at(call.words[0])),
+            };
+            assert_eq!(got, *ev, "case {} call {k}", c.index);
+        }
+        serve += host.events.iter().filter(|e| e.0 == 1).count();
+        receive += host.events.iter().filter(|e| e.0 == 2).count();
+    }
+    (serve, receive)
+}
+
+/// `0x6C86B0` on the server with one player: the player count is read and nothing is served.
+#[test]
+fn fn_006c86b0_pump_one_player() {
+    let (serve, receive) = pump_case(include_str!("fn_vectors/006c86b0_one.vec"), 1);
+    assert_eq!((serve, receive), (0, 0));
+}
+
+/// `0x6C86B0` on the server with two players: every entry is served.
+#[test]
+fn fn_006c86b0_pump_two_players() {
+    let (serve, receive) = pump_case(include_str!("fn_vectors/006c86b0_two.vec"), 2);
+    assert_eq!((serve, receive), (2 * ENTRIES, 0));
+}
+
+/// `0x6C86B0` on a client: the entries with `+0x80` or `+0x40` set are received.
+#[test]
+fn fn_006c86b0_pump_client() {
+    let (serve, receive) = pump_case(include_str!("fn_vectors/006c86b0_cli.vec"), 1);
+    assert_eq!(serve, 0);
+    assert!(receive > 0, "receive {receive}");
+}
+
+/// The bits of `got` the exe's stack residue cannot reach: the port is run on a local of all-zero and of all-one bytes, and a bit
+/// that differs between the two runs is residue (the exe's local held whatever the stack held), so it is not compared.
+fn defined_bits(zero: &[u8; PAYLOAD_BYTES], ones: &[u8; PAYLOAD_BYTES]) -> [u8; PAYLOAD_BYTES] {
+    let mut m = [0u8; PAYLOAD_BYTES];
+    for k in 0..PAYLOAD_BYTES {
+        m[k] = !(zero[k] ^ ones[k]);
+    }
+    m
+}
+
+/// Runs one post on a local of `fill` bytes and returns the queue after it, the claimed index, the local and the host's events.
+type PostRun<'a> = &'a dyn Fn(&mut EventQueue, &mut [u8; PAYLOAD_BYTES], &mut u16, &mut QueueRec) -> u16;
+type PostOut = (EventQueue, u16, [u8; PAYLOAD_BYTES], Vec<(u32, u32)>, u16);
+
+fn run_post(
+    run: PostRun<'_>,
+    q0: &EventQueue,
+    cursor0: u16,
+    object: u32,
+    fill: u8,
+) -> PostOut {
+    let mut q = q0.clone();
+    let mut local = [fill; PAYLOAD_BYTES];
+    let mut cursor = cursor0;
+    let mut host = QueueRec { events: Vec::new(), players: 0, object };
+    let idx = run(&mut q, &mut local, &mut cursor, &mut host);
+    (q, idx, local, host.events, cursor)
+}
+
+/// The shared body of the two post tests: `has_at` .. are the vectors' input slots, `run` the port's post.
+type PostCase<'a> = &'a dyn Fn(&mut EventQueue, u32, u8, &[u32], &mut [u8; PAYLOAD_BYTES], &mut u16, &mut QueueRec) -> u16;
+
+fn post_case(
+    text: &str,
+    function: &str,
+    queue_slot: usize,
+    run: PostCase<'_>,
+    arg_word: &dyn Fn(&[u32]) -> u32,
+) {
+    let v = load(text, function);
+    let (mut built, mut skipped, mut matched, mut fresh) = (0, 0, 0, 0);
+    for c in returned(&v) {
+        let has = (c.input_u32(0) & 0xFF) as u8;
+        let key = c.input_u32(1);
+        let args: Vec<u32> = (3..queue_slot).map(|i| c.input_u32(i)).collect();
+        let q0 = queue_from(&c.inputs[queue_slot], 0);
+        let cursor0 = u16::from_le_bytes([c.inputs[queue_slot + 1][0], c.inputs[queue_slot + 1][1]]);
+        let object = word(&c.inputs[queue_slot + 2], 0);
+        let go = |q: &mut EventQueue, local: &mut [u8; PAYLOAD_BYTES], cur: &mut u16, host: &mut QueueRec| {
+            run(q, key, has, &args, local, cur, host)
+        };
+        let (qa, idx, la, events, cursor) = run_post(&go, &q0, cursor0, object, 0x00);
+        let (_, idx_b, lb, _, _) = run_post(&go, &q0, cursor0, object, 0xFF);
+        assert_eq!(idx, idx_b, "case {} the claim does not depend on the stack residue", c.index);
+        let mask = defined_bits(&la, &lb);
+        let defined_bytes = mask.iter().filter(|m| **m == 0xFF).count();
+        assert!(defined_bytes >= if has != 0 { 30 } else { 4 }, "case {} defined bytes {defined_bytes}", c.index);
+        let slot = match idx {
+            0 => 0,
+            3 => 1,
+            5 => 2,
+            other => panic!("case {} claimed entry {other}, not one the spec captures", c.index),
+        };
+        let exe = &c.outputs[slot];
+        assert_eq!(exe.len(), 0x88, "case {}", c.index);
+        for k in 0..PAYLOAD_BYTES {
+            assert_eq!((qa.entries[idx as usize].payload[k] ^ exe[4 + k]) & mask[k], 0, "case {} record byte {k:#x}", c.index);
+        }
+        assert_eq!(qa.entries[idx as usize].flags_84 & 2, exe[0x84] & 2, "case {} +0x84 bit 1", c.index);
+        assert_eq!(qa.entries[idx as usize].flags_84, exe[0x84], "case {} +0x84", c.index);
+        assert_eq!(cursor, u16::from_le_bytes([c.outputs[3][0], c.outputs[3][1]]), "case {} cursor", c.index);
+        let seen = calls(&c.outputs[4], &[&[0, 0]]);
+        let object_calls: Vec<u32> = events.iter().filter(|e| e.0 == 4).map(|e| e.1).collect();
+        assert_eq!(seen.iter().map(|s| s.words[0]).collect::<Vec<_>>(), object_calls, "case {} the 0x6D3A10 calls", c.index);
+        assert_eq!(object_calls.len(), usize::from(has != 0), "case {} one call exactly when `has`", c.index);
+        if has != 0 {
+            assert_eq!(object_calls[0], arg_word(&args), "case {} the call's argument", c.index);
+            built += 1;
+        } else {
+            skipped += 1;
+        }
+        if idx == 3 {
+            matched += 1;
+        } else {
+            fresh += 1;
+        }
+    }
+    assert!(built > 0 && skipped > 0 && matched > 0 && fresh > 0, "built {built}, skipped {skipped}, matched {matched}, fresh {fresh}");
+}
+
+/// `0x6C83D0`, the kind-0 post: the record the exe builds on its stack (its defined bits), the claimed entry, `+0x84` bit 1.
+#[test]
+fn fn_006c83d0_post_kind0() {
+    post_case(
+        include_str!("fn_vectors/006c83d0.vec"),
+        "0x006c83d0",
+        17,
+        &|q, key, has, a, local, cur, host| {
+            let p = Post0 {
+                a0c: a[0],
+                a10: a[1],
+                a14: a[2],
+                a18: a[3] as u8,
+                a1c: a[4] as u8,
+                a20: a[5] as u8,
+                a24: a[6],
+                a28: a[7],
+                a2c: a[8],
+                a30: a[9] as u8,
+                a34: a[10] as u8,
+                a38: a[11] as u8,
+                a3c: a[12],
+                a40: a[13] as u8,
+            };
+            q.post_kind0(key, has, &p, local, cur, host)
+        },
+        &|a| a[6],
+    );
+}
+
+/// `0x6C85C0`, the kind-1 post.
+#[test]
+fn fn_006c85c0_post_kind1() {
+    post_case(
+        include_str!("fn_vectors/006c85c0.vec"),
+        "0x006c85c0",
+        15,
+        &|q, key, has, a, local, cur, host| {
+            let p = Post1 {
+                a0c: a[0],
+                a10: a[1] as u8,
+                a14: a[2] as u8,
+                a18: a[3] as u8,
+                a1c: a[4] as u8,
+                a20: a[5] as u8,
+                a24: a[6],
+                a28: a[7],
+                a2c: a[8] as u8,
+                a30: a[9],
+                a34: a[10],
+                a38: a[11],
+            };
+            q.post_kind1(key, has, &p, local, cur, host)
+        },
+        &|a| a[0],
+    );
+}
