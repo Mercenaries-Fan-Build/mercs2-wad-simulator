@@ -1,0 +1,101 @@
+# 0x71C090 (registers: esi = the 12-float out block, edi = the camera; stack: one byte argument `flag`, RET 4; returns eax = esi).
+# The camera's modifier block: it picks a record (flag != 0: the camera's own at edi+0x9A0; flag == 0: the record of the entity's component, found
+# by the pool row lookup 0x5857E0 on the handle edi+0x20 in the pool 0x17BF3D8 (row +0 = the component handle, row +0xC passed on), a missing
+# component made by 0x526F30(handle, 0, 1, row+0xC) (a call this spec records), then the lookup 0x5857E0 of that handle in the pool 0x17BCEA8;
+# a NULL answer keeps the camera's own record), and fills out[0..12]:
+#   out[0..6]  = row_a[0..6]   where the rows are the camera's 0x30-byte rows at edi+0xA08 and
+#   a = rec.a_kind (+0x24), or, when a_kind == 3: 1 if rec.x >= 1.0 and 0.1 > rec.y, else 2 if 0.1 > rec.x and 0.1 > rec.y, else 0;
+#   out[6..8]  = row_b[6..8]   where b = rec.b_kind (+0x20), or, when b_kind == 3: 1 if rec.z > 1.25, else 2 if 0.75 > rec.z, else 0;
+#   out[8..12] = rec[+0x28..+0x38].
+# Constants read from the image: [0xB9B664] = 1.0, [0xB92B58] = 0.1, [0xB9C5D8] = 1.25, [0xB9776C] = 0.75 (poked below from the image's bytes).
+# The pool lookup 0x5857E0 needs the whole pool, so it is a stub answering a fixed row = the record, a range of the dump at 0x1C9D2000
+# (fields: the record's words; its +0 is also the pool row's component handle, so a zero x makes the exe call 0x526F30: the stub records it).
+# `0071c090_nullrow.yaml` answers NULL to both lookups. Kinds are bounded to 0..3: another kind indexes memory past the camera's three rows.
+# Writes: out[0..12] only (the vector's whole 0x30 bytes). Main thread, fpu_cw 0x027F: the update 0x71DC40 (callers 0x71DD21) runs there.
+function: 0x0071c090
+name: fn_0071c090
+convention: stdcall
+fpu_cw: 0x027F
+poke: [{address: 0x00b9b664, bytes: "0000803f"}, {address: 0x00b92b58, bytes: "cdcccc3d"}, {address: 0x00b9c5d8, bytes: "0000a03f"}, {address: 0x00b9776c, bytes: "0000403f"}]
+stubs:
+  - {name: pool_row, convention: cdecl, args: [], returns: 0x1C9D2000, at: 0x005857E0}
+  - {name: make_component, convention: cdecl, args: [{name: a}, {name: b}, {name: c}], returns: 0, at: 0x00526F30}
+args:
+  - {name: out, kind: out, size: 0x30, reg: esi}
+  - name: camera
+    kind: in
+    size: 0xa90
+    reg: edi
+    fields:
+      - {name: handle, offset: 0x20, kind: int, default: 9}
+      - {name: rx, offset: 0x9a0, kind: f32, default: 2.0}
+      - {name: ry, offset: 0x9a4, kind: f32, default: 0.0}
+      - {name: rz, offset: 0x9b0, kind: f32, default: 1.0}
+      - {name: rb, offset: 0x9c0, kind: int, min: 0, max: 3, edges: bounded, default: 3}
+      - {name: ra, offset: 0x9c4, kind: int, min: 0, max: 3, edges: bounded, default: 3}
+      - {name: rt0, offset: 0x9c8, kind: f32, default: 0.5, edges: false}
+      - {name: rt1, offset: 0x9cc, kind: f32, default: 0.25, edges: false}
+      - {name: rt2, offset: 0x9d0, kind: f32, default: 0.125, edges: false}
+      - {name: rt3, offset: 0x9d4, kind: f32, default: 0.0625, edges: false}
+      - {name: a00, offset: 0xa08, kind: f32, default: 1.0, edges: false}
+      - {name: a01, offset: 0xa0c, kind: f32, default: 2.0, edges: false}
+      - {name: a02, offset: 0xa10, kind: f32, default: 3.0, edges: false}
+      - {name: a03, offset: 0xa14, kind: f32, default: 4.0, edges: false}
+      - {name: a04, offset: 0xa18, kind: f32, default: 5.0, edges: false}
+      - {name: a05, offset: 0xa1c, kind: f32, default: 6.0, edges: false}
+      - {name: a06, offset: 0xa20, kind: f32, default: 7.0, edges: false}
+      - {name: a07, offset: 0xa24, kind: f32, default: 8.0, edges: false}
+      - {name: b00, offset: 0xa38, kind: f32, default: 11.0, edges: false}
+      - {name: b01, offset: 0xa3c, kind: f32, default: 12.0, edges: false}
+      - {name: b02, offset: 0xa40, kind: f32, default: 13.0, edges: false}
+      - {name: b03, offset: 0xa44, kind: f32, default: 14.0, edges: false}
+      - {name: b04, offset: 0xa48, kind: f32, default: 15.0, edges: false}
+      - {name: b05, offset: 0xa4c, kind: f32, default: 16.0, edges: false}
+      - {name: b06, offset: 0xa50, kind: f32, default: 17.0, edges: false}
+      - {name: b07, offset: 0xa54, kind: f32, default: 18.0, edges: false}
+      - {name: c00, offset: 0xa68, kind: f32, default: 21.0, edges: false}
+      - {name: c01, offset: 0xa6c, kind: f32, default: 22.0, edges: false}
+      - {name: c02, offset: 0xa70, kind: f32, default: 23.0, edges: false}
+      - {name: c03, offset: 0xa74, kind: f32, default: 24.0, edges: false}
+      - {name: c04, offset: 0xa78, kind: f32, default: 25.0, edges: false}
+      - {name: c05, offset: 0xa7c, kind: f32, default: 26.0, edges: false}
+      - {name: c06, offset: 0xa80, kind: f32, default: 27.0, edges: false}
+      - {name: c07, offset: 0xa84, kind: f32, default: 28.0, edges: false}
+  - {name: flag, kind: int, min: 0, max: 255, edges: bounded, default: 0}
+  - name: rec
+    kind: dump
+    address: 0x1C9D2000
+    size: 0x1000
+    fields:
+      - {name: x, offset: 0, kind: f32, default: 2.0}
+      - {name: y, offset: 4, kind: f32, default: 0.0}
+      - {name: z, offset: 0x10, kind: f32, default: 1.0}
+      - {name: b, offset: 0x20, kind: int, min: 0, max: 3, edges: bounded, default: 3}
+      - {name: a, offset: 0x24, kind: int, min: 0, max: 3, edges: bounded, default: 3}
+      - {name: t0, offset: 0x28, kind: f32, default: 31.0, edges: false}
+      - {name: t1, offset: 0x2c, kind: f32, default: 32.0, edges: false}
+      - {name: t2, offset: 0x30, kind: f32, default: 33.0, edges: false}
+      - {name: t3, offset: 0x34, kind: f32, default: 34.0, edges: false}
+capture: [eax, "out:out", "calls"]
+cases:
+  - {flag: 1}
+  - {flag: 0}
+  - {flag: 0, rec: {x: 0.0}}
+  - {flag: 0, rec: {x: "-0"}}
+  - {flag: 0, rec: {x: 1.0, y: 0.05}}
+  - {flag: 0, rec: {x: 1.0, y: 0.1}}
+  - {flag: 0, rec: {x: 0.05, y: 0.05}}
+  - {flag: 0, rec: {x: 0.5, y: 0.05}}
+  - {flag: 0, rec: {x: 0.05, y: 0.5}}
+  - {flag: 0, rec: {z: 1.3}}
+  - {flag: 0, rec: {z: 1.25}}
+  - {flag: 0, rec: {z: 0.7}}
+  - {flag: 0, rec: {z: 0.75}}
+  - {flag: 0, rec: {x: "nan", y: 0.0, z: "nan"}}
+  - {flag: 0, rec: {a: 0, b: 1}}
+  - {flag: 0, rec: {a: 1, b: 2}}
+  - {flag: 0, rec: {a: 2, b: 0}}
+  - {flag: 1, camera: {ra: 2, rb: 1}}
+  - {flag: 1, camera: {ra: 3, rb: 3, rx: 1.5, ry: 0.01, rz: 2.0}}
+  - {flag: 1, camera: {ra: 3, rb: 3, rx: 0.01, ry: 0.01, rz: 0.1}}
+generate: {seed: 11, count: 30, edges: true}
