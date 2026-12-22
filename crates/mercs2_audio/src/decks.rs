@@ -149,6 +149,12 @@ impl MusicMarkers {
         spans.filter(|s| position <= s[1] && s[0] <= position).map(|s| s[1]).next()
     }
 
+    /// `0x0082DDC0`: how many entry positions the first record whose cue hash is `cue` holds (`+0x04` of the record); 0
+    /// when no record has the hash.
+    pub fn entry_count(&self, cue: u32) -> u32 {
+        self.cues.iter().find(|c| c.cue == cue).map_or(0, |c| c.entries.len() as u32)
+    }
+
     /// `0x0082E140`: one of the cue's entry positions, drawn from the Pal generator.
     pub fn entry(&self, cue: u32, rng: &mut PalRng) -> Option<f32> {
         let entries = &self.cues.iter().find(|c| c.cue == cue)?.entries;
