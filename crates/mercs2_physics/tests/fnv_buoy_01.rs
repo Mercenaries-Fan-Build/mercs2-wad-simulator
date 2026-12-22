@@ -234,6 +234,97 @@ fn fn_00458270_point_force_slot11() {
     eprintln!("emulator NaN-tie force words forgiven: {ties}");
 }
 
+/// The water of `00458270_height.yaml`: a routine poked at `0x480440` stores the case's global `h` through EDI and answers yes.
+struct HeightWater(f32);
+
+impl BuoyancyWater for HeightWater {
+    fn full(&self, _point: [f32; 3]) -> Option<f32> {
+        Some(self.0)
+    }
+    fn first(&self, _point: [f32; 3]) -> Option<f32> {
+        None
+    }
+}
+
+/// `0x458270` over varied water heights (`00458270_height.yaml`, the global at `0x00DFCBAC` is the height the exe reads): the depth
+/// `(h - y) - minY`, its gate, the share `t` and the force compared on every returned row: the force's three words and all twenty words
+/// of the record. The one allowance beyond BRIEF_LANE.md is the porter's [`support::emulator_tie`] (11 force words of 825), pending main's
+/// ruling; without it the 11 words are the only differences.
+#[test]
+fn fn_00458270_water_height_varies() {
+    let v = load(include_str!("fn_vectors/00458270_height.vec"), "0x00458270");
+    let (mut pair_uses, mut cut, mut gated, mut full_share, mut part_share, mut ties) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let mut diffs: Vec<String> = Vec::new();
+    for c in all_returned(&v) {
+        let f = |b: &[u8], o: usize| f32::from_bits(word(b, o));
+        let (action_in, rec_in, body, info, water_in) = (&c.inputs[0], &c.inputs[1], &c.inputs[2], &c.inputs[4], &c.inputs[5]);
+        let mut read_words: Vec<u32> = (0..20).map(|k| word(rec_in, 4 * k)).collect();
+        for o in [0xE0, 0xE4, 0xE8, 0xF0, 0xF4, 0xF8, 0x100, 0x104, 0x108, 0x110, 0x114, 0x118, 0x130, 0x134, 0x138, 0x19C, 0x1A0, 0x1A4, 0x1A8, 0x1AC, 0x1B0, 0x1B4, 0x1B8] {
+            read_words.push(word(body, o));
+        }
+        read_words.extend([word(action_in, 0x2AC), word(info, 0xC), word(water_in, 0)]);
+        let snan = read_words.iter().any(|&x| support::is_signalling(x));
+
+        let mut action = BuoyancyAction::new();
+        action.drag_scale = f(action_in, 0x2AC);
+        let mut rec = Record {
+            local: [f(rec_in, 0), f(rec_in, 4), f(rec_in, 8)],
+            max_quarter: f(rec_in, 0xC),
+            fraction: f(rec_in, 0x10),
+            buoyancy: f(rec_in, 0x14),
+            drag: f(rec_in, 0x18),
+            flood: f(rec_in, 0x1C),
+            world: [f(rec_in, 0x20), f(rec_in, 0x24), f(rec_in, 0x28)],
+            quarter: [f(rec_in, 0x2C), f(rec_in, 0x30), f(rec_in, 0x34)],
+            area: [f(rec_in, 0x38), f(rec_in, 0x3C), f(rec_in, 0x40)],
+            velocity: [f(rec_in, 0x44), f(rec_in, 0x48), f(rec_in, 0x4C)],
+        };
+        let mut motion = Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0, 0, 0);
+        let row = |at: usize| [f(body, at), f(body, at + 4), f(body, at + 8), f(body, at + 12)];
+        motion.rotation = [row(0xE0), row(0xF0), row(0x100)];
+        motion.translation = row(0x110);
+        motion.com1 = row(0x130);
+        motion.inertia_and_mass_inv = [f(body, 0x190), f(body, 0x194), f(body, 0x198), f(body, 0x19C)];
+        motion.linear_velocity = row(0x1A0);
+        motion.angular_velocity = row(0x1B0);
+        let info_port = StepInfo { start_time: 0.0, end_time: 0.0, delta_time: 0.0, inv_delta_time: f(info, 0xC) };
+
+        let got = action.point_force_slot11(&mut rec, &motion, &HeightWater(f(water_in, 0)), &info_port);
+
+        let exe_force = &c.outputs[1];
+        for (k, g) in got.iter().enumerate() {
+            let (e, p) = (word(exe_force, 4 * k), g.to_bits());
+            if !same(e, p, snan, &mut pair_uses) {
+                if support::emulator_tie(e, p) {
+                    ties += 1;
+                    continue;
+                }
+                diffs.push(format!("case {}: force word {k}: exe {e:#010x}, port {p:#010x}", c.index));
+            }
+        }
+        let port_rec = [
+            rec.local[0], rec.local[1], rec.local[2], rec.max_quarter, rec.fraction, rec.buoyancy, rec.drag, rec.flood, rec.world[0], rec.world[1], rec.world[2], rec.quarter[0],
+            rec.quarter[1], rec.quarter[2], rec.area[0], rec.area[1], rec.area[2], rec.velocity[0], rec.velocity[1], rec.velocity[2],
+        ];
+        let exe_rec = &c.outputs[0];
+        assert_eq!(exe_rec.len(), 0x50, "case {}: the record is 0x50 bytes", c.index);
+        for (k, p) in port_rec.iter().enumerate() {
+            let (e, p) = (word(exe_rec, 4 * k), p.to_bits());
+            if !same(e, p, snan, &mut pair_uses) {
+                diffs.push(format!("case {}: record word at +{:#x}: exe {e:#010x}, port {p:#010x}", c.index, 4 * k));
+            }
+        }
+        let moved = rec.velocity != [f(rec_in, 0x44), f(rec_in, 0x48), f(rec_in, 0x4C)];
+        cut += usize::from(!moved);
+        gated += usize::from(moved);
+        full_share += usize::from(moved && rec.fraction == 1.0);
+        part_share += usize::from(moved && rec.fraction > 0.0 && rec.fraction < 1.0);
+    }
+    assert!(diffs.is_empty(), "{} differences, first: {:#?}", diffs.len(), &diffs[..diffs.len().min(40)]);
+    assert!(cut > 20 && gated > 100 && full_share > 5 && part_share > 20, "rows cut at the depth gate {cut}, past it {gated}, share 1 {full_share}, share between {part_share}");
+    eprintln!("emulator NaN-tie force words forgiven (height rows): {ties}");
+}
+
 /// `0x458270` with the water query answering dry: no force, the record's fraction 0 and world written, the velocity untouched.
 #[test]
 fn fn_00458270_dry_no_force() {
