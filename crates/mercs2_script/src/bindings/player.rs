@@ -595,9 +595,37 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(())
     })?)?;
     let h = host.clone();
-    b.real("SetSurvivalMode", lua.create_function(move |_, (player, on): (Guid, Option<bool>)| {
-        on_player_mut(&h, player, |p| p.survival.enabled = on.unwrap_or(true));
-        Ok(())
+    // `0x005DC3B0`: `(player, on[, secondary])`. Argument 1 is a handle (`0x59FF50`); argument 2 a boolean or nil, nil being
+    // false (`0x59F6D0`, which fails on an absent or other value); argument 3 the same read, true when it fails (`bl = 1`,
+    // `0x5DC476`). A failed read or a player that does not resolve (`0x423DC0`, row 0) answers one nil and changes nothing;
+    // otherwise `0x6A2340(on, secondary, player)` runs and the answer is true (`0x5DC4CC`). `0x6A2340` sets `+0x180` and
+    // `+0x198` only when `+0x180` changes.
+    b.real("SetSurvivalMode", lua.create_function(move |_, args: MultiValue| {
+        let nil = || Ok(MultiValue::from_vec(vec![Value::Nil]));
+        let Some(first @ Value::LightUserData(_)) = args.iter().next() else { return nil() };
+        let player = Guid::from_value(first);
+        let on = match args.iter().nth(1) {
+            Some(Value::Nil) => false,
+            Some(Value::Boolean(b)) => *b,
+            _ => return nil(),
+        };
+        let secondary = match args.iter().nth(2) {
+            Some(Value::Nil) => false,
+            Some(Value::Boolean(b)) => *b,
+            _ => true,
+        };
+        let resolved = wm(&h, false, |w| {
+            let Some(p) = w.roster.by_guid_mut(player.raw()) else { return false };
+            if p.survival.enabled != on {
+                p.survival.enabled = on;
+                p.survival.secondary = secondary;
+                if on {
+                    println!("[unported] 0x006A2340 SetSurvivalMode: the survival-mode callback and the camera word (0x5A06B0, `+0x34`) are not run");
+                }
+            }
+            true
+        });
+        if resolved { Ok(MultiValue::from_vec(vec![Value::Boolean(true)])) } else { nil() }
     })?)?;
     let h = host.clone();
     b.real("SetInPmc", lua.create_function(move |_, (player, on): (Guid, Option<bool>)| {
@@ -912,18 +940,21 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     })?)?;
     let h = host.clone();
     b.real("RemoveAllBoundary", lua.create_function(move |_, owner: Guid| {
-        Ok(wm(&h, None, |w| {
+        // The clients are told after the player world's borrow ends: `0x006A4ACE` calls `0x700AB0` for a server's local player.
+        let done = wm(&h, None, |w| {
             if !w.net.may_mutate_boundaries() {
-                return Some(false);
+                return Some((false, false));
             }
             let p = w.roster.by_guid(owner.raw())?;
             let (slot, joined_local) = (usize::from(p.slot), p.is_local());
-            if w.net.is_server() && joined_local {
-                println!("[unported] 0x00700AB0 RemoveAllBoundary to the clients (NetClientRemoveBoundary; owner: Net stream)");
-            }
+            let to_clients = w.net.is_server() && joined_local;
             w.boundaries[slot].clear();
-            Some(true)
-        }))
+            Some((true, to_clients))
+        });
+        if let Some((_, true)) = done {
+            crate::net_send_to_clients(&mut *h.borrow_mut());
+        }
+        Ok(done.map(|(answer, _)| answer))
     })?)?;
     let h = host.clone();
     // `0x005DC160` → `0x6A4340`: `(player, bOut)`, no client check.
