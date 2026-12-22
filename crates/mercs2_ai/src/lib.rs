@@ -57,6 +57,7 @@ pub mod mount;
 pub mod nav;
 pub mod place;
 pub mod planner;
+pub mod reactor;
 pub mod relation;
 pub mod road_graph;
 pub mod search;
