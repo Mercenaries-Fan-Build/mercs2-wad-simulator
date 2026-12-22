@@ -1,0 +1,31 @@
+# 0x455210 thiscall(ecx = the tank actor, s0 = a, s1 = b) ret 8: slot 10 of the actor's vtable (0xBAA470 + 0x28 = 0xBAA498).
+# Reads: ecx+0x18 (the body, the hkp entity; 0 -> returns 0.0 at 0x455221, case ecx_18: null); the probe slot
+# k = a + 2b (0x455230: (a + 2b) << 7, + ecx + 0x48 = slot 0x30 + 0x80k, field +0x18 = the probe's end point) x, y, z.
+# Calls 0x412710 (point velocity, run as it is) which reads the body's +0x130/+0x134/+0x138 (com1), +0x1a0..+0x1a8 (linear
+# velocity), +0x1ac (w, copied), +0x1b0..+0x1b8 (angular velocity); the function reads the body's +0x100/+0x104/+0x108
+# (rotation column 2) and returns (v.z*c.z + v.y*c.y) + v.x*c.x in st0 (movss to the stack, fld).
+# a and b are bounded so that k stays in 0..5 (the six probes): both edges of each are reached by the bounded edge values.
+# Branches: ecx_18 null (case 2) / non-null (case 1 and every generated one).
+function: 0x00455210
+name: fn_00455210
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x3dc, fields: [{name: f18, offset: 24, kind: ptr, to: ecx_18}, {name: e0x, offset: 0x48, kind: f32, default: 0.0}, {name: e0y, offset: 0x4c, kind: f32, default: 0.0}, {name: e0z, offset: 0x50, kind: f32, default: 0.0}, {name: e1x, offset: 0xc8, kind: f32, default: 0.0}, {name: e1y, offset: 0xcc, kind: f32, default: 0.0}, {name: e1z, offset: 0xd0, kind: f32, default: 0.0}, {name: e2x, offset: 0x148, kind: f32, default: 0.0}, {name: e2y, offset: 0x14c, kind: f32, default: 0.0}, {name: e2z, offset: 0x150, kind: f32, default: 0.0}, {name: e3x, offset: 0x1c8, kind: f32, default: 0.0}, {name: e3y, offset: 0x1cc, kind: f32, default: 0.0}, {name: e3z, offset: 0x1d0, kind: f32, default: 0.0}, {name: e4x, offset: 0x248, kind: f32, default: 0.0}, {name: e4y, offset: 0x24c, kind: f32, default: 0.0}, {name: e4z, offset: 0x250, kind: f32, default: 0.0}, {name: e5x, offset: 0x2c8, kind: f32, default: 0.0}, {name: e5y, offset: 0x2cc, kind: f32, default: 0.0}, {name: e5z, offset: 0x2d0, kind: f32, default: 0.0}]}
+  - {name: s0, kind: int, min: 0, max: 1, edges: bounded, default: 0}
+  - {name: s1, kind: int, min: 0, max: 2, edges: bounded, default: 0}
+  - {name: ecx_18, kind: heap, size: 0x1c0, fields: [{name: f100, offset: 256, kind: f32, default: 0.0}, {name: f104, offset: 260, kind: f32, default: 0.0}, {name: f108, offset: 264, kind: f32, default: 0.0}, {name: f130, offset: 304, kind: f32, default: 0.0}, {name: f134, offset: 308, kind: f32, default: 0.0}, {name: f138, offset: 312, kind: f32, default: 0.0}, {name: f1a0, offset: 416, kind: f32, default: 0.0}, {name: f1a4, offset: 420, kind: f32, default: 0.0}, {name: f1a8, offset: 424, kind: f32, default: 0.0}, {name: f1ac, offset: 428, kind: f32, default: 0.0}, {name: f1b0, offset: 432, kind: f32, default: 0.0}, {name: f1b4, offset: 436, kind: f32, default: 0.0}, {name: f1b8, offset: 440, kind: f32, default: 0.0}]}
+capture: [eax, edx, st0]
+cases:
+  - {}
+  - {ecx_18: null}
+  - {ecx: {e0x: .inf}, ecx_18: {f130: 1.0, f100: 1.0}}
+  - {ecx: {e0x: -.inf}, ecx_18: {f1b0: .inf, f104: 0.0}}
+  - {ecx: {e0y: .nan}, ecx_18: {f100: 1.0}}
+  - {ecx_18: {f1a0: .nan, f100: 1.0}}
+  - {ecx_18: {f1a0: .inf, f100: -.inf}}
+  - {ecx: {e0z: 1.0}, ecx_18: {f1b4: .inf, f108: 0.0}}
+  - {s0: 1, s1: 0, ecx: {e1x: 7.0, e1y: 8.0, e1z: 9.0}, ecx_18: {f100: 1.0, f104: 2.0, f108: 3.0, f1a0: 4.0, f1a4: 5.0, f1a8: 6.0}}
+  - {s0: 1, s1: 2, ecx: {e5x: 7.0, e5y: 8.0, e5z: 9.0}, ecx_18: {f100: 1.0, f104: 2.0, f108: 3.0, f1a0: 4.0, f1a4: 5.0, f1a8: 6.0}}
+generate: {seed: 1, count: 130, edges: false}
