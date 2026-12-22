@@ -1,0 +1,15 @@
+name: source music, reset of the block at +0xD350, 0x6005A0 (FUN_006005a0; the tail jump of 0x600350)
+function: 0x006005a0
+convention: cdecl
+fpu_cw: 0x027F
+# eax = the source-music block (M+0xD350); no stack arguments, plain `ret`.
+# Writes: [+0x9C] = [+0x8C] = 0x4FF9F863, [+0x80] = 0, [+0x88] = 0xB91F07F6, byte [+0xA0] = 1, [+0x524] = [+0x528] = [+0x52C] = 0,
+#   byte [+0x530] = 0, float [+0x534] = 0.0, [+0x53C] = 0, byte [+0x540] = 0, and for the 24 playlist records at +0xA4 + 0x30*i:
+#   [+0] = 0 and [+0x24] = 0. Nothing else (+0x538 and the cue words stay).
+# Straight-line code (one counted loop): every row reaches every instruction. The input bytes are random so every write shows.
+args:
+  - {name: block, kind: inout, reg: eax, size: 0x544}
+capture: ["out:block"]
+cases:
+  - {}
+generate: {seed: 6264096, count: 24, edges: true}
