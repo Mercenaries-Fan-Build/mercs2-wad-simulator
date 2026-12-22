@@ -116,6 +116,13 @@ fn cone_matrix(tilt: f32, theta: f32) -> Mat {
     m
 }
 
+/// `FUN_00466010(x, y)`: the CRT wrapper of `pow`. Both floats widen to double (`cvtss2sd` at `0x466016` and
+/// `0x46601A`), the double `pow` runs through the import thunk at `0x466020` (`call 0x00A74BA0`), and the result
+/// narrows back to float (`cvtsd2ss` at `0x466023`).
+pub fn crt_pow(x: f32, y: f32) -> f32 {
+    ((x as f64).powf(y as f64)) as f32
+}
+
 /// `FUN_0051E2B0(muzzle, out)` (`edi` = the RuntimeWeaponProjectile), once per round: two draws of the
 /// game's random state `DAT_00DFCBAC` (four steps), `tilt = powf(u_a, CenterBias + 1) · (scatter ·
 /// 0x3C8EF34D)`, `theta = u_b · 2π`, the cone's quaternion from [`cone_matrix`], then `out = {muzzle
@@ -128,7 +135,7 @@ pub fn shot_cone(rwp: &mut RuntimeWeaponProjectile, rng: &mut Lcg, muzzle: &Weap
     let u_b = rng.next_unit();
     let k = rwp.scatter_cur * C_CONE_DEG;
     let theta = u_b * C_TWO_PI;
-    let p = ((u_a as f64).powf((center_bias + C_ONE) as f64)) as f32;
+    let p = crt_pow(u_a, center_bias + C_ONE);
     let tilt = p * k;
     let [cx, cy, cz, cw] = mercs2_core::d3dx::matrix_to_quaternion(&cone_matrix(tilt, theta));
     let [mx, my, mz, mw] = muzzle.quat;
