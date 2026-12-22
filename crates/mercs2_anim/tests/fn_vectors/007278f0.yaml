@@ -1,0 +1,134 @@
+name: "FaceFX actor instance update, 0x7278F0 (FUN_007278F0, port FxActorInstance::update)"
+function: 0x007278f0
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+# x87 is only fld f32 / fstp f32 copies (exact on any control word) and what 0x728EC0 does (SSE and 0x401750's FABS); the
+# caller 0x686C60 (the face component's per-frame function) runs on the main thread, so 0x027F.
+# Reads: ecx = this (0x68 bytes), [esp+4] = f32 anim time, [esp+8] = f64 clock; ret 0xC; eax = the state it returns.
+#   this+0x08 actor (graph arrays: +0x34 node count, +0x2C node pointers, +0x44 time-node group index), +0x0C active byte,
+#   +0x10 the embedded player (0x40 bytes: +0x18 / +0x24 / +0x28.. as 0x728EC0 reads them, state at this+0x4C),
+#   +0x5C / +0x64 the register array (0x28-byte records) and its count.
+#   Record: +4 node value (not touched), +8 from, +0xC to, +0x10 pending target, +0x14 out, +0x18 rate, +0x1C pending rate,
+#   +0x20 start; constants [0xB97814] = -2^31 (unset), [0xB9B664] = 1.0, [0xB92874] = 2.0, [0xBA8990] = 3.0 (read from the exe).
+# Branches and the cases that reach them (the generated cases cover every combination of the others):
+#   per record: to unset (skip), start unset (set to the clock), rate 0 (out = to), t <= 0 (out = from), t >= 1 with and
+#   without a pending target (out = to; the swap), 0 < t < 1 (Hermite), NaN t (Hermite on NaN).
+#   after the loop: state != 4 -> 0x728EC0 (run as the exe's code, empty graph); state 4 with active 0 (returns 4); state 4
+#   with active 1 (the graph loops run zero times: the actor's node count is 0 and +0x44 is -1, so the port's [unported] line
+#   has nothing to do) and returns 2.
+# The null name is poked as in 00728ec0.yaml: [0x17CF0E0] = 0x17CF100, [0x17CF100] = 0x17CF120, [0x17CF124] = 16.
+poke:
+  - {address: 0x017CF0E0, bytes: "00f17c01"}
+  - {address: 0x017CF100, bytes: "20f17c01"}
+  - {address: 0x017CF124, bytes: "10000000"}
+args:
+  - name: self
+    kind: this
+    size: 104
+    fields:
+      - {name: actor, offset: 8, kind: ptr, to: iactor}
+      - {name: active, offset: 12, kind: u8, min: 0, max: 1, default: 1}
+      - {name: pactor, offset: 24, kind: ptr, to: pactor}
+      - {name: gname, offset: 28, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: aname, offset: 32, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: anim, offset: 36, kind: ptr, to: anim}
+      - {name: start, offset: 40, kind: f64, min: -10, max: 50, default: -2147483648.0, edges: none}
+      - {name: t20, offset: 48, kind: f64, min: -5, max: 5, default: 1.5, edges: none}
+      - {name: t28, offset: 56, kind: f64, min: -5, max: 5, default: -2.5, edges: none}
+      - {name: atime, offset: 64, kind: f32, min: -5, max: 5, default: 0.25, edges: none}
+      - {name: lead, offset: 68, kind: f32, min: 0, max: 5, default: 0.0, edges: none}
+      - {name: started, offset: 72, kind: u8, min: 0, max: 1, default: 0}
+      - {name: looping, offset: 73, kind: u8, min: 0, max: 1, default: 0}
+      - {name: flag3a, offset: 74, kind: u8, min: 0, max: 1, default: 0}
+      - {name: state, offset: 76, kind: int, min: -1, max: 6, default: 2, edges: bounded}
+      - {name: regs, offset: 92, kind: ptr, to: recs}
+      - {name: nregs, offset: 100, kind: int, min: 0, max: 4, default: 2, edges: bounded}
+  - {name: anim_time, kind: f32, min: -3, max: 6, default: -1.0, edges: none}
+  - {name: clock, kind: f64, min: 0, max: 100, default: 10.0, edges: none}
+  - name: iactor
+    kind: heap
+    size: 80
+    fields:
+      - {name: nodes, offset: 52, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: group, offset: 68, kind: int, min: -1, max: -1, default: -1, edges: none}
+  - name: pactor
+    kind: heap
+    size: 80
+    fields:
+      - {name: nodes, offset: 24, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: n2, offset: 52, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: group, offset: 68, kind: int, min: -1, max: -1, default: -1, edges: none}
+  - name: anim
+    kind: heap
+    size: 64
+    fields:
+      - {name: curves, offset: 20, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: astart, offset: 24, kind: f32, min: -4, max: 4, default: -1.0, edges: none}
+      - {name: aend, offset: 28, kind: f32, min: 0.5, max: 8, default: 2.0, edges: none}
+      - {name: weights, offset: 48, kind: int, min: 0, max: 0, default: 0, edges: none}
+  - name: recs
+    kind: inout
+    size: 160
+    fields:
+      - {name: r0from, offset: 8, kind: f32, min: -2, max: 2, default: 0.5, edges: none}
+      - {name: r0to, offset: 12, kind: f32, min: -2, max: 2, default: 1.5, edges: none}
+      - {name: r0pend, offset: 16, kind: f32, min: -2, max: 2, default: -2147483648.0, edges: none}
+      - {name: r0rate, offset: 24, kind: f32, min: -3, max: 3, default: 0.5, edges: none}
+      - {name: r0prate, offset: 28, kind: f32, min: -3, max: 3, default: 1.0, edges: none}
+      - {name: r0start, offset: 32, kind: f32, min: 0, max: 20, default: 9.0, edges: none}
+      - {name: r1from, offset: 48, kind: f32, min: -2, max: 2, default: -0.5, edges: none}
+      - {name: r1to, offset: 52, kind: f32, min: -2, max: 2, default: 1.0, edges: none}
+      - {name: r1pend, offset: 56, kind: f32, min: -2, max: 2, default: 0.75, edges: none}
+      - {name: r1rate, offset: 64, kind: f32, min: -3, max: 3, default: 2.0, edges: none}
+      - {name: r1prate, offset: 68, kind: f32, min: -3, max: 3, default: 0.25, edges: none}
+      - {name: r1start, offset: 72, kind: f32, min: 0, max: 20, default: 9.5, edges: none}
+      - {name: r2from, offset: 88, kind: f32, min: -2, max: 2, default: 0.0, edges: none}
+      - {name: r2to, offset: 92, kind: f32, min: -2, max: 2, default: 1.0, edges: none}
+      - {name: r2pend, offset: 96, kind: f32, min: -2, max: 2, default: -2147483648.0, edges: none}
+      - {name: r2rate, offset: 104, kind: f32, min: -3, max: 3, default: 0.0, edges: none}
+      - {name: r2prate, offset: 108, kind: f32, min: -3, max: 3, default: 0.0, edges: none}
+      - {name: r2start, offset: 112, kind: f32, min: 0, max: 20, default: -2147483648.0, edges: none}
+      - {name: r3from, offset: 128, kind: f32, min: -2, max: 2, default: 0.25, edges: none}
+      - {name: r3to, offset: 132, kind: f32, min: -2, max: 2, default: -2147483648.0, edges: none}
+      - {name: r3pend, offset: 136, kind: f32, min: -2, max: 2, default: -2147483648.0, edges: none}
+      - {name: r3rate, offset: 144, kind: f32, min: -3, max: 3, default: 1.0, edges: none}
+      - {name: r3prate, offset: 148, kind: f32, min: -3, max: 3, default: 1.0, edges: none}
+      - {name: r3start, offset: 152, kind: f32, min: 0, max: 20, default: 1.0, edges: none}
+capture: [eax, "out:self", "out:recs"]
+cases:
+  # 0: defaults: state 2 player (0x728EC0 runs), records: t = (10 - 9) * 0.5 = 0.5 Hermite, r1 t = 1 with pending, r2 rate 0
+  #    and start unset (start := clock, out := to), r3 target unset (skipped)
+  - {self: {nregs: 4}}
+  # 1: no registers
+  - {self: {nregs: 0}}
+  # 2: state 4, active 0: returns 4
+  - {self: {state: 4, active: 0}}
+  # 3: state 4, active 1: returns 2
+  - {self: {state: 4, active: 1}}
+  # 4: state 4 with registers
+  - {self: {state: 4, active: 1, nregs: 4}}
+  # 5, 6: t <= 0 (start in the future), t exactly 0
+  - {self: {nregs: 1}, recs: {r0start: 11.0}}
+  - {self: {nregs: 1}, recs: {r0start: 10.0}}
+  # 7: t >= 1 without a pending target
+  - {self: {nregs: 1}, recs: {r0start: 5.0}}
+  # 8: t >= 1 with a pending target (swap), pending rate
+  - {self: {nregs: 2}, recs: {r1start: 5.0}}
+  # 9: negative rate
+  - {self: {nregs: 1}, recs: {r0rate: -0.5, r0start: 9.0}}
+  # 10: NaN clock
+  - {self: {nregs: 2}, clock: "nan"}
+  # 11: infinite clock
+  - {self: {nregs: 2}, clock: "inf"}
+  # 12: NaN rate
+  - {self: {nregs: 1}, recs: {r0rate: "nan"}}
+  # 13: -0.0 rate (equal to 0)
+  - {self: {nregs: 1}, recs: {r0rate: "-0"}}
+  # 14: player stopped state 4 with a null instance actor is not reachable in the exe's callers; actor null, state 2
+  - {iactor: null, self: {nregs: 3}}
+  # start unset with a rate: start := clock, t = 0, out = from
+  - {self: {nregs: 1}, recs: {r0start: -2147483648.0}}
+  # 15: null player actor
+  - {pactor: null, self: {nregs: 2}}
+generate: {seed: 21, count: 500, edges: true}
