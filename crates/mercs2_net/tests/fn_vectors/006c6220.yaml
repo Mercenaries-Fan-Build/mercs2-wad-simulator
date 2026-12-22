@@ -1,0 +1,20 @@
+name: transform cache constructor, 0x6C6220 (TransformCache::construct)
+function: 0x006c6220
+convention: cdecl
+fpu_cw: 0x027F
+# Reads: [0x14A2828] (+4 of the static cache 0x14A2824), AND 0xFC. No register or stack input.
+# Writes: +4 (&= 0xFC, 0x6C6220), +0x10 byte = 0 (0x6C622E), words +0x14..+0x38 = 0 (0x6C6233..0x6C625B), +0 = 0xBCF6F8
+#   (the vtable word, not modelled), eax = 0x14A2824.
+# One straight-line path: every case reaches every instruction; the cases vary the byte at +4 (the bits 0 and 1 and the
+#   bits above them) and give the other words non-zero values so each store is seen.
+args:
+  - {name: obj, kind: global, address: 0x014A2824, size: 0x3C, fields: [{name: f4, offset: 4, kind: u8}, {name: f10, offset: 0x10, kind: u8}, {name: f14, offset: 0x14, kind: int}, {name: f18, offset: 0x18, kind: int}, {name: f1c, offset: 0x1C, kind: int}, {name: f20, offset: 0x20, kind: int}, {name: f24, offset: 0x24, kind: int}, {name: f28, offset: 0x28, kind: int}, {name: f2c, offset: 0x2C, kind: int}, {name: f30, offset: 0x30, kind: int}, {name: f34, offset: 0x34, kind: int}, {name: f38, offset: 0x38, kind: int}]}
+capture: [eax, "mem:0x014A2824:0x3C"]
+cases:
+  - {obj: {f4: 0, f10: 0, f14: 0, f18: 0, f1c: 0, f20: 0, f24: 0, f28: 0, f2c: 0, f30: 0, f34: 0, f38: 0}}
+  - {obj: {f4: 255, f10: 255, f14: "0xFFFFFFFF", f18: "0xFFFFFFFF", f1c: "0xFFFFFFFF", f20: "0xFFFFFFFF", f24: "0xFFFFFFFF", f28: "0xFFFFFFFF", f2c: "0xFFFFFFFF", f30: "0xFFFFFFFF", f34: "0xFFFFFFFF", f38: "0xFFFFFFFF"}}
+  - {obj: {f4: 3, f10: 1}}
+  - {obj: {f4: 252, f10: 2}}
+  - {obj: {f4: 1, f10: 0}}
+  - {obj: {f4: 2, f10: 0}}
+generate: {seed: 5, count: 20, edges: true}
