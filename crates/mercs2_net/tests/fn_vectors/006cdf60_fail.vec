@@ -1,0 +1,22 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006cdf60
+# name: 0x6CDF60 entity table holder: allocate (allocator answers nothing)
+# spec_sha256: f29a002444dd6ab80b82813c53d49e5409ff7ddeeaacb30dbb03a60fb93c1e90
+# convention: thiscall
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: self:this32
+# captures: this,calls
+# cases: 5
+# stub: 0 alloc at=0x0084ac20 args=size:word,flag:word
+# stub_args: 0 alloc unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x0084ac20 does not say how many arguments its callers push
+# via: 0-4 | stub allocx1
+0	returned	-	0000000000000000000000000000000000000000000000000000000000000000	0000000000000000000000000000000000000000000000000000000000000000,010000000000000077df6c000870010001000000
+1	returned	-	ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff	ffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000,010000000000000077df6c000870010001000000
+2	returned	-	d8b3af437671eecf8628ba8f541a8783c83a5f8c7ef670347841ffd496ac5c41	d8b3af437671eecf8628ba8f541a8783c83a5f8c7ef670347841ffd400000000,010000000000000077df6c000870010001000000
+3	returned	-	cff8a0915564d54092841519939d64999abfead2466d794bc6a013e63aea3bed	cff8a0915564d54092841519939d64999abfead2466d794bc6a013e600000000,010000000000000077df6c000870010001000000
+4	returned	-	f0e67cda55a832ee4e0b99a9eb62aece621a3d03a46406c194778e415843d2a3	f0e67cda55a832ee4e0b99a9eb62aece621a3d03a46406c194778e4100000000,010000000000000077df6c000870010001000000
