@@ -8101,13 +8101,13 @@ mod tests {
         sh.exec("Graphics.FuelTrail.Extinguish(__guid(0x700))", "@fr").unwrap();
         assert!(!host.borrow().object_is_burning(0x700));
 
-        // SendDamage reduces health; enough damage kills (returns true).
-        let died_partial: bool = sh.eval("return ObjectState.SendDamage(__guid(0x800), 40)").unwrap();
-        assert!(!died_partial);
-        assert_eq!(host.borrow().object_health(0x800), 60.0);
-        let died: bool = sh.eval("return ObjectState.SendDamage(__guid(0x800), 100)").unwrap();
-        assert!(died, "lethal damage returns died=true");
-        assert!(!host.borrow().object_is_alive(0x800));
+        // `0x5D2BE0`: SendDamage reads (guid, node hash, damage); a number where the node hash goes is a bad read, which
+        // answers nil and leaves the health alone; with the three good reads the exe damages a node, not the object.
+        let bad: Option<bool> = sh.eval("return ObjectState.SendDamage(__guid(0x800), 40, 1)").unwrap();
+        assert_eq!(bad, None);
+        assert_eq!(host.borrow().object_health(0x800), 100.0);
+        sh.exec("ObjectState.SendDamage(__guid(0x800), String.GetHash('Slice00'), 100)", "@sd").unwrap();
+        assert_eq!(host.borrow().object_health(0x800), 100.0);
     }
 
     /// `Pg` regions/alarms + `Airstrike` designators/ordnance drive real host state through Lua.
@@ -8241,9 +8241,11 @@ mod tests {
         install_guid_helper(&sh);
 
         // Emitters + state-machine state.
-        sh.exec(r#"ObjectState.StartEmitter(__guid(0x10), "smoke"); ObjectState.SetState(__guid(0x10), "Damaged")"#, "@os").unwrap();
+        // `0x5D2CE0`: SetState reads (guid, node hash, state hash); a string is a bad read, which answers nil.
+        sh.exec(r#"ObjectState.StartEmitter(__guid(0x10), "smoke")"#, "@os").unwrap();
         assert!(host.borrow().object_emitter_active(0x10, "smoke"));
-        assert_eq!(host.borrow().object_sm_state(0x10), "Damaged");
+        assert_eq!(sh.eval::<Option<bool>>(r#"return ObjectState.SetState(__guid(0x10), "Damaged")"#).unwrap(), None);
+        assert_eq!(host.borrow().object_sm_state(0x10), "");
         sh.exec(r#"ObjectState.StopEmitter(__guid(0x10), "smoke")"#, "@os").unwrap();
         assert!(!host.borrow().object_emitter_active(0x10, "smoke"));
 
