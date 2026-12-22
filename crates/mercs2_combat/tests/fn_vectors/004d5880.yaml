@@ -2,14 +2,15 @@
 # eax = the node key; esi = the 12-byte record (captured; filled 0xCD before the call; the exe writes all of it).
 # Stack: health (a1), health2 (a2), pass (a3), threshold (a4) as f32 at entry +4, +8, +0xC, +0x10.
 # Both callers (0x004D00D5 and 0x004D0171, in FUN_004CFED0) push the same record float twice: a2 is a1 (0x004D00BD..0x004D00D2:
-# FST [esp+4] of the same st0 as FSTP [esp]). So every case gives health2 = health: the port's item takes one health, the
-# callers' contract, and the spec does not vary it.
-# Instructions (ghidra_disassemble, pc-v10, read this session), S = the frame after `sub esp,0xC`: a1 at S+0x10 and a2 at
-# S+0x14 are clamped in place to [1, 65535] and [0, 65535] (comiss against 0xB9B664 and 0xBEA9BC); a3 and a4 are the
-# clamped pass and threshold; floor (`call 0x407840`, the msvcr80 floor import) under the round-toward-zero control word:
+# FST [esp+4] of the same st0 as FSTP [esp]). Most cases give health2 = health; the last three give a different health2 to show
+# the exe never reads it (the one-health port item is then the whole function, not only the callers' contract).
+# Instructions (ghidra_disassemble, pc-v10, read this session), S = the frame after `sub esp,0xC`: a1 at S+0x10 is clamped
+# in place to [1, 65535] (comiss against 0xB9B664 = 1.0 and 0xBEA9BC = 65535.0) and S+0x14 is overwritten with that clamped
+# a1 on every path (0x004D58B7, 0x004D58C2/0x004D58C8: the second-health slot is a copy of the first, whatever a2 was);
+# a3 and a4 are the clamped pass and threshold; floor (`call 0x407840`, the msvcr80 floor import) under the round-toward-zero control word:
 #   [esi+0]  = node (eax)                                   at 0x004D5897
 #   [esi+4]  = word floor(clamp(a1)) : max                  at 0x004D58FA (FISTP with cw 0xC00)
-#   [esi+6]  = word floor(clamp(a2)) : cur                  at 0x004D5944
+#   [esi+6]  = word floor(copy of clamp(a1)) : cur          at 0x004D5944
 #   [esi+8]  = byte floor(clamp(a3) * 255) : pass           at 0x004D59CB (mulss 0xBEA9C0 = 255.0)
 #   [esi+9]  = byte floor(clamp(a4 / clamp(a1)) * 255) : threshold   at 0x004D59F7
 # The threshold divides by the clamped UNFLOORED a1 (DIVSS at 0x004D5961 reads S+0x10), where the port's `new` divides by
@@ -65,3 +66,8 @@ cases:
   # node keys: zero, a large key.
   - {node: 0, health: 40.0, health2: 40.0, pass: 1.0, threshold: 0.0}
   - {node: 0x7FFFFFFF, health: 40.0, health2: 40.0, pass: 0.5, threshold: 0.5}
+  # The second health is never read: 0x004D58B7/0x004D58BF/0x004D58C8 overwrite [esp+0x14] with the clamped first health on
+  # every path, so a different second health must give the same record as the one-health item (review).
+  - {node: 0x44, health: 10.5, health2: 3.0, pass: 0.5, threshold: 5.0}
+  - {node: 0x55, health: 100.0, health2: 70000.0, pass: 0.25, threshold: 0.3}
+  - {node: 0x66, health: 100.0, health2: -5.0, pass: 0.25, threshold: 0.3}
