@@ -680,3 +680,38 @@ fn cheap(target: &mut dyn ActionBody, dt: f32) {
     target.wake();
     target.apply_linear_impulse(impulse);
 }
+
+/// Lane p2_physics_5: the exe's own bytes (`tests/fn_vectors/<va>.vec`) against the port's private `min_corner_y`.
+#[cfg(test)]
+mod fn_vectors_p2_physics_5 {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// `0x458910` (`FUN_00458910`), `min_corner_y`: the eight corners of the box (+-qx, +-qy, +-qz), each taken through
+    /// `D3DXVec3TransformNormal` with the matrix, the lowest y from FLT_MAX. The exe's D3DX call runs the library's own
+    /// code (`libraries: [d3dx9_36.dll]` from the mid-mission dump), and the port's transform is `d3dx_vec3_transform_normal`.
+    /// The result (XMM0 as f32) is compared bit for bit.
+    #[test]
+    fn fn_00458910_min_corner_y() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/00458910.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00458910"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.cases.len(), 300);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let q = [0, 4, 8].map(|o| f32::from_bits(word(&c.inputs[0], o)));
+            let mut m: Matrix = [0.0; 16];
+            for (i, e) in m.iter_mut().enumerate() {
+                *e = f32::from_bits(word(&c.inputs[1], 4 * i));
+            }
+            let got = min_corner_y(q, &m);
+            assert_eq!(got.to_bits(), word(&c.outputs[0], 0), "case {} the lowest corner y (q {q:?})", c.index);
+        }
+    }
+}
