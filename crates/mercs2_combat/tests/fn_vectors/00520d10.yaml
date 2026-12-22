@@ -1,0 +1,38 @@
+# fn_00520d10: claim the lowest free bit of the channel byte [0x0126A504] (exe 0x00520D10, 44 bytes, cdecl, no arguments).
+# Called once, from the weapon event registry's initialiser FUN_0051CE40 (0x0051CE6B), which stores the answer at [this+0x1C].
+# Instructions (ghidra_disassemble, pc-v10, read this session):
+#   dl = [0x0126A504]; cl = 1; eax = 0
+#   loop (eax = 0..7): if (cl & dl) == 0 -> [0x0126A504] = dl | cl; return ~eax   (eax = -(index + 1))
+#                      else eax += 1, cl += cl (the next bit); the loop ends when eax reaches 8
+#   all eight bits taken: return 0, the byte is not written.
+# Who writes the byte: 0x00459A50 (WRITE 0x0045A035) and this function; 0x00520C70 reads it. The spec gives it as a global.
+# Branch coverage: the byte's value 0x00 (bit 0 free), 0x01, 0x03, 0x7F (the last bit free), 0xFF (none free, the exit at
+# 0x00520D2E), and the values with the low bits set in every position (the edges and the seeded draws).
+function: 0x00520D10
+name: fn_00520d10
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: mask, kind: global, address: 0x0126A504, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 255, edges: bounded}]}
+capture: [eax, "mem:0x0126A504:1"]
+cases:
+  - {mask: {v: 0x00}}
+  - {mask: {v: 0x01}}
+  - {mask: {v: 0x03}}
+  - {mask: {v: 0x07}}
+  - {mask: {v: 0x0F}}
+  - {mask: {v: 0x1F}}
+  - {mask: {v: 0x3F}}
+  - {mask: {v: 0x7F}}
+  - {mask: {v: 0xFF}}
+  - {mask: {v: 0x80}}
+  - {mask: {v: 0xFE}}
+  - {mask: {v: 0xFD}}
+  - {mask: {v: 0xFB}}
+  - {mask: {v: 0xF7}}
+  - {mask: {v: 0xEF}}
+  - {mask: {v: 0xDF}}
+  - {mask: {v: 0xBF}}
+  - {mask: {v: 0x55}}
+  - {mask: {v: 0xAA}}
+generate: {seed: 520510, count: 120, edges: true}
