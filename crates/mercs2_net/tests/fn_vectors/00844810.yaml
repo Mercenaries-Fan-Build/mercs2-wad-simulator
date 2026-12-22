@@ -1,0 +1,28 @@
+name: "0x844810: FESL core notification (no inputs)"
+function: 0x00844810
+convention: cdecl
+fpu_cw: 0x027F
+# Calls 0x96DAC0 (stubbed: core C 0x017D0C00), C slot 0x48 -> A 0x017D0D00, A slot 0x28 -> B 0x017D0E00, B slot 0x14 with 6; again, then B slot 0x50.
+# Returns al = 1. Straight-line.
+stubs:
+  - {name: dac0, convention: cdecl, args: [], returns: 0x017D0C00, at: 0x0096DAC0}
+  - {name: c48, convention: thiscall, args: [{name: this}], returns: 0x017D0D00}
+  - {name: a28, convention: thiscall, args: [{name: this}], returns: 0x017D0E00}
+  - {name: b14, convention: thiscall, args: [{name: this}, {name: a}], returns: 0}
+  - {name: b50, convention: thiscall, args: [{name: this}], returns: 0}
+args:
+  - {name: obj_c, kind: global, address: 0x017D0C00, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D1000, max: 0x017D1000, edges: bounded, default: 0x017D1000}]}
+  - {name: vt_c, kind: global, address: 0x017D1000, size: 0x60, fields: [{name: s48, offset: 0x48, kind: stub, to: c48}]}
+  - {name: obj_a, kind: global, address: 0x017D0D00, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D1100, max: 0x017D1100, edges: bounded, default: 0x017D1100}]}
+  - {name: vt_a, kind: global, address: 0x017D1100, size: 0x60, fields: [{name: s28, offset: 0x28, kind: stub, to: a28}]}
+  - {name: obj_b, kind: global, address: 0x017D0E00, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D1200, max: 0x017D1200, edges: bounded, default: 0x017D1200}]}
+  - name: vt_b
+    kind: global
+    address: 0x017D1200
+    size: 0x60
+    fields:
+      - {name: s14, offset: 0x14, kind: stub, to: b14}
+      - {name: s50, offset: 0x50, kind: stub, to: b50}
+capture: [eax, calls]
+cases:
+  - {}
