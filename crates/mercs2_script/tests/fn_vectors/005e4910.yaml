@@ -1,0 +1,85 @@
+# FUN_005E4910 (pc-v10, 0x5E4910..0x5E4A33, 291 bytes): the Lua binding `Sys.StringToGuid` (luareg 0x00B98A78 Sys #3).
+# Porter's spec, signed by hand from the disassembly (mcp__corpus__ghidra_disassemble, ghidra_decompile 0x5E4910), with ONE STRING
+# argument on the stack. (`005e4910_num.yaml`: other argument types and a number; `005e4910_n0.yaml`: no argument.)
+#
+# Convention: cdecl. One stack argument, the lua_State L. `ret` pops 0.
+#
+# PROVEN from the decompile and the disassembly:
+#   0x59FA40 (register arguments edi = index 1, eax = &L, stack: the out pointer; run as code): argument 1 must be in range and a
+#     string (tag 4) or a number (tag 3, converted to text in place by luaV_tostring 0x865B30); the out word is the text's address
+#     ([TString + 0x10]). Anything else refuses (eax 0): lua_checkstack(1), push nil, return 1.
+#   base = 10; when tolower(text[1]) == 'x' (the C runtime's tolower, run as code): base = 16 and the text starts 2 bytes later.
+#   The text is scanned from its last byte back to its first: a digit '0'..'9' gives v = c - 0x30, 'a'..'f' v = c - 0x57, 'A'..'F' v = c - 0x37,
+#   any other byte leaves v at its value from the byte before (the first byte seen from the end starts at 0); acc += v * mult; mult *= base,
+#   all in 32 bits (wrapping).
+#   lua_checkstack(1); acc == 0: push nil; else push acc as a LIGHT USERDATA (value word acc, tag 2); return 1.
+#
+# Branches and the cases that reach them:
+#   B1 a 0x prefix, base 16: the hex digits                       cases "0x000f9a64", "0xd047d", "0xbbc34ef4", "0x41359cce", "0X10", "ax1"
+#   B2 no prefix, base 10: the decimal digits                      cases "123", "0", "1g2", "-5"
+#   B3 a byte that is no digit leaves v unchanged                  cases "1g2" (122), "-5" (55), "zz" (0)
+#   B4 the sum is 0: nil                                           cases "0", "", "zz", "0x0"
+#   B5 the sum overflows 32 bits: wraps                            cases "0x1FFFFFFFF", "0xFFFFFFFF"
+function: 0x005e4910
+name: fn_005e4910
+convention: cdecl
+fpu_cw: 0x027F
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {fls: {6: block}}
+args:
+  - name: L
+    kind: inout
+    size: 0x50
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 8}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 0x14, kind: ptr, to: cib}
+      - {name: stack_last, offset: 0x1C, kind: ptr, to: stk, at: 0x100}
+  - name: cib
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: val, offset: 0, kind: ptr, to: sa}
+      - {name: tag, offset: 4, kind: int, default: 4, edges: none}
+  - name: sa
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: len, offset: 0xC, kind: int, default: 0, edges: none}
+      - {name: w0, offset: 0x10, kind: int, default: 0, edges: none}
+      - {name: w1, offset: 0x14, kind: int, default: 0, edges: none}
+      - {name: w2, offset: 0x18, kind: int, default: 0, edges: none}
+      - {name: w3, offset: 0x1C, kind: int, default: 0, edges: none}
+  - {name: locale, kind: dump, address: 0x05890000, size: 0x4000}
+capture: [eax, "out:L", "out:stk"]
+cases:
+  - {sa: {len: 10, w0: 0x30307830, w1: 0x61396630, w2: 0x00003436}}
+  - {sa: {len: 7, w0: 0x30647830, w1: 0x00643734}}
+  - {sa: {len: 10, w0: 0x62627830, w1: 0x65343363, w2: 0x00003466}}
+  - {sa: {len: 10, w0: 0x31347830, w1: 0x63393533, w2: 0x00006563}}
+  - {sa: {len: 3, w0: 0x00333231}}
+  - {sa: {len: 1, w0: 0x30}}
+  - {sa: {len: 0}}
+  - {sa: {len: 10, w0: 0x46467830, w1: 0x46464646, w2: 0x00004646}}
+  - {sa: {len: 11, w0: 0x46317830, w1: 0x46464646, w2: 0x00464646}}
+  - {sa: {len: 4, w0: 0x30315830}}
+  - {sa: {len: 2, w0: 0x00007a7a}}
+  - {sa: {len: 3, w0: 0x00326731}}
+  - {sa: {len: 2, w0: 0x0000352d}}
+  - {sa: {len: 3, w0: 0x00317861}}
+  - {sa: {len: 3, w0: 0x00307830}}
+  - {sa: {len: 10, w0: 0x42427830, w1: 0x45454545, w2: 0x00004646}}
+  - {sa: {len: 10, w0: 0x62627830, w1: 0x65656565, w2: 0x00006666}}
+  - {sa: {len: 1, w0: 0x41}}
+  - {sa: {len: 1, w0: 0x78}}
+  - {sa: {len: 2, w0: 0x00007830}}
+  - {sa: {len: 2, w0: 0x00005830}}
+  - {sa: {len: 16, w0: 0x39383736, w1: 0x35343332, w2: 0x31303938, w3: 0x35343332}}
+  - {sa: {len: 16, w0: 0x44434241, w1: 0x48474645, w2: 0x4c4b4a49, w3: 0x504f4e4d}}
+  - {sa: {len: 12, w0: 0x31787830, w1: 0x32313231, w2: 0x33323133}}
