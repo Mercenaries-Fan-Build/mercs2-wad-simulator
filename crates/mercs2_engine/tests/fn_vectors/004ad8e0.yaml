@@ -1,0 +1,31 @@
+# 0x004AD8E0, the texture object's vtable slot +0x18: ecx = the object, plain ret, result in al. Builds {[this+0x30], 0xF011157A}
+# on the stack, EnterCriticalSection(0x1174FFC), calls 0x874150 (one stack pointer argument, callee pops 4; the table is in edi),
+# LeaveCriticalSection, then al = 1 when the returned pointer is non-zero and its u16 at +0x14 is 2 or 4.
+# 0x874150 is a recording stub that returns the record window 0x21CAE000 (the NULL answer is 004ad8e0_null.yaml).
+# Cases: the format word 2 and 4 (true), 0, 1, 3, 5, 0x102, 0x104, 0xFFFF (false), the upper half of the dword set.
+function: 0x004ad8e0
+name: fn_004ad8e0
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: find, at: 0x00874150, convention: stdcall, args: [{name: query, bytes: 8}], returns: 0x21CAE000}
+args:
+  - {name: this, kind: int, default: 0x21CAD000, min: 0x21CAD000, max: 0x21CAD000, edges: bounded}
+  - {name: tex, kind: dump, address: 0x21CAD000, size: 0x34, fields: [{name: name, offset: 0x30, kind: int}]}
+  - {name: rec, kind: dump, address: 0x21CAE000, size: 0x18, fields: [{name: format, offset: 0x14, kind: int, default: 2}]}
+capture: [eax, calls]
+cases:
+  - {rec: {format: 0}}
+  - {rec: {format: 1}}
+  - {rec: {format: 2}}
+  - {rec: {format: 3}}
+  - {rec: {format: 4}}
+  - {rec: {format: 5}}
+  - {rec: {format: "0x102"}}
+  - {rec: {format: "0x104"}}
+  - {rec: {format: "0xFFFF"}}
+  - {rec: {format: "0xFFFF0002"}}
+  - {rec: {format: "0xFFFF0004"}, tex: {name: "0xFFFFFFFF"}}
+  - {tex: {name: 0}}
+generate: {seed: 7, count: 24}
