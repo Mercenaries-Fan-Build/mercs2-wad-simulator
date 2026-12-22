@@ -1,0 +1,113 @@
+# 0x00939220 first wrap of the gift-wrap merge (PC v1.0), `0x939220(&left, &right, &entry, &normal)`. cdecl, pops 0.
+# Stack: [esp+4] left (a hull record {vertices +0, edges +4, count +8}; the edges are 8 bytes {v u16, twin u16, next u16,
+# flags u16}), [esp+8] right (the same shape; only its edges and count are read: the vertices are the left's), [esp+0xC]
+# entry (out: a 20-byte wrap entry {left edge pointer +0, right edge pointer +4, 0 +8, -1 +0xC, 0.0 +0x10}), [esp+0x10]
+# normal (out: the 16-byte face normal, written by `0x937E60`, w 0).
+#
+# Listing (the frame at 0x939220): the start pair is edge 0 of each hull (0x939229..0x939274: `0x937E60(right0 − left0,
+# ..)` writes the normal); count = left count + right count, doubled (0x939282..0x939288); loop while count > 0
+# (0x939298): for each left edge from the last, the dot of the normal with (vertex − left vertex) is tested against the
+# double 0 at `[0xB5AA08]` (0x939310..0x93931C; `JNZ` keeps the edge when the dot is not above it: the edge moves to it
+# and the normal is recomputed); the same for each right edge (0x9393A3..0x9393B2 and 0x9393CC). Repeat while a move
+# happened (0x9393D3..0x9393D8), up to the count (0x9393F4); the entry gets the edges' pointers (the left edge at +0,
+# the right at +4).
+#
+# Vertices: the left hull's edges use vertices 0..3 and the right hull's use 4..7 (the generated indices), so the two
+# start points of a generated row never coincide. The explicit zero-vertex cases do coincide: their start normal is the
+# zero vector, which takes `0x937E60`'s branch at 0x937F7E (unported in the port; no car input takes it). Edges are off: the coordinates are finite.
+# Counts are 1..2 (the merge's `two_segments` admits only counts of two; one is the smallest the loops run on). The
+# vertices are shared by both hulls, as the exe reads them through the left record.
+# EAX and ECX are scratch; the entry and the normal are the only outputs.
+function: 0x00939220
+name: fn_00939220
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: left
+    kind: in
+    size: 12
+    fields:
+      - {name: lverts, offset: 0, kind: ptr, to: vs}
+      - {name: ledges, offset: 4, kind: ptr, to: les}
+      - {name: lcount, offset: 8, kind: int, min: 1, max: 2}
+  - name: right
+    kind: in
+    size: 12
+    fields:
+      - {name: rverts, offset: 0, kind: ptr, to: vs}
+      - {name: redges, offset: 4, kind: ptr, to: res}
+      - {name: rcount, offset: 8, kind: int, min: 1, max: 2}
+  - {name: entry, kind: out, size: 0x14}
+  - {name: normal, kind: out, size: 0x10}
+  - name: vs
+    kind: heap
+    size: 0x80
+    fields:
+      - {name: v0x, offset: 0x00, kind: f32, min: -2, max: 2}
+      - {name: v0y, offset: 0x04, kind: f32, min: -2, max: 2}
+      - {name: v0z, offset: 0x08, kind: f32, min: -2, max: 2}
+      - {name: v0w, offset: 0x0C, kind: f32, min: 0, max: 0}
+      - {name: v1x, offset: 0x10, kind: f32, min: -2, max: 2}
+      - {name: v1y, offset: 0x14, kind: f32, min: -2, max: 2}
+      - {name: v1z, offset: 0x18, kind: f32, min: -2, max: 2}
+      - {name: v1w, offset: 0x1C, kind: f32, min: 0, max: 0}
+      - {name: v2x, offset: 0x20, kind: f32, min: -2, max: 2}
+      - {name: v2y, offset: 0x24, kind: f32, min: -2, max: 2}
+      - {name: v2z, offset: 0x28, kind: f32, min: -2, max: 2}
+      - {name: v2w, offset: 0x2C, kind: f32, min: 0, max: 0}
+      - {name: v3x, offset: 0x30, kind: f32, min: -2, max: 2}
+      - {name: v3y, offset: 0x34, kind: f32, min: -2, max: 2}
+      - {name: v3z, offset: 0x38, kind: f32, min: -2, max: 2}
+      - {name: v3w, offset: 0x3C, kind: f32, min: 0, max: 0}
+      - {name: v4x, offset: 0x40, kind: f32, min: -2, max: 2}
+      - {name: v4y, offset: 0x44, kind: f32, min: -2, max: 2}
+      - {name: v4z, offset: 0x48, kind: f32, min: -2, max: 2}
+      - {name: v4w, offset: 0x4C, kind: f32, min: 0, max: 0}
+      - {name: v5x, offset: 0x50, kind: f32, min: -2, max: 2}
+      - {name: v5y, offset: 0x54, kind: f32, min: -2, max: 2}
+      - {name: v5z, offset: 0x58, kind: f32, min: -2, max: 2}
+      - {name: v5w, offset: 0x5C, kind: f32, min: 0, max: 0}
+      - {name: v6x, offset: 0x60, kind: f32, min: -2, max: 2}
+      - {name: v6y, offset: 0x64, kind: f32, min: -2, max: 2}
+      - {name: v6z, offset: 0x68, kind: f32, min: -2, max: 2}
+      - {name: v6w, offset: 0x6C, kind: f32, min: 0, max: 0}
+      - {name: v7x, offset: 0x70, kind: f32, min: -2, max: 2}
+      - {name: v7y, offset: 0x74, kind: f32, min: -2, max: 2}
+      - {name: v7z, offset: 0x78, kind: f32, min: -2, max: 2}
+      - {name: v7w, offset: 0x7C, kind: f32, min: 0, max: 0}
+  - name: les
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: l0v, offset: 0x00, kind: u16, min: 0, max: 3}
+      - {name: l0t, offset: 0x02, kind: u16, min: 0, max: 1}
+      - {name: l0n, offset: 0x04, kind: u16, min: 0, max: 1}
+      - {name: l0f, offset: 0x06, kind: u16, min: 0, max: 0}
+      - {name: l1v, offset: 0x08, kind: u16, min: 0, max: 3}
+      - {name: l1t, offset: 0x0A, kind: u16, min: 0, max: 1}
+      - {name: l1n, offset: 0x0C, kind: u16, min: 0, max: 1}
+      - {name: l1f, offset: 0x0E, kind: u16, min: 0, max: 0}
+  - name: res
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: r0v, offset: 0x00, kind: u16, min: 4, max: 7}
+      - {name: r0t, offset: 0x02, kind: u16, min: 0, max: 1}
+      - {name: r0n, offset: 0x04, kind: u16, min: 0, max: 1}
+      - {name: r0f, offset: 0x06, kind: u16, min: 0, max: 0}
+      - {name: r1v, offset: 0x08, kind: u16, min: 4, max: 7}
+      - {name: r1t, offset: 0x0A, kind: u16, min: 0, max: 1}
+      - {name: r1n, offset: 0x0C, kind: u16, min: 0, max: 1}
+      - {name: r1f, offset: 0x0E, kind: u16, min: 0, max: 0}
+# The normal's length is `_CIsqrt` (MSVCR80.dll, through `0x9EE730`, called from `0x937E60`): the harness runs it as the
+# code the game ran, with the memory dump (`--dump`), `libraries: [msvcr80.dll]` and `imports: auto`.
+libraries: [msvcr80.dll]
+imports: auto
+capture: ["out:entry", "out:normal"]
+cases:
+  - {}
+  - {left: {lcount: 1}, right: {rcount: 1}}
+  - {left: {lcount: 2}, right: {rcount: 2}}
+  - {left: {lcount: 2}, right: {rcount: 1}}
+  - {vs: {v0x: "0x0", v0y: "0x0", v0z: "0x0", v1x: "0x0", v1y: "0x0", v1z: "0x0", v4x: "0x3F800000", v4y: "0x0", v4z: "0x0"}, les: {l0v: 0, l1v: 1}, res: {r0v: 4, r1v: 5}}
+generate: {seed: 13, count: 300, edges: false}
