@@ -269,6 +269,31 @@ fn pda_map_mode_takes_nine_arguments_and_splits_exit_from_cancel() {
     assert!(!host.borrow().player().roster.local().unwrap().pda_map.active);
 }
 
+/// `FUN_005DB1E0` keeps two slots per player (false `+0x30` the satellite update, true `+0x38` the end of
+/// targeting) and `FUN_005DB470` stores `RequestPDAMapModeExit`'s own function in the end slot. The shipped order
+/// (`mrxsupportdesignatorsatellite.lua:78-79`: end registered, then `ToggleSatellite(true)` registers the update)
+/// must leave both. READ from the exe's code, not a comparison with its bytes.
+#[test]
+fn pda_map_mode_callback_keeps_the_update_and_end_slots_apart() {
+    let Some((sh, host)) = replay_host() else { return };
+    let owner = host.borrow().player().roster.local().map(|p| p.guid).unwrap_or(0);
+    set_guid(&sh, "uOwner", owner);
+    assert_ne!(owner, 0);
+    sh.exec("Player.SetPDAMapMode(uOwner, true, 10, 25, -5, 120, 3, 7, true)", "@replay").unwrap();
+    sh.exec(
+        "_end = 0 _update = 0 _exit = 0\n\
+         Player.SetPDAMapModeCallback(uOwner, true, function() _end = _end + 1 end, {})\n\
+         Player.SetPDAMapModeCallback(uOwner, false, function() _update = _update + 1 end, {})\n\
+         Player.RequestPDAMapModeExit(uOwner, function() _exit = _exit + 1 end, {})",
+        "@replay",
+    )
+    .unwrap();
+    mercs2_engine::script_host::pump_resident(&sh, &host, 1.0 / 60.0);
+    let (end, update, exit): (i32, i32, i32) = sh.eval("return _end, _update, _exit").unwrap();
+    assert_eq!((end, update, exit), (0, 0, 1), "the exit fires the function it was given, in the end slot; the update slot is not the end");
+    assert!(!host.borrow().player().roster.local().unwrap().pda_map.active);
+}
+
 /// **The regression test for the inverted mode gates.**
 ///
 /// `mrxutil.lua:975` calls `Player.SetCinematicMode(uPlayer, false)`. Every gate used to read argument
