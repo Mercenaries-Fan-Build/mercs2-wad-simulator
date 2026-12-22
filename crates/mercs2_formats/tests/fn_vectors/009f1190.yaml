@@ -1,0 +1,20 @@
+# fn-spec draft (coverage 8/8 instructions).
+# Reads: ecx = the interleaved animation object: [+0x10] numberOfTransformTracks, [+0x14] numberOfFloatTracks (signed
+# compares against 0); one unused stack argument (ret 4). Result eax = 1 + ([+0x10] > 0) + ([+0x14] > 0). Writes nothing.
+# Case {} reaches both "not greater" jumps (0x9F1199, 0x9F11A4); {f10: 256} and {f14: 256} each reach one fall-through;
+# the generated edge cases (negative, i32 min/max) cover both together.
+function: 0x009f1190
+name: fn_009f1190
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x20, fields: [{name: f10, offset: 16, kind: int, default: 0}, {name: f14, offset: 20, kind: int, default: 0}]}
+  - {name: s0, kind: int, min: 0, max: 0, default: 0}
+capture: [eax]
+cases:
+  - {}
+  - {ecx: {f10: 256}}
+  - {ecx: {f14: 256}}
+  - {ecx: {f10: 3, f14: 5}}
+  - {ecx: {f10: -1, f14: -1}}
+generate: {seed: 1, count: 60, edges: true}
