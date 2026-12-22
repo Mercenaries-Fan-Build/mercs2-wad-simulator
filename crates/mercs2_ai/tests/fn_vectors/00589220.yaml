@@ -1,0 +1,130 @@
+# 0x589220 Store::release (stimulus.rs): takes a stimulus record out of its list and the id table and gives its id back to the pool. The
+# function is `jmp [0x245F9DC]`, a SecuROM slot whose body is 0x606C10 (`slots: auto`, the dump's disassembly in the review evidence).
+# Read before writing: eax = the record; +0x40 id, +0x54 list, +0x88 next node, +0x8C previous node (a node is {next, prev, record}); the list
+#   heads 0x17B6FB8 + 16 * list ({first, last, 0, count}, the head is the sentinel node of a circular chain); [0x246017C] = -0x1000 (the lowest
+#   pool id: poked with the value the dump holds); the pool object [0x1175E4C] ({entries ptr, base, first, last}) and its u16 entries; the id
+#   table 0x17B8450 (keys) / 0x17B7000 (values), 0x514 slots, through 0x58CBE0; [0x1175E48] (records).
+# Writes: the pool entry [last] = id - base and pool.last = id - base for an id in [-0x1000, 0) (0x606C2F..0x606C34); the list's count - 1
+#   (0x606C44); the neighbours' links (0x606C5E, 0x606C6D); +0x90 of the record = 0 (0x606C54); the table (through 0x58CBE0: keys, values,
+#   [0x17B6FF8]); [0x1175E48] - 1 (0x606C8B). The record's memory is not freed here (0x58B1B0 calls 0x84ACD0).
+# The records are fixed globals: rec 0x17C9300 (node 0x17C9388), nb1 0x17C9400 (node 0x17C9488), nb2 0x17C9500 (node 0x17C9588).
+# Cases: ids inside the pool range with a table hit and a run behind it (idx 0, key slot 248), a hit alone (idx 5, slot 705), a miss (idx 6,
+#   idx 1), ids outside (0, 5, -1, -4097); the record alone, first of two, last of two, in the middle of three; lists 0..3.
+name: fn_00589220
+function: 0x00589220
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+max_steps: 20000
+poke:
+  - {address: 0x0246017C, bytes: "00F0FFFF"}
+args:
+  - {name: rec_addr, kind: int, reg: eax, min: 0x017C9300, max: 0x017C9300, default: 0x017C9300, edges: none}
+  - name: rec
+    kind: global
+    address: 0x017C9300
+    size: 0x98
+    fields:
+      - {name: id, offset: 0x40, kind: int, min: -4100, max: 6, default: -4096, edges: none}
+      - {name: list, offset: 0x54, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: next, offset: 0x88, kind: int, min: 0x017B6FC8, max: 0x017B6FC8, default: 0x017B6FC8, edges: none}
+      - {name: prev, offset: 0x8C, kind: int, min: 0x017B6FC8, max: 0x017B6FC8, default: 0x017B6FC8, edges: none}
+      - {name: self, offset: 0x90, kind: int, min: 0x017C9300, max: 0x017C9300, default: 0x017C9300, edges: none}
+  - name: nb1
+    kind: global
+    address: 0x017C9400
+    size: 0x98
+    fields:
+      - {name: next, offset: 0x88, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: prev, offset: 0x8C, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: self, offset: 0x90, kind: int, min: 0x017C9400, max: 0x017C9400, default: 0x017C9400, edges: none}
+  - name: nb2
+    kind: global
+    address: 0x017C9500
+    size: 0x98
+    fields:
+      - {name: next, offset: 0x88, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: prev, offset: 0x8C, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: self, offset: 0x90, kind: int, min: 0x017C9500, max: 0x017C9500, default: 0x017C9500, edges: none}
+  - name: heads
+    kind: global
+    address: 0x017B6FB8
+    size: 0x40
+    fields:
+      - {name: f0, offset: 0x00, kind: int, min: 0x017B6FB8, max: 0x017B6FB8, default: 0x017B6FB8, edges: none}
+      - {name: l0, offset: 0x04, kind: int, min: 0x017B6FB8, max: 0x017B6FB8, default: 0x017B6FB8, edges: none}
+      - {name: c0, offset: 0x0C, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: f1, offset: 0x10, kind: int, min: 0x017C9388, max: 0x017C9388, default: 0x017C9388, edges: none}
+      - {name: l1, offset: 0x14, kind: int, min: 0x017C9388, max: 0x017C9388, default: 0x017C9388, edges: none}
+      - {name: c1, offset: 0x1C, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: f2, offset: 0x20, kind: int, min: 0x017B6FD8, max: 0x017B6FD8, default: 0x017B6FD8, edges: none}
+      - {name: l2, offset: 0x24, kind: int, min: 0x017B6FD8, max: 0x017B6FD8, default: 0x017B6FD8, edges: none}
+      - {name: c2, offset: 0x2C, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: f3, offset: 0x30, kind: int, min: 0x017B6FE8, max: 0x017B6FE8, default: 0x017B6FE8, edges: none}
+      - {name: l3, offset: 0x34, kind: int, min: 0x017B6FE8, max: 0x017B6FE8, default: 0x017B6FE8, edges: none}
+      - {name: c3, offset: 0x3C, kind: int, min: 0, max: 0, default: 0, edges: none}
+  - {name: g_poolptr, kind: global, address: 0x01175E4C, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x017C9100, max: 0x017C9100, default: 0x017C9100, edges: none}]}
+  - name: pool
+    kind: global
+    address: 0x017C9100
+    size: 16
+    fields:
+      - {name: nexts, offset: 0, kind: int, min: 0x017C9200, max: 0x017C9200, default: 0x017C9200, edges: none}
+      - {name: base, offset: 4, kind: int, min: -4096, max: -4096, default: -4096, edges: none}
+      - {name: first, offset: 8, kind: int, min: 0, max: 5, default: 0, edges: none}
+      - {name: last, offset: 12, kind: int, min: 0, max: 15, default: 7, edges: none}
+  - name: pnexts
+    kind: global
+    address: 0x017C9200
+    size: 0x20
+    fields:
+      - {name: n0, offset: 0x00, kind: u16, min: 1, max: 1, default: 1, edges: none}
+      - {name: n1, offset: 0x02, kind: u16, min: 2, max: 2, default: 2, edges: none}
+      - {name: n2, offset: 0x04, kind: u16, min: 3, max: 3, default: 3, edges: none}
+      - {name: n3, offset: 0x06, kind: u16, min: 4, max: 4, default: 4, edges: none}
+      - {name: n4, offset: 0x08, kind: u16, min: 5, max: 5, default: 5, edges: none}
+      - {name: n5, offset: 0x0A, kind: u16, min: 6, max: 6, default: 6, edges: none}
+      - {name: n6, offset: 0x0C, kind: u16, min: 7, max: 7, default: 7, edges: none}
+      - {name: n7, offset: 0x0E, kind: u16, min: 8, max: 8, default: 8, edges: none}
+  - {name: g_records, kind: global, address: 0x01175E48, size: 4, fields: [{name: v, offset: 0, kind: int, min: 1, max: 0x3FF, default: 5, edges: none}]}
+  - {name: g_count, kind: global, address: 0x017B6FF8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 3, max: 0x3CF, default: 3, edges: none}]}
+  # the id table: slots 248..251 (id idx 0 and a key displaced from the same home), slots 705..708 (id idx 5)
+  - name: g_keys_a
+    kind: global
+    address: 0x017B8830
+    size: 0x10
+    fields:
+      - {name: k248, offset: 0, kind: int, min: 0, max: 0xFFFFFFFF, default: 0x88647000, edges: none}
+      - {name: k249, offset: 4, kind: int, min: 0, max: 0xFFFFFFFF, default: 0x88647514, edges: none}
+  - {name: g_vals_a, kind: global, address: 0x017B73E0, size: 0x10, fields: [{name: v248, offset: 0, kind: int, min: 0x1000, max: 0x1FFF, default: 0x1000, edges: none}, {name: v249, offset: 4, kind: int, min: 0x1000, max: 0x1FFF, default: 0x1001, edges: none}, {name: v250, offset: 8, kind: int, min: 0x1000, max: 0x1FFF, default: 0x1002, edges: none}, {name: v251, offset: 12, kind: int, min: 0x1000, max: 0x1FFF, default: 0x1003, edges: none}]}
+  - {name: g_keys_b, kind: global, address: 0x017B8F54, size: 0x10, fields: [{name: k705, offset: 0, kind: int, min: 0, max: 0xFFFFFFFF, default: 0x9F79D09D, edges: none}]}
+  - {name: g_vals_b, kind: global, address: 0x017B7B04, size: 0x10, fields: [{name: v705, offset: 0, kind: int, min: 0x2000, max: 0x2FFF, default: 0x2000, edges: none}, {name: v706, offset: 4, kind: int, min: 0x2000, max: 0x2FFF, default: 0x2001, edges: none}]}
+capture: ["mem:0x017C9300:0x98", "mem:0x017C9488:0xC", "mem:0x017C9588:0xC", "mem:0x017B6FB8:0x40", "mem:0x01175E48:4", "mem:0x017B6FF8:4", "mem:0x017B8830:0x10", "mem:0x017B73E0:0x10", "mem:0x017B8F54:0x10", "mem:0x017B7B04:0x10", "mem:0x017C9100:0x10", "mem:0x017C9200:0x20"]
+cases:
+  - {}
+  - {rec: {id: -4091}}
+  - {rec: {id: -4090}}
+  - {rec: {id: -4095}}
+  - {rec: {id: 0}}
+  - {rec: {id: 5}}
+  - {rec: {id: -1}}
+  - {rec: {id: -4097}}
+  - {rec: {id: -4096}, pool: {first: 2, last: 0}}
+  - {rec: {id: -4096}, pool: {first: 0, last: 15}}
+  - {rec: {id: -4096}, g_keys_a: {k248: 0}}
+  - {rec: {id: -4096}, g_keys_a: {k249: 0}}
+  - {rec: {id: -4096}, g_keys_a: {k249: 0x88647A28}}
+  # first of two: the order is rec, nb1
+  - {rec: {next: 0x017C9488}, nb1: {next: 0x017B6FC8, prev: 0x017C9388}, heads: {l1: 0x017C9488, c1: 2}}
+  # last of two: nb1, rec
+  - {rec: {prev: 0x017C9488}, nb1: {next: 0x017C9388, prev: 0x017B6FC8}, heads: {f1: 0x017C9488, c1: 2}}
+  # the middle of three: nb1, rec, nb2
+  - {rec: {next: 0x017C9588, prev: 0x017C9488}, nb1: {next: 0x017C9388, prev: 0x017B6FC8}, nb2: {next: 0x017B6FC8, prev: 0x017C9388}, heads: {f1: 0x017C9488, l1: 0x017C9588, c1: 3}}
+  # the same with another id
+  - {rec: {id: -4091, next: 0x017C9588, prev: 0x017C9488}, nb1: {next: 0x017C9388, prev: 0x017B6FC8}, nb2: {next: 0x017B6FC8, prev: 0x017C9388}, heads: {f1: 0x017C9488, l1: 0x017C9588, c1: 3}}
+  # alone in list 0, 2, 3
+  - {rec: {list: 0, next: 0x017B6FB8, prev: 0x017B6FB8}, heads: {f0: 0x017C9388, l0: 0x017C9388, c0: 1, f1: 0x017B6FC8, l1: 0x017B6FC8, c1: 0}}
+  - {rec: {list: 2, next: 0x017B6FD8, prev: 0x017B6FD8}, heads: {f2: 0x017C9388, l2: 0x017C9388, c2: 1, f1: 0x017B6FC8, l1: 0x017B6FC8, c1: 0}}
+  - {rec: {list: 3, next: 0x017B6FE8, prev: 0x017B6FE8}, heads: {f3: 0x017C9388, l3: 0x017C9388, c3: 1, f1: 0x017B6FC8, l1: 0x017B6FC8, c1: 0}}
+generate: {seed: 41, count: 30, edges: false}
