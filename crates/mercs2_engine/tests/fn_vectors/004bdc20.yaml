@@ -1,0 +1,24 @@
+name: exit of state 0xED87E746, 0x4BDC20 (script_host.rs state_exit, STATE_SHELL | STATE_LOBBY | 0xED87E746 arm)
+function: 0x004bdc20
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# No argument: the function reads nothing from the stack or a register before it loads [0x01176054].
+# Reads, PROVEN from the bytes (decompile + disassembly):
+#   [0x01176054] = the profile manager pointer; its dword at +0xA884 and byte at +0xA865 are read.
+# Writes, PROVEN: if dword +0xA884 == 0 or byte +0xA865 != 0, then dword +0xA884 = 0 and byte +0xA865 = 1; else nothing.
+# Calls: none. Returns with ret (pops 0). Eax is not an output (leftover).
+# Branches and the cases that reach them:
+#   case 0: dword 0, byte 0: the first test (dword == 0) holds: both written.
+#   case 1: dword 5, byte 0: neither test holds: nothing written.
+#   case 2: dword 5, byte 1: the second test (byte != 0) holds: both written.
+args:
+  - {name: mgr_global, kind: global, address: 0x01176054, size: 4, fields: [{name: mgr, offset: 0, kind: ptr, to: mgr}]}
+  - {name: mgr, kind: inout, size: 43144, fields: [
+      {name: dword_a884, offset: 43140, kind: int, default: 0},
+      {name: byte_a865, offset: 43109, kind: u8, min: 0, max: 1, default: 0}]}
+capture: ["out:mgr"]
+cases:
+  - {mgr: {dword_a884: 0, byte_a865: 0}}
+  - {mgr: {dword_a884: 5, byte_a865: 0}}
+  - {mgr: {dword_a884: 5, byte_a865: 1}}
