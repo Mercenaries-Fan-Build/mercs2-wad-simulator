@@ -42,8 +42,10 @@ mod support {
     /// Decode a `calls` output. `layout[stub]` lists each argument's byte count (0 = a word only).
     pub fn calls(out: &[u8], layout: &[&[usize]]) -> Vec<Call> {
         let n = word(out, 0) as usize;
+        // A record is at least its stub index and one more word: a larger count is not this output's.
+        assert!(n <= (out.len() - 4) / 8, "calls: {n} records in {} bytes", out.len());
         let mut at = 4;
-        let mut v = Vec::with_capacity(n);
+        let mut v = Vec::new();
         for _ in 0..n {
             let stub = word(out, at);
             at += 8;
@@ -863,9 +865,10 @@ fn fn_006cebc0_session_driver_init_fail() {
     init_variant(include_str!("fn_vectors/006cebc0_fail.vec"), false, &[&[], &[], &[0, 0], &[0], &[0, 0]]);
 }
 
-fn object_variant(text: &str, function: &str, full: bool) {
+fn object_variant(text: &str, function: &str, full: bool, send_path: bool) {
     let v = load(text, function);
     for c in rows(&v, 4) {
+        assert_eq!(word(&c.inputs[1], 0x5EC4) != 0, send_path, "case {}: the file's side of the +0x5EC4 test", c.index);
         let mut o = SessionObject::zeroed();
         o.bytes.copy_from_slice(&c.inputs[1]);
         let mut host = Host::new();
@@ -900,16 +903,22 @@ fn object_variant(text: &str, function: &str, full: bool) {
     }
 }
 
-/// `0x6D77E0`: the session object's destructor.
+/// `0x6D77E0`: the session object's destructor, `+0x5EC4` set.
 #[test]
 fn fn_006d77e0_session_object_destruct() {
-    object_variant(include_str!("fn_vectors/006d77e0.vec"), "0x006d77e0", true);
+    object_variant(include_str!("fn_vectors/006d77e0.vec"), "0x006d77e0", true, true);
+}
+
+/// `0x6D77E0` with `+0x5EC4` = 0: no send path object to destroy.
+#[test]
+fn fn_006d77e0_nosend_session_object_destruct() {
+    object_variant(include_str!("fn_vectors/006d77e0_nosend.vec"), "0x006d77e0", true, false);
 }
 
 /// `0x6D7DA0`: the base destructor.
 #[test]
 fn fn_006d7da0_session_object_destruct_base() {
-    object_variant(include_str!("fn_vectors/006d7da0.vec"), "0x006d7da0", false);
+    object_variant(include_str!("fn_vectors/006d7da0.vec"), "0x006d7da0", false, true);
 }
 
 fn player_from(rec: &[u8]) -> Option<PlayerFlags> {
