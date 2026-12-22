@@ -302,3 +302,44 @@ mod tests {
         assert_eq!([0.0, 7.5, 15.0, 30.0].map(|d| p.share(d)), [1.0, 0.5, 0.3, 0.3]);
     }
 }
+
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    fn word(b: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(b[at..at + 4].try_into().expect("four bytes"))
+    }
+
+    fn float(b: &[u8], at: usize) -> f32 {
+        f32::from_bits(word(b, at))
+    }
+
+    /// `0x0040B540`: `less` against the exe, over every case of `tests/fn_vectors/0040b540.yaml` (242 returned, no
+    /// fault). The exe copies `added` to the output and then, on each axis where `added * had > 0`, sets the axis to the
+    /// sign of `added` times the larger of `|added| - |had|` and 0. Every axis of every case is compared bit for bit
+    /// (a signalling NaN in `added` is copied as it is). The count checks that both paths were reached.
+    #[test]
+    fn fn_0040b540_less() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/0040b540.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0040b540"));
+        assert_eq!(v.header("image_sha256"), Some("8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba"));
+        let mut paths = [0usize; 2];
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let added = &c.inputs[0];
+            assert_eq!(added.len(), 12, "case {}: added is three floats", c.index);
+            assert_eq!(c.outputs[0].len(), 12, "case {}: out is three floats", c.index);
+            let a = Vec3::new(float(added, 0), float(added, 4), float(added, 8));
+            let had = Vec3::new(float(&c.inputs[2], 0), float(&c.inputs[3], 0), float(&c.inputs[4], 0));
+            let (av, hv) = (a.to_array(), had.to_array());
+            let rust = less(a, had);
+            for (i, r) in rust.to_array().into_iter().enumerate() {
+                assert_eq!(word(&c.outputs[0], 4 * i), r.to_bits(), "case {}: axis {i}", c.index);
+                paths[usize::from(av[i] * hv[i] > 0.0)] += 1;
+            }
+        }
+        assert!(paths[0] > 0 && paths[1] > 0, "both paths reached (keep, cut): {paths:?}");
+    }
+}
