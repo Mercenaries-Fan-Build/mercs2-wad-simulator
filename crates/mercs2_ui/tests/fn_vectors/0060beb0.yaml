@@ -1,0 +1,61 @@
+# fn_0060beb0: the PDA store's move by name, 0x60BEB0 (FUN_0060beb0, 161 bytes, `ret 0x10`).
+# Read this session (ghidra_disassemble pc-v10 0x60BEB0..0x60BF4E):
+#   eax = the name (UTF-16, NUL-ended), null -> al = 0 at once (0x60BEB0). Stack: [esp+4] store (0x17BB288: record pointers at
+#   +0..+0x7FF, count at +0x800), [esp+8] x, [esp+0xC] z, [esp+0x10] rotation.
+#   For i in 0..count (signed, `jle` on count <= 0): the record's name pointer is [[store+i*4]+8]; the two strings are compared
+#   unit by unit (movzx word) to the first difference or the shared NUL (0x60BEE9..0x60BF04); the first record that matches
+#   gets x = [rec+0x10], z = [rec+0x14], rotation = [rec+0x20] from the three floats (movss) and al = 1. No match: al = 0.
+# Cases and the branch each reaches: count 0 (loop skipped), null name (0x60BEB7), a match in the first / second / third record,
+# a duplicate name (the first wins), no match, a name that is a prefix of the record's and the record's a prefix of the name
+# (the NUL against a unit), the empty name against an empty record name, a BMP name outside ASCII, NaN / infinite floats.
+# A negative count (the exe's `jle`) is not given: the port's count is the records it holds.
+function: 0x0060beb0
+name: fn_0060beb0
+convention: cdecl
+pops: 16
+fpu_cw: 0x027F
+args:
+  - {name: name, kind: in, size: 16, reg: eax}
+  - {name: store, kind: inout, size: 0x808, fields: [
+      {name: count, offset: 0x800, kind: int, min: 0, max: 3},
+      {name: r0, offset: 0, kind: ptr, to: rec0},
+      {name: r1, offset: 4, kind: ptr, to: rec1},
+      {name: r2, offset: 8, kind: ptr, to: rec2}]}
+  - {name: x, kind: f32}
+  - {name: z, kind: f32}
+  - {name: rotation, kind: f32}
+  - {name: rec0, kind: inout, size: 0x28, fields: [{name: n, offset: 8, kind: ptr, to: n0}, {name: px, offset: 0x10, kind: f32}, {name: pz, offset: 0x14, kind: f32}, {name: pr, offset: 0x20, kind: f32}]}
+  - {name: rec1, kind: inout, size: 0x28, fields: [{name: n, offset: 8, kind: ptr, to: n1}, {name: px, offset: 0x10, kind: f32}, {name: pz, offset: 0x14, kind: f32}, {name: pr, offset: 0x20, kind: f32}]}
+  - {name: rec2, kind: inout, size: 0x28, fields: [{name: n, offset: 8, kind: ptr, to: n2}, {name: px, offset: 0x10, kind: f32}, {name: pz, offset: 0x14, kind: f32}, {name: pr, offset: 0x20, kind: f32}]}
+  - {name: n0, kind: in, size: 16}
+  - {name: n1, kind: in, size: 16}
+  - {name: n2, kind: in, size: 16}
+capture: ["eax", "out:store", "out:rec0", "out:rec1", "out:rec2"]
+cases:
+  # count 0
+  - {name: "61000000000000000000000000000000", store: {count: 0}, x: 1.0, z: 2.0, rotation: 3.0, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, n0: "61000000000000000000000000000000", n1: "62000000000000000000000000000000", n2: "63000000000000000000000000000000"}
+  # null name
+  - {name: null, store: {count: 3}, x: 1.0, z: 2.0, rotation: 3.0, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, n0: "61000000000000000000000000000000", n1: "62000000000000000000000000000000", n2: "63000000000000000000000000000000"}
+  # first, second, third record
+  - {name: "61000000000000000000000000000000", store: {count: 3}, x: 1.0, z: 2.0, rotation: 3.0, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, rec1: {px: 20.0, pz: 21.0, pr: 22.0}, rec2: {px: 30.0, pz: 31.0, pr: 32.0}, n0: "61000000000000000000000000000000", n1: "62000000000000000000000000000000", n2: "63000000000000000000000000000000"}
+  - {name: "62000000000000000000000000000000", store: {count: 3}, x: 1.0, z: 2.0, rotation: 3.0, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, rec1: {px: 20.0, pz: 21.0, pr: 22.0}, rec2: {px: 30.0, pz: 31.0, pr: 32.0}, n0: "61000000000000000000000000000000", n1: "62000000000000000000000000000000", n2: "63000000000000000000000000000000"}
+  - {name: "63000000000000000000000000000000", store: {count: 3}, x: 1.0, z: 2.0, rotation: 3.0, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, rec1: {px: 20.0, pz: 21.0, pr: 22.0}, rec2: {px: 30.0, pz: 31.0, pr: 32.0}, n0: "61000000000000000000000000000000", n1: "62000000000000000000000000000000", n2: "63000000000000000000000000000000"}
+  # the third record is past the count
+  - {name: "63000000000000000000000000000000", store: {count: 2}, x: 1.0, z: 2.0, rotation: 3.0, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, rec1: {px: 20.0, pz: 21.0, pr: 22.0}, rec2: {px: 30.0, pz: 31.0, pr: 32.0}, n0: "61000000000000000000000000000000", n1: "62000000000000000000000000000000", n2: "63000000000000000000000000000000"}
+  # a duplicate: the first of the name wins
+  - {name: "61000000000000000000000000000000", store: {count: 3}, x: 1.0, z: 2.0, rotation: 3.0, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, rec1: {px: 20.0, pz: 21.0, pr: 22.0}, rec2: {px: 30.0, pz: 31.0, pr: 32.0}, n0: "62000000000000000000000000000000", n1: "61000000000000000000000000000000", n2: "61000000000000000000000000000000"}
+  # no match
+  - {name: "7a000000000000000000000000000000", store: {count: 3}, x: 1.0, z: 2.0, rotation: 3.0, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, rec1: {px: 20.0, pz: 21.0, pr: 22.0}, rec2: {px: 30.0, pz: 31.0, pr: 32.0}, n0: "61000000000000000000000000000000", n1: "62000000000000000000000000000000", n2: "63000000000000000000000000000000"}
+  # prefix: "a" against "ab", then "ab" against "a"
+  - {name: "61000000000000000000000000000000", store: {count: 1}, x: 1.0, z: 2.0, rotation: 3.0, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, n0: "61006200000000000000000000000000"}
+  - {name: "61006200000000000000000000000000", store: {count: 1}, x: 1.0, z: 2.0, rotation: 3.0, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, n0: "61000000000000000000000000000000"}
+  # the empty name against an empty record name, and against a non-empty one
+  - {name: "00000000000000000000000000000000", store: {count: 2}, x: 1.0, z: 2.0, rotation: 3.0, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, rec1: {px: 20.0, pz: 21.0, pr: 22.0}, n0: "61000000000000000000000000000000", n1: "00000000000000000000000000000000"}
+  - {name: "00000000000000000000000000000000", store: {count: 1}, x: 1.0, z: 2.0, rotation: 3.0, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, n0: "61000000000000000000000000000000"}
+  # a BMP name outside ASCII (U+00E9 U+65E5), and the same with the last unit changed
+  - {name: "e900e565000000000000000000000000", store: {count: 1}, x: 1.0, z: 2.0, rotation: 3.0, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, n0: "e900e565000000000000000000000000"}
+  - {name: "e900e665000000000000000000000000", store: {count: 1}, x: 1.0, z: 2.0, rotation: 3.0, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, n0: "e900e565000000000000000000000000"}
+  # floats on a match: infinities, NaNs, minus zero, a denormal
+  - {name: "61000000000000000000000000000000", store: {count: 1}, x: "inf", z: "-inf", rotation: "nan", rec0: {px: 10.0, pz: 11.0, pr: 12.0}, n0: "61000000000000000000000000000000"}
+  - {name: "61000000000000000000000000000000", store: {count: 1}, x: "0x7F800001", z: "0xFFC00001", rotation: "0x00000001", rec0: {px: 10.0, pz: 11.0, pr: 12.0}, n0: "61000000000000000000000000000000"}
+  - {name: "61000000000000000000000000000000", store: {count: 1}, x: "-0", z: 3.4028235e38, rotation: -3.4028235e38, rec0: {px: 10.0, pz: 11.0, pr: 12.0}, n0: "61000000000000000000000000000000"}
