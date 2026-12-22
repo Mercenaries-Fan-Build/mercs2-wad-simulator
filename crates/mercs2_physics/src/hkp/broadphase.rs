@@ -1500,6 +1500,89 @@ mod fn_vectors_p2_physics_5 {
         }
     }
 
+    /// `0x9304A0` again with the growth branch run (review, p2_physics_5): the spec `009304a0_grow.yaml` gives the array a
+    /// capacity of 4..14 (the bit-31 "not owned" flag set) and a count of 3..12, so `count + 2 > capacity` takes the call
+    /// `0x88CEA0` (TlsGetValue, the bump allocator, memcpy) and the new array is at `[this+0]` afterwards. The test reads the
+    /// exe's elements from where its data pointer points (the object's own array, or the bump block `0x0C000000` captured
+    /// in the fourth output) and compares them, the count and both indices with the port's `insert_endpoints` on the same
+    /// input; the port's array is a `Vec` and has no capacity word, so the capacity (`+0x8`) is not compared.
+    #[test]
+    fn fn_009304a0_insert_endpoints_grow_branch() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/009304a0_grow.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x009304a0"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.cases.len(), 302);
+        let (mut grew, mut stayed) = (0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let this = &c.inputs[0];
+            let count = word(this, 4) as usize;
+            let cap = word(this, 8) & 0x3FFF_FFFF;
+            let node = word(&c.inputs[2], 0) as u16;
+            let lo = word(&c.inputs[3], 0) as u16;
+            let hi = word(&c.inputs[4], 0) as u16;
+            let mut bp = Broadphase::<usize>::new([0.0; 4], [1.0; 4], 0, &Aabb32Info::from_world_aabb([0.0; 4], [1.0; 4]));
+            bp.axes[0] = (0..count).map(|i| Endpoint { value: half(this, 0x10 + 4 * i), node: half(this, 0x12 + 4 * i) }).collect();
+            let (got_lo, got_hi) = bp.insert_endpoints(0, node, lo, hi);
+            let out = &c.outputs[0];
+            let data = word(out, 0);
+            let block: &[u8] = if data == 0x0C00_0000 {
+                grew += 1;
+                assert!((cap as usize) < count + 2, "case {} the exe grew with capacity {cap} and count {count}", c.index);
+                &c.outputs[3]
+            } else {
+                stayed += 1;
+                assert!(cap as usize >= count + 2, "case {} the exe did not grow with capacity {cap} and count {count}", c.index);
+                assert_eq!(data, 0x0E00_0110, "case {} the data pointer stays inside the object", c.index);
+                &out[0x10..]
+            };
+            assert_eq!(word(out, 4) as usize, count + 2, "case {} the exe's count is count + 2", c.index);
+            let exe: Vec<(u16, u16)> = (0..count + 2).map(|i| (half(block, 4 * i), half(block, 4 * i + 2))).collect();
+            let got: Vec<(u16, u16)> = bp.axes[0].iter().map(|e| (e.value, e.node)).collect();
+            assert_eq!(got, exe, "case {} the endpoints after the insert (count {count}, capacity {cap}, lo {lo}, hi {hi})", c.index);
+            assert_eq!(got_lo, half(&c.outputs[1], 0), "case {} the lo endpoint's index", c.index);
+            assert_eq!(got_hi, half(&c.outputs[2], 0), "case {} the hi endpoint's index", c.index);
+        }
+        assert!(grew > 0 && stayed > 0, "both branches are reached: grew {grew}, stayed {stayed}");
+    }
+
+    /// `0x935630` (`FUN_00935630`) with the constructor `0x9347E0` it calls, against `Broadphase::new` (review, p2_physics_5).
+    /// The exe's factory allocates the 0xE0-byte object through TlsGetValue and the bump allocator `0x88CB70`, the constructor
+    /// fills it, and `0x88CEA0` allocates the arrays (all run from the image: `00935630.yaml`, numMarkers 0 or 1, for which
+    /// neither `0x88CF20` nor `0x88CD90` is reached). Compared with the port: the AABB (`+0x20`, `+0x30`, four lanes each),
+    /// the ray bias `+0xDC`, the markers `+0xD0`, the node count and node 0's six index words, and each axis's count and
+    /// its two endpoints. NOT compared: `+0x40`..`+0x9F` (the port's `new` then runs the 32-bit info, the world
+    /// constructor's slot `+0x68` call at `0x8D9754`, which overwrites them; the constructor's own words there are zeros),
+    /// the vtable and tag words, and the arrays' capacities (the port's arrays are `Vec`s).
+    #[test]
+    fn fn_00935630_factory_and_constructor_without_the_32bit_slots() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/00935630.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00935630"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.cases.len(), 22);
+        let vec4 = |b: &[u8]| -> [f32; 4] { [0, 4, 8, 12].map(|o| f32::from_bits(word(b, o))) };
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let (min, max, markers) = (vec4(&c.inputs[0]), vec4(&c.inputs[1]), word(&c.inputs[2], 0) as i32);
+            let bp = Broadphase::<usize>::new(min, max, markers, &Aabb32Info::from_world_aabb(min, max));
+            let obj = &c.outputs[1];
+            assert_eq!(c.outputs[0], [0, 0, 0, 0x0C], "case {} the factory returns the first bump block", c.index);
+            assert_eq!(bp.aabb_min.map(f32::to_bits), [0, 4, 8, 12].map(|o| word(obj, 0x20 + o)), "case {} min +0x20", c.index);
+            assert_eq!(bp.aabb_max.map(f32::to_bits), [0, 4, 8, 12].map(|o| word(obj, 0x30 + o)), "case {} max +0x30", c.index);
+            assert_eq!(bp.ray_bias.to_bits(), word(obj, 0xDC), "case {} the ray bias +0xDC", c.index);
+            assert_eq!(word(obj, 0xD0), 0, "case {} the markers +0xD0", c.index);
+            assert_eq!(bp.nodes().len(), word(obj, 0xA4) as usize, "case {} the node count +0xA4", c.index);
+            let node0: [u16; 6] = [0, 1, 2, 3, 4, 5].map(|j| half(&c.outputs[2], 2 * j));
+            assert_eq!(bp.nodes()[0].index, node0, "case {} node 0's index words", c.index);
+            for (axis, (count_at, block)) in [(0xB0, 3), (0xBC, 4), (0xC8, 5)].into_iter().enumerate() {
+                assert_eq!(bp.axis(axis).len(), word(obj, count_at) as usize, "case {} axis {axis} endpoint count", c.index);
+                let exe: Vec<(u16, u16)> = (0..2).map(|i| (half(&c.outputs[block], 4 * i), half(&c.outputs[block], 4 * i + 2))).collect();
+                let got: Vec<(u16, u16)> = bp.axis(axis).iter().map(|e| (e.value, e.node)).collect();
+                assert_eq!(got, exe, "case {} axis {axis} endpoints", c.index);
+            }
+        }
+    }
+
     /// `0x92F360` (`FUN_0092f360`), `Broadphase::renumber_after_insert`: every node below n (the first n of the nodes) has
     /// each of its six axis indices raised by the new node's pair: `(new_min - 1 - k) >> 31` and `(new_max - 2 - k) >> 31`,
     /// 32-bit logical shifts, with the 16-bit decrements as the code does them. The port's word j is the exe's word at
@@ -1511,7 +1594,7 @@ mod fn_vectors_p2_physics_5 {
         let v = Vectors::parse(include_str!("../../tests/fn_vectors/0092f360.vec")).expect("vectors file parses");
         assert_eq!(v.header("function"), Some("0x0092f360"), "vectors file is for another function");
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
-        assert_eq!(v.cases.len(), 302);
+        assert_eq!(v.cases.len(), 305);
         let node_words = |b: &[u8], k: usize| -> [u16; 6] { [0, 1, 2, 3, 4, 5].map(|j| half(b, 16 * k + 2 * j)) };
         for c in &v.cases {
             assert_eq!(c.end, End::Returned, "case {} returned", c.index);
@@ -1539,7 +1622,7 @@ mod fn_vectors_p2_physics_5 {
         let v = Vectors::parse(include_str!("../../tests/fn_vectors/0092f950.vec")).expect("vectors file parses");
         assert_eq!(v.header("function"), Some("0x0092f950"), "vectors file is for another function");
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
-        assert_eq!(v.cases.len(), 302);
+        assert_eq!(v.cases.len(), 305);
         let node_words = |b: &[u8], k: usize| -> [u16; 6] { [0, 1, 2, 3, 4, 5].map(|j| half(b, 16 * k + 2 * j)) };
         for c in &v.cases {
             assert_eq!(c.end, End::Returned, "case {} returned", c.index);
