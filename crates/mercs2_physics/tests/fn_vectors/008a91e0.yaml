@@ -1,0 +1,13 @@
+name: hkpSphereShape vtable slot 15 (0xB56F9C + 0x3C), getCentre, 0x8A91E0 (SphereShape::centre, shape.rs)
+function: 0x008a91e0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Entry: [esp+4] = out (a pointer to four f32); ECX (this) is never read. FLDZ, then FST to out+0xC, +8, +4 and FSTP to out+0.
+# Writes: (+0, +0, +0, +0). EAX is the out pointer (not captured). RET 4. No branch.
+args:
+  - {name: out, kind: out, size: 0x10}
+capture: ["out:out"]
+cases:
+  - {}
+generate: {seed: 1, count: 4, edges: true}
