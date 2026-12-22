@@ -1,0 +1,48 @@
+name: helicopter noise, 0x453BE0 (FUN_00453BE0, heli::noise and its gradient)
+function: 0x00453be0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: xmm1 = x (f32). No stack arguments; the table is the global at 0xF81B90 (256 f32, 1024 bytes), poked below.
+# Constants read from the image (.rdata): [0xBEAA2C] = -0.0, [0xBEAB90] = the 2^23 rounding magic (0x4B000000), [0xB9B664] = 1.0,
+#   [0xBA8990] = 3.0, [0xB92874] = 2.0, [0xBBB99C] = 0.5. The table bytes are not in the image's file (0xF81B90 is filled at
+#   run time by 0x8252D0); the poke gives the 256 words the port holds as `NOISE_TABLE` (heli.rs:19), the same bytes the
+#   captures hold (heli.rs:14-18: the first 0x8252D0 call writes them).
+# Steps:
+#   floor by the 2^23 magic (0x453C06-0x453C2A): r = x + magic - magic with magic = 2^23 | sign(x); adj = (r - x) > sign ? 1 : 0;
+#     floor = r - adj; i = CVTTSS2SI(floor) (0x80000000 for NaN and for values outside the i32 range).
+#   f = x - float(i) (0x453C32); g0 = T[i & 0xFF] * f; g1 = T[(i + 1) & 0xFF]; s = ((3 - f*2) * f) * f.
+#   gradient = (((f - 1) * g1 - g0) * s) + g0 (0x453C6E-0x453C82); noise = (gradient + 1) * 0.5 (0x453C86-0x453C8A).
+# Branches (each reached by an explicit case below): both sides of the adj test (r - x > sign, else), i in range and
+#   out of range (cases 6-9), the index wrap (i = -1 and i = 255, cases 2, 3), NaN and infinite x (cases 10-12).
+args:
+  - {name: x, kind: f32, reg: xmm1, min: -1000, max: 1000, default: 0.0}
+capture: [xmm0_lo32]
+poke:
+  - {address: 0x00F81B90, bytes: "b07d363e50dd203f88d890be105d44bf68b788be8081993c50067dbfc0f52ebdd03a5e3f20ff04bf48131cbf544c72bf0065213f104528be4828263f6cd0153ff0d4513fb40809bf7c7533bfa0fbc6bde0d68e3d20802d3e84e109bf88bc513f68740e3f645b293f102fc63e1853d23edcb42bbfd803a6beb4cb193fd0b00ebf0050893e9848353f64bb2b3f3807d73ef0832a3f6041c23e14921a3f68803cbfa0efde3e50aed83e907f0bbec4681c3fc04c73bd785c33bf80378c3c14c83d3ff0d4e83ed05f11bf0058ea3ad050023e181042bf00e2963d003bb43c80b3c7beec6f3cbf70f054be80e58a3dd0094d3eb091f9be98a8153f4cc270bf1411013fc02709bdd058c4be7c041e3f405a67bea89253bf7c62153f0c620bbf0485153ff81eea3ee46d333f8032ce3e4c7b5ebf40db3f3fbc1b2fbf80da3a3dd00957bfc0f93f3d50ab163eb4bf7f3f18e1f7bed4b201bf50795abf68d74c3f98992ebf002db23d000336bc645a12bfb000433f0083423ce0dc50bf88fd0cbf2069e9be786c183f7cfa503f04f1483f64176a3f90e0633fb015683f40dfdc3d046126bf6481613f943e19bf4c515c3fb0dd11bea8e92ebfe02a5bbe0092cbbde8dc653f802c2c3e5027a53e5cec443f7c0f703f101295bed4df693ff887d3be50fd1f3fc053643eb0efd1bea020dbbe9ce9163f7896ac3e58ea1f3fc06f3e3eb07a5e3f0005bbbcf8838a3e8001673f005123bdc01d4abd40a8fd3df8e5cbbe00b001bfc03e1d3e6094e63d3864d1be00f0083f40f4cd3e88ea63bfc88340bf300efabe206edfbd602654bfe0fb943ee0a773bee8153abf4c9b19bf04572c3fb86b363fa48121bf781411bf80d6d13d0c752d3f48e9fe3e5c810e3f50123e3e48dc36bf403ade3e884ee23e084d4dbfe877f0be20677d3f6878fabe249105bfe0e60dbf0c0b47bf94226c3fd8740dbff0be17bf3cf53bbfd008403e8803823eac3671bfac94493f48f8cf3e540e75bfc06a11bea04e913d38655ebf38a2593f10d33cbf80fa8dbeac4b5b3f9c7460bf5c29053f4cf57ebf38985ebf54415d3fa0ffcd3d4cca493f0854963ed80dcd3e30873e3fec845bbfb4bf573ff0e962be80e70d3e6013eebea866d63ef0d05dbea80748bf1076aabec0fed63ed0d0d4bec09ebe3db4106e3fb0fc753ea43a7fbfe08fcfbef863f93ee8015ebf085c17bf708de93e80909bbcc0aa9abeb42343bf201be43d58885d3fc4197f3fb0460d3eb82c61bfb86bb93e903336bf380586beac7247bf4080313d1056ca3e70f274bfb8137fbfa02c76bfc0fd9ebea89de73e0c6b49bf705809be58ed95bed87ecf3ec8dea6be0807643fd81e1dbf407d263f20b222be24fb17bf20116e3f504c0f3e64b9793f98a528bff00d973e209ee6be40d85fbd101ad1be10e431bf1067d83e24dc263f"}
+cases:
+  - {x: 0.0}
+  - {x: "-0"}
+  - {x: 0.25}
+  - {x: -0.25}
+  - {x: 1.0}
+  - {x: -1.0}
+  - {x: 255.5}
+  - {x: -255.5}
+  - {x: 256.0}
+  - {x: -256.5}
+  - {x: 8388608.0}
+  - {x: 16777216.0}
+  - {x: 2147483648.0}
+  - {x: -2147483648.0}
+  - {x: 3000000000.0}
+  - {x: -2147483904.0}
+  - {x: "nan"}
+  - {x: "-nan"}
+  - {x: "inf"}
+  - {x: "-inf"}
+  - {x: "0x00000001"}
+  - {x: "0x007FFFFF"}
+  - {x: 0.9999999}
+  - {x: 1.0000001}
+generate: {seed: 3454, count: 200, edges: true}
