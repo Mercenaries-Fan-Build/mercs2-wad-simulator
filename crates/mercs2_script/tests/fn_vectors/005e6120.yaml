@@ -1,0 +1,71 @@
+# FUN_005E6120 (pc-v10, 0x5E6120..0x5E6174, 84 bytes): the Lua binding `Sys.SetLuaSaveVersion` (luareg 0x00B98A78 Sys #47).
+# Porter's spec, signed by hand from the disassembly (mcp__corpus__ghidra_disassemble, image pc-v10), with ONE argument on the stack.
+# (`005e6120_n0.yaml` is the same function with no argument.)
+#
+# Convention: cdecl. One stack argument, the lua_State L (`mov esi,[esp+0xc]` after two pushes). `ret` pops 0.
+#
+# PROVEN from the disassembly:
+#   0x5E6136  call 0x59F820 (stdcall, 3 arguments: &L, index 1, &out): reads argument 1 as a number (a number, or a string that converts:
+#             0x85D540 index2adr, 0x85D780 lua_tonumber, then cvttss2si into [out]); eax = 1 on success, 0 when the index is beyond
+#             the argument count or the value is neither a number nor a numeric string.
+#   0x5E613B  eax < 1: lua_checkstack(1) (0x85D5D0, ecx = L); refused: return 0 values; else push nil (tag 0), top += 8, return 1.
+#   0x5E6166  eax >= 1: [0x0117604C] = the int; xor eax,eax; ret: no value.
+#
+# State: [0x0117604C], the Lua save version word (the spec's `ver` global holds a marker value before the call).
+#
+# Branches and the cases that reach them:
+#   B1 a number: the word is stored (cvttss2si, so NaN, infinities and anything beyond int32 give 0x80000000)   tag 3 cases
+#   B2 another type (nil, boolean, light userdata, table, function, userdata): nil pushed, nothing stored        tag cases 0, 1, 2, 5, 6, 7
+#   B3 no argument: nil pushed, nothing stored                          `005e6120_n0.yaml`
+#   B4 a string argument (tag 4): NOT reached; the conversion runs strtod (0x869B40), which needs the harness-3 services.
+#   B5 lua_checkstack refuses: NOT reached (needs 0x800 slots on the stack).
+function: 0x005e6120
+name: fn_005e6120
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 8}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: val, offset: 0, kind: f32}
+      - {name: tag, offset: 4, kind: int, default: 3, edges: none}
+  - name: ver
+    kind: global
+    address: 0x0117604C
+    size: 4
+    fields:
+      - {name: v, offset: 0, kind: int, default: 0x7A7A7A7A, edges: none}
+capture: [eax, "out:L", "out:stk", "out:ver"]
+cases:
+  - {}
+  - {stk: {val: 0x40000000}}
+  - {stk: {val: 0x3F800000}}
+  - {stk: {val: 0x42F6E979}}
+  - {stk: {val: "0x40000000", tag: 0}}
+  - {stk: {val: "0x3F800000", tag: 1}}
+  - {stk: {val: "0x3F800000", tag: 2}}
+  - {stk: {val: "0x3F800000", tag: 5}}
+  - {stk: {val: "0x3F800000", tag: 6}}
+  - {stk: {val: "0x3F800000", tag: 7}}
+  - {stk: {val: "0x4F000000"}}
+  - {stk: {val: "0xCF000000"}}
+  - {stk: {val: "0xCF000001"}}
+  - {stk: {val: "0x4EFFFFFF"}}
+  - {stk: {val: "0xBF800000"}}
+  - {stk: {val: "0x3F000000"}}
+  - {stk: {val: "0xBF000000"}}
+generate: {seed: 47, count: 12, edges: true}
