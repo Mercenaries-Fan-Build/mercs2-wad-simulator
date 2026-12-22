@@ -137,10 +137,43 @@ pub struct ListenerRecord {
     pub rotation: [f32; 4],
 }
 
+/// The number of environment indices a slot accepts: `[0x01176408]`, which `FUN_00835EE0` clears and `FUN_00830640`
+/// (the engine's construction, `0x00830739`) sets to `0x1A`.
+pub const SLOT_AUX_COUNT: i32 = 0x1A;
+
+/// The four words of a listener slot that `0x8363B0` sets, at slot `+0x50..+0x59`. `FUN_008380C0` (the slot
+/// constructor) initialises them to 0.0, 1, 0, 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SlotAux {
+    /// `+0x50`: 0.0 whenever the index changes.
+    pub level: f32,
+    /// `+0x54`: the index last set.
+    pub index: i32,
+    /// `+0x58`: 1 when the flag set with the index was zero.
+    pub off: u8,
+    /// `+0x59`: the flag set with the index (its low byte).
+    pub flag: u8,
+}
+
+impl Default for SlotAux {
+    fn default() -> Self {
+        SlotAux { level: 0.0, index: 1, off: 0, flag: 0 }
+    }
+}
+
+/// `FUN_006067A0`: the callback of the engine-init descriptor `FUN_006067B0` builds (stored at the descriptor's `+0x30`).
+/// It returns the words at `+0x30` (eax) and `+0x34` (edx) of the static object `[0x011763DC]` (`0x0198DA60`,
+/// constructed by `FUN_0082C080`), given here as that object's 32-bit words. `None` when the words are not there.
+pub fn descriptor_callback(object: &[u32]) -> Option<(u32, u32)> {
+    Some((*object.get(0x30 / 4)?, *object.get(0x34 / 4)?))
+}
+
 /// The listener set (`PalSoundEngine` listener array). Up to [`MAX_LISTENERS`] active.
 #[derive(Clone, Debug)]
 pub struct ListenerSet {
     listeners: [Listener; MAX_LISTENERS],
+    /// Per slot: the words at `+0x50..+0x59` ([`SlotAux`]).
+    aux: [SlotAux; MAX_LISTENERS],
     /// The engine's listener count word (`engine + 0x18`, `0x019C6188`): `FUN_006066A0` adds one per
     /// slot it activates and subtracts one per slot it clears.
     engine_count: i32,
@@ -150,11 +183,40 @@ impl Default for ListenerSet {
     fn default() -> Self {
         let mut listeners = [Listener::default(); MAX_LISTENERS];
         listeners[0].active = true; // single-player: listener 0 always live
-        ListenerSet { listeners, engine_count: 0 }
+        ListenerSet { listeners, aux: [SlotAux::default(); MAX_LISTENERS], engine_count: 0 }
     }
 }
 
 impl ListenerSet {
+    /// `0x008363B0` (engine vtable `0xBE1F78` slot 6): sets slot `slot`'s [`SlotAux`] to `index` and `flag`
+    /// when `0 <= index < `[`SLOT_AUX_COUNT`] and the slot's index differs: level 0.0, index, off = (flag == 0),
+    /// flag. Returns whether `index` is in range. The exe does not range-check `slot`; a slot outside the
+    /// four does not exist here and is not written.
+    pub fn set_slot_aux(&mut self, index: i32, flag: u8, slot: i32) -> bool {
+        if !(0..SLOT_AUX_COUNT).contains(&index) {
+            return false;
+        }
+        if let Some(a) = usize::try_from(slot).ok().and_then(|s| self.aux.get_mut(s)) {
+            if a.index != index {
+                *a = SlotAux { level: 0.0, index, off: u8::from(flag == 0), flag };
+            }
+        }
+        true
+    }
+
+    /// Test-only: load slot `i`'s [`SlotAux`] words as they stand before `0x8363B0` runs.
+    #[doc(hidden)]
+    pub fn load_slot_aux(&mut self, i: usize, aux: SlotAux) {
+        if let Some(a) = self.aux.get_mut(i) {
+            *a = aux;
+        }
+    }
+
+    /// Slot `i`'s [`SlotAux`].
+    pub fn slot_aux(&self, i: usize) -> Option<&SlotAux> {
+        self.aux.get(i)
+    }
+
     /// The engine's listener count word (`engine + 0x18`).
     pub fn engine_count(&self) -> i32 {
         self.engine_count
