@@ -1,0 +1,27 @@
+# 0x004B04F0, read and reset the render counters: ecx = the object, stack = out pointer (may be NULL) and reset (low byte
+# tested), ret 8. Reads [ecx+0x6C224] (8 bytes) and [ecx+0x6C22C] (4 bytes); the three words go to out[0..2] when out is not
+# NULL; when the byte [esp+8] is non-zero [ecx+0x6C224], +0x6C228, +0x6C22C are zeroed.
+# Cases: out NULL with reset 0 / non-zero; out set with reset 0 / non-zero (each branch of 0x4B04F8 and 0x4B0515); reset values
+# 0x100 (low byte zero, upper bits set), 0x01, 0xFF reach the byte compare. Window: object+0x6C0A0..+0x6C260, the counters at
+# window offsets 0x184, 0x188, 0x18C.
+function: 0x004b04f0
+name: fn_004b04f0
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+args:
+  - {name: obj, kind: int, default: 0x21CAB2C0, min: 0x21CAB2C0, max: 0x21CAB2C0, edges: bounded}
+  - {name: out, kind: inout, size: 12}
+  - {name: reset, kind: int, default: 0}
+  - {name: win, kind: dump, address: 0x21D17360, size: 0x1C0, fields: [{name: a, offset: 0x184, kind: int}, {name: b, offset: 0x188, kind: int}, {name: c, offset: 0x18C, kind: int}]}
+capture: ["out:out", "out:win"]
+cases:
+  - {out: null, reset: 0}
+  - {out: null, reset: 1}
+  - {reset: 0}
+  - {reset: 1}
+  - {reset: 0x100}
+  - {reset: 0xFF}
+  - {out: null, reset: 0x100}
+  - {out: null, reset: 0xFFFFFF00}
+generate: {seed: 8, count: 20, edges: true}
