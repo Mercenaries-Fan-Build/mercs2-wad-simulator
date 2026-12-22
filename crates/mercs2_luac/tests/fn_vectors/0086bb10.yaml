@@ -3,7 +3,8 @@
 # strlen(s) (the `mov cl,[eax]` loop at 0x86BB20); ts = luaS_newlstr(L, s, len) (0x86A2B0, cdecl, three stack arguments, caller pops: here the
 # stub `newlstr`); ts.marked (+5) |= 0x20 (luaS_fix: FIXEDBIT); ts.reserved (+6) = i + 1.
 # The stub returns the i-th 16-byte entry of the heap block `ts` (the block's address, 0x0E000210, is the one the harness gives it: the first run
-# printed it through `tsaddr`); the entries' +5 and +6 bytes are captured.
+# printed it through `tsaddr`); the entries' +5 and +6 bytes are captured. Each entry's `marked` starts as 1 (a new string's white
+# bit), so an `or` is told from a store.
 function: 0x0086bb10
 name: fn_0086bb10
 convention: cdecl
@@ -24,6 +25,28 @@ args:
   - name: ts
     kind: heap
     size: 0x150
+    fields:
+      - {name: m00, offset: 0x005, kind: u8, default: 1, edges: none}
+      - {name: m01, offset: 0x015, kind: u8, default: 1, edges: none}
+      - {name: m02, offset: 0x025, kind: u8, default: 1, edges: none}
+      - {name: m03, offset: 0x035, kind: u8, default: 1, edges: none}
+      - {name: m04, offset: 0x045, kind: u8, default: 1, edges: none}
+      - {name: m05, offset: 0x055, kind: u8, default: 1, edges: none}
+      - {name: m06, offset: 0x065, kind: u8, default: 1, edges: none}
+      - {name: m07, offset: 0x075, kind: u8, default: 1, edges: none}
+      - {name: m08, offset: 0x085, kind: u8, default: 1, edges: none}
+      - {name: m09, offset: 0x095, kind: u8, default: 1, edges: none}
+      - {name: m10, offset: 0x0a5, kind: u8, default: 1, edges: none}
+      - {name: m11, offset: 0x0b5, kind: u8, default: 1, edges: none}
+      - {name: m12, offset: 0x0c5, kind: u8, default: 1, edges: none}
+      - {name: m13, offset: 0x0d5, kind: u8, default: 1, edges: none}
+      - {name: m14, offset: 0x0e5, kind: u8, default: 1, edges: none}
+      - {name: m15, offset: 0x0f5, kind: u8, default: 1, edges: none}
+      - {name: m16, offset: 0x105, kind: u8, default: 1, edges: none}
+      - {name: m17, offset: 0x115, kind: u8, default: 1, edges: none}
+      - {name: m18, offset: 0x125, kind: u8, default: 1, edges: none}
+      - {name: m19, offset: 0x135, kind: u8, default: 1, edges: none}
+      - {name: m20, offset: 0x145, kind: u8, default: 1, edges: none}
 capture: [calls, "out:ts"]
 cases:
   - {}
