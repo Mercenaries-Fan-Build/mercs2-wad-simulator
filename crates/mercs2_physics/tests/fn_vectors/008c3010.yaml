@@ -38,4 +38,11 @@ cases:
   - {ecx: {ax: "inf", bx: "inf", az: 1.0}, t: {r0x: 1.0, r1y: 1.0, r2z: 1.0}}
   - {ecx: {bz: 3.0}, t: {r0x: "inf", r1y: 1.0, r2z: 1.0}}
   - {ecx: {bz: 3.0}, t: {r0x: 1.0, r1y: "-inf", r2z: 1.0, try: "inf"}}
+  - {ecx: {bz: 3.0}, t: {r0x: "0x7fc00005", r1x: "0x7fc00002", r1y: 1.0, r2z: 1.0}}
+  - {ecx: {bz: 3.0}, t: {r0x: "0x7fc00002", r1x: "0x7fc00005", r1y: 1.0, r2z: 1.0}}
+  - {ecx: {bz: 3.0}, t: {r0x: 1.0, r1y: 1.0, r2z: 1.0, trx: "0x7fc00005", try: "0x7fc00002"}}
+  - {ecx: {bx: "0x7fc00005", bz: 3.0, ax: "0x7fc00002"}, t: {r0x: 1.0, r1y: 1.0, r2z: 1.0}}
+  - {ecx: {bz: 3.0, cr: "0x7fc00004"}, t: {r0x: 1.0, r1y: 1.0, r2z: 1.0, trx: "0x7fc00008"}}
+  - {ecx: {bz: 3.0}, t: {r0x: 1.0, r1y: 1.0, r2z: 1.0, r0y: "0xffc00006", r1x: "0x7fc00006"}}
+  - {ecx: {bz: 3.0, ay: "0x7fc00005", az: "0x7fc00002"}, t: {r0x: 1.0, r1y: 1.0, r2z: 1.0}}
 generate: {seed: 32, count: 200, edges: true}
