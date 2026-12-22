@@ -1,0 +1,22 @@
+# GASValue::IsEqual, objects (5), characters (6) and functions (7) on both sides holding the SAME pointer; layout and globals as in
+# 00761820_num.yaml. Two objects or two functions with one pointer are equal; two characters with one handle are equal (their
+# [handle+0xC] words are the same word); an object against a function with one pointer is false (0x761aa7 / 0x761aac). The
+# environment is NULL.
+function: 0x00761820
+name: fn_00761820_same
+convention: thiscall
+fpu_cw: 0x027F
+poke: [{address: 0x00b93b78, bytes: "000000000000f8ff"}, {address: 0x00bea990, bytes: "000000000000f03f"}]
+args:
+  - {name: ecx, kind: this, size: 0x10, fields: [{name: t, offset: 0, kind: u8, min: 5, max: 7, edges: bounded}, {name: p, offset: 4, kind: ptr, to: ha}, {name: n, offset: 8, kind: f64}]}
+  - {name: env, kind: int, default: 0, edges: none}
+  - {name: s1, kind: in, size: 0x10, fields: [{name: t, offset: 0, kind: u8, min: 5, max: 7, edges: bounded}, {name: p, offset: 4, kind: ptr, to: ha}, {name: n, offset: 8, kind: f64}]}
+  - {name: ha, kind: heap, size: 0x20, fields: [{name: path, offset: 12, kind: int}]}
+capture: [eax]
+cases:
+  - {ecx: {t: 5}, s1: {t: 5}}
+  - {ecx: {t: 7}, s1: {t: 7}}
+  - {ecx: {t: 6}, s1: {t: 6}}
+  - {ecx: {t: 5}, s1: {t: 7}}
+  - {ecx: {t: 7}, s1: {t: 5}}
+generate: {seed: 15, count: 40, edges: true}
