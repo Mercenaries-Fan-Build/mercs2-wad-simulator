@@ -1,0 +1,88 @@
+# FUN_006A5420 (pc-v10, 0x6A5420, a jump through the SecuROM slot [0x2458FB0]; native body 0x2477F50 in the mid-mission
+# capture): the boundary edges reported to the player's callback, `report_edges` in mercs2_player boundary.rs (callers 0x6A4D20,
+# 0x6A4DD0, 0x6A4B20's out path). Porter ap_boundary_region's spec, signed by hand from the dump's disassembly
+# (evidence/ap_boundary_region/d_2477f50.txt).
+#
+# Convention: esi = the player block; no stack argument; plain `ret`.
+#
+# PROVEN from the dump's disassembly of 0x2477F50:
+#   0x2477F50  eax = [esi+0x380] (the callback), ecx = [esi+0x384] (its context); `jle` for eax <= 0 (signed): return at once;
+#              `(ecx > 0) + [0x2460440]` == 0: return at once. [0x2460440] is 1 in the mid-mission capture (SecuROM data
+#              the code adds to a flag), so the sum is never 0 and only the callback gates; the spec holds the cell at 1.
+#   0x2477F7D  eax = [esi+8] (the camera); bl = (camera and byte [cam+0x4F5] and byte [cam+0x4F7]) = "warning"; out = (camera and
+#              byte [cam+0x4F5] and not warning), kept in [esp+0xB]
+#   0x2477FB7  `cmp bl,[esi+0x388]` unsigned: bl > old -> the callback is told (kind "warning" [0xBCE208], action "enter"
+#              [0xBB3C00]); bl < old -> (warning, "exit" [0xBB3BF8]); equal -> nothing. The call is 0x6A54F0 (a slot jump:
+#              eax = the player, two stack arguments: the kind then the action, `ret 8`), here a recording stub.
+#   0x2477FF9  the same for out against [esi+0x389], kind "out" [0xBCE210]
+#   0x2478036  [esi+0x389] := out; [esi+0x388] := warning
+# The action "enter" is pushed through an obfuscated sequence (xchg with `ror [0x245AA40], cl` of [0x4D6820]) that the dump
+# resolves to 0xBB3C00: it runs as the exe has it (`--dump` on the command line).
+# The old bytes +0x388, +0x389 are written only by this function (0 or 1), so they are held at 0 or 1.
+#
+# Branches and the cases that reach them: callback <= 0 / > 0; context -1 / 0 / 1; no camera / camera not out / out without
+# warning / out with warning; each old byte 0 / 1: the explicit rows and the generated ones.
+function: 0x006a5420
+name: fn_006a5420
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+stubs:
+  - {name: report, convention: stdcall, args: [{name: player, reg: eax}, {name: kind, bytes: 8}, {name: action, bytes: 8}], returns: 0, at: 0x006A54F0}
+args:
+  - name: player
+    kind: inout
+    reg: esi
+    size: 0x3C0
+    fields:
+      - {name: cam, offset: 8, kind: ptr, to: cam}
+      - {name: cb380, offset: 896, kind: int, min: -1, max: 2, edges: bounded, default: 1}
+      - {name: cb384, offset: 900, kind: int, min: -1, max: 1, edges: bounded, default: 0}
+      - {name: b388, offset: 904, kind: u8, min: 0, max: 1, edges: bounded, default: 0}
+      - {name: b389, offset: 905, kind: u8, min: 0, max: 1, edges: bounded, default: 0}
+  - name: cam
+    kind: heap
+    size: 0x500
+    fields:
+      - {name: out, offset: 1269, kind: u8, min: 0, max: 2, edges: bounded, default: 0}
+      - {name: warn, offset: 1271, kind: u8, min: 0, max: 2, edges: bounded, default: 0}
+  - name: k2460440
+    kind: global
+    address: 0x02460440
+    size: 4
+    fields:
+      - {name: v, offset: 0, kind: int, min: 1, max: 1, edges: none, default: 1}
+capture: ["out:player", calls]
+cases:
+  # no callback: nothing, whatever the camera says
+  - {player: {cb380: 0}, cam: {out: 1, warn: 1}}
+  - {player: {cb380: -1}, cam: {out: 1, warn: 0}}
+  # callback, camera not out, old bytes 0: nothing
+  - {player: {cb380: 1}, cam: {out: 0, warn: 0}}
+  # out without warning, from nothing: (out, enter)
+  - {player: {cb380: 1}, cam: {out: 1, warn: 0}}
+  # out with warning, from nothing: (warning, enter)
+  - {player: {cb380: 1}, cam: {out: 1, warn: 1}}
+  # warning only counts with out: warn byte set, out clear
+  - {player: {cb380: 1}, cam: {out: 0, warn: 1}}
+  # leaving warning into plain out: (warning, exit) then (out, enter)
+  - {player: {cb380: 1, b388: 1, b389: 0}, cam: {out: 1, warn: 0}}
+  # entering warning from plain out: (warning, enter) then (out, exit)
+  - {player: {cb380: 1, b388: 0, b389: 1}, cam: {out: 1, warn: 1}}
+  # back inside from warning: (warning, exit); from out: (out, exit)
+  - {player: {cb380: 1, b388: 1, b389: 0}, cam: {out: 0, warn: 0}}
+  - {player: {cb380: 1, b388: 0, b389: 1}, cam: {out: 0, warn: 0}}
+  - {player: {cb380: 2, b388: 1, b389: 1}, cam: {out: 0, warn: 0}}
+  # no change: nothing
+  - {player: {cb380: 1, b388: 1, b389: 0}, cam: {out: 1, warn: 1}}
+  - {player: {cb380: 1, b388: 0, b389: 1}, cam: {out: 1, warn: 0}}
+  # the context does not gate (the cell is 1)
+  - {player: {cb380: 1, cb384: -1}, cam: {out: 1, warn: 0}}
+  - {player: {cb380: 1, cb384: 1}, cam: {out: 1, warn: 0}}
+  # a nonzero byte other than 1 in the camera counts as set
+  - {player: {cb380: 1}, cam: {out: 2, warn: 2}}
+  # no camera: not out, not warning
+  - {player: {cb380: 1, b388: 1, b389: 1}, cam: null}
+  - {player: {cb380: 1, b388: 0, b389: 0}, cam: null}
+generate: {seed: 41, count: 60, edges: false}
