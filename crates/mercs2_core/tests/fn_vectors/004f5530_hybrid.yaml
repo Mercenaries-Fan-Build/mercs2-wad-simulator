@@ -1,0 +1,56 @@
+name: timer step 0x4F5530 (Time::step_timer), mode 2 (hybrid), the defaults' mode; modes 0 and the default arm are 004f5530.yaml
+function: 0x004f5530
+convention: stdcall
+pops: 16
+fpu_cw: 0x027F
+# The same function, arguments, globals, replaced callees and 0x027F as 004f5530.yaml (read that file's comments); here the
+# framerate mode is 2 (`[0x175186C]` and, networked, `[0x1751870]`), the arm 0x4F5703..0x4F57BB: steps = 1; inv = 1 / rate
+# ([0xB9B664] / [0x1751874]); most = 0x4F54B0(), start = 0x4F54F0(); substeps = start; while substeps <= most: dt =
+# substeps * inv; if dt > real_dt break (comiss at 0x4F5739, `ja`); substeps += 1. When substeps > most: substeps = most and
+# dt = clamp(real_dt, [0xB977F8], [0xB92B58]) (0x4F5754..0x4F577E, through the same unordered compares as mode 0).
+# Cases (all after the generated edges): the first multiple of 1/rate over the frame, the clamp past the most, start > most
+# (the loop body never runs), a rate of 0, negative and NaN (inv infinite, negative, NaN), the step words 0 / negative / large, a
+# NaN frame.
+imports: auto
+poke:
+  - {address: 0x006CECF0, bytes: "8B442404C20400"}
+args:
+  - {name: timer, kind: inout, size: 0x60, fields: [{name: steps, offset: 0x10, kind: int, min: -3, max: 8}, {name: substeps, offset: 0x14, kind: int, min: -3, max: 8}, {name: elapsed, offset: 0x18, kind: f32, min: -10, max: 10, default: 0.5}, {name: dt, offset: 0x1C, kind: f32, min: -10, max: 10, default: 0.25}, {name: fdt, offset: 0x20, kind: f32, min: -10, max: 10, default: 0.25}, {name: ramp, offset: 0x44, kind: int, min: 0, max: 2, default: 1}]}
+  - {name: real_dt, kind: f32, min: -0.2, max: 0.5, default: 0.0166}
+  - {name: paused, kind: int, min: 0, max: 1, default: 0}
+  - {name: in_state, kind: int, min: 0, max: 1, default: 1}
+  - {name: rz, kind: global, address: 0x01175D2A, size: 2, fields: [{name: running, offset: 0, kind: u8, min: 0, max: 1, default: 1}, {name: zdt, offset: 1, kind: u8, min: 0, max: 1, default: 0}]}
+  - {name: net, kind: global, address: 0x00DFBD75, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 0}]}
+  - {name: cfg, kind: global, address: 0x0175186C, size: 0x30, fields: [{name: mode, offset: 0, kind: int, min: 2, max: 2, edges: bounded, default: 2}, {name: nmode, offset: 4, kind: int, min: 2, max: 2, edges: bounded, default: 2}, {name: rate, offset: 8, kind: f32, min: 10, max: 120, default: 60.0}, {name: smin, offset: 12, kind: int, min: 0, max: 4, edges: bounded, default: 1}, {name: smax, offset: 16, kind: int, min: 0, max: 8, edges: bounded, default: 6}, {name: nsmin, offset: 20, kind: int, min: 0, max: 4, edges: bounded, default: 2}, {name: nsmax, offset: 24, kind: int, min: 0, max: 8, edges: bounded, default: 6}, {name: mup, offset: 28, kind: f32, min: 0, max: 100, default: 10.0}, {name: mdown, offset: 32, kind: f32, min: 0, max: 100, default: 10.0}, {name: wdown, offset: 36, kind: f32, min: 0, max: 10, default: 1.0}, {name: wup, offset: 40, kind: f32, min: 0, max: 10, default: 0.0}, {name: b898, offset: 44, kind: u8, min: 0, max: 1}, {name: nowait, offset: 45, kind: u8, min: 0, max: 1, default: 1}, {name: strict, offset: 46, kind: u8, min: 0, max: 1}]}
+  - {name: ts, kind: heap, size: 0x40, fields: [{name: scale, offset: 0x3C, kind: f32, min: 0, max: 4, default: 1.0}]}
+  - {name: tsp, kind: global, address: 0x01175CDC, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: ts}]}
+  - {name: sscale, kind: global, address: 0x00DFDC98, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0.25, max: 4, default: 1.0}]}
+  - {name: g_da0, kind: global, address: 0x01175DA0, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0, edges: bounded}]}
+  - {name: g_170, kind: global, address: 0x01176170, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0, edges: bounded}]}
+  - {name: m38, kind: global, address: 0x01175D38, size: 4, fields: [{name: v, offset: 0, kind: int, min: -5, max: 5, default: 4}]}
+  - {name: r63c, kind: global, address: 0x00D1E63C, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 100, default: 7.0}]}
+  - {name: r6c, kind: global, address: 0x00D1EA6C, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 100, default: 9.0}]}
+capture: ["out:timer", "mem:0x01175D2A:2", "mem:0x01175D38:4", "mem:0x00D1E63C:4", "mem:0x00D1EA6C:4", "mem:0x00DFDC98:4"]
+cases:
+  - {}
+  - {rz: {running: 0}}
+  - {real_dt: 0.020, cfg: {smin: 1, smax: 2}}
+  - {real_dt: 0.050, cfg: {smin: 1, smax: 2}}
+  - {real_dt: 0.0166, cfg: {smin: 3, smax: 1}}
+  - {real_dt: 0.0166, cfg: {smin: 0, smax: 0}}
+  - {real_dt: 0.0166, cfg: {smin: -2, smax: 3}}
+  - {real_dt: 0.0166, cfg: {smin: 1, smax: 2147483647}}
+  - {real_dt: 0.5, cfg: {smin: 1, smax: 2147483647}}
+  - {real_dt: 0.0166, cfg: {rate: 0.0}}
+  - {real_dt: 0.0166, cfg: {rate: -60.0}}
+  - {real_dt: 0.0166, cfg: {rate: "nan"}}
+  - {real_dt: 0.0166, cfg: {rate: "inf"}}
+  - {real_dt: "nan", cfg: {smin: 1, smax: 3}}
+  - {real_dt: 0.0166, net: {v: 1}, cfg: {nsmin: 2, nsmax: 4, smin: 1, smax: 1}}
+  - {real_dt: 0.1, net: {v: 1}, paused: 1, in_state: 1, cfg: {nsmin: 1, nsmax: 2}}
+  - {real_dt: 0.0166, paused: 1}
+  - {ts: {scale: 0.0}, real_dt: 0.0166}
+  - {ts: {scale: 0.1}, real_dt: 0.0166}
+  - {timer: {ramp: 0}, real_dt: 0.0166}
+  - {sscale: {v: 0.0}, real_dt: 0.0166}
+generate: {seed: 52, count: 120, edges: true}
