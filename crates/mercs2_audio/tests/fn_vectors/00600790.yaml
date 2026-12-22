@@ -1,0 +1,69 @@
+name: source music, per-frame update of the queued sources, 0x600790 (FUN_00600790; run by 0x600240 once a frame)
+function: 0x00600790
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+thread:
+  tls_array: {0: block}
+# [esp+4] = the source-music block (M+0xD350), float [esp+8] = dt, [esp+0xC] = the region (its +0x1164 points at the state record
+#   whose first word is the state hash, +0x1180 is the held state's word, +0x115C / +0x1163 are the request word and byte);
+#   `RET 0xC` pops them. Reads [0x01175FAC] (a camera record: +0x11C a count, +0x9C the listener's position).
+# With a count <= 0 the function skips to the drain (0x600A80) and the last-state word. With a count > 0 it asks GetTransform
+#   (0x665AF0) for each queued handle: the entity tables of the image are empty, so every handle answers false and no entry is in
+#   range (the in-range branches that need a position are NOT reached by these rows). It then runs the in-range timer, the
+#   playlist timer / pick (0x600B80, 0x600520) or the stop send (0x600BE0), the clearing on leaving the source-music state, the drain
+#   (the exe's listener word +0x84 is -1: the engine queue is empty) and the last-state word.
+# The playing playlist is slot 3 (block + 0x134 .. 0x164): its cues 1..6, count 1..8, current cue 100 (which no cue equals, so the
+#   pick never divides by zero).
+args:
+  - {name: blockp, kind: int, min: 0x0118D350, max: 0x0118D350, default: 0x0118D350, edges: none}
+  - {name: dt, kind: f32, min: 0, max: 2}
+  - {name: region, kind: int, min: 0x01190000, max: 0x01190000, default: 0x01190000, edges: none}
+  - {name: block, kind: global, address: 0x0118D350, size: 0x544, fields: [
+      {name: h0, offset: 0x00, kind: int, min: 0, max: 3}, {name: h1, offset: 0x10, kind: int, min: 0, max: 3},
+      {name: h2, offset: 0x20, kind: int, min: 0, max: 3}, {name: h3, offset: 0x30, kind: int, min: 0, max: 3},
+      {name: h4, offset: 0x40, kind: int, min: 0, max: 3}, {name: h5, offset: 0x50, kind: int, min: 0, max: 3},
+      {name: h6, offset: 0x60, kind: int, min: 0, max: 3}, {name: h7, offset: 0x70, kind: int, min: 0, max: 3},
+      {name: entry, offset: 0x80, kind: int, min: 0, max: 1, edges: bounded},
+      {name: listener, offset: 0x84, kind: int, min: -1, max: -1, default: -1, edges: none},
+      {name: srcstate, offset: 0x88, kind: int, min: 1, max: 3, default: 1, edges: bounded},
+      {name: es0, offset: 0x8C, kind: int, min: 0, max: 3}, {name: es1, offset: 0x90, kind: int, min: 0, max: 3},
+      {name: es2, offset: 0x94, kind: int, min: 0, max: 3}, {name: es3, offset: 0x98, kind: int, min: 0, max: 3},
+      {name: resume, offset: 0x9C, kind: int, min: 0, max: 3}, {name: escount, offset: 0xA0, kind: u8, min: 0, max: 4},
+      {name: c0, offset: 0x138, kind: int, min: 1, max: 6}, {name: c1, offset: 0x13C, kind: int, min: 1, max: 6},
+      {name: c2, offset: 0x140, kind: int, min: 1, max: 6}, {name: c3, offset: 0x144, kind: int, min: 1, max: 6},
+      {name: c4, offset: 0x148, kind: int, min: 1, max: 6}, {name: c5, offset: 0x14C, kind: int, min: 1, max: 6},
+      {name: c6, offset: 0x150, kind: int, min: 1, max: 6}, {name: c7, offset: 0x154, kind: int, min: 1, max: 6},
+      {name: pcount, offset: 0x158, kind: int, min: 1, max: 8, default: 4}, {name: pdelay, offset: 0x15C, kind: f32, min: 0, max: 3},
+      {name: pcur, offset: 0x160, kind: int, min: 100, max: 100, default: 100, edges: none},
+      {name: playing, offset: 0x524, kind: int, min: 0x0118D484, max: 0x0118D484, default: 0x0118D484, edges: none}, {name: key, offset: 0x528, kind: int},
+      {name: cue, offset: 0x52C, kind: int, min: 0, max: 3, edges: bounded}, {name: sent, offset: 0x530, kind: u8, min: 0, max: 1},
+      {name: ptime, offset: 0x534, kind: f32, min: 0, max: 3}, {name: rtime, offset: 0x538, kind: f32, min: 0, max: 2},
+      {name: last, offset: 0x53C, kind: int, min: 1, max: 3}, {name: inrange, offset: 0x540, kind: u8, min: 0, max: 1}]}
+  - {name: reg, kind: global, address: 0x0119115C, size: 0x28, fields: [
+      {name: requested, offset: 0x00, kind: int}, {name: pending, offset: 0x07, kind: u8, min: 0, max: 1},
+      {name: statep, offset: 0x08, kind: int, min: 0x01192000, max: 0x01192000, default: 0x01192000, edges: none},
+      {name: held, offset: 0x24, kind: int, min: 0, max: 1, edges: bounded}]}
+  - {name: state, kind: global, address: 0x01192000, size: 4, fields: [{name: hash, offset: 0, kind: int, min: 1, max: 3}]}
+  - {name: camp, kind: global, address: 0x01175FAC, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x01193000, max: 0x01193000, default: 0x01193000, edges: none}]}
+  - {name: camcount, kind: global, address: 0x0119311C, size: 4, fields: [{name: count, offset: 0, kind: int, min: -1, max: 2, edges: bounded}]}
+  - {name: campos, kind: global, address: 0x0119309C, size: 12, fields: [
+      {name: x, offset: 0, kind: f32, min: -50, max: 50}, {name: y, offset: 4, kind: f32, min: -50, max: 50}, {name: z, offset: 8, kind: f32, min: -50, max: 50}]}
+  - {name: rng, kind: global, address: 0x00DFCBAC, size: 4, fields: [{name: state, offset: 0, kind: int}]}
+capture: ["mem:0x0118D350:1348", "mem:0x0119115C:8", "mem:0x00DFCBAC:4", "mem:0x0122CEF8:4", "mem:0x0122CF20:28"]
+# Cases: the playing playlist is slot 3 in every random row; the explicit rows have none playing, with a cue not yet sent
+#   (the stop is sent), sent (nothing), no cue, and the leaving-the-source-state clearing (last = the source state, state differs,
+#   nothing held) with and without an entry playing.
+cases:
+  - {}
+  - {block: {playing: 0, cue: 1, sent: 0}, camcount: {count: 1}}
+  - {block: {playing: 0, cue: 2, sent: 1}, camcount: {count: 1}}
+  - {block: {playing: 0, cue: 0, sent: 0}, camcount: {count: 1}}
+  - {block: {playing: 0, cue: 1, sent: 0}, camcount: {count: 0}}
+  - {block: {playing: 0, cue: 1, sent: 0, entry: 1, srcstate: 2, last: 2}, state: {hash: 3}, reg: {held: 0}, camcount: {count: 1}}
+  - {block: {playing: 0, cue: 0, entry: 0, srcstate: 2, last: 2}, state: {hash: 3}, reg: {held: 0}, camcount: {count: 1}}
+  - {block: {entry: 1, srcstate: 2, last: 2, cue: 0, pdelay: 0.5, ptime: 0.0}, state: {hash: 3}, reg: {held: 0}, camcount: {count: 1}, dt: 1.0}
+  - {block: {entry: 1, srcstate: 2, last: 2, cue: 0, pdelay: 0.5, ptime: 0.0}, state: {hash: 3}, reg: {held: 1}, camcount: {count: 1}, dt: 1.0}
+  - {block: {entry: 0, srcstate: 2, last: 2, cue: 0, pdelay: 5.0, ptime: 0.0}, state: {hash: 2}, reg: {held: 0}, camcount: {count: 1}, dt: 0.25}
+generate: {seed: 6264160, count: 90, edges: false}
