@@ -1,0 +1,27 @@
+name: "linear row tail, opcode 9, 0xA24920"
+function: 0x00a24920
+convention: cdecl
+fpu_cw: 0x027F
+# Main thread: the physics step runs there at 0x027F (handoff/parity/lanes/i1/READ_PHYSICS_THREAD.md points 1-2).
+# Reads: arg1 P (floats +0x00..+0x14), arg2 the query q (float +4 the micro-step delta time, float +8 the substep's inverse delta
+#   time), arg3 a block whose float +0xC it writes, arg4 the cursor, a pointer to the 0x50-byte record whose first float it reads.
+# Globals read (poked with what the image holds): [0xBEAA68] the double 2^-23 (FLT_EPSILON).
+# Writes: arg3 +0xC = q[8]*P[0]; the record's first float +FLT_EPSILON with its low byte 9; record +0x30 = P[2]*q[4], +0x34 = P[3]*q[4],
+#   +0x38 = P[1], +0x3C = P[4], +0x40 = P[5]; then *cursor += 0x50. Calls nothing. No branch.
+args:
+  - {name: p, kind: in, size: 0x18, fields: [{name: f0, offset: 0, kind: f32, min: -10, max: 10}, {name: f4, offset: 4, kind: f32, min: -10, max: 10}, {name: f8, offset: 8, kind: f32, min: -10, max: 10}, {name: fc, offset: 12, kind: f32, min: -10, max: 10}, {name: f10, offset: 16, kind: f32, min: -10, max: 10}, {name: f14, offset: 20, kind: f32, min: -10, max: 10}]}
+  - {name: q, kind: in, size: 0x40, fields: [{name: f4, offset: 4, kind: f32, min: 0.001, max: 1}, {name: f8, offset: 8, kind: f32, min: 0.1, max: 100}]}
+  - {name: rhs, kind: out, size: 0x10, fill: 0}
+  - {name: cursor, kind: inout, size: 0x10, fields: [{name: f0, offset: 0, kind: ptr, to: record}]}
+  - {name: record, kind: heap, size: 0x50, fields: [{name: f0, offset: 0, kind: f32, min: -10, max: 10}]}
+poke: [{address: 0x00beaa68, bytes: "000000000000803e"}]
+capture: ["out:rhs", "out:cursor", "out:record"]
+# Cases 0-5: NaNs (quiet, negative, signalling) and infinities in the six floats, the record's first float and the query's two.
+cases:
+  - {p: {f0: "0x7FC00001", f8: "0xFFC00002"}, q: {f4: 0.5, f8: 2.0}}
+  - {p: {f4: "0x7F800000", fc: "0xFF800000"}, q: {f4: 0.5, f8: 2.0}}
+  - {p: {f10: "0x7FA00000", f14: "0xFFC00001"}, q: {f4: 0.5, f8: 2.0}, record: {f0: "0x7FC00003"}}
+  - {p: {f0: 1.0, f8: "0x7FC00001"}, q: {f4: "0xFFC00002", f8: "0x7FC00003"}, record: {f0: "0xFF800000"}}
+  - {p: {f0: 1.0}, q: {f4: 0.5, f8: "0x7F800000"}, record: {f0: "0x7FA00000"}}
+  - {p: {f0: "0x7F800000", f8: 0.0}, q: {f4: "0x7F800000", f8: 0.0}}
+generate: {seed: 11, count: 120, edges: true}
