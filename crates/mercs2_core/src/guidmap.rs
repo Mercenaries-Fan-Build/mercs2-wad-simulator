@@ -749,10 +749,17 @@ impl GuidMap {
         let r = self.runtime_scene.get_mut(&key).ok_or_else(|| format!("{site}(0x{key:08X}): no RuntimeSceneObject record"))?;
         r.stamp = r.stamp.wrapping_add(1);
         clear(r);
-        if r.model_instance == 0 && r.render_object == 0 {
-            self.runtime_scene.remove(&key);
-        }
+        let record = *r;
+        self.remove_unbound_runtime_scene(key, &record);
         Ok(())
+    }
+
+    /// `FUN_00671BD0(key, _, _, record)`, an entry of the listener table at `0x00BCD21C` (`0xBCD234`) beside the
+    /// SceneObject listeners `0x671B20` and `0x671B50`: when `record` has neither a model instance (`+0x30`) nor a render
+    /// object (`+0x34`), `key`'s RuntimeSceneObject record is removed from the container `0x00DF9C90` (its `+0x64`,
+    /// `FUN_00649410`). True when it was removed.
+    pub fn remove_unbound_runtime_scene(&mut self, key: u32, record: &RuntimeSceneObject) -> bool {
+        record.render_object == 0 && record.model_instance == 0 && self.runtime_scene.remove(&key).is_some()
     }
 
     fn next_handle(&mut self) -> u32 {
