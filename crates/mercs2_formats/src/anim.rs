@@ -1618,7 +1618,104 @@ pub struct DeltaSampleSpans {
     pub second: Option<DeltaBlockSpan>,
 }
 
-/// FUN_009f2660, `count` identity `hkQsTransform`s of 12 floats each (translation `0 0 0 0`, rotation
+/// The fields of a `hkaWaveletSkeletalAnimation` (vtable `0xB6AEFC`) that locate its blocks in the data
+/// buffer (offsets from the object). The block table, the `u32` array at `data + index_idx` (`+0x48`),
+/// is passed to the methods as `offsets`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaveletBlockLayout {
+    /// `+0x24`, the number of poses (vtable slot 7, `0x9F4D10`).
+    pub num_poses: u32,
+    /// `+0x28`, the poses in one block.
+    pub block_size: u32,
+    /// `+0x4C`, the number of blocks (the length of the block table).
+    pub block_count: u32,
+    /// `+0x50`, the offset of the blocks in the data buffer.
+    pub quant_idx: u32,
+    /// `+0x54`, where the last block ends, relative to `quant_idx`.
+    pub end_idx: u32,
+    /// `+0x58`, the address of the data buffer.
+    pub data: u32,
+}
+
+impl WaveletBlockLayout {
+    /// FUN_009f4d70, block `index`: the block starts at `quantIdx + data + offsets[index]`; the span
+    /// starts at that rounded down to 16 with the low four bits as the misalignment, and is
+    /// `misalignment + size + 15` rounded down to 16 long, `size` being `endIdx - offsets[index]` for
+    /// the last block (`index == blockCount - 1`) and `offsets[index + 1] - offsets[index]` otherwise.
+    /// `None` where the table has no entry the exe reads.
+    pub fn block_span(&self, index: u32, offsets: &[u32]) -> Option<DeltaBlockSpan> {
+        let here = *offsets.get(index as usize)?;
+        let at = self.quant_idx.wrapping_add(self.data).wrapping_add(here);
+        let misalignment = (at & 0xF) as u8;
+        let size = if index == self.block_count.wrapping_sub(1) {
+            self.end_idx.wrapping_sub(here)
+        } else {
+            offsets.get((index as usize).checked_add(1)?)?.wrapping_sub(here)
+        };
+        Some(DeltaBlockSpan {
+            start: at & !0xF,
+            size: u32::from(misalignment).wrapping_add(size).wrapping_add(0xF) & !0xF,
+            misalignment,
+        })
+    }
+
+    /// FUN_009f4d30 (vtable slot 8), the number of blocks a sample at `time` reads: 4 when its frame is
+    /// the last of its block, else 3. `None` where `div` by the block size faults.
+    pub fn blocks_read_at(&self, time: f32, duration: f32) -> Option<u32> {
+        let (frame, _) = frame_and_frac(time, duration, self.num_poses);
+        let rem = frame.checked_rem(self.block_size)?;
+        Some(if rem.wrapping_add(1) != self.block_size { 3 } else { 4 })
+    }
+
+    /// FUN_009f4dd0 (vtable slot 9), what a sample at `time` reads, as [`DeltaBlockLayout::sample_spans`]
+    /// does for a delta animation but with the header 0x60 long and the block after the first (mode 4)
+    /// taken modulo `blockCount`. `None` where a division faults or the table is too short.
+    pub fn sample_spans(&self, time: f32, duration: f32, mode: u32, offsets: &[u32]) -> Option<DeltaSampleSpans> {
+        let (frame, _) = frame_and_frac(time, duration, self.num_poses);
+        let index = frame.checked_div(self.block_size)?;
+        let first = self.block_span(index, offsets)?;
+        let second = if mode == 4 { Some(self.block_span(index.wrapping_add(1).checked_rem(self.block_count)?, offsets)?) } else { None };
+        Some(DeltaSampleSpans {
+            header_size: 0x60,
+            data: self.data,
+            quant_start: self.quant_idx.wrapping_add(0xF) & !0xF,
+            first,
+            second,
+        })
+    }
+
+    /// FUN_009f4e50 (vtable slot 10), the largest buffer a sample of any frame needs: for every block,
+    /// the object header (0x60), the quantized-data offset rounded up to 16, the block's span and, but
+    /// for the last block, the next block's span; the largest as a signed 32-bit value (0 for no
+    /// blocks). `None` where the table is too short.
+    pub fn max_sample_buffer(&self, offsets: &[u32]) -> Option<i32> {
+        let quant = self.quant_idx.wrapping_add(0xF) & !0xF;
+        let mut max = 0i32;
+        let mut index = 0u32;
+        while index < self.block_count {
+            let mut total = quant.wrapping_add(self.block_span(index, offsets)?.size).wrapping_add(0x60) as i32;
+            if index < self.block_count.wrapping_sub(1) {
+                total = total.wrapping_add(self.block_span(index + 1, offsets)?.size as i32);
+            }
+            if total > max {
+                max = total;
+            }
+            index += 1;
+        }
+        Some(max)
+    }
+}
+
+/// FUN_009f4f50 (vtable slot 6 of the wavelet animation), `count` floats of `dst` set to 0, as far
+/// as `dst` goes.
+pub fn fill_zero_floats(dst: &mut [f32], count: u32) {
+    for slot in dst.iter_mut().take(count as usize) {
+        *slot = 0.0;
+    }
+}
+
+/// FUN_009f2660 (delta, vtable slot 5) and FUN_009f5460 (wavelet, vtable slot 5), `count` identity
+/// `hkQsTransform`s of 12 floats each (translation `0 0 0 0`, rotation
 /// `0 0 0 1`, scale `1 1 1 1`) written to `dst`, as far as `dst` goes.
 pub fn fill_identity_transforms(dst: &mut [[f32; 12]], count: u32) {
     const IDENTITY: [f32; 12] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0];
@@ -1832,6 +1929,256 @@ pub fn delta_endian_swap(obj: &DeltaSwapObject, data: &mut [u8]) -> Option<()> {
     for k in 0..dynamics as usize {
         swap_u32_at(data, (obj.offset_idx as usize).checked_add(4 * k)?)?;
         swap_u32_at(data, (obj.scale_idx as usize).checked_add(4 * k)?)?;
+    }
+    Some(())
+}
+
+/// The fields of a `hkaWaveletSkeletalAnimation` FUN_009f4fe0 reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaveletSwapObject {
+    /// `+0x10`, the transform track count.
+    pub num_transform_tracks: i32,
+    /// `+0x14`, the float track count.
+    pub num_float_tracks: i32,
+    /// `+0x34`, the offset table's offset in the data buffer.
+    pub offset_idx: u32,
+    /// `+0x38`, the scale table's offset.
+    pub scale_idx: u32,
+    /// `+0x40`, the static masks' offset; the swap runs only for 4.
+    pub static_mask_idx: i32,
+    /// `+0x44`, the static DOFs' offset.
+    pub static_dofs_idx: u32,
+    /// `+0x48`, the block table's offset.
+    pub block_table_idx: u32,
+    /// `+0x4C`, the number of blocks (entries of the block table).
+    pub num_blocks: u32,
+}
+
+/// FUN_009f4fe0, the byte swap of a wavelet animation's data buffer after load, in place: as
+/// [`delta_endian_swap`] (masks, static DOF words, then the offset and scale tables in turn), followed
+/// by the `numBlocks` words of the block table at `blockTableIdx`. Returns `None` where the exe reads
+/// or writes past `data`.
+pub fn wavelet_endian_swap(obj: &WaveletSwapObject, data: &mut [u8]) -> Option<()> {
+    if obj.static_mask_idx != 4 || *data.first()? == 0 {
+        return Some(());
+    }
+    for i in 0..obj.num_transform_tracks.max(0) as usize {
+        data.get_mut(4 + 2 * i..6 + 2 * i)?.reverse();
+    }
+    let total = (obj.num_transform_tracks.max(0) as usize).checked_add(obj.num_float_tracks.max(0) as usize)?;
+    let masks: Vec<u16> = (0..total)
+        .map(|i| data.get(4 + 2 * i..6 + 2 * i).map(|b| u16::from_le_bytes([b[0], b[1]])))
+        .collect::<Option<_>>()?;
+    let counts = mask_counts(&masks, obj.num_transform_tracks as u32, obj.num_float_tracks as u32)?;
+    let statics = counts.static_pos.wrapping_add(counts.static_rot).wrapping_add(counts.static_scale);
+    for k in 0..statics.max(0) as usize {
+        swap_u32_at(data, (obj.static_dofs_idx as usize).checked_add(4 * k)?)?;
+    }
+    let dynamics = counts.dynamic_pos.wrapping_add(counts.dynamic_rot).wrapping_add(counts.dynamic_scale);
+    if dynamics < 0 {
+        return None;
+    }
+    for k in 0..dynamics as usize {
+        swap_u32_at(data, (obj.offset_idx as usize).checked_add(4 * k)?)?;
+        swap_u32_at(data, (obj.scale_idx as usize).checked_add(4 * k)?)?;
+    }
+    for k in 0..obj.num_blocks as usize {
+        swap_u32_at(data, (obj.block_table_idx as usize).checked_add(4 * k)?)?;
+    }
+    Some(())
+}
+
+/// The alignment of each of the six spline value kinds, the dwords at `0xB6B550` (FUN_009f6510).
+pub const SPLINE_KIND_ALIGN: [u32; 6] = [4, 1, 2, 1, 2, 4];
+/// The byte size of each of the six spline value kinds, the dwords at `0xB6B568` (FUN_009f6510).
+pub const SPLINE_KIND_SIZE: [u32; 6] = [4, 5, 6, 3, 2, 16];
+
+fn reverse_at(data: &mut [u8], at: u32, len: usize) -> Option<()> {
+    let at = at as usize;
+    data.get_mut(at..at.checked_add(len)?)?.reverse();
+    Some(())
+}
+
+/// FUN_009f64f0, the byte swap of one spline value of `kind` at `at`: the routine of the table at
+/// `0xCDF5DC` for that kind. Kind 0 (`0xA003A0`) reverses 4 bytes; kind 2 (`0xA003C0`) reverses the
+/// three 16-bit words of 6 bytes; kind 5 (`0xA003F0`) reverses the first three 32-bit words of the 16
+/// bytes; kinds 1, 3 and 4 (`0xA00390`, `0xA00370`, `0xA00380`) do nothing. `None` where the exe
+/// touches bytes outside `data`, and for a kind above 5, whose table entries are not swappers of these
+/// six kinds.
+pub fn spline_swap_value(kind: u32, data: &mut [u8], at: u32) -> Option<()> {
+    match kind {
+        0 => reverse_at(data, at, 4),
+        1 | 3 | 4 => Some(()),
+        2 => {
+            for k in 0..3 {
+                reverse_at(data, at.wrapping_add(2 * k), 2)?;
+            }
+            Some(())
+        }
+        5 => {
+            for k in 0..3 {
+                reverse_at(data, at.wrapping_add(4 * k), 4)?;
+            }
+            Some(())
+        }
+        _ => None,
+    }
+}
+
+/// FUN_009f7590, one element of `size` bytes at `*cursor`: 2 and 4 byte elements are byte-reversed,
+/// any size then moves the cursor on by `size`.
+pub fn spline_swap_step(size: u32, data: &mut [u8], cursor: &mut u32) -> Option<()> {
+    if size == 2 || size == 4 {
+        reverse_at(data, *cursor, size as usize)?;
+    }
+    *cursor = cursor.wrapping_add(size);
+    Some(())
+}
+
+/// FUN_009f75f0, the count prefix of a run: with none of the mask's high four bits set it returns -1
+/// and leaves the cursor; otherwise the 16-bit count at the cursor is swapped, and the cursor moves to
+/// `end of the count + the byte there + count + 3`; the count is returned.
+pub fn spline_swap_count_prefix(mask: u8, data: &mut [u8], cursor: &mut u32) -> Option<i32> {
+    if mask & 0xF0 == 0 {
+        return Some(-1);
+    }
+    spline_swap_step(2, data, cursor)?;
+    let at = *cursor as usize;
+    let byte = u32::from(*data.get(at)?);
+    let count = u32::from(u16::from_le_bytes([*data.get(at.checked_sub(2)?)?, *data.get(at.checked_sub(1)?)?]));
+    *cursor = cursor.wrapping_add(byte).wrapping_add(count).wrapping_add(3);
+    Some(count as i32)
+}
+
+/// FUN_009f7620, the 32-bit words a mask selects, then `n + 1` repeats of the 16-bit (`flag` set) or
+/// 8-bit (`flag` clear) elements. The cursor is first rounded up to 4. For each of the three bits `i`
+/// of the mask's low nibble: bit `i + 4` set swaps two words and counts one repeat group, else bit
+/// `i` set swaps one word. With repeat groups and `n >= 0`, `n + 1` times each group is swapped as a
+/// `step` of 2 bytes (`flag` set) or 1 byte.
+pub fn spline_swap_words(mask: u8, n: i32, flag: u32, data: &mut [u8], cursor: &mut u32) -> Option<()> {
+    if mask == 0 {
+        return Some(());
+    }
+    *cursor = cursor.wrapping_add(3) & !3;
+    let mut groups = 0u32;
+    for i in 0..3u32 {
+        if mask & (1 << (i + 4)) != 0 {
+            spline_swap_step(4, data, cursor)?;
+            spline_swap_step(4, data, cursor)?;
+            groups += 1;
+        } else if mask & (1 << i) != 0 {
+            spline_swap_step(4, data, cursor)?;
+        }
+    }
+    if groups != 0 && n >= 0 {
+        let size = if flag != 0 { 2 } else { 1 };
+        for _ in 0..(n as u32).wrapping_add(1) {
+            for _ in 0..groups {
+                spline_swap_step(size, data, cursor)?;
+            }
+        }
+    }
+    Some(())
+}
+
+/// FUN_009f78e0, a run of words: with a mask, the count prefix ([`spline_swap_count_prefix`]), the
+/// words ([`spline_swap_words`]) and the cursor rounded up to 4.
+pub fn spline_swap_word_run(mask: u8, flag: u32, data: &mut [u8], cursor: &mut u32) -> Option<()> {
+    if mask == 0 {
+        return Some(());
+    }
+    let n = spline_swap_count_prefix(mask, data, cursor)?;
+    spline_swap_words(mask, n, flag, data, cursor)?;
+    *cursor = cursor.wrapping_add(3) & !3;
+    Some(())
+}
+
+/// FUN_009f6510, the values of `kind` a mask selects: with a mask, the cursor is rounded up to the
+/// kind's alignment ([`SPLINE_KIND_ALIGN`]); with a high-nibble bit set, `n + 1` values follow (none
+/// for a negative `n`), else one; each is swapped ([`spline_swap_value`]) and the cursor moves by the
+/// kind's size ([`SPLINE_KIND_SIZE`]). `None` for a kind above 5, whose entries of those tables are
+/// other data.
+pub fn spline_swap_typed(mask: u8, n: i32, kind: u32, data: &mut [u8], cursor: &mut u32) -> Option<()> {
+    if mask == 0 {
+        return Some(());
+    }
+    let align = *SPLINE_KIND_ALIGN.get(kind as usize)?;
+    let size = SPLINE_KIND_SIZE[kind as usize];
+    *cursor = cursor.wrapping_add(align).wrapping_sub(1) & !align.wrapping_sub(1);
+    if mask & 0xF0 != 0 {
+        if n < 0 {
+            return Some(());
+        }
+        for _ in 0..(n as u32).wrapping_add(1) {
+            spline_swap_value(kind, data, *cursor)?;
+            *cursor = cursor.wrapping_add(size);
+        }
+    } else {
+        spline_swap_value(kind, data, *cursor)?;
+        *cursor = cursor.wrapping_add(size);
+    }
+    Some(())
+}
+
+/// FUN_009f7920, a run of values of `kind`: with a mask, the count prefix, the values
+/// ([`spline_swap_typed`]) and the cursor rounded up to 4.
+pub fn spline_swap_typed_run(mask: u8, kind: u32, data: &mut [u8], cursor: &mut u32) -> Option<()> {
+    if mask == 0 {
+        return Some(());
+    }
+    let n = spline_swap_count_prefix(mask, data, cursor)?;
+    spline_swap_typed(mask, n, kind, data, cursor)?;
+    *cursor = cursor.wrapping_add(3) & !3;
+    Some(())
+}
+
+/// The fields of a `hkaSplineSkeletalAnimation` (vtable `0xB6B274`) FUN_009f7ad0 reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SplineSwapObject {
+    /// `+0x10`, the transform track count.
+    pub num_transform_tracks: i32,
+    /// `+0x14`, the float track count.
+    pub num_float_tracks: i32,
+    /// `+0x28`, the number of blocks.
+    pub num_blocks: i32,
+    /// `+0x30`, where a block's value stream starts, relative to the block's start.
+    pub stream_idx: u32,
+    /// `+0x7C`, whether the data buffer needs swapping (0: nothing is done).
+    pub needs_swap: u32,
+}
+
+/// FUN_009f7ad0, the byte swap of a spline animation's blocks after load, in place. `data` is the data
+/// buffer (the object's `+0x70` pointer) and `block_offsets` the block start table (`+0x40`). Per
+/// block: the track headers start at its offset and the value stream at `streamIdx` after it. A
+/// transform track has four header bytes `h0..h3`: a run of words (mask `h1`, flag `h0 & 3`, FUN_009f78e0),
+/// a run of values (mask `h2`, kind `(h0 >> 2) & 15`, FUN_009f7920) and a run of words (mask `h3`, flag
+/// `h0 >> 6`); a float track has one byte `h`: a run of words (mask `h & 0xF9`, flag `(h >> 1) & 3`).
+/// `None` where the exe reads or writes outside the buffers, and for a kind above 5. The cursor is an
+/// offset into `data`: the exe's rounding of an address agrees where the buffer starts 16-aligned.
+pub fn spline_endian_swap(obj: &SplineSwapObject, block_offsets: &[u32], data: &mut [u8]) -> Option<()> {
+    if obj.needs_swap == 0 {
+        return Some(());
+    }
+    for block in 0..obj.num_blocks.max(0) as usize {
+        let start = *block_offsets.get(block)?;
+        let mut cursor = obj.stream_idx.wrapping_add(start);
+        let mut head = start as usize;
+        for _ in 0..obj.num_transform_tracks.max(0) {
+            // each header byte is read when its run starts, after the runs before it have swapped
+            let h0 = *data.get(head)?;
+            let h1 = *data.get(head + 1)?;
+            spline_swap_word_run(h1, u32::from(h0 & 3), data, &mut cursor)?;
+            let h2 = *data.get(head + 2)?;
+            spline_swap_typed_run(h2, u32::from((h0 >> 2) & 0xF), data, &mut cursor)?;
+            let h3 = *data.get(head + 3)?;
+            spline_swap_word_run(h3, u32::from(h0 >> 6), data, &mut cursor)?;
+            head += 4;
+        }
+        for _ in 0..obj.num_float_tracks.max(0) {
+            let h = *data.get(head)?;
+            spline_swap_word_run(h & 0xF9, u32::from((h >> 1) & 3), data, &mut cursor)?;
+            head += 1;
+        }
     }
     Some(())
 }
