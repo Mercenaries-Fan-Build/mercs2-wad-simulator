@@ -1,0 +1,24 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x005f3990
+# name: fn_005f3990_s1
+# spec_sha256: 5ac23506d770ddca5d1ce03490bc57249a3924f99abc3a9c639998fe4a2f6f38
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: record:inout48,shape:inout4
+# captures: eax,out:record,out:shape,calls
+# cases: 3
+# stub: 0 row at=0x005857e0 args=pool:word,key:word
+# stub: 1 rec at=0x0045f050 args=q:8
+# stub: 2 kind at=0x00441810 args=r:word
+# stub_args: 0 row unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x005857e0 does not say how many arguments its callers push
+# stub_args: 1 rec unchecked the exe's code at 0x0045f050 does not settle it: an indirect jump at 0x0045f050: where it goes is not in the code
+# stub_args: 2 kind unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x00441810 does not say how many arguments its callers push
+# via: 0-2 | stub rowx1
+0	returned	-	00000000000000000000000000000000000000000000000000000000000000007856341200000000aaaaaaaa00000000,cdcdcdcd	0128b900,000000000000000000000000000000000000000000000000000000000000000078563412000000000000804000000000,01cdcdcd,0100000000000000a0395f0038da7b0178563412
+1	returned	-	00000000000000000000000000000000000000000000000000000000000000000000000000000000aaaaaaaa00000000,cdcdcdcd	0128b900,000000000000000000000000000000000000000000000000000000000000000000000000000000000000804000000000,01cdcdcd,0100000000000000a0395f0038da7b0100000000
+2	returned	-	0000000000000000000000000000000000000000000000000000000000000000ffffffff00000000aaaaaaaa00000000,cdcdcdcd	0128b900,0000000000000000000000000000000000000000000000000000000000000000ffffffff000000000000804000000000,01cdcdcd,0100000000000000a0395f0038da7b01ffffffff
