@@ -612,7 +612,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(())
     })?)?;
 
-    // Pg.AddContextAction(guid, label, [range = 1.0], ...) -> true | nil (`0x5D7630`): a missing guid answers nothing, a
+    // Pg.AddContextAction(guid, label, [range = 2.0], ...) -> true | nil (`0x5D7630`): a missing guid answers nothing, a
     // missing label nil; the other arguments are read by `0x59F780`/`0x59FE40`/`0x59FB00`/`0x5A01A0`/`0x59F6D0` and only the
     // range (the first number after the label) is used by the chooser.
     let store = super::context_action::shared(lua);
@@ -624,7 +624,8 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
             let Some(object) = guid_arg(args.first())? else { return Ok(MultiValue::new()) };
             let Some(Value::String(label)) = args.get(1) else { return Ok(MultiValue::from_vec(vec![Value::Nil])) };
             let label = String::from_utf8_lossy(&label.as_bytes()).into_owned();
-            let range = lua_number(args.get(2)).unwrap_or(1.0);
+            // `0x5D76F6`..`0x5D76FE`: the number missing, the range is `[0xB92874]` = 2.0.
+            let range = lua_number(args.get(2)).unwrap_or(2.0);
             let added = s.borrow_mut().add(object, &label, range);
             Ok(MultiValue::from_vec(vec![if added { Value::Boolean(true) } else { Value::Nil }]))
         })?,
