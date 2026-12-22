@@ -1,0 +1,23 @@
+name: "0x6CDFF0 entity table holder: release +0x14 and clear the table"
+function: 0x006cdff0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# ecx = holder. Calls 0x6CE190(&this+0x14) (stub, stdcall one pointer; held value recorded), [this+0x14] = 0, then jumps to
+# 0x6CDEE0 with edx = [this+0x1C] (the table; always non-null in the cases).
+stubs:
+  - {name: release, convention: stdcall, args: [{name: slot, bytes: 4}], returns: 0, at: 0x006CE190}
+args:
+  - {name: self, kind: this, size: 0x20, fields: [{name: tp, offset: 0x1C, kind: ptr, to: tbl}, {name: w14, offset: 0x14, kind: int}]}
+  - name: tbl
+    kind: heap
+    size: 0x17008
+    fields:
+      - {name: r0, offset: 0, kind: int, edges: none}
+      - {name: r1, offset: 0x4C, kind: int, edges: none}
+      - {name: w13000, offset: 0x13000, kind: int, edges: none}
+      - {name: wa, offset: 0x15008, kind: int, edges: none}
+      - {name: wc, offset: 0x17004, kind: int, edges: none}
+capture: [this, "out:tbl", calls]
+cases: []
+generate: {seed: 0x6CDFF0, count: 2, edges: false}
