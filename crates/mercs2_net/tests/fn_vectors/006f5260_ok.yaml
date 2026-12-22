@@ -1,0 +1,43 @@
+name: "0x6F5260, the 0x50-byte record of vtable 0xBB0994 (slot +0x18): two players, the net object not busy, 0x6BB060 accepts"
+function: 0x006f5260
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Entry: ECX = the record (0x14E8730, 0x50 bytes: the next static is 0x14E8780). Reads +8 (flag; 0 returns at 0x6F5309) and the four qwords +0x30..+0x50.
+#   The message (type 4 at esp+0x10, esp+0x14 untouched, esp+0x18..0x38 = +0x30..+0x50) is built in place with pxor/movq, no import.
+# Calls, in order: 0x6CDAC0 (players; <= 1 returns at 0x6F5309); then [0x1176184] -> +0x24 (zero jumps to the clear at 0x6F5305) -> +0x5EC4 -> +0x64 ->
+#   vtable +0x1C thiscall(1) (AL != 0 returns); 0x6BB060(eax = that object, edi = &message) (AL == 0 returns). Accepted, or +0x24 zero, clears +8.
+#   Writes +8 only.
+# Variants: 006f5260_ok (busy 0, send 1), _busy (busy 1), _refuse (send 0), _p1 (one player).
+stubs:
+  - {name: players, convention: cdecl, returns: 2, at: 0x006CDAC0}
+  - {name: busy, convention: thiscall, args: [{name: this}, {name: one}], returns: 0}
+  - {name: send, convention: cdecl, args: [{name: eax, reg: eax}, {name: msg, reg: edi, bytes: 0x28}], returns: 1, at: 0x006BB060}
+args:
+  - name: rec
+    kind: this
+    size: 0x50
+    fields:
+      - {name: flag, offset: 8, kind: u8, min: 0, max: 255, default: 1}
+      - {name: w30, offset: 0x30, kind: int}
+      - {name: w34, offset: 0x34, kind: int}
+      - {name: w38, offset: 0x38, kind: int}
+      - {name: w3c, offset: 0x3C, kind: int}
+      - {name: w40, offset: 0x40, kind: int}
+      - {name: w44, offset: 0x44, kind: int}
+      - {name: w48, offset: 0x48, kind: int}
+      - {name: w4c, offset: 0x4C, kind: int}
+  - {name: g_net, kind: global, address: 0x01176184, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: net}]}
+  - {name: net, kind: heap, size: 0x40, fields: [{name: p24, offset: 0x24, kind: ptr, to: obj}]}
+  - {name: obj, kind: heap, size: 0x5ED0, fields: [{name: p, offset: 0x5EC4, kind: ptr, to: mid}]}
+  - {name: mid, kind: heap, size: 0x70, fields: [{name: p64, offset: 0x64, kind: ptr, to: ctrl}]}
+  - {name: ctrl, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: vt, kind: heap, size: 0x20, fields: [{name: slot1c, offset: 0x1C, kind: stub, to: busy}]}
+capture: [this, calls]
+cases:
+  - {rec: {flag: 0}}
+  - {rec: {flag: 1}}
+  - {rec: {flag: 255}}
+  - {rec: {flag: 1}, obj: null}
+  - {rec: {flag: 0}, obj: null}
+generate: {seed: 0x6F5260, count: 40, edges: true}
