@@ -1,0 +1,81 @@
+name: "buoyancy action vtable slot 11, 0x458270: the water height varies (a poked 12-byte routine at 0x480440 stores the global at 0x00DFCBAC through EDI and answers yes)"
+function: 0x00458270
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+libraries: [d3dx9_36.dll]
+# Same function and arguments as 00458270.yaml (read its comments). The water query 0x480440 is replaced in the image by
+#   A1 AC CB DF 00   mov eax, [0x00DFCBAC]   ; an image word the function does not use
+#   89 07            mov [edi], eax        ; EDI = the function's out-height slot
+#   B0 01            mov al, 1
+#   C2 04 00         ret 4                 ; the flag word is the one stack argument
+# so the height the function reads is the case's `h` (the global's f32), and `(h - y) - minY` and the AL gate run over varied heights.
+# This routine is the spec's own stand-in for the water (not the exe's 0x520F00); the port's water closure answers the same `h`.
+poke: [{address: 0x00480440, bytes: "A1ACCBDF008907B001C20400"}]
+args:
+  - {name: action, kind: this, size: 0x2B0, fields: [{name: drag_scale, offset: 0x2AC, kind: f32, min: 0, max: 2, default: 0.7}]}
+  - name: rec
+    kind: inout
+    size: 0x50
+    fields:
+      - {name: lx, offset: 0x00, kind: f32, min: -3, max: 3, default: 0.5, edges: none}
+      - {name: ly, offset: 0x04, kind: f32, min: -3, max: 3, default: 0.5, edges: none}
+      - {name: lz, offset: 0x08, kind: f32, min: -3, max: 3, default: 0.5, edges: none}
+      - {name: fraction, offset: 0x10, kind: f32, min: -1, max: 1, default: 0.25, edges: none}
+      - {name: buoyancy, offset: 0x14, kind: f32, min: 0, max: 3, default: 1.0}
+      - {name: drag, offset: 0x18, kind: f32, min: 0, max: 3, default: 1.0}
+      - {name: flood, offset: 0x1C, kind: f32, min: 0, max: 1, default: 0.2}
+      - {name: wx, offset: 0x20, kind: f32, min: -1, max: 1, default: 0.125, edges: none}
+      - {name: wy, offset: 0x24, kind: f32, min: -1, max: 1, default: 0.125, edges: none}
+      - {name: wz, offset: 0x28, kind: f32, min: -1, max: 1, default: 0.125, edges: none}
+      - {name: qx, offset: 0x2C, kind: f32, min: 0.05, max: 3, default: 1.0}
+      - {name: qy, offset: 0x30, kind: f32, min: 0.05, max: 3, default: 1.0, edges: none}
+      - {name: qz, offset: 0x34, kind: f32, min: 0.05, max: 3, default: 1.0, edges: none}
+      - {name: ax, offset: 0x38, kind: f32, min: 0, max: 4, default: 1.0}
+      - {name: ay, offset: 0x3C, kind: f32, min: 0, max: 4, default: 1.0, edges: none}
+      - {name: az, offset: 0x40, kind: f32, min: 0, max: 4, default: 1.0, edges: none}
+      - {name: vx, offset: 0x44, kind: f32, min: -1, max: 1, default: 0.0625, edges: none}
+      - {name: vy, offset: 0x48, kind: f32, min: -1, max: 1, default: 0.0625, edges: none}
+      - {name: vz, offset: 0x4C, kind: f32, min: -1, max: 1, default: 0.0625, edges: none}
+  - name: body
+    kind: in
+    size: 0x1C0
+    fields:
+      - {name: r00, offset: 0xE0, kind: f32, min: -1.2, max: 1.2, default: 1.0}
+      - {name: r01, offset: 0xE4, kind: f32, min: -1.2, max: 1.2, default: 0.0, edges: none}
+      - {name: r02, offset: 0xE8, kind: f32, min: -1.2, max: 1.2, default: 0.0, edges: none}
+      - {name: r10, offset: 0xF0, kind: f32, min: -1.2, max: 1.2, default: 0.0, edges: none}
+      - {name: r11, offset: 0xF4, kind: f32, min: -1.2, max: 1.2, default: 1.0}
+      - {name: r12, offset: 0xF8, kind: f32, min: -1.2, max: 1.2, default: 0.0, edges: none}
+      - {name: r20, offset: 0x100, kind: f32, min: -1.2, max: 1.2, default: 0.0, edges: none}
+      - {name: r21, offset: 0x104, kind: f32, min: -1.2, max: 1.2, default: 0.0, edges: none}
+      - {name: r22, offset: 0x108, kind: f32, min: -1.2, max: 1.2, default: 1.0}
+      - {name: tx, offset: 0x110, kind: f32, min: -5, max: 5, default: 0.0, edges: none}
+      - {name: ty, offset: 0x114, kind: f32, min: -6, max: 2, default: -3.0, edges: none}
+      - {name: tz, offset: 0x118, kind: f32, min: -5, max: 5, default: 0.0, edges: none}
+      - {name: cx, offset: 0x130, kind: f32, min: -5, max: 5, default: 0.0, edges: none}
+      - {name: cy, offset: 0x134, kind: f32, min: -5, max: 5, default: 0.0, edges: none}
+      - {name: cz, offset: 0x138, kind: f32, min: -5, max: 5, default: 0.0, edges: none}
+      - {name: inv_mass, offset: 0x19C, kind: f32, min: -0.5, max: 3, default: 0.5, edges: none}
+      - {name: lvx, offset: 0x1A0, kind: f32, min: -8, max: 8, default: 1.0, edges: none}
+      - {name: lvy, offset: 0x1A4, kind: f32, min: -8, max: 8, default: 0.5, edges: none}
+      - {name: lvz, offset: 0x1A8, kind: f32, min: -8, max: 8, default: 0.25, edges: none}
+      - {name: lvw, offset: 0x1AC, kind: f32, min: -8, max: 8, default: 0.0, edges: none}
+      - {name: avx, offset: 0x1B0, kind: f32, min: -3, max: 3, default: 0.1, edges: none}
+      - {name: avy, offset: 0x1B4, kind: f32, min: -3, max: 3, default: 0.2, edges: none}
+      - {name: avz, offset: 0x1B8, kind: f32, min: -3, max: 3, default: 0.3, edges: none}
+  - {name: force, kind: out, size: 12}
+  - {name: info, kind: in, size: 0x10, fields: [{name: inv_dt, offset: 0xC, kind: f32, min: 0, max: 120, default: 30.0, edges: none}]}
+  - {name: water, kind: global, address: 0x00DFCBAC, size: 4, fields: [{name: h, offset: 0, kind: f32, min: -8, max: 8, default: 0.5}]}
+capture: ["out:rec", "out:force"]
+cases:
+  - {}
+  # the height below the point: depth <= 0, no force
+  - {water: {h: -8.0}}
+  # a deep point: the share t is 1
+  - {water: {h: 8.0}}
+  # the height at the point exactly
+  - {water: {h: -3.5}}
+  - {water: {h: 0.0}}
+  - {water: {h: -0.25}}
+generate: {seed: 4582701, count: 120, edges: true}
