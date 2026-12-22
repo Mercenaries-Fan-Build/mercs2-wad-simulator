@@ -1,0 +1,55 @@
+# 0x004AD680, the renderer's destructor body: ecx = the renderer, plain ret. [this] = 0xBACEC8; while [this+0x6C044] != this+0x6C040:
+# entry = that link - 0x10, call vtable slot +0x2C with ecx = the entry (the method takes the entry off the list, or the loop does not
+# end); 0x4079D0 on the list at this+0x6C030 (SecuROM slot to 0x47B2D0, frees each node through 0x84ACD0 with esi = the node);
+# 0x84E620(element + 0x20) for elements 0x3FF down to 0 (callee pops 4); [this] = 0xBD7BA4; when p = [this+0xC] is non-zero: byte
+# p+4 = 0, [p] -= 1, and at zero the allocator [0xCFB25C] slot +8 frees p.
+# The vtable slot +0x2C is made to take its entry off: the bytes poked at 0x4AD980 are mov eax,[ecx+0x14]; mov edx,[ecx+0x10];
+# mov [edx+4],eax; mov [eax],edx; jmp 0x0D200000 (the recording stub "detach", which records ecx), and the vtable 0x21CB0000 names
+# 0x4AD980 in slot +0x2C. The list head 0x21D17300 = {previous, next}; textures 0x21CAD000/E000/F000 carry their link at +0x10.
+# Cases: 0, 1, 2, 3 textures; 0, 1, 2 held nodes; proxy NULL, refs 1 (freed), 2, 0 (wraps, not freed).
+function: 0x004ad680
+name: fn_004ad680
+convention: thiscall
+fpu_cw: 0x027F
+max_steps: 200000
+slots: auto
+poke:
+  - {address: 0x004AD980, bytes: "8b41148b51108942048910e97026d50c"}
+stubs:
+  - {name: detach, convention: thiscall, args: [{name: this}], returns: 0}
+  - {name: record, at: 0x0084E620, convention: stdcall, args: [{name: record}], returns: 0}
+  - {name: free, at: 0x0084ACD0, convention: cdecl, args: [{name: node, reg: esi}], returns: 0}
+  - {name: proxyfree, convention: thiscall, args: [{name: this}, {name: block}], returns: 0}
+args:
+  - {name: renderer, kind: int, default: 0x21CAB2C0, min: 0x21CAB2C0, max: 0x21CAB2C0, edges: bounded}
+  - {name: obj, kind: dump, address: 0x21CAB2C0, size: 0x10, fields: [{name: proxy, offset: 0xC, kind: int, default: 0x21CB1000}]}
+  - name: lists
+    kind: dump
+    address: 0x21D172F0
+    size: 0x18
+    fields:
+      - {name: count, offset: 0, kind: int, default: 0}
+      - {name: tail, offset: 4, kind: int, default: 0}
+      - {name: head, offset: 8, kind: int, default: 0}
+      - {name: lprev, offset: 0x10, kind: int, default: 0x21D17300}
+      - {name: lnext, offset: 0x14, kind: int, default: 0x21D17300}
+  - {name: n0, kind: dump, address: 0x21CAC000, size: 0xC, fields: [{name: value, offset: 0, kind: int, default: 0x1111}, {name: next, offset: 4, kind: int, default: 0}, {name: prev, offset: 8, kind: int, default: 0}]}
+  - {name: n1, kind: dump, address: 0x21CB5000, size: 0xC, fields: [{name: value, offset: 0, kind: int, default: 0x2222}, {name: next, offset: 4, kind: int, default: 0}, {name: prev, offset: 8, kind: int, default: 0x21CAC000}]}
+  - {name: t0, kind: dump, address: 0x21CAD000, size: 0x18, fields: [{name: vt, offset: 0, kind: int, default: 0x21CB0000}, {name: lprev, offset: 0x10, kind: int, default: 0x21D17300}, {name: lnext, offset: 0x14, kind: int, default: 0x21D17300}]}
+  - {name: t1, kind: dump, address: 0x21CAE000, size: 0x18, fields: [{name: vt, offset: 0, kind: int, default: 0x21CB0000}, {name: lprev, offset: 0x10, kind: int, default: 0x21D17300}, {name: lnext, offset: 0x14, kind: int, default: 0x21D17300}]}
+  - {name: t2, kind: dump, address: 0x21CAF000, size: 0x18, fields: [{name: vt, offset: 0, kind: int, default: 0x21CB0000}, {name: lprev, offset: 0x10, kind: int, default: 0x21D17300}, {name: lnext, offset: 0x14, kind: int, default: 0x21D17300}]}
+  - {name: vt, kind: dump, address: 0x21CB0000, size: 0x30, fields: [{name: slot2c, offset: 0x2C, kind: int, default: 0x004AD980}]}
+  - {name: proxy, kind: dump, address: 0x21CB1000, size: 8, fields: [{name: refs, offset: 0, kind: int, default: 1}, {name: alive, offset: 4, kind: int, default: 0x01010101}]}
+  - {name: alloc, kind: global, address: 0x00CFB25C, size: 4, fields: [{name: object, offset: 0, kind: int, default: 0x21CB2000}]}
+  - {name: aobj, kind: dump, address: 0x21CB2000, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x21CB3000}]}
+  - {name: avt, kind: dump, address: 0x21CB3000, size: 0xC, fields: [{name: slot8, offset: 8, kind: stub, to: proxyfree}]}
+capture: ["out:obj", "out:lists", "out:proxy", calls]
+cases:
+  - {}
+  - {obj: {proxy: 0}}
+  - {proxy: {refs: 2}}
+  - {proxy: {refs: 0}}
+  - {lists: {lnext: 0x21CAD010, lprev: 0x21CAD010}}
+  - {lists: {lnext: 0x21CAD010, lprev: 0x21CAE010}, t0: {lnext: 0x21CAE010}, t1: {lprev: 0x21CAD010}}
+  - {lists: {lnext: 0x21CAD010, lprev: 0x21CAF010, count: 2, tail: 0x21CB5000, head: 0x21CAC000}, t0: {lnext: 0x21CAE010}, t1: {lprev: 0x21CAD010, lnext: 0x21CAF010}, t2: {lprev: 0x21CAE010}, n0: {next: 0x21CB5000}}
+  - {lists: {count: 1, tail: 0x21CAC000, head: 0x21CAC000}}
