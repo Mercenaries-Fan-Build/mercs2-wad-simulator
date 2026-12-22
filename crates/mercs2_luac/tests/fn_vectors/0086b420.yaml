@@ -1,0 +1,59 @@
+# FUN_0086B420 (pc-v10, 0x86B420..0x86B4AB): `luaZ_read` (lzio.c:58). Convention (PROVEN, disassembly): ESI = ZIO*, stack arguments (b, n),
+# `ret` pops 0 (the caller pops); result in EAX = the number of bytes missing (0 when all n were read). ZIO (lzio.h:138, 32-bit): n +0,
+# p +4, reader +8, data +0xC, L +0x10.
+# Body: while n != 0: [zio.n == 0: reader(L, data, &size) (the exe's getS 0x860220); NULL / size 0 -> return the remaining n; else
+# zio.n = size, zio.p = buff]; m = min(n, zio.n); memcpy(b, p, m) (the C runtime's memcpy, 0x9EE832: `imports: auto`); zio.n -= m;
+# zio.p += m; b += m; n -= m. Cases: n = 0; n inside the current chunk; n equal to the chunk; n over the chunk with the next chunk
+# long enough (two copies); n over both chunks (the missing count); an empty reader after a short chunk; zio.n = 0 at the start.
+function: 0x0086b420
+name: fn_0086b420
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+args:
+  - name: zio
+    kind: inout
+    size: 0x14
+    reg: esi
+    fields:
+      - {name: n, offset: 0, kind: int, default: 0, edges: none}
+      - {name: p, offset: 4, kind: ptr, to: buf1}
+      - {name: reader, offset: 8, kind: int, default: 0x860220, edges: none}
+      - {name: data, offset: 0xc, kind: ptr, to: ud}
+      - {name: L, offset: 0x10, kind: int, default: 0x1234, edges: none}
+  - {name: b, kind: out, size: 0x30}
+  - {name: n, kind: int, min: 0, max: 0x40, default: 0, edges: none}
+  - name: ud
+    kind: heap
+    size: 8
+    fields:
+      - {name: buff, offset: 0, kind: ptr, to: buf2}
+      - {name: size, offset: 4, kind: int, default: 4, edges: none}
+  - name: buf1
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: w0, offset: 0, kind: int, default: 0x0d0c0b0a, edges: none}
+      - {name: w1, offset: 4, kind: int, default: 0x11100f0e, edges: none}
+      - {name: w2, offset: 8, kind: int, default: 0x15141312, edges: none}
+  - name: buf2
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: w0, offset: 0, kind: int, default: 0xff332211, edges: none}
+      - {name: w1, offset: 4, kind: int, default: 0x88776655, edges: none}
+      - {name: w2, offset: 8, kind: int, default: 0xccbbaa99, edges: none}
+      - {name: w3, offset: 12, kind: int, default: 0x00efdd00, edges: none}
+capture: [eax, "out:zio", "out:b", "out:ud"]
+cases:
+  - {n: 0, zio: {n: 4}}
+  - {n: 3, zio: {n: 4}}
+  - {n: 4, zio: {n: 4}}
+  - {n: 6, zio: {n: 4}, ud: {size: 8}}
+  - {n: 20, zio: {n: 4}, ud: {size: 8}}
+  - {n: 5, zio: {n: 2}, ud: {size: 0}}
+  - {n: 7, zio: {n: 0}, ud: {size: 16}}
+  - {n: 1, zio: {n: 0}, ud: {size: 0}}
+  - {n: 16, zio: {n: 0}, ud: {size: 16}}
+  - {n: 9, zio: {n: 12}, ud: {size: 3}}
+  - {n: 0x30, zio: {n: 12}, ud: {size: 16}}
