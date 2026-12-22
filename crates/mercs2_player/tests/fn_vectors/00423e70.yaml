@@ -1,0 +1,28 @@
+# FUN_00423E70 (pc-v10, 0x423E70..0x423E8B, 28 bytes): the seconds since a stamp of the human actor. thiscall, ecx = the stamp
+# {+0 start (i32), +4 pointer to the clock word}; the constructor 0x4255C0 stores {[0xDCBAD4], &0xDCBAD4} at PA+0x1B4 / +0x1BC /
+# +0x1C4. Reads: [ecx+4]; the word it points to; [ecx]; the float [0xF800AC] (0x39AEC33E = 1/3000, read from the image bytes,
+# no poke). Returns xmm0 = f32(i32(clock - start)) * [0xF800AC]; a null clock pointer returns 0.0 (xorps xmm0). Pops nothing.
+#   B1 clock pointer null (0x423E75 jz)          explicit cases with `clock: null` (the pointer field f4 of ecx then holds 0)
+#   B2 clock pointer set (the multiply)           default and every generated case
+#   the wrap of the 32-bit difference and the i32 -> f32 rounding: the int edges (0, 1, -1, i32::MIN, i32::MAX) in both words
+function: 0x00423e70
+name: fn_00423e70
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x10, fields: [{name: f0, offset: 0, kind: int, default: 0}, {name: f4, offset: 4, kind: ptr, to: clock}]}
+  - {name: clock, kind: heap, size: 0x10, fields: [{name: f0, offset: 0, kind: int, default: 0}]}
+capture: [xmm0_lo32]
+cases:
+  - {}
+  - {clock: null}
+  - {ecx: {f0: 5}, clock: null}
+  - {ecx: {f0: 0}, clock: {f0: 3000}}
+  - {ecx: {f0: 7}, clock: {f0: 7}}
+  - {ecx: {f0: 100}, clock: {f0: 3}}
+  - {ecx: {f0: "0x7FFFFFFF"}, clock: {f0: "0x80000000"}}
+  - {ecx: {f0: "0x80000000"}, clock: {f0: "0x7FFFFFFF"}}
+  - {ecx: {f0: 0}, clock: {f0: "0x01000001"}}
+  - {ecx: {f0: 0}, clock: {f0: "0x01000003"}}
+  - {ecx: {f0: "0xFFFFFFFF"}, clock: {f0: "0x02000001"}}
+generate: {seed: 1, count: 200, edges: true}
