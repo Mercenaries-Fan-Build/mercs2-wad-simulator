@@ -1,0 +1,60 @@
+# FUN_006A4AB0 (pc-v10, 0x6A4AB0..0x6A4B17, 104 bytes): the player's boundary lists emptied (RemoveAllBoundary's body,
+# the only caller is 0x5DCB30 at 0x5DCBEC). `BoundarySet::clear` and `clears_tell_clients` in mercs2_player boundary.rs.
+# Porter ap_player_boundary's spec, signed by hand from the disassembly (evidence/ap_player_boundary/).
+#
+# Convention: esi = the player block; no stack argument; plain `ret`.
+#
+# PROVEN from the disassembly:
+#   0x6A4AB0  byte [0xDFBD78] (Net.IsServer, written by 0x6CECF0) == 0 -> skip the notice
+#   0x6A4AB9  [esi+0x30] (the join id) == -1 -> skip;  byte [esi+0x58] (remote) != 0 -> skip
+#   0x6A4AC5  eax = [0x11761A0] (the session object); 0 -> skip;  else call 0x700AB0 (eax = session): each of the 64 client
+#             slots is sent the message through its vtable +0x14 (stubbed here; the net layer is not the port's)
+#   0x6A4AD3  slot 0 of the inclusion list (+0x260 key, +0x264 shape) := the default record (+0x2E0, +0x2E4); count +0x2E8 := 0
+#   0x6A4AF5  slot 0 of the exclusion list (+0x2F0, +0x2F4) := the default record (+0x370, +0x374); count +0x378 := 0
+# The default records are kept 0, which is what the port reads past a list's count (`RegionList::key_at`).
+function: 0x006a4ab0
+name: fn_006a4ab0
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: tell_clients, convention: cdecl, args: [{name: session, reg: eax}], returns: 0, at: 0x00700AB0}
+args:
+  - name: player
+    kind: inout
+    reg: esi
+    size: 0x380
+    fields:
+      - {name: join, offset: 0x30, kind: int, min: -1, max: 1, edges: bounded, default: 0}
+      - {name: remote, offset: 0x58, kind: u8, min: 0, max: 1, edges: bounded, default: 0}
+      - {name: d_key, offset: 0x2E0, kind: int, min: 0, max: 0, edges: none, default: 0}
+      - {name: d_shape, offset: 0x2E4, kind: int, min: 0, max: 0, edges: none, default: 0}
+      - {name: i_key0, offset: 0x260, kind: int, default: 0}
+      - {name: i_shape0, offset: 0x264, kind: int, default: 0}
+      - {name: i_count, offset: 0x2E8, kind: int, min: 0, max: 16, edges: bounded, default: 0}
+      - {name: x_key0, offset: 0x2F0, kind: int, default: 0}
+      - {name: x_shape0, offset: 0x2F4, kind: int, default: 0}
+      - {name: x_dkey, offset: 0x370, kind: int, min: 0, max: 0, edges: none, default: 0}
+      - {name: x_dshape, offset: 0x374, kind: int, min: 0, max: 0, edges: none, default: 0}
+      - {name: x_count, offset: 0x378, kind: int, min: 0, max: 16, edges: bounded, default: 0}
+  - name: server
+    kind: global
+    address: 0x00DFBD78
+    size: 4
+    fields:
+      - {name: v, offset: 0, kind: u8, min: 0, max: 1, edges: bounded, default: 0}
+  - name: session
+    kind: global
+    address: 0x011761A0
+    size: 4
+    fields:
+      - {name: v, offset: 0, kind: int, min: 0, max: 1, edges: bounded, default: 0}
+capture: ["out:player", calls]
+cases:
+  - {player: {join: 0, remote: 0, i_count: 3, x_count: 2, i_key0: 7, i_shape0: 8, x_key0: 9, x_shape0: 10}, server: {v: 1}, session: {v: 1}}
+  - {player: {join: 0, remote: 0, i_count: 3, x_count: 2}, server: {v: 0}, session: {v: 1}}
+  - {player: {join: -1, remote: 0, i_count: 16, x_count: 16}, server: {v: 1}, session: {v: 1}}
+  - {player: {join: 1, remote: 1, i_count: 1, x_count: 1}, server: {v: 1}, session: {v: 1}}
+  - {player: {join: 1, remote: 0, i_count: 0, x_count: 0}, server: {v: 1}, session: {v: 0}}
+  - {player: {join: 1, remote: 0, i_count: 5, x_count: 4}, server: {v: 1}, session: {v: 1}}
+  - {player: {join: -1, remote: 1, i_count: 5, x_count: 4}, server: {v: 0}, session: {v: 0}}
+generate: {seed: 9, count: 60, edges: true}
