@@ -153,6 +153,287 @@ impl FrameRate {
     }
 }
 
+/// `[0xB97EEC]`: the percentage scale the controller's margins take (`0x4F560E`).
+pub const MARGIN_SCALE: f32 = f32::from_bits(0x3C23_D70A);
+
+/// Slots of a [`FrameRing`] (`0x4F4C45` masks the indices with 0xF).
+pub const RING_SLOTS: usize = 16;
+
+/// Slots of a controller's history (`0x4F4C21` masks the indices with 0xFF).
+pub const HISTORY_SLOTS: usize = 256;
+
+/// The 16 weights `0x4F5BF0` writes at ring `+0x58`, as the exe's own run gave them (`tests/fn_vectors/004f5bf0.vec`,
+/// every row): `1 / (sqrt([0xBEAED0]) * [0xBEAECC])` times `pow([0xBEAEC0], x * x * [0xBEAEBC])` for `x` from `[0xBEAEC8]`
+/// in steps of `[0xBEAEB8]` (`__libm_sse2_pow`, MSVCR80), each divided by their sum. The values depend on constants alone.
+pub const RING_WEIGHT_BITS: [u32; RING_SLOTS] = [
+    0x3AE8_A745, 0x3BB2_431A, 0x3C68_C887, 0x3D01_8467, 0x3D75_A07A, 0x3DC6_79C3, 0x3E08_A9C5, 0x3E20_602E, 0x3E20_602E, 0x3E08_A9C5, 0x3DC6_79C6, 0x3D75_A07C,
+    0x3D01_8469, 0x3C68_C88B, 0x3BB2_4324, 0x3AE8_A74C,
+];
+
+/// The ring of the last 16 frame times of the mode 1 controller: the object at controller `+0x20` (`0x4F5BF0` builds it).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrameRing {
+    /// `+0`: the average is out of date.
+    pub dirty: bool,
+    /// `+4`: the weighted average of the slots in use.
+    pub sum: f32,
+    /// `+8`: the slot the next time goes in.
+    pub head: i32,
+    /// `+0xC`: the oldest slot in use.
+    pub tail: i32,
+    /// `+0x10`: the slots in use.
+    pub count: i32,
+    /// `+0x14`: every slot is in use.
+    pub full: bool,
+    /// `+0x18`: the times.
+    pub data: [f32; RING_SLOTS],
+    /// `+0x58`: the weights, oldest slot first.
+    pub weights: [f32; RING_SLOTS],
+}
+
+impl Default for FrameRing {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FrameRing {
+    /// `0x4F5BF0` (register `esi` = the ring): the flags, sum and indices cleared and the 16 weights ([`RING_WEIGHT_BITS`]).
+    /// The slots at `+0x18` are not written by the exe; the port's start at 0.
+    pub fn new() -> Self {
+        Self {
+            dirty: false,
+            sum: 0.0,
+            head: 0,
+            tail: 0,
+            count: 0,
+            full: false,
+            data: [0.0; RING_SLOTS],
+            weights: RING_WEIGHT_BITS.map(f32::from_bits),
+        }
+    }
+
+    /// `0x4F5DD0` (a SecuROM slot, `jmp [0x245A2B8]` to the VM entry `0x24F02D0`): the slots in use as two runs, each
+    /// `(first slot, length)`, `None` when the exe writes a null pointer and a length of 0. The runs come from `head`,
+    /// `tail` and `full` (the count at `+0x10` is not read): from the oldest slot to the head, or, when the head is not
+    /// past the tail, to the end of the array and then from the start of the array to the head; a head on the tail is an
+    /// empty ring unless `full` is set.
+    pub fn segments(&self) -> [Option<(usize, usize)>; 2] {
+        let head = (self.head as usize) & (RING_SLOTS - 1);
+        let tail = (self.tail as usize) & (RING_SLOTS - 1);
+        let run = |at: usize, n: usize| (n > 0).then_some((at, n));
+        if head > tail {
+            [run(tail, head - tail), None]
+        } else if head == tail && !self.full {
+            [None, None]
+        } else {
+            [run(tail, RING_SLOTS - tail), run(0, head)]
+        }
+    }
+
+    /// `0x4F5D40` (stack argument = the ring, `ret 4`; the result in `xmm0`): when the ring is out of date, the sum of the
+    /// slots in use times the weights, oldest first (`0x8405C0` over each run of [`FrameRing::segments`]); the flag is
+    /// cleared. Returns the sum.
+    pub fn average(&mut self) -> f32 {
+        if self.dirty {
+            self.sum = 0.0;
+            let [first, second] = self.segments();
+            let run = |s: Option<(usize, usize)>, w: usize| s.map_or(0.0, |(at, n)| weighted_sum(&self.data[at..at + n], &self.weights[w..w + n]));
+            let a = run(first, 0);
+            let b = run(second, first.map_or(0, |s| s.1));
+            self.sum = b + a;
+            self.dirty = false;
+        }
+        self.sum
+    }
+
+    /// The ring's part of the update `0x4F4BC0` (`0x4F4C3A..0x4F4C75`): a full ring drops its oldest time, `dt` takes the
+    /// head slot, the ring is out of date.
+    pub fn push(&mut self, dt: f32) {
+        if self.full {
+            self.tail = (self.tail.wrapping_add(1)) & 0xF;
+            self.count = self.count.wrapping_sub(1);
+            self.full = false;
+        }
+        self.data[(self.head as usize) & (RING_SLOTS - 1)] = dt;
+        self.head = (self.head.wrapping_add(1)) & 0xF;
+        if self.head == self.tail {
+            self.full = true;
+        }
+        self.count = self.count.wrapping_add(1);
+        self.dirty = true;
+    }
+}
+
+/// `0x8405C0` (count in `eax`, the two arrays on the stack, `xmm0` the result): the sum of the products, taken in order
+/// from 0.0, in single precision.
+pub fn weighted_sum(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).fold(0.0, |sum, (x, y)| x * y + sum)
+}
+
+/// `cvttss2si`: truncation, with `0x80000000` for a value the integer cannot hold.
+fn cvttss2si(v: f32) -> i32 {
+    if v.is_nan() || v >= 2_147_483_648.0 || v < -2_147_483_648.0 {
+        i32::MIN
+    } else {
+        v as i32
+    }
+}
+
+/// The mode 1 frame-rate controller: the plain 0x8D8-byte object (no vtable) that `0x4F5530` keeps at timer `+0x28`,
+/// built by `0x4F4B30` and updated by `0x4F4BC0` each frame. It holds the steps a frame takes and changes them when the
+/// frame times the ring averages say a different count fits.
+#[derive(Clone, Copy, Debug)]
+pub struct FrameController {
+    /// `+0`: steps a second, `[0x1751874]` truncated.
+    pub rate: i32,
+    /// `+4`, `+8`: the fewest and most steps a frame (`0x4F54F0`, `0x4F54B0`).
+    pub fewest: i32,
+    pub most: i32,
+    /// `+0xC`: `[0x1751888]` times [`MARGIN_SCALE`]; seconds taken off every step count's threshold.
+    pub margin_a: f32,
+    /// `+0x10`: `[0x175188C]` times [`MARGIN_SCALE`]; taken off as well for a count under the current steps.
+    pub margin_b: f32,
+    /// `+0x14`: `[0x1751890]` times the rate; the frames wanting fewer steps that make it change.
+    pub wait_fewer: f32,
+    /// `+0x18`: `[0x1751894]` times the rate; the same for more steps.
+    pub wait_more: f32,
+    /// `+0x1C`: `[0x175189A]`: compare the frame's own time, not the ring's average.
+    pub strict: bool,
+    /// `+0x20`: the last 16 frame times.
+    pub ring: FrameRing,
+    /// `+0xB8`: the steps a frame takes now.
+    pub steps: i32,
+    /// `+0xBC`: the fewest steps, as built.
+    pub base_steps: i32,
+    /// `+0xC0`: frames in a row that wanted fewer steps.
+    pub fewer_frames: i32,
+    /// `+0xC4`: frames in a row that wanted more.
+    pub more_frames: i32,
+    /// `+0xC8`, `+0xCC`, `+0xD0`, `+0xD4`: the history's write index, oldest index, count and full flag.
+    pub history_head: i32,
+    pub history_tail: i32,
+    pub history_count: i32,
+    pub history_full: bool,
+    /// `+0xD8`: the 256 `(frame time, ring average)` pairs, 8 bytes each.
+    pub history: [(f32, f32); HISTORY_SLOTS],
+}
+
+impl FrameController {
+    /// `0x4F4B30` (`edi` = the object, eight stack arguments, `ret 0x20`), arguments in the exe's order: the rate, the fewest
+    /// and most steps, the two margins `[+0xC, +0x10]`, the two waits `[+0x14, +0x18]` and the strict byte; the ring is
+    /// built by `0x4F5BF0`, the steps are the fewest.
+    pub fn new(rate: i32, fewest: i32, most: i32, margins: [f32; 2], waits: [f32; 2], strict: bool) -> Self {
+        Self {
+            rate,
+            fewest,
+            most,
+            margin_a: margins[0],
+            margin_b: margins[1],
+            wait_fewer: waits[0],
+            wait_more: waits[1],
+            strict,
+            ring: FrameRing::new(),
+            steps: fewest,
+            base_steps: fewest,
+            fewer_frames: 0,
+            more_frames: 0,
+            history_head: 0,
+            history_tail: 0,
+            history_count: 0,
+            history_full: false,
+            history: [(0.0, 0.0); HISTORY_SLOTS],
+        }
+    }
+
+    /// `0x4F4B30` as `0x4F55D1..0x4F563A` calls it for the `[framerate]` settings `cfg`: the rate truncated, the margins
+    /// ([`FrameRate::margin_up`] is `[0x1751888]`, [`FrameRate::margin_down`] `[0x175188C]`) times [`MARGIN_SCALE`], the waits
+    /// ([`FrameRate::wait_down`] is `[0x1751890]`, [`FrameRate::wait_up`] `[0x1751894]`) times the rate.
+    pub fn from_settings(cfg: &FrameRate, fewest: i32, most: i32) -> Self {
+        Self::new(
+            cvttss2si(cfg.rate),
+            fewest,
+            most,
+            [cfg.margin_up * MARGIN_SCALE, cfg.margin_down * MARGIN_SCALE],
+            [cfg.rate * cfg.wait_down, cfg.rate * cfg.wait_up],
+            cfg.strict,
+        )
+    }
+
+    /// `0x4F4BC0` (`esi` = the controller; the frame time `dt` and the `steps` the frame took on the stack, `ret 8`): each
+    /// of the `steps` takes the frame time (at most `most / rate`) into the ring and the history; then the fewest
+    /// step count whose threshold clears the ring's average (or, strict, the frame time) is compared with the current one,
+    /// and after enough frames wanting the same change the current steps take it.
+    pub fn update(&mut self, dt: f32, steps: i32) {
+        let rate = self.rate as f32;
+        let longest = self.most as f32 / rate;
+        let mut dt = dt;
+        if dt > longest {
+            dt = longest;
+        }
+        let mut measure = dt;
+        let mut left = steps;
+        if steps > 0 {
+            loop {
+                if self.history_full {
+                    self.history_tail = self.history_tail.wrapping_add(1) & 0xFF;
+                    self.history_count = self.history_count.wrapping_sub(1);
+                    self.history_full = false;
+                }
+                self.ring.push(dt);
+                let average = self.ring.average();
+                self.history[(self.history_head as usize) & (HISTORY_SLOTS - 1)] = (dt, average);
+                self.history_head = self.history_head.wrapping_add(1) & 0xFF;
+                if self.history_head == self.history_tail {
+                    self.history_full = true;
+                }
+                self.history_count = self.history_count.wrapping_add(1);
+                left -= 1;
+                if left == 0 {
+                    break;
+                }
+            }
+        }
+        if !self.strict {
+            measure = self.ring.average();
+        }
+        let inv = 1.0 / rate;
+        let (margin_b, margin_a) = (self.margin_b * inv, self.margin_a * inv);
+        let current = self.steps;
+        let mut wanted = self.fewest;
+        if wanted <= self.most {
+            loop {
+                let mut threshold = wanted as f32 * inv - margin_a;
+                if wanted < current {
+                    threshold -= margin_b;
+                }
+                if threshold >= measure {
+                    break;
+                }
+                wanted += 1;
+                if wanted > self.most {
+                    wanted = self.most;
+                    break;
+                }
+            }
+        } else {
+            wanted = self.most;
+        }
+        if wanted < current {
+            self.fewer_frames = self.fewer_frames.wrapping_add(steps);
+            self.more_frames = 0;
+        } else if wanted > current {
+            self.more_frames = self.more_frames.wrapping_add(steps);
+            self.fewer_frames = 0;
+        }
+        if (self.fewer_frames as f32 > self.wait_fewer && wanted < current) || (self.more_frames as f32 > self.wait_more && wanted > current) {
+            self.steps = wanted;
+            self.fewer_frames = 0;
+            self.more_frames = 0;
+        }
+    }
+}
+
 /// The frame's clock: the timer's fields, what `0x4C16E0` publishes, and the master update's counters.
 #[derive(Clone, Copy, Debug)]
 pub struct Time {
@@ -201,8 +482,9 @@ pub struct Time {
     pub rate: f32,
     /// The `[framerate]` settings.
     pub frame_rate: FrameRate,
-    /// The mode 1 controller's unported line is printed.
-    pub mode_1_reported: bool,
+    /// Timer `+0x28`: the mode 1 frame-rate controller, built by `0x4F5530` when the mode is 1 and torn down (`0x4F5960`)
+    /// when it is not, and by `0x4F5B70` and `0x4F5BD0`.
+    pub controller: Option<FrameController>,
 }
 
 impl Default for Time {
@@ -235,7 +517,7 @@ impl Default for Time {
             step_rate: NO_CONTROLLER_RATE,
             rate: 60.0,
             frame_rate: FrameRate::preset(1),
-            mode_1_reported: false,
+            controller: None,
         }
     }
 }
@@ -248,20 +530,21 @@ impl Time {
 
     /// Timer vtable `+0x0C`, `0x4F5B30`: the timer's fields go back to a timer that has not stepped: the sim time 0,
     /// both step counts 1, the sim dt `[0xBCD278]` ([`NOT_RUNNING_DT`]), the frame dt `[0xB977F8]` ([`DT_MIN`]) and the
-    /// byte `+0x24` ([`Time::flag_24`]) clear. The controller word at `+0x28` is cleared as well, which the port does
-    /// not hold.
+    /// byte `+0x24` ([`Time::flag_24`]) clear. The controller word at `+0x28` is cleared as well; the exe does not tear
+    /// the object down here.
     pub fn reset(&mut self) {
         self.elapsed = 0.0;
         (self.steps, self.substeps) = (1, 1);
         self.dt = NOT_RUNNING_DT;
         self.frame_dt = DT_MIN;
         self.flag_24 = false;
+        self.controller = None;
     }
 
     /// Timer vtable `+0x10`, `0x4F5B70`: the mode-1 controller at `+0x28`, when there is one, is torn down
-    /// (`0x4F5960`) and the fields go back as [`Time::reset`] sets them. The port holds no controller, so there is
-    /// nothing to tear down.
+    /// (`0x4F5960`, which frees the object) and the fields go back as [`Time::reset`] sets them.
     pub fn release(&mut self) {
+        self.controller = None;
         self.reset();
     }
 
@@ -271,9 +554,11 @@ impl Time {
         self.running = true;
     }
 
-    /// Timer vtable `+0x18`, `0x4F5BD0`: the timer stops.
+    /// Timer vtable `+0x18`, `0x4F5BD0`: the timer stops; the controller at `+0x28`, when there is one, is torn down
+    /// (`0x4F5960`).
     pub fn stop(&mut self) {
         self.running = false;
+        self.controller = None;
     }
 
     /// `0x4C16E0`: the timer's step on the frame before's measured time `real_dt`, then the published dts and the
@@ -314,10 +599,24 @@ impl Time {
         }
         let cfg = self.frame_rate;
         let mode = cfg.mode_for(self.networked);
-        // `0x4F5589..0x4F566D`: the fixed-step controller is built for mode 1 and torn down otherwise; it is not
-        // ported (the mode 1 arm), so there is none to tear down and the steps stay as they are.
+        // `0x4F5589..0x4F566D`: the fixed-step controller is built for mode 1 (again when its fewest or most steps are not
+        // the settings') and torn down otherwise; both set the step counts, to the fewest steps and to 1.
+        if mode == 1 {
+            let (fewest, most) = (cfg.fewest_steps(self.networked), cfg.most_steps(self.networked));
+            if !matches!(&self.controller, Some(c) if c.fewest == fewest && c.most == most) {
+                self.controller = Some(FrameController::from_settings(&cfg, fewest, most));
+                (self.steps, self.substeps) = (fewest, fewest);
+            }
+        } else if self.controller.take().is_some() {
+            (self.steps, self.substeps) = (1, 1);
+        }
         self.mode = mode;
-        self.step_rate = NO_CONTROLLER_RATE;
+        // `0x4F5699`: the controller's rate over its current steps, as integers; the exe faults on a zero divisor (steps
+        // are the fewest at least, which the reader clamps to 1..6), where the port keeps the last value.
+        self.step_rate = match &self.controller {
+            None => NO_CONTROLLER_RATE,
+            Some(c) => c.rate.checked_div(c.steps).map_or(self.step_rate, |q| q as f32),
+        };
         self.rate = cfg.rate;
         match mode {
             0 => {
@@ -326,8 +625,12 @@ impl Time {
                 self.dt = real_dt.clamp(DT_MIN, DT_MAX);
             }
             1 => {
-                if !std::mem::replace(&mut self.mode_1_reported, true) {
-                    println!("[unported] 0x004F4BC0 the framerate's mode 1 (adaptive) fixed-step controller: its frame average 0x4F5D40 reads the ring through the SecuROM slot 0x4F5DD0 (0x24F02D0), a stub in every capture, which the splice emulator runs without reading the ring; the step keeps its last dt and steps (the switch's default arm)");
+                // `0x4F5780..0x4F57BB`: the controller takes the frame (`0x4F4BC0`) and gives the steps a frame takes; the
+                // sim dt is the length of one step.
+                if let Some(c) = self.controller.as_mut() {
+                    c.update(real_dt, self.steps);
+                    (self.steps, self.substeps) = (c.steps, c.steps);
+                    self.dt = 1.0 / cfg.rate;
                 }
             }
             2 => {
@@ -471,6 +774,47 @@ mod tests {
         assert_eq!((f.fewest_steps(false), f.most_steps(false)), (11, 22));
     }
 
+    /// Mode 1 (presets 2 to 6): the controller is built on the first step, the fixed presets (3 and 4) keep their steps,
+    /// each step is `1 / rate` long, and `[0xD1E63C]` is the rate over the steps (`0x4F5699`).
+    #[test]
+    fn mode_1_fixed_preset_steps_the_preset_count_of_one_rate_steps() {
+        let mut t = Time::new(FrameRate::preset(3));
+        t.start();
+        t.frame_step(0.05, false, true);
+        assert!(t.controller.is_some());
+        assert_eq!((t.steps, t.substeps, t.mode), (3, 3, 1));
+        assert_eq!(t.dt, (1.0 / 60.0) * 3.0);
+        assert_eq!(t.step_rate, 20.0);
+        let mut f = FrameRate::preset(4);
+        f.rate = 60.0;
+        let mut t = Time::new(f);
+        t.start();
+        t.frame_step(0.05, false, true);
+        assert_eq!((t.steps, t.substeps, t.step_rate), (2, 2, 30.0));
+    }
+
+    /// The controller goes when the mode leaves 1, on `stop`, `release` and `reset` (`0x4F5655..0x4F566D`, `0x4F5BD0`,
+    /// `0x4F5B70`, `0x4F5B30`).
+    #[test]
+    fn the_controller_goes_with_the_mode_stop_release_and_reset() {
+        let mut t = Time::new(FrameRate::preset(5));
+        t.start();
+        t.frame_step(0.02, false, true);
+        assert!(t.controller.is_some());
+        t.frame_rate.mode = 0;
+        t.frame_step(0.02, false, true);
+        assert!(t.controller.is_none());
+        assert_eq!((t.steps, t.step_rate), (1, NO_CONTROLLER_RATE));
+        for end in [Time::stop as fn(&mut Time), Time::release, Time::reset] {
+            t.frame_rate.mode = 1;
+            t.running = true;
+            t.frame_step(0.02, false, true);
+            assert!(t.controller.is_some());
+            end(&mut t);
+            assert!(t.controller.is_none());
+        }
+    }
+
     /// Mode 2: the first multiple of a step longer than the frame, within the bounds; past the most, the
     /// frame's own time.
     #[test]
@@ -612,5 +956,219 @@ mod fn_vectors_i2_core_01 {
     #[test]
     fn fn_004f5530_hybrid_step_timer() {
         check(include_str!("../tests/fn_vectors/004f5530_hybrid.vec"), 401);
+    }
+}
+
+#[cfg(test)]
+mod fn_vectors_w_timer {
+    //! `0x4F5530` in framerate mode 1 against the exe's own bytes (`tests/fn_vectors/004f5530_mode1.yaml`: a controller at timer
+    //! `+0x28`; `004f5530_mode1_new.yaml`: none): the step's private item `Time::step_timer` with its controller, on the timer
+    //! object and globals each case gives, compared word by word with what the exe left.
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// The first two rows of each run end `fault`: the harness resolves the VM's own slots `0x02A40048` (row 0) and `0x02A4001C`
+    /// (row 1) at their first reads, inside the run (`# via: 0 | slot 0x02A40048 … bytes of body differ from the file` in the
+    /// file's header); every later row runs the entries as resolved. Those two rows are not compared.
+    fn load(text: &str, rows: usize) -> Vec<Case> {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x004f5530"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert!(v.cases[..2].iter().all(|c| c.end == End::Fault), "rows 0 and 1 are the slot resolutions");
+        let ok: Vec<Case> = v.cases.iter().skip(2).filter(|c| c.end == End::Returned).cloned().collect();
+        assert_eq!((ok.len(), v.cases.len() - 2 - ok.len()), (rows, 0), "every row after the first two returned");
+        ok
+    }
+
+    fn word(b: &[u8], o: usize) -> u32 {
+        u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+    }
+
+    fn f(b: &[u8], o: usize) -> f32 {
+        f32::from_bits(word(b, o))
+    }
+
+    /// An invalid operation gives `0xFFC00000` on any x86 processor and `0x7FC00000` on the arm64 machine the tests run on
+    /// (BRIEF_LANE.md, "The NaN an invalid operation gives"); where the exe's word is exactly the first and the port's
+    /// exactly the second they are the same result. Nothing else is loosened.
+    fn same_f32(want: u32, got: u32) -> bool {
+        want == got || (want == 0xFFC0_0000 && got == 0x7FC0_0000)
+    }
+
+    /// The port's controller from the first `0x218` bytes of the exe's object.
+    fn controller_of(b: &[u8]) -> FrameController {
+        let mut c = FrameController::new(word(b, 0) as i32, word(b, 4) as i32, word(b, 8) as i32, [f(b, 0xC), f(b, 0x10)], [f(b, 0x14), f(b, 0x18)], b[0x1C] != 0);
+        c.ring = FrameRing {
+            dirty: b[0x20] != 0,
+            sum: f(b, 0x24),
+            head: word(b, 0x28) as i32,
+            tail: word(b, 0x2C) as i32,
+            count: word(b, 0x30) as i32,
+            full: b[0x34] != 0,
+            data: std::array::from_fn(|i| f(b, 0x38 + 4 * i)),
+            weights: std::array::from_fn(|i| f(b, 0x78 + 4 * i)),
+        };
+        c.steps = word(b, 0xB8) as i32;
+        c.base_steps = word(b, 0xBC) as i32;
+        c.fewer_frames = word(b, 0xC0) as i32;
+        c.more_frames = word(b, 0xC4) as i32;
+        c.history_head = word(b, 0xC8) as i32;
+        c.history_tail = word(b, 0xCC) as i32;
+        c.history_count = word(b, 0xD0) as i32;
+        c.history_full = b[0xD4] != 0;
+        c
+    }
+
+    /// The first `0x218` bytes of the port's controller, as `controller_of` reads them.
+    fn bytes_of(c: &FrameController) -> Vec<u8> {
+        let mut b = vec![0u8; 0x218];
+        let mut put = |o: usize, w: u32| b[o..o + 4].copy_from_slice(&w.to_le_bytes());
+        put(0, c.rate as u32);
+        put(4, c.fewest as u32);
+        put(8, c.most as u32);
+        put(0xC, c.margin_a.to_bits());
+        put(0x10, c.margin_b.to_bits());
+        put(0x14, c.wait_fewer.to_bits());
+        put(0x18, c.wait_more.to_bits());
+        put(0x24, c.ring.sum.to_bits());
+        put(0x28, c.ring.head as u32);
+        put(0x2C, c.ring.tail as u32);
+        put(0x30, c.ring.count as u32);
+        for i in 0..RING_SLOTS {
+            put(0x38 + 4 * i, c.ring.data[i].to_bits());
+            put(0x78 + 4 * i, c.ring.weights[i].to_bits());
+        }
+        for (o, w) in [(0xB8, c.steps), (0xBC, c.base_steps), (0xC0, c.fewer_frames), (0xC4, c.more_frames), (0xC8, c.history_head), (0xCC, c.history_tail), (0xD0, c.history_count)] {
+            put(o, w as u32);
+        }
+        for i in 0..40 {
+            put(0xD8 + 8 * i, c.history[i].0.to_bits());
+            put(0xDC + 8 * i, c.history[i].1.to_bits());
+        }
+        b[0x1C] = u8::from(c.strict);
+        b[0x20] = u8::from(c.ring.dirty);
+        b[0x34] = u8::from(c.ring.full);
+        b[0xD4] = u8::from(c.history_full);
+        b
+    }
+
+    /// Run the port's step on the inputs of a case. `at` is the index of the timer in the case's inputs (0 without the controller
+    /// object in front of it); the others follow in the specs' order.
+    fn run(c: &Case, at: usize) -> Time {
+        let (timer, cfg, ts) = (&c.inputs[at], &c.inputs[at + 6], &c.inputs[at + 7]);
+        let frame_rate = FrameRate {
+            mode: word(cfg, 0x00) as i32,
+            net_mode: word(cfg, 0x04) as i32,
+            rate: f(cfg, 0x08),
+            min_steps: word(cfg, 0x0C) as i32,
+            max_steps: word(cfg, 0x10) as i32,
+            net_min_steps: word(cfg, 0x14) as i32,
+            net_max_steps: word(cfg, 0x18) as i32,
+            margin_up: f(cfg, 0x1C),
+            margin_down: f(cfg, 0x20),
+            wait_down: f(cfg, 0x24),
+            wait_up: f(cfg, 0x28),
+            b898: cfg[0x2C] != 0,
+            no_wait: cfg[0x2D] != 0,
+            strict: cfg[0x2E] != 0,
+        };
+        let controller = (word(timer, 0x28) != 0).then(|| controller_of(&c.inputs[0]));
+        let mut t = Time {
+            steps: word(timer, 0x10) as i32,
+            substeps: word(timer, 0x14) as i32,
+            elapsed: f(timer, 0x18),
+            dt: f(timer, 0x1C),
+            frame_dt: f(timer, 0x20),
+            running: c.inputs[at + 4][0] != 0,
+            zero_dt: c.inputs[at + 4][1] != 0,
+            mode: word(&c.inputs[at + 12], 0) as i32,
+            networked: c.inputs[at + 5][0] != 0,
+            timescale: f(ts, 0x3C),
+            second_scale: f(&c.inputs[at + 9], 0),
+            ramp_done: word(timer, 0x44) == 1,
+            step_rate: f(&c.inputs[at + 13], 0),
+            rate: f(&c.inputs[at + 14], 0),
+            frame_rate,
+            controller,
+            ..Time::default()
+        };
+        let (real_dt, paused, in_state) = (f(&c.inputs[at + 1], 0), word(&c.inputs[at + 2], 0) & 0xFF != 0, word(&c.inputs[at + 3], 0) & 0xFF != 0);
+        t.step_timer(real_dt, paused, in_state);
+        t
+    }
+
+    /// The exe's timer words and globals against the port's, the outputs in the specs' order from `at`: the timer, then the
+    /// running bytes, `[0x1175D38]`, `[0xD1E63C]`, `[0xD1EA6C]` and `[0xDFDC98]`.
+    fn compare(c: &Case, at: usize, o: usize, t: &Time) {
+        let (timer, before) = (&c.outputs[0], &c.inputs[at]);
+        let n = c.index;
+        assert_eq!(word(timer, 0x10), t.steps as u32, "case {n} +0x10 steps");
+        assert_eq!(word(timer, 0x14), t.substeps as u32, "case {n} +0x14 substeps");
+        for (o, want, name) in [(0x18, t.elapsed, "sim time"), (0x1C, t.dt, "sim dt"), (0x20, t.frame_dt, "frame dt")] {
+            assert!(same_f32(word(timer, o), want.to_bits()), "case {n} +{o:#X} {name}: exe {:#010X}, port {:#010X}", word(timer, o), want.to_bits());
+        }
+        assert_eq!(word(timer, 0x28) != 0, t.controller.is_some(), "case {n} +0x28 the controller is there");
+        assert_eq!(&timer[0x2C..0x44], &before[0x2C..0x44], "case {n} the critical section is untouched");
+        assert_eq!(word(timer, 0x44) == 1, t.ramp_done, "case {n} +0x44 the ramp word");
+        assert_eq!(&timer[0x48..], &before[0x48..], "case {n} the bytes past +0x48 are untouched");
+        let rz = &c.outputs[o + 1];
+        assert_eq!((rz[0] != 0, rz[1] != 0), (t.running, t.zero_dt), "case {n} [0x1175D2A]");
+        assert_eq!(word(&c.outputs[o + 2], 0), t.mode as u32, "case {n} [0x1175D38]");
+        assert!(same_f32(word(&c.outputs[o + 3], 0), t.step_rate.to_bits()), "case {n} [0xD1E63C]: exe {:#010X}, port {:#010X}", word(&c.outputs[o + 3], 0), t.step_rate.to_bits());
+        assert!(same_f32(word(&c.outputs[o + 4], 0), t.rate.to_bits()), "case {n} [0xD1EA6C]");
+        assert!(same_f32(word(&c.outputs[o + 5], 0), t.second_scale.to_bits()), "case {n} [0xDFDC98]");
+    }
+
+    /// `0x4F5530`, `Time::step_timer`, framerate mode 1 with a controller at timer `+0x28` (and the rows of other modes that tear
+    /// it down): kept when its fewest and most steps are the settings' (`0x4F559D..0x4F55AC`), else torn down and built again
+    /// (`0x4F55B6..0x4F563F`); the controller's bytes are compared when the exe kept the object. PARTIAL: a non-zero
+    /// `[0x1175DA0]` / `[0x1176170]` and the networked session's answer of `0x6CECF0` are not compared (the spec replaces it by
+    /// the identity on the steps).
+    #[test]
+    fn fn_004f5530_mode_1_step_timer_with_a_controller() {
+        let (mut kept, mut rebuilt, mut dropped) = (0, 0, 0);
+        for c in load(include_str!("../tests/fn_vectors/004f5530_mode1.vec"), 118) {
+            let t = run(&c, 1);
+            compare(&c, 1, 1, &t);
+            let (before, after) = (word(&c.inputs[1], 0x28), word(&c.outputs[0], 0x28));
+            if after == before && before != 0 {
+                kept += 1;
+                let want = bytes_of(&t.controller.expect("the exe kept the controller"));
+                let got = &c.outputs[1];
+                for o in (0..0x218).step_by(4) {
+                    assert!(same_f32(word(got, o), word(&want, o)), "case {} controller +{o:#X}: exe {:#010X}, port {:#010X}", c.index, word(got, o), word(&want, o));
+                }
+            } else {
+                // The teardown `0x4F5960` (a VM entry) leaves the object's bytes as they were but the ring's head, tail and full
+                // flag, which it clears; the object is freed, so the port holds nothing of it.
+                let mut want = c.inputs[0].clone();
+                want[0x28..0x30].fill(0);
+                want[0x34] = 0;
+                assert_eq!(&c.outputs[1], &want, "case {} the torn-down object's bytes", c.index);
+                if after == 0 {
+                    dropped += 1;
+                } else {
+                    rebuilt += 1;
+                }
+            }
+        }
+        assert!(kept > 0 && rebuilt > 0 && dropped > 0, "the cases keep, rebuild and drop the controller: {kept} {rebuilt} {dropped}");
+    }
+
+    /// `0x4F5530`, `Time::step_timer`, framerate mode 1 with no controller: built from the settings (`0x4F55BB..0x4F563F`) and
+    /// run for the frame. The same PARTIAL as above; the new object's own bytes are not captured (its address is the allocator's).
+    #[test]
+    fn fn_004f5530_mode_1_step_timer_builds_the_controller() {
+        let mut built = 0;
+        for c in load(include_str!("../tests/fn_vectors/004f5530_mode1_new.vec"), 112) {
+            let t = run(&c, 0);
+            compare(&c, 0, 0, &t);
+            if t.controller.is_some() {
+                built += 1;
+            }
+        }
+        assert!(built > 0, "the cases build a controller");
     }
 }
