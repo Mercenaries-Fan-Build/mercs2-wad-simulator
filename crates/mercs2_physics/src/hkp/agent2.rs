@@ -235,6 +235,15 @@ mod fn_vectors_agent2 {
         exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
     }
 
+    /// BRIEF_LANE.md "Signalling NaNs": the harness keeps a signalling NaN's bits through `fld m32`, a real x87 quiets it at
+    /// the load and the port follows the processor. On a row the vectors file marks `# nan:` (a signalling NaN was loaded)
+    /// the top mantissa bit of every NaN output is set on both sides before they are compared; every other row compares
+    /// bit for bit.
+    fn same_bits_on_row(exe: u32, port: u32, snan_row: bool) -> bool {
+        let quiet = |x: u32| if snan_row && x & 0x7F80_0000 == 0x7F80_0000 && x & 0x007F_FFFF != 0 { x | 0x0040_0000 } else { x };
+        same_bits(quiet(exe), quiet(port))
+    }
+
     fn load(text: &str, function: &str) -> Vectors {
         let v = Vectors::parse(text).expect("vectors file parses");
         assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
@@ -269,14 +278,12 @@ mod fn_vectors_agent2 {
     #[test]
     fn fn_008b2130_sphere_sphere_process() {
         let v = load(include_str!("../../tests/fn_vectors/008b2130.vec"), "0x008b2130");
-        let skip = nan_rows(&v);
+        let snan_rows = nan_rows(&v);
         let (mut added, mut removed, mut pushed, mut held, mut refused) = (0, 0, 0, 0, 0);
         let mut bad: Vec<String> = Vec::new();
         for c in &v.cases {
             assert_eq!(c.end, End::Returned, "case {} returned", c.index);
-            if skip.contains(&c.index) {
-                continue;
-            }
+            let snan_row = snan_rows.contains(&c.index);
             let (sink_in, sink_out) = (&c.inputs[8], &c.outputs[0]);
             let add_calls = word(sink_out, 8).wrapping_sub(word(sink_in, 8));
             let remove_calls = word(sink_out, 0x3C).wrapping_sub(word(sink_in, 0x3C));
@@ -309,7 +316,7 @@ mod fn_vectors_agent2 {
             if let (1, Some(p)) = (add_calls, mgr.added.first()) {
                 let want: [u32; 8] = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| word(sink_out, 0x10 + 4 * i));
                 let have = [p.position, p.separating_normal].concat().into_iter().map(f32::to_bits).collect::<Vec<_>>();
-                if !want.iter().zip(&have).all(|(&e, &g)| same_bits(e, g)) {
+                if !want.iter().zip(&have).all(|(&e, &g)| same_bits_on_row(e, g, snan_row)) {
                     fail(format!("add point: exe {want:08x?}, port {have:08x?}"));
                 }
             }
@@ -317,7 +324,7 @@ mod fn_vectors_agent2 {
                 let pts = &c.outputs[1];
                 let want: [u32; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|i| word(pts, 4 * i));
                 let have = [p.point.position, p.point.separating_normal].concat().into_iter().map(f32::to_bits).chain([p.id]).collect::<Vec<_>>();
-                if !want.iter().zip(&have).all(|(&e, &g)| same_bits(e, g)) {
+                if !want.iter().zip(&have).all(|(&e, &g)| same_bits_on_row(e, g, snan_row)) {
                     fail(format!("output point: exe {want:08x?}, port {have:08x?}"));
                 }
             }
