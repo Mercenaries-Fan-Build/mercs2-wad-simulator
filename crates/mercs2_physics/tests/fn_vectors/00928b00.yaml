@@ -29,7 +29,14 @@ args:
       {name: k4, offset: 0x80, kind: int, min: -2, max: 3},
       {name: p4, offset: 0x84, kind: int, min: -1000, max: 1000},
       {name: k5, offset: 0xA0, kind: int, min: -2, max: 3},
-      {name: p5, offset: 0xA4, kind: int, min: -1000, max: 1000}]}
+      {name: p5, offset: 0xA4, kind: int, min: -1000, max: 1000},
+      # review: the last dword of each record (the exe moves all 0x20 bytes: two 16-byte halves), so a short move shows
+      {name: t0, offset: 0x1C, kind: int, min: -1000, max: 1000},
+      {name: t1, offset: 0x3C, kind: int, min: -1000, max: 1000},
+      {name: t2, offset: 0x5C, kind: int, min: -1000, max: 1000},
+      {name: t3, offset: 0x7C, kind: int, min: -1000, max: 1000},
+      {name: t4, offset: 0x9C, kind: int, min: -1000, max: 1000},
+      {name: t5, offset: 0xBC, kind: int, min: -1000, max: 1000}]}
   - {name: lo, kind: int, min: 0, max: 0, edges: none}
   - {name: hi, kind: int, min: 5, max: 5, edges: none}
 capture: ["out:base"]
