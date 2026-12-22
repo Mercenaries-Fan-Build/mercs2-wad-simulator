@@ -239,7 +239,7 @@ pub fn channel_multipliers(words: &[u32; 17], rng: &mut PalRng) -> [f32; 6] {
 }
 
 /// `FUN_0083f7e0`: a curve at `x`.
-pub(crate) fn curve(points: &[(f32, f32)], param: u32, x: f32) -> Result<f32, AutomationError> {
+pub fn curve(points: &[(f32, f32)], param: u32, x: f32) -> Result<f32, AutomationError> {
     let Some(&(x0, y0)) = points.first() else {
         return Err(AutomationError::PastLastPoint { param, value: x });
     };
