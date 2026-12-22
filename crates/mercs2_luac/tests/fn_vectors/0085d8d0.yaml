@@ -1,0 +1,66 @@
+# FUN_0085D8D0 (pc-v10, 0x85D8D0..0x85D91A): `lua_objlen` (lapi.c). Custom convention (PROVEN, disassembly): ECX = idx, EDI = L
+# (`mov edx,edi; call index2adr`), result in EAX, saves ESI, `ret` pops 0. Switch on tag-3 (jump table at 0x85D91C: 0x85D902,
+# 0x85D8EC, 0x85D8FA, 0x85D916, 0x85D8F3):
+#   tag 3 number    -> 0x85D902: luaV_tostring(L, o) (0x865B30) then the new string's length   NOT reached: it allocates a string in G
+#   tag 4 string    -> [[o]+0xC]                                                                cases idx 3 / 4 (sa / sb)
+#   tag 5 table     -> luaH_getn (0x869AA0), a tail jump                                        NOT reached: needs a Table block
+#   tag 6 function  -> 0                                                                         case t0 6
+#   tag 7 userdata  -> [[o]+0x10]                                                                case t0 7 (slot 0's value is `ud`)
+#   tags outside 3..7 -> 0                                                                       cases t0 0, 1, 2, 8; idx 5
+# Layout as 0085d780.yaml (L in EDI); slot 0's value word is a pointer to `ud` (len at +0x10) so a userdata slot has an object.
+function: 0x0085d8d0
+name: fn_0085d8d0
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0245d6d0, bytes: "8c22b900"}
+  - {address: 0x00b92290, bytes: "00000000"}
+args:
+  - {name: idx, kind: int, reg: ecx, edges: none, default: 1}
+  - name: L
+    kind: in
+    reg: edi
+    size: 0x80
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x20}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: g, offset: 16, kind: ptr, to: g}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: gt_v, offset: 0x44, kind: ptr, to: gt}
+      - {name: gt_t, offset: 0x48, kind: int, default: 5, edges: none}
+  - name: stk
+    kind: heap
+    size: 0x100
+    fields:
+      - {name: v0, offset: 0, kind: ptr, to: ud}
+      - {name: t0, offset: 4, kind: int, default: 7, edges: none}
+      - {name: n1, offset: 8, kind: f32, default: 0.0, edges: none}
+      - {name: t1, offset: 12, kind: int, default: 6, edges: none}
+      - {name: s2, offset: 16, kind: ptr, to: sa}
+      - {name: t2, offset: 20, kind: int, default: 4, edges: none}
+      - {name: s3, offset: 24, kind: ptr, to: sb}
+      - {name: t3, offset: 28, kind: int, default: 4, edges: none}
+  - {name: ud, kind: heap, size: 0x30, fields: [{name: len, offset: 0x10, kind: int, default: 0, edges: none}]}
+  - {name: sa, kind: heap, size: 0x30}
+  - {name: sb, kind: heap, size: 0x30}
+  - {name: g, kind: heap, size: 0x80}
+  - {name: ci, kind: heap, size: 0x20}
+  - {name: gt, kind: heap, size: 0x20}
+capture: [eax]
+cases:
+  - {idx: 3, sa: "0000000000000000000000000400000031322e3500000000000000000000000000000000000000000000000000000000"}   # "12.5": 4
+  - {idx: 3, sa: "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}   # "": 0
+  - {idx: 3, sa: "0000000000000000000000001a000000312e303030303030303539363034363434373735333930363236000000000000"}   # 26 chars
+  - {idx: 3, sa: "000000000000000000000000ff0000000000000000000000000000000000000000000000000000000000000000000000"}   # len 255 (the length word alone)
+  - {idx: 4, sb: "000000000000000000000000080000002d312e3235652d33000000000000000000000000000000000000000000000000"}   # 8
+  - {idx: -1, sb: "000000000000000000000000080000002d312e3235652d33000000000000000000000000000000000000000000000000"}   # 8 through idx -1
+  - {idx: 1, ud: {len: 0}}
+  - {idx: 1, ud: {len: 1}}
+  - {idx: 1, ud: {len: 100}}
+  - {idx: 1, ud: {len: 4096}}
+  - {idx: 2}
+  - {idx: 1, stk: {t0: 0}}
+  - {idx: 1, stk: {t0: 1}}
+  - {idx: 1, stk: {t0: 2}}
+  - {idx: 1, stk: {t0: 8}}
+  - {idx: 5}
