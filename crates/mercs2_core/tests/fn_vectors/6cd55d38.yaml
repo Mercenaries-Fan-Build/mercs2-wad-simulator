@@ -1,0 +1,83 @@
+name: MSVCR80 __libm_sse2_atan2, 0x6CD55D38 (the exe's thunk 0xA74B6C jumps through [0xB052B4] to it)
+function: 0x6CD55D38
+convention: cdecl
+fpu_cw: 0x027F
+# Reads: y in xmm0's low double, x in xmm1's low double; the table at 0x6CD6CB60..0x6CD6D71F (read-only in the DLL).
+# Writes: the result in xmm0's low double. cdecl, the ret pops 0. The routine is the SSE2 body the import points at
+# directly (no dispatch). Branches reached: the table reduction (the +-1000 draws and the explicit pairs), the
+# tiny-ratio block 0x6CD55F16 (|y| << |x|, 1e-4 against 7e3 and the 1e-300 pair), the by-exponent fallback
+# 0x6CD55FC9 (1e-300 against 1e300 and the reverse, both signs of x), the scaled path 0x6CD56033 (denormal, 1e-300 and
+# 1e300 pairs), zero and denormal y and x (0x6CD560BA, 0x6CD560DA, 0x6CD56202, 0x6CD5622B), infinities and NaNs in
+# either operand (0x6CD560F9, 0x6CD56141, 0x6CD5618C, 0x6CD561B1) and the NaN/inf rows the generator's edges add.
+args:
+  - {name: y, kind: f64, reg: xmm0, min: -1000, max: 1000}
+  - {name: x, kind: f64, reg: xmm1, min: -1000, max: 1000}
+capture: [xmm0_lo64]
+cases:
+  - [1.0, 1.0]
+  - [0.0, 1.0]
+  - [0.0, -1.0]
+  - [-0.0, 1.0]
+  - [-0.0, -1.0]
+  - [0.0, 0.0]
+  - [-0.0, 0.0]
+  - [0.0, -0.0]
+  - [-0.0, -0.0]
+  - [1.0, 0.0]
+  - [-1.0, 0.0]
+  - [1.0, -0.0]
+  - [-1.0, -0.0]
+  - [1e-310, 0.0]
+  - [-1e-310, 0.0]
+  - [0.0, 1e-310]
+  - [0.0, -1e-310]
+  - [-0.0, -1e-310]
+  - [1e-310, 1e-310]
+  - [-1e-310, 1e-310]
+  - [1e-310, -1e-310]
+  - [1e-310, 1.0]
+  - [1.0, 1e-310]
+  - [-1.0, -1e-310]
+  - ["inf", 1.0]
+  - ["-inf", 1.0]
+  - ["inf", -1.0]
+  - [1.0, "inf"]
+  - [-1.0, "inf"]
+  - [1.0, "-inf"]
+  - [-1.0, "-inf"]
+  - ["inf", "inf"]
+  - ["-inf", "inf"]
+  - ["inf", "-inf"]
+  - ["-inf", "-inf"]
+  - ["nan", 1.0]
+  - [1.0, "nan"]
+  - ["nan", "nan"]
+  - ["nan", "inf"]
+  - ["inf", "nan"]
+  - [0.0, "nan"]
+  - ["nan", 0.0]
+  - [1e-4, 7000.0]
+  - [-1e-4, 7000.0]
+  - [1e-4, -7000.0]
+  - [-1e-4, -7000.0]
+  - [1e-300, 1e-30]
+  - [1e-300, 1e300]
+  - [1e300, 1e-300]
+  - [-1e300, 1e-300]
+  - [1e-300, -1e300]
+  - [-1e-300, -1e300]
+  - [1e300, 1e300]
+  - [1e300, -1e300]
+  - [1e-300, 1e-300]
+  - [1e30, 1e-30]
+  - [1e-30, 1e30]
+  - [1.0, 32.0]
+  - [32.0, 1.0]
+  - [1.0, 1e6]
+  - [1e6, 1.0]
+  - [3.0, 3.0]
+  - [0.5, 1.0]
+  - [2.0, 1.0]
+generate: {seed: 11, count: 4000}
+libraries: [msvcr80.dll]
+imports: auto
