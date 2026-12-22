@@ -1,0 +1,75 @@
+# 0x00627620 = the Set-colour core (vtable +0x48 of a widget); the port's WidgetTree::set_color (pub, widget.rs).
+# Read from the exe (pc-v10, ghidra_disassemble 0x00627620..0x0062768D):
+#   xorps xmm0,xmm0                       xmm0 = 0.0
+#   edi = [esp+4]                         the rgba pointer (stack argument 1)
+#   for each channel k at [edi+4k] (k = 0..3): xmm1 = channel; if xmm1 < 0 or unordered (COMISS sets CF) skip;
+#       else [ecx+0x50+4k] = xmm1           (a negative channel, or a NaN, leaves the old value; -0.0 is stored)
+#   if byte [esp+8] (the propagate dword's low byte) is nonzero:
+#       esi = [ecx+0xF0]                   the children list head node: {next at +0, item at +8}
+#       loop: ecx = [esi+8]; if 0 exit; eax=[ecx]; edx=[eax+0x48]; push 1; push edi; call edx
+#             (each child gets propagate 1 and the same rgba pointer); esi = [esi]; ecx = [esi+8]; loop while nonzero
+# Reads: the rgba floats, [ecx+0xF0], each node's +0 and +8, each child's vtable pointer at +0 and its slot at +0x48.
+# Writes: [ecx+0x50..0x5C] (channels that are not negative and not NaN) and the same in each child reached.
+# No imports; no fs.
+#
+# Branches and the case that reaches each:
+#   the channel test, taken and not taken: the rgba rows R1 (all stored) and R2 (negatives skipped; -0.0 stored)
+#   the NaN channel (unordered COMISS): R3 (nan and a signalling NaN are skipped)
+#   the propagate test, zero and nonzero: propagate 0 and 1 on every row
+#   the list, empty / one / two / three children: child1, child2, child3 NULLed as in 00627690.yaml
+# Every case has the colour at 0.5 in the object and in each child, so a stored and a skipped channel differ.
+function: 0x00627620
+name: fn_00627620_set_color
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: obj, kind: this, size: 0x100, fields: [{name: c0, offset: 80, kind: f32, default: 0.5}, {name: c1, offset: 84, kind: f32, default: 0.5}, {name: c2, offset: 88, kind: f32, default: 0.5}, {name: c3, offset: 92, kind: f32, default: 0.5}, {name: list, offset: 240, kind: ptr, to: head}]}
+  - {name: rgba, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: fc, offset: 12, kind: f32, default: 0.0}]}
+  - {name: propagate, kind: int, min: 0, max: 1}
+  - {name: head, kind: heap, size: 0x10, fields: [{name: next, offset: 0, kind: ptr, to: n2}, {name: item, offset: 8, kind: ptr, to: child1}]}
+  - {name: n2, kind: heap, size: 0x10, fields: [{name: next, offset: 0, kind: ptr, to: n3}, {name: item, offset: 8, kind: ptr, to: child2}]}
+  - {name: n3, kind: heap, size: 0x10, fields: [{name: next, offset: 0, kind: ptr, to: n4}, {name: item, offset: 8, kind: ptr, to: child3}]}
+  - {name: n4, kind: heap, size: 0x10, fields: [{name: next, offset: 0, kind: int, default: 0}, {name: item, offset: 8, kind: int, default: 0}]}
+  - {name: child1, kind: heap, size: 0x100, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: c0, offset: 80, kind: f32, default: 0.5}, {name: c1, offset: 84, kind: f32, default: 0.5}, {name: c2, offset: 88, kind: f32, default: 0.5}, {name: c3, offset: 92, kind: f32, default: 0.5}, {name: list, offset: 240, kind: ptr, to: empty}]}
+  - {name: child2, kind: heap, size: 0x100, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: c0, offset: 80, kind: f32, default: 0.5}, {name: c1, offset: 84, kind: f32, default: 0.5}, {name: c2, offset: 88, kind: f32, default: 0.5}, {name: c3, offset: 92, kind: f32, default: 0.5}, {name: list, offset: 240, kind: ptr, to: empty}]}
+  - {name: child3, kind: heap, size: 0x100, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: c0, offset: 80, kind: f32, default: 0.5}, {name: c1, offset: 84, kind: f32, default: 0.5}, {name: c2, offset: 88, kind: f32, default: 0.5}, {name: c3, offset: 92, kind: f32, default: 0.5}, {name: list, offset: 240, kind: ptr, to: empty}]}
+  - {name: empty, kind: heap, size: 0x10, fields: [{name: next, offset: 0, kind: int, default: 0}, {name: item, offset: 8, kind: int, default: 0}]}
+  - {name: vt, kind: heap, size: 0x60, fields: [{name: set_color, offset: 72, kind: int, default: "0x00627620"}]}
+capture: [this, "out:child1", "out:child2", "out:child3"]
+cases:
+  # R1: every channel stored
+  - {rgba: {f0: 0.25, f4: 0.5, f8: 0.75, fc: 1.0}, propagate: 0, child1: null}
+  - {rgba: {f0: 0.25, f4: 0.5, f8: 0.75, fc: 1.0}, propagate: 1, child1: null}
+  - {rgba: {f0: 0.25, f4: 0.5, f8: 0.75, fc: 1.0}, propagate: 0, child2: null}
+  - {rgba: {f0: 0.25, f4: 0.5, f8: 0.75, fc: 1.0}, propagate: 1, child2: null}
+  - {rgba: {f0: 0.25, f4: 0.5, f8: 0.75, fc: 1.0}, propagate: 0, child3: null}
+  - {rgba: {f0: 0.25, f4: 0.5, f8: 0.75, fc: 1.0}, propagate: 1, child3: null}
+  - {rgba: {f0: 0.25, f4: 0.5, f8: 0.75, fc: 1.0}, propagate: 0}
+  - {rgba: {f0: 0.25, f4: 0.5, f8: 0.75, fc: 1.0}, propagate: 1}
+  # R2: negatives skipped, -0.0 stored
+  - {rgba: {f0: -1.0, f4: -0.5, f8: "-0", fc: 0.0}, propagate: 0, child1: null}
+  - {rgba: {f0: -1.0, f4: -0.5, f8: "-0", fc: 0.0}, propagate: 1, child1: null}
+  - {rgba: {f0: -1.0, f4: -0.5, f8: "-0", fc: 0.0}, propagate: 0, child2: null}
+  - {rgba: {f0: -1.0, f4: -0.5, f8: "-0", fc: 0.0}, propagate: 1, child2: null}
+  - {rgba: {f0: -1.0, f4: -0.5, f8: "-0", fc: 0.0}, propagate: 0, child3: null}
+  - {rgba: {f0: -1.0, f4: -0.5, f8: "-0", fc: 0.0}, propagate: 1, child3: null}
+  - {rgba: {f0: -1.0, f4: -0.5, f8: "-0", fc: 0.0}, propagate: 0}
+  - {rgba: {f0: -1.0, f4: -0.5, f8: "-0", fc: 0.0}, propagate: 1}
+  # R3: infinities stored; a quiet NaN and a signalling NaN are skipped (unordered compare)
+  - {rgba: {f0: "inf", f4: "-inf", f8: "nan", fc: "0x7f800001"}, propagate: 0, child1: null}
+  - {rgba: {f0: "inf", f4: "-inf", f8: "nan", fc: "0x7f800001"}, propagate: 1, child1: null}
+  - {rgba: {f0: "inf", f4: "-inf", f8: "nan", fc: "0x7f800001"}, propagate: 0, child2: null}
+  - {rgba: {f0: "inf", f4: "-inf", f8: "nan", fc: "0x7f800001"}, propagate: 1, child2: null}
+  - {rgba: {f0: "inf", f4: "-inf", f8: "nan", fc: "0x7f800001"}, propagate: 0, child3: null}
+  - {rgba: {f0: "inf", f4: "-inf", f8: "nan", fc: "0x7f800001"}, propagate: 1, child3: null}
+  - {rgba: {f0: "inf", f4: "-inf", f8: "nan", fc: "0x7f800001"}, propagate: 0}
+  - {rgba: {f0: "inf", f4: "-inf", f8: "nan", fc: "0x7f800001"}, propagate: 1}
+  # R4: the largest finite value, a denormal, the smallest normal, zero
+  - {rgba: {f0: 3.4028235e38, f4: 1.0e-45, f8: 1.17549435e-38, fc: 0.0}, propagate: 0, child1: null}
+  - {rgba: {f0: 3.4028235e38, f4: 1.0e-45, f8: 1.17549435e-38, fc: 0.0}, propagate: 1, child1: null}
+  - {rgba: {f0: 3.4028235e38, f4: 1.0e-45, f8: 1.17549435e-38, fc: 0.0}, propagate: 0, child2: null}
+  - {rgba: {f0: 3.4028235e38, f4: 1.0e-45, f8: 1.17549435e-38, fc: 0.0}, propagate: 1, child2: null}
+  - {rgba: {f0: 3.4028235e38, f4: 1.0e-45, f8: 1.17549435e-38, fc: 0.0}, propagate: 0, child3: null}
+  - {rgba: {f0: 3.4028235e38, f4: 1.0e-45, f8: 1.17549435e-38, fc: 0.0}, propagate: 1, child3: null}
+  - {rgba: {f0: 3.4028235e38, f4: 1.0e-45, f8: 1.17549435e-38, fc: 0.0}, propagate: 0}
+  - {rgba: {f0: 3.4028235e38, f4: 1.0e-45, f8: 1.17549435e-38, fc: 0.0}, propagate: 1}
