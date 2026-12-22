@@ -1,0 +1,17 @@
+# 0x8946F0: matrix times matrix into the first, thiscall, `ret 4`: ecx = this (0x30 bytes, in and out), [esp+4] = m.
+# CALL 0x894500 (run as the exe has it) forms each row of this times m in a stack temporary; the twelve floats are then
+# copied back into this, each `FLD` / `FSTP`. Reads x, y, z of this's rows and m's. Writes this's twelve floats.
+# No branch of its own: every case runs all of it.
+function: 0x008946f0
+name: fn_008946f0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: this, kind: this, size: 0x30, fields: [{name: m0_0, offset: 0, kind: f32, min: -4, max: 4}, {name: m0_1, offset: 4, kind: f32, min: -4, max: 4}, {name: m0_2, offset: 8, kind: f32, min: -4, max: 4}, {name: m1_0, offset: 16, kind: f32, min: -4, max: 4}, {name: m1_1, offset: 20, kind: f32, min: -4, max: 4}, {name: m1_2, offset: 24, kind: f32, min: -4, max: 4}, {name: m2_0, offset: 32, kind: f32, min: -4, max: 4}, {name: m2_1, offset: 36, kind: f32, min: -4, max: 4}, {name: m2_2, offset: 40, kind: f32, min: -4, max: 4}]}
+  - {name: m, kind: in, size: 0x30, fields: [{name: m0_0, offset: 0, kind: f32, min: -4, max: 4}, {name: m0_1, offset: 4, kind: f32, min: -4, max: 4}, {name: m0_2, offset: 8, kind: f32, min: -4, max: 4}, {name: m1_0, offset: 16, kind: f32, min: -4, max: 4}, {name: m1_1, offset: 20, kind: f32, min: -4, max: 4}, {name: m1_2, offset: 24, kind: f32, min: -4, max: 4}, {name: m2_0, offset: 32, kind: f32, min: -4, max: 4}, {name: m2_1, offset: 36, kind: f32, min: -4, max: 4}, {name: m2_2, offset: 40, kind: f32, min: -4, max: 4}]}
+capture: [eax, "out:this"]
+cases:
+  - {}
+  - {this: {m0_0: "0x7fc00000"}, m: {m0_0: "0xffe00000"}}
+  - {this: {m0_0: "0xffe00000"}, m: {m0_0: "0x7fc00000"}}
+generate: {seed: 22, count: 250, edges: true}
