@@ -1,0 +1,29 @@
+name: network manager enable refresh, 0x6C8DE0 (Session::refresh_enabled)
+function: 0x006c8de0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Reads: ecx = the network manager, the static object 0x14CF228 (the manager's vtable +0x14, 0xBCFE98, is the only reference).
+# Globals read: [0x17C0BC0] dword (net_flag), [0x17C0BC8] dword (net mode).
+# Writes +0x158 byte: 1, then 0 when net_flag == 0 (0x6C8E01). Otherwise, when the mode is 1, esi = ecx, calls 0x6C8EE0 (register
+#   argument esi, not ported: a recording stub) and builds an event on the stack with the word 0x44 first and posts it through
+#   0x4BDE40 (one stack argument, callee pops it, not ported here: a recording stub, 4 bytes behind the pointer recorded).
+# Branches: net_flag == 0 (cases 0, 1), mode != 1 with the flag set (cases 2, 3), mode == 1 with the flag set (case 4 on).
+stubs:
+  - {name: hook, convention: cdecl, args: [{name: self, reg: esi}], returns: 0, at: 0x006C8EE0}
+  - {name: post, convention: stdcall, args: [{name: ev, bytes: 4}], returns: 0, at: 0x004BDE40}
+args:
+  - {name: mgr, kind: int, reg: ecx, edges: bounded, min: 0x014CF228, max: 0x014CF228, default: 0x014CF228}
+  - {name: g_flag, kind: global, address: 0x017C0BC0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: g_en, kind: global, address: 0x014CF380, size: 1, fields: [{name: v, offset: 0, kind: u8}]}
+capture: ["mem:0x014CF380:1", calls]
+cases:
+  - {mgr: "0x014CF228", g_flag: {v: 0}, g_mode: {v: 1}, g_en: {v: 0}}
+  - {mgr: "0x014CF228", g_flag: {v: 0}, g_mode: {v: 0}, g_en: {v: 1}}
+  - {mgr: "0x014CF228", g_flag: {v: 1}, g_mode: {v: 0}, g_en: {v: 0}}
+  - {mgr: "0x014CF228", g_flag: {v: 7}, g_mode: {v: 2}, g_en: {v: 1}}
+  - {mgr: "0x014CF228", g_flag: {v: 1}, g_mode: {v: 1}, g_en: {v: 0}}
+  - {mgr: "0x014CF228", g_flag: {v: -1}, g_mode: {v: 1}, g_en: {v: 1}}
+  - {mgr: "0x014CF228", g_flag: {v: 0x100}, g_mode: {v: 1}, g_en: {v: 255}}
+generate: {seed: 8, count: 30, edges: true}
