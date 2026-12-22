@@ -271,3 +271,56 @@ impl HavokWorld {
         *(if in_active != 0 { &mut self.active } else { &mut self.inactive }) = arr;
     }
 }
+
+/// The exe's own bytes for the functions this file's items are named by (`tests/fn_vectors/<va>.yaml`, run by
+/// `mercs2_probe fn-vectors`).
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// Parse a vectors file and check it is for `function` and for the image above.
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    /// The little-endian word at `off` of a captured buffer.
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// `0x896590` (`UnionFind::new`): the object takes the holder pointer and `n` (`this+4`, the exe's `+0` the holder,
+    /// which is not compared: the holder's address is not an input the vectors record), and the holder's data gets `n`
+    /// dwords of −1 and nothing else. The port's [`UnionFind::new`] builds the same `n` roots. The test compares the
+    /// `n` dwords with the port's parents bit for bit, and asserts the exe leaves the bytes past them as they came in.
+    /// The rows use `n` in 0..=16 (the port takes a usize; the exe's `n <= 0` path is the `n = 0` row).
+    #[test]
+    fn fn_00896590_union_find_new() {
+        let v = load(include_str!("../../tests/fn_vectors/00896590.vec"), "0x00896590");
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every row returned");
+        let mut zero = 0;
+        for c in ok {
+            let n = c.input_u32(2);
+            assert!(n <= 16, "case {} n {n} is within the port's range", c.index);
+            let (data_in, data_out) = (&c.inputs[3], &c.outputs[1]);
+            assert_eq!(word(&c.outputs[0], 4), n, "case {} this+4 is n", c.index);
+            let uf = UnionFind::new(n as usize);
+            assert_eq!(uf.parent.len(), n as usize, "case {} the port's n roots", c.index);
+            for (i, p) in uf.parent.iter().enumerate() {
+                assert_eq!(*p as u32, word(data_out, 4 * i), "case {} root {i}", c.index);
+            }
+            assert_eq!(data_out[4 * n as usize..], data_in[4 * n as usize..], "case {} bytes past n unchanged", c.index);
+            if n == 0 {
+                zero += 1;
+            }
+        }
+        assert!(zero > 0, "the rows reach n = 0 (no fill)");
+    }
+}
