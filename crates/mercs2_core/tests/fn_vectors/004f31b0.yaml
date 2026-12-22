@@ -1,0 +1,44 @@
+name: delete queue consumer unregister, 0x4F31B0 (DeleteQueue::unregister, caller 0x4F2970)
+function: 0x004f31b0
+convention: cdecl
+pops: 0
+# The body is integer code; 0x027F is the main thread's control word (see 004f5b30.yaml). The compaction it calls,
+# 0x4F3310 (jmp [0x245A174] -> native body 0x6C74B0, DeleteQueue::compact), is a recording stub here: the harness's slot
+# mapping reads a pointer inside 0x6C74B0 (`[0x24607C8]` = 0x1709778, the tag array) as a body address and lays the dump's
+# bytes over the tag array, so the real compaction cannot run on a case's tags. The test checks that the port calls its
+# compaction in exactly the cases where the exe calls the stub, and compares every other word.
+fpu_cw: 0x027F
+stubs:
+  - {name: compact, convention: cdecl, args: [], returns: 0, at: 0x004F3310}
+# Reads: [0x1175D2C] (the registration handle, `~index`; 0 = none; 0x4F31B0 tests it at once), then with ecx = ~handle:
+#   [0x16E9734] (u16 mask) anded with ~(1<<cl) (0x4F31CA, written back unconditionally),
+#   [ecx*4 + 0x16E9738] (the consumer's pending count; tested != 0 at 0x4F31D1, `jz`),
+#   [0x16E9730] (the record count; the walk's `jle` at 0x4F31E7) and the tags (u16 each) from 0x1709778.
+# Writes: the mask, then (pending != 0): each tag &= ~bit (0x4F31F0), pending[ecx] = 0 (0x4F320E), the compaction when some
+#   tag is 0 (0x4F321C -> 0x4F3310, the compaction, recorded here and not run), and last [0x1175D2C] = 0.
+# Returns nothing (eax is not a value); pops 0.
+# Branches and the case that reaches each:
+#   handle 0                      -> jz 0x4F322C, no write                         (first case, and generated h = 0)
+#   pending == 0                  -> jz at 0x4F31D9: mask bit cleared, handle 0, tags untouched  (4th case, generated)
+#   count <= 0 with pending != 0  -> the walk is skipped, bl = 0, pending = 0      (5th case)
+#   a tag becomes 0               -> bl = 1 -> compaction                          (2nd, 6th, 7th cases)
+#   no tag becomes 0              -> no compaction                                 (3rd case)
+# The handle is bounded to 0 and ~i for i in 0..15 (what 0x5006B0 returns: ~index of a free bit under 16, else 0); the
+# index >= 16 case reads past the pending array in the exe, and the port does not take such a handle.
+args:
+  - {name: reg, kind: global, address: 0x01175D2C, size: 4, fields: [{name: h, offset: 0, kind: int, min: -16, max: 0, edges: bounded}]}
+  - {name: head, kind: global, address: 0x016E9730, size: 8, fields: [{name: count, offset: 0, kind: int, min: 0, max: 12, edges: bounded}, {name: mask, offset: 4, kind: u16}]}
+  - {name: pend, kind: global, address: 0x016E9738, size: 64, fields: [{name: p0, offset: 0, kind: int, min: -1, max: 1}, {name: p1, offset: 4, kind: int, min: -1, max: 1}, {name: p2, offset: 8, kind: int, min: -1, max: 1}, {name: p3, offset: 12, kind: int, min: -1, max: 1}, {name: p4, offset: 16, kind: int, min: -1, max: 1}, {name: p5, offset: 20, kind: int, min: -1, max: 1}, {name: p6, offset: 24, kind: int, min: -1, max: 1}, {name: p7, offset: 28, kind: int, min: -1, max: 1}, {name: p8, offset: 32, kind: int, min: -1, max: 1}, {name: p9, offset: 36, kind: int, min: -1, max: 1}, {name: p10, offset: 40, kind: int, min: -1, max: 1}, {name: p11, offset: 44, kind: int, min: -1, max: 1}, {name: p12, offset: 48, kind: int, min: -1, max: 1}, {name: p13, offset: 52, kind: int, min: -1, max: 1}, {name: p14, offset: 56, kind: int, min: -1, max: 1}, {name: p15, offset: 60, kind: int, min: -1, max: 1}]}
+  - {name: recs, kind: global, address: 0x016E9778, size: 96}
+  - {name: tags, kind: global, address: 0x01709778, size: 24, fields: [{name: t0, offset: 0, kind: u16, min: 0, max: 7}, {name: t1, offset: 2, kind: u16, min: 0, max: 7}, {name: t2, offset: 4, kind: u16, min: 0, max: 7}, {name: t3, offset: 6, kind: u16, min: 0, max: 7}, {name: t4, offset: 8, kind: u16, min: 0, max: 7}, {name: t5, offset: 10, kind: u16, min: 0, max: 7}, {name: t6, offset: 12, kind: u16, min: 0, max: 7}, {name: t7, offset: 14, kind: u16, min: 0, max: 7}, {name: t8, offset: 16, kind: u16, min: 0, max: 7}, {name: t9, offset: 18, kind: u16, min: 0, max: 7}, {name: t10, offset: 20, kind: u16, min: 0, max: 7}, {name: t11, offset: 22, kind: u16, min: 0, max: 7}]}
+capture: ["mem:0x01175D2C:4", "mem:0x016E9730:0x48", "mem:0x016E9778:96", "mem:0x01709778:24", calls]
+cases:
+  - {reg: {h: 0}, head: {count: 3, mask: 7}, pend: {p0: 3, p1: 1, p2: 1}, tags: {t0: 1, t1: 3, t2: 7}}
+  - {reg: {h: -1}, head: {count: 4, mask: 1}, pend: {p0: 2}, tags: {t0: 1, t1: 3, t2: 1, t3: 2}}
+  - {reg: {h: -1}, head: {count: 3, mask: 3}, pend: {p0: 1}, tags: {t0: 3, t1: 5, t2: 7}}
+  - {reg: {h: -1}, head: {count: 3, mask: 3}, pend: {p0: 0}, tags: {t0: 1, t1: 5, t2: 7}}
+  - {reg: {h: -1}, head: {count: 0, mask: 3}, pend: {p0: 5}, tags: {t0: 1, t1: 5, t2: 7}}
+  - {reg: {h: -1}, head: {count: 3, mask: 3}, pend: {p0: -1}, tags: {t0: 0, t1: 6, t2: 7}}
+  - {reg: {h: -3}, head: {count: 4, mask: 0xFFFF}, pend: {p2: 1}, tags: {t0: 4, t1: 5, t2: 7, t3: 4}}
+  - {reg: {h: -16}, head: {count: 2, mask: 0x8000}, pend: {p15: 1}, tags: {t0: 1, t1: 2}}
+generate: {seed: 21, count: 150, edges: true}
