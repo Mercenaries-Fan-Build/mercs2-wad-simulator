@@ -73,3 +73,22 @@ fn fn_024e3c50_most_steps_entry() {
         assert_eq!(frame_rate_of(c).most_steps(nw) as u32, c.output_u32(0), "case {}", c.index);
     }
 }
+
+/// `0x4F5BD0`, `Time::stop` (the timer vtable `+0x18`), PARTIAL: only the branch where the controller pointer at timer
+/// `+0x28` is null. The port has no controller, so the exe's other branch (a non-null `+0x28`: the call to `0x4F5960`
+/// and the write of `+0x28` = 0) is not covered and the function stays open. Here `running` (`[0x1175D2A]`) must come back
+/// clear whatever it was, and the exe writes nothing else of the timer object (the object's bytes come back as they went in).
+#[test]
+fn fn_004f5bd0_stop_null_controller() {
+    use mercs2_core::timestep::Time;
+    let v = support::load(include_str!("fn_vectors/004f5bd0.vec"), "0x004f5bd0");
+    let (ok, other) = support::returned(&v);
+    assert_eq!((ok.len(), other), (107, 0));
+    for c in ok {
+        let (inp, out) = (&c.inputs[0], &c.outputs[0]);
+        assert_eq!(out, inp, "case {} the exe writes nothing of the timer object on the null branch", c.index);
+        let mut t = Time { running: c.inputs[1][0] != 0, ..Time::default() };
+        t.stop();
+        assert_eq!(u8::from(t.running), c.outputs[1][0], "case {} [0x1175D2A]", c.index);
+    }
+}
