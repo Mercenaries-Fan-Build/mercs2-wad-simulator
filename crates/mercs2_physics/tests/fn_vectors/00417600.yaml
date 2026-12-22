@@ -1,0 +1,21 @@
+name: "ListShape::next_key, container +0x0C getNextKey, 0x417600: eax = key + 1; if eax < [this+0x0C] (signed) return eax, else -1"
+function: 0x00417600
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x417600..0x41760F): [esp+4] = key (stack argument 1); ecx = this, [ecx+0x0C] = the child count
+#   (signed; the port's list shape keeps it at +0x1C of the list, which is +0x0C of its container at +0x10).
+# Writes: eax only. ret 4 pops the one stack argument.
+# Branches: JL 0x41760F taken when key+1 < count (returns key+1); not taken otherwise (returns -1, OR 0xFFFFFFFF).
+# The count is a child count, never negative in the port's domain (the port's count is a Vec length): generated 0..16.
+# Both branches are reached: key in -1..16 gives both, the explicit cases give the i32 edges.
+args:
+  - {name: self, kind: this, size: 16, fields: [{name: count, offset: 0x0C, kind: int, min: 0, max: 16, edges: bounded}]}
+  - {name: key, kind: int, min: -1, max: 16, edges: bounded}
+cases:
+  - {key: 2147483647}
+  - {key: -2147483648}
+  - {key: -2}
+  - {key: 2147483646}
+capture: [eax, this]
+generate: {seed: 1, count: 200, edges: true}
