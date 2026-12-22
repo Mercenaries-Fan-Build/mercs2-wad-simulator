@@ -55,6 +55,7 @@ pub mod facefx_graph;
 pub mod foot_placement;
 pub mod foot_select;
 pub mod graph;
+pub mod hka_control;
 pub mod ik;
 pub mod pose;
 pub mod ragdoll;
