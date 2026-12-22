@@ -439,8 +439,9 @@ impl EaxObject {
         p.hresult_ok(self, hr)
     }
 
-    /// `0x8325A0`: fills the table with the EAX 3 values. The object's GUID becomes `0xB6A820`; the rows are filled by
-    /// [`Self::read_back_v3`]'s loop and listener 0's row goes into the three blocks and to the card. Returns whether that last
+    /// `0x8325A0`: fills the table with the EAX 3 values. The object's GUID becomes `0xB6A820`; every row takes its
+    /// defaults and what the card answers for its id (the loop `0x832710` and `0x832A80` share), and listener 0's row goes
+    /// into the three blocks and to the card. Returns whether that last
     /// call succeeded.
     pub fn fill_presets_v3(&mut self, table: &mut PresetTable, p: &mut dyn EaxPlatform) -> bool {
         self.guid_38c = GUID_B6A820;
