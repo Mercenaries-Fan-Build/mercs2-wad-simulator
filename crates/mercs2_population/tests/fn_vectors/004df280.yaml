@@ -1,0 +1,32 @@
+name: placer/membership lane_type, FUN_004DF280 (the type word of lane |lane|, 3 above lane 3)
+function: 0x004df280
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Reads: eax = the lane (signed). ecx = the LaneData row; the jump table reads the type word of lane i at [ecx+16i] (i = 0..3).
+# Code: CDQ / XOR EAX,EDX / SUB EAX,EDX (0x4DF280..0x4DF283) = |lane| (unsigned); CMP EAX,3 / JA 0x4DF2A0 (0x4DF285 / 0x4DF288):
+#   |lane| > 3 (unsigned, so i32 MIN too) gives MOV EAX,3 and RET (0x4DF2A0). Otherwise JMP [EAX*4 + 0x4DF2A8] (0x4DF28A) to:
+#   lane 0 -> 0x4DF291 MOV EAX,[ECX] ; lane 1 -> 0x4DF294 MOV EAX,[ECX+0x10] ; lane 2 -> 0x4DF298 MOV EAX,[ECX+0x20] ;
+#   lane 3 -> 0x4DF29C MOV EAX,[ECX+0x30]; each then RET.
+# Writes nothing. Returns eax. Clobbers edx. Ret pops 0.
+# Branches: |lane| > 3 (cases 4, -4, 100, i32 MIN, i32 MAX); the four table entries (lanes 0..3 and -1..-3); the signed abs
+#   of negative lanes (-1, -2, -3). Every branch is reached by an explicit case below.
+args:
+  - {name: lane, kind: int, reg: eax, min: -8, max: 8, default: 0}
+  - {name: row, kind: this, size: 64, reg: ecx, fields: [{name: t0, offset: 0, kind: int, min: 0, max: 3, default: 1}, {name: t1, offset: 16, kind: int, min: 0, max: 3, default: 1}, {name: t2, offset: 32, kind: int, min: 0, max: 3, default: 1}, {name: t3, offset: 48, kind: int, min: 0, max: 3, default: 1}]}
+capture: [eax, this]
+cases:
+  - {lane: 0, row: {t0: 0, t1: 1, t2: 2, t3: 3}}
+  - {lane: 1, row: {t0: 0, t1: 1, t2: 2, t3: 3}}
+  - {lane: 2, row: {t0: 0, t1: 1, t2: 2, t3: 3}}
+  - {lane: 3, row: {t0: 0, t1: 1, t2: 2, t3: 3}}
+  - {lane: 4, row: {t0: 0, t1: 1, t2: 2, t3: 3}}
+  - {lane: -1, row: {t0: 0, t1: 1, t2: 2, t3: 3}}
+  - {lane: -2, row: {t0: 0, t1: 1, t2: 2, t3: 3}}
+  - {lane: -3, row: {t0: 0, t1: 1, t2: 2, t3: 3}}
+  - {lane: -4, row: {t0: 0, t1: 1, t2: 2, t3: 3}}
+  - {lane: "0x80000000", row: {t0: 0, t1: 1, t2: 2, t3: 3}}
+  - {lane: "0x7FFFFFFF", row: {t0: 0, t1: 1, t2: 2, t3: 3}}
+  - {lane: 0, row: {t0: 3, t1: 3, t2: 3, t3: 3}}
+  - {lane: -3, row: {t0: 3, t1: 3, t2: 3, t3: 0}}
+generate: {seed: 21, count: 120, edges: true}
