@@ -1,0 +1,36 @@
+name: "0x6CC450 (hands 11 of its 15 stack arguments to the event builder 0x6B37C0, then posts what the builder returned through 0x4BDDA0; both stubbed)"
+function: 0x006cc450
+convention: stdcall
+pops: 60
+fpu_cw: 0x027F
+# Entry: 15 stack arguments (ret 0x3C); arg0..arg8 and arg11 are read, arg9, arg10, arg12..arg14 are not.
+# Body: 0x6B37C0 (cdecl-like: the caller pops 0x28 after the call) gets eax = arg0 and the stack words {&local 0x120-byte buffer, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg11}; its return value in eax is pushed to 0x4BDDA0 (stdcall, one word).
+# The builder stub answers 0x12345678; the post stub records that word.
+stubs:
+  - name: builder
+    convention: cdecl
+    args: [{name: eax0, reg: eax}, {name: buf}, {name: a1}, {name: a2}, {name: a3}, {name: a4}, {name: a5}, {name: a6}, {name: a7}, {name: a8}, {name: a11}]
+    returns: 0x12345678
+    at: 0x006B37C0
+  - {name: post_wide, convention: stdcall, args: [{name: ev}], returns: 0, at: 0x004BDDA0}
+args:
+  - {name: arg0, kind: int}
+  - {name: arg1, kind: int}
+  - {name: arg2, kind: int}
+  - {name: arg3, kind: int}
+  - {name: arg4, kind: int}
+  - {name: arg5, kind: int}
+  - {name: arg6, kind: int}
+  - {name: arg7, kind: int}
+  - {name: arg8, kind: int}
+  - {name: arg9, kind: int, edges: none}
+  - {name: arg10, kind: int, edges: none}
+  - {name: arg11, kind: int}
+  - {name: arg12, kind: int, edges: none}
+  - {name: arg13, kind: int, edges: none}
+  - {name: arg14, kind: int, edges: none}
+capture: [calls]
+cases:
+  - {}
+  - {arg0: "0xFFFFFFFF", arg1: 1, arg2: 2, arg3: 3, arg4: 4, arg5: 5, arg6: 6, arg7: 7, arg8: 8, arg11: 11, arg9: 9, arg10: 10}
+generate: {seed: 12, count: 40, edges: true}
