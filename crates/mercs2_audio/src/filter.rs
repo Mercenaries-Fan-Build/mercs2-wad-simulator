@@ -22,8 +22,6 @@
 //! The constructor sets `q = 1.4142135` (`DAT_017D4268` in the runtime image), rate 44,100 and
 //! cutoff = Nyquist = 22,050 (`DAT_00BEAD90`, `DAT_00BEAD8C`), and computes the coefficients.
 
-use crate::fpu::invalid_op_nan;
-
 /// Histories kept (the constructor zeroes eight).
 const HISTORIES: usize = 8;
 
@@ -82,16 +80,17 @@ impl Biquad {
 
     /// `SetParam` (`0x0083F670`): parameter 0 sets the cutoff, 1 the resonance term; others do nothing.
     /// The exe runs these as SSE `mulss`/`addss`; an invalid operation (`inf - inf`) gives the x86 default NaN,
-    /// `0xFFC00000`, where an ARM host gives `0x7FC00000`, so that NaN is set to the exe's bits.
+    /// `0xFFC00000`, where an ARM host gives `0x7FC00000`. The port keeps the host's NaN; the vectors test accepts
+    /// that one pair (`support::host_default_nan`).
     pub fn set_param(&mut self, param: u32, v: f32) {
         match param {
             0 => {
                 let nyquist = self.nyquist;
-                self.cutoff = invalid_op_nan(-(100.0f32 - nyquist) * (v - 1.0) + nyquist, &[nyquist, v]);
+                self.cutoff = -(100.0f32 - nyquist) * (v - 1.0) + nyquist;
                 self.stale = 1;
             }
             1 => {
-                self.q = invalid_op_nan(-(f32::from_bits(0x3F35_04F3) - 2.0) * (v - 1.0) + 2.0, &[v]);
+                self.q = -(f32::from_bits(0x3F35_04F3) - 2.0) * (v - 1.0) + 2.0;
                 self.stale = 1;
             }
             _ => {}
