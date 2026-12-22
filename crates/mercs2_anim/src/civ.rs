@@ -661,4 +661,42 @@ mod fn_vectors {
             assert_eq!(events[0].event, EVENT_LEAVE_IDLE, "case {}: the event code", c.index);
         }
     }
+
+    const FN_73A000: &str = include_str!("../tests/fn_vectors/0073a000.vec");
+
+    fn is_snan_bits(b: u32) -> bool {
+        (b & 0x7F80_0000) == 0x7F80_0000 && (b & 0x007F_FFFF) != 0 && (b & 0x0040_0000) == 0
+    }
+
+    /// `0x73A000`: T0, T1 and T2 (slots 0..2) fade out at FADE_RATE. The port's `leave_move` on a node whose slots 0..2
+    /// hold the spec's progress, rate and flags gives the exe's three track buffers after the call, bit for bit: progress,
+    /// rate and the flags byte (bit 0x08 cleared). T3 is not touched by either side.
+    #[test]
+    fn fn_0073a000_leave_move() {
+        let v = Vectors::parse(FN_73A000).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0073a000"));
+        assert_eq!(v.cases.len(), 221, "the spec's cases");
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let mut node = CivLandMovement::new(0).expect("a stance node");
+            let mut snan_row = false;
+            for slot in 0..3 {
+                let t_in = &c.inputs[1 + slot];
+                let (p, r) = (word_at(t_in, 8), word_at(t_in, 12));
+                snan_row |= is_snan_bits(p) || is_snan_bits(r);
+                let t = &mut node.blend.slots_mut()[slot];
+                t.progress = f32::from_bits(p);
+                t.rate = f32::from_bits(r);
+                t.flags = t_in[30];
+            }
+            node.leave_move();
+            for slot in 0..3 {
+                let t = &node.blend.slots_mut()[slot];
+                let out = &c.outputs[slot];
+                same_f32_bits(&format!("case {} T{slot} progress", c.index), word_at(out, 8), t.progress.to_bits(), snan_row);
+                same_f32_bits(&format!("case {} T{slot} rate", c.index), word_at(out, 12), t.rate.to_bits(), snan_row);
+                assert_eq!(out[30], t.flags, "case {}: T{slot} flags", c.index);
+            }
+        }
+    }
 }
