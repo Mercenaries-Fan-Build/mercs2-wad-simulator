@@ -19,4 +19,14 @@ args:
   - {name: tr_b, kind: heap, size: 36, fields: [{name: progress, offset: 8, kind: f32, min: 0, max: 1}, {name: rate, offset: 12, kind: f32, min: 0, max: 10}, {name: flags, offset: 30, kind: u8, min: 0, max: 255}]}
   - {name: tr_c, kind: heap, size: 36, fields: [{name: progress, offset: 8, kind: f32, min: 0, max: 1}, {name: rate, offset: 12, kind: f32, min: 0, max: 10}, {name: flags, offset: 30, kind: u8, min: 0, max: 255}]}
 capture: ["mem:0x0E0013C0:36", "mem:0x0E0014F0:36", "mem:0x0E001620:36"]
+# Review: explicit rows. Track A flags 0x08 / 0x00 / 0xFF / 0xF7 / 0xF0 and tracks B, C the same (every combination of the
+# bit on A, B, C; the other bits must be kept), progress at 0 and 1, an infinite and a NaN progress, a zero rate.
+cases:
+  - {tr_a: {progress: 0.25, rate: 1.0, flags: 8}, tr_b: {progress: 0.25, rate: 1.0, flags: 8}, tr_c: {progress: 0.25, rate: 1.0, flags: 8}}
+  - {tr_a: {progress: 0.25, rate: 1.0, flags: 0}, tr_b: {progress: 0.25, rate: 1.0, flags: 0}, tr_c: {progress: 0.25, rate: 1.0, flags: 0}}
+  - {tr_a: {progress: 0.0, rate: 0.0, flags: 255}, tr_b: {progress: 1.0, rate: 0.0, flags: 247}, tr_c: {progress: 0.0, rate: 0.0, flags: 240}}
+  - {tr_a: {progress: 1.0, rate: 0.0, flags: 247}, tr_b: {progress: 0.0, rate: 0.0, flags: 255}, tr_c: {progress: 1.0, rate: 0.0, flags: 8}}
+  - {tr_a: {progress: "inf", rate: 2.0, flags: 8}, tr_b: {progress: "inf", rate: 2.0, flags: 0}, tr_c: {progress: "-inf", rate: 2.0, flags: 0}}
+  - {tr_a: {progress: "nan", rate: 2.0, flags: 8}, tr_b: {progress: "nan", rate: 2.0, flags: 0}, tr_c: {progress: "nan", rate: 2.0, flags: 0}}
+  - {tr_a: {progress: "-0", rate: "-0", flags: 8}, tr_b: {progress: "-0", rate: "-0", flags: 0}, tr_c: {progress: 0.0, rate: "nan", flags: 0}}
 generate: {seed: 3, count: 80, edges: false}
