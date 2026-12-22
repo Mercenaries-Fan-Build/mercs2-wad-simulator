@@ -1,0 +1,34 @@
+name: "pad byte i newly pressed: 0 when the block pointer is null, else mask bit i and block+0x20/+0x24 bit i (FUN_004B85E0)"
+function: 0x004b85e0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# The exe's entry (16 bytes at 0x4B85E0): PUSH ESI; MOV ESI,EAX; PUSH EDI; MOV EDI,[ESI+8]; TEST EDI,EDI; JZ 0x4B861B;
+# JMP 0x4B6F5C. 0x4B6F5C is MOV EAX,[0x0245D6CC] then JMP 0x4B85F0, the body. The body:
+#   0x4B85F0 XOR EDX,EDX; CALL 0xA74B40 (the 64-bit bit mask 1 << ECX in EDX:EAX, ECX = i);
+#   ECX=[ESI+0x10] & EAX, ESI=[ESI+0x14] & EDX, OR; JZ 0x4B861B (mask bit i clear: return 0).
+#   ECX=[EDI+0x20] & EAX, EAX=[EDI+0x24] & EDX, OR; JZ 0x4B861B (block bit i clear: return 0).
+#   POP EDI; MOV EAX,1; return 1.
+# 0x4B861B: POP EDI; XOR EAX,EAX; POP ESI; RET (the block-null path and both zero paths).
+# Inputs read: ECX = i; EAX = this; this+8 = block pointer; this+0x10 and this+0x14 = the 64-bit mask; block+0x20 and
+# block+0x24 = the 64-bit pressed bits. Writes nothing. Captures EAX (the answer) and EDX (left by the mask helper).
+# Branch reach: null block (case block: null); mask bit clear (first JZ); block bit clear (second JZ); both set (return 1).
+# The port's record has no null block: the null-block case is not comparable with a port value (see the test).
+args:
+  - {name: i, kind: int, reg: ecx, min: 0, max: 63, edges: bounded}
+  - {name: self, kind: this, reg: eax, size: 0x18, fields: [{name: block, offset: 8, kind: ptr, to: pad}, {name: mask_lo, offset: 0x10, kind: int}, {name: mask_hi, offset: 0x14, kind: int}]}
+  - {name: pad, kind: heap, size: 0x30, fields: [{name: pressed_lo, offset: 0x20, kind: int}, {name: pressed_hi, offset: 0x24, kind: int}]}
+capture: [eax]
+# The null block: `pad: null` makes this+8 hold 0, the address of the null argument (a ptr field holds its target's address).
+cases:
+  - {pad: null}
+  - {i: 0, self: {mask_lo: "0x0", mask_hi: "0x0"}, pad: {pressed_lo: "0x1", pressed_hi: "0x0"}}
+  - {i: 0, self: {mask_lo: "0x1", mask_hi: "0x0"}, pad: {pressed_lo: "0x0", pressed_hi: "0x0"}}
+  - {i: 0, self: {mask_lo: "0x1", mask_hi: "0x0"}, pad: {pressed_lo: "0x1", pressed_hi: "0x0"}}
+  - {i: 25, self: {mask_lo: "0x2000000", mask_hi: "0x0"}, pad: {pressed_lo: "0x2000000", pressed_hi: "0x0"}}
+  - {i: 33, self: {mask_lo: "0x0", mask_hi: "0x2"}, pad: {pressed_lo: "0x0", pressed_hi: "0x2"}}
+  - {i: 33, self: {mask_lo: "0x0", mask_hi: "0x2"}, pad: {pressed_lo: "0x0", pressed_hi: "0x0"}}
+  # NO_AXIS (26) with its mask bit clear and the block bit set: the exe answers 0 (the port's masked() also admits bit 26).
+  - {i: 26, self: {mask_lo: "0x0", mask_hi: "0x0"}, pad: {pressed_lo: "0x4000000", pressed_hi: "0x0"}}
+  - {i: 26, self: {mask_lo: "0x4000000", mask_hi: "0x0"}, pad: {pressed_lo: "0x4000000", pressed_hi: "0x0"}}
+generate: {seed: 11, count: 200, edges: true}
