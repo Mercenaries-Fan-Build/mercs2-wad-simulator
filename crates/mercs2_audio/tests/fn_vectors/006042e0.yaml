@@ -1,0 +1,31 @@
+name: the car's stalled, slot +0x8 (FUN_006042E0, CarEngine::stalled)
+function: 0x006042e0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Reads: ecx = the car object (`this`). [ecx+0x2C] = submerged (f32), [ecx+0x64] = airborne (f32).
+# Constants: [0x00B9B690] = 0x00000000 (0.0; read from the image's bytes), [0x00B9B664] = 1.0 (0x3F800000, read by ghidra
+#   at that address by the same .rdata constant the other functions use; the 1.0 the airborne flag is compared with).
+#   Nothing in the image writes either: both are .rdata.
+# Writes: eax = 1 or 0, nothing else. Returns with `ret`: pops 0.
+# Branches: 0x6042E5 `COMISS [ecx+0x2C], 0.0`: `JBE` to 0x604306 (answer 0) on submerged <= 0 or NaN; else
+#   0x6042EE loads airborne and `UCOMISS` against 1.0; `LAHF` / `TEST AH,0x44` / `JP`: answer 1 only for an ordered equal
+#   compare (ZF=1, PF=0), so NaN gives 0. Answer 1 on the path 0x604300; answer 0 on 0x604306.
+args:
+  - {name: self, kind: this, size: 0xA0, fields: [{name: submerged, offset: 0x2C, kind: f32, min: -10, max: 10, default: 0.0}, {name: airborne, offset: 0x64, kind: f32, min: -2, max: 2, default: 0.0}]}
+capture: [eax]
+cases:
+  - {self: {submerged: 1.0, airborne: "0x3f800000"}}
+  - {self: {submerged: 1.0, airborne: "0x3f800001"}}
+  - {self: {submerged: 1.0, airborne: "0x3f7fffff"}}
+  - {self: {submerged: 0.0, airborne: "0x3f800000"}}
+  - {self: {submerged: "-0", airborne: "0x3f800000"}}
+  - {self: {submerged: "0x00000001", airborne: "0x3f800000"}}
+  - {self: {submerged: "nan", airborne: "0x3f800000"}}
+  - {self: {submerged: 1.0, airborne: "nan"}}
+  - {self: {submerged: 1.0, airborne: "-nan"}}
+  - {self: {submerged: 1.0, airborne: "-1.0"}}
+  - {self: {submerged: 1.0, airborne: 0.0}}
+  - {self: {submerged: "inf", airborne: "inf"}}
+  - {self: {submerged: 0.5, airborne: "-0"}}
+generate: {seed: 5, count: 200, edges: true}
