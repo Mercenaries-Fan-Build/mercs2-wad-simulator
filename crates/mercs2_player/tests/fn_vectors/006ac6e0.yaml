@@ -1,0 +1,42 @@
+# FUN_006ac6e0(on, level, rate): eax = the disguise object, ret 0xC. Reads: eax (+0x00 guid, +0x10 hold, +0x14 level,
+# +0x18 timer, +0x7C count, +0x80 rate, +0x88/+0x8C stored callback, +0x90 flags, +0xA0), the three stack arguments,
+# [0xB92870] top, [0xB92874] hold reset, [0xB977D0] threshold, [0x1176106] gate, [0x1175E54] the Players container.
+# Writes: the object (+0x10, +0x14, +0x80, +0x90, +0xA0 through 0x6AC610 / 0x6ABCA0 / 0x6AC775).
+# State given: no player joined (container count 0), no stored callback, the awareness table empty ([0x17B6FFC] = 0, so
+#   0x6AC610's record lookup answers none). `on` is 0 or 1 (it is a Lua boolean or a message bit).
+function: 0x006ac6e0
+name: fn_006ac6e0
+convention: fastcall
+fpu_cw: 0x027F
+poke: [{address: 0x01175e54, bytes: "106a4a01"}, {address: 0x014a6e20, bytes: "00000000"}, {address: 0x00b92870, bytes: "0000c84200000040"}, {address: 0x00b977d0, bytes: "0000f041"}, {address: 0x00df9160, bytes: "00000000"}, {address: 0x00df9ba8, bytes: "00000000"}, {address: 0x01176106, bytes: "00"}, {address: 0x017b6ffc, bytes: "00000000"}]
+args:
+  - {name: ecx, kind: int, default: 0}
+  - {name: edx, kind: int, default: 0}
+  - name: eax
+    kind: inout
+    size: 0xa4
+    reg: eax
+    fields:
+      - {name: f0, offset: 0, kind: int, min: -16, max: 16, default: 0}
+      - {name: f10, offset: 16, kind: f32, default: 0.0}
+      - {name: f14, offset: 20, kind: f32, default: 0.0}
+      - {name: f18, offset: 24, kind: f32, default: 0.0}
+      - {name: f20, offset: 32, kind: f32, default: 0.0}
+      - {name: f7c, offset: 124, kind: int, min: 0, max: 1, default: 0}
+      - {name: f80, offset: 128, kind: f32, default: 0.0}
+      - {name: f90, offset: 144, kind: int, min: 0, max: 15, default: 0}
+      - {name: fa0, offset: 160, kind: int, min: 0, max: 1, default: 0}
+  - {name: ebp, kind: int, reg: ebp, default: 0}
+  - {name: s0, kind: int, min: 0, max: 1, default: 0}
+  - {name: s1, kind: f32, default: 0.0}
+  - {name: s2, kind: f32, default: 0.0}
+capture: [eax, edx, xmm0_lo32, "out:eax"]
+cases:
+  - {}
+  - {s0: 1, s1: 0.5, s2: 2.0}
+  - {s0: 0, s1: 0.5, s2: 2.0, eax: {f90: 2, f14: 80.0}}
+  - {s0: 1, s1: 0.25, s2: -3.0, eax: {f90: 2, f14: 80.0}}
+  - {s0: 1, s1: 0.25, s2: -3.0, eax: {f90: 0, f14: 80.0, f10: 1.0}}
+  - {s0: 0, s1: 0.25, s2: -3.0, eax: {f90: 6, f14: 80.0, fa0: 1}}
+  - {s0: 0, s1: "0x7fc00000", s2: "0x7f800000", eax: {f90: 2}}
+generate: {seed: 1, count: 40, edges: false}
