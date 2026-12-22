@@ -1,0 +1,19 @@
+name: hkpMotion::setAngularVelocity, 0x8DF500 (Motion::set_angular_velocity, motion.rs; virtual slot 17)
+function: 0x008df500
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Entry: ECX = this (the motion), [esp+4] = w (a pointer to four f32 lanes). Body: EAX = w; four FLD float / FSTP float
+#   pairs copy the lanes to this+0xE0, +0xE4, +0xE8, +0xEC. ret 4 pops w. Nothing else is read or written.
+# Note: FLD of a signalling NaN makes it quiet on x87 (sets bit 22); the explicit rows S1 and S2 are signalling NaNs
+#   (0x7FA00000, 0x7F800001) to show whether the copy is a bit copy.
+# Branches: none. Every case takes the one path.
+args:
+  - {name: self, kind: inout, size: 256, reg: ecx}
+  - {name: w, kind: in, size: 16}
+capture: ["out:self"]
+cases:
+  - {w: "0000a07f000000000000000000000000"}
+  - {w: "0100807f000000000000000000000000"}
+  - {w: "0000c07f000000000000000000000000"}
+generate: {seed: 7, count: 60, edges: true}
