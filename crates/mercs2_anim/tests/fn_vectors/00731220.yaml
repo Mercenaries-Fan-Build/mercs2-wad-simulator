@@ -1,0 +1,91 @@
+name: "FaceFX delta node GetValue, 0x731220 (FUN_00731220, port FaceRig::node_value)"
+function: 0x00731220
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Reads: ecx = node (FxDeltaNode, 0x54 bytes). +0x0C value: unless it equals -2^31 it is returned at once. With a link
+# (+0x30 != 0) the first link only (+0x28): input node +0x0C of the link, function +0x14, parameters +0x18; y = function
+# of the input's value, stored f32; value = y - previous (+0x50) or 0 when previous is -2^31; previous = y. A value still
+# -2^31 becomes 0. No clamp; track, min, max and user value are not read.
+# Branches: cached; no link; previous unset / set; the difference exactly -2^31 (0); two links (the second ignored);
+# 0, 1 and 2 parameters.
+args:
+  - name: n0
+    kind: this
+    size: 84
+    fields:
+      - {name: vt, offset: 0, kind: int, min: 0x00BD2690, max: 0x00BD2690, default: 0x00BD2690, edges: none}
+      - {name: value, offset: 12, kind: f32, min: -4, max: 4, default: -2147483648.0}
+      - {name: track, offset: 16, kind: f32, min: -4, max: 4, default: 0.3, edges: none}
+      - {name: lo, offset: 20, kind: f32, min: -2, max: 0, default: -1.5, edges: none}
+      - {name: hi, offset: 24, kind: f32, min: 0, max: 2, default: 1.5, edges: none}
+      - {name: user, offset: 28, kind: f32, min: -4, max: 4, default: 0.5, edges: none}
+      - {name: links, offset: 40, kind: ptr, to: lk}
+      - {name: count, offset: 48, kind: int, min: 0, max: 2, default: 1, edges: bounded}
+      - {name: previous, offset: 80, kind: f32, min: -4, max: 4, default: 0.2}
+  - name: lk
+    kind: heap
+    size: 80
+    fields:
+      - {name: in0, offset: 12, kind: ptr, to: n1}
+      - {name: fn0, offset: 20, kind: ptr, to: fnobj}
+      - {name: d0, offset: 24, kind: ptr, to: p0}
+      - {name: c0, offset: 32, kind: int, min: 0, max: 2, default: 2, edges: bounded}
+      - {name: in1, offset: 52, kind: ptr, to: n2}
+      - {name: fn1, offset: 60, kind: ptr, to: fnobj}
+      - {name: d1, offset: 64, kind: ptr, to: p0}
+      - {name: c1, offset: 72, kind: int, min: 2, max: 2, default: 2, edges: none}
+  - name: fnobj
+    kind: heap
+    size: 36
+    fields:
+      - {name: vt, offset: 0, kind: int, min: 0x00BD29A8, max: 0x00BD29A8, default: 0x00BD29A8, edges: none}
+      - {name: corr, offset: 32, kind: u8, min: 0, max: 0, default: 0, edges: none}
+  - name: p0
+    kind: heap
+    size: 8
+    fields:
+      - {name: a, offset: 0, kind: f32, min: -2, max: 2, default: 0.7}
+      - {name: b, offset: 4, kind: f32, min: -1, max: 1, default: 0.1}
+  - name: n1
+    kind: inout
+    size: 84
+    fields:
+      - {name: vt, offset: 0, kind: int, min: 0x00BD24B4, max: 0x00BD24B4, default: 0x00BD24B4, edges: none}
+      - {name: value, offset: 12, kind: f32, min: -4, max: 4, default: -2147483648.0, edges: none}
+      - {name: track, offset: 16, kind: f32, min: -4, max: 4, default: 0.9}
+      - {name: lo, offset: 20, kind: f32, min: -2, max: 0, default: -1.0, edges: none}
+      - {name: hi, offset: 24, kind: f32, min: 0, max: 2, default: 1.0, edges: none}
+      - {name: user, offset: 28, kind: f32, min: -4, max: 4, default: -2147483648.0, edges: none}
+  - name: n2
+    kind: inout
+    size: 84
+    fields:
+      - {name: vt, offset: 0, kind: int, min: 0x00BD24B4, max: 0x00BD24B4, default: 0x00BD24B4, edges: none}
+      - {name: value, offset: 12, kind: f32, min: -4, max: 4, default: -2147483648.0, edges: none}
+      - {name: track, offset: 16, kind: f32, min: -4, max: 4, default: 0.45}
+      - {name: lo, offset: 20, kind: f32, min: -2, max: 0, default: -1.0, edges: none}
+      - {name: hi, offset: 24, kind: f32, min: 0, max: 2, default: 1.0, edges: none}
+      - {name: user, offset: 28, kind: f32, min: -4, max: 4, default: -2147483648.0, edges: none}
+  - name: addrs
+    kind: heap
+    size: 8
+    fields:
+      - {name: a1, offset: 0, kind: ptr, to: n1}
+      - {name: a2, offset: 4, kind: ptr, to: n2}
+capture: [st0, this, "out:n1", "out:n2"]
+cases:
+  - {n0: {value: 0.25}}
+  - {n0: {value: "nan"}}
+  - {n0: {count: 0}}
+  - {n0: {previous: -2147483648.0}}
+  - {n0: {previous: 0.0}}
+  - {n0: {count: 2}}
+  - {lk: {c0: 0}}
+  - {lk: {c0: 1}}
+  - {n1: {value: 0.5}}
+  # y - previous exactly -2^31: the result is read as unset and becomes 0
+  - {p0: {a: 0.0, b: 0.0}, n0: {previous: 2147483648.0}}
+  # a y that needs rounding to f32 before the difference
+  - {p0: {a: 16777216.0, b: 1.0}, n1: {track: 0.3333333}, n0: {previous: 5592405.0}}
+generate: {seed: 731220, count: 150, edges: true}
