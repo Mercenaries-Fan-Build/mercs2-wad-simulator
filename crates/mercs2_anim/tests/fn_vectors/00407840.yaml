@@ -1,0 +1,28 @@
+# 0x407840: float to double floor wrapper. cdecl, one float argument at [ebp+8] (EBP is the frame after
+# `push ebp; mov ebp,esp; and esp,-64`). It loads that float (`fld float ptr [ebp+8]`), stores it as a double at
+# [esp] (`fstp double ptr [esp]`), and calls 0xA73A62, which jumps to the C runtime's `floor` (msvcr80.dll). It
+# pops nothing and returns the floor as a double in st0.
+# Reads: the float argument only. Writes: st0 (the result). No globals, no memory other than its own stack.
+# Cases: the edges (zero of both signs, one, the largest and smallest denormals, the smallest normal, the
+# largest, infinities, NaNs) plus seeded draws; every returned value of floor is reached by some case: negative
+# fractions, positive fractions, integers.
+function: 0x00407840
+name: fn_00407840_floor_wide
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+slots: auto
+args:
+  - {name: s0, kind: f32, default: 0.0}
+capture: [st0]
+cases:
+  - {s0: 0.0}
+  - {s0: -0.0}
+  - {s0: 0.5}
+  - {s0: -0.5}
+  - {s0: 2.0}
+  - {s0: -2.0}
+  - {s0: -1.25}
+  - {s0: 1.75}
+generate: {seed: 1, count: 200, edges: true}
