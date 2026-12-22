@@ -17,7 +17,7 @@ args:
   - {name: maxslope, kind: f32, min: 0, max: 1}
   - {name: vec, kind: inout, size: 12, fields: [
       {name: data, offset: 0, kind: ptr, to: arr},
-      {name: count, offset: 4, kind: int, min: 0, max: 8},
+      {name: count, offset: 4, kind: int, min: 8, max: 8},
       {name: cap, offset: 8, kind: int, min: 16, max: 16}]}
   - {name: arr, kind: heap, size: 0x240, fields: [
       {name: e0x, offset: 0x00, kind: f32, min: -1, max: 1},
@@ -60,4 +60,29 @@ args:
   - {name: index, kind: int, reg: eax, min: 0, max: 7}
   - {name: add, kind: int, min: 0, max: 1}
 capture: [eax, out:vec, out:arr]
-generate: {seed: 1, count: 400, edges: false}
+# Review (p2_physics_4): the generated rows have count 8 and index 0..7, so every row is compared (the first version drew
+# the count and the index separately and 212 of 400 rows had index >= count). The explicit rows below give small counts and
+# the edge values: the two tests of up_dot at their bounds (0x3C23D70A is the f32 0.01 at 0xB97EEC), up_dot equal to the
+# cosine, a zero length2 (the compare at 0x42C76F takes the scale-0 branch only on ordered equality), a length2 that
+# underflows to zero and one that overflows to infinity, a NaN and an infinity in the unused w lane, `add` = 0x100 (the
+# exe tests the byte at [E+0xC] only: 0x42C6AA), and a NaN or infinite cosine.
+cases:
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0y: 0.5}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0, add: 1}
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0x: 0.3, e0y: 0.5}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0, add: 1}
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0x: 0.3, e0y: 0.5}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0, add: 0}
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0x: 0.3, e0y: 0.5}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0, add: 0x100}
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0y: 0.5, e0w: nan}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0, add: 1}
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0y: 0.5, e0w: inf}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0, add: 1}
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0y: inf}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0, add: 1}
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0y: nan}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0, add: 1}
+  - {maxslope: nan, vec: {count: 1}, arr: {e0y: 0.5}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0, add: 1}
+  - {maxslope: inf, vec: {count: 1}, arr: {e0x: 0.3, e0y: 0.5}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0, add: 1}
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0y: "0x3C23D70A"}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0, add: 1}
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0x: 0.3, e0y: "0x3C23D70B"}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0, add: 1}
+  - {maxslope: 0.5, vec: {count: 1}, arr: {e0x: 0.3, e0y: 0.5}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0, add: 1}
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0x: 1.0e-30, e0y: 0.5, e0z: 1.0e-30}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0, add: 1}
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0x: 1.0e-20, e0y: 0.5}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0, add: 1}
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0x: 1.0e30, e0y: 0.5}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0, add: 1}
+  - {maxslope: 0.9, vec: {count: 3}, arr: {e2x: 0.3, e2y: 0.5}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 2, add: 1}
+  - {maxslope: 0.9, vec: {count: 2}, arr: {e0x: 0.3, e0y: 0.5, e1x: -0.3, e1y: 0.4}, up: {ux: 0, uy: 1, uz: 0, uw: 0.25}, index: 1, add: 1}
+generate: {seed: 1, count: 360, edges: false}
