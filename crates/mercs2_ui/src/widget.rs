@@ -602,6 +602,12 @@ impl Widget {
         }
     }
 
+    /// `0x0061AF90` (the slot `+0x24` of the widget vtables `0xBBC89C`, `0xBBC98C`, `0xBBCA0C`, `0xBBCA8C`,
+    /// `0xBBCE8C`, `0xBBCF0C`): the corrected rect `+0x40..+0x4C` is stored as the four words behind the argument.
+    pub fn set_corrected_location(&mut self, rect: [f32; 4]) {
+        self.corrected_location = rect;
+    }
+
     /// `0x006275B0` (a slot of the widget vtables `0xBBC824`, `0xBBC8A4`, `0xBBC994`, `0xBBCA14`, `0xBBCA94`,
     /// `0xBBCE94`, `0xBBCF14`): the authored rect's height set from the vertical anchor `+0x70`. A bottom anchor (4)
     /// keeps the bottom edge and moves the top to `y1 - h`; a top anchor (3) keeps the top and moves the bottom to
@@ -616,6 +622,91 @@ impl Widget {
             _ => {}
         }
     }
+}
+
+/// The word at `i` of a zero-terminated 16-bit string held as a slice; past the slice's end it reads as the
+/// terminator.
+fn wide_at(s: &[u16], i: usize) -> u16 {
+    s.get(i).copied().unwrap_or(0)
+}
+
+/// `0x00626D00` (`ECX` = the string): the number of 16-bit units before the first zero.
+pub fn wide_len(s: &[u16]) -> usize {
+    let mut n = 0;
+    while wide_at(s, n) != 0 {
+        n += 1;
+    }
+    n
+}
+
+/// `0x00626C50` (`ESI` = the 16-bit string, `EDI` = the destination): the low byte of each unit is stored, at most
+/// 511 of them (a length of 512 or more is cut to `0x1FF`), then a zero byte. A null source stores nothing
+/// (`None`); otherwise the bytes before the terminator, whose count is the length the exe leaves in `EAX`.
+pub fn wide_to_narrow(src: Option<&[u16]>) -> Option<Vec<u8>> {
+    let s = src?;
+    let n = wide_len(s).min(0x1FF);
+    Some(s.iter().take(n).map(|&c| c as u8).collect())
+}
+
+/// `0x00626CA0` (`EAX` = the unit limit, `EDX` = the byte string, the stack argument = the destination): the bytes
+/// of `src` before its zero, as 16-bit units, at most `limit - 1` of them (`-1` for no limit), then a zero unit.
+/// Returns the count (`EAX`); a null source returns 0 and stores nothing. A limit of 0 or below (other than `-1`)
+/// makes the exe store its terminator one unit before the destination; this stores nothing for it.
+pub fn narrow_to_wide(limit: i32, src: Option<&[u8]>, dest: &mut [u16]) -> i32 {
+    let Some(s) = src else { return 0 };
+    let mut n = s.iter().position(|&b| b == 0).unwrap_or(s.len()) as i32;
+    let limit = if limit == -1 { n + 1 } else { limit };
+    if limit <= n {
+        n = limit - 1;
+    }
+    for (d, &b) in dest.iter_mut().zip(s).take(n.max(0) as usize) {
+        *d = u16::from(b);
+    }
+    if n >= 0 {
+        if let Some(d) = dest.get_mut(n as usize) {
+            *d = 0;
+        }
+    }
+    n
+}
+
+/// `0x00626D20` (`ECX` = the source, `EAX` = the destination, the stack argument = the unit count): `count` units
+/// are stored; the source is copied up to and including its first zero and the rest of the count is zero. A count of
+/// 0 or below stores nothing.
+pub fn wide_copy_padded(dest: &mut [u16], src: &[u16], count: i32) {
+    let mut ended = false;
+    for i in 0..count.max(0) as usize {
+        let c = if ended { 0 } else { wide_at(src, i) };
+        if c == 0 {
+            ended = true;
+        }
+        if let Some(d) = dest.get_mut(i) {
+            *d = c;
+        }
+    }
+}
+
+/// `0x00626D60` (`ESI`, `EDI` = the two strings): whether the two zero-terminated 16-bit strings are equal. A null
+/// string is never equal.
+pub fn wide_eq(a: Option<&[u16]>, b: Option<&[u16]>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else { return false };
+    let mut i = 0;
+    if wide_at(a, 0) != 0 {
+        loop {
+            let c = wide_at(b, i);
+            if c == 0 {
+                break;
+            }
+            if wide_at(a, i) != c {
+                return false;
+            }
+            i += 1;
+            if wide_at(a, i) == 0 {
+                break;
+            }
+        }
+    }
+    wide_at(a, i) == wide_at(b, i)
 }
 
 /// What the rescale core `0x00627DA0` reads, in the exe's encodings.
@@ -1173,7 +1264,7 @@ impl WidgetTree {
             parent_frames,
         });
         let w = self.widgets.get_mut(&handle).ok_or(WidgetError::NoSuchWidget(handle))?;
-        w.corrected_location = corrected;
+        w.set_corrected_location(corrected);
         // `0x00622940..0x00622957`: a Text widget in a viewport takes the slot's scale; without one it keeps its own.
         if let (Some(t), Some([_, h])) = (w.text.as_mut(), viewport) {
             t.screen_scale = h * K480;
@@ -1793,10 +1884,11 @@ impl WidgetTree {
         }
     }
 
-    /// `ActivateWidget(id, on)`, `0x005B5B50` → `0x00618DD0`. Activating a widget that is neither active
+    /// `ActivateWidget(id, on)`, `0x005B5B50` → `0x00618DD0` (its middle `0x00618DFA`). Activating a widget that is neither active
     /// nor pending runs the rescale core on it (vtable `+0x5C`), clears a pending deactivation and queues
     /// it for the next tick (`+0x65`); deactivating one that is active or pending marks it for removal at
-    /// the next tick (`+0x64`).
+    /// the next tick (`+0x64`). Activating one that is already active or pending stores `+0x64` = 0
+    /// (`0x00618E5D`, through `0x00627D50`), which cancels a queued deactivation.
     pub fn activate(&mut self, handle: u64, on: bool) -> Result<(), WidgetError> {
         let w = self.widgets.get(&handle).ok_or(WidgetError::NoSuchWidget(handle))?;
         if on {
@@ -1806,6 +1898,8 @@ impl WidgetTree {
                 w.deactivating = false;
                 w.activating = true;
                 self.pending.push(handle);
+            } else {
+                self.set_deactivating(handle, false);
             }
         } else if w.active || w.activating {
             self.deactivation_requested = true;
@@ -1855,7 +1949,8 @@ impl WidgetTree {
         &self.update_list
     }
 
-    /// `Hud.DeleteWidget` (`FUN_00618D50`): the widget leaves every list and its slot is cleared, so its id
+    /// `Hud.DeleteWidget` (`FUN_00618D50`, and `0x00618CF0`, the slot release the binder `0x005BA430` runs before it
+    /// destroys the widget): the widget leaves every list and its slot is cleared, so its id
     /// can name a later widget. The exe keeps the object on the lists with `+0xE0` set until the next tick
     /// frees it; the passes skip such a widget, so taking it off at once is the same to every reader.
     /// Its parent forgets it and its children are orphaned.
