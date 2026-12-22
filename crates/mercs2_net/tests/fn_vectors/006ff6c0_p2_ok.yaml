@@ -1,0 +1,26 @@
+name: "0x6FF6C0, the 8-byte record's sender (vtable 0xBB07D4 slot +0x18): two players, the send accepted"
+function: 0x006ff6c0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Entry: ECX = the record. Reads +4 (dirty byte; 0 returns at 0x6FF6CA) and +6 (one byte, payload byte 0).
+# Builds type 0x16 (0x6FF6E2) over a memset (import) payload, calls the 0x6CDAC0 stub (2) then, for a count > 1, the 0x6BA020 stub
+#   (1, EDI = 1); on AL != 0 clears +4 (0x6FF70F). Writes the record's +4 only.
+# Branches: dirty 0 (case 0); count <= 1 is 006ff6c0_p1, send refused is 006ff6c0_p2_fail.
+imports: auto
+stubs:
+  - {name: players, convention: cdecl, returns: 2, at: 0x006CDAC0}
+  - {name: send, convention: stdcall, args: [{name: msg, bytes: 60}, {name: edi, reg: edi}], returns: 1, at: 0x006BA020}
+args:
+  - name: rec
+    kind: this
+    size: 8
+    fields:
+      - {name: dirty, offset: 4, kind: u8, min: 0, max: 255, default: 1}
+      - {name: b5, offset: 5, kind: u8}
+      - {name: b6, offset: 6, kind: u8}
+capture: [this, calls]
+cases:
+  - {rec: {dirty: 0}}
+  - {rec: {dirty: 1}}
+generate: {seed: 0x6FF6C0, count: 30, edges: true}
