@@ -1412,4 +1412,45 @@ mod fn_vectors {
         }
         assert!(code1 > 0 && code2 > 0 && code4 > 0 && raised > 0, "the cases reach every branch ({code1}, {code2}, {code4}, raised {raised})");
     }
+
+    /// `0x9426A0`, `Poly::min_face`: the first face of least distance over the `nf` faces (`+0x10`), each face's distance at
+    /// `+0xFB0 + 0x50 k`. eax is the chosen face's address: the harness allocates the object at `0x0E000100` (the
+    /// spec's header), so the index is `(eax − 0x0E000100 − 0xF70) / 0x50`. Compared as that index.
+    #[test]
+    fn fn_009426a0_min_face() {
+        const OBJECT: u32 = 0x0E00_0100;
+        const FACES: u32 = 0xF70;
+        let v = load(include_str!("../../tests/fn_vectors/009426a0.vec"), "0x009426a0");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (214, 0));
+        let (mut small, mut block, mut blocks) = (0, 0, 0);
+        for c in ok {
+            let inp = &c.inputs[0];
+            let nf = word(inp, 0x10) as usize;
+            match nf {
+                0 | 1 => small += 1,
+                2..=4 => block += 1,
+                _ => blocks += 1,
+            }
+            let poly = Poly {
+                tol: 0.0,
+                minv: 0.0,
+                vrecs: Vec::new(),
+                removed: Vec::new(),
+                faces: (0..nf)
+                    .map(|k| Face {
+                        n: [0.0; 4],
+                        he: [HalfEdge { vrec: 0, next: 0, twin: 0, face: 0 }; 3],
+                        d: f32::from_bits(word(inp, 0xFB0 + 0x50 * k)),
+                        flag: 0,
+                    })
+                    .collect(),
+            };
+            let eax = word(&c.outputs[0], 0);
+            let offset = eax.checked_sub(OBJECT + FACES).expect("eax is past the object's face array");
+            assert_eq!(offset % 0x50, 0, "case {} eax {eax:#x} is not a face's address", c.index);
+            assert_eq!(poly.min_face(), (offset / 0x50) as usize, "case {} nf {nf}", c.index);
+        }
+        assert!(small > 0 && block > 0 && blocks > 0, "the cases reach every count ({small}, {block}, {blocks})");
+    }
 }
