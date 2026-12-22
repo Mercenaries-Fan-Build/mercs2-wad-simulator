@@ -1725,16 +1725,27 @@ mod fn_vectors_i1_physics_character {
             assert!(index < count, "case {} index {index} count {count}", c.index);
             let arr = &c.inputs[2];
             let up: Vec4 = std::array::from_fn(|k| f(&c.inputs[3], 4 * k));
-            let mut cons: Vec<SurfaceConstraint> = (0..count).map(|k| SurfaceConstraint { plane: std::array::from_fn(|j| f(arr, 0x40 * k + 4 * j)), ..Default::default() }).collect();
+            // an element is the 13 words 0x42C800 copies (0x00..0x30); words 13..15 are the slot's own and are never copied
+            let element = |k: usize| SurfaceConstraint {
+                plane: std::array::from_fn(|j| f(arr, 0x40 * k + 4 * j)),
+                velocity: std::array::from_fn(|j| f(arr, 0x40 * k + 0x10 + 4 * j)),
+                static_friction: f(arr, 0x40 * k + 0x20),
+                extra_up_static_friction: f(arr, 0x40 * k + 0x24),
+                extra_down_static_friction: f(arr, 0x40 * k + 0x28),
+                dynamic_friction: f(arr, 0x40 * k + 0x2C),
+                priority: word(arr, 0x40 * k + 0x30) as i32,
+            };
+            let mut cons: Vec<SurfaceConstraint> = (0..count).map(element).collect();
             let ret = add_max_slope_plane_x87(&up, f(&c.inputs[0], 0), &mut cons, index);
             let mut expect = arr.clone();
+            for (k, s) in cons.iter().enumerate() {
+                let words: Vec<u32> = s.plane.iter().chain(s.velocity.iter()).map(|x| x.to_bits()).chain([s.static_friction.to_bits(), s.extra_up_static_friction.to_bits(), s.extra_down_static_friction.to_bits(), s.dynamic_friction.to_bits(), s.priority as u32]).collect();
+                for (j, w) in words.iter().enumerate() {
+                    expect[0x40 * k + 4 * j..0x40 * k + 4 * j + 4].copy_from_slice(&w.to_le_bytes());
+                }
+            }
             if ret {
                 added += 1;
-                let copy = arr[0x40 * index..0x40 * index + 0x40].to_vec();
-                expect[0x40 * count..0x40 * count + 0x40].copy_from_slice(&copy);
-                for (j, x) in cons[count].plane.iter().enumerate() {
-                    expect[0x40 * count + 4 * j..0x40 * count + 4 * j + 4].copy_from_slice(&x.to_le_bytes());
-                }
                 zero_scale += usize::from(cons[count].plane.iter().all(|x| *x == 0.0));
             } else {
                 refused += 1;
