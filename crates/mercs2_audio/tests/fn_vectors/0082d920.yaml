@@ -1,0 +1,34 @@
+name: the deck that plays or is about to, 0x82D920 (FUN_0082d920, decks::Decks::current_cue)
+function: 0x0082d920
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# ecx = the music deck machine `M` (`this`). No stack argument; `RET` pops nothing.
+# Reads, in order, the three decks' state words (`+0xC`, `+0x34`, `+0x70`: decks 0, 1 and 2, each 0x28 bytes apart from
+#   `M+0`, `M+0x28`, `M+0x64`):
+#   state 0, 2 or 4 (playing, fading in, held) makes that deck live; any other state (1 idle, 3 fading out, 5 leaving)
+#   is not live. The first live deck in the order 0, 1, 2 answers with its cue word (`+0x4`, `+0x2C`, `+0x68`). No deck
+#   live: eax = 0.
+# Branches (each named by the case that reaches it):
+#   deck 0 live: cases 1-3 (states 0, 2, 4); deck 0 not live, deck 1 live: cases 4-6; decks 0 and 1 not live, deck 2
+#   live: cases 7-9; no deck live: cases 10-12; a live deck whose cue word is -1: case 13 (the Rust `Deck::cue` is `None`).
+# The states outside 0-5 are not in the port's `DeckState`; the cases and the generator give 0-5 only.
+# Returns: eax. No other register or memory is written.
+args:
+  - {name: self, kind: this, size: 0x80, fields: [{name: c0, offset: 0x4, kind: int, default: 0}, {name: s0, offset: 0xC, kind: int, min: 0, max: 5, default: 0}, {name: c1, offset: 0x2C, kind: int, default: 0}, {name: s1, offset: 0x34, kind: int, min: 0, max: 5, default: 0}, {name: c2, offset: 0x68, kind: int, default: 0}, {name: s2, offset: 0x70, kind: int, min: 0, max: 5, default: 0}]}
+capture: ["eax"]
+cases:
+  - {self: {c0: 0x1111, s0: 0, c1: 0x2222, s1: 0, c2: 0x3333, s2: 0}}
+  - {self: {c0: 0x1111, s0: 2, c1: 0x2222, s1: 1, c2: 0x3333, s2: 1}}
+  - {self: {c0: 0x1111, s0: 4, c1: 0x2222, s1: 5, c2: 0x3333, s2: 3}}
+  - {self: {c0: 0x1111, s0: 1, c1: 0x2222, s1: 0, c2: 0x3333, s2: 5}}
+  - {self: {c0: 0x1111, s0: 3, c1: 0x2222, s1: 2, c2: 0x3333, s2: 0}}
+  - {self: {c0: 0x1111, s0: 5, c1: 0x2222, s1: 4, c2: 0x3333, s2: 2}}
+  - {self: {c0: 0x1111, s0: 1, c1: 0x2222, s1: 3, c2: 0x3333, s2: 0}}
+  - {self: {c0: 0x1111, s0: 5, c1: 0x2222, s1: 1, c2: 0x3333, s2: 2}}
+  - {self: {c0: 0x1111, s0: 3, c1: 0x2222, s1: 5, c2: 0x3333, s2: 4}}
+  - {self: {c0: 0x1111, s0: 1, c1: 0x2222, s1: 1, c2: 0x3333, s2: 1}}
+  - {self: {c0: 0x1111, s0: 3, c1: 0x2222, s1: 5, c2: 0x3333, s2: 3}}
+  - {self: {c0: 0x1111, s0: 5, c1: 0x2222, s1: 5, c2: 0x3333, s2: 5}}
+  - {self: {c0: 0xFFFFFFFF, s0: 0, c1: 0x2222, s1: 0, c2: 0x3333, s2: 0}}
+generate: {seed: 5, count: 200, edges: false}
