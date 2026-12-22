@@ -841,6 +841,30 @@ mod tests {
         assert!(t.messages.is_empty());
     }
 
+    /// `0x005FEEA0` against the exe over `tests/fn_vectors/005feea0.yaml` (10 returned cases). Kinds 0, 1, 3 and 4 return at
+    /// once in the exe, so the port posts nothing for them, and the exe leaves the queue count (`0x01228CB0`) as it was.
+    /// Kinds 2 and 5 are not in the spec: their row lookup reads `fs:[0x2C]`, which the emulator does not map.
+    #[test]
+    fn fn_005feea0_door_notification_dispatch() {
+        use mercs2_anim::bone_controllers::DoorMessage;
+        use mercs2_formats::fn_vectors::{End, Vectors};
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/005feea0.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x005feea0"));
+        assert_eq!(v.header("image_sha256"), Some("8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba"));
+        let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().expect("four bytes"));
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let msg = c.inputs[0].as_slice();
+            let kind = word(msg, 0);
+            assert!(![2, 5].contains(&kind), "case {}: kinds 2 and 5 are not in the spec", c.index);
+            let door = DoorMessage { kind, entity: word(msg, 4), name: word(msg, 8), flag: 1 };
+            let mut t = SoundTranslator::default();
+            t.door_notification(door, &Fake { rows: Vec::new(), held: 0, surface: None });
+            assert!(t.messages.is_empty(), "case {}: kind {kind} posts nothing", c.index);
+            assert_eq!(c.outputs[0], c.inputs[1], "case {}: the queue count is unchanged", c.index);
+        }
+    }
+
     /// `0x0066DAF0` and `0x0066DC60`: an object's creation sound is a start of action `0x390ADD0A` with the wildcard, its
     /// deactivate the stop of its endless cues.
     #[test]
