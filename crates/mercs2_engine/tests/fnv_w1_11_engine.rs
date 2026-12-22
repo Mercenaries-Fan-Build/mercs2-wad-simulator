@@ -1,0 +1,201 @@
+//! The lane w1_11_engine's exe functions against the exe's own bytes: each test reads the vectors file that
+//! `mercs2_probe fn-vectors` wrote for the function's spec (`tests/fn_vectors/<va>.yaml` -> `<va>.vec`: the exe's
+//! machine code run in the emulator on the spec's cases), feeds the same inputs to the port's own public item that
+//! does the function's work, and compares every captured output bit for bit.
+//!
+//! Regenerate a file with
+//! `mercs2_probe fn-vectors tests/fn_vectors/<va>.yaml --image <mercs2_unpacked.exe> --out tests/fn_vectors/<va>.vec`.
+
+mod support {
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    pub const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// Parse a vectors file and check it is for `function` and for the image above.
+    pub fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    /// The cases that returned, and how many did not: the exe's `fault`, `limit`, `left` and `badstack` rows.
+    pub fn returned(v: &Vectors) -> (Vec<&Case>, usize) {
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        let other = v.cases.len() - ok.len();
+        (ok, other)
+    }
+
+    /// The little-endian word at `off` of a captured buffer.
+    pub fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// A signalling NaN: exponent all ones, mantissa not zero, top mantissa bit clear.
+    fn is_snan(bits: u32) -> bool {
+        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
+    }
+
+    /// Whether a row is a signalling-NaN row: any of its float inputs (given as bits) is one. The harness's emulator keeps
+    /// a signalling NaN's bits through `fld m32` / `fld m64`, where a real x87 quiets it at the load (with the invalid
+    /// exception masked, as the game runs: Intel's manual, INFERRED here, nobody has run it on hardware). The port follows
+    /// the processor, so on such a row both sides have their NaN outputs quieted before comparing; every other row compares
+    /// bit for bit.
+    pub fn snan_row(float_inputs: &[u32]) -> bool {
+        float_inputs.iter().any(|&b| is_snan(b))
+    }
+
+    /// Bit equality of a float the port computed with the exe's captured word. The x86 indefinite NaN `0xFFC00000` (the
+    /// exe's, for inf × 0 and inf − inf) is the arm64 default NaN `0x7FC00000` on this host, IEEE 754 leaves that sign to
+    /// the host, so that pair may differ and nothing else. On a signalling-NaN row (see [`snan_row`]) both sides get the
+    /// top mantissa bit set on every NaN before comparing.
+    pub fn same_float(rust: f32, exe_bits: u32, snan: bool) -> bool {
+        let (r, e) = if snan {
+            let q = |b: u32| if b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0 { b | 0x0040_0000 } else { b };
+            (q(rust.to_bits()), q(exe_bits))
+        } else {
+            (rust.to_bits(), exe_bits)
+        };
+        r == e || (e == 0xFFC0_0000 && r == 0x7FC0_0000)
+    }
+}
+
+use support::{load, returned, same_float, snan_row, word};
+
+/// `0x70B530`, oscillator A (`Oscillator::step_a`, `camera_shake.rs`): `u −= x·dt·300; u −= u·dt·7; x = u·dt + x`.
+/// The exe reads the oscillator (`ecx`: u at +4, x at +8) and `dt` (the stack), writes `u` and `x` and nothing else.
+/// The spec has no branch: every case returns, and the edge cases reach the NaN and infinity rows of the arithmetic.
+#[test]
+fn fn_0070b530_oscillator_a_step() {
+    use mercs2_engine::camera_shake::Oscillator;
+    let v = load(include_str!("fn_vectors/0070b530.vec"), "0x0070b530");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (357, 0));
+    for c in ok {
+        let inp = &c.inputs[0];
+        let dt = c.input_f32(1);
+        let (u, x) = (word(inp, 4), word(inp, 8));
+        let snan = snan_row(&[u, x, dt.to_bits()]);
+        let mut o = Oscillator { u: f32::from_bits(u), x: f32::from_bits(x) };
+        o.step_a(dt);
+        let out = &c.outputs[0];
+        assert_eq!(word(out, 0), word(inp, 0), "case {} the vtable word is untouched", c.index);
+        assert!(same_float(o.u, word(out, 4), snan), "case {} u: rust {:?} exe {:#010x}", c.index, o.u, word(out, 4));
+        assert!(same_float(o.x, word(out, 8), snan), "case {} x: rust {:?} exe {:#010x}", c.index, o.x, word(out, 8));
+    }
+}
+
+/// `0x70B580`, oscillator B (`Oscillator::step_b`): for `dt > 0`, `u −= u·dt·7`, then `x = (draw − 0.5)·u·0.2` with one
+/// draw of the game's LCG (`[0xDFCBAC]`, two steps). For `dt <= 0` or NaN the object and the LCG state are left alone
+/// (`comiss; jbe`). The vectors cover both: the edge `dt` values include 0, −0, negatives, NaN and infinities.
+#[test]
+fn fn_0070b580_oscillator_b_step() {
+    use mercs2_core::random::Lcg;
+    use mercs2_engine::camera_shake::Oscillator;
+    let v = load(include_str!("fn_vectors/0070b580.vec"), "0x0070b580");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (358, 0));
+    let (mut moved, mut idle) = (0, 0);
+    for c in ok {
+        let inp = &c.inputs[0];
+        let dt = c.input_f32(1);
+        let (u, x) = (word(inp, 4), word(inp, 8));
+        let snan = snan_row(&[u, x, dt.to_bits()]);
+        let mut o = Oscillator { u: f32::from_bits(u), x: f32::from_bits(x) };
+        let mut rng = Lcg::new(word(&c.inputs[2], 0));
+        o.step_b(dt, &mut rng);
+        let out = &c.outputs[0];
+        assert_eq!(word(out, 0), word(inp, 0), "case {} the vtable word is untouched", c.index);
+        assert!(same_float(o.u, word(out, 4), snan), "case {} u: rust {:?} exe {:#010x}", c.index, o.u, word(out, 4));
+        assert!(same_float(o.x, word(out, 8), snan), "case {} x: rust {:?} exe {:#010x}", c.index, o.x, word(out, 8));
+        assert_eq!(rng.state, word(&c.outputs[1], 0), "case {} [0xDFCBAC]", c.index);
+        if dt > 0.0 {
+            moved += 1;
+        } else {
+            idle += 1;
+        }
+    }
+    assert!(moved > 0 && idle > 0, "the cases reach both the dt > 0 path ({moved}) and the gate's skip ({idle})");
+}
+
+/// `0x70B610`, oscillator C (`Oscillator::step_c`): for `dt > 0`, k = dt·8, e = 1/(((k·0.44 + 0.48)·k + 1)·k + 1),
+/// T = (x·8 + u)·dt, `u = (u − T·8)·e`, `x = (T + x)·e`. For `dt <= 0` or NaN nothing is written.
+#[test]
+fn fn_0070b610_oscillator_c_step() {
+    use mercs2_engine::camera_shake::Oscillator;
+    let v = load(include_str!("fn_vectors/0070b610.vec"), "0x0070b610");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (357, 0));
+    let (total, mut idle) = (ok.len(), 0);
+    for c in ok {
+        let inp = &c.inputs[0];
+        let dt = c.input_f32(1);
+        let (u, x) = (word(inp, 4), word(inp, 8));
+        let snan = snan_row(&[u, x, dt.to_bits()]);
+        let mut o = Oscillator { u: f32::from_bits(u), x: f32::from_bits(x) };
+        o.step_c(dt);
+        let out = &c.outputs[0];
+        assert_eq!(word(out, 0), word(inp, 0), "case {} the vtable word is untouched", c.index);
+        assert!(same_float(o.u, word(out, 4), snan), "case {} u: rust {:?} exe {:#010x}", c.index, o.u, word(out, 4));
+        assert!(same_float(o.x, word(out, 8), snan), "case {} x: rust {:?} exe {:#010x}", c.index, o.x, word(out, 8));
+        if dt.is_nan() || dt <= 0.0 {
+            idle += 1;
+        }
+    }
+    assert!(idle > 0 && idle < total, "the cases reach both the dt > 0 path and the gate's skip ({idle} skips)");
+}
+
+/// `0x70A730`, the shake entry copy (`ShakeEntry::copy_from`): every field from the source, except the flags byte, of
+/// which only bits 0 to 2 come from the source; the destination's other flag bits (and the three bytes above the byte)
+/// stay. The entry is read from the 56-byte buffers field by field (`+0x00` pos, `+0x0C` dur1, `+0x10` dur2, `+0x14` amp,
+/// `+0x18` key, `+0x1C` flags as the whole word, `+0x20` out, `+0x2C` t, `+0x30` fade_in, `+0x34` age).
+#[test]
+fn fn_0070a730_entry_copy() {
+    use mercs2_engine::camera_shake::ShakeEntry;
+    let v = load(include_str!("fn_vectors/0070a730.vec"), "0x0070a730");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (304, 0));
+    // the float fields of the 56-byte entry (the key and flags words are integers)
+    const FLOAT_OFFS: [usize; 12] = [0x0, 0x4, 0x8, 0xC, 0x10, 0x14, 0x20, 0x24, 0x28, 0x2C, 0x30, 0x34];
+    for c in ok {
+        let (dst, src) = (&c.inputs[0], &c.inputs[1]);
+        let f = |b: &[u8], o: usize| f32::from_bits(word(b, o));
+        let read = |b: &[u8]| ShakeEntry {
+            pos: [f(b, 0), f(b, 4), f(b, 8)],
+            dur1: f(b, 0xC),
+            dur2: f(b, 0x10),
+            amp: f(b, 0x14),
+            key: word(b, 0x18),
+            flags: word(b, 0x1C),
+            out: [f(b, 0x20), f(b, 0x24), f(b, 0x28)],
+            t: f(b, 0x2C),
+            fade_in: f(b, 0x30),
+            age: f(b, 0x34),
+        };
+        let float_bits: Vec<u32> = FLOAT_OFFS.iter().flat_map(|&o| [word(dst, o), word(src, o)]).collect();
+        let snan = snan_row(&float_bits);
+        let mut e = read(dst);
+        e.copy_from(&read(src));
+        let out = &c.outputs[0];
+        let got = [
+            (e.pos[0], 0x0),
+            (e.pos[1], 0x4),
+            (e.pos[2], 0x8),
+            (e.dur1, 0xC),
+            (e.dur2, 0x10),
+            (e.amp, 0x14),
+            (e.out[0], 0x20),
+            (e.out[1], 0x24),
+            (e.out[2], 0x28),
+            (e.t, 0x2C),
+            (e.fade_in, 0x30),
+            (e.age, 0x34),
+        ];
+        for (val, o) in got {
+            assert!(same_float(val, word(out, o), snan), "case {} float at +{o:#x}", c.index);
+        }
+        assert_eq!(e.key, word(out, 0x18), "case {} key at +0x18", c.index);
+        assert_eq!(e.flags, word(out, 0x1C), "case {} flags word at +0x1C", c.index);
+    }
+}
