@@ -1,0 +1,552 @@
+//! The agent2 instance a top-level entry of agent3 type #1 (the bridge, create `0x8D20E0`, destroy `0x8D1FC0`, process
+//! `0x8D2150`) holds, and the bridge's three functions. The bridge reads the pair's two shape types, picks the agent2 type
+//! from the dispatcher's agent2 table (`+0x1A0`, or `+0x5A0` when the collision input's `+0x10` is set), calls that
+//! record's create `(cdBodyA, cdBodyB, input, contactManager)` (`dispatcher + 0x9A0 + 0x14·type`), stores the object it
+//! answers in the entry's agent data (`+0x20`) and sets the entry's command byte to 6 (`0x8D2142`) and `+2` to 0xFF
+//! (`0x8D2145`). The Nn machine's command 6 (`0x909CCC`) then calls the object's slot `+0x18` (process) through
+//! `0x8D2150`; the entry's removal calls the object's slot `+0x1C` (clean-up) through `0x8D1FC0`.
+//!
+//! The object's layout (`hkpAgent2` family, one struct per agent type): `+0x00` the vtable, `+0x04` u16 the object's
+//! size, `+0x06` u16 flags, `+0x08` the owner (the entry's contact manager, create's fourth argument), the rest per type.
+//! The port holds the types it has as the variants of [`Agent2Instance`]; an agent2 type it does not have logs one
+//! `[unported]` line at its create and is an instance that makes no contacts ([`Agent2Instance::Unported`]).
+//!
+//! The profiler records every agent2 function writes at its start and end (`TlsGetValue([0xDFE754])`'s buffer,
+//! `RDTSC`) are not ported.
+
+use super::contact::ContactPoint;
+use super::dispatch::{agent2_record, AGENT2_CONTINUOUS_TABLE, AGENT2_NULL, AGENT2_SPHERE_SPHERE, AGENT2_TABLE};
+use super::input::{ContactMgr, OutputPoint, ProcessOutput};
+use super::narrowphase::{CdShape, NO_ID};
+use super::shape::{Convex, Transform};
+use super::sphere_agent::sphere_sphere_hit;
+
+/// The command the bridge's create writes to the entry's first byte (`0x8D2142`): the Nn machine calls the agent's
+/// process slot (`0x909CCC`).
+pub const BRIDGE_ENTRY_COMMAND: u8 = 6;
+/// The byte the bridge's create writes at entry `+2` (`0x8D2145`).
+pub const BRIDGE_ENTRY_BYTE_2: u8 = 0xFF;
+
+/// `0x8B2000`'s `+0x04`: the size of an agent2 #31 object.
+pub const SPHERE_SPHERE_SIZE: u16 = 0x10;
+/// `0x8B2000`'s `+0x06` (and `0x8D2260`'s for the null object): the flags word.
+pub const AGENT2_FLAGS: u16 = 1;
+
+/// agent2 #31 `hkpSphereSphereAgent` (create `0x8B2000`, vtable `0xB574E8`, 0x10 bytes): `+0x04` size
+/// [`SPHERE_SPHERE_SIZE`], `+0x06` flags [`AGENT2_FLAGS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SphereSphereAgent {
+    /// `+0x08` the owner: the entry's contact manager (a handle of the island's managers).
+    pub owner: usize,
+    /// `+0x0C` the contact point id its manager gave (0xFFFF = none).
+    pub id: u16,
+}
+
+/// What the dispatcher's `0x9A0 + 0x14·type` create made for a pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Agent2Instance {
+    /// Agent2 type 0: its create `0x8D2240` answers the one static object `0xE74B10` (flags 1, owner 0, written by
+    /// `0x8D2260`; vtable `0xB588F8`, whose process, getClosestPoints and clean-up slots do nothing and whose clean-up
+    /// does not delete it).
+    Null,
+    /// Agent2 #31, sphere against sphere.
+    SphereSphere(SphereSphereAgent),
+    /// An agent2 type the port does not have ([`unported_agent2`] logged it): the pair makes no contacts.
+    Unported { agent2: u8 },
+}
+
+/// A cdBody as the agent2 functions read it: its shape (`+0x00`) and the motion's transform (`+0x08`, translation at
+/// `+0x30`).
+#[derive(Clone, Copy)]
+pub(crate) struct Agent2Body<'a> {
+    pub(crate) shape: CdShape<'a>,
+    pub(crate) transform: &'a Transform,
+}
+
+/// The agent2 type `0x8D20E0` reads from the dispatcher's tables: `[table + 32·typeA + typeB]` of `continuous` (the
+/// collision input's `+0x10` ≠ 0, `0x8D20EA`, `0x8D2107`) at `+0x5A0`, else of `discrete` at `+0x1A0`
+/// (`0x8D2115`..`0x8D211E`).
+pub fn bridge_select(discrete: &[[u8; 32]; 32], continuous: &[[u8; 32]; 32], use_continuous: bool, type_a: u8, type_b: u8) -> u8 {
+    let table = if use_continuous { continuous } else { discrete };
+    table[usize::from(type_a)][usize::from(type_b)]
+}
+
+/// The `[unported]` line for an agent2 type whose create the port does not run: its create's address, the bridge, the
+/// shape types and the agent2 type.
+pub fn unported_line(t: u8, type_a: u8, type_b: u8) -> String {
+    let create = agent2_record(t).create;
+    format!("[unported] 0x{create:08X} FUN_008D20E0: shape types ({type_a}, {type_b}) dispatch to agent2 #{t} (create 0x{create:08X}), which is not ported; the pair makes no contacts")
+}
+
+/// Prints [`unported_line`] once per agent2 type and shape pair.
+fn unported_agent2(t: u8, type_a: u8, type_b: u8) {
+    static SEEN: std::sync::Mutex<Vec<(u8, u8, u8)>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if seen.contains(&(t, type_a, type_b)) {
+        return;
+    }
+    seen.push((t, type_a, type_b));
+    println!("{}", unported_line(t, type_a, type_b));
+}
+
+impl Agent2Instance {
+    /// The bridge's create `0x8D20E0(in3, entry, data)` for a pair whose cdBodies have the shape types (`type_a`,
+    /// `type_b`) (`[[cdA] + 0xC]`, `[[cdB] + 0xC]`, `0x8D20F5`, `0x8D20FD`): the agent2 type [`bridge_select`] names
+    /// (`continuous` the collision input's `+0x10` ≠ 0), then that record's create with the entry's contact manager
+    /// `manager` (`in3 + 0xC`, `0x8D20EF`). The entry's bytes (`+0` = [`BRIDGE_ENTRY_COMMAND`], `+2` =
+    /// [`BRIDGE_ENTRY_BYTE_2`]) are the caller's.
+    pub fn create(continuous: bool, type_a: u8, type_b: u8, manager: usize) -> Agent2Instance {
+        let t = bridge_select(&AGENT2_TABLE, &AGENT2_CONTINUOUS_TABLE, continuous, type_a, type_b);
+        match t {
+            AGENT2_NULL => Agent2Instance::Null,
+            AGENT2_SPHERE_SPHERE => Agent2Instance::SphereSphere(SphereSphereAgent { owner: manager, id: NO_ID }),
+            _ => {
+                unported_agent2(t, type_a, type_b);
+                Agent2Instance::Unported { agent2: t }
+            }
+        }
+    }
+
+    /// The owner (`+0x08`): the contact manager an instance made by [`Agent2Instance::create`] holds; the null object
+    /// holds 0 (`0x8D2268`), an instance of a type the port does not have none.
+    pub fn owner(&self) -> Option<usize> {
+        match self {
+            Agent2Instance::SphereSphere(s) => Some(s.owner),
+            Agent2Instance::Null | Agent2Instance::Unported { .. } => None,
+        }
+    }
+
+    /// The contact point id the instance holds (`+0x0C` of #31), 0xFFFF for none; the other instances hold no id.
+    pub fn contact_point_id(&self) -> Option<u16> {
+        match self {
+            Agent2Instance::SphereSphere(s) => Some(s.id),
+            Agent2Instance::Null | Agent2Instance::Unported { .. } => None,
+        }
+    }
+
+    /// The bridge's process `0x8D2150` → the instance's slot `+0x18` with (cdBodyA, cdBodyB, input, output): #31's is
+    /// `0x8B2130`; the null object's is `0x8C1FA0` (`ret 0x10`).
+    pub(crate) fn process(&mut self, a: &Agent2Body, b: &Agent2Body, tolerance: f32, output: &mut ProcessOutput, mgr: &mut dyn ContactMgr) {
+        match self {
+            Agent2Instance::Null | Agent2Instance::Unported { .. } => {}
+            Agent2Instance::SphereSphere(s) => s.process(a, b, tolerance, output, mgr),
+        }
+    }
+
+    /// The bridge's destroy `0x8D1FC0` → the instance's slot `+0x1C` (clean-up): #31's `0x8B1FC0` removes its contact
+    /// point when it has one (owner slot `+0x14`) and sets the id to 0xFFFF, then deletes the object (the destructor,
+    /// slot 0, with flag 1: here the entry's removal from the track); the null object's `0x848E30` (`ret 4`) does
+    /// nothing and does not delete the static object.
+    pub fn cleanup(&mut self, mgr: &mut dyn ContactMgr) {
+        match self {
+            Agent2Instance::Null | Agent2Instance::Unported { .. } => {}
+            Agent2Instance::SphereSphere(s) => s.cleanup(mgr),
+        }
+    }
+}
+
+/// The two sphere shapes of a pair of cdBodies, or none (an agent2 #31 only ever sees two spheres: the dispatcher's
+/// table names it for the shape types (2, 2) alone).
+fn spheres<'a>(a: &Agent2Body<'a>, b: &Agent2Body<'a>) -> Option<(&'a super::shape::SphereShape, &'a super::shape::SphereShape)> {
+    match (a.shape, b.shape) {
+        (CdShape::Convex(Convex::Sphere(sa)), CdShape::Convex(Convex::Sphere(sb))) => Some((sa, sb)),
+        _ => None,
+    }
+}
+
+impl SphereSphereAgent {
+    /// `0x8B2130` after its profiler record: [`sphere_sphere_hit`] of the pair with the input's tolerance. Out of range
+    /// (or a NaN) with a contact point id: the owner's slot `+0x14` removes it (`0x8B2320`..`0x8B2330`) and the id
+    /// becomes 0xFFFF. In range: the contact point (position, normal xyz and w); with no id the owner's slot `+0x0C`
+    /// addContactPoint gives one (`0x8B22D5`..`0x8B22F8`, its AX); with an id (given now or before) the point goes to
+    /// the output with it (`0x8B22FC`..`0x8B230F`: `+0x20` = id, the cursor `+0x30`), without one it does not.
+    fn process(&mut self, a: &Agent2Body, b: &Agent2Body, tolerance: f32, output: &mut ProcessOutput, mgr: &mut dyn ContactMgr) {
+        let Some((sa, sb)) = spheres(a, b) else {
+            unported_agent2(AGENT2_SPHERE_SPHERE, a.shape.shape_type(), b.shape.shape_type());
+            return;
+        };
+        match sphere_sphere_hit(sa, sb, a.transform, b.transform, tolerance) {
+            Some(h) => {
+                let point = ContactPoint { position: h.position, separating_normal: [h.normal[0], h.normal[1], h.normal[2], h.process_w] };
+                if self.id == NO_ID {
+                    self.id = mgr.add_contact_point(&point);
+                }
+                if self.id != NO_ID {
+                    output.push(OutputPoint { point, id: u32::from(self.id) });
+                }
+            }
+            None => {
+                if self.id != NO_ID {
+                    mgr.remove_contact_point(self.id);
+                    self.id = NO_ID;
+                }
+            }
+        }
+    }
+
+    /// `0x8B1FC0`: with a contact point id, the owner's slot `+0x14` removes it and the id becomes 0xFFFF
+    /// (`0x8B1FC3`..`0x8B1FDE`); the object is then deleted (`0x8B1FE5`..`0x8B1FED`).
+    fn cleanup(&mut self, mgr: &mut dyn ContactMgr) {
+        if self.id != NO_ID {
+            mgr.remove_contact_point(self.id);
+            self.id = NO_ID;
+        }
+    }
+}
+
+/// Lane agent2: the exe's own bytes (`tests/fn_vectors/<va>.vec`) against the port's agent2 instance and the bridge's create.
+#[cfg(test)]
+mod fn_vectors_agent2 {
+    use super::*;
+    use crate::hkp::dispatch::{agent3_type, AGENT_BRIDGE};
+    use crate::hkp::shape::SphereShape;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn half(b: &[u8], off: usize) -> u16 {
+        u16::from_le_bytes([b[off], b[off + 1]])
+    }
+
+    /// The case indices a `# nan: a,b | why` header line marks (the emulator's known NaN differences).
+    fn nan_rows(v: &Vectors) -> Vec<u32> {
+        v.header.iter().filter(|(k, _)| k == "nan").flat_map(|(_, s)| s.split(" | ").next().unwrap_or("").split(',').filter_map(|i| i.trim().parse().ok()).collect::<Vec<u32>>()).collect()
+    }
+
+    fn transform(b: &[u8]) -> Transform {
+        let mut t = [0.0f32; 16];
+        for (i, x) in t.iter_mut().enumerate() {
+            *x = f32::from_bits(word(b, 4 * i));
+        }
+        t
+    }
+
+    fn sphere(b: &[u8]) -> Convex {
+        Convex::Sphere(SphereShape { radius: f32::from_bits(word(b, 0x10)) })
+    }
+
+    /// The one allowance of BRIEF_LANE.md "The NaN an invalid operation gives": the exe's `0xFFC00000` against the port's
+    /// `0x7FC00000` compare equal. Every other pair is a difference.
+    fn same_bits(exe: u32, port: u32) -> bool {
+        exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
+    }
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    /// The contact manager the owner's slots `+0x0C` and `+0x14` stand for: it answers the id the case gave and records
+    /// what it was asked.
+    struct Recorder {
+        answer: u16,
+        added: Vec<ContactPoint>,
+        removed: Vec<u16>,
+    }
+
+    impl ContactMgr for Recorder {
+        fn add_contact_point(&mut self, point: &ContactPoint) -> u16 {
+            self.added.push(*point);
+            self.answer
+        }
+
+        fn remove_contact_point(&mut self, id: u16) {
+            self.removed.push(id);
+        }
+    }
+
+    /// `0x8B2130`, agent2 #31's process: the stubs count the owner's addContactPoint (sink `+8`, the point's 0x20 bytes at
+    /// `+0x10`, its fifth argument at `+0xC`) and removeContactPoint (`+0x3C`, the id at `+0x34`) calls; the output's cursor
+    /// (output `+0`) and the point written at it (`+0x00..+0x1C`, the id at `+0x20`), and the id (self `+0xC`) are the rest
+    /// of the exe's answer. The port's [`Agent2Instance::process`] with a [`Recorder`] must make the same calls, the same
+    /// bits and the same id.
+    #[test]
+    fn fn_008b2130_sphere_sphere_process() {
+        let v = load(include_str!("../../tests/fn_vectors/008b2130.vec"), "0x008b2130");
+        let skip = nan_rows(&v);
+        let (mut added, mut removed, mut pushed, mut held, mut refused) = (0, 0, 0, 0, 0);
+        let mut bad: Vec<String> = Vec::new();
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            if skip.contains(&c.index) {
+                continue;
+            }
+            let (sink_in, sink_out) = (&c.inputs[8], &c.outputs[0]);
+            let add_calls = word(sink_out, 8).wrapping_sub(word(sink_in, 8));
+            let remove_calls = word(sink_out, 0x3C).wrapping_sub(word(sink_in, 0x3C));
+            let advance = word(&c.outputs[3], 0).wrapping_sub(word(&c.inputs[13], 0));
+            let id_in = half(&c.inputs[9], 0xC);
+            let id_out = half(&c.outputs[2], 0xC);
+            let (ca, cb) = (sphere(&c.inputs[1]), sphere(&c.inputs[2]));
+            let (ta, tb) = (transform(&c.inputs[3]), transform(&c.inputs[4]));
+            let (a, b) = (Agent2Body { shape: CdShape::Convex(&ca), transform: &ta }, Agent2Body { shape: CdShape::Convex(&cb), transform: &tb });
+            let mut instance = Agent2Instance::SphereSphere(SphereSphereAgent { owner: 0, id: id_in });
+            let mut mgr = Recorder { answer: half(sink_in, 0x30), added: Vec::new(), removed: Vec::new() };
+            let mut output = ProcessOutput::default();
+            instance.process(&a, &b, f32::from_bits(word(&c.inputs[12], 4)), &mut output, &mut mgr);
+            let mut fail = |what: String| bad.push(format!("case {}: {what}", c.index));
+            if mgr.added.len() != add_calls as usize {
+                fail(format!("exe add calls {add_calls}, port {}", mgr.added.len()));
+            }
+            if mgr.removed.len() != remove_calls as usize || (remove_calls == 1 && u32::from(mgr.removed[0]) != word(sink_out, 0x34)) {
+                fail(format!("exe remove calls {remove_calls} (id {:#x}), port {:?}", word(sink_out, 0x34), mgr.removed));
+            }
+            if instance.contact_point_id() != Some(id_out) {
+                fail(format!("exe id after {id_out:#06x}, port {:?}", instance.contact_point_id()));
+            }
+            if (advance == 0x30) != (output.points.len() == 1) || (advance != 0 && advance != 0x30) || output.points.len() > 1 {
+                fail(format!("exe cursor advance {advance:#x}, port {} points", output.points.len()));
+            }
+            if add_calls == 1 && word(sink_out, 0xC) != 0 {
+                fail("the add stub's fifth argument is not 0".to_string());
+            }
+            if let (1, Some(p)) = (add_calls, mgr.added.first()) {
+                let want: [u32; 8] = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| word(sink_out, 0x10 + 4 * i));
+                let have = [p.position, p.separating_normal].concat().into_iter().map(f32::to_bits).collect::<Vec<_>>();
+                if !want.iter().zip(&have).all(|(&e, &g)| same_bits(e, g)) {
+                    fail(format!("add point: exe {want:08x?}, port {have:08x?}"));
+                }
+            }
+            if let (0x30, Some(p)) = (advance, output.points.first()) {
+                let pts = &c.outputs[1];
+                let want: [u32; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|i| word(pts, 4 * i));
+                let have = [p.point.position, p.point.separating_normal].concat().into_iter().map(f32::to_bits).chain([p.id]).collect::<Vec<_>>();
+                if !want.iter().zip(&have).all(|(&e, &g)| same_bits(e, g)) {
+                    fail(format!("output point: exe {want:08x?}, port {have:08x?}"));
+                }
+            }
+            added += usize::from(add_calls == 1);
+            removed += usize::from(remove_calls == 1);
+            pushed += usize::from(advance == 0x30);
+            held += usize::from(add_calls == 0 && advance == 0x30);
+            refused += usize::from(add_calls == 1 && advance == 0);
+        }
+        assert!(bad.is_empty(), "{} cases differ: {bad:#?}", bad.len());
+        assert!(added > 0 && removed > 0 && pushed > 0 && held > 0 && refused > 0, "all branches reached: {added} added, {removed} removed, {pushed} pushed, {held} held, {refused} refused");
+    }
+
+    /// `0x8B1FC0`, agent2 #31's clean-up: the owner's remove (sink `+0x3C` counts, `+0x34` the id) when the id is not 0xFFFF,
+    /// the id 0xFFFF after, and the destructor (slot 0, argument 1, sink `+0x44`/`+0x40`) in every case: the port's
+    /// delete is the entry's removal from the track.
+    #[test]
+    fn fn_008b1fc0_sphere_sphere_cleanup() {
+        let v = load(include_str!("../../tests/fn_vectors/008b1fc0.vec"), "0x008b1fc0");
+        let (mut with_id, mut without) = (0, 0);
+        let mut bad: Vec<String> = Vec::new();
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let (sink_in, sink_out) = (&c.inputs[3], &c.outputs[0]);
+            let remove_calls = word(sink_out, 0x3C).wrapping_sub(word(sink_in, 0x3C));
+            let dtor_calls = word(sink_out, 0x44).wrapping_sub(word(sink_in, 0x44));
+            let id_in = half(&c.inputs[4], 0xC);
+            let mut instance = Agent2Instance::SphereSphere(SphereSphereAgent { owner: 0, id: id_in });
+            let mut mgr = Recorder { answer: 0, added: Vec::new(), removed: Vec::new() };
+            instance.cleanup(&mut mgr);
+            let mut fail = |what: String| bad.push(format!("case {}: {what}", c.index));
+            if dtor_calls != 1 || word(sink_out, 0x40) != 1 {
+                fail(format!("exe destructor calls {dtor_calls} with {:#x}, not one with 1", word(sink_out, 0x40)));
+            }
+            if mgr.removed.len() != remove_calls as usize || (remove_calls == 1 && u32::from(mgr.removed[0]) != word(sink_out, 0x34)) {
+                fail(format!("exe remove calls {remove_calls} (id {:#x}), port {:?}", word(sink_out, 0x34), mgr.removed));
+            }
+            if instance.contact_point_id() != Some(half(&c.outputs[1], 0xC)) || !mgr.added.is_empty() {
+                fail(format!("exe id after {:#06x}, port {:?}", half(&c.outputs[1], 0xC), instance.contact_point_id()));
+            }
+            if id_in == NO_ID {
+                without += 1;
+            } else {
+                with_id += 1;
+            }
+        }
+        assert!(bad.is_empty(), "{} cases differ: {bad:#?}", bad.len());
+        assert!(with_id > 0 && without > 0, "both branches reached: {with_id} with an id, {without} without");
+    }
+
+    /// `0x8D20E0`, the bridge's create: the agent2 type is the byte of the table the input's `+0x10` picks (`+0x5A0` when set,
+    /// else `+0x1A0`) at `32·typeA + typeB`: the record the stubs say was called is [`bridge_select`]'s answer on the case's
+    /// own tables; the record got (cdA, cdB, input, manager) in that order; the entry's bytes are
+    /// [`BRIDGE_ENTRY_COMMAND`] at `+0` and [`BRIDGE_ENTRY_BYTE_2`] at `+2`; the record's answer is `*data`.
+    #[test]
+    fn fn_008d20e0_bridge_create() {
+        let v = load(include_str!("../../tests/fn_vectors/008d20e0.vec"), "0x008d20e0");
+        let table = |disp: &[u8], at: usize| -> [[u8; 32]; 32] {
+            let mut t = [[0u8; 32]; 32];
+            for (a, row) in t.iter_mut().enumerate() {
+                for (b, cell) in row.iter_mut().enumerate() {
+                    if at + 32 * a + b < disp.len() {
+                        *cell = disp[at + 32 * a + b];
+                    }
+                }
+            }
+            t
+        };
+        let (mut discrete_rows, mut continuous_rows) = (0, 0);
+        let mut picked = [0usize; 4];
+        let mut bad: Vec<String> = Vec::new();
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let disp = &c.inputs[0];
+            let (ta, tb) = (word(&c.inputs[1], 0xC) as u8, word(&c.inputs[2], 0xC) as u8);
+            let continuous = word(&c.inputs[5], 0x10) != 0;
+            let (sink, entry, data) = (&c.outputs[1], &c.outputs[2], &c.outputs[3]);
+            let t = bridge_select(&table(disp, 0x1A0), &table(disp, 0x5A0), continuous, ta, tb);
+            let k = word(sink, 0x10);
+            let mut fail = |what: String| bad.push(format!("case {}: {what}", c.index));
+            if u32::from(t) != k {
+                fail(format!("exe called record {k}, port selects {t} (types ({ta}, {tb}), continuous {continuous})"));
+            }
+            if [word(sink, 0), word(sink, 4), word(sink, 8), word(sink, 0xC)] != [word(&c.inputs[7], 0), word(&c.inputs[7], 4), word(&c.inputs[7], 8), word(&c.inputs[7], 0xC)] {
+                fail("the record did not get (cdBodyA, cdBodyB, input, manager) of in3 in that order".to_string());
+            }
+            if entry[0] != BRIDGE_ENTRY_COMMAND || entry[2] != BRIDGE_ENTRY_BYTE_2 {
+                fail(format!("exe entry bytes {:#04x}, {:#04x}", entry[0], entry[2]));
+            }
+            if word(data, 0) != 0xAA00 + k {
+                fail(format!("*data {:#x}, the record's answer {:#x}", word(data, 0), 0xAA00 + k));
+            }
+            if continuous {
+                continuous_rows += 1;
+            } else {
+                discrete_rows += 1;
+            }
+            picked[usize::from(t.min(3))] += 1;
+        }
+        assert!(bad.is_empty(), "{} cases differ: {bad:#?}", bad.len());
+        assert!(discrete_rows > 0 && continuous_rows > 0 && picked.iter().all(|&n| n > 0), "both tables and every record reached: {discrete_rows} discrete, {continuous_rows} continuous, {picked:?}");
+    }
+
+    /// Every pair of shape types, on both tables: the bridge's create answers an instance (an agent2 type the port does not
+    /// have logs and makes no contacts) and no cell of either table names an agent2 type past the dispatcher's records.
+    #[test]
+    fn every_shape_type_pair_gets_an_instance() {
+        let mut bridged = 0;
+        for continuous in [false, true] {
+            for ta in 0..32u8 {
+                for tb in 0..32u8 {
+                    let i = Agent2Instance::create(continuous, ta, tb, 7);
+                    bridged += usize::from(agent3_type(continuous, ta, tb) == AGENT_BRIDGE);
+                    match i {
+                        Agent2Instance::Null => assert_eq!(bridge_select(&AGENT2_TABLE, &AGENT2_CONTINUOUS_TABLE, continuous, ta, tb), AGENT2_NULL),
+                        Agent2Instance::SphereSphere(s) => assert_eq!((s.owner, s.id, bridge_select(&AGENT2_TABLE, &AGENT2_CONTINUOUS_TABLE, continuous, ta, tb)), (7, NO_ID, AGENT2_SPHERE_SPHERE)),
+                        Agent2Instance::Unported { agent2 } => assert_eq!(agent2, bridge_select(&AGENT2_TABLE, &AGENT2_CONTINUOUS_TABLE, continuous, ta, tb)),
+                    }
+                }
+            }
+        }
+        assert!(bridged > 0, "no pair reaches the bridge");
+    }
+}
+
+/// Scenes of the bridge's pairs through the world's jobs ([`super::havok_world::HavokWorld::step_without_broadphase`]):
+/// two spheres on the discrete path make an agent3 #1 entry whose agent2 #31 instance makes the contact point the exe's
+/// `0x8B2130` does; a pair of an agent2 type the port does not run keeps its entry and makes no contacts.
+#[cfg(test)]
+mod scenes_agent2 {
+    use super::super::broadphase::Broadphase;
+    use super::super::dispatch::AGENT_BRIDGE;
+    use super::super::havok_world::{HavokWorld, NoListener, ACTIVATE};
+    use super::super::input::{CollisionInput, QualityInputs};
+    use super::super::motion::Motion;
+    use super::super::narrowphase::{bridge_entry, NO_ID};
+    use super::super::narrowphase_scenes::{material, OPEN};
+    use super::super::shape::{motion_transform, CapsuleShape, Convex, RootShape, SphereShape};
+    use super::super::sphere_agent::sphere_sphere_hit;
+    use super::super::world::World;
+    use super::super::RigidBody;
+    use super::*;
+
+    const STEP: f32 = 1.0 / 60.0;
+    const RADIUS: f32 = 0.5;
+
+    fn dynamic(y: f32) -> RigidBody {
+        let mut m = Motion::new([0.0, y, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2);
+        m.set_mass(1000.0);
+        m.set_inertia_local([100.0, 100.0, 100.0]);
+        RigidBody::new(m, material(), 0x55, 0)
+    }
+
+    fn fixed() -> RigidBody {
+        RigidBody::new(Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material(), 9, 0xFFFF)
+    }
+
+    fn sphere() -> RootShape {
+        RootShape::Convex(Convex::Sphere(SphereShape { radius: RADIUS }))
+    }
+
+    fn capsule() -> RootShape {
+        RootShape::Convex(Convex::Capsule(CapsuleShape { radius: 0.3, vertex_a: [-1.0, 0.0, 0.0, 0.0], vertex_b: [1.0, 0.0, 0.0, 0.0] }))
+    }
+
+    /// (world, moving body, fixed body): the moving one in an active island, the fixed one in the fixed island, neither in the
+    /// broadphase.
+    fn scene(moving: RootShape, y: f32, ground: RootShape) -> (HavokWorld, usize, usize) {
+        let mut w = HavokWorld::new(World::default(), CollisionInput::opening_level(), QualityInputs::opening_level(), OPEN, Broadphase::opening_level());
+        let d = w.create_entity(dynamic(y), moving, 0, 3);
+        let g = w.create_entity(fixed(), ground, 0, 1);
+        w.add_entity_to_island(d, ACTIVATE);
+        w.add_entity_to_island(g, ACTIVATE);
+        (w, d, g)
+    }
+
+    fn instance(w: &HavokWorld, entity: usize, a: usize, b: usize) -> Option<Agent2Instance> {
+        let island = w.island(w.entities.bodies[entity].island().expect("the body is in an island"));
+        bridge_entry(&island.track, a, b)
+    }
+
+    /// Two discrete spheres 0.9 apart (radii 0.5, the input's tolerance 0.1): the entry is command 6 under agent3 #1 and
+    /// holds a #31 instance; after a step the manager's point is the one [`sphere_sphere_hit`] (the port of `0x8B2130`, bit
+    /// for bit against the exe in `fn_008b2130_sphere_sphere_process`) gives at the bodies' positions of that step, and the
+    /// instance holds its id; moved out of range the next step removes it and the id is 0xFFFF.
+    #[test]
+    fn two_discrete_spheres_make_the_exes_contact_point_and_remove_it_out_of_range() {
+        let (mut w, d, g) = scene(sphere(), 0.9, sphere());
+        w.pair_added(d, g, &mut NoListener);
+        assert_eq!(w.entry_kind(d, g), (BRIDGE_ENTRY_COMMAND, AGENT_BRIDGE));
+        assert!(matches!(instance(&w, d, d, g), Some(Agent2Instance::SphereSphere(s)) if s.id == NO_ID));
+        w.step_without_broadphase(STEP);
+        let (ta, tb) = (motion_transform(&w.entities.bodies[d].motion), motion_transform(&w.entities.bodies[g].motion));
+        let tolerance = CollisionInput::opening_level().tolerance;
+        let hit = sphere_sphere_hit(&SphereShape { radius: RADIUS }, &SphereShape { radius: RADIUS }, &ta, &tb, tolerance).expect("in range");
+        let atom = &w.entities.managers[w.entry_manager(d, g)].atom;
+        assert_eq!(atom.points.len(), 1);
+        let have = [atom.points[0].position, atom.points[0].separating_normal].concat().iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let want = [hit.position, [hit.normal[0], hit.normal[1], hit.normal[2], hit.process_w]].concat().iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(have, want);
+        let Some(Agent2Instance::SphereSphere(s)) = instance(&w, d, d, g) else { panic!("not a #31 instance") };
+        assert_ne!(s.id, NO_ID);
+
+        w.entities.bodies[d].motion.set_position([0.0, 5.0, 0.0, 0.0]);
+        w.step_without_broadphase(STEP);
+        assert_eq!(w.entities.managers[w.entry_manager(d, g)].atom.points.len(), 0);
+        let Some(Agent2Instance::SphereSphere(s)) = instance(&w, d, d, g) else { panic!("not a #31 instance") };
+        assert_eq!(s.id, NO_ID);
+    }
+
+    /// A sphere on a capsule is agent2 #33, a capsule on a sphere #32 (which the dispatcher flips to the sphere first): the
+    /// port does not run them, so the entry is a bridge entry with an unported instance, one `[unported]` line names the
+    /// create `0x8B2820`'s address, and the pair makes no contacts and does not stop the game.
+    #[test]
+    fn a_pair_of_an_unported_agent2_type_passes_through_with_its_line() {
+        let (mut w, d, g) = scene(sphere(), 0.35, capsule());
+        w.pair_added(d, g, &mut NoListener);
+        assert_eq!(w.entry_kind(d, g), (BRIDGE_ENTRY_COMMAND, AGENT_BRIDGE));
+        assert_eq!(instance(&w, d, d, g), Some(Agent2Instance::Unported { agent2: 33 }));
+        w.step_without_broadphase(STEP);
+        assert_eq!(w.entities.managers[w.entry_manager(d, g)].atom.points.len(), 0);
+        assert!(unported_line(33, 2, 6).starts_with(&format!("[unported] 0x{:08X}", agent2_record(33).create)));
+
+        let (mut w, d, g) = scene(capsule(), 0.35, sphere());
+        w.pair_added(d, g, &mut NoListener);
+        assert_eq!(w.entry_kind(d, g), (BRIDGE_ENTRY_COMMAND, AGENT_BRIDGE));
+        // `0x90904F`: #32's isFlipped byte is 1, so the entry is (sphere, capsule) = (g, d) and holds #33's instance
+        assert_eq!(instance(&w, d, g, d), Some(Agent2Instance::Unported { agent2: 33 }));
+        w.step_without_broadphase(STEP);
+        assert_eq!(w.entities.managers[w.entry_manager(d, g)].atom.points.len(), 0);
+    }
+}
