@@ -1,0 +1,29 @@
+# Written by hand. FUN_009f7620 (cdecl, ret plain): s0 = mask (low byte), s1 = n, s2 = flag, s3 = the address of the cursor cell.
+# Mask 0: nothing (0x9F7626). Else the cursor is rounded up to 4; for i = 0, 1, 2: mask bit i+4 set: two 4-byte swaps through
+# FUN_009f7590(4, cursor) and one repeat group (ebp); else mask bit i set: one 4-byte swap. With groups: ebx = 2 when the cursor
+# cell's address (`cmp [esp+0x1c],ebx` at 0x9F7695: s2... read from the exe's frame, the third argument) is not 0, else 1; with n >= 0
+# (signed, JL at 0x9F76A1) n+1 passes of `groups` calls of FUN_009f7590(ebx, cursor). NOTE the compare tests s2, the flag: the case
+# {s2: 0} reaches ebx = 1 and the others ebx = 2.
+# The cursor cell holds the address 2 bytes into `data` (16-aligned at its start, checked by the test); data is 0x200 random bytes:
+# n <= 40 keeps every write inside (at most 3 words + 41 passes of 3 groups of 2 bytes).
+function: 0x009f7620
+name: fn_009f7620
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: mask, kind: int, min: 0, max: 255, default: 0, edges: bounded}
+  - {name: n, kind: int, min: -1, max: 40, default: 0, edges: bounded}
+  - {name: flag, kind: int, min: 0, max: 3, default: 1, edges: bounded}
+  - {name: cur, kind: inout, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: data, at: 2}]}
+  - {name: data, kind: heap, size: 0x200}
+capture: ["out:cur", "out:data"]
+cases:
+  - {mask: 0}
+  - {mask: 0x01, n: 0}
+  - {mask: 0x10, n: 0, flag: 1}
+  - {mask: 0x10, n: 3, flag: 0}
+  - {mask: 0x77, n: 2, flag: 1}
+  - {mask: 0xff, n: 40, flag: 2}
+  - {mask: 0x70, n: -1, flag: 1}
+  - {mask: 0x07, n: 5, flag: 1}
+generate: {seed: 24, count: 120, edges: true}
