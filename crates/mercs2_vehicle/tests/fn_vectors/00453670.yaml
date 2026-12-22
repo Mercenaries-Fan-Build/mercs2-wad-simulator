@@ -41,4 +41,17 @@ cases:
   - {this: {rest: 0}, listener: {s0: 1, s1: 2, s2: 3, s3: 4, s4: 5, s5: 6, s6: 7, s7: 8}, link: {lx: -6.0}}
   - {this: {rest: 200}, listener: {s0: 65535}, link: {}}
   - {this: {rest: 1}, listener: {s0: 65535}, link: {lx: 6.0}}
+  # Review rows: the thresholds at the float's own neighbours, a sum that is exactly 25 and exactly 9 from three components, and
+  # infinite and NaN components (inf is above both limits; a NaN is above neither).
+  - {this: {rest: 0}, listener: {s0: 1}, link: {lx: "0x40A00001"}}
+  - {this: {rest: 1}, listener: {s0: 1}, link: {lx: "0x409FFFFF"}}
+  - {this: {rest: 0}, listener: {s0: 1}, link: {lx: 3.0, ly: 4.0}}
+  - {this: {rest: 1}, listener: {s0: 1}, link: {lx: "0x40400001", ly: 4.0}}
+  - {this: {rest: 0}, listener: {s0: 1}, link: {ax: "0x40400001"}}
+  - {this: {rest: 1}, listener: {s0: 1}, link: {ax: "0x403FFFFF"}}
+  - {this: {rest: 0}, listener: {s0: 1}, link: {ax: 1.0, ay: 2.0, az: 2.0}}
+  - {this: {rest: 1}, listener: {s0: 1}, link: {ax: "0x3F800004", ay: 2.0, az: 2.0}}
+  - {this: {rest: 0}, listener: {s0: 1}, link: {lx: "inf"}}
+  - {this: {rest: 0}, listener: {s0: 1}, link: {az: "-inf"}}
+  - {this: {rest: 1}, listener: {s0: 1}, link: {ly: "nan", az: "nan"}}
 generate: {seed: 453670, count: 300, edges: false}
