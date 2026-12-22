@@ -89,7 +89,8 @@ fn walk_back(tail: u32, nodes: &[(u32, Vec<u32>)]) -> Vec<u32> {
 #[test]
 fn fn_004b07d0_trim_cache() {
     const NODES: [u32; 3] = [0x21CA_D000, 0x21CA_E000, 0x21CA_F000];
-    const SENTINEL: u32 = 0x21CA_C000 - 4;
+    /// The node `+0x6D098` points at, which the walk does not visit.
+    const FIRST: u32 = 0x21CA_C000;
     let v = load(include_str!("fn_vectors/004b07d0.vec"), "0x004b07d0");
     let (ok, other) = returned(&v);
     assert_eq!((ok.len(), other), (83, 0));
@@ -99,15 +100,10 @@ fn fn_004b07d0_trim_cache() {
         let holders: Vec<Vec<u32>> = (7..10).map(|i| words(&c.inputs[i])).collect();
         let datas = words(&c.inputs[10]);
         let sizes = words(&c.inputs[11]);
-        let mut order = Vec::new();
-        let mut cache = Vec::new();
-        let mut link = if anchor == 0 { 0 } else { c.input_u32(3) };
-        while link != 0 && link - 4 != SENTINEL {
-            assert!(order.len() < NODES.len(), "case {}: the cache list does not end", c.index);
-            let k = NODES.iter().position(|&a| a == link - 4).expect("a node of the spec");
-            let n = &nodes[k];
+        // a node's words are [next, holder, key, age, data]
+        let entry = |n: &[u32]| {
             let (holder, key, age, data) = (n[1], n[2], n[3], n[4]);
-            cache.push(CacheEntry {
+            CacheEntry {
                 holder: (holder != 0).then(|| {
                     let h = &holders[((holder - 0x21CB_0000) / 0x1000) as usize];
                     HeldSlot { word0: h[0], held: h[1] }
@@ -122,9 +118,21 @@ fn fn_004b07d0_trim_cache() {
                         sizes[((inner - 0x21CB_4000) / 0x10) as usize]
                     }
                 }),
-            });
-            order.push(k);
-            link = n[0];
+            }
+        };
+        let first = words(&c.inputs[3]);
+        let mut order = Vec::new();
+        let mut cache = Vec::new();
+        if anchor != 0 {
+            cache.push(entry(&first));
+            let mut link = first[0];
+            while link != 0 && link - 4 != FIRST {
+                assert!(order.len() < NODES.len(), "case {}: the cache circle does not end", c.index);
+                let k = NODES.iter().position(|&a| a == link - 4).expect("a node of the spec");
+                cache.push(entry(&nodes[k]));
+                order.push(k);
+                link = nodes[k][0];
+            }
         }
         let mut r = PgScaleform { cache, ..Default::default() };
         let slot = words(&c.inputs[14]);
@@ -137,7 +145,7 @@ fn fn_004b07d0_trim_cache() {
         );
 
         for (k, node) in nodes.iter().enumerate() {
-            let age = order.iter().position(|&o| o == k).map_or(node[3], |i| r.cache[i].age);
+            let age = order.iter().position(|&o| o == k).map_or(node[3], |i| r.cache[i + 1].age);
             let out = words(&c.outputs[k]);
             // next, holder, key and data are not written
             assert_eq!([out[2], out[3], out[4], out[9]], [node[0], node[1], node[2], node[4]], "case {} node {k}", c.index);
@@ -147,11 +155,17 @@ fn fn_004b07d0_trim_cache() {
             let mut want = holders[j as usize].clone();
             for (i, &k) in order.iter().enumerate() {
                 if nodes[k][1] == 0x21CB_0000 + 0x1000 * j {
-                    let h = r.cache[i].holder.expect("the entry has a holder");
+                    let h = r.cache[i + 1].holder.expect("the entry has a holder");
                     want = vec![h.word0, h.held];
                 }
             }
             assert_eq!(words(&c.outputs[3 + j as usize]), want, "case {} holder {j}", c.index);
+        }
+        // the first node is not visited: its words stay, and the port's element 0 keeps its age
+        let out = words(&c.outputs[8]);
+        assert_eq!([out[2], out[3], out[4], out[7], out[9]], first[..], "case {} first node", c.index);
+        if let Some(e) = r.cache.first() {
+            assert_eq!(e.age, first[3], "case {} element 0", c.index);
         }
         assert_eq!(words(&c.outputs[6]), pending, "case {} pending slot", c.index);
         assert_eq!(calls(&c.outputs[7], &[2, 3]), seen.into_inner(), "case {} calls", c.index);
