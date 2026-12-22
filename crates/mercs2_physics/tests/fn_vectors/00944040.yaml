@@ -1,0 +1,44 @@
+name: the epa polytope's clear, 0x944040 (Poly::clear, epa.rs)
+function: 0x00944040
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Reads: ecx = the polytope (the local of 0x941C50). [ecx+0x08] = nv (the vertex count, dword), [ecx+0x10] = nf (the face
+#   count, dword); the vertex records (0x40 bytes each from +0x20) and the faces (0x50 bytes each from +0xF70) are read
+#   only for their count. Eax is set to 0 before any read.
+# Writes: for each face f < nf, the dword at +0xF70 + 0x50 f + 0x44 (the flag) = 0 (0x944050, a loop from 0x944047); for
+#   each vertex record v < nv, the dword at +0x20 + 0x40 v + 0x30 (the horizon link) = 0 (0x944070, a loop from 0x944068).
+#   Nothing else of the polytope is written. A count <= 0 skips its loop (JLE at 0x944045 and 0x944066).
+# Branches, by explicit case: nf > 0 and nv > 0 (case 3); nf = 0 and nv = 0 (case 1); nf > 0, nv = 0 (case 2); nf = 0,
+#   nv > 0 (case 4). The counts are generated in 0..4 (the object's capacity: faces up to +0xFF0), so the counts' edge
+#   values (0x7FFFFFFF, -1) would write outside the object and are not generated (edges: false).
+# The object is 0x10A8 bytes, the span the exe touches with four faces: vertex records at +0x20 (4 of them, the link at
+#   +0x30 of each), faces at +0xF70 (4 of them, the flag at +0x44 of each; the last flag is at +0x10A4). Its unused bytes
+#   are 0x5A and must come back unchanged.
+args:
+  - name: poly
+    kind: this
+    size: 0x10A8
+    fill: 0x5A
+    fields:
+      - {name: nv, offset: 0x08, kind: int, min: 0, max: 4}
+      - {name: nf, offset: 0x10, kind: int, min: 0, max: 4}
+      - {name: l0, offset: 0x50, kind: int, min: 0, max: 65535}
+      - {name: l1, offset: 0x90, kind: int, min: 0, max: 65535}
+      - {name: l2, offset: 0xD0, kind: int, min: 0, max: 65535}
+      - {name: l3, offset: 0x110, kind: int, min: 0, max: 65535}
+      - {name: f0, offset: 0xFB4, kind: int, min: 0, max: 65535}
+      - {name: f1, offset: 0x1004, kind: int, min: 0, max: 65535}
+      - {name: f2, offset: 0x1054, kind: int, min: 0, max: 65535}
+      - {name: f3, offset: 0x10A4, kind: int, min: 0, max: 65535}
+capture: [this]
+cases:
+  # case 1: nv 0, nf 0: nothing is written.
+  - {poly: {nv: 0, nf: 0, l0: 7, f0: 9}}
+  # case 2: nf 3, nv 0: the three face flags go to 0 (two of them are 1 and 2 here).
+  - {poly: {nv: 0, nf: 3, f0: 1, f1: 2, f2: 3, f3: 4, l0: 5}}
+  # case 3: nf 4, nv 4: every flag and every link goes to 0.
+  - {poly: {nv: 4, nf: 4, l0: 1, l1: 2, l2: 3, l3: 4, f0: 0xFFFF, f1: 0xFFFF, f2: 0xFFFF, f3: 0xFFFF}}
+  # case 4: nf 0, nv 2: the two links go to 0, no flag is written.
+  - {poly: {nv: 2, nf: 0, l0: 0xABCD, l1: 0xEF01, f0: 0x1234}}
+generate: {seed: 9, count: 40, edges: false}
