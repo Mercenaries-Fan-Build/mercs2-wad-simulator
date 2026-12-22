@@ -1,0 +1,53 @@
+name: "0x6FEE70, the 0x1D8-byte record's sender (vtable 0xBB0794 slot +0x18): two players, every send accepted"
+function: 0x006fee70
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Entry: ECX = the record (0x1D8 bytes). Reads +0x1D6 and +4 (either 0 returns at 0x6FEFCE), then +0xF2 bit 2, +0xF0..+0xF4 (a word),
+#   the count byte +0xF1, each entry's flag byte +0xF4 + 0x38 * i + 0x35 (bit 3), the entry bytes (0x38, rep movsd of 0xE words from
+#   +0xF4 + 0x38 * i), +0x1D5 bit 0 and +0x1D4 (a half word).
+# Sends (each: 0x6CDAC0 stub, then 0x6BA020 stub with EDI = 1, a memset import zeroes the 0x38-byte payload first):
+#   type 0x10 payload word +0xF0 while +0xF2 bit 2 is clear (0x6FEEB2); on AL != 0 sets +0xF2 bit 2 (0x6FEEE1), else returns;
+#   type 0x11 payload the first entry whose flag bit 3 is clear (0x6FEF7F..), on AL != 0 sets that bit (0x6FEFC5) and returns;
+#   type 0x12 payload the half word +0x1D4 once every entry is flagged and +0x1D5 bit 0 is clear (0x6FEF3C): on AL != 0 sets +0x1D5 bit 0
+#   and clears +4 (0x6FEF6D, 0x6FEF76).
+# Writes: +0xF2, an entry flag byte, +0x1D5, +4. The count is bounded to 0..4, the four entries a record holds (0x6FEF1C indexes
+#   with no bound).
+# Cases: the explicit ones reach each exit (enabled 0, dirty 0, type 0x10, type 0x11 for entry 0 and entry 2, type 0x12, all done);
+#   the generated ones mix the flag bytes. Variants: one player = 006fee70_p1, first send refused = 006fee70_p2_fail, second send
+#   refused = 006fee70_p2_second_fails.
+imports: auto
+stubs:
+  - {name: players, convention: cdecl, returns: [2, 2], at: 0x006CDAC0}
+  - {name: send, convention: stdcall, args: [{name: msg, bytes: 60}, {name: edi, reg: edi}], returns: [1, 1], at: 0x006BA020}
+args:
+  - name: rec
+    kind: this
+    size: 0x1D8
+    fill: 0xA5
+    fields:
+      - {name: dirty, offset: 4, kind: u8, min: 0, max: 255, default: 1}
+      - {name: b0, offset: 0xF0, kind: u8}
+      - {name: cnt, offset: 0xF1, kind: u8, min: 0, max: 4, edges: bounded, default: 2}
+      - {name: fl, offset: 0xF2, kind: u8, default: 0}
+      - {name: f0, offset: 0x129, kind: u8, default: 0}
+      - {name: f1, offset: 0x161, kind: u8, default: 0}
+      - {name: f2, offset: 0x199, kind: u8, default: 0}
+      - {name: f3, offset: 0x1D1, kind: u8, default: 0}
+      - {name: h0, offset: 0x1D4, kind: u8}
+      - {name: h1, offset: 0x1D5, kind: u8, default: 0}
+      - {name: en, offset: 0x1D6, kind: u8, min: 0, max: 255, default: 1}
+capture: [this, calls]
+cases:
+  - {rec: {en: 0}}
+  - {rec: {dirty: 0}}
+  - {rec: {fl: 0}}
+  - {rec: {fl: 4, cnt: 0}}
+  - {rec: {fl: 4, cnt: 0, h1: 1}}
+  - {rec: {fl: 4, cnt: 2, f0: 8}}
+  - {rec: {fl: 4, cnt: 3, f0: 8, f1: 8}}
+  - {rec: {fl: 4, cnt: 3, f0: 8, f1: 8, f2: 8}}
+  - {rec: {fl: 4, cnt: 4, f0: 8, f1: 8, f2: 8, f3: 8}}
+  - {rec: {fl: 4, cnt: 4, f0: 8, f1: 8, f2: 8, f3: 8, h1: 1}}
+  - {rec: {fl: 4, cnt: 1, f0: 0}}
+generate: {seed: 0x6FEE70, count: 80, edges: true}
