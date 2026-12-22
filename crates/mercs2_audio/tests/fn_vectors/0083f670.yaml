@@ -1,0 +1,42 @@
+name: the biquad's SetParam, 0x83F670 (FUN_0083F670, filter::Biquad::set_param)
+function: 0x0083f670
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+# Stack after the return address: [esp+4] = param (u32), [esp+8] = v (f32), [esp+0xC] = a third dword the function never reads
+# (`ret 0xC` pops three). ecx = the biquad (`this`).
+# Reads:
+#   [ecx+0x14] = nyquist (f32). Read only by param 0.
+#   param 0 (block 0x83F6BF): XMM1 = 100.0 - nyquist; XMM1 *= [0xDFDB5C] (-1.0); XMM1 *= (v - 1.0); XMM1 += nyquist;
+#     writes [ecx+0x8] = cutoff (f32) and [ecx+0x144] = 1 (the stale byte).
+#   param 1 (block 0x83F67E): XMM1 = [0x17D4278] - 2.0; XMM1 *= -1.0; XMM1 *= (v - 1.0); XMM1 += 2.0;
+#     writes [ecx+0xC] = q (f32) and [ecx+0x144] = 1.
+#   any other param: no write, no read (the `RET 0xC` falls out of 0x83F6FA).
+# Constants (PROVEN, ghidra read-bytes): [0x00B92874] = 0x40000000 (2.0), [0x00B92870] = 0x42C80000 (100.0),
+#   [0x00DFDB5C] = 0xBF800000 (-1.0), [0x00B9B664] = 0x3F800000 (1.0), [0x017D4278] = 0x3F3504F3 (0.70710677, the q
+#   constant `1/sqrt(2)`; the port's `filter.rs:9` gives the same number). Nothing in the image writes these (.rdata/.data
+#   read-only in use; not checked against every writer, the values are the file's own bytes).
+# Writes: nothing in eax / xmm0; no captured register. The this buffer is the output.
+# Branches: param 0 (`SUB EAX,0; JZ`), param 1 (`SUB EAX,1; JNZ` falls through to the param-1 block), other (JNZ to RET).
+args:
+  - {name: self, kind: this, size: 0x148, fields: [{name: cutoff, offset: 0x8, kind: f32, default: 22050.0}, {name: q, offset: 0xC, kind: f32, default: 1.4142135}, {name: nyquist, offset: 0x14, kind: f32, min: 1, max: 50000, default: 22050.0}, {name: stale, offset: 0x144, kind: u8, default: 0}]}
+  - {name: param, kind: int, min: 0, max: 5, default: 0}
+  - {name: v, kind: f32, min: -2, max: 3, default: 0.5}
+  - {name: unused, kind: int, default: 0}
+capture: [this]
+cases:
+  - {self: {nyquist: 22050.0}, param: 0, v: 0.0}
+  - {self: {nyquist: 22050.0}, param: 0, v: 1.0}
+  - {self: {nyquist: 22050.0}, param: 1, v: 0.0}
+  - {self: {nyquist: 22050.0}, param: 1, v: 1.0}
+  - {self: {nyquist: 22050.0}, param: 2, v: 0.5}
+  - {self: {nyquist: 22050.0}, param: 4294967295, v: 0.5}
+  - {self: {nyquist: 1.0}, param: 0, v: 0.25}
+  - {self: {nyquist: 50000.0}, param: 0, v: -2.0}
+  - {self: {nyquist: "0x00000001"}, param: 0, v: "nan"}
+  - {self: {nyquist: "inf"}, param: 0, v: 0.5}
+  - {self: {nyquist: 22050.0}, param: 0, v: "inf"}
+  - {self: {nyquist: 22050.0}, param: 1, v: "-inf"}
+  - {self: {nyquist: 22050.0}, param: 1, v: "nan"}
+  - {self: {nyquist: 22050.0}, param: 0, v: "-0"}
+generate: {seed: 11, count: 200, edges: true}
