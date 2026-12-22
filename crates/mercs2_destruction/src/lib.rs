@@ -32,7 +32,7 @@
 pub mod live;
 
 use mercs2_core::{Destructible, Entity, ModelRef, World};
-use mercs2_formats::orchestrator::{HierNode, MachineCommand, ModelState, StateMachine, TemplateStates};
+use mercs2_formats::orchestrator::{HierNode, MachineCommand, ModelState, StateChange, StateMachine, TemplateStates};
 
 /// `DamageMsg`: a part's health fell through its threshold.
 pub const DAMAGE_MSG: u32 = 0xC650_7EE1;
@@ -69,15 +69,16 @@ pub enum Command {
     Kill { destroy: bool },
     /// `KillObjectsLinkedToHP` (`0x004D4C40`): every object linked at the hardpoint goes to the kill queue.
     KillLinked { hardpoint: u32 },
-    /// `0x82794606` (`0x004D4D20`): every object linked at the hardpoint is unlinked and deleted.
-    DeleteLinked { hardpoint: u32 },
-    /// `0x28B83DF1` (`0x004D33E0`): the first object linked at the hardpoint joins the list the next command works on.
-    CollectLinked { hardpoint: u32 },
+    /// `0x82794606` (`0x004D4D20`): every link row whose `+4` word is `link` is cut and its object deleted; each object
+    /// deleted becomes the word the rows after it are matched against (`0x4D4DB3`).
+    DeleteLinked { link: u32 },
+    /// `0x28B83DF1` (`0x004D33E0`): the first link row whose `+4` word is `link` joins the list the next command works on.
+    CollectLinked { link: u32 },
     /// `0x780EC3C8` (`0x004D3820`): every part of the listed objects loses this share of its full health; the list is empty
     /// after.
     DamageCollected { share: f32 },
-    /// `0x6FDAC686` (`0x004D3310`): the links at the hardpoint are cut; the objects go on alone.
-    Unlink { hardpoint: u32 },
+    /// `0x6FDAC686` (`0x004D3310`): the link rows whose `+4` word is `link` are cut; the objects go on alone.
+    Unlink { link: u32 },
     /// Any other command, as the script gave it.
     Other { command: u32, args: Vec<u32> },
 }
@@ -110,10 +111,10 @@ impl Command {
             (c, &[flag, at, template, state, node]) if c == name("createobject") => Command::CreateObject(Piece { flag: flag != 0, at, template, state, node }),
             (c, &[arg]) if c == name("kill") => Command::Kill { destroy: arg != 0 },
             (c, &[hardpoint]) if c == name("killobjectslinkedtohp") => Command::KillLinked { hardpoint },
-            (0x8279_4606, &[hardpoint]) => Command::DeleteLinked { hardpoint },
-            (0x28B8_3DF1, &[hardpoint]) => Command::CollectLinked { hardpoint },
+            (0x8279_4606, &[link]) => Command::DeleteLinked { link },
+            (0x28B8_3DF1, &[link]) => Command::CollectLinked { link },
             (0x780E_C3C8, &[share]) => Command::DamageCollected { share: f32::from_bits(share) },
-            (0x6FDA_C686, &[hardpoint]) => Command::Unlink { hardpoint },
+            (0x6FDA_C686, &[link]) => Command::Unlink { link },
             _ => Command::Other { command, args },
         }
     }
@@ -127,6 +128,9 @@ pub struct Moved {
     pub nodes: Vec<(usize, bool)>,
     /// What the scripts asked for, in order.
     pub commands: Vec<Command>,
+    /// The state changes the message made, in order: `(node, state)`, each one `OnStateChange(guid, node, state)` of the
+    /// object's script (`0x004D4010`, call `0x4D41BA`).
+    pub state_changes: Vec<StateChange>,
 }
 
 /// Hand `entity` the message `message` for its part `node`. `None`: nothing moved, because the entity has no model, its
@@ -142,7 +146,7 @@ pub fn deliver(world: &mut World, assets: &dyn DestructionAssets, entity: Entity
         None => ModelState::activate(sm, hier, &template).map_err(name)?.0,
     };
     let (states, before) = (state.states.clone(), state.node_enable(sm, hier).map_err(name)?);
-    let commands = state.message(sm, hier, &template, node, message).map_err(name)?;
+    let (commands, state_changes) = state.message(sm, hier, &template, node, message).map_err(name)?;
     if states == state.states && commands.is_empty() {
         return Ok(None);
     }
@@ -158,7 +162,7 @@ pub fn deliver(world: &mut World, assets: &dyn DestructionAssets, entity: Entity
         d.node_enable = after;
     }
     world.insert(entity, (RuntimeModelState(state), d)).map_err(|_| name("the entity is gone".to_string()))?;
-    Ok(Some(Moved { nodes, commands: commands.into_iter().map(Command::new).collect() }))
+    Ok(Some(Moved { nodes, commands: commands.into_iter().map(Command::new).collect(), state_changes }))
 }
 
 fn changed(before: &[bool], after: &[bool]) -> Vec<(usize, bool)> {
@@ -282,7 +286,7 @@ mod tests {
         assert_eq!(
             moved.commands,
             [
-                Command::CollectLinked { hardpoint: 0x4E2D_1534 },
+                Command::CollectLinked { link: 0x4E2D_1534 },
                 Command::DamageCollected { share: 1.0 },
                 Command::Kill { destroy: true },
                 Command::StartEmitter { effect: BLAST, node: BLAST_NODE },
@@ -290,6 +294,20 @@ mod tests {
         );
         let d = w.get::<&Destructible>(e).unwrap();
         assert!(d.draws(2) && !d.draws(3) && d.draws(5), "the wreck, not the body; the door is its own switch node");
+    }
+
+    /// `0x004D4010` tells the object's script after the new state's Enter has run, so a `SetState` inside that Enter is
+    /// told first (call `0x4D41BA`, after the Enter script's `0x4D40E0`): the wreck state sets `Destroyed` before its own
+    /// change is reported. A message that moves nothing reports nothing.
+    #[test]
+    fn each_state_change_is_reported_after_its_enter_ran() {
+        let (car, mut w) = (car(), World::new());
+        let e = spawn(&mut w);
+        let dead = deliver(&mut w, &car, e, HULL, DESTROY_MSG).unwrap().unwrap();
+        assert_eq!(dead.state_changes, [(HULL, DESTROYED), (HULL, STATE_WRECK)]);
+        assert_eq!(deliver(&mut w, &car, e, HULL, DESTROY_MSG).unwrap(), None);
+        let door = deliver(&mut w, &car, e, DOOR, DESTROY_MSG).unwrap().unwrap();
+        assert_eq!(door.state_changes, [(DOOR, OFF)]);
     }
 
     /// A rule outlives the state that set it: the burning state has none for `DestroyMsg`, the pristine one's still holds.
