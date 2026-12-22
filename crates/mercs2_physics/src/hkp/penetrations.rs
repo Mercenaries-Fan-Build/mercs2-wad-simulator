@@ -21,7 +21,7 @@ use super::dispatch::{agent2_record, agent2_type};
 use super::narrowphase::{list_penetrations, mopp_penetrations, CdShape, GroupFilter};
 use super::raycast::{box_query_filter, Collidable, BOX_QUERY_FILTER_INFO, NO_KEY};
 use super::shape::{BoxShape, Convex, ConvexShape, Transform};
-use super::sphere_agent::sphere_capsule_penetrates;
+use super::sphere_agent::{sphere_capsule_penetrates, sphere_sphere_penetrates};
 use super::sse;
 use super::x87::{ld, st};
 use std::fmt::Debug;
@@ -43,6 +43,7 @@ const GET_PENETRATIONS_LIST: u32 = 0x8AC970;
 const GET_PENETRATIONS_MOPP: u32 = 0x8C79E0;
 const GET_PENETRATIONS_MOPP_SHAPE: u32 = 0x8BEAD0;
 const GET_PENETRATIONS_SPHERE_CAPSULE: u32 = 0x8B28D0;
+const GET_PENETRATIONS_SPHERE_SPHERE: u32 = 0x8B2040;
 
 /// Which root collidable a cdBody chain ends at: the query's own collidable, or a handle's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,10 +145,11 @@ fn convex_b<'s>(s: &CdShape<'s>) -> Result<ShapeB<'s>, String> {
 ///   the worker with the arguments swapped, `0x8AC970(b, a)` ([`list_penetrations`]) and
 ///   `0x8C79E0(b, a)` ([`mopp_penetrations`]);
 /// - `0x8AC970` (#17, #18) and `0x8C79E0` (#6, #7, #9, #10, #12, #14, #15, #46): the workers as given;
-/// - `0x8B28D0` (#33, sphere against capsule): [`sphere_capsule_penetrates`], the pair handed on as (a, b).
+/// - `0x8B28D0` (#33, sphere against capsule): [`sphere_capsule_penetrates`], the pair handed on as (a, b);
+/// - `0x8B2040` (#31, sphere against sphere): [`sphere_sphere_penetrates`], the pair handed on as (a, b).
 ///
 /// Every other record's function is not ported: box vs box `0x8B1BA0` (#30), the transform shape's
-/// `0x8ADF00` / `0x8ADB10` (#25, #26), the sphere's other pairs (#31, #32, #34..#40) and the rest are an
+/// `0x8ADF00` / `0x8ADB10` (#25, #26), the sphere's other pairs (#32, #34..#40) and the rest are an
 /// error naming it. The captures' world census (`20261021_chris-jacobs-mid-mission`,
 /// `20261103_new-game-first-mission-start`: the notes page §16.10) holds no bare box, no transform shape and
 /// no sphere, so a box query on captured state does not reach them. The melee queries in the original
@@ -168,6 +170,15 @@ pub(super) fn dispatch<H: Copy>(a: &PenBody<H>, b: &PenBody<H>, input: &PenInput
                 return Err(format!("0x8B28D0 on shape types ({ta}, {tb}), not a sphere and a capsule"));
             };
             if sphere_capsule_penetrates(s, c, &a.transform, &b.transform) {
+                out.add(a, b, flip);
+            }
+            Ok(())
+        }
+        GET_PENETRATIONS_SPHERE_SPHERE => {
+            let (CdShape::Convex(Convex::Sphere(sa)), CdShape::Convex(Convex::Sphere(sb))) = (&a.shape, &b.shape) else {
+                return Err(format!("0x8B2040 on shape types ({ta}, {tb}), not two spheres"));
+            };
+            if sphere_sphere_penetrates(sa, sb, &a.transform, &b.transform) {
                 out.add(a, b, flip);
             }
             Ok(())
