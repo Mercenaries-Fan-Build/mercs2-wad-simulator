@@ -1,0 +1,20 @@
+# Signed by the porter (lane w1_47_population). Exe bytes, 0x0040DFD0 (cdecl, no stack argument, ret pops 0):
+# edi = the row (x at +0, z at +8), esi = the result. root = 0x401740(x*x + z*z) stored as a float; the root
+# compared with 0 (equal and ordered): zero branch writes [0, 0, 0]; else inv = 1.0 / root (1.0 from
+# [0xB9B664]), out = (x*inv, 0, z*inv). A NaN root goes through the division. Branches: zero (the first
+# case) and non-zero (the second); both reached by the cases below.
+# Not captured: eax (= esi) and xmm0 (the last product): leftovers, the function returns nothing.
+function: 0x0040dfd0
+name: fn_0040dfd0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: esi, kind: out, size: 0x10, reg: esi}
+  - {name: edi, kind: in, size: 0x10, reg: edi, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}]}
+capture: ["out:esi"]
+cases:
+  - {}
+  - {edi: {f0: 0.5}}
+  - {edi: {f0: 3.0, f8: 4.0}}
+  - {edi: {f0: -1.0, f8: 0.0}}
+generate: {seed: 1, count: 60, edges: true}
