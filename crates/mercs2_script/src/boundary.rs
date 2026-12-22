@@ -66,6 +66,38 @@ pub trait BoundaryWorld {
     /// The region's `LineRegion` record (the class lookup `0x45F050` for tag `0x6310807F`): `None` when the region
     /// has no record, which the parse reads as mode 0.
     fn region_shape(&self, region: u64) -> Option<LineShape>;
+    /// `FUN_005857E0` on the sphere pool `0x17BDA38` for the region's key: the row's first word as the radius. A host with
+    /// no pool has no row.
+    fn sphere_radius(&self, region: u64) -> Option<f32> {
+        unported_once("sphere", region, "0x017BDA38 the sphere pool row lookup (0x5857E0)");
+        None
+    }
+    /// The same on the circle pool `0x17BDC18`.
+    fn circle_radius(&self, region: u64) -> Option<f32> {
+        unported_once("circle", region, "0x017BDC18 the circle pool row lookup (0x5857E0)");
+        None
+    }
+    /// The same on the line-region pool `0x17BDC68`: the row's first word, which `0x5F3990` keeps at `+0x28` and uses as the
+    /// key of the class lookup `0x45F050` ([`BoundaryWorld::region_shape`] is asked with it).
+    fn line_region_row(&self, region: u64) -> Option<u32> {
+        unported_once("line", region, "0x017BDC68 the line-region pool row lookup (0x5857E0)");
+        None
+    }
+}
+
+/// The `[unported]` line of a [`BoundaryWorld`] default, said once per pool.
+fn unported_once(pool: &'static str, region: u64, what: &str) {
+    thread_local! { static SAID: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) } }
+    if SAID.with(|s| {
+        let mut s = s.borrow_mut();
+        let new = !s.contains(&pool);
+        if new {
+            s.push(pool);
+        }
+        new
+    }) {
+        println!("[unported] {what}: this host has no pool, so region {region:#x} has no row there");
+    }
 }
 
 /// The arguments [`BoundaryRecord::fire`] hands the handler, after the registration's own callback arguments.
@@ -103,6 +135,36 @@ fn containment(world: &dyn BoundaryWorld, flags: u16, region: u64, guid: u64) ->
         }
         _ => Err(BoundaryError::SphereUnported),
     }
+}
+
+/// What `FUN_005F3990` decides for a boundary record's region: the shape mode it writes to the record's mode byte and the
+/// word it writes to the record's `+0x28`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegionShapeChoice {
+    /// The mode byte: 1 sphere, 2 circle, 3 a line region whose record is of kind 2 or 4, 0 a line-region row with no such record.
+    pub mode: u8,
+    /// `+0x28`: the f32 bits of the radius squared (modes 1 and 2), else the line-region row's word.
+    pub word_28: u32,
+}
+
+/// `FUN_005F3990` (`esi` = the record, `edi` = the mode byte; `al` the answer): the region's key is looked up in the sphere
+/// pool, then the circle pool, then the line-region pool (`0x5857E0` each). A sphere or circle row gives the mode 1 or 2 and
+/// `+0x28` = radius · radius (`mulss`); a line-region row gives its word at `+0x28` and the mode 3 when the class lookup
+/// `0x45F050` of that word finds a record that `0x441810` accepts (kind 2 or 4), else 0. `None` when no pool has the key
+/// (`al` 0, nothing written).
+pub fn region_shape_choice(world: &dyn BoundaryWorld, region: u64) -> Option<RegionShapeChoice> {
+    if let Some(r) = world.sphere_radius(region) {
+        return Some(RegionShapeChoice { mode: 1, word_28: (r * r).to_bits() });
+    }
+    if let Some(r) = world.circle_radius(region) {
+        return Some(RegionShapeChoice { mode: 2, word_28: (r * r).to_bits() });
+    }
+    let word = world.line_region_row(region)?;
+    let mode = match world.region_shape(u64::from(word)) {
+        Some(shape) if shape.kind_ok() => 3,
+        _ => 0,
+    };
+    Some(RegionShapeChoice { mode, word_28: word })
 }
 
 /// The action byte the parse stores (`0x5F3A40` at `0x5F3AFA`): `a` for an action starting with `a`, else the
