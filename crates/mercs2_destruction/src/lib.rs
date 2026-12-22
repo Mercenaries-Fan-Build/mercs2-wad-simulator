@@ -31,6 +31,7 @@
 /// bridge. See the module for why it lives here.
 pub mod live;
 
+use mercs2_core::random::Lcg;
 use mercs2_core::{Destructible, Entity, ModelRef, World};
 use mercs2_formats::orchestrator::{HierNode, MachineCommand, ModelState, StateChange, StateMachine, TemplateStates};
 
@@ -97,6 +98,33 @@ pub struct Piece {
     pub state: u32,
     /// `p4`: the node of the object's model the piece is made of.
     pub node: u32,
+}
+
+/// What the command `0xBD3403A0` queues (`0x004D49E0`, queued by `0x004D5460`): 16 bytes of the 24-byte queue
+/// record; its `+0x10` and `+0x14` words are zero.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QueuedRecord {
+    /// `+0`: a draw of the game's random state spread between the command's third and fourth popped words, read as floats.
+    pub value: f32,
+    /// `+4`: the object the command runs for (the handler's second argument).
+    pub guid: u32,
+    /// `+8`: the command's first popped word.
+    pub first: u32,
+    /// `+0xC`: the command's second popped word.
+    pub second: u32,
+}
+
+/// `0x004D49E0(ctx, guid)`, the handler the table `FUN_004D0980` holds under the key `0xBD3403A0`: the four words
+/// the command pops, `popped[0]` first (the interpreter's stack top), one draw of the game's random state `rng`
+/// (`[0xDFCBAC]`, two steps: [`Lcg::next_unit`]) and the record it hands to `0x004D5460`, which links it at the tail
+/// of the list `[0x16CF2EC]`/`[0x16CF2F0]`: `value = (p4 − p3)·t + p3` with `p3 = popped[2]` and `p4 = popped[3]`
+/// read as floats. The list is not ported, so this logs `[unported] 0x004D5460` and returns the record.
+pub fn queued_record(rng: &mut Lcg, popped: [u32; 4], guid: u32) -> QueuedRecord {
+    let [first, second, p3, p4] = popped;
+    let (p3, p4) = (f32::from_bits(p3), f32::from_bits(p4));
+    let t = rng.next_unit();
+    println!("[unported] 0x004D5460 the record queue [0x016CF2EC]: command 0xBD3403A0's record for object 0x{guid:08X} is not queued");
+    QueuedRecord { value: (p4 - p3) * t + p3, guid, first, second }
 }
 
 /// `0x15C02DA4`: the node of a `CreateObject` that makes nothing when the model has no place for it (`0x004D2EDB`).
