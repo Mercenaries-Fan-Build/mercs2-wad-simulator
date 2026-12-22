@@ -1217,6 +1217,13 @@ fn post_defined_bits_case(text: &str, function: &str, kind: u8, queue_slot: usiz
                 other => panic!("case {} claimed entry {other}, not one the spec captures", c.index),
             };
             let exe = &c.outputs[slot];
+            // the entry around the record: the input's bytes with the port's two flag bytes
+            let at = ENTRIES_AT + ENTRY_BYTES * usize::from(idx);
+            let mut want = c.inputs[queue_slot][at..at + ENTRY_BYTES].to_vec();
+            want[4..4 + PAYLOAD_BYTES].copy_from_slice(&exe[4..4 + PAYLOAD_BYTES]);
+            want[0x80] = q.entries[usize::from(idx)].flags_80;
+            want[0x84] = q.entries[usize::from(idx)].flags_84;
+            assert_eq!(&want, exe, "case {} fill {fill:#x} the entry around the record", c.index);
             for k in 0..PAYLOAD_BYTES {
                 assert_eq!(
                     (q.entries[idx as usize].payload[k] ^ exe[4 + k]) & mask[k],
