@@ -349,6 +349,39 @@ fn knock(w: &mut dyn MeleeWorld, attacker: u32, victim: u32, low: bool, dir: [f3
     out.knock_times.push((victim, time));
 }
 
+/// `[0xDFCB9C]`: the vector the push turns its direction about, (0, 1, 0).
+const UP: [f32; 3] = [0.0, 1.0, 0.0];
+
+/// `0x4CE670` (attacker's guid in `EAX`, the direction in `ECX`, then the victim, its mass and the point on the stack, `ret 0xC`;
+/// one caller, `0x4CDE90`): the push a bash gives a victim that has no HumanStateMachine record. Needs the attacker's
+/// MeleeCombatant record (`0x5857E0` on `0x17BE168`). With t = 0 when the mass is not above `bash_non_human_mass_min` (or the
+/// two masses are not ordered), 1 from `bash_non_human_mass_max` up, and (mass − min) / (max − min) between (`0x4CE69F`..`0x4CE6CC`),
+/// it posts two knock records (`0x42BD90`) at `at`: the linear one, force ((lin_max − lin_min) · t + lin_min) · mass along `dir`,
+/// then the angular one (`word_24` 1), force ((ang_max − ang_min) · t + ang_min) · mass about the axis `0x401630` normalises from
+/// up × `dir` (a zero vector for a zero cross product).
+pub fn push(w: &dyn MeleeWorld, attacker: u32, victim: u32, dir: [f32; 3], at: [f32; 3], mass: f32, out: &mut MeleeOut) {
+    let Some(mc) = w.melee_combatant(attacker) else { return };
+    let (min, max) = (mc.bash_non_human_mass_min, mc.bash_non_human_mass_max);
+    let mut t = 0.0f32;
+    // `comiss max, min; jbe`, `comiss min, mass; jnc`, `comiss mass, max; jc`: a NaN leaves the first test false, passes the second and the third
+    if max > min && !(min >= mass) {
+        t = if !(mass >= max) { (mass - min) / (max - min) } else { 1.0 };
+    }
+    let ang = (mc.bash_non_human_mass_max_force_mult_ang - mc.bash_non_human_mass_min_force_mult_ang) * t + mc.bash_non_human_mass_min_force_mult_ang;
+    let lin = ((mc.bash_non_human_mass_max_force_mult_lin - mc.bash_non_human_mass_min_force_mult_lin) * t + mc.bash_non_human_mass_min_force_mult_lin) * mass;
+    out.knocks.push(crate::subscriber_queue::KnockRecord { guid: victim, force: lin, dir, point: at, link: 0, word_24: 0 });
+    let cross = [dir[2] * UP[1] - dir[1] * UP[2], dir[0] * UP[2] - dir[2] * UP[0], dir[1] * UP[0] - dir[0] * UP[1]];
+    // `0x401630`: x·x + y·y, then + z·z, rooted; a zero length gives the zero vector, else each word times 1 / length
+    let length = ((cross[0] * cross[0] + cross[1] * cross[1]) + cross[2] * cross[2]).sqrt();
+    let axis = if length != 0.0 {
+        let k = 1.0 / length;
+        [cross[0] * k, cross[1] * k, k * cross[2]]
+    } else {
+        [0.0; 3]
+    };
+    out.knocks.push(crate::subscriber_queue::KnockRecord { guid: victim, force: ang * mass, dir: axis, point: at, link: 0, word_24: 1 });
+}
+
 /// [`MeleeWorld`] over the running game: the ECS world and the GuidMap, the Havok world and its game side, the streaming
 /// world (borrowed one read at a time: the relation tier reads it through the host), the script host, the players, the
 /// ModifierKey matrix and the weapon templates.
@@ -665,5 +698,161 @@ mod tests {
         let q = heading_quat(std::f32::consts::FRAC_PI_2);
         assert!((q[1] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-3 && (q[3] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-3, "{q:?}");
         assert_eq!(heading_quat(0.0), [0.0, 0.0, 0.0, 1.0]);
+    }
+}
+
+/// The exe's own bytes against [`push`] (`0x4CE670`): the vectors `mercs2_probe fn-vectors` wrote for
+/// `tests/fn_vectors/004ce670.yaml`, the exe's code run in an emulator with recording stubs for the record lookup `0x5857E0` and the
+/// knock queue `0x42BD90` (`0x401630` runs as the exe's own code).
+#[cfg(test)]
+mod fn_vectors_i2_engine_05 {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn u32_at(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// A signalling NaN: exponent all ones, mantissa not zero, top mantissa bit clear.
+    fn is_snan(bits: u32) -> bool {
+        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
+    }
+
+    /// One captured float against the port's, bit for bit, with the brief's two named exceptions: a signalling-NaN row (`snan`)
+    /// quiets both values first (the harness keeps a signalling NaN's bits through `fld m32`, a real x87 quiets them at the
+    /// load); an invalid operation gives `0xFFC00000` on x86 and `0x7FC00000` on this arm64 host, and exactly that pair is equal.
+    fn same_float(port: u32, exe: u32, snan: bool) -> bool {
+        let (p, e) = if snan {
+            let q = |b: u32| if b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0 { b | 0x0040_0000 } else { b };
+            (q(port), q(exe))
+        } else {
+            (port, exe)
+        };
+        p == e || (e == 0xFFC0_0000 && p == 0x7FC0_0000)
+    }
+
+    /// The world of a row: only the attacker's MeleeCombatant record is read.
+    struct Row(MeleeCombatant);
+
+    impl MeleeWorld for Row {
+        fn action(&self, _: u32) -> Option<u32> {
+            None
+        }
+        fn transform(&self, _: u32) -> Option<([f32; 3], [f32; 4])> {
+            None
+        }
+        fn is_player(&self, _: u32) -> bool {
+            false
+        }
+        fn labelled(&self, _: u32, _: u32) -> bool {
+            false
+        }
+        fn tier(&self, _: u32, _: u32) -> i32 {
+            1
+        }
+        fn box_query(&mut self, _: &WorldBox) -> Result<Vec<BoxOwner>, String> {
+            Ok(Vec::new())
+        }
+        fn sphere_query(&mut self, _: [f32; 3], _: f32, _: u32) -> Result<Vec<BoxOwner>, String> {
+            Ok(Vec::new())
+        }
+        fn melee_combatant(&self, _: u32) -> Option<MeleeCombatant> {
+            Some(self.0)
+        }
+        fn seat_flag_200(&self, _: u32) -> Option<bool> {
+            None
+        }
+        fn immediate_exit(&mut self, _: u32) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn melee_damage(&self, _: u32) -> Result<f32, String> {
+            Ok(0.0)
+        }
+        fn template_of(&self, _: u32) -> u32 {
+            0
+        }
+        fn player_record(&self, _: u32) -> bool {
+            false
+        }
+        fn unit_draw(&mut self) -> f32 {
+            0.0
+        }
+        fn has_rt_human(&self, _: u32) -> bool {
+            false
+        }
+        fn mask_flag_cd(&self) -> bool {
+            false
+        }
+        fn friendly_fire(&self) -> bool {
+            false
+        }
+        fn owner_flag_40(&self, _: u32) -> bool {
+            false
+        }
+    }
+
+    /// The recorded calls of a row, `(stub index, words)`: the lookup (two words: pool, key) and the post (the record's pointer
+    /// word, then its 40 bytes). Layout: `u32` count, then per call `u32` stub index, `u32` return address, the stub's arguments.
+    fn calls(out: &[u8]) -> Vec<(u32, Vec<u8>)> {
+        let n = u32_at(out, 0) as usize;
+        let mut at = 4;
+        let mut v = Vec::new();
+        for _ in 0..n {
+            let stub = u32_at(out, at);
+            let len = if stub == 0 { 8 } else { 44 };
+            v.push((stub, out[at + 8..at + 8 + len].to_vec()));
+            at += 8 + len;
+        }
+        assert_eq!(at, out.len(), "the call record is whole");
+        v
+    }
+
+    /// `0x4CE670` on every row: the lookup is made once with the attacker's key on the combatant pool `0x17BE168`, then the queue gets
+    /// the linear record and the angular record (guid, force, direction, point, link, `word_24`), every word bit for bit.
+    #[test]
+    fn fn_004ce670_push() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/004ce670.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x004ce670"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert!(v.cases.iter().all(|c| c.end == End::Returned), "every row returned");
+        assert_eq!(v.cases.len(), 277);
+        for c in &v.cases {
+            let f = |buf: &[u8], off: usize| f32::from_bits(u32_at(buf, off));
+            let (attacker, dir, victim, mass, at, comb) = (c.input_u32(0), &c.inputs[1], c.input_u32(2), c.input_f32(3), &c.inputs[4], &c.inputs[5]);
+            let mc = MeleeCombatant {
+                bash_range: 0.0,
+                bash_knockdown_seconds: 0.0,
+                bash_human_force_height_high: 0.0,
+                bash_human_force_height_low: 0.0,
+                bash_non_human_mass_min: f(comb, 0x10),
+                bash_non_human_mass_min_force_mult_lin: f(comb, 0x14),
+                bash_non_human_mass_min_force_mult_ang: f(comb, 0x18),
+                bash_non_human_mass_max: f(comb, 0x1C),
+                bash_non_human_mass_max_force_mult_lin: f(comb, 0x20),
+                bash_non_human_mass_max_force_mult_ang: f(comb, 0x24),
+            };
+            let snan = [dir, at, comb].iter().any(|b| (0..b.len() / 4).any(|i| is_snan(u32_at(b, 4 * i)))) || is_snan(mass.to_bits());
+            let mut out = MeleeOut::default();
+            push(&Row(mc), attacker, victim, [f(dir, 0), f(dir, 4), f(dir, 8)], [f(at, 0), f(at, 4), f(at, 8)], mass, &mut out);
+            let calls = calls(&c.outputs[0]);
+            assert_eq!(calls.len(), 3, "case {}: the lookup and two posts", c.index);
+            assert_eq!((calls[0].0, u32_at(&calls[0].1, 0), u32_at(&calls[0].1, 4)), (0, 0x017B_E168, attacker), "case {} lookup", c.index);
+            assert_eq!(out.knocks.len(), 2, "case {}", c.index);
+            for (k, r) in out.knocks.iter().enumerate() {
+                let (stub, words) = &calls[1 + k];
+                assert_eq!(*stub, 1, "case {} post {k}", c.index);
+                let rec = &words[4..];
+                assert_eq!(u32_at(rec, 0), r.guid, "case {} record {k} guid", c.index);
+                let port = [r.force, r.dir[0], r.dir[1], r.dir[2], r.point[0], r.point[1], r.point[2]];
+                for (i, p) in port.into_iter().enumerate() {
+                    let e = u32_at(rec, 4 + 4 * i);
+                    assert!(same_float(p.to_bits(), e, snan), "case {} record {k} word {}: port {:08x} exe {e:08x}", c.index, 1 + i, p.to_bits());
+                }
+                assert_eq!((u32_at(rec, 0x20), u32_at(rec, 0x24)), (r.link as u32, r.word_24), "case {} record {k} link and word_24", c.index);
+            }
+        }
     }
 }
