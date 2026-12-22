@@ -4256,6 +4256,16 @@ impl EngineHost for GameScriptHost {
         self.ai.borrow_mut().give_deliver(guid as u32, thinks, at, height);
     }
     fn ai_add_infraction(&mut self, _offender: u64, faction: u64, amount: i64) {
+        // The exe (`0x5AB0F0`) does only this: for each of the manager's agents of the faction (`0x58DC60`), `0x575BD0` finds
+        // the offender in the agent's known list (the same list as [`crate::ai::mind::Known`], key the guid; a hit needs
+        // `unseen` under `[0xBBB99C]` = 0.5) and `0x56A540` adds the amount to slot 6 of the agent's record
+        // ([`crate::ai::agent::Infractions::record`]), then `0x575B40` and `0x56E260` act on the agent. Not ported: the
+        // gate `0x56A590` on the entry's `+0xA8` against the faction `0x58E7C0` keeps in `[0xED9C58]` (the port's
+        // `Known` has no `+0xA8`), and those two calls. So the records stay at zero.
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("[unported] 0x00575BD0 Ai.AddInfraction: the witness record of each agent (gate 0x56A590 on the known entry's +0xA8, then 0x56A540, 0x575B40, 0x56E260) is not written; Report.GetInfractions answers zeros");
+        }
         self.faction.add_scripted_infraction(faction as u32, amount as i32);
     }
     fn ai_set_infraction_multiplier(&mut self, faction: u64, multiplier: i64) {
@@ -5471,22 +5481,23 @@ impl EngineHost for GameScriptHost {
         }
     }
     fn report_finish(&mut self, _success: bool) {
-        // Finalize: flush the faction's accumulated infractions into its relation (the mood report).
+        // PORT ADDITION, NOT THE EXE: `Report.Completed` (`0x5E0A10` -> `0x58DA50`) changes no faction's relation; it sets
+        // flags on the reporter's agent, calls `0x58DC00` (zero the records of the faction's agents) and clears the
+        // reporter's entry. The relation change is the shipped script's own `ChangeRelation` in `FinishedReporting`
+        // (`mrxfactionmanager.lua:1206`). Remove this when the witness path (`Ai.AddInfraction`) is ported: the record
+        // it fills would then be applied twice.
+        // Flushes the faction's accumulated infractions into its relation (the mood report).
         if let Some((faction, _)) = self.report.take() {
             self.faction.report(faction as u32);
         }
     }
-    fn report_infractions(&self, _reporter: u64) -> Option<Vec<(&'static str, [f32; 2])>> {
-        // `0x5E0720` reads the reporter's record through `0x58DBB0` (the agent's seven `{float sum, int count}` entries at
-        // agent `+0x1624`). The exe writes it only through the witness path: `Ai.AddInfraction` (`0x5AB0F0`) walks the
-        // manager's agents of the faction (`0x58DC60`) and `0x575BD0` records the act on each agent whose perception of the
-        // offender passes (`0x56A540`: sum += amount, count += 1). The port holds no per-agent perception record to
-        // gate that on, so it holds no reporter record; the exe's answer without one is no values (`0x5E0799`-`0x5E07A4`).
-        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            eprintln!("[unported] 0x0058DBB0 Report.GetInfractions: the reporter's infraction record (the witness path 0x5AB0F0 -> 0x58DC60 -> 0x575BD0) is not ported: no value is answered");
-        }
-        None
+    /// `0x5E0720`: the reporter's record is the seven `{float sum, int count}` slots of his agent (`outer + 0x1624`),
+    /// found by `0x58DBB0` (the manager's agent of the guid, [`crate::ai::AiWorld::full_agent`]); without an agent the exe
+    /// answers no values (`0x5E0799`-`0x5E07A4`), with one the table whatever it holds, zeros for a reporter who has
+    /// witnessed nothing. The slots are written by the witness path, which is not ported: see [`Self::ai_add_infraction`].
+    fn report_infractions(&self, reporter: u64) -> Option<Vec<(&'static str, [f32; 2])>> {
+        let ai = self.ai.borrow();
+        Some(ai.full_agent(u32::try_from(reporter).ok()?)?.infractions.table().to_vec())
     }
 
     // The stringly-keyed player-mode store is gone: the gates are typed fields on
@@ -8346,6 +8357,35 @@ mod tests {
         // A bad guid: `0x59FF50` fails, nil.
         let nil_for_none: Option<bool> = sh.eval("return Report.GetInfractions(nil) == nil").unwrap();
         assert_eq!(nil_for_none, Some(true));
+    }
+
+    /// `Report.GetInfractions(guid)` of a reporter with a full agent (`0x58DBB0`) answers the seven slots of his record, as
+    /// `{ [1] = count, [2] = sum }` under the keys of `0x5E0720`; the shipped `FinishedReporting` weighting (copied) runs
+    /// over them without raising and, for one who witnessed nothing, adds nothing.
+    #[test]
+    fn game_lua_report_get_infractions_of_a_live_reporter_is_seven_pairs() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+        install_guid_helper(&sh);
+        let ai = host.borrow().ai_world();
+        {
+            let mut rng = mercs2_core::random::Lcg::game();
+            let inputs = |_: u32| Ok(crate::ai::AgentInputs { transform: None, anchor: None, seat: None, perception: None, carrier: 0, carrier_perception: None });
+            ai.borrow_mut().request_full_agent(0x1000, crate::ai::AgentReadiness::Ready, &mut crate::ai::AgentBuild { rng: &mut rng, inputs: &inputs }).unwrap();
+        }
+        let lua = r#"
+            local t = Report.GetInfractions(__guid(0x1000))
+            local n = 0
+            for item, pair in pairs(t) do n = n + 1 end
+            return n * 1000 + t.DestroyPerson[2] * 50 + t.SpecialEvent[1] * t.SpecialEvent[2] + t.DamagePerson[1] + t.DestroyObject[2] * 25
+            "#;
+        assert_eq!(sh.eval::<f64>(lua).unwrap(), 7000.0, "seven keys, every count and sum zero");
+        let agent = ai.borrow().state_record(0x1000).and_then(|r| r.agent).unwrap();
+        ai.borrow_mut().agent_mut(agent).infractions.record(6, 3.0);
+        ai.borrow_mut().agent_mut(agent).infractions.record(2, 2.0);
+        assert_eq!(sh.eval::<f64>(lua).unwrap(), 7000.0 + 100.0 + 1.0 * 3.0, "DestroyPerson sum 2 x 50, SpecialEvent 1 x 3");
+        assert!(sh.eval::<bool>("return Report.GetInfractions(__guid(0x1001)) == nil").unwrap(), "no agent: no values");
     }
 
     /// `Player.Set*` mode gates take `(handle, value)` and are **observable by their getters**.
