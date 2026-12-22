@@ -1,0 +1,24 @@
+# Ground collector constructor, 0x424E00 (GroundCollector::new, ground_collector.rs). Register convention: eax = the
+# 0x1E0-byte collector, edx = the owner; no stack argument (pops 0); the function ends with `jmp 0x424ED0` (the reset).
+# Thread: the callers are 0x4255C0 (the actor's activate) and 0x428380 (the support wrapper), both in the character step
+# 0x424600 on the game's main thread (READ_JOB_424600_THREAD.md, INFERRED from the job's callers). fpu_cw 0x027F: no x87 or
+# SSE arithmetic here, so the word cannot change a bit.
+# Writes (PROVEN, disassembly 0x424E00..0x424F20): +0x00 vtable 0xBA8FA0; +0x04 the float at [0xBEAB40] (0x7F7FFFEE);
+#   +0x10 this+0x20; +0x14 0; +0x18 0x80000008; +0x1A0 owner; +0x1A8 and +0x1AA words 0; +0x1AC byte 0; +0x1BC, +0x1C0,
+#   +0x1C8, +0x1CC 0; +0x1C4, +0x1D0 0x80000000; then the reset: +0x1A8 dword 0xFFFFFFFF, +0x1B8 the float at [0xBEAA50]
+#   (0xFF7FFFFF), +0x1A4, +0x1C0, +0x1CC, +0x1B0, +0x1B4 0, +0x1AC word (byte 0 = 0, byte 1 an uninitialised stack byte),
+#   +0x1D4, +0x1D8, +0x1DC 0.0. Every other byte keeps its input (fill 0xCD).
+function: 0x00424e00
+name: fn_00424e00
+convention: stdcall
+fpu_cw: 0x027F
+poke: [{address: 0x00beab40, bytes: "eeff7f7f"}, {address: 0x00beaa50, bytes: "ffff7fff"}]
+args:
+  - {name: self, kind: inout, size: 0x1E0, reg: eax, fill: 0xCD}
+  - {name: owner, kind: int, reg: edx}
+capture: ["out:self"]
+cases:
+  - {owner: 0}
+  - {owner: 0x11223344}
+  - {owner: -1}
+generate: {seed: 3, count: 20, edges: false}
