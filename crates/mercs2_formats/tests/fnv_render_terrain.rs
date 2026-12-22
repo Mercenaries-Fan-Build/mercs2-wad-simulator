@@ -97,6 +97,7 @@ fn fn_004aa640_terrain_patch_fade_part() {
             assert!(same_word(at(off), port), "case {}: this+{off:#X} exe {:#010X} port {port:#010X}", c.index, at(off));
         }
         assert_eq!(at(0x1FC), word(&c.inputs[0], 0x1FC), "case {}: this+0x1FC is not written", c.index);
+        assert_eq!(at(0), 0x00BA_CCF0, "case {}: the constructor stores its vtable 0xBACCF0 at this+0", c.index);
     }
 }
 
