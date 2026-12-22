@@ -1,0 +1,24 @@
+# 0x583E90: whether the direction from b to a lies within a cone (search.rs `within_cone`).
+# Reads: eax -> the point a; ecx -> the point b; esi -> the cone's centre c (words +0 x and +8 z); the stack word [esp+4] -> the
+# angle (f32). Globals: 0xB9B664 = 1.0, 0xBBB99C = 0.5, 0xBEA9A8 = 8192.0, 0xD69AC0 = 2*pi (0x40C90FDB), 0xBEAA2C = -0.0, and the
+# sine table 0xCF2900 (8192 floats, in the image's .data). The root is `0x401740` (x87 fsqrt, run as the exe has it).
+# Returns the bool in al (plain `ret`, pops 0): c.z*nz + c.x*nx > -0 - sine[(trunc(angle*(8192/2pi) + 0.5) - 0x800) & 0x1FFF],
+# nz and nx the z and x of a - b over the length, both 0 when the length is 0 (case {}).
+# Branches: length 0 (case {}) and nonzero (every other row); `comiss` above (true) and not above or unordered (false): the
+# rows of this file are over the whole float range (mostly false), `00583e90_b.yaml` holds the ones in a range where both occur.
+name: 00583e90
+function: 0x00583e90
+fpu_cw: 0x027F
+convention: thiscall
+pops: 0
+args:
+  - {name: b, kind: this, size: 0x10, fields: [{name: x, offset: 0, kind: f32, default: 0.0}, {name: y, offset: 4, kind: f32, default: 0.0}, {name: z, offset: 8, kind: f32, default: 0.0}]}
+  - {name: a, kind: in, size: 0x10, reg: eax, fields: [{name: x, offset: 0, kind: f32, default: 0.0}, {name: y, offset: 4, kind: f32, default: 0.0}, {name: z, offset: 8, kind: f32, default: 0.0}]}
+  - {name: c, kind: in, size: 0x10, reg: esi, fields: [{name: x, offset: 0, kind: f32, default: 0.0}, {name: z, offset: 8, kind: f32, default: 0.0}]}
+  - {name: angle, kind: f32, default: 0.0}
+capture: [eax]
+cases:
+  - {}
+  - {b: {x: 0.5}}
+  - {angle: 2.0}
+generate: {seed: 1, count: 100, edges: true}
