@@ -1,0 +1,38 @@
+name: "0x6CEBC0 session driver init (fail)"
+function: 0x006cebc0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# ecx = the driver. [this+0x1C] = 0x6B4BB0(), [this+0x20] = 0x60CF90(), byte [0x1176347] = 1, 0x842E70([0x17C0DE0], [0x17C0DE4]),
+# copies the 0x250-byte config 0x17C0BC0; byte [0xC] == 0: strncpy(copy+0xC, "hostname", 0xFF) (import 0xB052EC) and copy[0x10B] = 0;
+# the copy goes back; first dword != 0: 0x84AC20(0x5EC8, 1): block -> [this+0x24] = 0x6D7740(esi = block), none -> [this+0x24] = 0.
+# first dword == 0: [this+0x24] is left. Reaches: all four (w0, b0c) combinations.
+imports: auto
+
+stubs:
+  - {name: s6b4bb0, convention: cdecl, returns: 0x6B4B0001, at: 0x006B4BB0}
+  - {name: claim, convention: cdecl, returns: 0x60CF0002, at: 0x0060CF90}
+  - {name: s842e70, convention: cdecl, args: [{name: a}, {name: b}], returns: 0, at: 0x00842E70}
+  - {name: s6d7740, convention: cdecl, args: [{name: obj, reg: esi}], returns: 0x6D770003, at: 0x006D7740}
+  - {name: alloc, convention: cdecl, args: [{name: size}, {name: flag}], returns: 0, at: 0x0084AC20}
+args:
+  - {name: self, kind: this, size: 0x2A}
+  - name: cfg
+    kind: global
+    address: 0x017C0BC0
+    size: 0x250
+    fill: 0xAB
+    fields:
+      - {name: w0, offset: 0, kind: int}
+      - {name: b0c, offset: 0xC, kind: u8}
+      - {name: w220, offset: 0x220, kind: int}
+      - {name: w224, offset: 0x224, kind: int}
+  - {name: flag, kind: global, address: 0x01176347, size: 1}
+capture: [this, "mem:0x017C0BC0:592", "mem:0x01176347:1", calls]
+cases:
+  - {cfg: {w0: 0, b0c: 0}}
+  - {cfg: {w0: 1, b0c: 0}}
+  - {cfg: {w0: 1, b0c: 1}}
+  - {cfg: {w0: 0, b0c: 7}}
+  - {cfg: {w0: "0x80000000", b0c: 255}}
+generate: {seed: 0x6CEBC0, count: 4, edges: false}
