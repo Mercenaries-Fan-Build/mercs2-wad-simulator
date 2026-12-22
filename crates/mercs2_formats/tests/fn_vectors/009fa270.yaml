@@ -1,0 +1,46 @@
+# FUN_009fa270 (thiscall, ecx = the spline animation object (ebx), `ret 0x18`): hkaSplineSkeletalAnimation vtable 0xB6B274 slot 4. Stack: s0 =
+# time (float), s1 = the number of transform tracks, s2 = the transform output (48 bytes each: translation, rotation, scale), s3 = the number of
+# float tracks, s4 = the float output, s5 = a word the function never reads (its caller 0x9F8EC0 forwards one more). Writes the outputs.
+# It brackets the work with the profiler's event writes through TlsGetValue([0xDFE754] = 0x17): the thread block's slot 23 is a zero buffer
+# (cursor word 0 is not below the limit word 0), so no event is written and no rdtsc runs; the port has no profiler.
+# Reads [this+0x10], [+0x28], [+0x2C], [+0x30], [+0x34], [+0x38] (the block), [+0x3C], [+0x40] (block offsets), [+0x4C] (the float streams
+# per block), [+0x70] (the data). For block b: the transform header bytes at data + offsets[b], the stream at offsets[b] + [+0x30], the float
+# header bytes after the transform headers, the float stream at data + offsets[b] + floatStreams[b].
+# The headers' masks here are static-only (h1, h3 <= 7, h2 <= 0xF, the float header <= 7): the knots and control points are the callees' (the
+# rows of 009f9940 / 009f9a20 / 009f9eb0 / 009f9f00 / 009f9fb0 / 009fa060 cover them). The cases: 0, 1, 2 tracks; 0, 1, 2 float tracks.
+function: 0x009fa270
+name: fn_009fa270_spline_sample_tracks
+convention: thiscall
+pops: 24
+fpu_cw: 0x027F
+max_steps: 50000
+imports: auto
+libraries: [msvcr80.dll]
+poke: [{address: 0x019F9000, bytes: "01000000"}]
+thread:
+  tls_slots: {15: fls_get_value, 23: tls}
+  fls: {6: block}
+args:
+  - {name: this, kind: this, size: 0x80, fields: [{name: nt, offset: 0x10, kind: int, min: 0, max: 2, default: 2, edges: bounded}, {name: nf, offset: 0x14, kind: int, min: 0, max: 2, default: 2, edges: bounded}, {name: nb, offset: 0x28, kind: int, min: 1, max: 2, default: 2, edges: bounded}, {name: nfr, offset: 0x2C, kind: int, min: 2, max: 20, default: 10, edges: bounded}, {name: sidx, offset: 0x30, kind: int, min: 16, max: 16, default: 16, edges: none}, {name: dur, offset: 0x34, kind: f32, min: 0.25, max: 2.0, default: 0.5}, {name: scale, offset: 0x38, kind: f32, min: 0.25, max: 8.0, default: 2.0}, {name: ks, offset: 0x3C, kind: f32, min: 0.0, max: 2.0, default: 1.0}, {name: offs, offset: 0x40, kind: ptr, to: offs}, {name: fst, offset: 0x4C, kind: ptr, to: fst}, {name: data, offset: 0x70, kind: ptr, to: data}, {name: size, offset: 0x74, kind: int, min: 0x100, max: 0x100, default: 0x100, edges: none}]}
+  - {name: time, kind: f32, min: -1.0, max: 3.0, default: 0.3}
+  - {name: nt, kind: int, min: 0, max: 2, default: 2, edges: bounded}
+  - {name: outt, kind: out, size: 0x60}
+  - {name: nfl, kind: int, min: 0, max: 2, default: 2, edges: bounded}
+  - {name: outf, kind: out, size: 0x10}
+  - {name: extra, kind: int, min: 0, max: 0, default: 0, edges: none}
+  - {name: tls, kind: heap, size: 0x20, fields: [{name: cur, offset: 4, kind: int, min: 0, max: 0, edges: none}, {name: lim, offset: 12, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: offs, kind: heap, size: 0x10, fields: [{name: o0, offset: 0, kind: int, min: 0, max: 0, edges: none}, {name: o1, offset: 4, kind: int, min: 0x80, max: 0x80, default: 0x80, edges: none}]}
+  - {name: fst, kind: heap, size: 0x10, fields: [{name: f0, offset: 0, kind: int, min: 0x70, max: 0x70, default: 0x70, edges: none}, {name: f1, offset: 4, kind: int, min: 0x70, max: 0x70, default: 0x70, edges: none}]}
+  - {name: data, kind: heap, size: 0x100, fields: [{name: a0, offset: 0, kind: u8, edges: bounded, min: 0, max: 0x17}, {name: a1, offset: 1, kind: u8, edges: bounded, min: 0, max: 7}, {name: a2, offset: 2, kind: u8, edges: bounded, min: 0, max: 0xF}, {name: a3, offset: 3, kind: u8, edges: bounded, min: 0, max: 7}, {name: b0, offset: 4, kind: u8, edges: bounded, min: 0, max: 0x17}, {name: b1, offset: 5, kind: u8, edges: bounded, min: 0, max: 7}, {name: b2, offset: 6, kind: u8, edges: bounded, min: 0, max: 0xF}, {name: b3, offset: 7, kind: u8, edges: bounded, min: 0, max: 7}, {name: fa, offset: 8, kind: u8, edges: bounded, min: 0, max: 7}, {name: fb, offset: 9, kind: u8, edges: bounded, min: 0, max: 7}, {name: s0, offset: 0x10, kind: int}, {name: s1, offset: 0x14, kind: int}, {name: s2, offset: 0x18, kind: int}, {name: s3, offset: 0x1C, kind: int}, {name: s4, offset: 0x20, kind: int}, {name: s5, offset: 0x24, kind: int}, {name: s6, offset: 0x28, kind: int}, {name: s7, offset: 0x2C, kind: int}, {name: s8, offset: 0x30, kind: int}, {name: s9, offset: 0x34, kind: int}, {name: s10, offset: 0x38, kind: int}, {name: s11, offset: 0x3C, kind: int}, {name: s12, offset: 0x40, kind: int}, {name: s13, offset: 0x44, kind: int}, {name: s14, offset: 0x48, kind: int}, {name: s15, offset: 0x4C, kind: int}, {name: s16, offset: 0x50, kind: int}, {name: s17, offset: 0x54, kind: int}, {name: s18, offset: 0x58, kind: int}, {name: s19, offset: 0x5C, kind: int}, {name: g0, offset: 0x70, kind: int}, {name: g1, offset: 0x74, kind: int}, {name: a0x, offset: 0x80, kind: u8, edges: bounded, min: 0, max: 0x17}, {name: a1x, offset: 0x81, kind: u8, edges: bounded, min: 0, max: 7}, {name: a2x, offset: 0x82, kind: u8, edges: bounded, min: 0, max: 0xF}, {name: a3x, offset: 0x83, kind: u8, edges: bounded, min: 0, max: 7}, {name: b0x, offset: 0x84, kind: u8, edges: bounded, min: 0, max: 0x17}, {name: b1x, offset: 0x85, kind: u8, edges: bounded, min: 0, max: 7}, {name: b2x, offset: 0x86, kind: u8, edges: bounded, min: 0, max: 0xF}, {name: b3x, offset: 0x87, kind: u8, edges: bounded, min: 0, max: 7}, {name: fax, offset: 0x88, kind: u8, edges: bounded, min: 0, max: 7}, {name: fbx, offset: 0x89, kind: u8, edges: bounded, min: 0, max: 7}, {name: t0, offset: 0x90, kind: int}, {name: t1, offset: 0x94, kind: int}, {name: t2, offset: 0x98, kind: int}, {name: t3, offset: 0x9C, kind: int}, {name: t4, offset: 0xA0, kind: int}, {name: t5, offset: 0xA4, kind: int}, {name: t6, offset: 0xA8, kind: int}, {name: t7, offset: 0xAC, kind: int}, {name: t8, offset: 0xB0, kind: int}, {name: t9, offset: 0xB4, kind: int}, {name: t10, offset: 0xB8, kind: int}, {name: t11, offset: 0xBC, kind: int}, {name: t12, offset: 0xC0, kind: int}, {name: t13, offset: 0xC4, kind: int}, {name: t14, offset: 0xC8, kind: int}, {name: t15, offset: 0xCC, kind: int}, {name: t16, offset: 0xD0, kind: int}, {name: t17, offset: 0xD4, kind: int}, {name: t18, offset: 0xD8, kind: int}, {name: t19, offset: 0xDC, kind: int}, {name: h0, offset: 0xF0, kind: int}, {name: h1, offset: 0xF4, kind: int}]}
+capture: ["out:outt", "out:outf"]
+cases:
+  - {}
+  - {time: 0.0}
+  - {time: 0.9}
+  - {time: 5.0}
+  - {time: -1.0}
+  - {nt: 0, nfl: 0}
+  - {nt: 1, nfl: 1}
+  - {nt: 2, nfl: 0}
+  - {nt: 0, nfl: 2}
+generate: {seed: 41, count: 200, edges: true}
