@@ -1,0 +1,74 @@
+# FUN_0042BB50 (pc-v10, 0x42BB50..0x42BD85, 566 bytes). Speed fractions: walk, jog, run, sprint over the
+# maximum speed, their midpoints, and a second set and two more fields. Porter's spec, signed by hand.
+#
+# Convention: thiscall, ecx = the human physics record, eax = the state record (both read on entry; the
+# caller 0x426215 passes eax = edi, ecx = [esp+0x1C], and 0x42620A reads [ecx+0x58]). `ret` pops 0 bytes.
+#
+# PROVEN from the disassembly (ghidra_disassemble, this session):
+#   ecx+0x20 walk, +0x24 jog, +0x28 run, +0x2C sprint                     (0x42BB50..0x42BBBE, 0x42BC0x)
+#   ecx+0x30, +0x34, +0x38, +0x3C: second set, scaled by 1/[eax+0x25C]     (0x42BC9D..0x42BCDE)
+#   ecx+0x40, +0x44, +0x48: scaled by 1/[eax+0x258]                        (0x42BC5F..0x42BC95)
+#   eax+0x258 = max speed the exe reads (the port derives it: PA+0x258, see locomotion.rs max_speed)
+#   eax+0x25C = second max                                                  (0x42BC8A)
+#   writes eax+0x260 s0 = walk/max, +0x264 s1 = jog/max, +0x268 s2 = run/max, +0x26C s3 (sprint/max or -1),
+#     +0x270..+0x278 and +0x27C (second set), +0x280..+0x28C midpoints of the first set,
+#     +0x290..+0x29C midpoints of the second set, +0x2A0, +0x2A4, +0x2A8 (ecx+0x48, +0x40, +0x44 / max).
+#
+# Globals, each read at its address, value pinned here (the spec assumes them; nothing in the exe writes
+# them on this path, the xrefs are READ only):
+#   0x00B977F8 = 0x38D1B717 (1e-4: the reciprocal is taken only above this, 0x42BB60 JBE -> 0)
+#   0x00B9B664 = 0x3F800000 (1.0: numerator of the reciprocal, 0x42BB66)
+#   0x00BBB99C = 0x3F000000 (0.5: the midpoints, 0x42BBE0)
+#   0x00BEA9AC = 0x7F7FFFFF (FLT_MAX: midpoint when the sprint is not above the run, 0x42BBC8 / 0x42BC57)
+#   0x00DFDB5C = 0xBF800000 (-1.0: sprint fraction when sprint <= run, 0x42BBC0; second set 0x42BCF7)
+#
+# Branches and the cases that reach them (the explicit cases first, then the generated edges and seeds):
+#   B1 0x42BB60 max above 1e-4 (reciprocal) / not (zero)          case 1 (above), case 4 (equal), case 6 (zero),
+#                                                                 case 7 (negative), case 8 (NaN, unordered -> zero)
+#   B2 0x42BBB8 sprint > run (s3 = sprint/max) / not (-1)         case 1, case 2 (equal), case 3 (below)
+#   B3 0x42BC3B s3 > s2 (t3 = (s2+s3)/2) / not (FLT_MAX)          case 1, case 3, case 10 (NaN sprint)
+#   B4 0x42BC9D second max above 1e-4 / not                        generated (edges reach both)
+#   B5 0x42BCE7 ecx+0x3C > ecx+0x38 / not                         generated
+#   B6 0x42BD62 second-set s3 > s2 / not                          generated
+#
+# Inputs the exe reads that the port does not: eax+0x25C and ecx+0x30..+0x3C, +0x40..+0x48 (second set). They are
+# given values here so the exe's output for them is captured, and the port's test checks only the first set.
+#
+# Note: the drafter's first run stopped at its run budget (UNSETTLED) with 100% instruction coverage; the explicit
+# cases above are what this spec adds on top.
+function: 0x0042bb50
+name: fn_0042bb50
+convention: thiscall
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00b977f8, bytes: "17b7d138"}
+  - {address: 0x00b9b664, bytes: "0000803f"}
+  - {address: 0x00bbb99c, bytes: "0000003f"}
+  - {address: 0x00bea9ac, bytes: "ffff7f7f"}
+  - {address: 0x00dfdb5c, bytes: "000080bf"}
+args:
+  - {name: ecx, kind: this, size: 0x50, fields: [{name: f20, offset: 32, kind: f32, default: 0.0}, {name: f24, offset: 36, kind: f32, default: 0.0}, {name: f28, offset: 40, kind: f32, default: 0.0}, {name: f2c, offset: 44, kind: f32, default: 0.0}, {name: f30, offset: 48, kind: f32, default: 0.0}, {name: f34, offset: 52, kind: f32, default: 0.0}, {name: f38, offset: 56, kind: f32, default: 0.0}, {name: f3c, offset: 60, kind: f32, default: 0.0}, {name: f40, offset: 64, kind: f32, default: 0.0}, {name: f44, offset: 68, kind: f32, default: 0.0}, {name: f48, offset: 72, kind: f32, default: 0.0}]}
+  - {name: eax, kind: inout, size: 0x2b0, reg: eax, fields: [{name: f258, offset: 600, kind: f32, default: 0.0}, {name: f25c, offset: 604, kind: f32, default: 0.0}]}
+capture: ["out:eax"]
+cases:
+  # case 1: baseline, sprint above run, max 10 (1/max exact-ish), second max 4
+  - {ecx: {f20: 1.5, f24: 4.5, f28: 5.5, f2c: 10.0, f30: 1.0, f34: 2.0, f38: 3.0, f3c: 4.0, f40: 0.5, f44: 1.0, f48: 1.5}, eax: {f258: 10.0, f25c: 4.0}}
+  # case 2: sprint == run (not above): s3 = -1, t3 = FLT_MAX
+  - {ecx: {f20: 1.5, f24: 4.5, f28: 5.5, f2c: 5.5}, eax: {f258: 5.5}}
+  # case 3: sprint below run
+  - {ecx: {f20: 1.5, f24: 4.5, f28: 5.5, f2c: 3.0}, eax: {f258: 5.5}}
+  # case 4: max exactly the 1e-4 floor: the JBE at 0x42BB6E is taken, the reciprocal is 0
+  - {ecx: {f20: 1.0, f24: 2.0, f28: 3.0, f2c: 4.0}, eax: {f258: "0x38d1b717", f25c: "0x38d1b717"}}
+  # case 5: max one ulp above the floor: the reciprocal is taken
+  - {ecx: {f20: 1.0, f24: 2.0, f28: 3.0, f2c: 4.0}, eax: {f258: "0x38d1b718", f25c: "0x38d1b718"}}
+  # case 6: max zero
+  - {ecx: {f20: 1.0, f24: 2.0, f28: 3.0, f2c: 4.0}, eax: {f258: 0.0, f25c: 0.0}}
+  # case 7: max negative
+  - {ecx: {f20: 1.0, f24: 2.0, f28: 3.0, f2c: 4.0}, eax: {f258: -5.0, f25c: -5.0}}
+  # case 8: max quiet NaN (unordered compare: JBE taken, zero reciprocal)
+  - {ecx: {f20: 1.0, f24: 2.0, f28: 3.0, f2c: 4.0}, eax: {f258: "0x7fc00000", f25c: "0x7fc00000"}}
+  # case 9: max +inf (reciprocal 0)
+  - {ecx: {f20: 1.0, f24: 2.0, f28: 3.0, f2c: 4.0}, eax: {f258: "inf", f25c: "inf"}}
+  # case 10: sprint quiet NaN (not above run: -1 branch)
+  - {ecx: {f20: 1.0, f24: 2.0, f28: 5.0, f2c: "0x7fc00000"}, eax: {f258: 10.0, f25c: 10.0}}
+generate: {seed: 1, count: 20, edges: true}
