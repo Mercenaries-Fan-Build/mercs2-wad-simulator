@@ -1,0 +1,21 @@
+# 0x004AFC60, release the object a slot holds: stack = (slot block, one more word the function ignores), ret 8. ecx = [slot+4]; when
+# it is non-zero the function calls the first vtable entry of that object, [[ecx]+0], with ecx = the object and one stack
+# argument 1 (the scalar-deleting destructor), then stores 0 to [slot+4]. A NULL [slot+4] writes nothing (jz 0x4AFC7B).
+# The vtable entry is a recording stub (thiscall: this and the flag, callee pops 4).
+# Cases here: [slot+4] non-NULL with the other slot word 0 and 0xFFFFFFFF; the NULL branch (0x4AFC6A) is 004afc60_null.yaml.
+function: 0x004afc60
+name: fn_004afc60
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+stubs:
+  - {name: dtor, convention: thiscall, args: [{name: this}, {name: flag}], returns: 0}
+args:
+  - {name: slot, kind: inout, size: 8, fields: [{name: w0, offset: 0, kind: int}, {name: held, offset: 4, kind: ptr, to: inst}]}
+  - {name: ignored, kind: int}
+  - {name: inst, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: vt, kind: heap, size: 0x10, fields: [{name: slot0, offset: 0, kind: stub, to: dtor}]}
+capture: ["out:slot", calls]
+cases:
+  - {}
+  - {slot: {w0: "0xFFFFFFFF"}}
