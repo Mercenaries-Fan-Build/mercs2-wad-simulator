@@ -1,0 +1,19 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x008e9750
+# name: getRuntimeInfo of hkpRagdollLimitsData, 0x8E9750 (JointData::runtime_bytes, RagdollLimits arm)
+# spec_sha256: 5f104baf729c7d5eb1faa8ecfca4febc0a6213eb29caa05203cc3ae860634168
+# convention: stdcall
+# pops: 8
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: self:int,out:out8
+# captures: out:out
+# cases: 5
+0	returned	-	00000000,	1c00000003000000
+1	returned	-	01000000,	1c00000003000000
+2	returned	-	ffffffff,	1c00000003000000
+3	returned	-	00000080,	1c00000003000000
+4	returned	-	ffffff7f,	1c00000003000000
