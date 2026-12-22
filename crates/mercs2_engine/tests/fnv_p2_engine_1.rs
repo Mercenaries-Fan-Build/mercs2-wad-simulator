@@ -20,6 +20,62 @@ mod support {
         v
     }
 
+    /// A NaN in float bits: exponent all ones, mantissa not zero.
+    pub fn is_nan_f32(bits: u32) -> bool {
+        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0
+    }
+
+    /// A signalling NaN in float bits: a NaN whose top mantissa bit is clear.
+    pub fn is_snan_f32(bits: u32) -> bool {
+        is_nan_f32(bits) && bits & 0x0040_0000 == 0
+    }
+
+    /// Two f32 results compared under the two NaN rules of the lane brief (`BRIEF_LANE.md`, "Signalling NaNs" and
+    /// "The NaN an invalid operation gives"). A row with a signalling-NaN input (`snan_row`): both NaN results get
+    /// the top mantissa bit set first, because the emulator keeps a signalling NaN's bits through `fld` where the
+    /// processor quiets them at the load (Intel's manual, INFERRED: nobody has run it on hardware). The port is
+    /// never changed for it. And the invalid-operation NaN: the exe's `0xFFC00000` (x86) and the arm64 machine's
+    /// `0x7FC00000` for the same Rust compare equal; nothing else is loosened.
+    pub fn same_f32(exe: u32, rust: u32, snan_row: bool) -> bool {
+        let (mut e, mut r) = (exe, rust);
+        if snan_row {
+            if is_nan_f32(e) {
+                e |= 0x0040_0000;
+            }
+            if is_nan_f32(r) {
+                r |= 0x0040_0000;
+            }
+        }
+        e == r || (e == 0xFFC0_0000 && r == 0x7FC0_0000)
+    }
+
+    /// The f32 bits of an x87 80-bit register value (`st0` as the harness captures it: 10 bytes, the 64-bit
+    /// mantissa then the sign and exponent). The value must be one a float can hold, so the conversion is exact:
+    /// zero, infinities, NaNs (the payload's top 23 bits), and every finite value that round-trips through f32.
+    pub fn st0_f32_bits(b: &[u8]) -> u32 {
+        let m = u64::from_le_bytes(b[0..8].try_into().expect("eight bytes"));
+        let se = u16::from_le_bytes(b[8..10].try_into().expect("two bytes"));
+        let sign = u32::from(se >> 15) << 31;
+        let exp = se & 0x7FFF;
+        let frac = m & 0x7FFF_FFFF_FFFF_FFFF;
+        if exp == 0x7FFF {
+            if frac == 0 {
+                return sign | 0x7F80_0000;
+            }
+            let payload = (frac >> 40) as u32;
+            assert!(payload != 0, "a NaN keeps a payload in f32 bits");
+            return sign | 0x7F80_0000 | payload;
+        }
+        if m == 0 {
+            return sign;
+        }
+        let magnitude = m as f64 * 2f64.powi(i32::from(exp) - 16383 - 63);
+        let value = if sign != 0 { -magnitude } else { magnitude };
+        let f = value as f32;
+        assert_eq!(f64::from(f), value, "the x87 value {b:02x?} is not an f32");
+        f.to_bits()
+    }
+
     /// The cases that returned, and how many did not: the exe's `fault`, `limit`, `left` and `badstack` rows.
     pub fn returned(v: &Vectors) -> (Vec<&Case>, usize) {
         let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
@@ -132,4 +188,39 @@ fn fn_00520ae0_link_subscribe() {
         assert_eq!(u32::from_le_bytes(c.outputs[3][0..4].try_into().expect("four bytes")), c2, "case {}: counter 0x024F3749", c.index);
     }
     assert_eq!(answers.len(), 17, "every answer is reached: the complements of bits 0..15 and the full mask's 0: {answers:08x?}");
+}
+
+/// `0x8DF470`: `body_mass`, the motion's mass from its inverse mass at `+0xCC`. The exe answers `+0.0` in `st0` when
+/// the inverse mass compares equal to 0.0 (`fucom`: +0 and -0 both), else `1/x` in 53-bit precision rounded to a
+/// float. The port's item is `camera::body_mass` (`camera.rs:650`), which does the same. Compared over all 95 returned
+/// cases: the exe's `st0` decoded exactly to f32 bits against the port's answer, under the NaN rules in `support`.
+#[test]
+fn fn_008df470_body_mass() {
+    use mercs2_engine::camera::body_mass;
+
+    let v = support::load(include_str!("fn_vectors/008df470.vec"), "0x008df470");
+    let (ok, other) = support::returned(&v);
+    assert_eq!(other, 0);
+    assert_eq!(ok.len(), 95);
+    let (mut zeros, mut reciprocals, mut snan_rows) = (0, 0, 0);
+    for c in ok {
+        let inv_bits = u32::from_le_bytes(c.inputs[0][0xCC..0xD0].try_into().expect("four bytes"));
+        let snan_row = support::is_snan_f32(inv_bits);
+        snan_rows += usize::from(snan_row);
+        let inv = f32::from_bits(inv_bits);
+        if inv == 0.0 {
+            zeros += 1;
+        } else {
+            reciprocals += 1;
+        }
+        let rust = body_mass(inv);
+        let exe = support::st0_f32_bits(&c.outputs[0]);
+        assert!(
+            support::same_f32(exe, rust.to_bits(), snan_row),
+            "case {} inverse mass {inv_bits:#010x}: exe {exe:#010x} rust {:#010x}",
+            c.index,
+            rust.to_bits()
+        );
+    }
+    assert!(zeros > 0 && reciprocals > 0 && snan_rows > 0, "both answers and a signalling NaN reached: {zeros} {reciprocals} {snan_rows}");
 }
