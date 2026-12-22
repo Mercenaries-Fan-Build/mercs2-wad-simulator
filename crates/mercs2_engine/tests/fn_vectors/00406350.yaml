@@ -1,0 +1,15 @@
+name: "subscribe: the lowest clear bit n of the eight-bit mask [0x011A4894] is set and ~n answered; 0 when all eight are taken (FUN_00406350, the knock queue)"
+function: 0x00406350
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# The exe (44 bytes at 0x406350): MOV DL,[0x011A4894]; MOV CL,1; XOR EAX,EAX; LEA EBX,[EBX]; loop at 0x406360:
+#   TEST CL,DL; JZ 0x406371 (bit EAX clear: take it); ADD EAX,1; ADD CL,CL; CMP EAX,8; JL loop.
+# All eight taken: XOR EAX,EAX; RET (answer 0, mask unchanged).
+# Bit clear: OR DL,CL; MOV [0x011A4894],DL; NOT EAX (~n); RET.
+# Reads and writes the global byte [0x011A4894] (the mask); also written by the reset 0x459A50 (0x459AA1). No argument.
+# Branch reach: n = 0 (the edge 0x00 and every mask with bit 0 clear), n in 1..7 (seeded draws), all taken (the edge 0xFF).
+args:
+  - {name: mask, kind: global, address: 0x011A4894, size: 1}
+capture: [eax, "mem:0x011A4894:1"]
+generate: {seed: 5, count: 400, edges: true}
