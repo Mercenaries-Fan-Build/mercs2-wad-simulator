@@ -1,0 +1,37 @@
+# FUN_005C69E0 (pc-v10, 0x5C69E0..0x5C6A35, 85 bytes): the Lua binding `Net.EnterLobby` (luaL_Reg 0xB998D0 index 20).
+# It posts a net event of kind 0 on the local event queue (0x4BDE40) and pushes the boolean true.
+# Same shape as 0x5C6980 (see its spec) with the record's first word 0. cdecl, one stack argument L, `ret` pops 0.
+# The record's other words are not written by the caller, so the stub captures 4 bytes. B2 (checkstack refusal) is not
+# reached: it needs the Lua stack over 0x800 slots.
+function: 0x005c69e0
+name: fn_005c69e0
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: post_event
+    convention: stdcall
+    args:
+      - {name: ev, bytes: 4}
+    returns: 0
+    at: 0x004bde40
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {}
+generate: {seed: 1, count: 4, edges: false}
