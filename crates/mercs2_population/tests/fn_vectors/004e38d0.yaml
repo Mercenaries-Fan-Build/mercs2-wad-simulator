@@ -52,4 +52,17 @@ cases:
   - {pos: {x: 0, y: 0, z: 0}, self: {active_radius: 5, radius_type: 1}, cameras_n: {n: 2}, anchors: {a0x: "nan", a0y: 0, a0z: 0, a1x: 0, a1y: 0, a1z: 0}}
   - {pos: {x: 0, y: 0, z: 0}, self: {active_radius: 5, radius_type: 2}, cameras_n: {n: 2}, anchors: {a0x: "nan", a0y: 0, a0z: 0, a1x: 0, a1y: 0, a1z: 0}}
   - {pos: {x: 0, y: 0, z: 0}, self: {active_radius: 5, radius_type: 3}, players_n: {n: 2}, anchors: {a3x: "nan", a3y: 0, a3z: 0, a4x: 0, a4y: 0, a4z: 0}}
+# The 3D sum order: the exe adds (dx^2 + dz^2) + dy^2, a glam length_squared adds (dx^2 + dy^2) + dz^2; the two differ by one
+#   rounding step for these anchors, and ActiveRadius is chosen so that r2 = R*R falls exactly between the two sums. The result
+#   differs by order for: CAMERA_3D (2) and PLAYER_3D (4) on (176.8125, 50.4375, 247.5) / R 308.3226318359375 (exe sum
+#   95062.84375 = r2, old order 95062.8515625), and on (197.0625, 176.875, 183.3125) / R 322.05877685546875 (exe sum
+#   103721.8671875, old order 103721.859375 = r2); INVERSE_CAMERA_3D (6) on (65.625, 249.6875, 240.4375) / R 352.78985595703125
+#   (exe 124460.6796875 = r2, old 124460.671875) and (230.125, 75.9375, 119.0625) / R 269.99981689453125 (exe 72899.890625,
+#   old 72899.8984375 = r2). Found by an exhaustive float32 search over the sums (scratch, not a tool).
+  - {pos: {x: 0, y: 0, z: 0}, self: {active_radius: 308.3226318359375, radius_type: 2}, cameras_n: {n: 1}, anchors: {a0x: 176.8125, a0y: 50.4375, a0z: 247.5}}
+  - {pos: {x: 0, y: 0, z: 0}, self: {active_radius: 308.3226318359375, radius_type: 4}, players_n: {n: 1}, anchors: {a3x: 176.8125, a3y: 50.4375, a3z: 247.5}}
+  - {pos: {x: 0, y: 0, z: 0}, self: {active_radius: 322.05877685546875, radius_type: 2}, cameras_n: {n: 1}, anchors: {a0x: 197.0625, a0y: 176.875, a0z: 183.3125}}
+  - {pos: {x: 0, y: 0, z: 0}, self: {active_radius: 322.05877685546875, radius_type: 4}, players_n: {n: 1}, anchors: {a3x: 197.0625, a3y: 176.875, a3z: 183.3125}}
+  - {pos: {x: 0, y: 0, z: 0}, self: {active_radius: 352.78985595703125, radius_type: 6}, cameras_n: {n: 1}, anchors: {a0x: 65.625, a0y: 249.6875, a0z: 240.4375}}
+  - {pos: {x: 0, y: 0, z: 0}, self: {active_radius: 269.99981689453125, radius_type: 6}, cameras_n: {n: 1}, anchors: {a0x: 230.125, a0y: 75.9375, a0z: 119.0625}}
 generate: {seed: 31, count: 300, edges: false}
