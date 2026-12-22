@@ -1,0 +1,28 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00700290
+# name: 0x700290, the element constructor of class 0xBB07D4 (8-byte records): +4 = 0, vtable word 0xBB07D4
+# spec_sha256: b3368b852789f23d368366098083c686f86534a8734c20893782c6bb8c3fc9dc
+# convention: thiscall
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: rec:this8
+# captures: eax,this
+# cases: 14
+0	returned	-	0000000000000000	0001000e,d407bb0000000000
+1	returned	-	ffffffffffffffff	0001000e,d407bb0000ffffff
+2	returned	-	86ebff355d2a2185	0001000e,d407bb00002a2185
+3	returned	-	0697a3183ba6a302	0001000e,d407bb0000a6a302
+4	returned	-	4555ba15a908038e	0001000e,d407bb000008038e
+5	returned	-	67156e5d96a2c120	0001000e,d407bb0000a2c120
+6	returned	-	b75e3a86e5f482b0	0001000e,d407bb0000f482b0
+7	returned	-	f5bcf66e557c9782	0001000e,d407bb00007c9782
+8	returned	-	bd77788e58cd28ec	0001000e,d407bb0000cd28ec
+9	returned	-	6495228b8b43ca24	0001000e,d407bb000043ca24
+10	returned	-	f605b93d52103d9e	0001000e,d407bb0000103d9e
+11	returned	-	467c0fa2cd3f1e6e	0001000e,d407bb00003f1e6e
+12	returned	-	66c0525e005d2e84	0001000e,d407bb00005d2e84
+13	returned	-	12f4c663dec1131b	0001000e,d407bb0000c1131b
