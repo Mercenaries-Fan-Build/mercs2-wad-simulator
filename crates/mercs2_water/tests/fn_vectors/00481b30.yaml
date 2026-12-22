@@ -1,0 +1,37 @@
+# 0x00481B30: Ripples::add (FUN_00481B30), pc-v10. The spec covers its NULL-MAP branch only.
+#
+# Listing (from mcp__corpus__ghidra_disassemble, PROVEN by reading):
+#   00481B30 push ecx
+#   00481B31 mov ecx,[0x01175A00]     ; the watermap pointer
+#   00481B37 test ecx,ecx
+#   00481B39 jz 0x481BE9              ; null: pop ecx; ret 0x10   (THE BRANCH THIS SPEC REACHES)
+#   00481B3F .. 00481BE7             ; non-null: call 0x481880 (layer2), call 0x84AC20 (pool alloc,
+#                                     ; takes a KERNEL32 critical section: import, not runnable here),
+#                                     ; fill the 0x2C-byte ripple, link it at the list tail
+#
+# Arguments: EDI = the position (x at +0, z at +8, read only on the non-null path); four stack arguments
+# (ret 0x10), read only on the non-null path. Their order and types are not established by this spec: they
+# are declared as f32 so that generated values reach the branch with every bit pattern.
+#
+# The global [0x01175A00] (the watermap pointer) is written only by FUN_004811C0 at 0x004814E5 (xref, PROVEN);
+# the spec sets it to 0 as the null branch's input. The null value is a case of the branch, not a claim that
+# the live game holds null at the call from 0x0052C5DB.
+#
+# Output: on this branch the exe writes nothing and returns with ret 0x10. EAX is left as the caller gave it
+# (the harness's own value), so the captured eax is a residue, not an output of the port's item.
+#
+# Not covered: the non-null branch (blocked: import:allocator through 0x84AC20 -> KERNEL32 EnterCriticalSection,
+# which the harness cannot run).
+function: 0x00481B30
+name: Ripples::add, null watermap branch (FUN_00481B30)
+convention: stdcall
+fpu_cw: 0x027F
+poke: [{address: 0x01175A00, bytes: "00000000"}]
+args:
+  - {name: pos, kind: in, size: 0x10, reg: edi, fields: [{name: x, offset: 0, kind: f32}, {name: z, offset: 8, kind: f32}]}
+  - {name: s0, kind: f32}
+  - {name: s1, kind: f32}
+  - {name: s2, kind: f32}
+  - {name: s3, kind: f32}
+capture: [eax]
+generate: {seed: 1, count: 60, edges: true}
