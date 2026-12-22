@@ -1,0 +1,29 @@
+name: network manager static constructor, 0x6C8C60 (Session::new)
+function: 0x006c8c60
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads no register and no stack word. Reads byte [0x14CF22C] (the flag byte after the vtable word; its bits 0..1 are cleared).
+# Writes: [0x14CF22C] &= 0xFC; [0x14CF238] = 0; vtable words [0x14CF228] = 0xBCFE84, [0x14CF23C] = 0xBCFEB0,
+#   [0x14CF240] = 0xBCFFB0, [0x14CF244] = 0xBD0040; then calls the reset 0x6C8A20 with eax = 0x14CF228 (the reset runs as it
+#   is), which stores the manager's scalar fields (+0x158 = 1, +0x1C4 = 0, ...) and calls the C runtime's memset 0x9EE8D8 for the
+#   buffers. The memset is a recording stub (the harness's memset model refuses a write into the image, where the static
+#   manager lives): `calls` holds each (dst, value, length). Returns eax = 0x14CF228.
+# The port's Session models of these: +0x158 (enabled, 1 after the reset), +0xF0E5 (player 2's name: the memset of 64 bytes
+#   at 0x14DE30D with 0) and +0x1C4 (the record count, 0). The test compares those and eax; the vtable words are in the file
+#   for the reader (the port has no object that holds them).
+# Inputs: the flag byte (+0x4), the enabled byte (+0x158) and the record count (+0x1C4) before the call, so that the stores show.
+#   One path, no branch in the constructor; the reset's one loop runs 256 times whatever the inputs.
+stubs:
+  - {name: memset, convention: cdecl, args: [{name: dst}, {name: val}, {name: n}], returns: 0, at: 0x009EE8D8}
+args:
+  - {name: g_flag, kind: global, address: 0x014CF22C, size: 1, fields: [{name: v, offset: 0, kind: u8}]}
+  - {name: g_en, kind: global, address: 0x014CF380, size: 1, fields: [{name: v, offset: 0, kind: u8}]}
+  - {name: g_cnt, kind: global, address: 0x014CF3EC, size: 4, fields: [{name: v, offset: 0, kind: int}]}
+capture: [eax, "mem:0x014CF228:4", "mem:0x014CF22C:1", "mem:0x014CF238:1", "mem:0x014CF23C:12", "mem:0x014CF380:1", "mem:0x014CF3EC:4", calls]
+cases:
+  - {g_flag: {v: 0}, g_en: {v: 0}, g_cnt: {v: 0}}
+  - {g_flag: {v: 255}, g_en: {v: 1}, g_cnt: {v: 3}}
+  - {g_flag: {v: 3}, g_en: {v: 255}, g_cnt: {v: 256}}
+  - {g_flag: {v: 1}, g_en: {v: 2}, g_cnt: {v: -1}}
+  - {g_flag: {v: 2}, g_en: {v: 0}, g_cnt: {v: 0x7FFFFFFF}}
