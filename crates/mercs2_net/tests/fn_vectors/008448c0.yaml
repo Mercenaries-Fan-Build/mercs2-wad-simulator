@@ -1,0 +1,16 @@
+name: "0x8448C0 (esi = lobby): the lobby constructor"
+function: 0x008448c0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+# Entry: esi = the lobby (0x200 bytes, random contents). Reads nothing. Writes the vtables and sub-objects (see lobby.rs `construct`), clears
+#   +0xC8..+0x108 and +0x12C..+0x16C through 0x9EE8D8 (memset, modelled by imports: auto), and stores the globals [0x1176434] = this+0xB4 and
+#   [0x117645C] = this. Straight-line: every case reaches every instruction. The test takes the object's address from [0x117645C].
+args:
+  - {name: lob, kind: inout, reg: esi, size: 0x200}
+  - {name: g434, kind: global, address: 0x01176434, size: 4}
+  - {name: g45c, kind: global, address: 0x0117645C, size: 4}
+capture: ["out:lob", "out:g45c", "out:g434", eax]
+cases:
+  - {}
+generate: {seed: 0x8448C0, count: 3, edges: true}
