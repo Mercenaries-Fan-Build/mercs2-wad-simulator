@@ -360,6 +360,7 @@ impl HibernationGrid {
 
     /// Last frame's viewer positions, as `step` leaves them (`FUN_00516020`): `Some` for each viewer that was active. The
     /// fn-vectors test reads it to check the copy against the exe's; the port has no other reader of it.
+    #[doc(hidden)]
     pub fn previous(&self) -> [Option<[f32; 3]>; MAX_VIEWERS] {
         self.previous
     }
