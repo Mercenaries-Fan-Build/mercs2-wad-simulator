@@ -601,6 +601,71 @@ impl RenderNode for WaterNode {
     }
 }
 
+/// The most wake quads the exe's vertex fill writes: it stops once the byte offset reaches `0x7000` (`0x4828A4`,
+/// `cmp ecx,0x7000; jge`), `0x7000 / 0x70`.
+pub const WAKE_QUAD_MAX: usize = 256;
+
+/// One wake record of the exe's list (`0x482870`): the record's floats at `+4`, `+0xC`, `+0x10`, `+0x14`, `+0x18`,
+/// `+0x1C`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WakeSource {
+    /// `+4`: x of the wake's centre.
+    pub x: f32,
+    /// `+0xC`: z of the wake's centre.
+    pub z: f32,
+    /// `+0x10`: the time the wake started.
+    pub start: f32,
+    /// `+0x14`: the amplitude at age 0.
+    pub amplitude: f32,
+    /// `+0x18`: the spread speed (half-extent growth per second).
+    pub speed: f32,
+    /// `+0x1C`: the lifetime the amplitude falls to zero over.
+    pub lifetime: f32,
+}
+
+/// One corner of a wake quad (28 bytes): the position at `+0`, then the four floats at `+0xC` of the corner.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct WakeCorner {
+    /// `+0`: the corner's position (x, 0, z).
+    pub position: [f32; 3],
+    /// `+0xC`: the record's x, `amplitude * (1 - age / lifetime)`, the record's z, `speed * age`.
+    pub params: [f32; 4],
+}
+
+/// One wake quad (`0x70` bytes): the four corners in the order (x - s, z - s), (x - s, z + s), (x + s, z - s),
+/// (x + s, z + s).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct WakeQuad {
+    pub corners: [WakeCorner; 4],
+}
+
+/// `0xB9285C`: pi as the exe's single (`0x40490FDB`).
+const WAKE_PI: f32 = f32::from_bits(0x4049_0FDB);
+
+/// `FUN_00482870` (called by `FUN_00482FA0`, which passes the time in xmm4): fills the wake quads' vertex buffer, one
+/// quad per record, up to [`WAKE_QUAD_MAX`] records. With `age = now - start` a record gives the corner parameters
+/// `(x, amplitude * (1 - age / lifetime), z, speed * age)` and the half-extent `s = speed * age + pi`, the corners
+/// being the centre displaced by `±s` in x and z. Returns the quads written; the quads past it are untouched.
+pub fn build_wake_quads(sources: &[WakeSource], now: f32, quads: &mut [WakeQuad]) -> usize {
+    let mut written = 0;
+    for (source, quad) in sources.iter().take(WAKE_QUAD_MAX).zip(quads.iter_mut()) {
+        let age = now - source.start;
+        let spread = source.speed * age;
+        let fade = (1.0_f32 - age / source.lifetime) * source.amplitude;
+        let params = [source.x, fade, source.z, spread];
+        let half = spread + WAKE_PI;
+        let (x, z) = (source.x, source.z);
+        let positions = [[x - half, 0.0, z - half], [x - half, 0.0, half + z], [x + half, 0.0, z - half], [x + half, 0.0, half + z]];
+        for (corner, position) in quad.corners.iter_mut().zip(positions) {
+            *corner = WakeCorner { position, params };
+        }
+        written += 1;
+    }
+    written
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
