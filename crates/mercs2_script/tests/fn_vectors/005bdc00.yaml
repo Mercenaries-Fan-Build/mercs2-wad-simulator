@@ -1,0 +1,44 @@
+# FUN_005BDC00 (pc-v10): the Lua binding `Human.IsSwimming` (luareg `Human` row 8). Porter's spec (script_c020).
+#
+# Convention: cdecl, one stack argument, the lua_State L. `ret` pops 0.
+# Reads: argument count ((top-base)>>3 < 1 -> nil); the guid reader 0x59FF50 (ESI = 1, EDI = &L; the exe's code) accepts a
+#   tag 2 (light userdata) or tag 7 argument and returns its word; else nil (0x85D5D0, [top+4] = 0). Then 0x6496b0 (ECX =
+#   0xDF9990, the guid -> row table) and the pool 0xDF99B0..0xDF9A00; the exe's initial pools are empty in the image, so
+#   every handle is unknown: [0xDF9A0C] = 0 -> push boolean false. The true branch (component hash 0x614DB965) needs a
+#   live pool and is not reached.
+# Branches: count 0 (top at 0) -> nil; tag != 2/7 -> nil; tag 2 handle -> boolean false.
+function: 0x005bdc00
+name: fn_005bdc00
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x28}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v0, offset: 0, kind: int, min: 0, max: 0x7fffffff}
+      - {name: t0, offset: 4, kind: int, min: 0, max: 3, edges: bounded, default: 2}
+capture: [eax, "out:L", "out:stk"]
+cases:
+  - {stk: {t0: 0}}
+  - {stk: {t0: 1}}
+  - {stk: {t0: 2, v0: 0}}
+  - {stk: {t0: 2, v0: 1}}
+  - {stk: {t0: 2, v0: 0x40000000}}
+  - {stk: {t0: 3}}
+generate: {seed: 5, count: 20, edges: false}
