@@ -31,6 +31,7 @@
 //! not D3DXMatrixRotationX · RotationY (`0x71E2B8`–`0x71E2EA`).
 
 use mercs2_core::glam::{Mat4, Vec3};
+use mercs2_core::random::Lcg;
 use mercs2_core::retention::{smooth, smooth_vec3};
 
 use crate::vehicle::controls::CameraRecord;
@@ -178,6 +179,115 @@ pub fn pull_toward(x: f32, from: f32, to: f32, k: f32) -> f32 {
     } else {
         r
     }
+}
+
+/// `FUN_0071C220` (fastcall: `ecx` = `target`, `edx` = `x`, the stack's `out` pointer and `dt`, `ret 8`, `eax` = `out`): a row of twelve
+/// floats (`0x30` bytes) each moved by the retention smoother `0x714D90` ([`smooth`]) from `x[i]` toward `target[i]` with the keep
+/// `[0xBBB99C]` = 0.5 and `dt`. Caller: the update `0x71DC40` (`0x71DD39`).
+pub fn ease_row(x: &[f32; 12], target: &[f32; 12], dt: f32) -> [f32; 12] {
+    const KEEP: f32 = f32::from_bits(0x3F00_0000);
+    std::array::from_fn(|i| smooth(x[i], target[i], KEEP, dt))
+}
+
+/// `FUN_0071E5D0` (`eax` = the camera, `edi` = the entity object, `esi` = the pose block; no stack arguments): the run shake. Nothing happens
+/// without an entity (`velocity` is `None`), with Crouch not held (`+0x7DD`, `crouch_held`) or when the entity's pool row (`0x5857E0`
+/// on the camera's handle `+0x20`; `row_flags` is its byte `+0x3E`, `None` for no row) lacks bit 1. Otherwise the entity's vtable slot
+/// `+0x4C` gives a velocity `v` and the ground speed is `sqrt(v.x² + v.z²)·[0xB92B58]` (0.1; `0x401740` and the multiply are x87 at 53
+/// bits, stored as a float). That speed `a` is held to [0, 1] (a NaN is kept). One draw `r` of the game's random state `[0xDFCBAC]`
+/// ([`Lcg::next_unit`]) is scaled by `t = 1 − (1 − a)²`: `amount = ((r·t)·[0xB97EEC])·t` with `[0xB97EEC]` = 0.01, and each word of the
+/// offset block (`+0x30`, `+0x34`, `+0x38`, `offset`) gains the block's direction (`+0x10`, `+0x14`, `+0x18`, `dir`) times `amount`.
+/// Caller: the update `0x71DC40` (`0x71E48C`).
+pub fn run_shake(
+    velocity: Option<&dyn Fn() -> Vec3>,
+    crouch_held: bool,
+    row_flags: Option<u8>,
+    rng: &mut Lcg,
+    dir: Vec3,
+    offset: &mut Vec3,
+) {
+    const SPEED_SCALE: f32 = f32::from_bits(0x3DCC_CCCD);
+    const AMOUNT_SCALE: f32 = f32::from_bits(0x3C23_D70A);
+    let Some(velocity) = velocity else { return };
+    if !crouch_held {
+        return;
+    }
+    if !row_flags.is_some_and(|flags| flags & 2 != 0) {
+        return;
+    }
+    let v = velocity();
+    let sum = v.x * v.x + v.z * v.z;
+    let speed = ((f64::from(sum).sqrt()) * f64::from(SPEED_SCALE)) as f32;
+    // `0x71E655`..`0x71E66C`: below 0 gives 0 (no speed is: the root of a sum of squares), over 1 gives 1, a NaN stays.
+    let a = speed.clamp(0.0, 1.0);
+    let r = rng.next_unit();
+    let w = 1.0 - a;
+    let t = 1.0 - w * w;
+    let amount = ((r * t) * AMOUNT_SCALE) * t;
+    *offset = Vec3::new(offset.x + dir.x * amount, offset.y + dir.y * amount, offset.z + dir.z * amount);
+}
+
+/// The words of a camera modifier record that `FUN_0071C090` reads: the camera's own record sits at `+0x9A0`, an entity's in the pool
+/// `0x17BCEA8`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ModifierRecord {
+    /// `+0x00`, `+0x04`: with `a_kind` 3 they pick row 1 (`x >= 1`, `y < 0.1`), row 2 (`x < 0.1`, `y < 0.1`) or row 0.
+    pub x: f32,
+    pub y: f32,
+    /// `+0x10`: with `b_kind` 3 it picks row 1 (`z > 1.25`), row 2 (`z < 0.75`) or row 0.
+    pub z: f32,
+    /// `+0x20`: the row the words `+0x18`, `+0x1C` of the block come from; 3 picks by `z`.
+    pub b_kind: u32,
+    /// `+0x24`: the row the words `+0x00`..`+0x14` of the block come from; 3 picks by `x` and `y`.
+    pub a_kind: u32,
+    /// `+0x28`..`+0x34`: the block's last four words.
+    pub tail: [f32; 4],
+}
+
+/// `FUN_0071C090` (`esi` = the block returned, `edi` = the camera, the stack's byte `own`, `ret 4`): the camera's modifier block of twelve
+/// floats from its three rows (`rows`, each `0x30` bytes at `+0xA08`) and a record. With `own` set the record is the camera's (`+0x9A0`,
+/// `camera`); otherwise it is the entity component's, which `lookup` finds (the pool rows `0x5857E0` of `0x17BF3D8` then `0x17BCEA8`,
+/// the first making the component by `0x526F30` when it has none) and which falls back to the camera's when the pool has none. Words
+/// `0..6` are those of row `a`, `6..8` those of row `b` (`a`, `b` as [`ModifierRecord`] says), `8..12` the record's `tail`. A kind past
+/// the three rows reads other fields of the exe's camera: that is not ported (`[unported]`, the block's words stay 0).
+pub fn modifier_block(rows: &[[f32; 12]; 3], camera: &ModifierRecord, own: bool, lookup: &mut dyn FnMut() -> Option<ModifierRecord>) -> [f32; 12] {
+    const ONE: f32 = f32::from_bits(0x3F80_0000);
+    const TENTH: f32 = f32::from_bits(0x3DCC_CCCD);
+    const UPPER: f32 = f32::from_bits(0x3FA0_0000);
+    const LOWER: f32 = f32::from_bits(0x3F40_0000);
+    let rec = if own { *camera } else { lookup().unwrap_or(*camera) };
+    let a = if rec.a_kind == 3 {
+        if rec.x >= ONE && TENTH > rec.y {
+            1
+        } else if TENTH > rec.x && TENTH > rec.y {
+            2
+        } else {
+            0
+        }
+    } else {
+        rec.a_kind
+    };
+    let b = if rec.b_kind == 3 {
+        if rec.z > UPPER {
+            1
+        } else if LOWER > rec.z {
+            2
+        } else {
+            0
+        }
+    } else {
+        rec.b_kind
+    };
+    let mut out = [0.0f32; 12];
+    match rows.get(a as usize) {
+        Some(row) => out[..6].copy_from_slice(&row[..6]),
+        None => println!("[unported] 0x0071C090 row {a:#x} is past the camera's three modifier rows; words 0..6 left 0"),
+    }
+    match rows.get(b as usize) {
+        Some(row) => out[6..8].copy_from_slice(&row[6..8]),
+        None => println!("[unported] 0x0071C090 row {b:#x} is past the camera's three modifier rows; words 6..8 left 0"),
+    }
+    out[8..].copy_from_slice(&rec.tail);
+    out
 }
 
 /// `sign(v)·f(|v|)`.
