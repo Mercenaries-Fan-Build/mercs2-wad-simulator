@@ -1,0 +1,85 @@
+name: "FaceFX actor instance destructor with an actor, 0x7273A0 (FUN_007273A0, port FxActorInstance::destroy)"
+function: 0x007273a0
+convention: fastcall
+pops: 0
+fpu_cw: 0x027F
+slots: auto
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+imports: auto
+allocator:
+  kind: bump
+  entries:
+    # 0x72DF00: the pool allocator, the size in edx; a null [actor+0x70] allocates the 0xC-byte list sentinel (0x7273BF)
+    - {at: 0x0072DF00, op: alloc, size: edx}
+stubs:
+  # 0x72DFD0: the pool free (eax = block, ecx = byte size): the unlinked list node (0xC), the register array, the entry array
+  - {name: pool_free, convention: cdecl, args: [{name: p, reg: eax}, {name: n, reg: ecx}], returns: 0, at: 0x0072DFD0}
+# Reads: ecx = this (esi); [this+8] = the actor (edi). With an actor: the actor's instance list [actor+0x70] (sentinel 0xC bytes: +4 next,
+# +8 prev; each list node +0 the instance, +4 next, +8 prev; a null list is created first) is walked from [sentinel+4] to the sentinel
+# (0x727416..0x72741F); the FIRST node whose instance is this is unlinked ([prev+4] = next, [next+8] = prev, 0x72742D..0x72743C), freed (eax = the node,
+# ecx = 0xC) and [actor+0x74] is decremented (0x72744B); no node of this: nothing is changed in the list. Then, for any actor: the register array
+# [this+0x5C] (capacity [this+0x60], freed with ecx = capacity * 0x28) and the entry array [this+0x50] (capacity [this+0x54], ecx = capacity * 8)
+# are freed and zeroed (data, capacity, count), the vtable words and the name releases follow (the same second half as 007273a0.yaml).
+# Names +4, +0x1C, +0x20 are the null name handle (released through 0x728230, which does nothing while [0xF79518] is 0).
+# This spec: 007273a0_actor.yaml with the instance in no list node: nothing is unlinked, the size stays.
+poke:
+  - {address: 0x017CF0E0, bytes: "00f17c01"}
+  - {address: 0x017CF100, bytes: "20f17c01"}
+  - {address: 0x017CF124, bytes: "10000000"}
+args:
+  - name: self
+    kind: this
+    size: 104
+    fields:
+      - {name: h4, offset: 4, kind: int, min: 0x017CF100, max: 0x017CF100, default: 0x017CF100, edges: none}
+      - {name: actor, offset: 8, kind: ptr, to: actor}
+      - {name: g, offset: 28, kind: int, min: 0x017CF100, max: 0x017CF100, default: 0x017CF100, edges: none}
+      - {name: a, offset: 32, kind: int, min: 0x017CF100, max: 0x017CF100, default: 0x017CF100, edges: none}
+      - {name: nodes, offset: 80, kind: int, min: 0x0EEE0000, max: 0x0EEE0000, default: 0x0EEE0000, edges: none}
+      - {name: ncap, offset: 84, kind: int, min: 0, max: 100, default: 3, edges: bounded}
+      - {name: ncount, offset: 88, kind: int, min: 0, max: 100, default: 2, edges: bounded}
+      - {name: regs, offset: 92, kind: int, min: 0x0EEE1000, max: 0x0EEE1000, default: 0x0EEE1000, edges: none}
+      - {name: rcap, offset: 96, kind: int, min: 0, max: 100, default: 5, edges: bounded}
+      - {name: rcount, offset: 100, kind: int, min: 0, max: 100, default: 2, edges: bounded}
+  - name: actor
+    kind: inout
+    size: 132
+    fields:
+      - {name: list, offset: 112, kind: ptr, to: sent}
+      - {name: size, offset: 116, kind: int, min: 1, max: 3, default: 3, edges: bounded}
+  - name: sent
+    kind: inout
+    size: 12
+    fields:
+      - {name: next, offset: 4, kind: ptr, to: ln0}
+      - {name: prev, offset: 8, kind: ptr, to: ln2}
+  - name: ln0
+    kind: inout
+    size: 12
+    fields:
+      - {name: val, offset: 0, kind: ptr, to: other}
+      - {name: next, offset: 4, kind: ptr, to: ln1}
+      - {name: prev, offset: 8, kind: ptr, to: sent}
+  - name: ln1
+    kind: inout
+    size: 12
+    fields:
+      - {name: val, offset: 0, kind: ptr, to: other}
+      - {name: next, offset: 4, kind: ptr, to: ln2}
+      - {name: prev, offset: 8, kind: ptr, to: ln0}
+  - name: ln2
+    kind: inout
+    size: 12
+    fields:
+      - {name: val, offset: 0, kind: ptr, to: other}
+      - {name: next, offset: 4, kind: ptr, to: sent}
+      - {name: prev, offset: 8, kind: ptr, to: ln1}
+  - {name: other, kind: heap, size: 16}
+capture: ["out:self", "out:actor", "out:sent", "out:ln0", "out:ln1", "out:ln2", calls]
+cases:
+  # the middle node is this (and the last too): the middle is unlinked, the last stays
+  - {}
+  - {actor: {size: 1}}
+  - {actor: {size: 2}, self: {ncap: 0, ncount: 0, rcap: 0, rcount: 0}}
+  - {actor: {size: 2}, self: {rcap: 7, ncap: 9}}
+generate: {seed: 7273, count: 10, edges: true}
