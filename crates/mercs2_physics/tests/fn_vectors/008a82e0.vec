@@ -1,0 +1,15 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x008a82e0
+# name: hkpBoxShape vtable slot 15 (0xB56F44 + 0x3C), getCentre, 0x8A82E0 (BoxShape::centre, shape.rs)
+# spec_sha256: d0d5ded23bdd35f52fb9ce5f9a9954580a8ebbc912906feebdd85876fb92e69f
+# convention: stdcall
+# pops: 4
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: out:out16
+# captures: out:out
+# cases: 1
+0	returned	-		00000000000000000000000000000000
