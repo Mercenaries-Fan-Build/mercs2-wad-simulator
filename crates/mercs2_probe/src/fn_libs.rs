@@ -77,6 +77,76 @@ fn module_named(cap: &Capture, name: &str) -> Result<MinidumpModule, String> {
     }
 }
 
+/// The modules the process had loaded when the dump was taken: `(file name lower-cased, base, size)`.
+pub fn module_list(cap: &Capture) -> Result<Vec<(String, u32, u32)>, String> {
+    let list = cap.dump.get_stream::<MinidumpModuleList>().map_err(|e| format!("{}: no module list ({e})", cap.path.display()))?;
+    Ok(list.iter().map(|m| (m.code_file().rsplit(['\\', '/']).next().unwrap_or("").to_ascii_lowercase(), m.base_address() as u32, m.size() as u32)).collect())
+}
+
+/// What `GetModuleHandleA(name)` answers in the captured process: the base of the module the list holds under that
+/// name (`.dll` is appended to a name with no extension, as Windows does), `None` when the process had no such module.
+pub fn module_handle(cap: &Capture, name: &str) -> Result<Option<u32>, String> {
+    let mut want = name.to_ascii_lowercase();
+    if !want.contains('.') {
+        want.push_str(".dll");
+    } else if let Some(stripped) = want.strip_suffix('.') {
+        want = stripped.to_string();
+    }
+    Ok(module_list(cap)?.into_iter().find(|(n, _, _)| *n == want).map(|(_, b, _)| b))
+}
+
+/// How a caller names an export.
+pub enum ProcKey<'a> {
+    Name(&'a str),
+    Ordinal(u32),
+}
+
+/// What `GetProcAddress(module, key)` answers in the captured process, from the module's export table in the dump.
+/// A forwarded export (`"NTDLL.RtlDecodePointer"`) is answered with the address in the module it forwards to, as Windows
+/// does. `None`: the module exports no such name. An error: the table or a forward target is not in the dump.
+pub fn proc_address(cap: &Capture, base: u32, key: &ProcKey, depth: u32) -> Result<Option<u32>, String> {
+    if depth > 8 {
+        return Err(format!("export forwarders from 0x{base:08X} nest deeper than 8"));
+    }
+    let mem = cap.mem()?;
+    let u32_at = |va: u32| mem.u32(va);
+    let pe = u32_at(base + 0x3C)?;
+    let opt = base + pe + 24;
+    let (er, es) = (u32_at(opt + 96)?, u32_at(opt + 100)?);
+    if er == 0 {
+        return Ok(None);
+    }
+    let e = base + er;
+    let (ord_base, nfun, nnames, afun, anames, aords) = (u32_at(e + 16)?, u32_at(e + 20)?, u32_at(e + 24)?, u32_at(e + 28)?, u32_at(e + 32)?, u32_at(e + 36)?);
+    let index = match key {
+        ProcKey::Ordinal(o) => o.checked_sub(ord_base),
+        ProcKey::Name(want) => {
+            let mut found = None;
+            for i in 0..nnames {
+                let name = mem.cstr(base + u32_at(base + anames + 4 * i)?, 256)?;
+                if name == *want {
+                    found = Some(mem.u16(base + aords + 2 * i)? as u32);
+                    break;
+                }
+            }
+            found
+        }
+    };
+    let Some(index) = index.filter(|i| *i < nfun) else { return Ok(None) };
+    let frva = u32_at(base + afun + 4 * index)?;
+    if frva >= er && frva < er + es {
+        let fwd = mem.cstr(base + frva, 256)?;
+        let (module, what) = fwd.split_once('.').ok_or_else(|| format!("export forwarder {fwd:?} has no `.`"))?;
+        let target = module_handle(cap, module)?.ok_or_else(|| format!("export forwarder {fwd:?}: the dump's module list has no {module}"))?;
+        let key = match what.strip_prefix('#') {
+            Some(o) => ProcKey::Ordinal(o.parse().map_err(|_| format!("export forwarder {fwd:?}: ordinal"))?),
+            None => ProcKey::Name(what),
+        };
+        return proc_address(cap, target, &key, depth + 1);
+    }
+    Ok(Some(base + frva))
+}
+
 thread_local! {
     static LIBS: RefCell<HashMap<(PathBuf, String), std::rc::Rc<LoadedLib>>> = RefCell::new(HashMap::new());
 }
