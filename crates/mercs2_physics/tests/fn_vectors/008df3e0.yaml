@@ -1,0 +1,41 @@
+name: hkpMotion::setPosition, 0x8DF3E0 (Motion::set_position, motion.rs; virtual slot 12; the body 0x897F30 runs as it is)
+function: 0x008df3e0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Entry: ECX = the motion, [esp+4] = p (a pointer to four f32 lanes). Body: pushes motion+0x10 (ECX) and p (EAX) and calls
+#   0x897F30, which takes EAX = motion+0x10 (the motion state) and ECX = p. The state's offsets are the motion's minus 0x10:
+#   rotation columns at motion+0x10/+0x20/+0x30, translation at +0x40, com0 +0x50, com1 +0x60, rot0 +0x70, rot1 +0x80,
+#   comLocal +0x90, deltaAngle +0xA0. The body zeroes deltaAngle (four FST of +0), copies p to translation, sets
+#   com0.xyz = f32(p + R·comLocal) (the rotated comLocal with the x87 grouping), keeps com0.w, sets com1 = (com0.xyz, 0),
+#   and copies rot1 to rot0. The rotation (+0x10..+0x3F) and rot1 are not written. ret 4 pops p.
+# Fields: the rotation's xyz lanes (r00..r22), comLocal (c0..c2) and p (px..pw) are the inputs the body reads; the other
+#   bytes are the defaults. Explicit rows: a quiet NaN and a signalling NaN in p.x, an infinite rotation lane, and a zero
+#   rotation with a non-zero comLocal.
+# Branches: none. Every case takes the one path.
+args:
+  - {name: self, kind: inout, size: 256, reg: ecx, fields: [
+      {name: r00, offset: 0x10, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: r01, offset: 0x14, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: r02, offset: 0x18, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: r10, offset: 0x20, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: r11, offset: 0x24, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: r12, offset: 0x28, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: r20, offset: 0x30, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: r21, offset: 0x34, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: r22, offset: 0x38, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: c0, offset: 0x90, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: c1, offset: 0x94, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: c2, offset: 0x98, kind: f32, min: -10, max: 10, default: 0.0}]}
+  - {name: p, kind: in, size: 16, fields: [
+      {name: px, offset: 0x0, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: py, offset: 0x4, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: pz, offset: 0x8, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: pw, offset: 0xC, kind: f32, min: -10, max: 10, default: 0.0}]}
+capture: ["out:self"]
+cases:
+  - {p: {px: "nan"}}
+  - {p: {px: "0x7fa00000"}}
+  - {self: {r00: "inf"}, p: {px: 1.0}}
+  - {self: {r00: 0.0, r11: 0.0, r22: 0.0, c0: 1.0, c1: 2.0, c2: 3.0}, p: {px: 4.0, py: 5.0, pz: 6.0}}
+generate: {seed: 7, count: 200, edges: true}
