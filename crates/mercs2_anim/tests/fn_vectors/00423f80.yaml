@@ -1,0 +1,31 @@
+name: "FUN_00423F80 (quat_set_mul): the quaternion product a * b (x, y, z, w) written through ecx"
+function: 0x00423F80
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x423F80..0x424095; no calls, so the harness runs it in full): ecx on entry = the output pointer
+#   (its four words are written at [ecx], [ecx+4], [ecx+8], [ecx+0xC]). The two stack arguments: arg 0 at [ebp+8] -> EDX = a
+#   (read as [EDX], [+4], [+8], [+0xC]); arg 1 at [ebp+0xC] -> EAX = b (read the same way). SSE scalar single precision only.
+# Order (PROVEN): cx = b2*a1 - b1*a2 (0x423F8F..0x423FC4 region), cy and cz in the same way; x = a0*b3 + (b0*a3 + cx);
+#   y and z the same; w = b3*a3 - ((a2*b2 + a1*b1) + a0*b0) (0x42404F..0x424080). The port's `quat_set_mul(a, b)` computes the
+#   same terms in this order, the test compares each lane bit for bit.
+# Writes: [ecx] = x, [ecx+4] = y, [ecx+8] = z, [ecx+0xC] = w. RET 8 pops both stack arguments.
+# Edge cases: zeros and -0, a unit axis, an infinity lane (inf * 0 is an invalid operation: the default NaN, see the test's
+#   invalid-operation pair), NaN lanes and signalling NaN lanes (the test quiets them on both sides), denormals, the largest float.
+args:
+  - {name: out, kind: out, reg: ecx, size: 16}
+  - {name: a, kind: in, size: 16, fields: [{name: x, offset: 0, kind: f32, min: -4.0, max: 4.0}, {name: y, offset: 4, kind: f32, min: -4.0, max: 4.0}, {name: z, offset: 8, kind: f32, min: -4.0, max: 4.0}, {name: w, offset: 12, kind: f32, min: -4.0, max: 4.0}]}
+  - {name: b, kind: in, size: 16, fields: [{name: x, offset: 0, kind: f32, min: -4.0, max: 4.0}, {name: y, offset: 4, kind: f32, min: -4.0, max: 4.0}, {name: z, offset: 8, kind: f32, min: -4.0, max: 4.0}, {name: w, offset: 12, kind: f32, min: -4.0, max: 4.0}]}
+capture: ["out:out"]
+cases:
+  - {a: {x: 0.0, y: 0.0, z: 0.0, w: 0.0}, b: {x: 0.0, y: 0.0, z: 0.0, w: 0.0}}
+  - {a: {x: "-0", y: "-0", z: "-0", w: "-0"}, b: {x: 1.0, y: 0.0, z: 0.0, w: 0.0}}
+  - {a: {x: 0.0, y: 0.0, z: 0.0, w: 1.0}, b: {x: 0.0, y: 0.0, z: 0.0, w: 1.0}}
+  - {a: {x: 1.0, y: 0.0, z: 0.0, w: 0.0}, b: {x: 0.0, y: 1.0, z: 0.0, w: 0.0}}
+  - {a: {x: 0.0, y: 1.0, z: 0.0, w: 0.0}, b: {x: 0.0, y: 0.0, z: 1.0, w: 0.0}}
+  - {a: {x: 0.5, y: 0.5, z: 0.5, w: 0.5}, b: {x: -0.5, y: 0.5, z: -0.5, w: 0.5}}
+  - {a: {x: "inf", y: 0.0, z: 0.0, w: 0.0}, b: {x: 0.0, y: 0.0, z: 0.0, w: 1.0}}
+  - {a: {x: "nan", y: 1.0, z: 0.0, w: 0.0}, b: {x: 0.0, y: 1.0, z: 0.0, w: 0.0}}
+  - {a: {x: "0x00000001", y: "0x00000001", z: 0.0, w: 0.0}, b: {x: "0x7F7FFFFF", y: 0.0, z: 0.0, w: 1.0}}
+  - {a: {x: "0x7F800001", y: 1.0, z: 0.0, w: 0.0}, b: {x: 1.0, y: 0.0, z: 0.0, w: 0.0}}
+generate: {seed: 423, count: 120, edges: true}
