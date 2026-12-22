@@ -82,6 +82,7 @@ impl LinkRecord {
 /// Public so the exe-vector tests can run the bucket functions on a table of a given size: a relation's own tables
 /// are sized by its capacity, so no public path sets a small one (`tests/fn_vectors.rs`).
 #[derive(Clone, Debug, Default, PartialEq)]
+#[doc(hidden)]
 pub struct KeyIndex {
     /// `+0x10`: the key of each dense row.
     keys: Vec<u32>,
@@ -90,12 +91,15 @@ pub struct KeyIndex {
 }
 
 impl KeyIndex {
-    /// An index in a given state: the keys of its dense rows and its bucket table.
+    /// An index in a given state: the keys of its dense rows and its bucket table. Nothing checks that a slot names a row of
+    /// `keys`: a slot past `keys` makes `probe` index out of range and panic.
+    #[doc(hidden)]
     pub fn from_state(keys: Vec<u32>, slots: Vec<i32>) -> KeyIndex {
         KeyIndex { keys, slots }
     }
 
     /// `+0x14`: bucket → dense row, `-1` empty.
+    #[doc(hidden)]
     pub fn slots(&self) -> &[i32] {
         &self.slots
     }
@@ -110,6 +114,7 @@ impl KeyIndex {
 
     /// `FUN_00648D80`: from `start` (the home bucket when `None`) to the first empty bucket, the first
     /// bucket whose row has `key`.
+    #[doc(hidden)]
     pub fn probe(&self, key: u32, start: Option<usize>) -> Option<usize> {
         if self.keys.is_empty() {
             return None;
@@ -125,6 +130,7 @@ impl KeyIndex {
     }
 
     /// `FUN_00648CB0`: the first empty bucket from `key`'s home gets `dense`.
+    #[doc(hidden)]
     pub fn place(&mut self, key: u32, dense: usize) {
         let mut b = self.home(key);
         while self.slots[b] != EMPTY {
@@ -148,6 +154,7 @@ impl KeyIndex {
 
     /// `FUN_00648CF0` (Xbox 360 `0x823D9668`): empty bucket `b`, then take out and re-place each following
     /// bucket of the cluster, in cluster order, up to the first empty one.
+    #[doc(hidden)]
     pub fn empty_bucket(&mut self, b: usize) {
         self.slots[b] = EMPTY;
         let mut i = self.next(b);
