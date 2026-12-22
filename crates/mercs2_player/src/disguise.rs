@@ -107,11 +107,10 @@ pub trait DisguiseHost {
     fn scale_row(&mut self, character: u64) -> Option<bool>;
     /// `0x006AC500` (slot `0x033F0000`): the predicate that blocks the ramp.
     fn blocked(&mut self, character: u64) -> Option<bool>;
-    /// `0x0058C5D0` on the character's object: zero the record's `+0x78/+0x7C` and answer the low byte of the record pointer.
-    /// `default_when_missing`: `0x0058C5D0` answers `[[0x024605F4]]` for a miss, which is 0 in the mid-mission capture
-    /// (`[0x024605F4]` = `0x017B6FFC`, `[0x017B6FFC]` = 0: `handoff/parity/ws-disguise1/evidence/aware_dump.txt`), so a miss
-    /// is `al` = 0; `0x006AC610`'s own lookup answers none.
-    fn clear_record(&mut self, character: u64, default_when_missing: bool) -> Option<u8>;
+    /// `0x0058C5D0` on the character's object (the tick's change block `0x6AC1ED..0x6AC207`, `0x6AC610`'s own lookup): when
+    /// the AI's alert-record table `0x017B8450` holds a record for it, zero the record's `+0x78` and `+0x7C`. The pointer
+    /// is used for nothing else: the callback's `al` is the gate byte (`0x006AC770` is `jmp 0x00581A91`, `mov al,[0x01176106]`).
+    fn clear_record(&mut self, character: u64);
     /// `0x006CDAC0`: the count of joined players.
     fn joined_players(&self) -> i32;
     /// `0x0058EF20`: release every player's hold on the character.
@@ -132,16 +131,13 @@ pub trait DisguiseHost {
     fn mirror_other_player(&mut self, dt: f32);
 }
 
-fn flags_byte(p: &PlayerDisguise) -> u8 {
-    u8::from(p.flag_bit0) | u8::from(p.flag_bit1) << 1 | u8::from(p.flag_bit2) << 2 | u8::from(p.flag_bit3) << 3
-}
-
 /// `0x006ABC00`: some entry's `+4` value is below [`THRESHOLD`] (`comiss`: an unordered compare counts as not below).
 pub fn entry_below_threshold(p: &PlayerDisguise) -> bool {
     p.list[..p.list_count.clamp(0, 8) as usize].iter().any(|e| e.score < THRESHOLD)
 }
 
-/// `0x006AC775` (through `0x006AC770`) with `al` the low byte the caller leaves in `eax`: remembers a disguise
+/// `0x006AC775` (through `0x006AC770`: `jmp 0x00581A91`, `mov al,[0x01176106]`, so `al` is the gate byte at every call, the
+/// tick's `0x006AC21B`, `0x006ABCA0`'s `0x006ABD4A` and `0x006AC610`'s `0x006AC6C7`): remembers a disguise
 /// (`+0xA0`) and calls the stored callback with the character and the number 1 or 0.
 /// The third value the exe pushes (`0x006ABC50`, through `0x00588350`) is the host's: the root faction of the owner object.
 pub fn changed(p: &mut PlayerDisguise, host: &mut dyn DisguiseHost, al: u8) {
@@ -167,7 +163,8 @@ pub fn reset(p: &mut PlayerDisguise, host: &mut dyn DisguiseHost) {
     p.flag_bit2 = false;
     if p.flag_bit1 {
         p.flag_bit1 = false;
-        changed(p, host, flags_byte(p));
+        let gate = u8::from(host.gate());
+        changed(p, host, gate);
     }
 }
 
@@ -233,8 +230,9 @@ pub fn set_state(p: &mut PlayerDisguise, host: &mut dyn DisguiseHost, on: bool) 
     if p.flag_bit1 == was {
         return;
     }
-    let al = host.clear_record(p.base, false).unwrap_or(0);
-    changed(p, host, al);
+    host.clear_record(p.base);
+    let gate = u8::from(host.gate());
+    changed(p, host, gate);
 }
 
 /// `0x006AC6E0`: take a state, level (a fraction of [`TOP`]) and rate from the other side.
@@ -311,11 +309,12 @@ pub fn tick(p: &mut PlayerDisguise, host: &mut dyn DisguiseHost, dt: f32) {
         p.timer += dt;
     }
     if p.flag_bit1 != was {
-        let al = host.clear_record(p.base, true).unwrap_or(0);
+        host.clear_record(p.base);
         if !p.flag_bit1 {
             p.timer = 0.0;
         }
-        changed(p, host, al);
+        let gate = u8::from(host.gate());
+        changed(p, host, gate);
         host.mark_players();
     }
     if host.joined_players() > 1 {
@@ -345,9 +344,10 @@ pub trait DisguiseWorld {
     fn scale_row(&self, vehicle: u32) -> Option<Option<[f32; 3]>>;
     /// `0x00537340(vehicle, buf, 16)`: the riders the blocking predicate `0x033F0000` looks up; `None` is no source.
     fn riders(&self, vehicle: u32) -> Option<Vec<u32>>;
-    /// `0x0058C5D0` for `owner` (hash table `0x017B8450`, 1300 slots): the low byte of the record pointer it answers;
-    /// `None` is no source, which is the port's state, nothing writes the table (`0x00588D90`'s records).
-    fn awareness_record(&self, owner: u32) -> Option<u8>;
+    /// `0x0058C5D0` for `owner` (hash table `0x017B8450`, 1300 slots, the AI's per-target alert records made by
+    /// `0x00588D90`): zero the record's `+0x78` and `+0x7C` when there is one. The implementation logs that the table is not
+    /// ported.
+    fn clear_alert_record(&self, owner: u32);
     /// `0x00588350(key)`: the `Association` row's word of `key` (`0x00588460`: its own row, else its template's; 0 without
     /// one), then each word's own `Association` row's word, until a key has none (a word of 0 or no row): the last key.
     /// `None` is no source.
@@ -382,9 +382,10 @@ impl DisguiseHost for RosterHost<'_> {
         let riders = w.riders(w.link_owner(character as u32))?;
         Some(riders.iter().any(|&r| !self.players.contains(&u64::from(r))))
     }
-    fn clear_record(&mut self, character: u64, _: bool) -> Option<u8> {
-        let w = self.world?;
-        w.awareness_record(w.link_owner(character as u32))
+    fn clear_record(&mut self, character: u64) {
+        if let Some(w) = self.world {
+            w.clear_alert_record(w.link_owner(character as u32));
+        }
     }
     fn joined_players(&self) -> i32 {
         self.joined
@@ -542,9 +543,7 @@ mod tests {
         fn blocked(&mut self, _: u64) -> Option<bool> {
             Some(self.blocked)
         }
-        fn clear_record(&mut self, _: u64, _: bool) -> Option<u8> {
-            Some(0x20)
-        }
+        fn clear_record(&mut self, _: u64) {}
         fn joined_players(&self) -> i32 {
             1
         }
@@ -635,11 +634,10 @@ mod tests {
 
     /// A hero seated in a faction vehicle whose template has a `VehicleDisguiseScale` row, as the engine's world answers
     /// for it: the vehicle owns the hero's physical link, the row exists, the seats hold the hero, the owner's
-    /// Association chain ends at `FACTION`, and the awareness record's low byte is `record`.
+    /// Association chain ends at `FACTION`.
     struct Seated {
         seated: std::cell::Cell<bool>,
         riders: Vec<u32>,
-        record: Option<u8>,
     }
 
     impl DisguiseWorld for Seated {
@@ -656,9 +654,7 @@ mod tests {
         fn riders(&self, vehicle: u32) -> Option<Vec<u32>> {
             Some(if vehicle == CAR { self.riders.clone() } else { Vec::new() })
         }
-        fn awareness_record(&self, _: u32) -> Option<u8> {
-            self.record
-        }
+        fn clear_alert_record(&self, _: u32) {}
         fn faction_root(&self, key: u32) -> Option<u32> {
             Some(if key == CAR { FACTION } else { 0 })
         }
@@ -680,7 +676,7 @@ mod tests {
     #[test]
     fn a_seated_hero_ramps_to_the_top_sets_bit1_and_clears_it_when_he_leaves() {
         let mut w = seated_player();
-        let world = Seated { seated: std::cell::Cell::new(true), riders: vec![HERO as u32], record: Some(0x40) };
+        let world = Seated { seated: std::cell::Cell::new(true), riders: vec![HERO as u32] };
         let mut bit1_at = None;
         for i in 0..40 {
             disguise_system(&mut w, &world, 0.5);
@@ -711,20 +707,22 @@ mod tests {
         let d = &w.roster.get(0).unwrap().disguise;
         assert!(!d.flag_bit1, "bit 1 clears once he is out of the vehicle");
         let fires = w.callbacks.take_fires();
-        assert_eq!(fires.len(), 1, "the stored callback is called for the clear");
-        assert_eq!(
-            fires[0].args,
-            vec![crate::callbacks::CallbackArg::Guid(HERO), crate::callbacks::CallbackArg::Number(0.0), crate::callbacks::CallbackArg::Number(0.0)]
-        );
+        assert_eq!(fires.len(), 2, "the stored callback is called by the reset (0x006ABD4A) and again by the tick's change block (0x006AC21B)");
+        for f in &fires {
+            assert_eq!(
+                f.args,
+                vec![crate::callbacks::CallbackArg::Guid(HERO), crate::callbacks::CallbackArg::Number(0.0), crate::callbacks::CallbackArg::Number(0.0)]
+            );
+        }
     }
 
     /// The set call itself: the character, the number 1 and the root faction of the owner as `cvtsi2ss` makes it.
     #[test]
     fn the_set_call_carries_the_character_one_and_the_owners_root_faction() {
         let mut w = seated_player();
-        let world = Seated { seated: std::cell::Cell::new(true), riders: vec![HERO as u32], record: Some(0x40) };
+        let world = Seated { seated: std::cell::Cell::new(true), riders: vec![HERO as u32] };
         w.roster.get_mut(0).unwrap().disguise.flag_bit1 = true;
-        notify_changed_in(&mut w, &world, 0x40);
+        notify_changed_in(&mut w, &world, 1);
         let fires = w.callbacks.take_fires();
         assert_eq!(
             fires[0].args,
@@ -740,7 +738,7 @@ mod tests {
     #[test]
     fn a_rider_who_is_no_player_blocks_the_ramp() {
         let mut w = seated_player();
-        let world = Seated { seated: std::cell::Cell::new(true), riders: vec![HERO as u32, 0x4000_7777], record: Some(0x40) };
+        let world = Seated { seated: std::cell::Cell::new(true), riders: vec![HERO as u32, 0x4000_7777] };
         for _ in 0..40 {
             disguise_system(&mut w, &world, 0.5);
         }
@@ -748,17 +746,23 @@ mod tests {
         assert_eq!((d.level, d.flag_bit1, d.flag_bit2), (0.0, false, false));
     }
 
-    /// With no awareness record (the port has no producer: `0x0058C5D0` answers null, `al` 0) bit 1 still sets, and the
-    /// callback is not called.
+    /// `al` at `0x006AC775` is the gate byte (`0x006AC770` is `jmp 0x00581A91`, `mov al,[0x01176106]`): with the gate on
+    /// the call is made when bit 1 changes, whatever alert records the AI holds (none here); with the gate off bit 1 still
+    /// sets and no call is made, and `+0xA0` stays 0.
     #[test]
-    fn without_an_awareness_record_bit1_sets_and_no_call_is_made() {
-        let mut w = seated_player();
-        let world = Seated { seated: std::cell::Cell::new(true), riders: vec![HERO as u32], record: None };
-        for _ in 0..30 {
-            disguise_system(&mut w, &world, 0.5);
+    fn the_call_is_made_when_the_gate_byte_is_on_and_not_when_it_is_off() {
+        for gate in [true, false] {
+            let mut w = seated_player();
+            w.set_vehicle_disguise_gate(gate);
+            let world = Seated { seated: std::cell::Cell::new(true), riders: vec![HERO as u32] };
+            for _ in 0..30 {
+                disguise_system(&mut w, &world, 0.5);
+            }
+            let d = &w.roster.get(0).unwrap().disguise;
+            assert!(d.flag_bit1, "bit 1 sets either way (gate {gate})");
+            assert_eq!(d.has_disguised, gate, "+0xA0 follows the gate byte");
+            assert_eq!(w.callbacks.take_fires().len(), usize::from(gate), "the call is made only with the gate on");
         }
-        assert!(w.roster.get(0).unwrap().disguise.flag_bit1);
-        assert!(w.callbacks.take_fires().is_empty());
     }
 
     fn notify_changed_in(w: &mut crate::PlayerWorld, world: &dyn DisguiseWorld, al: u8) {
