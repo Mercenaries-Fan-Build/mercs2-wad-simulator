@@ -250,6 +250,12 @@ extern "C-unwind" {
     // debug (for error reporting; the corpus itself uses no `debug.*`)
     pub fn lua_getstack(L: *mut lua_State, level: c_int, ar: *mut lua_Debug) -> c_int;
     pub fn lua_getinfo(L: *mut lua_State, what: *const c_char, ar: *mut lua_Debug) -> c_int;
+
+    // Internal (non-`static`) functions of the VM: the exe-parity tests in `tests/fnv_script_c049.rs` call them.
+    /// `ldebug.c:290` — 1 when `i` is OP_CALL, OP_TAILCALL, OP_RETURN or OP_SETLIST with B == 0.
+    pub fn luaG_checkopenop(i: u32) -> c_int;
+    /// `lobject.c:90` — string to number: 1 and `*result` set on success, 0 on failure.
+    pub fn luaO_str2d(s: *const c_char, result: *mut lua_Number) -> c_int;
 }
 
 // ─── lauxlib.h / lualib.h ────────────────────────────────────────────────────────────────────
