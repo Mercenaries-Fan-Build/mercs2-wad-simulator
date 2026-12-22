@@ -1,0 +1,93 @@
+# Ground collector's add, 0x425510 (GroundCollector::add_point), slot +8 of the collector's vtable 0xBA8FA0.
+# Register convention: ecx = the collector, [esp+4] = the event (a 0x30-byte hkpRootCdPoint of the character's manifold), `ret 4`.
+# Callers: 0x42CA10 / 0x42C9E0 (the job's feed, one call per contact point), in the character step 0x424600, the game's main thread
+# (READ_JOB_424600_THREAD.md, INFERRED); fpu_cw 0x027F for that reason.
+# Reads (PROVEN, 0x425510..0x4255B0): event +0..+0x1F (eight floats), +0x20 (collidable A), +0x28 (collidable B), +0x2C (B's key);
+#   [collector]+4 (the vtable's slot +4), [collector+0x14] (the points' count) before and after the slot call.
+# Builds on its stack a 0x28-byte record: the eight floats, then +0x20 = event+0x20 and +0x24 = event+0x28; calls slot +4 with
+#   ecx = the collector and the record as its one stack argument (the slot pops 4). When [collector+0x14] (signed, `jle`) rose, it
+#   calls 0x425410 with eax = the event, edx = [event+0x28], push [event+0x2C].
+# The vtable's slot +4 is the game's filtering add 0x424F50 (not ported). Here the vtable is pinned to one of two plain exe
+#   functions: 0x8CDBE0 (the base hkpCollector add: grows the 0x30-byte points array by one, copies the eight floats, then each
+#   collidable's root (the +0xC parent chain walked to its end) at +0x20 / +0x28 and the leaf's [collidable+4] at +0x24 / +0x2C) so
+#   the count rises; and 0x848E30 (`ret 4`) so it does not (the `jle` branch).
+# 0x8CDBE0 calls the grow 0x88CF20 when the count equals the capacity word & 0x3FFFFFFF; the capacity word is pinned 0x80000008
+#   and the count 0..7, so that branch is NOT reached (no allocator model for the grow entry).
+# The collector's points data pointer (+0x10) is the collector + 0x20 (what 0x424E00 stores).
+# The parent chains: A and B each have a parent word at +0xC, null (the collidable is its own root) or a parent whose own parent is
+#   null (the model of the port's test walks one hop; the exe walks as many as there are).
+# 0x425410's inputs as its own spec 00425410.yaml: collidable B is the "coll" there (byte +0x10 = 0x20, properties at +0x94 / +0x98).
+function: 0x00425510
+name: fn_00425510
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - {name: col, kind: inout, size: 0x1E0, reg: ecx, fields: [
+      {name: vt, offset: 0x00, kind: ptr, to: cvt},
+      {name: data, offset: 0x10, kind: ptr, to: col, at: 0x20},
+      {name: count, offset: 0x14, kind: int, min: 0, max: 7, edges: bounded},
+      {name: cap, offset: 0x18, kind: int, min: 0x80000008, max: 0x80000008},
+      {name: held, offset: 0x1B8, kind: f32, min: -1, max: 1, default: 0.0}]}
+  - {name: ev, kind: inout, size: 0x30, fields: [
+      {name: px, offset: 0x00, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: py, offset: 0x04, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: pz, offset: 0x08, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: pw, offset: 0x0C, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: nx, offset: 0x10, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: ny, offset: 0x14, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: nz, offset: 0x18, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: nw, offset: 0x1C, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: a, offset: 0x20, kind: ptr, to: a},
+      {name: keya, offset: 0x24, kind: int},
+      {name: b, offset: 0x28, kind: ptr, to: coll},
+      {name: keyb, offset: 0x2C, kind: int}]}
+  - {name: cvt, kind: heap, size: 0x20, fields: [
+      {name: add, offset: 0x04, kind: int, min: 0x8CDBE0, max: 0x8CDBE0, edges: none}]}
+  - {name: a, kind: heap, size: 0x20, fields: [
+      {name: key, offset: 0x04, kind: int},
+      {name: parent, offset: 0x0C, kind: ptr, to: pa}]}
+  - {name: pa, kind: heap, size: 0x20, fields: [
+      {name: key, offset: 0x04, kind: int},
+      {name: parent, offset: 0x0C, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: coll, kind: heap, size: 0xA0, fields: [
+      {name: key, offset: 0x04, kind: int},
+      {name: parent, offset: 0x0C, kind: ptr, to: pb},
+      {name: off, offset: 0x10, kind: int, min: 0x20, max: 0x20},
+      {name: props, offset: 0x94, kind: ptr, to: props},
+      {name: count, offset: 0x98, kind: int, min: 0, max: 3, edges: bounded}]}
+  - {name: pb, kind: heap, size: 0x20, fields: [
+      {name: key, offset: 0x04, kind: int},
+      {name: parent, offset: 0x0C, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: props, kind: heap, size: 0x30, fields: [
+      {name: e0k, offset: 0x00, kind: int, min: 0x2000, max: 0x2002},
+      {name: e0v, offset: 0x08, kind: ptr, to: obj},
+      {name: e0x, offset: 0x0C, kind: int},
+      {name: e1k, offset: 0x10, kind: int, min: 0x2000, max: 0x2002},
+      {name: e1v, offset: 0x18, kind: ptr, to: obj0},
+      {name: e1x, offset: 0x1C, kind: int},
+      {name: e2k, offset: 0x20, kind: int, min: 0x2000, max: 0x2002},
+      {name: e2v, offset: 0x28, kind: ptr, to: obj},
+      {name: e2x, offset: 0x2C, kind: int}]}
+  - {name: obj, kind: heap, size: 0x50, fields: [
+      {name: comp, offset: 0x40, kind: ptr, to: comp}]}
+  - {name: obj0, kind: heap, size: 0x50, fields: [
+      {name: comp, offset: 0x40, kind: int, min: 0, max: 0}]}
+  - {name: comp, kind: heap, size: 0x400, fields: [
+      {name: vt, offset: 0x00, kind: ptr, to: vt},
+      {name: id, offset: 0x10, kind: int},
+      {name: flag, offset: 0x3F8, kind: int, min: 0, max: 0x300}]}
+  - {name: vt, kind: heap, size: 0xC0, fields: [
+      {name: getter, offset: 0xB8, kind: int, min: 0x424500, max: 0x424500}]}
+capture: ["out:col"]
+cases:
+  - {col: {count: 0, held: -1.0}, ev: {ny: 1.0}, coll: {count: 1}, props: {e0k: 0x2001}, comp: {flag: 1}}
+  - {col: {count: 3, held: -1.0}, ev: {ny: 1.0, keyb: 0x05000000}, coll: {count: 1}, props: {e0k: 0x2001}, comp: {flag: 0}}
+  - {col: {count: 7, held: 2.0}, ev: {ny: 1.0}, coll: {count: 1}, props: {e0k: 0x2001}, comp: {flag: 1}}
+  - {col: {count: 2, held: -1.0}, ev: {ny: 0.5}, pa: null, pb: null, coll: {count: 1}, props: {e0k: 0x2001}, comp: {flag: 1}}
+  - {col: {count: 2, held: -1.0}, ev: {ny: 0.5}, pa: null, coll: {count: 0}, props: {e0k: 0x2001}, comp: {flag: 1}}
+  - {col: {count: 1, held: -1.0}, ev: {ny: "nan"}, coll: {count: 1}, props: {e0k: 0x2001}, comp: {flag: 1}}
+  - {col: {count: 1, held: 0.0}, ev: {px: "0x7F800001", pw: "0xFF800001", ny: 1.0}, coll: {count: 1}, props: {e0k: 0x2001}, comp: {flag: 1}}
+  - {col: {count: 4, held: -1.0}, cvt: {add: 0x848E30}, ev: {ny: 1.0}, coll: {count: 1}, props: {e0k: 0x2001}, comp: {flag: 1}}
+  - {col: {count: 0, held: -1.0}, cvt: {add: 0x848E30}, ev: {ny: 1.0}, coll: {count: 1}, props: {e0k: 0x2001}, comp: {flag: 1}}
+generate: {seed: 11, count: 120, edges: false}
