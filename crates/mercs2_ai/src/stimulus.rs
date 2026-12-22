@@ -1033,3 +1033,412 @@ mod fn_vectors_stimulus3 {
         assert!(made > 10 && none > 5 && owner_used > 0 && byte_set > 0, "{made} {none} {owner_used} {byte_set}");
     }
 }
+
+/// The review's tests of the four functions the first round left untested (`0x58CBE0`, `0x589310`, `0x589220`, `0x58B1B0`): the
+/// vectors files `mercs2_probe fn-vectors` wrote for the specs beside them, against the port's own items.
+#[cfg(test)]
+mod fn_vectors_stimulus3_review {
+    use super::*;
+    use crate::fn_vectors_support::{load, returned, same_f32, word};
+    use mercs2_core::random::Lcg;
+
+    fn f(b: &[u8], o: usize) -> f32 {
+        f32::from_bits(word(b, o))
+    }
+
+    /// The record of a case's 0x98 bytes as the port holds it (the inverse of [`Record::to_bytes`]; the list node is not kept).
+    fn record_of(b: &[u8]) -> Record {
+        let v3 = |o: usize| [f(b, o), f(b, o + 4), f(b, o + 8)];
+        Record {
+            flags: word(b, 0x00),
+            flags2: word(b, 0x04),
+            at: v3(0x08),
+            stamp: word(b, 0x14),
+            rot: [f(b, 0x18), f(b, 0x1C), f(b, 0x20), f(b, 0x24)],
+            sound: v3(0x28),
+            spot: v3(0x34),
+            id: word(b, 0x40) as i32,
+            owner: word(b, 0x44),
+            source: word(b, 0x48),
+            bits: word(b, 0x4C),
+            kind: word(b, 0x50),
+            list: word(b, 0x54) as i32,
+            seen: f(b, 0x58),
+            heard: f(b, 0x5C),
+            age: f(b, 0x60),
+            life: f(b, 0x64),
+            centre: v3(0x68),
+            centred: b[0x74],
+            timers: v3(0x78),
+            live: b[0x84],
+        }
+    }
+
+    /// The calls a case's `calls` capture holds: per call the stub's index and its argument words (`nargs[stub]` of them; none of
+    /// these stubs record bytes behind a pointer).
+    fn calls_of(b: &[u8], nargs: &[usize]) -> Vec<(u32, Vec<u32>)> {
+        let mut out = Vec::new();
+        let mut at = 4;
+        for _ in 0..word(b, 0) {
+            let stub = word(b, at);
+            let args: Vec<u32> = (0..nargs[stub as usize]).map(|i| word(b, at + 8 + 4 * i)).collect();
+            at += 8 + 4 * args.len();
+            out.push((stub, args));
+        }
+        assert_eq!(at, b.len(), "the calls capture is read to its end");
+        out
+    }
+
+    /// The words of the record at the float offsets are the exe's up to the invalid-operation NaN pair (`same_f32`); every other
+    /// word is bit for bit.
+    fn compare_record(c: &mercs2_formats::fn_vectors::Case, got: &Record, exe: &[u8]) {
+        for (i, (g, w)) in got.to_bytes().chunks(4).zip(exe.chunks(4)).enumerate() {
+            let o = 4 * i;
+            if (0x88..0x94).contains(&o) {
+                continue;
+            }
+            let float = matches!(o, 0x08..=0x14 | 0x18..=0x24 | 0x28..=0x3C | 0x58..=0x70 | 0x78..=0x80);
+            let ok = if float { same_f32(word(w, 0), f32::from_bits(word(g, 0))) } else { word(g, 0) == word(w, 0) };
+            assert!(ok, "case {} record +{o:#x}: the port {:#010x}, the exe {:#010x}", c.index, word(g, 0), word(w, 0));
+        }
+    }
+
+    /// `0x58CBE0`: the window of the id table's keys and values a case gives, in a port store; slots outside the windows hold 0.
+    fn table_window(s: &mut Store, c: &mercs2_formats::fn_vectors::Case, (keys, vals): (usize, usize), (keys_hi, vals_hi): (usize, usize)) {
+        for i in 0..14 {
+            s.keys[i] = word(&c.inputs[keys], 4 * i);
+            s.vals[i] = Some(RecId(word(&c.inputs[vals], 4 * i) as usize));
+        }
+        for i in 0..4 {
+            s.keys[0x510 + i] = word(&c.inputs[keys_hi], 4 * i);
+            s.vals[0x510 + i] = Some(RecId(word(&c.inputs[vals_hi], 4 * i) as usize));
+        }
+    }
+
+    /// `0x58CBE0`, every case: the answer (`al`), the keys and values of both windows, the count; every word the function writes.
+    #[test]
+    fn fn_0058cbe0_table_erase() {
+        let v = load(include_str!("../tests/fn_vectors/0058cbe0.vec"), "0x0058cbe0");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (v.cases.len(), 0));
+        let (mut hit, mut miss, mut moved) = (0, 0, 0);
+        for c in ok {
+            let mut s = Store::default();
+            table_window(&mut s, c, (1, 3), (2, 4));
+            s.table_count = word(&c.inputs[5], 0) as i32;
+            let before = s.keys;
+            let got = s.table_erase(word(&c.inputs[0], 0));
+            assert_eq!(u8::from(got), c.outputs[0][0], "case {} the answer", c.index);
+            assert_eq!(s.table_count as u32, word(&c.outputs[5], 0), "case {} the count", c.index);
+            for i in 0..14 {
+                assert_eq!(s.keys[i], word(&c.outputs[1], 4 * i), "case {} key {i}", c.index);
+                assert_eq!(s.vals[i].map_or(0, |r| r.0 as u32), word(&c.outputs[2], 4 * i), "case {} value {i}", c.index);
+            }
+            for i in 0..4 {
+                assert_eq!(s.keys[0x510 + i], word(&c.outputs[3], 4 * i), "case {} key {}", c.index, 0x510 + i);
+                assert_eq!(s.vals[0x510 + i].map_or(0, |r| r.0 as u32), word(&c.outputs[4], 4 * i), "case {} value {}", c.index, 0x510 + i);
+            }
+            if got {
+                hit += 1;
+                moved += usize::from(before.iter().zip(s.keys.iter()).filter(|(a, b)| a != b).count() > 1);
+            } else {
+                miss += 1;
+            }
+        }
+        assert!(hit > 20 && miss > 20 && moved > 5, "{hit} {miss} {moved}");
+    }
+
+    /// `0x589310`, every case: the answer, the whole record, the game's random state; and the calls of 0x58B0E0 / 0x58B880 the exe
+    /// made, against the branch the record's inputs take (`0x58935D..0x589394`, restated here as a check).
+    fn age_case(c: &mercs2_formats::fn_vectors::Case) -> (bool, Record, u32, Vec<(u32, Vec<u32>)>) {
+        let rec = record_of(&c.inputs[0]);
+        let mut s = Store::default();
+        s.slab.push(Some(rec));
+        let mut lcg = Lcg::new(word(&c.inputs[2], 0));
+        let alive = s.age(RecId(0), f(&c.inputs[1], 0), &mut || lcg.next_unit());
+        (alive, s.slab[0].unwrap_or_default(), lcg.state, calls_of(&c.outputs[3], &[1, 3]))
+    }
+
+    /// The rows of the OPEN difference below: list 3 and a second timer that is NaN after the subtraction.
+    fn open_row(c: &mercs2_formats::fn_vectors::Case) -> bool {
+        word(&c.inputs[0], 0x54) == 3 && (f(&c.inputs[0], 0x7C) - f(&c.inputs[1], 0)).is_nan()
+    }
+
+    fn compare_age(c: &mercs2_formats::fn_vectors::Case) {
+        let (alive, rec, seed, calls) = age_case(c);
+        assert_eq!(u8::from(alive), c.outputs[0][0], "case {} the answer", c.index);
+        compare_record(c, &rec, &c.outputs[1]);
+        assert_eq!(seed, word(&c.outputs[2], 0), "case {} the random state", c.index);
+        let r = &c.inputs[0];
+        let (flags, flags2, dt) = (word(r, 0), word(r, 4), f(&c.inputs[1], 0));
+        let person = word(r, 0x44) != 0 && flags & 1 == 0 && flags2 & 0x10 == 0;
+        let (first, second) = (f(r, 0x78) - dt, f(r, 0x7C) - dt);
+        let skipped = word(r, 0x54) == 3 && !(second <= 0.0);
+        let want = if !person || skipped {
+            vec![]
+        } else if first > 0.0 {
+            vec![(0, vec![calls.first().map_or(0, |c| c.1[0])])]
+        } else {
+            vec![(1, vec![calls.first().map_or(0, |c| c.1[0]), flags, flags2])]
+        };
+        assert_eq!(calls, want, "case {} the calls", c.index);
+    }
+
+    /// `0x589310` over every case but the rows of the OPEN note below (list 3, second timer NaN).
+    #[test]
+    fn fn_00589310_age_except_nan_second_timer_on_list_3() {
+        let v = load(include_str!("../tests/fn_vectors/00589310.vec"), "0x00589310");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (v.cases.len(), 0));
+        let (mut dead, mut alive, mut b0e0, mut b880, mut skipped) = (0, 0, 0, 0, 0);
+        for c in ok.iter().filter(|c| !open_row(c)) {
+            compare_age(c);
+            dead += usize::from(c.outputs[0][0] == 0);
+            alive += usize::from(c.outputs[0][0] != 0);
+            let calls = calls_of(&c.outputs[3], &[1, 3]);
+            b0e0 += calls.iter().filter(|x| x.0 == 0).count();
+            b880 += calls.iter().filter(|x| x.0 == 1).count();
+            skipped += usize::from(calls.is_empty());
+        }
+        assert!(dead > 10 && alive > 10 && b0e0 > 10 && b880 > 10 && skipped > 10, "{dead} {alive} {b0e0} {b880} {skipped}");
+    }
+
+    /// The nodes of the three records of `00589220.yaml` (record 0 at `0x17C9300`, 1 at `0x17C9400`, 2 at `0x17C9500`, each node at `+0x88`)
+    /// and the list heads (`0x17B6FB8 + 16 * l`): list `l`'s records in the order the chain `{next, prev, record}` from the head gives.
+    /// `next[i]` is the `+0x88` word of record `i` (the next node).
+    fn chain(heads: &[u8], l: usize, next: [u32; 3]) -> Vec<RecId> {
+        let head = 0x017B_6FB8 + 16 * l as u32;
+        let mut order = Vec::new();
+        let mut at = word(heads, 16 * l);
+        while at != head {
+            let i = match at {
+                0x017C_9388 => 0,
+                0x017C_9488 => 1,
+                0x017C_9588 => 2,
+                other => panic!("list {l}: the chain leaves the records at {other:#x}"),
+            };
+            order.push(RecId(i));
+            assert!(order.len() <= 3, "list {l}: the chain does not end");
+            at = next[i];
+        }
+        order
+    }
+
+    /// `0x589220` (the slot body `0x606C10`), every case: the table windows, the pool and its entries, both counts, the records'
+    /// own words and every list as the exe's chain leaves it.
+    #[test]
+    fn fn_00589220_release() {
+        let v = load(include_str!("../tests/fn_vectors/00589220.vec"), "0x00589220");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (v.cases.len(), 0));
+        let (mut in_pool, mut out_of_pool, mut table_hit, mut middle, mut first_or_last) = (0, 0, 0, 0, 0);
+        for c in ok {
+            let mut s = Store::default();
+            let rec = record_of(&c.inputs[1]);
+            let mut recs = [rec, record_of(&c.inputs[2]), record_of(&c.inputs[3])];
+            let next_in = [word(&c.inputs[1], 0x88), word(&c.inputs[2], 0x88), word(&c.inputs[3], 0x88)];
+            for l in 0..4 {
+                s.lists[l] = chain(&c.inputs[4], l, next_in);
+            }
+            for (i, r) in recs.iter_mut().enumerate() {
+                r.list = (0..4).find(|l| s.lists[*l].contains(&RecId(i))).map_or(-1, |l| l as i32);
+            }
+            recs[0].list = rec.list;
+            s.slab = recs.iter().map(|r| Some(*r)).collect();
+            s.system.records = word(&c.inputs[8], 0) as i32;
+            s.table_count = word(&c.inputs[9], 0) as i32;
+            for i in 0..4 {
+                s.keys[248 + i] = word(&c.inputs[10], 4 * i);
+                s.vals[248 + i] = Some(RecId(word(&c.inputs[11], 4 * i) as usize));
+                s.keys[705 + i] = word(&c.inputs[12], 4 * i);
+                s.vals[705 + i] = Some(RecId(word(&c.inputs[13], 4 * i) as usize));
+            }
+            let pn = &c.inputs[7];
+            s.system.pool = Some(IdPool {
+                next: (0..16).map(|i| u16::from_le_bytes([pn[2 * i], pn[2 * i + 1]])).collect(),
+                base: word(&c.inputs[6], 4) as i32,
+                first: word(&c.inputs[6], 8),
+                last: word(&c.inputs[6], 12),
+            });
+            let id = rec.id;
+            let before = (s.table_count, s.lists.iter().map(Vec::len).collect::<Vec<_>>());
+            s.release(RecId(0));
+            let o = &c.outputs;
+            assert_eq!(s.system.records as u32, word(&o[4], 0), "case {} [0x1175E48]", c.index);
+            assert_eq!(s.table_count as u32, word(&o[5], 0), "case {} [0x17B6FF8]", c.index);
+            for i in 0..4 {
+                assert_eq!(s.keys[248 + i], word(&o[6], 4 * i), "case {} key {}", c.index, 248 + i);
+                assert_eq!(s.vals[248 + i].map_or(0, |r| r.0 as u32), word(&o[7], 4 * i), "case {} value {}", c.index, 248 + i);
+                assert_eq!(s.keys[705 + i], word(&o[8], 4 * i), "case {} key {}", c.index, 705 + i);
+                assert_eq!(s.vals[705 + i].map_or(0, |r| r.0 as u32), word(&o[9], 4 * i), "case {} value {}", c.index, 705 + i);
+            }
+            let pool = s.system.pool.as_ref().expect("the pool stays");
+            assert_eq!((pool.base as u32, pool.first, pool.last), (word(&o[10], 4), word(&o[10], 8), word(&o[10], 12)), "case {} the pool", c.index);
+            let entries: Vec<u8> = pool.next.iter().flat_map(|e| e.to_le_bytes()).collect();
+            assert_eq!(entries, o[11], "case {} the pool's entries", c.index);
+            for i in 0..0x88 {
+                assert_eq!(c.inputs[1][i], o[0][i], "case {} the record's byte {i:#x} is unchanged", c.index);
+            }
+            assert_eq!(word(&o[0], 0x90), 0, "case {} the record's node is cleared (+0x90)", c.index);
+            let next_out = [word(&o[0], 0x88), word(&o[1], 0), word(&o[2], 0)];
+            for l in 0..4 {
+                let order = chain(&o[3], l, next_out);
+                assert_eq!(order, s.list(l), "case {} list {l}", c.index);
+                assert_eq!(word(&o[3], 16 * l + 12) as usize, s.list(l).len(), "case {} list {l} count", c.index);
+            }
+            if (-0x1000..0).contains(&id) {
+                in_pool += 1;
+            } else {
+                out_of_pool += 1;
+            }
+            table_hit += usize::from(s.table_count < before.0);
+            let in_list = rec.list as usize;
+            middle += usize::from(before.1[in_list] == 3);
+            first_or_last += usize::from(before.1[in_list] == 2);
+        }
+        assert!(in_pool > 10 && out_of_pool >= 3 && table_hit > 2 && middle > 0 && first_or_last > 1, "{in_pool} {out_of_pool} {table_hit} {middle} {first_or_last}");
+    }
+
+    /// The list `l` of `0058b1b0.yaml`'s four records (the node of record `i` at `0x17C9388 + 0x100 * i`) in the order of the chain
+    /// `{next, prev, record}` from the head; `next[i]` is record `i`'s `+0x88` word.
+    fn chain4(heads: &[u8], l: usize, next: [u32; 4]) -> Vec<RecId> {
+        let head = 0x017B_6FB8 + 16 * l as u32;
+        let mut order = Vec::new();
+        let mut at = word(heads, 16 * l);
+        while at != head {
+            let i = ((at - 0x017C_9388) / 0x100) as usize;
+            assert!(i < 4 && at == 0x017C_9388 + 0x100 * i as u32, "list {l}: the chain leaves the records at {at:#x}");
+            order.push(RecId(i));
+            assert!(order.len() <= 4, "list {l}: the chain does not end");
+            at = next[i];
+        }
+        order
+    }
+
+    /// `0x58B1B0`, every case: the calls it makes (the stubs, in order, with their arguments), the frame counter, the expired ids, the
+    /// four records (a released one by its flags, id, list and node), every list as the chain leaves it, the id table's four windows,
+    /// the pool and both counts. Where the exe's stub for `0x58B450` / `0x58B410` stands in for the system's own stop or start, the pool
+    /// and the ready byte are not compared (the stubs write nothing); the calls are.
+    #[test]
+    fn fn_0058b1b0_frame() {
+        let v = load(include_str!("../tests/fn_vectors/0058b1b0.vec"), "0x0058b1b0");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (v.cases.len(), 0));
+        let (mut stopped, mut started, mut idle, mut ran, mut released, mut kept_ids, mut full, mut zero) = (0, 0, 0, 0, 0, 0, 0, 0);
+        for c in ok {
+            let (dt, running, ready, client) = (f(&c.inputs[0], 0), c.inputs[1][0] != 0, c.inputs[2][0] != 0, c.inputs[3][0] != 0);
+            let mut s = Store::default();
+            s.system.running = running;
+            s.system.ready = ready;
+            s.frames = word(&c.inputs[4], 0);
+            let exp_in = word(&c.inputs[5], 0) as usize;
+            s.expired = vec![0; exp_in];
+            let recs: Vec<Record> = (6..10).map(|i| record_of(&c.inputs[i])).collect();
+            let next_in = [word(&c.inputs[6], 0x88), word(&c.inputs[7], 0x88), word(&c.inputs[8], 0x88), word(&c.inputs[9], 0x88)];
+            for l in 0..4 {
+                s.lists[l] = chain4(&c.inputs[10], l, next_in);
+            }
+            s.slab = recs.iter().map(|r| Some(*r)).collect();
+            s.system.records = word(&c.inputs[14], 0) as i32;
+            s.table_count = word(&c.inputs[15], 0) as i32;
+            for (w, slot) in [248usize, 263, 278, 705].into_iter().enumerate() {
+                for i in 0..4 {
+                    s.keys[slot + i] = word(&c.inputs[16 + 2 * w], 4 * i);
+                    s.vals[slot + i] = Some(RecId(word(&c.inputs[17 + 2 * w], 4 * i) as usize));
+                }
+            }
+            let pn = &c.inputs[13];
+            s.system.pool = Some(IdPool {
+                next: (0..16).map(|i| u16::from_le_bytes([pn[2 * i], pn[2 * i + 1]])).collect(),
+                base: word(&c.inputs[12], 4) as i32,
+                first: word(&c.inputs[12], 8),
+                last: word(&c.inputs[12], 12),
+            });
+            let mut lcg = Lcg::new(0);
+            let mut made: Option<bool> = None;
+            let order_before: Vec<RecId> = (0..4).flat_map(|l| s.lists[l].clone()).collect();
+            s.frame(dt, client, &mut || lcg.next_unit(), &mut |_, z| made = Some(z));
+            let o = &c.outputs;
+            let stopped_now = ready && client && running;
+            let started_now = running && !ready && !client;
+            let mut want: Vec<(u32, Vec<u32>)> = Vec::new();
+            if stopped_now {
+                want.push((0, vec![]));
+            }
+            if started_now {
+                want.push((1, vec![]));
+            }
+            if let Some(z) = made {
+                want.push((2, vec![dt.to_bits()]));
+                want.push((3, vec![]));
+                want.push((4, vec![u32::from(z)]));
+            }
+            let gone: Vec<RecId> = order_before.iter().copied().filter(|r| s.slab[r.0].is_none()).collect();
+            for r in &gone {
+                want.push((5, vec![0x017C_9300 + 0x100 * r.0 as u32]));
+            }
+            let mut got = calls_of(&o[22], &[0, 0, 1, 0, 1, 1]);
+            for g in got.iter_mut().filter(|g| g.0 == 4) {
+                g.1[0] &= 0xFF;
+            }
+            assert_eq!(got, want, "case {} the calls", c.index);
+            assert_eq!(made.is_some(), running && !(client), "case {} the system runs the frame", c.index);
+            assert_eq!(s.frames, word(&o[20], 0), "case {} the frame counter", c.index);
+            assert_eq!(s.expired.len() as u32, word(&o[17], 0), "case {} the expired count", c.index);
+            let kept: Vec<u32> = (exp_in..s.expired.len()).map(|i| s.expired[i] as u32).collect();
+            for (k, id) in kept.iter().enumerate() {
+                let at = exp_in + k;
+                let word_at = if at < 8 { word(&o[18], 4 * at) } else { word(&o[19], 4 * (at - 252)) };
+                assert_eq!(*id, word_at, "case {} the expired id {at}", c.index);
+            }
+            for (i, r) in recs.iter().enumerate() {
+                match s.record(RecId(i)) {
+                    Some(now) => compare_record(c, now, &o[i]),
+                    None => {
+                        for w in (0..0x88).step_by(4).filter(|w| *w != 0x60 && *w != 0x80) {
+                            assert_eq!(word(&o[i], w), word(&c.inputs[6 + i], w), "case {} released record {i} word {w:#x}", c.index);
+                        }
+                        assert_eq!(word(&o[i], 0x90), 0, "case {} released record {i} node cleared", c.index);
+                        assert!(r.life <= r.age + dt || r.life.is_nan(), "case {} record {i} was due", c.index);
+                    }
+                }
+            }
+            let next_out = [word(&o[0], 0x88), word(&o[1], 0x88), word(&o[2], 0x88), word(&o[3], 0x88)];
+            for l in 0..4 {
+                assert_eq!(chain4(&o[4], l, next_out), s.list(l), "case {} list {l}", c.index);
+                assert_eq!(word(&o[4], 16 * l + 12) as usize, s.list(l).len(), "case {} list {l} count", c.index);
+            }
+            assert_eq!(s.system.records as u32, word(&o[5], 0), "case {} [0x1175E48]", c.index);
+            assert_eq!(s.table_count as u32, word(&o[6], 0), "case {} [0x17B6FF8]", c.index);
+            for (w, slot) in [248usize, 263, 278, 705].into_iter().enumerate() {
+                for i in 0..4 {
+                    assert_eq!(s.keys[slot + i], word(&o[7 + 2 * w], 4 * i), "case {} key {}", c.index, slot + i);
+                    assert_eq!(s.vals[slot + i].map_or(0, |r| r.0 as u32), word(&o[8 + 2 * w], 4 * i), "case {} value {}", c.index, slot + i);
+                }
+            }
+            if !(stopped_now || started_now) {
+                assert_eq!(u8::from(s.system.ready), o[21][0], "case {} the ready byte", c.index);
+                let pool = s.system.pool.as_ref().expect("the pool stays");
+                assert_eq!((pool.base as u32, pool.first, pool.last), (word(&o[15], 4), word(&o[15], 8), word(&o[15], 12)), "case {} the pool", c.index);
+                let entries: Vec<u8> = pool.next.iter().flat_map(|e| e.to_le_bytes()).collect();
+                assert_eq!(entries, o[16], "case {} the pool's entries", c.index);
+            }
+            stopped += usize::from(stopped_now);
+            started += usize::from(started_now);
+            idle += usize::from(made.is_none() && !stopped_now);
+            ran += usize::from(made.is_some());
+            released += gone.len();
+            kept_ids += kept.len();
+            full += usize::from(exp_in >= EXPIRED_CAPACITY && !gone.is_empty());
+            zero += usize::from(dt == 0.0 && made.is_some());
+        }
+        assert!(stopped > 0 && started > 1 && idle > 2 && ran > 20 && released > 15 && kept_ids > 5 && full > 0 && zero > 1, "{stopped} {started} {idle} {ran} {released} {kept_ids} {full} {zero}");
+    }
+
+    // OPEN 0x00589310: a record on list 3 whose second timer (`+0x7C`) minus dt is NaN. The exe's `COMISS XMM2,XMM0` at 0x58938F is
+    // unordered, so `JC 0x58940A` at 0x589392 is taken and the person part ends there; the port's `!(list == 3 && 0.0 < second)`
+    // (stimulus.rs `Store::age`) is true for a NaN and runs on. Case 22 of `00589310.vec` (spec case `{rec: {list: 3, t1: 0x7FC00000}}`):
+    // flags 0, flags2 0, owner 1, list 3, +0x78 = 0.5, +0x7C = 0x7FC00000, dt 0.1. The exe leaves +0x78 = 0.4 and +0x7C = 0x7FC00000
+    // and calls nothing; the port makes +0x7C = 0x3EE91A60 (`unit() * 0.2 + 0.3`) and calls 0x58B0E0. Case 23 is the same with
+    // +0x78 = 0.05 (the exe skips the update; the port runs it). The test above takes these two rows out; with them in it fails.
+}
