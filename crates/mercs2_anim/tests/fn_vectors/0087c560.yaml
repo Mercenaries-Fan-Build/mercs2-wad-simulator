@@ -1,0 +1,315 @@
+# 0x87C560: mapPose, hkaSkeletonMapper's pose map: the target model pose from the source model pose and the target's locals.
+# Convention (PROVEN, disassembly 0x87C560.., the caller 0x87D4C0 pushes five words and `add esp,0x14`): cdecl, stack arguments
+#   (mapper, source model array, locals array, output model array, mode); plain `ret`. Arrays are 0x30 a bone (translation,
+#   rotation, scale, four floats each).
+# Reads: the mapper: [+0xC] the target skeleton, [+0x10] simple mappings (0x40 each) and [+0x14] their count, [+0x1C] chain
+#   mappings (0x70 each) and [+0x20] their count, [+0x28] the unmapped bone indices (u16) and [+0x2C] their count, [+0x34] the byte
+#   that lets the unmapped bones run. The skeleton: [+4] parents (i16), [+0xC] bone-record pointers (byte +4 = lock), [+0x10] count,
+#   [+0x14] reference poses. Globals: [0xBEA940] 0.5 and [0xBEA968] 0.0 (image), [0xDFE750] the TLS slot of the stack allocator
+#   (taken by the chain mappings: bump `[alloc+0x20]` against the limit `[alloc+0x2C]`, restored afterwards; `[alloc+0x28]` is compared
+#   with the restored cursor) and [0xDFE754] the TLS slot of the profiler's record buffer (`[+4]` cursor against `[+0xC]` end: both zero
+#   here, so no record is written). Both slots are set by the exe at startup (TlsAlloc, INFERRED); poked here to slots 21 and 22.
+# Calls: 0x423F80 (quaternion product), 0x88EC30 (transform a point), 0x87C1C0 (shortest rotation) and through it _CIsqrt,
+#   0x87BBA5 (the bone run, its array grown only past its capacity end-start+1: the generator's index ranges never reach that),
+#   _CIsqrt 0x9EE730, 0x87B7D0 (mode 1), 0x87B9B0 (mode 2).
+# Branches (the case that reaches each): simple loop -> [+0x14] 1 or 2; chain loop -> [+0x20] 1; the bone run's inner bones -> end bone
+#   2 or 3 over first bone 0 or 1; zero-length direction (the `fucom` equal path) -> the explicit cases with offsets that give 0;
+#   unmapped bones -> [+0x34] 1 with [+0x2C] > 0, root and non-root parents; modes 0, 1, 2.
+function: 0x0087c560
+name: fn_0087c560_map_pose
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+thread:
+  tls_slots: {15: fls_get_value, 21: alloc, 22: prof}
+  fls: {6: block}
+poke: [{address: 0x00dfe750, bytes: "15000000"}, {address: 0x00dfe754, bytes: "16000000"}]
+args:
+  - name: mapper
+    kind: in
+    size: 0x40
+    fields:
+      - {name: skel, offset: 12, kind: ptr, to: skel}
+      - {name: simple, offset: 16, kind: ptr, to: simple}
+      - {name: nsimple, offset: 20, kind: int, min: 0, max: 2, edges: bounded, default: 2}
+      - {name: chains, offset: 28, kind: ptr, to: chains}
+      - {name: nchains, offset: 32, kind: int, min: 0, max: 1, edges: bounded, default: 1}
+      - {name: unmapped, offset: 40, kind: ptr, to: unmapped}
+      - {name: nunmapped, offset: 44, kind: int, min: 0, max: 3, edges: bounded, default: 2}
+      - {name: run, offset: 52, kind: u8, min: 0, max: 1, edges: none, default: 1}
+  - name: src
+    kind: in
+    size: 0xC0
+    fields:
+      - {name: b0t0, offset: 0x00, kind: f32, min: -10.0, max: 10.0, edges: none, default: 1.0}
+      - {name: b0t1, offset: 0x04, kind: f32, min: -10.0, max: 10.0, edges: none, default: 2.0}
+      - {name: b0t2, offset: 0x08, kind: f32, min: -10.0, max: 10.0, edges: none, default: 3.0}
+      - {name: b0t3, offset: 0x0c, kind: f32, min: -2.0, max: 2.0, edges: none, default: 0.0}
+      - {name: b0q0, offset: 0x10, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: b0q1, offset: 0x14, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: b0q2, offset: 0x18, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: b0q3, offset: 0x1c, kind: f32, min: -1.0, max: 1.0, edges: none, default: 1.0}
+      - {name: b0s0, offset: 0x20, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b0s1, offset: 0x24, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b0s2, offset: 0x28, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b0s3, offset: 0x2c, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b1t0, offset: 0x30, kind: f32, min: -10.0, max: 10.0, edges: none, default: 1.0}
+      - {name: b1t1, offset: 0x34, kind: f32, min: -10.0, max: 10.0, edges: none, default: 2.0}
+      - {name: b1t2, offset: 0x38, kind: f32, min: -10.0, max: 10.0, edges: none, default: 3.0}
+      - {name: b1t3, offset: 0x3c, kind: f32, min: -2.0, max: 2.0, edges: none, default: 0.0}
+      - {name: b1q0, offset: 0x40, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: b1q1, offset: 0x44, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: b1q2, offset: 0x48, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: b1q3, offset: 0x4c, kind: f32, min: -1.0, max: 1.0, edges: none, default: 1.0}
+      - {name: b1s0, offset: 0x50, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b1s1, offset: 0x54, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b1s2, offset: 0x58, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b1s3, offset: 0x5c, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b2t0, offset: 0x60, kind: f32, min: -10.0, max: 10.0, edges: none, default: 1.0}
+      - {name: b2t1, offset: 0x64, kind: f32, min: -10.0, max: 10.0, edges: none, default: 2.0}
+      - {name: b2t2, offset: 0x68, kind: f32, min: -10.0, max: 10.0, edges: none, default: 3.0}
+      - {name: b2t3, offset: 0x6c, kind: f32, min: -2.0, max: 2.0, edges: none, default: 0.0}
+      - {name: b2q0, offset: 0x70, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: b2q1, offset: 0x74, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: b2q2, offset: 0x78, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: b2q3, offset: 0x7c, kind: f32, min: -1.0, max: 1.0, edges: none, default: 1.0}
+      - {name: b2s0, offset: 0x80, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b2s1, offset: 0x84, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b2s2, offset: 0x88, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b2s3, offset: 0x8c, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b3t0, offset: 0x90, kind: f32, min: -10.0, max: 10.0, edges: none, default: 1.0}
+      - {name: b3t1, offset: 0x94, kind: f32, min: -10.0, max: 10.0, edges: none, default: 2.0}
+      - {name: b3t2, offset: 0x98, kind: f32, min: -10.0, max: 10.0, edges: none, default: 3.0}
+      - {name: b3t3, offset: 0x9c, kind: f32, min: -2.0, max: 2.0, edges: none, default: 0.0}
+      - {name: b3q0, offset: 0xa0, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: b3q1, offset: 0xa4, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: b3q2, offset: 0xa8, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: b3q3, offset: 0xac, kind: f32, min: -1.0, max: 1.0, edges: none, default: 1.0}
+      - {name: b3s0, offset: 0xb0, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b3s1, offset: 0xb4, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b3s2, offset: 0xb8, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b3s3, offset: 0xbc, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+  - name: locals
+    kind: in
+    size: 0xC0
+    fields:
+      - {name: b0t0, offset: 0x00, kind: f32, min: -10.0, max: 10.0, edges: none, default: 0.5}
+      - {name: b0t1, offset: 0x04, kind: f32, min: -10.0, max: 10.0, edges: none, default: 1.5}
+      - {name: b0t2, offset: 0x08, kind: f32, min: -10.0, max: 10.0, edges: none, default: 2.5}
+      - {name: b0t3, offset: 0x0c, kind: f32, min: -2.0, max: 2.0, edges: none, default: 0.0}
+      - {name: b0q0, offset: 0x10, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: b0q1, offset: 0x14, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: b0q2, offset: 0x18, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: b0q3, offset: 0x1c, kind: f32, min: -1.0, max: 1.0, edges: none, default: 1.0}
+      - {name: b0s0, offset: 0x20, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b0s1, offset: 0x24, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b0s2, offset: 0x28, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b0s3, offset: 0x2c, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b1t0, offset: 0x30, kind: f32, min: -10.0, max: 10.0, edges: none, default: 0.5}
+      - {name: b1t1, offset: 0x34, kind: f32, min: -10.0, max: 10.0, edges: none, default: 1.5}
+      - {name: b1t2, offset: 0x38, kind: f32, min: -10.0, max: 10.0, edges: none, default: 2.5}
+      - {name: b1t3, offset: 0x3c, kind: f32, min: -2.0, max: 2.0, edges: none, default: 0.0}
+      - {name: b1q0, offset: 0x40, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: b1q1, offset: 0x44, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: b1q2, offset: 0x48, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: b1q3, offset: 0x4c, kind: f32, min: -1.0, max: 1.0, edges: none, default: 1.0}
+      - {name: b1s0, offset: 0x50, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b1s1, offset: 0x54, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b1s2, offset: 0x58, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b1s3, offset: 0x5c, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b2t0, offset: 0x60, kind: f32, min: -10.0, max: 10.0, edges: none, default: 0.5}
+      - {name: b2t1, offset: 0x64, kind: f32, min: -10.0, max: 10.0, edges: none, default: 1.5}
+      - {name: b2t2, offset: 0x68, kind: f32, min: -10.0, max: 10.0, edges: none, default: 2.5}
+      - {name: b2t3, offset: 0x6c, kind: f32, min: -2.0, max: 2.0, edges: none, default: 0.0}
+      - {name: b2q0, offset: 0x70, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: b2q1, offset: 0x74, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: b2q2, offset: 0x78, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: b2q3, offset: 0x7c, kind: f32, min: -1.0, max: 1.0, edges: none, default: 1.0}
+      - {name: b2s0, offset: 0x80, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b2s1, offset: 0x84, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b2s2, offset: 0x88, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b2s3, offset: 0x8c, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b3t0, offset: 0x90, kind: f32, min: -10.0, max: 10.0, edges: none, default: 0.5}
+      - {name: b3t1, offset: 0x94, kind: f32, min: -10.0, max: 10.0, edges: none, default: 1.5}
+      - {name: b3t2, offset: 0x98, kind: f32, min: -10.0, max: 10.0, edges: none, default: 2.5}
+      - {name: b3t3, offset: 0x9c, kind: f32, min: -2.0, max: 2.0, edges: none, default: 0.0}
+      - {name: b3q0, offset: 0xa0, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: b3q1, offset: 0xa4, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: b3q2, offset: 0xa8, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: b3q3, offset: 0xac, kind: f32, min: -1.0, max: 1.0, edges: none, default: 1.0}
+      - {name: b3s0, offset: 0xb0, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b3s1, offset: 0xb4, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b3s2, offset: 0xb8, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: b3s3, offset: 0xbc, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+  - {name: out, kind: out, size: 0xC0}
+  - {name: mode, kind: int, min: 0, max: 3, edges: bounded, default: 0}
+  - name: skel
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: parents, offset: 4, kind: ptr, to: parents}
+      - {name: records, offset: 12, kind: ptr, to: records}
+      - {name: count, offset: 16, kind: int, min: 0, max: 4, edges: bounded, default: 4}
+      - {name: reference, offset: 20, kind: ptr, to: reference}
+  - name: parents
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: p0, offset: 0, kind: u16, min: 65535, max: 65535, edges: none, default: 65535}
+      - {name: p1, offset: 2, kind: u16, min: 0, max: 0, edges: none, default: 0}
+      - {name: p2, offset: 4, kind: u16, min: 0, max: 1, edges: none, default: 1}
+      - {name: p3, offset: 6, kind: u16, min: 0, max: 2, edges: none, default: 2}
+  - name: records
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: r0, offset: 0, kind: ptr, to: recs, at: 0}
+      - {name: r1, offset: 4, kind: ptr, to: recs, at: 8}
+      - {name: r2, offset: 8, kind: ptr, to: recs, at: 16}
+      - {name: r3, offset: 12, kind: ptr, to: recs, at: 24}
+  - name: recs
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: l0, offset: 4, kind: u8, min: 0, max: 1, edges: none, default: 1}
+      - {name: l1, offset: 12, kind: u8, min: 0, max: 1, edges: none, default: 1}
+      - {name: l2, offset: 20, kind: u8, min: 0, max: 1, edges: none, default: 1}
+      - {name: l3, offset: 28, kind: u8, min: 0, max: 1, edges: none, default: 1}
+  - name: reference
+    kind: heap
+    size: 0xC0
+    fields:
+      - {name: b0t0, offset: 0x00, kind: f32, min: -10.0, max: 10.0, edges: none, default: 1.0}
+      - {name: b0t1, offset: 0x04, kind: f32, min: -10.0, max: 10.0, edges: none, default: 2.0}
+      - {name: b0t2, offset: 0x08, kind: f32, min: -10.0, max: 10.0, edges: none, default: 3.0}
+      - {name: b0t3, offset: 0x0c, kind: f32, min: -2.0, max: 2.0, edges: none, default: 0.0}
+      - {name: b1t0, offset: 0x30, kind: f32, min: -10.0, max: 10.0, edges: none, default: 1.0}
+      - {name: b1t1, offset: 0x34, kind: f32, min: -10.0, max: 10.0, edges: none, default: 2.0}
+      - {name: b1t2, offset: 0x38, kind: f32, min: -10.0, max: 10.0, edges: none, default: 3.0}
+      - {name: b1t3, offset: 0x3c, kind: f32, min: -2.0, max: 2.0, edges: none, default: 0.0}
+      - {name: b2t0, offset: 0x60, kind: f32, min: -10.0, max: 10.0, edges: none, default: 1.0}
+      - {name: b2t1, offset: 0x64, kind: f32, min: -10.0, max: 10.0, edges: none, default: 2.0}
+      - {name: b2t2, offset: 0x68, kind: f32, min: -10.0, max: 10.0, edges: none, default: 3.0}
+      - {name: b2t3, offset: 0x6c, kind: f32, min: -2.0, max: 2.0, edges: none, default: 0.0}
+      - {name: b3t0, offset: 0x90, kind: f32, min: -10.0, max: 10.0, edges: none, default: 1.0}
+      - {name: b3t1, offset: 0x94, kind: f32, min: -10.0, max: 10.0, edges: none, default: 2.0}
+      - {name: b3t2, offset: 0x98, kind: f32, min: -10.0, max: 10.0, edges: none, default: 3.0}
+      - {name: b3t3, offset: 0x9c, kind: f32, min: -2.0, max: 2.0, edges: none, default: 0.0}
+  - name: simple
+    kind: heap
+    size: 0x80
+    fields:
+      - {name: m0from, offset: 0x00, kind: u16, min: 0, max: 3, edges: none, default: 0}
+      - {name: m0to, offset: 0x02, kind: u16, min: 0, max: 3, edges: none, default: 1}
+      - {name: m0t0, offset: 0x10, kind: f32, min: -5.0, max: 5.0, edges: none, default: 0.5}
+      - {name: m0t1, offset: 0x14, kind: f32, min: -5.0, max: 5.0, edges: none, default: 0.25}
+      - {name: m0t2, offset: 0x18, kind: f32, min: -5.0, max: 5.0, edges: none, default: -0.5}
+      - {name: m0t3, offset: 0x1c, kind: f32, min: -2.0, max: 2.0, edges: none, default: 0.0}
+      - {name: m0q0, offset: 0x20, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: m0q1, offset: 0x24, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: m0q2, offset: 0x28, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: m0q3, offset: 0x2c, kind: f32, min: -1.0, max: 1.0, edges: none, default: 1.0}
+      - {name: m0s0, offset: 0x30, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: m0s1, offset: 0x34, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: m0s2, offset: 0x38, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: m0s3, offset: 0x3c, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: m1from, offset: 0x40, kind: u16, min: 0, max: 3, edges: none, default: 2}
+      - {name: m1to, offset: 0x42, kind: u16, min: 0, max: 3, edges: none, default: 3}
+      - {name: m1t0, offset: 0x50, kind: f32, min: -5.0, max: 5.0, edges: none, default: 0.5}
+      - {name: m1t1, offset: 0x54, kind: f32, min: -5.0, max: 5.0, edges: none, default: 0.25}
+      - {name: m1t2, offset: 0x58, kind: f32, min: -5.0, max: 5.0, edges: none, default: -0.5}
+      - {name: m1t3, offset: 0x5c, kind: f32, min: -2.0, max: 2.0, edges: none, default: 0.0}
+      - {name: m1q0, offset: 0x60, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: m1q1, offset: 0x64, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: m1q2, offset: 0x68, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: m1q3, offset: 0x6c, kind: f32, min: -1.0, max: 1.0, edges: none, default: 1.0}
+      - {name: m1s0, offset: 0x70, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: m1s1, offset: 0x74, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: m1s2, offset: 0x78, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: m1s3, offset: 0x7c, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+  - name: chains
+    kind: heap
+    size: 0x70
+    fields:
+      - {name: cfrom0, offset: 0x00, kind: u16, min: 0, max: 3, edges: none, default: 0}
+      - {name: cfrom1, offset: 0x02, kind: u16, min: 0, max: 3, edges: none, default: 3}
+      - {name: cto0, offset: 0x04, kind: u16, min: 0, max: 1, edges: none, default: 0}
+      - {name: cto1, offset: 0x06, kind: u16, min: 2, max: 3, edges: none, default: 3}
+      - {name: st0, offset: 0x10, kind: f32, min: -5.0, max: 5.0, edges: none, default: 0.5}
+      - {name: st1, offset: 0x14, kind: f32, min: -5.0, max: 5.0, edges: none, default: 0.25}
+      - {name: st2, offset: 0x18, kind: f32, min: -5.0, max: 5.0, edges: none, default: -0.5}
+      - {name: st3, offset: 0x1c, kind: f32, min: -2.0, max: 2.0, edges: none, default: 0.0}
+      - {name: sq0, offset: 0x20, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: sq1, offset: 0x24, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: sq2, offset: 0x28, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: sq3, offset: 0x2c, kind: f32, min: -1.0, max: 1.0, edges: none, default: 1.0}
+      - {name: ss0, offset: 0x30, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: ss1, offset: 0x34, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: ss2, offset: 0x38, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: ss3, offset: 0x3c, kind: f32, min: 0.5, max: 2.0, edges: none, default: 1.0}
+      - {name: et0, offset: 0x40, kind: f32, min: -5.0, max: 5.0, edges: none, default: 0.5}
+      - {name: et1, offset: 0x44, kind: f32, min: -5.0, max: 5.0, edges: none, default: 0.25}
+      - {name: et2, offset: 0x48, kind: f32, min: -5.0, max: 5.0, edges: none, default: -0.5}
+      - {name: et3, offset: 0x4c, kind: f32, min: -2.0, max: 2.0, edges: none, default: 0.0}
+      - {name: eq0, offset: 0x50, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: eq1, offset: 0x54, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: eq2, offset: 0x58, kind: f32, min: -1.0, max: 1.0, edges: none, default: 0.0}
+      - {name: eq3, offset: 0x5c, kind: f32, min: -1.0, max: 1.0, edges: none, default: 1.0}
+  - name: unmapped
+    kind: heap
+    size: 0x8
+    fields:
+      - {name: u0, offset: 0, kind: u16, min: 0, max: 3, edges: none, default: 0}
+      - {name: u1, offset: 2, kind: u16, min: 0, max: 3, edges: none, default: 1}
+      - {name: u2, offset: 4, kind: u16, min: 0, max: 3, edges: none, default: 2}
+  - name: alloc
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: cursor, offset: 0x20, kind: ptr, to: arena}
+      - {name: limit, offset: 0x2c, kind: ptr, to: arena, at: 0x200}
+  - {name: arena, kind: heap, size: 0x240}
+  - name: prof
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: cursor, offset: 4, kind: int, min: 0, max: 0, edges: none, default: 0}
+      - {name: end, offset: 12, kind: int, min: 0, max: 0, edges: none, default: 0}
+capture: ["out:out"]
+cases:
+  # simple mappings only, mode 0
+  - {mapper: {nchains: 0, nunmapped: 0, run: 0}}
+  # simple mappings and the two lock modes
+  - {mapper: {nchains: 0, nunmapped: 0, run: 0}, mode: 1}
+  - {mapper: {nchains: 0, nunmapped: 0, run: 0}, mode: 2}
+  # one chain, bones 0..3, parents 0-1-2-3 (the default): inner bones 1 and 2
+  - {mapper: {nsimple: 0, nunmapped: 0}}
+  # chain 1..3 (one inner bone), chain 0..2, chain 1..2 and 0..2 (no inner bone beyond the pair)
+  - {mapper: {nsimple: 0, nunmapped: 0}, chains: {cto0: 1, cto1: 3}}
+  - {mapper: {nsimple: 0, nunmapped: 0}, chains: {cto0: 0, cto1: 2}}
+  - {mapper: {nsimple: 0, nunmapped: 0}, chains: {cto0: 1, cto1: 2}}
+  # a chain whose bones do not meet its first bone (bone 2's parent is 0, the walk from 2 leaves through 0)
+  - {mapper: {nsimple: 0, nunmapped: 0}, chains: {cto0: 1, cto1: 2}, parents: {p2: 0}}
+  # a chain with equal source and target direction (zero turn)
+  - {mapper: {nsimple: 0, nunmapped: 0}, chains: {st0: 0.0, st1: 0.0, st2: 0.0, et0: 0.0, et1: 0.0, et2: 0.0}, locals: {b3t0: 0.0, b3t1: 0.0, b3t2: 0.0}}
+  # unmapped bones: roots and non-roots, then the byte clear
+  - {mapper: {nsimple: 0, nchains: 0, nunmapped: 3}}
+  - {mapper: {nsimple: 0, nchains: 0, nunmapped: 3, run: 0}}
+  - {mapper: {nsimple: 0, nchains: 0, nunmapped: 3}, parents: {p1: 65535, p2: 65535, p3: 65535}}
+  # everything at once, with each mode
+  - {mode: 0}
+  - {mode: 1}
+  - {mode: 2}
+  # unit quaternions and unit scales throughout (the rows the handover's comparison of SkeletonMap::map reads): rotated sources
+  - {mode: 0, src: {b0q0: 0.7071068, b0q3: 0.7071068, b1q1: 0.7071068, b1q3: 0.7071068, b2q2: 0.7071068, b2q3: 0.7071068, b3q0: 0.5, b3q1: 0.5, b3q2: 0.5, b3q3: 0.5}}
+  - {mode: 1, src: {b0q0: 0.7071068, b0q3: 0.7071068, b1q1: 0.7071068, b1q3: 0.7071068, b2q2: 0.7071068, b2q3: 0.7071068, b3q0: 0.5, b3q1: 0.5, b3q2: 0.5, b3q3: 0.5}}
+  - {mode: 2, src: {b0q0: 0.7071068, b0q3: 0.7071068, b1q1: 0.7071068, b1q3: 0.7071068, b2q2: 0.7071068, b2q3: 0.7071068, b3q0: 0.5, b3q1: 0.5, b3q2: 0.5, b3q3: 0.5}}
+  # rotated sources and rotated locals
+  - {mode: 2, src: {b0q0: 0.7071068, b0q3: 0.7071068, b1q1: 0.7071068, b1q3: 0.7071068, b2q2: 0.7071068, b2q3: 0.7071068, b3q0: 0.5, b3q1: 0.5, b3q2: 0.5, b3q3: 0.5}, locals: {b0q0: 0.2672612, b0q1: 0.5345225, b0q2: 0.8017837, b0q3: 0.0, b1q0: 0.1825742, b1q1: 0.3651484, b1q2: 0.5477226, b1q3: 0.7302967, b2q1: 0.7071068, b2q3: 0.7071068, b3q2: 0.7071068, b3q3: 0.7071068}}
+  - {mode: 0, src: {b0q0: 0.7071068, b0q3: 0.7071068, b1q1: 0.7071068, b1q3: 0.7071068, b2q2: 0.7071068, b2q3: 0.7071068, b3q0: 0.5, b3q1: 0.5, b3q2: 0.5, b3q3: 0.5}, locals: {b0q0: 0.2672612, b0q1: 0.5345225, b0q2: 0.8017837, b0q3: 0.0, b1q0: 0.1825742, b1q1: 0.3651484, b1q2: 0.5477226, b1q3: 0.7302967, b2q1: 0.7071068, b2q3: 0.7071068, b3q2: 0.7071068, b3q3: 0.7071068}}
+  # rotated offsets of the simple mappings and the chain, with and without the unmapped bones
+  - {mode: 2, src: {b0q0: 0.7071068, b0q3: 0.7071068, b2q2: 0.7071068, b2q3: 0.7071068}, simple: {m0q1: 0.7071068, m0q3: 0.7071068, m1q0: 0.5, m1q1: 0.5, m1q2: 0.5, m1q3: 0.5}, chains: {sq2: 0.7071068, sq3: 0.7071068, eq0: 0.1825742, eq1: 0.3651484, eq2: 0.5477226, eq3: 0.7302967}}
+  - {mode: 2, mapper: {run: 0}, src: {b0q0: 0.7071068, b0q3: 0.7071068, b2q2: 0.7071068, b2q3: 0.7071068}, simple: {m0q1: 0.7071068, m0q3: 0.7071068, m1q0: 0.5, m1q1: 0.5, m1q2: 0.5, m1q3: 0.5}, chains: {sq2: 0.7071068, sq3: 0.7071068, eq0: 0.1825742, eq1: 0.3651484, eq2: 0.5477226, eq3: 0.7302967}}
+  - {mode: 2, mapper: {nsimple: 0, nunmapped: 0}, src: {b1q1: 0.7071068, b1q3: 0.7071068, b3q0: 0.5, b3q1: 0.5, b3q2: 0.5, b3q3: 0.5}, locals: {b1q0: 0.2672612, b1q1: 0.5345225, b1q2: 0.8017837, b1q3: 0.0}}
+generate: {seed: 21, count: 190, edges: true}
