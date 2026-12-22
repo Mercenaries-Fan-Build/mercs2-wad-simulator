@@ -1,0 +1,77 @@
+# 0x0066AA60 (35 bytes, stdcall, `ret 4`): the HibernationControl listener's begin slot (vtable 0xBCC9AC +0x0C; its complete is
+# 0x66AA90, array row 3 of ACTIVATION_LISTENERS). Instructions read this session (ghidra_disassemble, pc-v10):
+#   mov eax,[esp+4]            ; eax = the entity key
+#   mov ecx,0x17C02D8          ; the SceneObject container
+#   call 0x5857E0              ; the row lookup: eax = the key's row (no null test: a key without a row faults)
+#   mov cx,[eax+0x18]; and cx,0xDFFF; or cx,0x1000; mov [eax+0x18],cx    ; state bits 12..13 := 1, the other 14 bits kept
+# 0x5857E0 reads [ecx+8] bit 3 (set here: the fast path), then 0x64A090 on the table at ecx+0x18: table+8 = size,
+# table+0x14 = multiplier, table+0x1C = the key array, table+0x0C (i16) = row stride, table+0x0E = block shift,
+# table+0x10 = block size, table+0x20 = the block-pointer array. Row for key k (1..3) with multiplier 1, size 8:
+# slot k, block 0, row k*0x20. The word [row+0x18] is the case's input and output. Reads before writing: [esp+4], the
+# container words above, the row word. Writes: the row word only. Pops: 4.
+function: 0x0066aa60
+name: fn_0066aa60
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - {name: key, kind: int, min: 1, max: 3, edges: bounded}
+  - name: cont
+    kind: global
+    address: 0x017C02D8
+    size: 0x40
+    fields:
+      - {name: flags, offset: 0x08, kind: int, default: 8, min: 8, max: 8, edges: none}
+      - {name: size, offset: 0x20, kind: int, default: 8, min: 8, max: 8, edges: none}
+      - {name: stride, offset: 0x24, kind: u16, default: 0x20, min: 0x20, max: 0x20, edges: none}
+      - {name: shift, offset: 0x26, kind: u8, default: 2, min: 2, max: 2, edges: none}
+      - {name: block, offset: 0x28, kind: int, default: 4, min: 4, max: 4, edges: none}
+      - {name: mult, offset: 0x2C, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: keyarr, offset: 0x34, kind: ptr, to: keys}
+      - {name: blocks, offset: 0x38, kind: ptr, to: blockptrs}
+  - name: keys
+    kind: heap
+    size: 0x20
+    fill: 0xFF
+    fields:
+      - {name: k1, offset: 4, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: k2, offset: 8, kind: int, default: 2, min: 2, max: 2, edges: none}
+      - {name: k3, offset: 12, kind: int, default: 3, min: 3, max: 3, edges: none}
+  - name: blockptrs
+    kind: heap
+    size: 8
+    fields:
+      - {name: p0, offset: 0, kind: ptr, to: rows}
+  - name: rows
+    kind: heap
+    size: 0x80
+    fill: 0xA5
+    fields:
+      - {name: w1, offset: 0x38, kind: u16}
+      - {name: w2, offset: 0x58, kind: u16}
+      - {name: w3, offset: 0x78, kind: u16}
+capture: ["out:rows"]
+cases:
+  # every state value of the two bits, every key
+  - {key: 1, rows: {w1: 0x0000}}
+  - {key: 1, rows: {w1: 0x1000}}
+  - {key: 1, rows: {w1: 0x2000}}
+  - {key: 1, rows: {w1: 0x3000}}
+  - {key: 2, rows: {w2: 0x0000}}
+  - {key: 2, rows: {w2: 0x1000}}
+  - {key: 2, rows: {w2: 0x2000}}
+  - {key: 2, rows: {w2: 0x3000}}
+  - {key: 3, rows: {w3: 0x0000}}
+  - {key: 3, rows: {w3: 0x1000}}
+  - {key: 3, rows: {w3: 0x2000}}
+  - {key: 3, rows: {w3: 0x3000}}
+  # the masked-off bits set, and the bits the function keeps
+  - {key: 1, rows: {w1: 0xFFFF}}
+  - {key: 1, rows: {w1: 0xCFFF}}
+  - {key: 1, rows: {w1: 0xDFFF}}
+  - {key: 2, rows: {w2: 0x0FFF}}
+  - {key: 2, rows: {w2: 0x4000}}
+  - {key: 3, rows: {w3: 0xC000}}
+  - {key: 3, rows: {w3: 0xAAAA}}
+  - {key: 3, rows: {w3: 0x5555}}
+generate: {seed: 66, count: 120, edges: false}
