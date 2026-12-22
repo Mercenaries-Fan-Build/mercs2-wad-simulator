@@ -62,9 +62,10 @@ pub fn heading(x: f32, z: f32) -> f32 {
     -0.0f32 - t
 }
 
-/// The sine and cosine of `angle` from the table `0x00CF2900`, the index rounded as `angle · steps + 0.5` truncated.
+/// The sine and cosine of `angle` from the table `0x00CF2900`, the index rounded as `angle · steps + 0.5` truncated
+/// (`cvttss2si`: `0x0068B565` in `hit_side`, `0x0068B3C0` in `shot_side`; an out-of-range angle gives `0x80000000`).
 fn turn(angle: f32) -> (f32, f32) {
-    let i = (angle * STEPS + HALF) as i32;
+    let i = mercs2_core::x86::cvttss2si(angle * STEPS + HALF);
     (sine(i as u32), -0.0f32 - sine(i.wrapping_sub(0x800) as u32))
 }
 
