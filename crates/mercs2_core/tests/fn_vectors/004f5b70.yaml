@@ -1,0 +1,23 @@
+name: timer release, 0x4F5B70 (Time::release, the timer vtable 0xBB0080 slot +0x10), null controller branch
+function: 0x004f5b70
+convention: thiscall
+# SSE body; 0x027F is the main thread's (see 004f5b30.yaml).
+fpu_cw: 0x027F
+# Reads: ecx (the timer object, kept in esi), [esi+0x28] (the mode controller pointer; tested at 0x4F5B76).
+# Writes: only when [esi+0x28] != 0: calls 0x4F5960 (the controller's teardown, a SecuROM slot that is a stub in every
+#   capture, slot census line 653) and writes [esi+0x28] = 0. On every path: +0x18 = 0.0, +0x1C = [0xBCD278], +0x10 =
+#   +0x14 = 1, +0x20 = [0xB977F8], +0x24 (byte) = 0, +0x28 = 0.
+# NOT covered: the non-zero controller branch. The port holds no controller object (the mode-1 controller is
+#   `[unported] 0x004F4BC0`), and the callee is a stub in every capture. The field list leaves +0x28 out, so the harness keeps
+#   it at its fill 0 in every case (a non-zero value calls 0x4F5960 and faults). The bytes around +0x28 must come back as
+#   the reset leaves them. eax is not a return (the function is a vtable slot).
+# Ret pops 0 (thiscall, no stack argument).
+poke: [{address: 0x00b977f8, bytes: "17b7d138"}, {address: 0x00bcd278, bytes: "8988883c"}]
+args:
+  - {name: timer, kind: this, size: 0x30, fields: [{name: head, offset: 0, kind: int}, {name: steps, offset: 0x10, kind: int, min: -100, max: 100}, {name: substeps, offset: 0x14, kind: int, min: -100, max: 100}, {name: elapsed, offset: 0x18, kind: f32, min: -1000, max: 1000}, {name: dt, offset: 0x1C, kind: f32, min: -1000, max: 1000}, {name: fdt, offset: 0x20, kind: f32, min: -1000, max: 1000}, {name: b24, offset: 0x24, kind: u8}, {name: tail, offset: 0x2C, kind: int}]}
+capture: ["out:timer"]
+cases:
+  - {}
+  - {timer: {steps: 0, substeps: 0, elapsed: "0x7F800000", dt: "0xFF800000", fdt: "0x7FC00000", b24: 1}}
+  - {timer: {steps: 5, substeps: 6, elapsed: "0x80000000", dt: "0x00000001", fdt: "0x7F7FFFFF", b24: 255}}
+generate: {seed: 5, count: 60, edges: true}
