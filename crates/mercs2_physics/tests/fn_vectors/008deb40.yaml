@@ -1,0 +1,30 @@
+name: "hkpAabbPhantom isOverlappingCollidableAdded, 0x8DEB40 (FUN_008deb40): *out = 1 when an entry of the overlap array (this+0xC0, count this+0xC4) equals the collidable, else 0"
+function: 0x008deb40
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x8DEB40..0x8DEB78): ecx = this (the `this` arg is the first non-register argument: ecx). edx = [this+0xC4] (count). Stack after the pushes: [esp+8] = arg1 =
+#   out (a bool pointer), arg2 = the collidable (the value compared with each entry). Entries are dwords at [this+0xC0] + 4*i.
+# Loop (0x8DEB53..0x8DEB63): i from 0 while i < count; JZ 0x8DEB70 when entry i == collidable. Count <= 0 (JLE 0x8DEB65) skips it.
+# Writes: byte [out] = 1 (found, 0x8DEB74) or 0 (not found, 0x8DEB69). eax = the out pointer on return (the exe's register, not a
+#   value the port returns). Nothing else is written; ret 8 pops both stack arguments.
+# Branches: found (JZ taken) and not found (loop ends), and count <= 0 (no loop): see the cases' count values 0..8 and the
+#   edge collidable values; both results occur in the generated rows (checked when the test runs).
+# The array lives inside the object: this+0xC0 is a pointer to self+0x100 (the harness's `at:`), so the entries are in `self`.
+args:
+  - {name: self, kind: this, size: 0x140, fields: [
+      {name: data, offset: 0xC0, kind: ptr, to: self, at: 0x100},
+      {name: count, offset: 0xC4, kind: int, min: 0, max: 8, edges: bounded},
+      {name: e0, offset: 0x100, kind: int, min: -2, max: 3},
+      {name: e1, offset: 0x104, kind: int, min: -2, max: 3},
+      {name: e2, offset: 0x108, kind: int, min: -2, max: 3},
+      {name: e3, offset: 0x10C, kind: int, min: -2, max: 3},
+      {name: e4, offset: 0x110, kind: int, min: -2, max: 3},
+      {name: e5, offset: 0x114, kind: int, min: -2, max: 3},
+      {name: e6, offset: 0x118, kind: int, min: -2, max: 3},
+      {name: e7, offset: 0x11C, kind: int, min: -2, max: 3},
+      {name: e8, offset: 0x120, kind: int, min: -2, max: 3}]}
+  - {name: out, kind: out, size: 1, fill: 0xCD}
+  - {name: collidable, kind: int, min: -2, max: 3, edges: bounded}
+capture: ["out:out", "eax", this]
+generate: {seed: 1, count: 300, edges: true}
