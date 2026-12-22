@@ -1,0 +1,15 @@
+name: "0x6FE900: key has no PhysicsActor owner (0x432740 answers 0); as 006fe900_found.yaml"
+function: 0x006fe900
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+stubs:
+  - {name: owner, convention: cdecl, args: [{name: edi, reg: edi}], returns: 0, at: 0x00432740}
+args:
+  - {name: key, kind: int, reg: eax}
+capture: ["eax", calls]
+cases:
+  - [0]
+  - [1]
+  - [0xFFFFFFFF]
+generate: {seed: 0x6FE901, count: 20, edges: true}
