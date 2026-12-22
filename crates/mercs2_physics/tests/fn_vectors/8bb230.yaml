@@ -1,0 +1,104 @@
+name: "hull convert_vertex_ids 0x8BB230 (ids -> vertices; port shape.rs ConvexVerticesShape::convert_vertex_ids)"
+function: 0x008bb230
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x8BB230..0x8BB392): ECX = this; [ECX+0x40] = the vertex table: blocks of 0x30 bytes, X[4] at
+#   +0x00, Y[4] at +0x10, Z[4] at +0x20. Stack arguments (RET 0xC): [S+4] = ids (u16 array, read at EBX), [S+8] = n (EDI,
+#   the count), [S+0xC] = out (EBP, 16 bytes per vertex). Only the first n ids are read.
+# Writes (PROVEN): per id, out = (X[id&3], Y[id&3], Z[id&3] of block id>>2, bits(id | 0x3F000000)): the four-id loop
+#   (0x8BB262..0x8BB33F, taken when n >= 4) and the one-id loop (0x8BB350..0x8BB38C) write the same words.
+# Table bound: the ids are bounded to 0..15, the four blocks this spec gives (the hull's own vertices: the exe does not
+#   check an id against the table, and an id past it reads memory the hull does not own).
+# Branches: n >= 4 (the four-id loop, JL 0x8BB349) and the remainder (n mod 4 ids, JNS 0x8BB350); n < 4 skips the loop.
+# Captures: out only. EAX is not captured: the function is void.
+args:
+  - name: obj
+    kind: this
+    size: 0x48
+    fields:
+      - {name: table, offset: 0x40, kind: ptr, to: vertex_table}
+  - name: ids
+    kind: in
+    size: 0x10
+    fields:
+      - {name: i0, offset: 0, kind: u16, min: 0, max: 15, edges: bounded}
+      - {name: i1, offset: 2, kind: u16, min: 0, max: 15, edges: bounded}
+      - {name: i2, offset: 4, kind: u16, min: 0, max: 15, edges: bounded}
+      - {name: i3, offset: 6, kind: u16, min: 0, max: 15, edges: bounded}
+      - {name: i4, offset: 8, kind: u16, min: 0, max: 15, edges: bounded}
+      - {name: i5, offset: 10, kind: u16, min: 0, max: 15, edges: bounded}
+      - {name: i6, offset: 12, kind: u16, min: 0, max: 15, edges: bounded}
+      - {name: i7, offset: 14, kind: u16, min: 0, max: 15, edges: bounded}
+  - name: n
+    kind: int
+    min: 0
+    max: 8
+    edges: bounded
+  - name: out
+    kind: out
+    size: 0x80
+  - name: vertex_table
+    kind: heap
+    size: 0xC0
+    fields:
+      - {name: b0x0, offset: 0x00, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b0x1, offset: 0x04, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b0x2, offset: 0x08, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b0x3, offset: 0x0C, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b0y0, offset: 0x10, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b0y1, offset: 0x14, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b0y2, offset: 0x18, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b0y3, offset: 0x1C, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b0z0, offset: 0x20, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b0z1, offset: 0x24, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b0z2, offset: 0x28, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b0z3, offset: 0x2C, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b1x0, offset: 0x30, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b1x1, offset: 0x34, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b1x2, offset: 0x38, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b1x3, offset: 0x3C, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b1y0, offset: 0x40, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b1y1, offset: 0x44, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b1y2, offset: 0x48, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b1y3, offset: 0x4C, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b1z0, offset: 0x50, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b1z1, offset: 0x54, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b1z2, offset: 0x58, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b1z3, offset: 0x5C, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b2x0, offset: 0x60, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b2x1, offset: 0x64, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b2x2, offset: 0x68, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b2x3, offset: 0x6C, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b2y0, offset: 0x70, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b2y1, offset: 0x74, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b2y2, offset: 0x78, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b2y3, offset: 0x7C, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b2z0, offset: 0x80, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b2z1, offset: 0x84, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b2z2, offset: 0x88, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b2z3, offset: 0x8C, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b3x0, offset: 0x90, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b3x1, offset: 0x94, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b3x2, offset: 0x98, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b3x3, offset: 0x9C, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b3y0, offset: 0xA0, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b3y1, offset: 0xA4, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b3y2, offset: 0xA8, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b3y3, offset: 0xAC, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b3z0, offset: 0xB0, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b3z1, offset: 0xB4, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b3z2, offset: 0xB8, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+      - {name: b3z3, offset: 0xBC, kind: f32, min: -100.0, max: 100.0, default: 0.0}
+capture: ["out:out"]
+cases:
+  - {n: 0}
+  - {n: 1}
+  - {n: 4}
+  - {n: 5}
+  - {n: 8}
+generate: {seed: 3, count: 200, edges: true}
+libraries: [msvcr80.dll]
+imports: auto
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+slots: auto
