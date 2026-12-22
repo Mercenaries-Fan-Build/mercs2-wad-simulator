@@ -1,0 +1,25 @@
+# 0x0055D090: AvoidBlock::take_direction (avoidance.rs:431). Disassembled 2026-12-22 (pc-v10):
+#   stack arg 1 (stdcall, `ret 4`) = the block B (the AvoidBlock at agent +0x918).
+#   EAX = v, a pointer to three float32 (the held direction).
+#   Writes: B+0x10..+0x18 = v (three words); B+0x44 byte = (B+0x44 & 0xEF) | 0x02; B+0x3C = 0.0f; B+0x38 = 0.0f;
+#   then CALL 0x401630 (normalise: reads v from EDI, writes the unit vector to ESI, zero when the length is zero; the
+#   caller's ESI is a frame slot) and B+4..+0xC = that unit vector. Nothing else is written: every other byte of B is
+#   the input's byte.
+# fn-spec: 100% of 0x0055D090's instructions reached by the 113 cases (the explicit five and the seeded ones).
+# The zero-length arm of the normalise is in the callee 0x401630: the zero vector case takes it (v = 0).
+# The block is a raw buffer (all bytes generated), so the flags byte and the upper bytes of B+0x40 are the input's.
+function: 0x0055d090
+name: take_direction
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - {name: block, kind: inout, size: 0x48}
+  - {name: v, kind: in, size: 12, reg: eax, fields: [{name: x, offset: 0, kind: f32, min: -1000, max: 1000}, {name: y, offset: 4, kind: f32, min: -1000, max: 1000}, {name: z, offset: 8, kind: f32, min: -1000, max: 1000}]}
+capture: ["out:block", eax]
+cases:
+  - {v: {x: 0, y: 0, z: 0}}
+  - {v: {x: 1, y: 0, z: 0}}
+  - {v: {x: 0, y: 1, z: 0}}
+  - {v: {x: 0, y: 0, z: -2}}
+  - {v: {x: 3, y: 4, z: 0}}
+generate: {seed: 1, count: 100, edges: true}
