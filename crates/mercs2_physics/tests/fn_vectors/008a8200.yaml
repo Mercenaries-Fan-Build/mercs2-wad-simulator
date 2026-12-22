@@ -1,0 +1,53 @@
+name: hkpBoxShape::support, 0x8A8200 (BoxShape::support, shape.rs)
+function: 0x008a8200
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# Entry: ECX = this (the box), [esp+4] = dir (a pointer, 16 bytes), [esp+8] = out (a pointer).
+# Body (integer ops only until the compares): for k in x, y, z: v_k = bits(he_k) XOR (bits(dir_k) AND 0x80000000) (the half
+#   extent with the direction's sign bit; he = this+0x20, +0x24, +0x28; EBX/EDX/EAX hold the sign bits, 0x8A820E..0x8A8247).
+#   The w half extent (this+0x2C) with dir.w's sign goes to ECX and is only compared, never written to out (0x8A823F..0x8A8247,
+#   0x8A8290..0x8A829B), so dir.w and he.w reach no output word.
+# The id: bit 8 when v_x < 0, bit 4 when v_y < 0, bit 2 when v_z < 0, each by FCOM against 0 and `test ah, 5; jp`: the
+#   strict compare, so −0, +0 and NaN give no bit. The w lane's compare (0x8A829B..0x8A82AD) sets bit 0 (value 1), which `and eax, 0xE`
+#   (0x8A82B7) clears, so the id word is bits(id | 0x3F000000) with id in {0, 2, 4, 6, 8, 10, 12, 14}.
+# Writes: out.x = v_x, out.y = v_y, out.z = v_z (each by FLD/FSTP: a signalling NaN is quieted), out.w = bits(id | 0x3F000000)
+#   (0x8A82D1..0x8A82D5 load the word the id stored at frame+0x10).
+# Branches: the compares' JP and JNZ choose each id bit's value (0 or 8, 0 or 4, 0 or 2, 0 or 1); no other branch.
+# Reads: this+0x20..0x2C, dir x, y, z, w (dir.w only through the dead compare). Writes: out (16 bytes).
+args:
+  - {name: self, kind: inout, size: 0x30, reg: ecx, fields: [
+      {name: radius, offset: 0x10, kind: f32, min: 0, max: 10, default: 1.0},
+      {name: hx, offset: 0x20, kind: f32, min: 0, max: 10, default: 1.0},
+      {name: hy, offset: 0x24, kind: f32, min: 0, max: 10, default: 2.0},
+      {name: hz, offset: 0x28, kind: f32, min: 0, max: 10, default: 3.0},
+      {name: hw, offset: 0x2C, kind: f32, min: 0, max: 10, default: 0.0}]}
+  - {name: dir, kind: in, size: 16, fields: [
+      {name: dx, offset: 0x0, kind: f32, min: -100, max: 100, default: 1.0},
+      {name: dy, offset: 0x4, kind: f32, min: -100, max: 100, default: 1.0},
+      {name: dz, offset: 0x8, kind: f32, min: -100, max: 100, default: 1.0},
+      {name: dw, offset: 0xC, kind: f32, min: -10, max: 10, default: 0.0}]}
+  - {name: out, kind: out, size: 16, fill: 0xCD}
+capture: ["out:out"]
+# Explicit rows, in order: 1 all dir positive (id 0); 2 all dir negative (id 14); 3 dir x negative only (id 8);
+#   4 dir y negative only (id 4); 5 dir z negative only (id 2); 6 hx = 0 with dir x negative (v_x = -0, no bit); 7 hx = NaN
+#   with dir x negative (v_x NaN, no bit); 8 hx a signalling NaN (quieted in out.x); 9 dir x a signalling NaN (sign bit
+#   clear, no flip); 10 dir x = -inf with hx = +inf (v_x = -inf, id 8); 11 every dir word 0xFFFFFFFF (all sign bits set,
+#   id 14); 12 hw a signalling NaN with dir x negative (hw reaches no output word); 13 dir -0 in every lane (-0 is a sign,
+#   id 14 for positive halves).
+# Generated rows: seed 7, 200 rows, edges on.
+cases:
+  - {self: {hx: 1.0, hy: 2.0, hz: 3.0}, dir: {dx: 1.0, dy: 1.0, dz: 1.0}}
+  - {self: {hx: 1.0, hy: 2.0, hz: 3.0}, dir: {dx: -1.0, dy: -1.0, dz: -1.0}}
+  - {self: {hx: 1.0, hy: 2.0, hz: 3.0}, dir: {dx: -1.0, dy: 1.0, dz: 1.0}}
+  - {self: {hx: 1.0, hy: 2.0, hz: 3.0}, dir: {dx: 1.0, dy: -1.0, dz: 1.0}}
+  - {self: {hx: 1.0, hy: 2.0, hz: 3.0}, dir: {dx: 1.0, dy: 1.0, dz: -1.0}}
+  - {self: {hx: 0.0, hy: 2.0, hz: 3.0}, dir: {dx: -1.0, dy: 1.0, dz: 1.0}}
+  - {self: {hx: "nan", hy: 2.0, hz: 3.0}, dir: {dx: -1.0, dy: 1.0, dz: 1.0}}
+  - {self: {hx: "0x7fa00000", hy: 2.0, hz: 3.0}, dir: {dx: 1.0, dy: 1.0, dz: 1.0}}
+  - {self: {hx: 1.0, hy: 2.0, hz: 3.0}, dir: {dx: "0x7fa00000", dy: 1.0, dz: 1.0}}
+  - {self: {hx: "inf", hy: 2.0, hz: 3.0}, dir: {dx: "-inf", dy: 1.0, dz: 1.0}}
+  - {self: {hx: 1.0, hy: 2.0, hz: 3.0}, dir: {dx: "0xffffffff", dy: "0xffffffff", dz: "0xffffffff", dw: "0xffffffff"}}
+  - {self: {hx: 1.0, hy: 2.0, hz: 3.0, hw: "0x7fa00000"}, dir: {dx: -1.0, dy: 1.0, dz: 1.0}}
+  - {self: {hx: 1.0, hy: 2.0, hz: 3.0}, dir: {dx: "-0", dy: "-0", dz: "-0"}}
+generate: {seed: 7, count: 200, edges: true}
