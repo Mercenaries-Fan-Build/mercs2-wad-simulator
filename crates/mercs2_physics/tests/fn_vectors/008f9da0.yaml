@@ -1,0 +1,37 @@
+name: "hkpPhantom::removeOverlapListener, 0x8F9DA0 (FUN_008f9da0): take the listener at [esp+4] out of the phantom's +0x80 array and shift the rest down"
+function: 0x008f9da0
+convention: thiscall
+pops: 4
+# fpu_cw 0x027F: no x87 or SSE arithmetic in the function; the word cannot change a bit. The one caller is 0x8FA710, the
+# hkpBroadPhaseBorder's teardown (the world's, on the game's main thread by the same INFERRED reading as the world constructor
+# 0x8D8C70 that builds the border).
+fpu_cw: 0x027F
+# The twin of 0x8F9D40 on the other array: [ecx+0x80] = data, [ecx+0x84] = count (PROVEN, disassembly 0x8F9DA0..0x8F9DFC).
+# Reads and writes as the 0x8F9D40 spec says, at +0x80/+0x84. For an absent listener data[-1] = data[0] is written (the array sits
+# 4 bytes into its buffer so that word is inside the harness's buffer). Cases as 0x8F9D40's: found at 0 / middle / last, absent,
+# count 0.
+args:
+  - {name: this, kind: this, size: 0xA0, fields: [
+      {name: data, offset: 0x80, kind: ptr, to: arr, at: 4},
+      {name: count, offset: 0x84, kind: int, min: 0, max: 8, edges: bounded}]}
+  - {name: listener, kind: int, min: 1, max: 4, edges: bounded}
+  - {name: arr, kind: heap, size: 0x24, fields: [
+      {name: before, offset: 0x00, kind: int, min: 0, max: 0},
+      {name: a0, offset: 0x04, kind: int, min: 1, max: 4, edges: bounded},
+      {name: a1, offset: 0x08, kind: int, min: 1, max: 4, edges: bounded},
+      {name: a2, offset: 0x0C, kind: int, min: 1, max: 4, edges: bounded},
+      {name: a3, offset: 0x10, kind: int, min: 1, max: 4, edges: bounded},
+      {name: a4, offset: 0x14, kind: int, min: 1, max: 4, edges: bounded},
+      {name: a5, offset: 0x18, kind: int, min: 1, max: 4, edges: bounded},
+      {name: a6, offset: 0x1C, kind: int, min: 1, max: 4, edges: bounded},
+      {name: a7, offset: 0x20, kind: int, min: 1, max: 4, edges: bounded}]}
+capture: ["out:this", "out:arr"]
+cases:
+  - {this: {count: 0}, listener: 2}
+  - {this: {count: 1}, listener: 3, arr: {a0: 3}}
+  - {this: {count: 1}, listener: 3, arr: {a0: 4}}
+  - {this: {count: 8}, listener: 7, arr: {a0: 1, a1: 2, a2: 3, a3: 4, a4: 1, a5: 2, a6: 3, a7: 4}}
+  - {this: {count: 8}, listener: 4, arr: {a0: 1, a1: 2, a2: 3, a3: 4, a4: 1, a5: 2, a6: 3, a7: 4}}
+  - {this: {count: 8}, listener: 1, arr: {a0: 1, a1: 2, a2: 3, a3: 4, a4: 1, a5: 2, a6: 3, a7: 4}}
+  - {this: {count: 5}, listener: 3, arr: {a0: 1, a1: 2, a2: 3, a3: 4, a4: 3, a5: 9, a6: 9, a7: 9}}
+generate: {seed: 5, count: 60, edges: false}
