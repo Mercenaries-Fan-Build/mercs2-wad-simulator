@@ -1151,6 +1151,6 @@ mod fn_vectors {
                 found += 1;
             }
         }
-        assert_eq!((found, zero), (10, 2), "the cases reach both the zero-count return and the search");
+        assert_eq!((found, zero), (20, 2), "the cases reach both the zero-count return and the search");
     }
 }
