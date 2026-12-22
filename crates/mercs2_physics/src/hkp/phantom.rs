@@ -886,3 +886,42 @@ mod tests {
         assert_eq!((b.min, b.max), (want.min, want.max));
     }
 }
+
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use crate::hkp::shape::{CapsuleShape, Convex};
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// `0x8E7860` (`FUN_008e7860`), `setPosition` of a phantom out of a world: the four words of the position at `+0xD0`..`+0xDC`,
+    /// and no other byte of the object changes (the exe returns at `0x8E7898` with `[this+8]` zero). The port's item is
+    /// `set_position`, whose in-world part (the AABB set `0x8FA060` on a broadphase, and the shape's virtual box) is not run by
+    /// these rows. The object's other bytes are compared as the exe leaves them.
+    #[test]
+    fn fn_008e7860_set_position_out_of_world() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/008e7860.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x008e7860"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert!(!v.cases.is_empty());
+        let word = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+        let shape = RootShape::Convex(Convex::Capsule(CapsuleShape { radius: 0.4, vertex_a: [0.0, 1.4, 0.0, 0.4], vertex_b: [0.0, 0.4, 0.0, 0.4] }));
+        let identity: Transform = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            // inputs: [0] = the object block (0x100), [1] = the position, [2] = the extra tolerance; outputs: [0] = the object block
+            let (before, after) = (&c.inputs[0], &c.outputs[0]);
+            let pos: Vec4 = std::array::from_fn(|k| f32::from_bits(word(&c.inputs[1], 4 * k)));
+            let extra = f32::from_bits(word(&c.inputs[2], 0));
+            let mut p = CachingShapePhantom::new(shape.clone(), &identity, 0x15);
+            assert_eq!(p.set_position(pos, 0.1, extra), None, "case {} out of a world", c.index);
+            assert_eq!(p.motion.translation.map(f32::to_bits), pos.map(f32::to_bits), "case {} the port's translation", c.index);
+            for k in 0..4 {
+                assert_eq!(word(after, 0xD0 + 4 * k), pos[k].to_bits(), "case {} translation word {k}", c.index);
+            }
+            assert!((0..after.len()).filter(|o| !(0xD0..0xE0).contains(o)).all(|o| after[o] == before[o]), "case {} the other bytes change", c.index);
+        }
+    }
+}
