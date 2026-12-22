@@ -1,0 +1,113 @@
+name: "buoyancy action vtable slot 11, 0x458270 (vtable 0xBAA4EC + 0x2C): the force on one record's point, the water query stubbed (answers yes)"
+function: 0x00458270
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+libraries: [d3dx9_36.dll]
+# Disassembly (ghidra_disassemble pc-v10 0x458270..0x4588FE; dump-disasm of the mid-mission capture for the same bytes).
+#   ECX = this (the action; only +0x2AC, the drag scale, is read). Stack: [ebp+8] = rec (the 0x50-byte sample record: local point +0, fraction +0x10,
+#   buoyancy scale +0x14, drag scale +0x18, flood +0x1C, world +0x20, quarter extents +0x2C, face areas +0x38, velocity +0x44), [ebp+0xC] = body
+#   (reads +0xE0..+0x118 = the motion's rotation rows and translation, +0x130 = com1, +0x19C = inverse mass (getMass 0x8DF470 reads body+0xD0+0xCC),
+#   +0x1A0 linear and +0x1B0 angular velocity (0x412710)), [ebp+0x10] = out force (3 floats), [ebp+0x14] = step info (+0xC = 1/dt). RET 0x10.
+# Writes: rec +0x10 (fraction), +0x20..+0x28 (world), +0x44..+0x4C (velocity, only past the depth test); out force (zeroed first).
+# Calls: 0x88EA10 (transformPosition, ret 8), 0x480440 (the water query: ESI = point, EDI = out height, stack byte = flag 1, AL = wet; a jump through a
+#   SecuROM slot, here a recording stub standing at 0x480440), 0x458910 (lowest corner, EAX = q, ret 4, D3DX), 0x412710 (point velocity, ECX = body, ret 8),
+#   0x401630 (normalise, EDI -> ESI), 0x401740 (sqrt, ST0), 0x8DF470 (getMass, ECX = body+0xD0, ST0).
+# The out height of the water query is the stack slot [S+0xC] of the function's own frame (S = esp after the three pushes), a local the function
+#   reads only after the query. The stub writes nothing and the harness zeroes the stack under the entry esp before every case, so the height the
+#   function reads is +0.0 in every row (a `global` poke of that stack address is refused by the harness: "read before a poke: READ_UNMAPPED"). The
+#   port's water closure therefore answers Some(0.0). The stub records ESI (and the 12 bytes it points at), EDI (the slot's address) and the flag word.
+#   So the world point's y is drawn negative (translation y in [-6, 2]) to make the depth (0 - y) - minY positive on most rows.
+# NaN rows: the edges put +-inf, NaN and +-FLT_MAX in the slots, so rows run with NaNs of both signs (the default NaN of an invalid operation is
+#   0xFFC00000, `andps` with the abs mask makes 0x7FC00000). Where an SSE multiply meets two quiet NaNs of one significand and opposite signs, the
+#   emulator keeps the sign-clear one and a processor keeps the first operand (fn_services.rs "Where the emulator is not the processor"); the
+#   harness marks only the different-payload case. The test names that difference and counts it.
+# Branch -> case:
+#   water answers no (AL = 0) -> 00458270_dry.yaml (stub returns 0).
+#   depth <= 0 (h - y - minY not above 0) -> draws with ty above 0, and NaN ty (the edges of ty).
+#   0.0 > t / t > 1.0 / else in the submerged share -> the explicit zero-rotation row (minY = 0, t = depth / -0 = -inf) / the default row (t > 1) / draws.
+#   x (mass * volume * 0.5, double) < 0 -> negative inverse mass (inv_mass is drawn from -0.5); f32(x) > 1.0 -> the default row; else -> draws with small q.
+#   speed > 2.7777779 -> draws with large velocities; the branch 0 > speed cannot be reached (a root is never below zero; a NaN root fails both tests).
+#   0x401630 zero root -> the explicit zero-velocity rows; |f| > limit -> draws with a large inverse step; |f| <= limit -> the explicit row with inv_dt 0;
+#   negative limit with f = 0 -> the explicit row with flood 1, v = 0, inv_dt < 0.
+args:
+  - {name: action, kind: this, size: 0x2B0, fields: [{name: drag_scale, offset: 0x2AC, kind: f32, min: 0, max: 2, default: 0.7}]}
+  - name: rec
+    kind: inout
+    size: 0x50
+    fields:
+      - {name: lx, offset: 0x00, kind: f32, min: -3, max: 3, default: 0.5, edges: none}
+      - {name: ly, offset: 0x04, kind: f32, min: -3, max: 3, default: 0.5, edges: none}
+      - {name: lz, offset: 0x08, kind: f32, min: -3, max: 3, default: 0.5, edges: none}
+      - {name: fraction, offset: 0x10, kind: f32, min: -1, max: 1, default: 0.25, edges: none}
+      - {name: buoyancy, offset: 0x14, kind: f32, min: 0, max: 3, default: 1.0}
+      - {name: drag, offset: 0x18, kind: f32, min: 0, max: 3, default: 1.0}
+      - {name: flood, offset: 0x1C, kind: f32, min: 0, max: 1, default: 0.2}
+      - {name: wx, offset: 0x20, kind: f32, min: -1, max: 1, default: 0.125, edges: none}
+      - {name: wy, offset: 0x24, kind: f32, min: -1, max: 1, default: 0.125, edges: none}
+      - {name: wz, offset: 0x28, kind: f32, min: -1, max: 1, default: 0.125, edges: none}
+      - {name: qx, offset: 0x2C, kind: f32, min: 0.05, max: 3, default: 1.0}
+      - {name: qy, offset: 0x30, kind: f32, min: 0.05, max: 3, default: 1.0, edges: none}
+      - {name: qz, offset: 0x34, kind: f32, min: 0.05, max: 3, default: 1.0, edges: none}
+      - {name: ax, offset: 0x38, kind: f32, min: 0, max: 4, default: 1.0}
+      - {name: ay, offset: 0x3C, kind: f32, min: 0, max: 4, default: 1.0, edges: none}
+      - {name: az, offset: 0x40, kind: f32, min: 0, max: 4, default: 1.0, edges: none}
+      - {name: vx, offset: 0x44, kind: f32, min: -1, max: 1, default: 0.0625, edges: none}
+      - {name: vy, offset: 0x48, kind: f32, min: -1, max: 1, default: 0.0625, edges: none}
+      - {name: vz, offset: 0x4C, kind: f32, min: -1, max: 1, default: 0.0625, edges: none}
+  - name: body
+    kind: in
+    size: 0x1C0
+    fields:
+      - {name: r00, offset: 0xE0, kind: f32, min: -1.2, max: 1.2, default: 1.0}
+      - {name: r01, offset: 0xE4, kind: f32, min: -1.2, max: 1.2, default: 0.0, edges: none}
+      - {name: r02, offset: 0xE8, kind: f32, min: -1.2, max: 1.2, default: 0.0, edges: none}
+      - {name: r10, offset: 0xF0, kind: f32, min: -1.2, max: 1.2, default: 0.0, edges: none}
+      - {name: r11, offset: 0xF4, kind: f32, min: -1.2, max: 1.2, default: 1.0}
+      - {name: r12, offset: 0xF8, kind: f32, min: -1.2, max: 1.2, default: 0.0, edges: none}
+      - {name: r20, offset: 0x100, kind: f32, min: -1.2, max: 1.2, default: 0.0, edges: none}
+      - {name: r21, offset: 0x104, kind: f32, min: -1.2, max: 1.2, default: 0.0, edges: none}
+      - {name: r22, offset: 0x108, kind: f32, min: -1.2, max: 1.2, default: 1.0}
+      - {name: tx, offset: 0x110, kind: f32, min: -5, max: 5, default: 0.0, edges: none}
+      - {name: ty, offset: 0x114, kind: f32, min: -6, max: 2, default: -3.0}
+      - {name: tz, offset: 0x118, kind: f32, min: -5, max: 5, default: 0.0, edges: none}
+      - {name: cx, offset: 0x130, kind: f32, min: -5, max: 5, default: 0.0, edges: none}
+      - {name: cy, offset: 0x134, kind: f32, min: -5, max: 5, default: 0.0, edges: none}
+      - {name: cz, offset: 0x138, kind: f32, min: -5, max: 5, default: 0.0, edges: none}
+      - {name: inv_mass, offset: 0x19C, kind: f32, min: -0.5, max: 3, default: 0.5}
+      - {name: lvx, offset: 0x1A0, kind: f32, min: -8, max: 8, default: 1.0}
+      - {name: lvy, offset: 0x1A4, kind: f32, min: -8, max: 8, default: 0.5, edges: none}
+      - {name: lvz, offset: 0x1A8, kind: f32, min: -8, max: 8, default: 0.25, edges: none}
+      - {name: lvw, offset: 0x1AC, kind: f32, min: -8, max: 8, default: 0.0, edges: none}
+      - {name: avx, offset: 0x1B0, kind: f32, min: -3, max: 3, default: 0.1}
+      - {name: avy, offset: 0x1B4, kind: f32, min: -3, max: 3, default: 0.2, edges: none}
+      - {name: avz, offset: 0x1B8, kind: f32, min: -3, max: 3, default: 0.3, edges: none}
+  - {name: force, kind: out, size: 12}
+  - {name: info, kind: in, size: 0x10, fields: [{name: inv_dt, offset: 0xC, kind: f32, min: 0, max: 120, default: 30.0}]}
+stubs:
+  - {name: water, at: 0x00480440, convention: stdcall, args: [{name: point, reg: esi, bytes: 12}, {name: out, reg: edi}, {name: flag}], returns: 1}
+capture: [calls, "out:rec", "out:force"]
+cases:
+  - {}
+  # zero velocity: 0x401630's zero branch (the velocity direction is the zero vector, the drag 0)
+  - {body: {lvx: 0.0, lvy: 0.0, lvz: 0.0, avx: 0.0, avy: 0.0, avz: 0.0}}
+  # the same with flood 1 (no buoyancy) and a negative 1/dt: f = 0, the limit is negative, so the scaling runs on the zero vector (0x401630's zero branch again)
+  - {rec: {flood: 1.0}, body: {lvx: 0.0, lvy: 0.0, lvz: 0.0, avx: 0.0, avy: 0.0, avz: 0.0}, info: {inv_dt: -1.0}}
+  # a zero rotation: minY = 0, t = depth / -0.0 = -inf, clamped to 0
+  - {body: {r00: 0.0, r11: 0.0, r22: 0.0}}
+  # 1/dt = 0: the limit is 0, any force longer than 0 is scaled to length 0
+  - {info: {inv_dt: 0.0}}
+  # small limits: the force is longer than f32(mass * invDt * 0.5) and is scaled to it (root compared on the x87 stack)
+  - {info: {inv_dt: 0.25}}
+  - {info: {inv_dt: 1.0}}
+  - {info: {inv_dt: 2.0}, body: {inv_mass: 2.0}}
+  - {info: {inv_dt: 4.0}, body: {inv_mass: 1.0}, rec: {flood: 0.5}}
+  # a huge limit (heavy body, large 1/dt): the force is not scaled
+  - {body: {inv_mass: 0.001}, info: {inv_dt: 120.0}}
+  # a light body: mass * volume * 0.5 under 1 (the share k1 is the product itself)
+  - {rec: {qx: 0.2, qy: 0.2, qz: 0.2}, body: {inv_mass: 2.0}}
+  # a fast point (speed over the cap 2.7777779)
+  - {body: {lvx: 8.0, lvy: 8.0, lvz: 8.0}}
+  # a point above the water (depth <= 0): world y = ty + local y > 0
+  - {body: {ty: 2.0}}
+generate: {seed: 458270, count: 110, edges: true}
