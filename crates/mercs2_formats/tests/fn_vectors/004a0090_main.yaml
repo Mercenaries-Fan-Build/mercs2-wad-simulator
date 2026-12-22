@@ -1,0 +1,120 @@
+# 0x004A0090: every drawn leaf of a subtree as six strip vertices. pc-v10 disassembly read 2026-12-22; it calls 0x49FD70 (the
+# split) and 0x49F700 (the leaf read), both through SecuROM slots whose bodies run from the memory dump (`slots: auto`).
+#   eax = the root frame (0x30 bytes copied to the stack): f32 min[3] +0, max[3] +0xC, depth +0x18, leaves +0x1C, shallow
+#         leaves +0x20, last splits +0x24, upper bits +0x28, first bit +0x2C.
+#   ecx = the output pointer; [esp+4] = the limit pointer (EBP); [esp+8] = the tree object (EBX); cdecl, plain RET (the caller
+#         pops 8); returns the new output pointer in eax.
+#   tree object: f32 root box +0..0x18 (unused here), +0x30 deep leaf bits, +0x34 shallow leaf bits, +0x38 last-level split bits,
+#         +0x3C/+0x90/+0xE4 the x/y/z widths by depth (21 words each), +0x138 the three axis widths, +0x144 the axis by depth
+#         (21 words), +0x198 the bit stream pointer.
+#   per node: a node with last splits + upper bits == 0 is a leaf (0x4A00F0): 0x49F700 reads 4 flag bits, x, y, z, 4 yaw bits;
+#         a leaf with flags & 2 and ESI <= EBP (the limit; 0x4A0123) writes six 16-byte vertices (0x4A012B..0x4A01C1):
+#         {x,y,z,w} with w = yaw, yaw, yaw+1, yaw+1+2, (yaw+1+2)-1, the same. Otherwise 0x49FD70 splits the node and the first
+#         child is walked before the second.
+# The shapes: every tree here is a balanced one of D levels with N = 2^(D-1) nodes on its last level, S of them leaves
+# (shallow) and N-S splits whose children are the deep leaves: leaves = S + 2(N-S), last splits = N-S, upper bits =
+# 2 (N-1) (every split is 2 bits wide), leaf records are 20 bits (4 flags + 3+4+5 + 4 yaw) at every depth. Cases below:
+#   D=1: S=1 (a root leaf), S=0; D=2: S=2,1,0; D=3: S=4,3,1,0; D=4: S=8,5,2,0. The bit stream words are fixed defaults;
+#   the limit (vertex 84) draws up to 15 leaves and cuts the 16-leaf trees.
+# 0x027F is NOT the word of the thread that runs 0x4A0090 (004a0090.yaml is). This spec holds the port's split and leaf
+# read to the exe's 0x49FD70 / 0x49F700 as the main thread runs them from the entity walk 0x4A28F0 (0x4A292A, 0x4A2B26).
+function: 0x004a0090
+name: emit_all_leaf_strips
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+poke: [{address: 0x0245d800, bytes: "ff000000"}]
+args:
+  - {name: frame, kind: in, size: 0x30, reg: eax, fields: [{name: minx, offset: 0, kind: f32, default: 0}, {name: miny, offset: 4, kind: f32, default: 0}, {name: minz, offset: 8, kind: f32, default: 0}, {name: maxx, offset: 12, kind: f32, default: 64}, {name: maxy, offset: 16, kind: f32, default: 64}, {name: maxz, offset: 20, kind: f32, default: 64}, {name: depth, offset: 24, kind: int, default: 0}, {name: leaves, offset: 28, kind: int, default: 1}, {name: shallow, offset: 32, kind: int, default: 1}, {name: lsplits, offset: 36, kind: int, default: 0}, {name: ubits, offset: 40, kind: int, default: 0}, {name: bit, offset: 44, kind: int, default: 0}]}
+  - {name: outp, kind: ptr, to: outbuf, at: 0, reg: ecx}
+  - {name: limit, kind: ptr, to: outbuf, at: 0x540}
+  - name: tree
+    kind: in
+    size: 0x1a0
+    fields:
+      - {name: deep, offset: 0x30, kind: int, default: 20}
+      - {name: shal, offset: 0x34, kind: int, default: 20}
+      - {name: split, offset: 0x38, kind: int, default: 2}
+      - {name: lx0, offset: 0x3c, kind: int, default: 3}
+      - {name: lx1, offset: 0x40, kind: int, default: 3}
+      - {name: lx2, offset: 0x44, kind: int, default: 3}
+      - {name: lx3, offset: 0x48, kind: int, default: 3}
+      - {name: lx4, offset: 0x4c, kind: int, default: 3}
+      - {name: lx5, offset: 0x50, kind: int, default: 3}
+      - {name: ly0, offset: 0x90, kind: int, default: 4}
+      - {name: ly1, offset: 0x94, kind: int, default: 4}
+      - {name: ly2, offset: 0x98, kind: int, default: 4}
+      - {name: ly3, offset: 0x9c, kind: int, default: 4}
+      - {name: ly4, offset: 0xa0, kind: int, default: 4}
+      - {name: ly5, offset: 0xa4, kind: int, default: 4}
+      - {name: lz0, offset: 0xe4, kind: int, default: 5}
+      - {name: lz1, offset: 0xe8, kind: int, default: 5}
+      - {name: lz2, offset: 0xec, kind: int, default: 5}
+      - {name: lz3, offset: 0xf0, kind: int, default: 5}
+      - {name: lz4, offset: 0xf4, kind: int, default: 5}
+      - {name: lz5, offset: 0xf8, kind: int, default: 5}
+      - {name: wa0, offset: 0x138, kind: int, default: 2}
+      - {name: wa1, offset: 0x13c, kind: int, default: 2}
+      - {name: wa2, offset: 0x140, kind: int, default: 2}
+      - {name: ax0, offset: 0x144, kind: int, default: 0}
+      - {name: ax1, offset: 0x148, kind: int, default: 1}
+      - {name: ax2, offset: 0x14c, kind: int, default: 2}
+      - {name: ax3, offset: 0x150, kind: int, default: 0}
+      - {name: ax4, offset: 0x154, kind: int, default: 1}
+      - {name: ax5, offset: 0x158, kind: int, default: 2}
+      - {name: bitsp, offset: 0x198, kind: ptr, to: bits}
+  - name: bits
+    kind: heap
+    size: 0x90
+    fields:
+      - {name: w0, offset: 0x00, kind: int, default: 0x9d3b1f27}
+      - {name: w1, offset: 0x04, kind: int, default: 0x5ac2e871}
+      - {name: w2, offset: 0x08, kind: int, default: 0xe1047b9c}
+      - {name: w3, offset: 0x0c, kind: int, default: 0x2f86d3a5}
+      - {name: w4, offset: 0x10, kind: int, default: 0xb7c91e43}
+      - {name: w5, offset: 0x14, kind: int, default: 0x680fa2d6}
+      - {name: w6, offset: 0x18, kind: int, default: 0xcc5439fb}
+      - {name: w7, offset: 0x1c, kind: int, default: 0x13e7a08d}
+      - {name: w8, offset: 0x20, kind: int, default: 0xf4a26b19}
+      - {name: w9, offset: 0x24, kind: int, default: 0x8d1c57e2}
+      - {name: w10, offset: 0x28, kind: int, default: 0x3b95c4f0}
+      - {name: w11, offset: 0x2c, kind: int, default: 0xa6e0d82b}
+      - {name: w12, offset: 0x30, kind: int, default: 0x70f3196c}
+      - {name: w13, offset: 0x34, kind: int, default: 0xd2894ea7}
+      - {name: w14, offset: 0x38, kind: int, default: 0x45bc7d03}
+      - {name: w15, offset: 0x3c, kind: int, default: 0xe9d6a158}
+      - {name: w16, offset: 0x40, kind: int, default: 0x1a4f93be}
+      - {name: w17, offset: 0x44, kind: int, default: 0x8b27c065}
+      - {name: w18, offset: 0x48, kind: int, default: 0xc3716ad9}
+      - {name: w19, offset: 0x4c, kind: int, default: 0x5e08f4a2}
+      - {name: w20, offset: 0x50, kind: int, default: 0xf6b3257c}
+      - {name: w21, offset: 0x54, kind: int, default: 0x299ed10f}
+      - {name: w22, offset: 0x58, kind: int, default: 0xa04c6b83}
+      - {name: w23, offset: 0x5c, kind: int, default: 0x7d1ae5f6}
+  - {name: outbuf, kind: heap, size: 0x700}
+capture: [eax, "out:outbuf"]
+cases:
+  # D=1
+  - {frame: {leaves: 1, shallow: 1, lsplits: 0, ubits: 0}}
+  - {frame: {leaves: 2, shallow: 0, lsplits: 1, ubits: 0}}
+  - {frame: {leaves: 2, shallow: 0, lsplits: 1, ubits: 0}, bits: {w0: "0xffffffff", w1: "0xffffffff", w2: "0xffffffff"}}
+  - {frame: {leaves: 2, shallow: 0, lsplits: 1, ubits: 0}, bits: {w0: 0, w1: 0, w2: 0}}
+  # D=2
+  - {frame: {leaves: 2, shallow: 2, lsplits: 0, ubits: 2}}
+  - {frame: {leaves: 3, shallow: 1, lsplits: 1, ubits: 2}}
+  - {frame: {leaves: 4, shallow: 0, lsplits: 2, ubits: 2}}
+  # D=3
+  - {frame: {leaves: 4, shallow: 4, lsplits: 0, ubits: 6}}
+  - {frame: {leaves: 5, shallow: 3, lsplits: 1, ubits: 6}}
+  - {frame: {leaves: 7, shallow: 1, lsplits: 3, ubits: 6}}
+  - {frame: {leaves: 8, shallow: 0, lsplits: 4, ubits: 6}}
+  # D=4
+  - {frame: {leaves: 8, shallow: 8, lsplits: 0, ubits: 14}}
+  - {frame: {leaves: 11, shallow: 5, lsplits: 3, ubits: 14}}
+  - {frame: {leaves: 14, shallow: 2, lsplits: 6, ubits: 14}}
+  - {frame: {leaves: 16, shallow: 0, lsplits: 8, ubits: 14}}
+  - {frame: {leaves: 16, shallow: 0, lsplits: 8, ubits: 14, minx: -20, miny: 5, minz: -3.5, maxx: 100, maxy: 33, maxz: 7.25}}
+  - {frame: {leaves: 16, shallow: 0, lsplits: 8, ubits: 14, minx: 0.1, miny: 0.2, minz: 0.3, maxx: 0.7, maxy: 0.9, maxz: 1.1}, bits: {w0: "0x3b95c4f0", w1: "0xdeadbeef", w2: "0x0badf00d"}}
+  - {frame: {leaves: 11, shallow: 5, lsplits: 3, ubits: 14, minx: 1000, miny: 1000, minz: 1000, maxx: 1000.5, maxy: 1001, maxz: 1002}}
+  - {frame: {leaves: 14, shallow: 2, lsplits: 6, ubits: 14}, bits: {w0: "0x22222222", w1: "0x22222222", w2: "0x22222222", w3: "0x22222222", w4: "0x22222222", w5: "0x22222222", w6: "0x22222222", w7: "0x22222222", w8: "0x22222222", w9: "0x22222222", w10: "0x22222222", w11: "0x22222222"}}
+  - {frame: {leaves: 14, shallow: 2, lsplits: 6, ubits: 14}, bits: {w0: "0xffffffff", w1: "0xffffffff", w2: "0xffffffff", w3: "0xffffffff", w4: "0xffffffff", w5: "0xffffffff", w6: "0xffffffff", w7: "0xffffffff", w8: "0xffffffff", w9: "0xffffffff", w10: "0xffffffff", w11: "0xffffffff"}}
