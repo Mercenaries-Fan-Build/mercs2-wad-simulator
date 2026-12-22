@@ -5,7 +5,8 @@
 //! (`D3DXMatrixMultiply`, `D3DXVec3Transform*`, `D3DXVec4Transform`) and the exe's 4×4 inverse
 //! (`FUN_00822390`) are here too, in the operation order of the SSE bodies the captures run, and the
 //! exe's normalise (`FUN_00401630`) and look-at frame (`FUN_005211A0`), which the fire path and the
-//! projectile flight share.
+//! projectile flight share, and the look-from-to frame (`FUN_00825540`), which the AI's way repair and
+//! wandering aim point share.
 //!
 //! Matrices are D3D row-major `[f32; 16]`: element (row r, column c) at `4·r + c`, rows 0–2 the
 //! basis, row 3 the translation.
@@ -273,6 +274,43 @@ pub fn look_at(d: [f32; 3], up: [f32; 3], position: [f32; 3]) -> [f32; 16] {
     };
     let u = [n[1] * r[2] - r[1] * n[2], r[0] * n[2] - r[2] * n[0], n[0] * r[1] - n[1] * r[0]];
     [r[0], r[1], r[2], 0.0, u[0], u[1], u[2], 0.0, n[0], n[1], n[2], 0.0, position[0], position[1], position[2], ONE]
+}
+
+/// `f32 [0xB977F8]` = 1e-4 and `[0xDFDB5C]` = −1.0: [`aim_matrix`]'s constants.
+const AIM_TINY: f32 = f32::from_bits(0x38D1_B717);
+const AIM_UP_VERTICAL: f32 = -1.0;
+
+/// `0x825540` (eax = `to`, arguments the output and `from`; `ret 8`): the frame at `from` that looks along `to − from`, as
+/// the D3D row-major 4×4 the exe writes. The direction is the difference over its length (the root `0x401740` at 53 bits,
+/// stored as a float; zero when the root is exactly 0); with its squared length under 1e-4 the frame is the identity, else
+/// row 0 is [`normalize`] (`0x401630`) of `(u·z − y·0, x·0 − z·v, y·v − u·x)` for `(u, v)` = `(1, 0)`, or `(0, −1)` when
+/// `x² + z²` is under 1e-4, row 2 the direction and row 1 row 2 × row 0. Row 3 is `from`, the fourth column `(0, 0, 0, 1)`.
+pub fn aim_matrix(to: [f32; 3], from: [f32; 3]) -> [f32; 16] {
+    let (dz, dy, dx) = (to[2] - from[2], to[1] - from[1], to[0] - from[0]);
+    let len = ld(dz * dz + dy * dy + dx * dx).sqrt();
+    let [x, y, z] = if len == 0.0 {
+        [0.0; 3]
+    } else {
+        let k = ONE / st(len);
+        [k * dx, dy * k, dz * k]
+    };
+    let mut m = [0.0f32; 16];
+    m[12..15].copy_from_slice(&from);
+    m[15] = ONE;
+    if AIM_TINY > y * y + x * x + z * z {
+        m[0] = ONE;
+        m[5] = ONE;
+        m[10] = ONE;
+        return m;
+    }
+    let (u, v) = if AIM_TINY > x * x + z * z { (0.0, AIM_UP_VERTICAL) } else { (ONE, 0.0) };
+    let r = normalize([u * z - y * 0.0, x * 0.0 - z * v, y * v - u * x]);
+    m[0..3].copy_from_slice(&r);
+    m[4] = r[2] * y - r[1] * z;
+    m[5] = z * r[0] - r[2] * x;
+    m[6] = r[1] * x - y * r[0];
+    m[8..11].copy_from_slice(&[x, y, z]);
+    m
 }
 
 #[cfg(test)]
