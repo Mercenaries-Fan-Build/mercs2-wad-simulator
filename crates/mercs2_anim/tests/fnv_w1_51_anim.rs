@@ -110,7 +110,7 @@ const FN_683C40: &str = include_str!("fn_vectors/00683c40.vec");
 /// exe except the flag byte at `+0x1C` (`&= 0x87`), which no Rust item of `GlobalSrt` holds; the function stays open
 /// for that byte. The captured key `0x0245D88C` is the port's `GlobalSrt::BONE_HASH`.
 #[test]
-fn fn_744460_init_fields() {
+fn fn_744460_init_all_but_flag_byte() {
     let v = load(FN_744460, "0x00744460");
     assert_eq!(v.cases.len(), 12, "the spec's twelve cases");
     all_returned(&v.cases);
@@ -250,7 +250,7 @@ fn fn_41f090_angle_w_at_least_one() {
 /// at `+0x24` (no Rust field), the counter (the exe adds 1 to the counter it is given; `new` gives 1) and the flag byte at
 /// `+0x1C` (`&= 0x80`, no Rust field).
 #[test]
-fn fn_744390_ctor_transform_fields() {
+fn fn_744390_ctor_transform_fields_only() {
     let v = load(FN_744390, "0x00744390");
     all_returned(&v.cases);
     let fresh = GlobalSrt::new(0);
@@ -430,7 +430,7 @@ fn fn_423eb0_quat_normalize() {
 /// `MSVCR80.dll!_CIsqrt` (`0x9EE730`), which the harness reports as `left`; those rows are checked to be exactly the rows
 /// that leave, where the port's axis is nonzero.
 #[test]
-fn fn_88d960_quat_perpendicular() {
+fn fn_88d960_quat_perpendicular_zero_sum_rows() {
     let v = load(FN_88D960, "0x0088d960");
     let (mut returned, mut left) = (0usize, 0usize);
     for case in &v.cases {
@@ -468,7 +468,7 @@ fn fn_88d960_quat_perpendicular() {
 fn fn_67af20_event_window() {
     let v = load(FN_67AF20, "0x0067af20");
     all_returned(&v.cases);
-    let (mut empty, mut nonempty, mut wrapped) = (0usize, 0usize, 0usize);
+    let (mut empty, mut nonempty, mut wrapped, mut capped) = (0usize, 0usize, 0usize, 0usize);
     for case in &v.cases {
         let what = format!("case {}", case.index);
         let clip = &case.inputs[0];
@@ -495,6 +495,12 @@ fn fn_67af20_event_window() {
         if looped && step >= duration {
             wrapped += 1;
         }
+        if count > 16 {
+            assert!(n <= 16, "{what}: the exe returns at most 16 of {count} events");
+            if n == 16 {
+                capped += 1;
+            }
+        }
         for (k, ev) in rust.iter().enumerate() {
             let addr = word(&case.outputs[0], 4 * k);
             let off = addr.checked_sub(base).unwrap_or_else(|| panic!("{what}: entry {k} lies before the event array"));
@@ -506,6 +512,7 @@ fn fn_67af20_event_window() {
         }
     }
     assert!(empty >= 1 && nonempty >= 1 && wrapped >= 1, "the cases reach empty, nonempty and the looped whole-clip branch: {empty}, {nonempty}, {wrapped}");
+    assert!(capped >= 4, "the clips of more than 16 events reach the 16-event limit in the whole-clip, window and wrap scans: {capped}");
 }
 
 /// `0x745680` (`Sampler::Advance(dt, flags, guid)`, thiscall, three stack args): the time `rate * dt + time`, the wrapped bit
@@ -515,7 +522,7 @@ fn fn_67af20_event_window() {
 /// and is compared: the time (`+0x30`) and the flag byte (`+0x40`). The rows that fault are exactly the rows the port's window
 /// is non-empty for.
 #[test]
-fn fn_745680_advance() {
+fn fn_745680_advance_empty_event_window() {
     let v = load(FN_745680, "0x00745680");
     let (mut returned, mut faulted) = (0usize, 0usize);
     for case in &v.cases {
@@ -592,14 +599,41 @@ fn fn_88ec30_qs_transform_position() {
 /// `0x825B90` (`skeleton_reference_local`, stdcall with the translation and the rotation as its two stack pointers, the
 /// matrix through eax, a scratch through edi): the translation's three floats and the rotation's four, against the port's
 /// `skeleton_reference_local`. Every row returns (the lengths are the in-exe `fsqrt` at `0x401740`), and every lane is
-/// compared bit for bit. The exe writes no fourth translation lane, so it is not compared.
+/// compared bit for bit. The exe writes no fourth translation lane, so it is not compared. The function has no branch of
+/// its own; its rotation is `0x8231D0` of the scaled matrix, which has four (trace above 0, else the largest diagonal 0, 1
+/// or 2): the test counts, from the rows' own inputs, that each of the four is reached by a finite row.
+/// Partial, so the function stays open: the rows with a NaN among the 16 matrix floats are NOT compared (they are counted
+/// and kept in the vectors file); see the `OPEN 0x00825B90` block below the test.
 #[test]
-fn fn_825b90_skeleton_reference_local() {
+fn fn_825b90_skeleton_reference_local_rows_without_nan_input() {
     let v = load(FN_825B90, "0x00825b90");
     all_returned(&v.cases);
+    let mut branch_reached = [false; 4];
+    let mut nan_rows = 0usize;
     for case in &v.cases {
         let what = format!("case {}", case.index);
         let m_bits: [u32; 16] = std::array::from_fn(|i| word(&case.inputs[2], 4 * i));
+        if m_bits.iter().any(|&b| f32::from_bits(b).is_nan()) {
+            nan_rows += 1;
+            continue;
+        }
+        let m: [f64; 16] = m_bits.map(|b| f64::from(f32::from_bits(b)));
+        let len = |r: usize| (m[4 * r] * m[4 * r] + m[4 * r + 1] * m[4 * r + 1] + m[4 * r + 2] * m[4 * r + 2]).sqrt();
+        let n: Vec<f64> = (0..3).flat_map(|r| (0..3).map(move |c| (r, c))).map(|(r, c)| m[4 * r + c] / len(r)).collect();
+        if n.iter().all(|x| x.is_finite()) {
+            // `n` holds the three scaled rows' first three lanes, row-major: the diagonal is 0, 4, 8.
+            let (d0, d1, d2) = (n[0], n[4], n[8]);
+            let branch = if d0 + d1 + d2 > 0.0 {
+                3
+            } else {
+                let mut i = if d1 > d0 { 1 } else { 0 };
+                if d2 > [d0, d1, d2][i] {
+                    i = 2;
+                }
+                i
+            };
+            branch_reached[branch] = true;
+        }
         let snan = snan_row(&m_bits);
         let pose = skeleton_reference_local(&m_bits.map(f32::from_bits));
         for i in 0..3 {
@@ -609,14 +643,26 @@ fn fn_825b90_skeleton_reference_local() {
             same_f32(&format!("{what}: rotation {i}"), word(&case.outputs[1], 4 * i), pose.rotation[i].to_bits(), snan);
         }
     }
+    assert!(branch_reached.iter().all(|&r| r), "the rows reach the trace and the three diagonal branches of 0x8231D0: {branch_reached:?}");
+    assert!(nan_rows >= 1, "the vectors keep the NaN-input rows of the OPEN block below: {nan_rows}");
 }
 
+// OPEN 0x00825B90: a NaN among the matrix floats gives a NaN of the other sign. Case 17 of `fn_vectors/00825b90.vec`: m0 =
+// 0x7FC00000 (a quiet NaN), every other float 0 (the other two rows have length 0, so their scale is inf and their lanes
+// 0 * inf). The exe's rotation lane 1 is 0x7FC00000; the port's `skeleton_reference_local` gives 0xFFC00000 there (lanes 0, 2,
+// 3 agree). The same on case 18 (m0 = 0x7FA00000, a signalling NaN: exe 0x7FE00000, port 0xFFE00000 after the quieting) and
+// on the rows that put a quiet or a signalling NaN in any one of m0..m15 (cases 31, 32, 45, 46, ..., 241, 242). Where it
+// comes from (INFERRED, not run): the port's `mercs2_core::d3dx::matrix_to_quaternion` (d3dx.rs:50-52, 65-66) writes
+// `neg_zero - (..) * k`; the exe does `SUBSS` from -0 at 0x8231D0, which hands a NaN operand back unchanged, where a
+// compiled `-0.0 - x` may be a sign flip (`fneg`). The port code is not changed here.
+
 /// `0x87C1C0` (`quat_shortest_rotation`, thiscall with the output through ecx and two direction pointers on the stack).
+/// Partial, so the function stays open: the general and perpendicular paths' values are not compared.
 /// Only the identity exit returns in the harness: the dot above `0.99999` writes `(0, 0, 0, 1)`, and every other row
 /// reaches `_CIsqrt` (`0x9EE730`, an import the emulator does not run), so those rows end `left` at `_CIsqrt`. The returned
 /// rows are compared bit for bit; the left rows must end at `_CIsqrt` and the port must leave the identity branch too.
 #[test]
-fn fn_87c1c0_quat_shortest_rotation() {
+fn fn_87c1c0_quat_shortest_rotation_identity_branch() {
     let v = load(FN_87C1C0, "0x0087c1c0");
     for case in &v.cases {
         let what = format!("case {}", case.index);
@@ -643,11 +689,11 @@ fn fn_87c1c0_quat_shortest_rotation() {
 }
 
 /// `0x886040` (`quat_shortest_rotation_damped`, thiscall: the gain as a float on the stack, the two directions as stack
-/// pointers, the output through ecx). As `0x87C1C0`, only the identity exit returns in the harness: every other row reaches
-/// `_CIsqrt` (`0x9EE730`, an import), so those rows end `left` there. Returned rows are compared bit for bit; left rows must
-/// end at `_CIsqrt` and the port must leave the identity branch too.
+/// pointers, the output through ecx). Partial, so the function stays open: as `0x87C1C0`, only the identity exit returns in
+/// the harness (compared bit for bit); every other row (the general and the perpendicular paths) reaches `_CIsqrt`
+/// (`0x9EE730`, an import), ends `left` there, and is checked only to end at `_CIsqrt`: its values are not compared.
 #[test]
-fn fn_886040_quat_shortest_rotation_damped() {
+fn fn_886040_quat_shortest_rotation_damped_identity_branch() {
     let v = load(FN_886040, "0x00886040");
     for case in &v.cases {
         let what = format!("case {}", case.index);
@@ -681,7 +727,7 @@ fn fn_886040_quat_shortest_rotation_damped() {
 /// `fault` at the post's TLS read (`0x4E57DD`, the harness has no TEB); those rows are asserted to post on the port side,
 /// their values are not captured. Returned rows compare the clock and flags bit for bit and the port posts nothing.
 #[test]
-fn fn_683530_door_update() {
+fn fn_683530_door_update_returned_rows_clock_and_flags() {
     let v = load(FN_683530, "0x00683530");
     for case in &v.cases {
         let what = format!("case {}", case.index);
@@ -727,7 +773,7 @@ fn fn_683530_door_update() {
 /// The branches that read a model state (dangling, gone, and the posts) are not reached and not compared: the state
 /// comes from the exe's own tables, which the harness does not hold.
 #[test]
-fn fn_683c40_door_message() {
+fn fn_683c40_door_message_no_model_branch() {
     let v = load(FN_683C40, "0x00683c40");
     all_returned(&v.cases);
     for case in &v.cases {
