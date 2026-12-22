@@ -1,0 +1,27 @@
+# 0x00843340: PacketRing::reset. esi = the ring (layout in 00843440.yaml); plain ret; no result. memset(ring.data, 0, size * count)
+# (the C runtime's, modelled by `imports: auto`), then for each of the first `count` nodes: next = 0, free = 1; then [esi+0x10] = 0.
+# Branches: count <= 0 skips the node loop (count 0); the loop runs for count 1..3. Head and tail are not written.
+function: 0x00843340
+name: fn_00843340
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+args:
+  - {name: esi, kind: inout, reg: esi, size: 0x34, fields: [
+      {name: head, offset: 0, kind: ptr, to: nodes}, {name: tail, offset: 4, kind: ptr, to: nodes, at: 0x28},
+      {name: nodes, offset: 8, kind: ptr, to: nodes}, {name: data, offset: 0xC, kind: ptr, to: slab},
+      {name: filled, offset: 0x10, kind: int, min: 0, max: 4, edges: bounded, default: 0},
+      {name: size, offset: 0x14, kind: int, min: 8, max: 8, default: 8}, {name: count, offset: 0x18, kind: int, min: 0, max: 3, edges: bounded, default: 3}]}
+  - {name: nodes, kind: heap, size: 0x3C, fields: [
+      {name: n0id, offset: 0, kind: int}, {name: n0data, offset: 4, kind: ptr, to: slab}, {name: n0len, offset: 8, kind: int, min: 0, max: 8, edges: bounded}, {name: n0next, offset: 0xC, kind: ptr, to: nodes, at: 0x14}, {name: n0free, offset: 0x10, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: n1id, offset: 0x14, kind: int}, {name: n1data, offset: 0x18, kind: ptr, to: slab, at: 8}, {name: n1len, offset: 0x1C, kind: int, min: 0, max: 8, edges: bounded}, {name: n1next, offset: 0x20, kind: ptr, to: nodes, at: 0x28}, {name: n1free, offset: 0x24, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: n2id, offset: 0x28, kind: int}, {name: n2data, offset: 0x2C, kind: ptr, to: slab, at: 16}, {name: n2len, offset: 0x30, kind: int, min: 0, max: 8, edges: bounded}, {name: n2next, offset: 0x34, kind: int, default: 0}, {name: n2free, offset: 0x38, kind: u8, min: 0, max: 1, edges: bounded}]}
+  - {name: slab, kind: heap, size: 24}
+capture: ["out:esi", "out:nodes", "out:slab"]
+cases:
+  - {}
+  - {esi: {count: 0, filled: 3}}
+  - {esi: {count: 1, filled: 2}}
+  - {esi: {count: 2}}
+  - {esi: {count: 3, filled: 4}, nodes: {n0free: 0, n1free: 0, n2free: 0}}
+  - {esi: {count: 3, head: 0, tail: 0}}
