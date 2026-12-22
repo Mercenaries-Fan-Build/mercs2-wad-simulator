@@ -1,0 +1,182 @@
+# 0x59B0E0: `gather`. `eax` = the container (its +4 is the first list node: {obj, next}), the stack: `[ebp+8]` = &count, `[ebp+0xC]` = the point (x, y, z f32),
+# `[ebp+0x10]` = the out array of guids, `[ebp+0x14]` = the out array of floats, `[ebp+0x18]` = most, `[ebp+0x1C]` = the guid to skip; pops nothing (`ret`).
+# Walks the nodes while the node and its obj are not null and *count < most (signed): the guid is [obj+0x10]; unless it is the skip guid it asks 0x665AF0
+# for the position (zeros when false), and when [0xBEAE6C] (49.0) > (dx^2 + dz^2) + dy^2 (COMISS / JBE) stores the guid at guids[*count] and, from 0x5857E0 over the
+# pool at 0x17BC228, the float at +4 of the guid's row (0.0 when it has none) at floats[*count], then *count += 1.
+# World: the position world of 0059b3f0.yaml (guids 1..4); the rows pool at 0x17BC228 (flag word +8 = 8, so the lookup runs 0x64A090 over its table at +0x18: 8 slots,
+# multiplier 1, keys +0x34, record pages +0x38, stride 0x20, shift 8) holds rows for guids 1, 2, 3 only (their floats at +4); guid 4 and any other have no row.
+# The list has four nodes, the last one's next points to a node whose obj is 0, which ends the walk (a null next is not reached).
+# Captures the count, the guid array and the float array.
+function: 0x0059B0E0
+name: fn_0059b0e0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+args:
+  - name: cont
+    kind: in
+    size: 8
+    reg: eax
+    fields: [{name: first, offset: 4, kind: ptr, to: n0}]
+  - name: count
+    kind: inout
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 0}]
+  - name: at
+    kind: in
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -8, max: 8, edges: none, default: 0.0}
+      - {name: y, offset: 4, kind: f32, min: -8, max: 8, edges: none, default: 0.0}
+      - {name: z, offset: 8, kind: f32, min: -8, max: 8, edges: none, default: 0.0}
+  - {name: out_g, kind: out, size: 64, fill: 0xCD}
+  - {name: out_f, kind: out, size: 64, fill: 0xCD}
+  - {name: most, kind: int, min: 0, max: 6, edges: bounded, default: 6}
+  - {name: skip, kind: int, min: 0, max: 5, edges: bounded, default: 0}
+  - name: map
+    kind: global
+    address: 0x00DF9C90
+    size: 0x4C
+    fields:
+      - {name: bits, offset: 8, kind: int, edges: none, min: 8, max: 8, default: 8}
+      - {name: flag, offset: 0x34, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: slots, offset: 0x3C, kind: int, edges: none, min: 8, max: 8, default: 8}
+      - {name: mult, offset: 0x40, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: keys, offset: 0x44, kind: ptr, to: wkeys}
+      - {name: idx, offset: 0x48, kind: ptr, to: widx}
+  - name: g_b0
+    kind: global
+    address: 0x00DF9CB0
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, edges: none, min: 256, max: 256, default: 256}]
+  - name: g_b4
+    kind: global
+    address: 0x00DF9CB4
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, edges: none, min: 524320, max: 524320, default: 524320}]
+  - name: g_d00
+    kind: global
+    address: 0x00DF9D00
+    size: 4
+    fields: [{name: v, offset: 0, kind: ptr, to: pages}]
+  - name: rows
+    kind: global
+    address: 0x017BC228
+    size: 0x3C
+    fields:
+      - {name: bits, offset: 8, kind: int, edges: none, min: 8, max: 8, default: 8}
+      - {name: slots, offset: 0x20, kind: int, edges: none, min: 8, max: 8, default: 8}
+      - {name: shape, offset: 0x24, kind: int, edges: none, min: 524320, max: 524320, default: 524320}
+      - {name: mask, offset: 0x28, kind: int, edges: none, min: 256, max: 256, default: 256}
+      - {name: mult, offset: 0x2C, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: keys, offset: 0x34, kind: ptr, to: rkeys}
+      - {name: pages, offset: 0x38, kind: ptr, to: rpages}
+  - name: wkeys
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: k1, offset: 4, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: k2, offset: 8, kind: int, edges: none, min: 2, max: 2, default: 2}
+      - {name: k3, offset: 12, kind: int, edges: none, min: 3, max: 3, default: 3}
+      - {name: k4, offset: 16, kind: int, edges: none, min: 4, max: 4, default: 4}
+  - name: widx
+    kind: heap
+    size: 0x20
+    fill: 0xFF
+    fields:
+      - {name: i1, offset: 4, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: i2, offset: 8, kind: int, edges: none, min: 2, max: 2, default: 2}
+      - {name: i3, offset: 12, kind: int, edges: none, min: 3, max: 3, default: 3}
+      - {name: i4, offset: 16, kind: int, edges: none, min: 4, max: 4, default: 4}
+  - name: pages
+    kind: heap
+    size: 8
+    fields: [{name: p0, offset: 0, kind: ptr, to: recs}]
+  - name: recs
+    kind: heap
+    size: 0xA0
+    fields:
+      - {name: g1x, offset: 0x20, kind: f32, min: -8, max: 8, edges: none, default: 0.0}
+      - {name: g1y, offset: 0x24, kind: f32, min: -8, max: 8, edges: none, default: 0.0}
+      - {name: g1z, offset: 0x28, kind: f32, min: -8, max: 8, edges: none, default: 0.0}
+      - {name: g2x, offset: 0x40, kind: f32, min: -8, max: 8, edges: none, default: 0.0}
+      - {name: g2y, offset: 0x44, kind: f32, min: -8, max: 8, edges: none, default: 0.0}
+      - {name: g2z, offset: 0x48, kind: f32, min: -8, max: 8, edges: none, default: 0.0}
+      - {name: g3x, offset: 0x60, kind: f32, min: -8, max: 8, edges: none, default: 0.0}
+      - {name: g3y, offset: 0x64, kind: f32, min: -8, max: 8, edges: none, default: 0.0}
+      - {name: g3z, offset: 0x68, kind: f32, min: -8, max: 8, edges: none, default: 0.0}
+      - {name: g4x, offset: 0x80, kind: f32, min: -8, max: 8, edges: none, default: 0.0}
+      - {name: g4y, offset: 0x84, kind: f32, min: -8, max: 8, edges: none, default: 0.0}
+      - {name: g4z, offset: 0x88, kind: f32, min: -8, max: 8, edges: none, default: 0.0}
+  - name: rkeys
+    kind: heap
+    size: 0x20
+    fill: 0xFF
+    fields:
+      - {name: k1, offset: 4, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: k2, offset: 8, kind: int, edges: none, min: 2, max: 2, default: 2}
+      - {name: k3, offset: 12, kind: int, edges: none, min: 3, max: 3, default: 3}
+  - name: rpages
+    kind: heap
+    size: 8
+    fields: [{name: p0, offset: 0, kind: ptr, to: rrecs}]
+  - name: rrecs
+    kind: heap
+    size: 0xA0
+    fields:
+      - {name: v1, offset: 0x24, kind: f32, min: -100, max: 100, edges: none, default: 0.0}
+      - {name: v2, offset: 0x44, kind: f32, min: -100, max: 100, edges: none, default: 0.0}
+      - {name: v3, offset: 0x64, kind: f32, min: -100, max: 100, edges: none, default: 0.0}
+  - name: n0
+    kind: heap
+    size: 8
+    fields:
+      - {name: obj, offset: 0, kind: ptr, to: o0}
+      - {name: next, offset: 4, kind: ptr, to: n1}
+  - name: n1
+    kind: heap
+    size: 8
+    fields:
+      - {name: obj, offset: 0, kind: ptr, to: o1}
+      - {name: next, offset: 4, kind: ptr, to: n2}
+  - name: n2
+    kind: heap
+    size: 8
+    fields:
+      - {name: obj, offset: 0, kind: ptr, to: o2}
+      - {name: next, offset: 4, kind: ptr, to: n3}
+  - name: n3
+    kind: heap
+    size: 8
+    fields:
+      - {name: obj, offset: 0, kind: ptr, to: o3}
+      - {name: next, offset: 4, kind: ptr, to: nend}
+  - {name: nend, kind: heap, size: 8, fields: [{name: z, offset: 0, kind: int, edges: none, min: 0, max: 0, default: 0}]}
+  - name: o0
+    kind: heap
+    size: 0x20
+    fields: [{name: guid, offset: 0x10, kind: int, min: 0, max: 5, edges: bounded, default: 1}]
+  - name: o1
+    kind: heap
+    size: 0x20
+    fields: [{name: guid, offset: 0x10, kind: int, min: 0, max: 5, edges: bounded, default: 2}]
+  - name: o2
+    kind: heap
+    size: 0x20
+    fields: [{name: guid, offset: 0x10, kind: int, min: 0, max: 5, edges: bounded, default: 3}]
+  - name: o3
+    kind: heap
+    size: 0x20
+    fields: [{name: guid, offset: 0x10, kind: int, min: 0, max: 5, edges: bounded, default: 4}]
+capture: ["out:count", "out:out_g", "out:out_f"]
+cases:
+  - {rrecs: {v1: 1.5, v2: -2.5, v3: 3.5}, recs: {g1x: 1.0, g2x: 2.0, g3x: 3.0, g4x: 4.0}}
+  - {rrecs: {v1: 1.5, v2: -2.5, v3: 3.5}, recs: {g1x: 1.0, g2x: 6.9, g3x: 7.1, g4x: 4.0}}
+  - {rrecs: {v1: 1.5, v2: -2.5, v3: 3.5}, recs: {g1x: 1.0, g2x: 2.0, g3x: 3.0, g4x: 4.0}, skip: 2}
+  - {rrecs: {v1: 1.5, v2: -2.5, v3: 3.5}, recs: {g1x: 1.0, g2x: 2.0, g3x: 3.0, g4x: 4.0}, most: 2}
+  - {rrecs: {v1: 1.5, v2: -2.5, v3: 3.5}, recs: {g1x: 1.0, g2x: 2.0, g3x: 3.0, g4x: 4.0}, most: 2, count: {v: 2}}
+  - {rrecs: {v1: 1.5, v2: -2.5, v3: 3.5}, recs: {g1x: 1.0, g2x: 2.0, g3x: 3.0, g4x: 4.0}, count: {v: 3}}
+  - {rrecs: {v1: 1.5, v2: -2.5, v3: 3.5}, o1: {guid: 5}, o3: {guid: 5}}
+  - {rrecs: {v1: 1.5, v2: -2.5, v3: 3.5}, o0: {guid: 3}, o1: {guid: 3}, o2: {guid: 3}, o3: {guid: 3}, recs: {g3x: 1.0}}
+  - {at: {x: 0.0, y: 6.0, z: 0.0}, recs: {g1y: 0.0, g2y: 0.5, g3y: -0.5, g4y: 12.0}}
+generate: {seed: 71, count: 90, edges: true}
