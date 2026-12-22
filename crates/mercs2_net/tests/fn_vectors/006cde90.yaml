@@ -1,0 +1,24 @@
+name: "0x6CDE90 net entity table: initialise (edx = table)"
+function: 0x006cde90
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# edx = the 0x17008-byte table. Writes: 0x800 dwords from +0x15008 = 0 (twice), [+0x13004] = 0, [+0x13000] = 0, and the first
+# dword of each of 0x400 records (stride 0x4C from +0) = 0. Returns eax = edx. One path.
+args:
+  - name: tbl
+    kind: inout
+    reg: edx
+    size: 0x17008
+    fields:
+      - {name: r0, offset: 0, kind: int, edges: none}
+      - {name: r1, offset: 0x4C, kind: int, edges: none}
+      - {name: rn, offset: 0x12FB4, kind: int, edges: none}
+      - {name: w13000, offset: 0x13000, kind: int, edges: none}
+      - {name: w13004, offset: 0x13004, kind: int, edges: none}
+      - {name: wa, offset: 0x15008, kind: int, edges: none}
+      - {name: wb, offset: 0x16000, kind: int, edges: none}
+      - {name: wc, offset: 0x17004, kind: int, edges: none}
+capture: [eax, "out:tbl"]
+cases: []
+generate: {seed: 0x6CDE90, count: 2, edges: false}
