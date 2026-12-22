@@ -1,0 +1,11 @@
+name: the sound engine's unit draw, 0x834A80 (the LCG on [0xDFCD1C], Lcg::next_unit)
+function: 0x00834a80
+convention: cdecl
+fpu_cw: 0x027F
+# Reads: [0xDFCD1C], the state. Steps it twice: u = s * 0x19660D + 0x3C6EF35F, x = u * 0x19660D + 0x3C6EF35F.
+# Writes: [0xDFCD1C] = x. Returns xmm0 (f32) = bits(((x & 0xFFFF01FF) | (u >> 16)) >> 9 | 0x3F800000) - 1.0 in [0, 1).
+# No stack argument; ret pops 0. The state is a raw 4-byte global: the all-0x00 and all-0xFF edges and seeded values.
+args:
+  - {name: state, kind: global, address: 0x00DFCD1C, size: 4}
+capture: ["xmm0_lo32", "mem:0x00DFCD1C:4"]
+generate: {seed: 41, count: 200}
