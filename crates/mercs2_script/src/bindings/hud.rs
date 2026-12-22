@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use mercs2_luac::rt::{Function, Lua, MultiValue, Result as LuaResult, Value};
+use mercs2_luac::rt::{Function, IntoLuaMulti, Lua, MultiValue, Result as LuaResult, Value};
 
 use crate::attribution::call_handler;
 use crate::{Guid, SharedHost};
@@ -133,6 +133,22 @@ const TIMES_255: f32 = f32::from_bits(0x437F_0000);
 /// it does for an unknown id (`0x005B5874`: nothing).
 fn slot(id: Option<i64>) -> u64 {
     id.and_then(|v| u64::try_from(v).ok()).unwrap_or(u64::MAX)
+}
+
+/// The failure return of the `_GuiInternal` binders: one nil (`0x0085D5D0`, `[top+4] = 0`, `top += 8`, return 1;
+/// or `0x004B2A50`).
+fn one_nil() -> MultiValue {
+    MultiValue::from_vec(vec![Value::Nil])
+}
+
+/// A number argument as the exe's number reader (`0x0059F780`) hands it over: a number, or a string Lua coerces.
+/// Anything else (nil, a boolean, a table) is "not read" and the binder answers one nil.
+fn number_arg(v: &Value) -> Option<f32> {
+    match v {
+        Value::Number(n) => Some(*n as f32),
+        Value::String(s) => s.to_string_lossy().trim().parse::<f64>().ok().map(|n| n as f32),
+        _ => None,
+    }
 }
 
 pub const REQUIRED: &[Required] = &[
@@ -795,11 +811,17 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
             })?)?;
         }};
     }
+    // Every getter binder (`0x005B5xxx`..`0x005BC570`): an absent id, an unknown id or a widget of the wrong type
+    // (the body answers `None`) pushes one nil (`0x0085D5D0` then `[top+4]=0`, or `0x004B2A50`); there is no default.
     macro_rules! wget {
-        ($name:literal, |$wd:ident| $body:expr, $default:expr) => {{
+        ($name:literal, |$wd:ident| $body:expr) => {{
             let hh = host.clone();
-            b.real($name, lua.create_function(move |_, wid: Option<i64>| {
-                Ok(hh.borrow().hud_ref().and_then(|t| t.get(slot(wid))).map(|$wd| $body).unwrap_or($default))
+            b.real($name, lua.create_function(move |lua, wid: Option<i64>| {
+                let found = hh.borrow().hud_ref().and_then(|t| t.get(slot(wid))).and_then(|$wd| $body);
+                match found {
+                    Some(v) => v.into_lua_multi(lua),
+                    None => Ok(MultiValue::from_vec(vec![Value::Nil])),
+                }
             })?)?;
         }};
     }
@@ -950,15 +972,17 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     })?)?;
     // `0x005B6D70`: the rescale core on the widget (vtbl `+0x5C`).
     let hh = host.clone();
+    // An absent or unknown id answers one nil (`0x005B6D70`, `0x0085D5D0` then `[top+4]=0`); a found widget answers nothing.
     b.real("CorrectWidgetForResolution", lua.create_function(move |_, wid: Option<i64>| {
         let mut host = hh.borrow_mut();
-        let Some(t) = host.hud() else { return Ok(()) };
+        let Some(t) = host.hud() else { return Ok(MultiValue::new()) };
         let wid = slot(wid);
         if t.get(wid).is_none() {
-            return Ok(());
+            return Ok(one_nil());
         }
         t.correct_for_resolution(wid)
-            .map_err(|e| mercs2_luac::rt::Error::RuntimeError(format!("CorrectWidgetForResolution: {e}")))
+            .map_err(|e| mercs2_luac::rt::Error::RuntimeError(format!("CorrectWidgetForResolution: {e}")))?;
+        Ok(MultiValue::new())
     })?)?;
     // `0x005B6E10` takes a boolean and raises without one.
     wset!("SetWidgetUseResolutionCorrection", bool, |w, v| { w.use_resolution_correction = v; });
@@ -1081,13 +1105,14 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // `0x005B7B60`: an Image widget (`[widget+0x10] == 1`) and two numbers, degrees; `0x0061D800` stores them as
     // radians at `+0x1B0`/`+0x1B4` and sets the flag `+0x1B8`. Any other arguments answer nothing.
     let hh = host.clone();
-    b.real("SetImagePieSliceRender", lua.create_function(move |_, (wid, start, end): (Option<i64>, Option<f32>, Option<f32>)| {
+    // An absent id, a widget that is not an Image or a number that is not read answers one nil and stores nothing;
+    // a store answers nothing.
+    b.real("SetImagePieSliceRender", lua.create_function(move |_, (wid, start, end): (Option<i64>, Value, Value)| {
         let mut host = hh.borrow_mut();
-        let Some(i) = host.hud().and_then(|t| t.get_mut(slot(wid))).and_then(|w| w.image.as_mut()) else { return Ok(()) };
-        if let (Some(start), Some(end)) = (start, end) {
-            i.pie = Some([start * DEGREES_TO_RADIANS, end * DEGREES_TO_RADIANS]);
-        }
-        Ok(())
+        let Some(i) = host.hud().and_then(|t| t.get_mut(slot(wid))).and_then(|w| w.image.as_mut()) else { return Ok(one_nil()) };
+        let (Some(start), Some(end)) = (number_arg(&start), number_arg(&end)) else { return Ok(one_nil()) };
+        i.pie = Some([start * DEGREES_TO_RADIANS, end * DEGREES_TO_RADIANS]);
+        Ok(MultiValue::new())
     })?)?;
     // `0x005B7D29` clears the flag byte `+0x1B8`.
     let hh = host.clone();
@@ -1311,7 +1336,12 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let cbs_swf = cbs.clone();
     b.real("SetFlashSwfFile", lua.create_function(move |_, (wid, file, f, ctx): (i64, Option<String>, Option<Function>, Option<Value>)| {
         let mut g = hh.borrow_mut();
-        let Some(tree) = g.hud() else { return Ok(()) };
+        let Some(tree) = g.hud() else { return Ok(MultiValue::new()) };
+        // An unknown id or a widget that is not a Flash one (`[w+0x10] != 6`) answers one nil, before anything is
+        // read or requested (`0x005BA720`, `0x004B2A50`).
+        if !tree.get(slot(Some(wid))).is_some_and(|w| w.flash.is_some()) {
+            return Ok(one_nil());
+        }
         let done = f.as_ref().map(|_| tree.mint_callback());
         if let Some(w) = tree.get_mut(wid as u64).and_then(|w| w.flash.as_mut()) {
             w.swf = file.clone().unwrap_or_default();
@@ -1320,7 +1350,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         if let (Some(id), Some(f)) = (done, f) {
             cbs_swf.borrow_mut().fns.insert(id, (f, super::unpack_ctx(ctx)));
         }
-        Ok(())
+        Ok(MultiValue::new())
     })?)?;
     wset!("SetFlashPlaySpeed", f32, |w, v| { if let Some(f) = w.flash.as_mut() { f.play_speed = v; } });
     wset!("PlayFlash", Option<bool>, |w, _v| { if let Some(f) = w.flash.as_mut() { f.playing = true; } });
@@ -1461,15 +1491,19 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // `SetMinimapRadius` (`0x5B9600` → `0x61FBD0`): the rect becomes the centre +- the radius.
     {
         let hh = host.clone();
-        b.real("SetMinimapRadius", lua.create_function(move |_, (wid, v): (Option<i64>, f32)| {
-            if let Some(t) = hh.borrow_mut().hud() {
-                if t.get_mut(slot(wid)).is_some_and(|w| w.minimap.is_some()) {
-                    if let Err(e) = t.minimap_set_radius(slot(wid), v) {
-                        println!("[hud] SetMinimapRadius widget {}: {e:?}", slot(wid));
-                    }
-                }
+        // An absent id, a widget that is not a Minimap or a radius that is not a number answers one nil (`0x005B9600`,
+        // `0x004B2A50`); a set answers nothing.
+        b.real("SetMinimapRadius", lua.create_function(move |_, (wid, v): (Option<i64>, Value)| {
+            let mut host = hh.borrow_mut();
+            let Some(t) = host.hud() else { return Ok(MultiValue::new()) };
+            if !t.get_mut(slot(wid)).is_some_and(|w| w.minimap.is_some()) {
+                return Ok(one_nil());
             }
-            Ok(())
+            let Some(v) = number_arg(&v) else { return Ok(one_nil()) };
+            if let Err(e) = t.minimap_set_radius(slot(wid), v) {
+                println!("[hud] SetMinimapRadius widget {}: {e:?}", slot(wid));
+            }
+            Ok(MultiValue::new())
         })?)?;
     }
     // The minimap owner is a **player handle**, not a widget id: `mrxguibase.lua:1419` is
@@ -1529,50 +1563,53 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     install_minimap_objectives(lua, &mut b, host)?;
 
     // --- getters: read the real widget state (was fixed defaults) ---
-    wget!("GetWidgetVisible", |w| w.visible, true);
-    wget!("GetWidgetHighlightable", |w| w.highlightable, false);
-    wget!("GetWidgetIgnoresPause", |w| w.ignores_pause, false);
-    wget!("GetWidgetSleep", |w| w.sleep, false);
+    wget!("GetWidgetVisible", |w| Some(w.visible)); // 0x005B5920
+    wget!("GetWidgetHighlightable", |w| Some(w.highlightable)); // 0x005B5310
+    wget!("GetWidgetIgnoresPause", |w| Some(w.ignores_pause)); // 0x005B5AA0
+    wget!("GetWidgetSleep", |w| Some(w.sleep)); // 0x005B5CE0
     // `0x005B5FE0`: each axis is tested against 1 and 2 (1 → 1.0, 2 → 0.0, else −1.0), the vertical one
     // too, though the vertical anchor is stored as 3 top / 4 bottom / 2 centre: a bottom or top anchor
     // reads back as −1.0.
     wget!("GetWidgetAnchoring", |w| {
         let axis = |v: u32| match v { 1 => 1.0f32, 2 => 0.0, _ => -1.0 };
-        (axis(w.h_anchor), axis(w.v_anchor))
-    }, (0.0f32, 0.0f32));
+        Some((axis(w.h_anchor), axis(w.v_anchor)))
+    });
     // Four returns, not two — see the `SetWidgetLocation` note above.
     wget!("GetWidgetLocation",
-        |w| (w.location[0], w.location[1], w.location[2], w.location[3]),
-        (0.0f32, 0.0f32, 0.0f32, 0.0f32));
+        |w| Some((w.location[0], w.location[1], w.location[2], w.location[3]))); // 0x005B51A0
     wget!("GetWidgetCorrectedLocation",
-        |w| (w.corrected_location[0], w.corrected_location[1], w.corrected_location[2], w.corrected_location[3]),
-        (0.0f32, 0.0f32, 0.0f32, 0.0f32));
-    wget!("GetWidgetColor", |w| (w.color[0] * TIMES_255, w.color[1] * TIMES_255, w.color[2] * TIMES_255, w.color[3] * TIMES_255), (255.0f32, 255.0f32, 255.0f32, 255.0f32));
+        |w| Some((w.corrected_location[0], w.corrected_location[1], w.corrected_location[2], w.corrected_location[3]))); // 0x005B54B0
+    wget!("GetWidgetColor", |w| Some((w.color[0] * TIMES_255, w.color[1] * TIMES_255, w.color[2] * TIMES_255, w.color[3] * TIMES_255))); // 0x005B5750
     // `0x005B7300`: the rotation in degrees (× `[0x00BEAB1C]`), 360 taken off while it is above 360.
+    // A widget that is neither an Image nor a Sprite (type 1 / 7) answers nil (`0x005B7318`).
     wget!("GetImageRotation", |w| {
-        let radians = w.image.as_ref().map(|i| i.rotation).or(w.sprite.as_ref().map(|s| s.rotation)).unwrap_or(0.0);
+        let radians = w.image.as_ref().map(|i| i.rotation).or(w.sprite.as_ref().map(|s| s.rotation))?;
         let mut degrees = radians * RADIANS_TO_DEGREES;
         while 360.0 < degrees {
             degrees -= 360.0;
         }
-        degrees
-    }, 0.0f32);
-    wget!("GetImageTextureCoordinates", |w| { let c = w.image.as_ref().map(|i| i.tex_coords).unwrap_or([0.0, 0.0, 1.0, 1.0]); (c[0], c[1], c[2], c[3]) }, (0.0f32, 0.0f32, 1.0f32, 1.0f32));
-    wget!("GetTextText", |w| w.text.as_ref().map(|x| x.text.clone()).unwrap_or_default(), String::new());
-    wget!("GetTextWrapping", |w| w.text.as_ref().map(|x| x.wrapping).unwrap_or(false), false);
-    // `0x005B84F0`: one nil for an absent id, an unknown id or a widget that is not a Text one; else `+0x150`.
-    let hh = host.clone();
-    b.real("GetTextJustification", lua.create_function(move |_, wid: Option<i64>| {
-        let host = hh.borrow();
-        let value = host.hud_ref().and_then(|t| t.get(slot(wid))).and_then(|w| w.text.as_ref()).map(|x| Value::Number(f32::from(x.justification)));
-        Ok(MultiValue::from_vec(vec![value.unwrap_or(Value::Nil)]))
-    })?)?;
-    wget!("GetTextScale", |w| w.text.as_ref().map(|x| x.scale).unwrap_or(1.0), 1.0f32);
+        Some(degrees)
+    });
+    // `0x005B75C0`: nil unless the widget is an Image (type 1).
+    wget!("GetImageTextureCoordinates", |w| w.image.as_ref().map(|i| (i.tex_coords[0], i.tex_coords[1], i.tex_coords[2], i.tex_coords[3])));
+    // the Text getters answer nil unless the widget is Text (type 2): `0x005B7EC0`, `0x005B8170`, `0x005B86D0`, `0x005B8240`, `0x005B8310`
+    wget!("GetTextText", |w| w.text.as_ref().map(|x| x.text.clone()));
+    wget!("GetTextWrapping", |w| w.text.as_ref().map(|x| x.wrapping));
+    // `0x005B84F0`: one nil for an absent id, an unknown id or a widget that is not a Text one; else `+0x150` as the
+    // word `0x00BB65F4` "left" / `0x00BB65FC` "right" / `0x00BB6604` "center", nil (a NULL string, `0x0085D9F0`) for any other value.
+    wget!("GetTextJustification", |w| w.text.as_ref().and_then(|x| match x.justification {
+        0 => Some("left".to_string()),
+        1 => Some("right".to_string()),
+        2 => Some("center".to_string()),
+        _ => None,
+    }));
+    wget!("GetTextScale", |w| w.text.as_ref().map(|x| x.scale));
     // Text metrics: a rough monospace estimate off the real string + scale (renderer refines later).
-    wget!("GetTextWidth", |w| w.text.as_ref().map(|x| x.text.chars().count() as f32 * 8.0 * x.scale).unwrap_or(0.0), 0.0f32);
-    wget!("GetTextHeight", |w| w.text.as_ref().map(|x| 16.0 * x.scale).unwrap_or(0.0), 0.0f32);
-    wget!("GetFlashPlaySpeed", |w| w.flash.as_ref().map(|f| f.play_speed).unwrap_or(1.0), 1.0f32);
-    wget!("GetMovieCurrentFrameNumber", |w| w.movie.as_ref().map(|m| m.frame as i64).unwrap_or(0), 0i64);
+    wget!("GetTextWidth", |w| w.text.as_ref().map(|x| x.text.chars().count() as f32 * 8.0 * x.scale));
+    wget!("GetTextHeight", |w| w.text.as_ref().map(|x| 16.0 * x.scale));
+    // `0x005BA930`: nil unless the widget is Flash (type 6); `0x005BC570`: nil unless Movie (type 4)
+    wget!("GetFlashPlaySpeed", |w| w.flash.as_ref().map(|f| f.play_speed));
+    wget!("GetMovieCurrentFrameNumber", |w| w.movie.as_ref().map(|m| m.frame as i64));
     let hh = host.clone();
     // Returns (idList, size) — the game destructures `local tIds, nSize = GetWidgetChildren(uId)`.
     b.real("GetWidgetChildren", lua.create_function(move |lua, wid: i64| {
