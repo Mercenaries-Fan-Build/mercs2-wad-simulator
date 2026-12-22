@@ -1,0 +1,122 @@
+# 0x588D90 Store::make (stimulus.rs): makes one stimulus record at a guid's place. Registers/stack read before writing:
+#   eax = guid (kept in edi); stack (cdecl, caller pops): [esp+4] flags, [esp+8] flags2, [esp+0xC] range (f32), [esp+0x10] row (a pointer to
+#   {seen, heard} or 0). Returns the record in eax (0 when none).
+# Calls: 0x665AF0 (GetTransform; edi = guid, esi = 0x20-byte buffer; al) - its port equivalent is the `Places` trait, so the spec replaces its
+#   first 0x53 bytes (poke below) with a 0x53-byte stub that answers from the global block G = 0x017C9000 (+0: answers when non-zero,
+#   +4..+0x24 the 0x20 bytes it leaves in the caller's buffer: position, counter, rotation). The exe's own table walk is not run;
+#   0x5857E0 on 0x17BD308 (the Stimulus row of the guid: the table at 0x17BD320 laid out as the exe's reader reads it), 0x589000 (slot body
+#   0x248E0E0: refuses when [0xDFBD77] != 0 or [0x17B6FF8] >= 0x3CF, allocates 0x98 bytes through 0x84AC20 and zeroes +0x88/+0x8C/+0x90),
+#   0x5891C0 (slot body 0x2918000) with 0x589060, the table insert 0x58C980, the list choice 0x588ED0 (-> 0x579830 body 0x4E5640) and
+#   the list move 0x5892A0 (body 0x697690) all run as the exe has them.
+# Writes: the record (0x98 bytes at the allocator's block 0x0C000000), [0x1175E50] = 0, [0x1175E48] += 1, [0x17B6FF8] += 1, the keys/values
+#   of the id table, the list head and node, the id pool's first index.
+# The four SecuROM-region data cells the slot bodies read are poked with the values the dump holds (read this session):
+#   [0x246017C] = 0xFFFFF000 (the id pool's lowest id), [0x2460510] = -1 (a record in no list), [0x245FE00] = 1 (the byte 0x5891C0 hands
+#   0x588ED0), [0x24605CC] = 6 (the bits 0x4E5640 tests).
+# Globals: [0x1175DD7] = 1 (the system runs: 0x248E0E0 else takes a computed jump), [0xDFBD77] (client), [0x17BD310] = 8 (the Stimulus table's
+#   own flags word: bit 3 set = the plain table at +0x18), the table at 0x17BD320 (+8 slots 4, +0xC stride 8, +0xE shift 2, +0x10 4,
+#   +0x14 multiplier 1, +0x1C keys, +0x20 blocks), the id pool [0x1175E4C].
+# Branches and the cases that reach them: no transform (tr.flag 0); row given (default) / row from the table (row null, guid 0x1001 hit) /
+#   no row (row null, guid 0x1002 or 0x1005 miss); range or heard above 0 / neither (seen 0 heard 0, NaN, negative); client; table full
+#   (count 0x3CF) and one below (0x3CE); id probe collision (k248/k249 set); pool first == last and first != last; stamp above and below the
+#   record's heap word (0): generated.
+name: fn_00588d90
+function: 0x00588d90
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+max_steps: 20000
+poke:
+  - {address: 0x00665AF0, bytes: "803D00907C0100744A8B0D04907C01890E8B0D08907C01894E048B0D0C907C01894E088B0D10907C01894E0C8B0D14907C01894E108B0D18907C01894E148B0D1C907C01894E188B0D20907C01894E1CB001C330C0C3"}
+  - {address: 0x0246017C, bytes: "00F0FFFF"}
+  - {address: 0x02460510, bytes: "FFFFFFFF"}
+  - {address: 0x0245FE00, bytes: "01000000"}
+  - {address: 0x024605CC, bytes: "06000000"}
+  - {address: 0x017B6FB8, bytes: "B86F7B01B86F7B010000000000000000C86F7B01C86F7B010000000000000000D86F7B01D86F7B010000000000000000E86F7B01E86F7B010000000000000000"}
+args:
+  - {name: guid, kind: int, reg: eax, default: 0x1001, edges: none}
+  - {name: flags, kind: int, default: 0x23, edges: none}
+  - {name: flags2, kind: int, default: 0, edges: none}
+  - {name: range, kind: f32, min: -2, max: 20, default: 3.0}
+  - {name: row, kind: in, size: 8, fields: [{name: seen, offset: 0, kind: f32, min: -2, max: 90, default: 12.5}, {name: heard, offset: 4, kind: f32, min: -2, max: 90, default: 4.0}]}
+  - {name: g_run, kind: global, address: 0x01175DD7, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 1, max: 1, default: 1, edges: none}]}
+  - {name: g_client, kind: global, address: 0x00DFBD77, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 0, edges: bounded}]}
+  - {name: g_tflags, kind: global, address: 0x017BD310, size: 4, fields: [{name: v, offset: 0, kind: int, min: 8, max: 8, default: 8, edges: none}]}
+  - name: g_table
+    kind: global
+    address: 0x017BD320
+    size: 0x24
+    fields:
+      - {name: slots, offset: 0x08, kind: int, min: 4, max: 4, default: 4, edges: none}
+      - {name: stride, offset: 0x0C, kind: u16, min: 8, max: 8, default: 8, edges: none}
+      - {name: shift, offset: 0x0E, kind: u8, min: 2, max: 2, default: 2, edges: none}
+      - {name: blocks_n, offset: 0x10, kind: int, min: 4, max: 4, default: 4, edges: none}
+      - {name: mult, offset: 0x14, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: keys, offset: 0x1C, kind: ptr, to: skeys}
+      - {name: blocks, offset: 0x20, kind: ptr, to: sblocks}
+  - {name: skeys, kind: heap, size: 16, fill: 0xFF, fields: [{name: k0, offset: 0, kind: int, min: -1, max: -1, default: -1, edges: none}, {name: k1, offset: 4, kind: int, min: -1, max: -1, default: 0x1001, edges: none}, {name: k2, offset: 8, kind: int, min: -1, max: -1, default: -1, edges: none}, {name: k3, offset: 12, kind: int, min: -1, max: -1, default: -1, edges: none}]}
+  - {name: sblocks, kind: heap, size: 16, fields: [{name: b0, offset: 0, kind: ptr, to: srows}]}
+  - {name: srows, kind: heap, size: 32, fields: [{name: s1, offset: 8, kind: f32, min: -2, max: 90, default: 30.0, edges: none}, {name: h1, offset: 12, kind: f32, min: -2, max: 90, default: 7.0, edges: none}]}
+  - {name: g_pool, kind: global, address: 0x01175E4C, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x017C9100, max: 0x017C9100, default: 0x017C9100, edges: none}]}
+  - name: pool
+    kind: global
+    address: 0x017C9100
+    size: 16
+    fields:
+      - {name: nexts, offset: 0, kind: int, min: 0x017C9200, max: 0x017C9200, default: 0x017C9200, edges: none}
+      - {name: base, offset: 4, kind: int, min: -4096, max: -4096, default: -4096, edges: none}
+      - {name: first, offset: 8, kind: int, min: 0, max: 5, default: 0, edges: bounded}
+      - {name: last, offset: 12, kind: int, min: 0, max: 0xFFF, default: 0xFFF, edges: none}
+  - {name: pnexts, kind: global, address: 0x017C9200, size: 16, fields: [{name: n0, offset: 0, kind: u16, min: 1, max: 1, default: 1, edges: none}, {name: n1, offset: 2, kind: u16, min: 2, max: 2, default: 2, edges: none}, {name: n5, offset: 10, kind: u16, min: 6, max: 6, default: 6, edges: none}]}
+  - {name: g_records, kind: global, address: 0x01175E48, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0x3FF, default: 0, edges: none}]}
+  - {name: g_ready, kind: global, address: 0x01175E50, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: none}]}
+  - {name: g_count, kind: global, address: 0x017B6FF8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0x3D0, default: 0, edges: bounded}]}
+  # slots 248..251 of the id table's keys (0x17B8450 + 4 * 248): the slot the default id's key lands on (first 0: key 0x88647000 % 0x514 = 248)
+  - {name: g_keys, kind: global, address: 0x017B8830, size: 0x10, fields: [{name: k248, offset: 0, kind: int, min: 0, max: 9, default: 0, edges: none}, {name: k249, offset: 4, kind: int, min: 0, max: 9, default: 0, edges: none}, {name: k250, offset: 8, kind: int, min: 0, max: 9, default: 0, edges: none}]}
+  - name: g_tr
+    kind: global
+    address: 0x017C9000
+    size: 0x24
+    fields:
+      - {name: ok, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: bounded}
+      - {name: px, offset: 4, kind: f32, min: -50, max: 50, default: 1.5, edges: none}
+      - {name: py, offset: 8, kind: f32, min: -50, max: 50, default: 2.5, edges: none}
+      - {name: pz, offset: 12, kind: f32, min: -50, max: 50, default: -3.5, edges: none}
+      - {name: stamp, offset: 16, kind: int, default: 7, edges: all}
+      - {name: qx, offset: 20, kind: f32, min: -1, max: 1, default: 0.25, edges: none}
+      - {name: qy, offset: 24, kind: f32, min: -1, max: 1, default: 0.5, edges: none}
+      - {name: qz, offset: 28, kind: f32, min: -1, max: 1, default: -0.5, edges: none}
+      - {name: qw, offset: 32, kind: f32, min: -1, max: 1, default: 0.75, edges: none}
+capture: [eax, "mem:0x0C000000:0x98", "mem:0x01175E48:4", "mem:0x01175E50:1", "mem:0x017B6FF8:4", "mem:0x017B6FB8:0x40", "mem:0x017B8830:0x20", "mem:0x017B73E0:0x20", "mem:0x017B8F54:0x10", "mem:0x017B7B04:0x10", "mem:0x01175E4C:4", "mem:0x017C9100:0x10"]
+cases:
+  - {}
+  - {row: null}
+  - {row: null, guid: 0x1002}
+  - {row: null, guid: 0x1002, range: 0.0}
+  - {row: null, guid: 0x1002, range: 5.0}
+  - {row: {seen: 0.0, heard: 4.0}}
+  - {row: {seen: 6.0, heard: 0.0}}
+  - {row: {seen: 0.0, heard: 0.0}}
+  - {row: {seen: -1.0, heard: 0.0}, range: 9.0}
+  - {row: {seen: nan, heard: nan}}
+  - {g_tr: {ok: 0}}
+  - {g_client: {v: 1}}
+  - {g_count: {v: 0x3CF}}
+  - {g_count: {v: 0x3CE}}
+  - {g_count: {v: 0x3D0}}
+  - {g_keys: {k248: 5}}
+  - {g_keys: {k248: 5, k249: 7, k250: 9}}
+  - {pool: {first: 5}}
+  - {pool: {first: 5, last: 5}}
+  - {pool: {first: 0, last: 0}}
+  - {flags: 0x3B, flags2: 0}
+  - {flags: 0x800003B, flags2: 0x40}
+  - {g_tr: {stamp: 0}}
+  - {g_tr: {stamp: -1}}
+  - {g_records: {v: 5}, g_ready: {v: 0}}
+generate: {seed: 9, count: 60, edges: true}
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
