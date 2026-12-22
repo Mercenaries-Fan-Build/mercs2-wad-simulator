@@ -1,0 +1,76 @@
+# 0x589060 Record::init (stimulus.rs): the fields a new stimulus record starts with. Read before writing:
+#   ecx = the record, stack (ret 8) [esp+4] flags, [esp+8] flags2, edx = count, xmm1 = range (f32). Returns al = 1.
+# It writes: +0x00 flags, +0x04 flags2, +0x58 +0x5C +0x60 = 0, +0x44 +0x48 = 0, +0x78 +0x7C +0x80 = 0, +0x68 +0x6C +0x70 = 0, +0x4C |= 2,
+#   +0x74 = 0, +0x84 = 1, +0x50 (0 for range 0, 2 for [0xDF5B1C] = 86401.0, else 1; a NaN is "equal" through the parity test, so 1... read from
+#   the bytes: UCOMISS + LAHF + TEST AH,0x44 + JP), +0x64 (0.3 when [0xB9B688] > range; 86400.0 [0xB9B68C] when range > it; else range),
+#   +0x28..+0x30 and +0x34..+0x3C from the origin [0x11766F0..], +0x40 the id: from the id pool [0x1175E4C] when count is 0 (id = base + first,
+#   first moves on unless first == last), else count; for count above 0 also flags |= 0x2000000, +0x04 re-stored, +0x44 = count and 0x58B880
+#   (stdcall, record, 0, 0: stubbed, its call recorded).
+name: fn_00589060
+function: 0x00589060
+convention: stdcall
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+max_steps: 20000
+stubs:
+  - {name: b880, convention: stdcall, args: [{name: rec}, {name: a}, {name: b}], returns: 0, at: 0x0058B880}
+args:
+  - name: rec
+    kind: inout
+    reg: ecx
+    size: 0x98
+    fields:
+      - {name: bits, offset: 0x4C, kind: int, min: 0, max: 5, edges: none, default: 1}
+      - {name: kind, offset: 0x50, kind: int, min: 0, max: 3, edges: none, default: 3}
+      - {name: seen, offset: 0x58, kind: f32, min: 1, max: 9, edges: none, default: 4.0}
+      - {name: heard, offset: 0x5C, kind: f32, min: 1, max: 9, edges: none, default: 5.0}
+      - {name: age, offset: 0x60, kind: f32, min: 1, max: 9, edges: none, default: 6.0}
+      - {name: owner, offset: 0x44, kind: int, min: 1, max: 9, edges: none, default: 7}
+      - {name: source, offset: 0x48, kind: int, min: 1, max: 9, edges: none, default: 8}
+      - {name: t0, offset: 0x78, kind: f32, min: 1, max: 9, edges: none, default: 1.5}
+      - {name: t1, offset: 0x7C, kind: f32, min: 1, max: 9, edges: none, default: 2.5}
+      - {name: fade, offset: 0x80, kind: f32, min: 1, max: 9, edges: none, default: 3.5}
+      - {name: cx, offset: 0x68, kind: f32, min: 1, max: 9, edges: none, default: 1.0}
+      - {name: centred, offset: 0x74, kind: u8, min: 0, max: 1, edges: none, default: 1}
+      - {name: live, offset: 0x84, kind: u8, min: 0, max: 1, edges: none, default: 0}
+      - {name: sx, offset: 0x28, kind: f32, min: 1, max: 9, edges: none, default: 2.0}
+      - {name: tz, offset: 0x38, kind: f32, min: 1, max: 9, edges: none, default: 3.0}
+      - {name: life, offset: 0x64, kind: f32, min: 1, max: 9, edges: none, default: 9.0}
+  - {name: flags, kind: int, default: 0x23, edges: none}
+  - {name: flags2, kind: int, default: 0x5, edges: none}
+  - {name: count, kind: int, reg: edx, min: -3, max: 3, default: 0, edges: bounded}
+  - {name: range, kind: f32, reg: xmm1, min: -2, max: 200000, default: 0.0}
+  - {name: g_pool, kind: global, address: 0x01175E4C, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x017C9100, max: 0x017C9100, default: 0x017C9100, edges: none}]}
+  - name: pool
+    kind: global
+    address: 0x017C9100
+    size: 16
+    fields:
+      - {name: nexts, offset: 0, kind: int, min: 0x017C9200, max: 0x017C9200, default: 0x017C9200, edges: none}
+      - {name: base, offset: 4, kind: int, min: -4096, max: -4096, default: -4096, edges: none}
+      - {name: first, offset: 8, kind: int, min: 0, max: 5, default: 0, edges: bounded}
+      - {name: last, offset: 12, kind: int, min: 0, max: 0xFFF, default: 0xFFF, edges: none}
+  - {name: pnexts, kind: global, address: 0x017C9200, size: 16, fields: [{name: n0, offset: 0, kind: u16, min: 1, max: 1, default: 1, edges: none}, {name: n1, offset: 2, kind: u16, min: 2, max: 2, default: 2, edges: none}, {name: n5, offset: 10, kind: u16, min: 6, max: 6, default: 6, edges: none}]}
+capture: ["out:rec", "mem:0x017C9100:0x10", calls]
+cases:
+  - {}
+  - {range: 0.1}
+  - {range: 0.3}
+  - {range: 5.0}
+  - {range: 86400.0}
+  - {range: 86400.5}
+  - {range: 100000.0}
+  - {range: 86401.0}
+  - {range: 150000.0, count: 4}
+  - {range: -1.0}
+  - {range: nan}
+  - {range: inf}
+  - {range: -inf}
+  - {count: 4}
+  - {count: -3}
+  - {count: 1, range: 90000.0, flags: 0x2B, flags2: 0x40}
+  - {pool: {first: 5, last: 5}}
+  - {pool: {first: 5, last: 0xFFF}}
+  - {flags: 0x80000000, flags2: 0xFFFFFFFF, range: 12.0}
+generate: {seed: 61, count: 40, edges: true}
