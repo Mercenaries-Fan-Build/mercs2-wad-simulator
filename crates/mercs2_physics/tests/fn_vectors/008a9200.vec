@@ -1,0 +1,15 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x008a9200
+# name: hkpSphereShape vtable slot 11 (0xB56F9C + 0x2C), 0x8A9200 (SphereShape::positive_extent, shape.rs)
+# spec_sha256: 2ae61de47da08fd9169966c2b63a771822dceaf491d4a1bee882a26331b29eb8
+# convention: stdcall
+# pops: 4
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: out:out16
+# captures: out:out
+# cases: 1
+0	returned	-		00000000000000000000000000000000
