@@ -1,0 +1,29 @@
+# 0x745800 with no asset held ([edi+0x28] = 0, TEST at 0x745808 sets ZF and the slot body's `je` at 0x745810 skips the release):
+# no stream-manager call; the map is freed when set. See 00745800.yaml.
+function: 0x00745800
+name: fn_00745800_sampler_destruct_nohold
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+stubs:
+  - name: release
+    convention: stdcall
+    at: 0x00873F80
+    args: [{name: prio, reg: ecx}, {name: asset, reg: esi, bytes: 0x20}, {name: mgr}]
+    returns: 0
+  - name: free
+    convention: cdecl
+    at: 0x0084ACD0
+    args: [{name: p, reg: esi}]
+    returns: 0
+args:
+  - {name: node, kind: inout, size: 0x44, reg: ecx, fields: [
+      {name: head, offset: 8, kind: u16, default: 0x000B},
+      {name: held, offset: 0x28, kind: int, default: 0, edges: none},
+      {name: map, offset: 0x2C, kind: int, default: 0x00ABCD00}]}
+  - {name: mgr, kind: global, address: 0x01176630, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x5A5A1234}]}
+capture: ["out:node", calls]
+cases:
+  - {}
+  - {node: {map: 0}}
