@@ -1,0 +1,14 @@
+name: "0x6CDF60 entity table holder: allocate (allocator answers nothing)"
+function: 0x006cdf60
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# As 006cdf60_ok.yaml with the allocator answering 0: [this+0x1C] = 0 and nothing else is written.
+stubs:
+  - {name: alloc, convention: cdecl, args: [{name: size}, {name: flag}], returns: 0, at: 0x0084AC20}
+args:
+  - {name: self, kind: this, size: 0x20}
+capture: [this, calls]
+cases:
+  - {}
+generate: {seed: 0x6CDF61, count: 3, edges: true}
