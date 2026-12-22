@@ -1,0 +1,31 @@
+# 0x00843440: PacketRing::pop. esi = the ring (0x34 bytes: +0 head node, +4 tail node, +8 nodes, +0xC data blocks, +0x10 filled count,
+# +0x14 block size, +0x18 node count, +0x1C a CRITICAL_SECTION of 0x18 bytes); plain ret; eax = the node popped or 0.
+# Takes the section (EnterCriticalSection through the import, modelled by `imports: auto`), reads [+0x10] and [+0], and leaves the section on every path.
+# Nodes are 0x14 bytes: +0 id, +4 data, +8 length, +0xC next, +0x10 free byte; here three nodes linked n0 -> n1 -> n2.
+# Branches: filled == 0 -> returns 0, nothing written (cases filled 0); head null with filled != 0 -> returns 0 (cases head null);
+# filled becomes 0 after the decrement -> head, tail and the node's next cleared (filled 1); otherwise head = node.next (filled 2, 3, 4).
+function: 0x00843440
+name: fn_00843440
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+args:
+  - {name: esi, kind: inout, reg: esi, size: 0x34, fields: [
+      {name: head, offset: 0, kind: ptr, to: nodes}, {name: tail, offset: 4, kind: ptr, to: nodes, at: 0x28},
+      {name: nodes, offset: 8, kind: ptr, to: nodes}, {name: data, offset: 0xC, kind: ptr, to: slab},
+      {name: filled, offset: 0x10, kind: int, min: 0, max: 4, edges: bounded, default: 0},
+      {name: size, offset: 0x14, kind: int, min: 8, max: 8, default: 8}, {name: count, offset: 0x18, kind: int, min: 3, max: 3, default: 3}]}
+  - {name: nodes, kind: heap, size: 0x3C, fields: [
+      {name: n0data, offset: 4, kind: ptr, to: slab}, {name: n0len, offset: 8, kind: int, min: 0, max: 8, edges: bounded}, {name: n0next, offset: 0xC, kind: ptr, to: nodes, at: 0x14}, {name: n0free, offset: 0x10, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: n1data, offset: 0x18, kind: ptr, to: slab, at: 8}, {name: n1next, offset: 0x20, kind: ptr, to: nodes, at: 0x28}, {name: n1free, offset: 0x24, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: n2data, offset: 0x2C, kind: ptr, to: slab, at: 16}, {name: n2next, offset: 0x34, kind: int, default: 0}, {name: n2free, offset: 0x38, kind: u8, min: 0, max: 1, edges: bounded}]}
+  - {name: slab, kind: heap, size: 24}
+capture: [eax, "out:esi", "out:nodes"]
+cases:
+  - {}
+  - {esi: {filled: 1}}
+  - {esi: {filled: 2}}
+  - {esi: {filled: 3}}
+  - {esi: {filled: 4, head: 0}}
+  - {esi: {filled: 0, head: 0}}
+  - {esi: {filled: 2, tail: 0}}
