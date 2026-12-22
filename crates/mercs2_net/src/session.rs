@@ -43,6 +43,80 @@ pub struct Session {
     /// `+0x1C8`: the manager's records, [`RECORD_SIZE`] bytes each; the count at `+0x1C4` is the length (the reset
     /// `0x6C8ADC` zeroes it). Each starts with a NUL-terminated name (`0x6C95E0` looks a record up by it).
     pub records: Vec<[u8; RECORD_SIZE]>,
+    /// The manager's lobby fields the methods `0x6C9750..0x6CC110` read and write.
+    pub lobby: Lobby,
+    /// The fields of the transport object (`+0x144`) and of the object at its `+0x3C` that those methods read and write.
+    pub transport: TransportFields,
+}
+
+/// The manager's fields (offsets from the manager, `0x14CF228`) the lobby methods use, every one zero after the reset
+/// `0x6C8A20`. The interface methods of the vtable `0xBCFEB0` run with `this` = manager + `0x14`, those of `0xBCFFB0` with
+/// manager + `0x18`, those of `0xBD0040` with manager + `0x1C`; every offset here is from the manager itself.
+#[derive(Clone, Debug)]
+pub struct Lobby {
+    /// `+0x159`: a byte, 1 after `0x6C9B00` leaves the transport not in state 2, 0 after `0x6C9E00`.
+    pub flag_159: u8,
+    /// `+0x15A`: a byte, 0 after `0x6C9E00` when `[[0x1175C7C]+4]` is `0x51BFF7B1`.
+    pub flag_15a: u8,
+    /// `+0x15B`: a byte, 1 after `0x6C9DD0`.
+    pub flag_15b: u8,
+    /// `+0x15C`: a byte, 0 after `0x6C9B00`; `0x6CC080` tests it for 1.
+    pub flag_15c: u8,
+    /// `+0x160`: a float (as bits): `0x6C9B00` stores `[0x17C0DF4]` converted from int, the reset 0.
+    pub field_160: u32,
+    /// `+0x164`: a float (as bits): `0x6C9DD0` stores 0, `0x6C97B0` stores `[0xB977CC]`, the reset 0.
+    pub field_164: u32,
+    /// `+0x168`, `+0x16C`, `+0x170`, `+0x174`: dwords the reset zeroes; `0x6CA470` stores 2 in `+0x170`, `0x6CA560` and `0x6CA640` store 0 / 1 and 1 in `+0x170` / `+0x174`.
+    pub field_168: u32,
+    pub field_16c: u32,
+    pub field_170: u32,
+    pub field_174: u32,
+    /// `+0x178`: 64 bytes, the name `0x6CA470` copies (`strncpy`, 0x40 bytes); the reset zeroes it.
+    pub name_178: [u8; 0x40],
+    /// `+0x1B8`: a dword the reset and `0x6CA3F0`..`0x6CA640` zero.
+    pub field_1b8: u32,
+    /// `+0x1BC`: a byte the reset, `0x6CA3F0`..`0x6CA640` and `0x6CBE80` zero.
+    pub field_1bc: u8,
+    /// `+0xDA64`: a byte, 1 after `0x6CBAA0`.
+    pub field_da64: u8,
+    /// `+0xDA65`: `0x1680` bytes the reset and `0x6CA3F0`..`0x6CA640` zero.
+    pub block_da65: Vec<u8>,
+    /// `+0xF125`: a byte, 1 after `0x6CA2A0`.
+    pub field_f125: u8,
+}
+
+impl Lobby {
+    /// The state the reset `0x6C8A20` leaves.
+    pub fn zeroed() -> Lobby {
+        Lobby {
+            flag_159: 0,
+            flag_15a: 0,
+            flag_15b: 0,
+            flag_15c: 0,
+            field_160: 0,
+            field_164: 0,
+            field_168: 0,
+            field_16c: 0,
+            field_170: 0,
+            field_174: 0,
+            name_178: [0; 0x40],
+            field_1b8: 0,
+            field_1bc: 0,
+            field_da64: 0,
+            block_da65: vec![0; 0x1680],
+            field_f125: 0,
+        }
+    }
+}
+
+/// What the lobby methods read and write of the transport (`[manager+0x144]`) and of the object at its `+0x3C` (the up flag at
+/// `+9` and the state at `[+0x3C]+0x24` are [`Connection`]'s).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TransportFields {
+    /// transport `+0x1C`: the phase `0x6C97B0` sets to 0xB, `0x6C9B00` to 2.
+    pub phase: u32,
+    /// `[transport+0x3C]+8`: a byte.
+    pub inner_ready: u8,
 }
 
 /// The size of one record of the manager's array at `+0x1C8`, the stride of `0x6C95E0` (`add esi,0xD8`).
@@ -65,7 +139,17 @@ impl Default for Session {
 
 impl Session {
     fn with(role: Role, slots: [Option<u32>; MAX_PLAYERS]) -> Session {
-        Session { role, slots, enabled: true, player2_name: String::new(), connection: None, server_online: false, records: Vec::new() }
+        Session {
+            role,
+            slots,
+            enabled: true,
+            player2_name: String::new(),
+            connection: None,
+            server_online: false,
+            records: Vec::new(),
+            lobby: Lobby::zeroed(),
+            transport: TransportFields::default(),
+        }
     }
 
     /// The network manager as its static constructor `0x6C8C60` and reset `0x6C8A20` leave it, before any
@@ -86,11 +170,16 @@ impl Session {
         Session::with(Role::Client, [Some(host_player), Some(local_player)])
     }
 
-    /// `0x6C8A20`: `+0x158` back to 1, player 2's name cleared and the record count (`+0x1C4`) back to 0.
+    /// `0x6C8A20` (`eax` = the manager): `+0x158` back to 1, the transport pointer `+0x144` to 0 (`0x6C8A4A`), the server-online
+    /// byte `+0xF189` to 0 (`0x6C8B30`), player 2's name cleared, the record count (`+0x1C4`) back to 0 and the [`Lobby`] fields
+    /// to zero. The exe's other stores of the reset are to fields the port does not model.
     pub fn reset(&mut self) {
         self.enabled = true;
+        self.connection = None;
+        self.server_online = false;
         self.player2_name.clear();
         self.records.clear();
+        self.lobby = Lobby::zeroed();
     }
 
     /// `0x6C95E0` (`edx` = the manager, the name's address on the stack, `ret 4`): the index of the **last** record whose
@@ -189,6 +278,435 @@ impl Session {
         } else {
             false
         }
+    }
+}
+
+/// One argument of a call a manager method makes into code the port does not have. The values are what the exe passes: a
+/// register or stack word, or a pointer described by what it points at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetArg<'a> {
+    /// A register or stack word.
+    Word(u32),
+    /// The manager's address.
+    Manager,
+    /// The transport object (`[manager+0x144]`).
+    Transport,
+    /// The address `offset` bytes into the object at `[transport+0x3C]`.
+    Inner(u32),
+    /// A pointer to bytes the callee reads (the bytes up to a NUL, or the record's length).
+    Bytes(&'a [u8]),
+    /// A pointer to a record the method builds on its stack: `(byte offset, width, value)`; the other bytes are not written.
+    Record(&'a [(u32, u8, u32)]),
+}
+
+/// The game outside the manager: the globals and the code the lobby methods reach. The port has none of it, so a caller
+/// supplies it; every call a method makes is one `[unported] 0x<target>` of the exe, in the exe's order.
+pub trait NetHost {
+    /// Read `size` (1 or 4) bytes at `addr`.
+    fn load(&mut self, addr: u32, size: u8) -> u32;
+    /// Store a dword at `addr`.
+    fn store(&mut self, addr: u32, value: u32);
+    /// Call the exe's function at `target` with `args` (the stack words in push order, then the register arguments);
+    /// the answer is `eax`.
+    fn call(&mut self, target: u32, args: &[NetArg]) -> u32;
+}
+
+/// The words `fld dword [p]; fstp dword [q]` copy: a signalling NaN comes out quiet (bit 22 set).
+fn x87_copy_f32(bits: u32) -> u32 {
+    if bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 {
+        bits | 0x0040_0000
+    } else {
+        bits
+    }
+}
+
+/// `strncpy(dst, src, dst.len())` for a byte field: copies up to the NUL (or `n` bytes) and pads with zeros.
+fn strncpy_into(dst: &mut [u8], src: &[u8], n: usize) {
+    let n = n.min(dst.len());
+    let len = src.iter().take(n).take_while(|b| **b != 0).count();
+    dst[..len].copy_from_slice(&src[..len]);
+    dst[len..n].fill(0);
+}
+
+/// The bytes before the first NUL.
+fn c_str(b: &[u8]) -> &[u8] {
+    b.split(|c| *c == 0).next().unwrap_or(&[])
+}
+
+impl Session {
+    /// `[0xDFBD74]` set, `[0x17C0BC8]` == 1, `+0x158` set, the transport present and up, and its state 2: the guard of
+    /// `0x6C9E00`, `0x6CA330` and their neighbours.
+    fn ready(&self, host: &mut dyn NetHost) -> bool {
+        host.load(0xDFBD74, 1) & 0xFF != 0
+            && host.load(0x17C0BC8, 4) == 1
+            && self.enabled
+            && self.connection.is_some_and(|c| c.up && c.state == 2)
+    }
+
+    /// The transport is present and its state is not 2, with `[0x17C0BC0]` == 1: the guard of `0x6C9BB0`..`0x6C9D00`.
+    fn flagged_not_in_state_2(&self, host: &mut dyn NetHost) -> bool {
+        host.load(0x17C0BC0, 4) == 1 && self.connection.is_some_and(|c| c.state != 2)
+    }
+
+    /// `0x6C9750` (vtable `0xBCFEB0`+`0x...`, `ret 4`, the stack word unused): with `[0x17C0BC8]` == 1 posts the event `0x50`
+    /// through `0x4BDDA0`.
+    pub fn post_event_50(&self, host: &mut dyn NetHost) {
+        if host.load(0x17C0BC8, 4) == 1 {
+            host.call(0x4BDDA0, &[NetArg::Record(&[(0, 4, 0x50)])]);
+        }
+    }
+
+    /// `0x6C9780`: as [`post_event_50`](Self::post_event_50) with the event `0x51`.
+    pub fn post_event_51(&self, host: &mut dyn NetHost) {
+        if host.load(0x17C0BC8, 4) == 1 {
+            host.call(0x4BDDA0, &[NetArg::Record(&[(0, 4, 0x51)])]);
+        }
+    }
+
+    /// `0x6C9DD0` (`ret 4`, the stack word unused): with `[0x17C0BC8]` == 1 stores 0 in `+0x164` and 1 in `+0x15B`.
+    pub fn clear_timer(&mut self, host: &mut dyn NetHost) {
+        if host.load(0x17C0BC8, 4) == 1 {
+            self.lobby.field_164 = 0;
+            self.lobby.flag_15b = 1;
+        }
+    }
+
+    /// `0x6C9BB0` (`ret 4`; the stack word goes to the callee in `eax`): `[0x17C0BC0]` == 1 with a transport whose state is
+    /// not 2: calls `0x848520`.
+    pub fn forward_848520(&self, host: &mut dyn NetHost, arg: u32) {
+        if self.flagged_not_in_state_2(host) {
+            host.call(0x848520, &[NetArg::Word(arg)]);
+        }
+    }
+
+    /// `0x6C9C10`: as [`forward_848520`](Self::forward_848520), calling `0x8484D0`.
+    pub fn forward_8484d0(&self, host: &mut dyn NetHost, arg: u32) {
+        if self.flagged_not_in_state_2(host) {
+            host.call(0x8484D0, &[NetArg::Word(arg)]);
+        }
+    }
+
+    /// `0x6C9C40`: as [`forward_848520`](Self::forward_848520), calling `0x847760`.
+    pub fn forward_847760(&self, host: &mut dyn NetHost, arg: u32) {
+        if self.flagged_not_in_state_2(host) {
+            host.call(0x847760, &[NetArg::Word(arg)]);
+        }
+    }
+
+    /// `0x6C9D00`: as [`forward_848520`](Self::forward_848520), calling `0x848430`.
+    pub fn forward_848430(&self, host: &mut dyn NetHost, arg: u32) {
+        if self.flagged_not_in_state_2(host) {
+            host.call(0x848430, &[NetArg::Word(arg)]);
+        }
+    }
+
+    /// `0x6C9C70` (`ret 4`, the stack word unused): `[0x17C0BC0]` == 1 and a transport: calls `0x8412E0` with `edi` = the transport.
+    pub fn forward_8412e0(&self, host: &mut dyn NetHost) {
+        if host.load(0x17C0BC0, 4) == 1 && self.connection.is_some() {
+            host.call(0x8412E0, &[NetArg::Transport]);
+        }
+    }
+
+    /// `0x6C9C90` (`ret 4`, the stack word unused): `[0x17C0BC0]` == 1, a transport in state 2: calls `0x74BA90` with the word
+    /// `0xBB0030` on the stack, `esi` = `0x1176460` and `edi` = `0xBD596C`.
+    pub fn forward_74ba90(&self, host: &mut dyn NetHost) {
+        if host.load(0x17C0BC0, 4) == 1 && self.connection.is_some_and(|c| c.state == 2) {
+            host.call(0x74BA90, &[NetArg::Word(0xBB_0030), NetArg::Word(0x117_6460), NetArg::Word(0xBD_596C)]);
+        }
+    }
+
+    /// `0x6C9CD0` (`ret 4`; the stack word goes to the callee in `edi`): `[0x17C0BC0]` == 1 with a transport whose state is
+    /// not 2: calls `0x8482F0` with the address `0xC` bytes into the inner object on the stack.
+    pub fn forward_8482f0(&self, host: &mut dyn NetHost, arg: u32) {
+        if self.flagged_not_in_state_2(host) {
+            host.call(0x8482F0, &[NetArg::Inner(0xC), NetArg::Word(arg)]);
+        }
+    }
+
+    /// `0x6C9B00` (`ret 4`, the stack word unused; `ecx` = manager + `0x14`): with `[0x17C0BC8]` == 1 and a transport that
+    /// is not up, sets `+0x158` and calls `0x6C8EE0` with `esi` = the manager. Then, with the transport up and its state not 2,
+    /// sets `+0x159`; when `[inner+8]` is set and the transport's `+0x1C` is not 2 it calls `0x847550` (`ecx` =
+    /// `[0x1175A6C]`, `eax` = inner + `0xC`, the word at `0xCF281C + 4 * [[0x1176018]]` on the stack) and sets `+0x1C` to 2.
+    /// Then `+0x15C` is 0 and `+0x160` is `[0x17C0DF4]` as a float. `0x6C8EE0` is not ported; the transport the exe re-reads
+    /// after it is the port's own.
+    pub fn lobby_tick(&mut self, host: &mut dyn NetHost) {
+        if host.load(0x17C0BC8, 4) != 1 {
+            return;
+        }
+        if self.connection.is_some_and(|c| !c.up) {
+            self.enabled = true;
+            host.call(0x6C8EE0, &[NetArg::Manager]);
+        }
+        let Some(c) = self.connection else { return };
+        if !c.up || c.state == 2 {
+            return;
+        }
+        self.lobby.flag_159 = 1;
+        if self.transport.inner_ready != 0 && self.transport.phase != 2 {
+            let table = host.load(0x117_6018, 4);
+            let index = host.load(table, 4);
+            let text = host.load(0xCF_281C + index.wrapping_mul(4), 4);
+            let ecx = host.load(0x117_5A6C, 4);
+            host.call(0x847550, &[NetArg::Word(ecx), NetArg::Inner(0xC), NetArg::Word(text)]);
+            self.transport.phase = 2;
+        }
+        self.lobby.flag_15c = 0;
+        self.lobby.field_160 = (host.load(0x17C_0DF4, 4) as i32 as f32).to_bits();
+    }
+
+    /// `0x6C9E00` (`ret 4`, the stack word unused; `ecx` = manager + `0x14`): [`ready`](Self::ready) (the exe tests the same
+    /// chain, with `+0x158` as `+0x144` of its `this`): calls `0x841330` with `esi` = the transport, sets `+0x159` to 0 and,
+    /// when `[0x1175C7C]` is not 0 and its `+4` is `0x51BFF7B1`, `+0x15A` to 0.
+    pub fn after_sign_in(&mut self, host: &mut dyn NetHost) {
+        if !self.ready(host) {
+            return;
+        }
+        host.call(0x841330, &[NetArg::Transport]);
+        let p = host.load(0x117_5C7C, 4);
+        self.lobby.flag_159 = 0;
+        if p != 0 && host.load(p.wrapping_add(4), 4) == 0x51BF_F7B1 {
+            self.lobby.flag_15a = 0;
+        }
+    }
+
+    /// `0x6C97B0` (`ret 4`, `ecx` = manager + `0x14`, `name` = the stack word): with `[0x17C0BC8]` == 1. When the net flag
+    /// `[0xDFBD74]`, `+0x158`, the transport, its up flag and state 2 do not all hold, posts the event `{0x14, 2}` through
+    /// `0x4BDDA0` and returns. Otherwise, when `[inner+8]` is set and the inner state is 2, sets the transport's `+0x1C` to 0xB and
+    /// calls `0x844B60` (`eax` = inner + `0x38`, the name on the stack); then copies at most `0x3F` bytes of the name to
+    /// `+0xF0E5` (`strncpy`), calls `0x615680` (nine stack words, the string `0xBCFCD0` = "connectingToGame") and, when it
+    /// answers non-zero, stores 0 in `[0x1175FE4]`; `+0x164` is `[0xB977CC]`.
+    pub fn join_by_name(&mut self, host: &mut dyn NetHost, name: &[u8]) {
+        if host.load(0x17C0BC8, 4) != 1 {
+            return;
+        }
+        if !self.ready(host) {
+            host.call(0x4BDDA0, &[NetArg::Record(&[(0, 4, 0x14), (8, 4, 2)])]);
+            return;
+        }
+        if self.transport.inner_ready != 0 {
+            self.transport.phase = 0xB;
+            host.call(0x844B60, &[NetArg::Inner(0x38), NetArg::Bytes(c_str(name))]);
+        }
+        let mut field = [0u8; 0x40];
+        strncpy_into(&mut field[..0x3F], name, 0x3F);
+        self.player2_name = field.iter().take_while(|b| **b != 0).map(|b| *b as char).collect();
+        let answer = host.call(
+            0x615680,
+            &[
+                NetArg::Word(0x9631_E560),
+                NetArg::Word(0x7960_550B),
+                NetArg::Word(0),
+                NetArg::Word(0),
+                NetArg::Word(0),
+                NetArg::Word(0xBC_FCD0),
+                NetArg::Word(1),
+                NetArg::Word(0),
+                NetArg::Word(0),
+            ],
+        );
+        if answer & 0xFF != 0 {
+            host.store(0x117_5FE4, 0);
+        }
+        self.lobby.field_164 = host.load(0xB9_77CC, 4);
+    }
+
+    /// `0x6CA330` (`ret 4`, `ecx` = manager + `0x14`, `record` = the stack word, at least `0x44` bytes): [`ready`](Self::ready):
+    /// calls `0x846440` with the inner object + `0x38`, the record and the float at `record+0x40` copied through the x87.
+    pub fn forward_846440(&self, host: &mut dyn NetHost, record: &[u8]) {
+        if !self.ready(host) {
+            return;
+        }
+        let bits = x87_copy_f32(u32::from_le_bytes([record[0x40], record[0x41], record[0x42], record[0x43]]));
+        host.call(0x846440, &[NetArg::Inner(0x38), NetArg::Bytes(record), NetArg::Word(bits)]);
+    }
+
+    /// `0x6CA390` (`ret 4`, `ecx` = manager + `0x14`): [`ready`](Self::ready): calls `0x846590` with the inner object + `0x38` and `arg`.
+    pub fn forward_846590(&self, host: &mut dyn NetHost, arg: u32) {
+        if self.ready(host) {
+            host.call(0x846590, &[NetArg::Inner(0x38), NetArg::Word(arg)]);
+        }
+    }
+
+    /// `0x6CA3F0` (`ret 4`, `ecx` = manager + `0x14`): [`ready`](Self::ready): `+0x1BC` = 0, `+0xDA65` cleared (`0x1680` bytes),
+    /// calls `0x846760` with the inner object + `0x38`, `arg` and 1.
+    pub fn lobby_select(&mut self, host: &mut dyn NetHost, arg: u32) {
+        if !self.ready(host) {
+            return;
+        }
+        self.lobby.field_1bc = 0;
+        self.lobby.block_da65.fill(0);
+        host.call(0x846760, &[NetArg::Inner(0x38), NetArg::Word(arg), NetArg::Word(1)]);
+    }
+
+    /// `0x6CA470` (`ret 4`, `ecx` = manager + `0x14`, `name` = the stack word): [`ready`](Self::ready): `+0x1BC` = 0, `+0xDA65`
+    /// cleared, `strncpy(+0x178, name, 0x40)`, `+0x1B8` = 0, `+0x170` = 2, calls `0x846760` with the inner object + `0x38`, the name
+    /// and 0; then `0x609940([0x1175FB0])` and, when its answer is not 0 and its `+0x1E8` is 3, `0x61C550` (`esi` = the answer,
+    /// `edi` = `0xBCFD80`, three zero words).
+    pub fn lobby_name_select(&mut self, host: &mut dyn NetHost, name: &[u8]) {
+        if !self.ready(host) {
+            return;
+        }
+        self.lobby.field_1bc = 0;
+        self.lobby.block_da65.fill(0);
+        strncpy_into(&mut self.lobby.name_178, name, 0x40);
+        self.lobby.field_1b8 = 0;
+        self.lobby.field_170 = 2;
+        host.call(0x846760, &[NetArg::Inner(0x38), NetArg::Bytes(c_str(name)), NetArg::Word(0)]);
+        Session::ping_world(host, 0xBC_FD80);
+    }
+
+    /// `0x609940([0x1175FB0])` and, when its answer is not 0 and the dword at its `+0x1E8` is 3, `0x61C550` (`esi` = the answer,
+    /// `edi` = `selector`, three zero stack words): the tail of `0x6CA470`, `0x6CA560`, `0x6CA640` (selector `0xBCFD80`) and
+    /// `0x6CBE80` (`0xBCFE38`).
+    fn ping_world(host: &mut dyn NetHost, selector: u32) {
+        let world = host.load(0x117_5FB0, 4);
+        let p = host.call(0x609940, &[NetArg::Word(world)]);
+        if p != 0 && host.load(p.wrapping_add(0x1E8), 4) == 3 {
+            host.call(0x61C550, &[NetArg::Word(0), NetArg::Word(0), NetArg::Word(0), NetArg::Word(p), NetArg::Word(selector)]);
+        }
+    }
+
+    /// `0x6CA560` (`ret 4`, `ecx` = manager + `0x14`, `arg` = the stack word): [`ready`](Self::ready): `+0x1BC` = 0, `+0xDA65`
+    /// cleared, `+0x1B8` = 0, `+0x170` = 0, `+0x174` = 1, calls `0x8468F0` with the inner object + `0x38`, `arg` and `0x1E`; then
+    /// as `0x6CA470` ends.
+    pub fn lobby_select_default(&mut self, host: &mut dyn NetHost, arg: u32) {
+        if !self.ready(host) {
+            return;
+        }
+        self.lobby.field_1bc = 0;
+        self.lobby.block_da65.fill(0);
+        self.lobby.field_1b8 = 0;
+        self.lobby.field_170 = 0;
+        self.lobby.field_174 = 1;
+        host.call(0x8468F0, &[NetArg::Inner(0x38), NetArg::Word(arg), NetArg::Word(0x1E)]);
+        Session::ping_world(host, 0xBC_FD80);
+    }
+
+    /// `0x6CA640` (`ret 4`, `ecx` = manager + `0x14`, the stack word unused): [`ready`](Self::ready): `+0x1BC` = 0, `+0xDA65`
+    /// cleared, `+0x1B8` = 0, `+0x170` = 1, `+0x174` = 1; then as `0x6CA470` ends.
+    pub fn lobby_select_local(&mut self, host: &mut dyn NetHost) {
+        if !self.ready(host) {
+            return;
+        }
+        self.lobby.field_1bc = 0;
+        self.lobby.block_da65.fill(0);
+        self.lobby.field_1b8 = 0;
+        self.lobby.field_170 = 1;
+        self.lobby.field_174 = 1;
+        Session::ping_world(host, 0xBC_FD80);
+    }
+
+    /// The call of a virtual method of the object at `object`: its vtable word at `+0`, the function at `vtable + slot`, called with
+    /// `ecx` = `object` and no stack word.
+    fn call_virtual(host: &mut dyn NetHost, object: u32, slot: u32) -> u32 {
+        let vtable = host.load(object, 4);
+        let function = host.load(vtable.wrapping_add(slot), 4);
+        host.call(function, &[NetArg::Word(object)])
+    }
+
+    /// `0x6C9BE0` (`ret 4`, the stack word unused, `ecx` = manager + `0x14`): `[0x17C0BC0]` == 1, a transport whose state is not 2:
+    /// `0x96DAD0` answers an object whose vtable slot `+0x3C` is called with `ecx` = the object.
+    pub fn call_sdk_slot_3c(&self, host: &mut dyn NetHost) {
+        if self.flagged_not_in_state_2(host) {
+            let object = host.call(0x96DAD0, &[]);
+            Session::call_virtual(host, object, 0x3C);
+        }
+    }
+
+    /// `0x6CA2A0` (`ret 4`, `ecx` = manager + `0x14`, `first` = the dword at the stack word's pointer): [`ready`](Self::ready); with
+    /// `[inner+8]` set (and the inner state 2, which `ready` holds) `0x96DAC0` answers an object whose vtable slot `+0x40` is
+    /// called and, when it answers non-zero, `0x846D00` gets (`first`, 1). `+0xF125` = 1 at the end.
+    pub fn lobby_flag_sync(&mut self, host: &mut dyn NetHost, first: u32) {
+        if !self.ready(host) {
+            return;
+        }
+        if self.transport.inner_ready != 0 {
+            let object = host.call(0x96DAC0, &[]);
+            if Session::call_virtual(host, object, 0x40) != 0 {
+                host.call(0x846D00, &[NetArg::Word(first), NetArg::Word(1)]);
+            }
+        }
+        self.lobby.field_f125 = 1;
+    }
+
+    /// The question box `0x615680` with the nine stack words the quick-match and opti-match methods push (`text` is the address of
+    /// the string); its answer is `AL`.
+    fn ask(host: &mut dyn NetHost, a: u32, b: u32, text: u32, c: u32) -> bool {
+        host.call(0x615680, &[NetArg::Word(a), NetArg::Word(b), NetArg::Word(1), NetArg::Word(c), NetArg::Word(0), NetArg::Word(text), NetArg::Word(1), NetArg::Word(0), NetArg::Word(0)])
+            & 0xFF
+            != 0
+    }
+
+    /// `0x6C9E70` (`ret 4`, the stack word unused, `ecx` = manager + `0x14`): with `[0x17C0BC8]` != 1 asks `0x615680` the question
+    /// with the string `0xBCFD10` and, on a non-zero answer, stores `0x22` in `[0x1175FE4]`. With the mode 1 and the guard of
+    /// `0x6C97B0` failing (`[0xDFBD74]`, `+0x158`, the transport, up, state 2) it asks with `0xBCFD2C` and stores `0x1A`. Otherwise
+    /// it calls `0x6C9640` (`eax` = the manager) and, with `[inner+8]` set and the inner state 2, sets the transport's `+0x1C` to 8
+    /// and calls `0x844F60` (`eax` = inner + `0x38`).
+    pub fn quick_match(&mut self, host: &mut dyn NetHost) {
+        if host.load(0x17C0BC8, 4) != 1 {
+            if Session::ask(host, 0xBF65_8231, 0x8CB3_EF6B, 0xBC_FD10, 0x4C75_712E) {
+                host.store(0x117_5FE4, 0x22);
+            }
+            return;
+        }
+        if !self.ready(host) {
+            if Session::ask(host, 0x1A7C_4871, 0x62CD_398D, 0xBC_FD2C, 0x4C75_712E) {
+                host.store(0x117_5FE4, 0x1A);
+            }
+            return;
+        }
+        host.call(0x6C9640, &[NetArg::Manager]);
+        if self.transport.inner_ready != 0 {
+            self.transport.phase = 8;
+            host.call(0x844F60, &[NetArg::Inner(0x38)]);
+        }
+    }
+
+    /// `0x6CBA70` (`ret 4`, `ecx` = manager + `0x18`): `+0xF189` = 0 and the event `{4}` posted through `0x4BDE40`.
+    pub fn server_offline(&mut self, host: &mut dyn NetHost) {
+        self.server_online = false;
+        host.call(0x4BDE40, &[NetArg::Record(&[(0, 4, 4)])]);
+    }
+
+    /// `0x6CBAA0` (`ret 4`, `ecx` = manager + `0x18`, `kind` = the dword at the stack word's pointer): with `[0xDFBD77]` set,
+    /// `+0xDA64` = 1 and `0x615580` is called with `esi` = 0 and `edi` = 1 for a kind of 5 or 6, else 2.
+    pub fn lobby_result(&mut self, host: &mut dyn NetHost, kind: u32) {
+        if host.load(0xDFBD77, 1) & 0xFF == 0 {
+            return;
+        }
+        self.lobby.field_da64 = 1;
+        let edi = if kind == 5 || kind == 6 { 1 } else { 2 };
+        host.call(0x615580, &[NetArg::Word(0), NetArg::Word(edi)]);
+    }
+
+    /// `0x6CBE80` (`ret 4`, `ecx` = manager + `0x18`): `+0x1BC` = 0; `0x609940([0x1175FB0])` and, when the answer is not 0 and its
+    /// `+0x1E8` is 3, `0x61C550` (`esi` = the answer, `edi` = `0xBCFE38`, three zero words).
+    pub fn lobby_clear_selection(&mut self, host: &mut dyn NetHost) {
+        self.lobby.field_1bc = 0;
+        Session::ping_world(host, 0xBC_FE38);
+    }
+
+    /// `0x6CC080` (`ret 4`, `ecx` = manager + `0x1C`): when `+0x15C` is not 1 posts the event `{0x56, byte 1 at +8, 0 at +0xC}`
+    /// through `0x4BDDA0`; otherwise calls `0x841330` (`esi` = the transport) when there is one and sets `+0x15C` to 0.
+    pub fn lobby_ack(&mut self, host: &mut dyn NetHost) {
+        if self.lobby.flag_15c != 1 {
+            host.call(0x4BDDA0, &[NetArg::Record(&[(0, 4, 0x56), (8, 1, 1), (0xC, 4, 0)])]);
+            return;
+        }
+        if self.connection.is_some() {
+            host.call(0x841330, &[NetArg::Transport]);
+        }
+        self.lobby.flag_15c = 0;
+    }
+
+    /// `0x6CC0E0` (`ret 0`, a plain function): posts the event `{0x58}` through `0x4BDDA0`.
+    pub fn post_event_58(host: &mut dyn NetHost) {
+        host.call(0x4BDDA0, &[NetArg::Record(&[(0, 4, 0x58)])]);
+    }
+
+    /// `0x6CC110` (`ret 4`, a plain function): posts the event `{0x56, byte 0 at +8, `arg` at +0xC}` through `0x4BDDA0`.
+    pub fn post_event_56(host: &mut dyn NetHost, arg: u32) {
+        host.call(0x4BDDA0, &[NetArg::Record(&[(0, 4, 0x56), (8, 1, 0), (0xC, 4, arg)])]);
     }
 }
 
