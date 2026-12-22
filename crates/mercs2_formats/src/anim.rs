@@ -1387,21 +1387,6 @@ pub struct InterleavedPoseSpans {
 /// with their `w` lanes).
 pub type TrackLanes = [f32; 12];
 
-/// The blend FUN_009f1270 makes of one track of two frames at `frac`, with `w = f32(1 - frac)`:
-/// every translation and scale lane `f32(a·w + b·frac)` (the `w` lanes too), the rotation as
-/// [`blend_interleaved`] does (the `frac` negated when the dot product is below zero, each lane
-/// `f32(a·w + f32(b·frac))`), then [`normalize_sse`] (0x9F1522).
-fn blend_track_lanes(a: &TrackLanes, b: &TrackLanes, frac: f32) -> TrackLanes {
-    let w = f64::from((1.0 - f64::from(frac)) as f32);
-    let f = f64::from(frac);
-    let lin = |k: usize| (f64::from(a[k]) * w + f64::from(b[k]) * f) as f32;
-    let (ra, rb) = ([4, 5, 6, 7].map(|k| f64::from(a[k])), [4, 5, 6, 7].map(|k| f64::from(b[k])));
-    let dot = (((ra[0] * rb[0] + ra[1] * rb[1]) + ra[2] * rb[2]) + ra[3] * rb[3]) as f32;
-    let fw = f64::from(if dot < 0.0 { -frac } else { frac });
-    let rot = normalize_sse([0, 1, 2, 3].map(|k| (ra[k] * w + f64::from((rb[k] * fw) as f32)) as f32));
-    [lin(0), lin(1), lin(2), lin(3), rot[0], rot[1], rot[2], rot[3], lin(8), lin(9), lin(10), lin(11)]
-}
-
 impl InterleavedHeader {
     /// FUN_009f0f80, the number of frames (the animation's vtable slot 7, which FUN_009f0ee0 calls):
     /// the transform count divided by the transform tracks, or, with no transform tracks, the float
@@ -1470,7 +1455,7 @@ impl InterleavedHeader {
     }
 
     /// FUN_009f1270, the transform tracks named by the first `count` of `indices` blended between the
-    /// two frames of `time` ([`blend_track_lanes`]), written to `out[i]`. An index below 0 or at or above
+    /// two frames of `time` ([`blend_interleaved`] and the two `w` lanes), written to `out[i]`. An index below 0 or at or above
     /// the transform track count leaves `out[i]` as it is. `transforms` is the array at `+0x24`, as floats. `None`
     /// where the exe reads or writes past its buffers (or [`Self::frame_count`] faults).
     pub fn sample_tracks(&self, transforms: &[f32], time: f32, indices: &[i16], count: u32, out: &mut [TrackLanes]) -> Option<()> {
@@ -1489,7 +1474,17 @@ impl InterleavedHeader {
             };
             let b = lanes_at(at.wrapping_add(n))?;
             let a = lanes_at(at)?;
-            *out.get_mut(i)? = blend_track_lanes(&a, &b, frac);
+            // the ten lanes of the transform are [`blend_interleaved`]'s; the two `w` lanes (3 and 11) are
+            // the same linear blend `f32(a·w + b·frac)`, `w = f32(1 - frac)`
+            let split = |l: &TrackLanes| QsTransform { translation: [l[0], l[1], l[2]], rotation: [l[4], l[5], l[6], l[7]], scale: [l[8], l[9], l[10]] };
+            let q = blend_interleaved(&split(&a), &split(&b), frac);
+            let w = f64::from((1.0 - f64::from(frac)) as f32);
+            let lin_w = |k: usize| (f64::from(a[k]) * w + f64::from(b[k]) * f64::from(frac)) as f32;
+            *out.get_mut(i)? = [
+                q.translation[0], q.translation[1], q.translation[2], lin_w(3),
+                q.rotation[0], q.rotation[1], q.rotation[2], q.rotation[3],
+                q.scale[0], q.scale[1], q.scale[2], lin_w(11),
+            ];
         }
         Some(())
     }
@@ -2670,5 +2665,115 @@ mod fn_vectors {
             let (bw, preserved) = (c.inputs[1][0] as u32, c.inputs[1][1] as usize);
             assert_eq!(wv_bit_budget(count, bw, preserved) as u32, c.output_u32(0), "case {}: count {count:#x}, bw {bw}, preserved {preserved}", c.index);
         }
+    }
+}
+
+/// Every shipped delta and wavelet clip's static masks, counted by the exe's FUN_009fadb0 and by the decoder.
+#[cfg(all(test, feature = "retail"))]
+mod retail_masks {
+    use super::*;
+    use crate::animgroup::parse_animgroup;
+    use crate::ffcs::load_ffcs_archive;
+    use crate::sges::decompress_block;
+    use crate::types::TYPE_ID_ANIMATION;
+    use std::path::Path;
+
+    /// The decoder's static count of one transform mask: the non-identity groups' selector bits that are clear.
+    fn decoder_static_count(m: u16) -> usize {
+        let (low, u) = (m as u32, (m as u32) >> 6);
+        let mut n = 0;
+        if low & 3 != 2 {
+            n += POS_SUBS.iter().filter(|(b, _)| u & b == 0).count();
+        }
+        if (low >> 2) & 3 != 2 {
+            n += ROT_SUBS.iter().filter(|(b, _)| u & b == 0).count();
+        }
+        if (low >> 4) & 3 != 2 {
+            n += SCALE_SUBS.iter().filter(|(b, _)| u & b == 0).count();
+        }
+        n
+    }
+
+    #[test]
+    fn shipped_clips_mask_counts_exe_vs_decoder() {
+        let wad = crate::game_paths::local_config_vz_wad(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap_or_else(|e| panic!("{e}"));
+        let mut file = std::fs::File::open(&wad).unwrap_or_else(|e| panic!("{}: {e}", wad.display()));
+        let size = file.metadata().unwrap().len();
+        let archive = load_ffcs_archive(&mut file, size).unwrap_or_else(|e| panic!("{}: {e}", wad.display()));
+        let mut blocks: Vec<u16> = archive.aset.iter().filter(|a| a.type_id == TYPE_ID_ANIMATION).map(|a| a.block_index()).collect();
+        blocks.sort_unstable();
+        blocks.dedup();
+        let (mut clips, mut objects, mut masks_read, mut float_masks) = (0usize, 0usize, 0usize, 0usize);
+        let (mut delta_n, mut wavelet_n) = (0usize, 0usize);
+        let mut differing: Vec<String> = Vec::new();
+        let mut differing_clips = std::collections::BTreeSet::new();
+        for b in blocks {
+            let data = decompress_block(&mut file, &archive.indx, b).unwrap_or_else(|e| panic!("block {b}: {e}"));
+            let group = parse_animgroup(&data).unwrap_or_else(|e| panic!("block {b}: {e}"));
+            for c in group.clips.iter().filter(|c| c.havok_len != 0) {
+                clips += 1;
+                let pk_all = c.packfile(&data).unwrap_or_else(|e| panic!("block {b} clip 0x{:08X}: {e}", c.name_hash));
+                let start = find_sub(pk_all, &HAVOK_MAGIC).unwrap_or(0);
+                let pk = &pk_all[start..];
+                let raw = parse_packfile_raw(pk).unwrap_or_else(|e| panic!("clip 0x{:08X}: {e}", c.name_hash));
+                for (src, cname) in &raw.vfixups {
+                    let (db, sm_idx_off, is_delta) = match cname.as_str() {
+                        "hkaWaveletSkeletalAnimation" => (WAVELET_STRUCT_SIZE, W_OFF_STATIC_MASK_IDX, false),
+                        "hkaDeltaCompressedSkeletalAnimation" => (DELTA_STRUCT_SIZE, D_OFF_STATIC_MASK_IDX, true),
+                        _ => continue,
+                    };
+                    let obj = raw.obj_abs(*src);
+                    let n_tt = u32_le(pk, obj + W_OFF_NUM_TT) as usize;
+                    let n_ft = u32_le(pk, obj + W_OFF_NUM_FT) as usize;
+                    let at = obj + db + u32_le(pk, obj + sm_idx_off) as usize;
+                    let ms: Vec<u16> = (0..n_tt + n_ft)
+                        .map(|i| {
+                            let o = at + 2 * i;
+                            u16::from_le_bytes([pk[o], pk[o + 1]])
+                        })
+                        .collect();
+                    objects += 1;
+                    if is_delta {
+                        delta_n += 1;
+                    } else {
+                        wavelet_n += 1;
+                    }
+                    masks_read += n_tt;
+                    float_masks += n_ft;
+                    let counts = mask_counts(&ms, n_tt as u32, n_ft as u32).expect("masks cover the tracks");
+                    for (i, &m) in ms.iter().take(n_tt).enumerate() {
+                        let d = mask_dynamic_counts(&[m], 1).unwrap();
+                        let exe_dyn = (d[0] + d[1] + d[2]) as usize;
+                        let one = mask_counts(&[m], 1, 0).unwrap();
+                        let exe_static = (one.static_pos + one.static_rot + one.static_scale) as usize;
+                        if exe_dyn != dynamic_dof_count(&[m], 1) || exe_static != decoder_static_count(m) {
+                            differing_clips.insert(c.name_hash);
+                            differing.push(format!(
+                                "clip 0x{:08X} {} track {i} mask 0x{m:04X}: exe dynamic {exe_dyn} static {exe_static}, decoder dynamic {} static {}",
+                                c.name_hash,
+                                if is_delta { "delta" } else { "wavelet" },
+                                dynamic_dof_count(&[m], 1),
+                                decoder_static_count(m)
+                            ));
+                        }
+                    }
+                    let exe_total_dyn = (counts.dynamic_pos + counts.dynamic_rot + counts.dynamic_scale + counts.dynamic_floats) as usize;
+                    let port_total_dyn = dynamic_dof_count(&ms, n_tt);
+                    if exe_total_dyn != port_total_dyn {
+                        differing_clips.insert(c.name_hash);
+                    }
+                }
+            }
+        }
+        println!(
+            "mask counts: {clips} clips, {objects} animation objects ({delta_n} delta, {wavelet_n} wavelet; the masks are one array per animation object, not per block), {masks_read} transform masks, {float_masks} float masks, {} differing masks in {} clips",
+            differing.len(),
+            differing_clips.len()
+        );
+        for l in &differing {
+            println!("DIFF {l}");
+        }
+        assert!(clips > 0 && objects > 0 && masks_read > 0 && delta_n > 0 && wavelet_n > 0, "the test read nothing");
+        assert!(differing.is_empty() && differing_clips.is_empty(), "{} masks differ", differing.len());
     }
 }
