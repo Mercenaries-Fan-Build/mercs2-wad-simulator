@@ -1,0 +1,14 @@
+function: 0x0053c1f0
+name: ignored_vehicle (FUN_0053C1F0) in exit_spot.rs line 96, the vehicle the exit query ignores, which is the vehicle itself or 0 when its physics owner is kind 10 and its tilt is past the limit
+# eax is the vehicle, returned in eax. The exe calls 0x00432740 for the physics owner (the object's first owner link), its vtable slot 0xE0 for the kind, and 0x00665AF0 for the scene row's quaternion; those are game code, run as the exe runs them.
+convention: cdecl
+pops: 0
+fpu_cw: 0x027f
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+args:
+  - {name: vehicle, kind: int, reg: eax, default: 0}
+capture: [eax]
+cases:
+  - {vehicle: 0}
+generate: {seed: 1, count: 60, edges: true}
