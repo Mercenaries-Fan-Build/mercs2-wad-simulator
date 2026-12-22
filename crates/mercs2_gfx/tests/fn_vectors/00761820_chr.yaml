@@ -1,0 +1,23 @@
+# GASValue::IsEqual, the character (type 6) rows with a boolean or number on the other side; layout and globals as in
+# 00761820_num.yaml. A character's +4 is its handle pointer and the handle's +0xC word is what two characters compare by.
+# Left character (the 0x761aef block: both handles non-null -> [handle+0xC] equal; the other side's +4 is 0 -> false), and a
+# boolean or number on the left with a character on the right (ToNumber of a character is the NaN at [0xB93B78], so the
+# number branch compares against NaN). The environment is NULL.
+function: 0x00761820
+name: fn_00761820_chr
+convention: thiscall
+fpu_cw: 0x027F
+poke: [{address: 0x00b93b78, bytes: "000000000000f8ff"}, {address: 0x00bea990, bytes: "000000000000f03f"}]
+args:
+  - {name: ecx, kind: this, size: 0x10, fields: [{name: t, offset: 0, kind: u8, min: 2, max: 3, edges: bounded}, {name: w, offset: 4, kind: int, min: 0, max: 1, edges: bounded}, {name: n, offset: 8, kind: f64}]}
+  - {name: env, kind: int, default: 0, edges: none}
+  - {name: s1, kind: in, size: 0x10, fields: [{name: t, offset: 0, kind: u8, min: 6, max: 6, edges: bounded, default: 6}, {name: h, offset: 4, kind: ptr, to: hb}, {name: n, offset: 8, kind: f64}]}
+  - {name: hb, kind: heap, size: 0x20, fields: [{name: path, offset: 12, kind: int}]}
+capture: [eax]
+cases:
+  - {}
+  - {ecx: {t: 3, n: "nan"}}
+  - {ecx: {t: 3, n: 1.5}}
+  - {ecx: {t: 2, w: 1}}
+  - {ecx: {t: 2, w: 0}}
+generate: {seed: 12, count: 60, edges: true}
