@@ -710,16 +710,20 @@ mod fn_vectors_r2_shot_spread {
         }
     }
 
-    /// `0x559470` for an enemy he has, on rows where `0x5591A0` answers 0 (the exe has no body record for the enemy; the port's
-    /// skill word for it is 0): the point, the offset, what was missing, the speed and whether the place is kept, bit for bit.
+    /// `0x559470` for an enemy he has, with `0x5591A0` run on every row (the enemy's forward is at `+0x30` of the bone block
+    /// the stubbed `0x6A38C0` answers, the vector to him and its length at `+0x50` and `+0x5C` of the record at
+    /// `[outer + 0x7F4]`): the point, the offset, what was missing, the speed and whether the place is kept, bit for bit. The
+    /// port is given that vector as `target.pos - own.eyes` with the eyes at the origin.
     #[test]
     fn fn_00559470_wandering_point_about_the_enemy() {
         let v = load(include_str!("../tests/fn_vectors/00559470.vec"), "0x00559470");
         let draws = load(include_str!("../tests/fn_vectors/00825190.vec"), "0x00825190");
         assert_eq!((v.cases.len(), v.cases.iter().filter(|c| c.end == End::Returned).count()), (48, 48));
-        let (mut wide, mut narrow) = (0, 0);
+        let (mut wide, mut narrow, mut looked_away) = (0, 0, 0);
         for c in &v.cases {
-            let (outer, target, skill, base, st) = (&c.inputs[0], &c.inputs[1], &c.inputs[2], &c.inputs[4], &c.inputs[6]);
+            let (outer, target, look, skill, base, st, bone) =
+                (&c.inputs[0], &c.inputs[1], &c.inputs[2], &c.inputs[3], &c.inputs[5], &c.inputs[7], &c.inputs[8]);
+            let v3 = |b: &[u8], o: usize| Vec3::new(float(b, o), float(b, o + 4), float(b, o + 8));
             let d = draws.cases.iter().find(|d| word(&d.inputs[0], 0) == word(st, 0)).expect("a draw row for the seed");
             let mut world = Fed([float(&d.outputs[0], 0), float(&d.outputs[1], 8)].into_iter().collect());
             let had_place = outer[0x70D] & 0x20 != 0;
@@ -731,9 +735,16 @@ mod fn_vectors_r2_shot_spread {
                 ..Wander::default()
             };
             let pos = Vec3::new(float(outer, 0x280), float(outer, 0x284), float(outer, 0x288));
-            let mut own = Own { pos, eyes: pos, ..crate::mind::tests::own() };
-            own.speeds.skill = Skill { steady: skill_word(float(skill, 0x1720), float(skill, 0x1724), false), unfair: 0.0 };
-            let known = Known { pos: Vec3::new(0.0, 1.0, 0.0), facing: Vec3::Z, distance: float(target, 0x5C), ..crate::mind::tests::known() };
+            let mut own = Own { pos, eyes: Vec3::ZERO, ..crate::mind::tests::own() };
+            own.speeds.skill = Skill {
+                steady: skill_word(float(skill, 0x1720), float(skill, 0x1724), false),
+                unfair: skill_word(float(skill, 0x1728), float(skill, 0x172C), false),
+            };
+            // the port has one length for both records; the rows give the exe's two the same one
+            assert_eq!(word(look, 0x5C), word(target, 0x5C), "case {}: one distance", c.index);
+            let known = Known { pos: v3(look, 0x50), facing: v3(bone, 0x30), distance: float(look, 0x5C), ..crate::mind::tests::known() };
+            let away = look_away(known.facing, known.pos, known.distance, own.speeds.skill.unfair);
+            looked_away += usize::from(away != 0.0);
             let base = Vec3::new(float(base, 0), float(base, 4), float(base, 8));
             let got = w.point(&own, &known, base, float(outer, 0xA4), &mut world);
             let (out_pt, after) = (&c.outputs[0], &c.outputs[1]);
@@ -744,14 +755,14 @@ mod fn_vectors_r2_shot_spread {
                 assert!(same(word(after, o), g.to_bits()), "case {}: state word {o:#x}: {g} against {:#x}", c.index, word(after, o));
             }
             assert_eq!(w.to.is_some(), after[0x70D] & 0x20 != 0, "case {}: the place is kept", c.index);
-            let (error, _) = error_and_spread(0.0, own.speeds.skill.steady);
+            let (error, _) = error_and_spread(away, own.speeds.skill.steady);
             if error > 0.5 {
                 wide += 1;
             } else {
                 narrow += 1;
             }
         }
-        assert!(wide > 5 && narrow > 5, "wide {wide} narrow {narrow}");
+        assert!(wide > 5 && narrow > 5 && looked_away > 25, "wide {wide} narrow {narrow} away {looked_away}");
     }
 
     /// `0x563BC0`, through its SecuROM slot's native body: with the record's bit `0x10` set the point `0x559470` makes is written
