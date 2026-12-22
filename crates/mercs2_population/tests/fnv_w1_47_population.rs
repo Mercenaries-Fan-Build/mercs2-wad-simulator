@@ -1,0 +1,138 @@
+//! The lane w1_47_population's exe functions against the exe's own bytes. Each test reads the vectors file that
+//! `mercs2_probe fn-vectors` wrote for one function's spec (`tests/fn_vectors/<va>.yaml` -> `<va>.vec`: the exe's
+//! machine code run in the emulator on the spec's cases), feeds the same inputs to the port's own public item and
+//! compares every captured output bit for bit.
+//!
+//! Regenerate a file with
+//! `mercs2_probe fn-vectors tests/fn_vectors/<va>.yaml --image <mercs2_unpacked.exe> --out tests/fn_vectors/<va>.vec`.
+
+mod support {
+    //! The loader this lane's tests share (the same reader as `mercs2_core`'s `fn_vectors_support`, kept in this file
+    //! so no other lane's file is needed), and the two NaN rules the lane's notes set.
+
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    pub const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// Parse a vectors file and check it is for `function` and for the image above.
+    pub fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    /// The cases that returned, and how many did not: the exe's `fault`, `limit`, `left` and `badstack` rows.
+    pub fn returned(v: &Vectors) -> (Vec<&Case>, usize) {
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        let other = v.cases.len() - ok.len();
+        (ok, other)
+    }
+
+    /// The little-endian word at `off` of a captured buffer.
+    pub fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// A float NaN: exponent all ones, mantissa not zero.
+    pub fn is_nan_bits(bits: u32) -> bool {
+        (bits & 0x7F80_0000) == 0x7F80_0000 && (bits & 0x007F_FFFF) != 0
+    }
+
+    /// A signalling NaN: a NaN whose top mantissa bit is clear.
+    pub fn is_signalling_nan_bits(bits: u32) -> bool {
+        is_nan_bits(bits) && (bits & 0x0040_0000) == 0
+    }
+
+    /// A signalling-NaN row: any float input is a signalling NaN. The harness's emulator keeps such a NaN's bits through
+    /// `fld` / `fld m32` where a real x87 with the invalid exception masked (as the game runs) quiets it at the load
+    /// (Intel's manual: INFERRED here, nobody has run it on hardware). The port follows the processor, so on such a row
+    /// only, the top mantissa bit of every NaN output is set on both sides before comparing.
+    pub fn signalling_row(input_float_bits: &[u32]) -> bool {
+        input_float_bits.iter().any(|&b| is_signalling_nan_bits(b))
+    }
+
+    /// One float output, bit for bit. The invalid-operation NaN is the one pair that may differ by host: the exe (x86)
+    /// gives `0xFFC00000`, an arm64 host's Rust gives `0x7FC00000`. Nothing else is loosened: any other payload, or the
+    /// pair the other way round, is a difference.
+    pub fn same_float(rust: f32, exe_bits: u32, signalling: bool, what: &str) {
+        let mut r = rust.to_bits();
+        let mut e = exe_bits;
+        if signalling && is_nan_bits(r) && is_nan_bits(e) {
+            r |= 0x0040_0000;
+            e |= 0x0040_0000;
+        }
+        let host_default_nan = e == 0xFFC0_0000 && r == 0x7FC0_0000;
+        assert!(r == e || host_default_nan, "{what}: rust {r:#010x} exe {e:#010x}");
+    }
+}
+
+use mercs2_core::random::Lcg;
+use mercs2_population::anchors::flat_forward;
+use mercs2_population::spawn::turn_about_y;
+use support::{load, returned, same_float, signalling_row, word};
+
+/// The fill the harness writes into a captured buffer the exe never stores to (`cdcdcdcd`).
+const FILL: u32 = 0xCDCD_CDCD;
+
+/// `0x0045D910`, the game LCG's integer draw (cdecl, `ret` pops 0): the exe steps `[0xDFCBAC]` twice, takes the
+/// high-half joined word `(x & 0xFFFF0000) | (u >> 16)` and divides it unsigned by the argument, returning the
+/// remainder. The port's step is `mercs2_core::random::Lcg::next_draw`; the divide is the one the port's callers
+/// take on it (`placer.rs`, `lists.rs`, `density.rs`). The argument is never 0 in these rows: the exe faults on it.
+#[test]
+fn fn_0045d910_draw() {
+    let v = load(include_str!("fn_vectors/0045d910.vec"), "0x0045d910");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (67, 0));
+    for c in ok {
+        let n = word(&c.inputs[0], 0);
+        let mut rng = Lcg::new(word(&c.inputs[1], 0));
+        let got = rng.next_draw() % n;
+        assert_eq!(got, word(&c.outputs[0], 0), "case {} eax", c.index);
+        assert_eq!(&rng.state.to_le_bytes()[..], &c.outputs[1][..], "case {} [0xDFCBAC]", c.index);
+    }
+}
+
+/// `0x0040DE80`, thiscall (`ecx` = `&v`, `eax` = `&out`, `[esp+4]` = the angle; `ret` pops 0): `v` turned about Y
+/// through the sine table. The port's item is `mercs2_population::spawn::turn_about_y`. Only `out`'s three floats are
+/// written; its fourth word keeps the harness fill.
+#[test]
+fn fn_0040de80_turn_about_y() {
+    let v = load(include_str!("fn_vectors/0040de80.vec"), "0x0040de80");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (124, 0));
+    for c in ok {
+        let inp = &c.inputs[0];
+        let vec3 = [f32::from_bits(word(inp, 0)), f32::from_bits(word(inp, 4)), f32::from_bits(word(inp, 8))];
+        let angle = f32::from_bits(word(&c.inputs[2], 0));
+        let got = turn_about_y(vec3, angle);
+        let out = &c.outputs[0];
+        let sig = signalling_row(&[word(inp, 0), word(inp, 4), word(inp, 8), word(&c.inputs[2], 0)]);
+        for k in 0..3 {
+            same_float(got[k], word(out, 4 * k), sig, &format!("case {} out word {k}", c.index));
+        }
+        assert_eq!(word(out, 12), FILL, "case {} the exe writes nothing past out.z", c.index);
+    }
+}
+
+/// `0x0040DFD0`, cdecl (`esi` = the result, `edi` = the row; `ret` pops 0): the row's X and Z over the root of
+/// `x·x + z·z`, Y zero; all zero when that root is 0. The port's item is `mercs2_population::anchors::flat_forward`.
+/// Only the result's three floats are written; its fourth word keeps the harness fill.
+#[test]
+fn fn_0040dfd0_flat_forward() {
+    let v = load(include_str!("fn_vectors/0040dfd0.vec"), "0x0040dfd0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (99, 0));
+    for c in ok {
+        let row = &c.inputs[1];
+        let vec3 = [f32::from_bits(word(row, 0)), f32::from_bits(word(row, 4)), f32::from_bits(word(row, 8))];
+        let got = flat_forward(vec3);
+        let out = &c.outputs[0];
+        let sig = signalling_row(&[word(row, 0), word(row, 4), word(row, 8)]);
+        for k in 0..3 {
+            same_float(got[k], word(out, 4 * k), sig, &format!("case {} out word {k}", c.index));
+        }
+        assert_eq!(word(out, 12), FILL, "case {} the exe writes nothing past out.z", c.index);
+    }
+}
