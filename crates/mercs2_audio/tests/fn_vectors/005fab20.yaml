@@ -1,0 +1,87 @@
+name: the sound reset (FUN_005FAB20, called by 0x004BCE2F and 0x004C0839)
+function: 0x005fab20
+convention: cdecl
+fpu_cw: 0x027F
+# Entry: eax = the PgSound object ("sound"). Gate: byte [0x00DF67F4] zero -> return at once (JZ 0x5FABDA).
+# Gate non-zero, in this order:
+#   0x6034B0 (stdcall, three stack arguments: [sound+0x5C], 0.0f from FLDZ/FSTP, 1)               (0x5FAB35..0x5FAB43)
+#   0x82FBF0 (eax = [[0x011763FC]+4], one stack argument 1; the exe's callee pops 4)               (0x5FAB48..0x5FAB52)
+#   0x600350 (esi = [sound+0x48], no stack argument)                                               (0x5FAB57, 0x5FAB5A)
+#   0x607360 (esi = [0x01175FAC] the sound player; a SecuROM slot thunk, no stack argument)        (0x5FAB5F, 0x5FAB65)
+# then the bank manager B = [0x01175F9C]: [B+0] = 0x37750257, byte [B+4] = 0, byte [B+0x724] = 0, dword [B+0x818] = 0,
+#   dwords [B+0x81C] and [B+0x820] = 1, bytes [B+0x8B4] and [B+0x10B8] = 0                          (0x5FAB75..0x5FAB9C)
+# then S = [0x01175FA8]: byte [S+0xA1] non-zero and dword [S+0xA4] == 1 -> dword [[0x01175FAC]+0x1A0] = 1, dword [S+0xA4] = 2
+#   (0x5FABA2..0x5FABBE); byte [S+0x30] zero -> 0x6060E0 (stdcall, one stack argument S, a slot thunk)  (0x5FABC8..0x5FABCE);
+#   byte [S+0xA0] = 1                                                                              (0x5FABD3).
+# Branches: gate 0; [S+0xA1] zero; [S+0xA1] non-zero with [S+0xA4] == 1 and != 1; [S+0x30] zero and non-zero.
+# The stubs stand for the four callees and the slot; the words that are addresses (the player, S) are not compared by the test,
+# the plain words are.
+stubs:
+  - name: object_cues
+    convention: stdcall
+    args: [{name: first}, {name: zero}, {name: one}]
+    returns: 0
+    at: 0x006034B0
+  - name: pal_sources
+    convention: stdcall
+    args: [{name: pal4, reg: eax}, {name: flag}]
+    returns: 0
+    at: 0x0082FBF0
+  - name: music_decks
+    convention: cdecl
+    args: [{name: sound48, reg: esi}]
+    returns: 0
+    at: 0x00600350
+  - name: player_reset
+    convention: cdecl
+    args: [{name: player, reg: esi}]
+    returns: 0
+    at: 0x00607360
+  - name: system_unload
+    convention: stdcall
+    args: [{name: system}]
+    returns: 0
+    at: 0x006060E0
+args:
+  - {name: sound, kind: inout, size: 0x80, reg: eax, fields: [
+      {name: w48, offset: 0x48, kind: int},
+      {name: w5c, offset: 0x5C, kind: int}]}
+  - {name: gate, kind: global, address: 0x00DF67F4, size: 1}
+  - {name: pal, kind: heap, size: 0x20, fields: [{name: w4, offset: 4, kind: int}]}
+  - {name: palptr, kind: global, address: 0x011763FC, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: pal}]}
+  - {name: bank, kind: heap, size: 0x1100, fields: [
+      {name: b0, offset: 0x0, kind: int},
+      {name: b4, offset: 0x4, kind: u8},
+      {name: b724, offset: 0x724, kind: u8},
+      {name: b818, offset: 0x818, kind: int},
+      {name: b81c, offset: 0x81C, kind: int},
+      {name: b820, offset: 0x820, kind: int},
+      {name: b8b4, offset: 0x8B4, kind: u8},
+      {name: b10b8, offset: 0x10B8, kind: u8}]}
+  - {name: bankptr, kind: global, address: 0x01175F9C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: bank}]}
+  - {name: system, kind: heap, size: 0x200, fields: [
+      {name: b30, offset: 0x30, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: ba0, offset: 0xA0, kind: u8},
+      {name: ba1, offset: 0xA1, kind: u8},
+      {name: da4, offset: 0xA4, kind: int, min: 0, max: 3, edges: bounded}]}
+  - {name: systemptr, kind: global, address: 0x01175FA8, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: system}]}
+  - {name: player, kind: heap, size: 0x200, fields: [{name: d1a0, offset: 0x1A0, kind: int}]}
+  - {name: playerptr, kind: global, address: 0x01175FAC, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: player}]}
+capture: ["out:bank", "out:system", "out:player", calls]
+cases:
+  # gate zero: nothing is written, no call
+  - {gate: "00"}
+  # gate non-zero, [S+0xA1] zero
+  - {gate: "01", system: {ba1: 0, da4: 1, b30: 0}}
+  # [S+0xA1] non-zero, [S+0xA4] == 1: the player's +0x1A0 and S+0xA4 change; S+0x30 zero -> the unload call
+  - {gate: "01", system: {ba1: 1, da4: 1, b30: 0}}
+  # [S+0xA4] != 1
+  - {gate: "01", system: {ba1: 1, da4: 2, b30: 0}}
+  - {gate: "01", system: {ba1: 1, da4: 0, b30: 1}}
+  # [S+0x30] non-zero: no unload call
+  - {gate: "01", system: {ba1: 1, da4: 1, b30: 1}}
+  - {gate: "01", system: {ba1: 0, da4: 1, b30: 1}}
+  # the gate's other non-zero bytes
+  - {gate: "ff", system: {ba1: 2, da4: 1, b30: 0}}
+  - {gate: "80", system: {ba1: 0x80, da4: 1, b30: 1}}
+generate: {seed: 5, count: 20, edges: false}
