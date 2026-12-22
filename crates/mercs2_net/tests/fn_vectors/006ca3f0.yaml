@@ -1,0 +1,35 @@
+name: network manager lobby select, 0x6CA3F0 (Session::lobby_select)
+function: 0x006ca3f0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = manager + 0x14 (this), one stack word `arg` (ret 4), [0xDFBD74] byte, [0x17C0BC8] dword == 1, +0x158 byte,
+#   the transport pointer +0x144, [transport+9] byte, [[transport+0x3C]+0x24] == 2. When all hold: the byte this+0x1A8 (manager
+#   +0x1BC) = 0, memset(this+0xDA51 = manager +0xDA65, 0, 0x1680) (a recording stub: the harness's memset refuses a write into the
+#   image), then eax = [transport+0x3C] + 0x38 (never 0) and 0x846760 is called with (eax, arg, 1), the callee popping the three.
+# Branches: [0xDFBD74] 0, mode != 1, +0x158 0, transport null, up 0, state != 2, all pass (the default).
+stubs:
+  - {name: memset, convention: cdecl, args: [{name: dst}, {name: val}, {name: n}], returns: 0, at: 0x009EE8D8}
+  - {name: fwd, convention: stdcall, args: [{name: inner}, {name: a}, {name: one}], returns: 0, at: 0x00846760}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF23C, max: 0x014CF23C, default: 0x014CF23C}
+  - {name: arg, kind: int}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: up, offset: 9, kind: u8, min: 0, max: 2, edges: bounded, default: 1}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: state, offset: 0x24, kind: int, min: 0, max: 4, edges: bounded, default: 2}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 2, edges: bounded, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_flag, kind: global, address: 0x017C0BC0, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: trn}]}
+  - {name: g_m, kind: global, address: 0x014CF380, size: 0x60, fill: 0xAA, fields: [{name: en, offset: 0, kind: u8, min: 0, max: 1, edges: bounded, default: 1}]}
+  - {name: g_m2, kind: global, address: 0x014CF3E0, size: 0x10, fill: 0xAA}
+capture: ["mem:0x014CF380:0x60", "mem:0x014CF3E0:0x10", calls]
+cases:
+  - {}
+  - {arg: 0x12345678}
+  - {g_net: {v: 0}}
+  - {g_mode: {v: 0}}
+  - {g_m: {en: 0}}
+  - {trn: null}
+  - {trn: {up: 0}}
+  - {stt: {state: 3}}
+generate: {seed: 513, count: 40, edges: true}
