@@ -1,0 +1,46 @@
+# fn_00531620: put a round in the pool (exe 0x00531620, 136 bytes, cdecl, ret 0; the key arrives in esi).
+# Stack arguments (after the push of ebx, at [esp+8] and [esp+0xC]): template (dword) and model (byte; the exe
+# reads only its low bit, `and bl,1`). The caller passes 0 or 1, so the arguments are given as 0 or 1 here.
+# Globals (read with ghidra_read_bytes and xrefs, pc-v10):
+#   0x01175DEC: the count (a dword; the add refuses at 0x50 = 80 rows: `cmp ecx,0x50` / `jc`).
+#   0x01175DF0: the next key (a dword; an added key above it raises it to key + 1, unsigned: `jbe` skips).
+#   0x00ED9718: the table, 80 rows of 16 bytes: +0 template, +4 key, +8 instance (the add writes 0), +0xC flags word
+#               (`mov cx,[eax+0xc]` keeps its bits 4..15; bits 1 and 2..3 and bit 0 are rewritten), +0xE age (untouched).
+# Instructions the cases reach (ghidra_disassemble):
+#   0x531620-0x53163E  full check (count >= 0x50 returns 0), BL = model
+#   0x531640-0x53164C  search over count rows for key (esi) at row+4; found: 0x5316A4 returns 1 with nothing changed
+#   0x53164E-0x53165E  next key: key > next (unsigned) sets next = key + 1
+#   0x53165E-0x531678  row = 0xED9718 + count*16; count + 1; row+0 = template; flags; row+4 = key; row+8 = 0
+#   0x53167A-0x5316A0  flags word: bit 0 = 1, bit 1 = model, bits 2-3 = 0, bits 4-15 from the row
+#   0x5316A4           AL = 1 (returned on found and on added)
+# Capture: the table (0x500 bytes), the count, the next key, and eax (only AL is the answer).
+function: 0x00531620
+name: fn_00531620
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: template, kind: int, min: 0, max: 3, edges: bounded}
+  - {name: model, kind: int, min: 0, max: 1, edges: bounded}
+  - {name: key, kind: int, reg: esi, min: 0, max: 5, edges: bounded}
+  - {name: table, kind: global, address: 0x00ED9718, size: 0x500, fields: [
+      {name: t0, offset: 0x00, kind: int, min: 0, max: 3, edges: bounded}, {name: k0, offset: 0x04, kind: int, min: 0, max: 3, edges: bounded}, {name: f0, offset: 0x0C, kind: u16},
+      {name: t1, offset: 0x10, kind: int, min: 0, max: 3, edges: bounded}, {name: k1, offset: 0x14, kind: int, min: 0, max: 3, edges: bounded}, {name: f1, offset: 0x1C, kind: u16},
+      {name: t2, offset: 0x20, kind: int, min: 0, max: 3, edges: bounded}, {name: k2, offset: 0x24, kind: int, min: 0, max: 3, edges: bounded}, {name: f2, offset: 0x2C, kind: u16}]}
+  - {name: count, kind: global, address: 0x01175DEC, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 81, edges: bounded}]}
+  - {name: next, kind: global, address: 0x01175DF0, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 9, edges: bounded}]}
+capture: ["mem:0x00ED9718:0x500", "mem:0x01175DEC:4", "mem:0x01175DF0:4", eax]
+cases:
+  # Empty pool: the first row, the next key bumped (3 > 0 gives 4); then with the next key already above the key.
+  - {template: 1, model: 0, key: 3, count: {v: 0}, next: {v: 0}}
+  - {template: 2, model: 1, key: 3, count: {v: 0}, next: {v: 9}}
+  # Dedupe: the key is row 0's key (true, nothing changed, next key not bumped); with a model bit in the row.
+  - {template: 1, model: 0, key: 2, count: {v: 1}, next: {v: 0}, table: {k0: 2, f0: 0x0002}}
+  - {template: 1, model: 1, key: 2, count: {v: 1}, next: {v: 0}, table: {k0: 2, f0: 0xFFFF}}
+  # Miss in a two-row pool: the new row is row 2, the key does not raise the next key (1 <= 2).
+  - {template: 0, model: 1, key: 1, count: {v: 2}, next: {v: 2}, table: {k0: 0, k1: 3}}
+  # Full: 80 rows (and 81) refuse, the table, count and next key stay as they were.
+  - {template: 1, model: 0, key: 7, count: {v: 80}, next: {v: 0}}
+  - {template: 1, model: 1, key: 7, count: {v: 81}, next: {v: 0}}
+  # The stale flag word: bits 4-15 of the new row come from what the slot held.
+  - {template: 3, model: 1, key: 5, count: {v: 0}, next: {v: 0}, table: {f0: 0xFFF0}}
+generate: {seed: 1, count: 60, edges: true}
