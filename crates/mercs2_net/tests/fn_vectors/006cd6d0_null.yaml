@@ -1,0 +1,48 @@
+name: "0x6CD6D0 roster: notify the callback for each joined player (null)"
+function: 0x006cd6d0
+convention: stdcall
+fpu_cw: 0x027F
+# [esp+4] = obj (the roster). [obj+0x30] byte = 0; for edi = 0, 1: 0x6CDAF0(edi) (stub; answers the record at 0x1610000 or 0);
+# a record with [+0x30] != -1 and ([obj+0x28] | [obj+0x2C]) != 0: Lua stack L = [[0x1175F30]+0x18]: every value slot from [L+8]
+# to [L+0xC] is nilled and [L+8] = [L+0xC]; 0x85D5D0(eax = 1, ecx = L) (stub, answers 1) gates each of three pushes: float(edi)
+# type 3, the string at 0xBAD434 (0x85D9F0, stub), a boolean = (second 0x6CDAF0(edi) record non-null, [+0x30] != -1, [+0x58]
+# == 0) type 1; then 0x5A06B0(eax = 3; &frame, obj+0x28, 0, 0) (stub). Then [obj+0x10] == 0: byte [obj+0x34+0x4C*edi] = 0.
+# Reaches: no record; record not joined; pair zero; room / no room; byte +0x10 zero / non-zero; the boolean's both values.
+stubs:
+  - {name: getp, convention: cdecl, args: [{name: idx}], returns: 0, at: 0x006CDAF0}
+  - {name: room, convention: cdecl, args: [{name: n, reg: eax}, {name: l, reg: ecx}], returns: 1, at: 0x0085D5D0}
+  - {name: pushstr, convention: cdecl, args: [{name: s}], returns: 0, at: 0x0085D9F0}
+  - {name: cb, convention: stdcall, args: [{name: eax3, reg: eax}, {name: frame, bytes: 4}, {name: pair, bytes: 8}, {name: a}, {name: b}], returns: 0, at: 0x005A06B0}
+args:
+  - name: obj
+    kind: inout
+    size: 0xCC
+    fields:
+      - {name: b10, offset: 0x10, kind: u8}
+      - {name: w28, offset: 0x28, kind: int}
+      - {name: w2c, offset: 0x2C, kind: int}
+      - {name: b30, offset: 0x30, kind: u8}
+      - {name: b34, offset: 0x34, kind: u8}
+      - {name: b80, offset: 0x80, kind: u8}
+  - {name: g_ptr, kind: global, address: 0x01175F30, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: gl}]}
+  - {name: gl, kind: heap, size: 0x20, fields: [{name: lp, offset: 0x18, kind: ptr, to: ls}]}
+  - {name: ls, kind: heap, size: 0x20, fields: [{name: top, offset: 8, kind: ptr, to: stk, at: 0x10}, {name: lim, offset: 0xC, kind: ptr, to: stk, at: 0x20}]}
+  - {name: stk, kind: heap, size: 0x80, fill: 0xEE}
+  - name: rec
+    kind: global
+    address: 0x01610000
+    size: 0x60
+    fields:
+      - {name: j30, offset: 0x30, kind: int}
+      - {name: a58, offset: 0x58, kind: u8}
+capture: ["out:obj", "out:ls", "out:stk", calls]
+cases:
+  - {obj: {b10: 0, w28: 1, w2c: 0, b34: 77, b80: 99}, rec: {j30: 0, a58: 0}}
+  - {obj: {b10: 0, w28: 1, w2c: 0}, rec: {j30: 0, a58: 0}}
+  - {obj: {b10: 1, w28: 0, w2c: 1}, rec: {j30: 0, a58: 0}}
+  - {obj: {b10: 0, w28: 0, w2c: 0}, rec: {j30: 0, a58: 0}}
+  - {obj: {b10: 1, w28: 5, w2c: 6}, rec: {j30: "0xFFFFFFFF", a58: 0}}
+  - {obj: {b10: 1, w28: 5, w2c: 6}, rec: {j30: 3, a58: 1}}
+  - {obj: {b10: 0, w28: 5, w2c: 6}, rec: {j30: 3, a58: 0}}
+  - {obj: {b10: 0, w28: "0x80000000", w2c: 0}, rec: {j30: "0x7FFFFFFF", a58: 255}}
+generate: {seed: 0x6CD6D0, count: 6, edges: false}
