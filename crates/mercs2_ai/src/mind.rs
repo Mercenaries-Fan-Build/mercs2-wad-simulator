@@ -260,13 +260,21 @@ impl Goals {
 
 /// The goals the scripts gave (`outer + 0x2A0`): a queue, done one after the other. While its first weighs at least as
 /// much as the agent's own first goal, it rules (`FUN_822B1780`).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Orders {
     list: Vec<(u32, Goal)>,
-    /// How many handles were given (`+0x484`, which starts at 1).
+    /// `+0x484`: the handle the next order gets. The exe's reset (`0x568B70`) and the order push both use it as "next", so
+    /// it starts at 1 and the push takes it and counts it up.
     given: u32,
     /// `+0x488`: the first order is not the one that was planned for.
     changed: bool,
+}
+
+impl Default for Orders {
+    /// The orders' block as `0x568B70` leaves it: no order, the next handle 1, the flag down.
+    fn default() -> Self {
+        Orders { list: Vec::new(), given: 1, changed: false }
+    }
 }
 
 /// The orders an agent holds at most (`FUN_822CEF18`).
@@ -277,15 +285,18 @@ impl Orders {
         self.list.first().map(|o| &o.1)
     }
 
-    /// `FUN_822CEF18`: the goal goes last. Its handle, counted from 1; `None` when there is no room.
+    /// The order push (PC `0x03330000`, reached through `0x567BE0`; the Xbox 360 twin `FUN_822CEF18` reads the same way): the
+    /// goal goes last, with the next handle, which then counts up; `None` when there are 16. The flag goes up when it is the
+    /// only order.
     pub fn push(&mut self, goal: Goal) -> Option<u32> {
         if self.list.len() >= ORDER_CAP {
             return None;
         }
+        let handle = self.given;
         self.given += 1;
-        self.list.push((self.given, goal));
+        self.list.push((handle, goal));
         self.changed |= self.list.len() == 1;
-        Some(self.given)
+        Some(handle)
     }
 
     /// `0x567C60`: the order of a handle goes, and the ones after it move up; handle 0 is the exe's clear (`0x567B70`), which
