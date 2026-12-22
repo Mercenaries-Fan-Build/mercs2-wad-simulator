@@ -291,3 +291,43 @@ fn fn_00406700_link_unsubscribe() {
     }
     assert!(zero_handles > 0 && snan_rows > 0, "the zero handle and a signalling NaN reached: {zero_handles} {snan_rows}");
 }
+
+/// `0x407310`: the transition queue's compactor (`SubscriberQueue::<Transition>::compact`): the slots whose flag is not 0
+/// move down in order, each with its flag byte, and the count becomes the number kept. Compared over every returned
+/// case: the count, the first four slots (their 0x18 bytes) and their flags. The move is a plain copy of the slot's
+/// bytes, so no NaN rule applies.
+#[test]
+fn fn_00407310_transition_compact() {
+    use mercs2_engine::subscriber_queue::{StateTransition, SubscriberQueue, Transition};
+
+    let v = support::load(include_str!("fn_vectors/00407310.vec"), "0x00407310");
+    let (ok, other) = support::returned(&v);
+    assert_eq!(other, 0);
+    assert_eq!(ok.len(), 276);
+    let word = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().expect("four bytes"));
+    for c in ok {
+        let count_in = word(&c.inputs[0], 0) as i32;
+        let flags_in: &[u8] = &c.inputs[1];
+        let slots_in: &[u8] = &c.inputs[2];
+        // The port's state from the exe's bytes: the count, the first four slots and their flags.
+        let mut q: SubscriberQueue<Transition> = SubscriberQueue::default();
+        q.count = count_in;
+        for i in 0..4 {
+            q.flags[i] = u16::from(flags_in[i]);
+            let bytes: [u8; 0x18] = slots_in[0x18 * i..0x18 * i + 0x18].try_into().expect("0x18 bytes");
+            q.slots[i] = StateTransition::from_bytes(&bytes);
+        }
+        q.compact();
+
+        assert_eq!(word(&c.outputs[0], 0) as i32, q.count, "case {}: the count", c.index);
+        let slots_out: &[u8] = &c.outputs[1];
+        for i in 0..4 {
+            let port = q.slots[i].to_bytes();
+            assert_eq!(&slots_out[0x18 * i..0x18 * i + 0x18], &port[..], "case {}: slot {i}", c.index);
+        }
+        let flags_out: &[u8] = &c.outputs[2];
+        for (i, f) in q.flags.iter().take(4).enumerate() {
+            assert_eq!(u16::from(flags_out[i]), *f, "case {}: flag {i}", c.index);
+        }
+    }
+}
