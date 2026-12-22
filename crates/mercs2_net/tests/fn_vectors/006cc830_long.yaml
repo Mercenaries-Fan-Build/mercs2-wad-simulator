@@ -1,0 +1,22 @@
+name: "0x6CC830 (posts event 0x5F; long names: the buffer is non-NUL, so strncpy copies 0x3F bytes or stops at the NUL a case puts in)"
+function: 0x006cc830
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+# Same entry and body as 006cc830_short.yaml. This spec: the name buffer is filled with 0x41, so the copy runs the full 0x3F bytes (bytes 0x3F.. are not copied) unless a case puts a NUL at offset 0x10 or 0x3E.
+imports: auto
+stubs:
+  - {name: post_wide, convention: stdcall, args: [{name: ev, bytes: 0x120}], returns: 0, at: 0x004BDDA0}
+args:
+  - {name: arg0, kind: int}
+  - {name: arg1, kind: f32}
+  - {name: name, kind: in, size: 0x80, fill: 0x41, fields: [
+      {name: m, offset: 0x10, kind: u8, default: 0x41, min: 1, max: 255}, {name: e0, offset: 0x3E, kind: u8, default: 0x42, min: 1, max: 255},
+      {name: e1, offset: 0x3F, kind: u8, default: 0x43, min: 1, max: 255}]}
+capture: [calls]
+cases:
+  - {arg0: 7, arg1: 1.5}
+  - {arg0: 8, arg1: -2.5, name: {m: 0}}
+  - {arg0: 9, arg1: 3.5, name: {e0: 0}}
+  - {arg0: 10, arg1: 4.5, name: {e0: 0x7A, e1: 0x7B}}
+generate: {seed: 6, count: 12, edges: false}
