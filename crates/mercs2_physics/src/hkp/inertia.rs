@@ -105,19 +105,41 @@ fn row_times(c: [f32; 3], m: &Mat34) -> [f32; 4] {
     ]
 }
 
+/// `0x8945F0` (`this` = the result, the matrix `a`, the matrix `b`): `b` transposed (`0x893AD0`), each of its rows (rows 2,
+/// 1, 0) times `a` ([`row_times`]), rows of four with w 0.
+pub fn transposed_times(a: &Mat34, b: &Mat34) -> Mat34 {
+    let mut out = [[0.0f32; 4]; 3];
+    for k in (0..3).rev() {
+        out[k] = row_times([b[0][k], b[1][k], b[2][k]], a);
+    }
+    out
+}
+
 /// `0x894770` (`this` = the tensor, the transform): the tensor into the transform's frame. `0x8945F0`: the rotation
 /// transposed (`0x893AD0`), each of its rows times the tensor (rows 2, 1, 0); then `0x894500`: each row of that times
 /// the rotation.
 fn rotate_tensor(l: &Mat34, r: &Mat34) -> Mat34 {
-    let mut tmp = [[0.0f32; 4]; 3];
-    for k in (0..3).rev() {
-        tmp[k] = row_times([r[0][k], r[1][k], r[2][k]], l);
-    }
+    let tmp = transposed_times(l, r);
     let mut out = [[0.0f32; 4]; 3];
     for k in (0..3).rev() {
         out[k] = row_times([tmp[k][0], tmp[k][1], tmp[k][2]], r);
     }
     out
+}
+
+/// `0x8946F0` (`this` = the matrix, the matrix `m`): `this` replaced by `m` times `this`. `0x894500` (called with `this`
+/// first and `m` second) forms each row of `m` times `this` ([`row_times`]) in a stack temporary, and the twelve floats
+/// are then copied back into `this`, each loaded and stored (`FLD`, `FSTP` `0x89470A`..`0x89475A`).
+pub fn multiply_in_place(this: &mut Mat34, m: &Mat34) {
+    let mut out = [[0.0f32; 4]; 3];
+    for k in (0..3).rev() {
+        out[k] = row_times([m[k][0], m[k][1], m[k][2]], this);
+    }
+    for (row, new) in this.iter_mut().zip(out.iter()) {
+        for (v, n) in row.iter_mut().zip(new.iter()) {
+            *v = st(ld(*n));
+        }
+    }
 }
 
 /// `0x946890(v, m, I)`: the tensor shifted by the mass `m` at `v` toward its centre of mass: the diagonal less
@@ -1534,5 +1556,211 @@ mod fn_vectors {
             assert_eq!(word(&c.outputs[0]), 1, "case {}: EAX on the refusal", c.index);
             assert!(c.outputs[1].iter().all(|&b| b == 0xCD), "case {}: the exe writes out on the refusal", c.index);
         }
+    }
+}
+
+/// Lane i1_physics_shapes: the exe's own bytes for the matrix products `0x8945F0` and `0x8946F0`, the projection and face
+/// integrals `0x946A00` and `0x946DD0` and the element combiner `0x947B60` (`tests/fn_vectors/*.vec`, run by `mercs2_probe
+/// fn-vectors`), against the items of this file.
+#[cfg(test)]
+mod fn_vectors_i1_physics_shapes {
+    use super::{combine, face_integrals, multiply_in_place, projection_integrals, transposed_times, Dwords, Element, Integrals, Mat34, MassProperties};
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn f32_at(b: &[u8], off: usize) -> f32 {
+        f32::from_bits(word(b, off))
+    }
+
+    fn is_snan(w: u32) -> bool {
+        w & 0x7F80_0000 == 0x7F80_0000 && w & 0x007F_FFFF != 0 && w & 0x0040_0000 == 0
+    }
+
+    /// The two narrow NaN allowances of BRIEF_LANE.md. The harness's emulator keeps a signalling NaN's bits through `fld
+    /// m32` and a real x87 quiets it at the load (INFERRED, Intel's manual): on a row with a signalling NaN input the
+    /// top fraction bit of every NaN word is set on both sides. An invalid operation gives `0xFFC00000` on any x86
+    /// processor and `0x7FC00000` on the arm64 machine the tests run on: exactly that pair compares equal.
+    fn same(exe: u32, port: u32, snan_row: bool) -> bool {
+        let quiet = |w: u32| if snan_row && w & 0x7F80_0000 == 0x7F80_0000 && w & 0x007F_FFFF != 0 { w | 0x0040_0000 } else { w };
+        let (exe, port) = (quiet(exe), quiet(port));
+        exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
+    }
+
+    fn mat_from(b: &[u8]) -> Mat34 {
+        let mut m = [[0.0f32; 4]; 3];
+        for (r, row) in m.iter_mut().enumerate() {
+            for (k, v) in row.iter_mut().enumerate() {
+                *v = f32_at(b, 16 * r + 4 * k);
+            }
+        }
+        m
+    }
+
+    fn check_mat(case: u32, exe: &[u8], port: &Mat34, snan_row: bool) {
+        for (r, row) in port.iter().enumerate() {
+            for (k, v) in row.iter().enumerate() {
+                let (e, p) = (word(exe, 16 * r + 4 * k), v.to_bits());
+                assert!(same(e, p, snan_row), "case {case}: row {r} lane {k}: exe {e:#010x}, port {p:#010x}");
+            }
+        }
+    }
+
+    /// The x, y, z words of the rows of a matrix block (the lanes the matrix products read).
+    fn xyz(b: &[u8]) -> Vec<u32> {
+        (0..3).flat_map(|r| (0..3).map(move |k| word(b, 16 * r + 4 * k))).collect()
+    }
+
+    /// `0x8946F0`: this = this · m, the twelve floats stored back, on every row.
+    #[test]
+    fn fn_008946f0_multiply_in_place() {
+        let v = load(include_str!("../../tests/fn_vectors/008946f0.vec"), "0x008946f0");
+        assert_eq!(v.cases.len(), 519);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let mut this = mat_from(&c.inputs[0]);
+            multiply_in_place(&mut this, &mat_from(&c.inputs[1]));
+            let snan = xyz(&c.inputs[0]).into_iter().chain(xyz(&c.inputs[1])).any(is_snan);
+            check_mat(c.index, &c.outputs[1], &this, snan);
+        }
+    }
+
+    /// `0x8945F0`: the result = the rows of b transposed times a, on every row.
+    #[test]
+    fn fn_008945f0_transposed_times() {
+        let v = load(include_str!("../../tests/fn_vectors/008945f0.vec"), "0x008945f0");
+        assert_eq!(v.cases.len(), 520);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let out = transposed_times(&mat_from(&c.inputs[1]), &mat_from(&c.inputs[2]));
+            let snan = xyz(&c.inputs[1]).into_iter().chain(xyz(&c.inputs[2])).any(is_snan);
+            check_mat(c.index, &c.outputs[1], &out, snan);
+        }
+    }
+
+    fn triangle(b: &[u8]) -> [[f32; 4]; 3] {
+        [0, 1, 2].map(|i| [f32_at(b, 16 * i), f32_at(b, 16 * i + 4), f32_at(b, 16 * i + 8), 0.0])
+    }
+
+    fn integrals_of(obj: &[u8]) -> Integrals {
+        let mut s = Dwords([0.0f32; 35]);
+        for k in 0..35 {
+            s[4 * k] = f32_at(obj, 4 * k);
+        }
+        Integrals { a: word(obj, 0) as usize, b: word(obj, 4) as usize, c: word(obj, 8) as usize, s }
+    }
+
+    /// The object's words 3..35 (the floats from `+0xC`) of the exe's capture against the port's, and the words the exe
+    /// does not write (the axes at `+0`..`+8`, the word at `+0x8C`) unchanged.
+    fn check_integrals(case: u32, input: &[u8], exe: &[u8], port: &Integrals, snan_row: bool) {
+        for w in [0, 1, 2, 35] {
+            assert_eq!(word(exe, 4 * w), word(input, 4 * w), "case {case}: word {w} is not written");
+        }
+        for k in 3..35 {
+            let (e, p) = (word(exe, 4 * k), port.s[4 * k].to_bits());
+            assert!(same(e, p, snan_row), "case {case}: +{:#x}: exe {e:#010x}, port {p:#010x}", 4 * k);
+        }
+    }
+
+    /// `0x946A00`: the ten projection integrals at `+0xC`..`+0x30`, on every row.
+    #[test]
+    fn fn_00946a00_projection_integrals() {
+        let v = load(include_str!("../../tests/fn_vectors/00946a00.vec"), "0x00946a00");
+        assert_eq!(v.cases.len(), 395);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let mut o = integrals_of(&c.inputs[0]);
+            let p = triangle(&c.inputs[1]);
+            projection_integrals(&mut o, &p);
+            let snan = p.iter().flat_map(|q| q[..3].iter()).any(|x| is_snan(x.to_bits()));
+            check_integrals(c.index, &c.inputs[0], &c.outputs[1], &o, snan);
+        }
+    }
+
+    /// `0x946DD0`: the projection integrals and the face integrals at `+0x34`..`+0x60`, on every row.
+    #[test]
+    fn fn_00946dd0_face_integrals() {
+        let v = load(include_str!("../../tests/fn_vectors/00946dd0.vec"), "0x00946dd0");
+        assert_eq!(v.cases.len(), 440);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let mut o = integrals_of(&c.inputs[0]);
+            let p = triangle(&c.inputs[1]);
+            let n = [f32_at(&c.inputs[2], 0), f32_at(&c.inputs[2], 4), f32_at(&c.inputs[2], 8), 0.0];
+            face_integrals(&mut o, &p, &n);
+            let snan = p.iter().flat_map(|q| q[..3].iter()).chain(n[..3].iter()).any(|x| is_snan(x.to_bits()));
+            check_integrals(c.index, &c.inputs[0], &c.outputs[1], &o, snan);
+        }
+    }
+
+    fn element_of(b: &[u8]) -> Element {
+        Element {
+            mp: MassProperties {
+                volume: f32_at(b, 0),
+                mass: f32_at(b, 4),
+                com: [f32_at(b, 0x10), f32_at(b, 0x14), f32_at(b, 0x18), f32_at(b, 0x1C)],
+                inertia: mat_from(&b[0x20..0x50]),
+            },
+            rotation: mat_from(&b[0x50..0x80]),
+            translation: [f32_at(b, 0x80), f32_at(b, 0x84), f32_at(b, 0x88), f32_at(b, 0x8C)],
+        }
+    }
+
+    /// `0x947B60`: the combined mass properties of the elements (EAX 0, out written) or the refusal (EAX 1, out untouched),
+    /// on every row.
+    #[test]
+    fn fn_00947b60_combine() {
+        let v = load(include_str!("../../tests/fn_vectors/00947b60.vec"), "0x00947b60");
+        assert_eq!(v.cases.len(), 896);
+        let (mut combined, mut refused) = (0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let count = word(&c.inputs[0], 4) as i32;
+            let elems = &c.inputs[1];
+            let elements: Vec<Element> = (0..count.max(0) as usize).map(|i| element_of(&elems[0x90 * i..0x90 * (i + 1)])).collect();
+            let snan = (0..count.max(0) as usize).any(|i| {
+                let e = &elems[0x90 * i..0x90 * (i + 1)];
+                [0, 4, 0x10, 0x14, 0x18].into_iter().chain((0x20..0x90).step_by(4)).any(|o| is_snan(word(e, o)))
+            });
+            let exe_out = &c.outputs[1];
+            let mut want = vec![0xCD; 0x50];
+            let eax = word(&c.outputs[0], 0);
+            match combine(&elements) {
+                Some(mp) => {
+                    combined += 1;
+                    assert_eq!(eax, 0, "case {}: the exe refused what the port combines", c.index);
+                    want[0..4].copy_from_slice(&mp.volume.to_le_bytes());
+                    want[4..8].copy_from_slice(&mp.mass.to_le_bytes());
+                    for (k, x) in mp.com.iter().enumerate() {
+                        want[0x10 + 4 * k..0x14 + 4 * k].copy_from_slice(&x.to_le_bytes());
+                    }
+                    for (r, row) in mp.inertia.iter().enumerate() {
+                        for (k, x) in row.iter().enumerate() {
+                            want[0x20 + 16 * r + 4 * k..0x24 + 16 * r + 4 * k].copy_from_slice(&x.to_le_bytes());
+                        }
+                    }
+                }
+                None => {
+                    refused += 1;
+                    assert_eq!(eax, 1, "case {}: the port refuses what the exe combines", c.index);
+                }
+            }
+            for k in 0..0x14 {
+                let (e, p) = (word(exe_out, 4 * k), word(&want, 4 * k));
+                assert!(same(e, p, snan), "case {}: out word {k}: exe {e:#010x}, port {p:#010x}", c.index);
+            }
+        }
+        assert!(combined > 0 && refused > 0, "rows that combine ({combined}) and rows that refuse ({refused}) both occur");
     }
 }
