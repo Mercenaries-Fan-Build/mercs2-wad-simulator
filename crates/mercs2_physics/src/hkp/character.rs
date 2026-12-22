@@ -1157,3 +1157,56 @@ mod fn_vectors {
         }
     }
 }
+
+/// Review repair of p2_physics_3: the constants the OnGround and InAir state constructors store, against the port's.
+#[cfg(test)]
+mod fn_vectors_p2_physics_3 {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn one_row(text: &str, function: &str) -> mercs2_formats::fn_vectors::Case {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert_eq!(v.cases.len(), 1);
+        let c = v.cases.into_iter().next().expect("one row");
+        assert_eq!(c.end, End::Returned);
+        c
+    }
+
+    /// `0x0094CE90`, thiscall: the OnGround state constructor. The words the port keeps as constants are compared: `+8` the gain
+    /// ([`ON_GROUND_GAIN`]), `+0x10` ([`ON_GROUND_10`]) and the byte `+0x14` = 1 with `+0x15`, `+0x16` zero (the port's `on_ground[3]`; the
+    /// spec zero-fills the object, so `+0x17`, which the constructor does not write, reads 0 by the fill). Not compared: the vtable word (the game's own vtable `0xBA8CE4` replaces `0xB5AF30` at
+    /// `0x425FA6`+, the port holds none) and `+0xC` (the constructor's `[0xB11F50]` is overwritten by the walk-speed setter
+    /// `0x94CE20`; the port holds the maximum speed). So the row is `tested-part`.
+    #[test]
+    fn fn_0094ce90_on_ground_constants_the_port_keeps() {
+        let c = one_row(include_str!("../../tests/fn_vectors/0094ce90.vec"), "0x0094ce90");
+        let s = &c.outputs[0];
+        assert_eq!(word(s, 8), ON_GROUND_GAIN.to_bits(), "+8 gain");
+        assert_eq!(word(s, 0x10), ON_GROUND_10.to_bits(), "+0x10");
+        assert_eq!(word(s, 0x14), 1, "+0x14..+0x17 (port on_ground[3])");
+        assert_eq!(u16::from_le_bytes([s[6], s[7]]), 1, "+6");
+    }
+
+    /// `0x0094D7B0`, thiscall: the InAir state constructor. `+0x10` is the port's [`IN_AIR_10`]. The constructor's `+8`
+    /// (`[0xB58A24]`, 0.05) and `+0xC` (`[0xB11F50]`) are overwritten by the caller `0x4255C0` through `0x94D760` and `0x94D780`
+    /// before the state is used; the effective `+8` is the float at `0xBEB4D0` (second capture of the row), which the port
+    /// holds as [`IN_AIR_GAIN`] and which is compared here. `+0xC` is the actor's MaxAirSpeed (a parameter, not a constant).
+    #[test]
+    fn fn_0094d7b0_in_air_constants_the_port_keeps() {
+        let c = one_row(include_str!("../../tests/fn_vectors/0094d7b0.vec"), "0x0094d7b0");
+        let s = &c.outputs[0];
+        assert_eq!(word(s, 0x10), IN_AIR_10.to_bits(), "+0x10");
+        assert_eq!(word(&c.outputs[1], 0), IN_AIR_GAIN.to_bits(), "effective +8: the value 0x426078 passes to 0x94D760");
+        assert_eq!(u16::from_le_bytes([s[6], s[7]]), 1, "+6");
+        assert_ne!(word(s, 8), IN_AIR_GAIN.to_bits(), "the constructor's own +8 is the 0.05 the caller overwrites");
+    }
+}
