@@ -1,0 +1,48 @@
+# FUN_005C6980 (pc-v10, 0x5C6980..0x5C69D5, 85 bytes): the Lua binding `Net.ExitFriendsLobby`. It posts a net event of
+# kind 0x2A on the local event queue (0x4BDE40) and pushes the boolean true.
+#
+# Convention: cdecl, one stack argument, the lua_State L (`mov esi,[ebp+8]`). `ret` pops 0.
+#
+# PROVEN from the disassembly:
+#   0x5C6992  [esp+0xC] = 0x2A: the first word of a 0xD4-byte stack record (the other words are not written)
+#   0x5C699A  call 0x4BDE40 (record) : stdcall, `ret 4`; copies 0xD0 bytes of the record into the event ring at 0x125D3E0
+#   0x5C69A9  eax = 1; ecx = L; call 0x85D5D0 (lua_checkstack: run as code); eax 0 -> `ret` (nothing pushed)
+#   0x5C69B7  [top] = 1; [top+4] = 1 (LUA_TBOOLEAN, value true); L->top += 8; eax = 1
+#
+# 0x4BDE40 is the local net-event post of the area `online`; it is stood in for. Only the record's first word is
+# written by the caller, so the stub captures 4 bytes.
+#
+# Branches: B1 stack check passes: pushed true (every case). B2 refusal (checkstack 0): not reached; the refusal needs
+# the Lua stack over 0x800 slots and the spec's `top` is a fixed pointer into the stack buffer.
+function: 0x005c6980
+name: fn_005c6980
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: post_event
+    convention: stdcall
+    args:
+      - {name: ev, bytes: 4}
+    returns: 0
+    at: 0x004bde40
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {}
+generate: {seed: 1, count: 4, edges: false}
