@@ -1,0 +1,41 @@
+name: TINY slot ruined flag, 0x50F6B0 (TinyRecord::set_ruined, render_state.rs)
+function: 0x0050f6b0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: edx = the slot's float (the TINY slot state, [edx]), ecx = the ruined flag (int).
+# Constants (PROVEN, ghidra_read_bytes): [0xB9B664] = 1.0, [0xB92874] = 2.0, [0xBA8990] = 3.0, [0xB97744] = -0.0.
+# eax = 1 unless the slot is 1.0 or 2.0 by ordered equality (`ucomiss`; a NaN is neither); `cmp eax, ecx; jz ret`:
+#   when eax equals the flag the slot is left alone.
+# Else: slot ordered and equal to 1.0 or 3.0, or any other ordered value (the second compare falls through on equal and
+#   unequal alike; only NaN jumps), writes `1.0` when the flag is 0 and `3.0` when it is not (0x50F6FD..0x50F709).
+#   NaN writes `2.0` when the flag is 0 and `-0.0` when it is not (0x50F711..0x50F71D).
+# The harness runs only the flag values 0 and 1 (the port takes a bool). The slot is a field of a 4-byte buffer.
+# Returns with `ret` (no pop); nothing else is written.
+args:
+  - {name: slot, kind: inout, size: 4, reg: edx, fields: [{name: f, offset: 0, kind: f32, min: -4, max: 6, default: 1.0}]}
+  - {name: ruined, kind: int, reg: ecx, min: 0, max: 1, default: 0}
+capture: ["out:slot"]
+cases:
+  - {slot: {f: 0.0}, ruined: 0}
+  - {slot: {f: 0.0}, ruined: 1}
+  - {slot: {f: 1.0}, ruined: 0}
+  - {slot: {f: 1.0}, ruined: 1}
+  - {slot: {f: 2.0}, ruined: 0}
+  - {slot: {f: 2.0}, ruined: 1}
+  - {slot: {f: 3.0}, ruined: 0}
+  - {slot: {f: 3.0}, ruined: 1}
+  - {slot: {f: 4.0}, ruined: 0}
+  - {slot: {f: 4.0}, ruined: 1}
+  - {slot: {f: -0.0}, ruined: 0}
+  - {slot: {f: -0.0}, ruined: 1}
+  - {slot: {f: 5.0}, ruined: 0}
+  - {slot: {f: 5.0}, ruined: 1}
+  - {slot: {f: .nan}, ruined: 0}
+  - {slot: {f: .nan}, ruined: 1}
+  - {slot: {f: .inf}, ruined: 0}
+  - {slot: {f: .inf}, ruined: 1}
+  - {slot: {f: -.inf}, ruined: 0}
+  - {slot: {f: -.inf}, ruined: 1}
+# The flag is 0 or 1 here: the port takes a bool. The float edges (NaN, infinities) are the explicit rows above.
+generate: {seed: 9, count: 200, edges: false}
