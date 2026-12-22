@@ -254,6 +254,7 @@ pub mod render_node;
 pub mod rotor;
 pub mod seat_link;
 pub mod tank_physics;
+pub mod template_records;
 pub mod unit_bundle;
 pub mod unit_list;
 pub mod veg;
