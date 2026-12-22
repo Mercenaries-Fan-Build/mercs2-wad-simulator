@@ -1,0 +1,30 @@
+# 0x7457D0: the animation sampler's description text, slot 7 (+0x1C) of vtable 0xBD3330 (0xBD334C) and of vtable 0xBD34B0
+# (0xBD34CC), the only two references. thiscall (ecx = the node), no stack arguments, plain `ret`.
+# Reads: only whether [this+0x28] (the bound animation asset) is zero (0x7457D0): zero picks the string "(no anim)" (0xBD347C),
+# anything else the empty string (0xBA8B09).
+# Does: sprintf(0x198E068, "Animation Sampler anim=%s tsize=%d" (0xBD3488), that string, 0) through the import 0x9EE344 (the C
+# runtime's sprintf, run from msvcr80.dll as the dump has it) and returns the buffer address 0x198E068 in eax (0x7457F5).
+# Captures: eax and the text buffer's first 64 bytes (a global in .data).
+# Cases: the asset word zero (JZ taken), one, 0x12345678 and 0xFFFFFFFF (the other side).
+function: 0x007457D0
+name: fn_007457d0_sampler_describe
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: this, kind: this, size: 0x50, fields: [{name: clip, offset: 0x28, kind: int, default: 0}]}
+  - {name: text, kind: global, address: 0x0198E068, size: 0x40}
+  # The C runtime's locale record the dump's per-process pointers lead to (read and its reference count incremented by sprintf).
+  - {name: crt, kind: dump, address: 0x05890000, size: 0x10000}
+capture: [eax, "out:text"]
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+# The C runtime's per-thread data (_getptd): FlsGetValue is cached in TLS slot 15, __flsindex = 6, the thread's block is zeroed
+# (as in ws-harness2/specs/r2_cisqrt_errno.yaml).
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+cases:
+  - {this: {clip: 0}}
+  - {this: {clip: 1}}
+  - {this: {clip: 0x12345678}}
+  - {this: {clip: "0xFFFFFFFF"}}
