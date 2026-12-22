@@ -369,3 +369,79 @@ pub fn box_query<'s, H: Copy + Eq + Hash + Ord + Debug, O: PartialEq>(
     }
     Ok(BoxQueryAnswer { owners, pairs })
 }
+
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use crate::hkp::shape::SphereShape;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe` (PC v1.0), the image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// The little-endian word at `off` of a captured buffer.
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// A cdBody of the test: a sphere of radius 1 at the identity, with the given key, parent and root.
+    fn body<'a>(sphere: &'a Convex, key: u32, parent: Option<&'a PenBody<'a, u32>>, root: Option<(Side<u32>, u32)>) -> PenBody<'a, u32> {
+        PenBody { shape: CdShape::Convex(sphere), key, transform: [0.0f32; 16], parent, root }
+    }
+
+    /// The root handle of a pair side: the rows' roots are all `World` (the exe stores the root cdBody's address).
+    fn handle(s: Side<u32>) -> u32 {
+        match s {
+            Side::World(h) => h,
+            Side::Query => panic!("a row's root is a world collidable, not the query's own"),
+        }
+    }
+
+    /// `0x8A90D0(&collector, a, b)`, thiscall: addCdBodyPair without the grow (`0x88CF20` is not reached: count < 8).
+    /// Spec `tests/fn_vectors/008a90d0.yaml`: inputs `[0]` the collector {pairs, count +0xC, capacity +0x10}, `[1]` cdBody
+    /// A {key +4, parent +0xC}, `[2]` cdBody B, `[3]` A's parent, `[4]` its root, `[5]` B's parent, `[6]` its root, `[7]` the
+    /// pairs array. Outputs `[0]` the collector after the call (count + 1), `[1]` the pairs array after it. The rows' chains
+    /// are two deep, so A's root is `[4]` (its address is `[3]`'s parent word) and B's is `[6]`. Each pair is {root of A,
+    /// key of A, root of B, key of B} (the keys are the given cdBodies' `+4`, not the roots'). The port holds each root as
+    /// `Side::World(address)` and must store the same pairs: the earlier ones (unchanged) and the new one.
+    #[test]
+    fn fn_008a90d0_add_pair() {
+        const VEC: &str = include_str!("../../tests/fn_vectors/008a90d0.vec");
+        let v = Vectors::parse(VEC).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x008a90d0"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        let sphere = Convex::Sphere(SphereShape { radius: 1.0 });
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let count = word(&c.inputs[0], 12) as usize;
+            assert_eq!(word(&c.inputs[0], 16) & 0x3FFF_FFFF, 8, "case {}: the capacity is 8", c.index);
+            assert_eq!(word(&c.outputs[0], 12), count as u32 + 1, "case {}: the count grows by one", c.index);
+            // the chain tops' addresses: the parents' +0xC words (A's parent `[3]` points at its root `[4]`, B's `[5]` at `[6]`)
+            let (root_a, root_b) = (word(&c.inputs[3], 12), word(&c.inputs[5], 12));
+            let top_a = body(&sphere, 0, None, Some((Side::World(root_a), 0)));
+            let mid_a = body(&sphere, word(&c.inputs[3], 4), Some(&top_a), None);
+            let a = body(&sphere, word(&c.inputs[1], 4), Some(&mid_a), None);
+            let top_b = body(&sphere, 0, None, Some((Side::World(root_b), 0)));
+            let mid_b = body(&sphere, word(&c.inputs[5], 4), Some(&top_b), None);
+            let b = body(&sphere, word(&c.inputs[2], 4), Some(&mid_b), None);
+            let mut col: Collector<u32> = Collector { pairs: Vec::new() };
+            for k in 0..count {
+                let (e, p) = (16 * k, &c.inputs[7]);
+                col.pairs.push(PenetrationPair {
+                    a: Side::World(word(p, e)),
+                    key_a: word(p, e + 4),
+                    b: Side::World(word(p, e + 8)),
+                    key_b: word(p, e + 12),
+                });
+            }
+            col.add(&a, &b, false);
+            assert_eq!(col.pairs.len(), count + 1, "case {}", c.index);
+            for (k, p) in col.pairs.iter().enumerate() {
+                let e = 16 * k;
+                let got = [handle(p.a), p.key_a, handle(p.b), p.key_b];
+                let exe = [word(&c.outputs[1], e), word(&c.outputs[1], e + 4), word(&c.outputs[1], e + 8), word(&c.outputs[1], e + 12)];
+                assert_eq!(got, exe, "case {} pair {k}: exe and port differ", c.index);
+            }
+        }
+    }
+}
