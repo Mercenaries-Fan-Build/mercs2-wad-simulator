@@ -2748,8 +2748,8 @@ pub(super) fn convex_geometry(points: &[[f32; 4]]) -> Result<ConvexGeometry, Str
 /// It starts at the first vertex (min `[esp+0x10]`.., max `[esp+0x20]`..; min y and z ride on the x87
 /// stack); per later vertex p (`0x8CFC8B`–`0x8CFD5C`) a min lane takes p's when p's is not above it
 /// (`fcom`, `test ah, 0x41`, `je`: below, equal or unordered), a max lane when it is not above p's. No
-/// input has fewer than two vertices (`0x8CFC77`), and on every input each vertex's x is at least the
-/// running max x (the vertices are x-sorted), so that lane's other arm (`0x8CFD1A`) is an error.
+/// count below two (`0x8CFC77`) is not reproduced: the exe's y and z lanes then read an empty x87 stack, and no car
+/// input has one. A vertex whose x is below the running max x leaves the max x as it is (`0x8CFD1A` pops and goes on).
 ///
 /// The w lanes: the min's w (`[esp+0x1c]`, `0x8CFC6F`) and the vertices' w (`[esp+0x3c]`, `0x8CFC80`; only
 /// x, y and z are copied, `0x8CFC8B`–`0x8CFC9B`) are stack the function never writes, read in retail
@@ -2779,10 +2779,11 @@ fn aabb(v: &[[f32; 4]]) -> Result<([f32; 4], [f32; 4]), String> {
             f.s(0, ld(p[2]));
             min[2] = p[2];
         }
-        if !compare(ld(max[0]), ld(p[0])).any(0x41) {
-            return Err(path(0x8CFD1A));
+        // 0x8CFD05..0x8CFD1A: the max x takes p's when the max is not above it; otherwise `FSTP ST2` pops and the
+        // function goes on (no error)
+        if compare(ld(max[0]), ld(p[0])).any(0x41) {
+            max[0] = p[0];
         }
-        max[0] = p[0];
         if compare(ld(max[1]), ld(p[1])).any(0x41) {
             max[1] = p[1];
         }
@@ -3389,6 +3390,209 @@ mod fn_vectors {
             }
             let port = order3(vals_in);
             assert_eq!(port, exe_vals, "case {}", c.index);
+        }
+    }
+
+    /// `0x942D00(&ok, a, b, &e01, &e02, &e12)`, cdecl. Spec `tests/fn_vectors/00942d00.yaml`: inputs `[0]` ok, `[1]` a and
+    /// `[2]` b (each three word pointers at +0x10, +0x14, +0x18 to the vertex indices), `[3]`..`[5]` the edge flags,
+    /// `[6]`..`[8]` a's three indices, `[9]`..`[11]` b's. Outputs `[0]` ok, `[1]`..`[3]` the flags. The port's item is
+    /// `shared_edges`. When the port passes, the exe's ok is 1 and its flags are the port's; when the port fails, the
+    /// exe's ok is 0. The port stops at the first repeated edge, where the exe marks on and clears ok: the flags after a
+    /// failure are not compared (no caller reads them: `validity` drops them with the error).
+    #[test]
+    fn fn_00942d00_shared_edges() {
+        const VEC: &str = include_str!("../../tests/fn_vectors/00942d00.vec");
+        let v = Vectors::parse(VEC).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00942d00"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        let (mut passes, mut fails) = (0usize, 0usize);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let vert = |i: usize| u16::from_le_bytes([c.inputs[i][0], c.inputs[i][1]]);
+            let a = [vert(6), vert(7), vert(8)];
+            let b = [vert(9), vert(10), vert(11)];
+            let mut seen = [c.inputs[3][0] != 0, c.inputs[4][0] != 0, c.inputs[5][0] != 0];
+            let exe_flags = [c.outputs[1][0], c.outputs[2][0], c.outputs[3][0]];
+            match shared_edges(a, b, &mut seen) {
+                Ok(()) => {
+                    passes += 1;
+                    assert_eq!(c.outputs[0][0], 1, "case {}: the exe fails where the port passes", c.index);
+                    assert_eq!(exe_flags, seen.map(u8::from), "case {}: the edge flags", c.index);
+                }
+                Err(_) => {
+                    fails += 1;
+                    assert_eq!(c.outputs[0][0], 0, "case {}: the exe passes where the port fails", c.index);
+                }
+            }
+        }
+        assert!(passes > 0 && fails > 0, "both outcomes are reached: {passes} passes, {fails} fails");
+    }
+
+    /// `0x942DD0(&ok, &points, &geometry, &planes, tolerance)`, cdecl. Spec `tests/fn_vectors/00942dd0.yaml`: inputs `[1]`
+    /// points, `[2]` geometry, `[3]` planes (each a {base, count} pair; the count is the dword at +4), `[4]` tolerance,
+    /// `[5]`..`[7]` the record buffers those bases point at. Output `[0]` the ok byte. The port's `inside` answers Err where
+    /// the exe's ok is 0 and Ok where it is 1. EAX (the ok address) is not compared.
+    #[test]
+    fn fn_00942dd0_inside() {
+        const VEC: &str = include_str!("../../tests/fn_vectors/00942dd0.vec");
+        let v = Vectors::parse(VEC).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00942dd0"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        let records = |buf: &[u8], count: u32| -> Vec<[f32; 4]> {
+            (0..count as usize).map(|k| core::array::from_fn(|j| f32::from_bits(word(buf, 16 * k + 4 * j)))).collect()
+        };
+        let (mut passes, mut fails) = (0usize, 0usize);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let points = records(&c.inputs[5], word(&c.inputs[1], 4));
+            let verts = records(&c.inputs[6], word(&c.inputs[2], 4));
+            let planes = records(&c.inputs[7], word(&c.inputs[3], 4));
+            let tolerance = f32::from_bits(word(&c.inputs[4], 0));
+            let got = inside(&points, &verts, &planes, tolerance);
+            assert_eq!(c.outputs[0][0], u8::from(got.is_ok()), "case {}: exe and port differ", c.index);
+            if got.is_ok() {
+                passes += 1;
+            } else {
+                fails += 1;
+            }
+        }
+        assert!(passes > 0 && fails > 0, "both outcomes are reached: {passes} passes, {fails} fails");
+    }
+
+    /// `0x93FD80(items, lo, hi, cmp)`, cdecl: the Hoare quicksort of 8-byte items with the comparator `cmp` (`0x9387B0`,
+    /// `less_key`, which compares the f32 at +4). Spec `tests/fn_vectors/0093fd80.yaml`: inputs `[0]` the items, `[1]` lo,
+    /// `[2]` hi (inclusive), `[3]` the comparator's address. Output `[0]` the items after the sort. The port's
+    /// `hoare_quicksort` sorts the same items with `less_key` on each item's key and must leave the same bytes.
+    /// Branches covered by the spec's cases: one and two items, sub-ranges, an all-equal array, and generated orders.
+    #[test]
+    fn fn_0093fd80_quicksort_8byte() {
+        const VEC: &str = include_str!("../../tests/fn_vectors/0093fd80.vec");
+        let v = Vectors::parse(VEC).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0093fd80"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            assert_eq!(word(&c.inputs[3], 0), 0x0093_87B0, "case {}: the comparator is 0x9387B0", c.index);
+            let lo = word(&c.inputs[1], 0) as i32;
+            let hi = word(&c.inputs[2], 0) as i32;
+            let mut items: Vec<[u8; 8]> = c.inputs[0].chunks(8).map(|b| b.try_into().expect("an item is 8 bytes")).collect();
+            let key = |b: &[u8; 8]| f32::from_bits(u32::from_le_bytes([b[4], b[5], b[6], b[7]]));
+            let cand = |b: &[u8; 8]| Cand { side: Side::L, e: 0, key: key(b) };
+            hoare_quicksort(&mut items, &|a: &[u8; 8], b: &[u8; 8]| less_key(&cand(a), &cand(b)), lo, hi);
+            assert_eq!(items.concat(), c.outputs[0], "case {} (lo {lo}, hi {hi}): exe and port differ", c.index);
+        }
+    }
+
+    /// `0x936AF0(points, lo, hi, cmp)`, cdecl: the Hoare quicksort of 16-byte points (x, y, z, w f32) with the comparator
+    /// `cmp` (`0x938740`, `less_xyz`: x, then y, then z; w is not compared). Spec `tests/fn_vectors/00936af0.yaml`: inputs
+    /// `[0]` the points, `[1]` lo, `[2]` hi (inclusive), `[3]` the comparator's address. Output `[0]` the points after the
+    /// sort. The port's `hoare_quicksort` sorts the same points with `less_xyz` and must leave the same bytes, w lanes
+    /// included: the all-equal-xyz case shows the order the exchanges leave the w lanes in.
+    #[test]
+    fn fn_00936af0_quicksort_16byte() {
+        const VEC: &str = include_str!("../../tests/fn_vectors/00936af0.vec");
+        let v = Vectors::parse(VEC).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00936af0"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            assert_eq!(word(&c.inputs[3], 0), 0x0093_8740, "case {}: the comparator is 0x938740", c.index);
+            let lo = word(&c.inputs[1], 0) as i32;
+            let hi = word(&c.inputs[2], 0) as i32;
+            let mut pts: Vec<[f32; 4]> = c.inputs[0]
+                .chunks(16)
+                .map(|b| core::array::from_fn(|j| f32::from_bits(u32::from_le_bytes([b[4 * j], b[4 * j + 1], b[4 * j + 2], b[4 * j + 3]]))))
+                .collect();
+            hoare_quicksort(&mut pts, &less_xyz, lo, hi);
+            let got: Vec<u8> = pts.iter().flat_map(|p| p.iter().flat_map(|f| f.to_le_bytes())).collect();
+            assert_eq!(got, c.outputs[0], "case {} (lo {lo}, hi {hi}): exe and port differ", c.index);
+        }
+    }
+
+    /// `0x939220(&left, &right, &entry, &normal)`, cdecl: the first wrap edge (`first_wrap`). Spec
+    /// `tests/fn_vectors/00939220.yaml`: inputs `[0]` the left record {vertices, edges, count}, `[1]` the right record (its
+    /// edges and count; the vertices are the left's), `[4]` the vertices (8 points), `[5]` the left edges, `[6]` the right
+    /// edges (8 bytes each: v, twin, next, flags u16). Outputs `[0]` the 20-byte entry {left edge pointer, right edge
+    /// pointer, 0, -1, 0.0}, `[1]` the 16-byte normal. The exe returns normally on every row. Where the start points
+    /// differ, the port must return Ok: its wrap is the same edges (the exe's pointers mapped back to indices through the
+    /// records' bases), and its normal is the same bits. Where they coincide (a zero-length start normal, the rows with
+    /// all vertices at the origin), `0x937E60` takes its branch at 0x937F7E, which the port has unported (no car input
+    /// takes it): those rows are counted and not compared, and the test asserts that the port reports exactly that path. The `_CIsqrt` calls run as the game's code (spec `libraries`, `imports`).
+    #[test]
+    fn fn_00939220_first_wrap() {
+        const VEC: &str = include_str!("../../tests/fn_vectors/00939220.vec");
+        let v = Vectors::parse(VEC).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00939220"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        let (mut compared, mut unported) = (0usize, 0usize);
+        let edges = |buf: &[u8], count: u32| -> Vec<Edge> {
+            (0..count as usize)
+                .map(|k| {
+                    let h = |off: usize| u16::from_le_bytes([buf[8 * k + off], buf[8 * k + off + 1]]);
+                    Edge { v: h(0), twin: h(2), next: h(4), flags: h(6) }
+                })
+                .collect()
+        };
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let verts: Vec<[f32; 4]> = c.inputs[4]
+                .chunks(16)
+                .map(|b| core::array::from_fn(|j| f32::from_bits(u32::from_le_bytes([b[4 * j], b[4 * j + 1], b[4 * j + 2], b[4 * j + 3]]))))
+                .collect();
+            let l = edges(&c.inputs[5], word(&c.inputs[0], 8));
+            let r = edges(&c.inputs[6], word(&c.inputs[1], 8));
+            // The start points coincide (a zero-length a − b, the normal's `0x937E60` branch at 0x937F7E): no car input takes
+            // it, the port has it unported, and the row's entry and normal are not compared (see the test's doc).
+            let coincide = verts[l[0].v as usize] == verts[r[0].v as usize];
+            let pr = Pair { verts: &verts, l, r };
+            let got = first_wrap(&pr);
+            if coincide {
+                assert_eq!(got.err(), Some(path(0x937F7E)), "case {}: a zero-length start normal takes the unported branch", c.index);
+                unported += 1;
+                continue;
+            }
+            let (w, n) = match got {
+                Ok(x) => x,
+                Err(e) => panic!("case {}: the exe returns normally and the port fails: {e}", c.index),
+            };
+            compared += 1;
+            let (base_l, base_r) = (word(&c.inputs[0], 4), word(&c.inputs[1], 4));
+            assert_eq!(word(&c.outputs[0], 0), base_l + 8 * w.l as u32, "case {}: the left edge", c.index);
+            assert_eq!(word(&c.outputs[0], 4), base_r + 8 * w.r as u32, "case {}: the right edge", c.index);
+            assert_eq!(word(&c.outputs[0], 8), 0, "case {}: the +8 word", c.index);
+            assert_eq!(word(&c.outputs[0], 12), u32::MAX, "case {}: the vertex index is -1", c.index);
+            assert_eq!(word(&c.outputs[0], 16), 0.0f32.to_bits(), "case {}: the angle is 0", c.index);
+            assert_eq!(w.parent, None, "case {}: the start wrap has no parent", c.index);
+            assert_eq!((w.key, w.angle.to_bits()), (u32::MAX, 0), "case {}: the port's start key and angle", c.index);
+            for (k, lane) in n.iter().enumerate() {
+                assert_eq!(lane.to_bits(), word(&c.outputs[1], 4 * k), "case {}: normal lane {k}", c.index);
+            }
+        }
+        assert!(compared > 0 && unported > 0, "both outcomes are reached: {compared} compared, {unported} unported");
+    }
+
+    /// `0x8CFC30(&vertices, n, stride, &out)`, cdecl: the box of the vertices (`aabb`), min at +0 and max at +0x10, w
+    /// lanes 0. Spec `tests/fn_vectors/008cfc30.yaml`: inputs `[0]` the vertices (six 16-byte points; the first `n` are
+    /// read), `[1]` n (2..6), `[2]` the stride (16), output `[0]` the 32-byte box. The rows are unsorted as well as sorted:
+    /// on an unsorted row the exe's max-x lane is not updated and the function goes on (0x8CFD1A), and the port must too.
+    #[test]
+    fn fn_008cfc30_box() {
+        const VEC: &str = include_str!("../../tests/fn_vectors/008cfc30.vec");
+        let v = Vectors::parse(VEC).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x008cfc30"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let n = word(&c.inputs[1], 0) as usize;
+            assert_eq!(word(&c.inputs[2], 0), 16, "case {}: the stride is 16", c.index);
+            let pts: Vec<[f32; 4]> = c.inputs[0]
+                .chunks(16)
+                .take(n)
+                .map(|b| core::array::from_fn(|j| f32::from_bits(u32::from_le_bytes([b[4 * j], b[4 * j + 1], b[4 * j + 2], b[4 * j + 3]]))))
+                .collect();
+            let (min, max) = aabb(&pts).unwrap_or_else(|e| panic!("case {}: the port fails where the exe returns: {e}", c.index));
+            let got: Vec<u8> = min.iter().chain(max.iter()).flat_map(|f| f.to_le_bytes()).collect();
+            assert_eq!(got, c.outputs[0], "case {} (n {n}): exe and port differ", c.index);
         }
     }
 }
