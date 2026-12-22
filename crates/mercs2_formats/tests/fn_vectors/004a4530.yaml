@@ -1,0 +1,51 @@
+# 0x004A4530: f32 (stack word [esp+4]) to IEEE half, returned in ax. pc-v10 disassembly read 2026-12-22; the jump at 0x4A453C
+# is through the SecuROM slot 0x244FBBC, whose body (0x500282) is `and edx,[0x245D800]; jmp 0x4A4542`; the memory dump
+# (20261021_chris-jacobs-mid-mission.dmp, `slots: auto`) holds [0x245D800] = 0x000000FF.
+#   x = the f32's bits.  edx = (x >> 23) & 0xFF (the sign bit at bit 8 is masked off by the slot body);  esi = (x >> 16) & 0x8000.
+#   e = edx - 0x70; m = x & 0x7FFFFF.
+#   e <= 0: e < -10 -> ax = 0 (the sign is dropped; the upper 16 bits of eax are m's, so only ax is the result);
+#           else m |= 0x800000; m >>= (1 - e) (arithmetic); if m & 0x1000 { m += 0x2000 }; ax = (m >> 13) | sign.
+#   e > 0:  e == 0x8F (exponent 0xFF): m == 0 -> sign | 0x7C00; else ax = (m >> 13) | (m>>13 == 0) | sign | 0x7C00.
+#           else: if m & 0x1000 { m += 0x2000; if m & 0x800000 { m = 0; e += 1 } }; e > 0x1E -> sign | 0x7C00;
+#           else ax = (m >> 13) | (e << 10) | sign.
+# Cases reach: zero / tiny (e < -10), subnormal (e in -10..0), normal rounding up with carry into the exponent, overflow to
+# infinity, infinity, NaN (m>>13 == 0 and != 0). Edge values: the generator's edges include inf and NaNs.
+function: 0x004a4530
+name: f32_to_half
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+# [0x245D800] is the mask the slot body ands the exponent with: 0x000000FF in the memory dump (read with dump-read), and the
+# slot census cannot resolve a data word, so it is poked with the dump's value.
+poke: [{address: 0x0245d800, bytes: "ff000000"}]
+args:
+  - {name: x, kind: int}
+capture: [eax]
+cases:
+  - {x: "0x00000000"}
+  - {x: "0x80000000"}
+  - {x: "0x33800000"}
+  - {x: "0x33000000"}
+  - {x: "0x38800000"}
+  - {x: "0x387fe000"}
+  - {x: "0x387ff000"}
+  - {x: "0x3f800000"}
+  - {x: "0x3f801000"}
+  - {x: "0x3f802000"}
+  - {x: "0x3fffefff"}
+  - {x: "0x3fffffff"}
+  - {x: "0x477fe000"}
+  - {x: "0x477fefff"}
+  - {x: "0x477ff000"}
+  - {x: "0x47800000"}
+  - {x: "0x7f7fffff"}
+  - {x: "0x7f800000"}
+  - {x: "0xff800000"}
+  - {x: "0x7f800001"}
+  - {x: "0x7f801fff"}
+  - {x: "0x7f802000"}
+  - {x: "0x7fc00000"}
+  - {x: "0xffc00000"}
+  - {x: "0xbf800000"}
+  - {x: "0xc77ff000"}
+generate: {seed: 9, count: 3000, edges: true}
