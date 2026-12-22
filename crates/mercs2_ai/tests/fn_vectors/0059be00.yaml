@@ -235,4 +235,14 @@ cases:
   - {recs: {g4x: 0.0, g1x: 1.0, g2x: 4.0, g3x: 6.0}, slot: {struck: 9}}
   - {recs: {g4x: 0.0, g1x: 1.0, g2x: 4.0, g3x: 6.0}, slot: {struck: 2, amount: 1.0}}
   - {recs: {g4x: 0.0, g1x: 1.0, g2x: 4.0, g3x: 6.0}, slot: {struck: 2, amount: 8.0, gate: 0.5}}
+  - {recs: {g4x: 0.0, g1x: 1.0, g2x: 4.0, g3x: 6.0}, slot: {struck: 2, amount: 6.0, gate: 0.5}}
+  - {recs: {g4x: 0.0, g1x: 1.0, g2x: 4.0, g3x: 6.0}, slot: {struck: 2, amount: 6.0, gate: 9.0}}
+  - {recs: {g4x: 0.0, g1x: 1.0, g2x: 4.0, g3x: 6.0}, slot: {struck: 1, amount: 1.9, gate: 9.0}}
+  - {recs: {g4x: 0.0, g1x: 1.0, g2x: 4.0, g3x: 6.0}, slot: {struck: 1, amount: 1.9, gate: 0.5}}
+  - {recs: {g4x: 0.0, g1x: 1.0, g2x: 4.0, g3x: 6.0}, slot: {struck: 3, amount: 2.0, gate: 0.5}}
+  - {recs: {g4x: 0.0, g1x: 1.0, g2x: 4.0, g3x: 6.0}, slot: {struck: 3, amount: 2.1, gate: 0.5}}
+  - {recs: {g4x: 0.0, g1x: 1.0, g2x: 4.0, g3x: 6.0}, slot: {struck: 3, amount: 5.0, gate: 0.5}}
+  - {recs: {g4x: 0.0, g1x: 1.0, g2x: 4.0, g3x: 6.0}, slot: {struck: 2, amount: 0.0, gate: 9.0}}
+  - {recs: {g4x: 0.0, g1x: 1.0, g2x: 2.0, g3x: 3.0}, client: {v: 1}}
+  - {recs: {g4x: 0.0, g1x: 1.0, g2x: 2.0, g3x: 3.0}, client: {v: 1}, slot: {struck: 2, amount: 1.0}}
 generate: {seed: 81, count: 40, edges: true}
