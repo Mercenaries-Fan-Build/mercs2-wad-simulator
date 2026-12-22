@@ -40,6 +40,7 @@ pub mod message;
 pub mod module_pull;
 pub mod replicate;
 pub mod session;
+pub mod synced_state;
 
 pub use category::{NetCategory, NetChannel, CATEGORY_HASH_SEED, CATEGORY_POOL_SIZE};
 pub use message::{NetArg, NetMessage, WireError, FRAME_SLOT_CAP, MAX_ARGS};
