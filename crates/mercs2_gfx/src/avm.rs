@@ -523,7 +523,7 @@ impl Player {
             "_global" => Value::Object(self.global.clone()),
             n if level_target(n).is_some() => self.level_value(n),
             "_xmouse" | "_ymouse" => {
-                let at = self.global_to_local(target)?.apply(self.mouse[0] * 20.0, self.mouse[1] * 20.0);
+                let at = self.global_matrix(target)?.transform_by_inverse(self.mouse[0] * 20.0, self.mouse[1] * 20.0);
                 Value::Number(at[(name == "_ymouse") as usize] as f64 / 20.0)
             }
             "_currentframe" | "_totalframes" | "_framesloaded" => {
@@ -690,16 +690,11 @@ impl Player {
         Ok(out)
     }
 
-    /// The inverse of `target`'s global matrix as `GMatrix2D::SetInverse` (`0x75FC30`) gives it: a singular matrix keeps an
-    /// identity linear part and the translation `(-tx, -ty)`, as `0x7A5790` (the mouse point through the world matrix)
-    /// reads it through `TransformByInverse` (`0x75FB10`).
-    fn global_to_local(&self, target: &Value) -> Result<Matrix, String> {
-        Ok(self.global_matrix(target)?.set_inverse())
-    }
-
-    /// A stage point in `target`'s space, in pixels.
+    /// A stage point in `target`'s space, in pixels: the point in twips through the inverse of `target`'s global matrix as
+    /// `GMatrix2D::TransformByInverse` (`0x75FB10`) does it, which `0x7A5790` (the mouse point through the world matrix)
+    /// calls. A singular matrix keeps an identity linear part and the translation `(-tx, -ty)`.
     pub fn stage_to_local(&self, target: &Value, x: f32, y: f32) -> Result<[f32; 2], String> {
-        let [lx, ly] = self.global_to_local(target)?.apply(x * 20.0, y * 20.0);
+        let [lx, ly] = self.global_matrix(target)?.transform_by_inverse(x * 20.0, y * 20.0);
         Ok([lx / 20.0, ly / 20.0])
     }
 
