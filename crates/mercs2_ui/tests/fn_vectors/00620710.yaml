@@ -1,0 +1,107 @@
+# 0x00620710: the Minimap's merge and scroll (vtable 0xBBC968 + 0xC; the port's `Objectives::merge` and
+# `MinimapData::scroll_route`, called one after the other by mercs2_engine's flash.rs). Read from the exe (pc-v10,
+# ghidra_disassemble 0x00620710..0x00620824):
+#   thiscall: ECX = the Minimap (EBX), one f32 argument dt at [ESP+4] (RET 4).
+#   Pending list head [m+0x7E8], drawn list head [m+0x7E4]; a node is {+0x24 name, +0x34 next, +0x38 prev, +0x3C
+#   animations, +0x40 flags (4 merged, 8 remove)}.
+#   0x00620713 pending head nonzero: every node of the pending list gets flags |= 4 (0x00620725, 0x00620731, the last
+#     node too); the last node's next = the drawn head (0x0062073A); the drawn head's prev = the last node (0x00620747,
+#     only when the drawn head is nonzero); [m+0x7E4] = the pending head; [m+0x7E8] = 0.      (cases: p1 null = none)
+#   0x00620761 walk the drawn list from its head: a node with flags & 8 is unlinked (its next's prev = its prev, its
+#     prev's next = its next, or the head = its next when its prev is 0), the name table removes it (CALL 0x006218D0
+#     with ECX = [node+0x24], EDI = m + 0x1DC: stubbed, one call per removed node), its next/prev are zeroed, each
+#     animation in the list [node+0x3C] is destroyed (the list is empty here: [node+0x3C] = 0, so none), [node+0x3C] = 0
+#     and the node is freed (CALL 0x0084ACD0, ESI = node: stubbed, one call per removed node).
+#   0x006207E3 [m+0x1004] = [m+0x1004] + dt (SSE add; stored back at once); when the sum is above [0xB9B664] = 1.0
+#     (COMISS, JBE: an unordered compare does not wrap) it is replaced by sum - floor(sum): FLD sum, FSTP to the stack,
+#     CALL 0x00407840 (FLD m32, FSTP m64, CALL 0xA73A62 = MSVCR80 floor), FSUBR m32 (st0 = sum - floor, in the control
+#     word's precision), FSTP m32 to [m+0x1004].
+# Globals read: [0xB9B664] = 1.0 (in the image). Writes: the nodes' flags and links, [m+0x7E4], [m+0x7E8], [m+0x1004].
+# fpu_cw 0x027F: the Minimap's update runs on the main thread. The sum minus its floor is exact in f32, so the control
+# word's precision does not change the stored value.
+# Not covered: a node with animations (the destructor calls through [node+0x3C]); the name table's own removal.
+# Cases: p1 null = no pending list; p2 null = one pending node; a1 null = no drawn list; a2 null = one drawn node;
+# flags (a random byte per node) decide which nodes are removed; dt / scroll decide the wrap.
+function: 0x00620710
+name: fn_00620710_merge_and_scroll
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+poke: [{address: 0x00b9b664, bytes: "0000803f"}]
+stubs:
+  - {name: unname, convention: cdecl, args: [], returns: 0, at: 0x006218d0}
+  - {name: free, convention: cdecl, args: [], returns: 0, at: 0x0084acd0}
+args:
+  - {name: m, kind: this, size: 0x1010, fields: [
+      {name: drawn, offset: 0x7E4, kind: ptr, to: a1},
+      {name: pending, offset: 0x7E8, kind: ptr, to: p1},
+      {name: scroll, offset: 0x1004, kind: f32}]}
+  - {name: dt, kind: f32}
+  - {name: p1, kind: heap, size: 0x44, fields: [{name: name, offset: 0x24, kind: int, default: 0x11}, {name: next, offset: 0x34, kind: ptr, to: p2}, {name: prev, offset: 0x38, kind: int, default: 0}, {name: anims, offset: 0x3C, kind: int, default: 0}, {name: flags, offset: 0x40, kind: u8}]}
+  - {name: p2, kind: heap, size: 0x44, fields: [{name: name, offset: 0x24, kind: int, default: 0x12}, {name: next, offset: 0x34, kind: int, default: 0}, {name: prev, offset: 0x38, kind: ptr, to: p1}, {name: anims, offset: 0x3C, kind: int, default: 0}, {name: flags, offset: 0x40, kind: u8}]}
+  - {name: a1, kind: heap, size: 0x44, fields: [{name: name, offset: 0x24, kind: int, default: 0x21}, {name: next, offset: 0x34, kind: ptr, to: a2}, {name: prev, offset: 0x38, kind: int, default: 0}, {name: anims, offset: 0x3C, kind: int, default: 0}, {name: flags, offset: 0x40, kind: u8}]}
+  - {name: a2, kind: heap, size: 0x44, fields: [{name: name, offset: 0x24, kind: int, default: 0x22}, {name: next, offset: 0x34, kind: int, default: 0}, {name: prev, offset: 0x38, kind: ptr, to: a1}, {name: anims, offset: 0x3C, kind: int, default: 0}, {name: flags, offset: 0x40, kind: u8}]}
+capture: ["out:m", "out:p1", "out:p2", "out:a1", "out:a2", calls]
+cases:
+  - {dt: 0.25, m: {scroll: 0.5}}
+  - {dt: 0.25, m: {scroll: 0.5}, p1: {flags: 0}, p2: {flags: 0}, a1: {flags: 0}, a2: {flags: 0}}
+  - {dt: 0.25, m: {scroll: 0.5}, p1: {flags: 8}, p2: {flags: 8}, a1: {flags: 8}, a2: {flags: 8}}
+  - {dt: 0.25, m: {scroll: 0.5}, p1: {flags: 8}, p2: {flags: 0}, a1: {flags: 0}, a2: {flags: 8}}
+  - {dt: 0.75, m: {scroll: 0.5}, p1: {flags: 0}, p2: {flags: 8}, a1: {flags: 8}, a2: {flags: 0}}
+  - {dt: 0.25, m: {scroll: 0.5}, p1: null}
+  - {dt: 0.25, m: {scroll: 0.5}, p1: {flags: 0}, p2: null}
+  - {dt: 0.25, m: {scroll: 0.5}, p1: {flags: 8}, p2: null, a1: {flags: 0}, a2: null}
+  - {dt: 0.25, m: {scroll: 0.5}, a1: null, p1: {flags: 8}, p2: {flags: 0}}
+  - {dt: 0.25, m: {scroll: 0.5}, a1: null, p1: null}
+  - {dt: 0.25, m: {scroll: 0.5}, a2: null, a1: {flags: 8}}
+  - {dt: 0.25, m: {scroll: 0.5}, a2: null, a1: {flags: 8}, p1: null}
+  - {dt: 0.25, m: {scroll: 0.5}, a2: null, a1: {flags: 0}, p1: null}
+  - {dt: 0.25, m: {scroll: 0.5}, a2: null, a1: {flags: 0}, p1: {flags: 0}, p2: null}
+  - {dt: 0.25, m: {scroll: 0.75}}
+  - {dt: 0.0, m: {scroll: 1.0}}
+  - {dt: 0.0, m: {scroll: 1.5}}
+  - {dt: 2.5, m: {scroll: 0.3}}
+  - {dt: 1000000.0, m: {scroll: 0.3}}
+  - {dt: -3.5, m: {scroll: 0.3}}
+  - {dt: "nan", m: {scroll: 0.3}}
+  - {dt: "inf", m: {scroll: 0.3}}
+  - {dt: "-inf", m: {scroll: "inf"}}
+  - {dt: 0.1, m: {scroll: "nan"}}
+  # The structure matrix: pending none / one / two against drawn none / one / two, each with the flag patterns
+  # all clear, all remove, remove on the first pending and the last drawn, and merged+remove mixed with other bits.
+  # (No `generate:`: it would mutate the list pointers, which are not inputs of the function but its structure.)
+  - {dt: 0.5, p1: null, a1: null}
+  - {dt: 0.5, p1: null, a2: null, a1: {flags: 0}}
+  - {dt: 0.5, p1: null, a2: null, a1: {flags: 8}}
+  - {dt: 0.5, p1: null, a2: null, a1: {flags: 0xF7}}
+  - {dt: 0.5, p1: null, a1: {flags: 0}, a2: {flags: 0}}
+  - {dt: 0.5, p1: null, a1: {flags: 8}, a2: {flags: 8}}
+  - {dt: 0.5, p1: null, a1: {flags: 8}, a2: {flags: 0}}
+  - {dt: 0.5, p1: null, a1: {flags: 0}, a2: {flags: 8}}
+  - {dt: 0.5, p1: null, a1: {flags: 0xFF}, a2: {flags: 0x0C}}
+  - {dt: 0.5, p2: null, a1: null, p1: {flags: 0}}
+  - {dt: 0.5, p2: null, a1: null, p1: {flags: 8}}
+  - {dt: 0.5, p2: null, a1: null, p1: {flags: 0x0C}}
+  - {dt: 0.5, p2: null, a2: null, p1: {flags: 0}, a1: {flags: 0}}
+  - {dt: 0.5, p2: null, a2: null, p1: {flags: 8}, a1: {flags: 0}}
+  - {dt: 0.5, p2: null, a2: null, p1: {flags: 0}, a1: {flags: 8}}
+  - {dt: 0.5, p2: null, a2: null, p1: {flags: 8}, a1: {flags: 8}}
+  - {dt: 0.5, p2: null, p1: {flags: 0}, a1: {flags: 0}, a2: {flags: 0}}
+  - {dt: 0.5, p2: null, p1: {flags: 8}, a1: {flags: 8}, a2: {flags: 8}}
+  - {dt: 0.5, p2: null, p1: {flags: 0}, a1: {flags: 8}, a2: {flags: 0}}
+  - {dt: 0.5, p2: null, p1: {flags: 0xFF}, a1: {flags: 0x0C}, a2: {flags: 0xF7}}
+  - {dt: 0.5, a1: null, p1: {flags: 0}, p2: {flags: 0}}
+  - {dt: 0.5, a1: null, p1: {flags: 8}, p2: {flags: 8}}
+  - {dt: 0.5, a1: null, p1: {flags: 0}, p2: {flags: 8}}
+  - {dt: 0.5, a2: null, p1: {flags: 0}, p2: {flags: 0}, a1: {flags: 0}}
+  - {dt: 0.5, a2: null, p1: {flags: 8}, p2: {flags: 8}, a1: {flags: 8}}
+  - {dt: 0.5, a2: null, p1: {flags: 0}, p2: {flags: 8}, a1: {flags: 0}}
+  - {dt: 0.5, a2: null, p1: {flags: 0xFF}, p2: {flags: 0x04}, a1: {flags: 0xF7}}
+  - {dt: 0.5, p1: {flags: 0}, p2: {flags: 0}, a1: {flags: 0}, a2: {flags: 0}}
+  - {dt: 0.5, p1: {flags: 8}, p2: {flags: 8}, a1: {flags: 8}, a2: {flags: 8}}
+  - {dt: 0.5, p1: {flags: 8}, p2: {flags: 0}, a1: {flags: 0}, a2: {flags: 8}}
+  - {dt: 0.5, p1: {flags: 0}, p2: {flags: 8}, a1: {flags: 8}, a2: {flags: 0}}
+  - {dt: 0.5, p1: {flags: 0xFF}, p2: {flags: 0x04}, a1: {flags: 0xF7}, a2: {flags: 0x0C}}
+  - {dt: 0.5, p1: {flags: 0x13}, p2: {flags: 0x2A}, a1: {flags: 0x55}, a2: {flags: 0x80}}
