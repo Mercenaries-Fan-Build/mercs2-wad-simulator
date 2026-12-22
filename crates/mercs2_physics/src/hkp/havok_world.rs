@@ -2513,3 +2513,114 @@ impl HavokWorld {
         outcomes
     }
 }
+
+#[cfg(test)]
+mod fn_028e7000_tests {
+    //! `0x028E7000`, the island body of the activation (`activate` above; the exe's `0x8DDA50` family calls it):
+    //! `flags26 = (flags26 & 0xF7) | 4`, then the island goes on the world's dirty list unless it is listed already. The
+    //! spec `tests/fn_vectors/028e7000.yaml` has the listing. The port's body is `mark_active` then `push_dirty`, the two
+    //! calls `activate` makes.
+    //!
+    //! Values. The island is `islands[k]`; the exe stores the island's own address at `data[count]` and the port stores the
+    //! slab key `k` at `dirty[count]`: both name the island. The port's dirty list is a `Vec` whose length is the exe's
+    //! count; its entries before the count are not read here, so the test fills them with `None`. The exe's world and
+    //! island bytes that the port does not model (the count and the dirty index it writes, the rest) are checked as the
+    //! exe leaves them.
+    //!
+    //! Branches. The returned cases cover a listed island (dirty index set: no push) and an island not listed (dirty index
+    //! `0xFFFF`: pushed), each with the mask `0x3FFFFFFF` and with a mask that keeps the high bits of `cap`. The grow branch
+    //! (`cap & mask == count`) calls the exe's grow helper `0x88CF20`, which calls the allocator's `TlsGetValue`; the harness
+    //! cannot run that import, so those cases end `left`. A listed island returns before the grow check (`JNZ 0x28E705D`),
+    //! so only an island not on the list can reach it. The test checks the two `left` cases are such grow cases and no
+    //! more: the port's `Vec` grows by itself, so the grow branch is open (not compared).
+
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+    /// The harness's pool addresses (`fn_vectors.rs:772-777`: the world at `POOL_BASE + 0x100`, each later buffer after the
+    /// last one, aligned to 16). The island is the second buffer, the dirty array the third; the vectors' world data
+    /// pointer names `DIRTY_ADDR`, which checks the rule.
+    const ISLAND_ADDR: u32 = 0x0E00_0250;
+    const DIRTY_ADDR: u32 = 0x0E00_0380;
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn half(b: &[u8], off: usize) -> u16 {
+        u16::from_le_bytes([b[off], b[off + 1]])
+    }
+
+    /// Every byte of `after` equals `before` except inside the `changed` ranges.
+    fn assert_unchanged_outside(name: &str, before: &[u8], after: &[u8], changed: &[core::ops::Range<usize>]) {
+        assert_eq!(before.len(), after.len(), "{name}: length");
+        for (i, (b, a)) in before.iter().zip(after).enumerate() {
+            if !changed.iter().any(|r| r.contains(&i)) {
+                assert_eq!(b, a, "{name}: byte {i:#x} changed outside the bytes the exe writes");
+            }
+        }
+    }
+
+    #[test]
+    fn fn_028e7000_marks_the_island_and_lists_it_once() {
+        let text = include_str!("../../tests/fn_vectors/028e7000.vec");
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x028e7000"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let (ok, open): (Vec<&Case>, Vec<&Case>) = v.cases.iter().partition(|c| c.end == End::Returned);
+        assert_eq!((ok.len(), open.len()), (45, 2), "45 returned cases; the 2 grow cases end `left` at the allocator import");
+        for c in &open {
+            let (count, cap, mask) = (word(&c.inputs[0], 0x44), word(&c.inputs[0], 0x48), word(&c.inputs[3], 0));
+            assert_eq!(half(&c.inputs[1], 0x22), NO_INDEX, "a grow case is an island not on the list");
+            assert_eq!(cap & mask, count, "the cases that do not return are the grow branch's (cap & mask == count)");
+        }
+        let mut pushed = 0usize;
+        for c in ok {
+            let (world_in, island_in, dirty_in) = (&c.inputs[0], &c.inputs[1], &c.inputs[2]);
+            let mask = word(&c.inputs[3], 0);
+            assert_eq!(word(world_in, 0x40), DIRTY_ADDR, "the world's data pointer names the dirty array");
+            let count = word(world_in, 0x44);
+            let cap = word(world_in, 0x48);
+            let listed = half(island_in, 0x22) != NO_INDEX;
+
+            // The port's body: the mark, then the push onto the dirty list.
+            let mut port = HavokWorld::default();
+            let mut isl = Island::new();
+            isl.flags26 = island_in[0x26];
+            isl.dirty_index = half(island_in, 0x22);
+            let k = port.islands.insert(isl);
+            port.dirty = (0..count).map(|_| None).collect();
+            port.islands[k].mark_active();
+            port.push_dirty(k);
+
+            let island_out = &c.outputs[1];
+            let world_out = &c.outputs[0];
+            let dirty_out = &c.outputs[2];
+            assert_eq!(island_out[0x26], port.islands[k].flags26, "flags26 after the mark");
+            assert_eq!(half(island_out, 0x22), port.islands[k].dirty_index, "dirty index after the push");
+            assert_eq!(word(world_out, 0x44) as usize, port.dirty.len(), "the dirty count");
+            if listed {
+                assert_eq!(word(world_out, 0x44), count, "a listed island is not pushed again");
+                assert_eq!(port.dirty.len(), count as usize, "a listed island leaves the list as it was");
+                assert_eq!(half(island_out, 0x22), half(island_in, 0x22), "a listed island keeps its dirty index");
+                assert_unchanged_outside("dirty array", dirty_in, dirty_out, &[]);
+                assert_unchanged_outside("world", world_in, world_out, &[]);
+                assert_unchanged_outside("island", island_in, island_out, &[0x26..0x27]);
+            } else {
+                pushed += 1;
+                assert_ne!(cap & mask, count, "an island not on the list takes the no-grow store");
+                let at = 4 * count as usize;
+                assert_eq!(word(world_out, 0x44), count + 1, "the push adds one to the count");
+                assert_eq!(half(island_out, 0x22), count as u16, "the dirty index is the count before the push");
+                assert_eq!(word(dirty_out, at), ISLAND_ADDR, "the island's own address is stored at data[count]");
+                assert_eq!(port.dirty[count as usize], Some(k), "the port stores the island at dirty[count]");
+                assert_unchanged_outside("dirty array", dirty_in, dirty_out, &[at..at + 4]);
+                assert_unchanged_outside("world", world_in, world_out, &[0x44..0x48]);
+                assert_unchanged_outside("island", island_in, island_out, &[0x22..0x24, 0x26..0x27]);
+            }
+        }
+        assert!(pushed > 0, "some returned case pushes an island");
+    }
+}
