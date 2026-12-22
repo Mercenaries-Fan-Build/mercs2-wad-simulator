@@ -1,26 +1,51 @@
-# Anim::bounds, FUN_0072B630 (thiscall, ECX = the anim object). Layout read from the pc-v10 decompile (ghidra_decompile 0x72B630) and checked against the bytes:
-#   anim+0x0C = curves array base (the first curve's struct starts at base+0x0C), anim+0x14 = curve count n.
-#   a curve struct is 0x24 bytes: +0 keys pointer, +8 key count (the spec names them c<k> / p<k> by curve index).
-#   a key is 0x14 bytes: +0 time (f32), +4 value. The first key is at keys+0, the last at keys+(count-1)*0x14.
-#   The function writes anim+0x18 = start, anim+0x1c = end.
-#   Seeds: start = DAT_00BEA9AC = 0x7F7FFFFF (FLT_MAX), end = DAT_00BEAC08 = 0x00800000 (FLT_MIN),
-#          DAT_00B9B664 = 0x3F800000 (1.0), the (0,1) fallback's end.
-#   The unrolled loop (4 curves a turn for the first 4*floor(n/4) curves, the rest one at a time) takes the start
-#   minimum as `if (f < s) s = f` in both parts, and the end maximum as `if (e < x) e = x`. A NaN first-key time
-#   moves neither: case 10 of the vectors runs n=5 with a NaN fifth key and returns start 1.0 (the decompile's
-#   tail compare reads as `s <= f`, which the exe does not take for NaN; the vectors are the oracle).
-#   A curve with no keys counts first = last = 0. A curve whose first and last key times equal the two seeds
-#   (FLT_MAX, FLT_MIN) also counts as 0, 0 (the compare-and-goto at 0x72B6A6 path).
-#   Key times are written as their bit patterns (kind int) so NaN and -0 are exact.
-# fn-spec drafted (coverage 187/187); the cases below were written from the bytes above.
+# Anim::bounds, FUN_0072B630 (thiscall, ECX = the anim object). Layout and compares read from the pc-v10 bytes,
+# 0x72B630..0x72B864 (ghidra_disassemble, this session).
+#   reads: [ECX+0x14] = curve count n (EBP); [ECX+0x0C] = curves base. A curve is 0x24 bytes at base+0x0C+0x24k:
+#   [+0] keys pointer, [+8] key count. A key is 0x14 bytes; its time is at +0; the last key is at
+#   keys+(count-1)*0x14 (LEA EAX,[EAX+EAX*4]; MOVSS XMM1,[ESI+EAX*4-0x14]).
+#   constants: FLT_MAX from [0x00BEA9AC] (XMM5), FLT_MIN from [0x00BEAC08] (XMM6), 0.0 = XORPS (XMM4), 1.0 from
+#   [0x00B9B664] (0x72B851, the fallback).
+#   writes: [ECX+0x18] = start, [ECX+0x1C] = end. Both start at the seeds (0x72B64F / 0x72B654).
+#   head: n >= 4 runs the unrolled loop at 0x72B680 for 4*floor(n/4) curves, four a turn (EDI = floor(n/4) turns,
+#   back-edge JNZ 0x72B680 at 0x72B7C0). The tail loop at 0x72B7E0 takes the rest one at a time.
+#   per curve: count 0 (TEST/JBE to the zero arm). Otherwise f = first time, l = last time. The seed pair is
+#   "f == FLT_MAX and l == FLT_MIN": UCOMISS, LAHF, TEST AH,0x44, JP twice. The zero arm (MOVAPS XMM0/1,XMM4 = 0)
+#   is reached by the count-zero JBE and by the pair falling through; both land on the same instruction.
+#   start (head 0x72B6B3-0x72B6B6, tail 0x72B813-0x72B816): s = f only when s > f.
+#   end   (head 0x72B6C0-0x72B6C8, tail 0x72B825-0x72B828): e = l only when l > e.
+#   epilogue 0x72B83A-0x72B84F: start == FLT_MAX and end == FLT_MIN gives (0, 1); anything else is returned.
+#
+# NaN and signed zero, from the flags (x86: COMISS and UCOMISS set ZF=PF=CF=1 when a compare is unordered, and
+# set ZF only when equal):
+#   Seed pair, TEST AH,0x44 leaves PF = parity of (AH & 0x44). Equal gives 0x40 (PF 0, no jump); greater, less
+#   and unordered give PF 1, so JP jumps. A NaN key therefore never matches a seed.
+#   Head start: COMISS s,f; JBE keep. JBE is taken for s <= f and for unordered, so a NaN f keeps s.
+#   Head end: COMISS l,e; JBE keep, the same for a NaN l.
+#   Tail start: COMISS s,f; JA take. JA is not taken for unordered, so the fall-through MOVAPS XMM0,XMM2 stores s.
+#   Tail end: COMISS l,e; JBE keep, the same for a NaN l.
+#   Signed zero: -0 and +0 compare equal, so the first one seen keeps its place (JBE/JA are not taken).
+#   Result: s and e only ever take a value that compared greater or less, so no NaN reaches +0x18 or +0x1C, and
+#   a signalling NaN cannot change any output. The bit-exact compare in the test needs no NaN quieting.
+#
+# Args: anim (this, 0x20 bytes); curves (heap, 0x140: curve k's keys pointer at 12+36k, count at 20+36k);
+# kb0..kb8 (heap, 0x50 each: key k's time at 20k).
+#
+# Branch coverage, hand-traced from the rows' inputs (the harness does not measure it):
+#   n < 4 (tail only): rows 0-7, 13-16. n >= 4 (head): rows 8-12, 17-35.
+#   second head turn (n >= 8): rows 32-35.
+#   head seed-pair zero arm, slots 0-3: rows 20-23. head count-zero arm, slots 0-3: rows 28-31.
+#   head near miss (FLT_MAX, 1.0), slots 0-3: rows 24-27.
+#   tail count-zero arm: rows 4, 7, 12, 17, 18; tail seed pair: rows 13, 14, 17, 33; tail near miss: rows 15, 16, 34.
+#   head NaN first key: rows 8, 9, 35. tail NaN keys: rows 10, 18, 19. signed zero: rows 5, 6. infinities: row 19.
+#   final fallback (0, 1): row 0. Random rows 36-115 keep n in 0..9 and each key count in 0..4.
 function: 0x0072b630
 name: fn_0072b630
 convention: thiscall
 fpu_cw: 0x027F
 poke: [{address: 0x00beac08, bytes: "00008000"}, {address: 0x00b9b664, bytes: "0000803f"}, {address: 0x00bea9ac, bytes: "ffff7f7f"}]
 args:
-  - {name: anim, kind: this, size: 0x20, fields: [{name: curves, offset: 12, kind: ptr, to: curves}, {name: n, offset: 20, kind: int, min: 0, max: 7, default: 0}]}
-  - {name: curves, kind: heap, size: 0x120, fields: [{name: p0, offset: 12, kind: ptr, to: kb0}, {name: c0, offset: 20, kind: int, min: 0, max: 4, default: 0}, {name: p1, offset: 48, kind: ptr, to: kb1}, {name: c1, offset: 56, kind: int, min: 0, max: 4, default: 0}, {name: p2, offset: 84, kind: ptr, to: kb2}, {name: c2, offset: 92, kind: int, min: 0, max: 4, default: 0}, {name: p3, offset: 120, kind: ptr, to: kb3}, {name: c3, offset: 128, kind: int, min: 0, max: 4, default: 0}, {name: p4, offset: 156, kind: ptr, to: kb4}, {name: c4, offset: 164, kind: int, min: 0, max: 4, default: 0}, {name: p5, offset: 192, kind: ptr, to: kb5}, {name: c5, offset: 200, kind: int, min: 0, max: 4, default: 0}, {name: p6, offset: 228, kind: ptr, to: kb6}, {name: c6, offset: 236, kind: int, min: 0, max: 4, default: 0}]}
+  - {name: anim, kind: this, size: 0x20, fields: [{name: curves, offset: 12, kind: ptr, to: curves}, {name: n, offset: 20, kind: int, min: 0, max: 9, default: 0}]}
+  - {name: curves, kind: heap, size: 0x140, fields: [{name: p0, offset: 12, kind: ptr, to: kb0}, {name: c0, offset: 20, kind: int, min: 0, max: 4, default: 0}, {name: p1, offset: 48, kind: ptr, to: kb1}, {name: c1, offset: 56, kind: int, min: 0, max: 4, default: 0}, {name: p2, offset: 84, kind: ptr, to: kb2}, {name: c2, offset: 92, kind: int, min: 0, max: 4, default: 0}, {name: p3, offset: 120, kind: ptr, to: kb3}, {name: c3, offset: 128, kind: int, min: 0, max: 4, default: 0}, {name: p4, offset: 156, kind: ptr, to: kb4}, {name: c4, offset: 164, kind: int, min: 0, max: 4, default: 0}, {name: p5, offset: 192, kind: ptr, to: kb5}, {name: c5, offset: 200, kind: int, min: 0, max: 4, default: 0}, {name: p6, offset: 228, kind: ptr, to: kb6}, {name: c6, offset: 236, kind: int, min: 0, max: 4, default: 0}, {name: p7, offset: 264, kind: ptr, to: kb7}, {name: c7, offset: 272, kind: int, min: 0, max: 4, default: 0}, {name: p8, offset: 300, kind: ptr, to: kb8}, {name: c8, offset: 308, kind: int, min: 0, max: 4, default: 0}]}
   - {name: kb0, kind: heap, size: 0x50, fields: [{name: t0, offset: 0, kind: int, default: 0}, {name: t1, offset: 20, kind: int, default: 0}, {name: t2, offset: 40, kind: int, default: 0}, {name: t3, offset: 60, kind: int, default: 0}]}
   - {name: kb1, kind: heap, size: 0x50, fields: [{name: t0, offset: 0, kind: int, default: 0}, {name: t1, offset: 20, kind: int, default: 0}, {name: t2, offset: 40, kind: int, default: 0}, {name: t3, offset: 60, kind: int, default: 0}]}
   - {name: kb2, kind: heap, size: 0x50, fields: [{name: t0, offset: 0, kind: int, default: 0}, {name: t1, offset: 20, kind: int, default: 0}, {name: t2, offset: 40, kind: int, default: 0}, {name: t3, offset: 60, kind: int, default: 0}]}
@@ -28,18 +53,11 @@ args:
   - {name: kb4, kind: heap, size: 0x50, fields: [{name: t0, offset: 0, kind: int, default: 0}, {name: t1, offset: 20, kind: int, default: 0}, {name: t2, offset: 40, kind: int, default: 0}, {name: t3, offset: 60, kind: int, default: 0}]}
   - {name: kb5, kind: heap, size: 0x50, fields: [{name: t0, offset: 0, kind: int, default: 0}, {name: t1, offset: 20, kind: int, default: 0}, {name: t2, offset: 40, kind: int, default: 0}, {name: t3, offset: 60, kind: int, default: 0}]}
   - {name: kb6, kind: heap, size: 0x50, fields: [{name: t0, offset: 0, kind: int, default: 0}, {name: t1, offset: 20, kind: int, default: 0}, {name: t2, offset: 40, kind: int, default: 0}, {name: t3, offset: 60, kind: int, default: 0}]}
+  - {name: kb7, kind: heap, size: 0x50, fields: [{name: t0, offset: 0, kind: int, default: 0}, {name: t1, offset: 20, kind: int, default: 0}, {name: t2, offset: 40, kind: int, default: 0}, {name: t3, offset: 60, kind: int, default: 0}]}
+  - {name: kb8, kind: heap, size: 0x50, fields: [{name: t0, offset: 0, kind: int, default: 0}, {name: t1, offset: 20, kind: int, default: 0}, {name: t2, offset: 40, kind: int, default: 0}, {name: t3, offset: 60, kind: int, default: 0}]}
 capture: [this]
-# Branches and the explicit rows that reach them (rows numbered from 0 in the .vec; traced by hand from the
-# rows' inputs, not measured by a coverage tool):
-#   n >= 4, head loop: rows 8-12, 17-19. n <= 3, tail only: rows 0-7, 13-16.
-#   start `f < s` taken: rows 1-9, 13, 14, 17, 18. Not taken on some curve: row 5 (second curve +0 after -0), row 9
-#   (first curve NaN), rows 15 and 16 (first key FLT_MAX, on every curve).
-#   end `e < l` taken: rows 1, 2, 3, 8, 10. Not taken: rows 0 (no curves), 4 (last key 0, not above FLT_MIN), 9 (NaN last keys).
-#   count == 0 zero arm (LAB_0072b6a8): rows 4, 7, 12, 18. Seed-pair zero arm (first FLT_MAX, last FLT_MIN): rows 13, 14, 17.
-#   Near misses that must not take the pair arm: rows 15 (FLT_MAX, 1.0), 16 (FLT_MAX alone).
-#   NaN first key: rows 8, 9, 10, 19. NaN last key: rows 9, 10. Signed zero first key: rows 5, 6.
-#   Infinities: row 19. Final seed fallback (0, 1): row 0. Random rows 20-99 keep n in 0..7.
 cases:
+  # rows 0-7: tail only (n < 4)
   - {}
   - {anim: {n: 1}, curves: {c0: 1}, kb0: {t0: 0x3F800000}}
   - {anim: {n: 1}, curves: {c0: 2}, kb0: {t0: 0xBF800000, t1: 0x40000000}}
@@ -48,19 +66,42 @@ cases:
   - {anim: {n: 2}, curves: {c0: 1, c1: 1}, kb0: {t0: 0x80000000}, kb1: {t0: 0x00000000}}
   - {anim: {n: 2}, curves: {c0: 1, c1: 1}, kb0: {t0: 0x00000000}, kb1: {t0: 0x80000000}}
   - {anim: {n: 3}, curves: {c0: 2, c1: 0, c2: 1}, kb0: {t0: 0x40400000, t1: 0x3F800000}, kb2: {t0: 0xC0000000}}
-  - {anim: {n: 4}, curves: {c0: 1, c1: 1}, kb0: {t0: 0x7FC00000}, kb1: {t0: 0x3F800000}}
-  - {anim: {n: 4}, curves: {c0: 1, c1: 1}, kb0: {t0: 0x7FC00000}, kb1: {t0: 0x3F800000, t1: 0x7FC00000}}
+  # rows 8-12: head (n = 4, 5) with a NaN first or last key, or a zero count in the tail
+  - {anim: {n: 4}, curves: {c0: 1, c1: 1, c2: 1, c3: 1}, kb0: {t0: 0x7FC00000}, kb1: {t0: 0x3F800000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x3F800000}}
+  - {anim: {n: 4}, curves: {c0: 1, c1: 2, c2: 1, c3: 1}, kb0: {t0: 0x7FC00000}, kb1: {t0: 0x3F800000, t1: 0x7FC00000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x3F800000}}
   - {anim: {n: 5}, curves: {c0: 1, c1: 1, c2: 1, c3: 1, c4: 1}, kb0: {t0: 0x3F800000}, kb1: {t0: 0x3F800000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x3F800000}, kb4: {t0: 0x7FC00000}}
   - {anim: {n: 5}, curves: {c0: 1, c1: 1, c2: 1, c3: 1, c4: 1}, kb0: {t0: 0x3F800000}, kb1: {t0: 0x3F800000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x3F800000}, kb4: {t0: 0x3F800000}}
   - {anim: {n: 5}, curves: {c0: 1, c1: 1, c2: 1, c3: 1, c4: 0}, kb0: {t0: 0x3F800000}, kb1: {t0: 0x3F800000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x3F800000}}
+  # rows 13-17: seed pairs and near misses, tail (row 14 with a second curve; row 17 with the head)
   - {anim: {n: 1}, curves: {c0: 2}, kb0: {t0: 0x7F7FFFFF, t1: 0x00800000}}
   - {anim: {n: 2}, curves: {c0: 2, c1: 1}, kb0: {t0: 0x7F7FFFFF, t1: 0x00800000}, kb1: {t0: 0x3F800000}}
   - {anim: {n: 1}, curves: {c0: 2}, kb0: {t0: 0x7F7FFFFF, t1: 0x3F800000}}
   - {anim: {n: 1}, curves: {c0: 1}, kb0: {t0: 0x7F7FFFFF}}
   - {anim: {n: 5}, curves: {c0: 1, c1: 1, c2: 1, c3: 1, c4: 2}, kb0: {t0: 0x3F800000}, kb1: {t0: 0x3F800000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x3F800000}, kb4: {t0: 0x7F7FFFFF, t1: 0x00800000}}
+  # rows 18-19: mixed head and tail, NaN and infinities
   - {anim: {n: 7}, curves: {c0: 4, c1: 3, c2: 2, c3: 1, c4: 4, c5: 0, c6: 1}, kb0: {t0: 0xBF800000, t1: 0x3F800000, t2: 0x3F800000, t3: 0x40000000}, kb1: {t0: 0x80000000, t1: 0x00000000, t2: 0x3F000000}, kb4: {t0: 0x7FC00000, t1: 0x3F000000, t2: 0x3F800000, t3: 0x3F800000}, kb6: {t0: 0x7F800000}}
   - {anim: {n: 7}, curves: {c0: 1, c1: 1, c2: 1, c3: 1, c4: 1, c5: 1, c6: 1}, kb4: {t0: 0x7FC00000}, kb5: {t0: 0xFF800000}, kb6: {t0: 0x7F800000}}
-# edges: false. The harness's edge values ignore min/max, so they put counts of -1, 0x80000000 and 0x7FFFFFFF in
-# the curve count, which walks past the buffers (the faults in the first run). The explicit cases above carry the
-# NaN, -0 and seed-pair key times; the seeded random cases keep each count in 0..7 and each key count in 0..4.
+  # rows 20-23: head seed pair in slot 0, 1, 2, 3 (the other slots 1.0): the zero arm of each unrolled copy
+  - {anim: {n: 4}, curves: {c0: 2, c1: 1, c2: 1, c3: 1}, kb0: {t0: 0x7F7FFFFF, t1: 0x00800000}, kb1: {t0: 0x3F800000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x3F800000}}
+  - {anim: {n: 4}, curves: {c0: 1, c1: 2, c2: 1, c3: 1}, kb0: {t0: 0x3F800000}, kb1: {t0: 0x7F7FFFFF, t1: 0x00800000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x3F800000}}
+  - {anim: {n: 4}, curves: {c0: 1, c1: 1, c2: 2, c3: 1}, kb0: {t0: 0x3F800000}, kb1: {t0: 0x3F800000}, kb2: {t0: 0x7F7FFFFF, t1: 0x00800000}, kb3: {t0: 0x3F800000}}
+  - {anim: {n: 4}, curves: {c0: 1, c1: 1, c2: 1, c3: 2}, kb0: {t0: 0x3F800000}, kb1: {t0: 0x3F800000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x7F7FFFFF, t1: 0x00800000}}
+  # rows 24-27: head near miss (first key FLT_MAX, last key 1.0) in slot 0, 1, 2, 3
+  - {anim: {n: 4}, curves: {c0: 2, c1: 1, c2: 1, c3: 1}, kb0: {t0: 0x7F7FFFFF, t1: 0x3F800000}, kb1: {t0: 0x3F800000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x3F800000}}
+  - {anim: {n: 4}, curves: {c0: 1, c1: 2, c2: 1, c3: 1}, kb0: {t0: 0x3F800000}, kb1: {t0: 0x7F7FFFFF, t1: 0x3F800000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x3F800000}}
+  - {anim: {n: 4}, curves: {c0: 1, c1: 1, c2: 2, c3: 1}, kb0: {t0: 0x3F800000}, kb1: {t0: 0x3F800000}, kb2: {t0: 0x7F7FFFFF, t1: 0x3F800000}, kb3: {t0: 0x3F800000}}
+  - {anim: {n: 4}, curves: {c0: 1, c1: 1, c2: 1, c3: 2}, kb0: {t0: 0x3F800000}, kb1: {t0: 0x3F800000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x7F7FFFFF, t1: 0x3F800000}}
+  # rows 28-31: head count-zero arm in slot 0, 1, 2, 3 (the other slots 1.0)
+  - {anim: {n: 4}, curves: {c0: 0, c1: 1, c2: 1, c3: 1}, kb1: {t0: 0x3F800000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x3F800000}}
+  - {anim: {n: 4}, curves: {c0: 1, c1: 0, c2: 1, c3: 1}, kb0: {t0: 0x3F800000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x3F800000}}
+  - {anim: {n: 4}, curves: {c0: 1, c1: 1, c2: 0, c3: 1}, kb0: {t0: 0x3F800000}, kb1: {t0: 0x3F800000}, kb3: {t0: 0x3F800000}}
+  - {anim: {n: 4}, curves: {c0: 1, c1: 1, c2: 1, c3: 0}, kb0: {t0: 0x3F800000}, kb1: {t0: 0x3F800000}, kb2: {t0: 0x3F800000}}
+  # rows 32-35: a second head turn (n = 8, 9): pairs, near misses, a zero count and NaN in the second turn and the tail
+  - {anim: {n: 8}, curves: {c0: 1, c1: 1, c2: 1, c3: 1, c4: 2, c5: 1, c6: 2, c7: 0}, kb0: {t0: 0x3F800000}, kb1: {t0: 0x3F800000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x3F800000}, kb4: {t0: 0x7F7FFFFF, t1: 0x3F800000}, kb5: {t0: 0x3F800000}, kb6: {t0: 0x7F7FFFFF, t1: 0x00800000}}
+  - {anim: {n: 9}, curves: {c0: 1, c1: 1, c2: 1, c3: 1, c4: 1, c5: 1, c6: 1, c7: 1, c8: 2}, kb0: {t0: 0x3F800000}, kb1: {t0: 0x3F800000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x3F800000}, kb4: {t0: 0x3F800000}, kb5: {t0: 0x3F800000}, kb6: {t0: 0x3F800000}, kb7: {t0: 0x3F800000}, kb8: {t0: 0x7F7FFFFF, t1: 0x00800000}}
+  - {anim: {n: 9}, curves: {c0: 1, c1: 1, c2: 1, c3: 1, c4: 1, c5: 1, c6: 1, c7: 1, c8: 2}, kb0: {t0: 0x3F800000}, kb1: {t0: 0x3F800000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x3F800000}, kb4: {t0: 0x3F800000}, kb5: {t0: 0x3F800000}, kb6: {t0: 0x3F800000}, kb7: {t0: 0x3F800000}, kb8: {t0: 0x7F7FFFFF, t1: 0x3F800000}}
+  - {anim: {n: 8}, curves: {c0: 1, c1: 1, c2: 1, c3: 1, c4: 1, c5: 1, c6: 1, c7: 1}, kb0: {t0: 0x3F800000}, kb1: {t0: 0x3F800000}, kb2: {t0: 0x3F800000}, kb3: {t0: 0x3F800000}, kb4: {t0: 0x3F800000}, kb5: {t0: 0x3F800000}, kb6: {t0: 0x7FC00000}, kb7: {t0: 0x3F800000}}
 generate: {seed: 1, count: 80, edges: false}
+# edges: false. The harness's edge values ignore min/max, so they put counts of -1, 0x80000000 and 0x7FFFFFFF in
+# the curve counts, which walk past the buffers (the faults in the first run). The explicit cases above carry the
+# NaN, -0, infinity and seed-pair key times; the random cases keep each count in range.
