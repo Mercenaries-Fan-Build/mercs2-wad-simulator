@@ -1,0 +1,59 @@
+name: SEGM row's record, 0x477860 (render_state.rs row_record)
+function: 0x00477860
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Reads (no argument in a register but edx; the object comes from a global):
+#   [0xDFC2F8] = the view object pointer (a global, PROVEN: `mov eax,[0xdfc2f8]`); the spec writes it as the pool
+#       address of the `view` heap argument (a ptr field; the pool places it at POOL_BASE + 0x100 onward, fn_vectors.rs).
+#   [view+0x2B92] = word i, the view index (`movzx eax, word [eax+0x2b92]`). The index is 0 or 1 here: with any other
+#       value the exe reads past the record array and faults (the harness's `fault` rows, seen with i = 0xFFFF), and the
+#       caller never passes one. Edge values are off for this spec for that reason (the generator's u16 edges include 0xFFFF).
+#   edx = the record array base R (the caller's); the record is R + 36·i (`lea ecx,[eax+eax*8]`, `[edx+ecx*4]`).
+#   record words read: +0x4E finer rung, +0x50 coarser rung, +0x52 the view state, +0x5C, +0x5E, +0x60: the record ids.
+#     Record 0 fields here are r0_* at +0x00..; record 1 (i = 1) fields are r1_* at +0x24 (36): the same offsets + 36.
+#   [esp+4] = seg, a pointer; byte seg+3 = the lod mask (`movzx edx, byte [edx+3]`).
+# Writes nothing. Returns (ret 4) with the word of one of the record's three ids in ax, eax zero-extended:
+#   mm = view_state & mask.
+#     mm == coarser (+0x50)                       -> word +0x5E   (case 1, 6, 7)
+#     else finer (+0x4E) != 0 and mm == finer     -> word +0x5C   (case 2)
+#     else                                        -> word +0x60   (case 3, 4, 5)
+# The port's `row_record` returns the kind (2 / 1 / 0), not the id word: see the test's name and the handover.
+args:
+  - {name: view, kind: heap, size: 0x2BA0, fields: [{name: index, offset: 0x2B92, kind: u16, min: 0, max: 1, default: 0}]}
+  - {name: vptr, kind: global, address: 0x00DFC2F8, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: view}]}
+  - {name: recs, kind: in, size: 0x100, reg: edx, fields: [
+      {name: r0_finer, offset: 0x4E, kind: u16, min: 0, max: 7, default: 0},
+      {name: r0_coarser, offset: 0x50, kind: u16, min: 0, max: 7, default: 0},
+      {name: r0_view, offset: 0x52, kind: u16, min: 0, max: 7, default: 0},
+      {name: r0_id_fine, offset: 0x5C, kind: u16, min: 0, max: 65535, default: 0},
+      {name: r0_id_coarser, offset: 0x5E, kind: u16, min: 0, max: 65535, default: 0},
+      {name: r0_id_shared, offset: 0x60, kind: u16, min: 0, max: 65535, default: 0},
+      {name: r1_finer, offset: 0x72, kind: u16, min: 0, max: 7, default: 0},
+      {name: r1_coarser, offset: 0x74, kind: u16, min: 0, max: 7, default: 0},
+      {name: r1_view, offset: 0x76, kind: u16, min: 0, max: 7, default: 0},
+      {name: r1_id_fine, offset: 0x80, kind: u16, min: 0, max: 65535, default: 0},
+      {name: r1_id_coarser, offset: 0x82, kind: u16, min: 0, max: 65535, default: 0},
+      {name: r1_id_shared, offset: 0x84, kind: u16, min: 0, max: 65535, default: 0}]}
+  - {name: seg, kind: in, size: 4, fields: [{name: lod_mask, offset: 3, kind: u8, min: 0, max: 255, default: 0}]}
+capture: ["eax"]
+cases:
+  # 1. mm == coarser (mask 0xFF, view state 6, coarser 6): the coarser id word
+  - {view: {index: 0}, recs: {r0_finer: 1, r0_coarser: 6, r0_view: 6, r0_id_fine: 0x1111, r0_id_coarser: 0x2222, r0_id_shared: 0x3333}, seg: {lod_mask: 255}}
+  # 2. mm == finer, finer nonzero, mm != coarser: the finer id word (view state 2, finer 2, coarser 4)
+  - {view: {index: 0}, recs: {r0_finer: 2, r0_coarser: 4, r0_view: 2, r0_id_fine: 0x1111, r0_id_coarser: 0x2222, r0_id_shared: 0x3333}, seg: {lod_mask: 255}}
+  # 3. finer rung 0 and mm 0 (the bottom rung): mm == finer is not taken, the shared id word
+  - {view: {index: 0}, recs: {r0_finer: 0, r0_coarser: 4, r0_view: 0, r0_id_fine: 0x1111, r0_id_coarser: 0x2222, r0_id_shared: 0x3333}, seg: {lod_mask: 255}}
+  # 4. mm matches neither rung: the shared id word (view state 1)
+  - {view: {index: 0}, recs: {r0_finer: 2, r0_coarser: 4, r0_view: 1, r0_id_fine: 0x1111, r0_id_coarser: 0x2222, r0_id_shared: 0x3333}, seg: {lod_mask: 255}}
+  # 5. the mask clears the matching bit: view state 0x0F, mask 0xF0 gives mm 0, coarser 1, finer 0: the shared id word
+  - {view: {index: 0}, recs: {r0_finer: 0, r0_coarser: 1, r0_view: 15, r0_id_fine: 0x1111, r0_id_coarser: 0x2222, r0_id_shared: 0x3333}, seg: {lod_mask: 240}}
+  # 6. mm 0 equal to coarser 0: the coarser id word is taken before the finer test
+  - {view: {index: 0}, recs: {r0_finer: 0, r0_coarser: 0, r0_view: 0, r0_id_fine: 0x1111, r0_id_coarser: 0x2222, r0_id_shared: 0x3333}, seg: {lod_mask: 0}}
+  # 7. record 1 (index 1), the coarser id word
+  - {view: {index: 1}, recs: {r1_finer: 1, r1_coarser: 6, r1_view: 6, r1_id_fine: 0x1111, r1_id_coarser: 0x2222, r1_id_shared: 0x3333}, seg: {lod_mask: 255}}
+  # 8. record 1, the finer id word
+  - {view: {index: 1}, recs: {r1_finer: 2, r1_coarser: 4, r1_view: 2, r1_id_fine: 0x1111, r1_id_coarser: 0x2222, r1_id_shared: 0x3333}, seg: {lod_mask: 255}}
+  # 9. record 1, the shared id word
+  - {view: {index: 1}, recs: {r1_finer: 0, r1_coarser: 4, r1_view: 1, r1_id_fine: 0x1111, r1_id_coarser: 0x2222, r1_id_shared: 0x3333}, seg: {lod_mask: 255}}
+generate: {seed: 19, count: 300, edges: false}
