@@ -126,6 +126,16 @@ pub struct PcmSource {
     doppler: f32,
     /// The wave stopped at its end.
     finished: bool,
+    /// Wave `+0x38` / `+0x3C`, the two words `0x00839290` writes; `None` until something sets them.
+    words_38: Option<[u32; 2]>,
+    /// Wave `+0x40` / `+0x44`, the two words `0x008393B0` writes.
+    words_40: Option<[u32; 2]>,
+    /// Wave `+0x50` / `+0x54`, the two words `0x008392C0` writes.
+    words_50: Option<[u32; 2]>,
+    /// Wave `+0xB0`, the float `0x008392F0` writes.
+    value_b0: Option<f32>,
+    /// Wave `+0xB4`, the float `0x00839320` writes.
+    value_b4: Option<f32>,
 }
 
 impl PcmSource {
@@ -140,6 +150,11 @@ impl PcmSource {
             loops: 0,
             doppler: 1.0,
             finished: false,
+            words_38: None,
+            words_40: None,
+            words_50: None,
+            value_b0: None,
+            value_b4: None,
         }
     }
 
@@ -154,7 +169,62 @@ impl PcmSource {
             loops: 0,
             doppler: 1.0,
             finished: false,
+            words_38: None,
+            words_40: None,
+            words_50: None,
+            value_b0: None,
+            value_b4: None,
         }
+    }
+
+    /// Wave vtable `+0x144`, `0x00839290`: write the words at `+0x38` and `+0x3C`.
+    pub fn set_words_38(&mut self, a: u32, b: u32) {
+        self.words_38 = Some([a, b]);
+    }
+
+    /// The words at `+0x38` / `+0x3C`, once set.
+    pub fn words_38(&self) -> Option<[u32; 2]> {
+        self.words_38
+    }
+
+    /// `0x008393B0`: write the words at `+0x40` and `+0x44`.
+    pub fn set_words_40(&mut self, a: u32, b: u32) {
+        self.words_40 = Some([a, b]);
+    }
+
+    /// The words at `+0x40` / `+0x44`, once set.
+    pub fn words_40(&self) -> Option<[u32; 2]> {
+        self.words_40
+    }
+
+    /// `0x008392C0`: write the words at `+0x50` and `+0x54`.
+    pub fn set_words_50(&mut self, a: u32, b: u32) {
+        self.words_50 = Some([a, b]);
+    }
+
+    /// The words at `+0x50` / `+0x54`, once set.
+    pub fn words_50(&self) -> Option<[u32; 2]> {
+        self.words_50
+    }
+
+    /// `0x008392F0`: write the float at `+0xB0`.
+    pub fn set_value_b0(&mut self, v: f32) {
+        self.value_b0 = Some(v);
+    }
+
+    /// The float at `+0xB0`, once set.
+    pub fn value_b0(&self) -> Option<f32> {
+        self.value_b0
+    }
+
+    /// `0x00839320`: write the float at `+0xB4`.
+    pub fn set_value_b4(&mut self, v: f32) {
+        self.value_b4 = Some(v);
+    }
+
+    /// The float at `+0xB4`, once set.
+    pub fn value_b4(&self) -> Option<f32> {
+        self.value_b4
     }
 
     /// A streamed clip that plays at `src_rate` Hz into a `dst_rate` mixer.
