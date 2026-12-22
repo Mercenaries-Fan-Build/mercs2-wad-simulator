@@ -1,0 +1,72 @@
+# FUN_0086BDB0 `luaX_setinput` (see 0086bdb0.yaml), the allocator refusing the token buffer: the stub `alloc` returns 0 ->
+# luaD_throw(L, 4) (0x868010, LUA_ERRMEM; stubbed, the real one does not return, so only what was written before the call and the
+# call itself are compared). Cases: a new buffer; an existing 0x40-byte buffer.
+function: 0x0086bdb0
+name: fn_0086bdb0_nomem
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: alloc
+    convention: cdecl
+    args: [{name: ud}, {name: ptr}, {name: osize}, {name: nsize}, {name: file}, {name: line}]
+    returns: 0
+  - name: throw
+    convention: cdecl
+    args: [{name: L}, {name: code}]
+    returns: 0
+    at: 0x00868010
+args:
+  - name: ls
+    kind: inout
+    size: 0x34
+    reg: esi
+    fields:
+      - {name: current, offset: 0, kind: int, default: 0xCCCCCCCC, edges: none}
+      - {name: linenumber, offset: 4, kind: int, default: 0xCCCCCCCC, edges: none}
+      - {name: lastline, offset: 8, kind: int, default: 0xCCCCCCCC, edges: none}
+      - {name: lookahead, offset: 0x14, kind: int, default: 0xCCCCCCCC, edges: none}
+      - {name: fs, offset: 0x1c, kind: int, default: 0xCCCCCCCC, edges: none}
+      - {name: L, offset: 0x20, kind: int, default: 0xCCCCCCCC, edges: none}
+      - {name: z, offset: 0x24, kind: int, default: 0xCCCCCCCC, edges: none}
+      - {name: buff, offset: 0x28, kind: ptr, to: mbuf}
+      - {name: source, offset: 0x2c, kind: int, default: 0xCCCCCCCC, edges: none}
+      - {name: decpoint, offset: 0x30, kind: u8, default: 0x41, edges: none}
+  - name: zio
+    kind: inout
+    size: 0x18
+    reg: eax
+    fields:
+      - {name: self, offset: 0x14, kind: ptr, to: zio}
+      - {name: n, offset: 0, kind: int, default: 3, edges: none}
+      - {name: p, offset: 4, kind: ptr, to: buf1}
+      - {name: reader, offset: 8, kind: int, default: 0x860220, edges: none}
+  - {name: source, kind: int, reg: edx, default: 0x7777, edges: none}
+  - name: L
+    kind: in
+    size: 0x20
+    fields:
+      - {name: g, offset: 0x10, kind: ptr, to: g}
+      - {name: self, offset: 0x14, kind: ptr, to: L}
+  - name: mbuf
+    kind: inout
+    size: 12
+    fields:
+      - {name: buffer, offset: 0, kind: int, default: 0, edges: none}
+      - {name: n, offset: 4, kind: int, default: 0, edges: none}
+      - {name: buffsize, offset: 8, kind: int, default: 0, edges: none}
+  - name: g
+    kind: inout
+    size: 0x50
+    fields:
+      - {name: alloc, offset: 0xc, kind: stub, to: alloc}
+      - {name: ud, offset: 0x10, kind: int, default: 0x4444, edges: none}
+      - {name: total, offset: 0x44, kind: int, default: 1000, edges: none}
+  - name: buf1
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: w0, offset: 0, kind: int, default: 0x0d0c0b0a, edges: none}
+capture: [eax, "out:ls", calls]
+cases:
+  - {}
+  - {mbuf: {buffer: 0x7000, buffsize: 0x40}}
