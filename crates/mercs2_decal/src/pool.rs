@@ -235,7 +235,10 @@ impl DecalPool {
                     count += 1;
                 }
             }
-            if count <= MARK_LIST_CAP && size <= MARK_SIZE_BUDGET && verts <= MARK_VERTEX_BUDGET {
+            // The free loop `0x499740` keeps going while the remaining size is at least the budget (COMISS then JNC,
+            // `0x499740`..`0x499743`: total - budget >= freed) or the remaining vertices at least the budget (CMP then
+            // JG, `0x499745`..`0x499747`: freed <= total - budget), so equality frees one more.
+            if count <= MARK_LIST_CAP && size < MARK_SIZE_BUDGET && verts < MARK_VERTEX_BUDGET {
                 return;
             }
             let oldest = self.slots.iter().enumerate().filter(|(i, s)| in_list(s) && *i != keep).min_by_key(|(_, s)| s.seq).map(|(i, _)| i);
@@ -374,6 +377,24 @@ mod tests {
         let mut live: Vec<usize> = pool.iter_live().map(|s| s.mark.as_ref().map_or(0, |m| m.tris.len())).collect();
         live.sort_unstable();
         assert_eq!(live, vec![10_000, 40_000], "the first 40000-triangle mark is the one that went");
+    }
+
+    /// `0x499740`..`0x499747` free while the remaining size is >= 15000 or the remaining vertices >= 256000: a list at exactly
+    /// 15000 loses its oldest mark, one at 14999 keeps both; the vertex count is a multiple of 3, so 255999 keeps and 256002 frees.
+    #[test]
+    fn the_budgets_free_at_equality() {
+        let tri = MarkTri { pos: [Vec3::ZERO, Vec3::X, Vec3::Y], uv: [[0.0; 2]; 3] };
+        let marks = |n: usize| Mark { picture: 1, tris: vec![tri; n], damage_key: 0 };
+        let live_after = |first: (f32, usize), second: (f32, usize)| {
+            let mut pool = DecalPool::new(4);
+            pool.spawn_marked(&def(1, 0.0), Vec3::ZERO, Vec3::Z, Vec3::X, first.0, Some(marks(first.1)));
+            pool.spawn_marked(&def(1, 0.0), Vec3::ZERO, Vec3::Z, Vec3::X, second.0, Some(marks(second.1)));
+            pool.live_count()
+        };
+        assert_eq!(live_after((7500.0, 1), (7500.0, 1)), 1, "size 15000 is not under budget");
+        assert_eq!(live_after((7499.0, 1), (7500.0, 1)), 2, "size 14999 is");
+        assert_eq!(live_after((1.0, 42_666), (1.0, 42_667)), 2, "255999 vertices are under budget");
+        assert_eq!(live_after((1.0, 42_667), (1.0, 42_667)), 1, "256002 vertices are not");
     }
 
     /// `0x4996D0` first frees a list's oldest marks while it holds more than 50 (`0x4996F7`..`0x499703`), whatever the budget;
