@@ -1085,6 +1085,96 @@ pub fn extract_texture_name(
     texture_name(&container)
 }
 
+/// Quiet a NaN the way every SSE arithmetic instruction does (top mantissa bit set).
+fn sse_quiet(x: f32) -> f32 {
+    f32::from_bits(x.to_bits() | 0x0040_0000)
+}
+
+/// The result of the SSE scalar instruction `OP dst, src` on a NaN operand: the destination's NaN if it
+/// is one, else the source's, quieted; `None` when neither is a NaN.
+fn sse_nan(dst: f32, src: f32) -> Option<f32> {
+    if dst.is_nan() {
+        Some(sse_quiet(dst))
+    } else if src.is_nan() {
+        Some(sse_quiet(src))
+    } else {
+        None
+    }
+}
+
+fn sse_add(dst: f32, src: f32) -> f32 {
+    sse_nan(dst, src).unwrap_or(dst + src)
+}
+
+fn sse_sub(dst: f32, src: f32) -> f32 {
+    sse_nan(dst, src).unwrap_or(dst - src)
+}
+
+fn sse_mul(dst: f32, src: f32) -> f32 {
+    sse_nan(dst, src).unwrap_or(dst * src)
+}
+
+fn sse_div(dst: f32, src: f32) -> f32 {
+    sse_nan(dst, src).unwrap_or(dst / src)
+}
+
+/// `CVTTSS2SI`: truncate toward zero; a NaN or a value outside `i32` gives the integer indefinite.
+fn sse_cvtt(x: f32) -> i32 {
+    if x.is_nan() || x >= 2_147_483_648.0 || x < -2_147_483_648.0 {
+        i32::MIN
+    } else {
+        x as i32
+    }
+}
+
+/// The six floats `0x84EB50` writes into a material at `+0x80`, `+0x84`, `+0x8C`, `+0x90`, `+0x94` and
+/// `+0x9C`: a 2x3 texture-coordinate transform, the scale `(m70, m74)` rotated by the angle `m78` about
+/// the point `(m68, m6C) + 0.5`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MaterialUvTransform {
+    pub m80: f32,
+    pub m84: f32,
+    pub m8c: f32,
+    pub m90: f32,
+    pub m94: f32,
+    pub m9c: f32,
+}
+
+/// `0x84EB50`: build a material's texture-coordinate transform from its fields `+0x68`, `+0x6C` (the
+/// centre offset), `+0x70`, `+0x74` (the scale) and `+0x78` (the angle in radians). The angle becomes a
+/// table index `trunc(8192 / 2pi * angle + 0.5)` (`[0xBEA9A8]` = 8192.0, `[0xD2FA5C]` = 2pi,
+/// `[0xBBB99C]` = 0.5); the sine is `sine(i & 0x1FFF)` and the cosine `-0.0 - sine((i - 0x800) & 0x1FFF)`,
+/// with `sine` the exe's 8192-entry table at `0xCF2900`. The arithmetic is SSE single precision in the
+/// exe's operand order, so NaN operands keep the exe's payload choice.
+pub fn material_uv_transform(
+    m68: f32,
+    m6c: f32,
+    m70: f32,
+    m74: f32,
+    m78: f32,
+    sine: impl Fn(u32) -> f32,
+) -> MaterialUvTransform {
+    let half = f32::from_bits(0x3F00_0000);
+    let steps = f32::from_bits(0x4600_0000);
+    let two_pi = f32::from_bits(0x40C9_0FDB);
+    let neg_zero = f32::from_bits(0x8000_0000);
+    let angle = sse_add(sse_mul(sse_div(steps, two_pi), m78), half);
+    let i = sse_cvtt(angle);
+    let s = sine((i & 0x1FFF) as u32);
+    let c = sse_sub(neg_zero, sine((i.wrapping_add(-0x800) & 0x1FFF) as u32));
+    let m80 = sse_mul(m70, c);
+    let m84 = sse_mul(m74, s);
+    let x5 = sse_add(m68, half);
+    let x6 = sse_add(m6c, half);
+    let t = sse_add(sse_mul(m84, x6), sse_mul(m80, x5));
+    let m8c = sse_sub(neg_zero, sse_sub(t, half));
+    let m90 = sse_sub(neg_zero, sse_mul(m70, s));
+    let m94 = sse_mul(m74, c);
+    let u = sse_add(sse_mul(m94, x6), sse_mul(m90, x5));
+    let m9c = sse_sub(neg_zero, sse_sub(u, half));
+    MaterialUvTransform { m80, m84, m8c, m90, m94, m9c }
+}
+
 /// Flag in a [`PoolNode`]'s first word that marks the node as handed out (`0x10000000`).
 pub const POOL_NODE_IN_USE: u32 = 0x1000_0000;
 
