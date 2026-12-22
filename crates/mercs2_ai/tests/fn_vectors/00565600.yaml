@@ -1,0 +1,14 @@
+# 0x565600: which of the nine fields round a box a point is in (cover.rs `field_of`).
+# Reads: eax -> the box {+0x00 min x, +0x08 min z, +0x0C max x, +0x14 max z}; ecx -> the point {+0x00 x, +0x08 z};
+# globals [0xBBB99C] (0.5, the image's bytes) and [0xBEAA2C] (-0.0), both constants. Writes nothing; returns the field in eax.
+# Branches: x below -half x and z below -half z (0), z above (2), between (1); x between: 3, 5, 4; x above: 6, 8, 7
+# (generated cases reach all nine: box fields and point in the same range; edge cases give the NaN and infinity ones).
+name: 00565600
+function: 0x00565600
+fpu_cw: 0x027F
+convention: cdecl
+args:
+  - {name: box, kind: in, reg: eax, size: 0x18, fields: [{name: minx, offset: 0, kind: f32, min: -8, max: 0}, {name: minz, offset: 8, kind: f32, min: -8, max: 0}, {name: maxx, offset: 12, kind: f32, min: 0, max: 8}, {name: maxz, offset: 20, kind: f32, min: 0, max: 8}]}
+  - {name: point, kind: in, reg: ecx, size: 0xC, fields: [{name: x, offset: 0, kind: f32, min: -8, max: 8}, {name: z, offset: 8, kind: f32, min: -8, max: 8}]}
+capture: [eax]
+generate: {seed: 21, count: 400}
