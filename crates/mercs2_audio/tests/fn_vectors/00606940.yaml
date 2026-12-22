@@ -1,0 +1,35 @@
+name: category volume getter, 0x606940 (FUN_00606940, categories::CategoryTable::volume_of)
+function: 0x00606940
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Registers: ecx = the category guid. No stack argument; a plain `ret`. Result: xmm0 (low 32 bits): 0.0, the record's volume, or the ancestors' product times it.
+# Globals: [0x011763FC] = M, the Pal machine (the spec points it at `mach`).
+#   M+8 = the record array (16-byte records: +0 parent record pointer or 0, +4 volume, +8 pitch, +0xC a word), M+0xC = the record count,
+#   M+0x10 = the sound database D: u16 key count at D+0xA, u32 offset of the key table at D+0x14 (8-byte entries, key = first word).
+# Calls: 0x83C570 (the search over D's keys) and 0x836940 (the parent chain's volume product, x87): both run as the exe's own code.
+# Reads: [M+0x10] (0 -> 0.0), [M+0xC], [M+8], the record's +0 and +4, every ancestor's +0 and +4.
+# Records: record 0 is a root (+0 = 0); record 1 -> 0; 2 -> 1; 3 -> 1; 4 -> 3 (the pointers are into `recs`).
+# Branches (cases that reach each):
+#   no database ([M+0x10] == 0): explicit case 0 (db null).
+#   index >= count (unsigned compare; 0xFFFF for an absent key): explicit case 1 (guid 4 is no key) and most generated cases.
+#   record without parent -> MOVSS [rec+4]: explicit case 2 (guid 1 = key 0 = record 0).
+#   record with parent -> 0x836940 -> FMUL [rec+4]: explicit case 3 (one ancestor), 4 (two ancestors: key 2 = record 2), 5 (three: record 4).
+#   absent -> XORPS 0.0: cases 0 and 1.
+# Not reached: record address 0 (JZ 0x606965): the records buffer is never null here; a parent cycle (the exe recurses without end).
+# Control word: 0x027F, the main thread (INFERRED: the callers are the Lua binding 0x5E3AD0 and the per-frame audio update 0x6073C0).
+args:
+  - {name: guid, kind: int, reg: ecx, min: 0, max: 9, edges: bounded}
+  - {name: palm, kind: global, address: 0x011763FC, size: 4, fields: [{name: m, offset: 0, kind: ptr, to: mach}]}
+  - {name: mach, kind: heap, size: 0x20, fields: [{name: recp, offset: 8, kind: ptr, to: recs}, {name: count, offset: 0xC, kind: int, min: 0, max: 5, edges: bounded, default: 5}, {name: dbp, offset: 0x10, kind: ptr, to: db}]}
+  - {name: recs, kind: heap, size: 0x50, fields: [{name: p0, offset: 0x00, kind: int, min: 0, max: 0, edges: bounded}, {name: v0, offset: 0x04, kind: f32, min: -2, max: 2}, {name: w0, offset: 0x08, kind: f32, min: -2, max: 2}, {name: p1, offset: 0x10, kind: ptr, to: recs, at: 0x00}, {name: v1, offset: 0x14, kind: f32, min: -2, max: 2}, {name: p2, offset: 0x20, kind: ptr, to: recs, at: 0x10}, {name: v2, offset: 0x24, kind: f32, min: -2, max: 2}, {name: p3, offset: 0x30, kind: ptr, to: recs, at: 0x10}, {name: v3, offset: 0x34, kind: f32, min: -2, max: 2}, {name: p4, offset: 0x40, kind: ptr, to: recs, at: 0x30}, {name: v4, offset: 0x44, kind: f32, min: -2, max: 2}]}
+  - {name: db, kind: heap, size: 0x40, fields: [{name: n, offset: 0xA, kind: u16, min: 0, max: 4, edges: bounded, default: 4}, {name: off, offset: 0x14, kind: int, min: 0x20, max: 0x20, edges: bounded, default: 0x20}, {name: k0, offset: 0x20, kind: int, min: 0, max: 9, edges: bounded}, {name: k1, offset: 0x28, kind: int, min: 0, max: 9, edges: bounded}, {name: k2, offset: 0x30, kind: int, min: 0, max: 9, edges: bounded}, {name: k3, offset: 0x38, kind: int, min: 0, max: 9, edges: bounded}]}
+capture: [xmm0_lo32, "out:mach", "out:recs", "out:db"]
+cases:
+  - {guid: 3, db: null}
+  - {guid: 4, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
+  - {guid: 1, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}, recs: {v0: 0.5}}
+  - {guid: 3, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}, recs: {v1: 0.75, v0: 0.5}}
+  - {guid: 5, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}, recs: {v2: 0.3, v1: 0.75, v0: 0.5}}
+  - {guid: 7, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}, recs: {v3: 0.3, v1: 0.75, v0: 0.5, v4: 0.9}}
+generate: {seed: 606940, count: 200, edges: true}
