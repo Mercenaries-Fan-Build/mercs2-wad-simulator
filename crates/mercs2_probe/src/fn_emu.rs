@@ -7,7 +7,7 @@
 //! address is a fault, a fetch from one is the function leaving the image. Registers the case does not set
 //! hold sentinels that point at unmapped memory, so a read through one names the register in the address.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use iced_x86::{Decoder, DecoderOptions, Formatter, IntelFormatter};
 use unicorn_engine::{Arch, HookType, MemType, Mode, Prot, RegisterX86, Unicorn};
@@ -25,7 +25,6 @@ const STACK_WINDOW: u32 = 0x4000;
 const STUB_BASE: u32 = 0x0D00_0000;
 const STUB_DATA: u32 = STUB_BASE + 0x100;
 const PAGE: u64 = 0x1000;
-
 /// A general register a case can set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reg {
@@ -230,11 +229,20 @@ pub struct Run {
     pub memory: Vec<Vec<u8>>,
 }
 
+/// The instructions a traced machine executed, and which instruction followed which.
+#[derive(Default, Clone, Debug)]
+pub struct Trace {
+    pub executed: BTreeSet<u32>,
+    pub edges: BTreeSet<(u32, u32)>,
+    prev: u32,
+}
+
 struct State {
     stop: Option<Stop>,
     dirty: BTreeMap<u64, Vec<u8>>,
     buffers: Vec<(u64, u64)>,
     imports: Vec<(u32, String)>,
+    trace: Option<Trace>,
 }
 
 pub struct Machine {
@@ -263,7 +271,7 @@ fn insn_text(uc: &Unicorn<State>, eip: u64) -> String {
 impl Machine {
     pub fn new(image: &MappedImage) -> Result<Machine, String> {
         let (begin, end) = (image.begin() as u64, image.end() as u64);
-        let state = State { stop: None, dirty: BTreeMap::new(), buffers: Vec::new(), imports: image.imports.clone() };
+        let state = State { stop: None, dirty: BTreeMap::new(), buffers: Vec::new(), imports: image.imports.clone(), trace: None };
         let mut emu = Unicorn::new_with_data(Arch::X86, Mode::MODE_32, state).map_err(fail("unicorn"))?;
         for (va, bytes) in &image.runs {
             let size = (bytes.len() as u64).next_multiple_of(PAGE);
@@ -335,6 +343,35 @@ impl Machine {
         Ok(Machine { emu })
     }
 
+    /// Start recording every executed instruction and the transitions between them (one hook, added once).
+    pub fn trace_on(&mut self) -> Result<(), String> {
+        if self.emu.get_data().trace.is_some() {
+            return Ok(());
+        }
+        self.emu.get_data_mut().trace = Some(Trace::default());
+        self.emu
+            .add_code_hook(1, 0, |uc, address, _size| {
+                let at = address as u32;
+                if let Some(t) = uc.get_data_mut().trace.as_mut() {
+                    if t.prev != 0 {
+                        t.edges.insert((t.prev, at));
+                    }
+                    t.executed.insert(at);
+                    t.prev = at;
+                }
+            })
+            .map_err(fail("hook the instructions"))?;
+        Ok(())
+    }
+
+    /// What the traced runs since the last call executed; empty when tracing is off.
+    pub fn take_trace(&mut self) -> Trace {
+        match self.emu.get_data_mut().trace.as_mut() {
+            Some(t) => std::mem::take(t),
+            None => Trace::default(),
+        }
+    }
+
     fn restore(&mut self) {
         let dirty = std::mem::take(&mut self.emu.get_data_mut().dirty);
         for (page, bytes) in dirty {
@@ -346,6 +383,9 @@ impl Machine {
         let emu = &mut self.emu;
         // fninit and cld through the stub, then the case's control word.
         emu.get_data_mut().stop = None;
+        if let Some(t) = emu.get_data_mut().trace.as_mut() {
+            t.prev = 0;
+        }
         emu.reg_write(RegisterX86::ESP, STACK_TOP as u64).map_err(fail("set esp"))?;
         emu.emu_start(STUB_BASE as u64, STUB_BASE as u64 + 3, 0, 10).map_err(fail("reset the FPU"))?;
         emu.reg_write(RegisterX86::FPCW, case.control_word as u64).map_err(fail("set the control word"))?;

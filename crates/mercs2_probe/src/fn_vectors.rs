@@ -904,6 +904,18 @@ pub fn vectors_text(spec_text: &str, spec_dir: &Path, default_image: Option<&Pat
     vectors_for(&spec, spec_text, &image, &sha256_hex(&image_bytes), &layout)
 }
 
+/// The vectors file for a spec's text on a machine the caller already built (the image comes from the machine;
+/// `image_sha` and `layout` only go in the header). `fn-spec` runs its drafts through this.
+pub(crate) fn vectors_on(spec_text: &str, machine: &mut Machine, image_sha: &str, layout: &str) -> Result<(String, Counts), String> {
+    let spec: Spec = serde_norway::from_str(spec_text).map_err(|e| format!("spec: {e}"))?;
+    let plan = plan(&spec)?;
+    text_for(&spec, spec_text, &plan, machine, image_sha, layout)
+}
+
+pub(crate) fn sha256_of(b: &[u8]) -> String {
+    sha256_hex(b)
+}
+
 fn vectors_for(spec: &Spec, spec_text: &str, image: &MappedImage, image_sha: &str, layout: &str) -> Result<(String, Counts), String> {
     let plan = plan(spec)?;
     let mut machine = Machine::new(image)?;
