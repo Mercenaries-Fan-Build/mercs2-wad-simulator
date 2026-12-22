@@ -714,6 +714,13 @@ pub fn copy_frame(dst: &mut WeaponFrame, src: &WeaponFrame) {
     dst.stamp = stamp;
 }
 
+/// `FUN_004FD6E0` (`ecx` = the row, `eax` = the frame): the frame a SceneObject row takes. The position goes through
+/// [`x87`] per component (`0x4FD72C`–`0x4FD739`), the rotation is [`scene_object_quat`](mercs2_core::hibernation::scene_object_quat)
+/// (`0x4FD6E0`–`0x4FD728`: × 32000, `cvttss2si`, the low 16 bits of each).
+pub fn scene_row_frame(pos: [f32; 3], quat: [f32; 4]) -> ([f32; 3], [i16; 4]) {
+    (pos.map(x87), mercs2_core::hibernation::scene_object_quat(quat))
+}
+
 /// A single through `fld dword` / `fstp dword`: a signalling NaN comes out quiet.
 pub fn x87(v: f32) -> f32 {
     let b = v.to_bits();
@@ -778,7 +785,8 @@ pub(crate) fn record_write<H: SceneHost + ?Sized>(
 /// takes the pose ([`copy_frame`]: counter `max(row, pose) + 1`) and the row's instance counts down; an
 /// instance of 0 is written through at `0x0052FDC5` (catalog 43), an error after the frame is written.
 fn scene_place<H: SceneHost + ?Sized>(host: &mut H, guid: u32, pose: &WeaponFrame) -> Result<(), String> {
-    if !host.write_scene_row(guid, pose.pos.map(x87), mercs2_core::hibernation::scene_object_quat(pose.quat))? {
+    let (row_pos, row_quat) = scene_row_frame(pose.pos, pose.quat);
+    if !host.write_scene_row(guid, row_pos, row_quat)? {
         return Err(format!("round 0x{guid:08X}: FUN_0052FCF0 0x0052FD27: no SceneObject row, which retail writes through"));
     }
     let Some(r) = host.scene_record(guid)? else { return Ok(()) };
@@ -815,7 +823,8 @@ fn follow_links<H: SceneHost + ?Sized>(host: &mut H, guid: u32, flags: u32, link
                 }
             }
             None => {
-                if !host.write_scene_row(g, src.pos.map(x87), mercs2_core::hibernation::scene_object_quat(src.quat))? {
+                let (row_pos, row_quat) = scene_row_frame(src.pos, src.quat);
+                if !host.write_scene_row(g, row_pos, row_quat)? {
                     return Err(format!(
                         "round 0x{guid:08X}: FUN_00530200 0x005302D8: linked 0x{g:08X} has neither a RuntimeSceneObject nor a SceneObject row, which retail writes through"
                     ));
