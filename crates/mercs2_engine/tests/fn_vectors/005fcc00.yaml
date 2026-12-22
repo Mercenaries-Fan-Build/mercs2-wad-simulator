@@ -10,10 +10,10 @@
 # Leaves nothing in eax/st0; pops 0. Callee-saved registers are restored (push ebx / push esi).
 #
 # Branches and the case that reaches each (stance set A = [eax+4], stance before B = [eax+0xC]; Swim 0x614DB965, scuba 0x4BE8214B):
-#   A == Swim, B == scuba          -> 0x5FCC55: post scuba_rise (0x61D2DF79), then 0x446340 with order 1       : case swim_from_scuba
-#   A == Swim, B != scuba          -> 0x5FCD2F: post water_surface (0x3CB0298A) only                          : cases swim_from_upright, swim_from_swim, swim_from_zero
-#   A != Swim, A == scuba          -> 0x5FCC73: post scuba_dive (0xDE626C54), then 0x446340 with order 0      : cases scuba_from_swim, scuba_from_scuba, scuba_from_upright
-#   A != Swim, A != scuba, B == Swim -> 0x5FCCF2: post water_surface                                            : cases upright_from_swim, zero_from_swim
+#   A == Swim, B == scuba          -> 0x5FCC55: post action 0x61D2DF79, then 0x446340 with order 1             : case swim_from_scuba
+#   A == Swim, B != scuba          -> 0x5FCD2F: post action 0x3CB0298A only                                   : cases swim_from_upright, swim_from_swim, swim_from_zero
+#   A != Swim, A == scuba          -> 0x5FCC73: post action 0xDE626C54, then 0x446340 with order 0            : cases scuba_from_swim, scuba_from_scuba, scuba_from_upright
+#   A != Swim, A != scuba, B == Swim -> 0x5FCCF2: post action 0x3CB0298A                                        : cases upright_from_swim, zero_from_swim
 #   A != Swim, A != scuba, B != Swim -> nothing                                                                  : cases upright_from_scuba, zero_from_zero, near_misses
 #   the full-range random cases cover the same arms at random words.
 function: 0x005FCC00
