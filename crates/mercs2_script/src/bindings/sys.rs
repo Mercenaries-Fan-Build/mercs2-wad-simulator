@@ -9,7 +9,7 @@
 //! `b.stub(..)` for a deliberate faithful no-op), then `b.install_global("Sys")`. Nothing else in
 //! the crate changes — the coverage harness (see `super`) picks up the delta automatically.
 
-use mercs2_luac::rt::{Lua, MultiValue, Result as LuaResult, Table, Value};
+use mercs2_luac::rt::{IntoLua, Lua, MultiValue, Result as LuaResult, Table, Value};
 
 use super::{Installed, NsBuilder, Required};
 use crate::{Guid, SharedHost};
@@ -28,6 +28,51 @@ fn stamp_ticks(t: &Table, approx: u32) -> u32 {
         (Ok(Some(hi)), Ok(Some(lo))) => ((hi as u32) << 16) | lo as u32,
         _ => approx,
     }
+}
+
+/// The integer the exe's number readers (`0x59F820`) keep: `cvttss2si`, which truncates and gives `0x80000000` for a NaN, an
+/// infinity and any value outside `i32`.
+fn cvttss2si(f: f32) -> i32 {
+    if f.is_nan() || !(-2_147_483_648.0..2_147_483_648.0).contains(&f) {
+        i32::MIN
+    } else {
+        f as i32
+    }
+}
+
+/// `0x5E4FF0` / `0x5E5050`: a name buffer's text as a Lua string, or nil when the buffer's first byte is 0 (the text read as a C
+/// string, so a name that starts with a NUL byte is empty too).
+fn name_or_nil(lua: &Lua, name: &str) -> LuaResult<Value> {
+    let text = name.split('\0').next().unwrap_or("");
+    if text.is_empty() {
+        Ok(Value::Nil)
+    } else {
+        Ok(Value::String(lua.create_string(text)?))
+    }
+}
+
+/// `0x5E4910`: the 32-bit word the exe builds from a handle's text. Base 10, or base 16 when the second byte is `x` or `X` (the text then
+/// starts 2 bytes later); the bytes are summed from the last to the first, a digit or a letter `a`..`f` / `A`..`F` giving its value and any
+/// other byte repeating the value of the byte after it (the first byte seen starts at 0); the sum wraps in 32 bits. The text ends at its
+/// first NUL byte.
+fn string_to_guid_word(text: &[u8]) -> u32 {
+    let text = text.split(|&b| b == 0).next().unwrap_or(&[]);
+    let (base, digits) = match text.get(1) {
+        Some(b'x' | b'X') => (16i32, &text[2..]),
+        _ => (10i32, text),
+    };
+    let (mut sum, mut place, mut value) = (0i32, 1i32, 0i32);
+    for &c in digits.iter().rev() {
+        value = match c {
+            b'0'..=b'9' => i32::from(c) - 0x30,
+            b'a'..=b'f' => i32::from(c) - 0x57,
+            b'A'..=b'F' => i32::from(c) - 0x37,
+            _ => value,
+        };
+        sum = sum.wrapping_add(value.wrapping_mul(place));
+        place = place.wrapping_mul(base);
+    }
+    sum as u32
 }
 
 /// `0x5E5780` / `0x5E57B0`: a stamp of `ticks` on the main or real counter.
@@ -117,15 +162,16 @@ pub const REQUIRED: &[Required] = &[
 pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let mut b = NsBuilder::new(lua)?;
 
+    // `0x5E4FF0` / `0x5E5050`: the level-name / master-script-name buffer's text, or nil when its first byte is 0.
     let h = host.clone();
     b.real(
         "GetLevelName",
-        lua.create_function(move |_, ()| Ok(h.borrow().get_level_name()))?,
+        lua.create_function(move |lua, ()| name_or_nil(lua, &h.borrow().get_level_name()))?,
     )?;
     let h = host.clone();
     b.real(
         "GetMasterScriptName",
-        lua.create_function(move |_, ()| Ok(h.borrow().sys_master_script_name()))?,
+        lua.create_function(move |lua, ()| name_or_nil(lua, &h.borrow().sys_master_script_name()))?,
     )?;
     let h = host.clone();
     b.real(
@@ -156,29 +202,30 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         "IsLoadingOrStreaming",
         lua.create_function(move |_, ()| Ok(h.borrow().sys_is_loading_or_streaming()))?,
     )?;
+    // `0x5E4A40`: a light userdata argument (`0x59FF50`) answers `sprintf("0x%08X", word)`; any other argument, or none, answers one nil.
     let h = host.clone();
     b.real(
         "GuidToString",
-        lua.create_function(move |_, guid: Guid| Ok(h.borrow().sys_guid_to_string(guid.raw())))?,
+        lua.create_function(move |lua, args: MultiValue| match args.into_iter().next() {
+            Some(handle @ Value::LightUserData(_)) => {
+                let text = h.borrow().sys_guid_to_string(Guid::from_value(&handle).raw());
+                Ok(Value::String(lua.create_string(text)?))
+            }
+            _ => Ok(Value::Nil),
+        })?,
     )?;
 
-    // Sys.StringToGuid("0x000f9a64") — the faithful inverse of GuidToString: parse a hex (or decimal)
-    // guid literal to a **handle** (wifpmcgarage.lua:243 assigns it to `uVehicle`,
-    // wiftutorialgatehonk.lua:10 to `uGateGuid`, and oilrig.lua:38 feeds the result straight into
-    // `Camera.Shake`'s camera-handle slot). It therefore returns `Guid`, not a number: the results go
-    // into handle slots and are compared against handles minted elsewhere, and only lightuserdata
-    // makes those comparisons and the corpus's `type(u) == "userdata"` gates work.
-    // No host method needed; the string→number marshal is self-contained. Unparseable → nil.
+    // `Sys.StringToGuid("0x000f9a64")` (`0x5E4910`): the text (a string, or a number as its text) read as a handle word
+    // ([`string_to_guid_word`]) and answered as a **light userdata** (wifpmcgarage.lua:243 assigns it to `uVehicle`,
+    // wiftutorialgatehonk.lua:10 to `uGateGuid`, and oilrig.lua:38 feeds the result straight into `Camera.Shake`'s camera-handle slot:
+    // the results go into handle slots and are compared against handles minted elsewhere). A word of 0, an argument that is no text
+    // and no argument answer nil.
     b.real(
         "StringToGuid",
-        lua.create_function(|_, s: String| {
-            let t = s.trim();
-            let parsed = t
-                .strip_prefix("0x")
-                .or_else(|| t.strip_prefix("0X"))
-                .and_then(|hex| u64::from_str_radix(hex, 16).ok())
-                .or_else(|| t.parse::<u64>().ok());
-            Ok(Guid(parsed.unwrap_or(0)))
+        lua.create_function(|lua, args: MultiValue| {
+            let Some(first) = args.into_iter().next() else { return Ok(Value::Nil) };
+            let Some(text) = lua.coerce_string(first)? else { return Ok(Value::Nil) };
+            Guid(u64::from(string_to_guid_word(&text.as_bytes()))).into_lua(lua)
         })?,
     )?;
 
@@ -326,22 +373,68 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         h.borrow_mut().sys_write_to_console(&msg);
         Ok(())
     })?)?;
+    // `0x5E4E70`: argument 1 is a float (`0x59F780`); a bad read answers one nil and changes nothing. The clamp to 0..1, the
+    // 1e-4 and 5 ms floors and the slow-motion flag bit are the host's (`sys_set_time_scale`); the answer is `true`.
     let h = host.clone();
-    b.real("SetTimeScale", lua.create_function(move |_, s: f32| { h.borrow_mut().sys_set_time_scale(s); Ok(()) })?)?;
+    b.real("SetTimeScale", lua.create_function(move |lua, args: MultiValue| {
+        let Some([scale]) = super::number_args::<1>(lua, &args) else { return Ok(super::nil_unless(false)) };
+        h.borrow_mut().sys_set_time_scale(scale);
+        Ok(MultiValue::from_vec(vec![Value::Boolean(true)]))
+    })?)?;
+    // `0x5E50B0`: argument 1 (a string, or a number as its text) is copied over the level-name buffer by `0x59F8C0`, whose answer is
+    // not used; any other argument leaves the buffer. The answer is `true` when the buffer then holds a name, else one nil.
     let h = host.clone();
-    b.real("SetLevelName", lua.create_function(move |_, n: String| { h.borrow_mut().sys_set_level_name(&n); Ok(()) })?)?;
+    b.real("SetLevelName", lua.create_function(move |lua, args: MultiValue| {
+        if let Some(text) = args.into_iter().next().map(|v| lua.coerce_string(v)).transpose()?.flatten() {
+            h.borrow_mut().sys_set_level_name(&text.to_string_lossy());
+        }
+        let named = !h.borrow().get_level_name().split('\0').next().unwrap_or("").is_empty();
+        Ok(if named { MultiValue::from_vec(vec![Value::Boolean(true)]) } else { super::nil_unless(false) })
+    })?)?;
     let h = host.clone();
     b.real("SetMasterScriptName", lua.create_function(move |_, n: String| { h.borrow_mut().sys_set_master_script_name(&n); Ok(()) })?)?;
+    // `0x5E6070`: argument 1 is a boolean or nil (`0x59F6D0`: nil reads as false); any other value, or none, answers one nil and
+    // changes nothing. A good read sets the settings block's `gameTutorials` through `0x634A30` and answers nothing.
     let h = host.clone();
-    b.real("SetTutorialsEnabled", lua.create_function(move |_, on: bool| { h.borrow_mut().sys_set_tutorials_enabled(on); Ok(()) })?)?;
+    b.real("SetTutorialsEnabled", lua.create_function(move |_, args: MultiValue| {
+        let on = match args.into_iter().next() {
+            Some(Value::Boolean(on)) => on,
+            Some(Value::Nil) => false,
+            _ => return Ok(super::nil_unless(false)),
+        };
+        h.borrow_mut().sys_set_tutorials_enabled(on);
+        Ok(super::nil_unless(true))
+    })?)?;
     let h = host.clone();
     b.real("SetAutosaveEnabled", lua.create_function(move |_, on: bool| { h.borrow_mut().sys_set_autosave_enabled(on); Ok(()) })?)?;
+    // `0x5E6120`: argument 1 is an integer (`0x59F820`: a number or numeric string, truncated); a bad read answers one nil and
+    // stores nothing; a good one stores the word and answers nothing.
     let h = host.clone();
-    b.real("SetLuaSaveVersion", lua.create_function(move |_, v: i64| { h.borrow_mut().sys_set_lua_save_version(v); Ok(()) })?)?;
+    b.real("SetLuaSaveVersion", lua.create_function(move |lua, args: MultiValue| {
+        let Some([v]) = super::number_args::<1>(lua, &args) else { return Ok(super::nil_unless(false)) };
+        h.borrow_mut().sys_set_lua_save_version(i64::from(cvttss2si(v)));
+        Ok(super::nil_unless(true))
+    })?)?;
+    // `0x5E4DA0`: an integer in 1..=4 is stored (`[0xD289F8]`, then `0x85A740`) and answers `true`; any other value or a bad
+    // read answers one nil.
     let h = host.clone();
-    b.real("SetNumberOfViewports", lua.create_function(move |_, n: i64| { h.borrow_mut().sys_set_viewports(n); Ok(()) })?)?;
+    b.real("SetNumberOfViewports", lua.create_function(move |lua, args: MultiValue| {
+        let Some([n]) = super::number_args::<1>(lua, &args) else { return Ok(super::nil_unless(false)) };
+        let n = cvttss2si(n);
+        if !(1..=4).contains(&n) {
+            return Ok(super::nil_unless(false));
+        }
+        h.borrow_mut().sys_set_viewports(i64::from(n));
+        Ok(MultiValue::from_vec(vec![Value::Boolean(true)]))
+    })?)?;
+    // `0x5E5310`: an integer argument (`0x59F820`) goes to the save manager's table resize `0x5A22E0`, whose answer is pushed as
+    // a boolean; a bad read answers one nil.
     let h = host.clone();
-    b.real("SetAssetRequestMax", lua.create_function(move |_, n: i64| Ok(h.borrow_mut().sys_set_asset_request_max(n)))?)?;
+    b.real("SetAssetRequestMax", lua.create_function(move |lua, args: MultiValue| {
+        let Some([n]) = super::number_args::<1>(lua, &args) else { return Ok(super::nil_unless(false)) };
+        let resized = h.borrow_mut().sys_set_asset_request_max(i64::from(cvttss2si(n)));
+        Ok(MultiValue::from_vec(vec![Value::Boolean(resized)]))
+    })?)?;
     let h = host.clone();
     // `FUN_005E4C50`: arguments 1 and 2 must each be a string or a number (`FUN_0059FA40`); otherwise it
     // returns nil and starts nothing. The level and master script it starts are the ones
