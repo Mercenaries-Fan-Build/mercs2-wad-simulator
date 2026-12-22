@@ -1,0 +1,57 @@
+# 0x006A0270: eax = the player. +0x58 set: 0x004FB600, +0x30 = -1, +0x58 = 0; else +0x28 >= 0: 0x004FB600, +0x28 = -1,
+# +0x30 = -1. Then 0x006A4370 (edi = the mode, esi = the player; a SecuROM slot, run from the dump) for every mode of
+# [player+4] and of the waiting list [+0x1BC]/[+0x1C0]; two bit sets (+0x248, +0x254: 0 here), a list at +0x380 (empty
+# here), the road path at +0x38C (deleted through its slot 0) and 0x006A7A40. The modes' vtable is the spec's: slot 0
+# deletes, +0x14 exit, +0x24 camera (answers 0). 0x0070F5E0, 0x004FB600 and 0x006A7A40 are replaced by stubs.
+# The blocks' addresses, written into the pointer words (no block is ever null, so they hold in every case):
+# n1 0x0E000660, n2 0x0E000770, n3 0x0E000880, pend 0x0E000990, road 0x0E000BE0; each block's +0x0C holds its own,
+# which the test checks.
+function: 0x006a0270
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+stubs:
+  - {name: unbind, convention: stdcall, args: [{name: a}, {name: b}], returns: 0, at: 0x004fb600}
+  - {name: camera_off, convention: stdcall, args: [{name: camera}], returns: 0, at: 0x0070f5e0}
+  - {name: marker, convention: stdcall, args: [{name: one}], returns: 0, at: 0x006a7a40}
+  - {name: delete, convention: thiscall, args: [{name: this}, {name: flag}], returns: 0}
+  - {name: exit, convention: thiscall, args: [{name: this}, {name: player}], returns: 0}
+  - {name: camera, convention: thiscall, args: [{name: this}], returns: 0}
+  - {name: path_delete, convention: thiscall, args: [{name: this}, {name: flag}], returns: 0}
+args:
+  - {name: player, kind: inout, size: 0x460, reg: eax, fields: [
+      {name: head, offset: 4, kind: int, default: 0x0E000660},
+      {name: local_id, offset: 0x28, kind: int, default: 0},
+      {name: viewport, offset: 0x30, kind: int, default: 0},
+      {name: remote, offset: 0x58, kind: u8, default: 0},
+      {name: f1a0, offset: 0x1A0, kind: int, default: 0},
+      {name: pda, offset: 0x1A8, kind: int, default: 0},
+      {name: sat, offset: 0x1AC, kind: int, default: 0},
+      {name: cine, offset: 0x1B4, kind: int, default: 0},
+      {name: binoc, offset: 0x1B8, kind: int, default: 0},
+      {name: count, offset: 0x1BC, kind: int, default: 0},
+      {name: waiting, offset: 0x1C0, kind: int, default: 0},
+      {name: path, offset: 0x38C, kind: int, default: 0}]}
+  - {name: n1, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: mvt}, {name: next, offset: 8, kind: int, default: 0x0E000770}, {name: self, offset: 0x0C, kind: ptr, to: n1}]}
+  - {name: n2, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: mvt}, {name: next, offset: 8, kind: int, default: 0x0E000880}, {name: self, offset: 0x0C, kind: ptr, to: n2}]}
+  - {name: n3, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: mvt}, {name: self, offset: 0x0C, kind: ptr, to: n3}]}
+  - {name: pend, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: mvt}, {name: self, offset: 0x0C, kind: ptr, to: pend}]}
+  - {name: mvt, kind: heap, size: 0x40, fields: [{name: s0, offset: 0, kind: stub, to: delete}, {name: s14, offset: 0x14, kind: stub, to: exit}, {name: s24, offset: 0x24, kind: stub, to: camera}]}
+  - {name: road, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: rvt}, {name: self, offset: 0x0C, kind: ptr, to: road}]}
+  - {name: rvt, kind: heap, size: 0x10, fields: [{name: s0, offset: 0, kind: stub, to: path_delete}]}
+  - {name: unbind_global, kind: global, address: 0x00ED3B1C, size: 4}
+  - {name: camera_global, kind: global, address: 0x011761B0, size: 4}
+capture: ["out:player", calls]
+cases:
+  - {player: {pda: 0x0E000660, sat: 0x0E000770, cine: 0x0E000880}}
+  - {player: {head: 0, pda: 0x0E000660, sat: 0x0E000770}}
+  - {player: {remote: 1, viewport: 1, local_id: -1, pda: 0x0E000660}}
+  - {player: {remote: 0, viewport: 1, local_id: -1, cine: 0x0E000880}}
+  - {player: {remote: 0, viewport: 0, local_id: 1}, n1: {next: 0}}
+  - {player: {f1a0: 0x0E000880, pda: 0x0E000660}}
+  - {player: {binoc: 0x0E000990, count: 1, waiting: 0x0E000990, sat: 0x0E000770}}
+  - {player: {head: 0, binoc: 0x0E000990, count: 1, waiting: 0x0E000990}}
+  - {player: {path: 0x0E000BE0, pda: 0x0E000660}, n1: {next: 0}}
+  - {player: {pda: 0x0E000660}, n2: {next: 0}}
+  - {player: {count: 1, waiting: 0x0E000990, pda: 0x0E000990}}
