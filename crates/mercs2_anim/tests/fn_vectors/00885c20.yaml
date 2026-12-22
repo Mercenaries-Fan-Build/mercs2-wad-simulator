@@ -1,0 +1,90 @@
+name: "0x885C20 (hkaAnimatedSkeleton slot 4: sample and combine at the skeleton's counts)"
+function: 0x00885c20
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+# ECX = the skeleton; stack: pose, floats, cache. Calls 0x8853D0 with the hkaSkeleton's +0x10 and +0x20 and partial 0.
+# The set-up is 008853d0.yaml's with one control; the sample stub writes nothing (see there).
+imports: auto
+libraries: [msvcr80.dll]
+poke:
+  - {address: 0x019F9000, bytes: "01000000"}
+  - {address: 0x00DFE750, bytes: "01000000"}
+  - {address: 0x00DFE754, bytes: "02000000"}
+thread: {tls_slots: {1: mem, 2: stream}}
+stubs:
+  - name: sample
+    convention: thiscall
+    args: [{name: anim}, {name: time}, {name: transforms, bytes: 144}, {name: floats, bytes: 8}, {name: cache}]
+    returns: 0
+  - name: partial
+    convention: thiscall
+    args: [{name: anim}, {name: time}, {name: nt}, {name: transforms, bytes: 144}, {name: nf}, {name: floats, bytes: 8}, {name: cache}]
+    returns: 0
+args:
+  - {name: self, kind: this, size: 0x28, fields: [
+      {name: data, offset: 0x10, kind: ptr, to: arr},
+      {name: count, offset: 0x14, kind: int, min: 1, max: 1, default: 1, edges: none},
+      {name: skeleton, offset: 0x1C, kind: ptr, to: skel},
+      {name: threshold, offset: 0x20, kind: f32, min: -0.2, max: 1.5, default: 0.8}]}
+  - {name: pose, kind: inout, size: 240}
+  - {name: floats, kind: inout, size: 8}
+  - {name: cache, kind: int, min: 7, max: 7, default: 7, edges: none}
+  - {name: arr, kind: heap, size: 4, fields: [{name: e0, offset: 0, kind: ptr, to: c0}]}
+  - {name: skel, kind: heap, size: 0x28, fields: [
+      {name: nbones, offset: 0x10, kind: int, min: 0, max: 3, default: 3, edges: none},
+      {name: ref, offset: 0x14, kind: ptr, to: ref},
+      {name: nslots, offset: 0x20, kind: int, min: 0, max: 2, default: 2, edges: none}]}
+  - {name: c0, kind: heap, size: 0x40, fields: [
+      {name: time, offset: 0x08, kind: f32, min: 0, max: 3, default: 0.75},
+      {name: weight, offset: 0x0C, kind: f32, min: 0.1, max: 1.2, default: 0.6},
+      {name: tw, offset: 0x10, kind: ptr, to: tw0},
+      {name: fw, offset: 0x1C, kind: ptr, to: fw0},
+      {name: binding, offset: 0x28, kind: ptr, to: b0},
+      {name: motion, offset: 0x38, kind: f32, min: 0.1, max: 1.2, default: 1.0}]}
+  - {name: tw0, kind: heap, size: 3, fields: [{name: b0, offset: 0, kind: u8, default: 255}, {name: b1, offset: 1, kind: u8, default: 255}, {name: b2, offset: 2, kind: u8, default: 128}]}
+  - {name: fw0, kind: heap, size: 2, fields: [{name: b0, offset: 0, kind: u8, default: 255}, {name: b1, offset: 1, kind: u8, default: 60}]}
+  - {name: b0, kind: heap, size: 0x18, fields: [
+      {name: anim, offset: 0, kind: ptr, to: anim},
+      {name: map, offset: 0x04, kind: ptr, to: map0},
+      {name: fmap, offset: 0x0C, kind: ptr, to: fmap0}]}
+  - {name: map0, kind: heap, size: 6, fields: [{name: m0, offset: 0, kind: u16, min: 0, max: 0, default: 0}, {name: m1, offset: 2, kind: u16, min: 1, max: 1, default: 1}]}
+  - {name: fmap0, kind: heap, size: 4, fields: [{name: m0, offset: 0, kind: u16, min: 0, max: 0, default: 0}]}
+  - {name: anim, kind: heap, size: 0x20, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vt},
+      {name: nt, offset: 0x10, kind: int, min: 3, max: 3, default: 3, edges: none},
+      {name: nf, offset: 0x14, kind: int, min: 2, max: 2, default: 2, edges: none}]}
+  - {name: vt, kind: heap, size: 0x14, fields: [
+      {name: s, offset: 0x0C, kind: stub, to: sample},
+      {name: p, offset: 0x10, kind: stub, to: partial}]}
+  - {name: mem, kind: heap, size: 0x30, fields: [
+      {name: current, offset: 0x20, kind: ptr, to: scratch},
+      {name: end, offset: 0x2C, kind: int, min: -1, max: -1, default: "0xFFFFFFFF", edges: none}]}
+  - {name: stream, kind: heap, size: 0x10, fields: [{name: at, offset: 4, kind: int, min: 1, max: 1, default: 1, edges: none}]}
+  - {name: ref, kind: heap, size: 144, fields: [
+      {name: a0, offset: 0x00, kind: f32, min: -3, max: 3, default: 1.25},
+      {name: a7, offset: 0x1C, kind: f32, min: -1, max: 1, default: 0.72},
+      {name: d4, offset: 0x40, kind: f32, min: -1, max: 1, default: -0.5},
+      {name: e7, offset: 0x7C, kind: f32, min: -1, max: 1, default: -0.1}]}
+  - {name: scratch, kind: heap, size: 256, fields: [
+      {name: t0, offset: 0x20, kind: f32, min: -2, max: 2, default: 0.11},
+      {name: r0, offset: 0x30, kind: f32, min: -2, max: 2, default: 0.55},
+      {name: r3, offset: 0x3C, kind: f32, min: -2, max: 2, default: 0.88},
+      {name: s0, offset: 0x40, kind: f32, min: -2, max: 2, default: 0.99},
+      {name: t1, offset: 0x50, kind: f32, min: -2, max: 2, default: -0.46},
+      {name: r4, offset: 0x60, kind: f32, min: -2, max: 2, default: 0.81},
+      {name: r7, offset: 0x6C, kind: f32, min: -2, max: 2, default: 0.25},
+      {name: t2, offset: 0x80, kind: f32, min: -2, max: 2, default: -0.71},
+      {name: r8, offset: 0x90, kind: f32, min: -2, max: 2, default: 0.26},
+      {name: r11, offset: 0x9C, kind: f32, min: -2, max: 2, default: 0.59},
+      {name: f0, offset: 0xC0, kind: f32, min: -2, max: 2, default: 0.51},
+      {name: f1, offset: 0xC4, kind: f32, min: -2, max: 2, default: 0.62}]}
+capture: ["out:pose", "out:floats", calls]
+cases:
+  - {}
+  - {skel: {nbones: 0, nslots: 0}}
+  - {skel: {nbones: 1, nslots: 1}}
+  - {skel: {nbones: 2, nslots: 2}}
+  - {self: {threshold: 0.0}}
+  - {self: {threshold: 2.0}}
+generate: {seed: 59, count: 30, edges: false}
