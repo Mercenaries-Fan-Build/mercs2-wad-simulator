@@ -1,0 +1,67 @@
+# updateCollisionFilterOnWorld, the body 0x8DBC46 entered through its stub 0x544266 (`sub esp,0xa8; jmp 0x8DBC46`; the
+# entry 0x8DBC40 is `jmp [0x244FF28]` to that stub). thiscall(world, scan_tracks, collection), `ret 8` (0x8DBC80, 0x8DBDDC).
+#
+# Reads: [world+0x84] lock count (0x8DBC49); [world+0x8C] hold byte (written 1 at 0x8DBC83, 0 at 0x8DBD8A); the islands
+# arrays [+0x28]/[+0x2C] and [+0x34]/[+0x38] (an island's entity array is its +0x48 {ptr, count}); the phantom array
+# [+0xE4]/[+0xE8]; [+0x80] pending count; [+0x7C] the queue object, whose +0xC points back at the world (0x8F8557:
+# `add [[Q+0xC]+0x80], 1`).
+# Globals: [0xDFE750] = 0x15 and [0xDFE754] = 0x16 are the TLS indices the allocator and the profile timers use
+# (read from the dump 20261021_chris-jacobs-mid-mission.dmp with `mercs2_probe dump-read`: 15 00 00 00 16 00 00 00).
+# TlsGetValue(0x16) answers the thread block's third page (zero: the timer cursor [+4] and limit [+0xC] are equal, so
+# the profile record at 0x8DBC9C/0x8DBDB6 is skipped); the same page answers slot 0x15.
+#
+# Cases reach: locked (lock != 0 -> queue form 0x8DBC6B..0x8DBC74, record type 0x14 with the two bytes);
+# unlocked, scan 0 (entity form: islands with no entity, phantoms none) with lock 0; scan != 0 (track form: lock rises
+# and falls, islands with no tracks). Islands hold no entity and no track, and the world no phantom: the per-entity
+# 0x8D9FE0, per-phantom 0x8D9DA0, per-entry 0x8EB480 / 0x908C00 calls are not run here (see the handover).
+function: 0x00544266
+name: updateCollisionFilterOnWorld (stub 0x544266 -> 0x8DBC46)
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+args:
+  - name: self
+    kind: this
+    size: 0x100
+    fields:
+      - {name: act, offset: 0x28, kind: ptr, to: isl_ptrs}
+      - {name: n_act, offset: 0x2C, kind: int, min: 0, max: 2, edges: bounded}
+      - {name: ina, offset: 0x34, kind: ptr, to: isl_ptrs}
+      - {name: n_ina, offset: 0x38, kind: int, min: 0, max: 2, edges: bounded}
+      - {name: queue, offset: 0x7C, kind: ptr, to: q}
+      - {name: pending, offset: 0x80, kind: int, min: 0, max: 3, edges: bounded}
+      - {name: lock, offset: 0x84, kind: int, min: 0, max: 2, edges: bounded}
+      - {name: hold, offset: 0x8C, kind: u8, min: 0, max: 1, edges: bounded}
+      - {name: ph, offset: 0xE4, kind: ptr, to: isl_ptrs}
+      - {name: n_ph, offset: 0xE8, kind: int, min: 0, max: 0, edges: bounded}
+  - {name: scan, kind: int, min: 0, max: 1, edges: bounded}
+  - {name: coll, kind: int, min: 0, max: 2, edges: bounded}
+  - name: q
+    kind: inout
+    size: 0x48
+    fields:
+      - {name: arr, offset: 0x00, kind: ptr, to: qa}
+      - {name: cnt, offset: 0x04, kind: int, min: 0, max: 2, edges: bounded}
+      - {name: cap, offset: 0x08, kind: int, min: 0x10, max: 0x10, edges: bounded}
+      - {name: world, offset: 0x0C, kind: ptr, to: self}
+  - {name: qa, kind: inout, size: 0x100, fill: 0}
+  - name: isl_ptrs
+    kind: in
+    size: 0x10
+    fields:
+      - {name: i0, offset: 0, kind: ptr, to: isl0}
+      - {name: i1, offset: 4, kind: ptr, to: isl0}
+  - {name: isl0, kind: heap, size: 0x80, fields: [{name: z, offset: 0x60, kind: int, min: 0, max: 0, edges: bounded}]}
+capture: [this, "out:q", "out:qa"]
+imports: auto
+thread:
+  tls_slots: {0x15: block, 0x16: block}
+poke:
+  - {address: 0x00DFE750, bytes: "15000000"}
+  - {address: 0x00DFE754, bytes: "16000000"}
+cases:
+  - {scan: 0, coll: 1}
+  - {scan: 1, coll: 1}
+  - {scan: 1, coll: 0}
+  - {scan: 0, coll: 0}
+generate: {seed: 11, count: 60, edges: true}
