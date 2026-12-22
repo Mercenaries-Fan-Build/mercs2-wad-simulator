@@ -3749,12 +3749,15 @@ impl Mercs2Game {
                     let players = self.script_host.borrow().player().roster.iter().filter(|p| p.viewport != -1).count() as u32;
                     let guids = self.guids.clone();
                     let onfoot = &mut self.onfoot;
+                    // `FUN_006AA740` (`0x6AA750`): `player+0x463` masks the record for the mapper's call only.
+                    let in_pmc = self.script_host.borrow().player().roster.local().is_some_and(|p| p.in_pmc);
+                    let mapped = mercs2_engine::onfoot::in_pmc_record(&record, in_pmc);
                     let frame = {
                         let w = ctx.world.borrow();
                         let mut reported = std::mem::take(&mut self.mapper_reported);
                         let frame = self.runtime.gameplay.with_fire_host(&w, players, |host| {
                             let mut weapons = mercs2_engine::onfoot::EcsMapperWeapons { world: &w, guids: &guids, host, reported: &mut reported };
-                            onfoot.map(&record, context, dt, &mut weapons)
+                            onfoot.map(&mapped, context, dt, &mut weapons)
                         });
                         self.mapper_reported = reported;
                         frame.unwrap_or_else(|e| panic!("[weapons] {e}"))
