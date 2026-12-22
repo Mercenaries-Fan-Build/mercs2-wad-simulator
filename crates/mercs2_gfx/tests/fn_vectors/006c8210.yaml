@@ -1,0 +1,12 @@
+# `updateAfterEvent`: the function object the registrar 0x7677F0 makes for the name (0xBD8460, at 0x769871..0x7698C1)
+#   holds 0x6C8210 (stored at 0x769877), the single byte `C3`. It is called with the call record of any native; the
+#   result value here holds random bytes, which must come back as they were.
+function: 0x006c8210
+name: fn_006c8210_update_after_event
+convention: cdecl
+fpu_cw: 0x037F
+args:
+  - {name: call, kind: in, size: 0x24, fields: [{name: result, offset: 4, kind: ptr, to: ret}]}
+  - {name: ret, kind: heap, size: 16}
+capture: ["out:ret"]
+generate: {seed: 19, count: 8, edges: true}
