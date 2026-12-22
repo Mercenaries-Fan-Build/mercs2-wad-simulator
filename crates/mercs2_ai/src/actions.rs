@@ -121,6 +121,13 @@ pub static ACTIONS: [Action; 58] = [
     act("HumanExit", 0xD8BE_EE08, [0x54C930, 0, 0x54C8E0, 0, 0], 5.0, (0x100_0000_0000_0018, 0x100_0000_0000_0000, -1), (0x3F0, 0x10)),
 ];
 
+/// `0x54E760`: the order of `humanTriggerAlarm`'s four candidate spots (`0x54E9B0` hands it to `qsort` with records of
+/// 0x14 bytes: place `+0x00..+0x0C`, squared distance `+0x0C`, key `+0x10`). Takes the squared distances of the two
+/// records: true when `a` is farther than `b` (`comiss`; a NaN on either side answers false).
+pub fn alarm_spot_after(a_distance_sq: f32, b_distance_sq: f32) -> bool {
+    a_distance_sq > b_distance_sq
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
