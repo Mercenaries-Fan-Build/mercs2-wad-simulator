@@ -250,3 +250,27 @@ fn fn_005f8790_coop_player_guid_walk() {
         assert_eq!(c.output_u32(0), want, "case {} flag {:#x}", c.index, obj[0x22]);
     }
 }
+
+/// `0x40B470`, `sine::axis_angle` (`FUN_0040B470`): the quaternion of a turn of `angle` about the axis at `ecx`, the angle
+/// on the stack (`ret 4`). The out is `[axis·s, w]` with s = table[i] and w = (-0.0) − table[i − 0x800], i the truncation of
+/// (8192/2π · angle + 1) · 0.5 (`cvttss2si`). Every row is compared, edges and seeded values alike.
+#[test]
+fn fn_0040b470_axis_angle() {
+    use mercs2_core::sine::axis_angle;
+    let v = load(include_str!("fn_vectors/0040b470.vec"), "0x0040b470");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (278, 0));
+    for c in ok {
+        let axis = [0usize, 4, 8].map(|o| f32::from_bits(word(&c.inputs[0], o)));
+        let angle = f32::from_bits(word(&c.inputs[2], 0));
+        let q = axis_angle(axis, angle);
+        for (i, x) in q.iter().enumerate() {
+            let exe = word(&c.outputs[0], 4 * i);
+            // An invalid multiply (an infinite axis component times the table's 0) makes a NaN whose sign is the host's:
+            // x86 SSE gives the indefinite 0xFFC00000 (the exe's, all such rows), arm64 the default 0x7FC00000. Only that
+            // pair, and only with an infinite axis, may differ; every other bit is compared exactly.
+            let host_nan = exe == 0xFFC0_0000 && x.to_bits() == 0x7FC0_0000 && axis.iter().any(|a| a.is_infinite());
+            assert!(x.to_bits() == exe || host_nan, "case {} component {i} (axis {axis:?}, angle {angle:?})", c.index);
+        }
+    }
+}
