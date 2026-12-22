@@ -1,0 +1,46 @@
+name: axis-angle quaternion from the sine table, 0x40B470 (FUN_0040B470, sine::axis_angle)
+function: 0x0040b470
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx (the axis: three f32 at +0, +4, +8); [esp+4] (the angle, f32; `ret 4` pops it).
+# Constants: [0xBEA9A8] = 8192.0, [0xD2FA5C] = 2π (the divisor), [0xB9B664] = 1.0, [0xBBB99C] = 0.5, [0xBEAA2C] = -0.0.
+# Table: 8192 f32 at 0xCF2900 (`sine::SINE_TABLE`, the image's .data).
+# Writes: eax (the 16-byte out): [eax+0], [+4], [+8] = axis.x/y/z · s; [eax+0xC] = w.
+# Steps: k = 8192 / 2π; x = (k·angle + 1) · 0.5 (single precision, in that order); i = cvttss2si(x) (0x80000000 when
+# x is NaN or out of the i32 range); s = table[i & 0x1FFF]; w = (-0.0) − table[(i − 0x800) & 0x1FFF].
+# Returns nothing: eax on return is the out pointer, so it is not captured.
+# Domain: any f32 angle and any axis (NaN, inf, -0 included); the table is the image's own data.
+args:
+  - {name: axis, kind: in, size: 12, reg: ecx, fields: [{name: x, offset: 0, kind: f32, default: 1.0}, {name: y, offset: 4, kind: f32, default: 0.0}, {name: z, offset: 8, kind: f32, default: 0.0}]}
+  - {name: out, kind: out, size: 16, reg: eax}
+  - {name: angle, kind: f32, default: 0.0}
+capture: ["out:out"]
+cases:
+  - {angle: 0.0}
+  - {angle: "-0"}
+  - {angle: 1.0}
+  - {angle: -1.0}
+  - {angle: 0.3}
+  - {angle: 3.1415927}
+  - {angle: 6.2831855}
+  - {angle: -6.2831855}
+  - {angle: 1.5707964}
+  - {angle: 3.29e6}
+  - {angle: 3.3e6}
+  - {angle: -3.3e6}
+  - {angle: 3.4e38}
+  - {angle: -3.4e38}
+  - {angle: "0x00000001"}
+  - {angle: "0x00800000"}
+  - {angle: "inf"}
+  - {angle: "-inf"}
+  - {angle: "nan"}
+  - {angle: "-nan"}
+  - {angle: 0.3, axis: {x: 0.0, y: 1.0, z: 0.0}}
+  - {angle: 0.3, axis: {x: "-0", y: 0.0, z: 0.0}}
+  - {angle: 0.3, axis: {x: "nan", y: 0.0, z: 0.0}}
+  - {angle: 0.3, axis: {x: "inf", y: "-inf", z: 0.0}}
+  - {angle: 0.3, axis: {x: 0.0, y: 0.0, z: 0.0}}
+  - {angle: -0.2, axis: {x: 0.0, y: 0.0, z: 1.0}}
+generate: {seed: 17, count: 200}
