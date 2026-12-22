@@ -1,0 +1,47 @@
+# 0x0061F860: the Minimap destructor's body (vtable 0xBBC968, called by 0x0061F700; the port's `MinimapData::destroy`).
+# Read from the exe (pc-v10, ghidra_disassemble 0x0061F860..0x0061F8D3):
+#   EDI = the Minimap (register); PUSH ESI; PUSH EDI (the argument of 0x006209F0, which pops it); [EDI] = 0xBBC968;
+#   CALL 0x006209F0; EAX = [EDI+0xFF8]; [EDI+0xFF0] = 0x100; EAX != 0: ESI = [EAX+0x50], CALL 0x0084ACD0, then
+#   ECX = [EDI+0xFF8] again and, when non-zero, its vtable slot 0 with 1;
+#   EAX = [EDI+0x1C]; EAX <= 2 (JA skips): [0x00EDB218 + EAX*4] = 0;
+#   ESI = [0x01175FB0]; CALL 0x00618A60 with ECX = 0x59D0F617 and [ESI+0x60] pushed, again with ECX = 0x6FD35750;
+#   ECX = EDI; POP ESI; JMP 0x00626F90.
+# The callees are stubbed and their calls recorded: 0x006209F0 (tested as `Objectives::clear`), the free, the object's
+# vtable slot, the two releases and the base destructor. The +0xFF8 object's address is one buffer or null.
+# Cases: the object null and not; slot 0, 1, 2 (the registry word cleared), 3 and -1 (skipped); the route start at
+# both ends.
+function: 0x0061f860
+name: fn_0061f860_minimap_destroy
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: clear, convention: stdcall, args: [{name: map}], returns: 0, at: 0x006209f0}
+  - {name: free, convention: cdecl, args: [], returns: 0, at: 0x0084acd0}
+  - {name: release, convention: thiscall, args: [{name: hash}, {name: owner}], returns: 0, at: 0x00618a60}
+  - {name: base, convention: thiscall, args: [{name: self}], returns: 0, at: 0x00626f90}
+  - {name: drop, convention: thiscall, args: [{name: self}, {name: flag}], returns: 0}
+args:
+  - {name: m, kind: inout, size: 0x1000, reg: edi, fields: [
+      {name: slot, offset: 0x1C, kind: int, min: 0, max: 3, edges: bounded},
+      {name: start, offset: 0xFF0, kind: int, min: 0, max: 0x100, edges: bounded},
+      {name: obj, offset: 0xFF8, kind: ptr, to: obj}]}
+  - {name: obj, kind: heap, size: 0x60, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vt},
+      {name: buffer, offset: 0x50, kind: int}]}
+  - {name: vt, kind: heap, size: 0x10, fields: [
+      {name: s0, offset: 0, kind: stub, to: drop}]}
+  - {name: state, kind: heap, size: 0x70, fields: [
+      {name: owner, offset: 0x60, kind: int}]}
+  - {name: app, kind: global, address: 0x01175FB0, size: 4, fields: [
+      {name: p, offset: 0, kind: ptr, to: state}]}
+  - {name: registry, kind: global, address: 0x00EDB218, size: 12, fields: [
+      {name: r0, offset: 0, kind: int}, {name: r1, offset: 4, kind: int}, {name: r2, offset: 8, kind: int}]}
+capture: ["out:m", "mem:0x00EDB218:12", calls]
+cases:
+  - {m: {slot: 0, start: 0}}
+  - {m: {slot: 1, start: 7}}
+  - {m: {slot: 2, start: 0x100}}
+  - {m: {slot: 3, start: 0}}
+  - {m: {slot: "0xffffffff", start: 0}}
+  - {m: {slot: 0, start: 3}, obj: null}
+generate: {seed: 61, count: 40, edges: true}
