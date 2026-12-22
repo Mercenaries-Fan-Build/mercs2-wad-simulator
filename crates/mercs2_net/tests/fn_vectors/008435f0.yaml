@@ -1,0 +1,26 @@
+name: "0x8435F0, destructor of the three-vtable handler"
+function: 0x008435f0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Entry: ecx = the object (the first int argument; fixed at 0x01310000, a 0x58-byte global filled by the generator), [esp+4] = flags
+#   (only its low byte is tested, bit 0, at the first TEST); the function pops 4. Writes +4 = 0xBE2BE4, +0x10 = 0xBE2910, +4 = 0xBE2B24, +0 = 0xBE2AE0.
+# Calls 0x84ACD0 (the allocator's free, a stub; register esi = the object) only when bit 0 of the flag byte is set.
+# Returns the object's address in eax. Cases: flag 0 and 2 and 0x100 (low byte 0) skip the free, 1 and 0xFF and 0x101 take it.
+stubs:
+  - {name: free, convention: cdecl, args: [{name: esi, reg: esi}], returns: 0, at: 0x0084ACD0}
+args:
+  - {name: self, kind: int, min: 0x01310000, max: 0x01310000, edges: bounded}
+  - {name: flags, kind: int}
+  - {name: obj, kind: global, address: 0x01310000, size: 0x58}
+capture: [eax, "mem:0x01310000:88", calls]
+cases:
+  - [0x01310000, 0]
+  - [0x01310000, 1]
+  - [0x01310000, 2]
+  - [0x01310000, 0xFF]
+  - [0x01310000, 0x100]
+  - [0x01310000, 0x101]
+  - [0x01310000, -1]
+  - [0x01310000, 0x7FFFFFFE]
+generate: {seed: 0x008435f0, count: 8, edges: false}
