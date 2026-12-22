@@ -1122,7 +1122,7 @@ mod tests {
 /// each returned case's inputs go to the port's item, and every captured output is compared bit for bit.
 #[cfg(test)]
 mod fn_vectors {
-    use super::{box_properties, rotate_tensor, scale, scale_properties, shift_from_center, shift_to_center, sphere, MassProperties, Mat34};
+    use super::{aabb, box_properties, rotate_tensor, scale, scale_properties, shift_from_center, shift_to_center, sphere, MassProperties, Mat34};
     use mercs2_formats::fn_vectors::{End, Vectors};
 
     /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
@@ -1314,6 +1314,32 @@ mod fn_vectors {
             input_words.extend(words(t_bytes));
             let float_offsets: Vec<usize> = (0..48).step_by(4).collect();
             compare(&mat_bytes(&t), &c.outputs[0], &input_words, &float_offsets, c.index);
+        }
+    }
+
+    /// 0x9471F0 (`inertia::aabb`): the vertices' box, the centre (min·½ + max·½) and the extent (max − min), four lanes.
+    /// The spec generates the count 0..=8 only (its comment): a signed count below 0 is not a port input.
+    #[test]
+    fn fn_009471f0_aabb() {
+        let v = load(include_str!("../../tests/fn_vectors/009471f0.vec"), "0x009471f0");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every case returns");
+        assert!(!ok.is_empty());
+        for c in ok {
+            let n = c.input_u32(1) as usize;
+            let used = &c.inputs[0][..16 * n];
+            let points: Vec<[f32; 4]> = used
+                .chunks_exact(16)
+                .map(|p| [f32_at(p, 0), f32_at(p, 4), f32_at(p, 8), f32_at(p, 12)])
+                .collect();
+            let (center, extent) = aabb(&points);
+            let mut input_words = words(used);
+            input_words.push(c.input_u32(1));
+            let center_bytes: Vec<u8> = center.iter().flat_map(|x| x.to_le_bytes()).collect();
+            let extent_bytes: Vec<u8> = extent.iter().flat_map(|x| x.to_le_bytes()).collect();
+            let float_offsets = [0, 4, 8, 12];
+            compare(&center_bytes, &c.outputs[0], &input_words, &float_offsets, c.index);
+            compare(&extent_bytes, &c.outputs[1], &input_words, &float_offsets, c.index);
         }
     }
 
