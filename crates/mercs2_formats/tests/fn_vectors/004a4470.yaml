@@ -1,0 +1,33 @@
+# 0x004A4470: IEEE half (the low 16 bits of edx) to f32. pc-v10 disassembly read 2026-12-22.
+#   edx = the half (MOVZX EDX,DX at 0x4A4470: the upper 16 bits are ignored). The function stores the result bits at the
+#   global 0x00E90AF8 and loads them into xmm0 (MOVSS XMM0,[0x00E90AF8]); plain RET, no other global is read.
+#   sign = h >> 15; exp = (h >> 10) & 0x1f; man = h & 0x3ff.
+#   exp == 0: man == 0 -> sign << 31 (0x4A448E).  man != 0 -> a subnormal: man is shifted left until bit 0x400 is set,
+#     exp falls by one per shift (loop 0x4A44B0), then +1; man loses bit 0x400; result ((sign<<18 | man) << 13) | ((exp + 0x70) << 23).
+#   exp == 0x1f: man == 0 -> sign << 31 | 0x7F800000 (0x4A44EE); man != 0 -> ((sign<<18 | man | 0x3FC00) << 13) (0x4A4506).
+#   otherwise ((sign<<18 | man) << 13) | ((exp + 0x70) << 23) (0x4A44C6).
+# Cases that reach each branch: 0 and 0x8000 (zero), 0x0001 / 0x03ff / 0x0200 (subnormal), 0x3c00 (normal), 0x7c00 / 0xfc00
+# (infinity), 0x7c01 / 0x7e00 / 0xffff (NaN).
+function: 0x004a4470
+name: half_to_f32
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - {name: h, kind: int, reg: edx, min: 0, max: 65535, edges: bounded}
+capture: [xmm0_lo32, "mem:0x00E90AF8:4"]
+cases:
+  - {h: 0}
+  - {h: 0x8000}
+  - {h: 1}
+  - {h: 0x3ff}
+  - {h: 0x200}
+  - {h: 0x8001}
+  - {h: 0x3c00}
+  - {h: 0xbc00}
+  - {h: 0x7bff}
+  - {h: 0x7c00}
+  - {h: 0xfc00}
+  - {h: 0x7c01}
+  - {h: 0x7e00}
+  - {h: 0xffff}
+generate: {seed: 5, count: 4000, edges: true}
