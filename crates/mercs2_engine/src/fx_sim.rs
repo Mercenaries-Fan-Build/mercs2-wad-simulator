@@ -121,18 +121,33 @@ fn binary16(half: u16) -> f32 {
     }
 }
 
-/// `FUN_00490960`'s curve read: the first key later than `x`, lerped from the one before (from
-/// `(0, keys[0].value)` for the first), the last key's value past the end. No key reads 0.
+/// `FUN_00490960`'s and `0x490AB0`'s key-list read (`0x490B13`–`0x490BE9`): no key reads 0, one key its value, else the first
+/// key later than `x` lerped from the one before (from `(0, keys[0].value)` for the first) as
+/// `((v − v′)·(x − t′))/(t − t′) + v′` in that order, the last key's value past the end.
 fn sample_linear(keys: &[AnimKey], x: f32) -> f32 {
-    let Some(last) = keys.last() else { return 0.0 };
+    let (Some(first), Some(last)) = (keys.first(), keys.last()) else { return 0.0 };
+    if keys.len() == 1 {
+        return first.value;
+    }
     match keys.iter().position(|k| k.time > x) {
         None => last.value,
-        Some(0) => keys[0].value,
         Some(i) => {
-            let (a, b) = (keys[i - 1], keys[i]);
-            a.value + (b.value - a.value) * ((x - a.time) / (b.time - a.time))
+            let (a, b) = if i == 0 { (AnimKey { time: 0.0, value: first.value }, keys[0]) } else { (keys[i - 1], keys[i]) };
+            ((b.value - a.value) * (x - a.time)) / (b.time - a.time) + a.value
         }
     }
+}
+
+/// `[0xBAC8BC]` = `0x3B808081`: the factor `0x490BF5` turns a particle's random byte by.
+const BYTE_UNIT: f32 = f32::from_bits(0x3B80_8081);
+
+/// `0x490BF5` (`eax` the attribute, `ecx` the curve store, `edx` the particle's random byte, stack the age): the attribute's
+/// value at `age` seconds ([`Linear::at`]: the constant `value`, or its key list) plus its variance's share
+/// `((0.5 − random·[0xBAC8BC])·variance)·2.0` (`0.5` = `[0xBBB99C]`, `2.0` = `[0xB92874]`), the sum in that order. The
+/// attribute's table form (flag bits 4, 2 and 1) is not read here.
+pub fn attribute_with_variance(value: f32, variance: f32, keys: Option<&[AnimKey]>, age: f32, random: u8) -> f32 {
+    let share = ((f32::from_bits(0x3F00_0000) - f32::from(random) * BYTE_UNIT) * variance) * f32::from_bits(0x4000_0000);
+    Linear { value, keys: keys.map(<[AnimKey]>::to_vec) }.at(age) + share
 }
 
 fn value_of(a: &Atrb) -> f32 {
@@ -159,7 +174,9 @@ impl Linear {
         Ok(Linear { value: value_of(a), keys: a.curve.clone() })
     }
 
-    /// The value `t` seconds into the emitter's clock.
+    /// The value `t` seconds into the emitter's clock: `0x490AB0`'s constant form (the attribute's flag bit 4 clear) and its
+    /// key form (bit 2 set, bit 1 clear; the age scaled by `[0xD2D898]` = 60). Its table form (bits 2 and 1, the age
+    /// scaled by `[0xBEAEE0]` = −99 and truncated) is not read here.
     fn at(&self, t: f32) -> f32 {
         match &self.keys {
             Some(k) => sample_linear(k, t * CURVE_FRAMES_PER_SECOND),
@@ -1139,5 +1156,113 @@ mod tests {
             s.step(DT);
         }
         assert_eq!(s.live_particles(), MAX_LIVE_PARTICLES);
+    }
+}
+
+/// The exe's own bytes against [`Linear::at`] (`0x490AB0`): the vectors `mercs2_probe fn-vectors` wrote for
+/// `tests/fn_vectors/00490ab0.yaml`.
+#[cfg(test)]
+mod fn_vectors_i2_engine_06 {
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes(b[off..off + 4].try_into().expect("a word is 4 bytes"))
+    }
+
+    /// One float against the exe's, bit for bit, with the lane brief's one allowance that can arise here: the NaN an invalid
+    /// operation gives is `0xFFC00000` on x86 and `0x7FC00000` on this arm64 host, and exactly that pair compares equal.
+    fn same_f32(port: u32, exe: u32) -> bool {
+        port == exe || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
+    }
+
+    /// `0x490AB0` on every row whose attribute flag byte is 0 (the constant) or 4 (the key list): the value in `xmm0`. Input 1
+    /// is the attribute (`+0` value, `+8` flags), input 3 `xmm2` (the age the key form scales by 60), input 4 the record
+    /// (`+0` the float count, `+4` the list's start in the pool, input 5), whose pairs (time, value) are the keys. The three
+    /// rows of flag 6 (the table form) are not read by the port and are not compared.
+    #[test]
+    fn fn_00490ab0_attribute_read() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/00490ab0.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00490ab0"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every row returned");
+        assert_eq!(ok.len(), 420);
+        let (mut constant, mut keyed, mut table, mut empty, mut single, mut many) = (0, 0, 0, 0, 0, 0);
+        for c in ok {
+            let (atrb, age, rec, pool) = (&c.inputs[1], c.input_f32(3), &c.inputs[4], &c.inputs[5]);
+            let flags = atrb[8];
+            let exe = word(&c.outputs[0], 0);
+            let linear = match flags {
+                0 => {
+                    constant += 1;
+                    Linear { value: f32::from_bits(word(atrb, 0)), keys: None }
+                }
+                4 => {
+                    keyed += 1;
+                    let count = word(rec, 0) as i32;
+                    let start = word(rec, 4) as usize;
+                    let pairs = usize::try_from(count / 2).unwrap_or(0);
+                    match pairs {
+                        0 => empty += 1,
+                        1 => single += 1,
+                        _ => many += 1,
+                    }
+                    let keys = (0..pairs).map(|j| AnimKey { time: f32::from_bits(word(pool, 4 * (start + 2 * j))), value: f32::from_bits(word(pool, 4 * (start + 2 * j + 1))) }).collect();
+                    Linear { value: f32::from_bits(word(atrb, 0)), keys: Some(keys) }
+                }
+                _ => {
+                    table += 1;
+                    continue;
+                }
+            };
+            let port = linear.at(age).to_bits();
+            assert!(same_f32(port, exe), "case {} flags {flags} age {:#010x}: port {port:#010x} exe {exe:#010x}", c.index, age.to_bits());
+        }
+        assert!(constant > 0 && keyed > 0 && empty > 0 && single > 0 && many > 0, "constant {constant} keyed {keyed} empty {empty} single {single} many {many}");
+        assert_eq!(table, 3);
+    }
+
+    /// `0x490BF5` on every row whose attribute flag byte is 0 or 4: input 0 the attribute (`+0` value, `+8` flags, `+0xC`
+    /// variance), 2 `edx` (the random byte), 3 the age; 5 and 6 the record and the pool as in the test above. The three rows of
+    /// flag 6 (the table form) are not read by the port and are not compared.
+    #[test]
+    fn fn_00490bf5_attribute_read_with_variance() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/00490bf5.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00490bf5"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every row returned");
+        assert_eq!(ok.len(), 412);
+        let (mut constant, mut keyed, mut table) = (0, 0, 0);
+        for c in ok {
+            let (atrb, random, age, rec, pool) = (&c.inputs[0], c.input_u32(2), c.input_f32(3), &c.inputs[5], &c.inputs[6]);
+            let (value, variance) = (f32::from_bits(word(atrb, 0)), f32::from_bits(word(atrb, 12)));
+            let random = u8::try_from(random).expect("the byte the thunk loads");
+            let exe = word(&c.outputs[0], 0);
+            let port = match atrb[8] {
+                0 => {
+                    constant += 1;
+                    attribute_with_variance(value, variance, None, age, random)
+                }
+                4 => {
+                    keyed += 1;
+                    let (count, start) = (word(rec, 0) as i32, word(rec, 4) as usize);
+                    let pairs = usize::try_from(count / 2).unwrap_or(0);
+                    let keys: Vec<AnimKey> = (0..pairs).map(|j| AnimKey { time: f32::from_bits(word(pool, 4 * (start + 2 * j))), value: f32::from_bits(word(pool, 4 * (start + 2 * j + 1))) }).collect();
+                    attribute_with_variance(value, variance, Some(&keys), age, random)
+                }
+                _ => {
+                    table += 1;
+                    continue;
+                }
+            };
+            assert!(same_f32(port.to_bits(), exe), "case {} flags {} age {:#010x} random {random}: port {:#010x} exe {exe:#010x}", c.index, atrb[8], age.to_bits(), port.to_bits());
+        }
+        assert!(constant > 0 && keyed > 0, "constant {constant} keyed {keyed}");
+        assert_eq!(table, 3);
     }
 }
