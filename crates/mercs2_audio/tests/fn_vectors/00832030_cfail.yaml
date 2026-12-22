@@ -1,0 +1,64 @@
+name: make the sound buffer, CreateSoundBuffer fails (FUN_00832030)
+function: 0x00832030
+convention: stdcall
+pops: 0
+fpu_cw: 0x027F
+# The same function and stubs as 00832030.yaml. CreateSoundBuffer answers -1: the function returns AL 0 at 0x8320E1 before any
+# QueryInterface, leaving the object unchanged.
+poke:
+  - {address: 0x019FAC80, bytes: "8b4424088b40108b08890d80ad9f018b4804890d84ad9f018b4808890d88ad9f018b480c890d8cad9f01668b481066890d90ad9f01e96653800b"}
+stubs:
+  - name: ps_set
+    convention: stdcall
+    args: [{name: this}, {name: guid, bytes: 16}, {name: prop}, {name: inst}, {name: instlen}, {name: data, bytes: 0x70}, {name: len}]
+    returns: 0
+  - name: ps_get
+    convention: stdcall
+    args: [{name: this}, {name: guid, bytes: 16}, {name: prop}, {name: inst}, {name: instlen}, {name: data}, {name: len}, {name: retlen}]
+    returns: 0
+  - name: create_buffer
+    convention: stdcall
+    args: [{name: this}, {name: desc, bytes: 0x24}, {name: ppbuf}, {name: outer}]
+    returns: -1
+  - name: query_interface
+    convention: stdcall
+    args: [{name: this}, {name: iid, bytes: 16}, {name: ppv}]
+    returns: 0
+args:
+  - name: self
+    kind: inout
+    reg: eax
+    size: 0x440
+    fill: 0xA5
+    fields:
+      - {name: b200, offset: 0x200, kind: u8, min: 0, max: 1, edges: bounded, default: 1}
+      - {name: b201, offset: 0x201, kind: u8, min: 0, max: 1, edges: bounded, default: 1}
+      - {name: b202, offset: 0x202, kind: u8, min: 0, max: 1, edges: bounded, default: 1}
+      - {name: b20c, offset: 0x20C, kind: u8, min: 0, max: 1, edges: bounded, default: 1}
+      - {name: i210, offset: 0x210, kind: int, min: -1, max: 2, edges: bounded, default: 0}
+      - {name: b215, offset: 0x215, kind: u8, min: 0, max: 1, edges: bounded, default: 1}
+      - {name: ds, offset: 0x370, kind: ptr, to: dsobj}
+      - {name: h37c, offset: 0x37C, kind: ptr, to: buf1}
+      - {name: h380, offset: 0x380, kind: ptr, to: buf2}
+      - {name: h384, offset: 0x384, kind: ptr, to: buf3}
+      - {name: ps, offset: 0x388, kind: ptr, to: psobj}
+  - {name: dsobj, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtds}]}
+  - name: vtds
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: create, offset: 0xC, kind: int, min: 0x019FAC80, max: 0x019FAC80, edges: none, default: 0x019FAC80}
+  - {name: buf1, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtqi}]}
+  - {name: buf2, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtqi}]}
+  - {name: buf3, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtqi}]}
+  - {name: vtqi, kind: heap, size: 0x10, fields: [{name: qi, offset: 0, kind: stub, to: query_interface}]}
+  - {name: psobj, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}]}
+  - name: vtab
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: set, offset: 0x10, kind: stub, to: ps_set}
+capture: [eax, "out:self", "mem:0x019FAD80:18", calls]
+cases:
+  - {}
+generate: {seed: 83206, count: 0, edges: false}
