@@ -1,0 +1,18 @@
+# 0x0043D080 hkUFloat8 encoder (FUN_0043D080), thiscall: ECX = destination byte, [esp+4] = float x.
+# Listing (ghidra_disassemble, pc-v10): push ebx; push esi; mov eax,ecx; mov ecx,[esp+0xc] (the pointer to x);
+# push edi; mov edi,[ecx] (x's bits); jmp [0x0245511C] (a SecuROM slot: the body runs, the harness takes it with slots: auto).
+# The body compares x's bit pattern against the 256-entry table at 0xB13380 (image rdata; the same bytes as
+# mercs2_physics::hkp::ufloat8::BITS), leaves the index in edx and stores the byte at [ecx] (the destination).
+# Pass-1 blocker `state:global-0x0245D830`: the fn-spec draft with services on reads no such global (coverage 100%, unsettled 0).
+function: 0x0043d080
+name: fn_0043d080
+convention: thiscall
+fpu_cw: 0x027F
+slots: auto
+args:
+  - {name: ecx, kind: this, size: 0x10}
+  - {name: s0, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: int, default: 0}]}
+capture: [eax, edx, "out:ecx"]
+cases:
+  - {}
+generate: {seed: 1, count: 60, edges: true}
