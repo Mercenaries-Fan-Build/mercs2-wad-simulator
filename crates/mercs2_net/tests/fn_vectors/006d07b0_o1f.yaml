@@ -1,0 +1,50 @@
+name: "0x6D07B0, every channel call answers true: ESI = session"
+function: 0x006d07b0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: ESI session +0x40 links (may be NULL); links +0x28 primary channel (may be NULL), read twice. Channel vtable slot +4
+#   ready() and slot +8 open(0) (thiscall, one stacked argument popped by the callee); both return AL. Returns AL.
+# Branches: links NULL -> false; primary NULL -> false; ready false (r1f variant) -> false; open false (o1f variant) -> false;
+#   all true -> true. The explicit cases reach each.
+stubs:
+  - {name: ready, convention: thiscall, args: [{name: this, bytes: 8}], returns: [1]}
+  - {name: open, convention: thiscall, args: [{name: this, bytes: 8}, {name: idx}], returns: [0]}
+args:
+  - name: sess
+    kind: inout
+    reg: esi
+    size: 0x44
+    fields:
+      - {name: links, offset: 0x40, kind: ptr, to: links}
+  - name: links
+    kind: in
+    size: 0x30
+    fields:
+      - {name: per, offset: 0x24, kind: ptr, to: chq}
+      - {name: prim, offset: 0x28, kind: ptr, to: chp}
+  - name: chp
+    kind: in
+    size: 8
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vt}
+      - {name: id, offset: 4, kind: int, default: 0xA1, edges: none}
+  - name: chq
+    kind: in
+    size: 8
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vt}
+      - {name: id, offset: 4, kind: int, default: 0xB2, edges: none}
+  - name: vt
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: s4, offset: 4, kind: stub, to: ready}
+      - {name: s8, offset: 8, kind: stub, to: open}
+capture: [eax, "out:sess", calls]
+cases:
+  - {}
+  - {links: null}
+  - {chp: null}
+  - {chq: null}
+generate: {seed: 0x6D07B0, count: 6, edges: true}
