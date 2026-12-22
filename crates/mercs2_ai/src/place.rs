@@ -5,8 +5,8 @@
 //! The exe keeps 18 states at `0xD17BF8` (stride 0x14: enter, leave, run, the id). Here: [`State::Choose`],
 //! [`State::Stand`], [`State::Kneel`], [`State::Prone`], [`State::StepAside`] and the ones of a place behind something
 //! ([`crate::cover`]): [`State::GoTo`] to [`State::Dive`], [`State::Lost`] and [`State::Popup`], and the throw of a grenade
-//! ([`State::Throw`], [`crate::lob`]). Not here: the states 13 and 14 (ids 12 and 13), which only HumanTakeCover and
-//! HumanRadioIn start.
+//! ([`State::Throw`], [`crate::lob`]), and the states with ids 12 and 13, which only HumanTakeCover and HumanRadioIn start
+//! ([`State::TakeCover`], [`State::RadioIn`]; [`Place::start_take_cover`], [`Place::start_radio_in`]).
 //!
 //! # The record against the exe's block
 //!
@@ -20,7 +20,7 @@
 //! | `0x0C` | f32 | [`Place::speed`] | `0x55EE6E` (the agent's `+0x9A8` at `0x55EE50` and `0x55FB20`); init `0x55DE8F` | `init`, `leave_stand`, `enter_kneel` |
 //! | `0x10..0x5C` | 0x4C | `cover` (the [`Cover`] record) | `0x55F6E5` (the place of a dive is `+0x10`) | none writes it |
 //! | `0x5C` bit 0 | 1 bit | `cover.is_some()` | `0x55DE86` and `0x55F71B` clear it; read `0x55E306`, `0x55E979` | `init`, `leave_dive` |
-//! | `0x60` | ptr | not held: [`Place::cover`] stands for it; the exe tests it at `0x55F0C3`, `0x55F156`, `0x55E2F5`, and Stand's run at `0x55EE86` | `0x55DE62` | `init` |
+//! | `0x60` | ptr | not held: the record of the one he fights (the port's [`Known`], whose `+0x08` is its place and `+0x80` where it was seen: `0x55EB97` copies `+0x08..+0x14`, `0x55E3F3` reads `+0x80..+0x8C`); `0x561490` stores it at `0x561498` each think; the exe tests it at `0x55F0C3`, `0x55F156`, `0x55E2F5`, `0x55EB33`, `0x55ECF6` and Stand's run at `0x55EE86` | `0x55DE62` | `init` |
 //! | `0x64` | ptr | not held: the weapon record `0x5614B7` sets each think; the port has `Own::weapon` | `0x55DEE9` | `init` |
 //! | `0x68..0x78` | 4 words | [`Place::state`], as the row of the state's table entry (enter, leave, run, id) | `0x56165A`..`0x561673` | `init` (0: none) |
 //! | `0x78` | id | `then` | `0x56167D`; `0x55F0FC` reads it (0 for the state's own choice) | `init` |
@@ -84,6 +84,10 @@ pub mod event {
     pub const SCAN_RIGHT: u32 = 0x3A05_4530;
     /// What he does when he has looked for someone and found nobody (`0x54E60B`); its name is not known.
     pub const SEEK_OVER: u32 = 0x16F1_77D2;
+    /// Posted as the state with id 13 ends on foot (`0x55ECC3`), and as it runs (`0x55ED6C`) the one below; neither name
+    /// is known.
+    pub const RADIO_OVER: u32 = 0x3FA8_873A;
+    pub const RADIO_RUNS: u32 = 0x7F12_4A6E;
 }
 
 /// The bits of the record's flag word (`+0x124`, `inner + 0x254`); the module doc has the table.
@@ -194,6 +198,12 @@ enum State {
     Kneel,
     /// 11 (`0x55FCB0`, `0x55FCE0`, `0x55FD10`): he lies down.
     Prone,
+    /// id 12 (`0x55EAB0`, `0x55FCE0`, `0x55EB30`): HumanTakeCover's state. He wants to be where he stands, looks at where his
+    /// target was last (`+0x08` of its record), goes to a place behind something when he finds one and to the state after
+    /// this one when he has no target.
+    TakeCover,
+    /// id 13 (`0x55EC30`, `0x55EC90`, `0x55ECF0`): HumanRadioIn's state, which follows [`State::TakeCover`] there.
+    RadioIn,
     /// id 14 (`0x560400`, `0x5604D0`, `0x560550`): he throws a grenade.
     Throw,
     /// 15 (`0x560880`, none, `0x5608B0`): a step to the side.
@@ -217,6 +227,8 @@ impl State {
             State::Lost => 9,
             State::Kneel => 0xA,
             State::Prone => 0xB,
+            State::TakeCover => 0xC,
+            State::RadioIn => 0xD,
             State::Throw => 0xE,
             State::StepAside => 0xF,
             State::Popup => 0x11,
@@ -240,6 +252,8 @@ impl State {
             State::Lost => [0x55FCE0, 0x55FCE0, 0x55FAD0, id],
             State::Kneel => [0x55FB20, 0x55EE50, 0x55FB60, id],
             State::Prone => [0x55FCB0, 0x55FCE0, 0x55FD10, id],
+            State::TakeCover => [0x55EAB0, 0x55FCE0, 0x55EB30, id],
+            State::RadioIn => [0x55EC30, 0x55EC90, 0x55ECF0, id],
             State::Throw => [0x560400, 0x5604D0, 0x560550, id],
             State::StepAside => [0x560880, 0x848E30, 0x5608B0, id],
             State::Popup => [0x55F7C0, 0x55F7F0, 0x55F830, id],
@@ -356,6 +370,14 @@ pub struct Place {
     pub others: Vec<Vec3>,
     /// `inner + 0x50C`: where he was at his last think.
     was: Vec3,
+    /// The low byte of `inner + 0x14`: [`crate::agent::KIND_ON_FOOT`] or the kind of the seat he sits in
+    /// ([`crate::agent::Agent::kind`]); [`State::RadioIn`] reads it (`0x55ED3C`, `0x55ECC0`). The owner of the record sets it
+    /// each think; it is on foot until it does.
+    pub kind: u8,
+    /// `inner + 0x74..+0x80`: the point the fight looks at and aims at, which a state of this record overwrites with the place
+    /// of the target's record (`0x55EB9A`..`0x55EBA6`, `0x55EE07`..`0x55EE13`) in the think it runs; `None` in a think in which
+    /// no state does.
+    pub look_at: Option<Vec3>,
 }
 
 /// The least the wait of [`State::Choose`] is, and what chance adds (`0xBBB99C`).
@@ -412,6 +434,14 @@ const THROW_MORE: f32 = 10.0;
 const ALL_BEGUN: f32 = 7.0;
 /// He gives it up when his hand does not go for it in this time (`0xB9B664`).
 const GRABS_FOR: f32 = 1.0;
+/// [`State::TakeCover`] has him crouch when he has been in it longer than this (`0xBA8990`) or has wanted to go and not gone for
+/// longer than the next one (`0xB9B700`).
+const TAKE_COVER_CROUCHES_AFTER: f32 = 3.0;
+const TAKE_COVER_AWAY_CROUCHES_AFTER: f32 = 5.0;
+/// The actions that end [`State::RadioIn`] when bit 11 of its flags is set (`0x55ED90`, `0x55ED98`, `0x55EDA0`), and the pair
+/// that set the bit (`0x55ED49`, `0x55ED50`). Their names are not known.
+const RADIO_ENDS_IN: [u32; 3] = [0x03CA_A640, 0x3EB6_2604, 0x9DFC_6A70];
+const RADIO_SETS_BIT_11: [u32; 2] = [0xDF8B_B242, 0xF996_F684];
 /// DEPARTURE: the port's clip events come in the step after the action they belong to, the exe's before the next think; so
 /// long the grenade may be missing from the hand.
 const CLIP_EVENT_FOR: f32 = 0.1;
@@ -490,6 +520,8 @@ impl Default for Place {
             given_up: [(START_AT, 0.0); 4],
             others: Vec::new(),
             was: Vec3::ZERO,
+            kind: crate::agent::KIND_ON_FOOT,
+            look_at: None,
         };
         place.init();
         place
@@ -588,12 +620,14 @@ impl Place {
         world.unported("what the manager is told as the state begins", 0x55_EC84);
     }
 
-    /// `0x55EC90`, the leave of the state with id 13: he wants to be where he stands, and, while bit 12 of the flags is
-    /// clear, the manager is told of him with 2 (`0x58D9B0`). The exe also posts an event (`0x56AA70`, `0x3FA8873A`) when the
-    /// byte at `inner + 0x14` is 0; the port holds no field for that byte and the post is left out.
-    pub fn leave_state_13(&mut self, own: &Own, world: &mut dyn MindWorld) {
+    /// `0x55EC90`, the leave of the state with id 13: he wants to be where he stands, the event [`event::RADIO_OVER`] is posted
+    /// (`0x56AA70`, `0x55ECC3`) when his kind (`inner + 0x14`, [`Place::kind`]) is on foot, and, while bit 12 of the flags is
+    /// clear, the manager is told of him with 2 (`0x58D9B0`).
+    pub fn leave_state_13(&mut self, own: &Own, world: &mut dyn MindWorld, out: &mut Vec<Command>) {
         self.at = own.pos;
-        world.unported("the event of his leaving, when his byte at +0x14 is 0", 0x55_ECC3);
+        if self.kind == crate::agent::KIND_ON_FOOT {
+            out.push(Command::Act(event::RADIO_OVER));
+        }
         if self.flags & (1 << 12) == 0 {
             world.unported("what the manager is told as the state ends", 0x55_ECE5);
         }
@@ -758,6 +792,7 @@ impl Place {
     /// `0x561490`: one think in the fight with `target`.
     pub fn run(&mut self, own: &Own, target: &Known, shot: Shot, dt: f32, world: &mut dyn MindWorld, out: &mut Vec<Command>) {
         self.tick(dt);
+        self.look_at = None;
         let was = std::mem::replace(&mut self.was, own.pos);
         if self.state != State::None {
             // the posture he is to have against the one he has (`inner + 0x14` bits 17 to 20)
@@ -792,6 +827,8 @@ impl Place {
                 }
                 State::Popup => self.popup(own, target, shot, was, world, out),
                 State::Prone => self.prone(own, target, shot),
+                State::TakeCover => self.take_cover(own, Some(target), out),
+                State::RadioIn => self.radio_in(own, Some(target), world, out),
                 State::Throw => self.throw(own, target, world, out),
                 State::StepAside => self.step_aside(own, target, world, out),
             }
@@ -839,6 +876,106 @@ impl Place {
         }
     }
 
+    /// `0x55EB30` (run of [`State::TakeCover`]): with no target he goes on to the state after this one, else to Choose; with
+    /// one, and no event needed to get him out of a stance of cover (`0x561260`), he goes to the place behind something he has
+    /// or finds (`0x55E2B0`), and while he has none and none is being looked for, he keeps his eyes on where the target was
+    /// last, crouches when this has gone on or he has not got where he wants to, and goes on to the state after this one.
+    fn take_cover(&mut self, own: &Own, target: Option<&Known>, out: &mut Vec<Command>) {
+        self.take_cover_with(own, target, out, leave_cover, Place::seek);
+    }
+
+    /// [`Self::take_cover`] with `leave` as `0x561260` and `seek` as `0x55E2B0`, which `0x55EB30` calls.
+    fn take_cover_with(
+        &mut self,
+        own: &Own,
+        target: Option<&Known>,
+        out: &mut Vec<Command>,
+        leave: impl FnOnce(&Own, &mut Vec<Command>) -> bool,
+        seek: impl FnOnce(&mut Place, &Own, &Known) -> bool,
+    ) {
+        let Some(target) = target else {
+            self.go_on(State::Choose);
+            return;
+        };
+        if leave(own, out) {
+            return;
+        }
+        if self.cover.is_none() && !seek(self, own, target) {
+            if self.search != Search::None {
+                return;
+            }
+            self.flags &= !((1 << 1) | (1 << 2));
+            self.look_at = Some(target.pos);
+            if self.in_state > TAKE_COVER_CROUCHES_AFTER || self.away > TAKE_COVER_AWAY_CROUCHES_AFTER {
+                self.posture = 1;
+            }
+            if self.then != State::None {
+                self.go(self.then, State::None);
+            }
+            return;
+        }
+        self.go(State::GoTo, if self.then == State::None { State::Choose } else { self.then });
+    }
+
+    /// `0x55ECF0` (run of [`State::RadioIn`]), which Ghidra has in no function: with a target, and no event needed to get him
+    /// out of a stance of cover (`0x561260`), the call `0x56A830` is made with his guid and the words `+0x50..+0x5C` of the
+    /// target's record, which the port's [`Known`] holds no field for; on foot, the action [`RADIO_SETS_BIT_11`] sets bit 11 of
+    /// the flags and any other makes him crouch and posts [`event::RADIO_RUNS`]; with bit 11 set and one of [`RADIO_ENDS_IN`]
+    /// he goes to no state, with bit 12 clear; else bit 1 of the flags is cleared, bit 2 set and he looks at where the target
+    /// was last.
+    fn radio_in(&mut self, own: &Own, target: Option<&Known>, world: &mut dyn MindWorld, out: &mut Vec<Command>) {
+        self.radio_in_with(own, target, world, out, leave_cover);
+    }
+
+    /// [`Self::radio_in`] with `leave` as `0x561260`.
+    fn radio_in_with(&mut self, own: &Own, target: Option<&Known>, world: &mut dyn MindWorld, out: &mut Vec<Command>, leave: impl FnOnce(&Own, &mut Vec<Command>) -> bool) {
+        let Some(target) = target else { return };
+        if leave(own, out) {
+            return;
+        }
+        world.unported("his call at the target's record's +0x50", 0x55_ED37);
+        if self.kind == crate::agent::KIND_ON_FOOT {
+            if RADIO_SETS_BIT_11.contains(&own.action) {
+                self.flags |= 1 << 11;
+            } else {
+                self.posture = 1;
+                out.push(Command::Act(event::RADIO_RUNS));
+            }
+            if self.flags & (1 << 11) != 0 && RADIO_ENDS_IN.contains(&own.action) {
+                self.flags &= !(1 << 12);
+                self.go(State::None, State::None);
+                return;
+            }
+        }
+        self.flags = (self.flags & !(1 << 1)) | (1 << 2);
+        self.look_at = Some(target.pos);
+    }
+
+    /// `0x54D510`, the start of HumanTakeCover's fight: the record is cleared (`0x55DE60`), the state asked for is
+    /// [`State::TakeCover`] with none after it, the posture 0, and the record's place and speed the agent's.
+    pub fn start_take_cover(own: &Own) -> Place {
+        let mut place = Place { was: own.pos, ..Place::default() };
+        place.begin(own, State::TakeCover, State::None);
+        place
+    }
+
+    /// `0x54DFD0`, the start of HumanRadioIn's fight: as [`Self::start_take_cover`], with [`State::RadioIn`] after the first.
+    pub fn start_radio_in(own: &Own) -> Place {
+        let mut place = Place { was: own.pos, ..Place::default() };
+        place.begin(own, State::TakeCover, State::RadioIn);
+        place
+    }
+
+    /// The part of `0x54D510` and `0x54DFD0` that works on the record: [`Self::init`], then `state` asked for with `then`
+    /// after it, the posture 0, the place and the speed of a fight.
+    fn begin(&mut self, own: &Own, state: State, then: State) {
+        self.init();
+        self.next = Some((state, then));
+        self.posture = 0;
+        self.at = own.pos;
+        self.speed = own.speeds.fight;
+    }
+
     /// `0x5614BF`..`0x56157F`: the waits (`+0xC0`, `+0xB4`, `+0xB0`, `+0xAC` and the four times of the places given up,
     /// `+0xF0`, `+0x100`, `+0x110`, `+0x120`) run down by the time of the frame (`inner + 0x508`).
     fn tick(&mut self, dt: f32) {
@@ -866,7 +1003,8 @@ impl Place {
             State::Dive => self.leave_dive(own),
             State::Popup => self.leave_popup(own, out),
             State::Throw => self.leave_throw(own, out),
-            State::GoTo | State::Behind | State::StepOut | State::Outside | State::StepIn | State::Lost | State::Prone => self.here(own),
+            State::GoTo | State::Behind | State::StepOut | State::Outside | State::StepIn | State::Lost | State::Prone | State::TakeCover => self.here(own),
+            State::RadioIn => self.leave_state_13(own, world, out),
         }
         (self.state, self.then) = (state, then);
         (self.in_state, self.away, self.held, self.blind) = (0.0, 0.0, 0.0, 0.0);
@@ -886,6 +1024,8 @@ impl Place {
             State::Stand => self.enter_stand(own),
             State::Kneel => self.enter_kneel(own),
             State::Prone => self.enter_prone(own),
+            State::TakeCover => self.enter_state_12(own, world),
+            State::RadioIn => self.enter_state_13(own, world),
             State::Throw => self.enter_throw(own, world),
             State::StepAside => self.enter_step_aside(),
         }
@@ -1799,8 +1939,8 @@ mod fn_vectors_i2_ai_02 {
 
     /// A world that answers nothing and records the addresses the port logs as unported.
     #[derive(Default)]
-    struct Recorder {
-        logged: Vec<u32>,
+    pub(super) struct Recorder {
+        pub(super) logged: Vec<u32>,
         wait: f32,
     }
 
@@ -1850,19 +1990,19 @@ mod fn_vectors_i2_ai_02 {
     }
 
     /// A signalling NaN: exponent all ones, mantissa not zero, top mantissa bit clear.
-    fn signalling(w: u32) -> bool {
+    pub(super) fn signalling(w: u32) -> bool {
         w & 0x7F80_0000 == 0x7F80_0000 && w & 0x007F_FFFF != 0 && w & 0x0040_0000 == 0
     }
 
     /// The x87 `fld m32` quiets a signalling NaN and the harness's emulator keeps its bits (BRIEF_LANE, "Signalling NaNs"): on
     /// a row whose copied floats include one, a NaN word of either side is compared with its top mantissa bit set.
-    fn same_float(snan_row: bool, exe: u32, port: u32) -> bool {
+    pub(super) fn same_float(snan_row: bool, exe: u32, port: u32) -> bool {
         let quiet = |w: u32| if snan_row && w & 0x7F80_0000 == 0x7F80_0000 && w & 0x007F_FFFF != 0 { w | 0x0040_0000 } else { w };
         quiet(exe) == quiet(port)
     }
 
     /// The calls the exe's stubs recorded in one case: per call the stub's index, the return address, and `words[stub]` words.
-    fn calls(bytes: &[u8], words: &[usize]) -> Vec<(u32, Vec<u32>)> {
+    pub(super) fn calls(bytes: &[u8], words: &[usize]) -> Vec<(u32, Vec<u32>)> {
         let n = word(bytes, 0) as usize;
         let mut at = 4;
         let mut out = Vec::new();
@@ -1938,34 +2078,291 @@ mod fn_vectors_i2_ai_02 {
             },
         );
     }
+}
 
-    /// `0x55EC90` with `0x56AA70` and `0x58D9B0` stubbed. The exe posts `0x3FA8873A` when the byte at `inner + 0x14` is 0 (the
-    /// port holds no such byte: it logs the post at every leave and the test checks the exe's calls only); the manager's
-    /// call with 2 is made when bit 12 of the flags is clear, and the port logs `0x55ECE5` exactly then.
+/// The states with ids 12 and 13 of the place record and the starts of the fights that use them, against the exe's own bytes
+/// (`tests/fn_vectors/<va>*.yaml`). The callees the specs stub or poke (`0x561260` answers 0 or 1, `0x55E2B0` likewise, `0x56A830`
+/// and `0x56AA70` record their calls) are given to the port's functions as what they answered.
+#[cfg(test)]
+mod fn_vectors_r2_place_cover {
+    use super::fn_vectors::{exe, own_of, place_of, project, rows, A4};
+    use super::fn_vectors_i2_ai_02::{calls, same_float, signalling, Recorder};
+    use super::*;
+    use crate::fn_vectors_support::{load, returned, word};
+    use crate::mind::tests::{known, own};
+
+    fn bits(b: &[u8], off: usize) -> f32 {
+        f32::from_bits(word(b, off))
+    }
+
+    /// The state of a row of the table by its id (`+0x74`, `+0x78`, `+0x88`, `+0x8C`); ids the port has no state for are none.
+    fn state_of(id: u32) -> State {
+        use State::*;
+        [None, Choose, Stand, GoTo, Behind, StepOut, Outside, StepIn, Dive, Lost, Kneel, Prone, TakeCover, RadioIn, Throw, StepAside, Popup]
+            .into_iter()
+            .find(|s| s.id() == id)
+            .unwrap_or_default()
+    }
+
+    /// The row the exe writes to `+0x7C..+0x8C` for a state asked for: the table's own first row for none.
+    fn row_of(state: State) -> [u32; 4] {
+        if state == State::None {
+            [0x848E30, 0x848E30, 0x848E30, 0]
+        } else {
+            state.row()
+        }
+    }
+
+    /// The words the port holds as `next`, `then` and the posture against the exe's `+0x7C..+0x8C` and `+0x90` after the call.
+    fn same_next(p: &Place, after: &[u8], va: &str, case: u32) {
+        let (state, then) = p.next.unwrap_or((State::None, State::None));
+        let row = if p.next.is_some() { row_of(state) } else { [0; 4] };
+        let then = if p.next.is_some() { then.id() } else { 0 };
+        for (i, off) in [0x7C, 0x80, 0x84, 0x88].into_iter().enumerate() {
+            assert_eq!(row[i], word(after, off), "{va} case {case}: +{off:#x}");
+        }
+        assert_eq!(then, word(after, 0x8C), "{va} case {case}: +0x8c");
+    }
+
+    /// Every row of the place block, the next row and the words nothing in the port holds: the block `after` is the exe's.
+    fn same_block(p: &Place, before: &[u8], after: &[u8], va: &str, case: u32, snan_row: bool, moves: &[usize]) {
+        for (off, _) in rows() {
+            let (port, want) = (project(p, off, A4::Nobody), exe(after, off));
+            let floats = matches!(off, 0x00 | 0x04 | 0x08 | 0x0C);
+            assert!(if floats { same_float(snan_row, want, port) } else { port == want }, "{va} case {case}: +{off:#x} port {port:#x} exe {want:#x}");
+        }
+        same_next(p, after, va, case);
+        for off in (0..0x130).step_by(4) {
+            let held = rows().iter().any(|r| r.0 == off) || (0x7C..=0x8C).contains(&off) || moves.contains(&off);
+            if !held {
+                assert_eq!(word(before, off), word(after, off), "{va} case {case}: +{off:#x} is not in the port and changed");
+            }
+        }
+    }
+
+    /// The target's record the port gets for the three words the exe's spec set (`+0x08`, `+0x0C`, `+0x10`).
+    fn target_of(b: &[u8]) -> crate::mind::Known {
+        crate::mind::Known { pos: Vec3::new(bits(b, 8), bits(b, 0xC), bits(b, 0x10)), ..known() }
+    }
+
+    /// A place as the exe's block says it is, with what [`place_of`] leaves: `then`, the time in the state, no next row.
+    fn place_from(b: &[u8]) -> Place {
+        let mut p = place_of(b, A4::Nobody);
+        p.then = state_of(word(b, 0x78));
+        p.in_state = bits(b, 0x94);
+        p.next = None;
+        p
+    }
+
+    /// The agent's look point `+0x74..+0x80` against what the port says it wrote: unchanged when it says nothing.
+    fn same_look(p: &Place, agent_in: &[u8], agent_out: &[u8], snan: bool, va: &str, case: u32) {
+        for off in (0..agent_in.len()).step_by(4) {
+            let k = (0x74..0x80).contains(&off).then(|| (off - 0x74) / 4);
+            let (want, port) = match (k, p.look_at) {
+                (Some(i), Some(v)) => (word(agent_out, off), v.to_array()[i].to_bits()),
+                _ => (word(agent_out, off), word(agent_in, off)),
+            };
+            assert!(same_float(snan && k.is_some(), want, port), "{va} case {case}: the agent's +{off:#x} port {port:#x} exe {want:#x}");
+        }
+    }
+
+    /// `0x55EB30` over one vectors file. `leave` and `seek` are what the poked `0x561260` and `0x55E2B0` answer (the
+    /// port's functions are handed those answers), `has_target` whether the spec gives a target record.
+    fn check_take_cover(text: &str, cases: usize, leave: bool, seek: bool, has_target: bool) -> [usize; 5] {
+        let v = load(text, "0x0055eb30");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (cases, 0), "0055eb30: cases");
+        // none, left, to the place, kept the eyes on the target, searching
+        let mut reached = [0; 5];
+        for c in ok {
+            let (before, after) = (&c.inputs[0], &c.outputs[0]);
+            let mut place = place_from(before);
+            let target = has_target.then(|| target_of(&c.inputs[2]));
+            let snan = target.is_some_and(|t| [t.pos.x, t.pos.y, t.pos.z].iter().any(|f| signalling(f.to_bits())));
+            let mut out = Vec::new();
+            let had_cover = place.cover.is_some();
+            let looking = place.search != Search::None;
+            place.take_cover_with(&own(), target.as_ref(), &mut out, |_, _| leave, |_, _, _| seek);
+            assert!(out.is_empty(), "0055eb30 case {}: nothing is posted", c.index);
+            same_block(&place, before, after, "0055eb30", c.index, false, &[]);
+            same_look(&place, &c.inputs[1], &c.outputs[1], snan, "0055eb30", c.index);
+            reached[match (&target, leave, had_cover || seek, looking) {
+                (None, ..) => 0,
+                (_, true, ..) => 1,
+                (_, _, true, _) => 2,
+                (_, _, _, true) => 4,
+                _ => 3,
+            }] += 1;
+        }
+        reached
+    }
+
+    /// `0x55EB30` with `0x561260` and `0x55E2B0` poked to answer: with no target, with leave cover 1, with both 0 and with
+    /// seek 1 (which, with the cover held, is not called).
     #[test]
-    fn fn_0055ec90_leave_state_13_stubbed_calls() {
-        let (mut posted, mut told) = (0, 0);
-        check(
-            "0055ec90",
-            include_str!("../tests/fn_vectors/0055ec90.vec"),
-            102,
-            |p, o, w| p.leave_state_13(o, w),
-            |before, out, own, logged| {
-                let c = calls(out, &[2, 3]);
-                let byte_zero = c.iter().any(|(s, _)| *s == 0);
-                let bit_clear = word(before, 0x124) & 0x1000 == 0;
-                assert_eq!(c.iter().filter(|(s, _)| *s == 1).count(), usize::from(bit_clear));
-                for (s, a) in &c {
-                    match s {
-                        0 => assert_eq!(a[..], [own.guid, 0x3FA8_873A]),
-                        _ => assert_eq!(a[1..], [own.guid, 2]),
+    fn fn_0055eb30_run_take_cover() {
+        let none = check_take_cover(include_str!("../tests/fn_vectors/0055eb30_a.vec"), 91, false, false, false);
+        let left = check_take_cover(include_str!("../tests/fn_vectors/0055eb30_b.vec"), 127, true, false, true);
+        let both = check_take_cover(include_str!("../tests/fn_vectors/0055eb30_c.vec"), 167, false, false, true);
+        let found = check_take_cover(include_str!("../tests/fn_vectors/0055eb30_d.vec"), 130, false, true, true);
+        assert!(none[0] > 0 && left[1] > 0 && found[2] > 0, "to the place after a found one: {found:?}");
+        assert!(both[2] > 0 && both[3] > 0 && both[4] > 0, "the cover held, the target watched, the search asked: {both:?}");
+    }
+
+    /// `0x55ECF0` over one vectors file; see [`check_take_cover`]. The calls the stubs recorded are the exe's: `0x56A830` (the
+    /// call the port logs as unported, `0x55ED37`) and `0x56AA70` (the post the port returns).
+    fn check_radio(text: &str, cases: usize, leave: bool, has_target: bool) -> [usize; 6] {
+        let v = load(text, "0x0055ecf0");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (cases, 0), "0055ecf0: cases");
+        // none, left, posted, bit 11 set only, to none, looks
+        let mut reached = [0; 6];
+        for c in ok {
+            let (before, agent, after) = (&c.inputs[0], &c.inputs[1], &c.outputs[0]);
+            let mut place = place_from(before);
+            place.kind = agent[0x14];
+            let mut o = own();
+            (o.guid, o.action) = (word(agent, 0x27C), word(agent, 0xC));
+            let target = has_target.then(|| target_of(&c.inputs[2]));
+            let snan = target.is_some_and(|t| [t.pos.x, t.pos.y, t.pos.z].iter().any(|f| signalling(f.to_bits())));
+            let (mut out, mut world) = (Vec::new(), Recorder::default());
+            place.radio_in_with(&o, target.as_ref(), &mut world, &mut out, |_, _| leave);
+            let made = calls(&c.outputs[2], &[5, 2]);
+            let looked: Vec<_> = made.iter().filter(|m| m.0 == 0).collect();
+            let posted: Vec<_> = made.iter().filter(|m| m.0 == 1).collect();
+            // the call with the target's +0x50..+0x5C: made once with a target and no event needed, logged by the port
+            let calls_it = target.is_some() && !leave;
+            assert_eq!(looked.len(), usize::from(calls_it), "0055ecf0 case {}: the call 0x56A830", c.index);
+            assert_eq!(world.logged, if calls_it { vec![0x55_ED37] } else { vec![] }, "0055ecf0 case {}: what is logged", c.index);
+            if let Some(m) = looked.first() {
+                assert_eq!(m.1[0], o.guid, "0055ecf0 case {}: its guid", c.index);
+                let words: Vec<u32> = (0..3).map(|i| word(&c.inputs[2], 0x50 + 4 * i)).collect();
+                assert_eq!(m.1[2..], words[..], "0055ecf0 case {}: the words it gets", c.index);
+            }
+            assert_eq!(posted.len(), out.len(), "0055ecf0 case {}: the post", c.index);
+            for m in &posted {
+                assert_eq!(m.1[..], [o.guid, event::RADIO_RUNS], "0055ecf0 case {}: its event", c.index);
+                assert_eq!(out, vec![Command::Act(event::RADIO_RUNS)]);
+            }
+            same_block(&place, before, after, "0055ecf0", c.index, false, &[]);
+            same_look(&place, agent, &c.outputs[1], snan, "0055ecf0", c.index);
+            reached[match (&target, leave, !posted.is_empty(), place.next.is_some(), place.look_at.is_some()) {
+                (None, ..) => 0,
+                (_, true, ..) => 1,
+                (_, _, _, true, _) => 4,
+                (_, _, true, _, true) => 2,
+                (_, _, false, _, true) if place.kind == 0 && RADIO_SETS_BIT_11.contains(&o.action) => 3,
+                _ => 5,
+            }] += 1;
+        }
+        reached
+    }
+
+    /// `0x55ECF0` with `0x561260` poked to answer 0 or 1 and the calls of `0x56A830` and `0x56AA70` recorded.
+    #[test]
+    fn fn_0055ecf0_run_radio_in() {
+        let none = check_radio(include_str!("../tests/fn_vectors/0055ecf0_a.vec"), 41, false, false);
+        let left = check_radio(include_str!("../tests/fn_vectors/0055ecf0_b.vec"), 59, true, true);
+        let run = check_radio(include_str!("../tests/fn_vectors/0055ecf0_c.vec"), 169, false, true);
+        assert!(none[0] > 0 && left[1] > 0, "{none:?} {left:?}");
+        assert!(run[2] > 0 && run[3] > 0 && run[4] > 0 && run[5] > 0, "posted, bit 11, to none, plain: {run:?}");
+    }
+
+    /// `0x55EC90` over the vectors of its first lane (`0055ec90.vec`): the byte at `inner + 0x14` is the port's
+    /// [`Place::kind`]; the exe posts `0x3FA8873A` exactly when it is 0, which the port returns, and tells the manager
+    /// (`0x58D9B0`, logged by the port as `0x55ECE5`) exactly when bit 12 of the flags is clear.
+    #[test]
+    fn fn_0055ec90_leave_state_13_post_when_the_kind_is_on_foot() {
+        let v = load(include_str!("../tests/fn_vectors/0055ec90.vec"), "0x0055ec90");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (102, 0), "0055ec90: cases");
+        let (mut posted, mut not_posted, mut told) = (0, 0, 0);
+        for c in ok {
+            let (before, src, after) = (&c.inputs[0], &c.inputs[1], &c.outputs[0]);
+            let mut o = own_of(Some(src));
+            o.guid = word(src, 0x27C);
+            let mut place = place_of(before, A4::Nobody);
+            place.kind = src[0x14];
+            let (mut out, mut world) = (Vec::new(), Recorder::default());
+            place.leave_state_13(&o, &mut world, &mut out);
+            let snan = [640, 644, 648].iter().any(|&i| signalling(word(src, i)));
+            for (off, _) in rows() {
+                let (port, want) = (project(&place, off, A4::Nobody), exe(after, off));
+                assert!(if matches!(off, 0..=8) { same_float(snan, want, port) } else { port == want }, "case {}: +{off:#x}", c.index);
+            }
+            for off in (0..0x130).step_by(4) {
+                if !rows().iter().any(|r| r.0 == off) {
+                    assert_eq!(word(before, off), word(after, off), "case {}: +{off:#x} is not in the port and changed", c.index);
+                }
+            }
+            let made = calls(&c.outputs[1], &[2, 3]);
+            let exe_posts = made.iter().filter(|m| m.0 == 0).count();
+            let exe_tells = made.iter().filter(|m| m.0 == 1).count();
+            let bit_clear = word(before, 0x124) & 0x1000 == 0;
+            assert_eq!((exe_posts, exe_tells), (usize::from(src[0x14] == 0), usize::from(bit_clear)), "case {}: the exe's calls", c.index);
+            assert_eq!(out, if exe_posts == 1 { vec![Command::Act(0x3FA8_873A)] } else { vec![] }, "case {}: the post", c.index);
+            for m in made.iter().filter(|m| m.0 == 0) {
+                assert_eq!(m.1[..], [o.guid, 0x3FA8_873A], "case {}: the post's guid and event", c.index);
+            }
+            assert_eq!(world.logged.contains(&0x55_ECE5), bit_clear, "case {}: the manager", c.index);
+            assert!(!world.logged.contains(&0x55_ECC3), "case {}: the post is not left out", c.index);
+            posted += exe_posts;
+            not_posted += usize::from(exe_posts == 0);
+            told += exe_tells;
+        }
+        assert!(posted > 0 && not_posted > 0 && told > 0, "both branches of each: {posted} {not_posted} {told}");
+    }
+
+    /// `0x54D510` and `0x54DFD0` over their vectors: the block at `+0x130` of the agent after the start against the port's
+    /// record after `begin`, and every other word of the agent as it was. The words `init` zeroes that the port holds no
+    /// field for (`+0x60`, `+0x64`, `+0xA8`) are zero in the exe's block.
+    fn check_start(text: &str, va: &str, then: State) {
+        let v = load(text, va);
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (42, 0), "{va}: cases");
+        for c in ok {
+            let (before, after) = (&c.inputs[0], &c.outputs[0]);
+            let o = own_of(Some(before));
+            let (b, a) = (&before[0x130..0x260], &after[0x130..0x260]);
+            let mut place = place_of(b, A4::Nobody);
+            place.begin(&o, State::TakeCover, then);
+            let snan = signalling(word(before, 640)) || signalling(word(before, 644)) || signalling(word(before, 648)) || signalling(word(before, 0x9A8));
+            for (off, _) in rows() {
+                let (port, want) = (project(&place, off, A4::Nobody), exe(a, off));
+                let floats = matches!(off, 0x00 | 0x04 | 0x08 | 0x0C);
+                assert!(if floats { same_float(snan, want, port) } else { port == want }, "{va} case {}: +{off:#x} port {port:#x} exe {want:#x}", c.index);
+            }
+            let (state, then_id) = place.next.map_or((State::None, 0), |(s, t)| (s, t.id()));
+            for (i, off) in [0x7C, 0x80, 0x84, 0x88].into_iter().enumerate() {
+                assert_eq!(row_of(state)[i], word(a, off), "{va} case {}: +{off:#x}", c.index);
+            }
+            assert_eq!(then_id, word(a, 0x8C), "{va} case {}: +0x8c", c.index);
+            for (off, want) in [(0x60, 0), (0x64, 0), (0xA8, 0), (0x68, 0), (0x6C, 0), (0x70, 0), (0x78, 0)] {
+                assert_eq!(word(a, off), want, "{va} case {}: +{off:#x} is cleared", c.index);
+            }
+            assert_eq!(word(b, 0x74), word(a, 0x74), "{va} case {}: the id of the state is left as it was", c.index);
+            for off in (0..0x9B0).step_by(4) {
+                let in_block = (0x130..0x260).contains(&off);
+                if !in_block {
+                    assert_eq!(word(before, off), word(after, off), "{va} case {}: the agent's +{off:#x} changed", c.index);
+                } else {
+                    let r = off - 0x130;
+                    let held = rows().iter().any(|x| x.0 == r) || (0x60..=0x8C).contains(&r) || r == 0xA8;
+                    if !held {
+                        assert_eq!(word(b, r), word(a, r), "{va} case {}: +{r:#x} is not in the port and changed", c.index);
                     }
                 }
-                posted += usize::from(byte_zero);
-                told += usize::from(bit_clear);
-                assert_eq!(logged.contains(&0x55_ECE5), bit_clear);
-            },
-        );
-        assert!(posted > 0 && told > 0, "both branches are reached: {posted} {told}");
+            }
+        }
+    }
+
+    #[test]
+    fn fn_0054d510_start_take_cover() {
+        check_start(include_str!("../tests/fn_vectors/0054d510.vec"), "0x0054d510", State::None);
+    }
+
+    #[test]
+    fn fn_0054dfd0_start_radio_in() {
+        check_start(include_str!("../tests/fn_vectors/0054dfd0.vec"), "0x0054dfd0", State::RadioIn);
     }
 }
