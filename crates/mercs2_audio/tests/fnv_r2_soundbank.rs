@@ -78,7 +78,21 @@ fn fn_008381e0_holder_reset_held_words() {
         for (off, bits) in held_words(&h) {
             assert_eq!(word(out, off), bits, "case {} word +{off:#x}", c.index);
         }
+        assert_eq!(out[..0x24], inp[..0x24], "case {} bytes the reset leaves alone", c.index);
+        exe_only_words_of_the_reset(out, c.index);
     }
+}
+
+/// The words `0x8381E0` writes that the port's [`Holder`] has no field for, as constants: the exe's output is checked against
+/// the values read from the exe's bytes (`0xDFDB5C` = -1.0, `0xB92B58` = 0.1), so a change in the vectors shows here too.
+fn exe_only_words_of_the_reset(out: &[u8], index: u32) {
+    for off in [0x24usize, 0x38, 0x3C, 0x40, 0x44, 0x48, 0x4C, 0x50, 0x54, 0x58, 0x68, 0x6C, 0x74, 0x80] {
+        assert_eq!(word(out, off), 0, "case {index} word +{off:#x}");
+    }
+    assert_eq!(word(out, 0x70), 0xBF80_0000, "case {index} +0x70");
+    assert_eq!((word(out, 0x78), word(out, 0x7C)), (0x3DCC_CCCD, 0x3DCC_CCCD), "case {index} +0x78/+0x7C");
+    assert_eq!(word(out, 0x8C), 0xFFFF_FFFF, "case {index} +0x8C");
+    assert_eq!(out[0x90..0x94], [1, 0, 1, 0], "case {index} flag bytes");
 }
 
 /// `0x838110`, the holder's constructor, on the same held words: [`Holder::construct`] against the exe's output object,
@@ -95,6 +109,13 @@ fn fn_00838110_holder_construct_held_words() {
         for (off, bits) in held_words(&h) {
             assert_eq!(word(out, off), bits, "case {} word +{off:#x}", c.index);
         }
+        // The words the constructor writes that the port has no field for, as the exe's constants: the vtable `0xBE21C4`,
+        // the type word 7 at `+0x04`, the list head at `+0x14`/`+0x18` pointing at itself (an address, not compared), the
+        // state argument at `+0x98` and the reset's words.
+        assert_eq!(word(out, 0), 0xBE21C4, "case {} vtable", c.index);
+        assert_eq!(out[4..6], [7, 0], "case {} type word", c.index);
+        assert_eq!(word(&c.inputs[1], 0), word(out, 0x98), "case {} state word", c.index);
+        exe_only_words_of_the_reset(out, c.index);
     }
 }
 
