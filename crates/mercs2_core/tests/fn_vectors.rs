@@ -117,6 +117,22 @@ fn fn_0042c1e0_identity_record() {
     assert_eq!(rec.serial, word(&first.outputs[0], 0xC), "the serial attached_at gives is the exe's stamp of that case");
 }
 
+/// `0x834A80`, the sound engine's unit draw (`mercs2_audio`): the generator steps its state `[0xDFCD1C]` twice and the float
+/// in [0, 1) is built from both states. [`Lcg::next_unit`] is that step on the state it is given (`random.rs`).
+#[test]
+fn fn_00834a80_unit_draw() {
+    use mercs2_core::random::Lcg;
+    let v = load(include_str!("fn_vectors/00834a80.vec"), "0x00834a80");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (202, 0));
+    for c in ok {
+        let mut g = Lcg::new(word(&c.inputs[0], 0));
+        let drawn = g.next_unit();
+        assert_eq!(c.output_u32(0), drawn.to_bits(), "case {} draw", c.index);
+        assert_eq!(word(&c.outputs[1], 0), g.state, "case {} [0xDFCD1C]", c.index);
+    }
+}
+
 /// `0x648CB0`, `KeyIndex::place`: the first empty bucket from the key's home, `(mult · key) mod buckets` probing forward
 /// with wrap-around, takes the dense row. The one fault row is buckets 0 (the exe's divide fault), outside the port's
 /// domain: a relation's table is never empty. The index is not written; the table beyond the buckets is not written.
