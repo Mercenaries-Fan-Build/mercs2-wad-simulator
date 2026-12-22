@@ -1,0 +1,29 @@
+# HealthCondition comparator `<` (exe 0x005EDCF0). Dispatcher 0x005EDD90 (jump table at 0x005EDDE8, entry 1 and the
+# default at 0x005EDDE0) routes op flags 0, 2, 6 and 7 here.
+# Body: MOVSS xmm0,[esp+8] (b); COMISS xmm0,[esp+4] (a); JBE -> 0; else 1. So returns b > a, i.e. threshold > health.
+# An unordered compare (NaN) sets CF, so JBE is taken and the result is 0.
+# Branches: 1 path returns 1 (b > a), 1 path returns 0 (b <= a or unordered).
+function: 0x005edcf0
+name: HealthCondition comparator '<' (flags 0,2,6,7) - returns (threshold > health)
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: a, kind: f32}
+  - {name: b, kind: f32}
+capture: [eax]
+cases:
+  - {a: "-0", b: 0.0}
+  - {a: 0.0, b: "-0"}
+  - {a: 1.0, b: 1.0}
+  - {a: 1.0, b: 2.0}
+  - {a: 2.0, b: 1.0}
+  - {a: "nan", b: 1.0}
+  - {a: 1.0, b: "nan"}
+  - {a: "nan", b: "nan"}
+  - {a: "inf", b: "inf"}
+  - {a: "-inf", b: "inf"}
+  - {a: "0x7f800001", b: 1.0}
+  - {a: 1.0, b: "0xff800001"}
+  - {a: 49.99, b: 50.0}
+  - {a: 50.0, b: 49.99}
+generate: {seed: 1, count: 200, edges: true}
