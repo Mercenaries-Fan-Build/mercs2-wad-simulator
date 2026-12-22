@@ -1,0 +1,45 @@
+# FUN_009f9940 (cdecl, plain ret; `push ebp; mov ebp,esp; and esp,-16`): s0 = the cursor cell's address (ebp+8), s1 = frame (ebp+0xC, the
+# low byte goes to FUN_009f8ef0), s2 = scale (float, ebp+0x10), s3 = u (float, ebp+0x14), s4 = mask (the low byte, al), s5 = kind
+# (ebp+0x1C), s6 = the quaternion out (ebp+0x20).
+# Branches: mask & 0xF0 != 0 -> FUN_009f8ef0 (knots), FUN_009f8f90 (control points), then the table 0xCDF60C by degree (1: 0x9F98B0,
+# 2 and 3: 0x9F9130; degree 0 is a null call and degree >= 4 is not code, so the data keeps degree 1..3); else mask & 0xF != 0 -> align
+# the cursor to the kind, FUN_009ffxxx unpacker, add the kind's size (kinds 0..5); else the identity (0,0,0,1).
+# The cursor is 1 byte into the 0x100-byte data (so the alignment moves it): bytes 1..2 the count word (<= 12), byte 3 the degree
+# (1..3), the rest random words; the kind is 0..5. Services as the unpacker specs (the C runtime's root, sin and cos, _ftol2).
+function: 0x009f9940
+name: fn_009f9940_spline_sample_rotation
+convention: cdecl
+fpu_cw: 0x027F
+max_steps: 20000
+imports: auto
+libraries: [msvcr80.dll]
+poke: [{address: 0x019F9000, bytes: "01000000"}]
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+args:
+  - {name: cur, kind: inout, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: data, at: 1}]}
+  - {name: frame, kind: int, min: 0, max: 255, default: 100, edges: bounded}
+  - {name: scale, kind: f32, min: 0.0, max: 2.0, default: 1.0}
+  - {name: u, kind: f32, min: -1.0, max: 3.0, default: 0.5}
+  - {name: mask, kind: int, min: 0, max: 255, default: 0x10, edges: bounded}
+  - {name: kind, kind: int, min: 0, max: 5, default: 0, edges: bounded}
+  - {name: outq, kind: out, size: 16}
+  - {name: data, kind: heap, size: 0x100, fields: [{name: c0, offset: 1, kind: u8, min: 0, max: 12, default: 8}, {name: c1, offset: 2, kind: u8, min: 0, max: 0}, {name: d, offset: 3, kind: u8, min: 1, max: 3, default: 2}, {name: w1, offset: 4, kind: int}, {name: w2, offset: 8, kind: int}, {name: w3, offset: 12, kind: int}, {name: w4, offset: 16, kind: int}, {name: w5, offset: 20, kind: int}, {name: w6, offset: 24, kind: int}, {name: w7, offset: 28, kind: int}, {name: w8, offset: 32, kind: int}, {name: w9, offset: 36, kind: int}, {name: w10, offset: 40, kind: int}, {name: w11, offset: 44, kind: int}, {name: w12, offset: 48, kind: int}, {name: w13, offset: 52, kind: int}, {name: w14, offset: 56, kind: int}, {name: w15, offset: 60, kind: int}, {name: w16, offset: 64, kind: int}, {name: w17, offset: 68, kind: int}, {name: w18, offset: 72, kind: int}, {name: w19, offset: 76, kind: int}, {name: w20, offset: 80, kind: int}, {name: w21, offset: 84, kind: int}, {name: w22, offset: 88, kind: int}, {name: w23, offset: 92, kind: int}, {name: w24, offset: 96, kind: int}, {name: w25, offset: 100, kind: int}, {name: w26, offset: 104, kind: int}, {name: w27, offset: 108, kind: int}, {name: w28, offset: 112, kind: int}, {name: w29, offset: 116, kind: int}, {name: w30, offset: 120, kind: int}, {name: w31, offset: 124, kind: int}]}
+capture: ["out:cur", "out:outq"]
+cases:
+  - {mask: 0x00}
+  - {mask: 0x01, kind: 0}
+  - {mask: 0x01, kind: 1}
+  - {mask: 0x01, kind: 2}
+  - {mask: 0x01, kind: 3}
+  - {mask: 0x01, kind: 4}
+  - {mask: 0x01, kind: 5}
+  - {mask: 0x0F, kind: 5}
+  - {mask: 0x10, kind: 5, data: {d: 1}}
+  - {mask: 0x10, kind: 4, data: {d: 1}}
+  - {mask: 0x10, kind: 3, data: {d: 2}}
+  - {mask: 0xF0, kind: 2, data: {d: 3}}
+  - {mask: 0xF0, kind: 1, data: {d: 2}}
+  - {mask: 0x80, kind: 0, data: {d: 1}}
+generate: {seed: 32, count: 300, edges: true}
