@@ -1,0 +1,22 @@
+# Written by hand. FUN_009f75f0 (cdecl, ret plain): s0 = mask (only its low byte is tested, `test byte [esp+4],0xF0`), s1 = the address of
+# the cursor cell. A mask with none of bits 4..7 returns eax = -1 and changes nothing (0x9F761A). Otherwise FUN_009f7590(2, cursor) swaps the
+# two bytes at the cursor and moves it by 2; eax = the 16-bit count at (cursor - 2) after the swap; the cursor becomes
+# cursor + byte[cursor] + count + 3 (0x9F7616). The cursor cell holds the address 2 bytes into `data` (16-aligned at its start, checked by
+# the test); data is 0x20 random bytes (the cursor stays inside it only for small counts; the new cursor is not dereferenced). Captures eax,
+# the cursor cell and the data.
+function: 0x009f75f0
+name: fn_009f75f0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: mask, kind: int, min: 0, max: 255, default: 0x10, edges: bounded}
+  - {name: cur, kind: inout, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: data, at: 2}]}
+  - {name: data, kind: heap, size: 0x20}
+capture: [eax, "out:cur", "out:data"]
+cases:
+  - {mask: 0}
+  - {mask: 0x0f}
+  - {mask: 0x10}
+  - {mask: 0x80}
+  - {mask: 0xff}
+generate: {seed: 23, count: 60, edges: true}
