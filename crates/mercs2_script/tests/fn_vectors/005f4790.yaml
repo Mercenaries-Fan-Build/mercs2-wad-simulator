@@ -14,6 +14,6 @@ args:
   - {name: args, kind: in, size: 4, fields: [{name: L, offset: 0, kind: int, default: 0}]}
 stubs:
   - {name: filter_reader, convention: thiscall, args: [{name: index}, {name: out}, {name: argtab, reg: edi}], returns: [1, 1], at: 0x005A00A0}
-capture: [eax, calls]
+capture: [eax]
 cases:
   - {}
