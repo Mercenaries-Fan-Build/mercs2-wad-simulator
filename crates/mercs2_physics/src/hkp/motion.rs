@@ -229,6 +229,35 @@ impl Motion {
         }
     }
 
+    /// `hkpKeyframedRigidMotion(position, rotation)` (`FUN_008F4740`, vtable `0xB58C04`): the motion constructor
+    /// `0x8DF590` without deactivation, inertiaAndMassInv = 0 and type [`MOTION_KEYFRAMED`] at `+0x08` (`0x8F478B`).
+    /// [`Self::new_fixed`] is this motion with the type then set to [`MOTION_FIXED`].
+    pub fn new_keyframed(position: [f32; 4], rotation: [f32; 4], max_linear_velocity: u8, max_angular_velocity: u8, deactivation_class: u8) -> Motion {
+        Motion { motion_type: MOTION_KEYFRAMED, ..Motion::new_fixed(position, rotation, max_linear_velocity, max_angular_velocity, deactivation_class) }
+    }
+
+    /// The motion-state copy `0x6B2590(dst = motion + 0x10; src)`: the rotation (`0x41F2C0`, 0x30 bytes), the translation
+    /// (`+0x30`..`+0x3C`), the swept transform and centre of mass (`0x6B2650`, 0x50 bytes at `+0x40`), the delta angle,
+    /// object radius and both dampings (`+0x90`..`+0xA8`) and the three bytes `+0xAC`..`+0xAE`, which are motion
+    /// `+0xBC`..`+0xBE`. The type, the counter, the inactive counts, the inverse mass and inertia, the velocities and
+    /// the deactivation reference are not touched.
+    pub fn copy_state_from(&mut self, src: &Motion) {
+        self.rotation = src.rotation;
+        self.translation = src.translation;
+        self.com0 = src.com0;
+        self.com1 = src.com1;
+        self.rot0 = src.rot0;
+        self.rot1 = src.rot1;
+        self.com_local = src.com_local;
+        self.delta_angle = src.delta_angle;
+        self.object_radius = src.object_radius;
+        self.linear_damping = src.linear_damping;
+        self.angular_damping = src.angular_damping;
+        self.max_linear_velocity = src.max_linear_velocity;
+        self.max_angular_velocity = src.max_angular_velocity;
+        self.deactivation_class = src.deactivation_class;
+    }
+
     /// The motion's vtable address and its function at `slot`, by the type byte ([`VTABLES`]). A byte
     /// with no vtable is refused: no constructor writes it.
     fn virtual_function(&self, slot: Slot) -> (u32, u32) {
