@@ -1,0 +1,44 @@
+# 0x0061EE90 = AlphaAnim's step (vtable +4 of an alpha animation node; the port's objectives.rs alpha_step).
+# Read from the exe (pc-v10, ghidra_disassemble 0x0061EE90..0x0061EF70):
+#   thiscall: ECX = the node (AlphaAnim), one float argument dt at [EBP+8] (RET 4).
+#   +0x1C speed, +0x18 max, +0x14 min, +0x20 one-way byte, +0x34 alpha, +0x24/+0x28/+0x2C/+0x30 the saved colour bytes,
+#   +0x08 the colour pointer (the node's owner's colour dword, written as [[ECX+8]]).
+#   new = alpha + speed * dt (MULSS then ADDSS: speed at +0x1C times dt, plus +0x34); the new value is stored to +0x34
+#   unless a branch below overwrites it.
+#   Above max (new > max, 0xEEB8..0xEF28): a node that is not one-way, or one-way with speed < 0, sets alpha = max and
+#   speed = -|speed| (0xEED1); one-way with speed >= 0 wraps: alpha = min, speed unchanged (0xEECC).
+#   Below min (new < min, 0xEEF4..0xEF28): a node that is not one-way, or one-way with speed >= 0, sets alpha = min and
+#   speed = |speed| (0xEF13); one-way with speed < 0 wraps: alpha = max, speed unchanged (0xEF0C).
+#   The alpha byte = FISTP(alpha * 0x437F0042) truncated (control word 0xC00); the colour dword =
+#   byte << 24 | saved[2] << 16 | saved[1] << 8 | saved[0], stored at [[ECX+8]] (0xEF65..0xEF68).
+# Writes: +0x1C, +0x34, and the colour dword. Returns: nothing (RET 4). Nothing else is written.
+# FISTP out of range or NaN gives 0x8000000000000000 (the indefinite integer): the low dword is 0.
+function: 0x0061ee90
+name: fn_0061ee90_alpha_step
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - {name: a, kind: this, size: 0x38, fields: [{name: colour, offset: 8, kind: ptr, to: colour}, {name: min, offset: 0x14, kind: f32}, {name: max, offset: 0x18, kind: f32}, {name: speed, offset: 0x1C, kind: f32}, {name: one_way, offset: 0x20, kind: int, min: 0, max: 1, edges: bounded}, {name: s0, offset: 0x24, kind: int}, {name: s1, offset: 0x28, kind: int}, {name: s2, offset: 0x2C, kind: int}, {name: s3, offset: 0x30, kind: int}, {name: alpha, offset: 0x34, kind: f32}]}
+  - {name: colour, kind: heap, size: 4, fields: [{name: value, offset: 0, kind: int, default: 0}]}
+  - {name: dt, kind: f32}
+capture: [this, "out:colour"]
+cases:
+  # alpha moves up by speed * dt inside the bounds
+  - {dt: 0.1, a: {min: 0.0, max: 1.0, speed: 0.2, one_way: 0, s0: 0x10, s1: 0x20, s2: 0x30, s3: 0x40, alpha: 0.5}}
+  # passes max: a bounded node bounces (speed reversed)
+  - {dt: 0.1, a: {min: 0.0, max: 1.0, speed: 0.2, one_way: 0, s0: 0x10, s1: 0x20, s2: 0x30, s3: 0x40, alpha: 0.95}}
+  # passes max with one_way set
+  - {dt: 0.1, a: {min: 0.0, max: 1.0, speed: 0.2, one_way: 1, s0: 0x10, s1: 0x20, s2: 0x30, s3: 0x40, alpha: 0.95}}
+  # passes max with one_way set and speed negative: bounces to max
+  - {dt: 0.1, a: {min: 0.0, max: 1.0, speed: -0.2, one_way: 1, s0: 0x10, s1: 0x20, s2: 0x30, s3: 0x40, alpha: 0.95}}
+  # below min, falling, with one_way set
+  - {dt: 0.1, a: {min: 0.0, max: 1.0, speed: -0.2, one_way: 1, s0: 0x10, s1: 0x20, s2: 0x30, s3: 0x40, alpha: 0.05}}
+  # below min, falling, bouncing
+  - {dt: 0.1, a: {min: 0.0, max: 1.0, speed: -0.2, one_way: 0, s0: 0x10, s1: 0x20, s2: 0x30, s3: 0x40, alpha: 0.05}}
+  # zero speed: the alpha stays
+  - {dt: 0.1, a: {min: 0.0, max: 1.0, speed: 0.0, one_way: 0, s0: 0x10, s1: 0x20, s2: 0x30, s3: 0x40, alpha: 0.5}}
+  # alpha * 0x437F0042 far beyond the integer range: FISTP gives the indefinite integer, so the byte is 0
+  - {dt: 0.0, a: {min: 0.0, max: 1.0e31, speed: 0.0, one_way: 0, s0: 0x10, s1: 0x20, s2: 0x30, s3: 0x40, alpha: 3.0e30}}
+  - {dt: 0.0, a: {min: -1.0e31, max: 1.0e31, speed: 0.0, one_way: 0, s0: 0x10, s1: 0x20, s2: 0x30, s3: 0x40, alpha: -3.0e30}}
+generate: {seed: 3, count: 200, edges: true}
