@@ -1,0 +1,31 @@
+name: music system reset, 0x600350 (FUN_00600350)
+function: 0x00600350
+convention: cdecl
+fpu_cw: 0x027F
+# esi = the music block M (here 0x01180000 in the image, which the function and its callees touch only inside M).
+# Writes, in order: [M+0xD8C4] = 0 (region count), [M+0xD8C8] = 0 (current region), byte [M+0xD910] = 0 (faction lock),
+#   [M+0xD914] = 0, [M+0xD918] = 0, [M+0xD91C] = 0x397FAE15, [M+0xD920] = 0x8BE8A301, then for each of the 12 region slots:
+#   [M+0xD894+4i] = 0 (the name) and the region init 0x600C40 on M + i*0x119C (ecx), which writes +0x1158 .. +0x1198;
+#   finally it jumps to 0x6005A0 with eax = M+0xD350 (the source-music block reset, run here as the exe has it; it writes only
+#   inside M+0xD350 .. M+0xD890). M+0xD8CC .. +0xD90C (action levels) and +0xD911 are not written.
+# The pokes fill every word the function writes with a pattern that is none of the values it writes, so each write is seen.
+# Straight-line code (counted loops only): the one row reaches every instruction.
+poke:
+  - {address: 0x0118D894, bytes: "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"}
+  - {address: 0x01181158, bytes: "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"}
+  - {address: 0x011822F4, bytes: "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"}
+  - {address: 0x01183490, bytes: "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"}
+  - {address: 0x0118462C, bytes: "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"}
+  - {address: 0x011857C8, bytes: "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"}
+  - {address: 0x01186964, bytes: "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"}
+  - {address: 0x01187B00, bytes: "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"}
+  - {address: 0x01188C9C, bytes: "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"}
+  - {address: 0x01189E38, bytes: "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"}
+  - {address: 0x0118AFD4, bytes: "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"}
+  - {address: 0x0118C170, bytes: "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"}
+  - {address: 0x0118D30C, bytes: "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"}
+args:
+  - {name: block, kind: int, reg: esi, min: 0x01180000, max: 0x01180000, default: 0x01180000, edges: none}
+capture: ["mem:0x0118D894:144", "mem:0x01181158:68", "mem:0x011822F4:68", "mem:0x01183490:68", "mem:0x0118462C:68", "mem:0x011857C8:68", "mem:0x01186964:68", "mem:0x01187B00:68", "mem:0x01188C9C:68", "mem:0x01189E38:68", "mem:0x0118AFD4:68", "mem:0x0118C170:68", "mem:0x0118D30C:68"]
+cases:
+  - {}
