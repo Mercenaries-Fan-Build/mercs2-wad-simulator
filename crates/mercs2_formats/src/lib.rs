@@ -258,6 +258,7 @@ pub mod template_records;
 pub mod unit_bundle;
 pub mod unit_list;
 pub mod veg;
+pub mod template_fields;
 pub mod vehicle_engines;
 pub mod vehicle_part;
 pub mod world;
