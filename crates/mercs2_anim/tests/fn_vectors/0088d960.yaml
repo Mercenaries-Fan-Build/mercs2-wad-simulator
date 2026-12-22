@@ -1,0 +1,37 @@
+name: "FUN_0088D960 (quat_perpendicular): a unit axis perpendicular to a 3-vector, written with w = +0, through ecx"
+function: 0x0088D960
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x88D960..0x88DA89): ecx on entry = the output pointer (copied to EBX at 0x88D96A); the one stack
+#   argument [ebp+8] = the input vector's pointer (loaded into ecx at 0x88D96C). The input is three floats (x, y, z), read as
+#   FLD [p], [p+4], [p+8]; the fourth lane is never read.
+# Magnitudes (PROVEN): ax = |x| at [esp+0x14], ay = |y| at [esp+0x1C], az = |z| at [esp+0x18]; then the minimum of ax and ay
+#   is taken with FCOMP (ax > ay selects ay with i = 1 and j = 0; otherwise ax with i = 0 and j = 1), and min > az (FCOMPP)
+#   selects k = i, else k = 2. NaN in a compare takes the "not greater" side.
+# Axis (PROVEN, 0x88D9C9..0x88DA12 region): c[j] = v[k] and c[k] = -v[j]; the third lane of c is +0.0 (FLDZ stores).
+# Normalisation (PROVEN): n = ((c0*c0 + c1*c1) + c2*c2) in single precision, stored as a float. If n compares equal to 0 (and
+#   is not unordered: TEST AH,0x44 with JNP 0x88DA46 taken) the factor is +0.0. Otherwise (n > 0, n = +inf, or n NaN) the
+#   factor is 1 / sqrt(n): the CALL 0x9EE730 is `JMP [0x00B053AC]`, a CRT import, which the emulator does not run ("left").
+# Writes (PROVEN, 0x88DA72..0x88DA82): [ebx] = factor * c0, [ebx+4] = factor * c1, [ebx+8] = factor * c2, [ebx+0xC] = +0.0.
+#   RET 4 pops the one stack argument (pops: 4, thiscall).
+# Rows that return are exactly those whose sum of squares is zero (every component zero, or squares that underflow to zero);
+# those rows cover the j/k selection, the signs of zero and the zero factor. Rows with a nonzero sum leave at the import.
+args:
+  - {name: o, kind: out, reg: ecx, size: 16}
+  - {name: v, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -1.0e-23, max: 1.0e-23}, {name: y, offset: 4, kind: f32, min: -1.0e-23, max: 1.0e-23}, {name: z, offset: 8, kind: f32, min: -1.0e-23, max: 1.0e-23}]}
+capture: ["out:o"]
+cases:
+  - {v: {x: 0.0, y: 0.0, z: 0.0}}
+  - {v: {x: "-0", y: "-0", z: "-0"}}
+  - {v: {x: "0x00000001", y: 0.0, z: 0.0}}
+  - {v: {x: 0.0, y: "0x00000001", z: "-0"}}
+  - {v: {x: 1.0e-30, y: 1.0e-30, z: 1.0e-30}}
+  - {v: {x: -1.0e-30, y: 2.0e-30, z: 5.0e-31}}
+  - {v: {x: 1.0e-30, y: 3.0e-30, z: 2.0e-30}}
+  - {v: {x: 3.0e-30, y: 1.0e-30, z: 2.0e-30}}
+  - {v: {x: 3.0e-30, y: 2.0e-30, z: 1.0e-30}}
+  - {v: {x: "0x00000001", y: "0x00000001", z: "0x00000001"}}
+  - {v: {x: 1.0, y: 0.0, z: 0.0}}
+  - {v: {x: 0.5, y: -0.5, z: 0.25}}
+generate: {seed: 88, count: 60, edges: false}
