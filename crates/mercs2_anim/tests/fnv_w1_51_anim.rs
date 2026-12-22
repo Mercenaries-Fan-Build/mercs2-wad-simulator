@@ -76,7 +76,9 @@ use mercs2_anim::graph::{
     draw_playback_rate, event_window, Blend, BoneTable, ClipEvent, ClipEventQueue, GlobalSrt, Sampler, SamplerClip, Track,
     ADVANCE_EVENTS, ADVANCE_LOOP, WEIGHT_EPSILON,
 };
-use mercs2_anim::pose::{quat_angle, quat_normalize, quat_perpendicular, quat_set_mul, qs_transform_position};
+use mercs2_anim::pose::{
+    quat_angle, quat_normalize, quat_perpendicular, quat_set_mul, qs_transform_position, skeleton_reference_local,
+};
 use mercs2_formats::fn_vectors::End;
 use support::{all_returned, f32_at, load, same_f32, snan_row, word};
 
@@ -95,6 +97,7 @@ const FN_423F80: &str = include_str!("fn_vectors/00423f80.vec");
 const FN_88EC30: &str = include_str!("fn_vectors/0088ec30.vec");
 const FN_745600: &str = include_str!("fn_vectors/00745600.vec");
 const FN_743950: &str = include_str!("fn_vectors/00743950.vec");
+const FN_825B90: &str = include_str!("fn_vectors/00825b90.vec");
 
 /// `0x744460` (the GlobalSRT node init entry, with its jump into the body at `0x744479`): the node's bone, yaw, lean,
 /// offset, saved transform and counter after the call, against the port's `GlobalSrt::init`. Covers every write of the
@@ -576,6 +579,28 @@ fn fn_88ec30_qs_transform_position() {
         let r = qs_transform_position(&pose, vec.map(f32::from_bits));
         for (i, lane) in r.iter().enumerate() {
             same_f32(&format!("{what}: lane {i}"), word(&case.outputs[0], 4 * i), lane.to_bits(), snan);
+        }
+    }
+}
+
+/// `0x825B90` (`skeleton_reference_local`, stdcall with the translation and the rotation as its two stack pointers, the
+/// matrix through eax, a scratch through edi): the translation's three floats and the rotation's four, against the port's
+/// `skeleton_reference_local`. Every row returns (the lengths are the in-exe `fsqrt` at `0x401740`), and every lane is
+/// compared bit for bit. The exe writes no fourth translation lane, so it is not compared.
+#[test]
+fn fn_825b90_skeleton_reference_local() {
+    let v = load(FN_825B90, "0x00825b90");
+    all_returned(&v.cases);
+    for case in &v.cases {
+        let what = format!("case {}", case.index);
+        let m_bits: [u32; 16] = std::array::from_fn(|i| word(&case.inputs[2], 4 * i));
+        let snan = snan_row(&m_bits);
+        let pose = skeleton_reference_local(&m_bits.map(f32::from_bits));
+        for i in 0..3 {
+            same_f32(&format!("{what}: translation {i}"), word(&case.outputs[0], 4 * i), pose.translation[i].to_bits(), snan);
+        }
+        for i in 0..4 {
+            same_f32(&format!("{what}: rotation {i}"), word(&case.outputs[1], 4 * i), pose.rotation[i].to_bits(), snan);
         }
     }
 }
