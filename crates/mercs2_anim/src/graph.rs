@@ -1212,3 +1212,38 @@ mod tests {
         assert!(e.starts_with("0x743D53:"), "{e}");
     }
 }
+
+#[cfg(test)]
+mod fn_vectors {
+    use super::{Sampler, SamplerClip};
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `0x745900` (`Sampler::build_track_map`) against the exe's own bytes: `tests/fn_vectors/00745900.yaml` run by
+    /// `mercs2_probe fn-vectors` on `mercs2_unpacked.exe`. Every case is compared. The exe's track count comes from the
+    /// animation object (`clip+0x1C`, `+0x10`); the port reads the table's length, so the cases keep the two equal.
+    #[test]
+    fn fn_00745900_track_map() {
+        const FN_745900: &str = include_str!("../tests/fn_vectors/00745900.vec");
+        let v = Vectors::parse(FN_745900).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00745900"));
+        assert_eq!(v.header("image_sha256"), Some("8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba"));
+        assert_eq!(v.cases.len(), 6, "the spec's six cases");
+        let word = |b: &[u8], off: usize| u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]]);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} ended {:?}", c.index, c.end);
+            let ntracks = word(&c.inputs[2], 0x10) as usize;
+            let bones = word(&c.inputs[5], 0x10) as usize;
+            assert_eq!(bones, 8, "the spec keeps eight bones");
+            assert!(ntracks <= 16, "the spec's table is sixteen words");
+            assert_eq!(word(&c.outputs[0], 0x2C), 0x0C00_0000, "case {}: the map is the first bump block", c.index);
+            let table: Vec<u32> = (0..ntracks).map(|i| word(&c.inputs[3], 4 * i)).collect();
+            let hashes: Vec<u32> = (0..bones).map(|i| word(&c.inputs[6], 4 * i)).collect();
+            let mut s = Sampler::new();
+            s.clip = Some(SamplerClip { hash: 0, duration: 0.0, root_speed: 0.0, events: Vec::new(), track_bones: table });
+            s.bones = Some(hashes);
+            s.build_track_map().expect("a clip and bones");
+            let exe: Vec<u16> = (0..bones).map(|i| u16::from_le_bytes([c.outputs[1][2 * i], c.outputs[1][2 * i + 1]])).collect();
+            assert_eq!(s.track_map, exe, "case {}: the bone-to-track map", c.index);
+        }
+    }
+}
