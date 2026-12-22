@@ -1,0 +1,26 @@
+# 0x8C2FC0: hkpCylinderShape bare constructor, thiscall, `ret 4`; ecx = this, [esp+4] = init (an int, only tested against 0).
+# Writes: this+6 (word) = 1, this+0xC = 1 then 3, this+0 = 0xB57FE4 (the vtable); no float field. With init != 0 and the
+#   global f32 [0xCDBC90] below 0 (ordered), [0xCDBC90] = 1 - (0x8C2320's result); the call reads f64 [0xB57FB0] and f32
+#   [0xB57FAC] (the image holds both; poked with the image's bytes). EAX = this.
+# Branches: init == 0 (the `jz` at 0x8C2FD7 taken: case {}), init != 0 with the word -1.0 (computes: case 1), with the word
+#   0.0 / 1.0 / NaN (kept: the generated edge rows of g_00cdbc90).
+function: 0x008c2fc0
+name: fn_008c2fc0
+convention: thiscall
+fpu_cw: 0x027F
+poke: [{address: 0x00b57fac, bytes: "cdcc8c3f00000040e17a843f"}]
+args:
+  - {name: ecx, kind: this, size: 0x10}
+  - {name: s0, kind: int, default: 0}
+  - {name: g_00cdbc90, kind: global, address: 0x00cdbc90, size: 4}
+capture: [eax, "out:ecx", "mem:0x00cdbc90:4"]
+cases:
+  - {g_00cdbc90: "000080bf"}
+  - {s0: "0x80000000", g_00cdbc90: "000080bf"}
+  - {s0: 1, g_00cdbc90: "000080bf"}
+  - {s0: 1, g_00cdbc90: "00000000"}
+  - {s0: 1, g_00cdbc90: "0000803f"}
+  - {s0: 1, g_00cdbc90: "0000c07f"}
+  - {s0: 1, g_00cdbc90: "00000080"}
+  - {s0: 1, g_00cdbc90: "010080bf"}
+generate: {seed: 1, count: 60, edges: true}
