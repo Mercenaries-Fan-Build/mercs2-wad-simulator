@@ -413,6 +413,13 @@ pub trait EngineHost {
         let _ = guid;
         0.0
     }
+    /// `Object.GetNodeHealth` (`0x5CC120`): the current health (`u16` at `+6` of the node's 12-byte record, as a float) of
+    /// `node` (a hash) in `guid`'s RuntimeNodeHealth row (`0x5857E0` on `0x17BEFC8`, then the node lookup `0x435140`).
+    /// The exe answers 0.0 for an object without a row and for a node the row has none of; a host without rows has none.
+    fn object_node_health(&self, guid: u64, node: u32) -> f32 {
+        let _ = (guid, node);
+        0.0
+    }
     /// Whether the exe's health read `0x5F12D0` (node 0) finds a record for `guid`: the object has health. The
     /// `Event.ObjectHealth` parse rejects a guid without one ("Invalid object"), and its test is false for it. A host
     /// without objects has none, so this default answers false.
@@ -1646,6 +1653,16 @@ pub trait EngineHost {
     /// `ObjectState.StopEmitter(guid, name)` — stop a named emitter.
     fn object_stop_emitter(&mut self, guid: u64, name: &str) {
         let _ = (guid, name);
+    }
+    /// `ObjectState.StartEmitter(guid, node, effect)` (`0x5D2FA0`): `0x4D28C0(guid, node, effect)`, the template named by the
+    /// hash `effect` spawned at the object's node `node` and linked there. Answers nothing.
+    fn object_start_emitter_at(&mut self, guid: u64, node: u32, effect: u32) {
+        let _ = (guid, node, effect);
+    }
+    /// `ObjectState.StopEmitter(guid, node, effect)` (`0x5D3090`): `0x4D2AF0(guid, effect)`, which queues the deletion of
+    /// every object linked under `guid` whose template is named by the hash `effect`; the node is read and not used.
+    fn object_stop_emitter_of(&mut self, guid: u64, effect: u32) {
+        let _ = (guid, effect);
     }
     /// Whether a named emitter is currently active on the object.
     fn object_emitter_active(&self, guid: u64, name: &str) -> bool {
@@ -3295,8 +3312,19 @@ mod tests {
         guids: Rc<RefCell<mercs2_core::GuidMap>>,
         /// Every drop-zone request queued, with its callback pair.
         drop_zones: Rc<RefCell<Vec<(DropZoneRequest, (i32, i32))>>>,
+        /// Every emitter call: the call, the guid, then the words it was given.
+        emitters: Vec<(&'static str, u64, Vec<u32>)>,
     }
     impl EngineHost for RecordingHost {
+        fn object_start_emitter(&mut self, guid: u64, name: &str) {
+            self.emitters.push(("start_name", guid, vec![name.len() as u32]));
+        }
+        fn object_start_emitter_at(&mut self, guid: u64, node: u32, effect: u32) {
+            self.emitters.push(("start", guid, vec![node, effect]));
+        }
+        fn object_stop_emitter_of(&mut self, guid: u64, effect: u32) {
+            self.emitters.push(("stop", guid, vec![effect]));
+        }
         fn ai_test_drop_zone(&mut self, ask: &DropZoneRequest, callback: (i32, i32)) -> u32 {
             let mut d = self.drop_zones.borrow_mut();
             d.push((*ask, callback));
@@ -3553,6 +3581,40 @@ mod tests {
         let ok: bool = h.eval("return Pg.AddContextAction(G1, 'a') == true and Pg.AddContextAction(G2, 'b', 5) == true and Pg.AddContextAction(G3, 'c', false) == true").unwrap();
         assert!(ok);
         assert_eq!(ranges(&h), vec![(g(1).0, 2.0), (g(2).0, 5.0), (g(3).0, 2.0)]);
+    }
+
+    /// `ObjectState.StartEmitter(guid, node, effect)` (`0x5D2FA0`) calls `0x4D28C0(guid, node, effect)` and
+    /// `StopEmitter(guid, node, effect)` (`0x5D3090`) calls `0x4D2AF0(guid, effect)`, the node read and dropped; both are
+    /// the three handles `fueltank.lua` passes. The `(guid, name)` form keeps its own call. A call whose node or effect is no
+    /// handle reaches nothing.
+    #[test]
+    fn the_emitter_bindings_pass_their_handles_to_the_host() {
+        let host = Rc::new(RefCell::new(RecordingHost::default()));
+        let h = ScriptHost::bare().unwrap();
+        h.register_engine(host.clone()).unwrap();
+        h.exec(
+            r#"
+            local g = Pg.Spawn("PmcHqInterior", 0, 0, 0, 0, false, true)
+            ObjectState.StartEmitter(g, ObjectState.GetStringHash("hp_flame"), ObjectState.GetStringHash("fx_fire"))
+            ObjectState.StopEmitter(g, ObjectState.GetStringHash("hp_flame"), ObjectState.GetStringHash("fx_fire"))
+            ObjectState.StartEmitter(g, "smoke")
+            ObjectState.StartEmitter(g, "hp_flame", ObjectState.GetStringHash("fx_fire"))
+            ObjectState.StopEmitter(g, ObjectState.GetStringHash("hp_flame"))
+            "#,
+            "@emitters",
+        )
+        .unwrap();
+        let hash = mercs2_formats::hash::pandemic_hash_m2;
+        let calls = host.borrow().emitters.clone();
+        let g = calls[0].1;
+        assert_eq!(
+            calls,
+            vec![
+                ("start", g, vec![hash("hp_flame"), hash("fx_fire")]),
+                ("stop", g, vec![hash("fx_fire")]),
+                ("start_name", g, vec![5]),
+            ]
+        );
     }
 
     #[test]
