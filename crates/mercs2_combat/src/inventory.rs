@@ -617,6 +617,19 @@ pub fn ready_in_hand<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, h
     Ok(true)
 }
 
+/// `FUN_00527C30(esi = character)`: the secondary weapon the character holds. A `RuntimeInventory` record (`0x5857E0` on
+/// `0x017BF3D8`, `0x00527C33`) with `+0x04` set answers that weapon (`0x00527C43`–`0x00527C4D`). Otherwise
+/// [`crate::switch::pick`] of class 1 ([`EquipmentType::Secondary`]), equipped, excluding the record's `+0x10` (nothing without
+/// a record): `FUN_00526F30(class 1, equipped 1, excluded)` (`0x00527C51`–`0x00527C58`), the secondary counterpart of
+/// [`crate::switch::held_weapon`].
+pub fn held_secondary(world: &World, holder: Entity) -> Option<Entity> {
+    let inv = world.get::<&RuntimeInventory>(holder).ok();
+    match inv.as_ref().and_then(|i| i.equipped_secondary) {
+        Some(w) => Some(w),
+        None => crate::switch::pick(world, holder, EquipmentType::Secondary, true, inv.as_ref().and_then(|i| i.last_secondary)),
+    }
+}
+
 /// `FUN_00527870(eax = weapon; character, hand)`, the primary drawn (`0x527870..0x527948`). Gated (the
 /// record read through the split at `0x50CCDC`, `ecx = 0x017BF3D8`). No weapon: `+0x00`, else
 /// [`LoadoutHost::pick_weapon`]`(0, 1, +0x0C)`, else `+0x0C`, else `pick_weapon(0, 0, +0x00)`, else return
