@@ -1,0 +1,29 @@
+# 0x7458C0: give back the sampler's class-3 hold on its asset (called by SetAsset 0x745860 at 0x745875 when an asset is held).
+# Registers: eax = the node (read at 0x7458C2: esi = [eax+0x28], the asset); no stack arguments; plain `ret` (cdecl); ecx is saved.
+# Reads: [eax+0x28], the global [0x01176630] (edi, pushed at 0x7458D7).
+# Calls: the stream manager's lock (imports, modelled); 0x873F80 with ecx = 3 (0x7458D8), esi = the asset, one stack word = the
+#   global; then the unlock. Writes nothing in the node (the asset word stays).
+# 0x873F80 is a recording stub: its recorded asset bytes carry the id word at +0x1C so the test can tell which asset was named.
+# The callers test the asset word first, so a null asset (esi = 0 into 0x873F80, which would read its vtable) is not a case.
+# Cases: ids 0x1001 (default), 0, 0xFFFFFFFF, 0x7FFFFFFF.
+function: 0x007458c0
+name: fn_007458c0_sampler_release_asset
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - name: release
+    convention: stdcall
+    at: 0x00873F80
+    args: [{name: prio, reg: ecx}, {name: asset, reg: esi, bytes: 0x20}, {name: mgr}]
+    returns: 0
+args:
+  - {name: node, kind: inout, size: 0x44, reg: eax, fields: [{name: held, offset: 0x28, kind: ptr, to: asset}]}
+  - {name: asset, kind: heap, size: 0x20, fields: [{name: id, offset: 0x1C, kind: int, default: 0x1001}]}
+  - {name: mgr, kind: global, address: 0x01176630, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x5A5A1234}]}
+capture: ["out:node", calls]
+cases:
+  - {}
+  - {asset: {id: 0}}
+  - {asset: {id: "0xFFFFFFFF"}}
+  - {asset: {id: "0x7FFFFFFF"}}
