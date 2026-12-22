@@ -143,9 +143,9 @@ impl Search {
     /// PC `0x582460`, x360 `FUN_822EAFB8`: a reference less; the last one frees the node, and with it one of its continuation's.
     /// A freed node leaves the open list (the first link that is it, `+0x00` is the next), goes on the pool's free list
     /// (`[[this + 0x14] + 0x9260] + 0x118`) and its hash (`+0x2C`) leaves the table of finalized nodes (`0x582930`, which
-    /// removes the entry of that key whichever node it holds). Returns the freed nodes in the order they were freed. The exe
-    /// also takes the open list's reference of a freed node that is on it (`0x58249B`, a second decrement of a node that is
-    /// gone); the nodes here are not reused, so that count is not kept.
+    /// removes one entry of that key, the one its lookup `0x8242B0` finds, whichever node it holds). Returns the freed nodes
+    /// in the order they were freed. The exe also takes the open list's reference of a freed node that is on it (`0x58249B`,
+    /// a second decrement of a node that is gone); the nodes here are not reused, so that count is not kept.
     fn release(&mut self, node: Option<usize>) -> Vec<usize> {
         let mut freed = Vec::new();
         let mut next = node;
@@ -158,7 +158,9 @@ impl Search {
                 self.open.remove(i);
             }
             let key = self.nodes[n].hash;
-            self.ring.retain(|&(h, _)| h != key);
+            if let Some(i) = self.ring.iter().position(|r| r.0 == key) {
+                self.ring.remove(i);
+            }
             freed.push(n);
             next = self.nodes[n].parent;
         }
@@ -768,6 +770,7 @@ mod fn_vectors_r2_planner {
         let (ok, other) = returned(&v);
         assert_eq!(other, 0, "{spec}");
         let (mut freed_rows, mut survived, mut nothing, mut on_open, mut by_key, mut deep) = (0, 0, 0, 0, 0, 0);
+        let mut twins = 0;
         for c in &ok {
             let (s, q) = (&c.inputs[1], &c.inputs[3]);
             let nodes_in = [&c.inputs[4][..], &c.inputs[5], &c.inputs[6], &c.inputs[7]];
@@ -804,6 +807,8 @@ mod fn_vectors_r2_planner {
                 on_open += usize::from(freed.contains(&i) && was_on_open);
             }
             let hit = |k: u32| before.search.ring.iter().find(|r| r.0 == k).map(|r| r.1);
+            let entries = |k: u32| before.search.ring.iter().filter(|r| r.0 == k).count();
+            twins += usize::from(freed.iter().any(|&f| entries(before.search.nodes[f].hash) > 1));
             if let Some(&f) = freed.first() {
                 if let Some(r) = hit(before.search.nodes[f].hash) {
                     by_key += usize::from(r != f);
@@ -815,13 +820,16 @@ mod fn_vectors_r2_planner {
             deep += usize::from(freed.len() > 1);
         }
         assert!(freed_rows > 10 && survived > 3 && nothing > 0 && on_open > 0 && deep > 0, "{spec}: freed {freed_rows} survived {survived} nothing {nothing} on open {on_open} deep {deep} by key {by_key}");
+        // only spec D's table holds two entries of one key
+        assert_eq!(twins > 0, spec == "D", "{spec}: rows that freed a node whose key the table holds twice: {twins}");
         println!("{spec}: rows {} freed {freed_rows} survived {survived} null node {nothing} freed from the open list {on_open} more than one freed {deep} entry of another node removed {by_key}", ok.len());
     }
 
-    // OPEN 0x00582460: a table that holds two entries of one key (`tests/fn_vectors/00582460_d.yaml` and `.vec`: slot 5 =
-    // (0x1005, n0), slot 6 = (0x1005, n1), 0x5086 -> n3, 0x3010 -> n2). Row 1 (n0 with 1 reference, n1 with 2): the exe's
-    // 0x582930 clears the one slot its lookup finds and keeps (0x1005, n1), 0x5086 and 0x3010, count 3; the port's
-    // `ring.retain` takes out both entries of 0x1005 and keeps 0x5086 and 0x3010.
+    /// The table holds two entries of one key (slot 5 = `n0`, slot 6 = `n1`, both `0x1005`): freeing `n0` takes out one.
+    #[test]
+    fn fn_00582460_release_d_two_entries_of_one_key() {
+        release_vectors(include_str!("../tests/fn_vectors/00582460_d.vec"), "D");
+    }
 
     /// The open list `n1, n2, n0, n3` and the parents `n0 -> n1 -> n2 -> n3`.
     #[test]
