@@ -1,0 +1,45 @@
+name: helicopter rotor speed, 0x4517B0 (FUN_004517B0, HeliActor::spin_rotor)
+function: 0x004517b0
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = the actor. [esp+4] = dt (f32; `ret 4` pops it). Actor fields: +0x48 crashing (byte, nonzero = crashing),
+#   +0x44 state (int), +0x28 climb = inputs[0] (f32), +0x4C ground_time (f32), +0x3C rotor (f32).
+# Constants (read from the image, each a .rdata float): [0xBEAA88] = 0.925 (0x3F6CCCCD), [0xD2D838] = 0.99 (0x3F7D70A4),
+#   [0xDFDDC4] = 0.95 (0x3F733333), [0xDFDDE0] = 0.975 (0x3F79999A), [0xB9B700] = 5.0 (0x40A00000), [0xBBC7EC] = 0.25,
+#   [0xBBB99C] = 0.5, [0xB92B58] = 0.1 (0x3DCCCCCD), [0xB9B690] = 0.0, [0xB9B664] = 1.0.
+# Writes: [ecx+0x3C] only (the rotor). Callee: 0x453B30 (decay, `heli::decay`, agrees: fn_00453b30_decay), called as
+#   decay(rotor, factor, dt) with factor in xmm0 and dt in xmm2.
+# Steps:
+#   crashing (0x4517B4 JZ not taken): factor = 0.925, then decay (0x45185D).
+#   state 2 (0x4517CE): factor 0.99, decay. state 3 (0x4517E0): factor 0.925, decay.
+#   else, climb > 0 (0x4517EF, 0x45180B): climb == 5.0 (0x4517F4 equal, no jump): rotor = 0.95; else rotor = dt*0.25 + rotor
+#     (0x451811-0x451819). Both store and go to the clamp.
+#   else, climb <= 0 or NaN (0x451820): ground_time <= 0.5 (0x451825 JBE): no decay, rotor kept.
+#     ground_time > 0.5: 0 > climb (0x45182E-0x451831): factor 0.975, decay; else rotor > 0.1 (0x451842): 0.99, else 0.95.
+#   clamp (0x451877-0x451894): rotor < 0 gives 0; rotor > 1 gives 1; NaN stays NaN.
+# Branch reach (the explicit cases, in order): 0 crashing; 1 state 2; 2 state 3; 3 climb 5.0; 4 climb 2.0 (dt*0.25 + rotor);
+#   5 climb 2.0 with rotor past 1 (clamp to 1); 6 climb 0, ground 0 (kept); 7 climb 0, ground 1, rotor 0.5 (0.99);
+#   8 climb -1, ground 1 (0.975); 9 climb 0, ground 1, rotor 0.05 (0.95); 10 climb NaN, ground 1 (not descending);
+#   11 rotor negative (clamp to 0); 12 dt NaN with climb 2 (NaN); 13 rotor NaN; 14 ground 1, climb 0, rotor 0 (decay of 0).
+args:
+  - {name: this, kind: inout, size: 128, reg: ecx, fields: [{name: rotor, offset: 0x3C, kind: f32, min: -2, max: 2, default: 0.5}, {name: state, offset: 0x44, kind: int, min: 0, max: 4, default: 0}, {name: crashing, offset: 0x48, kind: u8, min: 0, max: 1, default: 0}, {name: climb, offset: 0x28, kind: f32, min: -2, max: 2, default: 0.0}, {name: ground, offset: 0x4C, kind: f32, min: 0, max: 2, default: 0.0}]}
+  - {name: dt, kind: f32, min: 0, max: 2, default: 0.1}
+capture: ["out:this"]
+cases:
+  - {dt: 0.1, this: {crashing: 1, rotor: 0.5}}
+  - {dt: 0.1, this: {state: 2, rotor: 0.5}}
+  - {dt: 0.1, this: {state: 3, rotor: 0.5}}
+  - {dt: 0.1, this: {climb: 5.0, rotor: 0.5}}
+  - {dt: 0.1, this: {climb: 2.0, rotor: 0.5}}
+  - {dt: 1.0, this: {climb: 2.0, rotor: 0.99}}
+  - {dt: 0.1, this: {climb: 0.0, ground: 0.0, rotor: 0.5}}
+  - {dt: 0.1, this: {climb: 0.0, ground: 1.0, rotor: 0.5}}
+  - {dt: 0.1, this: {climb: -1.0, ground: 1.0, rotor: 0.5}}
+  - {dt: 0.1, this: {climb: 0.0, ground: 1.0, rotor: 0.05}}
+  - {dt: 0.1, this: {climb: "nan", ground: 1.0, rotor: 0.5}}
+  - {dt: 0.1, this: {climb: 0.0, ground: 0.0, rotor: -0.5}}
+  - {dt: "nan", this: {climb: 2.0, rotor: 0.5}}
+  - {dt: 0.1, this: {climb: 2.0, rotor: "nan"}}
+  - {dt: 0.1, this: {climb: 0.0, ground: 1.0, rotor: 0.0}}
+generate: {seed: 4517, count: 200, edges: true}
