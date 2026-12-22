@@ -1336,6 +1336,7 @@ mod fn_vectors_stimulus3_review {
             s.system.ready = ready;
             s.frames = word(&c.inputs[4], 0);
             let exp_in = word(&c.inputs[5], 0) as usize;
+            assert!(exp_in <= 4096, "case {}: {exp_in} expired ids would size the list", c.index);
             s.expired = vec![0; exp_in];
             let recs: Vec<Record> = (6..10).map(|i| record_of(&c.inputs[i])).collect();
             let next_in = [word(&c.inputs[6], 0x88), word(&c.inputs[7], 0x88), word(&c.inputs[8], 0x88), word(&c.inputs[9], 0x88)];
