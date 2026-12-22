@@ -80,6 +80,29 @@ pub struct MovieDraw<'a> {
     pub fresh: bool,
 }
 
+/// One movie slot's recorded rect: the four integer words at `+0x00`, `+0x04`, `+0x08`, `+0x0C` of its `0x16C`-byte
+/// entry (four entries from `0x017C6500`), and whether the entry is in use (the word at `+0x20` is not zero).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RectSlot {
+    pub rect: [i32; 4],
+    pub active: bool,
+}
+
+/// `0x00709800` (called from `0x007490E0`): scales the rect of every slot in use. The words `+0x04` and `+0x0C` become
+/// `trunc(float(word) * scale0)` (`xmm0`), the words `+0x00` and `+0x08` `trunc(float(word) * scale1)` (`xmm1`); the
+/// conversion back is `cvttss2si`, so a NaN or an out-of-range product is `0x80000000`.
+pub fn rescale_movie_rects(slots: &mut [RectSlot], scale0: f32, scale1: f32) {
+    for slot in slots.iter_mut().filter(|s| s.active) {
+        let [w0, w1, w2, w3] = slot.rect;
+        slot.rect = [
+            mercs2_core::x86::cvttss2si(w0 as f32 * scale1),
+            mercs2_core::x86::cvttss2si(w1 as f32 * scale0),
+            mercs2_core::x86::cvttss2si(w2 as f32 * scale1),
+            mercs2_core::x86::cvttss2si(w3 as f32 * scale0),
+        ];
+    }
+}
+
 /// Movie updates before a skip is honoured: the 30.0 at `0x00B977D0` that `FUN_00709740` holds the
 /// count at `0x011761AC` to.
 const UPDATES_BEFORE_SKIP: u32 = 30;
