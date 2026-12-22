@@ -1,0 +1,31 @@
+name: "FUN_00886040 (quat_shortest_rotation_damped): the shortest rotation between two directions, damped by a gain, through ecx"
+function: 0x00886040
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x886040..0x886231): stack arguments [ebp+8] = gain (a float, FLD at 0x886072), [ebp+0xC] = from
+#   (ESI), [ebp+0x10] = to (EDI); ECX on entry = the output quaternion (copied to EBX at 0x886056).
+# Half-angle cosine (PROVEN): h = (1 + g) * 0.5 with g = gain * dot + (1 - gain), each stored as a float.
+# Exits (PROVEN): h <= 0 (0x88609B, `test ah,0x41; jnp` taken for h < 0 and h == 0) and dot < -0.999999 ([0xB12068]) reach
+#   `quat_perpendicular` (`CALL 0x88D960`, 0x886211 / 0x886226); dot > 0.999999 ([0xB12060], 0x8860BB..0x8860D4) writes
+#   (0, 0, 0, 1) through EBX (identity, RET 0xC).
+# Import (PROVEN): every other row calls `_CIsqrt` (`CALL 0x9EE730`, `JMP [0xB053AC]`) at 0x8860E2 (sqrt of h) and again at
+#   0x88619D (the axis length, when it is nonzero), so those rows end `left` at MSVCR80.dll!_CIsqrt. A nonzero perpendicular
+#   also reaches `_CIsqrt` inside `quat_perpendicular`.
+args:
+  - {name: gain, kind: f32, min: 0.0, max: 1.0}
+  - {name: from, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -1.0, max: 1.0}, {name: y, offset: 4, kind: f32, min: -1.0, max: 1.0}, {name: z, offset: 8, kind: f32, min: -1.0, max: 1.0}]}
+  - {name: to, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -1.0, max: 1.0}, {name: y, offset: 4, kind: f32, min: -1.0, max: 1.0}, {name: z, offset: 8, kind: f32, min: -1.0, max: 1.0}]}
+  - {name: out, kind: out, reg: ecx, size: 16}
+capture: ["out:out"]
+cases:
+  - {gain: 0.5, from: {x: 1.0, y: 0.0, z: 0.0}, to: {x: 1.0, y: 0.0, z: 0.0}}
+  - {gain: 0.25, from: {x: 0.0, y: 0.0, z: 1.0}, to: {x: 0.0, y: 0.0, z: 1.0}}
+  - {gain: 1.0, from: {x: 0.6, y: 0.8, z: 0.0}, to: {x: 0.6, y: 0.8, z: 0.0}}
+  - {gain: 0.0, from: {x: 1.0, y: 0.0, z: 0.0}, to: {x: 0.0, y: 1.0, z: 0.0}}
+  - {gain: 1.0, from: {x: 1.0, y: 0.0, z: 0.0}, to: {x: 0.0, y: 1.0, z: 0.0}}
+  - {gain: 0.5, from: {x: 1.0, y: 0.0, z: 0.0}, to: {x: -1.0, y: 0.0, z: 0.0}}
+  - {gain: 1.0, from: {x: 1.0, y: 0.0, z: 0.0}, to: {x: 0.999997, y: 0.0024495, z: 0.0}}
+  - {gain: 1.0, from: {x: 1.0, y: 0.0, z: 0.0}, to: {x: 0.999999, y: 0.0014142, z: 0.0}}
+  - {gain: 0.5, from: {x: 0.0, y: 0.0, z: 0.0}, to: {x: 0.0, y: 0.0, z: 0.0}}
+  - {gain: 0.75, from: {x: 0.0, y: 1.0, z: 0.0}, to: {x: 0.0, y: 0.0, z: 1.0}}
