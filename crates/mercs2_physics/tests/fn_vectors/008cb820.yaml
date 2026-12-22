@@ -1,0 +1,50 @@
+name: hkpConvexTranslateShape::support, 0x8CB820 (ConvexTranslateShape::support, shape.rs)
+function: 0x008cb820
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# Entry: ECX = this (the translate shape), [esp+4] = dir (pointer, 16 bytes), [esp+8] = out (pointer).
+# Body: EDX = dir, ESI = out, EDI = this; ECX = this+0x18 (the child object); EAX = [ [ECX] + 0x30 ] (the child's
+#   vtable slot 12, +0x30). PUSH out, PUSH dir, CALL EAX: the child's support(dir, out), stdcall (`ret 8`), writes out.
+#   Then out.x := f32(out.x + t.x) (FADD [EDI+0x20]), out.y := f32(t.y + out.y) (FADD [ESI+4] after FLD [EDI+0x24]),
+#   out.z := f32(t.z + out.z) (FLD [EDI+0x28]; FADD [ESI+8]). out.w is the child's word, untouched.
+# Child vtable: the child object's first dword selects the table: 0xB56F44 is hkpBoxShape (slot +0x30 = 0x8A8200, the
+#   box support: the explicit row `box` and the generated rows), 0xB56F9C is hkpSphereShape (slot +0x30 = 0x8A9190).
+#   Both slots read from the image's data (ghidra_read_bytes 0xB56F44 and 0xB56F9C, file bytes, PROVEN).
+# Reads: this+0x18 (child pointer), this+0x20..0x2C (translation), the child object (vtable, and what the child reads).
+# Writes: out (the child's writes, then the translated x, y, z). Branches: none in this function; the child's branches
+#   are the child's own (box: dir sign bits and the id; sphere: none).
+args:
+  - {name: self, kind: inout, size: 0x30, reg: ecx, fields: [
+      {name: child, offset: 0x18, kind: ptr, to: child},
+      {name: tx, offset: 0x20, kind: f32, min: -1000, max: 1000, default: 0.0},
+      {name: ty, offset: 0x24, kind: f32, min: -1000, max: 1000, default: 0.0},
+      {name: tz, offset: 0x28, kind: f32, min: -1000, max: 1000, default: 0.0}]}
+  - {name: dir, kind: in, size: 16}
+  - {name: out, kind: out, size: 16, fill: 0xCD}
+  - {name: child, kind: heap, size: 0x40, fields: [
+      {name: vtbl, offset: 0, kind: int, min: 11890500, max: 11890500},
+      {name: radius, offset: 0x10, kind: f32, min: 0, max: 10, default: 1.0},
+      {name: hx, offset: 0x20, kind: f32, min: 0, max: 10, default: 1.0},
+      {name: hy, offset: 0x24, kind: f32, min: 0, max: 10, default: 1.0},
+      {name: hz, offset: 0x28, kind: f32, min: 0, max: 10, default: 1.0},
+      {name: hw, offset: 0x2C, kind: f32, min: 0, max: 10, default: 1.0}]}
+capture: ["out:out"]
+# Edges are off: the harness adds the integer edges 0, 1, -1, INT_MIN, INT_MAX to every int field, and the vtable word is
+#   not an integer that means anything but its two values, so those rows read through a garbage vtable (fault rows of the
+#   first run). The vtable word is pinned to the box table (min = max) in the generated rows; the sphere table is explicit.
+# Explicit rows, in order: 1 box, translation (1,2,3); 2 box, dir sign bits set (-0), he 1; 3 box, dir all 0xFF bytes
+#   (NaN lanes); 4 box, zero translation, zero he (the box's s = 0 path); 5 box, translation +inf / -inf;
+#   6 sphere, translation (-5, 5, -5); 7 sphere, translation (1,2,3); 8 sphere, translation NaN lanes; 9 box, translation
+#   with a -0 lane.
+cases:
+  - {self: {tx: 1.0, ty: 2.0, tz: 3.0}, dir: "00000000000000000000000000000000", child: {vtbl: "0x00b56f44", hx: 1.0, hy: 2.0, hz: 3.0}}
+  - {self: {tx: 0.0, ty: 0.0, tz: 0.0}, dir: "00000080000000800000008000000080", child: {vtbl: "0x00b56f44", hx: 1.0, hy: 1.0, hz: 1.0}}
+  - {self: {tx: 2.0, ty: 3.0, tz: 4.0}, dir: "ffffffffffffffffffffffffffffffff", child: {vtbl: "0x00b56f44", hx: 1.0, hy: 1.0, hz: 1.0}}
+  - {self: {tx: 0.0, ty: 0.0, tz: 0.0}, dir: "00000000000000000000000000000000", child: {vtbl: "0x00b56f44", hx: 0.0, hy: 0.0, hz: 0.0, radius: 0.0}}
+  - {self: {tx: "inf", ty: "-inf", tz: 0.0}, dir: "00000000000000000000000000000000", child: {vtbl: "0x00b56f44", hx: 1.0, hy: 1.0, hz: 1.0}}
+  - {self: {tx: -5.0, ty: 5.0, tz: -5.0}, dir: "00000000000000000000000000000000", child: {vtbl: "0x00b56f9c"}}
+  - {self: {tx: 1.0, ty: 2.0, tz: 3.0}, dir: "00000000000000000000000000000000", child: {vtbl: "0x00b56f9c"}}
+  - {self: {tx: "nan", ty: 2.0, tz: "nan"}, dir: "00000000000000000000000000000000", child: {vtbl: "0x00b56f9c"}}
+  - {self: {tx: -0.0, ty: 1.0, tz: -0.0}, dir: "0000803f000080bf0000803f000080bf", child: {vtbl: "0x00b56f44", hx: 2.0, hy: 3.0, hz: 4.0}}
+generate: {seed: 7, count: 200, edges: false}
