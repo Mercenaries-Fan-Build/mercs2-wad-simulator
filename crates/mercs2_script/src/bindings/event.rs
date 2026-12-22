@@ -2384,3 +2384,99 @@ mod hibernation_parse_tests {
         assert_eq!(parse(&lua, "{nil, \"awake\"}"), None);
     }
 }
+
+/// The exe's vectors for this file's private items (`tests/fn_vectors/<va>.vec`, written by `mercs2_probe fn-vectors`
+/// from `tests/fn_vectors/<va>.yaml`). Each test runs every returned row through the port's own item.
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// Parse a vectors file and check it is for `function` and for that image; every row must have returned.
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert!(v.cases.iter().all(|c| c.end == End::Returned), "every row of {function} must return");
+        v
+    }
+
+    /// One row of a comparator: input 0 is `a` (the health), input 1 is `b` (the threshold), and the exe returns the bool
+    /// in `eax`. The port's `holds` runs once for each op flag the dispatcher `0x005EDD90` routes to this comparator.
+    fn check_comparator_row(function: &str, case: &Case, flags: &[u8]) {
+        let (a, b) = (case.input_f32(0), case.input_f32(1));
+        for &f in flags {
+            let c = HealthCondition { subject: 1, threshold: b, flags: f, node: 0 };
+            assert_eq!(
+                u32::from(c.holds(a)),
+                case.output_u32(0),
+                "{function} row {} flags {f}: a {:#010x} b {:#010x}",
+                case.index,
+                case.input_u32(0),
+                case.input_u32(1)
+            );
+        }
+    }
+
+    /// The comparator `function` against the port's `holds` on every row, for each flag in `flags`.
+    fn compare_comparator(text: &str, function: &str, flags: &[u8]) {
+        let v = load(text, function);
+        assert_eq!(v.header("captures"), Some("eax"), "a comparator returns its bool in eax");
+        for case in &v.cases {
+            check_comparator_row(function, case, flags);
+        }
+    }
+
+    /// `0x005EDCF0`: the `<` comparator; the dispatcher (`0x005EDD90`, table at `0x005EDDE8`) routes flags 0, 2, 6 and 7 here.
+    #[test]
+    fn fn_005edcf0_less_than_comparator_agrees() {
+        compare_comparator(include_str!("../../tests/fn_vectors/005edcf0.vec"), "0x005edcf0", &[0, 2, 6, 7]);
+    }
+
+    /// `0x005EDD10`: the `<=` comparator (flag 3), returns `threshold >= health`.
+    #[test]
+    fn fn_005edd10_less_or_equal_comparator_agrees() {
+        compare_comparator(include_str!("../../tests/fn_vectors/005edd10.vec"), "0x005edd10", &[3]);
+    }
+
+    /// `0x005EDD30`: the `>` comparator (flag 4), returns `health > threshold`.
+    #[test]
+    fn fn_005edd30_greater_than_comparator_agrees() {
+        compare_comparator(include_str!("../../tests/fn_vectors/005edd30.vec"), "0x005edd30", &[4]);
+    }
+
+    /// `0x005EDD50`: the `>=` comparator (flag 5), returns `health >= threshold`.
+    #[test]
+    fn fn_005edd50_greater_or_equal_comparator_agrees() {
+        compare_comparator(include_str!("../../tests/fn_vectors/005edd50.vec"), "0x005edd50", &[5]);
+    }
+
+    /// `0x005EDD70`: the `=` comparator (flag 1), `ucomiss` with NaN giving false.
+    #[test]
+    fn fn_005edd70_equal_comparator_agrees() {
+        compare_comparator(include_str!("../../tests/fn_vectors/005edd70.vec"), "0x005edd70", &[1]);
+    }
+
+    /// `0x028CD000`: the pair parse body. Its two stack arguments are the stance word's and the action word's addresses, and
+    /// the text is in EDI. Every row writes the same two words the port's `parse_state_pair` returns (the caller reads only
+    /// those words: `eax` is overwritten after the call at `0x005F4C98` and `0x005F4CBA`).
+    #[test]
+    fn fn_028cd000_pair_parse_words_agree() {
+        let v = load(include_str!("../../tests/fn_vectors/028cd000.vec"), "0x028cd000");
+        assert_eq!(v.header("captures"), Some("out:stance,out:action"));
+        for case in &v.cases {
+            let bytes = &case.inputs[0];
+            let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+            let text = std::str::from_utf8(&bytes[..end]).expect("the vectors' texts are ASCII");
+            assert_eq!(
+                parse_state_pair(text),
+                (case.output_u32(0), case.output_u32(1)),
+                "row {} text {text:?}",
+                case.index
+            );
+        }
+    }
+}
