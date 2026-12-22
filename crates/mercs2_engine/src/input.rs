@@ -154,6 +154,9 @@ pub struct Bindings {
     pub mouse_scale: f32,
     /// `[Joystick] Invert`: the look ring's drain negates the stick's pitch record (`0x70F3EE`).
     pub joy_invert: bool,
+    /// `[Joystick] Sensitivity` (1–20) × 0.05 + 0.5: the pad record's `+0x33C` (`FUN_0082A960`), which
+    /// `FUN_00829130` multiplies each stick direction by.
+    pub joy_scale: f32,
 }
 
 impl Default for Bindings {
@@ -192,6 +195,7 @@ impl Default for Bindings {
             mouse_rad_per_px: sensitivity_to_rad(crate::controls::MouseRecord::default().step as f32),
             mouse_scale: crate::controls::MouseRecord::default().scale(),
             joy_invert: false,
+            joy_scale: crate::controls::joy_scale(10),
         }
     }
 }
@@ -252,6 +256,7 @@ impl Bindings {
             mouse_rad_per_px: sensitivity_to_rad(sens),
             mouse_scale: mouse.scale(),
             joy_invert,
+            joy_scale: crate::controls::joy_scale(int("Joystick", "Sensitivity", 10).clamp(1, 20) as i32),
         }
     }
 }
@@ -405,11 +410,11 @@ impl Gamepad {
     /// The active pad's input bound by `bind` as a pad byte, as `FUN_00829130` writes it: a stick
     /// direction's magnitude through the rescaled dead zone, a button 0 or 255, a trigger its value
     /// above `0x10`.
-    fn pad_byte(&self, bind: &GpBind) -> u8 {
+    fn pad_byte(&self, bind: &GpBind, joy_scale: f32) -> u8 {
         let Some(pad) = self.gilrs.as_ref().zip(self.active).map(|(g, id)| g.gamepad(id)) else { return 0 };
         match bind {
-            GpBind::AxisPos(a) => crate::vehicle::controls::stick_byte(thumb_byte(pad.value(*a), false)),
-            GpBind::AxisNeg(a) => crate::vehicle::controls::stick_byte(thumb_byte(pad.value(*a), true)),
+            GpBind::AxisPos(a) => crate::vehicle::controls::stick_byte_scaled(thumb_byte(pad.value(*a), false), joy_scale),
+            GpBind::AxisNeg(a) => crate::vehicle::controls::stick_byte_scaled(thumb_byte(pad.value(*a), true), joy_scale),
             GpBind::Button(b @ (gilrs::Button::LeftTrigger2 | gilrs::Button::RightTrigger2)) => {
                 let v = pad.button_data(*b).map_or(0, |d| (d.value() * 255.0) as u8);
                 if v > 0x10 {
@@ -516,7 +521,7 @@ impl Input<'_> {
         let mut device = [0u8; PAD_LEN];
         let mut keys = [false; 25];
         for (k, a) in Action::ALL.into_iter().enumerate() {
-            let byte = self.bindings.pads.get(&a).map_or(0, |bs| bs.iter().map(|b| self.gamepad.pad_byte(b)).max().unwrap_or(0));
+            let byte = self.bindings.pads.get(&a).map_or(0, |bs| bs.iter().map(|b| self.gamepad.pad_byte(b, self.bindings.joy_scale)).max().unwrap_or(0));
             let slot = &mut device[ACTION_PAD[k] as usize];
             *slot = (*slot).max(byte);
             keys[k] = keys_on && !menu && self.kb_held(a);
@@ -671,6 +676,25 @@ mod ini_tests {
         let none = load(&format!("{KEYS}[Mouse]\n"));
         assert_eq!(none.mouse_scale, 10.0 * 0.02);
         assert!(!none.invert_y);
+    }
+
+    /// `FUN_0082A960`: `[Joystick] Sensitivity` n (default 10, 1..20) → n × 0.05 + 0.5, the pad record's
+    /// `+0x33C`; `FUN_00829130` multiplies each stick direction's dead-zoned byte by it (clamped at 255).
+    #[test]
+    fn joystick_sensitivity_scales_the_stick_bytes() {
+        use crate::vehicle::controls::stick_byte_scaled;
+        assert_eq!(load(KEYS).joy_scale, 10.0 * 0.05 + 0.5);
+        assert_eq!(load(&format!("{KEYS}[Joystick]\nSensitivity=20\n")).joy_scale, 20.0 * 0.05 + 0.5);
+        assert_eq!(load(&format!("{KEYS}[Joystick]\nSensitivity=99\n")).joy_scale, 20.0 * 0.05 + 0.5);
+        assert_eq!(load(&format!("{KEYS}[Joystick]\nSensitivity=0\n")).joy_scale, 1.0 * 0.05 + 0.5);
+        // Raw 135 through the dead zone 40: (135-40)/(255-40)*255 = 112.67 -> 112; x 1.0 = 112.
+        assert_eq!(stick_byte_scaled(135, 1.0), 112);
+        // x 1.5 = 168; x 0.55 = 61.6 -> 61; x 2.0 = 224; the top of the range, 255 x 1.5, is 255.
+        assert_eq!(stick_byte_scaled(135, 1.5), 168);
+        assert_eq!(stick_byte_scaled(135, 0.55), 61);
+        assert_eq!(stick_byte_scaled(255, 1.5), 255);
+        // Under the dead zone the byte stays 0 at any scale.
+        assert_eq!(stick_byte_scaled(39, 1.5), 0);
     }
 
     /// `[Joystick] Invert` (`0x753893`): default 0, any non-zero dword is set.
