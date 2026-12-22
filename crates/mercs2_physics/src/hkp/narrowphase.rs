@@ -2325,3 +2325,39 @@ mod fn_vectors_p2_physics_5 {
         assert!(bad.is_empty(), "{} words differ: {bad:#?}", bad.len());
     }
 }
+
+/// The exe's own bytes (`tests/fn_vectors/00928b00.vec`, run by `mercs2_probe fn-vectors`) against the port's
+/// `quicksort_by_u32_key` (private, so the test lives in this file). `FUN_00928B00` is the exe's Hoare sort of 0x20-byte
+/// records by unsigned min.x; its tail jumps through SecuROM slot `0x02450054` into the native body `0x4FBA5C` (the dump),
+/// which the harness runs.
+#[cfg(test)]
+mod fn_vectors {
+    use super::quicksort_by_u32_key;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    #[test]
+    fn fn_00928b00_hoare_sort_of_records() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/00928b00.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00928b00"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.cases.len(), 400);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            // inputs: [0] = the records (6 x 0x20 bytes), [1] = lo, [2] = hi; outputs: [0] = the records after the exe's sort
+            let (lo, hi) = (c.input_u32(1) as i32, c.input_u32(2) as i32);
+            let mut recs: Vec<[u8; 32]> = c.inputs[0]
+                .chunks_exact(32)
+                .map(|r| <[u8; 32]>::try_from(r).expect("32-byte record"))
+                .collect();
+            quicksort_by_u32_key(&mut recs, |r| word(r, 0), lo, hi);
+            let got: Vec<u8> = recs.concat();
+            assert_eq!(got, c.outputs[0], "case {} lo {lo} hi {hi}: the records after the sort", c.index);
+        }
+    }
+}
