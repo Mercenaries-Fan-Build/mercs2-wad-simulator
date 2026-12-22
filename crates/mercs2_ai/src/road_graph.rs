@@ -103,11 +103,6 @@ fn diff(a: f32, b: f32) -> f32 {
     (a - b).abs()
 }
 
-/// `fistp` in the x87's round-to-nearest-even mode.
-fn round_even(v: f64) -> i64 {
-    v.round_ties_even() as i64
-}
-
 /// `fistp qword` with the control word's rounding set to truncate (`or 0xC00`), the low word kept; out of the
 /// 64-bit range (or NaN) the x87 stores the integer indefinite, whose low word is 0.
 fn trunc_low(v: f64) -> u32 {
@@ -115,6 +110,16 @@ fn trunc_low(v: f64) -> u32 {
         return 0;
     }
     (v.trunc() as i64) as u32
+}
+
+/// `fistp dword` with the control word's rounding set to truncate (`0x4FE506` / `0x4FE50F`, `0x4FE571` / `0x4FE57A`),
+/// the low word kept (`0x4FE517`, `0x4FE582`); out of the 32-bit range (or NaN) the x87 stores `0x80000000`, whose low
+/// word is 0.
+fn trunc_dword_low(v: f64) -> u32 {
+    if v.is_nan() || v >= 2147483648.0 || v <= -2147483649.0 {
+        return 0;
+    }
+    (v.trunc() as i32) as u32 & 0xFFFF
 }
 
 /// Whether a `LaneData` row has a lane of type 0 (words 0, 4, 8, 12; `0x4FDB0B..0x4FDB20`).
@@ -264,18 +269,18 @@ impl RoadGraph {
         }
     }
 
-    /// `0x4FE450`: the node nearest `from` and the node nearest `to`, by `|dz| + |dx|` rounded to an integer and cut to
+    /// `0x4FE450`: the node nearest `from` and the node nearest `to`, by `|dz| + |dx|` truncated to an integer and cut to
     /// 16 bits, the first of equals kept. No node: both [`NO_NODE`].
     pub fn nearest_nodes(&self, from: [f32; 3], to: [f32; 3]) -> (u16, u16) {
         let (mut best_from, mut best_to) = (u32::MAX, u32::MAX);
         let (mut from_node, mut to_node) = (NO_NODE, NO_NODE);
         for (i, n) in self.nodes.iter().enumerate() {
-            let d = (round_even(f64::from(diff(n.pos[2], to[2])) + f64::from(diff(n.pos[0], to[0]))) as u32) & 0xFFFF;
+            let d = trunc_dword_low(f64::from(diff(n.pos[2], to[2])) + f64::from(diff(n.pos[0], to[0])));
             if d < best_to {
                 to_node = i as u16;
                 best_to = d;
             }
-            let d = (round_even(f64::from(diff(n.pos[2], from[2])) + f64::from(diff(n.pos[0], from[0]))) as u32) & 0xFFFF;
+            let d = trunc_dword_low(f64::from(diff(n.pos[2], from[2])) + f64::from(diff(n.pos[0], from[0])));
             if d < best_from {
                 from_node = i as u16;
                 best_from = d;
@@ -817,6 +822,18 @@ mod tests {
         // to (0, 0): node 1 is 10.4 -> 10, node 0 is 10, node 2 is 3; from (10, 10): node 0 is 10, node 1 is 10.4 -> 10.
         assert_eq!(g.nearest_nodes([10.0, 0.0, 10.0], [0.0; 3]), (0, 2));
         assert_eq!(RoadGraph::default().nearest_nodes([1.0; 3], [2.0; 3]), (NO_NODE, NO_NODE));
+    }
+
+    #[test]
+    fn nearest_nodes_truncates_the_distance_like_the_exe() {
+        let node = |x: f32, z: f32| RoadNode { pos: [x, 0.0, z], ..Default::default() };
+        // 0x4FE4FA..0x4FE513: fistp dword with the truncate control word. 10.75 -> 10 beats 11; rounding gave 11 = 11
+        // and kept node 0.
+        let g = RoadGraph { nodes: vec![node(11.0, 0.0), node(10.75, 0.0)], ..Default::default() };
+        assert_eq!(g.nearest_nodes([0.0; 3], [0.0; 3]), (1, 1));
+        // Beyond the dword range fistp stores 0x80000000, low word 0 (0x4FE517).
+        assert_eq!(trunc_dword_low(3.0e9), 0);
+        assert_eq!(trunc_dword_low(65537.9), 1);
     }
 
     #[test]
