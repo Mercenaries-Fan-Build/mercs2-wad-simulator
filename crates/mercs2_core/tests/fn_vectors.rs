@@ -444,3 +444,30 @@ fn fn_0070ee10_smooth_vec3() {
         }
     }
 }
+
+/// `0x96BC7C`, `D3DXQuaternionNormalize` (the exe's `jmp` thunk into `d3dx9_36.dll`, whose body the harness maps from the memory
+/// dump and runs): every row is compared bit for bit with [`mercs2_core::d3dx::quaternion_normalize`], except the rows the
+/// harness marks (`# nan:` lines: two NaN operands in one SSE instruction, where the emulator is known to differ from the
+/// processor), which are not evidence. The exe's invalid-operation NaN `0xFFC00000` and this host's `0x7FC00000` are the
+/// one pair `host_default_nan` allows (zero and infinite quaternions).
+#[test]
+fn fn_0096bc7c_quaternion_normalize() {
+    use mercs2_core::d3dx::quaternion_normalize;
+    let v = load(include_str!("fn_vectors/0096bc7c.vec"), "0x0096bc7c");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (307, 0));
+    let mut compared = 0;
+    for c in ok {
+        if !v.is_evidence(c.index) {
+            continue;
+        }
+        let q = [0usize, 4, 8, 12].map(|o| f32::from_bits(word(&c.inputs[1], o)));
+        let got = quaternion_normalize(q);
+        for (i, g) in got.iter().enumerate() {
+            let exe = word(&c.outputs[1], 4 * i);
+            assert!(g.to_bits() == exe || host_default_nan(g.to_bits(), exe), "case {} component {i} q {q:?}: port {:#010x} exe {exe:#010x}", c.index, g.to_bits());
+        }
+        compared += 1;
+    }
+    assert!(compared >= 300, "{compared} rows are evidence");
+}
