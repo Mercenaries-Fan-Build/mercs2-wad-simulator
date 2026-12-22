@@ -72,7 +72,6 @@ mod support {
 use mercs2_anim::graph::{BoneTable, BonePose, Track};
 use mercs2_anim::foot_placement::{EntityTransform, FootPlacement};
 use mercs2_anim::pose::{quat_axis_angle, quat_from_rotation, HkaPose};
-use mercs2_formats::fn_vectors::End;
 use support::{all_returned, floats, load, same_f32, snan_row, word};
 
 const FN_8781C0: &str = include_str!("fn_vectors/008781c0.vec");
@@ -122,40 +121,76 @@ fn fn_00738290_fill_mask() {
 }
 
 /// `0x744FD0` (`FootPlacement::update`) against the exe under the mid-mission dump: `tests/fn_vectors/00744fd0.yaml`.
-/// Tested-part. Compared on every row: the offset, `clamp(target*dt*4 + offset, -0.5, 0.5)` (the image's constants).
-/// The enabled byte is compared as a copy of the `selected` argument, which the port takes from its caller: the exe's
-/// selection (`0x64A090`, the handle table) is not on this list. Not compared: the position, orientation and stamp, which
-/// the exe takes from `0x665AF0` (not on this list); the stamp rule needs the entity's stamp, which the exe does not expose.
+/// Tested-part. Compared on every row: the offset, `clamp(target*dt*4 + offset, -0.5, 0.5)` (the image's constants), bit
+/// for bit; the stamp rule (`cmp [+0x50], [esp+0x1c]; jbe`: the larger of the object's stamp and the entity's, plus one);
+/// and where the entity's position (`+0x44..+0x4F`) and orientation (`+0x54..+0x63`) land in the object. For the last two
+/// the exe's own stored values are fed back to the port as the entity's: `0x665AF0` is not on this list, so the entity's
+/// values are not an independent input, and the comparison pins the layout and the copy, not what `0x665AF0` answers (the
+/// spec's entity key is 0, so the words are the stack's). The entity's stamp is not stored by the exe; it is recovered from
+/// the stored stamp (`out != in + 1` gives `out - 1`; otherwise it was at most `in`, and both `in` and `0` are tried).
+/// Not compared: the branch where the entity's stamp is the larger (needs a key with a transform), and the enabled byte. The port takes it as the argument `selected`, which the exe computes from the handle
+/// table (`0x64A090`, table `[0x17C012C]`, record flags `& 4`); no port item does that selection, so feeding the exe's
+/// byte in and reading it back (done below) proves only that `update` stores its argument.
 #[test]
 fn fn_00744fd0_offset() {
     let v = load(FN_744FD0, "0x00744fd0");
-    assert_eq!(v.cases.len(), 126, "the spec's cases");
+    assert_eq!(v.cases.len(), 127, "the spec's cases");
     all_returned(&v.cases);
-    let mut compared = 0;
+    let (mut compared, mut stamp_above, mut stamp_not_above) = (0, 0, 0);
     for c in &v.cases {
-        // Inputs: the object (+0x3C offset, +0x40 target), the stack float dt. Output: the object.
+        // Inputs: the object (+0x3C offset, +0x40 target, +0x50 stamp), the stack float dt. Output: the object.
         let (offset_in, target) = (word(&c.inputs[0], 60), word(&c.inputs[0], 64));
         let dt = word(&c.inputs[2], 0);
         let snan = snan_row(&[offset_in, target, dt]);
-        let exe_enabled = c.outputs[0][0x65] != 0;
-        // The exe writes the offset (+0x3C), the position and stamp and orientation (+0x44..+0x64) and the enabled byte (+0x65)
+        let out = &c.outputs[0];
+        let exe_enabled = out[0x65] != 0;
+        // The exe writes the offset (+0x3C), the position, stamp and orientation (+0x44..+0x63) and the enabled byte (+0x65)
         // and nothing else of the object: every other byte is the input's.
-        for (i, (&o, &x)) in c.outputs[0].iter().zip(c.inputs[0].iter()).enumerate() {
+        for (i, (&o, &x)) in out.iter().zip(c.inputs[0].iter()).enumerate() {
             if !((0x3C..0x64).contains(&i) || i == 0x65) {
                 assert_eq!(o, x, "case {}: byte 0x{i:X} is not written by the exe", c.index);
             }
         }
-        let mut f = FootPlacement::constructed();
-        f.offset = f32::from_bits(offset_in);
-        f.target = f32::from_bits(target);
-        // The entity's values are not inputs to the offset: the exe's are not read back, so any value is fine here.
-        let entity = EntityTransform { position: [0.0; 3], stamp: 0, orientation: [0.0, 0.0, 0.0, 1.0] };
-        f.update(f32::from_bits(dt), exe_enabled, &entity);
-        same_f32(&format!("case {} offset", c.index), word(&c.outputs[0], 60), f.offset.to_bits(), snan);
-        assert_eq!(f.enabled, exe_enabled, "case {}: the enabled byte is the selection", c.index);
+        let in_stamp = word(&c.inputs[0], 0x50);
+        let out_stamp = word(out, 0x50);
+        let entity_stamps: Vec<u32> = if out_stamp != in_stamp.wrapping_add(1) {
+            vec![out_stamp.wrapping_sub(1)]
+        } else if in_stamp == 0 {
+            vec![0]
+        } else {
+            vec![in_stamp, 0]
+        };
+        if entity_stamps.iter().any(|&e| e > in_stamp) {
+            stamp_above += 1;
+        } else {
+            stamp_not_above += 1;
+        }
+        let float3 = |at: usize| [0, 1, 2].map(|i| f32::from_bits(word(out, at + 4 * i)));
+        let orientation = [0, 1, 2, 3].map(|i| f32::from_bits(word(out, 0x54 + 4 * i)));
+        for &entity_stamp in &entity_stamps {
+            let mut f = FootPlacement::constructed();
+            f.offset = f32::from_bits(offset_in);
+            f.target = f32::from_bits(target);
+            f.stamp = in_stamp;
+            let entity = EntityTransform { position: float3(0x44), stamp: entity_stamp, orientation };
+            f.update(f32::from_bits(dt), exe_enabled, &entity);
+            same_f32(&format!("case {} offset", c.index), word(out, 60), f.offset.to_bits(), snan);
+            assert_eq!(f.stamp, out_stamp, "case {}: the stamp after the update (entity stamp {entity_stamp})", c.index);
+            for (i, p) in f.position.iter().enumerate() {
+                assert_eq!(p.to_bits(), word(out, 0x44 + 4 * i), "case {}: position {i}", c.index);
+            }
+            for (i, o) in f.orientation.iter().enumerate() {
+                assert_eq!(o.to_bits(), word(out, 0x54 + 4 * i), "case {}: orientation {i}", c.index);
+            }
+            assert_eq!(f.enabled, exe_enabled, "case {}: update stores its argument (circular: the exe's byte was the input)", c.index);
+        }
         compared += 1;
     }
-    assert_eq!(compared, 126);
+    assert_eq!(compared, 127);
+    // The entity's stamp is the stack's word (the key 0 has no transform), never above the object's: the branch that takes
+    // the entity's stamp plus one when it is the larger is reached only with a key that has a transform, which the spec
+    // does not give (so that branch is not compared against the exe).
+    assert_eq!((stamp_above, stamp_not_above), (0, 127));
 }
 
 /// `0x88D4F0` (`hkQuaternion::set(const hkRotation&)`) against the exe under the mid-mission dump: `tests/fn_vectors/0088d4f0.yaml`.
@@ -187,47 +222,51 @@ fn fn_0088d4f0_quat_from_rotation() {
     assert_eq!(compared, 225);
 }
 
+// OPEN 0x88D400: four rows (cases 60, 61, 72, 73 of `fn_vectors/0088d400.vec`) give the port a different cosine than the
+// exe. Inputs: the angle `+f32::MAX` (0x7F7FFFFF) with a zero axis (case 60), `-f32::MAX` with a zero axis (61), and the
+// angle `+-f32::MAX` with every axis component `+-f32::MAX` (72, 73). The half angle is >= 2^63, where the exe's msvcr80
+// `_CIsin` / `_CIcos` (run from the dump) reduce it with the 66-bit pi of `fldpi` and answer cos = 0xBE0DF6C0 (-0.138637),
+// sin = 0.9904 (case 72: x = y = z = 0x7F7D8723); the port's f64 `sin` / `cos` reduce exactly and give cos = 0xBF7669F3
+// (-0.962554, the true value of cos(1.70141e38), checked with mpmath) and sin = 0.2711 (case 72: x = y = z = 0x7E8ACC3B).
+// The port is the mathematically correct value; the exe's is its x87 reduction. Not changed here (port code is main's).
+// Can shipped data reach it? The port's callers (graph.rs:742/743 yaw and lean, ik.rs:112 knee angle, pose.rs:374/392,
+// soldier.rs:297) pass angles of a few radians; an angle of 2^64 or more is not a pose angle (INFERRED, not traced to every
+// one of the exe's 30 callers). Whether the harness's x87 `fprem1` is the processor's is INFERRED.
+const OPEN_HUGE_CASES: [u32; 4] = [60, 61, 72, 73];
+
 /// `0x88D400` (the quaternion of an angle about an axis, `(axis.xyz * sin(h), cos(h))`, `h = angle / 2`) against the
-/// port's `quat_axis_angle`. Tested-part:
-/// - Compared bit for bit (the four output words; a signalling-NaN row by the rule above): every returned row with
-///   `|angle| < 2^64`, which is 266 rows.
-/// - Not compared, 4 rows: `angle = +-f32::MAX`, so `h >= 2^63`. There the exe's CRT sine and cosine (`_CIsin` /
-///   `_CIcos`, msvcr80.dll, run in the harness) return values the port's f64 `sin` / `cos` do not: the port reduces the
-///   argument correctly and the exe's x87-range path does not. Open: matching it means modelling that x87 path (the
-///   harness's x87 is the emulator's, INFERRED for real hardware), and no check here says a game path reaches such an
-///   angle.
-/// - Not compared, 8 rows: `angle` infinite or NaN; the CRT's error path calls `GetModuleHandleA`, which the harness has
-///   no model for (`left`).
+/// port's `quat_axis_angle`. Every one of the 278 rows returned. 274 are compared bit for bit (the four output words; a
+/// signalling-NaN row by the rule above), including the infinite and NaN angles (the spec gives the C runtime's error
+/// path its thread block). The four rows of [`OPEN_HUGE_CASES`] differ (OPEN, above): for them the test pins the exe's
+/// own answer from the vectors and that the port's cosine is the correctly reduced one, so the difference stays visible.
 #[test]
 fn fn_0088d400_quat_axis_angle() {
     let v = load(FN_88D400, "0x0088d400");
-    let (mut compared, mut left, mut huge) = (0, 0, 0);
+    assert_eq!(v.cases.len(), 278, "the spec's cases");
+    all_returned(&v.cases);
+    let (mut compared, mut open) = (0, 0);
     for c in &v.cases {
         // Inputs: out (empty: an output), axis (16 bytes: x, y, z, w; the w word is read by the exe and never reaches
         // the output), angle (4 bytes).
         let axis_words = floats(&c.inputs[1]);
         let angle_bits = word(&c.inputs[2], 0);
-        let angle = f32::from_bits(angle_bits);
-        if c.end != End::Returned {
-            assert!(!angle.is_finite(), "case {} ended {:?} on a finite angle", c.index, c.end);
-            left += 1;
-            continue;
-        }
-        if angle.abs() >= 18_446_744_073_709_551_616.0 {
-            assert_eq!(angle.abs(), f32::MAX, "case {}: the only huge angles in the vectors are +-f32::MAX", c.index);
-            huge += 1;
-            continue;
-        }
         let snan = snan_row(&[axis_words[0], axis_words[1], axis_words[2], axis_words[3], angle_bits]);
         let axis = [0, 1, 2, 3].map(|i| f32::from_bits(axis_words[i]));
-        let rust = quat_axis_angle(axis, angle);
+        let rust = quat_axis_angle(axis, f32::from_bits(angle_bits));
         let exe = floats(&c.outputs[0]);
+        if OPEN_HUGE_CASES.contains(&c.index) {
+            assert_eq!(f32::from_bits(angle_bits).abs(), f32::MAX, "case {}", c.index);
+            assert_eq!(exe[3], 0xBE0D_F6C0, "case {}: the exe's cosine of the huge half angle", c.index);
+            assert_eq!(rust[3].to_bits(), 0xBF76_69F3, "case {}: the port's cosine of the huge half angle", c.index);
+            open += 1;
+            continue;
+        }
         for i in 0..4 {
-            same_f32(&format!("case {} lane {i}", c.index), exe[i], rust[i].to_bits(), snan);
+            same_f32(&format!("case {} lane {i} (angle {angle_bits:#010X})", c.index), exe[i], rust[i].to_bits(), snan);
         }
         compared += 1;
     }
-    assert_eq!((compared, huge, left), (266, 4, 8), "the rows compared, the huge angles not compared, the infinite and NaN angles left");
+    assert_eq!((compared, open), (274, 4));
 }
 
 /// The twelve floats of a bone record, bit for bit, in the order the exe lays them out (`+0x00`, `+0x10`, `+0x20`).
