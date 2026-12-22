@@ -1,0 +1,19 @@
+# 0x00842D00: PacketBuffer partial reset. ecx = the buffer; writes +0x1C (0), +0 +4 (-1), +8 +0xA (u16 0), +0x20 (byte 0).
+# No branches. Bytes the function leaves alone (+0xC +0x10 +0x14 +0x18 and past +0x24) are in the buffer to show it.
+function: 0x00842D00
+name: fn_00842d00
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x30, fields: [
+      {name: id0, offset: 0, kind: int}, {name: id1, offset: 4, kind: int},
+      {name: pos, offset: 8, kind: u16}, {name: cap, offset: 0xA, kind: u16},
+      {name: f0c, offset: 0xC, kind: int}, {name: f10, offset: 0x10, kind: int},
+      {name: f14, offset: 0x14, kind: u8}, {name: f18, offset: 0x18, kind: int},
+      {name: f1c, offset: 0x1C, kind: int}, {name: f20, offset: 0x20, kind: u8},
+      {name: f24, offset: 0x24, kind: int}, {name: f28, offset: 0x28, kind: int}, {name: f2c, offset: 0x2C, kind: int}]}
+capture: [eax, "out:ecx"]
+cases:
+  - {}
+  - {ecx: {id0: 7, id1: 9, pos: 5, cap: 8, f0c: 1, f10: "0xFFFFFFFF", f14: 3, f18: 4, f1c: "0x12345678", f20: 1}}
+generate: {seed: 12, count: 40, edges: true}
