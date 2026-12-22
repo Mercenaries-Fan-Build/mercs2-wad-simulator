@@ -1,0 +1,39 @@
+# 0x008A9BC0, cdecl, RET 0 (the caller pops the four stack arguments): segment_closest_point(p, A, B, out).
+#
+# Listing (pc-v10, read in pass 2):
+#   [ebp+8] = p (arg 0, EAX; reads x, y, z only), [ebp+0xC] = A (arg 1, ECX; reads x, y, z, w),
+#   [ebp+0x10] = B (arg 2, EDX; reads x, y, z, w), [ebp+0x14] = out (arg 3; writes x, y, z, w; returned in EAX)
+#   0x8A9BCF..0x8A9C1C  d = A - p (x, y, z) at [esp+0x20..0x28]; seg v = B - A (x, y, z, w) at [esp+0x10..0x1C]
+#   0x8A9C1E..0x8A9C3A  L = len2 = v.x^2 + v.y^2 + v.z^2 at [esp+0xC]
+#   0x8A9C3E..0x8A9C5E  dot = v . d, stored, then negated: m = -(v . d) = v . (p - A) at [esp+0x8]
+#   0x8A9C62..0x8A9C71  FCOM m against 0; C0 or C3 (m <= 0) with ordered compare goes to 0x8A9C73: out = A
+#   0x8A9C98..0x8A9CA6  FCOM L against m: L <= m (ordered) goes to 0x8A9CB2: out = B
+#   0x8A9CCC..0x8A9CF9  s = m / L (FDIVP); out = A + s * v, four lanes (out.w = A.w + s * v.w)
+#   Unordered compares (NaN in m or L) take the next step: m unordered goes on to the L test, L unordered divides.
+#
+# Reads before writing: the three pointers and their fields above. Globals: none. Callees: none.
+# Writes: out (16 bytes) and the stack scratch. Returns out in EAX, the pointer the caller passed; the port returns the point.
+#
+# The spec runs the x87 code in the control word 0x027F (the main thread's, as the other x87 specs here).
+# Branches reached by the cases: out = A (m <= 0), out = B (L <= m), the interior point (s = m / L), unordered m and L
+# (NaN in an input), a zero-length segment, and the generated edge values.
+function: 0x008a9bc0
+name: segment_closest_point
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: p, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}]}
+  - {name: a, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: fc, offset: 12, kind: f32, default: 0.0}]}
+  - {name: b, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: fc, offset: 12, kind: f32, default: 0.0}]}
+  - {name: out, kind: out, size: 0x10}
+capture: ["out:out"]
+cases:
+  - {}
+  - {p: {f0: 0.5}}
+  - {p: {f0: 2.0}, b: {f0: 1.0}}
+  - {p: {f0: -2.0}, b: {f0: 1.0}}
+  - {p: {f0: 0.5}, b: {f0: 1.0, f4: 1.0}}
+  - {p: {f0: 0.5}, a: {fc: 1.0}, b: {f0: 1.0, fc: 2.0}}
+  - {a: {f0: 0.0}, b: {f0: 0.0}}
+generate: {seed: 1, count: 60, edges: true}
