@@ -841,9 +841,12 @@ mod tests {
         assert!(t.messages.is_empty());
     }
 
-    /// `0x005FEEA0` against the exe over `tests/fn_vectors/005feea0.yaml` (10 returned cases). Kinds 0, 1, 3 and 4 return at
-    /// once in the exe, so the port posts nothing for them, and the exe leaves the queue count (`0x01228CB0`) as it was.
-    /// Kinds 2 and 5 are not in the spec: their row lookup reads `fs:[0x2C]`, which the emulator does not map.
+    /// `0x005FEEA0` against the exe over `tests/fn_vectors/005feea0.yaml` (26 returned cases: the kinds that return at once,
+    /// kinds 2 and 5 on a pool with no row (flag bit 3 clear and set), on a pool with the entity's row, a probe collision, and
+    /// the sound queue's last slot and a full queue). The exe's sound queue (`0x01228CB0` count, 32-byte records from
+    /// `0x01228CD8`, capacity 0x200) is the port's `messages`: the port's list starts with as many messages as the exe's
+    /// count, and the record the exe appended is compared with the message the port posted (`{0, entity, 7, 0, -1.0, sound
+    /// set, action, name}`; the words `+0xC`/`+0x10` are the port's `value: None`).
     #[test]
     fn fn_005feea0_door_notification_dispatch() {
         use mercs2_anim::bone_controllers::DoorMessage;
@@ -852,17 +855,44 @@ mod tests {
         assert_eq!(v.header("function"), Some("0x005feea0"));
         assert_eq!(v.header("image_sha256"), Some("8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba"));
         let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().expect("four bytes"));
+        let (mut posted, mut dropped, mut missed) = (0, 0, 0);
         for c in &v.cases {
             assert_eq!(c.end, End::Returned, "case {}", c.index);
             let msg = c.inputs[0].as_slice();
             let kind = word(msg, 0);
-            assert!(![2, 5].contains(&kind), "case {}: kinds 2 and 5 are not in the spec", c.index);
             let door = DoorMessage { kind, entity: word(msg, 4), name: word(msg, 8), flag: 1 };
+            // the pool's rows as the exe's case holds them: key slot j (keys input) with the row word 0 at row j (rows input)
+            let (keys, rows) = (c.inputs[3].as_slice(), c.inputs[5].as_slice());
+            let rows: Vec<(u32, u32)> = (0..4).map(|j| (word(keys, 4 * j), word(rows, 16 * j))).filter(|r| r.0 != u32::MAX).collect();
+            let count_in = word(&c.inputs[1], 0) as usize;
+            let count_out = word(&c.outputs[0], 0) as usize;
             let mut t = SoundTranslator::default();
-            t.door_notification(door, &Fake { rows: Vec::new(), held: 0, surface: None });
-            assert!(t.messages.is_empty(), "case {}: kind {kind} posts nothing", c.index);
-            assert_eq!(c.outputs[0], c.inputs[1], "case {}: the queue count is unchanged", c.index);
+            let filler = Message { order: Order::Stop, object: 0, category: Category::Object, sound_set: 0, action: 0, param: 0, value: None };
+            t.messages = vec![filler; count_in];
+            t.door_notification(door, &Fake { rows, held: 0, surface: None });
+            assert_eq!(t.messages.len(), count_out, "case {} (kind {kind}): the queue count", c.index);
+            if count_out == count_in {
+                if [2, 5].contains(&kind) {
+                    if count_in >= MESSAGES {
+                        dropped += 1;
+                    } else {
+                        missed += 1;
+                    }
+                }
+                continue;
+            }
+            posted += 1;
+            let rec = if count_in == 0x1FF { &c.outputs[2][..] } else { &c.outputs[1][32 * count_in..32 * count_in + 32] };
+            let m = t.messages.last().expect("a message");
+            assert_eq!(
+                (m.order, m.object, m.category, m.value.is_none(), m.sound_set, m.action, m.param),
+                (Order::Start, word(rec, 4), Category::Engine, true, word(rec, 20), word(rec, 24), word(rec, 28)),
+                "case {}: the message the exe queued",
+                c.index
+            );
+            assert_eq!((word(rec, 0), word(rec, 8), word(rec, 12), word(rec, 16)), (0, 7, 0, 0xBF80_0000), "case {}: order, category 7, the unset value", c.index);
         }
+        assert!(posted >= 6 && dropped == 1 && missed >= 4, "posted {posted} dropped {dropped} missed {missed}: the spec reaches the post, the full queue and the misses");
     }
 
     /// `0x0066DAF0` and `0x0066DC60`: an object's creation sound is a start of action `0x390ADD0A` with the wildcard, its
