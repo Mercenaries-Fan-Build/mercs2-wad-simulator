@@ -1,0 +1,32 @@
+name: "0x699A90 (input mapper slot 4: arm the hint record, run the shared update)"
+function: 0x00699a90
+# Entry: ECX = this, [esp+4] = arg; ret 4. Reads [ecx+0x10] (active byte).
+# Body: active == 0 -> [ecx+0x10] = 1, [ecx+8] = 0.0, [ecx+0xC] = arg; then always 0x6974A0(this, arg) (stdcall, two stack
+# words; stood in by a stub).
+# Reached: active 0 (case 1) and active nonzero (case 2).
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - name: update
+    at: 0x006974a0
+    convention: stdcall
+    args:
+      - {name: mapper}
+      - {name: arg}
+    returns: 0
+args:
+  - {name: self, kind: inout, size: 0x30, reg: ecx, fields: [
+      {name: timer, offset: 0x08, kind: f32, min: -100, max: 100, default: 0.5},
+      {name: key, offset: 0x0C, kind: int, default: 0x11},
+      {name: active, offset: 0x10, kind: int, default: 0}]}
+  - {name: arg, kind: int, default: 0}
+capture: [calls, "out:self"]
+cases:
+  - {}
+  - {self: {active: 1}, arg: 0x77}
+  - {self: {active: 0xFF, timer: 3.0}, arg: 0x77}
+  - {self: {active: 0, timer: -2.0}, arg: 0xFFFFFFFF}
+  # the byte at +0x10 only: 0x100 has a clear low byte, so the record arms
+  - {self: {active: 0x100}, arg: 0x33}
+generate: {seed: 13, count: 20, edges: false}
