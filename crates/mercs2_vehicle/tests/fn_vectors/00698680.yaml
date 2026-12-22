@@ -1,0 +1,63 @@
+name: "0x698680 (input mapper: expire the hint record)"
+function: 0x00698680
+# Entry: EDI = this + 8, the hint record {timer f32 +0, key +4, active byte +8}. Reads [0xB9B690] (0.0, read), the context
+# [0xE90AFC], and through 0x648D80 (the exe's own code, ESI = 0xDF9BE0, EAX = -1) the Players-style relation at 0xDF9BE0 and
+# its value array [0xDF9BD4].
+# Body: active == 0 -> return. Timer below [0xB9B690] (comiss; jc, a NaN too) -> skip the removal. Else entity = value of the
+# key's row (0 when the key is not found or the table is empty); context != 0 and entity != 0 -> 0x4B2BA0(context, entity, 0xF)
+# (stdcall, three stack words; a stub). Then active = 0.
+# The relation: a 4-bucket index (multiplier 0x9E3779B9, low bits 1, so keys 1, 5, 9, 13 share home bucket 1): dense rows keys
+# [1, 5, 9] values [0xA1, 0xB2, 0] in buckets 1, 2, 3; bucket 0 empty.
+# Reached: active 0 (case 1); timer < 0 and NaN (skip); timer 0, -0, positive with each of: key hit (1, 5), key hit with
+# value 0 (9), a probe that wraps to the empty bucket (13), a key with an empty home (2), context 0, count 0.
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: prompt
+    at: 0x004b2ba0
+    convention: stdcall
+    args:
+      - {name: context}
+      - {name: entity}
+      - {name: kind}
+    returns: 0
+args:
+  - {name: edi, kind: inout, size: 0x10, reg: edi, fields: [
+      {name: timer, offset: 0, kind: f32, min: -10, max: 10, default: 1.0},
+      {name: key, offset: 4, kind: int, default: 1},
+      {name: active, offset: 8, kind: int, default: 1}]}
+  - {name: context, kind: global, address: 0x00E90AFC, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x4444}]}
+  - {name: tab, kind: global, address: 0x00DF9BD4, size: 0x60, fields: [
+      {name: values_ptr, offset: 0x00, kind: int, default: 0x00DF9C00},
+      {name: count, offset: 0x0C, kind: int, default: 3},
+      {name: buckets, offset: 0x14, kind: int, default: 4},
+      {name: mult, offset: 0x18, kind: int, default: 0x9E3779B9},
+      {name: keys_ptr, offset: 0x1C, kind: int, default: 0x00DF9C10},
+      {name: slots_ptr, offset: 0x20, kind: int, default: 0x00DF9C20},
+      {name: v0, offset: 0x2C, kind: int, default: 0xA1},
+      {name: v1, offset: 0x30, kind: int, default: 0xB2},
+      {name: v2, offset: 0x34, kind: int, default: 0},
+      {name: k0, offset: 0x3C, kind: int, default: 1},
+      {name: k1, offset: 0x40, kind: int, default: 5},
+      {name: k2, offset: 0x44, kind: int, default: 9},
+      {name: s0, offset: 0x4C, kind: int, default: 0xFFFFFFFF},
+      {name: s1, offset: 0x50, kind: int, default: 0},
+      {name: s2, offset: 0x54, kind: int, default: 1},
+      {name: s3, offset: 0x58, kind: int, default: 2}]}
+capture: [calls, "out:edi"]
+cases:
+  - {edi: {active: 0}}
+  - {edi: {timer: -1.0}}
+  - {edi: {timer: "nan"}}
+  - {edi: {timer: 0.0}}
+  - {edi: {timer: "-0"}}
+  - {edi: {timer: 2.5}}
+  - {edi: {timer: 2.5, key: 5}}
+  - {edi: {timer: 2.5, key: 9}}
+  - {edi: {timer: 2.5, key: 13}}
+  - {edi: {timer: 2.5, key: 2}}
+  - {edi: {timer: 2.5, key: 0}}
+  - {edi: {timer: 2.5}, context: {v: 0}}
+  - {edi: {timer: 2.5}, tab: {count: 0}}
+  - {edi: {timer: 0.0, active: 0x100}}
+  - {edi: {timer: -1.0, active: 7}, context: {v: 0}}
