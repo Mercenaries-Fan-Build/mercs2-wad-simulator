@@ -1,0 +1,31 @@
+# 0x0073ED70: LandMovement's backwards-mode leave (`leave_back`). Exe (ghidra_decompile, pc-v10): `this` is in EAX (the
+# decompile's `in_EAX`). For each of 13 node words holding a track pointer, in order +0x38C, +0x390, +0x394, +0x6F4,
+# +0x6F8, +0x6FC, +0xB80, +0xD44, +0xF08, +0xB8C, +0xD50, +0xF14, +0x1198: if the track's flags (+0x1E) bit 0x08 is set,
+# progress (+0x08) = 1.0 - progress; the rate (+0x0C) = [0xBEAC00] (0x40555555, FADE_RATE = 1/0.3); flags &= ~0x08.
+# Then the three velocity words +0x1568, +0x156C, +0x1570 = [0xBEAA2C] (-0.0) - x. The track objects are heap buffers
+# placed by the probe (the pool step is `(addr + size + 0x10F) & !0xF`, `this` first at 0x0E000100, size 5528): the 13
+# tracks are at 0x0E0017A0, 0x0E0018D0, 0x0E001A00, 0x0E001B30, 0x0E001C60, 0x0E001D90, 0x0E001EC0, 0x0E001FF0,
+# 0x0E002120, 0x0E002250, 0x0E002380, 0x0E0024B0, 0x0E0025E0. The first run's `this` output confirms the pointers.
+# Port: crates/mercs2_anim/src/soldier_update.rs `leave_back` (LEAVE_BACK, start_out at FADE_RATE, the velocity turn).
+function: 0x0073ed70
+name: "LandMovement backwards leave (13 tracks start fading out at 1/0.3, velocity turns round)"
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: self, kind: this, size: 5528, reg: eax, fields: [{name: tk0, offset: 0x38C, kind: ptr, to: t0}, {name: tk1, offset: 0x390, kind: ptr, to: t1}, {name: tk2, offset: 0x394, kind: ptr, to: t2}, {name: tk3, offset: 0x6F4, kind: ptr, to: t3}, {name: tk4, offset: 0x6F8, kind: ptr, to: t4}, {name: tk5, offset: 0x6FC, kind: ptr, to: t5}, {name: tk6, offset: 0xB80, kind: ptr, to: t6}, {name: tk7, offset: 0xD44, kind: ptr, to: t7}, {name: tk8, offset: 0xF08, kind: ptr, to: t8}, {name: tk9, offset: 0xB8C, kind: ptr, to: t9}, {name: tk10, offset: 0xD50, kind: ptr, to: t10}, {name: tk11, offset: 0xF14, kind: ptr, to: t11}, {name: tk12, offset: 0x1198, kind: ptr, to: t12}, {name: vx, offset: 0x1568, kind: f32, min: -8, max: 8}, {name: vy, offset: 0x156C, kind: f32, min: -8, max: 8}, {name: vz, offset: 0x1570, kind: f32, min: -8, max: 8}]}
+  - {name: t0, kind: heap, size: 36, fields: [{name: progress, offset: 8, kind: f32, min: 0, max: 1}, {name: rate, offset: 12, kind: f32, min: 0, max: 10}, {name: flags, offset: 30, kind: u8, min: 0, max: 255}]}
+  - {name: t1, kind: heap, size: 36, fields: [{name: progress, offset: 8, kind: f32, min: 0, max: 1}, {name: rate, offset: 12, kind: f32, min: 0, max: 10}, {name: flags, offset: 30, kind: u8, min: 0, max: 255}]}
+  - {name: t2, kind: heap, size: 36, fields: [{name: progress, offset: 8, kind: f32, min: 0, max: 1}, {name: rate, offset: 12, kind: f32, min: 0, max: 10}, {name: flags, offset: 30, kind: u8, min: 0, max: 255}]}
+  - {name: t3, kind: heap, size: 36, fields: [{name: progress, offset: 8, kind: f32, min: 0, max: 1}, {name: rate, offset: 12, kind: f32, min: 0, max: 10}, {name: flags, offset: 30, kind: u8, min: 0, max: 255}]}
+  - {name: t4, kind: heap, size: 36, fields: [{name: progress, offset: 8, kind: f32, min: 0, max: 1}, {name: rate, offset: 12, kind: f32, min: 0, max: 10}, {name: flags, offset: 30, kind: u8, min: 0, max: 255}]}
+  - {name: t5, kind: heap, size: 36, fields: [{name: progress, offset: 8, kind: f32, min: 0, max: 1}, {name: rate, offset: 12, kind: f32, min: 0, max: 10}, {name: flags, offset: 30, kind: u8, min: 0, max: 255}]}
+  - {name: t6, kind: heap, size: 36, fields: [{name: progress, offset: 8, kind: f32, min: 0, max: 1}, {name: rate, offset: 12, kind: f32, min: 0, max: 10}, {name: flags, offset: 30, kind: u8, min: 0, max: 255}]}
+  - {name: t7, kind: heap, size: 36, fields: [{name: progress, offset: 8, kind: f32, min: 0, max: 1}, {name: rate, offset: 12, kind: f32, min: 0, max: 10}, {name: flags, offset: 30, kind: u8, min: 0, max: 255}]}
+  - {name: t8, kind: heap, size: 36, fields: [{name: progress, offset: 8, kind: f32, min: 0, max: 1}, {name: rate, offset: 12, kind: f32, min: 0, max: 10}, {name: flags, offset: 30, kind: u8, min: 0, max: 255}]}
+  - {name: t9, kind: heap, size: 36, fields: [{name: progress, offset: 8, kind: f32, min: 0, max: 1}, {name: rate, offset: 12, kind: f32, min: 0, max: 10}, {name: flags, offset: 30, kind: u8, min: 0, max: 255}]}
+  - {name: t10, kind: heap, size: 36, fields: [{name: progress, offset: 8, kind: f32, min: 0, max: 1}, {name: rate, offset: 12, kind: f32, min: 0, max: 10}, {name: flags, offset: 30, kind: u8, min: 0, max: 255}]}
+  - {name: t11, kind: heap, size: 36, fields: [{name: progress, offset: 8, kind: f32, min: 0, max: 1}, {name: rate, offset: 12, kind: f32, min: 0, max: 10}, {name: flags, offset: 30, kind: u8, min: 0, max: 255}]}
+  - {name: t12, kind: heap, size: 36, fields: [{name: progress, offset: 8, kind: f32, min: 0, max: 1}, {name: rate, offset: 12, kind: f32, min: 0, max: 10}, {name: flags, offset: 30, kind: u8, min: 0, max: 255}]}
+capture: ["this", "mem:0x0E0017A0:36", "mem:0x0E0018D0:36", "mem:0x0E001A00:36", "mem:0x0E001B30:36", "mem:0x0E001C60:36", "mem:0x0E001D90:36", "mem:0x0E001EC0:36", "mem:0x0E001FF0:36", "mem:0x0E002120:36", "mem:0x0E002250:36", "mem:0x0E002380:36", "mem:0x0E0024B0:36", "mem:0x0E0025E0:36"]
+generate: {seed: 9, count: 30, edges: false}
