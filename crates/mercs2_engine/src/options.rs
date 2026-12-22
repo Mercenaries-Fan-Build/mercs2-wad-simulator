@@ -195,6 +195,32 @@ pub enum Effect {
     Tutorials(bool),
 }
 
+/// The exponent the gamma slider hands `FUN_0074AE20` (`0x5C11D0..0x5C11ED`, `0x5C10EC..0x5C1117`):
+/// `1.5 − gamma × 0.01`, the stored dword read as unsigned (`0x5C11E0`, `FADD 2^32` when negative).
+/// The slider's 50 is 1.0; 0 is 1.5 (darker), 100 is 0.5 (brighter).
+pub fn gamma_exponent(gamma: i32) -> f32 {
+    (1.5f64 - f64::from(gamma as u32) * f64::from(0.01f32)) as f32
+}
+
+/// The display gamma ramp `FUN_0074AE20` (body `0x0074AE2C`) hands `IDirect3DDevice9::SetGammaRamp(0, 0, ramp)`
+/// (the vtable's `+0x54`): the 256 words of one channel, the same for red, green and blue. Entry `i` is
+/// `255 × (i × 1/255)^exponent` (`__libm_sse2_pow` on doubles, narrowed to a float, × 255.0 as a float,
+/// truncated, above 255 → 255), as a word `v << 8 | v`. An exponent below 1.0 then copies entry 1 over
+/// entry 0 (`0x74AEB9..0x74AEEC`, the limit `0x00B9B664` = 1.0).
+pub fn gamma_ramp(exponent: f32) -> [u16; 256] {
+    let mut ramp = [0u16; 256];
+    for (i, entry) in ramp.iter_mut().enumerate() {
+        let base = i as f32 * f32::from_bits(0x3B80_8081);
+        let power = f64::from(base).powf(f64::from(exponent)) as f32;
+        let v = ((power * 255.0) as i32).min(255) as u16;
+        *entry = v << 8 | v;
+    }
+    if exponent < 1.0 {
+        ramp[0] = ramp[1];
+    }
+    ramp
+}
+
 /// What one command asks of the engine.
 #[derive(Debug, Default, PartialEq)]
 pub struct Reply {
@@ -938,6 +964,9 @@ impl Options {
             reply.effects.push(Effect::Display { width: r.width, height: r.height, refresh: r.refresh, present_immediate: r.present_immediate });
             self.controls.save_mouse()?;
             self.controls.save_joystick()?;
+            if live.joy_sense != committed.joy_sense {
+                reply.effects.push(Effect::Bindings);
+            }
             self.save()?;
             return Ok(reply);
         }
@@ -1373,6 +1402,20 @@ pub(crate) mod tests {
         assert_eq!(var("multiplayerClient"), vec![FlashArg::Bool(false)]);
         assert_eq!(var("LTIServerAccept"), vec![FlashArg::Number(2.0)]);
         assert_eq!(var("LTIServerOnline"), vec![FlashArg::Bool(false)]);
+    }
+
+    /// `FUN_0074AE20`'s ramp, read from its body: exponent `1.5 − g/100` (50 is 1.0), entry `i` =
+    /// trunc(255 × (i/255)^exponent) as `v << 8 | v`, entry 0 copied from entry 1 below 1.0.
+    #[test]
+    fn the_gamma_ramp_follows_the_exes_curve() {
+        assert_eq!((gamma_exponent(50), gamma_exponent(0), gamma_exponent(100)), (1.0, 1.5, 0.5));
+        let bright = gamma_ramp(gamma_exponent(100));
+        assert_eq!((bright[1], bright[0], bright[255]), (0x0F0F, 0x0F0F, 0xFFFF)); // 255 × (1/255)^0.5 = 15.97
+        let dark = gamma_ramp(gamma_exponent(0));
+        assert_eq!((dark[0], dark[128], dark[255]), (0, 0x5A5A, 0xFFFF)); // 255 × (128/255)^1.5 = 90.7
+        let flat = gamma_ramp(gamma_exponent(50));
+        assert_eq!((flat[0], flat[255]), (0, 0xFFFF));
+        assert!(flat.windows(2).all(|w| w[0] <= w[1]));
     }
 
     #[test]
