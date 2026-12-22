@@ -1644,4 +1644,89 @@ mod fn_vectors {
             assert_agree(&c.outputs[1], &motion, signalling_nan_row(c));
         }
     }
+
+    /// The x87 top of stack of a captured `st0` (ten bytes, an 80-bit extended value) as the single-precision bits it
+    /// holds. Every value the vectors of this file take is a single-precision value (a loaded float, or an exact copy of
+    /// one), so the conversion must be exact; anything else fails here.
+    fn st0_f32_bits(b: &[u8]) -> u32 {
+        let mant = u64::from_le_bytes(b[0..8].try_into().expect("eight mantissa bytes"));
+        let se = u16::from_le_bytes([b[8], b[9]]);
+        let sign = u32::from(se >> 15) << 31;
+        let exp = i32::from(se & 0x7FFF);
+        if exp == 0x7FFF {
+            let fraction = ((mant >> 40) as u32) & 0x7F_FFFF;
+            if mant << 1 == 0 {
+                return sign | 0x7F80_0000;
+            }
+            assert!(fraction != 0, "a NaN keeps a fraction in single precision");
+            return sign | 0x7F80_0000 | fraction;
+        }
+        if mant == 0 {
+            return sign;
+        }
+        // The value is mant · 2^(e − 63) with e the unbiased exponent, mant's top bit the integer bit.
+        let e = exp - 16383;
+        if (-126..=127).contains(&e) {
+            assert_eq!(mant & ((1 << 40) - 1), 0, "the value is exact in single precision");
+            return sign | (((e + 127) as u32) << 23) | (((mant >> 40) as u32) & 0x7F_FFFF);
+        }
+        let s = -(e + 86);
+        assert!((1..64).contains(&s), "the value is exact in single precision");
+        assert_eq!(mant & ((1 << s) - 1), 0, "the value is exact in single precision");
+        sign | ((mant >> s) as u32)
+    }
+
+    /// `0x008835B0(x, y)`, cdecl, x87: the result is `x` when `y < x`, else `y` (equal and unordered give `y`). The captures
+    /// are `eax` and `st0`. `eax` is not compared: it holds a scratch stack address of the exe (the float result is in
+    /// `st0`). The port's [`larger`] is compared on every row.
+    #[test]
+    fn fn_008835b0_larger_of_x_and_y_is_x_only_when_y_is_below_it() {
+        let v = load(include_str!("../../tests/fn_vectors/008835b0.vec"), "0x008835b0");
+        let ok = returned(&v);
+        assert_eq!(ok.len(), 99);
+        for c in ok {
+            let (x, y) = (c.input_f32(0), c.input_f32(1));
+            let exe = st0_f32_bits(&c.outputs[1]);
+            assert!(same_float(exe, larger(x, y).to_bits(), signalling_nan_row(c)), "x {x:?} y {y:?}: exe {exe:#010x}");
+        }
+    }
+
+    /// `0x008835E0(x, y)`, cdecl, x87: the result is `x` when `y > x`, else `y` (equal and unordered give `y`). The
+    /// captures are as for [`fn_008835b0_larger_of_x_and_y_is_x_only_when_y_is_below_it`].
+    #[test]
+    fn fn_008835e0_smaller_of_x_and_y_is_x_only_when_y_is_above_it() {
+        let v = load(include_str!("../../tests/fn_vectors/008835e0.vec"), "0x008835e0");
+        let ok = returned(&v);
+        assert_eq!(ok.len(), 99);
+        for c in ok {
+            let (x, y) = (c.input_f32(0), c.input_f32(1));
+            let exe = st0_f32_bits(&c.outputs[1]);
+            assert!(same_float(exe, smaller(x, y).to_bits(), signalling_nan_row(c)), "x {x:?} y {y:?}: exe {exe:#010x}");
+        }
+    }
+
+    /// `0x008D4C90(extents, entity)`, fastcall: the depth is `e · 0.2` when the least extent `e` is below 0.5, else 0.1,
+    /// stored at the entity's `+0x48`; the other bytes of the entity are the exe's to leave. The captures are `eax` (the
+    /// x87 status word `FNSTSW AX` leaves, not a result: not compared) and the entity buffer, compared whole with the
+    /// port's [`penetration_depth`] stored at `+0x48`. The vectors reach both branches (checked below).
+    #[test]
+    fn fn_008d4c90_depth_is_point_two_of_the_least_extent_below_half_else_point_one() {
+        let v = load(include_str!("../../tests/fn_vectors/008d4c90.vec"), "0x008d4c90");
+        let ok = returned(&v);
+        assert_eq!(ok.len(), 112);
+        let (mut scaled, mut fixed) = (0usize, 0usize);
+        for c in ok {
+            let ext = lanes(&c.inputs[0], 0);
+            let depth = penetration_depth(&ext);
+            if depth.to_bits() == 0.1f32.to_bits() {
+                fixed += 1;
+            } else {
+                scaled += 1;
+            }
+            let mut entity = c.inputs[1].clone();
+            entity[0x48..0x4C].copy_from_slice(&depth.to_bits().to_le_bytes());
+            assert_agree(&c.outputs[1], &entity, signalling_nan_row(c));
+        }
+        assert!(scaled > 0 && fixed > 0, "the vectors reach both branches");
+    }
 }
