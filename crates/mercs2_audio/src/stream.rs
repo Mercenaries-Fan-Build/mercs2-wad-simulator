@@ -250,6 +250,170 @@ impl StreamWorker {
     }
 }
 
+/// Bytes of a stream read node: the request record `FUN_008273F0` allocates and `FUN_00826E60` fills.
+pub const NODE_SIZE: usize = 0x38;
+
+/// Node `+0x00` buffer start, `+0x04` allocation, `+0x08` / `+0x0C` the file offset's low and high words, `+0x10` the file
+/// handle, `+0x14` size, `+0x18` and `+0x1C` progress words, `+0x20` byte 1 until a buffer is allocated, `+0x21` flag byte
+/// (bit 0 from the caller), `+0x24` clock word, `+0x28` priority byte, `+0x2C` queue link `{next, prev, owner}`.
+const NODE_BUFFER: usize = 0x00;
+const NODE_ALLOCATION: usize = 0x04;
+const NODE_OFFSET_LO: usize = 0x08;
+const NODE_OFFSET_HI: usize = 0x0C;
+const NODE_HANDLE: usize = 0x10;
+const NODE_SIZE_WORD: usize = 0x14;
+const NODE_UNBUFFERED: usize = 0x20;
+const NODE_FLAGS: usize = 0x21;
+const NODE_PRIORITY: usize = 0x28;
+
+/// The mask `FUN_008273F0` applies to the handle it is given: the splice at `0x004E5B00` is `and edi,[0x0245D76C]`, and
+/// those image bytes are `0x7FFFFFFF` (the handle flag [`HANDLE_FLAG`] is dropped).
+pub const REQUEST_HANDLE_MASK: u32 = 0x7FFF_FFFF;
+
+/// What a caller gives `FUN_008273F0`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReadArgs {
+    /// The file handle (stack argument 1 of `FUN_00826E60`).
+    pub handle: u32,
+    /// The file offset's low and high words.
+    pub offset_lo: u32,
+    pub offset_hi: u32,
+    /// Bytes to read.
+    pub size: u32,
+    /// The queue priority: lower is served first.
+    pub priority: u8,
+    /// Bit 0 goes to the node's flag byte.
+    pub flag: u8,
+}
+
+/// A stream read node, the 0x38 bytes the exe's queue holds (`FUN_00826E60`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadNode([u8; NODE_SIZE]);
+
+impl ReadNode {
+    /// A node of zero bytes, as the allocator hands it out (`FUN_0084AC20` with its second argument 1).
+    pub fn zeroed() -> ReadNode {
+        ReadNode([0; NODE_SIZE])
+    }
+
+    /// The node held by `bytes`, which must be [`NODE_SIZE`] long.
+    pub fn from_bytes(bytes: &[u8]) -> Option<ReadNode> {
+        <[u8; NODE_SIZE]>::try_from(bytes).ok().map(ReadNode)
+    }
+
+    /// The node's bytes.
+    pub fn as_bytes(&self) -> &[u8; NODE_SIZE] {
+        &self.0
+    }
+
+    fn word(&self, at: usize) -> u32 {
+        u32::from_le_bytes([self.0[at], self.0[at + 1], self.0[at + 2], self.0[at + 3]])
+    }
+
+    fn set_word(&mut self, at: usize, v: u32) {
+        self.0[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    /// The node's file handle (`+0x10`).
+    pub fn handle(&self) -> u32 {
+        self.word(NODE_HANDLE)
+    }
+
+    /// The node's priority byte (`+0x28`).
+    pub fn priority(&self) -> u8 {
+        self.0[NODE_PRIORITY]
+    }
+
+    /// `FUN_00826E60` (`ESI` = the node, `EAX` = `buffer`): fill the node from `args`; with `buffer` 0 the offset's low 11
+    /// bits are cut off the offset word and added to the size, the size is rounded up to whole `0x800` sectors, and
+    /// `alloc(size)` (the exe calls `[0x00FC3024]`, `FUN_008445B0`) gives the allocation, whose start plus those low bits
+    /// is the buffer start. The link words `+0x2C..+0x34` are cleared.
+    pub fn init(&mut self, buffer: u32, args: &ReadArgs, alloc: impl FnOnce(u32) -> u32) {
+        self.set_word(NODE_OFFSET_HI, args.offset_hi);
+        self.set_word(NODE_BUFFER, buffer);
+        self.set_word(NODE_OFFSET_LO, args.offset_lo);
+        self.set_word(NODE_HANDLE, args.handle);
+        self.set_word(NODE_SIZE_WORD, args.size);
+        self.0[NODE_FLAGS] = (self.0[NODE_FLAGS] & !1) | (args.flag & 1);
+        self.set_word(0x18, 0);
+        self.set_word(0x1C, 0);
+        self.0[NODE_UNBUFFERED] = 1;
+        self.set_word(0x24, 0);
+        self.0[NODE_PRIORITY] = args.priority;
+        self.set_word(0x2C, 0);
+        self.set_word(0x30, 0);
+        self.set_word(0x34, 0);
+        if buffer == 0 {
+            let low = self.word(NODE_OFFSET_LO) & 0x7FF;
+            self.set_word(NODE_OFFSET_LO, self.word(NODE_OFFSET_LO) & 0xFFFF_F800);
+            let rounded = args.size.wrapping_add(low).wrapping_add(0x7FF) & 0xFFFF_F800;
+            self.set_word(NODE_SIZE_WORD, rounded);
+            let allocation = alloc(rounded);
+            self.set_word(NODE_ALLOCATION, allocation);
+            self.set_word(NODE_BUFFER, allocation.wrapping_add(low));
+            self.0[NODE_UNBUFFERED] = 0;
+        }
+    }
+}
+
+/// `FUN_00826F90`: where a new node goes in the request queue, which is kept in ascending order of priority byte and,
+/// among equal priorities, of file handle (unsigned). The walk from the head stops at the first node the new one is below;
+/// a new node that is below none goes last.
+pub fn insert_index(queue: &VecDeque<ReadNode>, new: &ReadNode) -> usize {
+    queue
+        .iter()
+        .position(|n| new.priority() < n.priority() || (new.priority() == n.priority() && new.handle() < n.handle()))
+        .unwrap_or(queue.len())
+}
+
+/// `FUN_00826F90`: put `node` in `queue` at [`insert_index`]; returns the index. The exe also counts the node in the
+/// system object's `+0x14` and signals the worker's event.
+pub fn insert_by_priority(queue: &mut VecDeque<ReadNode>, node: ReadNode) -> usize {
+    let at = insert_index(queue, &node);
+    queue.insert(at, node);
+    at
+}
+
+/// `FUN_008273F0` (with its tail `0x0082742D`): make a read node from `args` (the handle's top bit dropped by
+/// [`REQUEST_HANDLE_MASK`]), fill it as `FUN_00826E60` does and queue it by priority; returns its index. `buffer` is the
+/// buffer the caller supplies, 0 to have `alloc` make one. The exe's failure path for an allocation that answers 0 calls
+/// `FUN_00826F90` with a null node, which faults; a Rust allocation does not fail.
+pub fn create_request(queue: &mut VecDeque<ReadNode>, args: &ReadArgs, buffer: u32, alloc: impl FnOnce(u32) -> u32) -> usize {
+    let mut node = ReadNode::zeroed();
+    let masked = ReadArgs { handle: args.handle & REQUEST_HANDLE_MASK, ..*args };
+    node.init(buffer, &masked, alloc);
+    insert_by_priority(queue, node)
+}
+
+/// The descriptor `FUN_00606D70` (the stream table's read request, the vtable slot after the wave open `FUN_00606CB0`) is
+/// given: `+0x2C` points at the file record whose `+0x08` is the handle (held here as `handle`), `+0x38` / `+0x3C` the file
+/// offset's low and high words, `+0x44` the size, `+0x48` the buffer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReadDescriptor {
+    pub handle: u32,
+    pub offset_lo: u32,
+    pub offset_hi: u32,
+    pub size: u32,
+    pub buffer: u32,
+}
+
+impl ReadDescriptor {
+    /// What `FUN_00606D70` passes `FUN_008273F0`: the read's arguments (priority 0, flag byte 0) and the buffer.
+    pub fn args(&self) -> (ReadArgs, u32) {
+        (
+            ReadArgs { handle: self.handle, offset_lo: self.offset_lo, offset_hi: self.offset_hi, size: self.size, priority: 0, flag: 0 },
+            self.buffer,
+        )
+    }
+
+    /// `FUN_00606D70`: queue the read ([`create_request`]); returns the node's index, which the exe keeps in the table
+    /// object's `+0xF8` as the node's address.
+    pub fn request(&self, queue: &mut VecDeque<ReadNode>, alloc: impl FnOnce(u32) -> u32) -> usize {
+        let (args, buffer) = self.args();
+        create_request(queue, &args, buffer, alloc)
+    }
+}
+
 /// One entry of the table.
 #[derive(Clone, Copy, Debug, Default)]
 struct Entry {
@@ -326,12 +490,21 @@ impl StreamTable {
     pub fn close(&mut self, name: &str) -> bool {
         let h = pandemic_hash_m2(name);
         let Some(i) = self.entries.iter().position(|e| e.path_hash == h || e.alias_hash == h) else { return false };
-        let slot = self.entries[i].handle & !HANDLE_FLAG;
-        self.files[slot as usize] = None;
-        self.free.push(slot);
+        self.release_slot(self.entries[i].handle);
         self.entries[i] = Entry::default();
         self.count -= 1;
         true
+    }
+
+    /// `FUN_00827460`: the slot of `handle` (its [`HANDLE_FLAG`] bit dropped) is closed and goes on top of the free-slot
+    /// stack, which the next opened file takes first. The exe closes the slot's two OS handles with `CloseHandle`; here
+    /// dropping the table's reference to the file closes it.
+    pub fn release_slot(&mut self, handle: u32) {
+        let slot = handle & !HANDLE_FLAG;
+        if let Some(file) = self.files.get_mut(slot as usize) {
+            *file = None;
+        }
+        self.free.push(slot);
     }
 
     /// The file a handle names.
@@ -770,5 +943,62 @@ mod tests {
             assert_eq!(p.sample(last + 1, 0), 0, "past the data");
             assert_eq!(p.sample(0, 0), want[0], "back at the head after a wrap");
         }
+    }
+}
+
+/// `FUN_00827460` against the exe's bytes (`tests/fn_vectors/00827460.vec`): the slot goes back on the free stack.
+#[cfg(test)]
+mod fn_vectors_r2_stream {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// The exe's free-slot stack is an array filled downwards: its top is the word at the count, and a slot freed goes to
+    /// the word below it. The port's free list is a `Vec` whose last element is the top.
+    #[test]
+    fn fn_00827460_release_slot() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/00827460.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00827460"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert!(v.cases.iter().all(|c| c.end == End::Returned), "every row returned");
+        let scratch = std::env::temp_dir().join(format!("mercs2_audio_release_{}", std::process::id()));
+        std::fs::write(&scratch, b"x").expect("write the scratch file");
+        let (mut flagged, mut plain) = (0, 0);
+        for c in &v.cases {
+            let handle = c.input_u32(0);
+            let (table, count, stack) = (&c.inputs[1], word(&c.inputs[2], 0) as usize, &c.inputs[3]);
+            let mut t = StreamTable::default();
+            for _ in 0..8 {
+                let file = File::open(&scratch).expect("open the scratch file");
+                t.files.push(Some(Arc::new(StreamFile { path: scratch.clone(), file: Mutex::new(file) })));
+            }
+            t.free = (count..8).rev().map(|i| word(stack, 4 * i)).collect();
+            t.release_slot(handle);
+            let slot = (handle & !HANDLE_FLAG) as usize;
+            assert!(t.files[slot].is_none(), "case {} the slot's file is closed", c.index);
+            assert_eq!(t.files.iter().filter(|f| f.is_none()).count(), 1, "case {} only that slot", c.index);
+            // The exe's stack after the call, read from its top.
+            let (count_out, stack_out) = (word(&c.outputs[0], 0) as usize, &c.outputs[1]);
+            assert_eq!(count_out, count - 1, "case {} count", c.index);
+            let exe_free: Vec<u32> = (count_out..8).rev().map(|i| word(stack_out, 4 * i)).collect();
+            assert_eq!(t.free, exe_free, "case {} free stack", c.index);
+            // The two handles the exe closes are the slot's two table words, the first one first.
+            let b = &c.outputs[2];
+            assert_eq!(word(b, 0), 2, "case {} closes two handles", c.index);
+            let first = (word(b, 12), word(b, 12 + 12));
+            assert_eq!(first, (word(table, 8 * slot), word(table, 8 * slot + 4)), "case {} handles closed", c.index);
+            if handle & HANDLE_FLAG != 0 {
+                flagged += 1;
+            } else {
+                plain += 1;
+            }
+        }
+        let _ = std::fs::remove_file(&scratch);
+        assert!(flagged > 0 && plain > 0, "{flagged} with the handle flag, {plain} without");
     }
 }
