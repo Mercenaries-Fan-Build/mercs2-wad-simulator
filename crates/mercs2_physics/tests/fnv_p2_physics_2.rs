@@ -126,6 +126,10 @@ fn fn_008bf450_add_ray_hit() {
         }
         col.add_ray_hit(root_address, &body, &out).unwrap_or_else(|e| panic!("case {}: the port refused a 2-level chain: {e}", c.index));
         let o = &c.outputs[0];
+        // the words the exe leaves alone: the vtable (+0) and the two words the function never touches (+8, +0xC)
+        for off in [0usize, 8, 0xC] {
+            assert_eq!(word(o, off), word(inp, off), "case {}: the exe leaves +{off:#x} as it was", c.index);
+        }
         assert_eq!(col.early_out.to_bits(), word(o, 4), "case {}: earlyOut differs", c.index);
         for i in 0..4 {
             assert_eq!(col.hit.normal[i].to_bits(), word(o, 0x10 + 4 * i), "case {}: normal[{i}] differs", c.index);
