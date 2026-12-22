@@ -1,0 +1,27 @@
+name: "FUN_0087C1C0 (quat_shortest_rotation): the shortest rotation between two unit directions, through ecx"
+function: 0x0087C1C0
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x87C1C0..0x87C376): the stack arguments are the two 3-vectors `from` ([ebp+8], ESI) and `to`
+#   ([ebp+0xC], EDI); ECX on entry = the output quaternion (copied to EBX at 0x87C1D6).
+# Dot (PROVEN): (from0 to0 + from1 to1) + from2 to2, stored as a float; compared with the doubles at [0xB11B90] (above:
+#   identity, `fstp; fldz; fst [ebx]..; fld1; fstp [ebx+0xc]`, 0x87C1FD..0x87C20B, RET 8) and [0xB11B88] (below: 0x88D960
+#   `quat_perpendicular(from)` through ECX, 0x87C224..0x87C232, RET 8).
+# Import (PROVEN): the general path (0x87C235 onward) calls `CALL 0x9EE730` (_CIsqrt, `JMP [0xB053AC]`) at 0x87C249, 0x87C2D7
+#   and 0x87C314. `quat_perpendicular` on a unit vector also reaches its own `_CIsqrt`. So only the identity rows return here;
+#   the other rows end `left` at MSVCR80.dll!_CIsqrt.
+args:
+  - {name: from, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -1.0, max: 1.0}, {name: y, offset: 4, kind: f32, min: -1.0, max: 1.0}, {name: z, offset: 8, kind: f32, min: -1.0, max: 1.0}]}
+  - {name: to, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -1.0, max: 1.0}, {name: y, offset: 4, kind: f32, min: -1.0, max: 1.0}, {name: z, offset: 8, kind: f32, min: -1.0, max: 1.0}]}
+  - {name: out, kind: out, reg: ecx, size: 16}
+capture: ["out:out"]
+cases:
+  - {from: {x: 1.0, y: 0.0, z: 0.0}, to: {x: 1.0, y: 0.0, z: 0.0}}
+  - {from: {x: 0.0, y: 0.0, z: 1.0}, to: {x: 0.0, y: 0.0, z: 1.0}}
+  - {from: {x: 0.6, y: 0.8, z: 0.0}, to: {x: 0.6, y: 0.8, z: 0.0}}
+  - {from: {x: 1.0, y: 0.0, z: 0.0}, to: {x: 0.999999, y: 0.0014142, z: 0.0}}
+  - {from: {x: 1.0, y: 0.0, z: 0.0}, to: {x: 0.99998, y: 0.0063245, z: 0.0}}
+  - {from: {x: 1.0, y: 0.0, z: 0.0}, to: {x: 0.0, y: 1.0, z: 0.0}}
+  - {from: {x: 1.0, y: 0.0, z: 0.0}, to: {x: -1.0, y: 0.0, z: 0.0}}
+  - {from: {x: 0.0, y: 0.0, z: 0.0}, to: {x: 0.0, y: 0.0, z: 0.0}}
