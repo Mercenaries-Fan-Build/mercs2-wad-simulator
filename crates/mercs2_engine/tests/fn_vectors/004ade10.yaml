@@ -1,0 +1,18 @@
+# fn-spec: coverage 32/32 instructions (100.0%) by the cases below and the generated ones
+# fn-spec: search: 274 runs, 1 cases
+# 0x004ADE10, type-2 draw command writer: ecx = a texture binding (9 words), edx = eight matrix words, stack = the record (ret 4).
+# Straight code (no branch): the record gets 2 at +0, ecx[0] at +0x2C, the six floats ecx[4..0x18] by fld / fstp at +0x30..+0x44,
+# ecx[0x1C], ecx[0x20] at +0x48, +0x4C, -1 at +8 and the eight matrix words at +0xC..+0x2C (movq). Float edges (NaN, inf,
+# denormal, signalling NaN) are in the generated cases. The record starts as 0xCD bytes, so the words not written show.
+function: 0x004ade10
+name: fn_004ade10
+convention: fastcall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x30, fields: [{name: f0, offset: 0, kind: int, default: 0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: fc, offset: 12, kind: f32, default: 0.0}, {name: f10, offset: 16, kind: f32, default: 0.0}, {name: f14, offset: 20, kind: f32, default: 0.0}, {name: f18, offset: 24, kind: f32, default: 0.0}, {name: f1c, offset: 28, kind: int, default: 0}, {name: f20, offset: 32, kind: int, default: 0}]}
+  - {name: edx, kind: in, size: 0x20, fields: [{name: f0, offset: 0, kind: int, default: 0}, {name: f4, offset: 4, kind: int, default: 0}, {name: f8, offset: 8, kind: int, default: 0}, {name: fc, offset: 12, kind: int, default: 0}, {name: f10, offset: 16, kind: int, default: 0}, {name: f14, offset: 20, kind: int, default: 0}, {name: f18, offset: 24, kind: int, default: 0}, {name: f1c, offset: 28, kind: int, default: 0}]}
+  - {name: s0, kind: out, size: 0x50}
+capture: [eax, xmm0, "out:s0"]
+cases:
+  - {}
+generate: {seed: 1, count: 60, edges: true}
