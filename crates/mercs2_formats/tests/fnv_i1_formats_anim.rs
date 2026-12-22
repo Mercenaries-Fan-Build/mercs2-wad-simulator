@@ -31,6 +31,10 @@ use mercs2_formats::anim::{
 };
 use support::{load, split, word};
 
+/// Where the harness places the first buffer of a row, the `this` object, which the span functions write at
+/// `+0` of their structure (the first word of every captured structure in the two vectors files).
+const THIS_ADDRESS: u32 = 0x0E00_0100;
+
 /// The delta object's fields the block functions read, from the bytes of a `this` buffer.
 fn layout(this: &[u8]) -> DeltaBlockLayout {
     DeltaBlockLayout {
@@ -114,9 +118,9 @@ fn fn_009f11b0_interleaved_pose_spans() {
         let h = interleaved(&c.inputs[0]);
         let got = h.pose_spans(c.input_f32(1)).unwrap_or_else(|| panic!("row {}: None", c.index));
         let out = &c.outputs[0];
-        // word 0 is the object's address (pool-dependent): taken from the row
+        // word 0 is the object's address, where the harness puts it
         let mut want = [0xCDu8; 0x40];
-        want[0..4].copy_from_slice(&out[0..4]);
+        want[0..4].copy_from_slice(&THIS_ADDRESS.to_le_bytes());
         want[4..8].copy_from_slice(&got.header_size.to_le_bytes());
         let mut next = 0xC;
         if let Some((addr, size)) = got.transforms {
@@ -269,9 +273,9 @@ fn fn_009f1f60_delta_sample_spans() {
         let got = l.sample_spans(c.input_f32(1), f32::from_bits(word(this, 0x0C)), mode).unwrap_or_else(|| panic!("row {}: None", c.index));
         let out = &c.outputs[0];
         // The structure starts as the harness's fill (0xCD); word 0 is the object's address, which
-        // depends on where the harness put the object, so it is taken from the row.
+        // is where the harness put the object ([`THIS_ADDRESS`]).
         let mut want = [0xCDu8; 0x40];
-        want[0..4].copy_from_slice(&out[0..4]);
+        want[0..4].copy_from_slice(&THIS_ADDRESS.to_le_bytes());
         want[4..8].copy_from_slice(&got.header_size.to_le_bytes());
         want[0xC..0x10].copy_from_slice(&got.data.to_le_bytes());
         want[0x10..0x14].copy_from_slice(&got.quant_start.to_le_bytes());
