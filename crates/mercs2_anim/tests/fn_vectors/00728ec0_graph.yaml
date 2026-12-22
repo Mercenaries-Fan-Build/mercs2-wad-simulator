@@ -1,0 +1,284 @@
+name: "FxPlayer update on an actor with a graph, 0x728EC0 (FUN_00728EC0, port FxPlayer::update_graph)"
+function: 0x00728ec0
+convention: stdcall
+pops: 16
+# SSE but for the x87 copy of the bone weights (exact) and the FABS in 0x401750; the caller 0x7278f0 runs on the main thread.
+fpu_cw: 0x027F
+# Reads: see 00728ec0.yaml for the player and the state machine. Here the actor has a graph:
+#   actor +0x10 bone records (0x58 bytes: +4 name handle, +0x44 weight, +0x48 current), +0x18 their count; +0x2C node pointer
+#   array, +0x34 count; +0x38 class group table (16 bytes: +4 node pointers, +0xC count), +0x44 index (-1: none).
+#   anim +0x28 weights (8 bytes: name handle, f32), +0x30 count; +0xC curves (0x24 bytes: +0xC keys, +0x14 key count, +0x18
+#   cache, +0x1C interpolation, +0x20 node), +0x14 count; +0x18 start, +0x1C end.
+#   A node: +0x0C, +0x10, +0x1C written; +0x20 kept.
+# A name handle points at its entry word: the weights compare entry words ([name] against [name], 0x729091 / 0x7290A3). A null
+# bone name is given the null name's handle [0x17CF0E0] (0x72909B).
+# Branches and cases: node count 0, 1, 4, 5, 6 (unrolled and tail, 0x728EE0..0x728F7A); bone count 0..6 (0x728F90 unrolled,
+# 0x729000 tail); weight count 0..5, a name no bone has (h4), a name two bones have, a null bone name, a weight index at the
+# bone count; group index -1, 0, 1 and group count 0, 1, 4, 5, 6 (0x7290EA..0x72919C); states 0..4 (the blocks run in every
+# state); a curve writing a node's track after the reset and the group write; past the end (no curve write) and Stop.
+poke:
+  - {address: 0x017CF0E0, bytes: "00f17c01"}
+  - {address: 0x017CF100, bytes: "20f17c01"}
+  - {address: 0x017CF124, bytes: "10000000"}
+args:
+  - name: self
+    kind: inout
+    size: 64
+    fields:
+      - {name: actor, offset: 8, kind: ptr, to: actor}
+      - {name: gname, offset: 12, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: aname, offset: 16, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: anim, offset: 20, kind: ptr, to: anim}
+      - {name: start, offset: 24, kind: f64, min: 0, max: 20, default: 9.0, edges: none}
+      - {name: atime, offset: 48, kind: f32, min: -5, max: 5, default: 0.25, edges: none}
+      - {name: lead, offset: 52, kind: f32, min: 0, max: 2, default: 0.0, edges: none}
+      - {name: started, offset: 56, kind: u8, min: 0, max: 1, default: 1, edges: none}
+      - {name: looping, offset: 57, kind: u8, min: 0, max: 1, default: 0, edges: none}
+      - {name: state, offset: 60, kind: int, min: 0, max: 4, default: 2, edges: bounded}
+  - {name: anim_time, kind: f32, min: -3, max: 4, default: 1.0}
+  - {name: clock, kind: f64, min: 0, max: 100, default: 10.0}
+  - name: actor
+    kind: heap
+    size: 80
+    fields:
+      - {name: bones, offset: 16, kind: ptr, to: bones}
+      - {name: nbones, offset: 24, kind: int, min: 0, max: 6, default: 6, edges: bounded}
+      - {name: nodes, offset: 44, kind: ptr, to: ptrs}
+      - {name: nnodes, offset: 52, kind: int, min: 2, max: 6, default: 6, edges: bounded}
+      - {name: groups, offset: 56, kind: ptr, to: groups}
+      - {name: group, offset: 68, kind: int, min: -1, max: 1, default: 0, edges: bounded}
+  - name: ptrs
+    kind: heap
+    size: 24
+    fields:
+      - {name: p0, offset: 0, kind: ptr, to: n0}
+      - {name: p1, offset: 4, kind: ptr, to: n1}
+      - {name: p2, offset: 8, kind: ptr, to: n2}
+      - {name: p3, offset: 12, kind: ptr, to: n3}
+      - {name: p4, offset: 16, kind: ptr, to: n4}
+      - {name: p5, offset: 20, kind: ptr, to: n5}
+  - name: groups
+    kind: heap
+    size: 32
+    fields:
+      - {name: d0, offset: 4, kind: ptr, to: g0}
+      - {name: c0, offset: 12, kind: int, min: 0, max: 6, default: 1, edges: bounded}
+      - {name: d1, offset: 20, kind: ptr, to: g1}
+      - {name: c1, offset: 28, kind: int, min: 0, max: 6, default: 2, edges: none}
+  - name: g0
+    kind: heap
+    size: 24
+    fields:
+      - {name: p0, offset: 0, kind: ptr, to: n2}
+      - {name: p1, offset: 4, kind: ptr, to: n3}
+      - {name: p2, offset: 8, kind: ptr, to: n4}
+      - {name: p3, offset: 12, kind: ptr, to: n5}
+      - {name: p4, offset: 16, kind: ptr, to: n0}
+      - {name: p5, offset: 20, kind: ptr, to: n1}
+  - name: g1
+    kind: heap
+    size: 24
+    fields:
+      - {name: p0, offset: 0, kind: ptr, to: n5}
+      - {name: p1, offset: 4, kind: ptr, to: n4}
+      - {name: p2, offset: 8, kind: ptr, to: n3}
+      - {name: p3, offset: 12, kind: ptr, to: n2}
+      - {name: p4, offset: 16, kind: ptr, to: n1}
+      - {name: p5, offset: 20, kind: ptr, to: n0}
+  - name: anim
+    kind: heap
+    size: 64
+    fields:
+      - {name: curves, offset: 12, kind: ptr, to: curves}
+      - {name: ncurves, offset: 20, kind: int, min: 1, max: 2, default: 2, edges: none}
+      - {name: astart, offset: 24, kind: f32, min: 0.5, max: 0.5, default: 0.5, edges: none}
+      - {name: aend, offset: 28, kind: f32, min: 2.0, max: 2.0, default: 2.0, edges: none}
+      - {name: weights, offset: 40, kind: ptr, to: weights}
+      - {name: nweights, offset: 48, kind: int, min: 0, max: 5, default: 3, edges: bounded}
+  - name: curves
+    kind: heap
+    size: 72
+    fields:
+      - {name: keys0, offset: 12, kind: ptr, to: keys0}
+      - {name: nkeys0, offset: 20, kind: int, min: 2, max: 2, default: 2, edges: none}
+      - {name: cache0, offset: 24, kind: int, min: -1, max: -1, default: -1, edges: none}
+      - {name: interp0, offset: 28, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: node0, offset: 32, kind: ptr, to: n0}
+      - {name: keys1, offset: 48, kind: ptr, to: keys1}
+      - {name: nkeys1, offset: 56, kind: int, min: 2, max: 2, default: 2, edges: none}
+      - {name: cache1, offset: 60, kind: int, min: -1, max: -1, default: -1, edges: none}
+      - {name: interp1, offset: 64, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: node1, offset: 68, kind: ptr, to: n1}
+  - name: keys0
+    kind: heap
+    size: 40
+    fields:
+      - {name: t0, offset: 0, kind: f32, min: 0.5, max: 0.5, default: 0.5, edges: none}
+      - {name: v0, offset: 4, kind: f32, min: -2, max: 2, default: 0.25, edges: none}
+      - {name: t1, offset: 20, kind: f32, min: 2.0, max: 2.0, default: 2.0, edges: none}
+      - {name: v1, offset: 24, kind: f32, min: -2, max: 2, default: 1.0, edges: none}
+  - name: keys1
+    kind: heap
+    size: 40
+    fields:
+      - {name: t0, offset: 0, kind: f32, min: 0.5, max: 0.5, default: 0.5, edges: none}
+      - {name: v0, offset: 4, kind: f32, min: -2, max: 2, default: -0.5, edges: none}
+      - {name: t1, offset: 20, kind: f32, min: 2.0, max: 2.0, default: 2.0, edges: none}
+      - {name: v1, offset: 24, kind: f32, min: -2, max: 2, default: -1.0, edges: none}
+  - name: weights
+    kind: heap
+    size: 40
+    fields:
+      - {name: n0, offset: 0, kind: ptr, to: h1}
+      - {name: v0, offset: 4, kind: f32, min: -3, max: 3, default: 2.1, edges: none}
+      - {name: n1, offset: 8, kind: ptr, to: h4}
+      - {name: v1, offset: 12, kind: f32, min: -3, max: 3, default: 2.2, edges: none}
+      - {name: n2, offset: 16, kind: ptr, to: h0}
+      - {name: v2, offset: 20, kind: f32, min: -3, max: 3, default: 2.3, edges: none}
+      - {name: n3, offset: 24, kind: ptr, to: h1}
+      - {name: v3, offset: 28, kind: f32, min: -3, max: 3, default: 2.4, edges: none}
+      - {name: n4, offset: 32, kind: ptr, to: h3}
+      - {name: v4, offset: 36, kind: f32, min: -3, max: 3, default: 2.5, edges: none}
+  - name: n0
+    kind: inout
+    size: 36
+    fields:
+      - {name: value, offset: 12, kind: f32, min: 1, max: 2, default: 1.25, edges: none}
+      - {name: track, offset: 16, kind: f32, min: 1, max: 2, default: 1.5, edges: none}
+      - {name: user, offset: 28, kind: f32, min: 1, max: 2, default: 1.75, edges: none}
+      - {name: uop, offset: 32, kind: int, min: 1, max: 1, default: 1, edges: none}
+  - name: n1
+    kind: inout
+    size: 36
+    fields:
+      - {name: value, offset: 12, kind: f32, min: 1, max: 2, default: 1.25, edges: none}
+      - {name: track, offset: 16, kind: f32, min: 1, max: 2, default: 1.5, edges: none}
+      - {name: user, offset: 28, kind: f32, min: 1, max: 2, default: 1.75, edges: none}
+      - {name: uop, offset: 32, kind: int, min: 1, max: 1, default: 1, edges: none}
+  - name: n2
+    kind: inout
+    size: 36
+    fields:
+      - {name: value, offset: 12, kind: f32, min: 1, max: 2, default: 1.25, edges: none}
+      - {name: track, offset: 16, kind: f32, min: 1, max: 2, default: 1.5, edges: none}
+      - {name: user, offset: 28, kind: f32, min: 1, max: 2, default: 1.75, edges: none}
+      - {name: uop, offset: 32, kind: int, min: 1, max: 1, default: 1, edges: none}
+  - name: n3
+    kind: inout
+    size: 36
+    fields:
+      - {name: value, offset: 12, kind: f32, min: 1, max: 2, default: 1.25, edges: none}
+      - {name: track, offset: 16, kind: f32, min: 1, max: 2, default: 1.5, edges: none}
+      - {name: user, offset: 28, kind: f32, min: 1, max: 2, default: 1.75, edges: none}
+      - {name: uop, offset: 32, kind: int, min: 1, max: 1, default: 1, edges: none}
+  - name: n4
+    kind: inout
+    size: 36
+    fields:
+      - {name: value, offset: 12, kind: f32, min: 1, max: 2, default: 1.25, edges: none}
+      - {name: track, offset: 16, kind: f32, min: 1, max: 2, default: 1.5, edges: none}
+      - {name: user, offset: 28, kind: f32, min: 1, max: 2, default: 1.75, edges: none}
+      - {name: uop, offset: 32, kind: int, min: 1, max: 1, default: 1, edges: none}
+  - name: n5
+    kind: inout
+    size: 36
+    fields:
+      - {name: value, offset: 12, kind: f32, min: 1, max: 2, default: 1.25, edges: none}
+      - {name: track, offset: 16, kind: f32, min: 1, max: 2, default: 1.5, edges: none}
+      - {name: user, offset: 28, kind: f32, min: 1, max: 2, default: 1.75, edges: none}
+      - {name: uop, offset: 32, kind: int, min: 1, max: 1, default: 1, edges: none}
+  - name: bones
+    kind: inout
+    size: 528
+    fields:
+      - {name: name0, offset: 4, kind: ptr, to: h0}
+      - {name: w0, offset: 68, kind: f32, min: -2, max: 2, default: 0.1, edges: none}
+      - {name: c0, offset: 72, kind: f32, min: -2, max: 2, default: 7.0, edges: none}
+      - {name: name1, offset: 92, kind: ptr, to: h1}
+      - {name: w1, offset: 156, kind: f32, min: -2, max: 2, default: 0.2, edges: none}
+      - {name: c1, offset: 160, kind: f32, min: -2, max: 2, default: 7.0, edges: none}
+      - {name: name2, offset: 180, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: w2, offset: 244, kind: f32, min: -2, max: 2, default: 0.3, edges: none}
+      - {name: c2, offset: 248, kind: f32, min: -2, max: 2, default: 7.0, edges: none}
+      - {name: name3, offset: 268, kind: ptr, to: h1}
+      - {name: w3, offset: 332, kind: f32, min: -2, max: 2, default: 0.4, edges: none}
+      - {name: c3, offset: 336, kind: f32, min: -2, max: 2, default: 7.0, edges: none}
+      - {name: name4, offset: 356, kind: ptr, to: h0}
+      - {name: w4, offset: 420, kind: f32, min: -2, max: 2, default: 0.5, edges: none}
+      - {name: c4, offset: 424, kind: f32, min: -2, max: 2, default: 7.0, edges: none}
+      - {name: name5, offset: 444, kind: ptr, to: h3}
+      - {name: w5, offset: 508, kind: f32, min: -2, max: 2, default: 0.6, edges: none}
+      - {name: c5, offset: 512, kind: f32, min: -2, max: 2, default: 7.0, edges: none}
+  - {name: h0, kind: heap, size: 4, fields: [{name: entry, offset: 0, kind: int, min: 100, max: 100, default: 100, edges: none}]}
+  - {name: h1, kind: heap, size: 4, fields: [{name: entry, offset: 0, kind: int, min: 101, max: 101, default: 101, edges: none}]}
+  - {name: h2, kind: heap, size: 4, fields: [{name: entry, offset: 0, kind: int, min: 102, max: 102, default: 102, edges: none}]}
+  - {name: h3, kind: heap, size: 4, fields: [{name: entry, offset: 0, kind: int, min: 103, max: 103, default: 103, edges: none}]}
+  - {name: h4, kind: heap, size: 4, fields: [{name: entry, offset: 0, kind: int, min: 104, max: 104, default: 104, edges: none}]}
+  # the addresses of the six nodes and five name entries, for the test's pointer-to-index mapping
+  - name: addrs
+    kind: heap
+    size: 44
+    fields:
+      - {name: n0, offset: 0, kind: ptr, to: n0}
+      - {name: n1, offset: 4, kind: ptr, to: n1}
+      - {name: n2, offset: 8, kind: ptr, to: n2}
+      - {name: n3, offset: 12, kind: ptr, to: n3}
+      - {name: n4, offset: 16, kind: ptr, to: n4}
+      - {name: n5, offset: 20, kind: ptr, to: n5}
+      - {name: h0, offset: 24, kind: ptr, to: h0}
+      - {name: h1, offset: 28, kind: ptr, to: h1}
+      - {name: h2, offset: 32, kind: ptr, to: h2}
+      - {name: h3, offset: 36, kind: ptr, to: h3}
+      - {name: h4, offset: 40, kind: ptr, to: h4}
+capture: [eax, "out:self", "out:n0", "out:n1", "out:n2", "out:n3", "out:n4", "out:n5", "out:bones"]
+cases:
+  - {}
+  # no actor, no anim: nothing touched
+  - {actor: null}
+  - {anim: null}
+  # node counts (the unrolled loop and its tail); a curve is left out where the count leaves its node out
+  - {actor: {nnodes: 0, group: -1}, anim: {ncurves: 0, astart: 0.0, aend: 1.0}}
+  - {actor: {nnodes: 1, group: -1}, anim: {ncurves: 1}}
+  - {actor: {nnodes: 4}, groups: {c0: 0}}
+  - {actor: {nnodes: 5}, groups: {c0: 0}}
+  - {actor: {nnodes: 6}}
+  # bone counts
+  - {actor: {nbones: 0}}
+  - {actor: {nbones: 1}}
+  - {actor: {nbones: 3}}
+  - {actor: {nbones: 4}}
+  - {actor: {nbones: 5}}
+  # weight counts
+  - {anim: {nweights: 0}}
+  - {anim: {nweights: 1}}
+  - {anim: {nweights: 5}}
+  # bone 2's name is null in every row: it is given the null name where the search passes it
+  - {actor: {nbones: 6}, anim: {nweights: 5}}
+  # group index and count
+  - {actor: {group: -1}}
+  - {actor: {group: 1}}
+  - {groups: {c0: 0}}
+  - {groups: {c0: 4}}
+  - {groups: {c0: 5}}
+  - {groups: {c0: 6}}
+  - {actor: {group: 1}, groups: {c1: 6}}
+  # states: the blocks run whatever the state
+  - {self: {state: 0}}
+  - {self: {state: 1}}
+  - {self: {state: 3}}
+  - {self: {state: 4}}
+  # curve 0 writes a node of the time group after the group's write
+  - {groups: {c0: 6}, anim_time: 1.25}
+  # one curve
+  - {anim: {ncurves: 1}}
+  # past the end: explicit time (curves not evaluated); clock mode, not looping (Stop) and looping
+  - {anim_time: 3.0, groups: {c0: 6}}
+  - {self: {start: 0.0}, clock: 50.0, anim_time: -1.0}
+  - {self: {start: 0.0, looping: 1}, clock: 50.0, anim_time: -1.0}
+  # a clock that rounds on its way to f32
+  - {groups: {c0: 6}, clock: 16777217.0}
+  - {groups: {c0: 6}, clock: 0.1}
+  - {groups: {c0: 6}, clock: "inf", anim_time: 1.0}
+  # NaN anim time: the curves hand the NaN on
+  - {anim_time: "nan"}
+generate: {seed: 728, count: 120, edges: true}
