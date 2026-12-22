@@ -407,6 +407,68 @@ impl<H: Copy + Eq + Hash + Ord + std::fmt::Debug> Broadphase<H> {
         (min, max)
     }
 
+    /// The part of slot `+0x4C` `0x92F7B0(shift, effectiveOut, newHandles)` (shiftBroadPhase) after its call of slot `+0x48`
+    /// `0x9315E0`, in x87. `0x92F7B0` negates the shift's four lanes, calls `0x9315E0`, which quantises the shift to
+    /// endpoint units, moves every endpoint and stores the effective shift (four lanes) through its second argument;
+    /// the effective shift `e` is this function's argument and its result is `−e` (the four `fchs` at `0x92F8F8`..`0x92F90A`
+    /// stored through the caller's second argument). With `e`:
+    /// - `+0x40` += e (four lanes), `+0x50`_k = f32(f32(1/`+0x60`_k) + `+0x40`_k) for x, y, z, `+0x5C` = f32(`+0x4C` + 1.0);
+    /// - `+0x70` += e (four lanes), `+0x80`_k = f32(`+0x70`_k + f32(1/`+0x90`_k)) for x, y, z, `+0x8C` = f32(1.0 + `+0x7C`).
+    ///
+    /// The call of `0x9315E0` and the endpoint moves it makes are not in this function: the caller supplies `e`.
+    pub fn apply_effective_shift(&mut self, effective: Vec4) -> Vec4 {
+        for (o, e) in self.offset_low.iter_mut().zip(effective) {
+            *o = st(fadd(ld(*o), ld(e)));
+        }
+        for k in 0..3 {
+            let inv = st(fdiv(1.0, ld(self.scale[k])));
+            self.offset_high[k] = st(fadd(ld(inv), ld(self.offset_low[k])));
+        }
+        self.offset_high[3] = st(fadd(ld(self.offset_low[3]), 1.0));
+        for (o, e) in self.offset_low32.iter_mut().zip(effective) {
+            *o = st(fadd(ld(*o), ld(e)));
+        }
+        for k in 0..3 {
+            let inv = st(fdiv(1.0, ld(self.scale32[k])));
+            self.offset_high32[k] = st(fadd(ld(self.offset_low32[k]), ld(inv)));
+        }
+        self.offset_high32[3] = st(fadd(1.0, ld(self.offset_low32[3])));
+        effective.map(|e| -e)
+    }
+
+    /// `0x9300C0(node, out)`, x87: the box of one node as two four-lane vectors (min, max), from the
+    /// node's six endpoint indices (`+0` minY, `+2` minZ, `+4` maxY, `+6` maxZ, `+8` minX, `+0xA` maxX)
+    /// into the endpoint arrays `+0xAC` (X), `+0xB8` (Y), `+0xC4` (Z), whose u16 values are scaled back:
+    /// lane_k = f32(f32(f32(1/scale_k)·value) − offsetLow_k) for x, y, z (scale `+0x60`, offsetLow `+0x40`,
+    /// the products stored as f32 before the subtraction), and lane w of both = f32(0 − offsetLow_w)
+    /// (`+0x4C`). The max lanes also subtract offsetLow (`+0x40`), not offsetHigh.
+    pub fn node_aabb(&self, node: &Node<H>) -> (Vec4, Vec4) {
+        let inv = [X, Y, Z].map(|a| st(fdiv(1.0, ld(self.scale[a]))));
+        let lane = |a: usize, field: usize| {
+            let value = f64::from(self.axes[a][usize::from(node.index[field])].value);
+            st(fsub(ld(st(fmul(ld(inv[a]), value))), ld(self.offset_low[a])))
+        };
+        let w = st(fsub(0.0, ld(self.offset_low[3])));
+        let min = [lane(X, MIN_X), lane(Y, MIN_Y), lane(Z, MIN_Z), w];
+        let max = [lane(X, MAX_X), lane(Y, MAX_Y), lane(Z, MAX_Z), w];
+        (min, max)
+    }
+
+    /// Slot `+0x38` `0x930760(handle, out)`, getAabbFromHandle: the node of the handle's id (`nodes +
+    /// 0x10·*handle`, the stack argument replaced by the node's address) and then `0x9300C0`
+    /// ([`Self::node_aabb`]).
+    pub fn handle_aabb(&self, handle: H) -> (Vec4, Vec4) {
+        self.node_aabb(&self.nodes[usize::from(self.id(handle))])
+    }
+
+    /// Slot `+0x34` `0x9306D0(out)`, getAllAabbs: the count is the node count less the marker count (`+0xA4`
+    /// − `+0xD0`); each node whose handle word `+0xC` has bit 0 clear, in node order, writes its box
+    /// ([`Self::node_aabb`], 0x20 bytes each). The port has no markers, so every node, the sentinel node 0
+    /// included (whose `+0xC` the constructor leaves unwritten), is listed.
+    pub fn all_aabbs(&self) -> Vec<(Vec4, Vec4)> {
+        self.nodes.iter().map(|n| self.node_aabb(n)).collect()
+    }
+
     /// The nodes (`+0xA0`), node 0 the sentinel.
     pub fn nodes(&self) -> &[Node<H>] {
         &self.nodes
@@ -757,6 +819,110 @@ impl<H: Copy + Eq + Hash + Ord + std::fmt::Debug> Broadphase<H> {
             self.nodes.pop();
         }
         del
+    }
+
+    /// `0x930400(nodes, axis, remap)` (`FUN_00930400`), the endpoint compaction of the batch removal on axis `axis` with the
+    /// old-to-new node table `remap` (a negative entry drops the node): in array order every endpoint whose node maps to
+    /// `m >= 0` is kept at the next free index j with its node set to `m` (16 bits) and the node `m`'s index word for that
+    /// axis and the endpoint value's parity (min even, max odd: [`FIELDS`]) set to j (16 bits); the array's size becomes the
+    /// number kept. The nodes are the port's, already compacted.
+    pub fn compact_axis(&mut self, axis: usize, remap: &[i32]) {
+        let mut kept = Vec::with_capacity(self.axes[axis].len());
+        for e in &self.axes[axis] {
+            let new = remap[usize::from(e.node)];
+            if new >= 0 {
+                let field = if e.value & 1 == 0 { FIELDS[axis].0 } else { FIELDS[axis].1 };
+                self.nodes[new as usize].index[field] = kept.len() as u16;
+                kept.push(Endpoint { value: e.value, node: new as u16 });
+            }
+        }
+        self.axes[axis] = kept;
+    }
+
+    /// Slot `+0x20` `0x935E40(handles, delPairs)` (`FUN_00935e40`), the batch removal, with no markers:
+    /// - the bit of each listed handle's id is toggled (a handle listed twice cancels), and `0x934CF0` ([`Self::sweep_new`] on
+    ///   those bits) appends the pairs (m, n) to `delPairs`, returned here;
+    /// - then each listed handle in order marks the node of its id as removed (`+0xC` = the stack marker) and its id becomes 0
+    ///   (`0x935F5F`..`0x935F98`), so a handle listed twice marks the node 0 the second time;
+    /// - then the nodes are compacted from both ends (`0x935FDE`..`0x9360B5`): with `i` from 0 and `last` from the end while
+    ///   `i <= last`, a marked `last` is dropped (`remap[last] = −1`); else a marked `i` takes the node `last` (its handle's id
+    ///   becomes `i`, `remap[last] = i`, `remap[i] = −1`, `last` and `i` step); else `remap[i] = i`; the node count becomes `last + 1`;
+    /// - then [`Self::compact_axis`] on X, Y and Z with `remap` (`0x9360C7`, `0x9360DC`, `0x9360F1`).
+    ///
+    /// The listed handles leave the broadphase. The marker branches (`+0xD0 != 0`) and the growth of the pairs array and of
+    /// the node array (`0x88CF20`, `0x88CEA0`) are the exe's container work.
+    pub fn remove_batch(&mut self, handles: &[H]) -> Pairs<H> {
+        let n = self.nodes.len();
+        let mut bits = vec![false; n];
+        for h in handles {
+            bits[usize::from(self.id(*h))] ^= true;
+        }
+        let pairs = self.sweep_new(&bits);
+        let mut marked = vec![false; n];
+        for h in handles {
+            let id = self.id(*h);
+            marked[usize::from(id)] = true;
+            self.ids.insert(*h, 0);
+        }
+        let mut remap = vec![0i32; n];
+        let (mut i, mut last) = (0i32, n as i32 - 1);
+        while i <= last {
+            if marked[last as usize] {
+                remap[last as usize] = -1;
+                last -= 1;
+            } else if marked[i as usize] {
+                self.nodes[i as usize] = self.nodes[last as usize].clone();
+                remap[last as usize] = i;
+                remap[i as usize] = -1;
+                if let Some(h) = self.nodes[i as usize].handle {
+                    self.ids.insert(h, i as u16);
+                }
+                last -= 1;
+                i += 1;
+            } else {
+                remap[i as usize] = i;
+                i += 1;
+            }
+        }
+        self.nodes.truncate((last + 1) as usize);
+        for axis in [X, Y, Z] {
+            self.compact_axis(axis, &remap);
+        }
+        for h in handles {
+            self.ids.remove(h);
+        }
+        pairs
+    }
+
+    /// Slot `+0x30` `0x935350(this)` (`FUN_00935350`), defragment: the nodes are reordered by the value of their min X
+    /// endpoint. Entries {value of the X endpoint at the node's minX index, node} are made in node order; those after
+    /// the first are sorted by value (`0x9369E0`, [`hoare_quicksort`], more than two entries only); entry i's node moves to
+    /// slot i, each moved node's handle's id becomes i (from slot 1), and every endpoint's node becomes its node's new slot
+    /// (16 bits). The nodes' index words are copied as they are, and the endpoints do not move.
+    ///
+    /// The marker lists (`+0xD0 != 0`) are not in the port.
+    pub fn defragment(&mut self) {
+        let n = self.nodes.len();
+        let mut order: Vec<Endpoint> = (0..n).map(|i| Endpoint { value: self.axes[X][usize::from(self.nodes[i].index[MIN_X])].value, node: i as u16 }).collect();
+        if n > 2 {
+            hoare_quicksort(&mut order[1..], &|a: &Endpoint, b: &Endpoint| a.value < b.value, 0, n as i32 - 2);
+        }
+        let old = self.nodes.clone();
+        let mut remap = vec![0u16; n];
+        for (i, e) in order.iter().enumerate() {
+            remap[usize::from(e.node)] = i as u16;
+            self.nodes[i] = old[usize::from(e.node)].clone();
+        }
+        for i in 1..n {
+            if let Some(h) = self.nodes[i].handle {
+                self.ids.insert(h, i as u16);
+            }
+        }
+        for axis in &mut self.axes {
+            for e in axis.iter_mut() {
+                e.node = remap[usize::from(e.node)];
+            }
+        }
     }
 
     /// The batch add's value of one float bound (`0x935952`..`0x935B4F`): q = f32(f32(x + offset)·
@@ -1115,10 +1281,25 @@ impl<H: Copy + Eq + Hash + Ord + std::fmt::Debug> Broadphase<H> {
     pub fn aabb_cache(&self, min: Vec4, max: Vec4) -> AabbCache {
         let overlap = self.box_overlap(min, max);
         let listed: Vec<usize> = (1..self.nodes.len()).filter(|&n| overlap(n)).collect();
+        self.cache_of_nodes(&listed)
+    }
+
+    /// Slot `+0x5C` `0x936890(collidables, cache)`, the cache of listed collidables: each collidable's handle id (`+0x14`
+    /// of the collidable, the broadphase handle's first word) names a node, the nodes in the order listed (duplicates kept),
+    /// and `FUN_00935130` fills the cache from them ([`Self::cache_of_nodes`]).
+    pub fn aabb_cache_of(&self, handles: &[H]) -> AabbCache {
+        let listed: Vec<usize> = handles.iter().map(|h| usize::from(self.id(*h))).collect();
+        self.cache_of_nodes(&listed)
+    }
+
+    /// `FUN_00935130(nodeList, cache)`: per axis {0, node 0}, then for each listed node in list order its min and its max
+    /// endpoint (`+8`/`+0xA` on X, `+0`/`+4` on Y, `+2`/`+6` on Z), the 2n quick-sorted by value (`FUN_009369E0`,
+    /// [`hoare_quicksort`], more than one only), then {0xFFFC, node 0}.
+    fn cache_of_nodes(&self, listed: &[usize]) -> AabbCache {
         let axes = [X, Y, Z].map(|a| {
             let (fmin, fmax) = FIELDS[a];
             let mut e = vec![Endpoint { value: 0, node: 0 }];
-            for &n in &listed {
+            for &n in listed {
                 let node = &self.nodes[n];
                 e.push(self.axes[a][usize::from(node.index[fmin])]);
                 e.push(self.axes[a][usize::from(node.index[fmax])]);
@@ -1705,5 +1886,401 @@ mod fn_vectors {
             }
         }
         assert!(with_bits > 0 && without_bits > 0, "rows with set bits ({with_bits}) and without ({without_bits}) both occur");
+    }
+}
+
+/// Job i2_physics_01a: the exe's own bytes (`tests/fn_vectors/<va>.vec`) against the broadphase items of `0x92F7B0`,
+/// `0x9300C0`, `0x930400`, `0x9306D0`, `0x930760`, `0x935350`, `0x935E40` and `0x936890`.
+#[cfg(test)]
+mod fn_vectors_i2_physics_01a {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn half(b: &[u8], off: usize) -> u16 {
+        u16::from_le_bytes([b[off], b[off + 1]])
+    }
+
+    fn is_nan_bits(b: u32) -> bool {
+        b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0
+    }
+
+    /// A row is a signalling-NaN row when any float input is a signalling NaN (exponent all ones, mantissa not zero, top
+    /// mantissa bit clear): the harness's emulator keeps such a NaN's bits through `fld m32` where the processor quiets it
+    /// at the load (main, 2026-12-21; INFERRED from Intel's manual, not run on hardware).
+    fn snan_row(floats: &[u32]) -> bool {
+        floats.iter().any(|&b| is_nan_bits(b) && b & 0x0040_0000 == 0)
+    }
+
+    /// One output word of the exe against the port's. On a signalling-NaN row both sides' NaNs get the top mantissa bit
+    /// set (the emulator/processor difference above). An invalid operation gives `0xFFC00000` on any x86 processor and
+    /// `0x7FC00000` on the arm64 machine the tests run on (main, 2026-12-22): that pair compares equal. Nothing else is
+    /// loosened.
+    fn same_bits(exe: u32, port: u32, snan: bool) -> bool {
+        let quiet = |b: u32| if snan && is_nan_bits(b) { b | 0x0040_0000 } else { b };
+        let (e, p) = (quiet(exe), quiet(port));
+        e == p || (e == 0xFFC0_0000 && p == 0x7FC0_0000)
+    }
+
+    /// The object of a spec's `this` buffer (the eight four-lane rows `+0x20`..`+0x9F`), the nodes (16 bytes each,
+    /// node k's handle is k) and the three endpoint arrays (eight entries each, `{u16 value, u16 node}`).
+    fn broadphase(this: &[u8], nodes: &[u8], count: usize, arrays: [&[u8]; 3]) -> Broadphase<usize> {
+        let fields: [[u32; 4]; 8] = [0, 1, 2, 3, 4, 5, 6, 7].map(|k| [0, 4, 8, 12].map(|o| word(this, 0x20 + 0x10 * k + o)));
+        let nodes: Vec<Node<usize>> = (0..count).map(|k| Node { index: [0, 1, 2, 3, 4, 5].map(|j| half(nodes, 16 * k + 2 * j)), handle: Some(k) }).collect();
+        let axes = arrays.map(|b| (0..8).map(|i| Endpoint { value: half(b, 4 * i), node: half(b, 4 * i + 2) }).collect::<Vec<_>>());
+        Broadphase::from_parts(fields, nodes, axes)
+    }
+
+    fn scale_inputs(this: &[u8]) -> Vec<u32> {
+        [0x40, 0x44, 0x48, 0x4C, 0x60, 0x64, 0x68].map(|o| word(this, o)).to_vec()
+    }
+
+    fn compare_box(c_index: u32, exe: &[u8], port: (Vec4, Vec4), snan: bool) {
+        let words = port.0.iter().chain(port.1.iter());
+        for (i, p) in words.enumerate() {
+            assert!(same_bits(word(exe, 4 * i), p.to_bits(), snan), "case {c_index} word {i}: exe {:#010x}, port {:#010x}", word(exe, 4 * i), p.to_bits());
+        }
+    }
+
+    /// `0x9300C0` (`FUN_009300c0`), `Broadphase::node_aabb`: the node of the spec's second argument (six words in the port's
+    /// index order, the exe's word at byte 2j), the object's offsets and scale, and the three eight-entry endpoint arrays.
+    /// All eight output words are compared. Control word `0x027F`: the physics step runs on the main thread
+    /// (`handoff/parity/lanes/i1/READ_PHYSICS_THREAD.md`). Signalling-NaN rows and the arm64 invalid-operation NaN follow the two
+    /// helpers above.
+    #[test]
+    fn fn_009300c0_node_aabb() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/009300c0.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x009300c0"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.cases.len(), 240);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let node = Node::<usize> { index: [0, 1, 2, 3, 4, 5].map(|j| half(&c.inputs[1], 2 * j)), handle: None };
+            let bp = broadphase(&c.inputs[0], &[], 0, [&c.inputs[3], &c.inputs[4], &c.inputs[5]]);
+            compare_box(c.index, &c.outputs[0], bp.node_aabb(&node), snan_row(&scale_inputs(&c.inputs[0])));
+        }
+    }
+
+    /// `0x930760` (`FUN_00930760`), `Broadphase::handle_aabb`: the id is the dword the handle argument points to; the nodes are
+    /// the spec's four, node k's handle is k. All eight output words are compared.
+    #[test]
+    fn fn_00930760_handle_aabb() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/00930760.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00930760"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.cases.len(), 296);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let bp = broadphase(&c.inputs[0], &c.inputs[3], 4, [&c.inputs[4], &c.inputs[5], &c.inputs[6]]);
+            let id = word(&c.inputs[1], 0) as usize;
+            compare_box(c.index, &c.outputs[0], bp.handle_aabb(id), snan_row(&scale_inputs(&c.inputs[0])));
+        }
+    }
+
+    /// `0x9306D0` (`FUN_009306d0`), `Broadphase::all_aabbs`: compared on the rows the port can model, which have no marker (the
+    /// object's `+0xD0` is 0 and every listed node's handle word `+0xC` has bit 0 clear). On those rows the exe's size word is
+    /// the node count and its k-th 0x20 bytes are the k-th node's box, in the array at `[arr+0]` (the spec's buffer, or the bump
+    /// block `0x0C000000` where `0x88CEA0` grew it). Rows with markers are in the vectors file and are not compared. Returns
+    /// the number of rows compared.
+    fn check_all_aabbs(vectors: &str, rows: usize) -> usize {
+        let v = Vectors::parse(vectors).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x009306d0"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.cases.len(), rows);
+        let (mut compared, mut grew, mut stayed, mut empty) = (0, 0, 0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let (this, nodes) = (&c.inputs[0], &c.inputs[2]);
+            let count = word(this, 0xA4) as i32;
+            let n = count.max(0) as usize;
+            let clean = word(this, 0xD0) == 0 && (0..n).all(|k| word(nodes, 16 * k + 12) & 1 == 0);
+            if !clean {
+                continue;
+            }
+            compared += 1;
+            let bp = broadphase(this, nodes, n, [&c.inputs[4], &c.inputs[5], &c.inputs[6]]);
+            let boxes = bp.all_aabbs();
+            let arr = &c.outputs[0];
+            assert_eq!(word(arr, 4) as i32, count, "case {} the exe's size word is the node count", c.index);
+            let block: &[u8] = if word(arr, 0) == 0x0C00_0000 {
+                grew += 1;
+                &c.outputs[2]
+            } else {
+                stayed += 1;
+                &c.outputs[1]
+            };
+            if n == 0 {
+                empty += 1;
+            }
+            let snan = snan_row(&scale_inputs(this));
+            for (k, b) in boxes.iter().enumerate() {
+                compare_box(c.index, &block[0x20 * k..0x20 * k + 0x20], *b, snan);
+            }
+            assert_eq!(boxes.len(), n, "case {} the port lists every node", c.index);
+        }
+        assert!(compared > 0 && grew > 0 && stayed > 0 && empty > 0, "compared {compared}, grown {grew}, not grown {stayed}, empty {empty}");
+        compared
+    }
+
+    /// `0x9306D0` on the spec whose marker count and handle words are all zero: every one of its 381 rows is compared.
+    #[test]
+    fn fn_009306d0_nomark_all_aabbs() {
+        assert_eq!(check_all_aabbs(include_str!("../../tests/fn_vectors/009306d0_nomark.vec"), 381), 381);
+    }
+
+    /// `0x9306D0` on the spec that draws marker counts and handle words: the rows with no marker are compared (31 of 397), the
+    /// rest (marker count above 0, or a listed node whose handle word has bit 0 set) are in the file and not compared.
+    #[test]
+    fn fn_009306d0_all_aabbs_without_markers() {
+        assert_eq!(check_all_aabbs(include_str!("../../tests/fn_vectors/009306d0.vec"), 397), 31);
+    }
+
+    fn entries(b: &[u8], n: usize) -> Vec<Endpoint> {
+        (0..n).map(|i| Endpoint { value: half(b, 4 * i), node: half(b, 4 * i + 2) }).collect()
+    }
+
+    fn node_list(b: &[u8], n: usize, base: Option<u32>) -> Vec<Node<usize>> {
+        (0..n).map(|k| Node { index: [0, 1, 2, 3, 4, 5].map(|j| half(b, 16 * k + 2 * j)), handle: base.map(|p| p as usize + 4 * k) }).collect()
+    }
+
+    fn check_endpoints(c_index: u32, what: &str, port: &[Endpoint], exe: &[u8]) {
+        let got: Vec<(u16, u16)> = port.iter().map(|e| (e.value, e.node)).collect();
+        let want: Vec<(u16, u16)> = (0..port.len()).map(|i| (half(exe, 4 * i), half(exe, 4 * i + 2))).collect();
+        assert_eq!(got, want, "case {c_index} {what}");
+    }
+
+    /// `0x930400` (`FUN_00930400`), `Broadphase::compact_axis`: the axis array of the spec's `this` (the first `count` of
+    /// its eight endpoints), four nodes (index words 0..5 at bytes 2j) and the eight-entry remap table. Compared: the
+    /// array's size word and every kept endpoint {value, node}, the data pointer (unchanged: the grow call is not reached,
+    /// see the spec), all six index words of the four nodes, and that the node's handle word `+0xC` is not written.
+    #[test]
+    fn fn_00930400_compact_axis() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/00930400.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00930400"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.cases.len(), 362);
+        let (mut dropped, mut all_kept) = (0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let (this, ep, nodes) = (&c.inputs[0], &c.inputs[4], &c.inputs[6]);
+            let count = word(this, 4) as usize;
+            let axis = word(&c.inputs[2], 0) as usize;
+            let remap: Vec<i32> = (0..8).map(|i| word(&c.inputs[5], 4 * i) as i32).collect();
+            let mut axes: [Vec<Endpoint>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+            axes[axis] = entries(ep, count);
+            let mut bp = Broadphase::<usize>::from_parts([[0; 4]; 8], node_list(nodes, 4, None), axes);
+            bp.compact_axis(axis, &remap);
+            let out_this = &c.outputs[0];
+            assert_eq!(word(out_this, 0), word(this, 0), "case {} the data pointer stays", c.index);
+            assert_eq!(bp.axis(axis).len(), word(out_this, 4) as usize, "case {} the size word", c.index);
+            check_endpoints(c.index, "the compacted endpoints", bp.axis(axis), &c.outputs[1]);
+            for k in 0..4 {
+                assert_eq!(bp.nodes()[k].index, [0, 1, 2, 3, 4, 5].map(|j| half(&c.outputs[2], 16 * k + 2 * j)), "case {} node {k}'s index words", c.index);
+                assert_eq!(word(&c.outputs[2], 16 * k + 12), word(nodes, 16 * k + 12), "case {} node {k}'s +0xC is not written", c.index);
+            }
+            if bp.axis(axis).len() < count {
+                dropped += 1;
+            } else {
+                all_kept += 1;
+            }
+        }
+        assert!(dropped > 0 && all_kept > 0, "rows that drop endpoints ({dropped}) and rows that keep all ({all_kept}) both occur");
+    }
+
+    /// `0x935350` (`FUN_00935350`), `Broadphase::defragment`, on the spec's `n` nodes: node k's handle is the pointer to the
+    /// spec's handle dword k (the port's handle key is that pointer's value, so the pairs and ids it compares are the exe's
+    /// words). Compared after the call: every node's six index words and handle word, each handle dword (the id the exe
+    /// writes at the handle; handle 0 is never written), and the {value, node} entries of the three endpoint arrays.
+    fn check_defragment(vectors: &str, rows: usize, n: usize) {
+        let v = Vectors::parse(vectors).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00935350"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.cases.len(), rows);
+        let mut moved = 0;
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let (this, nodes) = (&c.inputs[0], &c.inputs[1]);
+            assert_eq!(word(this, 0xA4) as usize, n, "case {} the node count", c.index);
+            let base = word(nodes, 12);
+            let axes = [3, 4, 5].map(|i| entries(&c.inputs[i], 4));
+            let mut bp = Broadphase::<usize>::from_parts([[0; 4]; 8], node_list(nodes, n, Some(base)), axes);
+            bp.defragment();
+            assert_eq!(bp.nodes().len(), n, "case {} the count stays", c.index);
+            for i in 0..n {
+                let node = &bp.nodes()[i];
+                assert_eq!(node.index, [0, 1, 2, 3, 4, 5].map(|j| half(&c.outputs[0], 16 * i + 2 * j)), "case {} slot {i}'s index words", c.index);
+                assert_eq!(node.handle.map(|h| h as u32), Some(word(&c.outputs[0], 16 * i + 12)), "case {} slot {i}'s handle word", c.index);
+                let k = (word(&c.outputs[0], 16 * i + 12) - base) as usize / 4;
+                if k != i {
+                    moved += 1;
+                }
+                assert_eq!(u32::from(bp.id(base as usize + 4 * i)), word(&c.outputs[1], 4 * i), "case {} handle {i}'s id", c.index);
+            }
+            for a in 0..3 {
+                check_endpoints(c.index, &format!("axis {a}"), bp.axis(a), &c.outputs[2 + a]);
+            }
+        }
+        assert!(n < 3 || moved > 0, "some row moves a node");
+    }
+
+    #[test]
+    fn fn_00935350_defragment_four_nodes() {
+        check_defragment(include_str!("../../tests/fn_vectors/00935350.vec"), 376, 4);
+    }
+
+    /// `0x935350` with two nodes: the branch where no sort runs.
+    #[test]
+    fn fn_00935350_n2_defragment_two_nodes_no_sort() {
+        check_defragment(include_str!("../../tests/fn_vectors/00935350_n2.vec"), 161, 2);
+    }
+
+    /// `0x935E40` (`FUN_00935e40`), `Broadphase::remove_batch`, with the spec's four nodes and its list of `sel` (the handle
+    /// dwords the list's pointers address, in order; the first `count` are listed). The port's handle key is the handle
+    /// pointer's value. Compared: the pairs array (size, every {a, b} pair), the node count, every remaining node's index
+    /// words and handle word, each handle dword (0 for a listed handle, else the node's new id), and the three endpoint arrays
+    /// (size and every entry). The spec's `this` has no markers.
+    fn check_remove_batch(vectors: &str, rows: usize, sel: [usize; 3]) {
+        let v = Vectors::parse(vectors).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00935e40"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.cases.len(), rows);
+        let (mut with_pairs, mut shrunk, mut node0_marked) = (0, 0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let (list, nodes) = (&c.inputs[1], &c.inputs[3]);
+            let count = word(list, 4) as usize;
+            let base = word(nodes, 12);
+            let handles: Vec<usize> = sel[..count].iter().map(|s| base as usize + 4 * s).collect();
+            let axes = [7, 8, 9].map(|i| entries(&c.inputs[i], 8));
+            let mut bp = Broadphase::<usize>::from_parts([[0; 4]; 8], node_list(nodes, 4, Some(base)), axes);
+            let pairs = bp.remove_batch(&handles);
+            let out_pairs = &c.outputs[6];
+            assert_eq!(pairs.len(), word(out_pairs, 4) as usize, "case {} the pair count", c.index);
+            for (i, (a, b)) in pairs.iter().enumerate() {
+                assert_eq!((*a as u32, *b as u32), (word(&c.outputs[7], 8 * i), word(&c.outputs[7], 8 * i + 4)), "case {} pair {i}", c.index);
+            }
+            let out_this = &c.outputs[5];
+            assert_eq!(bp.nodes().len(), word(out_this, 0xA4) as usize, "case {} the node count", c.index);
+            for i in 0..bp.nodes().len() {
+                let node = &bp.nodes()[i];
+                assert_eq!(node.index, [0, 1, 2, 3, 4, 5].map(|j| half(&c.outputs[0], 16 * i + 2 * j)), "case {} slot {i}'s index words", c.index);
+                assert_eq!(node.handle.map(|h| h as u32), Some(word(&c.outputs[0], 16 * i + 12)), "case {} slot {i}'s handle word", c.index);
+            }
+            for k in 0..4 {
+                let key = base as usize + 4 * k;
+                let want = if bp.contains(key) { u32::from(bp.id(key)) } else { 0 };
+                assert_eq!(want, word(&c.outputs[1], 4 * k), "case {} handle {k}'s id word", c.index);
+            }
+            for (a, off) in [(0, 0xB0), (1, 0xBC), (2, 0xC8)] {
+                assert_eq!(bp.axis(a).len(), word(out_this, off) as usize, "case {} axis {a}'s size", c.index);
+                check_endpoints(c.index, &format!("axis {a}"), bp.axis(a), &c.outputs[2 + a]);
+            }
+            if !pairs.is_empty() {
+                with_pairs += 1;
+            }
+            if bp.nodes().len() < 4 {
+                shrunk += 1;
+            }
+            if count == 3 && sel[0] == sel[1] && bp.nodes().len() < 4 {
+                node0_marked += 1;
+            }
+        }
+        assert!(with_pairs > 0 && shrunk > 0, "rows with pairs ({with_pairs}) and rows that shrink ({shrunk}) both occur");
+        if sel[0] == sel[1] {
+            assert!(node0_marked > 0, "the duplicate handle reaches the node 0");
+        }
+    }
+
+    #[test]
+    fn fn_00935e40_remove_batch_handles_1_2_3() {
+        check_remove_batch(include_str!("../../tests/fn_vectors/00935e40.vec"), 258, [1, 2, 3]);
+    }
+
+    #[test]
+    fn fn_00935e40_b_remove_batch_handles_3_1_2() {
+        check_remove_batch(include_str!("../../tests/fn_vectors/00935e40_b.vec"), 258, [3, 1, 2]);
+    }
+
+    /// `0x935E40` with node 2's handle listed twice: the second listing reads the id 0 the first left, so the node 0 is marked.
+    #[test]
+    fn fn_00935e40_c_remove_batch_handle_listed_twice() {
+        check_remove_batch(include_str!("../../tests/fn_vectors/00935e40_c.vec"), 258, [2, 2, 3]);
+    }
+
+    /// `0x936890` (`FUN_00936890`), `Broadphase::aabb_cache_of`, with `0x935130` it calls: the collidable list's ids (the dword at
+    /// `+0x14` of each of the first `count` collidables, 24 bytes apart) name the nodes; the cache's three arrays start at
+    /// `0x24 + 4 * (2 * count + 2) * axis` and hold the entries the port builds. Compared: every array's size word and every
+    /// {value, node} entry.
+    #[test]
+    fn fn_00936890_aabb_cache_of() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/00936890.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00936890"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.cases.len(), 320);
+        let (mut sorted, mut empty) = (0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let count = word(&c.inputs[1], 4) as usize;
+            let ids: Vec<usize> = (0..count).map(|j| word(&c.inputs[4], 24 * j + 20) as usize).collect();
+            let axes = [6, 7, 8].map(|i| entries(&c.inputs[i], 4));
+            let mut nodes = node_list(&c.inputs[5], 4, None);
+            for (k, n) in nodes.iter_mut().enumerate() {
+                n.handle = Some(k);
+            }
+            let bp = Broadphase::<usize>::from_parts([[0; 4]; 8], nodes, axes);
+            let cache = bp.aabb_cache_of(&ids);
+            let out = &c.outputs[0];
+            let len = 2 * count + 2;
+            for a in 0..3 {
+                assert_eq!(cache.axes[a].len(), word(out, 12 * a + 4) as usize, "case {} axis {a}'s size word", c.index);
+                check_endpoints(c.index, &format!("axis {a}"), &cache.axes[a], &out[0x24 + 4 * len * a..]);
+            }
+            if count > 1 {
+                sorted += 1;
+            }
+            if count == 0 {
+                empty += 1;
+            }
+        }
+        assert!(sorted > 0 && empty > 0, "rows that sort ({sorted}) and the empty list ({empty}) occur");
+    }
+
+    /// `0x92F7B0` (`FUN_0092f7b0`), `Broadphase::apply_effective_shift`: the object's offset and scale rows are the port's
+    /// (`+0x40` offsetLow, `+0x50` offsetHigh, `+0x60` scale, `+0x70`, `+0x80`, `+0x90`); the effective shift the exe's
+    /// slot call `0x9315E0` stored is recovered from the function's own output (the output is its negation: the sign bit
+    /// flipped), so the port's function is compared on every word it writes, `+0x40..+0x4F`, `+0x50..+0x5F`, `+0x70..+0x7F`,
+    /// `+0x80..+0x8F` and the four output words. The call `0x9315E0` and its quantisation of the shift are not compared.
+    #[test]
+    fn fn_0092f7b0_apply_effective_shift() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/0092f7b0.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0092f7b0"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.cases.len(), 573);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let (this, out_this, out_eff) = (&c.inputs[0], &c.outputs[0], &c.outputs[1]);
+            let fields: [[u32; 4]; 8] = [0, 1, 2, 3, 4, 5, 6, 7].map(|k| [0, 4, 8, 12].map(|o| word(this, 0x20 + 0x10 * k + o)));
+            let mut bp = Broadphase::<usize>::from_parts(fields, Vec::new(), [Vec::new(), Vec::new(), Vec::new()]);
+            let effective = [0, 4, 8, 12].map(|o| f32::from_bits(word(out_eff, o) ^ 0x8000_0000));
+            let mut floats = scale_inputs(this);
+            floats.extend([0x70, 0x74, 0x78, 0x7C, 0x90, 0x94, 0x98].map(|o| word(this, o)));
+            floats.extend([0, 4, 8, 12].map(|o| word(&c.inputs[1], o)));
+            let snan = snan_row(&floats);
+            let returned = bp.apply_effective_shift(effective);
+            let rows: [(usize, Vec4); 4] = [(0x40, bp.offset_low), (0x50, bp.offset_high), (0x70, bp.offset_low32), (0x80, bp.offset_high32)];
+            for (off, lanes) in rows {
+                for (k, p) in lanes.iter().enumerate() {
+                    assert!(same_bits(word(out_this, off + 4 * k), p.to_bits(), snan), "case {} word {:#x}: exe {:#010x}, port {:#010x}", c.index, off + 4 * k, word(out_this, off + 4 * k), p.to_bits());
+                }
+            }
+            for (k, p) in returned.iter().enumerate() {
+                assert!(same_bits(word(out_eff, 4 * k), p.to_bits(), snan), "case {} output word {k}: exe {:#010x}, port {:#010x}", c.index, word(out_eff, 4 * k), p.to_bits());
+            }
+        }
     }
 }
