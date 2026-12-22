@@ -3,7 +3,7 @@
 //! file and compares every captured output bit for bit with the port's item; the exceptions are the two
 //! rules the lane brief sets (a signalling-NaN input row, and the invalid-operation NaN), both in `support`.
 
-use mercs2_water::{WaterWorld, Watermap, WaveRecord};
+use mercs2_water::{Ripples, WaterWorld, Watermap, WaveRecord};
 
 mod support {
     use mercs2_formats::fn_vectors::Vectors;
@@ -112,5 +112,27 @@ fn fn_004800a0_wave_record() {
                 amplitude.to_bits()
             );
         }
+    }
+}
+
+/// `FUN_00481B30` (`Ripples::add`), the null-watermap branch only. With `[0x01175A00]` null the exe does not
+/// reach its allocation: it returns with `ret 0x10` and writes nothing. The port's `add` returns `false` and
+/// the list stays as it was. The non-null branch (`FUN_0084AC20`, a pool allocation that takes a KERNEL32
+/// critical section the harness cannot run) is not covered: the function is open for it. The position's y is
+/// not an input of the exe (it reads x and z only on the non-null branch), so the port is given `0.0` for it,
+/// which the null branch never reads. The captured EAX is the caller's own value, not an output, and is not compared.
+#[test]
+fn fn_00481b30_add_null_map() {
+    let v = support::load(include_str!("fn_vectors/00481b30.vec"), "0x00481b30");
+    assert!(!v.cases.is_empty());
+    for c in &v.cases {
+        assert_eq!(c.end, mercs2_formats::fn_vectors::End::Returned, "case {}", c.index);
+        let x = f32::from_bits(u32::from_le_bytes(c.inputs[0][0..4].try_into().expect("four bytes")));
+        let z = f32::from_bits(u32::from_le_bytes(c.inputs[0][8..12].try_into().expect("four bytes")));
+        let (t0, amp_scale, speed, life) = (c.input_f32(1), c.input_f32(2), c.input_f32(3), c.input_f32(4));
+        let mut list = Ripples::default();
+        let added = list.add(None, [x, 0.0, z], t0, amp_scale, speed, life);
+        assert!(!added, "case {}: no watermap, no ripple", c.index);
+        assert!(list.list.is_empty(), "case {}: the list is unchanged", c.index);
     }
 }
