@@ -1,0 +1,15 @@
+name: "0x6CC800 (posts event 0x5E with dword +8 = arg0 through 0x4BDDA0)"
+function: 0x006cc800
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Entry: arg0 = [ebp+8]. Body: type 0x5E, [event+8] = arg0, post.
+stubs:
+  - {name: post_wide, convention: stdcall, args: [{name: ev, bytes: 0x120}], returns: 0, at: 0x004BDDA0}
+args:
+  - {name: arg0, kind: int}
+capture: [calls]
+cases:
+  - {arg0: 0}
+  - {arg0: "0xFFFFFFFF"}
+generate: {seed: 3, count: 20, edges: true}
