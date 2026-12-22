@@ -1,0 +1,33 @@
+# GASMath sqrt (cdecl, [esp+4] = the call record). Read (disassembly 0x7644F0..0x764561):
+#   call: +4 the result value, +0x18 the environment, +0x20 the index of the first argument. The argument count +0x1C is
+#   not read. The argument's address is page[index >> 5] + 16 * (index & 0x1F) through env+0x18, NULL when index is past
+#   the top: (env+8 - env+0xC)/16 + 32 * (env+0x1C - 1).
+#   ToNumber 0x760E50 (ECX = value): a number (type 3) is `fld [value+8]`. Then `fsqrt` (0x764538), a double store, the
+#   result value released when its type is 4 or more (0x761FD0), type 3 and the double written (+0, +8).
+# Control word 0x037F: the movie's Advance (0x7C9410) sets the precision to 64 bits (`_controlfp_s(.., 0, 0x30000)` at
+#   0x7C946A..0x7C9475) and runs the scripts under it.
+# The stack here: one page, one argument at index 0.
+function: 0x007644f0
+name: fn_007644f0_sqrt_64
+convention: cdecl
+fpu_cw: 0x037F
+args:
+  - {name: call, kind: in, size: 0x24, fields: [{name: result, offset: 4, kind: ptr, to: ret}, {name: env, offset: 0x18, kind: ptr, to: env}, {name: first, offset: 0x20, kind: int, default: 0, min: 0, max: 0, edges: none}]}
+  - {name: ret, kind: heap, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 0, min: 0, max: 0, edges: none}]}
+  - {name: env, kind: heap, size: 0x20, fields: [{name: top, offset: 8, kind: ptr, to: page}, {name: start, offset: 0xc, kind: ptr, to: page}, {name: table, offset: 0x18, kind: ptr, to: table}, {name: pages, offset: 0x1c, kind: int, default: 1, min: 1, max: 1, edges: none}]}
+  - {name: table, kind: heap, size: 4, fields: [{name: p0, offset: 0, kind: ptr, to: page}]}
+  - {name: page, kind: heap, size: 16, fields: [{name: t, offset: 0, kind: u8, default: 3, min: 3, max: 3, edges: none}, {name: x, offset: 8, kind: f64, min: 0.0, max: 33000000.0}]}
+capture: ["out:ret"]
+cases:
+  # exact root just above a midpoint of doubles: the two roundings differ from one
+  - {page: {x: "0x3ff0000000000003"}}
+  - {page: {x: "0x3ff0000000000001"}}
+  - {page: {x: "0x3fefffffffffffff"}}
+  - {page: {x: 2.0}}
+  - {page: {x: 25.0}}
+  - {page: {x: 0.0025}}
+  - {page: {x: -1.0}}
+  - {page: {x: -4096.5}}
+generate: {seed: 3, count: 1500, edges: true}
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+imports: auto
