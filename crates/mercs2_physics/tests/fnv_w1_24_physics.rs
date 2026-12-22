@@ -71,7 +71,7 @@ mod support {
 }
 
 use mercs2_physics::hkp::motion::Motion;
-use mercs2_physics::hkp::shape::{Aabb, BoxShape, Convex, ConvexShape, ConvexTranslateShape, SphereShape, Transform, Vec4};
+use mercs2_physics::hkp::shape::{Aabb, BoxShape, Convex, ConvexShape, ConvexTransformShape, ConvexTranslateShape, SphereShape, Transform, Vec4};
 use support::{check_lanes, load, returned, snan_row, vec4, word};
 
 /// `0x8A9190`, `SphereShape::support` (`shape.rs`): the exe writes (+0, +0, +0, +0) to the out vector and reads
@@ -275,5 +275,41 @@ fn fn_008cb820_convex_translate_support() {
                 .chain([word(child_b, 0x10), word(child_b, 0x20), word(child_b, 0x24), word(child_b, 0x28), word(child_b, 0x2C)]),
         );
         check_lanes(&c.outputs[0], 0, &got, "support", c.index, snan);
+    }
+}
+
+/// `0x8CC4E0`, `ConvexTransformShape::get_aabb` (`shape.rs`): the transform set_mul(t, L) (`0x893280`, run as it is) into a
+/// temporary, then the child's getAabb (its vtable slot +0x1C: the box's `0x8A81D0` or the sphere's `0x8A9220`) on that
+/// temporary, with the tolerance and the out pointer. L is this object's transform at +0x20; the child is the heap object at
+/// +0x18. The child is the heap buffer at input 4 (self, t, tol, out, child); its first dword is the vtable the exe calls
+/// through (`0xB56F44` box, `0xB56F9C` sphere, read from the image).
+#[test]
+fn fn_008cc4e0_convex_transform_get_aabb() {
+    const BOX_VTABLE: u32 = 0x00B5_6F44;
+    const SPHERE_VTABLE: u32 = 0x00B5_6F9C;
+    let v = load(include_str!("fn_vectors/008cc4e0.vec"), "0x008cc4e0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (208, 0));
+    for c in ok {
+        let (self_b, t_b, tol_b, child_b) = (&c.inputs[0], &c.inputs[1], &c.inputs[2], &c.inputs[4]);
+        let radius = f32::from_bits(word(child_b, 0x10));
+        let child = match word(child_b, 0) {
+            BOX_VTABLE => Convex::Box(BoxShape { radius, half_extents: vec4(child_b, 0x20) }),
+            SPHERE_VTABLE => Convex::Sphere(SphereShape { radius }),
+            other => panic!("case {}: child vtable {other:#x} is neither the box nor the sphere table", c.index),
+        };
+        let l: Transform = core::array::from_fn(|k| f32::from_bits(word(self_b, 0x20 + 4 * k)));
+        let s = ConvexTransformShape::new(child, l);
+        let t: Transform = core::array::from_fn(|k| f32::from_bits(word(t_b, 4 * k)));
+        let tol = f32::from_bits(word(tol_b, 0));
+        let got: Aabb = s.get_aabb(&t, tol);
+        let snan = snan_row(
+            (0..16)
+                .map(|k| word(self_b, 0x20 + 4 * k))
+                .chain((0..16).map(|k| word(t_b, 4 * k)))
+                .chain([word(tol_b, 0), word(child_b, 0x10), word(child_b, 0x20), word(child_b, 0x24), word(child_b, 0x28), word(child_b, 0x2C)]),
+        );
+        check_lanes(&c.outputs[0], 0, &got.min, "min", c.index, snan);
+        check_lanes(&c.outputs[0], 0x10, &got.max, "max", c.index, snan);
     }
 }
