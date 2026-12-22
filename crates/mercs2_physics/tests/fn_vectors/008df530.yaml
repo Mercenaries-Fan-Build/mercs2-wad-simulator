@@ -1,0 +1,29 @@
+name: hkpMotion::applyLinearImpulse, 0x8DF530 (Motion::apply_linear_impulse, motion.rs; virtual slot 18)
+function: 0x008df530
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Entry: ECX = this (the motion), [esp+4] = J (a pointer to four f32 lanes). Body: pushes ECX (saved, popped at 0x8DF588),
+#   reads the inverse mass m = f32 at this+0xCC (0x8DF531), keeps it as a float on the stack, then for x, y, z, w:
+#   v_i := f32((J_i · m) + v_i), with v at this+0xD0 + 4i (x87 at 53-bit precision: the product and the sum are not
+#   rounded to f32 in between; only the store rounds). ret 4 pops J.
+# Reads: this+0xCC (inverse mass), this+0xD0..0xDC (velocity). Writes: this+0xD0..0xDC. Branches: none.
+args:
+  - {name: self, kind: inout, size: 256, reg: ecx, fields: [
+      {name: mass, offset: 0xCC, kind: f32, min: -10, max: 10, default: 1.0},
+      {name: v0, offset: 0xD0, kind: f32, min: -1000, max: 1000, default: 0.0},
+      {name: v1, offset: 0xD4, kind: f32, min: -1000, max: 1000, default: 0.0},
+      {name: v2, offset: 0xD8, kind: f32, min: -1000, max: 1000, default: 0.0},
+      {name: v3, offset: 0xDC, kind: f32, min: -1000, max: 1000, default: 0.0}]}
+  - {name: j, kind: in, size: 16, fields: [
+      {name: x, offset: 0, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: y, offset: 4, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: z, offset: 8, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: w, offset: 12, kind: f32, min: -100, max: 100, default: 0.0}]}
+capture: ["out:self"]
+cases:
+  - {self: {mass: 1.0, v0: 0.0, v1: 0.0, v2: 0.0, v3: 0.0}, j: {x: 1.0, y: 2.0, z: 3.0, w: 4.0}}
+  - {self: {mass: 0.5, v0: 10.0, v1: -10.0, v2: 2.5, v3: 7.0}, j: {x: -4.0, y: 0.0, z: 8.0, w: -0.0}}
+  - {self: {mass: 0.0, v0: 1.0, v1: 2.0, v2: 3.0, v3: 4.0}, j: {x: "inf", y: "-inf", z: "nan", w: 1.0}}
+  - {self: {mass: "nan", v0: 1.0, v1: 2.0, v2: 3.0, v3: 4.0}, j: {x: 1.0, y: 2.0, z: 3.0, w: 4.0}}
+generate: {seed: 7, count: 150, edges: true}
