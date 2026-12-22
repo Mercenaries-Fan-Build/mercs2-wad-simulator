@@ -364,6 +364,7 @@ impl TriangleShape {
     /// `0x8AB120` with the threshold it reads at `0x8AB20C` (`[0xB11AD0]`) as an argument: [`ConvexShape::support`] is this
     /// with the image's value, [`ZERO_B11AD0`]. The body is the exe's, in the exe's order; the split lets a harness run the
     /// function on the threshold each row holds (the exe reads the global, the image holds 0.0 in it).
+    #[doc(hidden)]
     pub fn support_above(&self, dir: &Vec4, threshold: f32) -> Vec4 {
         let d = [ld(dir[0]), ld(dir[1]), ld(dir[2])];
         let dot = |v: &Vec4| st((ld(v[1]) * d[1] + ld(v[0]) * d[0]) + ld(v[2]) * d[2]);
