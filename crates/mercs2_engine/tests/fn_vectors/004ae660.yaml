@@ -1,0 +1,25 @@
+# 0x004AE660, vertex append: ecx = the object, edx = pointer to the vertices (16 bytes each), stack = their count (signed), ret 4.
+# esi = [ecx+0x6C0A4] (the vertex buffer pointer), [ecx+0x6C0B8] = [ecx+0x6C0B0] (mark = count), then while n > 0 (jle at 0x4AE67A):
+# copy 16 bytes (two movq) from edx to esi + [ecx+0x6C0B0]*16, [ecx+0x6C0B0] += 1, edx += 16, n -= 1.
+# Cases: n = 0, -1 and -2 (the jle skips the loop, the mark is still written), n = 1..6 (the loop runs once and more), the count
+# [ecx+0x6C0B0] 0..4 so the writes land at slots 0..9 of the 0x100-byte buffer. The window is the live instance's block in the
+# mid-mission dump (object 0x21CAB2C0): object+0x6C0A0..+0x6C260; the buffer pointer field is a pool buffer.
+function: 0x004ae660
+name: fn_004ae660
+convention: fastcall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - {name: obj, kind: int, default: 0x21CAB2C0, min: 0x21CAB2C0, max: 0x21CAB2C0, edges: bounded}
+  - {name: src, kind: in, size: 0x60}
+  - {name: n, kind: int, min: -2, max: 6, edges: bounded, default: 1}
+  - {name: vb, kind: heap, size: 0x100}
+  - {name: win, kind: dump, address: 0x21D17360, size: 0x1C0, fields: [{name: vbuf, offset: 4, kind: ptr, to: vb}, {name: count, offset: 0x10, kind: int, min: 0, max: 4, edges: bounded, default: 0}, {name: mark, offset: 0x18, kind: int}]}
+capture: ["out:vb", "out:win"]
+cases:
+  - {n: 0}
+  - {n: -1}
+  - {n: -2}
+  - {n: 1}
+  - {n: 6, win: {count: 4}}
+generate: {seed: 11, count: 30, edges: true}
