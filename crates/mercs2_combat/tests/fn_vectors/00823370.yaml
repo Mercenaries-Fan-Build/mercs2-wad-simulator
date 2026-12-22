@@ -1,0 +1,28 @@
+# fn_00823370: Euler angles to quaternion (exe 0x00823370, 327 bytes, stdcall, 3 float stack args, ret 0xC).
+# eax = the output buffer (16 bytes: x, y, z, w), returned in eax.
+# Inputs read from the image, not poked (PROVEN by ghidra_read_bytes on pc-v10):
+#   0x00B9B664 = 0x3F800000 (1.0), 0x00BBB99C = 0x3F000000 (0.5), 0x00BEA9A8 = 0x46000000 (8192.0),
+#   0x00BEAA2C = 0x80000000 (-0.0), 0x00D2FA5C = 0x40C90FDB (2*pi, the divisor at 0x823378).
+#   Sine table 0x00CF2900..0x00CFA8FF: 8192 floats, read by index & 0x1FFF (0x823400.. and 0x82341D..); the spec does not
+#   poke it. The index mask 0x1FFF and the +0xFFFFF800 wrap (cos offset, 0x800 table entries) are the exe's.
+# The exe's edx and xmm0 at return hold residue (table index, last product): not outputs of the port, so only the
+# 16 output bytes are captured.
+function: 0x00823370
+name: fn_00823370
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - {name: eax, kind: out, size: 0x10, reg: eax}
+  - {name: s0, kind: f32, default: 0.0}
+  - {name: s1, kind: f32, default: 0.0}
+  - {name: s2, kind: f32, default: 0.0}
+capture: ["out:eax"]
+cases:
+  - {}
+  - {s0: 1.0, s1: 0.0, s2: 0.0}
+  - {s0: 0.0, s1: 1.0, s2: 0.0}
+  - {s0: 0.0, s1: 0.0, s2: 1.0}
+  - {s0: -1.0, s1: -1.0, s2: -1.0}
+  - {s0: 3.14159265, s1: 1.5707963, s2: -3.14159265}
+  - {s0: 100000.0, s1: -100000.0, s2: 6.2831853}
+generate: {seed: 1, count: 60, edges: true}
