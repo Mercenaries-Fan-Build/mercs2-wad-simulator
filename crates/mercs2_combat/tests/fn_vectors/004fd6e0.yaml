@@ -1,0 +1,37 @@
+# fn_004fd6e0: frame row write (exe 0x004FD6E0, 93 bytes, thiscall, ret 0).
+# eax = source (a 0x20-byte frame: position floats at +0, +4, +8; quaternion floats at +0x10, +0x14, +0x18, +0x1C).
+# ecx = destination row (0x20 bytes captured, filled with 0xCD before the call; the exe writes only +0x00 .. +0x14).
+# Instructions (ghidra_disassemble, pc-v10, read this session):
+#   0x4FD6E0 movss xmm1,[eax+0x10]; movss xmm0,[0xBEACCC]   ; scale = 32000.0 (image bytes 0000FA46, read this session)
+#   0x4FD6ED..0x4FD6F5 mulss xmm1,xmm0; cvttss2si edx,xmm1; mov word [ecx+0xC],dx     ; x -> i16 at +0x0C
+#   0x4FD6F9..0x4FD706                                                                  ; y -> i16 at +0x0E
+#   0x4FD70A..0x4FD717                                                                  ; z -> i16 at +0x10
+#   0x4FD71B..0x4FD728                                                                  ; w -> i16 at +0x12
+#   0x4FD72C..0x4FD739 fld/fstp dword x3: position [eax+0,4,8] -> [ecx+0,4,8] through the x87 stack
+#   0x4FD73C ret
+# Reads before writing: eax, ecx, the scale at 0xBEACCC. Writes: [ecx+0 .. +0x14). Pops 0 bytes.
+# The exe's edx and xmm0 at return are residue (the last i16 and the scale): not compared.
+# The x87 copy quiets a signalling NaN in the position (the processor's load), as the port's x87 helper does.
+function: 0x004fd6e0
+name: fn_004fd6e0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x20, fill: 0xCD}
+  - {name: eax, kind: in, size: 0x20, reg: eax, fields: [{name: px, offset: 0, kind: f32, default: 0.0}, {name: py, offset: 4, kind: f32, default: 0.0}, {name: pz, offset: 8, kind: f32, default: 0.0}, {name: qx, offset: 16, kind: f32, default: 0.0}, {name: qy, offset: 20, kind: f32, default: 0.0}, {name: qz, offset: 24, kind: f32, default: 0.0}, {name: qw, offset: 28, kind: f32, default: 0.0}]}
+capture: ["out:ecx"]
+cases:
+  # Edge values first. Quaternion: zeros and the signs of zero; one and minus one (32000 exactly); fractions that
+  # truncate toward zero (-1.00001 gives about -32000.3 -> -32000); the i16 edge (about 1.024 gives about 32768, the
+  # low word near 0x8000); a wrap (2.0 gives 64000 -> low word -1536); the i32 edge (about 67108.864 is about 2^31 / 32000);
+  # the cvtt indefinite result (100000.0 gives 3.2e9 -> 0x80000000 -> low word 0); infinities and NaNs (indefinite -> 0).
+  # Position: zeros, the largest float, and signalling NaNs (quieted by the x87 copy).
+  - {eax: {px: 0.0, py: 0.0, pz: 0.0, qx: 0.0, qy: 0.0, qz: 0.0, qw: 0.0}}
+  - {eax: {px: "-0", py: "-0", pz: "-0", qx: "-0", qy: "-0", qz: "-0", qw: "-0"}}
+  - {eax: {px: 1.0, py: -1.0, pz: 3.5, qx: 1.0, qy: -1.0, qz: 0.5, qw: -0.5}}
+  - {eax: {px: 1.0, py: 1.0, pz: 1.0, qx: -1.00001, qy: 1.024, qz: 2.0, qw: 67108.864}}
+  - {eax: {px: 1.0, py: 1.0, pz: 1.0, qx: 100000.0, qy: -100000.0, qz: "inf", qw: "-inf"}}
+  - {eax: {px: "nan", py: "0xFFC00001", pz: 1.0, qx: "nan", qy: "0x7FC00001", qz: 0.5, qw: -0.5}}
+  - {eax: {px: "0x7F800001", py: "0xFF800001", pz: "0x7F800001", qx: 0.25, qy: -0.25, qz: 0.125, qw: -0.125}}
+  - {eax: {px: 3.4028235e38, py: -3.4028235e38, pz: 1e-38, qx: 1e-38, qy: -1e-38, qz: 0.999999, qw: -0.999999}}
+generate: {seed: 1, count: 60, edges: true}
