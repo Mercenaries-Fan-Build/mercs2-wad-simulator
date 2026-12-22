@@ -260,6 +260,24 @@ pub(crate) fn tag(x: f32, opcode: u8) -> f32 {
     f32::from_bits((st(ld(x) + EPS).to_bits() & !0xFF) | u32::from(opcode))
 }
 
+/// The dwords `FUN_00A1C790(q, &cursor, runtime, stride)` writes for [`SchemaRecord::JointHeader`], 16 bytes: opcode 1
+/// tagged into `first` (the float the record's place held) with byte 1 the `stride` of its results, `+4`/`+6` the two
+/// accumulators, `+8` the runtime, `+0xC` the instance (`q+0x50`, `q+0x54`, `q+0x48`: the record's `acc_a`, `acc_b`,
+/// `joint` hold the port's values for them). Any other record has no such form.
+pub fn joint_header_words(record: &SchemaRecord, first: f32, stride: u8, runtime: u32) -> Option<[u32; 4]> {
+    let SchemaRecord::JointHeader { acc_a, acc_b, joint } = *record else { return None };
+    let head = (tag(first, 0x01).to_bits() & !0xFF00) | u32::from(stride) << 8;
+    Some([head, acc_a as u32 & 0xFFFF | (acc_b as u32) << 16, runtime, joint as u32])
+}
+
+/// `FUN_00A22260(velocity, word, &cursor)`: the opcode-0x18 record a modifier atom puts around its contact rows,
+/// 32 bytes of which the first 20 are written: the four floats (`fld`/`fstp`), the first then tagged 0x18, and `word`
+/// at `+0x10`.
+pub fn modifier_velocity_record(velocity: [f32; 4], word: u32) -> [u32; 5] {
+    let [x, y, z, w] = velocity.map(|v| st(ld(v)));
+    [tag(x, 0x18).to_bits(), y.to_bits(), z.to_bits(), w.to_bits(), word]
+}
+
 /// `FUN_008DCF30(data, q, atom)`, the deferred new-point pass (entry SecuROM-spliced at `0x8DCF36`,
 /// the stolen `sub esp, 0xF4` through the gadget `0x4AE427`; body `0x8DCF3C`–`0x8DD3B1`). For every
 /// new point, ascending: the projected velocity from the bodies' motion velocities (already damped by
