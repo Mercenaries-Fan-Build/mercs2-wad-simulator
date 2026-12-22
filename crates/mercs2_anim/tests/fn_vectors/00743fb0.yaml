@@ -1,0 +1,30 @@
+# 0x743FB0: the constructor of the clip sampler of vtable 0xBD3330 made for a handle (three callers in 0x741250: 0x7412C0, 0x7412ED,
+# 0x74131A). Registers: esi = the node (0x50 bytes), ecx = the owner guid (stored at +0x44, 0x744008), eax = the handle (stored at
+# +0x48, 0x74400F; the TEST at 0x743FC7 decides the draw); stack: arg1 = the word stored at +0x24 (read into edx at 0x743FB0);
+# `ret 4` (stdcall); eax leaves = esi.
+# Writes: [+0x1C] &= 0x80; [+0x24] = arg1; [+0x40] = ([+0x40] & 0xFB) | 3; [+0x30] = 0.0; [+0x04] = 5; [+0x08] = 0x000B; [+0x28] = 0;
+#   [+0x2C] = 0; [+0x34] = [+0x38] = 1.0 ([0xB9B664], image bytes 0x3F800000); [+0x3C] = 0; [+0x00] = 0xBD3330; [+0x44] = owner;
+#   [+0x4C] = 1 (byte); [+0x48] = handle.
+# Handle non-zero: 0x743E60(owner, handle, 1, &local) (cdecl, 16 bytes of arguments), then vtable slot +0x60 (= 0x745860, SetAsset)
+#   with the returned asset, then slot +0x50 (= 0x745640, SetRate) with the float the callee left in the local.
+# 0x743E60 is a recording stub that returns no asset (eax = 0) and writes no local; SetAsset with no asset and none held returns at
+#   once (00745860_nohold.yaml), SetRate runs as the exe has it with whatever the unwritten local held, so on handle != 0 rows the
+#   rate words +0x34 / +0x38 are not compared. SetAsset with an asset is 00745860.yaml.
+# Cases: seeded node bytes (the masked bytes +0x1C and +0x40 take every pattern), handle zero and non-zero, owner and arg1 at their edges.
+function: 0x00743fb0
+name: fn_00743fb0_sampler_ctor_bound
+convention: stdcall
+fpu_cw: 0x027F
+stubs:
+  - name: lookup
+    convention: cdecl
+    at: 0x00743E60
+    args: [{name: owner}, {name: handle}, {name: one}, {name: out}]
+    returns: 0
+args:
+  - {name: node, kind: inout, size: 0x50, reg: esi}
+  - {name: owner, kind: int, reg: ecx}
+  - {name: handle, kind: int, reg: eax}
+  - {name: arg1, kind: int}
+capture: [eax, "out:node", calls]
+generate: {seed: 11, count: 24, edges: true}
