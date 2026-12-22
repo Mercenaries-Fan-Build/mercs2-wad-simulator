@@ -1,0 +1,18 @@
+name: the box of a vertex list, 0x9471F0 (inertia::aabb)
+function: 0x009471f0
+convention: cdecl
+fpu_cw: 0x027F
+# Reads: [ebp+8] = arg1, the vertices (16-byte points x, y, z, w); [ebp+0xC] = arg2, the count n (a signed int; the loop
+#   runs n times when n > 0); [ebp+0x10] = arg3, the centre (four floats); [ebp+0x14] = arg4, the extent (four floats).
+# Writes: both outputs are zeroed first (fldz; 0.0 to +0..+0xC). Then the lanes' minimum (from 0xBEAB40) and maximum (from
+#   0xB11AD8) are folded over the vertices, each lane by `fcom` with the lane's current value (a NaN keeps the current
+#   value). For n != 0 the centre is min·0.5 + max·0.5 (0.5 from 0xBEA940) and the extent is max − min, every lane.
+# Count n <= 0 is not generated: the exe takes n <= 0 as signed, and the port takes the vertices as a slice, so a
+#   negative count has no port input (see the handover).
+args:
+  - {name: verts, kind: in, size: 128}
+  - {name: n, kind: int, min: 0, max: 8, default: 8}
+  - {name: center, kind: out, size: 16}
+  - {name: extent, kind: out, size: 16}
+capture: ["out:center", "out:extent"]
+generate: {seed: 31, count: 300, edges: false}
