@@ -1,0 +1,55 @@
+# 0x004A6B60: packs the per-view light packet. eax = the caller's block (0x4A66F0's stack at esp+0x30): twelve node pointers
+# at +0x00..+0x2F (eight point nodes, then four spot nodes), the point count at +0x30, the spot count at +0x34, then the packet
+# from +0x40 (0x2B0 bytes). No stack arguments, plain ret, no globals but the table at 0x00B9C398 (rows of four ints, 16 bytes per
+# count: 0,0,0,0 / 1,0,0,0 / 1,1,0,0 / 1,1,1,0 / 1,1,1,0 / then 1,1,1,1 for counts 5..8, read from the image).
+# Reads (before writing): [eax+0..0x2F] the node pointers; [eax+0x30], [eax+0x34] the counts (signed, used as table indexes
+# *0x10); each point node's bytes +0x210..+0x23F; each spot node's bytes +0x220..+0x25F.
+# Writes: packet +0x000 + 0x30*k = point node k's +0x210..+0x23F (k 0..7); packet +0x180 + 0x40*j = spot node j's +0x220..+0x25F
+# (j 0..3); packet +0x280 = table row [point count], +0x290 = table row [spot count]; byte [eax+0x38] = 0; dword packet +0x2A0 =
+# the light class: point count < 1: (spot count < 1 ? 0 : 2), else (spot count > 0 ? 3 : 1).
+# The counts are 0..8 and 0..4 as 0x4A66F0 caps them (8 types-2 and 4 types-3); the table has nine rows. A spot count of 0..4.
+# Branches: point count < 1 / >= 1; spot count < 1 / > 0 (the four classes).
+function: 0x004a6b60
+name: fn_004a6b60
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: p0, kind: heap, size: 0x260}
+  - {name: p1, kind: heap, size: 0x260}
+  - {name: p2, kind: heap, size: 0x260}
+  - {name: p3, kind: heap, size: 0x260}
+  - {name: p4, kind: heap, size: 0x260}
+  - {name: p5, kind: heap, size: 0x260}
+  - {name: p6, kind: heap, size: 0x260}
+  - {name: p7, kind: heap, size: 0x260}
+  - {name: s0, kind: heap, size: 0x260}
+  - {name: s1, kind: heap, size: 0x260}
+  - {name: s2, kind: heap, size: 0x260}
+  - {name: s3, kind: heap, size: 0x260}
+  - name: eax
+    kind: inout
+    size: 0x2F0
+    reg: eax
+    fields:
+      - {name: a0, offset: 0, kind: ptr, to: p0}
+      - {name: a1, offset: 4, kind: ptr, to: p1}
+      - {name: a2, offset: 8, kind: ptr, to: p2}
+      - {name: a3, offset: 12, kind: ptr, to: p3}
+      - {name: a4, offset: 16, kind: ptr, to: p4}
+      - {name: a5, offset: 20, kind: ptr, to: p5}
+      - {name: a6, offset: 24, kind: ptr, to: p6}
+      - {name: a7, offset: 28, kind: ptr, to: p7}
+      - {name: b0, offset: 32, kind: ptr, to: s0}
+      - {name: b1, offset: 36, kind: ptr, to: s1}
+      - {name: b2, offset: 40, kind: ptr, to: s2}
+      - {name: b3, offset: 44, kind: ptr, to: s3}
+      - {name: npoint, offset: 48, kind: int, min: 0, max: 8, edges: bounded}
+      - {name: nspot, offset: 52, kind: int, min: 0, max: 4, edges: bounded}
+capture: ["out:eax"]
+cases:
+  - {eax: {npoint: 0, nspot: 0}}
+  - {eax: {npoint: 0, nspot: 3}}
+  - {eax: {npoint: 5, nspot: 0}}
+  - {eax: {npoint: 8, nspot: 4}}
+  - {eax: {npoint: 1, nspot: 1}}
+generate: {seed: 3, count: 10, edges: false}
