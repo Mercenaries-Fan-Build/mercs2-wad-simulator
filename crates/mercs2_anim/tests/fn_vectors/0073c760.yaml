@@ -14,4 +14,11 @@ args:
   - {name: self, kind: this, size: 5528, reg: edx}
   - {name: seed, kind: global, address: 0x00DFCBAC, size: 4}
 capture: [this, "mem:0x00DFCBAC:4"]
+# Review: state words at the ends of the 32-bit range (little-endian hex): 0, 1, 0xFFFFFFFF, 0x80000000, 0x7FFFFFFF.
+cases:
+  - {seed: "00000000"}
+  - {seed: "01000000"}
+  - {seed: "ffffffff"}
+  - {seed: "00000080"}
+  - {seed: "ffffff7f"}
 generate: {seed: 5, count: 30, edges: false}
