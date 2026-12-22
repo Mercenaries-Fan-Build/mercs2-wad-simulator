@@ -1,0 +1,74 @@
+name: ring average 0x4F5D40 (FrameRing::average), the 16-slot dt ring of the mode-1 frame-rate controller, through the slot 0x4F5DD0 (FrameRing::segments) and 0x8405C0 (weighted_sum)
+function: 0x004f5d40
+convention: stdcall
+pops: 4
+# x87 is not used by this function or its callees; SSE only. 0x027F is the main thread's (0x4F5530's caller chain, see
+# 004f5530.yaml).
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+slots: auto
+# The ring object (the controller's +0x20; the caller 0x4F4BC0 pushes it as the one stack argument, `ret 4`):
+#   +0 byte dirty: tested at 0x4F5D48; the function clears it at 0x4F5DBC.
+#   +4 f32 sum: written 0.0 at 0x4F5D67 and the result at 0x4F5DB7; returned in xmm0 (0x4F5DC0).
+#   +8 head, +0xC tail, +0x10 count, +0x14 byte full: read by the slot 0x4F5DD0 (ecx = ring+8 at 0x4F5D5C).
+#   +0x18 f32 data[16], +0x58 f32 weights[16]: the products 0x8405C0 sums (0x4F5D8A, 0x4F5DA7).
+# Cases: dirty 0 returns the stored sum (0x4F5D4B); dirty 1 runs the slot and the two sums. The first case of every run
+# through the slot ends `fault` at 0x024F02DA (see the handover: the harness resolves the VM's own slot 0x02A4001C at its
+# first read, inside the run); case 0 below is that run and is not compared.
+args:
+  - {name: rg, kind: inout, size: 0x98, fields: [
+      {name: dirty, offset: 0, kind: u8, min: 0, max: 1, default: 1},
+      {name: sum, offset: 4, kind: f32, min: -1, max: 1, default: 0.5, edges: none},
+      {name: head, offset: 8, kind: int, min: 0, max: 15, edges: bounded},
+      {name: tail, offset: 12, kind: int, min: 0, max: 15, edges: bounded},
+      {name: count, offset: 16, kind: int, min: 0, max: 16, edges: bounded},
+      {name: full, offset: 20, kind: u8, min: 0, max: 1},
+      {name: d0, offset: 0x18, kind: f32, min: 0, max: 1, edges: none},
+      {name: d1, offset: 0x1c, kind: f32, min: 0, max: 1, edges: none},
+      {name: d2, offset: 0x20, kind: f32, min: 0, max: 1, edges: none},
+      {name: d3, offset: 0x24, kind: f32, min: 0, max: 1, edges: none},
+      {name: d4, offset: 0x28, kind: f32, min: 0, max: 1, edges: none},
+      {name: d5, offset: 0x2c, kind: f32, min: 0, max: 1, edges: none},
+      {name: d6, offset: 0x30, kind: f32, min: 0, max: 1, edges: none},
+      {name: d7, offset: 0x34, kind: f32, min: 0, max: 1, edges: none},
+      {name: d8, offset: 0x38, kind: f32, min: 0, max: 1, edges: none},
+      {name: d9, offset: 0x3c, kind: f32, min: 0, max: 1, edges: none},
+      {name: d10, offset: 0x40, kind: f32, min: 0, max: 1, edges: none},
+      {name: d11, offset: 0x44, kind: f32, min: 0, max: 1, edges: none},
+      {name: d12, offset: 0x48, kind: f32, min: 0, max: 1, edges: none},
+      {name: d13, offset: 0x4c, kind: f32, min: 0, max: 1, edges: none},
+      {name: d14, offset: 0x50, kind: f32, min: 0, max: 1, edges: none},
+      {name: d15, offset: 0x54, kind: f32, min: 0, max: 1, edges: none},
+      {name: w0, offset: 0x58, kind: f32, min: 0, max: 1, edges: none},
+      {name: w1, offset: 0x5c, kind: f32, min: 0, max: 1, edges: none},
+      {name: w2, offset: 0x60, kind: f32, min: 0, max: 1, edges: none},
+      {name: w3, offset: 0x64, kind: f32, min: 0, max: 1, edges: none},
+      {name: w4, offset: 0x68, kind: f32, min: 0, max: 1, edges: none},
+      {name: w5, offset: 0x6c, kind: f32, min: 0, max: 1, edges: none},
+      {name: w6, offset: 0x70, kind: f32, min: 0, max: 1, edges: none},
+      {name: w7, offset: 0x74, kind: f32, min: 0, max: 1, edges: none},
+      {name: w8, offset: 0x78, kind: f32, min: 0, max: 1, edges: none},
+      {name: w9, offset: 0x7c, kind: f32, min: 0, max: 1, edges: none},
+      {name: w10, offset: 0x80, kind: f32, min: 0, max: 1, edges: none},
+      {name: w11, offset: 0x84, kind: f32, min: 0, max: 1, edges: none},
+      {name: w12, offset: 0x88, kind: f32, min: 0, max: 1, edges: none},
+      {name: w13, offset: 0x8c, kind: f32, min: 0, max: 1, edges: none},
+      {name: w14, offset: 0x90, kind: f32, min: 0, max: 1, edges: none},
+      {name: w15, offset: 0x94, kind: f32, min: 0, max: 1, edges: none}]}
+capture: ["out:rg", xmm0_lo32]
+cases:
+  - {rg: {head: 5, tail: 5, count: 2, full: 0}}
+  - {rg: {dirty: 0, head: 3, tail: 9, count: 7, full: 0}}
+  - {rg: {head: 0, tail: 0, count: 0, full: 0}}
+  - {rg: {head: 0, tail: 0, count: 16, full: 1}}
+  - {rg: {head: 7, tail: 7, count: 16, full: 1}}
+  - {rg: {head: 3, tail: 0, count: 3, full: 0}}
+  - {rg: {head: 2, tail: 14, count: 4, full: 0}}
+  - {rg: {head: 15, tail: 15, count: 0, full: 0}}
+  - {rg: {head: 15, tail: 0, count: 15, full: 0}}
+  - {rg: {head: 0, tail: 1, count: 15, full: 0}}
+  - {rg: {head: 4, tail: 12, count: 8, full: 0}}
+  - {rg: {head: 4, tail: 4, count: 16, full: 0}}
+  - {rg: {head: 4, tail: 4, count: 0, full: 1}}
+generate: {seed: 5740, count: 300, edges: false}
