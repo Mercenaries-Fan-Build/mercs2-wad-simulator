@@ -1,0 +1,15 @@
+# 0x94BD90: the hkpMassElement constructor (0x90 bytes), thiscall (ECX = the element), plain `ret`. 9 callers.
+# Thread: body and shape construction (the main thread, INFERRED as for 0x948EB0): fpu_cw 0x027F.
+# Reads: nothing. Writes: every float of +0..+0x8C but the words at +8 and +0xC: 0.0, then 1.0 at +0x50, +0x64, +0x78 (the
+#   rotation's diagonal). The element is captured whole; the harness fills it with 0xCD so a word the exe does not write
+#   stays 0xCDCDCDCD (+8 and +0xC).
+# Branches: none.
+function: 0x0094bd90
+name: fn_0094bd90
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: self, kind: this, size: 0x90, fields: [], fill: 0xCD}
+capture: ["out:self"]
+cases:
+  - {}
