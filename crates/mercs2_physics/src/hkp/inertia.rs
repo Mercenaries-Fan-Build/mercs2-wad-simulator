@@ -1374,7 +1374,7 @@ mod fn_vectors {
         assert_eq!(ok.len(), v.cases.len(), "every case returns");
         assert!(!ok.is_empty());
         assert!(OPEN_ROWS.iter().all(|r| ok.iter().any(|c| c.index == *r)), "the open rows are rows of the file");
-        for c in ok.into_iter().filter(|c| !OPEN_ROWS.contains(&c.index)) {
+        let compare_row = |c: &&mercs2_formats::fn_vectors::Case| {
             let o = &c.inputs[0];
             let mut integrals = Integrals { a: 0, b: 0, c: 0, s: Dwords([0.0; 35]) };
             for k in 0..35 {
@@ -1392,6 +1392,14 @@ mod fn_vectors {
             compare(&com_bytes, &c.outputs[0], &input_words, &[0, 4, 8, 12], c.index);
             let float_offsets: Vec<usize> = (0..48).step_by(4).collect();
             compare(&mat_bytes(&t), &c.outputs[1], &input_words, &float_offsets, c.index);
+        };
+        for c in ok.iter().filter(|c| !OPEN_ROWS.contains(&c.index)) {
+            compare_row(c);
+        }
+        // OPEN 0x9470B0: each open row must still differ; the test fails when the port comes to agree with the exe on one.
+        for c in ok.iter().filter(|c| OPEN_ROWS.contains(&c.index)) {
+            let differs = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compare_row(c))).is_err();
+            assert!(differs, "OPEN 0x9470B0: row {} now agrees with the exe", c.index);
         }
     }
 
