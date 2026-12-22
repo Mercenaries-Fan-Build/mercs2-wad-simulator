@@ -70,6 +70,7 @@ mod support {
 }
 
 use mercs2_anim::graph::{BoneTable, BonePose, Track};
+use mercs2_anim::foot_placement::{EntityTransform, FootPlacement};
 use mercs2_anim::pose::{quat_axis_angle, HkaPose};
 use mercs2_formats::fn_vectors::End;
 use support::{all_returned, floats, load, same_f32, snan_row, word};
@@ -77,6 +78,7 @@ use support::{all_returned, floats, load, same_f32, snan_row, word};
 const FN_8781C0: &str = include_str!("fn_vectors/008781c0.vec");
 const FN_88D400: &str = include_str!("fn_vectors/0088d400.vec");
 const FN_738290: &str = include_str!("fn_vectors/00738290.vec");
+const FN_744FD0: &str = include_str!("fn_vectors/00744fd0.vec");
 
 /// `0x738290` (the track's bone-mask fill: the first `bones` words of the mask take the float argument, the count word
 /// and the mask pointer are kept on this path) against the port's `Track::set_bone_mask`, which is the caller `0x7381D0`
@@ -116,6 +118,36 @@ fn fn_00738290_fill_mask() {
         compared += 1;
     }
     assert_eq!((compared, not_compared), (4, 2), "the +0.0 fills compared, the other fills not");
+}
+
+/// `0x744FD0` (`FootPlacement::update`) against the exe under the mid-mission dump: `tests/fn_vectors/00744fd0.yaml`.
+/// Tested-part. Compared on every row: the offset, `clamp(target*dt*4 + offset, -0.5, 0.5)` (the image's constants).
+/// The enabled byte is compared as a copy of the `selected` argument, which the port takes from its caller: the exe's
+/// selection (`0x64A090`, the handle table) is not on this list. Not compared: the position, orientation and stamp, which
+/// the exe takes from `0x665AF0` (not on this list); the stamp rule needs the entity's stamp, which the exe does not expose.
+#[test]
+fn fn_00744fd0_offset() {
+    let v = load(FN_744FD0, "0x00744fd0");
+    assert_eq!(v.cases.len(), 126, "the spec's cases");
+    all_returned(&v.cases);
+    let mut compared = 0;
+    for c in &v.cases {
+        // Inputs: the object (+0x3C offset, +0x40 target), the stack float dt. Output: the object.
+        let (offset_in, target) = (word(&c.inputs[0], 60), word(&c.inputs[0], 64));
+        let dt = word(&c.inputs[2], 0);
+        let snan = snan_row(&[offset_in, target, dt]);
+        let exe_enabled = c.outputs[0][0x65] != 0;
+        let mut f = FootPlacement::constructed();
+        f.offset = f32::from_bits(offset_in);
+        f.target = f32::from_bits(target);
+        // The entity's values are not inputs to the offset: the exe's are not read back, so any value is fine here.
+        let entity = EntityTransform { position: [0.0; 3], stamp: 0, orientation: [0.0, 0.0, 0.0, 1.0] };
+        f.update(f32::from_bits(dt), exe_enabled, &entity);
+        same_f32(&format!("case {} offset", c.index), word(&c.outputs[0], 60), f.offset.to_bits(), snan);
+        assert_eq!(f.enabled, exe_enabled, "case {}: the enabled byte is the selection", c.index);
+        compared += 1;
+    }
+    assert_eq!(compared, 126);
 }
 
 /// `0x88D400` (the quaternion of an angle about an axis, `(axis.xyz * sin(h), cos(h))`, `h = angle / 2`) against the
