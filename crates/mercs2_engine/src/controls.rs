@@ -260,8 +260,10 @@ fn load_device(vz_wad: &str, pad: &Pad) -> Result<Device, String> {
     let mut binds = PAD_LAYOUTS[layout];
     for (row, action) in ACTIONS.iter().enumerate() {
         if let Some(name) = crate::ini::string(vz_wad, &pad.name, action)? {
-            let input = PAD_NAMES.iter().position(|n| n.eq_ignore_ascii_case(&name)).ok_or_else(|| format!("[{}] {action}={name} names no joystick input", pad.name))?;
-            binds[pad_slot(row)] = input as u8;
+            // `0x004FBD40`: a name matching no entry of the table writes nothing; the layout's bind stays.
+            if let Some(input) = PAD_NAMES.iter().position(|n| n.eq_ignore_ascii_case(&name)) {
+                binds[pad_slot(row)] = input as u8;
+            }
         }
     }
     dedupe_pad(&mut binds);
@@ -384,6 +386,11 @@ impl MouseRecord {
 const JOY_SCALE: f32 = 0.05;
 const JOY_OFFSET: f32 = 0.5;
 const JOY_UNSCALE: f32 = 20.0;
+
+/// `FUN_0082A960`: a 1..20 step's value, kept at `this+0x40` and written into each pad record's `+0x33C`.
+pub fn joy_scale(step: i32) -> f32 {
+    step.clamp(1, 20) as f32 * JOY_SCALE + JOY_OFFSET
+}
 /// `0x00B9B700`: a 1..20 step to the slider's 0..100.
 const STEP_TO_SLIDER: f32 = 5.0;
 
@@ -703,6 +710,7 @@ impl Controls {
                     3 => {
                         self.set_joy_step(atoi(value) / 5);
                         self.save_joystick()?;
+                        reply.effects.push(Effect::Bindings);
                     }
                     // `rep cmpsb` against `"true"`, so the case matters.
                     4 => {
@@ -1170,5 +1178,22 @@ mod tests {
         let mut c = Controls::detached(HashMap::new());
         c.joy_sensitivity = 3.0 * JOY_SCALE + JOY_OFFSET;
         assert_eq!(c.joy_step(), 2);
+    }
+
+    /// `FUN_004FBD40`: a name that matches no entry of the joystick table writes nothing (the `_stricmp`
+    /// loop ends unmatched), so the row keeps the layout's bind and the pad still loads.
+    #[test]
+    fn an_unknown_pad_input_name_keeps_the_layout_bind() {
+        let dir = std::env::temp_dir().join(format!("mercs2_pad_ini_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("data")).unwrap_or_else(|e| panic!("{e}"));
+        let ini = format!("[Pad A]\n{}=No Such Input\n{}={}\n", ACTIONS[0], ACTIONS[1], PAD_NAMES[5]);
+        std::fs::write(dir.join("Mercs2.ini"), ini).unwrap_or_else(|e| panic!("{e}"));
+        let wad = dir.join("data").join("vz.wad");
+        let pad = Pad { name: "Pad A".into(), vendor: 1, product: 1 };
+        let device = load_device(wad.to_str().unwrap_or_else(|| panic!("utf8")), &pad);
+        std::fs::remove_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+        let device = device.unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(device.binds[pad_slot(0)], PAD_LAYOUTS[XINPUT_LAYOUT][pad_slot(0)]);
+        assert_eq!(device.binds[pad_slot(1)], 5);
     }
 }
