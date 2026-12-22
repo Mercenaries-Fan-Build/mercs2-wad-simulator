@@ -1,0 +1,31 @@
+# The record the mind posts as an event (PC v1.0, `0x0056AF60`), cdecl, registers: EAX = first, ECX = second, XMM0 = the value;
+# stack arguments (the caller pops them): [ebp+8] a, [ebp+0xC] b, [ebp+0x10] c, [ebp+0x14] d, [ebp+0x18] e, [ebp+0x1C] flag.
+# Builds a 0x30-byte record on its stack (ESP aligned down to 8): +0x00 EAX, +0x04 ECX, +0x08 a, +0x0C b, +0x10 c, +0x1C 0,
+# +0x20 XMM0 (MOVSS), +0x24 d, +0x28 e, +0x2C byte 0, +0x2D bit 0 := bit 0 of flag (the other bits of the byte stay what the
+# stack held: `XOR AL,((AL XOR flag) AND 1)`); +0x14, +0x18 and +0x2E, +0x2F are never written. Then PUSH the record's
+# address and `CALL 0x004F10D0` (a SecuROM slot whose body is plain code in the dumps; it takes the pointer and pops it).
+# THE HARNESS CANNOT RUN 0x4F10D0 (its body calls on): the spec pokes a stub over its entry that copies the 0x30 bytes the
+# pointer names to the global buffer at 0x01175F80 and returns `RET 4`; the test compares that buffer, without the bytes the
+# function leaves unwritten (+0x14..+0x1B, bits 1..7 of +0x2D, +0x2E, +0x2F). What 0x4F10D0 does with the record is not run.
+# Stub: MOV EAX,[ESP+4]; MOV EDX,0x01175F80; twelve times MOV ECX,[EAX+4i]; MOV [EDX+4i],ECX; RET 4.
+# Branches: none; the flag's bit 0 set and clear, with the other bits of the flag set and clear.
+function: 0x0056af60
+name: fn_0056af60
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - address: 0x004F10D0
+    bytes: "8b442404ba805f17018b4800894a008b4804894a048b4808894a088b480c894a0c8b4810894a108b4814894a148b4818894a188b481c894a1c8b4820894a208b4824894a248b4828894a288b482c894a2cc20400"
+args:
+  - {name: first, kind: int, reg: eax}
+  - {name: second, kind: int, reg: ecx}
+  - {name: value, kind: f32, reg: xmm0, min: -100, max: 100}
+  - {name: a, kind: int}
+  - {name: b, kind: int}
+  - {name: c, kind: int}
+  - {name: d, kind: int}
+  - {name: e, kind: int}
+  - {name: flag, kind: int}
+  - {name: rec, kind: global, address: 0x01175F80, size: 0x30}
+capture: ["mem:0x01175F80:48"]
+generate: {seed: 56, count: 150}
