@@ -347,7 +347,7 @@ fn fn_0087d4c0_map_poses() {
 fn fn_0087c560_map_pose() {
     let v = load(FN_87C560, "0x0087c560");
     all_returned(&v.cases);
-    let (mut simple, mut chain, mut unmapped, mut modes) = (0usize, 0usize, 0usize, [0usize; 4]);
+    let (mut simple, mut chain, mut two_chains, mut unmapped, mut modes) = (0usize, 0usize, 0usize, 0usize, [0usize; 4]);
     for case in &v.cases {
         let mapper = mapper_of(case, MAP_POSE_BUFFERS);
         let (source, locals) = (poses_of(&case.inputs[1], 4), poses_of(&case.inputs[2], 4));
@@ -356,6 +356,7 @@ fn fn_0087c560_map_pose() {
         mapper.map_pose(&source, &locals, &mut out, mode).unwrap_or_else(|e| panic!("case {}: {e}", case.index));
         simple += usize::from(!mapper.simple.is_empty());
         chain += usize::from(!mapper.chains.is_empty());
+        two_chains += usize::from(mapper.chains.len() == 2);
         unmapped += usize::from(mapper.run_unmapped && !mapper.unmapped.is_empty());
         modes[mode.clamp(0, 3) as usize] += 1;
         let floats: Vec<u32> = case.inputs[1].chunks(4).chain(case.inputs[2].chunks(4)).map(|c| word(c, 0)).collect();
@@ -364,7 +365,7 @@ fn fn_0087c560_map_pose() {
             same_pose(&format!("case {} bone {b}", case.index), &case.outputs[0][0x30 * b..], pose, snan);
         }
     }
-    assert!(simple >= 100 && chain >= 100 && unmapped >= 30 && modes.iter().all(|&m| m >= 20), "branches: {simple} {chain} {unmapped} {modes:?}");
+    assert!(simple >= 100 && chain >= 100 && two_chains >= 30 && unmapped >= 30 && modes.iter().all(|&m| m >= 20), "branches: {simple} {chain} {two_chains} {unmapped} {modes:?}");
 }
 
 /// `0x87B7D0` (mapPose mode 1), through `SkeletonMapper::map_pose` with nothing to map: the locked bones' translations from the
