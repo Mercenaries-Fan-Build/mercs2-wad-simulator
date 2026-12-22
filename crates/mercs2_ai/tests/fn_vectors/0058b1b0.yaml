@@ -1,0 +1,175 @@
+# 0x58B1B0 Store::frame (stimulus.rs): the stimulus system's frame. Read before writing: dt (f32, [esp+4]; plain ret); [0x1175DD7] running,
+#   [0x1175E50] ready, [0xDFBD77] client; the four list heads 0x17B6FB8 + 16 * l ({first, last, 0, count}); each record's node at +0x88 ({next,
+#   prev, record}) and, through 0x589310, its +0x00 flags, +0x04 flags2, +0x44 owner, +0x50 kind, +0x54 list, +0x60 age, +0x64 life, +0x78..+0x80;
+#   [0x17B6FB0] the count of expired ids (array 0x17B6BB0, 0x100 entries); [0x17BA4A0] the frame counter.
+# Writes: [0x17BA4A0] += 0x100 (0x58B210); through 0x589310 the records' age and fade; for a record not alive: its id into the array [count]
+#   when flags bit 0 is clear and the count is below 0x100 (0x58B278..0x58B28E), then 0x589220 (list, table, pool, counts) and 0x84ACD0 (free).
+# Calls (stubbed, calls recorded): 0x58B450 (stop, no arguments), 0x58B410 (start, none), 0x589470 (dt on the stack, cdecl), 0x58D320 (none),
+#   0x58A800 (the byte on the stack, cdecl: 1 when dt == 0), 0x84ACD0 (esi = the record: the free). 0x589310 (age), 0x589220 (release, slot body
+#   0x606C10) and 0x58CBE0 / 0x58C980 (the table) run as the exe has them. The records' owners are 0, so 0x589310's person part (0x58B0E0,
+#   0x58B880, the random) is not reached here; 00589310.yaml covers it.
+# The records are fixed globals: A 0x17C9300 (list 0), B 0x17C9400 (list 1), C 0x17C9500 (list 2), D 0x17C9600 (list 3); node = record + 0x88.
+#   Their ids are the pool ids idx 0, 3, 5, 6 (-4096, -4093, -4091, -4090), whose table keys sit at slots 248, 263, 705, 278.
+# Cases that reach each branch: not running; ready on a client (stop); not ready on a client (nothing); not ready on a server (start); every
+#   record alive; one, two, all dead; a made record (flags bit 0) dead (no id kept); the expired array one below full and full; dt 0 (the byte 1);
+#   kind 2 alive with life 0; two records in one list, either or both dead.
+name: fn_0058b1b0
+function: 0x0058b1b0
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+max_steps: 40000
+poke:
+  - {address: 0x0246017C, bytes: "00F0FFFF"}
+stubs:
+  - {name: stop, convention: cdecl, args: [], returns: 0, at: 0x0058B450}
+  - {name: start, convention: cdecl, args: [], returns: 0, at: 0x0058B410}
+  - {name: run_down, convention: cdecl, args: [{name: dt}], returns: 0, at: 0x00589470}
+  - {name: budget, convention: cdecl, args: [], returns: 0, at: 0x0058D320}
+  - {name: makers, convention: cdecl, args: [{name: dt_is_zero}], returns: 0, at: 0x0058A800}
+  - {name: free, convention: cdecl, args: [{name: rec, reg: esi}], returns: 0, at: 0x0084ACD0}
+args:
+  - {name: dt, kind: f32, min: 0, max: 0.5, edges: none, default: 0.1}
+  - {name: g_run, kind: global, address: 0x01175DD7, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 1, max: 1, default: 1, edges: none}]}
+  - {name: g_ready, kind: global, address: 0x01175E50, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 1, max: 1, default: 1, edges: none}]}
+  - {name: g_client, kind: global, address: 0x00DFBD77, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: g_frames, kind: global, address: 0x017BA4A0, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0x7FFF0000, default: 0x100, edges: none}]}
+  - {name: g_expired, kind: global, address: 0x017B6FB0, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 5, default: 2, edges: none}]}
+  - name: a
+    kind: global
+    address: 0x017C9300
+    size: 0x98
+    fields:
+      - {name: flags, offset: 0x00, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: id, offset: 0x40, kind: int, min: -4096, max: -4096, default: -4096, edges: none}
+      - {name: kind, offset: 0x50, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: list, offset: 0x54, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: age, offset: 0x60, kind: f32, min: 0, max: 0.5, edges: none, default: 0.0}
+      - {name: life, offset: 0x64, kind: f32, min: 0.05, max: 2, edges: none, default: 1.0}
+      - {name: fade, offset: 0x80, kind: f32, min: 0.1, max: 1, edges: none, default: 0.25}
+      - {name: next, offset: 0x88, kind: int, min: 0x017B6FB8, max: 0x017B6FB8, default: 0x017B6FB8, edges: none}
+      - {name: prev, offset: 0x8C, kind: int, min: 0x017B6FB8, max: 0x017B6FB8, default: 0x017B6FB8, edges: none}
+      - {name: self, offset: 0x90, kind: int, min: 0x017C9300, max: 0x017C9300, default: 0x017C9300, edges: none}
+  - name: b
+    kind: global
+    address: 0x017C9400
+    size: 0x98
+    fields:
+      - {name: flags, offset: 0x00, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: id, offset: 0x40, kind: int, min: -4093, max: -4093, default: -4093, edges: none}
+      - {name: kind, offset: 0x50, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: list, offset: 0x54, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: age, offset: 0x60, kind: f32, min: 0, max: 0.5, edges: none, default: 0.0}
+      - {name: life, offset: 0x64, kind: f32, min: 0.05, max: 2, edges: none, default: 1.0}
+      - {name: fade, offset: 0x80, kind: f32, min: 0.1, max: 1, edges: none, default: 0.25}
+      - {name: next, offset: 0x88, kind: int, min: 0x017B6FC8, max: 0x017B6FC8, default: 0x017B6FC8, edges: none}
+      - {name: prev, offset: 0x8C, kind: int, min: 0x017B6FC8, max: 0x017B6FC8, default: 0x017B6FC8, edges: none}
+      - {name: self, offset: 0x90, kind: int, min: 0x017C9400, max: 0x017C9400, default: 0x017C9400, edges: none}
+  - name: c
+    kind: global
+    address: 0x017C9500
+    size: 0x98
+    fields:
+      - {name: flags, offset: 0x00, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: id, offset: 0x40, kind: int, min: -4091, max: -4091, default: -4091, edges: none}
+      - {name: kind, offset: 0x50, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: list, offset: 0x54, kind: int, min: 2, max: 2, default: 2, edges: none}
+      - {name: age, offset: 0x60, kind: f32, min: 0, max: 0.5, edges: none, default: 0.0}
+      - {name: life, offset: 0x64, kind: f32, min: 0.05, max: 2, edges: none, default: 1.0}
+      - {name: fade, offset: 0x80, kind: f32, min: 0.1, max: 1, edges: none, default: 0.25}
+      - {name: next, offset: 0x88, kind: int, min: 0x017B6FD8, max: 0x017B6FD8, default: 0x017B6FD8, edges: none}
+      - {name: prev, offset: 0x8C, kind: int, min: 0x017B6FD8, max: 0x017B6FD8, default: 0x017B6FD8, edges: none}
+      - {name: self, offset: 0x90, kind: int, min: 0x017C9500, max: 0x017C9500, default: 0x017C9500, edges: none}
+  - name: d
+    kind: global
+    address: 0x017C9600
+    size: 0x98
+    fields:
+      - {name: flags, offset: 0x00, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: id, offset: 0x40, kind: int, min: -4090, max: -4090, default: -4090, edges: none}
+      - {name: kind, offset: 0x50, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: list, offset: 0x54, kind: int, min: 3, max: 3, default: 3, edges: none}
+      - {name: age, offset: 0x60, kind: f32, min: 0, max: 0.5, edges: none, default: 0.0}
+      - {name: life, offset: 0x64, kind: f32, min: 0.05, max: 2, edges: none, default: 1.0}
+      - {name: fade, offset: 0x80, kind: f32, min: 0.1, max: 1, edges: none, default: 0.25}
+      - {name: next, offset: 0x88, kind: int, min: 0x017B6FE8, max: 0x017B6FE8, default: 0x017B6FE8, edges: none}
+      - {name: prev, offset: 0x8C, kind: int, min: 0x017B6FE8, max: 0x017B6FE8, default: 0x017B6FE8, edges: none}
+      - {name: self, offset: 0x90, kind: int, min: 0x017C9600, max: 0x017C9600, default: 0x017C9600, edges: none}
+  - name: heads
+    kind: global
+    address: 0x017B6FB8
+    size: 0x40
+    fields:
+      - {name: f0, offset: 0x00, kind: int, min: 0x017C9388, max: 0x017C9388, default: 0x017C9388, edges: none}
+      - {name: l0, offset: 0x04, kind: int, min: 0x017C9388, max: 0x017C9388, default: 0x017C9388, edges: none}
+      - {name: c0, offset: 0x0C, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: f1, offset: 0x10, kind: int, min: 0x017C9488, max: 0x017C9488, default: 0x017C9488, edges: none}
+      - {name: l1, offset: 0x14, kind: int, min: 0x017C9488, max: 0x017C9488, default: 0x017C9488, edges: none}
+      - {name: c1, offset: 0x1C, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: f2, offset: 0x20, kind: int, min: 0x017C9588, max: 0x017C9588, default: 0x017C9588, edges: none}
+      - {name: l2, offset: 0x24, kind: int, min: 0x017C9588, max: 0x017C9588, default: 0x017C9588, edges: none}
+      - {name: c2, offset: 0x2C, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: f3, offset: 0x30, kind: int, min: 0x017C9688, max: 0x017C9688, default: 0x017C9688, edges: none}
+      - {name: l3, offset: 0x34, kind: int, min: 0x017C9688, max: 0x017C9688, default: 0x017C9688, edges: none}
+      - {name: c3, offset: 0x3C, kind: int, min: 1, max: 1, default: 1, edges: none}
+  - {name: g_poolptr, kind: global, address: 0x01175E4C, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x017C9100, max: 0x017C9100, default: 0x017C9100, edges: none}]}
+  - name: pool
+    kind: global
+    address: 0x017C9100
+    size: 16
+    fields:
+      - {name: nexts, offset: 0, kind: int, min: 0x017C9200, max: 0x017C9200, default: 0x017C9200, edges: none}
+      - {name: base, offset: 4, kind: int, min: -4096, max: -4096, default: -4096, edges: none}
+      - {name: first, offset: 8, kind: int, min: 0, max: 5, default: 0, edges: none}
+      - {name: last, offset: 12, kind: int, min: 0, max: 15, default: 7, edges: none}
+  - name: pnexts
+    kind: global
+    address: 0x017C9200
+    size: 0x20
+    fields:
+      - {name: n0, offset: 0x00, kind: u16, min: 1, max: 1, default: 1, edges: none}
+      - {name: n1, offset: 0x02, kind: u16, min: 2, max: 2, default: 2, edges: none}
+      - {name: n2, offset: 0x04, kind: u16, min: 3, max: 3, default: 3, edges: none}
+      - {name: n3, offset: 0x06, kind: u16, min: 4, max: 4, default: 4, edges: none}
+      - {name: n4, offset: 0x08, kind: u16, min: 5, max: 5, default: 5, edges: none}
+      - {name: n5, offset: 0x0A, kind: u16, min: 6, max: 6, default: 6, edges: none}
+      - {name: n6, offset: 0x0C, kind: u16, min: 7, max: 7, default: 7, edges: none}
+      - {name: n7, offset: 0x0E, kind: u16, min: 8, max: 8, default: 8, edges: none}
+  - {name: g_records, kind: global, address: 0x01175E48, size: 4, fields: [{name: v, offset: 0, kind: int, min: 4, max: 4, default: 4, edges: none}]}
+  - {name: g_count, kind: global, address: 0x017B6FF8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 4, max: 4, default: 4, edges: none}]}
+  # the id table: the keys of the four ids at slots 248 (id idx 0), 263 (idx 3), 278 (idx 6), 705 (idx 5), values opaque
+  - {name: k248, kind: global, address: 0x017B8830, size: 0x10, fields: [{name: k, offset: 0, kind: int, min: 0, max: 0xFFFFFFFF, default: 0x88647000, edges: none}]}
+  - {name: v248, kind: global, address: 0x017B73E0, size: 0x10, fields: [{name: v, offset: 0, kind: int, min: 0x1000, max: 0x1000, default: 0x1000, edges: none}]}
+  - {name: k263, kind: global, address: 0x017B886C, size: 0x10, fields: [{name: k, offset: 0, kind: int, min: 0, max: 0xFFFFFFFF, default: 0x630ADD2B, edges: none}]}
+  - {name: v263, kind: global, address: 0x017B741C, size: 0x10, fields: [{name: v, offset: 0, kind: int, min: 0x1100, max: 0x1100, default: 0x1100, edges: none}]}
+  - {name: k278, kind: global, address: 0x017B88A8, size: 0x10, fields: [{name: k, offset: 0, kind: int, min: 0, max: 0xFFFFFFFF, default: 0x3DB14A56, edges: none}]}
+  - {name: v278, kind: global, address: 0x017B7458, size: 0x10, fields: [{name: v, offset: 0, kind: int, min: 0x1200, max: 0x1200, default: 0x1200, edges: none}]}
+  - {name: k705, kind: global, address: 0x017B8F54, size: 0x10, fields: [{name: k, offset: 0, kind: int, min: 0, max: 0xFFFFFFFF, default: 0x9F79D09D, edges: none}]}
+  - {name: v705, kind: global, address: 0x017B7B04, size: 0x10, fields: [{name: v, offset: 0, kind: int, min: 0x1300, max: 0x1300, default: 0x1300, edges: none}]}
+capture: ["mem:0x017C9300:0x98", "mem:0x017C9400:0x98", "mem:0x017C9500:0x98", "mem:0x017C9600:0x98", "mem:0x017B6FB8:0x40", "mem:0x01175E48:4", "mem:0x017B6FF8:4", "mem:0x017B8830:0x10", "mem:0x017B73E0:0x10", "mem:0x017B886C:0x10", "mem:0x017B741C:0x10", "mem:0x017B88A8:0x10", "mem:0x017B7458:0x10", "mem:0x017B8F54:0x10", "mem:0x017B7B04:0x10", "mem:0x017C9100:0x10", "mem:0x017C9200:0x20", "mem:0x017B6FB0:4", "mem:0x017B6BB0:0x20", "mem:0x017B6FA0:0x10", "mem:0x017BA4A0:4", "mem:0x01175E50:1", calls]
+cases:
+  - {}
+  - {a: {life: 0.05, age: 0.5}}
+  - {a: {life: 0.05, age: 0.5, flags: 1}}
+  - {b: {life: 0.05, age: 0.5}, d: {life: 0.05, age: 0.5}}
+  - {a: {life: 0.05, age: 0.5}, b: {life: 0.05, age: 0.5}, c: {life: 0.05, age: 0.5}, d: {life: 0.05, age: 0.5}}
+  - {a: {life: 0.05, age: 0.5, flags: 1}, c: {life: 0.05, age: 0.5, flags: 1}}
+  - {g_expired: {v: 0x100}, a: {life: 0.05, age: 0.5}}
+  - {g_expired: {v: 0xFF}, a: {life: 0.05, age: 0.5}, c: {life: 0.05, age: 0.5}}
+  - {dt: 0.0}
+  - {dt: 0.0, a: {life: 0.0, age: 0.0}}
+  - {a: {kind: 2, life: 0.0, age: 5.0}}
+  - {a: {kind: 1, life: 0.2, age: 0.1}, dt: 0.1}
+  - {g_client: {v: 1}}
+  - {g_client: {v: 1}, g_ready: {v: 0}}
+  - {g_run: {v: 0}}
+  - {g_ready: {v: 0}}
+  - {g_ready: {v: 0}, b: {life: 0.05, age: 0.5}}
+  - {g_run: {v: 0}, a: {life: 0.05, age: 0.5}}
+  # two records in list 1: B then C; B dead / C dead / both dead
+  - {c: {list: 1, next: 0x017B6FC8, prev: 0x017C9488, life: 0.05, age: 0.5}, b: {next: 0x017C9588}, heads: {l1: 0x017C9588, c1: 2, f2: 0x017B6FD8, l2: 0x017B6FD8, c2: 0}}
+  - {c: {list: 1, next: 0x017B6FC8, prev: 0x017C9488}, b: {next: 0x017C9588, life: 0.05, age: 0.5}, heads: {l1: 0x017C9588, c1: 2, f2: 0x017B6FD8, l2: 0x017B6FD8, c2: 0}}
+  - {c: {list: 1, next: 0x017B6FC8, prev: 0x017C9488, life: 0.05, age: 0.5}, b: {next: 0x017C9588, life: 0.05, age: 0.5}, heads: {l1: 0x017C9588, c1: 2, f2: 0x017B6FD8, l2: 0x017B6FD8, c2: 0}}
+  - {c: {list: 1, next: 0x017B6FC8, prev: 0x017C9488}, b: {next: 0x017C9588}, heads: {l1: 0x017C9588, c1: 2, f2: 0x017B6FD8, l2: 0x017B6FD8, c2: 0}}
+generate: {seed: 51, count: 24, edges: false}
