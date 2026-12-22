@@ -20,7 +20,7 @@ use super::shape::{CapsuleShape, Convex, RootShape, Transform, Vec4};
 use super::shape_cast::{phantom_linear_cast, CastPoints, CdPoint};
 use super::simplex::{self, SimplexInput, SurfaceConstraint};
 use super::sort::hoare_quicksort;
-use super::x87::{ld, st};
+use super::x87::{fadd, fmul, fsub, ld, st};
 
 /// Default gravity magnitude (world units/s²), downward.
 ///
@@ -572,9 +572,19 @@ impl CharacterController {
             BroadphaseHandle::Phantom(_) => [0.0; 4],
         };
         let (va, vb) = (velocity(a), velocity(b));
-        let dv: Vec4 = std::array::from_fn(|k| if k == 3 { 0.0 } else { va[k] - vb[k] });
-        let dd = a.normal[3] - b.normal[3];
-        self.contact_angle_sensitivity * self.contact_angle_sensitivity * (1.0 - dot3(&a.normal, &b.normal)) * 10.0 + dot3(&dv, &dv) * 0.1 + dd * dd
+        // The exe's x87 order (fpu_cw 0x027F, so the f64 model of `hkp::x87` is exact); each `st` is a dword store.
+        let sens = ld(self.contact_angle_sensitivity);
+        let dot = fadd(fadd(fmul(ld(b.normal[1]), ld(a.normal[1])), fmul(ld(b.normal[0]), ld(a.normal[0]))), fmul(ld(b.normal[2]), ld(a.normal[2])));
+        let w = st(fsub(1.0, ld(st(dot))));
+        let turn = st(fmul(fmul(sens, sens), ld(w)));
+        let e = st(fsub(ld(a.normal[3]), ld(b.normal[3])));
+        let e2 = st(fmul(ld(e), ld(e)));
+        let dv: [f32; 3] = std::array::from_fn(|k| st(fsub(ld(va[k]), ld(vb[k]))));
+        let sq = |k: usize| fmul(ld(dv[k]), ld(dv[k]));
+        let s = st(fadd(fadd(sq(0), sq(1)), sq(2)));
+        // 0xB57F98 is the qword 0x3FB99999A0000000 (read from the exe), 0xBEABD0 is 10.0
+        let tenth = f64::from_bits(0x3FB9_9999_A000_0000);
+        st(fadd(fadd(fmul(ld(s), tenth), fmul(ld(turn), 10.0)), ld(e2)))
     }
 
     /// `0x94E450` (and the same search inside `0x42E4B0`): the manifold point nearest `p`, under `limit`.
@@ -1211,6 +1221,115 @@ mod fn_vectors {
             assert_eq!(word(exe, 0xC), u32::from(Convex::Capsule(port.clone()).shape_type()), "case {} the shape type", c.index);
         }
         assert!(snan_rows > 0, "the signalling-NaN rule is exercised by some rows");
+    }
+
+    /// The x87 `st0` a row stores (10 bytes: the 64-bit significand, then the sign and the 15-bit exponent). The function
+    /// returns a float, so the value is exact in 24 bits: the low 40 significand bits must be zero, or the row is not an f32.
+    fn ext80_to_f32(b: &[u8]) -> f32 {
+        let m = u64::from_le_bytes(b[0..8].try_into().expect("8 bytes"));
+        let se = u16::from_le_bytes([b[8], b[9]]);
+        assert_eq!(m & 0xFF_FFFF_FFFF, 0, "st0 is an f32 value: its low significand bits are zero");
+        if m == 0 {
+            return if se & 0x8000 != 0 { -0.0 } else { 0.0 };
+        }
+        let exp = i32::from(se & 0x7FFF) - 16383 - 63;
+        let v = (m >> 40) as f64 * 2f64.powi(exp + 40);
+        let v = if se & 0x8000 != 0 { -v } else { v };
+        v as f32
+    }
+
+    /// Two entities (`0` and `1`) in a fresh opening-level world: the rows' two bodies, whose motion the rows set.
+    fn two_bodies() -> HavokWorld {
+        let filter = crate::hkp::narrowphase::GroupFilter { layer_table: crate::hkp::narrowphase::OPENING_LEVEL_LAYER_TABLE };
+        let mut w = HavokWorld::new(
+            crate::hkp::world::World::default(),
+            crate::hkp::input::CollisionInput::opening_level(),
+            crate::hkp::input::QualityInputs::opening_level(),
+            filter,
+            crate::hkp::broadphase::Broadphase::opening_level(),
+        );
+        for uid in 0..2 {
+            let motion = crate::hkp::motion::Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2);
+            let material = crate::hkp::entity::Material { response_type: crate::hkp::entity::RESPONSE_SIMPLE_CONTACT, friction: 0.5, restitution: 0.0 };
+            let e = w.entities.add_body(crate::hkp::entity::RigidBody::new(motion, material, uid, 0));
+            assert_eq!(e, uid as usize);
+        }
+        w
+    }
+
+    /// A character controller whose contactAngleSensitivity is `sens`; `apart` reads no other field, so the rest are zero.
+    fn controller(w: &mut HavokWorld, sens: f32) -> CharacterController {
+        let identity: Transform = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let shape = Convex::Capsule(capsule([0.0; 4], [0.0, 1.0, 0.0, 0.0], 0.5));
+        let phantom = w.create_phantom(CachingShapePhantom::new(RootShape::Convex(shape), &identity, 0));
+        let cinfo = CharacterProxyCinfo {
+            position: [0.0; 4],
+            velocity: [0.0; 4],
+            dynamic_friction: 0.0,
+            static_friction: 0.0,
+            keep_contact_tolerance: 0.0,
+            up: [0.0, 1.0, 0.0, 0.0],
+            extra_up_static_friction: 0.0,
+            extra_down_static_friction: 0.0,
+            shape_phantom: phantom,
+            keep_distance: 0.0,
+            contact_angle_sensitivity: sens,
+            user_planes: 0,
+            max_character_speed_for_solver: 0.0,
+            character_strength: 0.0,
+            character_mass: 0.0,
+            max_slope: 0.0,
+            penetration_recovery_speed: 0.0,
+            max_cast_iterations: 0,
+            refresh_manifold_in_check_support: false,
+        };
+        CharacterController::new(&cinfo, w)
+    }
+
+    /// `0x951A70` (`FUN_00951a70`), `apart`: the manifold distance of two contacts, bit for bit over the exe's rows. The exe's
+    /// x87 order is the port's (`hkp::x87`, FPU word 0x027F). A collidable whose type byte `+0x18` is 1 is an entity (the
+    /// broadphase handle's type byte, the collidable at handle − 0x14): its point velocity is `point_velocity` of the rows'
+    /// motion; any other type has zero velocity. The owner offset `+0x10` is 0 in every row, so the owner is the collidable.
+    #[test]
+    fn fn_00951a70_apart() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/00951a70.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00951a70"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert!(!v.cases.is_empty());
+        let f = |b: &[u8], o: usize| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+        let contact = |w: &mut HavokWorld, s: &[u8], col: &[u8], e: usize| -> ManifoldPoint {
+            let body = if col[0x18] == 1 {
+                let m = w.motion_mut(e);
+                m.com1 = [f(col, 0x130), f(col, 0x134), f(col, 0x138), 0.0];
+                m.linear_velocity = [f(col, 0x1A0), f(col, 0x1A4), f(col, 0x1A8), f(col, 0x1AC)];
+                m.angular_velocity = [f(col, 0x1B0), f(col, 0x1B4), f(col, 0x1B8), 0.0];
+                BroadphaseHandle::Entity(e)
+            } else {
+                BroadphaseHandle::Phantom(0)
+            };
+            ManifoldPoint {
+                position: [f(s, 0), f(s, 4), f(s, 8), 0.0],
+                normal: [f(s, 0x10), f(s, 0x14), f(s, 0x18), f(s, 0x1C)],
+                body,
+                key: 0,
+            }
+        };
+        let (mut moving_rows, mut entity_rows) = (0usize, 0usize);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            // inputs: [0] = the controller, [1] = contact a, [2] = contact b, [3] = a's collidable, [4] = b's; outputs: [0] = st0
+            let mut world = two_bodies();
+            let ctrl = controller(&mut world, f(&c.inputs[0], 0x60));
+            let a = contact(&mut world, &c.inputs[1], &c.inputs[3], 0);
+            let b = contact(&mut world, &c.inputs[2], &c.inputs[4], 1);
+            let got = ctrl.apart(&world, &a, &b);
+            assert_eq!(got.to_bits(), ext80_to_f32(&c.outputs[0]).to_bits(), "case {}", c.index);
+            let moving = |p: &ManifoldPoint| matches!(p.body, BroadphaseHandle::Entity(e) if world.motion(e).point_velocity(p.position) != [0.0; 4]);
+            moving_rows += usize::from(moving(&a) && moving(&b));
+            entity_rows += usize::from(matches!(a.body, BroadphaseHandle::Entity(_)) && matches!(b.body, BroadphaseHandle::Entity(_)));
+        }
+        assert!(entity_rows > 0, "some rows have two entity bodies");
+        assert!(moving_rows > 0, "some rows have both bodies moving (a nonzero point velocity on each)");
     }
 }
 
