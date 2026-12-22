@@ -1,0 +1,60 @@
+# FUN_00635720 (pc-v10, 0x635720..0x63579C, 125 bytes): the profile reset. The port's item is `mercs2_player::profile::PlayerProfile::reset`.
+# `eax` = the profile (`[0x01176054]`); plain `ret` at 0x63579C: `pops: 0`. ebx and esi are saved and restored.
+#
+# PROVEN from the disassembly (ghidra_disassemble 0x635720): dwords +0x28, +0x2C (cash), +0x30 (fuel), +0x38, +0x3C := 0; bytes +0x60,
+# +0x62..+0x67 := 0 (+0x61 is not written); dwords +0x68, +0x6C := 0; qwords +0x40, +0x48, +0x50, +0x58 := 0; call 0x6357A0 (one
+# argument, the profile, pushed; the stub records it); bytes +0x25E, +0x25F := 0; dword +0x30C := 0x12C; call 0x6366C0 (no argument);
+# call 0x6346B0 with ecx = the profile (it runs as the exe's own code); when the count is above 0: byte +0xA867 := 0.
+# Callees 0x6357A0 and 0x6366C0 are not ported: stubs that record the calls.
+#
+# Branches: the count above 0 (a record flag set: case 2) and 0 (case 1 and the zero profile); the generated cases draw the flags and
+# every written field at random.
+function: 0x00635720
+name: fn_00635720
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+stubs:
+  - name: reset_a
+    convention: stdcall
+    args: [{name: p}]
+    returns: 0
+    at: 0x006357a0
+  - name: reset_b
+    convention: cdecl
+    args: []
+    returns: 0
+    at: 0x006366c0
+args:
+  - name: profile
+    kind: inout
+    reg: eax
+    size: 0xA880
+    fields:
+      - {name: w28, offset: 0x28, kind: int}
+      - {name: cash, offset: 0x2C, kind: int}
+      - {name: fuel, offset: 0x30, kind: int}
+      - {name: w38, offset: 0x38, kind: int}
+      - {name: w3c, offset: 0x3C, kind: int}
+      - {name: q40, offset: 0x40, kind: int}
+      - {name: q58, offset: 0x5C, kind: int}
+      - {name: b60, offset: 0x60, kind: u8}
+      - {name: b61, offset: 0x61, kind: u8}
+      - {name: upgrade, offset: 0x62, kind: u8}
+      - {name: costume, offset: 0x63, kind: u8}
+      - {name: b64, offset: 0x64, kind: u8}
+      - {name: b67, offset: 0x67, kind: u8}
+      - {name: w68, offset: 0x68, kind: int}
+      - {name: w6c, offset: 0x6C, kind: int}
+      - {name: avail, offset: 0x25E, kind: u8}
+      - {name: autosave, offset: 0x25F, kind: u8}
+      - {name: cap, offset: 0x30C, kind: int}
+      - {name: f0, offset: 0x3820, kind: u8}
+      - {name: f199, offset: 0xA810, kind: u8}
+      - {name: a867, offset: 0xA867, kind: u8}
+capture: ["out:profile", "calls"]
+cases:
+  - {profile: {cash: 5, fuel: 6, upgrade: 7, costume: 8, avail: 9, autosave: 1, cap: 9999, a867: 1}}
+  - {profile: {cash: -1, fuel: 123456, b61: 3, avail: 2, autosave: 1, cap: 300, f0: 1, a867: 1}}
+  - {profile: {f199: 255, a867: 255, b60: 1, b64: 2, b67: 3, w68: 4, w6c: 5, q40: 6, q58: 7, w28: 8, w38: 9, w3c: 10}}
+generate: {seed: 11, count: 2, edges: false}
