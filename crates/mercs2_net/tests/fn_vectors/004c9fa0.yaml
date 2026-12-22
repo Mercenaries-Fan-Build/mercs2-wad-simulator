@@ -1,0 +1,12 @@
+name: "0x4C9FA0 (vtable 0xBB07F4 slots +4 and +8): clears the 0x18-byte record's +8..+0x18"
+function: 0x004c9fa0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Entry: ECX = the record. Writes two zero qwords at +8 and +0x10. Reads nothing. Every byte of the record is generated, so a byte it leaves alone shows.
+args:
+  - {name: rec, kind: this, size: 0x18}
+capture: [this]
+cases:
+  - {}
+generate: {seed: 0x4C9FA0, count: 30, edges: true}
