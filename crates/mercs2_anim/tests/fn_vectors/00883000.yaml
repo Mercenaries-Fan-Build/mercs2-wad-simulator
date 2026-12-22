@@ -1,0 +1,48 @@
+name: "0x883000 (hkaDefaultAnimationControl: future time and loops)"
+function: 0x00883000
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+# ECX = control, [esp+4] = dt, [esp+8] = float* time, [esp+0xC] = int* loops. period = [[[+0x28]]+0xC] - +0x80 - +0x7C.
+# 0x883026: period <= 0 gives +8 and 0 loops. 0x883067: past the end (with 0x883080..0x88309E, the max_cycles clamp);
+# 0x8830C4: before the start (with the clamp at 0x8830E0); else no loop. [0x19F9000] = 1: _ftol2 takes cvttsd2si.
+poke: [{address: 0x019F9000, bytes: "01000000"}]
+args:
+  - {name: self, kind: this, size: 0x90, fields: [
+      {name: time, offset: 0x08, kind: f32, min: -5, max: 5, default: 0.5},
+      {name: binding, offset: 0x28, kind: ptr, to: bind},
+      {name: speed, offset: 0x40, kind: f32, min: -3, max: 3, default: 1.0},
+      {name: over, offset: 0x44, kind: int, min: 0, max: 6, edges: none},
+      {name: under, offset: 0x48, kind: int, min: 0, max: 6, edges: none},
+      {name: max, offset: 0x4C, kind: int, min: -1, max: 6, edges: none},
+      {name: cs, offset: 0x7C, kind: f32, min: 0, max: 0.4, default: 0.1},
+      {name: ce, offset: 0x80, kind: f32, min: 0, max: 0.4, default: 0.2}]}
+  - {name: dt, kind: f32, min: -12, max: 12, default: 0.5}
+  - {name: out, kind: out, size: 4}
+  - {name: loops, kind: out, size: 4}
+  - {name: bind, kind: heap, size: 0x18, fields: [{name: anim, offset: 0, kind: ptr, to: anim}]}
+  - {name: anim, kind: heap, size: 0x20, fields: [
+      {name: duration, offset: 0x0C, kind: f32, min: 0.2, max: 4, default: 2.0}]}
+capture: ["out:out", "out:loops"]
+cases:
+  - {anim: {duration: 0.3}, self: {cs: 0.1, ce: 0.2}}
+  - {anim: {duration: 0.0}}
+  - {anim: {duration: "nan"}}
+  - {anim: {duration: "inf"}}
+  - {dt: 10.0}
+  - {dt: 10.0, self: {max: 3}}
+  - {dt: 10.0, self: {max: 3, over: 3}}
+  - {dt: 10.0, self: {max: 40, over: 1}}
+  - {dt: -10.0}
+  - {dt: -10.0, self: {max: 3}}
+  - {dt: -10.0, self: {max: 3, under: 5}}
+  - {dt: -10.0, self: {max: 40, under: 1}}
+  - {dt: 0.0}
+  - {dt: -0.4, self: {time: 0.5, cs: 0.1}}
+  - {dt: "inf"}
+  - {dt: "-inf", self: {max: 2}}
+  - {dt: "nan"}
+  - {dt: "1e30", self: {max: 2}}
+  - {self: {time: "-0"}, dt: 0.0}
+  - {dt: 1.7, self: {time: 0.0, cs: 0.0, ce: 0.3}}
+generate: {seed: 41, count: 250, edges: false}
