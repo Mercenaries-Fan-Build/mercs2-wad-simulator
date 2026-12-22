@@ -69,7 +69,18 @@ pub struct PlayerProfile {
     pub join_friendly_fire: u8,
     pub join_filter_map: [u8; 64],
     pub join_filter_mission: [u8; 64],
+    /// `+0x12`, `+0x13`, `+0x14`, `+0x15`, `+0x16` — the five bytes `0x006345B0` sets to 0, 1, 0, 0, 0.
+    pub flags_12_16: [u8; 5],
+    /// `+0xA867` — a byte `0x006345B0` and `0x00635720` clear; `0x00635720` clears it only when no record of the table
+    /// holds a flag (`dlc_cheats_gate.md` ties `+0xA867`/`+0xA869` to the cheat gate).
+    pub flag_a867: u8,
+    /// `+0x3820 + 0x90 * i` — byte `+0x38` of record `i` of the 200-record table at `+0x37E8` (`0x006346B0` reads it,
+    /// `0x00634645` clears it). The record's other bytes are not held, and nothing in the port fills the flags.
+    pub record_flags: [u8; RECORD_COUNT],
 }
+
+/// The number of records in the table at `profile+0x37E8`: `0x00634645` runs its constructor body `0xC8` times at stride `0x90`.
+pub const RECORD_COUNT: usize = 200;
 
 /// The text of a NUL-terminated record field.
 pub fn c_text(bytes: &[u8]) -> String {
@@ -101,6 +112,9 @@ impl Default for PlayerProfile {
             join_friendly_fire: 3,
             join_filter_map: [0; 64],
             join_filter_mission: [0; 64],
+            flags_12_16: [0; 5],
+            flag_a867: 0,
+            record_flags: [0; RECORD_COUNT],
         }
     }
 }
@@ -124,11 +138,44 @@ impl PlayerProfile {
 
     /// `FUN_006345B0`, the profile's reset of its flag bytes: clears `+0xA867`, runs `0x00634990` on `profile+0x18`, then sets
     /// the dirty byte `+0x11` to 1, `+0x13` to 1, and clears `+0x10` ([`server_online`](Self::server_online)), `+0x12`, `+0x14`,
-    /// `+0x15` and `+0x16`. The bytes `+0x12`..`+0x16` and `+0xA867` are not held here, and `0x00634990` is not ported.
+    /// `+0x15` and `+0x16`. `0x00634990` is not ported. The byte argument only drives a read-only loop and writes nothing.
     pub fn reset_flags(&mut self) {
+        self.flag_a867 = 0;
         println!("[unported] 0x00634990 profile+0x18 clear, run by the profile flag reset 0x006345B0");
         self.dirty = true;
+        self.flags_12_16 = [0, 1, 0, 0, 0];
         self.server_online = 0;
+    }
+
+    /// `FUN_00634645`, the constructor body of the 200-record table at `+0x37E8` (`0xC8` records, stride `0x90`): it zeroes the
+    /// bytes of each record, among them the flag byte `+0x38` that [`flagged_record_count`](Self::flagged_record_count) reads.
+    pub fn clear_records(&mut self) {
+        self.record_flags = [0; RECORD_COUNT];
+    }
+
+    /// `FUN_006346B0` (`ecx` = the profile): the number of records whose byte at `+0x3820 + 0x90 * i` is non-zero.
+    pub fn flagged_record_count(&self) -> i32 {
+        self.record_flags.iter().filter(|&&f| f != 0).count() as i32
+    }
+
+    /// `FUN_00635720` (`eax` = the profile), the profile reset: zeroes the dwords `+0x28`, `+0x2C` (cash), `+0x30` (fuel), `+0x38`,
+    /// `+0x3C`, the bytes `+0x60`, `+0x62`..`+0x67` (the upgrade and costume among them; `+0x61` is left) and the dwords `+0x68`,
+    /// `+0x6C`, and the 0x20 bytes `+0x40`..`+0x5F`; runs `0x006357A0` on the profile; zeroes `+0x25E` and `+0x25F`; sets `+0x30C`
+    /// to 300; runs `0x006366C0`; then clears `+0xA867` when [`flagged_record_count`](Self::flagged_record_count) is above 0.
+    /// The bytes among those not named by a field here are not held; `0x006357A0` and `0x006366C0` are not ported.
+    pub fn reset(&mut self) {
+        self.cash = 0;
+        self.fuel = 0;
+        self.upgrade = 0;
+        self.costume = 0;
+        println!("[unported] 0x006357A0 profile reset helper, run by the profile reset 0x00635720");
+        self.available_costumes = 0;
+        self.autosave_enabled = false;
+        self.fuel_capacity = 300;
+        println!("[unported] 0x006366C0 profile reset helper, run by the profile reset 0x00635720");
+        if self.flagged_record_count() > 0 {
+            self.flag_a867 = 0;
+        }
     }
 
     /// `Player.SetCash(n [, suppress])` — `FUN_005DF480`.
