@@ -1,0 +1,14 @@
+# fn-spec: coverage 13/13 instructions (100.0%) by the cases below and the generated ones
+# fn-spec: search: 44 runs, 2 cases
+function: 0x0069f860
+name: fn_0069f860
+convention: thiscall
+fpu_cw: 0x027F
+poke: [{address: 0x00b9b664, bytes: "0000803f"}]
+args:
+  - {name: ecx, kind: this, size: 0x20, fields: [{name: f18, offset: 24, kind: u8, default: 0}]}
+capture: [st0, xmm0_lo32]
+cases:
+  - {}
+  - {ecx: {f18: 1}}
+generate: {seed: 1, count: 60, edges: true}
