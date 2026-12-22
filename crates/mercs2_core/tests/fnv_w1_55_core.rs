@@ -116,3 +116,37 @@ fn fn_004f5bd0_stop_null_controller() {
         assert_eq!(u8::from(t.running), c.outputs[1][0], "case {} [0x1175D2A]", c.index);
     }
 }
+
+/// `0x4F53B0`, `FrameRate::preset` (stdcall, one stack argument `n`): the defaults from `0x4F4AA0`, then the jump table on
+/// `n - 1` (cases 1..7; any other `n` leaves the defaults). The capture is the 0x30 bytes from `[0x175186C]`, and each field
+/// the port holds is compared with the word the exe wrote at its address: mode `+0x00`, net mode `+0x04`, rate `+0x08`,
+/// fewest and most steps `+0x0C`/`+0x10`, the same while networked `+0x14`/`+0x18`, the margins `+0x1C`/`+0x20`, the waits
+/// `+0x24`/`+0x28`, and the bytes `+0x2C` (`b898`), `+0x2D` (`no_wait`), `+0x2E` (`strict`). The 15 cases are the eight
+/// presets and their neighbours plus the generated edge values.
+#[test]
+fn fn_004f53b0_preset() {
+    let v = support::load(include_str!("fn_vectors/004f53b0.vec"), "0x004f53b0");
+    let (ok, other) = support::returned(&v);
+    assert_eq!((ok.len(), other), (15, 0));
+    for c in ok {
+        let f = FrameRate::preset(c.input_u32(0) as i32);
+        let out = &c.outputs[0];
+        assert_eq!(out.len(), 0x30, "case {} the capture is 48 bytes", c.index);
+        let word = |o: usize| u32::from_le_bytes([out[o], out[o + 1], out[o + 2], out[o + 3]]);
+        let float = |o: usize| f32::from_bits(word(o));
+        assert_eq!(word(0x00) as i32, f.mode, "case {} [0x175186C]", c.index);
+        assert_eq!(word(0x04) as i32, f.net_mode, "case {} [0x1751870]", c.index);
+        assert_eq!(float(0x08).to_bits(), f.rate.to_bits(), "case {} [0x1751874]", c.index);
+        assert_eq!(word(0x0C) as i32, f.min_steps, "case {} [0x1751878]", c.index);
+        assert_eq!(word(0x10) as i32, f.max_steps, "case {} [0x175187C]", c.index);
+        assert_eq!(word(0x14) as i32, f.net_min_steps, "case {} [0x1751880]", c.index);
+        assert_eq!(word(0x18) as i32, f.net_max_steps, "case {} [0x1751884]", c.index);
+        assert_eq!(float(0x1C).to_bits(), f.margin_up.to_bits(), "case {} [0x1751888]", c.index);
+        assert_eq!(float(0x20).to_bits(), f.margin_down.to_bits(), "case {} [0x175188C]", c.index);
+        assert_eq!(float(0x24).to_bits(), f.wait_down.to_bits(), "case {} [0x1751890]", c.index);
+        assert_eq!(float(0x28).to_bits(), f.wait_up.to_bits(), "case {} [0x1751894]", c.index);
+        assert_eq!(out[0x2C] != 0, f.b898, "case {} [0x1751898]", c.index);
+        assert_eq!(out[0x2D] != 0, f.no_wait, "case {} [0x1751899]", c.index);
+        assert_eq!(out[0x2E] != 0, f.strict, "case {} [0x175189A]", c.index);
+    }
+}
