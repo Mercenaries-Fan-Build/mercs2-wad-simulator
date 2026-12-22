@@ -1,0 +1,24 @@
+# Written by hand. FUN_009f7920 (cdecl, ret plain): s0 = mask (low byte, BL), s1 = value kind, s2 = the address of the cursor cell.
+# Mask 0: nothing (0x9F7927). Else n = FUN_009f75f0(mask, cursor), FUN_009f6510(mask, n, kind, cursor), then the cursor is rounded up to 4.
+# The cursor cell holds the address 2 bytes into `data` (16-aligned at its start, checked by the test). The data is 0x100 bytes: the
+# 16-bit count at +2 (high byte 0, low byte <= 5) and the skip byte at +4 (<= 6) are bounded, and 48 random words follow from +8.
+# The kind is 0..5 (FUN_009f6510 reads other table data above that); six values of 16 bytes stay inside the data.
+function: 0x009f7920
+name: fn_009f7920
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: mask, kind: int, min: 0, max: 255, default: 0x10, edges: bounded}
+  - {name: kind, kind: int, min: 0, max: 5, default: 0, edges: bounded}
+  - {name: cur, kind: inout, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: data, at: 2}]}
+  - {name: data, kind: heap, size: 0x100, fields: [{name: chi, offset: 2, kind: u8, min: 0, max: 0}, {name: clo, offset: 3, kind: u8, min: 0, max: 5}, {name: skip, offset: 4, kind: u8, min: 0, max: 6}, {name: w0, offset: 0x08, kind: int}, {name: w1, offset: 0x0c, kind: int}, {name: w2, offset: 0x10, kind: int}, {name: w3, offset: 0x14, kind: int}, {name: w4, offset: 0x18, kind: int}, {name: w5, offset: 0x1c, kind: int}, {name: w6, offset: 0x20, kind: int}, {name: w7, offset: 0x24, kind: int}, {name: w8, offset: 0x28, kind: int}, {name: w9, offset: 0x2c, kind: int}, {name: w10, offset: 0x30, kind: int}, {name: w11, offset: 0x34, kind: int}, {name: w12, offset: 0x38, kind: int}, {name: w13, offset: 0x3c, kind: int}, {name: w14, offset: 0x40, kind: int}, {name: w15, offset: 0x44, kind: int}, {name: w16, offset: 0x48, kind: int}, {name: w17, offset: 0x4c, kind: int}, {name: w18, offset: 0x50, kind: int}, {name: w19, offset: 0x54, kind: int}, {name: w20, offset: 0x58, kind: int}, {name: w21, offset: 0x5c, kind: int}, {name: w22, offset: 0x60, kind: int}, {name: w23, offset: 0x64, kind: int}, {name: w24, offset: 0x68, kind: int}, {name: w25, offset: 0x6c, kind: int}, {name: w26, offset: 0x70, kind: int}, {name: w27, offset: 0x74, kind: int}, {name: w28, offset: 0x78, kind: int}, {name: w29, offset: 0x7c, kind: int}, {name: w30, offset: 0x80, kind: int}, {name: w31, offset: 0x84, kind: int}, {name: w32, offset: 0x88, kind: int}, {name: w33, offset: 0x8c, kind: int}, {name: w34, offset: 0x90, kind: int}, {name: w35, offset: 0x94, kind: int}, {name: w36, offset: 0x98, kind: int}, {name: w37, offset: 0x9c, kind: int}, {name: w38, offset: 0xa0, kind: int}, {name: w39, offset: 0xa4, kind: int}, {name: w40, offset: 0xa8, kind: int}, {name: w41, offset: 0xac, kind: int}, {name: w42, offset: 0xb0, kind: int}, {name: w43, offset: 0xb4, kind: int}, {name: w44, offset: 0xb8, kind: int}, {name: w45, offset: 0xbc, kind: int}, {name: w46, offset: 0xc0, kind: int}, {name: w47, offset: 0xc4, kind: int}]}
+capture: ["out:cur", "out:data"]
+cases:
+  - {mask: 0}
+  - {mask: 0x01, kind: 0}
+  - {mask: 0x01, kind: 2}
+  - {mask: 0x10, kind: 5}
+  - {mask: 0x10, kind: 2}
+  - {mask: 0xf0, kind: 0}
+  - {mask: 0x0f, kind: 1}
+generate: {seed: 27, count: 150, edges: true}
