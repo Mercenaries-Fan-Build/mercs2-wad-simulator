@@ -1,0 +1,50 @@
+name: UnionFind::groups, 0x8966C0 (FUN_008966c0, split.rs:60)
+function: 0x008966c0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads (disassembly, PROVEN this session):
+#   ecx = the union-find object: EBX = ECX; [this] = holder X (a pointer), [this+4] = n.
+#   [X] = P, the parent array (dwords, one per node). [esp+4] at entry (the pushed EBP, ESI, EDI, EBX, ECX are above it)
+#   = out, the group-size vector: [out] = its data, [out+4] = count (appended to, not reset), [out+8] = capacity word
+#   (low 30 bits, AND 0x3FFFFFFF).
+# Pass 1: CALL 0x896680 first (run as it is). 0x896680 walks every i with P[i] >= 0: while P[P[i]] >= 0, P[i] = P[P[i]];
+#   so P[i] becomes the root of i (only P[i] is written, each node in turn).
+# Pass 2: for i in 0..n (EDI), group counter g (a local, from 0):
+#   0x8966E0-0x8966E9: if P[i] >= 0 (non-root): P[i] = P[P[i]] (0x896728-0x89672B).
+#   0x8966EB-0x896722: else (root, P[i] < 0): size = -P[i]; if count == cap (0x8966F6) the grow call 0x88CF20 runs
+#     (an allocator); else data[count] = size, count += 1; P[i] = g; g += 1.
+# Writes: data[count], out+4 (the count), the parent array P in place. RET 4 (pops the out argument).
+# Reached branches and the rows that reach them:
+#   n = 0: the loop is not entered (0x8966D3 JLE): row 1.
+#   a root with a size (the append 0x8966EB-0x896722): every row with a root.
+#   a non-root, P[i] = P[P[i]] (0x896728): every row with a non-root.
+#   pass 1 skips a node whose parent is a root (0x896696/0x89669C): rows 3 and 4.
+#   pass 1 walks a chain (0x8966A0-0x8966B1): row 5 (node 4), row 7 (node 5), row 8 (a 4-deep chain).
+#   the non-lowest root of row 9 (a root above a non-root): pass 1 leaves the node, pass 2 reads the root's entry,
+#     which is the size, as the port's same statement does.
+#   the output already holding two sizes (row 10): the count starts at 2 and the sizes are appended.
+#   the grow call (0x8966F6-0x896700, count == cap): NOT reached. An allocator call would end the row `left`. The cap of
+#     64 is above every count the 16-node parent array can make. The port's Vec::push has no capacity word, so this
+#     branch is open, with the same reason as 0x8DD460's grow path.
+# Generators: a random parent array is not a forest (a cycle, or a root above its children, may not be a state the port
+#   reaches), so the rows are explicit. Each row is a forest, row 9 included. The parent array has 16 int fields p0..p15
+#   (default -1: a singleton). Entries past n are not used and are not compared.
+args:
+  - {name: this, kind: this, size: 8, fields: [{name: holder, offset: 0, kind: ptr, to: holder}, {name: n, offset: 4, kind: int, default: 0}]}
+  - {name: out, kind: inout, size: 12, fields: [{name: data, offset: 0, kind: ptr, to: sizes}, {name: count, offset: 4, kind: int, default: 0}, {name: cap, offset: 8, kind: int, default: 64}]}
+  - {name: holder, kind: heap, size: 4, fields: [{name: parent, offset: 0, kind: ptr, to: parent}]}
+  - {name: parent, kind: heap, size: 64, fields: [{name: p0, offset: 0, kind: int, default: -1}, {name: p1, offset: 4, kind: int, default: -1}, {name: p2, offset: 8, kind: int, default: -1}, {name: p3, offset: 12, kind: int, default: -1}, {name: p4, offset: 16, kind: int, default: -1}, {name: p5, offset: 20, kind: int, default: -1}, {name: p6, offset: 24, kind: int, default: -1}, {name: p7, offset: 28, kind: int, default: -1}, {name: p8, offset: 32, kind: int, default: -1}, {name: p9, offset: 36, kind: int, default: -1}, {name: p10, offset: 40, kind: int, default: -1}, {name: p11, offset: 44, kind: int, default: -1}, {name: p12, offset: 48, kind: int, default: -1}, {name: p13, offset: 52, kind: int, default: -1}, {name: p14, offset: 56, kind: int, default: -1}, {name: p15, offset: 60, kind: int, default: -1}]}
+  - {name: sizes, kind: heap, size: 64}
+capture: [this, "out:out", "out:parent", "out:sizes"]
+cases:
+  - {this: {n: 0}}
+  - {this: {n: 1}, parent: {p0: -1}}
+  - {this: {n: 4}, parent: {p0: -3, p1: 0, p2: 0, p3: -1}}
+  - {this: {n: 4}, parent: {p0: -1, p1: -3, p2: 1, p3: 1}}
+  - {this: {n: 5}, parent: {p0: -2, p1: 0, p2: -3, p3: 2, p4: 3}}
+  - {this: {n: 3}, parent: {p0: -1, p1: -1, p2: -1}}
+  - {this: {n: 6}, parent: {p0: -4, p1: 0, p2: 0, p3: 0, p4: -2, p5: 4}}
+  - {this: {n: 5}, parent: {p0: -5, p1: 0, p2: 1, p3: 2, p4: 3}}
+  - {this: {n: 3}, parent: {p0: 2, p1: -1, p2: -2}}
+  - {this: {n: 2}, out: {count: 2}, parent: {p0: -1, p1: -1}}
