@@ -1,0 +1,17 @@
+name: "ListShape::child, container +0x14 getChildShape, 0x8C8830: returns the first dword of record key of the child table at this+0x08 (records of 0x10 bytes)"
+function: 0x008c8830
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# Reads (PROVEN by the disassembly, 0x8C8830..0x8C883D): ecx = this; [esp+4] = key (stack argument 1); [ecx+8] = the table
+#   pointer. eax = key << 4; eax = [table + eax] (the first dword of record key); ret 8 pops the two stack arguments.
+# Writes: eax only. The object is not written.
+# Branches: none (straight line, 5 instructions). Every case reaches all of them.
+# Stack argument 2 is read by nothing (ret 8 pops it).
+args:
+  - {name: self, kind: this, size: 16, fields: [{name: table, offset: 8, kind: ptr, to: records}]}
+  - {name: key, kind: int, min: 0, max: 8, edges: bounded}
+  - {name: unused, kind: int, edges: none}
+  - {name: records, kind: heap, size: 144}
+capture: [eax, this]
+generate: {seed: 1, count: 200, edges: true}
