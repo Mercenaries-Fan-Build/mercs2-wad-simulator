@@ -1,0 +1,29 @@
+# FUN_00866350 (pc-v10) `luaV_equalval` (lvm.c), the pointer tags with both TValues pointing at the SAME object (`v` of t1 and t2 are the
+# one block `sa`). See 00866350.yaml for the convention: strings, functions and threads compare equal by word; a table or userdata with
+# the same pointer is equal before any metatable is read (`cmp eax,ecx; jz` at 0x8663B5).
+function: 0x00866350
+name: fn_00866350s
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: L, kind: in, reg: eax, size: 0x80}
+  - name: t1
+    kind: in
+    size: 8
+    fields:
+      - {name: v, offset: 0, kind: ptr, to: sa}
+      - {name: t, offset: 4, kind: int, default: 4, edges: none}
+  - name: t2
+    kind: in
+    size: 8
+    fields:
+      - {name: v, offset: 0, kind: ptr, to: sa}
+      - {name: t, offset: 4, kind: int, default: 4, edges: none}
+  - {name: sa, kind: heap, size: 0x30}
+capture: [eax]
+cases:
+  - {sa: "000000000000000000000000010000006100000000000000000000000000000000000000000000000000000000000000"}
+  - {t1: {t: 5}, t2: {t: 5}}
+  - {t1: {t: 6}, t2: {t: 6}}
+  - {t1: {t: 7}, t2: {t: 7}}
+  - {t1: {t: 8}, t2: {t: 8}}
