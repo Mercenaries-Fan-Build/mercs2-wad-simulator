@@ -1,0 +1,21 @@
+name: "hkpAgent3ProcessInput flip, 0x90C140 (FUN_0090c140): bodyA and bodyB swapped, lin.xyz negated, aTb inverted into out+0x10"
+function: 0x0090c140
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Disassembly (ghidra_disassemble pc-v10, 0x90C140..0x90C186, 24 instructions), RET pops nothing; ECX = in, EAX = out.
+# Reads: in+0x04 -> out+0x00, in+0x00 -> out+0x04 (the bodies swapped, as pointers), in+0x08 -> out+0x08, in+0x0C -> out+0x0C,
+#   in+0x54 -> out+0x54 (copies the port's In3 does not hold; not compared by the test), in+0x60, in+0x64, in+0x68 negated
+#   to out+0x60, out+0x64, out+0x68 (FCHS), in+0x6C -> out+0x6C (kept).
+# Then ECX = in+0x10 (aTb) is pushed as the argument of 0x8931E0 and out+0x10 is ECX for the call: 0x8931E0 (RET 4) copies
+#   the transposed 3x3 with 0x893AD0 into out+0x10..+0x2C (w lanes 0), and writes the translation out+0x40..+0x4C = -R^T t.
+# Writes: out+0x00..+0x0C, +0x10..+0x4F (aTb), +0x54, +0x60..+0x6C. Nothing else. in is not written.
+# Branches: none (straight-line); the sign of each negated word is covered by the edge values (0, -0, inf, NaN, denormals).
+# The harness places each buffer argument in the pool in order: in at POOL_BASE+0x100, out after it, then body_a, body_b.
+args:
+  - {name: in, kind: in, size: 0x70, reg: ecx, fields: [{name: body_a, offset: 0x00, kind: ptr, to: body_a}, {name: body_b, offset: 0x04, kind: ptr, to: body_b}, {name: w08, offset: 0x08, kind: f32, min: -2, max: 2, default: 0}, {name: w0c, offset: 0x0C, kind: f32, min: -2, max: 2, default: 0}, {name: m0, offset: 0x10, kind: f32, min: -2, max: 2, default: 0}, {name: m1, offset: 0x14, kind: f32, min: -2, max: 2, default: 0}, {name: m2, offset: 0x18, kind: f32, min: -2, max: 2, default: 0}, {name: m3, offset: 0x1C, kind: f32, min: -2, max: 2, default: 0}, {name: m4, offset: 0x20, kind: f32, min: -2, max: 2, default: 0}, {name: m5, offset: 0x24, kind: f32, min: -2, max: 2, default: 0}, {name: m6, offset: 0x28, kind: f32, min: -2, max: 2, default: 0}, {name: m7, offset: 0x2C, kind: f32, min: -2, max: 2, default: 0}, {name: m8, offset: 0x30, kind: f32, min: -2, max: 2, default: 0}, {name: m9, offset: 0x34, kind: f32, min: -2, max: 2, default: 0}, {name: m10, offset: 0x38, kind: f32, min: -2, max: 2, default: 0}, {name: m11, offset: 0x3C, kind: f32, min: -2, max: 2, default: 0}, {name: t0, offset: 0x40, kind: f32, min: -3000, max: 3000, default: 0}, {name: t1, offset: 0x44, kind: f32, min: -3000, max: 3000, default: 0}, {name: t2, offset: 0x48, kind: f32, min: -3000, max: 3000, default: 0}, {name: m15, offset: 0x4C, kind: f32, min: -2, max: 2, default: 0}, {name: w54, offset: 0x54, kind: f32, min: -2, max: 2, default: 0}, {name: lin_x, offset: 0x60, kind: f32, min: -2, max: 2, default: 0}, {name: lin_y, offset: 0x64, kind: f32, min: -2, max: 2, default: 0}, {name: lin_z, offset: 0x68, kind: f32, min: -2, max: 2, default: 0}, {name: lin_w, offset: 0x6C, kind: f32, min: -2, max: 2, default: 0}]}
+  - {name: out, kind: out, size: 0x70, reg: eax, fill: 0}
+  - {name: body_a, kind: heap, size: 0x100}
+  - {name: body_b, kind: heap, size: 0x100}
+capture: ["out:out"]
+generate: {seed: 1, count: 300, edges: true}
