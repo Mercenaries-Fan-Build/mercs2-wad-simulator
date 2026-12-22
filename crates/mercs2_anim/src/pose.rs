@@ -449,10 +449,10 @@ pub fn rigid_mul(a_t: [f32; 3], a_q: [f32; 4], b_t: [f32; 3], b_q: [f32; 4]) -> 
 /// `[0xBEAA2C]` = `-0.0` (capture word `0x80000000`); the translation becomes `-0.0 - R(conjugate)·t`
 /// (`0x824A49..0x824B06`).
 pub fn rigid_inverse(t: [f32; 3], q: [f32; 4]) -> ([f32; 3], [f32; 4]) {
-    const NEG_ZERO: f32 = -0.0;
-    let conj = [NEG_ZERO - q[0], NEG_ZERO - q[1], NEG_ZERO - q[2], q[3]];
+    use mercs2_core::d3dx::neg_zero_minus;
+    let conj = [neg_zero_minus(q[0]), neg_zero_minus(q[1]), neg_zero_minus(q[2]), q[3]];
     let r = mercs2_core::d3dx::vec3_transform_normal(t, &d3dx_rotation(conj));
-    ([NEG_ZERO - r[0], NEG_ZERO - r[1], NEG_ZERO - r[2]], conj)
+    ([neg_zero_minus(r[0]), neg_zero_minus(r[1]), neg_zero_minus(r[2])], conj)
 }
 
 /// The x87 rotation block every hkQsTransform routine of the exe inlines (`0x88EC30`, `0x8783B0`, `0x879E60`,
