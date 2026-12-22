@@ -1,0 +1,28 @@
+name: hkTransform quat_to_matrix, 0x88D070 (motion.rs quat_to_matrix; the rotation matrix of a quaternion, three columns with w lanes 0)
+function: 0x0088d070
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Entry: ECX = out (twelve f32 lanes: three columns of x, y, z, w), [esp+4] = q (a quaternion: x, y, z, w). ret 4 pops q.
+# Body: the four inputs are doubled (FADD ST0,ST0) into 2x, 2y, 2z; nine products are stored as f32 (xx = x·2x, xy = x·2y,
+#   xz = x·2z, yy = y·2y, yz = y·2z, zz = z·2z, wx = w·2x, wy = w·2y, wz = w·2z).
+# Outputs: out0 = 1−(zz+yy), out1 = xy+wz, out2 = xz−wy, out3 = 0, out4 = xy−wz, out5 = 1−(zz+xx), out6 = wx+yz, out7 = 0,
+#   out8 = xz+wy, out9 = yz−wx, out10 = 1−(xx+yy), out11 = 0. The diagonal sums are kept extended (FADDP, FLD1, FSUBRP) and
+#   only the difference is stored; the off-diagonal sums are stored as f32.
+# Branches: none. Every case takes the one path.
+args:
+  - {name: out, kind: inout, size: 48, reg: ecx}
+  - {name: q, kind: in, size: 16, fields: [
+      {name: qx, offset: 0x0, kind: f32, min: -2, max: 2, default: 0.0},
+      {name: qy, offset: 0x4, kind: f32, min: -2, max: 2, default: 0.0},
+      {name: qz, offset: 0x8, kind: f32, min: -2, max: 2, default: 0.0},
+      {name: qw, offset: 0xC, kind: f32, min: -2, max: 2, default: 1.0}]}
+capture: ["out:out"]
+cases:
+  - {q: {qw: 1.0}}
+  - {q: {qx: 0.5, qy: 0.5, qz: 0.5, qw: 0.5}}
+  - {q: {qx: "inf", qw: 0.0}}
+  - {q: {qx: "nan"}}
+  - {q: {qx: "0x7fa00000", qy: 0.25}}
+  - {q: {qx: "-0", qy: "-0", qz: "-0", qw: "-0"}}
+generate: {seed: 7, count: 200, edges: true}
