@@ -1,0 +1,21 @@
+# Signed by the porter (lane w1_47_population). Exe bytes, 0x0040DE80 (thiscall, ecx = &v, eax = &out,
+# [esp+4] = angle; ret pops 0). Constants it reads from the image (not poked): [0xBBB99C] = 0.5,
+# [0xBEA9A8] = 8192.0, [0xD2FA5C] = 2*pi, [0xBEAA2C] = -0.0, and the sine table at 0x00CF2900 (index & 0x1FFF).
+# Branches: none (straight line). Index = cvtt(angle * 8192/2pi + 0.5); sine(index), c = -0.0 - sine(index - 0x800).
+# out.x = x*c - z*s, out.y = y, out.z = z*c + x*s. edx and xmm0 are leftovers, not outputs the port returns.
+function: 0x0040de80
+name: fn_0040de80
+convention: thiscall
+fpu_cw: 0x027F
+pops: 0
+args:
+  - {name: ecx, kind: this, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}]}
+  - {name: eax, kind: out, size: 0x10, reg: eax}
+  - {name: s0, kind: f32, default: 0.0}
+capture: [out:eax]
+cases:
+  - {}
+  - {ecx: {f0: 1.0, f4: 2.0, f8: 3.0}, s0: 0.0}
+  - {ecx: {f0: 1.0, f4: 2.0, f8: 3.0}, s0: 1.5707964}
+  - {ecx: {f0: 1.0, f4: 0.0, f8: 0.0}, s0: 3.1415927}
+generate: {seed: 1, count: 60, edges: true}
