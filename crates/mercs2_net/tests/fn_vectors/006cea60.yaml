@@ -1,0 +1,16 @@
+name: "0x6CEA60 session driver static constructor"
+function: 0x006cea60
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# No inputs but the flag byte [0x14CA284]. Writes [0x14CA284] &= 0xFC, [0x14CA290] = 0, [0x14CA280] = 0xBD03A4, [0x14CA294] =
+# 0xBD03D0, [0x14CA298] = 0xBD04D0, calls 0x401860(0x14CAC64, 0x22E0, 2, 0x6CEB10) (stub), clears dwords [0x14CA29C..0x14CA2A4]
+# and bytes [0x14CA2A8], [0x14CA2A9]. Returns eax = 0x14CA280. One path.
+stubs:
+  - {name: array_ctor, convention: stdcall, args: [{name: arr}, {name: size}, {name: count}, {name: ctor}], returns: 0, at: 0x00401860}
+args:
+  - {name: drv, kind: global, address: 0x014CA280, size: 0x2A}
+capture: [eax, "mem:0x014CA280:42", calls]
+cases:
+  - {}
+generate: {seed: 0x6CEA60, count: 6, edges: true}
