@@ -1,0 +1,111 @@
+# FUN_006A4DD0 (pc-v10, 0x6A4DD0..0x6A4DFF, 47 bytes): a player out of bounds, `outside` in mercs2_player boundary.rs.
+# Porter ap_player_boundary's spec, signed by hand from the disassembly (evidence/ap_player_boundary/dis_006a4dd0.txt).
+#
+# Convention: eax = the player block (copied to esi); one stack float, dt (`movss xmm0,[esp+0xc]` after two pushes);
+# `ret 4` pops it.
+#
+# PROVEN from the disassembly:
+#   0x6A4DD4  ecx = [esi+0x08] (the player's camera block, `cam` below); byte [esi+0x65] := 1; byte [ecx+0x4F5] := 1
+#   0x6A4DE3  call 0x6A4FC0(player)     the effect SetBoundaryEffect(true, opacity) and, with a seat, the vehicle push
+#   0x6A4DE8  call 0x6A5420             report_edges (a slot thunk, native body 0x02477F50): returns at once with no callback
+#   0x6A4DF5  xmm0 = dt; eax = player; call 0x6A4F20: the timer step
+#
+# Everything the function calls runs as the exe has it, on the blocks below, except what the pokes replace:
+#   0x5A0CC0 (script call by module hash and name): a recorder. eax = module hash, ecx = name pointer, [esp+4] = &L-pointer
+#     (the caller's local holding the lua_State), [esp+8] = argument count. It writes into the lua_State block, at +0x20 the
+#     hash, +0x24 the name pointer, +0x28 the argument count, +0x2C 1 (called):
+#       8B 54 24 04   mov edx,[esp+4]            89 4A 24   mov [edx+0x24],ecx
+#       8B 12         mov edx,[edx]               8B 4C 24 08 mov ecx,[esp+8]
+#       89 42 20      mov [edx+0x20],eax          89 4A 28   mov [edx+0x28],ecx
+#       C7 42 2C 01 00 00 00  mov dword [edx+0x2C],1        C2 10 00  ret 0x10
+#   0x60A120 (TextBufferAddMessage), a SecuROM VM stub in every capture: a recorder keeping the key pointer at player+0x70.
+#   0x6A4E00 (the boundary death): a recorder (pushed player minus eax at +0x74, called at +0x78); ported in the engine.
+#   0x648D80 (the seat's vehicle lookup, reached only with +0x24 > 0): a recorder that sets player+0x3A0 := 1 (ebp is the
+#     player in 0x6A4FC0) and answers -1, so 0x6A4FC0 stops at `jl 0x6A5385` before the vehicle push (not compared).
+#       C7 85 A0 03 00 00 01 00 00 00  mov dword [ebp+0x3A0],1     83 C8 FF  or eax,-1     C2 04 00  ret 4
+# 0x59DD70 and 0x85D5D0 run as the exe has them on the lua_State block `L` (top at stk+0x40, base at stk, stack_last at
+# stk+0x100, so the stack-growth call is not reached), exactly as in tests/fn_vectors/006a4d20.yaml.
+# The callback at player+0x380 is kept 0 (report_edges then returns at once).
+#
+# Branches and the cases that reach them:
+#   opacity below the minimum 0.2 / between / above the maximum 1.0 / NaN time     explicit and generated (time -2..20)
+#   seat (+0x24) > 0 (the lookup runs) / 0 / negative                              explicit and generated
+#   every mode 0..6 of the timer step                                              explicit and generated
+function: 0x006a4dd0
+name: fn_006a4dd0
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+poke:
+  - {address: 0x005A0CC0, bytes: "8B5424048B12894220894A248B4C2408894A28C7422C01000000C21000"}
+  - {address: 0x0060A120, bytes: "8B4C2404894870C20400"}
+  - {address: 0x006A4E00, bytes: "8B4C240429C1894874C7407801000000C20400"}
+  - {address: 0x00648D80, bytes: "C785A00300000100000083C8FFC20400"}
+args:
+  - name: player
+    kind: inout
+    reg: eax
+    size: 0x3C0
+    fields:
+      - {name: cam, offset: 8, kind: ptr, to: cam}
+      - {name: seat, offset: 0x24, kind: int, min: -2, max: 2, edges: bounded, default: 0}
+      - {name: b65, offset: 101, kind: u8, default: 0}
+      - {name: b66, offset: 102, kind: u8, min: 0, max: 6, edges: bounded, default: 0}
+      - {name: f68, offset: 104, kind: f32, min: -2.0, max: 20.0, default: 0.0}
+      - {name: cb380, offset: 896, kind: int, min: 0, max: 0, edges: none, default: 0}
+      - {name: cb384, offset: 900, kind: int, min: 0, max: 0, edges: none, default: 0}
+      - {name: b388, offset: 904, kind: u8, default: 0}
+      - {name: b389, offset: 905, kind: u8, default: 0}
+  - {name: dt, kind: f32, min: -2.0, max: 20.0, default: 0.25}
+  - name: cam
+    kind: heap
+    size: 0x500
+    fields:
+      - {name: out, offset: 1269, kind: u8, min: 0, max: 2, edges: bounded, default: 0}
+      - {name: warn, offset: 1271, kind: u8, default: 0}
+  - name: script
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: lua, offset: 0x18, kind: ptr, to: L}
+  - name: gscript
+    kind: global
+    address: 0x01175F30
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: ptr, to: script}
+  - name: L
+    kind: heap
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+capture: ["out:player", "out:cam", "out:L", "out:stk", "mem:0x00BCE1D8:16", "mem:0x00BCE1E8:16", "mem:0x00BCE1F8:16"]
+cases:
+  - {player: {b66: 0, f68: "0x00000000", seat: 0}, dt: "0x3E800000"}
+  - {player: {b66: 0, f68: "0x41000000", seat: 0}, dt: "0x3E800000"}
+  - {player: {b66: 0, f68: "0x41A00000", seat: 0}, dt: "0x3E800000"}
+  - {player: {b66: 0, f68: "nan", seat: 0}, dt: "0x3E800000"}
+  - {player: {b66: 0, f68: "0x41400000", seat: 1}, dt: "0x3F800000"}
+  - {player: {b66: 1, f68: "0x41200000", seat: 2}, dt: "0x3F800000"}
+  - {player: {b66: 2, f68: "0x41700000", seat: -1, b65: 1}, dt: "0x3F800000"}
+  - {player: {b66: 3, f68: "0x41800000", seat: 1}, dt: "0x3F800000"}
+  - {player: {b66: 4, f68: "0x41400000", seat: 0}, dt: "0x3F800000"}
+  - {player: {b66: 5, f68: "0x40000000", seat: 0}, dt: "0x3F800000"}
+  - {player: {b66: 3, f68: "0xBF800000", seat: 0}, dt: "inf"}
+  - {player: {b66: 0, f68: "0x3F000000", seat: 0, b388: 1, b389: 1}, dt: "nan"}
+  - {player: {b66: 0, f68: "0x40A00000", seat: 0}, dt: "0x00000000"}
+  - {player: {b66: 0, f68: "0x41000000", seat: 0}, dt: "0xBF800000"}
+generate: {seed: 3, count: 50, edges: false}
