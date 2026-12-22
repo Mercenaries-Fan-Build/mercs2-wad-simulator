@@ -1,0 +1,31 @@
+# 0x006A59A0: esi = the player, one stack argument (ret 4). No head mode, or the head's slot +0x4C answering null:
+# nothing. Else the object's slot +0x1C with [player+0x20] and the argument. Vtables and the 0x006D5640 stub as in
+# 006a5960.yaml.
+function: 0x006a59a0
+convention: stdcall
+fpu_cw: 0x027F
+stubs:
+  - {name: no_object, convention: cdecl, args: [], returns: 0, at: 0x006d5640}
+  - {name: slot1c, convention: thiscall, args: [{name: this}, {name: character}, {name: value}], returns: 0}
+args:
+  - {name: value, kind: int}
+  - {name: player, kind: inout, size: 0x24, reg: esi, fields: [{name: head, offset: 4, kind: ptr, to: mode}, {name: character, offset: 0x20, kind: int, default: 0x00C0FFEE}]}
+  - {name: mode, kind: heap, size: 0x20, fields: [{name: vt, offset: 0, kind: int, default: 0x00BCE838}, {name: obj, offset: 0x14, kind: ptr, to: object}]}
+  - {name: object, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: ovt}]}
+  - {name: ovt, kind: heap, size: 0x20, fields: [{name: s, offset: 0x1C, kind: stub, to: slot1c}]}
+capture: [calls, "out:player"]
+cases:
+  - {value: 7}
+  - {value: -1, player: {character: 0}}
+  - {value: 7, object: null}
+  - {value: 7, mode: null}
+  - {value: 7, mode: {vt: 0x00BB3B08}}
+  - {value: 7, mode: {vt: 0x00BCE578}}
+  - {value: 7, mode: {vt: 0x00BCE5D0}}
+  - {value: 7, mode: {vt: 0x00BCE628}}
+  - {value: 7, mode: {vt: 0x00BCE680}}
+  - {value: 7, mode: {vt: 0x00BCE6D8}}
+  - {value: 7, mode: {vt: 0x00BCE730}}
+  - {value: 7, mode: {vt: 0x00BCE788}}
+  - {value: 7, mode: {vt: 0x00BCE7E0}}
+  - {value: 7, mode: {vt: 0x00BCE890}}
