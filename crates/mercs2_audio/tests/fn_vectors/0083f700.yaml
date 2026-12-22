@@ -1,0 +1,30 @@
+name: the biquad's GetParam, 0x83F700 (FUN_0083F700, filter::Biquad::param)
+function: 0x0083f700
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# Vtable slot 3 of 0xBE2678 (xref from 0xBE2684, the only reference). ecx = the biquad (this).
+# Stack after the return address: [esp+4] = param (u32), [esp+8] = a second dword the function never reads
+# (`ret 8` pops two). The function pushes ecx, so it reads the param at [esp+8].
+# Reads: [ecx+8] (cutoff, f32) when param == 0 (JZ at 0x83F710 to 0x83F728); [ecx+0xC] (q, f32) when param == 1
+#   (0x83F717); a zero float written to the local slot [esp] (xorps) for any other param.
+# Returns: the f32 in ST0 (FLD at 0x83F721 / 0x83F732). Writes nothing in the object.
+# Branches: param 0 -> case "param: 0"; param 1 -> case "param: 1"; other -> "param: 2", "4294967295", "-1".
+args:
+  - {name: self, kind: this, size: 0x20, fields: [{name: cutoff, offset: 0x8, kind: f32, default: 22050.0}, {name: q, offset: 0xC, kind: f32, default: 1.4142135}]}
+  - {name: param, kind: int, min: 0, max: 5, default: 0}
+  - {name: unused, kind: int, default: 0}
+capture: [st0, this]
+cases:
+  - {param: 0}
+  - {param: 1}
+  - {param: 2}
+  - {param: 4294967295}
+  - {param: 3}
+  - {param: 0, self: {cutoff: "nan", q: 3.0}}
+  - {param: 1, self: {cutoff: 1.0, q: "nan"}}
+  - {param: 0, self: {cutoff: "inf", q: "-inf"}}
+  - {param: 1, self: {cutoff: "inf", q: "-inf"}}
+  - {param: 0, self: {cutoff: "-0", q: "-0"}}
+  - {param: 1, self: {cutoff: "0x00000001", q: "0x00000001"}}
+generate: {seed: 21, count: 60, edges: true}
