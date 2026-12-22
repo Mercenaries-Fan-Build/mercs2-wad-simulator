@@ -1,0 +1,28 @@
+# removeReference of a hkReferencedObject, 0x8F84B0 = `jmp 0x4D6946` (SecuROM split), 0x4D6946 = `cmp word [ecx+4], 0`
+# then `jmp 0x8F84B5`; 0x8F84B5 is the body this lane lists:
+#   jz  ret                      ; [ecx+4] (memory size and flags) == 0: a statically allocated object, no count
+#   add word [ecx+6], -1         ; the reference count, u16, wraps
+#   if [ecx+6] != 0 ret
+#   eax = [ecx]; edx = [eax]; push 1; call edx   ; vtable slot 0 (the deleting destructor) with ecx = the object
+#   ret
+# Reads: ecx (this); [this+4] u16; [this+6] u16; [this+0] (vtable pointer); [vtable+0] (the destructor).
+# Writes: [this+6]; and what the destructor writes. The destructor here is 0x8F99F0 (`mov [ecx+6],1; mov [ecx],0xB59EF0;
+# mov [ecx+8],1`), a routine that leaves a mark on the object, so a row that deleted shows the mark in `this`.
+# Convention: thiscall, pops 0 (no stack argument). Control word: the main thread's 0x027F (no x87 here).
+# Branches: [this+4]==0 (edge f4 = 0: returns at once); count 1 -> 0 (edge f6 = 1: calls the destructor); count 0 -> 0xFFFF
+# (edge f6 = 0: wraps, no call); count >= 2 (edge f6 = 2, -1, random: decrements only).
+function: 0x008f84b0
+name: fn_008f84b0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: obj, kind: this, size: 0x10, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vtable},
+      {name: flags, offset: 4, kind: u16, default: 0x0010},
+      {name: refs, offset: 6, kind: u16, default: 1}]}
+  - {name: vtable, kind: heap, size: 8, fields: [
+      {name: dtor, offset: 0, kind: int, min: 0x008F99F0, max: 0x008F99F0, default: 0x008F99F0, edges: none}]}
+capture: [this]
+cases:
+  - {}
+generate: {seed: 5, count: 60, edges: true}
