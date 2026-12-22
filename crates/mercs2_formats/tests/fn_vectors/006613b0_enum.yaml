@@ -1,0 +1,21 @@
+name: "0x6613B0 loader: what it hands the enum reader 0x656720, with no field present"
+function: 0x006613b0
+convention: cdecl
+fpu_cw: 0x027F
+# As 0065efb0_enum.yaml.
+stubs:
+  - {name: enum, convention: cdecl, args: [{name: name, reg: edx, bytes: 32}, {name: table, bytes: 32}, {name: def}], returns: 7, at: 0x00656720}
+  - {name: seek, convention: thiscall, args: [{name: self}, {name: lo}, {name: hi}, {name: whence}], returns: 0}
+  - {name: insert, convention: stdcall, args: [{name: pool}, {name: entity}, {name: p3}, {name: key}, {name: rec, bytes: 8}], returns: 0, at: 0x00649180}
+args:
+  - {name: entity, kind: int}
+  - {name: g_stream, kind: global, address: 0x00EDC6D8, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: stream}]}
+  - {name: g_count, kind: global, address: 0x00EDC6E0, size: 4, fields: [{name: n, offset: 0, kind: int, edges: bounded, min: 0, max: 0, default: 0}]}
+  - {name: g_base, kind: global, address: 0x00EDC6C8, size: 4}
+  - {name: g_off, kind: global, address: 0x00EDBABC, size: 4}
+  - {name: stream, kind: heap, size: 0x20, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: vt, kind: heap, size: 0x40, fields: [{name: seek, offset: 0x1C, kind: stub, to: seek}]}
+capture: [calls]
+cases:
+  - {}
+generate: {seed: 5, count: 8}
