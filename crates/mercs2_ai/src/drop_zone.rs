@@ -814,3 +814,88 @@ mod fn_vectors {
         assert!(changed > 10 && lowered > 0 && beyond > 0, "changed {changed} lowered {lowered} beyond {beyond}");
     }
 }
+
+/// The exe's own bytes against `DropZoneQueue::add` (`tests/fn_vectors/00567740.vec`).
+#[cfg(test)]
+mod fn_vectors_i2_ai_01 {
+    use super::*;
+    use crate::fn_vectors_support::{load, returned, word};
+
+    /// `0x567740`: the request in the first free slot. Input 0 is the queue block (the list words `+0`, the count `+0xC00`, the
+    /// serial `+0xC04`), input 1 the 0x30-byte request, inputs 2 and 3 the callback pair; output 0 the block after, output 1
+    /// `eax`. Compared: the list, the count, the serial, the callback pair and the timeout of the slot, the record's
+    /// words the request and serial fix (the grid's nine bytes `+0x40` are left as the slot held them by the exe, which the
+    /// port clears: `fn_005669b0_record_set` says so), and that no other word of the block changed.
+    #[test]
+    fn fn_00567740_add() {
+        let v = load(include_str!("../tests/fn_vectors/00567740.vec"), "0x00567740");
+        let (ok, other) = returned(&v);
+        assert_eq!(other, 0);
+        let (mut full, mut added, mut skipped_taken) = (0, 0, 0);
+        for c in &ok {
+            let (b, src) = (&c.inputs[0], &c.inputs[1]);
+            let out = &c.outputs[0];
+            let count = word(b, 0xC00) as i32;
+            let mut q = DropZoneQueue::default();
+            for i in 0..=SLOTS {
+                q.list[i] = word(b, 4 * i) as usize;
+            }
+            q.count = usize::try_from(count).unwrap_or(0).min(SLOTS + 1);
+            q.serial = word(b, 0xC04);
+            let f = |o: usize| f32::from_bits(word(src, o));
+            let ask = DropZoneAsk {
+                location: [f(0), f(4), f(8)],
+                search_radius: f(0xC),
+                inner_radius: f(0x10),
+                outer_radius: f(0x14),
+                inner_tolerance: f(0x18),
+                outer_tolerance: f(0x1C),
+                height_max: f(0x20),
+                key: word(src, 0x24),
+                key2: word(src, 0x28),
+                water: src[0x2C] != 0,
+                no_height_restriction: src[0x2D] != 0,
+            };
+            let got = q.add(&ask, (c.input_u32(2) as i32, c.input_u32(3) as i32));
+            assert_eq!(got, c.output_u32(1), "case {} serial returned", c.index);
+            if count >= SLOTS as i32 {
+                full += 1;
+                assert_eq!(&out[..], &b[..], "case {}: a full queue is left as it was", c.index);
+                continue;
+            }
+            added += 1;
+            let slot = q.list[q.count - 1];
+            assert_eq!(q.count as u32, word(out, 0xC00), "case {} count", c.index);
+            assert_eq!(q.serial, word(out, 0xC04), "case {} serial counter", c.index);
+            for i in 0..SLOTS {
+                assert_eq!(q.list[i] as u32, word(out, 4 * i), "case {} list[{i}]", c.index);
+            }
+            assert_eq!(slot as u32, (0..32u32).find(|s| !(0..count as usize).any(|j| word(b, 4 * j) == *s)).unwrap_or(99), "case {} slot", c.index);
+            assert_eq!((q.callbacks[slot].0 as u32, q.callbacks[slot].1 as u32), (word(out, 0xA80 + 8 * slot), word(out, 0xA84 + 8 * slot)), "case {} callbacks", c.index);
+            assert_eq!(q.timeouts[slot].to_bits(), word(out, 0xB80 + 4 * slot), "case {} timeout", c.index);
+            let r = &q.records[slot];
+            let rec = 0x80 + 0x50 * slot;
+            let floats = [r.ask.location[0], r.ask.location[1], r.ask.location[2], r.ask.search_radius, r.ask.inner_radius, r.ask.outer_radius, r.ask.inner_tolerance, r.ask.outer_tolerance, r.ask.height_max];
+            for (i, x) in floats.iter().enumerate() {
+                assert_eq!(x.to_bits(), word(out, rec + 4 * i), "case {} record float {i}", c.index);
+            }
+            assert_eq!((r.ask.key, r.ask.key2, r.serial), (word(out, rec + 0x24), word(out, rec + 0x28), word(out, rec + 0x30)), "case {} record words", c.index);
+            assert_eq!((r.ask.water, r.ask.no_height_restriction), (out[rec + 0x2C] != 0, out[rec + 0x2D] != 0), "case {} record bytes", c.index);
+            assert_eq!((r.at[0].to_bits(), r.at[1].to_bits(), r.at[2].to_bits()), (word(out, rec + 0x34), word(out, rec + 0x38), word(out, rec + 0x3C)), "case {} record grid centre", c.index);
+            assert_eq!((r.phase, r.ring, r.state), (out[rec + 0x49], out[rec + 0x4A], word(out, rec + 0x4C) as i32), "case {} record state", c.index);
+            // everything else in the block is as it was (the slot's grid bytes and padding included)
+            let mut before = b.clone();
+            let mut after = out.clone();
+            for blk in [&mut before, &mut after] {
+                for w in [0xC00, 0xC04, 0xA80 + 8 * slot, 0xA84 + 8 * slot, 0xB80 + 4 * slot] {
+                    blk[w..w + 4].fill(0);
+                }
+                blk[4 * (q.count - 1)..4 * q.count].fill(0);
+                blk[rec..rec + 0x50].fill(0);
+            }
+            assert_eq!(before, after, "case {}: the rest of the block is left as it was", c.index);
+            skipped_taken += usize::from((0..count as usize).any(|j| word(b, 4 * j) == 0));
+        }
+        assert!(full > 3 && added > 20 && skipped_taken > 3, "full {full} added {added} slot-0-taken {skipped_taken}");
+    }
+}
