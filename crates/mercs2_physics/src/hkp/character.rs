@@ -1223,6 +1223,27 @@ mod fn_vectors {
         assert!(snan_rows > 0, "the signalling-NaN rule is exercised by some rows");
     }
 
+    /// The f32 at byte `o` of a row's buffer.
+    fn f32_at(b: &[u8], o: usize) -> f32 {
+        f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+    }
+
+    /// A contact point of a row: its position and normal (the buffer `s`, the 0x30-byte record), its body from the collidable
+    /// `col` (type byte `+0x18`: 1 is entity `e`, whose motion the row sets; any other is a phantom, with no velocity).
+    fn contact_point(w: &mut HavokWorld, s: &[u8], col: &[u8], e: usize) -> ManifoldPoint {
+        let f = f32_at;
+        let body = if col[0x18] == 1 {
+            let m = w.motion_mut(e);
+            m.com1 = [f(col, 0x130), f(col, 0x134), f(col, 0x138), 0.0];
+            m.linear_velocity = [f(col, 0x1A0), f(col, 0x1A4), f(col, 0x1A8), f(col, 0x1AC)];
+            m.angular_velocity = [f(col, 0x1B0), f(col, 0x1B4), f(col, 0x1B8), 0.0];
+            BroadphaseHandle::Entity(e)
+        } else {
+            BroadphaseHandle::Phantom(0)
+        };
+        ManifoldPoint { position: [f(s, 0), f(s, 4), f(s, 8), 0.0], normal: [f(s, 0x10), f(s, 0x14), f(s, 0x18), f(s, 0x1C)], body, key: 0 }
+    }
+
     /// The x87 `st0` a row stores (10 bytes: the 64-bit significand, then the sign and the 15-bit exponent). The function
     /// returns a float, so the value is exact in 24 bits: the low 40 significand bits must be zero, or the row is not an f32.
     fn ext80_to_f32(b: &[u8]) -> f32 {
@@ -1238,8 +1259,8 @@ mod fn_vectors {
         v as f32
     }
 
-    /// Two entities (`0` and `1`) in a fresh opening-level world: the rows' two bodies, whose motion the rows set.
-    fn two_bodies() -> HavokWorld {
+    /// `n` entities (`0..n`) in a fresh opening-level world: the rows' bodies, whose motion the rows set.
+    fn bodies(n: u32) -> HavokWorld {
         let filter = crate::hkp::narrowphase::GroupFilter { layer_table: crate::hkp::narrowphase::OPENING_LEVEL_LAYER_TABLE };
         let mut w = HavokWorld::new(
             crate::hkp::world::World::default(),
@@ -1248,7 +1269,7 @@ mod fn_vectors {
             filter,
             crate::hkp::broadphase::Broadphase::opening_level(),
         );
-        for uid in 0..2 {
+        for uid in 0..n {
             let motion = crate::hkp::motion::Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2);
             let material = crate::hkp::entity::Material { response_type: crate::hkp::entity::RESPONSE_SIMPLE_CONTACT, friction: 0.5, restitution: 0.0 };
             let e = w.entities.add_body(crate::hkp::entity::RigidBody::new(motion, material, uid, 0));
@@ -1296,29 +1317,13 @@ mod fn_vectors {
         assert_eq!(v.header("function"), Some("0x00951a70"));
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
         assert!(!v.cases.is_empty());
-        let f = |b: &[u8], o: usize| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
-        let contact = |w: &mut HavokWorld, s: &[u8], col: &[u8], e: usize| -> ManifoldPoint {
-            let body = if col[0x18] == 1 {
-                let m = w.motion_mut(e);
-                m.com1 = [f(col, 0x130), f(col, 0x134), f(col, 0x138), 0.0];
-                m.linear_velocity = [f(col, 0x1A0), f(col, 0x1A4), f(col, 0x1A8), f(col, 0x1AC)];
-                m.angular_velocity = [f(col, 0x1B0), f(col, 0x1B4), f(col, 0x1B8), 0.0];
-                BroadphaseHandle::Entity(e)
-            } else {
-                BroadphaseHandle::Phantom(0)
-            };
-            ManifoldPoint {
-                position: [f(s, 0), f(s, 4), f(s, 8), 0.0],
-                normal: [f(s, 0x10), f(s, 0x14), f(s, 0x18), f(s, 0x1C)],
-                body,
-                key: 0,
-            }
-        };
+        let f = f32_at;
+        let contact = contact_point;
         let (mut moving_rows, mut entity_rows) = (0usize, 0usize);
         for c in &v.cases {
             assert_eq!(c.end, End::Returned, "case {}", c.index);
             // inputs: [0] = the controller, [1] = contact a, [2] = contact b, [3] = a's collidable, [4] = b's; outputs: [0] = st0
-            let mut world = two_bodies();
+            let mut world = bodies(2);
             let ctrl = controller(&mut world, f(&c.inputs[0], 0x60));
             let a = contact(&mut world, &c.inputs[1], &c.inputs[3], 0);
             let b = contact(&mut world, &c.inputs[2], &c.inputs[4], 1);
@@ -1330,6 +1335,40 @@ mod fn_vectors {
         }
         assert!(entity_rows > 0, "some rows have two entity bodies");
         assert!(moving_rows > 0, "some rows have both bodies moving (a nonzero point velocity on each)");
+    }
+
+    /// `0x94E450` (`FUN_0094e450`), `nearest`: the index of the array's point nearest `p` under 0.1 (the f32 at 0xB11FD8), or -1,
+    /// bit for bit over the rows. The distances are `apart` (0x951A70), as the port's. `p`'s body is entity 4, the array's
+    /// points are entities 0..4 (each with its own motion, from its collidable).
+    #[test]
+    fn fn_0094e450_nearest() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/0094e450.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0094e450"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert!(!v.cases.is_empty());
+        let limit = f32::from_bits(0x3DCC_CCCD);
+        let mut hits = 0usize;
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            // inputs: [0] = the controller (its sensitivity at 0x60, the array's count at 0x78), [1] = p, [2] = the array,
+            // [3] = p's collidable, [4..8] = the array's collidables; outputs: [0] = eax
+            let count = i32::from_le_bytes([c.inputs[0][0x78], c.inputs[0][0x79], c.inputs[0][0x7A], c.inputs[0][0x7B]]);
+            assert!((0..=4).contains(&count), "case {} count {count}", c.index);
+            let mut world = bodies(5);
+            let ctrl = controller(&mut world, f32_at(&c.inputs[0], 0x60));
+            let p = contact_point(&mut world, &c.inputs[1], &c.inputs[3], 4);
+            let mut among = Vec::new();
+            for k in 0..count as usize {
+                among.push(contact_point(&mut world, &c.inputs[2][0x30 * k..0x30 * k + 0x30], &c.inputs[4 + k], k));
+            }
+            let got = ctrl.nearest(&world, &p, &among, limit).map_or(-1, |k| k as i32);
+            let want = i32::from_le_bytes([c.outputs[0][0], c.outputs[0][1], c.outputs[0][2], c.outputs[0][3]]);
+            if got >= 0 {
+                hits += 1;
+            }
+            assert_eq!(got, want, "case {}", c.index);
+        }
+        assert!(hits > 0, "some rows find a point under the limit");
     }
 }
 
