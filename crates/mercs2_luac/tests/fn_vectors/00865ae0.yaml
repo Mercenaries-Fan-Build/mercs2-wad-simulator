@@ -1,0 +1,38 @@
+# FUN_00865AE0 (pc-v10, 0x865AE0..0x865B23): `luaV_tonumber` (lvm.c:35), the part for the values that are not strings. Custom
+# convention (PROVEN, disassembly): EAX = obj (TValue*: value word +0, tag +4), first stack argument = n (TValue* it fills), ECX
+# is saved and unused (`push ecx` / `pop ecx`); result in EAX; `ret` pops 0.
+#   tag 3 (number)            -> return obj (EAX = obj, n untouched)                 cases: numbers, NaN, inf, -0
+#   tag 4 (string)            -> esi = TString+0x10; edi = &local float; call 0x869B40 (luaO_str2d); see 00865ae0s.yaml
+#   any other tag             -> return 0 (n untouched)                              cases: tags 0, 1, 2, 5, 6, 7, 8
+# n is filled with 0xCD bytes before the call; a case that returns obj must leave it so.
+function: 0x00865ae0
+name: fn_00865ae0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: obj
+    kind: in
+    size: 0x10
+    reg: eax
+    fields:
+      - {name: v, offset: 0, kind: f32, default: 0.0, edges: none}
+      - {name: t, offset: 4, kind: int, default: 3, edges: none}
+  - {name: n, kind: out, size: 8, fill: 0xCD}
+capture: [eax, "out:n"]
+cases:
+  - {obj: {v: "0x3fc00000"}}
+  - {obj: {v: "0xbfc00000"}}
+  - {obj: {v: "0x00000000"}}
+  - {obj: {v: "0x80000000"}}
+  - {obj: {v: "0x7f800000"}}
+  - {obj: {v: "0xff800000"}}
+  - {obj: {v: "0x7fc00000"}}
+  - {obj: {v: "0x00000001"}}
+  - {obj: {v: "0x7f7fffff"}}
+  - {obj: {t: 0, v: "0x3fc00000"}}
+  - {obj: {t: 1, v: "0x00000001"}}
+  - {obj: {t: 2, v: "0x3fc00000"}}
+  - {obj: {t: 5, v: "0x3fc00000"}}
+  - {obj: {t: 6, v: "0x3fc00000"}}
+  - {obj: {t: 7, v: "0x3fc00000"}}
+  - {obj: {t: 8, v: "0x3fc00000"}}
