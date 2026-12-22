@@ -1,0 +1,20 @@
+# 0x481050: Z cell index of the water grid (FUN_00481050, pc-v10). The same computation as FUN_00481000
+# (see 00481000.yaml) on the z axis: p = [eax+8], origin_z = [ecx+0x38], count = [ecx+0x18] (H),
+# cell = [ecx+0x28]. Precision control 24 (the Direct3D thread), as FUN_00481000.
+#
+# Branches: (a) low dword negative -> 0; (b) 0 <= low dword <= H-1 -> the low dword; (c) low dword > H-1
+# -> H-1 (wrapping at 32 bits); (d) an out-of-range or NaN product -> low dword 0 (fistp indefinite).
+function: 0x00481050
+name: grid cell index, Z axis (FUN_00481050)
+convention: thiscall
+fpu_cw: 0x007F
+args:
+  - {name: ecx, kind: this, size: 0x40, fields: [{name: h, offset: 24, kind: int, min: -2147483648, max: 2147483647, default: 257}, {name: cell, offset: 40, kind: f32, default: 1.0}, {name: origin, offset: 56, kind: f32, default: 0.0}]}
+  - {name: eax, kind: in, size: 0x10, reg: eax, fields: [{name: p, offset: 8, kind: f32, min: -4096, max: 4096, default: 0.0}]}
+capture: [eax, edx]
+cases:
+  - {ecx: {h: 257, cell: 1.0, origin: 0.0}, eax: {p: 0.5}}
+  - {ecx: {h: 257, cell: 1.0, origin: 0.0}, eax: {p: 300.0}}
+  - {ecx: {h: 257, cell: 1.0, origin: 0.0}, eax: {p: -5.0}}
+  - {ecx: {h: 257, cell: 1.0, origin: 0.0}, eax: {p: 2147483904.0}}
+generate: {seed: 1, count: 200, edges: true}
