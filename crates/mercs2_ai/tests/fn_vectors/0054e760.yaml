@@ -1,0 +1,14 @@
+# 0x54E760: the qsort comparator of humanTriggerAlarm's four candidate spots (0x54E9B0 passes it to qsort with stride 0x14).
+# cdecl, two stack args: a = [esp+4], b = [esp+8], pointers to 0x14-byte records {x, y, z, dist2 (+0xC), key (+0x10)}.
+# Reads only the f32 at +0xC of each. Returns eax = 1 when a.dist2 > b.dist2 (comiss xmm0 = a, [b]; jbe skips), else 0.
+# Branches: the taken `jbe` (a <= b, or unordered: COMISS sets CF=ZF=PF=1) is reached by cases with a <= b and by NaN
+# edge cases; the fall-through (a > b) by cases with a > b. Ends the function in both; ret pops 0 (cdecl).
+function: 0x0054e760
+name: alarm_spot_order
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: a, kind: in, size: 0x14, fields: [{name: da, offset: 0xC, kind: f32}]}
+  - {name: b, kind: in, size: 0x14, fields: [{name: db, offset: 0xC, kind: f32}]}
+capture: [eax]
+generate: {seed: 5, count: 200, edges: true}
