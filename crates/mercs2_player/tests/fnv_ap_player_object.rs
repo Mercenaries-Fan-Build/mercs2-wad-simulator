@@ -39,27 +39,9 @@ mod support {
         block[off..off + 4].copy_from_slice(&word.to_le_bytes());
     }
 
-    /// A signalling NaN: exponent all ones, mantissa not zero, its top bit clear.
-    fn signalling(bits: u32) -> bool {
-        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
-    }
-
-    /// The exe's float word against the port's, with the two narrow allowances of BRIEF_LANE.md. On a row with a signalling
-    /// NaN input (`inputs`) both NaNs are quieted before comparing: the emulator keeps a signalling NaN through an x87
-    /// load where the processor quiets it. And the exe's default NaN of an invalid operation, `0xFFC00000`, equals the
-    /// `0x7FC00000` this arm64 machine gives for the same Rust.
-    pub fn assert_float(exe: u32, port: f32, inputs: &[u32], what: &str) {
-        let (mut exe, mut port) = (exe, port.to_bits());
-        if inputs.iter().any(|&w| signalling(w)) {
-            for w in [&mut exe, &mut port] {
-                if f32::from_bits(*w).is_nan() {
-                    *w |= 0x0040_0000;
-                }
-            }
-        }
-        if exe == 0xFFC0_0000 && port == 0x7FC0_0000 {
-            return;
-        }
+    /// The exe's float word against the port's, bit for bit.
+    pub fn assert_float(exe: u32, port: f32, what: &str) {
+        let port = port.to_bits();
         assert_eq!(exe, port, "{what}: exe 0x{exe:08X}, port 0x{port:08X}");
     }
 
@@ -205,8 +187,8 @@ fn fn_006a1650_advance_pulse() {
         let port = s.advance_pulse(f32::from_bits(dt));
         zero += usize::from(port == 0.0);
         let i = c.index;
-        assert_float(word_at(&c.outputs[0], 0), port, &[dt, pulse], &format!("xmm0, case {i}"));
-        assert_float(word_at(&c.outputs[1], 0x194), s.pulse, &[dt, pulse], &format!("+0x194, case {i}"));
+        assert_float(word_at(&c.outputs[0], 0), port, &format!("xmm0, case {i}"));
+        assert_float(word_at(&c.outputs[1], 0x194), s.pulse, &format!("+0x194, case {i}"));
         let mut rest = c.outputs[1].clone();
         put(&mut rest, 0x194, pulse);
         assert_eq!(rest, c.inputs[1], "only +0x194 is written, case {i}");
@@ -249,14 +231,13 @@ fn fn_006a16c0_survival_effect() {
         if !no_light {
             p.survival_effect(f32::from_bits(dt), &mut view, &mut light);
         }
-        let inputs = [dt, level, pulse, view_before];
-        assert_float(word_at(&c.outputs[0], 0x194), p.survival.pulse, &inputs, &format!("+0x194, case {i}"));
-        assert_float(word_at(&c.outputs[2], offset), view, &inputs, &format!("the view's +0x618, case {i}"));
+        assert_float(word_at(&c.outputs[0], 0x194), p.survival.pulse, &format!("+0x194, case {i}"));
+        assert_float(word_at(&c.outputs[2], offset), view, &format!("the view's +0x618, case {i}"));
         views_written += usize::from(word_at(&c.outputs[2], offset) != view_before);
         if no_light {
             assert!(c.outputs[1].is_empty(), "case {i}");
         } else {
-            assert_float(word_at(&c.outputs[1], 0x34), light, &inputs, &format!("the light's +0x34, case {i}"));
+            assert_float(word_at(&c.outputs[1], 0x34), light, &format!("the light's +0x34, case {i}"));
             lights_written += usize::from(word_at(&c.outputs[1], 0x34) != light_before);
             let mut rest = c.outputs[1].clone();
             put(&mut rest, 0x34, light_before);
