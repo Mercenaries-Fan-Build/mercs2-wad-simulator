@@ -1,0 +1,21 @@
+name: network manager server offline, 0x6CBA70 (Session::server_offline)
+function: 0x006cba70
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = manager + 0x18 (this, the interface of the vtable 0xBCFFB0), one unused stack word (ret 4). Writes the byte this+0xF171
+#   (manager +0xF189) = 0, then builds an event on its stack with the dword 4 at +0 and posts it through 0x4BDE40 (stdcall, one word):
+#   a recording stub, 4 bytes behind the pointer recorded. No branch.
+stubs:
+  - {name: post, convention: stdcall, args: [{name: ev, bytes: 4}], returns: 0, at: 0x004BDE40}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF240, max: 0x014CF240, default: 0x014CF240}
+  - {name: arg, kind: int}
+  - {name: g_srv, kind: global, address: 0x014DE3B1, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 255, default: 1}]}
+capture: ["mem:0x014DE3B1:1", calls]
+cases:
+  - {}
+  - {g_srv: {v: 0}}
+  - {g_srv: {v: 255}}
+  - {arg: 0x12345678}
+generate: {seed: 521, count: 6, edges: true}
