@@ -1,0 +1,24 @@
+# FUN_00634645 (pc-v10, 0x634645..0x6346A8, 100 bytes): the constructor body of the profile's 200-record table (a fragment: 0x634640 is
+# `jmp 0x50F96F`, 0x50F975 `jmp 0x634645`). The port's item is `mercs2_player::profile::PlayerProfile::clear_records`.
+#
+# Register input: eax = profile + 0x37F0 (the first record's base + 8; the loop addresses [eax-8], [eax-4], [eax], [eax+8], [eax+0xC],
+# bytes [eax+0x30..0x37], dwords [eax+0x38], [eax+0x3C], qwords [eax+0x10..0x28], bytes [eax+0x40], [eax+0x41], word [eax+0x42], then
+# eax += 0x90). Plain `ret` at 0x6346A8: `pops: 0`. edx = 0xC8 and ecx = 0 are set at 0x634645.
+#
+# PROVEN from the disassembly (ghidra_disassemble 0x634645): per record r (r = eax-8 of the iteration) it zeroes r+0, r+4, r+8, r+0x10,
+# r+0x14 (dwords), r+0x18..r+0x37 (four qwords), r+0x38..r+0x3F (eight bytes, the flag byte r+0x38 first), r+0x40, r+0x44 (dwords),
+# r+0x48, r+0x49, r+0x4A..r+0x4B. 200 records. It writes no other byte. The port holds the flag bytes only.
+#
+# Branches: the loop counter only (one backward branch, taken 199 times, then falls through); every case runs all 200 records.
+function: 0x00634645
+name: fn_00634645
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: base, kind: ptr, to: profile, at: 0x37F0, reg: eax}
+  - {name: profile, kind: heap, size: 0xA880}
+capture: ["out:profile"]
+cases:
+  - {}
+generate: {seed: 9, count: 3, edges: true}
