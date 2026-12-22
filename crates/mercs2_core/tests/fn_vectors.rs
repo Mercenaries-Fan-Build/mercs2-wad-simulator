@@ -187,3 +187,37 @@ fn fn_00648d80_probe() {
         assert_eq!(c.output_u32(0), want, "case {} key {key:#x}", c.index);
     }
 }
+
+/// `0x648CF0`, `KeyIndex::empty_bucket` (`FUN_00648CF0`): empty bucket `b` (`eax`), then take out and re-place each following
+/// bucket of its cluster, in cluster order, up to the first empty one. The keys and the index are not written. The one row
+/// with buckets 0 is outside the port's domain (a relation's table is never empty): the exe leaves the index, keys and table
+/// as they were, and the row is checked for that rather than compared with the port.
+#[test]
+fn fn_00648cf0_empty_bucket() {
+    use mercs2_core::physical_link::KeyIndex;
+    let v = load(include_str!("fn_vectors/00648cf0.vec"), "0x00648cf0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (12, 0));
+    let (zero, ports): (Vec<_>, Vec<_>) = ok.into_iter().partition(|c| word(&c.inputs[0], 8) == 0);
+    assert_eq!(zero.len(), 1, "one case with buckets 0");
+    for c in zero {
+        for i in 0..3 {
+            assert_eq!(c.outputs[i], c.inputs[i], "case {} buckets 0: output {i} is unchanged", c.index);
+        }
+    }
+    for c in ports {
+        let index = &c.inputs[0];
+        let (count, buckets) = (word(index, 0) as usize, word(index, 8) as usize);
+        let keys: Vec<u32> = (0..count).map(|i| word(&c.inputs[1], 4 * i)).collect();
+        let slots: Vec<i32> = (0..buckets).map(|i| word(&c.inputs[2], 4 * i) as i32).collect();
+        let b = word(&c.inputs[3], 0) as usize;
+        let mut q = KeyIndex::from_state(keys, slots);
+        q.empty_bucket(b);
+        for (i, want) in q.slots().iter().enumerate() {
+            assert_eq!(*want as u32, word(&c.outputs[2], 4 * i), "case {} bucket {i}", c.index);
+        }
+        assert_eq!(c.outputs[2][4 * buckets..], c.inputs[2][4 * buckets..], "case {} the table past the buckets", c.index);
+        assert_eq!(c.outputs[1], c.inputs[1], "case {} the keys are unchanged", c.index);
+        assert_eq!(c.outputs[0], c.inputs[0], "case {} the index is unchanged", c.index);
+    }
+}
