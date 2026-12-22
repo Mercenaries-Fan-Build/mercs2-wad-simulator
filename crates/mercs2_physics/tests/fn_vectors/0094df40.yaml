@@ -1,0 +1,94 @@
+name: "Havok addMaxSlopePlane, 0x94DF40 (FUN_0094df40), the x87 twin of 0x42C650: a constraint steeper than the walkable slope always gets an upright copy (the plane less up * (up . plane), normalised); the vector grows by one element"
+function: 0x0094df40
+convention: cdecl
+pops: 0
+# The character step that calls it runs on the main thread (0x424600, READ_JOB_424600_THREAD.md): control word 0x027F.
+fpu_cw: 0x027F
+libraries: [msvcr80.dll]
+imports: auto
+# The C runtime's error path (a NaN length2 reaches _CIsqrt 0x9EE730 = jmp [0xB053AC]): the same thread block as
+# handoff/parity/ws-harness2/specs/r2_cisqrt_errno.yaml (TLS slot 15 = FlsGetValue, __flsindex 6).
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+# Reads (PROVEN, disassembly 0x94DF40..0x94E07E):
+#   stack: [E+4] maxSlopeCosine (f32), [E+8] the constraint vector (ptr; count at +4, capacity word at +8; elements of 0x40 bytes).
+#   eax = the constraint's index, edi = the up vector (x, y, z, w). Global [0xB11C50] = 0x3C23D70A (0.01), read-only.
+#   up_dot = (p1*u1 + u0*p0) + p2*u2 at 53 bits, stored as f32 ([esp+0x10]). Returns al = 1 when 0.01 < up_dot < maxSlopeCosine
+#   (both fcom tests, jnz on C0|C3, so an unordered compare returns 0), else al = 0 with nothing written.
+#   The grow call 0x88CF20 happens only when count == capacity & 0x3FFFFFFF: not run here (capacity 16, count at most 8).
+#   The copy at element count is made by 0x42C800 (run by the emulator), then the plane lanes get e + (-up_dot)*u (x87, stored f32),
+#   length2 = (x*x + y*y) + z*z (stored f32), scale = 0 when length2 == 0 (fucom, equal only), else 1 / F(_CIsqrt(length2)) (root
+#   stored f32, quotient stored f32), and the four lanes times scale (stored f32). The count word goes up by one.
+# Branches and the cases that reach them: up_dot <= 0.01 or NaN (case 5 with a NaN plane; the 0.01 bound rows); up_dot >= cosine
+# (maxslope 0.5, the cosine bound rows); the copy with a non-zero length2 (the first rows); length2 == 0 (the plane (0,0,0) cannot
+# reach the copy because up_dot would be 0, so the zero length2 comes from a plane whose upright part underflows: the 1e-30 rows);
+# length2 NaN and infinite (the nan / inf rows). The capacity-full branch (0x94DF9D) is not reached: the exe's grow entry 0x88CF20
+# is not covered by the allocator model, and the port's Vec has no such branch.
+# Output compared: eax (al is the return), the vector's words (data, count, capacity), and the element array.
+args:
+  - {name: maxslope, kind: f32, min: 0, max: 1}
+  - {name: vec, kind: inout, size: 12, fields: [
+      {name: data, offset: 0, kind: ptr, to: arr},
+      {name: count, offset: 4, kind: int, min: 8, max: 8},
+      {name: cap, offset: 8, kind: int, min: 16, max: 16}]}
+  - {name: arr, kind: heap, size: 0x240, fields: [
+      {name: e0x, offset: 0x00, kind: f32, min: -1, max: 1},
+      {name: e0y, offset: 0x04, kind: f32, min: -1, max: 1},
+      {name: e0z, offset: 0x08, kind: f32, min: -1, max: 1},
+      {name: e0w, offset: 0x0C, kind: f32, min: -1, max: 1},
+      {name: e1x, offset: 0x40, kind: f32, min: -1, max: 1},
+      {name: e1y, offset: 0x44, kind: f32, min: -1, max: 1},
+      {name: e1z, offset: 0x48, kind: f32, min: -1, max: 1},
+      {name: e1w, offset: 0x4C, kind: f32, min: -1, max: 1},
+      {name: e2x, offset: 0x80, kind: f32, min: -1, max: 1},
+      {name: e2y, offset: 0x84, kind: f32, min: -1, max: 1},
+      {name: e2z, offset: 0x88, kind: f32, min: -1, max: 1},
+      {name: e2w, offset: 0x8C, kind: f32, min: -1, max: 1},
+      {name: e3x, offset: 0xC0, kind: f32, min: -1, max: 1},
+      {name: e3y, offset: 0xC4, kind: f32, min: -1, max: 1},
+      {name: e3z, offset: 0xC8, kind: f32, min: -1, max: 1},
+      {name: e3w, offset: 0xCC, kind: f32, min: -1, max: 1},
+      {name: e4x, offset: 0x100, kind: f32, min: -1, max: 1},
+      {name: e4y, offset: 0x104, kind: f32, min: -1, max: 1},
+      {name: e4z, offset: 0x108, kind: f32, min: -1, max: 1},
+      {name: e4w, offset: 0x10C, kind: f32, min: -1, max: 1},
+      {name: e5x, offset: 0x140, kind: f32, min: -1, max: 1},
+      {name: e5y, offset: 0x144, kind: f32, min: -1, max: 1},
+      {name: e5z, offset: 0x148, kind: f32, min: -1, max: 1},
+      {name: e5w, offset: 0x14C, kind: f32, min: -1, max: 1},
+      {name: e6x, offset: 0x180, kind: f32, min: -1, max: 1},
+      {name: e6y, offset: 0x184, kind: f32, min: -1, max: 1},
+      {name: e6z, offset: 0x188, kind: f32, min: -1, max: 1},
+      {name: e6w, offset: 0x18C, kind: f32, min: -1, max: 1},
+      {name: e7x, offset: 0x1C0, kind: f32, min: -1, max: 1},
+      {name: e7y, offset: 0x1C4, kind: f32, min: -1, max: 1},
+      {name: e7z, offset: 0x1C8, kind: f32, min: -1, max: 1},
+      {name: e7w, offset: 0x1CC, kind: f32, min: -1, max: 1}]}
+  - {name: up, kind: in, reg: edi, size: 16, fields: [
+      {name: ux, offset: 0, kind: f32, min: 0, max: 1},
+      {name: uy, offset: 4, kind: f32, min: 0, max: 1},
+      {name: uz, offset: 8, kind: f32, min: 0, max: 1},
+      {name: uw, offset: 12, kind: f32, min: -1, max: 1}]}
+  - {name: index, kind: int, reg: eax, min: 0, max: 7}
+capture: [eax, out:vec, out:arr]
+cases:
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0y: 0.5}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0}
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0x: 0.3, e0y: 0.5}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0}
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0y: 0.5, e0w: nan}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0}
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0y: 0.5, e0w: inf}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0}
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0y: inf}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0}
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0y: nan}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0}
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0x: nan, e0y: 0.5}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0}
+  - {maxslope: nan, vec: {count: 1}, arr: {e0y: 0.5}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0}
+  - {maxslope: inf, vec: {count: 1}, arr: {e0x: 0.3, e0y: 0.5}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0}
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0y: "0x3C23D70A"}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0}
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0x: 0.3, e0y: "0x3C23D70B"}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0}
+  - {maxslope: 0.5, vec: {count: 1}, arr: {e0x: 0.3, e0y: 0.5}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0}
+  - {maxslope: 0.5, vec: {count: 1}, arr: {e0x: 0.3, e0y: 0.5}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0}
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0x: 1.0e-30, e0y: 0.5, e0z: 1.0e-30}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0}
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0x: 1.0e-20, e0y: 0.5}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0}
+  - {maxslope: 0.9, vec: {count: 1}, arr: {e0x: 1.0e30, e0y: 0.5}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 0}
+  - {maxslope: 0.9, vec: {count: 3}, arr: {e2x: 0.3, e2y: 0.5}, up: {ux: 0, uy: 1, uz: 0, uw: 0}, index: 2}
+  - {maxslope: 0.9, vec: {count: 2}, arr: {e0x: 0.3, e0y: 0.5, e1x: -0.3, e1y: 0.4}, up: {ux: 0, uy: 1, uz: 0, uw: 0.25}, index: 1}
+generate: {seed: 1, count: 360, edges: false}
