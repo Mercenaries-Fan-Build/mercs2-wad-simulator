@@ -1,0 +1,26 @@
+name: the sound player's pause byte write (FUN_005FABE0, the byte behind PgSound::Update's pause change)
+function: 0x005fabe0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Reads: eax = the PgSound object (written at +0x30), cl = the new pause value, byte [0x00DF67F4] = the sound-enabled gate
+#   (CMP byte ptr [0xDF67F4],0 ; JZ -> RET), dword [0x01175FAC] = the sound player object (written at +0x15C and +0x15D).
+# Writes (gate non-zero): [eax+0x30] = cl, [player+0x15C] = cl, [player+0x15D] = 1. Gate zero: nothing is written.
+# Branches: gate zero (JZ taken at 0x5FABE7): the cases with gate 0; gate non-zero: every other case. cl is the low byte of ecx.
+# Returns: plain RET, pops 0.
+args:
+  - {name: cl, kind: int, min: 0, max: 255, edges: bounded, default: 0}
+  - {name: sound, kind: inout, size: 0x40, reg: eax}
+  - {name: gate, kind: global, address: 0x00DF67F4, size: 1}
+  - {name: player, kind: heap, size: 0x200}
+  - {name: playerptr, kind: global, address: 0x01175FAC, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: player}]}
+capture: ["out:sound", "out:player"]
+cases:
+  - {cl: 0, gate: "00"}
+  - {cl: 1, gate: "00"}
+  - {cl: 1, gate: "01"}
+  - {cl: 0, gate: "01"}
+  - {cl: 255, gate: "01"}
+  - {cl: 2, gate: "ff"}
+  - {cl: 1, gate: "80"}
+generate: {seed: 5, count: 40, edges: true}
