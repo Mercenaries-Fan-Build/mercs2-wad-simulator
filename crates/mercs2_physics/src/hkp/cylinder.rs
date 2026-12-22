@@ -6,6 +6,7 @@
 
 use super::shape::{vertex_id_w, Aabb, ConvexShape, Transform, Vec4};
 use super::x87::{fadd, ld, st};
+use super::x87::{fmul, fsub};
 
 /// `hkpShapeType` 3, `HK_SHAPE_CYLINDER` (`0x8C2F39`).
 pub const SHAPE_CYLINDER: u8 = 3;
@@ -238,6 +239,99 @@ impl ConvexShape for CylinderShape {
 
     fn num_support_vertices(&self) -> i32 {
         SUPPORT_VERTICES
+    }
+}
+
+/// `f64 [0xB57FC8]`: 0.7071067690849304 (√½ as a float, widened), the scale of `0x8C2B70`'s corner offsets.
+const SQRT_HALF: f64 = f64::from_bits(0x3FE6_A09E_6000_0000);
+/// `f64 [0xB57FD0]`: 4.0.
+const FOUR: f64 = 4.0;
+
+/// `0x8C2F46`..`0x8C2F5C` and `0x8C2FD9`..`0x8C2FF1`: the round-up threshold word `[0xCDBC90]` after a constructor has
+/// run: a word that is below 0 (−1 before the first constructor) becomes [`round_up_threshold`]; a word that is 0 or
+/// above, or a NaN (`fcomp`, `test ah, 0x41`, `jnz`), is kept.
+pub fn threshold_word_after_ctor(word: f32) -> f32 {
+    if word < 0.0 {
+        round_up_threshold()
+    } else {
+        word
+    }
+}
+
+impl CylinderShape {
+    /// The bare constructor `0x8C2FC0(init)`: the shape's header words (`+6` = 1, `+0xC` = 1 and then 3, the vtable
+    /// `0xB57FE4`) and no field of the cylinder; the fields stay as the object held them, so the shape here is all zero.
+    /// With `init` not 0 the round-up threshold word is brought up as the other constructor does
+    /// ([`threshold_word_after_ctor`]); `threshold` is `[0xCDBC90]`.
+    pub fn new_bare(init: u32, threshold: &mut f32) -> CylinderShape {
+        if init != 0 {
+            *threshold = threshold_word_after_ctor(*threshold);
+        }
+        CylinderShape { radius: 0.0, cylinder_radius: 0.0, base_radius_factor: 0.0, vertex_a: [0.0; 4], vertex_b: [0.0; 4], perp1: [0.0; 4], perp2: [0.0; 4] }
+    }
+
+    /// Slot 15 (`0x8C2B00`): the centre, each lane (A + B) stored, then times ½ and stored (lanes 0 to 2 as `FMUL ST1`,
+    /// `FMUL ST0, ST1`, lane 3 as `FMUL m32`).
+    pub fn centre(&self) -> Vec4 {
+        let sum: Vec4 = [0, 1, 2, 3].map(|k| st(fadd(ld(self.vertex_a[k]), ld(self.vertex_b[k]))));
+        [st(fmul(ld(sum[0]), HALF)), st(fmul(ld(sum[1]), HALF)), st(fmul(ld(sum[2]), HALF)), st(fmul(HALF, ld(sum[3])))]
+    }
+
+    /// Slot 11 (`0x8C2B50`): the end B (`+0x30`), each lane loaded and stored (a signalling NaN comes out quiet).
+    pub fn first_vertex(&self) -> Vec4 {
+        self.vertex_b.map(|x| st(ld(x)))
+    }
+
+    /// Slot 10 (`0x8C2B70`): the 18 collision spheres. With r the cylinder radius (stored), `4·r·r ≤ |B − A|²` (ordered)
+    /// the end radius l0 = r·`+0x18` and l4 = r, else l0 = r and l4 = 0. Q = P1 + P2, T = P1 − P2 and m = l0·√½ scale
+    /// Q and T (`m·Q`, `m·T`); U = l0·P1 and V = l0·P2. For each end E (A, then B) the eight points E + U, E + Q, E + V,
+    /// E − T, E − U, E − Q, E − V, E + T, the first three and the last with w = radius + 0, the middle four radius − 0.
+    /// Then the cross product X = P1 × P2: the points A + l4·X and B − l4·X, both with w = l4 + radius.
+    pub fn collision_spheres(&self) -> [Vec4; 18] {
+        let (a, b, p1, p2) = (self.vertex_a, self.vertex_b, self.perp1, self.perp2);
+        let cr = st(ld(self.cylinder_radius));
+        let mut l4 = 0.0f32;
+        let mut l0 = cr;
+        // `0x8C2B94`..`0x8C2BCD`: D = B − A and its squared length (y² + x²) + z².
+        let d: [f32; 3] = [0, 1, 2].map(|k| st(fsub(ld(b[k]), ld(a[k]))));
+        let (d0, d1, d2) = (ld(d[0]), ld(d[1]), ld(d[2]));
+        let sq = st(fadd(fadd(fmul(d1, d1), fmul(d0, d0)), fmul(d2, d2)));
+        // `0x8C2BD5`..`0x8C2BF3`: (r·4)·r against the squared length; the `jp` skips when it is above or unordered.
+        if fmul(fmul(ld(cr), FOUR), ld(cr)) <= ld(sq) {
+            l4 = st(ld(cr));
+            l0 = st(fmul(ld(cr), ld(self.base_radius_factor)));
+        }
+        let q: [f32; 3] = [0, 1, 2].map(|k| st(fadd(ld(p2[k]), ld(p1[k]))));
+        let m = ld(st(fmul(SQRT_HALF, ld(l0))));
+        let q = [st(fmul(m, ld(q[0]))), st(fmul(ld(q[1]), m)), st(fmul(m, ld(q[2])))];
+        let t: [f32; 3] = [0, 1, 2].map(|k| st(fsub(ld(p1[k]), ld(p2[k]))));
+        let t = [st(fmul(m, ld(t[0]))), st(fmul(ld(t[1]), m)), st(fmul(m, ld(t[2])))];
+        let l0v = ld(l0);
+        let u = [st(fmul(ld(p1[0]), l0v)), st(fmul(ld(p1[1]), l0v)), st(fmul(ld(p1[2]), l0v))];
+        let v = [st(fmul(ld(p2[0]), l0v)), st(fmul(ld(p2[1]), l0v)), st(fmul(l0v, ld(p2[2])))];
+        let radius = st(ld(self.radius));
+        let wm = st(fsub(ld(radius), 0.0));
+        let wp = st(fadd(ld(radius), 0.0));
+        let mut out = [[0.0f32; 4]; 18];
+        for (half, e) in [a, b].into_iter().enumerate() {
+            let (ex, ey, ez) = (ld(e[0]), ld(e[1]), ld(e[2]));
+            let add = |o: &[f32; 3], w: f32| [st(fadd(ex, ld(o[0]))), st(fadd(ey, ld(o[1]))), st(fadd(ez, ld(o[2]))), w];
+            let sub = |o: &[f32; 3], w: f32| [st(fsub(ex, ld(o[0]))), st(fsub(ey, ld(o[1]))), st(fsub(ez, ld(o[2]))), w];
+            let ring = [add(&u, wp), add(&q, wp), add(&v, wp), sub(&t, wm), sub(&u, wm), sub(&q, wm), sub(&v, wm), add(&t, wp)];
+            out[8 * half..8 * half + 8].copy_from_slice(&ring);
+        }
+        // `0x8C2E32`..`0x8C2E64`: X = P1 × P2.
+        let cross = [
+            st(fsub(fmul(ld(p1[1]), ld(p2[2])), fmul(ld(p1[2]), ld(p2[1])))),
+            st(fsub(fmul(ld(p2[0]), ld(p1[2])), fmul(ld(p1[0]), ld(p2[2])))),
+            st(fsub(fmul(ld(p1[0]), ld(p2[1])), fmul(ld(p2[0]), ld(p1[1])))),
+        ];
+        let w = st(fadd(ld(l4), ld(radius)));
+        let l4v = ld(l4);
+        out[16] = [st(fadd(fmul(ld(cross[0]), l4v), ld(a[0]))), st(fadd(fmul(ld(cross[1]), l4v), ld(a[1]))), st(fadd(fmul(ld(cross[2]), l4v), ld(a[2]))), w];
+        let nl = ld(st(-l4v));
+        out[17] = [st(fadd(fmul(ld(cross[0]), nl), ld(b[0]))), st(fadd(fmul(ld(cross[1]), nl), ld(b[1]))), st(fadd(fmul(ld(cross[2]), nl), ld(b[2]))), w];
+        out
     }
 }
 
@@ -610,5 +704,245 @@ mod fn_vectors_p2_physics_7 {
         assert_eq!((open_rows.as_slice(), open_words.len()), (OPEN_ROWS.as_slice(), 1197), "the rows and words of OPEN 0x008C2900");
         assert_eq!(returned - open_rows.len(), 24, "rows compared in full");
         assert!(domain_rows > 100, "the vectors hold rows with an id on the domain-error path ({domain_rows})");
+    }
+}
+
+/// Lane i1_physics_shapes: the exe's own bytes for the cylinder's slots 10, 11 and 15 and the bare constructor
+/// (`tests/fn_vectors/008c2b70.vec`, `008c2b50.vec`, `008c2b00.vec`, `008c2fc0.vec`, run by `mercs2_probe fn-vectors`).
+#[cfg(test)]
+mod fn_vectors_i1_physics_shapes {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn is_snan(w: u32) -> bool {
+        w & 0x7F80_0000 == 0x7F80_0000 && w & 0x007F_FFFF != 0 && w & 0x0040_0000 == 0
+    }
+
+    /// The two narrow NaN allowances of BRIEF_LANE.md. The harness's emulator keeps a signalling NaN's bits through `fld
+    /// m32` and a real x87 quiets it at the load (INFERRED, Intel's manual): on a row with a signalling NaN input the
+    /// top fraction bit of every NaN word is set on both sides. An invalid operation gives `0xFFC00000` on any x86
+    /// processor and `0x7FC00000` on the arm64 machine the tests run on: exactly that pair compares equal.
+    fn same(exe: u32, port: u32, snan_row: bool) -> bool {
+        let quiet = |w: u32| if snan_row && w & 0x7F80_0000 == 0x7F80_0000 && w & 0x007F_FFFF != 0 { w | 0x0040_0000 } else { w };
+        let (exe, port) = (quiet(exe), quiet(port));
+        exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
+    }
+
+    fn lanes(b: &[u8], off: usize) -> Vec4 {
+        [0, 1, 2, 3].map(|k| f32::from_bits(word(b, off + 4 * k)))
+    }
+
+    /// The shape the object block holds; a block shorter than 0x60 bytes (the specs of the slots that read less) is
+    /// zero-filled past its end, which no lane read by the function under test reaches.
+    fn shape_of(block: &[u8]) -> CylinderShape {
+        let mut obj = block.to_vec();
+        obj.resize(0x60, 0);
+        let obj = obj.as_slice();
+        CylinderShape {
+            radius: f32::from_bits(word(obj, 0x10)),
+            cylinder_radius: f32::from_bits(word(obj, 0x14)),
+            base_radius_factor: f32::from_bits(word(obj, 0x18)),
+            vertex_a: lanes(obj, 0x20),
+            vertex_b: lanes(obj, 0x30),
+            perp1: lanes(obj, 0x40),
+            perp2: lanes(obj, 0x50),
+        }
+    }
+
+    fn check(case: u32, exe: &[u8], port: &[Vec4], snan_row: bool) {
+        assert_eq!(exe.len(), 16 * port.len(), "case {case}: output length");
+        for (i, p) in port.iter().enumerate() {
+            for (k, lane) in p.iter().enumerate() {
+                let (e, g) = (word(exe, 16 * i + 4 * k), lane.to_bits());
+                assert!(same(e, g, snan_row), "case {case}: point {i} lane {k}: exe {e:#010x}, port {g:#010x}");
+            }
+        }
+    }
+
+    /// `0x8C2B00` (slot 15): out = (A + B) · ½ per lane, on every row.
+    #[test]
+    fn fn_008c2b00_centre() {
+        let v = load(include_str!("../../tests/fn_vectors/008c2b00.vec"), "0x008c2b00");
+        assert_eq!(v.cases.len(), 309);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let obj = &c.inputs[0];
+            let snan = (0x20..0x40).step_by(4).any(|o| is_snan(word(obj, o)));
+            check(c.index, &c.outputs[1], &[shape_of(obj).centre()], snan);
+        }
+    }
+
+    /// `0x8C2B50` (slot 11): out = B, each lane loaded and stored, on every row.
+    #[test]
+    fn fn_008c2b50_first_vertex() {
+        let v = load(include_str!("../../tests/fn_vectors/008c2b50.vec"), "0x008c2b50");
+        assert_eq!(v.cases.len(), 161);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let obj = &c.inputs[0];
+            let snan = (0x30..0x40).step_by(4).any(|o| is_snan(word(obj, o)));
+            check(c.index, &c.outputs[1], &[shape_of(obj).first_vertex()], snan);
+        }
+    }
+
+    /// `0x8C2B70` (slot 10): the 18 collision spheres (0x120 bytes), on every row.
+    #[test]
+    fn fn_008c2b70_collision_spheres() {
+        let v = load(include_str!("../../tests/fn_vectors/008c2b70.vec"), "0x008c2b70");
+        assert_eq!(v.cases.len(), 421);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let obj = &c.inputs[0];
+            // the floats it reads: radius, cylinder radius, factor, and x, y, z of A, B, P1, P2 (the w lanes only reach
+            // words the last two stores overwrite)
+            let read = [0x10, 0x14, 0x18].into_iter().chain([0x20, 0x30, 0x40, 0x50].into_iter().flat_map(|b| [b, b + 4, b + 8]));
+            let snan = read.into_iter().any(|o| is_snan(word(obj, o)));
+            let spheres = shape_of(obj).collision_spheres();
+            check(c.index, &c.outputs[1], &spheres, snan);
+        }
+    }
+
+    /// `0x8C2FC0`: the threshold word `[0xCDBC90]` after the call, on every row. The header words the exe writes into the
+    /// object (`+6` = 1, `+0xC` = 3, the vtable `0xB57FE4`) are checked against the capture only: the port's shape has no field
+    /// for them.
+    #[test]
+    fn fn_008c2fc0_new_bare_threshold_word() {
+        let v = load(include_str!("../../tests/fn_vectors/008c2fc0.vec"), "0x008c2fc0");
+        assert_eq!(v.cases.len(), 76);
+        let (mut computed, mut kept) = (0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let obj = &c.outputs[1];
+            assert_eq!(word(obj, 0), 0x00B5_7FE4, "case {}: the vtable word", c.index);
+            assert_eq!(word(obj, 0xC), 3, "case {}: the shape type word", c.index);
+            assert_eq!(u16::from_le_bytes([obj[6], obj[7]]), 1, "case {}: the +6 word", c.index);
+            let before = f32::from_bits(word(&c.inputs[2], 0));
+            let mut threshold = before;
+            let shape = CylinderShape::new_bare(c.input_u32(1), &mut threshold);
+            assert_eq!(shape.radius.to_bits(), 0);
+            assert_eq!(threshold.to_bits(), word(&c.outputs[2], 0), "case {}: [0xCDBC90]", c.index);
+            if threshold.to_bits() != before.to_bits() {
+                computed += 1;
+            } else {
+                kept += 1;
+            }
+        }
+        assert!(computed > 0 && kept > 0, "rows that compute ({computed}) and rows that keep ({kept}) both occur");
+    }
+
+    /// The rows of `exe` (16 bytes a point) that differ from `port`, with the first differing word of each.
+    fn differing(case: u32, exe: &[u8], port: &[Vec4], snan_row: bool, rows: &mut Vec<(u32, String)>) {
+        assert_eq!(exe.len(), 16 * port.len(), "case {case}: output length");
+        for (i, p) in port.iter().enumerate() {
+            for (k, lane) in p.iter().enumerate() {
+                let (e, g) = (word(exe, 16 * i + 4 * k), lane.to_bits());
+                if !same(e, g, snan_row) {
+                    rows.push((case, format!("point {i} lane {k}: exe {e:#010x}, port {g:#010x}")));
+                    return;
+                }
+            }
+        }
+    }
+
+    /// `0x8C25B0` (slot 12, getSupportingVertex) on all 451 rows: every output word equal (the rows include infinite and NaN
+    /// axes and perpendiculars, the exe's `_CIsqrt` domain-error path and the signalling-NaN and invalid-operation allowances).
+    #[test]
+    fn fn_008c25b0_support() {
+        let v = load(include_str!("../../tests/fn_vectors/008c25b0.vec"), "0x008c25b0");
+        assert_eq!(v.cases.len(), 451);
+        let mut rows = Vec::new();
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let (obj, dir) = (&c.inputs[0], &c.inputs[1]);
+            let read = [0x14, 0x20, 0x24, 0x28, 0x30, 0x34, 0x38, 0x40, 0x44, 0x48, 0x50, 0x54, 0x58];
+            let snan = read.into_iter().any(|o| is_snan(word(obj, o))) || (0..3).any(|k| is_snan(word(dir, 4 * k)));
+            let d = [f32::from_bits(word(dir, 0)), f32::from_bits(word(dir, 4)), f32::from_bits(word(dir, 8)), 0.0];
+            differing(c.index, &c.outputs[0], &[shape_of(obj).support(&d)], snan, &mut rows);
+        }
+        assert!(rows.is_empty(), "rows where support differs: {rows:?}");
+    }
+
+    /// `0x8C3010` (slot 7, getAabb) on all 520 rows: every output word equal, as for the support.
+    #[test]
+    fn fn_008c3010_get_aabb() {
+        let v = load(include_str!("../../tests/fn_vectors/008c3010.vec"), "0x008c3010");
+        assert_eq!(v.cases.len(), 520);
+        let mut rows = Vec::new();
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let (obj, t) = (&c.inputs[0], &c.inputs[1]);
+            let tol = f32::from_bits(c.input_u32(2));
+            let read = [0x10, 0x14, 0x20, 0x24, 0x28, 0x30, 0x34, 0x38];
+            let tr = [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14];
+            let snan = read.into_iter().any(|o| is_snan(word(obj, o))) || tr.into_iter().any(|k| is_snan(word(t, 4 * k))) || is_snan(tol.to_bits());
+            let mut tf = [0.0f32; 16];
+            for (k, x) in tf.iter_mut().enumerate() {
+                *x = f32::from_bits(word(t, 4 * k));
+            }
+            let aabb = shape_of(obj).get_aabb(&tf, tol);
+            differing(c.index, &c.outputs[0], &[aabb.min, aabb.max], snan, &mut rows);
+        }
+        assert!(rows.is_empty(), "rows where get_aabb differs: {rows:?}");
+    }
+
+    /// `0x8C2F20` (the constructor) on all 347 rows of `8c2f20.vec`: the object's `+0x10`, `+0x14`, `+0x18`, `+0x20..+0x5F` and
+    /// the global `[0xCDBC90]`. OPEN, rows 32, 33, 80, 81 (an axis end infinite in y): the exe's perp1 words `+0x40..+0x4C`
+    /// and perp2 words `+0x54`, `+0x58` are `0x7FC00000` where the port's are `0xFFC00000` (`0x8C2404`..`0x8C241B` make n =
+    /// 0 · inf, the indefinite, and `0x8C24BD`'s `fchs` makes `0x7FC00000`; `preset_perpendiculars` multiplies and
+    /// subtracts in plain `f64`, where the arm64 NaN is positive, so its negation is `0xFFC00000`: the pair the allowance
+    /// does not cover). The test asserts that these four rows, 24 words, are the only difference; the rule that closes them
+    /// is `fnv_p2_physics_6.rs`'s note (the x87 operations at the lines it lists).
+    #[test]
+    fn fn_008c2f20_new_all_rows_but_32_33_80_81() {
+        const OPEN_ROWS: [u32; 4] = [32, 33, 80, 81];
+        let v = load(include_str!("../../tests/fn_vectors/8c2f20.vec"), "0x008c2f20");
+        assert_eq!(v.cases.len(), 347);
+        let mut open_words = 0;
+        let mut open_rows: Vec<u32> = Vec::new();
+        let (mut computed, mut kept) = (0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let (a, b) = (lanes(&c.inputs[1], 0), lanes(&c.inputs[2], 0));
+            let (cyl, rad, cache) = (c.input_u32(3), c.input_u32(4), c.input_u32(5));
+            let float_words = a.iter().chain(b.iter()).map(|x| x.to_bits()).chain([cyl, rad, cache]);
+            let snan = float_words.into_iter().any(is_snan);
+            let s = CylinderShape::new(a, b, f32::from_bits(cyl), f32::from_bits(rad));
+            let obj = &c.outputs[1];
+            let mut words: Vec<(usize, u32)> = vec![(0x10, s.radius.to_bits()), (0x14, s.cylinder_radius.to_bits()), (0x18, s.base_radius_factor.to_bits())];
+            for (base, l) in [(0x20, s.vertex_a), (0x30, s.vertex_b), (0x40, s.perp1), (0x50, s.perp2)] {
+                words.extend((0..4).map(|k| (base + 4 * k, l[k].to_bits())));
+            }
+            for (at, port) in words {
+                if !same(word(obj, at), port, snan) {
+                    open_words += 1;
+                    if !open_rows.contains(&c.index) {
+                        open_rows.push(c.index);
+                    }
+                }
+            }
+            let mem = word(&c.outputs[2], 0);
+            if f32::from_bits(cache) < 0.0 {
+                assert_eq!(mem, threshold_word_after_ctor(f32::from_bits(cache)).to_bits(), "case {}: the global the exe computes", c.index);
+                computed += 1;
+            } else {
+                assert_eq!(mem, threshold_word_after_ctor(f32::from_bits(cache)).to_bits(), "case {}: the global the exe keeps", c.index);
+                kept += 1;
+            }
+        }
+        assert_eq!((open_rows.as_slice(), open_words), (OPEN_ROWS.as_slice(), 24), "the rows and words of OPEN 0x008C2F20");
+        assert!(computed > 0 && kept > 0, "rows that compute the global ({computed}) and keep it ({kept}) both occur");
     }
 }
