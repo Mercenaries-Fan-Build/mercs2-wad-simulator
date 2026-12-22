@@ -1,0 +1,19 @@
+name: hkpMotion::setLinearVelocity, 0x8DF4D0 (Motion::set_linear_velocity, motion.rs; virtual slot 16)
+function: 0x008df4d0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Entry: ECX = this (the motion), [esp+4] = v (a pointer to four f32 lanes). Body: EAX = v; four FLD float / FSTP float
+#   pairs copy the lanes to this+0xD0, +0xD4, +0xD8, +0xDC. ret 4 pops v. Nothing else is read or written.
+# Note: FLD of a signalling NaN makes it quiet on x87 (sets bit 22); the copy is therefore not a bit copy for sNaN
+#   lanes. The explicit rows S1 and S2 are signalling NaNs (0x7FA00000, 0x7F800001) to show it.
+# Branches: none. Every case takes the one path.
+args:
+  - {name: self, kind: inout, size: 256, reg: ecx}
+  - {name: v, kind: in, size: 16}
+capture: ["out:self"]
+cases:
+  - {v: "0000a07f000000000000000000000000"}
+  - {v: "0100807f000000000000000000000000"}
+  - {v: "0000c07f000000000000000000000000"}
+generate: {seed: 7, count: 60, edges: true}
