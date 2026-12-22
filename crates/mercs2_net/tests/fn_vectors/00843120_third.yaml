@@ -1,0 +1,32 @@
+# 0x00843120: ListenerSet::poll_next. No arguments (plain ret); reads [0x01176424] (count), [0x01176428] (cursor) and the array at
+# 0x00FF34B0, and calls [[handle]+4] with ecx = the handle for each listener from the cursor, round the array.
+# Returns al = 1 (cursor = (cursor + k) % count) at the first listener that answers true, else al = 0 and the cursor is not written.
+# The stub `poll` stands for the virtual method and answers one value per call; this variant: false, false, true.
+# Branches: count <= 0 -> no call (count 0); a true answer on call 3 (count >= 3), no true answer (count < 3: all calls false).
+# Wrap round the array: cursor + k >= count. eax above al is not compared (the true path leaves the quotient in bits 8..31, the false path the
+# stub's value, 0).
+function: 0x00843120
+name: fn_00843120_third
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: poll, convention: thiscall, args: [{name: self}], returns: [0, 0, 1]}
+args:
+  - {name: vt, kind: heap, size: 8, fields: [{name: poll_slot, offset: 4, kind: stub, to: poll}]}
+  - {name: o0, kind: heap, size: 8, fields: [{name: vtp, offset: 0, kind: ptr, to: vt}]}
+  - {name: o1, kind: heap, size: 8, fields: [{name: vtp, offset: 0, kind: ptr, to: vt}]}
+  - {name: o2, kind: heap, size: 8, fields: [{name: vtp, offset: 0, kind: ptr, to: vt}]}
+  - {name: o3, kind: heap, size: 8, fields: [{name: vtp, offset: 0, kind: ptr, to: vt}]}
+  - {name: arr, kind: global, address: 0x00FF34B0, size: 0x10, fields: [
+      {name: i0, offset: 0, kind: ptr, to: o0}, {name: i1, offset: 4, kind: ptr, to: o1}, {name: i2, offset: 8, kind: ptr, to: o2}, {name: i3, offset: 12, kind: ptr, to: o3}]}
+  - {name: cnt, kind: global, address: 0x01176424, size: 4, fields: [{name: n, offset: 0, kind: int, min: 0, max: 4, edges: bounded, default: 0}]}
+  - {name: cur, kind: global, address: 0x01176428, size: 4, fields: [{name: c, offset: 0, kind: int, min: 0, max: 5, edges: bounded, default: 0}]}
+capture: [eax, "out:cur", "out:arr", calls]
+cases:
+  - {}
+  - {cnt: {n: 4}, cur: {c: 0}}
+  - {cnt: {n: 4}, cur: {c: 3}}
+  - {cnt: {n: 3}, cur: {c: 1}}
+  - {cnt: {n: 2}, cur: {c: 1}}
+  - {cnt: {n: 1}, cur: {c: 0}}
+  - {cnt: {n: 4}, cur: {c: 5}}
