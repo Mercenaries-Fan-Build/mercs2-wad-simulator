@@ -1,0 +1,69 @@
+# 0x40B540: `less`, the explosion's velocity cut (`explosion.rs:175`, the port's `fn less(added, had) -> Vec3`). Pass-2
+# spec, written by hand from the disassembly (dis_40b540.txt in the lane evidence).
+# Calling shape: EAX = the `added` vector's address (3 floats, read only); EDI = the output's address (the callee copies
+# `added` into it first, then writes each axis); `had` is three floats on the stack (the caller pushes its components,
+# the harness's stack arguments: `hx` at entry+4, `hy`, `hz`); `ret` pops nothing (cdecl).
+# Disassembly (the mid-mission dump):
+#   40B540 SUB ESP,0x14 ; MOV ECX,[EAX+8] ; MOVQ XMM0,[EAX] ; XORPS XMM2,XMM2 (0.0)
+#   40B54F MOVQ [EDI],XMM0 ; MOV [EDI+8],ECX                  out := added
+#   40B556 LEA EBP,[ESP+0x20] ; 40B55C ... MOV ECX,EDI ; SUB EBP,EAX ; SUB ECX,EAX ; PUSH ESI ; MOV ESI,EAX
+#     so [ESI+EBP] = the stack's had component (entry+4+4i) and [ESI] = added's component i; EBX = 3 (the loop)
+#   40B570 loop: XMM0 = had_i ; XMM1 = added_i ; [ESP+0x14] = had_i ; XMM0 = had_i * added_i
+#   40B583 COMISS XMM0,XMM2 ; 40B58C JBE 0x40B5F4              had_i * added_i <= 0 (or NaN): out_i stays added_i
+#   40B58E..40B5AB: the x87 part: diff = |added_i| - |had_i|, each through the callee 0x401750 (`fld [ebp+8]; fabs`)
+#   40B5B5 FST [ESP+0x18] (the diff as a float) ; FLDZ ; FXCH ; FCOMIP ST,ST(1)   the diff against 0 (80-bit compare)
+#   40B5C1 JBE 0x40B5CB : diff <= 0 (or NaN) -> XMM1 = 0.0 ; else XMM1 = the diff's float
+#   40B5CE COMISS XMM2,[ESP+0x10] ; 40B5D3 JBE 0x40B5DF : 0 <= added_i -> XMM0 = 1.0 ([0xB9B664]) else
+#     XMM0 = -1.0 ([0xDFDB5C], dump-read: 00 00 80 BF)
+#   40B5E7 MOV EDX,[ESP+0x1C] (= ECX0 - EAX0, so the store lands at EDI + 4i) ; MULSS XMM0,XMM1 ; MOVSS [EDX+ESI],XMM0
+#   40B5F4 ADD ESI,4 ; SUB EBX,1 ; JNE loop ; POP ESI ; POP EBP ; MOV EAX,EDI ; ADD ESP,0x14 ; RET
+# So per axis i: out_i = added_i when had_i * added_i is not > 0; else out_i = sign(added_i) * max(|added_i| - |had_i|, 0),
+# where the sign is +1 for added_i >= 0 and -1 below zero (the `copysign` of the port). The diff goes through the x87
+# (80-bit compare, rounded to float for the value) and the callee `fabs` at 0x401750 (`fld dword [ebp+8]; fabs; ret`).
+# Returns EAX = EDI (the output's address).
+#
+# Reads: added (EAX, 12 bytes), the three stack floats, the constants 0.0 (XMM2), 1.0 ([0xB9B664]), -1.0 ([0xDFDB5C]).
+# Writes: the output (EDI, 12 bytes: all three components). The callee 0x401750 runs as the exe runs it.
+#
+# Branches and the cases that reach them: had*added <= 0 (the JBE at 0x40B58C; cases "opposite signs", "zero"),
+# had*added > 0 with the difference > 0 (case "first axis"), difference <= 0 (cases "cut to zero"), added < 0 (the
+# sign -1: case "negative"), and NaN components (case "NaN added": the `added` NaN is copied as it is).
+function: 0x0040B540
+name: fn_0040b540
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+args:
+  - name: added
+    kind: in
+    reg: eax
+    size: 12
+    edges: none
+    fields:
+      - {name: ax, offset: 0, kind: f32}
+      - {name: ay, offset: 4, kind: f32}
+      - {name: az, offset: 8, kind: f32}
+  - name: out
+    kind: out
+    reg: edi
+    size: 12
+  - {name: hx, kind: f32}
+  - {name: hy, kind: f32}
+  - {name: hz, kind: f32}
+capture: ["out:out"]
+cases:
+  # first axis cut (x: 0.5 * 1 > 0, |1| - |0.5| = 0.5 -> +0.5), y: both negative, cut to 1 with sign -, z: added 0
+  - {added: {ax: 1.0, ay: -2.0, az: 0.0}, hx: 0.5, hy: -1.0, hz: 3.0}
+  # opposite signs keep added (x), y: 15 > 0 and |3| - |5| < 0 -> +0, z: 4 > 0 and |-4| - |-1| = 3 -> -3
+  - {added: {ax: 2.0, ay: 3.0, az: -4.0}, hx: -1.0, hy: 5.0, hz: -1.0}
+  # negative added with positive had: x: 2 > 0 and |-1| - |-2| < 0 -> -0.0; y likewise; z: added -1 kept (had 0)
+  - {added: {ax: -1.0, ay: -1.0, az: -1.0}, hx: -2.0, hy: -3.0, hz: 0.0}
+  # zeros: x: 0 * 1 is not > 0 -> 0; y: -0 * 1 not > 0 -> -0; z: 2 * 0 = 0 not > 0 -> 2
+  - {added: {ax: 0.0, ay: -0.0, az: 2.0}, hx: 1.0, hy: 1.0, hz: 0.0}
+  # NaN added: x is a quiet NaN (kept as it is); y and z cut normally
+  - {added: {ax: "0x7FC00000", ay: 1.0, az: 1.0}, hx: 1.0, hy: 1.0, hz: 1.0}
+  # a signalling NaN added: the comparison is false, so the component is copied as it is
+  - {added: {ax: "0x7FA00001", ay: 1.0, az: 1.0}, hx: 1.0, hy: 1.0, hz: 1.0}
+  # equal magnitudes: |a| - |h| = 0 -> sign(a) * 0
+  - {added: {ax: 5.0, ay: -5.0, az: 5.0}, hx: 5.0, hy: -5.0, hz: 5.0}
+generate: {seed: 1, count: 150, edges: true}
