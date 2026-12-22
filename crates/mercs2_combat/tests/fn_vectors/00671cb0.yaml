@@ -1,0 +1,39 @@
+# fn_00671cb0: the ProjectileBase weapon record (exe 0x00671CB0, 147 bytes, no stack arguments, ret 0).
+# eax = the RuntimeWeapon record (captured 0x40 bytes, filled with 0 before the call: the stale bits the exe keeps are 0).
+# edi = the WeaponProjectileBase row: [edi+4] SpecialCaseType (byte), [edi+0x1C] iClipSize (word). Nothing else is read.
+# Instructions (ghidra_disassemble, pc-v10, read this session):
+#   0x671CB3 mov word [eax+0x24], si (si = 0)          reserve = 0
+#   0x671CB7..0x671CBD dword [eax+0x18], [+0x1C], [+0x20] = 0     owner, player, last round = 0
+#   0x671CC0..0x671D00 the aim vector: [eax+0], [+4], [+8] and [+0xC], [+0x10], [+0x14] copied from the globals
+#       0x011766F0, 0x011766F4, 0x011766F8 (read this session: 12 zero bytes, so aim target and aim dir are zero)
+#   0x671D08 and 0x671D0C: and byte [eax+0x26], 0xEC; cl = that byte (the stale bits 0x01/0x02/0x10 are cleared)
+#   0x671D14..0x671D24 dl = (([edi+4] & 3) << 2) | (cl & 0xD3) : so flags = ((special & 3) << 2) | (stale & 0xC0)
+#   0x671D26 dword [eax+0x28] = esi = 0             parent = 0
+#   0x671D29 byte [eax+0x26] = dl
+#   0x671D2C float [eax+0x2C] = 0.0 (xorps)          fire delay = 0
+#   0x671D31 cx = word [edi+0x1C]; 0x671D35 and byte [eax+0x32], 0xC0 (stale bits 6-7 kept, zero here)
+#   0x671D39 word [eax+0x24] = si = 0 (again); 0x671D3D word [eax+0x30] = cx    clip = iClipSize
+# No other byte is written: the record's bytes 0x22, 0x23 and 0x31 and from 0x34 on stay as the caller left them.
+# Reads before writing: eax (the record), edi (the row). The stale bits (flags & 0xC0, state & 0xC0) are the caller's
+# residue; this spec gives zero, which is the caller's state the port's record() assumes ("stale bits taken as 0").
+function: 0x00671cb0
+name: fn_00671cb0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  # kind out: the record starts as fill (zero) and is not generated, so the caller's stale bits are zero in every case.
+  - {name: eax, kind: out, size: 0x40, reg: eax, fill: 0}
+  - {name: edi, kind: in, size: 0x20, reg: edi, fill: 0xA5, fields: [
+      {name: special, offset: 4, kind: u8, default: 0, min: 0, max: 255, edges: bounded},
+      {name: clip, offset: 0x1C, kind: u16, default: 0, min: 0, max: 65535, edges: bounded}]}
+capture: ["out:eax"]
+cases:
+  # SpecialCaseType 0..3 (the masked bits), 4 and 0xFF (the mask drops them), and the clip edges.
+  - {edi: {special: 0, clip: 0}}
+  - {edi: {special: 1, clip: 1}}
+  - {edi: {special: 2, clip: 6}}
+  - {edi: {special: 3, clip: 0xFFFF}}
+  - {edi: {special: 4, clip: 30}}
+  - {edi: {special: 255, clip: 0x8000}}
+  - {edi: {special: 0x7F, clip: 0x7FFF}}
+generate: {seed: 1, count: 60, edges: true}
