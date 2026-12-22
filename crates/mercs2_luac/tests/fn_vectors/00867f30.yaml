@@ -1,0 +1,45 @@
+# FUN_00867F30 (pc-v10, 0x867F30..0x867F84): `luaD_seterrorobj` (ldo.c:46). Convention (PROVEN, disassembly): EAX = errcode,
+# ECX = oldtop (a TValue*), EDI = L; no stack arguments; no result; `ret` pops 0.
+# `add eax,-2; cmp eax,3; ja default`; jump table 0x867F88: errcode 2 and 3 (LUA_ERRRUN, LUA_ERRSYNTAX) copy the object at L->top - 8 to
+# [oldtop] (0x867F6C..0x867F7A); errcode 4 (LUA_ERRMEM) builds luaS_newlstr(L, 0xBE9420 "not enough memory", 0x11) (0x86A2B0, stubbed
+# here, recorded) and stores it with tag 4; errcode 5 (LUA_ERRERR) the same with 0xBE9940 "error in error handling", 0x17. Every path
+# ends `oldtop + 8` stored in L->top (+8). Any other errcode (0, 1, 6.., values whose `errcode - 2` is above 3 unsigned) only sets L->top.
+# Reads: L+8; Writes: [oldtop] (8 bytes), L+8. Cases: errcode 2 with a nil / number / boolean / string object on top, 3, 4, 5, and the
+# default branch with 0, 1, 6, 7, 0x80000002, 0xFFFFFFFF (the slot keeps a sentinel).
+function: 0x00867f30
+name: fn_00867f30
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: newlstr
+    convention: cdecl
+    args: [{name: L}, {name: s, bytes: 24}, {name: len}]
+    returns: 0x0E00F000
+    at: 0x0086a2b0
+args:
+  - {name: code, kind: int, reg: eax, edges: none, default: 2}
+  - {name: oldtop, kind: ptr, to: stk, at: 8, reg: ecx}
+  - {name: L, kind: in, size: 0x80, reg: edi, fields: [{name: top, offset: 8, kind: ptr, to: stk, at: 0x18}]}
+  - name: stk
+    kind: inout
+    size: 0x40
+    fields:
+      - {name: s1v, offset: 8, kind: int, default: "0xAAAAAAAA", edges: none}
+      - {name: s1t, offset: 12, kind: int, default: "0xBBBBBBBB", edges: none}
+      - {name: s2v, offset: 16, kind: int, default: 0, edges: none}
+      - {name: s2t, offset: 20, kind: int, default: 0, edges: none}
+capture: ["out:stk", "out:L", calls]
+cases:
+  - {code: 2, stk: {s2v: 0, s2t: 0}}
+  - {code: 2, stk: {s2v: "0x40490fdb", s2t: 3}}
+  - {code: 2, stk: {s2v: 1, s2t: 1}}
+  - {code: 2, stk: {s2v: "0x0E00F100", s2t: 4}}
+  - {code: 3, stk: {s2v: "0x0E00F200", s2t: 4}}
+  - {code: 4, stk: {s2v: "0x40490fdb", s2t: 3}}
+  - {code: 5, stk: {s2v: "0x40490fdb", s2t: 3}}
+  - {code: 0}
+  - {code: 1}
+  - {code: 6}
+  - {code: 7}
+  - {code: "0x80000002"}
+  - {code: "0xFFFFFFFF"}
