@@ -170,24 +170,41 @@ pub struct Anim {
 
 impl Anim {
     /// The anim's start and end (`+0x18` / `+0x1c`) as load computes them (PC `0x72b630`, PS3
-    /// `0x88f5e0`): from `FLT_MAX` / `FLT_MIN`, the least first-key and the greatest last-key time
-    /// over the curves, a curve with no keys counting 0 for both; when neither moved off its
-    /// starting value, 0 and 1.
+    /// `0x88f5e0`). Start and end begin at `FLT_MAX` / `FLT_MIN`; each curve gives its first and last
+    /// key time (`curve_first_last`). Each curve moves the start down by `if (f < s) s = f` and the end
+    /// up by `if (e < l) e = l`; a NaN time moves neither (the vectors, `0072b630.vec` case 10).
+    /// When neither moved off its starting value, 0 and 1. The compares are written as the exe writes
+    /// them: `f32::min` returns -0 for a (+0, -0) pair, where the exe keeps the first zero.
     pub fn bounds(&self) -> (f32, f32) {
-        let (mut start, mut end) = (f32::MAX, f32::MIN_POSITIVE);
+        const START_SEED: f32 = f32::MAX;
+        const END_SEED: f32 = f32::MIN_POSITIVE;
+        let (mut start, mut end) = (START_SEED, END_SEED);
         for c in &self.curves {
-            let (f, l) = match (c.keys.first(), c.keys.last()) {
-                (Some(f), Some(l)) => (f.time(), l.time()),
-                _ => (0.0, 0.0),
-            };
-            start = start.min(f);
-            end = end.max(l);
+            let (f, l) = curve_first_last(c);
+            if f < start {
+                start = f;
+            }
+            if end < l {
+                end = l;
+            }
         }
-        if start == f32::MAX && end == f32::MIN_POSITIVE {
+        if start == START_SEED && end == END_SEED {
             (0.0, 1.0)
         } else {
             (start, end)
         }
+    }
+}
+
+/// A curve's first and last key times as the exe reads them (`0x72b630`). A curve with no keys gives
+/// 0 and 0, and so does one whose first and last times are the two seeds (the exe's `LAB_0072b6a8`
+/// arm: `DAT_00bea9ac` and `DAT_00beac08`).
+fn curve_first_last(c: &Curve) -> (f32, f32) {
+    match (c.keys.first(), c.keys.last()) {
+        (Some(f), Some(l)) if !(f.time() == f32::MAX && l.time() == f32::MIN_POSITIVE) => {
+            (f.time(), l.time())
+        }
+        _ => (0.0, 0.0),
     }
 }
 
