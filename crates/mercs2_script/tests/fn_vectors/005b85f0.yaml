@@ -1,0 +1,96 @@
+# FUN_005B85F0 (pc-v10, 0x5B85F0..0x5B86C8, 216 bytes): the Lua binding `_GuiInternal.SetTextScale` (luareg row 59).
+# Porter's spec, from the disassembly and the decompile (evidence/i2_script_03).
+#
+# Convention: cdecl, one stack argument, the lua_State L. `ret` pops 0.
+#
+# PROVEN: id via 0x5A0000 (argument 1, tag 2); no id / unknown id / null entry -> checkstack, push nil, return 1.
+#   [widget+0x10] == 2 (Text) and the number reader 0x59F780(argument 2) > 0 -> 0x622D00 (eax = widget, xmm0 = the float):
+#   unless the float equals [widget+0x144] (UCOMISS: equal skips; a NaN compares unordered and is stored),
+#   [widget+0x144] = float; and when [widget+0x130] != 0: [widget+0x13E] = 1 and, when [widget+0x13F] == 0, 0x627C90 is
+#   called and [widget+0x13F] = 1. Then return 0. Otherwise 0x4B2A50 (nil, return 1).
+# The callee 0x627C90 (the text re-layout, not in the port) is a recording stub; its calls are captured.
+# Branch cases: no id, id<0, id>cap, null entry, not Text (id 2 or a type 0..8), Text with / without a number, equal
+# scale (v1 = the widget's scale), +0x130 zero / non-zero, +0x13F zero / non-zero.
+function: 0x005b85f0
+name: fn_005b85f0
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+stubs:
+  - {name: relayout, convention: cdecl, args: [], returns: 0, at: 0x00627C90}
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x28}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v0, offset: 0, kind: int, min: -2, max: 5, edges: bounded}
+      - {name: t0, offset: 4, kind: int, min: 0, max: 2, edges: bounded, default: 2}
+      - {name: v1, offset: 8, kind: f32, min: -4, max: 4}
+      - {name: t1, offset: 12, kind: int, min: 0, max: 3, edges: bounded, default: 3}
+  - name: objA
+    kind: heap
+    size: 0x6C
+    fields:
+      - {name: mgr, offset: 0x68, kind: ptr, to: mgr}
+  - name: mgr
+    kind: heap
+    size: 0x50
+    fields:
+      - {name: arr, offset: 0x44, kind: ptr, to: arr}
+      - {name: cap, offset: 0x4C, kind: int, min: 0, max: 3, edges: bounded, default: 3}
+  - name: arr
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: e1, offset: 4, kind: ptr, to: w1}
+      - {name: e2, offset: 8, kind: ptr, to: w2}
+      - {name: e3, offset: 12, kind: ptr, to: w1}
+  - name: w1
+    kind: heap
+    size: 0x148
+    fields:
+      - {name: type, offset: 0x10, kind: int, min: 0, max: 8, edges: bounded, default: 2}
+      - {name: text, offset: 0x130, kind: int, min: 0, max: 1, edges: bounded}
+      - {name: dirty, offset: 0x13E, kind: u8, min: 0, max: 1}
+      - {name: laid, offset: 0x13F, kind: u8, min: 0, max: 1}
+      - {name: scale, offset: 0x144, kind: f32, min: -4, max: 4}
+  - name: w2
+    kind: heap
+    size: 0x148
+    fields:
+      - {name: type, offset: 0x10, kind: int, default: 1}
+  - name: gmgr
+    kind: global
+    address: 0x01175FB0
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: ptr, to: objA}
+capture: [eax, "out:L", "out:stk", "out:w1", "out:w2", calls]
+cases:
+  - {stk: {t0: 0}}
+  - {stk: {v0: -1}}
+  - {stk: {v0: 5}}
+  - {stk: {v0: 0}}
+  - {stk: {v0: 2}}
+  - {stk: {v0: 1, v1: 2.5, t1: 0}}
+  - {stk: {v0: 1, v1: 2.5}, w1: {text: 0, dirty: 0, laid: 0, scale: 1.0}}
+  - {stk: {v0: 1, v1: 2.5}, w1: {text: 1, dirty: 0, laid: 0, scale: 1.0}}
+  - {stk: {v0: 1, v1: 2.5}, w1: {text: 1, dirty: 0, laid: 1, scale: 1.0}}
+  - {stk: {v0: 1, v1: 1.0}, w1: {text: 1, dirty: 0, laid: 0, scale: 1.0}}
+  - {stk: {v0: 1, v1: "-0"}, w1: {text: 1, dirty: 0, laid: 0, scale: 0.0}}
+  - {stk: {v0: 1, v1: "nan"}, w1: {text: 1, dirty: 0, laid: 0, scale: 1.0}}
+generate: {seed: 9, count: 40, edges: false}
