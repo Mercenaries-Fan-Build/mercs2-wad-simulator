@@ -865,6 +865,7 @@ mod tests {
             let (keys, rows) = (c.inputs[3].as_slice(), c.inputs[5].as_slice());
             let rows: Vec<(u32, u32)> = (0..4).map(|j| (word(keys, 4 * j), word(rows, 16 * j))).filter(|r| r.0 != u32::MAX).collect();
             let count_in = word(&c.inputs[1], 0) as usize;
+            assert!(count_in <= 4096, "case {}: {count_in} messages would size the queue", c.index);
             let count_out = word(&c.outputs[0], 0) as usize;
             let mut t = SoundTranslator::default();
             let filler = Message { order: Order::Stop, object: 0, category: Category::Object, sound_set: 0, action: 0, param: 0, value: None };
