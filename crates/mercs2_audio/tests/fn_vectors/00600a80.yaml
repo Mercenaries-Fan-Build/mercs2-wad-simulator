@@ -1,0 +1,26 @@
+name: source music, drain the engine events (the queue empty), 0x600A80 (FUN_00600a80)
+function: 0x00600a80
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+thread:
+  tls_array: {0: block}
+# esi = the source-music block (M+0xD350); no stack arguments, plain `ret`.
+# Calls 0x004F2320(ecx = 1, eax = [block+0x84], &record): the engine's event drain for listener bit 1, under a critical section
+#   (import, modelled). With [block+0x84] = 0xFFFFFFFF the listener index (eax NOT) is 0 and the drain reads the count word
+#   [0x0122DDC8] (0 in the image: no event queued), so it returns 0 and the function returns at once: nothing is written.
+# When an event is queued the loop compares the record's key with [block+0x528], the cue with [block+0x52C] and the status with 1 or 0,
+#   and then clears [block+0x52C], byte [block+0x530], float [block+0x534]; that path needs the engine's event queue, which the port does
+#   not have (the port logs [unported] 0x004F2320 and clears nothing), so it is not run here.
+# The block is at 0x0118D350; the window [block+0x524, +0x20) and the word [block+0x84] are globals.
+args:
+  - {name: block, kind: int, reg: esi, min: 0x0118D350, max: 0x0118D350, default: 0x0118D350, edges: none}
+  - {name: listener, kind: global, address: 0x0118D3D4, size: 4, fields: [{name: bits, offset: 0, kind: int, min: -1, max: -1, default: -1, edges: none}]}
+  - {name: win, kind: global, address: 0x0118D874, size: 0x20, fields: [
+      {name: playing, offset: 0x00, kind: int, min: 0, max: 1, default: 0, edges: bounded}, {name: listener, offset: 0x04, kind: int},
+      {name: cue, offset: 0x08, kind: int}, {name: sent, offset: 0x0C, kind: u8, min: 0, max: 1, default: 0, edges: bounded},
+      {name: time, offset: 0x10, kind: f32, min: -10, max: 10}]}
+capture: ["mem:0x0118D874:32"]
+cases:
+  - {}
+generate: {seed: 6264064, count: 12, edges: false}
