@@ -1,0 +1,26 @@
+name: streamed chunk, block size of one channel, 0x83EF80 (FUN_0083ef80)
+function: 0x0083ef80
+convention: cdecl
+fpu_cw: 0x027F
+# esi = the channel count; no stack arguments, plain `ret`.
+# Reads the memo table [0x00DFE518 + 4*esi] (esi <= 6, signed); -1 there computes n + 8 * ((((63 * n + 7) >> 3) + 7) >> 3) with
+#   n = (4 * esi) & 0xFFFF, stores it in the slot and returns it; any other word is returned as it is. esi > 6 returns 0 at once.
+# The slots 1..6 are given as -1 (the image's start value) so the formula runs on every row; slot 0 holds 0x0198DAD8 in the image and
+#   the rows keep esi >= 1.
+args:
+  - {name: ch, kind: int, reg: esi, min: 1, max: 12}
+  - {name: memo, kind: global, address: 0x00DFE51C, size: 24, fields: [
+      {name: s1, offset: 0x00, kind: int, min: -1, max: -1, default: -1, edges: none}, {name: s2, offset: 0x04, kind: int, min: -1, max: -1, default: -1, edges: none},
+      {name: s3, offset: 0x08, kind: int, min: -1, max: -1, default: -1, edges: none}, {name: s4, offset: 0x0C, kind: int, min: -1, max: -1, default: -1, edges: none},
+      {name: s5, offset: 0x10, kind: int, min: -1, max: -1, default: -1, edges: none}, {name: s6, offset: 0x14, kind: int, min: -1, max: -1, default: -1, edges: none}]}
+capture: [eax, "mem:0x00DFE51C:24"]
+cases:
+  - {ch: 1}
+  - {ch: 2}
+  - {ch: 3}
+  - {ch: 4}
+  - {ch: 5}
+  - {ch: 6}
+  - {ch: 7}
+  - {ch: 12}
+generate: {seed: 8383360, count: 12, edges: false}
