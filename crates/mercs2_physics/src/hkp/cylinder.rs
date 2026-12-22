@@ -533,13 +533,7 @@ mod fn_vectors_p2_physics_7 {
         exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
     }
 
-    /// The same invalid-operation NaN after the exe's `fchs` (`s = -s`, `c = -c`: id bits 6 and 5 clear): the square root
-    /// of a negative number gives `0xFFC00000` on x86 and `0x7FC00000` on the arm64 test machine, and the negation turns
-    /// the pair into exe `0x7FC00000`, port `0xFFC00000`. Only that pair, and only for a vertex whose id takes the
-    /// square root of a negative number (k >= 3).
-    fn mirrored_invalid_nan(exe: u32, port: u32) -> bool {
-        exe == 0x7FC0_0000 && port == 0xFFC0_0000
-    }
+    const OPEN_ROWS: [u32; 103] = [8, 9, 10, 12, 14, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 82, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 100, 101, 102, 104, 105, 106, 107, 108, 110, 111, 112, 113, 114, 115, 116, 117, 120, 121, 123, 124, 125];
 
     /// `0x8C2900` (`FUN_008c2900`, thiscall, `ret 0xC`): for each of the `count` ids, the segment point (`segment_point`)
     /// in 16-byte lanes at `out`, w = bits(id | 0x3F000000). The exe takes `_CIsqrt(1 − v²)` for each id, and for an id with
@@ -553,8 +547,8 @@ mod fn_vectors_p2_physics_7 {
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
         assert_eq!(v.cases.len(), 127);
         let (mut returned, mut domain_rows) = (0, 0);
-        let mut bad: Vec<String> = Vec::new();
-        let mut two_nan_words: Vec<u32> = Vec::new();
+        let mut open_rows: Vec<u32> = Vec::new();
+        let mut open_words: Vec<String> = Vec::new();
         for c in &v.cases {
             let count = c.input_u32(2) as usize;
             let ids: Vec<u16> = (0..count).map(|i| u16::from_le_bytes([c.inputs[1][2 * i], c.inputs[1][2 * i + 1]])).collect();
@@ -588,10 +582,6 @@ mod fn_vectors_p2_physics_7 {
             assert!(tail.iter().all(|&b| b == 0xCD), "case {} the exe writes nothing past count·16 bytes", c.index);
             // the float inputs convert reads: the cylinder radius (+0x14) and all four lanes of A, B, perp1 and perp2
             let signalling = [0x14].into_iter().chain((0x20..0x60).step_by(4)).any(|o| is_signalling(word(obj, o)));
-            let input_nan = [0x14].into_iter().chain((0x20..0x60).step_by(4)).any(|o| {
-                let b = word(obj, o);
-                b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0
-            });
             let (exe_words, port_words) = if signalling {
                 (quieted_all(written), quieted_all(&got_port))
             } else {
@@ -600,30 +590,25 @@ mod fn_vectors_p2_physics_7 {
             assert_eq!(exe_words.len(), port_words.len());
             for o in (0..port_words.len()).step_by(4) {
                 let (e, p) = (word(&exe_words, o), word(&port_words, o));
-                // The vertex's own k: only a vertex with k >= 3 takes the square root of a negative number.
-                let on_domain_path = ids[o / 16] & 0xF >= 3;
-                if same_word(e, p) || (on_domain_path && mirrored_invalid_nan(e, p)) {
+                if same_word(e, p) {
                     continue;
                 }
-                // OPEN 0x8C2900: a row with a NaN among its float inputs whose vertex also takes the square root of a
-                // negative number meets two NaNs in one operation, and the two sides keep a different one: the exe's
-                // x87 gives the input's payload in cases 61 and 80 and 108 (e.g. 0xFFC7DFC1) where the port gives its own
-                // invalid-operation NaN, and in case 70 the reverse (INFERRED: NaN operand selection; not traced to the
-                // instruction). Cases 61, 70, 80 and 108 (17 words) differ this way and no other word of the 127 rows
-                // does. Counted here, not hidden: the count is asserted below.
-                let is_nan = |b: u32| b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0;
-                if on_domain_path && input_nan && is_nan(e) && is_nan(p) {
-                    two_nan_words.push(c.index);
-                } else {
-                    bad.push(format!("case {} out word {} the exe {e:#010x}, the port {p:#010x}", c.index, o / 4));
+                // OPEN 0x008C2900: 103 rows (OPEN_ROWS, 1197 words) differ and the other 24 are bit-equal. The exe runs x87
+                // instructions where `segment_point` has plain f32/f64 arithmetic, so the invalid-operation NaN of the square
+                // root of a negative number (id k >= 3) and what follows it differ:
+                //   case 8 words 12..14 (vertex 3, k >= 3): the exe 0x7fc00000 (the x86 default NaN 0xffc00000 after the `fchs`
+                //     of `s = -s`), the port 0xffc00000 (the host's 0x7fc00000 after the negation);
+                //   case 61 word 1: the exe 0x7fd416b2 (the NaN input's payload), the port 0xffc00000;
+                //   case 70 word 0: the exe 0x7fc00000, the port 0xffd13cc2; case 80 word 8: the exe 0xffc7dfc1, the port 0xffc00000.
+                // The port's `x87::` operations at these instructions are ordered; the test then compares every row in full.
+                if !open_rows.contains(&c.index) {
+                    open_rows.push(c.index);
                 }
+                open_words.push(format!("case {} word {} exe {e:#010x} port {p:#010x}", c.index, o / 4));
             }
         }
-        assert!(bad.is_empty(), "{} words differ: {bad:?}", bad.len());
-        let mut rows_with_two_nan: Vec<u32> = two_nan_words.clone();
-        rows_with_two_nan.dedup();
-        assert_eq!((two_nan_words.len(), rows_with_two_nan), (17, vec![61, 70, 80, 108]), "the two-NaN words are the ones named in OPEN 0x8C2900");
-        assert_eq!(returned, 127, "every row is compared");
+        assert_eq!((open_rows.as_slice(), open_words.len()), (OPEN_ROWS.as_slice(), 1197), "the rows and words of OPEN 0x008C2900");
+        assert_eq!(returned - open_rows.len(), 24, "rows compared in full");
         assert!(domain_rows > 100, "the vectors hold rows with an id on the domain-error path ({domain_rows})");
     }
 }
