@@ -1,0 +1,35 @@
+# Written by hand. FUN_009f7ad0 (thiscall, ret plain), the byte swap of a spline animation's blocks.
+# Reads: ecx = the spline object (ebx): [+0x7C] needs-swap (0: the whole body is skipped, 0x9F7ADA), [+0x28] block count (signed:
+# <= 0 leaves), [+0x40] the address of the block start table `offs`, [+0x70] the data buffer address (`data`), [+0x30] stream index,
+# [+0x10] transform track count, [+0x14] float track count (signed). Per block: esi = offs[i] + data (the track headers), the
+# value-stream cursor cell = +0x30 + esi; a transform track reads h0 h1 (FUN_009f78e0(h1, h0 & 3)), then h2 (FUN_009f7920(h2,
+# (h0 >> 2) & 15)), then h3 (FUN_009f78e0(h3, h0 >> 6)), the headers read as each run starts; a float track reads h (FUN_009f78e0(h & 0xF9,
+# (h >> 1) & 3)).
+# Writes the data buffer (captured whole as `out:data`). The explicit cases are laid out by hand so that they return:
+#   headers at 0: 49 11 01 10 (h0 = flag 1, kind 2, flag 1; h1 = mask 0x11; h2 = mask 0x01; h3 = mask 0x10) and the float header 13
+#   (mask 0x11, flag 1) at 4; the value stream at 0x20: a counted word run (count 1, skip 0) then two words and two 2-byte repeats,
+#   a single kind-2 value at 0x34, a counted run of count 0 at 0x3C, then a counted run of count 2 / skip 1 at 0x50.
+#   case 1: those; case 2: needs-swap 0 (the buffer is returned unchanged); case 3: zero blocks; case 4: zero tracks of both kinds;
+#   case 5: two blocks, both starting at 0 (the second pass reads what the first swapped); case 6: float track only.
+# The generated cases are random bytes: their run counts are mostly beyond the buffer (the row faults) or beyond the step limit.
+function: 0x009f7ad0
+name: fn_009f7ad0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x80, fields: [{name: ntt, offset: 0x10, kind: int, min: 0, max: 3, default: 1, edges: bounded}, {name: nft, offset: 0x14, kind: int, min: 0, max: 2, default: 1, edges: bounded}, {name: nblk, offset: 0x28, kind: int, min: 0, max: 3, default: 1, edges: bounded}, {name: sidx, offset: 0x30, kind: int, min: 0, max: 0x30, default: 0x20, edges: bounded}, {name: offs, offset: 0x40, kind: ptr, to: offs}, {name: data, offset: 0x70, kind: ptr, to: data}, {name: need, offset: 0x7c, kind: int, min: 0, max: 1, default: 1, edges: bounded}]}
+  - {name: offs, kind: heap, size: 0x10, fields: [{name: o0, offset: 0, kind: int, min: 0, max: 0x10, default: 0}, {name: o1, offset: 4, kind: int, min: 0, max: 0x10, default: 0}, {name: o2, offset: 8, kind: int, min: 0, max: 0x10, default: 0}, {name: o3, offset: 12, kind: int, min: 0, max: 0x10, default: 0}]}
+  - {name: data, kind: heap, size: 0x80}
+capture: ["out:data"]
+cases:
+  - {data: &d "4911011013000000000000000000000000000000000000000000000000000000000100A3A4A5A6A7A8A9AAABACADAEAFB0B1B2B3B4B5B6B7B8B9BABB000000CFC0C1C2C3D0D1D2D3D4D5D6D7D8D9DADB000201E3E4E5E6E7E8E9EAEBECEDEEEFF0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF112233445566778899AABBCCDDEEFF00"}
+  - {ecx: {need: 0}, data: *d}
+  - {ecx: {nblk: 0}, data: *d}
+  - {ecx: {ntt: 0, nft: 0}, data: *d}
+  - {ecx: {nblk: 2}, data: *d}
+  - {ecx: {ntt: 0}, data: *d}
+  - {ecx: {nft: 0}, data: *d}
+  - {ecx: {sidx: 0x24}, data: *d}
+  - {ecx: {sidx: 0x28}, data: *d}
+  - {ecx: {sidx: 0x30, ntt: 2}, data: *d}
+generate: {seed: 28, count: 150, edges: true}
