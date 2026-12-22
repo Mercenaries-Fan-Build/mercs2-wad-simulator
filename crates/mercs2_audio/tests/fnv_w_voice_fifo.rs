@@ -41,6 +41,8 @@ fn fn_00834980_ring_ctor() {
     for c in ok {
         let cap = word(&c.inputs[0], 0) as i32;
         caps.push(cap);
+        // `Ring::new` allocates `cap` words: a capacity past the captured block (16 slots) is a damaged row.
+        assert!(cap <= (c.inputs[2].len() / 4) as i32, "case {} capacity {cap} past the block", c.index);
         let ring = Ring::new(cap);
         let obj = &c.outputs[1];
         assert_eq!(ring.count, word(obj, 0) as i32, "case {} count", c.index);
