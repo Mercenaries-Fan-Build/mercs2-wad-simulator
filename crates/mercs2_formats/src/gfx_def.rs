@@ -48,6 +48,48 @@ impl Matrix {
         [self.a * x + self.c * y + self.tx, self.b * x + self.d * y + self.ty]
     }
 
+    /// `GMatrix2D::SetInverse`, `0x0075FC30`: the inverse of `self`, with the exe's layout mapped as
+    /// `m11 = a`, `m12 = c`, `m13 = tx`, `m21 = b`, `m22 = d`, `m23 = ty`. The determinant is `m11·m22 − m12·m21`; where it
+    /// is exactly zero the result keeps an identity linear part and the translation `(−tx, −ty)` (a NaN determinant takes the
+    /// ordinary path). Elsewhere the reciprocal `1.0 / det` (`[0xB9B664]` = 1.0) scales the cofactors, each negation is the
+    /// exe's `SUBSS` from `[0xBEAA2C]` (−0.0), and the translation is `−(tx·a' + ty·c')`, `−(ty·d' + tx·b')`. SSE single
+    /// precision, so the thread's x87 control word does not matter.
+    pub fn set_inverse(&self) -> Matrix {
+        let det = self.a * self.d - self.c * self.b;
+        if det == 0.0 {
+            return Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: neg_zero_minus(self.tx), ty: neg_zero_minus(self.ty) };
+        }
+        let inv = 1.0 / det;
+        let (a, d) = (self.d * inv, self.a * inv);
+        let c = neg_zero_minus(self.c * inv);
+        let b = neg_zero_minus(self.b * inv);
+        let tx = neg_zero_minus(self.tx * a + self.ty * c);
+        let ty = neg_zero_minus(self.ty * d + self.tx * b);
+        Matrix { a, b, c, d, tx, ty }
+    }
+
+    /// `GMatrix2D::TransformByInverse`, `0x0075FB10` (`this` = `self`, arguments result and point; the result is returned):
+    /// the point `(x, y)` through the inverse of `self`, the singular case as in [`Matrix::set_inverse`] (`px·1 + 0·py +
+    /// (−tx)`). The operations keep the exe's operand order, so a NaN input leaves the same NaN.
+    pub fn transform_by_inverse(&self, x: f32, y: f32) -> [f32; 2] {
+        let det = self.d * self.a - self.c * self.b;
+        let (a11, a12, a21, a22, tx, ty);
+        if det == 0.0 {
+            (a11, a12, a21, a22) = (1.0f32, 0.0f32, 0.0f32, 1.0f32);
+            tx = neg_zero_minus(self.tx);
+            ty = neg_zero_minus(self.ty);
+        } else {
+            let inv = 1.0 / det;
+            a22 = self.a * inv;
+            a11 = self.d * inv;
+            a12 = neg_zero_minus(inv * self.c);
+            a21 = neg_zero_minus(inv * self.b);
+            tx = neg_zero_minus(self.ty * a12 + a11 * self.tx);
+            ty = neg_zero_minus(self.ty * a22 + self.tx * a21);
+        }
+        [x * a11 + a12 * y + tx, x * a21 + a22 * y + ty]
+    }
+
     pub fn inverse(&self) -> Option<Matrix> {
         let det = self.a * self.d - self.b * self.c;
         if det == 0.0 {
@@ -67,6 +109,16 @@ impl Matrix {
             tx: mix(self.tx, end.tx),
             ty: mix(self.ty, end.ty),
         }
+    }
+}
+
+/// `[0xBEAA2C] − x` where that word is −0.0 (the `SUBSS` of `0x75FC30` and `0x75FB10`): `−x` for a number; for a NaN `x`
+/// the instruction returns that NaN quieted with its sign kept, where Rust's `−0.0 − x` flips the sign.
+fn neg_zero_minus(x: f32) -> f32 {
+    if x.is_nan() {
+        f32::from_bits(x.to_bits() | 0x0040_0000)
+    } else {
+        -x
     }
 }
 
