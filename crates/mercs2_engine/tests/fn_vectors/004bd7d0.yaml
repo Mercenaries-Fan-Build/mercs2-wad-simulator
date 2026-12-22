@@ -1,0 +1,23 @@
+name: pda state enter, 0x4BD7D0 (script_host.rs state_enter, STATE_PDA arm)
+function: 0x004bd7d0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Reads: ecx = the pda state object (its +8 byte is cleared); [0x01175F7C] = the pads object pointer (the global is
+#   read at 0x4BD7D7 and then ecx holds it).
+# Writes, PROVEN from the bytes:
+#   xmm0 = 0.0 (0x4BD7D0); [ecx+8] = 0 (0x4BD7D3): the pda flag;
+#   [0x01175A78] = 0.0f (0x4BD7DF); [0x01175A8D] = AL = 1 (0x4BD7E7): paused;
+#   [[0x01175F7C]+0x32] = AL = 1 (0x4BD7EC): the pads' byte, a pool object here (not captured: no output buffer).
+# Single path, no branch. The paused and the float are poked to 0 and 1.0 so the captured bytes show the exe's writes.
+poke:
+  - {address: 0x01175A8D, bytes: "00"}
+  - {address: 0x01175A78, bytes: "0000803f"}
+args:
+  - {name: self, kind: this, size: 12, fields: [{name: pda_left, offset: 8, kind: u8, min: 0, max: 1, default: 0}]}
+  - {name: pads_global, kind: global, address: 0x01175F7C, size: 4, fields: [{name: pads, offset: 0, kind: ptr, to: pad_obj}]}
+  - {name: pad_obj, kind: heap, size: 64}
+capture: ["this", "mem:0x01175A78:4", "mem:0x01175A8D:1"]
+cases:
+  - {self: {pda_left: 0}}
+  - {self: {pda_left: 1}}
