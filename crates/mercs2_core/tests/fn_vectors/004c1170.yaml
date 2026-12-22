@@ -1,0 +1,29 @@
+# fn-spec for 0x004C1170, the master layer stack init (FUN_004c1170), signed by the porter (lane w1_56_core).
+#
+# Instructions (pc-v10, 48 instructions, straight-line, no branch; ghidra_disassemble + ghidra_decompile):
+#   reads    DAT_00b9b664 (f32 1.0, the rdata constant; ghidra_read_bytes 0000803f), and DAT_017bbd08 (the flags word, read-modify-write
+#            with mask 0xFFFFFFE4; the decompile gives the mask, the instruction address is not read)
+#   writes   DAT_017bbcc8 (0), DAT_017bbcf8 (0, the layer cur), _DAT_017bbd24, _DAT_017bbd20, DAT_017bbd1c, _DAT_017bbd18,
+#            DAT_017bbd00, DAT_017bbd28..2B (bytes), DAT_017bbd04 (= 1.0f), _DAT_017bbce4, _DAT_017bbcec, _PTR_PTR_017bbccc (8 bytes),
+#            _PTR_PTR_017bbcd4 (8 bytes), _PTR_PTR_017bbcdc (4 bytes), DAT_017bbcf4 (5 = layer count), DAT_017bbcfc (4 = the target),
+#            DAT_017bbd08 (&= 0xFFFFFFE4)
+#   calls    none
+#   returns  eax = 0x017BBCC8 (&DAT_017bbcc8), cdecl, pops 0
+#   the write of DAT_017bbcf8 at 0x004C118A is the only write of that word in this function (xrefs_to 0x017bbcf8: WRITE at 0x004c118a here, 0x004c1605 / 0x004c1658 / 0x004c16d3 in 0x004c15e0)
+#
+# Reach: a straight-line function, every instruction runs on every case (coverage 48/48). The input the function reads is the
+# flags word at 0x017BBD08 (its bits 0,1,3,4 are cleared), so the generated cases vary the whole 64-byte block.
+#
+# Output: the globals it writes, captured whole: 0x017BBCC8..0x017BBCCF (8 bytes, DAT_017bbcc8 is written as a word),
+# 0x017BBCCC..0x017BBD0B (64 bytes: the layer words and the flags word), 0x017BBD18..0x017BBD2B (20 bytes).
+function: 0x004c1170
+name: fn_004c1170
+convention: cdecl
+fpu_cw: 0x027F
+poke: [{address: 0x00b9b664, bytes: "0000803f"}]
+args:
+  - {name: g_017bbccc, kind: global, address: 0x017bbccc, size: 64}
+capture: ["mem:0x017bbcc8:8", "mem:0x017bbccc:64", "mem:0x017bbd18:20"]
+cases:
+  - {g_017bbccc: "2cc2d600b8384501a0fd490138c2d60044c2d60000000000000000000000000000000000000000000500000003000000040000001e0100000000803f00000000"}
+generate: {seed: 1, count: 60, edges: true}
