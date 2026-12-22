@@ -1,0 +1,58 @@
+# fn_00527c30: the secondary weapon a character holds (exe 0x00527C30, 50 bytes, register argument esi = the character's key, plain ret).
+# Instructions (ghidra_disassemble, pc-v10, read this session):
+#   eax = esi; ecx = 0x017BF3D8 (RuntimeInventory container); call 0x005857E0 (row lookup, eax = row address or 0)
+#   ecx = 0; if eax == 0 -> go to the secondary pick with excluded = 0
+#   edx = [eax+4]; ecx = [eax+0x10]; if edx != 0 -> return edx (the equipped secondary) ; pop ecx
+#   else push ecx(excluded = +0x10), push 1, push 1; eax = esi; call 0x00526F30; add esp,0xC; return its eax.
+# 0x526F30 is a thunk to a SecuROM slot (native body 0x024693E0) that walks the character's carry edges: it is a recording stub
+# here (cdecl, eax = character, stack: class 1, equipped 1, excluded), answering 0x2A2A2A2A, so the spec compares what 0x527C30
+# hands it and what it does with the answer; the walk itself is not run.
+# 0x5857E0 runs as the exe has it, on a synthetic keyed container at 0x017BF3D8 (flags +8 bit 3 set -> the keyed path 0x64A090):
+#   +0x08 flags 8; the table at +0x18: cap [+0x20] 8, multiplier [+0x2C] 0x9E3779B9, rows per page [+0x28] 16, row stride
+#   (short) [+0x24] 0x20, page shift (byte) [+0x26] 4, key array [+0x34], page table [+0x38]. Slot of key K = (0x9E3779B9 * K) mod 8
+#   = K & 7 (0xB9 & 7 = 1); key 0x20000001 -> slot 1 = row 1 at rows+0x20, whose +4 is the equipped secondary and +0x10 the last.
+# Branches: row absent (key not in the table: key 0x20000002 whose slot is empty, and key 0x30000001 whose slot 1 holds another key
+# so the probe reaches the empty slot 2); row present with +4 != 0 (returns +4, stub not called); row present with +4 == 0 (stub
+# called with excluded = +0x10, which is 0 in one case and a key in others).
+function: 0x00527c30
+name: fn_00527c30
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: pick, convention: cdecl, args: [{name: character, reg: eax}, {name: class}, {name: equipped}, {name: excluded}], returns: 0x2A2A2A2A, at: 0x00526F30}
+args:
+  - {name: key, kind: int, reg: esi}
+  - {name: keys, kind: heap, size: 32, fields: [{name: k0, offset: 0, kind: int, default: -1}, {name: k1, offset: 4, kind: int, default: 0x20000001}, {name: k2, offset: 8, kind: int, default: -1}, {name: k3, offset: 12, kind: int, default: -1}, {name: k4, offset: 16, kind: int, default: -1}, {name: k5, offset: 20, kind: int, default: -1}, {name: k6, offset: 24, kind: int, default: -1}, {name: k7, offset: 28, kind: int, default: -1}]}
+  - {name: rows, kind: heap, size: 0x200, fields: [{name: equipped, offset: 0x24, kind: int, default: 0}, {name: last, offset: 0x30, kind: int, default: 0}]}
+  - {name: pages, kind: heap, size: 8, fields: [{name: page0, offset: 0, kind: ptr, to: rows}]}
+  - name: container
+    kind: global
+    address: 0x017BF3D8
+    size: 0x60
+    fields:
+      - {name: flags, offset: 0x08, kind: int, default: 8}
+      - {name: cap, offset: 0x20, kind: int, default: 8}
+      - {name: stride, offset: 0x24, kind: u16, default: 0x20}
+      - {name: shift, offset: 0x26, kind: u8, default: 4}
+      - {name: perpage, offset: 0x28, kind: int, default: 16}
+      - {name: mult, offset: 0x2C, kind: int, default: -1640531527}
+      - {name: keyptr, offset: 0x34, kind: ptr, to: keys}
+      - {name: pageptr, offset: 0x38, kind: ptr, to: pages}
+capture: [eax, calls]
+cases:
+  # present, +4 set: returns +4, the stub is not called
+  - {key: 0x20000001, rows: {equipped: 0x30000001, last: 0x40000001}}
+  - {key: 0x20000001, rows: {equipped: 0x30000001, last: 0}}
+  - {key: 0x20000001, rows: {equipped: 0x7FFFFFFF, last: 0x7FFFFFFF}}
+  - {key: 0x20000001, rows: {equipped: -1, last: 5}}
+  # present, +4 clear: the pick with excluded = +0x10
+  - {key: 0x20000001, rows: {equipped: 0, last: 0x40000001}}
+  - {key: 0x20000001, rows: {equipped: 0, last: 0}}
+  - {key: 0x20000001, rows: {equipped: 0, last: -1}}
+  - {key: 0x20000001, rows: {equipped: 0, last: 0x2A2A2A2A}}
+  # absent: slot 2 is empty
+  - {key: 0x20000002, rows: {equipped: 0x30000001, last: 0x40000001}}
+  # absent by probing: slot 1 holds another key, the probe reaches the empty slot 2
+  - {key: 0x30000001, rows: {equipped: 0x30000001, last: 0x40000001}}
+  # absent: slot 1 empty
+  - {key: 0x20000001, keys: {k1: -1}, rows: {equipped: 0x30000001, last: 0x40000001}}
