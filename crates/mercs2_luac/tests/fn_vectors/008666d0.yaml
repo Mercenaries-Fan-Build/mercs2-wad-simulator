@@ -1,0 +1,84 @@
+# FUN_008666D0 (pc-v10, 0x8666D0..0x8668EF): `Arith` (lvm.c:317, static), the number x number branch. Convention (PROVEN, disassembly):
+# cdecl, stack arguments L (+8), ra (+0xC, TValue* result), rb (+0x10), rc (+0x14), op (+0x18, TMS: 5 ADD, 6 SUB, 7 MUL, 8 DIV, 9 MOD,
+# 10 POW, 11 UNM); `ret` pops 0. Both operands tag 3 -> `a = [rb]`, `b = [rc]` (movss xmm0, xmm1) and the jump table 0x8668F0:
+#   5  a + b  (addss)            6  a - b            7  b * a            8  a / b
+#   9  MOD: x = (double)(a/b) (float division); t = (x + copysign(2^52, x)) - copysign(2^52, x) (0x00BEAB48 / 0x00BEAA48 masks); if
+#      t - x > 0 then t -= 1 (0x00BEA990 = 1.0); result = (float)((double)a - t * (double)b)
+#   10 POW: (float)__libm_sse2_pow((double)a, (double)b)   (0xA74BA0 -> msvcr80)
+#   11 UNM: (-0.0f) - a          (0x00BEAA2C = 0x80000000)
+# Writes [ra] = result, [ra+4] = 3. Operands that are not numbers are in 008666d0s.yaml. msvcr80's pow runs from the dump.
+function: 0x008666d0
+name: fn_008666d0
+convention: cdecl
+fpu_cw: 0x027F
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {fls: {6: block}}
+args:
+  - {name: L, kind: in, size: 0x80}
+  - {name: ra, kind: out, size: 8, fill: 0xCD}
+  - name: rb
+    kind: in
+    size: 8
+    fields:
+      - {name: v, offset: 0, kind: f32, default: 0.0, min: -1000.0, max: 1000.0, edges: none}
+      - {name: t, offset: 4, kind: int, default: 3, min: 3, max: 3, edges: none}
+  - name: rc
+    kind: in
+    size: 8
+    fields:
+      - {name: v, offset: 0, kind: f32, default: 0.0, min: -1000.0, max: 1000.0, edges: none}
+      - {name: t, offset: 4, kind: int, default: 3, min: 3, max: 3, edges: none}
+  - {name: op, kind: int, edges: none, min: 5, max: 11, default: 5}
+  - {name: locale, kind: dump, address: 0x05890000, size: 0x4000}
+capture: ["out:ra"]
+cases:
+  # 7 and 2 under every operator
+  - {rb: {v: "0x40e00000"}, rc: {v: "0x40000000"}, op: 5}
+  - {rb: {v: "0x40e00000"}, rc: {v: "0x40000000"}, op: 6}
+  - {rb: {v: "0x40e00000"}, rc: {v: "0x40000000"}, op: 7}
+  - {rb: {v: "0x40e00000"}, rc: {v: "0x40000000"}, op: 8}
+  - {rb: {v: "0x40e00000"}, rc: {v: "0x40000000"}, op: 9}
+  - {rb: {v: "0x40e00000"}, rc: {v: "0x40000000"}, op: 10}
+  - {rb: {v: "0x40e00000"}, rc: {v: "0x40000000"}, op: 11}
+  # modulo: signs, fractions, zero, infinities, NaN, a product that needs more than 24 bits (1e10 mod 3, 123456789 mod 7.5)
+  - {rb: {v: "0xc0e00000"}, rc: {v: "0x40000000"}, op: 9}   # -7 % 2
+  - {rb: {v: "0x40e00000"}, rc: {v: "0xc0000000"}, op: 9}   # 7 % -2
+  - {rb: {v: "0xc0e00000"}, rc: {v: "0xc0000000"}, op: 9}   # -7 % -2
+  - {rb: {v: "0x40b00000"}, rc: {v: "0x3f000000"}, op: 9}   # 5.5 % 0.5
+  - {rb: {v: "0x3f800000"}, rc: {v: "0x00000000"}, op: 9}   # 1 % 0
+  - {rb: {v: "0x00000000"}, rc: {v: "0x00000000"}, op: 9}   # 0 % 0
+  - {rb: {v: "0x7f800000"}, rc: {v: "0x3f800000"}, op: 9}   # inf % 1
+  - {rb: {v: "0x3f800000"}, rc: {v: "0x7f800000"}, op: 9}   # 1 % inf
+  - {rb: {v: "0xbf800000"}, rc: {v: "0x7f800000"}, op: 9}   # -1 % inf
+  - {rb: {v: "0x7fc00000"}, rc: {v: "0x3f800000"}, op: 9}   # NaN % 1
+  - {rb: {v: "0x501502f9"}, rc: {v: "0x40400000"}, op: 9}   # 1e10 % 3
+  - {rb: {v: "0x4ceb79a3"}, rc: {v: "0x40f00000"}, op: 9}   # 123456789 % 7.5
+  - {rb: {v: "0x47c35000"}, rc: {v: "0x3e99999a"}, op: 9}   # 100000 % 0.3
+  - {rb: {v: "0x4b800001"}, rc: {v: "0x3fa66666"}, op: 9}   # 16777217 % 1.3
+  # division and multiplication edges
+  - {rb: {v: "0x3f800000"}, rc: {v: "0x00000000"}, op: 8}   # 1 / 0
+  - {rb: {v: "0x00000000"}, rc: {v: "0x00000000"}, op: 8}   # 0 / 0
+  - {rb: {v: "0x7f800000"}, rc: {v: "0x00000000"}, op: 7}   # inf * 0
+  - {rb: {v: "0x7f7fffff"}, rc: {v: "0x40000000"}, op: 7}   # max * 2
+  - {rb: {v: "0x7f800000"}, rc: {v: "0xff800000"}, op: 5}   # inf + -inf
+  - {rb: {v: "0x7f800000"}, rc: {v: "0x7f800000"}, op: 6}   # inf - inf
+  - {rb: {v: "0x00000001"}, rc: {v: "0x3f000000"}, op: 7}   # denormal * 0.5
+  # power
+  - {rb: {v: "0x40000000"}, rc: {v: "0x40a00000"}, op: 10}   # 2 ^ 5
+  - {rb: {v: "0x40000000"}, rc: {v: "0xbf800000"}, op: 10}   # 2 ^ -1
+  - {rb: {v: "0x40000000"}, rc: {v: "0x3f000000"}, op: 10}   # 2 ^ 0.5
+  - {rb: {v: "0xc0000000"}, rc: {v: "0x3f000000"}, op: 10}   # -2 ^ 0.5
+  - {rb: {v: "0xc0000000"}, rc: {v: "0x40400000"}, op: 10}   # -2 ^ 3
+  - {rb: {v: "0x00000000"}, rc: {v: "0x00000000"}, op: 10}   # 0 ^ 0
+  - {rb: {v: "0x3f800000"}, rc: {v: "0x7fc00000"}, op: 10}   # 1 ^ NaN
+  - {rb: {v: "0x41200000"}, rc: {v: "0x3e99999a"}, op: 10}   # 10 ^ 0.3
+  - {rb: {v: "0x40490fdb"}, rc: {v: "0x402df854"}, op: 10}   # pi ^ e
+  - {rb: {v: "0x7f800000"}, rc: {v: "0xbf800000"}, op: 10}   # inf ^ -1
+  # unary minus
+  - {rb: {v: "0x00000000"}, rc: {v: "0x00000000"}, op: 11}   # -0
+  - {rb: {v: "0x80000000"}, rc: {v: "0x80000000"}, op: 11}   # -(-0)
+  - {rb: {v: "0x7f800000"}, rc: {v: "0x7f800000"}, op: 11}   # -inf
+  - {rb: {v: "0x7fc00000"}, rc: {v: "0x7fc00000"}, op: 11}   # -NaN
+  - {rb: {v: "0x3fc00000"}, rc: {v: "0x3fc00000"}, op: 11}   # -1.5
+generate: {seed: 52, count: 40, edges: false}
