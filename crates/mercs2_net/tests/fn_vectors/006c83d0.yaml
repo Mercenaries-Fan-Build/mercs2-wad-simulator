@@ -1,0 +1,44 @@
+name: event queue post, kind 0, 0x6C83D0 (EventQueue::post_kind0)
+function: 0x006c83d0
+convention: stdcall
+fpu_cw: 0x027F
+# Reads: eax (al) = `has`; ecx = the key; 15 stack words (ret 0x3C): [ebp+8] the queue, [ebp+0xC].. the fields of Post0 (one word each; the
+#   byte arguments use their low byte). Globals: [0x1176198] (the claim cursor), the entries through 0x6C8330 (run as it is, kind 0).
+# Builds the record in the stack local at esp+0x10 (0x40 bytes: the bytes the exe does not set are whatever the stack held and are not
+#   compared), claims an entry of kind 0 (0x6C8330), entry |= +0x84 bit 1, writes the claimed index at local+0x34, copies the 0x10 dwords to
+#   the entry + 4. With al != 0: calls 0x6D3A10 (thiscall, ecx = [ebp+0x24]; esi = a local; a recording stub returning the global 0x14A3100)
+#   and stores its word at local+0x30.
+# The queue is all zero (no entry in use) except the fields a case sets: the claim then returns the cursor (5), or entry 3 (key 0x1234,
+#   kind 0, in use) which is found by key. Captures: entries 0, 3 and 5 (0x88 bytes each: 0x14FF4B8, 0x14FF650, 0x14FF760).
+# Cases: al 1 (record built), al 0 (record not built), al 2 (bit 0 clear, built), a match on entry 3, random fields.
+stubs:
+  - {name: obj, convention: thiscall, args: [{name: arg}, {name: loc, reg: esi}], returns: 0x014A3100, at: 0x006D3A10}
+args:
+  - {name: has, kind: int, reg: eax}
+  - {name: key, kind: int, reg: ecx}
+  - {name: q, kind: int, edges: bounded, min: 0x014FF4A0, max: 0x014FF4A0, default: 0x014FF4A0}
+  - {name: a0c, kind: int, default: 0x11111111}
+  - {name: a10, kind: int, default: 0x22222222}
+  - {name: a14, kind: int, default: 0x33333333}
+  - {name: a18, kind: int, default: 0x44}
+  - {name: a1c, kind: int, default: 0x55}
+  - {name: a20, kind: int, default: 0x66}
+  - {name: a24, kind: int, default: 0x77777777}
+  - {name: a28, kind: int, default: 0x88888888}
+  - {name: a2c, kind: int, default: 0x99999999}
+  - {name: a30, kind: int, default: 0xAA}
+  - {name: a34, kind: int, default: 0x01}
+  - {name: a38, kind: int, default: 0x01}
+  - {name: a3c, kind: int, default: 0xCCCCCCCC}
+  - {name: a40, kind: int, default: 0xDD}
+  - {name: queue, kind: global, address: 0x014FF4A0, size: 0x11020, fields: [{name: key3, offset: 0x1B4, kind: int, default: 0}, {name: kind3, offset: 0x1EC, kind: int, default: 0}, {name: use3, offset: 0x1F0, kind: u8, default: 0}]}
+  - {name: cur, kind: global, address: 0x01176198, size: 2, fields: [{name: c, offset: 0, kind: u16, edges: bounded, min: 5, max: 5, default: 5}]}
+  - {name: w, kind: global, address: 0x014A3100, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x5A5A5A5A}]}
+capture: ["mem:0x014FF4B8:0x88", "mem:0x014FF650:0x88", "mem:0x014FF760:0x88", "mem:0x01176198:2", calls]
+cases:
+  - {has: 1, key: 0x1234}
+  - {has: 0, key: 0x1234}
+  - {has: 2, key: 0x1234}
+  - {has: 1, key: 0x1234, queue: {key3: 0x1234, kind3: 0, use3: 1}}
+  - {has: 0xFF, key: 0x1234, a34: 0, a38: 0, queue: {key3: 0x1234, kind3: 4, use3: 1}}
+generate: {seed: 121, count: 2, edges: false}
