@@ -71,7 +71,7 @@ mod support {
 }
 
 use mercs2_physics::hkp::motion::Motion;
-use mercs2_physics::hkp::shape::{Aabb, BoxShape, Convex, ConvexShape, ConvexTransformShape, ConvexTranslateShape, SphereShape, Transform, Vec4};
+use mercs2_physics::hkp::shape::{inverse, Aabb, BoxShape, Convex, ConvexShape, ConvexTransformShape, ConvexTranslateShape, SphereShape, Transform, Vec4};
 use support::{check_lanes, load, returned, snan_row, vec4, word};
 
 /// `0x8A9190`, `SphereShape::support` (`shape.rs`): the exe writes (+0, +0, +0, +0) to the out vector and reads
@@ -275,6 +275,28 @@ fn fn_008cb820_convex_translate_support() {
                 .chain([word(child_b, 0x10), word(child_b, 0x20), word(child_b, 0x24), word(child_b, 0x28), word(child_b, 0x2C)]),
         );
         check_lanes(&c.outputs[0], 0, &got, "support", c.index, snan);
+    }
+}
+
+/// `0x893AD0`, the transpose copy of a transform's 3x3 rotation (`shape.rs`, the rotation part of `FUN_008931E0`'s rigid inverse,
+/// run as [`inverse`]): out[4c+r] = t[4r+c] for c, r in 0..3, the w lanes +0 (`+0xC`, `+0x1C`, `+0x2C`). The translation (`+0x30`)
+/// is not written by this function: the exe leaves those bytes as they were, and that is checked; the port's [`inverse`] computes
+/// the translation in its own function and is not compared here. A row with a signalling-NaN lane compares after `quieted` on
+/// both sides (the x87 `fld` quiets it).
+#[test]
+fn fn_00893ad0_rotation_transpose() {
+    let v = load(include_str!("fn_vectors/00893ad0.vec"), "0x00893ad0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (441, 0));
+    for c in ok {
+        let (inp, out) = (&c.inputs[0], &c.outputs[0]);
+        let t: Transform = core::array::from_fn(|k| f32::from_bits(word(&c.inputs[1], 4 * k)));
+        let got = inverse(&t);
+        let snan = snan_row((0..16).map(|k| word(&c.inputs[1], 4 * k)));
+        for q in 0..3 {
+            check_lanes(out, 16 * q, &got[4 * q..4 * q + 4], "rotation row", c.index, snan);
+        }
+        assert_eq!(out[48..], inp[48..], "case {} bytes of the translation", c.index);
     }
 }
 
