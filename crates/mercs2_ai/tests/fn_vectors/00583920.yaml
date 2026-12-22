@@ -1,0 +1,32 @@
+# 0x583920: how well one three-word record fits another (search.rs `record_fit`).
+# Reads: eax -> record a (words +0, +4, +8); esi -> record b. Globals (.rdata floats, the values the draft read from the image):
+# 0xBB3E44 = 0.9 (0x3F666666), 0xB9B664 = 1.0, 0xB9B688 = 0.3 (0x3E99999A), 0xB92B58 = 0.1 (0x3DCCCCCD), 0xBBC7EC = 0.25.
+# Compares are signed (`jle`). Returns the f32 in xmm0, plain `ret`, pops 0.
+# First weight (+0): a0 <= 1 or b0 <= 1 -> 0.9 (case {}); a0 == b0 > 1 -> 1.0 (case 8); else 0.0 (case 9).
+# Second weight (+4): a4 <= 1 or b4 <= 1 -> 0.9; a4 == b4 > 1 -> 1.0 (case 10); else 0.3 (case 11).
+# Picker: b8 - 1 above 3 (unsigned) -> 0.1 (case {}); b8 in 1..4 selects bits 0, 2, 4, 6 of a8 (cases 4 to 7 and the generated
+# rows); a selected pair of 0 -> 0.1, else (pair + 1) * 0.25.
+name: 00583920
+function: 0x00583920
+fpu_cw: 0x027F
+convention: cdecl
+pops: 0
+args:
+  - {name: a, kind: in, size: 0x10, reg: eax, fields: [{name: w0, offset: 0, kind: int, default: 0}, {name: w4, offset: 4, kind: int, default: 0}, {name: w8, offset: 8, kind: int, default: 0}]}
+  - {name: b, kind: in, size: 0x10, reg: esi, fields: [{name: w0, offset: 0, kind: int, default: 0}, {name: w4, offset: 4, kind: int, default: 0}, {name: w8, offset: 8, kind: int, default: 0}]}
+capture: [xmm0_lo32]
+cases:
+  - {}
+  - {a: {w0: 256}}
+  - {a: {w4: 256}}
+  - {b: {w8: 1}}
+  - {b: {w8: 2}, a: {w8: 0xFFFFFFFF}}
+  - {b: {w8: 3}, a: {w8: 0x30}}
+  - {b: {w8: 4}, a: {w8: 0xC0}}
+  - {b: {w8: 1}, a: {w8: 2}}
+  - {a: {w0: 256}, b: {w0: 256}}
+  - {a: {w0: 256}, b: {w0: 32768}}
+  - {a: {w4: 256}, b: {w4: 256}}
+  - {a: {w4: 256}, b: {w4: 32768}}
+  - {a: {w0: 0x80000000}, b: {w0: 0x80000000}}
+generate: {seed: 1, count: 120, edges: true}
