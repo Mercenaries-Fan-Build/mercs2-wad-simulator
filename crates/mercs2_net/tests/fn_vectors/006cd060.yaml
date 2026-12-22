@@ -1,0 +1,11 @@
+name: "0x6CD060 roster record constructor"
+function: 0x006cd060
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# ecx = the record: byte [ecx] = 0; returns eax = ecx. One path.
+args:
+  - {name: self, kind: this, size: 0x4C}
+capture: [eax, this]
+cases: []
+generate: {seed: 0x6CD060, count: 4, edges: true}
