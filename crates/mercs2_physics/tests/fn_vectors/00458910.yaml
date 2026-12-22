@@ -1,0 +1,20 @@
+name: "buoyancy min_corner_y, 0x458910 (FUN_00458910): the lowest y of the eight corners (+-qx, +-qy, +-qz) through D3DXVec3TransformNormal"
+function: 0x00458910
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+libraries: [d3dx9_36.dll]
+imports: auto
+# Disassembly (ghidra_disassemble pc-v10, 0x458910..0x458AB4). SSE (no x87 in the body). EAX = q (three floats, reg: eax); one
+#   stack argument = the matrix M (16 floats), RET 4. The result is the lowest y in XMM0 (returned as a float).
+# Corners: the eight vectors are (+-qx, +-qy, +-qz) with the minus taken as DAT_00BEAA2C - v (the constant read at 0x458924,
+#   the port's NEG_ZERO), in the order (+,+,+) (-,+,+) (+,-,+) (-,-,+) (+,+,-) (-,+,-) (+,-,-) (-,-,-).
+# Each corner goes through D3DXVec3TransformNormal (the import through the thunk at 0x96BC76, run from the library's own
+#   code by the dump's import table: libraries: [d3dx9_36.dll]); its y is stored and the eight are minimised from FLT_MAX
+#   (DAT_00BEA9AC) by COMISS / JBE. The inputs are finite (+-10 and +-2) so the compares are the ordered ones.
+# Writes: none; reads the q and M buffers.
+args:
+  - {name: q, kind: in, size: 12, reg: eax, fields: [{name: qx, offset: 0, kind: f32, min: -10, max: 10, edges: none}, {name: qy, offset: 4, kind: f32, min: -10, max: 10, edges: none}, {name: qz, offset: 8, kind: f32, min: -10, max: 10, edges: none}]}
+  - {name: m, kind: in, size: 64, fields: [{name: m0, offset: 0, kind: f32, min: -2, max: 2, edges: none}, {name: m1, offset: 4, kind: f32, min: -2, max: 2, edges: none}, {name: m2, offset: 8, kind: f32, min: -2, max: 2, edges: none}, {name: m3, offset: 12, kind: f32, min: -2, max: 2, edges: none}, {name: m4, offset: 16, kind: f32, min: -2, max: 2, edges: none}, {name: m5, offset: 20, kind: f32, min: -2, max: 2, edges: none}, {name: m6, offset: 24, kind: f32, min: -2, max: 2, edges: none}, {name: m7, offset: 28, kind: f32, min: -2, max: 2, edges: none}, {name: m8, offset: 32, kind: f32, min: -2, max: 2, edges: none}, {name: m9, offset: 36, kind: f32, min: -2, max: 2, edges: none}, {name: m10, offset: 40, kind: f32, min: -2, max: 2, edges: none}, {name: m11, offset: 44, kind: f32, min: -2, max: 2, edges: none}, {name: m12, offset: 48, kind: f32, min: -50, max: 50, edges: none}, {name: m13, offset: 52, kind: f32, min: -50, max: 50, edges: none}, {name: m14, offset: 56, kind: f32, min: -50, max: 50, edges: none}, {name: m15, offset: 60, kind: f32, min: 1, max: 1, edges: none}]}
+capture: ["xmm0_lo32"]
+generate: {seed: 1, count: 300, edges: false}
