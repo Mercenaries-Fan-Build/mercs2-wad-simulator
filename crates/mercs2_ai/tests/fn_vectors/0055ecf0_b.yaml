@@ -1,0 +1,20 @@
+# 0x55ECF0 (see 0055ecf0_c.yaml for the function): a target, and 0x561260 (leave cover) answers 1: the run returns at once,
+# the block and the agent untouched, no other call.
+name: run 0x0055ecf0 leave 1
+function: 0x0055ecf0
+fpu_cw: 0x027F
+convention: thiscall
+poke:
+  - {address: 0x00561260, bytes: "b001c3"}
+stubs:
+  - {name: look, convention: cdecl, args: [{name: guid, reg: ecx}, {name: at, reg: eax, bytes: 12}], returns: 0, at: 0x0056A830}
+  - {name: post, convention: cdecl, args: [{name: guid, reg: eax}, {name: event}], returns: 0, at: 0x0056AA70}
+args:
+  - {name: obj, kind: this, size: 0x130, fields: [
+      {name: target, offset: 0x60, kind: ptr, to: tgt},
+      {name: flags, offset: 0x124, kind: int}]}
+  - {name: agent, kind: inout, size: 0x280, fields: [
+      {name: action, offset: 0xc, kind: int}, {name: kind, offset: 0x14, kind: u8}, {name: guid, offset: 0x27c, kind: int}]}
+  - {name: tgt, kind: heap, size: 0x60, fields: [{name: x, offset: 8, kind: f32}]}
+capture: ["out:obj", "out:agent", calls]
+generate: {seed: 11, count: 20}
