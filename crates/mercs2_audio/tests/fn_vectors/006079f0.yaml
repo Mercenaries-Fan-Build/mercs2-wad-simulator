@@ -1,0 +1,60 @@
+name: dispatch one queued category change, 0x6079F0 (the per-entry block of FUN_006079c0, categories::CategoryTable::apply_pending)
+function: 0x006079F0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# The block of 0x6079C0 that reads one queue entry and acts on its kind, entered at 0x6079F0 (after the function's prologue 0x6079C0..0x6079EB, which loads
+#   the buffer index, tests the entry count and sets esi = [0x011763FC], xmm2 = 0.0 and xmm3 = 1.0). The block ends `jmp [0x0244FEF0]`, a SecuROM slot whose
+#   target (0x024B86B0, the VM dispatcher) the harness cannot follow; the spec pokes the slot with the address of a stub (`resume`, the first stub, at
+#   0x0D200000) so each row ends there and returns to the harness. What the slot's code does after the switch (advance the entry, test the count, leave) is
+#   not run and not compared.
+# Registers at 0x6079F0: eax = the buffer index (0 or 1), edi = the queue's owner (+0x134 / +0x138 the entry arrays), ebx = the entry's offset in its array
+#   (0 here), esi = M (the Pal machine: +4 slots object, +8 records, +0xC record count, +0x10 sound database), xmm2 = 0.0, xmm3 = 1.0 (0xB9B664).
+# Entry (16 bytes at array + ebx): +0 kind, +4 guid, +8 value, +0xC length. Kinds by the jump table at 0x607AE4: 0 -> 0x82FBF0 (master fade, eax = [M+4], arg 1);
+#   1 -> 0x82F280 (eax = M, ecx = guid, xmm0 = value); 2 -> 0x6069F0 (ecx = guid, length); 3 -> 0x82F310 (eax = guid, level = value, length);
+#   4 -> nothing; 5 -> 0x82F380 (as 3); 6 -> 0x606A30 (ecx = guid, length); 7 -> the inline pitch set (value clamped to [0, 1] by COMISS against xmm2 / xmm3,
+#   a NaN unchanged; with D, the key's index (0x83C570) below the count, and a record: [record + 8] = the value); kinds above 7 -> nothing.
+# The exe's own code runs for 0x82F280, 0x6069F0, 0x82F310, 0x82F380, 0x606A30 and 0x83C570; the unported callees are stubbed:
+#   0x82FBF0, 0x8303C0, 0x82FAF0, 0x82FBB0, 0x82FA80, 0x82FB30.
+# Branches (cases that reach each): every kind 0..7 and one above (the explicit cases 0..8); kind 7 with no database, with an index past the count, with a record; the
+#   kinds 1, 3, 5 reach their callee as in the specs 0082f280, 0082f310, 0082f380.
+# Control word 0x027F (INFERRED main thread).
+poke: [{address: 0x0244FEF0, bytes: "0000200d"}]
+stubs:
+  - {name: resume, convention: cdecl, returns: 0}
+  - {name: master, at: 0x0082FBF0, convention: stdcall, args: [{name: one}, {name: slots, reg: eax}], returns: 0}
+  - {name: slotlevel, at: 0x008303C0, convention: cdecl, args: [{name: slot, reg: eax}], returns: 0}
+  - {name: fadevol, at: 0x0082FAF0, convention: stdcall, args: [{name: length}, {name: slots, reg: edx}, {name: record, reg: esi}], returns: 0}
+  - {name: fadepitch, at: 0x0082FBB0, convention: stdcall, args: [{name: length}, {name: slots, reg: edx}, {name: record, reg: esi}], returns: 0}
+  - {name: down, at: 0x0082FA80, convention: stdcall, args: [{name: guid}, {name: level}, {name: length}, {name: record, reg: ecx}, {name: slots, reg: edi}], returns: 0}
+  - {name: up, at: 0x0082FB30, convention: stdcall, args: [{name: guid}, {name: level}, {name: length}, {name: record, reg: ecx}, {name: slots, reg: edi}], returns: 0}
+args:
+  - {name: index, kind: int, reg: eax, min: 0, max: 1, edges: bounded}
+  - {name: off, kind: int, reg: ebx, min: 0, max: 0, edges: bounded}
+  - {name: z, kind: f32, reg: xmm2, min: 0, max: 0, edges: bounded}
+  - {name: one, kind: f32, reg: xmm3, min: 1, max: 1, edges: bounded}
+  - {name: owner, kind: inout, size: 0x150, reg: edi, fields: [{name: a0, offset: 0x134, kind: ptr, to: buf0}, {name: a1, offset: 0x138, kind: ptr, to: buf1}]}
+  - {name: mach, kind: this, size: 0x20, reg: esi, fields: [{name: slotp, offset: 4, kind: ptr, to: slots}, {name: recp, offset: 8, kind: ptr, to: recs}, {name: count, offset: 0xC, kind: int, min: 0, max: 5, edges: bounded, default: 5}, {name: dbp, offset: 0x10, kind: ptr, to: db}]}
+  - {name: palm, kind: global, address: 0x011763FC, size: 4, fields: [{name: m, offset: 0, kind: ptr, to: mach}]}
+  - {name: slots, kind: heap, size: 0x2D0, fields: [{name: l0, offset: 0x04, kind: ptr, to: recs, at: 0x10}, {name: l1, offset: 0x30, kind: ptr, to: recs, at: 0x30}, {name: l2, offset: 0x5C, kind: ptr, to: recs, at: 0x40}, {name: l15, offset: 0x29E, kind: ptr, to: recs, at: 0x20}, {name: l16, offset: 0x2C4, kind: ptr, to: recs, at: 0x00}]}
+  - {name: recs, kind: heap, size: 0x60, fields: [{name: v0, offset: 0x04, kind: f32, min: -2, max: 2}, {name: w0, offset: 0x08, kind: f32, min: -2, max: 2}, {name: v1, offset: 0x14, kind: f32, min: -2, max: 2}, {name: w1, offset: 0x18, kind: f32, min: -2, max: 2}, {name: v2, offset: 0x24, kind: f32, min: -2, max: 2}, {name: w2, offset: 0x28, kind: f32, min: -2, max: 2}, {name: v3, offset: 0x34, kind: f32, min: -2, max: 2}, {name: w3, offset: 0x38, kind: f32, min: -2, max: 2}]}
+  - {name: db, kind: heap, size: 0x40, fields: [{name: n, offset: 0xA, kind: u16, min: 0, max: 4, edges: bounded, default: 4}, {name: off, offset: 0x14, kind: int, min: 0x20, max: 0x20, edges: bounded, default: 0x20}, {name: k0, offset: 0x20, kind: int, min: 0, max: 9, edges: bounded}, {name: k1, offset: 0x28, kind: int, min: 0, max: 9, edges: bounded}, {name: k2, offset: 0x30, kind: int, min: 0, max: 9, edges: bounded}, {name: k3, offset: 0x38, kind: int, min: 0, max: 9, edges: bounded}]}
+  - {name: buf0, kind: heap, size: 0x40, fields: [{name: kind, offset: 0, kind: int, min: 0, max: 8, edges: bounded}, {name: guid, offset: 4, kind: int, min: 0, max: 9, edges: bounded}, {name: value, offset: 8, kind: f32, min: -2, max: 3}, {name: length, offset: 0xC, kind: f32, min: 0, max: 10}]}
+  - {name: buf1, kind: heap, size: 0x40, fields: [{name: kind, offset: 0, kind: int, min: 0, max: 8, edges: bounded}, {name: guid, offset: 4, kind: int, min: 0, max: 9, edges: bounded}, {name: value, offset: 8, kind: f32, min: -2, max: 3}, {name: length, offset: 0xC, kind: f32, min: 0, max: 10}]}
+capture: ["out:mach", "out:recs", calls, xmm0_lo32]
+cases:
+  - {buf0: {kind: 0, guid: 3, value: 0.5, length: 1.0}, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
+  - {buf0: {kind: 1, guid: 1, value: 0.5, length: 1.0}, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
+  - {buf0: {kind: 2, guid: 3, value: 0.5, length: 1.5}, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
+  - {buf0: {kind: 3, guid: 3, value: 0.5, length: 1.5}, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
+  - {buf0: {kind: 4, guid: 3, value: 0.5, length: 1.5}, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
+  - {buf0: {kind: 5, guid: 3, value: 2.5, length: 1.5}, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
+  - {buf0: {kind: 6, guid: 3, value: 0.5, length: 2.5}, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
+  - {buf0: {kind: 7, guid: 3, value: 0.5, length: 1.0}, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
+  - {buf0: {kind: 7, guid: 3, value: -0.5, length: 1.0}, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
+  - {buf0: {kind: 7, guid: 3, value: 1.5, length: 1.0}, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
+  - {buf0: {kind: 7, guid: 4, value: 0.5, length: 1.0}, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
+  - {buf0: {kind: 7, guid: 3, value: 0.5, length: 1.0}, db: null}
+  - {buf0: {kind: 8, guid: 3, value: 0.5, length: 1.0}, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
+  - {index: 1, buf1: {kind: 7, guid: 5, value: 0.25, length: 1.0}, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
+generate: {seed: 6079, count: 40, edges: true}
