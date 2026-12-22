@@ -408,6 +408,20 @@ mod fn_vectors {
         out
     }
 
+    /// The invalid-operation NaN (BRIEF_LANE.md "The NaN an invalid operation gives"): an invalid operation gives
+    /// `0xFFC00000` on any x86 processor and `0x7FC00000` on the arm64 test machine for the same Rust. The words of
+    /// `port` at `offsets` that are exactly `0x7FC00000` where `exe` holds exactly `0xFFC00000` are set to `0xFFC00000`;
+    /// no other word, and not the pair the other way round, is changed.
+    fn same_invalid_nans(exe: &[u8], port: &[u8], offsets: &[usize]) -> Vec<u8> {
+        let mut out = port.to_vec();
+        for &o in offsets {
+            if word(exe, o) == 0xFFC0_0000 && word(port, o) == 0x7FC0_0000 {
+                out[o..o + 4].copy_from_slice(&0xFFC0_0000u32.to_le_bytes());
+            }
+        }
+        out
+    }
+
     fn put(b: &mut [u8], off: usize, x: f32) {
         b[off..off + 4].copy_from_slice(&x.to_le_bytes());
     }
@@ -449,6 +463,7 @@ mod fn_vectors {
             } else {
                 (out.clone(), want)
             };
+            let expect = same_invalid_nans(&got, &expect, &WRITTEN);
             assert_eq!(got, expect, "case {} the object", c.index);
         }
         assert!(snan_rows > 0, "the signalling-NaN rule is exercised by some rows");
