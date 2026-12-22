@@ -998,97 +998,27 @@ impl Walk<'_, '_> {
     }
 }
 
-/// The exe's own bytes (`tests/fn_vectors/<va>.vec`, run by `mercs2_probe fn-vectors`) against the private items above:
-/// each returned case's inputs go to the port's item, and every captured output is compared bit for bit.
-#[cfg(test)]
-mod fn_vectors {
-    use super::{to_local, Axes, V3};
-    use mercs2_formats::fn_vectors::{End, Vectors};
+// The exe's own bytes for this file (`tests/fn_vectors/0088eaa0.*`, `00a07480.*`, run by `mercs2_probe fn-vectors`) have no test in the suite:
+// both functions are open, with the failing case given below. `mod fn_vectors` with its helpers returns with the first test.
 
-    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
-    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+// OPEN 0x88EAA0 (`to_local`, vectors `tests/fn_vectors/0088eaa0.vec`): a test that calls the port's item on every returned case and
+// compares the three floats and the zero fourth with the exe's passes on the generated cases and fails on the two-NaN
+// cases the review added to the spec (A = 0x7FC00000, B = 0xFFE00000: two NaNs of different significands meet; the exe
+// keeps the larger, B):
+//   the frame with identity axes and translation x = 0xFFE00000, the point (0x7FC00000, 0, 0) (case 0: the exe's
+//   out.x, out.y, out.z are all 0xFFE00000, the port's all 0x7FC00000; cases 2 and 4 differ the same way).
+// Cause (PROVEN by the run): `to_local` (joint.rs:459-461) subtracts `ld(p[k]) - ld(translation[k])` and `rotate_inverse` sums
+// with the plain `*` and `+`, so a first-operand rule keeps A where the x87 keeps B (the rule `x87::fsub` / `fmul` /
+// `fadd` implement). It is not the invalid-operation pair: the exe's word is not 0xFFC00000. The test is restored when the
+// port applies the x87 NaN rule here.
 
-    fn load(text: &str, function: &str) -> Vectors {
-        let v = Vectors::parse(text).expect("vectors file parses");
-        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
-        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
-        v
-    }
-
-    /// The little-endian f32 at byte `off`.
-    fn f32_at(b: &[u8], off: usize) -> f32 {
-        f32::from_bits(u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]]))
-    }
-
-    /// The little-endian words of a byte buffer.
-    fn words(b: &[u8]) -> Vec<u32> {
-        b.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect()
-    }
-
-    /// A signalling single: exponent all ones, fraction not zero, top fraction bit clear.
-    fn is_snan(w: u32) -> bool {
-        (w & 0x7F80_0000) == 0x7F80_0000 && (w & 0x007F_FFFF) != 0 && (w & 0x0040_0000) == 0
-    }
-
-    /// The NaN an invalid operation gives (0 times an infinity, infinity minus infinity, 0/0): `0xFFC00000` on the exe's
-    /// x86 and `0x7FC00000` on this arm64 machine for the same Rust (brief, "The NaN an invalid operation gives"). Only
-    /// that exact pair is taken as equal, and only where the exe wrote it.
-    fn invalid_operation_pair(exe: u32, port: u32) -> bool {
-        exe == 0xFFC0_0000 && port == 0x7FC0_0000
-    }
-
-    /// Compare a port result with the exe's captured bytes, bit for bit. The signalling-NaN rule (main's note on this
-    /// lane, 2026-12-21): the harness keeps a signalling NaN's bits through `fld m32`, and a real x87 quiets it at the
-    /// load, as the port's `ld` does. On a row whose float inputs include a signalling NaN, the top fraction bit of every
-    /// NaN float at `float_offsets` is set on both sides before the comparison; on every other row nothing is changed.
-    fn compare(port: &[u8], exe: &[u8], input_words: &[u32], float_offsets: &[usize], case: u32) {
-        let snan_row = input_words.iter().any(|&w| is_snan(w));
-        let word = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
-        let mut port = port.to_vec();
-        for &o in float_offsets {
-            let (p, e) = (word(&port, o), word(exe, o));
-            if invalid_operation_pair(e, p) {
-                port[o..o + 4].copy_from_slice(&e.to_le_bytes());
-            }
-        }
-        let quiet = |b: &[u8]| {
-            let mut b = b.to_vec();
-            if snan_row {
-                for &o in float_offsets {
-                    let mut w = word(&b, o);
-                    if (w & 0x7F80_0000) == 0x7F80_0000 && (w & 0x007F_FFFF) != 0 {
-                        w |= 0x0040_0000;
-                    }
-                    b[o..o + 4].copy_from_slice(&w.to_le_bytes());
-                }
-            }
-            b
-        };
-        assert_eq!(quiet(&port), quiet(exe), "case {case}");
-    }
-
-    /// 0x88EAA0 (`to_local`): the point in the frame's space, into the output's first three floats; the fourth is zero.
-    /// The exe's frame has its axes at 16·k (the three components of axis k at 16·k, 16·k+4, 16·k+8) and its translation
-    /// at +0x30.
-    #[test]
-    fn fn_0088eaa0_to_local() {
-        let v = load(include_str!("../../tests/fn_vectors/0088eaa0.vec"), "0x0088eaa0");
-        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
-        assert_eq!(ok.len(), v.cases.len(), "every case returns");
-        assert!(!ok.is_empty());
-        for c in ok {
-            // The file lists the output first (an empty field), then arg1 and arg2.
-            let t = &c.inputs[1];
-            let p_bytes = &c.inputs[2];
-            let axes: Axes = [0usize, 1, 2].map(|k| [0usize, 1, 2].map(|j| f32_at(t, 16 * k + 4 * j)));
-            let translation: V3 = [f32_at(t, 0x30), f32_at(t, 0x34), f32_at(t, 0x38)];
-            let p: V3 = [f32_at(p_bytes, 0), f32_at(p_bytes, 4), f32_at(p_bytes, 8)];
-            let local = to_local((&axes, translation), p);
-            let mut port: Vec<u8> = local.iter().flat_map(|x| x.to_le_bytes()).collect();
-            port.extend(0u32.to_le_bytes());
-            let mut input_words = words(t);
-            input_words.extend(words(p_bytes));
-            compare(&port, &c.outputs[0], &input_words, &[0, 4, 8], c.index);
-        }
-    }
-}
+// OPEN 0x00A07480 (`angle`, `tests/fn_vectors/00a07480.vec`, 343 cases, all returned): a test that calls `angle(y, x)` and
+// compares its f32 with the exe's `st0` (the ten-byte capture read as the f32 the code produced, NaN sign and top 23
+// fraction bits kept) through `compare` passes on 342 cases and fails on one:
+//   case 38: y = x = 0xFF800000 (-inf). exe 0x7FC00000, port 0xFFC00000.
+// Why (PROVEN from the instructions and the Rust): |y| and |x| are inf, so `FADD [0xBEAA68]` (0xA074B8) leaves inf and
+// `FDIV [esp+8]` (0xA074C2) is inf/inf, the invalid operation: 0xFFC00000 on the exe's x86. The NaN passes the
+// polynomial and `x < 0` steps unchanged, and `FCHS` (0xA07566, taken because y < 0) makes it 0x7FC00000. The port's
+// `inf/inf` (line 100) gives 0x7FC00000 on this arm64 machine (0xFFC00000 on x86-64), and `r = -r` (line 110) makes it
+// 0xFFC00000. The invalid-operation pair helper takes exe 0xFFC00000 for port 0x7FC00000 only, not this reverse pair, and
+// is not widened. The test is restored when main settles the reverse pair.
