@@ -218,3 +218,34 @@ pub fn sphere_capsule_penetrates(a: &SphereShape, b: &CapsuleShape, world_from_a
     let sum_r2 = ld(st(fmul(sum_r, sum_r)));
     sum_r2 > len2
 }
+
+/// Lane p2_physics_5: the exe's own bytes (`tests/fn_vectors/<va>.vec`) against the port's private `triangle_cache`.
+#[cfg(test)]
+mod fn_vectors_p2_physics_5 {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// `0x921DF0` (`FUN_00921df0`), the sphere-triangle cache: the edge dot products, the inverse determinant, and
+    /// 1/|normal| through the C runtime's `_CIsqrt` (run from the msvcr80 of the mid-mission dump). The port's item is
+    /// `triangle_cache` (`sphere_agent.rs:58`). The four out floats are compared bit for bit.
+    #[test]
+    fn fn_00921df0_triangle_cache() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/00921df0.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00921df0"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.cases.len(), 300);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let verts: [Vec4; 3] = [0, 1, 2].map(|k| [0, 1, 2, 3].map(|j| f32::from_bits(word(&c.inputs[0], 16 * k + 4 * j))));
+            let got = triangle_cache(&verts);
+            let exe = [0, 1, 2, 3].map(|i| word(&c.outputs[0], 4 * i));
+            assert_eq!(got.map(f32::to_bits), exe, "case {} the cache of {verts:?}", c.index);
+        }
+    }
+}
