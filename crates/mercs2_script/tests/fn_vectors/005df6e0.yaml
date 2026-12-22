@@ -1,0 +1,62 @@
+# FUN_005DF6E0 (pc-v10, 0x5DF6E0..0x5DF71F, 63 bytes): the Lua binding `Player.GetFuelCapacity`. It reads the profile
+# singleton's pointer at [0x01176054], takes the word at +0x30C (the profile's fuel capacity) and pushes it as a float
+# (`cvtsi2ss`), then returns 1 (mercs2_script bindings/player.rs:368, which pushes `w.profile.fuel_capacity`). Porter's
+# spec, signed by hand (evidence/p2_player/dis_005df6e0.txt).
+#
+# Convention: cdecl. One stack argument, the lua_State L. `ret` pops 0.
+#
+# PROVEN from the disassembly:
+#   0x5DF6E0  eax = [0x01176054] (the profile singleton pointer); edi = [eax+0x30C] (the fuel capacity, an int)
+#   0x5DF6F6  stack check (0x85D5D0, eax = 1); 0x5DF6FD test eax,eax; je 0x5DF717 (refusal: no push, eax 1 returned)
+#   0x5DF704  xmm0 = (float) edi ; [top] = xmm0 ; [top+4] = 3 (LUA_TNUMBER) ; L->top += 8
+#   0x5DF718  eax = 1 ; ret
+#
+# State the function reads: the singleton pointer at 0x01176054 (the spec's `global`, holding the pointer to the `prof`
+# block; the dump holds 88 8A 57 01 there, dump-read) and the word at +0x30C of that block (the spec's `fc`). The spec
+# gives `fc` a range; the test sets the port's profile fuel_capacity to the same word.
+#
+# Branches and the cases that reach them:
+#   B1 the stack check passes: pushed                               case 1 and generated
+#   B2 the stack check refuses: no push, eax 1 returned              NOT reached: needs the Lua stack over 0x800 slots (see
+#                                                                   FUN_005DDF90's spec)
+#
+# The lua_State block and the frame block are laid out as in FUN_005DDF90's spec.
+function: 0x005df6e0
+name: fn_005df6e0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+  - name: prof
+    kind: in
+    size: 0x310
+    fields:
+      - {name: fc, offset: 0x30c, kind: int, min: -1000000, max: 1000000, edges: bounded, default: 0}
+  - name: singleton
+    kind: global
+    address: 0x01176054
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: ptr, to: prof}
+capture: [eax, "out:L", "out:ci", "out:stk"]
+cases:
+  - {}
+  - {prof: {fc: 0}}
+  - {prof: {fc: -1}}
+  - {prof: {fc: 1000000}}
+generate: {seed: 1, count: 8, edges: true}
