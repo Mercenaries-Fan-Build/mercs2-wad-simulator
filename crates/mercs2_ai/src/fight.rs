@@ -5,6 +5,7 @@
 //! Here for someone on foot. Not run: the shot at what his enemy stands behind (`0x5879E0`, logged), a mounted gun's arc
 //! (`0x5873E0`), the thrown and the lock-on weapons' branches.
 
+use mercs2_core::d3dx::aim_matrix;
 use mercs2_core::glam::{Vec2, Vec3};
 use mercs2_core::sine::sine;
 use mercs2_core::x86::cvttss2si;
@@ -379,44 +380,6 @@ pub fn draw_place(far: f32, spread: f32, a: f32, b: f32) -> Vec2 {
     Vec2::new(cos * reach, reach * sin)
 }
 
-/// `0x401630`: the unit vector by `1 / len` with the length from the x87 root at 53 bits of `(x² + y²) + z²`; zero for a zero
-/// length.
-fn unit(v: Vec3) -> Vec3 {
-    let sum = (v.x * v.x + v.y * v.y) + v.z * v.z;
-    let len = f64::from(sum).sqrt() as f32;
-    if len == 0.0 {
-        return Vec3::ZERO;
-    }
-    let inv = 1.0 / len;
-    Vec3::new(v.x * inv, inv * v.y, inv * v.z)
-}
-
-/// The rows of `0x825540(eye, at)` that `0x559570` reads: his right, up and forward as seen along the way from `at` to `eye`
-/// (the rows are `normalize(up × f)`, `f × right` and `f`; the world's up is `(0, 1, 0)`, or `(-1, 0, 0)` when `f` is within
-/// `0xB977F8` of straight up or down; a way too short for a direction gives the identity rows).
-pub fn look_rows(eye: Vec3, at: Vec3) -> [Vec3; 3] {
-    let (dx, dy, dz) = (eye.x - at.x, eye.y - at.y, eye.z - at.z);
-    let sum = (dz * dz + dy * dy) + dx * dx;
-    let len = f64::from(sum).sqrt() as f32;
-    let f = if len == 0.0 {
-        Vec3::ZERO
-    } else {
-        let inv = 1.0 / len;
-        Vec3::new(inv * dx, dy * inv, dz * inv)
-    };
-    let squared = (f.y * f.y + f.x * f.x) + f.z * f.z;
-    if TINY > squared {
-        return [Vec3::X, Vec3::Y, Vec3::Z];
-    }
-    let flat = f.x * f.x + f.z * f.z;
-    let (u, w) = if TINY > flat { (0.0, -1.0) } else { (1.0, 0.0) };
-    let zero = 0.0f32;
-    let c = Vec3::new(u * f.z - f.y * zero, f.x * zero - f.z * w, f.y * w - u * f.x);
-    let n = unit(c);
-    let up = Vec3::new(n.z * f.y - n.y * f.z, f.z * n.x - n.z * f.x, n.y * f.x - f.y * n.x);
-    [n, up, f]
-}
-
 impl Wander {
     /// `0x54D066`: a fight begins with a new place to be drawn to.
     pub fn begin(&mut self) {
@@ -455,7 +418,7 @@ impl Wander {
     /// `0x559570(out, base, far, spread)` with the enemy's record at `distance`: the place it is drawn to (`0x5593B0` through
     /// [`draw_place`], from two draws, when it has none), the pull to it with the brake (`+0x8E8` speed, `+0x8E0` what was missing),
     /// the speed brought to [`FASTEST`] when it is over, the step by `dt`, and the place let go when it is reached; then the
-    /// point is `base` and the offset in his right and up (`0x825540`, [`look_rows`] along the way from `own_pos` to `base`) for
+    /// point is `base` and the offset in his right and up (`0x825540`, [`aim_matrix`] at `own_pos` looking at `base`) for
     /// the share of the distance between 2 and 40 m (the exe multiplies by 1 / 38 `0xBEB2F8`).
     pub fn place(&mut self, at: &Placing, draw: &mut dyn FnMut() -> f32) -> Vec3 {
         let to = match self.to {
@@ -486,7 +449,8 @@ impl Wander {
         if at.spread * REACHED_PER_SPREAD + REACHED_AT_LEAST > left.y * left.y + left.x * left.x {
             self.to = None;
         }
-        let [right, up, _] = look_rows(at.base, at.own_pos);
+        let frame = aim_matrix(at.base.to_array(), at.own_pos.to_array());
+        let (right, up) = (Vec3::new(frame[0], frame[1], frame[2]), Vec3::new(frame[4], frame[5], frame[6]));
         let share = if NO_ERROR_AT >= at.distance {
             0.0
         } else if at.distance >= FULL_ERROR_AT {
