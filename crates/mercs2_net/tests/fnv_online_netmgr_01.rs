@@ -35,6 +35,8 @@ mod support {
     /// Decode a `calls` output. `layout[stub]` lists each argument's byte count (0 = a word only).
     pub fn calls(out: &[u8], layout: &[&[usize]]) -> Vec<Call> {
         let n = word(out, 0) as usize;
+        // a call takes at least its stub index and one more word, so the output's length bounds the count
+        assert!(n <= (out.len() - 4) / 8, "a calls output of {} bytes cannot hold {n} calls", out.len());
         let mut at = 4;
         let mut v = Vec::with_capacity(n);
         for _ in 0..n {
@@ -484,8 +486,8 @@ fn join_by_name_rows(text: &str, rows: usize, ask: u32) {
         }
         let (m, _) = regions(c, &s);
         assert_eq!(m, c.outputs[0], "case {} +0x158..+0x1B8", c.index);
-        let res_in = word(&c.inputs[10], 0);
-        let res = host.stores.iter().fold(res_in, |_, (a, v)| if *a == 0x1175FE4 { *v } else { res_in });
+        assert!(host.stores.iter().all(|(a, _)| *a == 0x1175FE4), "case {} a store elsewhere: {:x?}", c.index, host.stores);
+        let res = host.stores.last().map_or(word(&c.inputs[10], 0), |(_, v)| *v);
         assert_eq!(res, word(&c.outputs[1], 0), "case {} [0x1175FE4]", c.index);
         if b.transport != 0 {
             assert_eq!(s.transport.phase, word(&c.outputs[2], 0x1C), "case {} transport +0x1C", c.index);
@@ -861,8 +863,8 @@ fn quick_match_rows(text: &str, rows: usize, ask: u32) {
         let (m, m2) = regions(c, &s);
         assert_eq!(m, c.outputs[0], "case {} +0x158..+0x1B8", c.index);
         assert_eq!(m2, c.inputs[9], "case {} +0x1B8..", c.index);
-        let res_in = word(&c.inputs[10], 0);
-        let res = host.stores.iter().fold(res_in, |_, (a, v)| if *a == 0x1175FE4 { *v } else { res_in });
+        assert!(host.stores.iter().all(|(a, _)| *a == 0x1175FE4), "case {} a store elsewhere: {:x?}", c.index, host.stores);
+        let res = host.stores.last().map_or(word(&c.inputs[10], 0), |(_, v)| *v);
         assert_eq!(res, word(&c.outputs[1], 0), "case {} [0x1175FE4]", c.index);
         if b.transport != 0 {
             assert_eq!(s.transport.phase, word(&c.outputs[2], 0x1C), "case {} transport +0x1C", c.index);
@@ -910,6 +912,10 @@ fn fn_006cbae0_lobby_player_row() {
         assert_eq!(s.lobby.name_178.iter().all(|b| *b == 0), named || c.inputs[5][0x20..0x60].iter().all(|b| *b == 0), "case {} the name", c.index);
         let (m, _) = regions_from(&c.inputs[5], &[], &s);
         assert_eq!(m[..0x20], c.outputs[0][..0x20], "case {} +0x158..+0x178", c.index);
+        // without a name the exe leaves the 64 bytes at +0x178 alone (with one, its memset is the recording stub above)
+        if !named {
+            assert_eq!(m[0x20..], c.outputs[0][0x20..], "case {} +0x178..+0x1B8", c.index);
+        }
         let mut rec = c.inputs[7].clone();
         for (addr, val) in &host.stores {
             let at = (addr - 0x14D_C590) as usize;
