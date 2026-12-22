@@ -126,3 +126,35 @@ fn fn_008231d0_matrix_to_quaternion() {
         assert_eq!(port_bits, exe_bits, "x, y, z, w bit for bit, case {}", c.index);
     }
 }
+
+/// `0x005211A0` (`FUN_005211a0`, 424 bytes), the look-at frame: the 4x4 block at `out` for the direction `d` (the spec's
+/// `eax`), the `up` vector and the `position`. The spec's inputs are the three vectors (three floats each, offsets 0, 4, 8);
+/// the output is the sixteen words of the block. The port's item is [`mercs2_core::d3dx::look_at`].
+#[test]
+fn fn_005211a0_look_at() {
+    let text = include_str!("fn_vectors/005211a0.vec");
+    let v = support::load(text, "0x005211a0");
+    let (ok, other) = support::returned(&v);
+    assert_eq!(other, 0, "every case must return");
+    assert!(!ok.is_empty(), "the vectors file has cases");
+    for c in ok {
+        // The vectors file's inputs follow the spec's arguments in order: eax, s0 (the out block, empty), s1, s2.
+        let (eax, s1, s2) = (&c.inputs[0], &c.inputs[2], &c.inputs[3]);
+        let mut inputs: Vec<u32> = Vec::with_capacity(9);
+        for b in [eax, s1, s2] {
+            for i in 0..3 {
+                inputs.push(support::word_at(b, 4 * i));
+            }
+        }
+        let vec3 = |b: &[u8]| -> [f32; 3] { std::array::from_fn(|i| f32::from_bits(support::word_at(b, 4 * i))) };
+        let d = vec3(eax);
+        let up = vec3(s1);
+        let position = vec3(s2);
+        let port = mercs2_core::d3dx::look_at(d, up, position);
+        let mut port_bits: Vec<u32> = port.iter().map(|f| f.to_bits()).collect();
+        let mut exe_bits: Vec<u32> = (0..16).map(|i| support::word_at(&c.outputs[0], 4 * i)).collect();
+        support::quiet_snan_row(&inputs, &mut exe_bits, &mut port_bits);
+        support::accept_invalid_nan(&exe_bits, &mut port_bits);
+        assert_eq!(port_bits, exe_bits, "the sixteen words of the block, case {}", c.index);
+    }
+}
