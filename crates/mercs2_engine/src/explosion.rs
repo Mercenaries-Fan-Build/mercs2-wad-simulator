@@ -229,12 +229,7 @@ pub fn fade_voice(handle: &mut i32, age: f32, length: f32, voices: &mut dyn Push
     if *handle == -1 {
         return;
     }
-    let mut x = 1.0 - age / length;
-    if 0.0 > x {
-        x = 0.0;
-    } else if x > 1.0 {
-        x = 1.0;
-    }
+    let x = (1.0 - age / length).clamp(0.0, 1.0);
     let volume = x * x * 3.0;
     if 1.0e-4_f32 > volume {
         voices.stop(*handle);
