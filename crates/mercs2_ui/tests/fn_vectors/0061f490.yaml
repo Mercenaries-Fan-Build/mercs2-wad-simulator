@@ -1,0 +1,34 @@
+# 0x0061F490 = Objective::step_anims (the minimap objective's animation list: each node loses dt of its duration, a node
+# whose duration reaches 0 or less ends (its destructor runs and it is unlinked), the others step).
+# Read from the exe (pc-v10, ghidra_disassemble 0x0061F490..0x0061F4FF). Stack arguments: the objective (EBX = [ESP+8])
+# and dt (FSTP [ESP+0x14] after three pushes); RET 8.
+#   ESI = [obj+0x3C] (the list head); each node: [node+0xC] = duration, [node+4] = next, [node] = vtable.
+#   duration > 0: duration -= dt (stored); if it is now <= 0 the node is unlinked and its destructor runs (vtable slot 0,
+#   PUSH 1: the deleting destructor frees it); otherwise the step runs (vtable slot 1, dt pushed, node in ECX).
+#   duration <= 0 at the start: no decrement, the step runs.
+# This spec covers the two kinds whose step and destructor are in the image: AlphaAnim (step 0x0061EE90, destructor
+# 0x0061EE50) and SizeAnim (step 0x0061ED20, destructor 0x0061ECF0). Each node's +8 is the owner's pointer: the
+# objective itself (the alpha writes the objective's colour at +0, the size writes its size at +0x10 and +0x14).
+# The rows below all keep their durations above dt, so no destructor runs (a node that ends calls the destructor, which
+# frees through the game's allocator; the harness has no model of that free, so those rows are not run here).
+# The sonar kind is not in this spec: its step calls qsort (see 0x0061F0C0).
+function: 0x0061f490
+name: fn_0061f490_step_anims
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+args:
+  - {name: obj, kind: this, size: 0x80, fields: [{name: colour, offset: 0, kind: int}, {name: size_x, offset: 0x10, kind: f32}, {name: size_y, offset: 0x14, kind: f32}, {name: head, offset: 0x3C, kind: ptr, to: node_a}]}
+  - {name: dt, kind: f32}
+  - {name: node_a, kind: heap, size: 0x38, fields: [{name: vt, offset: 0, kind: ptr, to: vt_alpha}, {name: next, offset: 4, kind: ptr, to: node_b}, {name: duration, offset: 0xC, kind: f32}, {name: kind, offset: 0x10, kind: int, default: 1}, {name: owner, offset: 8, kind: ptr, to: obj}, {name: min, offset: 0x14, kind: f32}, {name: max, offset: 0x18, kind: f32}, {name: speed, offset: 0x1C, kind: f32}, {name: one_way, offset: 0x20, kind: int, min: 0, max: 1, edges: bounded}, {name: s0, offset: 0x24, kind: int}, {name: s1, offset: 0x28, kind: int}, {name: s2, offset: 0x2C, kind: int}, {name: s3, offset: 0x30, kind: int}, {name: alpha, offset: 0x34, kind: f32}]}
+  - {name: node_b, kind: heap, size: 0x38, fields: [{name: vt, offset: 0, kind: ptr, to: vt_size}, {name: next, offset: 4, kind: int, default: 0}, {name: duration, offset: 0xC, kind: f32}, {name: kind, offset: 0x10, kind: int, default: 0}, {name: owner, offset: 8, kind: ptr, to: obj}, {name: min_x, offset: 0x14, kind: f32}, {name: min_y, offset: 0x18, kind: f32}, {name: max_x, offset: 0x1C, kind: f32}, {name: max_y, offset: 0x20, kind: f32}, {name: speed_x, offset: 0x24, kind: f32}, {name: speed_y, offset: 0x28, kind: f32}, {name: one_way, offset: 0x2C, kind: int, min: 0, max: 1, edges: bounded}, {name: s_x, offset: 0x30, kind: int}, {name: s_y, offset: 0x34, kind: int}]}
+  - {name: vt_alpha, kind: heap, size: 0x10, fields: [{name: dtor, offset: 0, kind: int, default: "0x0061EE50"}, {name: step, offset: 4, kind: int, default: "0x0061EE90"}]}
+  - {name: vt_size, kind: heap, size: 0x10, fields: [{name: dtor, offset: 0, kind: int, default: "0x0061ECF0"}, {name: step, offset: 4, kind: int, default: "0x0061ED20"}]}
+capture: ["out:obj", "out:node_a", "out:node_b"]
+cases:
+  # both nodes have time left: the alpha moves, the size moves
+  - {dt: 0.1, obj: {colour: "0x0", size_x: 1.0, size_y: 2.0}, node_a: {duration: 2.0, min: 0.0, max: 1.0, speed: 0.2, one_way: 0, s0: 0x10, s1: 0x20, s2: 0x30, s3: 0x40, alpha: 0.5}, node_b: {duration: 3.0, min_x: 0.0, min_y: 0.0, max_x: 3.0, max_y: 3.0, speed_x: 0.2, speed_y: -0.2, one_way: 0, s_x: 0x10, s_y: 0x20}}
+  # no duration (0): the nodes step and are not decremented
+  - {dt: 0.1, obj: {colour: "0x0", size_x: 1.0, size_y: 2.0}, node_a: {duration: 0.0, min: 0.0, max: 1.0, speed: 0.2, one_way: 0, s0: 0x10, s1: 0x20, s2: 0x30, s3: 0x40, alpha: 0.5}, node_b: {duration: -1.0, min_x: 0.0, min_y: 0.0, max_x: 3.0, max_y: 3.0, speed_x: 0.2, speed_y: -0.2, one_way: 0, s_x: 0x10, s_y: 0x20}}
+  # alpha passes max (bounce) and the size wraps (one-way): both steps run on the same list
+  - {dt: 0.1, obj: {colour: "0x0", size_x: 2.95, size_y: 1.0}, node_a: {duration: 5.0, min: 0.0, max: 1.0, speed: 0.2, one_way: 0, s0: 0x10, s1: 0x20, s2: 0x30, s3: 0x40, alpha: 0.95}, node_b: {duration: 0.5, min_x: 0.0, min_y: 0.0, max_x: 2.9, max_y: 3.0, speed_x: 0.2, speed_y: 0.0, one_way: 1, s_x: 0x10, s_y: 0x20}}
