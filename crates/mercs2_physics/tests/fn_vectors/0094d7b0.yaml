@@ -1,0 +1,13 @@
+# 0x0094D7B0 InAir state constructor, thiscall, plain RET, no stack arguments: ECX = the state object (EAX = ECX).
+# Writes: +0 vtable 0xB5AF6C, +6 u16 1, +8 f32 = [0xB58A24], +0xC f32 = [0xB11F50], +0x10 f32 = [0xB5AF64]. Reads only those three globals
+#   (initialised data in the file image). No branch. The object is zero-filled.
+function: 0x0094D7B0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: state, kind: this, size: 0x20, fill: 0}
+capture: ["this", "mem:0x00BEB4D0:4"]
+cases: [{}]
+# The caller 0x4255C0 stores over +8 and +0xC after this constructor: 0x426048..0x426073 calls 0x94D780 (+0xC = [this_actor + 0x4C]) and
+#   0x426078..0x426088 calls 0x94D760 (+8 = the float at [0xBEB4D0], FLD at 0x426078, FSTP to the call's argument; 0x94D760 is FLD [ESP+4]; FSTP [ECX+8]).
+#   The capture "mem:0x00BEB4D0:4" gives that value: the effective gain, which the port holds as IN_AIR_GAIN.
