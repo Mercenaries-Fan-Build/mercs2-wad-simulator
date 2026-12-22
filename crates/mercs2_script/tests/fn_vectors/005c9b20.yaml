@@ -1,0 +1,120 @@
+# FUN_005C9B20 (pc-v10, 0x5C9B20..0x5C9CCF, 418 bytes): the Lua binding `Net.SendEvent_UnlockFanfare`. With [0xDFBD74]
+# non-zero it reads argument 1 as a string (0x59FA40; a failed read pushes nil and returns 1); then argument 2 and 3 as
+# strings (the empty string 0xBA8B09 when a read fails, the index still moving on by one), argument 4 as an integer
+# (0x59F820, 0 on failure), argument 5 as a light userdata word (0x5A0000, 0 on failure) and argument 6 as an integer
+# (0 on failure). It zeroes a 0x3C-byte record on its stack, calls 0x6FC020 (eax and six stack words, the record
+# first), then 0x6B9F90(record), and pushes true.
+#
+# Convention: cdecl, one stack argument L, `ret` pops 0.
+# PROVEN from the disassembly:
+#   0x5C9B23  cmp [0xDFBD74],0 ; jnz 0x5C9B68 ; else eax = 1 ; call 0x85D5D0 ; push true ; eax = 1               B1 gate zero
+#   0x5C9B68  edi = 1 ; call 0x59FA40(&Lslot) ; cmp eax,edi ; jge ; else push nil ; eax = 1                      B2 first read failed
+#   0x5C9BAB  esi = eax+1 ; call 0x59FA40 ; jle -> string 2 = 0xBA8B09, esi += 1 ; else esi += eax              B3
+#   0x5C9BD4  call 0x59FA40 ; jle -> string 3 = 0xBA8B09, esi += 1                                              B4
+#   0x5C9BF3  call 0x59F820(&Lslot, esi, &i4) ; jle -> ebx = 0, esi += 1                                        B5
+#   0x5C9C14  call 0x5A0000 (edi = &Lslot, esi = index) ; jle -> edi = 0, esi += 1 ; else edi = the word          B6
+#   0x5C9C33  call 0x59F820 ; jg -> esi = i6 ; else esi = 0                                                     B7
+#   0x5C9C4F  memset(record + 4, 0, 0x38) ; [record] = 0 ; push esi, edi, ebx, ecx, edx, &record ; call 0x6FC020
+#   0x5C9C81  push &record ; call 0x6B9F90 ; eax = 1 ; call 0x85D5D0 ; [top] = 1 ; [top+4] = 1 ; eax = 1
+# 0x6FC020 and 0x6B9F90 belong to other areas; stubbed. The stack words the stub captures are what the exe pushed.
+function: 0x005c9b20
+name: fn_005c9b20
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - name: unlock_record
+    convention: stdcall
+    args:
+      - {name: w_eax, reg: eax, bytes: 32}
+      - {name: rec, bytes: 60}
+      - {name: s2, bytes: 32}
+      - {name: s3, bytes: 32}
+      - {name: i4}
+      - {name: ud}
+      - {name: i6}
+    returns: 0
+    at: 0x006fc020
+  - name: post_message
+    convention: stdcall
+    args:
+      - {name: record, bytes: 60}
+    returns: 0
+    at: 0x006b9f90
+args:
+  - name: gate
+    kind: global
+    address: 0x00dfbd74
+    size: 1
+    fields:
+      - {name: b74, offset: 0, kind: u8, min: 0, max: 255}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: s1, offset: 0, kind: ptr, to: s}
+      - {name: t1, offset: 4, kind: int, default: 4, edges: none}
+      - {name: s2, offset: 8, kind: ptr, to: u}
+      - {name: t2, offset: 12, kind: int, default: 4, edges: none}
+      - {name: s3, offset: 16, kind: ptr, to: v}
+      - {name: t3, offset: 20, kind: int, default: 4, edges: none}
+      - {name: v4, offset: 24, kind: f32, default: 44.0}
+      - {name: t4, offset: 28, kind: int, default: 3, edges: none}
+      - {name: u5, offset: 32, kind: int, default: 0x5A5A5A5A, edges: none}
+      - {name: t5, offset: 36, kind: int, default: 2, edges: none}
+      - {name: v6, offset: 40, kind: f32, default: 66.0}
+      - {name: t6, offset: 44, kind: int, default: 3, edges: none}
+  - name: s
+    kind: heap
+    size: 0x60
+    fill: 0x41
+    fields:
+      - {name: e3, offset: 0x13, kind: u8, default: 0, edges: none}
+  - name: u
+    kind: heap
+    size: 0x60
+    fill: 0x42
+    fields:
+      - {name: e5, offset: 0x15, kind: u8, default: 0, edges: none}
+  - name: v
+    kind: heap
+    size: 0x60
+    fill: 0x43
+    fields:
+      - {name: e7, offset: 0x17, kind: u8, default: 0, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {gate: {b74: 0}}
+  - {gate: {b74: 1}}
+  - {gate: {b74: 255}}
+  - {gate: {b74: 1}, stk: {v4: -1.5}}
+  - {gate: {b74: 1}, stk: {v4: 3000000000.0}}
+  - {gate: {b74: 1}, stk: {v6: -7.9}}
+  - {gate: {b74: 1}, stk: {u5: 0}}
+  - {gate: {b74: 1}, stk: {t1: 0}}
+  - {gate: {b74: 1}, stk: {t1: 1}}
+  - {gate: {b74: 1}, stk: {t2: 0}}
+  - {gate: {b74: 1}, stk: {t2: 1}}
+  - {gate: {b74: 1}, stk: {t3: 0}}
+  - {gate: {b74: 1}, stk: {t3: 2}}
+  - {gate: {b74: 1}, stk: {t4: 0}}
+  - {gate: {b74: 1}, stk: {t4: 1}}
+  - {gate: {b74: 1}, stk: {t5: 0}}
+  - {gate: {b74: 1}, stk: {t5: 1}}
+  - {gate: {b74: 1}, stk: {t5: 3}}
+  - {gate: {b74: 1}, stk: {t6: 0}}
+  - {gate: {b74: 1}, stk: {t6: 2}}
+  - {gate: {b74: 1}, stk: {t2: 0, t3: 0, t4: 0, t5: 0, t6: 0}}
