@@ -149,6 +149,60 @@ pub fn cell_cast(root: &RootShape, origin: [f32; 3], x: f32, z: f32, trace: Opti
     Ok(Some((h, [out.normal[0], out.normal[1], out.normal[2]])))
 }
 
+/// `f32 [0xBEAC8C]` = −4096.0: the height `FUN_00442290` takes for a point the ground query misses (`0x4422CD`).
+const NO_GROUND_HEIGHT: f32 = -4096.0;
+
+/// What `FUN_00442290` returns and writes: AL, `*height` and `*state`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfaceAnswer {
+    pub al: bool,
+    pub height: f32,
+    /// `*state`: [`SURFACE_GROUND`], [`SURFACE_WATER`] or [`SURFACE_NONE`].
+    pub state: u32,
+}
+
+/// `*state` of `FUN_00442290` when the answer is the ground's height (`0x442353`).
+pub const SURFACE_GROUND: u32 = 0;
+/// `*state` when the answer is the water's height (`0x44231F`).
+pub const SURFACE_WATER: u32 = 1;
+/// `*state` when neither answers (`0x442374`): AL 0 and height +0.0.
+pub const SURFACE_NONE: u32 = 2;
+
+/// The waterline query `FUN_00480440(point, flag)` as [`surface_state`] asks it: `(wet, height)`.
+pub type WaterQuery<'a> = dyn FnMut([f32; 3], u8) -> Result<(bool, Option<f32>), String> + 'a;
+
+/// `FUN_00442290(x, z, &height, &state)` (cdecl, AL; `FUN_00439C60` calls it): the surface under (x, z), the ground or
+/// the water. `ground(x, z)` is the ground query `FUN_004423A0` ([`ground_query`]); a miss takes −4096.0
+/// ([`NO_GROUND_HEIGHT`]) for the ground's height. `water(point, flag)` is the waterline query `FUN_00480440`
+/// (`mercs2_water`'s `Waterline::query_480440`, `(wet, height)`) at (x, ground height, z) with flag 0, its height the value the exe
+/// reads back from the argument slot it hands the query (`0x4422FD`..`0x442304`). The water answers (state 1) when the
+/// query is wet and the ground missed or the water is strictly above it (`0x442316`); else the ground (state 0) when it
+/// hit and the query is dry or the ground is strictly above the water (`0x44234A`); else state 2, AL 0, height +0.0. A
+/// NaN height is never above the other.
+pub fn surface_state(
+    ground: &mut dyn FnMut(f32, f32) -> Result<GroundAnswer, String>,
+    water: &mut WaterQuery,
+    x: f32,
+    z: f32,
+) -> Result<SurfaceAnswer, String> {
+    let g = ground(x, z)?;
+    let h = if g.al { g.h } else { NO_GROUND_HEIGHT };
+    let w = match water([x, h, z], 0)? {
+        (true, Some(w)) => Some(w),
+        (true, None) => return Err("0x4422FD: the waterline query answered true without its height".to_string()),
+        (false, _) => None,
+    };
+    if let Some(w) = w {
+        if !g.al || w > h {
+            return Ok(SurfaceAnswer { al: true, height: w, state: SURFACE_WATER });
+        }
+    }
+    if g.al && w.is_none_or(|w| h > w) {
+        return Ok(SurfaceAnswer { al: true, height: h, state: SURFACE_GROUND });
+    }
+    Ok(SurfaceAnswer { al: false, height: 0.0, state: SURFACE_NONE })
+}
+
 /// `FUN_004423A0(x, z, &h, &n)` on `table`, `cell` giving a cell's root shape and its body's
 /// translation (`FUN_00442100`'s two reads):
 ///
