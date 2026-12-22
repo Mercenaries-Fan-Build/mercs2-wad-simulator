@@ -1,0 +1,25 @@
+name: 009387b0
+function: 0x009387b0
+# FUN_009387B0(out, a, b) (cdecl, ret 0): writes one byte at out: 1 when a.key < b.key, else 0. Reads only the f32 at +4
+# of a and b. Code (pc-v10, ghidra_disassemble):
+#   0x9387B4  fld [a+4]            ; st0 = a.key
+#   0x9387BB  fld [b+4]            ; st0 = b.key, st1 = a.key
+#   0x9387BE  fcompp               ; compare b.key with a.key, pop both
+#   0x9387C2  test ah,0x41 ; jnz 0x9387D0   ; C0 or C3 set (b <= a, or unordered): write 0 at 0x9387D0
+#   0x9387CB  mov cl,1 ; mov [out],cl ; ret   ; b > a: write 1
+# Branches reached: b > a (1); b == a (0); b < a (0); a NaN key (unordered, 0).
+# The edge values set a and b equal (the i-th edge in both slots), and NaN, infinity, denormal and signed zero keys.
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: out, kind: out, size: 1, fill: 0xCD}
+  - name: a
+    kind: in
+    size: 12
+    fields: [{name: key, offset: 4, kind: f32}]
+  - name: b
+    kind: in
+    size: 12
+    fields: [{name: key, offset: 4, kind: f32}]
+capture: ["out:out"]
+generate: {seed: 7, count: 200, edges: true}
