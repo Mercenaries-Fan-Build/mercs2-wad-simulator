@@ -1,0 +1,42 @@
+name: transform cache entry removal by id, 0x6C6AD0 (TransformCache::remove_by_id)
+function: 0x006c6ad0
+convention: stdcall
+fpu_cw: 0x027F
+# Reads: edi = the cache (+0x2C entry array, +0x30 count), one stack argument `id` (ret 4), [0x1176140] (a pointer, ebx), and through it
+#   [ebx+0x20] -> an array of dwords.
+# Entries are 0x1C bytes; word 0 of each is resolved (0x6C6AF0..0x6C6B3F): bit 31 set: 0x6CDAF0(w & 0x3FFFFFFF) (cdecl, one argument; a
+#   recording stub answering an object pointer or 0), resolved = the object's word at +0x20, or 0 when the stub answers 0; bit 30 set (bit 31
+#   clear): [0x1176140] != 0 and (w & 0x3FFFFFFF) <= 0x1FF -> [[ebx+0x20] + idx*4 + 4], else 0; neither: w & 0x3FFFFFFF.
+# The first entry whose resolved word == id is removed (the last entry is copied over it, count -= 1) and the function returns; no match
+#   leaves the cache. count <= 0 returns at once.
+# The stub answers: object, 0, object, 0, ... one per call. The object is the global 0x14A3100 (word at +0x20), the pointer chain
+#   [0x1176140] -> 0x14A3200 (+0x20 -> 0x14A3300, the array; element k at +4+4k).
+stubs:
+  - {name: obj, convention: cdecl, args: [{name: id30}], returns: [0x014A3100, 0, 0x014A3100, 0, 0x014A3100, 0, 0x014A3100, 0], at: 0x006CDAF0}
+args:
+  - {name: cache, kind: inout, size: 0x40, reg: edi, fields: [{name: f2c, offset: 0x2C, kind: ptr, to: arr}, {name: f30, offset: 0x30, kind: int, edges: bounded, min: 0, max: 4, default: 3}]}
+  - {name: id, kind: int}
+  - {name: arr, kind: heap, size: 0x70, fields: [{name: e0, offset: 0, kind: int, default: 0x10}, {name: e0b, offset: 4, kind: int, default: 0xA0}, {name: e0c, offset: 0x18, kind: int, default: 0xA1}, {name: e1, offset: 0x1C, kind: int, default: 0x20}, {name: e1b, offset: 0x20, kind: int, default: 0xB0}, {name: e1c, offset: 0x34, kind: int, default: 0xB1}, {name: e2, offset: 0x38, kind: int, default: 0x30}, {name: e2b, offset: 0x3C, kind: int, default: 0xC0}, {name: e2c, offset: 0x50, kind: int, default: 0xC1}, {name: e3, offset: 0x54, kind: int, default: 0x40}, {name: e3b, offset: 0x58, kind: int, default: 0xD0}, {name: e3c, offset: 0x6C, kind: int, default: 0xD1}]}
+  - {name: ptr, kind: global, address: 0x01176140, size: 4, fields: [{name: p, offset: 0, kind: int, edges: bounded, min: 0, max: 0, default: 0x014A3200}]}
+  - {name: tbl, kind: global, address: 0x014A3200, size: 0x28, fields: [{name: f20, offset: 0x20, kind: int, edges: bounded, min: 0x014A3300, max: 0x014A3300, default: 0x014A3300}]}
+  - {name: array, kind: global, address: 0x014A3300, size: 0x808, fields: [{name: k0, offset: 4, kind: int, default: 0x50}, {name: k3, offset: 0x10, kind: int, default: 0x77}, {name: k1ff, offset: 0x804, kind: int, default: 0x88}]}
+  - {name: object, kind: global, address: 0x014A3100, size: 0x28, fields: [{name: f20, offset: 0x20, kind: int, default: 0x99}]}
+capture: ["out:cache", "out:arr", calls]
+cases:
+  - {id: 0x20}
+  - {id: 0x40}
+  - {id: 0x11}
+  - {id: 0x10, cache: {f30: 1}}
+  - {id: 0x10, cache: {f30: 0}}
+  - {id: 0x77, arr: {e0: "0x40000003"}}
+  - {id: 0x50, arr: {e0: "0x40000000"}}
+  - {id: 0x88, arr: {e0: "0x400001FF"}}
+  - {id: 0, arr: {e0: "0x40000200"}}
+  - {id: 0, arr: {e0: "0x40000003"}, ptr: {p: 0}}
+  - {id: 0x99, arr: {e0: "0x80000005"}}
+  - {id: 0, arr: {e0: "0x80000005", e1: 0}}
+  - {id: 0x99, arr: {e0: "0x7FFFFFFF", e1: "0xC0000001"}}
+  - {id: "0x3FFFFFFF", arr: {e0: "0x7FFFFFFF"}}
+  - {id: 0x30, arr: {e0: "0xBFFFFFFF", e1: "0x80000001"}}
+  - {id: 0x30, arr: {e0: "0xFFFFFFFF", e1: "0x80000001", e2: "0x40000001"}, cache: {f30: 4}}
+generate: {seed: 141, count: 0, edges: false}
