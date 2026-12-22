@@ -1,5 +1,5 @@
-//! What a person gives others to see and to hear, and how often they look at him: the exe's stimulus records (0x88 bytes,
-//! made at `0x588C80`, brought up to date at `0x58B880`) and the four lists they are kept in (`0x17B6FB8`, `0x588ED0`). Its
+//! What a person gives others to see and to hear, and how often they look at him: the exe's stimulus records (0x98 bytes,
+//! allocated at `0x589000`, brought up to date at `0x58B880`) and the four lists they are kept in (`0x17B6FB8`, `0x588ED0`). Its
 //! own file, as it belongs to whoever is seen and not to a mind.
 
 use std::collections::BTreeMap;
@@ -336,10 +336,11 @@ const NEVER_FADES: f32 = f32::MAX;
 /// (`+0x85..+0x87`, `+0x94..+0x97`) are not kept. The list node at `+0x88..+0x93` is the position in [`Store`]'s lists.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Record {
-    /// `+0x00`: what it is (`0x23` a hit, `0x2B` a death, `0x3B` a person's call); bit 0 set means a made one, bit 5 dead,
-    /// bit 25 has an id from the caller, bit 28 armed.
+    /// `+0x00`: the makers push 0x7, 0xB, 0x13, 0x23, 0x2B, 0x3B (all with bit 0 set). Bits the exe tests: 0 (`0x588EF0`,
+    /// `0x58B266`, `0x589349`), 5 (`0x588F81`), 25 (set `0x589199`, masked `0x5893A7`), 27 and 28 (`0x588F6A`), 31 (`0x588F10`);
+    /// what each means is not proven.
     pub flags: u32,
-    /// `+0x04`: bit 3 the thing hit is a vehicle row, bit 4, bit 5, bit 6 a player's.
+    /// `+0x04`: bits the exe tests: 4 (`0x588F8A`, `0x58935F`), 5 (masked `0x5893AD`), 6 (`0x588F01`); meanings not proven.
     pub flags2: u32,
     /// `+0x08`, `+0x0C`, `+0x10`: where its owner stood (`0x665AF0`).
     pub at: [f32; 3],
@@ -349,8 +350,9 @@ pub struct Record {
     pub rot: [f32; 4],
     /// `+0x28`, `+0x2C`, `+0x30`: where it sounds from; the list rule reads its square as a speed.
     pub sound: [f32; 3],
-    /// `+0x34`, `+0x38`, `+0x3C`.
-    pub spot: [f32; 3],
+    /// `+0x34`, `+0x38`, `+0x3C`: three words `0x589060` sets from the origin `[0x11766F0..]`; the meaning is not proven, and `+0x38`
+    /// is later written with a queue word (`0x58AC3B`) and with `0x589A50`'s result (`0x58A3E0`), so it is not only a float.
+    pub at_34: [f32; 3],
     /// `+0x40`: its id, from [`IdPool`].
     pub id: i32,
     /// `+0x44`: whose it is.
@@ -394,7 +396,7 @@ impl Record {
         for i in 0..3 {
             put(0x08 + 4 * i, self.at[i].to_bits());
             put(0x28 + 4 * i, self.sound[i].to_bits());
-            put(0x34 + 4 * i, self.spot[i].to_bits());
+            put(0x34 + 4 * i, self.at_34[i].to_bits());
             put(0x68 + 4 * i, self.centre[i].to_bits());
             put(0x78 + 4 * i, self.timers[i].to_bits());
         }
@@ -443,9 +445,14 @@ impl Record {
         } else {
             1
         };
-        self.life = if SHORTEST_LIFE > range || range > LONGEST_LIFE { SHORTEST_LIFE } else { range };
+        // `0x5890E4..0x589101`: below the shortest life the shortest, above the longest (`0x5890FC` JBE not taken) the longest.
+        self.life = match (SHORTEST_LIFE.partial_cmp(&range), range.partial_cmp(&LONGEST_LIFE)) {
+            (Some(std::cmp::Ordering::Greater), _) => SHORTEST_LIFE,
+            (_, Some(std::cmp::Ordering::Greater)) => LONGEST_LIFE,
+            _ => range,
+        };
         self.sound = NO_POSITION;
-        self.spot = NO_POSITION;
+        self.at_34 = NO_POSITION;
         if count == 0 {
             self.id = pool.take();
             return;
@@ -464,10 +471,10 @@ impl Record {
     }
 
     /// `0x588ED0` (the record and a byte on the stack, `ret 8`; every caller passes `[0x245FE00]` = 1 as `armed_counts`): the
-    /// list the record belongs in, which `0x5892A0` then puts it in. `+0x50` = 0: list 0. A made one (flags bit 0): list 0 when
-    /// [`Record::is_call`], else 1, and nothing more. Otherwise a player's (`+4` bit 6) or one with flags bit 31 is in list 0; the
+    /// list the record belongs in, which `0x5892A0` then puts it in. `+0x50` = 0: list 0. Flags bit 0 set: list 0 when
+    /// [`Record::is_call`], else 1, and nothing more. Otherwise `+4` bit 6 or flags bit 31 gives list 0; the
     /// rest by the square of `+0x28..+0x30`: above 81 list 1, above 2.25 list 2, else 3. With `armed_counts` or flags bits 27, 28
-    /// the list is one lower but not below 1, and flags bit 5 (dead) with `armed_counts` makes it 0; `+4` bit 4 makes it 0; a
+    /// the list is one lower but not below 1, and flags bit 5 with `armed_counts` makes it 0; `+4` bit 4 makes it 0; a
     /// record younger than [`SHORTEST_LIFE`] is in list 1 at most.
     pub fn list_for(&self, armed_counts: bool) -> usize {
         if self.kind == 0 {
@@ -774,14 +781,17 @@ impl Store {
             r.timers[0] -= dt;
             r.timers[1] -= dt;
             let (list, first, second) = (r.list, r.timers[0], r.timers[1]);
-            if !(list == 3 && 0.0 < second) {
+            // `0x58938F` COMISS 0, second; `0x589392` JC: taken when 0 < second and when second is NaN (unordered).
+            let second_out = matches!(0.0f32.partial_cmp(&second), Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal));
+            if !(list == 3 && !second_out) {
                 if first > 0.0 {
                     println!("[unported] 0x0058B0E0 runs for the record {:#x}", r.id);
                 } else {
                     r.flags &= 0x200_0000;
                     r.flags2 &= 0x20;
                     println!("[unported] 0x0058B880 brings the record {:#x} up to date", r.id);
-                    r.timers[0] = (unit() + list as f32 + 1.0) * 0.5;
+                    // `0x5893BB`: the list is read again after 0x58B880, which may have moved the record.
+                    r.timers[0] = (unit() + r.list as f32 + 1.0) * 0.5;
                 }
                 if r.list == 3 {
                     r.timers[1] = unit() * 0.2 + SHORTEST_LIFE;
@@ -1056,7 +1066,7 @@ mod fn_vectors_stimulus3_review {
             stamp: word(b, 0x14),
             rot: [f(b, 0x18), f(b, 0x1C), f(b, 0x20), f(b, 0x24)],
             sound: v3(0x28),
-            spot: v3(0x34),
+            at_34: v3(0x34),
             id: word(b, 0x40) as i32,
             owner: word(b, 0x44),
             source: word(b, 0x48),
@@ -1159,11 +1169,6 @@ mod fn_vectors_stimulus3_review {
         (alive, s.slab[0].unwrap_or_default(), lcg.state, calls_of(&c.outputs[3], &[1, 3]))
     }
 
-    /// The rows of the OPEN difference below: list 3 and a second timer that is NaN after the subtraction.
-    fn open_row(c: &mercs2_formats::fn_vectors::Case) -> bool {
-        word(&c.inputs[0], 0x54) == 3 && (f(&c.inputs[0], 0x7C) - f(&c.inputs[1], 0)).is_nan()
-    }
-
     fn compare_age(c: &mercs2_formats::fn_vectors::Case) {
         let (alive, rec, seed, calls) = age_case(c);
         assert_eq!(u8::from(alive), c.outputs[0][0], "case {} the answer", c.index);
@@ -1173,7 +1178,7 @@ mod fn_vectors_stimulus3_review {
         let (flags, flags2, dt) = (word(r, 0), word(r, 4), f(&c.inputs[1], 0));
         let person = word(r, 0x44) != 0 && flags & 1 == 0 && flags2 & 0x10 == 0;
         let (first, second) = (f(r, 0x78) - dt, f(r, 0x7C) - dt);
-        let skipped = word(r, 0x54) == 3 && !(second <= 0.0);
+        let skipped = word(r, 0x54) == 3 && !matches!(second.partial_cmp(&0.0), Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal));
         let want = if !person || skipped {
             vec![]
         } else if first > 0.0 {
@@ -1184,14 +1189,15 @@ mod fn_vectors_stimulus3_review {
         assert_eq!(calls, want, "case {} the calls", c.index);
     }
 
-    /// `0x589310` over every case but the rows of the OPEN note below (list 3, second timer NaN).
+    /// `0x589310` over every case, the list 3 rows with a NaN second timer included.
     #[test]
-    fn fn_00589310_age_except_nan_second_timer_on_list_3() {
+    fn fn_00589310_age() {
         let v = load(include_str!("../tests/fn_vectors/00589310.vec"), "0x00589310");
         let (ok, other) = returned(&v);
         assert_eq!((ok.len(), other), (v.cases.len(), 0));
+        assert_eq!(ok.len(), 152);
         let (mut dead, mut alive, mut b0e0, mut b880, mut skipped) = (0, 0, 0, 0, 0);
-        for c in ok.iter().filter(|c| !open_row(c)) {
+        for c in ok {
             compare_age(c);
             dead += usize::from(c.outputs[0][0] == 0);
             alive += usize::from(c.outputs[0][0] != 0);
@@ -1435,10 +1441,35 @@ mod fn_vectors_stimulus3_review {
         assert!(stopped > 0 && started > 1 && idle > 2 && ran > 20 && released > 15 && kept_ids > 5 && full > 0 && zero > 1, "{stopped} {started} {idle} {ran} {released} {kept_ids} {full} {zero}");
     }
 
-    // OPEN 0x00589310: a record on list 3 whose second timer (`+0x7C`) minus dt is NaN. The exe's `COMISS XMM2,XMM0` at 0x58938F is
-    // unordered, so `JC 0x58940A` at 0x589392 is taken and the person part ends there; the port's `!(list == 3 && 0.0 < second)`
-    // (stimulus.rs `Store::age`) is true for a NaN and runs on. Case 22 of `00589310.vec` (spec case `{rec: {list: 3, t1: 0x7FC00000}}`):
-    // flags 0, flags2 0, owner 1, list 3, +0x78 = 0.5, +0x7C = 0x7FC00000, dt 0.1. The exe leaves +0x78 = 0.4 and +0x7C = 0x7FC00000
-    // and calls nothing; the port makes +0x7C = 0x3EE91A60 (`unit() * 0.2 + 0.3`) and calls 0x58B0E0. Case 23 is the same with
-    // +0x78 = 0.05 (the exe skips the update; the port runs it). The test above takes these two rows out; with them in it fails.
+    /// `0x589060`, every case: the whole record, the id pool, and the call of 0x58B880 (stubbed) for a count above 0; ranges below
+    /// 0.3, between, above 86400.0, 86401.0, NaN and the infinities are in the spec.
+    #[test]
+    fn fn_00589060_init() {
+        let v = load(include_str!("../tests/fn_vectors/00589060.vec"), "0x00589060");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (v.cases.len(), 0));
+        let (mut high, mut low, mut forever, mut counted, mut pooled, mut nan) = (0, 0, 0, 0, 0, 0);
+        for c in ok {
+            let mut rec = record_of(&c.inputs[0]);
+            let (pool, nexts) = (&c.inputs[6], &c.inputs[7]);
+            let mut ids = IdPool { next: (0..8).map(|i| u16::from_le_bytes([nexts[2 * i], nexts[2 * i + 1]])).collect(), base: word(pool, 4) as i32, first: word(pool, 8), last: word(pool, 12) };
+            let (count, range) = (word(&c.inputs[3], 0) as i32, f(&c.inputs[4], 0));
+            rec.init(word(&c.inputs[1], 0), word(&c.inputs[2], 0), count, range, &mut ids);
+            compare_record(c, &rec, &c.outputs[0]);
+            let exe_pool = &c.outputs[1];
+            assert_eq!((ids.first, ids.last, ids.base as u32), (word(exe_pool, 8), word(exe_pool, 12), word(exe_pool, 4)), "case {} the id pool", c.index);
+            let calls = calls_of(&c.outputs[2], &[3]);
+            assert_eq!(calls.len(), usize::from(count > 0), "case {} the call of 0x58B880", c.index);
+            if let Some(call) = calls.first() {
+                assert_eq!(call.1[1..], [0, 0], "case {} the call's arguments", c.index);
+            }
+            high += usize::from(range > LONGEST_LIFE && range < FOREVER + 1.0e9);
+            low += usize::from(range < SHORTEST_LIFE);
+            forever += usize::from(range == FOREVER);
+            counted += usize::from(count > 0);
+            pooled += usize::from(count == 0 && ids.first != word(pool, 8));
+            nan += usize::from(range.is_nan());
+        }
+        assert!(high > 4 && low > 4 && forever > 0 && counted > 4 && pooled > 4 && nan > 0, "{high} {low} {forever} {counted} {pooled} {nan}");
+    }
 }
