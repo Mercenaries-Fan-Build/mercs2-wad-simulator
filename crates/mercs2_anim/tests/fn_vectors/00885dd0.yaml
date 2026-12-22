@@ -1,0 +1,29 @@
+name: "0x885DD0 (hkaAnimationControl constructor)"
+function: 0x00885dd0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# ECX = the object, [esp+4] = hkaAnimationBinding* (null: 0x885E1F skips the weights). The binding's +0 is the
+# animation; its +0x10 / +0x14 size two byte arrays (reserved through 0x88CEA0: 0x88CB70, memcpy, no free because of
+# bit 31) filled with 0xFF. The counts stay at 0..8.
+imports: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+args:
+  - {name: self, kind: this, size: 0x40}
+  - {name: binding, kind: ptr, to: bind}
+  - {name: bind, kind: heap, size: 0x18, fields: [{name: anim, offset: 0, kind: ptr, to: anim}]}
+  - {name: anim, kind: heap, size: 0x20, fields: [
+      {name: transforms, offset: 0x10, kind: int, min: 0, max: 8, edges: bounded},
+      {name: floats, offset: 0x14, kind: int, min: 0, max: 8, edges: bounded}]}
+capture: [this, "mem:0x0C000000:0x80"]
+cases:
+  - {anim: {transforms: 3, floats: 2}}
+  - {anim: {transforms: 0, floats: 0}}
+  - {anim: {transforms: 8, floats: 0}}
+  - {anim: {transforms: 0, floats: 5}}
+  - {binding: null}
+generate: {seed: 31, count: 20, edges: false}
