@@ -376,8 +376,12 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // `0x5E4E70`: argument 1 is a float (`0x59F780`); a bad read answers one nil and changes nothing. The clamp to 0..1, the
     // 1e-4 and 5 ms floors and the slow-motion flag bit are the host's (`sys_set_time_scale`); the answer is `true`.
     let h = host.clone();
+    let said = std::cell::Cell::new(false);
     b.real("SetTimeScale", lua.create_function(move |lua, args: MultiValue| {
         let Some([scale]) = super::number_args::<1>(lua, &args) else { return Ok(super::nil_unless(false)) };
+        if !said.replace(true) {
+            println!("[unported] 0x005E4F11 Sys.SetTimeScale: bit 2 of [[0x1175CDC]+0x40] (0.99999 > scale) is not kept");
+        }
         h.borrow_mut().sys_set_time_scale(scale);
         Ok(MultiValue::from_vec(vec![Value::Boolean(true)]))
     })?)?;
@@ -396,12 +400,16 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // `0x5E6070`: argument 1 is a boolean or nil (`0x59F6D0`: nil reads as false); any other value, or none, answers one nil and
     // changes nothing. A good read sets the settings block's `gameTutorials` through `0x634A30` and answers nothing.
     let h = host.clone();
+    let said = std::cell::Cell::new(false);
     b.real("SetTutorialsEnabled", lua.create_function(move |_, args: MultiValue| {
         let on = match args.into_iter().next() {
             Some(Value::Boolean(on)) => on,
             Some(Value::Nil) => false,
             _ => return Ok(super::nil_unless(false)),
         };
+        if !said.replace(true) {
+            println!("[unported] 0x00634A30 Sys.SetTutorialsEnabled: the settings setter for gameTutorials is the host's sys_set_tutorials_enabled");
+        }
         h.borrow_mut().sys_set_tutorials_enabled(on);
         Ok(super::nil_unless(true))
     })?)?;
