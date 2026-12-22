@@ -1,0 +1,98 @@
+name: the hibernation grid slot removal, 0x517EC0 (FUN_00517ec0), the swap-with-last of HibernationGrid::remove / ::moved
+function: 0x00517ec0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+# Instructions read this session (ghidra_disassemble, pc-v10). Caller: 0x516FD8 in 0x516F00 only (xref). ecx = the key, edx = an optional pointer to three bytes
+# (the removed entry's rings are copied there, 0x517F21..0x517F44), [esp+4] = the entity's SceneObject row (word at +0x18: low 12 bits = the index of the block that
+# holds its slot; the block is [0x1175DD8] + index * 0x1F0). Plain `ret` (cdecl); eax = the last block's new count (`mov eax,[esp+0x10]`, 0x518088).
+# Steps: ESI = the entity's block; EBX = the first slot j < count with key[j] == ecx (j = count when none); EDI = the last block of the chain from ESI (next at +0x1E8).
+#   The last block's count becomes count - 1 (0x517F47..0x517F54, stored at 0x51800D). Unless ESI is the last block and j is its last slot, the last slot of the last block
+#   (key, +0xA0 word, +0x120 byte, +0x1A0 word, +0x140 rings, +0x80 state, mask bit) is copied over slot j of ESI (0x517F68..0x518006).
+#   An emptied last block that is not its cell's head ([0x179C7B0] + [block+0x1E6] * 0x1F0): the predecessor in the cell's chain gets next 0 and the block is freed
+#   by 0x516240 (a SecuROM slot, native 0x53C090 in the dump: it calls 0x515F10, which searches the live-block list at 0xDD18E0, count [0xDD5764], then pushes
+#   (block - [0x1175DD8]) / 0x1F0 on the free stack [0x1175DDC] with count [0x1175DE0]; [0xDD5764] = 0 here, so the search finds nothing).
+#   When ESI is not the last block the moved entry's SceneObject row (container 0x17C02D8, via 0x5857E0) gets the low 12 bits of the entity's word at +0x18 (0x518064..0x51807E).
+#   The entity's word gets `or 0xFFF` (0x518082).
+# The spec keeps one pool (g_pool = g_heads: the heads are the first blocks of the pool) of three blocks: block 0 is cell 0's head, blocks 1 and 2 follow in its chain.
+#   Keys 0x100..0x102 are the rows the container holds (key table [0x100, 0x101, 0x102, -1], multiplier 1, size 4, capacity 4, shift 2, stride 0x20, flags bit 3 set so 0x5857E0 takes
+#   the probe 0x64A090): a moved entry's key is one of those. The explicit cases give a chain of one and of two blocks (a null next word), the entity in the middle block,
+#   a null out pointer, a count of 1 in the last block (the free), the removal of the last slot of a lone block.
+# Branches: ESI == EDI or not, j == last slot or not, the out pointer null / not, the emptied block freed (not the head) / the head kept, the key not found (the generated keys
+#   include slots the block lacks, but the row then reads past the entries: the test compares the found rows and the unchanged bytes of the others).
+args:
+  - {name: key, kind: int, reg: ecx, min: 256, max: 258, edges: bounded}
+  - {name: out3, kind: inout, size: 3, reg: edx}
+  - {name: ent, kind: inout, size: 0x20, fields: [{name: eword, offset: 0x18, kind: u16, min: 0, max: 2, default: 0, edges: bounded}]}
+  - {name: g_pool, kind: global, address: 0x01175DD8, size: 4, fields: [{name: pool_p, offset: 0, kind: ptr, to: blocks}]}
+  - {name: g_free, kind: global, address: 0x01175DDC, size: 8, fields: [{name: fstk_p, offset: 0, kind: ptr, to: fstk}, {name: fcount, offset: 4, kind: int, min: 1, max: 3, default: 2, edges: bounded}]}
+  - {name: g_heads, kind: global, address: 0x0179C7B0, size: 4, fields: [{name: heads_p, offset: 0, kind: ptr, to: blocks}]}
+  - {name: g_live, kind: global, address: 0x00DD5764, size: 4, fields: [{name: live, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: bounded}]}
+  - {name: g_flags, kind: global, address: 0x017C02E0, size: 4, fields: [{name: flags, offset: 0, kind: int, min: 8, max: 8, default: 8, edges: bounded}]}
+  - {name: g_cont, kind: global, address: 0x017C02F8, size: 0x1C, fields: [
+      {name: csize, offset: 0, kind: int, min: 4, max: 4, default: 4, edges: bounded},
+      {name: stride, offset: 4, kind: u16, min: 32, max: 32, default: 32, edges: bounded},
+      {name: shift, offset: 6, kind: u8, min: 2, max: 2, default: 2, edges: bounded},
+      {name: cap, offset: 8, kind: int, min: 4, max: 4, default: 4, edges: bounded},
+      {name: mult, offset: 0xC, kind: int, min: 1, max: 1, default: 1, edges: bounded},
+      {name: keys_p, offset: 0x14, kind: ptr, to: tbl},
+      {name: chunks_p, offset: 0x18, kind: ptr, to: chunks}]}
+  - {name: tbl, kind: heap, size: 16, fields: [
+      {name: t0, offset: 0, kind: int, min: 256, max: 256, default: 256, edges: bounded},
+      {name: t1, offset: 4, kind: int, min: 257, max: 257, default: 257, edges: bounded},
+      {name: t2, offset: 8, kind: int, min: 258, max: 258, default: 258, edges: bounded},
+      {name: t3, offset: 12, kind: int, min: -1, max: -1, default: -1, edges: bounded}]}
+  - {name: chunks, kind: heap, size: 4, fields: [{name: chunk0, offset: 0, kind: ptr, to: rowbuf}]}
+  - {name: rowbuf, kind: heap, size: 128, fields: [
+      {name: w0, offset: 0x18, kind: u16}, {name: w1, offset: 0x38, kind: u16}, {name: w2, offset: 0x58, kind: u16}, {name: w3, offset: 0x78, kind: u16}]}
+  - {name: fstk, kind: heap, size: 16}
+  - {name: blocks, kind: heap, size: 1488, fields: [
+      {name: a_k0, offset: 0x000, kind: int, min: 256, max: 258, edges: bounded}, {name: a_k1, offset: 0x004, kind: int, min: 256, max: 258, edges: bounded},
+      {name: a_k2, offset: 0x008, kind: int, min: 256, max: 258, edges: bounded}, {name: a_k3, offset: 0x00C, kind: int, min: 256, max: 258, edges: bounded},
+      {name: a_s0, offset: 0x80, kind: u8}, {name: a_s1, offset: 0x81, kind: u8}, {name: a_s2, offset: 0x82, kind: u8}, {name: a_s3, offset: 0x83, kind: u8},
+      {name: a_q0, offset: 0xA0, kind: int}, {name: a_q1, offset: 0xA4, kind: int}, {name: a_q2, offset: 0xA8, kind: int}, {name: a_q3, offset: 0xAC, kind: int},
+      {name: a_y0, offset: 0x120, kind: u8}, {name: a_y1, offset: 0x121, kind: u8}, {name: a_y2, offset: 0x122, kind: u8}, {name: a_y3, offset: 0x123, kind: u8},
+      {name: a_r0, offset: 0x140, kind: u16}, {name: a_r1, offset: 0x142, kind: u16}, {name: a_r2, offset: 0x144, kind: u16}, {name: a_r3, offset: 0x146, kind: u16},
+      {name: a_r4, offset: 0x148, kind: u16}, {name: a_r5, offset: 0x14A, kind: u16},
+      {name: a_b0, offset: 0x1A0, kind: u16}, {name: a_b1, offset: 0x1A2, kind: u16}, {name: a_b2, offset: 0x1A4, kind: u16}, {name: a_b3, offset: 0x1A6, kind: u16},
+      {name: a_mask, offset: 0x1E0, kind: int, min: 0, max: 15, edges: bounded}, {name: a_cnt, offset: 0x1E4, kind: u16, min: 1, max: 4, default: 4, edges: bounded},
+      {name: a_next, offset: 0x1E8, kind: ptr, to: blocks, at: 0x1F0},
+      {name: b_k0, offset: 0x1F0, kind: int, min: 256, max: 258, edges: bounded}, {name: b_k1, offset: 0x1F4, kind: int, min: 256, max: 258, edges: bounded},
+      {name: b_k2, offset: 0x1F8, kind: int, min: 256, max: 258, edges: bounded}, {name: b_k3, offset: 0x1FC, kind: int, min: 256, max: 258, edges: bounded},
+      {name: b_s0, offset: 0x270, kind: u8}, {name: b_s1, offset: 0x271, kind: u8}, {name: b_s2, offset: 0x272, kind: u8}, {name: b_s3, offset: 0x273, kind: u8},
+      {name: b_q0, offset: 0x290, kind: int}, {name: b_q1, offset: 0x294, kind: int}, {name: b_q2, offset: 0x298, kind: int}, {name: b_q3, offset: 0x29C, kind: int},
+      {name: b_y0, offset: 0x310, kind: u8}, {name: b_y1, offset: 0x311, kind: u8}, {name: b_y2, offset: 0x312, kind: u8}, {name: b_y3, offset: 0x313, kind: u8},
+      {name: b_r0, offset: 0x330, kind: u16}, {name: b_r1, offset: 0x332, kind: u16}, {name: b_r2, offset: 0x334, kind: u16}, {name: b_r3, offset: 0x336, kind: u16},
+      {name: b_r4, offset: 0x338, kind: u16}, {name: b_r5, offset: 0x33A, kind: u16},
+      {name: b_b0, offset: 0x390, kind: u16}, {name: b_b1, offset: 0x392, kind: u16}, {name: b_b2, offset: 0x394, kind: u16}, {name: b_b3, offset: 0x396, kind: u16},
+      {name: b_mask, offset: 0x3D0, kind: int, min: 0, max: 15, edges: bounded}, {name: b_cnt, offset: 0x3D4, kind: u16, min: 1, max: 4, default: 4, edges: bounded},
+      {name: b_next, offset: 0x3D8, kind: ptr, to: blocks, at: 0x3E0},
+      {name: c_k0, offset: 0x3E0, kind: int, min: 256, max: 258, edges: bounded}, {name: c_k1, offset: 0x3E4, kind: int, min: 256, max: 258, edges: bounded},
+      {name: c_k2, offset: 0x3E8, kind: int, min: 256, max: 258, edges: bounded}, {name: c_k3, offset: 0x3EC, kind: int, min: 256, max: 258, edges: bounded},
+      {name: c_s0, offset: 0x460, kind: u8}, {name: c_s1, offset: 0x461, kind: u8}, {name: c_s2, offset: 0x462, kind: u8}, {name: c_s3, offset: 0x463, kind: u8},
+      {name: c_q0, offset: 0x480, kind: int}, {name: c_q1, offset: 0x484, kind: int}, {name: c_q2, offset: 0x488, kind: int}, {name: c_q3, offset: 0x48C, kind: int},
+      {name: c_y0, offset: 0x500, kind: u8}, {name: c_y1, offset: 0x501, kind: u8}, {name: c_y2, offset: 0x502, kind: u8}, {name: c_y3, offset: 0x503, kind: u8},
+      {name: c_r0, offset: 0x520, kind: u16}, {name: c_r1, offset: 0x522, kind: u16}, {name: c_r2, offset: 0x524, kind: u16}, {name: c_r3, offset: 0x526, kind: u16},
+      {name: c_r4, offset: 0x528, kind: u16}, {name: c_r5, offset: 0x52A, kind: u16},
+      {name: c_b0, offset: 0x580, kind: u16}, {name: c_b1, offset: 0x582, kind: u16}, {name: c_b2, offset: 0x584, kind: u16}, {name: c_b3, offset: 0x586, kind: u16},
+      {name: c_mask, offset: 0x5C0, kind: int, min: 0, max: 15, edges: bounded}, {name: c_cnt, offset: 0x5C4, kind: u16, min: 1, max: 4, default: 4, edges: bounded}]}
+capture: ["eax", "out:out3", "out:blocks", "out:ent", "out:fstk", "out:g_free", "out:rowbuf"]
+cases:
+  # one block: the entity's block is the last (a_next 0); the first slot, a middle slot, the last slot (the `jz 0x51800A` skip).
+  - {key: 256, ent: {eword: 0}, blocks: {a_next: 0, a_cnt: 4, a_k0: 256, a_k1: 257, a_k2: 258, a_k3: 256}}
+  - {key: 258, ent: {eword: 0}, blocks: {a_next: 0, a_cnt: 4, a_k0: 256, a_k1: 257, a_k2: 258, a_k3: 256}}
+  - {key: 256, ent: {eword: 0}, blocks: {a_next: 0, a_cnt: 4, a_k0: 257, a_k1: 258, a_k2: 257, a_k3: 256}}
+  # a lone block with one entry: the head is emptied and kept (the `cmp eax,edi; jz 0x51805F`).
+  - {key: 256, ent: {eword: 0}, blocks: {a_next: 0, a_cnt: 1, a_k0: 256}}
+  # two blocks, a null out pointer: the head's slot takes the last slot of block 1; block 1 keeps a count of 3.
+  - {key: 257, out3: null, ent: {eword: 0}, blocks: {a_cnt: 4, a_k0: 256, a_k1: 257, a_k2: 258, a_k3: 256, b_next: 0, b_cnt: 4, b_k0: 258, b_k1: 257, b_k2: 256, b_k3: 258}}
+  # two blocks, block 1 has one entry: it is emptied, unlinked from the head and freed.
+  - {key: 257, ent: {eword: 0}, blocks: {a_cnt: 4, a_k0: 256, a_k1: 257, a_k2: 258, a_k3: 256, b_next: 0, b_cnt: 1, b_k0: 258}}
+  # the entity in block 1 of two, its slot the last of the last block.
+  - {key: 258, ent: {eword: 1}, blocks: {a_cnt: 4, b_next: 0, b_cnt: 2, b_k0: 257, b_k1: 258}}
+  # three blocks, the entity in the middle block; and in the last block with one entry (freed).
+  - {key: 257, ent: {eword: 1}, blocks: {b_cnt: 3, b_k0: 256, b_k1: 257, b_k2: 258, c_cnt: 2, c_k0: 258, c_k1: 256}}
+  - {key: 258, ent: {eword: 2}, blocks: {c_cnt: 1, c_k0: 258}}
+generate: {seed: 517, count: 50, edges: false}
