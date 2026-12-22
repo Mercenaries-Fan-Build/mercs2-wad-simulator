@@ -1,0 +1,25 @@
+# 0x4CB1C0: the decaltable type class's create slot (vtable 0xBB0E74 + 0x1C = 0xBB0E90), 37 bytes, `ret 4`.
+# Stack argument: [esp+4] = a pointer to the 8-byte key {k0, k1}. It pushes 1 and 0x50, calls the allocator
+# 0x84AC20 (EAX = 0, ECX = 0), and with a block in EAX calls 0x45DB00 with ECX = the key pointer (0x4CB1D8; the block is
+# EAX); a null block gives EAX = 0 (0x4CB1E0). Answers EAX = the block. 0x45DB00 runs as the exe has it and stores the
+# block in [0x1175984].
+# The allocator 0x84AC20 is the bump allocator (size = first stack argument: the call pushes 0x50 after 1); its first
+# block is 0x0C000000 in every case (004d49e0.yaml), and it zeroes the block, so the block's own flags word is 0 and
+# the +0x16 word the port gets is 0. The null branch (0x4CB1D2 taken) needs an allocator that fails: the bump allocator
+# does not, so that branch is not reached by any case (coverage 11/13 in fn-spec, the two instructions are 0x4CB1E0/E2).
+# Compared: EAX, [0x1175984], the 0x50 bytes of the block.
+# Thread: not read to a thread (INFERRED: the loading thread); no x87 or SSE arithmetic.
+function: 0x004cb1c0
+name: decaltable type class create slot (FUN_004CB1C0)
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+args:
+  - {name: key, kind: in, size: 0x10, fields: [{name: k0, offset: 0, kind: int}, {name: k1, offset: 4, kind: int}]}
+capture: [eax, "mem:0x01175984:4", "mem:0x0C000000:0x50"]
+generate: {seed: 4, count: 60, edges: true}
