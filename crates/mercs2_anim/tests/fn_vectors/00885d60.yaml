@@ -1,0 +1,29 @@
+name: "0x885D60 (remove a listener from a control)"
+function: 0x00885d60
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# ECX = control, [esp+4] = listener; list at +0x2C / +0x30. Found: the count drops and the last entry moves into the
+# hole. Not found (0x885D80): the count still drops and the last entry is written at index -1, so data points 4 bytes
+# into the buffer. A count of 0 ends at -1 (the port cannot hold that; its test compares only the entries).
+args:
+  - {name: self, kind: this, size: 0x40, fields: [
+      {name: data, offset: 0x2C, kind: ptr, to: arr, at: 4},
+      {name: count, offset: 0x30, kind: int, min: 0, max: 4, edges: none}]}
+  - {name: listener, kind: int, min: 1, max: 6, edges: bounded}
+  - {name: arr, kind: heap, size: 20, fields: [
+      {name: front, offset: 0, kind: int, default: "0x55555555", edges: none, min: 0, max: 0},
+      {name: e0, offset: 4, kind: int, min: 1, max: 4, edges: bounded},
+      {name: e1, offset: 8, kind: int, min: 1, max: 4, edges: bounded},
+      {name: e2, offset: 12, kind: int, min: 1, max: 4, edges: bounded},
+      {name: e3, offset: 16, kind: int, min: 1, max: 4, edges: bounded}]}
+capture: [this, "out:arr"]
+cases:
+  - {self: {count: 4}, listener: 1, arr: {e0: 1, e1: 2, e2: 3, e3: 4}}
+  - {self: {count: 4}, listener: 4, arr: {e0: 1, e1: 2, e2: 3, e3: 4}}
+  - {self: {count: 3}, listener: 2, arr: {e0: 1, e1: 2, e2: 3, e3: 4}}
+  - {self: {count: 4}, listener: 3, arr: {e0: 3, e1: 2, e2: 3, e3: 1}}
+  - {self: {count: 4}, listener: 6, arr: {e0: 1, e1: 2, e2: 3, e3: 4}}
+  - {self: {count: 1}, listener: 5, arr: {e0: 1}}
+  - {self: {count: 0}, listener: 1, arr: {e0: 1}}
+generate: {seed: 23, count: 60, edges: false}
