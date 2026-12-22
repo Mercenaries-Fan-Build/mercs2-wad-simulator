@@ -12,7 +12,7 @@
 //! manager `0x1FFDFF10`) where the reimplementation's data carries none, as each field says.
 
 use super::motion::Motion;
-use super::x87::{fdiv, fmul, ld, st};
+use super::x87::{ld, st};
 
 /// `hkStepInfo` (`hkpWorld` `+0x190`, copied to the collision input's `+0x50`): the step's start and
 /// end on the simulation's clock, its length and that length's inverse.
@@ -119,13 +119,13 @@ impl SolverInfo {
     /// (`0x8D5F80`–`0x8D5FF1`; `de fb` at `0x8D5FB1` is st(3)/st(0), `de f2` at `0x8D5FC2` st(0)/st(2)).
     pub fn set_tau_and_damping(&mut self, tau: f32, damping: f32) {
         self.tau = tau;
-        let friction_tau = st(fmul(0.5, ld(tau)));
+        let friction_tau = st(0.5 * ld(tau));
         self.friction_tau = friction_tau;
         self.damping = damping;
-        self.damp_div_tau = st(fdiv(ld(damping), ld(tau)));
-        self.damp_div_friction_tau = st(fdiv(ld(damping), ld(friction_tau)));
-        self.tau_div_damp = st(fdiv(ld(tau), ld(damping)));
-        self.friction_tau_div_damp = st(fdiv(ld(friction_tau), ld(damping)));
+        self.damp_div_tau = st(ld(damping) / ld(tau));
+        self.damp_div_friction_tau = st(ld(damping) / ld(friction_tau));
+        self.tau_div_damp = st(ld(tau) / ld(damping));
+        self.friction_tau_div_damp = st(ld(friction_tau) / ld(damping));
         self.integrate_velocity_factor = [self.tau_div_damp; 4];
         self.inv_integrate_velocity_factor = [self.damp_div_tau; 4];
     }
