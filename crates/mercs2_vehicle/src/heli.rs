@@ -1056,4 +1056,71 @@ mod fn_vectors {
         assert_eq!(excluded, seen[4], "the excluded rows are exactly the count-0 rows with a byte above 1");
         assert_eq!(excluded, 1, "the open part is the one explicit case (byte 200)");
     }
+
+    /// `0x4514A0`, `HeliActor::driverless_inputs(table, clock)`. The exe reads the actor in `esi` (its `+0x68` has-driver byte,
+    /// `+0x4C` ground time) and the clock global `0xDFBD84`; it writes the drift `+0x5C`, `+0x60`, `+0x64` and nothing else.
+    /// The noise table is the global `0xF81B90` (poked by the spec, the port's `NOISE_TABLE`). Three branches of the exe
+    /// function are counted (has-driver zero, ground-time zero, computed); the clamps to [-1, 1] must be hit by some row.
+    /// All 208 returned rows are compared; the spec's comments name the case that reaches each branch.
+    #[test]
+    fn fn_004514a0_driverless_inputs() {
+        let (v, other) = returned_cases(include_str!("../tests/fn_vectors/004514a0.vec"), "0x004514a0");
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), other), (208, 0));
+        let table = noise_table();
+        let mut seen = [0usize; 3];
+        let mut clamp_hits = [0usize; 2];
+        for c in ok {
+            let (inb, outb) = (&c.inputs[0], &c.outputs[0]);
+            let clock_bits = c.input_u32(1);
+            let clock = f32::from_bits(clock_bits);
+            let ground = f32::from_bits(word(inb, 0x4C));
+            let has_driver = inb[0x68] != 0;
+            let mut a = HeliActor {
+                inputs: [0.0; 4],
+                climb: 0.0,
+                rotor: 0.0,
+                spin: 0,
+                state: 0,
+                crashing: false,
+                hit: false,
+                ground_time: ground,
+                air_time: 0.0,
+                sway: [0.0; 2],
+                drift: [0.0; 3],
+                has_driver,
+                record: [0.0; 20],
+                kick_back: false,
+                sway_params: [0.0; 5],
+                hit_time: 0.0,
+                rotor_height: 0.0,
+                rest_check: false,
+                flag_e5: false,
+                guid: 0,
+            };
+            a.driverless_inputs(&table, clock);
+            let snan = row_has_snan(&[word(inb, 0x4C), clock_bits]);
+            for (i, off) in [0x5C, 0x60, 0x64].into_iter().enumerate() {
+                assert!(same_f32(a.drift[i], word(outb, off), snan), "case {} drift[{i}] clock {clock:?} = {:?}", c.index, a.drift[i]);
+            }
+            assert_eq!(outb[..0x5C], inb[..0x5C], "case {} bytes before the drift", c.index);
+            assert_eq!(outb[0x68..], inb[0x68..], "case {} bytes after the drift", c.index);
+            if has_driver {
+                seen[0] += 1;
+            } else if ground > 0.5 {
+                seen[1] += 1;
+            } else {
+                seen[2] += 1;
+            }
+            for d in a.drift {
+                if d == -1.0 {
+                    clamp_hits[0] += 1;
+                } else if d == 1.0 {
+                    clamp_hits[1] += 1;
+                }
+            }
+        }
+        assert!(seen.iter().all(|&n| n > 0), "a branch is not reached: {seen:?}");
+        assert!(clamp_hits.iter().all(|&n| n > 0), "a clamp is not reached: {clamp_hits:?}");
+    }
 }
