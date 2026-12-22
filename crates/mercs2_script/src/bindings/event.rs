@@ -657,10 +657,10 @@ fn parse_health(params: &Table, host: &SharedHost) -> LuaResult<HealthParse> {
     if sentinel {
         return Ok(HealthParse::Unanswered("a roster sentinel subject (every character) is not ported"));
     }
-    // `0x5F1530` (`0x5F1618`-`0x5F1650`): a node other than `*` needs the object's NodeHealth rows (`0x649440`), else
-    // "Nodehealth not found" (`0xBBAFBC`) and the parse is false.
-    if node != 0 && node != NODE_ANY && host.borrow().object_part_healths(subject).is_none() {
-        eprintln!("[ObjectHealth] Nodehealth not found: guid {subject:#x} has no node health rows (0xBBAFBC): Event.Create returns nil");
+    // `0x5F1530` (`0x5F1618`-`0x5F1650`): a node other than `*` is looked up in the object's NodeHealth (`0x649440`),
+    // else "Nodehealth not found" (`0xBBAFBC`) and the parse is false.
+    if node != 0 && node != NODE_ANY && !host.borrow().object_has_node_health(subject, node) {
+        eprintln!("[ObjectHealth] Nodehealth not found: guid {subject:#x} has no node {node:#x} (0xBBAFBC): Event.Create returns nil");
         return Ok(HealthParse::Rejected);
     }
     Ok(HealthParse::Answered(HealthCondition { subject, threshold, flags: health_op_flags(&op), node }))
