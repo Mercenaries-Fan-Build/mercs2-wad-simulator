@@ -163,9 +163,9 @@ fn fn_008a81b0_box_positive_extent() {
         let snan = support::has_signalling(this, &[0x20, 0x24, 0x28, 0x2c]);
         let shape = BoxShape { radius: 0.0, half_extents: he };
         let got = shape.positive_extent();
-        for k in 0..4 {
+        for (k, lane) in got.iter().enumerate() {
             let exe = support::quiet_if(snan, support::word(support::out(c, 0), 4 * k));
-            assert_eq!(support::quiet_if(snan, got[k].to_bits()), exe, "case {} lane {k}", c.index);
+            assert_eq!(support::quiet_if(snan, lane.to_bits()), exe, "case {} lane {k}", c.index);
         }
     }
 }
@@ -177,8 +177,8 @@ fn fn_008a82e0_box_centre() {
     let shape = BoxShape::new([1.0, 2.0, 3.0, 0.0], 0.0);
     for c in &v.cases {
         let got = shape.centre();
-        for k in 0..4 {
-            assert_eq!(got[k].to_bits(), support::word(support::out(c, 0), 4 * k), "case {} lane {k}", c.index);
+        for (k, lane) in got.iter().enumerate() {
+            assert_eq!(lane.to_bits(), support::word(support::out(c, 0), 4 * k), "case {} lane {k}", c.index);
         }
     }
 }
@@ -190,8 +190,8 @@ fn fn_008a91e0_sphere_centre() {
     let shape = SphereShape { radius: 1.0 };
     for c in &v.cases {
         let got = shape.centre();
-        for k in 0..4 {
-            assert_eq!(got[k].to_bits(), support::word(support::out(c, 0), 4 * k), "case {} lane {k}", c.index);
+        for (k, lane) in got.iter().enumerate() {
+            assert_eq!(lane.to_bits(), support::word(support::out(c, 0), 4 * k), "case {} lane {k}", c.index);
         }
     }
 }
@@ -203,8 +203,8 @@ fn fn_008a9200_sphere_positive_extent() {
     let shape = SphereShape { radius: 1.0 };
     for c in &v.cases {
         let got = shape.positive_extent();
-        for k in 0..4 {
-            assert_eq!(got[k].to_bits(), support::word(support::out(c, 0), 4 * k), "case {} lane {k}", c.index);
+        for (k, lane) in got.iter().enumerate() {
+            assert_eq!(lane.to_bits(), support::word(support::out(c, 0), 4 * k), "case {} lane {k}", c.index);
         }
     }
 }
@@ -336,6 +336,10 @@ fn fn_008e9730_ragdoll_limits_constraint_info() {
     let info = JointData::RagdollLimits(RagdollLimits::new()).info();
     for c in &v.cases {
         let out = support::out(c, 0);
+        // 0x8F5310's own words, which the port's ConstraintInfo has no field for: +0 is zeroed, +0x14 is the stream size it was
+        // given (0xAC), +0x10 the stream's address (the emulator's, not compared).
+        assert_eq!(support::word(out, 0), 0, "case {} info + 0", c.index);
+        assert_eq!(support::word(out, 0x14), 0xac, "case {} stream size", c.index);
         assert_eq!(support::word(out, 4) as usize, info.schema_bytes, "case {} sizeOfSchemas", c.index);
         assert_eq!(support::word(out, 8) as usize, info.solver_results, "case {} numSolverResults", c.index);
         assert_eq!(support::word(out, 0xc) as usize, info.elem_temps, "case {} numSolverElemTemps", c.index);
