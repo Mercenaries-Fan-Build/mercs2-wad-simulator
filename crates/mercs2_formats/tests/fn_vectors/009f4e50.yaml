@@ -1,0 +1,23 @@
+# Written by hand: the wavelet twin of 0x9F1FF0, with the block count read from [+0x4C] (no division) and the spans of
+# FUN_009f4d70 over the u32 block table `tbl` at [+0x58] + [+0x48] (0).
+# Reads: ecx = the wavelet object (ebp): [+0x48] 0, [+0x4C] blockCount, [+0x50] quantIdx, [+0x54] end, [+0x58] the address of `tbl`.
+# Per block index (esi, unsigned loop): total = span(index).size + ((quantIdx + 15) & ~15) + 0x60, plus span(index + 1).size when
+# index < blockCount - 1; kept if larger (signed: JLE at 0x9F4EC2). eax = that maximum, 0 for blockCount 0 (the JBE at 0x9F4E64).
+# blockCount is at most 7 and the table holds 16 u32, so every read stays inside it.
+# Case 1 {cnt 0} the no-block exit; cnt 1 the one-block loop with no next block; cnt 3 two next-block adds; the signed
+# compare is exercised by the random totals (end and quant random over the whole range).
+function: 0x009f4e50
+name: fn_009f4e50
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x70, fields: [{name: tab, offset: 0x48, kind: int, min: 0, max: 0, default: 0, edges: none}, {name: cnt, offset: 0x4c, kind: int, min: 0, max: 7, default: 3, edges: bounded}, {name: quant, offset: 0x50, kind: int, default: 0x13}, {name: end, offset: 0x54, kind: int, default: 0x300}, {name: data, offset: 0x58, kind: ptr, to: tbl}]}
+  - {name: tbl, kind: heap, size: 0x40}
+capture: [eax]
+cases:
+  - {ecx: {cnt: 0}}
+  - {ecx: {cnt: 1}}
+  - {ecx: {cnt: 3}}
+  - {ecx: {cnt: 7, quant: 0xFFFFFFF0, end: 0x7FFFFFF0}}
+  - {ecx: {cnt: 2, quant: 0x7FFFFFF0, end: 0x80000000}}
+generate: {seed: 5, count: 100, edges: true}
