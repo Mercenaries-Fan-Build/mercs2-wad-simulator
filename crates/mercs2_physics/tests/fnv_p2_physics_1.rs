@@ -83,7 +83,8 @@ mod support {
     }
 }
 
-use mercs2_physics::hkp::body::{matrix_to_transform, Cinfo};
+use mercs2_formats::phy2_wrapper::Node;
+use mercs2_physics::hkp::body::{matrix_to_transform, node_local_matrix, Cinfo};
 use mercs2_physics::hkp::motion::Motion;
 use mercs2_physics::hkp::ufloat8::encode;
 use support::{assert_agree, lanes, load, put_lanes, put_u32, returned, signalling_nan_row, word};
@@ -253,5 +254,41 @@ fn fn_008d4ad0_fills_the_cinfo_with_the_identity_inertia_and_the_defaults() {
         port[0xB0] = cinfo.motion_type;
         port[0xB3] = cinfo.quality as u8;
         assert_agree(exe, &port, signalling_nan_row(c));
+    }
+}
+
+/// `0x0041BE30(quaternion in eax, translation in edi, matrix out esi)`, cdecl: a node's local matrix. It normalises the
+/// quaternion and turns it into the rotation through the two D3DX imports (run by the emulator from the library), then
+/// writes the translation's three floats at `+0x30`..`+0x38` and 1.0 at `+0x3C`. The port's [`node_local_matrix`] takes the
+/// node's rotation (`+0x10`) and translation (`+0x04`); the test builds that node from the vectors' inputs and compares the
+/// whole 0x40-byte matrix. `eax` ends as the matrix pointer (a harness address), not compared.
+#[test]
+fn fn_0041be30_builds_the_node_matrix_from_its_quaternion_and_translation() {
+    let v = load(include_str!("fn_vectors/0041be30.vec"), "0x0041be30");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (61, 0));
+    for c in ok {
+        let node = Node {
+            translation: [
+                f32::from_bits(word(&c.inputs[1], 0)),
+                f32::from_bits(word(&c.inputs[1], 4)),
+                f32::from_bits(word(&c.inputs[1], 8)),
+            ],
+            rotation: lanes(&c.inputs[0], 0),
+            hash: 0,
+            hier_index: 0,
+            mass: None,
+            shape: None,
+            joint: None,
+            parent: None,
+            first_child: None,
+            next_sibling: None,
+        };
+        let m = node_local_matrix(&node);
+        let mut port = vec![0u8; 0x40];
+        for (i, lane) in m.iter().enumerate() {
+            put_u32(&mut port, 4 * i, lane.to_bits());
+        }
+        assert_agree(&c.outputs[0], &port, signalling_nan_row(c));
     }
 }
