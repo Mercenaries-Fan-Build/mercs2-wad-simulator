@@ -310,6 +310,9 @@ impl RuntimeSpawner {
     /// both comparisons inclusive. With no anchors the minimum distance is 0.
     pub fn in_active_range(&self, pos: Vec3, cameras: &[Vec3], players: &[Vec3]) -> bool {
         let r2 = self.active_radius * self.active_radius;
+        // FUN_004E38D0's sums (2D at 0x505D20 / 0x505830: dx^2 + dz^2; 3D at 0x505650 and the 0x50D95B body:
+        // (dx^2 + dz^2) + dy^2) and its min (`if (new < cur) cur = new`, the first value is the start): a NaN first
+        // anchor stays the minimum, where `f32::min` would skip it. An empty list keeps XMM0 = 0.0 (XORPS at 0x4E38EC).
         let min = |anchors: &[Vec3], flat: bool| {
             anchors
                 .iter()
@@ -318,10 +321,10 @@ impl RuntimeSpawner {
                     if flat {
                         d.x * d.x + d.z * d.z
                     } else {
-                        d.length_squared()
+                        d.x * d.x + d.z * d.z + d.y * d.y
                     }
                 })
-                .fold(None, |m: Option<f32>, d| Some(m.map_or(d, |m| m.min(d))))
+                .reduce(|m, d| if d < m { d } else { m })
                 .unwrap_or(0.0)
         };
         match self.radius_type {
