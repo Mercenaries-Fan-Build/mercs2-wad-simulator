@@ -1122,7 +1122,7 @@ mod tests {
 /// each returned case's inputs go to the port's item, and every captured output is compared bit for bit.
 #[cfg(test)]
 mod fn_vectors {
-    use super::{aabb, box_properties, rotate_tensor, scale, scale_properties, shift_from_center, shift_to_center, sphere, MassProperties, Mat34};
+    use super::{aabb, box_properties, collision_spheres, rotate_tensor, scale, scale_properties, shift_from_center, shift_to_center, sphere, MassProperties, Mat34};
     use mercs2_formats::fn_vectors::{End, Vectors};
 
     /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
@@ -1340,6 +1340,46 @@ mod fn_vectors {
             let float_offsets = [0, 4, 8, 12];
             compare(&center_bytes, &c.outputs[0], &input_words, &float_offsets, c.index);
             compare(&extent_bytes, &c.outputs[1], &input_words, &float_offsets, c.index);
+        }
+    }
+
+    /// 0x8BAD00 (`inertia::collision_spheres`, thiscall on the shape): each vertex with w = the radius, sixteen bytes a
+    /// vertex, written from the output pointer. The shape's fields are the spec's: the radius, the blocks (the heap
+    /// argument) and the count. The spec generates the count 0..=8 only (its comment). The output's unwritten bytes are the
+    /// fill the spec gives (0xCD), and the test checks them too.
+    #[test]
+    fn fn_008bad00_collision_spheres() {
+        let v = load(include_str!("../../tests/fn_vectors/008bad00.vec"), "0x008bad00");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every case returns");
+        assert!(!ok.is_empty());
+        for c in ok {
+            let this = &c.inputs[0];
+            let rot = &c.inputs[2];
+            let n = i32::from_le_bytes([this[0x4C], this[0x4D], this[0x4E], this[0x4F]]);
+            let blocks_read = (n.max(0) as usize).div_ceil(4);
+            let blocks: Vec<[[f32; 4]; 3]> = rot
+                .chunks_exact(0x30)
+                .map(|b| [0, 1, 2].map(|r| [0, 1, 2, 3].map(|k| f32_at(b, 16 * r + 4 * k))))
+                .collect();
+            let shape = crate::hkp::shape::ConvexVerticesShape {
+                radius: f32_at(this, 0x10),
+                aabb_half_extents: [0.0; 4],
+                aabb_center: [0.0; 4],
+                rotated_vertices: blocks,
+                num_vertices: n,
+                plane_equations: Vec::new(),
+            };
+            let out = &c.outputs[0];
+            let mut port = vec![0xCD; out.len()];
+            for (i, s) in collision_spheres(&shape).iter().enumerate() {
+                let bytes: Vec<u8> = s.iter().flat_map(|x| x.to_le_bytes()).collect();
+                port[16 * i..16 * i + 16].copy_from_slice(&bytes);
+            }
+            let mut input_words = words(&this[..0x50]);
+            input_words.extend(words(&rot[..0x30 * blocks_read]));
+            let float_offsets: Vec<usize> = (0..out.len()).step_by(4).collect();
+            compare(&port, out, &input_words, &float_offsets, c.index);
         }
     }
 
