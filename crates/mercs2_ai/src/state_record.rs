@@ -115,6 +115,15 @@ impl AiWorld {
         }
     }
 
+    /// The manager's agent of `guid` (`0x58DBB0`, x360 `FUN_822F8900`): the record's agent while its state is 1, else none.
+    /// The exe takes the hash slot of the guid (`0x8242B0` over `+0x14C8`, 0x400 slots), and answers null for the miss
+    /// entry, for a record whose type nibble is not 1 and for one with no agent. The PC body is behind SecuROM; the x360 one
+    /// is native and the PC callers use it the same way.
+    pub fn full_agent(&self, guid: u32) -> Option<&Agent> {
+        let record = self.state_record(guid)?;
+        (record.state() == STATE_FULL).then_some(record.agent).flatten().map(|handle| self.agent(handle))
+    }
+
     /// The agent a record points at.
     pub fn agent(&self, handle: AgentHandle) -> &Agent {
         &self.agents[handle.0 as usize]
@@ -249,6 +258,20 @@ mod tests {
         ai.request_full_agent(0x4004_B451, AgentReadiness::Ready, &mut b).unwrap();
         assert_eq!((ai.records.len(), ai.agents.len()), (1, 1));
         assert!(ai.agent_list.is_empty(), "the list is the sweep's");
+    }
+
+    /// `0x58DBB0`: a guid with a full agent answers it, one with a lite record or none answers nothing.
+    #[test]
+    fn the_managers_agent_of_a_guid_is_the_full_one_only() {
+        let mut ai = AiWorld::new();
+        let mut rng = Lcg::game();
+        let mut b = AgentBuild { rng: &mut rng, inputs: &no_world };
+        ai.request_full_agent(7, AgentReadiness::Ready, &mut b).unwrap();
+        ai.request_full_agent(8, AgentReadiness::NotReady, &mut b).unwrap();
+        assert_eq!(ai.full_agent(7).map(|a| a.guid), Some(7));
+        assert!(ai.full_agent(8).is_none(), "pending: no agent yet");
+        assert!(ai.full_agent(9).is_none(), "no record");
+        assert_eq!(ai.full_agent(7).unwrap().infractions, crate::agent::Infractions::default(), "nothing witnessed: seven zero slots");
     }
 
     #[test]
