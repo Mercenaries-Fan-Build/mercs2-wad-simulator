@@ -15,6 +15,8 @@ pub const ELEMENT_COUNT: usize = 0x400;
 /// Object offset of element 0.
 pub const ELEMENT_BASE: usize = 0x30;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 /// The single-precision `1.0` at `[0x00B9B664]` (bytes `0000803F`).
 pub const ONE_BITS: u32 = 0x3F80_0000;
 
@@ -131,8 +133,25 @@ pub fn write_command_type3(
 /// One element of the array at object offset `+0x30` (`0x1B0` bytes); only the fields the ported methods touch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Element {
+    /// Element `+0x1A0` (object `+0x1D0` for element 0): `0xFFFF` after `0x4AD650`.
+    pub mask: u16,
     /// Element `+0x1A2` (object `+0x1D2` for element 0): the blend word `0x4AE6C0` selects.
     pub blend: u16,
+}
+
+static ELEMENT_RECORD_LOGGED: AtomicBool = AtomicBool::new(false);
+
+impl Element {
+    /// `0x004AD650` (`ecx` = the element): the record at element `+0x20` is initialised by `0x84E180` (not ported: one
+    /// `[unported]` line is printed for the whole run and its writes are left out), then the word at element `+0x1A0` is
+    /// set to `0xFFFF` and the word at `+0x1A2` to `default_blend`, the word at `[0x0196DCA8]`.
+    pub fn construct(&mut self, default_blend: u16) {
+        if !ELEMENT_RECORD_LOGGED.swap(true, Ordering::Relaxed) {
+            println!("[unported] 0x0084E180 element record initialiser (element +0x20..+0x1A0)");
+        }
+        self.mask = 0xFFFF;
+        self.blend = default_blend;
+    }
 }
 
 /// The four blend words the render core keeps for modes 1..=4 (`[0x0144ED08]`, `[0x0144E9E0]`, `[0x0144EBF8]`,
@@ -157,12 +176,23 @@ pub struct RenderStats {
 /// The PgScaleform object (see the module doc), the fields the ported methods touch.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PgScaleform {
+    /// `+0`: the vtable pointer.
+    pub vtable: u32,
+    /// `+4`, `+8`, `+0xC`: the interface identity words and the reference count the header constructor `0x46AB30` writes.
+    pub ident: [u32; 3],
     /// `+0x10`: the double-buffer index, 0 or 1.
     pub buffer_index: u32,
     /// `+0x14`, two words: the element count of each half of the double buffer.
     pub element_counts: [u32; 2],
+    /// `+0x1C`, `+0x20`, `+0x24`, `+0x28`.
+    pub tail_words: [u32; 4],
     /// Elements from `+0x30`, `0x1B0` bytes each.
     pub elements: Vec<Element>,
+    /// `+0x6C030..+0x6C050`: eight words, the last four of which are an empty circular list (`+0x6C040` and `+0x6C044` hold
+    /// the address of `+0x6C040`).
+    pub list_block: [u32; 8],
+    /// `+0x6C050`, `+0x6C054`: the viewport width and height.
+    pub viewport: [u32; 2],
     /// `+0x6C0A4`: the dynamic vertex buffer, 16-byte vertices.
     pub vertex_buf: Vec<[u32; 4]>,
     /// `+0x6C0B0`: the number of vertices in `vertex_buf`.
@@ -192,6 +222,41 @@ pub fn command_cursor(buffer_base: u32, count: u32) -> u32 {
 pub const CAPS: [u32; 4] = [0x330D, 0x1B, 0x36B, 0x1000];
 
 impl PgScaleform {
+    /// `0x0046AB30` (the native body behind the SecuROM slot `0x4AD600`, `eax` = the object): `+0` is set to `0xBD7BA4` and
+    /// `+0xC` to zero; when `+4` is `0x56471E89` and `+8` is `0x9FE1234A` the words become `1` and `0xCFB254`, otherwise
+    /// `0` and `0xCFB24C`; `+0` ends as `0xBACE48`. The probe counter the exe decrements at `0x24F4065` is not modelled.
+    pub fn construct_header(&mut self) {
+        let known = self.ident[0] == 0x5647_1E89 && self.ident[1] == 0x9FE1_234A;
+        self.ident[2] = 0;
+        if known {
+            self.ident[0] = 1;
+            self.ident[1] = 0x00CF_B254;
+        } else {
+            self.ident[0] = 0;
+            self.ident[1] = 0x00CF_B24C;
+        }
+        self.vtable = 0x00BA_CE48;
+    }
+
+    /// `0x004AD540` (`esi` = the object, at address `object_address`): the header constructor, then `+0` = `0xBACEC8`,
+    /// `+0x10` = 0, the `0x400` elements (the array constructor `0x401860` over `+0x30` with `0x4AD650`, run here as
+    /// `Element::construct` with `default_blend`), the words `+0x6C030..+0x6C03C` zero, the circular list at `+0x6C040`
+    /// pointing at itself, `+0x6C048` and `+0x6C04C` zero, the viewport `0x500` by `0x2D0`, and `+0x14..+0x28` zero.
+    pub fn construct_base(&mut self, object_address: u32, default_blend: u16) {
+        self.construct_header();
+        self.vtable = 0x00BA_CEC8;
+        self.buffer_index = 0;
+        self.elements = vec![Element::default(); ELEMENT_COUNT];
+        for e in &mut self.elements {
+            e.construct(default_blend);
+        }
+        let list = object_address.wrapping_add(0x6C040);
+        self.list_block = [0, 0, 0, 0, list, list, 0, 0];
+        self.viewport = [0x500, 0x2D0];
+        self.element_counts = [0, 0];
+        self.tail_words = [0; 4];
+    }
+
     /// `0x004AE660` (`edx` = the vertices, stack = their count): remembers the current vertex count in `+0x6C0B8`, then
     /// copies each 16-byte vertex to `vertex_buf[vertex_count]` and bumps `+0x6C0B0`. A count of zero or less copies
     /// nothing.
@@ -285,6 +350,64 @@ impl PgScaleform {
 pub fn query_caps(out: &mut [u32; 4]) -> bool {
     *out = CAPS;
     true
+}
+
+/// The single-precision `1/255` at `[0x00BAC8BC]` (bytes `8180803B`).
+pub const ONE_OVER_255_BITS: u32 = 0x3B80_8081;
+
+/// The render core's command-stream globals `0x4AEE50` reads and advances.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CommandStream {
+    /// `[0x00FF46D0]`: address of the data block memory.
+    pub data_ptr: u32,
+    /// `[0x00FF46C8]`: byte offset of the next free data block.
+    pub data_offset: u32,
+    /// `[0x00FF46D4]`: the number of command words written to the command buffer `[0x00FF46C0]`.
+    pub command_words: u32,
+    /// `[0x0144EAD8]`: the first command's count word.
+    pub first_count: u32,
+    /// `[0x0144EAD4]`: the first command's tag word.
+    pub first_tag: u32,
+    /// `[0x0144EAE0]`: the second command's count word.
+    pub second_count: u32,
+    /// `[0x0144EADC]`: the second command's tag word.
+    pub second_tag: u32,
+}
+
+impl CommandStream {
+    /// One command, four words `{3, tag, pointer, min(count, 1)}` (signed minimum) at the next free command words.
+    fn push_command(&mut self, cmds: &mut [u32], tag: u32, pointer: u32, count: u32) {
+        let at = self.command_words as usize;
+        let kept = if (count as i32) < 1 { count } else { 1 };
+        match cmds.get_mut(at..at + 4) {
+            Some(w) => w.copy_from_slice(&[3, tag, pointer, kept]),
+            None => println!("[pg_scaleform] 0x004AEE50: command words {at}..{} are not in the buffer", at + 4),
+        }
+        self.command_words = self.command_words.wrapping_add(4);
+    }
+
+    /// `0x004AEE50` (`eax` = eight floats `s0..s7`): writes the data block at `data_ptr + data_offset` as
+    /// `s0, s2, s4, s6, s1/255, s3/255, s5/255, s7/255` (the last four by `mulss` with `0x3B808081`), advances
+    /// `data_offset` by `0x20`, then pushes a type-3 command for the block when `first_count` is non-zero and one for its
+    /// second half (`+0x10`) when `second_count` is non-zero. `data` is the memory at `data_ptr`.
+    pub fn push_scaled_pair(&mut self, src: &[u32; 8], data: &mut [u32], cmds: &mut [u32]) {
+        let block = self.data_ptr.wrapping_add(self.data_offset);
+        let k = f32::from_bits(ONE_OVER_255_BITS);
+        let scaled = |i: usize| (f32::from_bits(src[i]) * k).to_bits();
+        let words = [src[0], src[2], src[4], src[6], scaled(1), scaled(3), scaled(5), scaled(7)];
+        let at = (self.data_offset / 4) as usize;
+        match data.get_mut(at..at + 8) {
+            Some(w) => w.copy_from_slice(&words),
+            None => println!("[pg_scaleform] 0x004AEE50: data words {at}..{} are not in the block", at + 8),
+        }
+        self.data_offset = self.data_offset.wrapping_add(0x20);
+        if self.first_count != 0 {
+            self.push_command(cmds, self.first_tag, block, self.first_count);
+        }
+        if self.second_count != 0 {
+            self.push_command(cmds, self.second_tag, block.wrapping_add(0x10), self.second_count);
+        }
+    }
 }
 
 /// A buffer cache: a hash table of `0x1400` slots (`0x4B0750`'s `ecx`): `+0` the number of entries, values from `+8`,
