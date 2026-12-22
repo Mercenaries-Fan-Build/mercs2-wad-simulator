@@ -1,0 +1,45 @@
+# 0x4A45E0: the gradient table's byte lerp (`GradientTable::lerp`, mercs2_formats/src/atmosphere.rs:136, the port's
+# `FUN_004A45E0`). Pass-2 spec, written by hand from the disassembly (dis_4a45e0.txt in the lane evidence).
+# Disassembly (the mid-mission dump):
+#   4a45e0 MOVSS XMM2,[0xBAC8BC]   = 0x3B808081 (1/255, dump-read)
+#   4a45e8 XORPS XMM3,XMM3         = 0.0
+#   4a45eb MOVSS XMM5,[0xB9B664]   = 1.0 (dump-read)
+#   4a45f3 MOVSS XMM6,[0xBEA9C0]   = 255.0 (dump-read)
+#   4a45fc MOV ESI,[ESP+8] ; SUB ESI,EAX     esi = the stack buffer's base - the register buffer's base
+#   4a4603 SUB ECX,EAX                       ecx = the output's base - the register buffer's base
+#   4a4605 MOV EDI,0x400                     1024 bytes
+#   loop 4a4610: MOVZX EDX,[ESI+EAX] (the stack buffer's byte Y) -> XMM1 = Y * 1/255
+#                MOVZX EDX,[EAX] (the register buffer's byte X) -> XMM0 = X * 1/255
+#                XMM0 = X - Y ; XMM0 *= XMM4 (t) ; XMM0 += XMM1 (Y)        r = (X - Y) * t + Y
+#                COMISS XMM3,XMM0 ; JBE 0x4A463D : taken when 0.0 <= r (CF or ZF); not taken when r < 0:
+#                  XMM0 = 0.0 (MOVAPS XMM0,XMM3) and jump to 0x4A4645
+#                0x4A463D: COMISS XMM0,XMM5 ; JBE 0x4A4645 ; MOVAPS XMM0,XMM5      r > 1.0: XMM0 = 1.0
+#                0x4A4645: MULSS XMM0,XMM6 (x 255) ; CVTTSS2SI EDX,XMM0 ; MOV [ECX+EAX],DL   out byte
+#                ADD EAX,1 ; SUB EDI,1 ; JNE loop
+# The exe's bytes are X at [EAX] (the register buffer), Y at [ESI+EAX] (the stack buffer, ESI = stack base - EAX0).
+# The output byte goes to [ECX+EAX] with ECX = ECX0 - EAX0 (the SUB at 0x4A4603), so it lands at ECX0 + i: the output
+# buffer's base is the ECX the caller passed, independent of X. The port's `lerp(from, to, t)` computes
+# `(to - from) * t + from` per byte; the exe's `(X - Y) * t + Y` is that with X = `to` and Y = `from`. The spec passes X
+# as the register buffer (EAX), the output as its own buffer (ECX), and Y as the stack buffer.
+#
+# Reads: the register buffer X (eax), the stack buffer Y (the one argument), XMM4 (t), the three constants above.
+# Writes: the output buffer (ECX0 + i, one byte each). Returns nothing.
+#
+# Branches and the cases that reach them: r < 0 (the low clamp), r > 1 (the high clamp), 0 <= r <= 1 (the middle), and
+# NaN t (the comparisons are unordered: the output is the truncation of NaN, byte 0). The t values are generated over
+# [-2, 2] with edge values (0, 1, -1, the infinities, NaN) so every one of these is reached.
+#
+# Limit of this spec: the buffers are one byte value each (the register buffer 0x40, the stack buffer 0xC0; the harness
+# takes a buffer's fill byte when a buffer has no fields). The per-byte computation is the same for every byte, but
+# only the byte pair (0x40, 0xC0) is compared; other pairs are not run here.
+function: 0x004A45E0
+name: fn_004a45e0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: x, kind: in, reg: eax, size: 1024, fill: 0x40, edges: none}
+  - {name: dst, kind: out, reg: ecx, size: 1024}
+  - {name: y, kind: in, size: 1024, fill: 0xC0, edges: none}
+  - {name: t, kind: f32, reg: xmm4, min: -2, max: 2}
+capture: ["out:dst"]
+generate: {seed: 1, count: 40, edges: true}
