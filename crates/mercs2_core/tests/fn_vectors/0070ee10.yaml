@@ -5,7 +5,7 @@ pops: 0
 fpu_cw: 0x027F
 # Reads: ecx = pointer to x (three f32), [esp+4] = pointer to the target (three f32), [esp+8] = k, [esp+0xC] = dt,
 # eax = pointer to the out (three f32). Per component it runs the scalar smoother (the FUN_00714D90 rule that
-# retention::smooth applies): dt > 16.666668 gives target when k <= 0.9999 is false, else x; a dt above one step
+# retention::smooth applies): dt > 16.666668 gives x when k > 0.9999, else target; a dt above one step
 # loops with d = target - x, snapping to target when eps*eps > d*d, eps = k*1e-5; the rest blends by f = dt*59.999996.
 # The exe overwrites its saved ECX slot with eps (ECX is caller-saved, so no caller sees it; not compared).
 args:
