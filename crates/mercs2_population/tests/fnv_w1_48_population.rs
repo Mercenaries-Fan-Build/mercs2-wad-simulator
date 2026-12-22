@@ -37,7 +37,8 @@ mod support {
     /// Whether an f32 the exe wrote and one the port computed are the same bits, or the one pair this lane accepts: an
     /// invalid operation (infinity minus infinity, ...) gives `0xFFC00000` on any x86 processor, the exe's value, and
     /// `0x7FC00000` on the arm64 machine the tests run on, for the same Rust. Nothing else is loosened: any other NaN
-    /// payload, or the pair the other way round, is a difference (main, 2026-12-22, BRIEF_LANE.md).
+    /// payload, or the pair the other way round, is a difference (main, 2026-12-22, BRIEF_LANE.md). Used only where a run
+    /// with the exact compare failed: Cycle of `004e11f0` and Throttle of `004e0c00`; every other float compares exactly.
     pub fn same_f32_bits(exe: u32, port: u32) -> bool {
         exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
     }
@@ -45,7 +46,6 @@ mod support {
 
 use mercs2_core::glam::Vec3;
 use mercs2_core::random::Lcg;
-use mercs2_formats::fn_vectors::End;
 use mercs2_population::runtime_spawner::RuntimeSpawner;
 use support::{float, load, returned, word};
 
@@ -242,17 +242,20 @@ fn fn_004e26f0_deactivates_after_spawn() {
 
 /// `FUN_004E11F0`: `RuntimeSpawner::cycle_countdown` on every row of `004e11f0.vec`. The door request the exe posts
 /// (`CALL 0x4E57D0`, whose body reads `fs:[2Ch]`) is not modelled by the harness: every row where the port posts a door
-/// request ends `fault` at 0x004E57DD. Those rows are checked as exactly the posting rows; the rest are compared bit for
-/// bit, with the posted struct (`[1, owner, door, 0]`) read from the stack window.
+/// request ends `fault` at 0x004E57DD unless the spec pokes the slot to a RET, which it does: every row returns and the
+/// posted struct (`[1, owner, door, 0]`) is read from the stack window and compared on every row.
 #[test]
 fn fn_004e11f0_cycle_countdown() {
     let v = load(include_str!("fn_vectors/004e11f0.vec"), "0x004e11f0");
     let (rows, other) = returned(&v);
+    assert_eq!(other, 0, "every row of the exe run returned (the post slot is poked to a RET)");
     assert!(!rows.is_empty());
+    let mut posted = 0usize;
     for c in rows {
         let input = &c.inputs[0];
         let mut s = spawner_of(input);
         let (running, door) = s.cycle_countdown(c.input_f32(1));
+        posted += usize::from(door.is_some());
         let have = spawner_block(&s, input);
         let want = &c.outputs[0];
         // only the Cycle float is written; the rest of the block compares as bytes
@@ -274,14 +277,7 @@ fn fn_004e11f0_cycle_countdown() {
         };
         assert_eq!(c.outputs[2], want_struct, "case {}: the door request struct", c.index);
     }
-    assert!(other > 0, "the posting rows are the exe's fault rows");
-    for c in v.cases.iter().filter(|c| c.end != End::Returned) {
-        assert_eq!(c.end, End::Fault, "case {}", c.index);
-        assert!(c.detail.contains("0x004E57DD"), "case {}: {}", c.index, c.detail);
-        let mut s = spawner_of(&c.inputs[0]);
-        let (_, door) = s.cycle_countdown(c.input_f32(1));
-        assert!(door.is_some(), "case {}: the exe faults in the post, so the port posts here", c.index);
-    }
+    assert!(posted > 0, "the rows must reach the door post");
 }
 
 /// `FUN_004E38D0`: `RuntimeSpawner::in_active_range` on every row of `004e38d0.vec`. The anchors are the one array at
@@ -330,8 +326,8 @@ fn fn_004e0c00_throttle() {
         assert_eq!(have[..0x64], c.outputs[0][..0x64], "case {}: the block before Throttle", c.index);
         assert_eq!(have[0x6C..], c.outputs[0][0x6C..], "case {}: the block after ThrottleAcc", c.index);
         assert!(support::same_f32_bits(word(&c.outputs[0], 0x64), word(&have, 0x64)), "case {}: Throttle", c.index);
-        assert!(support::same_f32_bits(word(&c.outputs[0], 0x68), word(&have, 0x68)), "case {}: ThrottleAcc", c.index);
-        assert!(support::same_f32_bits(word(&c.outputs[1], 0), dt.to_bits()), "case {}: dt", c.index);
+        assert_eq!(word(&c.outputs[0], 0x68), word(&have, 0x68), "case {}: ThrottleAcc", c.index);
+        assert_eq!(word(&c.outputs[1], 0), dt.to_bits(), "case {}: dt", c.index);
         // the exe sets AL only (MOV AL,1 / XOR AL,AL); the caller tests AL
         assert_eq!(got as u32, c.output_u32(2) & 0xFF, "case {}: al", c.index);
         assert_eq!(word(&c.outputs[3], 0), rng.state, "case {}: the draw state", c.index);
@@ -373,7 +369,7 @@ fn fn_00502650_lane_select() {
             }
         }
         match got.outside {
-            Some(o) => assert!(support::same_f32_bits(word(&c.outputs[4], 0), o.to_bits()), "case {}: outside", c.index),
+            Some(o) => assert_eq!(word(&c.outputs[4], 0), o.to_bits(), "case {}: outside", c.index),
             None => assert_eq!(c.outputs[4], OUT_FILL, "case {}: outside is not written", c.index),
         }
     }
@@ -396,24 +392,31 @@ fn fn_004df3b0_lane_bounds() {
         let want_mask: Vec<u8> = mask.to_vec();
         assert_eq!(c.outputs[2], want_mask, "case {}: the mask bytes", c.index);
         for k in 0..4 {
-            assert!(support::same_f32_bits(word(&c.outputs[3], 4 * k), lo[k].to_bits()), "case {}: lo[{k}]", c.index);
-            assert!(support::same_f32_bits(word(&c.outputs[4], 4 * k), hi[k].to_bits()), "case {}: hi[{k}]", c.index);
+            assert_eq!(word(&c.outputs[3], 4 * k), lo[k].to_bits(), "case {}: lo[{k}]", c.index);
+            assert_eq!(word(&c.outputs[4], 4 * k), hi[k].to_bits(), "case {}: hi[{k}]", c.index);
         }
     }
 }
 
-/// `FUN_004DFF10`: `placer::route_candidates` on every row of `004dff10.vec`. Inputs: the route list (0, 2096 bytes: count at
+/// `FUN_004DFF10`: `placer::route_candidates` on every row of `004dff10.vec` and of `004dff10_cap.vec` (the 0x80 cap). Inputs: the route list (0, 2096 bytes: count at
 /// +0, start at +4, length at +8, forward at +0xC, entries of 16 bytes at +0x10, order dwords at +0x810), the four out arrays
 /// (1..4, no input), the key (5, f32). Outputs: road, t, heading and side, each 128 bytes (32 dwords) in capture order. The
 /// exe's arrays hold the candidates the port returns, and every slot past them keeps the harness fill.
 #[test]
 fn fn_004dff10_route_candidates() {
-    use mercs2_population::placer::{RouteEntry, RouteList};
-    let v = load(include_str!("fn_vectors/004dff10.vec"), "0x004dff10");
+    use mercs2_population::placer::{RouteEntry, RouteList, ROUTE_CAP};
+    // `004dff10.vec`: lists of 8 entries, out arrays of 32 dwords. `004dff10_cap.vec`: lists of up to 128 entries and out
+    // arrays of 128 dwords, so the exe's two tests of the count against 0x80 (0x4DFF54, 0x4E002B) are reached.
+    let mut with_candidates = 0usize;
+    let mut most = 0usize;
+    for (text, slots) in [
+        (include_str!("fn_vectors/004dff10.vec"), 32usize),
+        (include_str!("fn_vectors/004dff10_cap.vec"), ROUTE_CAP),
+    ] {
+    let v = load(text, "0x004dff10");
     let (rows, other) = returned(&v);
     assert_eq!(other, 0, "every row of the exe run returned");
     assert!(!rows.is_empty());
-    let mut with_candidates = 0usize;
     for c in rows {
         let b = &c.inputs[0];
         let count = word(b, 0) as usize;
@@ -438,21 +441,24 @@ fn fn_004dff10_route_candidates() {
         };
         let got = mercs2_population::placer::route_candidates(&list, c.input_f32(5)).expect("route list is well formed");
         with_candidates += usize::from(!got.is_empty());
+        most = most.max(got.len());
         for j in 0..4 {
-            assert_eq!(c.outputs[j].len(), 128, "case {}: out array {j} is 32 dwords", c.index);
+            assert_eq!(c.outputs[j].len(), 4 * slots, "case {}: out array {j} is {slots} dwords", c.index);
         }
-        assert!(got.len() <= 32, "case {}: {} candidates do not fit the exe's arrays", c.index, got.len());
+        assert!(got.len() <= slots, "case {}: {} candidates do not fit the exe's arrays", c.index, got.len());
         for (k, cand) in got.iter().enumerate() {
             assert_eq!(word(&c.outputs[0], 4 * k), cand.road, "case {}: road {k}", c.index);
-            assert!(support::same_f32_bits(word(&c.outputs[1], 4 * k), cand.t.to_bits()), "case {}: t {k}", c.index);
+            assert_eq!(word(&c.outputs[1], 4 * k), cand.t.to_bits(), "case {}: t {k}", c.index);
             assert_eq!(word(&c.outputs[2], 4 * k), cand.heading as u32, "case {}: heading {k}", c.index);
             assert_eq!(word(&c.outputs[3], 4 * k), cand.side as u32, "case {}: side {k}", c.index);
         }
-        for k in got.len()..32 {
+        for k in got.len()..slots {
             for j in 0..4 {
                 assert_eq!(c.outputs[j][4 * k..4 * k + 4], OUT_FILL, "case {}: out {j} slot {k} is not written", c.index);
             }
         }
     }
+    }
     assert!(with_candidates > 0, "the rows must reach the candidate path (none of them gave a candidate)");
+    assert_eq!(most, ROUTE_CAP, "the cap rows must reach the cap of {ROUTE_CAP} candidates");
 }
