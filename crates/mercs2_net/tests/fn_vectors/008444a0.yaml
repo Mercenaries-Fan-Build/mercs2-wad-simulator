@@ -1,0 +1,27 @@
+name: "0x8444A0, the lobby handler's forward to the FESL core singleton's sub-object (+0x40, slot 0x38)"
+function: 0x008444a0
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+# Entry: [esp+4] = a (the only stack word read; the function pops 12 at 0x8444BC). No register is read.
+# Calls, in order: 0x96DAC0() -> core (the FESL core singleton, [0xE74EC0]); core.vtable[+0x40]() thiscall -> sub; sub.vtable[+0x38](a) thiscall.
+# Writes nothing. The fake world: objects at 0x01300000 + 0x100*k whose first word is the shared vtable 0x01301000 (poked into free .bss);
+# vtable slot at byte offset S holds the stub address 0x0D200000 + 4*S, so a recorded call names its slot by its stub.
+# Here core = 0x01300000, sub = 0x01300100. Straight-line: every case reaches every instruction.
+stubs:
+  - {name: core, convention: cdecl, returns: 0x01300000, at: 0x0096DAC0}
+  - {name: s40, convention: thiscall, args: [{name: this}], returns: 0x01300100, at: 0x0D200100}
+  - {name: s38, convention: thiscall, args: [{name: this}, {name: a}], returns: 0, at: 0x0D2000E0}
+poke:
+  - {address: 0x01300000, bytes: "00103001"}
+  - {address: 0x01300100, bytes: "00103001"}
+  - {address: 0x01301000, bytes: "0000200d1000200d2000200d3000200d4000200d5000200d6000200d7000200d8000200d9000200da000200db000200dc000200dd000200de000200df000200d0001200d1001200d2001200d3001200d4001200d5001200d6001200d7001200d8001200d9001200da001200db001200dc001200dd001200de001200df001200d0002200d1002200d2002200d3002200d4002200d5002200d6002200d7002200d8002200d9002200da002200db002200dc002200dd002200de002200df002200d"}
+args:
+  - {name: a, kind: int}
+capture: [calls]
+cases:
+  - [0]
+  - [1]
+  - [-1]
+  - [0x7FFFFFFF]
+generate: {seed: 0x8444A0, count: 12, edges: false}
