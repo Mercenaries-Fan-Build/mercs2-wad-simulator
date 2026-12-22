@@ -1,0 +1,40 @@
+# FUN_009ffef0 (entry 0 of the rotation unpacker table 0xCDF5F4, kind 0): the 32-bit word at src -> a quaternion at dst.
+# Convention: cdecl, two stack arguments (src at [esp+0x20] after `sub esp,0x14; push esi; push edi`, dst at [esp+0x24]), plain ret.
+# Reads: the word at [src] (r = bits 18..27, m = bits 0..17, signs = bits 28..31); the doubles 0xB6BA08 (1023.0), 0xB6BA10 (511.0),
+#   0xBEA940 (0.5), 0xB59660 (the float pi); the C runtime through 0x9EE730 (_CIsqrt), 0x9EE83E (_CIsin), 0x9EE838 (_CIcos) and
+#   0x9EE780 (_ftol2, whose SSE2 flag [0x19F9000] is poked to 1 as the earlier lanes did, mercs2_core 009ee780.yaml).
+# Writes: dst[0..4] floats. Branches: FUCOM of 2n against 0 (case m = 0: 0x9FFF8E; the rest take 0x9FFF90) and the four sign tests
+#   (0x10000000 .. 0x80000000, each reached by the generated words and by the explicit cases below).
+function: 0x009ffef0
+name: fn_009ffef0_spline_unpack_polar32
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+poke: [{address: 0x019F9000, bytes: "01000000"}]
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+args:
+  - {name: src, kind: in, size: 4, fields: [{name: w, offset: 0, kind: int, default: 0}]}
+  - {name: dst, kind: out, size: 16}
+capture: ["out:dst"]
+cases:
+  - {src: {w: 0}}
+  - {src: {w: 1}}
+  - {src: {w: 2}}
+  - {src: {w: 3}}
+  - {src: {w: 4}}
+  - {src: {w: 0x3FFFF}}
+  - {src: {w: 0x0FFC0000}}
+  - {src: {w: 0x0FFFFFFF}}
+  - {src: {w: 0x10000000}}
+  - {src: {w: 0x20000000}}
+  - {src: {w: 0x40000000}}
+  - {src: {w: 0x80000000}}
+  - {src: {w: 0xF0000000}}
+  - {src: {w: 0xFFFFFFFF}}
+  - {src: {w: 0x12345678}}
+  - {src: {w: 0x00100100}}
+  - {src: {w: 0x1FF3FFFF}}
+generate: {seed: 11, count: 400, edges: true}
