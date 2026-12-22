@@ -2707,7 +2707,9 @@ mod fn_vectors {
             m.goals.changed = b[0x1E6] != 0;
             m.orders.changed = b[0x718] != 0;
             let n = word(b, 0x710) as i32;
-            m.orders.list = vec![(1, Goal::of(kind::MOVE, 1)); n.max(0) as usize];
+            // `mark_changed` reads only whether the list is empty, so one order stands for any count above 0. The rows
+            // hold counts up to 0x7FFFFFFF: a list of that many orders is 128 GiB, and took the machine down.
+            m.orders.list = if n > 0 { vec![(1, Goal::of(kind::MOVE, 1))] } else { Vec::new() };
             // the exe compares the argument's low byte
             let ordered = c.input_u32(1) as u8 == 0;
             m.mark_changed(ordered);
@@ -2961,6 +2963,7 @@ mod fn_vectors_i1_ai_mind {
             let b = &c.inputs[0];
             let goals = u16::from_le_bytes([b[0x1E4], b[0x1E5]]) as usize;
             let orders = word(b, 0x710) as usize;
+            assert!(goals <= GOAL_CAP && orders <= ORDER_CAP, "case {}: {goals} goals, {orders} orders", c.index);
             let mut m = Mind::default();
             m.goals.list = (0..goals).map(|i| Goal { weight: if i == 0 { f32::from_bits(word(b, 8)) } else { 0.0 }, ..Goal::of(kind::IDLE, i as u32) }).collect();
             m.orders.list = (0..orders).map(|i| (i as u32 + 1, Goal { weight: if i == 0 { f32::from_bits(word(b, 0x29C)) } else { 0.0 }, ..Goal::of(kind::MOVE, i as u32) })).collect();
