@@ -6,10 +6,23 @@
 # returns ud.buff), so the reader's out-parameter is written by real exe code (a recording stub cannot write one).
 # Cases: ud.size 0 (the NULL branch, and the stale n / p are left); a 1-byte chunk (n becomes 0); a 4-byte chunk; first byte 0xFF
 # (255, not -1: movzx); stale n / p overwritten; a size of 0x10000000 (n = size - 1 as a word).
+# Two cases use a recording stub as the reader, so the reader's arguments are compared: `rnull` returns NULL; `rbuf` returns a buffer
+# and writes no size, so `size` keeps the word `push ecx` (0x86B380) left there (ECX = 0 here): the buffer-with-size-0 branch.
 function: 0x0086b380
 name: fn_0086b380
 convention: cdecl
 fpu_cw: 0x027F
+stubs:
+  - name: rnull
+    convention: cdecl
+    args: [{name: L}, {name: data}, {name: size}]
+    returns: 0
+    at: 0x00860240
+  - name: rbuf
+    convention: cdecl
+    args: [{name: L}, {name: data}, {name: size}]
+    returns: 0x5000
+    at: 0x00863200
 args:
   - name: zio
     kind: inout
@@ -41,7 +54,8 @@ args:
       - {name: w1, offset: 4, kind: int, default: 0x88776655, edges: none}
       - {name: w2, offset: 8, kind: int, default: 0xccbbaa99, edges: none}
       - {name: w3, offset: 12, kind: int, default: 0x00efdd00, edges: none}
-capture: [eax, "out:zio", "out:ud"]
+  - {name: ecx0, kind: int, reg: ecx, default: 0, edges: none}
+capture: [eax, "out:zio", "out:ud", calls]
 cases:
   - {ud: {size: 0}}
   - {ud: {size: 0}, zio: {n: 5}}
@@ -51,3 +65,5 @@ cases:
   - {ud: {size: 4}, buf2: {w0: 0x332211ff}}
   - {ud: {size: 8}, zio: {n: 7}}
   - {ud: {size: 0x10000000}}
+  - {zio: {reader: 0x860240, n: 7}}
+  - {zio: {reader: 0x863200, n: 7}}
