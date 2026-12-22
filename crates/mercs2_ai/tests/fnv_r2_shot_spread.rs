@@ -42,7 +42,7 @@ mod support {
     }
 }
 
-use mercs2_ai::fight::{draw_place, error_and_spread, look_rows, skill_word, WeaponHint};
+use mercs2_ai::fight::{draw_place, error_and_spread, look_away, look_rows, skill_word, WeaponHint};
 use mercs2_core::glam::Vec3;
 use support::{float, load, returned, same_bits, word};
 
@@ -86,15 +86,73 @@ fn fn_00587bc0_burst_and_pause_by_distance() {
     assert!(unseen_rows > 100 && single_rows > 3 && close_rows > 10, "unseen {unseen_rows} seen {seen_rows} single {single_rows} close {close_rows}");
 }
 
-/// `0x559320`: the error and the width of the wandering point. Inputs 2 the template's `Ai` record (`+0x1720` the lone player's
-/// word, `+0x1724` the joined game's), 4 the byte `[0x1175E51]`; output 0 the two floats. Every row has `away` = 0: the record
-/// `[outer + 0x7F4]` leaves `0x5591A0` at its first tests (what the rows reach of `0x5591A0` is that exit only).
+/// `0x587BC0` for a shooter a viewer sees (`0x591A60` stubbed to answer 1): the pause as the record says, the answer the game
+/// asks for (`seen = true`). No row of `00587bc0.vec` reaches it. Inputs as there.
+#[test]
+fn fn_00587bc0_seen_shooter_pauses_as_the_record_says() {
+    let v = load(include_str!("fn_vectors/00587bc0_seen.vec"), "0x00587bc0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (135, 0));
+    let mut paused = 0;
+    for c in ok {
+        let mut b = [0u8; 52];
+        b.copy_from_slice(&c.inputs[0]);
+        let (on, off) = WeaponHint::from_le(&b).burst(float(&c.inputs[2], 0), true);
+        let (exe_on, exe_off) = (word(&c.outputs[0], 0), word(&c.outputs[1], 0));
+        assert!(same_bits(exe_on, on.to_bits()) && same_bits(exe_off, off.to_bits()), "case {}: ({on}, {off}) against ({exe_on:#x}, {exe_off:#x})", c.index);
+        paused += usize::from(off > 0.0);
+    }
+    assert!(paused > 100, "paused {paused}");
+}
+
+/// What [`look_away`] is given on a row: the enemy's forward (`+0x30` of the bone block the stubbed `0x6A38C0` answers), the
+/// record's `+0x50` vector and `+0x5C` length, and the unfair word (`+0x1728`, `+0x172C`).
+fn away_of(look: &[u8], skill: &[u8], bone: &[u8], more_than_one: bool) -> f32 {
+    let v3 = |b: &[u8], o: usize| Vec3::new(float(b, o), float(b, o + 4), float(b, o + 8));
+    let unfair = skill_word(float(skill, 0x1728), float(skill, 0x172C), more_than_one);
+    look_away(v3(bone, 0x30), v3(look, 0x50), float(look, 0x5C), unfair)
+}
+
+/// `0x5591A0`: how far the enemy looks away, times the unfair word. Inputs 0 the agent (`+0x7F4` the enemy's record), 1 that
+/// record, 2 the `Ai` record, 3 the bone block, 4 the byte `[0x1175E51]`; output 0 xmm0. The exe leaves with 0 for a null
+/// record, a record whose `+0x04` lacks bit `0x40`, or one of kind 4 without bit 0 of `+0x00`; the port's item does not hold
+/// those tests (its callers have no such words), so those rows only check the exe's 0.
+#[test]
+fn fn_005591a0_how_far_the_enemy_looks_away() {
+    let v = load(include_str!("fn_vectors/005591a0.vec"), "0x005591a0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (72, 0));
+    let (mut computed, mut gated, mut behind, mut facing, mut joined_used) = (0, 0, 0, 0, 0);
+    for c in ok {
+        let (outer, look, skill, bone) = (&c.inputs[0], &c.inputs[1], &c.inputs[2], &c.inputs[3]);
+        let exe = word(&c.outputs[0], 0);
+        let (w0, w1) = (word(look, 0), word(look, 4));
+        if word(outer, 0x7F4) == 0 || w1 & 0x40 == 0 || (w0 & 1 == 0 && w0 & 0x1E == 4) {
+            assert_eq!(exe, 0, "case {}: the exe leaves with 0", c.index);
+            gated += 1;
+            continue;
+        }
+        let more_than_one = c.inputs[4][0] != 0;
+        let away = away_of(look, skill, bone, more_than_one);
+        assert!(same_bits(exe, away.to_bits()), "case {}: {away} against {exe:#x}", c.index);
+        computed += 1;
+        behind += usize::from(away > 0.0);
+        facing += usize::from(away == 0.0);
+        joined_used += usize::from(more_than_one && float(skill, 0x172C) != -1.0);
+    }
+    assert!(computed > 55 && gated >= 3 && behind > 20 && facing > 0 && joined_used > 0, "{computed} {gated} {behind} {facing} {joined_used}");
+}
+
+/// `0x559320`: the error and the width of the wandering point. Inputs 1 the enemy's record at `[outer + 0x7F4]`, 2 the
+/// template's `Ai` record (`+0x1720` the lone player's word, `+0x1724` the joined game's), 4 the byte `[0x1175E51]`, 5 the
+/// bone block with the enemy's forward; output 0 the two floats. `away` is [`look_away`]'s; only the row with no record has 0
+/// by the exe's early way out.
 #[test]
 fn fn_00559320_error_and_spread_of_the_wandering_point() {
     let v = load(include_str!("fn_vectors/00559320.vec"), "0x00559320");
     let (ok, other) = returned(&v);
     assert_eq!((ok.len(), other), (40, 0));
-    let (mut joined_used, mut solo_used) = (0, 0);
+    let (mut joined_used, mut solo_used, mut looked_away) = (0, 0, 0);
     for c in ok {
         let (solo, joined) = (float(&c.inputs[2], 0x1720), float(&c.inputs[2], 0x1724));
         let more_than_one = c.inputs[4][0] != 0;
@@ -104,11 +162,13 @@ fn fn_00559320_error_and_spread_of_the_wandering_point() {
         } else {
             solo_used += 1;
         }
-        let (error, spread) = error_and_spread(0.0, steady);
+        let away = if word(&c.inputs[0], 0x7F4) == 0 { 0.0 } else { away_of(&c.inputs[1], &c.inputs[2], &c.inputs[5], more_than_one) };
+        looked_away += usize::from(away != 0.0);
+        let (error, spread) = error_and_spread(away, steady);
         assert!(same_bits(word(&c.outputs[0], 0), error.to_bits()), "case {}: error {error} against {:#x}", c.index, word(&c.outputs[0], 0));
         assert!(same_bits(word(&c.outputs[0], 4), spread.to_bits()), "case {}: spread {spread} against {:#x}", c.index, word(&c.outputs[0], 4));
     }
-    assert!(joined_used >= 2 && solo_used > 10, "joined {joined_used} solo {solo_used}");
+    assert!(joined_used >= 2 && solo_used > 10 && looked_away > 15, "joined {joined_used} solo {solo_used} away {looked_away}");
 }
 
 /// `0x825540`: the matrix of someone looking at a point. Input 0 the eye, 2 the position; output 0 the 64 bytes: right, up and
