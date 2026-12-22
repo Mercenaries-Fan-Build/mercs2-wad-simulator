@@ -1,0 +1,168 @@
+name: "FaceFX actor RemoveAnimGroup, 0x7265B0 (FUN_007265B0, port FxActorRuntime::remove_anim_group)"
+function: 0x007265b0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+slots: auto
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+imports: auto
+allocator:
+  kind: bump
+  entries:
+    # 0x72DF00: the pool allocator, the size in edx; a null [actor+0x70] allocates the 0xC-byte list sentinel (0x726626)
+    - {at: 0x0072DF00, op: alloc, size: edx}
+stubs:
+  # 0x72DFD0: the pool free (eax = block, ecx = byte size): the node (0x1C bytes) at 0x72676E and the anim array (cap * 0x58) in 0x72BAB0
+  - {name: pool_free, convention: cdecl, args: [{name: p, reg: eax}, {name: n, reg: ecx}], returns: 0, at: 0x0072DFD0}
+# Reads: eax = the actor (edi), [esp+4] = pointer to the name variable (a handle X; two names are equal when [X] is the same word).
+# Actor: +0x68 the added-group list (esi; [esi] = its sentinel, 0x1C bytes: +0x14 next, +0x18 prev), +0x6C its size, +0x70 the sentinel of the
+# registered instances (0xC bytes: +4 next, +8 prev; list nodes 0xC bytes: +0 instance, +4 next, +8 prev). A group node (0x1C bytes): +0 vtable,
+# +4 name handle (0 is set to [0x17CF0E0] first, 0x7265F1), +8 the anim array (data +8, capacity +0xC, count +0x10), +0x14 next, +0x18 prev.
+# Walk: begin() 0x687B50 (slot, native 0x6D3A80) to end() 0x726DF0; no group of the name: al = 0 (0x726615), nothing written. Found: for every
+# instance in the list (0x726690..0x726720, from [isent+4] to isent) with player = instance + 0x10: player.state (+0x3C) == 4 skips; the
+# player's group name (+0xC; 0 set to the null handle) must equal the name and player.actor (+8) be non-zero: then the inline Stop
+# 0x7266C5..0x726716 (names <- null through 0x728160, +0x18/+0x20/+0x28 = -2^31 f64, +0x14 = 0, +0x30/+0x34 = -2^31 f32, +0x38 = +0x3A = 0, state 4).
+# Then the node is unlinked (0x72672E..0x72673A), its anim array destroyed (0x72BAB0: count 0 here, frees data cap * 0x58) and its name released
+# (0x728230), the node freed (0x1C bytes, 0x72676E) and the size - 1; al = 1. A node that is the sentinel itself would skip (0x72672A): not reachable.
+# Names: N_k = 0x17CF200 + 0x10*k holds T_k whose count at +4 is 5 (a count of 1 would take the name-table removal path); the null name
+# handle 0x17CF100 holds 0x17CF120 (count 16). Group nodes g0, g1, g2 are named N4, N5, N6; the player group names are N4, N5, N7, 0.
+poke:
+  - {address: 0x017CF0E0, bytes: "00f17c01"}
+  - {address: 0x017CF100, bytes: "20f17c01"}
+  - {address: 0x017CF124, bytes: "10000000"}
+  - {address: 0x017CF200, bytes: "00f47c01"}
+  - {address: 0x017CF210, bytes: "10f47c01"}
+  - {address: 0x017CF220, bytes: "20f47c01"}
+  - {address: 0x017CF230, bytes: "30f47c01"}
+  - {address: 0x017CF240, bytes: "40f47c01"}
+  - {address: 0x017CF250, bytes: "50f47c01"}
+  - {address: 0x017CF260, bytes: "60f47c01"}
+  - {address: 0x017CF270, bytes: "70f47c01"}
+  - {address: 0x017CF280, bytes: "80f47c01"}
+  - {address: 0x017CF290, bytes: "90f47c01"}
+  - {address: 0x017CF404, bytes: "05000000"}
+  - {address: 0x017CF414, bytes: "05000000"}
+  - {address: 0x017CF424, bytes: "05000000"}
+  - {address: 0x017CF434, bytes: "05000000"}
+  - {address: 0x017CF444, bytes: "05000000"}
+  - {address: 0x017CF454, bytes: "05000000"}
+  - {address: 0x017CF464, bytes: "05000000"}
+  - {address: 0x017CF474, bytes: "05000000"}
+  - {address: 0x017CF484, bytes: "05000000"}
+  - {address: 0x017CF494, bytes: "05000000"}
+args:
+  - name: self
+    kind: inout
+    size: 132
+    reg: eax
+    fields:
+      - {name: added, offset: 104, kind: ptr, to: sent}
+      - {name: size, offset: 108, kind: int, min: 3, max: 3, default: 3, edges: none}
+      - {name: insts, offset: 112, kind: ptr, to: isent}
+  - {name: namevar, kind: in, size: 4, fields: [{name: h, offset: 0, kind: int, min: 0, max: 0, default: 0x017CF250, edges: none}]}
+  - name: sent
+    kind: inout
+    size: 28
+    fields:
+      - {name: next, offset: 20, kind: ptr, to: g0}
+      - {name: prev, offset: 24, kind: ptr, to: g2}
+  - name: g0
+    kind: inout
+    size: 28
+    fields:
+      - {name: name, offset: 4, kind: int, min: 0, max: 0, default: 0x017CF240, edges: none}
+      - {name: data, offset: 8, kind: ptr, to: gdata}
+      - {name: cap, offset: 12, kind: int, min: 0, max: 0, default: 2, edges: none}
+      - {name: count, offset: 16, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: next, offset: 20, kind: ptr, to: g1}
+      - {name: prev, offset: 24, kind: ptr, to: sent}
+  - name: g1
+    kind: inout
+    size: 28
+    fields:
+      - {name: name, offset: 4, kind: int, min: 0, max: 0, default: 0x017CF250, edges: none}
+      - {name: data, offset: 8, kind: ptr, to: gdata}
+      - {name: cap, offset: 12, kind: int, min: 0, max: 0, default: 3, edges: none}
+      - {name: count, offset: 16, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: next, offset: 20, kind: ptr, to: g2}
+      - {name: prev, offset: 24, kind: ptr, to: g0}
+  - name: g2
+    kind: inout
+    size: 28
+    fields:
+      - {name: name, offset: 4, kind: int, min: 0, max: 0, default: 0x017CF260, edges: none}
+      - {name: data, offset: 8, kind: ptr, to: gdata}
+      - {name: cap, offset: 12, kind: int, min: 0, max: 0, default: 4, edges: none}
+      - {name: count, offset: 16, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: next, offset: 20, kind: ptr, to: sent}
+      - {name: prev, offset: 24, kind: ptr, to: g1}
+  - {name: gdata, kind: heap, size: 512}
+  - name: isent
+    kind: inout
+    size: 12
+    fields:
+      - {name: next, offset: 4, kind: ptr, to: li0}
+      - {name: prev, offset: 8, kind: ptr, to: li2}
+  - name: li0
+    kind: inout
+    size: 12
+    fields:
+      - {name: inst, offset: 0, kind: ptr, to: i0}
+      - {name: next, offset: 4, kind: ptr, to: li1}
+      - {name: prev, offset: 8, kind: ptr, to: isent}
+  - name: li1
+    kind: inout
+    size: 12
+    fields:
+      - {name: inst, offset: 0, kind: ptr, to: i1}
+      - {name: next, offset: 4, kind: ptr, to: li2}
+      - {name: prev, offset: 8, kind: ptr, to: li0}
+  - name: li2
+    kind: inout
+    size: 12
+    fields:
+      - {name: inst, offset: 0, kind: ptr, to: i2}
+      - {name: next, offset: 4, kind: ptr, to: isent}
+      - {name: prev, offset: 8, kind: ptr, to: li1}
+  - name: i0
+    kind: inout
+    size: 104
+    fields: &player
+      - {name: actor, offset: 24, kind: int, min: 0, max: 0, default: 0x1000, edges: none}
+      - {name: gname, offset: 28, kind: int, min: 0, max: 0, default: 0x017CF250, edges: none}
+      - {name: aname, offset: 32, kind: int, min: 0, max: 0, default: 0x017CF290, edges: none}
+      - {name: anim, offset: 36, kind: int, min: 0, max: 0, default: 0x2000, edges: none}
+      - {name: start, offset: 40, kind: f64, min: -10, max: 50, default: 7.0, edges: none}
+      - {name: t20, offset: 48, kind: f64, min: -5, max: 5, default: 1.5, edges: none}
+      - {name: t28, offset: 56, kind: f64, min: -5, max: 5, default: -2.5, edges: none}
+      - {name: atime, offset: 64, kind: f32, min: -5, max: 5, default: 0.25, edges: none}
+      - {name: lead, offset: 68, kind: f32, min: 0, max: 5, default: 0.5, edges: none}
+      - {name: started, offset: 72, kind: u8, min: 0, max: 1, default: 1, edges: none}
+      - {name: looping, offset: 73, kind: u8, min: 0, max: 1, default: 1, edges: none}
+      - {name: flag3a, offset: 74, kind: u8, min: 0, max: 1, default: 1, edges: none}
+      - {name: state, offset: 76, kind: int, min: 0, max: 6, default: 2, edges: none}
+  - name: i1
+    kind: inout
+    size: 104
+    fields: *player
+  - name: i2
+    kind: inout
+    size: 104
+    fields: *player
+capture: [eax, "out:self", "out:sent", "out:g0", "out:g1", "out:g2", "out:isent", "out:li0", "out:li1", "out:li2", "out:i0", "out:i1", "out:i2", calls]
+cases:
+  # the middle group: instances playing it (state 2, actor) are stopped, one in state 4 and one of another group are not
+  - {i1: {state: 4}, i2: {gname: 0x017CF240}}
+  # the first group N4, then the last group N6
+  - {namevar: {h: 0x017CF240}, i0: {gname: 0x017CF240}, i1: {gname: 0x017CF240, state: 0}, i2: {gname: 0x017CF240, state: 3}}
+  - {namevar: {h: 0x017CF260}, i0: {gname: 0x017CF260}, i1: {gname: 0x017CF250}, i2: {gname: 0x017CF260, state: 1}}
+  # no group of the name: false, nothing written
+  - {namevar: {h: 0x017CF270}}
+  # a player with no actor is not stopped; a player whose group name is 0 gets the null name and is not stopped; state 4 is skipped
+  - {i0: {actor: 0}, i1: {gname: 0}, i2: {state: 4}}
+  - {i0: {actor: 0, gname: 0}, i1: {gname: 0, state: 4}, i2: {actor: 0}}
+  # every instance plays the group (states 0..3)
+  - {i0: {state: 0}, i1: {state: 1}, i2: {state: 3, looping: 0, started: 0, flag3a: 0}}
+  - {i0: {state: 2, looping: 0}, i1: {state: 2, started: 0}, i2: {state: 2, flag3a: 0}}
+  # no group node is searched past the first match: two groups of one name (g1 named like g2), the first goes
+  - {namevar: {h: 0x017CF260}, g1: {name: 0x017CF260}, i0: {gname: 0x017CF260}, i1: {gname: 0x017CF260}}
