@@ -1,0 +1,53 @@
+# FUN_005DDF90 (pc-v10, 0x5DDF90..0x5DDFC8, 56 bytes): the Lua binding `Player.GetMaximumLocalPlayers`. It pushes the
+# float constant at [0xB92874] (2.0) as a Lua number and returns 1 (`Player.GetMaximumLocalPlayers`, mercs2_script
+# bindings/player.rs). Porter's spec, signed by hand from the disassembly (evidence/p2_player/dis_005ddf90.txt).
+#
+# Convention: cdecl. One stack argument, the lua_State L (`mov esi,[esp+8]` after `push esi`). `ret` pops 0.
+#
+# PROVEN from the disassembly:
+#   0x5DDF96  eax = 1 ; ecx = L ; call 0x85D5D0 (lua_checkstack-style: needs eax slots on L; eax = 1 on success)
+#   0x5DDFA3  test eax,eax; jne 0x5DDFA7 (room): on refusal `pop esi; ret` with nothing pushed
+#   0x5DDFAA  xmm0 = [0xB92874] (2.0f); L->top = [L+8]; [top] = xmm0 (the float);  [top+4] = 3 (LUA_TNUMBER)
+#   0x5DDFBD  L->top += 8 ; eax = 1 ; ret
+#   0x85D5D0 (callee, run as code): ci->top (L->ci = [L+0x14], word at +8) is raised to top + 8 when lower.
+#
+# Globals: [0xB92874] = 2.0f. The dump (20261021_chris-jacobs-mid-mission.dmp) holds 00 00 00 40 there (dump-read),
+# and the image's .rdata holds the same constant; the spec poke sets it to that dumped value.
+#
+# Branches and the cases that reach them:
+#   B1 the stack check passes (room): pushed                       case 1 and generated
+#   B2 the stack check refuses (eax 0): no push, `ret` with no value  NOT reached: the refusal needs the Lua stack over
+#                                                                  0x800 slots (0x85D5D0's `cmp edx,0x800`), and the
+#                                                                  spec's `top` is a fixed pointer into the stack buffer.
+#                                                                  The port's binding always pushes its one value, so a
+#                                                                  refusal has no port state to compare (see the test).
+#
+# The lua_State block: +0x8 top (a pointer into `stk` at 0x40, so the push writes stk+0x40), +0xC base (stk), +0x14 ci
+# (a frame block whose word at +8 is the frame top the callee may raise), +0x1C stack_last (stk+0x100: room for the push).
+function: 0x005ddf90
+name: fn_005ddf90
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00b92874, bytes: "00000040"}
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+capture: [eax, "out:L", "out:ci", "out:stk"]
+cases:
+  - {}
+generate: {seed: 1, count: 8, edges: false}
