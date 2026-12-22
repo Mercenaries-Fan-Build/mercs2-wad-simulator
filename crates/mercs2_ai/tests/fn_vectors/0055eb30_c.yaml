@@ -32,7 +32,7 @@ cases:
   - {obj: {valid: 0, flags: 0, then: 3, in_state: 3.0, away: 5.0}}
   - {obj: {valid: 0, flags: 0, then: 0, in_state: 3.0001, away: 0}}
   - {obj: {valid: 0, flags: 0, then: 3, in_state: 0, away: 5.0001}}
-  - {obj: {valid: 0, flags: 0, then: 0, in_state: 3.0001, away: 0}}
+  - {obj: {valid: 0, flags: 0, then: 0, in_state: 0, away: 5.0001}}
   - {obj: {valid: 0, flags: 16, then: 3, in_state: 4, away: 6}}
   - {obj: {valid: 0, flags: 22, then: 0, in_state: 4, away: 6}}
   - {obj: {valid: 1, flags: 0, then: 0}}
