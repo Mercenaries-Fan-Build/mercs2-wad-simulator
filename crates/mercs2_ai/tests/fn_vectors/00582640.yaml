@@ -1,0 +1,36 @@
+# 0x582640: a plan node from a state. eax = P (the planner's table object: [P+0x9260] = the node pool Q), edi = the state (0x18 bytes).
+# Reads: [P+0x9260] = Q, [Q+0x118] = the free list's head (a node whose word +0 is the next), the 24 bytes at edi.
+# Writes: the popped node: +0x00, +0x04, +0x20, +0x24, +0x28, +0x2C = 0, +0x08..+0x1F = the 24 bytes; [Q+0x118] = the node's old +0.
+# An empty free list (case `empty`) calls 0x588A30 (a SecuROM slot, body 0x4D9460, the pool's grow, through 0x84AC20).
+# Branches: free head non-null (default and most cases), free head null (`empty`: JNZ 0x58265a not taken), node null (grow returned 0: not reachable here:
+# the grow fails only at 0x40 blocks, case `full`).
+function: 0x00582640
+name: plan node from a state
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+args:
+  - {name: pp, kind: ptr, to: p, reg: eax}
+  - {name: st, kind: in, size: 0x18, reg: edi}
+  - {name: p, kind: dump, address: 0x05890000, size: 0xA000, fields: [{name: pool, offset: 0x9260, kind: ptr, to: q}]}
+  - {name: q, kind: heap, size: 0x120, fields: [
+      {name: blocks, offset: 0x100, kind: int, min: 0, max: 0, edges: none},
+      {name: esize, offset: 0x104, kind: int, min: 0x34, max: 0x34, edges: none},
+      {name: bsize, offset: 0x10C, kind: int, min: 0xD0, max: 0xD0, edges: none},
+      {name: free, offset: 0x118, kind: ptr, to: n1}]}
+  - {name: n1, kind: heap, size: 0x34, fields: [{name: next, offset: 0, kind: ptr, to: n2}, {name: junk, offset: 4, kind: int}, {name: f8, offset: 8, kind: int}, {name: f20, offset: 0x20, kind: int}, {name: f24, offset: 0x24, kind: int}, {name: f28, offset: 0x28, kind: int}, {name: f2c, offset: 0x2C, kind: int}]}
+  - {name: n2, kind: heap, size: 0x34}
+capture: ["out:n1", "out:q", "out:n2", "mem:0x0C000000:0x34"]
+cases:
+  - {}
+  - {n2: null}
+  - {n1: null}
+  - {n1: null, st: "0102030405060708090a0b0c0d0e0f101112131415161718"}
+  - {n1: null, q: {blocks: 0x3F}, st: "a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8"}
+  - {n1: null, q: {blocks: 0x3F}}
+  - {n1: null, q: {blocks: 0x40}}
+generate: {seed: 5, count: 40}
