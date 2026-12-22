@@ -1,0 +1,58 @@
+name: isValid of hkpLimitedHingeConstraintData, 0x8DFBB0 (LimitedHinge::is_valid, joint.rs)
+function: 0x008dfbb0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Entry: ECX = this (the data), [esp+4] = out (a pointer to the result byte; hkBool).
+# Reads: the frame's axes in A, three rows of four floats at this+0x20, +0x30, +0x40, and in B at this+0x60, +0x70, +0x80; the motor's
+#   isEnabled byte this+0xA2; the limit's isEnabled byte this+0xC2; the float [0xB126E0] (0.001, set in the image).
+# Calls: 0x88D1D0(axes, &flag, eps) twice (ECX = this+0x20, then this+0x60; stdcall, ret 8), which runs as it is: each row's
+#   |len² - 1| and each lane of row0 x row1 - row2 against eps (the fourth word of the third row is masked out by its AND 0xE).
+# Writes: *out = 1 when both frames pass and (motor off or limit on), else 0 (JZ 0x8DFC0B writes 0 from XOR CL, CL). Nothing else.
+#   EAX is the out pointer or the byte's address (not captured). RET 4.
+# Branches (the case that reaches each): frame A fails at 0x8DFBCE (a00 = 0 row, the generated edge); frame B fails at 0x8DFBEA (b11 =
+#   0 edge); motor on and limit off fails at 0x8DFBFC (me: 1, le: 0); motor on and limit on passes at 0x8DFBFE (me: 1, le: 1);
+#   motor off passes at 0x8DFBF3 (the default case). Inside 0x88D1D0: each row's length branch (a00, a11, a22 at an edge value),
+#   the cross product's three lanes (a01, a12, a20 set off the identity), NaN passes the length checks but fails the lanes.
+# The defaults are the identity frames, the motor off and the limit on, so each generated edge row moves one slot off a passing case.
+args:
+  - {name: self, kind: this, size: 0xd0, fields: [
+      {name: a00, offset: 0x20, kind: f32, default: 1.0}, {name: a01, offset: 0x24, kind: f32, default: 0.0}, {name: a02, offset: 0x28, kind: f32, default: 0.0},
+      {name: a10, offset: 0x30, kind: f32, default: 0.0}, {name: a11, offset: 0x34, kind: f32, default: 1.0}, {name: a12, offset: 0x38, kind: f32, default: 0.0},
+      {name: a20, offset: 0x40, kind: f32, default: 0.0}, {name: a21, offset: 0x44, kind: f32, default: 0.0}, {name: a22, offset: 0x48, kind: f32, default: 1.0},
+      {name: aw, offset: 0x4c, kind: f32, default: 0.0},
+      {name: b00, offset: 0x60, kind: f32, default: 1.0}, {name: b01, offset: 0x64, kind: f32, default: 0.0}, {name: b02, offset: 0x68, kind: f32, default: 0.0},
+      {name: b10, offset: 0x70, kind: f32, default: 0.0}, {name: b11, offset: 0x74, kind: f32, default: 1.0}, {name: b12, offset: 0x78, kind: f32, default: 0.0},
+      {name: b20, offset: 0x80, kind: f32, default: 0.0}, {name: b21, offset: 0x84, kind: f32, default: 0.0}, {name: b22, offset: 0x88, kind: f32, default: 1.0},
+      {name: bw, offset: 0x8c, kind: f32, default: 0.0},
+      {name: me, offset: 0xa2, kind: u8, default: 0}, {name: le, offset: 0xc2, kind: u8, default: 1}]}
+  - {name: out, kind: out, size: 4}
+capture: ["out:out"]
+cases:
+  - {}
+  - {self: {me: 1, le: 0}}
+  - {self: {me: 1, le: 1}}
+  - {self: {me: 0, le: 0}}
+  - {self: {aw: 5.0, bw: "nan"}}
+  - {self: {a00: 0.8660254, a01: 0.5, a10: -0.5, a11: 0.8660254, b01: 1.0, b00: 0.0, b10: -1.0, b11: 0.0}}
+  - {self: {a00: 0.0, a02: 1.0, a20: -1.0, a22: 0.0}}
+  - {self: {a22: -1.0}}
+  - {self: {a00: 1.0004}}
+  - {self: {a00: 1.0006}}
+  - {self: {a11: 1.0006}}
+  - {self: {a22: 1.0006}}
+  - {self: {a01: 0.0004, a10: -0.0004}}
+  - {self: {a01: 0.0015}}
+  - {self: {a12: 0.0015}}
+  - {self: {a20: 0.0015}}
+  - {self: {a00: "nan"}}
+  - {self: {b22: "nan"}}
+  - {self: {a00: "inf"}}
+  - {self: {b00: 1.0006}}
+  - {self: {b11: 1.0006}}
+  - {self: {b22: 1.0006}}
+  - {self: {b01: 0.0015}}
+  - {self: {b12: 0.0015}}
+  - {self: {b20: 0.0015}}
+  - {self: {b00: 0.0, b01: 1.0, b10: -1.0, b11: 0.0}}
+generate: {seed: 11, count: 80, edges: true}
