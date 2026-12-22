@@ -1,0 +1,39 @@
+# 0x00823D00, heading (cdecl, EAX = the vector v, x at +0 and z at +8). The exe returns -0 - atan2(-0 - x, z), the atan2
+# skipped (0) when both its arguments are zero. atan2 is the MSVCR80 import, its library is in the dump, so it runs in the
+# image. The -0 constant the exe reads is 0x80000000 at 0x00BEAA2C in the image (read with ghidra_read_bytes, pc-v10).
+function: 0x00823d00
+name: fn_00823d00
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+args:
+  - {name: eax, kind: in, size: 0x10, reg: eax, fields: [{name: f0, offset: 0, kind: f32, min: -100, max: 100, default: 0.0}, {name: f8, offset: 8, kind: f32, min: -100, max: 100, default: 0.0}]}
+capture: [xmm0_lo32]
+cases:
+  - {}
+  - {eax: {f0: 0.5}}
+  - {eax: {f0: 0.0, f8: 0.0}}
+  - {eax: {f0: -0.0, f8: 0.0}}
+  - {eax: {f0: 0.0, f8: -0.0}}
+  - {eax: {f0: -0.0, f8: -0.0}}
+  - {eax: {f0: 1.0, f8: 0.0}}
+  - {eax: {f0: -1.0, f8: 0.0}}
+  - {eax: {f0: 0.0, f8: -1.0}}
+  - {eax: {f0: 1.0, f8: 1.0}}
+  - {eax: {f0: nan, f8: 0.0}}
+  - {eax: {f0: -nan, f8: 0.0}}
+  - {eax: {f0: 1.0, f8: nan}}
+  - {eax: {f0: 1.0, f8: -nan}}
+  - {eax: {f0: 0.0, f8: nan}}
+  - {eax: {f0: 0.0, f8: -nan}}
+  - {eax: {f0: nan, f8: nan}}
+  - {eax: {f0: -nan, f8: nan}}
+  - {eax: {f0: nan, f8: -nan}}
+  - {eax: {f0: -nan, f8: -nan}}
+  - {eax: {f0: "0x7fa00000", f8: 0.0}}
+  - {eax: {f0: 0.0, f8: "0x7fa00000"}}
+  - {eax: {f0: "0x7fa00000", f8: "0x7fa00000"}}
+  - {eax: {f0: 1.0, f8: "0x7fa00000"}}
+generate: {seed: 1, count: 200, edges: true}
