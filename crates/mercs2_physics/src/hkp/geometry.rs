@@ -2263,6 +2263,9 @@ fn hull_loop(v: &mut Vec<[f32; 4]>) -> Result<(Vec<Edge>, [Pass; 2]), String> {
 struct Face {
     plane: [f32; 4],
     v: [u16; 3],
+    /// The three edges of the record in the same order as `v` (the edge pointers `0x939410` swaps with the
+    /// vertices): indices into the hull's edges.
+    e: [usize; 3],
 }
 
 /// `0x939410` (ecx = the record): the three vertices in order.
@@ -2277,6 +2280,23 @@ fn order3(mut v: [u16; 3]) -> [u16; 3] {
         v.swap(0, 1);
     }
     v
+}
+
+/// `0x939410` on the record's edges: the edges in the order [`order3`] gives their vertices (the same three
+/// compare-and-swaps, a swap when the first vertex is above the second).
+fn order3_edges(mut v: [u16; 3], mut e: [usize; 3]) -> [usize; 3] {
+    if v[0] > v[1] {
+        v.swap(0, 1);
+        e.swap(0, 1);
+    }
+    if v[1] > v[2] {
+        v.swap(1, 2);
+        e.swap(1, 2);
+    }
+    if v[0] > v[1] {
+        e.swap(0, 1);
+    }
+    e
 }
 
 /// The plane of the face (p0, p1, p2) (`0x93C16F`–`0x93C4BC`): a = p0 − p1 and b = p2 − p1, each
@@ -2663,17 +2683,226 @@ pub fn planar_face_plane(v: &[f32; 3], p: &[f32; 4], q: &[f32; 4], r: &[f32; 4],
     Ok(())
 }
 
+/// `0x938520(&out, edges, e3, e4, e5, e6)` (cdecl; the two plane pointers the caller pushes after them are not
+/// read): whether the edge pairs (e3, e4) and (e5, e6) both leave one vertex from two distinct edges whose
+/// twins leave two different vertices, and the second check (`0x93862D`–`0x938707`) passes for (e3, e5, e6)
+/// and for (e3, e5, e4). `edges` holds each edge's (vertex, twin) (u16 at `+0` and `+2` of the 8-byte
+/// records); an edge is named by its index (the exe's pointer equality is index equality).
+pub fn edge_pairs(edges: &[(u16, u16)], e: [usize; 4]) -> Result<bool, String> {
+    let at = |i: usize| edges.get(i).copied().ok_or_else(|| path(0x93_8520));
+    let v = |i: usize| at(i).map(|r| r.0);
+    let tw = |i: usize| at(i).map(|r| usize::from(r.1));
+    let vt = |i: usize| -> Result<u16, String> { v(tw(i)?) };
+    let [e3, e4, e5, e6] = e;
+    // 0x93852F..0x938563: a pair of distinct edges leaving one vertex whose twins leave different ones
+    let pair = |a: usize, b: usize| -> Result<bool, String> { Ok(a != b && v(a)? == v(b)? && vt(a)? != vt(b)?) };
+    if !(pair(e3, e4)? && pair(e5, e6)?) {
+        return Ok(false);
+    }
+    // 0x93862D..0x938707 (and the same code for e4 at 0x9386DF), for the edge `x` = e6 then e4
+    let side = |x: usize| -> Result<bool, String> {
+        let first = (e3 == x || v(e3)? != v(x)? || vt(e3)? != vt(x)?) && e5 != x && v(e5)? == v(x)? && vt(e5)? == vt(x)?;
+        let second = first || vt(e3)? != v(x)? || vt(x)? != v(e3)? || tw(e3)? == x;
+        if !second {
+            return Ok(true);
+        }
+        if vt(e5)? != v(x)? || vt(x)? != v(e5)? {
+            return Ok(true);
+        }
+        Ok(tw(e5)? == x)
+    };
+    Ok(side(e6)? && side(e4)?)
+}
+
+/// The side planes `0x93C0B0` builds for a pair of opposite faces A and B (`0x93C64A`–`0x93C8D4`): `a` and `b`
+/// are their edges (A's `e0`, `e1`, `e2` at `+0x10`, `+0x14`, `+0x18` of its record, B's likewise, in the record's
+/// order), `b_plane` B's plane, `edges` each hull edge's (vertex, twin). The normal handed to
+/// [`planar_face_plane`] is B's plane negated (`0x93C64D`–`0x93C691`). Then, each with [`edge_pairs`] on
+/// the edges named here and a call of `0x939750(−n_B, p, q, r)`:
+/// - (a₀, b₀, a₁, b₁) or (a₀, b₀, a₁, b₂): p, q, r = vertex of a₀, a₁, a₂ (`0x93C6FA`);
+/// - (a₀, b₀, a₂, b₁) or (a₀, b₀, a₂, b₂): p, q, r = a₀, a₂, a₁ (`0x93C7AE`);
+/// - (a₁, b₀, a₂, b₁), (a₁, b₀, a₂, b₂) or (a₁, b₁, a₂, b₂): p, q, r = a₁, a₂, a₀ (`0x93C89B`).
+pub fn planar_side_planes(
+    b_plane: &[f32; 4],
+    a: [usize; 3],
+    b: [usize; 3],
+    edges: &[(u16, u16)],
+    verts: &[[f32; 4]],
+    planes: &mut Vec<[f32; 4]>,
+) -> Result<(), String> {
+    let n = [-b_plane[0], -b_plane[1], -b_plane[2]];
+    let vert = |e: usize| -> Result<&[f32; 4], String> {
+        let v = edges.get(e).ok_or_else(|| path(0x93_C64A))?.0;
+        verts.get(usize::from(v)).ok_or_else(|| path(0x93_C64A))
+    };
+    let [a0, a1, a2] = a;
+    let [b0, b1, b2] = b;
+    if edge_pairs(edges, [a0, b0, a1, b1])? || edge_pairs(edges, [a0, b0, a1, b2])? {
+        planar_face_plane(&n, vert(a0)?, vert(a1)?, vert(a2)?, planes)?;
+    }
+    if edge_pairs(edges, [a0, b0, a2, b1])? || edge_pairs(edges, [a0, b0, a2, b2])? {
+        planar_face_plane(&n, vert(a0)?, vert(a2)?, vert(a1)?, planes)?;
+    }
+    if edge_pairs(edges, [a1, b0, a2, b1])? || edge_pairs(edges, [a1, b0, a2, b2])? || edge_pairs(edges, [a1, b1, a2, b2])? {
+        planar_face_plane(&n, vert(a1)?, vert(a2)?, vert(a0)?, planes)?;
+    }
+    Ok(())
+}
+
+/// The plane `0x93C0B0` writes to its `&out` when the planar flag is set (`0x93C917`–`0x93CA9B`): the normal
+/// (v₀ − v₂) × (v₀ − v₁)'s lanes `(d₂ᵧ…)` as the code orders them, scaled by 1/√|n|² (0 for a zero length, `0x93CA32`),
+/// w = −(n·v₀); `v0`, `v1`, `v2` are the first three vertices of the geometry.
+pub fn planar_normal(v0: &[f32; 4], v1: &[f32; 4], v2: &[f32; 4]) -> Result<[f32; 4], String> {
+    let mut f = Fpu::new();
+    let mut out = [0f32; 4];
+    // 0x93C92B: d1 = v0 − v1, d2 = v0 − v2
+    f.fld(v0[0]);
+    f.fsub(v1[0]);
+    let d1x = f.fstp();
+    f.fld(v0[1]);
+    f.fsub(v1[1]);
+    let d1y = f.fstp();
+    f.fld(v0[2]);
+    f.fsub(v1[2]);
+    let d1z = f.fstp();
+    f.fld(v0[0]);
+    f.fsub(v2[0]);
+    let d2x = f.fstp();
+    f.fld(v0[1]);
+    f.fsub(v2[1]);
+    let d2y = f.fstp();
+    f.fld(v0[2]);
+    f.fsub(v2[2]);
+    let d2z = f.fstp();
+    // 0x93C96E
+    f.fld(d2z);
+    f.fld_st(0);
+    f.fld(d1y);
+    f.fld_st(0);
+    f.fmulp(2);
+    f.fld(d2y);
+    f.fld_st(0);
+    f.fld(d1z);
+    f.fld_st(0);
+    f.fmulp(2);
+    f.fxch(4);
+    f.fsubrp(1);
+    let cx = f.fstp();
+    f.fld(cx);
+    out[0] = f.fst();
+    f.fld(d2x);
+    f.fld_st(0);
+    f.fmulp(5);
+    f.fld(d1x);
+    f.fld_st(0);
+    f.fmulp(7);
+    f.fxch(5);
+    f.fsubrp(6);
+    f.fxch(5);
+    let cy = f.fstp();
+    f.fld(cy);
+    out[1] = f.fst();
+    f.fxch(4);
+    f.fmulp(2);
+    f.fxch(4);
+    f.fmulp(2);
+    f.fsubrp(1);
+    let cz = f.fstp();
+    f.fld(cz);
+    out[2] = f.fst();
+    f.fldz();
+    out[3] = f.fst();
+    // 0x93C9DC: |c|² = (cy·cy + cx·cx) + cz·cz
+    f.fld_st(2);
+    f.fld_st(4);
+    f.fld_st(3);
+    f.fld_st(1);
+    f.fmulp(2);
+    f.fld_st(2);
+    f.fmulp(3);
+    f.fxch(1);
+    f.faddp(2);
+    f.fmul_st(0);
+    f.faddp(1);
+    let l = f.fstp();
+    f.fld_st(0);
+    f.fld(l);
+    let sw = f.fcom_st(1);
+    f.fstp_st(1);
+    let inv;
+    if sw.even(0x44) {
+        f.fstp_st(4);
+        f.fstp_st(2);
+        f.pop();
+        f.pop();
+        f.cisqrt()?;
+        let t = f.fstp();
+        f.fld(t);
+        f.fld1();
+        f.fdivrp(1);
+        inv = f.fstp();
+        f.fld(cz);
+        f.fld(cy);
+        f.fld(cx);
+    } else {
+        f.pop();
+        inv = f.fstp();
+        f.fxch(2);
+    }
+    // 0x93CA3A
+    f.fld(inv);
+    f.fld_st(0);
+    f.fmulp(2);
+    f.fxch(1);
+    let nx = f.fstp();
+    f.fld(nx);
+    out[0] = f.fst();
+    f.fld_st(1);
+    f.fmulp(3);
+    f.fxch(2);
+    let ny = f.fstp();
+    f.fld(ny);
+    out[1] = f.fst();
+    f.fld_st(1);
+    f.fmulp(4);
+    f.fxch(3);
+    let nz = f.fstp();
+    f.fld(nz);
+    out[2] = f.fst();
+    f.fxch(1);
+    f.fmulq(0.0);
+    out[3] = f.fstp();
+    // 0x93CA7B: w = −(n·v0)
+    f.fld(v0[1]);
+    f.fmulp(3);
+    f.fld(v0[0]);
+    f.fmulp(2);
+    f.fxch(2);
+    f.faddp(1);
+    f.fld(v0[2]);
+    f.fmulp(2);
+    f.faddp(1);
+    let d = f.fstp();
+    f.fld(d);
+    f.fchs();
+    out[3] = f.fstp();
+    Ok(out)
+}
+
 /// `0x93C0B0`'s check of every pair of faces i < j (`0x93C54D`–`0x93C911`): the four lanes of their
 /// planes added, the sum's square length (`0x93C60E`–`0x93C632`) against the tolerance block's `+0x18`
-/// ([`TOL_18`]); a smaller one (two faces back to back: a flat hull) sets the planar flag and builds other
-/// planes (`0x93C64A`–`0x93CA9B`, with `0x938520` and `0x939750`), which no input takes. The face array is
+/// ([`TOL_18`]); a smaller one (two faces back to back: a flat hull) sets the planar flag (`0x93C64A`) and
+/// appends the side planes of [`planar_side_planes`] to `planes`. Answers the planar flag. The face array is
 /// never empty (`0x93C55C`).
-fn opposite_faces(faces: &[Face]) -> Result<(), String> {
+fn opposite_faces(faces: &[Face], hull: &[Edge], verts: &[[f32; 4]], planes: &mut Vec<[f32; 4]>) -> Result<bool, String> {
     if faces.is_empty() {
         return Err(path(0x93C55C));
     }
+    let edges: Vec<(u16, u16)> = hull.iter().map(|e| (e.v, e.twin)).collect();
+    let mut planar = false;
     for (i, a) in faces.iter().enumerate() {
         for b in &faces[i + 1..] {
+            let (a_face, b_face) = (a, b);
             let (a, b) = (a.plane, b.plane);
             let mut f = Fpu::new();
             f.fld(b[0]);
@@ -2709,11 +2938,12 @@ fn opposite_faces(faces: &[Face]) -> Result<(), String> {
             f.fld(l);
             f.fld(fb(TOL_18));
             if !f.fcompp().any(0x41) {
-                return Err(path(0x93C64A));
+                planar = true;
+                planar_side_planes(&b, a_face.e, b_face.e, &edges, verts, planes)?;
             }
         }
     }
-    Ok(())
+    Ok(planar)
 }
 
 /// `0x93C0B0(&done, block, builder, geometry, &out, &planar, &planes, &faces)`: the planes of the hull
@@ -2726,12 +2956,14 @@ fn opposite_faces(faces: &[Face]) -> Result<(), String> {
 /// 1. Per edge e in order whose index is below next(e)'s and next(next(e))'s (`0x93C0F2`–`0x93C115`):
 ///    [`face_plane`] of the vertices of e, next(e) and next(next(e)), appended to the planes
 ///    (`0x93C11B`–`0x93C156`), and the [`Face`] record (`0x93C4EC`–`0x93C531`).
-/// 2. [`opposite_faces`]; the planar flag stays 0 (`0x93C555`, `0x93C91D`).
+/// 2. [`opposite_faces`] (`0x93C54D`–`0x93C911`): the planar flag starts 0 (`0x93C555`); two faces back to
+///    back set it and append their side planes. Flag set (`0x93C91D`): [`planar_normal`] of the geometry's
+///    first three vertices is the `&out` plane (`0x93C917`–`0x93CA9B`).
 /// 3. Twice (`0x93CA9E`–`0x93CAD4`, `0x93D262`–`0x93D292`): the planes sorted by [`less_xyz`] with the
 ///    quicksort `0x936AF0` and welded ([`weld`], tolerance [`TOL_10`]; on x, y and z: of a run of faces in
 ///    one plane the first in sorted order stays, with its own w). Fewer than two planes after the first
 ///    weld (`0x93CAE7`) take a path no input takes.
-fn planes(hull: &[Edge], verts: &[[f32; 4]]) -> Result<(Vec<[f32; 4]>, Vec<Face>), String> {
+fn planes(hull: &[Edge], verts: &[[f32; 4]]) -> Result<(Vec<[f32; 4]>, Vec<Face>, Option<[f32; 4]>), String> {
     if hull.is_empty() {
         return Err(path(0x93C0DD));
     }
@@ -2749,9 +2981,16 @@ fn planes(hull: &[Edge], verts: &[[f32; 4]]) -> Result<(Vec<[f32; 4]>, Vec<Face>
         let tri = [e.v, hull[n].v, hull[nn].v];
         let plane = face_plane(&verts[tri[0] as usize], &verts[tri[1] as usize], &verts[tri[2] as usize])?;
         planes.push(plane);
-        faces.push(Face { plane, v: order3(tri) });
+        faces.push(Face { plane, v: order3(tri), e: order3_edges(tri, [i, n, nn]) });
     }
-    opposite_faces(&faces)?;
+    let planar = if opposite_faces(&faces, hull, verts, &mut planes)? {
+        match verts {
+            [v0, v1, v2, ..] => Some(planar_normal(v0, v1, v2)?),
+            _ => return Err(path(0x93C917)),
+        }
+    } else {
+        None
+    };
     if planes.len() <= 1 {
         return Err(path(0x93CAA7));
     }
@@ -2761,7 +3000,7 @@ fn planes(hull: &[Edge], verts: &[[f32; 4]]) -> Result<(Vec<[f32; 4]>, Vec<Face>
         return Err(path(0x93CAE7));
     }
     sort_and_weld(&mut planes, tolerance);
-    Ok((planes, faces))
+    Ok((planes, faces, planar))
 }
 
 /// The error for a path of the validity test `0x943290` no car input takes where the exe's test fails:
@@ -2867,7 +3106,10 @@ fn validity(points: &[[f32; 4]], hull: &[Edge], verts: &[[f32; 4]]) -> Result<()
     if points.is_empty() {
         return Err(path(0x9432DE));
     }
-    let (planes, faces) = planes(hull, verts)?;
+    let (planes, faces, planar) = planes(hull, verts)?;
+    if planar.is_some() {
+        return Err(path(0x9433CC));
+    }
     inside(points, verts, &planes, fb(TOL_14))?;
     for (i, a) in faces.iter().enumerate() {
         if a.v[0] == a.v[1] || a.v[1] == a.v[2] {
@@ -2936,7 +3178,7 @@ pub(super) fn convex_geometry(points: &[[f32; 4]]) -> Result<ConvexGeometry, Str
     let (h, _) = hull_loop(&mut v)?;
     validity(&sorted, &h, &v)?;
     let triangles = triangles(&h)?;
-    let (planes, _) = planes(&h, &v)?;
+    let (planes, _, _) = planes(&h, &v)?;
     Ok(ConvexGeometry { vertices: v, triangles, planes })
 }
 
@@ -3389,7 +3631,7 @@ mod tests {
         for (name, r) in &rows() {
             let mut v = vec4s(&r["welded"]);
             let (h, _) = hull_loop(&mut v).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
-            let (got, faces) = planes(&h, &v).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
+            let (got, faces, _) = planes(&h, &v).unwrap_or_else(|e| panic!("{name} {}: {e}", r["key"]));
             let want = vec4s(&r["planes"]);
             assert_eq!(bits(&got), bits(&want), "{name} {}: the planes", r["key"]);
             faces_n += faces.len();
@@ -3947,5 +4189,87 @@ mod fn_vectors {
         }
         println!("0x93DCA0 rows {}: {merged} merged, {left_alone} left alone, {unported_a} unported (0x93DCDC), {refused} refused", v.cases.len());
         assert!(merged > 0 && left_alone > 0 && unported_a > 0, "every outcome is reached: {merged} merged, {left_alone} left alone, {unported_a} unported, {refused} refused: {why:?}");
+    }
+}
+
+/// Job geom_c059: `0x93C0B0` whole (the planar arm `0x93C64A`–`0x93CA9B` among it) against [`planes`].
+#[cfg(test)]
+mod fn_vectors_geom_c059 {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+    fn half(b: &[u8], off: usize) -> u16 {
+        u16::from_le_bytes([b[off], b[off + 1]])
+    }
+    fn lanes(b: &[u8], at: usize) -> [u32; 4] {
+        std::array::from_fn(|k| word(b, at + 4 * k))
+    }
+    fn bits(p: &[f32; 4]) -> [u32; 4] {
+        p.map(f32::to_bits)
+    }
+
+    /// `FUN_0093C0B0(&done, block, builder, geometry, &out, &planar, &planes, &faces)` on a hull of vertices 0 to 2 and a
+    /// table of six or twelve half-edges (specs `0093c0b0_tri.yaml`, `0093c0b0_quad.yaml`): the rows' inputs are `done`,
+    /// `block`, `builder` (vertices, edges, count), `geometry`, `out`, `planar`, `planes`, `faces`, the vertices, the edges,
+    /// the planes' and the faces' storage; the captures are `done`, `out`, `planar`, the planes' and faces' arrays and their
+    /// storage. Compared: the done byte, the planar flag, `out` (planar rows; untouched otherwise), the planes' size and
+    /// every plane's four lanes, the faces' size and every record's plane and three edge pointers.
+    fn check(text: &str, name: &str, edge_count: usize) {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0093c0b0"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        let (mut planar_rows, mut flat_rows, mut side_planes) = (0, 0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "{name} case {}", c.index);
+            let nverts = if edge_count == 6 { 3 } else { 4 };
+            let verts: Vec<[f32; 4]> = (0..nverts).map(|k| lanes(&c.inputs[8], 16 * k).map(f32::from_bits)).collect();
+            let hull: Vec<Edge> = (0..edge_count)
+                .map(|k| Edge { v: half(&c.inputs[9], 8 * k), twin: half(&c.inputs[9], 8 * k + 2), next: half(&c.inputs[9], 8 * k + 4), flags: 0 })
+                .collect();
+            let (got_planes, got_faces, got_out) = planes(&hull, &verts).unwrap_or_else(|e| panic!("{name} case {}: {e}", c.index));
+            assert_eq!(c.outputs[0][0], 1, "{name} case {}: done", c.index);
+            let planar = c.outputs[2][0];
+            assert_eq!(planar, u8::from(got_out.is_some()), "{name} case {}: the planar flag", c.index);
+            match got_out {
+                Some(o) => {
+                    assert_eq!(lanes(&c.outputs[1], 0), bits(&o), "{name} case {}: out", c.index);
+                    planar_rows += 1;
+                }
+                None => {
+                    assert_eq!(c.outputs[1], c.inputs[4], "{name} case {}: out untouched", c.index);
+                    flat_rows += 1;
+                }
+            }
+            assert_eq!(word(&c.outputs[3], 4) as usize, got_planes.len(), "{name} case {}: the planes' size", c.index);
+            for (k, p) in got_planes.iter().enumerate() {
+                assert_eq!(lanes(&c.outputs[5], 16 * k), bits(p), "{name} case {}: plane {k}", c.index);
+            }
+            assert_eq!(word(&c.outputs[4], 4) as usize, got_faces.len(), "{name} case {}: the faces' size", c.index);
+            let edges_at = word(&c.inputs[2], 4);
+            for (k, f) in got_faces.iter().enumerate() {
+                assert_eq!(lanes(&c.outputs[6], 32 * k), bits(&f.plane), "{name} case {}: face {k} plane", c.index);
+                for (l, e) in f.e.iter().enumerate() {
+                    assert_eq!(word(&c.outputs[6], 32 * k + 0x10 + 4 * l), edges_at + 8 * (*e as u32), "{name} case {}: face {k} edge {l}", c.index);
+                }
+            }
+            side_planes += got_planes.len().saturating_sub(got_faces.len());
+        }
+        println!("{name}: {} rows, {planar_rows} planar, {flat_rows} not, {side_planes} planes beyond the faces'", v.cases.len());
+        assert!(planar_rows > 100 && side_planes > 100, "{name}: the planar arm is reached ({planar_rows} planar rows, {side_planes} extra planes)");
+    }
+
+    #[test]
+    fn fn_0093c0b0_planar_triangle() {
+        check(include_str!("../../tests/fn_vectors/0093c0b0_tri.vec"), "tri", 6);
+    }
+
+    #[test]
+    fn fn_0093c0b0_planar_quad() {
+        check(include_str!("../../tests/fn_vectors/0093c0b0_quad.vec"), "quad", 12);
     }
 }
