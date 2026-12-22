@@ -62,7 +62,43 @@ mod support {
     }
 }
 
-use mercs2_physics::hkp::geometry::{planar_face_plane, pseudo_angle};
+use mercs2_physics::hkp::geometry::{edge_pairs, planar_face_plane, pseudo_angle};
+
+/// `0x938520` (`FUN_00938520`), cdecl `(out, edges, e3, e4, e5, e6, planeA, planeB)`: the byte at `out` is the answer and eax
+/// returns `out` (eax is not compared). The port's item is `geometry::edge_pairs` on the edges' (vertex, twin). Four vectors files, one per choice
+/// of which edges the pointers name (`00938520{,_b,_c,_d}.yaml`); the rows reach answer 1 and 0 in each.
+#[test]
+fn fn_00938520_edge_pairs() {
+    let files = [
+        ("a", include_str!("fn_vectors/00938520.vec")),
+        ("b", include_str!("fn_vectors/00938520_b.vec")),
+        ("c", include_str!("fn_vectors/00938520_c.vec")),
+        ("d", include_str!("fn_vectors/00938520_d.vec")),
+    ];
+    for (name, text) in files {
+        let v = load(text, "0x00938520");
+        let (mut yes, mut no) = (0, 0);
+        for c in all_returned(&v) {
+            let base = word(&c.inputs[1], 0);
+            let edges: Vec<(u16, u16)> = (0..4)
+                .map(|k| {
+                    let b = &c.inputs[8][8 * k..8 * k + 4];
+                    (u16::from_le_bytes([b[0], b[1]]), u16::from_le_bytes([b[2], b[3]]))
+                })
+                .collect();
+            let e: [usize; 4] = std::array::from_fn(|k| ((word(&c.inputs[2 + k], 0) - base) / 8) as usize);
+            let got = edge_pairs(&edges, e).expect("the port answers");
+            assert_eq!(c.outputs[0][0], u8::from(got), "variant {name} case {}: out byte", c.index);
+            if got {
+                yes += 1;
+            } else {
+                no += 1;
+            }
+        }
+        // variant d names one edge twice in a pair: the exe's first test fails whatever the table holds
+        assert!(no > 5 && (name == "d" || yes > 5), "variant {name}: true {yes}, false {no}");
+    }
+}
 use support::{all_returned, is_signalling, load, quieted, st0_f32_bits, word};
 
 /// `0x939750` (`FUN_00939750`, with the SecuROM hop `0x4DD6FB` and the second half `0x93976D`), cdecl `(v, p, q, r, planes)`:
