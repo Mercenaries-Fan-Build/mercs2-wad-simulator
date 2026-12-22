@@ -1,0 +1,100 @@
+name: the listener count sync, 0x6066A0 (FUN_006066a0, spatial::ListenerSet::sync_listeners), on the engine object and camera record block
+function: 0x006066a0
+convention: cdecl
+pops: 8
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+# Reads: stack [esp+4] = pointer to the caller's current-count int (`*arg1`, read at 0x6066b3, re-read at 0x606736, written at
+#   0x606768/0x606778); stack [esp+8] = dt (f32, read at 0x606740 and passed to 0x606560).
+# Globals: [0x01175FAC] (the camera object, written by the game's camera code; the spec points it at a buffer) +0x11C = wanted count N
+#   (0x6066ac), +0x9C + 0x20j = record j (0x60674d: ESI for 0x606560): position +0x00, quaternion +0x10.
+#   The engine object at 0x019C6170 (PalSoundEngine, from the dump): +0x18 active count (0x6066e9 +1 / 0x60672c -1), +0x1C + i active byte
+#   (0x6066e2 sets 1, 0x606726 sets 0), slot i from 0x019C6190 + 0x60i (written by 0x606560 through SetListener, vtable slot +0x14),
+#   +0x45C bit 0 = the one-time static initialiser guard (0x019C65CC, tested at 0x6066c0/0x606700, set at 0x6066c9/0x606709).
+#   +0x00 = the engine's vtable pointer 0x00BE1F78 (written by 0x835EEF, which 0x830640 calls first): the spec sets it because the
+#   stub does not run the constructor; 0x606560 calls SetListener through [vptr+0x14]. The engine object is a global in the image's
+#   zero-filled data, so the slots, flags and count start at 0 and the cases poke what they need.
+# Calls: 0x830640 (static initialiser, no arguments, stubbed) and 0x9EE331 (atexit, one argument, stubbed): run once when the guard is clear
+#   and the function reaches a guarded point (a flag change, or 0x606560); 0x606560 itself runs for real, with D3DX from the dump.
+# Branches: N > cur (grow loop 0x6066c0..0x6066f5); N < cur (shrink loop 0x606700..0x606738); N == cur (0x6066f9 JGE); N <= 0 (0x60673e JLE,
+#   epilogue 0x606772); N > 0 (record loop 0x606740..0x606762); guard clear in the grow loop, the shrink loop, and only in 0x606560 (N == cur > 0).
+#   Cases below are named by (cur, N, guard).
+stubs:
+  - {name: init_static, convention: cdecl, args: [], returns: 0, at: 0x00830640}
+  - {name: atexit_reg, convention: cdecl, args: [{name: fn}], returns: 0, at: 0x009EE331}
+args:
+  - {name: cnt, kind: inout, size: 4, fields: [{name: cur, offset: 0, kind: int, min: 0, max: 4, edges: none, default: 0}]}
+  - {name: dt, kind: f32, min: 0.001, max: 0.1, edges: none, default: 0.016666668}
+  - {name: eng, kind: global, address: 0x019C6170, size: 0x500, fields: [
+      {name: vptr, offset: 0x0, kind: int, min: 0x00BE1F78, max: 0x00BE1F78, edges: none, default: 0x00BE1F78},
+      {name: ecount, offset: 0x18, kind: int, min: 0, max: 4, edges: none, default: 0},
+      {name: fl0, offset: 0x1C, kind: u8, min: 0, max: 1, edges: none, default: 0},
+      {name: fl1, offset: 0x1D, kind: u8, min: 0, max: 1, edges: none, default: 0},
+      {name: fl2, offset: 0x1E, kind: u8, min: 0, max: 1, edges: none, default: 0},
+      {name: fl3, offset: 0x1F, kind: u8, min: 0, max: 1, edges: none, default: 0},
+      {name: s0x, offset: 0x50, kind: f32, min: -50, max: 50, edges: none, default: 1.5},
+      {name: s0y, offset: 0x54, kind: f32, min: -50, max: 50, edges: none, default: -2.0},
+      {name: s0z, offset: 0x58, kind: f32, min: -50, max: 50, edges: none, default: 3.0},
+      {name: guard, offset: 0x45C, kind: u8, min: 0, max: 1, edges: none, default: 1}]}
+  - {name: cam, kind: heap, size: 0x200, fields: [
+      {name: n, offset: 0x11C, kind: int, min: 0, max: 4, edges: none, default: 0},
+      {name: r0x, offset: 0x9C, kind: f32, min: -100, max: 100, edges: none, default: 10.0},
+      {name: r0y, offset: 0xA0, kind: f32, min: -100, max: 100, edges: none, default: 20.0},
+      {name: r0z, offset: 0xA4, kind: f32, min: -100, max: 100, edges: none, default: 30.0},
+      {name: q0x, offset: 0xAC, kind: f32, min: -1, max: 1, edges: none, default: 0.0},
+      {name: q0y, offset: 0xB0, kind: f32, min: -1, max: 1, edges: none, default: 0.0},
+      {name: q0z, offset: 0xB4, kind: f32, min: -1, max: 1, edges: none, default: 0.0},
+      {name: q0w, offset: 0xB8, kind: f32, min: 0.5, max: 1, edges: none, default: 1.0},
+      {name: r1x, offset: 0xBC, kind: f32, min: -100, max: 100, edges: none, default: -5.0},
+      {name: r1y, offset: 0xC0, kind: f32, min: -100, max: 100, edges: none, default: 6.0},
+      {name: r1z, offset: 0xC4, kind: f32, min: -100, max: 100, edges: none, default: 7.0},
+      {name: q1x, offset: 0xCC, kind: f32, min: -1, max: 1, edges: none, default: 0.5},
+      {name: q1y, offset: 0xD0, kind: f32, min: -1, max: 1, edges: none, default: 0.5},
+      {name: q1z, offset: 0xD4, kind: f32, min: -1, max: 1, edges: none, default: 0.5},
+      {name: q1w, offset: 0xD8, kind: f32, min: 0.5, max: 1, edges: none, default: 0.5},
+      {name: r2x, offset: 0xDC, kind: f32, min: -100, max: 100, edges: none, default: 1.0},
+      {name: r2y, offset: 0xE0, kind: f32, min: -100, max: 100, edges: none, default: 2.0},
+      {name: r2z, offset: 0xE4, kind: f32, min: -100, max: 100, edges: none, default: 3.0},
+      {name: q2x, offset: 0xEC, kind: f32, min: -1, max: 1, edges: none, default: 0.0},
+      {name: q2y, offset: 0xF0, kind: f32, min: -1, max: 1, edges: none, default: 0.7071068},
+      {name: q2z, offset: 0xF4, kind: f32, min: -1, max: 1, edges: none, default: 0.0},
+      {name: q2w, offset: 0xF8, kind: f32, min: 0.5, max: 1, edges: none, default: 0.7071068},
+      {name: r3x, offset: 0xFC, kind: f32, min: -100, max: 100, edges: none, default: 9.0},
+      {name: r3y, offset: 0x100, kind: f32, min: -100, max: 100, edges: none, default: 8.0},
+      {name: r3z, offset: 0x104, kind: f32, min: -100, max: 100, edges: none, default: 7.0},
+      {name: q3x, offset: 0x10C, kind: f32, min: -1, max: 1, edges: none, default: 0.1},
+      {name: q3y, offset: 0x110, kind: f32, min: -1, max: 1, edges: none, default: 0.2},
+      {name: q3z, offset: 0x114, kind: f32, min: -1, max: 1, edges: none, default: 0.3},
+      {name: q3w, offset: 0x118, kind: f32, min: 0.5, max: 1, edges: none, default: 0.9}]}
+  - {name: gp, kind: global, address: 0x01175FAC, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: cam}]}
+capture: ["out:cnt", "mem:0x019C6170:0x500", calls]
+cases:
+  # (cur 0, N 0, guard 1): nothing changes, epilogue 0x606772.
+  - {}
+  # (0, 1, 1) grow one; (0, 4, 1) grow four; (2, 4, 1); (3, 4, 1)
+  - {cam: {n: 1}}
+  - {cam: {n: 4}}
+  - {cnt: {cur: 2}, eng: {fl0: 1, fl1: 1, ecount: 2}, cam: {n: 4}}
+  - {cnt: {cur: 3}, eng: {fl0: 1, fl1: 1, fl2: 1, ecount: 3}, cam: {n: 4}}
+  # shrink: (4, 0, 1) (4, 1, 1) (3, 2, 1) (2, 0, 1)
+  - {cnt: {cur: 4}, eng: {fl0: 1, fl1: 1, fl2: 1, fl3: 1, ecount: 4}, cam: {n: 0}}
+  - {cnt: {cur: 4}, eng: {fl0: 1, fl1: 1, fl2: 1, fl3: 1, ecount: 4}, cam: {n: 1}}
+  - {cnt: {cur: 3}, eng: {fl0: 1, fl1: 1, fl2: 1, ecount: 3}, cam: {n: 2}}
+  - {cnt: {cur: 2}, eng: {fl0: 1, fl1: 1, ecount: 2}, cam: {n: 0}}
+  # equal, positive: (1, 1, 1) (3, 3, 1)
+  - {cnt: {cur: 1}, eng: {fl0: 1, ecount: 1}, cam: {n: 1}}
+  - {cnt: {cur: 3}, eng: {fl0: 1, fl1: 1, fl2: 1, ecount: 3}, cam: {n: 3}}
+  # guard clear (0x019C65CC bit 0 = 0): grow, shrink, equal with records, equal and empty
+  - {eng: {guard: 0}, cam: {n: 2}}
+  - {cnt: {cur: 3}, eng: {guard: 0, fl0: 1, fl1: 1, fl2: 1, ecount: 3}, cam: {n: 1}}
+  - {cnt: {cur: 2}, eng: {guard: 0, fl0: 1, fl1: 1, ecount: 2}, cam: {n: 2}}
+  - {eng: {guard: 0}, cam: {n: 0}}
+  # dt 0.0: velocity zero (0x606599 ucomiss path); dt tiny; slot 0 at its own record
+  - {dt: 0.0, cam: {n: 3}}
+  - {dt: 0.0, cnt: {cur: 2}, eng: {fl0: 1, fl1: 1, ecount: 2}, cam: {n: 2}}
+  - {dt: 0.5, cam: {n: 4}, eng: {s0x: 0.0, s0y: 0.0, s0z: 0.0}}
+  # a flag byte already set when the loop sets it (the exe adds to the count anyway)
+  - {eng: {fl0: 1, fl1: 1, ecount: 2}, cam: {n: 2}}
+generate: {seed: 11, count: 40, edges: false}
