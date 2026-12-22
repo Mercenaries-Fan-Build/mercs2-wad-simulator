@@ -35,6 +35,7 @@ mod support {
     }
 }
 
+use mercs2_core::random::Lcg;
 use mercs2_population::runtime_spawner::RuntimeSpawner;
 use support::{float, load, returned, word};
 
@@ -186,5 +187,25 @@ fn fn_00500090_vehicle_lane() {
         let got = mercs2_population::placer::vehicle_lane(&lanes_of(&c.inputs[2]), from);
         assert_eq!(got, c.output_u32(0) as i32, "case {}: eax", c.index);
         assert_eq!(c.outputs[1], c.inputs[1], "case {}: the row is not written", c.index);
+    }
+}
+
+/// `FUN_004E2770`: `RuntimeSpawner::skip_roll` on every row of `004e2770.vec`. The draw is the game's global state
+/// (`0x00DFCBAC`): the port's `Lcg` starts from the row's value and its state after the call is the global's.
+#[test]
+fn fn_004e2770_skip_roll() {
+    let v = load(include_str!("fn_vectors/004e2770.vec"), "0x004e2770");
+    let (rows, other) = returned(&v);
+    assert_eq!(other, 0, "every row of the exe run returned");
+    assert!(!rows.is_empty());
+    for c in rows {
+        let input = &c.inputs[0];
+        let s = spawner_of(input);
+        let mut rng = Lcg::new(word(&c.inputs[1], 0));
+        let got = s.skip_roll(&mut rng);
+        // the exe sets AL only (MOV AL,1 / XOR AL,AL) and the caller tests AL
+        assert_eq!(got as u32, c.output_u32(1) & 0xFF, "case {}: al", c.index);
+        assert_eq!(c.outputs[0], *input, "case {}: the block is not written", c.index);
+        assert_eq!(word(&c.outputs[2], 0), rng.state, "case {}: the draw state", c.index);
     }
 }
