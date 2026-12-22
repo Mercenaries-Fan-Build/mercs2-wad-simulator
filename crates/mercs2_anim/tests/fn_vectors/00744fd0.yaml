@@ -37,4 +37,10 @@ cases:
   - {ecx: {offset: 0.0, target: "nan"}, dt: 0.5}
   - {ecx: {offset: "nan", target: 0.2}, dt: 0.5}
   - {ecx: {offset: 0.0, target: "inf"}, dt: 1.0}
+  # The stamp rule (0x74508C..0x7450D9: `cmp [ebx+0x50], [esp+0x1c]; jbe`): the object's own stamp above, equal to and below
+  # the entity's (the entity key at +0x38 is 0, so 0x665AF0 gives no transform and [esp+0x1c] is the stack's word).
+  - {ecx: {stamp: 1}}
+  - {ecx: {stamp: 7}}
+  - {ecx: {stamp: 0x7fffffff}}
+  - {ecx: {stamp: -1}}
 generate: {seed: 1, count: 60, edges: true}
