@@ -1,0 +1,28 @@
+name: ContactManager::new_id (newId), 0x8DD460 (FUN_008dd460, contact.rs:384)
+function: 0x008dd460
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = the id manager (this): [this] = the table pointer (one byte per id), [this+4] = count n,
+#   [this+8] = capacity word, of which only the low 30 bits count (AND EAX,0x3FFFFFFF). [esp+4] = the index byte
+#   (MOV AL,byte ptr [ESP+8] after the push: the low byte of the argument).
+# Scan: from k = n-1 down to 0, the first byte table[k] == 0xFF takes the index, and eax = k (the lowest-numbered
+#   free slot is never chosen: the scan is from the top). Writes table[k] = index. Returns eax = k.
+# No free slot: if n == capacity (30 bits), calls 0x88CF20(this, 1) to grow the table (ADD ESP,8). Then
+#   table[n] = index, [this+4] = n + 1, eax = n (the new id).
+# Branches: a free slot found (the scan returns, the slot is written); no free slot with n < capacity (the append).
+# The rows keep n below the capacity (cap is generated in 17..64 and count in 0..16, and the explicit rows are below it),
+# because the grow call 0x88CF20 is an import in the harness: a row that reaches it ends `left` (seen: 9 of 150 rows
+# with the first spec). The grow path is not in these rows; the handover names it as open.
+# The table is a 64-byte heap, generated, so free slots occur in the rows, and the explicit rows fix the index bits.
+args:
+  - {name: this, kind: this, size: 12, fields: [{name: ids, offset: 0, kind: ptr, to: ids}, {name: count, offset: 4, kind: int, min: 0, max: 16, default: 0}, {name: cap, offset: 8, kind: int, min: 17, max: 64, default: 32}]}
+  - {name: index, kind: int, min: 0, max: 255, default: 0}
+  - {name: ids, kind: heap, size: 64}
+capture: [eax, this, "out:ids"]
+cases:
+  - {index: "0x00010003", this: {count: 0, cap: 16}}
+  - {index: 7, this: {count: 3, cap: 16}}
+  - {index: 9, this: {count: 16, cap: 32}}
+  - {index: 5, this: {count: 4, cap: "0xC0000028"}}
+generate: {seed: 13, count: 150, edges: false}
