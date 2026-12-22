@@ -11,7 +11,8 @@ use std::ops::{Index, IndexMut};
 /// A 3×4 matrix as the exe stores one: three rows of four floats (for a rotation, its three columns).
 pub type Mat34 = [[f32; 4]; 3];
 
-/// `hkpMassProperties` (0x50 bytes): `+0` volume, `+4` mass, `+0x10` centre of mass, `+0x20` inertia tensor.
+/// `hkpMassProperties` (0x50 bytes): `+0` volume, `+4` mass, `+0x10` centre of mass, `+0x20` inertia tensor. The copy
+/// constructor `0x94BD10` moves every float but the words at `+8` and `+0xC`, which the type does not hold.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MassProperties {
     pub volume: f32,
@@ -27,6 +28,14 @@ struct Element {
     mp: MassProperties,
     rotation: Mat34,
     translation: [f32; 4],
+}
+
+impl Element {
+    /// `0x94BD90` (ECX = the element): every float of the properties and the transform 0 (the words at `+8` and `+0xC`
+    /// are not written), then the rotation's diagonal (`+0x50`, `+0x64`, `+0x78`) 1.
+    fn new() -> Self {
+        Element { mp: MassProperties::default(), rotation: IDENTITY, translation: [0.0; 4] }
+    }
 }
 
 /// qword `[0xBEA940]`.
@@ -1046,7 +1055,9 @@ fn box_properties(h: [f32; 4], m: f32) -> Option<MassProperties> {
 /// `0x948370(&geometry, mass, &out)`: the hull's properties by its triangles' integrals about its box's centre; its
 /// box's (passed the box's extent as half extents) when the hull's volume is not above 0. A diagonal below a tenth of the
 /// box's is raised to it, with the centre of mass on that axis the box's and the products on it raised to 0
-/// (`0x948507`).
+/// (`0x948507`). The exe adds the box's centre to the words of the output at `+0x10..+0x1C` (the fourth lane too) and
+/// writes the lane at `+0x1C` nowhere else: the output starts zeroed, as the mass properties constructor `0x41BD70` leaves
+/// it.
 fn hull_properties(g: &ConvexGeometry, mass: f32) -> MassProperties {
     let mass = if 0.0 < mass || mass.is_nan() { mass } else { 1.0 };
     let (center, extent) = aabb(&g.vertices);
@@ -1076,7 +1087,8 @@ fn hull_properties(g: &ConvexGeometry, mass: f32) -> MassProperties {
     out
 }
 
-/// `0x948870(points, 0x10, n, mass, &out)`: the properties of the hull of `points` (createConvexGeometry `0x906AD0`,
+/// `0x948870(points, 0x10, n, mass, &out)` (the part after its refusal is the block Ghidra lists as `0x948889`): the
+/// properties of the hull of `points` (createConvexGeometry `0x906AD0`,
 /// then [`hull_properties`]) with the mass `mass`; `None` for a mass not above 0. The copy it makes (`0x9488F1`) takes
 /// x, y and z; its w is not written (0 here).
 fn convex_vertices(points: &[[f32; 4]], mass: f32) -> Result<Option<MassProperties>, String> {
@@ -1087,6 +1099,95 @@ fn convex_vertices(points: &[[f32; 4]], mass: f32) -> Result<Option<MassProperti
     let mut mp = hull_properties(&convex_geometry(&copy)?, mass);
     mp.mass = mass;
     Ok(Some(mp))
+}
+
+/// f32 `[0xB59D30]` (1e-5): the radius below it makes the triangle flat, a normal shorter than it a point.
+const TRIANGLE_EPSILON: f32 = f32::from_bits(0x3727_C5AC);
+/// qword `[0xBEB838]` (9.0): the factor of the centroid's own square in the flat triangle's sums.
+const NINE: f64 = 9.0;
+/// qword `[0xB5A228]` (12.0): the mass is shared into twelfths in the flat triangle's sums.
+const TWELVE: f64 = 12.0;
+/// The prism's triangles `0x949860`..`0x949A92`: vertices 0, 2, 4 are the three corners lifted along the normal and 1, 3,
+/// 5 the same corners lowered.
+const PRISM_TRIANGLES: [[u32; 3]; 8] = [[0, 2, 4], [1, 5, 3], [0, 3, 2], [0, 1, 3], [1, 0, 4], [1, 4, 5], [2, 5, 4], [2, 3, 5]];
+
+/// `0x948EB0(a, b, c, mass, radius, &out)`: the mass properties of the triangle `a`, `b`, `c` as a surface of `radius`.
+/// `None` (the exe returns 1 and writes nothing) for a mass not above 0 or a radius below 0 (a NaN passes, as `fcom`
+/// leaves C0 set). The normal is (c − b) × (a − b), each lane stored, and its length L the root of the stored squared
+/// length (`0x948F2D`–`0x948FAF`). The centre of mass is a third of the corners' sum (each partial sum stored,
+/// `0x948FCD`–`0x949068`). A radius below [`TRIANGLE_EPSILON`] gives the flat triangle (`0x948FC9`–`0x949221`): the
+/// tensor of the three corners and the centroid in twelfths of the mass, shifted to the centre by [`shift_to_center`]
+/// (`0x946890`). A radius not below it and L below it gives a point of the whole mass at the centroid
+/// (`0x949239`–`0x94938E`). Otherwise the unit normal (`1 / L`, `0x9493D2`–`0x94944C`) lifts and lowers each corner by
+/// half the radius into the six vertices of a prism (`0x94944C`–`0x949689`), whose eight triangles
+/// ([`PRISM_TRIANGLES`]) go through [`hull_properties`] (`0x948370`; its volume array and the geometry's arrays are not
+/// ported). The result is mass at `+4`, the centre at `+0x10`, the tensor at `+0x20` and L·½·radius at `+0`.
+///
+/// A squared length of 0 gives L = 0, which the point arm takes: the prism's test for it (`0x9493A3`) never answers 0 here.
+///
+/// The flat and the point arms leave the tensor's fourth lanes (`+0x2C`, `+0x3C`, `+0x4C`) as the stack held them; they
+/// are 0 here.
+pub fn triangle_surface(a: [f32; 4], b: [f32; 4], c: [f32; 4], mass: f32, radius: f32) -> Option<MassProperties> {
+    if !(mass.is_nan() || 0.0 < mass) || radius < 0.0 {
+        return None;
+    }
+    let (v1, v0) = ([0, 1, 2].map(|k| st(fsub(ld(c[k]), ld(b[k])))), [0, 1, 2].map(|k| st(fsub(ld(a[k]), ld(b[k])))));
+    let product = |p: f32, q: f32, r: f32, s: f32| st(fsub(fmul(ld(p), ld(q)), fmul(ld(r), ld(s))));
+    let n = [product(v0[2], v1[1], v0[1], v1[2]), product(v1[2], v0[0], v0[2], v1[0]), product(v1[0], v0[1], v0[0], v1[1])];
+    let sq = |x: f32| fmul(ld(x), ld(x));
+    let len2 = st(fadd(fadd(sq(n[1]), sq(n[0])), sq(n[2])));
+    let length = st(fsqrt(len2));
+    let (flat, point) = (radius < TRIANGLE_EPSILON, length < TRIANGLE_EPSILON);
+    let (center, inertia) = if flat || point {
+        let center = [0, 1, 2, 3].map(|k| {
+            let ab = st(fadd(ld(b[k]), ld(a[k])));
+            st(fmul(THIRD, ld(st(fadd(ld(c[k]), ld(ab))))))
+        });
+        let g = center.map(ld);
+        let mut t: Mat34 = [[0.0; 4]; 3];
+        if flat {
+            let md = fdiv(ld(mass), TWELVE);
+            let kg = [fmul(g[0], NINE), fmul(g[1], NINE), fmul(g[2], NINE)];
+            let diag = |k: usize| {
+                let own = fadd(sq(a[k]), fmul(g[k], kg[k]));
+                st(fmul(fadd(sq(c[k]), fadd(sq(b[k]), own)), md))
+            };
+            let (txx, tyy, tzz) = (diag(0), diag(1), diag(2));
+            t[0][0] = st(fadd(ld(tzz), ld(tyy)));
+            t[1][1] = st(fadd(ld(tzz), ld(txx)));
+            t[2][2] = st(fadd(ld(txx), ld(tyy)));
+            let cross = |i: usize, j: usize, own: f64| {
+                let p = fadd(fadd(fadd(fmul(ld(a[i]), ld(a[j])), own), fmul(ld(b[i]), ld(b[j]))), fmul(ld(c[i]), ld(c[j])));
+                st(-ld(st(fmul(p, md))))
+            };
+            let xy = cross(1, 0, fmul(g[1], kg[0]));
+            let xz = cross(0, 2, fmul(kg[0], g[2]));
+            let yz = cross(1, 2, fmul(kg[1], g[2]));
+            (t[0][1], t[1][0], t[0][2], t[2][0], t[1][2], t[2][1]) = (xy, xy, xz, xz, yz, yz);
+            shift_to_center(center, mass, &mut t);
+        } else {
+            let m = ld(mass);
+            let (gx2, gy2, gz2) = (fmul(g[0], g[0]), fmul(g[1], g[1]), fmul(g[2], g[2]));
+            t[0][0] = st(fmul(fadd(gy2, gz2), m));
+            t[1][1] = st(fmul(fadd(gz2, gx2), m));
+            t[2][2] = st(fmul(fadd(gy2, gx2), m));
+            let off = |p: f64, q: f64| st(fmul(fmul(p, q), -m));
+            let (xy, xz, yz) = (off(g[1], g[0]), off(g[0], g[2]), off(g[1], g[2]));
+            (t[0][1], t[1][0], t[0][2], t[2][0], t[1][2], t[2][1]) = (xy, xy, xz, xz, yz, yz);
+        }
+        (center, t)
+    } else {
+        let inv = st(fdiv(1.0, ld(length)));
+        let unit = [st(fmul(ld(inv), ld(n[0]))), st(fmul(ld(n[1]), ld(inv))), st(fmul(ld(n[2]), ld(inv))), st(fmul(ld(inv), 0.0))];
+        let up = st(fmul(HALF, ld(radius)));
+        let down = st(fmul(-ld(radius), HALF));
+        let lift = |p: [f32; 4], h: f32| [0, 1, 2, 3].map(|k| st(fadd(fmul(ld(h), ld(unit[k])), ld(p[k]))));
+        let vertices = vec![lift(a, up), lift(a, down), lift(b, up), lift(b, down), lift(c, up), lift(c, down)];
+        let geometry = ConvexGeometry { vertices, triangles: PRISM_TRIANGLES.to_vec(), planes: Vec::new() };
+        let mp = hull_properties(&geometry, mass);
+        (mp.com, mp.inertia)
+    };
+    Some(MassProperties { volume: st(fmul(fmul(ld(length), HALF), ld(radius))), mass: st(ld(mass)), com: center, inertia })
 }
 
 /// getCollisionSpheres `0x8BAD00` of an `hkpConvexVerticesShape`: each vertex with w = the radius.
@@ -1128,7 +1229,7 @@ pub fn shape_mass_properties(shape: MassShape<'_>, mass: f32) -> Result<MassProp
     let mut mp = mp;
     let volume = mp.volume;
     scale_properties(&mut mp, volume);
-    let zero = Element { mp: MassProperties::default(), rotation: IDENTITY, translation: [0.0; 4] };
+    let zero = Element::new();
     let shaped = Element { mp, rotation: IDENTITY, translation: [0.0; 4] };
     let Some(mut acc) = combine(&[zero, shaped]) else { return Ok(MassProperties::default()) };
     if acc.volume == 0.0 {
@@ -1961,5 +2062,185 @@ mod fn_vectors_i2_physics_02b {
             }
         }
         assert!(refused > 0 && properties > 0, "refusals ({refused}) and properties ({properties}) both occur");
+    }
+}
+
+/// Job mass_c060: the exe's own bytes for the element constructor `0x94BD90`, the capsule `0x949B80`, the hull `0x948370`
+/// and the vertex cloud `0x948870` (`tests/fn_vectors/*.vec`, run by `mercs2_probe fn-vectors`), against the items of this
+/// file.
+#[cfg(test)]
+mod fn_vectors_mass_c060 {
+    use super::{capsule, convex_vertices, hull_properties, Element, MassProperties};
+    use crate::hkp::geometry::ConvexGeometry;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn f32_at(b: &[u8], off: usize) -> f32 {
+        f32::from_bits(word(b, off))
+    }
+
+    fn is_snan(w: u32) -> bool {
+        w & 0x7F80_0000 == 0x7F80_0000 && w & 0x007F_FFFF != 0 && w & 0x0040_0000 == 0
+    }
+
+    /// The two narrow NaN allowances of BRIEF_LANE.md. The harness's emulator keeps a signalling NaN's bits through `fld
+    /// m32` and a real x87 quiets it at the load (INFERRED, Intel's manual): on a row with a signalling NaN input the
+    /// top fraction bit of every NaN word is set on both sides. An invalid operation gives `0xFFC00000` on any x86
+    /// processor and `0x7FC00000` on the arm64 machine the tests run on: exactly that pair compares equal.
+    fn same(exe: u32, port: u32, snan_row: bool) -> bool {
+        let quiet = |w: u32| if snan_row && w & 0x7F80_0000 == 0x7F80_0000 && w & 0x007F_FFFF != 0 { w | 0x0040_0000 } else { w };
+        let (exe, port) = (quiet(exe), quiet(port));
+        exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
+    }
+
+    /// The 0x50 bytes of an `hkpMassProperties` as the exe leaves them: volume `+0`, mass `+4`, centre `+0x10`, tensor
+    /// `+0x20`; `base` supplies the words the exe does not write.
+    fn mass_properties_bytes(mp: &MassProperties, base: &[u8]) -> Vec<u8> {
+        let mut want = base[..0x50].to_vec();
+        want[0..4].copy_from_slice(&mp.volume.to_le_bytes());
+        want[4..8].copy_from_slice(&mp.mass.to_le_bytes());
+        for (k, x) in mp.com.iter().enumerate() {
+            want[0x10 + 4 * k..0x14 + 4 * k].copy_from_slice(&x.to_le_bytes());
+        }
+        for (r, row) in mp.inertia.iter().enumerate() {
+            for (k, x) in row.iter().enumerate() {
+                want[0x20 + 16 * r + 4 * k..0x24 + 16 * r + 4 * k].copy_from_slice(&x.to_le_bytes());
+            }
+        }
+        want
+    }
+
+    fn compare(case: u32, exe: &[u8], want: &[u8], words: usize, snan: bool) {
+        for k in 0..words {
+            let (e, p) = (word(exe, 4 * k), word(want, 4 * k));
+            assert!(same(e, p, snan), "case {case}: out word {k:#x}: exe {e:#010x}, port {p:#010x}");
+        }
+    }
+
+    /// `0x94BD90`: the element's 0x90 bytes: the properties' and the transform's floats 0, the rotation's diagonal 1, the
+    /// words at `+8` and `+0xC` as the buffer held them.
+    #[test]
+    fn fn_0094bd90_element_constructor() {
+        let v = load(include_str!("../../tests/fn_vectors/0094bd90.vec"), "0x0094bd90");
+        assert_eq!(v.cases.len(), 1);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let e = Element::new();
+            let mut want = mass_properties_bytes(&e.mp, &c.inputs[0]);
+            want.resize(0x90, 0);
+            for (r, row) in e.rotation.iter().enumerate() {
+                for (k, x) in row.iter().enumerate() {
+                    want[0x50 + 16 * r + 4 * k..0x54 + 16 * r + 4 * k].copy_from_slice(&x.to_le_bytes());
+                }
+            }
+            for (k, x) in e.translation.iter().enumerate() {
+                want[0x80 + 4 * k..0x84 + 4 * k].copy_from_slice(&x.to_le_bytes());
+            }
+            assert_eq!(c.outputs[0].len(), 0x90);
+            compare(c.index, &c.outputs[0], &want, 0x24, false);
+        }
+    }
+
+    /// `0x949B80`: the capsule's refusal (EAX 1, `out` untouched), the combiner's refusal (EAX 0, `out` untouched) and its
+    /// properties (EAX 0; volume, mass, centre of mass and tensor written), on every row.
+    #[test]
+    fn fn_00949b80_capsule() {
+        let v = load(include_str!("../../tests/fn_vectors/00949b80.vec"), "0x00949b80");
+        assert_eq!(v.cases.len(), 296);
+        let (mut refused, mut uncombined, mut properties) = (0, 0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let vec4 = |b: &[u8]| [0, 1, 2, 3].map(|k| f32_at(b, 4 * k));
+            let (a, b) = (vec4(&c.inputs[0]), vec4(&c.inputs[1]));
+            let (r, m) = (f32_at(&c.inputs[2], 0), f32_at(&c.inputs[3], 0));
+            let snan = a.iter().chain(b.iter()).chain([r, m].iter()).any(|x| is_snan(x.to_bits()));
+            let above = |x: f32| x.is_nan() || 0.0 < x;
+            let eax = u32::from(!above(m) || !above(r));
+            let mut want = vec![0xCD; 0x50];
+            match capsule(a, b, r, m) {
+                None if eax == 1 => refused += 1,
+                None => uncombined += 1,
+                Some(mp) => {
+                    properties += 1;
+                    want = mass_properties_bytes(&mp, &want);
+                }
+            }
+            assert_eq!(word(&c.outputs[0], 0), eax, "case {}: EAX", c.index);
+            compare(c.index, &c.outputs[1], &want, 0x14, snan);
+        }
+        assert!(refused > 0 && properties > 100, "refusals ({refused}) and properties ({properties}) both occur ({uncombined} uncombined)");
+    }
+
+    /// `0x948370`: the hull's properties of six vertices and up to eight triangles, every word of `out` on every row.
+    #[test]
+    fn fn_00948370_hull_properties() {
+        let v = load(include_str!("../../tests/fn_vectors/00948370.vec"), "0x00948370");
+        assert_eq!(v.cases.len(), 691);
+        let (mut volumes, mut boxes) = (0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let (geom, mass, vtx, idx) = (&c.inputs[0], f32_at(&c.inputs[1], 0), &c.inputs[3], &c.inputs[4]);
+            assert_eq!(word(geom, 4), 6, "case {}: six vertices", c.index);
+            let vertices: Vec<[f32; 4]> = (0..6).map(|i| [0, 1, 2, 3].map(|k| f32_at(vtx, 16 * i + 4 * k))).collect();
+            let triangles: Vec<[u32; 3]> = (0..word(geom, 16) as usize).map(|i| [0, 1, 2].map(|k| word(idx, 12 * i + 4 * k))).collect();
+            let g = ConvexGeometry { vertices, triangles, planes: Vec::new() };
+            let snan = g.vertices.iter().flatten().chain([mass].iter()).any(|x| is_snan(x.to_bits()));
+            let want = mass_properties_bytes(&hull_properties(&g, mass), &[0; 0x50]);
+            compare(c.index, &c.outputs[0], &want, 0x14, snan);
+            if f32_at(&c.outputs[0], 0) > 0.0 {
+                volumes += 1;
+            } else {
+                boxes += 1;
+            }
+        }
+        assert!(volumes > 100 && boxes > 10, "rows with a hull volume ({volumes}) and with the box's ({boxes})");
+    }
+
+    /// `0x948870` with its continuation `0x948889`: the refusal (EAX 1, `out` untouched) and the hull of eight points (EAX 0,
+    /// `out` as the hull's properties with the mass). The port's createConvexGeometry refuses the paths no car's points take
+    /// (an `Err`): those rows are not compared and are counted.
+    #[test]
+    fn fn_00948870_cloud_convex_vertices() {
+        let v = load(include_str!("../../tests/fn_vectors/00948870_cloud.vec"), "0x00948870");
+        assert_eq!(v.cases.len(), 45);
+        let (mut refused, mut compared, mut not_ported) = (0, 0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            assert_eq!((word(&c.inputs[1], 0), word(&c.inputs[2], 0)), (16, 8), "case {}: stride 16, eight points", c.index);
+            let points: Vec<[f32; 4]> = (0..8).map(|i| [0, 1, 2, 3].map(|k| f32_at(&c.inputs[0], 16 * i + 4 * k))).collect();
+            let mass = f32_at(&c.inputs[3], 0);
+            let snan = points.iter().flatten().chain([mass].iter()).any(|x| is_snan(x.to_bits()));
+            let mut want = vec![0; 0x50];
+            let eax = match convex_vertices(&points, mass) {
+                Err(_) => {
+                    not_ported += 1;
+                    continue;
+                }
+                Ok(None) => {
+                    refused += 1;
+                    1
+                }
+                Ok(Some(mp)) => {
+                    compared += 1;
+                    want = mass_properties_bytes(&mp, &want);
+                    0
+                }
+            };
+            assert_eq!(word(&c.outputs[0], 0), eax, "case {}: EAX", c.index);
+            compare(c.index, &c.outputs[1], &want, 0x14, snan);
+        }
+        assert!(refused > 0 && compared > 20, "refusals ({refused}) and hulls ({compared}) compared, {not_ported} rows the port does not take");
     }
 }
