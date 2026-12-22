@@ -36,13 +36,103 @@ mod support {
     pub fn half(b: &[u8], off: usize) -> u16 {
         u16::from_le_bytes([b[off], b[off + 1]])
     }
+
+    /// Whether a f32 bit pattern is a signalling NaN (exponent all ones, mantissa not zero, top mantissa bit clear).
+    pub fn is_snan32(bits: u32) -> bool {
+        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
+    }
+
+    /// The float output's bits as compared on a row whose float inputs hold a signalling NaN (`snan_row`): the NaN
+    /// outputs get the top mantissa bit set on both sides. The reason is the processor, not the port: the harness
+    /// emulator keeps a signalling NaN's bits through `fld`/`fst`, while the x87 the game runs (invalid exception
+    /// masked) quiets it at the load (Intel's manual; INFERRED here, nobody ran it on hardware). Other rows compare bit
+    /// for bit.
+    pub fn quiet_on_snan_row(snan_row: bool, bits: u32) -> u32 {
+        if snan_row && f32::from_bits(bits).is_nan() {
+            bits | 0x0040_0000
+        } else {
+            bits
+        }
+    }
+
+    /// Assert the exe's float output equals the port's. The one allowed difference is the invalid operation's NaN:
+    /// the exe's x86 gives `0xFFC00000` (f64 `0xFFF8000000000000`) and this arm64 test machine's Rust gives
+    /// `0x7FC00000` (f64 `0x7FF8000000000000`) for the same operation, so that exact pair compares equal. Nothing wider:
+    /// any other NaN payload, or the pair the other way round, is a difference.
+    pub fn assert_f32_bits(what: &str, exe: u32, port: u32, snan_row: bool) {
+        let (e, p) = (quiet_on_snan_row(snan_row, exe), quiet_on_snan_row(snan_row, port));
+        let invalid_pair = e == 0xFFC0_0000 && p == 0x7FC0_0000;
+        assert!(e == p || invalid_pair, "{what}: exe {exe:#010x} port {port:#010x} (signalling-NaN row: {snan_row})");
+    }
 }
 
 use mercs2_physics::hkp::entity::stamp_select_flags;
 use mercs2_physics::hkp::motion::Motion;
 use mercs2_physics::hkp::entity::EntityProperty;
+use mercs2_physics::hkp::solver::QueryIn;
+use mercs2_physics::hkp::world::{Step, StepInfo};
 use mercs2_physics::hkp::{Deactivator, Material, RigidBody, World};
-use support::{half, load, returned, word};
+use support::{assert_f32_bits, half, is_snan32, load, returned, word};
+
+/// `0x8F4590`, the body of `QueryIn::new` (`solver.rs`): ecx = the QueryIn object, the SolverInfo `si` and the StepInfo
+/// `step` on the stack. Writes twelve floats of the object (`+0x00`..`+0x24` and `+0x40`, `+0x44`), each a single product
+/// or copy, and nothing else; the exe's copy of `si`'s substep fields is the step's substep fields in the port. The port's
+/// `QueryIn::new` takes the same values: `step.substep_*` = `si+0x10C`/`+0x110` (the fields stepBegin writes there) and
+/// `step.info` = `step+0x8`/`+0xC`. The port's SolverInfo and Step fields this function does not read are the port's
+/// `World::default()` and zero: they are not inputs of the function. Branches: none (every case takes the one path).
+#[test]
+fn fn_008f4590_query_in_new() {
+    let v = load(include_str!("fn_vectors/008f4590.vec"), "0x008f4590");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (457, 0));
+    let f = |b: &[u8], off: usize| f32::from_bits(word(b, off));
+    let mut snan_rows = 0;
+    for c in ok {
+        let (this_in, si_in, step_in, out) = (&c.inputs[0], &c.inputs[1], &c.inputs[2], &c.outputs[0]);
+        let mut si = World::default().solver_info;
+        si.tau = f(si_in, 0x04);
+        si.damping = f(si_in, 0x08);
+        si.tau_div_damp = f(si_in, 0x54);
+        si.friction_tau_div_damp = f(si_in, 0x5C);
+        si.inv_num_micro_steps = f(si_in, 0x11C);
+        si.inv_num_steps = f(si_in, 0x120);
+        let step = Step {
+            info: StepInfo { start_time: 0.0, end_time: 0.0, delta_time: f(step_in, 0x8), inv_delta_time: f(step_in, 0xC) },
+            global_accel_per_step: [0.0; 4],
+            global_accel_per_substep: [0.0; 4],
+            substep_delta_time: f(si_in, 0x10C),
+            substep_inv_delta_time: f(si_in, 0x110),
+            time_reset: None,
+        };
+        let snan_row = [0x04, 0x08, 0x54, 0x5C, 0x10C, 0x110, 0x11C, 0x120]
+            .iter()
+            .map(|&o| word(si_in, o))
+            .chain([0x8, 0xC].iter().map(|&o| word(step_in, o)))
+            .any(is_snan32);
+        snan_rows += usize::from(snan_row);
+        let q = QueryIn::new(&si, &step);
+        let fields = [
+            (0x00, q.sub_delta_time),
+            (0x04, q.micro_sub_delta_time),
+            (0x08, q.sub_inv_delta_time),
+            (0x0C, q.frame_delta_time),
+            (0x10, q.frame_inv_delta_time),
+            (0x14, q.inv_num_steps),
+            (0x18, q.friction_max_factor),
+            (0x1C, q.rhs_factor),
+            (0x20, q.virt_mass_factor),
+            (0x24, q.friction_rhs_factor),
+            (0x40, q.tau),
+            (0x44, q.damping),
+        ];
+        for (off, port) in fields {
+            assert_f32_bits(&format!("case {} QueryIn +{off:#x}", c.index), word(out, off), port.to_bits(), snan_row);
+        }
+        // The bytes the exe does not write come back as they went in (the object is filled 0x5A).
+        assert_eq!(out[0x28..0x40], this_in[0x28..0x40], "case {} bytes +0x28..+0x40", c.index);
+    }
+    assert!(snan_rows > 0, "the cases include signalling-NaN rows ({snan_rows})");
+}
 
 /// The entity `0x8D52D0` reads and writes, rebuilt as the port's body: the motion's counter at `+0xD9` and its two
 /// inactive-frame words at `+0xDA` and `+0xDC` (the motion sits at entity `+0xD0`), the uid byte at `+0xC0`.
