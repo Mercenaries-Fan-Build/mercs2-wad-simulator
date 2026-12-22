@@ -1060,6 +1060,19 @@ impl LandMovement {
         BLENDS.iter().position(|b| b.offset == offset).map(|i| &self.blends[i])
     }
 
+    /// `0x73C270` (the node's destructor, vtable `0xBD2FE0`): every sampler gives back its hold on its clip asset
+    /// ([`Sampler::destruct`], `0x745800`), last constructed first (`0x109C, 0x104C, 0xE44 ... 0x8C, 0x3C`: [`SAMPLERS`]
+    /// reversed). The rest of the teardown (the embedded nodes' links `0x736950`, the blends' track arrays `0x407a20`,
+    /// Foot Placement `0x744F40`, Hand Fixup `0x748B90`, `0x7460A0`) is the memory the node's Rust fields free. The node's
+    /// word `+0x08` loses its low two bits (`and word [edi+8], 0xFFFC`, `0x73C73D`), the vtable goes back to the
+    /// node base `0xBD2CCC`.
+    pub fn destruct<R: FnMut(u32, usize)>(&mut self, mut release: R) {
+        for sampler in self.samplers.iter_mut().rev() {
+            sampler.destruct(&mut release);
+        }
+        self.word_08 &= 0xFFFC;
+    }
+
     /// The sampler at node offset `offset`.
     pub fn sampler(&self, offset: u32) -> Option<&Sampler> {
         SAMPLERS.iter().position(|&s| s == offset).map(|i| &self.samplers[i])
