@@ -1,0 +1,25 @@
+# 0x00843120: ListenerSet::poll_next, variant where the first listener polled answers true (one call, cursor = cursor % count).
+# See 00843120_third.yaml for the registers, globals and branches. The stub `poll` answers 1 once; a case with count 0 makes no call.
+function: 0x00843120
+name: fn_00843120_first
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: poll, convention: thiscall, args: [{name: self}], returns: [1]}
+args:
+  - {name: vt, kind: heap, size: 8, fields: [{name: poll_slot, offset: 4, kind: stub, to: poll}]}
+  - {name: o0, kind: heap, size: 8, fields: [{name: vtp, offset: 0, kind: ptr, to: vt}]}
+  - {name: o1, kind: heap, size: 8, fields: [{name: vtp, offset: 0, kind: ptr, to: vt}]}
+  - {name: o2, kind: heap, size: 8, fields: [{name: vtp, offset: 0, kind: ptr, to: vt}]}
+  - {name: o3, kind: heap, size: 8, fields: [{name: vtp, offset: 0, kind: ptr, to: vt}]}
+  - {name: arr, kind: global, address: 0x00FF34B0, size: 0x10, fields: [
+      {name: i0, offset: 0, kind: ptr, to: o0}, {name: i1, offset: 4, kind: ptr, to: o1}, {name: i2, offset: 8, kind: ptr, to: o2}, {name: i3, offset: 12, kind: ptr, to: o3}]}
+  - {name: cnt, kind: global, address: 0x01176424, size: 4, fields: [{name: n, offset: 0, kind: int, min: 0, max: 4, edges: bounded, default: 0}]}
+  - {name: cur, kind: global, address: 0x01176428, size: 4, fields: [{name: c, offset: 0, kind: int, min: 0, max: 5, edges: bounded, default: 0}]}
+capture: [eax, "out:cur", "out:arr", calls]
+cases:
+  - {cnt: {n: 1}, cur: {c: 0}}
+  - {cnt: {n: 4}, cur: {c: 2}}
+  - {cnt: {n: 4}, cur: {c: 5}}
+  - {cnt: {n: 3}, cur: {c: 4}}
+  - {cnt: {n: 2}, cur: {c: 1}}
