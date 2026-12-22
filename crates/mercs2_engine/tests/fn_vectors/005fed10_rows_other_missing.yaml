@@ -1,0 +1,27 @@
+# 0x005FED10 with the first row lookup (msg+4's, the "other" entity) answering 0 and the second (msg+0's) answering P2 = 0x0122E010:
+# the paths through 0x5FED52 / 0x5FED84-0x5FED9E / 0x5FEDFA / 0x5FEE38 that load the wildcard 0x27DE7135 for the third key. See
+# 005fed10_rows.yaml for the function's reads, calls and writes.
+function: 0x005FED10
+name: fn_005fed10_rows_other_missing
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+thread: {tls_array: {0: block}}
+poke:
+  - {address: 0x01228CB0, bytes: "00000000000000000000000000000000"}
+  - {address: 0x0122CED8, bytes: "00"}
+stubs:
+  - {name: row, convention: cdecl, at: 0x005857E0, args: [{name: key, reg: eax}, {name: table, reg: ecx}], returns: [0, 0x0122E010]}
+args:
+  - {name: msg, kind: in, size: 12, fields: [{name: entity, offset: 0, kind: int, default: 0x1111AAAA}, {name: other, offset: 4, kind: int, default: 0x2222BBBB}, {name: kind, offset: 8, kind: int, default: 1}]}
+  - {name: row_b, kind: global, address: 0x0122E010, size: 4}
+capture: [eax, calls, "mem:0x01228CB0:0x28", "mem:0x01228CD8:0x20", "mem:0x0122CCD8:1"]
+cases:
+  - {msg: {kind: 1}, row_b: "BB00BB00"}
+  - {msg: {kind: 2}, row_b: "BB00BB00"}
+  - {msg: {kind: 3}, row_b: "BB00BB00"}
+  - {msg: {kind: 4}, row_b: "BB00BB00"}
+  - {msg: {kind: 0}, row_b: "BB00BB00"}
+  - {msg: {kind: 5}, row_b: "BB00BB00"}
+  - {msg: {kind: 4, entity: 0, other: 0}, row_b: "00000000"}
