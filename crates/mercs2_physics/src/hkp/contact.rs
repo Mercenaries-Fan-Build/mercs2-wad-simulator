@@ -848,3 +848,64 @@ mod fn_vectors {
         assert!(soft > 0 && mass > 0 && other > 0, "the rows hit 0x17, 0x18 and the rest ({soft} {mass} {other})");
     }
 }
+
+/// Review repair of p2_physics_3: the header the data constructor's create `0x8F5040` writes, against [`ContactAtom::new`].
+#[cfg(test)]
+mod fn_vectors_p2_physics_3 {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn u16_at(b: &[u8], off: usize) -> u16 {
+        u16::from_le_bytes([b[off], b[off + 1]])
+    }
+
+    fn u32_at(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// `0x008F5040`, cdecl: `create(capacity, udA, udB, maxPoints)`, run with the TLS arena allocator `0x88CB70` replaced by
+    /// the harness's bump allocator (its `this`, the `TlsGetValue` result, is not read by the create). The block's header
+    /// words `+4` (points), `+0x10` (flags), `+0x12` (axis index) and the seven data dwords `+0x14..+0x2C` do not depend on
+    /// the arguments and are compared with [`ContactAtom::new`] on every row. The words that do depend on them (`+6`
+    /// reserved = capacity, `+0xA` the stride, `+0xC` maxNumContactPoints) are compared on the row the port models: capacity 1,
+    /// no user datas, max 0x1400 / stride (the call `0x8DD3C0` makes for a pair without user datas). The port keeps no type
+    /// word (`+0`), block size (`+2`) or user-data count bytes (`+8`, `+9`): those are asserted on the exe's side only
+    /// (type 0x16, size = ((stride + 0x20) * capacity + 0x3F) & ~0xF), so the row count of the compared words is partial.
+    #[test]
+    fn fn_008f5040_create_header_words_the_port_models() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/008f5040.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x008f5040"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert_eq!(v.cases.len(), 76);
+        let port = ContactAtom::new();
+        let mut modeled = 0usize;
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let (capacity, ud_a, ud_b, max_points) = (c.input_u32(0), c.input_u32(1), c.input_u32(2), c.input_u32(3));
+            assert_eq!(c.output_u32(0), 0x0C00_0000, "case {}: the block is the allocator's first", c.index);
+            let b = &c.outputs[1];
+            // The exe's own words that follow from the arguments.
+            let stride = (ud_a.wrapping_add(ud_b)).wrapping_mul(4).wrapping_add(0x14);
+            assert_eq!(u16_at(b, 0), 0x16, "case {}: type", c.index);
+            assert_eq!(u32::from(u16_at(b, 2)), (stride.wrapping_add(0x20).wrapping_mul(capacity).wrapping_add(0x3F) & !0xF) & 0xFFFF, "case {}: size", c.index);
+            assert_eq!(u32::from(b[0xA]), stride & 0xFF, "case {}: stride byte", c.index);
+            // The words the port holds, independent of the arguments.
+            assert_eq!(usize::from(u16_at(b, 4)), port.num_contact_points(), "case {}: +4", c.index);
+            assert_eq!(u16_at(b, 0x10), port.info_flags, "case {}: +0x10", c.index);
+            assert_eq!(u16_at(b, 0x12), port.info_index, "case {}: +0x12", c.index);
+            for k in 0..7 {
+                assert_eq!(u32_at(b, 0x14 + 4 * k), port.info_data[k].to_bits(), "case {}: data {k}", c.index);
+            }
+            if capacity == 1 && ud_a == 0 && ud_b == 0 && max_points == u32::from(MAX_CONTACT_POINT_BYTES / PROPERTIES_STRIDE) {
+                modeled += 1;
+                assert_eq!(u16_at(b, 6), port.num_reserved_contact_points, "case {}: +6", c.index);
+                assert_eq!(u16_at(b, 0xC), port.max_num_contact_points, "case {}: +0xC", c.index);
+                assert_eq!(u16::from(b[0xA]), PROPERTIES_STRIDE, "case {}: stride", c.index);
+            }
+        }
+        assert!(modeled >= 1, "the row the port models is in the vectors");
+    }
+}
