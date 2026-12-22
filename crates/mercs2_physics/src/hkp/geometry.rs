@@ -3425,6 +3425,7 @@ mod fn_vectors {
                 }
             }
         }
+        println!("0x942D00 rows {}: {passes} passes (flags compared), {fails} fails (flags not compared)", v.cases.len());
         assert!(passes > 0 && fails > 0, "both outcomes are reached: {passes} passes, {fails} fails");
     }
 
@@ -3568,6 +3569,7 @@ mod fn_vectors {
                 assert_eq!(lane.to_bits(), word(&c.outputs[1], 4 * k), "case {}: normal lane {k}", c.index);
             }
         }
+        println!("0x939220 rows {}: {compared} compared, {unported} unported (0x937F7E)", v.cases.len());
         assert!(compared > 0 && unported > 0, "both outcomes are reached: {compared} compared, {unported} unported");
     }
 
@@ -3594,5 +3596,156 @@ mod fn_vectors {
             let got: Vec<u8> = min.iter().chain(max.iter()).flat_map(|f| f.to_le_bytes()).collect();
             assert_eq!(got, c.outputs[0], "case {} (n {n}): exe and port differ", c.index);
         }
+    }
+
+    /// `0x905C00(&{points, n, 0x10}, &builder, &geometry, 1)`, cdecl, direct path (stride 0x10, 16-aligned points): the
+    /// `0x93F7C0` run on the points. Spec `tests/fn_vectors/00905c00.yaml` (the thread block, the allocator and the SecuROM
+    /// slots on: its header). Inputs `[2]` the descriptor (count at +4), `[6]` the points; outputs `[0]` the builder
+    /// {vertices pointer, edges data, edges count, capacity}, `[1]` the geometry {vertices data, count, ...}, `[2]` the
+    /// builder's edges, `[3]` the geometry's vertices. The port's steps of `0x93F7C0` in [`convex_geometry`]'s order:
+    /// [`sorted_points`], [`welded_points`], [`hull_loop`], [`validity`]. Where the port returns Err (its own marker for a
+    /// path no car input takes: a weld that leaves fewer than four vertices, a hull branch, a failed validity test whose
+    /// planar path `0x93F96B` is not ported) the exe's row is not compared and is counted; where it returns Ok the hull's
+    /// edges (v, twin, next) and the geometry's vertices (four lanes) are compared bit for bit with the exe's. The edges' flag
+    /// word (`+6`) is NOT compared: the exe never writes it on the edges `0x93FF90` and `0x93D6A0` make (see [`Edge`]), so the
+    /// retail row holds the stack's leftover (e.g. `0xE868`) where the port holds 0.
+    #[test]
+    fn fn_00905c00_adapter_direct_path() {
+        const VEC: &str = include_str!("../../tests/fn_vectors/00905c00.vec");
+        let v = Vectors::parse(VEC).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00905c00"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        let (mut compared, mut refused) = (0usize, 0usize);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let n = word(&c.inputs[2], 4) as usize;
+            let pts: Vec<[f32; 4]> = c.inputs[6]
+                .chunks(16)
+                .take(n)
+                .map(|b| core::array::from_fn(|j| f32::from_bits(u32::from_le_bytes([b[4 * j], b[4 * j + 1], b[4 * j + 2], b[4 * j + 3]]))))
+                .collect();
+            let sorted = sorted_points(&pts);
+            let mut verts = welded_points(&pts);
+            let hull = match hull_loop(&mut verts) {
+                Ok((h, _)) => h,
+                Err(_) => {
+                    refused += 1;
+                    continue;
+                }
+            };
+            if validity(&sorted, &hull, &verts).is_err() {
+                refused += 1;
+                continue;
+            }
+            compared += 1;
+            assert_eq!(word(&c.outputs[0], 8) as usize, hull.len(), "case {}: the hull's edge count", c.index);
+            for (k, e) in hull.iter().enumerate() {
+                let h = |off: usize| u16::from_le_bytes([c.outputs[2][8 * k + off], c.outputs[2][8 * k + off + 1]]);
+                assert_eq!((h(0), h(2), h(4)), (e.v, e.twin, e.next), "case {}: edge {k}", c.index);
+            }
+            assert_eq!(word(&c.outputs[1], 4) as usize, verts.len(), "case {}: the geometry's vertex count", c.index);
+            for (k, p) in verts.iter().enumerate() {
+                for (j, lane) in p.iter().enumerate() {
+                    assert_eq!(lane.to_bits(), word(&c.outputs[3], 16 * k + 4 * j), "case {}: vertex {k} lane {j}", c.index);
+                }
+            }
+        }
+        println!("0x905C00 rows {}: {compared} compared, {refused} refused", v.cases.len());
+        assert!(compared > 0 && refused > 0, "both outcomes are reached: {compared} compared, {refused} refused");
+    }
+
+    /// `0x93DCA0(block, vertices, &normal, key, &entry, &a, &b, &left, &right)`, cdecl, nine stack arguments: the tie break
+    /// of the wrap merge ([`tie_break`]). Spec `tests/fn_vectors/0093dca0.yaml` (its header lists the arguments and the
+    /// harness trap that left the first spec's ninth argument 0). Inputs `[1]` the vertices, `[2]` the normal, `[3]` the key,
+    /// `[4]` the entry {left edge, right edge, parent pointers}, `[6]` a (the address of vertex 1 in the vertices buffer, as
+    /// the merge passes it), `[7]` b, `[8]` / `[9]` the left / right list {items, count, capacity}, `[10]` / `[11]` their
+    /// items {edge pointer, key}, `[12]` / `[13]` the two hulls' two edges, `[14]` the parent's {word, right edge pointer}.
+    /// Outputs `[0]` / `[1]` the left / right items after the call. The edge pointers are the heap objects' addresses of
+    /// the spec's layout (`LES`, `RES`: the spec's `int` defaults); the port's edge index is the pointer's offset in its hull
+    /// over 8. `a` is vertex 1 (`ia` = 1: the port's alias test of the wrap edge's vertex), so the exe's `q == a` pointer
+    /// test takes its alias arm on the rows whose re-key edge's vertex is 1; `b` is a buffer of its own.
+    ///
+    /// The port answers Err(`0x93DCDC`) where a parent exists and the key's low word is `0xFFFF` and both lists hold one
+    /// item: the exe's `jz 0x93DCE9` at `0x93DCDC` skips the parent test and goes on. Those rows are counted and not
+    /// compared; the test asserts the port's Err is exactly that path and that nothing else makes it. No wrap of the port's
+    /// merge has both a parent and key `0xFFFF` (the start wrap has no parent and key −1; a wrap with a parent has a vertex
+    /// index as its key, `advance`). Rows where the port refuses another path (`path(..)`, a re-key branch no car input
+    /// takes) are counted and not compared as well.
+    #[test]
+    fn fn_0093dca0_tie_break() {
+        const VEC: &str = include_str!("../../tests/fn_vectors/0093dca0.vec");
+        const VERTS: u32 = 0x0E00_0240;
+        const LES: u32 = 0x0E00_0C50;
+        const RES: u32 = 0x0E00_0D60;
+        let v = Vectors::parse(VEC).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0093dca0"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        let vec4s = |buf: &[u8]| -> Vec<[f32; 4]> { buf.chunks(16).map(|b| core::array::from_fn(|j| f32::from_bits(word(b, 4 * j)))).collect() };
+        let edges = |buf: &[u8]| -> Vec<Edge> {
+            (0..2)
+                .map(|k| {
+                    let h = |off: usize| u16::from_le_bytes([buf[8 * k + off], buf[8 * k + off + 1]]);
+                    Edge { v: h(0), twin: h(2), next: h(4), flags: h(6) }
+                })
+                .collect()
+        };
+        let index = |ptr: u32, base: u32, case: u32| -> usize {
+            assert!(ptr == base || ptr == base + 8, "case {case}: edge pointer {ptr:#x} is not an edge of its hull");
+            ((ptr - base) / 8) as usize
+        };
+        let (mut merged, mut left_alone, mut unported_a, mut refused) = (0usize, 0usize, 0usize, 0usize);
+        let mut why: Vec<String> = Vec::new();
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let verts = vec4s(&c.inputs[1]);
+            let n = vec4s(&c.inputs[2])[0];
+            let key = word(&c.inputs[3], 0);
+            let (wl, wr, parent) = (word(&c.inputs[4], 0), word(&c.inputs[4], 4), word(&c.inputs[4], 8));
+            assert_eq!(word(&c.inputs[6], 0), VERTS + 0x10, "case {}: a is vertex 1 of the vertices buffer", c.index);
+            let pb = vec4s(&c.inputs[7])[0];
+            let (lcount, rcount) = (word(&c.inputs[8], 4) as usize, word(&c.inputs[9], 4) as usize);
+            let pr = Pair { verts: &verts, l: edges(&c.inputs[12]), r: edges(&c.inputs[13]) };
+            let s = Step { n, key16: key as u16, ia: 1, a: verts[1], b: pb };
+            let w = Wrap { l: index(wl, LES, c.index), r: index(wr, RES, c.index), parent: (parent != 0).then_some((0, 0)), key, angle: 0.0 };
+            let lists = vec![vec![Wrap { l: 0, r: index(word(&c.inputs[14], 4), RES, c.index), parent: None, key: 0, angle: 0.0 }]];
+            let items = |buf: &[u8], count: usize, side: Side, base: u32| -> Vec<Cand> {
+                (0..count).map(|k| Cand { side, e: index(word(buf, 8 * k), base, c.index), key: f32::from_bits(word(buf, 8 * k + 4)) }).collect()
+            };
+            let mut a = items(&c.inputs[10], lcount, Side::L, LES);
+            let mut r = items(&c.inputs[11], rcount, Side::R, RES);
+            match tie_break(&pr, &s, &w, &lists, &mut a, &mut r) {
+                Err(e) if e == path(0x93DCDC) => {
+                    assert!(lcount == 1 && rcount == 1 && parent != 0 && key as u16 == 0xFFFF, "case {}: 0x93DCDC on other inputs", c.index);
+                    unported_a += 1;
+                    continue;
+                }
+                Err(e) => {
+                    assert!(e.contains("is not ported"), "case {}: the port fails on something else: {e}", c.index);
+                    if !why.contains(&e) {
+                        why.push(e);
+                    }
+                    refused += 1;
+                    continue;
+                }
+                Ok(()) => {}
+            }
+            let mut want_l = c.inputs[10].clone();
+            let mut want_r = c.inputs[11].clone();
+            for (k, it) in a.iter().enumerate() {
+                want_l[8 * k + 4..8 * k + 8].copy_from_slice(&it.key.to_bits().to_le_bytes());
+            }
+            for (k, it) in r.iter().enumerate() {
+                want_r[8 * k + 4..8 * k + 8].copy_from_slice(&it.key.to_bits().to_le_bytes());
+            }
+            assert_eq!(want_l, c.outputs[0], "case {}: the left items", c.index);
+            assert_eq!(want_r, c.outputs[1], "case {}: the right items", c.index);
+            if want_l == c.inputs[10] && want_r == c.inputs[11] {
+                left_alone += 1;
+            } else {
+                merged += 1;
+            }
+        }
+        println!("0x93DCA0 rows {}: {merged} merged, {left_alone} left alone, {unported_a} unported (0x93DCDC), {refused} refused", v.cases.len());
+        assert!(merged > 0 && left_alone > 0 && unported_a > 0, "every outcome is reached: {merged} merged, {left_alone} left alone, {unported_a} unported, {refused} refused: {why:?}");
     }
 }
