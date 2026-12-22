@@ -1,0 +1,24 @@
+# fn-spec: coverage 60/60 instructions (100.0%) by the cases below and the generated ones
+# fn-spec: search: 260 runs, 2 cases
+function: 0x0075fc30
+name: fn_0075fc30
+convention: thiscall
+fpu_cw: 0x027F
+poke: [{address: 0x00b9b664, bytes: "0000803f"}, {address: 0x00beaa2c, bytes: "00000080"}]
+args:
+  - {name: ecx, kind: this, size: 0x20}
+  - {name: s0, kind: in, size: 0x20, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: fc, offset: 12, kind: f32, default: 0.0}, {name: f10, offset: 16, kind: f32, default: 0.0}, {name: f14, offset: 20, kind: f32, default: 0.0}]}
+capture: [eax, edx, xmm0_lo32, "out:ecx"]
+# GMatrix2D::SetInverse (thiscall, ECX = out, [esp+4] = source, ret 4). Reads the source's six floats (m11 +0, m12 +4, m13 +8,
+# m21 +0xC, m22 +0x10, m23 +0x14), the globals [0xB9B664] = 1.0 and [0xBEAA2C] = -0.0 (both already in the image's .data;
+# poked here with the same bytes), writes the six floats of ECX. SSE single: fpu_cw does not affect it.
+# Branches: det == 0.0 (0x75FC59 not taken) is reached by the case {} (all zero) and the two explicit singular cases below;
+# det != 0 or NaN (jp taken to 0x75FCA2) by the infinity case and every seeded case.
+cases:
+  - {}
+  - {s0: {f0: "0x7f800000"}}
+  - {s0: {f0: 1.0, f4: 2.0, fc: 2.0, f10: 4.0, f8: 3.0, f14: -5.0}}
+  - {s0: {f0: 0.0, f4: 0.0, fc: 0.0, f10: 0.0, f8: -0.0, f14: 0.0}}
+  - {s0: {f0: 2.0, f4: 0.0, fc: 0.0, f10: 4.0, f8: 3.0, f14: -5.0}}
+  - {s0: {f0: 1.0, f4: 0.0, fc: 0.0, f10: 1.0, f8: 10.0, f14: 20.0}}
+generate: {seed: 1, count: 60, edges: true}
