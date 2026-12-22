@@ -1,0 +1,100 @@
+# FUN_005DD040 (pc-v10, 0x5DD040..0x5DD11F, `Player.IsBoundaryDeath(uCharacter)`): the port's item is
+# `mercs2_player::boundary::is_boundary_death` (the Lua binding mercs2_script bindings/player.rs `IsBoundaryDeath` calls it).
+# Written in the review of p2_player (evidence/p2_player/review/); the row was `open` for the callees' state.
+#
+# Convention: cdecl, the lua_State L the one stack argument (`mov ebp,[esp+0xc]` after two pushes); `ret` pops 0.
+#
+# PROVEN from the disassembly (ghidra_disassemble 0x5DD040..0x5DD114):
+#   0x5DD046..0x5DD060  ecx = (L.top - L.base) >> 3 (the argument count); with 1 argument the reader is called
+#   0x5DD071  call 0x59FF50 (the Lua argument reader: pushes the out pointer, returns eax != 0 when the argument is a
+#             handle; writes the handle at the pointer) -> [esp+0x10]
+#   0x5DD0A8  eax = the handle; call 0x6CDB70 (the roster lookup of the player of a character; the thunk through slot
+#             0x024E8BD0, native body 0x00606370) -> esi = the player, 0 when none (0x5DD10F: the no-player answer)
+#   0x5DD0B7  `cmp [esi+0x30],-1; je 0x5DD0C3` (not joined); `cmp byte [esi+0x58],0; jnz 0x5DD0C9` (joined and remote)
+#   0x5DD0C3  `cmp byte [esi+0x66],4; je 0x5DD0F8` (the boundary-death step: answer true); otherwise on to 0x5DD0C9
+#   0x5DD0C9  call 0x6A1850 (the character's life: al = 1 alive); alive -> 0x5DD0E1 (answer false)
+#   0x5DD0D2  esi = [esi+8] (the camera); 0 -> 0x5DD0E1 (false); `cmp byte [esi+0x4F5],al` with al = 0: out byte set -> true
+#   0x5DD0E1 / 0x5DD0F8  the answer 0 / 1 is pushed through 0x4B86E0 (a Lua boolean: value, tag 1, top += 8) and eax = 1
+#                        is returned (0x5DD0F4 / 0x5DD10B pop and ret; `eax` is left by 0x4B86E0: 1)
+#
+# Three callees are NOT run as the exe has them; each is replaced by a recorder-free stub that gives the call site the
+# value the spec chooses (the pokes below), so what is compared is this function's own decision and its push:
+#   0x59FF50 (the Lua argument reader; it reads a Lua value through 0x85D540 and a type tag): `mov ecx,[esp+4]; mov dword
+#            [ecx],0x1234; mov eax,1; ret 4` = the handle 0x1234 is read, eax 1.
+#   0x6CDB70 (a SecuROM thunk; its native body 0x606370 reads the roster): `mov eax,[0x01175F30+...]` here the global
+#            `gplayer` (0x00DF7000), holding the spec's player block: `A1 00 70 DF 00 C3`.
+#   0x6A1850 (the character's life, from its health row): `mov al,[eax+0x3F0]; ret`: the byte at +0x3F0 of the player block
+#            is the life the spec gives (0 dead, non-zero alive; eax is the player at the call, 0x5DD0AC..0x5DD0C9).
+# 0x4B86E0 (the boolean push) and 0x85D5D0 (the stack check) run as the exe has them.
+#
+# Branches and the cases that reach them (viewport -1 / 0 / 1, remote 0 / 1 / 2, mode 0..6, life 0 / 1 / 2, camera out
+# 0 / 1 / 2): the explicit cases below name the paths; the edge rows and the seeded rows draw over the same ranges.
+#   NOT reached: no argument (0x5DD07B), a non-handle argument (0x59FF50 refuses), no player (0x5DD10F), no camera (esi 0
+#   at 0x5DD0D5), the stack-check refusal.
+function: 0x005dd040
+name: fn_005dd040
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0059FF50, bytes: "8B4C2404C70134120000B801000000C20400"}
+  - {address: 0x006CDB70, bytes: "A10070DF00C3"}
+  - {address: 0x006A1850, bytes: "8A80F0030000C3"}
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 8}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+  - name: player
+    kind: heap
+    size: 0x400
+    fields:
+      - {name: cam, offset: 8, kind: ptr, to: cam}
+      - {name: viewport, offset: 0x30, kind: int, min: -1, max: 1, edges: bounded, default: -1}
+      - {name: remote, offset: 0x58, kind: u8, min: 0, max: 2, edges: bounded, default: 0}
+      - {name: mode, offset: 0x66, kind: u8, min: 0, max: 6, edges: bounded, default: 0}
+      - {name: alive, offset: 0x3F0, kind: u8, min: 0, max: 2, edges: bounded, default: 1}
+  - name: cam
+    kind: heap
+    size: 0x500
+    fields:
+      - {name: out, offset: 0x4F5, kind: u8, min: 0, max: 2, edges: bounded, default: 0}
+  - name: gplayer
+    kind: global
+    address: 0x00DF7000
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: ptr, to: player}
+capture: [eax, "out:L", "out:stk"]
+cases:
+  - {}
+  # not joined, step 4: true without the life test
+  - {player: {viewport: -1, mode: 4, alive: 1}, cam: {out: 0}}
+  # joined local, step 4: true
+  - {player: {viewport: 0, remote: 0, mode: 4, alive: 1}, cam: {out: 0}}
+  # joined remote, step 4, alive: the life test answers false
+  - {player: {viewport: 1, remote: 1, mode: 4, alive: 1}, cam: {out: 1}}
+  # joined remote, step 4, dead, camera out: true by the life test
+  - {player: {viewport: 1, remote: 1, mode: 4, alive: 0}, cam: {out: 1}}
+  # joined remote, step 4, dead, camera not out: false
+  - {player: {viewport: 1, remote: 1, mode: 4, alive: 0}, cam: {out: 0}}
+  # local, step 3, dead, camera out: true by the life test
+  - {player: {viewport: 0, remote: 0, mode: 3, alive: 0}, cam: {out: 1}}
+  # local, step 3, dead, camera not out: false
+  - {player: {viewport: 0, remote: 0, mode: 3, alive: 0}, cam: {out: 0}}
+  # local, step 0, alive, camera out: false
+  - {player: {viewport: 0, remote: 0, mode: 0, alive: 2}, cam: {out: 2}}
+  # a remote flag of 2 (any non-zero byte is remote)
+  - {player: {viewport: 0, remote: 2, mode: 4, alive: 0}, cam: {out: 2}}
+generate: {seed: 5, count: 400, edges: true}
