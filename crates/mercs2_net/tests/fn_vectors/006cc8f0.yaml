@@ -1,0 +1,12 @@
+name: "0x6CC8F0 (posts event 0x61 through 0x4BDDA0; no stack argument)"
+function: 0x006cc8f0
+convention: stdcall
+pops: 0
+fpu_cw: 0x027F
+# No arguments: a plain ret. Body: type 0x61, post.
+stubs:
+  - {name: post_wide, convention: stdcall, args: [{name: ev, bytes: 0x120}], returns: 0, at: 0x004BDDA0}
+args: []
+capture: [calls]
+cases:
+  - {}
