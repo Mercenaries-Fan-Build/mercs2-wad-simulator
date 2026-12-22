@@ -1,0 +1,23 @@
+name: "0x885C80 (hkaAnimatedSkeleton slot 6: sample one bone)"
+function: 0x00885c80
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+# ECX = the skeleton; stack: out transform, bone, cache. Calls 0x884270 (a SecuROM slot whose body no capture holds:
+# a recording stub here) with (1, &bone, out, 0, 0, 0, cache); the index is read back through the pointer.
+stubs:
+  - name: combine
+    convention: thiscall
+    at: 0x00884270
+    args: [{name: self}, {name: nb}, {name: bones, bytes: 4}, {name: out}, {name: nf}, {name: slots}, {name: fout}, {name: cache}]
+    returns: 0
+args:
+  - {name: self, kind: this, size: 0x28}
+  - {name: out, kind: int}
+  - {name: bone, kind: int}
+  - {name: cache, kind: int}
+capture: [calls]
+cases:
+  - {out: "0x11111111", bone: 5, cache: "0x22222222"}
+  - {out: 0, bone: -1, cache: 0}
+generate: {seed: 61, count: 10, edges: false}
