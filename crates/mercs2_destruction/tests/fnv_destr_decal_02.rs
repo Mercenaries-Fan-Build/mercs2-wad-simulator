@@ -44,9 +44,11 @@ const FOUND: [((u32, u32), (u32, usize)); 5] = [
 ///
 /// `FUN_004D34D0(ctx, guid)`. Inputs: the interpreter stack `ctx`, the owner `guid`, the collected list `[0x1175CE4]` /
 /// `0xED2260`. The link relation and the object set are the dump's; the five node tables `FOUND` names are captured after the
-/// run (the function writes none of them). Compared: the stack's top and the two scratch words the pushes leave above it,
-/// the queue's count and its 0x200 bytes of records, the list's count. Not compared: the cursor's free-list bookkeeping
-/// (`[0xEDBAC0]`, the node's refcount, `[0xDF915C]`), which the port's walk replaces.
+/// run (the function writes none of them). Compared with the item's answer: the queue's count, its 0x600 bytes of records, the
+/// emptied list, and the node the last push leaves on the stack. The stack's top (one lower) is worked out by this test: the
+/// item takes the popped word as an argument and has no stack. Not compared: the cursor's free-list bookkeeping
+/// (`[0xEDBAC0]`, the node's refcount, `[0xDF915C]`), which the port's walk replaces, and `0x004D51E0`'s group byte and
+/// per-bit counters.
 fn check(text: &str) {
     let v = support::load(text, "0x004d34d0");
     assert!(!v.cases.is_empty());
@@ -55,6 +57,7 @@ fn check(text: &str) {
         assert_eq!(c.end, End::Returned, "case {}", c.index);
         let (ctx, guid) = (&c.inputs[1], c.input_u32(2));
         let (count, list) = (word(&c.inputs[4], 0) as i32, &c.inputs[5]);
+        assert!(count <= (list.len() / 4) as i32, "case {}: list count {count} is past the entries the case holds", c.index);
         let top = word(ctx, 4) as usize;
         let popped = word(ctx, 8 + 4 * (top - 1));
         let mut collected: Vec<u32> = (0..count.max(0) as usize).map(|i| word(list, 4 * i)).collect();
