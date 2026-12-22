@@ -1,0 +1,37 @@
+# 0x008EBD70 final_energy_test (activation.rs final_energy_test; the exe's FUN_008EBD70(stepInfo, entities, n, 0xD0)).
+# cdecl, pops 0, x87 CW 0x027F. Listing 0x8EBD70..0x8EBE75 (dump-disasm of the memory dump):
+#   arg1 stepInfo: not read. arg2 entities: an array of n object pointers (esi, +4 per entry; entries 0..n-1 in order).
+#   arg3 n (edi = n - 1; `js` leaves at n = 0). arg4 = 0xD0 (ebp): each object's motion block Q is at entity + 0xD0.
+# Motion block Q, offsets from Q (the spec's field offsets below are from the object start, Q = object + 0xD0):
+#   +0xB0 object radius f32: r = min(radius, 1.0) (the cap at 0x8EBDA3..0x8EBDB4; 1.0 is qword 0xBEA990);
+#   +0xA and +0xC: the low bytes of the two deactivation counts (c0 = [+0xA] & 0x7F, c1 = [+0xC] & 0x7F; the high bytes of
+#     the u16 counts are never read);
+#   +0xD0, +0xD4, +0xD8: linear velocity x, y, z (f32; lane 3 is never read);
+#   +0xE0, +0xE4, +0xE8: angular velocity x, y, z (f32; lane 3 is never read);
+#   +0xFC the reference of sample 0 and +0x10C the reference of sample 1 (their w lane, f32).
+# E = f32((r·r)·W + V) with W = f32(wz² + (wy² + wx²)) and V likewise (0x8EBDED..0x8EBE25), T = f32(E·0.25 − 0.01)
+# (qword 0xBEB478 = 0.25, qword 0xB59BF8 = 0.01 f64, 0x8EBE31..0x8EBE3D). The reference is sample 1 when c0 ≤ c1
+# (unsigned `jbe` at 0x8EBE45), else sample 0. A reference below T (ordered; `fcompp; test ah,5; jnp` at 0x8EBE55..0x8EBE5C)
+# answers 0 (`xor al,al` at 0x8EBE70); each motion passing goes on; all passing answer 1 (`mov al,1` at 0x8EBE6C).
+# Object block offsets below are from the object start (Q − 0xD0): radius 0x180, counts 0xDA and 0xDC, linear velocity
+# 0x1A0..0x1A8, angular velocity 0x1B0..0x1B8, references 0x1CC and 0x1DC; the block is 0x1E0 bytes.
+# The objects o0..o2 are `in` arguments that the exe never reads (it reads only the stack slots above them): they carry the
+# motion blocks, and the harness generates them.
+# Cases: generated (edge values, then seeded draws). n is bounded 0..3; the stride is fixed at 0xD0.
+function: 0x008ebd70
+name: final_energy_test
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: step, kind: int, default: 0}
+  - {name: ents, kind: in, size: 12, fields: [{name: e0, offset: 0, kind: ptr, to: o0}, {name: e1, offset: 4, kind: ptr, to: o1}, {name: e2, offset: 8, kind: ptr, to: o2}]}
+  - {name: n, kind: int, min: 0, max: 3, default: 1, edges: bounded}
+  - {name: stride, kind: int, min: 208, max: 208, default: 208, edges: none}
+  - {name: o0, kind: in, size: 480, fields: [{name: r0, offset: 384, kind: f32, min: -2, max: 2, default: 0.0}, {name: c00, offset: 218, kind: u8, default: 0}, {name: c01, offset: 220, kind: u8, default: 0}, {name: lv00, offset: 416, kind: f32, min: -10, max: 10, default: 0.0}, {name: lv01, offset: 420, kind: f32, min: -10, max: 10, default: 0.0}, {name: lv02, offset: 424, kind: f32, min: -10, max: 10, default: 0.0}, {name: av00, offset: 432, kind: f32, min: -10, max: 10, default: 0.0}, {name: av01, offset: 436, kind: f32, min: -10, max: 10, default: 0.0}, {name: av02, offset: 440, kind: f32, min: -10, max: 10, default: 0.0}, {name: rf0, offset: 460, kind: f32, min: -10, max: 10, default: 0.0}, {name: rf1, offset: 476, kind: f32, min: -10, max: 10, default: 0.0}]}
+  - {name: o1, kind: in, size: 480, fields: [{name: r0, offset: 384, kind: f32, min: -2, max: 2, default: 0.0}, {name: c00, offset: 218, kind: u8, default: 0}, {name: c01, offset: 220, kind: u8, default: 0}, {name: lv00, offset: 416, kind: f32, min: -10, max: 10, default: 0.0}, {name: lv01, offset: 420, kind: f32, min: -10, max: 10, default: 0.0}, {name: lv02, offset: 424, kind: f32, min: -10, max: 10, default: 0.0}, {name: av00, offset: 432, kind: f32, min: -10, max: 10, default: 0.0}, {name: av01, offset: 436, kind: f32, min: -10, max: 10, default: 0.0}, {name: av02, offset: 440, kind: f32, min: -10, max: 10, default: 0.0}, {name: rf0, offset: 460, kind: f32, min: -10, max: 10, default: 0.0}, {name: rf1, offset: 476, kind: f32, min: -10, max: 10, default: 0.0}]}
+  - {name: o2, kind: in, size: 480, fields: [{name: r0, offset: 384, kind: f32, min: -2, max: 2, default: 0.0}, {name: c00, offset: 218, kind: u8, default: 0}, {name: c01, offset: 220, kind: u8, default: 0}, {name: lv00, offset: 416, kind: f32, min: -10, max: 10, default: 0.0}, {name: lv01, offset: 420, kind: f32, min: -10, max: 10, default: 0.0}, {name: lv02, offset: 424, kind: f32, min: -10, max: 10, default: 0.0}, {name: av00, offset: 432, kind: f32, min: -10, max: 10, default: 0.0}, {name: av01, offset: 436, kind: f32, min: -10, max: 10, default: 0.0}, {name: av02, offset: 440, kind: f32, min: -10, max: 10, default: 0.0}, {name: rf0, offset: 460, kind: f32, min: -10, max: 10, default: 0.0}, {name: rf1, offset: 476, kind: f32, min: -10, max: 10, default: 0.0}]}
+capture: [eax]
+cases:
+  - {}
+generate: {seed: 1, count: 300, edges: true}
