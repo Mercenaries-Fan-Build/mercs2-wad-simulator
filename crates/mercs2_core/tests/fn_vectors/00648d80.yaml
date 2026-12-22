@@ -1,0 +1,35 @@
+name: KeyIndex probe, 0x648D80 (from the start bucket, or the key's home, to the bucket whose row has the key)
+function: 0x00648d80
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+# Reads: esi (the key index: +0 count, +8 buckets, +0xC mult, +0x10 keys, +0x14 slots), eax (the start bucket; negative
+# means the key's home = (mult * key) mod buckets), the key (the one stack argument, `ret 4`). Writes nothing.
+# Returns eax = the first bucket from the start, probing forward with wrap-around, whose row has the key; -1 when the index
+# has no rows (count 0) or an empty bucket (-1) comes first.
+# Domain: buckets >= 1 (buckets 0 is the exe's divide fault: the one fault row); a start bucket below buckets; every filled
+# bucket names a row below count. Explicit cases only: count, buckets, mult and the tables are given per case.
+args:
+  - {name: index, kind: in, size: 24, reg: esi, fields: [{name: count, offset: 0, kind: int, default: 8}, {name: buckets, offset: 8, kind: int, default: 8}, {name: mult, offset: 12, kind: int, default: 2654435769}, {name: keys, offset: 16, kind: ptr, to: keys}, {name: slots, offset: 20, kind: ptr, to: slots}]}
+  - {name: keys, kind: heap, size: 32, fields: [{name: k0, offset: 0, kind: int, default: 0}, {name: k1, offset: 4, kind: int, default: 0}, {name: k2, offset: 8, kind: int, default: 0}, {name: k3, offset: 12, kind: int, default: 0}, {name: k4, offset: 16, kind: int, default: 0}, {name: k5, offset: 20, kind: int, default: 0}, {name: k6, offset: 24, kind: int, default: 0}, {name: k7, offset: 28, kind: int, default: 0}]}
+  - {name: slots, kind: heap, size: 32, fill: 0xFF, fields: [{name: s0, offset: 0, kind: int, default: -1}, {name: s1, offset: 4, kind: int, default: -1}, {name: s2, offset: 8, kind: int, default: -1}, {name: s3, offset: 12, kind: int, default: -1}, {name: s4, offset: 16, kind: int, default: -1}, {name: s5, offset: 20, kind: int, default: -1}, {name: s6, offset: 24, kind: int, default: -1}, {name: s7, offset: 28, kind: int, default: -1}]}
+  - {name: start, kind: int, reg: eax}
+  - {name: key, kind: int}
+capture: ["eax", "out:index"]
+cases:
+  - {key: 3, start: -1}
+  - {key: 3, start: -1, slots: {s3: 0}, keys: {k0: 3}}
+  - {key: 3, start: -1, slots: {s3: 0, s4: 1}, keys: {k0: 5, k1: 3}}
+  - {key: 3, start: -1, slots: {s3: 0, s4: 1}, keys: {k0: 5, k1: 6}}
+  - {key: 7, start: -1, slots: {s7: 2, s0: 3}, keys: {k2: 1, k3: 7}}
+  - {key: 7, start: -1, slots: {s7: 2}, keys: {k2: 1}}
+  - {key: 3, start: 5, slots: {s5: 1}, keys: {k1: 3}}
+  - {key: 3, start: 5, slots: {s5: -1, s3: 0}, keys: {k0: 3}}
+  - {key: 3, start: 0, slots: {s0: 4, s1: 5, s2: 6, s3: 7}, keys: {k4: 0, k5: 0, k6: 0, k7: 3}}
+  - {key: 3, start: -1, index: {count: 0}, slots: {s3: 0}, keys: {k0: 3}}
+  - {key: 4, start: -1, index: {buckets: 5}, slots: {s0: 0}, keys: {k0: 4}}
+  - {key: 4, start: -1, index: {buckets: 5}, slots: {s0: 1, s1: 2}, keys: {k1: 9, k2: 4}}
+  - {key: 4294967295, start: -1, slots: {s7: 0}, keys: {k0: 4294967295}}
+  - {key: 0, start: -1, slots: {s0: 0}, keys: {k0: 0}}
+  - {key: 6, start: 2, index: {buckets: 3}, slots: {s2: 1, s0: 2}, keys: {k1: 6, k2: 0}}
+  - {key: 3, start: -1, index: {buckets: 0}}
