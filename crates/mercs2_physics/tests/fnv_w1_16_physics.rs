@@ -49,15 +49,18 @@ use support::{load, returned, word};
 fn fn_008ef4f0_invalidates_each_record_the_count_names() {
     let v = load(include_str!("fn_vectors/008ef4f0.vec"), "0x008ef4f0");
     let (ok, other) = returned(&v);
-    assert_eq!((ok.len(), other), (44, 0));
+    assert_eq!((ok.len(), other), (46, 0));
     let mut written_records = 0usize;
+    let mut negative_counts = 0usize;
     for c in ok {
-        let n = word(&c.inputs[1], 0);
+        // The exe's count is signed (`test edx,edx; jle`): a negative n writes no record.
+        let n = word(&c.inputs[1], 0) as i32;
+        negative_counts += usize::from(n < 0);
         assert!(n <= 4, "the spec limits n to the four pointers of the array");
         for i in 0..4 {
             let before = &c.inputs[2 + i];
             let mut port = before.clone();
-            if (i as u32) < n {
+            if (i as i32) < n {
                 written_records += 1;
                 let words: [u32; 8] = core::array::from_fn(|k| word(before, 0x30 + 4 * k));
                 let mut record = EntityAabb::from_words(words);
@@ -70,4 +73,5 @@ fn fn_008ef4f0_invalidates_each_record_the_count_names() {
         }
     }
     assert!(written_records > 0, "some case invalidates a record");
+    assert_eq!(negative_counts, 2, "the two explicit negative counts leave at once");
 }
