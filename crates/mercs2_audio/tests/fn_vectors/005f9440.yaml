@@ -1,0 +1,16 @@
+name: music region table constructor, 0x5F9440 (FUN_005f9440)
+function: 0x005f9440
+convention: thiscall
+fpu_cw: 0x027F
+# ecx = the region table (0x119C bytes). Plain `ret`. The function only writes.
+# Calls 0x401860 (the array-constructor loop, reached through a SecuROM slot) for the 15 state records at +0, size 0x128,
+#   constructor 0x5F9510; then writes: +0x1158 = 0 (state count), +0x115C = 0 (request), +0x1160 = 1, +0x1161 = 1,
+#   +0x1162 = 0, +0x1163 = 1, +0x1164 = 0, +0x1168 / +0x116C / +0x1170 = 0.0, +0x1174 = 0, +0x1175 = 0, +0x1178 = 0,
+#   +0x117C = 0, +0x1180 = 0, +0x1184 / +0x1188 / +0x118C = 0.0, +0x1190 = 0, +0x1191 = 0, +0x1194 = 0, +0x1198 = 0.
+# Straight-line code: every row reaches every instruction; the buffer starts as random bytes so each write is seen.
+# `slots: auto` is run with the memory dump on the command line (--dump).
+slots: auto
+args:
+  - {name: region, kind: this, size: 0x11a0}
+capture: ["out:region"]
+generate: {seed: 5878848, count: 12, edges: true}
