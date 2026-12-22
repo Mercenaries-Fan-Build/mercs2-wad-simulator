@@ -198,8 +198,9 @@ pub struct PgScaleform {
     /// The entries of the circular list at `+0x6C040`, as texture object addresses from the head's next (each object
     /// is linked through its own words `+0x10` and `+0x14`).
     pub textures: Vec<u32>,
-    /// The entries of the circular list anchored at `+0x6D090` (`+0x6D098` points at the anchor's link), from the
-    /// anchor's next.
+    /// The circle of nodes linked through their words `+4` and `+8`, in order from the one `+0x6D098` points at (the
+    /// next of the renderer's own node at `+0x6D090`, vtable `0xBAD0F4`, which `0x4ADFF0` links to itself). The
+    /// renderer's node is one of them; alone in the circle it is element 0.
     pub cache: Vec<CacheEntry>,
     /// `+0x6C050`, `+0x6C054`: the viewport width and height.
     pub viewport: [u32; 2],
@@ -508,7 +509,7 @@ impl BufferCache {
     }
 }
 
-/// One entry of the cache list at `+0x6D090`; only the words `0x4B07D0` reads or writes.
+/// One node of the cache circle at `+0x6D098`; only the words `0x4B07D0` reads or writes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CacheEntry {
     /// The two words at `[entry + 0xC]`, `None` when `+0xC` is zero.
@@ -565,8 +566,9 @@ impl PgScaleform {
         self.held_textures.clear();
     }
 
-    /// `0x004B07D0` (stack = the renderer): one pass over the cache list at `+0x6D090`. Every entry's age goes up by
-    /// one; the sizes of the entries that have a holder and a buffer are added up. When the sum is above
+    /// `0x004B07D0` (stack = the renderer): one pass over the circle of [`PgScaleform::cache`], from element 1 to the
+    /// last: element 0, the node `+0x6D098` points at, only ends the walk and is not visited. Every visited node's age
+    /// goes up by one; the sizes of those that have a holder and a buffer are added up. When the sum is above
     /// [`CACHE_LIMIT`], the entry of those with the greatest age above [`CACHE_MIN_AGE`] (compared as signed, the first
     /// of equals) is released through vtable slot `+0x38` (`0x4AFC60`, [`release_held`]) and its holder's two words are
     /// zeroed. Then, whatever the sum, the slot `pending` at [`PENDING_RELEASE_ADDRESS`] is emptied: when its first word
@@ -580,7 +582,7 @@ impl PgScaleform {
         let mut total = 0u32;
         let mut best = 0i32;
         let mut victim = None;
-        for (i, e) in self.cache.iter_mut().enumerate() {
+        for (i, e) in self.cache.iter_mut().enumerate().skip(1) {
             e.age = e.age.wrapping_add(1);
             let mut old = 0u32;
             if let (Some(bytes), Some(_)) = (e.bytes, e.holder) {
@@ -606,8 +608,9 @@ impl PgScaleform {
         *pending = [0, 0];
     }
 
-    /// `0x004AD680`, the destructor's body: `+0` = `0xBACEC8`; while the list at `+0x6C040` has an entry, its vtable
-    /// slot `+0x2C` (`detach`) runs on it, and takes it off the list; the list at `+0x6C030` is emptied (`0x4079D0`);
+    /// `0x004AD680`, the destructor's body: `+0` = `0xBACEC8`; while the list at `+0x6C040` has an entry, vtable
+    /// slot `+0x2C` (`detach`) runs on the first one (the loop ends only when `detach` takes entries off the list; it
+    /// does not do so itself); the list at `+0x6C030` is emptied (`0x4079D0`);
     /// `0x84E620` releases the record at `+0x20` of each element from the last to the first (not ported, as the records
     /// `0x84E180` builds are not: one `[unported]` line is printed for the whole run); `+0` = `0xBD7BA4`; the weak
     /// proxy at `+0xC` is marked dead and loses one reference. Returns whether that was the last, on which the exe
