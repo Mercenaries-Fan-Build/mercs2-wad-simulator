@@ -1,0 +1,39 @@
+# FUN_00866350 (pc-v10, 0x866350..0x866403): `luaV_equalval` (lvm.c, extern; the OP_EQ of a script reaches it when the tags agree).
+# Custom convention (PROVEN, disassembly): EAX = L (moved to ESI), first stack argument = t1 (TValue*, EBX), second = t2 (EBP);
+# result in EAX (0 / 1); saves EBX EBP ESI EDI; `ret` pops 0. It switches on t1's tag only (jump table 0x866404, tags 0..7; above: the
+# word compare of 0x8663F5):
+#   0 nil                         -> 1
+#   1 boolean, 2 light userdata   -> value words equal
+#   3 number                      -> `ucomiss`, equal and ordered (a NaN gives 0)
+#   4 string, 6 function, 8 thread-> value words equal (strings are interned: equal chars <=> same pointer)
+#   5 table, 7 userdata           -> words equal -> 1; else get_compTM (0x8660D0) on the two metatables (+8): none -> 0
+# Every metatable word is zero here, so the `__eq` call (0x865C30 -> luaD_call) is not reached. This spec has the tags that carry a
+# pointer: `v` points at `sa` / `sb`, two different objects; 00866350s.yaml has the same object twice; 00866350r.yaml has the
+# tags whose word is a raw value. (Two different threads are not built: the vendored side has one thread to push.)
+function: 0x00866350
+name: fn_00866350
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: L, kind: in, reg: eax, size: 0x80}
+  - name: t1
+    kind: in
+    size: 8
+    fields:
+      - {name: v, offset: 0, kind: ptr, to: sa}
+      - {name: t, offset: 4, kind: int, default: 4, edges: none}
+  - name: t2
+    kind: in
+    size: 8
+    fields:
+      - {name: v, offset: 0, kind: ptr, to: sb}
+      - {name: t, offset: 4, kind: int, default: 4, edges: none}
+  - {name: sa, kind: heap, size: 0x30}
+  - {name: sb, kind: heap, size: 0x30}
+capture: [eax]
+cases:
+  # string, table, function, userdata, thread: two different objects (no metatable)
+  - {sa: "000000000000000000000000010000006100000000000000000000000000000000000000000000000000000000000000", sb: "000000000000000000000000010000006200000000000000000000000000000000000000000000000000000000000000"}
+  - {t1: {t: 5}, t2: {t: 5}}
+  - {t1: {t: 6}, t2: {t: 6}}
+  - {t1: {t: 7}, t2: {t: 7}}
