@@ -1,0 +1,18 @@
+function: 0x00824ff0
+name: rigid_mul (FUN_00824FF0) in mercs2_anim pose.rs line 434, the rigid transform a * b written to the out record (translation +0x00, rotation +0x10; the counter word +0x0C is not written)
+# cdecl, two stack arguments: the out record [ebp+8] and a at [ebp+0xC] (a's translation at +0x00, its rotation at +0x10, read through esi = a + 0x10); b is edi (its translation at +0x00, its rotation at +0x10..+0x1C). The exe calls D3DXQuaternionNormalize (thunk 0x96BC7C), D3DXMatrixRotationQuaternion (0x96BC82) and D3DXVec3TransformNormal (0x96BC76); the harness runs them from the d3dx9_36.dll image in the dump.
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+imports: auto
+libraries: [d3dx9_36.dll]
+args:
+  - {name: out, kind: out, size: 32}
+  - {name: a, kind: in, size: 32, fields: [{name: tx, offset: 0, kind: f32, min: -100, max: 100}, {name: ty, offset: 4, kind: f32, min: -100, max: 100}, {name: tz, offset: 8, kind: f32, min: -100, max: 100}, {name: qx, offset: 16, kind: f32, min: -1, max: 1, default: 0.0}, {name: qy, offset: 20, kind: f32, min: -1, max: 1, default: 0.0}, {name: qz, offset: 24, kind: f32, min: -1, max: 1, default: 0.0}, {name: qw, offset: 28, kind: f32, min: -1, max: 1, default: 1.0}]}
+  - {name: b, kind: in, reg: edi, size: 32, fields: [{name: tx, offset: 0, kind: f32, min: -100, max: 100}, {name: ty, offset: 4, kind: f32, min: -100, max: 100}, {name: tz, offset: 8, kind: f32, min: -100, max: 100}, {name: qx, offset: 16, kind: f32, min: -1, max: 1, default: 0.0}, {name: qy, offset: 20, kind: f32, min: -1, max: 1, default: 0.0}, {name: qz, offset: 24, kind: f32, min: -1, max: 1, default: 0.0}, {name: qw, offset: 28, kind: f32, min: -1, max: 1, default: 1.0}]}
+capture: ["out:out"]
+cases:
+  - {a: {tx: 1.0, ty: 2.0, tz: 3.0, qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0}, b: {tx: 4.0, ty: 5.0, tz: 6.0, qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0}}
+  - {a: {tx: 0.0, ty: 0.0, tz: 0.0, qx: 0.0, qy: 0.7071068, qz: 0.0, qw: 0.7071068}, b: {tx: 1.0, ty: 0.0, tz: 0.0, qx: 0.5, qy: 0.5, qz: 0.5, qw: 0.5}}
+  - {a: {tx: 0.5, ty: -0.5, tz: 2.0, qx: 0.1, qy: 0.2, qz: 0.3, qw: 0.9}, b: {tx: -3.0, ty: 1.0, tz: 0.25, qx: -0.3, qy: 0.4, qz: -0.1, qw: 0.8}}
+generate: {seed: 11, count: 300, edges: true}
