@@ -1,0 +1,38 @@
+name: hkpMotion::setPositionAndRotation, 0x8DF420 (Motion::set_position_and_rotation, motion.rs; virtual slot 14; the body 0x897CA0 and the quaternion helper 0x88D070 run as they are)
+function: 0x008df420
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# Entry: ECX = the motion, [esp+4] = p (a pointer to four f32 lanes), [esp+8] = q (a pointer to the quaternion). Body: pushes
+#   motion+0x10 (the motion state) and q, ECX = p, and calls 0x897CA0 (cdecl-style: the callee's ret pops nothing; the wrapper
+#   ADD ESP,0xC); the wrapper ret 8 pops p and q.
+# 0x897CA0 (state = motion+0x10; its offsets are the motion's minus 0x10): deltaAngle (state +0x90..0x9C) = +0 (FST); q copied
+#   to state +0x60..0x7C (rot0 at motion+0x70 and rot1 at motion+0x80); CALL 0x88D070 with ECX = state (the quaternion to the
+#   rotation matrix at the state's +0x00..+0x2C, motion+0x10..0x3C); translation (motion+0x40) = p; com0.xyz (motion+0x50) =
+#   f32(p + R·comLocal) with comLocal at motion+0x90 and the new matrix, com0.w kept, com1 (motion+0x60) = (com0.xyz, 0).
+# Fields: comLocal (c0..c2), q (qx..qw) and p (px..pw) are the inputs the body reads. Explicit rows: the identity quaternion,
+#   a quiet NaN in p.x, an infinite quaternion lane, a signalling NaN in q.x, and a 180 degree turn about z with a comLocal.
+# Branches: none. Every case takes the one path.
+args:
+  - {name: self, kind: inout, size: 256, reg: ecx, fields: [
+      {name: c0, offset: 0x90, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: c1, offset: 0x94, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: c2, offset: 0x98, kind: f32, min: -10, max: 10, default: 0.0}]}
+  - {name: p, kind: in, size: 16, fields: [
+      {name: px, offset: 0x0, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: py, offset: 0x4, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: pz, offset: 0x8, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: pw, offset: 0xC, kind: f32, min: -10, max: 10, default: 0.0}]}
+  - {name: q, kind: in, size: 16, fields: [
+      {name: qx, offset: 0x0, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: qy, offset: 0x4, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: qz, offset: 0x8, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: qw, offset: 0xC, kind: f32, min: -1, max: 1, default: 1.0}]}
+capture: ["out:self"]
+cases:
+  - {q: {qw: 1.0}}
+  - {p: {px: "nan"}, q: {qw: 1.0}}
+  - {q: {qx: "inf"}}
+  - {q: {qx: "0x7fa00000", qw: 1.0}}
+  - {self: {c0: 1.0, c1: 2.0, c2: 3.0}, p: {px: 4.0, py: 5.0, pz: 6.0}, q: {qz: 1.0, qw: 0.0}}
+generate: {seed: 7, count: 200, edges: true}
