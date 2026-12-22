@@ -74,6 +74,7 @@ const FN_745640: &str = include_str!("fn_vectors/00745640.vec");
 const FN_738360: &str = include_str!("fn_vectors/00738360.vec");
 const FN_7383C0: &str = include_str!("fn_vectors/007383c0.vec");
 const FN_41F090: &str = include_str!("fn_vectors/0041f090.vec");
+const FN_744390: &str = include_str!("fn_vectors/00744390.vec");
 
 /// `0x744460` (the GlobalSRT node init entry, with its jump into the body at `0x744479`): the node's bone, yaw, lean,
 /// offset, saved transform and counter after the call, against the port's `GlobalSrt::init`. Covers every write of the
@@ -212,6 +213,31 @@ fn fn_41f090_angle_w_at_least_one() {
         }
     }
     assert!(left >= 1 && returned >= 1, "the cases reach both sides: left {left}, returned {returned}");
+}
+
+/// `0x744390` (the GlobalSRT node constructor), the transform fields it zeroes: yaw, lean, y offset, the saved translation
+/// and the saved rotation (0, 0, 0, 1), against `GlobalSrt::new`. Partial, so the function stays open: not compared are the
+/// bone (the exe writes 0 at `+0x28` whatever its owner word; the port's `new(bone)` stores its argument), the owner word
+/// at `+0x24` (no Rust field), the counter (the exe adds 1 to the counter it is given; `new` gives 1) and the flag byte at
+/// `+0x1C` (`&= 0x80`, no Rust field).
+#[test]
+fn fn_744390_ctor_transform_fields() {
+    let v = load(FN_744390, "0x00744390");
+    all_returned(&v.cases);
+    let fresh = GlobalSrt::new(0);
+    for case in &v.cases {
+        let out = &case.outputs[0];
+        let what = format!("case {}", case.index);
+        same_f32(&format!("{what}: yaw (+0x2C)"), word(out, 44), fresh.yaw.to_bits(), false);
+        same_f32(&format!("{what}: lean (+0x30)"), word(out, 48), fresh.lean.to_bits(), false);
+        same_f32(&format!("{what}: y offset (+0x34)"), word(out, 52), fresh.y_offset.to_bits(), false);
+        for (i, off) in [64usize, 68, 72].into_iter().enumerate() {
+            same_f32(&format!("{what}: saved translation {i}"), word(out, off), fresh.saved_translation[i].to_bits(), false);
+        }
+        for (i, off) in [80usize, 84, 88, 92].into_iter().enumerate() {
+            same_f32(&format!("{what}: saved rotation {i}"), word(out, off), fresh.saved_rotation[i].to_bits(), false);
+        }
+    }
 }
 
 /// `0x7383C0` (`Track::FadeOut`): the progress `+0x08`, eased weight `+0x10` (instant only), rate `+0x0C` and flag byte
