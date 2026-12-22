@@ -3,10 +3,14 @@
 #   Eye n is 12 bytes at 0x01796530 + 12n (x, y, z); the exe never reads y. The first eye's distance is
 #   (ex-px)^2 + (ez-pz)^2; the others are added the other way round, and a later eye wins only when strictly smaller.
 # The port's SpawnInputs holds three eyes (MAX_PLAYERS = 3, density.rs:34) and the callers clamp to it (spawn.rs:307),
-# so the rows cover counts 0..3. Counts 4 and up take the exe's unrolled loop (0x00505D6A..0x00505E39), which the
-# port's type cannot hold; that path is not covered here.
+# so the rows cover counts <= 3. Counts 5 and up take the exe's unrolled loop (0x00505D70..0x00505E39: `lea eax,[edx-1];
+# cmp eax,4; jl 0x505E3F`); count 4 takes the tail loop with three eyes after the first. The port's type cannot hold
+# a fourth eye, so those two are not covered here: this function is tested for counts <= 3 only. The exe never meets
+# them: the count [0x1175D80] is written only by 0x503E20 (0x50430E), as the number of players found for the indices
+# 0 and 1 (its loop runs to [0x17C0DD0], set to 2 by 0x6B3010 at 0x6B30A8, its only write; 0x6CDAF0 returns no player
+# for an index above 1), and the arrays it fills (0x179650C, 0x1796530, 0x1796554) are three wide.
 # Generation is off: a random count would run the exe's loop for up to 2^31 steps (the step limit), so every row is
-# explicit. Eye values are integers and halves, so each distance is exact.
+# explicit. The first rows are integers and halves (exact distances); the last fourteen are the edge rows noted below.
 name: fn_00505d20
 function: 0x00505d20
 convention: cdecl
@@ -35,4 +39,22 @@ cases:
   - {g_01175d80: "03000000", eye0: "000080400000000000008040", eye1: "000040400000000000004040", eye2: "0000803f000000000000803f", eax: {f0: 0.0, f8: 0.0}}
   - {g_01175d80: "03000000", eye0: "0000803f000010410000803f", eye1: "000080400000000000008040", eye2: "000080bf000000000000e040", eax: {f0: 1.0, f8: 2.0}}
   - {g_01175d80: "03000000", eye0: "000040c000000000000080c0", eye1: "0000803f00000000000080bf", eye2: "000000c0000000000000803f", eax: {f0: 1.0, f8: 1.0}}
+  # Rows added at review. Counts 0, -1 and INT_MIN reach the signed `jg` (0x505D28) not taken: 0.0, eyes unread. Counts
+  # 1 and 2 with a nearer eye in the next slot show the count bounds the loop. Then: a NaN in the first eye's z only;
+  # a NaN later eye (comiss unordered: not taken, 0x505E73); a NaN best (never
+  # replaced); infinity and overflow to infinity (a tie is not taken); inf - inf (invalid NaN); inexact values with
+  # near ties; subnormal squares; squares that overflow.
+  - {g_01175d80: "00000000", eye0: "0000803f0000000000000040", eye1: "000000000000000000000000", eye2: "000000000000000000000000", eax: {f0: 1.0, f8: 2.0}}
+  - {g_01175d80: "ffffffff", eye0: "0000803f0000000000000040", eye1: "000000000000000000000000", eye2: "000000000000000000000000", eax: {f0: 1.0, f8: 2.0}}
+  - {g_01175d80: "00000080", eye0: "0000803f0000000000000040", eye1: "000000000000000000000000", eye2: "000000000000000000000000", eax: {f0: 1.0, f8: 2.0}}
+  - {g_01175d80: "01000000", eye0: "000040400000803f00008040", eye1: "000000000000000000000000", eye2: "000000000000000000000000", eax: {f0: 0.0, f8: 0.0}}
+  - {g_01175d80: "02000000", eye0: "000040400000000000008040", eye1: "0000c0400000000000000041", eye2: "000000000000000000000000", eax: {f0: 0.0, f8: 0.0}}
+  - {g_01175d80: "01000000", eye0: "0000803f000000000500c07f", eye1: "000000000000000000000000", eye2: "000000000000000000000000", eax: {f0: 0.0, f8: 0.0}}
+  - {g_01175d80: "02000000", eye0: "0000a040000000000000a040", eye1: "0300c07f000000000000803f", eye2: "000000000000000000000000", eax: {f0: 0.0, f8: 0.0}}
+  - {g_01175d80: "02000000", eye0: "0400c07f000000000000803f", eye1: "0000803f000000000000803f", eye2: "000000000000000000000000", eax: {f0: 0.0, f8: 0.0}}
+  - {g_01175d80: "03000000", eye0: "0000807f0000000000000000", eye1: "caf2497100000000caf24971", eye2: "000000400000000000000000", eax: {f0: 0.0, f8: 0.0}}
+  - {g_01175d80: "01000000", eye0: "0000807f0000000000000000", eye1: "000000000000000000000000", eye2: "000000000000000000000000", eax: {f0: "0x7f800000", f8: 0.0}}
+  - {g_01175d80: "03000000", eye0: "cdcccc3d000000009a99993e", eye1: "dacccc3d000000009a99993e", eye2: "cdcccc3d000000009699993e", eax: {f0: 0.7, f8: 0.9}}
+  - {g_01175d80: "02000000", eye0: "08e53c1e0000000000000000", eye1: "000000000000000008e53c1e", eye2: "000000000000000000000000", eax: {f0: 0.0, f8: 0.0}}
+  - {g_01175d80: "01000000", eye0: "ec78ad6000000000ec78ad60", eye1: "000000000000000000000000", eye2: "000000000000000000000000", eax: {f0: 0.0, f8: 0.0}}
 generate: {seed: 1, count: 0, edges: false}
