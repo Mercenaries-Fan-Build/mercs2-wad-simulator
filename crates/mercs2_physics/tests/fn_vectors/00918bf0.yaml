@@ -1,0 +1,31 @@
+# FUN_00918BF0 (the convex agent's time-of-impact scalar, one caller: 0x91A920 inside 0x919A50).
+# Registers and stack at entry (read from the caller's setup 0x91A8CA..0x91A91C and from the body):
+#   ecx = [ebp+0x1C] of the caller: two angular rates, A's at +0..+8 and B's at +0x10..+0x18 (floats).
+#   edx = a vec3 (the direction dotted with q, 0x918C1A, 0x918CF1, 0x918D88..), edi = a vec3 (the point).
+#   esi = B's motion block (reads +0x40..+0x5C: com0 xyz and its w = start time at +0x4C, com1 xyz and its w = 1/length at +0x5C).
+#   [esp+4] = A's motion block (same fields, read through eax), [esp+8] = a vec3 (EBX, negated into the dot at 0x918C04..0x918C16),
+#   [esp+0xC] = the time (float). The code leaves the float result in st0 and pops nothing (plain ret).
+# Globals read: 0xB5A218 (the double 1.2000000476837158, constant data of the image; poked here as the image holds it).
+# Branches: e (A's term) > 0 or unordered -> FDIV at 0x918D26, else FMUL 0x918D22: case gen with both signs and NaN edges;
+# e2 < 0 or unordered -> 0x918E2A (FDIVRP), else the FMUL path 0x918E17: both signs and NaN edges.
+# fn-spec: coverage 211/211 instructions (100.0%) by the cases below and the generated ones.
+function: 0x00918bf0
+name: fn_00918bf0
+convention: fastcall
+fpu_cw: 0x027F
+pops: 0
+poke: [{address: 0x00b5a218, bytes: "000000403333f33f"}]
+args:
+  - {name: rates, kind: this, size: 0x20, fields: [{name: a0, offset: 0, kind: f32, default: 0.0}, {name: a1, offset: 4, kind: f32, default: 0.0}, {name: a2, offset: 8, kind: f32, default: 0.0}, {name: b0, offset: 16, kind: f32, default: 0.0}, {name: b1, offset: 20, kind: f32, default: 0.0}, {name: b2, offset: 24, kind: f32, default: 0.0}]}
+  - {name: dir, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}]}
+  - {name: body_b, kind: in, size: 0x60, reg: esi, fields: [{name: f40, offset: 64, kind: f32, default: 0.0}, {name: f44, offset: 68, kind: f32, default: 0.0}, {name: f48, offset: 72, kind: f32, default: 0.0}, {name: f4c, offset: 76, kind: f32, default: 0.0}, {name: f50, offset: 80, kind: f32, default: 0.0}, {name: f54, offset: 84, kind: f32, default: 0.0}, {name: f58, offset: 88, kind: f32, default: 0.0}, {name: f5c, offset: 92, kind: f32, default: 0.0}]}
+  - {name: point, kind: in, size: 0x10, reg: edi, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}]}
+  - {name: body_a, kind: in, size: 0x60, fields: [{name: f40, offset: 64, kind: f32, default: 0.0}, {name: f44, offset: 68, kind: f32, default: 0.0}, {name: f48, offset: 72, kind: f32, default: 0.0}, {name: f4c, offset: 76, kind: f32, default: 0.0}, {name: f50, offset: 80, kind: f32, default: 0.0}, {name: f54, offset: 84, kind: f32, default: 0.0}, {name: f58, offset: 88, kind: f32, default: 0.0}, {name: f5c, offset: 92, kind: f32, default: 0.0}]}
+  - {name: vel, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}]}
+  - {name: time, kind: f32, default: 0.0}
+capture: [eax, st0]
+cases:
+  - {}
+  - {rates: {a0: "0x7f800000"}}
+  - {rates: {b0: "0x7f800000"}}
+generate: {seed: 1, count: 400, edges: true}
