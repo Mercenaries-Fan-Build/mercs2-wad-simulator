@@ -1,0 +1,20 @@
+# fn-spec: coverage 55/55 instructions (100.0%) by the cases below and the generated ones
+# fn-spec: search: 2526 runs, 7 cases
+function: 0x0052a760
+name: fn_0052a760
+convention: thiscall
+fpu_cw: 0x027F
+poke: [{address: 0x011766f0, bytes: "000000000000000000000000"}]
+args:
+  - {name: ecx, kind: this, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}]}
+  - {name: eax, kind: in, size: 0x20, reg: eax, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: fc, offset: 12, kind: f32, default: 0.0}, {name: f10, offset: 16, kind: f32, default: 0.0}, {name: f14, offset: 20, kind: f32, default: 0.0}]}
+capture: [edx, xmm0_lo32]
+cases:
+  - {}
+  - {ecx: {f0: 0.5}}
+  - {ecx: {f0: -1.0}}
+  - {ecx: {f4: 0.5}}
+  - {ecx: {f4: -1.0}}
+  - {ecx: {f8: 0.5}}
+  - {ecx: {f8: -1.0}}
+generate: {seed: 1, count: 60, edges: true}
