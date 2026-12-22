@@ -1,0 +1,48 @@
+# 0x006A16C0: esi = the player record, one stack argument dt (ret 4). The view index is -1 / 0 for a local record by the
+# sign of +0x30, +0x2C + 3 for a remote one, and the function returns from 5 on. The view block is [0x011761B0] + 0x20 +
+# 0x620 * index, its +0x618 read and written; the light is [[[0x00E7ADFC]+0x104]+0x190], its +0x34 written. The clock
+# [esi+0x194] and level [esi+0x190] go through 0x006A1650 and 0x00401750, which run as they are. A null light returns.
+# Branches: index >= 5 (slot 2, remote), a null light, +0x180 clear with view 0 / not 0 (both bounds, the small zeroing),
+# +0x180 set with +0x198 clear / set (the level above / below 5 times the pulse, the pulse times 5 above 5).
+function: 0x006a16c0
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - {name: dt, kind: f32, min: -1, max: 1}
+  - {name: player, kind: inout, size: 0x19C, reg: esi, fields: [
+      {name: slot, offset: 0x2C, kind: int, min: 0, max: 0, edges: bounded},
+      {name: viewport, offset: 0x30, kind: int, min: -1, max: 1, edges: bounded},
+      {name: remote, offset: 0x58, kind: u8, default: 0},
+      {name: enabled, offset: 0x180, kind: u8, default: 0},
+      {name: level, offset: 0x190, kind: f32, min: -2, max: 8},
+      {name: pulse, offset: 0x194, kind: f32, min: 0, max: 0.6},
+      {name: secondary, offset: 0x198, kind: u8, default: 0}]}
+  - {name: root, kind: global, address: 0x00E7ADFC, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: a}]}
+  - {name: a, kind: heap, size: 0x108, fields: [{name: b, offset: 0x104, kind: ptr, to: b}]}
+  - {name: b, kind: heap, size: 0x194, fields: [{name: light, offset: 0x190, kind: ptr, to: light}]}
+  - {name: light, kind: heap, size: 0x38, fields: [{name: v, offset: 0x34, kind: f32, default: 123.0}]}
+  - {name: views, kind: global, address: 0x011761B0, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: view}]}
+  - {name: view, kind: heap, size: 0x18A0, fields: [
+      {name: m1, offset: 0x18, kind: f32, default: 0.5},
+      {name: z0, offset: 0x638, kind: f32, default: 0.5},
+      {name: r3, offset: 0x1898, kind: f32, default: 0.5}]}
+capture: ["out:player", "out:light", "out:view"]
+cases:
+  - {dt: 0.1, player: {viewport: 0}, view: {z0: 0.0}}
+  - {dt: 0.1, player: {viewport: 0}, view: {z0: "-0"}}
+  - {dt: 0.1, player: {viewport: 0}, view: {z0: "nan"}}
+  - {dt: 0.1, player: {viewport: 0, level: 2.5}}
+  - {dt: 0.005, player: {viewport: 0, level: 2.5}}
+  - {dt: 0.3, player: {viewport: -1, level: 1.0}}
+  - {dt: 0.3, player: {remote: 1, slot: 0, level: 1.0}}
+  - {dt: 0.3, player: {remote: 1, slot: 2, level: 1.0}}
+  - {dt: 0.2, player: {viewport: 0}, light: null}
+  - {dt: 0.2, player: {viewport: 0, enabled: 1}}
+  - {dt: 0.2, player: {viewport: 0, enabled: 1, secondary: 1, level: 3.0}}
+  - {dt: 0.2, player: {viewport: 0, enabled: 1, secondary: 1, level: 0.1}}
+  - {dt: -0.2, player: {viewport: 0, enabled: 1, secondary: 1, level: -9.0}}
+  - {dt: "nan", player: {viewport: 0, enabled: 1, secondary: 1, level: 1.0}}
+  - {dt: "nan", player: {viewport: 0, level: 1.0}}
+  - {dt: 0.7, player: {viewport: 0, enabled: 1, secondary: 1, level: "nan"}}
+  - {dt: 0.3, player: {remote: 1, slot: 0, enabled: 1, secondary: 1, level: 6.0}}
+generate: {seed: 11, count: 14, edges: false}
