@@ -720,7 +720,7 @@ mod tests {
 /// above, row by row: the exe's captured bytes against the port's values, bit for bit.
 #[cfg(test)]
 mod fn_vectors {
-    use super::{alpha_step, size_step, Anim, AnimKind, AlphaAnim, Objective, SizeAnim};
+    use super::{alpha_step, size_step, Anim, AnimKind, AlphaAnim, Objective, SizeAnim, SonarAnim};
     use mercs2_formats::fn_vectors::{End, Vectors};
 
     /// `0x0061EE90`: the vectors the exe made on the image the workspace's notes name.
@@ -729,6 +729,8 @@ mod fn_vectors {
     const SIZE_VECTORS: &str = include_str!("../tests/fn_vectors/0061ed20.vec");
     /// `0x0061F490`.
     const STEP_ANIMS_VECTORS: &str = include_str!("../tests/fn_vectors/0061f490.vec");
+    /// `0x0061F0C0`.
+    const SONAR_VECTORS: &str = include_str!("../tests/fn_vectors/0061f0c0.vec");
 
     fn word(b: &[u8], off: usize) -> u32 {
         u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
@@ -962,5 +964,60 @@ mod fn_vectors {
             compared += 1;
         }
         assert_eq!((v.cases.len(), compared), (3, 3), "rows");
+    }
+
+    /// `0x0061F0C0`, `SonarAnim::step`: the exe run with the dump's own `msvcr80` `qsort` (the spec's `libraries`), which calls
+    /// back into the comparator `0x0061F3F0`. Every row is compared: the timer, spawned, count and all eight blips; every
+    /// other byte of the node is unchanged. The rows keep `visible` in 1..8 and `count` in 0..8, as the constructor does.
+    #[test]
+    fn fn_0061f0c0_sonar_step() {
+        let v = Vectors::parse(SONAR_VECTORS).expect("vectors parse");
+        assert_eq!(v.header("function"), Some("0x0061f0c0"));
+        let (mut compared, mut snan_rows) = (0usize, 0usize);
+        for case in &v.cases {
+            assert_eq!(case.end, End::Returned, "case {}: the exe did not return", case.index);
+            let (a_in, a_out) = (&case.inputs[0], &case.outputs[0]);
+            let dt_bits = word(&case.inputs[1], 0);
+            for (i, (x, y)) in a_in.iter().zip(a_out).enumerate() {
+                if !(0x50..0x7C).contains(&i) {
+                    assert_eq!(x, y, "case {}: byte {i:#x} outside the written range", case.index);
+                }
+            }
+            let fl = |o: usize| f32::from_bits(word(a_in, o));
+            let snan_row = [0x20, 0x24, 0x28, 0x34, 0x50, 0x5C, 0x60, 0x64, 0x68, 0x6C, 0x70, 0x74, 0x78]
+                .iter()
+                .any(|&o| is_signalling(word(a_in, o)))
+                || is_signalling(dt_bits);
+            snan_rows += usize::from(snan_row);
+
+            let mut s = SonarAnim {
+                texture: 0,
+                total: word(a_in, 0x18) as i32,
+                visible: word(a_in, 0x1C) as i32,
+                min: fl(0x20),
+                max: fl(0x24),
+                delay: fl(0x28),
+                alpha_at_min: 0.0,
+                alpha_at_max: 0.0,
+                grow: fl(0x34),
+                rgba: [0.0; 4],
+                timer: fl(0x50),
+                spawned: word(a_in, 0x54) as i32,
+                count: word(a_in, 0x58) as i32,
+                blips: std::array::from_fn(|k| fl(0x5C + 4 * k)),
+            };
+            s.step(f32::from_bits(dt_bits));
+
+            assert_eq!(s.spawned, word(a_out, 0x54) as i32, "case {}: spawned", case.index);
+            assert_eq!(s.count, word(a_out, 0x58) as i32, "case {}: count", case.index);
+            assert!(same_f32(snan_row, word(a_out, 0x50), s.timer.to_bits()), "case {}: timer exe {:#010x} port {:#010x}", case.index, word(a_out, 0x50), s.timer.to_bits());
+            for k in 0..8 {
+                let exe = word(a_out, 0x5C + 4 * k);
+                assert!(same_f32(snan_row, exe, s.blips[k].to_bits()), "case {}: blip {k} exe {exe:#010x} port {:#010x}", case.index, s.blips[k].to_bits());
+            }
+            compared += 1;
+        }
+        assert_eq!((v.cases.len(), compared), (600, 600), "rows");
+        assert!(snan_rows > 0, "the rows reach a signalling-NaN input");
     }
 }
