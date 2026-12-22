@@ -1,0 +1,83 @@
+# FUN_00867B70 (pc-v10, 0x867B70..0x867C20): `luaF_findupval` (lfunc.c:55). Convention (PROVEN, disassembly): cdecl, stack arguments L (+8),
+# level (+0xC, a StkId); result in EAX; `ret` pops 0. G = L->l_G (L+0x10); the open-upvalue list head is L->openupval (L+0x54).
+#   pp = &L->openupval; while (*pp && (p = *pp)->v (+8) >= level (unsigned: `cmp ecx,edx; jc` stops below)):
+#       p->v == level -> found: if ((~G->currentwhite & p->marked & 3) != 0) p->marked ^= 3 (resurrect); return p
+#       pp = &p->next (+0)
+#   not found: p = G->frealloc(...)(0x14 bytes; bump allocator, first block 0x0C000000); G->totalbytes += 0x14; p->tt = 10;
+#       p->marked = G->currentwhite & 3; p->v = level; p->next = *pp; *pp = p;
+#       p->u.l.prev (+0xC) = &G->uvhead (G+0x68); p->u.l.next (+0x10) = G->uvhead.u.l.next (G+0x78);
+#       p->u.l.next->u.l.prev = p; G->uvhead.u.l.next = p
+# The list is n0 (v 0x300) -> n1 (v 0x200) -> n2 (v 0x100). A node word at +4 is `tt | marked << 8`: 0x010A live white (G.currentwhite
+# 0x21 & 3 = 1), 0x020A the other white (dead: the lookup flips it).
+function: 0x00867b70
+name: fn_00867b70
+convention: cdecl
+fpu_cw: 0x027F
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+args:
+  - name: L
+    kind: in
+    size: 0x80
+    fields:
+      - {name: g, offset: 16, kind: ptr, to: g}
+      - {name: openupval, offset: 0x54, kind: ptr, to: n0}
+  - {name: level, kind: int, edges: none, default: 0x300}
+  - name: n0
+    kind: inout
+    size: 0x14
+    fields:
+      - {name: next, offset: 0, kind: ptr, to: n1}
+      - {name: tm, offset: 4, kind: int, default: 0x010a, edges: none}
+      - {name: v, offset: 8, kind: int, default: 0x300, edges: none}
+  - name: n1
+    kind: inout
+    size: 0x14
+    fields:
+      - {name: next, offset: 0, kind: ptr, to: n2}
+      - {name: tm, offset: 4, kind: int, default: 0x010a, edges: none}
+      - {name: v, offset: 8, kind: int, default: 0x200, edges: none}
+  - name: n2
+    kind: inout
+    size: 0x14
+    fields:
+      - {name: tm, offset: 4, kind: int, default: 0x010a, edges: none}
+      - {name: v, offset: 8, kind: int, default: 0x100, edges: none}
+  - name: g
+    kind: inout
+    size: 0x100
+    fields:
+      - {name: frealloc, offset: 0xc, kind: int, default: "0x005a15a0", edges: none, min: 0x005a15a0, max: 0x005a15a0}
+      - {name: ud, offset: 0x10, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: currentwhite, offset: 0x14, kind: int, default: 0x21, edges: none}
+      - {name: totalbytes, offset: 0x44, kind: int, default: 0x1000, edges: none}
+      - {name: uvhead_prev, offset: 0x74, kind: ptr, to: g, at: 0x68}
+      - {name: uvhead_next, offset: 0x78, kind: ptr, to: g, at: 0x68}
+capture: [eax, "out:L", "out:n0", "out:n1", "out:n2", "out:g", "mem:0x0C000000:0x14"]
+cases:
+  # found: head, middle, tail
+  - {level: 0x300}
+  - {level: 0x200}
+  - {level: 0x100}
+  # not found: above the head, between, between, below the tail
+  - {level: 0x400}
+  - {level: 0x280}
+  - {level: 0x180}
+  - {level: 0x080}
+  - {level: 0x301}
+  - {level: 0xffffffff}
+  - {level: 0}
+  # found a dead node: the other white is flipped; a live one is left alone
+  - {level: 0x300, n0: {tm: 0x020a}}
+  - {level: 0x200, n1: {tm: 0x020a}}
+  - {level: 0x100, n2: {tm: 0x020a}}
+  - {level: 0x200, n1: {tm: 0x030a}}
+  - {level: 0x200, n1: {tm: 0x000a}}
+  - {level: 0x200, n1: {tm: 0x210a}}
+  - {level: 0x200, n1: {tm: 0x220a}}
+  - {level: 0x200, n1: {tm: 0x010a}, g: {currentwhite: 0x22}}
+  - {level: 0x200, n1: {tm: 0x020a}, g: {currentwhite: 0x22}}
+  # a node that is not the target is not touched even when dead
+  - {level: 0x100, n0: {tm: 0x020a}, n1: {tm: 0x020a}}
