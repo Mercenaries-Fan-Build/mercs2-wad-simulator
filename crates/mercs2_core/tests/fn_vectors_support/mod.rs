@@ -1,0 +1,28 @@
+//! The reader the `fn_vectors` tests share: each test loads the vectors file `mercs2_probe fn-vectors` wrote for one
+//! exe function's spec (`tests/fn_vectors/<va>.yaml` -> `<va>.vec`) and checks the file is for that function and for
+//! the image those vectors were run on.
+
+use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+/// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+pub const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+/// Parse a vectors file and check it is for `function` and for the image above.
+pub fn load(text: &str, function: &str) -> Vectors {
+    let v = Vectors::parse(text).expect("vectors file parses");
+    assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+    assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+    v
+}
+
+/// The cases that returned, and how many did not: the exe's `fault`, `limit`, `left` and `badstack` rows.
+pub fn returned(v: &Vectors) -> (Vec<&Case>, usize) {
+    let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+    let other = v.cases.len() - ok.len();
+    (ok, other)
+}
+
+/// The little-endian word at `off` of a captured buffer.
+pub fn word(b: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+}
