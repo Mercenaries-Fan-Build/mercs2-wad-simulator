@@ -565,6 +565,7 @@ impl Lean {
 #[cfg(test)]
 mod fn_vectors {
     use super::{speed_band, CivLandMovement, StateEvent, EVENT_LEAVE_IDLE};
+    use crate::graph::SamplerClip;
     use mercs2_formats::fn_vectors::{End, Vectors};
 
     const FN_739C00: &str = include_str!("../tests/fn_vectors/00739c00.vec");
@@ -705,5 +706,85 @@ mod fn_vectors {
                 }
             }
         }
+    }
+
+    const FN_739C40: &str = include_str!("../tests/fn_vectors/00739c40.vec");
+
+    /// `0x739C40`: the band of the planar speed (the exe's `0x401740` root of `vx*vx + vz*vz`, then `0x739C00`), its track
+    /// fades in at FADE_RATE, and the three moving samplers take `duration * phase` through `0x745600` (the vtable slots run
+    /// as the exe's own code). Every case: the port's `enter_move` on a node with the spec's velocity, thresholds, phase,
+    /// tracks, and samplers (clip duration, rate, time) gives the exe's band (`+0x34`), the three tracks' progress, rate and
+    /// flags, and the three samplers' times (`+0x68`, `+0xB8`, `+0x108`); every other byte of the node and of the tracks
+    /// is the exe's input.
+    #[test]
+    fn fn_00739c40_enter_move() {
+        let v = Vectors::parse(FN_739C40).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00739c40"));
+        assert_eq!(v.cases.len(), 116, "the spec's cases");
+        let f = |b: &[u8], off: usize| f32::from_bits(word_at(b, off));
+        let mut bands = [0usize; 3];
+        let mut fading_in_before = [false, false];
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let node_in = &c.inputs[0];
+            let node_out = &c.outputs[0];
+            let mut node = CivLandMovement::new(0).expect("a stance node");
+            let mut float_words = vec![word_at(node_in, 0x300), word_at(node_in, 0x308), word_at(node_in, 0x320), word_at(node_in, 0x324), word_at(node_in, 0x328)];
+            node.velocity = [f(node_in, 0x300), 0.0, f(node_in, 0x308)];
+            node.thresholds = [f(node_in, 0x320), f(node_in, 0x324)];
+            node.phase = f(node_in, 0x328);
+            for i in 0..3 {
+                let (rate_at, time_at) = (0x6C + 0x50 * i, 0x68 + 0x50 * i);
+                let duration = f(&c.inputs[6 + i], 12);
+                float_words.extend([word_at(&c.inputs[6 + i], 12), word_at(node_in, rate_at), word_at(node_in, time_at)]);
+                let s = &mut node.samplers[i];
+                s.clip = Some(SamplerClip { hash: 0, duration, root_speed: 0.0, events: Vec::new(), track_bones: Vec::new() });
+                s.rate = f(node_in, rate_at);
+                s.time = f(node_in, time_at);
+            }
+            // The tracks the exe holds at +0x1EC, +0x1F0, +0x1F4 are T0, T1, T2 (inputs 9, 10, 11).
+            for slot in 0..3 {
+                let t_in = &c.inputs[9 + slot];
+                float_words.extend([word_at(t_in, 8), word_at(t_in, 12)]);
+                let t = &mut node.blend.slots_mut()[slot];
+                t.progress = f(t_in, 8);
+                t.rate = f(t_in, 12);
+                t.flags = t_in[30];
+            }
+            let snan_row = float_words.iter().any(|&b| is_snan_bits(b));
+            node.enter_move().expect("the three samplers have clips");
+            let band = word_at(node_out, 0x34) as i32;
+            assert_eq!(node.band, band, "case {}: the band", c.index);
+            bands[band as usize] += 1;
+            for i in 0..3 {
+                let time_at = 0x68 + 0x50 * i;
+                same_f32_bits(&format!("case {} sampler {i} time", c.index), word_at(node_out, time_at), node.samplers[i].time.to_bits(), snan_row);
+            }
+            for slot in 0..3 {
+                let (t_in, t_out) = (&c.inputs[9 + slot], &c.outputs[1 + slot]);
+                let t = &node.blend.slots_mut()[slot];
+                same_f32_bits(&format!("case {} T{slot} progress", c.index), word_at(t_out, 8), t.progress.to_bits(), snan_row);
+                same_f32_bits(&format!("case {} T{slot} rate", c.index), word_at(t_out, 12), t.rate.to_bits(), snan_row);
+                assert_eq!(t_out[30], t.flags, "case {}: T{slot} flags", c.index);
+                if t_in[30] & 8 == 0 {
+                    fading_in_before[0] = true;
+                } else {
+                    fading_in_before[1] = true;
+                }
+                for (i, (&o, &x)) in t_out.iter().zip(t_in.iter()).enumerate() {
+                    if !(8..16).contains(&i) && i != 30 {
+                        assert_eq!(o, x, "case {} T{slot}: byte 0x{i:X} is not written by the exe", c.index);
+                    }
+                }
+            }
+            for (i, (&o, &x)) in node_out.iter().zip(node_in.iter()).enumerate() {
+                let written = (0x34..0x38).contains(&i) || [0x68, 0xB8, 0x108].iter().any(|&t| (t..t + 4).contains(&i));
+                if !written {
+                    assert_eq!(o, x, "case {}: node byte 0x{i:X} is not written by the exe", c.index);
+                }
+            }
+        }
+        assert!(bands.iter().all(|&n| n > 0), "every band is reached: {bands:?}");
+        assert!(fading_in_before.iter().all(|&b| b), "the fading bit is seen clear and set");
     }
 }
