@@ -1,0 +1,18 @@
+name: profile manager message box reset, 0x615970 (script_host.rs MessageBox::default, the pause exit's `h.message_box = MessageBox::default()`)
+function: 0x00615970
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# No argument, no read. Writes, PROVEN from the bytes (0x615970..0x61599F), all zero:
+#   byte [0x01175FBE] (open), dwords [0x01175FC0] title, [0x01175FC4] text, [0x01175FC8] yes, [0x01175FCC] no,
+#   [0x01175FD0] the hash of the box's name, [0x01175FD4] buttons, [0x01175FD8] priority, [0x01175FE4] the command id
+#   (the stores' sources are 0x615680's stores at 0x6157xx: title=param_1, text=param_2, yes=param_4, no=param_5,
+#   name hash=FUN_00824270 result, buttons=param_3, priority=param_8).
+# The dwords at [0x01175FDC] and [0x01175FE0] are not written.
+# The whole range 0x01175FBE..0x01175FE8 is poked non-zero so the capture shows the exe's own writes. One path, one case.
+poke:
+  - {address: 0x01175FBE, bytes: "01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"}
+args: []
+capture: ["mem:0x01175FBE:42"]
+cases:
+  - {}
