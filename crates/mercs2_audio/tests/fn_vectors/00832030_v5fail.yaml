@@ -1,0 +1,99 @@
+name: make the sound buffer and find the card's EAX version, EAX 5 refused by the property 8 check (FUN_00832030)
+function: 0x00832030
+convention: stdcall
+pops: 0
+fpu_cw: 0x027F
+# The same function and stubs as 00832030.yaml. 0x831FE0 answers true to all queries; 0x831F60 answers false, so the Set of
+# property 8 at 0x832363 fails its check (JE 0x832377): EAX 5 is refused, the version is 4, and 0x832710 runs with every check
+# false (it returns AL 0 at 0x832998).
+poke:
+  - {address: 0x019FAC00, bytes: "578b7c241c8b4c2420c1e902ff0508ad9f01a108ad9f01c1e010030504ad9f01890783c70405010101014975f38b542424a100ad9f0189025fe9d253800b"}
+  - {address: 0x019FAC80, bytes: "8b4424088b40108b08890d80ad9f018b4804890d84ad9f018b4808890d88ad9f018b480c890d8cad9f01668b481066890d90ad9f01e96653800b"}
+stubs:
+  - name: ps_set
+    convention: stdcall
+    args: [{name: this}, {name: guid, bytes: 16}, {name: prop}, {name: inst}, {name: instlen}, {name: data, bytes: 0x70}, {name: len}]
+    returns: 0
+  - name: ps_get
+    convention: stdcall
+    args: [{name: this}, {name: guid, bytes: 16}, {name: prop}, {name: inst}, {name: instlen}, {name: data}, {name: len}, {name: retlen}]
+    returns: 0
+  - name: create_buffer
+    convention: stdcall
+    args: [{name: this}, {name: desc, bytes: 0x24}, {name: ppbuf}, {name: outer}]
+    returns: 0
+  - name: query_interface
+    convention: stdcall
+    args: [{name: this}, {name: iid, bytes: 16}, {name: ppv}]
+    returns: 0
+  - name: query_support
+    convention: stdcall
+    at: 0x00831FE0
+    args: [{name: obj, reg: eax}, {name: guid, bytes: 16}, {name: prop}]
+    returns: 1
+  - name: hr_ok
+    convention: stdcall
+    at: 0x00831F60
+    args: [{name: hr}, {name: obj, reg: esi}]
+    returns: 0
+  - name: effect_guid
+    convention: stdcall
+    at: 0x00832FC0
+    args: [{name: obj, reg: eax}, {name: out}, {name: key, bytes: 16}]
+    returns: [0x019FAD40, 0x019FAD50]
+  - name: teardown
+    convention: stdcall
+    at: 0x00832E10
+    args: [{name: obj, reg: eax}]
+    returns: 0
+args:
+  - name: self
+    kind: inout
+    reg: eax
+    size: 0x440
+    fill: 0xA5
+    fields:
+      - {name: b200, offset: 0x200, kind: u8, min: 0, max: 1, edges: bounded, default: 1}
+      - {name: b201, offset: 0x201, kind: u8, min: 0, max: 1, edges: bounded, default: 1}
+      - {name: b202, offset: 0x202, kind: u8, min: 0, max: 1, edges: bounded, default: 1}
+      - {name: b20c, offset: 0x20C, kind: u8, min: 0, max: 1, edges: bounded, default: 1}
+      - {name: i210, offset: 0x210, kind: int, min: -1, max: 2, edges: bounded, default: 0}
+      - {name: b215, offset: 0x215, kind: u8, min: 0, max: 1, edges: bounded, default: 1}
+      - {name: preset0, offset: 0x74, kind: int, min: 0, max: 25, edges: bounded, default: 3}
+      - {name: ds, offset: 0x370, kind: ptr, to: dsobj}
+      - {name: h37c, offset: 0x37C, kind: ptr, to: buf1}
+      - {name: h380, offset: 0x380, kind: ptr, to: buf2}
+      - {name: h384, offset: 0x384, kind: ptr, to: buf3}
+      - {name: ps, offset: 0x388, kind: ptr, to: psobj}
+  - {name: dsobj, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtds}]}
+  - name: vtds
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: create, offset: 0xC, kind: int, min: 0x019FAC80, max: 0x019FAC80, edges: none, default: 0x019FAC80}
+  - {name: buf1, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtqi}]}
+  - {name: buf2, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtqi}]}
+  - {name: buf3, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtqi}]}
+  - {name: vtqi, kind: heap, size: 0x10, fields: [{name: qi, offset: 0, kind: stub, to: query_interface}]}
+  - {name: psobj, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}]}
+  - name: vtab
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: get, offset: 0xC, kind: int, min: 0x019FAC00, max: 0x019FAC00, edges: none, default: 0x019FAC00}
+      - {name: set, offset: 0x10, kind: stub, to: ps_set}
+  - name: g
+    kind: global
+    address: 0x019FAD00
+    size: 0x10
+    fields:
+      - {name: retlen, offset: 0, kind: int, min: 0, max: 0x80, edges: bounded, default: 0x70}
+      - {name: pattern, offset: 4, kind: int, edges: none}
+      - {name: calls, offset: 8, kind: int, min: 0, max: 0, default: 0}
+  - {name: gsrc1, kind: global, address: 0x019FAD40, size: 16}
+  - {name: gsrc2, kind: global, address: 0x019FAD50, size: 16}
+capture: [eax, "out:self", "mem:0x00CF1330:4576", "mem:0x019FAD80:18", calls]
+cases:
+  - {}
+  - {self: {b215: 0}}
+generate: {seed: 83205, count: 0, edges: false}
