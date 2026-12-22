@@ -1,0 +1,49 @@
+# 0x745860: SetAsset of the animation sampler (vtable 0xBD34B0), called by the constructor 0x745570 (0x7455BC) and by the
+# binding 0x744050. Registers: ecx = the node (moved to edi, 0x745866); stack: arg1 = the new asset (read into esi at 0x745861,
+# [esp+8] after one push); `ret 4` (stdcall). eax is not set on return.
+# Reads: [edi+0x28] the held asset (0x745868), [edi+0x3C] the evaluation context (0x7458A2), the new asset's vtable (0x74588C)
+#   and its slot +0x30, the global [0x01176630] (pushed for the release 0x873F80 by 0x7458C6).
+# Writes: [edi+0x28] = the new asset (0x74587C).
+# Calls: same asset -> none (0x74586D). Held asset -> 0x7458C0 -> 0x873F80 (ecx = 3, esi = the held asset, one stack word = the
+#   global), inside the stream manager's critical section (imports, modelled). A new asset -> its vtable slot +0x30 (thiscall,
+#   ecx = the asset, one stack word = 3), also inside the critical section; then [edi+0x3C] != 0 -> 0x745900 (edi = the node).
+# Stubs: 0x873F80 and 0x745900 are replaced by recording stubs, the vtable slot is a recording stub. The asset objects carry an
+#   id word at +0x1C that the stubs' recorded bytes show, so the test can tell which asset a call named.
+# Cases: new != held with a context (rebuild) and without; no new asset with the held one given back (JZ at 0x74587F, with a
+#   context that is NOT rebuilt). No held asset (the TEST at 0x74586F) and both null are 00745860_nohold.yaml; the same asset as
+#   the held one and the new one is 00745860_same.yaml.
+function: 0x00745860
+name: fn_00745860_sampler_set_asset
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - name: release
+    convention: stdcall
+    at: 0x00873F80
+    args: [{name: prio, reg: ecx}, {name: asset, reg: esi, bytes: 0x20}, {name: mgr}]
+    returns: 0
+  - name: rebuild
+    convention: cdecl
+    at: 0x00745900
+    args: [{name: node, reg: edi}]
+    returns: 0
+  - name: acquire
+    convention: thiscall
+    args: [{name: asset, bytes: 0x20}, {name: prio}]
+    returns: 1
+args:
+  - {name: node, kind: inout, size: 0x44, reg: ecx, fields: [
+      {name: held, offset: 0x28, kind: ptr, to: olda},
+      {name: ctx, offset: 0x3C, kind: int, default: 0}]}
+  - {name: new, kind: ptr, to: newa}
+  - {name: olda, kind: heap, size: 0x20, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: id, offset: 0x1C, kind: int, default: 0x1001}]}
+  - {name: newa, kind: heap, size: 0x20, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: id, offset: 0x1C, kind: int, default: 0x2002}]}
+  - {name: vt, kind: heap, size: 0x40, fields: [{name: acq, offset: 0x30, kind: stub, to: acquire}]}
+  - {name: mgr, kind: global, address: 0x01176630, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x5A5A1234}]}
+capture: ["out:node", calls]
+cases:
+  - {}
+  - {node: {ctx: 5}}
+  - {new: null}
+  - {new: null, node: {ctx: 9}}
