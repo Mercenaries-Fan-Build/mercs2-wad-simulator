@@ -1,0 +1,32 @@
+# 0x65C180: the native reader of the CoverHintOffset component (container 0xDF8008): reads the record's fields by name through the
+# readers 0x656210 (an integer, default on the stack), 0x656720 (an enumeration: the field name in edx, its type name and default
+# name on the stack), 0x656320 (a float, default on the stack, answer in xmm0) and 0x656610 (three floats, a pointer to the default
+# or 0 on the stack, the answer a pointer in eax), builds the 64-byte record on its stack, moves the stream on past the record
+# (the stream object's vtable +0x1C with the offset [0xEDC6C8] + [0xEDBABC], its high word and 1), and inserts the record with
+# 0x649180(0xDF8008, guid, 0, key, &record) (stdcall, `ret 0x14`), then returns 1.
+# cdecl: [esp+4] = the guid. Globals read: [0xEDC6D8] (the stream object), [0xEDC6C8], [0xEDBABC].
+# This file: every reader answers the default it was given (as when the record has none of the fields): the float readers by poked
+# code that returns the stack argument, the vector reader by code that answers a pointer to zeros (the default pointer is 0), the
+# integer and enumeration readers by stubs that answer 0 and record the field name and the defaults. The other file (`_b`) answers
+# distinct values.
+name: 0x0065c180 defaults
+function: 0x0065c180
+fpu_cw: 0x027F
+convention: cdecl
+poke:
+  - {address: 0x00656320, bytes: "f30f10442404c3"}
+  - {address: 0x00656610, bytes: "8bc633c9890e894e04894e08c3"}
+stubs:
+  - {name: int, convention: cdecl, args: [{name: field, reg: edx, bytes: 16}, {name: default}], returns: 0, at: 0x00656210}
+  - {name: enum, convention: cdecl, args: [{name: field, reg: edx, bytes: 16}, {name: kind, bytes: 16}, {name: default, bytes: 16}], returns: 0, at: 0x00656720}
+  - {name: insert, convention: stdcall, args: [{name: container}, {name: guid}, {name: zero}, {name: key}, {name: record, bytes: 64}], returns: 1, at: 0x00649180}
+  - {name: seek, convention: thiscall, args: [{name: stream}, {name: lo}, {name: hi}, {name: whence}], returns: 0}
+args:
+  - {name: guid, kind: int}
+  - {name: stream, kind: global, address: 0x00EDC6D8, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: stm}]}
+  - {name: base, kind: global, address: 0x00EDC6C8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0x1000, edges: bounded}]}
+  - {name: size, kind: global, address: 0x00EDBABC, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0x1000, edges: bounded}]}
+  - {name: stm, kind: heap, size: 0x20, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: vt, kind: heap, size: 0x40, fields: [{name: seek, offset: 0x1c, kind: stub, to: seek}]}
+capture: [eax, calls]
+generate: {seed: 14, count: 6}
