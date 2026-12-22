@@ -1,0 +1,15 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x009ef750
+# name: fn_009ef750_foot_ik_setup_default
+# spec_sha256: 9c433945acade4e57a914cb84c60fab08f4588e6b9734dc6bc61a307faff4dae
+# convention: thiscall
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: rec:out128
+# captures: out:rec
+# cases: 1
+0	returned	-		00000000ffffffffffffcdcdcdcdcdcd000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000003333333fcdccccbd000080bf0000803f0000003fcdcc4c3f00cdcdcdcdcdcdcdcdcdcdcd
