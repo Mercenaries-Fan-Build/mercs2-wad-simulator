@@ -1,0 +1,42 @@
+name: "hkpPhantom::firePhantomDeleted, 0x8F9C40 (FUN_008f9c40): from the last +0x8C entry to the first, call slot +0x10 of each non-null listener with the phantom"
+function: 0x008f9c40
+convention: thiscall
+pops: 0
+# fpu_cw 0x027F: no x87 or SSE arithmetic in the function (an integer loop and indirect calls); the word cannot change a bit. Its one
+# caller is 0x8F9F00 (the phantom's deletion path, in the world: the game's main thread by the same INFERRED reading as the border).
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x8F9C40..0x8F9C72): ecx = the phantom (kept in edi); esi = [edi+0x90] - 1, then while esi >= 0:
+# eax = [edi+0x8C] + esi*4; if [eax] != 0: ecx = [eax]; call [[ecx] + 0x10] with the phantom pushed (the callee pops it); esi -= 1.
+# Writes: nothing itself; what the called listeners write. Here every listener's vtable slot +0x10 is 0x8F9E00 (addPhantomListener,
+# thiscall, ret 4), which appends its argument (the phantom's address) to the listener's own +0x8C array: a listener that was called
+# once ends with count 1 and data[0] = the phantom, a listener never called keeps count 0. The four listener objects share one
+# array (their +0x8C all point at larr), so what is compared is each listener's count word and larr[0].
+# LIMIT: the order of the calls is not observable here (each listener has its own count and the array is shared by identical
+# stores), so the last-to-first order is established by reading the loop only; every listener called is.
+# Branches: null entry skipped (cases with 0x00000000 entries), non-null called, count 0 (no loop: esi = -1 sign), count 4.
+args:
+  - {name: this, kind: this, size: 0xA0, fields: [
+      {name: data, offset: 0x8C, kind: ptr, to: ents},
+      {name: count, offset: 0x90, kind: int, min: 0, max: 8, edges: bounded}]}
+  - {name: ents, kind: heap, size: 32, fields: [
+      {name: e0, offset: 0, kind: ptr, to: l0},
+      {name: e1, offset: 4, kind: ptr, to: l1},
+      {name: e2, offset: 8, kind: ptr, to: l2},
+      {name: e3, offset: 12, kind: ptr, to: l3}]}
+  - {name: l0, kind: heap, size: 0xA0, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}, {name: d, offset: 0x8C, kind: ptr, to: larr}, {name: c, offset: 0x90, kind: int, min: 0, max: 0}, {name: cap, offset: 0x94, kind: int, min: 16, max: 16}]}
+  - {name: l1, kind: heap, size: 0xA0, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}, {name: d, offset: 0x8C, kind: ptr, to: larr}, {name: c, offset: 0x90, kind: int, min: 0, max: 0}, {name: cap, offset: 0x94, kind: int, min: 16, max: 16}]}
+  - {name: l2, kind: heap, size: 0xA0, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}, {name: d, offset: 0x8C, kind: ptr, to: larr}, {name: c, offset: 0x90, kind: int, min: 0, max: 0}, {name: cap, offset: 0x94, kind: int, min: 16, max: 16}]}
+  - {name: l3, kind: heap, size: 0xA0, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}, {name: d, offset: 0x8C, kind: ptr, to: larr}, {name: c, offset: 0x90, kind: int, min: 0, max: 0}, {name: cap, offset: 0x94, kind: int, min: 16, max: 16}]}
+  - {name: vtab, kind: heap, size: 0x14, fields: [{name: slot10, offset: 0x10, kind: int, min: 0x8F9E00, max: 0x8F9E00}]}
+  - {name: larr, kind: heap, size: 64}
+capture: ["out:l0", "out:l1", "out:l2", "out:l3", "out:larr"]
+cases:
+  - {this: {count: 0}}
+  - {this: {count: 4}}
+  - {this: {count: 3}}
+  - {this: {count: 1}}
+  # null entries: entries 4..7 of the array are zero words, so a count above 4 walks over null entries
+  - {this: {count: 5}}
+  - {this: {count: 8}}
+  - {this: {count: 6}}
+generate: {seed: 9, count: 20, edges: false}
