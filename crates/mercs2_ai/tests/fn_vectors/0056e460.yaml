@@ -1,0 +1,13 @@
+# The renewal of a known-person record from his body's record (PC v1.0, `0x0056E460`), plain `ret`, registers: EAX = the entry
+# (0xF0 bytes), ECX = the source record. Writes dst +0x08, +0x0C, +0x10 (x87), +0x14 += 1, +0x50, +0x54, +0x58 (SSE dword moves),
+# +0x60 and +0x5C (x87); the source is not written. Every other byte of the destination stays.
+# Branches: none (one path); dst +0x14 at 0xFFFFFFFF wraps to 0 (the all-ones edge buffer).
+function: 0x0056e460
+name: fn_0056e460
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - {name: dst, kind: inout, reg: eax, size: 0xF0}
+  - {name: src, kind: in, reg: ecx, size: 0xF0}
+capture: ["out:dst"]
+generate: {seed: 5646, count: 300}
