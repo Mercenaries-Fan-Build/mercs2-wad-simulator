@@ -1,0 +1,83 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x0053c1f0
+# name: ignored_vehicle (FUN_0053C1F0) in exit_spot.rs line 96, the vehicle the exit query ignores, which is the vehicle itself or 0 when its physics owner is kind 10 and its tilt is past the limit
+# spec_sha256: a44f432d019ca6668325b1b4efbd63a2b7cdf0750e63ef174525e88e4971afc7
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: vehicle:int
+# captures: eax
+# cases: 65
+# imports: DeleteCriticalSection=model EnterCriticalSection=model FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetTickCount=model InitializeCriticalSection=model InitializeCriticalSectionAndSpinCount=model LeaveCriticalSection=model QueryPerformanceCounter=model QueryPerformanceFrequency=model SetLastError=model TlsGetValue=model TlsSetValue=model TryEnterCriticalSection=model d3dx9_36.dll=library memcpy=model memmove=model memset=model msvcr80.dll=library
+# library: msvcr80.dll base=0x6cd00000 size=0x9b000 sha256=3bd97d4115f1c22567d0fe5990d4fc64179c588c1e946ce8a65247cd109e1bb1 pages_not_captured=0 source=dump:chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# library: d3dx9_36.dll base=0x6c950000 size=0x3a9000 sha256=14e16c8f0876454f7be7f1d4bb3cdf68df5926d0a5ad85e61a68e574be0d44f5 pages_not_captured=0 source=dump:chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+0	returned	-	00000000	00000000
+1	returned	-	01000000	01000000
+2	returned	-	ffffffff	ffffffff
+3	returned	-	00000080	00000080
+4	returned	-	ffffff7f	ffffff7f
+5	returned	-	c15c0209	c15c0209
+6	returned	-	67ec8ee5	67ec8ee5
+7	returned	-	5e55327b	5e55327b
+8	returned	-	0bc9426e	0bc9426e
+9	returned	-	b9b50151	b9b50151
+10	returned	-	80021510	80021510
+11	returned	-	a53c3657	a53c3657
+12	returned	-	75852792	75852792
+13	returned	-	a83d7eb5	a83d7eb5
+14	returned	-	966761f4	966761f4
+15	returned	-	614f5681	614f5681
+16	returned	-	fe8bcf94	fe8bcf94
+17	returned	-	c05daacb	c05daacb
+18	returned	-	8aa2d710	8aa2d710
+19	returned	-	a8574cef	a8574cef
+20	returned	-	3b4a7925	3b4a7925
+21	returned	-	630bfd37	630bfd37
+22	returned	-	f1aa2bd7	f1aa2bd7
+23	returned	-	ee89afb0	ee89afb0
+24	returned	-	0865eff3	0865eff3
+25	returned	-	4687e9e5	4687e9e5
+26	returned	-	9c442adc	9c442adc
+27	returned	-	cd8f5451	cd8f5451
+28	returned	-	ac06f3be	ac06f3be
+29	returned	-	9fb9aa51	9fb9aa51
+30	returned	-	f7b67741	f7b67741
+31	returned	-	35714a06	35714a06
+32	returned	-	abf72d8d	abf72d8d
+33	returned	-	27cd5bc4	27cd5bc4
+34	returned	-	8a770999	8a770999
+35	returned	-	84d0c592	84d0c592
+36	returned	-	ba890749	ba890749
+37	returned	-	6d2c07da	6d2c07da
+38	returned	-	1ce0dcc8	1ce0dcc8
+39	returned	-	17fcf3ae	17fcf3ae
+40	returned	-	0cfffed6	0cfffed6
+41	returned	-	f5e04bde	f5e04bde
+42	returned	-	c1533580	c1533580
+43	returned	-	189deb16	189deb16
+44	returned	-	3c135b3e	3c135b3e
+45	returned	-	862c7ee0	862c7ee0
+46	returned	-	07291e08	07291e08
+47	returned	-	638110d9	638110d9
+48	returned	-	b2ff8706	b2ff8706
+49	returned	-	8160c61f	8160c61f
+50	returned	-	387ec892	387ec892
+51	returned	-	5e68e998	5e68e998
+52	returned	-	969f4db0	969f4db0
+53	returned	-	733037a1	733037a1
+54	returned	-	7ad5ede1	7ad5ede1
+55	returned	-	7405baf7	7405baf7
+56	returned	-	e5be4ccc	e5be4ccc
+57	returned	-	f8e86a3d	f8e86a3d
+58	returned	-	9017caa9	9017caa9
+59	returned	-	8f4a5b8c	8f4a5b8c
+60	returned	-	afec51a7	afec51a7
+61	returned	-	af7acd1a	af7acd1a
+62	returned	-	cc94c648	cc94c648
+63	returned	-	5262f03f	5262f03f
+64	returned	-	52c84dda	52c84dda
