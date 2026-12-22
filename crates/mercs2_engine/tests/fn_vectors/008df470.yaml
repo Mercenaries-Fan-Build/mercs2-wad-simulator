@@ -1,0 +1,28 @@
+# 0x8DF470: body_mass (camera.rs:650 `body_mass`). Pass-2 spec.
+# Disassembly (ghidra_disassemble pc-v10, 21 instructions), x87, fpu_cw 0x027F (53-bit):
+#   51                PUSH ECX
+#   D9 81 CC 00 00 00 FLD [ECX+0xCC]           the inverse mass, read as a float
+#   D9 1C 24          FSTP [ESP]               stored as a float (the m32 round)
+#   D9 EE             FLDZ                     0.0
+#   D9 C0             FLD ST0                  0.0
+#   D9 04 24          FLD [ESP]                x = the inverse mass
+#   DD E1             FUCOM                    x against 0.0
+#   DF E0             FNSTSW AX
+#   DD D9             FSTP ST1
+#   F6 C4 44          TEST AH,0x44             C3 (equal) or C2 (unordered) set?
+#   7A 04             JP 0x8DF490              taken unless equal (AH&0x44 == 0x40 is odd, so no jump)
+#   DD D8             FSTP ST0                 equal: drop x; st0 = 0.0
+#   59                POP ECX ; C3 RET         answers st0 = +0.0 (pops 0)
+#   0x8DF490: DD D9   FSTP ST1 ; D9 E8 FLD1 ; DE F1 FDIVRP ; D9 1C 24 FSTP [ESP] ; D9 04 24 FLD [ESP] ; 59 ; C3
+#                     answers st0 = (float)(1/x), stored as a float (53-bit divide), for x not equal to 0 and for NaN
+# Reads: [ECX+0xCC] (ECX is the motion, thiscall). Writes: nothing but the x87 stack; st0 is the answer.
+# Branches: equal to zero (x = +0 or -0) answers +0.0 (case 0.0 and -0.0 in edges); the other arm answers the reciprocal
+# (positive, negative, denormal, infinite, NaN in the edges).
+function: 0x008df470
+name: fn_008df470
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: motion, kind: this, size: 0xD0, fields: [{name: inv, offset: 0xCC, kind: f32, min: -1000, max: 1000}]}
+capture: [st0]
+generate: {seed: 1, count: 80, edges: true}
