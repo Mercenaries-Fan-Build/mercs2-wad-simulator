@@ -1,0 +1,98 @@
+name: "0x8445D0 (eax = lobby, stack: version, flag): starts the lobby; 0x984A70 answers non-zero, the 0x96DAC0 core is 0"
+function: 0x008445d0
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+# Entry: eax = the lobby (moved to esi), [esp+4] = version, [esp+8] = flag. Ends with `ret 8`; returns al = [lobby+8].
+# Branches: 0x984A70([lobby]) answering 0 (variant 008445d0_zero) or non-zero (this one); 0x96DAC0 answering 0 (this one, +8 stays) or
+#   non-zero (the zero variant, +8 = 1). 0x8446C0 and 0x844770 run as the exe has them, over the same stubs as 008446c0.yaml and 00844770.yaml.
+# Fixed objects: M 0x017D0200 (vtable 0x017D0300: slots 0x14 -> X, 0x2C -> S, 0x30 -> component 0x017D0400), X 0x017D0600 (vtable 0x017D0700),
+#   S 0x017D0000 (vtable 0x017D0100), A (0x96D770's object) 0x017D0800 (vtable 0x017D0900 slot 4), B (0x96DAD0's object) 0x017D0A00 (vtable 0x017D0B00
+#   slots 4 and 0x18). The lobby holds its own address at +0x1F0 (unused by the function).
+stubs:
+  - {name: reg, convention: cdecl, args: [{name: a}, {name: b}], returns: 0, at: 0x0097E4F0}
+  - {name: z690, convention: cdecl, args: [], returns: 0, at: 0x0097E690}
+  - {name: g770, convention: cdecl, args: [], returns: 0x017D0800, at: 0x0096D770}
+  - {name: a04, convention: thiscall, args: [{name: this}, {name: a}, {name: b}], returns: 0}
+  - {name: mk, convention: cdecl, args: [{name: a}, {name: b}, {name: c}, {name: d}, {name: e}], returns: 0x017D0200, at: 0x00983460}
+  - {name: m30, convention: thiscall, args: [{name: this}], returns: 0x017D0400}
+  - {name: m14, convention: thiscall, args: [{name: this}], returns: 0x017D0600}
+  - {name: x00, convention: thiscall, args: [{name: this}, {name: a}], returns: 0x55}
+  - {name: c0, convention: thiscall, args: [{name: this}], returns: 0, at: 0x00975470}
+  - {name: c1, convention: thiscall, args: [{name: this}], returns: 0, at: 0x009754E0}
+  - {name: c2, convention: thiscall, args: [{name: this}], returns: 0, at: 0x00975400}
+  - {name: c3, convention: thiscall, args: [{name: this}], returns: 0, at: 0x00975550}
+  - {name: c4, convention: thiscall, args: [{name: this}], returns: 0, at: 0x00975240}
+  - {name: c5, convention: thiscall, args: [{name: this}], returns: 0, at: 0x009752B0}
+  - {name: c6, convention: thiscall, args: [{name: this}], returns: 0, at: 0x00975340}
+  - {name: mgr2c, convention: thiscall, args: [{name: this}], returns: 0x017D0000}
+  - {name: s00, convention: thiscall, args: [{name: this}, {name: a}], returns: 0}
+  - {name: s08, convention: thiscall, args: [{name: this}, {name: a}], returns: 0}
+  - {name: s10, convention: thiscall, args: [{name: this}, {name: a}], returns: 0}
+  - {name: s20, convention: thiscall, args: [{name: this}, {name: a}], returns: 0}
+  - {name: s28, convention: thiscall, args: [{name: this}, {name: a}], returns: 0}
+  - {name: s30, convention: thiscall, args: [{name: this}, {name: a}], returns: 0}
+  - {name: s38, convention: thiscall, args: [{name: this}, {name: a}], returns: 0}
+  - {name: s48, convention: thiscall, args: [{name: this}, {name: a}, {name: b}], returns: 0}
+  - {name: s18, convention: thiscall, args: [{name: this}, {name: a}], returns: 0}
+  - {name: q984, convention: cdecl, args: [{name: a}], returns: 1, at: 0x00984A70}
+  - {name: d770, convention: cdecl, args: [], returns: 0x017D0A00, at: 0x0096DAD0}
+  - {name: b04, convention: thiscall, args: [{name: this}, {name: a}], returns: 0}
+  - {name: b18, convention: thiscall, args: [{name: this}], returns: 0}
+  - {name: dac0, convention: cdecl, args: [], returns: 0, at: 0x0096DAC0}
+  - {name: fmt, convention: cdecl, args: [{name: buf}, {name: n}, {name: f, bytes: 12}, {name: s, bytes: 12}, {name: v}], returns: 0, at: 0x009EE36E}
+args:
+  - name: lob
+    kind: inout
+    reg: eax
+    size: 0x200
+    fields:
+      - {name: self, offset: 0x1F0, kind: ptr, to: lob}
+      - {name: b8, offset: 8, kind: u8}
+  - {name: version, kind: int}
+  - {name: flag, kind: int, edges: none, default: 1}
+  - {name: obj_m, kind: global, address: 0x017D0200, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D0300, max: 0x017D0300, edges: bounded, default: 0x017D0300}]}
+  - name: vt_m
+    kind: global
+    address: 0x017D0300
+    size: 0x60
+    fields:
+      - {name: s14, offset: 0x14, kind: stub, to: m14}
+      - {name: s2c, offset: 0x2C, kind: stub, to: mgr2c}
+      - {name: s30, offset: 0x30, kind: stub, to: m30}
+  - {name: obj_x, kind: global, address: 0x017D0600, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D0700, max: 0x017D0700, edges: bounded, default: 0x017D0700}]}
+  - {name: vt_x, kind: global, address: 0x017D0700, size: 0x10, fields: [{name: s00, offset: 0, kind: stub, to: x00}]}
+  - {name: obj_s, kind: global, address: 0x017D0000, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D0100, max: 0x017D0100, edges: bounded, default: 0x017D0100}]}
+  - name: vt_s
+    kind: global
+    address: 0x017D0100
+    size: 0x60
+    fields:
+      - {name: v00, offset: 0x00, kind: stub, to: s00}
+      - {name: v08, offset: 0x08, kind: stub, to: s08}
+      - {name: v10, offset: 0x10, kind: stub, to: s10}
+      - {name: v18, offset: 0x18, kind: stub, to: s18}
+      - {name: v20, offset: 0x20, kind: stub, to: s20}
+      - {name: v28, offset: 0x28, kind: stub, to: s28}
+      - {name: v30, offset: 0x30, kind: stub, to: s30}
+      - {name: v38, offset: 0x38, kind: stub, to: s38}
+      - {name: v48, offset: 0x48, kind: stub, to: s48}
+  - {name: obj_a, kind: global, address: 0x017D0800, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D0900, max: 0x017D0900, edges: bounded, default: 0x017D0900}]}
+  - {name: vt_a, kind: global, address: 0x017D0900, size: 0x10, fields: [{name: s04, offset: 4, kind: stub, to: a04}]}
+  - {name: obj_b, kind: global, address: 0x017D0A00, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D0B00, max: 0x017D0B00, edges: bounded, default: 0x017D0B00}]}
+  - name: vt_b
+    kind: global
+    address: 0x017D0B00
+    size: 0x20
+    fields:
+      - {name: s04, offset: 4, kind: stub, to: b04}
+      - {name: s18, offset: 0x18, kind: stub, to: b18}
+capture: ["out:lob", calls, eax]
+cases:
+  - {version: 0, flag: 0}
+  - {version: 1, flag: 1}
+  - {version: 0x7FFFFFFF, flag: 0x100}
+  - {version: 0x80000000, flag: 5}
+  - {version: 0xFFFFFFFF, flag: 0}
+  - {version: 15727, flag: 1, lob: {b8: 1}}
+  - {version: 15727, flag: 1, lob: {b8: 0}}
