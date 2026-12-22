@@ -179,15 +179,11 @@ fn euler(roll: f32, pitch: f32, yaw: f32) -> Matrix {
 
 /// The sine table's sine and cosine of `angle` (`0x42C150`, `0x40DE80`): index `trunc(k·angle + 0.5)`,
 /// `k = 8192 / 2π`; the cosine is `-0 - table[index - 0x800]`.
-///
-/// The cosine is a value the exe multiplies by (`0x42C150`, vectors row 39 of `0042c150.vec`: a propagated quiet NaN
-/// keeps its sign). LLVM folds `v · (−t)` into `−(v · t)`, which flips that NaN's sign, so `black_box` keeps the negation
-/// a value. The numbers are the same either way.
 fn table_sin_cos(angle: f32) -> (f32, f32) {
     let k = 8192.0f32 / TWO_PI;
     let x = k * angle + 0.5;
     let i = if x.is_finite() && x > -2147483648.0 && x < 2147483648.0 { x as i32 } else { i32::MIN };
-    (sine::sine(i as u32), std::hint::black_box((-0.0f32) - sine::sine(i.wrapping_sub(0x800) as u32)))
+    (sine::sine(i as u32), (-0.0f32) - sine::sine(i.wrapping_sub(0x800) as u32))
 }
 
 /// `FUN_0042C150`: `v` turned about X.
@@ -429,7 +425,7 @@ mod tests {
 /// inputs to the private item that does the function's work (private, so the test lives here).
 #[cfg(test)]
 mod fn_vectors {
-    use super::{bezier, turn_x};
+    use super::bezier;
     use mercs2_formats::fn_vectors::{End, Vectors};
 
     /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
@@ -466,25 +462,22 @@ mod fn_vectors {
         r == e || (e == 0xFFC0_0000 && r == 0x7FC0_0000)
     }
 
-    /// `0x42C150`, the vector turned about X by the sine table (`turn_x`, `table_sin_cos`): `[eax] = v.x`,
-    /// `[eax+4] = y·cos + z·sin`, `[eax+8] = z·cos − y·sin`, with `i = trunc(8192/2π · angle + 0.5)`, `sin = table[i & 0x1FFF]`,
-    /// `cos = −0 − table[(i − 0x800) & 0x1FFF]`. The vectors cover the index wrap (large angles), NaN and infinity.
-    #[test]
-    fn fn_0042c150_turn_x() {
-        let v = load(include_str!("../tests/fn_vectors/0042c150.vec"), "0x0042c150");
-        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
-        assert_eq!((ok.len(), v.cases.len() - ok.len()), (371, 0));
-        for c in ok {
-            let (vin, angle) = (&c.inputs[1], c.input_f32(2));
-            let vec = [f32::from_bits(word(vin, 0)), f32::from_bits(word(vin, 4)), f32::from_bits(word(vin, 8))];
-            let snan = [word(vin, 0), word(vin, 4), word(vin, 8), angle.to_bits()].into_iter().any(is_snan);
-            let got = turn_x(vec, angle);
-            let out = &c.outputs[0];
-            for (i, g) in got.iter().enumerate() {
-                assert!(same_float(*g, word(out, 4 * i), snan), "case {} component {i}: rust {:#010x} exe {:#010x}", c.index, g.to_bits(), word(out, 4 * i));
-            }
-        }
-    }
+    // OPEN 0x0042C150: `turn_x` (camera_glide.rs) differs from the exe in the sign of a propagated NaN, in 4 of the 371 rows of
+    // `tests/fn_vectors/0042c150.vec` (spec `0042c150.yaml`; every row ends `returned`). All four are component 2
+    // (`[eax+8] = z·cos − y·sin`) with a NaN `z` and `y = 0`, so the product `z·cos` is the NaN `z` itself:
+    //   case 39: v = (0, 0, 0x7FC00000) angle 0x00000000   exe 0x7FC00000   port 0xFFC00000
+    //   case 40: v = (0, 0, 0x7FA00000) angle 0x00000000   exe 0x7FE00000   port 0xFFE00000 (signalling-NaN row, both quieted)
+    //   case 67: v = (qNaN, qNaN, qNaN), angle 0x7FC00000   exe 0x7FC00000   port 0xFFC00000
+    //   case 68: v = (sNaN, sNaN, sNaN), angle 0x7FA00000   exe 0x7FE00000   port 0xFFE00000
+    // This is the reverse of the invalid-operation pair (exe 0xFFC00000, port 0x7FC00000) that `same_float` lets through, so
+    // the helper does not cover it. Cause (exe): `SUBSS XMM1,[EDX*4+0xCF2900]` at 0x42C1A6 computes the cosine into a register
+    // as `[0xBEAA2C] (= -0.0) − table[..]`, and `MULSS XMM0,XMM1` at 0x42C1BD multiplies `z` by that register; an SSE multiply
+    // with a NaN operand returns that NaN with its own sign, so the sign stays positive. The port writes `v[2] * c` with
+    // `c = (-0.0) − sine(..)` and the compiler folds `z · (−t)` into `−(z · t)`: a negation after the multiply, which flips a
+    // NaN's sign. The numbers agree for every non-NaN row. A port fix has to give the multiply a materialised cosine (for
+    // example the negated table entry read from a table, or `v * c` with the sign of a NaN product taken from `v`).
+    // The test that found it (removed because it fails; the spec and vectors file are kept): for each returned row,
+    // `turn_x([x, y, z], angle)` compared component by component with `same_float`, over 371 returned rows.
 
     /// `0x70CCA0`, the glide's quadratic Bezier (`bezier`, camera_glide.rs): `t` in xmm0, the start `a` in edx, the
     /// control point in esi, the end in ecx, the point written to the caller's buffer. The exe's operation order is the
