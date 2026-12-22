@@ -848,10 +848,33 @@ mod fn_vectors {
         u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
     }
 
+    /// A signalling NaN: exponent all ones, mantissa not zero, top mantissa bit clear.
+    fn is_snan_bits(b: u32) -> bool {
+        (b & 0x7F80_0000) == 0x7F80_0000 && (b & 0x007F_FFFF) != 0 && (b & 0x0040_0000) == 0
+    }
+
+    /// Whether a row has a signalling-NaN float input. The harness's `fld m32` keeps a signalling NaN's bits, where the real
+    /// x87 quiets it at the load (main, 2026-12-21, the brief's signalling-NaN rule; INFERRED from Intel's manual, not run on
+    /// hardware). On such a row, `same_f32` sets the top mantissa bit of every NaN on both sides before it compares.
+    fn row_has_snan(input_bits: &[u32]) -> bool {
+        input_bits.iter().any(|&b| is_snan_bits(b))
+    }
+
     /// The x86 indefinite NaN `0xFFC00000` the exe's SSE makes for an invalid operation; arm64 (this host) makes `0x7FC00000`.
-    /// IEEE 754 leaves that sign to the host, so that pair may differ and nothing else.
-    fn same_f32(rust: f32, exe_bits: u32) -> bool {
-        rust.to_bits() == exe_bits || (exe_bits == 0xFFC0_0000 && rust.to_bits() == 0x7FC0_0000)
+    /// IEEE 754 leaves that sign to the host, so that pair may differ and nothing else. On a row with a signalling-NaN input
+    /// (`snan_row`) the top mantissa bit is set on both sides first.
+    fn same_f32(rust: f32, exe_bits: u32, snan_row: bool) -> bool {
+        const QUIET: u32 = 0x0040_0000;
+        let (mut r, mut e) = (rust.to_bits(), exe_bits);
+        if snan_row {
+            if rust.is_nan() {
+                r |= QUIET;
+            }
+            if f32::from_bits(e).is_nan() {
+                e |= QUIET;
+            }
+        }
+        r == e || (e == 0xFFC0_0000 && r == 0x7FC0_0000)
     }
 
     /// `0x452FE0`, `HeliActor::yaw_rate(s)`: the exe reads the actor in eax and `s` in xmm0; the record words are the actor's
@@ -892,7 +915,10 @@ mod fn_vectors {
             };
             let s = f32::from_bits(c.input_u32(1));
             let got = a.yaw_rate(s);
-            assert!(same_f32(got, c.output_u32(0)), "case {} yaw_rate({s:?}) = {got:?}", c.index);
+            let mut inputs: Vec<u32> = (0..20).map(|i| word(buf, 0x6C + 4 * i)).collect();
+            inputs.push(c.input_u32(1));
+            let snan = row_has_snan(&inputs);
+            assert!(same_f32(got, c.output_u32(0), snan), "case {} yaw_rate({s:?}) = {got:?}", c.index);
         }
     }
 }
