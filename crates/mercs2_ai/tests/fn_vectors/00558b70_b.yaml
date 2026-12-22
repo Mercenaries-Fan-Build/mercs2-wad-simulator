@@ -1,0 +1,14 @@
+# 0x558B70 as 00558b70.yaml, but the pool has no row for the guid: the stub answers 0 and the function returns at once,
+# leaving the record as it was (the branch at 0x558B83).
+name: 00558b70_b
+function: 0x00558b70
+fpu_cw: 0x027F
+convention: cdecl
+stubs:
+  - {name: lookup, convention: cdecl, args: [{name: table, reg: ecx}, {name: guid, reg: eax}], returns: 0, at: 0x005857E0}
+args:
+  - {name: agent, kind: in, reg: eax, size: 0x290, fields: [{name: guid, offset: 0x27C, kind: int}]}
+  - {name: rec, kind: inout, reg: esi, size: 0x18, fields: [{name: x, offset: 0, kind: f32, min: -1, max: 1}, {name: y, offset: 4, kind: f32, min: -1, max: 1}, {name: z, offset: 8, kind: f32, min: -1, max: 1}, {name: count, offset: 12, kind: int, min: -2, max: 12, edges: bounded}, {name: flag, offset: 16, kind: u8}, {name: time, offset: 20, kind: f32, min: -4, max: 4}]}
+  - {name: now, kind: global, address: 0x01175E6C, size: 4, fields: [{name: t, offset: 0, kind: f32, min: -4, max: 4}]}
+capture: ["out:rec", calls]
+generate: {seed: 59, count: 12}
