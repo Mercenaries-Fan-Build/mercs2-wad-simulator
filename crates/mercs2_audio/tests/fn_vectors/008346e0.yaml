@@ -1,0 +1,38 @@
+name: the instance allocator's node recycle (FUN_008346E0; InstanceAllocator::recycle plus the node's own unlink)
+function: 0x008346e0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Reads: eax = the node (null: nothing happens), ecx = the allocator: outstanding count +0x148; ring at +0xAC (count +0xAC,
+#   cap +0xB0, full byte +0xB4, head +0xB8, tail +0xBC, data pointer +0xC0); node +0x1C = prev, +0x20 = next.
+# Writes: outstanding != 0: outstanding -= 1, node +0x24 = 0, prev +4 = next, next +0 = prev. Then (0x834930) the node goes onto the ring
+#   at +0xAC: when full the old head slot is dropped, data[tail] = node, tail/count advance, full set when head meets tail.
+# Branches: node null (JZ taken at 0x8346E5) = the {node: null} case; outstanding zero (JZ taken at 0x8346EF) = the cases with +0x148 = 0;
+#   the push's full branch and the head-meets-tail branch by the ring fields as in 0x834930's spec.
+# ret pops 0.
+args:
+  - {name: alloc, kind: this, size: 0x150, fields: [
+      {name: count, offset: 0xAC, kind: int, min: -4, max: 20, edges: bounded, default: 3},
+      {name: cap, offset: 0xB0, kind: int, min: 1, max: 8, edges: bounded, default: 8},
+      {name: full, offset: 0xB4, kind: u8, min: 0, max: 255, edges: bounded, default: 0},
+      {name: head, offset: 0xB8, kind: int, min: 0, max: 7, edges: bounded, default: 2},
+      {name: tail, offset: 0xBC, kind: int, min: 0, max: 7, edges: bounded, default: 5},
+      {name: data, offset: 0xC0, kind: ptr, to: slots},
+      {name: outstanding, offset: 0x148, kind: int, min: 0, max: 5, edges: bounded, default: 2},
+      {name: nodep, offset: 0x14C, kind: ptr, to: node}]}
+  - {name: node, kind: inout, reg: eax, size: 0x30, fields: [
+      {name: prev, offset: 0x1C, kind: ptr, to: prevbuf},
+      {name: next, offset: 0x20, kind: ptr, to: nextbuf},
+      {name: mark, offset: 0x24, kind: int, min: 1, max: 9, edges: bounded, default: 7}]}
+  - {name: slots, kind: heap, size: 0x20}
+  - {name: prevbuf, kind: heap, size: 8}
+  - {name: nextbuf, kind: heap, size: 8}
+capture: [this, "out:node", "out:slots", "out:prevbuf", "out:nextbuf"]
+cases:
+  - {node: null}
+  - {alloc: {outstanding: 0}}
+  - {alloc: {outstanding: 1}}
+  - {alloc: {outstanding: 3, full: 1, head: 4, tail: 4}}
+  - {alloc: {outstanding: 0, full: 0, head: 0, tail: 0, cap: 1}}
+  - {alloc: {outstanding: 2, full: 0, head: 1, tail: 0, cap: 2}}
+generate: {seed: 89, count: 100, edges: true}
