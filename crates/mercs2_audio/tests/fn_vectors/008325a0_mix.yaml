@@ -1,0 +1,53 @@
+name: fill the EAX 3 preset table, a scripted mix of passing and failing hr checks (FUN_008325A0)
+function: 0x008325a0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# The same function and stubs as 008325a0.yaml with 0x831F60 answering from a list, one answer a call (the 64 answers cover the
+# at most 53 calls: 26 rows of a Set check and a Get check, and the final Set's). A failing Set check skips that row's Get; a
+# failing Get check keeps the defaults; a passing pair with retlen 0x70 takes the card's values.
+poke:
+  - {address: 0x019FAC00, bytes: "578b7c241c8b4c2420c1e902ff0508ad9f01a108ad9f01c1e010030504ad9f01890783c70405010101014975f38b542424a100ad9f0189025fe9d253800b"}
+stubs:
+  - name: ps_set
+    convention: stdcall
+    args: [{name: this}, {name: guid, bytes: 16}, {name: prop}, {name: inst}, {name: instlen}, {name: data, bytes: 0x70}, {name: len}]
+    returns: 0
+  - name: ps_get
+    convention: stdcall
+    args: [{name: this}, {name: guid, bytes: 16}, {name: prop}, {name: inst}, {name: instlen}, {name: data}, {name: len}, {name: retlen}]
+    returns: 0
+  - name: hr_ok
+    convention: stdcall
+    at: 0x00831F60
+    args: [{name: hr}, {name: obj, reg: esi}]
+    returns: [1,1,1,0,1,1,0,0,1,1,1,1,0,1,1,0,1,0,1,1,1,1,1,0,0,1,1,0,1,1,1,0,1,1,1,1,0,0,1,1,1,0,1,1,1,1,0,1,1,0,1,1,1,1,0,1,1,1,0,1,1,1,1,0]
+args:
+  - name: self
+    kind: inout
+    size: 0x440
+    fill: 0xA5
+    fields:
+      - {name: preset0, offset: 0x74, kind: int, min: 0, max: 25, edges: bounded, default: 3}
+      - {name: ps, offset: 0x388, kind: ptr, to: psobj}
+  - {name: psobj, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}]}
+  - name: vtab
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: get, offset: 0xC, kind: int, min: 0x019FAC00, max: 0x019FAC00, edges: none, default: 0x019FAC00}
+      - {name: set, offset: 0x10, kind: stub, to: ps_set}
+  - name: g
+    kind: global
+    address: 0x019FAD00
+    size: 0x10
+    fields:
+      - {name: retlen, offset: 0, kind: int, min: 0, max: 0x80, edges: bounded, default: 0x70}
+      - {name: pattern, offset: 4, kind: int, edges: none}
+      - {name: calls, offset: 8, kind: int, min: 0, max: 0, default: 0}
+capture: [eax, "out:self", "mem:0x00CF1330:4576", calls]
+cases:
+  - {}
+  - {g: {retlen: 0x6C}}
+  - {self: {preset0: 25}, g: {pattern: "0x01020304"}}
+generate: {seed: 83252, count: 2, edges: false}
