@@ -177,6 +177,77 @@ fn less(added: Vec3, had: Vec3) -> Vec3 {
     Vec3::new(axis(added.x, had.x), axis(added.y, had.y), axis(added.z, had.z))
 }
 
+/// `0x0040B610` (eax = the point, ecx = the model matrix, edi = the box; the only caller is `0x0040C3F0` at `0x0040C5C7`):
+/// the distance from `point` to the oriented box `bx` (`min x, y, z, max x, y, z`) whose place and axes are the rows of
+/// `model` (row-major, as `0x004017A0` reads it: the translation at `+0x30`). The point less the translation goes through the
+/// transpose of the matrix's 3x3 (`0x004017A0` swaps `+4/+0x10`, `+8/+0x20`, `+0x18/+0x24` and the result goes through
+/// `D3DXVec3TransformNormal`, `0x0096BC76`); each axis then takes its gap `(max(v, hi) - min(v, lo)) - (hi - lo)` (the
+/// compares at `0x0040B683..0x0040B6E5` keep the box's edge when `v` is not beyond it, a NaN included), and the root of
+/// `(z² + y²) + x²` (`0x00401740`) comes back. All three axes are treated alike.
+pub fn box_distance(point: [f32; 3], model: &[f32; 16], bx: &[f32; 6]) -> f32 {
+    let d = [point[0] - model[12], point[1] - model[13], point[2] - model[14]];
+    let mut inverse = [0.0f32; 16];
+    for r in 0..3 {
+        for c in 0..3 {
+            inverse[4 * r + c] = model[4 * c + r];
+        }
+    }
+    let v = mercs2_core::d3dx::vec3_transform_normal(d, &inverse);
+    let gap = |v: f32, lo: f32, hi: f32| {
+        let top = if v > hi { v } else { hi };
+        let bottom = if lo > v { v } else { lo };
+        (top - bottom) - (hi - lo)
+    };
+    let (gx, gy, gz) = (gap(v[0], bx[0], bx[3]), gap(v[1], bx[1], bx[4]), gap(v[2], bx[2], bx[5]));
+    ((gz * gz + gy * gy) + gx * gx).sqrt()
+}
+
+/// The sound manager's voice table that a push's sound handle (`+0x234`, -1 for none) names: the table `[[[0x00E7ADFC] +
+/// 0x104] + 0x178]` holds ten voices of 0x1C bytes from `+0x60`, each with its handle at `+0x14`, its volume at `+0xC`.
+pub trait PushVoice {
+    /// `0x004B0CC0` (esi = handle, edx = the table): the voice that holds `handle` is silenced (volume 0, handle -1, flag
+    /// byte 0); none holding it, nothing happens.
+    fn stop(&mut self, handle: i32);
+    /// `0x004B0D00` (esi = the table, edx = handle) and, when it answers a voice, the store of `volume` at `voice + 0xC`
+    /// (`0x0040BEF9`): false when `handle` is negative or no voice holds it.
+    fn set_volume(&mut self, handle: i32, volume: f32) -> bool;
+}
+
+/// `0x0040BE70` (edi = the push; a tail of `0x0040BB80`): the sound a push holds follows the push's age. With the handle
+/// not -1, `x = 1 - age / length` (`length` is `+0x23C`) is held to 0..1 (a NaN stays), and the volume is `x² * 3`
+/// (`[0x00BA8990]`). A volume below `[0x00B977F8]` (1e-4) stops the voice and forgets the handle; otherwise the voice's
+/// volume is set, and the handle is forgotten when no voice holds it (without a stop).
+pub fn fade_voice(handle: &mut i32, age: f32, length: f32, voices: &mut dyn PushVoice) {
+    if *handle == -1 {
+        return;
+    }
+    let mut x = 1.0 - age / length;
+    if 0.0 > x {
+        x = 0.0;
+    } else if x > 1.0 {
+        x = 1.0;
+    }
+    let volume = x * x * 3.0;
+    if 1.0e-4_f32 > volume {
+        voices.stop(*handle);
+        *handle = -1;
+    } else if !voices.set_volume(*handle, volume) {
+        *handle = -1;
+    }
+}
+
+/// `0x0040B860` (ecx = the push, the stack's word = the delete flags; `ret 4`): the scalar deleting destructor. A handle
+/// that is not -1 is stopped (`0x004B0CC0`) and forgotten; the base class's table is stored; with bit 0 of `flags` the
+/// memory is released (`0x0084ACD0`, which the caller's owner of the Rust value does by dropping it), and that bit is what
+/// comes back.
+pub fn destroy_voice(handle: &mut i32, flags: u32, voices: &mut dyn PushVoice) -> bool {
+    if *handle != -1 {
+        voices.stop(*handle);
+        *handle = -1;
+    }
+    flags & 1 != 0
+}
+
 /// [`BlastHost`] over the runtime's worlds.
 pub struct BlastWorld<'a> {
     pub guids: &'a std::cell::RefCell<GuidMap>,
