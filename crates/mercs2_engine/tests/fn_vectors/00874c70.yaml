@@ -1,0 +1,73 @@
+name: "0x874C70 (mount stack: slot 6 of the first reader whose lookup answers 1, when its id matches; five readers with recording id, lookup and slot-6 stubs)"
+function: 0x00874C70
+convention: stdcall
+pops: 16
+fpu_cw: 0x027F
+# Entry: EDI = the manager; EAX = the caller's eax; [esp+4] = key pointer (EBP), [esp+8] = id (compared at 0x874C8C), [esp+0xC] = count,
+#   [esp+0x10] = extra; ret 0x10.
+# Body: ESI = count - 1 walking down; per reader: CALL [[reader]+0x40]() (slot 16) -> BL = (eax == id) is taken after the lookup call
+#   (SETZ at 0x874C99 reads the flags of the CMP at 0x874C8C); CALL [[reader]+4](key) (slot 1); eax == 1 -> (BL ? CALL [[reader]+0x18](key,
+#   count, extra) (slot 6, 0x875530) and return its eax : AL = 0, bits 8-31 of eax = the lookup's answer); eax != 1 -> BL ? AL = 0 and return : next reader.
+#   No reader left: AL = 0, EAX keeps the last lookup's answer in bits 8-31 (the caller's EAX when the walk never started).
+# Reader k's (id, lookup answer): r0 = (7, 0), r1 = (5, 0), r2 = (9, 1), r3 = (5, 2), r4 = (7, 0); slot 6 of reader k answers 0x300+k.
+# Reached: lookup 1 with id matching (r2, id 9, count >= 3); lookup 1 with id mismatching (r2, id != 9); lookup != 1 with id matching (r3 with id 5, r4 with id 7, r1 with id 5, r0 with id 7);
+#   neither (continue), exhausted (count 2, id 3 or 9).
+# The readers' real slots: 0x8753B0 `ret`, 0x874E20 `ret 4`, 0x875530 ret 0xC (key, count, extra).
+stubs:
+  - {name: id0, convention: thiscall, args: [{name: this}], returns: 7}
+  - {name: id1, convention: thiscall, args: [{name: this}], returns: 5}
+  - {name: id2, convention: thiscall, args: [{name: this}], returns: 9}
+  - {name: id3, convention: thiscall, args: [{name: this}], returns: 5}
+  - {name: id4, convention: thiscall, args: [{name: this}], returns: 7}
+  - {name: lookup0, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 0}
+  - {name: lookup1, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 0}
+  - {name: lookup2, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 1}
+  - {name: lookup3, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 2}
+  - {name: lookup4, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 0}
+  - {name: match0, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}, {name: count}, {name: extra}], returns: 0x300}
+  - {name: match1, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}, {name: count}, {name: extra}], returns: 0x301}
+  - {name: match2, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}, {name: count}, {name: extra}], returns: 0x302}
+  - {name: match3, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}, {name: count}, {name: extra}], returns: 0x303}
+  - {name: match4, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}, {name: count}, {name: extra}], returns: 0x304}
+args:
+  - {name: eax_in, kind: int, reg: eax}
+  - {name: mgr, kind: in, size: 0x104, reg: edi, fields: [
+      {name: r0, offset: 0x00, kind: ptr, to: rd0},
+      {name: r1, offset: 0x04, kind: ptr, to: rd1},
+      {name: r2, offset: 0x08, kind: ptr, to: rd2},
+      {name: r3, offset: 0x0C, kind: ptr, to: rd3},
+      {name: r4, offset: 0x10, kind: ptr, to: rd4},
+      {name: count, offset: 0x100, kind: int, min: 0, max: 5, edges: bounded}]}
+  - {name: key, kind: in, size: 8, fields: [
+      {name: k0, offset: 0, kind: int},
+      {name: k1, offset: 4, kind: int}]}
+  - {name: id, kind: int, min: 3, max: 9, edges: bounded}
+  - {name: n, kind: int}
+  - {name: extra, kind: int}
+  - {name: rd0, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt0}]}
+  - {name: rd1, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt1}]}
+  - {name: rd2, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt2}]}
+  - {name: rd3, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt3}]}
+  - {name: rd4, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt4}]}
+  - {name: vt0, kind: heap, size: 0x48, fields: [{name: s1, offset: 0x04, kind: stub, to: lookup0}, {name: s6, offset: 0x18, kind: stub, to: match0}, {name: s16, offset: 0x40, kind: stub, to: id0}]}
+  - {name: vt1, kind: heap, size: 0x48, fields: [{name: s1, offset: 0x04, kind: stub, to: lookup1}, {name: s6, offset: 0x18, kind: stub, to: match1}, {name: s16, offset: 0x40, kind: stub, to: id1}]}
+  - {name: vt2, kind: heap, size: 0x48, fields: [{name: s1, offset: 0x04, kind: stub, to: lookup2}, {name: s6, offset: 0x18, kind: stub, to: match2}, {name: s16, offset: 0x40, kind: stub, to: id2}]}
+  - {name: vt3, kind: heap, size: 0x48, fields: [{name: s1, offset: 0x04, kind: stub, to: lookup3}, {name: s6, offset: 0x18, kind: stub, to: match3}, {name: s16, offset: 0x40, kind: stub, to: id3}]}
+  - {name: vt4, kind: heap, size: 0x48, fields: [{name: s1, offset: 0x04, kind: stub, to: lookup4}, {name: s6, offset: 0x18, kind: stub, to: match4}, {name: s16, offset: 0x40, kind: stub, to: id4}]}
+capture: [eax, calls]
+cases:
+  - {mgr: {count: 0}, id: 5, eax_in: "0x12345678"}
+  - {mgr: {count: 1}, id: 7, eax_in: "0x12345678"}
+  - {mgr: {count: 1}, id: 3, eax_in: "0x12345678"}
+  - {mgr: {count: 2}, id: 5, eax_in: "0x12345678"}
+  - {mgr: {count: 2}, id: 3, eax_in: "0x12345678"}
+  - {mgr: {count: 2}, id: 9, eax_in: "0x12345678"}
+  - {mgr: {count: 3}, id: 9, n: 0x21, extra: 0x22}
+  - {mgr: {count: 3}, id: 3}
+  - {mgr: {count: 4}, id: 5}
+  - {mgr: {count: 4}, id: 3}
+  - {mgr: {count: 5}, id: 7}
+  - {mgr: {count: 5}, id: 9, n: "0xFFFFFFFF", extra: "0x80000000"}
+  - {mgr: {count: 5}, id: 5}
+  - {mgr: {count: 5}, id: 3}
+generate: {seed: 11, count: 30, edges: true}
