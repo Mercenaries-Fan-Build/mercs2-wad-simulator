@@ -1,0 +1,132 @@
+# 0x406700: the link-event queue's unsubscribe (`SubscriberQueue::<Link>::unsubscribe`, subscriber_queue.rs:278), entered
+# at its top. The row 0x406715 of the lane is its tail: this spec enters at 0x406700 because the tail is entered by a
+# jump with the stack a caller built (push ebp at 0x406700), which a call cannot set up. Pass-2 spec.
+# Disassembly (dump-disasm, the mid-mission dump; the lane evidence holds dis_406700.txt and dis_406715.txt):
+#   406700 PUSH EBP ; 406701 MOV EBP,[ESP+8]      ebp = the handle pointer (the first stack argument)
+#   406705 MOV EAX,[EBP] ; 406708 TEST EAX,EAX ; 40670A JE 0x40677A   handle 0: pop ebp, ret 4 (nothing written)
+#   40670C NOT EAX ; 40670E MOV ECX,EAX ; 406710 JMP 0x506833      ecx = k, the subscriber's index (!handle)
+#   506833 MOV EAX,[0x245D81C]   eax = 1: the word is 1 in the mid-mission dump (dump-read); fixed at 1 below
+#   506838 JMP 0x406715 (the tail: the mask, the counts, the flags, the compactor call, the handle word = 0)
+#   406715..40677B: the tail, the same body as in dis_406715.txt (reads the mask 0x011CA564, count 0x011CA560,
+#   counts 0x011CA568[k], flags 0x011CB3B8[n], slots 0x011CA5A8 through 0x407270; writes the mask, the flags, counts[k]
+#   = 0, the count and slots through 0x407270, and [handle] = 0 at 0x406772).
+# Reads: the handle word [h] and the pointer it holds; the globals listed in the args. Writes: [h] = 0 (every path that
+# gets past the zero test), the mask, the flags, counts[k], and the count and slots through 0x407270.
+#
+# Branches and the cases that reach them:
+#   handle 0 (JE 0x40670A): case "zero handle".
+#   counts[k] == 0 (JE 0x40672C in the tail): case "counts[k] zero".
+#   count <= 0 (JLE 0x40673A): case "negative count".
+#   loop, no flag left 0 (BL stays 0, no compaction): case "none emptied".
+#   loop, a flag left 0 (BL 1, the call to 0x407270 at 0x40676D): cases "one emptied" and "signalling NaN moved".
+#   k = 15 (the top bit): case "top bit".
+# The handle is bounded to the values an unsubscribe can be given: 0 and !k for k in 0..15 (-16 .. -1). Any other word
+# makes the exe read counts past the array (the port answers an error there, subscriber_queue.rs:284; no exe value).
+# The count is bounded to 0..4 and the slot window is four slots (0x11CA5A8 + 4 * 0x24): the loops and the compactor
+# are count-driven, so the window holds every byte these paths read or write for counts up to four. The queue's
+# capacity (100 slots) is not exercised: a larger count runs the same branches.
+#
+# The position words (+0x00, +0x04, +0x08 of each slot) are floats: the signalling-NaN rule of the lane brief applies
+# to rows where one is a signalling NaN.
+function: 0x00406700
+name: fn_00406700
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+args:
+  - name: h
+    kind: inout
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, min: -16, max: 0, edges: bounded}]
+  - name: one
+    kind: global
+    address: 0x0245D81C
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, min: 1, max: 1, edges: bounded}]
+  - name: link
+    kind: global
+    address: 0x011CA560
+    size: 216
+    fields:
+      - {name: count, offset: 0, kind: int, min: 0, max: 4, edges: bounded}
+      - {name: mask, offset: 4, kind: u16}
+      - {name: c0, offset: 8, kind: int, min: -2, max: 3, edges: bounded}
+      - {name: c1, offset: 12, kind: int, min: -2, max: 3, edges: bounded}
+      - {name: c2, offset: 16, kind: int, min: -2, max: 3, edges: bounded}
+      - {name: c3, offset: 20, kind: int, min: -2, max: 3, edges: bounded}
+      - {name: c4, offset: 24, kind: int, min: -2, max: 3, edges: bounded}
+      - {name: c5, offset: 28, kind: int, min: -2, max: 3, edges: bounded}
+      - {name: c6, offset: 32, kind: int, min: -2, max: 3, edges: bounded}
+      - {name: c7, offset: 36, kind: int, min: -2, max: 3, edges: bounded}
+      - {name: c8, offset: 40, kind: int, min: -2, max: 3, edges: bounded}
+      - {name: c9, offset: 44, kind: int, min: -2, max: 3, edges: bounded}
+      - {name: c10, offset: 48, kind: int, min: -2, max: 3, edges: bounded}
+      - {name: c11, offset: 52, kind: int, min: -2, max: 3, edges: bounded}
+      - {name: c12, offset: 56, kind: int, min: -2, max: 3, edges: bounded}
+      - {name: c13, offset: 60, kind: int, min: -2, max: 3, edges: bounded}
+      - {name: c14, offset: 64, kind: int, min: -2, max: 3, edges: bounded}
+      - {name: c15, offset: 68, kind: int, min: -2, max: 3, edges: bounded}
+      - {name: s0_p0, offset: 0x48, kind: f32}
+      - {name: s0_p1, offset: 0x4C, kind: f32}
+      - {name: s0_p2, offset: 0x50, kind: f32}
+      - {name: s0_kind, offset: 0x54, kind: int}
+      - {name: s0_object, offset: 0x58, kind: int}
+      - {name: s0_target, offset: 0x5C, kind: int}
+      - {name: s0_seat, offset: 0x60, kind: int}
+      - {name: s0_w1c, offset: 0x64, kind: int}
+      - {name: s0_b20, offset: 0x68, kind: int}
+      - {name: s1_p0, offset: 0x6C, kind: f32}
+      - {name: s1_p1, offset: 0x70, kind: f32}
+      - {name: s1_p2, offset: 0x74, kind: f32}
+      - {name: s1_kind, offset: 0x78, kind: int}
+      - {name: s1_object, offset: 0x7C, kind: int}
+      - {name: s1_target, offset: 0x80, kind: int}
+      - {name: s1_seat, offset: 0x84, kind: int}
+      - {name: s1_w1c, offset: 0x88, kind: int}
+      - {name: s1_b20, offset: 0x8C, kind: int}
+      - {name: s2_p0, offset: 0x90, kind: f32}
+      - {name: s2_p1, offset: 0x94, kind: f32}
+      - {name: s2_p2, offset: 0x98, kind: f32}
+      - {name: s2_kind, offset: 0x9C, kind: int}
+      - {name: s2_object, offset: 0xA0, kind: int}
+      - {name: s2_target, offset: 0xA4, kind: int}
+      - {name: s2_seat, offset: 0xA8, kind: int}
+      - {name: s2_w1c, offset: 0xAC, kind: int}
+      - {name: s2_b20, offset: 0xB0, kind: int}
+      - {name: s3_p0, offset: 0xB4, kind: f32}
+      - {name: s3_p1, offset: 0xB8, kind: f32}
+      - {name: s3_p2, offset: 0xBC, kind: f32}
+      - {name: s3_kind, offset: 0xC0, kind: int}
+      - {name: s3_object, offset: 0xC4, kind: int}
+      - {name: s3_target, offset: 0xC8, kind: int}
+      - {name: s3_seat, offset: 0xCC, kind: int}
+      - {name: s3_w1c, offset: 0xD0, kind: int}
+      - {name: s3_b20, offset: 0xD4, kind: int}
+  - name: flags
+    kind: global
+    address: 0x011CB3B8
+    size: 8
+    fields:
+      - {name: f0, offset: 0, kind: u16}
+      - {name: f1, offset: 2, kind: u16}
+      - {name: f2, offset: 4, kind: u16}
+      - {name: f3, offset: 6, kind: u16}
+capture: ["out:h", "mem:0x011CA560:216", "mem:0x011CB3B8:8"]
+cases:
+  # counts[k] zero (k = !h = 1): the JE at 0x40672C leaves the flags, the count and the slots as they were
+  - {h: {v: -2}, link: {count: 3, c1: 0, mask: 0x0003}, flags: {f0: 0x0002, f1: 0x0002, f2: 0x0000}}
+  # negative count (k = 0): the signed JLE at 0x40673A skips the flag loop; counts[k] still goes to 0
+  - {h: {v: -1}, link: {count: -1, c0: 1, mask: 0x0001}}
+  # none emptied (k = 2): every flag keeps another bit, so BL stays 0 and the compactor is not called
+  - {h: {v: -3}, link: {count: 3, c2: 1, mask: 0x0004}, flags: {f0: 0x0104, f1: 0x0104, f2: 0x0104}}
+  # one emptied (k = 2): flag 0 held only bit 2, so it is 0 after the loop and the compactor runs; slot 2 moves down
+  - {h: {v: -3}, link: {count: 3, c2: 1, mask: 0x0004}, flags: {f0: 0x0004, f1: 0x0104, f2: 0x0004}}
+  # signalling NaN moved (k = 2): slot 1's first position float is a signalling NaN and the compactor copies it
+  - {h: {v: -3}, link: {count: 2, c2: 1, mask: 0x0004, s1_p0: "0x7FA00001"}, flags: {f0: 0x0004, f1: 0x0104}}
+  # top bit (k = 15): clears 0x8000 and the compactor keeps the one slot with bit 0 set
+  - {h: {v: -16}, link: {count: 4, c15: 1, mask: 0xFFFF}, flags: {f0: 0x8000, f1: 0x8000, f2: 0x0000, f3: 0x0001}}
+  # the bit is already clear in the mask and counts[k] is non-zero (k = 5): the flags still lose bit 5
+  - {h: {v: -6}, link: {count: 1, c5: 3, mask: 0x0000}, flags: {f0: 0x0020}}
+  # zero handle: the JE at 0x40670A returns with nothing written but the zero word
+  - {h: {v: 0}, link: {count: 2, c0: 1, mask: 0x0003}, flags: {f0: 0x0001, f1: 0x0001}}
+generate: {seed: 1, count: 120, edges: true}
