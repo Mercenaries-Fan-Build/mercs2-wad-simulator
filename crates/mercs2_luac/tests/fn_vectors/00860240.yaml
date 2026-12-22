@@ -1,0 +1,33 @@
+# FUN_00860240 (pc-v10, 0x860240..0x860296; 0x860262.. is the second half, entered from 0x58008E when the name is NULL): `luaL_loadbuffer`
+# (lauxlib.c) with `lua_load` (lapi.c) inlined:
+#   LoadS ls = {buff, size}; return lua_load(L, getS, &ls, name);   // lua_load: if (!chunkname) chunkname = "?";
+#   zio: luaZ_init(L, &z, getS, &ls) = {n 0, p 0, reader getS 0x860220, data &ls, L}; return luaD_protectedparser(L, &z, chunkname);
+# Convention (PROVEN, disassembly and the caller 0x861043 in luaB_loadstring): EAX = the chunk name (NULL: `jz` -> 0x580088 loads ECX from
+# [0x0245D988], which the dump holds as 0x00BB2368, the string "?"; else ECX = EAX), EDX = L, stack: buff (arg 0, stored at [esp+4]),
+# size (arg 1, [esp+8]); `ret` pops 0. luaD_protectedparser 0x868CC0 is a recording stub (it runs setjmp through the C runtime): EAX = &z
+# (5 words, 20 bytes recorded), ECX = the chunk name (16 bytes), stack = L; the stub answers 3 (a syntax-error status) so the pass-through
+# of the status shows in EAX. The record behind `z.data` (buff, size) is on the exe's stack and is not recorded: that the reader hands
+# out exactly (buff, size) is `getS` (00860220.yaml) and not compared here.
+function: 0x00860240
+name: fn_00860240
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0245d988, bytes: "6823bb00"}
+stubs:
+  - name: parser
+    convention: cdecl
+    args: [{name: z, reg: eax, bytes: 20}, {name: name, reg: ecx, bytes: 16}, {name: L}]
+    returns: 3
+    at: 0x00868cc0
+args:
+  - {name: nm, kind: in, reg: eax, size: 0x10}
+  - {name: L, kind: in, reg: edx, size: 0x20}
+  - {name: buff, kind: in, size: 0x10}
+  - {name: size, kind: int, edges: none, default: 1}
+capture: [eax, calls]
+cases:
+  - {nm: "3d616263000000000000000000000000"}
+  - {nm: "4066696c652e6c756100000000000000"}
+  - {nm: "78000000000000000000000000000000"}
+  - {nm: null}
