@@ -1,0 +1,24 @@
+# 0x0055D0F0: AvoidBlock::take_point (avoidance.rs:441). Read from the decompile and the bytes (pc-v10, 2026-12-22):
+#   ESI = the block B; EAX = p, a pointer to three float32 (the held point). cdecl, `ret` pops 0: no stack arguments.
+#   B+0 is the agent pointer A; the agent's position is A+0x280, A+0x284, A+0x288 (float32 each).
+#   Writes: B+0x10..+0x18 = p; B+0x44 byte |= 0x12 (the target-point bit and the detour bit); B+0x3C = 0.0f;
+#   B+0x38 = 0.0f; then B+4..+0xC = the unit vector from the agent to p: d = p - A.pos, r = sqrt53(dz*dz + dx*dx + dy*dy)
+#   (the sum in that order), and when r == 0 the zero vector, else (dx/r, dy/r, dz/r) with the reciprocal 1/r in float32.
+#   The agent is a heap buffer (not an argument), so the convention has no stack arguments.
+# Branches: r == 0 (the zero vector) and r != 0. The case list gives the zero point (p = agent position) and the rest.
+function: 0x0055d0f0
+name: take_point
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: block, kind: inout, size: 0x48, reg: esi, fields: [{name: agent, offset: 0, kind: ptr, to: agent}]}
+  - {name: p, kind: in, size: 12, reg: eax, fields: [{name: x, offset: 0, kind: f32, min: -1000, max: 1000}, {name: y, offset: 4, kind: f32, min: -1000, max: 1000}, {name: z, offset: 8, kind: f32, min: -1000, max: 1000}]}
+  - {name: agent, kind: heap, size: 0x290, fields: [{name: px, offset: 0x280, kind: f32, min: -1000, max: 1000}, {name: py, offset: 0x284, kind: f32, min: -1000, max: 1000}, {name: pz, offset: 0x288, kind: f32, min: -1000, max: 1000}]}
+capture: [eax, "out:block"]
+cases:
+  - {p: {x: 0, y: 0, z: 0}, agent: {px: 0, py: 0, pz: 0}}
+  - {p: {x: 1, y: 0, z: 0}, agent: {px: 0, py: 0, pz: 0}}
+  - {p: {x: 0, y: 2, z: 0}, agent: {px: 0, py: 0, pz: 0}}
+  - {p: {x: 3, y: 4, z: 0}, agent: {px: 0, py: 0, pz: 0}}
+  - {p: {x: 5, y: 5, z: 5}, agent: {px: 5, py: 5, pz: 5}}
+generate: {seed: 3, count: 120, edges: true}
