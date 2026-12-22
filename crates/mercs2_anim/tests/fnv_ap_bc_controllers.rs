@@ -293,18 +293,24 @@ fn fn_67ec80_local_translation_pose() {
 
 /// `0x471E30` (`matrix_local_record`, cdecl, one stack argument, `esi` = out): the 48-byte record is compared whole. The
 /// rows include the four branches of `0x8231D0` (trace above 0, largest diagonal 0, 1, 2).
-/// Partial, so the function stays open: the rows with a NaN among the 16 matrix floats are NOT compared (they are counted
-/// and kept in the vectors file). On those rows the exe's NaN comes out as `0x7FE00000` (a signalling NaN quieted) or
-/// `0xFFC00000` where the port's `mercs2_core::d3dx::matrix_to_quaternion` (reached through `skeleton_reference_local`)
-/// gives another payload or sign; the same open block as `0x825B90` in `fnv_w1_51_anim.rs`. The port code in
-/// `mercs2_core` is not this job's file.
+/// Partial, so the function stays open: six rows are NOT compared, the cases that put a signalling NaN into one of the
+/// matrix floats m4, m5, m6, m8, m9 or m10 (cases 74, 88, 102, 130, 144, 158). On them the exe's lanes 4..7 are
+/// `0x7FE00000` (the signalling NaN quieted, payload kept) and the port's are `0x7FC00000`; the vectors file marks every one
+/// of those rows `sse-two-nans` (the harness's emulator is not known to pick the processor's operand when an SSE op meets
+/// two NaNs, here the payload NaN and an invalid-operation NaN). Every other row, NaN input or not, is compared with the
+/// two NaN allowances of the lane brief only.
 #[test]
-fn fn_471e30_matrix_local_record_rows_without_nan_input() {
+fn fn_471e30_matrix_local_record_except_two_nan_rows() {
     let v = load(FN_471E30, "0x00471e30");
     all_returned(&v.cases);
+    const TWO_NAN_ROWS: [u32; 6] = [74, 88, 102, 130, 144, 158];
     let mut nan_rows = 0usize;
     for case in &v.cases {
-        if (0..16).any(|k| float(&case.inputs[1], 4 * k).is_nan()) {
+        if TWO_NAN_ROWS.contains(&case.index) {
+            let marked = FN_471E30.lines().any(|l| {
+                l.starts_with("# nan:") && l.contains("sse-two-nans") && l.trim_start_matches("# nan:").split('|').next().is_some_and(|list| list.split(',').any(|n| n.trim() == case.index.to_string()))
+            });
+            assert!(marked, "case {} is not marked sse-two-nans", case.index);
             nan_rows += 1;
             continue;
         }
