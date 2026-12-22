@@ -1,0 +1,21 @@
+# FUN_00A06EA0 (`pack_quaternion`, cdecl, 187 bytes, x87): packs a unit quaternion q (four f32 at [arg+0], +4, +8, +0xC)
+# into one u32, a byte per lane. For lane i: t_i = f32(q_i * C), lane_i = f32(t_i + B), where C = f64 [0xB6BA70] and
+# B = f64 [0xB6BA68] (both read from the exe image with ghidra_read_bytes: 0xB6BA68 = 0x4108040400000000 and
+# 0xB6BA70 = 0x405D1745C0000000; the spec's poke rewrites the same bytes, so it is not needed). eax takes bits 6..13 of
+# each lane, one byte per lane (the port's `pack_quaternion`, integrate.rs, states the same layout; the vectors agree).
+# Reads: [arg+0..0xC] only. Writes: nothing. eax is the result. edx at return is the exe's scratch (lane 1 masked, at
+# 0xA06F14..0xA06F1C, never read again): not part of the function's result, so it is not captured.
+# Branches: none (straight line; the arguments are floats, not branch conditions). Coverage 58/58 instructions.
+# The lanes can be NaN or infinite (edges); an invalid operation gives the x87 default NaN, whose bits 6..13 are zero on
+# both x86 and arm64, so the NaN words do not need the invalid-operation rule.
+function: 0x00a06ea0
+name: fn_00a06ea0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: s0, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: fc, offset: 12, kind: f32, default: 0.0}]}
+capture: [eax]
+cases:
+  - {}
+generate: {seed: 1, count: 60, edges: true}
