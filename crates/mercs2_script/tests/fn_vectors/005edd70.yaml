@@ -1,0 +1,29 @@
+# HealthCondition comparator `=` (exe 0x005EDD70). Dispatcher 0x005EDD90 routes op flag 1 here (jump table entry 0).
+# Body: MOVSS xmm0,[esp+4] (a); UCOMISS xmm0,[esp+8] (b); LAHF; TEST AH,0x44; JP -> 0; else 1.
+# Equal (ZF only) gives AH&0x44 = 0x40, odd parity, so 1. Unordered (ZF and PF) gives 0x44, even parity, so 0.
+# Less or greater (ZF clear) gives 0, even parity, so 0.
+# Branches: returns 1 on equal (ordered); returns 0 on unequal or unordered.
+function: 0x005edd70
+name: HealthCondition comparator '=' (flag 1) - returns (health == threshold, unordered false)
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: a, kind: f32}
+  - {name: b, kind: f32}
+capture: [eax]
+cases:
+  - {a: "-0", b: 0.0}
+  - {a: 0.0, b: "-0"}
+  - {a: 1.0, b: 1.0}
+  - {a: 1.0, b: 2.0}
+  - {a: 2.0, b: 1.0}
+  - {a: "nan", b: 1.0}
+  - {a: 1.0, b: "nan"}
+  - {a: "nan", b: "nan"}
+  - {a: "inf", b: "inf"}
+  - {a: "-inf", b: "inf"}
+  - {a: "0x7f800001", b: 1.0}
+  - {a: 1.0, b: "0xff800001"}
+  - {a: 49.99, b: 50.0}
+  - {a: 50.0, b: 49.99}
+generate: {seed: 1, count: 200, edges: true}
