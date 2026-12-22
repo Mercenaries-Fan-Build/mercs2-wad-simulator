@@ -1,0 +1,22 @@
+# 0x588980 IdPool::new (stimulus.rs): the thunk `jmp [0x2458740]`; the slot census names its body 0x5F96B0 (read with
+# `mercs2_probe dump-disasm`). Builds the 16-byte id-pool object at ESI: [ESI] = a block of 0x2000 bytes from the
+# allocator 0x84AC20 (push 1; push 0x2000), [ESI+4] = 0xFFFFF000, [ESI+8] = 0, [ESI+0xC] = 0xFFF, and the block's 0x1000
+# u16 entries i -> i+1. Returns ESI in EAX.
+# Reads: ESI = the object (register argument). Writes: the four words of the object, the 0x2000-byte block (the bump
+# allocator's first block is at 0x0C000000, fn_services::HEAP_BASE), EAX.
+# Branches: none but the 0x1000-step loop. One case is enough; the object's prior bytes are 0xCD to show every word is written.
+name: fn_00588980
+function: 0x00588980
+fpu_cw: 0x027F
+convention: cdecl
+slots: auto
+imports: auto
+args:
+  - {name: obj, kind: out, reg: esi, size: 16, fill: 0xCD}
+capture: [eax, "out:obj", "mem:0x0C000000:0x2000"]
+cases:
+  - {}
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
