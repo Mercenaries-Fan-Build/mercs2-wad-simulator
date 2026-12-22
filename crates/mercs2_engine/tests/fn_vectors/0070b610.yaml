@@ -1,0 +1,16 @@
+name: oscillator C, critically damped return, 0x70B610 (Oscillator::step_c, camera_shake.rs)
+function: 0x0070b610
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = the oscillator (u at +4, x at +8), [esp+4] = dt (f32). Constants (file bytes, PROVEN):
+#   [0xB9B690] = 0.0 (dt > 0 gate, comiss; jbe skips NaN too), [0xBAAFA4] = 8.0 (C_RATE), [0xBEAB08] = 0.44 (0x3E70A3D7),
+#   [0xBEAB04] = 0.48 (0x3EF5C28F), [0xB9B664] = 1.0.
+# dt > 0 only: k = dt*8; e = 1 / ((((k*A + B)*k + 1)*k) + 1); T = (x*8 + u)*dt;
+#   store [ecx+4] = (u − T*8)*e ; store [ecx+8] = (T + x)*e.
+# Returns with ret 4 (pops dt). Nothing else is written.
+args:
+  - {name: self, kind: this, size: 12, fields: [{name: u, offset: 4, kind: f32, min: -1000, max: 1000, default: 0.0}, {name: x, offset: 8, kind: f32, min: -1000, max: 1000, default: 0.0}]}
+  - {name: dt, kind: f32, min: -2, max: 2, default: 0.0}
+capture: ["this"]
+generate: {seed: 13, count: 300, edges: true}
