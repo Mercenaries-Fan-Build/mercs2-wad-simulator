@@ -1,0 +1,19 @@
+# Written by hand. FUN_009f4f50 (wavelet vtable 0xB6AEFC slot 6): s0, s1 unused (ret 0x10 pops all four), s2 = count (unsigned:
+# 0 writes nothing, JBE at 0x9F4F56), s3 = destination; `rep stosd` writes `count` zero dwords. The out buffer is 0x60 bytes
+# filled 0xCD (16 floats and a guard) and the count is bounded at 16. Case {} reaches the count == 0 jump, {s2: 1} and the
+# generated ones the store.
+function: 0x009f4f50
+name: fn_009f4f50
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - {name: s0, kind: int, min: 0, max: 0, default: 0}
+  - {name: s1, kind: int, min: 0, max: 0, default: 0}
+  - {name: s2, kind: int, min: 0, max: 16, default: 0, edges: bounded}
+  - {name: s3, kind: out, size: 0x60}
+capture: ["out:s3"]
+cases:
+  - {}
+  - {s2: 1}
+  - {s2: 16}
+generate: {seed: 1, count: 30, edges: true}
