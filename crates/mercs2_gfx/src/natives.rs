@@ -1,0 +1,322 @@
+//! Built-ins of the exe's ActionScript library that sit beside [`crate::builtins`]: `Math.sqrt`,
+//! `Math.pow`, `Array.sort` with its option constants, and `updateAfterEvent`.
+//!
+//! [`install`] adds them to the `Math` object, the `Array` constructor, the array prototype and the
+//! global object that [`crate::builtins::install`] made, so it runs after that.
+
+use std::sync::Once;
+
+use crate::avm::{to_number, Kind, Native, Player, Value};
+
+/// `Array.CASEINSENSITIVE` (the exe's table of option constants at `0xB93A18`).
+pub const CASE_INSENSITIVE: i32 = 1;
+/// `Array.DESCENDING` (`0xB93A20`).
+pub const DESCENDING: i32 = 2;
+/// `Array.UNIQUESORT` (`0xB93A38`).
+pub const UNIQUE_SORT: i32 = 4;
+/// `Array.RETURNINDEXEDARRAY` (`0xB93A30`).
+pub const RETURN_INDEXED_ARRAY: i32 = 8;
+/// `Array.NUMERIC` (`0xB93A28`).
+pub const NUMERIC: i32 = 16;
+
+/// The square root as `0x7644F0` computes it inside a movie's advance: `fsqrt` under the 64-bit
+/// precision `GFxMovieRoot::Advance` sets (`_controlfp_s(.., 0, 0x30000)` at `0x7C946A`), then
+/// the store to a double at `0x764540`. The root is rounded twice, to 64 bits and then to 53.
+fn sqrt_extended(x: f64) -> f64 {
+    if !(x > 0.0 && x.is_finite()) {
+        return x.sqrt();
+    }
+    let bits = x.to_bits();
+    let (mut mantissa, mut exponent) = match (bits >> 52) as i32 {
+        0 => (bits, -1074),
+        e => (bits & ((1 << 52) - 1) | (1 << 52), e - 1075),
+    };
+    let shift = mantissa.leading_zeros() - 11;
+    mantissa <<= shift;
+    exponent -= shift as i32;
+    if exponent & 1 != 0 {
+        mantissa <<= 1;
+        exponent -= 1;
+    }
+    // A 64-bit root, to nearest (a square root is never a tie).
+    let wide = (mantissa as u128) << 74;
+    let mut root = wide.isqrt();
+    if wide - root * root > root {
+        root += 1;
+    }
+    // Then to 53 bits, ties to even.
+    let dropped = 128 - root.leading_zeros() - 53;
+    let rest = root & ((1 << dropped) - 1);
+    let half = 1 << (dropped - 1);
+    let mut kept = (root >> dropped) as u64;
+    if rest > half || (rest == half && kept & 1 != 0) {
+        kept += 1;
+    }
+    let scale = exponent / 2 - 37 + dropped as i32;
+    kept as f64 * f64::from_bits(((scale + 1023) as u64) << 52)
+}
+
+/// `Math.sqrt` (`0x7644F0`): ToNumber of the first argument, then its square root.
+///
+/// With no argument the exe reads whatever the script stack holds below the call, which a native
+/// here is not given: it logs and answers undefined.
+pub fn math_sqrt(_: &mut Player, _: &Value, args: &[Value]) -> Result<Value, String> {
+    let [x, ..] = args else {
+        static SHORT: Once = Once::new();
+        SHORT.call_once(|| println!("[unported] 0x007644f0 Math.sqrt with no argument reads the script stack below the call"));
+        return Ok(Value::Undefined);
+    };
+    Ok(Value::Number(sqrt_extended(to_number(x))))
+}
+
+/// The C runtime's `pow` as `_CIpow` answers it: a NaN operand comes back quieted, the base's
+/// before the exponent's, also for `pow(1, NaN)` and `pow(NaN, 0)`, where the C standard says 1.
+/// Every other pair takes the host's `pow`, which is not the runtime's table algorithm and can
+/// differ from it in the last bit.
+fn runtime_pow(x: f64, y: f64) -> f64 {
+    for operand in [x, y] {
+        if operand.is_nan() {
+            return f64::from_bits(operand.to_bits() | 1 << 51);
+        }
+    }
+    x.powf(y)
+}
+
+/// `Math.pow` (`0x764850`): ToNumber of both arguments, then the C runtime's `_CIpow` (`0xA73A6E`),
+/// the first to the power of the second.
+///
+/// With fewer than two arguments the exe reads whatever the script stack holds below the call,
+/// which a native here is not given: it logs and answers undefined.
+pub fn math_pow(_: &mut Player, _: &Value, args: &[Value]) -> Result<Value, String> {
+    let [x, y, ..] = args else {
+        static SHORT: Once = Once::new();
+        SHORT.call_once(|| println!("[unported] 0x00764850 Math.pow with fewer than two arguments reads the script stack below the call"));
+        return Ok(Value::Undefined);
+    };
+    Ok(Value::Number(runtime_pow(to_number(x), to_number(y))))
+}
+
+/// `updateAfterEvent` (`0x6C8210`, the single byte `ret`): does nothing.
+pub fn update_after_event(_: &mut Player, _: &Value, _: &[Value]) -> Result<Value, String> {
+    Ok(Value::Undefined)
+}
+
+/// The exe's double to int (`0x9EE780` with `[0x19F9000]` set: `cvttsd2si`): towards zero, and
+/// `i32::MIN` for NaN and for what does not fit.
+fn truncate(n: f64) -> i32 {
+    if n > -2_147_483_649.0 && n < 2_147_483_648.0 {
+        n as i32
+    } else {
+        i32::MIN
+    }
+}
+
+/// `0x78B710`: a string that is a number from its first character to its last, as the C runtime's
+/// `strtod` reads one. It must start with a digit, a sign or a point; `d` marks an exponent too.
+fn whole_number(text: &str) -> Option<f64> {
+    let b = text.as_bytes();
+    let digits = |from: usize| b[from.min(b.len())..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let mut at = usize::from(matches!(b.first(), Some(b'+' | b'-')));
+    let whole = digits(at);
+    at += whole;
+    let mut fraction = 0;
+    if b.get(at) == Some(&b'.') {
+        fraction = digits(at + 1);
+        at += 1 + fraction;
+    }
+    if whole + fraction == 0 {
+        return None;
+    }
+    if matches!(b.get(at), Some(b'e' | b'E' | b'd' | b'D')) {
+        let sign = usize::from(matches!(b.get(at + 1), Some(b'+' | b'-')));
+        let power = digits(at + 1 + sign);
+        if power == 0 {
+            return None;
+        }
+        at += 1 + sign + power;
+    }
+    if at != b.len() {
+        return None;
+    }
+    text.replace(['d', 'D'], "e").parse().ok()
+}
+
+/// The exe's comparison of two elements when `Array.sort` has no compare function (`0x78B760`):
+/// negative, zero or positive as `x` sorts before, with or after `y`.
+///
+/// With [`NUMERIC`], two elements that are numbers, or strings that are numbers throughout, compare
+/// as doubles, NaN equal to everything. Every other pair compares as strings, byte by byte, with
+/// ASCII case folded under [`CASE_INSENSITIVE`]. [`DESCENDING`] negates the answer.
+pub fn compare(p: &mut Player, x: &Value, y: &Value, options: i32) -> Result<i32, String> {
+    let order = 'order: {
+        if options & NUMERIC != 0 {
+            let mut number = |v: &Value| -> Result<Option<f64>, String> {
+                Ok(match v {
+                    Value::Number(n) => Some(*n),
+                    other => whole_number(&p.to_text(other)?),
+                })
+            };
+            let (a, b) = (number(x)?, number(y)?);
+            if let (Some(a), Some(b)) = (a, b) {
+                break 'order i32::from(a > b) - i32::from(a < b);
+            }
+        }
+        let (a, b) = (p.to_text(x)?, p.to_text(y)?);
+        if options & CASE_INSENSITIVE != 0 {
+            a.bytes().map(|c| c.to_ascii_lowercase()).cmp(b.bytes().map(|c| c.to_ascii_lowercase())) as i32
+        } else {
+            a.as_bytes().cmp(b.as_bytes()) as i32
+        }
+    };
+    Ok(if options & DESCENDING != 0 { -order } else { order })
+}
+
+/// The exe's sort (`0x78EE90`): a quicksort that takes the middle element as its pivot and keeps
+/// the ranges still to do on a stack, the larger side of each split there and the smaller done
+/// first; ranges of nine or fewer are insertion sorted. It is not stable.
+///
+/// `less` answers whether its first argument sorts before its second. The exe's scans have no
+/// bounds, so a `less` that contradicts itself walks off the array there; here that is an error.
+pub fn quick_sort<T>(items: &mut [T], mut less: impl FnMut(&T, &T) -> Result<bool, String>) -> Result<(), String> {
+    const OFF_THE_ARRAY: &str = "the comparison contradicts itself, and the exe's sort would leave the array";
+    let mut stack = Vec::new();
+    let (mut base, mut limit) = (0, items.len());
+    loop {
+        if limit - base > 9 {
+            items.swap(base, base + (limit - base) / 2);
+            let (mut i, mut j) = (base + 1, limit - 1);
+            if less(&items[j], &items[i])? {
+                items.swap(j, i);
+            }
+            if less(&items[base], &items[i])? {
+                items.swap(base, i);
+            }
+            if less(&items[j], &items[base])? {
+                items.swap(base, j);
+            }
+            loop {
+                loop {
+                    i += 1;
+                    if !less(items.get(i).ok_or(OFF_THE_ARRAY)?, &items[base])? {
+                        break;
+                    }
+                }
+                loop {
+                    j = j.checked_sub(1).ok_or(OFF_THE_ARRAY)?;
+                    if !less(&items[base], &items[j])? {
+                        break;
+                    }
+                }
+                if i > j {
+                    break;
+                }
+                items.swap(i, j);
+            }
+            // The scans stop inside the range for a `less` that is consistent.
+            if j < base || i > limit {
+                return Err(OFF_THE_ARRAY.into());
+            }
+            items.swap(base, j);
+            if j - base > limit - i {
+                stack.push((base, j));
+                base = i;
+            } else {
+                stack.push((i, limit));
+                limit = j;
+            }
+        } else {
+            let (mut j, mut i) = (base, base + 1);
+            while i < limit {
+                while less(&items[j + 1], &items[j])? {
+                    items.swap(j + 1, j);
+                    if j == base {
+                        break;
+                    }
+                    j -= 1;
+                }
+                j = i;
+                i += 1;
+            }
+            match stack.pop() {
+                Some(range) => (base, limit) = range,
+                None => return Ok(()),
+            }
+        }
+    }
+}
+
+/// `Array.sort` (`0x78CAA0`). The options are the first argument, a number. A copy of the array is
+/// sorted with [`compare`] and [`quick_sort`]; then
+///
+/// * with [`UNIQUE_SORT`], two equal neighbours answer 0 and the array stays as it was;
+/// * with [`RETURN_INDEXED_ARRAY`], the sorted copy is the answer (values, not indices) and the
+///   array stays as it was;
+/// * otherwise the array takes the sorted order and is the answer.
+///
+/// The form whose first argument is a compare function is not built: it logs, leaves the array and
+/// answers undefined.
+pub fn array_sort(p: &mut Player, this: &Value, args: &[Value]) -> Result<Value, String> {
+    let items = match this {
+        Value::Object(o) => match &o.0.borrow().kind {
+            Kind::Array(items) => items.clone(),
+            _ => return Err("an Array method on something else".into()),
+        },
+        _ => return Err("an Array method on something else".into()),
+    };
+    let options = match args.first() {
+        None => 0,
+        Some(Value::Object(o)) if matches!(o.0.borrow().kind, Kind::Script(_) | Kind::Native(_)) => {
+            static FUNCTION: Once = Once::new();
+            FUNCTION.call_once(|| println!("[unported] 0x0078b760 Array.sort with a compare function"));
+            return Ok(Value::Undefined);
+        }
+        Some(v) => truncate(to_number(v)),
+    };
+    let mut sorted = items;
+    if let Err(why) = quick_sort(&mut sorted, |a, b| Ok(compare(p, a, b, options)? < 0)) {
+        println!("[unported] 0x0078ee90 Array.sort left the array as it was: {why}");
+        return Ok(Value::Undefined);
+    }
+    if options & UNIQUE_SORT != 0 {
+        for pair in sorted.windows(2) {
+            if compare(p, &pair[0], &pair[1], options)? == 0 {
+                return Ok(Value::Number(0.0));
+            }
+        }
+    }
+    if options & RETURN_INDEXED_ARRAY != 0 {
+        return Ok(p.new_array(sorted));
+    }
+    if let Value::Object(o) = this {
+        o.0.borrow_mut().kind = Kind::Array(sorted);
+    }
+    Ok(this.clone())
+}
+
+/// Add this module's built-ins to what [`crate::builtins::install`] made: `Math.sqrt` and
+/// `Math.pow` (the table `0x7649F0` installs), `Array.prototype.sort` (`0x78E310`) with the option
+/// constants on `Array` (`0x78E260`), and `updateAfterEvent` (`0x7677F0`).
+pub fn install(p: &mut Player) {
+    let array_proto = p.protos()[2].clone();
+    let sort = p.native(array_sort);
+    array_proto.set("sort", sort);
+    let after = p.native(update_after_event);
+    p.global.set("updateAfterEvent", after);
+    let (Some(Value::Object(math)), Some(Value::Object(array))) = (p.global.get("Math"), p.global.get("Array")) else {
+        println!("[unported] 0x007649f0 Math and Array are not made yet: natives::install runs after builtins::install");
+        return;
+    };
+    for (name, f) in [("sqrt", math_sqrt as Native), ("pow", math_pow)] {
+        let native = p.native(f);
+        math.set(name, native);
+    }
+    for (name, value) in [
+        ("CASEINSENSITIVE", CASE_INSENSITIVE),
+        ("DESCENDING", DESCENDING),
+        ("UNIQUESORT", UNIQUE_SORT),
+        ("RETURNINDEXEDARRAY", RETURN_INDEXED_ARRAY),
+        ("NUMERIC", NUMERIC),
+    ] {
+        array.set(name, Value::Number(value as f64));
+    }
+}
