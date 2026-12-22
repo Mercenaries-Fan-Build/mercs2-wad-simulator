@@ -316,8 +316,9 @@ mod fn_vectors {
         f32::from_bits(word(b, at))
     }
 
-    /// `0x0040B540`: `less` against the exe, over every case of `tests/fn_vectors/0040b540.yaml` (242 returned, no
-    /// fault). The exe copies `added` to the output and then, on each axis where `added * had > 0`, sets the axis to the
+    /// `0x0040B540`: `less` against the exe, over every case of `tests/fn_vectors/0040b540.yaml` (247 returned, no
+    /// fault; five of them pair operands whose exact difference sits at or next to a float halfway point or needs more than 53
+    /// bits: the exe's one 53-bit subtraction rounded to a float equals the port's float subtraction for every operand pair). The exe copies `added` to the output and then, on each axis where `added * had > 0`, sets the axis to the
     /// sign of `added` times the larger of `|added| - |had|` and 0. Every axis of every case is compared bit for bit
     /// (a signalling NaN in `added` is copied as it is). The count checks that both paths were reached.
     #[test]
