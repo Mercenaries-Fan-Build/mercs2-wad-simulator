@@ -373,3 +373,126 @@ impl VoicePool {
         }
     }
 }
+
+/// A ring FIFO of `u32` ids, the exe's layout read from the ring's base: count `+0`, capacity `+4`, full byte `+8`,
+/// head `+0xC`, tail `+0x10`, data pointer `+0x14`. The instance allocator embeds five of them (bases `+4`, `+0x4C`,
+/// `+0x7C`, `+0x94`, `+0xC4`) and the automation node pool (`[0x1176400]`) is another.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ring {
+    /// Entries held (`+0`); signed, the exe adds and subtracts without a bound.
+    pub count: i32,
+    /// Slots in `data` (`+4`); the exe divides by it, so zero faults there and the port never builds one.
+    pub cap: i32,
+    /// Set when head meets tail after a push (`+8`).
+    pub full: u8,
+    /// Index of the next entry out (`+0xC`).
+    pub head: i32,
+    /// Index of the next free slot (`+0x10`).
+    pub tail: i32,
+    /// The slots (`+0x14`, a pointer in the exe).
+    pub data: Vec<u32>,
+}
+
+impl Ring {
+    /// An empty ring of `cap` slots, all zero: `FUN_00834988` after its allocation (`count`, `full`, `head`, `tail`
+    /// zero, every slot written 0). `cap` below 1 is held at 1.
+    pub fn new(cap: i32) -> Ring {
+        let cap = cap.max(1);
+        Ring { count: 0, cap, full: 0, head: 0, tail: 0, data: vec![0; cap as usize] }
+    }
+
+    /// `(i + 1) mod cap` with the signed divide the exe uses; a zero capacity (a fault in the exe) leaves `i + 1`.
+    fn step(&self, i: i32) -> i32 {
+        i.wrapping_add(1).checked_rem(self.cap).unwrap_or_else(|| i.wrapping_add(1))
+    }
+
+    /// The pop shared by `FUN_008344F0` (ring at `+4`), `FUN_00834520` (`+0x4C`), `FUN_00834550` (`+0x7C`, under the
+    /// lock at `+0x110`), `FUN_00834610` (`+0x94`) and `FUN_00834720` (`+0xC4`): 0 when the ring is not full and head
+    /// equals tail, else the slot at head, head advanced modulo the capacity, count down one, full cleared.
+    pub fn pop(&mut self) -> u32 {
+        if self.full == 0 && self.tail == self.head {
+            return 0;
+        }
+        let v = self.data.get(self.head as usize).copied().unwrap_or(0);
+        self.head = self.step(self.head);
+        self.count = self.count.wrapping_sub(1);
+        self.full = 0;
+        v
+    }
+
+    /// `FUN_00834930` (value in `edi`): when full, the slot at head is dropped first (head advanced) and returned;
+    /// the value goes in at tail, tail advances, count goes up one, and full is set when head then meets tail.
+    /// Returns the dropped value, 0 when nothing was dropped.
+    pub fn push(&mut self, value: u32) -> u32 {
+        let mut dropped = 0;
+        if self.full != 0 {
+            dropped = self.data.get(self.head as usize).copied().unwrap_or(0);
+            self.head = self.step(self.head);
+        }
+        if let Some(slot) = self.data.get_mut(self.tail as usize) {
+            *slot = value;
+        }
+        let next = self.step(self.tail);
+        self.count = self.count.wrapping_add(1);
+        let met = self.head == next;
+        self.tail = next;
+        if met {
+            self.full = 1;
+        }
+        dropped
+    }
+}
+
+/// The parts of the instance allocator (`PalInstanceAllocator`, the object whose rings `FUN_008344F0` .. `FUN_00834930`
+/// work) that its release and recycle functions read and write.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstanceAllocator {
+    /// The free-instance ring (`+0x7C`).
+    pub free: Ring,
+    /// The ring at `+0xAC` that `FUN_008346E0` pushes recycled nodes onto.
+    pub recycled: Ring,
+    /// Pooling-disabled byte (`+0x128`): non-zero destroys a released instance, zero returns it to `free`.
+    pub destroy_on_release: u8,
+    /// Instances alive (`+0x130`, a `u16`).
+    pub live: u16,
+    /// Nodes handed out and not yet recycled (`+0x148`).
+    pub outstanding: u32,
+}
+
+impl InstanceAllocator {
+    /// `FUN_00834550`: the next free instance id from the ring at `+0x7C` (the critical section at `+0x110` around it
+    /// has no counterpart in a single-threaded owner); 0 when none.
+    pub fn pop_free(&mut self) -> u32 {
+        self.free.pop()
+    }
+
+    /// `FUN_008345C0` (instance in `eax`): with a non-null instance, `destroy_on_release` non-zero calls the instance's
+    /// destructor (vtable slot 0, argument 1; `destroy` here) and takes one off `live`; zero pushes the instance onto
+    /// the `free` ring. A null instance does nothing.
+    pub fn release(&mut self, instance: u32, destroy: &mut dyn FnMut(u32)) {
+        if instance == 0 {
+            return;
+        }
+        if self.destroy_on_release != 0 {
+            destroy(instance);
+            self.live = self.live.wrapping_add(0xFFFF);
+        } else {
+            self.free.push(instance);
+        }
+    }
+
+    /// The allocator-side half of `FUN_008346E0` (node in `eax`): for a non-null node, one off `outstanding` when it is
+    /// non-zero (returns `true`: the exe then unlinks the node from its list through its `+0x1C` / `+0x20` links and
+    /// clears `+0x24`, which lives in the node's own memory), then the node goes onto the `recycled` ring.
+    pub fn recycle(&mut self, node: u32) -> bool {
+        if node == 0 {
+            return false;
+        }
+        let unlink = self.outstanding != 0;
+        if unlink {
+            self.outstanding -= 1;
+        }
+        self.recycled.push(node);
+        unlink
+    }
+}
