@@ -1,0 +1,53 @@
+# FUN_009f9a20 (cdecl, plain ret): s0 = the cursor cell's address (edi, ebp+8), s1 = frame (ebp+0xC), s2 = scale (float, ebp+0x10),
+# s3 = u (float, ebp+0x14), s4 = mask (bl, ebp+0x18), s5 = quant (ebp+0x1C: 0 stores bytes, else 16-bit words), s6 = the defaults
+# (4 floats, ebp+0x20), s7 = the out (4 floats, ebp+0x24).
+# Reads (mask & 0xF0 != 0): FUN_009f8ef0's knots (count word <= 12, degree byte 1..3), then the cursor to a multiple of 4, per lane i
+# (mask bit i: one static float; bit 0x10 << i: a low and a high float), the cursor to a multiple of 2, the packed components (bytes or
+# words, 255 / 65535 from 0xBEA948 / 0xB6B580) of (span - degree) * size * lanes + cursor; writes ctrl points and the table 0xCDF60C.
+# Branches: no high-nibble bit -> FUN_009fa660 over the statics and the defaults (the cases with mask 0x01..0x07); high bits -> byte
+# components (quant 0) or words (quant != 0), each lane animated or static or default.
+# The mask keeps bits 3 and 7 clear in the explicit cases: the exe then reads the unwritten fourth static (esp+0x7C) and the unwritten
+# fourth lane of a control point (stack residue), which the port does not model (it returns None); the generated rows with those bits
+# are classified by the test. The data is 0x100 bytes, the cursor at byte 1; bytes 1..2 the count word, byte 3 the degree.
+function: 0x009f9a20
+name: fn_009f9a20_spline_sample_vector
+convention: cdecl
+fpu_cw: 0x027F
+max_steps: 20000
+imports: auto
+libraries: [msvcr80.dll]
+poke: [{address: 0x019F9000, bytes: "01000000"}]
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+args:
+  - {name: cur, kind: inout, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: data, at: 1}]}
+  - {name: frame, kind: int, min: 0, max: 255, default: 100, edges: bounded}
+  - {name: scale, kind: f32, min: 0.0, max: 2.0, default: 1.0}
+  - {name: u, kind: f32, min: -1.0, max: 3.0, default: 0.5}
+  - {name: mask, kind: int, min: 0, max: 0x77, default: 0x10, edges: bounded}
+  - {name: quant, kind: int, min: 0, max: 1, default: 0, edges: bounded}
+  - {name: defaults, kind: in, size: 16, fields: [{name: d0, offset: 0, kind: f32, min: -2.0, max: 2.0, default: 0.5}, {name: d1, offset: 4, kind: f32, min: -2.0, max: 2.0, default: 0.25}, {name: d2, offset: 8, kind: f32, min: -2.0, max: 2.0, default: 0.125}, {name: d3, offset: 12, kind: f32, min: -2.0, max: 2.0, default: 0.0}]}
+  - {name: outq, kind: out, size: 16}
+  - {name: data, kind: heap, size: 0x100, fields: [{name: c0, offset: 1, kind: u8, min: 0, max: 12, default: 8}, {name: c1, offset: 2, kind: u8, min: 0, max: 0}, {name: d, offset: 3, kind: u8, min: 1, max: 3, default: 2}, {name: w1, offset: 4, kind: int}, {name: w2, offset: 8, kind: int}, {name: w3, offset: 12, kind: int}, {name: w4, offset: 16, kind: int}, {name: w5, offset: 20, kind: int}, {name: w6, offset: 24, kind: int}, {name: w7, offset: 28, kind: int}, {name: w8, offset: 32, kind: int}, {name: w9, offset: 36, kind: int}, {name: w10, offset: 40, kind: int}, {name: w11, offset: 44, kind: int}, {name: w12, offset: 48, kind: int}, {name: w13, offset: 52, kind: int}, {name: w14, offset: 56, kind: int}, {name: w15, offset: 60, kind: int}, {name: w16, offset: 64, kind: int}, {name: w17, offset: 68, kind: int}, {name: w18, offset: 72, kind: int}, {name: w19, offset: 76, kind: int}, {name: w20, offset: 80, kind: int}, {name: w21, offset: 84, kind: int}, {name: w22, offset: 88, kind: int}, {name: w23, offset: 92, kind: int}, {name: w24, offset: 96, kind: int}, {name: w25, offset: 100, kind: int}, {name: w26, offset: 104, kind: int}, {name: w27, offset: 108, kind: int}, {name: w28, offset: 112, kind: int}, {name: w29, offset: 116, kind: int}, {name: w30, offset: 120, kind: int}, {name: w31, offset: 124, kind: int}]}
+capture: ["out:cur", "out:outq"]
+cases:
+  - {mask: 0x00}
+  - {mask: 0x01}
+  - {mask: 0x02}
+  - {mask: 0x04}
+  - {mask: 0x07}
+  - {mask: 0x05}
+  - {mask: 0x10, quant: 0}
+  - {mask: 0x10, quant: 1}
+  - {mask: 0x20, quant: 0}
+  - {mask: 0x40, quant: 1}
+  - {mask: 0x70, quant: 0}
+  - {mask: 0x70, quant: 1}
+  - {mask: 0x11, quant: 0}
+  - {mask: 0x16, quant: 1}
+  - {mask: 0x61, quant: 0}
+  - {mask: 0x52, quant: 1}
+  - {mask: 0x30, quant: 0, data: {d: 1}}
+  - {mask: 0x70, quant: 1, data: {d: 3}}
+generate: {seed: 33, count: 350, edges: true}
