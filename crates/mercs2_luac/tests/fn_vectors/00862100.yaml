@@ -1,0 +1,26 @@
+# FUN_00862100 (pc-v10, 0x862100..0x862127): `luaopen_base` (lbaselib.c):
+#   base_open(L); luaL_register(L, LUA_COLIBNAME, co_funcs); return 2;
+# cdecl, one stack argument L (`mov esi,[esp+8]` after `push esi`), `ret` pops 0. base_open is inlined into 0x861F60 (EAX = L): a
+# recording stub here (00861f60.yaml runs it). luaL_register 0x85F500: EAX = libname PTR 0xBB4544, ECX = L, stack = PTR 0xB92580,
+# the 6-row co_funcs array and its NUL row (56 bytes), a recording stub. The names' bytes are captured from the image ranges the
+# rows point to (0xBE8C80.. and 0xBE8FA0..).
+function: 0x00862100
+name: fn_00862100
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: base_open
+    convention: cdecl
+    args: [{name: L, reg: eax}]
+    returns: 0
+    at: 0x00861f60
+  - name: register
+    convention: cdecl
+    args: [{name: libname, reg: eax, bytes: 16}, {name: L, reg: ecx}, {name: l, bytes: 56}]
+    returns: 0
+    at: 0x0085f500
+args:
+  - {name: L, kind: in, size: 0x20}
+capture: [eax, calls, "mem:0x00bb4540:0x30", "mem:0x00be8c80:0x120", "mem:0x00be8fa0:0x40"]
+cases:
+  - {}
