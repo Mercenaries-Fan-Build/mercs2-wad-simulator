@@ -1,0 +1,163 @@
+# 0x0049FF10: the drawn leaves of a tree as six strip vertices each, culled against four planes. pc-v10 disassembly read
+# 2026-12-22; it calls 0x49FA60 (box against four planes), 0x4A0090 (the unculled walk), 0x49FD70 (split) and 0x49F700 (leaf read);
+# the last two through SecuROM slots whose bodies run from the memory dump (`slots: auto`).
+#   eax = the output pointer (ESI); [esp+4] = the limit pointer (EBP); [esp+8] = the tree object (EBX), whose first 0x30 bytes
+#         are the root frame (copied to the stack); [esp+12] = the planes, four of 0x20 bytes (see 0x49FA60); cdecl, plain RET.
+#   the walk keeps a stack of 0x30-byte frames: a node with last splits + upper bits != 0 is classified by 0x49FA60 on its box
+#   (class 1: 0x4A0090 on it; class -1: skipped; class 0: split, first child walked first); a leaf (last splits + upper bits
+#   == 0) goes straight to 0x49F700 and is written as six vertices when flags & 2 and ESI <= EBP. Returns the new output
+#   pointer in eax.
+# The shapes are the balanced trees described in 004a0090.yaml (leaf records of 20 bits, 2-bit splits). The planes are
+# axis-aligned: plane 0 is x + p0_d >= 0, plane 1 is -x + p1_d >= 0, plane 2 is y + p2_d >= 0, plane 3 is z + p3_d >= 0
+# (the class of a box is 1 when it is wholly on the positive side of all four, -1 when wholly behind one, else 0). The
+# default box is [0,64]^3: p0_d 100 keeps every box wholly inside, -20 cuts it, -45 and -70 put (most of) it outside, 0 and
+# -32 are the edges; p1_d, p2_d and p3_d cut it from the other sides.
+function: 0x0049ff10
+name: emit_culled_leaf_strips
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+poke: [{address: 0x0245d800, bytes: "ff000000"}, {address: 0x00bbb99c, bytes: "0000003f"}]
+args:
+  - {name: outp, kind: ptr, to: outbuf, at: 0, reg: eax}
+  - {name: limit, kind: ptr, to: outbuf, at: 0xa0}
+  - name: tree
+    kind: in
+    size: 0x1a0
+    fields:
+      - {name: minx, offset: 0, kind: f32, default: 0}
+      - {name: miny, offset: 4, kind: f32, default: 0}
+      - {name: minz, offset: 8, kind: f32, default: 0}
+      - {name: maxx, offset: 12, kind: f32, default: 64}
+      - {name: maxy, offset: 16, kind: f32, default: 64}
+      - {name: maxz, offset: 20, kind: f32, default: 64}
+      - {name: depth, offset: 24, kind: int, default: 0}
+      - {name: leaves, offset: 28, kind: int, default: 1}
+      - {name: shallow, offset: 32, kind: int, default: 1}
+      - {name: lsplits, offset: 36, kind: int, default: 0}
+      - {name: ubits, offset: 40, kind: int, default: 0}
+      - {name: bit, offset: 44, kind: int, default: 0}
+      - {name: deep, offset: 0x30, kind: int, default: 20}
+      - {name: shal, offset: 0x34, kind: int, default: 20}
+      - {name: split, offset: 0x38, kind: int, default: 2}
+      - {name: lx0, offset: 0x3c, kind: int, default: 3}
+      - {name: lx1, offset: 0x40, kind: int, default: 3}
+      - {name: lx2, offset: 0x44, kind: int, default: 3}
+      - {name: lx3, offset: 0x48, kind: int, default: 3}
+      - {name: lx4, offset: 0x4c, kind: int, default: 3}
+      - {name: lx5, offset: 0x50, kind: int, default: 3}
+      - {name: ly0, offset: 0x90, kind: int, default: 4}
+      - {name: ly1, offset: 0x94, kind: int, default: 4}
+      - {name: ly2, offset: 0x98, kind: int, default: 4}
+      - {name: ly3, offset: 0x9c, kind: int, default: 4}
+      - {name: ly4, offset: 0xa0, kind: int, default: 4}
+      - {name: ly5, offset: 0xa4, kind: int, default: 4}
+      - {name: lz0, offset: 0xe4, kind: int, default: 5}
+      - {name: lz1, offset: 0xe8, kind: int, default: 5}
+      - {name: lz2, offset: 0xec, kind: int, default: 5}
+      - {name: lz3, offset: 0xf0, kind: int, default: 5}
+      - {name: lz4, offset: 0xf4, kind: int, default: 5}
+      - {name: lz5, offset: 0xf8, kind: int, default: 5}
+      - {name: wa0, offset: 0x138, kind: int, default: 2}
+      - {name: wa1, offset: 0x13c, kind: int, default: 2}
+      - {name: wa2, offset: 0x140, kind: int, default: 2}
+      - {name: ax0, offset: 0x144, kind: int, default: 0}
+      - {name: ax1, offset: 0x148, kind: int, default: 1}
+      - {name: ax2, offset: 0x14c, kind: int, default: 2}
+      - {name: ax3, offset: 0x150, kind: int, default: 0}
+      - {name: ax4, offset: 0x154, kind: int, default: 1}
+      - {name: ax5, offset: 0x158, kind: int, default: 2}
+      - {name: bitsp, offset: 0x198, kind: ptr, to: bits}
+  - name: planes
+    kind: in
+    size: 0x80
+    fields:
+      - {name: p0_nx, offset: 0x00, kind: f32, default: 1}
+      - {name: p0_ny, offset: 0x04, kind: f32, default: 0}
+      - {name: p0_nz, offset: 0x08, kind: f32, default: 0}
+      - {name: p0_d, offset: 0x0c, kind: f32, default: 100}
+      - {name: p0_ax, offset: 0x10, kind: f32, default: 1}
+      - {name: p0_ay, offset: 0x14, kind: f32, default: 0}
+      - {name: p0_az, offset: 0x18, kind: f32, default: 0}
+      - {name: p1_nx, offset: 0x20, kind: f32, default: -1}
+      - {name: p1_ny, offset: 0x24, kind: f32, default: 0}
+      - {name: p1_nz, offset: 0x28, kind: f32, default: 0}
+      - {name: p1_d, offset: 0x2c, kind: f32, default: 100}
+      - {name: p1_ax, offset: 0x30, kind: f32, default: 1}
+      - {name: p1_ay, offset: 0x34, kind: f32, default: 0}
+      - {name: p1_az, offset: 0x38, kind: f32, default: 0}
+      - {name: p2_nx, offset: 0x40, kind: f32, default: 0}
+      - {name: p2_ny, offset: 0x44, kind: f32, default: 1}
+      - {name: p2_nz, offset: 0x48, kind: f32, default: 0}
+      - {name: p2_d, offset: 0x4c, kind: f32, default: 100}
+      - {name: p2_ax, offset: 0x50, kind: f32, default: 0}
+      - {name: p2_ay, offset: 0x54, kind: f32, default: 1}
+      - {name: p2_az, offset: 0x58, kind: f32, default: 0}
+      - {name: p3_nx, offset: 0x60, kind: f32, default: 0}
+      - {name: p3_ny, offset: 0x64, kind: f32, default: 0}
+      - {name: p3_nz, offset: 0x68, kind: f32, default: 1}
+      - {name: p3_d, offset: 0x6c, kind: f32, default: 100}
+      - {name: p3_ax, offset: 0x70, kind: f32, default: 0}
+      - {name: p3_ay, offset: 0x74, kind: f32, default: 0}
+      - {name: p3_az, offset: 0x78, kind: f32, default: 1}
+  - name: bits
+    kind: heap
+    size: 0x90
+    fields:
+      - {name: w0, offset: 0x00, kind: int, default: 0x9d3b1f27}
+      - {name: w1, offset: 0x04, kind: int, default: 0x5ac2e871}
+      - {name: w2, offset: 0x08, kind: int, default: 0xe1047b9c}
+      - {name: w3, offset: 0x0c, kind: int, default: 0x2f86d3a5}
+      - {name: w4, offset: 0x10, kind: int, default: 0xb7c91e43}
+      - {name: w5, offset: 0x14, kind: int, default: 0x680fa2d6}
+      - {name: w6, offset: 0x18, kind: int, default: 0xcc5439fb}
+      - {name: w7, offset: 0x1c, kind: int, default: 0x13e7a08d}
+      - {name: w8, offset: 0x20, kind: int, default: 0xf4a26b19}
+      - {name: w9, offset: 0x24, kind: int, default: 0x8d1c57e2}
+      - {name: w10, offset: 0x28, kind: int, default: 0x3b95c4f0}
+      - {name: w11, offset: 0x2c, kind: int, default: 0xa6e0d82b}
+      - {name: w12, offset: 0x30, kind: int, default: 0x70f3196c}
+      - {name: w13, offset: 0x34, kind: int, default: 0xd2894ea7}
+      - {name: w14, offset: 0x38, kind: int, default: 0x45bc7d03}
+      - {name: w15, offset: 0x3c, kind: int, default: 0xe9d6a158}
+      - {name: w16, offset: 0x40, kind: int, default: 0x1a4f93be}
+      - {name: w17, offset: 0x44, kind: int, default: 0x8b27c065}
+      - {name: w18, offset: 0x48, kind: int, default: 0xc3716ad9}
+      - {name: w19, offset: 0x4c, kind: int, default: 0x5e08f4a2}
+      - {name: w20, offset: 0x50, kind: int, default: 0xf6b3257c}
+      - {name: w21, offset: 0x54, kind: int, default: 0x299ed10f}
+      - {name: w22, offset: 0x58, kind: int, default: 0xa04c6b83}
+      - {name: w23, offset: 0x5c, kind: int, default: 0x7d1ae5f6}
+  - {name: outbuf, kind: heap, size: 0x400}
+capture: [eax, "out:outbuf"]
+cases:
+  # a root leaf (D=1, S=1) and a root split with two leaves: no box test on the leaf
+  - {tree: {leaves: 1, shallow: 1, lsplits: 0, ubits: 0}}
+  - {tree: {leaves: 2, shallow: 0, lsplits: 1, ubits: 0}}
+  - {tree: {leaves: 2, shallow: 0, lsplits: 1, ubits: 0}, planes: {p0_d: -70}}
+  - {tree: {leaves: 2, shallow: 0, lsplits: 1, ubits: 0}, planes: {p0_d: -20}}
+  # D=3, S=0 (8 leaves): all inside (class 1 at the root -> 0x4A0090), straddling, outside
+  - {tree: {leaves: 8, shallow: 0, lsplits: 4, ubits: 6}}
+  - {tree: {leaves: 8, shallow: 0, lsplits: 4, ubits: 6}, planes: {p0_d: -20}}
+  - {tree: {leaves: 8, shallow: 0, lsplits: 4, ubits: 6}, planes: {p0_d: -45}}
+  - {tree: {leaves: 8, shallow: 0, lsplits: 4, ubits: 6}, planes: {p0_d: -70}}
+  - {tree: {leaves: 8, shallow: 0, lsplits: 4, ubits: 6}, planes: {p0_d: -32}}
+  - {tree: {leaves: 8, shallow: 0, lsplits: 4, ubits: 6}, planes: {p0_d: 0}}
+  - {tree: {leaves: 8, shallow: 0, lsplits: 4, ubits: 6}, planes: {p1_d: 20}}
+  - {tree: {leaves: 8, shallow: 0, lsplits: 4, ubits: 6}, planes: {p1_d: 40, p2_d: 30}}
+  - {tree: {leaves: 8, shallow: 0, lsplits: 4, ubits: 6}, planes: {p3_d: -30, p2_d: 50}}
+  # D=3 with shallow leaves, D=2
+  - {tree: {leaves: 5, shallow: 3, lsplits: 1, ubits: 6}, planes: {p0_d: -20}}
+  - {tree: {leaves: 7, shallow: 1, lsplits: 3, ubits: 6}, planes: {p0_d: -10}}
+  - {tree: {leaves: 3, shallow: 1, lsplits: 1, ubits: 2}, planes: {p0_d: -20}}
+  - {tree: {leaves: 4, shallow: 0, lsplits: 2, ubits: 2}, planes: {p0_d: -20}}
+  # D=4: wholly inside, straddling with the limit cutting the draw, outside
+  - {tree: {leaves: 16, shallow: 0, lsplits: 8, ubits: 14}}
+  - {tree: {leaves: 16, shallow: 0, lsplits: 8, ubits: 14}, planes: {p0_d: -20}}
+  - {tree: {leaves: 16, shallow: 0, lsplits: 8, ubits: 14}, planes: {p0_d: -40, p1_d: 60}}
+  - {tree: {leaves: 16, shallow: 0, lsplits: 8, ubits: 14}, planes: {p0_d: -64}}
+  - {tree: {leaves: 11, shallow: 5, lsplits: 3, ubits: 14}, planes: {p0_d: -30, p2_d: 40}}
+  - {tree: {leaves: 14, shallow: 2, lsplits: 6, ubits: 14}, planes: {p0_d: -16, p1_d: 56, p3_d: 40}}
+  - {tree: {leaves: 14, shallow: 2, lsplits: 6, ubits: 14, minx: -20, miny: 5, minz: -3.5, maxx: 100, maxy: 33, maxz: 7.25}, planes: {p0_d: 10}}
+  - {tree: {leaves: 16, shallow: 0, lsplits: 8, ubits: 14, minx: 1000, miny: 1000, minz: 1000, maxx: 1000.5, maxy: 1001, maxz: 1002}, planes: {p0_d: -1000.25}}
+  - {tree: {leaves: 16, shallow: 0, lsplits: 8, ubits: 14}, planes: {p0_d: -30}, bits: {w0: "0xffffffff", w1: "0xffffffff", w2: "0xffffffff", w3: "0xffffffff", w4: "0xffffffff", w5: "0xffffffff", w6: "0xffffffff", w7: "0xffffffff", w8: "0xffffffff", w9: "0xffffffff", w10: "0xffffffff", w11: "0xffffffff"}}
