@@ -1,0 +1,57 @@
+# FUN_006A1FF0 (pc-v10, 0x6A1FF0: `jmp [0x245E89C]`, which reaches the body 0x526F40): the satellite-scan object's maker and destroyer, the work of
+# `Player.SetSatelliteScanMode` (0x5DB980, which calls it with the player in eax, `push &vec3`, `push on`). The port's item is
+# `mercs2_player::pda::set_satellite_scan_mode`.
+#
+# Convention: stdcall, eax = the player, two stack arguments `RET 8`: on (a byte at [esp+4]) and a pointer to three floats.
+#
+# PROVEN from the memory dump (mercs2_probe dump-disasm .. 0x6A1FF0, evidence dump_6a1ff0.txt): body 0x526F40..0x527020:
+#   on == 0 (0x526F40/0x526F48): eax = [player+0x1AC]; zero -> return; else call 0x6A05B0 (ecx = player, the object pushed) and [player+0x1AC] := 0.
+#   on != 0 and [player+0x1AC] != 0 (0x526F4E/0x526F55): return, nothing written.
+#   on != 0 and none: 0x84AC20 makes the object (the allocator failure branch 0x526FCD stores 0 and runs 0x6A0570 with it); call 0x6A9490 (eax = the object,
+#   edx = the vec3 pointer: it copies the three floats to +0x48/+0x4C/+0x50 and zeroes the rest); [player+0x1AC] := the object; call 0x6A0570.
+# Callees 0x6A0570 and 0x6A05B0 are not ported: stubs that record each call. 0x6A9490 runs as the exe's own code and returns the object in eax;
+# the object is the bump allocator's first block (0x0C000000, 0x58 bytes), captured whole: its +0x48/+0x4C/+0x50 are the position.
+#
+# Branches and cases: on == 0 with the object (case 1) and without (case 2); on != 0 with the object (case 3); on != 0 without (cases 4, 5).
+function: 0x006a1ff0
+name: fn_006a1ff0
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# 0x00526F6E pushes [0x0245FDD0], the size 0x84AC20 is asked for: 0x58 in the memory dump 20261021_chris-jacobs-mid-mission.dmp (dump-read 0x245FDD0:
+# 58 00 00 00); the unpacked image holds 0 there.
+poke: [{address: 0x0245FDD0, bytes: "58000000"}]
+imports: auto
+slots: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0", pops: 0}
+stubs:
+  - name: make_ready
+    convention: cdecl
+    args: []
+    returns: 0
+    at: 0x006a0570
+  - name: free_obj
+    convention: thiscall
+    args: [{name: player}, {name: obj}]
+    returns: 0
+    at: 0x006a05b0
+args:
+  - name: player
+    kind: inout
+    reg: eax
+    size: 0x1d0
+    fields:
+      - {name: obj, offset: 0x1ac, kind: int, min: 0, max: 0, default: 0}
+  - {name: on, kind: int, min: 0, max: 255, edges: bounded}
+  - {name: vec, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -50, max: 50}, {name: y, offset: 4, kind: f32, min: -50, max: 50}, {name: z, offset: 8, kind: f32, min: -50, max: 50}]}
+capture: ["out:player", "calls", "mem:0x0C000000:88"]
+cases:
+  - {on: 0, player: {obj: 0x0D100000}}
+  - {on: 0, player: {obj: 0}}
+  - {on: 1, player: {obj: 0x0D100000}}
+  - {on: 1, player: {obj: 0}}
+  - {on: 255, player: {obj: 0}}
+generate: {seed: 3, count: 2, edges: false}
