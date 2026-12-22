@@ -51,6 +51,7 @@ pub mod civ;
 pub mod controller;
 pub mod facefx;
 pub mod facefx_actor;
+pub mod facefx_graph;
 pub mod foot_placement;
 pub mod foot_select;
 pub mod graph;
