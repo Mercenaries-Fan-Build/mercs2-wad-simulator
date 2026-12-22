@@ -213,6 +213,15 @@ impl ConstraintAccess<'_> {
         self.modifiers.iter_mut().find(|m| m.atom_type() == atom_type)
     }
 
+    /// `0x8E0EF0(instance)`: the innermost modifier of the chain, the last atom whose child is not a modifier (type
+    /// below 0x17) and the one `0x8E0F20` links a type 0x1A atom under (`0x8E0F55`–`0x8E0F63`); its index in the
+    /// chain. `None` is the exe's null answer (no chain head) and also a chain of no held modifier, whose head is the
+    /// contact atom itself, a node the port's chain does not hold and whose child word the exe's walk would read as
+    /// a pointer.
+    pub fn innermost_modifier(&self) -> Option<usize> {
+        self.modifiers.len().checked_sub(1)
+    }
+
     /// `0x8E0F20(instance, owner, atom)` for the two held types (neither 0x1A, which goes innermost, and with no
     /// 0x1B head, after which it would go, since neither is held): the owner's `+0x18` (`0x6C8210` for the island
     /// and `0xB5A058`'s counting owner alike, a bare `ret`); the atom becomes the head (`0x8E0FDE`).
