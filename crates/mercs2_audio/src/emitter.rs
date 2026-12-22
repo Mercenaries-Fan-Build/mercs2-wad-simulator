@@ -53,6 +53,26 @@ impl Holder {
         Holder { position, velocity: Vec3::ZERO }
     }
 
+    /// `0x008381E0` (vtable `0x00BE21DC`), the holder's reset: the position (`+0x2C`..`+0x34`) and the
+    /// velocity (`+0x5C`..`+0x64`) become zero. The exe also sets the flag bytes `+0x90`..`+0x93` (1, 0, 1,
+    /// 0), zeroes the words `+0x24`, `+0x38`..`+0x58`, `+0x68`, `+0x6C`, `+0x74`, `+0x80`, sets `+0x70` to
+    /// -1.0 (`0x00DFDB5C`), `+0x78` and `+0x7C` to 0.1 (`0x00B92B58`) and `+0x8C` to -1; the holder here
+    /// has none of those words, so they are not written.
+    pub fn reset(&mut self) {
+        self.position = Vec3::ZERO;
+        self.velocity = Vec3::ZERO;
+    }
+
+    /// `0x00838110`, the holder's constructor: a holder as the exe leaves it after construction, which
+    /// calls the reset `0x008381E0` last, so its position and velocity are zero. The exe's other
+    /// constructor stores (the vtable `0x00BE21C4`, the type word `+0x04` = 7, the list head at `+0x14`,
+    /// `+0x84`/`+0x88` = 0.0, the state word `+0x98` from its argument) have no field here.
+    pub fn construct() -> Holder {
+        let mut holder = Holder { position: Vec3::ZERO, velocity: Vec3::ZERO };
+        holder.reset();
+        holder
+    }
+
     /// `FUN_006036C0`'s update (module docs): move the holder to its object's `object_position`
     /// plus the jitter, and set its velocity to the finite difference over `dt`. Takes four draws
     /// from `rng`, the game's global random state.
