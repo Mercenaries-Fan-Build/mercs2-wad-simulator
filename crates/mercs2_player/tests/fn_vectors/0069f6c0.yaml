@@ -1,0 +1,13 @@
+# fn-spec: coverage 16/16 instructions (100.0%) by the cases below and the generated ones
+# fn-spec: search: 43 runs, 1 cases
+function: 0x0069f6c0
+name: fn_0069f6c0
+convention: cdecl
+fpu_cw: 0x027F
+poke: [{address: 0x00b92874, bytes: "00000040"}, {address: 0x00b9b700, bytes: "0000a040"}]
+args:
+  - {name: esi, kind: inout, size: 0xb0, reg: esi, fields: [{name: f90, offset: 144, kind: u8, default: 0}]}
+capture: [eax, edx, xmm0_lo32, "out:esi"]
+cases:
+  - {}
+generate: {seed: 1, count: 60, edges: true}
