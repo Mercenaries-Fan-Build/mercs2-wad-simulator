@@ -1,0 +1,20 @@
+name: RuntimeSpawner::throttle, FUN_004E0C00 (the evaluation throttle)
+function: 0x004e0c00
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: ecx = the spawner block (0x94 bytes): Throttle [ecx+0x64] (f32), ThrottleAcc [ecx+0x68] (f32). esi = dt (f32 *).
+#   The draw state is the game's global at 0x00DFCBAC.
+# Throttle > 0.0 (0x4E0C09 COMISS with 0 from XORPS, JBE -> 0x4E0C2D for <= 0 and NaN): Throttle -= *dt (0x4E0C12), ThrottleAcc += *dt
+#   (0x4E0C20), AL = 1 (0x4E0C29). Nothing else is written.
+# Else (0x4E0C2D): one draw U = (LCG bits ((x & 0xFFFF01FF) | (u >> 16)) >> 9 | 0x3F800000) - 1.0 (0x00B9B664 = 1.0, read in the
+#   image), two steps and the store to 0x00DFCBAC (0x4E0C4A). Throttle = U * 3.0 + 0.1 (0x00BA8990 = 3.0 read in the image;
+#   0x00B92B58 = 0.1f32 bits 0x3DCCCCCD read in the image), stored at [ecx+0x64] (0x4E0C81). Then *dt += ThrottleAcc (0x4E0C8B..0x4E0C8F),
+#   ThrottleAcc = 0.0 (XMM1 = 0, 0x4E0C93), AL = 0 (0x4E0C98).
+# Calls: none. The spec compares AL (the exe writes AL only); eax is captured too.
+args:
+  - {name: self, kind: this, size: 148, fill: 0xA5, reg: ecx, fields: [{name: throttle, offset: 0x64, kind: f32, min: -2, max: 4}, {name: throttle_acc, offset: 0x68, kind: f32, min: -2, max: 4}]}
+  - {name: dt, kind: inout, size: 4, reg: esi, fields: [{name: v, offset: 0, kind: f32, min: -2, max: 4}]}
+  - {name: rng, kind: global, address: 0x00DFCBAC, size: 4}
+capture: [this, "out:dt", eax, "mem:0x00DFCBAC:4"]
+generate: {seed: 37, count: 300, edges: true}
