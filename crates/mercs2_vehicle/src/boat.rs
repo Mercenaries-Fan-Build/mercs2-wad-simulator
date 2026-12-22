@@ -1619,4 +1619,38 @@ mod fn_vectors {
             }
         }
     }
+
+    /// `0x825370`, `level_frame(forward)`: the exe reads the forward vector through `eax` and writes three vec4 rows through
+    /// its out pointer (right, up, forward), each with a zero fourth lane. The test compares the port's nine values at the
+    /// vec4 offsets and checks the exe's fourth lanes are zero. The reference branch (forward x and z zero, or not) and the
+    /// zero vector are reached; all 362 returned rows are compared, bit for bit (with the rules above).
+    #[test]
+    fn fn_00825370_level_frame() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/00825370.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00825370"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len() - ok.len()), (362, 0));
+        let mut reference_flat = 0usize;
+        let mut reference_tilted = 0usize;
+        for c in ok {
+            let f = &c.inputs[0];
+            let forward: [f32; 3] = std::array::from_fn(|i| f32::from_bits(word(f, 4 * i)));
+            if forward[0] == 0.0 && forward[2] == 0.0 {
+                reference_flat += 1;
+            } else {
+                reference_tilted += 1;
+            }
+            let got = level_frame(forward);
+            let out = &c.outputs[0];
+            let snan = row_has_snan(&(0..3).map(|i| word(f, 4 * i)).collect::<Vec<u32>>());
+            for (r, row) in got.iter().enumerate() {
+                for (k, g) in row.iter().enumerate() {
+                    assert!(same_f32(*g, word(out, 16 * r + 4 * k), snan), "case {} row {r} lane {k}: forward {forward:?} = {g:?}", c.index);
+                }
+                assert_eq!(word(out, 16 * r + 12), 0, "case {} row {r}: the exe's fourth lane", c.index);
+            }
+        }
+        assert!(reference_flat > 0 && reference_tilted > 0, "a reference branch is not reached: {reference_flat} flat, {reference_tilted} tilted");
+    }
 }
