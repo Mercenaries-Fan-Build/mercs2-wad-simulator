@@ -564,7 +564,7 @@ impl Lean {
 
 #[cfg(test)]
 mod fn_vectors {
-    use super::speed_band;
+    use super::{speed_band, CivLandMovement, StateEvent, EVENT_LEAVE_IDLE};
     use mercs2_formats::fn_vectors::{End, Vectors};
 
     const FN_739C00: &str = include_str!("../tests/fn_vectors/00739c00.vec");
@@ -593,5 +593,72 @@ mod fn_vectors {
         }
         assert!(bands_seen.iter().all(|&b| b), "every band is reached: {bands_seen:?}");
         assert!(nan_rows > 0, "the NaN rows are in the vectors");
+    }
+
+    const FN_73A080: &str = include_str!("../tests/fn_vectors/0073a080.vec");
+
+    fn word_at(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// The NaN rules of the vectors (main, 2026-12-21 and 2026-12-22). On a row where a float input is a signalling NaN
+    /// both NaN sides are quieted (the processor quiets it at the load); the exe's invalid-operation NaN `0xFFC00000`
+    /// against the arm64 port's `0x7FC00000` compares equal. Every other value compares bit for bit.
+    fn same_f32_bits(what: &str, exe: u32, port: u32, snan_row: bool) {
+        if exe == 0xFFC0_0000 && port == 0x7FC0_0000 {
+            return;
+        }
+        let quiet = |b: u32| if f32::from_bits(b).is_nan() { b | 0x0040_0000 } else { b };
+        if snan_row {
+            assert_eq!(quiet(exe), quiet(port), "{what} (a signalling-NaN row)");
+        } else {
+            assert_eq!(exe, port, "{what}");
+        }
+    }
+
+    /// `0x73A080`: T3 (slot 3) fades out and the state machine is told `{guid, EVENT_LEAVE_IDLE, 0}`. Every case: the port's
+    /// `leave_idle` on a node with the spec's guid and T3 gives the exe's T3 progress, rate and flags, and its one event
+    /// is the record the exe wrote at `0x12476F0` (count 0 before, 1 after). The exe's queue bookkeeping after the record
+    /// (the 16-bit word at `0x12476AC`, the bit counters at `0x12476B0`) is not captured and not compared.
+    #[test]
+    fn fn_0073a080_leave_idle() {
+        let v = Vectors::parse(FN_73A080).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0073a080"));
+        assert_eq!(v.cases.len(), 147, "the spec's cases");
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let guid = word_at(&c.inputs[0], 44);
+            let t3_in = &c.inputs[1];
+            let snan_row = [8usize, 12].iter().any(|&off| {
+                let b = word_at(t3_in, off);
+                (b & 0x7F80_0000) == 0x7F80_0000 && (b & 0x007F_FFFF) != 0 && (b & 0x0040_0000) == 0
+            });
+            let mut node = CivLandMovement::new(0).expect("a stance node");
+            node.guid = guid;
+            {
+                let t3 = &mut node.blend.slots_mut()[3];
+                t3.progress = f32::from_bits(word_at(t3_in, 8));
+                t3.rate = f32::from_bits(word_at(t3_in, 12));
+                t3.flags = t3_in[30];
+            }
+            let mut events = Vec::new();
+            node.leave_idle(&mut events);
+            let t3 = &node.blend.slots_mut()[3];
+            let t3_out = &c.outputs[0];
+            same_f32_bits("T3 progress", word_at(t3_out, 8), t3.progress.to_bits(), snan_row);
+            same_f32_bits("T3 rate", word_at(t3_out, 12), t3.rate.to_bits(), snan_row);
+            assert_eq!(t3_out[30], t3.flags, "case {}: T3 flags", c.index);
+            // The event record and the count after the post.
+            let rec = &c.outputs[1];
+            assert_eq!(word_at(&c.outputs[2], 0), 1, "case {}: the count after one post", c.index);
+            assert_eq!(events.len(), 1, "case {}: one event", c.index);
+            assert_eq!(
+                events[0],
+                StateEvent { guid: word_at(rec, 0), event: word_at(rec, 4), argument: word_at(rec, 8) },
+                "case {}: the posted record",
+                c.index
+            );
+            assert_eq!(events[0].event, EVENT_LEAVE_IDLE, "case {}: the event code", c.index);
+        }
     }
 }
