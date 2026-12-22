@@ -1,0 +1,22 @@
+name: transform cache entry sweep, 0x6C6A50 (TransformCache::drop_expired), 0x6F9260 answers false for every entry
+function: 0x006c6a50
+convention: cdecl
+fpu_cw: 0x027F
+# Reads: globals [0x14A2850] (entry array, cache +0x2C), [0x14A2854] (count, +0x30). Each entry is 0x1C bytes.
+# Loop (0x6C6A60): for i in 0.. while i < count (signed): call 0x6F9260(entry i) (a stub, stdcall, one pointer argument).
+#   Answer 0: i += 1 (0x6C6AB7).
+#   Answer non-zero: count -= 1; entry[count] is copied over entry i (0x6C6A8D..0x6C6AB2); i stays (0x6C6AB5).
+# count <= 0 skips the loop (0x6C6A5B). This file: the stub answers 0 for every call; _all.yaml answers 1; _mix.yaml mixes.
+stubs:
+  - {name: expired, convention: stdcall, args: [{name: entry, bytes: 28}], returns: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], at: 0x006F9260}
+args:
+  - {name: cache, kind: global, address: 0x014A2824, size: 0x3C, fields: [{name: f2c, offset: 0x2C, kind: ptr, to: arr}, {name: f30, offset: 0x30, kind: int, edges: bounded, min: 0, max: 8, default: 3}]}
+  - {name: arr, kind: heap, size: 0x100}
+capture: ["mem:0x014A2824:0x3C", "out:arr", calls]
+cases:
+  - {cache: {f30: 0}}
+  - {cache: {f30: -1}}
+  - {cache: {f30: 1}}
+  - {cache: {f30: 3}}
+  - {cache: {f30: 8}}
+generate: {seed: 61, count: 6, edges: false}
