@@ -3,7 +3,7 @@
 //! update on an actor with a graph (`0x728EC0`) against [`FxPlayer::update_graph`].
 
 mod support {
-    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+    use mercs2_formats::fn_vectors::{End, Vectors};
 
     /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
     pub const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
@@ -26,27 +26,9 @@ mod support {
         f32::from_bits(word(b, off))
     }
 
-    fn is_snan(w: u32) -> bool {
-        w & 0x7F80_0000 == 0x7F80_0000 && w & 0x003F_FFFF != 0 && w & 0x0040_0000 == 0
-    }
-
-    /// Whether any aligned word of the case's input buffers is a signalling NaN.
-    pub fn has_snan(c: &Case) -> bool {
-        c.inputs.iter().any(|b| b.as_chunks::<4>().0.iter().any(|w| is_snan(u32::from_le_bytes(*w))))
-    }
-
-    /// Compare an exe float word with the port's. Two differences of the test machine are let through, and no other:
-    ///
-    /// * an invalid operation gives `0xFFC00000` on x86 and `0x7FC00000` on the arm64 machine the tests run on, for
-    ///   the same Rust (main, 2026-12-22);
-    /// * on a row with a signalling NaN input the emulator keeps the signalling bit through an x87 load, which a
-    ///   processor clears (main, 2026-12-21): the quiet bit of a NaN is set on both sides.
-    pub fn same(what: &str, snan: bool, exe: u32, port: u32) {
-        let quiet = |w: u32| if snan && f32::from_bits(w).is_nan() { w | 0x0040_0000 } else { w };
-        let (exe, port) = (quiet(exe), quiet(port));
-        if !(exe == 0xFFC0_0000 && port == 0x7FC0_0000) {
-            assert_eq!(exe, port, "{what}: exe {exe:08x}, port {port:08x}");
-        }
+    /// Compare an exe float word with the port's, bit for bit.
+    pub fn same(what: &str, exe: u32, port: u32) {
+        assert_eq!(exe, port, "{what}: exe {exe:08x}, port {port:08x}");
     }
 
     /// The ten bytes `st0` holds after `fld dword` of the f32 with bits `w`.
@@ -73,7 +55,7 @@ use mercs2_anim::facefx::{player_state, FaceRig, FxPlayer};
 use mercs2_anim::facefx_graph::{FaceGraphState, NodeWords};
 use mercs2_formats::facefx::{Actor, Anim, Bone, Curve, Key, Link, MasterBone, Node, NodeKind};
 use mercs2_formats::fn_vectors::Case;
-use support::{ext80, float, has_snan, load, same, word};
+use support::{ext80, float, load, same, word};
 
 const FN_729B80: &str = include_str!("fn_vectors/00729b80.vec");
 const FN_731220: &str = include_str!("fn_vectors/00731220.vec");
@@ -126,14 +108,14 @@ fn words_of(b: &[u8]) -> NodeWords {
 }
 
 /// Every word of an exe node after the call: the five the port holds, and the others as they were.
-fn same_node(at: &str, snan: bool, before: &[u8], after: &[u8], port: &NodeWords) {
-    same(&format!("{at} +0x0C"), snan, word(after, 0x0C), port.value.to_bits());
-    same(&format!("{at} +0x10"), snan, word(after, 0x10), port.track.to_bits());
-    same(&format!("{at} +0x1C"), snan, word(after, 0x1C), port.user.to_bits());
+fn same_node(at: &str, before: &[u8], after: &[u8], port: &NodeWords) {
+    same(&format!("{at} +0x0C"), word(after, 0x0C), port.value.to_bits());
+    same(&format!("{at} +0x10"), word(after, 0x10), port.track.to_bits());
+    same(&format!("{at} +0x1C"), word(after, 0x1C), port.user.to_bits());
     assert_eq!(word(after, 0x20), port.user_op as u32, "{at} +0x20");
     let mut held = vec![0x0C, 0x10, 0x1C];
     if before.len() >= 0x54 {
-        same(&format!("{at} +0x50"), snan, word(after, 0x50), port.previous.to_bits());
+        same(&format!("{at} +0x50"), word(after, 0x50), port.previous.to_bits());
         held.push(0x50);
     }
     for off in (0..before.len()).step_by(4) {
@@ -146,7 +128,6 @@ fn same_node(at: &str, snan: bool, before: &[u8], after: &[u8], port: &NodeWords
 /// Run `node_value` on node 0 and compare `st0` and every node with the exe's. `nodes` are the input buffers and
 /// their captures.
 fn check_get_value(c: &Case, actor: &Actor, nodes: &[(&[u8], &[u8])]) -> f32 {
-    let snan = has_snan(c);
     let rig = FaceRig::new(actor).unwrap_or_else(|e| panic!("case {}: {e}", c.index));
     let mut graph = FaceGraphState::new(actor);
     for (w, (before, _)) in graph.nodes.iter_mut().zip(nodes) {
@@ -155,9 +136,9 @@ fn check_get_value(c: &Case, actor: &Actor, nodes: &[(&[u8], &[u8])]) -> f32 {
     let got = rig.node_value(0, &mut graph).expect("node 0");
     let result = word(nodes[0].1, 0x0C);
     assert_eq!(c.outputs[0][..], ext80(result)[..], "case {}: st0 is the node's value", c.index);
-    same(&format!("case {}: returned value", c.index), snan, result, got.to_bits());
+    same(&format!("case {}: returned value", c.index), result, got.to_bits());
     for (k, (before, after)) in nodes.iter().enumerate() {
-        same_node(&format!("case {}: node {k}", c.index), snan, before, after, &graph.nodes[k]);
+        same_node(&format!("case {}: node {k}", c.index), before, after, &graph.nodes[k]);
     }
     got
 }
@@ -268,7 +249,6 @@ fn fn_00728ec0_update_graph() {
     let v = load(FN_728EC0, "0x00728ec0");
     let (mut states, mut reached) = (std::collections::BTreeSet::new(), [0usize; 8]);
     for c in &v.cases {
-        let snan = has_snan(c);
         let (player, anim_time, clock) = (&c.inputs[0], c.input_f32(1), c.input_f64(2));
         let (actor_b, groups, anim_b, curves, weights, bones, addrs) =
             (&c.inputs[3], &c.inputs[5], &c.inputs[8], &c.inputs[9], &c.inputs[12], &c.inputs[19], &c.inputs[25]);
@@ -369,12 +349,10 @@ fn fn_00728ec0_update_graph() {
         }
         for (off, v) in [(0x18, p.start), (0x20, p.time20), (0x28, p.time28)] {
             let exe = u64::from(word(player_out, off)) | (u64::from(word(player_out, off + 4)) << 32);
-            if !(exe == 0xFFF8_0000_0000_0000 && v.to_bits() == 0x7FF8_0000_0000_0000) {
-                assert_eq!(exe, v.to_bits(), "{}", at("f64 time"));
-            }
+            assert_eq!(exe, v.to_bits(), "{}", at("f64 time"));
         }
-        same(&at("anim time +0x30"), snan, word(player_out, 0x30), p.anim_time.to_bits());
-        same(&at("lead-in +0x34"), snan, word(player_out, 0x34), p.lead_in.to_bits());
+        same(&at("anim time +0x30"), word(player_out, 0x30), p.anim_time.to_bits());
+        same(&at("lead-in +0x34"), word(player_out, 0x34), p.lead_in.to_bits());
         assert_eq!(
             [player_out[0x38] != 0, player_out[0x39] != 0, player_out[0x3a] != 0],
             [p.started, p.looping, p.flag3a],
@@ -385,7 +363,7 @@ fn fn_00728ec0_update_graph() {
 
         for k in 0..6 {
             if k < nnodes {
-                same_node(&at(&format!("node {k}")), snan, node_in[k], node_out[k], &graph.nodes[k]);
+                same_node(&at(&format!("node {k}")), node_in[k], node_out[k], &graph.nodes[k]);
             } else {
                 // Beyond the graph's count: the exe's node loop does not reach it.
                 assert_eq!(node_out[k][0x0C..0x10], node_in[k][0x0C..0x10], "{}", at("a node beyond the count, +0x0C"));
@@ -395,8 +373,8 @@ fn fn_00728ec0_update_graph() {
         for i in 0..6 {
             let (b, a) = (&bones[0x58 * i..0x58 * (i + 1)], &bones_out[0x58 * i..0x58 * (i + 1)]);
             if i < nbones {
-                same(&at("bone +0x44"), snan, word(a, 0x44), graph.bones[i].weight.to_bits());
-                same(&at("bone +0x48"), snan, word(a, 0x48), graph.bones[i].current.to_bits());
+                same(&at("bone +0x44"), word(a, 0x44), graph.bones[i].weight.to_bits());
+                same(&at("bone +0x48"), word(a, 0x48), graph.bones[i].current.to_bits());
             } else {
                 assert_eq!(a[0x44..0x4C], b[0x44..0x4C], "{}", at("a bone beyond the count"));
             }
