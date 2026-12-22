@@ -159,11 +159,11 @@ fn fn_009369e0_hoare_endpoints_by_u16_value() {
 /// Vec4 arguments; `+0x40` takes the first; `+0x50` = f32(`+0x40` + f32(span * 0x3EF0004000000000)) and `+0x60` =
 /// f32(f32(1/span) * 65532) per lane, span = `+0x30` - `+0x20`; the w lanes of `+0x4C`, `+0x5C`, `+0x6C` are 0. The
 /// port's item is `Broadphase::set_32bit_offset_and_scale` (`broadphase.rs:375`), reached through `Broadphase::new` (which
-/// runs it once with the same info) and then called with the case's info. Every written word is compared bit for bit
-/// (the exe's `0xFFC00000` against the port's `0x7FC00000` allowed), except three x87 NaN-tie words (case 2: offsetHigh
-/// lane 2, scale lane 2; case 3: offsetHigh lane 0): see the `// OPEN 0x0092F1E0` comment in the loop.
+/// runs it once with the same info) and then called with the case's info. Every written word of every row is compared bit
+/// for bit (the exe's `0xFFC00000` against the port's `0x7FC00000` allowed), including the x87 NaN ties of cases 2 and 3
+/// (the `FSUB` at `0x92F27C` and the `FADD` at `0x92F2C7` keep the NaN with the sign bit clear).
 #[test]
-fn fn_0092f1e0_set_32bit_offset_and_scale_except_x87_tie_words() {
+fn fn_0092f1e0_set_32bit_offset_and_scale() {
     let v = load(include_str!("fn_vectors/0092f1e0.vec"), "0x0092f1e0");
     let rows = all_returned(&v);
     assert_eq!(rows.len(), 306);
@@ -180,19 +180,6 @@ fn fn_0092f1e0_set_32bit_offset_and_scale_except_x87_tie_words() {
         let exe = |off: usize| -> [u32; 4] { [0, 4, 8, 12].map(|k| word(out, off - 0x40 + k)) };
         for (name, off, got) in [("offsetLow +0x40", 0x40, bp.offset_low), ("offsetHigh +0x50", 0x50, bp.offset_high), ("scale +0x60", 0x60, bp.scale), ("offsetLow32 +0x70", 0x70, bp.offset_low32), ("offsetHigh32 +0x80", 0x80, bp.offset_high32), ("scale32 +0x90", 0x90, bp.scale32)] {
             for (k, (e, g)) in exe(off).into_iter().zip(got.map(f32::to_bits)).enumerate() {
-                // OPEN 0x0092F1E0: three words are not compared, the x87 NaN ties (the vectors' `# nan:` lines, rows 2 and 3).
-                // The exe's FSUB at 0x92F27C (span lane 2) and FADD at 0x92F2C7 (offsetHigh lane 0) are x87 instructions; with
-                // two NaNs of equal significand and opposite sign the x87 keeps the one with the sign bit CLEAR (main's ruling,
-                // `x87.rs` `nan`). Case 2: spec case A, lane 2 span = (-NaN 0xFFC00001) - (+NaN 0x7FC00001): the exe's
-                // offsetHigh lane 2 (+0x58) and scale lane 2 (+0x68) are 0x7FC00001, the port's are 0xFFC00001. Case 3: spec
-                // case B, lane 0 offsetLow 0xFFC00001 + rounding 0x7FC00001: the exe's offsetHigh lane 0 (+0x50) is 0x7FC00001,
-                // the port's 0xFFC00001. The port's `broadphase.rs:380`..`:385` (`set_32bit_offset_and_scale`) does the
-                // subtraction, the product, the sum and the division with plain f64 operators; main orders `x87::fsub`
-                // (:380), `x87::fmul` (:382, :385), `x87::fadd` (:383) and `x87::fdiv` (:385) there. (Lane 1 of case 3 is
-                // the same tie the other way round and agrees only because the host keeps its first operand.)
-                if matches!((c.index, name, k), (2, "offsetHigh +0x50", 2) | (2, "scale +0x60", 2) | (3, "offsetHigh +0x50", 0)) {
-                    continue;
-                }
                 if !same_bits(e, g) {
                     bad.push(format!("case {} {name} lane {k}: exe {e:#010x}, port {g:#010x}", c.index));
                 }
