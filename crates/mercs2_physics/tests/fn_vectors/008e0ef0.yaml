@@ -1,0 +1,37 @@
+name: ConstraintAccess::innermost_modifier, 0x8E0EF0 (FUN_008e0ef0, contact.rs)
+function: 0x008e0ef0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# 0x8E0EF0 is called only from 0x8E0F3A (inside 0x8E0F20, the add-modifier routine, which `ADD ESP,4`s the one argument after).
+# Integer only; the control word does not matter. 0x027F is the main thread's (the contact listeners run there).
+# Reads (disassembly, PROVEN this session):
+#   [esp+4] = the constraint instance. EAX = [inst+0x10] (the chain head). If EAX == 0 return 0 (0x8E0EF9 JNZ not taken, RET).
+#   ECX = [EAX+0x14] (the head's child). While word [ECX] >= 0x17 (unsigned; 0x8E0EFF CMP, JC leaves at < 0x17): EAX = ECX;
+#   ECX = [ECX+0x14]. Returns EAX in eax: the last atom whose child's type is below 0x17.
+# Writes nothing. Returns eax (the atom's address, or 0).
+# The chain: inst -> a0 -> a1 -> a2 -> contact. Each atom has a u16 type at +0 and a child pointer at +0x14. The `contact` buffer
+#   (type 0x16, below 0x17) is the contact atom every chain ends in. A row ends the chain where it puts a type below 0x17 in a link.
+# The chain the port holds has only the types 0x17 and 0x18; a row that puts any other type in a link before the end is not in the
+#   file (the port has no node for it).
+# Branches and the rows that reach them:
+#   head null (return 0, 0x8E0EFB): row 2.
+#   head's child is the end at once (loop not entered): rows 3 (a1 type 0x16) and 7 (a1 type 0).
+#   one step of the loop (0x8E0F05): rows 4 (a2 type 0x16), 8 (a2 type 0).
+#   two steps (a2's child is the contact atom): rows 1, 5 and 6 (mixed 0x17 / 0x18 types).
+args:
+  - {name: inst, kind: in, size: 0x30, fields: [{name: head, offset: 0x10, kind: ptr, to: a0}]}
+  - {name: a0, kind: heap, size: 0x30, fields: [{name: type, offset: 0, kind: u16, default: 0x17}, {name: child, offset: 0x14, kind: ptr, to: a1}]}
+  - {name: a1, kind: heap, size: 0x30, fields: [{name: type, offset: 0, kind: u16, default: 0x17}, {name: child, offset: 0x14, kind: ptr, to: a2}]}
+  - {name: a2, kind: heap, size: 0x30, fields: [{name: type, offset: 0, kind: u16, default: 0x17}, {name: child, offset: 0x14, kind: ptr, to: contact}]}
+  - {name: contact, kind: heap, size: 0x30, fields: [{name: type, offset: 0, kind: u16, default: 0x16}]}
+capture: [eax]
+cases:
+  - {}
+  - {a0: null}
+  - {a1: {type: 0x16}}
+  - {a2: {type: 0x16}}
+  - {a0: {type: 0x18}, a1: {type: 0x17}, a2: {type: 0x18}}
+  - {a0: {type: 0x17}, a1: {type: 0x18}, a2: {type: 0x17}}
+  - {a1: {type: 0}}
+  - {a2: {type: 0}}
