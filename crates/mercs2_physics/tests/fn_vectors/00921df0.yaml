@@ -16,4 +16,25 @@ args:
   - {name: verts, kind: in, size: 48, fields: [{name: v0x, offset: 0, kind: f32, min: -10, max: 10, edges: none}, {name: v0y, offset: 4, kind: f32, min: -10, max: 10, edges: none}, {name: v0z, offset: 8, kind: f32, min: -10, max: 10, edges: none}, {name: v0w, offset: 12, kind: f32, min: 0, max: 0, edges: none}, {name: v1x, offset: 16, kind: f32, min: -10, max: 10, edges: none}, {name: v1y, offset: 20, kind: f32, min: -10, max: 10, edges: none}, {name: v1z, offset: 24, kind: f32, min: -10, max: 10, edges: none}, {name: v1w, offset: 28, kind: f32, min: 0, max: 0, edges: none}, {name: v2x, offset: 32, kind: f32, min: -10, max: 10, edges: none}, {name: v2y, offset: 36, kind: f32, min: -10, max: 10, edges: none}, {name: v2z, offset: 40, kind: f32, min: -10, max: 10, edges: none}, {name: v2w, offset: 44, kind: f32, min: 0, max: 0, edges: none}]}
   - {name: out, kind: out, size: 16}
 capture: ["out:out"]
+# Review (p2_physics_5): the draws are +-10 and never degenerate, so a zero determinant, a zero normal, an infinite or NaN vertex and
+# a sqrt through the C runtime's errno path (a NaN |n|^2) were never run. Every operation is x87 (FSUB 0x921DFF.., FMUL, FADDP, FDIVRP
+# 0x921ED1 / 0x921F52, _CIsqrt 0x921F43). The thread block is the errno path's (r2_cisqrt_errno.yaml of ws-harness2).
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+cases:
+  # all three vertices equal: a = b = 0, det = 0 (1/0), n = 0 (sqrt 0, 1/0), inv * 0 invalid
+  - {verts: {v0x: 1.0, v0y: 2.0, v0z: 3.0, v1x: 1.0, v1y: 2.0, v1z: 3.0, v2x: 1.0, v2y: 2.0, v2z: 3.0}}
+  # collinear: a = (-1,-1,-1), b = (1,1,1): det = 9 - 9 = 0, n = 0
+  - {verts: {v0x: 0.0, v0y: 0.0, v0z: 0.0, v1x: 1.0, v1y: 1.0, v1z: 1.0, v2x: 2.0, v2y: 2.0, v2z: 2.0}}
+  # a NaN vertex, and two NaNs of equal significand and opposite sign (+nan(1) in V0.x, -nan(1) in V2.x): the products meet
+  - {verts: {v0x: nan, v0y: 0.0, v0z: 0.0, v1x: 0.0, v1y: 1.0, v1z: 0.0, v2x: 0.0, v2y: 0.0, v2z: 1.0}}
+  - {verts: {v0x: "0x7FC00001", v0y: 1.0, v0z: 2.0, v1x: 0.0, v1y: 0.0, v1z: 0.0, v2x: "0xFFC00001", v2y: 3.0, v2z: 4.0}}
+  # an infinite vertex, and inf - inf
+  - {verts: {v0x: inf, v0y: 0.0, v0z: 0.0, v1x: 0.0, v1y: 1.0, v1z: 0.0, v2x: 0.0, v2y: 0.0, v2z: 1.0}}
+  - {verts: {v0x: inf, v0y: 0.0, v0z: 0.0, v1x: inf, v1y: 1.0, v1z: 0.0, v2x: 0.0, v2y: 0.0, v2z: 1.0}}
+  # denormal and huge edges: the products underflow to 0 (det 0) and overflow
+  - {verts: {v0x: "0x00000400", v0y: 0.0, v0z: 0.0, v1x: 0.0, v1y: "0x00000400", v1z: 0.0, v2x: 0.0, v2y: 0.0, v2z: "0x00000400"}}
+  - {verts: {v0x: 1.0e30, v0y: 0.0, v0z: 0.0, v1x: 0.0, v1y: 1.0e30, v1z: 0.0, v2x: 0.0, v2y: 0.0, v2z: 1.0e30}}
+  - {verts: {v0x: "-0", v0y: "-0", v0z: "-0", v1x: 0.0, v1y: 0.0, v1z: 0.0, v2x: 1.0, v2y: 0.0, v2z: 0.0}}
 generate: {seed: 1, count: 300, edges: false}
