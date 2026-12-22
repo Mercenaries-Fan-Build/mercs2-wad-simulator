@@ -1,0 +1,54 @@
+# FUN_00869AF0 (pc-v10, 0x869AF0..0x869B2B): `luaO_rawequalObj` (lobject.c:55). Convention (PROVEN, disassembly): ECX = t1 (TValue*), EAX = t2 (TValue*);
+# result in EAX (0 or 1); `ret` pops 0; EDX is clobbered. TValue: word +0, tag +4.
+# Reads: tags (+4) differ -> 0 (xor eax,eax at 0x869AF8). Same tag, `cmp edx,3 / ja` (0x869AFE): tags 0..3 through the jump table 0x869B2C: 0 nil -> 1 (0x869B07);
+# 3 number -> ucomiss word-as-float equal (NaN never equal; +0 == -0), 1 boolean and 2 light userdata -> word equality (0x869B20); tags above 3 (string, table, function,
+# userdata, thread, and any other tag number) -> word equality (pointer identity). Callers: lvm.c luaV_equalval, ltm call_orderTM (0x866160), luaO_rawequalObj users.
+# Cases: every tag 0..8 and the dead-key tag 0xB with equal words, different words; tag pairs that differ; numbers: equal, different, +0/-0, NaN against the same NaN bits,
+# NaN with other payloads, infinities, denormals; nil with different words (still equal); booleans 0/1 and the words 2 against 1.
+function: 0x00869af0
+name: fn_00869af0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: a, kind: in, reg: ecx, size: 8, fields: [{name: v, offset: 0, kind: int, default: 5, edges: none}, {name: t, offset: 4, kind: int, default: 4, edges: none}]}
+  - {name: b, kind: in, reg: eax, size: 8, fields: [{name: v, offset: 0, kind: int, default: 5, edges: none}, {name: t, offset: 4, kind: int, default: 4, edges: none}]}
+capture: [eax]
+cases:
+  - {a: {v: 0, t: 0}, b: {v: 0, t: 0}}
+  - {a: {v: 7, t: 0}, b: {v: 9, t: 0}}
+  - {a: {v: 1, t: 1}, b: {v: 1, t: 1}}
+  - {a: {v: 0, t: 1}, b: {v: 0, t: 1}}
+  - {a: {v: 0, t: 1}, b: {v: 1, t: 1}}
+  - {a: {v: 2, t: 1}, b: {v: 1, t: 1}}
+  - {a: {v: "0x1000", t: 2}, b: {v: "0x1000", t: 2}}
+  - {a: {v: "0x1000", t: 2}, b: {v: "0x1004", t: 2}}
+  - {a: {v: "0x3f800000", t: 3}, b: {v: "0x3f800000", t: 3}}
+  - {a: {v: "0x3f800000", t: 3}, b: {v: "0x40000000", t: 3}}
+  - {a: {v: 0, t: 3}, b: {v: "0x80000000", t: 3}}
+  - {a: {v: "0x80000000", t: 3}, b: {v: 0, t: 3}}
+  - {a: {v: "0x7fc00000", t: 3}, b: {v: "0x7fc00000", t: 3}}
+  - {a: {v: "0x7fc00000", t: 3}, b: {v: "0xffc00000", t: 3}}
+  - {a: {v: "0x7f800000", t: 3}, b: {v: "0x7f800000", t: 3}}
+  - {a: {v: "0x7f800000", t: 3}, b: {v: "0xff800000", t: 3}}
+  - {a: {v: 1, t: 3}, b: {v: 1, t: 3}}
+  - {a: {v: 1, t: 3}, b: {v: 2, t: 3}}
+  - {a: {v: "0x3f800000", t: 3}, b: {v: "0x3f800001", t: 3}}
+  - {a: {v: "0x40400000", t: 3}, b: {v: "0x40400000", t: 4}}
+  - {a: {v: 5, t: 4}, b: {v: 5, t: 4}}
+  - {a: {v: 5, t: 4}, b: {v: 6, t: 4}}
+  - {a: {v: 5, t: 5}, b: {v: 5, t: 5}}
+  - {a: {v: 5, t: 5}, b: {v: 6, t: 5}}
+  - {a: {v: 5, t: 6}, b: {v: 5, t: 6}}
+  - {a: {v: 5, t: 6}, b: {v: 6, t: 6}}
+  - {a: {v: 5, t: 7}, b: {v: 5, t: 7}}
+  - {a: {v: 5, t: 7}, b: {v: 6, t: 7}}
+  - {a: {v: 5, t: 8}, b: {v: 5, t: 8}}
+  - {a: {v: 5, t: 8}, b: {v: 6, t: 8}}
+  - {a: {v: 5, t: 11}, b: {v: 5, t: 11}}
+  - {a: {v: 5, t: 11}, b: {v: 6, t: 11}}
+  - {a: {v: 5, t: 4}, b: {v: 5, t: 5}}
+  - {a: {v: 5, t: 5}, b: {v: 5, t: 6}}
+  - {a: {v: 1, t: 1}, b: {v: 1, t: 2}}
+  - {a: {v: 0, t: 0}, b: {v: 0, t: 3}}
+  - {a: {v: 0, t: 0}, b: {v: 0, t: 1}}
+  - {a: {v: "0x3f800000", t: 3}, b: {v: "0x3f800000", t: 2}}
