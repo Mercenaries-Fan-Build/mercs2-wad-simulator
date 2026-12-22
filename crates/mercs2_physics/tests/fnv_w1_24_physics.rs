@@ -288,6 +288,57 @@ fn fn_008cb820_convex_translate_support() {
     }
 }
 
+/// `0x8DF590`, the motion base constructor (`motion.rs`), the part the port has: the zero-flag path (byte +9 = 0xFF, the
+/// `push 0` of `0x8F6035`) with the state initialiser `0xA071D0`. Compared: the deactivation counter, the deactivation
+/// counts, the rotation (`0x88D070` in the exe), translation, com0, com1, rot0, rot1, comLocal, deltaAngle, objectRadius,
+/// the damping, the velocities, the deactivation references. Not compared, and so the function is "open": the vtable word
+/// and the word at +6 (no port field), the type byte at +8 (the derived constructor's, the port's Motion::new is the
+/// box one), inertiaAndMassInv at +0xC0 (the box's); the caller's max velocities at +0xBC..+0xBE are the exe's fill.
+/// The non-zero flag path (byte +9 = low nibble of (int)position.x) has no port item; its rows are counted, not compared.
+#[test]
+fn fn_008df590_motion_base_ctor_zero_flag() {
+    let v = load(include_str!("fn_vectors/008df590.vec"), "0x008df590");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (332, 0));
+    let mut zero_flag_rows = 0;
+    let mut nonzero_flag_rows = 0;
+    for c in ok {
+        let (out, pos_b, rot_b, flag_b) = (&c.outputs[0], &c.inputs[1], &c.inputs[2], &c.inputs[3]);
+        if word(flag_b, 0) & 0xFF != 0 {
+            nonzero_flag_rows += 1;
+            continue;
+        }
+        zero_flag_rows += 1;
+        let m = Motion::new(vec4(pos_b, 0), vec4(rot_b, 0), 0, 0, 0);
+        let snan = snan_row((0..4).map(|k| word(pos_b, 4 * k)).chain((0..4).map(|k| word(rot_b, 4 * k))));
+        assert_eq!(out[9], m.deactivation_integrate_counter, "case {} deactivation integrate counter", c.index);
+        assert_eq!(u16::from_le_bytes([out[0x0A], out[0x0B]]), m.deactivation_num_inactive_frames[0], "case {} deactivation frames 0", c.index);
+        assert_eq!(u16::from_le_bytes([out[0x0C], out[0x0D]]), m.deactivation_num_inactive_frames[1], "case {} deactivation frames 1", c.index);
+        for k in 0..3 {
+            check_lanes(out, 0x10 + 0x10 * k, &m.rotation[k], "rotation", c.index, snan);
+        }
+        check_lanes(out, 0x40, &m.translation, "translation", c.index, snan);
+        check_lanes(out, 0x50, &m.com0, "com0", c.index, snan);
+        check_lanes(out, 0x60, &m.com1, "com1", c.index, snan);
+        check_lanes(out, 0x70, &m.rot0, "rot0", c.index, snan);
+        check_lanes(out, 0x80, &m.rot1, "rot1", c.index, snan);
+        check_lanes(out, 0x90, &m.com_local, "comLocal", c.index, snan);
+        check_lanes(out, 0xA0, &m.delta_angle, "deltaAngle", c.index, snan);
+        assert_eq!(word(out, 0xB0), m.object_radius.to_bits(), "case {} objectRadius", c.index);
+        assert_eq!(word(out, 0xB4), m.linear_damping.to_bits(), "case {} linear damping", c.index);
+        assert_eq!(word(out, 0xB8), m.angular_damping.to_bits(), "case {} angular damping", c.index);
+        assert_eq!(out[0xBC..0xD0], [0xCD; 20], "case {} bytes the base constructor does not write", c.index);
+        check_lanes(out, 0xD0, &m.linear_velocity, "linear velocity", c.index, snan);
+        check_lanes(out, 0xE0, &m.angular_velocity, "angular velocity", c.index, snan);
+        check_lanes(out, 0xF0, &m.deactivation_ref_position[0], "deactivation ref position 0", c.index, snan);
+        check_lanes(out, 0x100, &m.deactivation_ref_position[1], "deactivation ref position 1", c.index, snan);
+        assert_eq!(word(out, 0x110), m.deactivation_ref_orientation[0], "case {} deactivation ref orientation 0", c.index);
+        assert_eq!(word(out, 0x114), m.deactivation_ref_orientation[1], "case {} deactivation ref orientation 1", c.index);
+    }
+    assert!(zero_flag_rows > 0, "no zero-flag rows: the compared path was not reached");
+    assert!(nonzero_flag_rows > 0, "no non-zero-flag rows: the open path was not reached");
+}
+
 /// `0x8A8200`, `BoxShape::support` (`shape.rs`): the half extents take the sign bit of the direction lane by lane, the
 /// id is 8, 4, 2 for a resulting x, y, z strictly below zero (−0 and NaN give no bit), and out.w is bits(id | 0x3F000000).
 #[test]
