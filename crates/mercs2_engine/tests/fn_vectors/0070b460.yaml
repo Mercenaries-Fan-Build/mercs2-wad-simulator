@@ -1,0 +1,19 @@
+name: "blend channel rebase from a source record, 0x70B460 (BlendChannel::rebase, projection.rs:145)"
+function: 0x0070b460
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+# Reads: edx = the channel C, eax = the source record S (params at S+0x40..+0x64), [esp+4] = seconds (f32).
+# Writes: [C+0x150] = 0.0 (XORPS, 0x70B460-0x70B468); [C+0x154] = seconds (0x70B470-0x70B47E).
+#   from (C+0x70) takes S's ten params (0x70B480-0x70B4B9), unless from == S (JZ 0x70B4BC: then unchanged).
+#   out (C+0xE0) takes S's ten params (0x70B4C6-0x70B4FF), unless out == S (JZ 0x70B502).
+# Returns with RET 4. Callee-free; no globals.
+# The caller 0x70B0A0 (the set) passes S = C+0xE0 (out), so from := out and the out copy is the aliased skip. A
+# separate source buffer (below) takes both copies; the port's rebase takes its source by value, so the aliased
+# skips are equal to the copies (the memory already holds the value).
+args:
+  - {name: c, kind: this, reg: edx, size: 0x160}
+  - {name: s, kind: in, size: 0x68, reg: eax}
+  - {name: seconds, kind: f32, min: -10, max: 10}
+capture: [this]
+generate: {seed: 11, count: 200, edges: true}
