@@ -1,0 +1,57 @@
+name: weapon event queue subscribe, 0x4F4190 (the u16 subscribed mask at 0x127194C)
+function: 0x004f4190
+convention: cdecl
+fpu_cw: 0x027F
+# Reads: [0x127194C], the queue's subscribed mask (u16). Writes: [0x127194C] = mask | bit of the lowest clear bit, only when
+# one is clear. Returns eax = NOT index of that bit (`~index`), or 0 when all 16 bits are set. No stack argument; ret pops 0.
+args:
+  - {name: mask, kind: global, address: 0x0127194C, size: 2}
+capture: [eax, "mem:0x0127194C:2"]
+cases:
+  - {mask: "0000"}
+  - {mask: "0100"}
+  - {mask: "0200"}
+  - {mask: "0400"}
+  - {mask: "0800"}
+  - {mask: "1000"}
+  - {mask: "2000"}
+  - {mask: "4000"}
+  - {mask: "8000"}
+  - {mask: "0300"}
+  - {mask: "0700"}
+  - {mask: "0f00"}
+  - {mask: "1f00"}
+  - {mask: "3f00"}
+  - {mask: "7f00"}
+  - {mask: "ff00"}
+  - {mask: "ff01"}
+  - {mask: "ff03"}
+  - {mask: "ff0f"}
+  - {mask: "ff1f"}
+  - {mask: "ff3f"}
+  - {mask: "ff7f"}
+  - {mask: "ffff"}
+  - {mask: "feff"}
+  - {mask: "fcff"}
+  - {mask: "f8ff"}
+  - {mask: "f0ff"}
+  - {mask: "e0ff"}
+  - {mask: "c0ff"}
+  - {mask: "80ff"}
+  - {mask: "00ff"}
+  - {mask: "fffe"}
+  - {mask: "fffc"}
+  - {mask: "fff8"}
+  - {mask: "fff0"}
+  - {mask: "ffe0"}
+  - {mask: "ffc0"}
+  - {mask: "ff80"}
+  - {mask: "ff00"}
+  - {mask: "fe00"}
+  - {mask: "fc00"}
+  - {mask: "f800"}
+  - {mask: "f000"}
+  - {mask: "e000"}
+  - {mask: "c000"}
+  - {mask: "8000"}
+generate: {seed: 17, count: 300}
