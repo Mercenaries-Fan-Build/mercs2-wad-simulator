@@ -53,11 +53,23 @@ fn fn_00583480_point_segment_distance_squared() {
     let v = load(include_str!("fn_vectors/00583480.vec"), "0x00583480");
     let (ok, other) = returned(&v);
     assert_eq!((ok.len(), other), (181, 0));
+    let (mut behind, mut between, mut beyond) = (0, 0, 0);
     for c in ok {
         let (b, a, s) = (vec3(&c.inputs[0], 0), vec3(&c.inputs[1], 0), vec3(&c.inputs[2], 0));
         let got = point_segment_distance_squared(a, b, s);
         assert!(same_f32(c.output_u32(0), got), "case {}: exe {:#x} port {:#x}", c.index, c.output_u32(0), got.to_bits());
+        let (d, e) = (b - s, a - s);
+        let dot = (d.x * e.x + d.z * e.z) + d.y * e.y;
+        let length = (d.x * d.x + d.z * d.z) + d.y * d.y;
+        if dot <= 0.0 {
+            behind += 1;
+        } else if length > dot {
+            between += 1;
+        } else {
+            beyond += 1;
+        }
     }
+    assert!(behind > 5 && between > 5 && beyond > 5, "branches reached: behind {behind} between {between} beyond {beyond}");
 }
 
 /// `0x583740`: the point of a line nearest to a point. The direction of length 0 (case 0) and the rest are both reached.
@@ -66,8 +78,14 @@ fn fn_00583740_nearest_on_line() {
     let v = load(include_str!("fn_vectors/00583740.vec"), "0x00583740");
     let (ok, other) = returned(&v);
     assert_eq!((ok.len(), other), (182, 0));
+    let (mut flat, mut line) = (0, 0);
     for c in ok {
         let (d, p, o) = (vec3(&c.inputs[0], 0), vec3(&c.inputs[1], 0), vec3(&c.inputs[2], 0));
+        if (d.x * d.x + d.y * d.y) + d.z * d.z > 0.0 {
+            line += 1;
+        } else {
+            flat += 1;
+        }
         let got = nearest_on_line(d, p, o);
         let out = &c.outputs[0];
         for (i, g) in [got.x, got.y, got.z].into_iter().enumerate() {
@@ -75,6 +93,7 @@ fn fn_00583740_nearest_on_line() {
             assert!(same_f32(exe, g), "case {} word {i}: exe {exe:#x} port {:#x}", c.index, g.to_bits());
         }
     }
+    assert!(flat >= 1 && line > 5, "branches reached: length not above 0 {flat}, above {line}");
 }
 
 /// `0x583920`: how well one record fits another. Every branch of the weights and of the picker is reached (the cases are
@@ -84,10 +103,21 @@ fn fn_00583920_record_fit() {
     let v = load(include_str!("fn_vectors/00583920.vec"), "0x00583920");
     let (ok, other) = returned(&v);
     assert_eq!((ok.len(), other), (160, 0));
+    // [first weight: unset, equal, unequal], [second weight: unset, equal, unequal], [picker: out of range, pair 0, pair > 0]
+    let (mut first, mut second, mut pick) = ([0; 3], [0; 3], [0; 3]);
     for c in ok {
         let words = |b: &[u8]| [word(b, 0), word(b, 4), word(b, 8)];
-        let got = record_fit(words(&c.inputs[0]), words(&c.inputs[1]));
+        let (a, b) = (words(&c.inputs[0]), words(&c.inputs[1]));
+        let got = record_fit(a, b);
         assert_eq!(c.output_u32(0), got.to_bits(), "case {}", c.index);
+        let class = |x: u32, y: u32| if (x as i32) <= 1 || (y as i32) <= 1 { 0 } else if x == y { 1 } else { 2 };
+        first[class(a[0], b[0])] += 1;
+        second[class(a[1], b[1])] += 1;
+        let k = b[2].wrapping_sub(1);
+        pick[if k > 3 { 0 } else if (a[2] >> (2 * k)) & 3 == 0 { 1 } else { 2 }] += 1;
+    }
+    for (name, counts) in [("first", first), ("second", second), ("pick", pick)] {
+        assert!(counts.iter().all(|&n| n > 0), "{name} weight branches reached: {counts:?}");
     }
 }
 
