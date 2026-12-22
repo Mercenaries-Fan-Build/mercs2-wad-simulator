@@ -7,7 +7,8 @@
 #   Globals read: 0x00DFDB5C = -1.0 (the "no difference" word), 0x00B9B664 = 1.0, 0x00B92874 = 2.0, all read from the image.
 #   [0x01175E54] the AI manager: 0x591A60 walks its viewers (count at +0x4BC, entries 0x54 apart from +0x454) and answers
 #   whether any of them has the position in its cone (0x583E90). With no viewer the answer is 0 and the pause doubles
-#   (0x587CCD, MULSS by 2.0). With a viewer the pause is as the record says (JNZ 0x587CD5).
+#   (0x587CCD, MULSS by 2.0). With a viewer who sees him the pause is as the record says (JNZ 0x587CD5); the one viewer of
+#   these rows (count 1) is zero-filled and sees nobody, so all are doubled: the seen answer is 00587bc0_seen.yaml.
 # Writes: [esp+0x10] = on, [esp+0x14] = off.
 # Branches reached: eax != 0 (every row); single = 1 (field single = 1) and 0; on_close == -1 and not (explicit and generated);
 #   off_close == -1 and not; t < 0, 0 <= t <= 1, t > 1 (min/range/dist generated across them); no viewer (count 0) and a viewer.
