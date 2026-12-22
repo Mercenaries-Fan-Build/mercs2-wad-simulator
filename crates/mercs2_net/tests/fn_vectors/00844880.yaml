@@ -1,0 +1,12 @@
+name: "0x844880: init of a 0x14-byte record (ecx = record)"
+function: 0x00844880
+convention: thiscall
+fpu_cw: 0x027F
+# Entry: ecx = the record. Reads nothing. Writes +0 = 0, +4 = 1, +8 = 0, +0xC = 0.0f (movss of xmm0 = 0), +0x10 = 0; returns eax = the record.
+# One branch-free path: any case reaches every instruction. The buffer is 0x20 bytes so the bytes after +0x14 show nothing else is written.
+args:
+  - {name: ecx, kind: this, size: 0x20}
+capture: [eax, "out:ecx"]
+cases:
+  - {}
+generate: {seed: 0x844880, count: 20, edges: true}
