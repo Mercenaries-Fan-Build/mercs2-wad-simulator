@@ -1,0 +1,24 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x0083ef80
+# name: streamed chunk, block size of one channel, 0x83EF80 (FUN_0083ef80)
+# spec_sha256: b9f4a4a7e2aad3ca0bc9674baef6bb71f97406458659db21f18a19d45338caff
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: ch:int,memo:global24@0x00dfe51c
+# captures: eax,mem:0x00DFE51C:24
+# cases: 10
+0	returned	-	01000000,ffffffffffffffffffffffffffffffffffffffffffffffff	24000000,24000000ffffffffffffffffffffffffffffffffffffffff
+1	returned	-	02000000,ffffffffffffffffffffffffffffffffffffffffffffffff	48000000,ffffffff48000000ffffffffffffffffffffffffffffffff
+2	returned	-	03000000,ffffffffffffffffffffffffffffffffffffffffffffffff	6c000000,ffffffffffffffff6c000000ffffffffffffffffffffffff
+3	returned	-	04000000,ffffffffffffffffffffffffffffffffffffffffffffffff	90000000,ffffffffffffffffffffffff90000000ffffffffffffffff
+4	returned	-	05000000,ffffffffffffffffffffffffffffffffffffffffffffffff	b4000000,ffffffffffffffffffffffffffffffffb4000000ffffffff
+5	returned	-	06000000,ffffffffffffffffffffffffffffffffffffffffffffffff	d8000000,ffffffffffffffffffffffffffffffffffffffffd8000000
+6	returned	-	07000000,ffffffffffffffffffffffffffffffffffffffffffffffff	00000000,ffffffffffffffffffffffffffffffffffffffffffffffff
+7	returned	-	0c000000,ffffffffffffffffffffffffffffffffffffffffffffffff	00000000,ffffffffffffffffffffffffffffffffffffffffffffffff
+8	returned	-	09000000,ffffffffffffffffffffffffffffffffffffffffffffffff	00000000,ffffffffffffffffffffffffffffffffffffffffffffffff
+9	returned	-	08000000,ffffffffffffffffffffffffffffffffffffffffffffffff	00000000,ffffffffffffffffffffffffffffffffffffffffffffffff
