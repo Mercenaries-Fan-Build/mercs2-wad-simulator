@@ -1666,9 +1666,11 @@ pub trait EngineHost {
     fn report_finish(&mut self, success: bool) {
         let _ = success;
     }
-    /// `Report.GetInfractions()` — the pending infraction count for the active report's faction.
-    fn report_infractions(&self) -> i64 {
-        0
+    /// `Report.GetInfractions(reporter)` (`0x5E0720`): the reporter's record as the seven `(key, [a, b])` entries in the
+    /// exe's emit order, `b` being what the shipped script reads as `[2]`; `None` when no record is found (the exe pushes nil).
+    fn report_infractions(&self, reporter: u64) -> Option<Vec<(&'static str, [f32; 2])>> {
+        let _ = reporter;
+        None
     }
 
     // The stringly-keyed player-mode store that used to live here (`player_set_mode` / `player_mode` /
