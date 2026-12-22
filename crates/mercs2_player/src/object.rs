@@ -159,14 +159,173 @@ pub struct ScopeObject {
 }
 
 /// The survival-mode pair at `player+0x180`/`+0x198`, written through `FUN_006A2340`. Confidence **L**
-/// — the *presence* of a pair is read; which half means what is positional.
+/// — the *presence* of a pair is read; which half means what is positional. `level` and `pulse` are the two floats
+/// `0x006A16C0` reads and writes beside them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SurvivalState {
     /// `+0x180`.
     pub enabled: bool,
+    /// `+0x190`: the value `0x006A16C0` puts in the light's `+0x34` (`0x006A17C6`, `0x006A181E`).
+    pub level: f32,
+    /// `+0x194`: the clock of the pulse `0x006A1650` runs, seconds.
+    pub pulse: f32,
     /// `+0x198`.
     pub secondary: bool,
 }
+
+impl SurvivalState {
+    /// `0x006A1650`: add `dt` to the pulse clock `+0x194` and answer the pulse at the new time `t`: `v` is the square of
+    /// `t` below 0.3 (`[0x00B9B688]`) and the square of `0.6 - t` below 0.6 (`[0x00D2D840]`), and the answer is
+    /// `1.0 - 0.09 / (v + 0.09)` (`[0x00BEAC4C]`, `[0x00B9B664]`). From 0.6 on, and for a NaN, the clock starts again at 0
+    /// (`0x006A16AE`) and the answer is 0.
+    pub fn advance_pulse(&mut self, dt: f32) -> f32 {
+        let t = dt + self.pulse;
+        self.pulse = t;
+        let v = if PULSE_HALF > t {
+            t * t
+        } else if PULSE_PERIOD > t {
+            let left = PULSE_PERIOD - t;
+            left * left
+        } else {
+            self.pulse = 0.0;
+            return 0.0;
+        };
+        1.0 - PULSE_KNEE / (v + PULSE_KNEE)
+    }
+}
+
+/// `[0x00B9B688]`.
+const PULSE_HALF: f32 = f32::from_bits(0x3E99_999A);
+/// `[0x00D2D840]`.
+const PULSE_PERIOD: f32 = f32::from_bits(0x3F19_999A);
+/// `[0x00BEAC4C]`.
+const PULSE_KNEE: f32 = f32::from_bits(0x3DB8_51EC);
+/// `[0x00B984B8]`, -0.1: the scale of the view's value and its lower bound.
+const VIEW_SCALE: f32 = f32::from_bits(0xBDCC_CCCD);
+/// `[0x00B97EEC]`, 0.01: the view value's upper bound, and the size below which it is 0.
+const VIEW_SMALL: f32 = f32::from_bits(0x3C23_D70A);
+/// `[0x00B9B700]`: the light's scale and upper bound while `+0x180` is set.
+const LIGHT_SCALE: f32 = 5.0;
+
+/// The `PgPlayer::Mode` classes of the exe, named by the PC vtable whose `+0x18` answers the class's hash and whose
+/// `+0x38` answers its priority. The names are `pandemic_hash_m2` matches of the hash; the satellite-scan and PDA-map
+/// classes are named from the functions that make them (`0x006A94A9`, `0x006A1EF9`), their hashes matching no name tried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModeClass {
+    /// Vtable `0x00BB3B08`.
+    Minigame,
+    /// Vtable `0x00BCE578`.
+    SatelliteScan,
+    /// Vtable `0x00BCE5D0`.
+    FreeCam,
+    /// Vtable `0x00BCE628`.
+    Ui,
+    /// Vtable `0x00BCE680`.
+    PdaMap,
+    /// Vtable `0x00BCE6D8`.
+    Cinematic,
+    /// Vtable `0x00BCE730`.
+    Binoculars,
+    /// Vtable `0x00BCE788`.
+    Human,
+    /// Vtable `0x00BCE7E0`.
+    EnterSeat,
+    /// Vtable `0x00BCE838`.
+    Seated,
+    /// Vtable `0x00BCE890`.
+    Loading,
+}
+
+impl ModeClass {
+    /// Slot `+0x18`: the class's hash.
+    pub const fn name_hash(self) -> u32 {
+        match self {
+            ModeClass::Minigame => 0xBBDF_8DF6,
+            ModeClass::SatelliteScan => 0x1103_5CD3,
+            ModeClass::FreeCam => 0x0714_CA88,
+            ModeClass::Ui => 0x8EC8_3583,
+            ModeClass::PdaMap => 0x5AF6_7F59,
+            ModeClass::Cinematic => 0xB8CB_300C,
+            ModeClass::Binoculars => 0xA033_2C77,
+            ModeClass::Human => 0xAD43_1BF0,
+            ModeClass::EnterSeat => 0xAAD0_ABAE,
+            ModeClass::Seated => 0xC907_61F9,
+            ModeClass::Loading => 0x96FB_0F27,
+        }
+    }
+
+    /// Slot `+0x38`: the priority the mode list is ordered by.
+    pub const fn priority(self) -> i32 {
+        match self {
+            ModeClass::PdaMap => 0x18,
+            ModeClass::SatelliteScan => 0x17,
+            ModeClass::FreeCam => 0x16,
+            ModeClass::Ui => 0x15,
+            ModeClass::Binoculars => 0x14,
+            ModeClass::Loading => 0x13,
+            ModeClass::Cinematic => 0x12,
+            ModeClass::Minigame => 0x10,
+            ModeClass::Human => 0x0E,
+            ModeClass::Seated => 0x0D,
+            ModeClass::EnterSeat => -1,
+        }
+    }
+
+    /// Slot `+0x40` of the satellite-scan, PDA-map and binocular classes, `0x0069F760`: the two floats it writes out,
+    /// both 0. `0x006A1CD0` stores them at `player+0x114` / `+0x118`, the reticle's place. The other classes answer this
+    /// slot with another function (`0x0053C8C0`), which is not ported: `None`.
+    pub const fn reticle_place(self) -> Option<[f32; 2]> {
+        match self {
+            ModeClass::SatelliteScan | ModeClass::PdaMap | ModeClass::Binoculars => Some([0.0, 0.0]),
+            _ => None,
+        }
+    }
+}
+
+/// One `PgPlayer::Mode` object, as the player's list holds it. Its `+0x08` (the next object of the list) is the order of
+/// [`PlayerObject::modes`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mode {
+    /// Stands for the object's address: what `+0x04` of another object names. Not 0.
+    pub id: u32,
+    /// `+0x00`: the vtable.
+    pub class: ModeClass,
+    /// `+0x04`: the mode this one belongs to, 0 for none (`0x006A0570` makes it 0 on the modes it queues).
+    pub owner: u32,
+    /// `+0x18`, a byte; read on the UI mode (`0x0069F861`).
+    pub byte_18: bool,
+}
+
+impl Mode {
+    /// Slot `+0x28`. The UI class's `0x0069F860` answers 0 when `+0x18` is set, else 1.0 (`[0x00B9B664]`); the other
+    /// classes' `0x0078F600` answers 1.0.
+    pub fn slot_28(&self) -> f32 {
+        if self.class == ModeClass::Ui && self.byte_18 {
+            0.0
+        } else {
+            1.0
+        }
+    }
+}
+
+/// One entry of the player's waiting mode changes: `+0x1C0 + 4*n`, with bit `n` of the byte at `+0x1E0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModeChange {
+    pub mode: Mode,
+    /// The `+0x1E0` bit: `0x006A0570` sets it for a mode to be added, `0x006A05B0` leaves it clear.
+    pub add: bool,
+}
+
+/// The event `0x006A0610` sends (`0x004C9E70`): the player's `+0x1C`, the mode's hash and the event's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModeEvent {
+    pub player: u64,
+    pub mode: u32,
+    pub event: u32,
+}
+
+/// The third word of the event a mode's arrival sends (`0x006A067D`).
+pub const MODE_ADDED_EVENT: u32 = 0x9DA9_7065;
 
 /// The per-player vehicle-disguise sub-struct based at `player+0x3A8`.
 ///
@@ -212,6 +371,20 @@ pub struct PlayerDisguise {
     pub has_disguised: bool,
     /// The `0x006AC440` start has been run for this object (the mapper's `Enter`, `0x006AA900`, is not ported).
     pub entered: bool,
+}
+
+impl PlayerDisguise {
+    /// `0x0069F6C0`, the object's constructor: its eight entries empty (`0x0069F6A0` each), the reset `0x006ABAB0`
+    /// ([`crate::disguise::init`]), bit 3 of `+0x90` clear and `+0x88` / `+0x8C` 0. The threshold and ramp times are not
+    /// written by it. The three words it zeroes at `+0x94`, `+0x98` and `+0x9C` (a byte) are not held here.
+    pub fn construct() -> PlayerDisguise {
+        let mut p = PlayerDisguise::default();
+        crate::disguise::init(&mut p);
+        p.flag_bit3 = false;
+        p.field_430 = 0;
+        p.field_434 = 0;
+        p
+    }
 }
 
 /// One of the eight 12-byte list entries at `+0x1C` of the disguise object: the guid, the value `0x006ABC00` compares
@@ -365,14 +538,13 @@ pub struct PlayerObject {
     /// `+0x450` — widget-type hash, compared against [`PDA_WIDGET_TYPE_HASH`]. **H**.
     pub widget_type: u32,
 
-    // ===== Present-and-inert: read in retail, no implemented consumer =====
-    /// `+0x04` — head of a list walked `while (p) p = *(p+8)` in `FUN_006A4060` (`0x006A417E`).
-    /// Confidence **L**; the walk's callee `FUN_006A4370` is unimplemented, so this stays 0 rather
-    /// than being guessed at.
-    pub list_head: u64,
-    /// `+0x1BC` — attachment/child count bounding a second pass in `FUN_006A4060` (`0x006A41F7`,
-    /// `0x006A42F8`). Confidence **L**; same reasoning as [`list_head`](Self::list_head).
-    pub attachment_count: u32,
+    // ===== Modes =====
+    /// `+0x04` — the player's `PgPlayer::Mode` objects, highest priority first: the head at `+0x04`, each next at the
+    /// object's `+0x08`. `FUN_006A4060` walks it (`0x006A417E`).
+    pub modes: Vec<Mode>,
+    /// `+0x1BC` (the count), `+0x1C0` (the objects) and `+0x1E0` (a bit each) — the mode changes waiting to be applied,
+    /// which `FUN_006A4060` also walks (`0x006A41F7`, `0x006A42F8`). The exe's array has room for 8.
+    pub mode_changes: Vec<ModeChange>,
 }
 
 /// The `player+0x66` mode byte. A newtype rather than an enum, because **only one value is known** and
@@ -437,8 +609,8 @@ impl Default for PlayerObject {
             retry_position: None,
             target_markers: Vec::new(),
             widget_type: 0,
-            list_head: 0,
-            attachment_count: 0,
+            modes: Vec::new(),
+            mode_changes: Vec::new(),
         }
     }
 }
@@ -479,6 +651,156 @@ impl PlayerObject {
         }
         self.scope_object = Some(ScopeObject { enabled: false, flag, params, param_28, flag_2c });
         println!("[unported] 0x006A0570 the call on the new +0x1B8 object made by 0x006A2120");
+    }
+
+    /// `0x006A0610`: put `mode` in the list behind every mode of the same or a higher priority (slot `+0x38`, signed,
+    /// `0x006A064B`) and answer the event it sends for it (`0x006A0671`..`0x006A0685`).
+    pub fn insert_mode(&mut self, mode: Mode) -> ModeEvent {
+        let at = self.modes.iter().position(|m| m.class.priority() < mode.class.priority()).unwrap_or(self.modes.len());
+        self.modes.insert(at, mode);
+        ModeEvent { player: self.guid, mode: mode.class.name_hash(), event: MODE_ADDED_EVENT }
+    }
+
+    /// `0x006A05B0`: queue `mode` for removal. When it has no owner, every mode of the list it owns is queued after it
+    /// (`0x006A05E0`..`0x006A05F2`); a mode with an owner tells the owner through slot `+0x1C`, which does nothing in
+    /// every class (`0x009AB820`).
+    pub fn queue_mode_removal(&mut self, mode: Mode) {
+        self.mode_changes.push(ModeChange { mode, add: false });
+        if mode.owner == 0 {
+            let owned: Vec<Mode> = self.modes.iter().filter(|m| m.owner == mode.id).copied().collect();
+            for child in owned {
+                self.queue_mode_removal(child);
+            }
+        }
+    }
+
+    /// What `0x006A4370` does to the player for one mode it frees: the field that points at it becomes 0. The port's
+    /// fields are found by the mode's class: `+0x1A8` the PDA map, `+0x1AC` the satellite scan, `+0x1B4` the cinematic
+    /// mode, `+0x1B8` the binoculars.
+    fn forget_mode(&mut self, mode: Mode) {
+        match mode.class {
+            ModeClass::PdaMap => self.pda_map = PdaMapMode::default(),
+            ModeClass::SatelliteScan => self.satellite = SatelliteScan::default(),
+            ModeClass::Cinematic => self.cinematic_depth = 0,
+            ModeClass::Binoculars => self.scope_object = None,
+            _ => {}
+        }
+        println!("[unported] 0x006A4370 freeing a player mode: the camera of slot +0x24 (0x0070F5E0) and the mode's exit, slot +0x14");
+    }
+
+    /// `0x006A0270`: what `Player.DestroyPlayer` does to the record before dropping it. A remote player loses its
+    /// viewport and remote flag; a local one with a local id (`+0x28` not negative) its local id and viewport. Every
+    /// mode of the list and of the waiting changes is freed (the exe leaves the freed pointers in place; the port empties
+    /// both), the GPS road path is deleted and `0x006A7A40` takes the target marker `+0x454`.
+    pub fn leave(&mut self) {
+        if self.remote {
+            println!("[unported] 0x004FB600 on [0x00ED3B1C] and the record's +0x38, called by 0x006A0270");
+            self.viewport = NOT_JOINED;
+            self.remote = false;
+        } else if self.local_id >= 0 {
+            println!("[unported] 0x004FB600 on [0x00ED3B1C] and the record's +0x38, called by 0x006A0270");
+            self.local_id = -1;
+            self.viewport = NOT_JOINED;
+        }
+        let listed = std::mem::take(&mut self.modes);
+        for mode in listed {
+            self.forget_mode(mode);
+        }
+        let waiting = std::mem::take(&mut self.mode_changes);
+        for change in waiting {
+            self.forget_mode(change.mode);
+        }
+        println!("[unported] 0x006A0270: the bit sets at +0x248 and +0x254, +0x260, +0x2E8 and the list at +0x380");
+        self.gps_path = None;
+        self.target_markers.clear();
+        println!("[unported] 0x006A7A40 the message it builds after clearing +0x454");
+    }
+
+    /// `0x006A5960`: ask the first mode of the list for its object (slot `+0x48`) and answer that object's slot `+0x10`.
+    /// No mode, or a mode with no object (every class but the seated one, whose `0x009933D0` answers `+0x14`): 0. The
+    /// seated mode's object is not ported: `None`.
+    pub fn head_mode_value_10(&self) -> Option<u32> {
+        self.head_mode_value("0x006A5960", "+0x10")
+    }
+
+    /// `0x006A5980`: as `0x006A5960` with slot `+0x14` of the object.
+    pub fn head_mode_value_14(&self) -> Option<u32> {
+        self.head_mode_value("0x006A5980", "+0x14")
+    }
+
+    fn head_mode_value(&self, at: &str, slot: &str) -> Option<u32> {
+        match self.modes.first() {
+            Some(m) if m.class == ModeClass::Seated => {
+                println!("[unported] {at} slot {slot} of the object at +0x14 of the seated mode");
+                None
+            }
+            _ => Some(0),
+        }
+    }
+
+    /// `0x006A59A0`: ask the first mode of the list for its object (slot `+0x4C`) and hand that object's slot `+0x1C` the
+    /// attached character (`+0x20`) and `value`. With no mode or no object nothing happens: `Some`. The seated mode's
+    /// object is not ported: `None`.
+    pub fn tell_head_mode(&self, value: u32) -> Option<()> {
+        if self.modes.first().is_some_and(|m| m.class == ModeClass::Seated) {
+            println!("[unported] 0x006A59A0 slot +0x1C of the object at +0x14 of the seated mode, with the character 0x{:X} and 0x{value:X}", self.character);
+            return None;
+        }
+        Some(())
+    }
+
+    /// The view block `0x006A16C0` works on, of the array at `[0x011761B0]`: a remote player's is `+0x2C` plus 3, a
+    /// joined local player's 0, a local player that has not joined -1. `None` from 5 on: the function does nothing
+    /// (`0x006A16DF`).
+    pub fn effect_view(&self) -> Option<i32> {
+        let view = if self.remote {
+            i32::from(self.slot) + 3
+        } else if self.viewport >= 0 {
+            0
+        } else {
+            -1
+        };
+        (view < 5).then_some(view)
+    }
+
+    /// `0x006A16C0`, `dt` seconds: `view_level` is `+0x618` of the player's view block ([`Self::effect_view`]) and
+    /// `light` `+0x34` of the object at `[[[0x00E7ADFC]+0x104]+0x190]`; the exe returns at once when that object is null.
+    ///
+    /// With `+0x180` clear and the view's value not 0: the value becomes the pulse times -0.1 (`[0x00B984B8]`), kept in
+    /// -0.1..0.01, and 0 with the pulse clock restarted when its size is below 0.01; `light` takes `+0x190`. With `+0x180`
+    /// set it runs only when `+0x198` is set too: the value is kept the same way but not zeroed, and `light` takes `+0x190`
+    /// when that is above 5 times the pulse, else 5 times the pulse, at most 5.
+    pub fn survival_effect(&mut self, dt: f32, view_level: &mut f32, light: &mut f32) {
+        if self.effect_view().is_none() {
+            return;
+        }
+        if !self.survival.enabled {
+            if *view_level == 0.0 {
+                return;
+            }
+            let scaled = self.survival.advance_pulse(dt) * VIEW_SCALE;
+            // 0x006A1743..0x006A1789: two compares, a NaN kept, as `clamp` keeps it.
+            let mut level = scaled.clamp(VIEW_SCALE, VIEW_SMALL);
+            // 0x006A1797: fabs (0x00401750).
+            if VIEW_SMALL > level.abs() {
+                level = 0.0;
+                self.survival.pulse = 0.0;
+            }
+            *view_level = level;
+            *light = self.survival.level;
+        } else if self.survival.secondary {
+            let pulse = self.survival.advance_pulse(dt);
+            let scaled = pulse * VIEW_SCALE;
+            *view_level = scaled.clamp(VIEW_SCALE, VIEW_SMALL);
+            let lit = pulse * LIGHT_SCALE;
+            *light = if self.survival.level > lit {
+                self.survival.level
+            } else if lit > LIGHT_SCALE {
+                LIGHT_SCALE
+            } else {
+                lit
+            };
+        }
     }
 
     /// `Player.InCinematicMode` — the mode at `+0x1B4` exists (`0x005DC146`).
