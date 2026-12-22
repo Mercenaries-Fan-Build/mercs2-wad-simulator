@@ -1,0 +1,44 @@
+# FUN_005C7040 (pc-v10, 0x5C7040..0x5C7143, 259 bytes): the name-or-hash reader the Net.SendEvent_* bindings call.
+# It returns the Pandemic name hash of its string (0x824270, run as code) unless the string is exactly 10 characters,
+# `0`, `x` or `X`, then 8 hexadecimal digits (either case): then it returns those digits as a number.
+#
+# Convention: cdecl, one stack argument, the char pointer (`mov ebx,[esp+8]` after `push ebx`); eax = the result. `ret`
+# pops 0. The hash function takes the pointer in edx. `tolower` is the C runtime's (the import at [0xB0536C]):
+# `libraries: [msvcr80.dll]` with `imports: auto`, so the run needs `--dump <mid-mission dump>`.
+#
+# PROVEN from the disassembly:
+#   0x5C7048  edx = ptr; call 0x824270; ebp = hash
+#   0x5C7051  count the bytes to the NUL; cmp length,10 ; jne return hash                      B1 length not 10
+#   0x5C7069  cmp byte [ptr],0x30 ; jne return hash                                               B2 first char not '0'
+#   0x5C706E  tolower(ptr[1]) == 0x78 else return hash                                            B3 second char not x/X
+#   0x5C70xx  for i in 2..10: c = tolower(ptr[i]); not ('0'..'9') and not ('a'..'f') -> return hash   B4 a non-hex digit
+#   all eight digits hex: the value is the digits read as base 16 (weights 1, 16, ... from the last digit)   B5
+# Cases: "abc" (B1), "" (B1), "0x12345678", "0X1A2b3C4d", "0xFFFFFFFF", "0x00000000" (B5), "0x1234567g" and
+# "0x/0000000", "0x:0000000", "0x`0000000" (B4: the characters either side of the digit ranges), "0x123456789" (11
+# characters), "0123456789" (B3), "1x12345678" (B2), "0y12345678" (B3).
+function: 0x005c7040
+name: fn_005c7040
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+args:
+  - {name: s, kind: in, size: 16}
+capture: [eax]
+cases:
+  - {s: "61626300000000000000000000000000"}
+  - {s: "00000000000000000000000000000000"}
+  - {s: "30783132333435363738000000000000"}
+  - {s: "30583141326233433464000000000000"}
+  - {s: "30784646464646464646000000000000"}
+  - {s: "30783030303030303030000000000000"}
+  - {s: "30783132333435363767000000000000"}
+  - {s: "30782f30303030303030000000000000"}
+  - {s: "30783a30303030303030000000000000"}
+  - {s: "30786030303030303030000000000000"}
+  - {s: "30783132333435363738390000000000"}
+  - {s: "30313233343536373839000000000000"}
+  - {s: "31783132333435363738000000000000"}
+  - {s: "30793132333435363738000000000000"}
+  - {s: "30786162636465666100000000000000"}
+  - {s: "30784142434445464100000000000000"}
