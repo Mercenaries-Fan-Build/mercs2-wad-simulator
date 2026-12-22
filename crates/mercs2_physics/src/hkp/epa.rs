@@ -1043,6 +1043,359 @@ fn fallback(shape_a: &dyn ConvexShape, shape_b: &dyn ConvexShape, t: &Transform,
     out[4..8].copy_from_slice(&p.sa);
 }
 
+/// A face of a polytope as `0x943CA0` reads it: the unit normal (`+0x00`, w at `+0x0C`) and the plane distance (`+0x40`)
+/// of the 0x50-byte record at `poly + 0xF70 + 0x50·k`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FacePlane {
+    pub n: Vec4,
+    pub d: f32,
+}
+
+/// What `0x943CA0` writes: `dir` the four lanes of its third argument, `a` and `b` the faces its fourth and fifth
+/// arguments name (the indices into the two face lists; `None` where the slot still holds the face it came in with).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FacePair {
+    pub dir: Vec4,
+    pub a: Option<usize>,
+    pub b: Option<usize>,
+}
+
+/// `f32 [0xBEAB40]` = `0x7F7FFFEE`, the first best value of `0x943CA0`.
+const FACE_PAIR_BEST_INIT: f32 = f32::from_bits(0x7F7F_FFEE);
+
+/// `0x943CA0(polyA, polyB, &dir, &faceA, &faceB)` (cdecl): the pair of faces, one of each polytope's list, whose blend
+/// is nearest. Faces of A from the last to the first, of B from the last to the second (the exe's inner count stops at
+/// 1): both with d² not above the best value (initially `0x7F7FFFEE`; a NaN passes). For each pair whose normals' dot
+/// (`0x943D41`) is at least −0.5 (`[0xB5814C]`) a weight pair and a squared distance are made on one of the exe's five
+/// arms (`0x943D8D`–`0x943ECC`), and a pair with a strictly smaller distance becomes the best (`0x943EDA`). The result
+/// is the normalized blend of the two best faces' normals (`wA·nA + wB·nB`, the weights stored as f32), its w lane
+/// the square root of the best value, which is 0 when that is negative (`0x944008`). `a_init` and `b_init` are the
+/// faces the exe's output slots point at on entry (their records may lie past a list's count), read when no pair
+/// becomes the best. The square root of a negative or of a NaN of the sign bit set is the MSVCR80 path the model does
+/// not have: `Err`.
+pub fn closest_face_pair(a: &[FacePlane], b: &[FacePlane], a_init: &FacePlane, b_init: &FacePlane) -> Result<FacePair, String> {
+    use super::geometry::Fpu;
+    let mut f = Fpu::new();
+    // m0, m4, mc, m1c: the frame's temporaries ([esp+0x10], [esp+0x14], [esp+0x1c], [esp+0x2c] in the loop); m8 the best
+    // value, m10 and m14 the best weights (`0x943CA3`–`0x943CBE`: the zero of FLDZ).
+    let (mut m0, mut m4, mut mc, mut m1c): (f32, f32, f32, f32);
+    let (mut m8, mut m10, mut m14) = (FACE_PAIR_BEST_INIT, 0.0f32, 0.0f32);
+    let (mut fa, mut fb): (Option<usize>, Option<usize>) = (None, None);
+    // st0 = 1.0, st1 = 0.0 (`0x943CB2`, `0x943CC3`).
+    f.fldz();
+    f.fld1();
+    for ia in (0..a.len()).rev() {
+        let (na, da) = (&a[ia].n, a[ia].d);
+        // 0x943CDA..0x943CED: d² against the best, `fcompp`, `jnp`.
+        f.fld(da);
+        f.fmul_st(0);
+        f.fld(m8);
+        if !f.fcompp().even(5) {
+            continue;
+        }
+        for ib in (1..b.len()).rev() {
+            let (nb, db) = (&b[ib].n, b[ib].d);
+            f.fld(db);
+            f.fmul_st(0);
+            f.fld(m8);
+            if !f.fcompp().even(5) {
+                continue;
+            }
+            // 0x943D2A..0x943D41: dot = (nB.y·nA.y + nB.x·nA.x) + nA.z·nB.z, stored.
+            f.fld(nb[1]);
+            f.fmul(na[1]);
+            f.fld(nb[0]);
+            f.fmul(na[0]);
+            f.faddp(1);
+            f.fld(na[2]);
+            f.fmul(nb[2]);
+            f.faddp(1);
+            m1c = f.fstp();
+            // 0x943D45..0x943D58: dot against −0.5 (`[0xB5814C]`).
+            f.fld(f32::from_bits(0xBF00_0000));
+            f.fld(m1c);
+            let sw = f.fcom_st(1);
+            f.fstp_st(1);
+            if !sw.even(5) {
+                f.pop();
+                continue;
+            }
+            // 0x943D5E..0x943D89: the two projections, stored.
+            f.fld(da);
+            m1c = f.fstp();
+            f.fld(db);
+            mc = f.fstp();
+            f.fld(m1c);
+            f.fld_st(0);
+            f.fld(mc);
+            f.fld_st(0);
+            f.fmul_st(4);
+            f.fsubp(2);
+            f.fxch(1);
+            m1c = f.fstp();
+            f.fld_st(0);
+            f.fld_st(2);
+            f.fmul_st(4);
+            f.fsubp(1);
+            mc = f.fstp();
+            // 0x943D8D..: against 2⁻²³ (`[0xBEAAC0]`), the first projection.
+            f.fld(f32::from_bits(0x3400_0000));
+            f.fld(m1c);
+            let sw = f.fcom_st(1);
+            // f.st: [e1, eps, dB, dA, dot, 1, 0]
+            if sw.any(0x41) {
+                // 0x943E93
+                f.pop();
+                let sw = f.fcomp_st(2);
+                f.fstp_st(1);
+                if sw.even(5) {
+                    // 0x943EB6
+                    f.pop();
+                    f.fld(f32::from_bits(0x3F00_0000));
+                    m1c = f.fst();
+                    m0 = f.fstp();
+                    f.fld_st(0);
+                    f.fchs();
+                    f.fmulp(1);
+                } else {
+                    // 0x943EA0
+                    f.fstp_st(1);
+                    f.fxch(2);
+                    m1c = f.fst();
+                    f.fld1();
+                    m0 = f.fstp();
+                    f.fld_st(2);
+                    f.fmulp(3);
+                    f.fxch(2);
+                }
+                m4 = f.fstp();
+                f.fxch(1);
+            } else {
+                // 0x943DA4: the second projection against 2⁻²³.
+                f.fld(mc);
+                let sw = f.fcom_st(2);
+                f.fstp_st(2);
+                if sw.any(0x41) {
+                    // 0x943E70
+                    f.pop();
+                    f.pop();
+                    let sw = f.fcomp_st(4);
+                    if sw.any(0x41) {
+                        // 0x943EB6
+                        f.pop();
+                        f.fld(f32::from_bits(0x3F00_0000));
+                        m1c = f.fst();
+                        m0 = f.fstp();
+                        f.fld_st(0);
+                        f.fchs();
+                        f.fmulp(1);
+                    } else {
+                        // 0x943E7D
+                        f.fstp_st(1);
+                        f.fld1();
+                        m1c = f.fstp();
+                        f.fxch(2);
+                        m0 = f.fst();
+                        f.fld_st(2);
+                        f.fmulp(3);
+                        f.fxch(2);
+                    }
+                    m4 = f.fstp();
+                    f.fxch(1);
+                } else {
+                    // 0x943DB7
+                    f.fstp_st(6);
+                    let sw = f.fcom_st(5);
+                    if sw.even(5) {
+                        // 0x943E02
+                        f.fstp_st(2);
+                        f.fxch(4);
+                        f.fdivrp(1);
+                        m1c = f.fstp();
+                        f.fld(m1c);
+                        f.fld_st(0);
+                        f.fmul_st(2);
+                        f.fadd_st(3);
+                        f.fld_st(3);
+                        f.fdiv_st(1);
+                        m0 = f.fstp();
+                        f.fld_st(1);
+                        f.fmul(m0);
+                        m1c = f.fstp();
+                        f.fdivp(4);
+                        f.fxch(3);
+                        mc = f.fstp();
+                        f.fld(mc);
+                        f.fld_st(0);
+                        f.fmulp(4);
+                        f.fxch(3);
+                        m4 = f.fstp();
+                        f.fxch(2);
+                    } else {
+                        // 0x943DC2
+                        f.fstp_st(1);
+                        f.fdivrp(4);
+                        f.fxch(3);
+                        m1c = f.fstp();
+                        f.fld(m1c);
+                        f.fld_st(0);
+                        f.fmul_st(2);
+                        f.fadd_st(3);
+                        f.fld_st(3);
+                        f.fdiv_st(1);
+                        m1c = f.fstp();
+                        f.fld(m1c);
+                        f.fmul_st(2);
+                        m0 = f.fstp();
+                        f.fdivp(4);
+                        f.fxch(3);
+                        m4 = f.fstp();
+                        f.fld(m4);
+                        f.fmulp(3);
+                        f.fxch(2);
+                        mc = f.fstp();
+                        f.fld(mc);
+                    }
+                    // 0x943E40: the distance, (y·dot + x) squared plus y·(1 − dot²)·y.
+                    f.fld_st(0);
+                    f.fmul_st(3);
+                    f.fadd(m4);
+                    m4 = f.fstp();
+                    f.fld(m4);
+                    f.fld_st(3);
+                    f.fmulp(4);
+                    f.fld_st(2);
+                    f.fsubrp(4);
+                    f.fld_st(1);
+                    f.fmulp(4);
+                    f.fxch(3);
+                    f.fmulp(1);
+                    f.fld_st(2);
+                    f.fmulp(3);
+                    f.faddp(2);
+                    f.fxch(1);
+                    m4 = f.fstp();
+                    f.fldz();
+                }
+            }
+            // 0x943ED2: st = [0, 1] on every arm; a strictly smaller distance becomes the best.
+            f.fld(m4);
+            f.fld(m8);
+            let sw = f.fcomp_st(1);
+            if sw.any(0x41) {
+                f.pop();
+            } else {
+                f.fld(m1c);
+                m10 = f.fstp();
+                fa = Some(ia);
+                f.fld(m0);
+                m14 = f.fstp();
+                fb = Some(ib);
+                m8 = f.fstp();
+            }
+            f.fxch(1);
+        }
+    }
+    // 0x943F29: the one is dropped, the zero stays.
+    f.pop();
+    let (pa, pb) = (&fa.map_or(a_init, |i| &a[i]).n, &fb.map_or(b_init, |i| &b[i]).n);
+    let mut o = [0.0f32; 4];
+    // 0x943F33..0x943F8D: out = wA·nA, then += wB·nB.
+    f.fld(pa[0]);
+    f.fld(m10);
+    f.fld_st(0);
+    f.fmulp(2);
+    f.fxch(1);
+    o[0] = f.fstp();
+    f.fld(pa[1]);
+    f.fmul_st(1);
+    o[1] = f.fstp();
+    f.fld(pa[2]);
+    f.fmul_st(1);
+    o[2] = f.fstp();
+    f.fmul(pa[3]);
+    o[3] = f.fstp();
+    f.fld(pb[0]);
+    f.fld(m14);
+    f.fld_st(0);
+    f.fmulp(2);
+    f.fld(o[0]);
+    f.faddp(2);
+    f.fxch(1);
+    o[0] = f.fstp();
+    f.fld(pb[1]);
+    f.fmul_st(1);
+    f.fadd(o[1]);
+    o[1] = f.fstp();
+    f.fld(pb[2]);
+    f.fmul_st(1);
+    f.fadd(o[2]);
+    o[2] = f.fstp();
+    f.fmul(pb[3]);
+    f.fadd(o[3]);
+    o[3] = f.fstp();
+    // 0x943F90..0x943FAA: the squared length (x² + y²) + z², stored.
+    f.fld(o[1]);
+    f.fld(o[0]);
+    f.fld(o[2]);
+    f.fld_st(2);
+    f.fmulp(3);
+    f.fld_st(1);
+    f.fmulp(2);
+    f.fxch(2);
+    f.faddp(1);
+    f.fld_st(1);
+    f.fmulp(2);
+    f.faddp(1);
+    let q = f.fstp();
+    // 0x943FAE..0x943FEC: 1/√q, or 0 for q = 0 (`fucom`, `jnp`); the three lanes scaled.
+    f.fld_st(0);
+    f.fld(q);
+    let sw = f.fcom_st(1);
+    f.fstp_st(1);
+    let inv;
+    if !sw.even(0x44) {
+        f.pop();
+        inv = f.fst();
+    } else {
+        f.fstp_st(1);
+        f.cisqrt()?;
+        let r = f.fstp();
+        f.fld(r);
+        f.fld1();
+        f.fdivrp(1);
+        inv = f.fstp();
+        f.fldz();
+    }
+    f.fld(o[0]);
+    f.fld(inv);
+    f.fld_st(0);
+    f.fmulp(2);
+    f.fxch(1);
+    o[0] = f.fstp();
+    f.fld(o[1]);
+    f.fmul_st(1);
+    o[1] = f.fstp();
+    f.fld(o[2]);
+    f.fmul_st(1);
+    o[2] = f.fstp();
+    f.fmul(o[3]);
+    o[3] = f.fstp();
+    // 0x944004..0x944030: w = √(best), the best taken as 0 when it is below 0.
+    f.fld(m8);
+    let sw = f.fcomq(0.0);
+    if sw.even(5) {
+        f.fstp_st(1);
+    } else {
+        f.pop();
+    }
+    let t = f.fstp();
+    f.fld(t);
+    f.cisqrt()?;
+    o[3] = f.fstp();
+    Ok(FacePair { dir: o, a: fa, b: fb })
+}
+
 /// `FUN_00941E10` (cdecl, 9 args): answers 0, 1 or 2; writes verts_a[0..3], verts_b_raw[0..3] as the
 /// exe does, and out9 = {normal (4), point on A (4), distance}.
 ///
