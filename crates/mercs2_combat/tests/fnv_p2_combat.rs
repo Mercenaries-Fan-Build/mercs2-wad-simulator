@@ -251,3 +251,78 @@ fn fn_00671cb0_proj_base_record_matches_the_exe_bit_for_bit() {
         assert_eq!(c.outputs[0].as_slice(), &port[..], "case {}: special {special} clip {clip}", c.index);
     }
 }
+
+/// `FUN_00519250` (cdecl, `eax` = the RuntimeWeaponProjectile row, ret 0): the default-built row. The spec is
+/// `tests/fn_vectors/00519250.yaml`; its row starts as zero. The port's item is `RuntimeWeaponProjectile::default`. PART
+/// ONLY: this test compares the words the port's struct holds, `+0x04` (the handle key, 0) and `+0x30..+0x58` (the zero
+/// fields, with the flags word's stale bits zero). Not compared, and not in the port's default: the vtable at `+0x00`,
+/// the counter-derived handle words at `+0x08`, `+0x18` and `+0x28` (`[0x00DF9CC0]`, `[0x017BC810]`, `[0x017BC6D0]` minus
+/// 1), the scatter container handle at `+0x10` (`0x017BC7C8`, where the port has `scatter: None`) and the container at
+/// `+0x20` (`0x017BC688`). The function is open for those words.
+#[test]
+fn fn_00519250_row_default_matches_the_exe_in_the_ported_fields() {
+    use mercs2_combat::components::RuntimeWeaponProjectile;
+    let v = load(include_str!("fn_vectors/00519250.vec"), "0x00519250");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (1, 0));
+    let w = RuntimeWeaponProjectile::default();
+    let mut port = [0u8; 0x60];
+    port[0x04..0x08].copy_from_slice(&w.handle.to_le_bytes());
+    port[0x30..0x34].copy_from_slice(&w.ammo_template.to_le_bytes());
+    port[0x34..0x38].copy_from_slice(&w.hard_point.to_le_bytes());
+    port[0x3C..0x40].copy_from_slice(&w.interval.to_le_bytes());
+    port[0x40..0x44].copy_from_slice(&w.cone_player.to_le_bytes());
+    port[0x44..0x48].copy_from_slice(&w.cone_ai.to_le_bytes());
+    port[0x48..0x4C].copy_from_slice(&w.scatter_cur.to_le_bytes());
+    port[0x4C..0x50].copy_from_slice(&w.magazine.to_le_bytes());
+    port[0x50..0x52].copy_from_slice(&w.flags.to_le_bytes());
+    port[0x52] = w.rounds_this_hold;
+    port[0x53] = w.tracer_round;
+    port[0x54] = w.bullets_per_shot;
+    port[0x55] = w.barrel_cycle;
+    port[0x56] = w.barrel_count;
+    port[0x57] = w.first_magazine;
+    let exe = &ok[0].outputs[0];
+    assert_eq!(exe.len(), 0x60, "the row is 0x60 bytes");
+    assert_eq!(&exe[0x04..0x08], &port[0x04..0x08], "the handle key at +0x04");
+    assert_eq!(&exe[0x30..0x58], &port[0x30..0x58], "the fields +0x30..+0x58");
+}
+
+/// `FUN_004D5880` (cdecl with four stack floats, `ret 0x10`; `eax` = the node, `esi` = the 12-byte record): a part's health
+/// record. The spec is `tests/fn_vectors/004d5880.yaml`; `floor` runs from the memory dump (`msvcr80.dll`). The port's item is
+/// `PartHealth::new(node, health, pass, threshold)`. Both exe callers (`FUN_004CFED0`, `0x004D00D5` and `0x004D0171`) push
+/// the same health float as the first and the second argument, so the spec's cases give `health2 = health` and the port's
+/// one-health signature is the callers' contract. PART: the NaN health, pass and threshold rows end `left` at the import
+/// `KERNEL32.dll!GetModuleHandleA` (floor's NaN error path has no model): they are not compared, and the test asserts they
+/// are exactly those three rows, so nothing is skipped silently. The record's bytes `+0x0A`/`+0x0B` are not written by the
+/// exe and are not compared.
+#[test]
+fn fn_004d5880_part_health_matches_the_exe_bit_for_bit() {
+    use mercs2_combat::damage::PartHealth;
+    use mercs2_formats::fn_vectors::End;
+    let v = load(include_str!("fn_vectors/004d5880.vec"), "0x004d5880");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (27, 3), "the rows that ran and the three NaN rows that end left at GetModuleHandleA");
+    let left: Vec<u32> = v.cases.iter().filter(|c| c.end != End::Returned).map(|c| c.index).collect();
+    assert_eq!(left, vec![11u32, 17, 24], "the rows left at the import are the NaN health, pass and threshold rows");
+    for c in ok {
+        let node = c.input_u32(0);
+        let health = c.input_f32(2);
+        let health2 = c.input_f32(3);
+        assert_eq!(health.to_bits(), health2.to_bits(), "case {}: the callers pass the health twice", c.index);
+        let pass = c.input_f32(4);
+        let threshold = c.input_f32(5);
+        let p = PartHealth::new(node, health, pass, threshold);
+        let exe = &c.outputs[0];
+        assert_eq!(exe.len(), 12, "case {}: the record is 12 bytes", c.index);
+        let got = [
+            u32::from_le_bytes([exe[0], exe[1], exe[2], exe[3]]),
+            u32::from(u16::from_le_bytes([exe[4], exe[5]])),
+            u32::from(u16::from_le_bytes([exe[6], exe[7]])),
+            u32::from(exe[8]),
+            u32::from(exe[9]),
+        ];
+        let port = [p.node, u32::from(p.max), u32::from(p.cur), u32::from(p.pass), u32::from(p.threshold)];
+        assert_eq!(got, port, "case {}: node {node:#x} health {health:?} pass {pass:?} threshold {threshold:?}", c.index);
+    }
+}
