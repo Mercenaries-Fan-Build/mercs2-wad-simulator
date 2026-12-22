@@ -425,7 +425,7 @@ mod tests {
 /// inputs to the private item that does the function's work (private, so the test lives here).
 #[cfg(test)]
 mod fn_vectors {
-    use super::bezier;
+    use super::{bezier, euler};
     use mercs2_formats::fn_vectors::{End, Vectors};
 
     /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
@@ -499,6 +499,30 @@ mod fn_vectors {
             let out = &c.outputs[0];
             for (i, g) in got.iter().enumerate() {
                 assert!(same_float(*g, word(out, 4 * i), snan), "case {} component {i}: rust {:#010x} exe {:#010x}", c.index, g.to_bits(), word(out, 4 * i));
+            }
+        }
+    }
+
+    /// `0x70C9D0`, the rotation the glide builds from roll, pitch and yaw (`euler`, camera_glide.rs): `Rz(roll) · Rx(pitch) ·
+    /// Ry(yaw)`, written to the caller's 4×4 matrix at esi. The exe makes the three rotations and the product with D3DX
+    /// (`D3DXMatrixRotationZ/X/Y`, `D3DXMatrixMultiply`, imported from `d3dx9_36.dll` in the dump); the port makes them in Rust.
+    /// Input 0 is the empty slot of the `out` argument; roll, pitch and yaw are inputs 1..=3. Every row is bit for bit, and
+    /// every row of the file returns.
+    #[test]
+    fn fn_0070c9d0_euler() {
+        let v = load(include_str!("../tests/fn_vectors/0070c9d0.vec"), "0x0070c9d0");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len() - ok.len()), (237, 0));
+        for c in ok {
+            let (roll, pitch, yaw) = (c.input_f32(1), c.input_f32(2), c.input_f32(3));
+            let snan = [roll, pitch, yaw].into_iter().any(|x| is_snan(x.to_bits()));
+            let got = euler(roll, pitch, yaw);
+            let out = &c.outputs[0];
+            for (r, row) in got.iter().enumerate() {
+                for (k, g) in row.iter().enumerate() {
+                    let i = 4 * r + k;
+                    assert!(same_float(*g, word(out, 4 * i), snan), "case {} entry {i}: rust {:#010x} exe {:#010x}", c.index, g.to_bits(), word(out, 4 * i));
+                }
             }
         }
     }
