@@ -1300,4 +1300,66 @@ mod fn_vectors {
         }
         assert!(high_bit_set > 0 && high_bit_clear > 0, "the cases reach both sides of the mask ({high_bit_set}, {high_bit_clear})");
     }
+
+    /// The little-endian dword at `off` of a captured buffer.
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// `0x944040`, Poly::clear: the face flags (`+0x44` of each face, faces at `+0xF70`) and the vertex links (`+0x30` of
+    /// each record, records at `+0x20`) of the first `nf` and `nv` entries go to 0; nothing else of the polytope is
+    /// written. The port's faces and vertex records are the vectors' `nf` and `nv` entries, mapped field by field (a
+    /// link of 0 is the port's `None`). Branches: both counts positive, one of them 0, both 0 (checked below).
+    #[test]
+    fn fn_00944040_clear() {
+        let v = load(include_str!("../../tests/fn_vectors/00944040.vec"), "0x00944040");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (44, 0));
+        let (mut both, mut faces_only, mut vrecs_only, mut neither) = (0, 0, 0, 0);
+        for c in ok {
+            let (inp, out) = (&c.inputs[0], &c.outputs[0]);
+            let nv = word(inp, 0x08) as usize;
+            let nf = word(inp, 0x10) as usize;
+            match (nf > 0, nv > 0) {
+                (true, true) => both += 1,
+                (true, false) => faces_only += 1,
+                (false, true) => vrecs_only += 1,
+                (false, false) => neither += 1,
+            }
+            let mut poly = Poly {
+                tol: 0.0,
+                minv: 0.0,
+                vrecs: (0..nv)
+                    .map(|i| {
+                        let raw = word(inp, 0x20 + 0x40 * i + 0x30);
+                        Vrec { m: [0.0; 4], a: [0.0; 4], b: [0.0; 4], link: (raw != 0).then_some(raw as usize) }
+                    })
+                    .collect(),
+                removed: Vec::new(),
+                faces: (0..nf)
+                    .map(|j| Face {
+                        n: [0.0; 4],
+                        he: [HalfEdge { vrec: 0, next: 0, twin: 0, face: 0 }; 3],
+                        d: 0.0,
+                        flag: word(inp, 0xF70 + 0x50 * j + 0x44) as i32,
+                    })
+                    .collect(),
+            };
+            poly.clear();
+            // what the exe writes: the zeroed dwords, and nothing else
+            let mut want = inp.clone();
+            for i in 0..nv {
+                let off = 0x20 + 0x40 * i + 0x30;
+                want[off..off + 4].copy_from_slice(&[0; 4]);
+                assert_eq!(poly.vrecs[i].link, None, "case {} vertex {i} link", c.index);
+            }
+            for j in 0..nf {
+                let off = 0xF70 + 0x50 * j + 0x44;
+                want[off..off + 4].copy_from_slice(&[0; 4]);
+                assert_eq!(poly.faces[j].flag, 0, "case {} face {j} flag", c.index);
+            }
+            assert_eq!(out, &want, "case {} the object after clear", c.index);
+        }
+        assert!(both > 0 && faces_only > 0 && vrecs_only > 0 && neither > 0, "the cases reach every branch ({both}, {faces_only}, {vrecs_only}, {neither})");
+    }
 }
