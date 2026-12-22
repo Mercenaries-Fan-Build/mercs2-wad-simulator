@@ -1,0 +1,53 @@
+# FUN_005C8A50 (pc-v10, 0x5C8A50..0x5C8A90, 64 bytes): the Lua binding `Net.SendEvent_RequestPosition`. When the net
+# byte [0xDFBD74] is non-zero it calls 0x6C2A00 (no arguments); it then pushes the boolean true and returns 1.
+#
+# Convention: cdecl, one stack argument, the lua_State L (`mov esi,[esp+8]` after `push esi`). `ret` pops 0.
+#
+# PROVEN from the disassembly:
+#   0x5C8A50  cmp byte [0xDFBD74],0 ; jz 0x5C8A5F          B1 byte zero: the call is skipped
+#   0x5C8A5A  call 0x6C2A00 (no argument registers or stack words are set before it)   B2 byte non-zero
+#   0x5C8A63  eax = 1; ecx = L; call 0x85D5D0 (lua_checkstack, run as code); eax 0 -> ret with nothing pushed
+#   0x5C8A6F  [top] = 1; [top+4] = 1 (LUA_TBOOLEAN true); L->top += 8; eax = 1
+# 0x6C2A00 is the net session code of the area `online`; stood in for.
+#
+# Globals: [0xDFBD74] is 1 in the mid-mission dump (dump-read 0xDFBD74); a case sets it either way. Writer: 0x6CEEBA.
+# B3 (checkstack refusal) is not reached: it needs the Lua stack over 0x800 slots; the spec's `top` is a fixed pointer.
+function: 0x005c8a50
+name: fn_005c8a50
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: request_position
+    convention: cdecl
+    args: []
+    returns: 0
+    at: 0x006c2a00
+args:
+  - name: gate
+    kind: global
+    address: 0x00dfbd74
+    size: 4
+    fields:
+      - {name: b74, offset: 0, kind: u8, min: 0, max: 255}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {gate: {b74: 0}}
+  - {gate: {b74: 1}}
+  - {gate: {b74: 255}}
+generate: {seed: 1, count: 4, edges: false}
