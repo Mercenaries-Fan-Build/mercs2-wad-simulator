@@ -1,0 +1,18 @@
+name: "SolverInfo::set_tau_and_damping, 0x8D5F80 (FUN_008d5f80): tau and damping stored; frictionTau, dampDivTau, dampDivFrictionTau, tauDivDamp, frictionTauDivDamp and the two lane arrays"
+function: 0x008d5f80
+convention: cdecl
+pops: 8
+fpu_cw: 0x027F
+# Reads: ecx = this (the solver info); [esp+4] = tau; [esp+8] = damping (RET 0x8 pops them). The object's words are not read.
+# Writes (all others untouched): [ecx+0x4] tau; [ecx+0x8] damping; [ecx+0xC] frictionTau = f32(0.5 * tau) (f64 0xBEA940);
+#   [ecx+0x50] dampDivTau = f32(damping / tau); [ecx+0x58] dampDivFrictionTau = f32(damping / frictionTau);
+#   [ecx+0x54] tauDivDamp = f32(tau / damping); [ecx+0x5C] frictionTauDivDamp = f32(frictionTau / damping);
+#   [ecx+0x30..0x3C] four lanes = tauDivDamp; [ecx+0x40..0x4C] four lanes = dampDivTau.
+# Every x87 step at 53 bits (fpu_cw 0x027F). Divisions by zero give infinities and invalid operations give the x87
+# indefinite NaN, which the port takes from its x87 helpers.
+capture: ["out:self"]
+args:
+  - {name: self, kind: inout, size: 96, reg: ecx}
+  - {name: tau, kind: f32, min: -1000, max: 1000, default: 0.0}
+  - {name: damping, kind: f32, min: -1000, max: 1000, default: 1.0}
+generate: {seed: 1, count: 300, edges: true}
