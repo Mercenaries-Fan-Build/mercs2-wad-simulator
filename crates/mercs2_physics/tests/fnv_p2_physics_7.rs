@@ -63,7 +63,9 @@ use mercs2_physics::hkp::gsk::GskCache;
 use mercs2_physics::hkp::input::ContactMgr;
 use mercs2_physics::hkp::manifold::{match_point, remove_all, Manifold, ManifoldPoint, NO_CONTACT_POINT_ID};
 use mercs2_physics::hkp::motion::Motion;
-use mercs2_physics::hkp::sort::hoare_quicksort;
+use mercs2_physics::hkp::broadphase::sort_deferred_pairs;
+use mercs2_physics::hkp::ground::{cell_cast, CellTable};
+use mercs2_physics::hkp::shape::{BoxShape, Convex, RootShape};
 use support::{all_returned, assert_words, is_signalling, load, quieted_all, word};
 
 /// `0x896A20` (`FUN_00896a20`, 19 bytes, cdecl): `[obj+0x4C] = s0`, `[obj+0x5C] = s1`, `eax = obj`. The object is the
@@ -112,16 +114,19 @@ impl ContactMgr for Removals {
 }
 
 /// `0x914980` (`FUN_00914980`, cdecl, 78 bytes): for each point k < np with an id other than `0xFFFF`, the manager's
-/// removeContactPoint (`mgr->vtable[+0x14](id, owner)`, `0x8D4180`); then nA (`+0`), nB (`+1`) and np (`+2`) = 0. The
-/// spec's vectors give every point the id `0xFFFF` (see `fn_vectors/00914980.yaml`), so the exe makes no call on any of
-/// these rows. The call path is open: its target needs a live manager. This test compares the three counts; the point
-/// records and the ids table, which the exe leaves in place, are not compared (see the handover).
+/// removeContactPoint (`mgr->vtable[+0x14](id, owner)`, `0x8D4180` in the game); then nA (`+0`), nB (`+1`) and np (`+2`) = 0.
+/// The spec's manager is a buffer whose vtable entry `+0x14` is the exe's own `ret 8` (`0x41D1E3`): the exe makes each call
+/// and the call records nothing, so the ids the port's manager receives are compared with the ids of the input's points
+/// (every point whose id is not `0xFFFF`, in point order, which is what the listing's loop `0x91498x`..`0x9149BB` calls), and
+/// the three counts with the exe's. The point records and the ids table, which the exe leaves in place, are not compared (the
+/// port replaces the manifold with an empty one).
 #[test]
-fn fn_00914980_remove_all_without_calls() {
+fn fn_00914980_remove_all() {
     let v = load(include_str!("fn_vectors/00914980.vec"), "0x00914980");
     let rows = all_returned(&v);
-    assert_eq!(rows.len(), 84);
+    assert_eq!(rows.len(), 102);
     let mut np_seen = [false; 5];
+    let (mut call_rows, mut skip_rows) = (0, 0);
     for c in rows {
         let man = &c.inputs[0];
         let np = man[2] as usize;
@@ -137,15 +142,13 @@ fn fn_00914980_remove_all_without_calls() {
             }
         };
         let points: Vec<ManifoldPoint> = (0..np).map(point).collect();
-        assert!(
-            points.iter().all(|p| p.contact_point_id == NO_CONTACT_POINT_ID),
-            "case {} every point has no contact id, so the exe makes no call",
-            c.index
-        );
+        let want_calls: Vec<u16> = points.iter().map(|p| p.contact_point_id).filter(|&id| id != NO_CONTACT_POINT_ID).collect();
+        call_rows += usize::from(!want_calls.is_empty());
+        skip_rows += usize::from(points.iter().any(|p| p.contact_point_id == NO_CONTACT_POINT_ID));
         let mut manifold = Manifold { num_a: man[0], num_b: man[1], points, ids: Vec::new() };
         let mut mgr = Removals::default();
         remove_all(&mut manifold, &mut mgr);
-        assert!(mgr.0.is_empty(), "case {} the port makes no removal call", c.index);
+        assert_eq!(mgr.0, want_calls, "case {} the removed ids, in point order", c.index);
         let out = &c.outputs[0];
         assert_eq!(
             [out[0], out[1], out[2]],
@@ -155,6 +158,7 @@ fn fn_00914980_remove_all_without_calls() {
         );
     }
     assert!(np_seen.iter().all(|&s| s), "every count np = 0..=4 is in the vectors");
+    assert!(call_rows > 20 && skip_rows >= 3, "rows with a call ({call_rows}) and rows with a skipped 0xFFFF id ({skip_rows})");
 }
 
 fn vec4_bytes(v: [f32; 4]) -> Vec<u8> {
@@ -314,53 +318,50 @@ fn fn_008ebd70_final_energy_test() {
 }
 
 /// `0x8F8360` (`FUN_008F8360`, cdecl, pops 0): the Hoare quicksort of the deferred pairs, `(items, lo, hi, cmp)` with
-/// `cmp = 0x8F6AF0` in every row (`fn_vectors/008f8360.yaml`). The port's item is [`hoare_quicksort`] (`sort.rs`). The
-/// comparator the exe calls is the real `0x8F6AF0`; the Rust `less` below is that function's rule (listing `0x8F6B20`..
-/// `0x8F6B83`: keys `key(a) < key(a')`, then `key(b) < key(b')` on a tie, signed compares) over the spec's objects, where
-/// the flag is 1 and the relative bytes are 0, so each key is the dword at object `+0xC0`. Its relative-pointer branches
-/// are not exercised by these rows. The items are records `{a, b}` of object pointers; the pointer values are the
-/// harness's, so each is mapped to its object's key through the spec's fixed wiring (record k is `{o_k, o_(k+1) mod 4}`).
-/// Compared: the whole 32-byte items block the exe leaves (a permutation of the input records).
+/// `cmp = 0x8F6AF0` in every row (`fn_vectors/008f8360.yaml`). The exe runs its own `0x8F6AF0`. The port's item for this
+/// call is [`sort_deferred_pairs`] (`broadphase.rs:1429`, what `FUN_008F7220` does around `0x8F8360`): it swaps a pair into
+/// uid order, then sorts with [`hoare_quicksort`] and its own comparator closure. The test calls that item, with the uid of
+/// a pointer as the key the spec gave its object (dword at `+0xC0`; the spec's relative bytes are 0 and its flag 1), so no
+/// comparator is written in the test. The spec's keys keep every record's key(a) <= key(b) (a objects -2..0, b objects
+/// 0..2), so the item's first step (swap when uid(b) < uid(a)) never fires and the item sorts exactly the records the exe
+/// sorted: the test asserts that for every row. Compared: the whole 32-byte items block the exe leaves.
 #[test]
 fn fn_008f8360_hoare_quicksort() {
     let v = load(include_str!("fn_vectors/008f8360.vec"), "0x008f8360");
     let rows = all_returned(&v);
-    assert_eq!(rows.len(), 295);
+    assert_eq!(rows.len(), 271);
     let mut by_hi = [0usize; 4];
-    let (mut ties, mut moved) = (0, 0);
+    let (mut ties_a, mut ties_b, mut moved) = (0, 0, 0);
     for c in rows {
         assert_eq!(c.input_u32(1), 0, "case {} lo is 0", c.index);
         assert_eq!(c.input_u32(3), 0x008F_6AF0, "case {} the comparator is 0x8F6AF0", c.index);
-        let hi = c.input_u32(2) as i32;
+        let hi = c.input_u32(2) as usize;
         assert!((1..=3).contains(&hi), "case {} hi is bounded by the spec", c.index);
-        by_hi[hi as usize] += 1;
+        by_hi[hi] += 1;
         let items_in = &c.inputs[0];
-        // The object keys: the dword at +0xC0 of o0..o3 (the args 4..7).
-        let key: Vec<i32> = (0..4).map(|k| word(&c.inputs[4 + k], 0xC0) as i32).collect();
-        let mut sorted = key.clone();
-        sorted.sort();
-        if sorted.windows(2).any(|w| w[0] == w[1]) {
-            ties += 1;
+        // The object keys: the dword at +0xC0 of a0..a3 (args 4..7) and b0..b3 (args 8..11).
+        let key_a: Vec<i32> = (0..4).map(|k| word(&c.inputs[4 + k], 0xC0) as i32).collect();
+        let key_b: Vec<i32> = (0..4).map(|k| word(&c.inputs[8 + k], 0xC0) as i32).collect();
+        for k in 0..4 {
+            assert!(key_a[k] <= key_b[k], "case {} record {k}: key(a) <= key(b), so the item's swap step does nothing", c.index);
         }
-        // Pointer value -> key, through the wiring: record k holds o_k (its a) and o_(k+1) mod 4 (its b).
+        if (0..4).any(|i| (i + 1..4).any(|j| key_a[i] == key_a[j])) {
+            ties_a += 1;
+        }
+        if (0..4).any(|i| (i + 1..4).any(|j| key_a[i] == key_a[j] && key_b[i] == key_b[j])) {
+            ties_b += 1;
+        }
+        // Pointer value -> key: record k holds a_k's pointer and b_k's pointer.
         let mut key_of: std::collections::HashMap<u32, i32> = std::collections::HashMap::new();
         for k in 0..4 {
-            for (word_at, obj) in [(8 * k, k), (8 * k + 4, (k + 1) % 4)] {
+            for (word_at, key) in [(8 * k, key_a[k]), (8 * k + 4, key_b[k])] {
                 let p = word(items_in, word_at);
-                let prev = *key_of.entry(p).or_insert(key[obj]);
-                assert_eq!(prev, key[obj], "case {} one pointer is one object", c.index);
+                let prev = *key_of.entry(p).or_insert(key);
+                assert_eq!(prev, key, "case {} one pointer is one object", c.index);
             }
         }
         let mut items: Vec<(u32, u32)> = (0..4).map(|k| (word(items_in, 8 * k), word(items_in, 8 * k + 4))).collect();
-        let less = |x: &(u32, u32), y: &(u32, u32)| {
-            let (kx, ky) = (key_of[&x.0], key_of[&y.0]);
-            if kx != ky {
-                kx < ky
-            } else {
-                key_of[&x.1] < key_of[&y.1]
-            }
-        };
-        hoare_quicksort(&mut items, &less, 0, hi);
+        sort_deferred_pairs(&mut items[..=hi], |h| key_of[&h]);
         let want: Vec<u8> = items.iter().flat_map(|(a, b)| a.to_le_bytes().into_iter().chain(b.to_le_bytes())).collect();
         assert_eq!(c.outputs[0], want, "case {} the items block after the sort", c.index);
         if want != *items_in {
@@ -368,6 +369,110 @@ fn fn_008f8360_hoare_quicksort() {
         }
     }
     assert!(by_hi[1..].iter().all(|&k| k > 0), "every hi 1..=3 is in the vectors: {by_hi:?}");
-    assert!(ties > 0, "some rows have equal keys (the tie branch of the comparator)");
+    assert!(ties_a > 0, "some rows have equal a keys (the comparator's tie branch)");
+    assert!(ties_b > 0, "some rows have equal a and equal b keys (the comparator's second compare on a tie)");
     assert!(moved > 0, "some rows reorder the items");
+}
+
+/// `0x442030` (`FUN_00442030`, cdecl, ecx = the cell, `[esp+4]` = the value; 193 bytes): stores the value in the table slot
+/// of the cell's root-shape box, `[index·4 + 0xE793A0] = value`, or nothing (ecx = 0, no root shape, a box outside the table).
+/// The row runs the exe's callee chain as it is: `0x41E6A0`, `0x41DC50` and the root lookup `0x41D1C0` all jump through
+/// SecuROM slots (`0x02455A58`, `0x02455858`, and `0x02450110` in the middle of `0x41D1C0`), which `slots: auto` follows to
+/// the bodies the captures hold (`fn_vectors/00442030.yaml`); the key the function passes, `0xEEEEFFFF`, makes `0x41D1C0`
+/// answer `[[cell+0x34]+0x10]` without the shape registry. The port's items are [`CellTable::store`] with the box of the
+/// port's [`BoxShape::get_aabb`] under the body's transform (the spec fixes the rotation to the identity; the box's centre
+/// is the translation). Compared: the whole 400-slot table after the call (value or 0 per slot).
+#[test]
+fn fn_00442030_cell_store() {
+    let v = load(include_str!("fn_vectors/00442030.vec"), "0x00442030");
+    let rows = all_returned(&v);
+    assert_eq!(rows.len(), 112);
+    let (mut stored, mut nothing, mut no_cell, mut no_root) = (0, 0, 0, 0);
+    let mut slots_hit = std::collections::BTreeSet::new();
+    for c in rows {
+        let cell = &c.inputs[0];
+        let value = c.input_u32(1);
+        let mut table = CellTable::<u32>::new();
+        if cell.is_empty() {
+            no_cell += 1;
+        } else if c.inputs[3].is_empty() {
+            no_root += 1;
+        } else {
+            let body = &c.inputs[4];
+            let shape = &c.inputs[5];
+            let f = |b: &[u8], o: usize| f32::from_bits(word(b, o));
+            let t: [f32; 16] = std::array::from_fn(|k| f(body, 0xE0 + 4 * k));
+            let box_shape = BoxShape { radius: f(shape, 0x10), half_extents: [f(shape, 0x20), f(shape, 0x24), f(shape, 0x28), f(shape, 0x2C)] };
+            table.store(&box_shape.get_aabb(&t, 0.0), Some(value));
+        }
+        let mut want = vec![0u8; 1600];
+        for (slot, val) in table.entries() {
+            want[4 * slot..4 * slot + 4].copy_from_slice(&val.to_le_bytes());
+            slots_hit.insert(slot);
+        }
+        assert_eq!(c.outputs[0], want, "case {} the table after the call", c.index);
+        if want.iter().any(|&b| b != 0) {
+            stored += 1;
+        } else {
+            nothing += 1;
+        }
+    }
+    assert!(stored > 40, "rows that store a value ({stored})");
+    assert!(slots_hit.len() > 10, "the stores land in many slots ({slots_hit:?})");
+    assert!(nothing > 5, "rows that store nothing ({nothing}, of which {no_cell} without a cell and {no_root} without a root)");
+    assert!(no_cell == 1 && no_root == 1, "the null-cell and null-info rows are in the vectors");
+}
+
+/// `0x442100` (`FUN_00442100`, cdecl, edi = the cell; 395 bytes): one ray straight down through the cell's root shape at
+/// (x, z): `al` = 1 and `[h]`, `[n]` written on a hit, `al` = 0 and neither written on a miss. The root shape comes from
+/// `0x41D1C0` through the mid-body SecuROM slot `0x02450110` (`slots: auto`, `fn_vectors/00442100.yaml`) with the key
+/// `0xEEEEFFFF`, which answers `[[cell+0x34]+0x10]` without the shape registry; the root is an hkpBoxShape whose castRay the
+/// exe runs (its monitor record is skipped by the zeroed Havok memory block the spec gives thread slot 23). The port's item is
+/// [`cell_cast`] on [`RootShape::Convex`] of the box, origin = the body's translation (`+0x110`). Compared: `al`, then on a
+/// hit `h` and the three normal lanes, bit for bit (the signalling-NaN rule and the invalid-operation NaN pair, see
+/// `support`); on a miss the exe's `h` and `n` still hold the harness's 0xCD fill.
+#[test]
+fn fn_00442100_cell_cast() {
+    let v = load(include_str!("fn_vectors/00442100.vec"), "0x00442100");
+    let rows = all_returned(&v);
+    assert_eq!(rows.len(), 275);
+    let (mut hits, mut misses, mut snan_rows) = (0, 0, 0);
+    for c in rows {
+        let (x, z) = (f32::from_bits(c.input_u32(0)), f32::from_bits(c.input_u32(1)));
+        let (body, shape) = (&c.inputs[6], &c.inputs[7]);
+        let f = |b: &[u8], o: usize| f32::from_bits(word(b, o));
+        let origin = [f(body, 0x110), f(body, 0x114), f(body, 0x118)];
+        let root = RootShape::Convex(Convex::Box(BoxShape { radius: f(shape, 0x10), half_extents: [f(shape, 0x20), f(shape, 0x24), f(shape, 0x28), f(shape, 0x2C)] }));
+        let snan = [x, z, origin[0], origin[1], origin[2], f(shape, 0x10), f(shape, 0x20), f(shape, 0x24), f(shape, 0x28), f(shape, 0x2C)]
+            .iter()
+            .any(|a| is_signalling(a.to_bits()));
+        if snan {
+            snan_rows += 1;
+        }
+        let got = cell_cast(&root, origin, x, z, None).expect("the box's castRay is ported");
+        let al = c.output_u32(0) & 0xFF;
+        assert_eq!(al, u32::from(got.is_some()), "case {} the answer in al", c.index);
+        match got {
+            Some((h, n)) => {
+                hits += 1;
+                let exe: Vec<u32> = std::iter::once(word(&c.outputs[1], 0)).chain((0..3).map(|k| word(&c.outputs[2], 4 * k))).collect();
+                let port: Vec<u32> = std::iter::once(h.to_bits()).chain(n.iter().map(|a| a.to_bits())).collect();
+                let (exe, port) = if snan { (quieted_all(&words_to_bytes(&exe)), quieted_all(&words_to_bytes(&port))) } else { (words_to_bytes(&exe), words_to_bytes(&port)) };
+                for k in 0..4 {
+                    let (e, p) = (word(&exe, 4 * k), word(&port, 4 * k));
+                    assert!(e == p || (e == 0xFFC0_0000 && p == 0x7FC0_0000), "case {} word {k} (h, n0, n1, n2) the exe {e:#010x}, the port {p:#010x}", c.index);
+                }
+            }
+            None => {
+                misses += 1;
+                assert!(c.outputs[1].iter().chain(c.outputs[2].iter()).all(|&b| b == 0xCD), "case {} a miss writes neither h nor n", c.index);
+            }
+        }
+    }
+    assert!(hits > 20 && misses > 20, "both answers are in the vectors ({hits} hits, {misses} misses)");
+    assert!(snan_rows > 0, "the signalling-NaN rule is exercised by some rows");
+}
+
+fn words_to_bytes(w: &[u32]) -> Vec<u8> {
+    w.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
