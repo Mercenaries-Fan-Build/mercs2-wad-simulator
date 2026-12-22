@@ -1,0 +1,13 @@
+name: "0x6CEB10 slot table constructor (ecx = table, 62 slots)"
+function: 0x006ceb10
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# ecx = the table at 0x14CAC64. Calls 0x401860(ecx, 0x90, 0x3E, 0x6CEB30) (stub, stdcall). Returns eax = ecx. One path.
+stubs:
+  - {name: array_ctor, convention: stdcall, args: [{name: arr}, {name: size}, {name: count}, {name: ctor}], returns: 0, at: 0x00401860}
+args:
+  - {name: ecx_in, kind: int, reg: ecx, min: 0x014CAC64, max: 0x014CAC64, default: 0x014CAC64, edges: none}
+capture: [eax, calls]
+cases:
+  - {}
