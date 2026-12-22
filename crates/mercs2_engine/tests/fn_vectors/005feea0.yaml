@@ -1,5 +1,5 @@
 # 0x5FEEA0: `SoundTranslator::door_notification` (`sound_events.rs:549`, the port's `door_notification(msg, source)`).
-# Pass-2 spec, written by hand from the disassembly (dis_5feea0.txt in the lane evidence).
+# Pass-2 spec, written by hand from the disassembly (dis_5feea0.txt in the lane evidence); widened in review (kinds 2 and 5).
 # EAX = the door record: [EAX] = the message kind, [EAX+4] = the entity (ESI), [EAX+8] = the door's name (EDI).
 # Kinds (mercs2_anim door_message): OPEN 0, CLOSE 1, OPENING 2, OPENED 3, CLOSING 4, CLOSED 5.
 # The exe's dispatch (cdecl, no stack argument, ret pops nothing):
@@ -7,21 +7,25 @@
 #          a row: post door_open (0x60FEBEA0) as {0, entity, 7, row word 0, action, name} through FUN_00423AC0.
 #   kind 5 (5FEEB2..5FEEB5, JNE to 5FEF30 otherwise): the same lookup and post with action 0xC4DBFA5C (door_close).
 #   every other kind: return at once (no lookup, no post).
+# FUN_005857E0 (ECX = the pool 0x017BDFD8, EAX = the guid): pool flag word [pool+8] bit 3 set: a hash lookup in the table at
+#   pool+0x18 (FUN_0064A090: n = [t+8], idx = ([t+0x14]*guid) mod n, linear probe on the key array [t+0x1C] until key == guid
+#   or key == -1); found: row = blocks[idx >> [t+0xE]] + (idx & ([t+0x10]-1)) * word [t+0xC], blocks = [t+0x20]; not found: 0.
+#   bit 3 clear: the same lookup through FUN_00649C00, whose MISS path calls FUN_006654B0 (0x665524 reads fs:[0x2C], the TLS
+#   array, and [array[0]+8], the thread's index into a 3-entry cache at 0x019C6954) before it returns 0.
 # FUN_00423AC0 appends the 0x20-byte record to the sound queue (count at 0x01228CB0, records at 0x01228CD8, capacity 0x200)
-# and takes the queue's lock through two indirect calls (fs:[0x2C] thread data).
-# Reads: the message, the queue count (global 0x01228CB0, the input).
-# Writes: the queue count (only when a row is found, by 0x423AC0).
+# and takes the queue's lock through two indirect calls (fs:[0x2C] thread data; the critical-section imports are modelled).
+# Reads: the message, the queue count (global 0x01228CB0), the pool.
+# Writes: the queue count and the 0x20-byte record at 0x01228CD8 + 0x20 * count (only when a row is found and count < 0x200).
 #
-# What this spec runs: kinds 0, 1, 3 and 4, which return at once, for several entities and names; the queue count is
-# compared unchanged. The kinds 2 and 5 are not in the spec: their lookup FUN_005857E0 reads fs:[0x2C] (the thread's TLS
-# block at 0x00665524, `mov ecx,fs:[2Ch]`), which the emulator does not map, so every such row faults ("read 4B unmapped
-# 0x0000002C"). The port's lookup-dependent posts are covered only by the port's own unit test
-# (sound_events.rs, a_door_notification_posts_its_sound), not by an exe comparison.
+# `imports: auto` gives the thread block; `thread: {tls_array: {0: block}}` gives fs:[0x2C] -> array whose slot 0 is a
+# zeroed block, so the thread index [block+8] is 0 (read at 0x665531, 0x423AD5).
 function: 0x005FEEA0
 name: fn_005feea0
 convention: cdecl
 pops: 0
 fpu_cw: 0x027F
+imports: auto
+thread: {tls_array: {0: block}}
 args:
   - name: msg
     kind: in
@@ -35,22 +39,75 @@ args:
     kind: global
     address: 0x01228CB0
     size: 4
-    fields: [{name: v, offset: 0, kind: int, min: 0, max: 511, edges: bounded}]
-capture: ["mem:0x01228CB0:4"]
+    fields: [{name: v, offset: 0, kind: int, min: 0, max: 512, edges: bounded}]
+  - name: pool
+    kind: global
+    address: 0x017BDFD8
+    size: 0x40
+    fields:
+      - {name: flags, offset: 0x08, kind: int}
+      - {name: n, offset: 0x20, kind: int}
+      - {name: stride, offset: 0x24, kind: u16}
+      - {name: shift, offset: 0x26, kind: u8}
+      - {name: rows, offset: 0x28, kind: int}
+      - {name: mult, offset: 0x2C, kind: int}
+      - {name: keys, offset: 0x34, kind: ptr, to: keys}
+      - {name: blocks, offset: 0x38, kind: ptr, to: blocks}
+  - name: keys
+    kind: heap
+    size: 16
+    fill: 0xFF
+    fields:
+      - {name: k0, offset: 0, kind: int, default: 0xFFFFFFFF}
+      - {name: k1, offset: 4, kind: int, default: 0xFFFFFFFF}
+      - {name: k2, offset: 8, kind: int, default: 0xFFFFFFFF}
+      - {name: k3, offset: 12, kind: int, default: 0xFFFFFFFF}
+  - name: blocks
+    kind: heap
+    size: 4
+    fields: [{name: b0, offset: 0, kind: ptr, to: rows}]
+  - name: rows
+    kind: heap
+    size: 64
+    fields:
+      - {name: r0, offset: 0x00, kind: int}
+      - {name: r1, offset: 0x10, kind: int}
+      - {name: r2, offset: 0x20, kind: int}
+      - {name: r3, offset: 0x30, kind: int}
+capture: ["mem:0x01228CB0:4", "mem:0x01228CD8:96", "mem:0x0122CCB8:32"]
+# pool of 4 keys, one block of 4 rows of 0x10 bytes: n 4, stride 0x10, shift 2, rows per block 4, mult 1: idx = guid mod 4.
 cases:
-  # kind OPEN: the dispatch returns at once
+  # kinds 0, 1, 3, 4, 6, -1 return at once: no lookup, no post
   - {msg: {kind: 0, entity: 0x12345678, name: 0xD00D}, count: {v: 3}}
-  # kind CLOSE
   - {msg: {kind: 1, entity: 0x12345678, name: 0xD00D}, count: {v: 3}}
-  # kind OPENED
   - {msg: {kind: 3, entity: 0x12345678, name: 0xD00D}, count: {v: 3}}
-  # kind CLOSING
   - {msg: {kind: 4, entity: 0x12345678, name: 0xD00D}, count: {v: 3}}
-  # the same kinds with entity 0 and name 0, and a full queue count
   - {msg: {kind: 0, entity: 0, name: 0}, count: {v: 0}}
   - {msg: {kind: 1, entity: 0, name: 0}, count: {v: 0}}
   - {msg: {kind: 3, entity: 7, name: 0xD00D}, count: {v: 511}}
   - {msg: {kind: 4, entity: 9, name: 0xD00D}, count: {v: 511}}
-  # a kind outside the door set returns at once too
   - {msg: {kind: 6, entity: 7, name: 0xD00D}, count: {v: 3}}
   - {msg: {kind: 0xFFFFFFFF, entity: 7, name: 0xD00D}, count: {v: 3}}
+  # kind 2 and 5, pool flag bit 3 clear (pool all zero: n = 0): the miss goes through 0x649C00 and 0x6654B0 (fs:[0x2C])
+  - {msg: {kind: 2, entity: 0x12345678, name: 0xD00D}, count: {v: 3}}
+  - {msg: {kind: 5, entity: 0x12345678, name: 0xD00D}, count: {v: 3}}
+  - {msg: {kind: 2, entity: 0x1FF, name: 0}, count: {v: 511}}
+  - {msg: {kind: 5, entity: 0x7FFFFFFF, name: 0}, count: {v: 511}}
+  - {msg: {kind: 2, entity: 0, name: 0xD00D}, count: {v: 0}}
+  - {msg: {kind: 5, entity: 0xFFFFFFFF, name: 0xD00D}, count: {v: 0}}
+  # flag bit 3 clear, a pool with the entity: the hit through 0x649C00 (row non-null, returned at 0x649C51)
+  - {msg: {kind: 2, entity: 5, name: 0xD00D}, count: {v: 0}, pool: {flags: 0, n: 4, stride: 16, shift: 2, rows: 4, mult: 1}, keys: {k1: 5}, rows: {r1: 0xAAAA}}
+  - {msg: {kind: 5, entity: 5, name: 0xD00E}, count: {v: 0}, pool: {flags: 0, n: 4, stride: 16, shift: 2, rows: 4, mult: 1}, keys: {k1: 5}, rows: {r1: 0xAAAA}}
+  # flag bit 3 set (fast path in 0x5857E0 itself): hit at idx 1, 0, 3
+  - {msg: {kind: 2, entity: 5, name: 0xD00D}, count: {v: 0}, pool: {flags: 8, n: 4, stride: 16, shift: 2, rows: 4, mult: 1}, keys: {k1: 5}, rows: {r1: 0xAAAA}}
+  - {msg: {kind: 5, entity: 8, name: 0xD00E}, count: {v: 2}, pool: {flags: 8, n: 4, stride: 16, shift: 2, rows: 4, mult: 1}, keys: {k0: 8}, rows: {r0: 0xBBBB}}
+  - {msg: {kind: 2, entity: 7, name: 1}, count: {v: 1}, pool: {flags: 8, n: 4, stride: 16, shift: 2, rows: 4, mult: 1}, keys: {k3: 7}, rows: {r3: 0xCCCC}}
+  # collision: entity 9 hashes to idx 1 which holds 5; probe goes on to idx 2 which holds 9
+  - {msg: {kind: 5, entity: 9, name: 2}, count: {v: 0}, pool: {flags: 8, n: 4, stride: 16, shift: 2, rows: 4, mult: 1}, keys: {k1: 5, k2: 9}, rows: {r1: 0xAAAA, r2: 0xDDDD}}
+  # miss in a populated pool with flag bit 3 set: the probe ends at an empty key (-1); no post, no fs read
+  - {msg: {kind: 2, entity: 6, name: 3}, count: {v: 0}, pool: {flags: 8, n: 4, stride: 16, shift: 2, rows: 4, mult: 1}, keys: {k1: 5}, rows: {r1: 0xAAAA}}
+  # miss in a populated pool with flag bit 3 clear: the miss path through 0x6654B0 again, with a non-empty table
+  - {msg: {kind: 5, entity: 6, name: 3}, count: {v: 0}, pool: {flags: 0, n: 4, stride: 16, shift: 2, rows: 4, mult: 1}, keys: {k1: 5}, rows: {r1: 0xAAAA}}
+  # the sound queue's last slot (count 0x1FF: posts, count becomes 0x200) and a full queue (count 0x200: the record is dropped)
+  - {msg: {kind: 2, entity: 5, name: 0xD00D}, count: {v: 511}, pool: {flags: 8, n: 4, stride: 16, shift: 2, rows: 4, mult: 1}, keys: {k1: 5}, rows: {r1: 0xAAAA}}
+  - {msg: {kind: 5, entity: 5, name: 0xD00D}, count: {v: 512}, pool: {flags: 8, n: 4, stride: 16, shift: 2, rows: 4, mult: 1}, keys: {k1: 5}, rows: {r1: 0xAAAA}}
