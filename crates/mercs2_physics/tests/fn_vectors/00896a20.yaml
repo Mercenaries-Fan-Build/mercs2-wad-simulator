@@ -1,0 +1,20 @@
+# fn-spec: coverage 6/6 instructions (100.0%) by the cases below and the generated ones
+# fn-spec: search: 29 runs, 1 cases
+# Read by the instructions (0x896A20, cdecl, 19 bytes):
+#   [esp+4]  = s0 (f32)  -> FSTP into [eax+0x4C]   (eax = [esp+0xC] = the object)
+#   [esp+8]  = s1 (f32)  -> FSTP into [eax+0x5C]
+#   [esp+0xC]= the object pointer (eax). Nothing else is read; no globals, no calls.
+# Writes: [obj+0x4C] = s0 (com0.w), [obj+0x5C] = s1 (com1.w). Returns nothing (RET pops 0).
+# Branches: none (straight line), so one case reaches every instruction: the edges and the generated cases.
+function: 0x00896a20
+name: fn_00896a20
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: s0, kind: f32, default: 0.0}
+  - {name: s1, kind: f32, default: 0.0}
+  - {name: s2, kind: out, size: 0x60}
+capture: [eax, "out:s2"]
+cases:
+  - {}
+generate: {seed: 1, count: 60, edges: true}
