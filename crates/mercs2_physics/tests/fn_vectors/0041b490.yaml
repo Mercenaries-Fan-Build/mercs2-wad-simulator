@@ -1,0 +1,50 @@
+# 0x0041B490 tree box, cdecl (ret 0): [esp+4] = the node, [esp+8] = the box (min x, y, z, max x, y, z: six floats), [esp+12]
+# = the parent matrix (a 0x40-byte block, read by the world-matrix multiply), [esp+16] = the enable table (words at +4 and
+# +8, the groups of HIER index 0..31 and 32..63). Listing (ghidra_disassemble, pc-v10): when the node is not null: the node's
+# local matrix (D3DXQuaternionNormalize 0x96BC7C and D3DXMatrixRotationQuaternion 0x96BC82 on the quaternion at +0x10, the
+# translation at +0x04..+0x0C into row 3); the hkTransform of it (0x407730, at esp+0x50); if the node's shape record
+# ([node+0x2C]) is set and its HIER bit is enabled ([enable + 4 + 4*(flags >> 5)] & 0xB92A88[flags & 31]), the shape's
+# getAabb (vtable +0x1C, thiscall(shape, transform, tolerance 0, out)) widens the box; then each child in turn (first child
+# [node+0x38], next sibling [node+0x3C]) with the world matrix (D3DXMatrixMultiply 0x96BC94 of the parent and the local).
+# The box and the child boxes: the children write the same box (the recursion passes it on). The captures: the box.
+# Shape: the box shape object (vtable 0xB56F44, the image's; radius +0x10, half extents +0x20; getAabb is the vtable's
+# +0x1C entry, which the emulator runs from the image).
+function: 0x0041b490
+name: fn_0041b490
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+args:
+  - name: node
+    kind: in
+    size: 0x40
+    fields:
+      - {name: t0, offset: 4, kind: f32, default: 0.0}
+      - {name: t1, offset: 8, kind: f32, default: 0.0}
+      - {name: t2, offset: 12, kind: f32, default: 0.0}
+      - {name: r0, offset: 16, kind: f32, default: 0.0}
+      - {name: r1, offset: 20, kind: f32, default: 0.0}
+      - {name: r2, offset: 24, kind: f32, default: 0.0}
+      - {name: r3, offset: 28, kind: f32, default: 1.0}
+      - {name: f24, offset: 36, kind: int, min: 0, max: 63, default: 0}
+      - {name: f2c, offset: 44, kind: ptr, to: shape_record}
+      - {name: f38, offset: 56, kind: ptr, to: child}
+  - {name: box, kind: inout, size: 0x18, fields: [{name: lo0, offset: 0, kind: f32, default: 3.4028235e38}, {name: lo1, offset: 4, kind: f32, default: 3.4028235e38}, {name: lo2, offset: 8, kind: f32, default: 3.4028235e38}, {name: hi0, offset: 12, kind: f32, default: -3.4028235e38}, {name: hi1, offset: 16, kind: f32, default: -3.4028235e38}, {name: hi2, offset: 20, kind: f32, default: -3.4028235e38}]}
+  - {name: parent, kind: in, size: 0x40}
+  - {name: enable, kind: in, size: 0x10, fields: [{name: g4, offset: 4, kind: int, default: 0xFFFFFFFF}, {name: g8, offset: 8, kind: int, default: 0}]}
+  - {name: shape_record, kind: heap, size: 0x68, fields: [{name: f64, offset: 100, kind: ptr, to: shape}]}
+  - {name: shape, kind: heap, size: 0x30, fields: [{name: vt, offset: 0, kind: int, default: 0x00B56F44}, {name: radius, offset: 16, kind: f32, default: 0.1}, {name: hx, offset: 32, kind: f32, default: 1.0}, {name: hy, offset: 36, kind: f32, default: 2.0}, {name: hz, offset: 40, kind: f32, default: 3.0}]}
+  - {name: child, kind: heap, size: 0x40, fields: [{name: t0, offset: 4, kind: f32, default: 0.0}, {name: r3, offset: 28, kind: f32, default: 1.0}, {name: f24, offset: 36, kind: int, min: 0, max: 63, default: 0}]}
+capture: ["out:box"]
+cases:
+  - {}
+  - {enable: {g4: 0}}
+  - {shape_record: null}
+  - {node: {f24: 33}, enable: {g8: 0}}
+  - {node: {f24: 33}, enable: {g8: 2}}
+  - {node: {t0: 1.5, t1: -2.0, t2: 3.25, r0: 0.6, r3: 0.8}}
+  - {shape: {radius: 0.5, hx: 4.0, hy: 0.25, hz: 1.0}, node: {t0: -7.5, r1: 0.5, r3: 0.5}}
+  - {shape: {radius: 0.0, hx: 0.5, hy: 0.5, hz: 0.5}, node: {r0: 0.1, r1: 0.2, r2: 0.3, r3: 0.9}, box: {lo0: -1.0, hi0: 9.0}}
+  - {box: {lo0: 100.0, lo1: 100.0, lo2: 100.0, hi0: -100.0, hi1: -100.0, hi2: -100.0}}
+# No generated rows: the shape's vtable word is an int field, and a generated value sends the exe to a random vtable.
