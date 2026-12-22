@@ -1,0 +1,76 @@
+# FUN_005CA900 (pc-v10, 0x5CA900..0x5CA98E, 143 bytes): the Lua binding `Net.SendEvent_RemovePmcPdaBlip`. When
+# [0xDFBD74] and [0xDFBD78] are both non-zero it zeroes a 0x38-byte record on its stack and, when the object word
+# [0x11761A0] is non-zero, calls the virtual method at slot +0x14 of the member object at obj+0xEC18
+# (ecx = obj+0xEC18, stack: &record). It pushes the boolean true and returns 1 (a refusal of 0x85D5D0 returns 0).
+#
+# Convention: cdecl, one stack argument L, `ret` pops 0.
+# PROVEN from the disassembly:
+#   0x5CA903  cmp [0xDFBD74],0 ; jz 0x5CA958 ; 0x5CA90D cmp [0xDFBD78],0 ; jz 0x5CA958       B1/B2 either byte zero: push true only
+#   0x5CA916  memset(esp+8, 0, 0x38) (modelled by `imports: auto`) ; eax = [0x11761A0] ; test ; jz 0x5CA958   B3 object zero
+#   0x5CA942  edx = [[eax+0xEC18]+0x14] ; ecx = eax+0xEC18 ; eax = &record ; push eax ; call edx          B4 the virtual call
+#   0x5CA958  esi = L ; eax = 1 ; call 0x85D5D0 ; [top] = 1 ; [top+4] = 1 ; eax = 1
+# The member's vtable is 0xBB07B4 in the memory dump (obj [0x11761A0] = 0x14E87E0, member 0x14F73F8): its slot +0x14
+# is 0x4C9F80 (dump-read 0xBB07C8). The spec builds the object, its member and a vtable whose slot +0x14 holds
+# 0x4C9F80, where the stub sits; the member's second word carries a marker the stub's capture of 8 bytes behind ecx
+# shows. The record is captured (0x38 bytes: all zero).
+function: 0x005ca900
+name: fn_005ca900
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - name: pmc_blip_remove
+    convention: stdcall
+    args:
+      - {name: this, reg: ecx, bytes: 8}
+      - {name: rec, bytes: 56}
+    returns: 0
+    at: 0x004c9f80
+args:
+  - name: gate
+    kind: global
+    address: 0x00dfbd74
+    size: 8
+    fields:
+      - {name: b74, offset: 0, kind: u8, min: 0, max: 255}
+      - {name: b78, offset: 4, kind: u8, min: 0, max: 255}
+  - name: slot
+    kind: global
+    address: 0x011761a0
+    size: 4
+    fields:
+      - {name: obj, offset: 0, kind: ptr, to: obj}
+  - name: obj
+    kind: heap
+    size: 0xEC40
+    fields:
+      - {name: vptr, offset: 0xEC18, kind: ptr, to: vt}
+      - {name: marker, offset: 0xEC1C, kind: int, default: 0x5EA1C0DE, edges: none}
+  - name: vt
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: m14, offset: 0x14, kind: int, default: 0x004C9F80, edges: none}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {gate: {b74: 0, b78: 0}}
+  - {gate: {b74: 1, b78: 0}}
+  - {gate: {b74: 0, b78: 1}}
+  - {gate: {b74: 1, b78: 1}}
+  - {gate: {b74: 255, b78: 255}}
