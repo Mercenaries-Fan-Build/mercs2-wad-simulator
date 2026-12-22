@@ -119,7 +119,7 @@ fn fn_0070b580_oscillator_b_step() {
     assert!(moved > 0 && idle > 0, "the cases reach both the dt > 0 path ({moved}) and the gate's skip ({idle})");
 }
 
-/// `0x70B610`, oscillator C (`Oscillator::step_c`): for `dt > 0`, k = dt·8, e = 1/(((k·0.44 + 0.48)·k + 1)·k + 1),
+/// `0x70B610`, oscillator C (`Oscillator::step_c`): for `dt > 0`, k = dt·8, e = 1/(((k·0.235 + 0.48)·k + 1)·k + 1),
 /// T = (x·8 + u)·dt, `u = (u − T·8)·e`, `x = (T + x)·e`. For `dt <= 0` or NaN nothing is written.
 #[test]
 fn fn_0070b610_oscillator_c_step() {
@@ -403,19 +403,21 @@ fn fn_0070bac0_reset_part() {
 }
 
 /// `0x50F5E0`, `TinyRecord::set_drawn` (`render_state.rs`): the record in `ecx` (the key at +4, the drawn count a u8 at +9),
-/// the drawn flag in `dl`, the slot's float at `[edi]`, one stack argument the exe never reads. The exe leaves the slot and the
-/// count alone when the slot's shown state (1.0 or 3.0) already equals the flag; else it writes the new slot value and moves the
-/// count by one. A count that reaches 1 after a draw, or 0 after an undraw, calls `0x50F9E0` (the stand-in visibility notify).
-/// In the harness that call returns for most rows; the rows where it faults at `0x004E8E38` (the notify's own body reads a
-/// global through `esi`, not set by the harness) are the count transitions the port also reports as a notify. The notify's
-/// arguments and effect are not compared.
+/// the drawn flag in `dl`, the slot's float at `[edi]`, and one stack argument that `push esi; mov esi,[esp+8]` loads into `esi`:
+/// the world object the notify scans. The exe leaves the slot and the count alone when the slot's shown state (1.0 or 3.0)
+/// already equals the flag; else it writes the new slot value and moves the count by one. A count that reaches 1 after a draw, or
+/// 0 after an undraw, calls `0x50F9E0` with the record's key and the flag (1 after a draw, 0 after an undraw): the notify
+/// (the native body `0x4E8E20`, run in the harness) finds the first world object whose node key equals the key and clears bit 0
+/// of its flags word for flag 1, sets it for flag 0. The test compares that effect with the port's notify decision (`Some(flag)`
+/// or `None`) and the record's key, and requires every other byte of both objects unchanged. The notify's own body is not a
+/// port item (it is not compared as a function, and its counter decrement at `0x24F4BD4` and its return value are not read).
 #[test]
 fn fn_0050f5e0_set_drawn() {
     use mercs2_engine::render_state::TinyRecord;
-    use mercs2_formats::fn_vectors::End;
     let v = load(include_str!("fn_vectors/0050f5e0.vec"), "0x0050f5e0");
     let (ok, other) = returned(&v);
-    assert_eq!((ok.len(), other), (226, 3));
+    assert_eq!((ok.len(), other), (242, 0), "every row returns: the world object is the stack argument");
+    let (mut draw_hit, mut undraw_hit, mut notified_no_match) = (0, 0, 0);
     for c in &v.cases {
         let rec_in = &c.inputs[0];
         let (key, count_in) = (word(rec_in, 4), rec_in[9]);
@@ -426,25 +428,42 @@ fn fn_0050f5e0_set_drawn() {
         rec.drawn = count_in;
         let notify = rec.set_drawn(0, drawn);
         let snan = snan_row(&[slot_in]);
-        if c.end == End::Returned {
-            let rec_out = &c.outputs[0];
-            let count_out = rec_out[9];
-            assert_eq!(word(rec_out, 4), key, "case {} key", c.index);
-            assert!(same_float(rec.floats[0], word(&c.outputs[1], 0), snan), "case {} slot {slot_in:#010x} drawn {drawn}: rust {:#010x} exe {:#010x}", c.index, rec.floats[0].to_bits(), word(&c.outputs[1], 0));
-            assert_eq!(rec.drawn, count_out, "case {} count {count_in} drawn {drawn}", c.index);
-            let expect = if count_out == count_in {
-                None
-            } else if drawn {
-                (count_out == 1).then_some(true)
-            } else {
-                (count_out == 0).then_some(false)
-            };
-            assert_eq!(notify, expect, "case {} notify, count {count_in} -> {count_out} drawn {drawn}", c.index);
+        let rec_out = &c.outputs[0];
+        let count_out = rec_out[9];
+        assert_eq!(word(rec_out, 4), key, "case {} key", c.index);
+        assert!(same_float(rec.floats[0], word(&c.outputs[1], 0), snan), "case {} slot {slot_in:#010x} drawn {drawn}: rust {:#010x} exe {:#010x}", c.index, rec.floats[0].to_bits(), word(&c.outputs[1], 0));
+        assert_eq!(rec.drawn, count_out, "case {} count {count_in} drawn {drawn}", c.index);
+        let expect = if count_out == count_in {
+            None
+        } else if drawn {
+            (count_out == 1).then_some(true)
         } else {
-            assert!(c.end == End::Fault, "case {} ended other than a fault or a return", c.index);
-            assert_eq!(notify, Some(drawn), "case {} faulted but the port makes no notify here", c.index);
+            (count_out == 0).then_some(false)
+        };
+        assert_eq!(notify, expect, "case {} notify, count {count_in} -> {count_out} drawn {drawn}", c.index);
+        // The notify's effect: inputs 3 = the world object (count at +0x2BF8), 4..=7 = obj0, node0, obj1, node1.
+        let world_count = word(&c.inputs[3], 0x2BF8) as usize;
+        let objects = [(&c.inputs[4], &c.inputs[5], &c.outputs[2]), (&c.inputs[6], &c.inputs[7], &c.outputs[3])];
+        let hit = objects.iter().take(world_count).position(|(_, node, _)| word(node, 4) == key);
+        for (j, (obj_in, _, obj_out)) in objects.iter().enumerate() {
+            let flags_in = u16::from_le_bytes([obj_in[0x10], obj_in[0x11]]);
+            let want = match (notify, hit) {
+                (Some(flag), Some(h)) if h == j => if flag { flags_in & 0xFFFE } else { flags_in | 1 },
+                _ => flags_in,
+            };
+            let got = u16::from_le_bytes([obj_out[0x10], obj_out[0x11]]);
+            assert_eq!(got, want, "case {} object {j} flags: notify {notify:?} key {key:#x} hit {hit:?}", c.index);
+            let rest = |b: &[u8]| [&b[..0x10], &b[0x12..]].concat();
+            assert_eq!(rest(obj_out), rest(obj_in), "case {} object {j}: no other byte changes", c.index);
+        }
+        match (notify, hit) {
+            (Some(true), Some(_)) => draw_hit += 1,
+            (Some(false), Some(_)) => undraw_hit += 1,
+            (Some(_), None) => notified_no_match += 1,
+            _ => {}
         }
     }
+    assert!(draw_hit > 0 && undraw_hit > 0 && notified_no_match > 0, "the rows reach a draw hit ({draw_hit}), an undraw hit ({undraw_hit}) and a notify with no matching object ({notified_no_match})");
 }
 
 /// `0x70A530`, `Shake::inherit` (`camera_shake.rs`): the new block takes the old one's 16 entries (each by `0x70A730`), the
