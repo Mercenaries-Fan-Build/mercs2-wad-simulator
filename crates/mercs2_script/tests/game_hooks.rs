@@ -68,6 +68,8 @@ struct HarnessHost {
     ai_rows: HashSet<u64>,
     /// The link count of each guid's physics owner; a guid not here has no owner.
     owner_links: HashMap<u64, usize>,
+    /// The RuntimeNodeHealth rows (`0x017BEFC8`): `(node hash, current health)` per guid, in entry order.
+    parts: HashMap<u64, Vec<(u32, f32)>>,
 }
 
 impl HarnessHost {
@@ -256,6 +258,9 @@ impl EngineHost for HarnessHost {
     }
     fn object_has_health_record(&self, guid: u64) -> bool {
         self.objs.contains_key(&self.resolve(guid))
+    }
+    fn object_part_healths(&self, guid: u64) -> Option<Vec<(u32, f32)>> {
+        self.parts.get(&self.resolve(guid)).cloned()
     }
     fn object_set_health(&mut self, guid: u64, hp: f32) {
         let guid = self.resolve(guid);
@@ -1187,21 +1192,82 @@ fn objecthealth_each_op_compares_as_the_exe_and_reports_its_flags() {
         assert_eq!((n, got), want, "op {op:?} at health {health}");
     }
 }
+/// Runs `lua` with the hero's RuntimeNodeHealth row set to `parts` (name, health); returns the script's string.
+fn node_health_run(parts: &[(&str, f32)], lua: &str) -> String {
+    let (sh, h) = setup();
+    if !parts.is_empty() {
+        let row = parts.iter().map(|(n, hp)| (mercs2_formats::hash::pandemic_hash_m2(n), *hp)).collect();
+        let hero = *h.borrow().objs.keys().next().expect("the booted host holds the hero");
+        h.borrow_mut().parts.insert(hero, row);
+    }
+    sh.eval(lua).unwrap()
+}
 #[test]
-fn objecthealth_four_argument_form_is_registered_and_never_answered() {
-    let (sh, _h) = setup();
-    let (registered, hits): (bool, i64) = sh
-        .eval(
-            r#"_n = 0
-               local g = Player.GetLocalCharacter()
-               Object.SetHealth(g, 40)
-               local e = Event.Create(Event.ObjectHealth, {g, 0, "<", 50}, function() _n = _n + 1 end)
-               Event.__pump(0.1); Event.__pump(0.1)
-               return e ~= nil, _n"#,
-        )
-        .unwrap();
-    assert!(registered, "the exe's parse accepts the four-argument form");
-    assert_eq!(hits, 0, "the node's health is not ported, so it is never answered");
+fn objecthealth_node_form_reads_that_nodes_health() {
+    // `0x5F12D0`: a named node answers its entry's u16 at `+6` (`0x435140`); the comparator is the registration's.
+    // friendlygate.lua:73-83: `{gate, "piece1a_propattach00", "<", 1}` fires when that piece's health is below 1.
+    let lua = r#"_a = 0; _b = 0; _arg = "none"
+        local g = Player.GetLocalCharacter()
+        Event.CreatePersistent(Event.ObjectHealth, {g, "piece1a_propattach00", "<", 1}, function(h, hp, op) _a = _a + 1; _arg = hp .. op end, {g})
+        Event.CreatePersistent(Event.ObjectHealth, {g, "piece1a_propattach01", "<", 1}, function() _b = _b + 1 end, {g})
+        Event.__pump(0.1)
+        return _a .. "/" .. _b .. "/" .. _arg"#;
+    let r = node_health_run(&[("piece1a_propattach00", 0.0), ("piece1a_propattach01", 80.0)], lua);
+    assert_eq!(r, "1/0/0<", "only the node below 1 fires, and the fire pushes that node's health");
+}
+#[test]
+fn objecthealth_node_form_ignores_the_whole_object_health_when_the_object_has_a_row() {
+    // The hero is at 100 (above 50); the node is at 10: the node form tests the node, not the object (`0x5F12D0`).
+    let lua = r#"_n = 0
+        local g = Player.GetLocalCharacter()
+        Event.CreatePersistent(Event.ObjectHealth, {g, "wall", "<", 50}, function() _n = _n + 1 end)
+        Event.__pump(0.1)
+        return tostring(_n)"#;
+    assert_eq!(node_health_run(&[("wall", 10.0)], lua), "1");
+}
+#[test]
+fn objecthealth_unknown_node_is_registered_and_never_answers() {
+    // `0x435140` finds no entry (the row's default byte `+0x304` is 0xFF): the read returns 0 and the test is false.
+    let lua = r#"_n = 0
+        local g = Player.GetLocalCharacter()
+        local e = Event.CreatePersistent(Event.ObjectHealth, {g, "nothere", "<", 50}, function() _n = _n + 1 end)
+        Event.__pump(0.1)
+        return tostring(e ~= nil) .. "/" .. _n"#;
+    assert_eq!(node_health_run(&[("wall", 10.0)], lua), "true/0");
+}
+#[test]
+fn objecthealth_star_node_fires_on_the_first_entry_the_comparator_passes() {
+    // mrxhqmanager.lua:102-107: `{hq, "*", "<=", 1}`. `0x5F12D0` walks the entries in order and answers the first that passes.
+    let lua = r#"_n = 0; _hp = "none"
+        local g = Player.GetLocalCharacter()
+        Event.CreatePersistent(Event.ObjectHealth, {g, "*", "<=", 1}, function(hp, op) _n = _n + 1; _hp = hp .. op end)
+        Event.__pump(0.1)
+        return _n .. "/" .. _hp"#;
+    assert_eq!(node_health_run(&[("a", 50.0), ("b", 1.0), ("c", 0.0)], lua), "1/1<=", "the first passing entry, b, is the value pushed");
+    assert_eq!(node_health_run(&[("a", 50.0), ("b", 20.0)], lua), "0/none", "no entry passes: false");
+}
+#[test]
+fn objecthealth_star_node_wildcard_is_the_hash_of_star() {
+    assert_eq!(mercs2_formats::hash::pandemic_hash_m2("*"), 0x27DE_7135);
+}
+#[test]
+fn objecthealth_node_on_an_object_without_a_row_falls_to_its_whole_health() {
+    // `0x5F12D0` (`0x5F13A0`): no RuntimeNodeHealth row, so `*` reads the object's own health (the hero, 100). The parse
+    // does not look for NodeHealth rows for `*` (`0x5F1618`).
+    let lua = r#"_n = 0
+        local g = Player.GetLocalCharacter()
+        Object.SetHealth(g, 40)
+        Event.CreatePersistent(Event.ObjectHealth, {g, "*", "<", 50}, function() _n = _n + 1 end)
+        Event.__pump(0.1)
+        return tostring(_n)"#;
+    assert_eq!(node_health_run(&[], lua), "1");
+}
+#[test]
+fn objecthealth_named_node_without_node_health_rows_is_rejected() {
+    // `0x5F1530` (`0x5F1618`-`0x5F1650`): "Nodehealth not found", the parse is false, Create returns nil.
+    let lua = r#"local g = Player.GetLocalCharacter()
+        return tostring(Event.Create(Event.ObjectHealth, {g, "wall", "<", 50}, function() end) == nil)"#;
+    assert_eq!(node_health_run(&[], lua), "true");
 }
 #[test]
 fn objecthealth_rejected_arguments_return_nil() {
