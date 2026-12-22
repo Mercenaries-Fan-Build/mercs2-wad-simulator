@@ -81,7 +81,7 @@ fn fn_0083c5c0_param_search() {
 /// The port's `param_search` on a table longer than a `u16` count: only the first `len & 0xFFFF` hashes are searched, as the exe's
 /// `movzx ecx, word [eax+0xC]` does.
 #[test]
-fn fn_0083c5c0_param_search_count_is_the_low_word() {
+fn param_search_count_is_the_low_word() {
     use mercs2_audio::sounddb::param_search;
     let mut hashes: Vec<u32> = (0..0x1_0003u32).map(|i| i * 2).collect();
     assert_eq!(param_search(&hashes, 4), Some(2));
