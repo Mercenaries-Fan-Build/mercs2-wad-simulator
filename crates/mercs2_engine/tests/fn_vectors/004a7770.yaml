@@ -1,0 +1,78 @@
+# 0x004A7770: the spot light's per-view update (vtable 0x00BACA80 last slot). thiscall, ecx = the node, plain ret.
+# As 0x004A71B0 (see 004a71b0.yaml: the view table at [0xDFC2F8], the view number u16 at +0x2B92, camera floats at +0xB20,
+# the 1.0 at 0xB9B664, the fade window +0x1B0/+0x1B4, the clamp bit [+0x10] bit 7, the changed mask +0x16 and arrays +0x18/+0x24),
+# except: the cached position is +0x220 (the distance is taken to it); +0x20C/+0x210 are the inner/outer cone angles (read);
+# +0x60/64/68 the axis; the record is +0x220..+0x25F. Callees: 0x401740 (x87 fsqrt) and 0xA74BB2 (msvcr80 __libm_sse2_cos,
+# run from the dump's msvcr80 image). The 0.5 is 0xBBB99C.
+# View 0..=2, as in 004a71b0.yaml. The cone angles are bounded to -8..8 radians: msvcr80's cosine and the host's f64::cos agree
+# there (rows with the largest finite floats are left out, as for 0x464C40's rows).
+# fpu_cw 0x027F: main thread, as 004a71b0.yaml.
+# Branches: inner angle < 0 (clamped to 0), inner > outer (clamped to outer), inner within; clamp bit set/clear; NaN fade.
+function: 0x004a7770
+name: fn_004a7770
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+poke: [{address: 0x00dfc2f8, bytes: "f0fa7c01"}, {address: 0x00b9b664, bytes: "0000803f"}]
+args:
+  - {name: view, kind: global, address: 0x017d2682, size: 2, fields: [{name: n, offset: 0, kind: u16, min: 0, max: 2, edges: bounded}]}
+  - {name: cam0, kind: global, address: 0x017d0610, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -50, max: 50}, {name: y, offset: 4, kind: f32, min: -50, max: 50}, {name: z, offset: 8, kind: f32, min: -50, max: 50}]}
+  - {name: cam1, kind: global, address: 0x017d1490, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -50, max: 50}, {name: y, offset: 4, kind: f32, min: -50, max: 50}, {name: z, offset: 8, kind: f32, min: -50, max: 50}]}
+  - {name: cam2, kind: global, address: 0x017d2310, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -50, max: 50}, {name: y, offset: 4, kind: f32, min: -50, max: 50}, {name: z, offset: 8, kind: f32, min: -50, max: 50}]}
+  - name: ecx
+    kind: this
+    size: 0x260
+    fields:
+      - {name: f10, offset: 16, kind: u8, default: 0}
+      - {name: f16, offset: 22, kind: u16, default: 0}
+      - {name: f24, offset: 36, kind: f32, default: 0.0}
+      - {name: f28, offset: 40, kind: f32, default: 0.0}
+      - {name: f2c, offset: 44, kind: f32, default: 0.0}
+      - {name: f60, offset: 96, kind: f32, min: -1, max: 1}
+      - {name: f64, offset: 100, kind: f32, min: -1, max: 1}
+      - {name: f68, offset: 104, kind: f32, min: -1, max: 1}
+      - {name: f70, offset: 112, kind: f32, min: -100, max: 100}
+      - {name: f74, offset: 116, kind: f32, min: -100, max: 100}
+      - {name: f78, offset: 120, kind: f32, min: -100, max: 100}
+      - {name: f1b0, offset: 432, kind: f32, min: -10, max: 100}
+      - {name: f1b4, offset: 436, kind: f32, min: -10, max: 100}
+      - {name: f1e4, offset: 484, kind: f32, min: 0, max: 4}
+      - {name: f1e8, offset: 488, kind: f32, min: 0, max: 4}
+      - {name: f1ec, offset: 492, kind: f32, min: 0, max: 4}
+      - {name: f1f0, offset: 496, kind: f32, min: 0, max: 100}
+      - {name: f200, offset: 512, kind: f32, min: 0, max: 50}
+      - {name: f204, offset: 516, kind: f32, min: 0, max: 100}
+      - {name: f208, offset: 520, kind: f32, min: 0, max: 100}
+      - {name: f20c, offset: 524, kind: f32, min: -8, max: 8}
+      - {name: f210, offset: 528, kind: f32, min: -8, max: 8}
+      - {name: f220, offset: 544, kind: f32, min: -100, max: 100}
+      - {name: f224, offset: 548, kind: f32, min: -100, max: 100}
+      - {name: f228, offset: 552, kind: f32, min: -100, max: 100}
+capture: ["out:ecx"]
+cases:
+  - {}
+  - {ecx: {f10: 128}}
+  - {ecx: {f20c: 0.5, f210: 1.0}}
+  - {ecx: {f20c: -0.5, f210: 1.0}}
+  - {ecx: {f20c: 2.0, f210: 1.0}}
+  - {ecx: {f20c: 1.0, f210: 1.0}}
+  - {ecx: {f20c: "nan", f210: 1.0}}
+  - {ecx: {f20c: 0.5, f210: "nan"}}
+  - {ecx: {f1b0: 0.0, f1b4: 0.0, f20c: 0.2, f210: 0.9}}
+  - {ecx: {f10: 128, f1b0: 0.0, f1b4: 0.0, f20c: 0.2, f210: 0.9}}
+  - {ecx: {f10: 128, f1b0: -5.0, f1b4: 10.0, f1f0: 2.0, f1e4: 1.0, f1e8: 0.5, f1ec: 0.25, f200: 1.0, f204: 11.0, f208: 3.0, f20c: 0.4, f210: 0.8}}
+  - {ecx: {f10: 128, f1b0: 100.0, f1b4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {ecx: {f10: 0, f1b0: -50.0, f1b4: 10.0, f20c: 0.4, f210: 0.8}}
+  - {ecx: {f10: 0, f1b0: 100.0, f1b4: 1.0, f24: 1.0, f20c: 0.4, f210: 0.8}}
+  - {ecx: {f24: "nan", f20c: 0.4, f210: 0.8}}
+  - {view: {n: 1}, ecx: {f10: 128, f1b0: -5.0, f1b4: 10.0, f16: 3, f20c: 0.4, f210: 0.8}}
+  - {view: {n: 2}, ecx: {f10: 128, f1b0: -5.0, f1b4: 10.0, f20c: 0.4, f210: 0.8}}
+generate: {seed: 2, count: 150, edges: false}
