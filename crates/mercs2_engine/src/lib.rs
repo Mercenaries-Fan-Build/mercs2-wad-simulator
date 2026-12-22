@@ -98,6 +98,7 @@ pub mod flash;
 pub mod gps;
 pub mod pda_map;
 pub mod gfx_pass;
+pub mod pg_scaleform;
 pub mod human_camera;
 pub mod ini;
 pub mod input;
