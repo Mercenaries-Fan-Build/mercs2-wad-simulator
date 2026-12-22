@@ -1,0 +1,120 @@
+# FUN_005C9CD0 (pc-v10, 0x5C9CD0..0x5C9E7F, 418 bytes): the Lua binding `Net.SendEvent_BatchUnlockFanfare`. With
+# [0xDFBD74] non-zero it reads argument 1 as a boolean (0x59F6D0: nil or boolean; a failed read pushes nil and
+# returns 1; the value is not used), arguments 2..4 as strings (0x59FA40; the empty string 0xBA8B09 when a read fails,
+# the index moving on by one), argument 5 as an integer (0x59F820, 0 on failure) and argument 6 as a boolean
+# (0x59F6D0, false on failure). It zeroes a 0x3C-byte record on its stack, calls 0x6FC100 (eax and cl in registers, five
+# stack words, the record first), then 0x6B9F90(record), and pushes true.
+#
+# Convention: cdecl, one stack argument L, `ret` pops 0.
+# PROVEN from the disassembly:
+#   0x5C9CD3  cmp [0xDFBD74],0 ; jnz 0x5C9D18 ; else eax = 1 ; call 0x85D5D0 ; push true ; eax = 1               B1 gate zero
+#   0x5C9D28  esi = 1 ; edi = &Lslot ; call 0x59F6D0 ; cmp eax,esi ; jge ; else push nil ; eax = 1                B2 first read failed
+#   0x5C9D5E  edi = eax+1 ; call 0x59FA40 ; jle -> 0xBA8B09, edi += 1 (three strings, B3 B4 B5)
+#   0x5C9DBD  call 0x59F820 ; jle -> ebx = 0, edi += 1                                                          B6
+#   0x5C9DEA  call 0x59F6D0 ; jg ; else byte = 0                                                                B7
+#   0x5C9DF8  memset(record + 4, 0, 0x38) ; [record] = 0 ; pushes ; eax = [esp+0x34] ; cl = byte ; call 0x6FC100
+#   0x5C9E33  push &record ; call 0x6B9F90 ; eax = 1 ; call 0x85D5D0 ; [top] = 1 ; [top+4] = 1 ; eax = 1
+# 0x6FC100 and 0x6B9F90 belong to other areas; stubbed. Registers and stack words are read off the vectors; the fifth
+# stack word is a dword of which only the low byte (argument 6's boolean) is written; cl is argument 1's boolean
+# (the vectors show it).
+function: 0x005c9cd0
+name: fn_005c9cd0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - name: batch_record
+    convention: stdcall
+    args:
+      - {name: w_eax, reg: eax, bytes: 32}
+      - {name: w_ecx, reg: ecx}
+      - {name: rec, bytes: 60}
+      - {name: s_a, bytes: 32}
+      - {name: s_b, bytes: 32}
+      - {name: i5}
+      - {name: flag}
+    returns: 0
+    at: 0x006fc100
+  - name: post_message
+    convention: stdcall
+    args:
+      - {name: record, bytes: 60}
+    returns: 0
+    at: 0x006b9f90
+args:
+  - name: gate
+    kind: global
+    address: 0x00dfbd74
+    size: 1
+    fields:
+      - {name: b74, offset: 0, kind: u8, min: 0, max: 255}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: b1, offset: 0, kind: int, default: 1, edges: none}
+      - {name: t1, offset: 4, kind: int, default: 1, edges: none}
+      - {name: s2, offset: 8, kind: ptr, to: s}
+      - {name: t2, offset: 12, kind: int, default: 4, edges: none}
+      - {name: s3, offset: 16, kind: ptr, to: u}
+      - {name: t3, offset: 20, kind: int, default: 4, edges: none}
+      - {name: s4, offset: 24, kind: ptr, to: v}
+      - {name: t4, offset: 28, kind: int, default: 4, edges: none}
+      - {name: v5, offset: 32, kind: f32, default: 55.0}
+      - {name: t5, offset: 36, kind: int, default: 3, edges: none}
+      - {name: b6, offset: 40, kind: int, default: 1, edges: none}
+      - {name: t6, offset: 44, kind: int, default: 1, edges: none}
+  - name: s
+    kind: heap
+    size: 0x60
+    fill: 0x41
+    fields:
+      - {name: e3, offset: 0x13, kind: u8, default: 0, edges: none}
+  - name: u
+    kind: heap
+    size: 0x60
+    fill: 0x42
+    fields:
+      - {name: e5, offset: 0x15, kind: u8, default: 0, edges: none}
+  - name: v
+    kind: heap
+    size: 0x60
+    fill: 0x43
+    fields:
+      - {name: e7, offset: 0x17, kind: u8, default: 0, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {gate: {b74: 0}}
+  - {gate: {b74: 1}}
+  - {gate: {b74: 255}}
+  - {gate: {b74: 1}, stk: {b6: 0}}
+  - {gate: {b74: 1}, stk: {b6: 2}}
+  - {gate: {b74: 1}, stk: {v5: -1.5}}
+  - {gate: {b74: 1}, stk: {v5: 3000000000.0}}
+  - {gate: {b74: 1}, stk: {b1: 0}}
+  - {gate: {b74: 1}, stk: {t1: 0}}
+  - {gate: {b74: 1}, stk: {t1: 3}}
+  - {gate: {b74: 1}, stk: {t2: 0}}
+  - {gate: {b74: 1}, stk: {t2: 1}}
+  - {gate: {b74: 1}, stk: {t3: 0}}
+  - {gate: {b74: 1}, stk: {t3: 2}}
+  - {gate: {b74: 1}, stk: {t4: 0}}
+  - {gate: {b74: 1}, stk: {t4: 1}}
+  - {gate: {b74: 1}, stk: {t5: 0}}
+  - {gate: {b74: 1}, stk: {t5: 1}}
+  - {gate: {b74: 1}, stk: {t6: 0}}
+  - {gate: {b74: 1}, stk: {t6: 3}}
+  - {gate: {b74: 1}, stk: {t2: 0, t3: 0, t4: 0, t5: 0, t6: 0}}
