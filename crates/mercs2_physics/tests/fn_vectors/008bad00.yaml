@@ -1,0 +1,25 @@
+name: the collision spheres of a convex vertices shape, 0x8BAD00 (inertia::collision_spheres)
+function: 0x008bad00
+convention: thiscall
+fpu_cw: 0x027F
+# Reads: ecx = the shape (hkpConvexVerticesShape, runtime layout): radius at +0x10 (f32); rotatedVertices, a pointer at
+#   +0x40 to blocks of 0x30 bytes, each block [X[4], Y[4], Z[4]] (rows at +0, +0x10, +0x20); numVertices at +0x4C (int).
+#   [esp+4] = arg1, the output pointer (sixteen bytes per vertex: x, y, z, radius). `RET 4`; EAX = the output pointer.
+# Writes: for each vertex i < n (n = numVertices, signed) the four floats x, y, z of lane i%4 of block i/4 and the
+#   radius at +0x10, in order (the loop body for groups of four, then the remainder from the block after the groups).
+#   For n <= 0 nothing is written. The output's other bytes are not written.
+# The spec generates the count 0..=8 (the blocks are 96 bytes, two blocks): the exe's signed compare at n <= 0 writes
+#   nothing and the port takes no negative count; the count's edge values are off (edges: false) because a huge count
+#   runs past the buffers. EAX is not captured (it is the output pointer, a pool address).
+args:
+  - name: self
+    kind: this
+    size: 80
+    fields:
+      - {name: radius, offset: 0x10, kind: f32, min: -10, max: 10}
+      - {name: blocks, offset: 0x40, kind: ptr, to: rot}
+      - {name: n, offset: 0x4C, kind: int, min: 0, max: 8}
+  - {name: out, kind: out, size: 128}
+  - {name: rot, kind: heap, size: 96}
+capture: ["out:out"]
+generate: {seed: 41, count: 300, edges: false}
