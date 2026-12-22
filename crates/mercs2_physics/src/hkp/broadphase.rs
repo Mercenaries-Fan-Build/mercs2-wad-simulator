@@ -1655,10 +1655,14 @@ mod fn_vectors {
     /// The image the vectors were recorded from (`game-files/canonical/dumps/mercs2_unpacked.exe`).
     const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
 
-    /// `0x92FB40` (x_overlap_bits, `Broadphase::x_overlap_bits`), tested-part: the exe's no-marker path. The exe's bitfield
+    /// `0x92FB40` (x_overlap_bits, `Broadphase::x_overlap_bits`): the exe's no-marker path. The exe's bitfield
     /// (the 16-byte block the spec gives, zeroed first) is compared with the port's bits for nodes 0..6 and with zero for
-    /// the rest of the block; every returned row is compared. The exe's marker branch (this +0xD0 != 0, which the spec
-    /// does not run; no port item) is not compared. The node is the port's node 1, whose X endpoint indices are the
+    /// the rest of the block; every returned row is compared. The exe's marker branch (this +0xD0 != 0) is not run: the one
+    /// world creator (`0x413310`, from `0x402E9A`) builds the cinfo with the default constructor `0x8E2DA0`, which writes
+    /// cinfo +0x6C (numMarkers) = 0 at `0x8E2E07` and nothing changes it before `0x8D8C70` hands it to the broadphase
+    /// factory (`0x935630` -> `0x9347E0`), whose marker count for numMarkers 0 is 2^0 - 1 = 0 (`0x934855`..`0x934889`,
+    /// `0x934B16`..`0x934B27` store it at +0xD0). The other caller of the world constructor, `0x9537C0`, has no reference
+    /// to it in the image. The node is the port's node 1, whose X endpoint indices are the
     /// node's min and max; the endpoint array is the spec's eight entries (value at +0, node at +2).
     #[test]
     fn fn_0092fb40_x_overlap_bits() {
