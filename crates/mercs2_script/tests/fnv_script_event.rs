@@ -36,8 +36,8 @@ mod support {
 }
 
 use mercs2_script::bindings::event::{
-    animation_event_matches, health_less_than_matches, pair_matches, tow_mask_of_hash, winch_mask_of_word, winch_matches,
-    TOW_WORD_ATTACH, TOW_WORD_DETACH,
+    animation_event_matches, health_less_than_matches, pair_matches, tow_mask_of_hash, tow_matches, winch_mask_of_word,
+    winch_matches, FilterSlot, TOW_WORD_ATTACH, TOW_WORD_DETACH,
 };
 
 /// `0x005F4AF0`: the AnimationEvent registration's test. Arguments: the record (`this`, words at `+0x20` and `+0x24`),
@@ -58,17 +58,24 @@ fn fn_005f4af0_animation_event_test_agrees() {
     }
 }
 
-/// One row of the winch/tow test (`0x5F2070`, `0x5F2170`): inputs 0 the record (mask at `+0x28`), 2 the message, 3 the
-/// filter at `+0x20`, 4 the filter at `+0x24`. The filter at `+0x24` is tested on message word 1, the one at `+0x20` on
-/// word 0.
-fn check_winch_rows(text: &str, function: &str) {
+/// The answer of the filter in `slot` for the vectors' records: input 3 holds the record at `+0x20`, input 4 the one at
+/// `+0x24`.
+fn slot_answer(case: &mercs2_formats::fn_vectors::Case, slot: FilterSlot) -> bool {
+    support::filter_answer(&case.inputs[match slot {
+        FilterSlot::At20 => 3,
+        FilterSlot::At24 => 4,
+    }])
+}
+
+/// The answers of the winch/tow test (`0x5F2070`, `0x5F2170`) on the vectors with the real filter `0x5F8390`: input 0 is
+/// the record (mask at `+0x28`), 2 the message.
+fn check_winch_rows(text: &str, function: &str, matches: fn(u32, u32, &mut dyn FnMut(FilterSlot, usize) -> bool) -> bool) {
     let v = support::load(text, function);
     assert_eq!(v.header("captures"), Some("eax"));
     let mut shared = 0;
     for case in &v.cases {
         let (record, message) = (&case.inputs[0], &case.inputs[2]);
-        let (first, second) = (support::filter_answer(&case.inputs[3]), support::filter_answer(&case.inputs[4]));
-        let got = winch_matches(support::word_at(record, 0x28), support::word_at(message, 8), second, first);
+        let got = matches(support::word_at(record, 0x28), support::word_at(message, 8), &mut |slot, _| slot_answer(case, slot));
         assert_eq!(u32::from(got), case.output_u32(0) & 0xFF, "row {}", case.index);
         shared += usize::from(got);
     }
@@ -78,29 +85,85 @@ fn check_winch_rows(text: &str, function: &str) {
 /// `0x005F2070`: the ObjectWinched registration's test.
 #[test]
 fn fn_005f2070_object_winched_test_agrees() {
-    check_winch_rows(include_str!("fn_vectors/005f2070.vec"), "0x005f2070");
+    check_winch_rows(include_str!("fn_vectors/005f2070.vec"), "0x005f2070", |m, k, f| winch_matches(m, k, f));
 }
 
-/// `0x005F2170`: the ObjectTowed registration's test (the same code as `0x5F2070`).
+/// `0x005F2170`: the ObjectTowed registration's test.
 #[test]
 fn fn_005f2170_object_towed_test_agrees() {
-    check_winch_rows(include_str!("fn_vectors/005f2170.vec"), "0x005f2170");
+    check_winch_rows(include_str!("fn_vectors/005f2170.vec"), "0x005f2170", |m, k, f| tow_matches(m, k, f));
 }
 
-/// `0x005F47D0`: the `Event.Player` registration's test: the filter at `+0x24` on message word 1, then the filter at
-/// `+0x20` on word 0.
+/// `0x005F47D0`: the `Event.Player` registration's test on the vectors with the real filter.
 #[test]
 fn fn_005f47d0_player_event_test_agrees() {
     let v = support::load(include_str!("fn_vectors/005f47d0.vec"), "0x005f47d0");
     assert_eq!(v.header("captures"), Some("eax"));
     let mut shared = 0;
     for case in &v.cases {
-        let (first, second) = (support::filter_answer(&case.inputs[3]), support::filter_answer(&case.inputs[4]));
-        let got = pair_matches(second, first);
+        let got = pair_matches(|slot, _| slot_answer(case, slot));
         assert_eq!(u32::from(got), case.output_u32(0) & 0xFF, "row {}", case.index);
         shared += usize::from(got);
     }
     assert!(shared > 0 && shared < v.cases.len(), "the rows reach both answers ({shared} true)");
+}
+
+/// The calls the exe made to the filter `0x5F8390` in a row of an `_order` spec (capture 1, the stub's `calls`): per call
+/// `u32 stub index, u32 return address, u32 record pointer, u32 value`. Each is `(slot, message word index)`, the slot by
+/// the record pointer the registration held at `+0x20` or `+0x24` and the word by which message word (0 or 1) the value is.
+fn exe_filter_calls(case: &mercs2_formats::fn_vectors::Case) -> Vec<(FilterSlot, usize)> {
+    let (record, message, calls) = (&case.inputs[0], &case.inputs[2], &case.outputs[1]);
+    let n = support::word_at(calls, 0) as usize;
+    (0..n)
+        .map(|i| {
+            let base = 4 + 16 * i;
+            let (rec, value) = (support::word_at(calls, base + 8), support::word_at(calls, base + 12));
+            let slot = if rec == support::word_at(record, 0x20) {
+                FilterSlot::At20
+            } else {
+                assert_eq!(rec, support::word_at(record, 0x24), "row {}: a record the registration does not hold", case.index);
+                FilterSlot::At24
+            };
+            let word = if value == support::word_at(message, 0) { 0 } else { 1 };
+            assert_eq!(value, support::word_at(message, 4 * word), "row {}: a value that is no message word", case.index);
+            (slot, word)
+        })
+        .collect()
+}
+
+/// Run the port's test with a filter that answers 1 and records which slot it was asked about and on which message word;
+/// the exe's recorded calls must be the same list, in the same order, and the answers the same.
+fn check_order_rows(text: &str, function: &str, run: fn(u32, u32, &mut dyn FnMut(FilterSlot, usize) -> bool) -> bool) {
+    let v = support::load(text, function);
+    assert_eq!(v.header("captures"), Some("eax,calls"));
+    for case in &v.cases {
+        let (record, message) = (&case.inputs[0], &case.inputs[2]);
+        let mut port = Vec::new();
+        let got = run(support::word_at(record, 0x28), support::word_at(message, 8), &mut |slot, word| {
+            port.push((slot, word));
+            true
+        });
+        assert_eq!(port, exe_filter_calls(case), "row {}: the filter calls", case.index);
+        assert_eq!(u32::from(got), case.output_u32(0) & 0xFF, "row {}", case.index);
+    }
+}
+
+/// `0x005F2170`: the exe asks the filter at `+0x20` about message word 1, then the filter at `+0x24` about word 0.
+#[test]
+fn fn_005f2170_object_towed_filter_order_agrees() {
+    check_order_rows(include_str!("fn_vectors/005f2170_order.vec"), "0x005f2170", |m, k, f| tow_matches(m, k, f));
+}
+
+/// `0x005F2070`: the exe asks the filter at `+0x24` about message word 1, then the filter at `+0x20` about word 0.
+#[test]
+fn fn_005f2070_object_winched_filter_order_agrees() {
+    check_order_rows(include_str!("fn_vectors/005f2070_order.vec"), "0x005f2070", |m, k, f| winch_matches(m, k, f));
+}
+
+/// `0x005F47D0`: as `0x5F2070`, without the mask.
+#[test]
+fn fn_005f47d0_player_event_filter_order_agrees() {
+    check_order_rows(include_str!("fn_vectors/005f47d0_order.vec"), "0x005f47d0", |_, _, f| pair_matches(f));
 }
 
 /// `0x005F14A0` (the part the vectors reach): a message guid that differs from the registration's is false; the same guid
