@@ -53,7 +53,7 @@
 //! (`0x93D3F2`) depend on the running thread's free stack area, which no gate input reaches.
 //!
 //! Not ported: what `0x93F7C0` does when the validity test fails (its planar path `0x93F96B`, its retries
-//! `0x93FADF`; every input passes, so every way to fail is an error, [`invalid`]).
+//! `0x93FADF`; the car inputs all pass, so every way to fail is an error, [`invalid`]).
 
 use super::shape::ConvexVerticesShape;
 use super::sort::hoare_quicksort;
@@ -2193,26 +2193,12 @@ fn reduce(hull: &mut [Edge], v: &mut Vec<[f32; 4]>) {
 
 /// `0x9399E0(&vertices)`: the vertices whose w compares equal to 0 (`fldz`, `fcom dword`, `test ah, 0x44`,
 /// `jp`; -0.0 is equal) kept in order, four at a time (`0x939A09`–`0x939AA6`), then the rest one at a time
-/// (`0x939AB1`–`0x939ADC`); the count becomes the kept number (`0x939B07`). After [`reduce`] every w is 0,
-/// so no input drops a vertex here (each of the four `jp`s at `0x939A11`, `0x939A36`, `0x939A5C`, `0x939A82`
-/// takes one direction); no input has fewer than four vertices (`0x9399F8`) or a count that is not a
-/// multiple of four (the rest loop `0x939AB1`). Those paths are errors. The growth arm `0x939AF3` cannot run
+/// (`0x939AB1`–`0x939ADC`; a count below four goes straight there, `0x9399F8`); the count becomes the kept
+/// number (`0x939B07`). The four-at-a-time loop and the one-at-a-time loop test and copy alike, so the result
+/// is the in-order retain of the vertices whose w compares equal to 0. The growth arm `0x939AF3` cannot run
 /// (the kept number is at most the count).
-fn keep_zero_w(v: &[[f32; 4]]) -> Result<(), String> {
-    if v.len() < 4 {
-        return Err(path(0x9399F8));
-    }
-    const KEEP: [u32; 4] = [0x939A11, 0x939A36, 0x939A5C, 0x939A82];
-    let whole = v.len() / 4 * 4;
-    for (i, p) in v[..whole].iter().enumerate() {
-        if compare(0.0, ld(p[3])).even(0x44) {
-            return Err(path(KEEP[i % 4]));
-        }
-    }
-    if whole != v.len() {
-        return Err(path(0x939AB1));
-    }
-    Ok(())
+fn keep_zero_w(v: &mut Vec<[f32; 4]>) {
+    v.retain(|p| !compare(0.0, ld(p[3])).even(0x44));
 }
 
 /// One pass of [`hull_loop`]: the vertices the hull builder got, and its [`Trace`].
@@ -2243,8 +2229,8 @@ fn hull_loop(v: &mut Vec<[f32; 4]>) -> Result<(Vec<Edge>, [Pass; 2]), String> {
         let entry = v.clone();
         let (mut h, trace) = hull(v)?;
         reduce(&mut h, v);
-        keep_zero_w(v)?;
-        keep_zero_w(v)?;
+        keep_zero_w(v);
+        keep_zero_w(v);
         Ok((h, (entry, trace)))
     };
     let (_, first) = run()?;
@@ -3068,40 +3054,70 @@ fn inside(points: &[[f32; 4]], verts: &[[f32; 4]], planes: &[[f32; 4]], toleranc
 /// and a2 = b2 (`0x942D90`); a1–a2: a1 = b0 and a2 is b1 or b2, or a1 = b1 and a2 = b2
 /// (`0x942DA3`–`0x942DB5`).
 fn shared_edges(a: [u16; 3], b: [u16; 3], seen: &mut [bool; 3]) -> Result<(), String> {
-    let mut mark = |k: usize, twice: u32| -> Result<(), String> {
-        if seen[k] {
-            return Err(invalid(twice));
+    match mark_shared(a, b, seen) {
+        Some(twice) => Err(invalid(twice)),
+        None => Ok(()),
+    }
+}
+
+/// `0x942D00` whole: marks every edge of a that b shares in `seen` (an edge already marked clears the
+/// function's ok byte at the address in the answer, and is marked again) and answers the address of the first
+/// such clear, if any ([`shared_edges`] makes it an error; [`planar_valid`] ignores the ok byte `0x942D00` writes).
+fn mark_shared(a: [u16; 3], b: [u16; 3], seen: &mut [bool; 3]) -> Option<u32> {
+    let mut first = None;
+    let mut mark = |k: usize, twice: u32| {
+        if seen[k] && first.is_none() {
+            first = Some(twice);
         }
         seen[k] = true;
-        Ok(())
     };
     if a[0] == b[0] {
         if a[1] == b[1] || a[1] == b[2] {
-            mark(0, 0x942D51)?;
+            mark(0, 0x942D51);
         }
         if a[2] == b[1] || a[2] == b[2] {
-            mark(1, 0x942D6E)?;
+            mark(1, 0x942D6E);
         }
     }
     if a[0] == b[1] {
         if a[1] == b[2] {
-            mark(0, 0x942D8A)?;
+            mark(0, 0x942D8A);
         }
         if a[2] == b[2] {
-            mark(1, 0x942D9D)?;
+            mark(1, 0x942D9D);
         }
     }
     if (a[1] == b[0] && (a[2] == b[1] || a[2] == b[2])) || (a[1] == b[1] && a[2] == b[2]) {
-        mark(2, 0x942DC0)?;
+        mark(2, 0x942DC0);
     }
-    Ok(())
+    first
+}
+
+/// The validity test of a flat hull `0x942EF0(&ok, &points, builder, geometry, &planes, &faces, tolerance)`
+/// (called at `0x9433CC` when `0x93C0B0` set the planar flag): ok starts as [`inside`] (`0x942F19`, the same
+/// call as `0x942FE0`'s first step); then per face i (`0x942F40`–`0x942FC2`) the edges of its record that every
+/// other face j shares are marked ([`mark_shared`], `0x942F80`; the ok byte `0x942D00` writes is a local nothing
+/// reads), and ok becomes ok and all three edges marked (`0x942F96`–`0x942FB4`, stored `0x942FC0`). The test
+/// does not count faces, edges and vertices. An empty face array leaves ok as [`inside`] gave it (`0x942F34`).
+fn planar_valid(points: &[[f32; 4]], verts: &[[f32; 4]], planes: &[[f32; 4]], faces: &[Face], tolerance: f32) -> bool {
+    let mut ok = inside(points, verts, planes, tolerance).is_ok();
+    for (i, a) in faces.iter().enumerate() {
+        let mut seen = [false; 3];
+        for (j, b) in faces.iter().enumerate() {
+            if j != i {
+                mark_shared(a.v, b.v, &mut seen);
+            }
+        }
+        ok = ok && seen.iter().all(|&s| s);
+    }
+    ok
 }
 
 /// The validity test `0x943290(&ok, block, &points, n, builder, geometry)` (`0x93F955`): `points` is
 /// [`sorted_points`] (copied, `0x9432E0`–`0x94333F`); the block's byte 1 is 0, so `0x9389C0` and
-/// `0x938BE0` are skipped (`0x943348`, `0x943400`). [`planes`] into its own arrays (`0x94339F`; the planar
-/// flag stays 0, so `0x942EF0` is skipped, `0x9433B4`), then `0x942FE0(&ok, &points, builder, geometry,
-/// &planes, &faces, block +0x14)`:
+/// `0x938BE0` are skipped (`0x943348`, `0x943400`). [`planes`] into its own arrays (`0x94339F`); with the planar
+/// flag set (`0x9433B4`) the answer is [`planar_valid`] (`0x9433CC`); otherwise `0x942FE0(&ok, &points,
+/// builder, geometry, &planes, &faces, block +0x14)`:
 /// 1. [`inside`] with [`TOL_14`] (`0x94300A`).
 /// 2. Per face: its three vertices differ (`0x943046`–`0x94305A`); per other face, not the same three
 ///    vertices (`0x9430A9`–`0x9430D1`; the same three take `0x9430D7`, which no input does) and
@@ -3109,14 +3125,19 @@ fn shared_edges(a: [u16; 3], b: [u16; 3], seen: &mut [bool; 3]) -> Result<(), St
 /// 3. Euler: faces − edges / 2 (`cdq`, `sar`) + vertices − 2 = 0 (`0x943244`–`0x943267`); two or fewer
 ///    vertices skip it (`0x94324D`, a path no input takes).
 ///
-/// Every input passes (`0x93F965` takes one direction), so every way to fail is an error ([`invalid`]).
+/// The car inputs all pass. Flat point sets can fail; `0x93F7C0` then goes on to its retries `0x93FADF` (mode 1,
+/// which the adapter's callers push at `0x436B53`, `0x9489D2`, `0x906D2C`, `0x906DA2`; the planar path `0x93F96B`
+/// is for mode 2). The port does not have the retries, so every way to fail is an error ([`invalid`]).
 fn validity(points: &[[f32; 4]], hull: &[Edge], verts: &[[f32; 4]]) -> Result<(), String> {
     if points.is_empty() {
         return Err(path(0x9432DE));
     }
     let (planes, faces, planar) = planes(hull, verts)?;
     if planar.is_some() {
-        return Err(path(0x9433CC));
+        if !planar_valid(points, verts, &planes, &faces, fb(TOL_14)) {
+            return Err(invalid(0x9433CC));
+        }
+        return Ok(());
     }
     inside(points, verts, &planes, fb(TOL_14))?;
     for (i, a) in faces.iter().enumerate() {
@@ -4279,5 +4300,169 @@ mod fn_vectors_geom_c059 {
     #[test]
     fn fn_0093c0b0_planar_quad() {
         check(include_str!("../../tests/fn_vectors/0093c0b0_quad.vec"), "quad", 12);
+    }
+}
+
+/// Job hull_planar: the hull builder's planar path and the gap rows of createConvexGeometry.
+#[cfg(test)]
+mod fn_vectors_hull_planar {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// `0x942EF0(&ok, &points, builder, geometry, &planes, &faces, tolerance)`, cdecl. Spec `tests/fn_vectors/00942ef0.yaml`:
+    /// inputs `[1]` points, `[3]` geometry, `[4]` planes, `[5]` faces (each a {base, count} pair, the count at +4), `[6]`
+    /// tolerance, `[7]`..`[9]` the point, vertex and plane records, `[10]` the face records, `[11]` the edges (the u16 vertex
+    /// of edge k at 8k). Output `[0]` the ok byte; the port's [`planar_valid`] answers it. A face's `v` is the vertex of
+    /// each of its three edge pointers in the record's order (the records are as `0x939410` left them).
+    #[test]
+    fn fn_00942ef0_planar_valid() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/00942ef0.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00942ef0"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        let records = |buf: &[u8], count: u32| -> Vec<[f32; 4]> {
+            (0..count as usize).map(|k| core::array::from_fn(|j| f32::from_bits(word(buf, 16 * k + 4 * j)))).collect()
+        };
+        let (mut passes, mut fails, mut inside_fails) = (0usize, 0usize, 0usize);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            // every count is bounded by the records its buffer holds before anything is sized by it
+            let bounded = |array: usize, buffer: usize, stride: usize| {
+                let n = word(&c.inputs[array], 4);
+                assert!(n as usize <= c.inputs[buffer].len() / stride, "case {}: count {n:#X} of input {array}", c.index);
+                n
+            };
+            let points = records(&c.inputs[7], bounded(1, 7, 16));
+            let verts = records(&c.inputs[8], bounded(3, 8, 16));
+            let planes = records(&c.inputs[9], bounded(4, 9, 16));
+            let tolerance = f32::from_bits(word(&c.inputs[6], 0));
+            let vertex = |k: usize| u16::from_le_bytes([c.inputs[11][8 * k], c.inputs[11][8 * k + 1]]);
+            let faces: Vec<Face> = (0..bounded(5, 10, 32) as usize)
+                .map(|i| Face { plane: [0.0; 4], v: [vertex(3 * i), vertex(3 * i + 1), vertex(3 * i + 2)], e: [3 * i, 3 * i + 1, 3 * i + 2] })
+                .collect();
+            let got = planar_valid(&points, &verts, &planes, &faces, tolerance);
+            assert_eq!(c.outputs[0][0], u8::from(got), "case {}: exe and port differ", c.index);
+            if inside(&points, &verts, &planes, tolerance).is_err() {
+                inside_fails += 1;
+            }
+            if got {
+                passes += 1;
+            } else {
+                fails += 1;
+            }
+        }
+        println!("0x942EF0 rows {}: {passes} ok, {fails} not ok, {inside_fails} with 0x942DD0 failing", v.cases.len());
+        assert!(passes > 0 && fails > 0 && inside_fails > 0, "outcomes reached: {passes} ok, {fails} not, {inside_fails} inside failures");
+    }
+
+    /// `0x905C00(&{points, n, 0x10}, &builder, &geometry, 1)` on flat point sets (every z 0; spec
+    /// `tests/fn_vectors/00905c00_flat.yaml`, the layout and the inputs of `fn_00905c00_adapter_direct_path`): the hull has
+    /// two back-to-back faces, `0x93C0B0` sets the planar flag and `0x943290` answers through `0x942EF0` (`0x9433CC`).
+    /// Where the port's [`validity`] answers Ok, the hull's edges and the geometry's vertices are compared bit for bit
+    /// as in the direct-path test (the edges' flag word is not compared, see there). Where it answers Err the exe goes on
+    /// to the retries `0x93FADF`, which the port does not have. A retry sets the block's byte 1, so `0x9389C0` runs,
+    /// whose jump slot `0x2455390` no memory dump holds resolved: the vectors file's `via` line for that slot names the
+    /// rows the exe retried, and the port's [`validity`] must refuse exactly those of the rows its hull builder takes. A
+    /// retried row's outputs come from the slot's stub `0x24B6320` and are not compared; row 1 faults there. The hull
+    /// builder refuses the all-zero row (`0x93FF30`) and rows that take the merge branch at `0x93E00A`.
+    #[test]
+    fn fn_00905c00_flat_planar_path() {
+        let text = include_str!("../../tests/fn_vectors/00905c00_flat.vec");
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00905c00"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        // the rows the exe retried: "# via: 1-6,8,... | slot 0x02455390 ..."
+        let retry_rows = text
+            .lines()
+            .find(|l| l.starts_with("# via:") && l.contains("slot 0x02455390"))
+            .and_then(|l| l.strip_prefix("# via:")?.split('|').next())
+            .expect("the via line of slot 0x2455390");
+        let retried = |i: u32| {
+            retry_rows.trim().split(',').any(|r| {
+                let (lo, hi) = r.split_once('-').unwrap_or((r, r));
+                (lo.parse::<u32>().expect("row number")..=hi.parse::<u32>().expect("row number")).contains(&i)
+            })
+        };
+        let (mut compared, mut planar_rows, mut invalid_rows, mut unbuilt, mut faulted) = (0usize, 0usize, 0usize, 0usize, 0usize);
+        for c in &v.cases {
+            let n = word(&c.inputs[2], 4) as usize;
+            assert!(n <= c.inputs[6].len() / 16, "case {}: point count {n:#X}", c.index);
+            let pts: Vec<[f32; 4]> = c.inputs[6]
+                .chunks(16)
+                .take(n)
+                .map(|b| core::array::from_fn(|j| f32::from_bits(u32::from_le_bytes([b[4 * j], b[4 * j + 1], b[4 * j + 2], b[4 * j + 3]]))))
+                .collect();
+            let sorted = sorted_points(&pts);
+            let mut verts = welded_points(&pts);
+            let hull = match hull_loop(&mut verts) {
+                Ok((hull, _)) => hull,
+                Err(e) => {
+                    assert!(e == path(0x93FF30) || e == path(0x93E00A), "case {}: {e}", c.index);
+                    unbuilt += 1;
+                    continue;
+                }
+            };
+            let verdict = validity(&sorted, &hull, &verts);
+            assert_eq!(verdict.is_err(), retried(c.index), "case {}: the exe retried exactly where the port refuses: {verdict:?}", c.index);
+            if c.end != End::Returned {
+                assert_eq!((c.index, c.end), (1, End::Fault), "only row 1 does not return");
+                faulted += 1;
+            }
+            if let Err(e) = verdict {
+                assert_eq!(e, invalid(0x9433CC), "case {}: a flat hull is refused by 0x942EF0", c.index);
+                invalid_rows += 1;
+                continue;
+            }
+            if matches!(planes(&hull, &verts), Ok((_, _, Some(_)))) {
+                planar_rows += 1;
+            }
+            compared += 1;
+            assert_eq!(word(&c.outputs[0], 8) as usize, hull.len(), "case {}: the hull's edge count", c.index);
+            for (k, e) in hull.iter().enumerate() {
+                let h = |off: usize| u16::from_le_bytes([c.outputs[2][8 * k + off], c.outputs[2][8 * k + off + 1]]);
+                assert_eq!((h(0), h(2), h(4)), (e.v, e.twin, e.next), "case {}: edge {k}", c.index);
+            }
+            assert_eq!(word(&c.outputs[1], 4) as usize, verts.len(), "case {}: the geometry's vertex count", c.index);
+            for (k, p) in verts.iter().enumerate() {
+                for (j, lane) in p.iter().enumerate() {
+                    assert_eq!(lane.to_bits(), word(&c.outputs[3], 16 * k + 4 * j), "case {}: vertex {k} lane {j}", c.index);
+                }
+            }
+        }
+        println!(
+            "0x905C00 flat rows {}: {compared} compared ({planar_rows} planar), {invalid_rows} refused with the exe retrying, {unbuilt} not built, {faulted} faulted",
+            v.cases.len()
+        );
+        assert_eq!((v.cases.len(), planar_rows, faulted), (59, compared, 1), "every compared row is planar");
+        assert!(compared >= 7 && invalid_rows >= 30, "{compared} compared, {invalid_rows} refused with the exe retrying");
+    }
+
+    /// createConvexGeometry on the eight-point clouds of `0x948870`'s spec (`00948870_cloud.vec`): every row has a hull
+    /// (the rows whose hull keeps five to seven vertices went through `0x9399E0`'s one-at-a-time loop, `0x939AB1`). The
+    /// exe's hull properties of each row are compared by `inertia`'s `fn_00948870_cloud_convex_vertices`.
+    #[test]
+    fn fn_00948870_cloud_every_row_has_a_hull() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/00948870_cloud.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00948870"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        let (mut by_count, mut hulls) = ([0usize; 9], 0usize);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let mass = f32::from_bits(word(&c.inputs[3], 0));
+            let points: Vec<[f32; 4]> = (0..8).map(|i| core::array::from_fn(|k| f32::from_bits(word(&c.inputs[0], 16 * i + 4 * k)))).collect();
+            if !(mass > 0.0 || mass.is_nan()) {
+                continue;
+            }
+            let g = convex_geometry(&points).unwrap_or_else(|e| panic!("case {}: {e}", c.index));
+            by_count[g.vertices.len()] += 1;
+            hulls += 1;
+        }
+        println!("0x948870 cloud rows with a hull {hulls}, by vertex count {by_count:?}");
+        assert!(by_count[5..8].iter().all(|&n| n > 0) && by_count[8] > 0, "hulls of five to eight vertices: {by_count:?}");
     }
 }
