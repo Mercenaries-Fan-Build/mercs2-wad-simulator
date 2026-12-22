@@ -113,7 +113,8 @@ fn truncate(n: f64) -> i32 {
 
 /// `0x78B710`: a string that is a number from its first character to its last, as the C runtime's
 /// `strtod` reads one. It must start with a digit, a sign or a point; `d` marks an exponent too.
-fn whole_number(text: &str) -> Option<f64> {
+#[doc(hidden)]
+pub fn whole_number(text: &str) -> Option<f64> {
     let b = text.as_bytes();
     let digits = |from: usize| b[from.min(b.len())..].iter().take_while(|c| c.is_ascii_digit()).count();
     let mut at = usize::from(matches!(b.first(), Some(b'+' | b'-')));
@@ -175,10 +176,10 @@ pub fn compare(p: &mut Player, x: &Value, y: &Value, options: i32) -> Result<i32
 /// the ranges still to do on a stack, the larger side of each split there and the smaller done
 /// first; ranges of nine or fewer are insertion sorted. It is not stable.
 ///
-/// `less` answers whether its first argument sorts before its second. The exe's scans have no
-/// bounds, so a `less` that contradicts itself walks off the array there; here that is an error.
-pub fn quick_sort<T>(items: &mut [T], mut less: impl FnMut(&T, &T) -> Result<bool, String>) -> Result<(), String> {
-    const OFF_THE_ARRAY: &str = "the comparison contradicts itself, and the exe's sort would leave the array";
+/// `less` answers whether its first argument sorts before its second; its error is handed back. The
+/// exe's scans have no bounds, so a `less` that contradicts itself walks off the array there; here
+/// the sort stops and answers `false`, with `items` partly sorted.
+pub fn quick_sort<T>(items: &mut [T], mut less: impl FnMut(&T, &T) -> Result<bool, String>) -> Result<bool, String> {
     let mut stack = Vec::new();
     let (mut base, mut limit) = (0, items.len());
     loop {
@@ -197,12 +198,14 @@ pub fn quick_sort<T>(items: &mut [T], mut less: impl FnMut(&T, &T) -> Result<boo
             loop {
                 loop {
                     i += 1;
-                    if !less(items.get(i).ok_or(OFF_THE_ARRAY)?, &items[base])? {
+                    let Some(item) = items.get(i) else { return Ok(false) };
+                    if !less(item, &items[base])? {
                         break;
                     }
                 }
                 loop {
-                    j = j.checked_sub(1).ok_or(OFF_THE_ARRAY)?;
+                    let Some(below) = j.checked_sub(1) else { return Ok(false) };
+                    j = below;
                     if !less(&items[base], &items[j])? {
                         break;
                     }
@@ -214,7 +217,7 @@ pub fn quick_sort<T>(items: &mut [T], mut less: impl FnMut(&T, &T) -> Result<boo
             }
             // The scans stop inside the range for a `less` that is consistent.
             if j < base || i > limit {
-                return Err(OFF_THE_ARRAY.into());
+                return Ok(false);
             }
             items.swap(base, j);
             if j - base > limit - i {
@@ -239,7 +242,7 @@ pub fn quick_sort<T>(items: &mut [T], mut less: impl FnMut(&T, &T) -> Result<boo
             }
             match stack.pop() {
                 Some(range) => (base, limit) = range,
-                None => return Ok(()),
+                None => return Ok(true),
             }
         }
     }
@@ -273,8 +276,8 @@ pub fn array_sort(p: &mut Player, this: &Value, args: &[Value]) -> Result<Value,
         Some(v) => truncate(to_number(v)),
     };
     let mut sorted = items;
-    if let Err(why) = quick_sort(&mut sorted, |a, b| Ok(compare(p, a, b, options)? < 0)) {
-        println!("[unported] 0x0078ee90 Array.sort left the array as it was: {why}");
+    if !quick_sort(&mut sorted, |a, b| Ok(compare(p, a, b, options)? < 0))? {
+        println!("[unported] 0x0078ee90 Array.sort left the array as it was: the comparison contradicts itself, and the exe's sort would leave the array");
         return Ok(Value::Undefined);
     }
     if options & UNIQUE_SORT != 0 {
@@ -303,7 +306,7 @@ pub fn install(p: &mut Player) {
     let after = p.native(update_after_event);
     p.global.set("updateAfterEvent", after);
     let (Some(Value::Object(math)), Some(Value::Object(array))) = (p.global.get("Math"), p.global.get("Array")) else {
-        println!("[unported] 0x007649f0 Math and Array are not made yet: natives::install runs after builtins::install");
+        println!("natives::install: Math and Array are not made yet; it runs after builtins::install");
         return;
     };
     for (name, f) in [("sqrt", math_sqrt as Native), ("pow", math_pow)] {
