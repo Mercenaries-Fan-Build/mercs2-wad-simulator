@@ -2946,6 +2946,9 @@ fn opposite_faces(faces: &[Face], hull: &[Edge], verts: &[[f32; 4]], planes: &mu
     Ok(planar)
 }
 
+/// What `0x93C0B0` leaves: the planes array, the face records, and the `&out` plane when the planar flag is set.
+type HullPlanes = (Vec<[f32; 4]>, Vec<Face>, Option<[f32; 4]>);
+
 /// `0x93C0B0(&done, block, builder, geometry, &out, &planar, &planes, &faces)`: the planes of the hull
 /// (the builder's, edges `+4`, its vertices through `+0` = the geometry's vertex array) and its face
 /// records. Called twice with the same hull, vertices and floats: by the validity test `0x943290`
@@ -2963,7 +2966,7 @@ fn opposite_faces(faces: &[Face], hull: &[Edge], verts: &[[f32; 4]], planes: &mu
 ///    quicksort `0x936AF0` and welded ([`weld`], tolerance [`TOL_10`]; on x, y and z: of a run of faces in
 ///    one plane the first in sorted order stays, with its own w). Fewer than two planes after the first
 ///    weld (`0x93CAE7`) take a path no input takes.
-fn planes(hull: &[Edge], verts: &[[f32; 4]]) -> Result<(Vec<[f32; 4]>, Vec<Face>, Option<[f32; 4]>), String> {
+fn planes(hull: &[Edge], verts: &[[f32; 4]]) -> Result<HullPlanes, String> {
     if hull.is_empty() {
         return Err(path(0x93C0DD));
     }
