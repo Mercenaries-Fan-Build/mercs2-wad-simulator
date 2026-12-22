@@ -27,6 +27,17 @@ mod support {
         u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
     }
 
+    /// Every byte of `output` outside `written` is the byte the object held on entry: the exe's function writes
+    /// nothing else (read from its instructions), so a captured byte that differs is not what the exe produced.
+    pub fn assert_untouched(case: u32, what: &str, input: &[u8], output: &[u8], written: std::ops::Range<usize>) {
+        assert_eq!(input.len(), output.len(), "case {case} {what}: the object's size");
+        for (i, (a, b)) in input.iter().zip(output).enumerate() {
+            if !written.contains(&i) {
+                assert_eq!(a, b, "case {case} {what}: byte {i:#x} outside the written range");
+            }
+        }
+    }
+
     /// A signalling NaN: exponent all ones, mantissa not zero, top mantissa bit clear.
     pub fn is_signalling(bits: u32) -> bool {
         (bits & 0x7F80_0000) == 0x7F80_0000 && (bits & 0x007F_FFFF) != 0 && (bits & 0x0040_0000) == 0
@@ -101,6 +112,10 @@ fn fn_00627620_set_color() {
             tree.get_mut(h).expect("child").color = colour_floats(&c.inputs[i]);
         }
         tree.set_color(parent, rgba, propagate != 0).expect("parent exists");
+        support::assert_untouched(c.index, "parent", &c.inputs[0], &c.outputs[0], 0x50..0x60);
+        for (n, &i) in kids.iter().enumerate() {
+            support::assert_untouched(c.index, "child", &c.inputs[i], &c.outputs[1 + n], 0x50..0x60);
+        }
         let exe_parent = colour_words(&c.outputs[0]);
         let port_parent = tree.get(parent).expect("parent").color;
         for ch in 0..4 {
@@ -157,6 +172,10 @@ fn fn_00627700_set_visible() {
             tree.get_mut(k).expect("child").visible = c.inputs[i][0x20] != 0;
         }
         tree.set_visible(parent, flag != 0);
+        support::assert_untouched(c.index, "parent", &c.inputs[0], &c.outputs[0], 0x20..0x21);
+        for (n, &i) in kids.iter().enumerate() {
+            support::assert_untouched(c.index, "child", &c.inputs[i], &c.outputs[1 + n], 0x20..0x21);
+        }
         assert_eq!(
             u8::from(tree.get(parent).expect("parent").visible),
             c.outputs[0][0x20],
