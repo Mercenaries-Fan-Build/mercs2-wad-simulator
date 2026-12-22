@@ -1,0 +1,24 @@
+name: "0x6CDDD0 listener message: build the 0x1C-byte message and call the member's virtual +0x20"
+function: 0x006cddd0
+convention: stdcall
+fpu_cw: 0x027F
+# Inputs: eax, edx (two words), [esp+4] = obj (stack), [esp+8] = a2 (stack, its low byte used), [0xDFBD78] byte (server flag).
+# With the flag 0 returns at once (ret 8). Else the message at esp: [+0x10] = eax, [+0x14] = edx, byte [+0x18] =
+# (old & ~3) | (a2 & 3) where old is stack the function never wrote; ecx = obj+0x18, push &msg, call [[obj+0x18]+0x20].
+stubs:
+  - {name: msg_slot, convention: thiscall, args: [{name: self}, {name: msg, bytes: 0x1C}], returns: 0}
+args:
+  - {name: eax_in, kind: int, reg: eax}
+  - {name: edx_in, kind: int, reg: edx}
+  - {name: obj, kind: inout, size: 0x40, fields: [{name: vt, offset: 0x18, kind: ptr, to: vtbl}]}
+  - {name: a2, kind: int}
+  - {name: g_srv, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: v, offset: 0, kind: u8}]}
+  - {name: vtbl, kind: heap, size: 0x40, fields: [{name: s20, offset: 0x20, kind: stub, to: msg_slot}]}
+capture: [calls]
+cases:
+  - {g_srv: {v: 0}}
+  - {g_srv: {v: 1}, a2: 0, eax_in: 0, edx_in: 0}
+  - {g_srv: {v: 1}, a2: 3, eax_in: "0xFFFFFFFF", edx_in: "0x80000000"}
+  - {g_srv: {v: 255}, a2: "0xFFFFFFFC", eax_in: 7, edx_in: 9}
+  - {g_srv: {v: 1}, a2: "0x12345679"}
+generate: {seed: 0x6CDDD0, count: 6, edges: false}
