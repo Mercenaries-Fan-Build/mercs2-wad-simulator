@@ -1,0 +1,17 @@
+name: "FUN_00683530 (DoorController::update): advance a door's progress and post its state event"
+function: 0x00683530
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x683530..0x68366D): ECX on entry = the controller (EDI). Stack: [ebp+8] = dt (a float, added or
+#   subtracted at 0x683564 / 0x6835E5), [ebp+0xC] = the event argument (EBX). Fields: +0x14 int (posted), +0x2C float, +0x30 float,
+#   +0x34 float (progress), +0x38 int, +0x3C int, +0x40 float, +0x44 float, +0x48 dword (flags: bits 1..3 = mode; mode 0 and mode
+#   2 are handled, others return).
+# Posts (PROVEN): `CALL 0x4E57D0` (the event post; 0x4E57D0 is `JMP [0x024550E0]`, an indirect jump through a slot the dump holds
+#   as a SecuROM-era pointer). A row that reaches a post ends at the post (fault, left or limit), not at a return.
+args:
+  - {name: dt, kind: f32, min: -1.0, max: 1.0}
+  - {name: arg, kind: int, min: 0, max: 3}
+  - {name: self, kind: inout, reg: ecx, size: 80, fields: [{name: owner, offset: 20, kind: int, min: 0, max: 7}, {name: f2c, offset: 44, kind: f32, min: -2.0, max: 2.0}, {name: f30, offset: 48, kind: f32, min: -2.0, max: 2.0}, {name: progress, offset: 52, kind: f32, min: -2.0, max: 2.0}, {name: i38, offset: 56, kind: int, min: 0, max: 1}, {name: i3c, offset: 60, kind: int, min: 0, max: 3}, {name: f40, offset: 64, kind: f32, min: -2.0, max: 2.0}, {name: f44, offset: 68, kind: f32, min: -2.0, max: 2.0}, {name: flags, offset: 72, kind: int, min: 0, max: 255}]}
+capture: ["out:self"]
+generate: {seed: 683, count: 60, edges: false}
