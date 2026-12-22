@@ -758,7 +758,8 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
             wr(&h, None, |w| w.roster.by_character(character).map(|p| mercs2_player::disguise::state(p, w.vehicle_disguise_gate())))
         };
         let Some(state) = state else { return Ok(MultiValue::new()) };
-        println!("[unported] 0x00588350 GetVehicleDisguiseState: the second value (0x006ABC50, a number from the object row of the character's guid) is not answered");
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        LOGGED.call_once(|| println!("[unported] 0x00588350 GetVehicleDisguiseState: the second value (0x006ABC50, the root of the Association chain of the owner object) is not answered: the binding has no physical-link or Association source"));
         Ok(MultiValue::from_vec(vec![Value::Boolean(state)]))
     })?)?;
 
