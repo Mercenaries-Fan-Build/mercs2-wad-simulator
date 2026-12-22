@@ -120,7 +120,7 @@ const FN_9EF750: &str = include_str!("fn_vectors/009ef750.vec");
 /// on every NaN, infinity, domain-error and exact row, and on the rest differ by at most one unit in the last place
 /// of the double on some rows. This test checks that bound and counts the exact rows; the function stays `ported-part`.
 #[test]
-fn fn_41f160_acos_within_one_ulp_of_the_crt() {
+fn fn_0041f160_acos_within_one_ulp_of_the_crt() {
     let v = load(FN_41F160, "0x0041f160");
     all_returned(&v.cases);
     let (mut exact, mut off_by_one, mut special) = (0usize, 0usize, 0usize);
@@ -139,13 +139,13 @@ fn fn_41f160_acos_within_one_ulp_of_the_crt() {
             off_by_one += 1;
         }
     }
-    eprintln!("fn_41f160: {} rows, {exact} exact, {off_by_one} one ulp apart, {special} NaN rows", v.cases.len());
+    eprintln!("fn_0041f160: {} rows, {exact} exact, {off_by_one} one ulp apart, {special} NaN rows", v.cases.len());
     assert!(exact > 20 && special > 5, "the rows reach finite values ({exact}) and NaN/domain rows ({special})");
 }
 
 /// `0x41F180`: the copy scaled by the reciprocal root of `x² + y² + z²`, negated when `w` is below 0.
 #[test]
-fn fn_41f180_scaled_copy() {
+fn fn_0041f180_scaled_copy() {
     let v = load(FN_41F180, "0x0041f180");
     all_returned(&v.cases);
     let (mut zero_len, mut scaled, mut negated, mut kept) = (0usize, 0usize, 0usize, 0usize);
@@ -175,7 +175,7 @@ fn fn_41f180_scaled_copy() {
 
 /// `0x41F280`: `0x8231D0` of the matrix at `esi`, written to `[edi]`.
 #[test]
-fn fn_41f280_matrix_to_quaternion_at_edi() {
+fn fn_0041f280_matrix_to_quaternion_at_edi() {
     let v = load(FN_41F280, "0x0041f280");
     all_returned(&v.cases);
     for case in &v.cases {
@@ -195,7 +195,7 @@ fn fn_41f280_matrix_to_quaternion_at_edi() {
 
 /// `0x9EF750`: the default record's written words, against `FootIkSetup::exe_default`.
 #[test]
-fn fn_9ef750_default_setup() {
+fn fn_009ef750_default_setup() {
     let v = load(FN_9EF750, "0x009ef750");
     all_returned(&v.cases);
     let s = FootIkSetup::exe_default();
