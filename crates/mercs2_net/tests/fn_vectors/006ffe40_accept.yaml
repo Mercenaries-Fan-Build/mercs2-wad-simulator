@@ -1,0 +1,21 @@
+name: "0x6FFE40, the tail 0x6FFE60 shares (ESI = the 0x3C-byte singleton of class 0xBB0814): 0x700650 accepts"
+function: 0x006ffe40
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Entry: ESI = the record. Reads the byte +0x38 (0 returns at 0x6FFE55). Calls 0x700650 with one pushed 0 (stdcall, pops 4) and
+#   tests AL; AL != 0 writes +0x38 = 0 (0x6FFE51). The stub answers 1. The refusing variant is 006ffe40_refuse.yaml.
+stubs:
+  - {name: accept, convention: stdcall, args: [{name: a}], returns: 1, at: 0x00700650}
+args:
+  - name: rec
+    kind: inout
+    reg: esi
+    size: 0x3C
+    fields:
+      - {name: b38, offset: 0x38, kind: u8, min: 0, max: 255, default: 1}
+capture: ["out:rec", calls]
+cases:
+  - {rec: {b38: 0}}
+  - {rec: {b38: 1}}
+generate: {seed: 0x6FFE40, count: 12, edges: true}
