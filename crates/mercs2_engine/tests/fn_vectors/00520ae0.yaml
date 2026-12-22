@@ -7,8 +7,8 @@
 #   B9 01 00 00 00     MOV ECX,1               the bit tried
 #   33 C0              XOR EAX,EAX
 #   56                 PUSH ESI
-#   FF 0D 49 37 4F 02  DEC [0x024F3749]        a second counter: zero jumps to 0x655DEA, which sets it 0x291
-#   0F 84 .. JZ 0x655DEA                      and comes back to 0x520B08
+#   loop top 0x520AFC: FF 0D 49 37 4F 02  DEC [0x024F3749]   a second counter, decremented once per loop
+#   0F 84 .. JZ 0x655DEA                      iteration: zero jumps to 0x655DEA, which sets it 0x291 and comes back to 0x520B08
 #   8B F2              MOV ESI,EDX
 #   23 F1              AND ESI,ECX             the bit is in the mask?
 #   66 85 F6           TEST SI,SI ; JZ 0x520B1F take it
