@@ -1,0 +1,28 @@
+# 0x88D4F0: hkQuaternion::set(const hkRotation&). ESI = the rotation: three columns of four floats (16 bytes each; element
+# (row i, column c) at 16*c + 4*i). One stack argument: the quaternion out (x, y, z, w). It calls `_CIsqrt` (msvcr80, `0x9EE730`
+# in the exe, from the dump) on both branches: the trace branch when (r00 + r11) + r22 > 0, else the largest diagonal.
+# The C runtime's errno path needs the thread's FLS block, the same settings as the reference `r2_cisqrt_errno.yaml`.
+function: 0x0088D4F0
+name: fn_0088d4f0_quat_from_rotation
+convention: cdecl
+fpu_cw: 0x027F
+libraries: [msvcr80.dll]
+imports: auto
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+args:
+  - {name: m, kind: in, reg: esi, size: 48, fields: [{name: c0r0, offset: 0, kind: f32, default: 0.0}, {name: c0r1, offset: 4, kind: f32, default: 0.0}, {name: c0r2, offset: 8, kind: f32, default: 0.0}, {name: c0r3, offset: 12, kind: f32, default: 0.0}, {name: c1r0, offset: 16, kind: f32, default: 0.0}, {name: c1r1, offset: 20, kind: f32, default: 0.0}, {name: c1r2, offset: 24, kind: f32, default: 0.0}, {name: c1r3, offset: 28, kind: f32, default: 0.0}, {name: c2r0, offset: 32, kind: f32, default: 0.0}, {name: c2r1, offset: 36, kind: f32, default: 0.0}, {name: c2r2, offset: 40, kind: f32, default: 0.0}, {name: c2r3, offset: 44, kind: f32, default: 0.0}]}
+  - {name: out, kind: out, size: 16}
+capture: ["out:out"]
+cases:
+  - {}
+  - {m: {c0r0: 1.0, c1r1: 1.0, c2r2: 1.0}}
+  - {m: {c0r0: -1.0, c1r1: -1.0, c2r2: -1.0}}
+  - {m: {c1r1: 2.0}}
+  - {m: {c2r2: 3.0}}
+  - {m: {c0r1: 1.0, c1r0: -1.0, c2r2: 1.0}}
+  - {m: {c0r0: 1.0, c2r2: -1.0}}
+  - {m: {c0r0: "nan", c1r1: 1.0, c2r2: 1.0}}
+  - {m: {c0r0: 0.5, c1r1: -0.25, c2r2: 0.75, c0r1: 0.1, c1r0: -0.2}}
+generate: {seed: 1, count: 60, edges: true}
