@@ -1,0 +1,12 @@
+name: __libm_sse2_atan2 0x6CD55D38, both operands near 1e300 (the scaled path 0x6CD56033)
+function: 0x6CD55D38
+convention: cdecl
+fpu_cw: 0x027F
+# Same routine and conventions as 6cd55d38.yaml; the draws are of magnitude about 1e300.
+args:
+  - {name: y, kind: f64, reg: xmm0, min: -1e300, max: 1e300}
+  - {name: x, kind: f64, reg: xmm1, min: -1e300, max: 1e300}
+capture: [xmm0_lo64]
+generate: {seed: 22, count: 800}
+libraries: [msvcr80.dll]
+imports: auto
