@@ -339,8 +339,25 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("SetInfiniteAmmo", lua.create_function(move |_, (guid, on): (Guid, Option<bool>)| { h.borrow_mut().object_set_infinite_ammo(guid.raw(), on.unwrap_or(true)); Ok(true) })?)?;
 
+    // `0x5CC120`: `(guid, name)`; the guid by `0x59FF50`, the name by `0x59FB00` (the argument as a string, a string or a
+    // number, through `0x59F990`, hashed by `0x824270`; a hash of 0 fails). Either failing pushes nil. Else the number is
+    // the node's current health in the object's RuntimeNodeHealth row, 0.0 when the object has no row or the row no node.
+    let h = host.clone();
+    b.real("GetNodeHealth", lua.create_function(move |_, args: MultiValue| {
+        let a: Vec<Value> = args.into_iter().collect();
+        let Some(guid) = object_arg(a.first()) else { return Ok(None) };
+        let name = match a.get(1) {
+            Some(Value::String(s)) => String::from_utf8_lossy(&s.as_bytes()).into_owned(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => return Ok(None),
+        };
+        let node = mercs2_formats::hash::pandemic_hash_m2(&name);
+        if node == 0 {
+            return Ok(None);
+        }
+        Ok(Some(h.borrow().object_node_health(guid, node)))
+    })?)?;
     // --- const-default getters (faithful: unmodelled → neutral, so Lua never hits nil) ---
-    b.real("GetNodeHealth", lua.create_function(|_, _: MultiValue| Ok(0.0f32))?)?;
     // `InSeat` (`0x5CD9F0`) answers the key of the seat of the character's `RiderLink`, nil without one. `InVehicle` is
     // answered from the same state; what else the exe's gives is not read (`vz/oilcon001.lua` takes a vehicle from it).
     let h = host.clone();
