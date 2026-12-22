@@ -1,7 +1,7 @@
 # 0x004AF5A0, PgScaleform::set matrix A: ecx = the object, stack = pointer to six floats, ret 4.
 # The code is straight: six fld m32 / fstp m32 pairs, [src+4k] -> [ecx+0x6C1EC+4k]; no branch. Edge floats (NaN, inf, denormal)
 # are in the generated cases. The window is the object's tail block of the live instance in the mid-mission dump (object 0x21CAB2C0,
-# its first word 0x00BAD188); the window is object+0x6C0A0..+0x6C260.
+# its first word 0x00BAD188); the window is object+0x6C1EC..+0x6C204.
 function: 0x004af5a0
 name: fn_004af5a0
 convention: thiscall
@@ -10,7 +10,7 @@ fpu_cw: 0x027F
 args:
   - {name: obj, kind: int, default: 0x21CAB2C0, min: 0x21CAB2C0, max: 0x21CAB2C0, edges: bounded}
   - {name: src, kind: in, size: 0x18, fields: [{name: a0, offset: 0, kind: f32}, {name: a1, offset: 4, kind: f32}, {name: a2, offset: 8, kind: f32}, {name: a3, offset: 12, kind: f32}, {name: a4, offset: 16, kind: f32}, {name: a5, offset: 20, kind: f32}]}
-  - {name: win, kind: dump, address: 0x21D17360, size: 0x1C0}
+  - {name: win, kind: dump, address: 0x21D174AC, size: 0x18}
 capture: ["out:win"]
 cases:
   - {}
