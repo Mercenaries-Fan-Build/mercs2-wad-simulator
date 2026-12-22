@@ -1,0 +1,43 @@
+name: hkpTransform transformPosition(T, v), 0x88EA10 (shape.rs transform_position; the point turned by the rotation and moved by the translation)
+function: 0x0088ea10
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# Entry: ECX = out (a vector: x, y, z, w), [esp+4] = T (a transform, sixteen f32 lanes), [esp+8] = v (a vector: x, y, z; w not
+#   read). Body: x = f32((((T4·y + T0·x) + T8·z) + T12), y = f32((((T5·y + T1·x) + T9·z) + T13), z = f32((((T2·x + T6·y) + T10·z)
+#   + T14), with the sums in the asm's order (FADD [EAX+0x30] / [EAX+0x34] / [EAX+0x38] add the translation last); w = +0
+#   (FLDZ, FSTP [ECX+0xC]). ret 8 pops T and v.
+# Branches: none. Every case takes the one path.
+args:
+  - {name: out, kind: inout, size: 16, reg: ecx}
+  - {name: t, kind: in, size: 64, fields: [
+      {name: t0, offset: 0x00, kind: f32, min: -10, max: 10, default: 1.0},
+      {name: t1, offset: 0x04, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t2, offset: 0x08, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t3, offset: 0x0C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t4, offset: 0x10, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t5, offset: 0x14, kind: f32, min: -10, max: 10, default: 1.0},
+      {name: t6, offset: 0x18, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t7, offset: 0x1C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t8, offset: 0x20, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t9, offset: 0x24, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t10, offset: 0x28, kind: f32, min: -10, max: 10, default: 1.0},
+      {name: t11, offset: 0x2C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t12, offset: 0x30, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: t13, offset: 0x34, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: t14, offset: 0x38, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: t15, offset: 0x3C, kind: f32, min: -10, max: 10, default: 1.0}]}
+  - {name: v, kind: in, size: 16, fields: [
+      {name: vx, offset: 0x0, kind: f32, min: -100, max: 100, default: 1.0},
+      {name: vy, offset: 0x4, kind: f32, min: -100, max: 100, default: 2.0},
+      {name: vz, offset: 0x8, kind: f32, min: -100, max: 100, default: 3.0},
+      {name: vw, offset: 0xC, kind: f32, min: -10, max: 10, default: 0.0}]}
+capture: ["out:out"]
+cases:
+  - {t: {t0: 1.0, t5: 1.0, t10: 1.0, t15: 1.0}, v: {vx: 1.0, vy: 2.0, vz: 3.0}}
+  - {t: {t12: 10.0, t13: 20.0, t14: 30.0}, v: {vx: 0.0, vy: 0.0, vz: 0.0}}
+  - {t: {t0: "inf", t4: "-inf"}, v: {vx: 0.0, vy: 0.0, vz: 1.0}}
+  - {t: {t0: 1.0}, v: {vx: "nan"}}
+  - {t: {t12: "0x7fa00000"}, v: {vz: 1.0}}
+  - {t: {t1: "-0", t12: "-0"}, v: {vx: "-0"}}
+generate: {seed: 7, count: 200, edges: true}
