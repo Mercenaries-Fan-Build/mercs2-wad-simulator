@@ -203,10 +203,55 @@ fn signature(src: &[u8]) -> String {
 /// The binary operators in the order of lcode.h `BinOpr` (`OPR_ADD`..`OPR_OR`); the exe's value `e` < 15 names the operator
 /// at this index, 15 is `OPR_NOBINOPR`.
 const BINOPS: [&str; 15] = ["+", "-", "*", "/", "%", "^", "..", "~=", "==", "<", "<=", ">", ">=", "and", "or"];
+/// The enumerator of each entry of `BINOPS`, then the "not an operator" value.
+const BINOPR_NAMES: [&str; 16] = [
+    "OPR_ADD", "OPR_SUB", "OPR_MUL", "OPR_DIV", "OPR_MOD", "OPR_POW", "OPR_CONCAT", "OPR_NE", "OPR_EQ", "OPR_LT", "OPR_LE",
+    "OPR_GT", "OPR_GE", "OPR_AND", "OPR_OR", "OPR_NOBINOPR",
+];
+
+/// The enumerators of `enum BinOpr` in the vendored lcode.h, in order (so their values).
+fn vendored_binopr_order() -> Vec<String> {
+    let header = include_str!("../vendor/lcode.h");
+    let body = header.split("typedef enum BinOpr {").nth(1).and_then(|t| t.split('}').next()).expect("lcode.h declares BinOpr");
+    body.split(',').map(|n| n.trim().to_string()).collect()
+}
+
+/// The vendored getbinopr answered `OPR_NOBINOPR` for the token `t`: after `return 1` (a literal takes no suffix, so the
+/// token is the one getbinopr is given) the expression ends and the parser stops at the token itself. `,` and `;` are
+/// taken by the `return` statement, and the end of the stream leaves a complete chunk.
+fn vendored_not_binop(tok: i64, t: &[u8]) -> bool {
+    let st = State::new();
+    let l = st.0;
+    let compile = |tail: &[u8]| {
+        let mut src = b"return 1 ".to_vec();
+        src.extend_from_slice(tail);
+        let r = port::compile(l, &src);
+        // SAFETY: `l` is live.
+        unsafe { lua_settop(l, 0) };
+        r
+    };
+    let stops_at = |tail: &[u8], at: i64| {
+        // `luaX_lexerror` adds no `near` part for the token of value 0 (the NUL byte).
+        let near = if at == 0 { String::new() } else { format!(" near '{}'", display(at)) };
+        compile(tail) == Err(format!("c:1: '<eof>' expected{near}"))
+    };
+    if tok == TK_EOS {
+        compile(t).is_ok()
+    } else if tok == ',' as i64 {
+        // `1 , 1 1`: the list goes on after the comma, and stops at the second literal.
+        stops_at(b", 1 1", TK_NUMBER)
+    } else if tok == ';' as i64 {
+        // `;` ends the statement; what follows it is where the parser stops.
+        compile(t).is_ok() && stops_at(b"; )", ')' as i64)
+    } else {
+        stops_at(t, tok)
+    }
+}
 
 #[test]
 fn fn_0086ef80_getbinopr() {
     let v = support::load(include_str!("fn_vectors/0086ef80.vec"), "0x0086ef80");
+    assert_eq!(vendored_binopr_order(), BINOPR_NAMES, "BINOPS is in the vendored enum's order");
     let canon: Vec<String> = BINOPS.iter().map(|o| signature(o.as_bytes())).collect();
     for (i, s) in canon.iter().enumerate() {
         assert_ne!(s, "COMPILE-ERR", "the vendored parser compiles `a {} b`", BINOPS[i]);
@@ -228,7 +273,7 @@ fn fn_0086ef80_getbinopr() {
             Some(t) => {
                 driven += 1;
                 let s = signature(&t);
-                let ok = if e < 15 { s == canon[e as usize] } else { e == 15 && !canon.contains(&s) };
+                let ok = if e < 15 { s == canon[e as usize] } else { e == 15 && vendored_not_binop(tok, &t) };
                 if !ok {
                     bad.push(format!("token {tok:#x} ({:?}): exe {e}, vendored signature {s}", String::from_utf8_lossy(&t)));
                 }
