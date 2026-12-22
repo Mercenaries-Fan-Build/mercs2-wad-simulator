@@ -1,0 +1,16 @@
+# 0x0057DEF0, B holding one node (B.first == B.last), so the writes to that one node land in their exe order:
+# B.last.next = A.first, then B.first.prev = 0, then (A.last zero) B.last.next = 0. See 0057def0.yaml for the reads and writes.
+function: 0x0057def0
+name: fn_0057def0_b
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: esi, kind: inout, size: 0x10, reg: esi, fields: [{name: f0, offset: 0, kind: ptr, to: esi_0}, {name: f4, offset: 4, kind: int, default: 0}]}
+  - {name: edi, kind: in, size: 0x10, reg: edi, fields: [{name: f0, offset: 0, kind: ptr, to: edi_0}, {name: f4, offset: 4, kind: ptr, to: edi_0}]}
+  - {name: esi_0, kind: heap, size: 0x60, fields: [{name: f2c, offset: 44, kind: int, default: 0}, {name: f50, offset: 80, kind: int, default: 0}]}
+  - {name: edi_0, kind: heap, size: 0x60, fields: [{name: f2c, offset: 44, kind: int, default: 0}, {name: f50, offset: 80, kind: int, default: 0}]}
+  - {name: stamp, kind: global, address: 0x01175E28, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0}]}
+capture: ["out:esi", "out:esi_0", "out:edi_0"]
+cases:
+  - {}
+generate: {seed: 2, count: 80, edges: true}
