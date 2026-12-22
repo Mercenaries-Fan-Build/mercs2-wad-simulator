@@ -1,0 +1,11 @@
+name: getRuntimeInfo of hkpRagdollConstraintData, 0x8E1F70 (JointData::runtime_bytes, Ragdoll arm)
+function: 0x008e1f70
+convention: stdcall
+fpu_cw: 0x027F
+# Reads: [esp+4] = the object (never read), [esp+8] = the out pointer.
+# Writes: [out+0] = 0x80 (runtime size in bytes), [out+4] = 0xC (solver results). No branch. `RET 0x8`.
+args:
+  - {name: self, kind: int, min: 0, max: 0, default: 0}
+  - {name: out, kind: out, size: 8}
+capture: ["out:out"]
+generate: {seed: 1, count: 4, edges: true}
