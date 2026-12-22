@@ -1,103 +1,125 @@
-//! The FaceFX SDK's anim objects as the exe builds them: the animation record of a face anim group (vtable
-//! `0xBD24FC`, `0x58` bytes, constructor `0x72AD90`, copy constructor `0x72AE50`) and the group that holds them
-//! (vtable `0xBD250C`, `0x14` bytes, constructor `0x72AC90`).
+//! The words the exe's FaceFX face graph changes while an actor plays: what its nodes and master bones hold beside the
+//! parsed archive ([`mercs2_formats::facefx::Actor`]). [`crate::facefx::FaceRig`] evaluates the graph on them and
+//! [`crate::facefx::FxPlayer::update_graph`] sets them each frame.
 //!
-//! The parsed form of both is [`mercs2_formats::facefx::Anim`] and [`AnimGroup`]; what the exe's object holds beyond it
-//! (the start and end times, the link flag) sits in [`FxAnimObject`]. The interned-name handle at `+4` of every
-//! SDK object is a [`String`] here (the null name `[0x17CF0E0]` is the empty string); a handle's reference count has
-//! no counterpart.
+//! The exe keeps these words in the actor's own node and bone objects, so every player of one actor shares them; a
+//! [`FaceGraphState`] is that sharing when one is passed to every player of its actor.
 
-use mercs2_formats::facefx::{Anim, AnimGroup};
+use crate::facefx::UNSET_TIME_F32;
+use mercs2_formats::facefx::{Actor, NodeKind};
 
-/// `[0xBEAFA4]`: the default of the anim's float at `+0x20` (`0.16`).
-pub const DEFAULT_F20: f32 = f32::from_bits(0x3E23_D70A);
-/// `[0xBEB588]`: the default of the anim's float at `+0x24` (`0.22`).
-pub const DEFAULT_F24: f32 = f32::from_bits(0x3E61_47AE);
-/// `[0xB9B664]`: the default end time at `+0x1C` (`1.0`).
-const DEFAULT_END: f32 = 1.0;
+pub use crate::facefx::{new_anim_group, FxAnimObject, DEFAULT_F20, DEFAULT_F24};
 
-/// The exe's anim object (`0x58` bytes, vtable `0xBD24FC`, base class vtable `0xBD2674`).
-///
-/// Offsets: `+0x04` name handle ([`Anim::name`]), `+0x08` word (0 from the constructor), `+0x0C` curve array
-/// (data, capacity, count; [`Anim::curves`]), `+0x18` start time, `+0x1C` end time, `+0x20` / `+0x24`
-/// ([`Anim::f20`] / [`Anim::f24`]), `+0x28` bone-weight array (data, capacity, count; [`Anim::bone_weights`]), `+0x34` the
-/// link flag (a byte), `+0x38` and `+0x44` two FxStrings (data, capacity, length; [`Anim::s38`] / [`Anim::s44`]),
-/// `+0x50` [`Anim::u50`] (`0xFFFFFFFF` is `None`), `+0x54` a word (0 from the constructor).
+/// `1.0` (`[0xB9B664]`): what the face bone's constructor gives both weights.
+const ONE: f32 = 1.0;
+
+/// The words of a face-graph node (`0x50` bytes; `0x54` for a delta node) that its evaluation reads and writes. The
+/// node constructor (`0x729A50`, hop to `0x501EB6` and `0x729A56`) gives `+0x0C`, `+0x10` and `+0x1C` the unset value
+/// [`UNSET_TIME_F32`]; the delta node's factory (`0x731170`) gives `+0x50` the same.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NodeWords {
+    /// `+0x0C`: the node's value this frame, unset until evaluated (`0x729B86` reads it, `0x729D68` / `0x729DA7` write it).
+    pub value: f32,
+    /// `+0x10`: the value an anim curve wrote (`0x72AF60`), or the clock for a current-time node (`0x728ED0`'s third
+    /// block, `0x729124`); read at `0x729CA3` / `0x729D01`.
+    pub track: f32,
+    /// `+0x1C`: the user value (read at `0x729CB8` / `0x729D14`), unset at the start of every update (`0x728F05`).
+    pub user: f32,
+    /// `+0x20`: how [`NodeWords::user`] joins the value (read at `0x729CC6` / `0x729D30` / `0x729D48`): 0 added, 1
+    /// multiplied, 2 replaces it. The constructor does not write it; it is read only while the user value is set.
+    pub user_op: i32,
+    /// `+0x50` of a delta node: what its input gave the last time it was evaluated (read at `0x731264`, written at
+    /// `0x731298`). No update resets it.
+    pub previous: f32,
+}
+
+impl NodeWords {
+    /// The words of a new node.
+    pub fn new() -> NodeWords {
+        NodeWords { value: UNSET_TIME_F32, track: UNSET_TIME_F32, user: UNSET_TIME_F32, user_op: 0, previous: UNSET_TIME_F32 }
+    }
+}
+
+impl Default for NodeWords {
+    fn default() -> NodeWords {
+        NodeWords::new()
+    }
+}
+
+/// The two weights of a master bone (the actor's `0x58`-byte records at `actor+0x10`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoneWeight {
+    /// `+0x44`: the archive's weight ([`mercs2_formats::facefx::MasterBone::weight`]), `1.0` when the list stores none
+    /// (`0x72F105`-`0x72F125` set both weights to `[0xB9B664]` before the archive's is read).
+    pub weight: f32,
+    /// `+0x48`: [`BoneWeight::weight`], or the playing anim's weight for the bone (`0x728FAB`, `0x7290CB`).
+    pub current: f32,
+}
+
+/// An actor's graph and master bones as they stand between two updates.
 #[derive(Debug, Clone, PartialEq)]
-pub struct FxAnimObject {
-    /// The parsed fields the object holds.
-    pub anim: Anim,
-    /// `+0x18`.
-    pub start: f32,
-    /// `+0x1C`.
-    pub end: f32,
-    /// `+0x34`: set once the anim's curves are bound to the face graph's nodes.
-    pub linked: bool,
-    /// `+0x08`.
-    pub word8: u32,
-    /// `+0x54`.
-    pub word54: u32,
+pub struct FaceGraphState {
+    /// The nodes, in the order of [`Actor::nodes`] (the array at `actor+0x2C`, count `actor+0x34`).
+    pub nodes: Vec<NodeWords>,
+    /// The master bones, in the order of [`Actor::master_bones`].
+    pub bones: Vec<BoneWeight>,
+    /// The current-time nodes: the class group `actor+0x44` picks in the table at `actor+0x38` (`0x72D400` sets the
+    /// index to the group of `FxCurrentTimeNode`, -1 when the graph has no such node).
+    pub time_nodes: Vec<usize>,
 }
 
-impl FxAnimObject {
-    /// The anim constructor `0x72AD90`: no curves, no weights, empty names, start 0, end `1.0`, the floats at `+0x20` /
-    /// `+0x24` at their defaults, not linked, `+0x50` unset.
-    pub fn new() -> FxAnimObject {
-        FxAnimObject {
-            anim: Anim {
-                name: String::new(),
-                curves: Vec::new(),
-                f20: DEFAULT_F20,
-                f24: DEFAULT_F24,
-                bone_weights: Vec::new(),
-                s38: String::new(),
-                s44: String::new(),
-                u50: None,
-            },
-            start: 0.0,
-            end: DEFAULT_END,
-            linked: false,
-            word8: 0,
-            word54: 0,
+impl FaceGraphState {
+    /// The words of `actor` as its load leaves them.
+    pub fn new(actor: &Actor) -> FaceGraphState {
+        FaceGraphState {
+            nodes: vec![NodeWords::new(); actor.nodes.len()],
+            bones: actor
+                .master_bones
+                .iter()
+                .map(|m| BoneWeight { weight: m.weight.unwrap_or(ONE), current: ONE })
+                .collect(),
+            time_nodes: actor
+                .nodes
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| matches!(n.kind, NodeKind::CurrentTime))
+                .map(|(i, _)| i)
+                .collect(),
         }
     }
-}
 
-impl FxAnimObject {
-    /// The anim copy constructor `0x72AE50`: the name (`0x728160`), the word at `+8`, the curve array (`0x72BB10`), the
-    /// floats at `+0x18`, `+0x1C`, `+0x20`, `+0x24`, the bone-weight array (`0x72BB80`), the link flag, the two FxStrings
-    /// at `+0x38` / `+0x44` (`0x728DC0`), `+0x50` and `+0x54` of `self`. The exe moves the four floats through the x87
-    /// stack, which quiets a signalling NaN; the copy here keeps the bits.
-    pub fn duplicate(&self) -> FxAnimObject {
-        FxAnimObject {
-            anim: Anim {
-                name: self.anim.name.clone(),
-                curves: self.anim.curves.clone(),
-                f20: self.anim.f20,
-                f24: self.anim.f24,
-                bone_weights: self.anim.bone_weights.clone(),
-                s38: self.anim.s38.clone(),
-                s44: self.anim.s44.clone(),
-                u50: self.anim.u50,
-            },
-            start: self.start,
-            end: self.end,
-            linked: self.linked,
-            word8: self.word8,
-            word54: self.word54,
+    /// The first block of `0x728EC0` (`0x728EE0`-`0x728F7A`): the value, track and user words of every node become
+    /// unset. `+0x20` and `+0x50` stay.
+    pub fn reset_nodes(&mut self) {
+        for n in &mut self.nodes {
+            n.value = UNSET_TIME_F32;
+            n.track = UNSET_TIME_F32;
+            n.user = UNSET_TIME_F32;
         }
     }
-}
 
-impl Default for FxAnimObject {
-    fn default() -> FxAnimObject {
-        FxAnimObject::new()
+    /// The second block of `0x728EC0` (`0x728F80`-`0x7290E4`): every bone's current weight becomes its own, then each of
+    /// `weights` (the playing anim's, `anim+0x28`, count `anim+0x30`), in order, is stored in the first bone of its name.
+    /// A name no bone of `actor` has is passed over. `actor` is the actor this state was made from. The exe copies the
+    /// weights through the x87 stack, which quiets a signalling NaN; the copy here keeps the bits.
+    pub fn set_bone_weights(&mut self, actor: &Actor, weights: &[(String, f32)]) {
+        for b in &mut self.bones {
+            b.current = b.weight;
+        }
+        for (name, w) in weights {
+            if let Some((b, _)) = self.bones.iter_mut().zip(&actor.master_bones).find(|(_, m)| m.bone.name == *name) {
+                b.current = *w;
+            }
+        }
     }
-}
 
-/// The anim group the exe allocates (`0x72AC90`: `new` of `0x14` bytes through `0x72DF00`, then the constructor): the
-/// null name at `+4` and an empty anim array at `+8` (data, capacity, count). The exe's result is null when the
-/// allocation fails; an allocation here cannot.
-pub fn new_anim_group() -> AnimGroup {
-    AnimGroup { name: String::new(), anims: Vec::new() }
+    /// The third block of `0x728EC0` (`0x7290EA`-`0x72919C`): the clock, rounded to f32, is every current-time node's
+    /// track value.
+    pub fn set_time(&mut self, clock: f64) {
+        for &i in &self.time_nodes {
+            if let Some(n) = self.nodes.get_mut(i) {
+                n.track = clock as f32;
+            }
+        }
+    }
 }
