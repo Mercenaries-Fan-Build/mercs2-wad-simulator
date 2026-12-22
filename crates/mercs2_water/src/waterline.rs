@@ -258,6 +258,19 @@ impl WaveTable {
     }
 }
 
+/// `-0.0 − x` as the callers of `FUN_00480180` take it (`subss` from `0xBEAA2C`). For a number this is `−x`.
+/// For a NaN, `subss` returns the NaN operand with its sign (`0x7FC00000` stays `0x7FC00000`), where `−x`
+/// would flip the sign, so a NaN is returned as it is. The port spells the NaN case out because LLVM folds
+/// `-0.0 − x` into a negation.
+#[inline]
+fn neg_zero_minus(x: f32) -> f32 {
+    if x.is_nan() {
+        x
+    } else {
+        -x
+    }
+}
+
 /// The data the two queries read, and the queries.
 #[derive(Clone, Copy, Debug)]
 pub struct Waterline<'a> {
@@ -424,7 +437,7 @@ impl Waterline<'_> {
         let mut h = hs;
         if self.waves_on {
             // FUN_00480180 on the record at 0xD6AD80: returns `-0.0 - term`.
-            let wave = C_NEG_ZERO - WaveTable::term(&self.waves.records[0], p[0], p[2], self.time);
+            let wave = neg_zero_minus(WaveTable::term(&self.waves.records[0], p[0], p[2], self.time));
             h = hs - wave;
         }
         if p[1] > h {
@@ -459,7 +472,7 @@ impl Waterline<'_> {
                 if k > 0 && !above {
                     break;
                 }
-                let wave = C_NEG_ZERO - WaveTable::term(record, p[0], p[2], self.time);
+                let wave = neg_zero_minus(WaveTable::term(record, p[0], p[2], self.time));
                 h -= wave;
             }
             if flag == 0 {
@@ -470,5 +483,73 @@ impl Waterline<'_> {
             return (false, Some(h));
         }
         (true, Some(h))
+    }
+}
+
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// The image the vectors were run on: the `image_sha256` header of every file below.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// Parse a vectors file and check that its header names this function and this image.
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("the vectors file parses");
+        assert_eq!(v.header("function"), Some(function));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        v
+    }
+
+    /// A signalling single: exponent all ones, mantissa not zero, top mantissa bit clear.
+    fn is_signalling_nan_bits(bits: u32) -> bool {
+        (bits >> 23) & 0xFF == 0xFF && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
+    }
+
+    /// The signalling-NaN rule (main, 2026-12-21): the harness keeps a signalling NaN's bits through `fld`,
+    /// whereas the processor quiets it at the load (the invalid exception is masked in the game), so the
+    /// port's result for such a row carries the top mantissa bit. Applied to the NaN outputs of a row only
+    /// when one of that row's float inputs is a signalling NaN, on both sides.
+    fn quiet_if_signalling_row(row_has_signalling_input: bool, bits: u32) -> u32 {
+        if row_has_signalling_input && (bits >> 23) & 0xFF == 0xFF && bits & 0x007F_FFFF != 0 {
+            bits | 0x0040_0000
+        } else {
+            bits
+        }
+    }
+
+    /// The invalid-operation NaN (main, 2026-12-22): x86 gives `0xFFC00000`, this arm64 machine gives
+    /// `0x7FC00000` for the same Rust. The two compare equal only as that pair.
+    fn same_invalid_op_nan(exe: u32, port: u32) -> bool {
+        exe == 0xFFC0_0000 && port == 0x7FC0_0000
+    }
+
+    fn f32_at(b: &[u8], o: usize) -> f32 {
+        f32::from_le_bytes(b[o..o + 4].try_into().expect("four bytes"))
+    }
+
+    /// `FUN_00480180`: the wave record term, returned as `-0.0 - term` (the callers' `C_NEG_ZERO - term`).
+    /// Inputs: the point `this` (x at +0, z at +4), the record `in` (kx +0, kz +4, amplitude +0xC,
+    /// omega +0x10), the time (stack). Output: xmm0.
+    #[test]
+    fn fn_00480180_wave_term() {
+        let v = load(include_str!("../tests/fn_vectors/00480180.vec"), "0x00480180");
+        assert!(!v.cases.is_empty());
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let p = &c.inputs[0];
+            let r = &c.inputs[1];
+            let (x, z) = (f32_at(p, 0), f32_at(p, 4));
+            let rec = WaveRecord { kx: f32_at(r, 0), kz: f32_at(r, 4), inv_k: 0.0, amplitude: f32_at(r, 0xC), omega: f32_at(r, 0x10) };
+            let t = c.input_f32(2);
+            let row_snan = [x, z, rec.kx, rec.kz, rec.amplitude, rec.omega, t].iter().any(|f| is_signalling_nan_bits(f.to_bits()));
+            let port = neg_zero_minus(WaveTable::term(&rec, x, z, t)).to_bits();
+            let exe = c.output_u32(0);
+            if same_invalid_op_nan(exe, port) {
+                continue;
+            }
+            assert_eq!(quiet_if_signalling_row(row_snan, port), quiet_if_signalling_row(row_snan, exe), "case {}", c.index);
+        }
     }
 }
