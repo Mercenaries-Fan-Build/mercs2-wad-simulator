@@ -1,0 +1,54 @@
+# 0x4819C0: the bilinear of the watermap's coarse height grid (FUN_004819c0, pc-v10). Called once, at
+# 0x487045 in FUN_00486fa0 (the water reflection pass), which FUN_00466d40 calls at 0x46732c; that is reached
+# from FUN_0085a9e0 (0x85aa5b), the RenderFrameJob (hash 0x5f2080d1, registered at 0x46a4f5..0x46a50d), a job
+# a worker pulls, not the main thread's own code. The arithmetic is SSE (mulss/addss/subss/cvttss2si/cvtsi2ss)
+# plus the CRT floor through 0x407840; the control word does not change a bit of it: the spec's cases were run
+# with 0x027F and with 0x007F and the two vectors files are identical (INFERRED thread, PROVEN equal).
+#
+# Registers: ecx = the watermap object; eax = the point (x at +0, z at +8; y is not read). Returns xmm0.
+# Reads of the object: +0x20 (z-row count, clamp of the second index), +0x24 (x count, row stride, clamp of the
+# first index), +0x2C (cell size), +0x30 (origin x), +0x38 (origin z), +0x4C (u16 data), +0x50 (bias), +0x54
+# (scale). A value is `u16 * scale + bias`.
+# Listing (mcp__corpus__ghidra_disassemble 0x4819C0..0x481B2E, read):
+#   fx = (x - [+0x30]) * (1.0 / [+0x2C]);  fz = (z - [+0x38]) * (1.0 / [+0x2C])     (1.0 = 0xB9B664)
+#   px = fx - floor(fx); pz = fz - floor(fz)                                        (floor = 0x407840)
+#   i = cvttss2si(fx); j = cvttss2si(fz)
+#   i0 = clamp(i, 0, [+0x24]-1); i1 = clamp(i+1, ..); j0 = clamp(j, 0, [+0x20]-1); j1 = clamp(j+1, ..)
+#   v(i, j) = (float)data[j * [+0x24] + i] * scale + bias
+#   a = (v(i1,j0) - v(i0,j0)) * px + v(i0,j0);  b = (v(i1,j1) - v(i0,j1)) * px + v(i0,j1)
+#   result = (b - a) * pz + a
+# Branches: i < 0 (0x481a4f), i > n-1 (0x481a59), j < 0 (0x481a65), j > n-1 (0x481a77), i+1 < 0 (0x481a82),
+# i+1 > n-1 (0x481a8a), j+1 < 0 (0x481a93), j+1 > n-1 (0x481a9b): points below, inside and above the grid, in
+# both axes; and a NaN or infinite coordinate (cvttss2si gives 0x80000000, a negative index).
+# Domain: the grid counts [+0x20], [+0x24] stay in 1..12 (the buffer holds 12 x 12 u16); the loader gives the
+# coarse grid positive counts (FUN_004811C0 stores header words +28 and +32, 129 in every shipped map).
+function: 0x004819C0
+name: coarse height bilinear (FUN_004819c0)
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+# The CRT floor of a NaN or an infinity takes the errno path (_errno -> _getptd_noexit -> FlsGetValue): the thread
+# block below is what ws-harness2/specs/r2_cisqrt_errno.yaml uses for the same path.
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+poke: [{address: 0x00b9b664, bytes: "0000803f"}]
+args:
+  - {name: ecx, kind: this, size: 0x60, fields: [{name: f20, offset: 32, kind: int, min: 1, max: 12, edges: bounded, default: 4}, {name: f24, offset: 36, kind: int, min: 1, max: 12, edges: bounded, default: 4}, {name: f2c, offset: 44, kind: f32, min: 0.5, max: 8.0, default: 1.0}, {name: f30, offset: 48, kind: f32, min: -16.0, max: 16.0, default: 0.0}, {name: f38, offset: 56, kind: f32, min: -16.0, max: 16.0, default: 0.0}, {name: f4c, offset: 76, kind: ptr, to: data}, {name: f50, offset: 80, kind: f32, min: -100.0, max: 100.0, default: 0.0}, {name: f54, offset: 84, kind: f32, min: -2.0, max: 2.0, default: 1.0}]}
+  - {name: eax, kind: in, size: 0x10, reg: eax, fields: [{name: x, offset: 0, kind: f32, min: -40.0, max: 40.0, default: 0.0}, {name: z, offset: 8, kind: f32, min: -40.0, max: 40.0, default: 0.0}]}
+  - {name: data, kind: heap, size: 0x120}
+capture: [xmm0_lo32]
+cases:
+  - {ecx: {f20: 4, f24: 4, f2c: 1.0, f30: 0.0, f38: 0.0, f50: 0.0, f54: 1.0}, eax: {x: 1.5, z: 1.5}}
+  - {ecx: {f20: 4, f24: 4, f2c: 1.0, f30: 0.0, f38: 0.0, f50: 0.0, f54: 1.0}, eax: {x: -3.25, z: 7.75}}
+  - {ecx: {f20: 4, f24: 4, f2c: 1.0, f30: 0.0, f38: 0.0, f50: 0.0, f54: 1.0}, eax: {x: 9.5, z: -2.5}}
+  - {ecx: {f20: 3, f24: 5, f2c: 2.0, f30: -4.0, f38: 2.0, f50: 10.0, f54: 0.5}, eax: {x: 100.0, z: 100.0}}
+  - {ecx: {f20: 3, f24: 5, f2c: 2.0, f30: -4.0, f38: 2.0, f50: 10.0, f54: 0.5}, eax: {x: -100.0, z: -100.0}}
+  - {ecx: {f20: 3, f24: 5, f2c: 2.0, f30: -4.0, f38: 2.0, f50: 10.0, f54: 0.5}, eax: {x: "nan", z: 1.0}}
+  - {ecx: {f20: 3, f24: 5, f2c: 2.0, f30: -4.0, f38: 2.0, f50: 10.0, f54: 0.5}, eax: {x: 1.0, z: "inf"}}
+  - {ecx: {f20: 3, f24: 5, f2c: 2.0, f30: -4.0, f38: 2.0, f50: 10.0, f54: 0.5}, eax: {x: "-inf", z: "nan"}}
+  - {ecx: {f20: 1, f24: 1, f2c: 1.0, f30: 0.0, f38: 0.0, f50: 0.0, f54: 1.0}, eax: {x: 0.5, z: 0.5}}
+  - {ecx: {f20: 12, f24: 12, f2c: 0.5, f30: 0.0, f38: 0.0, f50: -1.0, f54: 1.0}, eax: {x: 5.75, z: 5.75}}
+  - {ecx: {f20: 12, f24: 12, f2c: 0.5, f30: 0.0, f38: 0.0, f50: -1.0, f54: 1.0}, eax: {x: "0x7fa00000", z: "0xffa00000"}}
+generate: {seed: 3, count: 400, edges: true}
