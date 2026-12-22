@@ -1,0 +1,46 @@
+# 0x00724ED0 layer-mask collidable test (PC v1.0), slot 1 of the filter's +0x14 vtable. stdcall, RET 0xC (pops 12).
+# Stack arguments: [esp+4] = out (an hkBool*, one byte written), [esp+8] = input (the hkpWorldRayCastInput; its
+# filterInfo is the dword at +0x24), [esp+0xC] = collidable (its collisionFilterInfo is the dword at +0x1C).
+#
+#   8B 44 24 0C        mov eax,[esp+0xc]     ; collidable
+#   8B 48 1C           mov ecx,[eax+0x1c]    ; collisionFilterInfo
+#   83 E1 1F           and ecx,0x1f          ; layer
+#   74 20              jz  0x724EFC          ; layer 0: pass (AL = 1)
+#   8B 44 24 08        mov eax,[esp+8]       ; input
+#   BA 01 00 00 00     mov edx,1
+#   D3 E2              shl edx,cl            ; bit = 1 << layer
+#   85 50 24           test [eax+0x24],edx   ; input filterInfo has the bit?
+#   75 10              jnz 0x724EFC          ; yes: pass (AL = 1)
+#   32 C0              xor al,al             ; no: AL = 0
+#   ...                (0x724EEE..0x724EF9: write SETNZ of AL to [out] and return 12)
+#   0x724EFC: B0 01    mov al,1 ; 0x724F00..0x724F09: write (AL != 0) to [out] and return 12
+#
+# The byte written at [out] is 1 when the collidable passes, else 0 (SETNZ).
+# Branches: layer 0 (JZ taken); layer nonzero with the input's bit set (JNZ taken); layer nonzero with the bit clear
+# (fall-through). Every case below is named by its branch in the cases.
+#
+# Captured: out:s0 (the 4 bytes; the exe writes one byte) and eax (not a result: the harness captures what the exe leaves;
+# the port returns a bool, and the test compares the byte the exe writes).
+function: 0x00724ed0
+name: fn_00724ed0
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - {name: s0, kind: out, size: 4}
+  - {name: s1, kind: in, size: 0x30, fields: [{name: finfo, offset: 0x24, kind: int, default: 0}]}
+  - {name: s2, kind: in, size: 0x20, fields: [{name: cinfo, offset: 0x1C, kind: int, default: 0}]}
+capture: [eax, "out:s0"]
+cases:
+  # layer 0 (the JZ): passes whatever the input holds
+  - {s1: {finfo: "0x00000000"}, s2: {cinfo: "0x00000000"}}
+  - {s1: {finfo: "0x00000000"}, s2: {cinfo: "0x00000020"}}
+  - {s1: {finfo: "0xFFFFFFFF"}, s2: {cinfo: "0xFFFFFFE0"}}
+  # layer nonzero, the input's bit set (JNZ taken)
+  - {s1: {finfo: "0x00000002"}, s2: {cinfo: "0x00000001"}}
+  - {s1: {finfo: "0x80000000"}, s2: {cinfo: "0x0000001F"}}
+  - {s1: {finfo: "0xFFFFFFFF"}, s2: {cinfo: "0xFFFFFFFF"}}
+  # layer nonzero, the input's bit clear (fall through)
+  - {s1: {finfo: "0x00000000"}, s2: {cinfo: "0x00000001"}}
+  - {s1: {finfo: "0x7FFFFFFF"}, s2: {cinfo: "0x0000001F"}}
+  - {s1: {finfo: "0xFFFFFFFD"}, s2: {cinfo: "0x00000001"}}
+generate: {seed: 1, count: 40, edges: true}
