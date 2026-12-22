@@ -1,0 +1,24 @@
+# 0x0074BF20: EAX = adapter record; reads dword [eax+0x42C], returns 1 for 0x71C6 0x7291 0x7293 0x71C1 0x71C7 0x71E6
+# 0x72B1 0x72B3 0x71E1 0x71E7 (cmp/jz pairs 0x74BF26..0x74BF65), else 0 (0x74BF6C). Each id has a case.
+function: 0x0074bf20
+name: fn_0074bf20
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: eax, kind: in, size: 0x430, reg: eax, fields: [{name: f42c, offset: 1068, kind: int, default: 0}]}
+capture: [eax]
+cases:
+  - {}
+  - {eax: {f42c: 0x71C6}}
+  - {eax: {f42c: 0x7291}}
+  - {eax: {f42c: 0x7293}}
+  - {eax: {f42c: 0x71C1}}
+  - {eax: {f42c: 0x71C7}}
+  - {eax: {f42c: 0x71E6}}
+  - {eax: {f42c: 0x72B1}}
+  - {eax: {f42c: 0x72B3}}
+  - {eax: {f42c: 0x71E1}}
+  - {eax: {f42c: 0x71E7}}
+  - {eax: {f42c: 0x7292}}
+  - {eax: {f42c: 0x71C0}}
+generate: {seed: 10, count: 30, edges: true}
