@@ -1,0 +1,17 @@
+# 0x00482870 with a list whose only node points to itself: the loop stops at the 0x7000-byte cap (0x00482 8A4 `cmp ecx,0x7000; jge`),
+# after 256 records, and writes the 0x7000-byte buffer. Same reads as 00482870.yaml.
+function: 0x00482870
+name: fn_00482870_cap
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: now, kind: f32, reg: xmm4, min: -100, max: 100, edges: none}
+  - {name: obj, kind: in, size: 0x270, reg: eax, fields: [{name: f214, offset: 0x214, kind: ptr, to: verts}, {name: f260, offset: 0x260, kind: ptr, to: head}]}
+  - {name: verts, kind: heap, size: 0x7100}
+  - {name: head, kind: heap, size: 4, fields: [{name: f0, offset: 0, kind: ptr, to: n0}]}
+  - {name: n0, kind: heap, size: 0x10, fields: [{name: next, offset: 0, kind: ptr, to: n0}, {name: rec, offset: 8, kind: ptr, to: d0}]}
+  - {name: d0, kind: heap, size: 0x20, fields: [{name: x, offset: 4, kind: f32, min: -4000, max: 4000, edges: none}, {name: z, offset: 0xC, kind: f32, min: -4000, max: 4000, edges: none}, {name: t0, offset: 0x10, kind: f32, min: -100, max: 100, edges: none}, {name: amp, offset: 0x14, kind: f32, min: -10, max: 10, edges: none}, {name: speed, offset: 0x18, kind: f32, min: -10, max: 10, edges: none}, {name: life, offset: 0x1C, kind: f32, min: 0.1, max: 20, edges: none}]}
+capture: ["out:verts"]
+cases:
+  - {now: 1.0, d0: {x: 10.0, z: 20.0, t0: 0.5, amp: 2.0, speed: 3.0, life: 4.0}}
+generate: {seed: 482871, count: 3, edges: false}
