@@ -199,7 +199,14 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(())
     })?)?;
     let h = host.clone();
-    b.real("StopAndFlushAllSounds", lua.create_function(move |_, ()| { h.borrow_mut().sound_stop_all(); Ok(()) })?)?;
+    let said = std::cell::Cell::new(false);
+    b.real("StopAndFlushAllSounds", lua.create_function(move |_, ()| {
+        if !said.replace(true) {
+            println!("[unported] 0x006034B0 0x0082FBF0 Sound.StopAndFlushAllSounds: the category stop and the flush are the host's, the running flag [0xDF67F4] is not read");
+        }
+        h.borrow_mut().sound_stop_all();
+        Ok(())
+    })?)?;
     let h = host.clone();
     b.real("CueAmbience", lua.create_function(move |_, cue: String| Ok(voice_opt(h.borrow_mut().sound_cue_ambience(&cue))))?)?;
     let h = host.clone();
