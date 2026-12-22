@@ -1,0 +1,108 @@
+# 0x407270: the link-event queue's compactor (`SubscriberQueue::<Link>::compact`, subscriber_queue.rs:204; the lane's
+# "compactor (Link layout)"). Pass-2 spec, written by hand from the disassembly (dis_407270.txt in the lane evidence).
+# Disassembly (the mid-mission dump):
+#   407270 PUSH EDI ; XOR EDX,EDX (j = 0) ; XOR EDI,EDI (i = 0)
+#   407275 CMP [0x11CA560],EDX ; 40727B JLE 0x4072FA        count <= 0 (signed): count := j = 0
+#   40727D PUSH EBX ; PUSH EBP ; MOV EBP,0x11CB3B8 (flag j's address) ; MOV ECX,0x11CA5B0 (slot j's base + 8)
+#   40728A PUSH ESI ; MOV ESI,EBP (flag i's address) ; MOV EAX,ECX (slot i's base + 8)
+#   407290 loop: CMP WORD [ESI],0 ; 407294 JE 0x4072E6          flag i zero: skip the slot
+#   407296 CMP EDX,EDI ; 407298 JE 0x4072DD                  j == i: keep it where it is (no copy)
+#   40729A..4072A8 FLD / FSTP dword ×3: slot i's +0x00, +0x04, +0x08 -> slot j's (the x87 copy: a signalling NaN
+#          comes back quiet on the processor; the emulator keeps its bits, see the nan line of the header)
+#   4072AA..4072B9 MOV dword: slot i's +0x0C, +0x10, +0x14, +0x18, +0x1C -> slot j's (through EBX)
+#   4072C8..4072D3 MOVZX / MOV byte: slot i's +0x20 and +0x21 -> slot j's
+#   4072D6 MOV BX,[ESI] ; 4072D9 MOV [EBP],BX                 flag j := flag i (16-bit)
+#   4072DD ADD EDX,1 (j++) ; ADD ECX,0x24 ; ADD EBP,2
+#   4072E6 ADD EDI,1 (i++) ; ADD EAX,0x24 ; ADD ESI,2 ; 4072EF CMP EDI,[0x11CA560] ; 4072F5 JL loop
+#   4072FA MOV [0x11CA560],EDX (count := j) ; POP EDI ; RET
+# The slot's +0x22 and +0x23 bytes are not written (the destination keeps them).
+# Reads: count 0x011CA560, flags 0x011CB3B8[i] (words), slots 0x011CA5A8 + 0x24 * i.
+# Writes: the kept slots moved down in order (their floats, words and the bytes +0x20 / +0x21), their flags, count.
+#
+# Branches and the cases that reach them:
+#   count <= 0 (JLE 0x40727B): cases "count 0" and "count negative".
+#   flag i zero (JE 0x407294): case "flags zero".
+#   kept in place, j == i (JE 0x407298): case "all kept".
+#   kept and moved (the x87 copy, the words, the flag): cases "one moved", "signalling NaN moved", "two moved".
+# The count is bounded to -2..4 and the window is four slots: the loop is count-driven, so the window holds every
+# byte the function reads or writes for counts up to four (the queue's capacity, 0x64, is not exercised).
+# The position floats (+0x00, +0x04, +0x08) are floats: the signalling-NaN rule of the lane brief applies to rows where
+# one of the window's position words is a signalling NaN (the emulator's fld keeps it, the processor quiets it).
+function: 0x00407270
+name: fn_00407270
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: count
+    kind: global
+    address: 0x011CA560
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, min: -2, max: 4, edges: bounded}]
+  - name: flags
+    kind: global
+    address: 0x011CB3B8
+    size: 8
+    fields:
+      - {name: f0, offset: 0, kind: u16}
+      - {name: f1, offset: 2, kind: u16}
+      - {name: f2, offset: 4, kind: u16}
+      - {name: f3, offset: 6, kind: u16}
+  - name: slots
+    kind: global
+    address: 0x011CA5A8
+    size: 144
+    fields:
+      - {name: s0_p0, offset: 0x00, kind: f32}
+      - {name: s0_p1, offset: 0x04, kind: f32}
+      - {name: s0_p2, offset: 0x08, kind: f32}
+      - {name: s0_kind, offset: 0x0C, kind: int}
+      - {name: s0_object, offset: 0x10, kind: int}
+      - {name: s0_target, offset: 0x14, kind: int}
+      - {name: s0_seat, offset: 0x18, kind: int}
+      - {name: s0_w1c, offset: 0x1C, kind: int}
+      - {name: s0_b20, offset: 0x20, kind: int}
+      - {name: s1_p0, offset: 0x24, kind: f32}
+      - {name: s1_p1, offset: 0x28, kind: f32}
+      - {name: s1_p2, offset: 0x2C, kind: f32}
+      - {name: s1_kind, offset: 0x30, kind: int}
+      - {name: s1_object, offset: 0x34, kind: int}
+      - {name: s1_target, offset: 0x38, kind: int}
+      - {name: s1_seat, offset: 0x3C, kind: int}
+      - {name: s1_w1c, offset: 0x40, kind: int}
+      - {name: s1_b20, offset: 0x44, kind: int}
+      - {name: s2_p0, offset: 0x48, kind: f32}
+      - {name: s2_p1, offset: 0x4C, kind: f32}
+      - {name: s2_p2, offset: 0x50, kind: f32}
+      - {name: s2_kind, offset: 0x54, kind: int}
+      - {name: s2_object, offset: 0x58, kind: int}
+      - {name: s2_target, offset: 0x5C, kind: int}
+      - {name: s2_seat, offset: 0x60, kind: int}
+      - {name: s2_w1c, offset: 0x64, kind: int}
+      - {name: s2_b20, offset: 0x68, kind: int}
+      - {name: s3_p0, offset: 0x6C, kind: f32}
+      - {name: s3_p1, offset: 0x70, kind: f32}
+      - {name: s3_p2, offset: 0x74, kind: f32}
+      - {name: s3_kind, offset: 0x78, kind: int}
+      - {name: s3_object, offset: 0x7C, kind: int}
+      - {name: s3_target, offset: 0x80, kind: int}
+      - {name: s3_seat, offset: 0x84, kind: int}
+      - {name: s3_w1c, offset: 0x88, kind: int}
+      - {name: s3_b20, offset: 0x8C, kind: int}
+capture: ["mem:0x011CA560:4", "mem:0x011CA5A8:144", "mem:0x011CB3B8:8"]
+cases:
+  # count 0: the JLE at 0x40727B; the count stays 0
+  - {count: {v: 0}, flags: {f0: 1, f1: 1, f2: 1, f3: 1}}
+  # count negative: the signed JLE skips the loop and the count becomes 0
+  - {count: {v: -1}, flags: {f0: 1, f1: 0, f2: 1, f3: 0}}
+  # flags zero: every flag 0, so the JE at 0x407294 skips each slot and the count becomes 0
+  - {count: {v: 4}, flags: {f0: 0, f1: 0, f2: 0, f3: 0}}
+  # all kept: every flag non-zero and j == i, so the JE at 0x407298 keeps each slot where it is
+  - {count: {v: 4}, flags: {f0: 1, f1: 2, f2: 0x0100, f3: 0xFFFF}, slots: {s0_p0: 0x3F800000, s1_p0: 0x40000000, s2_p0: 0x40400000, s3_p0: 0x40800000}}
+  # one moved: slot 1 is the only kept slot of three; it moves to 0 with its flag, slots 0 and 2 are dropped
+  - {count: {v: 3}, flags: {f0: 0, f1: 0x0005, f2: 0}, slots: {s0_p0: 0x3F800000, s1_p0: 0x40000000, s1_w1c: 0x12345678, s1_b20: 0xAB, s2_p0: 0x40400000}}
+  # signalling NaN moved: slot 3 is the only kept slot and its first position float is a signalling NaN; the x87 copy
+  # moves it (quiet on the processor)
+  - {count: {v: 4}, flags: {f0: 0, f1: 0, f2: 0, f3: 0x8000}, slots: {s3_p0: "0x7FA00001", s3_kind: 7}}
+  # two moved: slots 1 and 3 are kept of four; slot 1 is moved to 0 and slot 3 to 1
+  - {count: {v: 4}, flags: {f0: 0, f1: 0x0100, f2: 0, f3: 0x0002}, slots: {s1_p1: 0x3F000000, s3_p1: 0xBF000000, s3_w1c: 0x0BADF00D}}
+generate: {seed: 1, count: 150, edges: true}
