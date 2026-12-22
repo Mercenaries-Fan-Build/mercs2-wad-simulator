@@ -1,0 +1,19 @@
+name: a box's mass properties, 0x946670 (inertia::box_properties)
+function: 0x00946670
+convention: cdecl
+fpu_cw: 0x027F
+# Reads: [ebp+8] = arg1, a pointer to the half extents (three floats x, y, z at +0, +4, +8); [ebp+0xC] = arg2, the mass m
+#   (f32); [ebp+0x10] = arg3, the output (a hkpMassProperties, 0x50 bytes), loaded into EAX.
+# Refusal: `fcom` of m with 0 (0x94667B..0x946685): a value <= 0 (not NaN) returns EAX = 1 and writes nothing.
+# Writes: the extents' squares are kept in the scratch (x at [esp+4], y at [esp], z at [esp+8], each FSTP f32);
+#   KA = (m·(1/3)) stored as f32 at [esp+0xC] (0x9466AD..0x9466B5); the zeros at +0x20..+0x4C, then 1.0 at +0x20, +0x34, +0x48
+#   and the diagonals: I00 = (y²+z²)·KA at +0x20 (0x9466EA..0x946705), I11 = (z²+x²)·KA at +0x34 (0x946708..0x946718),
+#   I22 = (y²+x²)·KA at +0x48 (0x94671B..0x946721); the com zeros at +0x10..+0x1C (0x946726..0x94672F); the volume
+#   ((y·x)·z)·8 at +0 (0x946732..0x946741) and the mass m at +4 (0x946743). The gap +8..+0x0F and +0x50 are not written.
+#   Returns EAX = 0.
+args:
+  - {name: h, kind: in, size: 12}
+  - {name: m, kind: f32, min: -1000, max: 1000, default: 1.0}
+  - {name: out, kind: inout, size: 80}
+capture: ["eax", "out:out"]
+generate: {seed: 17, count: 200, edges: true}
