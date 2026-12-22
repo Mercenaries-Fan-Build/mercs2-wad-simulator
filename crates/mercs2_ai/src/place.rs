@@ -748,34 +748,13 @@ impl Place {
                     }
                 }
                 State::Behind => self.behind(own, target, shot, was, world, out),
-                State::StepOut => {
-                    (self.at, self.away) = (own.pos, 0.0);
-                    let event = self.cover.map_or(0, |c| c.step_out);
-                    if !reloads(own) && self.act(flag::STEP_OUT, event, own.action == event, out) && !busy(own.action) {
-                        self.go(State::Outside, State::None);
-                    }
-                }
+                State::StepOut => self.run_step_out(own, out),
                 State::Outside => self.outside(own, target, shot, world),
-                State::StepIn => {
-                    (self.at, self.away) = (own.pos, 0.0);
-                    let event = self.cover.map_or(0, |c| c.step_in);
-                    let was_in = self.flags & flag::STEP_IN != 0;
-                    if self.act(flag::STEP_IN, event, own.action == event || in_cover(own.stance), out) && was_in && !busy(own.action) {
-                        self.go(State::Behind, State::None);
-                    }
-                }
-                State::Dive => {
-                    self.at = own.pos;
-                    let event = self.cover.map_or(0, |c| c.step_out);
-                    if self.act(flag::DIVE, event, own.action == event, out) && !busy(own.action) {
-                        self.go_on(State::Stand);
-                    }
-                }
+                State::StepIn => self.run_step_in(own, out),
+                State::Dive => self.run_dive(own, out),
                 State::Lost => {
-                    self.search_wait = 0.0;
-                    if !leave_cover(own, out) {
-                        self.go(State::Choose, State::None);
-                    }
+                    let left = leave_cover(own, out);
+                    self.run_lost(left);
                 }
                 State::Popup => self.popup(own, target, shot, was, world, out),
                 State::Prone => self.prone(own, target, shot),
@@ -785,6 +764,45 @@ impl Place {
         }
         let Some((state, then)) = self.next.take() else { return };
         self.change(state, then, own, world, out);
+    }
+
+    /// `0x55F3C0` (run of StepOut): he stays where he is and steps out until the event has been taken and he is done
+    /// with it. The event is posted whether or not the cover has one (`0x55F40D`; the port's `act` leaves out the post for
+    /// an event 0, which the exe does not).
+    fn run_step_out(&mut self, own: &Own, out: &mut Vec<Command>) {
+        (self.at, self.away) = (own.pos, 0.0);
+        let event = self.cover.map_or(0, |c| c.step_out);
+        if !reloads(own) && self.act(flag::STEP_OUT, event, own.action == event, out) && !busy(own.action) {
+            self.go(State::Outside, State::None);
+        }
+    }
+
+    /// `0x55F5F0` (run of StepIn): the same, back in.
+    fn run_step_in(&mut self, own: &Own, out: &mut Vec<Command>) {
+        (self.at, self.away) = (own.pos, 0.0);
+        let event = self.cover.map_or(0, |c| c.step_in);
+        let was_in = self.flags & flag::STEP_IN != 0;
+        if self.act(flag::STEP_IN, event, own.action == event || in_cover(own.stance), out) && was_in && !busy(own.action) {
+            self.go(State::Behind, State::None);
+        }
+    }
+
+    /// `0x55F730` (run of Dive): the dive's event, then on to the state after (`+0x78`, else Stand) through the table's
+    /// go (`0x55DF30`; its body is behind a SecuROM jump, and the vectors show it leaves `+0x90` at 0).
+    fn run_dive(&mut self, own: &Own, out: &mut Vec<Command>) {
+        self.at = own.pos;
+        let event = self.cover.map_or(0, |c| c.step_out);
+        if self.act(flag::DIVE, event, own.action == event, out) && !busy(own.action) {
+            self.go_on(State::Stand);
+        }
+    }
+
+    /// `0x55FAD0` (run of Lost): `left` is what `0x561260` answered (the exe's `al`).
+    fn run_lost(&mut self, left: bool) {
+        self.search_wait = 0.0;
+        if !left {
+            self.go(State::Choose, State::None);
+        }
     }
 
     /// `0x5614BF`..`0x56157F`: the waits (`+0xC0`, `+0xB4`, `+0xB0`, `+0xAC` and the four times of the places given up,
@@ -1327,9 +1345,9 @@ mod fn_vectors {
             at: Vec3::ZERO,
             out_at: Vec3::ZERO,
             object: 0,
-            step_in: 0,
+            step_in: word(b, 0x3C),
             behind: 0,
-            step_out: 0,
+            step_out: word(b, 0x48),
             faces: None,
             way: Way::None,
         };
@@ -1375,6 +1393,7 @@ mod fn_vectors {
         let mut o = own();
         if let Some(s) = src {
             o.pos = Vec3::new(bits(s, 640), bits(s, 644), bits(s, 648));
+            (o.action, o.stance) = (word(s, 0x0C), word(s, 0x10));
             if s.len() > 2472 {
                 o.speeds.fight = bits(s, 2472);
             }
@@ -1478,6 +1497,50 @@ mod fn_vectors {
             Opts { a4: A4::Nobody, missing: &[(0x60, 0), (0x64, 0), (0xA8, 0)], lcg: false, held: &held, post: &post, setup: &|_, _| {} },
             |p, _, _| p.init(),
         );
+    }
+
+    /// Run `act` as a run function of a state: the block as the spec's fields (all zero but the ones set), the callee that
+    /// posts an event stubbed to a return and `0x559C90` (busy) to "his action is `0x3B811F2C`", the first of [`BUSY`]. The
+    /// words `+0x7C..+0x8C` are the next row the exe wrote, which the port holds in `next`.
+    fn check_run(va: &str, text: &str, cases: usize, act: impl Fn(&mut Place, &Own, &mut Field, &mut Vec<Command>)) {
+        let post = |p: &Place, after: &[u8]| {
+            let next = p.next.map_or(([0; 4], State::None), |(s, t)| (s.row(), t));
+            for (off, port) in [(0x7C, next.0[0]), (0x80, next.0[1]), (0x84, next.0[2]), (0x88, next.0[3]), (0x8C, next.1.id())] {
+                assert_eq!(port, word(after, off), "+{off:#x}");
+            }
+        };
+        let setup = |p: &mut Place, b: &[u8]| {
+            p.next = None;
+            p.then = state_of(word(b, 0x78));
+        };
+        check_with(
+            va,
+            text,
+            cases,
+            Opts { a4: A4::Nobody, missing: &[], lcg: false, held: &[0x7C, 0x80, 0x84, 0x88, 0x8C], post: &post, setup: &setup },
+            |p, o, f| act(p, o, f, &mut Vec::new()),
+        );
+    }
+
+    #[test]
+    fn fn_0055f3c0_run_step_out() {
+        check_run("0055f3c0", include_str!("../tests/fn_vectors/0055f3c0.vec"), 24, |p, o, _, out| p.run_step_out(o, out));
+    }
+
+    #[test]
+    fn fn_0055f5f0_run_step_in() {
+        check_run("0055f5f0", include_str!("../tests/fn_vectors/0055f5f0.vec"), 24, |p, o, _, out| p.run_step_in(o, out));
+    }
+
+    #[test]
+    fn fn_0055f730_run_dive() {
+        check_run("0055f730", include_str!("../tests/fn_vectors/0055f730.vec"), 24, |p, o, _, out| p.run_dive(o, out));
+    }
+
+    #[test]
+    fn fn_0055fad0_run_lost() {
+        check_run("0055fad0", include_str!("../tests/fn_vectors/0055fad0.vec"), 12, |p, _, _, _| p.run_lost(false));
+        check_run("0055fad0", include_str!("../tests/fn_vectors/0055fad0_b.vec"), 12, |p, _, _, _| p.run_lost(true));
     }
 
     /// `0x54CE33`..`0x54CE59` read as code: `test al,4; jne yes; test al,8; je no; ucomiss [+0x98],0; jnp yes`, where `jnp`
