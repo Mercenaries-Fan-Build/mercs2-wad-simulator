@@ -1,0 +1,22 @@
+# 0x583F90: whether a point lies within an angle of the way an object faces (search.rs `within_facing`).
+# Reads: ecx -> the object (position x, y, z at +0/+4/+8; the quaternion x, y, z, w at +0x10/+0x14/+0x18/+0x1C); eax -> the
+# point a (kept as it is); the stack word [esp+4] -> the angle (f32, through an x87 load and store). Global 0xB92874 = 2.0, and
+# 0x583E90's (1.0, 0.5, 8192.0, 2*pi, -0.0, the sine table). Builds the direction
+# (x*zs + y*ws, y*zs - x*ws, z*zs + w*ws - 1) with s = 2 / (((x²+y²)+z²)+w²) and calls 0x583E90 with b = the position and
+# c = that direction. Returns its bool in al (plain `ret`, pops 0).
+# Branches: none of its own; 0x583E90's are reached by the generated rows over the whole float range (mostly false) and by
+# `00583f90_b.yaml`, which keeps the numbers in a range where the answer is both.
+name: 00583f90
+function: 0x00583f90
+fpu_cw: 0x027F
+convention: thiscall
+pops: 0
+args:
+  - {name: obj, kind: this, size: 0x20, fields: [{name: x, offset: 0, kind: f32, default: 0.0}, {name: y, offset: 4, kind: f32, default: 0.0}, {name: z, offset: 8, kind: f32, default: 0.0}, {name: qx, offset: 16, kind: f32, default: 0.0}, {name: qy, offset: 20, kind: f32, default: 0.0}, {name: qz, offset: 24, kind: f32, default: 0.0}, {name: qw, offset: 28, kind: f32, default: 0.0}]}
+  - {name: a, kind: in, size: 0x10, reg: eax, fields: [{name: x, offset: 0, kind: f32, default: 0.0}, {name: y, offset: 4, kind: f32, default: 0.0}, {name: z, offset: 8, kind: f32, default: 0.0}]}
+  - {name: angle, kind: f32, default: 0.0}
+capture: [eax]
+cases:
+  - {}
+  - {obj: {qw: 1.0}, angle: 1.0}
+generate: {seed: 1, count: 100, edges: true}
