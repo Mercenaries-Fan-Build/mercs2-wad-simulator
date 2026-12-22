@@ -1,0 +1,33 @@
+# FUN_009ffda0 (entry 3 of the rotation unpacker table 0xCDF5F4, kind 3): the 3 bytes at src -> a quaternion at dst.
+# Convention: cdecl, src at [esp+0x10] after `sub esp,8; push ebx` (read into ebx), dst at [esp+0x1C] after `push ebp; push esi`, plain ret.
+# Reads: bytes 0..2 of src; [0xE77030] bit 0 (first-call flag, zero in the image) and [0xE7702C] (the scale: float(1 / (float(sqrt 2.0)
+#   * 63.0 [0xB6BA00]))), computed in every row; _CIsqrt for it and for the final root (a negative operand in some rows: errno path).
+# Writes: dst[0..4]. Branches: first-call flag (never set); lane index 0..3 (cases 3..6 and generated); sign (byte 2 bit 7: cases 7, 8).
+function: 0x009ffda0
+name: fn_009ffda0_spline_unpack_threecomp24
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+poke: [{address: 0x019F9000, bytes: "01000000"}]
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+args:
+  - {name: src, kind: in, size: 4}
+  - {name: dst, kind: out, size: 16}
+capture: ["out:dst"]
+cases:
+  - {src: "00000000"}
+  - {src: "ffffff00"}
+  - {src: "3f3f3f00"}
+  - {src: "7e3f3f00"}
+  - {src: "bf3f3f00"}
+  - {src: "ffbf3f00"}
+  - {src: "0000ff00"}
+  - {src: "3f3fbf00"}
+  - {src: "00008000"}
+  - {src: "7f000000"}
+  - {src: "007f0000"}
+  - {src: "00007f00"}
+generate: {seed: 14, count: 300, edges: true}
