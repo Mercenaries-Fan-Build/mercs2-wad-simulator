@@ -1556,7 +1556,9 @@ impl Mind {
         self.place.run(own, target, shot, dt, world, out);
         let aims = self.place.aims();
         out.push(Command::Hold(if aims { 2 } else { 1 }));
-        let to = if aims { self.aim.base(target) } else { self.place.at };
+        // `0x54CE39`..`0x54CE70`: the point he looks at is `rec + 0x18` (`ebx + 0x74`) when bit 2 is set or bit 3 with no
+        // way to go, else the place
+        let to = if self.place.looks() { self.aim.base(target) } else { self.place.at };
         out.push(Command::Look((to - own.eyes).normalize_or_zero()));
         // `0x54CEEE` (`0x56A870`): and then, while he aims, the enemy himself (`rec + 0x18`), so the wandering point is what
         // his weapon points at only in a think in which he does not
