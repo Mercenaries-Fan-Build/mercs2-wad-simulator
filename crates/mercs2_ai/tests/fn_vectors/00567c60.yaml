@@ -1,0 +1,94 @@
+# Order list remove (PC v1.0, `0x00567C60`), cdecl, no stack arguments. Reads, before any write: EAX = the orders list (the
+# base of agent +0x290; `MOV ESI,EAX`), EDX = the handle. Prologue PUSH ECX, ESI, EDI.
+# Handle 0: `CALL 0x00567B70` (thunk to slot 0x0245A09C, body 0x0248B100, the clear path), its result returned. The 24 rows
+# show it: list empty, given (+0x484) set to 1, changed (+0x488) set to 0, al = 1 whether or not there were orders.
+# Handle h != 0: reads count (i32, +0x480) and the handle of each entry (u32 at entry+0, entries 0x48 bytes from +0). Not
+# found: al = 0, nothing written. Found at index i: reads the pool global [0x01175F30] -> P1, P2 = [P1+0x18], clears P2's
+# cursor area (loop writes zero, skipped when cur == end), `CALL 0x005A0870` (thunk to slot 0x0245F1B8, body 0x0059EFB0,
+# the free of the removed order), count -= 1, entries i+1.. move down by 0x48 bytes (0x12 dwords), and +0x488 := 1 when
+# i == 0 and count > 0. al = 1. The eax captured is the list address in the upper bits; the answer is in al.
+# Writes checked by the test: count, given, changed, the entries' bytes. Not checked: the pool memory the free and the
+# P2 loop touch (outside the block; the port has no pool).
+name: 00567c60
+function: 0x00567c60
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0245F1B8, bytes: "b0ef5900"}
+  - {address: 0x0245A09C, bytes: "00b14802"}
+args:
+  - name: orders
+    kind: inout
+    size: 0x490
+    reg: eax
+    fields:
+      - {name: count, offset: 0x480, kind: int, min: 0, max: 16}
+      - {name: given, offset: 0x484, kind: int, min: 1, max: 30}
+      - {name: changed, offset: 0x488, kind: u8, min: 0, max: 1}
+      - {name: h0, offset: 0x00, kind: int, min: 0, max: 20}
+      - {name: h1, offset: 0x48, kind: int, min: 0, max: 20}
+      - {name: h2, offset: 0x90, kind: int, min: 0, max: 20}
+      - {name: h3, offset: 0xD8, kind: int, min: 0, max: 20}
+      - {name: h4, offset: 0x120, kind: int, min: 0, max: 20}
+      - {name: h5, offset: 0x168, kind: int, min: 0, max: 20}
+      - {name: h6, offset: 0x1B0, kind: int, min: 0, max: 20}
+      - {name: h7, offset: 0x1F8, kind: int, min: 0, max: 20}
+      - {name: h8, offset: 0x240, kind: int, min: 0, max: 20}
+      - {name: h9, offset: 0x288, kind: int, min: 0, max: 20}
+      - {name: h10, offset: 0x2D0, kind: int, min: 0, max: 20}
+      - {name: h11, offset: 0x318, kind: int, min: 0, max: 20}
+      - {name: h12, offset: 0x360, kind: int, min: 0, max: 20}
+      - {name: h13, offset: 0x3A8, kind: int, min: 0, max: 20}
+      - {name: h14, offset: 0x3F0, kind: int, min: 0, max: 20}
+      - {name: h15, offset: 0x438, kind: int, min: 0, max: 20}
+  - name: handle
+    kind: int
+    reg: edx
+    min: 0
+    max: 20
+  - name: poolref
+    kind: global
+    address: 0x01175F30
+    size: 4
+    fields:
+      - {name: pool, offset: 0, kind: ptr, to: pool1}
+  - name: pool1
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: vt, offset: 0x00, kind: int, min: 0xBB4670, max: 0xBB4670}
+      - {name: w4, offset: 0x04, kind: int, min: 3, max: 3}
+      - {name: w8, offset: 0x08, kind: int, min: 1, max: 1}
+      - {name: link, offset: 0x18, kind: ptr, to: pool2}
+  - name: pool2
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: cur, offset: 0x08, kind: int, min: 0x1EBDE608, max: 0x1EBDE608}
+      - {name: end, offset: 0x0C, kind: int, min: 0x1EBDE608, max: 0x1EBDE608}
+capture: [eax, "out:orders"]
+cases:
+  - [{count: 0}, 5]
+  - [{count: 1, h0: 5, changed: 0}, 5]
+  - [{count: 1, h0: 5, changed: 1}, 5]
+  - [{count: 2, h0: 5, h1: 7, changed: 0}, 5]
+  - [{count: 2, h0: 5, h1: 7, changed: 0}, 7]
+  - [{count: 2, h0: 5, h1: 7, changed: 1}, 7]
+  - [{count: 3, h0: 1, h1: 2, h2: 3, changed: 0}, 2]
+  - [{count: 3, h0: 1, h1: 2, h2: 3, changed: 0}, 3]
+  - [{count: 3, h0: 1, h1: 2, h2: 3, changed: 1}, 1]
+  - [{count: 4, h0: 3, h1: 3, h2: 3, h3: 3, changed: 0}, 3]
+  - [{count: 4, h0: 3, h1: 4, h2: 3, h3: 3, changed: 0}, 4]
+  - [{count: 16, h0: 1, h1: 2, h2: 3, h3: 4, h4: 5, h5: 6, h6: 7, h7: 8, h8: 9, h9: 10, h10: 11, h11: 12, h12: 13, h13: 14, h14: 15, h15: 16, changed: 0}, 16]
+  - [{count: 16, h0: 1, h1: 2, h2: 3, h3: 4, h4: 5, h5: 6, h6: 7, h7: 8, h8: 9, h9: 10, h10: 11, h11: 12, h12: 13, h13: 14, h14: 15, h15: 16, changed: 0}, 1]
+  - [{count: 16, h0: 1, h1: 2, h2: 3, h3: 4, h4: 5, h5: 6, h6: 7, h7: 8, h8: 9, h9: 10, h10: 11, h11: 12, h12: 13, h13: 14, h14: 15, h15: 16, changed: 0}, 0]
+  - [{count: 2, h0: 0, h1: 0, changed: 0}, 0]
+  - [{count: 1, h0: 0, changed: 0}, 0]
+  - [{count: 0, changed: 1}, 0]
+  - [{count: 3, h0: 9, h1: 8, h2: 7, changed: 0}, 9]
+  - [{count: 3, h0: 9, h1: 8, h2: 7, changed: 0}, 8]
+  - [{count: 3, h0: 9, h1: 8, h2: 7, changed: 0}, 7]
+  - [{count: 5, h0: 1, h1: 2, h2: 3, h3: 4, h4: 5, changed: 1}, 5]
+  - [{count: 5, h0: 1, h1: 2, h2: 3, h3: 4, h4: 5, changed: 0}, 4]
+  - [{count: 2, h0: 20, h1: 19, changed: 0}, 20]
+  - [{count: 2, h0: 20, h1: 19, changed: 0}, 19]
