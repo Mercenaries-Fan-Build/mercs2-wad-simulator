@@ -1,0 +1,25 @@
+# 0x71D570 (ecx = the point, three floats; eax = the camera): takes the point into eax+0x968..0x970 and clears the byte eax+0x964
+# when the float at eax+0x4D8 (the collision pull) is not over [0xBBC7EC] (0.25: poked from the image's bytes), or the byte eax+0x964
+# is nonzero. Reads ecx+0, +4, +8 (x87 FLD / FSTP: a signalling NaN is quieted by the processor, see the NaN rule in BRIEF_LANE.md).
+# Returns nothing. Main thread, fpu_cw 0x027F.
+# Branches: pull <= 0.25, flag 0: case 1 (default zeros); pull > 0.25 and flag 0: case 2 (0.5) = nothing written;
+# pull > 0.25 and flag nonzero: case 3; pull NaN (COMISS unordered -> JBE taken) and flag 0: case 4; pull exactly 0.25: case 5;
+# the byte flag with only its high bit set (compared as a byte, nonzero): case 6.
+function: 0x0071d570
+name: fn_0071d570
+convention: thiscall
+fpu_cw: 0x027F
+poke: [{address: 0x00bbc7ec, bytes: "0000803e"}]
+args:
+  - {name: ecx, kind: this, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}]}
+  - {name: eax, kind: inout, size: 0x980, reg: eax, fields: [{name: f4d8, offset: 1240, kind: f32, default: 0.0}, {name: f964, offset: 2404, kind: u8, default: 0}]}
+capture: ["out:eax"]
+cases:
+  - {ecx: {f0: 1.5, f4: -2.5, f8: 3.5}}
+  - {ecx: {f0: 1.5, f4: -2.5, f8: 3.5}, eax: {f4d8: 0.5}}
+  - {ecx: {f0: 1.5, f4: -2.5, f8: 3.5}, eax: {f4d8: 0.5, f964: 1}}
+  - {ecx: {f0: 1.5, f4: -2.5, f8: 3.5}, eax: {f4d8: "0x7fc00000"}}
+  - {ecx: {f0: 1.5, f4: -2.5, f8: 3.5}, eax: {f4d8: 0.25}}
+  - {ecx: {f0: 1.5, f4: -2.5, f8: 3.5}, eax: {f4d8: 0.5, f964: 128}}
+  - {ecx: {f0: "0x7fc00000", f4: "0x7f800000", f8: "0xff800000"}, eax: {f4d8: 0.0}}
+generate: {seed: 1, count: 60, edges: false}
