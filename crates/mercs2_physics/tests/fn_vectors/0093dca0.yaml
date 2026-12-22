@@ -1,0 +1,206 @@
+# 0x0093DCA0 tie_break of the wrap merge (PC v1.0), cdecl, NINE stack arguments, pops 0. The caller is 0x93E560 (`0x93EE6D`).
+# Stack arguments (after `sub esp,0x1c; push ebx`, arg k at [esp+0x24+4k]; 0x93DCA4 [esp+0x40] = arg 7, 0x93DCB7 [esp+0x48] = arg 8):
+# [0] the tolerance block (esi: +0xC read at 0x93DD0B), [1] the vertices (passed on to 0x939B10), [2] the face normal, [3] the key
+# (word at 0x93DCD2), [4] the entry {+0 left edge pointer, +4 right edge pointer, +8 parent} (ecx, 0x93DCC4), [5] a, [6] b, [7] the left
+# candidate list {items +0, count +4, capacity +8} (ebx), [8] the right list (ebp). An item is {edge pointer +0, key f32 +4}.
+# Listing:
+#   0x93DCAD/0x93DCB0  left count != 1 -> return;  0x93DCBB/0x93DCBE  right count != 1 -> return.
+#   0x93DCC8..0x93DCE6 edi = entry+0 (left edge); parent = [entry+8]; if parent != 0 (0x93DCD0) and key16 != 0xFFFF (0x93DCD7/0x93DCDC)
+#                      and the word at [[parent+4]] (the parent's right edge's vertex) == key16 (0x93DCE1), edi = entry+4 (right edge).
+#   0x93DCEE..0x93DD15 |left key - right key| (f32, FABS) against [block+0xC]: FCOMPP st0 = tolerance, st1 = |d|; `test ah,0x41; jnz`
+#                      returns when tolerance <= |d| or unordered, so the merge goes on only when |d| < tolerance (equality returns).
+#   0x93DD1B..0x93DD87 a two-item inline list {left item, right item} goes to 0x939B10 (re-key about edi, sorted by key).
+#   0x93DD8C..0x93DDA7 the sorted list's first edge pointer == the left item's edge pointer -> the left item's key, else the right
+#                      item's key, times qword [0xBEA940] (0.5), stored as f32 (0x93DDA7).
+#   0x93DDAA..0x93DDD6 the grow-path free (TlsGetValue 0x93DDBF, 0x88CBD0): the inline list has the not-owned flag, so it is not run.
+# The TRAP the first spec of this function fell into: an argument of kind `heap` is NOT passed, so listing the vertices as `heap` left
+# eight stack arguments, and the ninth (`ebp`, the right list) read 0: `cmp [ebp+4],eax` at 0x93DCBB faulted with ebp 0 on every row
+# whose left list held one item. The vertices are `kind: in` here (a pointer is passed).
+# The `_CIsqrt` calls of 0x939B10 / 0x938140 run as the game's code (`libraries`, `imports: auto`, and `--dump`).
+# The edge, list and entry pointers are `int` fields holding the heap objects' addresses in this spec's layout (les 0x0E000C50, res
+# 0x0E000D60, pw 0x0E000E70), so a case can name edge 1 (+8) or a null parent. The candidates default to edge 1 of each hull and the
+# entry's edges to edge 0, so a candidate's vertex differs from the re-key edge's (a candidate equal to it is a zero distance, a refusal
+# of the port, 0x9381A0).
+function: 0x0093dca0
+name: fn_0093dca0
+convention: cdecl
+fpu_cw: 0x027F
+libraries: [msvcr80.dll]
+imports: auto
+args:
+  - name: blk
+    kind: in
+    size: 0x34
+    fields:
+      - {name: fl0, offset: 0, kind: int, min: 0, max: 0}
+      - {name: tweld, offset: 4, kind: f32, min: 0.00002, max: 0.00002}
+      - {name: t8, offset: 8, kind: f32, min: 0.000004, max: 0.000004}
+      - {name: tc, offset: 12, kind: f32, min: 0.000001, max: 0.000001}
+      - {name: t20, offset: 32, kind: f32, min: 0.00000001, max: 0.00000001}
+      - {name: t30, offset: 48, kind: f32, min: 0.00002, max: 0.00002}
+  - name: vs
+    kind: in
+    size: 0x80
+    fields:
+      - {name: v0x, offset: 0x00, kind: f32, min: -2, max: 2}
+      - {name: v0y, offset: 0x04, kind: f32, min: -2, max: 2}
+      - {name: v0z, offset: 0x08, kind: f32, min: -2, max: 2}
+      - {name: v0w, offset: 0x0C, kind: f32, min: 0, max: 0}
+      - {name: v1x, offset: 0x10, kind: f32, min: -2, max: 2}
+      - {name: v1y, offset: 0x14, kind: f32, min: -2, max: 2}
+      - {name: v1z, offset: 0x18, kind: f32, min: -2, max: 2}
+      - {name: v1w, offset: 0x1C, kind: f32, min: 0, max: 0}
+      - {name: v2x, offset: 0x20, kind: f32, min: -2, max: 2}
+      - {name: v2y, offset: 0x24, kind: f32, min: -2, max: 2}
+      - {name: v2z, offset: 0x28, kind: f32, min: -2, max: 2}
+      - {name: v2w, offset: 0x2C, kind: f32, min: 0, max: 0}
+      - {name: v3x, offset: 0x30, kind: f32, min: -2, max: 2}
+      - {name: v3y, offset: 0x34, kind: f32, min: -2, max: 2}
+      - {name: v3z, offset: 0x38, kind: f32, min: -2, max: 2}
+      - {name: v3w, offset: 0x3C, kind: f32, min: 0, max: 0}
+      - {name: v4x, offset: 0x40, kind: f32, min: -2, max: 2}
+      - {name: v4y, offset: 0x44, kind: f32, min: -2, max: 2}
+      - {name: v4z, offset: 0x48, kind: f32, min: -2, max: 2}
+      - {name: v4w, offset: 0x4C, kind: f32, min: 0, max: 0}
+      - {name: v5x, offset: 0x50, kind: f32, min: -2, max: 2}
+      - {name: v5y, offset: 0x54, kind: f32, min: -2, max: 2}
+      - {name: v5z, offset: 0x58, kind: f32, min: -2, max: 2}
+      - {name: v5w, offset: 0x5C, kind: f32, min: 0, max: 0}
+      - {name: v6x, offset: 0x60, kind: f32, min: -2, max: 2}
+      - {name: v6y, offset: 0x64, kind: f32, min: -2, max: 2}
+      - {name: v6z, offset: 0x68, kind: f32, min: -2, max: 2}
+      - {name: v6w, offset: 0x6C, kind: f32, min: 0, max: 0}
+      - {name: v7x, offset: 0x70, kind: f32, min: -2, max: 2}
+      - {name: v7y, offset: 0x74, kind: f32, min: -2, max: 2}
+      - {name: v7z, offset: 0x78, kind: f32, min: -2, max: 2}
+      - {name: v7w, offset: 0x7C, kind: f32, min: 0, max: 0}
+  - name: nrm
+    kind: in
+    size: 16
+    fields:
+      - {name: nx, offset: 0, kind: f32, min: -1, max: 1}
+      - {name: ny, offset: 4, kind: f32, min: -1, max: 1}
+      - {name: nz, offset: 8, kind: f32, min: -1, max: 1}
+      - {name: nw, offset: 12, kind: f32, min: 0, max: 0}
+  - {name: key, kind: int, min: 4, max: 7}
+  - name: ent
+    kind: in
+    size: 0x14
+    fields:
+      - {name: eledge, offset: 0, kind: int, min: 0x0E000C50, max: 0x0E000C50, default: 0x0E000C50}
+      - {name: eredge, offset: 4, kind: int, min: 0x0E000D60, max: 0x0E000D60, default: 0x0E000D60}
+      - {name: eparent, offset: 8, kind: int, min: 0x0E000E70, max: 0x0E000E70, default: 0x0E000E70}
+      - {name: ewrap, offset: 12, kind: int, min: 0, max: 0, default: 0}
+  # `a` is the address of vertex 1 inside the vertices buffer (pool 0x0E000240 + 0x10), as the merge passes it (`pfVar15`, a point of
+  # the vertex array): the exe's `q == a` pointer test (0x939DE2 / 0x939E21 of 0x939B10) takes its alias arm when a re-key edge's
+  # vertex is vertex 1. `padA` keeps the pool layout the addresses below assume (it sits where the buffer for `a` used to).
+  - {name: padA, kind: heap, size: 16}
+  - {name: pa, kind: int, min: 0x0E000250, max: 0x0E000250, default: 0x0E000250}
+  - name: pb
+    kind: in
+    size: 16
+    fields:
+      - {name: bx, offset: 0, kind: f32, min: -2, max: 2}
+      - {name: by, offset: 4, kind: f32, min: -2, max: 2}
+      - {name: bz, offset: 8, kind: f32, min: -2, max: 2}
+      - {name: bw, offset: 12, kind: f32, min: 0, max: 0}
+  - name: lst
+    kind: in
+    size: 12
+    fields:
+      - {name: ldata, offset: 0, kind: ptr, to: lc}
+      - {name: lcount, offset: 4, kind: int, min: 1, max: 2, default: 1}
+      - {name: lcap, offset: 8, kind: int, min: 0, max: 0, default: 0}
+  - name: rst
+    kind: in
+    size: 12
+    fields:
+      - {name: rdata, offset: 0, kind: ptr, to: rc}
+      - {name: rcount, offset: 4, kind: int, min: 1, max: 2, default: 1}
+      - {name: rcap, offset: 8, kind: int, min: 0, max: 0, default: 0}
+  - name: lc
+    kind: heap
+    size: 16
+    fields:
+      - {name: l0e, offset: 0, kind: int, min: 0x0E000C58, max: 0x0E000C58, default: 0x0E000C58}
+      - {name: l0k, offset: 4, kind: f32, min: 1.5, max: 1.5}
+      - {name: l1e, offset: 8, kind: int, min: 0x0E000C50, max: 0x0E000C50, default: 0x0E000C50}
+      - {name: l1k, offset: 12, kind: f32, min: 0, max: 8}
+  - name: rc
+    kind: heap
+    size: 16
+    fields:
+      - {name: r0e, offset: 0, kind: int, min: 0x0E000D68, max: 0x0E000D68, default: 0x0E000D68}
+      - {name: r0k, offset: 4, kind: f32, min: 1.5, max: 1.5}
+      - {name: r1e, offset: 8, kind: int, min: 0x0E000D60, max: 0x0E000D60, default: 0x0E000D60}
+      - {name: r1k, offset: 12, kind: f32, min: 0, max: 8}
+  - name: les
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: l0v, offset: 0x00, kind: u16, min: 0, max: 3}  # vertex 1 is a: the alias arm
+      - {name: l0t, offset: 0x02, kind: u16, min: 0, max: 1}
+      - {name: l0n, offset: 0x04, kind: u16, min: 0, max: 1}
+      - {name: l0f, offset: 0x06, kind: u16, min: 0, max: 0}
+      - {name: l1v, offset: 0x08, kind: u16, min: 0, max: 3}
+      - {name: l1t, offset: 0x0A, kind: u16, min: 0, max: 1}
+      - {name: l1n, offset: 0x0C, kind: u16, min: 0, max: 1}
+      - {name: l1f, offset: 0x0E, kind: u16, min: 0, max: 0}
+  - name: res
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: r0v, offset: 0x00, kind: u16, min: 4, max: 7}
+      - {name: r0t, offset: 0x02, kind: u16, min: 0, max: 1}
+      - {name: r0n, offset: 0x04, kind: u16, min: 0, max: 1}
+      - {name: r0f, offset: 0x06, kind: u16, min: 0, max: 0}
+      - {name: r1v, offset: 0x08, kind: u16, min: 4, max: 7}
+      - {name: r1t, offset: 0x0A, kind: u16, min: 0, max: 1}
+      - {name: r1n, offset: 0x0C, kind: u16, min: 0, max: 1}
+      - {name: r1f, offset: 0x0E, kind: u16, min: 0, max: 0}
+  - name: pw
+    kind: heap
+    size: 8
+    fields:
+      - {name: pw0, offset: 0, kind: int, min: 0, max: 0, default: 0}
+      - {name: pwp, offset: 4, kind: int, min: 0x0E000D60, max: 0x0E000D60, default: 0x0E000D60}
+capture: ["out:lc", "out:rc"]
+cases:
+  # the default: keys 1.5 and 1.5 (|d| = 0), parent present, its right edge's vertex against the key
+  - {}
+  # key 0xFFFF with a parent: the exe skips the parent test (0x93DCDC jz), the port reports 0x93DCDC unported
+  - {key: 65535}
+  # key 0xFFFF, no parent
+  - {key: 65535, ent: {eparent: 0}}
+  # no parent, the left edge
+  - {ent: {eparent: 0}}
+  # the parent's right edge's vertex equals the key: the right edge about which both are re-keyed
+  - {key: 4, res: {r0v: 4}}
+  - {key: 4, res: {r0v: 4}, ent: {eredge: 0x0E000D68}}
+  # the parent's right edge is edge 1 of the right hull
+  - {key: 6, res: {r1v: 6}, pw: {pwp: 0x0E000D68}}
+  # |d| = the tolerance exactly (0x358637BD = 1e-6): the exe returns (tolerance <= |d|), nothing is written
+  - {lc: {l0k: "0x358637BD"}, rc: {r0k: "0x0"}}
+  # |d| one ulp below the tolerance: the merge goes on
+  - {lc: {l0k: "0x358637BC"}, rc: {r0k: "0x0"}}
+  # |d| one ulp above the tolerance: returns
+  - {lc: {l0k: "0x358637BE"}, rc: {r0k: "0x0"}}
+  # the right key above the left, |d| = the tolerance exactly
+  - {lc: {l0k: "0x0"}, rc: {r0k: "0x358637BD"}}
+  # keys 0 (the re-key's k-near-0 arm), 4.0 (k-near-4), 4.0 plus and minus a tolerance
+  - {lc: {l0k: "0x0"}, rc: {r0k: "0x0"}}
+  - {lc: {l0k: "0x40800000"}, rc: {r0k: "0x40800000"}}
+  - {lc: {l0k: "0x40800000"}, rc: {r0k: "0x40800001"}}
+  - {lc: {l0k: "0x40800001"}, rc: {r0k: "0x40800000"}}
+  # the candidates are edge 0 of their hulls (the re-key edge's own vertex when the entry's edge is edge 0)
+  - {lc: {l0e: 0x0E000C50}, rc: {r0e: 0x0E000D60}}
+  - {lc: {l0e: 0x0E000C50}}
+  - {rc: {r0e: 0x0E000D60}}
+  # counts: a list with two items, a list with one
+  - {lst: {lcount: 2}}
+  - {rst: {rcount: 2}}
+  - {lst: {lcount: 2}, rst: {rcount: 2}}
+  # a NaN key on either side: unordered, returns
+  - {lc: {l0k: "nan"}}
+  - {rc: {r0k: "nan"}}
+generate: {seed: 31, count: 260, edges: false}
