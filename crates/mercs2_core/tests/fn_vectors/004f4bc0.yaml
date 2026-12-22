@@ -1,0 +1,95 @@
+name: controller update 0x4F4BC0 (FrameController::update), the mode 1 frame-rate controller, through the ring average 0x4F5D40 (slot 0x4F5DD0)
+function: 0x004f4bc0
+convention: stdcall
+pops: 8
+# SSE only (cvtsi2ss, divss, mulss, subss, comiss); the one x87 touch is the caller's fld/fstp of the dt (0x4F5783). 0x027F is
+# the main thread's (the caller chain of 0x4F5530, 004f5530.yaml).
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+slots: auto
+# Reads: esi = the controller; stack arg 1 = the frame time dt (f32, [esp+0x14] at 0x4F4BD1), arg 2 = the steps the frame took
+# (int, [esp+0x20] at 0x4F4BE7), `ret 8`. Controller fields (offsets in the field names): +0 rate (int), +4 fewest, +8 most,
+# +0xC margin a, +0x10 margin b, +0x14 wait fewer, +0x18 wait more (f32), +0x1C strict (byte), the ring at +0x20 (+0x20 dirty,
+# +0x24 sum, +0x28 head, +0x2C tail, +0x30 count, +0x34 full, +0x38 data[16], +0x78 weights[16]), +0xB8 steps, +0xBC base, +0xC0
+# fewer frames, +0xC4 more frames, +0xC8 history head, +0xCC tail, +0xD0 count, +0xD4 full (byte), +0xD8 history of 8-byte pairs
+# (only the first 40 pairs are in the buffer: the history head is kept under 25, so that the writes of up to 10 steps fit).
+# Writes: the ring (push, average), the history, +0xB8, +0xC0, +0xC4 and the history indices; every byte is captured.
+# Weights: random in 0..0.25 (the exe reads whatever the case gives; the ring's own are RING_WEIGHT_BITS, 004f5bf0.vec).
+# Branches: steps <= 0 skips the loop (`jle 0x4F4CD5`); a full history and a full ring drop their oldest entry (0x4F4C10,
+# 0x4F4C3A); strict skips the average call (0x4F4CD9); fewest > most skips the search (0x4F4CF6); the search ends on a
+# threshold or runs off `most`; wanted under / equal / over the current steps (0x4F4D47..0x4F4D59); each wait test.
+# The first row of every run through the slot ends `fault` at 0x024F02DA (the handover).
+args:
+  - {name: c, kind: inout, size: 0x218, reg: esi, fields: [
+      {name: rate, offset: 0x00, kind: int, min: 0, max: 120, edges: bounded, default: 60},
+      {name: fewest, offset: 0x04, kind: int, min: 0, max: 7, edges: bounded, default: 1},
+      {name: most, offset: 0x08, kind: int, min: 0, max: 7, edges: bounded, default: 6},
+      {name: ma, offset: 0x0c, kind: f32, min: 0, max: 0.05, edges: none, default: 0.001},
+      {name: mb, offset: 0x10, kind: f32, min: 0, max: 0.05, edges: none, default: 0.001},
+      {name: wf, offset: 0x14, kind: f32, min: 0, max: 200, edges: none, default: 60},
+      {name: wm, offset: 0x18, kind: f32, min: 0, max: 200, edges: none, default: 0},
+      {name: strict, offset: 0x1c, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: dirty, offset: 0x20, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: sum, offset: 0x24, kind: f32, min: 0, max: 0.2, edges: none},
+      {name: head, offset: 0x28, kind: int, min: 0, max: 15, edges: bounded},
+      {name: tail, offset: 0x2c, kind: int, min: 0, max: 15, edges: bounded},
+      {name: count, offset: 0x30, kind: int, min: 0, max: 16, edges: bounded},
+      {name: full, offset: 0x34, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: d0, offset: 0x38, kind: f32, min: 0, max: 0.1, edges: none},
+      {name: d1, offset: 0x3c, kind: f32, min: 0, max: 0.1, edges: none},
+      {name: d2, offset: 0x40, kind: f32, min: 0, max: 0.1, edges: none},
+      {name: d3, offset: 0x44, kind: f32, min: 0, max: 0.1, edges: none},
+      {name: d4, offset: 0x48, kind: f32, min: 0, max: 0.1, edges: none},
+      {name: d5, offset: 0x4c, kind: f32, min: 0, max: 0.1, edges: none},
+      {name: d6, offset: 0x50, kind: f32, min: 0, max: 0.1, edges: none},
+      {name: d7, offset: 0x54, kind: f32, min: 0, max: 0.1, edges: none},
+      {name: d8, offset: 0x58, kind: f32, min: 0, max: 0.1, edges: none},
+      {name: d9, offset: 0x5c, kind: f32, min: 0, max: 0.1, edges: none},
+      {name: d10, offset: 0x60, kind: f32, min: 0, max: 0.1, edges: none},
+      {name: d11, offset: 0x64, kind: f32, min: 0, max: 0.1, edges: none},
+      {name: d12, offset: 0x68, kind: f32, min: 0, max: 0.1, edges: none},
+      {name: d13, offset: 0x6c, kind: f32, min: 0, max: 0.1, edges: none},
+      {name: d14, offset: 0x70, kind: f32, min: 0, max: 0.1, edges: none},
+      {name: d15, offset: 0x74, kind: f32, min: 0, max: 0.1, edges: none},
+      {name: w0, offset: 0x78, kind: f32, min: 0, max: 0.25, edges: none},
+      {name: w1, offset: 0x7c, kind: f32, min: 0, max: 0.25, edges: none},
+      {name: w2, offset: 0x80, kind: f32, min: 0, max: 0.25, edges: none},
+      {name: w3, offset: 0x84, kind: f32, min: 0, max: 0.25, edges: none},
+      {name: w4, offset: 0x88, kind: f32, min: 0, max: 0.25, edges: none},
+      {name: w5, offset: 0x8c, kind: f32, min: 0, max: 0.25, edges: none},
+      {name: w6, offset: 0x90, kind: f32, min: 0, max: 0.25, edges: none},
+      {name: w7, offset: 0x94, kind: f32, min: 0, max: 0.25, edges: none},
+      {name: w8, offset: 0x98, kind: f32, min: 0, max: 0.25, edges: none},
+      {name: w9, offset: 0x9c, kind: f32, min: 0, max: 0.25, edges: none},
+      {name: w10, offset: 0xa0, kind: f32, min: 0, max: 0.25, edges: none},
+      {name: w11, offset: 0xa4, kind: f32, min: 0, max: 0.25, edges: none},
+      {name: w12, offset: 0xa8, kind: f32, min: 0, max: 0.25, edges: none},
+      {name: w13, offset: 0xac, kind: f32, min: 0, max: 0.25, edges: none},
+      {name: w14, offset: 0xb0, kind: f32, min: 0, max: 0.25, edges: none},
+      {name: w15, offset: 0xb4, kind: f32, min: 0, max: 0.25, edges: none},
+      {name: steps, offset: 0xb8, kind: int, min: 0, max: 7, edges: bounded, default: 1},
+      {name: base, offset: 0xbc, kind: int, min: 0, max: 7, edges: bounded, default: 1},
+      {name: fewer, offset: 0xc0, kind: int, min: 0, max: 130, edges: bounded},
+      {name: more, offset: 0xc4, kind: int, min: 0, max: 130, edges: bounded},
+      {name: hhead, offset: 0xc8, kind: int, min: 0, max: 24, edges: bounded},
+      {name: htail, offset: 0xcc, kind: int, min: 0, max: 255, edges: bounded},
+      {name: hcount, offset: 0xd0, kind: int, min: -2, max: 300, edges: bounded},
+      {name: hfull, offset: 0xd4, kind: u8, min: 0, max: 1, edges: bounded}]}
+  - {name: dt, kind: f32, min: -0.05, max: 0.3, default: 0.0166}
+  - {name: steps, kind: int, min: -2, max: 10, edges: bounded, default: 1}
+capture: ["out:c"]
+cases:
+  - {}
+  - {steps: 0}
+  - {steps: -1}
+  - {steps: 4, dt: 0.5}
+  - {steps: 2, dt: 0.07, c: {rate: 60, fewest: 1, most: 6, steps: 1, strict: 0}}
+  - {steps: 1, dt: 0.0166, c: {strict: 1, steps: 3}}
+  - {steps: 1, dt: 0.0166, c: {strict: 1, steps: 1}}
+  - {steps: 1, dt: 0.0166, c: {fewest: 5, most: 2}}
+  - {steps: 3, dt: 0.0166, c: {full: 1, hfull: 1, count: 16, head: 4, tail: 4, hhead: 7, htail: 7, hcount: 256}}
+  - {steps: 1, dt: 0.0166, c: {rate: 0}}
+  - {steps: 1, dt: 0.0166, c: {rate: 20, fewest: 1, most: 3, steps: 2, fewer: 100, wf: 50}}
+  - {steps: 1, dt: 0.1, c: {rate: 20, fewest: 1, most: 3, steps: 1, more: 100, wm: 50}}
+generate: {seed: 4440, count: 120, edges: true}
