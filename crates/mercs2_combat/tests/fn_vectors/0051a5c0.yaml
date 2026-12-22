@@ -1,0 +1,38 @@
+# 0x51A5C0 firing.rs `scatter_decay`: the scatter of a weapon's round decays each fire tick, then is clamped.
+# Reads (disassembly 2026-12-22; edi = the RuntimeWeaponProjectile `rwp`; cdecl stack [esp+4] dt, [esp+8] trigger held (byte), [esp+0xC]
+#   the owner's key (only read for a player's weapon), [esp+0x10] is_player (byte); plain RET, the caller pops):
+#   rwp + 0x10 the weapon record pointer R (R + 0x48 its generation), rwp + 0x14 the handle, rwp + 0x18 the cached generation, rwp + 0x1C the
+#   cached WeaponScatter record (so with equal generations 0x5857E0 is not called, 0x51A5E0), rwp + 0x3C the fire interval, rwp + 0x48 the scatter.
+#   WeaponScatter: +0x10 ScatterMin, +0x14 ScatterMax, +0x18 ScatterPerShot. Constants from the image: 0xB977F8 = 1e-4, 0xBBB99C = 0.5, 0xB92874 = 2.
+#   interval > 1e-4: scatter -= ((per_shot / interval) * (0.5 if held else 2.0)) * dt (0x51A63A..0x51A659); then the scatter is clamped to
+#   [min, max] (is_player = 0 here: the aim-mode bounds of 0x520ED0 / 0x5857E0 on the owner are not in these rows).
+# Writes: rwp + 0x48.
+# Branches: interval above and not above 1e-4 (cases 2, 3); held and not; scatter below min, inside, above max.
+name: fn_0051a5c0
+function: 0x0051a5c0
+fpu_cw: 0x027F
+convention: cdecl
+pops: 0
+imports: auto
+args:
+  - {name: rwp, kind: inout, reg: edi, size: 0x60, fill: 0, fields: [{name: weapon, offset: 0x10, kind: ptr, to: weapon}, {name: handle, offset: 0x14, kind: int, min: 5, max: 5, default: 5}, {name: gen, offset: 0x18, kind: int, min: 7, max: 7, default: 7}, {name: record, offset: 0x1C, kind: ptr, to: scatter}, {name: interval, offset: 0x3C, kind: f32, min: 0, max: 1, default: 0.1}, {name: cur, offset: 0x48, kind: f32, min: -1, max: 6, default: 1.0}]}
+  - {name: weapon, kind: heap, size: 0x60, fields: [{name: gen, offset: 0x48, kind: int, min: 7, max: 7, default: 7}]}
+  - {name: scatter, kind: heap, size: 0x1C, fields: [{name: lo, offset: 0x10, kind: f32, min: 0, max: 2, default: 1.0}, {name: hi, offset: 0x14, kind: f32, min: 2, max: 5, default: 3.0}, {name: per_shot, offset: 0x18, kind: f32, min: 0, max: 2, default: 0.5}]}
+  - {name: dt, kind: f32, min: 0, max: 0.2, default: 0.0166667}
+  - {name: held, kind: int, min: 0, max: 1, edges: bounded, default: 0}
+  - {name: owner, kind: int, min: 0, max: 0, default: 0}
+  - {name: player, kind: int, min: 0, max: 0, default: 0}
+capture: ["out:rwp"]
+cases:
+  - {}
+  - {held: 1}
+  - {rwp: {interval: 0.0}}
+  - {rwp: {interval: 0.0001}}
+  - {rwp: {cur: 0.0}}
+  - {rwp: {cur: 6.0}}
+  - {rwp: {cur: 6.0}, held: 1}
+  - {rwp: {cur: "nan"}}
+  - {rwp: {interval: "nan"}}
+  - {scatter: {lo: 2.0, hi: 2.0}}
+  - {scatter: {per_shot: "inf"}}
+generate: {seed: 3, count: 80, edges: false}
