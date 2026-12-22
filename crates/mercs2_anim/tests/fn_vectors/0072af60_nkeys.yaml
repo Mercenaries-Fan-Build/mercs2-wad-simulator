@@ -1,0 +1,81 @@
+name: "FxAnim evaluate, 0x72AF60 (FUN_0072AF60, port evaluate_anim), key counts 0..3, interpolation 0..2, NaN times"
+function: 0x0072af60
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# Same function as 0072af60.yaml with the curve's key count 0..3 (the first key counts ahead of 0x7341A0's search), the
+# interpolation 0..2 (2 is neither Hermite nor linear: the exe leaves XMM0 = 0 and still writes the node) and NaN times
+# (0x7341A0's compares are unordered: the search ends on the last segment and the arithmetic hands t's own NaN on).
+# Reads (stack): [esp+4] = anim, [esp+8] = f32 t. Anim: +0x1C f32 end, +0x14 curve count, +0xC curves (0x24 bytes each).
+# Curve (0x7341A0): +0xC keys (0x14 bytes each: time, value, slope in at +8, slope out at +0xC), +0x14 key count,
+# +0x18 cached segment index (written; the port keeps none), +0x1C interpolation, +0x20 node.
+args:
+  - name: anim
+    kind: inout
+    size: 32
+    fields:
+      - {name: curves, offset: 12, kind: ptr, to: curve}
+      - {name: ncurves, offset: 20, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: end, offset: 28, kind: f32, min: 3.0, max: 3.0, default: 3.0, edges: none}
+  - {name: t, kind: f32, min: -1, max: 5, default: 1.0}
+  - name: curve
+    kind: heap
+    size: 36
+    fields:
+      - {name: keys, offset: 12, kind: ptr, to: keys}
+      - {name: nkeys, offset: 20, kind: int, min: 0, max: 3, default: 3, edges: bounded}
+      - {name: cache, offset: 24, kind: int, min: -1, max: -1, default: -1, edges: none}
+      - {name: interp, offset: 28, kind: int, min: 0, max: 2, default: 0, edges: bounded}
+      - {name: node, offset: 32, kind: ptr, to: node}
+  - name: keys
+    kind: heap
+    size: 60
+    fields:
+      - {name: t0, offset: 0, kind: f32, min: 0.5, max: 0.5, default: 0.5, edges: none}
+      - {name: v0, offset: 4, kind: f32, min: -2, max: 2, default: 0.25, edges: none}
+      - {name: i0, offset: 8, kind: f32, min: -2, max: 2, default: 0.0, edges: none}
+      - {name: o0, offset: 12, kind: f32, min: -2, max: 2, default: 1.0, edges: none}
+      - {name: t1, offset: 20, kind: f32, min: 1.5, max: 1.5, default: 1.5, edges: none}
+      - {name: v1, offset: 24, kind: f32, min: -2, max: 2, default: 1.0, edges: none}
+      - {name: i1, offset: 28, kind: f32, min: -2, max: 2, default: -0.5, edges: none}
+      - {name: o1, offset: 32, kind: f32, min: -2, max: 2, default: 0.5, edges: none}
+      - {name: t2, offset: 40, kind: f32, min: 3.0, max: 3.0, default: 3.0, edges: none}
+      - {name: v2, offset: 44, kind: f32, min: -2, max: 2, default: -1.0, edges: none}
+      - {name: i2, offset: 48, kind: f32, min: -2, max: 2, default: 0.75, edges: none}
+      - {name: o2, offset: 52, kind: f32, min: -2, max: 2, default: 0.0, edges: none}
+  - {name: node, kind: heap, size: 32, fill: 0x7A}
+capture: [eax, "out:node"]
+cases:
+  # no keys: the node gets 0
+  - {t: 1.0, curve: {nkeys: 0}}
+  - {t: 0.0, curve: {nkeys: 0}}
+  # one key: its value at any t
+  - {t: 0.0, curve: {nkeys: 1}}
+  - {t: 1.0, curve: {nkeys: 1}}
+  - {t: 2.5, curve: {nkeys: 1, interp: 1}}
+  # two keys (last time 1.5): before, inside, at the last key, after it (the anim's end is 3.0)
+  - {t: 0.25, curve: {nkeys: 2}}
+  - {t: 1.0, curve: {nkeys: 2}}
+  - {t: 1.0, curve: {nkeys: 2, interp: 1}}
+  - {t: 1.5, curve: {nkeys: 2}}
+  - {t: 2.0, curve: {nkeys: 2}}
+  # three keys: on each key and between
+  - {t: 0.5}
+  - {t: 1.5}
+  - {t: 3.0}
+  - {t: 2.25}
+  # another interpolation: the exe leaves 0 and writes it
+  - {t: 1.0, curve: {interp: 2}}
+  - {t: 2.0, curve: {nkeys: 2, interp: 2}}
+  - {t: 1.0, curve: {nkeys: 1, interp: 2}}
+  # NaN times (quiet, signalling, negative) with 0..3 keys and every interpolation
+  - {t: "nan", curve: {nkeys: 0}}
+  - {t: "nan", curve: {nkeys: 1}}
+  - {t: "nan", curve: {nkeys: 2}}
+  - {t: "nan", curve: {nkeys: 2, interp: 1}}
+  - {t: "nan"}
+  - {t: "nan", curve: {interp: 1}}
+  - {t: "nan", curve: {interp: 2}}
+  - {t: "0x7FA00000"}
+  - {t: "0xFFC00000", curve: {interp: 1}}
+generate: {seed: 21, count: 300, edges: true}
