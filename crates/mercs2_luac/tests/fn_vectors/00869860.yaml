@@ -1,0 +1,82 @@
+# FUN_00869860 (pc-v10, 0x869860..0x869896): `luaH_getstr` (ltable.c:372). Convention (PROVEN, disassembly): EDX = Table*, ESI = TString*, result
+# in EAX (a TValue*, the node's value, or 0xB9228C = luaO_nilobject_); `ret` pops 0; ECX and EAX are clobbered, ESI/EDX kept.
+# Reads: Table +7 lsizenode, +0x10 node vector; TString +8 hash. Node 0x14 bytes: value (word, tag), key word +8, key tag +0xC, next +0x10.
+# Walk: node = nodes[(1<<lsizenode)-1 & hash]; while not (key tag (+0xC) == 4 and key word (+8) == the TString pointer) { node = next (+0x10); NULL ->
+# 0xB9228C }. Callers: luaH_get 0x8698A0 (string keys), luaT_gettm 0x86A090, the metatable absent-bit cache (0x86A650 traversetable).
+# Table: four nodes (lsizenode 2); node 0 holds "alpha", node 1 the looked-up string ks "delta", node 2 "beta", node 3 "gamma"; every node's next
+# leads to node 1 (except node 1's own: 0), so a chain from any main position reaches ks.
+# Branches / the cases that reach each:
+#   found at the main position (hash & 3 == 1)    ks.hash 1, 5, 0x80000001 (and 0xfffffffd)
+#   found after one chain hop                     ks.hash 0, 2, 3
+#   absent (chain ends; node 1's key tag is 3, so ks is not in the table), per main position   the same hashes with n1 key tag 3 / tag 0
+#   lsizenode 1 (two nodes, mask 1)               hash 0 .. 3 in the two-node table (the chain of node 0 stays inside the two nodes)
+function: 0x00869860
+name: fn_00869860
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: tab
+    kind: in
+    reg: edx
+    size: 0x40
+    fields:
+      - {name: lsize, offset: 7, kind: u8, default: 2, edges: none}
+      - {name: node, offset: 0x10, kind: ptr, to: nodes}
+  - name: ks
+    kind: in
+    reg: esi
+    size: 0x20
+    fields:
+      - {name: hash, offset: 8, kind: int, default: 1, edges: none}
+      - {name: len, offset: 12, kind: int, default: 5, edges: none}
+      - {name: c0, offset: 16, kind: int, default: "0x746c6564", edges: none}
+      - {name: c1, offset: 20, kind: int, default: "0x00000061", edges: none}
+  - name: nodes
+    kind: in
+    size: 0x50
+    fields:
+      - {name: v0v, offset: 0, kind: int, default: "0x3f800000", edges: none}
+      - {name: v0t, offset: 4, kind: int, default: 3, edges: none}
+      - {name: k0, offset: 8, kind: ptr, to: sa}
+      - {name: t0, offset: 12, kind: int, default: 4, edges: none}
+      - {name: n0, offset: 16, kind: ptr, to: nodes, at: 0x14}
+      - {name: v1v, offset: 0x14, kind: int, default: "0x40000000", edges: none}
+      - {name: v1t, offset: 0x18, kind: int, default: 3, edges: none}
+      - {name: k1, offset: 0x1c, kind: ptr, to: ks}
+      - {name: t1, offset: 0x20, kind: int, default: 4, edges: none}
+      - {name: v2v, offset: 0x28, kind: int, default: "0x40400000", edges: none}
+      - {name: v2t, offset: 0x2c, kind: int, default: 3, edges: none}
+      - {name: k2, offset: 0x30, kind: ptr, to: sb}
+      - {name: t2, offset: 0x34, kind: int, default: 4, edges: none}
+      - {name: n2, offset: 0x38, kind: ptr, to: nodes, at: 0x14}
+      - {name: v3v, offset: 0x3c, kind: int, default: "0x40800000", edges: none}
+      - {name: v3t, offset: 0x40, kind: int, default: 3, edges: none}
+      - {name: k3, offset: 0x44, kind: ptr, to: sc}
+      - {name: t3, offset: 0x48, kind: int, default: 4, edges: none}
+      - {name: n3, offset: 0x4c, kind: ptr, to: nodes, at: 0x14}
+  - {name: sa, kind: in, size: 0x20, fields: [{name: hash, offset: 8, kind: int, default: 0, edges: none}, {name: len, offset: 12, kind: int, default: 5, edges: none}, {name: c0, offset: 16, kind: int, default: "0x68706c61", edges: none}, {name: c1, offset: 20, kind: int, default: "0x00000061", edges: none}]}
+  - {name: sb, kind: in, size: 0x20, fields: [{name: hash, offset: 8, kind: int, default: 2, edges: none}, {name: len, offset: 12, kind: int, default: 4, edges: none}, {name: c0, offset: 16, kind: int, default: "0x61746562", edges: none}]}
+  - {name: sc, kind: in, size: 0x20, fields: [{name: hash, offset: 8, kind: int, default: 3, edges: none}, {name: len, offset: 12, kind: int, default: 5, edges: none}, {name: c0, offset: 16, kind: int, default: "0x6d6d6167", edges: none}, {name: c1, offset: 20, kind: int, default: "0x00000061", edges: none}]}
+capture: [eax]
+cases:
+  - {ks: {hash: 1}}
+  - {ks: {hash: 5}}
+  - {ks: {hash: "0x80000001"}}
+  - {ks: {hash: "0xfffffffd"}}
+  - {ks: {hash: 0}}
+  - {ks: {hash: 2}}
+  - {ks: {hash: 3}}
+  - {ks: {hash: "0xfffffffe"}}
+  - {ks: {hash: 1}, nodes: {t1: 3}}
+  - {ks: {hash: 5}, nodes: {t1: 3}}
+  - {ks: {hash: 0}, nodes: {t1: 3}}
+  - {ks: {hash: 2}, nodes: {t1: 3}}
+  - {ks: {hash: 3}, nodes: {t1: 0}}
+  - {ks: {hash: 0}, nodes: {t1: 0}}
+  # lsizenode 1: mask 1
+  - {tab: {lsize: 1}, ks: {hash: 0}}
+  - {tab: {lsize: 1}, ks: {hash: 1}}
+  - {tab: {lsize: 1}, ks: {hash: 2}}
+  - {tab: {lsize: 1}, ks: {hash: 3}}
+  - {tab: {lsize: 1}, ks: {hash: 3}, nodes: {t1: 3}}
+  - {tab: {lsize: 1}, ks: {hash: 2}, nodes: {t1: 3}}
