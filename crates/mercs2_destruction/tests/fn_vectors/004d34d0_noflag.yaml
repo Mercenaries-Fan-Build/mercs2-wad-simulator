@@ -13,7 +13,7 @@ args:
   - {name: tlsblk, kind: heap, size: 0x20}
   - {name: ctx, kind: inout, size: 0x40}
   - {name: guid, kind: int}
-  - {name: heap, kind: dump, address: 0x1C000000, size: 0x5000000, fields: [{name: cnt2, offset: 0x249D448, kind: int, default: 0x83}, {name: cnt3, offset: 0x25490C8, kind: int, default: 0x85}, {name: cnt5, offset: 0x1D71668, kind: int, default: 0x80}]}
+  - {name: heap, kind: dump, address: 0x1C000000, size: 0x5000000, fields: [{name: cnt1, offset: 0x25690C8, kind: int, default: 0x181}, {name: cnt4, offset: 0x1A90588, kind: int, default: 0xFF}, {name: cnt2, offset: 0x249D448, kind: int, default: 0x83},{name: cnt3, offset: 0x25490C8, kind: int, default: 0x85}, {name: cnt5, offset: 0x1D71668, kind: int, default: 0x80}]}
   - {name: count, kind: global, address: 0x01175CE4, size: 4}
   - {name: list, kind: global, address: 0x00ED2260, size: 32}
 poke:
@@ -32,7 +32,7 @@ poke:
   - {address: 0x00EDBAC0, bytes: "3c0b7c01"}
   - {address: 0x017C0B3C, bytes: "8bdf8102000100000700000000f0ed1f00e8ed1f1096df00200b7c01"}
   - {address: 0x0123B040, bytes: "000000007f000000"}
-capture: ["out:ctx", "mem:0x0123B040:4", "mem:0x0123B068:0x200", "mem:0x01175CE4:4", "mem:0x00EDBAC0:4", "mem:0x1E568B40:0x600", "mem:0x1E49CEC0:0x600", "mem:0x1E548B40:0x600", "mem:0x1DA90000:0x600", "mem:0x1DD710E0:0x600"]
+capture: ["out:ctx", "mem:0x0123B040:4", "mem:0x0123B068:0x600", "mem:0x01175CE4:4", "mem:0x00EDBAC0:4", "mem:0x1E568B40:0x600", "mem:0x1E49CEC0:0x600", "mem:0x1E548B40:0x600", "mem:0x1DA90000:0x600", "mem:0x1DD710E0:0x600"]
 cases:
   - {ctx: &w1 "000000000500000000000000000000000000000000000000e17e50c6000000000000000000000000000000000000000000000000000000000000000000000000", guid: 0x122502, count: "01000000", list: "86dad8dc00000000000000000000000000000000000000000000000000000000"}
   - {ctx: *w1, guid: 0xfb01e, count: "01000000", list: "ea50921900000000000000000000000000000000000000000000000000000000"}
