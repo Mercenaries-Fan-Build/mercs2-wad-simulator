@@ -18,7 +18,7 @@ args:
   - {name: offset_low, kind: in, size: 16, fields: [{name: x0, offset: 0, kind: f32, min: -4000, max: 4000, edges: none}, {name: x1, offset: 4, kind: f32, min: -4000, max: 4000, edges: none}, {name: x2, offset: 8, kind: f32, min: -4000, max: 4000, edges: none}, {name: x3, offset: 12, kind: f32, min: -4000, max: 4000, edges: none}]}
   - {name: offset_high, kind: in, size: 16, fields: [{name: x0, offset: 0, kind: f32, min: -4000, max: 4000, edges: none}, {name: x1, offset: 4, kind: f32, min: -4000, max: 4000, edges: none}, {name: x2, offset: 8, kind: f32, min: -4000, max: 4000, edges: none}, {name: x3, offset: 12, kind: f32, min: -4000, max: 4000, edges: none}]}
   - {name: scale, kind: in, size: 16, fields: [{name: x0, offset: 0, kind: f32, min: -4000, max: 4000, edges: none}, {name: x1, offset: 4, kind: f32, min: -4000, max: 4000, edges: none}, {name: x2, offset: 8, kind: f32, min: -4000, max: 4000, edges: none}, {name: x3, offset: 12, kind: f32, min: -4000, max: 4000, edges: none}]}
-capture: ["out:self"]
+capture: ["mem:0x0E000140:0x60"]
 cases:
   - {self: {mn0: 5.0, mn1: 5.0, mn2: 5.0, mn3: 0.0, mx0: 5.0, mx1: 5.0, mx2: 5.0, mx3: 0.0}, offset_low: {x0: 1.0, x1: 2.0, x2: 3.0, x3: 4.0}, offset_high: {x0: 1.0, x1: 2.0, x2: 3.0, x3: 4.0}, scale: {x0: 1.0, x1: 2.0, x2: 3.0, x3: 4.0}}
   - {self: {mn0: -3000.0, mn1: -1.5, mn2: 0.25, mn3: 7.0, mx0: 3000.0, mx1: 1.5, mx2: 900.0, mx3: -2.0}, offset_low: {x0: -10.0, x1: 20.0, x2: 0.5, x3: 1.0}, offset_high: {x0: 4.0, x1: -4.0, x2: 0.0, x3: 9.0}, scale: {x0: 0.5, x1: -0.25, x2: 3.0, x3: 6.0}}
