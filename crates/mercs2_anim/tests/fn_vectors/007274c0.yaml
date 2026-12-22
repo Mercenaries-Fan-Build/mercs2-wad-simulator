@@ -1,0 +1,104 @@
+name: "FaceFX actor instance SetActor, 0x7274C0 (FUN_007274C0, port FxActorInstance::set_actor)"
+function: 0x007274c0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+slots: auto
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+imports: auto
+allocator:
+  kind: bump
+  entries:
+    # 0x72DF00: the pool allocator, the size in edx (the list sentinel and node 0xC bytes, 0x727C68 / 0x727C93; the register array 0x28 * count, 0x727E17)
+    - {at: 0x0072DF00, op: alloc, size: edx}
+stubs:
+  # 0x72DFD0: the pool free (eax = block, ecx = byte size); stub 0: the two old arrays (0x7274F9, 0x727516)
+  - {name: pool_free, convention: cdecl, args: [{name: p, reg: eax}, {name: n, reg: ecx}], returns: 0, at: 0x0072DFD0}
+# Reads: eax = the actor, [esp+4] = this (ebx, the instance). Returns at once when [this+8] is set or the actor is null (0x7276DB).
+# Else: [this+8] = actor; the entry list this+0x50 (data, capacity, count) is zeroed and its old data freed (eax = data, ecx = capacity * 8);
+# the register array this+0x5C the same (ecx = capacity * 0x28); the player's actor [this+0x18] = actor; this is pushed on the actor's
+# instance list [actor+0x70] before its sentinel (0x727C60: a null list gets a 0xC-byte sentinel, 0xC-byte node: +0 this, +4 the sentinel,
+# +8 the old last; the old last's +4 and the sentinel's +8 point at it; size [actor+0x74] + 1).
+# The entry list (0x727538..0x727696): class A = 0x7310D0 (reads [0x11761F8]), class B = 0x7296E0 (reads [0x11761D0]); A == B: the whole node
+# array [actor+0x2C] / [actor+0x34]; else 0x72D510(actor+0x28, A) looks A up in the group table [actor+0x38] / [actor+0x40] (16-byte records:
+# +0 class, +4 node data, +8 capacity, +0xC count; -1 none = no nodes): the entries reserve (0x727CE0) that many and each node whose class
+# chain (vtable[0]() then +8) reaches A is appended as {node, -2^31} (0x727D50). THIS SPEC reaches only no nodes: the group table has no record
+# of A or one of A with no nodes, so the entry list stays empty (the port leaves it empty: the exe's non-empty list is not compared).
+# Then 0x727E00 reserves [actor+0x80] registers (allocates count * 0x28 when count > the capacity 0) and for each user node [actor+0x78][i]
+# 0x727BD0(eax = node, esi = this) adds a register.
+# Globals: [0x11761F8] = A, [0x11761D0] = B (the class objects the accessors return once created; the accessors' creation path is not run).
+poke:
+  - {address: 0x011761F8, bytes: "0100100d"}
+  - {address: 0x011761D0, bytes: "0200100d"}
+args:
+  - name: actor
+    kind: inout
+    size: 132
+    reg: eax
+    fields:
+      - {name: groups, offset: 56, kind: ptr, to: groups}
+      - {name: gcount, offset: 64, kind: int, min: 0, max: 3, default: 2, edges: bounded}
+      - {name: list, offset: 112, kind: ptr, to: isent}
+      - {name: size, offset: 116, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: udata, offset: 120, kind: ptr, to: unodes}
+      - {name: ucap, offset: 124, kind: int, min: 4, max: 4, default: 4, edges: none}
+      - {name: ucount, offset: 128, kind: int, min: 0, max: 4, default: 2, edges: bounded}
+  - name: inst
+    kind: inout
+    size: 104
+    fields:
+      - {name: actor, offset: 8, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: pactor, offset: 24, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: edata, offset: 80, kind: int, min: 0, max: 0, default: 0x0EEE0000, edges: none}
+      - {name: ecap, offset: 84, kind: int, min: 0, max: 0, default: 3, edges: none}
+      - {name: ecount, offset: 88, kind: int, min: 0, max: 0, default: 2, edges: none}
+      - {name: rdata, offset: 92, kind: int, min: 0, max: 0, default: 0x0EEE1000, edges: none}
+      - {name: rcap, offset: 96, kind: int, min: 0, max: 0, default: 5, edges: none}
+      - {name: rcount, offset: 100, kind: int, min: 0, max: 0, default: 2, edges: none}
+  - name: groups
+    kind: inout
+    size: 48
+    fields:
+      - {name: c0, offset: 0, kind: int, min: 0, max: 0, default: 0x0D100003, edges: none}
+      - {name: c1, offset: 16, kind: int, min: 0, max: 0, default: 0x0D100001, edges: none}
+      - {name: c2, offset: 32, kind: int, min: 0, max: 0, default: 0x0D100004, edges: none}
+  - name: isent
+    kind: inout
+    size: 12
+    fields:
+      - {name: next, offset: 4, kind: ptr, to: ln0}
+      - {name: prev, offset: 8, kind: ptr, to: ln0}
+  - name: ln0
+    kind: inout
+    size: 12
+    fields:
+      - {name: val, offset: 0, kind: int, min: 0, max: 0, default: 0xAAAA0001, edges: none}
+      - {name: next, offset: 4, kind: ptr, to: isent}
+      - {name: prev, offset: 8, kind: ptr, to: isent}
+  - name: unodes
+    kind: inout
+    size: 16
+    fields:
+      - {name: u0, offset: 0, kind: int, min: 0, max: 0, default: 0x0DDD0001, edges: none}
+      - {name: u1, offset: 4, kind: int, min: 0, max: 0, default: 0x0DDD0002, edges: none}
+      - {name: u2, offset: 8, kind: int, min: 0, max: 0, default: 0x0DDD0003, edges: none}
+      - {name: u3, offset: 12, kind: int, min: 0, max: 0, default: 0x0DDD0004, edges: none}
+capture: [eax, "out:actor", "out:inst", "out:groups", "out:isent", "out:ln0", "out:unodes", calls, "mem:0x0C000000:0x100"]
+cases:
+  # the instance list holds one instance already; two user nodes; the group table has no record of A (count 0, 1, 3) or has one (count 2: the second record)
+  - {}
+  - {actor: {gcount: 0}}
+  - {actor: {gcount: 1}}
+  - {actor: {gcount: 3}}
+  # user node counts 0, 1, 3, 4
+  - {actor: {ucount: 0}}
+  - {actor: {ucount: 1}}
+  - {actor: {ucount: 3}}
+  - {actor: {ucount: 4}}
+  # a duplicate user node word: the second register is refused by 0x727BD0
+  - {actor: {ucount: 3}, unodes: {u1: 0x0DDD0001}}
+  - {actor: {ucount: 4}, unodes: {u3: 0x0DDD0002, u2: 0x0DDD0002}}
+  # already set: nothing is written; the actor null: nothing is written
+  - {inst: {actor: 0x1000}}
+  - {inst: {actor: 0x1000, pactor: 0x2000}, actor: {ucount: 4}}
+  - {actor: null}
