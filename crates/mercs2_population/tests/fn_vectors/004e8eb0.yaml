@@ -1,0 +1,25 @@
+name: SpawnedUnits push, FUN_004E8EB0 (list B gains the key while its count is below the cap word)
+function: 0x004e8eb0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: eax = the object (`[0x1175D7C]`'s SpawnedUnits block), edx = the key. The count word [eax+0x1020] (signed compare
+#   JGE, 0x4E8EC5 path), the cap word [eax+0x1024] (0x4E8EB6 CMP).
+# Code: MOV ECX,[EAX+0x1020]; CMP ECX,[EAX+0x1024]; JGE 0x4E8ECC (count >= cap: nothing); else MOV [EAX+ECX*4+0x81C],EDX
+#   (list B) and ADD dword [EAX+0x1020],1. Then RET. Writes nothing else. Clobbers ecx. Ret pops 0.
+# The cap word is 0x200 in the capture 20261021_chris-jacobs-mid-mission.dmp at object+0x1024 (object = [0x01175D7C] =
+#   0x014B7EA0; read with mercs2_probe dump-read: 0x014B8EC4 = 02 00 00 00). Its writer is not located in the exe; the port
+#   holds the same value as SPAWNED_SLOTS (despawn.rs). The spec fixes the cap at 0x200 for every row.
+# Branches: count < cap (0x4E8EBE store and the increment) at counts 0, 1, 511; count == cap (512) and above (the JGE taken).
+args:
+  - {name: obj, kind: this, size: 4136, reg: eax, fields: [{name: count, offset: 0x1020, kind: int, min: 0, max: 512, default: 16, edges: bounded}, {name: cap, offset: 0x1024, kind: int, min: 512, max: 512, default: 512, edges: bounded}]}
+  - {name: key, kind: int, reg: edx, min: 0, max: 4294967295, default: 0}
+capture: [this]
+cases:
+  - {key: 1, obj: {count: 0, cap: 512}}
+  - {key: 0, obj: {count: 0, cap: 512}}
+  - {key: 1, obj: {count: 511, cap: 512}}
+  - {key: "0xFFFFFFFF", obj: {count: 511, cap: 512}}
+  - {key: 7, obj: {count: 512, cap: 512}}
+  - {key: 7, obj: {count: 16, cap: 512}}
+generate: {seed: 31, count: 24, edges: true}
