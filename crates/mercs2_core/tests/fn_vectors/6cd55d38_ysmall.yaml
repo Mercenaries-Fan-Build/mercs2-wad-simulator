@@ -1,0 +1,12 @@
+name: __libm_sse2_atan2 0x6CD55D38, |y| about 1e-5, |x| up to 1000 (the tiny-ratio block 0x6CD55F16)
+function: 0x6CD55D38
+convention: cdecl
+fpu_cw: 0x027F
+# Same routine and conventions as 6cd55d38.yaml; the ratio y/x is small, so the coarse ratio falls below the table.
+args:
+  - {name: y, kind: f64, reg: xmm0, min: -1e-5, max: 1e-5}
+  - {name: x, kind: f64, reg: xmm1, min: -1000, max: 1000}
+capture: [xmm0_lo64]
+generate: {seed: 24, count: 1500}
+libraries: [msvcr80.dll]
+imports: auto
