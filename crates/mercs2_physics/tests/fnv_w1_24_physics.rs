@@ -177,6 +177,9 @@ fn fn_008a8150_box_half_extents_min_w() {
         let got = BoxShape::new(he, 0.0);
         let snan = snan_row((0..4).map(|k| word(&c.inputs[1], 4 * k)));
         check_lanes(&c.outputs[0], 0x20, &got.half_extents, "half extents", c.index, snan);
+        // the exe writes nothing else of the shape
+        assert_eq!(c.outputs[0][..0x20], c.inputs[0][..0x20], "case {} bytes before +0x20", c.index);
+        assert_eq!(c.outputs[0][0x30..], c.inputs[0][0x30..], "case {} bytes after +0x2F", c.index);
     }
 }
 
@@ -201,6 +204,9 @@ fn fn_008df530_apply_linear_impulse() {
                 .chain((0..4).map(|k| word(&c.inputs[1], 4 * k))),
         );
         check_lanes(out, 0xD0, &m.linear_velocity, "linear velocity", c.index, snan);
+        // the exe writes nothing else of the motion
+        assert_eq!(out[..0xD0], inp[..0xD0], "case {} bytes before +0xD0", c.index);
+        assert_eq!(out[0xE0..], inp[0xE0..], "case {} bytes after +0xDF", c.index);
     }
 }
 
@@ -210,7 +216,7 @@ fn fn_008df530_apply_linear_impulse() {
 fn fn_008a9220_sphere_get_aabb() {
     let v = load(include_str!("fn_vectors/008a9220.vec"), "0x008a9220");
     let (ok, other) = returned(&v);
-    assert_eq!((ok.len(), other), (221, 0));
+    assert_eq!((ok.len(), other), (226, 0));
     for c in ok {
         let radius_bits = word(&c.inputs[0], 0x10);
         let s = SphereShape { radius: f32::from_bits(radius_bits) };
@@ -228,34 +234,38 @@ fn fn_008a9220_sphere_get_aabb() {
 /// `0x8A81D0`, `BoxShape::get_aabb` (`shape.rs`): r = f32(radius + tol), then the helper `0x8A8BC0` (run as it is) gives
 /// the rotated half extents and the box's aabb, read here through the port's [`BoxShape::get_aabb`].
 ///
-/// PART ONLY: this test compares the rows whose inputs (radius, halfExtents, t, tol) are all numbers. The rows with a NaN
-/// input are not compared: two NaN operands of the same significand and opposite sign reach the port's `x87::nan`, which
-/// panics on that tie (its rule is unproven; no hardware run settles it), so the function stays open for those rows.
+/// PARTIAL, function open: a row where two NaN operands of the same significand and opposite sign meet in one x87 operation
+/// makes `x87::nan` panic by design (its tie rule is unproven, `x87.rs`). Those rows are not compared; the test asserts that
+/// the rows that panic are exactly `TIE_ROWS`. The rule the exe's rows show for the tie is in `REVIEW_w1_24_physics.md`.
+/// Case 298 (signalling NaNs everywhere) is not a hardware tie: the emulator keeps a signalling NaN through `fld`, so it
+/// meets a quiet NaN there and returns the quiet one, where the port, which quiets at `ld`, meets a tie.
 #[test]
-fn fn_008a81d0_box_get_aabb_without_nan_inputs() {
+fn fn_008a81d0_box_get_aabb_all_rows_but_the_nan_ties() {
+    const TIE_ROWS: [u32; 2] = [297, 298];
     let v = load(include_str!("fn_vectors/008a81d0.vec"), "0x008a81d0");
     let (ok, other) = returned(&v);
-    assert_eq!((ok.len(), other), (272, 0));
-    let lane = |b: &[u8], off: usize| f32::from_bits(word(b, off));
-    let has_nan = |c: &mercs2_formats::fn_vectors::Case| {
-        let (sf, t, tol) = (&c.inputs[0], &c.inputs[1], &c.inputs[2]);
-        (0..4).any(|k| lane(sf, 0x20 + 4 * k).is_nan())
-            || lane(sf, 0x10).is_nan()
-            || (0..16).any(|k| lane(t, 4 * k).is_nan())
-            || lane(tol, 0).is_nan()
-    };
-    let numeric: Vec<_> = ok.iter().copied().filter(|c| !has_nan(c)).collect();
-    let skipped = ok.len() - numeric.len();
-    assert!(skipped > 0, "the rows with a NaN input are the open part of this function");
-    for c in numeric {
+    assert_eq!((ok.len(), other), (421, 0));
+    let mut tie_rows = Vec::new();
+    for c in ok {
         let he: Vec4 = vec4(&c.inputs[0], 0x20);
-        let b = BoxShape { radius: f32::from_bits(word(&c.inputs[0], 0x10)), half_extents: he };
+        let radius_bits = word(&c.inputs[0], 0x10);
+        let b = BoxShape { radius: f32::from_bits(radius_bits), half_extents: he };
         let t: Transform = core::array::from_fn(|k| f32::from_bits(word(&c.inputs[1], 4 * k)));
-        let tol = f32::from_bits(word(&c.inputs[2], 0));
-        let got: Aabb = b.get_aabb(&t, tol);
-        check_lanes(&c.outputs[0], 0, &got.min, "min", c.index, false);
-        check_lanes(&c.outputs[0], 0x10, &got.max, "max", c.index, false);
+        let tol_bits = word(&c.inputs[2], 0);
+        let Ok(got) = std::panic::catch_unwind(|| b.get_aabb(&t, f32::from_bits(tol_bits))) else {
+            tie_rows.push(c.index);
+            continue;
+        };
+        let snan = snan_row(
+            [radius_bits, tol_bits]
+                .into_iter()
+                .chain((0..4).map(|k| word(&c.inputs[0], 0x20 + 4 * k)))
+                .chain((0..16).map(|k| word(&c.inputs[1], 4 * k))),
+        );
+        check_lanes(&c.outputs[0], 0, &got.min, "min", c.index, snan);
+        check_lanes(&c.outputs[0], 0x10, &got.max, "max", c.index, snan);
     }
+    assert_eq!(tie_rows, TIE_ROWS, "the rows the x87 model cannot decide");
 }
 
 /// `0x8CB820`, `ConvexTranslateShape::support` (`shape.rs`): the child's support along `dir` (its vtable slot +0x30, which is
@@ -377,6 +387,12 @@ fn fn_008df590_motion_base_ctor_zero_flag() {
     let mut nonzero_flag_rows = 0;
     for c in ok {
         let (out, pos_b, rot_b, flag_b) = (&c.outputs[0], &c.inputs[1], &c.inputs[2], &c.inputs[3]);
+        // The header bytes the port has no field for: the base vtable `mov [esi], 0xB58B94` (0x8DF59D), the word at +6 set to 1,
+        // the type byte at +8 set to 0, and +4, +5 untouched.
+        assert_eq!(word(out, 0), 0x00B5_8B94, "case {} vtable word", c.index);
+        assert_eq!(out[4..6], [0xCD; 2], "case {} bytes +4, +5 are not written (the fill)", c.index);
+        assert_eq!(u16::from_le_bytes([out[6], out[7]]), 1, "case {} word at +6", c.index);
+        assert_eq!(out[8], 0, "case {} type byte", c.index);
         if word(flag_b, 0) & 0xFF != 0 {
             nonzero_flag_rows += 1;
             continue;
