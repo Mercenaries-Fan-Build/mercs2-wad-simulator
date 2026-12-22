@@ -1,0 +1,17 @@
+# 0x55ECF0 (see 0055ecf0_c.yaml for the function): no target (+0x60 is 0): the run returns at once, the block and the agent
+# untouched, nothing called.
+name: run 0x0055ecf0 no target
+function: 0x0055ecf0
+fpu_cw: 0x027F
+convention: thiscall
+stubs:
+  - {name: look, convention: cdecl, args: [{name: guid, reg: ecx}, {name: at, reg: eax, bytes: 12}], returns: 0, at: 0x0056A830}
+  - {name: post, convention: cdecl, args: [{name: guid, reg: eax}, {name: event}], returns: 0, at: 0x0056AA70}
+args:
+  - {name: obj, kind: this, size: 0x130, fields: [
+      {name: target, offset: 0x60, kind: int, min: 0, max: 0, edges: bounded},
+      {name: flags, offset: 0x124, kind: int}]}
+  - {name: agent, kind: inout, size: 0x280, fields: [
+      {name: action, offset: 0xc, kind: int}, {name: kind, offset: 0x14, kind: u8}, {name: guid, offset: 0x27c, kind: int}]}
+capture: ["out:obj", "out:agent", calls]
+generate: {seed: 10, count: 20}
