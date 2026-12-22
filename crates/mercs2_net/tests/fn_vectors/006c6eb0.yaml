@@ -1,0 +1,17 @@
+name: transform cache reset, 0x6C6EB0 (TransformCache::reset)
+function: 0x006c6eb0
+convention: thiscall
+fpu_cw: 0x027F
+# Reads: ecx = the cache (esi); edx = [esi+0x14] (the index pool, 0x1008 bytes); [esi+0x18] (the record pool) through 0x6C7000.
+# Writes: edx+0x808 .. +0x1008 = 0 (rep stosd, 0x200 dwords); [edx] = 0; then 0x6C7000 links the 0x100 records (key 0, link to the
+#   next, last link 0) and [esi+0x1C] = the first record; [esi+0x24], [esi+0x30], [esi+0x38] = 0.
+# One path (fixed-count loops); the index pool and the record pool are raw random bytes so every write is seen.
+args:
+  - {name: self, kind: this, size: 0x40, fields: [{name: f14, offset: 0x14, kind: ptr, to: idx}, {name: f18, offset: 0x18, kind: ptr, to: pool}, {name: f1c, offset: 0x1C, kind: int}, {name: f24, offset: 0x24, kind: int}, {name: f30, offset: 0x30, kind: int}, {name: f38, offset: 0x38, kind: int}]}
+  - {name: idx, kind: heap, size: 0x1008}
+  - {name: pool, kind: heap, size: 0x2800}
+capture: ["this", "out:idx", "out:pool"]
+cases:
+  - {}
+  - {self: {f1c: "0xFFFFFFFF", f24: "0xFFFFFFFF", f30: "0xFFFFFFFF", f38: "0xFFFFFFFF"}}
+generate: {seed: 51, count: 2, edges: false}
