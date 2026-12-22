@@ -9,7 +9,9 @@
 # This file: the water query answers true.
 # Rows: the generated x, z in -150..150 reach cells 9 and 10 (the explicit rows 11) of the table (set to the one cell) and the NULL entries around, hits and
 # misses of the cell's box, the ground and the water the higher; NULL height and state pointers are rows 2..4; the edge values
-# (infinities, NaN, the largest) are explicit rows outside the table (a NaN and an infinity index no cell).
+# (infinities, NaN, the largest) are explicit rows outside the table (a NaN and an infinity index no cell). The last three explicit
+# rows put the water (the stub's answer, x) at the default cell's ground height 10.04998779296875, one float above and one below it:
+# the water equal to the ground (state 2), the water higher (state 1), the ground higher (state 0).
 function: 0x00442290
 name: surface_state
 convention: cdecl
@@ -57,4 +59,7 @@ cases:
   - {x: 399.99, z: 399.99}
   - {x: -399.99, z: -399.99}
   - {x: 400, z: -400}
+  - {x: 10.04998779296875, z: 0}
+  - {x: 10.050000190734863, z: 0}
+  - {x: 10.049975395202637, z: 0}
 generate: {seed: 442290, count: 165, edges: false}
