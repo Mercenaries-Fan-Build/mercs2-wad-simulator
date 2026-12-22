@@ -1,0 +1,23 @@
+name: the source holder's constructor, 0x838110 (FUN_00838110, emitter::Holder::construct; PalSoundSource vtable 0xBE21C4)
+function: 0x00838110
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = the holder object (0xA0 bytes); stack [esp+4] = the state word stored at +0x98. Globals through the call to
+#   0x8381E0: [0xDFDB5C] = -1.0, [0xB92B58] = 0.1 (image bytes, see 008381e0.yaml).
+# Writes: +0x00 = 0xBE21C4 (vtable), +0x04 u16 = 7, +0x08 +0x0C +0x10 +0x1C +0x20 +0x28 +0x68 +0x6C = 0, +0x14/+0x18 = the
+#   address of +0x14 (an empty list head), +0x84 +0x88 = 0.0, +0x91 +0x94 = 0, +0x92 = 1, +0x98 = the argument; then the call
+#   to 0x8381E0 (+0x90 = 1, +0x91 = 0, +0x92 = 1, +0x93 = 0, zero floats +0x2C..+0x64 less +0x5C.. kept zero, +0x70 = -1.0,
+#   +0x78/+0x7C = 0.1, +0x8C = -1, +0x80 = 0). Returns eax = ecx. No branch: any case reaches every instruction; the argument
+#   takes its edge values (0, 1, 2, 0xFFFFFFFF).
+poke: [{address: 0x00b92b58, bytes: "cdcccc3d"}, {address: 0x00dfdb5c, bytes: "000080bf"}]
+args:
+  - {name: ecx, kind: this, size: 0xa0}
+  - {name: state, kind: int, default: 0}
+capture: [eax, edx, xmm0, "out:ecx"]
+cases:
+  - {state: 0}
+  - {state: 1}
+  - {state: 2}
+  - {state: 0xFFFFFFFF}
+generate: {seed: 1, count: 60, edges: true}
