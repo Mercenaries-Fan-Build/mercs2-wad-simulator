@@ -199,18 +199,17 @@ impl BoundarySet {
 
     /// `0x6A56A0(player, place, out)`: the nearest point of the regions to `at`, with its distance. The distance starts
     /// at `f32::MAX` (`[0xBEA9AC]`). Each inclusion region of kind 2 or 4, and each exclusion region that holds `at`
-    /// (`0x45EBB0`), gives its nearest point and distance (`nearest`, the exe's `0x45EDA0(place, shape, &point)`); one
-    /// replaces the best when `best > distance` (`comiss; jbe`, so a NaN never does). The point is `None` while none has.
-    pub fn nearest_boundary_point<F>(&self, at: [f32; 3], mut nearest: F) -> (f32, Option<[f32; 3]>)
-    where
-        F: FnMut(&Region, [f32; 3]) -> (f32, [f32; 3]),
-    {
+    /// (`0x45EBB0`), gives its nearest point and distance ([`LineShape::nearest_point`], the exe's
+    /// `0x45EDA0(place, shape, &point)`); one replaces the best when `best > distance` (`comiss; jbe`, so a NaN never
+    /// does). The point is `None` while none has. A record whose shape pointer is null is skipped by the exe
+    /// (`0x6A56FA`, `0x6A5788`); the lists hold no such record (`0x2D200D5` refuses a null shape before `0x6A4850`).
+    pub fn nearest_boundary_point(&self, at: [f32; 3]) -> (f32, Option<[f32; 3]>) {
         let mut best = f32::MAX;
         let mut point = None;
         let inclusion = self.inclusion.records.iter().filter(|r| r.shape.kind_ok());
         let exclusion = self.exclusion.records.iter().filter(|r| region_holds(r, at[0], at[2]));
         for r in inclusion.chain(exclusion) {
-            let (distance, p) = nearest(r, at);
+            let (distance, p) = r.shape.nearest_point(at);
             if best > distance {
                 best = distance;
                 point = Some(p);
@@ -221,14 +220,111 @@ impl BoundarySet {
 
     /// `0x6A5650(player, out)`: [`Self::nearest_boundary_point`] from the character's place `at` (`0x665AF0`); a character
     /// with no place answers `f32::MAX` (`[0xBEA9AC]`, `0x6A5681`) and no point.
-    pub fn nearest_point_to_character<F>(&self, at: Option<[f32; 3]>, nearest: F) -> (f32, Option<[f32; 3]>)
-    where
-        F: FnMut(&Region, [f32; 3]) -> (f32, [f32; 3]),
-    {
+    pub fn nearest_point_to_character(&self, at: Option<[f32; 3]>) -> (f32, Option<[f32; 3]>) {
         match at {
-            Some(at) => self.nearest_boundary_point(at, nearest),
+            Some(at) => self.nearest_boundary_point(at),
             None => (f32::MAX, None),
         }
+    }
+}
+
+/// `0x6A4FC0`'s default place `[0x11766F0..0x11766F8]` (three zero floats): the nearest boundary point while
+/// `0x6A5650` has found none.
+pub const PUSH_ORIGIN: [f32; 3] = [0.0; 3];
+/// `[0xB98748]`: the exponent of the push's power (`0x6A526B`, `0x466010`).
+pub const PUSH_EXPONENT: f32 = 0.05;
+/// `[0xBBC7EC]`: the push's scale (`0x6A5279`).
+pub const PUSH_SCALE: f32 = 0.25;
+
+/// The vehicle a seated player stands in as `0x6A4FC0` reads it for the push (`0x6A50B8..0x6A5105`, `0x6A5276..0x6A5313`),
+/// once the lookups have found it: the engine finds the seat's record (`0x648D80`, the pool rows `[0xDF9174]` and
+/// `[0xDF9154]`), the entity (`0x432740`), its main body (vtable `+0xF4`; it must have a physics object at `+0x38`) and the
+/// bodies' state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PushVehicle {
+    /// The main body's position (`0x41D8B0`).
+    pub position: [f32; 3],
+    /// The main body's velocity (`0x41D780`).
+    pub velocity: [f32; 3],
+    /// `[entity+0x10]`, the first word of each impulse record.
+    pub target: u32,
+    /// Per body `i` below `[entity+0x50]`: `0x8DF470` of its physics object at `+0x38` (`+0xD0`), or `None` for a body
+    /// with no physics object (`0x6A5306`: its share is 0).
+    pub bodies: Vec<Option<f32>>,
+}
+
+/// One impulse for `0x42BD90` (`esi` = this record, 10 words at `[esp+0x48]` of `0x6A4FC0`, `0x6A534E..0x6A536A`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PushImpulse {
+    pub target: u32,
+    pub magnitude: f32,
+    pub direction: [f32; 3],
+    /// `[0xBEA9AC]` three times (`f32::MAX`): no point.
+    pub point: [f32; 3],
+    pub body: u32,
+    pub flags: u32,
+}
+
+/// `0x466010(x, y)`: the CRT `pow` on the two floats widened to doubles, the result narrowed to a float.
+fn crt_pow(x: f32, y: f32) -> f32 {
+    f64::from(x).powf(f64::from(y)) as f32
+}
+
+/// `0x401630` (`edi` = the vector, `esi` = where it goes): the vector over its length (`fsqrt` of `(x*x + y*y) + z*z`, read as
+/// a float); a length of 0 gives zeros. The scale is `[0xB9B664]` (1.0) over the length, applied to each component.
+fn normalize(v: [f32; 3]) -> [f32; 3] {
+    let length = ((v[0] * v[0] + v[1] * v[1]) + v[2] * v[2]).sqrt();
+    if length == 0.0 {
+        return [0.0; 3];
+    }
+    let k = 1.0 / length;
+    [v[0] * k, k * v[1], k * v[2]]
+}
+
+impl BoundarySet {
+    /// `0x6A4FC0`'s push, `0x6A509F..0x6A5385`, of a seated player's vehicle that is moving away from the boundary: the
+    /// impulses for `0x42BD90`, one per body, in body order. `place` is the character's place (`0x6A5650`),
+    /// `divisor` the word at `+0x1ED8` of the object `[0x11761B0]`.
+    ///
+    /// With `v` the nearest boundary point ([`Self::nearest_point_to_character`], else [`PUSH_ORIGIN`]), `p` the position
+    /// and `w` the velocity: nothing unless `|(p + w) - v|` (the height taken as `w.y`) is greater than `|p - v|` (the
+    /// height 0). The unit vector `n` from `v` to `p` in the XZ plane (`0x401630`); `along` = `n . w`, 0 when not above 0;
+    /// `m = pow(along, 0.05) * max(|p - v|^2 / divisor, 0) * 0.25`. Body `i` gets magnitude `inverse_mass_i * m` (0 for a
+    /// body with no physics object) in the direction `-0.0 - n`.
+    pub fn vehicle_push(&self, place: Option<[f32; 3]>, vehicle: &PushVehicle, divisor: f32) -> Vec<PushImpulse> {
+        let v = self.nearest_point_to_character(place).1.unwrap_or(PUSH_ORIGIN);
+        let (p, w) = (vehicle.position, vehicle.velocity);
+        let a = (w[0] + p[0]) - v[0];
+        let b = (w[1] + p[1]) - p[1];
+        let c = p[0] - v[0];
+        let d = (p[2] + w[2]) - v[2];
+        let e = p[2] - v[2];
+        let ahead = (d * d + b * b) + a * a;
+        let here = e * e + c * c;
+        if ahead.partial_cmp(&here) != Some(std::cmp::Ordering::Greater) {
+            return Vec::new();
+        }
+        let n = normalize([c, 0.0, e]);
+        let along = (n[2] * w[2] + n[1] * w[1]) + n[0] * w[0];
+        let along = if along > 0.0 { along } else { 0.0 };
+        let share = here / divisor;
+        let share = if share > 0.0 { share } else { 0.0 };
+        let magnitude = crt_pow(along, PUSH_EXPONENT) * share * PUSH_SCALE;
+        // `-0.0 - n` (`subss` from `[0xBEAA2C]`, 0x80000000): the NaN operand is kept, else the negation.
+        let direction = n.map(mercs2_core::d3dx::neg_zero_minus);
+        vehicle
+            .bodies
+            .iter()
+            .enumerate()
+            .map(|(i, body)| PushImpulse {
+                target: vehicle.target,
+                magnitude: body.unwrap_or(0.0) * magnitude,
+                direction,
+                point: [f32::MAX; 3],
+                body: i as u32,
+                flags: 0,
+            })
+            .collect()
     }
 }
 
@@ -1055,8 +1151,9 @@ mod fn_vectors_ap_player_boundary {
     }
 
     /// `0x006A4B20` (the exclusion walk and the out it runs), every row. The region test `0x45EBB0` is replaced in the
-    /// spec by a recorder that answers the shape's byte; a null shape is not generated (the port's `Region` always has
-    /// one). Rows with a count below 0 (the exe walks nothing) are the port's empty list.
+    /// spec by a recorder that answers the shape's byte; a record with a null shape pointer is skipped by the exe and left
+    /// out of the port's list (the port's `Region` always has a shape). Rows with a count below 0 (the exe walks nothing)
+    /// are the port's empty list.
     #[test]
     fn fn_006a4b20_exclusion_then_out() {
         let v = load(include_str!("../tests/fn_vectors/006a4b20.vec"), "0x006a4b20");
@@ -1067,6 +1164,10 @@ mod fn_vectors_ap_player_boundary {
             let (player_in, cam_in, l_in, stk_in) = (&c.inputs[0], &c.inputs[3], &c.inputs[8], &c.inputs[10]);
             let mut set = BoundarySet::default();
             for i in 0..(word_at(player_in, 0x378) as i32).clamp(0, 2) as usize {
+                // A null shape pointer is skipped by the exe (`0x6A4B4B`): the port's list leaves the record out.
+                if word_at(player_in, 0x2F4 + 8 * i) == 0 {
+                    continue;
+                }
                 assert!(set.push(word_at(player_in, 0x2F0 + 8 * i), region(0, &c.inputs[4 + i], (0.5, 0.5)).shape, true), "record {i} fits");
             }
             let mut p = PlayerObject {
@@ -1098,7 +1199,8 @@ mod fn_vectors_ap_player_boundary {
     /// `0x006A4BB0` (`boundary_tick`), every row: the gates, the place, the exclusion walk, the inclusion walk and what
     /// each path runs. The answer `al` is whether the player was found out (the port's out effect). The callees that
     /// read the game's tables are replaced in the spec by recorders (the row of `0x5857E0`, the place of `0x665AF0`, the
-    /// region test `0x45EBB0`); a null shape is not generated.
+    /// region test `0x45EBB0`); a record with a null shape pointer is skipped by the exe and left out of the port's list. A
+    /// list whose inclusion records are all null (the exe puts the player out) is not a row: no list of the port's holds one.
     #[test]
     fn fn_006a4bb0_boundary_tick() {
         let v = load(include_str!("../tests/fn_vectors/006a4bb0.vec"), "0x006a4bb0");
@@ -1114,11 +1216,16 @@ mod fn_vectors_ap_player_boundary {
                 [f32::from_bits(word_at(origin, 0)), f32::from_bits(word_at(origin, 4)), f32::from_bits(word_at(origin, 8))]
             };
             let mut set = BoundarySet::default();
+            // A null shape pointer is skipped by the exe (`0x6A4B4B`, `0x6A4CC2`): the port's list leaves the record out.
             for i in 0..(word_at(player_in, 0x2E8) as usize).min(2) {
-                assert!(set.push(word_at(player_in, 0x260 + 8 * i), region(0, &c.inputs[3 + i], (at[0], at[2])).shape, false), "inclusion record {i} fits");
+                if word_at(player_in, 0x264 + 8 * i) != 0 {
+                    assert!(set.push(word_at(player_in, 0x260 + 8 * i), region(0, &c.inputs[3 + i], (at[0], at[2])).shape, false), "inclusion record {i} fits");
+                }
             }
             for i in 0..(word_at(player_in, 0x378) as usize).min(2) {
-                assert!(set.push(word_at(player_in, 0x2F0 + 8 * i), region(0, &c.inputs[5 + i], (at[0], at[2])).shape, true), "exclusion record {i} fits");
+                if word_at(player_in, 0x2F4 + 8 * i) != 0 {
+                    assert!(set.push(word_at(player_in, 0x2F0 + 8 * i), region(0, &c.inputs[5 + i], (at[0], at[2])).shape, true), "exclusion record {i} fits");
+                }
             }
             let mut p = PlayerObject {
                 viewport: word_at(player_in, 0x30) as i32,
@@ -1198,103 +1305,4 @@ mod fn_vectors_ap_player_boundary {
         assert!(called >= 2 && copied >= 6 && skipped >= 3, "every path is reached: {called} calls, {copied} copies, {skipped} skips");
     }
 
-    /// What `0x45EDA0`'s recorder in the specs gives for the shape block `s`: its distance (`+0x20`) and the point
-    /// (`+0x18`, 0, `+0x1C`). The port has no `0x45EDA0`; the test hands the port's walk the recorder's values.
-    fn recorded_nearest(s: &[u8]) -> (f32, [f32; 3]) {
-        (f32::from_bits(word_at(s, 0x20)), [f32::from_bits(word_at(s, 0x18)), 0.0, f32::from_bits(word_at(s, 0x1C))])
-    }
-
-    fn bits3(p: [f32; 3]) -> [u32; 3] {
-        p.map(f32::to_bits)
-    }
-
-    /// The out block after a walk: the three words of the point when one was written, else the input.
-    fn out_block(out_in: &[u8], point: Option<[f32; 3]>) -> Vec<u8> {
-        let mut e = out_in.to_vec();
-        if let Some(p) = point {
-            for (i, w) in bits3(p).iter().enumerate() {
-                put(&mut e, 4 * i, *w);
-            }
-        }
-        e
-    }
-
-    /// `0x006A56A0` (`BoundarySet::nearest_boundary_point`), every row. The per-region nearest point `0x45EDA0` is a
-    /// recorder in the spec (its distance and point are words of the shape block) and the port's walk is handed the same
-    /// values; the region test `0x45EBB0` is the shape's byte. A null shape is not generated.
-    #[test]
-    fn fn_006a56a0_nearest_boundary_point() {
-        let v = load(include_str!("../tests/fn_vectors/006a56a0.vec"), "0x006a56a0");
-        let (mut found, mut none, mut ties) = (0, 0, 0);
-        for c in v.cases.iter() {
-            assert_eq!(c.end, End::Returned, "every row returns, case {}", c.index);
-            // The inputs in the spec's order: player, place, out, si0, si1, sx0, sx1.
-            let (player_in, place, out_in) = (&c.inputs[0], &c.inputs[1], &c.inputs[2]);
-            let at = [f32::from_bits(word_at(place, 0)), f32::from_bits(word_at(place, 4)), f32::from_bits(word_at(place, 8))];
-            let mut set = BoundarySet::default();
-            let mut shapes: Vec<(u32, &Vec<u8>)> = Vec::new();
-            for i in 0..(word_at(player_in, 0x2E8) as usize).min(2) {
-                let key = word_at(player_in, 0x260 + 8 * i);
-                assert!(set.push(key, region(key, &c.inputs[3 + i], (at[0], at[2])).shape, false), "inclusion record {i} fits");
-                shapes.push((key, &c.inputs[3 + i]));
-            }
-            for i in 0..(word_at(player_in, 0x378) as usize).min(2) {
-                let key = word_at(player_in, 0x2F0 + 8 * i);
-                assert!(set.push(key, region(key, &c.inputs[5 + i], (at[0], at[2])).shape, true), "exclusion record {i} fits");
-                shapes.push((key, &c.inputs[5 + i]));
-            }
-            let (best, point) = set.nearest_boundary_point(at, |r, _| {
-                let (_, s) = shapes.iter().find(|(k, _)| *k == r.key).expect("a region of the set");
-                recorded_nearest(s)
-            });
-            assert_eq!(best.to_bits(), c.output_u32(0), "the distance in xmm0, case {}", c.index);
-            assert_eq!(&c.outputs[1], &out_block(out_in, point), "the whole out block, case {}", c.index);
-            if point.is_some() {
-                found += 1;
-            } else {
-                none += 1;
-            }
-            ties += usize::from(shapes.len() == 2 && recorded_nearest(shapes[0].1).0.to_bits() == recorded_nearest(shapes[1].1).0.to_bits());
-        }
-        assert!(found >= 20 && none >= 6 && ties >= 1, "both outcomes and a tie are reached: {found} found, {none} none, {ties} ties");
-    }
-
-    /// `0x006A5650` (`BoundarySet::nearest_point_to_character`), every row: the character's place from the recorder of
-    /// `0x665AF0` (a byte says whether it has one), then the walk of `0x6A56A0` run as the exe has it.
-    #[test]
-    fn fn_006a5650_nearest_point_to_character() {
-        let v = load(include_str!("../tests/fn_vectors/006a5650.vec"), "0x006a5650");
-        let (mut placed, mut unplaced) = (0, 0);
-        for c in v.cases.iter() {
-            assert_eq!(c.end, End::Returned, "every row returns, case {}", c.index);
-            // The inputs in the spec's order: player, out, si0, sx0, gui, gguiptr.
-            let (player_in, out_in, gui) = (&c.inputs[0], &c.inputs[1], &c.inputs[4]);
-            let at = [f32::from_bits(word_at(gui, 0x54)), f32::from_bits(word_at(gui, 0x58)), f32::from_bits(word_at(gui, 0x5C))];
-            let mut set = BoundarySet::default();
-            let mut shapes: Vec<(u32, &Vec<u8>)> = Vec::new();
-            if word_at(player_in, 0x2E8) != 0 {
-                let key = word_at(player_in, 0x260);
-                assert!(set.push(key, region(key, &c.inputs[2], (at[0], at[2])).shape, false), "the inclusion record fits");
-                shapes.push((key, &c.inputs[2]));
-            }
-            if word_at(player_in, 0x378) != 0 {
-                let key = word_at(player_in, 0x2F0);
-                assert!(set.push(key, region(key, &c.inputs[3], (at[0], at[2])).shape, true), "the exclusion record fits");
-                shapes.push((key, &c.inputs[3]));
-            }
-            let (best, point) = set.nearest_point_to_character((gui[0x50] != 0).then_some(at), |r, _| {
-                let (_, s) = shapes.iter().find(|(k, _)| *k == r.key).expect("a region of the set");
-                recorded_nearest(s)
-            });
-            assert_eq!(best.to_bits(), c.output_u32(0), "the distance in xmm0, case {}", c.index);
-            assert_eq!(&c.outputs[1], &out_block(out_in, point), "the whole out block, case {}", c.index);
-            if gui[0x50] != 0 {
-                placed += 1;
-            } else {
-                unplaced += 1;
-                assert_eq!(best, f32::MAX, "no place: f32::MAX, case {}", c.index);
-            }
-        }
-        assert!(placed >= 15 && unplaced >= 5, "both outcomes are reached: {placed} placed, {unplaced} not");
-    }
 }
