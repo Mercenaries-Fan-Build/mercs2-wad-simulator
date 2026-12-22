@@ -1,0 +1,16 @@
+name: network manager event 0x56 post, 0x6CC110 (Session::post_event_56)
+function: 0x006cc110
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Reads: one stack word `arg` (ret 4). Builds an event on its stack: the dword 0x56 at +0, the byte 0 at +8, `arg` at +0xC, and posts
+#   it through 0x4BDDA0 (stdcall, one word): a recording stub, 16 bytes behind the pointer recorded. One path.
+stubs:
+  - {name: post, convention: stdcall, args: [{name: ev, bytes: 16}], returns: 0, at: 0x004BDDA0}
+args:
+  - {name: arg, kind: int}
+capture: [calls]
+cases:
+  - {arg: 0}
+  - {arg: 0x12345678}
+generate: {seed: 525, count: 6, edges: true}
