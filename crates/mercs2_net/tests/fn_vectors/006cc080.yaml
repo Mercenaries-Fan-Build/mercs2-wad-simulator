@@ -1,0 +1,30 @@
+name: network manager lobby ack, 0x6CC080 (Session::lobby_ack)
+function: 0x006cc080
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = manager + 0x1C (this, the interface of the vtable 0xBD0040), one unused stack word (ret 4), the byte this+0x140
+#   (manager +0x15C) compared with 1, the dword this+0x128 (manager +0x144, the transport pointer).
+# When the byte is not 1: builds an event on its stack (dword 0x56 at +0, byte 1 at +8, dword 0 at +0xC) and posts it through
+#   0x4BDDA0 (stdcall, one word), recording 16 bytes behind the pointer. When it is 1: with a transport, esi = the transport and
+#   0x841330 is called (cdecl, no stack word); then the byte = 0.
+# Branches: byte 1 and not; transport null and not.
+stubs:
+  - {name: post, convention: stdcall, args: [{name: ev, bytes: 16}], returns: 0, at: 0x004BDDA0}
+  - {name: fwd, convention: cdecl, args: [{name: s, reg: esi}], returns: 0, at: 0x00841330}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF244, max: 0x014CF244, default: 0x014CF244}
+  - {name: arg, kind: int}
+  - {name: trn, kind: heap, size: 0x50}
+  - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: trn}]}
+  - {name: g_m, kind: global, address: 0x014CF380, size: 0x60, fill: 0xAA, fields: [{name: f15c, offset: 4, kind: u8, min: 0, max: 255, edges: bounded, default: 1}]}
+capture: ["mem:0x014CF380:0x60", calls]
+cases:
+  - {}
+  - {g_m: {f15c: 0}}
+  - {g_m: {f15c: 2}}
+  - {g_m: {f15c: 255}}
+  - {g_m: {f15c: 1}}
+  - {trn: null, g_m: {f15c: 1}}
+  - {trn: null, g_m: {f15c: 0}}
+generate: {seed: 524, count: 10, edges: true}
