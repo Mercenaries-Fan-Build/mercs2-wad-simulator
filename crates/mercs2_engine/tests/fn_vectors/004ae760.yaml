@@ -1,0 +1,14 @@
+# 0x004AE760, command cursor: no arguments. Reads [0x00FF46C0] (the command buffer base) and [0x00FF46D4] (its entry count), stores
+# base + 4 * count to [0x01175A54]. Straight code, no branch. Both globals are written by the render core's command-buffer code
+# (outside this function), so they are inputs; edge and seeded values reach the carry of the 32-bit sum.
+function: 0x004ae760
+name: fn_004ae760
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: base, kind: global, address: 0x00FF46C0, size: 4, fields: [{name: v, offset: 0, kind: int}]}
+  - {name: count, kind: global, address: 0x00FF46D4, size: 4, fields: [{name: v, offset: 0, kind: int}]}
+capture: ["mem:0x01175a54:4"]
+cases:
+  - {}
+generate: {seed: 10, count: 40, edges: true}
