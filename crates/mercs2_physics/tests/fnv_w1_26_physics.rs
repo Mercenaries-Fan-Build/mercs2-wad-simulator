@@ -260,10 +260,11 @@ fn fn_008d52d0_set_deactivator() {
 
 /// `0x8DC800`, hkpWorldObject::removeProperty (`RigidBody::remove_property`): the first entry of the key is taken out of the
 /// array and its value answered (low dword, then high dword), the entries after it move down one, and the count goes down.
-/// Not found: nothing moves and the answer is 0. The exe's shift also moves each entry's +4 dword, which addProperty never
-/// writes and the port's [`EntityProperty`] does not hold; the test compares key and value only.
+/// Not found: nothing moves and the answer is 0. The exe's shift also moves each entry's +4 dword (`0x8DC87B`/`0x8DC87E`),
+/// which addProperty never writes and the port's [`EntityProperty`] does not hold: this test covers the key, the value, the
+/// count and the untouched rest of the object, NOT the +4 dwords, so 0x8DC800 stays open for them.
 #[test]
-fn fn_008dc800_remove_property() {
+fn fn_008dc800_remove_property_key_value_count_not_plus4() {
     let v = load(include_str!("fn_vectors/008dc800.vec"), "0x008dc800");
     let (ok, other) = returned(&v);
     assert_eq!((ok.len(), other), (306, 0));
