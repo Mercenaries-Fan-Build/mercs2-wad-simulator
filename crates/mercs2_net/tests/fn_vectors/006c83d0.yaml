@@ -41,4 +41,7 @@ cases:
   - {has: 2, key: 0x1234}
   - {has: 1, key: 0x1234, queue: {key3: 0x1234, kind3: 0, use3: 1}}
   - {has: 0xFF, key: 0x1234, a34: 0, a38: 0, queue: {key3: 0x1234, kind3: 4, use3: 1}}
+  # the flag byte +0x24 takes bit 0 of a34 and, one place up, bit 0 of a38: each alone, and bytes whose bit 0 is clear or set among others
+  - {has: 1, key: 0x1234, a34: 1, a38: 0}
+  - {has: 1, key: 0x1234, a34: 0xFE, a38: 0xFF}
 generate: {seed: 121, count: 2, edges: false}
