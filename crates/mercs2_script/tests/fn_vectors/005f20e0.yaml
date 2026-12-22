@@ -1,0 +1,41 @@
+# 0x005F20E0: the parse of an Event.ObjectTowed registration (factory 0x5F2250).
+# thiscall, `ret 4`: ECX = the registration record, [esp+4] = the argument table (a pointer to a word that holds the lua_State).
+# Reads the lua_State (L+8 top, L+0xC base; TValue = value word + tag word; tag 4 string, TString data at +0x10).
+# The filter reader 0x5A00A0 (ecx = index, edi = the argument table, pushes &record+0x20, then &record+0x24) runs as a
+# STUB that answers 1 twice (a filter was read from each of arguments 1 and 2): the real reader builds a userdata in a full
+# lua global state this spec does not have. The filter records it would write at +0x20 and +0x24 are therefore not compared.
+# Then the word: the name reader 0x59FB00 (eax = index 3, esi = the argument table, pushes &hash) runs as real code over the
+# fake lua_State (string -> C string at TString+0x10, hashed by 0x824270 = pandemic_hash_m2; a hash of 0 returns false).
+# The mask it writes at record +0x28: 1 for hash 0x3FAB092A, 2 for 0x6A75ED48, else 3. Returns al = 1 when all reads pass.
+# Branches reached: word hashes to Attach (1), to Detach (2), to another hash (3), word is not a string (0), empty string
+# (hash 0: 0). Not reached: either filter read failing (the stub answers 1).
+function: 0x005f20e0
+name: fn_005f20e0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x30, fields: [{name: f20, offset: 0x20, kind: int, default: 0}, {name: f24, offset: 0x24, kind: int, default: 0}, {name: f28, offset: 0x28, kind: int, default: 0}]}
+  - {name: args, kind: in, size: 4, fields: [{name: L, offset: 0, kind: ptr, to: lua}]}
+  - {name: lua, kind: heap, size: 0x40, fields: [{name: top, offset: 8, kind: ptr, to: stk, at: 24}, {name: base, offset: 0xC, kind: ptr, to: stk}, {name: ci, offset: 0x14, kind: ptr, to: stk}, {name: last, offset: 0x1C, kind: ptr, to: stk, at: 0x80}]}
+  - {name: stk, kind: heap, size: 0x80, fields: [{name: v0, offset: 0, kind: int, default: 0}, {name: t0, offset: 4, kind: int, default: 2}, {name: v1, offset: 8, kind: int, default: 0}, {name: t1, offset: 12, kind: int, default: 2}, {name: v2, offset: 16, kind: ptr, to: word}, {name: t2, offset: 20, kind: int, min: 0, max: 2, edges: bounded, default: 4}]}
+  - {name: word, kind: heap, size: 0x30, fields: [{name: s0, offset: 0x10, kind: u8, default: 0x41}, {name: s1, offset: 0x11, kind: u8, default: 0x74}, {name: s2, offset: 0x12, kind: u8, default: 0x74}, {name: s3, offset: 0x13, kind: u8, default: 0x61}, {name: s4, offset: 0x14, kind: u8, default: 0x63}, {name: s5, offset: 0x15, kind: u8, default: 0x68}, {name: s6, offset: 0x16, kind: u8, default: 0}, {name: s7, offset: 0x17, kind: u8, default: 0}]}
+imports: auto
+slots: auto
+stubs:
+  - {name: filter_reader, convention: thiscall, args: [{name: index}, {name: out}, {name: argtab, reg: edi}], returns: [1, 1], at: 0x005A00A0}
+capture: [eax, this]
+cases:
+  - {}
+  - {word: {s0: 0x61}}
+  - {word: {s0: 0x41, s1: 0x54, s2: 0x54, s3: 0x41, s4: 0x43, s5: 0x48}}
+  - {word: {s0: 0x44, s1: 0x65, s2: 0x74, s3: 0x61, s4: 0x63, s5: 0x68}}
+  - {word: {s0: 0x64, s1: 0x45, s2: 0x54, s3: 0x41, s4: 0x43, s5: 0x48}}
+  - {word: {s0: 0x61, s1: 0x6e, s2: 0x79, s3: 0, s4: 0, s5: 0}}
+  - {word: {s0: 0x54, s1: 0x6f, s2: 0x77, s3: 0, s4: 0, s5: 0}}
+  - {word: {s0: 0, s1: 0x74, s2: 0x74}}
+  - {word: {s0: 0x41, s1: 0x74, s2: 0x74, s3: 0x61, s4: 0x63, s5: 0x68, s6: 0x73}}
+  - {word: {s0: 0xff, s1: 0xff, s2: 0}}
+  - {stk: {t2: 0}}
+  - {stk: {t2: 1}}
+  - {stk: {t2: 2}}
+generate: {seed: 21, count: 12, edges: false}
