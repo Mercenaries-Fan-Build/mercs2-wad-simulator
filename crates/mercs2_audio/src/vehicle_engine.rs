@@ -358,9 +358,16 @@ impl EngineModel {
 /// `FUN_005FBF50`: `FUN_00605650`, then `FUN_00604160`.
 const CAR_STOPPED: [EngineSound; 3] = [EngineSound::Stop(ACTION_THROTTLE_OFF), EngineSound::Stop(ACTION_THROTTLE_ON), EngineSound::Stop(ACTION_SPINNING)];
 
-/// `FUN_005FB6D0`: how much the wheels make of a surface. The materials' names are not known.
-fn surface_level(material: u32) -> f32 {
-    let steps = match material {
+/// `FUN_005FB6D0` (the compare tree is its body at `0x5FB6D5`, reached through the splice at `0x4B1126`): how much the
+/// wheels make of a surface. The materials' names are not known.
+pub fn surface_level(material: u32) -> f32 {
+    surface_steps(material) * REST
+}
+
+/// The whole number the compare tree of `0x5FB6D5` leaves in `ecx` for a material (`0` when none of its hashes), which the
+/// function turns to a float and multiplies by the scale at `[0x198E184]`.
+pub fn surface_steps(material: u32) -> f32 {
+    match material {
         0x01B7_74FC | 0x0EEC_28B8 | 0x171A_3B8E | 0x1C72_73B4 | 0x1D1B_F411 | 0x26FE_046C | 0x2861_15A2 | 0x30E6_DADE | 0x349E_446A | 0x409D_41CE
         | 0x44D6_AB50 | 0x4CDB_6B73 | 0x5497_915D | 0x63E1_1A24 | 0x6624_A04F | 0x6700_5058 | 0x75E2_BF9C | 0x8A39_4748 | 0xA44C_4ED1 | 0xA90C_7469
         | 0xB5C6_8379 | 0xBBE2_6F59 | 0xBCDA_2BE7 | 0xBE74_5C9D | 0xEC3C_DFEB | 0xF23A_A29B | 0xFF30_AFE5 => 1.0,
@@ -369,8 +376,7 @@ fn surface_level(material: u32) -> f32 {
         | 0xC968_7379 | 0xE729_9BD8 | 0xFFCF_647E => 3.0,
         0xBFFD_E8F8 => 4.0,
         _ => 0.0,
-    };
-    steps * REST
+    }
 }
 
 /// Under this speed a car with its throttle open spins its wheels, and the ramps of its model run at this rate
