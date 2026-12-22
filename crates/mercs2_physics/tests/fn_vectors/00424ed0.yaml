@@ -1,0 +1,18 @@
+# Ground collector reset, 0x424ED0 (GroundCollector::reset). eax = the collector, no stack argument, plain ret.
+# Thread: same as 0x424E00 (its jump target); also called by 0x428C70 at 0x428FB4 and 0x428FBF, main thread (INFERRED).
+# Writes (PROVEN): +0x1A8 dword 0xFFFFFFFF; +0x1B8 the float at [0xBEAA50] (0xFF7FFFFF); +0x1A4, +0x1C0, +0x1CC, +0x1B0,
+#   +0x1B4 0; +0x1AC word (byte 0 = 0, byte 1 an uninitialised stack byte: not compared); +0x1D4, +0x1D8, +0x1DC 0.0.
+#   Nothing else, in particular not +0x14 (the points count), +0x1A0 or +0x1BC.
+function: 0x00424ed0
+name: fn_00424ed0
+convention: stdcall
+fpu_cw: 0x027F
+poke: [{address: 0x00beaa50, bytes: "ffff7fff"}]
+args:
+  - {name: self, kind: inout, size: 0x1E0, reg: eax, fields: [
+      {name: count, offset: 0x14, kind: int, min: 0, max: 8},
+      {name: f1b8, offset: 0x1B8, kind: f32, min: -1000, max: 1000, default: 0.0}]}
+capture: ["out:self"]
+cases:
+  - {}
+generate: {seed: 5, count: 20, edges: false}
