@@ -1,0 +1,33 @@
+# FUN_0085DFC0 (pc-v10, 0x85DFC0..0x85E06B): the switch of `lua_gc` (lapi.c:899). Custom convention (PROVEN, disassembly and its
+# caller 0x860B40, `push 0; push L; mov ecx,3; xor eax,eax; call 0x85DFC0`): ECX = `what`, EAX = `data`, ESI = G (global_State),
+# stack arguments L (EBX) and the initial result (EDI, the callers push 0); `jmp [ecx*4 + 0x85E06C]` over what 0..7; the result is
+# EDI in EAX; `ret` pops 0 (a plain `ret` after `pop edi; pop ebx`).
+#   what 6 (LUA_GCSETPAUSE)    EDI = [G+0x50]; [G+0x50] = EAX
+#   what 7 (LUA_GCSETSTEPMUL)  EDI = [G+0x54]; [G+0x54] = EAX
+# The other whats (0 stop: [G+0x40] = -3; 1 restart: [G+0x40] = [G+0x44]; 2 collect: luaC_fullgc 0x86B2E0; 3 count: [G+0x44] >> 10;
+# 4 countb: [G+0x44] & 0x3FF; 5 step: a loop over luaC_step 0x86B260) are not in the cases: the collector's totals have no
+# Lua-level setter, so the test compares only the two the API can set and read back (SETPAUSE, SETSTEPMUL).
+function: 0x0085dfc0
+name: fn_0085dfc0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: what, kind: int, reg: ecx, edges: none, default: 6}
+  - {name: data, kind: int, reg: eax, edges: none, default: 0}
+  - {name: g, kind: inout, reg: esi, size: 0x80, fields: [{name: pause, offset: 0x50, kind: int, default: 200, edges: none}, {name: stepmul, offset: 0x54, kind: int, default: 200, edges: none}]}
+  - {name: L, kind: in, size: 0x10}
+  - {name: res0, kind: int, edges: none, default: 0}
+capture: [eax, "out:g"]
+cases:
+  - {what: 6, data: 0}
+  - {what: 6, data: 100}
+  - {what: 6, data: 400, g: {pause: 150}}
+  - {what: 6, data: -1, g: {pause: 0}}
+  - {what: 6, data: "0x7fffffff", g: {pause: 1}}
+  - {what: 6, data: "0x80000000", g: {pause: "0x7fffffff"}}
+  - {what: 7, data: 0}
+  - {what: 7, data: 100}
+  - {what: 7, data: 400, g: {stepmul: 150}}
+  - {what: 7, data: -1, g: {stepmul: 0}}
+  - {what: 7, data: "0x7fffffff", g: {stepmul: 1}}
+  - {what: 7, data: "0x80000000", g: {stepmul: "0x7fffffff"}}
