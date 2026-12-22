@@ -1,0 +1,23 @@
+function: 0x0071a910
+name: StickBlock::smooth (FUN_0071A910), human_camera.rs:206; the block's +0 smoothed square, +4 last input, +8 press rate, +0xC release rate
+# the exe's block (esi): the smoothing reads and writes +0x00 and +0x04 and reads the rates at +0x08 and +0x0C; the retention step FUN_00714D90 and the helpers FUN_00401740 / FUN_00401750 are run as the exe has them. The constants (1e-4 at 0xB977F8, 0.5 at 0xBBB99C, 1.0 at 0xB9B664) are read from the dump, not poked.
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+args:
+  - {name: this, kind: this, reg: esi, size: 16, fields: [{name: s, offset: 0, kind: f32, min: -1.0, max: 1.0, default: 0.0, edges: bounded}, {name: u_prev, offset: 4, kind: f32, min: -1.0, max: 1.0, default: 0.0, edges: bounded}, {name: f_press, offset: 8, kind: f32, min: 0.0, max: 10.0, default: 1.0, edges: bounded}, {name: f_release, offset: 12, kind: f32, min: 0.0, max: 10.0, default: 1.0, edges: bounded}]}
+  - {name: u, kind: f32, min: -1.0, max: 1.0, default: 0.0, edges: bounded}
+  - {name: dt, kind: f32, min: 0.0, max: 0.1, default: 0.0166, edges: bounded}
+capture: [this]
+cases:
+  # m = 0.5 * (u + u_prev) = 0: the release branch
+  - {this: {s: 0.5, u_prev: 0.0, f_press: 1.0, f_release: 1.0}, u: 0.0, dt: 0.0166}
+  # m = 0.5 with s = 0.5: the same sign, the press branch
+  - {this: {s: 0.5, u_prev: 0.5, f_press: 1.0, f_release: 1.0}, u: 0.5, dt: 0.0166}
+  # m = 0.5 with s = -0.5: the crossing branch
+  - {this: {s: -0.5, u_prev: 0.5, f_press: 1.0, f_release: 1.0}, u: 0.5, dt: 0.0166}
+  # m = -0.3 with s = 0.3: the crossing branch, the other way
+  - {this: {s: 0.3, u_prev: -0.2, f_press: 2.0, f_release: 0.5}, u: -0.4, dt: 0.02}
+  # a tiny m against a large s: the crossing branch with a weight of 0
+  - {this: {s: 0.9, u_prev: -0.00001, f_press: 2.0, f_release: 0.5}, u: -0.00002, dt: 0.02}
+generate: {seed: 7, count: 300, edges: true}
