@@ -1,0 +1,63 @@
+name: "addMaxSlopePlane, 0x42C650 (FUN_0042c650): a constraint steeper than the walkable slope gives, when add is set, an upright copy (the plane less up * (up . plane), normalised); the vector grows by one element"
+function: 0x0042c650
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x42C650..0x42C7F5, scratchpad dis42c650.txt):
+#   stack: [E+4] maxSlopeCosine (f32), [E+8] the constraint vector (ptr, count +4, capacity +8, elements of 0x40 bytes),
+#   [E+0xC] add (a byte, tested with `cmp byte`). eax = index, edi = the up vector (x, y, z, w).
+#   up_dot = ((z*uz + y*uy) + x*ux) in f32 SSE. Returns al = 1 when EXTRA < up_dot < maxSlopeCosine, else 0.
+#   With add: the vector grows through 0x88CF20 only when count == capacity (not run here: capacity is 16 and count at most 8,
+#   the bump model cannot grow a block it did not allocate); the copy at element count (0x42C800, run by the emulator) gets
+#   plane + up * (-0.0 - up_dot) in f32 (the up_dot at [E+8] after the push of esi), its length2 = ((z*z + y*y) + x*x) in f32,
+#   scale = 1 / sqrt(length2) in x87 (0x401740 then fdivr, stored as one float), or 0 when length2 is 0 or NaN, and the
+#   four lanes are multiplied by the scale (f32). The count word goes up by one.
+#   Output compared: eax (the return), the vector's words (data, count, capacity), and the element array.
+args:
+  - {name: maxslope, kind: f32, min: 0, max: 1}
+  - {name: vec, kind: inout, size: 12, fields: [
+      {name: data, offset: 0, kind: ptr, to: arr},
+      {name: count, offset: 4, kind: int, min: 0, max: 8},
+      {name: cap, offset: 8, kind: int, min: 16, max: 16}]}
+  - {name: arr, kind: heap, size: 0x240, fields: [
+      {name: e0x, offset: 0x00, kind: f32, min: -1, max: 1},
+      {name: e0y, offset: 0x04, kind: f32, min: -1, max: 1},
+      {name: e0z, offset: 0x08, kind: f32, min: -1, max: 1},
+      {name: e0w, offset: 0x0C, kind: f32, min: -1, max: 1},
+      {name: e1x, offset: 0x40, kind: f32, min: -1, max: 1},
+      {name: e1y, offset: 0x44, kind: f32, min: -1, max: 1},
+      {name: e1z, offset: 0x48, kind: f32, min: -1, max: 1},
+      {name: e1w, offset: 0x4C, kind: f32, min: -1, max: 1},
+      {name: e2x, offset: 0x80, kind: f32, min: -1, max: 1},
+      {name: e2y, offset: 0x84, kind: f32, min: -1, max: 1},
+      {name: e2z, offset: 0x88, kind: f32, min: -1, max: 1},
+      {name: e2w, offset: 0x8C, kind: f32, min: -1, max: 1},
+      {name: e3x, offset: 0xC0, kind: f32, min: -1, max: 1},
+      {name: e3y, offset: 0xC4, kind: f32, min: -1, max: 1},
+      {name: e3z, offset: 0xC8, kind: f32, min: -1, max: 1},
+      {name: e3w, offset: 0xCC, kind: f32, min: -1, max: 1},
+      {name: e4x, offset: 0x100, kind: f32, min: -1, max: 1},
+      {name: e4y, offset: 0x104, kind: f32, min: -1, max: 1},
+      {name: e4z, offset: 0x108, kind: f32, min: -1, max: 1},
+      {name: e4w, offset: 0x10C, kind: f32, min: -1, max: 1},
+      {name: e5x, offset: 0x140, kind: f32, min: -1, max: 1},
+      {name: e5y, offset: 0x144, kind: f32, min: -1, max: 1},
+      {name: e5z, offset: 0x148, kind: f32, min: -1, max: 1},
+      {name: e5w, offset: 0x14C, kind: f32, min: -1, max: 1},
+      {name: e6x, offset: 0x180, kind: f32, min: -1, max: 1},
+      {name: e6y, offset: 0x184, kind: f32, min: -1, max: 1},
+      {name: e6z, offset: 0x188, kind: f32, min: -1, max: 1},
+      {name: e6w, offset: 0x18C, kind: f32, min: -1, max: 1},
+      {name: e7x, offset: 0x1C0, kind: f32, min: -1, max: 1},
+      {name: e7y, offset: 0x1C4, kind: f32, min: -1, max: 1},
+      {name: e7z, offset: 0x1C8, kind: f32, min: -1, max: 1},
+      {name: e7w, offset: 0x1CC, kind: f32, min: -1, max: 1}]}
+  - {name: up, kind: in, reg: edi, size: 16, fields: [
+      {name: ux, offset: 0, kind: f32, min: 0, max: 1},
+      {name: uy, offset: 4, kind: f32, min: 0, max: 1},
+      {name: uz, offset: 8, kind: f32, min: 0, max: 1},
+      {name: uw, offset: 12, kind: f32, min: -1, max: 1}]}
+  - {name: index, kind: int, reg: eax, min: 0, max: 7}
+  - {name: add, kind: int, min: 0, max: 1}
+capture: [eax, out:vec, out:arr]
+generate: {seed: 1, count: 400, edges: false}
