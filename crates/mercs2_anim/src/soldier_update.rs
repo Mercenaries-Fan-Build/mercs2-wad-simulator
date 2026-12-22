@@ -1087,4 +1087,48 @@ mod fn_vectors {
             assert_eq!(band as u32, c.output_u32(0), "case {}: speed {:?}", c.index, c.input_f32(1));
         }
     }
+
+    /// The exe's `0x740800` vectors (`tests/fn_vectors/00740800.yaml`): the track objects the exe writes are
+    /// `[0x11A0]`, `[0x11A4]` and `[0x11B4]` of the node, as captured after the call.
+    const VECTORS_AIM_OFF: &str = include_str!("../tests/fn_vectors/00740800.vec");
+
+    fn word_at(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes(b[off..off + 4].try_into().expect("4 bytes"))
+    }
+
+    /// `0x740800` (`aim_off`): track `+0x11A0` fades out (`start_fade_out`), tracks `+0x11A4` and `+0x11B4` fade in
+    /// (`start_fade_in`), each at [`AIM_RATE`]. Per row, the port's three tracks after the call hold the progress, rate and
+    /// flags the exe's objects hold after its call (the object's `+0x08`, `+0x0C`, `+0x1E`); the port writes no other
+    /// field of them (`eased` and `weight` are compared with their values before the call). Branches: each track's
+    /// bit 0x08 set and clear (the spec's random rows cover both).
+    #[test]
+    fn fn_00740800_aim_off_fades_the_three_tracks() {
+        let v = Vectors::parse(VECTORS_AIM_OFF).expect("the vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00740800"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert!(!v.cases.is_empty());
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let mut node = LandMovement::new(0).expect("a stance node");
+            let words = [0x11A0_u32, 0x11A4, 0x11B4];
+            for (k, &word) in words.iter().enumerate() {
+                let obj = &c.inputs[k + 1];
+                let t = node.track(word).expect("a track");
+                t.progress = f32::from_bits(word_at(obj, 8));
+                t.rate = f32::from_bits(word_at(obj, 12));
+                t.flags = obj[30];
+            }
+            let before: Vec<_> = words.iter().map(|&w| node.track_of(w).expect("a track").clone()).collect();
+            node.aim_off().expect("aim_off");
+            for (k, &word) in words.iter().enumerate() {
+                let out = &c.outputs[k];
+                let t = node.track_of(word).expect("a track");
+                assert_eq!(t.progress.to_bits(), word_at(out, 8), "case {} track +0x{word:X} progress", c.index);
+                assert_eq!(t.rate.to_bits(), word_at(out, 12), "case {} track +0x{word:X} rate", c.index);
+                assert_eq!(t.flags, out[30], "case {} track +0x{word:X} flags", c.index);
+                assert_eq!(t.eased.to_bits(), before[k].eased.to_bits(), "case {} track +0x{word:X} eased", c.index);
+                assert_eq!(t.weight.to_bits(), before[k].weight.to_bits(), "case {} track +0x{word:X} weight", c.index);
+            }
+        }
+    }
 }
