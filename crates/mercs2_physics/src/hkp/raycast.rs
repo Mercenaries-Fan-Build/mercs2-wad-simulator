@@ -2329,3 +2329,115 @@ mod fn_vectors {
         assert!(zero > 0 && one > 0 && between > 0, "zero ({zero}), one ({one}) and between ({between}) all occur");
     }
 }
+
+/// Review repair of p2_physics_3: the sphere shape's castRay wrapper `0x8A92E0` with its cast body `0x8A9370`.
+#[cfg(test)]
+mod fn_vectors_p2_physics_3 {
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn vec4_at(b: &[u8], off: usize) -> Vec4 {
+        core::array::from_fn(|k| f32::from_bits(word(b, off + 4 * k)))
+    }
+
+    fn is_nan_bits(w: u32) -> bool {
+        (w >> 23) & 0xFF == 0xFF && w & 0x007F_FFFF != 0
+    }
+
+    /// A signalling NaN: exponent all ones, mantissa not zero, top mantissa bit clear.
+    fn is_snan_bits(w: u32) -> bool {
+        is_nan_bits(w) && w & 0x0040_0000 == 0
+    }
+
+    /// The two NaN allowances of BRIEF_LANE, in one place. (1) The harness's emulator keeps a signalling NaN's bits through
+    /// `fld m32`, a real x87 quiets it (Intel manual, INFERRED) and the port follows the processor: on a row whose float
+    /// input holds a signalling NaN, the top mantissa bit of every NaN on both sides is set before comparing. (2) An invalid
+    /// operation gives 0xFFC00000 on x86 and 0x7FC00000 on the arm64 test machine for the same Rust: exactly that pair
+    /// (exe, port) compares equal. Nothing else is loosened.
+    fn same_bits(exe: u32, port: u32, snan_row: bool) -> bool {
+        let q = |w: u32| if snan_row && is_nan_bits(w) { w | 0x0040_0000 } else { w };
+        let (e, p) = (q(exe), q(port));
+        e == p || (e == 0xFFC0_0000 && p == 0x7FC0_0000)
+    }
+
+    /// The float words of a row's inputs that the exe reads: the sphere radius, the ray's two points (w lanes included, they
+    /// are interpolated on a hit) and the output's normal lanes and hit fraction.
+    fn snan_row(c: &Case) -> bool {
+        let (this, input, output) = (&c.inputs[2], &c.inputs[4], &c.inputs[5]);
+        is_snan_bits(word(this, 0x10)) || (0..8).any(|k| is_snan_bits(word(input, 4 * k))) || (0..5).any(|k| is_snan_bits(word(output, 4 * k)))
+    }
+
+    /// `0x008A92E0`, thiscall, `RET 0xC`: `castRay(this = sphere, hkBool* hit, input, output)`. The exe records two trace entries
+    /// in the TLS trace object (the vectors give the object at TLS slot 0x16, with room for both records or with `end` null) and
+    /// calls the cast body `0x8A9370` through `_CIsqrt` of the C runtime; the port's [`sphere_shape_cast_ray`] must give the same
+    /// answer byte, the same output normal, hit fraction, extraInfo, shapeKeys and shapeKeyIndex, and count the call in its trace.
+    /// The records themselves are compared on the exe's side only (the port keeps the call count, not the entries): the cursor
+    /// moves by 0x18 exactly when `end` leaves room, and the returned `eax` is the caller's hkBool pointer on every row.
+    #[test]
+    fn fn_008a92e0_sphere_cast_ray_answer_and_output() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/008a92e0.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x008a92e0"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let (mut hits, mut misses, mut snan, mut full, mut room) = (0usize, 0usize, 0usize, 0usize, 0usize);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let (this, input, output_in) = (&c.inputs[2], &c.inputs[4], &c.inputs[5]);
+            let sn = snan_row(c);
+            snan += usize::from(sn);
+            let sphere = SphereShape { radius: f32::from_bits(word(this, 0x10)) };
+            let ray = RayInput { from: vec4_at(input, 0), to: vec4_at(input, 0x10), filter_info: 0, filter: None };
+            let mut out = RayOutput {
+                normal: vec4_at(output_in, 0),
+                hit_fraction: f32::from_bits(word(output_in, 0x10)),
+                extra_info: word(output_in, 0x14),
+                shape_keys: core::array::from_fn(|k| word(output_in, 0x20 + 4 * k)),
+                shape_key_index: word(output_in, 0x40) as i32,
+            };
+            let mut trace = RayTrace::default();
+            let hit = sphere_shape_cast_ray(&sphere, &ray, &mut out, Some(&mut trace)).expect("the index is within the output's keys");
+            assert_eq!(trace.convex, 1, "case {}: the call is counted", c.index);
+            // The hkBool: its first byte is the answer, the other three keep the fill.
+            let exe_hit = &c.outputs[1];
+            assert_eq!(exe_hit[0], u8::from(hit), "case {}: answer; from {:?} to {:?} r {}", c.index, ray.from, ray.to, sphere.radius);
+            assert_eq!(&exe_hit[1..], &[0xCD, 0xCD, 0xCD], "case {}: the exe writes one byte", c.index);
+            if hit {
+                hits += 1;
+            } else {
+                misses += 1;
+            }
+            // The output block.
+            let exe_out = &c.outputs[2];
+            for k in 0..4 {
+                assert!(same_bits(word(exe_out, 4 * k), out.normal[k].to_bits(), sn), "case {}: normal lane {k}: exe {:#010x} port {:#010x}", c.index, word(exe_out, 4 * k), out.normal[k].to_bits());
+            }
+            assert!(same_bits(word(exe_out, 0x10), out.hit_fraction.to_bits(), sn), "case {}: hit fraction: exe {:#010x} port {:#010x}", c.index, word(exe_out, 0x10), out.hit_fraction.to_bits());
+            assert_eq!(word(exe_out, 0x14), out.extra_info, "case {}: extraInfo", c.index);
+            for k in 0..KEY_SLOTS {
+                assert_eq!(word(exe_out, 0x20 + 4 * k), out.shape_keys[k], "case {}: shapeKeys[{k}]", c.index);
+            }
+            assert_eq!(word(exe_out, 0x40) as i32, out.shape_key_index, "case {}: shapeKeyIndex", c.index);
+            // The exe's records: exactly when the cursor is below the end.
+            let (trace_in, trace_out) = (&c.inputs[0], &c.outputs[3]);
+            let (cur_in, end_in, cur_out) = (word(trace_in, 4), word(trace_in, 0xC), word(trace_out, 4));
+            // Each record is written when the cursor is below the end (unsigned), and moves it by 0xC.
+            let first = cur_in < end_in;
+            let second = first && cur_in + 0xC < end_in;
+            let expected = cur_in + 0xC * (u32::from(first) + u32::from(second));
+            assert_eq!(cur_out, expected, "case {}: records written", c.index);
+            if first {
+                room += 1;
+            } else {
+                full += 1;
+            }
+            assert_ne!(c.output_u32(0), 0, "case {}: eax is the hkBool pointer", c.index);
+        }
+        assert!(hits > 20 && misses > 20 && snan > 0 && full > 0 && room > 0, "hits {hits}, misses {misses}, signalling-NaN rows {snan}, trace full {full}, with room {room}");
+    }
+}
