@@ -215,6 +215,9 @@ impl AtmosphereRegions {
     /// A manager with no regions and no change made: retail's manager at start has no current
     /// setting (`+0x1C` and `+0x20` zero, PROVEN by `ws-light1/orig_mem.tsv` row 24, where
     /// `End(8)` runs with region key 0), and its look is the constructor's, [`Atmosphere::default`].
+    /// The object's state is `0x4EB1D0`'s (the static initialiser `0x4EB100` writes the same): `+0x10`
+    /// the blend duration 1.0 (`[0xB9B664]`), `+0x14` elapsed 0, `+0x18` interpolating off, `+0x1A`
+    /// immediate off, `+0x1C` / `+0x20` the current region key and setting name 0.
     pub fn empty() -> AtmosphereRegions {
         AtmosphereRegions {
             regions: Vec::new(),
@@ -224,7 +227,7 @@ impl AtmosphereRegions {
             current: (0, 0),
             from: None,
             to: Atmosphere::default(),
-            duration: 0.0,
+            duration: 1.0,
             elapsed: 0.0,
             interpolating: false,
             live: Atmosphere::default(),
@@ -515,6 +518,26 @@ impl AtmosphereRegions {
         };
         self.live.grain_scale = v;
         self.live.monochrome = GradientTable::lerp(&current, &GradientTable::identity(), (v * 2.0).clamp(0.0, 1.0));
+    }
+
+    /// The clock half of `0x4EB250`: the live look's time of day (`P+0`) moves by `time_speed · dt`
+    /// (`P+4`, `mulss` then `addss`) while the speed is above 0 (a speed of 0, below 0 or NaN leaves the
+    /// time). A result below 0 becomes 1.0 (`[0xB9B664]`), one above 1.0 becomes 0.0, anything else
+    /// (a NaN included) is stored as it is. The blend step `0x4EC400` that the exe runs first is
+    /// [`tick`](Self::tick).
+    pub fn advance_time(&mut self, dt: f32) {
+        let speed = self.live.time_speed;
+        if speed.is_nan() || speed <= 0.0 {
+            return;
+        }
+        let t = speed * dt + self.live.time;
+        self.live.time = if t < 0.0 {
+            1.0
+        } else if t > 1.0 {
+            0.0
+        } else {
+            t
+        };
     }
 
     fn blend_t(&self) -> f32 {
@@ -1408,5 +1431,148 @@ mod tests {
         assert_eq!(m.live().grain_scale, 0.25, "the blend does not write it");
         m.set_boundary_effect(0.5);
         assert!(near(entry(&m, 200), [200, 200, 200, 255]));
+    }
+}
+
+/// The atmosphere object's constructor `0x4EB1D0`, its static initialiser `0x4EB100` and the clock step `0x4EB250`
+/// against the exe's own bytes (`tests/fn_vectors/<va>.vec`, from the spec beside each).
+#[cfg(test)]
+mod fn_vectors_w_atmos {
+    use super::AtmosphereRegions;
+    use mercs2_formats::fn_vectors::{End, MarkKind, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// The bytes of the object that the port models, as the exe lays them out at `+0x10..+0x24`: the blend duration,
+    /// elapsed time, the interpolating byte (`+0x18`), the immediate byte (`+0x1A`) and the current region key and
+    /// setting (`+0x1C`, `+0x20`). `+0x19` has no port field: the exe's constructors write 0 there and the tests
+    /// assert that of the exe's bytes.
+    fn modelled(m: &AtmosphereRegions) -> [(usize, Vec<u8>); 6] {
+        [
+            (0x10, m.duration.to_bits().to_le_bytes().to_vec()),
+            (0x14, m.elapsed.to_bits().to_le_bytes().to_vec()),
+            (0x18, vec![u8::from(m.interpolating)]),
+            (0x1A, vec![u8::from(m.immediate)]),
+            (0x1C, m.current.0.to_le_bytes().to_vec()),
+            (0x20, m.current.1.to_le_bytes().to_vec()),
+        ]
+    }
+
+    fn check_object(case: u32, obj: &[u8], at: usize) {
+        let m = AtmosphereRegions::empty();
+        for (off, want) in modelled(&m) {
+            assert_eq!(&obj[at + off..at + off + want.len()], want.as_slice(), "case {case}: object +{off:#x}");
+        }
+        assert_eq!(obj[at + 0x19], 0, "case {case}: object +0x19");
+    }
+
+    fn all_zero(case: u32, what: &str, b: &[u8]) {
+        assert!(b.iter().all(|&x| x == 0), "case {case}: {what} is not zeroed by the exe");
+    }
+
+    /// `0x4EB1D0`, the object's constructor body (`ecx` the object, 0x30 bytes, random before): `+0x10` 1.0, `+0x14` 0.0,
+    /// the bytes `+0x18..+0x1A` 0, `+0x1C` and `+0x20` 0, and the globals `0xED3A00` / `0xED3900` (0x100 bytes each),
+    /// `0xED3B00` (8) and `0xED2AEC` (20) zeroed. Input 0 is the object. The port's [`AtmosphereRegions::empty`] holds the
+    /// first six; the globals have no port counterpart (the effect handles `0x4EC8B0` keeps and two buffers nothing in the
+    /// port reads) and are asserted zero of the exe only. The vtable word and `+4..+0xF` are not compared (no port field).
+    #[test]
+    fn fn_004eb1d0_atmosphere_object_constructor() {
+        let v = load(include_str!("../tests/fn_vectors/004eb1d0.vec"), "0x004eb1d0");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len() - ok.len()), (37, 0));
+        for c in ok {
+            check_object(c.index, &c.outputs[0], 0);
+            assert_eq!(word(&c.outputs[0], 0), 0x00BB_13DC, "case {}: vtable", c.index);
+            all_zero(c.index, "0xED3A00", &c.outputs[1]);
+            all_zero(c.index, "0xED3900", &c.outputs[2]);
+            all_zero(c.index, "0xED3B00", &c.outputs[3]);
+            all_zero(c.index, "0xED2AEC", &c.outputs[4]);
+        }
+    }
+
+    /// `0x4EB100`, the static initialiser of the object at `0x14B7E7C`: the same fields as `0x4EB1D0` on the global (vtable
+    /// `0xBB13FC`), the flags byte `+4` masked with `0xFC`, and the same globals zeroed; returns the object's address.
+    /// Output 0 is `eax`, 1 the object's 0x24 bytes, 2..5 the four globals. The flags byte is checked against the input
+    /// byte (input 0 holds the object before).
+    #[test]
+    fn fn_004eb100_atmosphere_object_static_init() {
+        let v = load(include_str!("../tests/fn_vectors/004eb100.vec"), "0x004eb100");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len() - ok.len()), (37, 0));
+        for c in ok {
+            assert_eq!(c.output_u32(0), 0x014B_7E7C, "case {}: eax", c.index);
+            check_object(c.index, &c.outputs[1], 0x14B_7E7C - 0x14B_7E7C);
+            assert_eq!(word(&c.outputs[1], 0), 0x00BB_13FC, "case {}: vtable", c.index);
+            assert_eq!(c.outputs[1][4], c.inputs[0][4] & 0xFC, "case {}: flags byte", c.index);
+            all_zero(c.index, "0xED3A00", &c.outputs[2]);
+            all_zero(c.index, "0xED3900", &c.outputs[3]);
+            all_zero(c.index, "0xED3B00", &c.outputs[4]);
+            all_zero(c.index, "0xED2AEC", &c.outputs[5]);
+        }
+    }
+
+    /// An invalid operation gives `0xFFC00000` on x86 and `0x7FC00000` on this arm64 host for the same Rust: exactly that
+    /// pair compares equal, nothing else.
+    fn same_float(rust: f32, exe_bits: u32) -> bool {
+        rust.to_bits() == exe_bits || (exe_bits == 0xFFC0_0000 && rust.to_bits() == 0x7FC0_0000)
+    }
+
+    /// `0x4EB250`, the clock half: the live time `P+0` moves by `P+4 · dt` while the speed is above 0, below 0 becomes 1.0,
+    /// above 1.0 becomes 0.0 ([`AtmosphereRegions::advance_time`]). Input 0 is `dt`, 3 the live params block `L` (time at
+    /// `+0x10`, speed at `+0x14`), 2 the manager whose `+0x104` word is `L` (0: the exe does nothing); output 0 is `L` after.
+    /// Every other byte of `L` is the same after as before, and the speed is unchanged. The rows the file marks as two NaN
+    /// operands of different payloads (SSE keeps the first, the emulator the larger significand) are counted and not compared.
+    #[test]
+    fn fn_004eb250_atmosphere_clock_step() {
+        let v = load(include_str!("../tests/fn_vectors/004eb250.vec"), "0x004eb250");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len() - ok.len()), (184, 0));
+        let (mut compared, mut nulls, mut moved, mut wrapped_low, mut wrapped_high, mut held) = (0, 0, 0, 0, 0, 0);
+        for c in ok {
+            if v.marks(c.index).iter().any(|m| m.kind == MarkKind::SseTwoNans) {
+                continue;
+            }
+            let (dt, mgr, before, after) = (c.input_f32(0), &c.inputs[2], &c.inputs[3], &c.outputs[0]);
+            let mut m = AtmosphereRegions::empty();
+            m.live.time = f32::from_bits(word(before, 0x10));
+            m.live.time_speed = f32::from_bits(word(before, 0x14));
+            if word(mgr, 0x104) != 0 {
+                m.advance_time(dt);
+            } else {
+                nulls += 1;
+            }
+            assert!(same_float(m.live.time, word(after, 0x10)), "case {}: time rust {:#010x} exe {:#010x}", c.index, m.live.time.to_bits(), word(after, 0x10));
+            assert_eq!(word(after, 0x14), word(before, 0x14), "case {}: speed", c.index);
+            for w in (0..16).filter(|&w| w != 4) {
+                assert_eq!(word(after, 4 * w), word(before, 4 * w), "case {}: word {w} of L changed", c.index);
+            }
+            compared += 1;
+            let (t0, speed, t1) = (f32::from_bits(word(before, 0x10)), f32::from_bits(word(before, 0x14)), f32::from_bits(word(after, 0x10)));
+            if word(mgr, 0x104) != 0 {
+                if t1 == 1.0 && speed > 0.0 && t0 != 1.0 {
+                    wrapped_low += 1;
+                } else if t1 == 0.0 && speed > 0.0 && t0 != 0.0 {
+                    wrapped_high += 1;
+                } else if t1.to_bits() != t0.to_bits() {
+                    moved += 1;
+                } else {
+                    held += 1;
+                }
+            }
+        }
+        assert!(compared > 100 && nulls > 0 && moved > 0 && wrapped_low > 0 && wrapped_high > 0 && held > 0,
+            "compared {compared} null {nulls} moved {moved} low {wrapped_low} high {wrapped_high} held {held}");
     }
 }
