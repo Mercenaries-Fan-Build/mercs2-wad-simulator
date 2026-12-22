@@ -1,0 +1,21 @@
+name: "0x6CD120 roster teardown (drain answers [0])"
+function: 0x006cd120
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# ecx = the roster. alloca 0x12000 (0x9EE850, runs as it is). 0x60CE20(buf, 0x100, [this+0x18]) (stub, stdcall, answers [0] in order)
+# until it answers 0; each positive count n: 0x6B3CF0 (ecx = this+0x14, eax = entry, edi = n .. 1; stub); then 0x60CFC0(&this+0x18)
+# (stub), 0x5ED390 (edi = &this+0x1C; stub), 0x6CD6D0(this) (runs as it is: 0x6CDAF0 is a stub answering 0, so no Lua), then
+# [+0x1C] = [+0x18] = 0 and [+0x20..+0x30] = 0. The entry bytes are the 0x60CE20 stub's (nothing written) and are not compared.
+stubs:
+  - {name: drain, convention: stdcall, args: [{name: buf}, {name: cap}, {name: handle}], returns: [0], at: 0x0060CE20}
+  - {name: dispatch, convention: cdecl, args: [{name: c, reg: ecx}, {name: e, reg: eax}, {name: n, reg: edi}], returns: 0, at: 0x006B3CF0}
+  - {name: release, convention: stdcall, args: [{name: slot, bytes: 4}], returns: 0, at: 0x0060CFC0}
+  - {name: rel5ed, convention: cdecl, args: [{name: p, reg: edi, bytes: 4}], returns: 0, at: 0x005ED390}
+  - {name: getp, convention: cdecl, args: [{name: idx}], returns: 0, at: 0x006CDAF0}
+args:
+  - {name: self, kind: this, size: 0xCC}
+capture: [this, calls]
+cases:
+  - {}
+generate: {seed: 0x6CD120, count: 4, edges: true}
