@@ -1,0 +1,55 @@
+name: RuntimeSpawner::in_active_range, FUN_004E38D0 (the spawner's SpawnerRadiusType test against the anchors)
+function: 0x004e38d0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: eax = the position (3 f32: x at +0, y at +4, z at +8, the position the callees read through EAX), edx = the
+#   spawner block (0x94 bytes): ActiveRadius [edx+0x74] (f32), SpawnerRadiusType [edx+0x88] (u8). ecx is saved and restored.
+# Writes nothing in the block. Returns AL (MOV EAX,1 / XOR EAX,EAX / the JC results): the spec compares AL.
+# Radius: r2 = ActiveRadius * ActiveRadius (0x4E38F8 MULSS XMM6,XMM6), kept at [esp] over the calls.
+# Type 0 (CL = 0, 0x4E38DF): returns 1 (HIBERNATION). Other values index the jump table at 0x004E3960 (read in the image):
+#   1 CAMERA_2D -> call 0x505D20 (flat min over the cameras list); return r2 >= min (JC on r2 < min).
+#   2 CAMERA_3D -> call 0x5059A0 (a SecuROM slot `JMP [0x024557AC]`); return r2 >= min.
+#   3 PLAYER_2D -> call 0x505830 (flat min over the players list); return r2 >= min.
+#   4 PLAYER_3D -> call 0x505650 (3D min over the players list); return r2 >= min.
+#   5 INVERSE_CAMERA_2D -> call 0x505D20; return min >= r2 (0x4E3941 COMISS XMM0,XMM6, JC -> 0).
+#   6 INVERSE_CAMERA_3D -> call 0x5059A0; return min >= r2.
+#   other (7..255): return r2 >= 0.0 (the default at 0x4E391E with XMM0 = 0.0).
+# The min starts at the value of XMM0, which the caller set to 0.0 (XORPS at 0x4E38EC): an empty list gives min 0.
+# The lists: the cameras list is the anchors at 0x01796530 (count DAT_01175D80, 3 f32 per anchor, from entry 0); the players
+#   list starts at 0x01796554 (entry 3, count DAT_01175D8C). Both counts are the exe's globals (0x01175D80 and 0x01175D8C).
+# The 2D distance is dx^2 + dz^2; the 3D distance is (dx^2 + dz^2) + dy^2 in that order (0x505650 at 0x505650..; the thunk body
+#   0x50D95B -> 0x5059A6 computes the same order). The min keeps the first value and replaces it only by a strictly smaller
+#   one (`if (new < cur)`), so a NaN first value stays the min.
+# The thunk: the slot 0x024557AC is set at runtime to 0x0050D95B (the dumps' census: `native 0x0050D95B`); its body
+#   (dump-disasm of chris-jacobs-mid-mission.dmp at 0x50D95B) loads the count from `[0x69B791] ^ [0x245AE24]` = 0x01175D80
+#   (the image bytes 25 e4 f6 45 and a5 b9 e1 44 XOR to 0x01175D80) and then runs the 3D cameras min. The poke below sets
+#   that slot before every case.
+# Calls: 0x505D20, 0x505830, 0x505650 and the thunk. None of them is on the lane's list; the harness runs them as they are.
+poke: [{address: 0x024557AC, bytes: "5bd95000"}]
+args:
+  - {name: pos, kind: in, size: 12, reg: eax, fields: [{name: x, offset: 0, kind: f32, min: -100, max: 100}, {name: y, offset: 4, kind: f32, min: -100, max: 100}, {name: z, offset: 8, kind: f32, min: -100, max: 100}]}
+  - {name: self, kind: this, size: 148, fill: 0xA5, reg: edx, fields: [{name: active_radius, offset: 0x74, kind: f32, min: 0, max: 100}, {name: radius_type, offset: 0x88, kind: u8}]}
+  - {name: cameras_n, kind: global, address: 0x01175D80, size: 4, fields: [{name: n, offset: 0, kind: int, min: 0, max: 4}]}
+  - {name: players_n, kind: global, address: 0x01175D8C, size: 4, fields: [{name: n, offset: 0, kind: int, min: 0, max: 4}]}
+  - {name: anchors, kind: global, address: 0x01796530, size: 96, fields: [{name: a0x, offset: 0, kind: f32, min: -100, max: 100}, {name: a0y, offset: 4, kind: f32, min: -100, max: 100}, {name: a0z, offset: 8, kind: f32, min: -100, max: 100}, {name: a1x, offset: 12, kind: f32, min: -100, max: 100}, {name: a1y, offset: 16, kind: f32, min: -100, max: 100}, {name: a1z, offset: 20, kind: f32, min: -100, max: 100}, {name: a2x, offset: 24, kind: f32, min: -100, max: 100}, {name: a2y, offset: 28, kind: f32, min: -100, max: 100}, {name: a2z, offset: 32, kind: f32, min: -100, max: 100}, {name: a3x, offset: 36, kind: f32, min: -100, max: 100}, {name: a3y, offset: 40, kind: f32, min: -100, max: 100}, {name: a3z, offset: 44, kind: f32, min: -100, max: 100}, {name: a4x, offset: 48, kind: f32, min: -100, max: 100}, {name: a4y, offset: 52, kind: f32, min: -100, max: 100}, {name: a4z, offset: 56, kind: f32, min: -100, max: 100}, {name: a5x, offset: 60, kind: f32, min: -100, max: 100}, {name: a5y, offset: 64, kind: f32, min: -100, max: 100}, {name: a5z, offset: 68, kind: f32, min: -100, max: 100}, {name: a6x, offset: 72, kind: f32, min: -100, max: 100}, {name: a6y, offset: 76, kind: f32, min: -100, max: 100}, {name: a6z, offset: 80, kind: f32, min: -100, max: 100}, {name: a7x, offset: 84, kind: f32, min: -100, max: 100}, {name: a7y, offset: 88, kind: f32, min: -100, max: 100}, {name: a7z, offset: 92, kind: f32, min: -100, max: 100}]}
+capture: [this, eax, "mem:0x01175D80:4"]
+# Explicit cases. A 2D distance of 25 (anchor (3, 0, 4)) against ActiveRadius 5 (r2 = 25) is the inclusive edge.
+# Anchor 3 at (3, 4, 4): flat 25, 3D 41, for the players list (entry 3).
+# A NaN first anchor: the exe's min stays NaN (`if (new < cur)` never replaces it).
+cases:
+  - {pos: {x: 0, y: 0, z: 0}, self: {active_radius: 5, radius_type: 1}, cameras_n: {n: 1}, anchors: {a0x: 3, a0y: 0, a0z: 4}}
+  - {pos: {x: 0, y: 0, z: 0}, self: {active_radius: 5, radius_type: 2}, cameras_n: {n: 1}, anchors: {a0x: 3, a0y: 0, a0z: 4}}
+  - {pos: {x: 0, y: 0, z: 0}, self: {active_radius: 5, radius_type: 5}, cameras_n: {n: 1}, anchors: {a0x: 3, a0y: 0, a0z: 4}}
+  - {pos: {x: 0, y: 0, z: 0}, self: {active_radius: 5, radius_type: 6}, cameras_n: {n: 1}, anchors: {a0x: 3, a0y: 0, a0z: 4}}
+  - {pos: {x: 0, y: 0, z: 0}, self: {active_radius: 5, radius_type: 3}, players_n: {n: 1}, anchors: {a3x: 3, a3y: 4, a3z: 4}}
+  - {pos: {x: 0, y: 0, z: 0}, self: {active_radius: 5, radius_type: 4}, players_n: {n: 1}, anchors: {a3x: 3, a3y: 4, a3z: 4}}
+  - {pos: {x: 0, y: 0, z: 0}, self: {active_radius: 5, radius_type: 0}}
+  - {pos: {x: 0, y: 0, z: 0}, self: {active_radius: 5, radius_type: 7}}
+  - {pos: {x: 0, y: 0, z: 0}, self: {active_radius: 5, radius_type: 1}, cameras_n: {n: 0}}
+  - {pos: {x: 0, y: 0, z: 0}, self: {active_radius: 5, radius_type: 5}, cameras_n: {n: 0}}
+  - {pos: {x: 0, y: 0, z: 0}, self: {active_radius: 5, radius_type: 4}, players_n: {n: 0}}
+  - {pos: {x: 0, y: 0, z: 0}, self: {active_radius: 5, radius_type: 1}, cameras_n: {n: 2}, anchors: {a0x: "nan", a0y: 0, a0z: 0, a1x: 0, a1y: 0, a1z: 0}}
+  - {pos: {x: 0, y: 0, z: 0}, self: {active_radius: 5, radius_type: 2}, cameras_n: {n: 2}, anchors: {a0x: "nan", a0y: 0, a0z: 0, a1x: 0, a1y: 0, a1z: 0}}
+  - {pos: {x: 0, y: 0, z: 0}, self: {active_radius: 5, radius_type: 3}, players_n: {n: 2}, anchors: {a3x: "nan", a3y: 0, a3z: 0, a4x: 0, a4y: 0, a4z: 0}}
+generate: {seed: 31, count: 300, edges: false}
