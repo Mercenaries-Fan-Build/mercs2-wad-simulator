@@ -1,0 +1,20 @@
+name: "0x6CDFA0 entity table holder: free (no table at +0x1C)"
+function: 0x006cdfa0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# [this+0x1C] = 0: only [this+0x18] byte = 0, [this+0x14] = 0, [this+0x1C] = 0 are written; no call.
+stubs:
+  - {name: free, convention: cdecl, args: [{name: p, reg: esi}], returns: 0, at: 0x0084ACD0}
+args:
+  - name: self
+    kind: this
+    size: 0x20
+    fields:
+      - {name: w14, offset: 0x14, kind: int}
+      - {name: b18, offset: 0x18, kind: u8}
+      - {name: w1c, offset: 0x1C, kind: int, min: 0, max: 0, default: 0}
+capture: [this, calls]
+cases:
+  - {}
+generate: {seed: 0x6CDFA1, count: 4, edges: false}
