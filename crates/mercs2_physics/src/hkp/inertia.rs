@@ -1138,8 +1138,8 @@ mod tests {
 #[cfg(test)]
 mod fn_vectors {
     use super::{
-        aabb, box_properties, collision_spheres, finish, rotate_tensor, scale, scale_properties, shift_from_center, shift_to_center,
-        sphere, Dwords, Integrals, Mat34, MassProperties,
+        aabb, box_properties, collision_spheres, convex_vertices, finish, rotate_tensor, scale, scale_properties, shift_from_center,
+        shift_to_center, sphere, Dwords, Integrals, Mat34, MassProperties,
     };
     use mercs2_formats::fn_vectors::{End, Vectors};
 
@@ -1509,5 +1509,29 @@ mod fn_vectors {
             compare(&port, &c.outputs[1], &input_words, &float_offsets, c.index);
         }
         assert!(written > 0, "some case writes a box");
+    }
+
+    /// `0x948870` (`convex_vertices`), the refusal path only. The exe refuses when its mass is not above 0 (`fcomp` of 0
+    /// with the mass, `test ah, 1`, `jnz 0x948889` at 0x948875..0x94887E): it returns EAX = 1 and writes nothing to
+    /// `out`. The port returns `None`. The rows whose mass is above 0 end `left` at the allocator (`import:allocator`)
+    /// and are not compared here: the 103 returned rows must be exactly the refusals, each compared on EAX, on the
+    /// untouched `out` and on the port's `None`.
+    #[test]
+    fn fn_00948870_convex_vertices_refusal() {
+        let v = load(include_str!("../../tests/fn_vectors/00948870.vec"), "0x00948870");
+        let refused: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(refused.len(), 103, "the refusal rows of the vectors file");
+        for c in refused {
+            let word = |b: &[u8]| u32::from_le_bytes(b[..4].try_into().expect("a 4-byte value"));
+            let (stride, n) = (word(&c.inputs[1]) as usize, word(&c.inputs[2]) as usize);
+            let mass = f32::from_bits(word(&c.inputs[3]));
+            assert!(!(mass > 0.0), "case {}: a returned row has a mass above 0", c.index);
+            let points: Vec<[f32; 4]> = (0..n)
+                .map(|i| core::array::from_fn(|k| f32_at(&c.inputs[0], i * stride + 4 * k)))
+                .collect();
+            assert!(matches!(convex_vertices(&points, mass), Ok(None)), "case {}: the port does not refuse mass {mass}", c.index);
+            assert_eq!(word(&c.outputs[0]), 1, "case {}: EAX on the refusal", c.index);
+            assert!(c.outputs[1].iter().all(|&b| b == 0xCD), "case {}: the exe writes out on the refusal", c.index);
+        }
     }
 }
