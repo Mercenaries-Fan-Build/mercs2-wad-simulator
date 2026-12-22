@@ -191,7 +191,7 @@ fn ctor_bytes(before: &[u8], c: &FrameController) -> Vec<u8> {
     put(&mut b, 0x10, c.margin_b.to_bits());
     put(&mut b, 0x14, c.wait_fewer.to_bits());
     put(&mut b, 0x18, c.wait_more.to_bits());
-    b[0x1C] = u8::from(c.strict);
+    b[0x1C] = c.strict;
     let mut ring = ring_of(&b[0x20..0xB8]);
     ring.dirty = c.ring.dirty;
     ring.sum = c.ring.sum;
@@ -208,27 +208,21 @@ fn ctor_bytes(before: &[u8], c: &FrameController) -> Vec<u8> {
 }
 
 /// `0x4F4B30`, `FrameController::new`: the object is `edi`, the eight arguments are on the stack. The exe stores the low byte
-/// of the last argument; the port holds that byte as a flag, so the byte compares as zero or not (and as the byte when it is
-/// 0 or 1, which is all the caller `0x4F55D1` passes).
+/// of the last argument, and so does the port (`strict` is a `u8`).
 #[test]
 fn fn_004f4b30_controller_new() {
     let v = support::load(include_str!("fn_vectors/004f4b30.vec"), "0x004f4b30");
     for c in support::all_returned(&v, 45) {
         let before = &c.inputs[0];
-        let strict = c.input_u32(8);
-        let ctrl = FrameController::new(c.input_u32(1) as i32, c.input_u32(2) as i32, c.input_u32(3) as i32, [c.input_f32(4), c.input_f32(5)], [c.input_f32(6), c.input_f32(7)], strict & 0xFF != 0);
-        let after = &c.outputs[0];
+        let ctrl = FrameController::new(c.input_u32(1) as i32, c.input_u32(2) as i32, c.input_u32(3) as i32, [c.input_f32(4), c.input_f32(5)], [c.input_f32(6), c.input_f32(7)], (c.input_u32(8) & 0xFF) as u8);
         let want = ctor_bytes(before, &ctrl);
-        let mut got = after.clone();
-        assert_eq!(got[0x1C] != 0, strict & 0xFF != 0, "case {} the strict byte", c.index);
-        got[0x1C] = u8::from(got[0x1C] != 0);
-        assert_eq!(got, want, "case {} the object after the constructor", c.index);
+        assert_eq!(&c.outputs[0], &want, "case {} the object after the constructor", c.index);
     }
 }
 
 /// A controller from the first `0x218` bytes of an object: the history holds its first 40 pairs.
 fn controller_of(b: &[u8]) -> FrameController {
-    let mut c = FrameController::new(word(b, 0) as i32, word(b, 4) as i32, word(b, 8) as i32, [f(b, 0xC), f(b, 0x10)], [f(b, 0x14), f(b, 0x18)], b[0x1C] != 0);
+    let mut c = FrameController::new(word(b, 0) as i32, word(b, 4) as i32, word(b, 8) as i32, [f(b, 0xC), f(b, 0x10)], [f(b, 0x14), f(b, 0x18)], b[0x1C]);
     c.ring = ring_of(&b[0x20..0xB8]);
     c.steps = word(b, 0xB8) as i32;
     c.base_steps = word(b, 0xBC) as i32;
@@ -262,7 +256,7 @@ fn bytes_of(c: &FrameController, before: &[u8]) -> Vec<u8> {
 fn fn_004f4bc0_controller_update() {
     let v = support::load(include_str!("fn_vectors/004f4bc0.vec"), "0x004f4bc0");
     let (mut moved, mut waited, mut skipped) = (0, 0, 0);
-    for c in support::returned_after_the_first(&v, 203) {
+    for c in support::returned_after_the_first(&v, 206) {
         let before = &c.inputs[0];
         let mut ctrl = controller_of(before);
         let (dt, steps) = (c.input_f32(1), c.input_u32(2) as i32);
