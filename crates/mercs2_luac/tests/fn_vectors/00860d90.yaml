@@ -1,0 +1,51 @@
+# FUN_00860D90 (pc-v10, 0x860D90..0x860E1B): `luaB_pairs` (lbaselib.c; `static` there, reached through `_G.pairs`).
+#   luaL_checktype(L, 1, LUA_TTABLE); lua_pushvalue(L, lua_upvalueindex(1)); lua_pushvalue(L, 1); lua_pushnil(L); return 3;
+# cdecl, one stack argument L; `ret` pops 0 (PROVEN, disassembly). Reads L+8 top, L+0xC base, L+0x14 ci, ci+4 func,
+# *func the closure, closure+7 nupvalues (>= 1: upvalue 0 at closure+0x14, else the nil object 0xB9228C), then pushes.
+# The checktype is inlined: `base >= top` (no argument), base == nil object, or tag != 5 calls 0x85F050 (luaL_typerror,
+# EAX = L, EDI = narg = 1, stack argument = the type name string "table", PTR 0xB920E8); the real one never returns, the stub
+# does and the row's later words are not compared (the test compares the recorded call only).
+# Cases: 0 a table (the three pushes, return 3); 1..5 nil, number, function, string, boolean (typerror). The no-argument branch
+# is `00860d90_noarg.yaml`. The closure with no upvalue (nupvalues 0 -> nil object) is not a state `pairs` is ever called in
+# (it is made with one upvalue by base_open) and is not a case.
+function: 0x00860d90
+name: fn_00860d90
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: typerror
+    convention: cdecl
+    args: [{name: L, reg: eax}, {name: narg, reg: edi}, {name: tname, bytes: 8}]
+    returns: 0
+    at: 0x0085f050
+args:
+  - name: L
+    kind: inout
+    size: 0x80
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x08}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+  - {name: ci, kind: heap, size: 0x20, fields: [{name: func, offset: 4, kind: ptr, to: fnv}]}
+  - {name: fnv, kind: heap, size: 0x10, fields: [{name: clo, offset: 0, kind: ptr, to: clo}, {name: tag, offset: 4, kind: int, default: 6, edges: none}]}
+  - name: clo
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: nups, offset: 7, kind: u8, default: 1, edges: none}
+      - {name: up0, offset: 0x14, kind: int, default: 0x0e00beef, edges: none}
+      - {name: up0tag, offset: 0x18, kind: int, default: 6, edges: none}
+  - name: stk
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: v0, offset: 0, kind: int, default: 0x0e00a000, edges: none}
+      - {name: t0, offset: 4, kind: int, default: 5, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {}
+  - {stk: {t0: 0}}
+  - {stk: {t0: 3}}
+  - {stk: {t0: 6}}
+  - {stk: {t0: 4}}
+  - {stk: {t0: 1}}
