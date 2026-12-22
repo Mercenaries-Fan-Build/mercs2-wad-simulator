@@ -1,0 +1,45 @@
+name: the hibernation grid slot rewrite, 0x5180A0 (FUN_005180A0), the same-cell arm of HibernationGrid::moved
+function: 0x005180a0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Instructions read this session (ghidra_disassemble, pc-v10). Caller: 0x516FC1 in 0x516F00 only (xref), which pushes (cdecl, `add esp,0x10`):
+#   [esp+4] a pointer to the position word (the u32 `bx | bz << 8 | (r14 | yhi << 14) << 16` that 0x516B10 builds), [esp+8] the byte `ylo`,
+#   [esp+0xC] the word `base` (cvttss2si of the render radius), [esp+0x10] the byte `is_static`.
+# eax = the entity's SceneObject row: the word at +0x18, low 12 bits (`and eax,0xFFF`), is the index of the block holding its slot (0x5180A0..0x5180AF);
+#   the block is [0x1175DD8] + index * 0x1F0 (the pool the cell blocks come from, 0x5161E0). esi = the key.
+# Block: +0x00 u32 key[32], +0x80 byte state[32], +0xA0 u32 position word[32], +0x120 byte ylo[32], +0x140 3 bytes rings[32], +0x1A0 u16 base[32],
+#   +0x1E0 u32 static mask, +0x1E4 i16 count, +0x1E6 i16 the cell the chain is for, +0x1E8 next block.
+# The slot is the first j < count with key[j] == esi (0x5180B5..0x5180CC; a count <= 0 skips the loop and j = 0, a key not found leaves j = count).
+# Writes at slot j: [+0xA0+4j] = *qptr, [+0]+4j = esi, [+0x120+j] = ylo byte, [+0x1A0+2j] = base word, mask bit j := (flag byte != 0) (0x5180D4..0x518113).
+# Nothing else is read or written; the state byte and rings are not touched. A key not found writes slot `count`, past the entries: the port has no such slot
+# (HibernationGrid::moved returns for a key it does not hold), so the test compares the slots j < count only and the unchanged bytes.
+# Branches: found / not found (generated keys 256..259 against slot keys 256..259 over a count of 0..4: a count under the key's position or a key
+# the slots lack leaves it unfound), count <= 0 (the explicit -1 and 0 cases), flag zero / non-zero (generated).
+args:
+  - {name: ent, kind: inout, size: 0x20, reg: eax, fields: [{name: eword, offset: 0x18, kind: u16, min: 0, max: 0, default: 0, edges: bounded}]}
+  - {name: key, kind: int, reg: esi, min: 256, max: 259, edges: bounded}
+  - {name: qptr, kind: in, size: 4}
+  - {name: ylo, kind: int}
+  - {name: base, kind: int}
+  - {name: flag, kind: int}
+  - {name: g_pool, kind: global, address: 0x01175DD8, size: 4, fields: [{name: pool_p, offset: 0, kind: ptr, to: blk}]}
+  - {name: blk, kind: heap, size: 496, fields: [
+      {name: k0, offset: 0, kind: int, min: 256, max: 259, edges: bounded}, {name: k1, offset: 4, kind: int, min: 256, max: 259, edges: bounded},
+      {name: k2, offset: 8, kind: int, min: 256, max: 259, edges: bounded}, {name: k3, offset: 12, kind: int, min: 256, max: 259, edges: bounded},
+      {name: s0, offset: 0x80, kind: u8}, {name: s1, offset: 0x81, kind: u8}, {name: s2, offset: 0x82, kind: u8}, {name: s3, offset: 0x83, kind: u8},
+      {name: q0, offset: 0xA0, kind: int}, {name: q1, offset: 0xA4, kind: int}, {name: q2, offset: 0xA8, kind: int}, {name: q3, offset: 0xAC, kind: int},
+      {name: y0, offset: 0x120, kind: u8}, {name: y1, offset: 0x121, kind: u8}, {name: y2, offset: 0x122, kind: u8}, {name: y3, offset: 0x123, kind: u8},
+      {name: r0, offset: 0x140, kind: u16}, {name: r1, offset: 0x142, kind: u16}, {name: r2, offset: 0x144, kind: u16}, {name: r3, offset: 0x146, kind: u16},
+      {name: r4, offset: 0x148, kind: u16}, {name: r5, offset: 0x14A, kind: u16},
+      {name: b0, offset: 0x1A0, kind: u16}, {name: b1, offset: 0x1A2, kind: u16}, {name: b2, offset: 0x1A4, kind: u16}, {name: b3, offset: 0x1A6, kind: u16},
+      {name: mask, offset: 0x1E0, kind: int}, {name: cnt, offset: 0x1E4, kind: u16, min: 0, max: 4, default: 4, edges: bounded}]}
+capture: ["out:blk", "out:ent"]
+cases:
+  # a count of -1 and of 0: the loop is not entered, j = 0.
+  - {key: 256, blk: {cnt: 65535}}
+  - {key: 256, blk: {cnt: 0}}
+  # a block index with the state bits set above the 12: the `and eax,0xFFF` drops them.
+  - {ent: {eword: 0xF000}, key: 257}
+  - {ent: {eword: 0x3000}, key: 258, flag: 1}
+generate: {seed: 5180, count: 120, edges: false}
