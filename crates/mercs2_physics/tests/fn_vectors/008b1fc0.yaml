@@ -1,0 +1,40 @@
+# FUN_008B1FC0, the clean-up of agent2 #31 `hkpSphereSphereAgent` (vtable 0xB574E8 slot +0x1C; the bridge's destroy 0x8D1FC0 calls it with
+# the entry's island), thiscall, `ret 4`, ECX = this (+0 vtable, +8 owner = the contact manager, +0xC u16 contact point id, 0xFFFF = none),
+# stack (island). The port's item is `Agent2Instance::cleanup` (agent2.rs).
+# With an id (not 0xFFFF, a 16-bit compare): owner vtbl[+0x14](id zero-extended, island) (0x8B1FCD..0x8B1FDC) and id = 0xFFFF (0x8B1FDE).
+# Then, in every case, the destructor this.vtbl[0](1) (0x8B1FE5..0x8B1FED): the object's delete.
+# The owner's remove slot is a stub poked into the image at 0x00DFE880 (`ret 8`): it records its two arguments at S+0x34 and S+0x38 and
+# counts at S+0x3C; the destructor slot is a stub at 0x00DFE8C0 (`ret 4`): it records its argument at S+0x40 and counts at S+0x44
+# (S = 0x00DFE900).
+function: 0x008B1FC0
+name: fn_008b1fc0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00DFE880, bytes: "8B442404A334E9DF008B442408A338E9DF00FF053CE9DF00C20800"}
+  - {address: 0x00DFE8C0, bytes: "8B442404A340E9DF00FF0544E9DF00C20400"}
+args:
+  - {name: vt_owner, kind: heap, size: 0x20, fields: [
+      {name: remove, offset: 0x14, kind: int, edges: none, min: 0x00DFE880, max: 0x00DFE880, default: 0x00DFE880}]}
+  - {name: owner, kind: heap, size: 0x10, fields: [
+      {name: vtable, offset: 0, kind: ptr, to: vt_owner}]}
+  - {name: vt_self, kind: heap, size: 0x10, fields: [
+      {name: dtor, offset: 0, kind: int, edges: none, min: 0x00DFE8C0, max: 0x00DFE8C0, default: 0x00DFE8C0}]}
+  - {name: sink, kind: global, address: 0x00DFE900, size: 0x50}
+  - {name: self, kind: this, size: 0x10, fields: [
+      {name: vtable, offset: 0, kind: ptr, to: vt_self},
+      {name: owner, offset: 8, kind: ptr, to: owner},
+      {name: id, offset: 0xC, kind: u16, min: 0, max: 0xFFFF, default: 0xFFFF}]}
+  - {name: island, kind: in, size: 0x10}
+capture: ["mem:0x00DFE900:80", "out:self"]
+cases:
+  # 0: no id: no remove; the destructor runs with 1.
+  - {}
+  # 1: an id (5): the remove stub runs with (5, island) and the id becomes 0xFFFF; then the destructor.
+  - {self: {id: 5}}
+  # 2: the id 0: a valid id, removed.
+  - {self: {id: 0}}
+  # 3: the id 0xFFFE: removed.
+  - {self: {id: 0xFFFE}}
+generate: {seed: 35, count: 40, edges: true}
