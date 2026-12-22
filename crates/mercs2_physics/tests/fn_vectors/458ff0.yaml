@@ -1,0 +1,39 @@
+# Buoyancy flooding, 0x458FF0 (BuoyancyAction::flood in src/hkp/buoyancy.rs). cdecl by the drafter, but the decompile
+# (Ghidra FUN_00458ff0) is __fastcall: the object in edx, and no stack arguments (pops 0). The drafter's edi input is not
+# read by the code (the decompile has no edi), so it is not an argument here.
+#
+# What the exe reads and writes (decompile and disassembly, 0x458FF0..0x459080):
+#   dt = xmm6 (the float argument; `in_XMM6_Da` in the decompile). The timer at object +0x2B8 takes timer + dt, always.
+#   If sink (+0x2B4) <= timer: the records (+0x28 + 0x50 i) are ordered by their key (+0x4C + 0x50 i, the world y) with a
+#     bubble sort of at most n - 2 passes (n = +0x2A8); from the first record whose flood (+0x44 + 0x50 i) is not 1.0,
+#     each record's flood becomes clamp01(((avg(+0x2B0) * 0.25 + w) * rate(+0x2BC) * dt) * 0.2 + flood), w starting at 1
+#     and multiplied by falloff' = 1 / (falloff(+0x2C0) * 4 + 1) after each record.
+#   The constants are image values: 4.0 at 0xB97744, 0.2 at 0xB9854C, 1.0 at 0xB9B664, 0.25 at 0xBBC7EC (checked with
+#   ghidra_read_bytes on pc-v10); the pokes write those same bytes.
+#   The exe's record words written: flood only; the timer. Every other object word is compared to its input.
+#   n is bounded to 1..8: the one caller (BuoyancyAction::apply_with) calls flood only past its n >= 1 test, and 8 is
+#   RECORDS (the object's record array is 8 records long).
+function: 0x00458ff0
+name: fn_00458ff0
+convention: fastcall
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+allocator:
+  kind: bump
+  entries:
+    # 0x84AC20: size is the first stack argument (the entry's `mov ebp,[esp+0xc]` after two pushes), returns the block in eax, `ret`
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+    # 0x88CB70 thiscall(this, size, tag), `ret 8` (decompile FUN_0088cb70)
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    # 0x88CBD0 thiscall(this, ptr, size, tag), frees ptr (decompile FUN_0088cbd0)
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+poke: [{address: 0x00b97744, bytes: "00008040"}, {address: 0x00b9854c, bytes: "cdcc4c3e"}, {address: 0x00b9b664, bytes: "0000803f"}, {address: 0x00bbc7ec, bytes: "0000803e"}]
+args:
+  - {name: edx, kind: inout, size: 0x690, reg: edx, fields: [{name: f44, offset: 68, kind: f32, default: 0.0}, {name: f4c, offset: 76, kind: f32, default: 0.0}, {name: f94, offset: 148, kind: f32, default: 0.0}, {name: f9c, offset: 156, kind: f32, default: 0.0}, {name: fe4, offset: 228, kind: f32, default: 0.0}, {name: fec, offset: 236, kind: f32, default: 0.0}, {name: f134, offset: 308, kind: f32, default: 0.0}, {name: f13c, offset: 316, kind: f32, default: 0.0}, {name: f184, offset: 388, kind: f32, default: 0.0}, {name: f18c, offset: 396, kind: f32, default: 0.0}, {name: f1d4, offset: 468, kind: f32, default: 0.0}, {name: f1dc, offset: 476, kind: f32, default: 0.0}, {name: f224, offset: 548, kind: f32, default: 0.0}, {name: f22c, offset: 556, kind: f32, default: 0.0}, {name: f274, offset: 628, kind: f32, default: 0.0}, {name: f27c, offset: 636, kind: f32, default: 0.0}, {name: f2a8, offset: 680, kind: int, min: 1, max: 8, default: 1}, {name: f2b0, offset: 688, kind: f32, default: 0.0}, {name: f2b4, offset: 692, kind: f32, default: 0.0}, {name: f2b8, offset: 696, kind: f32, default: 0.0}, {name: f2bc, offset: 700, kind: f32, default: 0.0}, {name: f2c0, offset: 704, kind: f32, default: 0.0}]}
+  - {name: dt, kind: f32, reg: xmm6, default: 0.0}
+capture: ["out:edx"]
+cases:
+  - {}
+generate: {seed: 1, count: 200, edges: false}
