@@ -1,0 +1,40 @@
+# 0x744FD0: FootPlacement::update. thiscall (`ecx` = the foot-placement object, `eax` an int the body does not use as an input
+# (the callee `0x64A090` picks the handle from the live state), one stack float `dt`, `ret 4`).
+# Reads: +0x40 (target), +0x3C (offset), dt. Writes: +0x3C = clamp(target*dt*[0xB97744] + offset, [0xDFDCA4], [0xBBB99C]) (the
+#   image's constants: 4.0, -0.5, 0.5, checked against the image bytes); then +0x65 (the enabled byte, from `0x64A090` and the
+#   handle table), the position and orientation (+0x44..+0x63, from `0x665AF0`) and the stamp (+0x50). The callees' values are
+#   not part of the port item's arithmetic: this spec compares the offset and the enabled byte's source-free parts only.
+# Runs under the mid-mission dump (the handle table and the entity records are its live state): no pokes.
+function: 0x00744FD0
+name: fn_00744fd0_offset
+convention: thiscall
+fpu_cw: 0x027F
+libraries: [msvcr80.dll, d3dx9_36.dll]
+imports: auto
+slots: auto
+allocator:
+  kind: bump
+  entries:
+    # 0x84AC20: size is the first stack argument; returns the block in eax; the caller pops (cdecl).
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+    # 0x88CB70 thiscall(this, size, tag), `ret 8`.
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    # 0x88CBD0 thiscall(this, ptr, size, tag): frees ptr.
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+args:
+  - {name: ecx, kind: this, size: 0x70, fields: [{name: offset, offset: 60, kind: f32, default: 0.0}, {name: target, offset: 64, kind: f32, default: 0.0}, {name: stamp, offset: 80, kind: int, default: 0}]}
+  - {name: eax, kind: int, reg: eax, default: 0}
+  - {name: dt, kind: f32, default: 0.0}
+capture: ["out:ecx"]
+cases:
+  - {}
+  - {ecx: {offset: 0.25, target: 0.1}, dt: 0.5}
+  - {ecx: {offset: 0.4, target: 1.0}, dt: 0.5}
+  - {ecx: {offset: -0.4, target: -1.0}, dt: 0.5}
+  - {ecx: {offset: 0.1, target: 0.3}, dt: -0.2}
+  - {ecx: {offset: 0.5, target: 0.0}, dt: 0.0}
+  - {ecx: {offset: -0.5, target: 0.125}, dt: 1.0}
+  - {ecx: {offset: 0.0, target: "nan"}, dt: 0.5}
+  - {ecx: {offset: "nan", target: 0.2}, dt: 0.5}
+  - {ecx: {offset: 0.0, target: "inf"}, dt: 1.0}
+generate: {seed: 1, count: 60, edges: true}
