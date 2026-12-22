@@ -1,0 +1,23 @@
+# 0x7239A0 (the turret camera's water slot; thiscall, ecx = the camera, stack arg dt, ret 4).
+# Reads: dt through the x87 stack (fld [esp+4]; push ecx; fstp [esp]: a signalling NaN comes back quiet). Writes: [this+0x5FC]
+#   = +0.0 (xorps xmm0, xmm0; movss). Calls 0x714B80 (the water timers, thiscall, ecx = this, the stack arg dt, ret 4): a stub at its
+#   address records the call and the dt word. Returns nothing. Main thread, fpu_cw 0x027F (INFERRED, camera.rs).
+# Branches: none (straight line).
+function: 0x007239A0
+name: fn_007239a0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - {name: water, convention: thiscall, at: 0x00714B80, args: [{name: this}, {name: dt}], returns: 0}
+args:
+  - {name: this, kind: this, size: 0x620, fill: 0x00, fields: [{name: f5fc, offset: 0x5FC, kind: f32, min: -1000, max: 1000}]}
+  - {name: dt, kind: f32, min: -2, max: 2, default: 0.016}
+capture: ["out:this", calls]
+cases:
+  - {dt: 0.016}
+  - {dt: 0.0}
+  - {dt: -0.0}
+  - {dt: "nan"}
+  - {dt: "inf"}
+generate: {seed: 61, count: 60, edges: true}
