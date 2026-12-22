@@ -1,0 +1,23 @@
+name: "FUN_00471E30 (matrix_local_record): a matrix as the 12-word local record {t, 0, q, 1, 1, 1, 0}"
+function: 0x00471E30
+convention: cdecl
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x471E30..0x471EC4): one stack argument [ebp+8] = the matrix m (16 floats); ESI on entry = the output record
+#   (12 words). It calls 0x825B90 (EAX = m, EDI = a scratch the function sets, stack: out t at [esp+0xC], out q at [esp+0x20]), then
+#   writes t[0..3] to +0x00..+0x08, 0.0 to +0x0C, q to +0x10..+0x1C, [0xB9B664] (= 1.0) to +0x20..+0x28 and 0.0 to +0x2C.
+# 0x825B90 has no branch of its own; the rotation comes from 0x8231D0, whose four branches (trace above 0, or the largest diagonal 0, 1, 2)
+#   are reached by the explicit cases below: identity (trace 3), half turns about x, y and z (trace -1, diagonal maximum at 0, 1, 2), a zero
+#   row (1 / 0 = inf, 0 * inf = NaN) and scaled rows; then the seeded ones.
+# Writes: the 48-byte output only.
+args:
+  - {name: out, kind: out, reg: esi, size: 48}
+  - {name: m, kind: in, size: 64, fields: [{name: m0, offset: 0, kind: f32, min: -2.0, max: 2.0}, {name: m1, offset: 4, kind: f32, min: -2.0, max: 2.0}, {name: m2, offset: 8, kind: f32, min: -2.0, max: 2.0}, {name: m3, offset: 12, kind: f32, min: -2.0, max: 2.0}, {name: m4, offset: 16, kind: f32, min: -2.0, max: 2.0}, {name: m5, offset: 20, kind: f32, min: -2.0, max: 2.0}, {name: m6, offset: 24, kind: f32, min: -2.0, max: 2.0}, {name: m7, offset: 28, kind: f32, min: -2.0, max: 2.0}, {name: m8, offset: 32, kind: f32, min: -2.0, max: 2.0}, {name: m9, offset: 36, kind: f32, min: -2.0, max: 2.0}, {name: m10, offset: 40, kind: f32, min: -2.0, max: 2.0}, {name: m11, offset: 44, kind: f32, min: -2.0, max: 2.0}, {name: m12, offset: 48, kind: f32, min: -2.0, max: 2.0}, {name: m13, offset: 52, kind: f32, min: -2.0, max: 2.0}, {name: m14, offset: 56, kind: f32, min: -2.0, max: 2.0}, {name: m15, offset: 60, kind: f32, min: -2.0, max: 2.0}]}
+capture: ["out:out"]
+cases:
+  - {m: {m0: 1.0, m1: 0.0, m2: 0.0, m3: 0.0, m4: 0.0, m5: 1.0, m6: 0.0, m7: 0.0, m8: 0.0, m9: 0.0, m10: 1.0, m11: 0.0, m12: 1.5, m13: -2.0, m14: 3.0, m15: 1.0}}
+  - {m: {m0: 1.0, m1: 0.0, m2: 0.0, m3: 0.0, m4: 0.0, m5: -1.0, m6: 0.0, m7: 0.0, m8: 0.0, m9: 0.0, m10: -1.0, m11: 0.0, m12: 1.5, m13: -2.0, m14: 3.0, m15: 1.0}}
+  - {m: {m0: -1.0, m1: 0.0, m2: 0.0, m3: 0.0, m4: 0.0, m5: 1.0, m6: 0.0, m7: 0.0, m8: 0.0, m9: 0.0, m10: -1.0, m11: 0.0, m12: 1.5, m13: -2.0, m14: 3.0, m15: 1.0}}
+  - {m: {m0: -1.0, m1: 0.0, m2: 0.0, m3: 0.0, m4: 0.0, m5: -1.0, m6: 0.0, m7: 0.0, m8: 0.0, m9: 0.0, m10: 1.0, m11: 0.0, m12: 1.5, m13: -2.0, m14: 3.0, m15: 1.0}}
+  - {m: {m0: 0.0, m1: 0.0, m2: 0.0, m3: 0.0, m4: 0.0, m5: 1.0, m6: 0.0, m7: 0.0, m8: 0.0, m9: 0.0, m10: 1.0, m11: 0.0, m12: 0.0, m13: 0.0, m14: 0.0, m15: 1.0}}
+  - {m: {m0: 2.0, m1: 0.0, m2: 0.0, m3: 0.0, m4: 0.0, m5: 2.0, m6: 0.0, m7: 0.0, m8: 0.0, m9: 0.0, m10: 2.0, m11: 0.0, m12: 0.0, m13: 0.0, m14: 0.0, m15: 1.0}}
+generate: {seed: 4718, count: 120, edges: true}
