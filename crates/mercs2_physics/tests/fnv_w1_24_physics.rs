@@ -1,0 +1,279 @@
+//! The lane's exe functions against the exe's own bytes: each test reads the vectors file that `mercs2_probe fn-vectors`
+//! wrote for one function's spec (`tests/fn_vectors/<va>.yaml` -> `<va>.vec`), feeds the same inputs to the port's own item
+//! that does the function's work, and compares every captured output bit for bit.
+//!
+//! Regenerate a file with
+//! `mercs2_probe fn-vectors tests/fn_vectors/<va>.yaml --image <mercs2_unpacked.exe> --out tests/fn_vectors/<va>.vec`.
+
+mod support {
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    pub const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// Parse a vectors file and check it is for `function` and for the image above.
+    pub fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    /// The cases that returned, and how many did not: the exe's `fault`, `limit`, `left` and `badstack` rows.
+    pub fn returned(v: &Vectors) -> (Vec<&Case>, usize) {
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        let other = v.cases.len() - ok.len();
+        (ok, other)
+    }
+
+    /// The little-endian word at `off` of a captured buffer.
+    pub fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// Four f32 lanes read from a buffer at `off`, by bits.
+    pub fn vec4(b: &[u8], off: usize) -> [f32; 4] {
+        core::array::from_fn(|k| f32::from_bits(word(b, off + 4 * k)))
+    }
+
+    /// A signalling single: exponent all ones, fraction not zero, top fraction bit clear.
+    pub fn is_snan(bits: u32) -> bool {
+        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
+    }
+
+    /// A NaN's bits with the top fraction bit set; any other value unchanged.
+    ///
+    /// Signalling-NaN rule (main, 2026-12-21): the harness's emulator keeps a signalling NaN's bits through `fld m32`
+    /// and `fld m64`, but a real x87 quiets it at the load (with the invalid exception masked, as the game runs), which is
+    /// Intel's manual, INFERRED here (no hardware run). The port follows the processor for the x87 helpers, and the
+    /// row is compared after this on both sides only when a float input of the row is a signalling NaN.
+    pub fn quieted(bits: u32) -> u32 {
+        if bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 {
+            bits | 0x0040_0000
+        } else {
+            bits
+        }
+    }
+
+    /// Whether a row is a signalling-NaN row: any of its float inputs (given as bits) is a signalling NaN.
+    pub fn snan_row(float_inputs: impl IntoIterator<Item = u32>) -> bool {
+        float_inputs.into_iter().any(is_snan)
+    }
+
+    /// The four lanes at `off` of a captured buffer must equal the port's lanes bit for bit, or on a signalling-NaN
+    /// row (`snan`) after [`quieted`] on both sides.
+    pub fn check_lanes(exe: &[u8], off: usize, port: &[f32], what: &str, case: u32, snan: bool) {
+        let norm = |b: u32| if snan { quieted(b) } else { b };
+        for (k, lane) in port.iter().enumerate() {
+            assert_eq!(norm(lane.to_bits()), norm(word(exe, off + 4 * k)), "case {case} {what} lane {k}");
+        }
+    }
+}
+
+use mercs2_physics::hkp::motion::Motion;
+use mercs2_physics::hkp::shape::{Aabb, BoxShape, Convex, ConvexShape, ConvexTranslateShape, SphereShape, Transform, Vec4};
+use support::{check_lanes, load, returned, snan_row, vec4, word};
+
+/// `0x8A9190`, `SphereShape::support` (`shape.rs`): the exe writes (+0, +0, +0, +0) to the out vector and reads
+/// nothing of the direction; the port answers the same four zero lanes whatever the direction.
+#[test]
+fn fn_008a9190_sphere_support() {
+    let v = load(include_str!("fn_vectors/008a9190.vec"), "0x008a9190");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (62, 0));
+    let s = SphereShape { radius: 1.0 };
+    for c in ok {
+        let dir = vec4(&c.inputs[0], 0);
+        let got = s.support(&dir);
+        let snan = snan_row((0..4).map(|k| word(&c.inputs[0], 4 * k)));
+        check_lanes(&c.outputs[0], 0, &got, "support", c.index, snan);
+    }
+}
+
+/// `0x8A91B0`, `SphereShape::convert_vertex_ids` (`shape.rs`): the exe writes one (+0, +0, +0, +0) vector per id, and
+/// nothing for a count of zero or below (the `js` at 0x8A91B7, which the port cannot express: its count is a slice
+/// length). The 9 out vectors start at the exe's 0xCD fill, so the vectors past the count must stay 0xCD.
+#[test]
+fn fn_008a91b0_sphere_convert_ids() {
+    let v = load(include_str!("fn_vectors/008a91b0.vec"), "0x008a91b0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (48, 0));
+    let s = SphereShape { radius: 1.0 };
+    for c in ok {
+        let n = c.input_u32(1) as i32;
+        let exe_out = &c.outputs[0];
+        if n < 0 {
+            // the exe's js path: nothing written; no port call has a negative count
+            assert!(exe_out.iter().all(|&b| b == 0xCD), "case {} n {n}: the exe writes nothing", c.index);
+            continue;
+        }
+        let ids = vec![0u16; n as usize];
+        let mut out = [[f32::from_bits(0xCDCD_CDCD); 4]; 9];
+        s.convert_vertex_ids(&ids, &mut out);
+        for (k, vtx) in out.iter().enumerate() {
+            check_lanes(exe_out, 16 * k, vtx, &format!("n {n} vertex {k}"), c.index, false);
+        }
+    }
+}
+
+/// `0x8DF4D0`, `Motion::set_linear_velocity` (`motion.rs`, virtual slot 16): the four lanes of the vector copied to
+/// `+0xD0`. A row with a signalling-NaN lane compares after [`support::quieted`] on both sides (the x87 load quiets it).
+#[test]
+fn fn_008df4d0_set_linear_velocity() {
+    let v = load(include_str!("fn_vectors/008df4d0.vec"), "0x008df4d0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (67, 0));
+    for c in ok {
+        let (inp, out) = (&c.inputs[0], &c.outputs[0]);
+        let mut m = Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0, 0, 0);
+        m.set_linear_velocity(vec4(&c.inputs[1], 0));
+        let snan = snan_row((0..4).map(|k| word(&c.inputs[1], 4 * k)));
+        check_lanes(out, 0xD0, &m.linear_velocity, "linear velocity", c.index, snan);
+        // the exe writes nothing else of the motion
+        assert_eq!(out[..0xD0], inp[..0xD0], "case {} bytes before +0xD0", c.index);
+        assert_eq!(out[0xE0..], inp[0xE0..], "case {} bytes after +0xDF", c.index);
+    }
+}
+
+/// `0x8DF500`, `Motion::set_angular_velocity` (`motion.rs`, virtual slot 17): the four lanes copied to `+0xE0`, as
+/// [`fn_008df4d0_set_linear_velocity`].
+#[test]
+fn fn_008df500_set_angular_velocity() {
+    let v = load(include_str!("fn_vectors/008df500.vec"), "0x008df500");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (67, 0));
+    for c in ok {
+        let (inp, out) = (&c.inputs[0], &c.outputs[0]);
+        let mut m = Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0, 0, 0);
+        m.set_angular_velocity(vec4(&c.inputs[1], 0));
+        let snan = snan_row((0..4).map(|k| word(&c.inputs[1], 4 * k)));
+        check_lanes(out, 0xE0, &m.angular_velocity, "angular velocity", c.index, snan);
+        assert_eq!(out[..0xE0], inp[..0xE0], "case {} bytes before +0xE0", c.index);
+        assert_eq!(out[0xF0..], inp[0xF0..], "case {} bytes after +0xEF", c.index);
+    }
+}
+
+/// `0x8A8150`, the box's halfExtents store (`shape.rs`, the `BoxShape::new` ctor `0x8A86C0` runs this on its
+/// `halfExtents`): the four lanes copied to `+0x20`, then w := min(x, y, z) by the exe's compares. The port's
+/// [`BoxShape::new`] computes the same four lanes; this test reads its `half_extents`, so the radius it also sets is
+/// not part of this function and is not compared.
+#[test]
+fn fn_008a8150_box_half_extents_min_w() {
+    let v = load(include_str!("fn_vectors/008a8150.vec"), "0x008a8150");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (202, 0));
+    for c in ok {
+        let he = vec4(&c.inputs[1], 0);
+        let got = BoxShape::new(he, 0.0);
+        let snan = snan_row((0..4).map(|k| word(&c.inputs[1], 4 * k)));
+        check_lanes(&c.outputs[0], 0x20, &got.half_extents, "half extents", c.index, snan);
+    }
+}
+
+/// `0x8DF530`, `Motion::apply_linear_impulse` (`motion.rs`, virtual slot 18): v_i := f32(J_i · m + v_i) on the four lanes,
+/// with m the inverse mass at `+0xCC` (the port's `inertia_and_mass_inv[3]`); the x87 keeps the product and the sum at
+/// 53 bits and rounds once, at the store.
+#[test]
+fn fn_008df530_apply_linear_impulse() {
+    let v = load(include_str!("fn_vectors/008df530.vec"), "0x008df530");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (295, 0));
+    for c in ok {
+        let (inp, out) = (&c.inputs[0], &c.outputs[0]);
+        let mut m = Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0, 0, 0);
+        m.inertia_and_mass_inv[3] = f32::from_bits(word(inp, 0xCC));
+        m.linear_velocity = vec4(inp, 0xD0);
+        let j = vec4(&c.inputs[1], 0);
+        m.apply_linear_impulse(j);
+        let snan = snan_row(
+            [word(inp, 0xCC), word(inp, 0xD0), word(inp, 0xD4), word(inp, 0xD8), word(inp, 0xDC)]
+                .into_iter()
+                .chain((0..4).map(|k| word(&c.inputs[1], 4 * k))),
+        );
+        check_lanes(out, 0xD0, &m.linear_velocity, "linear velocity", c.index, snan);
+    }
+}
+
+/// `0x8A9220`, `SphereShape::get_aabb` (`shape.rs`): r = f32(radius + tol); min_k = f32(t_k − r), max_k = f32(t_k + r) on the
+/// four translation lanes of the transform.
+#[test]
+fn fn_008a9220_sphere_get_aabb() {
+    let v = load(include_str!("fn_vectors/008a9220.vec"), "0x008a9220");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (221, 0));
+    for c in ok {
+        let radius_bits = word(&c.inputs[0], 0x10);
+        let s = SphereShape { radius: f32::from_bits(radius_bits) };
+        let t: Transform = core::array::from_fn(|k| f32::from_bits(word(&c.inputs[1], 4 * k)));
+        let tol_bits = word(&c.inputs[2], 0);
+        let got: Aabb = s.get_aabb(&t, f32::from_bits(tol_bits));
+        let snan = snan_row(
+            [radius_bits, tol_bits].into_iter().chain((0..16).map(|k| word(&c.inputs[1], 4 * k))),
+        );
+        check_lanes(&c.outputs[0], 0, &got.min, "min", c.index, snan);
+        check_lanes(&c.outputs[0], 0x10, &got.max, "max", c.index, snan);
+    }
+}
+
+/// `0x8A81D0`, `BoxShape::get_aabb` (`shape.rs`): r = f32(radius + tol), then the helper `0x8A8BC0` (run as it is) gives
+/// the rotated half extents and the box's aabb, read here through the port's [`BoxShape::get_aabb`].
+///
+/// PART ONLY: this test compares the rows whose inputs (radius, halfExtents, t, tol) are all numbers. The rows with a NaN
+/// input are not compared: two NaN operands of the same significand and opposite sign reach the port's `x87::nan`, which
+/// panics on that tie (its rule is unproven; no hardware run settles it), so the function stays open for those rows.
+#[test]
+fn fn_008a81d0_box_get_aabb_without_nan_inputs() {
+    let v = load(include_str!("fn_vectors/008a81d0.vec"), "0x008a81d0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (272, 0));
+    let lane = |b: &[u8], off: usize| f32::from_bits(word(b, off));
+    let has_nan = |c: &mercs2_formats::fn_vectors::Case| {
+        let (sf, t, tol) = (&c.inputs[0], &c.inputs[1], &c.inputs[2]);
+        (0..4).any(|k| lane(sf, 0x20 + 4 * k).is_nan())
+            || lane(sf, 0x10).is_nan()
+            || (0..16).any(|k| lane(t, 4 * k).is_nan())
+            || lane(tol, 0).is_nan()
+    };
+    let numeric: Vec<_> = ok.iter().copied().filter(|c| !has_nan(c)).collect();
+    let skipped = ok.len() - numeric.len();
+    assert!(skipped > 0, "the rows with a NaN input are the open part of this function");
+    for c in numeric {
+        let he: Vec4 = vec4(&c.inputs[0], 0x20);
+        let b = BoxShape { radius: f32::from_bits(word(&c.inputs[0], 0x10)), half_extents: he };
+        let t: Transform = core::array::from_fn(|k| f32::from_bits(word(&c.inputs[1], 4 * k)));
+        let tol = f32::from_bits(word(&c.inputs[2], 0));
+        let got: Aabb = b.get_aabb(&t, tol);
+        check_lanes(&c.outputs[0], 0, &got.min, "min", c.index, false);
+        check_lanes(&c.outputs[0], 0x10, &got.max, "max", c.index, false);
+    }
+}
+
+/// `0x8CB820`, `ConvexTranslateShape::support` (`shape.rs`): the child's support along `dir` (its vtable slot +0x30, which is
+/// the box's `0x8A8200` or the sphere's `0x8A9190`), then out.xyz += the translation; out.w is the child's word. The child
+/// object is the heap buffer at input 3; its first dword is the vtable the exe calls through (`0xB56F44` box, `0xB56F9C`
+/// sphere, read from the image). The port's child is the `Convex` variant of that table.
+#[test]
+fn fn_008cb820_convex_translate_support() {
+    const BOX_VTABLE: u32 = 0x00B5_6F44;
+    const SPHERE_VTABLE: u32 = 0x00B5_6F9C;
+    let v = load(include_str!("fn_vectors/008cb820.vec"), "0x008cb820");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (209, 0));
+    for c in ok {
+        let (sf, dir_b, child_b) = (&c.inputs[0], &c.inputs[1], &c.inputs[3]);
+        let radius = f32::from_bits(word(child_b, 0x10));
+        let child = match word(child_b, 0) {
+            BOX_VTABLE => Convex::Box(BoxShape { radius, half_extents: vec4(child_b, 0x20) }),
+            SPHERE_VTABLE => Convex::Sphere(SphereShape { radius }),
+            other => panic!("case {}: child vtable {other:#x} is neither the box nor the sphere table", c.index),
+        };
+        let s = ConvexTranslateShape::new(child, vec4(sf, 0x20));
+        let got = s.support(&vec4(dir_b, 0));
+        let snan = support::snan_row(
+            (0..3).map(|k| word(sf, 0x20 + 4 * k))
+                .chain((0..4).map(|k| word(dir_b, 4 * k)))
+                .chain([word(child_b, 0x10), word(child_b, 0x20), word(child_b, 0x24), word(child_b, 0x28), word(child_b, 0x2C)]),
+        );
+        check_lanes(&c.outputs[0], 0, &got, "support", c.index, snan);
+    }
+}
