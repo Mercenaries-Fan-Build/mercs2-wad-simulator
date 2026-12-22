@@ -162,6 +162,7 @@ pub const CATEGORY_STRIDE: usize = 8;
 /// `2^bitlen(2 * count)` slots, open addressing with linear probing from `guid & (slots - 1)`, an
 /// empty slot holding key 0, each key's slot also holding the cue's index in the table (a `u16`).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct HashIndex {
     keys: Vec<u32>,
     cue: Vec<u16>,
@@ -170,6 +171,7 @@ pub struct HashIndex {
 impl HashIndex {
     /// The index from its slot words: `keys` (the guid or 0 per slot) and `cue` (the cue index per slot), as the exe's
     /// object holds them (`+0x0` count, `+0x8` values, `+0xC` keys; see `FUN_0083c760`).
+    #[doc(hidden)]
     pub fn from_slots(keys: Vec<u32>, cue: Vec<u16>) -> HashIndex {
         assert_eq!(keys.len(), cue.len(), "one cue index per slot");
         HashIndex { keys, cue }
@@ -194,6 +196,7 @@ impl HashIndex {
     }
 
     /// `FUN_0083c760`: the cue index stored for `guid`; none for guid 0 or an empty slot reached first.
+    #[doc(hidden)]
     pub fn find(&self, guid: u32) -> Option<u16> {
         // The exe's count at `+0x0` is signed and `JG`: a count of zero or less finds nothing.
         if guid == 0 || self.keys.is_empty() {
@@ -247,6 +250,7 @@ impl TableSpan {
 
 /// `FUN_0083c610`: the exe's binary search over a table's cues by guid (unsigned compare, middle =
 /// `lo + (hi - lo) / 2`, `hi` starting at `count - 1`).
+#[doc(hidden)]
 pub fn binary_search(table: &[CueEntry], guid: u32) -> Option<usize> {
     let mut lo: i32 = 0;
     let mut hi: i32 = table.len() as i32 - 1;
