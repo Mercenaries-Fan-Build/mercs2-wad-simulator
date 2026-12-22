@@ -3495,17 +3495,34 @@ impl Mercs2Game {
                         let mapped = match *controller {
                             // The throttle cap byte `0x017C6654` is 0 in the capture, and nothing that
                             // writes it is known.
-                            "ControllerCar" => map::map_car(&record, v.handle, hero, false),
-                            "ControllerBoat" => map::map_boat(&record, v.handle),
-                            "ControllerHelicopter" => map::map_helicopter(&record, v.handle),
+                            "ControllerCar" => Some(map::map_car(&record, v.handle, hero, false)),
+                            "ControllerBoat" => Some(map::map_boat(&record, v.handle)),
+                            "ControllerHelicopter" => Some(map::map_helicopter(&record, v.handle)),
                             // The tank's records go to its owner's command slot `0x441900` (`HavokGame::tank_command`).
-                            "ControllerTank" => map::map_tank(&record, v.handle, hero),
-                            // `ControllerLW` (`FUN_006992D0`) and `ControllerLadder` (`FUN_0069A430`)
-                            // are not read.
-                            other => panic!("[vehicle] 0x{:08X}: no mapper for a {other} seat", v.handle),
+                            "ControllerTank" => Some(map::map_tank(&record, v.handle, hero)),
+                            // `FUN_006AB040` builds a mapper for these too: `ControllerLW` `FUN_006992D0` (a button
+                            // press calls the script "QueryActiveUse") and `ControllerLadder` `FUN_00699E70` /
+                            // `FUN_0069A430` (a five-state climb machine). Neither is ported: the seat is entered
+                            // with no input mapping, and the look records above still go out (`FUN_00697790`).
+                            other => {
+                                static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+                                let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+                                if !said.iter().any(|s| s == other) {
+                                    said.push(other.to_string());
+                                    let (at, what) = match other {
+                                        "ControllerLW" => ("0x006992D0", "the light-weapon seat mapper (QueryActiveUse on a press)"),
+                                        "ControllerLadder" => ("0x0069A430", "the ladder climb mapper (builder 0x00699E70)"),
+                                        _ => ("0x006AB040", "the mapper"),
+                                    };
+                                    println!("[unported] {at} {what}: no input mapping for a {other} seat (vehicle 0x{:08X})", v.handle);
+                                }
+                                None
+                            }
                         };
-                        looks.splice(0..0, mapped.camera);
-                        self.pending_controls = Some((v.class, mapped.commands));
+                        if let Some(mapped) = mapped {
+                            looks.splice(0..0, mapped.camera);
+                            self.pending_controls = Some((v.class, mapped.commands));
+                        }
                     }
                     // The gun the seat's `CameraTurret` row names: its seat's rider rides the turret camera, class 9
                     // (`FUN_006A59D0` builds it by `FUN_00722C70`).
