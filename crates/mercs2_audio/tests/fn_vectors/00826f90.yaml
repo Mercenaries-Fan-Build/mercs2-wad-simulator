@@ -1,0 +1,67 @@
+# 0x00826F90: insert a request node into the stream read queue, in priority order, and wake the worker.
+#
+# Registers: EDI = the new node (0x38 bytes: +0x10 file handle, +0x24 clock word, +0x28 priority byte, +0x2c link).
+# Stack: one argument, the stream system object (`[0x0117634C]`): a list head link at +0x08 {next +0x08, prev +0x0C,
+# owner +0x10 = 0 for the head}, element count at +0x14. Pops 4 (the tail `jmp [0x00B0512C]` is LeaveCriticalSection, stdcall
+# with the one argument slot rewritten to the critical section 0x00FC2FB0).
+# Reads: [0x00FC2F94] (the worker's event handle, written once at start-up by FUN_00826F20), the list links, owner pointers
+# (link +0x08), priority bytes (+0x28) and handles (+0x10) of the nodes it walks.
+# Writes: node +0x24 = 0, node link {next +0x2c, prev +0x30, owner +0x34 = node}, the predecessor's next word, the successor's
+# prev word, count +0x14 += 1.
+# Calls: EnterCriticalSection [0x00B05128], SetEvent [0x00B050B8] (stubbed: poke of the import slot), LeaveCriticalSection.
+# Branches: the walk stops at the head link (owner 0: always reached after n2), or at a node with a greater priority, or at an
+# equal priority and a greater handle; cases n0/n1/n2 priorities and handles reach every break and the no-break walk.
+function: 0x00826F90
+name: stream request queue insert by priority
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+poke:
+  - {address: 0x00B050B8, bytes: "0000200d"}
+stubs:
+  - {name: set_event, convention: stdcall, args: [{name: h}], returns: 1}
+args:
+  - name: new
+    kind: inout
+    reg: edi
+    size: 0x38
+    fields:
+      - {name: handle, offset: 0x10, kind: int, min: -2, max: 3, edges: bounded}
+      - {name: pri, offset: 0x28, kind: u8, min: 0, max: 3, edges: bounded}
+  - name: q
+    kind: inout
+    size: 0x18
+    fields:
+      - {name: first, offset: 0x08, kind: ptr, to: n0, at: 0x2c}
+      - {name: last, offset: 0x0C, kind: ptr, to: n2, at: 0x2c}
+      - {name: count, offset: 0x14, kind: int, min: 0, max: 100}
+  - name: n0
+    kind: heap
+    size: 0x38
+    fields:
+      - {name: n0handle, offset: 0x10, kind: int, min: -2, max: 3, edges: bounded}
+      - {name: n0pri, offset: 0x28, kind: u8, min: 0, max: 3, edges: bounded}
+      - {name: n0next, offset: 0x2c, kind: ptr, to: n1, at: 0x2c}
+      - {name: n0prev, offset: 0x30, kind: ptr, to: q, at: 0x08}
+      - {name: n0own, offset: 0x34, kind: ptr, to: n0}
+  - name: n1
+    kind: heap
+    size: 0x38
+    fields:
+      - {name: n1handle, offset: 0x10, kind: int, min: -2, max: 3, edges: bounded}
+      - {name: n1pri, offset: 0x28, kind: u8, min: 0, max: 3, edges: bounded}
+      - {name: n1next, offset: 0x2c, kind: ptr, to: n2, at: 0x2c}
+      - {name: n1prev, offset: 0x30, kind: ptr, to: n0, at: 0x2c}
+      - {name: n1own, offset: 0x34, kind: ptr, to: n1}
+  - name: n2
+    kind: heap
+    size: 0x38
+    fields:
+      - {name: n2handle, offset: 0x10, kind: int, min: -2, max: 3, edges: bounded}
+      - {name: n2pri, offset: 0x28, kind: u8, min: 0, max: 3, edges: bounded}
+      - {name: n2next, offset: 0x2c, kind: ptr, to: q, at: 0x08}
+      - {name: n2prev, offset: 0x30, kind: ptr, to: n1, at: 0x2c}
+      - {name: n2own, offset: 0x34, kind: ptr, to: n2}
+capture: ["out:new", "out:q", "out:n0", "out:n1", "out:n2", "calls"]
+generate: {seed: 826, count: 400}
