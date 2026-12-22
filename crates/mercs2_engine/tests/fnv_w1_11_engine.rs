@@ -319,3 +319,35 @@ fn fn_0050f6b0_set_ruined() {
         assert!(same_float(rec.floats[0], word(&c.outputs[0], 0), snan), "case {} slot {f_in:#010x} flag {flag}: rust {:#010x} exe {:#010x}", c.index, rec.floats[0].to_bits(), word(&c.outputs[0], 0));
     }
 }
+
+/// `0x470740`, the LOD rung and its fraction (`rung`, `render_state.rs`): the metric in xmm0, `k` on the stack, the model
+/// object in edx (rung count `+0x7C`, min LOD `+0x80`, unit `+0x84`); writes the rung byte and the fraction. Both paths of the
+/// fraction are reached (the zero fraction at the minimum rung, and the general one), and the rung at the top of the range.
+#[test]
+fn fn_00470740_rung() {
+    use mercs2_engine::render_state::rung;
+    let v = load(include_str!("fn_vectors/00470740.vec"), "0x00470740");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (471, 0));
+    let (mut zero_frac, mut general, mut top) = (0, 0, 0);
+    for c in ok {
+        let (metric, k) = (word(&c.inputs[0], 0), word(&c.inputs[1], 0));
+        let model = &c.inputs[2];
+        let rung_count = i32::from_le_bytes(model[0x7C..0x80].try_into().expect("4 bytes"));
+        let min_lod = i32::from_le_bytes(model[0x80..0x84].try_into().expect("4 bytes"));
+        let unit = f32::from_bits(word(model, 0x84));
+        let (r, frac) = rung(f32::from_bits(metric), f32::from_bits(k), rung_count, min_lod, unit);
+        let snan = snan_row(&[metric, k, word(model, 0x84)]);
+        assert_eq!(i32::from(r as u8), i32::from(c.outputs[0][0]), "case {} rung byte", c.index);
+        assert!(same_float(frac, word(&c.outputs[1], 0), snan), "case {} fraction: rust {:?} exe {:#010x}", c.index, frac, word(&c.outputs[1], 0));
+        if i32::from(r) == min_lod {
+            zero_frac += 1;
+        } else {
+            general += 1;
+        }
+        if i32::from(r) == rung_count - 1 {
+            top += 1;
+        }
+    }
+    assert!(zero_frac > 0 && general > 0 && top > 0, "every path is reached: zero {zero_frac}, general {general}, top {top}");
+}
