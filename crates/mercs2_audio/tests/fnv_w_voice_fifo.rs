@@ -1,5 +1,6 @@
-//! Job `w_voice_fifo`: the ring constructor `0x834988` (entered through the splice `0x834980`) against the exe's bytes, and
-//! `VoicePool` handing slots out and taking them back through the free ring as `0x82D4B0` / `0x8345C0` do.
+//! Job `w_voice_fifo`: the ring constructor `0x834988` (entered through the splice `0x834980`) and the sound instance
+//! pop `0x834660` against the exe's bytes, and `VoicePool` handing slots out and taking them back through the `+0xAC`
+//! instance ring as `0x834660` / `0x8346E0` do.
 
 mod support {
     use mercs2_formats::fn_vectors::{Case, End, Vectors};
@@ -25,8 +26,12 @@ mod support {
     }
 }
 
-use mercs2_audio::voice::{Ring, VoiceId, VoicePool, VoiceRequest};
+use mercs2_audio::voice::{InstanceAllocator, InstanceState, Ring, VoiceId, VoicePool, VoiceRequest};
 use support::{load, returned, word};
+
+fn put(b: &mut [u8], off: usize, v: u32) {
+    b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+}
 
 /// `0x834980` -> `0x834988`: the ring the exe builds for a given capacity, compared field by field with `Ring::new`: count,
 /// capacity, full byte, head, tail, the three padding bytes after `full` (untouched), the block's slots (0 for slots
@@ -70,7 +75,91 @@ fn req() -> VoiceRequest {
     VoiceRequest::default()
 }
 
-/// Stop a voice and tick until it is back on the free ring (Stopping -> Detaching -> Reaped -> Free).
+/// `0x834660`, the allocator's half: [`InstanceAllocator::pop_instance`]. The popped value, the allocator (the ring at
+/// `+0xAC` and `outstanding`) and the slots are compared whole. The instance's writes (`+0x84` = -1.0, its `+0x1C` list
+/// node) and the list links are not the port's memory: the test checks the exe made them exactly when `pop_instance`
+/// handed out a non-null instance, and left the instances and the list untouched otherwise.
+#[test]
+fn fn_00834660_pop_instance_allocator_half() {
+    let v = load(include_str!("fn_vectors/00834660.vec"), "0x00834660");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (v.cases.len(), 0));
+    let (mut full, mut empty, mut plain, mut null) = (0, 0, 0, 0);
+    for c in ok {
+        let mut obj = c.inputs[0].clone();
+        let mut slots = c.inputs[1].clone();
+        let cap = word(&obj, 0xB0) as i32;
+        assert!(cap > 0 && cap as usize <= slots.len() / 4, "case {} capacity {cap} past the slots", c.index);
+        let ring = Ring {
+            count: word(&obj, 0xAC) as i32,
+            cap,
+            full: obj[0xB4],
+            head: word(&obj, 0xB8) as i32,
+            tail: word(&obj, 0xBC) as i32,
+            data: (0..slots.len() / 4).map(|i| word(&slots, i * 4)).collect(),
+        };
+        let was_empty = ring.full == 0 && ring.head == ring.tail;
+        match (ring.full != 0, was_empty) {
+            (true, _) => full += 1,
+            (false, true) => empty += 1,
+            (false, false) => plain += 1,
+        }
+        let mut alloc = InstanceAllocator {
+            free: Ring::new(0),
+            recycled: ring,
+            destroy_on_release: obj[0x128],
+            live: u16::from_le_bytes([obj[0x130], obj[0x131]]),
+            outstanding: word(&obj, 0x148),
+        };
+        let got = alloc.pop_instance();
+        assert_eq!(got, c.output_u32(0), "case {} popped instance", c.index);
+
+        let r = &alloc.recycled;
+        put(&mut obj, 0xAC, r.count as u32);
+        obj[0xB4] = r.full;
+        put(&mut obj, 0xB8, r.head as u32);
+        put(&mut obj, 0xBC, r.tail as u32);
+        for (i, w) in r.data.iter().enumerate() {
+            put(&mut slots, i * 4, *w);
+        }
+        put(&mut obj, 0x148, alloc.outstanding);
+
+        let mut insts = c.inputs[2].clone();
+        let mut inst2 = c.inputs[3].clone();
+        let mut first = c.inputs[4].clone();
+        if got != 0 {
+            // The list head's address (`alloc + 0x13C`) is held at `+0x100` of the case's allocator.
+            let list = word(&obj, 0x100);
+            let node = got.wrapping_add(0x1C);
+            // Which buffer holds the popped instance: slot 2's own, else 0x90 bytes per slot of `insts`.
+            let (buf, at) = if got == word(&c.inputs[1], 8) {
+                (&mut inst2, 0)
+            } else {
+                let slot = (0..8).find(|i| word(&c.inputs[1], i * 4) == got);
+                (&mut insts, slot.expect("the popped instance is in a slot") * 0x90)
+            };
+            put(buf, at + 0x84, (-1.0f32).to_bits());
+            put(buf, at + 0x1C, list);
+            put(buf, at + 0x20, word(&obj, 0x140));
+            put(buf, at + 0x24, got);
+            put(&mut obj, 0x140, node);
+            put(&mut first, 0, node);
+        } else if !was_empty {
+            null += 1;
+        }
+        assert_eq!(c.outputs[1], obj, "case {} allocator", c.index);
+        assert_eq!(c.outputs[2], slots, "case {} slots", c.index);
+        assert_eq!(c.outputs[3], insts, "case {} instances", c.index);
+        // The null case passes no second instance buffer.
+        if !inst2.is_empty() {
+            assert_eq!(c.outputs[4], inst2, "case {} slot 2's instance", c.index);
+        }
+        assert_eq!(c.outputs[5], first, "case {} first list node", c.index);
+    }
+    assert!(full > 0 && empty > 0 && plain > 0 && null > 0, "{full} full, {empty} empty, {plain} plain, {null} null");
+}
+
+/// Stop a voice and tick until it is back on the instance ring (Stopping -> Detaching -> Reaped -> Free).
 fn release(pool: &mut VoicePool, id: VoiceId) {
     pool.stop(id, false);
     for _ in 0..3 {
@@ -78,10 +167,9 @@ fn release(pool: &mut VoicePool, id: VoiceId) {
     }
 }
 
-/// The ids come out in the order they went in: the exe pops the `+0x7C` ring at its head (`0x834550`, called by
-/// `0x82D4B0`) and a released instance goes to its tail (`0x8345C0`). Fresh pool: 0, 1, 2, 3 (`0x834850` pushes the
-/// instances in creation order). After slot 2 and then slot 0 are released, the next acquires are 2 then 0, not the
-/// lowest free index.
+/// The ids come out in the order they went in: the exe pops the `+0xAC` ring at its head (`0x834660`) and a released
+/// instance goes to its tail (`0x8346E0`). Fresh pool: 0, 1, 2, 3 (`0x833E80` pushes the instances in creation order).
+/// After slot 2 and then slot 0 are released, the next acquires are 2 then 0, not the lowest free index.
 #[test]
 fn pool_hands_out_in_release_order() {
     let mut pool = VoicePool::new(4);
@@ -95,9 +183,40 @@ fn pool_hands_out_in_release_order() {
     assert_eq!(pool.acquire(&req()), None);
 }
 
-/// A steal reuses the victim's own slot and leaves the free ring alone: a slot released afterwards is the next one out.
+/// A `Free` slot is on the ring already, so a signal, a stop or a mutable borrow naming it must change nothing: taken
+/// out of `Free` it would be reaped and pushed a second time (on a full ring that loses another slot, and two acquires
+/// get the same one).
 #[test]
-fn steal_does_not_touch_the_free_ring() {
+fn free_slot_cannot_be_put_on_the_ring_twice() {
+    type Poke = fn(&mut VoicePool);
+    let pokes: [(&str, Poke); 4] = [
+        ("mark_finished", |p| p.mark_finished(VoiceId(2))),
+        ("mark_maxdist", |p| p.mark_maxdist(VoiceId(2))),
+        // the write `AudioEngine::pause_sound` makes
+        ("pause", |p| {
+            if let Some(v) = p.get_mut(VoiceId(2)) {
+                v.state = InstanceState::Paused;
+            }
+        }),
+        ("stop", |p| p.stop(VoiceId(2), false)),
+    ];
+    for (name, poke) in pokes {
+        let mut pool = VoicePool::new(4);
+        poke(&mut pool);
+        // a pause followed by a stop was the second way out of `Free`
+        pool.stop(VoiceId(2), false);
+        assert_eq!(pool.get(VoiceId(2)).map(|v| v.state), Some(InstanceState::Free), "{name}");
+        for _ in 0..4 {
+            pool.tick(0.01);
+        }
+        let got: Vec<_> = (0..5).map(|_| pool.acquire(&req()).map(|v| v.0)).collect();
+        assert_eq!(got, vec![Some(0), Some(1), Some(2), Some(3), None], "{name}");
+    }
+}
+
+/// A steal reuses the victim's own slot and leaves the ring alone: a slot released afterwards is the next one out.
+#[test]
+fn steal_does_not_touch_the_instance_ring() {
     let mut pool = VoicePool::new(2);
     let a = pool.acquire(&VoiceRequest { priority: 10, ..req() });
     let b = pool.acquire(&VoiceRequest { priority: 50, ..req() });
@@ -109,10 +228,10 @@ fn steal_does_not_touch_the_free_ring() {
 }
 
 /// 200 steps of acquire / release against a model built from the exe-tested ring items: `Ring::new(cap)` filled by
-/// `Ring::push` with 1..=cap in order (`0x834850`'s loop), `Ring::pop` for each acquire (`0x834550`) and `Ring::push` for
-/// each release (`0x8345C0`, pooling on). The model stands in for the exe's pool because the exe's pool is not callable
-/// from a vectors file (its instances come from `0x833210`); `Ring::pop`/`push` are compared with the exe's bytes in
-/// `fnv_r2_voice`.
+/// `Ring::push` with 1..=cap in order (`0x833E80`'s loop), `Ring::pop` for each acquire (`0x834660`) and `Ring::push` for
+/// each release (`0x8346E0`). The model stands in for the exe's pool because the exe's pool is not callable from a
+/// vectors file (its instances come from `0x833720`); `Ring::push` is compared with the exe's bytes in `fnv_r2_voice`,
+/// and the `+0xAC` pop above.
 #[test]
 fn pool_matches_ring_model_over_a_sequence() {
     let cap = 6usize;
