@@ -323,4 +323,48 @@ mod fn_vectors {
         }
         assert!(zero > 0, "the rows reach n = 0 (no fill)");
     }
+
+    /// `0x8966C0` (`UnionFind::groups`) without the grow call: pass 1 (the exe's root walk `0x896680`, the port's
+    /// [`UnionFind::root`] on every non-root node) and pass 2 (the group sizes appended to the output and the
+    /// renumbering), on the forests of `008966c0.yaml`. The rows reach n = 0 (no loop), a root with a size, a non-root,
+    /// pass 1 skipping a parent that is a root and walking a chain, a non-lowest root (row 8), and an output that
+    /// already holds sizes (row 9). The branch where the output is full (count == cap, `0x8966F6`, the allocator call
+    /// `0x88CF20`) is in no row: it is open. The `this` and `out` pointer words are compared too.
+    #[test]
+    fn fn_008966c0_groups_without_grow() {
+        let v = load(include_str!("../../tests/fn_vectors/008966c0.vec"), "0x008966c0");
+        assert_eq!(v.cases.len(), 10, "the ten rows of the spec");
+        let mut zero = 0;
+        let mut appended = 0;
+        for c in &v.cases {
+            assert!(c.end == End::Returned, "case {} returned", c.index);
+            let n = word(&c.inputs[0], 4) as usize;
+            assert!(n <= 16, "case {} n {n} is within the parent array", c.index);
+            let count_in = word(&c.inputs[1], 4) as usize;
+            assert_eq!(c.outputs[0], c.inputs[0], "case {} this is not written", c.index);
+            assert_eq!(word(&c.outputs[1], 0), word(&c.inputs[1], 0), "case {} out data pointer unchanged", c.index);
+            assert_eq!(word(&c.outputs[1], 8), word(&c.inputs[1], 8), "case {} out capacity unchanged", c.index);
+            let mut uf = UnionFind { parent: (0..n).map(|i| word(&c.inputs[3], 4 * i) as i32).collect() };
+            let sizes = uf.groups();
+            let count_out = count_in + sizes.len();
+            assert_eq!(word(&c.outputs[1], 4) as usize, count_out, "case {} out count", c.index);
+            for (k, s) in sizes.iter().enumerate() {
+                assert_eq!(word(&c.outputs[3], 4 * (count_in + k)) as i32, *s, "case {} size {k}", c.index);
+            }
+            for i in 0..n {
+                assert_eq!(word(&c.outputs[2], 4 * i) as i32, uf.parent[i], "case {} parent {i}", c.index);
+            }
+            assert_eq!(c.outputs[2][4 * n..], c.inputs[3][4 * n..], "case {} parent bytes past n unchanged", c.index);
+            assert_eq!(c.outputs[3][..4 * count_in], c.inputs[4][..4 * count_in], "case {} sizes before the append unchanged", c.index);
+            assert_eq!(c.outputs[3][4 * count_out..], c.inputs[4][4 * count_out..], "case {} sizes past the append unchanged", c.index);
+            if n == 0 {
+                zero += 1;
+            }
+            if count_in > 0 {
+                appended += 1;
+            }
+        }
+        assert!(zero > 0, "the rows reach n = 0 (no loop)");
+        assert!(appended > 0, "a row appends to an output that already holds sizes");
+    }
 }
