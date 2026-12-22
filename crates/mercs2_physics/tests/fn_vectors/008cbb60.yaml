@@ -1,0 +1,67 @@
+name: hkpConvexTranslateShape::getAabb, 0x8CBB60 (ConvexTranslateShape::get_aabb, shape.rs)
+function: 0x008cbb60
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+# Entry: ECX = this (the translate shape), [ebp+8] = t (a pointer to the transform, sixteen f32), [ebp+0xC] = tolerance (an
+#   f32 by value), [ebp+0x10] = out (a pointer to the aabb: min at +0..0xC, max at +0x10..0x1C).
+# Body: EBX = this, EDI = t, ESI = out. The child (this+0x18) and its vtable slot +0x1C (get_aabb): `push out; push child;
+#   fstp [esp] (the tolerance, popped from st0 into the child slot); push t; call edx`, so the child's get_aabb gets
+#   (t, tolerance, out) with ECX = child. The child's box get_aabb is 0x8A81D0 and its sphere get_aabb 0x8A9220 (vtable slots
+#   from the image: 0xB56F44 +0x1C = 0x8A81D0, the sphere 0xB56F9C +0x1C = 0x8A9220); both run as the exe has them.
+# Then r = the translation (this+0x20..0x28) turned by t, with the rotate grouping (`fld [edi]·x`, `fmul`, `faddp` in
+#   the asm's order): r.x = ((T8·z + (T0·x + T4·y))), r.y = (((T5·y + T1·x) + T9·z) ... as in the asm: S2 = T5·y + T1·x,
+#   then S2 + T9·z; r.z = (T2·x + T6·y) + T10·z; each stored by FSTP to [esp+0x20], [+0x24], [+0x28] (f32).
+# Then out.min.xyz = f32(min + r) (`fadd` with the min at its first operand), min.w = f32(min.w + 0) (FLDZ, FADD ST1),
+#   out.max.xyz = f32(r + max), max.w = f32(0 + max.w) (FLDZ is left on the stack by min.w and taken by max.w).
+# Reads: this+0x18 (child), this+0x20..0x28 (translation), t (T0, T1, T2, T4, T5, T6, T8, T9, T10 and the translation's words
+#   at T12..T14 are not read), the out aabb (the child's writes). Writes: out (32 bytes).
+# Branches: none in this function (the child's branches are the child's own: the box's sign and id, the sphere's none).
+args:
+  - {name: self, kind: inout, size: 0x30, reg: ecx, fields: [
+      {name: child, offset: 0x18, kind: ptr, to: child},
+      {name: tx, offset: 0x20, kind: f32, min: -1000, max: 1000, default: 0.0},
+      {name: ty, offset: 0x24, kind: f32, min: -1000, max: 1000, default: 0.0},
+      {name: tz, offset: 0x28, kind: f32, min: -1000, max: 1000, default: 0.0}]}
+  - {name: t, kind: in, size: 64, fields: [
+      {name: t0, offset: 0x00, kind: f32, min: -10, max: 10, default: 1.0},
+      {name: t1, offset: 0x04, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t2, offset: 0x08, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t3, offset: 0x0C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t4, offset: 0x10, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t5, offset: 0x14, kind: f32, min: -10, max: 10, default: 1.0},
+      {name: t6, offset: 0x18, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t7, offset: 0x1C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t8, offset: 0x20, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t9, offset: 0x24, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t10, offset: 0x28, kind: f32, min: -10, max: 10, default: 1.0},
+      {name: t11, offset: 0x2C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t12, offset: 0x30, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: t13, offset: 0x34, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: t14, offset: 0x38, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: t15, offset: 0x3C, kind: f32, min: -10, max: 10, default: 1.0}]}
+  - {name: tol, kind: f32, min: 0, max: 1, default: 0.0}
+  - {name: out, kind: out, size: 32, fill: 0xCD}
+  - {name: child, kind: heap, size: 0x40, fields: [
+      {name: vtbl, offset: 0, kind: int, min: 11890588, max: 11890588},
+      {name: radius, offset: 0x10, kind: f32, min: 0, max: 10, default: 1.0},
+      {name: hx, offset: 0x20, kind: f32, min: 0, max: 10, default: 1.0},
+      {name: hy, offset: 0x24, kind: f32, min: 0, max: 10, default: 1.0},
+      {name: hz, offset: 0x28, kind: f32, min: 0, max: 10, default: 1.0},
+      {name: hw, offset: 0x2C, kind: f32, min: 0, max: 10, default: 1.0}]}
+capture: ["out:out"]
+# Explicit rows, in order: 1 sphere child, identity t, translation (1, 2, 3), tolerance 0.5; 2 box child (he 1, 2, 3), identity
+#   t, zero translation, tolerance 0 (the box's aabb with no rotation); 3 box child, a quarter turn in t (T0 = 0, T1 = 1, T4 = -1,
+#   T5 = 0), translation (1, 2, 3), tolerance 0.1; 4 sphere child, T0 = +inf with zero translation (inf·0 is an invalid
+#   operation: the NaN pair helper); 5 sphere child, translation (-0, 1, -0), tolerance 0; 6 box child with he = (0, 0, 0)
+#   and radius 0, identity t.
+# Generated rows: seed 7, 200 rows, the sphere child (the vtable pinned), edges off (the box's NaN-input rows are open, so
+#   the generated rows keep to finite values; the explicit rows carry the box and the infinities).
+cases:
+  - {self: {tx: 1.0, ty: 2.0, tz: 3.0}, t: {t0: 1.0, t5: 1.0, t10: 1.0, t15: 1.0}, tol: 0.5, child: {vtbl: "0x00b56f9c"}}
+  - {self: {tx: 0.0, ty: 0.0, tz: 0.0}, t: {t0: 1.0, t5: 1.0, t10: 1.0, t15: 1.0}, tol: 0.0, child: {vtbl: "0x00b56f44", hx: 1.0, hy: 2.0, hz: 3.0}}
+  - {self: {tx: 1.0, ty: 2.0, tz: 3.0}, t: {t0: 0.0, t1: 1.0, t4: -1.0, t5: 0.0, t10: 1.0, t15: 1.0}, tol: 0.1, child: {vtbl: "0x00b56f44", hx: 1.0, hy: 2.0, hz: 3.0}}
+  - {self: {tx: 0.0, ty: 0.0, tz: 0.0}, t: {t0: "inf", t5: 1.0, t10: 1.0, t15: 1.0}, tol: 0.0, child: {vtbl: "0x00b56f9c"}}
+  - {self: {tx: "-0", ty: 1.0, tz: "-0"}, t: {t0: 1.0, t5: 1.0, t10: 1.0, t15: 1.0}, tol: 0.0, child: {vtbl: "0x00b56f9c"}}
+  - {self: {tx: 1.0, ty: 2.0, tz: 3.0}, t: {t0: 1.0, t5: 1.0, t10: 1.0, t15: 1.0}, tol: 0.0, child: {vtbl: "0x00b56f44", hx: 0.0, hy: 0.0, hz: 0.0, hw: 0.0, radius: 0.0}}
+generate: {seed: 7, count: 200, edges: false}
