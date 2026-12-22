@@ -1,0 +1,14 @@
+# 0x54D510: the start of HumanTakeCover's fight (its caller makes the record's fight begin there): the place record
+# (inner + 0x130) is cleared by 0x55DE60, the state asked for is the row at 0xD17CFC (the state with id 12) with no state after it
+# (+0x8C = 0), the posture is 0, and the record's place and speed are the agent's (+0x280, +0x284, +0x288, +0x9A8).
+# cdecl: [esp+4] = the agent's inner block, plain `ret`. Calls 0x55DE60 (eax = the record), which runs as the exe has it.
+# Reads: the agent's +0x280, +0x284, +0x288, +0x9A8. Writes: +0x130..+0x25F (the record), see 0x55DE60 for the words it clears.
+# One path; the cases are raw random blocks and the two edge blocks (all 0x00, all 0xFF).
+name: start 0x0054d510
+function: 0x0054d510
+fpu_cw: 0x027F
+convention: cdecl
+args:
+  - {name: agent, kind: inout, size: 0x9b0}
+capture: ["out:agent"]
+generate: {seed: 12, count: 40}
