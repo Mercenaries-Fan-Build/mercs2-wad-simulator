@@ -299,3 +299,23 @@ fn fn_0070f9d0_shake_block_ctor_part() {
         }
     }
 }
+
+/// `0x50F6B0`, `TinyRecord::set_ruined` (`render_state.rs`): the slot's float at `[edx]`, the ruined flag in `ecx`. The
+/// exe leaves a slot alone when its "ruined" state (1.0 or 2.0 is intact, anything else ruined) already equals the flag,
+/// else writes the shown or hidden value of the flag. The flag is a bool in the port; the spec gives 0 and 1 only.
+#[test]
+fn fn_0050f6b0_set_ruined() {
+    use mercs2_engine::render_state::TinyRecord;
+    let v = load(include_str!("fn_vectors/0050f6b0.vec"), "0x0050f6b0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (220, 0));
+    for c in ok {
+        let (f_in, flag) =(word(&c.inputs[0], 0), word(&c.inputs[1], 0));
+        assert!(flag <= 1, "case {} flag {flag} is a bool here", c.index);
+        let mut rec = TinyRecord::new(1);
+        rec.floats[0] = f32::from_bits(f_in);
+        rec.set_ruined(0, flag == 1);
+        let snan = snan_row(&[f_in]);
+        assert!(same_float(rec.floats[0], word(&c.outputs[0], 0), snan), "case {} slot {f_in:#010x} flag {flag}: rust {:#010x} exe {:#010x}", c.index, rec.floats[0].to_bits(), word(&c.outputs[0], 0));
+    }
+}
