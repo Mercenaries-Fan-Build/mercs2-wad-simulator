@@ -1,0 +1,40 @@
+# fn_00609450: the PDA map's global initialiser, 0x609450 (FUN_00609450, 78 bytes, plain `ret`; one caller: the static initialiser 0xA797F0).
+# Read this session (ghidra_disassemble pc-v10 0x609450..0x60949D, 0x60CCF0..0x60CD8F, slot 0x2455C48 -> 0x45D8F2 -> 0x60CCFA):
+#   zeroes 0x17BBA88 (count), 0x17BBA8C (table), 0x17BBA90 (widget), 0x17BBA94..0x17BBAAC (seven clips), 0x17BBABC (state), sets
+#   0x17BBAC0 = 0x17D4, calls 0x60CCF0 (the unregister: frees the table, each record's name and the record through 0x84ACD0 with the
+#   pointer in esi, zeroes 0x17BBA8C..0x17BBAB0 and the slots, sets 0x17BBAF8 = -1, then 0x17BBABC and 0x17BBA88 = 0) and
+#   answers the store's address 0x17BB288 in eax.
+# The store 0x17BB288 holds record pointers at +0..+0x7FF; the globals +0x800 (count), +0x804 (table), +0x808 (widget),
+# +0x80C..+0x824 (clips), +0x82C ... The spec pokes every one of them to non-zero values (the records and the table are heap blocks
+# whose frees the stub records) and captures the whole range 0x17BB288..0x17BBB00.
+# Cases: count 0, 1 and 2 records (the free loop's zero, one and two passes; the loop's `jle` on a negative count is not given).
+function: 0x00609450
+name: fn_00609450
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+stubs:
+  - {name: free_ptr, convention: cdecl, args: [{name: ptr, reg: esi}], returns: 0, at: 0x0084ACD0}
+args:
+  - {name: g, kind: global, address: 0x017BB288, size: 0x878, fill: 0x5A, fields: [
+      {name: r0, offset: 0, kind: ptr, to: rec0},
+      {name: r1, offset: 4, kind: ptr, to: rec1},
+      {name: count, offset: 0x800, kind: int, min: 0, max: 2},
+      {name: table, offset: 0x804, kind: ptr, to: table},
+      {name: widget, offset: 0x808, kind: int, min: 7, max: 7},
+      {name: clips0, offset: 0x80C, kind: int, min: 9, max: 9},
+      {name: clips6, offset: 0x824, kind: int, min: 9, max: 9},
+      {name: state, offset: 0x834, kind: int, min: 2, max: 2},
+      {name: hovered, offset: 0x870, kind: int, min: 1, max: 1}]}
+  - {name: rec0, kind: heap, size: 0x28, fields: [{name: n, offset: 8, kind: ptr, to: name0}]}
+  - {name: rec1, kind: heap, size: 0x28, fields: [{name: n, offset: 8, kind: ptr, to: name1}]}
+  - {name: name0, kind: heap, size: 16}
+  - {name: name1, kind: heap, size: 16}
+  - {name: table, kind: heap, size: 0x200C}
+capture: ["eax", "mem:0x017BB288:0x878", calls]
+cases:
+  - {g: {count: 0}}
+  - {g: {count: 1}}
+  - {g: {count: 2}}
