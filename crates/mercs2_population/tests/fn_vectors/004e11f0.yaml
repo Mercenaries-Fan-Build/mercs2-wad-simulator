@@ -13,7 +13,11 @@ fpu_cw: 0x027F
 # Output: the block after the call, eax, and the 16 bytes at 0x0F0EFFF0 (STACK_TOP - 0x10 = [esp+8] at entry, the struct
 #   the exe wrote; the harness clears the stack window before each case, so a case that posted nothing reads zeros).
 # Harness limit: the posting path calls the slot at 0x4E57D0 whose body reads fs:[2Ch] (0x004E57DD, a TLS read the
-#   harness does not model), so every row where the port posts a request ends `fault` at 0x004E57DD.
+#   harness does not model): left as it is, every row where the port posts a request ends `fault` at 0x004E57DD, and nothing
+#   the exe wrote on those rows (Cycle, eax, the request) is captured. The poke below sets the slot to the `RET` at 0x004E2817
+#   (byte c3, the end of FUN_004E2800): the caller pushes nothing and passes the request in ESI, so a plain RET is the
+#   post's stack effect, and every row returns with the request still on the stack. What the post does is not this function's.
+poke: [{address: 0x024550E0, bytes: "17284e00"}]
 # Row 54 (Cycle = +inf, dt = +inf): Cycle - dt is the invalid-operation default NaN: 0xFFC00000 is the exe's output (x86 SSE),
 #   0x7FC00000 is the port's on the arm64 test machine. The test compares that pair as equal (BRIEF_LANE.md, "The NaN an
 #   invalid operation gives"; helper support::same_f32_bits). Not a signalling-NaN input, so the sNaN rule does not apply.
