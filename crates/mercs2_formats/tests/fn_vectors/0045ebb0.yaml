@@ -1,0 +1,102 @@
+# FUN_0045EBB0 (pc-v10, 0x45EBB0..0x45ECF9, 335 bytes): the point-in-line-region test. The bounds box first (each test
+# `comiss; ja`, so a NaN passes it), then an even-odd count of crossings of the polygon's edges by the ray to +x. Port:
+# `LineShape::holds` (lineregion.rs). Porter's spec, signed by hand from the disassembly (evidence/p2_player/dis_0045ebb0.txt).
+#
+# Convention: cdecl with two register arguments and no stack arguments: eax = the LineShape record, ecx = the point (x at
+# +0, z at +8). `ret` pops 0. The result is a bool in al (`mov al,[esp+0x10]; and al,1`); the upper bits of eax are what
+# the code left there and the caller does not read them, so the test compares the low byte.
+#
+# PROVEN from the disassembly (ghidra_disassemble and objdump):
+#   record:  +0x1C count (esi), +0x20 points pointer (8 bytes each: x at +0, z at +4), bounds +0x34 max X, +0x38 max Z,
+#            +0x3C min X, +0x40 min Z.
+#   0x45EBC4..0x45EBEC  reject (return 0) when min X > x, x > max X, min Z > z, z > max Z (`ja` after `comiss`).
+#   0x45EBF8..0x45EC2A  esi = count; edi = &points[count-1]; xmm2 = points[count-1].z - z (the dz of the last point);
+#                       [esp+0x14] = (dz >= 0) as the side of the last point; count <= 0 -> return 0 (0x45EB..0x45ECEB).
+#   loop (ebx = i, eax = &points[i]):
+#     even i (0x45EC5D): side_q = points[i].z >= z; q = points[i] (kept in [esp+0x18]).
+#     odd i  (0x45EC3D): dz = points[i].z - z; p = points[i]; side_p = dz >= 0.
+#     sides equal -> next (0x45ECDD).
+#     right_p = p.x >= x, right_q = q.x >= x (`jb` skips the set on an unordered compare: NaN counts as left).
+#     right_p == right_q: both right -> count += 1; both left -> nothing.
+#     else cross = p.x - (q.x - p.x) * dz / (q.z - p.z); cross >= x -> count += 1 (NaN: no).
+#   0x45ECEB  al = count & 1.
+#
+# Branches and the cases that reach them (the explicit ones first, then the generated):
+#   B1 bounds rejects: min X, max X, min Z, max Z                       cases 1-4 (one each)
+#   B2 count 0 (no loop)                                                 case 5
+#   B3 side_p == side_q (continue)                                       generated, and cases 6-8
+#   B4 right_p == right_q, both right (count += 1) / both left           cases 6, 7 (square edges), generated
+#   B5 crossing, cross >= x / cross < x                                   cases 6, 8 (L shape), generated
+#   B6 NaN point coordinate (unordered compares)                         cases 9, 10
+#
+# The shape's points are a stack-passed buffer (`pts`), the record's pointer +0x20 holds its address (ptr field). The
+# exe reads the last point's z (`[points + count*8 - 4]`, 0x45EBFE) before it tests the count, so with count 0 it reads
+# the 4 bytes before the points: the pointer is `at: 8` into the buffer, which keeps that read inside it (the points
+# start at buffer offset 8). The bounds are stored as the caller set them (the exe reads them, they are not derived
+# from the points here).
+function: 0x0045ebb0
+name: fn_0045ebb0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: shape
+    kind: in
+    size: 0x48
+    reg: eax
+    fields:
+      - {name: count, offset: 28, kind: int, min: 0, max: 8, edges: bounded, default: 0}
+      - {name: pts, offset: 32, kind: ptr, to: pts, at: 8}
+      - {name: max_x, offset: 52, kind: f32, min: -2000, max: 2000, default: 0.0}
+      - {name: max_z, offset: 56, kind: f32, min: -2000, max: 2000, default: 0.0}
+      - {name: min_x, offset: 60, kind: f32, min: -2000, max: 2000, default: 0.0}
+      - {name: min_z, offset: 64, kind: f32, min: -2000, max: 2000, default: 0.0}
+  - name: pt
+    kind: in
+    size: 12
+    reg: ecx
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -2000, max: 2000, default: 0.0}
+      - {name: z, offset: 8, kind: f32, min: -2000, max: 2000, default: 0.0}
+  - name: pts
+    kind: in
+    size: 80
+    fields:
+      - {name: p0x, offset: 8, kind: f32, min: -2000, max: 2000, default: 0.0}
+      - {name: p0z, offset: 12, kind: f32, min: -2000, max: 2000, default: 0.0}
+      - {name: p1x, offset: 16, kind: f32, min: -2000, max: 2000, default: 0.0}
+      - {name: p1z, offset: 20, kind: f32, min: -2000, max: 2000, default: 0.0}
+      - {name: p2x, offset: 24, kind: f32, min: -2000, max: 2000, default: 0.0}
+      - {name: p2z, offset: 28, kind: f32, min: -2000, max: 2000, default: 0.0}
+      - {name: p3x, offset: 32, kind: f32, min: -2000, max: 2000, default: 0.0}
+      - {name: p3z, offset: 36, kind: f32, min: -2000, max: 2000, default: 0.0}
+      - {name: p4x, offset: 40, kind: f32, min: -2000, max: 2000, default: 0.0}
+      - {name: p4z, offset: 44, kind: f32, min: -2000, max: 2000, default: 0.0}
+      - {name: p5x, offset: 48, kind: f32, min: -2000, max: 2000, default: 0.0}
+      - {name: p5z, offset: 52, kind: f32, min: -2000, max: 2000, default: 0.0}
+      - {name: p6x, offset: 56, kind: f32, min: -2000, max: 2000, default: 0.0}
+      - {name: p6z, offset: 60, kind: f32, min: -2000, max: 2000, default: 0.0}
+      - {name: p7x, offset: 64, kind: f32, min: -2000, max: 2000, default: 0.0}
+      - {name: p7z, offset: 68, kind: f32, min: -2000, max: 2000, default: 0.0}
+capture: [eax]
+cases:
+  # 1: the point left of the bounds (min X 0 > x -1)
+  - {shape: {count: 4, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: -1.0, z: 5.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: 10.0, p3x: 0.0, p3z: 10.0}}
+  # 2: right of the bounds (x 11 > max X 10)
+  - {shape: {count: 4, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 11.0, z: 5.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: 10.0, p3x: 0.0, p3z: 10.0}}
+  # 3: below the bounds (z -1 < min Z 0)
+  - {shape: {count: 4, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 5.0, z: -1.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: 10.0, p3x: 0.0, p3z: 10.0}}
+  # 4: above the bounds (z 11 > max Z 10)
+  - {shape: {count: 4, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 5.0, z: 11.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: 10.0, p3x: 0.0, p3z: 10.0}}
+  # 5: no points: nothing crosses
+  - {shape: {count: 0, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 5.0, z: 5.0}}
+  # 6: the square's middle: the ray to +x from (5,5) crosses the right edge once: inside
+  - {shape: {count: 4, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 5.0, z: 5.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: 10.0, p3x: 0.0, p3z: 10.0}}
+  # 7: the L shape's notch: inside the bounds, outside the polygon; the ray to +x from (7,7) crosses nothing
+  - {shape: {count: 6, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 7.0, z: 7.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: 4.0, p3x: 4.0, p3z: 4.0, p4x: 4.0, p4z: 10.0, p5x: 0.0, p5z: 10.0}}
+  # 8: the same L shape, the point inside its arm
+  - {shape: {count: 6, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 2.0, z: 7.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: 4.0, p3x: 4.0, p3z: 4.0, p4x: 4.0, p4z: 10.0, p5x: 0.0, p5z: 10.0}}
+  # 9: a NaN x: the bounds tests pass it, no crossing counts it
+  - {shape: {count: 4, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: "nan", z: 5.0}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: 10.0, p3x: 0.0, p3z: 10.0}}
+  # 10: a NaN z: every side test is unordered (false), so no edge is crossed and nothing counts
+  - {shape: {count: 4, min_x: 0.0, max_x: 10.0, min_z: 0.0, max_z: 10.0}, pt: {x: 5.0, z: "nan"}, pts: {p0x: 0.0, p0z: 0.0, p1x: 10.0, p1z: 0.0, p2x: 10.0, p2z: 10.0, p3x: 0.0, p3z: 10.0}}
+generate: {seed: 1, count: 120, edges: true}
