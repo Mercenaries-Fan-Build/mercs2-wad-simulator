@@ -1,0 +1,18 @@
+# 0x454AD0: the tank probe element ctor. Pass-2 spec, signed by the porter.
+# Disassembly (ghidra_disassemble pc-v10, 6 instructions, 0x454AD0..0x454ADF):
+#   8B C1            MOV EAX,ECX             eax = this (the probe pointer)
+#   33 C9            XOR ECX,ECX
+#   66 89 48 40      MOV word ptr [EAX+0x40],CX   surface[0] = 0
+#   66 89 48 42      MOV word ptr [EAX+0x42],CX   surface[1] = 0
+#   88 48 44         MOV byte ptr [EAX+0x44],CL   surface_flag = 0
+#   C3               RET                      pops 0 (thiscall, the only argument is ecx)
+# Reads: ecx only. Writes: [this+0x40..0x45], eax = this. Nothing else: the bytes at other offsets are untouched.
+# Branches: none (straight line), so one case reaches all six instructions.
+function: 0x00454ad0
+name: fn_00454ad0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: probe, kind: this, size: 0x80}
+capture: [eax, this]
+generate: {seed: 1, count: 60, edges: true}
