@@ -137,8 +137,7 @@ fn fn_00520270_damage_subscribe() {
     assert_eq!(ok.len(), 178);
     let mut answers = std::collections::BTreeSet::new();
     for c in ok {
-        let mut queue: SubscriberQueue<Damage> = SubscriberQueue::default();
-        queue.mask = u16::from(c.inputs[0][0]);
+        let mut queue = SubscriberQueue::<Damage> { mask: u16::from(c.inputs[0][0]), ..Default::default() };
         let handle = queue.subscribe();
         answers.insert(handle);
         assert_eq!(c.output_u32(0), handle, "case {}: the handle for mask {:#04x}", c.index, c.inputs[0][0]);
@@ -165,8 +164,7 @@ fn fn_00520ae0_link_subscribe() {
     let mut answers = std::collections::BTreeSet::new();
     for c in ok {
         let mask_in = u16::from_le_bytes(c.inputs[0][0..2].try_into().expect("two bytes"));
-        let mut queue: SubscriberQueue<Link> = SubscriberQueue::default();
-        queue.mask = mask_in;
+        let mut queue = SubscriberQueue::<Link> { mask: mask_in, ..Default::default() };
         let handle = queue.subscribe();
         answers.insert(handle);
         assert_eq!(c.output_u32(0), handle, "case {}: the handle for mask {mask_in:#06x}", c.index);
@@ -252,9 +250,7 @@ fn fn_00406700_link_unsubscribe() {
         snan_rows += usize::from(snan_row);
 
         // The port's state from the exe's bytes: the count, the mask, the counts, the first four slots and flags.
-        let mut q = LinkQueue::default();
-        q.count = word(link_in, 0) as i32;
-        q.mask = short(link_in, 4);
+        let mut q = LinkQueue { count: word(link_in, 0) as i32, mask: short(link_in, 4), ..Default::default() };
         for (j, p) in q.pending.iter_mut().enumerate() {
             *p = word(link_in, 8 + 4 * j) as i32;
         }
@@ -310,8 +306,7 @@ fn fn_00407310_transition_compact() {
         let flags_in: &[u8] = &c.inputs[1];
         let slots_in: &[u8] = &c.inputs[2];
         // The port's state from the exe's bytes: the count, the first four slots and their flags.
-        let mut q: SubscriberQueue<Transition> = SubscriberQueue::default();
-        q.count = count_in;
+        let mut q = SubscriberQueue::<Transition> { count: count_in, ..Default::default() };
         for i in 0..4 {
             q.flags[i] = u16::from(flags_in[i]);
             let bytes: [u8; 0x18] = slots_in[0x18 * i..0x18 * i + 0x18].try_into().expect("0x18 bytes");
@@ -356,8 +351,7 @@ fn fn_00407270_link_compact() {
         snan_rows += usize::from(snan_row);
 
         // The port's state from the exe's bytes: the count, the first four slots and their flags.
-        let mut q = LinkQueue::default();
-        q.count = count_in;
+        let mut q = LinkQueue { count: count_in, ..Default::default() };
         for i in 0..4 {
             q.flags[i] = short(flags_in, 2 * i);
             let bytes: [u8; 0x24] = slots_in[0x24 * i..0x24 * i + 0x24].try_into().expect("0x24 bytes");
