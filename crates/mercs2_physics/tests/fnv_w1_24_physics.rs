@@ -325,6 +325,45 @@ fn fn_008df3e0_set_position() {
     }
 }
 
+/// `0x8DF420`, `Motion::set_position_and_rotation` (`motion.rs`, virtual slot 14): the body `0x897CA0` (run as it is, with the
+/// quaternion helper `0x88D070`) sets deltaAngle to zero, rot0 = rot1 = q, the rotation matrix from q, translation = p,
+/// com0.xyz = f32(p + R·comLocal) (com0.w kept) and com1 = (com0.xyz, 0). The fields are compared against the exe's bytes; the
+/// bytes the exe does not write (the header, comLocal and the rest) are compared unchanged.
+#[test]
+fn fn_008df420_set_position_and_rotation() {
+    let v = load(include_str!("fn_vectors/008df420.vec"), "0x008df420");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (362, 0));
+    for c in ok {
+        let (inp, out) = (&c.inputs[0], &c.outputs[0]);
+        let mut m = Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0, 0, 0);
+        m.com_local = vec4(inp, 0x90);
+        m.com0 = vec4(inp, 0x50);
+        let p = vec4(&c.inputs[1], 0);
+        let q = vec4(&c.inputs[2], 0);
+        m.set_position_and_rotation(p, q);
+        let read_words = [0x5C, 0x90, 0x94, 0x98].map(|off| word(inp, off));
+        let snan = snan_row(
+            read_words
+                .into_iter()
+                .chain((0..4).map(|k| word(&c.inputs[1], 4 * k)))
+                .chain((0..4).map(|k| word(&c.inputs[2], 4 * k))),
+        );
+        check_lanes(out, 0x10, &m.rotation[0], "rotation column 0", c.index, snan);
+        check_lanes(out, 0x20, &m.rotation[1], "rotation column 1", c.index, snan);
+        check_lanes(out, 0x30, &m.rotation[2], "rotation column 2", c.index, snan);
+        check_lanes(out, 0x40, &m.translation, "translation", c.index, snan);
+        check_lanes(out, 0x50, &m.com0, "com0", c.index, snan);
+        check_lanes(out, 0x60, &m.com1, "com1", c.index, snan);
+        check_lanes(out, 0x70, &m.rot0, "rot0", c.index, snan);
+        check_lanes(out, 0x80, &m.rot1, "rot1", c.index, snan);
+        check_lanes(out, 0xA0, &m.delta_angle, "delta angle", c.index, snan);
+        assert_eq!(out[..0x10], inp[..0x10], "case {} bytes before the rotation", c.index);
+        assert_eq!(out[0x90..0xA0], inp[0x90..0xA0], "case {} comLocal", c.index);
+        assert_eq!(out[0xB0..], inp[0xB0..], "case {} bytes after deltaAngle", c.index);
+    }
+}
+
 /// `0x893AD0`, the transpose copy of a transform's 3x3 rotation (`shape.rs`, the rotation part of `FUN_008931E0`'s rigid inverse,
 /// run as [`inverse`]): out[4c+r] = t[4r+c] for c, r in 0..3, the w lanes +0 (`+0xC`, `+0x1C`, `+0x2C`). The translation (`+0x30`)
 /// is not written by this function: the exe leaves those bytes as they were, and that is checked; the port's [`inverse`] computes
