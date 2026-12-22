@@ -1819,3 +1819,62 @@ fn vehicle_disguise_stores_the_callback_and_the_state_reads_the_gate_and_bit_one
     let n: i64 = sh.eval("return select('#', Player.GetVehicleDisguiseState({Player = 0x1234}))").unwrap();
     assert_eq!(n, 0, "a player that does not resolve answers no value");
 }
+
+/// The callback `Player.VehicleDisguise` stores is called by `0x006AC775` (`mercs2_player::disguise::notify_changed`):
+/// only once the player has been disguised (`+0xA0`), with the character and the number 1 or 0, and AutoRemove makes it
+/// one-shot (`0x005A06B0` releases the pair before the call). The callback below is the body of
+/// `wiftutorialvehicledisguise.lua` `DisguiseChangedCallback` (lines 24-50) with the tutorial manager replaced by a counter,
+/// so the popup (`ActivateTutorial`) is the call the test counts. READ from the instructions, not run against the exe.
+#[test]
+fn the_stored_disguise_callback_is_called_with_the_state_and_reaches_the_tutorial_popup() {
+    let (sh, h) = setup();
+    let shared: mercs2_script::SharedHost = h.clone();
+    sh.exec(
+        r#"uRider = Player.GetLocalCharacter()
+           popups = 0
+           nStateArg = nil
+           uGuidArg = nil
+           oSelf = {_bDoOnce = nil, ActivateTutorial = function(self, b) popups = popups + 1 return true end}
+           function DisguiseChangedCallback(playerGuid, nDisguiseState, uFaction)
+             uGuidArg = playerGuid
+             nStateArg = nDisguiseState
+             if not Player.GetVehicleDisguise() then return end
+             local bDisguiseState = Player.GetVehicleDisguiseState({Player = uRider})
+             local bUpdate = false
+             if tostring(bDisguiseState) == "true" then bUpdate = true
+             elseif tostring(bDisguiseState) == "false" then bUpdate = true end
+             if not bUpdate then return end
+             if not oSelf._bDoOnce then
+               if oSelf:ActivateTutorial(true) then oSelf._bDoOnce = true end
+             end
+           end
+           Player.VehicleDisguise({Player = uRider, Callback = DisguiseChangedCallback, AutoRemove = true})
+           Player.SetVehicleDisguise(true)"#,
+        "@disguise_cb",
+    )
+    .unwrap();
+    let pump = |sh: &mercs2_script::ScriptHost| sh.pump_callbacks(&shared, 1.0 / 60.0).unwrap();
+    let notify = |al: u8| {
+        let hb = h.borrow();
+        mercs2_player::disguise::notify_changed(&mut hb.player.borrow_mut(), 0, al);
+    };
+    // not disguised: the exe's `+0xA0` stays 0, nothing is called, whatever the byte in `al`
+    notify(0x20);
+    pump(&sh);
+    assert_eq!(sh.eval::<i64>("return popups").unwrap(), 0, "no call before the state is true");
+    // disguised, but `al` = 0 (no awareness record): nothing is called
+    h.borrow().player.borrow_mut().roster.get_mut(0).unwrap().disguise.flag_bit1 = true;
+    notify(0);
+    pump(&sh);
+    assert_eq!(sh.eval::<i64>("return popups").unwrap(), 0, "al = 0 gives no call");
+    // disguised and `al` non-zero: called with (character, 1), the popup is reached
+    notify(0x20);
+    pump(&sh);
+    assert_eq!(sh.eval::<i64>("return popups").unwrap(), 1, "the popup call is reached when the state is true");
+    assert_eq!(sh.eval::<f64>("return nStateArg").unwrap(), 1.0, "the second argument is the number 1");
+    assert!(sh.eval::<bool>("return uGuidArg == uRider").unwrap(), "the first argument is the character");
+    // AutoRemove: the callback was released by that call
+    notify(0x20);
+    pump(&sh);
+    assert_eq!(sh.eval::<i64>("return popups").unwrap(), 1, "AutoRemove makes the call one-shot");
+}
