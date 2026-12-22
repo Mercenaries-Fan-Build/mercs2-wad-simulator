@@ -1,0 +1,63 @@
+name: hkTransform isApproximatelyEqual, 0x8930B0 (motion.rs transform_approximately_equal; x, y, z of the three rotation columns and of the translation within epsilon, w ignored)
+function: 0x008930b0
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+# Entry: ECX = a (a transform, read only), [esp+4] = out (a bool byte: 1 or 0), [esp+8] = b (a transform pointer), [esp+0xC] = epsilon (f32).
+#   ret 0xC pops the three stack arguments.
+# Body: 0x8930CD calls 0x893C20 (the rotation check, run by the port inline): for each of columns 0, 1, 2, the lanes x, y, z of |a − b|
+#   must be ≤ epsilon (FCOM / FCOMP chains; a NaN difference fails, the w lane is masked by `AND 0xE`). Then the translation: the
+#   same test on lanes 12, 13, 14 of a and b (`0x8930DB`..`0x893157`, the masks in EBX / EDX / ECX / ESI, `AND EAX,0xE`); the w lane
+#   (EAX's bit 0) is masked. The byte at out is 1 when every masked lane passes, else 0 (`0x8931B5`..`0x8931BA`, `0x8931C4`..`0x8931CA`).
+# Branches: the rotation check fails first (JZ 0x8931C4) and skips the translation.
+# Edges are on for the float fields; the explicit rows cover the NaN, infinity and sign cases.
+args:
+  - {name: a, kind: in, size: 64, reg: ecx, fields: [
+      {name: a0, offset: 0x00, kind: f32, min: -10, max: 10, default: 1.0},
+      {name: a1, offset: 0x04, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: a2, offset: 0x08, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: a3, offset: 0x0C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: a4, offset: 0x10, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: a5, offset: 0x14, kind: f32, min: -10, max: 10, default: 1.0},
+      {name: a6, offset: 0x18, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: a7, offset: 0x1C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: a8, offset: 0x20, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: a9, offset: 0x24, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: a10, offset: 0x28, kind: f32, min: -10, max: 10, default: 1.0},
+      {name: a11, offset: 0x2C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: a12, offset: 0x30, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: a13, offset: 0x34, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: a14, offset: 0x38, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: a15, offset: 0x3C, kind: f32, min: -10, max: 10, default: 1.0}]}
+  - {name: out, kind: out, size: 4, fill: 0xCD}
+  - {name: b, kind: in, size: 64, fields: [
+      {name: b0, offset: 0x00, kind: f32, min: -10, max: 10, default: 1.0},
+      {name: b1, offset: 0x04, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: b2, offset: 0x08, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: b3, offset: 0x0C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: b4, offset: 0x10, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: b5, offset: 0x14, kind: f32, min: -10, max: 10, default: 1.0},
+      {name: b6, offset: 0x18, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: b7, offset: 0x1C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: b8, offset: 0x20, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: b9, offset: 0x24, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: b10, offset: 0x28, kind: f32, min: -10, max: 10, default: 1.0},
+      {name: b11, offset: 0x2C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: b12, offset: 0x30, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: b13, offset: 0x34, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: b14, offset: 0x38, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: b15, offset: 0x3C, kind: f32, min: -10, max: 10, default: 1.0}]}
+  - {name: eps, kind: f32, min: 0, max: 10, default: 0.5}
+capture: ["out:out"]
+cases:
+  - {a: {}, b: {}, eps: 0.0}
+  - {a: {}, b: {b12: 0.001}, eps: 0.01}
+  - {a: {}, b: {b12: 1.0}, eps: 0.01}
+  - {a: {}, b: {b0: 2.0}, eps: 0.5}
+  - {a: {}, b: {b15: 5.0}, eps: 0.0}
+  - {a: {a13: "nan"}, b: {}, eps: 1.0}
+  - {a: {}, b: {b12: 1.0e30}, eps: "inf"}
+  - {a: {}, b: {}, eps: "nan"}
+  - {a: {a0: "-0", a12: "-0"}, b: {b0: 0.0, b12: 0.0}, eps: 0.0}
+  - {a: {a12: "0x7fa00000"}, b: {}, eps: 1.0}
+generate: {seed: 7, count: 200, edges: true}
