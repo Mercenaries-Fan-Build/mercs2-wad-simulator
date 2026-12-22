@@ -76,7 +76,7 @@ use mercs2_anim::graph::{
     draw_playback_rate, event_window, Blend, BoneTable, ClipEvent, ClipEventQueue, GlobalSrt, Sampler, SamplerClip, Track,
     ADVANCE_EVENTS, ADVANCE_LOOP, WEIGHT_EPSILON,
 };
-use mercs2_anim::pose::{quat_angle, quat_normalize, quat_perpendicular};
+use mercs2_anim::pose::{quat_angle, quat_normalize, quat_perpendicular, quat_set_mul};
 use mercs2_formats::fn_vectors::End;
 use support::{all_returned, f32_at, load, same_f32, snan_row, word};
 
@@ -91,6 +91,7 @@ const FN_423EB0: &str = include_str!("fn_vectors/00423eb0.vec");
 const FN_88D960: &str = include_str!("fn_vectors/0088d960.vec");
 const FN_67AF20: &str = include_str!("fn_vectors/0067af20.vec");
 const FN_745680: &str = include_str!("fn_vectors/00745680.vec");
+const FN_423F80: &str = include_str!("fn_vectors/00423f80.vec");
 const FN_745600: &str = include_str!("fn_vectors/00745600.vec");
 const FN_743950: &str = include_str!("fn_vectors/00743950.vec");
 
@@ -549,6 +550,27 @@ fn fn_745680_advance() {
         }
     }
     assert!(returned >= 1 && faulted >= 1, "the cases reach both outcomes: returned {returned}, faulted {faulted}");
+}
+
+/// `0x423F80` (`quat_set_mul`, thiscall with the output through ecx and two quaternion pointers on the stack): the product
+/// `a * b` lane by lane, against the port's `quat_set_mul(a, b)` (a = stack argument 0, b = argument 1). No calls: every
+/// row returns, and every lane is compared bit for bit (signalling-NaN rows quieted on both sides; the invalid-operation
+/// pair as the coordinator's rule, see `support`).
+#[test]
+fn fn_423f80_quat_set_mul() {
+    let v = load(FN_423F80, "0x00423f80");
+    all_returned(&v.cases);
+    for case in &v.cases {
+        let what = format!("case {}", case.index);
+        let a_bits = [word(&case.inputs[1], 0), word(&case.inputs[1], 4), word(&case.inputs[1], 8), word(&case.inputs[1], 12)];
+        let b_bits = [word(&case.inputs[2], 0), word(&case.inputs[2], 4), word(&case.inputs[2], 8), word(&case.inputs[2], 12)];
+        let bits: Vec<u32> = a_bits.iter().chain(b_bits.iter()).copied().collect();
+        let snan = snan_row(&bits);
+        let r = quat_set_mul(a_bits.map(f32::from_bits), b_bits.map(f32::from_bits));
+        for (i, lane) in r.iter().enumerate() {
+            same_f32(&format!("{what}: lane {i}"), word(&case.outputs[0], 4 * i), lane.to_bits(), snan);
+        }
+    }
 }
 
 /// `0x7383C0` (`Track::FadeOut`): the progress `+0x08`, eased weight `+0x10` (instant only), rate `+0x0C` and flag byte
