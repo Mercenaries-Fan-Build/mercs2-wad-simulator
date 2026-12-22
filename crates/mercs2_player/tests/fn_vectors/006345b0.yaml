@@ -1,0 +1,52 @@
+# FUN_006345B0 (pc-v10, 0x6345B0..0x634634, 135 bytes): the profile's reset of its server and dirty flags. The port's item is
+# `mercs2_player::profile::PlayerProfile::reset_flags`. Called with the profile (`[0x01176054]`) in eax and one byte argument
+# on the stack; `ret 4`.
+#
+# Convention: cdecl with eax as the profile and `pops: 4` (`ret 4` at 0x634634). The one stack argument is `[esp+0x4c]` at 0x6345C7
+# (0x40 locals + two pushes + the return address).
+#
+# PROVEN from the disassembly (ghidra_disassemble 0x6345B0..0x634634):
+#   0x6345BC  byte [eax+0xA867] := 0
+#   0x6345C2  call 0x634990 with eax = profile+0x18 (not ported; the spec's stub records the call and its eax)
+#   0x6345CB  byte [eax+0x11] := 1 (the dirty flag), [+0x12] := 0, [+0x13] := 1, [+0x14] := 0, [+0x15] := 0, [+0x16] := 0, [+0x10] := 0
+#   0x6345E2  when the stack byte argument is 0: return. Otherwise a loop over the 32 bytes of the string "INVALID_CAN'T_SAVE" at 0xBBD080
+#             (reads only; it copies the bytes into locals nothing reads: no effect on the profile)
+# The profile's bytes the function writes: +0x10, +0x11, +0x12, +0x13, +0x14, +0x15, +0x16, +0xA867. The port's profile holds +0x10
+# (`server_online`) and +0x11 (`dirty`); +0x12..+0x16 and +0xA867 are not held.
+#
+# Branches and the cases that reach them: the argument byte 0 (return after the writes) and non-zero (the string loop, which ends
+# at the string's NUL after 18 bytes: the loop's early exits at 0x63462F), both with every profile byte at 0, 1 and random.
+function: 0x006345b0
+name: fn_006345b0
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - name: clear_list
+    convention: cdecl
+    args: [{name: p, reg: eax}]
+    returns: 0
+    at: 0x00634990
+args:
+  - name: profile
+    kind: inout
+    reg: eax
+    size: 0xA880
+    fields:
+      - {name: b10, offset: 0x10, kind: u8}
+      - {name: b11, offset: 0x11, kind: u8}
+      - {name: b12, offset: 0x12, kind: u8}
+      - {name: b13, offset: 0x13, kind: u8}
+      - {name: b14, offset: 0x14, kind: u8}
+      - {name: b15, offset: 0x15, kind: u8}
+      - {name: b16, offset: 0x16, kind: u8}
+      - {name: bA867, offset: 0xA867, kind: u8}
+  - {name: flag, kind: int, min: 0, max: 2, edges: bounded}
+capture: ["out:profile", "calls"]
+cases:
+  - {profile: {b10: 1, b11: 0, b12: 1, b13: 0, b14: 1, b15: 1, b16: 1, bA867: 1}, flag: 0}
+  - {profile: {b10: 1, b11: 0, b12: 1, b13: 0, b14: 1, b15: 1, b16: 1, bA867: 1}, flag: 1}
+  - {profile: {b10: 0, b11: 1, b12: 0, b13: 1, b14: 0, b15: 0, b16: 0, bA867: 0}, flag: 2}
+  - {profile: {b10: 255, b11: 255, b12: 255, b13: 255, b14: 255, b15: 255, b16: 255, bA867: 255}, flag: 255}
+  - {profile: {b10: 0, b11: 0, b12: 0, b13: 0, b14: 0, b15: 0, b16: 0, bA867: 0}, flag: 0}
+  - {profile: {b10: 2, b11: 3, b12: 4, b13: 5, b14: 6, b15: 7, b16: 8, bA867: 9}, flag: 1}
