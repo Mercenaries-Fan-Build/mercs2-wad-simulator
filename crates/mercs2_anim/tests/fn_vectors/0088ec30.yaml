@@ -1,0 +1,31 @@
+name: "FUN_0088EC30 (qs_transform_position): the transform's translation plus the rotation of its scaled vector, through ecx"
+function: 0x0088EC30
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x88EC30..0x88EDCB; no calls, so the harness runs it in full): ecx on entry = the output pointer;
+#   stack arg 0 = the transform t (EAX on entry): translation [+0x00..+0x0C], rotation q [+0x10..+0x1C] (x y z w), scale
+#   [+0x20..+0x2C]; stack arg 1 = the vector v (EDX on entry), four lanes.
+# Writes (PROVEN): s = v * scale lane by lane, each product stored as a float (0x88EC3F..0x88EC6D region: FMUL, FSTP); the rotation
+#   block is inlined (the "x87 rotation block" of pose.rs, `rotate`): k = (w*w - 0.5) in double, stored; a[i] = v[i] * k; d =
+#   the dot (q.s) stored; a[i] = q[i] * d + a[i]; c = q x s; a[i] = c[i] * w + a[i]; a[3] = w * 0 + a[3]; out = a + a. Then
+#   [ecx..+0xC] = t.translation + that (FADD on each lane, FSTP to [ecx+4*i]).
+# Edge cases: zeros and -0, a unit quaternion, a half-turn, scale 0 and negative scale, an infinity or NaN in any lane (the
+#   default NaN from an invalid operation: see the test's invalid-operation pair), signalling NaN lanes (quieted by the test on
+#   both sides), denormals.
+args:
+  - {name: out, kind: out, reg: ecx, size: 16}
+  - {name: t, kind: in, size: 48, fields: [{name: tx, offset: 0, kind: f32, min: -100.0, max: 100.0}, {name: ty, offset: 4, kind: f32, min: -100.0, max: 100.0}, {name: tz, offset: 8, kind: f32, min: -100.0, max: 100.0}, {name: tw, offset: 12, kind: f32, min: -1.0, max: 1.0}, {name: qx, offset: 16, kind: f32, min: -1.0, max: 1.0}, {name: qy, offset: 20, kind: f32, min: -1.0, max: 1.0}, {name: qz, offset: 24, kind: f32, min: -1.0, max: 1.0}, {name: qw, offset: 28, kind: f32, min: -1.0, max: 1.0}, {name: sx, offset: 32, kind: f32, min: -4.0, max: 4.0}, {name: sy, offset: 36, kind: f32, min: -4.0, max: 4.0}, {name: sz, offset: 40, kind: f32, min: -4.0, max: 4.0}, {name: sw, offset: 44, kind: f32, min: -4.0, max: 4.0}]}
+  - {name: v, kind: in, size: 16, fields: [{name: x, offset: 0, kind: f32, min: -10.0, max: 10.0}, {name: y, offset: 4, kind: f32, min: -10.0, max: 10.0}, {name: z, offset: 8, kind: f32, min: -10.0, max: 10.0}, {name: w, offset: 12, kind: f32, min: -10.0, max: 10.0}]}
+capture: ["out:out"]
+cases:
+  - {t: {tx: 0.0, ty: 0.0, tz: 0.0, tw: 0.0, qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0, sx: 1.0, sy: 1.0, sz: 1.0, sw: 1.0}, v: {x: 0.0, y: 0.0, z: 0.0, w: 0.0}}
+  - {t: {tx: 1.0, ty: 2.0, tz: 3.0, tw: 0.0, qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0, sx: 1.0, sy: 1.0, sz: 1.0, sw: 1.0}, v: {x: 1.0, y: 0.0, z: 0.0, w: 0.0}}
+  - {t: {tx: 0.0, ty: 0.0, tz: 0.0, tw: 0.0, qx: 0.0, qy: 0.0, qz: 1.0, qw: 0.0, sx: 2.0, sy: 2.0, sz: 2.0, sw: 2.0}, v: {x: 1.0, y: 0.0, z: 0.0, w: 0.0}}
+  - {t: {tx: 0.0, ty: 0.0, tz: 0.0, tw: 0.0, qx: "-0", qy: "-0", qz: "-0", qw: "-0", sx: "-0", sy: 1.0, sz: 0.0, sw: 0.0}, v: {x: "-0", y: 1.0, z: "-0", w: 0.0}}
+  - {t: {tx: "inf", ty: 0.0, tz: 0.0, tw: 0.0, qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0, sx: 1.0, sy: 1.0, sz: 1.0, sw: 1.0}, v: {x: 0.0, y: 0.0, z: 0.0, w: 0.0}}
+  - {t: {tx: 0.0, ty: 0.0, tz: 0.0, tw: 0.0, qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0, sx: 0.0, sy: 0.0, sz: 0.0, sw: 0.0}, v: {x: "inf", y: 0.0, z: 0.0, w: 0.0}}
+  - {t: {tx: "nan", ty: 0.0, tz: 0.0, tw: 0.0, qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0, sx: 1.0, sy: 1.0, sz: 1.0, sw: 1.0}, v: {x: 0.0, y: 0.0, z: 0.0, w: 0.0}}
+  - {t: {tx: 0.0, ty: 0.0, tz: 0.0, tw: 0.0, qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0, sx: 1.0, sy: 1.0, sz: 1.0, sw: 1.0}, v: {x: "0x00000001", y: "0x00000001", z: "0x00000001", w: "0x00000001"}}
+  - {t: {tx: 0.0, ty: 0.0, tz: 0.0, tw: 0.0, qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0, sx: 1.0, sy: 1.0, sz: 1.0, sw: 1.0}, v: {x: "0x7F800001", y: 1.0, z: 0.0, w: 0.0}}
+generate: {seed: 88, count: 120, edges: true}
