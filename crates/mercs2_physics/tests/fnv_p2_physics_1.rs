@@ -31,10 +31,95 @@ mod support {
     pub fn word(b: &[u8], off: usize) -> u32 {
         u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
     }
+
+    /// Four lanes of floats at `off`.
+    pub fn lanes(b: &[u8], off: usize) -> [f32; 4] {
+        core::array::from_fn(|k| f32::from_bits(word(b, off + 4 * k)))
+    }
+
+    /// Writes the dword `v` at `off`.
+    pub fn put_u32(b: &mut [u8], off: usize, v: u32) {
+        b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    /// Writes four lanes of floats at `off`.
+    pub fn put_lanes(b: &mut [u8], off: usize, v: [f32; 4]) {
+        for (k, lane) in v.iter().enumerate() {
+            put_u32(b, off + 4 * k, lane.to_bits());
+        }
+    }
+
+    fn is_nan(bits: u32) -> bool {
+        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0
+    }
+
+    /// A row is a signalling-NaN row when a float input is a signalling NaN (exponent all ones, mantissa not zero,
+    /// quiet bit clear): the harness keeps those bits and the processor quiets them (lane brief, NaN section one).
+    pub fn signalling_nan_row(c: &Case) -> bool {
+        c.inputs.iter().any(|b| (0..b.len()).step_by(4).any(|off| is_nan(word(b, off)) && word(b, off) & 0x0040_0000 == 0))
+    }
+
+    /// The exe's and the port's dword agree: bit for bit, or on a signalling-NaN row both NaNs with the quiet bit set
+    /// (lane brief, NaN section one), or the exe's invalid-operation NaN `0xFFC00000` against the arm64 `0x7FC00000`
+    /// (lane brief, NaN section two: this machine is not an x86).
+    fn same_float(exe: u32, port: u32, snan_row: bool) -> bool {
+        if exe == port {
+            return true;
+        }
+        let quiet = |x: u32| if snan_row && is_nan(x) { x | 0x0040_0000 } else { x };
+        if quiet(exe) == quiet(port) {
+            return true;
+        }
+        exe == 0xFFC0_0000 && port == 0x7FC0_0000
+    }
+
+    /// Every dword of the captured buffer `exe` agrees with `port`, as [`same_float`] says.
+    pub fn assert_agree(exe: &[u8], port: &[u8], snan_row: bool) {
+        assert_eq!(exe.len(), port.len());
+        for off in (0..exe.len()).step_by(4) {
+            let (e, p) = (word(exe, off), word(port, off));
+            assert!(same_float(e, p, snan_row), "dword at {off:#x}: exe {e:#010x}, port {p:#010x}");
+        }
+    }
 }
 
+use mercs2_physics::hkp::motion::Motion;
 use mercs2_physics::hkp::ufloat8::encode;
-use support::{load, returned, word};
+use support::{assert_agree, lanes, load, put_lanes, put_u32, returned, signalling_nan_row, word};
+
+/// The motion's fields at the exe's offsets (the layout of `hkp::motion::Motion`: `+0x08` type, `+0x09`..`+0x0E`
+/// deactivation, `+0x10`..`+0xA0` the motion state and the sweep, `+0xB0`..`+0xBE` radius, damping, limits and class,
+/// `+0xC0`..`+0xE0` inertia and velocities, `+0xF0`..`+0x118` deactivation references). The bytes the struct does not
+/// model (its vtable at `+0x00`, the padding) stay as the buffer had them.
+fn write_motion(m: &Motion, b: &mut [u8]) {
+    b[0x08] = m.motion_type;
+    b[0x09] = m.deactivation_integrate_counter;
+    b[0x0A..0x0C].copy_from_slice(&m.deactivation_num_inactive_frames[0].to_le_bytes());
+    b[0x0C..0x0E].copy_from_slice(&m.deactivation_num_inactive_frames[1].to_le_bytes());
+    for (k, col) in m.rotation.iter().enumerate() {
+        put_lanes(b, 0x10 + 0x10 * k, *col);
+    }
+    put_lanes(b, 0x40, m.translation);
+    put_lanes(b, 0x50, m.com0);
+    put_lanes(b, 0x60, m.com1);
+    put_lanes(b, 0x70, m.rot0);
+    put_lanes(b, 0x80, m.rot1);
+    put_lanes(b, 0x90, m.com_local);
+    put_lanes(b, 0xA0, m.delta_angle);
+    put_u32(b, 0xB0, m.object_radius.to_bits());
+    put_u32(b, 0xB4, m.linear_damping.to_bits());
+    put_u32(b, 0xB8, m.angular_damping.to_bits());
+    b[0xBC] = m.max_linear_velocity;
+    b[0xBD] = m.max_angular_velocity;
+    b[0xBE] = m.deactivation_class;
+    put_lanes(b, 0xC0, m.inertia_and_mass_inv);
+    put_lanes(b, 0xD0, m.linear_velocity);
+    put_lanes(b, 0xE0, m.angular_velocity);
+    put_lanes(b, 0xF0, m.deactivation_ref_position[0]);
+    put_lanes(b, 0x100, m.deactivation_ref_position[1]);
+    put_u32(b, 0x110, m.deactivation_ref_orientation[0]);
+    put_u32(b, 0x114, m.deactivation_ref_orientation[1]);
+}
 
 /// `0x0043D080`, thiscall: ECX = the destination byte's buffer, [esp+4] = a pointer to the float x. The exe reads x's bits
 /// (`mov edi,[ecx]`), leaves `eax` = the ECX it was given (`mov eax,ecx`), and jumps through slot `0x0245511C` into the
@@ -60,4 +145,33 @@ fn fn_0043d080_encodes_the_float_to_its_table_index() {
         assert_eq!(edx & 0xff, u32::from(port[0]), "x bits {:#010x}: edx differs", word(&c.inputs[1], 0));
     }
     assert!(past_last_entry > 0, "some case is past the last table entry (index 256 wraps to 0 in the byte)");
+}
+
+/// `0x008F6030(motion, position, rotation)`, thiscall, `ret 8`: the box motion constructor. It calls the base motion
+/// constructor `0x8DF590` (run as the exe has it), then writes the box vtable at `+0x00`, `1.0` at `+0xC0`..`+0xCC` and the
+/// type byte 4 at `+0x08`. The port's [`Motion::new`] is that constructor: it leaves `+0xBC`..`+0xBE` to the caller, so the
+/// test passes the buffer's own bytes there. The port's Motion has no vtable word: the test checks that the exe writes the
+/// box's `0xB5921C` at `+0x00` and keeps the exe's word. `eax` ends as the motion pointer: compared as the same in every row.
+#[test]
+fn fn_008f6030_builds_the_box_motion_at_the_position_turned_by_the_rotation() {
+    let v = load(include_str!("fn_vectors/008f6030.vec"), "0x008f6030");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (65, 0));
+    let eax0 = word(&ok[0].outputs[0], 0);
+    for c in ok {
+        assert_eq!(word(&c.outputs[0], 0), eax0, "eax ends as the motion pointer, the same in every row");
+        let exe = &c.outputs[1];
+        // Not modelled by the port's Motion (no field): the vtable word at +0x00, the two bytes at +0x04 the exe leaves as the
+        // caller had them, and the word 1 at +0x06 that the base constructor 0x8DF599 writes. Their exe values are asserted
+        // here; every other byte is compared with the port.
+        let caller = &c.inputs[0];
+        assert_eq!(word(exe, 0), 0xB5_921C, "the exe writes the box's vtable at +0x00");
+        assert_eq!(&exe[4..6], &caller[4..6], "the exe leaves +0x04..+0x05 as the caller had them");
+        assert_eq!(&exe[6..8], &[1, 0], "the exe writes the word 1 at +0x06 (base constructor 0x8DF599)");
+        let m = Motion::new(lanes(&c.inputs[1], 0), lanes(&c.inputs[2], 0), caller[0xBC], caller[0xBD], caller[0xBE]);
+        let mut port = caller.clone();
+        write_motion(&m, &mut port);
+        port[0..8].copy_from_slice(&exe[0..8]);
+        assert_agree(exe, &port, signalling_nan_row(c));
+    }
 }
