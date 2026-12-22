@@ -1,0 +1,75 @@
+name: hkpConvexTransformShape::getAabb, 0x8CC4E0 (ConvexTransformShape::get_aabb, shape.rs; calls set_mul 0x893280 and the child's getAabb)
+function: 0x008cc4e0
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+# Entry: ECX = this (the transform shape), [esp+4] = t (transform pointer), [esp+8] = tol (f32), [esp+0xC] = out.
+# Body: ESI = this; a temp transform at [esp+0x18] gets set_mul(t, L) with L = this+0x20 (0x8CC4F8: cdecl-style pushes,
+#   ECX = the temp as the result pointer, `ret 8` callee 0x893280). Then the child (this+0x18) is called through its
+#   vtable slot +0x1C (0x8CC508: EDX = [[child] + 0x1C]) as child.getAabb(temp, tol, out): ECX = child, the stack args
+#   temp, tol (FSTP [esp] overwrites the child's push slot with the tolerance), out. ret 0xC pops the three stack args.
+# Child vtable: the child's first dword selects the table: 0xB56F44 (box, slot +0x1C = 0x8A81D0) or 0xB56F9C (sphere,
+#   slot +0x1C = 0x8A9220): both read from the image (ghidra_read_bytes, PROVEN).
+# Reads: this+0x18 (child pointer), this+0x20..0x5F (L), t (16 words), tol, the child object. Writes: out (the child's).
+# Branches: none here; set_mul and the child's getAabb have their own branches (run as they are).
+# Edges are off: the vtable word would take the integer edges (0, 1, -1, INT_MIN, INT_MAX) and read through a garbage
+#   table (the same fault as 0x8CB820's first run). Explicit rows cover the float edges.
+# Explicit rows, in order: 1 identity L and t, box child he (1,2,3); 2 L translation (10,20,30), tol 0.5, box he (2,2,2);
+#   3 identity, sphere child; 4 L with a NaN lane, sphere child; 5 all-zero L, t and child, box; 6 tol +inf, box;
+#   7 -0 lanes, box child he (2,3,4); 8 box child he with a NaN lane.
+args:
+  - {name: self, kind: inout, size: 0x60, reg: ecx, fields: [
+      {name: child, offset: 0x18, kind: ptr, to: child},
+      {name: l0, offset: 0x20, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: l1, offset: 0x24, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: l2, offset: 0x28, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: l3, offset: 0x2C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: l4, offset: 0x30, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: l5, offset: 0x34, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: l6, offset: 0x38, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: l7, offset: 0x3C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: l8, offset: 0x40, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: l9, offset: 0x44, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: l10, offset: 0x48, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: l11, offset: 0x4C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: l12, offset: 0x50, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: l13, offset: 0x54, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: l14, offset: 0x58, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: l15, offset: 0x5C, kind: f32, min: -10, max: 10, default: 0.0}]}
+  - {name: t, kind: in, size: 64, fields: [
+      {name: t0, offset: 0x00, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t1, offset: 0x04, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t2, offset: 0x08, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t3, offset: 0x0C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t4, offset: 0x10, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t5, offset: 0x14, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t6, offset: 0x18, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t7, offset: 0x1C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t8, offset: 0x20, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t9, offset: 0x24, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t10, offset: 0x28, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t11, offset: 0x2C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: t12, offset: 0x30, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: t13, offset: 0x34, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: t14, offset: 0x38, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: t15, offset: 0x3C, kind: f32, min: -10, max: 10, default: 0.0}]}
+  - {name: tol, kind: f32, min: 0, max: 10, default: 0.0}
+  - {name: out, kind: out, size: 32, fill: 0xCD}
+  - {name: child, kind: heap, size: 0x40, fields: [
+      {name: vtbl, offset: 0, kind: int, min: 11890500, max: 11890500},
+      {name: radius, offset: 0x10, kind: f32, min: 0, max: 10, default: 1.0},
+      {name: hx, offset: 0x20, kind: f32, min: 0, max: 10, default: 1.0},
+      {name: hy, offset: 0x24, kind: f32, min: 0, max: 10, default: 1.0},
+      {name: hz, offset: 0x28, kind: f32, min: 0, max: 10, default: 1.0},
+      {name: hw, offset: 0x2C, kind: f32, min: 0, max: 10, default: 1.0}]}
+capture: ["out:out"]
+cases:
+  - {self: {l0: 1.0, l5: 1.0, l10: 1.0, l15: 1.0}, t: {t0: 1.0, t5: 1.0, t10: 1.0, t15: 1.0}, child: {hx: 1.0, hy: 2.0, hz: 3.0}}
+  - {self: {l0: 1.0, l5: 1.0, l10: 1.0, l12: 10.0, l13: 20.0, l14: 30.0, l15: 1.0}, t: {t0: 1.0, t5: 1.0, t10: 1.0, t15: 1.0}, tol: 0.5, child: {hx: 2.0, hy: 2.0, hz: 2.0, radius: 0.5}}
+  - {self: {l0: 1.0, l5: 1.0, l10: 1.0, l15: 1.0}, t: {t0: 1.0, t5: 1.0, t10: 1.0, t15: 1.0}, child: {vtbl: "0x00b56f9c"}}
+  - {self: {l0: "nan", l5: 1.0, l10: 1.0, l15: 1.0}, t: {t0: 1.0, t5: 1.0, t10: 1.0, t15: 1.0}, child: {vtbl: "0x00b56f9c"}}
+  - {self: {}, t: {}, child: {hx: 0.0, hy: 0.0, hz: 0.0, radius: 0.0}}
+  - {self: {l0: 1.0, l5: 1.0, l10: 1.0, l15: 1.0}, t: {t0: 1.0, t5: 1.0, t10: 1.0, t15: 1.0}, tol: "inf", child: {hx: 1.0, hy: 1.0, hz: 1.0}}
+  - {self: {l0: -0.0, l5: -0.0, l10: 1.0, l15: 1.0}, t: {t0: -0.0, t5: 1.0, t10: 1.0, t15: 1.0}, child: {hx: 2.0, hy: 3.0, hz: 4.0}}
+  - {self: {l0: 1.0, l5: 1.0, l10: 1.0, l15: 1.0}, t: {t0: 1.0, t5: 1.0, t10: 1.0, t15: 1.0}, child: {hx: "nan", hy: 1.0, hz: 1.0}}
+generate: {seed: 7, count: 200, edges: false}
