@@ -1,0 +1,33 @@
+# 0x738630: the Blend node's description text, vtable 0xBD2DA0 slot 7 (0xBD2DBC, the only reference; the node's constructor
+# 0x738420 stores the vtable at 0x738450). thiscall (ecx = the node), no stack arguments, plain `ret`.
+# Reads: the signed byte [this+0x6C] (the track maximum, `movsx` at 0x738630) and the name pointer [this+0x70] (stored by the
+# constructor from its stack argument, 0x738435).
+# Does: sprintf(0x198E0E8, "Blend %s max=%d" (0xBD2D7C), name, max) through the import 0x9EE344 (= [0xB052E0] = the C runtime's
+# sprintf, run here from msvcr80.dll as the dump has it) and returns the buffer address 0x198E0E8 in eax (0x73864B).
+# Captures: eax and the text buffer's first 48 bytes (the buffer is a global in .data).
+# Cases: names of several lengths, the byte at +0x6C at 0, 1, 0x7F, 0x80 (negative as %d), 0xFF.
+function: 0x00738630
+name: fn_00738630_blend_describe
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: this, kind: this, size: 0x80, fields: [{name: max, offset: 0x6C, kind: u8, default: 4}, {name: name, offset: 0x70, kind: ptr, to: namebuf}]}
+  - {name: namebuf, kind: heap, size: 0x20}
+  - {name: text, kind: global, address: 0x0198E0E8, size: 0x30}
+  # The C runtime's locale record the dump's per-process pointers lead to (read and its reference count incremented by sprintf).
+  - {name: crt, kind: dump, address: 0x05890000, size: 0x10000}
+capture: [eax, "out:text"]
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+# The C runtime's per-thread data (_getptd): FlsGetValue is cached in TLS slot 15, __flsindex = 6, the thread's block is zeroed
+# (as in ws-harness2/specs/r2_cisqrt_errno.yaml).
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+cases:
+  - {this: {max: 4}, namebuf: "416c706861000000000000000000000000000000000000000000000000000000"}
+  - {this: {max: 0}, namebuf: "0000000000000000000000000000000000000000000000000000000000000000"}
+  - {this: {max: 1}, namebuf: "5a00000000000000000000000000000000000000000000000000000000000000"}
+  - {this: {max: 0x7F}, namebuf: "4d6f76656d656e74204c61796572000000000000000000000000000000000000"}
+  - {this: {max: 0x80}, namebuf: "4d6f76656d656e74204c61796572000000000000000000000000000000000000"}
+  - {this: {max: 0xFF}, namebuf: "6162636465666768696a6b6c6d6e6f707172737475767778797a303132330000"}
