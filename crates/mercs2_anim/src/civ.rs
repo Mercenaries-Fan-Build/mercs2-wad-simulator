@@ -696,6 +696,13 @@ mod fn_vectors {
                 same_f32_bits(&format!("case {} T{slot} progress", c.index), word_at(out, 8), t.progress.to_bits(), snan_row);
                 same_f32_bits(&format!("case {} T{slot} rate", c.index), word_at(out, 12), t.rate.to_bits(), snan_row);
                 assert_eq!(out[30], t.flags, "case {}: T{slot} flags", c.index);
+                // The exe writes the track's progress (+8), rate (+0xC) and flags (+0x1E) and nothing else of it.
+                let t_in = &c.inputs[1 + slot];
+                for (i, (&o, &x)) in out.iter().zip(t_in.iter()).enumerate() {
+                    if !(8..16).contains(&i) && i != 30 {
+                        assert_eq!(o, x, "case {} T{slot}: byte 0x{i:X} is not written by the exe", c.index);
+                    }
+                }
             }
         }
     }
