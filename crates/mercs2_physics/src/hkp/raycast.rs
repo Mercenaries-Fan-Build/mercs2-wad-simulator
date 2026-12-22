@@ -114,6 +114,14 @@ impl ShapeRayFilter<'_> {
     }
 }
 
+/// The world's group filter as a ray collidable filter, slot `0x6AF230(out, input, collidable)` (reached through the
+/// filter's second base, `this − 0x14`): a collidable passes the world ray cast when the group filter's pair test
+/// (`FUN_006AF040`) takes the collidable's collisionFilterInfo (`collidable + 0x1C`) as `a` and the input's filterInfo
+/// (`hkpWorldRayCastInput + 0x24`) as `b`; the answer is the byte at `out`.
+pub fn ray_collidable_enabled(filter: &GroupFilter, input_filter_info: u32, collidable_filter_info: u32) -> bool {
+    filter.is_collision_enabled(collidable_filter_info, input_filter_info)
+}
+
 /// `hkpShapeRayCastInput` (0x30 bytes): `+0x00` from, `+0x10` to, `+0x20` filterInfo, `+0x24` the
 /// rayShapeCollectionFilter (`None` = NULL, as the ground query `0x442100` builds it). The w lanes are
 /// carried and interpolated by the VM and the wrappers and decide nothing.
