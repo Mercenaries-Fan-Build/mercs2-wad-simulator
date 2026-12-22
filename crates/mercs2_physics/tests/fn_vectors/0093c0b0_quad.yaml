@@ -1,0 +1,112 @@
+name: "0x93C0B0 on a flat quad hull (two front and two back triangles; the planar arm 0x93C64A..0x93CA9B), config quad"
+function: 0x0093c0b0
+# As 0093c0b0_tri.yaml (same arguments, reads, writes and slots), with four vertices (z = 0) and twelve edges: front faces
+# e0 0->1, e1 1->2, e2 2->0 (next 0 1 2) and e3 0->2, e4 2->3, e5 3->0 (next 3 4 5); back faces e6 1->0, e7 0->2, e8 2->1
+# (next 6 7 8) and e9 0->3, e10 3->2, e11 2->0 (next 9 10 11). Twins: e0-e6, e1-e8, e2-e3, e4-e10, e5-e9, e7-e11. The face
+# loop 0x93C0F2 keeps e0, e3, e6, e9 (four faces); the pairs front/back (four of the six) cancel, and each reaches the groups
+# of side planes with different edge tests than the single triangle does (the back faces' edges e7 and e11 pair as twins).
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+slots: auto
+libraries: [msvcr80.dll]
+imports: auto
+args:
+  - {name: done, kind: out, size: 1, fill: 0xCD}
+  - name: block
+    kind: in
+    size: 0x20
+    fields:
+      - {name: flag2, offset: 2, kind: u8, min: 0, max: 0}
+      - {name: tol8, offset: 8, kind: f32, min: 4e-6, max: 4e-6}
+      - {name: tol10, offset: 0x10, kind: f32, min: 1e-5, max: 1e-5}
+      - {name: tol18, offset: 0x18, kind: f32, min: 1e-6, max: 1e-6}
+  - name: builder
+    kind: in
+    size: 12
+    fields:
+      - {name: verts, offset: 0, kind: ptr, to: vs}
+      - {name: edges, offset: 4, kind: ptr, to: es}
+      - {name: count, offset: 8, kind: int, min: 12, max: 12}
+  - name: geometry
+    kind: in
+    size: 12
+    fields:
+      - {name: verts, offset: 0, kind: ptr, to: vs}
+      - {name: count, offset: 4, kind: int, min: 4, max: 4}
+  - {name: out, kind: out, size: 16, fill: 0xCD}
+  - {name: planar, kind: out, size: 1, fill: 0xCD}
+  - name: planes
+    kind: in
+    size: 12
+    fields:
+      - {name: data, offset: 0, kind: ptr, to: pd}
+      - {name: size, offset: 4, kind: int, min: 0, max: 0}
+      - {name: cap, offset: 8, kind: int, min: 32, max: 32}
+  - name: faces
+    kind: in
+    size: 12
+    fields:
+      - {name: data, offset: 0, kind: ptr, to: fd}
+      - {name: size, offset: 4, kind: int, min: 0, max: 0}
+      - {name: cap, offset: 8, kind: int, min: 4, max: 4}
+  - name: vs
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: v0x, offset: 0x00, kind: f32, min: -4, max: 4}
+      - {name: v0y, offset: 0x04, kind: f32, min: -4, max: 4}
+      - {name: v0z, offset: 0x08, kind: f32, min: 0, max: 0}
+      - {name: v1x, offset: 0x10, kind: f32, min: -4, max: 4}
+      - {name: v1y, offset: 0x14, kind: f32, min: -4, max: 4}
+      - {name: v1z, offset: 0x18, kind: f32, min: 0, max: 0}
+      - {name: v2x, offset: 0x20, kind: f32, min: -4, max: 4}
+      - {name: v2y, offset: 0x24, kind: f32, min: -4, max: 4}
+      - {name: v2z, offset: 0x28, kind: f32, min: 0, max: 0}
+      - {name: v3x, offset: 0x30, kind: f32, min: -4, max: 4}
+      - {name: v3y, offset: 0x34, kind: f32, min: -4, max: 4}
+      - {name: v3z, offset: 0x38, kind: f32, min: 0, max: 0}
+  - name: es
+    kind: heap
+    size: 0x60
+    fields:
+      - {name: e0v, offset: 0x00, kind: u16, min: 0, max: 0}
+      - {name: e0t, offset: 0x02, kind: u16, min: 6, max: 6}
+      - {name: e0n, offset: 0x04, kind: u16, min: 1, max: 1}
+      - {name: e1v, offset: 0x08, kind: u16, min: 1, max: 1}
+      - {name: e1t, offset: 0x0A, kind: u16, min: 8, max: 8}
+      - {name: e1n, offset: 0x0C, kind: u16, min: 2, max: 2}
+      - {name: e2v, offset: 0x10, kind: u16, min: 2, max: 2}
+      - {name: e2t, offset: 0x12, kind: u16, min: 3, max: 3}
+      - {name: e2n, offset: 0x14, kind: u16, min: 0, max: 0}
+      - {name: e3v, offset: 0x18, kind: u16, min: 0, max: 0}
+      - {name: e3t, offset: 0x1A, kind: u16, min: 2, max: 2}
+      - {name: e3n, offset: 0x1C, kind: u16, min: 4, max: 4}
+      - {name: e4v, offset: 0x20, kind: u16, min: 2, max: 2}
+      - {name: e4t, offset: 0x22, kind: u16, min: 10, max: 10}
+      - {name: e4n, offset: 0x24, kind: u16, min: 5, max: 5}
+      - {name: e5v, offset: 0x28, kind: u16, min: 3, max: 3}
+      - {name: e5t, offset: 0x2A, kind: u16, min: 9, max: 9}
+      - {name: e5n, offset: 0x2C, kind: u16, min: 3, max: 3}
+      - {name: e6v, offset: 0x30, kind: u16, min: 1, max: 1}
+      - {name: e6t, offset: 0x32, kind: u16, min: 0, max: 0}
+      - {name: e6n, offset: 0x34, kind: u16, min: 7, max: 7}
+      - {name: e7v, offset: 0x38, kind: u16, min: 0, max: 0}
+      - {name: e7t, offset: 0x3A, kind: u16, min: 11, max: 11}
+      - {name: e7n, offset: 0x3C, kind: u16, min: 8, max: 8}
+      - {name: e8v, offset: 0x40, kind: u16, min: 2, max: 2}
+      - {name: e8t, offset: 0x42, kind: u16, min: 1, max: 1}
+      - {name: e8n, offset: 0x44, kind: u16, min: 6, max: 6}
+      - {name: e9v, offset: 0x48, kind: u16, min: 0, max: 0}
+      - {name: e9t, offset: 0x4A, kind: u16, min: 5, max: 5}
+      - {name: e9n, offset: 0x4C, kind: u16, min: 10, max: 10}
+      - {name: e10v, offset: 0x50, kind: u16, min: 3, max: 3}
+      - {name: e10t, offset: 0x52, kind: u16, min: 4, max: 4}
+      - {name: e10n, offset: 0x54, kind: u16, min: 11, max: 11}
+      - {name: e11v, offset: 0x58, kind: u16, min: 2, max: 2}
+      - {name: e11t, offset: 0x5A, kind: u16, min: 7, max: 7}
+      - {name: e11n, offset: 0x5C, kind: u16, min: 9, max: 9}
+  - {name: pd, kind: heap, size: 0x200, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0}]}
+  - {name: fd, kind: heap, size: 0x80, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0}]}
+capture: ["out:done", "out:out", "out:planar", "out:planes", "out:faces", "out:pd", "out:fd"]
+generate: {seed: 94, count: 250, edges: false}
