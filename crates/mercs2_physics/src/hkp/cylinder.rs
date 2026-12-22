@@ -5,7 +5,7 @@
 //! `sqrt` (`0x9EE730` → `_CIsqrt`) is the x87 `fsqrt` at 53 bits.
 
 use super::shape::{vertex_id_w, Aabb, ConvexShape, Transform, Vec4};
-use super::x87::{ld, st};
+use super::x87::{fadd, ld, st};
 
 /// `hkpShapeType` 3, `HK_SHAPE_CYLINDER` (`0x8C2F39`).
 pub const SHAPE_CYLINDER: u8 = 3;
@@ -84,11 +84,13 @@ impl CylinderShape {
         s
     }
 
-    /// `0x8C2590`: `+0x14` = r, and both ends' w = radius + r.
+    /// `0x8C2590`: `+0x14` = r, and both ends' w = radius + r. The `fst` stores r's bits as the oracle's run gives them
+    /// (a signalling r stays signalling; see the vectors' header, the open question of x87 `fld` of an SNaN), and the
+    /// two `fadd`s are the x87 NaN rule (the larger significand wins whatever the order), not the host's `+`.
     fn set_cylinder_radius(&mut self, r: f32) {
         self.cylinder_radius = r;
-        self.vertex_a[3] = st(ld(self.radius) + ld(r));
-        self.vertex_b[3] = st(ld(r) + ld(self.radius));
+        self.vertex_a[3] = st(fadd(ld(self.radius), ld(r)));
+        self.vertex_b[3] = st(fadd(ld(r), ld(self.radius)));
     }
 
     /// `0x8C2370`: n = the axis B − A made unit; perp1 = n turned a quarter in the plane of its two largest lanes
@@ -323,6 +325,68 @@ mod tests {
             let t: Transform = std::array::from_fn(|k| f32::from_bits(i[20 + k]));
             let a = shape(&i).get_aabb(&t, f32::from_bits(i[36]));
             assert_eq!(bits(&[a.min, a.max].concat()), o, "getAabb of {i:08x?}");
+        }
+    }
+}
+
+/// The exe's own bytes against the port's private items: `mercs2_probe fn-vectors` runs each exe function on the spec's
+/// cases (`tests/fn_vectors/<va>.yaml` -> `<va>.vec`), and each test feeds the same inputs to the port's item and compares
+/// every captured output bit for bit.
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// The little-endian word at `off` of a captured buffer.
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// The `hkpCylinderShape` the object bytes hold: +0x10 radius, +0x14 cylinder radius, +0x18 the base factor, the
+    /// ends at +0x20 and +0x30, the perpendiculars at +0x40 and +0x50 (the struct's own offsets, as its doc lines give).
+    fn cylinder_of(b: &[u8]) -> CylinderShape {
+        let f = |off: usize| f32::from_bits(word(b, off));
+        let v = |off: usize| [f(off), f(off + 4), f(off + 8), f(off + 12)];
+        CylinderShape {
+            radius: f(0x10),
+            cylinder_radius: f(0x14),
+            base_radius_factor: f(0x18),
+            vertex_a: v(0x20),
+            vertex_b: v(0x30),
+            perp1: v(0x40),
+            perp2: v(0x50),
+        }
+    }
+
+    /// `fn_008c2590_set_cylinder_radius`: `0x8C2590` (`+0x14` = r, and both ends' w = radius + r), against
+    /// `CylinderShape::set_cylinder_radius` on all 292 rows. One path through the exe (no branch), so the edge rows (the
+    /// signalling and payload NaNs, the infinities, −0) reach all of it.
+    #[test]
+    fn fn_008c2590_set_cylinder_radius() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/008c2590.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x008c2590"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.cases.len(), 292);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let (inp, out) = (&c.inputs[0], &c.outputs[0]);
+            let mut s = cylinder_of(inp);
+            s.set_cylinder_radius(c.input_f32(1));
+            // the exe writes three words of the object and nothing else
+            let mut want = inp.clone();
+            want[0x14..0x18].copy_from_slice(&s.cylinder_radius.to_le_bytes());
+            want[0x2C..0x30].copy_from_slice(&s.vertex_a[3].to_le_bytes());
+            want[0x3C..0x40].copy_from_slice(&s.vertex_b[3].to_le_bytes());
+            assert_eq!(
+                (word(out, 0x14), word(out, 0x2C), word(out, 0x3C)),
+                (word(&want, 0x14), word(&want, 0x2C), word(&want, 0x3C)),
+                "case {} the three written words",
+                c.index
+            );
+            assert_eq!(out, &want, "case {} whole object", c.index);
         }
     }
 }
