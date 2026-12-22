@@ -1,0 +1,29 @@
+# FUN_005C9250 (pc-v10, 0x5C9250..0x5C9282, 50 bytes): the Lua binding bound to `Net.SendEvent_AddSupportItem`,
+# `SendEvent_RemoveSupportItem` and `SendEvent_EnableHeroWeapons`. It calls nothing but checkstack (0x85D5D0, run as
+# code), pushes the boolean true and returns 1. cdecl, one stack argument L, `ret` pops 0.
+# B2 (checkstack refusal, nothing pushed) is not reached: it needs the Lua stack over 0x800 slots.
+function: 0x005c9250
+name: fn_005c9250
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+capture: [eax, "out:L", "out:stk"]
+cases:
+  - {}
+generate: {seed: 1, count: 4, edges: false}
