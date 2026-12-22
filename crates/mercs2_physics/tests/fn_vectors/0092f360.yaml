@@ -23,4 +23,10 @@ capture: ["out:nodes"]
 cases:
   - {nodes: {n0_0: 4, n0_1: 4, n0_2: 4, n0_3: 4, n0_4: 4, n0_5: 4, n1_0: 9, n1_1: 9, n1_2: 9, n1_3: 9, n1_4: 9, n1_5: 9}, n: 2, new: {w0: 6, w1: 6, w2: 6, w3: 6, w4: 3, w5: 12}}
   - {nodes: {n0_4: 65535, n0_5: 65535}, n: 1, new: {w4: 0, w5: 0}}
+  # Review (p2_physics_5): the uniform 16-bit draws almost never put a node word on a threshold, so `<` against `<=` (the shifts at
+  # 0x92F3A9.. test k > u16(newMin - 1) and k > u16(newMax - 2)) was unseen. Every word of a pair sits at each threshold - 1, the
+  # threshold, the threshold + 1 (pair Y: min 10, max 12; pair Z: min 20, max 22; pair X: min 30, max 34), then the 16-bit wraps.
+  - {nodes: {n0_0: 9, n0_1: 19, n0_2: 9, n0_3: 19, n0_4: 29, n0_5: 29, n1_0: 10, n1_1: 20, n1_2: 10, n1_3: 20, n1_4: 30, n1_5: 30, n2_0: 11, n2_1: 21, n2_2: 11, n2_3: 21, n2_4: 32, n2_5: 32, n3_0: 12, n3_1: 22, n3_2: 12, n3_3: 22, n3_4: 33, n3_5: 33}, n: 4, new: {w0: 10, w1: 20, w2: 12, w3: 22, w4: 30, w5: 34}}
+  - {nodes: {n0_0: 0, n0_1: 1, n0_2: 2, n0_3: 65535, n0_4: 65534, n0_5: 0, n1_0: 65535, n1_1: 65535, n1_2: 1, n1_3: 1, n1_4: 0, n1_5: 2}, n: 2, new: {w0: 0, w1: 1, w2: 0, w3: 1, w4: 1, w5: 2}}
+  - {nodes: {n0_0: 65535, n0_1: 65534, n0_2: 65533, n0_3: 0, n0_4: 1, n0_5: 2}, n: 1, new: {w0: 65535, w1: 65535, w2: 65535, w3: 65535, w4: 65535, w5: 65535}}
 generate: {seed: 1, count: 300, edges: false}
