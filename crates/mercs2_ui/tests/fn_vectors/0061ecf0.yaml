@@ -1,0 +1,29 @@
+# 0x0061ECF0: the size animation's scalar-deleting destructor (vtable 0xBBC900 slot 0; the port's `Anim::finish`
+# for a size animation puts the node's size back, the Rust drop frees the object). Read from the exe (pc-v10,
+# ghidra_disassemble 0x0061ECF0..0x0061ED1A):
+#   thiscall: ECX = the animation, one stack argument `flags` at [ESP+4] (RET 4); the function returns ECX in EAX.
+#   0x0061ECF8 EAX = [ECX+8]  the owner (the objective node); [owner+0x10] = float [ECX+0x30] ; [owner+0x14] = float
+#              [ECX+0x34]    (FLD m32 / FSTP m32: a signalling NaN is quieted by the processor, kept by the harness)
+#   0x0061ED0A [ECX] = 0x00BBC8F4  the base animation's vtable (a vtable pointer: the port has none)
+#   0x0061ED12 CALL 0x0084ACD0 when flags & 1: the heap free, ESI = the object (stubbed: called or not)   (case: flags 1)
+#   No flags bit 0, no call                                                                              (case: flags 0)
+# Globals read: none. Writes: the owner's +0x10 and +0x14, the animation's +0. Stack: pops 4.
+function: 0x0061ecf0
+name: fn_0061ecf0_size_anim_destroy
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - {name: free, convention: cdecl, args: [], returns: 0, at: 0x0084acd0}
+args:
+  - {name: a, kind: this, size: 0x38, fields: [{name: owner, offset: 8, kind: ptr, to: owner}, {name: s_x, offset: 0x30, kind: f32}, {name: s_y, offset: 0x34, kind: f32}]}
+  - {name: owner, kind: heap, size: 0x20, fields: [{name: size_x, offset: 0x10, kind: f32}, {name: size_y, offset: 0x14, kind: f32}]}
+  - {name: flags, kind: int}
+capture: ["out:a", "out:owner", calls]
+cases:
+  - {flags: 0, a: {s_x: 1.0, s_y: 2.0}, owner: {size_x: 5.0, size_y: 6.0}}
+  - {flags: 1, a: {s_x: 1.0, s_y: 2.0}, owner: {size_x: 5.0, size_y: 6.0}}
+  - {flags: 2, a: {s_x: "-0", s_y: "inf"}, owner: {size_x: 5.0, size_y: 6.0}}
+  - {flags: 3, a: {s_x: "nan", s_y: "0x7FA00001"}, owner: {size_x: 5.0, size_y: 6.0}}
+  - {flags: 0xFFFFFFFF, a: {s_x: 0.1, s_y: "-inf"}, owner: {size_x: 0.0, size_y: 0.0}}
+generate: {seed: 11, count: 60, edges: true}
