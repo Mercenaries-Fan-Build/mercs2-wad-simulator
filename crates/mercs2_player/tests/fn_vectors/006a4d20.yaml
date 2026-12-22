@@ -1,6 +1,7 @@
 # FUN_006A4D20 (pc-v10, 0x6A4D20..0x6A4DCF, 175 bytes): back inside the boundary, `inside` in mercs2_player boundary.rs.
 # Porter's spec, signed by hand (evidence/p2_player/dis_006a4d20.txt; the drafter's convention reading was fastcall, which the
-# disassembly does not show: the player is in eax and the function takes no stack arguments).
+# disassembly does not show: the player is in eax and the function takes no stack arguments). The camera-out path was added
+# in the review (evidence/p2_player/review/).
 #
 # Convention: cdecl, `pops` 0. The player block is in eax (`this`, copied to esi at 0x6A4D28).
 #
@@ -10,32 +11,48 @@
 #   0x6A4D31  float [esi+0x68] := 0.0 (xmm0 is zeroed at 0x6A4D20; the boundary timer)
 #   0x6A4D36  byte [esi+0x66] := 0 (the mode)
 #   0x6A4D3A  if byte [ebx+0x4F5] == 0 (camera not out): jump to 0x6A4DBC
-#   0x6A4D44..0x6A4DB7  camera was out: the Lua-side effect SetBoundaryEffect(false, 0) through 0x5A0CC0 (module hash
-#                     0xA8395434, name at 0xBB55DC, args push 0, push 0, push 2): the state the effect code reads is the
-#                     script stack (0x59DD70, 0x85D5D0), not captured here beyond what the callee writes in the player block
+#   0x6A4D44  camera was out: edi = [[0x01175F30]+0x18] (the script's lua_State, `L` below); 0x59DD70 sets L's top to its
+#             base (it fills with nil when the top is below the base); two values are pushed after a stack check
+#             (0x85D5D0): the boolean false (value 0, tag 1) then the number 0.0 (tag 3); then
+#             0x5A0CC0 (module hash 0xA8395434 in eax, name at 0xBB55DC in ecx) is called with the stack arguments
+#             (&L, 2, 0, 0): `ret 0x10`. This is `MrxUtil.SetBoundaryEffect(false, 0)`.
 #   0x6A4DBC  byte [ebx+0x4F5] := 0 (camera out cleared; the sub-object's warning byte +0x4F7 is not written here)
 #   0x6A4DC3  call 0x6A5420 (report_edges): a thunk through slot 0x02458FB0, native body 0x02477F50 (census row); it returns
 #             at once when the callback at +0x380 is 0 (the body reads +0x380 and +0x384 first), which the cases keep at 0
+#
+# 0x5A0CC0 (the registry lookup of a script function by module and name, then its call) is NOT run as the exe has it: the
+# poke below replaces it with a recorder, so what is compared is the call site (the registers, the stack arguments and the two
+# values on the Lua stack). The recorder, written into the player block at +0x390.. (the block is 0x3C0 bytes):
+#       89 86 90 03 00 00   mov [esi+0x390],eax      ; the module hash
+#       89 8E 94 03 00 00   mov [esi+0x394],ecx      ; the name pointer
+#       8B 4C 24 08         mov ecx,[esp+8]          ; the argument count (the second stack argument)
+#       89 8E 98 03 00 00   mov [esi+0x398],ecx
+#       C7 86 9C 03 00 00 01 00 00 00   mov dword [esi+0x39C],1   ; called
+#       C2 10 00            ret 0x10
+# 0x59DD70 and 0x85D5D0 run as the exe has them, on the lua_State block `L` the spec gives (top at stk+0x40, base at stk, the
+# call frame `ci`, stack_last at stk+0x100: room for the pushes, so the stack growth call 0x868160 is not reached).
 #
 # The player block's bytes the function reads or writes: +0x08 (the sub-object pointer), +0x65, +0x66, +0x68, +0x380,
 # +0x384, +0x388 and +0x389 (the reported edges, which the empty callback leaves). The sub-object's bytes: +0x4F5 (out),
 # +0x4F7 (warning).
 #
 # Branches and the cases that reach them:
-#   B1 camera byte zero (no effect call, the early jump to 0x6A4DBC)   cases 1-6, generated
-#   B2 camera byte nonzero (the effect call and the global 0x01175F30)  NOT in this spec: open (the rows fault in the
-#      harness: the code reads [0x01175F30]+0x18 and calls 0x59DD70, which need the script state; see the blockers)
+#   B1 camera byte zero (no effect call, the early jump to 0x6A4DBC)   explicit and generated
+#   B2 camera byte nonzero (the effect call)                           explicit and generated (bytes 1 and 2)
+#   NOT varied: the callback +0x380 (kept 0, so report_edges returns at once); the Lua stack's top below its base.
 function: 0x006a4d20
 name: fn_006a4d20
 convention: cdecl
 fpu_cw: 0x027F
 imports: auto
 slots: auto
+poke:
+  - {address: 0x005A0CC0, bytes: "898690030000898E940300008B4C2408898E98030000C7869C03000001000000C21000"}
 args:
   - name: player
     kind: inout
     reg: eax
-    size: 0x390
+    size: 0x3C0
     fields:
       - {name: cam, offset: 8, kind: ptr, to: cam}
       - {name: b65, offset: 101, kind: u8, default: 0}
@@ -49,12 +66,36 @@ args:
     kind: heap
     size: 0x500
     fields:
-      # Pinned to 0 (min = max = 0, no edges): this spec covers the camera-clear path (B1) only. The camera-out path (B2)
-      # is not in this spec: it reads the global 0x01175F30 and calls 0x59DD70 and 0x5A0CC0, which need the script state
-      # (see the spec's blockers); with the byte at 1 the rows fault in the harness.
-      - {name: out, offset: 1269, kind: u8, min: 0, max: 0, edges: none, default: 0}
+      - {name: out, offset: 1269, kind: u8, min: 0, max: 2, edges: bounded, default: 0}
       - {name: warn, offset: 1271, kind: u8, default: 0}
-capture: ["out:player", "out:cam"]
+  - name: script
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: lua, offset: 0x18, kind: ptr, to: L}
+  - name: gscript
+    kind: global
+    address: 0x01175F30
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: ptr, to: script}
+  - name: L
+    kind: heap
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+capture: ["out:player", "out:cam", "out:L", "out:stk"]
 cases:
   - {player: {b66: 3, f68: "0x41880000"}, cam: {warn: 0}}
   - {player: {b66: 0, f68: "0x00000000"}, cam: {warn: 1}}
@@ -62,4 +103,8 @@ cases:
   - {player: {b66: 255, f68: "nan", b388: 1, b389: 1}, cam: {warn: 0}}
   - {player: {b388: 1, b389: 0}, cam: {warn: 0}}
   - {player: {b66: 4, f68: "0x41800000", b65: 1}, cam: {warn: 0}}
-generate: {seed: 1, count: 40, edges: false}
+  - {player: {b66: 3, f68: "0x41880000", b65: 1}, cam: {out: 1, warn: 0}}
+  - {player: {b66: 0, f68: "0x00000000"}, cam: {out: 1, warn: 1}}
+  - {player: {b66: 4, f68: "nan", b388: 1, b389: 1}, cam: {out: 2, warn: 1}}
+  - {player: {b66: 2, b65: 1, f68: "0x40400000"}, cam: {out: 255, warn: 0}}
+generate: {seed: 1, count: 60, edges: false}
