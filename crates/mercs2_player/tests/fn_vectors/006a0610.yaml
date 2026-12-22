@@ -1,0 +1,46 @@
+# 0x006A0610: one stack argument (the player), edi = the mode to add (ret 4). Walks the list [player+4] / [mode+8] and
+# puts edi before the first mode whose slot +0x38 (signed) is below edi's, then sends {[player+0x1C], slot +0x18's answer,
+# 0x9DA97065} through 0x004C9E70 (esi points at the three words). The vtables are the exe's own, so their getters run.
+# `self` at +0x0C is only there to give the test each block's address. A block set to null ends the list before it.
+# Branches: an empty list, in front of the head, between, at the end, equal priorities (behind), a priority of -1.
+function: 0x006a0610
+convention: stdcall
+fpu_cw: 0x027F
+stubs:
+  - {name: post, convention: cdecl, args: [{name: event, reg: esi, bytes: 12}], returns: 0, at: 0x004c9e70}
+args:
+  - {name: player, kind: inout, size: 0x20, fields: [
+      {name: head, offset: 4, kind: ptr, to: n1},
+      {name: guid, offset: 0x1C, kind: int, default: 0x00A0B0C0}]}
+  - {name: mode, kind: inout, size: 0x20, reg: edi, fields: [
+      {name: vt, offset: 0, kind: int, default: 0x00BCE680},
+      {name: next, offset: 8, kind: int, default: 0x5A5A5A5A},
+      {name: self, offset: 0x0C, kind: ptr, to: mode}]}
+  - {name: n1, kind: heap, size: 0x20, fields: [{name: vt, offset: 0, kind: int, default: 0x00BCE680}, {name: next, offset: 8, kind: ptr, to: n2}, {name: self, offset: 0x0C, kind: ptr, to: n1}]}
+  - {name: n2, kind: heap, size: 0x20, fields: [{name: vt, offset: 0, kind: int, default: 0x00BCE628}, {name: next, offset: 8, kind: ptr, to: n3}, {name: self, offset: 0x0C, kind: ptr, to: n2}]}
+  - {name: n3, kind: heap, size: 0x20, fields: [{name: vt, offset: 0, kind: int, default: 0x00BCE788}, {name: self, offset: 0x0C, kind: ptr, to: n3}]}
+capture: ["out:player", "out:mode", "out:n1", "out:n2", "out:n3", calls]
+cases:
+  # n1 PdaMap 24, n2 Ui 21, n3 Human 14.
+  - {mode: {vt: 0x00BB3B08}}
+  - {mode: {vt: 0x00BCE578}}
+  - {mode: {vt: 0x00BCE5D0}}
+  - {mode: {vt: 0x00BCE628}}
+  - {mode: {vt: 0x00BCE680}}
+  - {mode: {vt: 0x00BCE6D8}}
+  - {mode: {vt: 0x00BCE730}}
+  - {mode: {vt: 0x00BCE788}}
+  - {mode: {vt: 0x00BCE7E0}}
+  - {mode: {vt: 0x00BCE838}}
+  - {mode: {vt: 0x00BCE890}}
+  # an empty list, one and two entries
+  - {n1: null, mode: {vt: 0x00BCE788}}
+  - {n2: null, mode: {vt: 0x00BCE578}}
+  - {n2: null, mode: {vt: 0x00BCE788}}
+  - {n3: null, mode: {vt: 0x00BCE5D0}}
+  # in front of the head; equal to the head
+  - {n1: {vt: 0x00BCE730}, mode: {vt: 0x00BCE680}}
+  - {n1: {vt: 0x00BCE7E0}, n2: null, mode: {vt: 0x00BCE890}}
+  - {n1: {vt: 0x00BCE578}, n2: {vt: 0x00BCE5D0}, n3: {vt: 0x00BCE6D8}, mode: {vt: 0x00BCE890}}
+  - {n1: {vt: 0x00BCE838}, n2: {vt: 0x00BCE7E0}, n3: {vt: 0x00BB3B08}, mode: {vt: 0x00BCE7E0}}
+  - {n1: {vt: 0x00BCE890}, n2: {vt: 0x00BB3B08}, n3: {vt: 0x00BCE838}, mode: {vt: 0x00BCE6D8}, player: {guid: -1}}
