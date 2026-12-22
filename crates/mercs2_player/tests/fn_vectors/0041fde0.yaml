@@ -1,0 +1,22 @@
+# FUN_0041FDE0 (pc-v10, 0x41FDE0..0x41FDF2, 19 bytes): thiscall, ecx = the probe object (0x41FE20's); the word at +0x10 is the
+# client handle of the broadcast queue (0 = none). If it is 0 the function calls 0x423C70 (registers a client: the byte
+# [0x12761B4] gets its lowest clear bit, eax = ~index, or 0 when all 8 are set) and stores eax at +0x10. Pops nothing; esi saved.
+#   B1 handle != 0 (nothing written)       cases with h != 0
+#   B2 handle == 0, a free bit / none free  clients bytes 00..ff
+function: 0x0041fde0
+name: fn_0041fde0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: obj, kind: this, size: 0x20, fields: [{name: h, offset: 0x10, kind: int, min: -8, max: 0, edges: bounded, default: 0}]}
+  - {name: clients, kind: global, address: 0x012761b4, size: 1}
+capture: [this,"mem:0x012761b4:1"]
+cases:
+  - {obj: {h: 0}, clients: "00"}
+  - {obj: {h: 0}, clients: "01"}
+  - {obj: {h: 0}, clients: "7f"}
+  - {obj: {h: 0}, clients: "ff"}
+  - {obj: {h: -3}, clients: "07"}
+  - {obj: {h: -1}, clients: "00"}
+  - {obj: {h: -8}, clients: "ff"}
+generate: {seed: 13, count: 80, edges: true}
