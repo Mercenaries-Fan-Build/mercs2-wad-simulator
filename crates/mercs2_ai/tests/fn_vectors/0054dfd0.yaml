@@ -1,0 +1,10 @@
+# 0x54DFD0: the start of HumanRadioIn's fight: as 0x54D510 (see 0054d510.yaml), with the state after the first one set to the
+# state with id 13 (+0x8C = 0xD).
+name: start 0x0054dfd0
+function: 0x0054dfd0
+fpu_cw: 0x027F
+convention: cdecl
+args:
+  - {name: agent, kind: inout, size: 0x9b0}
+capture: ["out:agent"]
+generate: {seed: 13, count: 40}
