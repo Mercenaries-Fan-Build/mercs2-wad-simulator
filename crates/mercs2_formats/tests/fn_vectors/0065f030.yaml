@@ -1,0 +1,37 @@
+name: "0x65F030 WeaponCoupling record loader: PrimaryWeaponName, SlaveWeaponName (ints), Type (enum WeaponCouplingTypeEnum) -> 12-byte record, 0x649180 insert into 0xDF7E08 keyed by PrimaryWeaponName"
+function: 0x0065f030
+convention: cdecl
+fpu_cw: 0x027F
+# As 0x65EFB0 (its comment describes the field table, stream, seek stub and why the enum entry is first, always present, type 1..6).
+# Table order: Type, PrimaryWeaponName, SlaveWeaponName; count 1..3.
+stubs:
+  - {name: seek, convention: thiscall, args: [{name: self}, {name: lo}, {name: hi}, {name: whence}], returns: 0}
+  - {name: insert, convention: stdcall, args: [{name: pool}, {name: entity}, {name: p3}, {name: key}, {name: rec, bytes: 12}], returns: 0, at: 0x00649180}
+args:
+  - {name: entity, kind: int}
+  - {name: g_stream, kind: global, address: 0x00EDC6D8, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: stream}]}
+  - {name: g_table, kind: global, address: 0x00EDC6DC, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: table}]}
+  - {name: g_count, kind: global, address: 0x00EDC6E0, size: 4, fields: [{name: n, offset: 0, kind: int, edges: bounded, min: 1, max: 3, default: 3}]}
+  - {name: g_base, kind: global, address: 0x00EDC6C8, size: 4}
+  - {name: g_off, kind: global, address: 0x00EDBABC, size: 4}
+  - {name: stream, kind: heap, size: 0x20, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vt},
+      {name: lo, offset: 0x10, kind: int, edges: bounded, min: 0, max: 0, default: 0},
+      {name: hi, offset: 0x14, kind: int, edges: bounded, min: 0, max: 0, default: 0},
+      {name: buf, offset: 0x18, kind: ptr, to: buf}]}
+  - {name: vt, kind: heap, size: 0x40, fields: [{name: seek, offset: 0x1C, kind: stub, to: seek}]}
+  - {name: buf, kind: heap, size: 12}
+  - {name: table, kind: heap, size: 0x30, fields: [
+      {name: t0, offset: 0x00, kind: int, edges: bounded, min: 1, max: 6, default: 5},
+      {name: h0, offset: 0x04, kind: int, edges: bounded, min: 685835557, max: 685835557, default: 685835557},
+      {name: o0, offset: 0x0C, kind: int, edges: bounded, min: 16, max: 16, default: 16},
+      {name: t1, offset: 0x10, kind: int, edges: bounded, min: 1, max: 7, default: 5},
+      {name: h1, offset: 0x14, kind: int, edges: bounded, min: -1767881452, max: -1767881452, default: -1767881452},
+      {name: o1, offset: 0x1C, kind: int, edges: bounded, min: 32, max: 32, default: 32},
+      {name: t2, offset: 0x20, kind: int, edges: bounded, min: 1, max: 7, default: 5},
+      {name: h2, offset: 0x24, kind: int, edges: bounded, min: -1376008833, max: -1376008833, default: -1376008833},
+      {name: o2, offset: 0x2C, kind: int, edges: bounded, min: 48, max: 48, default: 48}]}
+capture: [calls]
+cases:
+  - {}
+generate: {seed: 5, count: 50}
