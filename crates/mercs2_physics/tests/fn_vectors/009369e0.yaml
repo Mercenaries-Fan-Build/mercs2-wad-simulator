@@ -24,4 +24,10 @@ args:
   - {name: hi, kind: int, min: 0, max: 15, default: 15, edges: bounded}
   - {name: arg4, kind: int, min: 0, max: 0, default: 0, edges: none}
 capture: ["out:items"]
+# Review (p2_physics_5): the generated keys are 0..7, so the sign bit of the 16-bit compare (CMP word, JNC/JC: unsigned) was
+# never seen. The explicit cases give keys across 0x7FFF / 0x8000 / 0xFFFF with distinct high words, and an all-equal row.
+cases:
+  - {items: {v0: 32768, v1: 32767, v2: 65535, v3: 1, v4: 32769, v5: 0, v6: 32767, v7: 32768, v8: 65535, v9: 32766, v10: 65534, v11: 1, v12: 0, v13: 32768, v14: 32767, v15: 65535, o0: 100, o1: 101, o2: 102, o3: 103, o4: 104, o5: 105, o6: 106, o7: 107, o8: 108, o9: 109, o10: 110, o11: 111, o12: 112, o13: 113, o14: 114, o15: 115}, hi: 15}
+  - {items: {v0: 65535, v1: 65534, v2: 32768, v3: 32767, v4: 32766, v5: 5, v6: 3, v7: 1, v8: 0, v9: 65533, o0: 200, o1: 201, o2: 202, o3: 203, o4: 204, o5: 205, o6: 206, o7: 207, o8: 208, o9: 209}, hi: 9}
+  - {items: {v0: 40000, v1: 40000, v2: 40000, v3: 40000, v4: 40000, v5: 40000, v6: 40000, v7: 40000, v8: 40000, v9: 40000, v10: 40000, v11: 40000, v12: 40000, v13: 40000, v14: 40000, v15: 40000, o0: 300, o1: 301, o2: 302, o3: 303, o4: 304, o5: 305, o6: 306, o7: 307, o8: 308, o9: 309, o10: 310, o11: 311, o12: 312, o13: 313, o14: 314, o15: 315}, hi: 15}
 generate: {seed: 1, count: 300, edges: true}
