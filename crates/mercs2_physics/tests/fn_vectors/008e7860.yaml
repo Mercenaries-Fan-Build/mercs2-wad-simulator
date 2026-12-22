@@ -1,0 +1,24 @@
+name: "Phantom::setPosition, 0x8E7860 (FUN_008e7860), out of a world: the translation words [this+0xD0..0xDC] take the position's four words and nothing else is written"
+function: 0x008e7860
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x8E7860..0x8E78E2): ecx = this (the phantom). [ebp+8] = position (4 f32), [ebp+0xC] = the extra
+#   tolerance (f32). The four words of the position are stored at this+0xD0, +0xD4, +0xD8, +0xDC (0x8E7866..0x8E7887).
+#   Then [this+8] (the phantom's world): zero, so the path is `je 0x8E78DD` (0x8E7898): pop and return. Nothing else is written.
+# In a world ([this+8] != 0) the function reads [[this+8]+0x6c]+4 (the collision input's tolerance), calls the shape's
+#   virtual at slot +0x1C of [this+0x10] with (this+0xA0, the tolerance plus the extra), and passes the box to 0x8FA060
+#   (the AABB set, which needs a broadphase and a world): NOT covered by these rows (see the handover).
+# Output: the whole object block (capture this); the rows compare that the translation words are the position's, and every
+#   other byte is unchanged.
+args:
+  - {name: self, kind: this, size: 0x100, fields: [
+      {name: world, offset: 0x08, kind: int, min: 0, max: 0}]}
+  - {name: position, kind: in, size: 16, fields: [
+      {name: x, offset: 0, kind: f32, min: -10, max: 10},
+      {name: y, offset: 4, kind: f32, min: -10, max: 10},
+      {name: z, offset: 8, kind: f32, min: -10, max: 10},
+      {name: w, offset: 12, kind: f32, min: -10, max: 10}]}
+  - {name: extra, kind: f32, min: -1, max: 1}
+capture: [this]
+generate: {seed: 1, count: 200, edges: false}
