@@ -1205,7 +1205,8 @@ pub trait HitHost: RoundHost + DamageHost {
 pub fn head_shot(head: [f32; 3], pos: [f32; 3], dir: [f32; 3]) -> bool {
     let p = [head[0] - pos[0], head[1] - pos[1], head[2] - pos[2]];
     let d = ((p[0] * p[0] + p[2] * p[2]) + p[1] * p[1]).sqrt();
-    if !(d > 1e-4) {
+    // 0x5258A2 FCOMIP ST0=1e-4, ST1=d; 0x5258A6 JBE: early true only when 1e-4 > d (NaN and d == 1e-4 go on)
+    if d < 1e-4 {
         return true;
     }
     let u = p.map(|x| x * (ONE / d));
@@ -1467,6 +1468,18 @@ pub(crate) mod tests {
     use mercs2_core::delete_queue::{DeleteQueue, DeleteRecord};
     use crate::round_spawn::{FakeProjectileRow, FlightNoise, SceneObjectRow, SceneRecord};
     use crate::stats::ControllerVelocity;
+
+    /// READ (not run against the exe): `0x5258A2` `FCOMIP ST0=1e-4, ST1=d` then `0x5258A6` `JBE` takes the early true
+    /// only when `1e-4 > d`; a NaN `d` and `d == 1e-4` go on to the long path (`0x5258B1`), where a NaN gives false
+    /// (`0x52591B` `FCOMIP`, `0x52591F` `JNC`) and a shot across a head 1e-4 away does not pass it.
+    #[test]
+    fn head_shot_early_true_only_below_1e_4() {
+        let across = [0.0, 1.0, 0.0];
+        assert!(head_shot([0.0; 3], [0.0; 3], across), "d = 0 < 1e-4: the early true");
+        assert!(head_shot([5e-5, 0.0, 0.0], [0.0; 3], across), "d = 5e-5 < 1e-4: the early true");
+        assert!(!head_shot([1e-4, 0.0, 0.0], [0.0; 3], across), "d == 1e-4: the long path, along 0 is under the ratio");
+        assert!(!head_shot([f32::NAN, 0.0, 0.0], [0.0; 3], [1.0, 0.0, 0.0]), "NaN d: the long path, false");
+    }
 
     /// A test's [`SceneHost`] as the pass's [`RoundHost`]: the scene calls go to it, the SceneObject templates and
     /// the DamageKey and ProjectilePhysics rows are its maps; these tests reach no other round method, so one is a
