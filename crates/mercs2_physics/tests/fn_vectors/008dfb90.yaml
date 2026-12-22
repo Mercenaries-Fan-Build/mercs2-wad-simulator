@@ -1,0 +1,13 @@
+name: getRuntimeInfo of hkpLimitedHingeConstraintData, 0x8DFB90 (JointData::runtime_bytes, LimitedHinge arm)
+function: 0x008dfb90
+convention: stdcall
+fpu_cw: 0x027F
+# Reads: [esp+4] = the object (its first argument; the code never reads it, so an int here), [esp+8] = the out pointer.
+# Writes: [out+0] = 0x50 (the runtime's size in bytes, `MOV dword ptr [EAX],0x50`), [out+4] = 8 (the solver results,
+#   `MOV dword ptr [EAX+4],0x8`). Nothing else is written; no branch. `RET 0x8` pops the two arguments.
+# Cross-check: 8 is the sum of the hinge's atom results (0x8F5310 counts, see joint.rs JointData::info).
+args:
+  - {name: self, kind: int, min: 0, max: 0, default: 0}
+  - {name: out, kind: out, size: 8}
+capture: ["out:out"]
+generate: {seed: 1, count: 4, edges: true}
