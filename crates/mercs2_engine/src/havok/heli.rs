@@ -14,6 +14,12 @@ pub const AIRCRAFT_OWNER: u32 = 0x00BA_9720;
 /// The kind its slot `+0xE0` answers (`0x7A3100`).
 pub const AIRCRAFT_KIND: i32 = 4;
 
+/// `0x439250` (slot `+0x64` of [`AIRCRAFT_OWNER`], `0xBA9784`): the owner's rotor speed, the actor's `+0x3C`
+/// ([`HeliActor::rotor`], read through the owner's `+0x140`), 0.0 for an owner without an actor.
+pub fn rotor_speed(actor: Option<&HeliActor>) -> f32 {
+    actor.map_or(0.0, |a| a.rotor)
+}
+
 /// `0x453800`: the entity's turn `q` tilted by the actor's sway angles (`+0x54`, `+0x58`): `q ⊗ a ⊗ b`, `a` the half
 /// angle of `+0x54` about the body's x column (`+0xE0`) and `b` of `+0x58` about its z column (`+0x100`), each half
 /// angle from the sine table (`(angle · [0xBEA9A8]/[0xD2FA5C] + 1) · 0.5` truncated; the cosine `-0 - [i - 0x800]`).
