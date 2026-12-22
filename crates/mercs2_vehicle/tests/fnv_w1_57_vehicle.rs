@@ -52,3 +52,20 @@ fn fn_00453b30_decay() {
         assert!(same_f32(got, c.output_u32(0)), "case {} decay({current:?}, {factor:?}, {dt:?}) = {got:?}", c.index);
     }
 }
+
+/// `0x453BE0`, `heli::noise(table, x)`: the exe reads `x` in xmm1 and the table at the global `0xF81B90` (poked by the spec
+/// with the port's `NOISE_TABLE`), and returns the noise in xmm0. All 230 returned rows are compared; the edge rows cover the
+/// floor's rounding (`0x453C06`–`0x453C2A`), the index wrap and the out-of-range and NaN floors.
+#[test]
+fn fn_00453be0_noise() {
+    use mercs2_vehicle::heli::{noise, noise_table};
+    let v = load(include_str!("fn_vectors/00453be0.vec"), "0x00453be0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (230, 0));
+    let table = noise_table();
+    for c in ok {
+        let x = c.input_f32(0);
+        let got = noise(&table, x);
+        assert!(same_f32(got, c.output_u32(0)), "case {} noise({x:?}) = {got:?}", c.index);
+    }
+}
