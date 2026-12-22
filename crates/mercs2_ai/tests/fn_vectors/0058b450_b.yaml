@@ -1,0 +1,15 @@
+# 0x58B450 StimulusSystem::stop (stimulus.rs), the branch with no pool: [0x1175E4C] = 0 (0x58B45F JZ). 0x58B5D0 runs as in
+# 0058b450.yaml (the seven slots are 0). Writes [0xED9C60..+0x1C] = 0, [0x1175E50] = 0.
+name: fn_0058b450_b
+function: 0x0058b450
+fpu_cw: 0x027F
+convention: cdecl
+slots: auto
+imports: auto
+args:
+  - {name: g_pool, kind: global, address: 0x01175E4C, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: g_ready, kind: global, address: 0x01175E50, size: 1, fields: [{name: r, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: bounded}]}
+capture: ["mem:0x01175E4C:4", "mem:0x01175E50:1", "mem:0x00ED9C60:0x1C"]
+cases:
+  - {}
+  - {g_ready: {r: 0}}
