@@ -1295,8 +1295,8 @@ mod fn_vectors_proxy2 {
             p.phantom_listeners = words[..count].to_vec();
             let mut calls = Vec::new();
             run(&mut p, &mut calls);
-            for k in 0..4 {
-                let got = calls.iter().filter(|l| words[k] == **l).count() as u32;
+            for (k, listener) in words.iter().take(4).enumerate() {
+                let got = calls.iter().filter(|l| listener == *l).count() as u32;
                 let mut want = c.inputs[2 + k].clone();
                 // a listener the case nulled has no buffer (and its entry is a null word): nothing was called
                 if want.is_empty() {
