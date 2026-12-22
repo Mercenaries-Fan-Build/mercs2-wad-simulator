@@ -561,3 +561,37 @@ impl Lean {
         self.lean = (((mag * -2.0 + 3.0) * sign) * mag) * mag * LEAN_MAX;
     }
 }
+
+#[cfg(test)]
+mod fn_vectors {
+    use super::speed_band;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const FN_739C00: &str = include_str!("../tests/fn_vectors/00739c00.vec");
+
+    /// `0x739C00` against the port's `speed_band`: every case's `eax` compared. The thresholds are read from the
+    /// node's buffer at `+0x320` and `+0x324` (the spec's `this` argument). Cases reach all three bands and the NaN rows.
+    #[test]
+    fn fn_00739c00_speed_band() {
+        let v = Vectors::parse(FN_739C00).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00739c00"));
+        assert_eq!(v.cases.len(), 255, "the spec's cases");
+        let mut bands_seen = [false; 3];
+        let mut nan_rows = 0;
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let node = &c.inputs[0];
+            let th0 = f32::from_bits(u32::from_le_bytes([node[800], node[801], node[802], node[803]]));
+            let th1 = f32::from_bits(u32::from_le_bytes([node[804], node[805], node[806], node[807]]));
+            let speed = c.input_f32(1);
+            if th0.is_nan() || th1.is_nan() || speed.is_nan() {
+                nan_rows += 1;
+            }
+            let rust = speed_band([th0, th1], speed) as u32;
+            assert_eq!(rust, c.output_u32(0), "case {}: th0 {th0:?} th1 {th1:?} speed {speed:?}", c.index);
+            bands_seen[c.output_u32(0) as usize] = true;
+        }
+        assert!(bands_seen.iter().all(|&b| b), "every band is reached: {bands_seen:?}");
+        assert!(nan_rows > 0, "the NaN rows are in the vectors");
+    }
+}
