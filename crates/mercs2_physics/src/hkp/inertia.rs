@@ -57,11 +57,13 @@ fn get(m: &Mat34, k: usize) -> f64 {
     ld(m[k / 4][k % 4])
 }
 
-/// `0x894390` (`this` = the matrix, the factor): each of the twelve floats times the factor.
+/// `0x894390` (`this` = the matrix, the factor): each of the twelve floats times the factor. All twelve are x87 `FMUL`s
+/// (`0x894398`, `0x8943A1`..`0x8943EE`: `FMULP ST2`, `FMUL ST1`, `FMUL [ECX+0x20..0x2C]`), each stored as a float
+/// (`FSTP dword`): [`fmul`] keeps the larger significand of two NaNs, as the exe does.
 fn scale(m: &mut Mat34, s: f32) {
     for row in m.iter_mut() {
         for v in row.iter_mut() {
-            *v = st(ld(*v) * ld(s));
+            *v = st(fmul(ld(*v), ld(s)));
         }
     }
 }
@@ -120,36 +122,47 @@ fn rotate_tensor(l: &Mat34, r: &Mat34) -> Mat34 {
 
 /// `0x946890(v, m, I)`: the tensor shifted by the mass `m` at `v` toward its centre of mass: the diagonal less
 /// m·(the other two squared), the products more m·(their two); each written to both of its places.
+///
+/// Every operation is an x87 one (`0x94689E`..`0x946932`: `FMULP`, `FADDP`, `FSUBRP`, `FMUL`, `FADD`, `FSUBR`), stored as
+/// a float where the exe stores one, so [`fmul`], [`fadd`], [`fsub`] keep the larger significand of two NaNs. The
+/// diagonal: t − ((a² + b²)·m) (`FSUBRP` `0x9468B6`, `FSUBR [EAX+0x14]` `0x9468CF`, `FSUBR [EAX+0x28]` `0x9468E8`); the
+/// products: ((x·m)·y) + t01 (`0x9468EE`..`0x9468F5`), ((m·y)·z) + t12 (`0x946906`..`0x94690E`), ((m·z)·x) + t20
+/// (`0x94691F`..`0x946924`). `0x9470B0` inlines this body (`0x947148`..`0x9471E2`).
 fn shift_to_center(v: [f32; 4], m: f32, t: &mut Mat34) {
     let (x, y, z, m) = (ld(v[0]), ld(v[1]), ld(v[2]), ld(m));
-    t[0][0] = st(ld(t[0][0]) - (y * y + z * z) * m);
-    t[1][1] = st(ld(t[1][1]) - (x * x + z * z) * m);
-    t[2][2] = st(ld(t[2][2]) - (x * x + y * y) * m);
-    let xy = st(((x * m) * y) + ld(t[0][1]));
+    t[0][0] = st(fsub(ld(t[0][0]), fmul(fadd(fmul(z, z), fmul(y, y)), m)));
+    t[1][1] = st(fsub(ld(t[1][1]), fmul(fadd(fmul(z, z), fmul(x, x)), m)));
+    t[2][2] = st(fsub(ld(t[2][2]), fmul(fadd(fmul(y, y), fmul(x, x)), m)));
+    let xy = st(fadd(fmul(fmul(x, m), y), ld(t[0][1])));
     t[0][1] = xy;
     t[1][0] = xy;
-    let yz = st(((m * y) * z) + ld(t[1][2]));
+    let yz = st(fadd(fmul(fmul(m, y), z), ld(t[1][2])));
     t[1][2] = yz;
     t[2][1] = yz;
-    let zx = st(((m * z) * x) + ld(t[2][0]));
+    let zx = st(fadd(fmul(fmul(m, z), x), ld(t[2][0])));
     t[2][0] = zx;
     t[0][2] = zx;
 }
 
 /// `0x946940(d, m, I)`: the tensor carried by the mass `m` to the distance `d`: the diagonal more m·(the other two
 /// squared), the products less m·(their two).
+///
+/// Every operation is an x87 one (`0x946940`..`0x9469DC`): the diagonal is ((a² + b²)·m) + t (`FADDP` `0x946954`,
+/// `FMUL ST1` `0x946973`, `FADD [EAX+0x14]` `0x946975`, `FADD [EAX+0x28]` `0x94698A`, `FADDP ST2` `0x946960`), the products
+/// t − ((x·m)·y) (`FSUBP` `0x94699A`), t − ((y·m)·z) (`0x9469B5`), t − ((m·z)·x) (`FSUBR` `0x9469CE`). [`fmul`], [`fadd`],
+/// [`fsub`] keep the larger significand of two NaNs, as the exe does.
 fn shift_from_center(d: [f32; 4], m: f32, t: &mut Mat34) {
     let (x, y, z, m) = (ld(d[0]), ld(d[1]), ld(d[2]), ld(m));
-    t[0][0] = st(ld(t[0][0]) + (y * y + z * z) * m);
-    t[1][1] = st(ld(t[1][1]) + (x * x + z * z) * m);
-    t[2][2] = st(ld(t[2][2]) + (x * x + y * y) * m);
-    let xy = st(ld(t[0][1]) - (x * m) * y);
+    t[0][0] = st(fadd(fmul(fadd(fmul(z, z), fmul(y, y)), m), ld(t[0][0])));
+    t[1][1] = st(fadd(fmul(fadd(fmul(z, z), fmul(x, x)), m), ld(t[1][1])));
+    t[2][2] = st(fadd(fmul(fadd(fmul(y, y), fmul(x, x)), m), ld(t[2][2])));
+    let xy = st(fsub(ld(t[0][1]), fmul(fmul(x, m), y)));
     t[0][1] = xy;
     t[1][0] = xy;
-    let yz = st(ld(t[1][2]) - (y * m) * z);
+    let yz = st(fsub(ld(t[1][2]), fmul(fmul(y, m), z)));
     t[1][2] = yz;
     t[2][1] = yz;
-    let zx = st(ld(t[2][0]) - (z * m) * x);
+    let zx = st(fsub(ld(t[2][0]), fmul(fmul(m, z), x)));
     t[2][0] = zx;
     t[0][2] = zx;
 }
@@ -162,12 +175,14 @@ fn sphere(r: f32, m: f32) -> Option<MassProperties> {
         return None;
     }
     let (rr, mm) = (ld(r), ld(m));
-    let i = st(((rr * mm) * rr) * TWO_FIFTHS);
+    // The products are x87 `FMUL`s: `FMUL ST2`, `FMUL ST1`, `FMUL [0xB579F0]` (`0x9465F7`..`0x9465FB`) for the inertia, and
+    // `FMUL [0xB5AD10]`, `FMUL ST2`, `FMULP ST2` (`0x946651`..`0x946659`) for the volume (r·((r·4π/3)·r)).
+    let i = st(fmul(fmul(fmul(rr, mm), rr), TWO_FIFTHS));
     let mut inertia = [[0.0f32; 4]; 3];
     for (k, row) in inertia.iter_mut().enumerate() {
         row[k] = i;
     }
-    Some(MassProperties { volume: st(((rr * SPHERE_VOLUME) * rr) * rr), mass: m, com: [0.0; 4], inertia })
+    Some(MassProperties { volume: st(fmul(rr, fmul(fmul(rr, SPHERE_VOLUME), rr))), mass: m, com: [0.0; 4], inertia })
 }
 
 /// `0x88D400` then `0x88D070`: the rotation of `angle` about `axis` (its w lane included in the sine's product, as the
@@ -1122,7 +1137,10 @@ mod tests {
 /// each returned case's inputs go to the port's item, and every captured output is compared bit for bit.
 #[cfg(test)]
 mod fn_vectors {
-    use super::{aabb, box_properties, collision_spheres, rotate_tensor, Mat34};
+    use super::{
+        aabb, box_properties, collision_spheres, finish, rotate_tensor, scale, scale_properties, shift_from_center, shift_to_center,
+        sphere, Dwords, Integrals, Mat34, MassProperties,
+    };
     use mercs2_formats::fn_vectors::{End, Vectors};
 
     /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
@@ -1203,23 +1221,66 @@ mod fn_vectors {
         assert_eq!(quiet(&port), quiet(exe), "case {case}");
     }
 
-    // OPEN 0x894390 (`scale`, vectors `tests/fn_vectors/00894390.vec`): a test that calls the port's item on every returned case and compares
-    // every output with the exe's passes on the generated cases and fails on the two-NaN cases the review added to the
-    // spec (A = 0x7FC00000, B = 0xFFE00000: two NaNs of different significands meet; the exe keeps the larger, B):
-    //   the matrix [0x7FC00000, 0 ...] and s = 0xFFE00000 (case 0: word 0 is 0xFFE00000 in the exe, 0x7FC00000 in the port;
-    //   case 2: the same with the NaN in word 11).
-    // Cause (PROVEN by the run): scale (inertia.rs:61-67) has the plain `ld(*v) * ld(s)`, so a first-operand rule keeps A where the x87 keeps B (the rule
-    // `x87::fmul` / `fadd` implement, as `row_times` now does). It is not the invalid-operation pair: the exe's word is not
-    // 0xFFC00000. The test is restored when the port applies the x87 NaN rule here.
+    /// The properties a 0x50-byte block holds: volume `+0`, mass `+4`, centre `+0x10`, tensor `+0x20`. The gap `+8..+0x10`
+    /// is not a float of the structure.
+    fn mp_from(b: &[u8]) -> MassProperties {
+        MassProperties {
+            volume: f32_at(b, 0),
+            mass: f32_at(b, 4),
+            com: [f32_at(b, 0x10), f32_at(b, 0x14), f32_at(b, 0x18), f32_at(b, 0x1C)],
+            inertia: mat_from(&b[0x20..0x50]),
+        }
+    }
 
-    // OPEN 0x9469E0 (`scale_properties`, vectors `tests/fn_vectors/009469e0.vec`): a test that calls the port's item on every returned case and compares
-    // every output with the exe's passes on the generated cases and fails on the two-NaN cases the review added to the
-    // spec (A = 0x7FC00000, B = 0xFFE00000: two NaNs of different significands meet; the exe keeps the larger, B):
-    //   the properties with the inertia word 8 = 0x7FC00000 and s = 0xFFE00000 (case 2: the exe's word 8 is 0xFFE00000,
-    //   the port's 0x7FC00000; the mass product, the porter's `fmul`, agrees on cases 0 and 1: the difference is in the call to `scale`).
-    // Cause (PROVEN by the run): scale (inertia.rs:61-67), called by scale_properties (inertia.rs:70-75) has the plain `ld(*v) * ld(s)`, so a first-operand rule keeps A where the x87 keeps B (the rule
-    // `x87::fmul` / `fadd` implement, as `row_times` now does). It is not the invalid-operation pair: the exe's word is not
-    // 0xFFC00000. The test is restored when the port applies the x87 NaN rule here.
+    /// `mp` written into a copy of `block`: the bytes of the gap `+8..+0x10` stay as they were.
+    fn mp_into(mp: &MassProperties, block: &[u8]) -> Vec<u8> {
+        let mut out = block.to_vec();
+        out[0..4].copy_from_slice(&mp.volume.to_le_bytes());
+        out[4..8].copy_from_slice(&mp.mass.to_le_bytes());
+        let com: Vec<u8> = mp.com.iter().flat_map(|x| x.to_le_bytes()).collect();
+        out[0x10..0x20].copy_from_slice(&com);
+        out[0x20..0x50].copy_from_slice(&mat_bytes(&mp.inertia));
+        out
+    }
+
+    /// The float offsets of a 0x50-byte properties block: all but the gap `+8..+0x10`.
+    fn mp_float_offsets() -> Vec<usize> {
+        (0..0x50).step_by(4).filter(|o| !(8..0x10).contains(o)).collect()
+    }
+
+    /// 0x894390 (`inertia::scale`): the twelve floats of the matrix at ecx, each times the factor.
+    #[test]
+    fn fn_00894390_scale() {
+        let v = load(include_str!("../../tests/fn_vectors/00894390.vec"), "0x00894390");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every case returns");
+        assert!(!ok.is_empty());
+        for c in ok {
+            let mut m = mat_from(&c.inputs[0]);
+            scale(&mut m, c.input_f32(1));
+            let mut input_words = words(&c.inputs[0]);
+            input_words.push(c.input_u32(1));
+            let float_offsets: Vec<usize> = (0..48).step_by(4).collect();
+            compare(&mat_bytes(&m), &c.outputs[0], &input_words, &float_offsets, c.index);
+        }
+    }
+
+    /// 0x9469E0 (`inertia::scale_properties`): the mass times the factor, then the tensor's twelve floats through
+    /// 0x894390. The volume, the centre and the gap are not written.
+    #[test]
+    fn fn_009469e0_scale_properties() {
+        let v = load(include_str!("../../tests/fn_vectors/009469e0.vec"), "0x009469e0");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every case returns");
+        assert!(!ok.is_empty());
+        for c in ok {
+            let mut mp = mp_from(&c.inputs[0]);
+            scale_properties(&mut mp, c.input_f32(1));
+            let mut input_words = words(&c.inputs[0]);
+            input_words.push(c.input_u32(1));
+            compare(&mp_into(&mp, &c.inputs[0]), &c.outputs[0], &input_words, &mp_float_offsets(), c.index);
+        }
+    }
 
     /// 0x894770 (`inertia::rotate_tensor`): the tensor at ecx is replaced by the tensor in the rotation's frame. The port
     /// returns the result; the exe writes it back into `this`, which is the captured output.
@@ -1240,23 +1301,77 @@ mod fn_vectors {
         }
     }
 
-    // OPEN 0x946940 (`shift_from_center`, vectors `tests/fn_vectors/00946940.vec`): a test that calls the port's item on every returned case and compares
-    // every output with the exe's passes on the generated cases and fails on the two-NaN cases the review added to the
-    // spec (A = 0x7FC00000, B = 0xFFE00000: two NaNs of different significands meet; the exe keeps the larger, B):
-    //   d = (0x7FC00000, 0, 0), m = 0xFFE00000, a zero tensor (case 0: word 1 of the tensor is 0xFFE00000 in the exe,
-    //   0x7FC00000 in the port; cases 2, 3 and 5 differ the same way).
-    // Cause (PROVEN by the run): shift_from_center (inertia.rs:141-155) has the plain `*`, `+` and `-` of its sums, so a first-operand rule keeps A where the x87 keeps B (the rule
-    // `x87::fmul` / `fadd` implement, as `row_times` now does). It is not the invalid-operation pair: the exe's word is not
-    // 0xFFC00000. The test is restored when the port applies the x87 NaN rule here.
+    /// The tensor shifts 0x946890 and 0x946940: the position `v` (three floats), the mass, the tensor (twelve floats, in
+    /// and out). The inputs are the vector's `v`, `m`, `t`; the output is the tensor.
+    fn shift_cases(file: &str, function: &str, shift: fn([f32; 4], f32, &mut Mat34)) {
+        let v = load(file, function);
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every case returns");
+        assert!(!ok.is_empty());
+        for c in ok {
+            let p = &c.inputs[0];
+            let mut t = mat_from(&c.inputs[2]);
+            shift([f32_at(p, 0), f32_at(p, 4), f32_at(p, 8), 0.0], c.input_f32(1), &mut t);
+            let mut input_words = words(p);
+            input_words.push(c.input_u32(1));
+            input_words.extend(words(&c.inputs[2]));
+            let float_offsets: Vec<usize> = (0..48).step_by(4).collect();
+            compare(&mat_bytes(&t), &c.outputs[0], &input_words, &float_offsets, c.index);
+        }
+    }
 
-    // OPEN 0x946890 (`shift_to_center`, vectors `tests/fn_vectors/00946890.vec`): a test that calls the port's item on every returned case and compares
-    // every output with the exe's passes on the generated cases and fails on the two-NaN cases the review added to the
-    // spec (A = 0x7FC00000, B = 0xFFE00000: two NaNs of different significands meet; the exe keeps the larger, B):
-    //   v = (0x7FC00000, 0, 0), m = 0xFFE00000, a zero tensor (case 0: word 1 of the tensor is 0xFFE00000 in the exe,
-    //   0x7FC00000 in the port; cases 2, 3 and 5 differ the same way).
-    // Cause (PROVEN by the run): shift_to_center (inertia.rs:123-137) has the plain `*`, `+` and `-` of its sums, so a first-operand rule keeps A where the x87 keeps B (the rule
-    // `x87::fmul` / `fadd` implement, as `row_times` now does). It is not the invalid-operation pair: the exe's word is not
-    // 0xFFC00000. The test is restored when the port applies the x87 NaN rule here.
+    /// 0x946940 (`inertia::shift_from_center`).
+    #[test]
+    fn fn_00946940_shift_from_center() {
+        shift_cases(include_str!("../../tests/fn_vectors/00946940.vec"), "0x00946940", shift_from_center);
+    }
+
+    /// 0x946890 (`inertia::shift_to_center`).
+    #[test]
+    fn fn_00946890_shift_to_center() {
+        shift_cases(include_str!("../../tests/fn_vectors/00946890.vec"), "0x00946890", shift_to_center);
+    }
+
+    /// 0x9470B0 (`inertia::finish`): the centre of mass T1/T0 into three floats (the fourth is not written), the tensor
+    /// from T2 and TP times the density, then the shift to the centre, inlined in the exe (0x947148..0x9471E2).
+    ///
+    /// OPEN, rows 15 and 45 are not compared: the mass `m` is the signalling NaN `0x7FA00000` and the integrals are zero,
+    /// so the centre is the indefinite `0xFFC00000` (0/0, `FDIV` `0x9470B7`) and meets `m` in the shift's products
+    /// (`FMULP ST3` `0x94715C`..`0x947162`, `FMUL ST1` `0x9471A0`). Row 15, first differing word: the exe's centre-and-tensor
+    /// words are `0xFFC00000`, the port's `0x7FE00000`. The port quiets `m` at `FLD [ESP+4]` as a processor does, so
+    /// `0x7FE00000` and `0xFFC00000` meet and the larger significand (the quieted `m`) is kept; the emulator keeps `m`
+    /// signalling through the load, so its operation meets a signalling and a quiet NaN and returns the quiet one, the
+    /// indefinite. That is the emulator's handling of a signalling NaN, not a rule for quiet ones (the same difference as
+    /// row 298 of `008a81d0.vec`); modelling it would mean keeping a signalling NaN through `ld`, which a processor does not.
+    /// The test asserts that these two are the only rows left out.
+    #[test]
+    fn fn_009470b0_finish_all_rows_but_15_and_45() {
+        const OPEN_ROWS: [u32; 2] = [15, 45];
+        let v = load(include_str!("../../tests/fn_vectors/009470b0.vec"), "0x009470b0");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every case returns");
+        assert!(!ok.is_empty());
+        assert!(OPEN_ROWS.iter().all(|r| ok.iter().any(|c| c.index == *r)), "the open rows are rows of the file");
+        for c in ok.into_iter().filter(|c| !OPEN_ROWS.contains(&c.index)) {
+            let o = &c.inputs[0];
+            let mut integrals = Integrals { a: 0, b: 0, c: 0, s: Dwords([0.0; 35]) };
+            for k in 0..35 {
+                integrals.s[4 * k] = f32_at(o, 4 * k);
+            }
+            let mut com = [f32_at(&c.inputs[3], 0), f32_at(&c.inputs[3], 4), f32_at(&c.inputs[3], 8), f32_at(&c.inputs[3], 12)];
+            let mut t = mat_from(&c.inputs[4]);
+            finish(&integrals, c.input_f32(1), c.input_f32(2), &mut com, &mut t);
+            let mut input_words = words(o);
+            input_words.push(c.input_u32(1));
+            input_words.push(c.input_u32(2));
+            input_words.extend(words(&c.inputs[3]));
+            input_words.extend(words(&c.inputs[4]));
+            let com_bytes: Vec<u8> = com.iter().flat_map(|x| x.to_le_bytes()).collect();
+            compare(&com_bytes, &c.outputs[0], &input_words, &[0, 4, 8, 12], c.index);
+            let float_offsets: Vec<usize> = (0..48).step_by(4).collect();
+            compare(&mat_bytes(&t), &c.outputs[1], &input_words, &float_offsets, c.index);
+        }
+    }
 
     /// 0x9471F0 (`inertia::aabb`): the vertices' box, the centre (min·½ + max·½) and the extent (max − min), four lanes.
     /// The spec generates the count 0..=8 only (its comment): a signed count below 0 is not a port input.
@@ -1328,14 +1443,36 @@ mod fn_vectors {
         }
     }
 
-    // OPEN 0x9465C0 (`sphere`, vectors `tests/fn_vectors/009465c0.vec`): a test that calls the port's item on every returned case and compares
-    // every output with the exe's passes on the generated cases and fails on the two-NaN cases the review added to the
-    // spec (A = 0x7FC00000, B = 0xFFE00000: two NaNs of different significands meet; the exe keeps the larger, B):
-    //   r = 0x7FC00000, m = 0xFFE00000 (case 0: word 8, the inertia's first diagonal float, is 0xFFE00000 in the exe,
-    //   0x7FC00000 in the port).
-    // Cause (PROVEN by the run): sphere (inertia.rs:159-171) has the plain `((rr * mm) * rr) * TWO_FIFTHS`, so a first-operand rule keeps A where the x87 keeps B (the rule
-    // `x87::fmul` / `fadd` implement, as `row_times` now does). It is not the invalid-operation pair: the exe's word is not
-    // 0xFFC00000. The test is restored when the port applies the x87 NaN rule here.
+    /// 0x9465C0 (`inertia::sphere`): EAX is 1 and nothing is written for a radius or a mass that is 0 or negative; EAX is 0
+    /// and the volume, the mass, the zero centre and the diagonal tensor are written otherwise. The gap `+8..+0x10` is not
+    /// written.
+    #[test]
+    fn fn_009465c0_sphere() {
+        let v = load(include_str!("../../tests/fn_vectors/009465c0.vec"), "0x009465c0");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every case returns");
+        assert!(!ok.is_empty());
+        let mut written = 0;
+        for c in ok {
+            let exe_eax = words(&c.outputs[0])[0];
+            let input = &c.inputs[2];
+            let port = match sphere(c.input_f32(0), c.input_f32(1)) {
+                Some(mp) => {
+                    written += 1;
+                    assert_eq!(exe_eax, 0, "case {}: the exe refused a sphere the port writes", c.index);
+                    mp_into(&mp, input)
+                }
+                None => {
+                    assert_eq!(exe_eax, 1, "case {}: the port refuses a sphere the exe writes", c.index);
+                    input.clone()
+                }
+            };
+            let mut input_words = vec![c.input_u32(0), c.input_u32(1)];
+            input_words.extend(words(input));
+            compare(&port, &c.outputs[1], &input_words, &mp_float_offsets(), c.index);
+        }
+        assert!(written > 0, "some case writes a sphere");
+    }
 
     /// 0x946670 (`inertia::box_properties`): a box's properties from its half extents into the 0x50-byte block. EAX is 1
     /// and nothing is written for a mass that is 0 or negative; EAX is 0 and the block is written otherwise. The gap
