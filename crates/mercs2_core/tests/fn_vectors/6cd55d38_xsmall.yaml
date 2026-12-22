@@ -1,0 +1,13 @@
+name: __libm_sse2_atan2 0x6CD55D38, |x| about 1e-5, |y| up to 1000 (a large ratio, the clamp at 32)
+function: 0x6CD55D38
+convention: cdecl
+fpu_cw: 0x027F
+# Same routine and conventions as 6cd55d38.yaml; the ratio y/x is large: the coarse ratio is cut to 32 and the mask
+# is off.
+args:
+  - {name: y, kind: f64, reg: xmm0, min: -1000, max: 1000}
+  - {name: x, kind: f64, reg: xmm1, min: -1e-5, max: 1e-5}
+capture: [xmm0_lo64]
+generate: {seed: 25, count: 1500}
+libraries: [msvcr80.dll]
+imports: auto
