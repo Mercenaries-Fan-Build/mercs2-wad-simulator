@@ -92,7 +92,7 @@ const FILL: u32 = 0xCDCD_CDCD;
 fn fn_0045d910_draw() {
     let v = load(include_str!("fn_vectors/0045d910.vec"), "0x0045d910");
     let (ok, other) = returned(&v);
-    assert_eq!((ok.len(), other), (67, 0));
+    assert_eq!((ok.len(), other), (71, 0));
     for c in ok {
         let n = word(&c.inputs[0], 0);
         let mut rng = Lcg::new(word(&c.inputs[1], 0));
@@ -102,15 +102,25 @@ fn fn_0045d910_draw() {
     }
 }
 
+// OPEN 0x00505D20 (and 0x00505B80 the same way): two different quiet NaNs in one operation. Case: count 1, eye0 =
+// (0x7FC00001, 0, 0x7FC00002), point (0, 0). The exe's `addss xmm0, xmm2` (0x505D61) adds dx*dx (payload 1, in the
+// destination) and dz*dz (payload 2). The harness gives 0x7FC00002; the port's `sse::add` (mercs2_physics hkp/sse.rs:26)
+// gives 0x7FC00001, the first operand, which is what Intel's manual says an SSE add returns for two QNaNs. The harness
+// runs the exe in Unicorn (QEMU), whose x86 NaN pick prefers the larger significand as the x87 does: INFERRED, not
+// run on hardware. The row is left out of both specs: the emulator cannot give the processor's answer, so main
+// decides (a fix to the harness's SSE NaN pick, or the row stays out). It also means no row can tell whether the
+// port adds the two squares in the exe's order when both are NaN.
+
 /// `0x00505D20`, cdecl (`eax` = `&point`, the point's x at +0 and z at +8; `ret` pops 0): the smallest squared ground
 /// distance from the point to an eye, over `[0x01175D80]` eyes, in xmm0; 0 with none. The port's item is
-/// `mercs2_population::spawn::nearest_eye`. The rows are counts 0..=`MAX_PLAYERS`: the port's `SpawnInputs` holds that
-/// many eyes, and the caller clamps to it.
+/// `mercs2_population::spawn::nearest_eye`. The rows are counts <= `MAX_PLAYERS` (a count of 0 or below is the port's
+/// no eyes): the port's `SpawnInputs` holds that many eyes, and the caller clamps to it. Counts 4 and up (the exe's tail
+/// loop for 4 and its unrolled loop for 5 and up) are not covered, so the test's name says so.
 #[test]
-fn fn_00505d20_nearest_eye() {
+fn fn_00505d20_nearest_eye_counts_up_to_3() {
     let v = load(include_str!("fn_vectors/00505d20.vec"), "0x00505d20");
     let (ok, other) = returned(&v);
-    assert_eq!((ok.len(), other), (16, 0));
+    assert_eq!((ok.len(), other), (28, 0));
     for c in ok {
         let (inp, p, words) = spawn_inputs(c);
         let got = nearest_eye(&inp, p);
@@ -125,7 +135,8 @@ fn fn_00505d20_nearest_eye() {
 fn spawn_inputs(c: &Case) -> (SpawnInputs, [f32; 3], Vec<u32>) {
     assert!(c.inputs.len() >= 2 + MAX_PLAYERS, "case {} has a point, a count and the eyes", c.index);
     let pt = &c.inputs[0];
-    let views = word(&c.inputs[1], 0) as usize;
+    // The exe's count is signed (`test edx,edx; jg`): a count of 0 or below finds no eye, as the port's 0 does.
+    let views = (word(&c.inputs[1], 0) as i32).max(0) as usize;
     assert!(views <= MAX_PLAYERS, "case {} count {views} is past the port's eyes", c.index);
     let mut eyes = [[0.0f32; 3]; MAX_PLAYERS];
     let mut words = vec![word(pt, 0), word(pt, 4), word(pt, 8)];
@@ -152,12 +163,12 @@ fn spawn_inputs(c: &Case) -> (SpawnInputs, [f32; 3], Vec<u32>) {
 /// `0x00505B80`, cdecl (`eax` = `&point`, the point's x, y and z at +0, +4 and +8; `edi` = `&rise`; `ret` pops 0): the
 /// smallest squared ground distance from the point to an eye in xmm0, and the point's y less that eye's y at `[edi]`;
 /// both 0 with no eyes. The port's item is `mercs2_population::spawn::nearest_eye_rise`. The rows are counts
-/// 0..=`MAX_PLAYERS`, as for `0x00505D20`.
+/// <= `MAX_PLAYERS`, as for `0x00505D20`; counts 4 and up are not covered.
 #[test]
-fn fn_00505b80_nearest_eye_rise() {
+fn fn_00505b80_nearest_eye_rise_counts_up_to_3() {
     let v = load(include_str!("fn_vectors/00505b80.vec"), "0x00505b80");
     let (ok, other) = returned(&v);
-    assert_eq!((ok.len(), other), (16, 0));
+    assert_eq!((ok.len(), other), (34, 0));
     for c in ok {
         let (inp, p, words) = spawn_inputs(c);
         let (dist, rise) = nearest_eye_rise(&inp, p);
@@ -175,9 +186,10 @@ fn fn_00505b80_nearest_eye_rise() {
 fn fn_00461470_locate() {
     let v = load(include_str!("fn_vectors/00461470.vec"), "0x00461470");
     let (ok, other) = returned(&v);
-    assert_eq!((ok.len(), other), (57, 0));
+    assert_eq!((ok.len(), other), (68, 0));
     for c in ok {
-        let n = word(&c.inputs[0], 28) as usize;
+        // The exe's count is signed (`jle`): a count of 0 or below takes the no-segment tail, as the port's no points.
+        let n = (word(&c.inputs[0], 28) as i32).max(0) as usize;
         assert!(n <= 16, "case {} count {n} is past the rows", c.index);
         let shares = &c.inputs[4];
         let fractions: Vec<f32> = (0..n.saturating_sub(1)).map(|i| f32_at(shares, 4 * i)).collect();
