@@ -1,0 +1,37 @@
+# 0x40B860: the push's scalar deleting destructor (`explosion.rs destroy_voice`). Pass-2 spec by hand from the disassembly.
+# ecx = the push, stack word = the delete flags, `ret 4`. Returns eax = the push.
+# Reads: [ecx+0x234] (the handle); [0xE7ADFC] -> A, [A+0x104] -> B, [B+0x178] -> the table (edx) when the handle is not -1;
+# the flags' low byte (TEST byte [esp+0xC],1 after two pushes = the argument).
+# Writes: [this+0] = 0xBA8994 (0x40B86D) then 0xBA8918 (0x40B89A); [this+0x234] = -1 after the stop (0x40B88B).
+# Calls: 0x4B0CC0 (esi = handle, edx = table; stub), 0x84ACD0 (esi = this: the heap free; stub), only when bit 0 of the flags is set.
+# Branches: handle -1 (no stop), handle other (stop), flags bit 0 set (free) / clear; flags with other bits set and bit 0 clear.
+function: 0x0040B860
+name: fn_0040b860
+convention: thiscall
+fpu_cw: 0x027F
+stubs:
+  - {name: stop, at: 0x004B0CC0, convention: cdecl, args: [{name: handle, reg: esi}, {name: table, reg: edx}], returns: 0}
+  - {name: release, at: 0x0084ACD0, convention: cdecl, args: [{name: block, reg: esi}], returns: 0}
+args:
+  - name: self
+    kind: this
+    size: 0x240
+    edges: none
+    fields:
+      - {name: handle, offset: 0x234, kind: int, min: -1, max: 9}
+  - {name: flags, kind: int}
+  - {name: root, kind: global, address: 0x00E7ADFC, size: 4, fields: [{name: a, offset: 0, kind: ptr, to: mgr}]}
+  - {name: mgr, kind: heap, size: 0x200, fields: [{name: b, offset: 0x104, kind: ptr, to: ctx}]}
+  - {name: ctx, kind: heap, size: 0x200, fields: [{name: table, offset: 0x178, kind: ptr, to: voices}]}
+  - {name: voices, kind: heap, size: 0x100}
+capture: [eax, calls, "out:self"]
+cases:
+  - {self: {handle: -1}, flags: 0}
+  - {self: {handle: -1}, flags: 1}
+  - {self: {handle: 0}, flags: 0}
+  - {self: {handle: 5}, flags: 1}
+  - {self: {handle: 9}, flags: 3}
+  - {self: {handle: 2}, flags: 2}
+  - {self: {handle: -1}, flags: "0xFFFFFF00"}
+  - {self: {handle: 4}, flags: "0xFFFFFF01"}
+generate: {seed: 13, count: 60, edges: false}
