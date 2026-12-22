@@ -18,6 +18,8 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::graph::{BonePose, BoneTable};
+use crate::pose::{qs_set_mul_inverse_mul_sse, quat_axis_angle, quat_set_mul, quat_twist_angle, skeleton_reference_local, HkaPose};
 use mercs2_core::{d3dx, sine};
 use mercs2_formats::bone_controllers::{
     mask_classes, AnimationResponseRecord, DoorCouplingRecord, DoorRecord, EntityRecords, LocalRotationRecord, ANIMATION_RESPONSE, BUILDER_CLASSES, DOOR, LOCAL_ROTATION,
@@ -389,6 +391,600 @@ impl LocalRotationController {
         let z = ((rw * az - rx * ay) + rz * aw) + ry * ax;
         let w = ((rw * aw - rx * ax) - ry * ay) - rz * az;
         [r[12], r[13], r[14], 0.0, x, y, z, w, 1.0, 1.0, 1.0, 0.0]
+    }
+}
+
+/// `[0xB9B664]` = 1.0 (`0x3F800000`): the scale lanes the controllers' poses write.
+const ONE: f32 = 1.0;
+
+/// `0x68E3D0` (`esi` = a skeleton reference record `{t[4], q[4], s[4]}`, `edi` = out): the reference record as a matrix,
+/// `D3DXMatrixMultiply(D3DXMatrixScaling(s), M)` with `M` the rotation of `D3DXQuaternionNormalize(q)` and row 3 =
+/// (t, 1).
+pub fn reference_matrix(reference: &BonePose) -> [f32; 16] {
+    let rot = d3dx::matrix_rotation_quaternion(d3dx::quaternion_normalize(reference.rotation));
+    let mut m = [0.0f32; 16];
+    for (r, row) in rot.iter().enumerate() {
+        m[4 * r..4 * r + 3].copy_from_slice(row);
+    }
+    let t = reference.translation;
+    m[12..16].copy_from_slice(&[t[0], t[1], t[2], 1.0]);
+    d3dx::matrix_multiply(&d3dx::matrix_scaling(reference.scale[0], reference.scale[1], reference.scale[2]), &m)
+}
+
+/// The index `0x8242B0` finds for `hash` in the skeleton table the controllers' poses read (`arg1 + 0x14` slot count,
+/// `+0x20` keys, `+0x1C` values, `+0x24` the value of a miss), as the signed word the poses compare against 0.
+fn table_index(table: &BoneTable, hash: u32) -> i32 {
+    table.lookup(hash) as i32
+}
+
+/// `+0x1C + 4·bone` flags bit 2: set by the poses' walks on the bone they change and on each later bone whose parent is
+/// set.
+const FOLLOWS: u32 = 4;
+
+/// The walk `0x67EC80`, `0x67EF20`, `0x67F370` and `0x68D9C0` share, from the flags bit of `bone` to the end of their
+/// loops. Bit 2 of `bone`'s flags is set; every later bone, in order, whose parent has bit 2 gets its local record
+/// brought up to date when its local record is stale (bit 0; a stale parent model record first: `0x8783B0`, then
+/// `0x440B50` of the parent's and its own model records into its local record), loses bit 0, gains bit 2, and `+0x28`
+/// = 0. Every later bone with bit 2 then becomes model-stale (bit 2 cleared, bit 1 set).
+///
+/// A later bone with no parent makes the exe read the flags word before the array (`0x67ED9F` with a sign-extended
+/// `0xFFFF`), which is not a pose value: that is an error here.
+fn follow_bone(pose: &mut HkaPose, bone: usize) -> Result<(), String> {
+    let n = pose.flags.len();
+    if bone >= n || pose.parents.len() != n || pose.local.len() != n || pose.model.len() != n {
+        return Err(format!("pose of {n} bones (parents {}, local {}, model {}) and bone {bone}", pose.parents.len(), pose.local.len(), pose.model.len()));
+    }
+    pose.flags[bone] |= FOLLOWS;
+    for c in bone + 1..n {
+        let p = pose.parents[c];
+        if p < 0 {
+            return Err(format!("bone {c} after bone {bone} has no parent: the exe reads the flags word before the array"));
+        }
+        let p = p as usize;
+        if p >= n {
+            return Err(format!("bone {c} has parent {p} in a pose of {n} bones"));
+        }
+        if pose.flags[p] & FOLLOWS == 0 {
+            continue;
+        }
+        if pose.flags[c] & HkaPose::LOCAL_DIRTY != 0 {
+            if pose.flags[p] & HkaPose::MODEL_DIRTY != 0 {
+                pose.calculate_bone_model_space(p)?;
+            }
+            pose.local[c] = qs_set_mul_inverse_mul_sse(&pose.model[p], &pose.model[c]);
+            pose.flags[c] &= !HkaPose::LOCAL_DIRTY;
+        }
+        pose.flags[c] |= FOLLOWS;
+        pose.model_in_sync = false;
+    }
+    for j in bone + 1..n {
+        if pose.flags[j] & FOLLOWS != 0 {
+            pose.flags[j] = (pose.flags[j] & !FOLLOWS) | HkaPose::MODEL_DIRTY;
+        }
+    }
+    Ok(())
+}
+
+/// `0x471E30` (stack argument: a matrix `m`; `esi` = out): a matrix as the 12-word local record `{t[4], q[4], s[4]}`
+/// the poses write: the translation is row 3 and its fourth word 0, the rotation is the quaternion of `m` with its three
+/// axes made unit length (`0x825B90`, [`skeleton_reference_local`]), the scale is (1, 1, 1, 0) (`[0xB9B664]`).
+pub fn matrix_local_record(m: &[f32; 16]) -> [f32; 12] {
+    let p = skeleton_reference_local(m);
+    let (t, q, s) = (p.translation, p.rotation, p.scale);
+    [t[0], t[1], t[2], t[3], q[0], q[1], q[2], q[3], s[0], s[1], s[2], s[3]]
+}
+
+/// `0x41BE30` (`eax` = a quaternion, `edi` = a translation, `esi` = out): the matrix of a node whose local rotation is
+/// `q` and translation `t`: rows 0–2 the rotation of `D3DXQuaternionNormalize(q)` (`D3DXMatrixRotationQuaternion`, fourth
+/// column 0), row 3 = (t, 1).
+pub fn node_matrix(q: [f32; 4], t: [f32; 3]) -> [f32; 16] {
+    let rot = d3dx::matrix_rotation_quaternion(d3dx::quaternion_normalize(q));
+    let mut m = [0.0f32; 16];
+    for (r, row) in rot.iter().enumerate() {
+        m[4 * r..4 * r + 3].copy_from_slice(row);
+    }
+    m[12..16].copy_from_slice(&[t[0], t[1], t[2], ONE]);
+    m
+}
+
+/// `[0xB977F8]` = 1e-4 (`0x38D1B717`): the length below which `LookAt`'s direction counts as no direction on an axis.
+const LOOK_AT_EPSILON: f32 = f32::from_bits(0x38D1_B717);
+
+/// The record words of one `BoneCtrlLookAt` (`rec[1..4]`; `rec[0]` is not stored), by the controller field each feeds
+/// (`0x683EFB..0x683F1B`, the builder's loop of class `0xDF6F08`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LookAtRecord {
+    /// `rec[1]` → `+0x14`.
+    pub node: u32,
+    /// `rec[2]` → `+0x18`.
+    pub target: u32,
+    /// `rec[3]` → `+0x1C`.
+    pub priority: u32,
+}
+
+/// `BoneCtrlLookAt` (vtable `0xBCD6D0`, 0x20 bytes, ctor in `FUN_00683D70` at `0x683F0F`), field for field. It turns
+/// the model-space record of one node to face another node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LookAtController {
+    /// `+0x14` the HIER node hash of the node that is turned (the pose's first lookup).
+    pub node: u32,
+    /// `+0x18` the HIER node hash of the node it faces.
+    pub target: u32,
+    /// `+0x1C` the priority (slot 7, `0x648970`).
+    pub priority: u32,
+}
+
+impl LookAtController {
+    /// The ctor (`0x683F0F..0x683F1B`): the three record words.
+    pub fn new(rec: &LookAtRecord) -> LookAtController {
+        LookAtController { node: rec.node, target: rec.target, priority: rec.priority }
+    }
+
+    /// The pose (slot 5, `0x67EF20`; `arg1` = `table`, `arg2` = `pose`). The two nodes are `table`'s values for
+    /// [`Self::node`] and [`Self::target`] (either negative ends the pose); each model record is brought up to date
+    /// (`0x8783B0` when its flags word has bit 1) and both are read afterwards, as the exe holds pointers to them. With `d` = target translation − node translation and `eps`
+    /// = `[0xB977F8]`:
+    /// - `|d.x| > eps` or `|d.z| > eps`: the frame of `FUN_005211A0` ([`d3dx::look_at`]) looking along `d`, up (0, 1, 0),
+    ///   at the node's translation;
+    /// - else `|d.y| > eps`: the same with up (0, 0, 1);
+    /// - else the node's own translation with the identity rotation ([`node_matrix`] of (0, 0, 0, 1)).
+    ///
+    /// The frame becomes a 12-word record ([`matrix_local_record`]). The walk [`follow_bone`] runs, then the node's
+    /// MODEL record is that record, its flags word becomes bit 0 (local-stale) and `+0x29` = 0 (`0x67F29C..0x67F360`).
+    pub fn pose(&self, table: &BoneTable, pose: &mut HkaPose) -> Result<(), String> {
+        let (a, b) = (table_index(table, self.node), table_index(table, self.target));
+        if a < 0 || b < 0 {
+            return Ok(());
+        }
+        let (a, b) = (a as usize, b as usize);
+        pose.bone_model(a)?;
+        pose.bone_model(b)?;
+        let (from, to) = (pose.model[a], pose.model[b]);
+        let d = [to.translation[0] - from.translation[0], to.translation[1] - from.translation[1], to.translation[2] - from.translation[2]];
+        let at = [from.translation[0], from.translation[1], from.translation[2]];
+        let m = if d[0].abs() > LOOK_AT_EPSILON || d[2].abs() > LOOK_AT_EPSILON {
+            d3dx::look_at(d, [0.0, 1.0, 0.0], at)
+        } else if d[1].abs() > LOOK_AT_EPSILON {
+            d3dx::look_at(d, [0.0, 0.0, 1.0], at)
+        } else {
+            node_matrix([0.0, 0.0, 0.0, 1.0], at)
+        };
+        let r = matrix_local_record(&m);
+        follow_bone(pose, a)?;
+        pose.model[a] = BonePose { translation: [r[0], r[1], r[2], r[3]], rotation: [r[4], r[5], r[6], r[7]], scale: [r[8], r[9], r[10], r[11]] };
+        pose.flags[a] = HkaPose::LOCAL_DIRTY;
+        pose.local_in_sync = false;
+        Ok(())
+    }
+}
+
+/// The unit axis the builder makes of a `BoneCtrlRotationCopy` axis selector (`0x684060..0x6840CC`): 0 → x, 1 → y, any
+/// other value → z.
+pub fn rotation_copy_axis(selector: u32) -> [f32; 3] {
+    match selector {
+        0 => [1.0, 0.0, 0.0],
+        1 => [0.0, 1.0, 0.0],
+        _ => [0.0, 0.0, 1.0],
+    }
+}
+
+/// The record words of one `BoneCtrlRotationCopy` (`rec[1..7]`; `rec[0]` is not stored), by the controller field each feeds
+/// (`0x684143..0x68418F`, the builder's loop of class `0xDF6F88`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RotationCopyRecord {
+    /// `rec[1]` → `+0x14`.
+    pub node: u32,
+    /// `rec[2]` → `+0x18`.
+    pub source: u32,
+    /// `rec[3]` → the axis at `+0x1C` ([`rotation_copy_axis`]).
+    pub node_axis: u32,
+    /// `rec[4]` → the axis at `+0x28` ([`rotation_copy_axis`]).
+    pub source_axis: u32,
+    /// `rec[5]` → `+0x34`.
+    pub weight: f32,
+    /// `rec[6]` → `+0x38`.
+    pub priority: u32,
+}
+
+/// `BoneCtrlRotationCopy` (vtable `0xBCD718`, 0x3C bytes, ctor in `FUN_00683D70` at `0x68417B`), field for field. It
+/// turns one node about one of its axes by the twist of another node's rotation about another axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RotationCopyController {
+    /// `+0x14` the HIER node hash of the node that is turned (the pose's second lookup).
+    pub node: u32,
+    /// `+0x18` the HIER node hash of the node whose twist is copied (the pose's first lookup).
+    pub source: u32,
+    /// `+0x1C` the axis the node is turned about.
+    pub node_axis: [f32; 3],
+    /// `+0x28` the axis of the source's twist.
+    pub source_axis: [f32; 3],
+    /// `+0x34` stored by the ctor; the pose does not read it.
+    pub weight: f32,
+    /// `+0x38` the priority (slot 7, `0x685EC0`).
+    pub priority: u32,
+}
+
+impl RotationCopyController {
+    /// The ctor (`0x684143..0x68418F`).
+    pub fn new(rec: &RotationCopyRecord) -> RotationCopyController {
+        RotationCopyController {
+            node: rec.node,
+            source: rec.source,
+            node_axis: rotation_copy_axis(rec.node_axis),
+            source_axis: rotation_copy_axis(rec.source_axis),
+            weight: rec.weight,
+            priority: rec.priority,
+        }
+    }
+
+    /// The pose (slot 5, `0x67F370`; `arg1` = `table`, `arg2` = `pose`). The source and the node are `table`'s values for
+    /// [`Self::source`] and [`Self::node`] (either negative ends the pose). The source's model record is brought up to date
+    /// (`0x8783B0` when its flags word has bit 1) and copied, then the node's is, and copied. With `a` =
+    /// [`quat_twist_angle`] (`0x88DDA0`) of the source's rotation about [`Self::source_axis`] and `b` = [`quat_axis_angle`]
+    /// (`0x88D400`) of [`Self::node_axis`] turned by `a`, the node's rotation becomes [`quat_set_mul`] (`0x423F80`) of its own
+    /// rotation and `b` (`0x67F5E2..0x67F6D1`). The walk [`follow_bone`] runs, then the node's MODEL record is its
+    /// copy with that rotation, its flags word becomes bit 0 (local-stale) and `+0x29` = 0 (`0x67F7CE..0x67F858`).
+    pub fn pose(&self, table: &BoneTable, pose: &mut HkaPose) -> Result<(), String> {
+        let (s, d) = (table_index(table, self.source), table_index(table, self.node));
+        if s < 0 || d < 0 {
+            return Ok(());
+        }
+        let (s, d) = (s as usize, d as usize);
+        pose.bone_model(s)?;
+        let source = pose.model[s];
+        pose.bone_model(d)?;
+        let node = pose.model[d];
+        let [sx, sy, sz] = self.source_axis;
+        let [nx, ny, nz] = self.node_axis;
+        let twist = quat_twist_angle(source.rotation, [sx, sy, sz, 0.0]);
+        let turn = quat_axis_angle([nx, ny, nz, 0.0], twist);
+        let rotation = quat_set_mul(node.rotation, turn);
+        follow_bone(pose, d)?;
+        pose.model[d] = BonePose { translation: node.translation, rotation, scale: node.scale };
+        pose.flags[d] = HkaPose::LOCAL_DIRTY;
+        pose.local_in_sync = false;
+        Ok(())
+    }
+}
+
+/// `0x4017A0` (`ecx` = a matrix, `esi` = out): the inverse of a rigid transform. The 3×3 part is transposed (`[1]↔[4]`,
+/// `[2]↔[8]`, `[6]↔[9]`), row 3 becomes `-(t · Rᵀ)` (`D3DXVec3TransformNormal` of the translation by the transposed
+/// matrix, each lane `-0.0 - x`) and its fourth word 1.0; every other word is the input's.
+pub fn rigid_inverse_matrix(m: &[f32; 16]) -> [f32; 16] {
+    let mut o = *m;
+    o.swap(1, 4);
+    o.swap(2, 8);
+    o.swap(6, 9);
+    let t = d3dx::vec3_transform_normal([m[12], m[13], m[14]], &o);
+    o[12] = d3dx::neg_zero_minus(t[0]);
+    o[13] = d3dx::neg_zero_minus(t[1]);
+    o[14] = d3dx::neg_zero_minus(t[2]);
+    o[15] = ONE;
+    o
+}
+
+/// One 0x30-byte record of a [`JostleController`] (the controller's `+0x20`, `+0x24`, `+0x28` pointers name them), by
+/// offset. The update reads `+0x14..+0x2E`; `0x68DFD0` reads `+0x00..+0x10` and `+0x2C..+0x2E`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JostleRecord {
+    /// `+0x00`, `+0x04`, `+0x08`: the three values of the curve `0x68DFD0` evaluates.
+    pub curve: [f32; 3],
+    /// `+0x0C`.
+    pub low: f32,
+    /// `+0x10`.
+    pub high: f32,
+    /// `+0x14`: the damping of the position state.
+    pub k14: f32,
+    /// `+0x18`: the limit of the velocity's pull toward 0 (times dt).
+    pub k18: f32,
+    /// `+0x1C`: the limit of the position's pull toward 0 (times dt).
+    pub k1c: f32,
+    /// `+0x20`: the gain on the local acceleration.
+    pub k20: f32,
+    /// `+0x24`: the bound of the driven value (it is held to `-k24 ..= k24`).
+    pub k24: f32,
+    /// `+0x28`: the bound of the velocity state (it is held to `-k28 ..= k28`).
+    pub k28: f32,
+    /// `+0x2C`: which of the three state lanes (and local acceleration lanes) the record uses.
+    pub axis: u8,
+    /// `+0x2D`: the output lane (translation) or axis (0 x, 1 y, 2 z) of the rotation `0x68DFD0` builds.
+    pub slot: u8,
+    /// `+0x2E`: nonzero for a rotation record (state sets `+0x3C`/`+0x54`), zero for a translation one (`+0x30`/`+0x48`).
+    pub rotates: u8,
+}
+
+/// The entity's transform `FUN_00665AF0` (`GetTransform`; `edi` = entity, `esi` = out) answers: translation and rotation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EntityTransform {
+    pub translation: [f32; 3],
+    pub rotation: [f32; 4],
+}
+
+/// `[0xBEAC54]` = `0x3D072B02`: the factor on the driven value in the Jostle update.
+const JOSTLE_GAIN: f32 = f32::from_bits(0x3D07_2B02);
+/// `[0xDFDB5C]` = -1.0: the lower bound of the velocity state, and the factor `0x68DFD0` takes the curve's negative side by.
+const MINUS_ONE: f32 = -1.0;
+
+/// `BoneCtrlJostle` (vtable `0xBCDB28`, 0xC0 bytes, ctor `FUN_0068D310`), field for field.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JostleController {
+    /// `+0x14` the entity.
+    pub entity: u32,
+    /// `+0x18` the ctor's stack argument.
+    pub param: u32,
+    /// `+0x1C` (0 after the ctor): while nonzero `0x68DFD0` gives the identity.
+    pub suspended: u32,
+    /// `+0x20..+0x28` the records (`+0x2C` their count, at most 3).
+    pub records: Vec<JostleRecord>,
+    /// `+0x30`: the translation records' position state, per lane.
+    pub position_t: [f32; 3],
+    /// `+0x3C`: the rotation records' position state.
+    pub position_r: [f32; 3],
+    /// `+0x48`: the translation records' velocity state.
+    pub velocity_t: [f32; 3],
+    /// `+0x54`: the rotation records' velocity state.
+    pub velocity_r: [f32; 3],
+    /// `+0x60` the entity's translation at the last update.
+    pub last_position: [f32; 3],
+    /// `+0x70` a matrix `0x68E2C0` multiplies the entity's transform by.
+    pub matrix: [f32; 16],
+    /// `+0xB0` the entity's velocity at the last update.
+    pub last_velocity: [f32; 3],
+    /// `+0xBC` the first update has run.
+    pub primed: bool,
+    /// `+0xBD` (1 after the ctor).
+    pub byte_bd: bool,
+}
+
+/// `comiss a, b; jc`: taken when `a` is below `b` and when the two are unordered (a NaN among them).
+fn below_or_unordered(a: f32, b: f32) -> bool {
+    a < b || a.is_nan() || b.is_nan()
+}
+
+const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+
+impl JostleController {
+    /// The priority (slot 7, `0x43B9A0`: `mov eax, 0xF`).
+    pub const PRIORITY: u32 = 0xF;
+
+    /// The ctor `0x68D310` (`eax` = this, `edx` = `entity`, stack = `param`): `+0x1C` and the count 0, the five state
+    /// vectors and `+0xB0` the engine's zero vector `[0x11766F0..0x11766F8]` (zeros in every capture), the matrix the
+    /// identity, `+0xBC` 0, `+0xBD` 1. The records are the builder's to append.
+    pub fn new(entity: u32, param: u32) -> JostleController {
+        JostleController {
+            entity,
+            param,
+            suspended: 0,
+            records: Vec::new(),
+            position_t: [0.0; 3],
+            position_r: [0.0; 3],
+            velocity_t: [0.0; 3],
+            velocity_r: [0.0; 3],
+            last_position: [0.0; 3],
+            matrix: IDENTITY,
+            last_velocity: [0.0; 3],
+            primed: false,
+            byte_bd: true,
+        }
+    }
+
+    /// `0x68E2C0` (`eax` = this, stack = out): [`Self::matrix`] times the entity's transform (the rotation of the normalised
+    /// quaternion, row 3 = (translation, 1): `D3DXQuaternionNormalize`, `D3DXMatrixRotationQuaternion`,
+    /// `D3DXMatrixMultiply`); the identity when `GetTransform` finds no entity.
+    pub fn entity_matrix(&self, transform: Option<EntityTransform>) -> [f32; 16] {
+        let Some(t) = transform else { return IDENTITY };
+        d3dx::matrix_multiply(&self.matrix, &node_matrix(t.rotation, t.translation))
+    }
+
+    /// The update (slot 2, `0x68D510`, `dt` on the stack, `ret 8`). It takes [`Self::entity_matrix`] (`0x68E2C0`); the first
+    /// call stores its translation, sets [`Self::primed`] and resets [`Self::matrix`] to the identity. With `dt > 0` the
+    /// velocity is `(translation − last) · (1 / dt)` and the acceleration `(velocity − last velocity) · (1 / dt)`, else both
+    /// are the zero vector. The translation and the velocity are stored. The acceleration goes into the entity's frame
+    /// (`D3DXVec3TransformNormal` by [`rigid_inverse_matrix`] of the matrix) and is negated. Each record then pulls its lane's
+    /// two states (`+0x30`/`+0x48` for a translation record, `+0x3C`/`+0x54` for a rotation one) toward the driven value, in
+    /// the order and with the clamps of `0x68D740..0x68D9A6`.
+    pub fn update(&mut self, dt: f32, transform: Option<EntityTransform>) {
+        let world = self.entity_matrix(transform);
+        let position = [world[12], world[13], world[14]];
+        if !self.primed {
+            self.last_position = position;
+            self.primed = true;
+            self.matrix = IDENTITY;
+        }
+        let (velocity, accel);
+        if dt > 0.0 {
+            let inv = ONE / dt;
+            let d = [position[0] - self.last_position[0], position[1] - self.last_position[1], position[2] - self.last_position[2]];
+            let v = [inv * d[0], d[1] * inv, d[2] * inv];
+            accel = [inv * (v[0] - self.last_velocity[0]), (v[1] - self.last_velocity[1]) * inv, (v[2] - self.last_velocity[2]) * inv];
+            velocity = v;
+        } else {
+            velocity = [0.0; 3];
+            accel = [0.0; 3];
+        }
+        self.last_position = position;
+        self.last_velocity = velocity;
+        let local = d3dx::vec3_transform_normal(accel, &rigid_inverse_matrix(&world));
+        let n = [d3dx::neg_zero_minus(local[0]), d3dx::neg_zero_minus(local[1]), d3dx::neg_zero_minus(local[2])];
+        for k in 0..self.records.len() {
+            let r = self.records[k];
+            let a = usize::from(r.axis);
+            let mut x = n[a] * r.k20 * JOSTLE_GAIN;
+            // `xmm3` holds `[0xBEAA2C]` = -0.0 from `0x68D6E2`, so each mirror bound below is `-0.0 - bound`.
+            let lo = d3dx::neg_zero_minus(r.k24);
+            if lo > x {
+                x = lo;
+            } else if x > r.k24 {
+                x = r.k24;
+            }
+            let (p, v) = if r.rotates != 0 { (&mut self.position_r, &mut self.velocity_r) } else { (&mut self.position_t, &mut self.velocity_t) };
+            let velocity_state = (x - r.k14 * p[a]) * dt + v[a];
+            let limit = r.k18 * dt;
+            v[a] = if velocity_state > 0.0 {
+                if below_or_unordered(limit, velocity_state) {
+                    velocity_state - limit
+                } else {
+                    0.0
+                }
+            } else if below_or_unordered(velocity_state, d3dx::neg_zero_minus(limit)) {
+                velocity_state + limit
+            } else {
+                0.0
+            };
+            let mut s = v[a];
+            let lo = d3dx::neg_zero_minus(r.k28);
+            if lo > s {
+                s = lo;
+            } else if s > r.k28 {
+                s = r.k28;
+            }
+            v[a] = s;
+            let moved = s * dt + p[a];
+            let limit2 = r.k1c * dt;
+            p[a] = if moved > 0.0 {
+                if below_or_unordered(limit2, moved) {
+                    moved - limit2
+                } else {
+                    0.0
+                }
+            } else if below_or_unordered(moved, d3dx::neg_zero_minus(limit2)) {
+                moved + limit2
+            } else {
+                0.0
+            };
+            p[a] = p[a].clamp(MINUS_ONE, ONE);
+        }
+    }
+}
+
+/// The record words of one `BoneCtrlLocalTranslation` (the class's record, `rec[0..10]`), by the controller field each
+/// feeds (`0x6845CE`..`0x684602`, the builder's loop of class `0xDF7188`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LocalTranslationRecord {
+    /// `rec[0]` → `+0x18`.
+    pub name: u32,
+    /// `rec[1]` → `+0x1C`.
+    pub bone: u32,
+    /// `rec[2..5]` → `+0x20`.
+    pub vector: [f32; 3],
+    /// `rec[5]` → `+0x30`.
+    pub time_out: f32,
+    /// `rec[6]` → `+0x34`.
+    pub time_back: f32,
+    /// `rec[7]` → `+0x2C`.
+    pub distance: f32,
+    /// `rec[8]` → `+0x38` (`!= 0`).
+    pub repeats: u32,
+    /// `rec[9]` → `+0x3C`.
+    pub priority: u32,
+}
+
+/// `BoneCtrlLocalTranslation` (vtable `0xBCD688`, 0x48 bytes, ctor in `FUN_00683D70` at `0x6845CE`), field for field.
+/// It slides one node along a vector: a message arms it, the update ramps `amount` from 0 to `distance` over
+/// `time_out` seconds, and (with `repeats`) back to 0 over `time_back` seconds and arms itself again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LocalTranslationController {
+    /// `+0x14` the entity the builder was called for.
+    pub entity: u32,
+    /// `+0x18` the record's `NAME`.
+    pub name: u32,
+    /// `+0x1C` the HIER node the pose moves.
+    pub bone: u32,
+    /// `+0x20` the direction the node slides along.
+    pub vector: [f32; 3],
+    /// `+0x2C` the amount the node slides at the end of the out phase.
+    pub distance: f32,
+    /// `+0x30` seconds of the out phase (`0` or less: it ends in one update).
+    pub time_out: f32,
+    /// `+0x34` seconds of the back phase (`0` or less: it ends in one update).
+    pub time_back: f32,
+    /// `+0x38` byte: the back phase arms the controller again.
+    pub repeats: bool,
+    /// `+0x3C` the priority (slot 7, `0x685F20`).
+    pub priority: u32,
+    /// `+0x40` byte: the out phase runs.
+    pub out: bool,
+    /// `+0x44` the amount the node is slid now.
+    pub amount: f32,
+}
+
+impl LocalTranslationController {
+    /// The ctor (`0x6845CE..0x684607`): the out phase off, the amount 0.
+    pub fn new(entity: u32, rec: &LocalTranslationRecord) -> LocalTranslationController {
+        LocalTranslationController {
+            entity,
+            name: rec.name,
+            bone: rec.bone,
+            vector: rec.vector,
+            distance: rec.distance,
+            time_out: rec.time_out,
+            time_back: rec.time_back,
+            repeats: rec.repeats != 0,
+            priority: rec.priority,
+            out: false,
+            amount: 0.0,
+        }
+    }
+
+    /// The message handler (slot 17, `0x67EEF0`, one stack argument: the message record `{u32 kind @0, u32 sub @4,
+    /// u32 entity @8, u32 name @0xC}`). Kind 0, sub 0 with this controller's entity (`+0x14`) and name (`+0x18`) starts
+    /// the out phase (`+0x40` = 1).
+    pub fn message(&mut self, kind: u32, sub: u32, entity: u32, name: u32) {
+        if entity == self.entity && name == self.name && kind == 0 && sub == 0 {
+            self.out = true;
+        }
+    }
+
+    /// The update (slot 2, `0x67EBD0`, `dt` on the stack, SSE).
+    /// - Out phase: `amount` gains `dt / time_out · distance` (`time_out > 0`) or `distance`; when it has reached
+    ///   `distance` it becomes `distance` and the phase ends.
+    /// - Otherwise: `amount` loses `dt / time_back · distance` (`time_back > 0`) or `distance`; when it has reached 0 or
+    ///   below it becomes 0 and, with `repeats`, the out phase starts.
+    pub fn update(&mut self, dt: f32) {
+        if self.out {
+            let d = self.distance;
+            self.amount = if self.time_out > 0.0 { dt / self.time_out * d + self.amount } else { self.amount + d };
+            if self.amount >= d {
+                self.amount = d;
+                self.out = false;
+            }
+        } else {
+            let v = if self.time_back > 0.0 { self.amount - dt / self.time_back * self.distance } else { self.amount - self.distance };
+            self.amount = v;
+            if 0.0 >= v {
+                self.amount = 0.0;
+                if self.repeats {
+                    self.out = true;
+                }
+            }
+        }
+    }
+
+    /// The pose (slot 5, `0x67EC80`; `arg1` = the skeleton's context: `table`, its reference records `reference`;
+    /// `arg2` = `pose`). The bone is `table`'s value for [`Self::bone`] (a negative one ends the pose). `R` is
+    /// [`reference_matrix`] of that bone's reference record; when `amount > 0` row 3 of `R` gains `vector · amount`;
+    /// the rotation is `FUN_008231D0(R)`. The walk [`follow_bone`] runs, then the bone's local record becomes
+    /// `{R row 3, 0, q, 1, 1, 1, 0}` (`0x67EE61..0x67EED3`), its flags word becomes bit 1 (model-stale) and `+0x28` = 0.
+    pub fn pose(&self, table: &BoneTable, reference: &[BonePose], pose: &mut HkaPose) -> Result<(), String> {
+        let idx = table_index(table, self.bone);
+        if idx < 0 {
+            return Ok(());
+        }
+        let bone = idx as usize;
+        let rf = reference.get(bone).ok_or_else(|| format!("reference pose of {} bones, bone {bone}", reference.len()))?;
+        let mut r = reference_matrix(rf);
+        if self.amount > 0.0 {
+            let a = self.amount;
+            r[12] += self.vector[0] * a;
+            r[13] += self.vector[1] * a;
+            r[14] += self.vector[2] * a;
+        }
+        let q = d3dx::matrix_to_quaternion(&r);
+        follow_bone(pose, bone)?;
+        pose.local[bone] = BonePose { translation: [r[12], r[13], r[14], 0.0], rotation: q, scale: [ONE, ONE, ONE, 0.0] };
+        pose.flags[bone] = HkaPose::MODEL_DIRTY;
+        pose.model_in_sync = false;
+        Ok(())
     }
 }
 
