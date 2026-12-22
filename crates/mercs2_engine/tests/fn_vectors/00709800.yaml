@@ -1,0 +1,39 @@
+# 0x709800: the movie widgets' recorded rects, scaled (movie.rs `rescale_movie_rects`). Pass-2 style spec, infill job i2_engine_04.
+# Disassembly (ghidra_disassemble, image pc-v10):
+#   709801 MOV EAX,0x17c6504                eax = entry base + 4 (entry 0 at 0x17C6500)
+#   709807 CMP [EAX+0x1c],0 ; JZ 0x70984b   entry word +0x20 zero: the entry is skipped
+#   70980d CVTSI2SS xmm2,[EAX+8]  ; MULSS xmm2,xmm0 ; CVTTSS2SI ecx,xmm2     word +0x0C = trunc(float(word) * xmm0)
+#   70981a CVTSI2SS xmm2,[EAX+4]  ; MULSS xmm2,xmm1 ; CVTTSS2SI edx,xmm2     word +0x08 = trunc(float(word) * xmm1)
+#   709827 CVTSI2SS xmm2,[EAX]    ; MULSS xmm2,xmm0 ; CVTTSS2SI esi,xmm2     word +0x04 = trunc(float(word) * xmm0)
+#   709833 CVTSI2SS xmm2,[EAX-4] ; MULSS xmm2,xmm1 ; CVTTSS2SI edi,xmm2     word +0x00 = trunc(float(word) * xmm1)
+#   709840..709848 the four words stored (all four are read before any is written, each word read once)
+#   70984b ADD EAX,0x16c ; CMP EAX,0x17c6ab4 ; JL 0x709807                    four entries (0x17C6500 + k * 0x16C, k < 4)
+# Inputs: xmm0, xmm1 (f32); per entry k the four rect words and the active word +0x20. Writes: the four rect words of each
+# active entry. Reads no other global, calls nothing, `ret` with no pop. Its one caller is 0x7490E0 (0x7492C0).
+# Branches and the cases that reach them:
+#   entry skipped (JZ 0x70984b): the case "none active", and every generated case where a flag word is zero.
+#   entry scaled: the cases "all active" and every generated case with a nonzero flag word.
+#   cvttss2si out of range / NaN / infinity: the generated edge values of xmm0, xmm1 and of the rect words.
+function: 0x00709800
+name: movie rect rescale, 0x709800 (movie.rs rescale_movie_rects)
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: xmm0, kind: f32, reg: xmm0, default: 1.0}
+  - {name: xmm1, kind: f32, reg: xmm1, default: 1.0}
+  - {name: r0, kind: global, address: 0x017c6500, size: 16}
+  - {name: f0, kind: global, address: 0x017c6520, size: 4}
+  - {name: r1, kind: global, address: 0x017c666c, size: 16}
+  - {name: f1, kind: global, address: 0x017c668c, size: 4}
+  - {name: r2, kind: global, address: 0x017c67d8, size: 16}
+  - {name: f2, kind: global, address: 0x017c67f8, size: 4}
+  - {name: r3, kind: global, address: 0x017c6944, size: 16}
+  - {name: f3, kind: global, address: 0x017c6964, size: 4}
+capture: ["mem:0x017c6500:16", "mem:0x017c666c:16", "mem:0x017c67d8:16", "mem:0x017c6944:16"]
+cases:
+  # "none active"
+  - {xmm0: 2.0, xmm1: 3.0, r0: "01000000020000000300000004000000", f0: "00000000", r1: "05000000060000000700000008000000", f1: "00000000", r2: "090000000a0000000b0000000c000000", f2: "00000000", r3: "0d0000000e0000000f00000010000000", f3: "00000000"}
+  # "all active"
+  - {xmm0: 2.0, xmm1: 3.0, r0: "01000000020000000300000004000000", f0: "01000000", r1: "05000000060000000700000008000000", f1: "ffffffff", r2: "090000000a0000000b0000000c000000", f2: "00000080", r3: "0d0000000e0000000f00000010000000", f3: "00000100"}
+generate: {seed: 709800, count: 300, edges: true}
