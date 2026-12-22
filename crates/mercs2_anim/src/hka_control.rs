@@ -4,8 +4,9 @@
 //! `sampleAndCombine` calls.
 //!
 //! In the game the object hangs off the `AnimationController` of vtable `0xBCD358` (`+0x14`, built by
-//! `0x67B320`), whose update `0x67B5C0` samples it and steps its controls. The arithmetic is x87 at the main
-//! thread's 53-bit precision: every register operation in `f64`, rounded to `f32` where the exe stores.
+//! `0x67B320`, which `Object.PlayAnimation` `0x5D0BD0` calls), whose update `0x67B5C0` samples it through slot 4
+//! and steps its controls. The arithmetic is x87 at the main thread's control word `0x027F`: every register
+//! operation in `f64`, rounded to `f32` where the exe stores.
 
 use std::sync::Arc;
 
@@ -344,7 +345,7 @@ pub fn max_blended_track(map: Option<&[i16]>, weights: Option<&[u8]>, num_slots:
     let mut track = num_tracks.wrapping_sub(1);
     while track >= 0 {
         let slot = map[track as usize];
-        if slot >= 0 && (slot as u32) < num_slots as u32 && weights.map_or(true, |w| w[track as usize] > 0) {
+        if slot >= 0 && (slot as u32) < num_slots as u32 && weights.is_none_or(|w| w[track as usize] > 0) {
             return track;
         }
         track -= 1;
@@ -394,7 +395,7 @@ fn accumulate(value: f32, k: f32, sum: f32) -> f32 {
 /// `accumulated` (both by bone). A rotation in the other hemisphere from the sum so far is added negated.
 /// `accumulated` may be absent only without a map (`0x88761A`).
 pub fn blend_transform_tracks(params: &HkaTrackBlend<'_>, source: &[BonePose], pose: &mut [BonePose], mut accumulated: Option<&mut [f32]>) {
-    for i in 0..params.tracks() {
+    for (i, s) in source.iter().enumerate().take(params.tracks()) {
         let bone = match params.track_to_slot {
             Some(map) => match params.slot(map, i) {
                 Some(bone) => bone,
@@ -403,7 +404,7 @@ pub fn blend_transform_tracks(params: &HkaTrackBlend<'_>, source: &[BonePose], p
             None => i,
         };
         let k = params.weight_of(i);
-        let (s, d) = (&source[i], &mut pose[bone]);
+        let d = &mut pose[bone];
         for lane in 0..4 {
             d.translation[lane] = accumulate(s.translation[lane], k, d.translation[lane]);
             d.scale[lane] = accumulate(s.scale[lane], k, d.scale[lane]);
@@ -423,7 +424,7 @@ pub fn blend_transform_tracks(params: &HkaTrackBlend<'_>, source: &[BonePose], p
 /// `0x886F40`: add each sampled float, times its track's weight, into `floats` and that weight into
 /// `accumulated` (both by slot). `accumulated` may be absent only without a map (`0x887381`).
 pub fn blend_float_tracks(params: &HkaTrackBlend<'_>, source: &[f32], floats: &mut [f32], mut accumulated: Option<&mut [f32]>) {
-    for i in 0..params.tracks() {
+    for (i, &value) in source.iter().enumerate().take(params.tracks()) {
         let slot = match params.track_to_slot {
             Some(map) => match params.slot(map, i) {
                 Some(slot) => slot,
@@ -432,7 +433,7 @@ pub fn blend_float_tracks(params: &HkaTrackBlend<'_>, source: &[f32], floats: &m
             None => i,
         };
         let k = params.weight_of(i);
-        floats[slot] = accumulate(source[i], k, floats[slot]);
+        floats[slot] = accumulate(value, k, floats[slot]);
         if let Some(sum) = accumulated.as_deref_mut() {
             sum[slot] = st(ld(k) + ld(sum[slot]));
         }
@@ -443,10 +444,10 @@ pub fn blend_float_tracks(params: &HkaTrackBlend<'_>, source: &[f32], floats: &m
 /// rotation and added to the sample's, rotations multiplied, scales multiplied), faded in by the track's
 /// weight. The exe reads the map without testing it.
 pub fn add_transform_tracks(params: &HkaTrackBlend<'_>, map: &[i16], source: &[BonePose], pose: &mut [BonePose]) {
-    for i in 0..params.tracks() {
+    for (i, s) in source.iter().enumerate().take(params.tracks()) {
         let Some(bone) = params.slot(map, i) else { continue };
         let k = params.weight_of(i);
-        let (s, d) = (&source[i], &mut pose[bone]);
+        let d = &mut pose[bone];
         let q = s.rotation.map(ld);
         let t = d.translation.map(ld);
         let qw = q[3];
@@ -536,7 +537,7 @@ pub struct HkaAnimatedSkeleton {
 }
 
 impl HkaAnimatedSkeleton {
-    /// `0x884190`.
+    /// `0x884190`. The game's own builder `0x67B320` then sets the threshold to 0.
     pub fn new(skeleton: Arc<HkaSkeletonRef>, listener_id: u32) -> Self {
         HkaAnimatedSkeleton {
             reference_count: 1,
@@ -684,14 +685,15 @@ impl HkaAnimatedSkeleton {
     /// reference pose for the rest, and the threshold as its weight.
     fn fill_from_reference(&self, pose: &mut [BonePose], weights: &mut [f32]) -> Result<(), String> {
         let threshold = self.reference_pose_weight_threshold;
-        if !(0.0 < threshold) {
+        // Unordered (a NaN) fills nothing.
+        if threshold.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
             return Ok(());
         }
         let Some(reference) = self.skeleton.reference_pose.get(..pose.len()) else {
             return Err(format!("0x8853d0: a reference pose of {} bones for {}", self.skeleton.reference_pose.len(), pose.len()));
         };
         for ((bone, weight), r) in pose.iter_mut().zip(weights).zip(reference) {
-            if !(*weight <= threshold) {
+            if !matches!((*weight).partial_cmp(&threshold), Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)) {
                 continue;
             }
             let rest = st(ld(threshold) - ld(*weight));
