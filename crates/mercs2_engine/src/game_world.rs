@@ -1974,6 +1974,138 @@ pub const ACTIVATION_LISTENERS: &[ActivationListener] = &[
     ActivationListener { vtable: 0x00BC_D1F8, name: 0xB8D2_B506, bit: 12, complete: 0x0066_F2E0 },
 ];
 
+/// The component containers the activation listener slots below edit, by the address the exe's code pushes or loads into `ecx`.
+pub mod listener_pool {
+    /// RuntimeVelocity (`0x667AE0`).
+    pub const RUNTIME_VELOCITY: u32 = 0x017B_ECF8;
+    /// RuntimeHomingWeapon (`0x669250`, and the weapon row `0x669360` lowers).
+    pub const RUNTIME_HOMING_WEAPON: u32 = 0x017B_F6A8;
+    /// RuntimeHomingTarget (`0x669330`).
+    pub const RUNTIME_HOMING_TARGET: u32 = 0x017B_F748;
+    /// RuntimeHomingProjectile (`0x669360`).
+    pub const RUNTIME_HOMING_PROJECTILE: u32 = 0x017B_F6F8;
+    /// RuntimeSeatPlayerUsable (`0x66AA40`).
+    pub const RUNTIME_SEAT_PLAYER_USABLE: u32 = 0x017C_04B8;
+    /// RuntimeTimer (`0x66AE00`).
+    pub const RUNTIME_TIMER: u32 = 0x017B_EE88;
+    /// RuntimeExplosion (`0x66AE90`).
+    pub const RUNTIME_EXPLOSION: u32 = 0x017B_EF28;
+    /// SocialUse (`0x66B910`'s presence test).
+    pub const SOCIAL_USE: u32 = 0x017B_D448;
+    /// RtLivingWorld (`0x66B910`'s removal).
+    pub const RT_LIVING_WORLD: u32 = 0x017B_FE78;
+    /// SkirmishZone (`0x66B620`).
+    pub const SKIRMISH_ZONE: u32 = 0x017B_D4E8;
+    /// The container `0x66BEE0` tests (its name is not recovered).
+    pub const POOL_17BDA38: u32 = 0x017B_DA38;
+    /// The container `0x66BF40` tests (its name is not recovered).
+    pub const POOL_17BDC18: u32 = 0x017B_DC18;
+}
+
+/// A RuntimeHomingProjectile row as `0x669360` reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HomingProjectileRow {
+    /// `+0x54` (byte): bit 1 set means the projectile counts against its weapon.
+    pub flags: u8,
+    /// `+0x2C`: the key of the RuntimeHomingWeapon row it belongs to.
+    pub weapon: u32,
+}
+
+/// The pools and callees the activation listener slots [`velocity_deactivate`] .. [`pool_17bdc18_deactivate`] work on. A host
+/// that does not hold a pool answers `Err` naming it (`[unported] 0x005E0580 ..` for a removal, `0x005857E0` for a lookup),
+/// so the slot stops where the exe would have used a row the port does not have.
+pub trait ListenerPools {
+    /// `0x5857E0` on `pool` for `key`: whether the key has a row.
+    fn has_row(&self, pool: u32, key: u32) -> Result<bool, String>;
+    /// `0x5E0580`: `key`'s row of `pool` goes; none stays absent.
+    fn remove_row(&mut self, pool: u32, key: u32) -> Result<(), String>;
+    /// `0x5857E0` on RuntimeHomingProjectile: `key`'s row, if any.
+    fn homing_projectile_row(&self, key: u32) -> Result<Option<HomingProjectileRow>, String>;
+    /// The RuntimeHomingWeapon row of `weapon` has its `+0x34` word lowered by one (wrapping); none stays absent.
+    fn homing_weapon_count_down(&mut self, weapon: u32) -> Result<(), String>;
+    /// A call to `callee` (an exe function the port does not have) with `args` in the order the exe passes them (`ecx`, `edx`,
+    /// then the stack).
+    fn call_unported(&mut self, callee: u32, args: &[u32]) -> Result<(), String>;
+}
+
+/// `0x667AE0`, deactivate slot (`+0x1C`) of listener row 30 (vtable `0xBCC540`): the RuntimeVelocity row of `key` goes
+/// (`0x5E0580`).
+pub fn velocity_deactivate<H: ListenerPools + ?Sized>(host: &mut H, key: u32) -> Result<(), String> {
+    host.remove_row(listener_pool::RUNTIME_VELOCITY, key)
+}
+
+/// `0x669250`, deactivate slot of listener row 32 (vtable `0xBCC748`): the RuntimeHomingWeapon row of `key` goes.
+pub fn homing_weapon_deactivate<H: ListenerPools + ?Sized>(host: &mut H, key: u32) -> Result<(), String> {
+    host.remove_row(listener_pool::RUNTIME_HOMING_WEAPON, key)
+}
+
+/// `0x669330`, deactivate slot of listener row 34 (vtable `0xBCC76C`): the RuntimeHomingTarget row of `key` goes.
+pub fn homing_target_deactivate<H: ListenerPools + ?Sized>(host: &mut H, key: u32) -> Result<(), String> {
+    host.remove_row(listener_pool::RUNTIME_HOMING_TARGET, key)
+}
+
+/// `0x669360`, deactivate slot of listener row 33 (vtable `0xBCC790`): a RuntimeHomingProjectile row of `key` whose `+0x54` has
+/// bit 1 lowers the `+0x34` word of the RuntimeHomingWeapon row of its `+0x2C` by one; then the projectile row goes.
+pub fn homing_projectile_deactivate<H: ListenerPools + ?Sized>(host: &mut H, key: u32) -> Result<(), String> {
+    if let Some(row) = host.homing_projectile_row(key)? {
+        if row.flags & 2 != 0 {
+            host.homing_weapon_count_down(row.weapon)?;
+        }
+    }
+    host.remove_row(listener_pool::RUNTIME_HOMING_PROJECTILE, key)
+}
+
+/// `0x66AA40`, deactivate slot of listener row 37 (vtable `0xBCC988`): the RuntimeSeatPlayerUsable row of `key` goes.
+pub fn seat_player_usable_deactivate<H: ListenerPools + ?Sized>(host: &mut H, key: u32) -> Result<(), String> {
+    host.remove_row(listener_pool::RUNTIME_SEAT_PLAYER_USABLE, key)
+}
+
+/// `0x66AE00`, deactivate slot of listener row 39 (vtable `0xBCCA18`): the RuntimeTimer row of `key` goes.
+pub fn timer_deactivate<H: ListenerPools + ?Sized>(host: &mut H, key: u32) -> Result<(), String> {
+    host.remove_row(listener_pool::RUNTIME_TIMER, key)
+}
+
+/// `0x66AE90`, deactivate slot of listener row 40 (vtable `0xBCCA3C`): the RuntimeExplosion row of `key` goes.
+pub fn explosion_deactivate<H: ListenerPools + ?Sized>(host: &mut H, key: u32) -> Result<(), String> {
+    host.remove_row(listener_pool::RUNTIME_EXPLOSION, key)
+}
+
+/// `0x66B910`, deactivate slot of listener row 28 (vtable `0xBCCBEC`): with a SocialUse row of `key`, the RtLivingWorld row of
+/// `key` goes.
+pub fn living_world_deactivate<H: ListenerPools + ?Sized>(host: &mut H, key: u32) -> Result<(), String> {
+    if host.has_row(listener_pool::SOCIAL_USE, key)? {
+        host.remove_row(listener_pool::RT_LIVING_WORLD, key)?;
+    }
+    Ok(())
+}
+
+/// `0x66B620`, begin slot (`+0x0C`) of listener row 75 (vtable `0xBCCB80`, SkirmishZone): with a SkirmishZone row of `key`,
+/// `0x4DD9A0(key)` (cdecl; not ported).
+pub fn skirmish_zone_begin<H: ListenerPools + ?Sized>(host: &mut H, key: u32) -> Result<(), String> {
+    if host.has_row(listener_pool::SKIRMISH_ZONE, key)? {
+        host.call_unported(0x004D_D9A0, &[key])?;
+    }
+    Ok(())
+}
+
+/// `0x66BEE0`, deactivate slot of listener row 55 (vtable `0xBCCD54`): with a row of `key` in container `0x17BDA38`,
+/// `0x636D90(ecx = 0, edx = key)` (fastcall; not ported).
+pub fn pool_17bda38_deactivate<H: ListenerPools + ?Sized>(host: &mut H, key: u32) -> Result<(), String> {
+    if host.has_row(listener_pool::POOL_17BDA38, key)? {
+        host.call_unported(0x0063_6D90, &[0, key])?;
+    }
+    Ok(())
+}
+
+/// `0x66BF40`, deactivate slot of listener row 56 (vtable `0xBCCD78`): with a row of `key` in container `0x17BDC18`,
+/// `0x636D90(ecx = 1, edx = key)` (fastcall; not ported).
+pub fn pool_17bdc18_deactivate<H: ListenerPools + ?Sized>(host: &mut H, key: u32) -> Result<(), String> {
+    if host.has_row(listener_pool::POOL_17BDC18, key)? {
+        host.call_unported(0x0063_6D90, &[1, key])?;
+    }
+    Ok(())
+}
+
 /// The ObjectScript listener (idx 89, vtable `0xBCCDE4`): `complete` `0x66C2D0`.
 pub const LISTENER_OBJECT_SCRIPT: u8 = 89;
 
