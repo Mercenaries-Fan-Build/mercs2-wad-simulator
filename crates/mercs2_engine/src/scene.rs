@@ -153,13 +153,7 @@ pub fn light_view_fade(raw: f32, clamp: bool) -> f32 {
     if !clamp {
         return if 1.0 > raw { 0.0 } else { 1.0 };
     }
-    if 0.0 > raw {
-        0.0
-    } else if raw > 1.0 {
-        1.0
-    } else {
-        raw
-    }
+    raw.clamp(0.0, 1.0)
 }
 
 /// `1 - (distance - start) / span` at the main thread's 53-bit x87 precision (`0x4A7233..0x4A725B`: `fst` of the
