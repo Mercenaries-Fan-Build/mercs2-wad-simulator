@@ -1,0 +1,26 @@
+# FUN_009300C0 (`Broadphase::node_aabb`, thiscall, `ret 8`, 376 bytes): the node's box from its six endpoint indices, x87.
+# Reads (ecx = this): [this+0x40], [+0x44], [+0x48], [+0x4C] (offsetLow lanes 0..3), [+0x60], [+0x64], [+0x68] (scale x, y, z),
+#   [+0xAC], [+0xB8], [+0xC4] (the X, Y, Z endpoint arrays: 4-byte entries, the u16 value at +0, read at 0x9300E5, 0x9300F7,
+#   0x930129, 0x930145, 0x930163, 0x9301A9). Stack: [esp+4] = node (words at +0 minY, +2 minZ, +4 maxY, +6 maxZ, +8 minX, +0xA
+#   maxX: 0x9300DC, 0x9300E1, 0x9300EA, 0x93013F, 0x93015D, 0x93016D), [esp+8] = out (eight f32).
+# Writes (0x9301FB..0x93022F): out[0..2] = f32(f32(f32(1/scale_k) * valueMin_k) - offsetLow_k) for X, Y, Z, out[3] = f32(0 - offsetLow_w)
+#   (0x930195..0x93019D, the FSTP at 0x9301F7 after the FSUB [ecx+0x4C]), out[4..6] the same with the max values, out[7] = out[3].
+#   The products are stored as f32 (FSTP at 0x93012D, 0x93014B, 0x930169, 0x9301B1, 0x9301C1, 0x9301C9) and reloaded for the FSUB.
+# No callees, no globals. Branches: none (straight line, coverage 100%).
+# The endpoint arrays are 8 entries of raw bytes (generated); the node's words are 0..7 (`edges: bounded`) so every read is inside them.
+function: 0x009300c0
+name: fn_009300c0
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+args:
+  - {name: this, kind: this, size: 0xD0, fields: [{name: f40, offset: 64, kind: f32, default: 0.0}, {name: f44, offset: 68, kind: f32, default: 0.0}, {name: f48, offset: 72, kind: f32, default: 0.0}, {name: f4c, offset: 76, kind: f32, default: 0.0}, {name: f60, offset: 96, kind: f32, default: 1.0}, {name: f64, offset: 100, kind: f32, default: 1.0}, {name: f68, offset: 104, kind: f32, default: 1.0}, {name: pex, offset: 172, kind: ptr, to: ex}, {name: pey, offset: 184, kind: ptr, to: ey}, {name: pez, offset: 196, kind: ptr, to: ez}]}
+  - {name: node, kind: in, size: 12, fields: [{name: w0, offset: 0, kind: u16, min: 0, max: 7, edges: bounded}, {name: w1, offset: 2, kind: u16, min: 0, max: 7, edges: bounded}, {name: w2, offset: 4, kind: u16, min: 0, max: 7, edges: bounded}, {name: w3, offset: 6, kind: u16, min: 0, max: 7, edges: bounded}, {name: w4, offset: 8, kind: u16, min: 0, max: 7, edges: bounded}, {name: w5, offset: 10, kind: u16, min: 0, max: 7, edges: bounded}]}
+  - {name: o, kind: out, size: 32}
+  - {name: ex, kind: heap, size: 32}
+  - {name: ey, kind: heap, size: 32}
+  - {name: ez, kind: heap, size: 32}
+capture: ["out:o"]
+cases:
+  - {this: {f40: -4096.0, f44: -1000.0, f48: -4096.0, f4c: 0.0, f60: 7.9993e0, f64: 32.0, f68: 7.9993e0}, node: {w0: 1, w1: 2, w2: 3, w3: 4, w4: 5, w5: 6}}
+generate: {seed: 3, count: 120, edges: true}
