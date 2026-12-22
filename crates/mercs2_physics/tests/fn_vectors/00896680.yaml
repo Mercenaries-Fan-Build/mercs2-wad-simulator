@@ -1,0 +1,36 @@
+name: UnionFind::flatten, 0x896680 (FUN_00896680, split.rs UnionFind::flatten)
+function: 0x00896680
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# 0x896680 is called from 0x8966C0 as pass 1 of UnionFind::groups (CALL at the top of 0x8966C0).
+# Not x87: integer only, so the control word does not matter; 0x027F is the main thread's (the island split runs there).
+# Reads (disassembly, PROVEN this session):
+#   ecx = the union-find object: [this] = holder X (a pointer), [this+4] = n.
+#   [X] = P, the parent array (dwords, one per node). No stack argument (RET, pops 0).
+# Walks i = 0..n-1 (EAX over P[i], EDI = &P[n]): ESI = P[i]; if P[i] < 0 skip (0x896696 JL); if P[P[i]] < 0 skip (0x89669C JL,
+#   the parent is a root); else loop (0x8966A0..0x8966B1): P[i] = P[P[i]] until P[P[i]] < 0, so P[i] ends at the root of i.
+# Writes: P[i] only, for each non-root node. Returns nothing.
+# Reached branches and the rows that reach them:
+#   n = 0: the loop does not run (0x89668E JZ): row 1.
+#   a root (P[i] < 0) skipped (0x896696): every row with a root.
+#   a node whose parent is a root skipped (0x89669C): rows 3 and 4.
+#   a chain walked (0x8966A0..0x8966B1): row 5 (node 4), row 7 (node 5), row 8 (a 4-deep chain).
+#   a non-lowest root, a root above a non-root: row 9 (P[0] = 2, P[2] = -2: the node 0 is a non-root whose parent is a root).
+# The rows are explicit forests (a random array is not a forest). Entries past n are not used and are not compared.
+args:
+  - {name: this, kind: this, size: 8, fields: [{name: holder, offset: 0, kind: ptr, to: holder}, {name: n, offset: 4, kind: int, default: 0}]}
+  - {name: holder, kind: heap, size: 4, fields: [{name: parent, offset: 0, kind: ptr, to: parent}]}
+  - {name: parent, kind: heap, size: 64, fields: [{name: p0, offset: 0, kind: int, default: -1}, {name: p1, offset: 4, kind: int, default: -1}, {name: p2, offset: 8, kind: int, default: -1}, {name: p3, offset: 12, kind: int, default: -1}, {name: p4, offset: 16, kind: int, default: -1}, {name: p5, offset: 20, kind: int, default: -1}, {name: p6, offset: 24, kind: int, default: -1}, {name: p7, offset: 28, kind: int, default: -1}, {name: p8, offset: 32, kind: int, default: -1}, {name: p9, offset: 36, kind: int, default: -1}, {name: p10, offset: 40, kind: int, default: -1}, {name: p11, offset: 44, kind: int, default: -1}, {name: p12, offset: 48, kind: int, default: -1}, {name: p13, offset: 52, kind: int, default: -1}, {name: p14, offset: 56, kind: int, default: -1}, {name: p15, offset: 60, kind: int, default: -1}]}
+capture: [this, "out:parent"]
+cases:
+  - {this: {n: 0}}
+  - {this: {n: 1}, parent: {p0: -1}}
+  - {this: {n: 4}, parent: {p0: -3, p1: 0, p2: 0, p3: -1}}
+  - {this: {n: 4}, parent: {p0: -1, p1: -3, p2: 1, p3: 1}}
+  - {this: {n: 5}, parent: {p0: -2, p1: 0, p2: -3, p3: 2, p4: 3}}
+  - {this: {n: 3}, parent: {p0: -1, p1: -1, p2: -1}}
+  - {this: {n: 6}, parent: {p0: -4, p1: 0, p2: 0, p3: 0, p4: -2, p5: 4}}
+  - {this: {n: 5}, parent: {p0: -5, p1: 0, p2: 1, p3: 2, p4: 3}}
+  - {this: {n: 3}, parent: {p0: 2, p1: -1, p2: -2}}
+  - {this: {n: 16}, parent: {p0: -16, p1: 0, p2: 1, p3: 2, p4: 3, p5: 4, p6: 5, p7: 6, p8: 7, p9: 8, p10: 9, p11: 10, p12: 11, p13: 12, p14: 13, p15: 14}}
