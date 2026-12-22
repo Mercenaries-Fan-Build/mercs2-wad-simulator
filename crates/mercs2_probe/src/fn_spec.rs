@@ -8,8 +8,10 @@
 //! `--services` is a YAML file of the service keys of [`crate::fn_services`] (`imports`, `win32`, `thread`,
 //! `allocator`, `libraries`, `slots`, `dump`). The search for cases runs on a machine configured with them and every
 //! drafted spec carries them, so a function that calls an import, reads `fs:` or jumps through a SecuROM slot is drafted
-//! with the models, libraries or slots its rows ran through instead of refused. Discovery of a function's inputs still
-//! stops at such a call, so inputs only read after it are not named: the draft says so in its `# UNSETTLED:` lines.
+//! with the models, libraries or slots its rows ran through instead of refused. Discovery of a function's inputs goes
+//! through such a call without running it ([`crate::fn_services::discovery_stubs`]: a `ret n` that answers 0, or a pointer to a
+//! scratch block for `TlsGetValue`, `FlsGetValue` and the allocator entries), so inputs read after it are named; the draft says
+//! which calls discovery went through in its `# UNSETTLED:` lines, and its rows are run on the machine with the real models.
 //! `--dump` is the memory dump `libraries` and `slots` read.
 //!
 //! `--image` is a PE file (`MZ`) or a raw `image.bin` at 0x400000. `--functions` is the Ghidra export
@@ -1046,7 +1048,7 @@ fn setup_for(d: &Draft, slots: &[Slot], case: &Case) -> (Setup, Vec<u32>) {
     let n = (d.scalars.iter().filter(|s| matches!(s.loc, Loc::Stack(_))).map(|s| if s.kind == SK::F64 { 8 } else { 4 }).sum::<usize>() + d.blocks.iter().filter(|b| matches!(b.loc, Some(Loc::Stack(_)))).count() * 4).max(d.pops as usize);
     frame.truncate(n);
     (
-        Setup { entry: d.va, regs, stack: frame, buffers, control_word: 0x027F, max_steps: SEARCH_STEPS, watch: Vec::new(), pokes, st0, xmm, mxcsr: 0x1F80 },
+        Setup { entry: d.va, regs, stack: frame, buffers, control_word: 0x027F, max_steps: SEARCH_STEPS, watch: Vec::new(), pokes, st0, xmm, mxcsr: 0x1F80, thread_words: Vec::new() },
         addr,
     )
 }
@@ -1567,6 +1569,13 @@ impl Env {
         Ok(self)
     }
 
+    /// Discovery runs the calls the services answer as `ret`s, so the inputs a function reads after such a call are named too.
+    fn set_discovery_stubs(&mut self) -> Result<(), String> {
+        let Some(keys) = &self.service_keys else { return Ok(()) };
+        let stubs = crate::fn_services::discovery_stubs(keys, &self.machine.import_table())?;
+        self.tracer.set_stubs(&stubs)
+    }
+
     /// Put the services on the machine the search runs on.
     fn configure_services(&mut self) -> Result<(), String> {
         let Some(keys) = &self.service_keys else { return Ok(()) };
@@ -1825,6 +1834,7 @@ pub fn draft(env: &mut Env, va: u32) -> Result<(Option<String>, Row), String> {
         Ok(b) => b,
         Err(e) => return Ok((None, fail_row(va, e))),
     };
+    env.set_discovery_stubs()?;
     let mut shape = discover(&mut env.tracer, &body)?;
     env.configure_services()?;
     let c = consts(&body, &env.image);
@@ -2168,6 +2178,8 @@ mod tests {
         let t = t.unwrap_or_else(|| panic!("no spec: {}", r.note));
         assert!(t.contains("imports: auto"), "the spec carries the keys it ran under: {t}");
         assert!(r.ended.starts_with("returned=") && r.ended.contains("left=0"), "{}", r.ended);
+        assert!(r.inputs.contains("s0:int"), "the stack argument read after the call is named: {}", r.inputs);
+        assert!(t.contains("discovery went through KERNEL32.dll!EnterCriticalSection without running it"), "the draft says discovery did not run the call: {t}");
     }
 
     fn drafted(va: u32) -> (String, Row) {
