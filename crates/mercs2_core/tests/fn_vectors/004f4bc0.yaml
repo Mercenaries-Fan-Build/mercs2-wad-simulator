@@ -19,6 +19,10 @@ slots: auto
 # Branches: steps <= 0 skips the loop (`jle 0x4F4CD5`); a full history and a full ring drop their oldest entry (0x4F4C10,
 # 0x4F4C3A); strict skips the average call (0x4F4CD9); fewest > most skips the search (0x4F4CF6); the search ends on a
 # threshold or runs off `most`; wanted under / equal / over the current steps (0x4F4D47..0x4F4D59); each wait test.
+# The byte `strict` takes every edge value (the port holds the byte as a u8). The other flag bytes (ring dirty +0x20, ring
+# full +0x34, history full +0xD4) are bounded to 0 and 1: every writer in the exe stores 0 or 1 (dirty: 0x4F5C05, 0x4F5DBC
+# store 0, 0x4F4C73 stores 1; ring full: 0x4F5C1A and 0x4F4C4F store 0, 0x4F4C6C stores 1; history full: 0x4F4B94 and
+# 0x4F4C33 store 0, 0x4F4CB3 stores 1), and the port holds them as bools.
 # The first row of every run through the slot ends `fault` at 0x024F02DA (the handover).
 args:
   - {name: c, kind: inout, size: 0x218, reg: esi, fields: [
@@ -29,7 +33,7 @@ args:
       {name: mb, offset: 0x10, kind: f32, min: 0, max: 0.05, edges: none, default: 0.001},
       {name: wf, offset: 0x14, kind: f32, min: 0, max: 200, edges: none, default: 60},
       {name: wm, offset: 0x18, kind: f32, min: 0, max: 200, edges: none, default: 0},
-      {name: strict, offset: 0x1c, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: strict, offset: 0x1c, kind: u8, min: 0, max: 1},
       {name: dirty, offset: 0x20, kind: u8, min: 0, max: 1, edges: bounded},
       {name: sum, offset: 0x24, kind: f32, min: 0, max: 0.2, edges: none},
       {name: head, offset: 0x28, kind: int, min: 0, max: 15, edges: bounded},
