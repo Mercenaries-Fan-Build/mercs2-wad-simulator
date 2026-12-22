@@ -172,8 +172,10 @@ impl<'a> FxActorInstance<'a> {
     /// drop both arrays, register `id` (this instance's index in the caller's slice) in the actor's instance
     /// list, and add a register for each of the actor's user nodes in order.
     ///
-    /// The entry list at `+0x50` (the actor's nodes whose class derives from the class `0x7310d0` returns) is not
-    /// filled: the port keeps no class registry.
+    /// The entry list at `+0x50` is not filled: the port keeps no class registry. The exe takes the actor's node group
+    /// of the class `0x7310d0` returns (`0x72d510` looks it up in the group table at `actor+0x38`; the whole node array
+    /// at `actor+0x2c` when `0x7310d0` and `0x7296e0` return the same class) and appends `(node, unset)` for each of its
+    /// nodes whose class derives from that class.
     pub fn set_actor(&mut self, id: usize, actor: &'a Actor, runtime: &mut FxActorRuntime<'a>) {
         if self.actor.is_some() {
             return;
@@ -234,7 +236,7 @@ impl<'a> FxActorRuntime<'a> {
     /// group to the added list and return true. The exe then links the group's anims to the actor's nodes
     /// (`0x72b900`); the port binds a curve to its node per use ([`crate::facefx::FaceRig::bind`]).
     ///
-    /// [`FxPlayer::start`] does not search the added list.
+    /// [`FxPlayer::start_in`] searches the added list first.
     pub fn add_anim_group(&mut self, group: &AnimGroup) -> bool {
         let known = self.added_groups.iter().any(|g| g.name == group.name) || self.actor.groups.iter().any(|g| g.name == group.name);
         if known {
