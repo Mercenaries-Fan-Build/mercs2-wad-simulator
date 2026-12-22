@@ -1,0 +1,95 @@
+# FUN_005E4E70 (pc-v10, 0x5E4E70..0x5E4F64, 244 bytes): the Lua binding `Sys.SetTimeScale` (luareg 0x00B98A78 Sys #8).
+# Porter's spec, signed by hand from the disassembly (mcp__corpus__ghidra_disassemble, image pc-v10), with ONE argument on the stack.
+# (`005e4e70_n0.yaml` is the same function with no argument.)
+#
+# Convention: cdecl. One stack argument, the lua_State L (`mov esi,[esp+0xc]` after two pushes). `ret` pops 0.
+#
+# PROVEN from the disassembly:
+#   0x5E4E86  call 0x59F780 (stdcall, 3 arguments: &L, index 1, &out): argument 1 read as a float (a number, or a numeric string).
+#   0x5E4E8B  eax < 1: lua_checkstack(1) (0x85D5D0), push nil, return 1.
+#   0x5E4EBB  x = the float. xmm3 = [0xB977F8] (1e-4, 0x38D1B717): `comiss xmm3,x; jbe`: when 1e-4 > x: x = 0.0. Else when 0.0 > x: x = 0.0.
+#             Else when x > [0xB9B664] (1.0): x = 1.0. A NaN takes none of the three (every `comiss` with a NaN sets CF, and `jbe` is taken).
+#   0x5E4EF0  eax = [0x1175CDC] (the time-scale block). [eax+0x3C] = x when x * [0xBEAB10] (0x3BA3D70A) > 1e-4, else 0.0.
+#   0x5E4F11  [eax+0x40] bit 2 = ([0xBEAA74] (0x3F7FF972) > x), the other bits kept.
+#   0x5E4F34  lua_checkstack(1); push true (value 1, tag 1); return 1.
+#
+# State: the block at [0x1175CDC] (+0x3C a float, +0x40 a flags word: the spec's `ts` heap holds markers before the call). The `ptr`
+# global holds the block's address.
+#
+# Branches and the cases that reach them:
+#   B1 x < 1e-4 (0, negatives, denormals, -inf)        cases val 0, -1.0, 1e-5, -inf
+#   B2 1e-4 <= x <= 1.0, kept                           cases val 0.5, 1.0, 0.02, 0.0201
+#   B3 x > 1.0, clamped to 1.0                          cases val 2.0, inf, 1.0000001
+#   B4 NaN                                              case val NaN (quiet and signalling)
+#   B5 x * 0.005 <= 1e-4 (stored 0.0) and the flag bit set/cleared       cases val 0.01, 0.02, 0.5, 1.0
+#   B6 not a number: nil                                tag cases
+#   B7 no argument: nil                                 `005e4e70_n0.yaml`
+#   B8 a string argument (tag 4): NOT reached (strtod services). B9 lua_checkstack refuses: NOT reached (0x800 slots).
+function: 0x005e4e70
+name: fn_005e4e70
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 8}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: val, offset: 0, kind: f32}
+      - {name: tag, offset: 4, kind: int, default: 3, edges: none}
+  - name: ts
+    kind: heap
+    size: 0x50
+    fields:
+      - {name: scale, offset: 0x3C, kind: int, default: 0x7A7A7A7A, edges: none}
+      - {name: flags, offset: 0x40, kind: int, default: 0, edges: bounded, min: 0, max: 7}
+  - name: tsp
+    kind: global
+    address: 0x01175CDC
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: ptr, to: ts}
+capture: [eax, "out:L", "out:stk", "out:ts"]
+cases:
+  - {}
+  - {stk: {val: 0x00000000}}
+  - {stk: {val: 0x3F800000}}
+  - {stk: {val: 0x3F000000}}
+  - {stk: {val: 0x40000000}}
+  - {stk: {val: 0xBF800000}}
+  - {stk: {val: 0x3727C5AC}}
+  - {stk: {val: 0xFF800000}}
+  - {stk: {val: 0x7F800000}}
+  - {stk: {val: 0x3C23D70A}}
+  - {stk: {val: 0x3CA3D70A}}
+  - {stk: {val: 0x3CA4D70A}}
+  - {stk: {val: 0x3F800001}}
+  - {stk: {val: 0x3F7FF972}}
+  - {stk: {val: 0x3F7FF971}}
+  - {stk: {val: 0x3F7FF973}}
+  - {stk: {val: 0x38D1B717}}
+  - {stk: {val: 0x38D1B716}}
+  - {stk: {val: 0x7FC00000}}
+  - {stk: {val: 0x7F800001}}
+  - {stk: {val: 0x3F000000}, ts: {flags: 4}}
+  - {stk: {val: 0x3F7FF972}, ts: {flags: 7}}
+  - {stk: {val: 0x00000000}, ts: {flags: 3}}
+  - {stk: {val: 0x3F800000, tag: 0}}
+  - {stk: {val: 0x3F800000, tag: 1}}
+  - {stk: {val: 0x3F800000, tag: 2}}
+  - {stk: {val: 0x3F800000, tag: 5}}
+  - {stk: {val: 0x3F800000, tag: 6}}
+  - {stk: {val: 0x3F800000, tag: 7}}
+generate: {seed: 8, count: 10, edges: true}
