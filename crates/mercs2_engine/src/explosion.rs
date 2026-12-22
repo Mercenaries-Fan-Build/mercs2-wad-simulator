@@ -152,7 +152,7 @@ fn push_bodies(p: &Push, guid: u32, world: &mut HavokWorld, game: &HavokGame, fu
         let size = shape.max - shape.min;
         let volume = size.x * size.y * size.z;
         let share = VOLUME_SHARE.iter().find(|(below, _)| volume < *below).map_or(0.0, |s| s.1);
-        let force = p.max_force * share * p.share(shape.distance(p.centre)) * BODY_FORCE * fudge * mass;
+        let force = p.max_force * share * p.share(box_distance(p.centre.to_array(), &Mat4::from_rotation_translation(rotation, position).to_cols_array(), &own)) * BODY_FORCE * fudge * mass;
         let out = Vec3::new(com.x - p.centre.x, 0.0, com.z - p.centre.z).normalize_or_zero();
         let height = placed[4] - placed[1];
         let low = com.y - 0.5 * height;
