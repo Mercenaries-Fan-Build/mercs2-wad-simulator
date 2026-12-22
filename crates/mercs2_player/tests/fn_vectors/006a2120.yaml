@@ -1,0 +1,72 @@
+# FUN_006A2120 (pc-v10, 0x6A2120..0x6A21DA, 189 bytes): makes the player's `+0x1B8` object (0x30 bytes, vtable 0xBCE730) from six
+# stack arguments. The port's item is `mercs2_player::object::PlayerObject::make_scope_object`. One exe caller, 0x69E5FA.
+#
+# Convention: cdecl with the player block in eax (`mov esi,eax` at 0x6A2122) and six stack arguments, `ret 0x18` (pops 24).
+# The stack arguments, in the order the function reads them: [esp+0x10] flag byte (cl), [esp+0x14], [esp+0x18], [esp+0x1C]
+# (floats), [esp+0x20] (float), [esp+0x24] byte (dl). After push ecx/esi/edi the first argument is at esp+0x10.
+#
+# PROVEN from the disassembly (ghidra_disassemble 0x6A2120..0x6A21DA):
+#   0x6A2124  cmp dword [esi+0x30],-1 ; equal -> to 0x6A2135 (not joined: allowed)
+#   0x6A212B  cmp byte [esi+0x58],0 ; non-zero -> return (a joined remote player gets no object)
+#   0x6A2135  cmp dword [esi+0x1B8],0 ; non-zero -> return (the object exists)
+#   0x6A2142  cmp dword [esi+0x19C],0 ; non-zero -> return (the scope refcount is not 0)
+#   0x6A214F  push 1 ; push 0x30 ; eax = 0x84AC20(...) (the pool allocator, the caller pops 8); 0 -> 0x6A21C8 (the failure: [esi+0x1B8] := 0,
+#             0x6A0570 on null). The poke below replaces 0x84AC20 by `mov eax,0x00DF7100; ret` (B8 00 71 DF 00 C3): the block `blk`.
+#   0x6A2163..0x6A21B2  the block: [+0x1C] := arg2, [+0x20] := arg3, [+0x24] := arg4, [+0x28] := arg5, [+0] := 0xBCE730, [+0xC] := 0,
+#             [+0x10] := 0 (byte), [+0x11] := arg1 low byte, [+0x14] := 0, [+0x2C] := arg6 low byte
+#   0x6A21B7  [esi+0x1B8] := the block ; 0x6A21BD call 0x6A0570 with edi = the block, esi = the player (not ported: the spec's stub
+#             records it)
+# The spec's block `blk` starts as generated raw bytes (the global has no fields), so a byte the function does not write keeps its
+# input value; the port holds the fields it writes (not +0x00, +0x0C, +0x14, which the test checks against 0xBCE730, 0 and 0).
+#
+# Branches and the cases that reach them (join id -1 / 0, remote 0 / 1 / 2, +0x1B8 0 / non-zero, +0x19C 0 / 1 / -1):
+#   B1 joined remote -> return                              explicit 1, 2
+#   B2 not joined, remote byte non-zero -> allowed          explicit 3
+#   B3 object exists -> return                              explicit 4
+#   B4 refcount not 0 -> return                             explicit 5
+#   B5 made                                                 explicit 6, 7 and the generated rows
+#   NOT reached: the allocator's failure (0x6A21C8).
+function: 0x006a2120
+name: fn_006a2120
+convention: cdecl
+pops: 24
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0084AC20, bytes: "B80071DF00C3"}
+stubs:
+  - name: attach
+    convention: cdecl
+    args: [{name: obj, reg: edi}, {name: player, reg: esi}]
+    returns: 0
+    at: 0x006A0570
+args:
+  - name: player
+    kind: inout
+    reg: eax
+    size: 0x1C0
+    fields:
+      - {name: viewport, offset: 0x30, kind: int, min: -1, max: 1, edges: bounded, default: 0}
+      - {name: remote, offset: 0x58, kind: u8, min: 0, max: 2, edges: bounded, default: 0}
+      - {name: scope, offset: 0x1B8, kind: int, min: 0, max: 1, edges: bounded, default: 0}
+      - {name: refcount, offset: 0x19C, kind: int, min: -1, max: 1, edges: bounded, default: 0}
+  - {name: flag, kind: int}
+  - {name: a, kind: f32, min: -100, max: 100}
+  - {name: b, kind: f32, min: -100, max: 100}
+  - {name: c, kind: f32, min: -100, max: 100}
+  - {name: d, kind: f32, min: -100, max: 100}
+  - {name: flag2, kind: int}
+  - name: blk
+    kind: global
+    address: 0x00DF7100
+    size: 0x30
+    fill: 0xCD
+capture: ["out:player", "out:blk", "calls"]
+cases:
+  - {player: {viewport: 0, remote: 1}, flag: 1, a: 1.0, b: 2.0, c: 3.0, d: 4.0, flag2: 1}
+  - {player: {viewport: 1, remote: 2}, flag: 1, a: 1.0, b: 2.0, c: 3.0, d: 4.0, flag2: 1}
+  - {player: {viewport: -1, remote: 1}, flag: 1, a: 1.0, b: 2.0, c: 3.0, d: 4.0, flag2: 1}
+  - {player: {viewport: 0, remote: 0, scope: 1}, flag: 1, a: 1.0, b: 2.0, c: 3.0, d: 4.0, flag2: 1}
+  - {player: {viewport: 0, remote: 0, refcount: 1}, flag: 1, a: 1.0, b: 2.0, c: 3.0, d: 4.0, flag2: 1}
+  - {player: {viewport: 0, remote: 0}, flag: 0x1FF, a: 1.5, b: -2.5, c: 3.5, d: 4.5, flag2: 0x100}
+  - {player: {viewport: -1, remote: 0}, flag: 0x100, a: 0, b: -0, c: "nan", d: "inf", flag2: 0xFF}
+generate: {seed: 31, count: 60, edges: true}
