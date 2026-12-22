@@ -20,7 +20,7 @@
 //! | `0x0C` | f32 | [`Place::speed`] | `0x55EE6E` (the agent's `+0x9A8` at `0x55EE50` and `0x55FB20`); init `0x55DE8F` | `init`, `leave_stand`, `enter_kneel` |
 //! | `0x10..0x5C` | 0x4C | `cover` (the [`Cover`] record) | `0x55F6E5` (the place of a dive is `+0x10`) | none writes it |
 //! | `0x5C` bit 0 | 1 bit | `cover.is_some()` | `0x55DE86` and `0x55F71B` clear it; read `0x55E306`, `0x55E979` | `init`, `leave_dive` |
-//! | `0x60` | ptr | not held: [`Place::cover`] stands for it; the exe tests it at `0x55F0C3`, `0x55F156`, `0x55E2F5` | `0x55DE62` | `init` |
+//! | `0x60` | ptr | not held: [`Place::cover`] stands for it; the exe tests it at `0x55F0C3`, `0x55F156`, `0x55E2F5`, and Stand's run at `0x55EE86` | `0x55DE62` | `init` |
 //! | `0x64` | ptr | not held: the weapon record `0x5614B7` sets each think; the port has `Own::weapon` | `0x55DEE9` | `init` |
 //! | `0x68..0x78` | 4 words | [`Place::state`], as the row of the state's table entry (enter, leave, run, id) | `0x56165A`..`0x561673` | `init` (0: none) |
 //! | `0x78` | id | `then` | `0x56167D`; `0x55F0FC` reads it (0 for the state's own choice) | `init` |
@@ -39,10 +39,12 @@
 //! | `0x124` | bits | `flags`; the bits below | | |
 //!
 //! The bits of `+0x124` ([`flag`]): 0 [`flag::FIRES`], 1 and 3 [`flag::AIMS`] (read `0x54CE10`, `0x54CE14`), 2
-//! [`flag::LOOKS`] (read `0x54CE39`, nothing in the port reads it), 4 [`Place::search`] being asked (`0x55E728` sets, `0x55E782`
+//! [`flag::LOOKS`] (read `0x54CE39`, which takes `bit 2 or (bit 3 and away == 0)` to pick the look point; the port's
+//! `mind.rs` does not read it), 4 [`Place::search`] being asked (`0x55E728` sets, `0x55E782`
 //! clears; the port keeps it in `search`, never in `flags`), 5 to 8, 10 [`flag::BEHIND`], [`flag::STEP_OUT`], [`flag::STEP_IN`],
 //! [`flag::DIVE`], [`flag::THROW`]: the state's event has been taken, 9 [`flag::STEPPED`], 14 [`flag::FIRED`], 11 to 13, 15
-//! and 16: no reader in the port (16 is "his call was made", read `0x55EF1B`, set `0x55EF3E`, the unported `0x56AF60`).
+//! and 15: no reader in the port, 16 [`flag::CALLED`] is "his call was made" (read `0x55EF1B`, set `0x55EF3E`; `stand` holds
+//! it as the exe does and logs the unported `0x56AF60` once).
 //!
 //! The x360 twins hold the same record in clear: `FUN_822C4BA8` (choose), `FUN_822C53F8` (stand), `FUN_822C6868` (kneel),
 //! `FUN_822C6AA0` (prone), `FUN_822C7730` (the step aside), `FUN_822C57D8`, `FUN_822C5920`, `FUN_822C5C80`, `FUN_822C5E38`,
@@ -751,6 +753,8 @@ impl Place {
             State::GoTo => {
                 self.at = self.cover.map_or(own.pos, |c| c.at);
                 self.speed = own.speeds.fight;
+                // `0x55F0A8`: `0x56AF60` with the hash `0xA2097691`
+                world.unported("his call as he goes to his place", 0x55_F0A8);
             }
             State::Behind => self.enter_behind(own),
             State::Lost => self.here(own),
@@ -1077,6 +1081,12 @@ impl Place {
                 self.held = 0.0;
                 self.at = target.seen_at;
                 self.speed = own.speeds.after;
+                // `0x55EF1B`..`0x55EF57`: once a stay, the bit `CALLED` (cleared by the enter) is set and `0x56AF60` is
+                // called with the hash `0xBF0C1F5D`
+                if self.flags & flag::CALLED == 0 {
+                    self.flags |= flag::CALLED;
+                    world.unported("his call at the place he is sent to", 0x55_EF57);
+                }
             }
             return;
         }
@@ -1274,6 +1284,22 @@ mod fn_vectors {
 
     /// Run `act` on every case of the vectors in `text` and compare it with what the exe left in the block.
     fn check(va: &str, text: &str, cases: usize, a4: A4, missing: &[(usize, u32)], lcg: bool, act: impl Fn(&mut Place, &Own, &mut Field)) {
+        check_with(va, text, cases, Opts { a4, missing, lcg, held: &[], post: &|_, _| {} }, act);
+    }
+
+    /// What a test says besides the rows: `held` are words of the block that the port holds as state and `post` compares
+    /// with the exe's block after the call.
+    struct Opts<'a> {
+        a4: A4,
+        missing: &'a [(usize, u32)],
+        lcg: bool,
+        held: &'a [usize],
+        post: &'a dyn Fn(&Place, &[u8]),
+    }
+
+    /// [`check`] with [`Opts`].
+    fn check_with(va: &str, text: &str, cases: usize, opts: Opts, act: impl Fn(&mut Place, &Own, &mut Field)) {
+        let Opts { a4, missing, lcg, held, post } = opts;
         let v = load(text, &format!("0x{va}"));
         let (ok, other) = returned(&v);
         assert_eq!((ok.len(), other), (cases, 0), "{va}: cases");
@@ -1293,12 +1319,13 @@ mod fn_vectors {
             if a4 != A4::Nobody {
                 assert_eq!(project(&place, 0xA4, a4), exe(after, 0xA4), "{va} case {}: +0xa4", c.index);
             }
+            post(&place, after);
             if lcg {
                 let state = f.lcg.expect("the generator is kept").state;
                 assert_eq!(state, word(&c.outputs[1], 0), "{va} case {}: generator", c.index);
             }
             for off in (0..0x130).step_by(4) {
-                if ROWS.iter().any(|r| r.0 == off) || (off == 0xA4 && a4 != A4::Nobody) {
+                if ROWS.iter().any(|r| r.0 == off) || (off == 0xA4 && a4 != A4::Nobody) || held.contains(&off) {
                     continue;
                 }
                 match missing.iter().find(|m| m.0 == off) {
@@ -1311,28 +1338,36 @@ mod fn_vectors {
 
     #[test]
     fn fn_0055de60_init() {
-        // The words the exe writes that the port holds as state, not as a row: the cleared state (enter, leave, run at
-        // `+0x68..+0x70`; `0x55DE60` leaves the id at `+0x74` as it was, and the check below that every other word is
-        // unchanged proves it), `then` and `next`. +0x60, +0x64, +0xA8 and +0xE0 are written 0: the port holds no field for
-        // them (handover: missing state).
-        let none = State::None.row();
-        let choose = State::Choose.row();
-        let missing = [
-            (0x60, 0),
-            (0x64, 0),
-            (0xA8, 0),
-            (0xE0, 0),
-            (0x68, none[0]),
-            (0x6C, none[1]),
-            (0x70, none[2]),
-            (0x78, State::None.id()),
-            (0x7C, choose[0]),
-            (0x80, choose[1]),
-            (0x84, choose[2]),
-            (0x88, choose[3]),
-            (0x8C, State::None.id()),
-        ];
-        check("0055de60", include_str!("../tests/fn_vectors/0055de60.vec"), 302, A4::Nobody, &missing, false, |p, _, _| p.init());
+        // `missing`: +0x60, +0x64, +0xA8 and +0xE0 are written 0 and the port holds no field for them (handover: missing
+        // state). The port holds the state, `then` and `next`, so those words are compared with what `init` left in them:
+        // the cleared state (enter, leave, run at `+0x68..+0x70`; `0x55DE60` leaves the id at `+0x74` as it was, which the
+        // unchanged-words check proves), `then` at `+0x78`, and `next` (the row of Choose, its `then`) at `+0x7C..+0x8C`.
+        let held = [0x68, 0x6C, 0x70, 0x78, 0x7C, 0x80, 0x84, 0x88, 0x8C];
+        let post = |p: &Place, after: &[u8]| {
+            let state = p.state.row();
+            let (next, then) = p.next.map_or(([0; 4], State::None), |(s, t)| (s.row(), t));
+            let expect = [
+                (0x68, state[0]),
+                (0x6C, state[1]),
+                (0x70, state[2]),
+                (0x78, p.then.id()),
+                (0x7C, next[0]),
+                (0x80, next[1]),
+                (0x84, next[2]),
+                (0x88, next[3]),
+                (0x8C, then.id()),
+            ];
+            for (off, port) in expect {
+                assert_eq!(port, word(after, off), "+{off:#x}");
+            }
+        };
+        check_with(
+            "0055de60",
+            include_str!("../tests/fn_vectors/0055de60.vec"),
+            302,
+            Opts { a4: A4::Nobody, missing: &[(0x60, 0), (0x64, 0), (0xA8, 0), (0xE0, 0)], lcg: false, held: &held, post: &post },
+            |p, _, _| p.init(),
+        );
     }
 
     #[test]
