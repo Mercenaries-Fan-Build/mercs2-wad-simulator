@@ -2441,3 +2441,99 @@ mod fn_vectors_p2_physics_3 {
         assert!(hits > 20 && misses > 20 && snan > 0 && full > 0 && room > 0, "hits {hits}, misses {misses}, signalling-NaN rows {snan}, trace full {full}, with room {room}");
     }
 }
+
+/// The exe's own bytes for `enable_layer_23` (`0x6AF250`) and `disable_layers` (`0x6AF290`). Each test reads the vectors
+/// file that `mercs2_probe fn-vectors` wrote for the function's spec (`tests/fn_vectors/<va>.yaml`), feeds the same table
+/// and words to the port item above, and compares the whole filter buffer bit for bit.
+#[cfg(test)]
+mod fn_vectors_p2_physics_2 {
+    use super::{
+        disable_layers, enable_layer_23, game_ray_record, RootShape, WorldRayCastInput, WorldRayCastOutput, KEY_SLOTS, LAYER_23,
+    };
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// Parse a vectors file and check it is for `function` and for the image above.
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    /// The little-endian dword at `off` of a captured buffer.
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// The layer table: the 32 dwords at `+0x34` of the filter.
+    fn table(filter: &[u8]) -> [u32; 32] {
+        core::array::from_fn(|i| word(filter, 0x34 + 4 * i))
+    }
+
+    /// The filter as the exe leaves it: the input bytes with the table replaced by `t`.
+    fn with_table(filter: &[u8], t: &[u32; 32]) -> Vec<u8> {
+        let mut out = filter.to_vec();
+        for (i, w) in t.iter().enumerate() {
+            out[0x34 + 4 * i..0x38 + 4 * i].copy_from_slice(&w.to_le_bytes());
+        }
+        out
+    }
+
+    /// `0x6AF250`, cdecl: ESI = `layers`, EDX = the filter. Vector inputs: `[0]` the 0xC0-byte filter, `[1]` ESI.
+    /// Its captured output `[0]` is the filter after the call. The port's item is `enable_layer_23` on the table.
+    /// Branches covered: bit 23 of `layers` set and clear (the `i == 23` store), and bit `i` of `layers` set and clear.
+    #[test]
+    fn fn_006af250_enable_layer_23() {
+        let v = load(include_str!("../../tests/fn_vectors/006af250.vec"), "0x006af250");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len() - ok.len()), (198, 0), "every row of the vectors file returned");
+        assert!(ok.iter().any(|c| c.input_u32(1) & LAYER_23 != 0), "some case sets layer 23 in layers");
+        assert!(ok.iter().any(|c| c.input_u32(1) & LAYER_23 == 0), "some case leaves layer 23 out of layers");
+        for c in &ok {
+            let mut t = table(&c.inputs[0]);
+            enable_layer_23(&mut t, c.input_u32(1));
+            assert_eq!(with_table(&c.inputs[0], &t), c.outputs[0], "case {}: exe and port differ", c.index);
+        }
+    }
+
+    /// `0x6AF290`, cdecl: ESI = `a`, EDI = `b`, EDX = the filter. Vector inputs: `[0]` the filter, `[1]` ESI, `[2]` EDI.
+    /// Its captured output `[0]` is the filter after the call. The port's item is `disable_layers` on the table.
+    /// Branches covered: bit `i` of `a` set and clear, and bit `i` of `b` set and clear.
+    #[test]
+    fn fn_006af290_disable_layers() {
+        let v = load(include_str!("../../tests/fn_vectors/006af290.vec"), "0x006af290");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len() - ok.len()), (206, 0), "every row of the vectors file returned");
+        assert!(ok.iter().any(|c| c.input_u32(1) != 0), "some case has a nonzero a");
+        assert!(ok.iter().any(|c| c.input_u32(2) != 0), "some case has a nonzero b");
+        for c in &ok {
+            let mut t = table(&c.inputs[0]);
+            disable_layers(&mut t, c.input_u32(1), c.input_u32(2));
+            assert_eq!(with_table(&c.inputs[0], &t), c.outputs[0], "case {}: exe and port differ", c.index);
+        }
+    }
+
+    /// `0x414530`, cdecl: arg0 is the record `s0` (EBX), arg4 the hit `s4` (ESI; its root is the dword at `+0x50`).
+    /// Vector inputs: `[0]` the record (out), `[4]` the hit. Captured: `[0]` EAX (AL = 0 is no hit), `[1]` the record.
+    /// Every row has a root of 0, the no-hit arm (`0x414547`): the exe resets the record through `0x416FB0` and answers 0.
+    /// The port's `game_ray_record` answers `None` there. DIFFERENCE, not fixed: the exe writes the reset record and the
+    /// port writes none (its answer is the `Option`). The root-present arm (tail call `0x4B6C17`) is not covered.
+    #[test]
+    fn fn_00414530_no_hit_arm() {
+        let v = load(include_str!("../../tests/fn_vectors/00414530.vec"), "0x00414530");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len() - ok.len()), (1, 0), "every row of the vectors file returned");
+        for c in &ok {
+            assert_eq!(word(&c.inputs[4], 0x50), 0, "case {}: the hit has no root", c.index);
+            assert_eq!(c.output_u32(0) & 0xFF, 0, "case {}: the exe answers no hit (AL = 0)", c.index);
+            let input = WorldRayCastInput { from: [0.0; 4], to: [0.0; 4], enable_shape_collection_filter: false, filter_info: 0 };
+            let hit = WorldRayCastOutput::<u32> { normal: [0.0; 4], hit_fraction: 1.0, extra_info: 0, shape_keys: [0; KEY_SLOTS], root: None };
+            let mut shape = |_: u32| -> Result<&'static RootShape, String> { Err("the no-hit arm reads no shape".to_string()) };
+            let got = game_ray_record(&input, &[0.0; 4], &[0.0; 4], &hit, &mut shape);
+            assert!(matches!(got, Ok(None)), "case {}: the port answers no hit", c.index);
+        }
+    }
+}
