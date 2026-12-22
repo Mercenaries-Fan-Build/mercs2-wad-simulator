@@ -1,0 +1,41 @@
+# 0x008CDC90 (thiscall, ecx = a cast collector): with more than one hit (`[ecx+0x14] > 1`, 0x8CDC94..0x8CDC9B) it calls
+# 0x8CDCC0(base = [ecx+0x10], 0, count - 1), a Hoare quicksort of 0x30-byte records on the float at record +0x1C
+# (0x8CDCE0 pivot, 0x8CDCFC left scan while key < pivot, 0x8CDD19 right scan while pivot < key, whole-record exchange
+# 0x8CDD3A..0x8CDE32). The spec gives a collector whose array holds eight records; each record's key is at +0x1C and a
+# distinct tag at +0x20 (default = the record's index), so the order of equal keys shows in the tags.
+# Reads: ecx+0x10 (array pointer), ecx+0x14 (count); the array's keys and tags. Writes: the array (records exchanged).
+# Branches: count <= 1 (case {} and count 1) leaves the array; counts 2..8 sort; ties (all keys 0.0 by default) and
+# ordered / reversed / mixed keys reach the exchange and the no-exchange (i == j) arms.
+function: 0x008cdc90
+name: fn_008cdc90
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x20, fields: [{name: f10, offset: 16, kind: ptr, to: hits}, {name: f14, offset: 20, kind: int, min: 0, max: 8, default: 0}]}
+  - {name: hits, kind: heap, size: 0x180, fields: [
+      {name: k0, offset: 0x1C, kind: f32, default: 0.0}, {name: t0, offset: 0x20, kind: int, min: 0, max: 8, default: 0},
+      {name: k1, offset: 0x4C, kind: f32, default: 0.0}, {name: t1, offset: 0x50, kind: int, min: 0, max: 8, default: 1},
+      {name: k2, offset: 0x7C, kind: f32, default: 0.0}, {name: t2, offset: 0x80, kind: int, min: 0, max: 8, default: 2},
+      {name: k3, offset: 0xAC, kind: f32, default: 0.0}, {name: t3, offset: 0xB0, kind: int, min: 0, max: 8, default: 3},
+      {name: k4, offset: 0xDC, kind: f32, default: 0.0}, {name: t4, offset: 0xE0, kind: int, min: 0, max: 8, default: 4},
+      {name: k5, offset: 0x10C, kind: f32, default: 0.0}, {name: t5, offset: 0x110, kind: int, min: 0, max: 8, default: 5},
+      {name: k6, offset: 0x13C, kind: f32, default: 0.0}, {name: t6, offset: 0x140, kind: int, min: 0, max: 8, default: 6},
+      {name: k7, offset: 0x16C, kind: f32, default: 0.0}, {name: t7, offset: 0x170, kind: int, min: 0, max: 8, default: 7}]}
+capture: ["out:hits"]
+cases:
+  - {}
+  - {ecx: {f14: 1}}
+  - {ecx: {f14: 2}}
+  - {ecx: {f14: 3}}
+  - {ecx: {f14: 8}}
+  - {ecx: {f14: 2}, hits: {k0: 1.0, k1: 0.0}}
+  - {ecx: {f14: 3}, hits: {k0: 1.0, k1: 1.0, k2: 0.0}}
+  - {ecx: {f14: 3}, hits: {k0: 0.0, k1: 1.0, k2: 2.0}}
+  - {ecx: {f14: 3}, hits: {k0: 2.0, k1: 1.0, k2: 0.0}}
+  - {ecx: {f14: 4}, hits: {k0: 1.0, k1: 0.0, k2: 1.0, k3: 0.0}}
+  - {ecx: {f14: 5}, hits: {k0: 3.0, k1: 1.0, k2: 2.0, k3: 1.0, k4: 3.0}}
+  - {ecx: {f14: 8}, hits: {k0: 7.0, k1: 6.0, k2: 5.0, k3: 4.0, k4: 3.0, k5: 2.0, k6: 1.0, k7: 0.0}}
+  - {ecx: {f14: 8}, hits: {k0: 0.0, k1: 1.0, k2: 2.0, k3: 3.0, k4: 4.0, k5: 5.0, k6: 6.0, k7: 7.0}}
+  - {ecx: {f14: 8}, hits: {k0: 1.0, k1: 1.0, k2: 1.0, k3: 0.0, k4: 0.0, k5: 2.0, k6: 2.0, k7: 1.0}}
+  - {ecx: {f14: 6}, hits: {k0: 0.5, k1: -0.5, k2: 0.5, k3: -0.5, k4: 0.0, k5: 0.0}}
+generate: {seed: 1, count: 40, edges: false}
