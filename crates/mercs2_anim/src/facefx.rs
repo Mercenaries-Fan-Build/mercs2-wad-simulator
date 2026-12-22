@@ -19,7 +19,7 @@
 //! with X mirrored (`0x6877de`–`0x68784d`).
 
 use mercs2_formats::anim::QsTransform;
-use mercs2_formats::facefx::{Actor, Anim, Curve, NodeKind};
+use mercs2_formats::facefx::{Actor, Anim, AnimGroup, Curve, NodeKind};
 
 /// `FLT_EPSILON` (`[0xbeaac0]`): a pose node lighter than this adds nothing.
 const EPSILON: f32 = 1.192_092_9e-7;
@@ -460,23 +460,28 @@ impl<'a> FxPlayer<'a> {
         self.state = player_state::STOPPED;
     }
 
+    /// Start (`0x729320`) of an actor that has no groups added at run time: [`FxPlayer::start_in`] with an
+    /// empty added list (the list at `actor+0x68` empty).
+    pub fn start(&mut self, anim_name: &str, group_name: &str) -> bool {
+        self.start_in(anim_name, group_name, &[])
+    }
+
     /// Start (`0x729320`, `stdcall(this, anim name, group name)`): stops the player, finds the group
-    /// by name (the actor's array of groups, then the default group at `+0x48`, which is `groups[0]`)
-    /// and the anim by name in it, and plays it: both names are kept, `flag3a` is cleared and the state
-    /// is [`player_state::LOOP_START`] for a looping player, else [`player_state::PLAYING`]. Returns
+    /// by name — the groups added at run time (`added`, the list at `actor+0x68`: first match), then the
+    /// actor's array of groups (`+0x5C`), then the default group (`+0x4C`, which is `groups[0]`) — and the
+    /// anim by name in it (first match), and plays it: both names are kept, `flag3a` is cleared and the
+    /// state is [`player_state::LOOP_START`] for a looping player, else [`player_state::PLAYING`]. Returns
     /// false when there is no actor or no such group or anim (then the anim is none).
     ///
-    /// Not here: the groups the exe keeps in the list at `actor+0x68` (searched before the array) —
-    /// the port keeps no such list — and `FxAnim::Link` (`0x72afb0`) of an anim not yet linked, which
-    /// the port does per solve ([`FaceRig::bind`]).
-    pub fn start(&mut self, anim_name: &str, group_name: &str) -> bool {
+    /// Not here: `FxAnim::Link` (`0x72afb0`) of an anim not yet linked, which the port does per solve
+    /// ([`FaceRig::bind`]).
+    pub fn start_in(&mut self, anim_name: &str, group_name: &str, added: &'a [AnimGroup]) -> bool {
         let Some(actor) = self.actor else { return false };
         self.stop();
-        let group = actor
-            .groups
+        let group = added
             .iter()
-            .skip(1)
             .find(|g| g.name == group_name)
+            .or_else(|| actor.groups.iter().skip(1).find(|g| g.name == group_name))
             .or_else(|| actor.groups.first().filter(|g| g.name == group_name));
         self.anim = group.and_then(|g| g.anims.iter().find(|a| a.name == anim_name));
         if self.anim.is_none() {
