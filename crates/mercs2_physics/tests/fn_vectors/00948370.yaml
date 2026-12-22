@@ -1,0 +1,55 @@
+# 0x948370: the mass properties of a convex geometry's hull (hkpInertiaTensorComputer), cdecl, plain `ret` (the caller pops
+#   0xC). Callers: 0x949AAD (the prism arm of 0x948EB0) and 0x948935 (in 0x948870).
+# Thread: body and shape construction (the main thread, INFERRED as for 0x948EB0): fpu_cw 0x027F.
+# Reads: [ebp+8] = the geometry (vertices pointer +0, vertex count +4, triangles pointer +0xC, triangle count +0x10; vertices
+#   have stride 0x10, a triangle is three dword indices), [ebp+0xC] = mass (f32), [ebp+0x10] = out (0x50 bytes).
+# Globals (constants): qwords 0xB570B0 (1/3 as a float), 0xBEA940 (0.5), 0xBEA9F8 (3.0), 0xBEACF0 (8.0), 0xB57F98 (0.1),
+#   f32 0xBEAB40 (FLT_MAX-like) and 0xB11AD8.
+# Calls: 0x9471F0 (the vertices' box), 0x946670 (the box's properties), 0x947F50 (the volume integrals), 0x9470B0 (the
+#   centre of mass and tensor from the integrals), 0x9EE730 (_CIsqrt, through the callees).
+# Writes: out (volume +0, mass +4, centre +0x10..+0x1C, tensor +0x20..+0x4C). A mass not above 0 is taken as 1.0 (a NaN
+#   passes). The words at +8 and +0xC are not written.
+# Branches and the cases that reach them: mass <= 0 (mass 0, -1) taken as 1; a volume not above 0 (the box's properties are
+#   the answer: no triangles, a flat triangle); each axis's diagonal below a tenth of the box's (a long thin hull, the
+#   raising of the diagonal, the centre on that axis and the products to 0); the three axes of 0x947F50.
+# Precondition: `out` is zeroed by the caller (0x41BD70, the mass properties constructor, in 0x948EB0) before the call: the volume path
+#   adds the box's centre to +0x10..+0x1C (the word at +0x1C included) and writes +0x1C nowhere else, so the spec fills `out` with 0.
+function: 0x00948370
+name: fn_00948370
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+slots: auto
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+poke: [{address: 0x00b11ad8, bytes: "eeff7fff"}, {address: 0x00b570b0, bytes: "000000605555d53f"}, {address: 0x00bea940, bytes: "000000000000e03f"}, {address: 0x00bea9f8, bytes: "0000000000000840"}, {address: 0x00beab40, bytes: "eeff7f7f"}, {address: 0x00beacf0, bytes: "0000000000002040"}]
+args:
+  - {name: geom, kind: in, size: 0x20, fields: [{name: verts, offset: 0, kind: ptr, to: vtx}, {name: nverts, offset: 4, kind: int, default: 6, edges: none, min: 6, max: 6}, {name: tris, offset: 12, kind: ptr, to: idx}, {name: ntris, offset: 16, kind: int, min: 0, max: 8, edges: bounded, default: 4}]}
+  - {name: mass, kind: f32, min: -1, max: 8, default: 2.0}
+  - {name: out, kind: out, size: 0x50, fill: 0}
+  - {name: vtx, kind: heap, size: 0x60, fields: [{name: v0x, offset: 0, kind: f32, min: -4, max: 4, default: 0}, {name: v0y, offset: 4, kind: f32, min: -4, max: 4, default: 0}, {name: v0z, offset: 8, kind: f32, min: -4, max: 4, default: 0}, {name: v0w, offset: 12, kind: f32, min: -4, max: 4, default: 0.0}, {name: v1x, offset: 16, kind: f32, min: -4, max: 4, default: 1}, {name: v1y, offset: 20, kind: f32, min: -4, max: 4, default: 0}, {name: v1z, offset: 24, kind: f32, min: -4, max: 4, default: 0}, {name: v1w, offset: 28, kind: f32, min: -4, max: 4, default: 0.0}, {name: v2x, offset: 32, kind: f32, min: -4, max: 4, default: 0}, {name: v2y, offset: 36, kind: f32, min: -4, max: 4, default: 1}, {name: v2z, offset: 40, kind: f32, min: -4, max: 4, default: 0}, {name: v2w, offset: 44, kind: f32, min: -4, max: 4, default: 0.0}, {name: v3x, offset: 48, kind: f32, min: -4, max: 4, default: 0}, {name: v3y, offset: 52, kind: f32, min: -4, max: 4, default: 0}, {name: v3z, offset: 56, kind: f32, min: -4, max: 4, default: 1}, {name: v3w, offset: 60, kind: f32, min: -4, max: 4, default: 0.0}, {name: v4x, offset: 64, kind: f32, min: -4, max: 4, default: 1}, {name: v4y, offset: 68, kind: f32, min: -4, max: 4, default: 1}, {name: v4z, offset: 72, kind: f32, min: -4, max: 4, default: 1}, {name: v4w, offset: 76, kind: f32, min: -4, max: 4, default: 0.0}, {name: v5x, offset: 80, kind: f32, min: -4, max: 4, default: -1}, {name: v5y, offset: 84, kind: f32, min: -4, max: 4, default: 0.5}, {name: v5z, offset: 88, kind: f32, min: -4, max: 4, default: 0.25}, {name: v5w, offset: 92, kind: f32, min: -4, max: 4, default: 0.0}]}
+  - {name: idx, kind: heap, size: 0x60, fields: [{name: t0a, offset: 0, kind: int, min: 0, max: 5, edges: bounded, default: 0}, {name: t0b, offset: 4, kind: int, min: 0, max: 5, edges: bounded, default: 2}, {name: t0c, offset: 8, kind: int, min: 0, max: 5, edges: bounded, default: 1}, {name: t1a, offset: 12, kind: int, min: 0, max: 5, edges: bounded, default: 0}, {name: t1b, offset: 16, kind: int, min: 0, max: 5, edges: bounded, default: 1}, {name: t1c, offset: 20, kind: int, min: 0, max: 5, edges: bounded, default: 3}, {name: t2a, offset: 24, kind: int, min: 0, max: 5, edges: bounded, default: 0}, {name: t2b, offset: 28, kind: int, min: 0, max: 5, edges: bounded, default: 3}, {name: t2c, offset: 32, kind: int, min: 0, max: 5, edges: bounded, default: 2}, {name: t3a, offset: 36, kind: int, min: 0, max: 5, edges: bounded, default: 1}, {name: t3b, offset: 40, kind: int, min: 0, max: 5, edges: bounded, default: 2}, {name: t3c, offset: 44, kind: int, min: 0, max: 5, edges: bounded, default: 3}, {name: t4a, offset: 48, kind: int, min: 0, max: 5, edges: bounded, default: 1}, {name: t4b, offset: 52, kind: int, min: 0, max: 5, edges: bounded, default: 4}, {name: t4c, offset: 56, kind: int, min: 0, max: 5, edges: bounded, default: 2}, {name: t5a, offset: 60, kind: int, min: 0, max: 5, edges: bounded, default: 2}, {name: t5b, offset: 64, kind: int, min: 0, max: 5, edges: bounded, default: 4}, {name: t5c, offset: 68, kind: int, min: 0, max: 5, edges: bounded, default: 3}, {name: t6a, offset: 72, kind: int, min: 0, max: 5, edges: bounded, default: 3}, {name: t6b, offset: 76, kind: int, min: 0, max: 5, edges: bounded, default: 4}, {name: t6c, offset: 80, kind: int, min: 0, max: 5, edges: bounded, default: 1}, {name: t7a, offset: 84, kind: int, min: 0, max: 5, edges: bounded, default: 4}, {name: t7b, offset: 88, kind: int, min: 0, max: 5, edges: bounded, default: 5}, {name: t7c, offset: 92, kind: int, min: 0, max: 5, edges: bounded, default: 0}]}
+capture: ["out:out"]
+cases:
+  - {}
+  - {geom: {ntris: 0}}
+  - {geom: {ntris: 1}}
+  - {mass: 0.0}
+  - {mass: -1.0}
+  - {mass: "nan"}
+  - {mass: 100.0}
+  # a long thin hull: the diagonals fall under a tenth of the box's
+  - {vtx: {v1x: 4, v2x: 0, v2y: 0.001, v3x: 0, v3z: 0.001, v4x: 2, v4y: 0.001, v4z: 0.001, v5x: 3, v5y: 0, v5z: 0}}
+  - {vtx: {v1x: 0.001, v2y: 4, v3z: 0.001, v4x: 0.001, v4y: 3, v4z: 0.001, v5x: 0, v5y: 2, v5z: 0}}
+  - {vtx: {v1x: 0.001, v2y: 0.001, v3z: 4, v4x: 0.001, v4y: 0.001, v4z: 3, v5x: 0, v5y: 0, v5z: 2}}
+  # the prism of 0x948EB0 (a = origin, b = x, c = y, radius 0.5): lifted corners 0, 2, 4, lowered 1, 3, 5
+  - {vtx: {v0x: 0, v0y: 0, v0z: 0.25, v1x: 0, v1y: 0, v1z: -0.25, v2x: 1, v2y: 0, v2z: 0.25, v3x: 1, v3y: 0, v3z: -0.25, v4x: 0, v4y: 1, v4z: 0.25, v5x: 0, v5y: 1, v5z: -0.25}, idx: {t0a: 0, t0b: 2, t0c: 4, t1a: 1, t1b: 5, t1c: 3, t2a: 0, t2b: 3, t2c: 2, t3a: 0, t3b: 1, t3c: 3, t4a: 1, t4b: 0, t4c: 4, t5a: 1, t5b: 4, t5c: 5, t6a: 2, t6b: 5, t6c: 4, t7a: 2, t7b: 3, t7c: 5}, geom: {ntris: 8}}
+  # a flat set: every vertex in one plane
+  - {vtx: {v3z: 0, v4z: 0, v5z: 0}, geom: {ntris: 4}}
+  - {vtx: {v0x: 1, v0y: 1, v0z: 1, v1x: 1, v1y: 1, v1z: 1, v2x: 1, v2y: 1, v2z: 1, v3x: 1, v3y: 1, v3z: 1, v4x: 1, v4y: 1, v4z: 1, v5x: 1, v5y: 1, v5z: 1}}
+  - {vtx: {v0x: "nan"}}
+  - {vtx: {v1y: "inf"}}
+  - {vtx: {v2z: "0x7fa00001"}}
+generate: {seed: 83, count: 250, edges: true}
