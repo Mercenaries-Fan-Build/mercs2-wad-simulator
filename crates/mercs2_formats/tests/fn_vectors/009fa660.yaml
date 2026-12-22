@@ -1,0 +1,26 @@
+# FUN_009fa660 (cdecl, plain ret): s0 = mask (the low byte), s1 = the static values (esi, 4 floats), s2 = the defaults (edi, 4 floats),
+# s3 = the destination (ecx, 4 floats, read-modify-write). Per lane i (0..3): mask bit i set -> out[i] = statics[i]; else neither mask
+# bit i nor mask bit i + 4 set -> out[i] = defaults[i]; else (only bit i + 4) out[i] is left. Each copy is `fld m32; fstp m32`.
+# The test applies the signalling-NaN rule (BRIEF_LANE.md) on rows where a copied input word is a signalling NaN.
+# Branches: each lane's three outcomes by the mask (generated over the whole byte, and the explicit rows below).
+function: 0x009fa660
+name: fn_009fa660_spline_merge_static_lanes
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: mask, kind: int, min: 0, max: 255, default: 0, edges: bounded}
+  - {name: statics, kind: in, size: 16}
+  - {name: defaults, kind: in, size: 16}
+  - {name: out, kind: inout, size: 16}
+capture: ["out:out"]
+cases:
+  - {mask: 0x00}
+  - {mask: 0x0f}
+  - {mask: 0xf0}
+  - {mask: 0xff}
+  - {mask: 0x05}
+  - {mask: 0x50}
+  - {mask: 0xa5}
+  - {mask: 0x0a, statics: "0100807f0000c07f000080ff00000080", defaults: "0100807f0200807f0300807f0400807f"}
+  - {mask: 0x00, statics: "0100807f0000c07f000080ff00000080", defaults: "0100807f0200807f0300807f0400807f"}
+generate: {seed: 28, count: 150, edges: true}
