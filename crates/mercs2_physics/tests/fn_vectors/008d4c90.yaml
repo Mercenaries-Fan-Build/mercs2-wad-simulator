@@ -17,4 +17,19 @@ cases:
   - {}
   - {ext: {f0: -0.5}}
   - {ext: {f8: 0.25}}
+  # the 0.5 boundary as the least extent in each lane, one ulp below it, and one ulp above it
+  - {ext: {f0: 0.5, f4: 0.5, f8: 0.5}}
+  - {ext: {f0: 0.5, f4: 3.0, f8: 3.0}}
+  - {ext: {f0: 3.0, f4: 0.5, f8: 3.0}}
+  - {ext: {f0: 3.0, f4: 3.0, f8: 0.5}}
+  - {ext: {f0: 0.49999997, f4: 3.0, f8: 3.0}}
+  - {ext: {f0: 3.0, f4: 0.49999997, f8: 3.0}}
+  - {ext: {f0: 3.0, f4: 3.0, f8: 0.49999997}}
+  - {ext: {f0: 0.50000006, f4: 0.50000006, f8: 0.50000006}}
+  # equal extents below the boundary, a NaN in each lane, and a negative zero
+  - {ext: {f0: 0.125, f4: 0.125, f8: 0.125}}
+  - {ext: {f0: .nan, f4: 0.25, f8: 0.25}}
+  - {ext: {f0: 0.25, f4: .nan, f8: 0.25}}
+  - {ext: {f0: 0.25, f4: 0.25, f8: .nan}}
+  - {ext: {f0: -0.0, f4: 1.0, f8: 1.0}}
 generate: {seed: 1, count: 60, edges: true}
