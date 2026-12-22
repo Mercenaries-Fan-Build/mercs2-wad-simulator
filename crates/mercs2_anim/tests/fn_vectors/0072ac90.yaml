@@ -1,0 +1,27 @@
+name: "FaceFX anim group new + constructor, 0x72AC90 (FUN_0072ac90, port new_anim_group)"
+function: 0x0072ac90
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: [0x17CF0E0] the null-name handle (0 or a handle whose count at [[handle]+4] the exe raises, 0x72ACAE..0x72ACB5).
+# Calls 0x72DF00 with edx = 0x14 (the FaceFX allocator: a SecuROM slot, native body 0x5798B1, size in edx): the spec's bump
+# allocator answers at 0x72DF00 with the block size in edx. With no block (eax 0) the function returns 0 (0x72ACC9): the bump
+# heap never refuses, so that branch is not run (the port's allocation cannot fail).
+# Writes (block of 0x14 bytes, first block of the bump heap at 0x0C000000): +0 vtable 0xBD2674 then 0xBD250C; +4 the null-name
+# handle; +8/+0xC/+0x10 0 (the anim array: data, capacity, count). Returns eax = the block.
+# Branch: handle == 0 skips the count (0x72ACB1 JZ): case 0; handle != 0 raises it: cases 1-2.
+slots: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0072DF00, op: alloc, size: edx}
+poke:
+  - {address: 0x017CF100, bytes: "20f17c0100000000"}
+args:
+  - {name: handle, kind: global, address: 0x017CF0E0, size: 4}
+  - {name: node, kind: global, address: 0x017CF120, size: 8}
+capture: [eax, "mem:0x0C000000:20", "out:node"]
+cases:
+  - {handle: "00000000"}
+  - {handle: "00f17c01"}
+  - {handle: "00f17c01", node: "0000000005000000"}
