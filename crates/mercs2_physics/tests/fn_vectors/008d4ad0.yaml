@@ -1,0 +1,18 @@
+# 0x008D4AD0 cinfo constructor, thiscall (ret 0): ECX = the cinfo buffer (0xC0 bytes), filled with constants only.
+# Listing (ghidra_disassemble, pc-v10): eax = ecx; the inertia 3x3 identity at +0x50, +0x64, +0x78 (the rest of
+# +0x50..+0x7C zero); +0x80..+0x8C zero, +0x90 = 1.0 (mass); +0x94 = 0.0 (linear damping); +0x98 = [0xB58A24];
+# +0x9C = [0xB1499C] (friction); +0xA0 = [0xB58A20] (restitution); +0xA4 and +0xA8 = [0xB58A1C] (both limits);
+# +0xAC = [0xB12A50]; +0x00 and +0x04 = 0 (filter info); +0x08 byte = 1; +0x0A word = 0xFFFF; +0x0C..+0x0F
+# untouched; +0x10..+0x1C zero (position); +0x20..+0x2C = (0, 0, 0, 1) (rotation); +0x30..+0x4C zero; +0xB0 byte =
+# 1 (motion type dynamic); +0xB1 and +0xB2 bytes = 2; +0xB3 byte = 0 (quality); +0xB4, +0xB5, +0xB6 bytes = 0.
+# Captures: eax (the buffer pointer, a harness address: compared as constant across rows), the buffer.
+function: 0x008d4ad0
+name: fn_008d4ad0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: cinfo, kind: this, size: 0xC0}
+capture: [eax, "out:cinfo"]
+cases:
+  - {}
+generate: {seed: 1, count: 60, edges: true}
