@@ -1,0 +1,73 @@
+name: "0x6D08B0: ECX = count, ESI = array of pointers to records keyed by the float at +8; sorts the array descending, returns the swap count"
+function: 0x006d08b0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: ESI array of `count` pointers (read at 4*i, i < count); each record's float at +8 (the key); ECX count. Writes: the array
+#   (swaps of two pointers). Returns EAX = swaps made. The six records are extra stacked arguments the function never reads: they
+#   give the test each pointer's key. Keys are finite (the exe's scan loops have no bound but the keys: a NaN key runs off the array).
+# Branches: count <= 1 -> 0 (cases count 0, 1, -1); the partition loop with and without ties (explicit tie cases); both range
+#   pushes and neither (random orders of 6 distinct keys reach them; the sorted-descending case pushes none).
+args:
+  - name: arr
+    kind: inout
+    reg: esi
+    size: 24
+    fields:
+      - {name: p0, offset: 0, kind: ptr, to: r0}
+      - {name: p1, offset: 4, kind: ptr, to: r1}
+      - {name: p2, offset: 8, kind: ptr, to: r2}
+      - {name: p3, offset: 12, kind: ptr, to: r3}
+      - {name: p4, offset: 16, kind: ptr, to: r4}
+      - {name: p5, offset: 20, kind: ptr, to: r5}
+  - name: count
+    kind: int
+    reg: ecx
+    min: -1
+    max: 6
+    edges: bounded
+    default: 6
+  - name: r0
+    kind: in
+    size: 12
+    fields:
+      - {name: key, offset: 8, kind: f32, min: -3, max: 3, edges: none, default: 0}
+  - name: r1
+    kind: in
+    size: 12
+    fields:
+      - {name: key, offset: 8, kind: f32, min: -3, max: 3, edges: none, default: 1}
+  - name: r2
+    kind: in
+    size: 12
+    fields:
+      - {name: key, offset: 8, kind: f32, min: -3, max: 3, edges: none, default: 2}
+  - name: r3
+    kind: in
+    size: 12
+    fields:
+      - {name: key, offset: 8, kind: f32, min: -3, max: 3, edges: none, default: 3}
+  - name: r4
+    kind: in
+    size: 12
+    fields:
+      - {name: key, offset: 8, kind: f32, min: -3, max: 3, edges: none, default: 4}
+  - name: r5
+    kind: in
+    size: 12
+    fields:
+      - {name: key, offset: 8, kind: f32, min: -3, max: 3, edges: none, default: 5}
+capture: [eax, "out:arr"]
+cases:
+  - {count: 0}
+  - {count: 1}
+  - {count: -1}
+  - {count: 6}
+  - {count: 2, r0: {key: 1}, r1: {key: 2}}
+  - {count: 6, r0: {key: 5}, r1: {key: 4}, r2: {key: 3}, r3: {key: 2}, r4: {key: 1}, r5: {key: 0}}
+  - {count: 6, r0: {key: 1}, r1: {key: 1}, r2: {key: 1}, r3: {key: 1}, r4: {key: 1}, r5: {key: 1}}
+  - {count: 6, r0: {key: 2}, r1: {key: 1}, r2: {key: 2}, r3: {key: 1}, r4: {key: 2}, r5: {key: 1}}
+  - {count: 6, r0: {key: -0}, r1: {key: 0}, r2: {key: 0}, r3: {key: -0}, r4: {key: 1}, r5: {key: -1}}
+  - {count: 3, r0: {key: 1}, r1: {key: 3}, r2: {key: 2}}
+  - {count: 5, r0: {key: 1}, r1: {key: 5}, r2: {key: 3}, r3: {key: 3}, r4: {key: 2}}
+generate: {seed: 0x6D08B0, count: 300, edges: false}
