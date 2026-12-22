@@ -1,0 +1,306 @@
+# 0x4FF6A0: the GPS route request (RoadPath::request), with its callees 0x4FE450, 0x4FE660 (-> 0x4FED00) and 0x4FF900
+# (the slot [0x245DC80] -> 0x4727C0, which calls 0x4FFB90 and memset 0x9EE8D8).
+# stdcall `ret 8`; esi = the path object (0x4FE0 bytes; here laid out at 0x1900000 as the words the code touches, one global
+# each: the header +0..+0x40, the parent window +0x990, the closed flags +0x12F0 (0x4B0 bytes), the estimate window +0x17A0, the
+# cost window +0x2A60, the guess window +0x3D20: eight nodes each); stack: a1 = from (3 floats, ebx), a2 = to (3 floats, ebp).
+# Returns al: 0 at once when [esi+4] is 0 (0x4FF6B4); [esi+4] after a stored request (0x4FF8E7); al of 0x4FF900 when the search
+# starts (0x4FF8CD).
+# Reads, in order (disassembly of 0x4FF6A0..0x4FF8F0 read this session): dz^2 + dx^2 of from against [esi+0x10], [esi+0x18] and of
+# to against [esi+0x1C], [esi+0x24] (`mulss`/`addss`, 0x4FF6BF..0x4FF70B); `comiss 1.0 ([0xB9B664]), d; jbe` for each: the
+# nearest nodes are looked up again unless BOTH are above (1.0 > d_from and 1.0 > d_to, so NaN looks up); the stored nodes
+# [esi+6], [esi+8] are used otherwise. With the lookup: [0xED5578] = the graph (0xD6CF28), 0x4FE450 (start = nearest from,
+# goal = nearest to), then the goal is refined when it differs from [esi+8] or d_to > 1.0 (`comiss d_to,1.0; jbe` 0x4FF779..780):
+# 0x4FE660(to, &reach), the node's |dx| (stored as a float) + |dz| against reach (st0 vs the float, `fcomip; jbe` 0x4FF7E1..7E5),
+# above it the goal becomes the u16 at edge + 4 (0x4FF7F2); the start likewise (0x4FF806..0x4FF883). Then [esi+0xC] = 0,
+# [esi+0x2C] = 0, from -> [esi+0x10..0x18], to -> [esi+0x1C..0x24]; `cmp ax,0xffff` / `cmp cx,0xffff` end it (return [esi+4]);
+# start == goal stores [esi+6] [esi+8] [esi+0xA] and ends; else 0x4FF900(esi).
+# 0x4727C0: [esi+6] = start, [esi+4] = 0, [esi+8] = goal, [esi+0xA] = 0xFFFF, [esi+0xC] = [esi+0x2C] = 0, [esi+0x28] = 1,
+# [esi+0x32] = start, cost[start] = 0 (+0x2A60 + 4 start), then 0x4FFB90(node = start, parent = start, step = 0) (cost = parent's
+# + step, guess at +0x3D20 = |dz| + |dx| to the goal truncated, estimate at +0x17A0 = cost + guess, parent at +0x990), then
+# memset(esi + 0x12F0, 0, 0x4B0). `dec [0x24F4A61]` is a SecuROM counter (set back to 0x1CC at 0x59F306 when it reaches 0).
+# A request with no node at all (ends 0xFFFF both) and an edge whose first end is 0xFFFF are rows; a refinement that reads
+# edge 0xFFFF (no searched edge nearest while the node is farther than FAR) reads past the graph and is not a row.
+function: 0x004ff6a0
+name: request
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+libraries: [d3dx9_36.dll]
+# 0x4FF900 is `jmp [0x245DC80]`; the slot is never written in the mid-mission dump (no GPS route was asked), so the slot word is
+# set to 0x4727C0, the body the earlier lane's gps_route_vz capture resolved it to (road_graph.rs module doc), which the dump
+# holds as plain code. memset (0x9EE8D8, called at 0x47283F..0x472844 with eax = esi + 0x12F0, 0, 0x4B0) is a recording stub: the
+# model's write must lie in an argument buffer and the path object is laid out as globals.
+poke: [{address: 0x0245DC80, bytes: "c0274700"}]
+stubs:
+  - name: asset
+    convention: thiscall
+    args: [{name: handler}, {name: request, bytes: 8}]
+    returns: 0x01800000
+  - name: memset
+    convention: cdecl
+    at: 0x009EE8D8
+    args: [{name: dest}, {name: value}, {name: count}]
+    returns: 0
+args:
+  - {name: obj, kind: int, reg: esi, default: 0x01900000, edges: none}
+  - {name: from, kind: in, size: 12, fields: [{name: fx, offset: 0, kind: f32, default: 10.0}, {name: fy, offset: 4, kind: f32, default: 0.0}, {name: fz, offset: 8, kind: f32, default: 10.0}]}
+  - {name: to, kind: in, size: 12, fields: [{name: tx, offset: 0, kind: f32, default: 20.0}, {name: ty, offset: 4, kind: f32, default: 0.0}, {name: tz, offset: 8, kind: f32, default: 20.0}]}
+  - name: hdr
+    kind: global
+    address: 0x01900000
+    size: 0x40
+    fill: 0xAA
+    fields:
+      - {name: ready, offset: 0x04, kind: u8, default: 1}
+      - {name: start, offset: 0x06, kind: u16, default: 1}
+      - {name: goal, offset: 0x08, kind: u16, default: 3}
+      - {name: reached, offset: 0x0A, kind: u16, default: 0x1234}
+      - {name: ecount, offset: 0x0C, kind: int, default: 7}
+      - {name: pfx, offset: 0x10, kind: f32, default: 10.0}
+      - {name: pfy, offset: 0x14, kind: f32, default: 0.0}
+      - {name: pfz, offset: 0x18, kind: f32, default: 10.0}
+      - {name: ptx, offset: 0x1C, kind: f32, default: 20.0}
+      - {name: pty, offset: 0x20, kind: f32, default: 0.0}
+      - {name: ptz, offset: 0x24, kind: f32, default: 20.0}
+      - {name: sstate, offset: 0x28, kind: int, default: 9}
+      - {name: length, offset: 0x2C, kind: int, default: 9}
+      - {name: heap0, offset: 0x30, kind: u16, default: 0x5555}
+      - {name: heap1, offset: 0x32, kind: u16, default: 0x6666}
+      - {name: heap2, offset: 0x34, kind: u16, default: 0x7777}
+  - {name: parent, kind: global, address: 0x01900990, size: 0x20, fill: 0xAA}
+  - {name: estimate, kind: global, address: 0x019017A0, size: 0x20, fill: 0xAA}
+  - {name: cost, kind: global, address: 0x01902A60, size: 0x20, fill: 0xAA}
+  - {name: guess, kind: global, address: 0x01903D20, size: 0x20, fill: 0xAA}
+  - {name: graphptr, kind: global, address: 0x00ED5578, size: 4, fields: [{name: gp, offset: 0, kind: int, default: 0x00D6CF28}]}
+  - name: edges
+    kind: global
+    address: 0x00D6CF38
+    size: 0x50
+    fields:
+      - {name: e0, offset: 0x00, kind: int, default: 0x11}
+      - {name: e0end, offset: 0x04, kind: int, default: 2}
+      - {name: e1, offset: 0x14, kind: int, default: 0x19}
+      - {name: e1end, offset: 0x18, kind: int, default: 3}
+      - {name: e2, offset: 0x28, kind: int, default: 0x2F}
+      - {name: e2end, offset: 0x2C, kind: int, default: 1}
+      - {name: e3, offset: 0x3C, kind: int, default: 0x77}
+      - {name: e3end, offset: 0x40, kind: int, default: 4}
+  - {name: searched, kind: global, address: 0x00D807BC, size: 4, fields: [{name: scount, offset: 0, kind: int, default: 4}]}
+  - name: nodes
+    kind: global
+    address: 0x00D807C0
+    size: 0xA0
+    fields:
+      - {name: n0x, offset: 0x04, kind: f32, default: 0.0}
+      - {name: n0y, offset: 0x08, kind: f32, default: 0.0}
+      - {name: n0z, offset: 0x0C, kind: f32, default: 0.0}
+      - {name: n1x, offset: 0x24, kind: f32, default: 100.0}
+      - {name: n1y, offset: 0x28, kind: f32, default: 0.0}
+      - {name: n1z, offset: 0x2C, kind: f32, default: 0.0}
+      - {name: n2x, offset: 0x44, kind: f32, default: 100.0}
+      - {name: n2y, offset: 0x48, kind: f32, default: 0.0}
+      - {name: n2z, offset: 0x4C, kind: f32, default: 100.0}
+      - {name: n3x, offset: 0x64, kind: f32, default: 200.0}
+      - {name: n3y, offset: 0x68, kind: f32, default: 0.0}
+      - {name: n3z, offset: 0x6C, kind: f32, default: 100.0}
+      - {name: n4x, offset: 0x84, kind: f32, default: -50.0}
+      - {name: n4y, offset: 0x88, kind: f32, default: 0.0}
+      - {name: n4z, offset: 0x8C, kind: f32, default: 200.0}
+  - {name: ncount, kind: global, address: 0x00D89DC0, size: 2, fields: [{name: nc, offset: 0, kind: u16, default: 5}]}
+  - name: road
+    kind: global
+    address: 0x017BD8F8
+    size: 0x80
+    fields:
+      - {name: rflags, offset: 0x08, kind: int, default: 8}
+      - {name: rstride, offset: 0x24, kind: u16, default: 0x10}
+      - {name: rshift, offset: 0x26, kind: u8, default: 3}
+      - {name: rcount, offset: 0x28, kind: int, default: 8}
+      - {name: rsize, offset: 0x20, kind: int, default: 8}
+      - {name: rmult, offset: 0x2C, kind: int, default: 1}
+      - {name: rtablep, offset: 0x34, kind: ptr, to: rtable}
+      - {name: rpagesp, offset: 0x38, kind: ptr, to: rpagearr}
+  - name: rtable
+    kind: heap
+    size: 0x20
+    fill: 0xFF
+    fields:
+      - {name: rt0, offset: 0x00, kind: int, default: 0xFFFFFFFF}
+      - {name: rt1, offset: 0x04, kind: int, default: 0x11}
+      - {name: rt2, offset: 0x08, kind: int, default: 0x19}
+      - {name: rt7, offset: 0x1C, kind: int, default: 0x2F}
+  - name: rpagearr
+    kind: heap
+    size: 8
+    fields: [{name: rpage0, offset: 0, kind: ptr, to: rpage}]
+  - name: rpage
+    kind: heap
+    size: 0x80
+    fields:
+      - {name: rn0, offset: 0x00, kind: int, default: 0x1237}
+      - {name: rn1, offset: 0x10, kind: int, default: 0x1234}
+      - {name: rn2, offset: 0x20, kind: int, default: 0x1235}
+      - {name: rn7, offset: 0x70, kind: int, default: 0x1236}
+  - {name: registry_ptr, kind: global, address: 0x01176630, size: 4, fields: [{name: regp, offset: 0, kind: ptr, to: registry}]}
+  - {name: critical, kind: global, address: 0x01174FFC, size: 0x28}
+  - name: registry
+    kind: heap
+    size: 0x810
+    fields:
+      - {name: regtype, offset: 0x458, kind: int, default: 0xBCFE6314}
+      - {name: reghandler, offset: 0x58, kind: ptr, to: handler}
+  - name: handler
+    kind: heap
+    size: 8
+    fields: [{name: vtp, offset: 0, kind: ptr, to: vtable}]
+  - name: vtable
+    kind: heap
+    size: 0x10
+    fields: [{name: slot8, offset: 8, kind: stub, to: asset}]
+  - name: pathobj
+    kind: global
+    address: 0x01800000
+    size: 0x40
+    fields:
+      - {name: state, offset: 0x14, kind: u16, default: 2}
+      - {name: count, offset: 0x1C, kind: int, default: 5}
+      - {name: pointsp, offset: 0x24, kind: ptr, to: points}
+  - name: points
+    kind: heap
+    size: 0x60
+    fields:
+      - {name: p0x, offset: 0x00, kind: f32, default: 0.0}
+      - {name: p0y, offset: 0x04, kind: f32, default: 0.0}
+      - {name: p0z, offset: 0x08, kind: f32, default: 0.0}
+      - {name: p1x, offset: 0x0C, kind: f32, default: 10.0}
+      - {name: p1y, offset: 0x10, kind: f32, default: 0.0}
+      - {name: p1z, offset: 0x14, kind: f32, default: 0.0}
+      - {name: p2x, offset: 0x18, kind: f32, default: 10.0}
+      - {name: p2y, offset: 0x1C, kind: f32, default: 1.5}
+      - {name: p2z, offset: 0x20, kind: f32, default: 10.0}
+      - {name: p3x, offset: 0x24, kind: f32, default: 20.0}
+      - {name: p3y, offset: 0x28, kind: f32, default: 0.0}
+      - {name: p3z, offset: 0x2C, kind: f32, default: 10.0}
+      - {name: p4x, offset: 0x30, kind: f32, default: 20.0}
+      - {name: p4y, offset: 0x34, kind: f32, default: 0.0}
+      - {name: p4z, offset: 0x38, kind: f32, default: 20.0}
+  - name: pool
+    kind: global
+    address: 0x00DF9C90
+    size: 0x80
+    fields:
+      - {name: flags, offset: 0x08, kind: int, default: 8}
+      - {name: rows, offset: 0x20, kind: int, default: 8}
+      - {name: stride, offset: 0x24, kind: u16, default: 0x20}
+      - {name: shift, offset: 0x26, kind: u8, default: 3}
+      - {name: hcount, offset: 0x34, kind: int, default: 1}
+      - {name: hsize, offset: 0x3C, kind: int, default: 8}
+      - {name: mult, offset: 0x40, kind: int, default: 1}
+      - {name: keysp, offset: 0x44, kind: ptr, to: keys}
+      - {name: tablep, offset: 0x48, kind: ptr, to: table}
+      - {name: pagesp, offset: 0x70, kind: ptr, to: pagearr}
+  - {name: template, kind: global, address: 0x017C02D8, size: 0x40, fields: [{name: tflags, offset: 0x08, kind: int, default: 8}]}
+  - name: keys
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: k0, offset: 0x00, kind: int, default: 0x11}
+      - {name: k1, offset: 0x04, kind: int, default: 0x19}
+      - {name: k2, offset: 0x08, kind: int, default: 0x2F}
+  - name: table
+    kind: heap
+    size: 0x20
+    fill: 0xFF
+    fields:
+      - {name: t1, offset: 0x04, kind: int, default: 0}
+      - {name: t2, offset: 0x08, kind: int, default: 1}
+      - {name: t7, offset: 0x1C, kind: int, default: 2}
+  - name: pagearr
+    kind: heap
+    size: 8
+    fields: [{name: page0, offset: 0, kind: ptr, to: page}]
+  - name: page
+    kind: heap
+    size: 0x100
+    fields:
+      - {name: x0, offset: 0x00, kind: f32, default: 100.0}
+      - {name: y0, offset: 0x04, kind: f32, default: 5.0}
+      - {name: z0, offset: 0x08, kind: f32, default: 200.0}
+      - {name: qx0, offset: 0x10, kind: f32, default: 0.0}
+      - {name: qy0, offset: 0x14, kind: f32, default: 0.0}
+      - {name: qz0, offset: 0x18, kind: f32, default: 0.0}
+      - {name: qw0, offset: 0x1C, kind: f32, default: 1.0}
+      - {name: x1, offset: 0x20, kind: f32, default: -50.0}
+      - {name: y1, offset: 0x24, kind: f32, default: 0.0}
+      - {name: z1, offset: 0x28, kind: f32, default: 30.0}
+      - {name: qx1, offset: 0x30, kind: f32, default: 0.0}
+      - {name: qy1, offset: 0x34, kind: f32, default: 0.7071068}
+      - {name: qz1, offset: 0x38, kind: f32, default: 0.0}
+      - {name: qw1, offset: 0x3C, kind: f32, default: 0.7071068}
+      - {name: x2, offset: 0x40, kind: f32, default: 0.0}
+      - {name: y2, offset: 0x44, kind: f32, default: 0.0}
+      - {name: z2, offset: 0x48, kind: f32, default: 0.0}
+      - {name: qx2, offset: 0x50, kind: f32, default: 0.1}
+      - {name: qy2, offset: 0x54, kind: f32, default: 0.2}
+      - {name: qz2, offset: 0x58, kind: f32, default: 0.3}
+      - {name: qw2, offset: 0x5C, kind: f32, default: 0.9}
+capture: [eax, "out:hdr", "out:parent", "out:estimate", "out:cost", "out:guess", calls]
+cases:
+  # busy: [esi+4] = 0 -> al 0, nothing written.
+  - {hdr: {ready: 0}, from: {fx: 300.0}}
+  - {hdr: {ready: 0}}
+  # no lookup (both ends moved less than 1): the stored nodes. Search; start == goal; start or goal 0xFFFF.
+  - {}
+  - {from: {fx: 10.5, fz: 10.5}, to: {tx: 20.4}}
+  - {hdr: {start: 2, goal: 2}}
+  - {hdr: {start: 0xFFFF}}
+  - {hdr: {goal: 0xFFFF}}
+  - {hdr: {start: 0xFFFF, goal: 0xFFFF}}
+  - {hdr: {start: 4, goal: 0}}
+  # a lookup because one end moved by 1 or more (the squared sum is exactly 1.0, above it, and only the other end).
+  - {from: {fx: 11.0}, to: {tx: 20.0}}
+  - {from: {fx: 10.0}, to: {tx: 21.0}}
+  - {from: {fx: 10.0}, to: {tx: 20.9, tz: 20.9}}
+  - {from: {fx: 10.0}, to: {tx: 19.0}}
+  - {from: {fx: 10.0, fz: 11.0}, to: {tx: 20.0}}
+  - {from: {fx: 10.0}, to: {tx: 20.0, tz: 19.0}}
+  # a lookup, both nodes found; nodes equal to the stored ones (no refinement) and different ones (refined only when the node
+  # is farther than the nearest road).
+  - {from: {fx: 11.0}, hdr: {start: 0, goal: 3}, to: {tx: 190.0, tz: 105.0}}
+  - {from: {fx: 11.0}, hdr: {start: 0, goal: 2}, to: {tx: 190.0, tz: 105.0}}
+  - {from: {fx: 95.0, fz: 5.0}, hdr: {start: 1, goal: 3}, to: {tx: 190.0, tz: 105.0}}
+  - {from: {fx: 100.0, fz: 100.0}, hdr: {start: 2, goal: 2}, to: {tx: 100.0, tz: 100.0}}
+  - {from: {fx: 100.0, fz: 100.0}, hdr: {start: 0, goal: 0}, to: {tx: 100.0, tz: 100.0}}
+  - {from: {fx: 100.0, fz: 199.0}, hdr: {start: 0, goal: 0}, to: {tx: 99.0, tz: 205.0}}
+  - {from: {fx: 100.0, fz: 199.0}, hdr: {start: 0, goal: 0}, to: {tx: 99.0, tz: 205.0}, edges: {e0end: 4, e1end: 4, e2end: 4}}
+  - {from: {fx: -50.0, fz: 200.0}, hdr: {start: 4, goal: 4}, to: {tx: -50.0, tz: 200.0}}
+  - {from: {fx: 0.0, fz: 0.0}, hdr: {start: 0, goal: 0}, to: {tx: 0.0, tz: 0.0}, searched: {scount: 0}}
+  - {from: {fx: 0.0, fz: 0.0}, hdr: {start: 3, goal: 1}, to: {tx: 0.0, tz: 0.0}, searched: {scount: 0}}
+  - {from: {fx: 12.0, fz: 205.0}, hdr: {start: 3, goal: 1}, to: {tx: 130.0, tz: 220.0}}
+  - {from: {fx: 12.0, fz: 205.0}, hdr: {start: 4, goal: 4}, to: {tx: 130.0, tz: 220.0}, edges: {e0end: 0xFFFF}}
+  - {from: {fx: 12.0, fz: 205.0}, hdr: {start: 4, goal: 4}, to: {tx: 130.0, tz: 220.0}, edges: {e0end: 0x1FFFF}}
+  - {from: {fx: 100.0, fz: 100.0}, hdr: {start: 2, goal: 2}, to: {tx: 12.0, tz: 205.0}, edges: {e0end: 0xFFFF}}
+  # the lookup with no node: both ends 0xFFFF, stored 0xFFFF and the move exactly 1.0 (no refinement reads a node).
+  - {from: {fx: 11.0}, hdr: {start: 0xFFFF, goal: 0xFFFF}, ncount: {nc: 0}}
+  - {from: {fx: 11.0}, hdr: {start: 0xFFFF, goal: 0xFFFF}, to: {tx: 21.0}, ncount: {nc: 0}}
+  # NaN and infinite ends: the lookup is taken (jbe on an unordered compare), the refinement is not.
+  - {from: {fx: "nan"}}
+  - {to: {tz: "nan"}}
+  - {from: {fx: "inf"}, hdr: {start: 0, goal: 0}}
+  - {from: {fx: 1.0e30, fz: 1.0e30}, to: {tx: 1.0e30, tz: -1.0e30}, hdr: {start: 0, goal: 0}}
+  - {from: {fx: "-inf"}, to: {tx: "inf"}, hdr: {start: 0, goal: 0}}
+  - {from: {fx: 3.0e18}, hdr: {start: 0, goal: 0}}
+  - {from: {fx: 70000.0}, hdr: {start: 0, goal: 0}, to: {tx: 100000.0}}
+  # the previous request's ends moved to a NaN place: no lookup when the new ends are finite? (NaN squares are unordered)
+  - {hdr: {pfx: "nan"}}
+  - {hdr: {ptx: "nan"}}
+  - {hdr: {pfz: "inf"}}
+  # the guess of the start node (truncated to an integer) and the cost: nodes far apart and an infinite guess.
+  - {from: {fx: 300.0, fz: 300.0}, to: {tx: 1.0e12, tz: 1.0e12}, hdr: {start: 0, goal: 0}}
+  - {from: {fx: 300.0, fz: 300.0}, to: {tx: 3.0e9, tz: 0.0}, hdr: {start: 0, goal: 0}}
+  - {from: {fx: 300.0, fz: 300.0}, to: {tx: 5.0e10, tz: 0.0}, hdr: {start: 0, goal: 0}}
+  - {from: {fx: 300.0, fz: 300.0}, to: {tx: 1.0e19, tz: 1.0e19}, hdr: {start: 0, goal: 0}}
+  - {from: {fx: 300.0, fz: 300.0}, to: {tx: "inf", tz: 1.0}, hdr: {start: 0, goal: 0}}
+  - {from: {fx: 300.0, fz: 300.0}, to: {tx: "nan"}, hdr: {start: 0, goal: 0}}
