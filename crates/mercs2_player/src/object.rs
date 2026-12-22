@@ -164,6 +164,9 @@ pub struct PlayerDisguise {
     pub field_434: u32,
     /// `+0x438` **bit 3** — `^= (v << 3 ^ cur) & 8` in `FUN_005E02A0`. Confidence **M**.
     pub flag_bit3: bool,
+    /// `+0x438` **bit 1** (`[+0x3A8 object + 0x90]` bit 1): the disguised flag `Object.IsDisguised` (`FUN_005CEF20`, `& 2`) and
+    /// `FUN_006ABC30` (`0x006ABC39`) test. The exe's writer of this bit is not ported, so nothing here sets it.
+    pub flag_bit1: bool,
 }
 
 /// The retail player object — the ≥[`PLAYER_OBJECT_MIN_SIZE`]-byte controller record in the `Players`
