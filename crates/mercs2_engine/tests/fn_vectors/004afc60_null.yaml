@@ -1,0 +1,16 @@
+# 0x004AFC60 with [slot+4] == NULL: the jz at 0x4AFC6A skips the vtable call and the store, so nothing is written and the stub is never
+# entered. The branch with a held object is 004afc60.yaml.
+function: 0x004afc60
+name: fn_004afc60
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+stubs:
+  - {name: dtor, convention: thiscall, args: [{name: this}, {name: flag}], returns: 0}
+args:
+  - {name: slot, kind: inout, size: 8, fields: [{name: w0, offset: 0, kind: int}, {name: held, offset: 4, kind: int, default: 0}]}
+  - {name: ignored, kind: int}
+capture: ["out:slot", calls]
+cases:
+  - {}
+  - {slot: {w0: "0xFFFFFFFF"}}
