@@ -200,6 +200,16 @@ pub(crate) fn orientation_heading(q: [f32; 4]) -> f32 {
 }
 
 impl CivLandMovement {
+    /// `0x7391D0` (the node's destructor, vtable `0xBD2ED0`): each sampler gives back its hold on its clip asset
+    /// ([`Sampler::destruct`], `0x745800`), `+0x128, +0xD8, +0x88, +0x38` (the array reversed). The rest of the teardown (the
+    /// embedded nodes' links `0x736950`, the blend's track array `0x407a20`, Foot Placement `0x744F40`) is the memory the
+    /// node's Rust fields free.
+    pub fn destruct<R: FnMut(u32, usize)>(&mut self, mut release: R) {
+        for sampler in self.samplers.iter_mut().rev() {
+            sampler.destruct(&mut release);
+        }
+    }
+
     /// The constructor `0x738A60(owner)` on zeroed node memory: four samplers, a four-track blend with every track
     /// allocated at weight 1.0 (`0x7385A0`) and track `Ti` fed by sampler `Si` (the connects `0x7369E0` into the
     /// tracks `+0x1EC..+0x1F8`; a track's source here is its sampler's index), the root fixup and the foot placement in
