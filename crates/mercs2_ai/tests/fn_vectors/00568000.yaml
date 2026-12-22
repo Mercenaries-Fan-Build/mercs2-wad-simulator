@@ -1,0 +1,57 @@
+# The timer list's lightest entry (PC v1.0, `0x00568000`), plain `ret`, registers: EDI = the timer list (the goal stack's
+# `+0xE0`; entries of 0x10 bytes, the seconds an f32 at +0xC, the count a dword at +0x100). Returns EAX = the index of the
+# entry with the fewest seconds, the first of equal ones: the best starts at index 0 and an entry replaces it when
+# COMISS best,entry says best > entry (JBE keeps it otherwise, and for a NaN: unordered sets ZF and CF). Walks four
+# entries per pass while four are left (0x568060..0x5680BA), then one by one (0x5680D5..0x5680EF). Count <= 0 gives 0
+# (JLE at 0x56800D). Writes nothing; EBX, ESI, EBP are saved. Globals: none.
+# Branches: count 0; count 1..3 (only the single-entry loop); count 4..16 (both loops: 4, 5, 8, 9, 15, 16 reach different
+# tails); a lighter entry at each of the four places of a pass (explicit cases); equal entries (the first stays); NaN.
+function: 0x00568000
+name: fn_00568000
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - name: list
+    kind: in
+    reg: edi
+    size: 0x110
+    fields:
+      - {name: count, offset: 0x100, kind: int, min: 0, max: 16, edges: bounded}
+      - {name: r0, offset: 0x0C, kind: f32, min: 0.0, max: 5.0}
+      - {name: r1, offset: 0x1C, kind: f32, min: 0.0, max: 5.0}
+      - {name: r2, offset: 0x2C, kind: f32, min: 0.0, max: 5.0}
+      - {name: r3, offset: 0x3C, kind: f32, min: 0.0, max: 5.0}
+      - {name: r4, offset: 0x4C, kind: f32, min: 0.0, max: 5.0}
+      - {name: r5, offset: 0x5C, kind: f32, min: 0.0, max: 5.0}
+      - {name: r6, offset: 0x6C, kind: f32, min: 0.0, max: 5.0}
+      - {name: r7, offset: 0x7C, kind: f32, min: 0.0, max: 5.0}
+      - {name: r8, offset: 0x8C, kind: f32, min: 0.0, max: 5.0}
+      - {name: r9, offset: 0x9C, kind: f32, min: 0.0, max: 5.0}
+      - {name: r10, offset: 0xAC, kind: f32, min: 0.0, max: 5.0}
+      - {name: r11, offset: 0xBC, kind: f32, min: 0.0, max: 5.0}
+      - {name: r12, offset: 0xCC, kind: f32, min: 0.0, max: 5.0}
+      - {name: r13, offset: 0xDC, kind: f32, min: 0.0, max: 5.0}
+      - {name: r14, offset: 0xEC, kind: f32, min: 0.0, max: 5.0}
+      - {name: r15, offset: 0xFC, kind: f32, min: 0.0, max: 5.0}
+capture: [eax]
+cases:
+  - {list: {count: 0, r0: 1.0}}
+  - {list: {count: 1, r0: 1.0}}
+  - {list: {count: 3, r0: 3.0, r1: 2.0, r2: 1.0}}
+  # a lighter entry at each of the four places of a pass, and in the second pass
+  - {list: {count: 4, r0: 4.0, r1: 3.0, r2: 5.0, r3: 5.0}}
+  - {list: {count: 4, r0: 4.0, r1: 5.0, r2: 3.0, r3: 5.0}}
+  - {list: {count: 4, r0: 4.0, r1: 5.0, r2: 5.0, r3: 3.0}}
+  - {list: {count: 8, r0: 4.0, r1: 5.0, r2: 5.0, r3: 5.0, r4: 5.0, r5: 5.0, r6: 5.0, r7: 3.0}}
+  - {list: {count: 8, r0: 4.0, r1: 5.0, r2: 5.0, r3: 5.0, r4: 3.0, r5: 5.0, r6: 5.0, r7: 5.0}}
+  # a tail of one to three entries after the passes
+  - {list: {count: 5, r0: 4.0, r1: 5.0, r2: 5.0, r3: 5.0, r4: 3.0}}
+  - {list: {count: 7, r0: 4.0, r1: 5.0, r2: 5.0, r3: 5.0, r4: 5.0, r5: 5.0, r6: 3.0}}
+  - {list: {count: 16, r0: 4.0, r15: 3.0, r14: 3.5}}
+  # equal seconds: the first stays; all zero
+  - {list: {count: 6, r0: 2.0, r1: 2.0, r2: 2.0, r3: 2.0, r4: 2.0, r5: 2.0}}
+  - {list: {count: 16}}
+  # NaN entries never replace the best, and a NaN best is never replaced
+  - {list: {count: 4, r0: 4.0, r1: "nan", r2: 3.0, r3: 3.5}}
+  - {list: {count: 4, r0: "nan", r1: 1.0, r2: 3.0, r3: 3.5}}
+generate: {seed: 41, count: 400}
