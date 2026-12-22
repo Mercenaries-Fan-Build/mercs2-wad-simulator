@@ -1,0 +1,81 @@
+# 0x567740: DropZoneQueue::add. stdcall (`ret 0xC`), esi = the queue block B; stack: src (the 0x30-byte request), cb0, cb1 (the
+# callback pair). Returns the new serial in eax, 0 when 32 are queued ([B+0xC00] >= 0x20, `jge 0x5677C6`).
+# Reads B+0x00.. (the list words), B+0xC00 (count, signed), B+0xC04 (serial). With count < 32 it finds the lowest slot EDI the list
+# words [0, count) do not hold (`cmp [esi+eax*4], edi`), stores it at list[count], serial += 1, count += 1, then calls 0x5669B0 to
+# build the record at B + 0x80 + 0x50 * slot (from src and the serial), stores the callback pair at B + 0xA80 + 8 * slot and 30.0
+# ([0xB977D0]) at B + 0xB80 + 4 * slot. eax = the serial.
+# Branches: count >= 32 (return 0) by the count's range; a slot held by the list (the search goes on) by list words in 0..31;
+# the free slot found at once by count 0; count 0 (the search loop skipped, `jle 0x567762`).
+# The count is kept in 0..36: a negative count indexes the list before B, which the harness faults.
+function: 0x00567740
+name: add
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+args:
+  - name: q
+    kind: inout
+    size: 0xC10
+    reg: esi
+    fields:
+      - {name: l0, offset: 0, kind: int, min: 0, max: 31}
+      - {name: l1, offset: 4, kind: int, min: 0, max: 31}
+      - {name: l2, offset: 8, kind: int, min: 0, max: 31}
+      - {name: l3, offset: 12, kind: int, min: 0, max: 31}
+      - {name: l4, offset: 16, kind: int, min: 0, max: 31}
+      - {name: l5, offset: 20, kind: int, min: 0, max: 31}
+      - {name: l6, offset: 24, kind: int, min: 0, max: 31}
+      - {name: l7, offset: 28, kind: int, min: 0, max: 31}
+      - {name: l8, offset: 32, kind: int, min: 0, max: 31}
+      - {name: l9, offset: 36, kind: int, min: 0, max: 31}
+      - {name: l10, offset: 40, kind: int, min: 0, max: 31}
+      - {name: l11, offset: 44, kind: int, min: 0, max: 31}
+      - {name: l12, offset: 48, kind: int, min: 0, max: 31}
+      - {name: l13, offset: 52, kind: int, min: 0, max: 31}
+      - {name: l14, offset: 56, kind: int, min: 0, max: 31}
+      - {name: l15, offset: 60, kind: int, min: 0, max: 31}
+      - {name: l16, offset: 64, kind: int, min: 0, max: 31}
+      - {name: l17, offset: 68, kind: int, min: 0, max: 31}
+      - {name: l18, offset: 72, kind: int, min: 0, max: 31}
+      - {name: l19, offset: 76, kind: int, min: 0, max: 31}
+      - {name: l20, offset: 80, kind: int, min: 0, max: 31}
+      - {name: l21, offset: 84, kind: int, min: 0, max: 31}
+      - {name: l22, offset: 88, kind: int, min: 0, max: 31}
+      - {name: l23, offset: 92, kind: int, min: 0, max: 31}
+      - {name: l24, offset: 96, kind: int, min: 0, max: 31}
+      - {name: l25, offset: 100, kind: int, min: 0, max: 31}
+      - {name: l26, offset: 104, kind: int, min: 0, max: 31}
+      - {name: l27, offset: 108, kind: int, min: 0, max: 31}
+      - {name: l28, offset: 112, kind: int, min: 0, max: 31}
+      - {name: l29, offset: 116, kind: int, min: 0, max: 31}
+      - {name: l30, offset: 120, kind: int, min: 0, max: 31}
+      - {name: l31, offset: 124, kind: int, min: 0, max: 31}
+      - {name: count, offset: 0xC00, kind: int, min: 0, max: 36, edges: bounded}
+      - {name: serial, offset: 0xC04, kind: int}
+  - name: src
+    kind: in
+    size: 0x30
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -500, max: 500, edges: none}
+      - {name: y, offset: 4, kind: f32, min: -500, max: 500, edges: none}
+      - {name: z, offset: 8, kind: f32, min: -500, max: 500, edges: none}
+      - {name: sr, offset: 0xC, kind: f32, min: 0, max: 40, edges: none}
+      - {name: ir, offset: 0x10, kind: f32, min: 0, max: 8, edges: none}
+      - {name: orr, offset: 0x14, kind: f32, min: 0, max: 8, edges: none}
+      - {name: it, offset: 0x18, kind: f32, min: 0, max: 8, edges: none}
+      - {name: ot, offset: 0x1C, kind: f32, min: 0, max: 8, edges: none}
+      - {name: hm, offset: 0x20, kind: f32, min: 0, max: 8, edges: none}
+      - {name: k1, offset: 0x24, kind: int, edges: none}
+      - {name: k2, offset: 0x28, kind: int, edges: none}
+      - {name: w, offset: 0x2C, kind: u8, min: 0, max: 1, edges: bounded}
+      - {name: n, offset: 0x2D, kind: u8, min: 0, max: 1, edges: bounded}
+  - {name: cb0, kind: int, edges: none}
+  - {name: cb1, kind: int, edges: none}
+capture: ["out:q", eax]
+cases:
+  - {q: {count: 0, serial: 0}}
+  - {q: {count: 31, serial: 5, l0: 0, l1: 1, l2: 2, l3: 3, l4: 4, l5: 5, l6: 6, l7: 7, l8: 8, l9: 9, l10: 10, l11: 11, l12: 12, l13: 13, l14: 14, l15: 15, l16: 16, l17: 17, l18: 18, l19: 19, l20: 20, l21: 21, l22: 22, l23: 23, l24: 24, l25: 25, l26: 26, l27: 27, l28: 28, l29: 29, l30: 30}}
+  - {q: {count: 32, serial: 5}}
+  - {q: {count: 33, serial: 5}}
+  - {q: {count: 3, serial: -1, l0: 1, l1: 0, l2: 2}}
+generate: {seed: 51, count: 40, edges: false}
