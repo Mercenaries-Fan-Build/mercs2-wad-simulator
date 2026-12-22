@@ -281,6 +281,8 @@ fn fn_00618dd0_activate_request_byte() {
         tree.activate(h, on).expect("activate");
         tree.update_pass_end();
         let (out_m, out_w) = (&c.outputs[0], &c.outputs[1]);
+        assert_eq!(out_m[..4], c.inputs[1][..4], "case {}: the exe leaves the manager's first word", c.index);
+        assert_eq!(out_w[..4], w[..4], "case {}: the exe leaves the widget's vtable word", c.index);
         let leaves = out_m[0x41] != 0 && out_w[0x64] != 0;
         assert_eq!(tree.active_list().is_empty(), leaves, "case {} request byte", c.index);
         removed += usize::from(leaves);
