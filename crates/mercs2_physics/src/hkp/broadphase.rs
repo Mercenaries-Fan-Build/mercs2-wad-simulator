@@ -1450,3 +1450,116 @@ pub fn finish_deferred<H: Copy + Eq + Hash + Ord>(adds: &mut Vec<(H, H)>, remove
     sort_deferred_pairs(adds, &uid);
     sort_deferred_pairs(removes, &uid);
 }
+
+/// Lane p2_physics_5: the exe's own bytes (`tests/fn_vectors/<va>.vec`) against the port's private items of this file.
+#[cfg(test)]
+mod fn_vectors_p2_physics_5 {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn half(b: &[u8], off: usize) -> u16 {
+        u16::from_le_bytes([b[off], b[off + 1]])
+    }
+
+    /// `0x9304A0` (`FUN_009304a0`), `Broadphase::insert_endpoints`: the object's array (`+0` data, `+4` count) holds the
+    /// endpoints `{u16 value, u16 node}` from element 0 (the sentinel) up. The exe appends two endpoints of one node, the
+    /// hi value's first (`while hi <= value` moves the old elements up two), then the lo value's (`while lo < value` moves
+    /// them up one); the outputs are the lo endpoint's index then the hi endpoint's. The port's item is
+    /// `Broadphase::insert_endpoints` (`broadphase.rs:39`), which runs the same two loops on the axis array. The
+    /// capacity-growth call `0x88CEA0` is not run (the spec's capacity is never below count + 2). Every element and both
+    /// indices are compared bit for bit.
+    #[test]
+    fn fn_009304a0_insert_endpoints() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/009304a0.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x009304a0"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.cases.len(), 303);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let this = &c.inputs[0];
+            let count = word(this, 4) as usize;
+            let node = word(&c.inputs[2], 0) as u16;
+            let lo = word(&c.inputs[3], 0) as u16;
+            let hi = word(&c.inputs[4], 0) as u16;
+            let mut bp = Broadphase::<usize>::new([0.0; 4], [1.0; 4], 0, &Aabb32Info::from_world_aabb([0.0; 4], [1.0; 4]));
+            bp.axes[0] = (0..count).map(|i| Endpoint { value: half(this, 0x10 + 4 * i), node: half(this, 0x12 + 4 * i) }).collect();
+            let (got_lo, got_hi) = bp.insert_endpoints(0, node, lo, hi);
+            let out = &c.outputs[0];
+            assert_eq!(word(out, 4) as usize, count + 2, "case {} the exe's count is count + 2", c.index);
+            let exe: Vec<(u16, u16)> = (0..count + 2).map(|i| (half(out, 0x10 + 4 * i), half(out, 0x12 + 4 * i))).collect();
+            let got: Vec<(u16, u16)> = bp.axes[0].iter().map(|e| (e.value, e.node)).collect();
+            assert_eq!(got, exe, "case {} the endpoints after the insert (count {count}, lo {lo}, hi {hi})", c.index);
+            assert_eq!(got_lo, half(&c.outputs[1], 0), "case {} the lo endpoint's index", c.index);
+            assert_eq!(got_hi, half(&c.outputs[2], 0), "case {} the hi endpoint's index", c.index);
+        }
+    }
+
+    /// `0x92F360` (`FUN_0092f360`), `Broadphase::renumber_after_insert`: every node below n (the first n of the nodes) has
+    /// each of its six axis indices raised by the new node's pair: `(new_min - 1 - k) >> 31` and `(new_max - 2 - k) >> 31`,
+    /// 32-bit logical shifts, with the 16-bit decrements as the code does them. The port's word j is the exe's word at
+    /// byte 2j (MIN_Y, MIN_Z, MAX_Y, MAX_Z, MIN_X, MAX_X). The port's item is `Broadphase::renumber_after_insert`
+    /// (`broadphase.rs:621`), which reads the new node as `nodes[n]`; the spec's new node is that record. Every node word
+    /// of the nodes below n is compared bit for bit.
+    #[test]
+    fn fn_0092f360_renumber_after_insert() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/0092f360.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0092f360"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.cases.len(), 302);
+        let node_words = |b: &[u8], k: usize| -> [u16; 6] { [0, 1, 2, 3, 4, 5].map(|j| half(b, 16 * k + 2 * j)) };
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let n = word(&c.inputs[1], 0) as usize;
+            let mut bp = Broadphase::<usize>::new([0.0; 4], [1.0; 4], 0, &Aabb32Info::from_world_aabb([0.0; 4], [1.0; 4]));
+            bp.nodes = (0..n)
+                .map(|k| Node { index: node_words(&c.inputs[0], k), handle: None })
+                .chain(std::iter::once(Node { index: node_words(&c.inputs[2], 0), handle: None }))
+                .collect();
+            bp.renumber_after_insert(n);
+            for k in 0..n {
+                assert_eq!(bp.nodes[k].index, node_words(&c.outputs[0], k), "case {} node {k} after the renumber (n {n})", c.index);
+            }
+        }
+    }
+
+    /// `0x92F950` (`FUN_0092f950`), `Broadphase::merge`: the old endpoints (the first `old_count` of the axis) and the new
+    /// ones (the rest) become one sorted run: old ones strictly below the first new value stay, each new one lands before
+    /// the remaining old ones that are strictly below it, the rest follow; each endpoint written sets its node's index
+    /// word for its value's parity and axis. The spec's old count is 8 with the sentinel max at index 7 (the walk's stop).
+    /// The port's item is `Broadphase::merge` (`broadphase.rs:1242`). Every endpoint and every node word of nodes 0..7
+    /// is compared bit for bit.
+    #[test]
+    fn fn_0092f950_merge() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/0092f950.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0092f950"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.cases.len(), 302);
+        let node_words = |b: &[u8], k: usize| -> [u16; 6] { [0, 1, 2, 3, 4, 5].map(|j| half(b, 16 * k + 2 * j)) };
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let this = &c.inputs[0];
+            let old_count = word(&c.inputs[2], 0) as usize;
+            let new_count = word(&c.inputs[3], 0) as usize;
+            let axis = word(&c.inputs[4], 0) as usize;
+            let mut bp = Broadphase::<usize>::new([0.0; 4], [1.0; 4], 0, &Aabb32Info::from_world_aabb([0.0; 4], [1.0; 4]));
+            bp.nodes = (0..8).map(|k| Node { index: node_words(&c.inputs[1], k), handle: None }).collect();
+            bp.axes[axis] = (0..old_count + new_count)
+                .map(|i| Endpoint { value: half(this, 0x10 + 4 * i), node: half(this, 0x12 + 4 * i) })
+                .collect();
+            bp.merge(axis, old_count);
+            let out = &c.outputs[0];
+            let exe: Vec<(u16, u16)> = (0..old_count + new_count).map(|i| (half(out, 0x10 + 4 * i), half(out, 0x12 + 4 * i))).collect();
+            let got: Vec<(u16, u16)> = bp.axes[axis].iter().map(|e| (e.value, e.node)).collect();
+            assert_eq!(got, exe, "case {} the axis after the merge (old {old_count}, new {new_count}, axis {axis})", c.index);
+            for k in 0..8 {
+                assert_eq!(bp.nodes[k].index, node_words(&c.outputs[1], k), "case {} node {k} after the merge", c.index);
+            }
+        }
+    }
+}
