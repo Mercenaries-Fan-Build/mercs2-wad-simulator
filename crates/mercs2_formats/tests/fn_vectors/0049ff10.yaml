@@ -12,15 +12,19 @@
 # (the class of a box is 1 when it is wholly on the positive side of all four, -1 when wholly behind one, else 0). The
 # default box is [0,64]^3: p0_d 100 keeps every box wholly inside, -20 cuts it, -45 and -70 put (most of) it outside, 0 and
 # -32 are the edges; p1_d, p2_d and p3_d cut it from the other sides.
+# The limit (vertex 84) draws up to 15 leaves and cuts the 16-leaf trees.
+# 0x007F is the running thread's word: the exe reaches this function from job 12 (0x46A260 -> 0x85A9E0 -> 0x466D40 ->
+# 0x4A3D50 -> 0x4A18B0, which pushes 0x49FF10 as a call target at 0x6BC101), which runs on the worker. The port's walk
+# does not match these vectors (OPEN, see fnv_render_foliage.rs); 0049ff10_main.yaml is the same spec at 0x027F.
 function: 0x0049ff10
 name: emit_culled_leaf_strips
 convention: cdecl
-fpu_cw: 0x027F
+fpu_cw: 0x007F
 slots: auto
 poke: [{address: 0x0245d800, bytes: "ff000000"}, {address: 0x00bbb99c, bytes: "0000003f"}]
 args:
   - {name: outp, kind: ptr, to: outbuf, at: 0, reg: eax}
-  - {name: limit, kind: ptr, to: outbuf, at: 0xa0}
+  - {name: limit, kind: ptr, to: outbuf, at: 0x540}
   - name: tree
     kind: in
     size: 0x1a0
@@ -128,7 +132,7 @@ args:
       - {name: w21, offset: 0x54, kind: int, default: 0x299ed10f}
       - {name: w22, offset: 0x58, kind: int, default: 0xa04c6b83}
       - {name: w23, offset: 0x5c, kind: int, default: 0x7d1ae5f6}
-  - {name: outbuf, kind: heap, size: 0x400}
+  - {name: outbuf, kind: heap, size: 0x700}
 capture: [eax, "out:outbuf"]
 cases:
   # a root leaf (D=1, S=1) and a root split with two leaves: no box test on the leaf
