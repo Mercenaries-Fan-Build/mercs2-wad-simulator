@@ -935,7 +935,8 @@ impl Tokens {
     /// `FUN_008268A0`: the next token's start, `None` at the end of the line. Quoted tokens run to the
     /// closing quote; others to the next byte `<= 0x20`. The byte ending the token becomes a NUL.
     fn next(&mut self) -> Option<usize> {
-        let n = self.buf.len();
+        // The line's length (`FUN_008268A0` bounds by its `+8` word): `new`'s NUL is not part of the line.
+        let n = self.buf.len() - 1;
         while self.pos < n && (self.buf[self.pos] as i8) <= 0x20 {
             self.pos += 1;
         }
@@ -1337,5 +1338,48 @@ mod tests {
     fn the_ai_budget_clamps_to_0_30() {
         let ai = |v: &str| hashed(Some(0xFB31_F1EF), &[(0xC2A4_28B5, v)]).float(0xD17A88);
         assert_eq!([ai("4.0"), ai("-1"), ai("99")], [Some(4.0), Some(0.0), Some(30.0)]);
+    }
+}
+
+/// The exe's bytes of `FUN_008268A0` (`Tokens::next`) against `Tokens::next`, from `tests/fn_vectors/008268a0.yaml`.
+#[cfg(test)]
+mod fn_vectors {
+    use super::Tokens;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+    /// The harness puts the spec's first buffer (`this`, 64 bytes) at the pool's `POOL_BASE + 0x100`.
+    const THIS_AT: u32 = 0x0E00_0100;
+    /// The object's header: the cursor at `+4`, the line's length at `+8`, the line at `+0x18`.
+    const DATA_AT: usize = 0x18;
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    #[test]
+    fn fn_008268a0_tokens_next() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/008268a0.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x008268a0"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert!(v.cases.iter().all(|c| c.end == End::Returned), "every row returned");
+        assert_eq!(v.cases.len(), 220);
+        for c in &v.cases {
+            let this = &c.inputs[0];
+            let pos = word(this, 4) as usize;
+            let len = word(this, 8) as usize;
+            let line = this[DATA_AT..DATA_AT + len].to_vec();
+            // The port's line carries Tokens::new's NUL after its last byte; the exe's line is exactly `len` bytes.
+            let mut t = Tokens { buf: [line.as_slice(), &[0]].concat(), pos };
+            let ret = t.next();
+            let eax = word(&c.outputs[0], 0);
+            let want_ret = if eax == 0 { None } else { Some((eax - THIS_AT) as usize - DATA_AT) };
+            assert_eq!(ret, want_ret, "case {} return", c.index);
+            let mut want = this.clone();
+            want[4..8].copy_from_slice(&(t.pos as u32).to_le_bytes());
+            want[DATA_AT..DATA_AT + len].copy_from_slice(&t.buf[..len]);
+            assert_eq!(c.outputs[1], want, "case {} buffer", c.index);
+        }
     }
 }
