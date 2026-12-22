@@ -1,0 +1,59 @@
+name: weighted sum 0x8405C0 (weighted_sum), the dot product of n single-precision pairs
+function: 0x008405c0
+convention: cdecl
+# SSE only (movss/mulss/addss), so the control word does not change a result; 0x027F is the main thread's, the caller
+# 0x4F5D40 runs there (004f5530.yaml).
+fpu_cw: 0x027F
+# Reads: eax = n, the count of pairs (0x8405C8 `mov esi,eax`; n < 4 skips the unrolled loop, `cmp esi,4; jl 0x840635`);
+# [esp+4] = a, [esp+8] = b (`mov ebp,[esp+0x10]` after two pushes, `mov edi,[esp+0x14]` after four). The caller pops them
+# (`add esp,8` at 0x4F5D8F): cdecl, pops 0. Result in xmm0 (`ret` at 0x84066B): the sum of a[i] * b[i] for i < n, taken in
+# order from 0.0, each product and sum rounded to single (mulss, addss; the unrolled loop at 0x8405F0 keeps the order).
+# Cases: n = 0 and negative (no loop, returns +0.0, `cmp ebx,esi; jge 0x840668`), 1..3 (the tail loop at 0x840650
+# only), 4 (one unrolled round), 5..16 (rounds and a tail), 17 and over are not run: the buffers hold 16 pairs.
+args:
+  - {name: n, kind: int, reg: eax, min: -3, max: 16, edges: bounded}
+  - {name: a, kind: in, size: 0x40, fields: [
+      {name: a0, offset: 0x00, kind: f32, min: -4, max: 4, edges: none},
+      {name: a1, offset: 0x04, kind: f32, min: -4, max: 4, edges: none},
+      {name: a2, offset: 0x08, kind: f32, min: -4, max: 4, edges: none},
+      {name: a3, offset: 0x0c, kind: f32, min: -4, max: 4, edges: none},
+      {name: a4, offset: 0x10, kind: f32, min: -4, max: 4, edges: none},
+      {name: a5, offset: 0x14, kind: f32, min: -4, max: 4, edges: none},
+      {name: a6, offset: 0x18, kind: f32, min: -4, max: 4, edges: none},
+      {name: a7, offset: 0x1c, kind: f32, min: -4, max: 4, edges: none},
+      {name: a8, offset: 0x20, kind: f32, min: -4, max: 4, edges: none},
+      {name: a9, offset: 0x24, kind: f32, min: -4, max: 4, edges: none},
+      {name: a10, offset: 0x28, kind: f32, min: -4, max: 4, edges: none},
+      {name: a11, offset: 0x2c, kind: f32, min: -4, max: 4, edges: none},
+      {name: a12, offset: 0x30, kind: f32, min: -4, max: 4, edges: none},
+      {name: a13, offset: 0x34, kind: f32, min: -4, max: 4, edges: none},
+      {name: a14, offset: 0x38, kind: f32, min: -4, max: 4, edges: none},
+      {name: a15, offset: 0x3c, kind: f32, min: -4, max: 4, edges: none}]}
+  - {name: b, kind: in, size: 0x40, fields: [
+      {name: b0, offset: 0x00, kind: f32, min: -4, max: 4, edges: none},
+      {name: b1, offset: 0x04, kind: f32, min: -4, max: 4, edges: none},
+      {name: b2, offset: 0x08, kind: f32, min: -4, max: 4, edges: none},
+      {name: b3, offset: 0x0c, kind: f32, min: -4, max: 4, edges: none},
+      {name: b4, offset: 0x10, kind: f32, min: -4, max: 4, edges: none},
+      {name: b5, offset: 0x14, kind: f32, min: -4, max: 4, edges: none},
+      {name: b6, offset: 0x18, kind: f32, min: -4, max: 4, edges: none},
+      {name: b7, offset: 0x1c, kind: f32, min: -4, max: 4, edges: none},
+      {name: b8, offset: 0x20, kind: f32, min: -4, max: 4, edges: none},
+      {name: b9, offset: 0x24, kind: f32, min: -4, max: 4, edges: none},
+      {name: b10, offset: 0x28, kind: f32, min: -4, max: 4, edges: none},
+      {name: b11, offset: 0x2c, kind: f32, min: -4, max: 4, edges: none},
+      {name: b12, offset: 0x30, kind: f32, min: -4, max: 4, edges: none},
+      {name: b13, offset: 0x34, kind: f32, min: -4, max: 4, edges: none},
+      {name: b14, offset: 0x38, kind: f32, min: -4, max: 4, edges: none},
+      {name: b15, offset: 0x3c, kind: f32, min: -4, max: 4, edges: none}]}
+capture: [xmm0_lo32]
+cases:
+  - {n: 0}
+  - {n: -1}
+  - {n: 1}
+  - {n: 3}
+  - {n: 4}
+  - {n: 5}
+  - {n: 8}
+  - {n: 16}
+generate: {seed: 8405, count: 300, edges: true}
