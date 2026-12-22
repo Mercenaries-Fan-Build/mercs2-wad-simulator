@@ -197,35 +197,21 @@ fn fn_0083c760_hash_find() {
 
 /// `0x83F7E0`, the automation curve (`automation.rs`): the port's [`curve`] takes the record's points, the exe reads them
 /// from the record: the count at `+0x8` and the points at `+0x10` offset. Each row's points are read from the record
-/// exactly as the exe reads them. A row whose count or offset reaches past the record is outside the table the port reads,
-/// and the harness faults or reads memory outside the record; those rows are counted, not compared. A row where the port
-/// returns `PastLastPoint` is one where the exe reads the word after the last point; that is checked against the exe's
+/// exactly as the exe reads them. The spec generates only rows whose reads lie inside the 0xC0-byte record (count 0..16,
+/// offset 0x20), and the test asserts it: every row returned and is inside the record, none is skipped. A row where the
+/// port returns `PastLastPoint` is one where the exe reads the word after the last point; that is checked against the exe's
 /// own search.
 #[test]
 fn fn_0083f7e0_curve() {
     use mercs2_audio::automation::{curve, AutomationError};
-    use mercs2_formats::fn_vectors::End;
     let v = load(include_str!("fn_vectors/0083f7e0.vec"), "0x0083f7e0");
-    let in_record = |inp: &[u8]| {
-        let at = word(inp, 0x10) as i32 as i64;
-        let n = i64::from(inp[0x8]);
-        at >= 0 && at + 8 * n + 4 <= inp.len() as i64
-    };
-    for c in &v.cases {
-        if c.end != End::Returned {
-            assert!(!in_record(&c.inputs[0]), "case {} faulted inside its record", c.index);
-        }
-    }
-    let (ok, _) = returned(&v);
-    let (mut compared, mut past_end, mut skipped) = (0, 0, 0);
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (310, 0));
+    let (mut compared, mut past_end) = (0, 0);
     for c in ok {
         let inp = &c.inputs[0];
-        if !in_record(inp) {
-            skipped += 1;
-            continue;
-        }
-        let at = word(inp, 0x10) as usize;
-        let n = inp[0x8] as usize;
+        let (at, n) = (word(inp, 0x10) as usize, usize::from(inp[0x8]));
+        assert!(at + 8 * n + 4 <= inp.len(), "case {}: the row's reads fall outside the record", c.index);
         let points: Vec<(f32, f32)> = (0..n)
             .map(|i| (f32::from_bits(word(inp, at + 8 * i)), f32::from_bits(word(inp, at + 8 * i + 4))))
             .collect();
@@ -249,8 +235,14 @@ fn fn_0083f7e0_curve() {
             Err(e) => panic!("case {}: unexpected {e}", c.index),
         }
     }
-    assert!(compared > 0 && past_end > 0, "both answers: {compared} values, {past_end} past the end ({skipped} rows outside the record)");
+    assert!(compared > 0 && past_end > 0, "both answers: {compared} values, {past_end} past the end");
 }
+
+// OPEN 0x83F7E0: a curve record with count 0 (`[edx+8] == 0`). The exe reads point 0 at `[edx+0x10]` whatever the count
+// and returns its y when x0 >= x (`0x83F7E3..0x83F7F4`). Inputs: n 0, x0 1.0, y0 7.0, x 0.5. The exe returns 7.0
+// (`0x40E00000`; scratch vectors run with `mercs2_probe fn-vectors`). The port's `automation::curve` gets an empty slice and
+// returns `Err(PastLastPoint)` (`automation.rs`, `let Some(&(x0, y0)) = points.first() else`). The spec generates counts 1..16
+// only, so `fn_0083f7e0_curve` above covers those and nothing for count 0.
 
 /// `0x834A80`, the generator's draw (`select.rs:4`): the port's [`PalRng`] is `mercs2_core::random::Lcg`, and the draw in
 /// `[0, 1)` and the state it leaves at `[0xDFCD1C]` are compared with the exe's for every row. The spec and vectors are the
@@ -299,8 +291,11 @@ fn fn_006041b0_may_stop() {
 /// held answers with its cue; no such deck answers 0. The rows' deck words are set into the port's decks through
 /// `set_deck_for_test` (a cue word of -1 is the port's `None`) and `current_cue` is compared with the exe's `eax` on every
 /// row. The branch counts come from the exe's own state words, so each branch is reached by some row.
+///
+/// Covers only deck state words 0 to 5, the ones the port's `DeckState` has; the spec generates no other word. The
+/// function stays open for the state words 6 and up (see the handover).
 #[test]
-fn fn_0082d920_current_cue() {
+fn fn_0082d920_current_cue_state_words_0_to_5() {
     use mercs2_audio::decks::{DeckState, Decks};
     let v = load(include_str!("fn_vectors/0082d920.vec"), "0x0082d920");
     let (ok, other) = returned(&v);
