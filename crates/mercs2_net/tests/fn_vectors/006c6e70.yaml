@@ -1,0 +1,16 @@
+name: transform cache release, 0x6C6E70 (TransformCache::release)
+function: 0x006c6e70
+convention: thiscall
+fpu_cw: 0x027F
+# Reads: ecx = the cache (edi). Calls 0x6C6FB0 (a jump through the SecuROM slot 0x245977C; no argument, plain jmp, a recording
+#   stub here: the stub's own address replaces the slot jump). Writes the ten words +0x14..+0x38 = 0.
+# One straight-line path.
+stubs:
+  - {name: slot, convention: cdecl, args: [], returns: 0, at: 0x006C6FB0}
+args:
+  - {name: self, kind: this, size: 0x40, fields: [{name: f14, offset: 0x14, kind: int}, {name: f18, offset: 0x18, kind: int}, {name: f1c, offset: 0x1C, kind: int}, {name: f20, offset: 0x20, kind: int}, {name: f24, offset: 0x24, kind: int}, {name: f28, offset: 0x28, kind: int}, {name: f2c, offset: 0x2C, kind: int}, {name: f30, offset: 0x30, kind: int}, {name: f34, offset: 0x34, kind: int}, {name: f38, offset: 0x38, kind: int}, {name: f10, offset: 0x10, kind: u8}, {name: f4, offset: 4, kind: u8}]}
+capture: [this, calls]
+cases:
+  - {}
+  - {self: {f14: "0xFFFFFFFF", f18: "0xFFFFFFFF", f1c: "0xFFFFFFFF", f20: "0xFFFFFFFF", f24: "0xFFFFFFFF", f28: "0xFFFFFFFF", f2c: "0xFFFFFFFF", f30: "0xFFFFFFFF", f34: "0xFFFFFFFF", f38: "0xFFFFFFFF", f10: 255, f4: 255}}
+generate: {seed: 3, count: 10, edges: false}
