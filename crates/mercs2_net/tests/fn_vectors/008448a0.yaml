@@ -1,0 +1,21 @@
+name: "0x8448A0: scalar deleting destructor of a one-word object (vtable 0xBE2FB8)"
+function: 0x008448a0
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+# As 0x844860 with vtable 0xBE2FB8: [ecx] = 0xBE2FB8; bit 0 of the flags word set calls 0x84ACD0 (stubbed, recorded).
+stubs:
+  - {name: free, convention: cdecl, args: [], returns: 0, at: 0x0084ACD0}
+args:
+  - {name: obj, kind: this, size: 8}
+  - {name: flags, kind: int, edges: none, default: 0}
+capture: [eax, "out:obj", calls]
+cases:
+  - {flags: 0}
+  - {flags: 1}
+  - {flags: 2}
+  - {flags: 3}
+  - {flags: 0xFE}
+  - {flags: 0xFF}
+  - {flags: 0x100}
+  - {flags: 0x101}
