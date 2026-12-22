@@ -1,0 +1,28 @@
+name: transform cache record take, 0x6C66F0 (TransformCache::take_record)
+function: 0x006c66f0
+convention: cdecl
+fpu_cw: 0x027F
+# Reads: edx = the key, ecx = the address of 20 payload bytes (movq [ecx], movq [ecx+8], dword [ecx+0x10]); globals
+#   [0x14A2840] (free list head, cache +0x1C), [0x14A285C] (cache +0x38), [0x14A2838] (cache +0x14, ecx of the call 0x50B250).
+# head == 0: returns eax = 0 at once (0x6C66FC); nothing else is written.
+# head != 0: esi = head; edi = [esi+4] (the link); [0x14A2840] = edi; the payload is written to esi+4..esi+0x18; [esi] = edx;
+#   [esi+0x18] = 0; [esi+0x20] = [0x14A285C]; [esi+0x24] = 0; 0x50B250 is called thiscall with ecx = [0x14A2838] and one stack
+#   argument, the address of a local holding esi; eax = esi.
+# The pool is a global at 0x014A3000 (two records) so the head and the link can be 0 or an address of the pool as the case says.
+# Cases: head null (0), head set with a null link (1), head set with a link to the second record (2).
+stubs:
+  - {name: insert, convention: thiscall, args: [{name: container}, {name: recp, bytes: 4}], returns: 0, at: 0x0050B250}
+args:
+  - {name: key, kind: int, reg: edx}
+  - {name: payload, kind: in, size: 0x14, reg: ecx}
+  - {name: cache, kind: global, address: 0x014A2824, size: 0x3C, fields: [{name: f14, offset: 0x14, kind: int}, {name: f1c, offset: 0x1C, kind: int, edges: bounded, min: 0x014A3000, max: 0x014A3000, default: 0x014A3000}, {name: f38, offset: 0x38, kind: int}]}
+  - {name: pool, kind: global, address: 0x014A3000, size: 0x50, fields: [{name: link0, offset: 4, kind: int, edges: bounded, min: 0x014A3028, max: 0x014A3028, default: 0x014A3028}, {name: body0, offset: 8, kind: int}, {name: f18, offset: 0x18, kind: u8}, {name: f20, offset: 0x20, kind: int}, {name: f24, offset: 0x24, kind: u8}, {name: link1, offset: 0x2C, kind: int, edges: bounded, min: 0, max: 0, default: 0}]}
+capture: [eax, "mem:0x014A2824:0x3C", "out:pool", calls]
+cases:
+  - {key: 7, cache: {f1c: 0, f14: 5, f38: 9}}
+  - {key: 7, cache: {f14: 5, f38: 9}, pool: {link0: 0}}
+  - {key: 7, cache: {f14: 5, f38: 9}}
+  - {key: 0, cache: {f14: 0, f38: 0}}
+  - {key: "0xFFFFFFFF", cache: {f14: "0xFFFFFFFF", f38: "0xFFFFFFFF"}, pool: {f18: 255, f24: 255}}
+  - {key: 1, cache: {f1c: 0, f14: "0xFFFFFFFF"}}
+generate: {seed: 21, count: 8, edges: false}
