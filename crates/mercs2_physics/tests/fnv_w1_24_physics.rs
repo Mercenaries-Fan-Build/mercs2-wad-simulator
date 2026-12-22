@@ -288,6 +288,22 @@ fn fn_008cb820_convex_translate_support() {
     }
 }
 
+/// `0x8A8200`, `BoxShape::support` (`shape.rs`): the half extents take the sign bit of the direction lane by lane, the
+/// id is 8, 4, 2 for a resulting x, y, z strictly below zero (−0 and NaN give no bit), and out.w is bits(id | 0x3F000000).
+#[test]
+fn fn_008a8200_box_support() {
+    let v = load(include_str!("fn_vectors/008a8200.vec"), "0x008a8200");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (346, 0));
+    for c in ok {
+        let (sf, dir_b) = (&c.inputs[0], &c.inputs[1]);
+        let b = BoxShape { radius: f32::from_bits(word(sf, 0x10)), half_extents: vec4(sf, 0x20) };
+        let got = b.support(&vec4(dir_b, 0));
+        let snan = snan_row((0..4).map(|k| word(sf, 0x20 + 4 * k)).chain((0..4).map(|k| word(dir_b, 4 * k))));
+        check_lanes(&c.outputs[0], 0, &got, "support", c.index, snan);
+    }
+}
+
 /// `0x8A9680`, `CapsuleShape::support` (`shape.rs`): the dot of the direction with B − A, below zero gives A (id 0),
 /// every other answer (zero, -0, NaN) gives B (id `0x10`). The out's w is the id's word, and a signalling-NaN row
 /// quiets the NaN outputs (`quieted`).
