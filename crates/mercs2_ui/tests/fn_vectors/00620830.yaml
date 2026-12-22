@@ -1,0 +1,116 @@
+# 0x00620830: a Minimap objective added (the port's `Objectives::add`; the binder 0x005B96E0 MinimapAddObjective calls it).
+# Read from the exe (pc-v10, ghidra_disassemble 0x00620830..0x006209EA). stdcall, fourteen stack words, RET 0x38; the register
+# state at entry is not read. After the saves the words are, in order:
+#   a1 the Minimap (EBP)   a2 name (ECX/EDX: the key)   a3,a4,a5 position x,y,z   a6 colour   a7,a8 half width, half height
+#   a9 texture   a10 guid (a dword)   a11 sticky (BYTE, bit 0)   a12 rotate (BYTE, bit 0)   a13 oriented (BYTE, bit 0)   a14 layer
+# The name table: count [map+0x1DC] (the cap test, JGE 0xBF at 0x006208A1), a sentinel slot [map+0x1E0], nodes [map+0x1E4 + i*4],
+# keys [map+0x4E4 + i*4] (192 each); the probe 0x008242B0 (ECX = name, ESI = the keys, one stack word 0xC0) returns the index or -1,
+# and is called twice in a row at 0x0062084B and 0x00620862 (the second call cannot differ). The insert 0x00621880 (ECX = the table
+# map+0x1DC, ESI = the name, one stack word: the address of the node pointer) stores the key at [map+0x4E4 + h*4], the node at
+# [map+0x1E4 + h*4], where h is name mod 192 moved on by one (mod 192) until a free key slot, and adds 1 to the count. Both run
+# as the exe's own code here; nothing about the table is stubbed.
+#   Found (probe >= 0): the node is [map+0x1E4+idx*4]; its flags &= 0xF7 (the removal mark off, 0x0062088A); its list position and
+#   animations are kept. Not found: count >= 0xBF returns without a store (0x006208A1); else 0x0084AC20(0x44, 1) hands out a node
+#   (a bump allocator here), flags &= 0xF3, +0x34 = +0x38 = +0x3C = 0, layer +0x30 = 7; +0x38 = 0; +0x34 = [map+0x7E8] (the pending
+#   head); if that head is not 0 its +0x38 = the node; [map+0x7E8] = the node; the insert.
+#   Then, for both: +0x24 = name; +0x04..+0x0C = position; +0x10, +0x14 = size; +0x28 = texture; flags bit 0 = (texture != 0);
+#   +0x00 = colour; +0x2C = guid; flags = (flags & 0xED) | sticky << 1 | rotate << 4 (0x00620975..0x0062098F); flags bit 5 =
+#   oriented (0x0062098C..0x0062099C); +0x18 = 0.0; layer +0x30 = clamp(a14, 1, 7) as a signed compare; CALL 0x00620620(map, node)
+#   (the place: stubbed, recorded); CALL 0x0061F490(node, 0.0f) (the animation step: stubbed, recorded); then, with a texture and
+#   [[0x01175FB0]+0x60] != 0, CALL 0x00618760([[0x01175FB0]+0x60], texture) (the texture request: stubbed, recorded).
+# Globals read: [0x01175FB0] = the GUI manager, [manager+0x60] = the texture manager. Here [0x01175FB0] = 0x00BBC8A0 (an address in
+# the image's data: a valid readable place) and the dword at 0x00BBC900 (= manager+0x60) is poked to 1: the request is made. The
+# companion spec 00620830z.yaml pokes it to 0: the request is not made.
+# Cases (names 0x100 and 0x110 hash to table slots 64 and 80 of 192): found among the drawn nodes; found among the pending; not found
+# with count 0, 0xBE, 0xBF, 0xC0 and 0x7FFFFFFF (the exe compares the count as a signed number; a table holds no fewer than 0
+# entries, so no row has a negative count); a colliding name (0x1C0 with 0x100 present); name 0; an empty pending list; the three
+# BYTE flags with their high bits set; layers below 1 and above 7; the seeded cases vary every word.
+function: 0x00620830
+name: fn_00620830_objective_add
+convention: stdcall
+pops: 56
+fpu_cw: 0x027F
+poke: [{address: 0x01175fb0, bytes: "a0c8bb00"}, {address: 0x00bbc900, bytes: "01000000"}]
+stubs:
+  - {name: place, convention: stdcall, args: [{name: map}, {name: node}], returns: 0, at: 0x00620620}
+  - {name: steps, convention: stdcall, args: [{name: node}, {name: dt}], returns: 0, at: 0x0061f490}
+  - {name: texture, convention: stdcall, args: [{name: manager}, {name: hash}], returns: 0, at: 0x00618760}
+allocator:
+  kind: bump
+  entries: [{at: 0x0084AC20, op: alloc, size: "stack:0", pops: 0}]
+args:
+  - {name: map, kind: inout, size: 0x7F0, fields: [
+      {name: count, offset: 0x1DC, kind: int, min: 0, max: 0xC2, edges: bounded},
+      {name: sentinel, offset: 0x1E0, kind: int, min: 0, max: 0, edges: bounded},
+      {name: node64, offset: 0x2E4, kind: ptr, to: na},
+      {name: node80, offset: 0x324, kind: ptr, to: np},
+      {name: key64, offset: 0x5E4, kind: int, min: 0, max: 0, edges: bounded},
+      {name: key80, offset: 0x624, kind: int, min: 0, max: 0, edges: bounded},
+      {name: drawn, offset: 0x7E4, kind: ptr, to: na},
+      {name: pending, offset: 0x7E8, kind: ptr, to: np}]}
+  - {name: name, kind: int}
+  - {name: px, kind: f32}
+  - {name: py, kind: f32}
+  - {name: pz, kind: f32}
+  - {name: colour, kind: int}
+  - {name: sx, kind: f32}
+  - {name: sy, kind: f32}
+  - {name: texture, kind: int}
+  - {name: guid, kind: int}
+  - {name: sticky, kind: int}
+  - {name: rotate, kind: int}
+  - {name: oriented, kind: int}
+  - {name: layer, kind: int}
+  - {name: na, kind: heap, size: 0x44, fields: [
+      {name: colour, offset: 0, kind: int}, {name: px, offset: 4, kind: f32}, {name: py, offset: 8, kind: f32}, {name: pz, offset: 0xC, kind: f32},
+      {name: sx, offset: 0x10, kind: f32}, {name: sy, offset: 0x14, kind: f32}, {name: angle, offset: 0x18, kind: f32},
+      {name: scx, offset: 0x1C, kind: f32}, {name: scy, offset: 0x20, kind: f32},
+      {name: name, offset: 0x24, kind: int}, {name: texture, offset: 0x28, kind: int}, {name: guid, offset: 0x2C, kind: int},
+      {name: layer, offset: 0x30, kind: u8, min: 1, max: 7, edges: bounded},
+      {name: next, offset: 0x34, kind: int, min: 0, max: 0, edges: bounded},
+      {name: prev, offset: 0x38, kind: int, min: 0, max: 0, edges: bounded},
+      {name: anims, offset: 0x3C, kind: int, min: 0, max: 0, edges: bounded},
+      {name: flags, offset: 0x40, kind: u8}]}
+  - {name: np, kind: heap, size: 0x44, fields: [
+      {name: colour, offset: 0, kind: int}, {name: px, offset: 4, kind: f32}, {name: py, offset: 8, kind: f32}, {name: pz, offset: 0xC, kind: f32},
+      {name: sx, offset: 0x10, kind: f32}, {name: sy, offset: 0x14, kind: f32}, {name: angle, offset: 0x18, kind: f32},
+      {name: scx, offset: 0x1C, kind: f32}, {name: scy, offset: 0x20, kind: f32},
+      {name: name, offset: 0x24, kind: int}, {name: texture, offset: 0x28, kind: int}, {name: guid, offset: 0x2C, kind: int},
+      {name: layer, offset: 0x30, kind: u8, min: 1, max: 7, edges: bounded},
+      {name: next, offset: 0x34, kind: int, min: 0, max: 0, edges: bounded},
+      {name: prev, offset: 0x38, kind: int, min: 0, max: 0, edges: bounded},
+      {name: anims, offset: 0x3C, kind: int, min: 0, max: 0, edges: bounded},
+      {name: flags, offset: 0x40, kind: u8}]}
+capture: ["out:map", "out:na", "out:np", "mem:0x0C000000:0x44", calls]
+cases:
+  # found among the drawn nodes (key 0x100 at slot 64)
+  - {map: {count: 2, key64: 0x100}, name: 0x100, px: 1.0, py: 2.0, pz: 3.0, colour: 0x11223344, sx: 4.0, sy: 5.0, texture: 0x5555, guid: 0x77, sticky: 1, rotate: 0, oriented: 1, layer: 3, na: {name: 0x100, flags: 0x0F}}
+  # found among the pending nodes (key 0x110 at slot 80), texture 0
+  - {map: {count: 2, key80: 0x110}, name: 0x110, px: 1.0, py: 2.0, pz: 3.0, colour: 0x01020304, sx: 4.0, sy: 5.0, texture: 0, guid: 0, sticky: 0, rotate: 1, oriented: 0, layer: 7, np: {name: 0x110, flags: 0xFF}}
+  # not found, an empty table
+  - {map: {count: 0}, name: 0x200, px: 1.0, py: 2.0, pz: 3.0, colour: 0xAABBCCDD, sx: 4.0, sy: 5.0, texture: 0x99, guid: 5, sticky: 1, rotate: 1, oriented: 1, layer: 1}
+  # not found, count 0xBE (room), 0xBF, 0xC0, 0x7FFFFFFF (the cap)
+  - {map: {count: 0xBE}, name: 0x200, texture: 0, sticky: 0, rotate: 0, oriented: 0, layer: 4}
+  - {map: {count: 0xBF}, name: 0x200, texture: 0x12, sticky: 1, rotate: 1, oriented: 1, layer: 4}
+  - {map: {count: 0xC0}, name: 0x200, texture: 0x12, sticky: 1, rotate: 1, oriented: 1, layer: 4}
+  - {map: {count: 0x7FFFFFFF}, name: 0x200, texture: 0x12, sticky: 1, rotate: 1, oriented: 1, layer: 4}
+  # found at count 0xBF: the cap does not apply
+  - {map: {count: 0xBF, key64: 0x100}, name: 0x100, texture: 0x12, sticky: 0, rotate: 1, oriented: 0, layer: 2, na: {name: 0x100, flags: 0x0}}
+  # a colliding name: 0x1C0 and 0x100 are both slot 64; 0x100 is present, so the insert moves on to slot 65
+  - {map: {count: 1, key64: 0x100}, name: 0x1C0, texture: 0x44, sticky: 0, rotate: 0, oriented: 0, layer: 5}
+  # the key 0
+  - {map: {count: 0}, name: 0, texture: 0x44, sticky: 1, rotate: 0, oriented: 1, layer: 6}
+  # an empty pending list: the new node has no next
+  - {np: null, map: {count: 1}, name: 0x300, texture: 0x44, sticky: 0, rotate: 1, oriented: 0, layer: 2}
+  # bytes with their high bits set: only bit 0 counts
+  - {map: {count: 0}, name: 0x400, texture: 1, sticky: 2, rotate: 2, oriented: 2, layer: 2}
+  - {map: {count: 0}, name: 0x400, texture: 1, sticky: 0xFFFFFF03, rotate: 0x103, oriented: 0xFFFFFF01, layer: 2}
+  # layers: below 1, above 7, extremes
+  - {map: {count: 0}, name: 0x500, layer: 0}
+  - {map: {count: 0}, name: 0x500, layer: 0xFFFFFFFF}
+  - {map: {count: 0}, name: 0x500, layer: 8}
+  - {map: {count: 0}, name: 0x500, layer: 0x7FFFFFFF}
+  - {map: {count: 0}, name: 0x500, layer: 0x80000000}
+  # a position and size that are NaNs and infinities: stored as they are
+  - {map: {count: 0}, name: 0x600, px: "nan", py: "inf", pz: "-inf", sx: "0x7FA00001", sy: "-0", texture: 0, layer: 3}
+generate: {seed: 61, count: 40, edges: false}
