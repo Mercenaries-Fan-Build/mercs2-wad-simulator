@@ -162,25 +162,56 @@ fn decode_calls(b: &[u8]) -> Vec<StubCall> {
 /// words (the builder is stubbed here and tested by `fn_004a6b60_light_view_packet`), the ring row's memory. 22 of 22 rows.
 #[test]
 fn fn_004a66f0_view_light_choice_part() {
-    use mercs2_engine::scene::{pick_view_lights, take_view_light_row, QueryAnswer, ViewLightCandidate};
+    check_view_light_choice(include_str!("fn_vectors/004a66f0.vec"), "0x004a66f0", 22, 0, false);
+}
+
+/// `0x004A68F0` (its code is the slot body at `0x544248` and `0x4A68FC..0x4A6B50`): the same choice with the reach test, the
+/// eye block (`eax`) put through `D3DXVec3TransformCoord` with the matrix argument (the port's `mercs2_core::d3dx`, `w` is
+/// exactly 1 in every row). Same comparisons and the same parts not covered as `0x004A66F0`; the reach test is
+/// [`view_light_in_range`]. 19 of 19 rows.
+#[test]
+fn fn_004a68f0_view_light_choice_with_reach_part() {
+    check_view_light_choice(include_str!("fn_vectors/004a68f0.vec"), "0x004a68f0", 19, 1, true);
+}
+
+/// The comparisons of both choice functions. `shift` is 1 where the spec has the eye block before the manager; `ranged` runs
+/// the reach test.
+fn check_view_light_choice(text: &str, function: &str, rows: usize, shift: usize, ranged: bool) {
+    use mercs2_engine::scene::{pick_view_lights, take_view_light_row, view_light_in_range, QueryAnswer, ViewLightCandidate};
     const FRUSTUM: [u32; 24] = [1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1];
-    let v = load(include_str!("fn_vectors/004a66f0.vec"), "0x004a66f0");
-    assert_eq!(v.cases.len(), 22);
+    let v = load(text, function);
+    assert_eq!(v.cases.len(), rows);
     let mut packs = 0;
     for c in &v.cases {
         assert_eq!(c.end, End::Returned, "case {}", c.index);
-        let mgr = &c.inputs[0];
+        let mgr = &c.inputs[shift];
         let count = word(mgr, 0x2004) as usize;
         let addr: Vec<u32> = (0..count).map(|i| word(mgr, 0x1000 + 4 * i)).collect();
         let mut lights: Vec<ViewLightCandidate> = (0..count)
             .map(|i| {
-                let n = &c.inputs[12 + i];
+                let n = &c.inputs[12 + shift + i];
                 let q = word(n, 0x1C4 + 4 * u16::from_le_bytes([n[0x1C0], n[0x1C1]]) as usize);
                 ViewLightCandidate { query: (q != 0xFFFF).then_some(q), last_visible_frame: word(n, 0x1D0), kind: word(n, 0x1E0) as i32 }
             })
             .collect();
-        let frame = word(&c.inputs[3], 0);
-        let enabled = word(&c.inputs[4], 0x5E4) >> 4 & 1 == 1;
+        let frame = word(&c.inputs[3 + shift], 0);
+        let enabled = word(&c.inputs[4 + shift], 0x5E4) >> 4 & 1 == 1;
+        let eye_view = if ranged {
+            let eye = &c.inputs[0];
+            let m: [f32; 16] = std::array::from_fn(|i| f(&c.inputs[2], i * 4));
+            let out = mercs2_core::d3dx::vec3_transform_coord([f(eye, 0), f(eye, 4), f(eye, 8)], &m, mercs2_core::d3dx::RCPPS_ONE_CAPTURE_CPU)
+                .expect("w is 1");
+            Some((out, f(eye, 12)))
+        } else {
+            None
+        };
+        let in_range = |i: usize| match eye_view {
+            Some((out, reach)) => {
+                let n = &c.inputs[12 + shift + i];
+                view_light_in_range([f(n, 0x70), f(n, 0x74), f(n, 0x78)], f(n, 0x90), out, reach)
+            }
+            None => true,
+        };
         let (mut asked, mut tested) = (0usize, Vec::new());
         let pick = pick_view_lights(
             &mut lights,
@@ -190,13 +221,14 @@ fn fn_004a66f0_view_light_choice_part() {
                 asked += 1;
                 QueryAnswer::NotReady
             },
+            in_range,
             |i| {
                 let r = FRUSTUM[tested.len()] != 0;
                 tested.push(i);
                 r
             },
         );
-        let mut head = u16::from_le_bytes([c.inputs[10][0], c.inputs[10][1]]);
+        let mut head = u16::from_le_bytes([c.inputs[10 + shift][0], c.inputs[10 + shift][1]]);
         let (result, built) = take_view_light_row(&pick, &mut head);
         assert_eq!(c.output_u32(0) & 0xFFFF, result as u32, "case {} result", c.index);
         assert_eq!(u16::from_le_bytes([c.outputs[1][0], c.outputs[1][1]]), head, "case {} head", c.index);
