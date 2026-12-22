@@ -145,7 +145,7 @@ fn one_nil() -> MultiValue {
 /// Anything else (nil, a boolean, a table) is "not read" and the binder answers one nil.
 fn number_arg(v: &Value) -> Option<f32> {
     match v {
-        Value::Number(n) => Some(*n as f32),
+        Value::Number(n) => Some(*n),
         Value::String(s) => s.to_string_lossy().trim().parse::<f64>().ok().map(|n| n as f32),
         _ => None,
     }
