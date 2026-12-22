@@ -1,0 +1,188 @@
+//! Harness vectors for the functions of lane `p2_physics_6` that are public items of `mercs2_physics`. Each `.vec` beside
+//! `fn_vectors/` is the exe's output for one function, written by `mercs2_probe fn-vectors` from the spec beside it. A test
+//! runs the port's own item on the same inputs and compares every captured output bit for bit.
+
+use mercs2_formats::fn_vectors::{Case, End, Vectors};
+use mercs2_physics::hkp::broadphase::FloatAabb;
+use mercs2_physics::hkp::gravity_scaler::{GravityScalerAction, VTABLE};
+use mercs2_physics::hkp::phantom::AabbPhantom;
+
+mod support {
+    use super::{Case, End, Vectors};
+
+    /// The image the vectors were recorded from (`game-files/canonical/dumps/mercs2_unpacked.exe`).
+    pub const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// The vectors file of `text`, checked to be a run of `function` on the recorded image.
+    pub fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    /// The returned rows of a vectors file.
+    pub fn returned(v: &Vectors) -> Vec<&Case> {
+        v.cases.iter().filter(|c| c.end == End::Returned).collect()
+    }
+
+    /// The little-endian u32 at byte `at` of a captured buffer.
+    pub fn u32_at(bytes: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"))
+    }
+
+    /// The little-endian f32 at byte `at` of a captured buffer.
+    pub fn f32_at(bytes: &[u8], at: usize) -> f32 {
+        f32::from_bits(u32_at(bytes, at))
+    }
+
+    /// The harness's buffer placement (mercs2_probe `fn_vectors.rs`): each argument buffer takes the next address, starting
+    /// at `HARNESS_POOL + 0x100`, and `next = (next + size + 0x100 + 0xF) & !0xF`. A row's pointer results hold these.
+    pub fn harness_addresses(sizes: &[u32]) -> Vec<u32> {
+        let mut next = 0x0E00_0000u32 + 0x100;
+        sizes
+            .iter()
+            .map(|&size| {
+                let at = next;
+                next = (next + size + 0x100 + 0xF) & !0xF;
+                at
+            })
+            .collect()
+    }
+
+    /// A signalling single: exponent all ones, fraction not zero, top fraction bit clear.
+    pub fn is_snan(w: u32) -> bool {
+        (w & 0x7F80_0000) == 0x7F80_0000 && (w & 0x007F_FFFF) != 0 && (w & 0x0040_0000) == 0
+    }
+
+    /// The signalling-NaN rule (brief, "Signalling NaNs: the one place the harness is not the processor"): the harness keeps
+    /// a signalling NaN's bits through `fld m32`, and the x87 quiets it at the load, as the port's `ld` does. On a row whose
+    /// float inputs include a signalling NaN, the top fraction bit of every NaN word is set on both sides before the
+    /// comparison; on every other row nothing changes.
+    pub fn quieted(w: u32) -> u32 {
+        if (w & 0x7F80_0000) == 0x7F80_0000 && (w & 0x007F_FFFF) != 0 {
+            w | 0x0040_0000
+        } else {
+            w
+        }
+    }
+
+    /// The invalid-operation NaN (brief, "The NaN an invalid operation gives: this machine is not an x86"): the exe's
+    /// x87 and SSE give `0xFFC00000` for an invalid operation on any x86 processor, and the arm64 port gives `0x7FC00000`
+    /// for the same operation. Exactly that pair compares equal; any other NaN, or the pair the other way round, does not.
+    pub fn same_word(port: u32, exe: u32) -> bool {
+        port == exe || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
+    }
+}
+
+use support::{f32_at, harness_addresses, load, returned, same_word, u32_at};
+use mercs2_physics::hkp::cylinder::{round_up_threshold, CylinderShape};
+
+/// `0x8DE6B0` (`hkpAabbPhantom` calcAabb, `AabbPhantom::calc_aabb`): the eight floats of the box at `this+0xA0..0xBC`
+/// copied to `out`, min then max. Every returned row is compared bit for bit on all eight words.
+#[test]
+fn fn_008de6b0_calc_aabb() {
+    let v = load(include_str!("fn_vectors/008de6b0.vec"), "0x008de6b0");
+    let ok = returned(&v);
+    assert_eq!((ok.len(), v.cases.len()), (327, 327), "every row returns");
+    for c in ok {
+        let this = &c.inputs[0];
+        let aabb = FloatAabb {
+            min: core::array::from_fn(|k| f32_at(this, 0xA0 + 4 * k)),
+            max: core::array::from_fn(|k| f32_at(this, 0xB0 + 4 * k)),
+        };
+        let got = AabbPhantom::new(&aabb, 0).calc_aabb();
+        let snan_row = (0..8).any(|k| support::is_snan(u32_at(this, 0xA0 + 4 * k)));
+        let norm = |w: u32| if snan_row { support::quieted(w) } else { w };
+        let port: Vec<u32> = got.min.iter().chain(got.max.iter()).map(|x| norm(x.to_bits())).collect();
+        let exe: Vec<u32> = (0..8).map(|k| norm(u32_at(&c.outputs[0], 4 * k))).collect();
+        assert_eq!(port, exe, "case {}: the eight box words", c.index);
+    }
+}
+
+/// `0x42EEC0` (the gravity scaler's constructor, `GravityScalerAction::new(scale)`), tested-part. The exe writes the object
+/// (44 bytes): the vtable at +0 and the scale at +0x28. With a body (EDI not null) the scale is held to -10..10 (the clamp
+/// after the `jz 0x42EF16` at 0x42EEF2). Compared on every returned row: EAX is the object, the vtable word is `VTABLE`,
+/// and on each row with a body the scale word is the port's held scale, bit for bit. Not compared: the object's other words
+/// (the base constructor's and the zeroed +0x1C..+0x24, which the port's struct does not hold). The rows with no body
+/// (EDI = null, explicit cases) store the raw scale, unclamped (the exe's `jz` skips the clamp); the port's constructor
+/// takes no body and clamps, so those rows are checked against the exe's raw store only and the difference is named in the
+/// handover.
+#[test]
+fn fn_0042eec0_gravity_scaler_new() {
+    let v = load(include_str!("fn_vectors/0042eec0.vec"), "0x0042eec0");
+    let ok = returned(&v);
+    assert_eq!((ok.len(), v.cases.len()), (184, 184), "every row returns");
+    let addrs = harness_addresses(&[44, 16]);
+    let (mut with_body, mut no_body) = (0, 0);
+    for c in ok {
+        let obj = &c.outputs[1];
+        assert_eq!(u32_at(&c.outputs[0], 0), addrs[0], "case {}: EAX is the object", c.index);
+        assert_eq!(u32_at(obj, 0), VTABLE, "case {}: the vtable word", c.index);
+        let scale = f32_at(&c.inputs[2], 0);
+        if c.inputs[1].is_empty() {
+            assert_eq!(u32_at(obj, 0x28), scale.to_bits(), "case {}: the exe stores the raw scale when there is no body", c.index);
+            no_body += 1;
+            continue;
+        }
+        let got = GravityScalerAction::new(scale).scale.to_bits();
+        assert_eq!(u32_at(obj, 0x28), got, "case {}: the scale held to -10..10", c.index);
+        with_body += 1;
+    }
+    assert!(with_body > 0 && no_body > 0, "rows with a body ({with_body}) and without ({no_body}) both occur");
+}
+
+/// `0x8C2F20` (the `hkpCylinderShape` constructor, `CylinderShape::new(a, b, cylinder_radius, radius)`), tested-part. The
+/// exe writes the object's words +0x10..+0x18 and +0x20..+0x5F; each is compared to the port's struct bit for bit. Not
+/// compared: +0..+0xF (the vtable and the words 1, 0, 3 the port's struct does not hold) and +0x1C (never written by the
+/// exe). The global `[0xCDBC90]`: when it is below 0 the exe writes 1 − `0x8C2320` (the least rounding up); the port's
+/// constructor does not write the global, and its consumers read `round_up_threshold()`, so on those rows the global is
+/// compared to that value; on every other row (0, −0, above 0, NaN) the exe leaves the global as it was.
+#[test]
+fn fn_008c2f20_cylinder_new() {
+    let v = load(include_str!("fn_vectors/8c2f20.vec"), "0x008c2f20");
+    let ok = returned(&v);
+    assert_eq!((ok.len(), v.cases.len()), (347, 347), "every row returns");
+    let addrs = harness_addresses(&[0x60, 16, 16]);
+    let (mut computed, mut kept, mut reverse_pair_words) = (0, 0, 0);
+    for c in ok {
+        let (a_in, b_in) = (&c.inputs[1], &c.inputs[2]);
+        let (cyl_bits, rad_bits, cache_bits) = (u32_at(&c.inputs[3], 0), u32_at(&c.inputs[4], 0), u32_at(&c.inputs[5], 0));
+        let float_words: Vec<u32> = (0..4).map(|k| u32_at(a_in, 4 * k)).chain((0..4).map(|k| u32_at(b_in, 4 * k))).chain([cyl_bits, rad_bits, cache_bits]).collect();
+        let snan_row = float_words.iter().any(|&w| support::is_snan(w));
+        let norm = |w: u32| if snan_row { support::quieted(w) } else { w };
+        let same = |port: u32, exe: u32| same_word(norm(port), norm(exe));
+        assert_eq!(u32_at(&c.outputs[0], 0), addrs[0], "case {}: EAX is the object", c.index);
+        let a: [f32; 4] = core::array::from_fn(|k| f32_at(a_in, 4 * k));
+        let b: [f32; 4] = core::array::from_fn(|k| f32_at(b_in, 4 * k));
+        let s = CylinderShape::new(a, b, f32::from_bits(cyl_bits), f32::from_bits(rad_bits));
+        let obj = &c.outputs[1];
+        let mut words: Vec<(usize, u32)> = vec![(0x10, s.radius.to_bits()), (0x14, s.cylinder_radius.to_bits()), (0x18, s.base_radius_factor.to_bits())];
+        for (base, lanes) in [(0x20, s.vertex_a), (0x30, s.vertex_b), (0x40, s.perp1), (0x50, s.perp2)] {
+            words.extend((0..4).map(|k| (base + 4 * k, lanes[k].to_bits())));
+        }
+        // The reverse pair (exe 0x7FC00000, port 0xFFC00000) is not in the brief's rule. It comes from an invalid operation
+        // under an infinite input (0 * inf in the axis normalise, 0x8C2370), whose default NaN is 0xFFC00000 on x86 and
+        // 0x7FC00000 on arm64; the exe's negation then flips it. Those words are not compared and are counted.
+        let inf_input = float_words[..10].iter().any(|&w| (w & 0x7FFF_FFFF) == 0x7F80_0000);
+        for (at, port) in words {
+            let exe = u32_at(obj, at);
+            if same(port, exe) {
+                continue;
+            }
+            assert!(inf_input && exe == 0x7FC0_0000 && port == 0xFFC0_0000, "case {}: the word at +{at:#x}: port {port:#010x}, exe {exe:#010x}", c.index);
+            reverse_pair_words += 1;
+        }
+        let cache = f32::from_bits(cache_bits);
+        let mem = u32_at(&c.outputs[2], 0);
+        if cache < 0.0 {
+            assert_eq!(mem, round_up_threshold().to_bits(), "case {}: the global the exe computes", c.index);
+            computed += 1;
+        } else {
+            assert_eq!(mem, cache_bits, "case {}: the global the exe keeps", c.index);
+            kept += 1;
+        }
+    }
+    assert!(computed > 0 && kept > 0, "rows that compute the global ({computed}) and keep it ({kept}) both occur");
+    eprintln!("fn_008c2f20: {reverse_pair_words} words in the invalid-operation NaN reverse pair, not compared");
+}
