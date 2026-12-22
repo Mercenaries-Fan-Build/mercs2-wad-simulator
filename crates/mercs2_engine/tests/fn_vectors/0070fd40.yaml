@@ -1,0 +1,41 @@
+# 0x70FD40 (the base camera's update tail; thiscall, ecx = the camera, stack arg dt, ret 4).
+# Reads: byte [this+0x4FC] (the collision slot is called only when it is non-zero), the vtable [this] slots +0x3C (collision),
+#   +0x4C (water), +0x48 (glide), each called thiscall with dt through the x87 stack (fld / fstp: a signalling NaN comes back
+#   quiet); the frame's pose [this+0x24..+0x43] and the previous pose [this+0x44..+0x63] (floats +0, +4, +8, counter +0xC,
+#   quaternion +0x10..+0x1C); dt.
+# Calls: slots 0x3C, 0x4C, 0x48 (stubs: they record dt), 0x70FDF0 (the velocities, run as the exe, through MSVCR80 as
+#   0070fdf0.yaml says), 0x70C250 (the shake pass; a stub at its address: eax = this+0x80, stack dt and the previous pose's
+#   address with 0x20 bytes recorded).
+# Writes: this+0x44..+0x63 (the pose kept: floats +0, +4, +8 through fld / fstp, quadwords +0x10, +0x18, the counter +0xC =
+#   max(previous, frame counter) + 1 unsigned) and, through 0x70FDF0, +0x64..+0x78. Returns nothing.
+# Main thread, fpu_cw 0x027F (camera.rs: INFERRED, docs camera_findings.md).
+# Branches: [this+0x4FC] == 0 (collision stub not called): the byte's edge value 0; non-zero: the byte's edge 1 and draws;
+#   the counter compare: the draws of both counters reach previous > frame and previous <= frame.
+imports: [auto, GetModuleHandleA, GetProcAddress]
+libraries: [msvcr80.dll, ntdll.dll]
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+slots: auto
+function: 0x0070FD40
+name: fn_0070fd40
+convention: thiscall
+fpu_cw: 0x027F
+poke: [{address: 0x00b9b690, bytes: "00000000"}, {address: 0x00b9b664, bytes: "0000803f"}, {address: 0x00b92874, bytes: "00000040"}, {address: 0x00b9285c, bytes: "db0f4940"}, {address: 0x00dfcb90, bytes: "db0fc940"}, {address: 0x00beaa2c, bytes: "00000080"}, {address: 0x017d40b8, bytes: "83f9223e"}]
+stubs:
+  - {name: collision, convention: thiscall, args: [{name: this}, {name: dt}], returns: 0}
+  - {name: water, convention: thiscall, args: [{name: this}, {name: dt}], returns: 0}
+  - {name: glide, convention: thiscall, args: [{name: this}, {name: dt}], returns: 0}
+  - {name: shake, convention: stdcall, at: 0x0070C250, args: [{name: shake_obj, reg: eax}, {name: dt}, {name: record, bytes: 0x20}], returns: 0}
+args:
+  - {name: this, kind: this, size: 0x520, fill: 0x00, fields: [{name: vt, offset: 0, kind: ptr, to: vtable}, {name: px, offset: 0x24, kind: f32, min: -1000, max: 1000}, {name: py, offset: 0x28, kind: f32, min: -1000, max: 1000}, {name: pz, offset: 0x2C, kind: f32, min: -1000, max: 1000}, {name: fstamp, offset: 0x30, kind: int, min: 0, max: 20}, {name: qx, offset: 0x34, kind: f32, min: -1, max: 1}, {name: qy, offset: 0x38, kind: f32, min: -1, max: 1}, {name: qz, offset: 0x3C, kind: f32, min: -1, max: 1}, {name: qw, offset: 0x40, kind: f32, min: -1, max: 1, default: 1.0}, {name: ppx, offset: 0x44, kind: f32, min: -1000, max: 1000}, {name: ppy, offset: 0x48, kind: f32, min: -1000, max: 1000}, {name: ppz, offset: 0x4C, kind: f32, min: -1000, max: 1000}, {name: pstamp, offset: 0x50, kind: int, min: 0, max: 20}, {name: pqx, offset: 0x54, kind: f32, min: -1, max: 1}, {name: pqy, offset: 0x58, kind: f32, min: -1, max: 1}, {name: pqz, offset: 0x5C, kind: f32, min: -1, max: 1}, {name: pqw, offset: 0x60, kind: f32, min: -1, max: 1, default: 1.0}, {name: v64, offset: 0x64, kind: f32, min: -10, max: 10}, {name: v68, offset: 0x68, kind: f32, min: -10, max: 10}, {name: v6c, offset: 0x6C, kind: f32, min: -10, max: 10}, {name: v70, offset: 0x70, kind: f32, min: -10, max: 10}, {name: v74, offset: 0x74, kind: f32, min: -10, max: 10}, {name: v78, offset: 0x78, kind: f32, min: -10, max: 10}, {name: collides, offset: 0x4FC, kind: u8, min: 0, max: 1}]}
+  - {name: vtable, kind: heap, size: 0x60, fields: [{name: s3c, offset: 0x3C, kind: stub, to: collision}, {name: s48, offset: 0x48, kind: stub, to: glide}, {name: s4c, offset: 0x4C, kind: stub, to: water}]}
+  - {name: dt, kind: f32, min: -2, max: 2, default: 0.016}
+capture: ["out:this", calls]
+cases:
+  - {dt: 0.016}
+  - {dt: 0.0}
+  - {dt: "nan"}
+  - {this: {collides: 0, fstamp: 5, pstamp: 3}, dt: 0.016}
+  - {this: {collides: 1, fstamp: 3, pstamp: 5}, dt: 0.016}
+generate: {seed: 41, count: 400, edges: true}
