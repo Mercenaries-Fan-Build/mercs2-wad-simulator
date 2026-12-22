@@ -1,0 +1,25 @@
+name: RuntimeSpawner::play_wakeup_effect, FUN_004E0CA0 (a transform is given, the owner has a marker row so the window hit effect is skipped)
+function: 0x004e0ca0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+libraries: [d3dx9_36.dll]
+imports: auto
+# Same layout and comments as 004e0ca0_miss.yaml. Here the stub of 0x649440 answers a non-zero word (never dereferenced: 0x4E0CFB tests it and 0x4E0CFD jumps to
+# 0x4E0E57), so a window spawner skips the rotation and 0x497180 and goes on to the wakeup effect (0x6746D0) when [+0x3C] is not 0.
+stubs:
+  - {name: marker, convention: stdcall, args: [{name: owner}, {name: pool, reg: eax}, {name: hash, reg: ecx}], returns: 0x017C1400, at: 0x00649440}
+  - {name: hit, convention: stdcall, args: [{name: zero, bytes: 4}, {name: position, bytes: 12}, {name: normal, bytes: 12}, {name: key}, {name: owner}, {name: a}, {name: b}], returns: 0, at: 0x00497180}
+  - {name: spawn, convention: stdcall, args: [{name: manager}, {name: effect}, {name: at, bytes: 32}, {name: a}, {name: b}, {name: c}], returns: 0, at: 0x006746D0}
+  - {name: owner_at, convention: cdecl, args: [{name: block}, {name: spawner}], returns: 0, at: 0x004E3CD0}
+args:
+  - {name: spawner, kind: inout, size: 0x94, reg: eax, fields: [{name: owner, offset: 0x24, kind: int}, {name: effect, offset: 0x3C, kind: int}, {name: flags, offset: 0x93, kind: u8, min: 0, max: 3, edges: bounded}]}
+  - {name: src, kind: in, size: 0x20, reg: ecx, fields: [{name: px, offset: 0, kind: f32, min: -50, max: 50}, {name: py, offset: 4, kind: f32, min: -50, max: 50}, {name: pz, offset: 8, kind: f32, min: -50, max: 50}, {name: count, offset: 12, kind: int, min: 0, max: 3, edges: bounded}, {name: qx, offset: 0x10, kind: f32, min: -2, max: 2}, {name: qy, offset: 0x14, kind: f32, min: -2, max: 2}, {name: qz, offset: 0x18, kind: f32, min: -2, max: 2}, {name: qw, offset: 0x1C, kind: f32, min: -2, max: 2}]}
+  - {name: manager, kind: global, address: 0x01176108, size: 4}
+capture: [calls, "out:spawner"]
+cases:
+  - {spawner: {flags: 2, effect: 0}}
+  - {spawner: {flags: 2, effect: 0x1234}}
+  - {spawner: {flags: 3, effect: 0x1234}}
+  - {spawner: {flags: 0, effect: 0}}
+generate: {seed: 52, count: 40, edges: false}
