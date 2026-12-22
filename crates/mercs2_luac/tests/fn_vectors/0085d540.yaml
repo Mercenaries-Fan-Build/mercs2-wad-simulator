@@ -1,0 +1,97 @@
+# FUN_0085D540 (pc-v10, 0x85D540..0x85D5C1): Lua 5.1 `index2adr` (lapi.c), the C API's index -> TValue* mapping.
+# Custom convention (PROVEN, disassembly): ECX = idx, EDX = L, result in EAX; callers: 46 in 0x85d780.. and the API
+# functions of 0x85d... (lua_tonumber 0x85D780, lua_toboolean 0x85D840, lua_objlen 0x85D8D0, lua_setfield 0x85DCD0 ...).
+#
+# lua_State fields read (offsets from the exe, 32-bit): +8 top, +0xC base, +0x10 l_G, +0x14 ci, +0x44 l_gt (a TValue),
+#   +0x4C env (a TValue the ENVIRON case writes); CallInfo (0x18 bytes): +4 func (a TValue*); G: +0x5C l_registry (TValue);
+#   Closure: +6 isC, +7 nupvalues, +0xC env, upvalue[i-1] at +0x14+8*(i-1) (index2adr: `lea eax,[edx+eax*8+0xc]`, eax = i).
+# Branches (the case that reaches each):
+#   idx > 0 in range                      -> base+8*(idx-1)            idx 1..4
+#   idx > 0 out of range (>= top)         -> [0x245D6D0] (= &nilobject 0xB9228C, 0x4B7616: `mov eax,[0x245D6D0]; jmp 0x85D555`)  idx 5, 6, 100
+#   idx <= 0, idx > -10000                -> top+8*idx (no range check in the exe's build)                                         idx -1..-4
+# idx 0x7fffffff is not a case: `lea eax,[base+ecx*8-8]` wraps in 32 bits (ecx*8 = 0xFFFFFFF8) and returns base-16.
+#   idx == REGISTRYINDEX -10000           -> G+0x5C                                                              idx -10000
+#   idx == ENVIRONINDEX  -10001           -> L+0x4C written with the closure's env, tag 5                        idx -10001
+#   idx == GLOBALSINDEX  -10002           -> L+0x44                                                              idx -10002
+#   upvalue i <= nupvalues                -> closure+0x14+8*(i-1)                                                idx -10003, -10004
+#   upvalue i  > nupvalues                -> 0xB9228C (the nilobject)                                            idx -10005, INT_MIN
+# [0x245D6D0] holds 0xB9228C in the memory dump (dump-read 0x245D6D0: 8c 22 b9 00): poked below.
+function: 0x0085d540
+name: fn_0085d540
+convention: fastcall
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0245d6d0, bytes: "8c22b900"}
+args:
+  - {name: idx, kind: int, reg: ecx, edges: none, default: 1}
+  - name: L
+    kind: in
+    reg: edx
+    size: 0x80
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x20}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: g, offset: 16, kind: ptr, to: g}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: gt_v, offset: 0x44, kind: ptr, to: gt}
+      - {name: gt_t, offset: 0x48, kind: int, default: 5, edges: none}
+  - name: stk
+    kind: heap
+    size: 0x100
+    fields:
+      - {name: n0, offset: 0, kind: f32, default: 10.0, edges: none}
+      - {name: t0, offset: 4, kind: int, default: 3, edges: none}
+      - {name: n1, offset: 8, kind: f32, default: 20.0, edges: none}
+      - {name: t1, offset: 12, kind: int, default: 3, edges: none}
+      - {name: n2, offset: 16, kind: f32, default: 30.0, edges: none}
+      - {name: t2, offset: 20, kind: int, default: 3, edges: none}
+      - {name: n3, offset: 24, kind: f32, default: 40.0, edges: none}
+      - {name: t3, offset: 28, kind: int, default: 3, edges: none}
+  - name: g
+    kind: heap
+    size: 0x80
+    fields:
+      - {name: reg_v, offset: 0x5c, kind: ptr, to: regt}
+      - {name: reg_t, offset: 0x60, kind: int, default: 5, edges: none}
+  - {name: ci, kind: heap, size: 0x20, fields: [{name: func, offset: 4, kind: ptr, to: fnv}]}
+  - name: fnv
+    kind: heap
+    size: 8
+    fields:
+      - {name: clo, offset: 0, kind: ptr, to: clo}
+      - {name: tag, offset: 4, kind: int, default: 6, edges: none}
+  - name: clo
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: is_c, offset: 6, kind: u8, default: 1, edges: none}
+      - {name: nup, offset: 7, kind: u8, default: 2, edges: none}
+      - {name: env, offset: 12, kind: ptr, to: envt}
+      - {name: u1, offset: 0x14, kind: f32, default: 111.0, edges: none}
+      - {name: u1t, offset: 0x18, kind: int, default: 3, edges: none}
+      - {name: u2, offset: 0x1c, kind: f32, default: 222.0, edges: none}
+      - {name: u2t, offset: 0x20, kind: int, default: 3, edges: none}
+  - {name: gt, kind: heap, size: 0x20}
+  - {name: regt, kind: heap, size: 0x20}
+  - {name: envt, kind: heap, size: 0x20}
+# idx 0 and idx below -(top-base) are not valid API indices (the API check is compiled out); they are not in the cases.
+capture: [eax, edx, "out:L"]
+cases:
+  - {idx: 1}
+  - {idx: 2}
+  - {idx: 3}
+  - {idx: 4}
+  - {idx: 5}
+  - {idx: 6}
+  - {idx: 100}
+  - {idx: -1}
+  - {idx: -2}
+  - {idx: -3}
+  - {idx: -4}
+  - {idx: -10000}
+  - {idx: -10001}
+  - {idx: -10002}
+  - {idx: -10003}
+  - {idx: -10004}
+  - {idx: -10005}
+  - {idx: -0x80000000}
