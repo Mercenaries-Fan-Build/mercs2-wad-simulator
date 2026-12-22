@@ -18,10 +18,10 @@ const ONE: f32 = 1.0;
 /// [`UNSET_TIME_F32`]; the delta node's factory (`0x731170`) gives `+0x50` the same.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NodeWords {
-    /// `+0x0C`: the node's value this frame, unset until evaluated (`0x729B86` reads it, `0x729D68` / `0x729DA7` write it).
+    /// `+0x0C`: the node's value this frame, unset until evaluated (`0x729B8E` reads it, `0x729D68` / `0x729DA7` write it).
     pub value: f32,
-    /// `+0x10`: the value an anim curve wrote (`0x72AF60`), or the clock for a current-time node (`0x728ED0`'s third
-    /// block, `0x729124`); read at `0x729CA3` / `0x729D01`.
+    /// `+0x10`: the value an anim curve wrote (`0x72AF60`), or the clock for a current-time node (the third block of
+    /// `0x728EC0`, `0x729124`); read at `0x729CA3` / `0x729D01`.
     pub track: f32,
     /// `+0x1C`: the user value (read at `0x729CB8` / `0x729D14`), unset at the start of every update (`0x728F05`).
     pub user: f32,
