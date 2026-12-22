@@ -1,0 +1,22 @@
+# 0x00740800: LandMovement::aim_off. Exe bytes (ghidra_disassemble, pc-v10): `this` arrives in EDX; it reads the track
+# pointers `[this+0x11A0]` (track A), `[this+0x11A4]` (track B) and `[this+0x11B4]` (track C); no call, no global
+# except the constants `[0xB9B664]` = 1.0 (bytes 0000803F) and `[0xB9B700]` = AIM_RATE = 5.0 (bytes 0000A040).
+# Each track is a 0x24-byte object (graph.rs `Track`): `+0x08` progress (f32), `+0x0C` rate (f32), `+0x1E` flags (byte,
+# bit 0x08 = TRACK_FADING_IN). Track A (`start_fade_out`): if flags & 8, progress = 1 - progress; flags &= ~8; rate = 5.0.
+# Track B and C (`start_fade_in`): if flags & 8 == 0, progress = 1 - progress; flags |= 8; rate = 5.0.
+# The exe writes nothing else (not `this`, not `+0x10` / `+0x14`). Branches: A with bit 8 set and clear; B and C with
+# bit 8 set and clear. Heap objects 0x24 bytes; their addresses come from the first run's `this` output.
+# The heap placement (stage 1 captured `this`; its pointer fields read 0x0E0013C0, 0x0E0014F0, 0x0E001620 on every
+# row of the first run): the capture below reads the three track objects after the call.
+function: 0x00740800
+name: "LandMovement::aim_off (track A fades out, tracks B and C fade in, rate 5.0)"
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: self, kind: this, size: 4536, reg: edx, fields: [{name: t_a, offset: 0x11A0, kind: ptr, to: tr_a}, {name: t_b, offset: 0x11A4, kind: ptr, to: tr_b}, {name: t_c, offset: 0x11B4, kind: ptr, to: tr_c}]}
+  - {name: tr_a, kind: heap, size: 36, fields: [{name: progress, offset: 8, kind: f32, min: 0, max: 1}, {name: rate, offset: 12, kind: f32, min: 0, max: 10}, {name: flags, offset: 30, kind: u8, min: 0, max: 255}]}
+  - {name: tr_b, kind: heap, size: 36, fields: [{name: progress, offset: 8, kind: f32, min: 0, max: 1}, {name: rate, offset: 12, kind: f32, min: 0, max: 10}, {name: flags, offset: 30, kind: u8, min: 0, max: 255}]}
+  - {name: tr_c, kind: heap, size: 36, fields: [{name: progress, offset: 8, kind: f32, min: 0, max: 1}, {name: rate, offset: 12, kind: f32, min: 0, max: 10}, {name: flags, offset: 30, kind: u8, min: 0, max: 255}]}
+capture: ["mem:0x0E0013C0:36", "mem:0x0E0014F0:36", "mem:0x0E001620:36"]
+generate: {seed: 3, count: 80, edges: false}
