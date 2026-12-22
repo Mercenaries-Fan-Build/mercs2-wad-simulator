@@ -1,0 +1,29 @@
+# 0x005F14A0: the test of an Event.ObjectHealthLessThan registration (factory 0x5F1500, vtable 0xBBB3BC, parse 0x5F1410).
+# thiscall, `ret 8`: ECX = the registration record, [esp+4] = unused first argument, [esp+8] = the message record.
+# Reads: record +0x20 (threshold, f32) and +0x24 (guid); message +0x00 (guid); global 0xDFDB5C (-1.0, the health the
+# read starts from, written by the initialiser of the health pool: it is the value the image holds).
+# Writes nothing. Returns al.
+# If message word 0 differs from the guid: returns 0 (case with f24 != msg f0). Otherwise it calls 0x5F12D0 (eax = the guid,
+# stack: node 0, &health, 0, the -1.0 default) as real code: that read looks the guid up in the pools at 0x17BEF78 (health),
+# 0x17C02D8 (object table) and 0x17BBF58 (plain health). Its pools are not set up here (they are zero in the image), so the
+# read finds nothing and returns false: the test returns 1. The branch where the read succeeds (health < threshold, or not)
+# is NOT reached by this spec: it needs pools the spec does not build; that comparison is `ported-part`.
+# Branches reached: guid mismatch (returns 0), read fails (returns 1).
+function: 0x005f14a0
+name: fn_005f14a0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x30, fields: [{name: f20, offset: 0x20, kind: f32, default: 0}, {name: f24, offset: 0x24, kind: int, default: 0}]}
+  - {name: s0, kind: int, min: 0, max: 0, default: 0}
+  - {name: msg, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: int, default: 0}]}
+capture: [eax]
+cases:
+  - {}
+  - {ecx: {f24: 7}, msg: {f0: 7}}
+  - {ecx: {f24: 7}, msg: {f0: 8}}
+  - {ecx: {f24: 7, f20: 1.0}, msg: {f0: 7}}
+  - {ecx: {f24: "0xffffffff", f20: nan}, msg: {f0: "0xffffffff"}}
+  - {ecx: {f24: "0x80000000", f20: -1.0}, msg: {f0: "0x80000000"}}
+  - {ecx: {f24: "0x80000000"}, msg: {f0: 0}}
+generate: {seed: 9, count: 30, edges: false}
