@@ -1,0 +1,49 @@
+# 0x70FDF0 (the base camera's velocities; stdcall, ret 4; esi = the frame's pose, edi = the previous pose, xmm4 = dt,
+# stack arg = the camera object).
+# Reads: esi, edi: position f32 x3 (+0, +4, +8), counter (+0xC, not read), quaternion x, y, z, w (+0x10..+0x1C); xmm4 = dt;
+#   [0xB9B690] = 0.0 (dt is compared to it: equal returns before any write), [0xB9B664] = 1.0, [0xB92874] = 2.0,
+#   [0xB9285C] = pi, [0xDFCB90] = 2 pi, [0xBEAA2C] = -0.0, [0x17D40B8] = 1/(2 pi) (the runtime's value). Calls 0x401740
+#   (fld dword; fsqrt, in the image), 0x407840 (floor through MSVCR80), 0xA74BA6 (asin) and 0xA74B6C (atan2) through
+#   MSVCR80, both run as the game ran them.
+# Writes: cam +0x64, +0x68, +0x6C (the three turn rates) and +0x70, +0x74, +0x78 (the position's velocity); nothing for dt = 0
+#   (case 1). Returns nothing.
+# Main thread (camera.rs: INFERRED from docs camera_findings.md, `cam->vt[0x10](dt)` is the per-frame update of the
+#   main loop), fpu_cw 0x027F: the x87 fmul / fsubr after each floor run at 53 bits.
+# Branches: dt == 0 (cases 1 and 2, the early return at 0x70FE08); every other dt, a NaN and infinity included (the rest); the
+#   atan2 call (every row with a nonzero entry) and its zero arm (0x710121 / 0x7101DB: a and u both exactly 0, the quaternion
+#   (0, 1, 1, 0): the explicit case with it as the frame's pose and the previous one's, and the case with it as the previous
+#   alone);
+#   the four `length == 0` arms (0x70FF20, 0x71001A, 0x71030D, 0x710412: the sum of three squares of the matrix entries is 0)
+#   are reached by no case: no real quaternion gives it (the entries' squares sum to at least 1/2 for any nonzero one).
+imports: [auto, GetModuleHandleA, GetProcAddress]
+libraries: [msvcr80.dll, ntdll.dll]
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+slots: auto
+function: 0x0070FDF0
+name: fn_0070fdf0
+convention: stdcall
+fpu_cw: 0x027F
+poke: [{address: 0x00b9b690, bytes: "00000000"}, {address: 0x00b9b664, bytes: "0000803f"}, {address: 0x00b92874, bytes: "00000040"}, {address: 0x00b9285c, bytes: "db0f4940"}, {address: 0x00dfcb90, bytes: "db0fc940"}, {address: 0x00beaa2c, bytes: "00000080"}, {address: 0x017d40b8, bytes: "83f9223e"}]
+args:
+  - {name: frame, kind: in, size: 0x20, reg: esi, fields: [{name: px, offset: 0, kind: f32, min: -1000, max: 1000}, {name: py, offset: 4, kind: f32, min: -1000, max: 1000}, {name: pz, offset: 8, kind: f32, min: -1000, max: 1000}, {name: qx, offset: 0x10, kind: f32, min: -1, max: 1}, {name: qy, offset: 0x14, kind: f32, min: -1, max: 1}, {name: qz, offset: 0x18, kind: f32, min: -1, max: 1}, {name: qw, offset: 0x1C, kind: f32, min: -1, max: 1, default: 1.0}]}
+  - {name: prev, kind: in, size: 0x20, reg: edi, fields: [{name: px, offset: 0, kind: f32, min: -1000, max: 1000}, {name: py, offset: 4, kind: f32, min: -1000, max: 1000}, {name: pz, offset: 8, kind: f32, min: -1000, max: 1000}, {name: qx, offset: 0x10, kind: f32, min: -1, max: 1}, {name: qy, offset: 0x14, kind: f32, min: -1, max: 1}, {name: qz, offset: 0x18, kind: f32, min: -1, max: 1}, {name: qw, offset: 0x1C, kind: f32, min: -1, max: 1, default: 1.0}]}
+  - {name: dt, kind: f32, reg: xmm4, min: -2, max: 2, default: 0.016}
+  - {name: cam, kind: inout, size: 0x80, fill: 0x00, fields: [{name: v64, offset: 0x64, kind: f32, min: -10, max: 10}, {name: v68, offset: 0x68, kind: f32, min: -10, max: 10}, {name: v6c, offset: 0x6C, kind: f32, min: -10, max: 10}, {name: v70, offset: 0x70, kind: f32, min: -10, max: 10}, {name: v74, offset: 0x74, kind: f32, min: -10, max: 10}, {name: v78, offset: 0x78, kind: f32, min: -10, max: 10}]}
+capture: ["out:cam"]
+cases:
+  - {dt: 0.0}
+  - {dt: -0.0}
+  - {dt: 0.016}
+  - {frame: {px: 1.0, py: 2.0, pz: 3.0, qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0}, prev: {px: 0.0, py: 0.0, pz: 0.0, qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0}, dt: 0.5}
+  - {frame: {px: 0.0, py: 0.0, pz: 0.0, qx: 0.0, qy: 0.7071068, qz: 0.0, qw: 0.7071068}, prev: {px: 0.0, py: 0.0, pz: 0.0, qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0}, dt: 0.016}
+  - {frame: {px: 0.0, py: 0.0, pz: 0.0, qx: 0.7071068, qy: 0.0, qz: 0.0, qw: 0.7071068}, prev: {px: 0.0, py: 0.0, pz: 0.0, qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0}, dt: 0.016}
+  - {frame: {px: 0.0, py: 0.0, pz: 0.0, qx: 0.0, qy: 0.0, qz: 0.7071068, qw: 0.7071068}, prev: {px: 0.0, py: 0.0, pz: 0.0, qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0}, dt: 0.016}
+  - {frame: {px: 0.0, py: 0.0, pz: 0.0, qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0}, prev: {px: 0.0, py: 0.0, pz: 0.0, qx: 0.0, qy: 0.7071068, qz: 0.0, qw: 0.7071068}, dt: 0.016}
+  - {frame: {px: 0.0, py: 0.0, pz: 0.0, qx: 1.0, qy: 0.0, qz: 1.0, qw: 0.0}, prev: {px: 0.0, py: 0.0, pz: 0.0, qx: 0.0, qy: 1.0, qz: 1.0, qw: 0.0}, dt: 0.016}
+  - {frame: {px: 0.0, py: 0.0, pz: 0.0, qx: 0.0, qy: 0.0, qz: 0.0, qw: 0.0}, prev: {px: 0.0, py: 0.0, pz: 0.0, qx: 0.0, qy: 0.0, qz: 0.0, qw: 0.0}, dt: 0.016}
+  - {frame: {px: 0.0, py: 0.0, pz: 0.0, qx: 0.0, qy: 1.0, qz: 1.0, qw: 0.0}, prev: {px: 0.0, py: 0.0, pz: 0.0, qx: 0.0, qy: 1.0, qz: 1.0, qw: 0.0}, dt: 0.016}
+  - {dt: "nan"}
+  - {dt: "inf"}
+generate: {seed: 31, count: 1500, edges: true}
