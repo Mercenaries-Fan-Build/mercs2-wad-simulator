@@ -1,0 +1,54 @@
+# 0x582460, spec D: as spec A, but the table holds TWO entries of the key 0x1005 (slot 5 = n0, slot 6 = n1). The exe's table delete
+# 0x582930 clears the first slot the lookup 0x8242B0 finds and moves the rest of the cluster back: one entry of the key stays.
+function: 0x00582460
+name: plan node release
+convention: stdcall
+fpu_cw: 0x027F
+slots: auto
+args:
+  - {name: np, kind: ptr, to: n0, reg: eax}
+  - {name: s, kind: inout, size: 0x420, fields: [
+      {name: open, offset: 0x08, kind: ptr, to: n1},
+      {name: pool, offset: 0x14, kind: ptr, to: p},
+      {name: count, offset: 0x18, kind: int, min: 4, max: 4, edges: none},
+      {name: v5, offset: 0x34, kind: ptr, to: n0},
+      {name: v6, offset: 0x38, kind: ptr, to: n1},
+      {name: v7, offset: 0x3C, kind: ptr, to: n3},
+      {name: v16, offset: 0x60, kind: ptr, to: n2},
+      {name: k5, offset: 0x234, kind: int, min: 0x1005, max: 0x1005, edges: none},
+      {name: k6, offset: 0x238, kind: int, min: 0x1005, max: 0x1005, edges: none},
+      {name: k7, offset: 0x23C, kind: int, min: 0x5086, max: 0x5086, edges: none},
+      {name: k16, offset: 0x260, kind: int, min: 0x3010, max: 0x3010, edges: none}]}
+  - {name: p, kind: dump, address: 0x05890000, size: 0xA000, fields: [{name: pool, offset: 0x9260, kind: ptr, to: q}]}
+  - {name: q, kind: heap, size: 0x120}
+  - {name: n0, kind: heap, size: 0x34, fields: [
+      {name: next, offset: 0x00, kind: ptr, to: n3},
+      {name: parent, offset: 0x04, kind: ptr, to: n1},
+      {name: junk, offset: 0x08, kind: int, min: 0x77, max: 0x77, edges: none},
+      {name: refs, offset: 0x28, kind: int, min: -2, max: 3, edges: bounded},
+      {name: key, offset: 0x2C, kind: int, min: 0x1005, max: 0x1005, edges: none}]}
+  - {name: n1, kind: heap, size: 0x34, fields: [
+      {name: next, offset: 0x00, kind: ptr, to: n2},
+      {name: parent, offset: 0x04, kind: ptr, to: n2},
+      {name: refs, offset: 0x28, kind: int, min: -2, max: 3, edges: bounded},
+      {name: key, offset: 0x2C, kind: int, min: 0x2085, max: 0x2085, edges: none}]}
+  - {name: n2, kind: heap, size: 0x34, fields: [
+      {name: next, offset: 0x00, kind: ptr, to: n0},
+      {name: parent, offset: 0x04, kind: ptr, to: n3},
+      {name: refs, offset: 0x28, kind: int, min: -2, max: 3, edges: bounded},
+      {name: key, offset: 0x2C, kind: int, min: 0x3010, max: 0x3010, edges: none}]}
+  - {name: n3, kind: heap, size: 0x34, fields: [
+      {name: refs, offset: 0x28, kind: int, min: -2, max: 3, edges: bounded},
+      {name: key, offset: 0x2C, kind: int, min: 0x5086, max: 0x5086, edges: none}]}
+  - {name: dir, kind: heap, size: 16, fields: [
+      {name: d0, offset: 0, kind: ptr, to: n0},
+      {name: d1, offset: 4, kind: ptr, to: n1},
+      {name: d2, offset: 8, kind: ptr, to: n2},
+      {name: d3, offset: 12, kind: ptr, to: n3}]}
+capture: ["out:s", "out:q", "out:n0", "out:n1", "out:n2", "out:n3"]
+cases:
+  - {n0: {refs: 1}}
+  - {n0: {refs: 1}, n1: {refs: 2}}
+  - {n0: {refs: 1}, n2: {refs: 2}}
+  - {n0: {refs: 1}, n1: {refs: 1}}
+generate: {seed: 9, count: 0}
