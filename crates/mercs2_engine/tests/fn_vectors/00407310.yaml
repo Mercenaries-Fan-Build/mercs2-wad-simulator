@@ -1,0 +1,87 @@
+# 0x407310: the transition queue's compactor (`SubscriberQueue::<Transition>::compact`, subscriber_queue.rs:204; the
+# lane's "compactor (Transition layout)"). Pass-2 spec, written by hand from the disassembly (dis_407310.txt in the lane
+# evidence); the drafter's coverage was 73 % with seven points unsettled, so it was not used as the spec.
+# Disassembly (the mid-mission dump):
+#   407310 PUSH EDI ; XOR EAX,EAX (i = 0) ; XOR EDI,EDI (j = 0)
+#   407315 CMP [0x122ECC0],EAX ; 40731B JLE 0x40736F        count <= 0 (signed): count := j = 0
+#   40731D PUSH ESI ; MOV ESI,0x122ECE8 (the kept slot's address j) ; MOV ECX,ESI (the slot i's address)
+#   407325 loop: CMP BYTE [EAX+0x1234CE8],0 ; 40732C JE 0x407360   flag i is 0: skip the slot
+#   40732E CMP EDI,EAX ; 407330 JE 0x40735A                  j == i: keep it where it is (no copy)
+#   407332..407349 three MOVQ: slot i (0x18 bytes) -> slot j
+#   40734E MOV DL,[EAX+0x1234CE8] ; 407354 MOV [EDI+0x1234CE8],DL   flag j := flag i
+#   40735A ADD EDI,1 (j++) ; ADD ESI,0x18 ; 407360 ADD EAX,1 (i++) ; ADD ECX,0x18 ; 407366 CMP EAX,[0x122ECC0] ; JL loop
+#   40736F MOV [0x122ECC0],EDI   count := j (the kept slots)
+# Reads: count 0x0122ECC0, flag bytes 0x01234CE8[i], slots 0x0122ECE8 + 0x18 * i (all 0x18 bytes).
+# Writes: the slots (kept ones moved down, in order), the flag bytes of the moved slots, count.
+#
+# Branches and the cases that reach them:
+#   count <= 0 (JLE 0x40731B): cases "count 0" and "count negative".
+#   flag i zero (JE 0x40732C): case "flags zero": every flag 0, so nothing is kept.
+#   kept at its own place, j == i (JE 0x407330): case "all kept".
+#   kept and moved (the three MOVQs, the flag copy): cases "one moved" and "last moved".
+# The count is bounded to -2..4 and the window is four slots: the loop is count-driven, so the window holds every byte
+# the function reads or writes for counts up to four (the queue's capacity, 0x400, is not exercised).
+# The copy is a plain move of the slot's bytes (three MOVQ): no float is copied, so no NaN rule applies to this spec.
+function: 0x00407310
+name: fn_00407310
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: count
+    kind: global
+    address: 0x0122ECC0
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, min: -2, max: 4, edges: bounded}]
+  - name: flags
+    kind: global
+    address: 0x01234CE8
+    size: 4
+    fields:
+      - {name: f0, offset: 0, kind: u8}
+      - {name: f1, offset: 1, kind: u8}
+      - {name: f2, offset: 2, kind: u8}
+      - {name: f3, offset: 3, kind: u8}
+  - name: slots
+    kind: global
+    address: 0x0122ECE8
+    size: 96
+    fields:
+      - {name: s0_w0, offset: 0x00, kind: int}
+      - {name: s0_w1, offset: 0x04, kind: int}
+      - {name: s0_w2, offset: 0x08, kind: int}
+      - {name: s0_w3, offset: 0x0C, kind: int}
+      - {name: s0_w4, offset: 0x10, kind: int}
+      - {name: s0_w5, offset: 0x14, kind: int}
+      - {name: s1_w0, offset: 0x18, kind: int}
+      - {name: s1_w1, offset: 0x1C, kind: int}
+      - {name: s1_w2, offset: 0x20, kind: int}
+      - {name: s1_w3, offset: 0x24, kind: int}
+      - {name: s1_w4, offset: 0x28, kind: int}
+      - {name: s1_w5, offset: 0x2C, kind: int}
+      - {name: s2_w0, offset: 0x30, kind: int}
+      - {name: s2_w1, offset: 0x34, kind: int}
+      - {name: s2_w2, offset: 0x38, kind: int}
+      - {name: s2_w3, offset: 0x3C, kind: int}
+      - {name: s2_w4, offset: 0x40, kind: int}
+      - {name: s2_w5, offset: 0x44, kind: int}
+      - {name: s3_w0, offset: 0x48, kind: int}
+      - {name: s3_w1, offset: 0x4C, kind: int}
+      - {name: s3_w2, offset: 0x50, kind: int}
+      - {name: s3_w3, offset: 0x54, kind: int}
+      - {name: s3_w4, offset: 0x58, kind: int}
+      - {name: s3_w5, offset: 0x5C, kind: int}
+capture: ["mem:0x0122ECC0:4", "mem:0x0122ECE8:96", "mem:0x01234CE8:4"]
+cases:
+  # count 0: the JLE at 0x40731B; the count stays 0
+  - {count: {v: 0}, flags: {f0: 1, f1: 1, f2: 1, f3: 1}}
+  # count negative: the signed JLE skips the loop and the count becomes 0
+  - {count: {v: -2}, flags: {f0: 1, f1: 0, f2: 1, f3: 0}}
+  # flags zero: every flag 0, so the JE at 0x40732C skips each slot and the count becomes 0
+  - {count: {v: 4}, flags: {f0: 0, f1: 0, f2: 0, f3: 0}}
+  # all kept: each flag non-zero and j == i, so the JE at 0x407330 keeps every slot where it is
+  - {count: {v: 4}, flags: {f0: 1, f1: 2, f2: 4, f3: 255}, slots: {s0_w0: 0x11111111, s1_w0: 0x22222222, s2_w0: 0x33333333, s3_w0: 0x44444444}}
+  # one moved: slot 1 is the only kept slot, moved to 0 with its flag; slots 0 and 2 are dropped
+  - {count: {v: 3}, flags: {f0: 0, f1: 5, f2: 0}, slots: {s0_w0: 0x11111111, s1_w0: 0x22222222, s2_w0: 0x33333333}}
+  # last moved: slots 0 and 1 dropped, slot 3 moved down to index 0 and keeps its flag
+  - {count: {v: 4}, flags: {f0: 0, f1: 0, f2: 0, f3: 0x80}, slots: {s0_w0: 0x11111111, s1_w0: 0x22222222, s2_w0: 0x33333333, s3_w0: 0x44444444, s3_w5: 0x5A5A5A5A}}
+generate: {seed: 1, count: 150, edges: true}
