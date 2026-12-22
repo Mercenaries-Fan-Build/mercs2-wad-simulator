@@ -1,0 +1,28 @@
+# 0x58AF00 emitter_position (stimulus.rs), the path with no listener ([0x1175E3C] = 0, the image's bytes). The same entry as
+# 0058af00.yaml: EAX = the frame object (quaternion a,b,c,d at +0x10,+0x14,+0x18,+0x1C), one stack argument = the record, RET 4.
+# Reads: record +0x44 (the owner's key); 0x5857E0 on the table 0x17BCB38 (flags [+8] bit 3 set: the keyed form; [+0x20] = the key
+# count 16, [+0x2C] = the multiplier 1, [+0x34] -> the keys, [+0x28] = rows per page 4, [+0x24] = row stride 0x10 (u16), [+0x26] =
+# page shift 2 (u8), [+0x38] -> the pages); the key's slot is key mod 16, it is found when keys[slot] = key and the row is
+# pages[slot >> 2] + (slot & 3) * 0x10; the exe tests the slot's key against -1 (an empty slot): the keys block is filled with
+# 0xFF and the key of slot 3 is set to 0x23 or 0x22 (the owner is 0x23: slot 3 found, or not found). Row +8 = the scale.
+# 0xB92874 = 2.0, 0xB9B664 = 1.0 (ghidra_read_bytes). Writes: record +0x28, +0x2C, +0x30; AL = 1 (found) or 0 (no row).
+# Branches: 0x58AF34's listener test not taken ([0x1175E3C] = 0, 0x58AF17 JZ -> 0x58B012); 0x58B021 JZ: no row -> 0.
+# Cases: the generator's edges on the quaternion and the scale (zeros: 2/0 = inf, NaNs, infinities); the key field is 0x22 or 0x23.
+name: fn_0058af00_b
+function: 0x0058af00
+fpu_cw: 0x027F
+convention: cdecl
+pops: 4
+imports: auto
+args:
+  - {name: frame, kind: in, reg: eax, size: 0x20, fields: [{name: a, offset: 0x10, kind: f32, min: -1, max: 1, default: 0.5}, {name: b, offset: 0x14, kind: f32, min: -1, max: 1, default: 0.25}, {name: c, offset: 0x18, kind: f32, min: -1, max: 1, default: 0.5}, {name: d, offset: 0x1C, kind: f32, min: -1, max: 1, default: 0.75}]}
+  - {name: rec, kind: inout, size: 0x80, fields: [{name: owner, offset: 0x44, kind: int, min: 0x23, max: 0x23, default: 0x23, edges: none}, {name: at_x, offset: 0x28, kind: f32, min: -5, max: 5, default: 7.0, edges: none}, {name: at_y, offset: 0x2C, kind: f32, min: -5, max: 5, default: 7.0, edges: none}, {name: at_z, offset: 0x30, kind: f32, min: -5, max: 5, default: 7.0, edges: none}]}
+  - {name: tab, kind: global, address: 0x017BCB38, size: 0x40, fields: [{name: flags, offset: 8, kind: int, min: 8, max: 8, default: 8, edges: none}, {name: count, offset: 0x20, kind: int, min: 16, max: 16, default: 16, edges: none}, {name: mult, offset: 0x2C, kind: int, min: 1, max: 1, default: 1, edges: none}, {name: keys, offset: 0x34, kind: ptr, to: keys}, {name: size, offset: 0x28, kind: int, min: 4, max: 4, default: 4, edges: none}, {name: stride, offset: 0x24, kind: u16, min: 16, max: 16, default: 16, edges: none}, {name: shift, offset: 0x26, kind: u8, min: 2, max: 2, default: 2, edges: none}, {name: pages, offset: 0x38, kind: ptr, to: pages}]}
+  - {name: keys, kind: heap, size: 0x40, fill: 0xFF, fields: [{name: k3, offset: 12, kind: int, min: 0x22, max: 0x23, default: 0x23, edges: bounded}]}
+  - {name: pages, kind: heap, size: 0x10, fields: [{name: p0, offset: 0, kind: ptr, to: rows}]}
+  - {name: rows, kind: heap, size: 0x40, fields: [{name: scale, offset: 0x38, kind: f32, min: -4, max: 4, default: 1.5}]}
+capture: [eax, "out:rec"]
+cases:
+  - {}
+  - {keys: {k3: 0x22}}
+generate: {seed: 11, count: 150, edges: true}
