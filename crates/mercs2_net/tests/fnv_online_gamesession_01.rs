@@ -454,7 +454,7 @@ fn f3(b: &[u8]) -> [f32; 3] {
 
 /// `0x6D09E0` (`eax` = a, `ecx` = b, `esi` = destination).
 #[test]
-fn fn_006d09e0_pose_position_pack() {
+fn fn_006d09e0_range_test_and_packer_call_only() {
     let v = load(include_str!("fn_vectors/006d09e0.vec"), "0x006d09e0");
     let (mut packed, mut refused, mut nan_packed) = (0, 0, 0);
     for c in all_returned(&v, 75) {
@@ -482,7 +482,7 @@ fn fn_006d09e0_pose_position_pack() {
 
 /// `0x6D0AD0` (`eax` = destination, one stacked pointer to the three floats).
 #[test]
-fn fn_006d0ad0_pose_velocity_pack() {
+fn fn_006d0ad0_packer_call_only() {
     let v = load(include_str!("fn_vectors/006d0ad0.vec"), "0x006d0ad0");
     for c in all_returned(&v, 14) {
         let vec3 = f3(&c.inputs[1]);
@@ -539,12 +539,12 @@ fn check_record_function(
 
 /// `0x6D0B60` (`eax` = the record).
 #[test]
-fn fn_006d0b60_pose_reset() {
+fn fn_006d0b60_record_flag_and_packer_calls_only() {
     check_record_function(include_str!("fn_vectors/006d0b60.vec"), "0x006d0b60", 22, 2, |h, r| pose_reset(h, r));
 }
 
 /// `0x6D1620` (`eax` = the record).
 #[test]
-fn fn_006d1620_pose_defaults() {
+fn fn_006d1620_record_bytes_and_packer_calls_only() {
     check_record_function(include_str!("fn_vectors/006d1620.vec"), "0x006d1620", 22, 2, |h, r| pose_defaults(h, r));
 }
