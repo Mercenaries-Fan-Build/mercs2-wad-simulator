@@ -1,0 +1,119 @@
+# 0x689F20 (205 bytes): `action_fade(action, old)`, the seconds a switch to `action` fades over, `old` the action of the
+# row it leaves (0: none). Port: `spawn::action_fade`.
+#
+# Reads before writing: eax = action (every compare is `CMP EAX, imm`), ecx = old (`TEST ECX,ECX` at 0x689FC8, `CMP ECX,imm`
+# at 0x689FCE/0x689FD6). Globals, read from the image's data (not written by the function):
+#   [0x00B9854C] = 0x3E4CCCCD = 0.2   (USUAL, the default fade; read at 0x689F25)
+#   [0x00BEAAB4] = 0x3D888A48          (QUICK; read at 0x689F2D)
+# Nothing else. Calls: none. Returns: xmm0 = the fade (float). `RET` pops nothing: cdecl, no stack arguments.
+#
+# Branches (every one has a case below):
+#   action == 0x6FBE1165, 0x253FF6BB, 0x10DCCD7E, 0x57B25A1F, 0xADCED6B8, 0x8F2B12CE, 0x779C968F, 0x84847ED7,
+#     0xA43386B8, 0xC9592BE4, 0xAE7E0D1E, 0xC79E9B70, 0xED9F8EE8  -> 0.0 (XMM2 at 0x689FC2)
+#   action == 0x03CAA640, 0x3EB62604, 0x9DFC6A70, 0xD87391B3        -> QUICK (0x689FC7)
+#   any other action                                                -> USUAL (0x689FCA with XMM0 = [0xB9854C])
+#   old == 0 (0x689FE9)                                             -> 0.0, whatever the action
+#   old in {0xADCED6B8, 0xC9592BE4} and action == 0xB4DA003B (ACTION_IDLE, 0x689FDE) -> QUICK (0x689FE5)
+#   old in {0xADCED6B8, 0xC9592BE4} with another action (0x689FEC)  -> the table value above
+#   any other old (0x689FEC)                                        -> the table value above
+function: 0x00689f20
+name: action_fade
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: action, kind: int, reg: eax}
+  - {name: old, kind: int, reg: ecx}
+capture: [xmm0_lo32]
+cases:
+  # the zero set with old 0 / another action / the two old values, and the neighbours of every compared constant
+  - ["0x6FBE1165", "0"]
+  - ["0x6FBE1165", "0x12345678"]
+  - ["0x6FBE1164", "0x12345678"]
+  - ["0x6FBE1166", "0x12345678"]
+  - ["0x253FF6BB", "0"]
+  - ["0x253FF6BB", "0x12345678"]
+  - ["0x253FF6BA", "0x12345678"]
+  - ["0x253FF6BC", "0x12345678"]
+  - ["0x10DCCD7E", "0"]
+  - ["0x10DCCD7E", "0x12345678"]
+  - ["0x10DCCD7D", "0x12345678"]
+  - ["0x10DCCD7F", "0x12345678"]
+  - ["0x57B25A1F", "0"]
+  - ["0x57B25A1F", "0x12345678"]
+  - ["0x57B25A1E", "0x12345678"]
+  - ["0x57B25A20", "0x12345678"]
+  - ["0xADCED6B8", "0"]
+  - ["0xADCED6B8", "0x12345678"]
+  - ["0xADCED6B8", "0xADCED6B8"]
+  - ["0xADCED6B8", "0xC9592BE4"]
+  - ["0xADCED6B7", "0x12345678"]
+  - ["0xADCED6B9", "0x12345678"]
+  - ["0x8F2B12CE", "0"]
+  - ["0x8F2B12CE", "0x12345678"]
+  - ["0x8F2B12CD", "0x12345678"]
+  - ["0x8F2B12CF", "0x12345678"]
+  - ["0x779C968F", "0"]
+  - ["0x779C968F", "0x12345678"]
+  - ["0x779C968E", "0x12345678"]
+  - ["0x779C9690", "0x12345678"]
+  - ["0x84847ED7", "0"]
+  - ["0x84847ED7", "0x12345678"]
+  - ["0x84847ED6", "0x12345678"]
+  - ["0x84847ED8", "0x12345678"]
+  - ["0xA43386B8", "0"]
+  - ["0xA43386B8", "0x12345678"]
+  - ["0xA43386B7", "0x12345678"]
+  - ["0xA43386B9", "0x12345678"]
+  - ["0xC9592BE4", "0"]
+  - ["0xC9592BE4", "0x12345678"]
+  - ["0xC9592BE4", "0xADCED6B8"]
+  - ["0xC9592BE4", "0xC9592BE4"]
+  - ["0xC9592BE3", "0x12345678"]
+  - ["0xC9592BE5", "0x12345678"]
+  - ["0xAE7E0D1E", "0"]
+  - ["0xAE7E0D1E", "0x12345678"]
+  - ["0xAE7E0D1D", "0x12345678"]
+  - ["0xAE7E0D1F", "0x12345678"]
+  - ["0xC79E9B70", "0"]
+  - ["0xC79E9B70", "0x12345678"]
+  - ["0xC79E9B6F", "0x12345678"]
+  - ["0xC79E9B71", "0x12345678"]
+  - ["0xED9F8EE8", "0"]
+  - ["0xED9F8EE8", "0x12345678"]
+  - ["0xED9F8EE7", "0x12345678"]
+  - ["0xED9F8EE9", "0x12345678"]
+  # the QUICK set
+  - ["0x03CAA640", "0"]
+  - ["0x03CAA640", "0x12345678"]
+  - ["0x03CAA63F", "0x12345678"]
+  - ["0x03CAA641", "0x12345678"]
+  - ["0x3EB62604", "0"]
+  - ["0x3EB62604", "0x12345678"]
+  - ["0x3EB62603", "0x12345678"]
+  - ["0x3EB62605", "0x12345678"]
+  - ["0x9DFC6A70", "0"]
+  - ["0x9DFC6A70", "0x12345678"]
+  - ["0x9DFC6A6F", "0x12345678"]
+  - ["0x9DFC6A71", "0x12345678"]
+  - ["0xD87391B3", "0"]
+  - ["0xD87391B3", "0x12345678"]
+  - ["0xD87391B2", "0x12345678"]
+  - ["0xD87391B4", "0x12345678"]
+  # ACTION_IDLE as the action, leaving the two old actions (QUICK) and others
+  - ["0xB4DA003B", "0"]
+  - ["0xB4DA003B", "0xADCED6B8"]
+  - ["0xB4DA003B", "0xC9592BE4"]
+  - ["0xB4DA003B", "0x12345678"]
+  - ["0xB4DA003A", "0xADCED6B8"]
+  - ["0xB4DA003C", "0xC9592BE4"]
+  # an other action (USUAL) with each old
+  - ["0x12345678", "0"]
+  - ["0x12345678", "0xADCED6B8"]
+  - ["0x12345678", "0xC9592BE4"]
+  - ["0x12345678", "0x12345678"]
+  - ["0", "0"]
+  - ["0", "0x12345678"]
+  - ["0xFFFFFFFF", "0"]
+  - ["0xFFFFFFFF", "0xFFFFFFFF"]
+generate: {seed: 7, count: 300, edges: true}
