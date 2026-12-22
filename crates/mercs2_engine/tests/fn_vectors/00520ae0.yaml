@@ -1,0 +1,53 @@
+# 0x520AE0: the link-event queue's subscribe (`SubscriberQueue::<Link>::subscribe`, subscriber_queue.rs:50), reached
+# through 0x4066C0 (`jmp [0x2459684]`). Pass-2 spec.
+# Disassembly (ghidra_disassemble pc-v10, 31 instructions):
+#   8B 15 64 A5 1C 01  MOV EDX,[0x011CA564]    EDX = the link queue's subscriber mask (a word, the low 16 bits used)
+#   FF 0D 43 37 4F 02  DEC [0x024F3743]        a SecuROM word counter: zero jumps to 0x606104, which sets it 0x160
+#   0F 84 .. JZ 0x606104                      and comes back to 0x520AF2
+#   B9 01 00 00 00     MOV ECX,1               the bit tried
+#   33 C0              XOR EAX,EAX
+#   56                 PUSH ESI
+#   FF 0D 49 37 4F 02  DEC [0x024F3749]        a second counter: zero jumps to 0x655DEA, which sets it 0x291
+#   0F 84 .. JZ 0x655DEA                      and comes back to 0x520B08
+#   8B F2              MOV ESI,EDX
+#   23 F1              AND ESI,ECX             the bit is in the mask?
+#   66 85 F6           TEST SI,SI ; JZ 0x520B1F take it
+#   83 C0 01 ; 03 C9 ; 83 F8 10 ; 7C E1          k+1, bit<<1, loop while k < 16
+#   XOR EAX,EAX ; POP ESI ; RET                 full: 0
+#   0x520B1F: OR [0x011CA564],CX ; NOT EAX ; POP ESI ; RET   take: the bit set in memory, answers ~k
+# Reads: the mask word 0x011CA564 and the counters 0x024F3743 / 0x024F3749 (their zero arms are the reloads).
+# Writes: the mask word (bit k set), the two counters (decremented, or reloaded when they reach zero), eax = ~k or 0.
+# The port models no counters (subscriber_queue.rs:25-27, the module doc: "no queue state"), so the counters' bytes
+# are captured but not compared; the mask and eax are compared. The counters are set to 1 in some cases so that the
+# reload arms are reached.
+function: 0x00520ae0
+name: fn_00520ae0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: mask, kind: global, address: 0x011CA564, size: 2, fields: [{name: m, offset: 0, kind: u16}]}
+  - {name: c1, kind: global, address: 0x024F3743, size: 4, fields: [{name: v, offset: 0, kind: int}]}
+  - {name: c2, kind: global, address: 0x024F3749, size: 4, fields: [{name: v, offset: 0, kind: int}]}
+capture: [eax, "mem:0x011CA564:2", "mem:0x024F3743:4", "mem:0x024F3749:4"]
+cases:
+  # one case per lowest clear bit k = 0..15 (mask (1<<k)-1), and the full mask; counters at 1 reach their reloads
+  - {mask: {m: 0}, c1: {v: 1}, c2: {v: 1}}
+  - {mask: {m: 1}, c1: {v: 9}, c2: {v: 1}}
+  - {mask: {m: 3}, c1: {v: 1}, c2: {v: 2}}
+  - {mask: {m: 7}, c1: {v: 5}, c2: {v: 3}}
+  - {mask: {m: 15}, c1: {v: 2}, c2: {v: 4}}
+  - {mask: {m: 31}, c1: {v: 0}, c2: {v: 0}}
+  - {mask: {m: 63}, c1: {v: 3}, c2: {v: 3}}
+  - {mask: {m: 127}, c1: {v: 1}, c2: {v: 7}}
+  - {mask: {m: 255}, c1: {v: 4}, c2: {v: 1}}
+  - {mask: {m: 511}, c1: {v: 6}, c2: {v: 6}}
+  - {mask: {m: 1023}, c1: {v: 1}, c2: {v: 1}}
+  - {mask: {m: 2047}, c1: {v: 8}, c2: {v: 9}}
+  - {mask: {m: 4095}, c1: {v: 2}, c2: {v: 2}}
+  - {mask: {m: 8191}, c1: {v: 3}, c2: {v: 1}}
+  - {mask: {m: 16383}, c1: {v: 5}, c2: {v: 5}}
+  - {mask: {m: 32767}, c1: {v: 1}, c2: {v: 7}}
+  - {mask: {m: 65535}, c1: {v: 5}, c2: {v: 5}}
+  - {mask: {m: 32768}, c1: {v: 0}, c2: {v: 0}}
+  - {mask: {m: 65534}, c1: {v: 3}, c2: {v: 3}}
+generate: {seed: 1, count: 300, edges: true}
