@@ -169,7 +169,8 @@ impl BoundarySet {
         false
     }
 
-    /// `0x6A4AB0`: both counts to 0.
+    /// `0x6A4AB0`: both counts to 0 (slot 0 of each list takes the default record, key 0 here: [`RegionList::key_at`]).
+    /// Whether the clients are told first is [`clear_tells_clients`].
     pub fn clear(&mut self) {
         self.inclusion.records.clear();
         self.exclusion.records.clear();
@@ -195,6 +196,47 @@ impl BoundarySet {
     pub fn included(&self, x: f32, z: f32) -> bool {
         self.inclusion.records.iter().any(|r| region_holds(r, x, z))
     }
+
+    /// `0x6A56A0(player, place, out)`: the nearest point of the regions to `at`, with its distance. The distance starts
+    /// at `f32::MAX` (`[0xBEA9AC]`). Each inclusion region of kind 2 or 4, and each exclusion region that holds `at`
+    /// (`0x45EBB0`), gives its nearest point and distance (`nearest`, the exe's `0x45EDA0(place, shape, &point)`); one
+    /// replaces the best when `best > distance` (`comiss; jbe`, so a NaN never does). The point is `None` while none has.
+    pub fn nearest_boundary_point<F>(&self, at: [f32; 3], mut nearest: F) -> (f32, Option<[f32; 3]>)
+    where
+        F: FnMut(&Region, [f32; 3]) -> (f32, [f32; 3]),
+    {
+        let mut best = f32::MAX;
+        let mut point = None;
+        let inclusion = self.inclusion.records.iter().filter(|r| r.shape.kind_ok());
+        let exclusion = self.exclusion.records.iter().filter(|r| region_holds(r, at[0], at[2]));
+        for r in inclusion.chain(exclusion) {
+            let (distance, p) = nearest(r, at);
+            if best > distance {
+                best = distance;
+                point = Some(p);
+            }
+        }
+        (best, point)
+    }
+
+    /// `0x6A5650(player, out)`: [`Self::nearest_boundary_point`] from the character's place `at` (`0x665AF0`); a character
+    /// with no place answers `f32::MAX` (`[0xBEA9AC]`, `0x6A5681`) and no point.
+    pub fn nearest_point_to_character<F>(&self, at: Option<[f32; 3]>, nearest: F) -> (f32, Option<[f32; 3]>)
+    where
+        F: FnMut(&Region, [f32; 3]) -> (f32, [f32; 3]),
+    {
+        match at {
+            Some(at) => self.nearest_boundary_point(at, nearest),
+            None => (f32::MAX, None),
+        }
+    }
+}
+
+/// `0x6A4AB0`'s notice (`0x6A4AB0..0x6A4ACE`): the clients are told (`0x700AB0`, each of the 64 client slots through its
+/// vtable `+0x14`) before the lists are emptied, when this machine is the server (`DAT_00DFBD78`), the player is joined and
+/// not remote (`+0x30` not -1, `+0x58` 0) and the session object `[0x11761A0]` exists.
+pub fn clear_tells_clients(p: &PlayerObject, authority: NetAuthority, session_present: bool) -> bool {
+    authority.is_server() && p.is_joined() && !p.remote && session_present
 }
 
 /// `Player.IsBoundaryDeath(uCharacter)` (`0x005DD040`), on the player `FUN_006CDB70` finds for the character: true when
@@ -279,14 +321,24 @@ fn inside(p: &mut PlayerObject, callbacks: &mut CallbackRegistry, acts: &mut Vec
 fn outside(p: &mut PlayerObject, dt: f32, callbacks: &mut CallbackRegistry, acts: &mut Vec<BoundaryAct>) {
     p.boundary_out = true;
     p.boundary.out_of_bounds = true;
-    // `comiss` both ways, so a NaN passes, as `clamp` passes it.
-    let opacity = (p.boundary_time * EFFECT_SCALE).clamp(EFFECT_MIN, EFFECT_MAX);
-    acts.push(BoundaryAct::Effect { out: true, opacity });
+    out_effect(p, acts);
+    report_edges(p, callbacks);
+    step_timer(p, dt, acts);
+}
+
+/// `0x6A4FC0`'s opacity (`0x6A4FC1..0x6A4FF8`): the time out times [`EFFECT_SCALE`], no less than [`EFFECT_MIN`] and no
+/// more than [`EFFECT_MAX`]. Both `comiss` are unordered for a NaN, so a NaN passes, as `clamp` passes it.
+pub fn effect_opacity(time_out: f32) -> f32 {
+    (time_out * EFFECT_SCALE).clamp(EFFECT_MIN, EFFECT_MAX)
+}
+
+/// `0x6A4FC0(player)`: `MrxUtil.SetBoundaryEffect(true, opacity)` (`0x6A5077`), then, for a player whose `+0x24` is above
+/// 0 (signed, `0x6A507C`), the push of its vehicle.
+fn out_effect(p: &PlayerObject, acts: &mut Vec<BoundaryAct>) {
+    acts.push(BoundaryAct::Effect { out: true, opacity: effect_opacity(p.boundary_time) });
     if p.control_source as i64 > 0 {
         acts.push(BoundaryAct::VehiclePush);
     }
-    report_edges(p, callbacks);
-    step_timer(p, dt, acts);
 }
 
 /// `0x6A4F20`: the time out grows by `dt`; one step a call, each when the time is past its bound (`comiss; jbe`):
@@ -329,9 +381,7 @@ pub fn boundary_tick(
         return acts;
     }
     let (x, z) = (at[0], at[2]);
-    if set.excluded(x, z) {
-        outside(p, dt, callbacks, &mut acts);
-    } else if !set.inclusion.is_empty() {
+    if !exclusion_tick(p, set, (x, z), dt, callbacks, &mut acts) && !set.inclusion.is_empty() {
         if set.included(x, z) {
             inside(p, callbacks, &mut acts);
         } else {
@@ -339,6 +389,23 @@ pub fn boundary_tick(
         }
     }
     acts
+}
+
+/// `0x6A4B20(player, place, dt)`: an exclusion region holds the place ([`BoundarySet::excluded`]): the player is out
+/// ([`outside`]) and the answer is true.
+fn exclusion_tick(
+    p: &mut PlayerObject,
+    set: &BoundarySet,
+    at: (f32, f32),
+    dt: f32,
+    callbacks: &mut CallbackRegistry,
+    acts: &mut Vec<BoundaryAct>,
+) -> bool {
+    if !set.excluded(at.0, at.1) {
+        return false;
+    }
+    outside(p, dt, callbacks, acts);
+    true
 }
 
 /// `0x6A0770`'s other branch (`0x6A0A90..0x6A0B1B`), with the boundaries off (`[0xCF281A]` 0): a camera still out
@@ -354,6 +421,18 @@ pub fn set_out_boundary(p: &mut PlayerObject, on: bool) -> Option<BoundaryAct> {
     let owed = p.boundary.out_of_bounds != on && !on;
     p.boundary.out_of_bounds = on;
     owed.then_some(BoundaryAct::Effect { out: false, opacity: 0.0 })
+}
+
+/// `0x6A5390` (`eax` = the source camera object, the stack argument the player; the caller is `0x6A1CD0`, at `0x6A1E6A`):
+/// a source camera whose kind (`[[source]+0x2C]`, `source.0`) is not 4 gives its out byte (`+0x4F5`, `source.1`) to the
+/// player's own camera (`+0x08`, `has_camera`), as [`set_out_boundary`] does: clearing a set byte owes the camera's
+/// `SetBoundaryEffect(false, 0)`, the act returned.
+pub fn adopt_camera_out(p: &mut PlayerObject, has_camera: bool, source: Option<(u32, bool)>) -> Option<BoundaryAct> {
+    let (kind, out) = source?;
+    if kind == 4 || !has_camera {
+        return None;
+    }
+    set_out_boundary(p, out)
 }
 
 #[cfg(test)]
@@ -690,5 +769,532 @@ mod fn_vectors {
         }
         assert!(compared > 0, "the vectors file has rows");
         assert!(effects >= 20 && effects + 20 <= compared, "both paths are reached: {effects} of {compared} rows call the effect");
+    }
+}
+
+/// The vectors tests of ap_player_boundary: `0x6A4AB0`, `0x6A4DD0` and `0x6A4FC0`. Each reads the vectors file the harness
+/// wrote for its spec in `tests/fn_vectors/` and compares the port's item with every captured word.
+#[cfg(test)]
+mod fn_vectors_ap_player_boundary {
+    use super::*;
+    use crate::object::BoundaryState;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+    const KEYS: [u32; 3] = [0x00BC_E1D8, 0x00BC_E1E8, 0x00BC_E1F8];
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    fn word_at(block: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes(block[off..off + 4].try_into().expect("a word is 4 bytes"))
+    }
+
+    fn put(block: &mut [u8], off: usize, w: u32) {
+        block[off..off + 4].copy_from_slice(&w.to_le_bytes());
+    }
+
+    /// An act as bits, so that a NaN opacity compares by its bits.
+    fn key(a: &BoundaryAct) -> (u8, u32, u32) {
+        match a {
+            BoundaryAct::Effect { out, opacity } => (0, u32::from(*out), opacity.to_bits()),
+            BoundaryAct::VehiclePush => (1, 0, 0),
+            BoundaryAct::Message(m) => (2, OUT_MESSAGES.iter().position(|o| o == m).map_or(99, |i| i as u32), 0),
+            BoundaryAct::Death => (3, 0, 0),
+        }
+    }
+
+    /// The blocks the exe's `lua_State` / stack leave after `SetBoundaryEffect(out, opacity)`: the top at base + 16, the
+    /// recorder words at `L+0x20..+0x2C` (module hash, name pointer, argument count, called) and the two pushed values.
+    fn expect_effect(l_in: &[u8], stk_in: &[u8], out: bool, opacity: f32) -> (Vec<u8>, Vec<u8>) {
+        let mut l = l_in.to_vec();
+        let mut stk = stk_in.to_vec();
+        put(&mut l, 8, word_at(l_in, 12) + 16);
+        for (i, w) in [0xA839_5434u32, 0x00BB_55DC, 2, 1].iter().enumerate() {
+            put(&mut l, 0x20 + 4 * i, *w);
+        }
+        for (i, w) in [u32::from(out), 1, opacity.to_bits(), 3].iter().enumerate() {
+            put(&mut stk, 4 * i, *w);
+        }
+        (l, stk)
+    }
+
+    fn seat_of(player: &[u8]) -> u64 {
+        i64::from(word_at(player, 0x24) as i32) as u64
+    }
+
+    /// `0x006A4FC0`, the effect and the push's gate, every row. The vehicle push itself (after the lookup `0x648D80`, which
+    /// the spec's recorder answers with -1) is not compared: the rows with a seat above 0 end at that `jl`.
+    #[test]
+    fn fn_006a4fc0_effect_and_push_gate() {
+        let v = load(include_str!("../tests/fn_vectors/006a4fc0.vec"), "0x006a4fc0");
+        let (mut pushes, mut plain, mut nan) = (0, 0, 0);
+        for c in v.cases.iter() {
+            assert_eq!(c.end, End::Returned, "every row returns, case {}", c.index);
+            // The inputs in the spec's order: player, script, gscript, L, ci, stk.
+            let (player_in, l_in, stk_in) = (&c.inputs[0], &c.inputs[3], &c.inputs[5]);
+            let p = PlayerObject {
+                boundary_time: f32::from_bits(word_at(player_in, 104)),
+                control_source: seat_of(player_in),
+                ..PlayerObject::default()
+            };
+            let mut acts = Vec::new();
+            out_effect(&p, &mut acts);
+            let Some(BoundaryAct::Effect { out: true, opacity }) = acts.first().cloned() else { panic!("the first act is the effect, case {}", c.index) };
+            let (l_exp, stk_exp) = expect_effect(l_in, stk_in, true, opacity);
+            assert_eq!(&c.outputs[1], &l_exp, "the whole lua_State block, case {}", c.index);
+            assert_eq!(&c.outputs[2], &stk_exp, "the whole Lua stack (the opacity pushed), case {}", c.index);
+            // The lookup's recorder wrote player+0x3A0 exactly when the exe reached the push.
+            let reached = word_at(&c.outputs[0], 0x3A0) == 1;
+            assert_eq!(acts.len(), 1 + usize::from(reached), "the push act follows the lookup, case {}", c.index);
+            assert_eq!(acts.get(1).map(key), reached.then_some(key(&BoundaryAct::VehiclePush)), "the push act, case {}", c.index);
+            let mut player_exp = player_in.clone();
+            put(&mut player_exp, 0x3A0, u32::from(reached));
+            assert_eq!(&c.outputs[0], &player_exp, "the whole player block, case {}", c.index);
+            pushes += usize::from(reached);
+            plain += usize::from(!reached);
+            nan += usize::from(opacity.is_nan());
+        }
+        assert!(pushes >= 5 && plain >= 20 && nan >= 1, "both gates and a NaN are reached: {pushes} {plain} {nan}");
+    }
+
+    /// `0x006A4DD0` (`outside`), every row: the player's out flag, the camera's out byte, the effect and the vehicle gate of
+    /// `0x6A4FC0`, the timer step of `0x6A4F20` with its message or death call. The callback at `+0x380` is kept 0 by the
+    /// spec, so `report_edges` is compared only in its early return. The vehicle push is not compared (see above).
+    #[test]
+    fn fn_006a4dd0_outside() {
+        let v = load(include_str!("../tests/fn_vectors/006a4dd0.vec"), "0x006a4dd0");
+        let (mut compared, mut messages, mut deaths, mut pushes) = (0, 0, 0, 0);
+        for c in v.cases.iter() {
+            assert_eq!(c.end, End::Returned, "every row returns, case {}", c.index);
+            compared += 1;
+            // The inputs in the spec's order: player, dt, cam, script, gscript, L, ci, stk.
+            let (player_in, cam_in, l_in, stk_in) = (&c.inputs[0], &c.inputs[2], &c.inputs[5], &c.inputs[7]);
+            let mut p = PlayerObject {
+                mode: PlayerMode(player_in[102]),
+                boundary_time: f32::from_bits(word_at(player_in, 104)),
+                boundary_out: player_in[101] != 0,
+                boundary_reported: (player_in[904] != 0, player_in[905] != 0),
+                control_source: seat_of(player_in),
+                boundary: BoundaryState { out_of_bounds: cam_in[1269] != 0, in_warning_zone: cam_in[1271] != 0 },
+                ..PlayerObject::default()
+            };
+            let mut callbacks = CallbackRegistry::default();
+            let mut acts = Vec::new();
+            outside(&mut p, c.input_f32(1), &mut callbacks, &mut acts);
+            let (player_out, cam_out, l_out, stk_out) = (&c.outputs[0], &c.outputs[1], &c.outputs[2], &c.outputs[3]);
+            let Some(BoundaryAct::Effect { out: true, opacity }) = acts.first().cloned() else { panic!("the first act is the effect, case {}", c.index) };
+            // The exe's acts, from what its recorders kept: the vehicle lookup flag (+0x3A0), the message key pointer (+0x70)
+            // and the death call (+0x74 argument, +0x78 flag).
+            let mut exe_acts = vec![BoundaryAct::Effect { out: true, opacity }];
+            let reached = word_at(player_out, 0x3A0) == 1;
+            if reached {
+                exe_acts.push(BoundaryAct::VehiclePush);
+                pushes += 1;
+            }
+            let (key_ptr, death_arg, death_called) = (word_at(player_out, 0x70), word_at(player_out, 0x74), word_at(player_out, 0x78));
+            if death_called == 1 {
+                assert_eq!((key_ptr, death_arg), (0, 0), "the death was given the player, case {}", c.index);
+                exe_acts.push(BoundaryAct::Death);
+                deaths += 1;
+            } else {
+                assert_eq!((death_arg, death_called), (0, 0), "no death call, case {}", c.index);
+                if let Some(i) = KEYS.iter().position(|&k| k == key_ptr) {
+                    let s = &c.outputs[4 + i];
+                    let text = std::str::from_utf8(&s[..s.iter().position(|&b| b == 0).expect("a NUL ends the key")]).expect("the key is ASCII");
+                    exe_acts.push(BoundaryAct::Message(OUT_MESSAGES.iter().find(|m| **m == text).expect("a key the port has")));
+                    messages += 1;
+                } else {
+                    assert_eq!(key_ptr, 0, "no message call, case {}", c.index);
+                }
+            }
+            let port_keys: Vec<_> = acts.iter().map(key).collect();
+            let exe_keys: Vec<_> = exe_acts.iter().map(key).collect();
+            assert_eq!(port_keys, exe_keys, "the acts in order, case {}", c.index);
+            let (l_exp, stk_exp) = expect_effect(l_in, stk_in, true, opacity);
+            assert_eq!(l_out, &l_exp, "the whole lua_State block, case {}", c.index);
+            assert_eq!(stk_out, &stk_exp, "the whole Lua stack, case {}", c.index);
+            let mut player_exp = player_in.clone();
+            player_exp[101] = u8::from(p.boundary_out);
+            player_exp[102] = p.mode.0;
+            put(&mut player_exp, 104, p.boundary_time.to_bits());
+            put(&mut player_exp, 0x3A0, u32::from(reached));
+            match exe_acts.last() {
+                Some(BoundaryAct::Message(m)) => put(&mut player_exp, 0x70, KEYS[OUT_MESSAGES.iter().position(|o| o == m).expect("a known message")]),
+                Some(BoundaryAct::Death) => put(&mut player_exp, 0x78, 1),
+                _ => {}
+            }
+            assert_eq!(player_out, &player_exp, "the whole player block, case {}", c.index);
+            let mut cam_exp = cam_in.clone();
+            cam_exp[1269] = u8::from(p.boundary.out_of_bounds);
+            assert_eq!(cam_out, &cam_exp, "the whole camera block, case {}", c.index);
+        }
+        assert!(compared > 0, "the vectors file has rows");
+        assert!(messages >= 3 && deaths >= 2 && pushes >= 3, "the steps and the gate are reached: {messages} messages, {deaths} deaths, {pushes} pushes");
+    }
+
+    /// `0x006A4AB0`, the lists emptied (`BoundarySet::clear`) and the clients' notice (`clear_tells_clients`), every row.
+    /// Slot 0's default record is compared as the exe leaves it (the spec keeps the default records 0, which is what the
+    /// port reads past a count); the shape word of slot 0 is not held by the port.
+    #[test]
+    fn fn_006a4ab0_clear_and_notice() {
+        let v = load(include_str!("../tests/fn_vectors/006a4ab0.vec"), "0x006a4ab0");
+        let (mut told, mut silent) = (0, 0);
+        for c in v.cases.iter() {
+            assert_eq!(c.end, End::Returned, "every row returns, case {}", c.index);
+            // The inputs in the spec's order: player, server, session.
+            let (player_in, server, session) = (&c.inputs[0], word_at(&c.inputs[1], 0), word_at(&c.inputs[2], 0));
+            let mut set = BoundarySet::default();
+            for i in 0..word_at(player_in, 0x2E8) as usize {
+                assert!(set.push(word_at(player_in, 0x260 + 8 * i), LineShape::place(2, &[[0.0, 0.0]], 0.0, 0.0), false), "inclusion record {i} fits");
+            }
+            for i in 0..word_at(player_in, 0x378) as usize {
+                assert!(set.push(word_at(player_in, 0x2F0 + 8 * i), LineShape::place(2, &[[0.0, 0.0]], 0.0, 0.0), true), "exclusion record {i} fits");
+            }
+            let p = PlayerObject { viewport: word_at(player_in, 0x30) as i32, remote: player_in[0x58] != 0, ..PlayerObject::default() };
+            let authority = if server & 0xFF != 0 { NetAuthority::Server } else { NetAuthority::Standalone };
+            let tells = clear_tells_clients(&p, authority, session != 0);
+            set.clear();
+            let out = &c.outputs[0];
+            assert_eq!(word_at(out, 0x2E8) as usize, set.inclusion.len(), "the inclusion count, case {}", c.index);
+            assert_eq!(word_at(out, 0x378) as usize, set.exclusion.len(), "the exclusion count, case {}", c.index);
+            assert_eq!(word_at(out, 0x260), set.inclusion.key_at(0), "the inclusion slot 0 key, case {}", c.index);
+            assert_eq!(word_at(out, 0x2F0), set.exclusion.key_at(0), "the exclusion slot 0 key, case {}", c.index);
+            let mut exp = player_in.clone();
+            for off in [0x260, 0x264, 0x2E8, 0x2F0, 0x2F4, 0x378] {
+                put(&mut exp, off, 0);
+            }
+            assert_eq!(out, &exp, "the whole player block, case {}", c.index);
+            // `calls`: a u32 count, then per call the stub index, the return address and the argument word.
+            let calls = &c.outputs[1];
+            let n = word_at(calls, 0);
+            assert_eq!(n == 1, tells, "the notice 0x700AB0 is called exactly when the port says, case {}", c.index);
+            assert!(n <= 1, "at most one notice, case {}", c.index);
+            if n == 1 {
+                assert_eq!(word_at(calls, 12), session, "the notice is given the session object, case {}", c.index);
+                told += 1;
+            } else {
+                silent += 1;
+            }
+        }
+        assert!(told >= 3 && silent >= 20, "both outcomes are reached: {told} told, {silent} silent");
+    }
+
+    /// The acts the exe made, from what its recorders kept: the effect (the `lua_State` recorder's called word `+0x2C`,
+    /// the two values it left on the Lua stack), the vehicle lookup flag (`+0x3A0`), the message key pointer (`+0x70`) and
+    /// the death call (`+0x74` argument, `+0x78` flag).
+    fn exe_acts(player_out: &[u8], l_out: &[u8], stk_out: &[u8], strings: [&[u8]; 3]) -> Vec<BoundaryAct> {
+        let mut acts = Vec::new();
+        if word_at(l_out, 0x2C) == 1 {
+            acts.push(BoundaryAct::Effect { out: word_at(stk_out, 0) != 0, opacity: f32::from_bits(word_at(stk_out, 8)) });
+        }
+        if word_at(player_out, 0x3A0) == 1 {
+            acts.push(BoundaryAct::VehiclePush);
+        }
+        let (key_ptr, death_arg, death_called) = (word_at(player_out, 0x70), word_at(player_out, 0x74), word_at(player_out, 0x78));
+        if death_called == 1 {
+            assert_eq!((key_ptr, death_arg), (0, 0), "the death was given the player");
+            acts.push(BoundaryAct::Death);
+        } else {
+            assert_eq!((death_arg, death_called), (0, 0), "no death call");
+            if let Some(i) = KEYS.iter().position(|&k| k == key_ptr) {
+                let s = strings[i];
+                let text = std::str::from_utf8(&s[..s.iter().position(|&b| b == 0).expect("a NUL ends the key")]).expect("the key is ASCII");
+                acts.push(BoundaryAct::Message(OUT_MESSAGES.iter().find(|m| **m == text).expect("a key the port has")));
+            } else {
+                assert_eq!(key_ptr, 0, "no message call");
+            }
+        }
+        acts
+    }
+
+    /// The whole blocks after `acts` and the player `p`: each input with only the bytes the port writes replaced.
+    fn compare(index: u32, p: &PlayerObject, acts: &[BoundaryAct], ins: [&[u8]; 4], outs: [&[u8]; 4], strings: [&[u8]; 3]) {
+        let [player_in, cam_in, l_in, stk_in] = ins;
+        let [player_out, cam_out, l_out, stk_out] = outs;
+        let exe = exe_acts(player_out, l_out, stk_out, strings);
+        let port_keys: Vec<_> = acts.iter().map(key).collect();
+        let exe_keys: Vec<_> = exe.iter().map(key).collect();
+        assert_eq!(port_keys, exe_keys, "the acts in order, case {index}");
+        let (mut l_exp, mut stk_exp) = (l_in.to_vec(), stk_in.to_vec());
+        if let Some(BoundaryAct::Effect { out, opacity }) = acts.first() {
+            (l_exp, stk_exp) = expect_effect(l_in, stk_in, *out, *opacity);
+        }
+        assert_eq!(l_out, &l_exp[..], "the whole lua_State block, case {index}");
+        assert_eq!(stk_out, &stk_exp[..], "the whole Lua stack, case {index}");
+        let mut player_exp = player_in.to_vec();
+        player_exp[101] = u8::from(p.boundary_out);
+        player_exp[102] = p.mode.0;
+        put(&mut player_exp, 104, p.boundary_time.to_bits());
+        put(&mut player_exp, 0x3A0, u32::from(acts.contains(&BoundaryAct::VehiclePush)));
+        match acts.last() {
+            Some(BoundaryAct::Message(m)) => put(&mut player_exp, 0x70, KEYS[OUT_MESSAGES.iter().position(|o| o == m).expect("a known message")]),
+            Some(BoundaryAct::Death) => put(&mut player_exp, 0x78, 1),
+            _ => {}
+        }
+        assert_eq!(player_out, &player_exp[..], "the whole player block, case {index}");
+        let mut cam_exp = cam_in.to_vec();
+        cam_exp[1269] = u8::from(p.boundary.out_of_bounds);
+        assert_eq!(cam_out, &cam_exp[..], "the whole camera block, case {index}");
+    }
+
+    /// A region as the exe's shape block gives it: the kind word `+0x14` and the byte `+0x16` the spec's region-test
+    /// recorder answers. A square round the place (0.5, 0.5) and the origin holds them, one far away holds neither.
+    fn region(key: u32, shape: &[u8], at: (f32, f32)) -> Region {
+        let kind = u16::from_le_bytes([shape[0x14], shape[0x15]]);
+        let square = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+        let (cx, cz) = if shape[0x16] != 0 { (0.0, 0.0) } else { (10.0, 10.0) };
+        let r = Region { key, shape: LineShape::place(kind, &square, cx, cz) };
+        assert_eq!(r.shape.holds(at.0, at.1), shape[0x16] != 0, "the port's region test agrees with the recorder's byte");
+        r
+    }
+
+    /// `0x006A4B20` (the exclusion walk and the out it runs), every row. The region test `0x45EBB0` is replaced in the
+    /// spec by a recorder that answers the shape's byte; a null shape is not generated (the port's `Region` always has
+    /// one). Rows with a count below 0 (the exe walks nothing) are the port's empty list.
+    #[test]
+    fn fn_006a4b20_exclusion_then_out() {
+        let v = load(include_str!("../tests/fn_vectors/006a4b20.vec"), "0x006a4b20");
+        let (mut outs, mut nones) = (0, 0);
+        for c in v.cases.iter() {
+            assert_eq!(c.end, End::Returned, "every row returns, case {}", c.index);
+            // The inputs in the spec's order: player, place, dt, cam, sx0, sx1, script, gscript, L, ci, stk.
+            let (player_in, cam_in, l_in, stk_in) = (&c.inputs[0], &c.inputs[3], &c.inputs[8], &c.inputs[10]);
+            let mut set = BoundarySet::default();
+            for i in 0..(word_at(player_in, 0x378) as i32).clamp(0, 2) as usize {
+                assert!(set.push(word_at(player_in, 0x2F0 + 8 * i), region(0, &c.inputs[4 + i], (0.5, 0.5)).shape, true), "record {i} fits");
+            }
+            let mut p = PlayerObject {
+                mode: PlayerMode(player_in[102]),
+                boundary_time: f32::from_bits(word_at(player_in, 104)),
+                boundary_out: player_in[101] != 0,
+                boundary_reported: (player_in[904] != 0, player_in[905] != 0),
+                control_source: seat_of(player_in),
+                boundary: BoundaryState { out_of_bounds: cam_in[1269] != 0, in_warning_zone: cam_in[1271] != 0 },
+                ..PlayerObject::default()
+            };
+            let mut acts = Vec::new();
+            let answer = exclusion_tick(&mut p, &set, (0.5, 0.5), c.input_f32(2), &mut CallbackRegistry::default(), &mut acts);
+            assert_eq!(word_at(&c.outputs[0], 0) & 0xFF, u32::from(answer), "al, case {}", c.index);
+            compare(
+                c.index,
+                &p,
+                &acts,
+                [player_in, cam_in, l_in, stk_in],
+                [&c.outputs[1], &c.outputs[2], &c.outputs[3], &c.outputs[4]],
+                [&c.outputs[5], &c.outputs[6], &c.outputs[7]],
+            );
+            outs += usize::from(answer);
+            nones += usize::from(!answer);
+        }
+        assert!(outs >= 8 && nones >= 6, "both answers are reached: {outs} out, {nones} not");
+    }
+
+    /// `0x006A4BB0` (`boundary_tick`), every row: the gates, the place, the exclusion walk, the inclusion walk and what
+    /// each path runs. The answer `al` is whether the player was found out (the port's out effect). The callees that
+    /// read the game's tables are replaced in the spec by recorders (the row of `0x5857E0`, the place of `0x665AF0`, the
+    /// region test `0x45EBB0`); a null shape is not generated.
+    #[test]
+    fn fn_006a4bb0_boundary_tick() {
+        let v = load(include_str!("../tests/fn_vectors/006a4bb0.vec"), "0x006a4bb0");
+        let (mut outs, mut ins, mut closed, mut idle) = (0, 0, 0, 0);
+        for c in v.cases.iter() {
+            assert_eq!(c.end, End::Returned, "every row returns, case {}", c.index);
+            // The inputs in the spec's order: player, dt, cam, si0, si1, sx0, sx1, gui, row, gguiptr, origin, script,
+            // gscript, L, ci, stk.
+            let (player_in, cam_in, gui, row, origin, l_in, stk_in) = (&c.inputs[0], &c.inputs[2], &c.inputs[7], &c.inputs[8], &c.inputs[10], &c.inputs[13], &c.inputs[15]);
+            let at = if gui[0x50] != 0 {
+                [f32::from_bits(word_at(gui, 0x54)), f32::from_bits(word_at(gui, 0x58)), f32::from_bits(word_at(gui, 0x5C))]
+            } else {
+                [f32::from_bits(word_at(origin, 0)), f32::from_bits(word_at(origin, 4)), f32::from_bits(word_at(origin, 8))]
+            };
+            let mut set = BoundarySet::default();
+            for i in 0..(word_at(player_in, 0x2E8) as usize).min(2) {
+                assert!(set.push(word_at(player_in, 0x260 + 8 * i), region(0, &c.inputs[3 + i], (at[0], at[2])).shape, false), "inclusion record {i} fits");
+            }
+            for i in 0..(word_at(player_in, 0x378) as usize).min(2) {
+                assert!(set.push(word_at(player_in, 0x2F0 + 8 * i), region(0, &c.inputs[5 + i], (at[0], at[2])).shape, true), "exclusion record {i} fits");
+            }
+            let mut p = PlayerObject {
+                viewport: word_at(player_in, 0x30) as i32,
+                remote: player_in[0x58] != 0,
+                mode: PlayerMode(player_in[102]),
+                boundary_time: f32::from_bits(word_at(player_in, 104)),
+                boundary_out: player_in[101] != 0,
+                boundary_reported: (player_in[904] != 0, player_in[905] != 0),
+                control_source: seat_of(player_in),
+                boundary: BoundaryState { out_of_bounds: cam_in[1269] != 0, in_warning_zone: cam_in[1271] != 0 },
+                ..PlayerObject::default()
+            };
+            let gates = BoundaryGates {
+                gui_byte: gui[0x30] != 0,
+                in_game: word_at(player_in, 0x450) == 0x57B5_E35A,
+                invincible: if word_at(gui, 0x40) != 0 { u16::from_le_bytes([row[2], row[3]]) } else { 0 },
+            };
+            let acts = boundary_tick(&mut p, &set, gates, at, c.input_f32(1), &mut CallbackRegistry::default());
+            let found_out = acts.iter().any(|a| matches!(a, BoundaryAct::Effect { out: true, .. }));
+            assert_eq!(word_at(&c.outputs[0], 0) & 0xFF, u32::from(found_out), "al, case {}", c.index);
+            compare(
+                c.index,
+                &p,
+                &acts,
+                [player_in, cam_in, l_in, stk_in],
+                [&c.outputs[1], &c.outputs[2], &c.outputs[3], &c.outputs[4]],
+                [&c.outputs[5], &c.outputs[6], &c.outputs[7]],
+            );
+            if !gates.open(&p) {
+                closed += 1;
+            } else if found_out {
+                outs += 1;
+            } else if acts.is_empty() {
+                idle += 1;
+            } else {
+                ins += 1;
+            }
+        }
+        assert!(outs >= 8 && ins >= 3 && closed >= 8 && idle >= 3, "every path is reached: {outs} out, {ins} back inside, {closed} gated, {idle} idle");
+    }
+
+    /// `0x006A5390`, every row: the source camera's kind (a vtable method the spec keeps as code), its out byte and the
+    /// player's own camera. The port's item is [`adopt_camera_out`]; the clearing call `0x714390` is a recorded stub, the
+    /// port's act is the call. Source camera absent and player camera absent are rows.
+    #[test]
+    fn fn_006a5390_adopt_camera_out() {
+        let v = load(include_str!("../tests/fn_vectors/006a5390.vec"), "0x006a5390");
+        let (mut called, mut copied, mut skipped) = (0, 0, 0);
+        for c in v.cases.iter() {
+            assert_eq!(c.end, End::Returned, "every row returns, case {}", c.index);
+            // The inputs in the spec's order: src, player, cam, vt, code; the outputs: player, cam, calls.
+            let (src, player_in, cam_in) = (&c.inputs[0], &c.inputs[1], &c.inputs[2]);
+            let source = (src.len() >= 0x500).then(|| (word_at(src, 0x4F8), src[0x4F5] != 0));
+            let has_camera = word_at(player_in, 8) != 0;
+            let mut p = PlayerObject { boundary: BoundaryState { out_of_bounds: cam_in[0x4F5] != 0, in_warning_zone: false }, ..PlayerObject::default() };
+            let act = adopt_camera_out(&mut p, has_camera, source);
+            let n = word_at(&c.outputs[2], 0);
+            assert_eq!(n == 1, act.is_some(), "the clearing call is the port's act, case {}", c.index);
+            assert!(n <= 1, "at most one call, case {}", c.index);
+            if n == 1 {
+                assert_eq!(word_at(&c.outputs[2], 16), 0, "the call's second argument is 0, case {}", c.index);
+                assert_eq!(act, Some(BoundaryAct::Effect { out: false, opacity: 0.0 }), "the act, case {}", c.index);
+                called += 1;
+            }
+            let mut cam_exp = cam_in.clone();
+            match source {
+                Some((kind, out)) if kind != 4 && has_camera => {
+                    cam_exp[0x4F5] = u8::from(out);
+                    copied += 1;
+                }
+                _ => skipped += 1,
+            }
+            assert_eq!(p.boundary.out_of_bounds, cam_exp[0x4F5] != 0, "the port's camera byte, case {}", c.index);
+            assert_eq!(&c.outputs[1], &cam_exp, "the whole camera block, case {}", c.index);
+            assert_eq!(&c.outputs[0], player_in, "the player block is read only, case {}", c.index);
+        }
+        assert!(called >= 2 && copied >= 6 && skipped >= 3, "every path is reached: {called} calls, {copied} copies, {skipped} skips");
+    }
+
+    /// What `0x45EDA0`'s recorder in the specs gives for the shape block `s`: its distance (`+0x20`) and the point
+    /// (`+0x18`, 0, `+0x1C`). The port has no `0x45EDA0`; the test hands the port's walk the recorder's values.
+    fn recorded_nearest(s: &[u8]) -> (f32, [f32; 3]) {
+        (f32::from_bits(word_at(s, 0x20)), [f32::from_bits(word_at(s, 0x18)), 0.0, f32::from_bits(word_at(s, 0x1C))])
+    }
+
+    fn bits3(p: [f32; 3]) -> [u32; 3] {
+        p.map(f32::to_bits)
+    }
+
+    /// The out block after a walk: the three words of the point when one was written, else the input.
+    fn out_block(out_in: &[u8], point: Option<[f32; 3]>) -> Vec<u8> {
+        let mut e = out_in.to_vec();
+        if let Some(p) = point {
+            for (i, w) in bits3(p).iter().enumerate() {
+                put(&mut e, 4 * i, *w);
+            }
+        }
+        e
+    }
+
+    /// `0x006A56A0` (`BoundarySet::nearest_boundary_point`), every row. The per-region nearest point `0x45EDA0` is a
+    /// recorder in the spec (its distance and point are words of the shape block) and the port's walk is handed the same
+    /// values; the region test `0x45EBB0` is the shape's byte. A null shape is not generated.
+    #[test]
+    fn fn_006a56a0_nearest_boundary_point() {
+        let v = load(include_str!("../tests/fn_vectors/006a56a0.vec"), "0x006a56a0");
+        let (mut found, mut none, mut ties) = (0, 0, 0);
+        for c in v.cases.iter() {
+            assert_eq!(c.end, End::Returned, "every row returns, case {}", c.index);
+            // The inputs in the spec's order: player, place, out, si0, si1, sx0, sx1.
+            let (player_in, place, out_in) = (&c.inputs[0], &c.inputs[1], &c.inputs[2]);
+            let at = [f32::from_bits(word_at(place, 0)), f32::from_bits(word_at(place, 4)), f32::from_bits(word_at(place, 8))];
+            let mut set = BoundarySet::default();
+            let mut shapes: Vec<(u32, &Vec<u8>)> = Vec::new();
+            for i in 0..(word_at(player_in, 0x2E8) as usize).min(2) {
+                let key = word_at(player_in, 0x260 + 8 * i);
+                assert!(set.push(key, region(key, &c.inputs[3 + i], (at[0], at[2])).shape, false), "inclusion record {i} fits");
+                shapes.push((key, &c.inputs[3 + i]));
+            }
+            for i in 0..(word_at(player_in, 0x378) as usize).min(2) {
+                let key = word_at(player_in, 0x2F0 + 8 * i);
+                assert!(set.push(key, region(key, &c.inputs[5 + i], (at[0], at[2])).shape, true), "exclusion record {i} fits");
+                shapes.push((key, &c.inputs[5 + i]));
+            }
+            let (best, point) = set.nearest_boundary_point(at, |r, _| {
+                let (_, s) = shapes.iter().find(|(k, _)| *k == r.key).expect("a region of the set");
+                recorded_nearest(s)
+            });
+            assert_eq!(best.to_bits(), c.output_u32(0), "the distance in xmm0, case {}", c.index);
+            assert_eq!(&c.outputs[1], &out_block(out_in, point), "the whole out block, case {}", c.index);
+            if point.is_some() {
+                found += 1;
+            } else {
+                none += 1;
+            }
+            ties += usize::from(shapes.len() == 2 && recorded_nearest(shapes[0].1).0.to_bits() == recorded_nearest(shapes[1].1).0.to_bits());
+        }
+        assert!(found >= 20 && none >= 6 && ties >= 1, "both outcomes and a tie are reached: {found} found, {none} none, {ties} ties");
+    }
+
+    /// `0x006A5650` (`BoundarySet::nearest_point_to_character`), every row: the character's place from the recorder of
+    /// `0x665AF0` (a byte says whether it has one), then the walk of `0x6A56A0` run as the exe has it.
+    #[test]
+    fn fn_006a5650_nearest_point_to_character() {
+        let v = load(include_str!("../tests/fn_vectors/006a5650.vec"), "0x006a5650");
+        let (mut placed, mut unplaced) = (0, 0);
+        for c in v.cases.iter() {
+            assert_eq!(c.end, End::Returned, "every row returns, case {}", c.index);
+            // The inputs in the spec's order: player, out, si0, sx0, gui, gguiptr.
+            let (player_in, out_in, gui) = (&c.inputs[0], &c.inputs[1], &c.inputs[4]);
+            let at = [f32::from_bits(word_at(gui, 0x54)), f32::from_bits(word_at(gui, 0x58)), f32::from_bits(word_at(gui, 0x5C))];
+            let mut set = BoundarySet::default();
+            let mut shapes: Vec<(u32, &Vec<u8>)> = Vec::new();
+            if word_at(player_in, 0x2E8) != 0 {
+                let key = word_at(player_in, 0x260);
+                assert!(set.push(key, region(key, &c.inputs[2], (at[0], at[2])).shape, false), "the inclusion record fits");
+                shapes.push((key, &c.inputs[2]));
+            }
+            if word_at(player_in, 0x378) != 0 {
+                let key = word_at(player_in, 0x2F0);
+                assert!(set.push(key, region(key, &c.inputs[3], (at[0], at[2])).shape, true), "the exclusion record fits");
+                shapes.push((key, &c.inputs[3]));
+            }
+            let (best, point) = set.nearest_point_to_character((gui[0x50] != 0).then_some(at), |r, _| {
+                let (_, s) = shapes.iter().find(|(k, _)| *k == r.key).expect("a region of the set");
+                recorded_nearest(s)
+            });
+            assert_eq!(best.to_bits(), c.output_u32(0), "the distance in xmm0, case {}", c.index);
+            assert_eq!(&c.outputs[1], &out_block(out_in, point), "the whole out block, case {}", c.index);
+            if gui[0x50] != 0 {
+                placed += 1;
+            } else {
+                unplaced += 1;
+                assert_eq!(best, f32::MAX, "no place: f32::MAX, case {}", c.index);
+            }
+        }
+        assert!(placed >= 15 && unplaced >= 5, "both outcomes are reached: {placed} placed, {unplaced} not");
     }
 }
