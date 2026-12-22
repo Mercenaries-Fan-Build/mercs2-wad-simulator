@@ -126,104 +126,124 @@ pub struct PcmSource {
     doppler: f32,
     /// The wave stopped at its end.
     finished: bool,
-    /// Wave `+0x38` / `+0x3C`, the two words `0x00839290` writes; `None` until something sets them.
-    words_38: Option<[u32; 2]>,
-    /// Wave `+0x40` / `+0x44`, the two words `0x008393B0` writes.
-    words_40: Option<[u32; 2]>,
-    /// Wave `+0x50` / `+0x54`, the two words `0x008392C0` writes.
-    words_50: Option<[u32; 2]>,
-    /// Wave `+0xB0`, the float `0x008392F0` writes.
-    value_b0: Option<f32>,
-    /// Wave `+0xB4`, the float `0x00839320` writes.
-    value_b4: Option<f32>,
+    /// Wave `+0x38` / `+0x3C`, the two words `0x00839290` writes; start `[0, 0]` (`0x0083D8E7`).
+    words_38: [u32; 2],
+    /// Wave `+0x40` / `+0x44`, the two words `0x008393B0` writes; start `[0, 0]` (`0x0083D8ED`).
+    words_40: [u32; 2],
+    /// Wave `+0x50` / `+0x54`, the two words `0x008392C0` writes; start `[0, 0]` (`0x0083D8F6`).
+    words_50: [u32; 2],
+    /// Wave `+0xB0`, the float `0x008392F0` writes; start 1.0 (`0x0083D953`).
+    value_b0: f32,
+    /// Wave `+0xB4`, the float `0x00839320` writes; start 1.0 (`0x0083D95B`).
+    value_b4: f32,
+}
+
+/// The fields of the wave object the port holds, at the values the base constructor `0x0083D8C0` writes (called per
+/// pooled object from `0x00833E80`, which then sets the wave vtable `0x00BE2240`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WaveBase {
+    /// `+0x38` / `+0x3C`: 0, 0.
+    pub words_38: [u32; 2],
+    /// `+0x40` / `+0x44`: 0, 0.
+    pub words_40: [u32; 2],
+    /// `+0x50` / `+0x54`: 0, 0.
+    pub words_50: [u32; 2],
+    /// `+0xA8`, the Doppler factor: the float at `0x00B9B664` (1.0).
+    pub doppler: f32,
+    /// `+0xB0`: the float at `0x00B9B664` (1.0).
+    pub value_b0: f32,
+    /// `+0xB4`: the float at `0x00B9B664` (1.0).
+    pub value_b4: f32,
+    /// `+0xBC`, the loops left: 0.
+    pub loops: u32,
+}
+
+impl WaveBase {
+    /// `0x0083D8C0`: the values the constructor writes into the fields the port holds.
+    pub fn construct() -> WaveBase {
+        /// The float at `0x00B9B664`.
+        const ONE: f32 = 1.0;
+        WaveBase { words_38: [0, 0], words_40: [0, 0], words_50: [0, 0], doppler: ONE, value_b0: ONE, value_b4: ONE, loops: 0 }
+    }
 }
 
 impl PcmSource {
     /// Samples **already at the mixer rate**.
     pub fn new(data: Vec<i16>, channels: usize) -> PcmSource {
+        let base = WaveBase::construct();
         PcmSource {
             data: PcmData::Resident(data),
             channels: channels.max(1),
             pos: 0,
             freq: None,
             dst_rate: None,
-            loops: 0,
-            doppler: 1.0,
+            loops: base.loops,
+            doppler: base.doppler,
             finished: false,
-            words_38: None,
-            words_40: None,
-            words_50: None,
-            value_b0: None,
-            value_b4: None,
+            words_38: base.words_38,
+            words_40: base.words_40,
+            words_50: base.words_50,
+            value_b0: base.value_b0,
+            value_b4: base.value_b4,
         }
     }
 
     /// A clip that plays at `src_rate` Hz into a `dst_rate` mixer.
     pub fn with_rate(data: Vec<i16>, channels: usize, src_rate: u32, dst_rate: u32) -> PcmSource {
         PcmSource {
-            data: PcmData::Resident(data),
-            channels: channels.max(1),
-            pos: 0,
             freq: Some(src_rate),
             dst_rate: Some(dst_rate),
-            loops: 0,
-            doppler: 1.0,
-            finished: false,
-            words_38: None,
-            words_40: None,
-            words_50: None,
-            value_b0: None,
-            value_b4: None,
+            ..PcmSource::new(data, channels)
         }
     }
 
     /// Wave vtable `+0x144`, `0x00839290`: write the words at `+0x38` and `+0x3C`.
     pub fn set_words_38(&mut self, a: u32, b: u32) {
-        self.words_38 = Some([a, b]);
+        self.words_38 = [a, b];
     }
 
-    /// The words at `+0x38` / `+0x3C`, once set.
-    pub fn words_38(&self) -> Option<[u32; 2]> {
+    /// The words at `+0x38` / `+0x3C`.
+    pub fn words_38(&self) -> [u32; 2] {
         self.words_38
     }
 
     /// `0x008393B0`: write the words at `+0x40` and `+0x44`.
     pub fn set_words_40(&mut self, a: u32, b: u32) {
-        self.words_40 = Some([a, b]);
+        self.words_40 = [a, b];
     }
 
-    /// The words at `+0x40` / `+0x44`, once set.
-    pub fn words_40(&self) -> Option<[u32; 2]> {
+    /// The words at `+0x40` / `+0x44`.
+    pub fn words_40(&self) -> [u32; 2] {
         self.words_40
     }
 
     /// `0x008392C0`: write the words at `+0x50` and `+0x54`.
     pub fn set_words_50(&mut self, a: u32, b: u32) {
-        self.words_50 = Some([a, b]);
+        self.words_50 = [a, b];
     }
 
-    /// The words at `+0x50` / `+0x54`, once set.
-    pub fn words_50(&self) -> Option<[u32; 2]> {
+    /// The words at `+0x50` / `+0x54`.
+    pub fn words_50(&self) -> [u32; 2] {
         self.words_50
     }
 
     /// `0x008392F0`: write the float at `+0xB0`.
     pub fn set_value_b0(&mut self, v: f32) {
-        self.value_b0 = Some(v);
+        self.value_b0 = v;
     }
 
-    /// The float at `+0xB0`, once set.
-    pub fn value_b0(&self) -> Option<f32> {
+    /// The float at `+0xB0`.
+    pub fn value_b0(&self) -> f32 {
         self.value_b0
     }
 
     /// `0x00839320`: write the float at `+0xB4`.
     pub fn set_value_b4(&mut self, v: f32) {
-        self.value_b4 = Some(v);
+        self.value_b4 = v;
     }
 
-    /// The float at `+0xB4`, once set.
-    pub fn value_b4(&self) -> Option<f32> {
+    /// The float at `+0xB4`.
+    pub fn value_b4(&self) -> f32 {
         self.value_b4
     }
 
@@ -909,6 +929,98 @@ impl Mixer {
             self.voices.remove(&id);
         }
     }
+}
+
+/// `0x0083EF80` (`esi` = the channel count): the size in bytes of one channel's block in a streamed chunk, memoised by the
+/// exe in the table at `0x00DFE518` (slots 1 to 6 start at -1, which the vectors run with). With `n` = `4 * channels`
+/// truncated to 16 bits the value is `n + 8 * ((((63 * n + 7) >> 3) + 7) >> 3)`; 0 above 6 channels. `None` for a count
+/// of 0 or below: the exe reads the table slot at `0x00DFE518 + 4 * channels`, whose word the port does not hold (slot 0
+/// holds `0x0198DAD8` in the image, and the slots before it are other data). Its callers: `0x008393D0` (twice) and `0x00839760`.
+pub fn chunk_block_size(channels: i32) -> Option<u32> {
+    match channels {
+        i32::MIN..=0 => None,
+        1..=6 => {
+            // The exe's `& 0xFFFF` and its rounding bias for negative values (`CDQ; AND EDX,7`) do nothing for 4 to 24.
+            let n = channels as u32 * 4;
+            let a = (n * 63 + 7) >> 3;
+            let b = (a + 7) >> 3;
+            Some(n + b * 8)
+        }
+        _ => Some(0),
+    }
+}
+
+/// What `0x008393D0` writes to the record `edi` points at (`0x18` bytes), as the port holds it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ChunkGeometry {
+    /// `+0x0`: the chunk's byte count less the amount trimmed.
+    pub size: u32,
+    /// `+0x4`: the chunk header's word `+0x44`.
+    pub frames: u32,
+    /// `+0x8`: `size` per unit.
+    pub size_units: u32,
+    /// `+0xC`: `frames` per unit.
+    pub frame_units: u32,
+    /// `+0x10`: the chunk header's word `+0x48`.
+    pub extra: u32,
+    /// `+0x14`: the header's byte `+0x4C` is set and its byte `+0x4D` is clear.
+    pub flag: bool,
+}
+
+/// The words `0x008393D0` reads from the chunk header (`+0x38`, `+0x44`, `+0x48`, bytes `+0x4C` and `+0x4D`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ChunkHeader {
+    /// `+0x38`: the byte count.
+    pub bytes: u32,
+    /// `+0x44`.
+    pub frames: u32,
+    /// `+0x48`.
+    pub extra: u32,
+    /// `+0x4C`.
+    pub flag_a: u8,
+    /// `+0x4D`.
+    pub flag_b: u8,
+}
+
+/// `0x008393D0` (`ecx` = the channel count, `eax` = the format, `edi` = the record, stack: the header, the amount trimmed,
+/// an unused word): the chunk geometry of format 4 (units of `chunk_block_size` of the channels, `<< 6`), 2 (twice the
+/// channels) or 1 (the channels); another format leaves `+0x8` and `+0xC` as they were. `false` where the exe's `DIV`
+/// divides by zero (format 4 with no channels or more than 6; format 2 or 1 with a channel count whose divisor is 0): the
+/// exe faults there, having written `+0x0`, `+0x4` and `+0x10` only, which `out` holds too (no vector row reaches it). The
+/// flag byte `+0x14` is written only when it returns. Its callers: `0x00839760` (three).
+pub fn chunk_geometry(format: u32, channels: u32, header: &ChunkHeader, trim: u32, out: &mut ChunkGeometry) -> bool {
+    out.extra = header.extra;
+    out.size = header.bytes.wrapping_sub(trim);
+    out.frames = header.frames;
+    let ok = match format {
+        4 => {
+            let unit = if (channels as i32) < 1 { Some(0) } else { chunk_block_size(channels as i32) };
+            match unit.filter(|&u| u != 0) {
+                Some(u) => {
+                    out.size_units = (out.size << 6) / u;
+                    out.frame_units = (out.frames << 6) / u;
+                    true
+                }
+                None => false,
+            }
+        }
+        2 | 1 => {
+            let d = if format == 2 { channels.wrapping_add(channels) } else { channels };
+            match (out.size.checked_div(d), header.frames.checked_div(d)) {
+                (Some(size_units), Some(frame_units)) => {
+                    out.size_units = size_units;
+                    out.frame_units = frame_units;
+                    true
+                }
+                _ => false,
+            }
+        }
+        _ => true,
+    };
+    if ok {
+        out.flag = header.flag_a != 0 && header.flag_b == 0;
+    }
+    ok
 }
 
 /// RMS of an interleaved int16 buffer — a small helper for tests/telemetry (measures how loud a mix
