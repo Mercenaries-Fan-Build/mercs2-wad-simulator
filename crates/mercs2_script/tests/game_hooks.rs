@@ -851,14 +851,14 @@ fn set_image_texture_holds_a_name_hash_or_a_handle() {
 
 /// `_GuiInternal.SetTextJustification` (`0x005B83E0`) stores l 0, r 1, c 2 from the lower-cased first
 /// letter; a widget that is not Text, or an unknown id, answers nil, as does `GetTextJustification`
-/// (`0x005B84F0`).
+/// (`0x005B84F0`), which answers the word "left" / "right" / "center" (`0x00BB65F4`, `0x00BB65FC`, `0x00BB6604`).
 #[test]
 fn text_justification_is_l0_r1_c2() {
     let (sh, _h) = setup();
     let id: i64 = sh.eval("return _GuiInternal.CreateTextWidget()").unwrap();
-    for (arg, want) in [("\"Right\"", 1), ("\"CENTER\"", 2), ("\"left\"", 0), ("\"x\"", 0), ("\"c\"", 2), ("5", 2)] {
+    for (arg, want) in [("\"Right\"", "right"), ("\"CENTER\"", "center"), ("\"left\"", "left"), ("\"x\"", "left"), ("\"c\"", "center"), ("5", "center")] {
         sh.exec(&format!("_GuiInternal.SetTextJustification({id}, {arg})"), "@justify").unwrap();
-        let got: i64 = sh.eval(&format!("return _GuiInternal.GetTextJustification({id})")).unwrap();
+        let got: String = sh.eval(&format!("return _GuiInternal.GetTextJustification({id})")).unwrap();
         assert_eq!(got, want, "after {arg}");
     }
     let plain: i64 = sh.eval("return _GuiInternal.CreateWidget()").unwrap();
@@ -1565,4 +1565,100 @@ fn scope_enable_count_clamps_at_zero() {
     assert_eq!(count(&h), 1);
     sh.exec("Player.SetScopeEnabled(Player.GetLocalPlayer(), false); Player.SetScopeEnabled(Player.GetLocalPlayer(), false)", "@scope").unwrap();
     assert_eq!(count(&h), 0);
+}
+
+/// The seventeen `_GuiInternal` getters (`0x005B51A0`, `0x005B5310`, `0x005B54B0`, `0x005B5750`, `0x005B5920`, `0x005B5AA0`,
+/// `0x005B5CE0`, `0x005B5FE0`, `0x005B7300`, `0x005B75C0`, `0x005B7EC0`, `0x005B8170`, `0x005B8240`, `0x005B8310`,
+/// `0x005B86D0`, `0x005BA930`, `0x005BC570`) answer exactly one nil for an absent or unknown id (`0x0085D5D0`, `[top+4] = 0`),
+/// and for a widget of the wrong type where the binder tests the type at `[w+0x10]` (`0x004B2A50`). READ from the
+/// decompile and the instructions of each binder, not run against the exe.
+#[test]
+fn widget_getters_answer_one_nil_for_a_missing_widget_or_the_wrong_type() {
+    let (sh, _h) = setup();
+    let count = |call: &str| -> i64 { sh.eval(&format!("return select('#', {call})")).unwrap() };
+    let first_is_nil = |call: &str| -> bool { sh.eval(&format!("return ({call}) == nil")).unwrap() };
+    let all = [
+        "GetWidgetVisible", "GetWidgetHighlightable", "GetWidgetIgnoresPause", "GetWidgetSleep", "GetWidgetAnchoring",
+        "GetWidgetLocation", "GetWidgetCorrectedLocation", "GetWidgetColor", "GetImageRotation", "GetImageTextureCoordinates",
+        "GetTextText", "GetTextWrapping", "GetTextScale", "GetTextWidth", "GetTextHeight", "GetFlashPlaySpeed",
+        "GetMovieCurrentFrameNumber", "GetTextJustification",
+    ];
+    for name in all {
+        for arg in ["99999", "", "-1"] {
+            let call = format!("_GuiInternal.{name}({arg})");
+            assert_eq!(count(&call), 1, "{call}: one value");
+            assert!(first_is_nil(&call), "{call}: nil");
+        }
+    }
+    // a Container is none of Image, Sprite, Text, Flash, Movie; the four type-free getters answer it
+    let plain: i64 = sh.eval("return _GuiInternal.CreateWidget()").unwrap();
+    for name in [
+        "GetImageRotation", "GetImageTextureCoordinates", "GetTextText", "GetTextWrapping", "GetTextScale", "GetTextWidth",
+        "GetTextHeight", "GetFlashPlaySpeed", "GetMovieCurrentFrameNumber", "GetTextJustification",
+    ] {
+        let call = format!("_GuiInternal.{name}({plain})");
+        assert_eq!(count(&call), 1, "{call}: one value");
+        assert!(first_is_nil(&call), "{call}: nil for a widget of the wrong type");
+    }
+    for name in ["GetWidgetVisible", "GetWidgetHighlightable", "GetWidgetIgnoresPause", "GetWidgetSleep"] {
+        assert!(!first_is_nil(&format!("_GuiInternal.{name}({plain})")), "{name} answers a live widget of any type");
+    }
+    assert_eq!(count(&format!("_GuiInternal.GetWidgetAnchoring({plain})")), 2);
+    assert_eq!(count(&format!("_GuiInternal.GetWidgetLocation({plain})")), 4);
+    assert_eq!(count(&format!("_GuiInternal.GetWidgetColor({plain})")), 4);
+    // each kind answers its own getters; an Image also answers the rotation, a Text widget the text ones
+    let image: i64 = sh.eval("return _GuiInternal.CreateImageWidget()").unwrap();
+    assert_eq!(count(&format!("_GuiInternal.GetImageTextureCoordinates({image})")), 4);
+    assert!(!first_is_nil(&format!("_GuiInternal.GetImageRotation({image})")));
+    let sprite: i64 = sh.eval("return _GuiInternal.CreateSpriteWidget()").unwrap();
+    assert!(!first_is_nil(&format!("_GuiInternal.GetImageRotation({sprite})")), "a Sprite is type 7: answered");
+    assert!(first_is_nil(&format!("_GuiInternal.GetImageTextureCoordinates({sprite})")), "a Sprite is not an Image");
+    let text: i64 = sh.eval("return _GuiInternal.CreateTextWidget()").unwrap();
+    assert!(!first_is_nil(&format!("_GuiInternal.GetTextText({text})")));
+    assert!(!first_is_nil(&format!("_GuiInternal.GetTextScale({text})")));
+    assert!(first_is_nil(&format!("_GuiInternal.GetImageRotation({text})")));
+    let flash: i64 = sh.eval("return _GuiInternal.CreateFlashWidget()").unwrap();
+    assert!(!first_is_nil(&format!("_GuiInternal.GetFlashPlaySpeed({flash})")));
+    let movie: i64 = sh.eval("return _GuiInternal.CreateMovieWidget()").unwrap();
+    assert!(!first_is_nil(&format!("_GuiInternal.GetMovieCurrentFrameNumber({movie})")));
+    sh.exec(&format!("_GuiInternal.SetTextJustification({text}, 'r')"), "@j").unwrap();
+    let w: String = sh.eval(&format!("return _GuiInternal.GetTextJustification({text})")).unwrap();
+    assert_eq!(w, "right");
+}
+
+/// `CorrectWidgetForResolution` (`0x005B6D70`), `SetMinimapRadius` (`0x005B9600`), `SetImagePieSliceRender` (`0x005B7B60`)
+/// and `SetFlashSwfFile` (`0x005BA720`) answer one nil on their failure paths (absent id, wrong widget type, a number that
+/// is not read) and nothing on success; a non-number radius raises nothing. `SetFlashSwfFile` on a widget that is not
+/// a Flash one changes nothing and queues no request. READ from the decompiles, not run against the exe.
+#[test]
+fn widget_setters_answer_one_nil_on_their_failure_paths() {
+    let (sh, h) = setup();
+    let slot = mercs2_ui::ViewportSlot { left: 0, top: 0, right: 1600, bottom: 900 };
+    h.borrow_mut().hud.set_viewports(mercs2_ui::ViewportTable { slots: vec![slot, slot], primary: 0, aspect: 1.0, layout: 1 }).unwrap();
+    let count = |call: &str| -> i64 { sh.eval(&format!("return select('#', {call})")).unwrap() };
+    for call in [
+        "_GuiInternal.CorrectWidgetForResolution(99999)",
+        "_GuiInternal.CorrectWidgetForResolution()",
+        "_GuiInternal.SetMinimapRadius(99999, 5)",
+        "_GuiInternal.SetImagePieSliceRender(99999, 1, 2)",
+        "_GuiInternal.SetFlashSwfFile(99999, 'a.swf')",
+    ] {
+        assert_eq!(count(call), 1, "{call}");
+        assert!(sh.eval::<bool>(&format!("return ({call}) == nil")).unwrap(), "{call}: nil");
+    }
+    let image: i64 = sh.eval("return _GuiInternal.CreateImageWidget()").unwrap();
+    assert_eq!(count(&format!("_GuiInternal.SetImagePieSliceRender({image}, 10, 'x')")), 1, "a number that is not read");
+    assert_eq!(count(&format!("_GuiInternal.SetImagePieSliceRender({image}, 10, 20)")), 0, "a store answers nothing");
+    let plain: i64 = sh.eval("return _GuiInternal.CreateWidget()").unwrap();
+    assert_eq!(count(&format!("_GuiInternal.SetImagePieSliceRender({plain}, 10, 20)")), 1, "not an Image");
+    assert_eq!(count(&format!("_GuiInternal.SetMinimapRadius({plain}, 5)")), 1, "not a Minimap");
+    assert_eq!(count(&format!("_GuiInternal.SetMinimapRadius({plain}, {{}})")), 1, "a table is not a number: no raise");
+    assert_eq!(count(&format!("_GuiInternal.CorrectWidgetForResolution({plain})")), 0, "a found widget answers nothing");
+    // a widget that is not Flash: one nil, no Open request, no swf stored
+    h.borrow_mut().hud.take_flash_requests();
+    assert_eq!(count(&format!("_GuiInternal.SetFlashSwfFile({plain}, 'a.swf', function() end)")), 1);
+    assert_eq!(h.borrow_mut().hud.take_flash_requests().len(), 0, "no Open request for a non-Flash widget");
+    let flash: i64 = sh.eval("return _GuiInternal.CreateFlashWidget()").unwrap();
+    assert_eq!(count(&format!("_GuiInternal.SetFlashSwfFile({flash}, 'a.swf')")), 0);
+    assert_eq!(h.borrow_mut().hud.take_flash_requests().len(), 1, "a Flash widget queues its Open");
 }
