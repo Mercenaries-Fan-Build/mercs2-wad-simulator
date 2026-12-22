@@ -30,4 +30,10 @@ capture: ["out:self", "out:nodes"]
 cases:
   - {self: {v8: 0, o8: 1}, new_count: 1, axis: 0}
   - {self: {v8: 65532, o8: 2}, new_count: 1, axis: 0}
+  # Review (p2_physics_5): 16-bit uniform draws almost never make a new value equal an old one, so the strict `<` of the walks
+  # (0x92F9C0.. `while *puVar8 < *puVar9`) against `<=` was unseen. Sorted old runs with duplicates, new values equal to old ones
+  # (both parities), one axis each; a new value below the first old one.
+  - {self: {v1: 4, o1: 1, v2: 6, o2: 2, v3: 6, o3: 3, v4: 10, o4: 4, v5: 10, o5: 5, v6: 12, o6: 6, v8: 6, o8: 7, v9: 10, o9: 0, v10: 10, o10: 1, v11: 12, o11: 2}, new_count: 4, axis: 0}
+  - {self: {v1: 5, o1: 1, v2: 5, o2: 2, v3: 5, o3: 3, v4: 5, o4: 4, v5: 5, o5: 5, v6: 5, o6: 6, v8: 5, o8: 7, v9: 5, o9: 0, v10: 4, o10: 1}, new_count: 3, axis: 1}
+  - {self: {v1: 2, o1: 1, v2: 3, o2: 2, v3: 3, o3: 3, v4: 8, o4: 4, v5: 9, o5: 5, v6: 9, o6: 6, v8: 1, o8: 7, v9: 3, o9: 0, v10: 9, o10: 1, v11: 65532, o11: 2}, new_count: 4, axis: 2}
 generate: {seed: 1, count: 300, edges: false}
