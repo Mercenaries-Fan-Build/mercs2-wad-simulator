@@ -1,0 +1,37 @@
+# FUN_008688D0 `luaD_call`, the branch where luaD_precall returns non-zero (a C function ran: PCRC): luaV_execute is skipped
+# (`test eax,eax; jnz 0x86892a`). The stubs are those of 008688d0.yaml with precall answering 1; see that file for the convention.
+function: 0x008688d0
+name: fn_008688d0_pcrc
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: runerror, convention: cdecl, args: [{name: L}, {name: fmt, bytes: 16}], returns: 0, at: 0x0085ef30}
+  - {name: throw, convention: cdecl, args: [{name: L}, {name: code}], returns: 0, at: 0x00868010}
+  - name: precall
+    convention: cdecl
+    args: [{name: nresults}, {name: L, reg: ecx}, {name: func, reg: eax}]
+    returns: 1
+    at: 0x00868610
+  - {name: execute, convention: cdecl, args: [{name: L}, {name: nexec}], returns: 0, at: 0x00866910}
+  - {name: step, convention: cdecl, args: [{name: L}], returns: 0, at: 0x0086b260}
+args:
+  - name: L
+    kind: inout
+    size: 0x80
+    fields:
+      - {name: g, offset: 0x10, kind: ptr, to: g}
+      - {name: ncc, offset: 0x34, kind: u16, default: 0, edges: none}
+  - {name: func, kind: int, default: 0x5000, edges: none}
+  - {name: nres, kind: int, default: 1, edges: none}
+  - name: g
+    kind: in
+    size: 0x80
+    fields:
+      - {name: thr, offset: 0x40, kind: int, default: 100, edges: none}
+      - {name: tot, offset: 0x44, kind: int, default: 0, edges: none}
+capture: [calls, "out:L"]
+cases:
+  - {L: {ncc: 0}}
+  - {L: {ncc: 199}}
+  - {L: {ncc: 224}}
+  - {L: {ncc: 0}, g: {thr: 100, tot: 100}}
