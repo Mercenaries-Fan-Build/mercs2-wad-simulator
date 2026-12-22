@@ -1,0 +1,57 @@
+# fn_00525930: does the hit message's key triple call for the second hit on who sits in the car (exe 0x00525930, 65 bytes).
+# Called once, from the hit consumer FUN_00525CE0 at 0x005260E3 with ecx = [msg+0x4C] (ParticleKey), edx = [msg+0x50]
+# (DamageKey), esi = [msg+0x54] (surface key); the caller then runs FUN_00525AE0 on a true answer. Returns al (eax's upper
+# bytes are not written); ret pops 0. It reads no memory and calls nothing.
+# Instructions (ghidra_disassemble, pc-v10, read this session):
+#   al = 0
+#   edx == 0x74FD1BA9 -> test esi == 0xCE27C791 (else false)
+#   edx == 0x7F010E06 -> esi == 0xCE27C791 gives true; esi == 0xD9BC5BDA goes on; else false
+#   (any other edx: false)
+#   the go-on test: ecx == 0, 0x1BAC1BC7 or 0x3E748631 gives true; else false.
+# Branch coverage (case lists are [ecx, edx, esi]; every combination of the compared values below):
+#   edx 0x74FD1BA9 / esi 0xCE27C791 / ecx 0, 0x1BAC1BC7, 0x3E748631, other  -> true, true, true, false
+#   edx 0x74FD1BA9 / esi other                                               -> false
+#   edx 0x7F010E06 / esi 0xCE27C791 (any ecx)                                -> true
+#   edx 0x7F010E06 / esi 0xD9BC5BDA / ecx the four classes                  -> true, true, true, false
+#   edx 0x7F010E06 / esi other                                               -> false
+#   edx other (the first test's miss)                                        -> false
+function: 0x00525930
+name: fn_00525930
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: particle, kind: int, reg: ecx}
+  - {name: damage, kind: int, reg: edx}
+  - {name: surface, kind: int, reg: esi}
+capture: [eax]
+cases:
+  # edx = 0x74FD1BA9
+  - ["0x00000000", "0x74FD1BA9", "0xCE27C791"]
+  - ["0x1BAC1BC7", "0x74FD1BA9", "0xCE27C791"]
+  - ["0x3E748631", "0x74FD1BA9", "0xCE27C791"]
+  - ["0x00000001", "0x74FD1BA9", "0xCE27C791"]
+  - ["0x00000000", "0x74FD1BA9", "0xD9BC5BDA"]
+  - ["0x1BAC1BC7", "0x74FD1BA9", "0xD9BC5BDA"]
+  - ["0x00000000", "0x74FD1BA9", "0x00000000"]
+  - ["0x00000000", "0x74FD1BA9", "0xFFFFFFFF"]
+  # edx = 0x7F010E06
+  - ["0x00000000", "0x7F010E06", "0xCE27C791"]
+  - ["0x1BAC1BC7", "0x7F010E06", "0xCE27C791"]
+  - ["0x3E748631", "0x7F010E06", "0xCE27C791"]
+  - ["0x00000001", "0x7F010E06", "0xCE27C791"]
+  - ["0xFFFFFFFF", "0x7F010E06", "0xCE27C791"]
+  - ["0x00000000", "0x7F010E06", "0xD9BC5BDA"]
+  - ["0x1BAC1BC7", "0x7F010E06", "0xD9BC5BDA"]
+  - ["0x3E748631", "0x7F010E06", "0xD9BC5BDA"]
+  - ["0x00000001", "0x7F010E06", "0xD9BC5BDA"]
+  - ["0xFFFFFFFF", "0x7F010E06", "0xD9BC5BDA"]
+  - ["0x00000000", "0x7F010E06", "0x00000000"]
+  - ["0x1BAC1BC7", "0x7F010E06", "0x74FD1BA9"]
+  # other edx
+  - ["0x00000000", "0x00000000", "0xCE27C791"]
+  - ["0x1BAC1BC7", "0x74FD1BAA", "0xCE27C791"]
+  - ["0x3E748631", "0x7F010E07", "0xD9BC5BDA"]
+  - ["0x00000000", "0xCE27C791", "0xCE27C791"]
+  - ["0xFFFFFFFF", "0xFFFFFFFF", "0xFFFFFFFF"]
+  - ["0x00000000", "0x80000000", "0xCE27C791"]
+generate: {seed: 525930, count: 40, edges: true}
