@@ -690,8 +690,11 @@ impl Player {
         Ok(out)
     }
 
+    /// The inverse of `target`'s global matrix as `GMatrix2D::SetInverse` (`0x75FC30`) gives it: a singular matrix keeps an
+    /// identity linear part and the translation `(-tx, -ty)`, as `0x7A5790` (the mouse point through the world matrix)
+    /// reads it through `TransformByInverse` (`0x75FB10`).
     fn global_to_local(&self, target: &Value) -> Result<Matrix, String> {
-        self.global_matrix(target)?.inverse().ok_or_else(|| "a clip with a singular matrix".to_string())
+        Ok(self.global_matrix(target)?.set_inverse())
     }
 
     /// A stage point in `target`'s space, in pixels.
@@ -1211,9 +1214,89 @@ impl Player {
         Ok(())
     }
 
+    /// `GASValue::IsEqual`, `0x761820` (`this` = `a`, the argument = `b`; ActionScript `==`). `undefined` and `null` equal
+    /// each other and nothing else. A boolean becomes its number first. A number against a number, string, boolean or
+    /// character compares the two `ToNumber`s (`0x760E50`), and two NaNs are equal. A string against a number or boolean
+    /// compares numbers; against a string or character it compares `ToString` (a character's is its path, so a character
+    /// on the left of a string compares false: the exe reads the string's payload as a character handle). An object
+    /// against a number, string or boolean is replaced by its `ToPrimitive` (`0x762090`: its `valueOf`, else its string),
+    /// and the compare is made again when that is a null, boolean, number or string (`0x760290`), false otherwise. Two
+    /// objects are equal when they are the same object; two characters when their handles' path strings are the same.
     fn equals(&mut self, a: &Value, b: &Value) -> Result<bool, String> {
+        let nothing = |v: &Value| matches!(v, Value::Undefined | Value::Null);
+        if nothing(a) || nothing(b) {
+            return Ok(nothing(a) == nothing(b));
+        }
+        match a {
+            Value::Bool(_) => self.equals(&Value::Number(to_number(a)), b),
+            Value::Number(x) => match b {
+                Value::Object(_) => self.equals_primitive_of(a, b, false),
+                _ => {
+                    let y = to_number(b);
+                    Ok(if x.is_nan() { y.is_nan() } else { !y.is_nan() && *x == y })
+                }
+            },
+            Value::Str(_) => match b {
+                Value::Number(_) => self.equals(&Value::Number(to_number(a)), b),
+                Value::Bool(_) => self.equals(a, &Value::Number(to_number(b))),
+                Value::Object(_) => self.equals_primitive_of(a, b, false),
+                Value::Str(y) => Ok(matches!(a, Value::Str(x) if x == y)),
+                _ => {
+                    let Some(path) = self.character_path(b)? else { return Ok(false) };
+                    Ok(matches!(a, Value::Str(x) if **x == *path))
+                }
+            },
+            Value::Object(x) => match b {
+                Value::Number(_) | Value::Str(_) | Value::Bool(_) => self.equals_primitive_of(b, a, true),
+                Value::Object(y) => Ok(x.same(y)),
+                _ => Ok(false),
+            },
+            Value::Clip(_) | Value::Field(..) => match (self.character_path(a)?, self.character_path(b)?) {
+                (Some(x), Some(y)) => Ok(x == y),
+                _ => Ok(false),
+            },
+            Value::Undefined | Value::Null => Ok(false),
+        }
+    }
+
+    /// The tail of `0x761820` that replaces the object `object` by its `ToPrimitive` and compares again with `other`
+    /// (`object_is_left` keeps the exe's order: the object is `this` when it is the left operand).
+    fn equals_primitive_of(&mut self, other: &Value, object: &Value, object_is_left: bool) -> Result<bool, String> {
+        let primitive = self.primitive_of(object)?;
+        if !matches!(primitive, Value::Null | Value::Bool(_) | Value::Number(_) | Value::Str(_)) {
+            return Ok(false);
+        }
+        if object_is_left {
+            self.equals(&primitive, other)
+        } else {
+            self.equals(other, &primitive)
+        }
+    }
+
+    /// `ToPrimitive` of an object, `0x762090`: the result of its `valueOf` when it has one, else its string.
+    fn primitive_of(&mut self, v: &Value) -> Result<Value, String> {
+        let Value::Object(o) = v else { return Ok(v.clone()) };
+        match o.get("valueOf") {
+            Some(f) => self.call(&f, v, &[]),
+            None => Ok(Value::Str(self.to_text(v)?)),
+        }
+    }
+
+    /// A character's path string (its handle's `NamePath`, handle `+0xC`), `None` for a value that is not a character.
+    fn character_path(&mut self, v: &Value) -> Result<Option<String>, String> {
+        match v {
+            Value::Clip(id) => Ok(Some(self.clip_path(*id)?)),
+            Value::Field(parent, depth) => {
+                let name = self.movie.clip(*parent)?.children[depth].name.clone().unwrap_or_default();
+                Ok(Some(format!("{}.{name}", self.clip_path(*parent)?)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn strict_equals(&mut self, a: &Value, b: &Value) -> Result<bool, String> {
         Ok(match (a, b) {
-            (Value::Undefined | Value::Null, Value::Undefined | Value::Null) => true,
+            (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
             (Value::Undefined | Value::Null, _) | (_, Value::Undefined | Value::Null) => false,
             (Value::Number(x), Value::Number(y)) => x == y,
             (Value::Str(x), Value::Str(y)) => x == y,
@@ -1221,17 +1304,7 @@ impl Player {
             (Value::Object(x), Value::Object(y)) => x.same(y),
             (Value::Clip(x), Value::Clip(y)) => x == y,
             (Value::Field(x, c), Value::Field(y, d)) => x == y && c == d,
-            (Value::Number(_) | Value::Str(_) | Value::Bool(_), Value::Number(_) | Value::Str(_) | Value::Bool(_)) => to_number(a) == to_number(b),
             _ => false,
-        })
-    }
-
-    fn strict_equals(&mut self, a: &Value, b: &Value) -> Result<bool, String> {
-        Ok(match (a, b) {
-            (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
-            (Value::Undefined | Value::Null, _) | (_, Value::Undefined | Value::Null) => false,
-            _ if std::mem::discriminant(a) != std::mem::discriminant(b) => false,
-            _ => self.equals(a, b)?,
         })
     }
 
@@ -2479,10 +2552,194 @@ mod tests {
         assert_eq!(display_number("_alpha", &Value::Str("50".into())), Some(50.0));
     }
 
+    /// `0x7A5790` reads the mouse through `TransformByInverse` (`0x75FB10`), which gives a singular world matrix an identity
+    /// linear part and the translation `(-tx, -ty)`: a clip scaled to nothing answers `_xmouse` and `_ymouse`.
+    #[test]
+    fn a_clip_with_a_singular_matrix_answers_its_mouse_position() {
+        let mut def = MovieDef { stage: [0, 12800, 0, 7200], frame_rate: 30.0, ..MovieDef::default() };
+        def.characters.insert(2, Character::Sprite(Timeline { declared_frames: 1, frames: vec![vec![]], ..Timeline::default() }));
+        let flat = Matrix { a: 0.0, d: 0.0, tx: 200.0, ty: 100.0, ..Matrix::IDENTITY };
+        def.timeline = Timeline {
+            declared_frames: 1,
+            frames: vec![vec![Control::Place(Place { depth: 1, character: Some(2), name: Some("b".into()), matrix: Some(flat), ..Place::default() })]],
+            ..Timeline::default()
+        };
+        let mut p = Player::new(Movie::new(Rc::new(def)).expect("movie")).expect("player");
+        let (_, child) = p.movie.find_child(p.movie.root, "b").expect("find").expect("the clip is placed");
+        let Node::Clip(b) = child.node else { panic!("b is a clip") };
+        p.mouse = [30.0, 40.0];
+        assert_eq!(num(p.get_member(&Value::Clip(b), "_xmouse").expect("_xmouse")), 30.0 - 10.0);
+        assert_eq!(num(p.get_member(&Value::Clip(b), "_ymouse").expect("_ymouse")), 40.0 - 5.0);
+    }
+
     #[test]
     fn number_text_is_flash_shaped() {
         assert_eq!(number_text(5.0), "5");
         assert_eq!(number_text(0.5), "0.5");
         assert_eq!(number_text(f64::NAN), "NaN");
+    }
+}
+
+/// `0x00761820` `GASValue::IsEqual` against the exe's own bytes: each vectors file is the exe's code run on 16-byte values
+/// (type byte at +0, a boolean's byte or an object's or character's pointer at +4, a number's double at +8) with a NULL
+/// environment; the test builds the port's [`Value`]s from the same bytes and compares the answer (`al`).
+///
+/// What the rows cannot hold, and the test skips (counted, and asserted to be few): a type byte the port has no value for
+/// (8 and up), a character whose handle is null, a character on the left against an object or function (the exe reads that
+/// value's pointer as a handle), and an object against a function holding one pointer. What the NULL environment keeps out
+/// of the rows: a string, and an object on one side with a number, string or boolean on the other (those call `ToString`
+/// and `ToPrimitive` through the environment, `0x760AC0` and `0x762090`), so those branches are read from the
+/// disassembly and not run here.
+#[cfg(test)]
+mod fn_vectors_flash_fix_1 {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+    use mercs2_formats::gfx_def::{Character, Control, MovieDef, Place, Timeline};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+    /// The root clip of the test's movie.
+    const ROOT: ClipId = 0;
+
+    fn word(block: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(block[at..at + 4].try_into().expect("a word is 4 bytes"))
+    }
+
+    fn player() -> (Player, ClipId) {
+        let mut def = MovieDef { stage: [0, 12800, 0, 7200], frame_rate: 30.0, ..MovieDef::default() };
+        def.characters.insert(2, Character::Sprite(Timeline { declared_frames: 1, frames: vec![vec![]], ..Timeline::default() }));
+        def.timeline = Timeline {
+            declared_frames: 1,
+            frames: vec![vec![Control::Place(Place { depth: 1, character: Some(2), name: Some("b".into()), ..Place::default() })]],
+            ..Timeline::default()
+        };
+        let p = Player::new(Movie::new(Rc::new(def)).expect("movie")).expect("player");
+        let (_, child) = p.movie.find_child(p.movie.root, "b").expect("find").expect("the clip is placed");
+        let Node::Clip(b) = child.node else { panic!("b is a clip") };
+        (p, b)
+    }
+
+    /// The port's value for a 16-byte exe value: `None` when the port has none.
+    fn value_of(block: &[u8], object: &Obj) -> Option<Value> {
+        Some(match block[0] {
+            0 => Value::Undefined,
+            1 => Value::Null,
+            2 => Value::Bool(block[4] != 0),
+            3 => Value::Number(f64::from_bits(u64::from_le_bytes(block[8..16].try_into().expect("a double is 8 bytes")))),
+            4 => Value::Str("x".into()),
+            5 | 7 => Value::Object(object.clone()),
+            _ => return None,
+        })
+    }
+
+    /// Run one vectors file; `heaps` = the inputs index of the heap behind the left and the right value's pointer. Returns
+    /// (rows compared, rows skipped, true answers, false answers).
+    fn run(text: &str, name: &str, heaps: [Option<usize>; 2]) -> (usize, usize, usize, usize) {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00761820"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let (mut p, child) = player();
+        let (mut compared, mut skipped, mut trues, mut falses) = (0, 0, 0, 0);
+        for c in v.cases.iter() {
+            assert!(c.end == End::Returned, "{name} case {} must return", c.index);
+            let (l, r) = (&c.inputs[0], &c.inputs[2]);
+            let (lt, rt) = (l[0], r[0]);
+            // Two pointer words make one object when they are the same word.
+            let object = Obj::new(None, Kind::Plain);
+            let other = if word(l, 4) == word(r, 4) { object.clone() } else { Obj::new(None, Kind::Plain) };
+            let same_pointer = word(l, 4) == word(r, 4);
+            let unreal = (lt == 6 && !matches!(rt, 0..=3 | 6)) || (matches!((lt, rt), (5, 7) | (7, 5)) && same_pointer);
+            // A character's handle word: the +0xC word of the heap its pointer names. A file without a heap for the side
+            // has no character payload (the other value is undefined or null, and the exe reads nothing).
+            let handle = |side: usize, block: &[u8]| -> Option<u32> {
+                if block[0] != 6 {
+                    return None;
+                }
+                match heaps[side] {
+                    None => Some(0),
+                    Some(i) if word(block, 4) != 0 => Some(word(&c.inputs[i], 12)),
+                    Some(_) => None,
+                }
+            };
+            let char_of = |side: usize, block: &[u8], other_side: Option<u32>| -> Option<Value> {
+                // Two characters are the same when their handle words are; the second takes the child when they differ.
+                let mine = handle(side, block)?;
+                Some(Value::Clip(if side == 1 && other_side != Some(mine) { child } else { ROOT }))
+            };
+            let (left, right) = (
+                if lt == 6 { char_of(0, l, None) } else { value_of(l, &object) },
+                if rt == 6 { char_of(1, r, handle(0, l)) } else { value_of(r, &other) },
+            );
+            let (Some(left), Some(right)) = (left, right) else {
+                skipped += 1;
+                continue;
+            };
+            if unreal {
+                skipped += 1;
+                continue;
+            }
+            let port = p.equals(&left, &right).expect("equals");
+            let exe = word(&c.outputs[0], 0) & 0xFF != 0;
+            assert_eq!(port, exe, "{name} case {}: types {lt} {rt}, left {l:02x?}, right {r:02x?}", c.index);
+            compared += 1;
+            trues += usize::from(exe);
+            falses += usize::from(!exe);
+        }
+        (compared, skipped, trues, falses)
+    }
+
+    /// Run one file and require that at least `percent` of its rows were compared (the rest hold a type byte of 8 and up, a
+    /// state the port has no value for) and that both answers occurred (`some_true` / `some_false`: whether the file's
+    /// rows can hold that answer at all).
+    fn check(name: &str, text: &str, heaps: [Option<usize>; 2], percent: usize, some_true: bool, some_false: bool) {
+        let rows = Vectors::parse(text).expect("parses").cases.len();
+        let (compared, skipped, trues, falses) = run(text, name, heaps);
+        assert!(compared * 100 >= rows * percent, "{name}: {compared} compared, {skipped} skipped of {rows}");
+        assert!(!some_true || trues > 0, "{name}: no true row");
+        assert!(!some_false || falses > 0, "{name}: no false row");
+    }
+
+    #[test]
+    fn fn_00761820_num_undefined_null_boolean_number() {
+        check("num", include_str!("../tests/fn_vectors/00761820_num.vec"), [None, None], 90, true, true);
+    }
+
+    #[test]
+    fn fn_00761820_chr_number_or_boolean_against_a_character() {
+        check("chr", include_str!("../tests/fn_vectors/00761820_chr.vec"), [None, Some(3)], 90, false, true);
+    }
+
+    #[test]
+    fn fn_00761820_chl_a_character_against_a_number_or_boolean() {
+        check("chl", include_str!("../tests/fn_vectors/00761820_chl.vec"), [Some(3), None], 90, false, true);
+    }
+
+    #[test]
+    fn fn_00761820_obj_objects_functions_characters_distinct_pointers() {
+        check("obj", include_str!("../tests/fn_vectors/00761820_obj.vec"), [Some(3), Some(4)], 70, false, true);
+    }
+
+    #[test]
+    fn fn_00761820_same_objects_functions_characters_one_pointer() {
+        check("same", include_str!("../tests/fn_vectors/00761820_same.vec"), [Some(3), Some(3)], 70, true, true);
+    }
+
+    #[test]
+    fn fn_00761820_objn_two_objects_by_pointer_word() {
+        check("objn", include_str!("../tests/fn_vectors/00761820_objn.vec"), [None, None], 90, true, true);
+    }
+
+    #[test]
+    fn fn_00761820_fnn_two_functions_by_pointer_word() {
+        check("fnn", include_str!("../tests/fn_vectors/00761820_fnn.vec"), [None, None], 90, true, true);
+    }
+
+    #[test]
+    fn fn_00761820_nul_undefined_or_null_on_the_left() {
+        check("nul", include_str!("../tests/fn_vectors/00761820_nul.vec"), [None, None], 10, true, true);
+    }
+
+    #[test]
+    fn fn_00761820_nur_undefined_or_null_on_the_right() {
+        check("nur", include_str!("../tests/fn_vectors/00761820_nur.vec"), [None, None], 10, true, true);
     }
 }
