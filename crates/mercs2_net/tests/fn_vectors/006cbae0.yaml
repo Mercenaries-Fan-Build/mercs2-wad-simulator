@@ -1,0 +1,57 @@
+name: network manager player row, 0x6CBAE0 (Session::lobby_player_row)
+function: 0x006cbae0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = manager + 0x18 (this), one stack word `row` = a pointer to a record: dword a at +0, float b at +4, three bytes at +8 (ret 4);
+#   the byte this+0x160 (manager +0x178, the name's first byte), the transport this+0x12C (manager +0x144) when the name is set and
+#   b == 0.0 (the exe does not test it for null: the spec always gives a transport), [[transport+0x3C]+...] the address inner + 0x38,
+#   [0x1176054] (a pointer to a game record, here the constant 0x14D9000; the exe writes its +0x3590 and +0x3594).
+# Writes: this+0x150 (manager +0x168) = a; this+0x154 (+0x16C) = b truncated through the x87 (FNSTCW, OR 0xC00, FISTP qword, low dword).
+#   Name set: b == [0xB9B690] (0.0, ordered): this+0x15C (+0x174) = 1 and 0x8468F0 (stdcall, three words: inner + 0x38, the name's
+#   address, 0x1E); b != 0.0 or unordered: +0x174 = 1 for a < 0xF (signed) else a - 0xF; then memset(name, 0, 0x40) (a recording stub).
+#   Name empty: the three bytes at row+8 equal to the bytes at 0xBBD158 ("BC\0") and b != 0.0 (a NaN counts): [0x14D9000+0x3594] =
+#   1000000000 and [0x14D9000+0x3590] = cvttss2si(b), or of [0xBEAA2C] (-0.0) - b for b > 0; any other row: [..+0x3590] = 0xFFFFFFFF and
+#   [..+0x3594] = b truncated through the x87.
+# The record's floats take the f32 edge values (zeros, ones, denormals, infinities, quiet and signalling NaNs).
+stubs:
+  - {name: memset, convention: cdecl, args: [{name: dst}, {name: val}, {name: n}], returns: 0, at: 0x009EE8D8}
+  - {name: fwd, convention: stdcall, args: [{name: inner}, {name: nm, bytes: 0x40}, {name: n}], returns: 0, at: 0x008468F0}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF240, max: 0x014CF240, default: 0x014CF240}
+  - {name: row, kind: in, size: 0x10, fields: [{name: a, offset: 0, kind: int, min: -4, max: 40, edges: bounded, default: 20}, {name: b, offset: 4, kind: f32, min: -1000, max: 1000, default: 3.5}, {name: c0, offset: 8, kind: u8, min: 0x41, max: 0x43, edges: bounded, default: 0x42}, {name: c1, offset: 9, kind: u8, min: 0x42, max: 0x44, edges: bounded, default: 0x43}, {name: c2, offset: 10, kind: u8, min: 0, max: 1, edges: bounded, default: 0}]}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50}
+  - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: trn}]}
+  - {name: g_m, kind: global, address: 0x014CF380, size: 0x60, fill: 0xAA, fields: [{name: en, offset: 0, kind: u8, min: 0, max: 1, edges: bounded, default: 1}, {name: n0, offset: 0x20, kind: u8, min: 0, max: 2, edges: bounded, default: 0}]}
+  - {name: g_gp, kind: global, address: 0x01176054, size: 4, fields: [{name: v, offset: 0, kind: int, edges: bounded, min: 0x014D9000, max: 0x014D9000, default: 0x014D9000}]}
+  - {name: g_rec, kind: global, address: 0x014DC590, size: 8, fill: 0xAA}
+capture: ["mem:0x014CF380:0x60", "mem:0x014DC590:8", calls]
+cases:
+  - {}
+  - {g_m: {n0: 1}, row: {b: 0}}
+  - {g_m: {n0: 1}, row: {b: "-0"}}
+  - {g_m: {n0: 1}, row: {b: "nan"}}
+  - {g_m: {n0: 1}, row: {a: 14}}
+  - {g_m: {n0: 1}, row: {a: 15}}
+  - {g_m: {n0: 1}, row: {a: 16}}
+  - {g_m: {n0: 1}, row: {a: -1}}
+  - {row: {b: 0}}
+  - {row: {b: "-0"}}
+  - {row: {b: "nan"}}
+  - {row: {b: "0x7F800001"}}
+  - {row: {b: "inf"}}
+  - {row: {b: "-inf"}}
+  - {row: {b: 2.5}}
+  - {row: {b: -2.5}}
+  - {row: {b: 3000000000.0}}
+  - {row: {b: -3000000000.0}}
+  - {row: {b: 1e19}}
+  - {row: {b: -1e19}}
+  - {row: {b: 4294967296.5}}
+  - {row: {b: 0.5}}
+  - {row: {c0: 0x41}}
+  - {row: {c1: 0x44}}
+  - {row: {c2: 1}}
+  - {row: {c0: 0x41, b: 0}}
+generate: {seed: 529, count: 40, edges: true}
