@@ -1,0 +1,27 @@
+name: "linear atom row, opcode 7, 0xA19AB0"
+function: 0x00a19ab0
+convention: cdecl
+fpu_cw: 0x027F
+# Main thread: the physics step runs there at 0x027F (handoff/parity/lanes/i1/READ_PHYSICS_THREAD.md points 1-2).
+# Reads: eax transform A (origin +0x30), ecx transform B (columns and origin), the stack's atom (byte +2 the axis 0..2, floats
+#   +4 and +8), the query q and the cursor. It builds 0xA239D0's argument block (A's origin, B's origin, B's column, the two
+#   floats) and calls it. Writes: the row at *cursor (words 0..0xD), *cursor += 0x40. Globals: [0xBEAA68].
+# No branch of its own; 0xA239D0's identity branches are reached by f1 = 0 and 1.
+args:
+  - {name: tfa, kind: in, reg: eax, size: 0x40, fields: [{name: f30, offset: 48, kind: f32, min: -10, max: 10}, {name: f34, offset: 52, kind: f32, min: -10, max: 10}, {name: f38, offset: 56, kind: f32, min: -10, max: 10}]}
+  - {name: tfb, kind: in, reg: ecx, size: 0x40, fields: [{name: f0, offset: 0, kind: f32, min: -1.5, max: 1.5}, {name: f4, offset: 4, kind: f32, min: -1.5, max: 1.5}, {name: f8, offset: 8, kind: f32, min: -1.5, max: 1.5}, {name: f10, offset: 16, kind: f32, min: -1.5, max: 1.5}, {name: f14, offset: 20, kind: f32, min: -1.5, max: 1.5}, {name: f18, offset: 24, kind: f32, min: -1.5, max: 1.5}, {name: f20, offset: 32, kind: f32, min: -1.5, max: 1.5}, {name: f24, offset: 36, kind: f32, min: -1.5, max: 1.5}, {name: f28, offset: 40, kind: f32, min: -1.5, max: 1.5}, {name: f30, offset: 48, kind: f32, min: -10, max: 10}, {name: f34, offset: 52, kind: f32, min: -10, max: 10}, {name: f38, offset: 56, kind: f32, min: -10, max: 10}]}
+  - {name: atom, kind: in, size: 0x10, fields: [{name: axis, offset: 2, kind: u8, min: 0, max: 2, edges: bounded}, {name: f4, offset: 4, kind: f32, min: -10, max: 10}, {name: f8, offset: 8, kind: f32, min: -10, max: 10}]}
+  - {name: q, kind: in, size: 0x40, fields: [{name: f1c, offset: 28, kind: f32, min: 0.1, max: 100}, {name: f20, offset: 32, kind: f32, min: 0.1, max: 4}, {name: f30, offset: 48, kind: ptr, to: acc_a}, {name: f34, offset: 52, kind: ptr, to: acc_b}]}
+  - {name: cursor, kind: inout, size: 0x10, fields: [{name: f0, offset: 0, kind: ptr, to: rows}]}
+  - {name: rows, kind: heap, size: 0x40}
+  - {name: acc_a, kind: heap, size: 0x80, fields: [{name: f1, offset: 1, kind: u8, min: 0, max: 1}, {name: f30, offset: 48, kind: f32, min: 0, max: 5}, {name: f34, offset: 52, kind: f32, min: 0, max: 5}, {name: f38, offset: 56, kind: f32, min: 0, max: 5}, {name: f3c, offset: 60, kind: f32, min: 0, max: 5}, {name: f40, offset: 64, kind: f32, min: -10, max: 10}, {name: f44, offset: 68, kind: f32, min: -10, max: 10}, {name: f48, offset: 72, kind: f32, min: -10, max: 10}, {name: f50, offset: 80, kind: f32, min: -1.5, max: 1.5}, {name: f54, offset: 84, kind: f32, min: -1.5, max: 1.5}, {name: f58, offset: 88, kind: f32, min: -1.5, max: 1.5}, {name: f60, offset: 96, kind: f32, min: -1.5, max: 1.5}, {name: f64, offset: 100, kind: f32, min: -1.5, max: 1.5}, {name: f68, offset: 104, kind: f32, min: -1.5, max: 1.5}, {name: f70, offset: 112, kind: f32, min: -1.5, max: 1.5}, {name: f74, offset: 116, kind: f32, min: -1.5, max: 1.5}, {name: f78, offset: 120, kind: f32, min: -1.5, max: 1.5}]}
+  - {name: acc_b, kind: heap, size: 0x80, fields: [{name: f1, offset: 1, kind: u8, min: 0, max: 1}, {name: f30, offset: 48, kind: f32, min: 0, max: 5}, {name: f34, offset: 52, kind: f32, min: 0, max: 5}, {name: f38, offset: 56, kind: f32, min: 0, max: 5}, {name: f3c, offset: 60, kind: f32, min: 0, max: 5}, {name: f40, offset: 64, kind: f32, min: -10, max: 10}, {name: f44, offset: 68, kind: f32, min: -10, max: 10}, {name: f48, offset: 72, kind: f32, min: -10, max: 10}, {name: f50, offset: 80, kind: f32, min: -1.5, max: 1.5}, {name: f54, offset: 84, kind: f32, min: -1.5, max: 1.5}, {name: f58, offset: 88, kind: f32, min: -1.5, max: 1.5}, {name: f60, offset: 96, kind: f32, min: -1.5, max: 1.5}, {name: f64, offset: 100, kind: f32, min: -1.5, max: 1.5}, {name: f68, offset: 104, kind: f32, min: -1.5, max: 1.5}, {name: f70, offset: 112, kind: f32, min: -1.5, max: 1.5}, {name: f74, offset: 116, kind: f32, min: -1.5, max: 1.5}, {name: f78, offset: 120, kind: f32, min: -1.5, max: 1.5}]}
+poke: [{address: 0x00beaa68, bytes: "000000000000803e"}]
+capture: ["out:cursor", "out:rows"]
+# Cases 0-3: each axis, then NaNs of different payloads and infinities in the origins, the axis column and the atom's floats.
+cases:
+  - {tfa: {f30: 1.0}, tfb: {f0: 1.0, f30: 2.0}, atom: {axis: 0, f4: 3.0, f8: 4.0}, q: {f1c: 2.0, f20: 1.0}}
+  - {tfa: {f30: "0x7FC00002"}, tfb: {f10: "0x7FC00001", f14: 1.0, f30: "0xFFC00003"}, atom: {axis: 1, f4: "0x7FC00006", f8: "0xFFC00007"}, q: {f1c: 2.0, f20: 1.0}}
+  - {tfa: {f34: "0x7F800000"}, tfb: {f20: 1.0, f24: 1.0, f34: "0x7F800000"}, atom: {axis: 2, f4: "0x7FA00000"}, q: {f1c: "0x7FC00008", f20: 1.0}}
+  - {tfa: {f30: "0x7FA00000"}, tfb: {f0: "0xFFC00001", f34: "0x7FC00004"}, atom: {axis: 0, f4: "0x7FC00009"}, q: {f1c: "0xFFC00005", f20: 1.0}}
+generate: {seed: 14, count: 400, edges: false}
