@@ -1085,7 +1085,11 @@ impl GameplaySystems {
         // by the game layer, which owns the respawn path.
         mercs2_player::player_roster_system(world, player, |_| None, dt);
         // `FUN_0058EEA0` (`0x006AC020` for every joined player), the vehicle-disguise ramp.
-        mercs2_player::disguise::disguise_system(player, dt);
+        {
+            let stream = self.stream.as_ref().and_then(|s| s.try_borrow().ok());
+            let links = frame.links.borrow();
+            mercs2_player::disguise::disguise_system(player, &DisguiseWorld { links: &links, stream: stream.as_deref() }, dt);
+        }
         // Roster tick A's PlayerReticleUpdate (`0x006A0A56`): the last reticle ray's answer, this frame's submitted.
         self.reticle_pass(world, player, &frame.links.borrow(), dt).unwrap_or_else(|e| panic!("[weapons] {e}"));
         // The control pump `FUN_00532F80`: every ring's records to their vehicles' handlers; a car's and a tank's, and
@@ -1213,6 +1217,44 @@ impl GameplaySystems {
     /// PhysicsActor rows.
     pub fn flush_rays(&mut self, rays: &dyn mercs2_core::WorldRayQuery, frame: &crate::combat::GameplayFrame) -> Result<(), String> {
         self.weapons.flight.jobs.flush(rays, &frame.links.borrow(), frame.actors)
+    }
+}
+
+/// What the vehicle-disguise tick (`0x006AC020`) reads of the world: the RuntimePhysicalLink relation `0x00DF9160` the
+/// frame carries, and the streaming world's `VehicleDisguiseScale` rows and seat relations.
+struct DisguiseWorld<'a> {
+    links: &'a mercs2_core::RuntimePhysicalLinks,
+    stream: Option<&'a crate::game_world::StreamingWorld>,
+}
+
+impl mercs2_player::disguise::DisguiseWorld for DisguiseWorld<'_> {
+    fn link_owner(&self, character: u32) -> u32 {
+        self.links.owner_of(character).unwrap_or(0)
+    }
+    fn scale_row(&self, vehicle: u32) -> Option<Option<[f32; 3]>> {
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        let Some(stream) = self.stream else {
+            LOGGED.call_once(|| println!("[unported] 0x005857E0 disguise tick: no streaming world is attached, the VehicleDisguiseScale rows are not read"));
+            return None;
+        };
+        Some(stream.vehicle_disguise_scale(vehicle))
+    }
+    fn riders(&self, vehicle: u32) -> Option<Vec<u32>> {
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        let Some(stream) = self.stream else {
+            LOGGED.call_once(|| println!("[unported] 0x00537340 disguise tick: no streaming world is attached, the seats' riders are not read"));
+            return None;
+        };
+        Some(stream.disguise_riders(vehicle))
+    }
+    fn faction_root(&self, key: u32) -> Option<u32> {
+        let stream = self.stream?;
+        Some(stream.association_root(key))
+    }
+    fn awareness_record(&self, _: u32) -> Option<u8> {
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        LOGGED.call_once(|| println!("[unported] 0x0058C5D0 disguise tick: the record table 0x017B8450 (made by 0x00588D90) has no producer, so no record is found and the callback is not called"));
+        None
     }
 }
 
