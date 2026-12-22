@@ -1,0 +1,39 @@
+# 0x723690 (stdcall, ret 0xC; xmm0 = a; stack s0 = lo, s1 = hi, s2 = center; esi / edi = the two flag bytes).
+# Reads: [0xB9285C] pi, [0x17D40B8] 1/(2 pi) (the runtime's value, 0x3E22F983 in all five captures: camera.rs INV_TAU_CAPTURED),
+# [0xDFCB90] and [0xDFBF88] 2 pi, [0xB977F8] 1e-4. Calls 0x407840 (floor through MSVCR80, run as the game ran it).
+# Writes *esi and *edi (bytes), both cleared first. Returns nothing (eax / xmm0 are not captured). Main thread, fpu_cw 0x027F: x87
+# FMUL / FSUBR after the floor run at 53 bits.
+# Branches: w = hi - lo < 0 and w + 2pi still < 0 (return, flags 0): case 3 (lo 10, hi 1). w < 0 then w + 2pi >= 0: case 2.
+# w > 2pi (return, flags 0): case 4 (lo -4, hi 4). Ordinary window: case 1; the generated cases reach NaN and infinity inputs.
+function: 0x00723690
+name: fn_00723690
+convention: stdcall
+fpu_cw: 0x027F
+# A NaN or an infinite `(a - center + pi) * inv` takes floor's error path (`_decode_pointer`: GetModuleHandleA, GetProcAddress,
+# RtlDecodePointer in ntdll; the per-thread block through FLS slot 6), as in handoff/parity/ws-harness2/specs/r2_cisqrt_errno.yaml
+# and ws-harness3's HANDOVER (the GetModuleHandleA / GetProcAddress models).
+imports: [auto, GetModuleHandleA, GetProcAddress]
+libraries: [msvcr80.dll, ntdll.dll]
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+slots: auto
+poke: [{address: 0x00b9285c, bytes: "db0f4940"}, {address: 0x00b977f8, bytes: "17b7d138"}, {address: 0x00dfbf88, bytes: "db0fc940"}, {address: 0x00dfcb90, bytes: "db0fc940"}, {address: 0x017d40b8, bytes: "83f9223e"}]
+args:
+  - {name: esi, kind: out, size: 0x10, reg: esi}
+  - {name: edi, kind: out, size: 0x10, reg: edi}
+  - {name: xmm0, kind: f32, reg: xmm0, default: 0.0}
+  - {name: s0, kind: f32, default: 0.0}
+  - {name: s1, kind: f32, default: 0.0}
+  - {name: s2, kind: f32, default: 0.0}
+capture: ["out:esi", "out:edi"]
+cases:
+  - {xmm0: 1.0, s0: 0.5, s1: 2.0, s2: 0.0}
+  - {xmm0: 0.5, s0: 2.0, s1: 1.0, s2: 0.0}
+  - {xmm0: 0.5, s0: 10.0, s1: 1.0, s2: 0.0}
+  - {xmm0: 0.5, s0: -4.0, s1: 4.0, s2: 0.0}
+  - {xmm0: 0.5, s0: 0.0, s1: 1.0, s2: 0.0}
+  - {xmm0: 3.0, s0: 0.0, s1: 1.0, s2: 0.0}
+  - {xmm0: -3.0, s0: -1.0, s1: 1.0, s2: 0.5}
+  - {xmm0: "0x7f800000", s0: 0.0, s1: 1.0, s2: 0.0}
+generate: {seed: 1, count: 80, edges: true}
