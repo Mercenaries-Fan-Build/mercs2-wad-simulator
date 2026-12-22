@@ -382,9 +382,9 @@ fn fn_00407270_link_compact() {
 /// `0x4A45E0`: the gradient table's byte lerp (`GradientTable::lerp`, `atmosphere.rs:136`). The exe reads `X` through
 /// `eax` and `Y` from the stack, and writes each byte to its output buffer as `(X - Y) * t + Y` in float32, clamped to
 /// [0, 1] and times 255, truncated. The port's `lerp(from, to, t)` is `(to - from) * t + from`, so `from` is the exe's `Y`
-/// and `to` its `X`. Compared over every returned case, the whole 1024-byte output. The spec fixes the two buffers' byte
-/// values (0x40 and 0xC0), so only that byte pair is compared; `t` is random over [-2, 2] with edge values, and the
-/// rows reach both clamps (for this pair `t > 1.5` clamps low, `t < -0.5` clamps high) and NaN `t`.
+/// and `to` its `X`. Compared over every returned case, the whole 1024-byte output. Both input buffers are raw bytes (all
+/// 0x00, all 0xFF, seeded random), so every case runs 1024 byte pairs; `t` is random over [-2, 2] with edge values. The
+/// outputs reach both clamps (bytes 0 and 255), the middle, and a NaN `t`.
 #[test]
 fn fn_004a45e0_gradient_lerp() {
     use mercs2_formats::atmosphere::GradientTable;
@@ -392,19 +392,35 @@ fn fn_004a45e0_gradient_lerp() {
     let v = support::load(include_str!("fn_vectors/004a45e0.vec"), "0x004a45e0");
     let (ok, other) = support::returned(&v);
     assert_eq!(other, 0);
-    assert_eq!(ok.len(), 55);
-    let (mut low, mut high, mut nans) = (0, 0, 0);
+    assert_eq!(ok.len(), 64);
+    let (mut low, mut high, mut middle, mut nans) = (0, 0, 0, 0);
     for c in ok {
         let x: [u8; 1024] = c.inputs[0][..].try_into().expect("1024 bytes");
         let y: [u8; 1024] = c.inputs[2][..].try_into().expect("1024 bytes");
         let t = f32::from_bits(u32::from_le_bytes(c.inputs[3][0..4].try_into().expect("four bytes")));
-        low += usize::from(t > 1.5);
-        high += usize::from(t < -0.5);
         nans += usize::from(t.is_nan());
         let from = GradientTable(y);
         let to = GradientTable(x);
         let rust = GradientTable::lerp(&from, &to, t);
         assert_eq!(&rust.0[..], &c.outputs[0][..], "case {}: t {t:?}", c.index);
+        for &b in &c.outputs[0] {
+            match b {
+                0 => low += 1,
+                255 => high += 1,
+                _ => middle += 1,
+            }
+        }
     }
-    assert!(low > 0 && high > 0 && nans > 0, "both clamps and a NaN t reached: {low} {high} {nans}");
+    assert!(low > 0 && high > 0 && middle > 0 && nans > 0, "both clamps, the middle and a NaN t reached: {low} {high} {middle} {nans}");
 }
+
+// OPEN 0x008247D0: `game_world::pose_record_matrix` against the exe, over `fn_vectors/008247d0.yaml` / `.vec` (173 rows, all
+// returned; the harness ran D3DX's own code from the dump: `--dump <mid-mission dump>`, `libraries: [d3dx9_36.dll]`). Inputs:
+// `inputs[1]` is the 0x20-byte record (position f32 x3 at +0, quaternion f32 x4 at +0x10), `outputs[1]` the 16 matrix floats.
+// The test (build `mercs2_core::PoseRecord { pos, quat }`, call `pose_record_matrix`, compare the 16 words under the lane's two
+// NaN rules) passes on 169 rows and FAILS on rows 114, 121, 124 and 170 (elements 0..10 differ by 1 to 11 ulps, a few small
+// elements by more). Cause: `mercs2_core::d3dx::quaternion_normalize` (d3dx.rs:203) takes the reciprocal square root as the
+// correctly rounded f64 root cast to f32; the exe's D3DXQuaternionNormalize takes RSQRTSS, which the harness's emulator
+// evaluates as `1.0f32 / s.sqrt()` in f32 (a rounded f32 root, then a rounded f32 divide). Reproduced outside the crate:
+// with `r = f32(1) / f32(sqrt(s2))` in that function, all 173 rows agree bit for bit (rows 114, 121, 124, 170 included).
+// Main orders the change in `quaternion_normalize`; then the test is restored from the description above.
