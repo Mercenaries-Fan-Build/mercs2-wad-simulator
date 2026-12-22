@@ -1,0 +1,16 @@
+# 0x0074BC10: EAX = adapter record; reads dword [eax+0x42C], returns 1 for 0x402 or 0x401 (0x74BC16, 0x74BC1D), else 0.
+# Branches: 0x402 hits at 0x74BC1B; 0x401 hits at 0x74BC22; other ids reach xor eax,eax at 0x74BC24.
+function: 0x0074bc10
+name: fn_0074bc10
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: eax, kind: in, size: 0x430, reg: eax, fields: [{name: f42c, offset: 1068, kind: int, default: 0}]}
+capture: [eax]
+cases:
+  - {}
+  - {eax: {f42c: 0x402}}
+  - {eax: {f42c: 0x401}}
+  - {eax: {f42c: 0x400}}
+  - {eax: {f42c: 0x403}}
+generate: {seed: 2, count: 30, edges: true}
