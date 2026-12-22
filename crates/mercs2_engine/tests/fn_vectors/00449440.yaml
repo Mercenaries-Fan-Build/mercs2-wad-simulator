@@ -1,0 +1,30 @@
+name: CarActor may_sleep, 0x449440 (the car actor's action vtable slot +0x20, CarActor::may_sleep)
+function: 0x00449440
+convention: thiscall
+fpu_cw: 0x027F
+# Reads: ecx = the actor (the age is the f32 at +0x26C). eax is an int argument the cases set (edges 0, 1, -1, ...):
+# the function writes AL alone (0x449451 xor al,al / 0x449454 mov al,1), so the output eax is the input eax with its low
+# byte replaced by the answer; the test models that.
+# Global the exe reads: [0xB9B664] = 1.0 (f32 0x3F800000), read from the image's own bytes (ghidra_read_bytes 0xB9B664
+# = 0000803f, PROVEN); no write to it anywhere in the function, so the harness does not poke it.
+# Branches: comiss xmm0 (1.0) with [ecx+0x26C] then jbe 0x449454:
+#   age >= 1.0 (equal included), or NaN (unordered sets CF and ZF, so jbe is taken): AL = 1 (cases age 1.0, 2.0, NaN, +inf).
+#   age < 1.0 (including -inf, 0, denormals, 0.99999994): AL = 0 (cases age 0.5, -inf, 0.0, 0.99999994).
+# Returns with ret (no bytes popped; thiscall with no stack arguments).
+args:
+  - {name: self, kind: this, size: 0x290, reg: ecx, fields: [{name: age, offset: 0x26C, kind: f32, min: -1000, max: 1000, default: 0.0}]}
+  - {name: eax_in, kind: int, reg: eax, min: 0, max: 0, default: 0}
+capture: ["eax"]
+cases:
+  - {self: {age: 0.5}, eax_in: 0}
+  - {self: {age: 1.0}, eax_in: 0}
+  - {self: {age: 0.99999994}, eax_in: 0}
+  - {self: {age: 1.0000001}, eax_in: 0}
+  - {self: {age: 2.0}, eax_in: 0}
+  - {self: {age: 0.0}, eax_in: 0}
+  - {self: {age: -1.0}, eax_in: 0}
+  - {self: {age: "nan"}, eax_in: 0}
+  - {self: {age: "inf"}, eax_in: 0}
+  - {self: {age: "-inf"}, eax_in: 0}
+  - {self: {age: 10000.0}, eax_in: 0}
+generate: {seed: 7, count: 200, edges: true}
