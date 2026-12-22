@@ -1,0 +1,12 @@
+name: "0x6CD0E0 roster: clear the six words +0x18..+0x30"
+function: 0x006cd0e0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Reads ecx (the roster). Writes dword [ecx+0x18..+0x2c] = 0 (six words). One path, no branch.
+args:
+  - {name: self, kind: this, size: 0x40}
+capture: [this]
+cases:
+  - {}
+generate: {seed: 0x6CD0E0, count: 6, edges: true}
