@@ -4,7 +4,7 @@
 # image_layout: pe
 # function: 0x004dff10
 # name: placer route_candidates, FUN_004DFF10 (the candidates of a route list for a key)
-# spec_sha256: ff1d9afdaa770337b280b2916c4bdcabae720def478d240f7575c54099a32a95
+# spec_sha256: c4e58d70e2a74bd9e3838a7117961ca93a01fdac87d004cb2c84106e99a19695
 # convention: cdecl
 # pops: 16
 # fpu_cw: 0x027f
