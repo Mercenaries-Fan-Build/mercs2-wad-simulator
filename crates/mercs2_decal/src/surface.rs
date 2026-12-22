@@ -39,16 +39,37 @@ pub struct Candidate {
     pub uv: [[f32; 2]; 3],
 }
 
-/// `FUN_0049A670`: the same-side test of `q` against the edge `p0 -> p1` with the triangle's third corner `p2`: the two
-/// cross products point the same way.
+/// `FUN_0049A670`: the same-side test of `q` against the edge `p0 -> p1` with the triangle's third corner `p2`. The exe
+/// forms `e = p1 - p0`, `c = p2 - p0`, `d = q - p0`, the three components of `cross(e, c)` with their signs as the exe
+/// writes them (`0x49A6FE`–`0x49A77F`: `x = c.y*e.z - c.z*e.y`, `y = c.x*e.y - e.x*c.y`, `p = e.x*c.z - c.x*e.z`) and
+/// of `cross(c, d)` (`qx`, `r`, `s`), then answers `dot >= 0` (`COMISS` against 0.0 at `0x49A783`; a NaN dot is false).
 fn same_side(p0: Vec3, p1: Vec3, p2: Vec3, q: Vec3) -> bool {
-    let e = p1 - p0;
-    (e.cross(q - p0)).dot(e.cross(p2 - p0)) >= 0.0
+    let (e, c, d) = (p1 - p0, p2 - p0, q - p0);
+    let x = c.y * e.z - c.z * e.y;
+    let y = c.x * e.y - e.x * c.y;
+    let p = e.x * c.z - c.x * e.z;
+    let qx = c.y * d.z - c.z * d.y;
+    let r = d.y * c.x - c.y * d.x;
+    let s = c.z * d.x - d.z * c.x;
+    let dot = (r * y + s * p) + qx * x;
+    dot >= 0.0
 }
 
-/// `FUN_0049A7A0`: the centre lies inside the triangle by the three same-side tests.
+/// `FUN_0049A7A0`: the centre lies inside the triangle. The exe first takes the sign sum of the triple products of
+/// `u = T2 - T1`, `v = T0 - T1` and `w = c - T1` (`s = tz*cz + tx*cx + ty*cy` with `cross(u, w)` as `c*` and `cross(u, v)`
+/// as `t*`, in the order of `0x49A802`–`0x49A8BA`); `s` below 0 (or unordered) answers false (`0x49A8C2`). Then both
+/// same-side tests from corner 0 must hold: `same_side(T0, c, T2, T1)` (`0x49A8CE`) and `same_side(T0, c, T1, T2)` (`0x49A8DF`).
 fn inside(tri: &[Vec3; 3], c: Vec3) -> bool {
-    same_side(tri[0], tri[1], tri[2], c) && same_side(tri[1], tri[2], tri[0], c) && same_side(tri[2], tri[0], tri[1], c)
+    let (t0, t1, t2) = (tri[0], tri[1], tri[2]);
+    let (u, v, w) = (t2 - t1, t0 - t1, c - t1);
+    let cx = u.y * w.z - u.z * w.y;
+    let cy = w.x * u.z - u.x * w.z;
+    let cz = u.x * w.y - w.x * u.y;
+    let tx = u.y * v.z - u.z * v.y;
+    let ty = u.z * v.x - v.z * u.x;
+    let tz = v.y * u.x - u.y * v.x;
+    let sign_sum = (tz * cz + tx * cx) + ty * cy;
+    sign_sum >= 0.0 && same_side(t0, c, t2, t1) && same_side(t0, c, t1, t2)
 }
 
 /// `FUN_0049A910`: the segment `p -> q` against the sphere (`c`, `r`): the quadratic's two roots overlap `0..=1`.
@@ -230,5 +251,67 @@ mod tests {
         let got = search(&parts, Vec3::new(0.0, 0.0, 0.01), Vec3::Z, BULLET_BOX, BULLET_UV_HALF, CANDIDATE_CAP);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].surface_key, 2);
+    }
+}
+
+/// `FUN_0049A670` and `FUN_0049A7A0` against the exe's own bytes: each test reads the vectors file `mercs2_probe
+/// fn-vectors` wrote for the spec (`tests/fn_vectors/<va>.yaml`), feeds the same points to the function above, and compares
+/// the answer.
+#[cfg(test)]
+mod fn_vectors {
+    use super::{inside, same_side, Vec3};
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    /// The three floats of the point at byte `at` of a buffer input.
+    fn point(b: &[u8], at: usize) -> Vec3 {
+        let f = |o: usize| f32::from_le_bytes(b[at + o..at + o + 4].try_into().expect("a float is 4 bytes"));
+        Vec3::new(f(0), f(4), f(8))
+    }
+
+    /// The exe's answer is `AL`: the low byte of its `EAX` capture. The rest of `EAX` is the caller's.
+    fn answer(c: &Case) -> bool {
+        c.output_u32(0) as u8 != 0
+    }
+
+    /// `0x49A670`, `same_side(p0, p1, p2, q)`: the exe takes `p0` in EAX, `p1` in ESI, `p2` in ECX and `q` on the stack.
+    /// Every returned row is compared (457), the answer as `AL`.
+    #[test]
+    fn fn_0049a670_same_side() {
+        let v = load(include_str!("../tests/fn_vectors/0049a670.vec"), "0x0049a670");
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len() - ok.len()), (457, 0));
+        for c in ok {
+            let p0 = point(&c.inputs[0], 0);
+            let p1 = point(&c.inputs[1], 0);
+            let p2 = point(&c.inputs[2], 0);
+            let q = point(&c.inputs[3], 0);
+            assert_eq!(same_side(p0, p1, p2, q), answer(c), "case {} same_side({p0:?}, {p1:?}, {p2:?}, {q:?})", c.index);
+        }
+    }
+
+    /// `0x49A7A0`, `inside(tri, c)`: the exe takes the point `c` in EAX and the triangle on the stack (three corners, the
+    /// first at byte 0). Every returned row is compared (557), the answer as `AL`.
+    #[test]
+    fn fn_0049a7a0_inside() {
+        let v = load(include_str!("../tests/fn_vectors/0049a7a0.vec"), "0x0049a7a0");
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len() - ok.len()), (560, 0));
+        for c in ok {
+            let p = c.inputs[0].as_slice();
+            let t = c.inputs[1].as_slice();
+            let tri = [point(t, 0), point(t, 12), point(t, 24)];
+            let centre = point(p, 0);
+            assert_eq!(inside(&tri, centre), answer(c), "case {} inside({tri:?}, {centre:?})", c.index);
+        }
     }
 }
