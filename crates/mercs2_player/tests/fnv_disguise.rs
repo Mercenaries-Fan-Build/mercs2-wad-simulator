@@ -82,8 +82,7 @@ mod support {
         b
     }
 
-    /// The host the vectors' state describes: no character resolves, no player is joined, no callback is stored, and
-    /// the awareness record is the default one (low byte `0x20`).
+    /// The host the vectors' state describes: no character resolves, no player is joined, no callback is stored.
     pub struct VectorHost {
         pub path_a: bool,
     }
@@ -101,9 +100,7 @@ mod support {
         fn blocked(&mut self, _: u64) -> Option<bool> {
             Some(false)
         }
-        fn clear_record(&mut self, _: u64, default_when_missing: bool) -> Option<u8> {
-            default_when_missing.then_some(0x20)
-        }
+        fn clear_record(&mut self, _: u64) {}
         fn joined_players(&self) -> i32 {
             0
         }
