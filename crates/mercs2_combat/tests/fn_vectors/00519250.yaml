@@ -1,0 +1,32 @@
+# fn_00519250: the default-built RuntimeWeaponProjectile row (exe 0x00519250, 150 bytes, cdecl, eax = the row, ret 0).
+# Instructions (ghidra_disassemble, pc-v10, read this session), eax = row:
+#   +0x00 dword = 0xDF9C90 (vtable)
+#   +0x04 dword = 0                                   handle key
+#   +0x08 dword = [0x00DF9CC0] - 1                    a row counter (global, the port has no counter)
+#   +0x0C dword = 0
+#   +0x10 dword = 0x017BC7C8                          the scatter container's address (port: None)
+#   +0x14 dword = 0
+#   +0x18 dword = [0x017BC810] - 1                    a row counter (global)
+#   +0x1C dword = 0
+#   +0x20 dword = 0x017BC688                          a container's address (not in the port's struct)
+#   +0x24 dword = 0
+#   +0x28 dword = [0x017BC6D0] - 1                    a row counter (global)
+#   +0x2C dword = 0
+#   +0x30 dword = 0, +0x34 = 0, +0x38 = 0             AmmoTemplate, HardPoint, (unnamed)
+#   +0x3C, +0x40, +0x44, +0x48 float = 0.0            interval, cone_player, cone_ai, scatter_cur
+#   +0x4C dword = 0                                   magazine
+#   +0x50 word &= 0xD800                              flags: the stale bits are the caller's; the spec's row is zero
+#   +0x52..+0x57 bytes = 0                            rounds_this_hold, tracer, bullets, barrel cycle, count, first magazine
+# +0x58.. is not written: the spec's row is zero-filled, so those bytes are zero in the exe and the port's default.
+# The counter globals and containers are read or written by the exe; the test compares only the words the port's
+# default-built row holds (+0x04 and +0x30..+0x58 as the port has them) and names the rest as differences.
+function: 0x00519250
+name: fn_00519250
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  # kind out: the row starts as zero (its stale word at +0x50 is 0 before the `and`).
+  - {name: eax, kind: out, size: 0x60, reg: eax, fill: 0}
+capture: ["out:eax"]
+cases:
+  - {}
