@@ -345,7 +345,8 @@ fn fn_00470740_rung() {
         } else {
             general += 1;
         }
-        if i32::from(r) == rung_count - 1 {
+        // `SUB ECX,0x1` at `0x47077F` wraps in 32 bits (i32::MIN becomes i32::MAX).
+        if i32::from(r) == rung_count.wrapping_sub(1) {
             top += 1;
         }
     }
