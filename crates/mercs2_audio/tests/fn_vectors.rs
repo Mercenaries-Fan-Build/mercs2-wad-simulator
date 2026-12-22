@@ -75,6 +75,23 @@ fn fn_006042e0_stalled() {
     assert!(yes > 0 && no > 0, "the rows give both answers: {yes} yes, {no} no");
 }
 
+/// `0x834A80`, the generator's draw (`select.rs:4`): the port's [`PalRng`] is `mercs2_core::random::Lcg`, and the draw in
+/// `[0, 1)` and the state it leaves at `[0xDFCD1C]` are compared with the exe's for every row. The spec and vectors are the
+/// same files `mercs2_core` checks (`tests/fn_vectors/00834a80.*`); the port reaches the generator through this crate.
+#[test]
+fn fn_00834a80_unit_draw() {
+    use mercs2_audio::select::PalRng;
+    let v = load(include_str!("fn_vectors/00834a80.vec"), "0x00834a80");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (202, 0));
+    for c in ok {
+        let mut g = PalRng::new(word(&c.inputs[0], 0));
+        let drawn = g.next_unit();
+        assert_eq!(c.output_u32(0), drawn.to_bits(), "case {} draw", c.index);
+        assert_eq!(word(&c.outputs[1], 0), g.state, "case {} [0xDFCD1C]", c.index);
+    }
+}
+
 /// `0x6041B0`, the car's and the boat's `may_stop` (slot `+0x4`): whether the constant `0.05` at `0xB98748` is above the
 /// speed at `[ecx+8]`. The port's [`CarEngine::may_stop`] and [`BoatEngine::may_stop`] (`vehicle_engine.rs`) are the same
 /// test; both are checked against every row. The rows give both answers.
