@@ -23,7 +23,7 @@ fpu_cw: 0x027F
 #   1e-4 <= behind and key <= behind: t = start - key/behind when forward else start + key/behind. The back candidate needs fewer
 #   than 0x80 candidates so far (`CMP EAX,0x80`, 0x4E002B).
 # The scan stops at 0x80 candidates (`CMP EAX,0x80` at 0x4DFF54 / 0x4E002B). Eight entries give at most 16 candidates, so the
-#   cap is NOT reached by any row of this spec (a list of 65 or more entries would be needed; not covered, see the handover).
+#   cap is NOT reached by any row of this spec: `004dff10_cap.yaml` (lists of up to 128 entries) reaches both tests of the count.
 # Writes: road, t, heading and side for each candidate (the candidate's index in each array); nothing else. The exe returns no
 #   count: the port's Vec length is the candidate count, and the slots past it keep the harness fill (0xCD).
 # Calls: none. The harness runs it as it is.
