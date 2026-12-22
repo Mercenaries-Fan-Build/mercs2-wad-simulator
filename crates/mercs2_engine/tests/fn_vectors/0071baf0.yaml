@@ -1,0 +1,20 @@
+# fn-spec: coverage 68/68 instructions (100.0%) by the cases below and the generated ones
+# fn-spec: search: 1860 runs, 5 cases
+function: 0x0071baf0
+name: fn_0071baf0
+convention: cdecl
+fpu_cw: 0x027F
+poke: [{address: 0x00b92870, bytes: "0000c842"}, {address: 0x00b97744, bytes: "00008040"}, {address: 0x00b9b664, bytes: "0000803f"}, {address: 0x00dfdb5c, bytes: "000080bf"}, {address: 0x0198dabc, bytes: "00000000"}]
+args:
+  - {name: xmm0, kind: f32, reg: xmm0, default: 0.0}
+  - {name: s0, kind: f32, default: 0.0}
+  - {name: s1, kind: f32, default: 0.0}
+  - {name: s2, kind: f32, default: 0.0}
+capture: [xmm0_lo32]
+cases:
+  - {}
+  - {s0: 0.5}
+  - {s0: -1.0}
+  - {s0: 100.00001}
+  - {s0: 0.5, s2: 0.5}
+generate: {seed: 1, count: 60, edges: true}
