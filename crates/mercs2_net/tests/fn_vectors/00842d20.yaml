@@ -1,0 +1,26 @@
+# 0x00842D20: PacketBuffer::write_u32. Registers: ecx = the word to write, eax = the buffer (0x24 bytes); no stack
+# arguments, plain `ret`. Reads [eax+8] (u16 cursor), [eax+0xA] (u16 capacity), [eax+0x1C] (data pointer).
+# Branches: cap < pos + 4 (32-bit sum) -> sets [eax+0x20] = 1, returns eax = 0, writes nothing: the cases with cap < pos + 4.
+# Otherwise four bytes (LE) go to data[pos..pos+4], [eax+8] += 4 (u16 wrap: pos 0xFFFC with cap 0xFFFF fits and wraps to 0),
+# returns eax = 1: the cases with cap >= pos + 4. The data block is 0x1010 bytes and pos is bounded to 0..0x100.
+function: 0x00842D20
+name: fn_00842d20
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: int, default: 0}
+  - {name: eax, kind: inout, size: 0x30, reg: eax, fields: [
+      {name: id0, offset: 0, kind: int}, {name: id1, offset: 4, kind: int},
+      {name: pos, offset: 8, kind: u16, min: 0, max: 0x100, edges: bounded, default: 0}, {name: cap, offset: 0xA, kind: u16, min: 0, max: 0x108, edges: bounded, default: 0},
+      {name: f0c, offset: 0xC, kind: int}, {name: f10, offset: 0x10, kind: int},
+      {name: f14, offset: 0x14, kind: u8}, {name: f18, offset: 0x18, kind: int},
+      {name: data, offset: 0x1C, kind: ptr, to: block}, {name: f20, offset: 0x20, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: f24, offset: 0x24, kind: int}, {name: f28, offset: 0x28, kind: int}, {name: f2c, offset: 0x2C, kind: int}]}
+  - {name: block, kind: heap, size: 0x120}
+capture: [eax, "out:eax", "out:block"]
+cases:
+  - {}
+  - {ecx: "0xDDCCBBAA", eax: {pos: 0, cap: 4}}
+  - {ecx: "0xDDCCBBAA", eax: {pos: 1, cap: 4}}
+  - {ecx: "0x01020304", eax: {pos: 0x10, cap: 0x20}}
+generate: {seed: 13, count: 40, edges: true}
