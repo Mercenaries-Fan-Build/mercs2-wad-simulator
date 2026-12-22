@@ -102,9 +102,6 @@ pub struct GameScriptHost {
     /// The streaming executor `Pg.Spawn` registers runtime entities in; `None` until the loop attaches
     /// it, and `Pg.Spawn` is then an error.
     stream: Option<Rc<RefCell<crate::game_world::StreamingWorld>>>,
-    /// The worldentity's `NodeHealth` rows by object or template key, from which an object's RuntimeNodeHealth row is built
-    /// when it has none yet ([`Self::attach_node_health`]).
-    node_health_rows: std::collections::BTreeMap<u32, Vec<crate::combat::damage::PartHealth>>,
     level: String,
     /// The live ECS World (single source of truth), shared with the frame loop. `None` when the host is
     /// constructed standalone (tests) — those keep the shadow-table fallbacks below. When attached,
@@ -1259,7 +1256,6 @@ impl GameScriptHost {
             spawn_templates: HashMap::new(),
             node_health_rows: Default::default(),
             stream: None,
-            node_health_rows: std::collections::BTreeMap::new(),
             level: level.into(),
             world: None, // attached by the loop via `attach_world`; None in standalone tests
             guids,
@@ -1495,12 +1491,6 @@ impl GameScriptHost {
         stream.borrow_mut().attach_rng(self.game_rng.clone());
         self.ai.borrow_mut().seed_relations(stream.borrow().relationships().iter().copied());
         self.stream = Some(stream);
-    }
-
-    /// The `NodeHealth` rows of the worldentity ([`mercs2_combat::stats::WeaponTemplates::node_health`]), which
-    /// `Object.GetNodeHealth` builds an object's RuntimeNodeHealth row from when it has none yet.
-    pub fn attach_node_health(&mut self, rows: std::collections::BTreeMap<u32, Vec<crate::combat::damage::PartHealth>>) {
-        self.node_health_rows = rows;
     }
 
     /// The `Net` session state (`[0xDFBD77]` a client, `[0xDFBD74]` enabled), shared with the streaming world.
@@ -4881,25 +4871,12 @@ impl EngineHost for GameScriptHost {
         DEFAULT_MAX_HEALTH
     }
     /// `Object.GetNodeHealth` (`0x5CC120`): the `cur` (`u16` at `+6`, `0x5CC1FF`) of `node` in the object's RuntimeNodeHealth
-    /// row: the one it holds, else a full one from its `NodeHealth` rows (its own, else its template's), the row the exe
-    /// builds when the object's activation completes (`FUN_004CFED0`; [`crate::gameplay`]'s `part_health` does the same).
-    /// 0.0 for an object without a row (`0x5CC1EA`) and for a node the row has none of (`0x435140` answers null,
-    /// `0x5CC1FD`). The exe's lookup of a node a row does not name falls to a default index byte `+0x304` that nothing in the
-    /// port writes: it is taken as no node.
+    /// row ([`Self::node_health_row`]: the one it holds, else one made from the declared `NodeHealth` rows; none for an
+    /// object with no health record). 0.0 for an object without a row (`0x5CC1EA`) and for a node the row has none of
+    /// (`0x435140` answers null, `0x5CC1FD`). The exe's lookup of a node a row does not name falls to a default index byte
+    /// `+0x304` that nothing in the port writes: it is taken as no node.
     fn object_node_health(&self, guid: u64, node: u32) -> f32 {
-        let held = self.entity_of(guid).and_then(|e| {
-            let world = self.world.as_ref()?.borrow();
-            let parts = world.get::<&crate::combat::damage::RuntimeNodeHealth>(e).ok()?;
-            let row: crate::combat::damage::RuntimeNodeHealth = (*parts).clone();
-            Some(row)
-        });
-        let Ok(key) = u32::try_from(self.resolve_guid(guid)) else { return 0.0 };
-        let built = || {
-            let guids = self.guids.borrow();
-            let rows = self.node_health_rows.get(&key).or_else(|| self.node_health_rows.get(&guids.scene(key)?.template))?;
-            Some(crate::combat::damage::RuntimeNodeHealth::new(rows))
-        };
-        let Some(row) = held.or_else(built) else { return 0.0 };
+        let Some(row) = self.node_health_row(guid) else { return 0.0 };
         row.0.iter().find(|p| p.node == node).map_or(0.0, |p| f32::from(p.cur))
     }
     /// A live entity with a `Health` component, or a shadow health entry (the pre-realize fallback above).
@@ -8374,7 +8351,10 @@ mod tests {
         let hash = mercs2_formats::hash::pandemic_hash_m2;
         let mut rows = std::collections::BTreeMap::new();
         rows.insert(0x10, vec![crate::combat::damage::PartHealth::new(hash("Slice2B"), 100.0, 1.0, 0.0), crate::combat::damage::PartHealth::new(hash("Slice2C"), 250.0, 1.0, 0.0)]);
-        host.borrow_mut().attach_node_health(rows);
+        host.borrow_mut().set_node_health_rows(rows);
+        host.borrow_mut().object_set_health(0x10, 100.0);
+        host.borrow_mut().object_set_health(0x12, 100.0);
+        assert_eq!(sh.eval::<f32>(r#"return Object.GetNodeHealth(__guid(0x12), "Slice2B")"#).unwrap(), 0.0, "a health record with no NodeHealth rows: an empty row");
         assert_eq!(sh.eval::<f32>(r#"return Object.GetNodeHealth(__guid(0x10), "Slice2B")"#).unwrap(), 100.0);
         assert_eq!(sh.eval::<f32>(r#"return Object.GetNodeHealth(__guid(0x10), "Slice2C")"#).unwrap(), 250.0);
         assert_eq!(sh.eval::<f32>(r#"return Object.GetNodeHealth(__guid(0x10), "Slice9")"#).unwrap(), 0.0, "a node the row lacks");
@@ -8394,7 +8374,7 @@ mod tests {
         let hash = mercs2_formats::hash::pandemic_hash_m2;
         let mut rows = std::collections::BTreeMap::new();
         rows.insert(0x10, vec![crate::combat::damage::PartHealth::new(hash("Slice2B"), 100.0, 1.0, 0.0)]);
-        host.borrow_mut().attach_node_health(rows);
+        host.borrow_mut().set_node_health_rows(rows);
         host.borrow_mut().object_set_health(0x10, 5000.0);
         let before = host.borrow().object_health(0x10);
         let out = sh
