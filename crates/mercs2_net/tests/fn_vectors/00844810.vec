@@ -1,0 +1,30 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00844810
+# name: 0x844810: FESL core notification (no inputs)
+# spec_sha256: 091dfe6b194a6b11b2e9e4a238509f56737494cc21df3e811c41d670afea4344
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: obj_c:global16@0x017d0c00,vt_c:global96@0x017d1000,obj_a:global16@0x017d0d00,vt_a:global96@0x017d1100,obj_b:global16@0x017d0e00,vt_b:global96@0x017d1200
+# captures: eax,calls
+# cases: 1
+# stub: 0 dac0 at=0x0096dac0 args=
+# stub: 1 c48 at=0x0d200010 args=this:word
+# stub: 2 a28 at=0x0d200020 args=this:word
+# stub: 3 b14 at=0x0d200030 args=this:word,a:word
+# stub: 4 b50 at=0x0d200040 args=this:word
+# stub_args: 0 dac0 unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x0096dac0 does not say how many arguments its callers push
+# stub_args: 1 c48 unchecked no function of the image stands at 0x0d200010 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 2 a28 unchecked no function of the image stands at 0x0d200020 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 3 b14 unchecked no function of the image stands at 0x0d200030 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 4 b50 unchecked no function of the image stands at 0x0d200040 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# via: 0 | stub a28x2
+# via: 0 | stub b14x1
+# via: 0 | stub b50x1
+# via: 0 | stub c48x2
+# via: 0 | stub dac0x2
+0	returned	-	00107d01000000000000000000000000,0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000200d0000000000000000000000000000000000000000,00117d01000000000000000000000000,000000000000000000000000000000000000000000000000000000000000000000000000000000002000200d00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000,00127d01000000000000000000000000,00000000000000000000000000000000000000003000200d00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004000200d000000000000000000000000	01000000,080000000000000015488400010000001e488400000c7d010200000027488400000d7d010300000032488400000e7d010600000000000000374884000100000040488400000c7d010200000049488400000d7d010400000052488400000e7d01
