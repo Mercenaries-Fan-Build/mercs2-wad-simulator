@@ -1,0 +1,28 @@
+# FUN_00860E20 `ipairsaux` with no argument (top == base): luaL_checkinteger's index 2 is out of range (the nil object), so the
+# exe reaches luaL_typerror from there, and again from the table check (`base >= top`). See 00860e20_nil.yaml.
+function: 0x00860e20
+name: fn_00860e20_noarg
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: typerror
+    convention: cdecl
+    args: [{name: L, reg: eax}, {name: narg, reg: edi}, {name: tname, bytes: 8}]
+    returns: 0
+    at: 0x0085f050
+  - name: getnum
+    convention: cdecl
+    args: [{name: key, reg: eax}, {name: t, reg: esi}]
+    returns: 0x00b9228c
+    at: 0x008697e0
+args:
+  - name: L
+    kind: inout
+    size: 0x80
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+  - {name: stk, kind: heap, size: 0x40}
+capture: [eax, "out:L", calls]
+cases:
+  - {}
