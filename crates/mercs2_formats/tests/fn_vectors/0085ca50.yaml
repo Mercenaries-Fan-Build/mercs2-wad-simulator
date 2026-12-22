@@ -1,0 +1,121 @@
+# Vertex-buffer pool take (PC v1.0, `0x0085CA50`), cdecl with ECX, three stack arguments, plain `ret`. Reads before writing:
+# ECX = the key whose `mod 0x3FF` (signed, 16 bit) is the bucket (`imul 0x80200803`, `sar 9`, `imul 0x3ff`; times 4 into the
+# table), stack args [esp+0x10] = key0 (compared with node+0), [esp+0x14] = key1 (node+4), [esp+0x18] = tag (stored at node+0xC),
+# the free-chain table pointer `[0x01174FF4]` and the used-chain table pointer `[0x01174FEC]` (both written at startup by
+# `0x85C110`), the free chain's nodes. A match is unlinked from the free chain (next.prev = prev; prev.next = next, or the head =
+# next), gets flags |= 0x10000000, next = prev = 0, tag = the third argument, is pushed on the front of the used chain
+# (old head.prev = node), and its resource (node+8) is returned in EAX; no match returns 0. Cases: free chain empty (case 10,
+# 11) -> 0; the head matches (1, with a next node), a middle node (2, 3), the tail (4), a chain of one (12); no match (5); the
+# used chain empty (13) or holding nodes (all others); a key whose bucket has no chain (9); key words that differ in the in-use
+# bit (6, 7); a repeated match takes the first (14). The arena, tables and bucket chain are globals in the image's unused
+# bss (0x01177000..), standing for the pool's allocator blocks.
+name: 0085ca50
+function: 0x0085ca50
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: key
+    kind: int
+    reg: ecx
+    min: 0
+    max: 0x7FFFFFFF
+  - name: key0
+    kind: int
+  - name: key1
+    kind: int
+  - name: tag
+    kind: int
+  - name: usedtab
+    kind: global
+    address: 0x01174FEC
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: int, min: 0x01178000, max: 0x01178000}
+  - name: freetab
+    kind: global
+    address: 0x01174FF4
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: int, min: 0x01179000, max: 0x01179000}
+  - name: usedheads
+    kind: global
+    address: 0x01178000
+    size: 0x1000
+    fields:
+      - {name: h1000, offset: 0xFA0, kind: int, min: 0x01177060, max: 0x01177060}
+  - name: freeheads
+    kind: global
+    address: 0x01179000
+    size: 0x1000
+    fields:
+      - {name: h1000, offset: 0xFA0, kind: int, min: 0x01177000, max: 0x01177000}
+  - name: nodes
+    kind: global
+    address: 0x01177000
+    size: 0x90
+    fields:
+      - {name: f0_flags, offset: 0x00, kind: int, min: 3, max: 3}
+      - {name: f0_key1, offset: 0x04, kind: int, min: 7, max: 7}
+      - {name: f0_res, offset: 0x08, kind: int, min: 0xA0, max: 0xA0}
+      - {name: f0_tag, offset: 0x0C, kind: int, min: 0, max: 0}
+      - {name: f0_next, offset: 0x10, kind: int, min: 0x01177018, max: 0x01177018}
+      - {name: f1_flags, offset: 0x18, kind: int, min: 4, max: 4}
+      - {name: f1_key1, offset: 0x1C, kind: int, min: 7, max: 7}
+      - {name: f1_res, offset: 0x20, kind: int, min: 0xA1, max: 0xA1}
+      - {name: f1_next, offset: 0x28, kind: int, min: 0x01177030, max: 0x01177030}
+      - {name: f1_prev, offset: 0x2C, kind: int, min: 0x01177000, max: 0x01177000}
+      - {name: f2_flags, offset: 0x30, kind: int, min: 3, max: 3}
+      - {name: f2_key1, offset: 0x34, kind: int, min: 8, max: 8}
+      - {name: f2_res, offset: 0x38, kind: int, min: 0xA2, max: 0xA2}
+      - {name: f2_next, offset: 0x40, kind: int, min: 0x01177048, max: 0x01177048}
+      - {name: f2_prev, offset: 0x44, kind: int, min: 0x01177018, max: 0x01177018}
+      - {name: f3_flags, offset: 0x48, kind: int, min: 5, max: 5}
+      - {name: f3_key1, offset: 0x4C, kind: int, min: 7, max: 7}
+      - {name: f3_res, offset: 0x50, kind: int, min: 0xA3, max: 0xA3}
+      - {name: f3_prev, offset: 0x5C, kind: int, min: 0x01177030, max: 0x01177030}
+      - {name: u4_flags, offset: 0x60, kind: int, min: 0x10000009, max: 0x10000009}
+      - {name: u4_key1, offset: 0x64, kind: int, min: 7, max: 7}
+      - {name: u4_res, offset: 0x68, kind: int, min: 0xB4, max: 0xB4}
+      - {name: u4_tag, offset: 0x6C, kind: int, min: 0x55, max: 0x55}
+      - {name: u4_next, offset: 0x70, kind: int, min: 0x01177078, max: 0x01177078}
+      - {name: u5_flags, offset: 0x78, kind: int, min: 0x10000009, max: 0x10000009}
+      - {name: u5_key1, offset: 0x7C, kind: int, min: 8, max: 8}
+      - {name: u5_res, offset: 0x80, kind: int, min: 0xB5, max: 0xB5}
+      - {name: u5_tag, offset: 0x84, kind: int, min: 0x56, max: 0x56}
+      - {name: u5_prev, offset: 0x8C, kind: int, min: 0x01177060, max: 0x01177060}
+capture: [eax, "out:nodes", "out:usedheads", "out:freeheads"]
+cases:
+  # 1 head match with a next node
+  - [1000, 3, 7, 0x1234]
+  # 2 middle: second node (prev and next both present)
+  - [1000, 4, 7, 0x1234]
+  # 3 middle: third node
+  - [1000, 3, 8, 0x1234]
+  # 4 tail
+  - [1000, 5, 7, 0x1234]
+  # 5 no match
+  - [1000, 9, 9, 0x1234]
+  # 6 the in-use bit set in the key does not match a free node
+  - [1000, 0x10000003, 7, 0x1234]
+  # 7 key1 differs
+  - [1000, 3, 9, 0x1234]
+  # 8 the bucket reached from another key of the same residue
+  - [2023, 3, 7, 0]
+  # 9 a bucket with no chain
+  - [5, 3, 7, 0x1234]
+  # 10 free chain empty
+  - {key: 1000, key0: 3, key1: 7, tag: 0x1234, freeheads: {h1000: 0}}
+  # 11 free chain empty, key of the other bucket
+  - {key: 0, key0: 0, key1: 0, tag: 0, freeheads: {h1000: 0}}
+  # 12 a chain of one, matched
+  - {key: 1000, key0: 3, key1: 7, tag: 0x1234, nodes: {f0_next: 0}}
+  # 13 used chain empty
+  - {key: 1000, key0: 3, key1: 7, tag: 0x1234, usedheads: {h1000: 0}}
+  # 14 a repeated match takes the first
+  - {key: 1000, key0: 3, key1: 7, tag: 0x77, nodes: {f2_key1: 7}}
+  # 15 the middle node when the head is not a match and the used chain is empty
+  - {key: 1000, key0: 4, key1: 7, tag: 0x1234, usedheads: {h1000: 0}}
+  # 16 the largest key
+  - {key: 0x7FFFFFFF, key0: 3, key1: 7, tag: 0x1234}
+  # 17 flags with the in-use bit on a free node: the key must carry the bit
+  - {key: 1000, key0: 0x10000004, key1: 7, tag: 0x1234, nodes: {f1_flags: 0x10000004}}
