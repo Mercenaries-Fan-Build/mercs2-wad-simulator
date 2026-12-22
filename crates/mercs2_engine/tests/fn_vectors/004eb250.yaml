@@ -1,0 +1,38 @@
+# 0x004EB250 (stdcall, one stack argument dt (f32), `ret 4`): the atmosphere per-frame step: the regions' blend step 0x4EC400, then the
+# time-of-day clock of the live params.
+# Reads: [0xE7ADFC] -> manager M; L = [M+0x104]; a zero L ends the function with no write. P = L+0x10: time f32 at P+0,
+# speed f32 at P+4. The f32 constant [0xB9B664] = 1.0 (bytes 0000803f).
+#   speed <= 0 or NaN (comiss P+4, 0 ; jbe): nothing written. Else x = speed*dt + time (mulss, addss): x < 0 -> time = 1.0
+#   (the jbe at 0x4EB291 not taken); x > 1.0 -> time = 0.0; else (NaN included) time = x.
+# 0x4EC400 (called first with eax = P, dt) runs as the exe has it: [0x14B7E94] (interpolating, poked 0) is 0, so the byte test at
+# 0x4EC40F jumps over the blend to 0x4EC4F4, which reads [0xE7ADFC] -> M -> [M+0x104] = L, ecx = [L+4], esi = [ecx+0x7E0] = 0 (the
+# `cloud` buffer is zero there) and ends at 0x4EC553. It writes nothing.
+# Branches: L null: the case `{mgr: {m_l: 0}}`; speed <= 0 / NaN: the speed edge values; x < 0, x > 1, 0..1: the time / speed / dt edges and draws.
+function: 0x004EB250
+name: fn_004eb250
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+poke: [{address: 0x00b9b664, bytes: "0000803f"}, {address: 0x014b7e94, bytes: "00"}]
+args:
+  - {name: dt, kind: f32, min: -2, max: 2, default: 0.5}
+  - {name: g_mgr, kind: global, address: 0x00e7adfc, size: 4, fields: [{name: m, offset: 0, kind: ptr, to: mgr}]}
+  # m_l is `L`'s pool address (0x0E000310, as the vectors file's `l` input shows) so that a case can set it to 0.
+  - {name: mgr, kind: heap, size: 0x110, fields: [{name: m_l, offset: 0x104, kind: int, min: 0x0E000310, max: 0x0E000310, default: 0x0E000310, edges: none}]}
+  - name: l
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: l_cloud, offset: 4, kind: ptr, to: cloud}
+      - {name: time, offset: 0x10, kind: f32, min: -2, max: 2, default: 0.25}
+      - {name: speed, offset: 0x14, kind: f32, min: -1, max: 2, default: 0.5}
+  - {name: cloud, kind: heap, size: 0x800, fields: [{name: c7e0, offset: 0x7e0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+capture: ["out:l"]
+cases:
+  - {}
+  - {mgr: {m_l: 0}}
+  - {l: {time: 0.9, speed: 1.0}, dt: 0.5}
+  - {l: {time: 0.25, speed: 1.0}, dt: -1.0}
+  - {l: {time: 0.5, speed: 0.5}, dt: 0.5}
+generate: {seed: 6, count: 120, edges: true}
