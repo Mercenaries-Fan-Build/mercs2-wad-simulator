@@ -483,9 +483,8 @@ pub struct Time {
     pub rate: f32,
     /// The `[framerate]` settings.
     pub frame_rate: FrameRate,
-    /// Timer `+0x28`: the mode 1 frame-rate controller, built by `0x4F5530` when the mode is 1 and torn down (`0x4F5960`)
-    /// when it is not, and by `0x4F5B70` and `0x4F5BD0`.
-    pub controller: Option<FrameController>,
+    /// The mode 1 controller's unported line is printed.
+    pub mode_1_reported: bool,
 }
 
 impl Default for Time {
@@ -518,7 +517,7 @@ impl Default for Time {
             step_rate: NO_CONTROLLER_RATE,
             rate: 60.0,
             frame_rate: FrameRate::preset(1),
-            controller: None,
+            mode_1_reported: false,
         }
     }
 }
@@ -531,21 +530,20 @@ impl Time {
 
     /// Timer vtable `+0x0C`, `0x4F5B30`: the timer's fields go back to a timer that has not stepped: the sim time 0,
     /// both step counts 1, the sim dt `[0xBCD278]` ([`NOT_RUNNING_DT`]), the frame dt `[0xB977F8]` ([`DT_MIN`]) and the
-    /// byte `+0x24` ([`Time::flag_24`]) clear. The controller word at `+0x28` is cleared as well; the exe does not tear
-    /// the object down here.
+    /// byte `+0x24` ([`Time::flag_24`]) clear. The controller word at `+0x28` is cleared as well, which the port does
+    /// not hold.
     pub fn reset(&mut self) {
         self.elapsed = 0.0;
         (self.steps, self.substeps) = (1, 1);
         self.dt = NOT_RUNNING_DT;
         self.frame_dt = DT_MIN;
         self.flag_24 = false;
-        self.controller = None;
     }
 
     /// Timer vtable `+0x10`, `0x4F5B70`: the mode-1 controller at `+0x28`, when there is one, is torn down
-    /// (`0x4F5960`, which frees the object) and the fields go back as [`Time::reset`] sets them.
+    /// (`0x4F5960`) and the fields go back as [`Time::reset`] sets them. The port holds no controller, so there is
+    /// nothing to tear down.
     pub fn release(&mut self) {
-        self.controller = None;
         self.reset();
     }
 
@@ -555,11 +553,9 @@ impl Time {
         self.running = true;
     }
 
-    /// Timer vtable `+0x18`, `0x4F5BD0`: the timer stops; the controller at `+0x28`, when there is one, is torn down
-    /// (`0x4F5960`).
+    /// Timer vtable `+0x18`, `0x4F5BD0`: the timer stops.
     pub fn stop(&mut self) {
         self.running = false;
-        self.controller = None;
     }
 
     /// `0x4C16E0`: the timer's step on the frame before's measured time `real_dt`, then the published dts and the
@@ -590,8 +586,22 @@ impl Time {
         f64::from(self.main_ticks) / f64::from(TICKS_PER_SECOND)
     }
 
-    /// `0x4F5530`.
+    /// `0x4F5530` as the game runs it: without the mode 1 controller, so a mode 1 step logs its `[unported]` line and
+    /// keeps its last dt and steps.
     fn step_timer(&mut self, real_dt: f32, paused: bool, in_state: bool) {
+        self.step_with(None, real_dt, paused, in_state);
+    }
+
+    /// `0x4F5530` with its mode 1 frame-rate controller, the object at timer `+0x28`, which the caller holds in
+    /// `controller`: built for mode 1, torn down in another mode, and run for the frame. It belongs together with the
+    /// present interval `0x4F59A0`, which holds each frame for the steps the controller takes; the game does not call it,
+    /// because without that interval a frame steps more sim time than it lasts.
+    pub fn step_timer_controlled(&mut self, controller: &mut Option<FrameController>, real_dt: f32, paused: bool, in_state: bool) {
+        self.step_with(Some(controller), real_dt, paused, in_state);
+    }
+
+    /// The body of `0x4F5530`; `controller` is the timer's `+0x28` where the caller runs the mode 1 controller.
+    fn step_with(&mut self, mut controller: Option<&mut Option<FrameController>>, real_dt: f32, paused: bool, in_state: bool) {
         if !self.running {
             self.elapsed = 0.0;
             (self.steps, self.substeps) = (1, 1);
@@ -602,19 +612,21 @@ impl Time {
         let mode = cfg.mode_for(self.networked);
         // `0x4F5589..0x4F566D`: the fixed-step controller is built for mode 1 (again when its fewest or most steps are not
         // the settings') and torn down otherwise; both set the step counts, to the fewest steps and to 1.
-        if mode == 1 {
-            let (fewest, most) = (cfg.fewest_steps(self.networked), cfg.most_steps(self.networked));
-            if !matches!(&self.controller, Some(c) if c.fewest == fewest && c.most == most) {
-                self.controller = Some(FrameController::from_settings(&cfg, fewest, most));
-                (self.steps, self.substeps) = (fewest, fewest);
+        if let Some(slot) = controller.as_deref_mut() {
+            if mode == 1 {
+                let (fewest, most) = (cfg.fewest_steps(self.networked), cfg.most_steps(self.networked));
+                if !matches!(slot, Some(c) if c.fewest == fewest && c.most == most) {
+                    *slot = Some(FrameController::from_settings(&cfg, fewest, most));
+                    (self.steps, self.substeps) = (fewest, fewest);
+                }
+            } else if slot.take().is_some() {
+                (self.steps, self.substeps) = (1, 1);
             }
-        } else if self.controller.take().is_some() {
-            (self.steps, self.substeps) = (1, 1);
         }
         self.mode = mode;
         // `0x4F5699`: the controller's rate over its current steps, as integers; the exe faults on a zero divisor (steps
         // are the fewest at least, which the reader clamps to 1..6), where the port keeps the last value.
-        self.step_rate = match &self.controller {
+        self.step_rate = match controller.as_deref().and_then(Option::as_ref) {
             None => NO_CONTROLLER_RATE,
             Some(c) => c.rate.checked_div(c.steps).map_or(self.step_rate, |q| q as f32),
         };
@@ -628,10 +640,12 @@ impl Time {
             1 => {
                 // `0x4F5780..0x4F57BB`: the controller takes the frame (`0x4F4BC0`) and gives the steps a frame takes; the
                 // sim dt is the length of one step.
-                if let Some(c) = self.controller.as_mut() {
+                if let Some(c) = controller.and_then(Option::as_mut) {
                     c.update(real_dt, self.steps);
                     (self.steps, self.substeps) = (c.steps, c.steps);
                     self.dt = 1.0 / cfg.rate;
+                } else if !std::mem::replace(&mut self.mode_1_reported, true) {
+                    println!("[unported] 0x004F4BC0 the framerate's mode 1 (adaptive) fixed-step controller: its frame average 0x4F5D40 reads the ring through the SecuROM slot 0x4F5DD0 (0x24F02D0), a stub in every capture, which the splice emulator runs without reading the ring; the step keeps its last dt and steps (the switch's default arm)");
                 }
             }
             2 => {
@@ -775,14 +789,15 @@ mod tests {
         assert_eq!((f.fewest_steps(false), f.most_steps(false)), (11, 22));
     }
 
-    /// Mode 1 (presets 2 to 6): the controller is built on the first step, the fixed presets (3 and 4) keep their steps,
-    /// each step is `1 / rate` long, and `[0xD1E63C]` is the rate over the steps (`0x4F5699`).
+    /// Mode 1 with its controller (presets 2 to 6): it is built on the first step, the fixed presets (3 and 4) keep their
+    /// steps, each step is `1 / rate` long, and `[0xD1E63C]` is the rate over the steps (`0x4F5699`).
     #[test]
     fn mode_1_fixed_preset_steps_the_preset_count_of_one_rate_steps() {
         let mut t = Time::new(FrameRate::preset(3));
         t.start();
-        t.frame_step(0.05, false, true);
-        assert!(t.controller.is_some());
+        let mut controller = None;
+        t.step_timer_controlled(&mut controller, 0.05, false, true);
+        assert!(controller.is_some());
         assert_eq!((t.steps, t.substeps, t.mode), (3, 3, 1));
         assert_eq!(t.dt, (1.0 / 60.0) * 3.0);
         assert_eq!(t.step_rate, 20.0);
@@ -790,30 +805,23 @@ mod tests {
         f.rate = 60.0;
         let mut t = Time::new(f);
         t.start();
-        t.frame_step(0.05, false, true);
+        let mut controller = None;
+        t.step_timer_controlled(&mut controller, 0.05, false, true);
         assert_eq!((t.steps, t.substeps, t.step_rate), (2, 2, 30.0));
     }
 
-    /// The controller goes when the mode leaves 1, on `stop`, `release` and `reset` (`0x4F5655..0x4F566D`, `0x4F5BD0`,
-    /// `0x4F5B70`, `0x4F5B30`).
+    /// The controller goes when the mode leaves 1 (`0x4F5655..0x4F566D`).
     #[test]
-    fn the_controller_goes_with_the_mode_stop_release_and_reset() {
+    fn the_controller_goes_when_the_mode_leaves_1() {
         let mut t = Time::new(FrameRate::preset(5));
         t.start();
-        t.frame_step(0.02, false, true);
-        assert!(t.controller.is_some());
+        let mut controller = None;
+        t.step_timer_controlled(&mut controller, 0.02, false, true);
+        assert!(controller.is_some());
         t.frame_rate.mode = 0;
-        t.frame_step(0.02, false, true);
-        assert!(t.controller.is_none());
+        t.step_timer_controlled(&mut controller, 0.02, false, true);
+        assert!(controller.is_none());
         assert_eq!((t.steps, t.step_rate), (1, NO_CONTROLLER_RATE));
-        for end in [Time::stop as fn(&mut Time), Time::release, Time::reset] {
-            t.frame_rate.mode = 1;
-            t.running = true;
-            t.frame_step(0.02, false, true);
-            assert!(t.controller.is_some());
-            end(&mut t);
-            assert!(t.controller.is_none());
-        }
     }
 
     /// Mode 2: the first multiple of a step longer than the frame, within the bounds; past the most, the
@@ -826,6 +834,34 @@ mod tests {
         assert_eq!((t.substeps, t.dt), (2, 2.0 * (1.0 / 60.0)));
         t.frame_step(0.050, false, true);
         assert_eq!((t.substeps, t.dt), (2, 0.050));
+    }
+
+    /// The clock the game steps, for the defaults (preset 0) and presets 1 to 7 at 60 and 30 frames a second: mode 0 takes
+    /// the frame's time; mode 1 (presets 2 to 6), whose controller the game does not run, keeps the dt of a new clock; mode 2
+    /// takes the first whole multiple of `1 / 60` past the frame within its bounds, else the frame's time. One step a frame
+    /// and `[0xD1E63C]` 30 in every mode.
+    #[test]
+    fn every_preset_steps_the_games_clock_by_its_modes_rule() {
+        let inv = 1.0f32 / 60.0;
+        for preset in 0..=7 {
+            let cfg = FrameRate::preset(preset);
+            for real in [1.0f32 / 60.0, 1.0 / 30.0] {
+                let own = real.clamp(DT_MIN, DT_MAX);
+                let (dt, substeps) = match cfg.mode {
+                    0 => (own, 1),
+                    1 => (NOT_RUNNING_DT, 1),
+                    _ => (cfg.min_steps..=cfg.max_steps).find(|&k| k as f32 * inv > real).map_or((own, cfg.max_steps), |k| (k as f32 * inv, k)),
+                };
+                let mut t = Time::new(cfg);
+                t.start();
+                for frame in 0..600 {
+                    t.frame_step(real, false, true);
+                    let got = (t.dt.to_bits(), t.frame_dt.to_bits(), t.steps, t.substeps, t.step_rate.to_bits(), t.rate.to_bits());
+                    let want = (dt.to_bits(), dt.to_bits(), 1, substeps, NO_CONTROLLER_RATE.to_bits(), 60.0f32.to_bits());
+                    assert_eq!(got, want, "preset {preset}, {real} s frames, frame {frame}");
+                }
+            }
+        }
     }
 }
 
@@ -963,8 +999,8 @@ mod fn_vectors_i2_core_01 {
 #[cfg(test)]
 mod fn_vectors_w_timer {
     //! `0x4F5530` in framerate mode 1 against the exe's own bytes (`tests/fn_vectors/004f5530_mode1.yaml`: a controller at timer
-    //! `+0x28`; `004f5530_mode1_new.yaml`: none): the step's private item `Time::step_timer` with its controller, on the timer
-    //! object and globals each case gives, compared word by word with what the exe left.
+    //! `+0x28`; `004f5530_mode1_new.yaml`: none): `Time::step_timer_controlled`, on the timer object, controller and globals
+    //! each case gives, compared word by word with what the exe left.
     use super::*;
     use mercs2_formats::fn_vectors::{Case, End, Vectors};
 
@@ -1064,7 +1100,7 @@ mod fn_vectors_w_timer {
 
     /// Run the port's step on the inputs of a case. `at` is the index of the timer in the case's inputs (0 without the controller
     /// object in front of it); the others follow in the specs' order.
-    fn run(c: &Case, at: usize) -> Time {
+    fn run(c: &Case, at: usize) -> (Time, Option<FrameController>) {
         let (timer, cfg, ts) = (&c.inputs[at], &c.inputs[at + 6], &c.inputs[at + 7]);
         let frame_rate = FrameRate {
             mode: word(cfg, 0x00) as i32,
@@ -1082,7 +1118,7 @@ mod fn_vectors_w_timer {
             no_wait: cfg[0x2D] != 0,
             strict: cfg[0x2E] != 0,
         };
-        let controller = (word(timer, 0x28) != 0).then(|| controller_of(&c.inputs[0]));
+        let mut controller = (word(timer, 0x28) != 0).then(|| controller_of(&c.inputs[0]));
         let mut t = Time {
             steps: word(timer, 0x10) as i32,
             substeps: word(timer, 0x14) as i32,
@@ -1099,17 +1135,16 @@ mod fn_vectors_w_timer {
             step_rate: f(&c.inputs[at + 13], 0),
             rate: f(&c.inputs[at + 14], 0),
             frame_rate,
-            controller,
             ..Time::default()
         };
         let (real_dt, paused, in_state) = (f(&c.inputs[at + 1], 0), word(&c.inputs[at + 2], 0) & 0xFF != 0, word(&c.inputs[at + 3], 0) & 0xFF != 0);
-        t.step_timer(real_dt, paused, in_state);
-        t
+        t.step_timer_controlled(&mut controller, real_dt, paused, in_state);
+        (t, controller)
     }
 
     /// The exe's timer words and globals against the port's, the outputs in the specs' order from `at`: the timer, then the
     /// running bytes, `[0x1175D38]`, `[0xD1E63C]`, `[0xD1EA6C]` and `[0xDFDC98]`.
-    fn compare(c: &Case, at: usize, o: usize, t: &Time) {
+    fn compare(c: &Case, at: usize, o: usize, t: &Time, controller: &Option<FrameController>) {
         let (timer, before) = (&c.outputs[0], &c.inputs[at]);
         let n = c.index;
         assert_eq!(word(timer, 0x10), t.steps as u32, "case {n} +0x10 steps");
@@ -1117,7 +1152,7 @@ mod fn_vectors_w_timer {
         for (o, want, name) in [(0x18, t.elapsed, "sim time"), (0x1C, t.dt, "sim dt"), (0x20, t.frame_dt, "frame dt")] {
             assert!(same_f32(word(timer, o), want.to_bits()), "case {n} +{o:#X} {name}: exe {:#010X}, port {:#010X}", word(timer, o), want.to_bits());
         }
-        assert_eq!(word(timer, 0x28) != 0, t.controller.is_some(), "case {n} +0x28 the controller is there");
+        assert_eq!(word(timer, 0x28) != 0, controller.is_some(), "case {n} +0x28 the controller is there");
         assert_eq!(&timer[0x2C..0x44], &before[0x2C..0x44], "case {n} the critical section is untouched");
         assert_eq!(word(timer, 0x44) == 1, t.ramp_done, "case {n} +0x44 the ramp word");
         assert_eq!(&timer[0x48..], &before[0x48..], "case {n} the bytes past +0x48 are untouched");
@@ -1129,7 +1164,7 @@ mod fn_vectors_w_timer {
         assert!(same_f32(word(&c.outputs[o + 5], 0), t.second_scale.to_bits()), "case {n} [0xDFDC98]");
     }
 
-    /// `0x4F5530`, `Time::step_timer`, framerate mode 1 with a controller at timer `+0x28` (and the rows of other modes that tear
+    /// `0x4F5530`, `Time::step_timer_controlled`, framerate mode 1 with a controller at timer `+0x28` (and the rows of other modes that tear
     /// it down): kept when its fewest and most steps are the settings' (`0x4F559D..0x4F55AC`), else torn down and built again
     /// (`0x4F55B6..0x4F563F`); the controller's bytes are compared when the exe kept the object. PARTIAL: a non-zero
     /// `[0x1175DA0]` / `[0x1176170]` and the networked session's answer of `0x6CECF0` are not compared (the spec replaces it by
@@ -1138,12 +1173,12 @@ mod fn_vectors_w_timer {
     fn fn_004f5530_mode1_step_timer_with_a_controller() {
         let (mut kept, mut rebuilt, mut dropped) = (0, 0, 0);
         for c in load(include_str!("../tests/fn_vectors/004f5530_mode1.vec"), 120) {
-            let t = run(&c, 1);
-            compare(&c, 1, 1, &t);
+            let (t, controller) = run(&c, 1);
+            compare(&c, 1, 1, &t, &controller);
             let (before, after) = (word(&c.inputs[1], 0x28), word(&c.outputs[0], 0x28));
             if after == before && before != 0 {
                 kept += 1;
-                let want = bytes_of(&t.controller.expect("the exe kept the controller"));
+                let want = bytes_of(&controller.expect("the exe kept the controller"));
                 let got = &c.outputs[1];
                 for o in (0..0x218).step_by(4) {
                     assert!(same_f32(word(got, o), word(&want, o)), "case {} controller +{o:#X}: exe {:#010X}, port {:#010X}", c.index, word(got, o), word(&want, o));
@@ -1165,15 +1200,15 @@ mod fn_vectors_w_timer {
         assert!(kept > 0 && rebuilt > 0 && dropped > 0, "the cases keep, rebuild and drop the controller: {kept} {rebuilt} {dropped}");
     }
 
-    /// `0x4F5530`, `Time::step_timer`, framerate mode 1 with no controller: built from the settings (`0x4F55BB..0x4F563F`) and
+    /// `0x4F5530`, `Time::step_timer_controlled`, framerate mode 1 with no controller: built from the settings (`0x4F55BB..0x4F563F`) and
     /// run for the frame. The same PARTIAL as above; the new object's own bytes are not captured (its address is the allocator's).
     #[test]
     fn fn_004f5530_mode1_new_step_timer_builds_the_controller() {
         let mut built = 0;
         for c in load(include_str!("../tests/fn_vectors/004f5530_mode1_new.vec"), 114) {
-            let t = run(&c, 0);
-            compare(&c, 0, 0, &t);
-            if t.controller.is_some() {
+            let (t, controller) = run(&c, 0);
+            compare(&c, 0, 0, &t, &controller);
+            if controller.is_some() {
                 built += 1;
             }
         }
