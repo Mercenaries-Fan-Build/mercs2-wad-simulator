@@ -5577,8 +5577,8 @@ impl Mercs2Game {
         let mut w = world.borrow_mut();
         if let Some(v) = entity.and_then(|e| w.get::<&Vehicle>(e).ok().map(|v| *v)) {
             if v.class != VehicleClass::Jet {
-                let payload = if v.class == VehicleClass::Boat { 1.0 } else { 0.0 };
-                self.pending_controls = Some((v.class, vec![CommandRecord::new(v.handle, mercs2_engine::vehicle::cmd::CLEAR_CONTROLS, payload)]));
+                // car/tank 0x698850 (0x698859), heli 0x6994E0 (0x6994E9), boat 0x698FB0 (0x698FB9): payload [0xB9B664] = 1.0
+                self.pending_controls = Some((v.class, vec![CommandRecord::new(v.handle, mercs2_engine::vehicle::cmd::CLEAR_CONTROLS, 1.0)]));
             }
         }
         let hero_key = u32::try_from(hero).ok();
