@@ -1,0 +1,13 @@
+name: "0x6CE state block 0x6ce2a0"
+function: 0x006ce2a0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# ecx = the 0x128-byte block. One path; the memset (0x9EE8D8, imports: auto) clears +0x20..+0x120 where the function calls it.
+imports: auto
+args:
+  - {name: self, kind: this, size: 0x128}
+capture: [this]
+cases:
+  - {}
+generate: {seed: 0x6ce2a0, count: 4, edges: true}
