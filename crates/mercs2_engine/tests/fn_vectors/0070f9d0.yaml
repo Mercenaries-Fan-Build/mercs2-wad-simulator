@@ -1,0 +1,22 @@
+name: shake block constructor, 0x70F9D0 (Shake::default's construction, camera_shake.rs)
+function: 0x0070f9d0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: esi = the shake block (0x450 bytes: 16 entries of 0x38 at +0x00, then the scalars and three oscillator groups).
+# Calls, in order (each is real code in the exe, run by the harness):
+#   0x401860(this = esi, size 0x38, count 0x10, ctor 0x70FA30)  : the 16 entries, 0x70FA30 zeroes pos, dur1, dur2, amp, key,
+#       out x3, t, fade_in, age. It does NOT write +0x1C (the flags word of each entry).
+#   0x401860(this = esi+0x39C, size 0xC, count 5, ctor 0x70B510): oscillator group A; 0x70B510 writes the vtable word
+#       0x00BCE364 at +0, u = 0 at +4, x = 0 at +8 (0.0 positive).
+#   0x401860(this = esi+0x3D8, size 0xC, count 5, ctor 0x70FA80): group B; vtable 0x00BD204C at +0; u, x = 0.
+#   0x401860(this = esi+0x414, size 0xC, count 5, ctor 0x70FAA0): group C; vtable 0x00BD2054 at +0; u, x = 0.
+#   0x70BAC0(this = esi) : the reset (see camera_shake.rs Shake::default): count (+0x380) = 0, +0x384 = 0.0, +0x388 = 0.0,
+#       +0x38C = 0.0, +0x390 = 0.0, +0x394 = 1.0, +0x398 = 1.0; then for 16 entries it zeroes every field except the flags word.
+# Returns eax = esi, `ret` with no pop. The harness's random input fills the whole block, so every word the exe writes is
+# compared: the vtable words and the entries' flags words are the ones it leaves, and the port has no vtable word and its
+# default writes flags 0; the test compares the rest of the block.
+args:
+  - {name: obj, kind: inout, size: 1104, reg: esi}
+capture: ["out:obj"]
+generate: {seed: 5, count: 200, edges: false}
