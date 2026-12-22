@@ -368,10 +368,13 @@ impl HavokWorld {
         self.entities.bodies[e].references += 1;
     }
 
-    /// removeReference (`0x8DC750`, `0x8F84B0`): the count drops, and at 0 the entity is deleted.
+    /// removeReference (`0x8DC750`, `0x8F84B0` = `jmp 0x4D6946`, whose `cmp word [ecx+4], 0` falls into the body
+    /// `0x8F84B5`): the u16 count at `+6` drops by one and wraps (`add word [ecx+6], -1`), and at 0 the entity is
+    /// deleted (vtable slot 0 with 1). The exe's skip of an object whose `+4` is 0 (a statically allocated one) has no
+    /// counterpart: every entity here is counted.
     pub fn release_entity(&mut self, e: usize) {
         let body = &mut self.entities.bodies[e];
-        body.references -= 1;
+        body.references = body.references.wrapping_sub(1);
         if body.references == 0 {
             if body.in_world {
                 panic!("entity {e} lost its last reference while it is in the world");
@@ -2622,5 +2625,69 @@ mod fn_028e7000_tests {
             }
         }
         assert!(pushed > 0, "some returned case pushes an island");
+    }
+}
+
+#[cfg(test)]
+mod fn_vectors_i1_physics_world {
+    //! `0x8F84B0` / `0x8F84B5` removeReference against [`HavokWorld::release_entity`]. The exe's destructor in the
+    //! vectors is `0x8F99F0`, which writes `0xB59EF0` into the object's first word, so a row that deleted shows it.
+    //! Rows whose `+4` word is 0 (a statically allocated object: the exe returns at once) have no port counterpart
+    //! and are not compared against the port; the test checks the exe left them unchanged.
+
+    use super::*;
+    use crate::hkp::entity::{Material, RigidBody, RESPONSE_SIMPLE_CONTACT};
+    use crate::hkp::input::{CollisionInput, QualityInputs};
+    use crate::hkp::motion::Motion;
+    use crate::hkp::narrowphase::{GroupFilter, OPENING_LEVEL_LAYER_TABLE};
+    use crate::hkp::shape::{BoxShape, Convex};
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+    /// What the exe's destructor stand-in `0x8F99F0` stores at `[ecx]` (`mov dword [eax], 0xB59EF0`).
+    const DELETED_MARK: u32 = 0x00B5_9EF0;
+
+    fn half(b: &[u8], off: usize) -> u16 {
+        u16::from_le_bytes([b[off], b[off + 1]])
+    }
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    #[test]
+    fn fn_008f84b0_remove_reference_counts_and_deletes() {
+        let text = include_str!("../../tests/fn_vectors/008f84b0.vec");
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x008f84b0"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let (mut compared, mut skipped, mut deleted_rows) = (0usize, 0usize, 0usize);
+        for (i, c) in v.cases.iter().enumerate() {
+            assert_eq!(c.end, End::Returned, "row {i} returned");
+            let (before, after) = (&c.inputs[0], &c.outputs[0]);
+            let (flags, refs) = (half(before, 4), half(before, 6));
+            if flags == 0 {
+                assert_eq!(before, after, "row {i}: the exe leaves a +4 == 0 object as it is");
+                skipped += 1;
+                continue;
+            }
+            let bp = crate::hkp::broadphase::Broadphase::opening_level();
+            let mut w = HavokWorld::new(World::default(), CollisionInput::opening_level(), QualityInputs::opening_level(), GroupFilter { layer_table: OPENING_LEVEL_LAYER_TABLE }, bp);
+            let material = Material { response_type: RESPONSE_SIMPLE_CONTACT, friction: 1.0, restitution: 0.0 };
+            let body = RigidBody::new(Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material, 2, 0xFFFF);
+            let e = w.create_entity(body, RootShape::Convex(Convex::Box(BoxShape::new([1.0, 1.0, 1.0, 0.0], 0.0))), 0x1, 1);
+            w.entities.bodies[e].references = refs;
+            w.release_entity(e);
+            let exe_deleted = word(after, 0) == DELETED_MARK;
+            assert_eq!(w.entities.bodies.get(e).is_none(), exe_deleted, "row {i}: refs {refs}: deleted");
+            if exe_deleted {
+                deleted_rows += 1;
+            } else {
+                assert_eq!(w.entities.bodies[e].references, half(after, 6), "row {i}: refs {refs}: the count after");
+            }
+            compared += 1;
+        }
+        assert!(compared > 40 && skipped > 0 && deleted_rows > 0, "{compared} compared, {skipped} skipped, {deleted_rows} deleted");
     }
 }
