@@ -1,0 +1,16 @@
+name: "0x6CE9A0 slot table constructor (ecx = table)"
+function: 0x006ce9a0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# ecx = the table at 0x14CAC64 (a fixed address, so the array word the exe passes is comparable). Calls 0x401860(ecx+4, 0x90,
+# 0x1F, 0x6CEB30) (stub, stdcall), then 0x6CE9D0 with eax = ecx (runs as it is). Returns eax = ecx.
+stubs:
+  - {name: array_ctor, convention: stdcall, args: [{name: arr}, {name: size}, {name: count}, {name: ctor}], returns: 0, at: 0x00401860}
+args:
+  - {name: ecx_in, kind: int, reg: ecx, min: 0x014CAC64, max: 0x014CAC64, default: 0x014CAC64, edges: none}
+  - {name: tbl, kind: global, address: 0x014CAC64, size: 0x1174}
+capture: [eax, "mem:0x014CAC64:4468", calls]
+cases:
+  - {}
+generate: {seed: 0x6CE9A0, count: 5, edges: true}
