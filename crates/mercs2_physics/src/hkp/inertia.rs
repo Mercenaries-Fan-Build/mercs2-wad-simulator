@@ -21,7 +21,7 @@ pub struct MassProperties {
 }
 
 /// `hkpMassElement` (0x90 bytes): the properties (`+0`) and the transform they are placed by (`+0x50`: rotation, then
-/// the translation at `+0x80`).
+/// the translation at `+0x80`). The exe's constructor `0x94BD90` zeroes it and sets the rotation's diagonal to 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Element {
     mp: MassProperties,
@@ -249,6 +249,12 @@ fn inverse_length(v: [f32; 3]) -> (f32, f32) {
     (len2, inv)
 }
 
+/// The middle of the segment: each of the four lanes (a + b) stored, times ½ (`0x94A7A9`–`0x94A81F` in the cylinder).
+fn midpoint(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let lane = |k: usize| st(ld(st(ld(a[k]) + ld(b[k]))) * HALF);
+    [lane(0), lane(1), lane(2), lane(3)]
+}
+
 /// `0x949B80(a, b, r, m, &out)`: a capsule's properties. `None` for a mass or radius not above 0 (`0x949B8E`,
 /// `0x949BA7`; a NaN passes, as `fcom` leaves C0 set). The axis is rotated onto z (unless its length is not above 0 or
 /// it lies within [`NEAR_Z`] of z); the mass is shared between the cylinder and the hemispheres by their volumes; the
@@ -276,8 +282,7 @@ fn capsule(a: [f32; 4], b: [f32; 4], r: f32, m: f32) -> Option<MassProperties> {
             rotation = axis_angle(axis, acos_clamped(dot));
         }
     }
-    let lane = |k: usize| st(ld(st(ld(a[k]) + ld(b[k]))) * HALF);
-    let center = [lane(0), lane(1), lane(2), lane(3)];
+    let center = midpoint(a, b);
     let (rr, hh) = (ld(r), ld(h));
     let vs = st(((SPHERE_VOLUME * rr) * rr) * rr);
     let vc = st(((PI_FLOAT * rr) * rr) * hh);
@@ -310,6 +315,68 @@ fn capsule(a: [f32; 4], b: [f32; 4], r: f32, m: f32) -> Option<MassProperties> {
         elements.push(Element { mp: MassProperties { volume: hemi_volume, mass: hemi_mass, com, inertia }, rotation, translation });
     }
     combine(&elements)
+}
+
+/// What `0x94A540` leaves: EAX = 1 and nothing written ([`Refused`](Self::Refused)); EAX = 0 with the combiner `0x947B60`
+/// having refused, so `out` untouched ([`Uncombined`](Self::Uncombined)); or EAX = 0 with `out` written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CylinderOutcome {
+    Refused,
+    Uncombined,
+    Properties(MassProperties),
+}
+
+/// The axis `0xBF65C0` (0, 0, 1) that `0x94A540` and `0x949B80` turn the cylinder's axis onto.
+const CYLINDER_AXIS: [f32; 3] = [0.0, 0.0, 1.0];
+
+/// `0x94A540(a, b, r, m, &out)`: a cylinder's properties, the segment from `a` to `b` of length h with the radius `r` and the
+/// mass `m`. Refused (EAX 1) for a mass or radius not above 0 (a NaN passes, as `fcom` leaves C0 set) and for an h not above 0
+/// or a NaN. The axis is rotated onto z (`0xBF65C0`) unless it lies within [`NEAR_Z`] of it, where the rotation is the
+/// identity (`0x94A76D`–`0x94A7A5`: the x87 stack's leftover 1.0 is what the three diagonal stores write); the one element (volume π·r²·h, Ixx = Iyy = h²/12 + r²/4 and Izz = r²/2 times
+/// `m`, centre of mass 0, placed at the middle of the segment) goes through the combiner `0x947B60` (the element's
+/// constructor `0x94BD90`: all zeros, an identity rotation). Its return is 0 whether or not the combiner refused.
+pub fn cylinder(a: [f32; 4], b: [f32; 4], r: f32, m: f32) -> CylinderOutcome {
+    let above = |x: f32| x.is_nan() || 0.0 < x;
+    if !above(m) || !above(r) {
+        return CylinderOutcome::Refused;
+    }
+    let d = [st(ld(b[0]) - ld(a[0])), st(ld(b[1]) - ld(a[1])), st(ld(b[2]) - ld(a[2]))];
+    let (dx, dy, dz) = (ld(d[0]), ld(d[1]), ld(d[2]));
+    let len2 = st((dy * dy + dx * dx) + dz * dz);
+    let h = st(fsqrt(len2));
+    if !(0.0 < h) {
+        return CylinderOutcome::Refused;
+    }
+    let (_, inv) = inverse_length(d);
+    let n = [st(ld(inv) * dx), st(ld(inv) * dy), st(ld(inv) * dz)];
+    let (nx, ny, nz) = (ld(n[0]), ld(n[1]), ld(n[2]));
+    let g = CYLINDER_AXIS.map(ld);
+    let dot = st((g[1] * ny + g[0] * nx) + g[2] * nz);
+    let rotation = if ld(st(ld(dot).abs())) < NEAR_Z {
+        // The axis g × n, normalised, and the rotation of acos(dot) about it (`0x94A699`–`0x94A76B`).
+        let axis = [st(g[1] * nz - g[2] * ny), st(g[2] * nx - nz * g[0]), st(g[0] * ny - nx * g[1])];
+        let (_, inv) = inverse_length(axis);
+        let i = ld(inv);
+        let axis = [st(i * ld(axis[0])), st(i * ld(axis[1])), st(i * ld(axis[2])), st(i * 0.0)];
+        axis_angle(axis, acos_clamped(dot))
+    } else {
+        IDENTITY
+    };
+    let (rr, hh) = (ld(r), ld(h));
+    let volume = st(((PI_FLOAT * rr) * rr) * hh);
+    let half_h = hh * HALF;
+    let r2 = rr * rr;
+    let ixx = st(((half_h * hh) * HALF) / THREE + r2 * QUARTER);
+    let mut inertia = [[0.0f32; 4]; 3];
+    inertia[0][0] = ixx;
+    inertia[1][1] = ixx;
+    inertia[2][2] = st(HALF * r2);
+    scale(&mut inertia, m);
+    let element = Element { mp: MassProperties { volume, mass: m, com: [0.0; 4], inertia }, rotation, translation: midpoint(a, b) };
+    match combine(&[element]) {
+        Some(mp) => CylinderOutcome::Properties(mp),
+        None => CylinderOutcome::Uncombined,
+    }
 }
 
 /// `0x947B60(&elements, &out)`: the elements' total volume and mass, their centre of mass, and each tensor turned into
@@ -1770,5 +1837,129 @@ mod fn_vectors_i1_physics_shapes {
             }
         }
         assert!(combined > 0 && refused > 0, "rows that combine ({combined}) and rows that refuse ({refused}) both occur");
+    }
+}
+
+/// Lane i2_physics_02b: the exe's own bytes for the volume integrals `0x947F50` and the cylinder `0x94A540`
+/// (`tests/fn_vectors/*.vec`, run by `mercs2_probe fn-vectors`), against the items of this file.
+#[cfg(test)]
+mod fn_vectors_i2_physics_02b {
+    use super::{cylinder, volume_integrals, CylinderOutcome};
+    use crate::hkp::geometry::ConvexGeometry;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn f32_at(b: &[u8], off: usize) -> f32 {
+        f32::from_bits(word(b, off))
+    }
+
+    fn is_snan(w: u32) -> bool {
+        w & 0x7F80_0000 == 0x7F80_0000 && w & 0x007F_FFFF != 0 && w & 0x0040_0000 == 0
+    }
+
+    /// The two narrow NaN allowances of BRIEF_LANE.md. The harness's emulator keeps a signalling NaN's bits through `fld
+    /// m32` and a real x87 quiets it at the load (INFERRED, Intel's manual): on a row with a signalling NaN input the
+    /// top fraction bit of every NaN word is set on both sides. An invalid operation gives `0xFFC00000` on any x86
+    /// processor and `0x7FC00000` on the arm64 machine the tests run on: exactly that pair compares equal.
+    fn same(exe: u32, port: u32, snan_row: bool) -> bool {
+        let quiet = |w: u32| if snan_row && w & 0x7F80_0000 == 0x7F80_0000 && w & 0x007F_FFFF != 0 { w | 0x0040_0000 } else { w };
+        let (exe, port) = (quiet(exe), quiet(port));
+        exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
+    }
+
+    /// `0x947F50`: the geometry's vertices (stride 0x10) and triangles (three dword indices) as the exe reads them, the
+    /// shift; every word the exe wrote of the integrals object against the port's, on every row.
+    #[test]
+    fn fn_00947f50_volume_integrals() {
+        let v = load(include_str!("../../tests/fn_vectors/00947f50.vec"), "0x00947f50");
+        assert_eq!(v.cases.len(), 574);
+        let (mut with_triangles, mut axes_seen) = (0, [false; 3]);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let (obj, geom, shift, vtx, idx) = (&c.inputs[0], &c.inputs[1], &c.inputs[2], &c.inputs[3], &c.inputs[4]);
+            let count = word(geom, 16) as i32;
+            let vertices: Vec<[f32; 4]> = (0..4).map(|i| [0, 1, 2, 3].map(|k| f32_at(vtx, 16 * i + 4 * k))).collect();
+            let triangles: Vec<[u32; 3]> = (0..count.max(0) as usize).map(|i| [0, 1, 2].map(|k| word(idx, 12 * i + 4 * k))).collect();
+            let g = ConvexGeometry { vertices, triangles, planes: Vec::new() };
+            let shift = [0, 1, 2, 3].map(|k| f32_at(shift, 4 * k));
+            let o = volume_integrals(&g, shift);
+            let snan = g.vertices.iter().flatten().chain(shift.iter()).any(|x| is_snan(x.to_bits()));
+            let exe = &c.outputs[0];
+            let port = |k: usize| match k {
+                0 => o.a as u32,
+                1 => o.b as u32,
+                2 => o.c as u32,
+                _ => o.s[4 * k].to_bits(),
+            };
+            for k in 0..35 {
+                let e = word(exe, 4 * k);
+                if e == word(obj, 4 * k) {
+                    continue;
+                }
+                assert!(same(e, port(k), snan), "case {}: +{:#x}: exe {e:#010x}, port {:#010x}", c.index, 4 * k, port(k));
+            }
+            if count > 0 && word(exe, 0x34) != word(obj, 0x34) {
+                with_triangles += 1;
+                axes_seen[word(exe, 8) as usize % 3] = true;
+            }
+        }
+        assert!(with_triangles > 100, "rows with a non-degenerate triangle: {with_triangles}");
+        assert!(axes_seen.iter().all(|&s| s), "every axis C occurs: {axes_seen:?}");
+    }
+
+    /// `0x94A540`: the cylinder's refusal (EAX 1, `out` untouched), its combiner's refusal (EAX 0, `out` untouched) and
+    /// its properties (EAX 0; volume, mass, centre of mass and tensor written), on every row.
+    #[test]
+    fn fn_0094a540_cylinder() {
+        let v = load(include_str!("../../tests/fn_vectors/0094a540.vec"), "0x0094a540");
+        assert_eq!(v.cases.len(), 294);
+        let (mut refused, mut properties) = (0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let vec4 = |b: &[u8]| [0, 1, 2, 3].map(|k| f32_at(b, 4 * k));
+            let (a, b) = (vec4(&c.inputs[0]), vec4(&c.inputs[1]));
+            let (r, m) = (f32_at(&c.inputs[2], 0), f32_at(&c.inputs[3], 0));
+            let snan = a.iter().chain(b.iter()).chain([r, m].iter()).any(|x| is_snan(x.to_bits()));
+            let mut want = vec![0xCD; 0x50];
+            let eax = match cylinder(a, b, r, m) {
+                CylinderOutcome::Refused => {
+                    refused += 1;
+                    1
+                }
+                CylinderOutcome::Uncombined => 0,
+                CylinderOutcome::Properties(mp) => {
+                    properties += 1;
+                    want[0..4].copy_from_slice(&mp.volume.to_le_bytes());
+                    want[4..8].copy_from_slice(&mp.mass.to_le_bytes());
+                    for (k, x) in mp.com.iter().enumerate() {
+                        want[0x10 + 4 * k..0x14 + 4 * k].copy_from_slice(&x.to_le_bytes());
+                    }
+                    for (r, row) in mp.inertia.iter().enumerate() {
+                        for (k, x) in row.iter().enumerate() {
+                            want[0x20 + 16 * r + 4 * k..0x24 + 16 * r + 4 * k].copy_from_slice(&x.to_le_bytes());
+                        }
+                    }
+                    0
+                }
+            };
+            assert_eq!(word(&c.outputs[0], 0), eax, "case {}: EAX", c.index);
+            for k in 0..0x14 {
+                let (e, p) = (word(&c.outputs[1], 4 * k), word(&want, 4 * k));
+                assert!(same(e, p, snan), "case {}: out word {k}: exe {e:#010x}, port {p:#010x}", c.index);
+            }
+        }
+        assert!(refused > 0 && properties > 0, "refusals ({refused}) and properties ({properties}) both occur");
     }
 }
