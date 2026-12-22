@@ -1,0 +1,36 @@
+name: lobby state exit, 0x4BD100 (script_host.rs state_exit, STATE_SHELL | STATE_LOBBY | 0xED87E746 arm)
+function: 0x004bd100
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# No argument: the function reads nothing from the stack or a register before writing.
+# Reads, PROVEN from the bytes:
+#   [0x00ED1D08] = the records' pointer (0x4BD109): four 0x20-byte records are written from it (0x4BD118..0x4BD132).
+#   [0x01176054] = the profile manager pointer (0x4BD134); its dword at +0xA884 and byte at +0xA865 are read (0x4BD139, 0x4BD141).
+# Writes, PROVEN:
+#   [0x01175A78] = 0.0f (XMM0 zeroed at 0x4BD106; MOVSS at 0x4BD110);
+#   [0x00ED1D0C] = DL = 0 (0x4BD118);
+#   each of the four records: dword +0 = 0x352 (0x4BD123), byte +4 = DL = 0 (0x4BD129), stride 0x20 (0x4BD12C), count 4 (ECX, 0x4BD11E..0x4BD132);
+#   profile manager: if dword +0xA884 == 0 or byte +0xA865 != 0, then dword +0xA884 = 0 (0x4BD149) and byte +0xA865 = 1 (0x4BD14F);
+#     else (dword != 0 and byte == 0) nothing (0x4BD147 jumps to 0x4BD156).
+# Calls: none. Returns with ret (pops 0).
+# Branches and the cases that reach them:
+#   case 0: dword 0, byte 0: JZ at 0x4BD13F is taken to 0x4BD149: both written.
+#   case 1: dword 5, byte 0: the dword is non-zero and the byte is zero: nothing written at the profile manager.
+#   case 2: dword 5, byte 1: the dword is non-zero and the byte is non-zero: both written.
+# The float and [0x00ED1D0C] are poked to 1.0 and 1 so the captured bytes show the exe's own writes.
+poke:
+  - {address: 0x01175A78, bytes: "0000803f"}
+  - {address: 0x00ED1D0C, bytes: "01"}
+args:
+  - {name: ed1d08, kind: global, address: 0x00ED1D08, size: 4, fields: [{name: recs, offset: 0, kind: ptr, to: recs}]}
+  - {name: recs, kind: inout, size: 128}
+  - {name: mgr_global, kind: global, address: 0x01176054, size: 4, fields: [{name: mgr, offset: 0, kind: ptr, to: mgr}]}
+  - {name: mgr, kind: inout, size: 43144, fields: [
+      {name: dword_a884, offset: 43140, kind: int, default: 0},
+      {name: byte_a865, offset: 43109, kind: u8, min: 0, max: 1, default: 0}]}
+capture: ["mem:0x01175A78:4", "mem:0x00ED1D0C:1", "out:recs", "out:mgr"]
+cases:
+  - {mgr: {dword_a884: 0, byte_a865: 0}}
+  - {mgr: {dword_a884: 5, byte_a865: 0}}
+  - {mgr: {dword_a884: 5, byte_a865: 1}}
