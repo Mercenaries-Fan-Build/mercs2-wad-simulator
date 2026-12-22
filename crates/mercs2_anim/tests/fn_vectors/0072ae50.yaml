@@ -1,0 +1,51 @@
+name: "FaceFX anim copy constructor, 0x72AE50 (FUN_0072ae50, port FxAnimObject::duplicate)"
+function: 0x0072ae50
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# Stack: [esp+4] = dst (ebx, the 0x58-byte object being built), [esp+8] = src (ebp). Returns eax = dst, `ret 8`.
+# Reads: [0x17CF0E0] the null-name handle (0x72AE69; its node's count raised at 0x72AE79 when non-zero, as 0x72AD90 does);
+# src+4, src+8, src+0xC..., src+0x18/+0x1C/+0x20/+0x24 (x87 fld/fstp), src+0x34 (byte), src+0x50, src+0x54; the src pointer
+# itself (never 0 here: a 0 src reads address 0 at 0x72AE92 and faults, so the XOR EAX,EAX arm at 0x72AE90 is not run).
+# Writes: dst+0 vtable 0xBD2674 then 0xBD24FC; dst+4 the null-name handle, then 0x728160(dst+4, src+4) assigns the name (stub);
+# dst+8 = src+8; 0x72BB10 (esi = dst+0xC, stack src+0xC) copies the curve array (stub); dst+0x18/+0x1C/+0x20/+0x24 = src's;
+# 0x72BB80 (esi = dst+0x28, stack src+0x28) copies the bone weights (stub); dst+0x34 = src+0x34 (byte); 0x728DC0 (esi = dst+0x38,
+# edi = src+0x38) and again for +0x44 copy the two FxStrings (stubs); dst+0x50 = src+0x50; dst+0x54 = src+0x54.
+# The stubs do nothing, so dst+0xC..0x14, +0x28..0x30, +0x38..0x40 and +0x44..0x4C stay at the fill (0xCD): the words the exe's
+# own callees write are not compared, only that each is called with the right operands, in the right order.
+# Branches: handle 0 (case 0) skips the count at 0x72AE75; a non-zero handle raises it (every other case). The other branch
+# (the null src arm, 0x72AE87..0x72AE90) faults at 0x72AE92 and is not run.
+# src floats: zeros, one, negatives, the two defaults 0.16 / 0.22, infinities, NaN, large, denormal.
+poke:
+  - {address: 0x017CF100, bytes: "20f17c0100000000"}
+stubs:
+  - {name: assign_name, convention: stdcall, args: [{name: dst}, {name: src}], returns: 0, at: 0x00728160}
+  - {name: copy_curves, convention: stdcall, args: [{name: dst, reg: esi}, {name: src}], returns: 0, at: 0x0072BB10}
+  - {name: copy_weights, convention: stdcall, args: [{name: dst, reg: esi}, {name: src}], returns: 0, at: 0x0072BB80}
+  - {name: copy_string, convention: stdcall, args: [{name: dst, reg: esi}, {name: src, reg: edi}], returns: 0, at: 0x00728DC0}
+args:
+  - {name: dst, kind: out, size: 0x58, fill: 0xCD}
+  - name: src
+    kind: in
+    size: 0x58
+    fields:
+      - {name: h4, offset: 4, kind: int, min: 0x017CF100, max: 0x017CF100, default: 0x017CF100, edges: none}
+      - {name: w8, offset: 8, kind: int}
+      - {name: f18, offset: 0x18, kind: f32}
+      - {name: f1c, offset: 0x1C, kind: f32}
+      - {name: f20, offset: 0x20, kind: f32}
+      - {name: f24, offset: 0x24, kind: f32}
+      - {name: b34, offset: 0x34, kind: u8}
+      - {name: w50, offset: 0x50, kind: int}
+      - {name: w54, offset: 0x54, kind: int}
+  - {name: handle, kind: global, address: 0x017CF0E0, size: 4}
+  - {name: node, kind: global, address: 0x017CF120, size: 8}
+capture: ["out:dst", "out:node", eax, calls]
+cases:
+  - {handle: "00000000", src: {w8: 0x11111111, f18: 0.0, f1c: 1.0, f20: 0.16, f24: 0.22, b34: 0, w50: 0xFFFFFFFF, w54: 0}}
+  - {handle: "00f17c01", src: {w8: 0x22222222, f18: 0.0, f1c: 1.0, f20: 0.16, f24: 0.22, b34: 1, w50: 0xFFFFFFFF, w54: 0}}
+  - {handle: "00f17c01", src: {w8: 0, f18: "-0", f1c: -1.0, f20: 3.5e38, f24: 1e-45, b34: 255, w50: 0, w54: 0x01020304}}
+  - {handle: "00f17c01", src: {w8: 0xFFFFFFFF, f18: "inf", f1c: "-inf", f20: "nan", f24: "inf", b34: 128, w50: 5, w54: 0xFFFFFFFF}}
+  - {handle: "00f17c01", src: {w8: 5, f18: "nan", f1c: "nan", f20: "-inf", f24: -1.0, b34: 2, w50: 0x80000000, w54: 7}}
+  - {handle: "00f17c01", src: {w8: 0x33333333, f18: 100.0, f1c: 1000.0, f20: -0.5, f24: 0.5, b34: 7, w50: 1, w54: 2}}
+  - {handle: "00000000", src: {w8: 0x44444444, f18: -3.5e38, f1c: 1e-45, f20: "-0", f24: 0.0, b34: 255, w50: 0x7FFFFFFF, w54: 0x80000000}}
