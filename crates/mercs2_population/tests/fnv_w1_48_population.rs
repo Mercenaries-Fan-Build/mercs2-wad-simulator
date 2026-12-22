@@ -337,3 +337,44 @@ fn fn_004e0c00_throttle() {
         assert_eq!(word(&c.outputs[3], 0), rng.state, "case {}: the draw state", c.index);
     }
 }
+
+/// The bytes the harness fills an out argument with before the call (`cdcdcdcd` in the vectors): an out the exe does not write
+/// keeps them.
+const OUT_FILL: [u8; 4] = [0xCD; 4];
+
+/// `FUN_00502650`: `placer::lane_select` on every row of `00502650.vec`. Inputs: side (arg0), along (arg1), lo (arg2, 4 f32),
+/// the three out arguments (lane, direction, outside: no input), hi (eax, 4 f32), the lanes block (edi, 64 bytes), x (xmm0).
+/// Outputs: the block (unchanged), AL, then the three outs. An out the port does not write (a miss leaves lane and direction,
+/// a hit leaves outside) must still hold the fill.
+#[test]
+fn fn_00502650_lane_select() {
+    let v = load(include_str!("fn_vectors/00502650.vec"), "0x00502650");
+    let (rows, other) = returned(&v);
+    assert_eq!(other, 0, "every row of the exe run returned");
+    assert!(!rows.is_empty());
+    for c in rows {
+        let lanes = lanes_of(&c.inputs[7]);
+        let lo: [f32; 4] = std::array::from_fn(|k| float(&c.inputs[2], 4 * k));
+        let hi: [f32; 4] = std::array::from_fn(|k| float(&c.inputs[6], 4 * k));
+        // the exe tests the side argument as a byte (`CMP byte ptr [esp+0x10],0`)
+        let negative = (c.input_u32(0) as u8) != 0;
+        let got = mercs2_population::placer::lane_select(&lanes, &lo, &hi, c.input_f32(8), negative, c.input_f32(1));
+        assert_eq!(c.outputs[0], c.inputs[7], "case {}: the lanes block is not written", c.index);
+        // AL: the hit answer
+        assert_eq!(got.hit.is_some() as u32, c.output_u32(1) & 0xFF, "case {}: al", c.index);
+        match got.hit {
+            Some((lane, direction)) => {
+                assert_eq!(word(&c.outputs[2], 0), lane as u32, "case {}: lane", c.index);
+                assert_eq!(word(&c.outputs[3], 0), direction as u32, "case {}: direction", c.index);
+            }
+            None => {
+                assert_eq!(c.outputs[2], OUT_FILL, "case {}: lane is not written", c.index);
+                assert_eq!(c.outputs[3], OUT_FILL, "case {}: direction is not written", c.index);
+            }
+        }
+        match got.outside {
+            Some(o) => assert!(support::same_f32_bits(word(&c.outputs[4], 0), o.to_bits()), "case {}: outside", c.index),
+            None => assert_eq!(c.outputs[4], OUT_FILL, "case {}: outside is not written", c.index),
+        }
+    }
+}
