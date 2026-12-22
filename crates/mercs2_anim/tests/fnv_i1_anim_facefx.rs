@@ -61,6 +61,7 @@ const FN_728E10: &str = include_str!("fn_vectors/00728e10.vec");
 const FN_7295B0: &str = include_str!("fn_vectors/007295b0.vec");
 const FN_72AF60: &str = include_str!("fn_vectors/0072af60.vec");
 const FN_729320: &str = include_str!("fn_vectors/00729320.vec");
+const FN_72AF60_NKEYS: &str = include_str!("fn_vectors/0072af60_nkeys.vec");
 
 /// 0x728E10 against the exe: the constructor writes every word of the object but `+4`, and the vtable word `0xBD2484`
 /// (the port has no vtable).
@@ -228,6 +229,81 @@ fn fn_0072af60_evaluate() {
         }
     }
     assert!(past > 0 && within > 0 && nan > 0 && hermite > 0 && linear > 0, "{past} {within} {nan} {hermite} {linear}");
+}
+
+/// 0x72AF60 against the exe with the curve's key count 0..3 and every interpolation (`fn_vectors/0072af60_nkeys.vec`):
+/// the node the exe writes is compared bit for bit on every row the port answers. The rows it does not answer are the
+/// two `OPEN 0x7341A0` blocks below; on them the exe's own node value is asserted, so that the vectors file is what
+/// carries the finding.
+#[test]
+fn fn_0072af60_evaluate_key_counts() {
+    use mercs2_anim::facefx::evaluate_anim;
+    let v = load(FN_72AF60_NKEYS, "0x0072af60");
+    all_returned(&v.cases);
+    let (mut compared, mut nan, mut other_interp) = (0, 0, 0);
+    let mut counts = [0usize; 4];
+    for c in &v.cases {
+        let t = c.input_f32(1);
+        let (curve, keys, node) = (&c.inputs[2], &c.inputs[3], &c.inputs[4]);
+        let (nkeys, interp) = (word(curve, 20) as usize, word(curve, 28) as i32);
+        let key = |i: usize| Key(std::array::from_fn(|j| f32::from_bits(word(keys, i * 20 + j * 4))));
+        // The anim's end is the spec's 3.0: a second curve spans 0.5..3.0 (its own node is not written by the exe's one curve).
+        let span = Curve { name: "span".into(), interpolation: 1, keys: vec![Key([0.5, 0.0, 0.0, 0.0]), Key([3.0, 0.0, 0.0, 0.0])] };
+        let tested = Curve { name: "c".into(), interpolation: interp, keys: (0..nkeys).map(key).collect() };
+        let anim = Anim { curves: vec![tested, span], ..anim_spanning(0.5, 3.0) };
+        assert_eq!(anim.bounds().1, 3.0, "case {}: the anim's end is the spec's", c.index);
+        let mut wrote = None;
+        let outcome = evaluate_anim(&anim, t, |i, x| {
+            if i == 0 {
+                wrote = Some(x)
+            }
+        });
+        let got = c.output_u32(0) & 0xff == 1;
+        let exe_node = &c.outputs[1];
+        assert_eq!(exe_node[..0x10], node[..0x10], "case {}: node before +0x10", c.index);
+        assert_eq!(exe_node[0x14..], node[0x14..], "case {}: node after +0x10", c.index);
+        let exe_value = f32::from_bits(word(exe_node, 0x10));
+        if t > 3.0 {
+            assert!(!got, "case {}: past the end", c.index);
+            assert_eq!(exe_node[0x10..0x14], node[0x10..0x14], "case {}: node untouched past the end", c.index);
+            assert_eq!(outcome, Ok(false), "case {}", c.index);
+            continue;
+        }
+        assert!(got, "case {}: the exe evaluates", c.index);
+        counts[nkeys] += 1;
+        if t.is_nan() {
+            // OPEN 0x7341A0 (a NaN time): the exe's compares are unordered, so its search ends on the last segment and the
+            // arithmetic hands t's own NaN (quieted) on: nkeys >= 2 with interpolation 0 or 1 writes that NaN, one key its
+            // value, no key 0, any other interpolation 0. The port's `curve_value` panics on a NaN, `evaluate_anim` logs
+            // `[unported] 0x7341a0` and writes nothing.
+            nan += 1;
+            let want = match (nkeys, interp) {
+                (0, _) => 0.0,
+                (1, _) => key(0).value(),
+                (_, 0 | 1) => f32::from_bits(t.to_bits() | 0x0040_0000),
+                _ => 0.0,
+            };
+            assert_eq!(exe_value.to_bits(), want.to_bits(), "case {}: the exe's value at t = {t:?}", c.index);
+            assert_eq!(wrote, None, "case {}: the port hands nothing on", c.index);
+            continue;
+        }
+        match outcome {
+            Ok(true) => {
+                compared += 1;
+                assert_eq!(word(exe_node, 0x10), wrote.expect("a curve with a node").to_bits(), "case {}: node +0x10 (t = {t})", c.index);
+            }
+            Ok(false) => panic!("case {}: the port says past the end at t = {t}", c.index),
+            Err(_) => {
+                // OPEN 0x7341A0 (interpolation other than 0 and 1 between two keys): the exe leaves 0 in XMM0 and writes
+                // it; the port's `curve_value` answers Err.
+                other_interp += 1;
+                assert!(interp >= 2 && nkeys >= 2, "case {}: Err on interpolation {interp}, {nkeys} keys", c.index);
+                assert_eq!(word(exe_node, 0x10), 0, "case {}: the exe writes 0", c.index);
+            }
+        }
+    }
+    assert!(compared > 0 && nan > 0 && other_interp > 0, "{compared} {nan} {other_interp}");
+    assert!(counts.iter().all(|&n| n > 0), "rows by key count: {counts:?}");
 }
 
 fn empty_actor() -> Actor {
