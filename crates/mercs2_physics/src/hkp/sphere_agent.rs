@@ -239,13 +239,26 @@ mod fn_vectors_p2_physics_5 {
         let v = Vectors::parse(include_str!("../../tests/fn_vectors/00921df0.vec")).expect("vectors file parses");
         assert_eq!(v.header("function"), Some("0x00921df0"), "vectors file is for another function");
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
-        assert_eq!(v.cases.len(), 300);
+        assert_eq!(v.cases.len(), 309);
+        let mut bad: Vec<String> = Vec::new();
         for c in &v.cases {
             assert_eq!(c.end, End::Returned, "case {} returned", c.index);
             let verts: [Vec4; 3] = [0, 1, 2].map(|k| [0, 1, 2, 3].map(|j| f32::from_bits(word(&c.inputs[0], 16 * k + 4 * j))));
             let got = triangle_cache(&verts);
             let exe = [0, 1, 2, 3].map(|i| word(&c.outputs[0], 4 * i));
-            assert_eq!(got.map(f32::to_bits), exe, "case {} the cache of {verts:?}", c.index);
+            for (i, (e, g)) in exe.into_iter().zip(got.map(f32::to_bits)).enumerate() {
+                if !same_bits(e, g) {
+                    bad.push(format!("case {} out word {i}: exe {e:#010x}, port {g:#010x} (vertices {verts:?})", c.index));
+                }
+            }
         }
+        assert!(bad.is_empty(), "{} words differ: {bad:#?}", bad.len());
+    }
+
+    /// The one allowance of BRIEF_LANE.md "The NaN an invalid operation gives": the exe's `0xFFC00000` (x86 gives it for an
+    /// invalid operation) against the port's `0x7FC00000` (the arm64 test machine gives that for the same Rust) compare
+    /// equal. Every other pair is a difference.
+    fn same_bits(exe: u32, port: u32) -> bool {
+        exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
     }
 }
