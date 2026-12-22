@@ -1,0 +1,38 @@
+name: network manager lobby forward 0x846440, 0x6CA330 (Session::forward_846440)
+function: 0x006ca330
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = manager + 0x14 (this), one stack word `rec` = a pointer to a record of at least 0x44 bytes (ret 4), [0xDFBD74] byte,
+#   [0x17C0BC8] dword == 1, +0x158 byte (this+0x144), the transport pointer +0x144 (this+0x130), [transport+9] byte,
+#   [[transport+0x3C]+0x24] == 2. When all hold: eax = [transport+0x3C] + 0x38 (never 0), the float at rec+0x40 is copied through
+#   the x87 (fld dword; fstp dword: a signalling NaN comes out quiet) to a stack word, and 0x846440 is called with
+#   (eax, rec, that float word), the callee popping the three.
+# Branches: [0xDFBD74] 0, mode != 1, +0x158 0, transport null, up 0, state != 2, all pass (the default).
+# The float at rec+0x40 takes the f32 edge values (zeros, ones, denormals, infinities, a quiet and a signalling NaN).
+stubs:
+  - {name: fwd, convention: stdcall, args: [{name: inner}, {name: rec, bytes: 0x44}, {name: f}], returns: 0, at: 0x00846440}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF23C, max: 0x014CF23C, default: 0x014CF23C}
+  - {name: rec, kind: in, size: 0x48, fields: [{name: f, offset: 0x40, kind: f32, min: -1000, max: 1000, default: 1.5}]}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: up, offset: 9, kind: u8, min: 0, max: 2, edges: bounded, default: 1}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: state, offset: 0x24, kind: int, min: 0, max: 4, edges: bounded, default: 2}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 2, edges: bounded, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_flag, kind: global, address: 0x017C0BC0, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: trn}]}
+  - {name: g_m, kind: global, address: 0x014CF380, size: 0x60, fill: 0xAA, fields: [{name: en, offset: 0, kind: u8, min: 0, max: 1, edges: bounded, default: 1}]}
+capture: [calls]
+cases:
+  - {}
+  - {rec: {f: "nan"}}
+  - {rec: {f: "0x7F800001"}}
+  - {rec: {f: "0xFF800001"}}
+  - {rec: {f: "-inf"}}
+  - {g_net: {v: 0}}
+  - {g_mode: {v: 0}}
+  - {g_m: {en: 0}}
+  - {trn: null}
+  - {trn: {up: 0}}
+  - {stt: {state: 3}}
+generate: {seed: 512, count: 40, edges: true}
