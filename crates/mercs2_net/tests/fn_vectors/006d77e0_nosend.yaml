@@ -1,0 +1,24 @@
+name: "0x6d77e0 session object destructor (no send path object)"
+function: 0x006d77e0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# As 006d77e0.yaml with [+0x5EC4] = 0: the virtual call at 0x6D7819 and the store at 0x6D781B are jumped over (JZ 0x6D7811).
+# The field is an int here: a `ptr` field always holds its target's address, so no case of 006d77e0.yaml can be NULL.
+stubs:
+  - {name: s6cce70, convention: cdecl, args: [{name: obj, reg: edi}], returns: 0, at: 0x006CCE70}
+  - {name: s6d8a80, convention: thiscall, args: [{name: self}], returns: 0, at: 0x006D8A80}
+args:
+  - {name: ea, kind: int, reg: eax, min: 0x01600000, max: 0x01600000, default: 0x01600000, edges: none}
+  - name: obj
+    kind: global
+    address: 0x01600000
+    size: 0x5EC8
+    fill: 0xAB
+    fields:
+      - {name: sp, offset: 0x5EC4, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: w3c, offset: 0x3C, kind: int}
+capture: ["mem:0x01600000:24264", calls]
+cases:
+  - {}
+generate: {seed: 0x6d77e1, count: 3, edges: false}
