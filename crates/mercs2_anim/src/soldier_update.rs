@@ -139,12 +139,17 @@ fn lattice_noise(x: f32, y: f32) -> f32 {
     (sides + corners) + g(centre) * 0.25
 }
 
+/// `0x407840`: the float as a double, floored (the C runtime's `floor` on the widened value, the result in `st0`).
+fn floor_wide(a: f32) -> f64 {
+    f64::from(a).floor()
+}
+
 /// `0x85BB40(a, b)`: [`lattice_noise`] interpolated bilinearly between the four lattice points around (a, b) (`0x407840`
 /// floors, stored as floats).
 fn noise(a: f32, b: f32) -> f32 {
-    let x0 = f64::from(a).floor() as f32;
+    let x0 = floor_wide(a) as f32;
     let fa = a - x0;
-    let y0 = f64::from(b).floor() as f32;
+    let y0 = floor_wide(b) as f32;
     let fb = b - y0;
     let x1 = x0 + 1.0;
     let y1 = y0 + 1.0;
@@ -1086,6 +1091,49 @@ mod fn_vectors {
             let band = node.speed_band(c.input_f32(1), (c.input_u32(2) as u8) != 0);
             assert_eq!(band as u32, c.output_u32(0), "case {}: speed {:?}", c.index, c.input_f32(1));
         }
+    }
+
+    /// The exe's `0x407840` vectors (`tests/fn_vectors/00407840.yaml`): the floor of a float as a double, returned in `st0`
+    /// as an 80-bit extended value. Every row the exe returned is compared. Two rows (the quiet and the signalling NaN
+    /// inputs) end `left` at `GetModuleHandleA`, which the harness has no model for: they are counted and not compared.
+    #[test]
+    fn fn_00407840_floor_wide() {
+        const VECTORS_FLOOR: &str = include_str!("../tests/fn_vectors/00407840.vec");
+        let v = Vectors::parse(VECTORS_FLOOR).expect("the vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00407840"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let (mut compared, mut left) = (0, 0);
+        for c in &v.cases {
+            if c.end != End::Returned {
+                assert!(c.input_f32(0).is_nan(), "case {} ended {:?} on a finite input", c.index, c.end);
+                left += 1;
+                continue;
+            }
+            let x = c.input_f32(0);
+            assert_eq!(f80_bytes(floor_wide(x)), c.outputs[0].as_slice(), "case {}: floor({x:?})", c.index);
+            compared += 1;
+        }
+        assert_eq!((compared, left), (217, 2), "the returned rows compared, the NaN rows left at GetModuleHandleA");
+    }
+
+    /// The bytes of `v` as an x87 80-bit extended value (ten bytes, little-endian). Only zero, an infinity and a normal
+    /// finite double are encoded: the floor of a float is one of these (a NaN row is not compared).
+    fn f80_bytes(v: f64) -> Vec<u8> {
+        let bits = v.to_bits();
+        let sign = (bits >> 63) as u16;
+        let biased = ((bits >> 52) & 0x7FF) as u16;
+        let frac = bits & ((1u64 << 52) - 1);
+        let (exp, mant) = if biased == 0 && frac == 0 {
+            (0u16, 0u64)
+        } else if biased == 0x7FF {
+            (0x7FFF, 1u64 << 63)
+        } else {
+            assert!(biased != 0, "a subnormal double is not a floor result");
+            (biased - 1023 + 16383, (1u64 << 63) | (frac << 11))
+        };
+        let mut out = mant.to_le_bytes().to_vec();
+        out.extend_from_slice(&((sign << 15) | exp).to_le_bytes());
+        out
     }
 
     /// The exe's `0x740800` vectors (`tests/fn_vectors/00740800.yaml`): the track objects the exe writes are
