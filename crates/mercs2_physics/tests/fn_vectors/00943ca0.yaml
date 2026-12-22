@@ -1,0 +1,34 @@
+name: closest_face_pair, 0x943CA0 (FUN_00943ca0, epa.rs closest_face_pair)
+function: 0x00943ca0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# 0x943CA0(polyA, polyB, &dir, &faceA, &faceB): cdecl, plain RET; its one caller is 0x9420E2 in 0x941F10 (the EPA, on the main thread:
+# the physics step runs there, so fpu_cw 0x027F). The polytopes are 0x50-byte faces from +0xF70 (normal xyzw, d at +0x40), their count at +0x10.
+# Reads: A's count - 1 down to 0 (EBX), B's count - 1 down to 1 (EDI, the loop ends when it reaches 0). Writes: dir (4 floats at arg3),
+# *faceA and *faceB (a face pointer each) when a pair becomes the best. Returns nothing. Calls _CIsqrt (0x9EE730 -> msvcr80) twice.
+# The two pointer slots start on face 0 of each polytope; the rows read the faces the exe leaves from them.
+# Rows: generated faces with random counts 0..3, normals and d in -1..1 / -3..3 (every arm of the pair tests: the d^2 skips, the dot
+# below -0.5, e1 and e2 against 2^-23, e2 against e1, dB > 0, dA > eps) plus explicit rows below.
+# Generated values are finite and never NaN: the sqrt of a NaN or of a negative number is the MSVCR80 error path.
+libraries: [msvcr80.dll]
+imports: auto
+args:
+  - {name: pa, kind: in, size: 0x1060, fields: [{name: nf, offset: 0x10, kind: int, min: 0, max: 3, edges: bounded, default: 3}, {name: n0x, offset: 3952, kind: f32, min: -1, max: 1, default: 0}, {name: n0y, offset: 3956, kind: f32, min: -1, max: 1, default: 0}, {name: n0z, offset: 3960, kind: f32, min: -1, max: 1, default: 0}, {name: n0w, offset: 3964, kind: f32, min: -1, max: 1, default: 0}, {name: d0, offset: 4016, kind: f32, min: -3, max: 3, default: 0}, {name: n1x, offset: 4032, kind: f32, min: -1, max: 1, default: 0}, {name: n1y, offset: 4036, kind: f32, min: -1, max: 1, default: 0}, {name: n1z, offset: 4040, kind: f32, min: -1, max: 1, default: 0}, {name: n1w, offset: 4044, kind: f32, min: -1, max: 1, default: 0}, {name: d1, offset: 4096, kind: f32, min: -3, max: 3, default: 0}, {name: n2x, offset: 4112, kind: f32, min: -1, max: 1, default: 0}, {name: n2y, offset: 4116, kind: f32, min: -1, max: 1, default: 0}, {name: n2z, offset: 4120, kind: f32, min: -1, max: 1, default: 0}, {name: n2w, offset: 4124, kind: f32, min: -1, max: 1, default: 0}, {name: d2, offset: 4176, kind: f32, min: -3, max: 3, default: 0}]}
+  - {name: pb, kind: in, size: 0x1060, fields: [{name: nf, offset: 0x10, kind: int, min: 0, max: 3, edges: bounded, default: 3}, {name: n0x, offset: 3952, kind: f32, min: -1, max: 1, default: 0}, {name: n0y, offset: 3956, kind: f32, min: -1, max: 1, default: 0}, {name: n0z, offset: 3960, kind: f32, min: -1, max: 1, default: 0}, {name: n0w, offset: 3964, kind: f32, min: -1, max: 1, default: 0}, {name: d0, offset: 4016, kind: f32, min: -3, max: 3, default: 0}, {name: n1x, offset: 4032, kind: f32, min: -1, max: 1, default: 0}, {name: n1y, offset: 4036, kind: f32, min: -1, max: 1, default: 0}, {name: n1z, offset: 4040, kind: f32, min: -1, max: 1, default: 0}, {name: n1w, offset: 4044, kind: f32, min: -1, max: 1, default: 0}, {name: d1, offset: 4096, kind: f32, min: -3, max: 3, default: 0}, {name: n2x, offset: 4112, kind: f32, min: -1, max: 1, default: 0}, {name: n2y, offset: 4116, kind: f32, min: -1, max: 1, default: 0}, {name: n2z, offset: 4120, kind: f32, min: -1, max: 1, default: 0}, {name: n2w, offset: 4124, kind: f32, min: -1, max: 1, default: 0}, {name: d2, offset: 4176, kind: f32, min: -3, max: 3, default: 0}]}
+  - {name: out, kind: out, size: 16}
+  - {name: fa, kind: inout, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: pa, at: 0xF70}]}
+  - {name: fb, kind: inout, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: pb, at: 0xF70}]}
+capture: ["out:out", "out:fa", "out:fb"]
+cases:
+  - {pa: {nf: 0}, pb: {nf: 0}}
+  - {pa: {nf: 1}, pb: {nf: 1}}
+  - {pa: {nf: 1, n0z: 1, d0: 0.5}, pb: {nf: 2, n1z: 1, d1: 0.25}}
+  - {pa: {nf: 1, n0z: 1, d0: 0.5}, pb: {nf: 2, n1z: -1, d1: 0.25}}
+  - {pa: {nf: 1, n0z: 1, d0: -0.5}, pb: {nf: 2, n1z: 1, d1: -0.25}}
+  - {pa: {nf: 1, n0z: 1, d0: 0.5}, pb: {nf: 2, n1z: 1, d1: -0.25}}
+  - {pa: {nf: 1, n0z: 1, d0: -0.5}, pb: {nf: 2, n1z: 1, d1: 0.25}}
+  - {pa: {nf: 1, n0z: 1, d0: 0.5}, pb: {nf: 2, n1y: 0.6, n1z: 0.8, d1: 0.5}}
+  - {pa: {nf: 1, n0z: 1, d0: 0.0}, pb: {nf: 2, n1y: 0.6, n1z: 0.8, d1: 0.0}}
+  - {pa: {nf: 3, n0z: 1, d0: 0.5, n1z: 1, d1: 0.25, n2z: 1, d2: 0.125}, pb: {nf: 3, n1z: 1, d1: 1.0, n2z: 1, d2: 0.75}}
+generate: {seed: 943, count: 38, edges: false}
