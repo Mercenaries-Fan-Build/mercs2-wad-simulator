@@ -1,0 +1,20 @@
+name: "0x6CC5A0 (posts event 0x59 with byte +8 = arg2, dword +0xC = arg3 through 0x4BDDA0)"
+function: 0x006cc5a0
+convention: stdcall
+pops: 20
+fpu_cw: 0x027F
+# Entry: five stack arguments (ret 0x14); arg2 = [ebp+0x10] (low byte stored at +8), arg3 = [ebp+0x14] (stored at +0xC); arg0, arg1, arg4 are not read.
+stubs:
+  - {name: post_wide, convention: stdcall, args: [{name: ev, bytes: 0x120}], returns: 0, at: 0x004BDDA0}
+args:
+  - {name: arg0, kind: int}
+  - {name: arg1, kind: int}
+  - {name: arg2, kind: int}
+  - {name: arg3, kind: int}
+  - {name: arg4, kind: int}
+capture: [calls]
+cases:
+  - {arg2: 0, arg3: 0}
+  - {arg2: "0xFFFFFF01", arg3: "0xDEADBEEF"}
+  - {arg2: "0x12345680", arg3: 1}
+generate: {seed: 2, count: 30, edges: true}
