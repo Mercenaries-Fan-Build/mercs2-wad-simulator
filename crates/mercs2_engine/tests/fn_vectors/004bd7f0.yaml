@@ -1,0 +1,23 @@
+name: pda state exit, 0x4BD7F0 (script_host.rs state_exit, STATE_PDA arm)
+function: 0x004bd7f0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Reads: ecx = the pda state object (its +8 byte is written). Nothing else is read.
+# Writes, PROVEN from the bytes:
+#   xmm0 = 0.0 (0x4BD7F0 XORPS), [0x01175A78] = 0.0f (0x4BD7F3); the other writers of 0x01175A78 in the image are
+#     0x4B8CE1 (shell exit), 0x4BD075 (lobby enter), 0x4BD110 (lobby exit), 0x4BD7DF (pda enter), 0x4B944F (pause exit),
+#     0x4B97F2 (loading enter), 0x4BB03D (unloading enter) and others (xrefs_to);
+#   [0x01175A8D] = 0 (0x4BD7FB): the paused byte the port names GameScriptHost::paused (script_host.rs:2859; INFERRED reader);
+#   [ecx+8] = 1 (0x4BD802): the pda state's flag, read by the pda update 0x4BD815 (script_host.rs:6563 pda_update).
+# Single path, no branch. The state object's +8 is poked to 0 and the globals to 1 before the case, so the captured
+# bytes show the exe's own writes.
+poke:
+  - {address: 0x01175A8D, bytes: "01"}
+  - {address: 0x01175A78, bytes: "00000000"}
+args:
+  - {name: self, kind: this, size: 12, fields: [{name: pda_left, offset: 8, kind: u8, min: 0, max: 1, default: 0}]}
+capture: ["this", "mem:0x01175A78:4", "mem:0x01175A8D:1"]
+cases:
+  - {self: {pda_left: 0}}
+  - {self: {pda_left: 1}}
