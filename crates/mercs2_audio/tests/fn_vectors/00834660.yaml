@@ -1,0 +1,50 @@
+name: the instance allocator's pop of the sound instance ring at +0xAC (FUN_00834660; InstanceAllocator::pop_instance)
+function: 0x00834660
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: ecx = the allocator (no lock). Its ring at +0xAC: count +0xAC, cap +0xB0, full +0xB4, head +0xB8, tail +0xBC,
+#   data pointer +0xC0. The word at +0x140 is the first node of the list whose head is at +0x13C; +0x148 its count.
+#   [0x00DFDB5C] = -1.0f (the image's constant).
+# Writes (a pop): head = (head+1) % cap (signed idiv), count -= 1, full = 0; returns eax = data[old head]. When that
+#   instance is non-null also: instance +0x84 = -1.0f, +0x148 += 1, and the instance's node at +0x1C is linked in at the
+#   front of the list: node[0] = alloc+0x13C, node[8] = the instance, node[4] = [alloc+0x140], [alloc+0x140] = node,
+#   old_first[0] = node. An empty ring returns 0 with nothing written.
+# Branches: full != 0 (JNZ 0x834668) = the cases with full set; full 0 and tail == head (JZ 0x834676) = the equal
+#   head/tail cases; full 0 and head != tail = the rest; instance null (JZ 0x8346A8) = the {inst2: null} case (slot 2 then holds 0).
+# `self` (+0x100, not read by the function) holds alloc+0x13C so that the test knows the list head's address.
+# The eight slots point at eight instances of 0x90 bytes each (slot 2's in its own buffer, so that a case can null it). cap is held to 1..8 (zero is a #DE in the exe).
+args:
+  - {name: alloc, kind: inout, reg: ecx, size: 0x150, fields: [
+      {name: count, offset: 0xAC, kind: int, min: -4, max: 20, edges: bounded, default: 3},
+      {name: cap, offset: 0xB0, kind: int, min: 1, max: 8, edges: bounded, default: 8},
+      {name: full, offset: 0xB4, kind: u8, min: 0, max: 255, edges: bounded, default: 0},
+      {name: head, offset: 0xB8, kind: int, min: 0, max: 7, edges: bounded, default: 2},
+      {name: tail, offset: 0xBC, kind: int, min: 0, max: 7, edges: bounded, default: 5},
+      {name: data, offset: 0xC0, kind: ptr, to: slots},
+      {name: self, offset: 0x100, kind: ptr, to: alloc, at: 0x13C},
+      {name: first, offset: 0x140, kind: ptr, to: first},
+      {name: outstanding, offset: 0x148, kind: u32, default: 3}]}
+  - {name: slots, kind: heap, size: 0x20, fields: [
+      {name: s0, offset: 0x00, kind: ptr, to: insts, at: 0x000},
+      {name: s1, offset: 0x04, kind: ptr, to: insts, at: 0x090},
+      {name: s2, offset: 0x08, kind: ptr, to: inst2},
+      {name: s3, offset: 0x0C, kind: ptr, to: insts, at: 0x1B0},
+      {name: s4, offset: 0x10, kind: ptr, to: insts, at: 0x240},
+      {name: s5, offset: 0x14, kind: ptr, to: insts, at: 0x2D0},
+      {name: s6, offset: 0x18, kind: ptr, to: insts, at: 0x360},
+      {name: s7, offset: 0x1C, kind: ptr, to: insts, at: 0x3F0}]}
+  - {name: insts, kind: inout, size: 0x480}
+  - {name: inst2, kind: inout, size: 0x90}
+  - {name: first, kind: inout, size: 0x10}
+capture: [eax, "out:alloc", "out:slots", "out:insts", "out:inst2", "out:first"]
+cases:
+  - {alloc: {full: 0, head: 3, tail: 3}}
+  - {alloc: {full: 1, head: 3, tail: 3}}
+  - {alloc: {full: 2, head: 7, tail: 7, cap: 8}}
+  - {alloc: {full: 0, head: 7, tail: 1, cap: 8}}
+  - {alloc: {full: 0, head: 0, tail: 1, cap: 1}}
+  - {alloc: {full: 255, head: 5, tail: 5, cap: 3}}
+  - {alloc: {full: 0, head: 2, tail: 5, outstanding: 0xFFFFFFFF}}
+  - {alloc: {full: 0, head: 2, tail: 5}, inst2: null}
+generate: {seed: 46, count: 100, edges: true}
