@@ -1311,6 +1311,8 @@ mod tests {
             !world.get::<&Destructible>(e).unwrap().draws(0),
             "destroyed: the governed subtree must be hidden, driven by tick alone"
         );
+        let row = world.get::<&crate::combat::damage::RuntimeNodeHealth>(e).expect("the killed object keeps its row");
+        assert!(row.0.iter().all(|p| p.cur == 0), "the kill left every part at 0, which `Event.ObjectHealth` reads");
     }
 
 
