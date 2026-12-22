@@ -1,0 +1,23 @@
+name: "0x6CDFA0 entity table holder: free (a table at +0x1C)"
+function: 0x006cdfa0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# ecx = holder, [this+0x1C] = the table: 0x6CDEE0 clears it, 0x84ACD0 frees it (esi = table; stub); then [this+0x18] byte = 0,
+# [this+0x14] = 0, [this+0x1C] = 0.
+stubs:
+  - {name: free, convention: cdecl, args: [{name: p, reg: esi}], returns: 0, at: 0x0084ACD0}
+args:
+  - {name: self, kind: this, size: 0x20, fields: [{name: tp, offset: 0x1C, kind: ptr, to: tbl}]}
+  - name: tbl
+    kind: heap
+    size: 0x17008
+    fields:
+      - {name: r0, offset: 0, kind: int, edges: none}
+      - {name: r1, offset: 0x4C, kind: int, edges: none}
+      - {name: w13000, offset: 0x13000, kind: int, edges: none}
+      - {name: wa, offset: 0x15008, kind: int, edges: none}
+      - {name: wc, offset: 0x17004, kind: int, edges: none}
+capture: [this, "out:tbl", calls]
+cases: []
+generate: {seed: 0x6CDFA0, count: 2, edges: false}
