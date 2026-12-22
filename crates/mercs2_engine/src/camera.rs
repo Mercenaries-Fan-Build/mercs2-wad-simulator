@@ -320,10 +320,10 @@ fn wrap(a: f32, inv: f32) -> f32 {
     (a as f64 - fl * TAU as f64) as f32
 }
 
-/// The CRT `atan2` and `asin` on the floats as doubles, the result stored as a float (the model the gate
-/// G3 hooks the CRT with).
+/// The CRT `atan2` (`0xA74B6C`, MSVCR80's `__libm_sse2_atan2`: [`mercs2_core::math::libm_sse2_atan2`]) and `asin` on
+/// the floats as doubles, the result stored as a float.
 fn atan2f(y: f32, x: f32) -> f32 {
-    (y as f64).atan2(x as f64) as f32
+    mercs2_core::math::libm_sse2_atan2(f64::from(y), f64::from(x)) as f32
 }
 
 fn asinf(v: f32) -> f32 {
@@ -887,6 +887,24 @@ pub fn gun_pitch_for(aim_pitch: f32) -> f32 {
     b0 + (b1 - b0) * (aim_pitch - a0) / (a1 - a0)
 }
 
+/// The turret camera's own state beside its aim ([`TurretAim`]): the collision every camera class keeps ([`CameraCollision`],
+/// `+0x4D0..+0x50C`) and the float at `+0x5FC` that `FUN_007239A0` clears.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TurretCamera {
+    pub collision: CameraCollision,
+    /// `+0x5FC`: set to 0 by the turret camera's water slot; no other reader is known.
+    pub field_5fc: f32,
+}
+
+impl TurretCamera {
+    /// `FUN_007239A0` (`thiscall(ecx = camera; dt)`, `ret 4`; a vtable slot, the turret class's `+0x4C`): `+0x5FC` = 0,
+    /// then `FUN_00714B80` ([`CameraCollision::time_water`]) with `dt` through the x87 stack (a signalling NaN quieted).
+    pub fn time_water(&mut self, eye: Vec3, water: &dyn Fn([f32; 3]) -> (bool, Option<f32>), dt: f32) -> Result<(), String> {
+        self.field_5fc = 0.0;
+        self.collision.time_water(eye, water, x87_copy(dt))
+    }
+}
+
 /// The turret camera's aim, `+0x618` (yaw) and `+0x61C` (pitch), and the angles the gun's two bones hold behind it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TurretAim {
@@ -947,6 +965,212 @@ pub fn window_flags(a: f32, lo: f32, hi: f32, center: f32, inv_tau: f32) -> (boo
         return (false, false);
     }
     (lo > d - NEAR_SIZE_RESET, d + NEAR_SIZE_RESET > w + lo)
+}
+
+/// One pose record of the base camera, the 0x20 bytes `FUN_00665AF0` copies out of a transform and `FUN_0070FD40` keeps
+/// twice (`+0x24` the frame's, `+0x44` the previous): the position (`+0x00..+0x08`), a counter (`+0x0C`) and the
+/// rotation as a quaternion `(x, y, z, w)` (`+0x10..+0x1C`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CameraState {
+    pub position: [f32; 3],
+    pub stamp: u32,
+    pub rotation: [f32; 4],
+}
+
+/// The base camera's velocities, `+0x64..+0x78`: the per-second turn of the three angles `FUN_0070FDF0` takes from
+/// the rotation (`+0x64` the first asin angle, `+0x68` the atan2 angle, `+0x6C` the second asin angle) and the
+/// position's velocity (`+0x70`, `+0x74`, `+0x78`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CameraVelocity {
+    pub turn: [f32; 3],
+    pub linear: [f32; 3],
+}
+
+/// `FUN_00401740` (`fld dword; fsqrt` at 53 bits): the root of a float as a double. A NaN keeps its payload (`fld`
+/// quiets it), a negative number gives the indefinite NaN.
+fn fsqrt53(s: f32) -> f64 {
+    if s.is_nan() {
+        return f64::from(s);
+    }
+    if s < 0.0 {
+        return f64::from_bits(0xFFF8_0000_0000_0000);
+    }
+    f64::from(s).sqrt()
+}
+
+/// `2 / (((x² + y²) + z²) + w²)` of a quaternion (`[0xB92874]` = 2): the factor every angle of `FUN_0070FDF0` scales by.
+fn quat_scale(q: [f32; 4]) -> f32 {
+    let [x, y, z, w] = q;
+    2.0 / ((((x * x) + (y * y)) + (z * z)) + (w * w))
+}
+
+/// asin of `component / |(f, g, h)|` where `length = (st0) FUN_00401740(sum)` was stored as a float and the quotient
+/// taken by its reciprocal (`0x70FF22`..`0x70FF42`): a length of exactly 0 gives asin 0. MSVCR80's `__libm_sse2_asin`
+/// ([`mercs2_core::math::libm_sse2_asin`]) on the double, stored as a float.
+fn asin_over_length(component: f32, sum: f32) -> f32 {
+    let length = fsqrt53(sum);
+    let ratio = if length == 0.0 { 0.0 } else { component * (1.0 / (length as f32)) };
+    mercs2_core::math::libm_sse2_asin(f64::from(ratio)) as f32
+}
+
+/// The first asin angle of a rotation (`0x70FE73`..`0x70FF42` for the frame's, `0x70FF5E`..`0x710007` for the
+/// previous): `g / sqrt(f² + g² + h²)` of the rotation's matrix entries, the sum taken `(f² + g²) + h²` for the frame's
+/// rotation and `(g² + h²) + f²` for the previous.
+fn pitch_angle(q: [f32; 4], frame: bool) -> f32 {
+    let [x, y, z, w] = q;
+    let k = quat_scale(q);
+    let (zk, wk) = (z * k, w * k);
+    let g = (y * zk) - (x * wk);
+    let f = ((z * zk) + (w * wk)) - 1.0;
+    let h = (x * zk) + (y * wk);
+    let sum = if frame { ((f * f) + (g * g)) + (h * h) } else { ((g * g) + (h * h)) + (f * f) };
+    asin_over_length(g, sum)
+}
+
+/// The atan2 angle of a rotation (`0x7100A6`..`0x710146` for the frame's, `0x71014B`..`0x7101F7` for the previous): the
+/// angle `atan2(−0 − h, f)` of the rotation's matrix entries, 0 when both are exactly zero (`ucomiss`, a NaN is not).
+/// The result is the angle as a float, MSVCR80's `__libm_sse2_atan2` on the doubles
+/// ([`mercs2_core::math::libm_sse2_atan2`]).
+fn yaw_angle(q: [f32; 4]) -> f32 {
+    let [x, y, z, w] = q;
+    let k = quat_scale(q);
+    let (zk, wk) = (z * k, w * k);
+    let a = ((z * zk) + (w * wk)) - 1.0;
+    let h = (x * zk) + (y * wk);
+    let u = mercs2_core::d3dx::neg_zero_minus(h);
+    if a != 0.0 || u != 0.0 {
+        mercs2_core::math::libm_sse2_atan2(f64::from(u), f64::from(a)) as f32
+    } else {
+        0.0
+    }
+}
+
+/// The second asin angle of a rotation (`0x71023A`..`0x71032F` / `0x710334`..`0x710437`, the same for both): `r / sqrt(p²
+/// + q² + r²)` of the rotation's matrix entries.
+fn roll_angle(q: [f32; 4]) -> f32 {
+    let [x, y, z, w] = q;
+    let k = quat_scale(q);
+    let kw = k * w;
+    let p = (((k * x) * x) + (kw * w)) - 1.0;
+    let q1 = ((k * z) * x) - (kw * y);
+    let r = ((k * y) * x) + (kw * z);
+    asin_over_length(r, ((p * p) + (q1 * q1)) + (r * r))
+}
+
+/// `(d − ⌊(d + π)·inv_tau⌋·2π) · inv_dt` of an angle difference, as the x87 does it after `0x407840`'s floor (a double):
+/// the wrapped difference stays a double (`fmul`, `fsubr` at 53 bits) until the product with `inv_dt` is stored as a float.
+fn turn_per_second(d: f32, inv_tau: f32, inv_dt: f32) -> f32 {
+    let floor = mercs2_core::math::floor(f64::from((d + PI) * inv_tau));
+    ((f64::from(d) - floor * f64::from(TAU)) * f64::from(inv_dt)) as f32
+}
+
+/// `FUN_0070FDF0` (`esi` = the frame's pose, `edi` = the previous pose, `xmm4` = `dt`, `[esp+4]` = the camera; `ret 4`):
+/// the base camera's velocities from the pose it had and has. Nothing is written for a `dt` of exactly 0. Else
+/// `linear` is the position's difference over `dt` (times `1 / dt`) and `turn` the three angles' differences
+/// ([`pitch_angle`], [`yaw_angle`] as `(−0 − new) − (−0 − old)`, [`roll_angle`]) wrapped to ±π ([`turn_per_second`], with
+/// the runtime's `1/(2π)`, `[0x17D40B8]`) times `1 / dt`.
+pub fn camera_velocity(velocity: &mut CameraVelocity, frame: &CameraState, previous: &CameraState, dt: f32, inv_tau: f32) {
+    if dt == 0.0 {
+        return;
+    }
+    let (fp, pp) = (frame.position, previous.position);
+    let (dx, dy, dz) = (fp[0] - pp[0], fp[1] - pp[1], fp[2] - pp[2]);
+    let inv = 1.0 / dt;
+    velocity.linear = [dx * inv, dy * inv, dz * inv];
+    let pitch_new = pitch_angle(frame.rotation, true);
+    let pitch_old = pitch_angle(previous.rotation, false);
+    velocity.turn[0] = turn_per_second(pitch_new - pitch_old, inv_tau, inv);
+    let yaw_new = yaw_angle(frame.rotation);
+    let yaw_old = yaw_angle(previous.rotation);
+    let (neg_new, neg_old) = (mercs2_core::d3dx::neg_zero_minus(yaw_new), mercs2_core::d3dx::neg_zero_minus(yaw_old));
+    velocity.turn[1] = turn_per_second(neg_new - neg_old, inv_tau, inv);
+    let roll_new = roll_angle(frame.rotation);
+    let roll_old = roll_angle(previous.rotation);
+    velocity.turn[2] = turn_per_second(roll_new - roll_old, inv_tau, inv);
+}
+
+/// The base camera object as `FUN_0070FD40` reads and writes it: the frame's pose `+0x24` and the previous pose `+0x44`
+/// (the pose the camera's shake and glide work on and the views are built from), the velocities `+0x64..+0x78` and the byte
+/// `+0x4FC` that keeps the collision slot called.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BaseCamera {
+    pub frame: CameraState,
+    pub previous: CameraState,
+    pub velocity: CameraVelocity,
+    pub collides: bool,
+}
+
+/// The class virtuals and the shake pass the base update tail `FUN_0070FD40` calls, each with `dt`.
+pub trait BaseCameraCalls {
+    /// Vtable `+0x3C`, the collision (`FUN_00713A40`), called only while [`BaseCamera::collides`].
+    fn collision(&mut self, camera: &mut BaseCamera, dt: f32);
+    /// Vtable `+0x4C`, the water timers (`FUN_00714B80`).
+    fn water(&mut self, camera: &mut BaseCamera, dt: f32);
+    /// Vtable `+0x48`, the glide (`FUN_00714470`), after the pose is kept in `previous`.
+    fn glide(&mut self, camera: &mut BaseCamera, dt: f32);
+    /// `FUN_0070C250(shake = camera + 0x80, dt, record = camera + 0x44)`, last.
+    fn shake(&mut self, camera: &mut BaseCamera, dt: f32);
+}
+
+/// An x87 `fld` / `fstp` of a float: a signalling NaN comes back quiet, anything else unchanged.
+fn x87_copy(f: f32) -> f32 {
+    if f.is_nan() {
+        f32::from_bits(f.to_bits() | 0x0040_0000)
+    } else {
+        f
+    }
+}
+
+/// `FUN_0070FD40` (`thiscall(ecx = camera; dt)`, `ret 4`; the tail of every camera class's update): the collision slot
+/// while `+0x4FC` is set, the water slot, [`camera_velocity`] on the frame's and the previous pose, the frame's pose
+/// kept in the previous (`+0x00..+0x08` through the x87 stack, `+0x10..+0x1F` as quadwords; the counter `+0x0C` becomes
+/// `max(previous, frame) + 1`), then the glide slot and the shake pass. Each call but the velocity takes `dt` through
+/// the x87 stack (a signalling NaN quieted). `inv_tau` is the runtime's 1/(2π), `[0x17D40B8]`.
+pub fn base_camera_tail(camera: &mut BaseCamera, dt: f32, inv_tau: f32, calls: &mut dyn BaseCameraCalls) {
+    let slot_dt = x87_copy(dt);
+    if camera.collides {
+        calls.collision(camera, slot_dt);
+    }
+    calls.water(camera, slot_dt);
+    let (frame, previous) = (camera.frame, camera.previous);
+    camera_velocity(&mut camera.velocity, &frame, &previous, dt, inv_tau);
+    let counter = previous.stamp.max(frame.stamp).wrapping_add(1);
+    camera.previous = CameraState { position: frame.position.map(x87_copy), stamp: counter, rotation: frame.rotation };
+    calls.glide(camera, slot_dt);
+    calls.shake(camera, slot_dt);
+}
+
+/// `FUN_00710490` (`thiscall(ecx = camera; out)`, `ret 4`; the slot every camera class's vtable holds at the same place,
+/// `0xBCE3B4`, `0xBD20A4`, ...): the point the camera's previous pose `previous` (`+0x44`: position, `+0x54`: quaternion)
+/// aims at on the followed object, whose transform `FUN_00665AF0` (`followed`, the position of its record; `None` when
+/// the lookup fails) gives. The result starts as the camera's own position. With a followed position it is that position when
+/// the length of the quaternion's first two matrix entries `(a, b)` is not above 0 (a NaN too), else the camera's position plus
+/// the quaternion's third matrix column `(x3, y3, z3)` times the ratio of the horizontal distance from the camera to the
+/// followed position (`FUN_00401740`, x87, `fdiv` by the length stored as a float) to that length, the ratio stored as a float.
+pub fn followed_anchor(previous: &CameraState, followed: Option<[f32; 3]>) -> [f32; 3] {
+    let mut out = previous.position;
+    let Some(p) = followed else { return out };
+    let [x, y, z, w] = previous.rotation;
+    let k = 2.0 / ((((y * y) + (z * z)) + (w * w)) + (x * x));
+    let (zk, wk) = (z * k, w * k);
+    let a = ((z * zk) + (w * wk)) - 1.0;
+    let b = (x * zk) + (y * wk);
+    let length = fsqrt53((b * b) + (a * a));
+    if length.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return p;
+    }
+    let (dz, dx) = (p[2] - out[2], p[0] - out[0]);
+    let horizontal = fsqrt53((dz * dz) + (dx * dx));
+    let ratio = (horizontal / f64::from(length as f32)) as f32;
+    let k = 2.0 / ((((x * x) + (y * y)) + (z * z)) + (w * w));
+    let (wk, zk) = (w * k, z * k);
+    let z3 = ((z * zk) + (w * wk)) - 1.0;
+    let y3 = (y * zk) - (x * wk);
+    let x3 = (x * zk) + (y * wk);
+    out[0] += x3 * ratio;
+    out[1] += y3 * ratio;
+    out[2] += z3 * ratio;
+    out
 }
 
 /// The turret camera's place and look (class 9, `FUN_00723140` with `FUN_00723840`): the base look runs
