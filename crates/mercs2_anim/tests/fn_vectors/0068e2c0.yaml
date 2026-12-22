@@ -1,0 +1,27 @@
+name: "FUN_0068E2C0 (JostleController::entity_matrix): the controller's matrix times the entity's transform"
+function: 0x0068E2C0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x68E2C0..0x68E3CC): EAX = the controller (0xC0 bytes), one stack argument = the output matrix (16 words,
+#   `ret 4`). It reads [this+0x70..0xAF] (the matrix) and [this+0x14] (the entity, handed to GetTransform in EDI) and calls
+#   0x835E80 (matrix copy), 0x665AF0 (GetTransform: EDI = entity, ESI = out; AL = found; writes translation to out+0, +4, +8 and
+#   rotation to out+0x10..+0x1C), and the D3DX imports 0x96BC7C, 0x96BC82, 0x96BC94.
+# Branches: GetTransform returns AL = 0 -> the output is the identity (0x68E300..0x68E356); AL != 0 -> out = matrix * rotation(normalised q) with
+#   row 3 = (t, 1). Both are reached by the flag byte drawn from 0..1.
+# GetTransform (0x665AF0) walks the game's entity pools (calls 0x6496B0, 0x5857E0, 0x434F80, ...) and is not a function the port or this
+#   test has the pools for. TEST DOUBLE: the eight words of `poke` below are 0x665AF0's first 61 bytes replaced by straight-line code that
+#   copies the dwords at 0x665B40, 0x665B44, 0x665B48 to [esi], [esi+4], [esi+8] and the dwords at 0x665B50..0x665B5C to [esi+0x10..+0x1C]
+#   and returns AL = the byte at 0x665B60. The global `xf` is written at 0x665B40 before each case: translation, rotation, flag.
+#   The port's counterpart takes the answer as an `Option<EntityTransform>`.
+poke:
+  - {address: 0x00665AF0, bytes: "A1405B66008906A1445B6600894604A1485B6600894608A1505B6600894610A1545B6600894614A1585B6600894618A15C5B660089461CA0605B6600C3"}
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+args:
+  - {name: self, kind: inout, reg: eax, size: 0xC0, fields: [{name: m0, offset: 112, kind: f32, min: -2, max: 2}, {name: m1, offset: 116, kind: f32, min: -2, max: 2}, {name: m2, offset: 120, kind: f32, min: -2, max: 2}, {name: m3, offset: 124, kind: f32, min: -2, max: 2}, {name: m4, offset: 128, kind: f32, min: -2, max: 2}, {name: m5, offset: 132, kind: f32, min: -2, max: 2}, {name: m6, offset: 136, kind: f32, min: -2, max: 2}, {name: m7, offset: 140, kind: f32, min: -2, max: 2}, {name: m8, offset: 144, kind: f32, min: -2, max: 2}, {name: m9, offset: 148, kind: f32, min: -2, max: 2}, {name: m10, offset: 152, kind: f32, min: -2, max: 2}, {name: m11, offset: 156, kind: f32, min: -2, max: 2}, {name: m12, offset: 160, kind: f32, min: -2, max: 2}, {name: m13, offset: 164, kind: f32, min: -2, max: 2}, {name: m14, offset: 168, kind: f32, min: -2, max: 2}, {name: m15, offset: 172, kind: f32, min: -2, max: 2}]}
+  - {name: out, kind: out, size: 64}
+  - {name: xf, kind: global, address: 0x00665B40, size: 0x24, fields: [{name: tx, offset: 0, kind: f32, min: -3, max: 3}, {name: ty, offset: 4, kind: f32, min: -3, max: 3}, {name: tz, offset: 8, kind: f32, min: -3, max: 3}, {name: qx, offset: 16, kind: f32, min: -1, max: 1}, {name: qy, offset: 20, kind: f32, min: -1, max: 1}, {name: qz, offset: 24, kind: f32, min: -1, max: 1}, {name: qw, offset: 28, kind: f32, min: -1, max: 1}, {name: found, offset: 32, kind: u8, min: 0, max: 1}]}
+capture: ["out:out", "out:self"]
+generate: {seed: 6832, count: 120, edges: false}
