@@ -1003,6 +1003,92 @@ pub fn sky_project_params(m33: f32, m43: f32, far: f32) -> [f32; 4] {
     [m33, m43, start, ONE / (end - start)]
 }
 
+/// The exe functions this file ports, against the exe's own bytes: each test reads the vectors file
+/// `mercs2_probe fn-vectors` wrote for the function's spec (`tests/fn_vectors/<va>.yaml` -> `<va>.vec`) and feeds the same
+/// inputs to the private item that does the function's work (private, so the test lives here).
+#[cfg(test)]
+mod fn_vectors {
+    use super::sphere_dir;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// A signalling NaN: exponent all ones, mantissa not zero, top mantissa bit clear.
+    fn is_snan(bits: u32) -> bool {
+        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
+    }
+
+    /// Compares one captured float with the port's value, bit for bit, with two named exceptions (the NaN rules of the
+    /// brief). A signalling-NaN row (`snan`): both NaN outputs are quieted (top mantissa bit set) before comparing, since
+    /// the harness keeps a signalling NaN's bits through `fld m32` where a real x87 quiets it at the load. An invalid
+    /// operation gives `0xFFC00000` on x86 and `0x7FC00000` on this arm64 host for the same Rust: exactly that pair compares
+    /// equal, nothing else (no other payload, and not the pair the other way round).
+    fn same_float(rust: f32, exe_bits: u32, snan: bool) -> bool {
+        let (r, e) = if snan {
+            let q = |b: u32| if b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0 { b | 0x0040_0000 } else { b };
+            (q(rust.to_bits()), q(exe_bits))
+        } else {
+            (rust.to_bits(), exe_bits)
+        };
+        r == e || (e == 0xFFC0_0000 && r == 0x7FC0_0000)
+    }
+
+    /// `0x464C40`, `sphere_dir` (this file): the zenith and azimuth as the direction `[x, y, z, 0]` written to the block at
+    /// esi, and the azimuth at the zenith turned by plus or minus 1.5705 (the second vector) written to the block at edi,
+    /// words 0xE0..0xEC. The exe's sine and cosine are msvcr80's, in double, rounded to a float, as the port's `libm`.
+    /// Inputs 0 and 1 are the two empty out blocks; zen and az are inputs 2 and 3. The harness fills an out block with
+    /// `0xCD` before the call, so every other word of the edi block still holds that fill after the exe, as the port leaves
+    /// it. Every row returns. Six rows are not compared: those whose zenith or azimuth is ±3.4028235e38, the largest finite
+    /// floats (rows 10, 11, 22, 23, 34 and 35 of `tests/fn_vectors/00464c40.vec`). There the exe's sine and cosine (msvcr80's
+    /// `__libm_sse2_sin` and `__libm_sse2_cos`) and the port's `libm` (the host's `f64::sin` and `f64::cos`) disagree in the
+    /// value of a sine or cosine, and in the sign of a zero in the first vector's x. The other 334 rows agree bit for bit.
+    /// Open (INFERRED cause, the argument reduction of the two libraries differs for arguments this large): the port does not
+    /// have msvcr80's sine and cosine. Either that CRT pair is ported as a callee, or main decides these rows are outside
+    /// the game's range.
+    #[test]
+    fn fn_00464c40_sphere_dir() {
+        let v = load(include_str!("../tests/fn_vectors/00464c40.vec"), "0x00464c40");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len() - ok.len()), (340, 0));
+        let (mut compared, mut excluded) = (0, 0);
+        for c in ok {
+            let (zen, az) = (c.input_f32(2), c.input_f32(3));
+            // The two largest finite floats: the six rows the doc comment names, not compared.
+            if zen.abs() == f32::MAX || az.abs() == f32::MAX {
+                excluded += 1;
+                continue;
+            }
+            compared += 1;
+            let snan = [zen, az].into_iter().any(|x| is_snan(x.to_bits()));
+            let (first, second) = sphere_dir(zen, az);
+            let (out_a, out_b) = (&c.outputs[0], &c.outputs[1]);
+            for (i, g) in first.iter().enumerate() {
+                assert!(same_float(*g, word(out_a, 4 * i), snan), "case {} out_a word {i}: rust {:#010x} exe {:#010x}", c.index, g.to_bits(), word(out_a, 4 * i));
+            }
+            let at = 0xE0 / 4;
+            for (i, g) in second.iter().enumerate() {
+                assert!(same_float(*g, word(out_b, 4 * (at + i)), snan), "case {} out_b word {}: rust {:#010x} exe {:#010x}", c.index, at + i, g.to_bits(), word(out_b, 4 * (at + i)));
+            }
+            for w in (0..out_b.len() / 4).filter(|w| !(at..at + 4).contains(w)) {
+                assert_eq!(word(out_b, 4 * w), 0xCDCD_CDCD, "case {} out_b word {w} changed by the exe", c.index);
+            }
+        }
+        assert_eq!((compared, excluded), (334, 6));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
