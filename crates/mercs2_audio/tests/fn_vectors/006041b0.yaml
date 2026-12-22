@@ -1,0 +1,29 @@
+name: the car's and the boat's may_stop, slot +0x4 (FUN_006041B0, CarEngine::may_stop / BoatEngine::may_stop)
+function: 0x006041b0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Reads: ecx = the engine object (`this`). [ecx+0x8] = the speed (f32, read by COMISS).
+# Constant: [0x00B98748] = 0x3D4CCCCD (0.05f, read from the image's bytes at that address by ghidra read-bytes; nothing in the
+#   image writes it: it is .rdata). The compare is `COMISS xmm0 = [0xB98748], [ecx+8]`.
+# Writes: eax = 1 when [0xB98748] > speed, else 0 (`JBE` to 0x6041C4 on <=, and on an unordered compare, i.e. NaN: ZF=PF=CF=1,
+#   so a NaN speed answers 0). Nothing else is written.
+# Returns: `ret` with no stack argument: pops 0.
+# Branches: 0x6041BC `JBE` not taken (speed < 0.05): `MOV EAX,1` then RET (case 1 family, e.g. speed 0, -1, 0.0499999..);
+#   taken (speed >= 0.05, or NaN): `XOR EAX,EAX` then RET (case 0 family, e.g. speed 0.05 exactly, 0.0500001, inf, NaN).
+args:
+  - {name: self, kind: this, size: 12, fields: [{name: speed, offset: 8, kind: f32, min: -1000, max: 1000, default: 0.0}]}
+capture: [eax]
+cases:
+  - {self: {speed: "0x3d4ccccd"}}
+  - {self: {speed: "0x3d4ccccc"}}
+  - {self: {speed: "0x3d4cccce"}}
+  - {self: {speed: 0.0}}
+  - {self: {speed: "-0"}}
+  - {self: {speed: -1.0}}
+  - {self: {speed: "nan"}}
+  - {self: {speed: "-nan"}}
+  - {self: {speed: "inf"}}
+  - {self: {speed: "-inf"}}
+  - {self: {speed: "0x00000001"}}
+generate: {seed: 3, count: 200, edges: true}
