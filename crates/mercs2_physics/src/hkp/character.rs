@@ -289,6 +289,10 @@ pub struct HumanPhysicsActor {
     /// the supported bytes `+0x3E8`/`+0x3E9` and the normal `+0x404`..`+0x40C`; the field holds the
     /// activation value until that is ported.
     pub surface_velocity: Vec3,
+    /// `+0x254`: the record's gravity word 22 (`+0x58`), a positive magnitude copied unchanged
+    /// (`fld [ecx+0x58]` / `fstp [edi+0x254]`, `0x4261FF`); the step job takes it to `+0x408`
+    /// and `0x42D7FE` negates it where it is used.
+    pub gravity: f32,
 }
 
 /// hkpCapsuleShape's constructor `0x8A9D00(vertexA, vertexB, radius)`: radius `+0x10`, the two
@@ -371,7 +375,7 @@ impl HumanPhysicsActor {
             max_linear_velocity: CONTEXT_20,
             gain: ONE,
         };
-        HumanPhysicsActor { groups, max_speed, swim_speed, capsule_radius: r, proxy, capsules, context, states, seated: false, heading: Vec3::ZERO, surface_velocity: Vec3::ZERO }
+        HumanPhysicsActor { groups, max_speed, swim_speed, capsule_radius: r, proxy, capsules, context, states, seated: false, heading: Vec3::ZERO, surface_velocity: Vec3::ZERO, gravity: physics.gravity }
     }
 
     /// `+0x2B4`: the phantom (the proxy's `+0x30`).
@@ -516,8 +520,8 @@ impl CharacterController {
         }
     }
 
-    /// One cast job (`0x42CE90` / `0x42D8E0` and the batch): both collectors, each sorted by its w lane
-    /// (`0x8CDC90`), the cast hits' fractions then moved to the position's w lane and turned into distances
+    /// One cast job (`0x42CE90` / `0x42D8E0` and the batch): both collectors, the cast collector sorted by its w lane
+    /// (`0x8CDC90`; the callers `0x94F4D0`, `0x42CFC0` sort only that one), the cast hits' fractions then moved to the position's w lane and turned into distances
     /// along the normal (`0x94D9F0`).
     fn cast(&self, world: &HavokWorld, job: &ProxyJob, path: &Vec4, refused: &mut Vec<String>) -> CastPoints<BroadphaseHandle> {
         let phantom = world.phantom(self.shape_phantom);
@@ -1079,6 +1083,8 @@ mod tests {
         let og = [0x3F73_3333, 0x4120_0000, 0x4348_0000, 1, 0, 0x4120_0000, 0x4120_0000, 0, 0];
         assert_captured(&hero, caps, proxy_words(0x43FA_0000, 0x3F35_04F3), ctx, (og, [0x3D8F_5C29, 0x4120_0000, 0x4248_0000], 0x3F80_0000, [0x40A0_0000, 0x3ECC_CCCD]));
         assert_eq!(hero.mass(), 100.0);
+        // `+0x254` holds the record's word 22 unchanged and positive (`0x4261FF`): Chris 16.5.
+        assert_eq!(hero.gravity.to_bits(), 0x4184_0000);
 
         let npc = HumanPhysicsActor::activate(&mut world, &record(HUMAN), Vec3::ZERO, &mut counter);
         // The captured capsules `0x1CF80A00`, `0x1CFBA900`, `0x1CB4F9C0`, `0x1CB95880`, `0x1CB95900`,
@@ -1087,6 +1093,8 @@ mod tests {
         let caps = [[r, a0, r], [r, a1, r], [r, low, r], [r, r, low], [r, 0x3F8F_5C29, r], [r, 0x3F8F_5C29, r]];
         let og = [0x3F73_3333, 0x4100_0000, 0x4348_0000, 1, 0, 0x4100_0000, 0x4100_0000, 0, 0];
         assert_captured(&npc, caps, proxy_words(0x447A_0000, 0x3EFF_FFFF), ctx, (og, [0x3D8F_5C29, 0x4080_0000, 0x4248_0000], 0x3FC0_0000, [0x40A0_0000, 0x3EB3_3333]));
+        // Mid-mission NPC actor `0x1F2B4000` +0x254 = `cd cc 1c 41` = +9.8.
+        assert_eq!(npc.gravity.to_bits(), 0x411C_CCCD);
     }
 
     /// What activation leaves that the captures hold changed by the frames after it, against the
