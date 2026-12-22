@@ -1,0 +1,115 @@
+# 0x0041B490 tree box, the second spec (review repair): the first spec's children carry no shape record, and its parent
+# matrix is the harness's. This one builds a node, a child with a first child of its own (the grandchild) and a next
+# sibling of the child, each with a shape record of its own, and varies the parent matrix.
+# Layout read from 0x41B490 (ghidra_disassemble, pc-v10): node +0x04 translation, +0x10 quaternion, +0x24 HIER index,
+# +0x2C shape record (its +0x64 the shape), +0x38 first child, +0x3C next sibling. The recursion (0x41B640-0x41B658) calls
+# 0x41B490(child, box, world matrix, enable) for the child and then each next sibling; the shape's getAabb at 0x41B58D
+# runs in the node's LOCAL transform (lea eax,[esp+0x50] at 0x41B57A), the world matrix (0x96BC94 at 0x41B50F) only feeds
+# the deeper multiplies.
+function: 0x0041b490
+name: fn_0041b490_tree
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+args:
+  - name: node
+    kind: in
+    size: 0x40
+    fields:
+      - {name: t0, offset: 4, kind: f32, default: 0.0}
+      - {name: t1, offset: 8, kind: f32, default: 0.0}
+      - {name: t2, offset: 12, kind: f32, default: 0.0}
+      - {name: r0, offset: 16, kind: f32, default: 0.0}
+      - {name: r1, offset: 20, kind: f32, default: 0.0}
+      - {name: r2, offset: 24, kind: f32, default: 0.0}
+      - {name: r3, offset: 28, kind: f32, default: 1.0}
+      - {name: f24, offset: 36, kind: int, min: 0, max: 63, default: 0}
+      - {name: f2c, offset: 44, kind: ptr, to: shape_record}
+      - {name: f38, offset: 56, kind: ptr, to: child}
+  - {name: box, kind: inout, size: 0x18, fields: [{name: lo0, offset: 0, kind: f32, default: 3.4028235e38}, {name: lo1, offset: 4, kind: f32, default: 3.4028235e38}, {name: lo2, offset: 8, kind: f32, default: 3.4028235e38}, {name: hi0, offset: 12, kind: f32, default: -3.4028235e38}, {name: hi1, offset: 16, kind: f32, default: -3.4028235e38}, {name: hi2, offset: 20, kind: f32, default: -3.4028235e38}]}
+  - name: parent
+    kind: in
+    size: 0x40
+    fields:
+      - {name: p0, offset: 0, kind: f32, default: 1.0}
+      - {name: p5, offset: 20, kind: f32, default: 1.0}
+      - {name: p10, offset: 40, kind: f32, default: 1.0}
+      - {name: p12, offset: 48, kind: f32, default: 0.0}
+      - {name: p13, offset: 52, kind: f32, default: 0.0}
+      - {name: p14, offset: 56, kind: f32, default: 0.0}
+      - {name: p15, offset: 60, kind: f32, default: 1.0}
+  - {name: enable, kind: in, size: 0x10, fields: [{name: g4, offset: 4, kind: int, default: 0xFFFFFFFF}, {name: g8, offset: 8, kind: int, default: 0xFFFFFFFF}]}
+  - {name: shape_record, kind: heap, size: 0x68, fields: [{name: f64, offset: 100, kind: ptr, to: shape}]}
+  - {name: shape, kind: heap, size: 0x30, fields: [{name: vt, offset: 0, kind: int, default: 0x00B56F44}, {name: radius, offset: 16, kind: f32, default: 0.1}, {name: hx, offset: 32, kind: f32, default: 1.0}, {name: hy, offset: 36, kind: f32, default: 2.0}, {name: hz, offset: 40, kind: f32, default: 3.0}]}
+  - name: child
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: t0, offset: 4, kind: f32, default: 2.0}
+      - {name: t1, offset: 8, kind: f32, default: 0.0}
+      - {name: t2, offset: 12, kind: f32, default: 0.0}
+      - {name: r0, offset: 16, kind: f32, default: 0.0}
+      - {name: r1, offset: 20, kind: f32, default: 0.0}
+      - {name: r2, offset: 24, kind: f32, default: 0.0}
+      - {name: r3, offset: 28, kind: f32, default: 1.0}
+      - {name: f24, offset: 36, kind: int, min: 0, max: 63, default: 0}
+      - {name: f2c, offset: 44, kind: ptr, to: crec}
+      - {name: f38, offset: 56, kind: ptr, to: grand}
+      - {name: f3c, offset: 60, kind: ptr, to: sib}
+  - {name: crec, kind: heap, size: 0x68, fields: [{name: f64, offset: 100, kind: ptr, to: cshape}]}
+  - {name: cshape, kind: heap, size: 0x30, fields: [{name: vt, offset: 0, kind: int, default: 0x00B56F44}, {name: radius, offset: 16, kind: f32, default: 0.05}, {name: hx, offset: 32, kind: f32, default: 0.5}, {name: hy, offset: 36, kind: f32, default: 6.0}, {name: hz, offset: 40, kind: f32, default: 0.5}]}
+  - name: grand
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: t0, offset: 4, kind: f32, default: 0.0}
+      - {name: t1, offset: 8, kind: f32, default: 0.0}
+      - {name: t2, offset: 12, kind: f32, default: -9.0}
+      - {name: r0, offset: 16, kind: f32, default: 0.0}
+      - {name: r1, offset: 20, kind: f32, default: 0.0}
+      - {name: r2, offset: 24, kind: f32, default: 0.0}
+      - {name: r3, offset: 28, kind: f32, default: 1.0}
+      - {name: f24, offset: 36, kind: int, min: 0, max: 63, default: 0}
+      - {name: f2c, offset: 44, kind: ptr, to: grec}
+  - {name: grec, kind: heap, size: 0x68, fields: [{name: f64, offset: 100, kind: ptr, to: gshape}]}
+  - {name: gshape, kind: heap, size: 0x30, fields: [{name: vt, offset: 0, kind: int, default: 0x00B56F44}, {name: radius, offset: 16, kind: f32, default: 0.0}, {name: hx, offset: 32, kind: f32, default: 0.25}, {name: hy, offset: 36, kind: f32, default: 0.25}, {name: hz, offset: 40, kind: f32, default: 4.0}]}
+  - name: sib
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: t0, offset: 4, kind: f32, default: 0.0}
+      - {name: t1, offset: 8, kind: f32, default: 5.0}
+      - {name: t2, offset: 12, kind: f32, default: 0.0}
+      - {name: r0, offset: 16, kind: f32, default: 0.0}
+      - {name: r1, offset: 20, kind: f32, default: 0.0}
+      - {name: r2, offset: 24, kind: f32, default: 0.0}
+      - {name: r3, offset: 28, kind: f32, default: 1.0}
+      - {name: f24, offset: 36, kind: int, min: 0, max: 63, default: 0}
+      - {name: f2c, offset: 44, kind: ptr, to: srec}
+  - {name: srec, kind: heap, size: 0x68, fields: [{name: f64, offset: 100, kind: ptr, to: sshape}]}
+  - {name: sshape, kind: heap, size: 0x30, fields: [{name: vt, offset: 0, kind: int, default: 0x00B56F44}, {name: radius, offset: 16, kind: f32, default: 0.2}, {name: hx, offset: 32, kind: f32, default: 3.0}, {name: hy, offset: 36, kind: f32, default: 0.5}, {name: hz, offset: 40, kind: f32, default: 0.5}]}
+capture: ["out:box"]
+cases:
+  # a shaped child under a shapeless node
+  - {shape_record: null, grand: null, sib: null}
+  # a shaped node and a shaped child
+  - {grand: null, sib: null}
+  # a shaped grandchild under a shapeless child
+  - {shape_record: null, crec: null, sib: null}
+  # a shaped sibling of a shapeless child, under a shapeless node
+  - {shape_record: null, crec: null, grand: null}
+  # the whole tree: node, child, grandchild, sibling
+  - {}
+  # the whole tree under a parent matrix with a translation and a scale
+  - {parent: {p0: 2.0, p5: 3.0, p10: 0.5, p12: 100.0, p13: -50.0, p14: 7.0}}
+  # a rotated child and grandchild
+  - {child: {r0: 0.5, r1: 0.5, r2: 0.5, r3: 0.5, t0: 1.0}, grand: {r0: 0.7071068, r3: 0.7071068}}
+  # a disabled child (HIER 33, word 8 zero) with an enabled shaped grandchild: the children are walked whatever the bit
+  - {enable: {g8: 0}, child: {f24: 33}, node: {f24: 1}}
+  # the node disabled and the children enabled
+  - {enable: {g4: 0xFFFFFFFD}, node: {f24: 1}, child: {f24: 2}, grand: {f24: 3}}
+  # a box already wider than every shape: nothing widens
+  - {box: {lo0: -1000.0, lo1: -1000.0, lo2: -1000.0, hi0: 1000.0, hi1: 1000.0, hi2: 1000.0}}
+  # a box already inside the shapes on the min side only
+  - {box: {lo0: -0.1, lo1: -0.1, lo2: -0.1, hi0: 0.1, hi1: 0.1, hi2: 0.1}, sib: null}
