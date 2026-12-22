@@ -4,12 +4,12 @@ convention: cdecl
 pops: 0
 fpu_cw: 0x027F
 # Reads: edx = the slot's float (the TINY slot state, [edx]), ecx = the ruined flag (int).
-# Constants (PROVEN, ghidra_read_bytes): [0xB9B664] = 1.0, [0xB92874] = 2.0, [0xBA8990] = 3.0, [0xB97744] = -0.0.
+# Constants (PROVEN, ghidra_read_bytes): [0xB9B664] = 1.0, [0xB92874] = 2.0, [0xBA8990] = 3.0, [0xB97744] = 4.0.
 # eax = 1 unless the slot is 1.0 or 2.0 by ordered equality (`ucomiss`; a NaN is neither); `cmp eax, ecx; jz ret`:
 #   when eax equals the flag the slot is left alone.
 # Else: slot ordered and equal to 1.0 or 3.0, or any other ordered value (the second compare falls through on equal and
 #   unequal alike; only NaN jumps), writes `1.0` when the flag is 0 and `3.0` when it is not (0x50F6FD..0x50F709).
-#   NaN writes `2.0` when the flag is 0 and `-0.0` when it is not (0x50F711..0x50F71D).
+#   NaN writes `2.0` when the flag is 0 and `4.0` when it is not (0x50F711..0x50F71D).
 # The harness runs only the flag values 0 and 1 (the port takes a bool). The slot is a field of a 4-byte buffer.
 # Returns with `ret` (no pop); nothing else is written.
 args:
