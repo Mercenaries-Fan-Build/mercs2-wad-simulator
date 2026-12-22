@@ -1,0 +1,26 @@
+name: "hkpAabbPhantom calcAabb 0x8DE6B0 (phantom.rs AabbPhantom::calc_aabb): the eight box floats of this+0xA0..0xBC copied to out"
+function: 0x008DE6B0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x8DE6B0..0x8DE6FB): ECX = this; [esp+4] = out (the one stack argument; RET 4 pops it).
+#   Eight fld/fstp pairs: out+0x00 <- [this+0xA0], out+0x04 <- [this+0xA4], out+0x08 <- [this+0xA8], out+0x0C <- [this+0xAC],
+#   out+0x10 <- [this+0xB0], out+0x14 <- [this+0xB4], out+0x18 <- [this+0xB8], out+0x1C <- [this+0xBC]. Each x87 load of a
+#   signalling NaN quiets it (the harness keeps the bits; see the lane brief's NaN section, and the test's helper).
+# Branches: none. Every case takes the one path; the seeded cases cover the edge values of every word.
+args:
+  - name: self
+    kind: this
+    size: 0xC0
+    fields:
+      - {name: minx, offset: 0xA0, kind: f32, min: -1000.0, max: 1000.0, default: 0.0}
+      - {name: miny, offset: 0xA4, kind: f32, min: -1000.0, max: 1000.0, default: 0.0}
+      - {name: minz, offset: 0xA8, kind: f32, min: -1000.0, max: 1000.0, default: 0.0}
+      - {name: minw, offset: 0xAC, kind: f32, min: -1000.0, max: 1000.0, default: 0.0}
+      - {name: maxx, offset: 0xB0, kind: f32, min: -1000.0, max: 1000.0, default: 0.0}
+      - {name: maxy, offset: 0xB4, kind: f32, min: -1000.0, max: 1000.0, default: 0.0}
+      - {name: maxz, offset: 0xB8, kind: f32, min: -1000.0, max: 1000.0, default: 0.0}
+      - {name: maxw, offset: 0xBC, kind: f32, min: -1000.0, max: 1000.0, default: 0.0}
+  - {name: out, kind: out, size: 32}
+capture: ["out:out"]
+generate: {seed: 11, count: 200, edges: true}
