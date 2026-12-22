@@ -423,6 +423,8 @@ fn read_property(r: &mut Reader) -> Result<UserProperty, String> {
     Ok(UserProperty { name, a, b, value, strings })
 }
 
+/// Reads a node. Its link array is the exe's array serializer `0x72bd10` (u16 array version, u32
+/// count, then each 0x24-byte element's vtable `+0xc` serialize), read here as `read_link`.
 fn read_node(r: &mut Reader, class: String) -> Result<Node, String> {
     let name = r.named()?;
     let version = r.u16()?;
@@ -534,6 +536,9 @@ fn read_curve(r: &mut Reader) -> Result<Curve, String> {
     Ok(Curve { name, interpolation, keys })
 }
 
+/// Reads an anim. Its curve array is the exe's array serializer `0x72c040` (u16, u32 count, each
+/// 0x58-byte curve's vtable `+0xc` serialize: `read_curve`); its bone-weight array is `0x72bea0`
+/// (u16, u32 count, each 8-byte element by `0x72acd0`: u16, FxName, f32).
 fn read_anim(r: &mut Reader) -> Result<Anim, String> {
     let name = r.named()?;
     let version = r.u16()?;
