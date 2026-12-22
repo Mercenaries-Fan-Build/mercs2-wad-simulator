@@ -1,18 +1,19 @@
-# 0x004B07D0, the renderer's cache pass: stack = the renderer, ret 4. Reads [this+0x6D098] (a pointer to the anchor's link, the
-# word +4 of the anchor object), walks the circular list from the anchor's next (node = link - 4, the link's next at node+8, NULL
-# or the anchor ends it): node+0x1C += 1; when [node+0x24] and [node+0xC] are non-zero, the word [[node+0x24]]+0xC (0 when
+# 0x004B07D0, the renderer's cache pass: stack = the renderer, ret 4. Reads [this+0x6D098] (the next of the renderer's own list node
+# at +0x6D090: a pointer to the link, word +4, of the first node), walks the circle from that first node's next (node = link - 4,
+# the link's next at node+8, NULL or the first node ends it; the first node itself is not visited): node+0x1C += 1; when [node+0x24] and [node+0xC] are non-zero, the word [[node+0x24]]+0xC (0 when
 # [[node+0x24]] is zero) is added to a total and, when the new age is above 5 (unsigned), the age competes for "greatest" (signed,
 # strictly greater). When the total is above 0x4E20 (unsigned) and there is a winner, vtable slot +0x38 of the renderer runs with
 # ([node+0xC], [node+0x10]) and the two words at [node+0xC] are zeroed. Then when [0x144EE04] is non-zero its vtable slot +0x38 runs
 # with (0x144EE04, 1), and [0x144EE04], [0x144EE08] are zeroed.
 # The renderer is the dump's live instance 0x21CAB2C0; its own vtable 0xBAD188 is kept, so slot +0x38 is the exe's 0x4AFC60, which
 # calls the held object's first vtable entry (a recording stub) with 1.
-# All structures are dump windows, one page each, inside the renderer's own captured memory, so pointers are literal words: anchor
-# link 0x21CAC000, nodes 0x21CAD000/E000/F000, holders 0x21CB0000/1000/2000, buffers 0x21CB3000 -> 0x21CB4000, held objects
+# All structures are dump windows, one page each, inside the renderer's own captured memory, so pointers are literal words: the
+# first node 0x21CAC000 (old, with a holder and a buffer, so that visiting it would show), nodes 0x21CAD000/E000/F000, holders 0x21CB0000/1000/2000, buffers 0x21CB3000 -> 0x21CB4000, held objects
 # 0x21CB5000 with vtable 0x21CB6000, the pending object 0x21CB7000 with vtable 0x21CB8000.
 # Branches, by case: default (victim is the third node); total 0x4E20 (kept) and 0x4E21; age 4 (stays young) and 5 (old); age
 # 0x7FFFFFFF (negative as signed) and 0xFFFFFFFF (wraps to 0); a tie (first wins); +0xC NULL; +0x24 NULL; [[+0x24]] NULL; held
-# object NULL (0x4AFC60's empty arm); empty list; [+0x6D098] zero; anchor next zero; a chain ended by NULL; pending NULL.
+# object NULL (0x4AFC60's empty arm); the first node alone; [+0x6D098] zero; first node's next zero; a chain ended by NULL;
+# pending NULL.
 function: 0x004b07d0
 name: fn_004b07d0
 convention: stdcall
@@ -24,8 +25,17 @@ stubs:
 args:
   - {name: renderer, kind: int, default: 0x21CAB2C0, min: 0x21CAB2C0, max: 0x21CAB2C0, edges: bounded}
   - {name: vtword, kind: dump, address: 0x21CAB2C0, size: 4}
-  - {name: anchorp, kind: dump, address: 0x21D18358, size: 4, fields: [{name: link, offset: 0, kind: int, default: 0x21CAC000, min: 0x21CAC000, max: 0x21CAC000, edges: none}]}
-  - {name: anc, kind: dump, address: 0x21CAC000, size: 8, fields: [{name: next, offset: 4, kind: int, default: 0x21CAD004, min: 0x21CAD004, max: 0x21CAD004, edges: none}]}
+  - {name: anchorp, kind: dump, address: 0x21D18358, size: 4, fields: [{name: link, offset: 0, kind: int, default: 0x21CAC004, min: 0x21CAC004, max: 0x21CAC004, edges: none}]}
+  - name: anc
+    kind: dump
+    address: 0x21CAC000
+    size: 0x28
+    fields:
+      - {name: next, offset: 8, kind: int, default: 0x21CAD004, min: 0x21CAD004, max: 0x21CAD004, edges: none}
+      - {name: holder, offset: 0xC, kind: int, default: 0x21CB0000, min: 0x21CB0000, max: 0x21CB0000, edges: none}
+      - {name: key, offset: 0x10, kind: int, default: 0x44, edges: none}
+      - {name: age, offset: 0x1C, kind: int, default: 90, edges: none}
+      - {name: data, offset: 0x24, kind: int, default: 0x21CB3000, min: 0x21CB3000, max: 0x21CB3000, edges: none}
   - name: n0
     kind: dump
     address: 0x21CAD000
@@ -51,7 +61,7 @@ args:
     address: 0x21CAF000
     size: 0x28
     fields:
-      - {name: next, offset: 8, kind: int, default: 0x21CAC000, min: 0x21CAC000, max: 0x21CAC000, edges: none}
+      - {name: next, offset: 8, kind: int, default: 0x21CAC004, min: 0x21CAC004, max: 0x21CAC004, edges: none}
       - {name: holder, offset: 0xC, kind: int, default: 0x21CB2000, min: 0x21CB2000, max: 0x21CB2000, edges: none}
       - {name: key, offset: 0x10, kind: int, default: 0x33, edges: none}
       - {name: age, offset: 0x1C, kind: int, default: 30, min: 0, max: 100, edges: none}
@@ -87,7 +97,7 @@ args:
   - {name: slot, kind: global, address: 0x0144EE04, size: 8, fields: [{name: object, offset: 0, kind: int, default: 0x21CB7000, min: 0x21CB7000, max: 0x21CB7000, edges: none}, {name: word1, offset: 4, kind: int, default: 7, edges: none}]}
   - {name: pobj, kind: dump, address: 0x21CB7000, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x21CB8000, min: 0x21CB8000, max: 0x21CB8000, edges: none}]}
   - {name: pvt, kind: dump, address: 0x21CB8000, size: 0x3C, fields: [{name: slot38, offset: 0x38, kind: stub, to: pend}]}
-capture: ["out:n0", "out:n1", "out:n2", "out:h0", "out:h1", "out:h2", "mem:0x0144EE04:8", calls]
+capture: ["out:n0", "out:n1", "out:n2", "out:h0", "out:h1", "out:h2", "mem:0x0144EE04:8", calls, "out:anc"]
 cases:
   - {}
   - {sizes: {s0: 10000, s1: 10000, s2: 0}}
@@ -105,11 +115,11 @@ cases:
   - {h2: {held: 0}}
   - {sizes: {s0: "0x80000000", s1: "0x80000000", s2: 5}}
   - {sizes: {s0: "0xFFFFFFFF", s1: 0, s2: 0}}
-  - {anc: {next: 0x21CAC000}}
+  - {anc: {next: 0x21CAC004}}
   - {anc: {next: 0}}
   - {anchorp: {link: 0}}
   - {n1: {next: 0}}
-  - {n0: {next: 0x21CAC000}, sizes: {s0: 30000}}
+  - {n0: {next: 0x21CAC004}, sizes: {s0: 30000}}
   - {slot: {object: 0, word1: 9}}
   - {slot: {object: 0}, anchorp: {link: 0}}
 generate: {seed: 7, count: 60, edges: false}
