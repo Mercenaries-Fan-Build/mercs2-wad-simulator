@@ -1,0 +1,17 @@
+# fn-spec draft (coverage 8/8 instructions). Straight-line: no branch, no call, no global, writes nothing.
+# Reads: ecx = the interleaved animation object: [+0x10] numberOfTransformTracks, [+0x14] numberOfFloatTracks.
+# eax = ((nFT*8 + 0x1F) & 0xFFFFFFF0) + nTT*0x60 + 0x40, 32-bit wrapping (edx is a scratch copy, not compared).
+function: 0x009f1250
+name: fn_009f1250
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x20, fields: [{name: f10, offset: 16, kind: int, default: 0}, {name: f14, offset: 20, kind: int, default: 0}]}
+capture: [eax]
+cases:
+  - {}
+  - {ecx: {f10: 1, f14: 1}}
+  - {ecx: {f10: 64, f14: 7}}
+  - {ecx: {f10: 0x7FFFFFFF, f14: 0x7FFFFFFF}}
+  - {ecx: {f10: 0x80000000, f14: 0x80000000}}
+generate: {seed: 1, count: 60, edges: true}
