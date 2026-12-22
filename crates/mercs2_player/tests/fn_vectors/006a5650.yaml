@@ -1,6 +1,8 @@
 # FUN_006A5650 (pc-v10, 0x6A5650..0x6A5691, 66 bytes): the nearest boundary point to the player's character,
-# `nearest_point_to_character` in mercs2_player boundary.rs (the only caller is 0x6A4FC0 at 0x6A5086).
-# Porter ap_player_boundary's spec, signed by hand from the disassembly (evidence/ap_player_boundary/).
+# `nearest_point_to_character` in mercs2_player boundary.rs (the only caller is 0x6A4FC0 at 0x6A5105).
+# Porter ap_player_boundary's spec, signed by hand from the disassembly (evidence/ap_player_boundary/); widened by
+# ap_boundary_region: 0x6A56A0 runs with the real 0x45EDA0, 0x45EE50 and 0x45EBB0 on polygon records, a record may have a
+# null shape.
 #
 # Convention: two stack arguments (player block, out pointer); `ret 8` pops them; the distance comes back in xmm0.
 #
@@ -8,8 +10,8 @@
 #   0x6A565A  edi = [player+0x20] (the character); esi = &place (a local); 0x665AF0 (edi -> esi) answers al
 #   0x6A566A  al true: 0x6A56A0(player, &place, out) (its xmm0 is the answer; the nearest-point walk, 006a56a0.yaml)
 #   0x6A5681  al false: xmm0 := [0xBEA9AC] (f32::MAX), nothing written
-# The pokes: 0x665AF0 as in 006a4bb0.yaml (the place = the three floats at [[0x1175FB0]+0x54], al = byte [..+0x50]); 0x45EDA0 and
-# 0x45EBB0 as in 006a56a0.yaml.
+# The poke: 0x665AF0 as in 006a4bb0.yaml (the place = the three floats at [[0x1175FB0]+0x54], al = byte [..+0x50]).
+# The shape records and their points as in 006a56a0.yaml (bounds +-50, polygons -15..15, the place -8..8).
 function: 0x006a5650
 name: fn_006a5650
 convention: cdecl
@@ -17,8 +19,6 @@ pops: 8
 fpu_cw: 0x027F
 poke:
   - {address: 0x00665AF0, bytes: "A1B05F17018B4854890E8B4858894E048B485C894E088A4050C3"}
-  - {address: 0x0045EDA0, bytes: "8B4C24048B5424088B4118890231C08942048B411C894208F30F104120C20800"}
-  - {address: 0x0045EBB0, bytes: "8A4016C3"}
 args:
   - name: player
     kind: in
@@ -34,25 +34,50 @@ args:
   - {name: out, kind: inout, size: 12}
   - name: si0
     kind: heap
-    size: 0x28
-    fields: &shape
+    size: 0x48
+    fields:
       - {name: kind, offset: 0x14, kind: u16, min: 0, max: 4, edges: bounded, default: 2}
-      - {name: holds, offset: 0x16, kind: u8, min: 0, max: 1, edges: bounded, default: 0}
-      - {name: px, offset: 0x18, kind: f32, min: -100.0, max: 100.0, default: 1.0}
-      - {name: pz, offset: 0x1C, kind: f32, min: -100.0, max: 100.0, default: 2.0}
-      - {name: d, offset: 0x20, kind: f32, min: 0.0, max: 1000.0, default: 50.0}
+      - {name: count, offset: 0x1C, kind: int, min: 0, max: 4, edges: bounded, default: 4}
+      - {name: pts, offset: 0x20, kind: ptr, to: pi0, at: 8}
+      - {name: maxx, offset: 0x34, kind: f32, min: 50.0, max: 50.0, edges: none, default: 50.0}
+      - {name: maxz, offset: 0x38, kind: f32, min: 50.0, max: 50.0, edges: none, default: 50.0}
+      - {name: minx, offset: 0x3C, kind: f32, min: -50.0, max: -50.0, edges: none, default: -50.0}
+      - {name: minz, offset: 0x40, kind: f32, min: -50.0, max: -50.0, edges: none, default: -50.0}
   - name: sx0
     kind: heap
-    size: 0x28
-    fields: *shape
+    size: 0x48
+    fields:
+      - {name: kind, offset: 0x14, kind: u16, min: 0, max: 4, edges: bounded, default: 2}
+      - {name: count, offset: 0x1C, kind: int, min: 0, max: 4, edges: bounded, default: 4}
+      - {name: pts, offset: 0x20, kind: ptr, to: px0, at: 8}
+      - {name: maxx, offset: 0x34, kind: f32, min: 50.0, max: 50.0, edges: none, default: 50.0}
+      - {name: maxz, offset: 0x38, kind: f32, min: 50.0, max: 50.0, edges: none, default: 50.0}
+      - {name: minx, offset: 0x3C, kind: f32, min: -50.0, max: -50.0, edges: none, default: -50.0}
+      - {name: minz, offset: 0x40, kind: f32, min: -50.0, max: -50.0, edges: none, default: -50.0}
+  - name: pi0
+    kind: heap
+    size: 40
+    fields: &pts4
+      - {name: p0x, offset: 8, kind: f32, min: -15.0, max: 15.0, default: -5.0}
+      - {name: p0z, offset: 12, kind: f32, min: -15.0, max: 15.0, default: -5.0}
+      - {name: p1x, offset: 16, kind: f32, min: -15.0, max: 15.0, default: 5.0}
+      - {name: p1z, offset: 20, kind: f32, min: -15.0, max: 15.0, default: -5.0}
+      - {name: p2x, offset: 24, kind: f32, min: -15.0, max: 15.0, default: 5.0}
+      - {name: p2z, offset: 28, kind: f32, min: -15.0, max: 15.0, default: 5.0}
+      - {name: p3x, offset: 32, kind: f32, min: -15.0, max: 15.0, default: -5.0}
+      - {name: p3z, offset: 36, kind: f32, min: -15.0, max: 15.0, default: 5.0}
+  - name: px0
+    kind: heap
+    size: 40
+    fields: *pts4
   - name: gui
     kind: heap
     size: 0x60
     fields:
       - {name: gotplace, offset: 0x50, kind: u8, min: 0, max: 1, edges: bounded, default: 1}
-      - {name: px, offset: 0x54, kind: f32, min: 0.5, max: 0.5, edges: none, default: 0.5}
+      - {name: px, offset: 0x54, kind: f32, min: -8.0, max: 8.0, default: 0.5}
       - {name: py, offset: 0x58, kind: f32, min: 0.0, max: 0.0, edges: none, default: 0.0}
-      - {name: pz, offset: 0x5C, kind: f32, min: 0.5, max: 0.5, edges: none, default: 0.5}
+      - {name: pz, offset: 0x5C, kind: f32, min: -8.0, max: 8.0, default: 0.5}
   - name: gguiptr
     kind: global
     address: 0x01175FB0
@@ -62,10 +87,12 @@ args:
 capture: ["xmm0", "out:out"]
 cases:
   - {}
-  - {player: {icount: 1}, si0: {d: 10.0}, gui: {gotplace: 1}}
-  - {player: {icount: 1}, si0: {d: 10.0}, gui: {gotplace: 0}}
-  - {player: {xcount: 1}, sx0: {holds: 1, d: 4.0}, gui: {gotplace: 1}}
-  - {player: {xcount: 1}, sx0: {holds: 1, d: 4.0}, gui: {gotplace: 0}}
-  - {player: {icount: 1, xcount: 1}, si0: {d: 9.0}, sx0: {holds: 1, d: 4.0, px: 5.0, pz: 6.0}, gui: {gotplace: 1}}
-  - {player: {icount: 1}, si0: {kind: 3, d: 10.0}, gui: {gotplace: 1}}
-generate: {seed: 23, count: 30, edges: false}
+  - {player: {icount: 1}, gui: {gotplace: 1}}
+  - {player: {icount: 1}, gui: {gotplace: 0}}
+  - {player: {icount: 1}, si0: null, gui: {gotplace: 1}}
+  - {player: {xcount: 1}, gui: {gotplace: 1}}
+  - {player: {xcount: 1}, gui: {gotplace: 0}}
+  - {player: {xcount: 1}, sx0: null, gui: {gotplace: 1}}
+  - {player: {icount: 1, xcount: 1}, pi0: {p0x: -9.0, p0z: -9.0, p1x: 9.0, p1z: -9.0, p2x: 9.0, p2z: 9.0, p3x: -9.0, p3z: 9.0}, gui: {gotplace: 1}}
+  - {player: {icount: 1}, si0: {kind: 3}, gui: {gotplace: 1}}
+generate: {seed: 23, count: 120, edges: false}
