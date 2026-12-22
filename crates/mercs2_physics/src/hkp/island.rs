@@ -291,6 +291,51 @@ mod tests {
     /// capture holds a track before and after a merge: this is the listing's rule on synthetic tracks,
     /// with no retail gate.
     #[test]
+    fn fn_00909b50_merge_tracks_matches_the_exe_on_tracks_whose_sectors_stay() {
+        use mercs2_formats::fn_vectors::{End, Vectors};
+        let text = include_str!("../../tests/fn_vectors/00909b50.vec");
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00909b50"));
+        assert_eq!(v.header("image_sha256"), Some("8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba"));
+        let word = |b: &[u8], off: usize| u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]]);
+        // The ids of a track's entries, the sector buffers in array order, `used` bytes in the last.
+        let ids = |sectors: &[&[u8]], used: u32| -> Vec<u32> {
+            let mut out = Vec::new();
+            for (k, s) in sectors.iter().enumerate() {
+                let entries = if k + 1 == sectors.len() { (used / 0x80) as usize } else { ENTRIES_PER_SECTOR };
+                out.extend((0..entries).map(|e| word(s, 0x20 + 0x80 * e)));
+            }
+            out
+        };
+        let (mut moved_rows, mut appended_rows) = (0, 0);
+        for (i, c) in v.cases.iter().enumerate() {
+            assert_eq!(c.end, End::Returned, "row {i} returned");
+            let (dst, src, darr, sarr) = (&c.inputs[0], &c.inputs[1], &c.inputs[2], &c.inputs[3]);
+            let (nd, ns) = (word(dst, 8) as usize, word(src, 8) as usize);
+            let d_in: Vec<&[u8]> = (0..nd).map(|k| &c.inputs[4 + k][..]).collect();
+            let s_in: Vec<&[u8]> = (0..ns).map(|k| &c.inputs[6 + k][..]).collect();
+            let mut d = ids(&d_in, word(dst, 0));
+            let mut s = ids(&s_in, word(src, 0));
+            let (d_before, s_before) = (d.len(), s.len());
+            merge_tracks(&mut d, &mut s);
+            // The exe's result: its sector pointers by the address each input array held, read in the output array's order.
+            let at: Vec<(u32, usize)> = (0..2).map(|k| (word(darr, 4 * k), 3 + k)).chain((0..3).map(|k| (word(sarr, 4 * k), 5 + k))).collect();
+            let (dst_after, darr_after) = (&c.outputs[0], &c.outputs[2]);
+            let n_after = word(dst_after, 8) as usize;
+            let sectors: Vec<&[u8]> = (0..n_after).map(|k| {
+                let p = word(darr_after, 4 * k);
+                let (_, out) = at.iter().find(|(a, _)| *a == p).copied().unwrap_or_else(|| panic!("row {i}: the exe's array holds an unknown sector 0x{p:X}"));
+                &c.outputs[out][..]
+            }).collect();
+            assert_eq!(d, ids(&sectors, word(dst_after, 0)), "row {i}: dst's entries after the merge");
+            assert!(s.is_empty() && word(&c.outputs[1], 8) == 0 || ns == 0, "row {i}: src is empty after the merge");
+            moved_rows += (d_before > 0 && s_before > 0 && d_before % ENTRIES_PER_SECTOR != 0) as i32;
+            appended_rows += (ns > 1) as i32;
+        }
+        assert!(moved_rows > 5 && appended_rows > 3, "{moved_rows} rows moved entries, {appended_rows} appended whole sectors");
+    }
+
+    #[test]
     fn the_track_merge_fills_the_last_sector_from_the_end_of_src() {
         let run = |n_dst: usize, n_src: usize| {
             let mut dst: Vec<i32> = (0..n_dst as i32).collect();
