@@ -211,6 +211,13 @@ pub fn measure(field: &EditText, text: &str, font: &FontLib, subs: &[ImageSub]) 
     [widest, rows.iter().map(|r| r.above + r.below + leading).sum()]
 }
 
+/// A field's text rectangle: its bounds `[xmin, ymin, xmax, ymax]` pulled in by [`GUTTER`] on all four
+/// sides (`FUN_007e5490` stores `+0xE0..+0xEC` and from them `+0x3C..+0x48` = `x0 + 40`, `y0 + 40`,
+/// `x1 - 40`, `y1 - 40`, with the `40.0f` at `0xB9B724`).
+pub fn inset_rect(bounds: [f32; 4]) -> [f32; 4] {
+    [bounds[0] + GUTTER, bounds[1] + GUTTER, bounds[2] - GUTTER, bounds[3] - GUTTER]
+}
+
 /// The quads of a field's text, in the field's space: the glyphs, then each substitution image.
 ///
 /// An image is drawn through retail's matrix for it (`FUN_007a81e0`: scale `size / natural`, offset
@@ -218,7 +225,7 @@ pub fn measure(field: &EditText, text: &str, font: &FontLib, subs: &[ImageSub]) 
 /// The draw itself was not traced, and neither was the filtering, so linear filtering is assumed.
 pub fn layout(field: &EditText, text: &str, font: &FontLib, subs: &[ImageSub]) -> Vec<Part> {
     let height = field.height as f32;
-    let [xmin, xmax, ymin, _] = field.bounds.map(|v| v as f32);
+    let [xmin, xmax, ymin, ymax] = field.bounds.map(|v| v as f32);
     let (align, left, right, indent, extra) = field.layout.unwrap_or((0, 0, 0, 0, 0));
     let inner = xmax - xmin - GUTTER * 2.0 - left as f32 - right as f32;
     let wrap = field.word_wrap.then_some(inner);
@@ -227,10 +234,11 @@ pub fn layout(field: &EditText, text: &str, font: &FontLib, subs: &[ImageSub]) -
     let mut images = Vec::new();
     let glyph_scale = height / font.nominal;
     let leading = font.leading / EM * height;
-    let mut top = ymin + GUTTER;
+    let [text_left, text_top, ..] = inset_rect([xmin, ymin, xmax, ymax]);
+    let mut top = text_top;
     for (index, row) in rows.iter().enumerate() {
         let baseline = top + row.above;
-        let start = xmin + GUTTER + left as f32 + if index == 0 { indent as f32 } else { 0.0 };
+        let start = text_left + left as f32 + if index == 0 { indent as f32 } else { 0.0 };
         let mut pen = match align {
             1 => start + inner - row.width,
             2 => start + (inner - row.width) / 2.0,
