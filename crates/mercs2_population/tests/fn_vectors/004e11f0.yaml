@@ -1,0 +1,35 @@
+name: RuntimeSpawner::cycle_countdown, FUN_004E11F0 (the spawn-cycle countdown)
+function: 0x004e11f0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: edi = the spawner object (the RuntimeSpawner block, 0x94 bytes). dt is the one stack argument ([esp+4] at entry).
+# Reads [edi+0x5C] (Cycle, f32). If Cycle <= 0.0 (0x4E11F8 JBE 0x4E1249) nothing changes and the result is false.
+# Else Cycle -= dt (0x4E1202), stored back to [edi+0x5C] (0x4E1213). If 3.0 <= Cycle (0x4E1210 JBE) nothing is posted.
+# Else door = [edi+0x30]: 0 (0x4E121F) and 0x2A792A6B (NO_DOOR, 0x4E1226) post nothing. Otherwise the request
+#   struct at [esp+8] is written as (1, owner = [edi+0x24], door, 0 as a byte) (0x4E122F-0x4E123F) and posted through
+#   the slot at 0x4E57D0 (`JMP [0x24550E0]`, the native body 0x4E5B45 in the dumps).
+# Result al = 1 when Cycle > 0.0 after the update (0x4E124E JBE, MOV EAX,1 / XOR EAX,EAX), else 0.
+# Output: the block after the call, eax, and the 16 bytes at 0x0F0EFFF0 (STACK_TOP - 0x10 = [esp+8] at entry, the struct
+#   the exe wrote; the harness clears the stack window before each case, so a case that posted nothing reads zeros).
+# Harness limit: the posting path calls the slot at 0x4E57D0 whose body reads fs:[2Ch] (0x004E57DD, a TLS read the
+#   harness does not model), so every row where the port posts a request ends `fault` at 0x004E57DD.
+# Row 54 (Cycle = +inf, dt = +inf): Cycle - dt is the invalid-operation default NaN: 0xFFC00000 is the exe's output (x86 SSE),
+#   0x7FC00000 is the port's on the arm64 test machine. The test compares that pair as equal (BRIEF_LANE.md, "The NaN an
+#   invalid operation gives"; helper support::same_f32_bits). Not a signalling-NaN input, so the sNaN rule does not apply.
+# Only the Cycle field is written in the block; every other byte comes back as it went in.
+# The spec fills the block with 0xA5 and the test checks it.
+args:
+  - {name: self, kind: this, size: 148, fill: 0xA5, reg: edi, fields: [{name: owner, offset: 0x24, kind: int}, {name: door, offset: 0x30, kind: int}, {name: cycle, offset: 0x5C, kind: f32, min: -2, max: 8}]}
+  - {name: dt, kind: f32, min: -1, max: 5}
+capture: [this, eax, "mem:0x0F0EFFF0:16"]
+# Explicit cases: NO_DOOR = 0x2A792A6B = 712583787; Cycle 3.5 - 0.5 = 3.0 (not below 3.0); Cycle 1.0 - 1.0 = 0.0 (posts, result false).
+cases:
+  - {dt: 0.5, self: {cycle: 3.5, door: 9, owner: 7}}
+  - {dt: 0.5, self: {cycle: 3.5, door: 712583787, owner: 7}}
+  - {dt: 1.0, self: {cycle: 3.5, door: 712583787, owner: 7}}
+  - {dt: 1.0, self: {cycle: 3.5, door: 9, owner: 7}}
+  - {dt: 1.0, self: {cycle: 1.0, door: 9, owner: 7}}
+  - {dt: 0.0, self: {cycle: 0.0, door: 9, owner: 7}}
+  - {dt: 0.25, self: {cycle: 2.0, door: 0, owner: 7}}
+generate: {seed: 19, count: 300, edges: true}
