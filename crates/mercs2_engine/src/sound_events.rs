@@ -7,7 +7,9 @@
 //!
 //! Ported: the weapon event queue `0x01271990` (handler `FUN_005FEF40`), the link-event queue `0x011CA560` (handler
 //! `FUN_005FE880`: a vehicle's engine starts and stops with its driver) and the orders they post, start and stop. The
-//! other queues and the orders 2 and 3 (toggle pause, stop all) are not. Two posts come from outside the queues: an object with
+//! other queues and the orders 2 and 3 (toggle pause, stop all) are not, but the two handlers [`SoundTranslator::stance_cue`]
+//! (`FUN_005FCC00`, the transition queue's bit 7) and [`SoundTranslator::pair_link`] (`FUN_005FED10`) and the second queue
+//! `0x0122CEF8` the first posts to. Two posts come from outside the queues: an object with
 //! a `SoundEffect` row sounds when its activation completes and stops its endless cues when it is deactivated
 //! ([`SoundTranslator::created`], [`SoundTranslator::deactivated`]).
 //!
@@ -26,7 +28,7 @@ use crate::combat::inventory::{EVENT_GIVEN, EVENT_READIED};
 use crate::combat::stats::SoundEffectRow;
 use mercs2_anim::graph::QueuedClipEvent;
 use mercs2_core::glam::Vec3;
-use crate::subscriber_queue::LinkEvent;
+use crate::subscriber_queue::{LinkEvent, StateTransition};
 use mercs2_core::random::Lcg;
 use mercs2_formats::sound_table::{SoundTables, SHOT_VARIANTS};
 use mercs2_formats::vehicle_engines::{EngineRecord, VehicleEngines};
@@ -76,6 +78,27 @@ const ACTION_DOOR_CLOSE: u32 = 0xC4DB_FA5C;
 const ACTION_CREATED: u32 = 0x390A_DD0A;
 /// The key a sound event carries when nothing names it (`0x005FCA10`): the tables' wildcard.
 const WILDCARD: u32 = 0x27DE_7135;
+
+/// The human stances the stance cue `0x005FCC00` tests: `pandemic_hash_m2("Swim")` (`0x005FCC0B`) and `pandemic_hash_m2("scuba")`
+/// (`0x005FCC1E`; the stance census of `docs/reverse_engineer/human_character_controller_code_map.md` names it `Scuba`).
+const STANCE_SWIM: u32 = 0x614D_B965;
+const STANCE_SCUBA: u32 = 0x4BE8_214B;
+/// The actions the stance cue posts (`0x005FCC55`, `0x005FCCA4`, `0x005FCD2F`), as the hashes of `scuba_rise`, `scuba_dive` and
+/// `water_surface`: each name hashes to its word and fits the stance change it follows; the sound tables' action column is not read here.
+const ACTION_SCUBA_RISE: u32 = 0x61D2_DF79;
+const ACTION_SCUBA_DIVE: u32 = 0xDE62_6C54;
+const ACTION_WATER_SURFACE: u32 = 0x3CB0_298A;
+/// The cue the stance cue starts and stops through `0x00446340` (`0x005FCCDB`), as the hash of `underwater_ambience`, and the category
+/// word of that record (`0x005FCCC9`).
+const CUE_UNDERWATER_AMBIENCE: u32 = 0xF229_EF75;
+const CATEGORY_AMBIENT: u32 = 3;
+/// The cues the pair-link handler `0x005FED10` posts for its kinds 1, 2 and 3/4 (`0x005FED61`, `0x005FEDB5`, `0x005FEE52`). Their names
+/// are not known except the third, which is the hash of `trailer_attach`.
+const ACTION_LINK_KIND_1: u32 = 0x5988_4CB2;
+const ACTION_LINK_KIND_2: u32 = 0x1251_C0AD;
+const ACTION_LINK_KIND_3_4: u32 = 0x1361_1EE2;
+/// The queue `0x0122CEF8` holds 0x80 records of 0x1C bytes; a full one drops the post (`0x00446362`).
+const CUE_MESSAGES: usize = 0x80;
 
 /// A message's third word. The overlap table counts only weapons'.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +167,25 @@ struct Message {
     param: u32,
     /// Words `+0xC` and `+0x10`: a parameter the cue starts with.
     value: Option<(u32, f32)>,
+}
+
+/// One record of the queue `0x0122CEF8` (`FUN_00446340`, the slot body `0x00544226`), whose reader `FUN_0058C7C0` hands it to `FUN_005FD760`
+/// unchanged: a cue named by its own hash, not through the Sounds tables, on no object. 0x1C bytes: `{order, 0, category, 0, -1.0f, cue,
+/// byte}`; the three bytes after the last are what the caller's stack held and `FUN_005FD760` reads only the byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CueMessage {
+    order: Order,
+    category: u32,
+    cue: u32,
+}
+
+/// One record of the pair queue the translator pops at `0x005FDF04` through `FUN_005ED590` (the registry of `0x005Exxx`) and hands to
+/// `FUN_005FED10`: `+0x00` the entity, `+0x04` the other entity, `+0x08` the kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairLink {
+    pub entity: u32,
+    pub other: u32,
+    pub kind: u32,
 }
 
 /// The take each weapon's shots use (`0x005FF7C0`; X360 `0x82361AE8` and the ring in `0x82360FA8`): drawn when a
@@ -267,6 +309,12 @@ pub struct SoundTranslator {
     overlaps: Overlaps,
     /// The cues started here that have not ended.
     playing: Vec<(u32, u32, CueHandle)>,
+    /// The queue `0x0122CEF8` the stance cue posts to (`FUN_00446340`): cues by their own hash, drained by [`Self::perform`] after the
+    /// Sounds-table messages and before the stops those asked for.
+    cue_messages: Vec<CueMessage>,
+    /// The cues [`Self::perform`] started from `cue_messages` on no object and not yet stopped: object 0's links in the sound player's
+    /// record (`FUN_00607510` mode 0 with object 0), whose first playing cue of a hash a stop record ends (`FUN_00603D20`).
+    ambient: Vec<(u32, CueHandle)>,
     own_layers_logged: bool,
     /// The engines by vehicle.
     engines: BTreeMap<u32, VehicleEngine>,
@@ -290,6 +338,8 @@ impl Default for SoundTranslator {
             messages: Vec::new(),
             overlaps: Overlaps::default(),
             playing: Vec::new(),
+            cue_messages: Vec::new(),
+            ambient: Vec::new(),
             own_layers_logged: false,
             engines: BTreeMap::new(),
             bank_vehicle: 0,
@@ -542,6 +592,58 @@ impl SoundTranslator {
         self.post_as(Message { order: Order::Start, object: e.guid, category: Category::Clip, sound_set, action: e.b, param, value: None });
     }
 
+    /// `FUN_005FCC00`: one record of the transition queue (`0x0122ECE8`, the translator's bit 7, popped at `0x005FDBF1`), the swim and
+    /// scuba stance change's cue. `stance` is the stance set (`+0x04`, the exe's `A`) and `old_stance` the one before (`+0x0C`, `B`):
+    ///
+    /// - `A` Swim and `B` scuba: `scuba_rise` as `{start, guid, 8, wildcard, action, wildcard}`, then the record `{stop, no object, 3,
+    ///   underwater_ambience}` through `FUN_00446340`;
+    /// - `A` Swim, `B` anything else: `water_surface` only;
+    /// - `A` scuba (`B` anything): `scuba_dive`, then `{start, no object, 3, underwater_ambience}`;
+    /// - `A` neither and `B` Swim: `water_surface` only; anything else posts nothing.
+    pub fn stance_cue(&mut self, t: &StateTransition) {
+        let (a, b) = (t.stance, t.old_stance);
+        let (action, ambience) = if a == STANCE_SWIM {
+            if b == STANCE_SCUBA {
+                (ACTION_SCUBA_RISE, Some(Order::Stop))
+            } else {
+                (ACTION_WATER_SURFACE, None)
+            }
+        } else if a == STANCE_SCUBA {
+            (ACTION_SCUBA_DIVE, Some(Order::Start))
+        } else if b == STANCE_SWIM {
+            (ACTION_WATER_SURFACE, None)
+        } else {
+            return;
+        };
+        self.post_as(Message { order: Order::Start, object: t.guid, category: Category::Clip, sound_set: WILDCARD, action, param: WILDCARD, value: None });
+        if let Some(order) = ambience {
+            self.post_cue(CueMessage { order, category: CATEGORY_AMBIENT, cue: CUE_UNDERWATER_AMBIENCE });
+        }
+    }
+
+    /// `FUN_00446340`: a cue record onto the queue `0x0122CEF8`; a full queue (0x80, `0x00446362`) drops it.
+    fn post_cue(&mut self, message: CueMessage) {
+        if self.cue_messages.len() < CUE_MESSAGES {
+            self.cue_messages.push(message);
+        }
+    }
+
+    /// `FUN_005FED10`: one record `{entity, other, kind}` of the pair queue the translator pops at `0x005FDF04`. Kinds 1 to 4 post
+    /// `{order, entity, 7, SoundEffect word 0 of entity, action, SoundEffect word 0 of other}`, a missing row giving the wildcard:
+    /// kind 1 and 2 start their own actions, kind 3 starts [`ACTION_LINK_KIND_3_4`] and kind 4 stops it. Any other kind posts nothing.
+    pub fn pair_link(&mut self, link: &PairLink, source: &dyn SoundSource) {
+        let (order, action) = match link.kind {
+            1 => (Order::Start, ACTION_LINK_KIND_1),
+            2 => (Order::Start, ACTION_LINK_KIND_2),
+            3 => (Order::Start, ACTION_LINK_KIND_3_4),
+            4 => (Order::Stop, ACTION_LINK_KIND_3_4),
+            _ => return,
+        };
+        let other = set_of_row(source, link.other);
+        let sound_set = set_of_row(source, link.entity);
+        self.post_as(Message { order, object: link.entity, category: Category::Engine, sound_set, action, param: other, value: None });
+    }
+
     /// `FUN_005FEEA0`: one door record the native drain of the door ring took. Type 2 (opening) posts `door_open` and type 5
     /// (closed) posts `door_close`, as `{start, entity, 7, SoundEffect word 0, action, the door's name}`; every other type, and an
     /// entity with no `SoundEffect` row (`FUN_005857E0` on `0x017BDFD8`), posts nothing. The messages carry category 7, the
@@ -658,9 +760,15 @@ impl SoundTranslator {
                 }
             }
         }
+        // The second queue `0x0122CEF8` (`0x005FD5F0`'s second loop): the cues posted by their own hash come before the stops the
+        // overlap count asked for, which the loop above posts as it goes.
+        for m in std::mem::take(&mut self.cue_messages) {
+            self.perform_cue(m, audio);
+        }
         for (object, cue) in over {
             audio.stop_object_cue(u64::from(object), cue);
         }
+        self.ambient.retain(|&(_, handle)| audio.cue_is_playing(handle));
         let overlaps = &mut self.overlaps;
         self.playing.retain(|&(object, cue, handle)| {
             let live = audio.cue_is_playing(handle);
@@ -669,6 +777,28 @@ impl SoundTranslator {
             }
             live
         });
+    }
+}
+
+impl SoundTranslator {
+    /// `FUN_005FD760` on one record of the second queue: order 0 starts the cue on no object (`FUN_00607510` mode 0 with object 0, which
+    /// plays it 2D) unless it is the tables' "no sound"; order 1 stops the first playing cue of that hash of that object's record. The
+    /// start's other gate, the answer of `0x024E6720` for the cue, is not read.
+    fn perform_cue(&mut self, m: CueMessage, audio: &mut AudioEngine) {
+        match m.order {
+            Order::Start if m.cue == NO_SOUND => {}
+            Order::Start => {
+                if let Ok(handle) = audio.cue_sound_on_object(0, None, m.cue) {
+                    self.ambient.push((m.cue, handle));
+                }
+            }
+            Order::Stop => {
+                if let Some(&(_, handle)) = self.ambient.iter().find(|&&(cue, handle)| cue == m.cue && audio.cue_is_playing(handle)) {
+                    audio.stop_sound(handle);
+                }
+            }
+            Order::StopEndless => {}
+        }
     }
 }
 
@@ -917,5 +1047,275 @@ mod tests {
             assert!(!o.start(7, cue));
         }
         assert!([0; 5].iter().all(|_| !o.start(7, 6)), "never over: it has no count");
+    }
+}
+
+/// `0x005FCC00` ([`SoundTranslator::stance_cue`]) and `0x005FED10` ([`SoundTranslator::pair_link`]) against the exe's bytes over
+/// `tests/fn_vectors/005fcc00.vec` and `tests/fn_vectors/005fed10_rows*.vec`. Both functions only post: the exe's queue `0x01228CB0` (count,
+/// 0x20-byte records from `0x01228CD8`) is the port's `messages`, and the queue `0x0122CEF8` (count, 0x1C-byte records from `0x0122CF20`)
+/// is `cue_messages`. The record of each queue is compared whole, and so is the header of each queue beyond its count (the consumer-bit
+/// byte and the per-bit counters stay 0: the spec pokes the bit mask `[0x01228CB4]` / `[0x0122CEFC]` to 0, as the image holds it).
+/// The three bytes after the last of the 0x1C-byte record (`+0x19..+0x1C`) are what the caller's stack held; `FUN_005FD760` reads the byte
+/// at `+0x18` only, and they are not compared.
+#[cfg(test)]
+mod fn_vectors_w_sound {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+    /// The table `0x005857E0` is handed (`mov ecx, 0x17BDFD8` at `0x005FED30`).
+    const SOUND_EFFECT_TABLE: u32 = 0x017B_DFD8;
+
+    fn word(b: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+    }
+
+    /// The first word of a queue record: `FUN_005FD760`'s switch (0 starts, 1 stops, 4 stops the endless cues).
+    fn order_word(o: Order) -> u32 {
+        match o {
+            Order::Start => 0,
+            Order::Stop => 1,
+            Order::StopEndless => 4,
+        }
+    }
+
+    /// The 0x20 bytes `FUN_00423AC0` copies to the queue: `{order, object, category, +0xC, +0x10, SoundSet, action, third key}`; words
+    /// `+0xC` and `+0x10` are the cue's parameter, or 0 and the -1.0f at `0x00DFDB5C` (bytes `000080BF`) when it has none.
+    fn message_record(m: &Message) -> [u8; 0x20] {
+        let (param, value) = m.value.unwrap_or((0, -1.0));
+        let category = match m.category {
+            Category::Object => 0,
+            Category::Weapon => 6,
+            Category::Engine => 7,
+            Category::Clip => 8,
+        };
+        let words = [order_word(m.order), m.object, category, param, value.to_bits(), m.sound_set, m.action, m.param];
+        let mut b = [0u8; 0x20];
+        for (i, w) in words.iter().enumerate() {
+            b[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        b
+    }
+
+    /// The 0x1C bytes `FUN_00446340` copies to its queue, up to the byte at `+0x18` (0: `0x005FCCE3`, `mov [esp+0x20], bl`).
+    fn cue_record(m: &CueMessage) -> [u8; 0x19] {
+        let words = [order_word(m.order), 0, m.category, 0, (-1.0f32).to_bits(), m.cue];
+        let mut b = [0u8; 0x19];
+        for (i, w) in words.iter().enumerate() {
+            b[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        b
+    }
+
+    fn header_of(count: usize) -> Vec<u8> {
+        let mut h = vec![0u8; 0x28];
+        h[..4].copy_from_slice(&(count as u32).to_le_bytes());
+        h
+    }
+
+    /// The first queue as the exe left it against the port's `messages`: the count, the header beyond it, the first record and its
+    /// consumer-bit byte.
+    fn check_first_queue(case: u32, t: &SoundTranslator, header: &[u8], record: &[u8], flag: &[u8]) {
+        assert!(t.messages.len() <= 1, "case {case}: one handler call posts at most one record");
+        assert_eq!(header, &header_of(t.messages.len())[..], "case {case}: the first queue's count and header");
+        let want = t.messages.first().map_or([0u8; 0x20], message_record);
+        assert_eq!(record, &want[..], "case {case}: the first queue's record");
+        assert_eq!(flag, &[0u8][..], "case {case}: the record's consumer-bit byte");
+    }
+
+    /// The second queue against `cue_messages`; the 3 bytes of stack residue after byte `+0x18` are not compared.
+    fn check_second_queue(case: u32, t: &SoundTranslator, header: &[u8], record: &[u8], flag: &[u8]) {
+        assert!(t.cue_messages.len() <= 1, "case {case}: one handler call posts at most one cue record");
+        assert_eq!(header, &header_of(t.cue_messages.len())[..], "case {case}: the second queue's count and header");
+        match t.cue_messages.first() {
+            Some(m) => assert_eq!(&record[..0x19], &cue_record(m)[..], "case {case}: the second queue's record"),
+            None => assert!(record.iter().all(|&b| b == 0), "case {case}: no second-queue record was written"),
+        }
+        assert_eq!(flag, &[0u8][..], "case {case}: the second queue's consumer-bit byte");
+    }
+
+    /// A source that answers `SoundEffect` lookups in the order they are asked, as the exe's stub answered, and notes the keys.
+    struct Asked {
+        answers: RefCell<VecDeque<Option<u32>>>,
+        keys: RefCell<Vec<u32>>,
+    }
+
+    impl SoundSource for Asked {
+        fn character(&self) -> u32 {
+            0
+        }
+        fn weapon_owner(&self, _: u32) -> u32 {
+            0
+        }
+        fn primaries(&self, _: u32) -> Vec<u32> {
+            Vec::new()
+        }
+        fn sound_effect(&self, key: u32) -> Option<SoundEffectRow> {
+            self.keys.borrow_mut().push(key);
+            let word = self.answers.borrow_mut().pop_front().flatten()?;
+            Some(SoundEffectRow { sound_set: word, engine: 0, creation_event: 0, creation_probability: 0.0, bank: 0 })
+        }
+        fn position(&self, _: u32) -> Option<Vec3> {
+            None
+        }
+        fn seat_vehicle(&self, _: u32) -> u32 {
+            0
+        }
+        fn seat_driver(&self, _: u32) -> Option<bool> {
+            None
+        }
+        fn character_vehicle(&self) -> Option<(u32, bool)> {
+            None
+        }
+        fn engine_reading(&self, _: u32) -> Option<Reading> {
+            None
+        }
+        fn engine_vehicles(&self) -> Vec<u32> {
+            Vec::new()
+        }
+        fn held_weapon(&self, _: u32) -> u32 {
+            0
+        }
+        fn ground_surface(&self, _: u32) -> Option<u32> {
+            None
+        }
+    }
+
+    fn load(text: &str, function: &str, name_ends: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert!(v.header("name").is_some_and(|n| n.ends_with(name_ends)), "vectors file is for another spec");
+        assert!(v.cases.iter().all(|c| c.end == End::Returned), "every row returned");
+        v
+    }
+
+    /// `0x005FCC00`: the five arms (Swim from scuba, Swim from another, scuba, another from Swim, and nothing) over 58 rows. Captures:
+    /// 0 eax (the caller does not read it: the handler leaves the last wildcard it loaded), 1..3 the first queue, 4..6 the second.
+    #[test]
+    fn fn_005fcc00_stance_cue() {
+        let v = load(include_str!("../tests/fn_vectors/005fcc00.vec"), "0x005fcc00", "stance_cue");
+        assert_eq!(v.cases.len(), 58);
+        let (mut rise, mut surface, mut dive, mut none) = (0, 0, 0, 0);
+        for c in &v.cases {
+            let rec = c.inputs[0].as_slice();
+            let mut t = SoundTranslator::default();
+            t.stance_cue(&StateTransition { guid: word(rec, 0), stance: word(rec, 4), action: word(rec, 8), old_stance: word(rec, 12), old_action: 0, word_14: 0 });
+            check_first_queue(c.index, &t, &c.outputs[1], &c.outputs[2], &c.outputs[3]);
+            check_second_queue(c.index, &t, &c.outputs[4], &c.outputs[5], &c.outputs[6]);
+            match t.messages.first().map(|m| m.action) {
+                Some(ACTION_SCUBA_RISE) => rise += 1,
+                Some(ACTION_WATER_SURFACE) => surface += 1,
+                Some(ACTION_SCUBA_DIVE) => dive += 1,
+                Some(other) => panic!("case {}: action 0x{other:08X}", c.index),
+                None => none += 1,
+            }
+        }
+        assert!(rise >= 2 && surface >= 5 && dive >= 4 && none >= 20, "arms reached: rise {rise} surface {surface} dive {dive} none {none}");
+    }
+
+    /// `0x005FED10` over one of its vectors files: the order of the two lookups (the exe's recorded `eax` keys, `ecx` the table), the
+    /// kinds, and the record. `other_row` and `entity_row` say which of the two lookups the file's stub answered with a row; the
+    /// answers go to the port's lookups in the order asked. Answers how many records of each action the file posted: kind 1, kind 2,
+    /// kinds 3 and 4.
+    fn pair_link_file(text: &str, name: &str, other_row: bool, entity_row: bool, cases: usize) -> [usize; 3] {
+        let v = load(text, "0x005fed10", name);
+        assert_eq!(v.cases.len(), cases, "{name}");
+        let mut posted = [0usize; 3];
+        for c in &v.cases {
+            let msg = c.inputs[0].as_slice();
+            // the rows' word 0 as the case wrote them: row_a is the first lookup's (the other entity's), row_b the second's
+            let mut globals = c.inputs[1..].iter().map(|g| word(g, 0));
+            let first = if other_row { globals.next() } else { None };
+            let second = if entity_row { globals.next() } else { None };
+            let source = Asked { answers: RefCell::new(VecDeque::from([first, second])), keys: RefCell::new(Vec::new()) };
+            let mut t = SoundTranslator::default();
+            t.pair_link(&PairLink { entity: word(msg, 0), other: word(msg, 4), kind: word(msg, 8) }, &source);
+            // outputs: 0 eax, 1 the recorded calls, 2 the queue's header, 3 its record, 4 its consumer-bit byte
+            check_first_queue(c.index, &t, &c.outputs[2], &c.outputs[3], &c.outputs[4]);
+            let calls = c.outputs[1].as_slice();
+            let n = word(calls, 0) as usize;
+            let keys = source.keys.borrow();
+            assert_eq!(keys.len(), n, "{name} case {}: the lookups asked", c.index);
+            for (i, key) in keys.iter().enumerate() {
+                let at = 4 + 16 * i;
+                assert_eq!((word(calls, at + 8), word(calls, at + 12)), (*key, SOUND_EFFECT_TABLE), "{name} case {}: lookup {i}", c.index);
+            }
+            if let Some(m) = t.messages.first() {
+                let slot = match m.action {
+                    ACTION_LINK_KIND_1 => 0,
+                    ACTION_LINK_KIND_2 => 1,
+                    _ => 2,
+                };
+                posted[slot] += 1;
+                assert_eq!(m.order == Order::Stop, word(msg, 8) == 4, "{name} case {}: only kind 4 stops", c.index);
+            }
+        }
+        posted
+    }
+
+    /// Both rows present: 37 rows (every kind 0 to 5 and the edge words, the shared words 0, 0xFFFFFFFF and the wildcard in the rows).
+    #[test]
+    fn fn_005fed10_rows_pair_link() {
+        let posted = pair_link_file(include_str!("../tests/fn_vectors/005fed10_rows.vec"), "rows_both", true, true, 37);
+        assert!(posted[0] >= 2 && posted[1] >= 2 && posted[2] >= 4, "kinds reached: {posted:?}");
+    }
+
+    /// The other entity's row missing (the first lookup answers 0): its third key is the wildcard.
+    #[test]
+    fn fn_005fed10_rows_other_missing_pair_link() {
+        let posted = pair_link_file(include_str!("../tests/fn_vectors/005fed10_rows_other_missing.vec"), "rows_other_missing", false, true, 7);
+        assert_eq!(posted, [1, 1, 3], "kinds 1 and 2 once; kind 3 and kind 4 (twice)");
+    }
+
+    /// The entity's own row missing (the second lookup answers 0): its SoundSet is the wildcard.
+    #[test]
+    fn fn_005fed10_rows_entity_missing_pair_link() {
+        let posted = pair_link_file(include_str!("../tests/fn_vectors/005fed10_rows_entity_missing.vec"), "rows_entity_missing", true, false, 7);
+        assert_eq!(posted, [1, 1, 3], "kinds 1 and 2 once; kind 3 and kind 4 (twice)");
+    }
+
+    /// Neither row present: both words are the wildcard; the post is made all the same.
+    #[test]
+    fn fn_005fed10_rows_none_pair_link() {
+        let posted = pair_link_file(include_str!("../tests/fn_vectors/005fed10_rows_none.vec"), "rows_none", false, false, 7);
+        assert_eq!(posted, [1, 1, 3], "kinds 1 and 2 once; kind 3 and kind 4 (twice)");
+    }
+
+    /// The hashes the doc comments name hash from their names, and the stances from the census.
+    #[test]
+    fn the_named_hashes_are_the_hashes_of_their_names() {
+        use mercs2_formats::hash::pandemic_hash_m2 as h;
+        assert_eq!(STANCE_SWIM, h("Swim"));
+        assert_eq!(STANCE_SCUBA, h("scuba"));
+        assert_eq!(ACTION_SCUBA_RISE, h("scuba_rise"));
+        assert_eq!(ACTION_SCUBA_DIVE, h("scuba_dive"));
+        assert_eq!(ACTION_WATER_SURFACE, h("water_surface"));
+        assert_eq!(CUE_UNDERWATER_AMBIENCE, h("underwater_ambience"));
+        assert_eq!(ACTION_LINK_KIND_3_4, h("trailer_attach"));
+    }
+
+    /// The posts the handlers make reach the sound player in the exe's order: the second queue's cue records come after the table
+    /// messages, a start plays the cue on no object and a stop ends it.
+    #[test]
+    fn the_stance_cue_posts_reach_the_translators_queues() {
+        let mut t = SoundTranslator::default();
+        t.stance_cue(&StateTransition { guid: 7, stance: STANCE_SCUBA, old_stance: STANCE_SWIM, ..StateTransition::default() });
+        t.stance_cue(&StateTransition { guid: 7, stance: STANCE_SWIM, old_stance: STANCE_SCUBA, ..StateTransition::default() });
+        assert_eq!(
+            t.cue_messages,
+            [
+                CueMessage { order: Order::Start, category: CATEGORY_AMBIENT, cue: CUE_UNDERWATER_AMBIENCE },
+                CueMessage { order: Order::Stop, category: CATEGORY_AMBIENT, cue: CUE_UNDERWATER_AMBIENCE },
+            ]
+        );
+        assert_eq!(t.messages.iter().map(|m| m.action).collect::<Vec<_>>(), [ACTION_SCUBA_DIVE, ACTION_SCUBA_RISE]);
+        for _ in 0..CUE_MESSAGES {
+            t.post_cue(CueMessage { order: Order::Start, category: CATEGORY_AMBIENT, cue: 1 });
+        }
+        assert_eq!(t.cue_messages.len(), CUE_MESSAGES, "a full queue drops the post");
     }
 }
