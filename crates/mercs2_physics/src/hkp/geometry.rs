@@ -348,6 +348,10 @@ impl Fpu {
         let v = fmul(self.g(i), self.g(0));
         self.s(i, v);
     }
+    /// `fdiv st, st(i)`: st0 / st(i).
+    pub(super) fn fdiv_st(&mut self, i: usize) {
+        self.op0(fdiv(self.g(0), self.g(i)));
+    }
     /// `fsub st, st(i)`: st0 − st(i).
     pub(super) fn fsub_st(&mut self, i: usize) {
         self.op0(fsub(self.g(0), self.g(i)));
@@ -423,7 +427,7 @@ impl Fpu {
     }
     /// `call _CIsqrt` (`0x9EE730` → MSVCR80 `0x6CD548B0`): `fsqrt` of st0 at 53 bits; a negative argument
     /// takes MSVCR80's other path (`0x6CD548EA`), not ported.
-    fn cisqrt(&mut self) -> Result<(), String> {
+    pub(super) fn cisqrt(&mut self) -> Result<(), String> {
         let x = self.g(0);
         if x.is_sign_negative() {
             return Err(path(0x6CD5_490B));
