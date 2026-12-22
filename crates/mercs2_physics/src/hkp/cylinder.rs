@@ -84,9 +84,8 @@ impl CylinderShape {
         s
     }
 
-    /// `0x8C2590`: `+0x14` = r, and both ends' w = radius + r. The `fst` stores r's bits as the oracle's run gives them
-    /// (a signalling r stays signalling; see the vectors' header, the open question of x87 `fld` of an SNaN), and the
-    /// two `fadd`s are the x87 NaN rule (the larger significand wins whatever the order), not the host's `+`.
+    /// `0x8C2590`: `+0x14` = r (the bits of r), and both ends' w = radius + r, each sum as the x87 `fadd` (its NaN rule,
+    /// [`fadd`]) and stored as a float.
     fn set_cylinder_radius(&mut self, r: f32) {
         self.cylinder_radius = r;
         self.vertex_a[3] = st(fadd(ld(self.radius), ld(r)));
