@@ -7,9 +7,10 @@
 # The port's four words (stance, action, action_direction, damage_direction) are read here as record +0x18, +0x1C, +4, +0.
 # That mapping is the port's (`spawn.rs` `row_changed` words); the spec states the exe's own offsets.
 #
-# Branches, as the bytes give them (every one has a case below):
+# Branches, as the bytes give them (every one has a case below except 0x68BF76):
 #   0x68BF72 ecx == 0                         -> 1 (`JZ 0x68BF9F`)
-#   0x68BF76 eax == ecx (same row object)     -> 0 (`XOR AL,AL` at 0x68BF78)
+#   0x68BF76 eax == ecx (same row object)     -> 0 (`XOR AL,AL` at 0x68BF78); NO CASE: `new` and `old` are separate
+#                                                buffers here, so the pointers always differ (reviewer, 2026-12-21)
 #   0x68BF87 +0x18 differ                     -> 0x68BF91
 #   0x68BF8F +0x1C equal (+0x18 equal)        -> 1 (`JZ 0x68BF9F`)
 #   0x68BF97 +4 differ                        -> 1 (`JNZ 0x68BF9F`)
