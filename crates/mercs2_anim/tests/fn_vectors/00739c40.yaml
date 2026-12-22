@@ -1,0 +1,88 @@
+# 0x739C40: civilian enter_move. cdecl, no stack argument, `ret` (pops 0); the node is in esi.
+# Reads (0x739C40..0x739C68): [esi+0x300] and [esi+0x308] (the planar velocity x and z), squared and added in single precision,
+#   passed on the stack to 0x401740 (`fld [ebp+8]; fsqrt; ret`, an image function that runs as it is); the result is `fstp`ed
+#   back to a float on the stack (0x739C6D).
+# Calls [[esi]+0x54] with ecx = esi and that float as its one stack argument: the vtable slot is 0x739C00 (the speed band,
+#   tested in `fn_00739c00_speed_band`); it reads the thresholds [esi+0x320], [esi+0x324]. The band is stored at [esi+0x34].
+# Band to track (0x739C7C..0x739C9B): 0 -> [esi+0x1F4] (T2), 1 -> [esi+0x1F0] (T1), 2 -> [esi+0x1EC] (T0). On that track:
+#   flags (+0x1E) bit 0x08 clear -> progress (+8) = 1.0 - progress ([0xB9B664] 1.0); then rate (+0xC) = [0xBEAC00] (FADE_RATE)
+#   and flags |= 0x08. Band above 2 skips the track (0x739C89), which 0x739C00 never returns.
+# Sampler sync (0x739CCC..0x739D4A): for the three embedded samplers at esi+0x38, +0x88, +0xD8 (ecx = the sampler), the call
+#   [[sampler]+0x34]: the vtable slot, 0x745600 here (`this[0x30] = this[0x34] * arg`, clamped to the duration at
+#   [[this+0x28]+0x1C]+0xC; an image function that runs as it is). The argument is the clip duration ([[esi+0x60]+0x1C]+0xC, then
+#   +0xB0 and +0x100: each is the sampler's own +0x28 field) times [esi+0x328] (the phase). So the sampler at +0x38 has its
+#   clip at esi+0x60, its rate at esi+0x6C and its time at esi+0x68; +0x88: 0xB0, 0xBC, 0xB8; +0xD8: 0x100, 0x10C, 0x108.
+# The vtable of the node (+0x00) is a buffer with 0x739C00 in slot +0x54, and the three samplers' vtable pointer (+0x38, +0x88,
+#   +0xD8) a buffer with 0x745600 in slot +0x34 (the slots the object graph of the exe holds at those addresses).
+# Branches: bands 0, 1 and 2 (the cases give each, the track's fading bit set and clear); the clamp in 0x745600 (phase above 1).
+function: 0x00739c40
+name: fn_00739c40_enter_move
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00b9b664, bytes: "0000803f"}
+  - {address: 0x00beac00, bytes: "55555540"}
+args:
+  - name: esi
+    kind: inout
+    size: 0x340
+    reg: esi
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vt0}
+      - {name: band, offset: 52, kind: int, default: 0}
+      - {name: s0vt, offset: 56, kind: ptr, to: vt1}
+      - {name: clip0, offset: 96, kind: ptr, to: c0}
+      - {name: time0, offset: 104, kind: f32, default: 0.0}
+      - {name: rate0, offset: 108, kind: f32, default: 1.0}
+      - {name: s1vt, offset: 136, kind: ptr, to: vt1}
+      - {name: clip1, offset: 176, kind: ptr, to: c1}
+      - {name: time1, offset: 184, kind: f32, default: 0.0}
+      - {name: rate1, offset: 188, kind: f32, default: 1.0}
+      - {name: s2vt, offset: 216, kind: ptr, to: vt1}
+      - {name: clip2, offset: 256, kind: ptr, to: c2}
+      - {name: time2, offset: 264, kind: f32, default: 0.0}
+      - {name: rate2, offset: 268, kind: f32, default: 1.0}
+      - {name: tr0, offset: 492, kind: ptr, to: t0}
+      - {name: tr1, offset: 496, kind: ptr, to: t1}
+      - {name: tr2, offset: 500, kind: ptr, to: t2}
+      - {name: vx, offset: 768, kind: f32, default: 0.0}
+      - {name: vz, offset: 776, kind: f32, default: 0.0}
+      - {name: th0, offset: 800, kind: f32, default: 1.0}
+      - {name: th1, offset: 804, kind: f32, default: 2.0}
+      - {name: phase, offset: 808, kind: f32, default: 0.0}
+  - {name: vt0, kind: heap, size: 0x60, fields: [{name: slot54, offset: 84, kind: int, min: 0x739c00, max: 0x739c00, default: 0x739c00}]}
+  - {name: vt1, kind: heap, size: 0x40, fields: [{name: slot34, offset: 52, kind: int, min: 0x745600, max: 0x745600, default: 0x745600}]}
+  - {name: c0, kind: heap, size: 0x20, fields: [{name: anim, offset: 28, kind: ptr, to: d0}]}
+  - {name: c1, kind: heap, size: 0x20, fields: [{name: anim, offset: 28, kind: ptr, to: d1}]}
+  - {name: c2, kind: heap, size: 0x20, fields: [{name: anim, offset: 28, kind: ptr, to: d2}]}
+  - {name: d0, kind: heap, size: 0x20, fields: [{name: duration, offset: 12, kind: f32, default: 2.0}]}
+  - {name: d1, kind: heap, size: 0x20, fields: [{name: duration, offset: 12, kind: f32, default: 3.0}]}
+  - {name: d2, kind: heap, size: 0x20, fields: [{name: duration, offset: 12, kind: f32, default: 0.75}]}
+  - {name: t0, kind: heap, size: 0x20, fields: [{name: progress, offset: 8, kind: f32, default: 0.0}, {name: rate, offset: 12, kind: f32, default: 0.0}, {name: flags, offset: 30, kind: u8, default: 0}]}
+  - {name: t1, kind: heap, size: 0x20, fields: [{name: progress, offset: 8, kind: f32, default: 0.0}, {name: rate, offset: 12, kind: f32, default: 0.0}, {name: flags, offset: 30, kind: u8, default: 0}]}
+  - {name: t2, kind: heap, size: 0x20, fields: [{name: progress, offset: 8, kind: f32, default: 0.0}, {name: rate, offset: 12, kind: f32, default: 0.0}, {name: flags, offset: 30, kind: u8, default: 0}]}
+capture: ["out:esi", "out:t0", "out:t1", "out:t2", "out:d0", "out:d1", "out:d2"]
+cases:
+  - {}
+  # band 0 (speed 0.5 < th0 1.0): T2, fading bit clear then set
+  - {esi: {vx: 0.5, phase: 0.5}, t2: {progress: 0.25}}
+  - {esi: {vx: 0.5, phase: 0.5}, t2: {progress: 0.25, flags: 8}}
+  # band 1 (1.0 <= 1.5 < 2.0): T1
+  - {esi: {vx: 1.5, phase: 0.25}, t1: {progress: 0.75}}
+  - {esi: {vx: 1.5, phase: 0.25}, t1: {progress: 0.75, flags: 8}}
+  # band 2 (3.0): T0
+  - {esi: {vx: 3.0, phase: 1.0}, t0: {progress: 0.4}}
+  - {esi: {vx: 3.0, phase: 1.0}, t0: {progress: 0.4, flags: 8}}
+  # a 3-4-5 speed, and the speed at the thresholds exactly
+  - {esi: {vx: 3.0, vz: 4.0, phase: 0.5}}
+  - {esi: {vx: 1.0, vz: 0.0, phase: 0.5}}
+  - {esi: {vx: 0.0, vz: 2.0, phase: 0.5}}
+  - {esi: {vx: 1.0, vz: 1.0, phase: 0.5}}
+  # the phase above 1 clamps each sampler's time to its clip's duration; the rates scale it
+  - {esi: {vx: 1.5, phase: 2.0, rate0: 0.5, rate1: 2.0, rate2: 3.0}}
+  - {esi: {vx: 1.5, phase: 0.5, rate0: 0.5, rate1: 2.0, rate2: 3.0}}
+  # a negative velocity and a NaN one
+  - {esi: {vx: -3.0, vz: -4.0, phase: 0.5}}
+  - {esi: {vx: "nan", phase: 0.5}}
+  - {esi: {vx: "inf", phase: 0.5}}
+generate: {seed: 1, count: 100, edges: false}
