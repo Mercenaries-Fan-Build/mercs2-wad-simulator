@@ -43,8 +43,56 @@ mod support {
     }
 }
 
-use mercs2_engine::pg_scaleform::{CommandStream, Element, PgScaleform, ELEMENT_BASE, ELEMENT_COUNT, ELEMENT_SIZE};
+use mercs2_engine::pg_scaleform::{
+    release_held, CommandStream, Element, HeldSlot, PgScaleform, StateRecord, ELEMENT_BASE, ELEMENT_COUNT, ELEMENT_SIZE,
+};
 use support::{bytes, load, returned, same_f32_bits, words};
+
+/// `0x4B0B60` without the ten elements `0x40B500` builds: 1 row; the first `0x60` bytes of the record (the bump allocator
+/// starts zeroed, so the three unwritten words stay zero) and the array constructor stub's arguments (`+0x60`, `0x1C`, `10`,
+/// `0x40B500`).
+#[test]
+fn fn_004b0b60_state_record_without_elements() {
+    let v = load(include_str!("fn_vectors/004b0b60.vec"), "0x004b0b60");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (1, 0));
+    for c in ok {
+        let mut r = StateRecord::default();
+        r.construct();
+        assert_eq!(bytes(&r.words), c.outputs[1], "case {} record", c.index);
+        let calls = words(&c.outputs[2]);
+        let record = c.output_u32(0);
+        assert_eq!(calls[0], 1);
+        assert_eq!(&calls[3..7], &[record + 0x60, 0x1C, 10, 0x40B500], "case {} array constructor arguments", c.index);
+    }
+}
+
+/// `0x4AFC60`, both vectors files (an object held: 2 rows, the slot empty: 2 rows): the slot after the call is compared whole
+/// and the vtable stub's calls (how many, `this`, the flag) word for word.
+#[test]
+fn fn_004afc60_release_held() {
+    for (text, held_rows) in [
+        (include_str!("fn_vectors/004afc60.vec"), true),
+        (include_str!("fn_vectors/004afc60_null.vec"), false),
+    ] {
+        let v = load(text, "0x004afc60");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (2, 0));
+        for c in ok {
+            let before = words(&c.inputs[0]);
+            let mut slot = HeldSlot { word0: before[0], held: before[1] };
+            let mut seen: Vec<(u32, u32)> = Vec::new();
+            release_held(&mut slot, &mut |o, f| seen.push((o, f)));
+            assert_eq!(bytes(&[slot.word0, slot.held]), c.outputs[0], "case {} slot", c.index);
+            let calls = words(&c.outputs[1]);
+            assert_eq!(calls[0] as usize, seen.len(), "case {} number of calls", c.index);
+            assert_eq!(held_rows, !seen.is_empty());
+            if let Some((o, f)) = seen.first() {
+                assert_eq!((calls[3], calls[4]), (*o, *f), "case {} call arguments", c.index);
+            }
+        }
+    }
+}
 
 /// `0x4AD650`: the element constructor. 24 rows; the whole 0x1B0-byte element block is compared (the words at `+0x1A0` and
 /// `+0x1A2` written, every other byte left as the input's `0xCD` fill), and the recording stub of `0x84E180` was entered once.
