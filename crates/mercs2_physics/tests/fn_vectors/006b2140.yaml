@@ -119,7 +119,7 @@ args:
       - {name: sq1, offset: 0x80, kind: f32, min: -1, max: 1}
       - {name: smass, offset: 0xCC, kind: f32, min: 0, max: 5}
       - {name: slv, offset: 0xD0, kind: f32, min: -50, max: 50}
-capture: [eax, "out:esi", "mem:0x0C000000:288"]
+capture: ["out:esi", "mem:0x0C000000:288"]
 cases:
   # 1: dynamic box (4) -> fixed (7): the old motion is saved, E+0x1EC = 3, quality 1.
   - {esi: {type: 4, q: 3}, t: 7, new_dyn: 0, old_dyn: 1}
