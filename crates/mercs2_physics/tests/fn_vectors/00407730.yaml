@@ -1,0 +1,18 @@
+# 0x00407730 matrix to hkTransform, cdecl (ret 0): EAX = the matrix (16 floats, row major; row 3 the translation),
+# EDI = the out transform (0x40 bytes). Listing (ghidra_disassemble, pc-v10): saves the translation m[12..14] on the stack
+# (esp+0x10..0x1C); pushes the out-quaternion pointer and calls 0x8231D0 (matrix to quaternion, FUN_008231D0; it returns
+# eax = the quaternion (x, y, z, w) on the stack); copies that quaternion to esp+0x20 and calls 0x88D070 with ECX = EDI
+# (quaternion to matrix, spec 0088d070.yaml: the rotation, +0x00..+0x30); then [edi+0x30..+0x38] = the translation and
+# [edi+0x3C] = 0.0 (w 0). The captures: eax, edx and xmm0 are scratch (the last quaternion pointer, a register, and the
+# zeroed w: not results, not compared); the out transform is compared whole.
+function: 0x00407730
+name: fn_00407730
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: matrix, kind: in, size: 0x40, reg: eax}
+  - {name: transform, kind: out, size: 0x40, reg: edi}
+capture: [eax, edx, xmm0, "out:transform"]
+cases:
+  - {}
+generate: {seed: 1, count: 60, edges: true}
