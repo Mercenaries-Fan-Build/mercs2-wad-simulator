@@ -864,13 +864,25 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
             }).unwrap_or(0))
         })?)?;
     }
-    for name in ["DeleteWidget", "MinimapDelete"] {
-        let hh = host.clone();
-        b.real(name, lua.create_function(move |_, wid: Option<i64>| {
-            if let Some(t) = hh.borrow_mut().hud() { t.delete(slot(wid)); }
-            Ok(())
-        })?)?;
-    }
+    let hh = host.clone();
+    b.real("DeleteWidget", lua.create_function(move |_, wid: Option<i64>| {
+        if let Some(t) = hh.borrow_mut().hud() { t.delete(slot(wid)); }
+        Ok(())
+    })?)?;
+    // `MinimapDelete` (`0x5BA430`): the widget table entry of a Minimap widget (`[widget+0x10] == 3`) is unlinked
+    // (`0x618CF0`) and the widget deleted through its virtual destructor; an absent id, an unknown id or another
+    // widget type answers one nil and deletes nothing.
+    let hh = host.clone();
+    b.real("MinimapDelete", lua.create_function(move |_, args: MultiValue| {
+        let mut host = hh.borrow_mut();
+        let Some(id) = widget_id_arg(&args) else { return Ok(one_nil()) };
+        let Some(t) = host.hud() else { return Ok(one_nil()) };
+        if !t.get_mut(id).is_some_and(|w| w.minimap.is_some()) {
+            return Ok(one_nil());
+        }
+        t.delete(id);
+        Ok(MultiValue::new())
+    })?)?;
 
     // --- widget transform / state ---
     let hh = host.clone();
@@ -1401,17 +1413,61 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         f.play_speed = speed;
         Ok(MultiValue::new())
     })?)?;
-    wset!("PlayFlash", Option<bool>, |w, _v| { if let Some(f) = w.flash.as_mut() { f.playing = true; } });
-    wset!("PauseFlash", Option<bool>, |w, _v| { if let Some(f) = w.flash.as_mut() { f.playing = false; } });
+    // `PauseFlash` (`0x5BA9F0`, store `0x61BF60`: `[widget+0x1D4] = 1`) and `PlayFlash` (`0x5BAAB0`, `0x61BFA0`:
+    // `[widget+0x1D4] = 0`): a Flash widget (`[widget+0x10] == 6`) answers nothing; an absent id, an unknown id or
+    // another widget type answers one nil (`0x85D5D0`, `0x4B2A50`). The Flash player behind `+0x1E0` is not ported.
+    for (name, playing) in [("PauseFlash", false), ("PlayFlash", true)] {
+        let hh = host.clone();
+        b.real(name, lua.create_function(move |_, args: MultiValue| {
+            let mut host = hh.borrow_mut();
+            let Some(f) = widget_id_arg(&args).and_then(|id| host.hud().and_then(|t| t.get_mut(id))).and_then(|w| w.flash.as_mut()) else { return Ok(one_nil()) };
+            f.playing = playing;
+            Ok(MultiValue::new())
+        })?)?;
+    }
+    // `RestartFlash` (`0x5BAB70`, body `0x61BFE0`): a Flash widget restarts its player; an absent id, an unknown id or
+    // another widget type answers one nil. The exe leaves `+0x1D4` alone; the port also sets `playing`.
     let hh = host.clone();
-    b.real("RestartFlash", lua.create_function(move |_, wid: i64| {
-        if let Some(tree) = hh.borrow_mut().hud() {
-            if let Some(f) = tree.get_mut(wid as u64).and_then(|w| w.flash.as_mut()) {
-                f.playing = true;
-            }
-            tree.request_flash(wid as u64, mercs2_ui::FlashRequest::Restart);
+    b.real("RestartFlash", lua.create_function(move |_, args: MultiValue| {
+        let mut host = hh.borrow_mut();
+        let Some(id) = widget_id_arg(&args) else { return Ok(one_nil()) };
+        let Some(tree) = host.hud() else { return Ok(one_nil()) };
+        let Some(f) = tree.get_mut(id).and_then(|w| w.flash.as_mut()) else { return Ok(one_nil()) };
+        f.playing = true;
+        tree.request_flash(id, mercs2_ui::FlashRequest::Restart);
+        Ok(MultiValue::new())
+    })?)?;
+    // `SetFlashTesselationAllowed(uId, bAllowed)` (`0x5BB0A0`): a Flash widget (`[widget+0x10] == 6`) and a boolean
+    // argument 2 (reader `0x59F6D0`: a boolean, or nil as false; anything else is not read) go to `0x61B4D0`, which sets
+    // or clears bit `0x1000` of the player's `+0x1C` word; answers nothing. An absent id, an unknown id, another widget
+    // type or an unread argument answers one nil. The Flash player behind `[widget+0x1E0]` is not ported.
+    let hh = host.clone();
+    b.real("SetFlashTesselationAllowed", lua.create_function(move |_, args: MultiValue| {
+        let mut host = hh.borrow_mut();
+        let Some(id) = widget_id_arg(&args) else { return Ok(one_nil()) };
+        if !host.hud().and_then(|t| t.get_mut(id)).is_some_and(|w| w.flash.is_some()) {
+            return Ok(one_nil());
         }
-        Ok(())
+        let allowed = match (args.len() > 1).then(|| args.get(1)) {
+            Some(Value::Boolean(v)) => v,
+            Some(Value::Nil) => false,
+            _ => return Ok(one_nil()),
+        };
+        println!("[unported] 0x0061B4D0 SetFlashTesselationAllowed({id}, {allowed}): the Flash player's tessellation bit");
+        Ok(MultiValue::new())
+    })?)?;
+    // `HaltSpriteAnimation(uId)` (`0x5BC000`): a Sprite widget (`[widget+0x10] == 7`) whose `+0x1F5` animating byte is
+    // set clears it and calls `0x627CD0` (the re-layout counter at `+0xE4`); answers nothing. An absent id, an unknown
+    // id or another widget type answers one nil.
+    let hh = host.clone();
+    b.real("HaltSpriteAnimation", lua.create_function(move |_, args: MultiValue| {
+        let mut host = hh.borrow_mut();
+        let Some(s) = widget_id_arg(&args).and_then(|id| host.hud().and_then(|t| t.get_mut(id))).and_then(|w| w.sprite.as_mut()) else { return Ok(one_nil()) };
+        if s.animating {
+            s.animating = false;
+            println!("[unported] 0x00627CD0 the re-layout counter after HaltSpriteAnimation: the port has no state for +0xE4");
+        }
+        Ok(MultiValue::new())
     })?)?;
     // `SetFlashCallback(uId, sEvent, fCallback, tData)` `FUN_005BAF90`. The context is what
     // `FlashWidget:SetFlashEventHandler` packs for `_FlashCallback` (`mrxguibase.lua:1266`).
@@ -1688,6 +1744,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         "SetFlashPlaySpeed", "PlayFlash", "PauseFlash", "RestartFlash", "SetFlashCallback",
         "CallFlashScriptFunction", "SendFlashInput", "SendFlashLeftAnalogInput", "SendFlashRightAnalogInput",
         "SetFlashPauseMenu", "RemoveFlashPauseMenu", "SetPlayerPDAWidget",
+        "SetFlashTesselationAllowed", "HaltSpriteAnimation",
         "RegisterForPdaUpdate", "AddPdaMapBlips", "UpdatePdaBlip", "RemovePdaBlip",
         "SetWidgetUpdateCallback", "SetWidgetUseResolutionCorrection", "SetWidgetUseNewRescale", "MinimapSetRotation",
         "MinimapSetRange", "SetMinimapRadius", "SetMinimapOwner", "MinimapSetPlayerLocation",
@@ -1726,9 +1783,7 @@ fn residue_cfunc(name: &str) -> u32 {
         "SplitText" => 0x005B8790,
         "AnimateText" => 0x005B8AC0,
         "HaltTextAnimation" => 0x005B8BE0,
-        "SetFlashTesselationAllowed" => 0x005BB0A0,
         "AnimateSprite" => 0x005BBEC0,
-        "HaltSpriteAnimation" => 0x005BC000,
         _ => 0,
     }
 }
