@@ -1,0 +1,31 @@
+name: the instance allocator's locked pop of the free ring at +0x7C (FUN_00834550; InstanceAllocator::pop_free)
+function: 0x00834550
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+imports: auto
+# Reads: esi = the allocator; critical section at +0x110 (Enter [0xB05128] / Leave [0xB0512C], modelled by imports: auto);
+#   its ring at +0x7C: count +0x7C, cap +0x80, full byte +0x84, head +0x88, tail +0x8C, data pointer +0x90.
+# Writes (a pop): head = (head+1) % cap (signed idiv), count -= 1, full = 0. Returns eax = data[old head], or 0 with nothing written.
+# Branches: empty (full == 0 and tail == head: JZ taken at 0x83457A) = the cases with equal head and tail and full 0;
+#   full byte non-zero (JNZ taken at 0x83456C) = the cases with full set; otherwise a pop with full 0 and head != tail.
+#   The EBX == 0 tests (0x834557, 0x8345A6) are never true: EBX = esi + 0x110.
+# cap is held to 1..8 (zero is a #DE in the exe); head and tail to the 8 data words. ret pops 0.
+args:
+  - {name: alloc, kind: inout, reg: esi, size: 0x150, fields: [
+      {name: count, offset: 0x7C, kind: int, min: -4, max: 20, edges: bounded, default: 3},
+      {name: cap, offset: 0x80, kind: int, min: 1, max: 8, edges: bounded, default: 8},
+      {name: full, offset: 0x84, kind: u8, min: 0, max: 255, edges: bounded, default: 0},
+      {name: head, offset: 0x88, kind: int, min: 0, max: 7, edges: bounded, default: 2},
+      {name: tail, offset: 0x8C, kind: int, min: 0, max: 7, edges: bounded, default: 5},
+      {name: data, offset: 0x90, kind: ptr, to: slots}]}
+  - {name: slots, kind: heap, size: 0x20}
+capture: [eax, "out:alloc", "out:slots"]
+cases:
+  - {alloc: {full: 0, head: 3, tail: 3}}
+  - {alloc: {full: 1, head: 3, tail: 3}}
+  - {alloc: {full: 2, head: 7, tail: 7, cap: 8}}
+  - {alloc: {full: 0, head: 7, tail: 1, cap: 8}}
+  - {alloc: {full: 0, head: 0, tail: 1, cap: 1}}
+  - {alloc: {full: 255, head: 5, tail: 5, cap: 3}}
+generate: {seed: 88, count: 100, edges: true}
