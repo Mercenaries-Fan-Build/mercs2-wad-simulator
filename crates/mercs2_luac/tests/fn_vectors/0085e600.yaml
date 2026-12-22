@@ -1,0 +1,45 @@
+# FUN_0085E600 (pc-v10, 0x85E600..0x85E623): `luaG_checkopenop` (ldebug.c): 1 when the instruction's opcode is OP_CALL (0x1C),
+# OP_TAILCALL (0x1D), OP_RETURN (0x1E) or OP_SETLIST (0x22) and its B argument (bits 23..31) is 0, else 0. Custom convention
+# (PROVEN, disassembly): EAX = the instruction word, result in EAX, no stack arguments, `ret` pops 0.
+# Branches: opcode < 0x1C -> 0 (cases 0x1b, 0); opcode 0x1C..0x1E -> the B test; opcode 0x1F..0x21 -> 0 (cases 0x1f, 0x21);
+# opcode 0x22 -> the B test; opcode > 0x22 -> 0 (0x23). The B test passes with B = 0, fails with any B bit (0x80001c, 0xff80001c).
+function: 0x0085e600
+name: fn_0085e600
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: i, kind: int, reg: eax}
+capture: [eax]
+cases:
+  - {i: "0x0000001b"}
+  - {i: "0x0000001c"}
+  - {i: "0x0000001d"}
+  - {i: "0x0000001e"}
+  - {i: "0x0000001f"}
+  - {i: "0x00000020"}
+  - {i: "0x00000021"}
+  - {i: "0x00000022"}
+  - {i: "0x00000023"}
+  - {i: "0x00000000"}
+  - {i: "0x0000003f"}
+  - {i: "0x0080001b"}
+  - {i: "0x0080001c"}
+  - {i: "0x0080001d"}
+  - {i: "0x0080001e"}
+  - {i: "0x0080001f"}
+  - {i: "0x00800022"}
+  - {i: "0x00800023"}
+  - {i: "0x007fffdb"}
+  - {i: "0x007fffdc"}
+  - {i: "0x007fffdd"}
+  - {i: "0x007fffde"}
+  - {i: "0x007fffe2"}
+  - {i: "0x007fffe3"}
+  - {i: "0xff80001c"}
+  - {i: "0xff800022"}
+  - {i: "0xffffffdc"}
+  - {i: "0xffffffe2"}
+  - {i: "0x0000005c"}
+  - {i: "0x0000009c"}
+  - {i: "0x000000e2"}
+generate: {seed: 5, count: 200, edges: true}
