@@ -1,0 +1,133 @@
+name: "nearest manifold point, 0x94E450 (FUN_0094e450): the index of the point of the array whose apart from p is the least and below 0.1 (the constant at 0xB11FD8), or -1"
+function: 0x0094e450
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x94E450..0x94E4BC, dump chris-jacobs-mid-mission):
+#   ecx = this (CharacterController). [this+0x60] = contactAngleSensitivity (read by apart). [this+0x74] = the array's
+#   pointer (0x30-byte points), [this+0x78] = its count (signed; a count <= 0 gives -1). [ebp] = p (the stack argument, a
+#   0x30-byte point). The limit is the f32 0.1 at 0xB11FD8 (bytes CD CC CC 3D); the first point is kept while apart is
+#   below it, and a later point replaces the best only when its apart is strictly less (the `fcomp` / `test ah,0x41`).
+# Each point: position xyz +0,+4,+8; normal xyz +0x10..+0x18, normal w (distance) +0x1C; collidable pointer +0x28.
+# The collidable block (0x240): type byte +0x18 (1 = entity), motion fields as in 0x951A70's spec.
+# Calls: apart 0x951A70 (thiscall, ret 8) once per point, with (p, point_i).
+# Output: eax = the index or -1. Nothing else is written.
+args:
+  - {name: self, kind: this, size: 0x80, fields: [
+      {name: sens, offset: 0x60, kind: f32, min: -2, max: 2},
+      {name: arrp, offset: 0x74, kind: ptr, to: arr},
+      {name: count, offset: 0x78, kind: int, min: 0, max: 4}]}
+  - {name: p, kind: in, size: 0x30, fields: [
+      {name: px, offset: 0x00, kind: f32, min: -10, max: 10},
+      {name: py, offset: 0x04, kind: f32, min: -10, max: 10},
+      {name: pz, offset: 0x08, kind: f32, min: -10, max: 10},
+      {name: nx, offset: 0x10, kind: f32, min: -1, max: 1},
+      {name: ny, offset: 0x14, kind: f32, min: -1, max: 1},
+      {name: nz, offset: 0x18, kind: f32, min: -1, max: 1},
+      {name: nw, offset: 0x1C, kind: f32, min: -2, max: 2},
+      {name: cp, offset: 0x28, kind: ptr, to: colp}]}
+  - {name: arr, kind: heap, size: 0xC0, fields: [
+      {name: x0, offset: 0x00, kind: f32, min: -10, max: 10},
+      {name: y0, offset: 0x04, kind: f32, min: -10, max: 10},
+      {name: z0, offset: 0x08, kind: f32, min: -10, max: 10},
+      {name: a0, offset: 0x10, kind: f32, min: -1, max: 1},
+      {name: b0, offset: 0x14, kind: f32, min: -1, max: 1},
+      {name: c0, offset: 0x18, kind: f32, min: -1, max: 1},
+      {name: d0, offset: 0x1C, kind: f32, min: -2, max: 2},
+      {name: k0, offset: 0x28, kind: ptr, to: col1},
+      {name: x1, offset: 0x30, kind: f32, min: -10, max: 10},
+      {name: y1, offset: 0x34, kind: f32, min: -10, max: 10},
+      {name: z1, offset: 0x38, kind: f32, min: -10, max: 10},
+      {name: a1, offset: 0x40, kind: f32, min: -1, max: 1},
+      {name: b1, offset: 0x44, kind: f32, min: -1, max: 1},
+      {name: c1, offset: 0x48, kind: f32, min: -1, max: 1},
+      {name: d1, offset: 0x4C, kind: f32, min: -2, max: 2},
+      {name: k1, offset: 0x58, kind: ptr, to: col2},
+      {name: x2, offset: 0x60, kind: f32, min: -10, max: 10},
+      {name: y2, offset: 0x64, kind: f32, min: -10, max: 10},
+      {name: z2, offset: 0x68, kind: f32, min: -10, max: 10},
+      {name: a2, offset: 0x70, kind: f32, min: -1, max: 1},
+      {name: b2, offset: 0x74, kind: f32, min: -1, max: 1},
+      {name: c2, offset: 0x78, kind: f32, min: -1, max: 1},
+      {name: d2, offset: 0x7C, kind: f32, min: -2, max: 2},
+      {name: k2, offset: 0x88, kind: ptr, to: col3},
+      {name: x3, offset: 0x90, kind: f32, min: -10, max: 10},
+      {name: y3, offset: 0x94, kind: f32, min: -10, max: 10},
+      {name: z3, offset: 0x98, kind: f32, min: -10, max: 10},
+      {name: a3, offset: 0xA0, kind: f32, min: -1, max: 1},
+      {name: b3, offset: 0xA4, kind: f32, min: -1, max: 1},
+      {name: c3, offset: 0xA8, kind: f32, min: -1, max: 1},
+      {name: d3, offset: 0xAC, kind: f32, min: -2, max: 2},
+      {name: k3, offset: 0xB8, kind: ptr, to: col4}]}
+  - {name: colp, kind: heap, size: 0x240, fields: [
+      {name: owner, offset: 0x10, kind: u8, min: 0, max: 0},
+      {name: typep, offset: 0x18, kind: u8, min: 0, max: 3},
+      {name: pc0, offset: 0x130, kind: f32, min: -10, max: 10},
+      {name: pc1, offset: 0x134, kind: f32, min: -10, max: 10},
+      {name: pc2, offset: 0x138, kind: f32, min: -10, max: 10},
+      {name: pl0, offset: 0x1A0, kind: f32, min: -5, max: 5},
+      {name: pl1, offset: 0x1A4, kind: f32, min: -5, max: 5},
+      {name: pl2, offset: 0x1A8, kind: f32, min: -5, max: 5},
+      {name: pl3, offset: 0x1AC, kind: f32, min: -5, max: 5},
+      {name: pa0, offset: 0x1B0, kind: f32, min: -2, max: 2},
+      {name: pa1, offset: 0x1B4, kind: f32, min: -2, max: 2},
+      {name: pa2, offset: 0x1B8, kind: f32, min: -2, max: 2}]}
+  - {name: col1, kind: heap, size: 0x240, fields: [
+      {name: owner, offset: 0x10, kind: u8, min: 0, max: 0},
+      {name: type1, offset: 0x18, kind: u8, min: 0, max: 3},
+      {name: c0a, offset: 0x130, kind: f32, min: -10, max: 10},
+      {name: c1a, offset: 0x134, kind: f32, min: -10, max: 10},
+      {name: c2a, offset: 0x138, kind: f32, min: -10, max: 10},
+      {name: l0a, offset: 0x1A0, kind: f32, min: -5, max: 5},
+      {name: l1a, offset: 0x1A4, kind: f32, min: -5, max: 5},
+      {name: l2a, offset: 0x1A8, kind: f32, min: -5, max: 5},
+      {name: l3a, offset: 0x1AC, kind: f32, min: -5, max: 5},
+      {name: a0a, offset: 0x1B0, kind: f32, min: -2, max: 2},
+      {name: a1a, offset: 0x1B4, kind: f32, min: -2, max: 2},
+      {name: a2a, offset: 0x1B8, kind: f32, min: -2, max: 2}]}
+  - {name: col2, kind: heap, size: 0x240, fields: [
+      {name: owner, offset: 0x10, kind: u8, min: 0, max: 0},
+      {name: type2, offset: 0x18, kind: u8, min: 0, max: 3},
+      {name: c0b, offset: 0x130, kind: f32, min: -10, max: 10},
+      {name: c1b, offset: 0x134, kind: f32, min: -10, max: 10},
+      {name: c2b, offset: 0x138, kind: f32, min: -10, max: 10},
+      {name: l0b, offset: 0x1A0, kind: f32, min: -5, max: 5},
+      {name: l1b, offset: 0x1A4, kind: f32, min: -5, max: 5},
+      {name: l2b, offset: 0x1A8, kind: f32, min: -5, max: 5},
+      {name: l3b, offset: 0x1AC, kind: f32, min: -5, max: 5},
+      {name: a0b, offset: 0x1B0, kind: f32, min: -2, max: 2},
+      {name: a1b, offset: 0x1B4, kind: f32, min: -2, max: 2},
+      {name: a2b, offset: 0x1B8, kind: f32, min: -2, max: 2}]}
+  - {name: col3, kind: heap, size: 0x240, fields: [
+      {name: owner, offset: 0x10, kind: u8, min: 0, max: 0},
+      {name: type3, offset: 0x18, kind: u8, min: 0, max: 3},
+      {name: c0c, offset: 0x130, kind: f32, min: -10, max: 10},
+      {name: c1c, offset: 0x134, kind: f32, min: -10, max: 10},
+      {name: c2c, offset: 0x138, kind: f32, min: -10, max: 10},
+      {name: l0c, offset: 0x1A0, kind: f32, min: -5, max: 5},
+      {name: l1c, offset: 0x1A4, kind: f32, min: -5, max: 5},
+      {name: l2c, offset: 0x1A8, kind: f32, min: -5, max: 5},
+      {name: l3c, offset: 0x1AC, kind: f32, min: -5, max: 5},
+      {name: a0c, offset: 0x1B0, kind: f32, min: -2, max: 2},
+      {name: a1c, offset: 0x1B4, kind: f32, min: -2, max: 2},
+      {name: a2c, offset: 0x1B8, kind: f32, min: -2, max: 2}]}
+  - {name: col4, kind: heap, size: 0x240, fields: [
+      {name: owner, offset: 0x10, kind: u8, min: 0, max: 0},
+      {name: type4, offset: 0x18, kind: u8, min: 0, max: 3},
+      {name: c0d, offset: 0x130, kind: f32, min: -10, max: 10},
+      {name: c1d, offset: 0x134, kind: f32, min: -10, max: 10},
+      {name: c2d, offset: 0x138, kind: f32, min: -10, max: 10},
+      {name: l0d, offset: 0x1A0, kind: f32, min: -5, max: 5},
+      {name: l1d, offset: 0x1A4, kind: f32, min: -5, max: 5},
+      {name: l2d, offset: 0x1A8, kind: f32, min: -5, max: 5},
+      {name: l3d, offset: 0x1AC, kind: f32, min: -5, max: 5},
+      {name: a0d, offset: 0x1B0, kind: f32, min: -2, max: 2},
+      {name: a1d, offset: 0x1B4, kind: f32, min: -2, max: 2},
+      {name: a2d, offset: 0x1B8, kind: f32, min: -2, max: 2}]}
+capture: [eax]
+cases:
+  - {}
+  - {self: {count: 0}}
+  - {self: {count: 4}}
+  - {colp: {typep: 1}, col1: {type1: 1}, col2: {type2: 1}, col3: {type3: 1}, col4: {type4: 1}}
+generate: {seed: 1, count: 200, edges: false}
