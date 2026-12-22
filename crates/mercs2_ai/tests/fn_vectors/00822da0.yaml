@@ -1,0 +1,35 @@
+# 0x822DA0 parabola_vertex (nav.rs): the t of the vertex of the parabola through (t[i], d[i]), or, when the three points
+# bend the other way, the t where the secant through the outer two crosses 0. Returns in xmm0.
+# Reads, from the exe's disassembly (2026-12-22; fastcall: ECX = the d array, EDX = the t array, RET pops nothing):
+#   ECX: [ECX] = d0, [ECX+4] = d1, [ECX+8] = d2. EDX: [EDX] = t0, [EDX+4] = t1, [EDX+8] = t2.
+#   (The draft's pokes were the image's own bytes; read this session with ghidra_read_bytes they are not needed:
+#    0xB92874 = 2.0 (00000040), 0xB9B690 = 0.0 (00000000).)
+# Branches:
+#   0x822DEB..0x822DEE: X = (t2-t0)(d1-d0) > Y = (t1-t0)(d2-d0), ordered, else JBE (a NaN takes the vertex path).
+#   0x822DFF JP: d2-d0 equal to 0 (ordered) falls to 0x822E01: t0 - (t1-t0)·d0/(d1-d0). Anything else (not 0, or NaN)
+#     jumps to 0x822E20: t0 - (t2-t0)/(d2-d0)·d0.
+#   0x822EEC..0x822EF7: the vertex denominator: equal to 0 (ordered) returns 0 (0x822F21); anything else, NaN included,
+#     gives num/(2·denom) (0x822F05, 0x822F19).
+# Cases (the explicit ones; index 0 is `{}`, the generator's defaults): 1 the secant at 0x822E20 (X > Y, d2-d0 = 1);
+#   2 the secant at 0x822E01 (X > Y, d2 = d0); 3 the vertex with denominator 0 (returns 0); 4 the vertex with a nonzero
+#   denominator; 5 the vertex with X < Y and a nonzero denominator; 6 the vertex with all t equal (denominator 0);
+#   7 X and Y unordered (NaN in d1: the vertex path with a NaN denominator); 8 X and Y unordered (NaN in t1).
+name: fn_00822da0
+function: 0x00822da0
+fpu_cw: 0x027F
+convention: fastcall
+args:
+  - {name: ecx, kind: this, size: 0x10, fields: [{name: d0, offset: 0, kind: f32, min: -100, max: 100, default: 0.0}, {name: d1, offset: 4, kind: f32, min: -100, max: 100, default: 0.0}, {name: d2, offset: 8, kind: f32, min: -100, max: 100, default: 0.0}]}
+  - {name: edx, kind: in, size: 0x10, fields: [{name: t0, offset: 0, kind: f32, min: -10, max: 10, default: 0.0}, {name: t1, offset: 4, kind: f32, min: -10, max: 10, default: 0.5}, {name: t2, offset: 8, kind: f32, min: -10, max: 10, default: 1.0}]}
+capture: [xmm0_lo32]
+cases:
+  - {}
+  - {ecx: {d0: 0.0, d1: 3.0, d2: 1.0}, edx: {t0: 0.0, t1: 0.5, t2: 1.0}}
+  - {ecx: {d0: 0.0, d1: 3.0, d2: 0.0}, edx: {t0: 0.0, t1: 0.5, t2: 1.0}}
+  - {ecx: {d0: 1.0, d1: 1.0, d2: 1.0}, edx: {t0: 0.0, t1: 0.5, t2: 1.0}}
+  - {ecx: {d0: 0.0, d1: 1.0, d2: 3.0}, edx: {t0: 0.0, t1: 0.5, t2: 1.0}}
+  - {ecx: {d0: 2.0, d1: -1.0, d2: 0.5}, edx: {t0: -1.0, t1: 0.0, t2: 2.0}}
+  - {ecx: {d0: 1.0, d1: 1.0, d2: 2.0}, edx: {t0: 1.0, t1: 1.0, t2: 1.0}}
+  - {ecx: {d0: 0.0, d1: "nan", d2: 1.0}, edx: {t0: 0.0, t1: 0.5, t2: 1.0}}
+  - {ecx: {d0: 0.0, d1: 1.0, d2: 3.0}, edx: {t0: 0.0, t1: "nan", t2: 1.0}}
+generate: {seed: 1, count: 80, edges: true}
