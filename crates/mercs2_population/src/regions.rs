@@ -948,3 +948,65 @@ pub fn road_region_tail(
     }
     Ok(done)
 }
+
+/// Each function of this file against the exe's own bytes (`tests/fn_vectors/<va>.yaml`, run by `mercs2_probe fn-vectors`
+/// on the PC v1.0 image into `<va>.vec`). The private items are reached from here; the public ones are in
+/// `tests/fnv_w1_48_population.rs`.
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// Parse a vectors file and check it is for `function` and for the image above.
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn float(b: &[u8], off: usize) -> f32 {
+        f32::from_bits(word(b, off))
+    }
+
+    /// `FUN_004D6790`: `any_inside` on every row of `004d6790.vec`. The slot is the `this` block (72 bytes): the port holds
+    /// its pad (+0x00..+0x10) and state (+0x34); the exe writes only the state and returns al. The exe's eax is not compared
+    /// whole: its high bytes are the loop's player counter, and the function's answer is al (1 found, 0 not). The rest of the
+    /// slot must come out as it went in. The players are the global `[0x1175D80]` and the look-ahead the global at
+    /// `0x179650C` (9 floats); a NaN look-ahead fails the test, as COMISS does.
+    #[test]
+    fn fn_004d6790_any_inside() {
+        let v = load(include_str!("../tests/fn_vectors/004d6790.vec"), "0x004d6790");
+        assert!(v.cases.iter().all(|c| c.end == End::Returned), "every row of the exe run returned");
+        assert!(!v.cases.is_empty());
+        for c in &v.cases {
+            let slot = &c.inputs[0];
+            let mut r = Region {
+                pad: [float(slot, 0), float(slot, 4), float(slot, 8), float(slot, 12)],
+                state: word(slot, 0x34),
+                ..Region::default()
+            };
+            let players = word(&c.inputs[1], 0) as i32;
+            assert!(players >= 0, "case {}: the count is 0..3 in the spec", c.index);
+            let look = &c.inputs[2];
+            let inp = RegionInputs {
+                players,
+                use_look_ahead: [0; MAX_PLAYERS],
+                look_ahead: std::array::from_fn(|p| [float(look, 12 * p), float(look, 12 * p + 4), float(look, 12 * p + 8)]),
+                eye: [[0.0; 3]; MAX_PLAYERS],
+            };
+            let found = any_inside(&mut r, &inp, players as usize);
+            assert_eq!(u32::from(found), c.output_u32(0) & 0xFF, "case {}: al", c.index);
+            assert_eq!(r.state, word(&c.outputs[1], 0x34), "case {}: the state", c.index);
+            assert_eq!(&c.outputs[1][..0x34], &slot[..0x34], "case {}: the pad is not written", c.index);
+            assert_eq!(&c.outputs[1][0x38..], &slot[0x38..], "case {}: the rest of the slot is not written", c.index);
+        }
+    }
+}
