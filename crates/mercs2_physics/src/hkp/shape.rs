@@ -360,6 +360,28 @@ impl TriangleShape {
         }
         out
     }
+
+    /// `0x8AB120` with the threshold it reads at `0x8AB20C` (`[0xB11AD0]`) as an argument: [`ConvexShape::support`] is this
+    /// with the image's value, [`ZERO_B11AD0`]. The body is the exe's, in the exe's order; the split lets a harness run the
+    /// function on the threshold each row holds (the exe reads the global, the image holds 0.0 in it).
+    pub fn support_above(&self, dir: &Vec4, threshold: f32) -> Vec4 {
+        let d = [ld(dir[0]), ld(dir[1]), ld(dir[2])];
+        let dot = |v: &Vec4| st((ld(v[1]) * d[1] + ld(v[0]) * d[0]) + ld(v[2]) * d[2]);
+        let dd = [dot(&self.vertices[0]), dot(&self.vertices[1]), dot(&self.vertices[2])];
+        let mut i = if dd[1] < dd[2] { 2 } else { 1 };
+        if dd[i] < dd[0] {
+            i = 0;
+        }
+        let mut out = self.vertices[i];
+        let ext = self.extrusion;
+        let e = st((ld(ext[1]) * d[1] + d[0] * ld(ext[0])) + ld(ext[2]) * d[2]);
+        if e > threshold {
+            out = [st(ld(out[0]) + ld(ext[0])), st(ld(ext[1]) + ld(out[1])), st(ld(ext[2]) + ld(out[2])), st(ld(ext[3]) + ld(out[3]))];
+            i += 3;
+        }
+        out[3] = vertex_id_w(i as u32);
+        out
+    }
 }
 
 impl ConvexShape for TriangleShape {
@@ -372,22 +394,7 @@ impl ConvexShape for TriangleShape {
     /// with E = f32((ext.y·d.y + d.x·ext.x) + ext.z·d.z) strictly above 0 the extruded copy
     /// (f32(out.x + ext.x), f32(ext.y + out.y), f32(ext.z + out.z), f32(ext.w + out.w)) and id i + 3.
     fn support(&self, dir: &Vec4) -> Vec4 {
-        let d = [ld(dir[0]), ld(dir[1]), ld(dir[2])];
-        let dot = |v: &Vec4| st((ld(v[1]) * d[1] + ld(v[0]) * d[0]) + ld(v[2]) * d[2]);
-        let dd = [dot(&self.vertices[0]), dot(&self.vertices[1]), dot(&self.vertices[2])];
-        let mut i = if dd[1] < dd[2] { 2 } else { 1 };
-        if dd[i] < dd[0] {
-            i = 0;
-        }
-        let mut out = self.vertices[i];
-        let ext = self.extrusion;
-        let e = st((ld(ext[1]) * d[1] + d[0] * ld(ext[0])) + ld(ext[2]) * d[2]);
-        if e > ZERO_B11AD0 {
-            out = [st(ld(out[0]) + ld(ext[0])), st(ld(ext[1]) + ld(out[1])), st(ld(ext[2]) + ld(out[2])), st(ld(ext[3]) + ld(out[3]))];
-            i += 3;
-        }
-        out[3] = vertex_id_w(i as u32);
-        out
+        self.support_above(dir, ZERO_B11AD0)
     }
 
     /// `0x8AB260`: v = vertex[`[0xCDB250][id]`] copied, k = `[0xCDB224][id]`;
