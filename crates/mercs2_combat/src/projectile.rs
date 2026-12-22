@@ -294,6 +294,49 @@ impl RayJobs {
     }
 }
 
+/// The size of one slot of the world-ray queue's job array (`0x74` bytes: the request `+0x00..+0x2C`, the result `+0x2C..+0x70`).
+pub const RAY_SLOT_SIZE: usize = 0x74;
+
+/// `FUN_00408A50(ecx = slot)`: the slot of the world-ray queue set to its empty state. The request half's guid words
+/// `+0x18`, `+0x1C`, `+0x20`, `+0x24` and bytes `+0x28`, `+0x29`, `+0x2A` become 0; the result half becomes a ray that
+/// found nothing: `+0x2C` = 0, `+0x30` = `-FLT_MAX` (`0xFF7FFFFF`, the dword at `0x00BEAA50`), `+0x34` = `+FLT_MAX`
+/// (`0x7F7FFFFF`, at `0x00BEA9AC`), `+0x38`/`+0x3C`/`+0x40` = the zero vector at `0x011766F0..F8` (no code writes it),
+/// the flag byte `+0x44` loses its low three bits (`and 0xFB` then `and 0xF8`), and `+0x64` and `+0x66` (words), `+0x68`
+/// (byte) and `+0x70` (dword) become 0. Every other byte of the slot stays.
+pub fn reset_ray_slot(slot: &mut [u8; RAY_SLOT_SIZE]) {
+    const NEG_FLT_MAX: u32 = 0xFF7F_FFFF;
+    const POS_FLT_MAX: u32 = 0x7F7F_FFFF;
+    slot[0x18..0x28].fill(0);
+    slot[0x28..0x2B].fill(0);
+    slot[0x2C..0x30].fill(0);
+    slot[0x30..0x34].copy_from_slice(&NEG_FLT_MAX.to_le_bytes());
+    slot[0x34..0x38].copy_from_slice(&POS_FLT_MAX.to_le_bytes());
+    slot[0x38..0x44].fill(0);
+    slot[0x44] &= 0xF8;
+    slot[0x64..0x69].fill(0);
+    slot[0x70..0x74].fill(0);
+}
+
+/// The size of the world-ray record `FUN_00409510` copies (`0x30` bytes: the hit `+0x00..+0x2C` and the float at `+0x2C`).
+pub const RAY_RECORD_SIZE: usize = 0x30;
+
+/// `FUN_00409510(ecx = source, eax = destination)`: the world-ray record copied. The floats at `+0x00`, `+0x04`, `+0x08`,
+/// `+0x0C`, `+0x10`, `+0x14`, `+0x18` and `+0x2C` go through x87 `fld` / `fstp` (`0x00409510`..`0x00409555`), which turns a
+/// signalling NaN into the quiet NaN with the same payload; the dwords at `+0x1C`, `+0x24`, `+0x28` and the word at `+0x20`
+/// are moved as they are, and the word at `+0x22` is not copied (the destination keeps its bytes there).
+pub fn copy_ray_record(src: &[u8; RAY_RECORD_SIZE], dst: &mut [u8; RAY_RECORD_SIZE]) {
+    const FLOATS: [usize; 8] = [0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x18, 0x2C];
+    const QUIET: u32 = 0x0040_0000;
+    for at in FLOATS {
+        let bits = u32::from_le_bytes([src[at], src[at + 1], src[at + 2], src[at + 3]]);
+        let is_nan = bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0;
+        dst[at..at + 4].copy_from_slice(&(if is_nan { bits | QUIET } else { bits }).to_le_bytes());
+    }
+    dst[0x1C..0x20].copy_from_slice(&src[0x1C..0x20]);
+    dst[0x20..0x22].copy_from_slice(&src[0x20..0x22]);
+    dst[0x24..0x2C].copy_from_slice(&src[0x24..0x2C]);
+}
+
 /// A request's ignore list as the builder `0x0040AA80` (pc-v11 `0x024E6480`) fills it: empty, then the guid
 /// `+0x1C` when it is not 0, alone when the flag `+0x29` is 0. With the flag set the guid is expanded by
 /// `0x0062E540` (PS3 `FUN_001BC448` → `FUN_001BC298`): itself, then each object attached under it in
