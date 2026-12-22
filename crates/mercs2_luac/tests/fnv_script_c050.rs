@@ -450,6 +450,13 @@ fn fn_0085f3a0_checkinteger() {
 fn fn_0085f3a0_checkinteger_known_difference() {
     let v = load(include_str!("fn_vectors/0085f3a0.vec"), "0x0085f3a0");
     support::differences(&v, CHECKINT_DIFFERS, |c| checkint_pair(&v, c));
+    // The same out-of-range numbers do not raise in the exe (0x80000000 is not 0), unlike a nil (case 7, narg 1) and a string that
+    // is no number (case 12, narg 3), which call luaL_typerror(narg, "number") in the exe and raise the same error in the vendored C.
+    for (case, narg) in [(7, 1), (12, 3)] {
+        let c = v.cases.iter().find(|c| c.index == case).expect("the case exists");
+        let (exe, got) = checkint_pair(&v, c);
+        assert_eq!((exe, got), (error_value(narg, true), error_value(narg, true)), "case {case}");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
