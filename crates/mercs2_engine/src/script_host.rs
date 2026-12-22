@@ -1989,6 +1989,27 @@ impl GameScriptHost {
         self.node_health_rows = rows;
     }
 
+    /// The RuntimeNodeHealth row the object holds in the ECS (a kill leaves it at 0), else a full one made from its
+    /// `NodeHealth` rows, its own or its template's (as `gameplay::part_health` does for a kill).
+    fn node_health_row(&self, guid: u64) -> Option<crate::combat::damage::RuntimeNodeHealth> {
+        let key = u32::try_from(self.resolve_guid(guid)).ok()?;
+        let held = self.entity_of(guid).and_then(|e| {
+            let world = self.world.as_ref()?.borrow();
+            let row = world.get::<&crate::combat::damage::RuntimeNodeHealth>(e).ok().map(|r| (*r).clone());
+            row
+        });
+        if held.is_some() {
+            return held;
+        }
+        // A deleted object has no record, so no row (a kill's tail `0x524864` frees it): never a full row made anew.
+        if !self.object_has_health_record(guid) {
+            return None;
+        }
+        let template = self.guids.borrow().scene(key).map(|s| s.template);
+        let rows = self.node_health_rows.get(&key).or_else(|| template.and_then(|t| self.node_health_rows.get(&t)));
+        Some(rows.map_or_else(crate::combat::damage::RuntimeNodeHealth::default, |rows| crate::combat::damage::RuntimeNodeHealth::new(rows)))
+    }
+
     /// The game folder the stream files `Sound.OpenStreamFile` names are relative to: the exe's working
     /// directory.
     pub fn set_game_dir(&mut self, dir: std::path::PathBuf) {
@@ -4845,22 +4866,20 @@ impl EngineHost for GameScriptHost {
     }
     /// `0x5F12D0`'s RuntimeNodeHealth row: the one the object holds in the ECS (a kill leaves it at 0), else a full one made
     /// from its `NodeHealth` rows, its own or its template's (as `gameplay::part_health` does for a kill).
+    /// An object with a health record always has a row in the exe (`0x4CFED0`), one with no entries when it declares no
+    /// NodeHealth: that row answers false for every node. (The exe's two exceptions, the Health record's `+0x1A & 1` and an
+    /// activation health under 0.01, are not read here.)
     fn object_part_healths(&self, guid: u64) -> Option<Vec<(u32, f32)>> {
-        let key = u32::try_from(self.resolve_guid(guid)).ok()?;
-        let held = self.entity_of(guid).and_then(|e| {
-            let world = self.world.as_ref()?.borrow();
-            let row = world.get::<&crate::combat::damage::RuntimeNodeHealth>(e).ok().map(|r| (*r).clone());
-            row
-        });
-        let row = match held {
-            Some(row) => row,
-            None => {
-                let template = self.guids.borrow().scene(key).map(|s| s.template);
-                let rows = self.node_health_rows.get(&key).or_else(|| template.and_then(|t| self.node_health_rows.get(&t)))?;
-                crate::combat::damage::RuntimeNodeHealth::new(rows)
-            }
-        };
+        let row = self.node_health_row(guid)?;
         Some(row.0.iter().map(|p| (p.node, f32::from(p.cur))).collect())
+    }
+    /// `0x649440(guid, node)` of `0x5F1530`: the node is one of the object's NodeHealth entries, its own rows or its
+    /// template's, whatever its health now.
+    fn object_has_node_health(&self, guid: u64, node: u32) -> bool {
+        let Ok(key) = u32::try_from(self.resolve_guid(guid)) else { return false };
+        let template = self.guids.borrow().scene(key).map(|s| s.template);
+        let declared = self.node_health_rows.get(&key).or_else(|| template.and_then(|t| self.node_health_rows.get(&t)));
+        declared.is_some_and(|rows| rows.iter().any(|p| p.node == node))
     }
     fn object_set_health(&mut self, guid: u64, hp: f32) {
         if self.with_health(guid, DEFAULT_MAX_HEALTH, |h| h.cur = hp.clamp(0.0, h.max)) {
@@ -5458,20 +5477,16 @@ impl EngineHost for GameScriptHost {
         }
     }
     fn report_infractions(&self, _reporter: u64) -> Option<Vec<(&'static str, [f32; 2])>> {
-        // `0x5E0720` emits `{(float)(int)rec[2k+1], rec[2k]}` per key: `[1]` is the int word, `[2]` the float word the
-        // shipped `FinishedReporting` weights. The port's slot keeps the accumulated amount in `score` and the
-        // owner/multiplier in `id`, so `[2]` = score and `[1]` = id. The record is the active report's faction's.
-        let (faction, _) = self.report?;
-        let acc = self.faction.accumulator(faction as u32);
-        Some(
-            mercs2_faction::mood::EMIT_ORDER
-                .iter()
-                .map(|k| {
-                    let s = acc.slots[*k as usize];
-                    (k.key(), [s.id as f32, s.score as f32])
-                })
-                .collect(),
-        )
+        // `0x5E0720` reads the reporter's record through `0x58DBB0` (the agent's seven `{float sum, int count}` entries at
+        // agent `+0x1624`). The exe writes it only through the witness path: `Ai.AddInfraction` (`0x5AB0F0`) walks the
+        // manager's agents of the faction (`0x58DC60`) and `0x575BD0` records the act on each agent whose perception of the
+        // offender passes (`0x56A540`: sum += amount, count += 1). The port holds no per-agent perception record to
+        // gate that on, so it holds no reporter record; the exe's answer without one is no values (`0x5E0799`-`0x5E07A4`).
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("[unported] 0x0058DBB0 Report.GetInfractions: the reporter's infraction record (the witness path 0x5AB0F0 -> 0x58DC60 -> 0x575BD0) is not ported: no value is answered");
+        }
+        None
     }
 
     // The stringly-keyed player-mode store is gone: the gates are typed fields on
@@ -8297,17 +8312,16 @@ mod tests {
         sh.exec("Report.Completed()", "@rp").unwrap();
     }
 
-    /// `Report.GetInfractions(guid)` answers the table `0x5E0720` builds, and the shipped `FinishedReporting`
-    /// (`mrxfactionmanager.lua:1206-1224`, copied below) runs over it without raising.
+    /// `Report.GetInfractions(guid)` answers no value without a reporter record (`0x5E0799`-`0x5E07A4`), and the shipped
+    /// `FinishedReporting` (`mrxfactionmanager.lua:1206-1224`, copied below) runs over that without raising. Before, the
+    /// answer was a number and `pairs` raised.
     #[test]
-    fn game_lua_report_get_infractions_answers_the_seven_key_table() {
+    fn game_lua_report_get_infractions_without_a_record_answers_no_value() {
         let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
         let sh = ScriptHost::bare().unwrap();
         sh.register_engine(host.clone()).unwrap();
         install_guid_helper(&sh);
         sh.exec("Report.Init({ SimultaneousReporters = 1 })", "@rp").unwrap();
-        let pmc = host.borrow().faction.pmc();
-        host.borrow_mut().faction.add_infraction(pmc, mercs2_faction::mood::InfractionKind::DestroyPerson, 7, 2);
         let weighted: f64 = sh
             .eval(
                 r#"
@@ -8328,7 +8342,7 @@ mod tests {
                 "#,
             )
             .unwrap();
-        assert_eq!(weighted, 100.0, "DestroyPerson score 2 x 50; the six other keys are present and zero");
+        assert_eq!(weighted, -1.0, "no reporter record is held: no value, the script's `if tInfractions` skips the weighting");
         // A bad guid: `0x59FF50` fails, nil.
         let nil_for_none: Option<bool> = sh.eval("return Report.GetInfractions(nil) == nil").unwrap();
         assert_eq!(nil_for_none, Some(true));
@@ -8932,7 +8946,9 @@ mod tests {
         let world = Rc::new(RefCell::new(World::new()));
         host.borrow_mut().attach_world(world.clone());
         let (guid, e) = place_named(&host, &world, 0x4000_5A01, "test_gate", [0.0, 0.0, 0.0]);
-        assert_eq!(EngineHost::object_part_healths(&*host.borrow(), guid), None, "no NodeHealth rows: no row");
+        assert_eq!(EngineHost::object_part_healths(&*host.borrow(), guid), None, "no health record: no row");
+        world.borrow_mut().insert_one(e, mercs2_core::Health::new(100.0)).unwrap();
+        assert_eq!(EngineHost::object_part_healths(&*host.borrow(), guid), Some(vec![]), "health but no NodeHealth: an empty row");
         let rows = vec![PartHealth::new(0x11, 100.0, 1.0, 0.0), PartHealth::new(0x22, 40.0, 1.0, 0.0)];
         host.borrow_mut().set_node_health_rows([(guid as u32, rows.clone())].into());
         assert_eq!(EngineHost::object_part_healths(&*host.borrow(), guid), Some(vec![(0x11, 100.0), (0x22, 40.0)]));
@@ -8940,6 +8956,39 @@ mod tests {
         dead.kill();
         world.borrow_mut().insert_one(e, dead).unwrap();
         assert_eq!(EngineHost::object_part_healths(&*host.borrow(), guid), Some(vec![(0x11, 0.0), (0x22, 0.0)]));
+        assert!(EngineHost::object_has_node_health(&*host.borrow(), guid, 0x22));
+        assert!(!EngineHost::object_has_node_health(&*host.borrow(), guid, 0x33), "a node the object does not declare");
+    }
+
+    /// `friendlygate.lua:73-83`: `Event.ObjectHealth {gate, node, "<", 1}` fires once its piece is dead. The kill leaves the
+    /// object's RuntimeNodeHealth at 0 in the ECS (`gameplay.rs` kill path), and the host's read answers that row, so the
+    /// Lua event pump reaches the callback. A node the object does not declare is not registered (`0x649440`).
+    #[test]
+    fn a_killed_objects_node_health_event_fires() {
+        use crate::combat::damage::{PartHealth, RuntimeNodeHealth};
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let world = Rc::new(RefCell::new(World::new()));
+        host.borrow_mut().attach_world(world.clone());
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+        let (guid, e) = place_named(&host, &world, 0x4000_5A02, "test_gate", [0.0, 0.0, 0.0]);
+        world.borrow_mut().insert_one(e, mercs2_core::Health::new(100.0)).unwrap();
+        let node = mercs2_formats::hash::pandemic_hash_m2("piece1a_propattach00");
+        let rows = vec![PartHealth::new(node, 100.0, 1.0, 0.0)];
+        host.borrow_mut().set_node_health_rows([(guid as u32, rows.clone())].into());
+        set_guid(&sh, "g", guid);
+        let lua = r#"_fired = 0
+            Event.CreatePersistent(Event.ObjectHealth, {g, "piece1a_propattach00", "<", 1}, function() _fired = _fired + 1 end, {g})
+            local unknown = Event.Create(Event.ObjectHealth, {g, "nothere", "<", 1}, function() end)
+            Event.__pump(0.1)
+            return tostring(unknown == nil) .. "/" .. _fired"#;
+        assert_eq!(sh.eval::<String>(lua).unwrap(), "true/0", "alive: the piece is at 100, an undeclared node is not registered");
+        let mut dead = RuntimeNodeHealth::new(&rows);
+        dead.kill();
+        world.borrow_mut().insert_one(e, dead).unwrap();
+        assert_eq!(sh.eval::<String>("Event.__pump(0.1) return tostring(_fired)").unwrap(), "1", "killed: the piece reads 0");
+        world.borrow_mut().despawn(e).unwrap();
+        assert_eq!(EngineHost::object_part_healths(&*host.borrow(), guid), None, "a deleted object has no row, not a full one");
     }
 
     /// The core proof that this is real, not a shadow: `Object.GetPosition` reads the entity's LIVE
