@@ -1,0 +1,31 @@
+name: "hkpPhantom::addPhantomListener, 0x8F9E00 (FUN_008f9e00): append the listener at [esp+4] to the phantom's +0x8C array"
+function: 0x008f9e00
+convention: thiscall
+pops: 4
+# fpu_cw 0x027F: no x87 or SSE arithmetic in the function (a compare of integers and a store); the word cannot change a bit.
+# Callers: 0x94F4D0 (the character proxy's update, at 0x94FDF0) and 0x950F90 (at 0x95183B), both in the character step 0x424600,
+# which runs on the game's main thread (READ_JOB_424600_THREAD.md).
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x8F9E00..0x8F9E33): ecx = the phantom; [ecx+0x8C] = the array's data pointer, [ecx+0x90] = its count,
+# [ecx+0x94] = its capacity word (low 30 bits the capacity); [esp+4] = the listener.
+# When count == capacity & 0x3FFFFFFF the array grows through 0x88CF20 (push 4, push array header); not run here: the exe's grow
+# entry is not covered by the harness's allocator model, and the port's Vec has no such branch. The cases keep count < capacity.
+# Writes: data[count] = listener; [ecx+0x90] += 1. Nothing else. Returns nothing (eax is the harness's).
+# Branches: grow (count == capacity, not reached), append (every case). The flag bits 30..31 of the capacity word are set in
+# some cases to prove they are masked off (cap words 0x80000010 and 0x40000010 and 0xC0000010).
+args:
+  - {name: this, kind: this, size: 0xA0, fields: [
+      {name: data, offset: 0x8C, kind: ptr, to: arr},
+      {name: count, offset: 0x90, kind: int, min: 0, max: 15, edges: bounded},
+      {name: cap, offset: 0x94, kind: int, min: 16, max: 16}]}
+  - {name: listener, kind: int}
+  - {name: arr, kind: heap, size: 64}
+capture: ["out:this", "out:arr"]
+cases:
+  - {this: {count: 0}, listener: 0x11223344}
+  - {this: {count: 15}, listener: 0}
+  - {this: {count: 7}, listener: -1}
+  - {this: {cap: "0x80000010", count: 3}, listener: 0x55}
+  - {this: {cap: "0x40000010", count: 3}, listener: 0x56}
+  - {this: {cap: "0xC0000010", count: 3}, listener: 0x57}
+generate: {seed: 1, count: 40, edges: false}
