@@ -361,3 +361,165 @@ fn fn_00664f30_speed_limit() {
 fn fn_006650d0_massive_component() {
     support::check(&tf::MASSIVE_COMPONENT, include_str!("fn_vectors/006650d0.vec"), "0x006650d0", 44, false);
 }
+
+/// `0x00661EF0`, `TreeFoliage` (`TREE_FOLIAGE`): eight fields, `0x649180` keyed by `Name`, 32-byte record. 107 rows.
+#[test]
+fn fn_00661ef0_tree_foliage() {
+    support::check(&tf::TREE_FOLIAGE, include_str!("fn_vectors/00661ef0.vec"), "0x00661ef0", 107, true);
+}
+
+/// `0x00662120`, `ScrubObject` (`SCRUB_OBJECT`): int `Scrub Asset`, `0x64A600`. 46 rows.
+#[test]
+fn fn_00662120_scrub_object() {
+    support::check(&tf::SCRUB_OBJECT, include_str!("fn_vectors/00662120.vec"), "0x00662120", 46, false);
+}
+
+/// `0x006621B0`, `LowResTerrainObject` (`LOW_RES_TERRAIN_OBJECT`): two ints, `0x64A600`. 59 rows.
+#[test]
+fn fn_006621b0_low_res_terrain_object() {
+    support::check(&tf::LOW_RES_TERRAIN_OBJECT, include_str!("fn_vectors/006621b0.vec"), "0x006621b0", 59, false);
+}
+
+/// `0x00662250`, `TinyGeometryObject` (`TINY_GEOMETRY_OBJECT`): float `Unused` (default 1.0), `0x64A600`. 45 rows.
+#[test]
+fn fn_00662250_tiny_geometry_object() {
+    support::check(&tf::TINY_GEOMETRY_OBJECT, include_str!("fn_vectors/00662250.vec"), "0x00662250", 45, false);
+}
+
+/// `0x00662A60`, `ObjectHint` (`OBJECT_HINT`): three enums, `0x64A600`. 59 rows.
+#[test]
+fn fn_00662a60_object_hint() {
+    support::check(&tf::OBJECT_HINT, include_str!("fn_vectors/00662a60.vec"), "0x00662a60", 59, false);
+}
+
+/// `0x00662B20`, `RedEffectComponent` (`RED_EFFECT_COMPONENT`): fourteen fields, `0x64A600`, the record out of read order. 134 rows.
+#[test]
+fn fn_00662b20_red_effect_component() {
+    support::check(&tf::RED_EFFECT_COMPONENT, include_str!("fn_vectors/00662b20.vec"), "0x00662b20", 134, false);
+}
+
+/// `0x00662CC0`, `RedEffectTweak` (`RED_EFFECT_TWEAK`): int and float (default 1.0), `0x649180`. 58 rows.
+#[test]
+fn fn_00662cc0_red_effect_tweak() {
+    support::check(&tf::RED_EFFECT_TWEAK, include_str!("fn_vectors/00662cc0.vec"), "0x00662cc0", 58, true);
+}
+
+/// `0x00662D40`, `EffectTemplate` (`EFFECT_TEMPLATE`): no field, one unwritten record word, `0x64A600`. 41 rows.
+#[test]
+fn fn_00662d40_effect_template() {
+    support::check(&tf::EFFECT_TEMPLATE, include_str!("fn_vectors/00662d40.vec"), "0x00662d40", 41, false);
+}
+
+/// `0x00662DC0`, `EffectModel` (`EFFECT_MODEL`): two ints and an enum, `0x649180`. 70 rows.
+#[test]
+fn fn_00662dc0_effect_model() {
+    support::check(&tf::EFFECT_MODEL, include_str!("fn_vectors/00662dc0.vec"), "0x00662dc0", 70, true);
+}
+
+/// `0x00662E50`, `EffectAiOccluder` (`EFFECT_AI_OCCLUDER`): int `Unused`, `0x64A600`. 46 rows.
+#[test]
+fn fn_00662e50_effect_ai_occluder() {
+    support::check(&tf::EFFECT_AI_OCCLUDER, include_str!("fn_vectors/00662e50.vec"), "0x00662e50", 46, false);
+}
+
+/// `0x00662EE0`, `LightAnimation` (`LIGHT_ANIMATION`): ten floats and an int, `0x64A600`. 107 rows.
+#[test]
+fn fn_00662ee0_light_animation() {
+    support::check(&tf::LIGHT_ANIMATION, include_str!("fn_vectors/00662ee0.vec"), "0x00662ee0", 107, false);
+}
+
+/// `0x006631F0`, `ColorAnimation` (`COLOR_ANIMATION`): three floats, `0x64A600`. 68 rows.
+#[test]
+fn fn_006631f0_color_animation() {
+    support::check(&tf::COLOR_ANIMATION, include_str!("fn_vectors/006631f0.vec"), "0x006631f0", 68, false);
+}
+
+/// `0x006632B0`, `ScaleAnimation` (`SCALE_ANIMATION`): three floats and an enum, `0x64A600`. 69 rows.
+#[test]
+fn fn_006632b0_scale_animation() {
+    support::check(&tf::SCALE_ANIMATION, include_str!("fn_vectors/006632b0.vec"), "0x006632b0", 69, false);
+}
+
+/// `0x00663390`, `Sticky` (`STICKY`): int `UnusedData`, `0x64A600`. 46 rows.
+#[test]
+fn fn_00663390_sticky() {
+    support::check(&tf::STICKY, include_str!("fn_vectors/00663390.vec"), "0x00663390", 46, false);
+}
+
+/// `0x00663420`, `OSMParameter` (`OSM_PARAMETER`): two ints, `0x649180`. 59 rows.
+#[test]
+fn fn_00663420_osm_parameter() {
+    support::check(&tf::OSM_PARAMETER, include_str!("fn_vectors/00663420.vec"), "0x00663420", 59, true);
+}
+
+/// `0x006634A0`, `OSMStateParameter` (`OSM_STATE_PARAMETER`): two ints, `0x649180`. 59 rows.
+#[test]
+fn fn_006634a0_osm_state_parameter() {
+    support::check(&tf::OSM_STATE_PARAMETER, include_str!("fn_vectors/006634a0.vec"), "0x006634a0", 59, true);
+}
+
+/// `0x00663520`, `DamageChunks` (`DAMAGE_CHUNKS`): ten fields, `0x649180`, 40-byte record. 113 rows.
+#[test]
+fn fn_00663520_damage_chunks() {
+    support::check(&tf::DAMAGE_CHUNKS, include_str!("fn_vectors/00663520.vec"), "0x00663520", 113, true);
+}
+
+/// `0x00663630`, `BuildingCollapseAnim` (`BUILDING_COLLAPSE_ANIM`): int, enum and four floats, `0x649180`, the last two floats swapped in the record. 82 rows.
+#[test]
+fn fn_00663630_building_collapse_anim() {
+    support::check(&tf::BUILDING_COLLAPSE_ANIM, include_str!("fn_vectors/00663630.vec"), "0x00663630", 82, true);
+}
+
+/// `0x00663700`, `ModelMixerProfile` (`MODEL_MIXER_PROFILE`): int `ProfileHash`, `0x64A600`. 46 rows.
+#[test]
+fn fn_00663700_model_mixer_profile() {
+    support::check(&tf::MODEL_MIXER_PROFILE, include_str!("fn_vectors/00663700.vec"), "0x00663700", 46, false);
+}
+
+/// `0x00663790`, `MaterialEmitter` (`MATERIAL_EMITTER`): two ints, `0x649180`. 59 rows.
+#[test]
+fn fn_00663790_material_emitter() {
+    support::check(&tf::MATERIAL_EMITTER, include_str!("fn_vectors/00663790.vec"), "0x00663790", 59, true);
+}
+
+/// `0x00663810`, `Carryable` (`CARRYABLE`): no field, `0x64A600`. 41 rows.
+#[test]
+fn fn_00663810_carryable() {
+    support::check(&tf::CARRYABLE, include_str!("fn_vectors/00663810.vec"), "0x00663810", 41, false);
+}
+
+/// `0x00664A00`, `DisableDecals` (`DISABLE_DECALS`): no field, `0x64A600`. 41 rows.
+#[test]
+fn fn_00664a00_disable_decals() {
+    support::check(&tf::DISABLE_DECALS, include_str!("fn_vectors/00664a00.vec"), "0x00664a00", 41, false);
+}
+
+/// `0x00664A80`, `Disable3DDecals` (`DISABLE_3D_DECALS`): no field, `0x64A600`. 41 rows.
+#[test]
+fn fn_00664a80_disable_3d_decals() {
+    support::check(&tf::DISABLE_3D_DECALS, include_str!("fn_vectors/00664a80.vec"), "0x00664a80", 41, false);
+}
+
+/// `0x00664B00`, `DisableMaterialEffect` (`DISABLE_MATERIAL_EFFECT`): int and four `BoolEnum` enums, `0x649180`. 74 rows.
+#[test]
+fn fn_00664b00_disable_material_effect() {
+    support::check(&tf::DISABLE_MATERIAL_EFFECT, include_str!("fn_vectors/00664b00.vec"), "0x00664b00", 74, true);
+}
+
+/// `0x00664BD0`, `DisableDamageEffect` (`DISABLE_DAMAGE_EFFECT`): the same fields, `0x649180`. 74 rows.
+#[test]
+fn fn_00664bd0_disable_damage_effect() {
+    support::check(&tf::DISABLE_DAMAGE_EFFECT, include_str!("fn_vectors/00664bd0.vec"), "0x00664bd0", 74, true);
+}
+
+/// `0x00664CA0`, `GrappleParameters` (`GRAPPLE_PARAMETERS`): an enum and six floats with defaults, `0x64A600`. 82 rows.
+#[test]
+fn fn_00664ca0_grapple_parameters() {
+    support::check(&tf::GRAPPLE_PARAMETERS, include_str!("fn_vectors/00664ca0.vec"), "0x00664ca0", 82, false);
+}
+
+/// `0x00664DD0`, `Ribbon` (`RIBBON`): four ints, six floats and an enum, `0x64A600`. 110 rows.
+#[test]
+fn fn_00664dd0_ribbon() {
+    support::check(&tf::RIBBON, include_str!("fn_vectors/00664dd0.vec"), "0x00664dd0", 110, false);
+}
