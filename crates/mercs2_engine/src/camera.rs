@@ -929,6 +929,26 @@ impl TurretAim {
     }
 }
 
+/// `FUN_00723690` (`xmm0` = `a`; stack `lo`, `hi`, `center`; `esi` and `edi` point at the two flag bytes; `ret 0xC`): where the angle
+/// `a` lies against the window from `lo` to `hi`, the turret camera's limits (`0x723750`). `d` is `a − center` wrapped by `0x407840`
+/// ([`wrap`], with the runtime's 1/(2π) `inv_tau`, `[0x17D40B8]`) and `w = hi − lo`; a negative `w` gets 2π (`[0xDFBF88]`) added.
+/// A `w` still negative or over 2π gives `(false, false)`. Otherwise the first flag is `lo > d − 1e-4` (`[0xB977F8]`) and the second
+/// `d + 1e-4 > w + lo`, a NaN making either false.
+pub fn window_flags(a: f32, lo: f32, hi: f32, center: f32, inv_tau: f32) -> (bool, bool) {
+    let d = wrap(a - center, inv_tau);
+    let mut w = hi - lo;
+    if w < 0.0 {
+        w += TAU;
+        if 0.0 > w {
+            return (false, false);
+        }
+    }
+    if w > TAU {
+        return (false, false);
+    }
+    (lo > d - NEAR_SIZE_RESET, d + NEAR_SIZE_RESET > w + lo)
+}
+
 /// The turret camera's place and look (class 9, `FUN_00723140` with `FUN_00723840`): the base look runs
 /// from `CameraOffset` to `FocusOffset` (`d`, its length `L`); the camera looks `aim_pitch - asin(d.y / L)`
 /// down (`0x723413`: the aim pitch plus `-asin(d.y / L)`, which the base returns with `[0xDFDB5C]` = -1),
