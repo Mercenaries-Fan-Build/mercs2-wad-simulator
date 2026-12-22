@@ -14,23 +14,20 @@ use mercs2_luac::rt::{Lua, MultiValue, Result as LuaResult, Value};
 use crate::{Guid, SharedHost};
 use super::{Installed, NsBuilder, Required};
 
-const FNV1A_OFFSET_BASIS: u32 = 0x811C_9DC5;
-const FNV1A_PRIME: u32 = 0x0100_0193;
+/// A hash argument as `0x5A0000` reads it: only a lightuserdata (Lua type word 2, `0x5A0032..0x5A0038`); any other
+/// value, a number included, is a failed read (`0x5A0072`). The hash is the lightuserdata's value (`0x5A008A`).
+fn hash_arg(v: &Value) -> Option<u64> {
+    matches!(v, Value::LightUserData(_)).then(|| Guid::from_value(v).raw())
+}
 
-/// Pandemic Mercs-2 string hash (FNV-1a, case-suppressed, `^0x2A` + `*prime` finalize). Same algorithm
-/// as `mercs2_formats::hash::pandemic_hash_m2`, inlined because this crate stays dependency-light.
-/// Verified vectors: `m2("texture") == 0xF011157A`, `m2("model") == 0x5B724250`.
-fn pandemic_hash_m2(text: &str) -> u32 {
-    if text.is_empty() {
-        return 0;
+/// The exe's `ObjectState.SetState` / `SendDamage` with a good read of every argument: logged once per binding, nothing done.
+fn log_unported_node(address: u32, name: &str) {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static LOGGED: AtomicU8 = AtomicU8::new(0);
+    let bit = if name == "SetState" { 1 } else { 2 };
+    if LOGGED.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+        println!("[unported] 0x{address:08X} ObjectState.{name}: the object's state machine node is not reached by a script's call");
     }
-    let mut h = FNV1A_OFFSET_BASIS;
-    for &byte in text.as_bytes() {
-        h ^= (byte | 0x20) as u32;
-        h = h.wrapping_mul(FNV1A_PRIME);
-    }
-    h ^= 0x2A;
-    h.wrapping_mul(FNV1A_PRIME)
 }
 
 /// The exe's `ObjectState.StartEmitter` / `StopEmitter` with handle arguments: logged once per binding, nothing done.
@@ -68,26 +65,39 @@ pub const REQUIRED: &[Required] = &[
 pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let mut b = NsBuilder::new(lua)?;
 
-    // Pure hash — fully faithful.
-    b.real("GetStringHash", lua.create_function(|_, s: String| Ok(pandemic_hash_m2(&s) as i64))?)?;
+    // `0x5D3180`: the string argument's hash (`0x59FB00` → `0x824270`) as a lightuserdata (type word 2,
+    // `0x5D31E2`); an absent argument or a hash of 0 (the empty string, `0x59FB35..0x59FB3F`) answers nil
+    // (`0x5D31AA..0x5D31C3`), which `Guid` pushes for 0.
+    b.real("GetStringHash", lua.create_function(|lua, v: Value| {
+        Ok(Guid(lua.coerce_string(v)?.map_or(0, |s| u64::from(mercs2_formats::hash::pandemic_hash_m2_bytes(&s.as_bytes())))))
+    })?)?;
 
     // Query — no linked object until the native state machine is backed. `Guid::NONE` pushes nil, so
     // the callers' `if not uLink then` stays authentic, and when this gains a body the return type is
     // already the lightuserdata handle the scripts type-check.
     b.real("GetLinkGuid", lua.create_function(|_, _: MultiValue| Ok(Guid::NONE))?)?;
 
-    // SendDamage(target, amount) → apply damage to the target's health (returns whether it died).
-    let h = host.clone();
-    b.real("SendDamage", lua.create_function(move |_, (target, amount, _rest): (Guid, f32, MultiValue)| {
-        Ok(h.borrow_mut().object_send_damage(target.raw(), amount))
+    // `0x5D2BE0` `SendDamage(guid, nodeHash, damage)`: the guid is read by `0x59FF50` (a lightuserdata), the node as a
+    // hash (`0x5A0000`), the damage as a number (`0x59F780`); a bad read of any of them answers one nil and does
+    // nothing (`0x5D2BEF..0x5D2C0F`, `0x4B2A50`). With all three good the exe damages the node (`0x4D2580`), which the
+    // port does not reach.
+    b.real("SendDamage", lua.create_function(|_, (target, node, damage): (Value, Value, Value)| {
+        let good = matches!(target, Value::LightUserData(_)) && hash_arg(&node).is_some() && matches!(damage, Value::Number(_));
+        if good {
+            log_unported_node(0x005D_2BE0, "SendDamage");
+        }
+        Ok(super::nil_unless(good))
     })?)?;
 
-    // State-machine state + node emitters → real host state (the emitter's particle *rendering* is a
-    // separate render pass; the active-emitter set + state name are engine state).
-    let h = host.clone();
-    b.real("SetState", lua.create_function(move |_, (guid, state): (Guid, String)| {
-        h.borrow_mut().object_sm_set_state(guid.raw(), &state);
-        Ok(())
+    // `0x5D2CE0` `SetState(guid, nodeHash, stateHash)`: the guid and both hashes read as above; a bad read answers
+    // one nil. With all three good the exe sets the node's state (`0x2908000` / `0x24EF740`), which the port does not
+    // reach.
+    b.real("SetState", lua.create_function(|_, (guid, node, state): (Value, Value, Value)| {
+        let good = matches!(guid, Value::LightUserData(_)) && hash_arg(&node).is_some() && hash_arg(&state).is_some();
+        if good {
+            log_unported_node(0x005D_2CE0, "SetState");
+        }
+        Ok(super::nil_unless(good))
     })?)?;
     let h = host.clone();
     b.real("StartEmitter", lua.create_function(move |_, (guid, node, rest): (Guid, Value, MultiValue)| {
