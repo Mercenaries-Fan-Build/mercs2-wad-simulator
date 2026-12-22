@@ -1,0 +1,48 @@
+name: "FxPlayer Stop, 0x7295B0 guard + 0x4F831E hop + 0x7295BB tail (port FxPlayer::stop)"
+function: 0x007295b0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: esi = the player. 0x7295B0: [esi+8] (the actor) null -> return (0x729611 is the tail's RET). Else a tail jump to
+# 0x4F831E, which pushes [0x245ADC0] ^ [0x665861] = 0x44F1ECC5 ^ 0x458D1C25 = 0x017CF0E0 (file bytes, PROVEN), restores ecx
+# and jumps to 0x7295BB: 0x728160(this+0xC, 0x17CF0E0) and 0x728160(this+0x10, 0x17CF0E0), which store the null name's handle
+# [0x17CF0E0] at both names (and release the old ones: a handle's count at [[old]+4] drops by one), then +0x18 / +0x20 / +0x28
+# = -2^31 (f64 [0xBD7BF0]), +0x14 = 0, +0x30 / +0x34 = -2^31 (f32 [0xB97814]), +0x38 = 0, +0x3A = 0, +0x3C = 4. +0x39 stays.
+# Globals poked: the null name as in 00728ec0.yaml (E = 0x17CF100, T = 0x17CF120, [T+4] = 16) and a second name N = 0x17CF140,
+# [N] = T2 = 0x17CF160, [T2+4] = 3, which a case puts at the old names (count 3 -> 2: no free).
+# Cases: actor null (guard returns, nothing written); actor set with old names 0, E and N.
+poke:
+  - {address: 0x017CF0E0, bytes: "00f17c01"}
+  - {address: 0x017CF100, bytes: "20f17c01"}
+  - {address: 0x017CF124, bytes: "10000000"}
+  - {address: 0x017CF140, bytes: "60f17c01"}
+  - {address: 0x017CF164, bytes: "03000000"}
+args:
+  - name: self
+    kind: inout
+    size: 64
+    reg: esi
+    fields:
+      - {name: actor, offset: 8, kind: ptr, to: actor}
+      - {name: gname, offset: 12, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: aname, offset: 16, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: anim, offset: 20, kind: int, min: 0, max: 0x7fffffff, default: 0x1000, edges: none}
+      - {name: start, offset: 24, kind: f64, min: -10, max: 50, default: 7.0, edges: none}
+      - {name: t20, offset: 32, kind: f64, min: -5, max: 5, default: 1.5, edges: none}
+      - {name: t28, offset: 40, kind: f64, min: -5, max: 5, default: -2.5, edges: none}
+      - {name: atime, offset: 48, kind: f32, min: -5, max: 5, default: 0.25, edges: none}
+      - {name: lead, offset: 52, kind: f32, min: 0, max: 5, default: 0.5, edges: none}
+      - {name: started, offset: 56, kind: u8, min: 0, max: 1, default: 1}
+      - {name: looping, offset: 57, kind: u8, min: 0, max: 1, default: 0}
+      - {name: flag3a, offset: 58, kind: u8, min: 0, max: 1, default: 1}
+      - {name: state, offset: 60, kind: int, min: -1, max: 6, default: 2, edges: bounded}
+  - {name: actor, kind: heap, size: 16}
+capture: ["out:self"]
+cases:
+  - {actor: null}
+  - {actor: null, self: {state: 3, looping: 1}}
+  - {self: {gname: 0, aname: 0}}
+  - {self: {gname: 0x017CF100, aname: 0x017CF100}}
+  - {self: {gname: 0x017CF140, aname: 0x017CF140, looping: 1}}
+  - {self: {gname: 0x017CF140, aname: 0, started: 0, flag3a: 0, state: 0}}
+generate: {seed: 3, count: 40, edges: true}
