@@ -157,7 +157,7 @@ fn fn_004ade90_command_type3() {
         let mut rec = DrawCommand { words: [0xCDCD_CDCD; 0x1D] };
         write_command_type3(fb.as_ref(), sb.as_ref(), &mm, tag, extra, &mut rec);
         let want = words(&c.outputs[3]);
-        compare_words(c.index, &rec.words[..0x1C], &want[..0x1C], snan, &[]);
+        compare_words(c.index, &rec.words, &want[..0x1D], snan, &[]);
     }
 }
 
@@ -227,7 +227,7 @@ fn compare_words(case: u32, got: &[u32], want: &[u32], snan: bool, skip: &[usize
 
 /// The record at `object_off` after the call against the port's record.
 fn compare_record(c: &mercs2_formats::fn_vectors::Case, window: &[u8], object_off: usize, got: &DrawCommand, snan: bool, skip: &[usize]) {
-    compare_words(c.index, &got.words[..0x1C], &win_words(window, object_off, object_off, 0x1C), snan, skip);
+    compare_words(c.index, &got.words, &win_words(window, object_off, object_off, 0x1D), snan, skip);
 }
 
 fn bind_of(w: &[u32]) -> TextureBind {
