@@ -35,6 +35,10 @@ args:
   - {name: r6c, kind: global, address: 0x00D1EA6C, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 100, default: 9.0, edges: none}]}
 capture: ["out:timer", "mem:0x01175D2A:2", "mem:0x01175D38:4", "mem:0x00D1E63C:4", "mem:0x00D1EA6C:4", "mem:0x00DFDC98:4"]
 cases:
+  # Rows 0 and 1 are the two the harness spends resolving the VM's own slots (the handover); they are not compared. Every
+  # case below them is.
+  - {real_dt: 0.0111}
+  - {real_dt: 0.0112}
   - {}
   - {real_dt: 0.05}
   - {real_dt: 0.2}
