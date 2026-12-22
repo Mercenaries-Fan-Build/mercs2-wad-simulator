@@ -1,0 +1,45 @@
+# FUN_00860E20 `ipairsaux`, luaH_getnum (stub 0x8697E0) answers the nil object's address with its value/tag POKED to a number
+# (5.0: 0xB9228C = 0x40A00000, tag word 0xB92290 = 3): the last value is not nil, so the function returns 2. See 00860e20_nil.yaml.
+# The poke only matters to this function's reads of the stub's answer; index2adr's out-of-range answer is not reached by cases whose
+# index 2 lies on the stack.
+function: 0x00860e20
+name: fn_00860e20_val
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00b9228c, bytes: "0000a040"}
+  - {address: 0x00b92290, bytes: "03000000"}
+stubs:
+  - name: typerror
+    convention: cdecl
+    args: [{name: L, reg: eax}, {name: narg, reg: edi}, {name: tname, bytes: 8}]
+    returns: 0
+    at: 0x0085f050
+  - name: getnum
+    convention: cdecl
+    args: [{name: key, reg: eax}, {name: t, reg: esi}]
+    returns: 0x00b9228c
+    at: 0x008697e0
+args:
+  - name: L
+    kind: inout
+    size: 0x80
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x10}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+  - name: stk
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: v0, offset: 0, kind: int, default: 0x0e00a000, edges: none}
+      - {name: t0, offset: 4, kind: int, default: 5, edges: none}
+      - {name: v1, offset: 8, kind: int, default: 0, edges: none}
+      - {name: t1, offset: 12, kind: int, default: 3, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {}
+  - {stk: {v1: "0x3f800000"}}
+  - {stk: {v1: "0x40200000"}}
+  - {stk: {v1: "0xbf800000"}}
+  - {stk: {v1: "0x4f000000"}}
+  - {stk: {v1: "0x4f32d05e"}}
