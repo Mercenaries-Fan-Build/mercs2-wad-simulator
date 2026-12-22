@@ -1,0 +1,53 @@
+# 0x00618CF0: a widget's slot released by the manager (the port's `WidgetTree::release_slot`; the binder 0x005BA430 calls it).
+# Read from the exe (pc-v10, ghidra_disassemble 0x00618CF0..0x00618D47):
+#   stdcall, one stack argument: the widget W (RET 4); EDI = the manager (register). EBP and ESI are saved and restored.
+#   0x00618CF1 EBP = W; W == 0 returns at once (the port's handle is a widget: not a case).
+#   0x00618CF9 EAX = [W+0x18] the widget's id; EAX < 0 (JL) or EAX > [mgr+0x4C] (JG) skips to 0x00618D2E.
+#   0x00618D05 ESI = [[mgr+0x44] + id*4] the slot's widget; ESI == 0 skips to 0x00618D2D.
+#   0x00618D10 AL = [[ESI]+0x64]() (the vtable getter: the widget is on the draw list, byte +0x63); AL != 0 goes to 0x00618D22; AL == 0
+#              tests [ESI+0x65] (activation queued), 0 skips.
+#   0x00618D22 [mgr+0x41] = 1; AL = 1; CALL 0x00627D50 (the deactivation byte +0x64 = 1; with AL = 1 it links nothing, so the link
+#              0x0060A1A0 is stubbed and must not be called).
+#   0x00618D2E ECX = [W+0x18]; [[mgr+0x44] + id*4] = 0; [W+0x18] = -1; [mgr+0x41] = 1.
+# The vtable of every widget here is the base widget vtable's two getter slots (+0x64 -> 0x0061B030, +0x6C -> 0x0061B040).
+# Rows keep every slot holding W itself and the id inside the array (the port's handle is its slot; the exe's branches for an id
+# below 0 or above [mgr+0x4C], an empty slot and another widget's slot are not representable by the port and are not rows).
+# Cases: the widget off the draw list and not queued; on the draw list; queued; both; with each of the update bytes set; ids 0..2.
+function: 0x00618cf0
+name: fn_00618cf0_release_slot
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - {name: link, convention: cdecl, args: [], returns: 0, at: 0x0060a1a0}
+args:
+  - {name: w, kind: inout, size: 0xF0, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vt},
+      {name: id, offset: 0x18, kind: int, min: 0, max: 2, edges: bounded},
+      {name: sleep, offset: 0x21, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: active, offset: 0x63, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: deactivating, offset: 0x64, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: queued, offset: 0x65, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: no_update, offset: 0xE0, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: refs, offset: 0xE4, kind: int, min: 0, max: 3, edges: bounded},
+      {name: on_list, offset: 0xE8, kind: u8, min: 0, max: 1, edges: bounded}]}
+  - {name: mgr, kind: inout, size: 0x50, reg: edi, fields: [
+      {name: request, offset: 0x41, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: slots, offset: 0x44, kind: ptr, to: slots},
+      {name: cap, offset: 0x4C, kind: int, min: 3, max: 3, edges: bounded}]}
+  - {name: slots, kind: heap, size: 0x20, fields: [
+      {name: s0, offset: 0, kind: ptr, to: w},
+      {name: s1, offset: 4, kind: ptr, to: w},
+      {name: s2, offset: 8, kind: ptr, to: w}]}
+  - {name: vt, kind: heap, size: 0x70, fields: [
+      {name: s64, offset: 0x64, kind: int, min: 0x0061B030, max: 0x0061B030, edges: bounded},
+      {name: s6c, offset: 0x6C, kind: int, min: 0x0061B040, max: 0x0061B040, edges: bounded}]}
+capture: ["out:w", "out:mgr", "out:slots", calls]
+cases:
+  - {w: {id: 0, active: 0, queued: 0, deactivating: 0}, mgr: {request: 0}}
+  - {w: {id: 1, active: 1, queued: 0, deactivating: 0, refs: 1}, mgr: {request: 0}}
+  - {w: {id: 2, active: 0, queued: 1, deactivating: 0, refs: 0}, mgr: {request: 0}}
+  - {w: {id: 1, active: 1, queued: 1, deactivating: 1, refs: 2, on_list: 1}, mgr: {request: 1}}
+  - {w: {id: 0, active: 1, queued: 0, deactivating: 0, refs: 2, sleep: 1, no_update: 0}, mgr: {request: 0}}
+  - {w: {id: 0, active: 1, queued: 0, deactivating: 0, refs: 2, sleep: 0, no_update: 1}, mgr: {request: 0}}
+generate: {seed: 51, count: 100, edges: true}
