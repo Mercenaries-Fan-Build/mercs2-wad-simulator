@@ -1,0 +1,15 @@
+# The copy of the sense block (PC v1.0, `0x00572F10`), plain `ret`, registers: EAX = the destination (the agent's block at
+# +0x167C), ECX = the source (the mind runner's local copy, `0x572B51`). 0xA4 bytes: eight slots of 0x14 bytes (three floats, a
+# float, a byte at +0x10; the three bytes after it are not copied) and a float at +0xA0. Every float goes through the x87
+# (`FLD`/`FSTP`), every byte through `MOVZX`/`MOV`. The source is not written.
+# Branches: none. The three padding bytes after each slot's byte are kept in the destination (raw random buffers, so a source
+# padding byte that differs from the destination's shows it).
+function: 0x00572f10
+name: fn_00572f10
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - {name: dst, kind: inout, reg: eax, size: 0xA4}
+  - {name: src, kind: in, reg: ecx, size: 0xA4}
+capture: ["out:dst"]
+generate: {seed: 5729, count: 200}
