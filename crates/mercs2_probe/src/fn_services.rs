@@ -26,6 +26,26 @@
 //! slots: auto                        # SecuROM slots filled from the census and the dump
 //! ```
 //!
+//! # Also
+//!
+//! * `imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange,
+//!   InterlockedExchangeAdd, InterlockedCompareExchange]`: models `auto` leaves out (a vectors file already in a port's tests ends rows
+//!   `left` at them), so a spec names them. They need the dump. `GetModuleHandleA(NULL)` is the exe's base, `GetModuleHandleA(name)` the base the
+//!   dump's module list gives (`.dll` appended to a name with no extension; a module the process did not have answers 0 and
+//!   `ERROR_MOD_NOT_FOUND`), `GetProcAddress(module, name or ordinal)` the address the module's export table in the dump gives, a forwarded
+//!   export answered with the target's address (`kernel32!DecodePointer` is `ntdll!RtlDecodePointer`); a module base that is not in the list, or
+//!   a table or forward target the dump did not capture, ends the row. The names the models cover are also placed at the dump's `kernel32.dll`
+//!   export addresses, since a program that found a function by name calls that address. The `Interlocked*` models are exact; they also
+//!   reach the data of the mapped libraries.
+//!   A call into code the spec did not map (`libraries:`) ends the row `left` at its address, as before: the C runtime's `_decode_pointer` runs
+//!   `ntdll!RtlDecodePointer` as ntdll's own code (`libraries: [msvcr80.dll, ntdll.dll]`), with the process cookie the dump holds in ntdll's cache.
+//! * `stubs:` recording stubs and `kind: dump`, `kind: ptr` arguments, buffer names in `thread:` words: [`crate::fn_vectors`].
+//! * allocator `op: grow` (0x88CF20, the array grow): `{at: 0x0088CF20, op: grow, ptr: "stack:0", size: "stack:1"}`; `ptr` is the record
+//!   `{data@0, count@4, flags@8}`, `size` the element size. It allocates `max(1, 2*count)` elements, copies `count` elements, returns the old data to the pool when
+//!   bit 31 of `flags` is clear (a record whose data is not a live block of the allocator ends the row), and stores the new data and
+//!   `flags = (flags & 0x40000000) | new capacity`. The new block is zero; `eax` is left as it was (the exe's is whatever its last call returned).
+//!   The fastcall pool free (0x72DFD0, the block in `eax`) is `{at: 0x0072DFD0, op: free, ptr: eax}`.
+//!
 //! # Imports
 //!
 //! The exe calls Windows and the C runtime through its import address table. For one function run alone most
@@ -101,6 +121,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 pub use mercs2_formats::fn_vectors::{Mark, MarkKind};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use unicorn_engine::{RegisterX86, Unicorn};
 
 use crate::fn_vectors::Num;
@@ -111,6 +132,10 @@ pub const TLS_BLOCK: u32 = 0x0D10_2000;
 /// The harness's `FlsGetValue`: the address a library finds by name at run time (the C runtime caches it in a TLS slot).
 pub const FLS_GET_VALUE: u32 = 0x0D10_4000;
 pub const GDT_BASE: u32 = 0x0D11_0000;
+/// Where a recording stub with no `at` is: `STUB_AUTO_BASE + 0x10 * its position in the spec's list`.
+pub const STUB_AUTO_BASE: u32 = 0x0D20_0000;
+/// Address ranges the harness keeps for itself; a `kind: dump` range may not overlap them.
+pub const RESERVED: [(u32, u32); 3] = [(HEAP_BASE, HEAP_BASE + HEAP_SIZE), (0x0D00_0000, 0x0D30_0000), (0x0E00_0000, 0x1000_0000)];
 pub const HEAP_BASE: u32 = 0x0C00_0000;
 pub const HEAP_SIZE: u32 = 0x0010_0000;
 const TLS_SLOTS: usize = 64;
@@ -180,6 +205,50 @@ pub struct ServiceKeys {
     pub libraries: Option<Vec<String>>,
     pub slots: Option<SlotsSpec>,
     pub dump: Option<String>,
+    pub stubs: Option<Vec<StubSpec>>,
+    /// The `kind: dump` arguments of the spec; set by the spec reader, not written in YAML.
+    #[serde(skip)]
+    pub dump_maps: Vec<DumpMapReq>,
+}
+
+/// A recording stub: code the function calls that writes down each call's arguments and answers with a value the spec gives.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct StubSpec {
+    pub name: String,
+    /// Where the stub is. Absent: `STUB_AUTO_BASE + 0x10 * its position in the list`.
+    pub at: Option<Num>,
+    pub convention: String,
+    /// Bytes the stub pops; absent: 0 for `cdecl`, the stack arguments for the others.
+    pub pops: Option<u32>,
+    #[serde(default)]
+    pub args: Vec<StubArgSpec>,
+    /// The value in `eax` on return: one number for every call, or a list taken one per call (a call past the end of the list ends the row).
+    pub returns: Option<ReturnsSpec>,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct StubArgSpec {
+    pub name: String,
+    pub reg: Option<String>,
+    /// The argument is a pointer: also record this many bytes behind it.
+    pub bytes: Option<u32>,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum ReturnsSpec {
+    Many(Vec<Num>),
+    One(Num),
+}
+
+/// A range of the dump the spec maps at its original addresses (resolved from a `kind: dump` argument).
+#[derive(Clone, Debug)]
+pub struct DumpMapReq {
+    pub name: String,
+    pub address: u32,
+    pub size: u32,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -218,6 +287,28 @@ pub enum Model {
     Memmove,
     Strlen,
     Strncpy,
+    GetModuleHandle,
+    GetProcAddress,
+    InterlockedIncrement,
+    InterlockedDecrement,
+    InterlockedExchange,
+    InterlockedExchangeAdd,
+    InterlockedCompareExchange,
+}
+
+/// The models `imports: auto` does not include: a spec names them (`imports: [auto, GetModuleHandleA, GetProcAddress]`),
+/// because a vectors file already in a port's tests has rows that end `left` at them. They answer from the dump's module list
+/// and export tables, so they need a dump.
+pub fn opt_in_models() -> Vec<(&'static str, Model, u32)> {
+    vec![
+        ("GetModuleHandleA", Model::GetModuleHandle, 4),
+        ("GetProcAddress", Model::GetProcAddress, 8),
+        ("InterlockedIncrement", Model::InterlockedIncrement, 4),
+        ("InterlockedDecrement", Model::InterlockedDecrement, 4),
+        ("InterlockedExchange", Model::InterlockedExchange, 8),
+        ("InterlockedExchangeAdd", Model::InterlockedExchangeAdd, 8),
+        ("InterlockedCompareExchange", Model::InterlockedCompareExchange, 12),
+    ]
 }
 
 /// `(import name, model, bytes the callee pops, name of the model for the row)`.
@@ -273,6 +364,8 @@ pub enum AllocOp {
     Alloc,
     Free,
     Realloc,
+    /// The exe's array grow entry (0x88CF20): `ptr` is the record `{data, count, flags}`, `size` the element size.
+    Grow,
 }
 
 #[derive(Clone, Debug)]
@@ -308,6 +401,54 @@ pub struct Active {
     /// Entry addresses of mapped libraries, `(address, "module!name")`, noted when executed.
     pub lib_entries: HashMap<u32, String>,
     pub lib_ranges: Vec<(u32, u32)>,
+    /// Recording stubs by address.
+    pub recorders: HashMap<u32, Recorder>,
+    /// The calls the stubs received in this case, in call order.
+    pub calls: Vec<Call>,
+    /// The mapped dump ranges `[begin, end)`: memory a model may touch.
+    pub map_spans: Vec<(u64, u64)>,
+    /// The dump the loader models answer from (`GetModuleHandleA`, `GetProcAddress`).
+    pub dump: Option<&'static crate::dump::Capture>,
+}
+
+/// One argument of a recording stub.
+#[derive(Clone, Debug)]
+pub struct RecArg {
+    pub name: String,
+    pub reg: Option<RegisterX86>,
+    /// The stack slot (dword N after the return address) when the argument is not in a register.
+    pub stack: u32,
+    pub bytes: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Recorder {
+    pub index: u32,
+    pub name: String,
+    pub args: Vec<RecArg>,
+    /// The `eax` values, one per call; one value serves every call.
+    pub returns: Vec<u32>,
+    pub every_call: bool,
+}
+
+/// One recorded call: the stub's index, the return address, and each argument's word and the bytes behind it.
+#[derive(Clone, Debug)]
+pub struct Call {
+    pub stub: u32,
+    pub from: u32,
+    pub args: Vec<(u32, Vec<u8>)>,
+}
+
+impl Call {
+    /// The call as the vectors file holds it (see `mercs2_formats::fn_vectors::decode_calls`).
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.stub.to_le_bytes());
+        out.extend_from_slice(&self.from.to_le_bytes());
+        for (w, b) in &self.args {
+            out.extend_from_slice(&w.to_le_bytes());
+            out.extend_from_slice(b);
+        }
+    }
 }
 
 impl Active {
@@ -333,11 +474,16 @@ impl Active {
             slots: None,
             lib_entries: HashMap::new(),
             lib_ranges: Vec::new(),
+            recorders: HashMap::new(),
+            calls: Vec::new(),
+            map_spans: Vec::new(),
+            dump: None,
         }
     }
 
     /// Reset what a case accumulates.
     pub fn begin_case(&mut self) {
+        self.calls.clear();
         self.blocks.clear();
         self.cursor = 0;
         self.used.clear();
@@ -604,7 +750,155 @@ pub fn run_model<'a, S: SvcHost>(uc: &mut Unicorn<'a, S>, va: u32) {
                 set_eax(uc, d);
             }
         }
+        Model::GetModuleHandle => {
+            let p = arg(uc, 0);
+            let Some(cap) = uc.get_data().svc_ref().as_ref().and_then(|a| a.dump) else {
+                fault(uc, "GetModuleHandleA: no dump to answer from".into());
+                return;
+            };
+            let (answer, label) = if p == 0 {
+                (Some(uc.get_data().image_span().0), "NULL".to_string())
+            } else {
+                let Some(text) = model_cstr(uc, &name, p, 260) else { return };
+                match crate::fn_libs::module_handle(cap, &text) {
+                    Ok(h) => (h, format!("{text:?}")),
+                    Err(e) => {
+                        fault(uc, format!("GetModuleHandleA({text:?}): {e}"));
+                        return;
+                    }
+                }
+            };
+            set_last_error(uc, if answer.is_some() { None } else { Some(126) });
+            if let Some(a) = uc.get_data_mut().svc().as_mut() {
+                a.note(format!("GetModuleHandleA({label})=0x{:08x}", answer.unwrap_or(0)));
+            }
+            set_eax(uc, answer.unwrap_or(0));
+        }
+        Model::InterlockedIncrement | Model::InterlockedDecrement | Model::InterlockedExchange | Model::InterlockedExchangeAdd | Model::InterlockedCompareExchange => {
+            let p = arg(uc, 0);
+            let in_library = uc.get_data().svc_ref().as_ref().is_some_and(|a| a.lib_ranges.iter().any(|(b, e)| p >= *b && p as u64 + 4 <= *e as u64));
+            let old = if in_library {
+                match read_u32(uc, p) {
+                    Some(v) => v,
+                    None => {
+                        fault(uc, format!("{name}: read 4B unmapped 0x{p:08X}"));
+                        return;
+                    }
+                }
+            } else {
+                let Some(b) = model_read(uc, &name, p, 4) else { return };
+                u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+            };
+            let (new, ret) = match model {
+                Model::InterlockedIncrement => (old.wrapping_add(1), old.wrapping_add(1)),
+                Model::InterlockedDecrement => (old.wrapping_sub(1), old.wrapping_sub(1)),
+                Model::InterlockedExchange => (arg(uc, 1), old),
+                Model::InterlockedExchangeAdd => (old.wrapping_add(arg(uc, 1)), old),
+                _ => (if old == arg(uc, 2) { arg(uc, 1) } else { old }, old),
+            };
+            if in_library {
+                let _ = uc.mem_write(p as u64, &new.to_le_bytes());
+            } else if !model_write(uc, &name, p, &new.to_le_bytes()) {
+                return;
+            }
+            set_eax(uc, ret);
+        }
+        Model::GetProcAddress => {
+            let (h, p) = (arg(uc, 0), arg(uc, 1));
+            let Some(cap) = uc.get_data().svc_ref().as_ref().and_then(|a| a.dump) else {
+                fault(uc, "GetProcAddress: no dump to answer from".into());
+                return;
+            };
+            match crate::fn_libs::module_list(cap) {
+                Ok(list) if list.iter().any(|(_, b, _)| *b == h) => {}
+                Ok(_) => {
+                    fault(uc, format!("GetProcAddress: 0x{h:08X} is not the base of a module in the dump's module list"));
+                    return;
+                }
+                Err(e) => {
+                    fault(uc, format!("GetProcAddress: {e}"));
+                    return;
+                }
+            }
+            let (text, key_label);
+            let key = if p < 0x1_0000 {
+                key_label = format!("#{p}");
+                crate::fn_libs::ProcKey::Ordinal(p)
+            } else {
+                let Some(t) = model_cstr(uc, &name, p, 256) else { return };
+                text = t;
+                key_label = format!("{text:?}");
+                crate::fn_libs::ProcKey::Name(&text)
+            };
+            match crate::fn_libs::proc_address(cap, h, &key, 0) {
+                Ok(addr) => {
+                    set_last_error(uc, if addr.is_some() { None } else { Some(127) });
+                    if let Some(a) = uc.get_data_mut().svc().as_mut() {
+                        a.note(format!("GetProcAddress(0x{h:08x},{key_label})=0x{:08x}", addr.unwrap_or(0)));
+                    }
+                    set_eax(uc, addr.unwrap_or(0));
+                }
+                Err(e) => fault(uc, format!("GetProcAddress(0x{h:08X},{key_label}): {e}")),
+            }
+        }
     }
+}
+
+/// `SetLastError`'s effect on the thread block: a value, or (on success, `None`) the word left as it was.
+fn set_last_error<S>(uc: &mut Unicorn<S>, v: Option<u32>) {
+    if let Some(v) = v {
+        let _ = uc.mem_write((TEB_BASE + TEB_LAST_ERROR) as u64, &v.to_le_bytes());
+    }
+}
+
+/// A NUL-terminated string a model reads out of the case's memory; a fault ends the case.
+fn model_cstr<'a, S: SvcHost>(uc: &mut Unicorn<'a, S>, name: &str, at: u32, max: u32) -> Option<String> {
+    let mut out = Vec::new();
+    for i in 0..max {
+        let p = at.wrapping_add(i);
+        // the loader models read names out of the case's memory, and out of the modules the spec mapped (the C runtime passes its own `"KERNEL32.DLL"`)
+        let in_library = uc.get_data().svc_ref().as_ref().is_some_and(|a| a.lib_ranges.iter().any(|(b, e)| p >= *b && p < *e));
+        let b = if in_library {
+            match uc.mem_read_as_vec(p as u64, 1) {
+                Ok(b) => b,
+                Err(_) => {
+                    fault(uc, format!("{name}: read 1B unmapped 0x{p:08X} (a page of the library the dump did not capture)"));
+                    return None;
+                }
+            }
+        } else {
+            model_read(uc, name, p, 1)?
+        };
+        if b[0] == 0 {
+            return Some(String::from_utf8_lossy(&out).into_owned());
+        }
+        out.push(b[0]);
+    }
+    fault(uc, format!("{name}: no terminator within {max} bytes at 0x{at:08X}"));
+    None
+}
+
+/// A zeroed bump block of `size` bytes; a full pool ends the case.
+fn alloc_block<'a, S: SvcHost>(uc: &mut Unicorn<'a, S>, label: &str, size: u32) -> Option<u32> {
+    let block = {
+        let a = uc.get_data_mut().svc().as_mut().expect("services");
+        let at = (a.cursor + 15) & !15;
+        // 0x10 bytes of unmapped-by-rule gap after each block
+        let end = at as u64 + size as u64 + 0x10;
+        if end > HEAP_SIZE as u64 {
+            None
+        } else {
+            a.cursor = end as u32;
+            a.blocks.push(Block { addr: HEAP_BASE + at, size, live: true });
+            Some(HEAP_BASE + at)
+        }
+    };
+    let Some(block) = block else {
+        fault(uc, format!("{label}: the bump pool of {HEAP_SIZE:#x} bytes is full"));
+        return None;
+    };
+    let _ = uc.mem_write(block as u64, &vec![0u8; size as usize]);
+    Some(block)
 }
 
 /// An allocator entry point: the bump allocator's answer.
@@ -614,26 +908,45 @@ pub fn run_alloc<'a, S: SvcHost>(uc: &mut Unicorn<'a, S>, va: u32) {
     let size = entry.size.as_ref().map(|w| place(uc, w));
     let label = format!("bump@0x{va:08X}");
     match entry.op {
+        AllocOp::Grow => {
+            let (s, elem) = (ptr.unwrap_or(0), size.unwrap_or(0));
+            let Some(head) = model_read(uc, &label, s, 12) else { return };
+            let word = |i: usize| u32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]);
+            let (data, count, flags) = (word(0), word(4), word(8));
+            let new_cap = if count != 0 { count.wrapping_mul(2) } else { 1 };
+            let Some(block) = alloc_block(uc, &label, new_cap.wrapping_mul(elem)) else { return };
+            let keep = count.wrapping_mul(elem);
+            if keep != 0 {
+                let Some(old) = model_read(uc, &label, data, keep) else { return };
+                if !model_write(uc, &label, block, &old) {
+                    return;
+                }
+            }
+            // a record whose top bit is clear owns its data: the exe returns the old block to the pool
+            if (flags as i32) >= 0 && data != 0 {
+                let live = uc.get_data().svc_ref().as_ref().is_some_and(|a| a.blocks.iter().any(|b| b.addr == data && b.live));
+                if !live {
+                    fault(uc, format!("{label}: the record at 0x{s:08X} owns its data (bit 31 clear) but 0x{data:08X} is not a live block"));
+                    return;
+                }
+                if let Some(a) = uc.get_data_mut().svc().as_mut() {
+                    if let Some(b) = a.blocks.iter_mut().find(|b| b.addr == data) {
+                        b.live = false;
+                    }
+                }
+            }
+            if !model_write(uc, &label, s, &block.to_le_bytes()) || !model_write(uc, &label, s + 8, &((flags & 0x4000_0000) | new_cap).to_le_bytes()) {
+                return;
+            }
+            if let Some(a) = uc.get_data_mut().svc().as_mut() {
+                a.use_model(&label);
+                a.note(format!("block 0x{block:08X}+{}", new_cap.wrapping_mul(elem)));
+                a.note(format!("grow 0x{s:08X}: {count} -> {new_cap} elements of {elem}"));
+            }
+        }
         AllocOp::Alloc | AllocOp::Realloc => {
             let size = size.unwrap_or(0);
-            let block = {
-                let a = uc.get_data_mut().svc().as_mut().expect("services");
-                let at = (a.cursor + 15) & !15;
-                // 0x10 bytes of unmapped-by-rule gap after each block
-                let end = at as u64 + size as u64 + 0x10;
-                if end > HEAP_SIZE as u64 {
-                    None
-                } else {
-                    a.cursor = end as u32;
-                    a.blocks.push(Block { addr: HEAP_BASE + at, size, live: true });
-                    Some(HEAP_BASE + at)
-                }
-            };
-            let Some(block) = block else {
-                fault(uc, format!("{label}: the bump pool of {HEAP_SIZE:#x} bytes is full"));
-                return;
-            };
-            let _ = uc.mem_write(block as u64, &vec![0u8; size as usize]);
+            let Some(block) = alloc_block(uc, &label, size) else { return };
             if entry.op == AllocOp::Realloc {
                 let old = ptr.unwrap_or(0);
                 let found = uc.get_data().svc_ref().as_ref().and_then(|a| a.blocks.iter().find(|b| b.live && b.addr == old && b.addr != block).cloned());
@@ -676,6 +989,51 @@ pub fn run_alloc<'a, S: SvcHost>(uc: &mut Unicorn<'a, S>, va: u32) {
             set_eax(uc, 0);
         }
     }
+}
+
+/// A recording stub was called: write down its arguments (and the bytes behind the pointers the spec named), answer with
+/// the spec's value. A pointer whose bytes are not memory a model may read, or a call past the end of a `returns` list,
+/// ends the case with a fault that names the stub and the argument.
+pub fn run_recorder<'a, S: SvcHost>(uc: &mut Unicorn<'a, S>, va: u32) {
+    let Some(rec) = uc.get_data().svc_ref().as_ref().and_then(|a| a.recorders.get(&va).cloned()) else { return };
+    let esp = reg_u32(uc, RegisterX86::ESP);
+    let Some(from) = read_u32(uc, esp) else {
+        fault(uc, format!("stub {}: the return address at 0x{esp:08X} is unreadable", rec.name));
+        return;
+    };
+    let mut args = Vec::new();
+    for a in &rec.args {
+        let word = match a.reg {
+            Some(r) => reg_u32(uc, r),
+            None => match read_u32(uc, esp.wrapping_add(4 + 4 * a.stack)) {
+                Some(w) => w,
+                None => {
+                    fault(uc, format!("stub {}: argument {} is not readable on the stack", rec.name, a.name));
+                    return;
+                }
+            },
+        };
+        let bytes = if a.bytes == 0 {
+            Vec::new()
+        } else {
+            match model_read(uc, &format!("stub {} argument {}", rec.name, a.name), word, a.bytes) {
+                Some(b) => b,
+                None => return,
+            }
+        };
+        args.push((word, bytes));
+    }
+    let n = uc.get_data().svc_ref().as_ref().map_or(0, |a| a.calls.iter().filter(|c| c.stub == rec.index).count());
+    let value = if rec.every_call { rec.returns.first().copied() } else { rec.returns.get(n).copied() };
+    let Some(value) = value else {
+        fault(uc, format!("stub {}: call {} but `returns` lists {} values", rec.name, n + 1, rec.returns.len()));
+        return;
+    };
+    if let Some(a) = uc.get_data_mut().svc().as_mut() {
+        a.use_model(&format!("stub {}", rec.name));
+        a.calls.push(Call { stub: rec.index, from, args });
+    }
+    set_eax(uc, value);
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -861,11 +1219,54 @@ pub fn decode_watch<S>(uc: &Unicorn<S>, at: u32) -> Watch {
 pub enum StubKind {
     Model,
     Alloc,
+    Recorder,
+}
+
+/// A range of the dump mapped at its own addresses.
+#[derive(Clone, Debug)]
+pub struct MapData {
+    pub name: String,
+    pub address: u32,
+    pub size: u32,
+    /// Runs of captured pages `(address, bytes)`.
+    pub runs: Vec<(u32, Vec<u8>)>,
+}
+
+impl MapData {
+    /// `len` bytes at `addr` as the dump holds them; `None` when any of them is outside the range or on a page the dump did not capture.
+    pub fn bytes_at(&self, addr: u32, len: u32) -> Option<Vec<u8>> {
+        if addr < self.address || addr as u64 + len as u64 > self.address as u64 + self.size as u64 {
+            return None;
+        }
+        let (a, e) = (addr as u64, addr as u64 + len as u64);
+        let (va, bytes) = self.runs.iter().find(|(va, b)| a >= *va as u64 && e <= *va as u64 + b.len() as u64)?;
+        let o = (a - *va as u64) as usize;
+        Some(bytes[o..o + len as usize].to_vec())
+    }
+}
+
+/// A thread-block word a spec names by buffer: which table, its index, the buffer, bytes into it.
+#[derive(Clone, Debug)]
+pub struct NamedWord {
+    pub table: ThreadTable,
+    pub index: u32,
+    pub name: String,
+    pub add: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadTable {
+    TlsSlot,
+    TlsArray,
+    Teb,
+    Fls,
 }
 
 /// Everything a machine needs to run the spec's services.
 pub struct Services {
     pub active: Active,
+    pub dump_maps: Vec<MapData>,
+    pub named: Vec<NamedWord>,
     /// `(address, code, kind)`: a `ret` where the call lands, and the hook that runs before it.
     pub stubs: Vec<(u32, Vec<u8>, StubKind)>,
     pub libs: Vec<std::rc::Rc<crate::fn_libs::LoadedLib>>,
@@ -910,35 +1311,176 @@ fn place_of(s: &str) -> Result<Where, String> {
     }))
 }
 
-fn word_or_block(n: &Num) -> Result<u32, String> {
-    match n {
-        Num::Str(s) if s == "block" => Ok(TLS_BLOCK),
-        Num::Str(s) if s == "fls_get_value" => Ok(FLS_GET_VALUE),
-        other => num(other),
+/// A thread-block word of a spec: a number, one of the harness's own addresses (`block`, `fls_get_value`), or the address
+/// of a buffer of the spec (`name`, or `name+N` for N bytes into it), which is placed per case.
+enum ThreadWord {
+    Word(u32),
+    Buffer(String, u32),
+}
+
+fn thread_word(n: &Num) -> Result<ThreadWord, String> {
+    let Num::Str(s) = n else { return num(n).map(ThreadWord::Word) };
+    match s.as_str() {
+        "block" => return Ok(ThreadWord::Word(TLS_BLOCK)),
+        "fls_get_value" => return Ok(ThreadWord::Word(FLS_GET_VALUE)),
+        _ => {}
+    }
+    if let Ok(v) = n.get() {
+        return Ok(ThreadWord::Word(v as u32));
+    }
+    let (name, add) = match s.split_once('+') {
+        Some((name, add)) => (name.trim(), parse_add(add.trim()).ok_or_else(|| format!("thread word {s:?}: `+N` wants a number"))?),
+        None => (s.trim(), 0),
+    };
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(format!("thread word {s:?}: a number, `block`, `fls_get_value` or the name of a buffer (`name` or `name+N`)"));
+    }
+    Ok(ThreadWord::Buffer(name.to_string(), add))
+}
+
+fn parse_add(s: &str) -> Option<u32> {
+    match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        Some(h) => u32::from_str_radix(h, 16).ok(),
+        None => s.parse().ok(),
     }
 }
 
-/// The services a spec asks for, `None` when it names none.
-pub fn build(keys: &ServiceKeys, facts: &ImageFacts, ctx: &Ctx) -> Result<Option<Services>, String> {
-    let any = keys.imports.is_some() || keys.win32.is_some() || keys.thread.is_some() || keys.allocator.is_some() || keys.libraries.is_some() || keys.slots.is_some();
-    if !any {
-        return Ok(None);
-    }
-    let table = model_table();
-    let wanted: BTreeSet<&'static str> = match &keys.imports {
+fn all_models() -> Vec<(&'static str, Model, u32)> {
+    model_table().into_iter().chain(opt_in_models()).collect()
+}
+
+/// The models a spec's `imports` key asks for: `auto` is the core table, a list names models (and may include `auto`).
+fn wanted_models(keys: &ServiceKeys) -> Result<BTreeSet<&'static str>, String> {
+    let auto_table = model_table();
+    let table = all_models();
+    Ok(match &keys.imports {
         None => BTreeSet::new(),
-        Some(ImportsSpec::Word(w)) if w == "auto" => table.iter().map(|t| t.0).collect(),
+        Some(ImportsSpec::Word(w)) if w == "auto" => auto_table.iter().map(|t| t.0).collect(),
         Some(ImportsSpec::Word(w)) => return Err(format!("imports: {w:?}: `auto` or a list of import names")),
         Some(ImportsSpec::List(names)) => {
             let mut out = BTreeSet::new();
             for n in names {
-                let t = table.iter().find(|t| t.0 == n).ok_or_else(|| format!("imports: no model for {n:?}; models: {}", table.iter().map(|t| t.0).collect::<Vec<_>>().join(", ")))?;
+                if n == "auto" {
+                    out.extend(auto_table.iter().map(|t| t.0));
+                    continue;
+                }
+                let t = table.iter().find(|t| t.0 == n).ok_or_else(|| format!("imports: no model for {n:?}; models: auto, {}", table.iter().map(|t| t.0).collect::<Vec<_>>().join(", ")))?;
                 out.insert(t.0);
             }
             out
         }
+    })
+}
+
+/// What `fn-spec`'s discovery tracer runs in place of the calls a spec's services answer: `(address, code)` pairs, a `ret n`
+/// (after `xor eax,eax`, or `mov eax, DISCOVERY_SCRATCH` for the calls that answer with a pointer: `TlsGetValue`, `FlsGetValue`, the
+/// allocator entries) at the import's address in the exe's own table. The tracer only names the inputs a function reads; the cases are
+/// found and every row run on the machine with the real models, so what these stubs return decides which inputs are named, never a row.
+pub fn discovery_stubs(keys: &ServiceKeys, imports: &[(u32, u32, String)]) -> Result<Vec<(u32, Vec<u8>, String)>, String> {
+    let wanted = wanted_models(keys)?;
+    let table = all_models();
+    let ret = |pointer: bool, pops: u32| {
+        let mut code = if pointer { vec![0xB8, 0x00, 0x00, 0x00, 0x0C] } else { vec![0x33, 0xC0] };
+        code.extend(if pops == 0 { vec![0xC3] } else { vec![0xC2, pops as u8, 0x00] });
+        code
     };
-    let mut svc = Services { active: Active::new(), stubs: Vec::new(), libs: Vec::new(), iat_pokes: Vec::new(), extra_imports: Vec::new(), replace_imports: false, slot_region: None, header: Vec::new() };
+    let mut out: BTreeMap<u32, (Vec<u8>, String)> = BTreeMap::new();
+    let libs: Vec<String> = keys.libraries.iter().flatten().map(|l| l.to_ascii_lowercase()).collect();
+    for (_, value, name) in imports {
+        if *value == 0 {
+            continue;
+        }
+        let bare = bare_name(name);
+        if let Some((_, m, pops)) = table.iter().find(|t| t.0 == bare && wanted.contains(t.0)) {
+            out.entry(*value).or_insert_with(|| (ret(matches!(m, Model::TlsGet | Model::FlsGet), *pops), name.clone()));
+        } else if name.split('!').next().is_some_and(|dll| libs.iter().any(|l| l.eq_ignore_ascii_case(dll)) && dll.to_ascii_lowercase().starts_with("msvcr")) {
+            // the C runtime's functions are cdecl: they pop nothing
+            out.entry(*value).or_insert_with(|| (ret(false, 0), name.clone()));
+        }
+    }
+    for e in keys.allocator.iter().flat_map(|a| a.entries.iter()) {
+        let at = num(&e.at)?;
+        out.insert(at, (ret(true, e.pops.unwrap_or(0)), format!("allocator entry 0x{at:08x}")));
+    }
+    for (i, s) in keys.stubs.iter().flatten().enumerate() {
+        let (_, pops) = recorder_of(s, i as u32)?;
+        out.insert(stub_address(s, i)?, (ret(false, pops), format!("stub {}", s.name)));
+    }
+    Ok(out.into_iter().map(|(a, (c, n))| (a, c, n)).collect())
+}
+
+/// Where recording stub number `index` of the spec's list is.
+pub fn stub_address(s: &StubSpec, index: usize) -> Result<u32, String> {
+    match &s.at {
+        Some(n) => num(n),
+        None => Ok(STUB_AUTO_BASE + 0x10 * index as u32),
+    }
+}
+
+/// The recorder a stub spec describes, and the bytes its `ret n` pops.
+fn recorder_of(s: &StubSpec, index: u32) -> Result<(Recorder, u32), String> {
+    if s.name.is_empty() || !s.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(format!("stub name {:?}: letters, digits and `_`", s.name));
+    }
+    let conv = s.convention.as_str();
+    if !["cdecl", "stdcall", "thiscall", "fastcall"].contains(&conv) {
+        return Err(format!("stub {}: no convention {conv:?} (cdecl, stdcall, thiscall, fastcall)", s.name));
+    }
+    let mut free: Vec<RegisterX86> = match conv {
+        "thiscall" => vec![RegisterX86::ECX],
+        "fastcall" => vec![RegisterX86::ECX, RegisterX86::EDX],
+        _ => vec![],
+    };
+    let explicit: Vec<RegisterX86> = s.args.iter().filter_map(|a| a.reg.as_deref()).map(|r| place_of(r).and_then(|w| if let Where::Reg(r) = w { Ok(r) } else { Err("a register".to_string()) })).collect::<Result<_, _>>().map_err(|e| format!("stub {}: {e}", s.name))?;
+    free.retain(|r| !explicit.contains(r));
+    let mut free = free.into_iter();
+    let mut stack = 0u32;
+    let mut args = Vec::new();
+    for a in &s.args {
+        if a.name.is_empty() || !a.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || s.args.iter().filter(|b| b.name == a.name).count() != 1 {
+            return Err(format!("stub {}: argument name {:?} is empty, not letters/digits/`_`, or repeated", s.name, a.name));
+        }
+        let reg = match a.reg.as_deref() {
+            Some(r) => match place_of(r)? {
+                Where::Reg(r) => Some(r),
+                Where::Stack(_) => return Err(format!("stub {}: argument {}: reg is a register name", s.name, a.name)),
+            },
+            None => free.next(),
+        };
+        let slot = stack;
+        if reg.is_none() {
+            stack += 1;
+        }
+        args.push(RecArg { name: a.name.clone(), reg, stack: slot, bytes: a.bytes.unwrap_or(0) });
+    }
+    let pops = s.pops.unwrap_or(if conv == "cdecl" { 0 } else { 4 * stack });
+    if pops > 255 {
+        return Err(format!("stub {}: pops {pops} does not fit `ret n`'s one-byte form used here", s.name));
+    }
+    let (returns, every_call) = match &s.returns {
+        None => return Err(format!("stub {}: `returns` is required (a number, or a list with one value per call)", s.name)),
+        Some(ReturnsSpec::One(n)) => (vec![num(n)?], true),
+        Some(ReturnsSpec::Many(v)) => (v.iter().map(num).collect::<Result<Vec<_>, _>>()?, false),
+    };
+    Ok((Recorder { index, name: s.name.clone(), args, returns, every_call }, pops))
+}
+
+/// The services a spec asks for, `None` when it names none.
+pub fn build(keys: &ServiceKeys, facts: &ImageFacts, ctx: &Ctx) -> Result<Option<Services>, String> {
+    let any = keys.imports.is_some()
+        || keys.win32.is_some()
+        || keys.thread.is_some()
+        || keys.allocator.is_some()
+        || keys.libraries.is_some()
+        || keys.slots.is_some()
+        || keys.stubs.is_some()
+        || !keys.dump_maps.is_empty();
+    if !any {
+        return Ok(None);
+    }
+    let table = all_models();
+    let wanted = wanted_models(keys)?;
+    let mut svc = Services { active: Active::new(), dump_maps: Vec::new(), named: Vec::new(), stubs: Vec::new(), libs: Vec::new(), iat_pokes: Vec::new(), extra_imports: Vec::new(), replace_imports: false, slot_region: None, header: Vec::new() };
     let a = &mut svc.active;
     if let Some(w) = &keys.win32 {
         if let Some(v) = &w.qpc {
@@ -955,25 +1497,48 @@ pub fn build(keys: &ServiceKeys, facts: &ImageFacts, ctx: &Ctx) -> Result<Option
         }
     }
     a.has_thread = keys.thread.is_some() || !wanted.is_empty();
+    let mut named: Vec<NamedWord> = Vec::new();
     if let Some(t) = &keys.thread {
         for (i, v) in &t.tls_slots {
-            *a.tls_slots.get_mut(*i as usize).ok_or_else(|| format!("thread.tls_slots: slot {i} of {TLS_SLOTS}"))? = word_or_block(v)?;
+            let slot = a.tls_slots.get_mut(*i as usize).ok_or_else(|| format!("thread.tls_slots: slot {i} of {TLS_SLOTS}"))?;
+            match thread_word(v)? {
+                ThreadWord::Word(w) => *slot = w,
+                ThreadWord::Buffer(name, add) => named.push(NamedWord { table: ThreadTable::TlsSlot, index: *i, name, add }),
+            }
         }
         for (i, v) in &t.tls_array {
-            *a.tls_array.get_mut(*i as usize).ok_or_else(|| format!("thread.tls_array: index {i} of {TLS_SLOTS}"))? = word_or_block(v)?;
+            let slot = a.tls_array.get_mut(*i as usize).ok_or_else(|| format!("thread.tls_array: index {i} of {TLS_SLOTS}"))?;
+            match thread_word(v)? {
+                ThreadWord::Word(w) => *slot = w,
+                ThreadWord::Buffer(name, add) => named.push(NamedWord { table: ThreadTable::TlsArray, index: *i, name, add }),
+            }
         }
         for (o, v) in &t.teb {
             if *o as usize + 4 > 0x1000 || o % 4 != 0 {
                 return Err(format!("thread.teb: offset 0x{o:x} is not a dword of the first page"));
             }
-            a.teb_words.insert(*o, word_or_block(v)?);
+            match thread_word(v)? {
+                ThreadWord::Word(w) => {
+                    a.teb_words.insert(*o, w);
+                }
+                ThreadWord::Buffer(name, add) => named.push(NamedWord { table: ThreadTable::Teb, index: *o, name, add }),
+            }
         }
         for (i, v) in &t.fls {
-            *a.fls.get_mut(*i as usize).ok_or_else(|| format!("thread.fls: index {i} of {TLS_SLOTS}"))? = word_or_block(v)?;
+            let slot = a.fls.get_mut(*i as usize).ok_or_else(|| format!("thread.fls: index {i} of {TLS_SLOTS}"))?;
+            match thread_word(v)? {
+                ThreadWord::Word(w) => *slot = w,
+                ThreadWord::Buffer(name, add) => named.push(NamedWord { table: ThreadTable::Fls, index: *i, name, add }),
+            }
         }
     }
+    svc.named = named;
     // libraries (from the dump) and the exe's import table of that run
     let dump_path = keys.dump.as_ref().map(|d| ctx.spec_dir.join(d)).or_else(|| ctx.dump.map(|p| p.to_path_buf()));
+    if wanted.contains("GetModuleHandleA") || wanted.contains("GetProcAddress") {
+        let path = dump_path.as_deref().ok_or("imports: GetModuleHandleA and GetProcAddress answer from the dump's module list and export tables: give --dump <file> or dump: in the spec")?;
+        svc.active.dump = Some(crate::fn_libs::capture(path)?);
+    }
     // the import table's descriptors that SecuROM's section carries are not the exe's own slots: slots must be aligned and outside it
     let mut import_values: Vec<(u32, u32, String)> = facts.imports.iter().filter(|(s, _, _)| s % 4 == 0 && !facts.securom.is_some_and(|(b, e)| *s >= b && *s < e)).cloned().collect();
     if let Some(names) = &keys.libraries {
@@ -992,6 +1557,64 @@ pub fn build(keys: &ServiceKeys, facts: &ImageFacts, ctx: &Ctx) -> Result<Option
         }
         svc.replace_imports = true;
         svc.extra_imports.extend(import_values.iter().map(|(_, v, n)| (*v, n.clone())));
+    }
+    // ranges of the dump mapped at their original addresses
+    if !keys.dump_maps.is_empty() {
+        let path = dump_path.as_deref().ok_or("a `kind: dump` argument needs a dump: give --dump <file> or dump: in the spec")?;
+        let cap = crate::fn_libs::capture(path)?;
+        let mem = cap.mem()?;
+        for (i, m) in keys.dump_maps.iter().enumerate() {
+            let (b, e) = (m.address as u64, m.address as u64 + m.size as u64);
+            if m.size == 0 || e > 1 << 32 {
+                return Err(format!("dump range {}: 0x{:08X}+0x{:X} is empty or past 4 GiB", m.name, m.address, m.size));
+            }
+            for (rb, re) in RESERVED {
+                if b < re as u64 && (rb as u64) < e {
+                    return Err(format!("dump range {}: 0x{:08X}..0x{e:08X} overlaps 0x{rb:08X}..0x{re:08X}, which the harness keeps for its pool, stack, thread block, allocator and stubs", m.name, m.address));
+                }
+            }
+            for o in &keys.dump_maps[..i] {
+                if b < o.address as u64 + o.size as u64 && (o.address as u64) < e {
+                    return Err(format!("dump ranges {} and {} overlap", o.name, m.name));
+                }
+            }
+            let mut runs: Vec<(u32, Vec<u8>)> = Vec::new();
+            let mut missing = 0usize;
+            let mut sha = Sha256::new();
+            let mut page = m.address & !0xFFF;
+            while (page as u64) < e {
+                match mem.read(page, 0x1000) {
+                    Ok(bytes) => {
+                        sha.update(page.to_le_bytes());
+                        sha.update(&bytes);
+                        match runs.last_mut() {
+                            Some((va, v)) if *va + v.len() as u32 == page => v.extend_from_slice(&bytes),
+                            _ => runs.push((page, bytes)),
+                        }
+                    }
+                    Err(_) => missing += 1,
+                }
+                page = match page.checked_add(0x1000) {
+                    Some(p) => p,
+                    None => break,
+                };
+            }
+            if runs.is_empty() {
+                return Err(format!("dump range {}: the dump captured none of 0x{:08X}+0x{:X}", m.name, m.address, m.size));
+            }
+            svc.header.push(format!(
+                "dump_map: {} address=0x{:08x} size=0x{:x} sha256={:x} pages_not_captured={} dump={} dump_sha256={}",
+                m.name,
+                m.address,
+                m.size,
+                sha.finalize(),
+                missing,
+                crate::fn_libs::dump_label(&cap.path),
+                cap.sha256
+            ));
+            svc.active.map_spans.push((b, e));
+            svc.dump_maps.push(MapData { name: m.name.clone(), address: m.address, size: m.size, runs });
+        }
     }
     let in_lib = |v: u32| svc.libs.iter().any(|l| v >= l.base && v < l.base + l.size);
     let mut stubs: BTreeMap<u32, (Vec<u8>, StubKind)> = BTreeMap::new();
@@ -1019,6 +1642,21 @@ pub fn build(keys: &ServiceKeys, facts: &ImageFacts, ctx: &Ctx) -> Result<Option
             add(*v, n, &mut svc.active);
         }
     }
+    // a program that finds a function by name (`GetProcAddress`) calls the address the dump's export table gives: the models' names are also placed there
+    if let Some(cap) = svc.active.dump {
+        if let Some(k32) = crate::fn_libs::module_handle(cap, "kernel32.dll")? {
+            for (n, _, _) in &table {
+                if !wanted.contains(n) {
+                    continue;
+                }
+                if let Some(addr) = crate::fn_libs::proc_address(cap, k32, &crate::fn_libs::ProcKey::Name(n), 0)? {
+                    if !svc.libs.iter().any(|l| addr >= l.base && addr < l.base + l.size) {
+                        add(addr, &format!("kernel32.dll!{n}"), &mut svc.active);
+                    }
+                }
+            }
+        }
+    }
     for l in &svc.libs {
         models.push(format!("{}=library", l.name));
     }
@@ -1040,14 +1678,15 @@ pub fn build(keys: &ServiceKeys, facts: &ImageFacts, ctx: &Ctx) -> Result<Option
                 "alloc" => AllocOp::Alloc,
                 "free" => AllocOp::Free,
                 "realloc" => AllocOp::Realloc,
-                other => return Err(format!("allocator entry 0x{at:08x}: op {other:?}: alloc, free or realloc")),
+                "grow" => AllocOp::Grow,
+                other => return Err(format!("allocator entry 0x{at:08x}: op {other:?}: alloc, free, realloc or grow")),
             };
             let size = e.size.as_deref().map(place_of).transpose()?;
             let ptr = e.ptr.as_deref().map(place_of).transpose()?;
-            if matches!(op, AllocOp::Alloc | AllocOp::Realloc) && size.is_none() {
+            if matches!(op, AllocOp::Alloc | AllocOp::Realloc | AllocOp::Grow) && size.is_none() {
                 return Err(format!("allocator entry 0x{at:08x}: {} needs size", e.op));
             }
-            if matches!(op, AllocOp::Free | AllocOp::Realloc) && ptr.is_none() {
+            if matches!(op, AllocOp::Free | AllocOp::Realloc | AllocOp::Grow) && ptr.is_none() {
                 return Err(format!("allocator entry 0x{at:08x}: {} needs ptr", e.op));
             }
             let pops = e.pops.unwrap_or(0);
@@ -1057,6 +1696,24 @@ pub fn build(keys: &ServiceKeys, facts: &ImageFacts, ctx: &Ctx) -> Result<Option
             svc.active.entries.insert(at, AllocEntry { op, size, ptr });
             models.push(format!("0x{at:08x}=bump-{}", e.op));
         }
+    }
+    // recording stubs
+    for (i, s) in keys.stubs.iter().flatten().enumerate() {
+        if keys.stubs.iter().flatten().take(i).any(|o| o.name == s.name) {
+            return Err(format!("two stubs are named {:?}", s.name));
+        }
+        let at = stub_address(s, i)?;
+        let (rec, pops) = recorder_of(s, i as u32)?;
+        let code = if pops == 0 { vec![0xC3] } else { vec![0xC2, pops as u8, 0x00] };
+        if stubs.insert(at, (code, StubKind::Recorder)).is_some() || svc.active.recorders.contains_key(&at) {
+            return Err(format!("stub {}: 0x{at:08x} is already another stub's, a model's or an allocator entry's address", s.name));
+        }
+        svc.header.push(format!(
+            "stub: {i} {} at=0x{at:08x} args={}",
+            s.name,
+            rec.args.iter().map(|a| if a.bytes == 0 { format!("{}:word", a.name) } else { format!("{}:{}", a.name, a.bytes) }).collect::<Vec<_>>().join(",")
+        ));
+        svc.active.recorders.insert(at, rec);
     }
     svc.stubs = stubs.into_iter().map(|(v, (c, k))| (v, c, k)).collect();
     models.sort();
