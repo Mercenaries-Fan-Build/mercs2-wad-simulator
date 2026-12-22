@@ -384,3 +384,33 @@ fn fn_00407270_link_compact() {
     }
     assert!(snan_rows > 0, "a signalling NaN reached the copy: {snan_rows}");
 }
+
+/// `0x4A45E0`: the gradient table's byte lerp (`GradientTable::lerp`, `atmosphere.rs:136`). The exe reads `X` through
+/// `eax` and `Y` from the stack, and writes each byte to its output buffer as `(X - Y) * t + Y` in float32, clamped to
+/// [0, 1] and times 255, truncated. The port's `lerp(from, to, t)` is `(to - from) * t + from`, so `from` is the exe's `Y`
+/// and `to` its `X`. Compared over every returned case, the whole 1024-byte output. The spec fixes the two buffers' byte
+/// values (0x40 and 0xC0), so only that byte pair is compared; `t` is random over [-2, 2] with edge values, and the
+/// rows reach both clamps (for this pair `t > 1.5` clamps low, `t < -0.5` clamps high) and NaN `t`.
+#[test]
+fn fn_004a45e0_gradient_lerp() {
+    use mercs2_formats::atmosphere::GradientTable;
+
+    let v = support::load(include_str!("fn_vectors/004a45e0.vec"), "0x004a45e0");
+    let (ok, other) = support::returned(&v);
+    assert_eq!(other, 0);
+    assert_eq!(ok.len(), 55);
+    let (mut low, mut high, mut nans) = (0, 0, 0);
+    for c in ok {
+        let x: [u8; 1024] = c.inputs[0][..].try_into().expect("1024 bytes");
+        let y: [u8; 1024] = c.inputs[2][..].try_into().expect("1024 bytes");
+        let t = f32::from_bits(u32::from_le_bytes(c.inputs[3][0..4].try_into().expect("four bytes")));
+        low += usize::from(t > 1.5);
+        high += usize::from(t < -0.5);
+        nans += usize::from(t.is_nan());
+        let from = GradientTable(y);
+        let to = GradientTable(x);
+        let rust = GradientTable::lerp(&from, &to, t);
+        assert_eq!(&rust.0[..], &c.outputs[0][..], "case {}: t {t:?}", c.index);
+    }
+    assert!(low > 0 && high > 0 && nans > 0, "both clamps and a NaN t reached: {low} {high} {nans}");
+}
