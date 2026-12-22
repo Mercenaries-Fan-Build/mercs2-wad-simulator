@@ -1,0 +1,24 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00845720
+# name: 0x845720 (stack: object): the wait-queue text; slot 0x0C answers -1, slot 0x08 answers 0
+# spec_sha256: 5223ac04eb7e32b8090b0be187b56cb881250a3eee976d07aae4ac55638fe055
+# convention: stdcall
+# pops: 4
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: obj:int,obj_s:global16@0x017d0000,vt_s:global32@0x017d0100
+# captures: calls
+# cases: 1
+# stub: 0 sC at=0x0d200000 args=this:word
+# stub: 1 s8 at=0x0d200010 args=this:word
+# stub: 2 fmt at=0x009ee344 args=buf:word,f:44,a:word,b:word
+# stub_args: 0 sC unchecked no function of the image stands at 0x0d200000 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 1 s8 unchecked no function of the image stands at 0x0d200010 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 2 fmt unchecked the exe's code at 0x009ee344 does not settle it: an indirect jump at 0x009ee344: where it goes is not in the code
+# via: 0 | stub fmtx1
+# via: 0 | stub s8x1
+# via: 0 | stub sCx1
+0	returned	-	00007d01,00017d01000000000000000000000000,00000000000000001000200d0000200d00000000000000000000000000000000	03000000000000003157840000007d01010000003b57840000007d01020000004b578400c0ff0e0fc82cbe00596f7520617265206e756d62657220256920696e20612077616974207175657565206f662025690a0000000000000000ffffffff
