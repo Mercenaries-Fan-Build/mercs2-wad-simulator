@@ -9,7 +9,7 @@
 //! `b.stub(..)` for a deliberate faithful no-op), then `b.install_global("Human")`. Nothing else in
 //! the crate changes — the coverage harness (see `super`) picks up the delta automatically.
 
-use mercs2_luac::rt::{Lua, Result as LuaResult};
+use mercs2_luac::rt::{Lua, MultiValue, Result as LuaResult, Value};
 
 use crate::{Guid, SharedHost};
 use super::{Installed, NsBuilder, Required};
@@ -45,6 +45,14 @@ pub const REQUIRED: &[Required] = &[
     Required { name: "SetJostleEnabled", corpus_calls: 2 },
 ];
 
+/// Argument 1 as the guid reader `0x59FF50` takes it: a handle (light userdata) or nothing.
+fn handle_arg(args: &MultiValue) -> Option<Guid> {
+    match (!args.is_empty()).then(|| args.get(0)) {
+        Some(v @ Value::LightUserData(_)) => Some(Guid::from_value(&v)),
+        _ => None,
+    }
+}
+
 /// Humanoid state surface. `SetState`/`DoAction` (the boot-relevant teleport + civ/hijack drivers) and
 /// the carry/swim/grapple queries are **real** — they record onto / read the host's per-human state.
 /// The remaining animation/weapon/ragdoll *actions* (Knockdown, PlayRawAnimation, DisableWeapons, …)
@@ -74,12 +82,24 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     )?;
 
     // --- queries (real: read host state) ---
-    let h = host.clone();
-    b.real("IsSwimming", lua.create_function(move |_, guid: Guid| Ok(h.borrow().human_is_swimming(guid.raw())))?)?;
-    let h = host.clone();
-    b.real("IsCarrying", lua.create_function(move |_, guid: Guid| Ok(h.borrow().human_is_carrying(guid.raw())))?)?;
-    let h = host.clone();
-    b.real("IsGrappling", lua.create_function(move |_, guid: Guid| Ok(h.borrow().human_is_grappling(guid.raw())))?)?;
+    // `IsSwimming` (`0x5BDC00`), `IsCarrying` (`0x5BDD10`), `IsGrappling` (`0x5BDF00`): a handle argument the guid reader
+    // `0x59FF50` takes answers the query as one boolean; an absent argument or one that is not a handle answers one nil.
+    for name in ["IsSwimming", "IsCarrying", "IsGrappling"] {
+        let h = host.clone();
+        b.real(name, lua.create_function(move |_, args: MultiValue| {
+            Ok(match handle_arg(&args) {
+                Some(guid) => {
+                    let host = h.borrow();
+                    Value::Boolean(match name {
+                        "IsSwimming" => host.human_is_swimming(guid.raw()),
+                        "IsCarrying" => host.human_is_carrying(guid.raw()),
+                        _ => host.human_is_grappling(guid.raw()),
+                    })
+                }
+                None => Value::Nil,
+            })
+        })?)?;
+    }
 
     // --- weapon / ragdoll / grapple / carry / jostle flags → the real per-human flag store ---
     let h = host.clone();
@@ -91,11 +111,24 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("Knockdown", lua.create_function(move |_, (g, duration): (Guid, f32)| { h.borrow_mut().human_knockdown(g.raw(), duration); Ok(()) })?)?;
     let h = host.clone();
-    b.real("SetPreemptiveRagdoll", lua.create_function(move |_, (g, on): (Guid, Option<bool>)| { h.borrow_mut().human_set_ragdoll(g.raw(), on.unwrap_or(true)); Ok(()) })?)?;
+    // `SetPreemptiveRagdoll` (`0x5BD9B0`): an absent or non-handle argument 1 answers one nil; otherwise the byte
+    // `[component+0xC0]` is set to 1 whatever argument 2 holds (the exe never reads it); answers nothing.
+    b.real("SetPreemptiveRagdoll", lua.create_function(move |_, args: MultiValue| {
+        let Some(g) = handle_arg(&args) else { return Ok(MultiValue::from_vec(vec![Value::Nil])) };
+        h.borrow_mut().human_set_ragdoll(g.raw(), true);
+        Ok(MultiValue::new())
+    })?)?;
     let h = host.clone();
     b.real("StopGrappling", lua.create_function(move |_, g: Guid| { h.borrow_mut().human_stop_grappling(g.raw()); Ok(()) })?)?;
     let h = host.clone();
-    b.real("Drop", lua.create_function(move |_, g: Guid| { h.borrow_mut().human_drop_carried(g.raw()); Ok(()) })?)?;
+    // `Drop` (`0x5BDDD0`): an absent or non-handle argument 1 answers one nil. The exe then reads argument 2 as a flag
+    // (`0x59F6D0`), answers false for an entity without the `+0x3C & 0x800` carrying bit, and otherwise calls `0x4F9E10`
+    // and answers true; the port's host has the drop only, so the answer is left out (`[unported]` is the host's).
+    b.real("Drop", lua.create_function(move |_, args: MultiValue| {
+        let Some(g) = handle_arg(&args) else { return Ok(MultiValue::from_vec(vec![Value::Nil])) };
+        h.borrow_mut().human_drop_carried(g.raw());
+        Ok(MultiValue::new())
+    })?)?;
     let h = host.clone();
     b.real("SetJostleEnabled", lua.create_function(move |_, (g, on): (Guid, Option<bool>)| { h.borrow_mut().human_set_jostle(g.raw(), on.unwrap_or(true)); Ok(()) })?)?;
     let h = host.clone();
@@ -112,7 +145,12 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
 
     // ForceExitSeatNoSnap → clear the human's seat occupancy (real host state).
     let h = host.clone();
-    b.real("ForceExitSeatNoSnap", lua.create_function(move |_, g: Guid| { h.borrow_mut().human_exit_seat(g.raw()); Ok(()) })?)?;
+    // `0x5BD1E0`: the handle goes to `0x53AD30(guid, 0)`, nothing answered; an absent or non-handle argument answers one nil.
+    b.real("ForceExitSeatNoSnap", lua.create_function(move |_, args: MultiValue| {
+        let Some(g) = handle_arg(&args) else { return Ok(MultiValue::from_vec(vec![Value::Nil])) };
+        h.borrow_mut().human_exit_seat(g.raw());
+        Ok(MultiValue::new())
+    })?)?;
 
     // Transform persistence + scrub → recorded Human commands; nothing reads them.
     super::record_all(&mut b, lua, host, "Human", &[("PersistTransform", 0x005BDA70), ("Scrub", 0x005BE730)])?;
