@@ -58,4 +58,24 @@ args:
       {name: y, offset: 4, kind: f32, min: -1, max: 1},
       {name: z, offset: 8, kind: f32, min: -1, max: 1}]}
 capture: [out:block]
+# Review (p2_physics_4): edge values the first version did not draw (it had `edges: false`): infinities, NaNs, zeros and
+# negative zeros in the normals, in the distance w and in the path, in each of the four unrolled slots (records 0..3 differ
+# in operand order: 0x94DA3E.., 0x94DA6E.., 0x94DAB2.., 0x94DAE4..) and in the tail record (4: 0x94DB23..); a signalling NaN
+# row (0x7F800001: the emulator keeps it through `fld m32`, a processor quiets it: BRIEF_LANE.md) and a two-NaN row with
+# equal significands and opposite signs (x87.rs: the tie keeps the positive one).
+cases:
+  - {count: 1, block: {r0_n0: nan, r0_n3: 2}, path: {x: 1, y: 0.5, z: 0.25}}
+  - {count: 1, block: {r0_n0: inf, r0_n3: 2}, path: {x: 1, y: 0.5, z: 0.25}}
+  - {count: 1, block: {r0_n0: inf, r0_n1: inf, r0_n3: 2}, path: {x: 1, y: -1, z: 0.25}}
+  - {count: 1, block: {r0_n0: inf, r0_n3: 0}, path: {x: 1, y: 0.5, z: 0.25}}
+  - {count: 1, block: {r0_n0: "-0", r0_n1: "-0", r0_n2: "-0", r0_n3: "-0"}, path: {x: "-0", y: 1, z: 1}}
+  - {count: 1, block: {r0_n3: nan}, path: {x: 1, y: 0.5, z: 0.25}}
+  - {count: 1, block: {r0_n3: -inf, r0_n0: 0.5}, path: {x: inf, y: 0.5, z: 0.25}}
+  - {count: 5, block: {r1_n0: nan, r1_n3: 2, r2_n1: inf, r2_n3: 3, r3_n2: -inf, r3_n3: 4, r4_n0: nan, r4_n3: 5}, path: {x: 1, y: 0.5, z: 0.25}}
+  - {count: 5, block: {r0_n0: inf, r1_n0: inf, r2_n0: inf, r3_n0: inf, r4_n0: inf, r0_n1: inf, r1_n1: inf, r2_n1: inf, r3_n1: inf, r4_n1: inf, r0_n3: 1, r1_n3: 1, r2_n3: 1, r3_n3: 1, r4_n3: 1}, path: {x: 1, y: -1, z: 0.25}}
+  - {count: 5, block: {r1_n0: "0x7FC00001", r1_n1: "0xFFC00001", r4_n0: "0x7FC00002", r4_n1: "0xFFC00003", r2_n3: 2}, path: {x: 1, y: 1, z: 1}}
+  - {count: 4, block: {r0_n0: "0x7F800001", r0_n3: 2, r3_n1: "0x7F800001", r3_n3: 2}, path: {x: 1, y: 0.5, z: 0.25}}
+  - {count: 1, block: {r0_n0: 0.5, r0_n3: "0x7F800001"}, path: {x: 1, y: 0.5, z: 0.25}}
+  - {count: 3, block: {r0_n0: 1.0e30, r1_n0: 1.0e-30, r2_n0: 1.0e30, r0_n3: 1.0e30, r1_n3: 1.0e-30, r2_n3: 1.0e30}, path: {x: 1.0e30, y: 1.0e-30, z: 1}}
+  - {count: 0}
 generate: {seed: 1, count: 200, edges: false}
