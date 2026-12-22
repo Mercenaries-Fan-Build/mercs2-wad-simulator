@@ -1,0 +1,21 @@
+# fn-spec draft (coverage 27/27 instructions); out buffer made 0x1A0 bytes (8 transforms of 0x30 and a guard) filled 0xCD.
+# Reads: stack s0, s1 (unused, ret 0x10 pops all four), s2 = count (unsigned: 0 skips the loop at 0x9F2666 and writes nothing),
+# s3 = destination. Writes, per element at 0x30 bytes: floats 0,0,0,0 (+0x00..+0x0C), 0,0,0 (+0x10..+0x18), then 1 at +0x1C..+0x2C
+# (rotation w and scale xyzw): FLDZ/FLD1 with FXCH. Case {} reaches the count == 0 jump, {s2: 1} and the generated ones the loop
+# (taken once and repeated). The count is bounded at 8 so the writes stay inside the buffer: a larger count would fault.
+function: 0x009f2660
+name: fn_009f2660
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - {name: s0, kind: int, min: 0, max: 0, default: 0}
+  - {name: s1, kind: int, min: 0, max: 0, default: 0}
+  - {name: s2, kind: int, min: 0, max: 8, default: 0, edges: bounded}
+  - {name: s3, kind: out, size: 0x1A0}
+capture: ["out:s3"]
+cases:
+  - {}
+  - {s2: 1}
+  - {s2: 2}
+  - {s2: 8}
+generate: {seed: 1, count: 40, edges: true}
