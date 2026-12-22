@@ -360,15 +360,16 @@ fn fn_00714d90_smooth() {
 
 /// `0x516B10`, `hibernation::quantize` (`FUN_00516B10`): the cell, the sub-cell bytes `bx`/`bz`, and the y split into a low
 /// byte (`ylo`) and the two high bits (`yhi`) that the exe packs into the entry's word `+2` with r14. The exe's grid globals
-/// (origin, DIM) are the port's constants here: the exe writes them at grid init from the world (`FUN_005168B0`), and no
-/// capture holds them yet, so the rows check the arithmetic under the port's grid. The word's low 14 bits must be r14's, the
-/// high two bits the `yhi` the port gives. The entry's old high bits are zero in every row (see the spec).
+/// (origin -4096, DIM 32) are the values its static initialiser `0x5165C0` gives `FUN_005168B0` (see the spec), so the rows
+/// check the arithmetic under the grid the exe builds. The word's low 14 bits must be r14's, the
+/// high two bits the `yhi` the port gives. Seven rows start with the entry's old top two bits set, in each y range: the exe
+/// replaces them on every path (the spec gives the instructions), so the port's word needs no old value.
 #[test]
 fn fn_00516b10_quantize() {
     use mercs2_core::hibernation::quantize;
     let v = load(include_str!("fn_vectors/00516b10.vec"), "0x00516b10");
     let (ok, other) = returned(&v);
-    assert_eq!((ok.len(), other), (20, 0));
+    assert_eq!((ok.len(), other), (27, 0));
     for c in ok {
         let pos = [0usize, 4, 8].map(|o| f32::from_bits(word(&c.inputs[0], o)));
         let q = quantize(pos);
