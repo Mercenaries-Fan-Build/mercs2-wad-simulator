@@ -71,7 +71,7 @@ mod support {
 
 use mercs2_anim::graph::{BoneTable, BonePose, Track};
 use mercs2_anim::foot_placement::{EntityTransform, FootPlacement};
-use mercs2_anim::pose::{quat_axis_angle, HkaPose};
+use mercs2_anim::pose::{quat_axis_angle, quat_from_rotation, HkaPose};
 use mercs2_formats::fn_vectors::End;
 use support::{all_returned, floats, load, same_f32, snan_row, word};
 
@@ -79,6 +79,7 @@ const FN_8781C0: &str = include_str!("fn_vectors/008781c0.vec");
 const FN_88D400: &str = include_str!("fn_vectors/0088d400.vec");
 const FN_738290: &str = include_str!("fn_vectors/00738290.vec");
 const FN_744FD0: &str = include_str!("fn_vectors/00744fd0.vec");
+const FN_88D4F0: &str = include_str!("fn_vectors/0088d4f0.vec");
 
 /// `0x738290` (the track's bone-mask fill: the first `bones` words of the mask take the float argument, the count word
 /// and the mask pointer are kept on this path) against the port's `Track::set_bone_mask`, which is the caller `0x7381D0`
@@ -148,6 +149,35 @@ fn fn_00744fd0_offset() {
         compared += 1;
     }
     assert_eq!(compared, 126);
+}
+
+/// `0x88D4F0` (`hkQuaternion::set(const hkRotation&)`) against the exe under the mid-mission dump: `tests/fn_vectors/0088d4f0.yaml`.
+/// Every row is compared bit for bit: the rotation's three 16-byte columns (ESI) in, the quaternion (x, y, z, w) out. The
+/// exe's `_CIsqrt` runs for real from the dump on both branches (the port's `sqrt` is the same single-precision root).
+#[test]
+fn fn_0088d4f0_quat_from_rotation() {
+    let v = load(FN_88D4F0, "0x0088d4f0");
+    assert_eq!(v.cases.len(), 225, "the spec's cases");
+    all_returned(&v.cases);
+    let mut compared = 0;
+    for c in &v.cases {
+        // Element (row i, column c) is at 16*c + 4*i: the port's r[c][i].
+        let m = floats(&c.inputs[0]);
+        let mut r = [[0.0f32; 4]; 3];
+        for (col, column) in r.iter_mut().enumerate() {
+            for (row, e) in column.iter_mut().enumerate() {
+                *e = f32::from_bits(m[4 * col + row]);
+            }
+        }
+        let snan = snan_row(&m);
+        let got = quat_from_rotation(&r);
+        let exe = floats(&c.outputs[0]);
+        for (k, g) in got.iter().enumerate() {
+            same_f32(&format!("case {} quat lane {k}", c.index), exe[k], g.to_bits(), snan);
+        }
+        compared += 1;
+    }
+    assert_eq!(compared, 225);
 }
 
 /// `0x88D400` (the quaternion of an angle about an axis, `(axis.xyz * sin(h), cos(h))`, `h = angle / 2`) against the
