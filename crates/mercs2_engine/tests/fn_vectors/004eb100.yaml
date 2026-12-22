@@ -1,0 +1,24 @@
+# 0x004EB100 (cdecl, no arguments): the static initialiser of the one atmosphere-regions object at 0x014B7E7C (the constructor
+# 0x4EB1D0 written out on the global, plus the base class's flags byte).
+# Reads: [0x014B7E80] (flags byte of the base: bits 0 and 1 cleared), the f32 [0xB9B664] = 1.0.
+# Writes: [0x14B7E80] &= 0xFC, [0x14B7E8C] = 1.0 (+0x10 duration), [0x14B7E7C] = 0x00BB13FC (vtable), [0x14B7E90] = 0.0 (+0x14),
+# bytes [0x14B7E94..96] = 0 (+0x18 interpolating, +0x19, +0x1A immediate), [0x14B7E98] = [0x14B7E9C] = 0 (+0x1C, +0x20),
+# [0xED3B04] = [0xED3B00] = 0, memset(0xED3A00, 0, 0x100), memset(0xED3900, 0, 0x100), [0xED2AFC] = [0xED2AEC] = [0xED2AF4] = 0.
+# Returns eax = 0x014B7E7C. No branch: every row runs every instruction; the flags byte's random value covers the mask.
+function: 0x004EB100
+name: fn_004eb100
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+poke: [{address: 0x00b9b664, bytes: "0000803f"}]
+args:
+  - {name: g_obj, kind: global, address: 0x014b7e7c, size: 0x24}
+  - {name: g_a00, kind: global, address: 0x00ed3a00, size: 0x100}
+  - {name: g_900, kind: global, address: 0x00ed3900, size: 0x100}
+  - {name: g_b00, kind: global, address: 0x00ed3b00, size: 8}
+  - {name: g_aec, kind: global, address: 0x00ed2aec, size: 20}
+capture: [eax, "mem:0x014b7e7c:0x24", "mem:0x00ed3a00:256", "mem:0x00ed3900:256", "mem:0x00ed3b00:8", "mem:0x00ed2aec:20"]
+cases:
+  - {}
+generate: {seed: 5, count: 30, edges: true}
