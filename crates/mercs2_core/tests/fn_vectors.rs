@@ -221,3 +221,32 @@ fn fn_00648cf0_empty_bucket() {
         assert_eq!(c.outputs[0], c.inputs[0], "case {} the index is unchanged", c.index);
     }
 }
+
+/// `0x5F8790`, `ObjectFilter::coop_player_guid` (`FUN_005F8790`). The exe tests flag bit value 2 (`TEST [ecx+0x22],2`).
+/// Array path (bit clear): the exe walks the guid array `[ecx]` for `count` (`+0x1E`, `& 0x1F`) entries and returns the first
+/// player sentinel (`0xF0000000` or `0xF0000001`), else 0. The port keeps a set as an include and an exclude list; the
+/// array's entries go into the include list in order, which is one list, so this checks the walk within one set. Inline
+/// path (bit set): the exe returns `[ecx]` when it is a sentinel, else 0; the rows here hold the array pointer at `[ecx]`,
+/// so the port's set holding that one value must give None. The inline path with a sentinel at `[ecx]` is not in these
+/// rows (the harness's first field is a pointer, which cannot hold a raw guid): the function is open for that path.
+#[test]
+fn fn_005f8790_coop_player_guid_walk() {
+    use mercs2_core::object_filter::ObjectFilter;
+    let v = load(include_str!("fn_vectors/005f8790.vec"), "0x005f8790");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (23, 0));
+    for c in ok {
+        let obj = &c.inputs[0];
+        let mut f = ObjectFilter::new();
+        if obj[0x22] & 2 != 0 {
+            f.add(u64::from(word(obj, 0)), false);
+        } else {
+            let count = (obj[0x1E] & 0x1F) as usize;
+            for i in 0..count {
+                f.add(u64::from(word(&c.inputs[1], 4 * i)), false);
+            }
+        }
+        let want = f.coop_player_guid().map_or(0, |g| g as u32);
+        assert_eq!(c.output_u32(0), want, "case {} flag {:#x}", c.index, obj[0x22]);
+    }
+}
