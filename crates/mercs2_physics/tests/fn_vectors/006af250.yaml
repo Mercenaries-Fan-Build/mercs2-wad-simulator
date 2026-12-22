@@ -1,0 +1,41 @@
+# 0x006AF250 enable_layer_23 (PC v1.0). cdecl, pops 0. Reads: EDX (the filter pointer; the layer table is at +0x34,
+# 32 dwords, +0x34..+0xB0), ESI (the layers word). Writes: the 32 table dwords only (OR). Clobbers EAX, ECX, EDX.
+#
+#   33 C9          xor ecx,ecx          ; i = 0
+#   83 C2 34       add edx,0x34         ; edx = &table[0]
+#   EB 09          jmp 0x6af260
+#   0x6af260: B8 01000000  mov eax,1
+#             D3 E0        shl eax,cl   ; eax = 1 << i
+#             A9 00008000  test eax,0x800000
+#             74 02        jz  skip1
+#             09 32        or  [edx],esi      ; i == 23: table[i] |= layers
+#   skip1:    85 C6        test esi,eax
+#             74 06        jz  skip2
+#             81 0A 00008000 or [edx],0x800000 ; bit i of layers set: table[i] |= bit 23
+#   skip2:    83 C1 01     add ecx,1
+#             83 C2 04     add edx,4
+#             83 F9 20     cmp ecx,0x20
+#             7C DB        jl 0x6af260
+#             C3           ret
+#
+# Cases (the branches): i == 23 with layers bit 23 set and clear (esi 0x800000 and 0), layers bit i set for other i
+# (esi 1, 0x80000000), all bits (0xFFFFFFFF), and seeded table contents (generate). Both arms of each JZ are reached.
+#
+# Captured: out:edx only. EAX is the loop's scratch (the last shift), and EDX ends as the table pointer past the loop;
+# the port's item returns nothing. The one caller (0x41C7DF, in 0x41C650) reads neither: its next instructions use EDI.
+function: 0x006af250
+name: fn_006af250
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: edx, kind: inout, size: 0xc0, reg: edx, fields: [{name: f34, offset: 52, kind: int, default: 0}, {name: f38, offset: 56, kind: int, default: 0}, {name: f3c, offset: 60, kind: int, default: 0}, {name: f40, offset: 64, kind: int, default: 0}, {name: f44, offset: 68, kind: int, default: 0}, {name: f48, offset: 72, kind: int, default: 0}, {name: f4c, offset: 76, kind: int, default: 0}, {name: f50, offset: 80, kind: int, default: 0}, {name: f54, offset: 84, kind: int, default: 0}, {name: f58, offset: 88, kind: int, default: 0}, {name: f5c, offset: 92, kind: int, default: 0}, {name: f60, offset: 96, kind: int, default: 0}, {name: f64, offset: 100, kind: int, default: 0}, {name: f68, offset: 104, kind: int, default: 0}, {name: f6c, offset: 108, kind: int, default: 0}, {name: f70, offset: 112, kind: int, default: 0}, {name: f74, offset: 116, kind: int, default: 0}, {name: f78, offset: 120, kind: int, default: 0}, {name: f7c, offset: 124, kind: int, default: 0}, {name: f80, offset: 128, kind: int, default: 0}, {name: f84, offset: 132, kind: int, default: 0}, {name: f88, offset: 136, kind: int, default: 0}, {name: f8c, offset: 140, kind: int, default: 0}, {name: f90, offset: 144, kind: int, default: 0}, {name: f94, offset: 148, kind: int, default: 0}, {name: f98, offset: 152, kind: int, default: 0}, {name: f9c, offset: 156, kind: int, default: 0}, {name: fa0, offset: 160, kind: int, default: 0}, {name: fa4, offset: 164, kind: int, default: 0}, {name: fa8, offset: 168, kind: int, default: 0}, {name: fac, offset: 172, kind: int, default: 0}, {name: fb0, offset: 176, kind: int, default: 0}]}
+  - {name: esi, kind: int, reg: esi, default: 0}
+capture: [out:edx]
+cases:
+  - {}
+  - {esi: "0x80000000"}
+  - {esi: "0x00800000"}
+  - {esi: "0x00000001"}
+  - {esi: "0x00000000"}
+  - {esi: "0xFFFFFFFF"}
+generate: {seed: 1, count: 60, edges: true}
