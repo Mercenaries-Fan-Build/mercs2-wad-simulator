@@ -533,35 +533,35 @@ mod fn_vectors_p2_physics_7 {
         exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
     }
 
+    /// The same invalid-operation NaN after the exe's `fchs` (`s = -s`, `c = -c`: id bits 6 and 5 clear): the square root
+    /// of a negative number gives `0xFFC00000` on x86 and `0x7FC00000` on the arm64 test machine, and the negation turns
+    /// the pair into exe `0x7FC00000`, port `0xFFC00000`. Only that pair, and only for a vertex whose id takes the
+    /// square root of a negative number (k >= 3).
+    fn mirrored_invalid_nan(exe: u32, port: u32) -> bool {
+        exe == 0x7FC0_0000 && port == 0xFFC0_0000
+    }
+
     /// `0x8C2900` (`FUN_008c2900`, thiscall, `ret 0xC`): for each of the `count` ids, the segment point (`segment_point`)
     /// in 16-byte lanes at `out`, w = bits(id | 0x3F000000). The exe takes `_CIsqrt(1 − v²)` for each id, and for an id with
-    /// k = id & 0xF ≥ 3 that argument is negative: msvcr80's domain-error path then calls KERNEL32 `GetModuleHandleA`, which
-    /// the harness has no model for, so those rows end `left` (open, see the handover). The `returned` rows are compared
-    /// word by word; the bytes after `count·16` must still hold the harness's 0xCD fill (the exe writes nothing there).
+    /// k = id & 0xF ≥ 3 that argument is negative: msvcr80's domain-error path (errno through the thread's FLS block, the
+    /// spec's `thread:` key) runs as the dump holds it. Every row returns and is compared word by word; the bytes after
+    /// `count·16` must still hold the harness's 0xCD fill (the exe writes nothing there).
     #[test]
-    fn fn_008c2900_convert_vertex_ids_without_domain_error() {
+    fn fn_008c2900_convert_vertex_ids() {
         let v = Vectors::parse(include_str!("../../tests/fn_vectors/008c2900.vec")).expect("vectors file parses");
         assert_eq!(v.header("function"), Some("0x008c2900"), "vectors file is for another function");
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
-        let (mut returned, mut left) = (0, 0);
+        assert_eq!(v.cases.len(), 127);
+        let (mut returned, mut domain_rows) = (0, 0);
+        let mut bad: Vec<String> = Vec::new();
+        let mut two_nan_words: Vec<u32> = Vec::new();
         for c in &v.cases {
             let count = c.input_u32(2) as usize;
             let ids: Vec<u16> = (0..count).map(|i| u16::from_le_bytes([c.inputs[1][2 * i], c.inputs[1][2 * i + 1]])).collect();
-            match c.end {
-                End::Left => {
-                    assert!(c.detail.contains("GetModuleHandleA"), "case {} left at {}", c.index, c.detail);
-                    assert!(
-                        ids.iter().any(|id| id & 0xF >= 3),
-                        "case {} left at the domain error only if an id has k >= 3 (1 - v² < 0)",
-                        c.index
-                    );
-                    left += 1;
-                    continue;
-                }
-                End::Returned => {}
-                other => panic!("case {} ended {other:?}", c.index),
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            if ids.iter().any(|id| id & 0xF >= 3) {
+                domain_rows += 1;
             }
-            assert!(ids.iter().all(|id| id & 0xF < 3), "case {} returned: no id takes the domain error", c.index);
             returned += 1;
             let obj = &c.inputs[0];
             let f = |o: usize| f32::from_bits(word(obj, o));
@@ -588,6 +588,10 @@ mod fn_vectors_p2_physics_7 {
             assert!(tail.iter().all(|&b| b == 0xCD), "case {} the exe writes nothing past count·16 bytes", c.index);
             // the float inputs convert reads: the cylinder radius (+0x14) and all four lanes of A, B, perp1 and perp2
             let signalling = [0x14].into_iter().chain((0x20..0x60).step_by(4)).any(|o| is_signalling(word(obj, o)));
+            let input_nan = [0x14].into_iter().chain((0x20..0x60).step_by(4)).any(|o| {
+                let b = word(obj, o);
+                b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0
+            });
             let (exe_words, port_words) = if signalling {
                 (quieted_all(written), quieted_all(&got_port))
             } else {
@@ -596,9 +600,30 @@ mod fn_vectors_p2_physics_7 {
             assert_eq!(exe_words.len(), port_words.len());
             for o in (0..port_words.len()).step_by(4) {
                 let (e, p) = (word(&exe_words, o), word(&port_words, o));
-                assert!(same_word(e, p), "case {} out word {} the exe {e:#010x}, the port {p:#010x}", c.index, o / 4);
+                // The vertex's own k: only a vertex with k >= 3 takes the square root of a negative number.
+                let on_domain_path = ids[o / 16] & 0xF >= 3;
+                if same_word(e, p) || (on_domain_path && mirrored_invalid_nan(e, p)) {
+                    continue;
+                }
+                // OPEN 0x8C2900: a row with a NaN among its float inputs whose vertex also takes the square root of a
+                // negative number meets two NaNs in one operation, and the two sides keep a different one: the exe's
+                // x87 gives the input's payload in cases 61 and 80 and 108 (e.g. 0xFFC7DFC1) where the port gives its own
+                // invalid-operation NaN, and in case 70 the reverse (INFERRED: NaN operand selection; not traced to the
+                // instruction). Cases 61, 70, 80 and 108 (17 words) differ this way and no other word of the 127 rows
+                // does. Counted here, not hidden: the count is asserted below.
+                let is_nan = |b: u32| b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0;
+                if on_domain_path && input_nan && is_nan(e) && is_nan(p) {
+                    two_nan_words.push(c.index);
+                } else {
+                    bad.push(format!("case {} out word {} the exe {e:#010x}, the port {p:#010x}", c.index, o / 4));
+                }
             }
         }
-        assert!(returned > 0 && left > 0, "the vectors hold returned rows ({returned}) and left rows ({left})");
+        assert!(bad.is_empty(), "{} words differ: {bad:?}", bad.len());
+        let mut rows_with_two_nan: Vec<u32> = two_nan_words.clone();
+        rows_with_two_nan.dedup();
+        assert_eq!((two_nan_words.len(), rows_with_two_nan), (17, vec![61, 70, 80, 108]), "the two-NaN words are the ones named in OPEN 0x8C2900");
+        assert_eq!(returned, 127, "every row is compared");
+        assert!(domain_rows > 100, "the vectors hold rows with an id on the domain-error path ({domain_rows})");
     }
 }
