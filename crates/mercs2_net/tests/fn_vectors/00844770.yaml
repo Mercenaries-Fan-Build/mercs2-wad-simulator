@@ -1,0 +1,69 @@
+name: "0x844770 (esi = lobby): sets up the SDK sub-object the service manager hands out"
+function: 0x00844770
+convention: cdecl
+fpu_cw: 0x027F
+# Entry: esi = the lobby. Reads [esi+0] (the service manager M), [esi+0x1BE] and [esi+0x1BD] (bytes), [esi+4] after it stores it.
+# Calls: M slot 0x2C (stub mgr2c, returns S) -> stored at [esi+4]; then on S = [esi+4]: slot 0 (0), 8 (byte +0x1BE), 0x10 (0x2710),
+#   0x20 (0x2710), 0x28 (0x270F), 0x30 (0x3C), 0x38 (2), 0x48 (0x40, 0x40), 0x18 (byte +0x1BD == 0 as a bool in dl).
+# Fixed objects (globals at fixed addresses so the stub words are comparable): M 0x017D0200 (vtable 0x017D0300), S 0x017D0000 (vtable 0x017D0100).
+# Branches: only the setz for slot 0x18: +0x1BD zero (case 0) and non-zero (the rest).
+# The slots are thiscall stubs ending in `ret N`: the vtable slots are unchecked stubs; arg counts are from the disassembly above.
+stubs:
+  - {name: mgr2c, convention: thiscall, args: [{name: this}], returns: 0x017D0000}
+  - {name: s00, convention: thiscall, args: [{name: this}, {name: a}], returns: 0}
+  - {name: s08, convention: thiscall, args: [{name: this}, {name: a}], returns: 0}
+  - {name: s10, convention: thiscall, args: [{name: this}, {name: a}], returns: 0}
+  - {name: s20, convention: thiscall, args: [{name: this}, {name: a}], returns: 0}
+  - {name: s28, convention: thiscall, args: [{name: this}, {name: a}], returns: 0}
+  - {name: s30, convention: thiscall, args: [{name: this}, {name: a}], returns: 0}
+  - {name: s38, convention: thiscall, args: [{name: this}, {name: a}], returns: 0}
+  - {name: s48, convention: thiscall, args: [{name: this}, {name: a}, {name: b}], returns: 0}
+  - {name: s18, convention: thiscall, args: [{name: this}, {name: a}], returns: 0}
+args:
+  - name: lob
+    kind: inout
+    reg: esi
+    size: 0x200
+    fields:
+      - {name: mgr, offset: 0, kind: int, min: 0x017D0200, max: 0x017D0200, edges: bounded, default: 0x017D0200}
+      - {name: b1be, offset: 0x1BE, kind: u8}
+      - {name: b1bd, offset: 0x1BD, kind: u8}
+  - name: obj_m
+    kind: global
+    address: 0x017D0200
+    size: 0x10
+    fields:
+      - {name: vt, offset: 0, kind: int, min: 0x017D0300, max: 0x017D0300, edges: bounded, default: 0x017D0300}
+  - name: vt_m
+    kind: global
+    address: 0x017D0300
+    size: 0x60
+    fields:
+      - {name: s2c, offset: 0x2C, kind: stub, to: mgr2c}
+  - name: obj_s
+    kind: global
+    address: 0x017D0000
+    size: 0x10
+    fields:
+      - {name: vt, offset: 0, kind: int, min: 0x017D0100, max: 0x017D0100, edges: bounded, default: 0x017D0100}
+  - name: vt_s
+    kind: global
+    address: 0x017D0100
+    size: 0x60
+    fields:
+      - {name: v00, offset: 0x00, kind: stub, to: s00}
+      - {name: v08, offset: 0x08, kind: stub, to: s08}
+      - {name: v10, offset: 0x10, kind: stub, to: s10}
+      - {name: v18, offset: 0x18, kind: stub, to: s18}
+      - {name: v20, offset: 0x20, kind: stub, to: s20}
+      - {name: v28, offset: 0x28, kind: stub, to: s28}
+      - {name: v30, offset: 0x30, kind: stub, to: s30}
+      - {name: v38, offset: 0x38, kind: stub, to: s38}
+      - {name: v48, offset: 0x48, kind: stub, to: s48}
+capture: ["out:lob", calls]
+cases:
+  - {lob: {b1bd: 0, b1be: 0}}
+  - {lob: {b1bd: 1, b1be: 1}}
+  - {lob: {b1bd: 0xFF, b1be: 0xFF}}
+  - {lob: {b1bd: 0, b1be: 0x80}}
+generate: {seed: 0x844770, count: 20, edges: true}
