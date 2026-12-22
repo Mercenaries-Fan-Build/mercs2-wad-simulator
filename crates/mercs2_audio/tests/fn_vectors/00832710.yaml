@@ -1,0 +1,72 @@
+name: fill the EAX 4 preset table (FUN_00832710, called by 0x832030 for version 4)
+function: 0x00832710
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Entry: [esp+4] = the audio system object (EBP). ESI is set to it before each call of 0x831F60. ret 4.
+# Reads: [obj+0x388] the property set (vtable slots 0xC Get, 0x10 Set), [obj+0x74] listener 0's preset row, the ids at
+#   0xCF1334 + 0xB0 * n, the defaults at 0x19FA000, the floats 0xB9B664 (1.0), 0xB9854C, 0xBEAB2C, 0xBEAB70, 0xD2D820 (the 0x14-byte block).
+# Writes: [obj+0x3BC..0x43C] eight GUIDs (0xB6A800 and 0xB6A790, 0xB6A780, 0xB6A7C0, 0xB6A7B0), [obj+0x38C] (0xB6A7E0), the 26 rows'
+#   +0x40 values, [obj+0x220/0x290/0x300], [obj+0x70] = 1.0, [obj+0x78] = [obj+0x79] = 0, and [obj+0x39C] (the 16 bytes the lookup answers).
+# Calls: Set (slot 0x10) and Get (slot 0xC), stdcall; 0x831F60 (hr check, ESI = obj); 0x832FC0 (the effect GUID lookup: eax = obj,
+#   [esp+4] = a buffer, [esp+8] = the key GUID 0xB6A770, ret 8, answers a pointer to the 16-byte GUID: here the global at 0x019FAD40);
+#   0x830510 runs as the exe has it (a 16-byte compare of ecx's GUID with 0xB6A800, the count at [0x245D804] = 0x10 in the image).
+#   Order: Set(ps, 0xB6A7F0, 2, 0, 0, obj+0x38C, 0x10), hr_ok; the rows as in 0x8325A0; the final Set(ps, obj+0x38C, 1, ..., 0x70)
+#   and its hr_ok (false: return AL 0); effect_guid; when the GUID is not null: Set(ps, obj+0x39C, 0x10005, 0, 0, &0, 4), hr_ok,
+#   Set(ps, obj+0x39C, 1, 0, 0, block, 0x14), hr_ok. Returns AL = 1 on that path.
+# Branches: final check false (the all-false file), true with the GUID null (gsrc all zero) and not null; rows as in 0x8325A0.
+poke:
+  - {address: 0x019FAC00, bytes: "578b7c241c8b4c2420c1e902ff0508ad9f01a108ad9f01c1e010030504ad9f01890783c70405010101014975f38b542424a100ad9f0189025fe9d253800b"}
+stubs:
+  - name: ps_set
+    convention: stdcall
+    args: [{name: this}, {name: guid, bytes: 16}, {name: prop}, {name: inst}, {name: instlen}, {name: data, bytes: 0x70}, {name: len}]
+    returns: 0
+  - name: ps_get
+    convention: stdcall
+    args: [{name: this}, {name: guid, bytes: 16}, {name: prop}, {name: inst}, {name: instlen}, {name: data}, {name: len}, {name: retlen}]
+    returns: 0
+  - name: hr_ok
+    convention: stdcall
+    at: 0x00831F60
+    args: [{name: hr}, {name: obj, reg: esi}]
+    returns: 1
+  - name: effect_guid
+    convention: stdcall
+    at: 0x00832FC0
+    args: [{name: obj, reg: eax}, {name: out}, {name: key, bytes: 16}]
+    returns: [0x019FAD40]
+args:
+  - name: self
+    kind: inout
+    size: 0x440
+    fill: 0xA5
+    fields:
+      - {name: preset0, offset: 0x74, kind: int, min: 0, max: 25, edges: bounded, default: 3}
+      - {name: ps, offset: 0x388, kind: ptr, to: psobj}
+  - {name: psobj, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}]}
+  - name: vtab
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: get, offset: 0xC, kind: int, min: 0x019FAC00, max: 0x019FAC00, edges: none, default: 0x019FAC00}
+      - {name: set, offset: 0x10, kind: stub, to: ps_set}
+  - name: g
+    kind: global
+    address: 0x019FAD00
+    size: 0x10
+    fields:
+      - {name: retlen, offset: 0, kind: int, min: 0, max: 0x80, edges: bounded, default: 0x70}
+      - {name: pattern, offset: 4, kind: int, edges: none}
+      - {name: calls, offset: 8, kind: int, min: 0, max: 0, default: 0}
+  - {name: gsrc, kind: global, address: 0x019FAD40, size: 16}
+capture: [eax, "out:self", "mem:0x00CF1330:4576", calls]
+cases:
+  # the lookup's GUID null, and not null
+  - {gsrc: "00000000000000000000000000000000"}
+  - {gsrc: "112233445566778899aabbccddeeff00"}
+  - {gsrc: "00000000000000000000000000000001", g: {retlen: 0x6C}}
+  - {gsrc: "ffffffffffffffffffffffffffffffff", g: {pattern: "0x01020304"}}
+  - {gsrc: "00000100000000000000000000000000", self: {preset0: 25}}
+  - {gsrc: "112233445566778899aabbccddeeff00", self: {preset0: 0}}
+generate: {seed: 8327, count: 4, edges: false}
