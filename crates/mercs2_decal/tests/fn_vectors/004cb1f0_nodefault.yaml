@@ -1,0 +1,20 @@
+# 0x4CB1F0 on a type class whose default entry ([this+8], used when the key is not in the table, 0x4CB223) is null. The
+# method and the table are those of 004cb1f0.yaml (read its comments); only `dflt` differs: a key the table does not hold
+# (0, 0x20) answers EAX = 0 here (0x4CB230 taken), where 004cb1f0.yaml's default entry answers res3 with its flags OR'd.
+function: 0x004cb1f0
+name: ASET type class find by key, no default entry (FUN_004CB1F0)
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - {name: desc, kind: in, size: 8}
+  - {name: this, kind: in, size: 0x2010, reg: ecx, fields: [{name: vt, offset: 0, kind: int, default: 0xBB0E74}, {name: dflt, offset: 8, kind: int, default: 0}, {name: e0, offset: 0xC, kind: ptr, to: res, at: 0x50}, {name: e5, offset: 0x20, kind: ptr, to: res, at: 0}, {name: e6, offset: 0x24, kind: ptr, to: res, at: 0x50}, {name: e3ff, offset: 0x1008, kind: ptr, to: res, at: 0xA0}, {name: k0, offset: 0x100C, kind: int, default: 0x7FF}, {name: k5, offset: 0x1020, kind: int, default: 0x405}, {name: k6, offset: 0x1024, kind: int, default: 5}, {name: k10, offset: 0x1034, kind: int, default: 10}, {name: k3ff, offset: 0x2008, kind: int, default: 0x3FF}, {name: anchor, offset: 0x200C, kind: ptr, to: res, at: 0}]}
+  - {name: res, kind: inout, size: 0x140, fields: [{name: f0, offset: 0x16, kind: u16, default: 0x1918}, {name: f1, offset: 0x66, kind: u16, default: 0}, {name: f2, offset: 0xB6, kind: u16, default: 0x4000}, {name: f3, offset: 0x106, kind: u16, default: 0x1918}]}
+capture: [eax, "out:res"]
+cases:
+  - {desc: "00000000f8ab0a3b"}
+  - {desc: "20000000f8ab0a3b"}
+  - {desc: "05040000f8ab0a3b"}
+  - {desc: "ff070000f8ab0a3b"}
+  - {desc: "0a000000f8ab0a3b"}
+  - {desc: "05040000f9ab0a3b"}
