@@ -33,6 +33,14 @@ const ACTION_TEXT: [&str; 25] = [
     "[0x768777b1]", "[0xea5788f1]", "[0xe97b0bd7]", "[0x72abfa75]",
 ];
 
+/// `FUN_004FBA10(eax = row)` on the input config (`ecx`, `+0xFC8` = the joystick page is open): the text `0x00D1E5D8` gives
+/// the row, or the empty string (`0x00BA8B09`). The keyboard page answers rows `0..=0x17`; the joystick page also `0x18`
+/// (`Start`); every other row, a negative one included, gets the empty string.
+pub fn action_text(joystick_page: bool, row: i32) -> &'static str {
+    let last = if joystick_page { 0x18 } else { 0x17 };
+    if (0..=last).contains(&row) { ACTION_TEXT[row as usize] } else { "" }
+}
+
 /// `0x00D1E578`: the name the already-bound question gives each row.
 const CONFLICT_TEXT: [&str; ROWS] = [
     "[0x841fc6c5]", "[0x7e6e8759]", "[0x4a8c7ed9]", "[0x8b4c536e]", "[0xc972a1a0]", "[0x25a96ad4]", "[0x741cbf9d]",
@@ -617,6 +625,16 @@ impl Controls {
         self.joy_sensitivity = step.clamp(1, 20) as f32 * JOY_SCALE + JOY_OFFSET;
     }
 
+    /// `FUN_005C1860` (the binding `LTIInputGeneralJoySense`) after it has read its float argument: the slider times
+    /// `[0xB9854C]` (0.2), cut to an integer as `cvttss2si` does (an overflow or NaN gives `i32::MIN`), set by
+    /// `FUN_0082A960` ([`Self::set_joy_step`]) and saved by `FUN_004FBF20` ([`Self::save_joystick`]).
+    pub fn joy_sense(&mut self, slider: f32) -> Result<(), String> {
+        let scaled = slider * SLIDER_TO_STEP;
+        let step = if scaled.is_nan() || scaled >= 2_147_483_648.0 || scaled < -2_147_483_648.0 { i32::MIN } else { scaled as i32 };
+        self.set_joy_step(step);
+        self.save_joystick()
+    }
+
     pub(crate) fn set_mouse_invert(&mut self, invert: bool) {
         self.mouse_invert_y = invert;
     }
@@ -743,7 +761,7 @@ impl Controls {
             "LTIInputKMEnter" => {
                 reply.invoke("LTIInputMaxActionBind", vec![FlashArg::Number(ROWS as f64), FlashArg::Nil]);
                 for row in 0..ROWS {
-                    reply.invoke("LTIInputKMSetActionName", vec![FlashArg::Number(row as f64), FlashArg::Text(ACTION_TEXT[row].into())]);
+                    reply.invoke("LTIInputKMSetActionName", vec![FlashArg::Number(row as f64), FlashArg::Text(action_text(self.joystick_page, row as i32).into())]);
                     self.staging[row] = self.keys[row];
                     self.key_map(&mut reply, row);
                 }
@@ -815,7 +833,7 @@ impl Controls {
                     }
                     let binds = self.device()?.binds;
                     for row in 0..25 {
-                        reply.invoke("LTIInputKMSetActionName", vec![FlashArg::Number(row as f64), FlashArg::Text(ACTION_TEXT[row].into())]);
+                        reply.invoke("LTIInputKMSetActionName", vec![FlashArg::Number(row as f64), FlashArg::Text(action_text(self.joystick_page, row as i32).into())]);
                         self.pad_staging[row] = binds[pad_slot(row)];
                         reply.invoke("LTIInputJoystickMap", vec![FlashArg::Number(row as f64), FlashArg::Text(pad_display(self.pad_staging[row])?.into())]);
                     }
