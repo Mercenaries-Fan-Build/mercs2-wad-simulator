@@ -1,0 +1,11 @@
+name: "0x6CEB30 slot constructor"
+function: 0x006ceb30
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# ecx = the 0x90-byte slot: bytes +0x8C, +0x8D = 0, dword +4 = 0, dword +0x88 &= 0xFFFFFC00.
+args:
+  - {name: self, kind: this, size: 0x90}
+capture: [this]
+cases: []
+generate: {seed: 0x6CEB30, count: 6, edges: true}
