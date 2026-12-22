@@ -19,6 +19,7 @@ use super::phantom::CachingShapePhantom;
 use super::shape::{CapsuleShape, Convex, RootShape, Transform, Vec4};
 use super::shape_cast::{phantom_linear_cast, CastPoints, CdPoint};
 use super::simplex::{self, SimplexInput, SurfaceConstraint};
+use super::sort::hoare_quicksort;
 use super::x87::{ld, st};
 
 /// Default gravity magnitude (world units/s²), downward.
@@ -539,7 +540,7 @@ impl CharacterController {
             &others,
         );
         refused.extend(errors);
-        points.cast.sort_by(|a, b| a.normal[3].total_cmp(&b.normal[3]));
+        sort_cast_hits(&mut points.cast);
         for p in &mut points.cast {
             p.position[3] = p.normal[3];
             p.normal[3] *= -dot3(&p.normal, path);
@@ -928,6 +929,16 @@ fn dot3(a: &Vec4, b: &Vec4) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+/// `0x8CDC90`: with more than one hit, `0x8CDCC0(hits, 0, n - 1)`, the Hoare quicksort of 0x30-byte records on the float at
+/// record `+0x1C` (`0x8CDCE0`, left scan `0x8CDCFC`..`0x8CDD05`, right scan `0x8CDD19`..`0x8CDD22`, whole-record exchange
+/// `0x8CDD3A`..`0x8CDE32`); equal keys end in the order its exchanges give, not the order they arrived in.
+fn sort_cast_hits<H: Clone>(hits: &mut [CdPoint<H>]) {
+    if hits.len() > 1 {
+        let hi = hits.len() as i32 - 1;
+        hoare_quicksort(hits, &|a: &CdPoint<H>, b: &CdPoint<H>| a.normal[3] < b.normal[3], 0, hi);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1104,5 +1115,37 @@ mod tests {
         let b = HumanPhysicsActor::activate(&mut world, &record(HUMAN), Vec3::ZERO, &mut counter);
         assert_eq!(b.groups, [0xFFFE, 1]);
         assert_eq!(world.phantom(b.phantom()).collision_filter_info, 0xFFFE_0015);
+    }
+}
+
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// `0x008CDC90` on a collector of up to eight 0x30-byte records: the records' keys (`+0x1C`) and tags (`+0x20`) after the
+    /// exe's sort against the port's, bit for bit; the tags show the order of equal keys.
+    #[test]
+    fn fn_008cdc90_sort_cast_hits() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/008cdc90.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x008cdc90"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let word = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+        assert!(!v.cases.is_empty());
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let count = word(&c.inputs[0], 0x14) as usize;
+            let mut hits: Vec<CdPoint<u32>> = (0..count)
+                .map(|k| CdPoint { position: [0.0; 4], normal: [0.0, 0.0, 0.0, f32::from_bits(word(&c.inputs[1], 0x30 * k + 0x1C))], root_b: word(&c.inputs[1], 0x30 * k + 0x20), key_b: 0 })
+                .collect();
+            sort_cast_hits(&mut hits);
+            for (k, h) in hits.iter().enumerate() {
+                assert_eq!(h.normal[3].to_bits(), word(&c.outputs[0], 0x30 * k + 0x1C), "case {} key {k}", c.index);
+                assert_eq!(h.root_b, word(&c.outputs[0], 0x30 * k + 0x20), "case {} tag {k}", c.index);
+            }
+        }
     }
 }
