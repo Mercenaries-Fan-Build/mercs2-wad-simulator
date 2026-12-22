@@ -1,0 +1,123 @@
+# 0x948EB0: the mass properties of a triangle as a surface of a radius (hkpInertiaTensorComputer), cdecl, plain `ret`
+#   (the caller pops 0x18). Callers: 0x94AD9C (in 0x94A9C0) and 0x94B19A (the triangle arm of 0x94AF80).
+# Thread: both callers are body/shape construction (the main thread, INFERRED: 0x94AF80 <- 0x94BAF0 <- 0x418320, 0x94BC10 <-
+#   0x4202A0 / 0x4436B0 / 0x443FF0, none traced to a thread entry): fpu_cw 0x027F.
+# Reads: [ebp+8] = a, [ebp+0xC] = b, [ebp+0x10] = c (four floats each, the w lane read), [ebp+0x14] = mass (f32),
+#   [ebp+0x18] = radius (f32), [ebp+0x1C] = out (0x50 bytes). Globals (all constants): f32 0xB59D30 = 1e-5, qwords 0xB570B0
+#   (1/3 as a float), 0xBEB838 (9.0), 0xB5A228 (12.0), 0xBEA940 (0.5), 0xBEA968 (0.0).
+# Calls: 0x9EE730 (_CIsqrt) twice; the flat arm 0x946890; the prism arm 0x41BD70 (mass properties ctor), 0x88CB70 (alloc),
+#   0x88CEA0 (array grow, 8 times for the triangles; it calls the allocator and memcpy), 0x948370 (hull), 0x415AA0 (frees the
+#   geometry's arrays), 0x88CBD0 (free, only for an owned array: never reached, the vertex array is the stack's), 0x41BD20
+#   (12-float copy, twice).
+# Writes: out+0 volume, +4 mass, +0x10..+0x1C centre, +0x20..+0x4C tensor (12 floats). EAX = 1 and nothing written when
+#   !(0 < mass) (a NaN passes) or radius < 0 (a NaN passes); EAX = 0 otherwise. The tensor's fourth lanes (+0x2C, +0x3C,
+#   +0x4C) in the flat and the point arms are words of the exe's stack the arms never write.
+# Branches and the cases that reach them: mass refused (mass 0, -0, -1), radius refused (-1), NaN mass and NaN radius pass;
+#   flat arm (radius 0, -0, 1e-6, the float below the epsilon); point arm (a = b = c, tiny triangles, the float below the
+#   epsilon in the normal's length); prism arm (the default case and the seeded ones, radius at and above the epsilon, long
+#   thin triangles, NaN and infinite coordinates). The len2 == 0 test of the prism arm (JNP 0x9493AC) is unreachable: a
+#   squared length of 0 gives L = 0, below the epsilon, which the point arm takes first. The array grow's free of an owned
+#   old array (0x88CEE2) is not reached: the arrays start empty.
+function: 0x00948eb0
+name: fn_00948eb0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+slots: auto
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+allocator:
+  kind: bump
+  entries:
+    # 0x88CB70 thiscall(this, size, tag), `ret 8` (decompile FUN_0088cb70)
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    # 0x88CBD0 thiscall(this, ptr, size, tag), frees ptr (decompile FUN_0088cbd0)
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+poke: [{address: 0x00b11ad8, bytes: "eeff7fff"}, {address: 0x00b570b0, bytes: "000000605555d53f"}, {address: 0x00b5a228, bytes: "0000000000002840"}, {address: 0x00bea940, bytes: "000000000000e03f"}, {address: 0x00bea968, bytes: "0000000000000000"}, {address: 0x00bea9f8, bytes: "0000000000000840"}, {address: 0x00beab40, bytes: "eeff7f7f"}, {address: 0x00beacf0, bytes: "0000000000002040"}, {address: 0x00beb838, bytes: "0000000000002240"}, {address: 0x00dfe750, bytes: "15000000"}]
+args:
+  - {name: a, kind: in, size: 16, fields: [{name: ax, offset: 0, kind: f32, min: -4, max: 4, default: 0.0}, {name: ay, offset: 4, kind: f32, min: -4, max: 4, default: 0.0}, {name: az, offset: 8, kind: f32, min: -4, max: 4, default: 0.0}, {name: aw, offset: 12, kind: f32, min: -4, max: 4, default: 0.5}]}
+  - {name: b, kind: in, size: 16, fields: [{name: bx, offset: 0, kind: f32, min: -4, max: 4, default: 1.0}, {name: by, offset: 4, kind: f32, min: -4, max: 4, default: 0.0}, {name: bz, offset: 8, kind: f32, min: -4, max: 4, default: 0.0}, {name: bw, offset: 12, kind: f32, min: -4, max: 4, default: 1.5}]}
+  - {name: c, kind: in, size: 16, fields: [{name: cx, offset: 0, kind: f32, min: -4, max: 4, default: 0.0}, {name: cy, offset: 4, kind: f32, min: -4, max: 4, default: 1.0}, {name: cz, offset: 8, kind: f32, min: -4, max: 4, default: 0.0}, {name: cw, offset: 12, kind: f32, min: -4, max: 4, default: -2.0}]}
+  - {name: mass, kind: f32, min: -1, max: 8, default: 2.0}
+  - {name: radius, kind: f32, min: 0, max: 2, default: 0.5}
+  - {name: out, kind: out, size: 0x50, fill: 0xCD}
+capture: [eax, "out:out"]
+cases:
+  # the prism arm
+  - {}
+  - {mass: 1.0}
+  - {mass: 100.0}
+  - {radius: 2.0}
+  - {radius: 0.0001}
+  - {radius: 0.00001}
+  - {radius: "0x3727c5ac"}
+  - {radius: "0x3727c5ad"}
+  - {a: {ax: 1.25, ay: -2.5, az: 3.125, aw: 0.75}, b: {bx: -0.5, by: 2.0, bz: 1.0, bw: -1.0}, c: {cx: 2.0, cy: 0.25, cz: -3.0, cw: 4.0}, mass: 3.5, radius: 0.75}
+  - {a: {ax: 0.1, ay: 0.2, az: 0.3}, b: {bx: 0.7, by: 0.1, bz: 0.4}, c: {cx: 0.3, cy: 0.9, cz: 0.2}, mass: 0.3, radius: 0.05}
+  - {b: {bx: 10, by: 0, bz: 0}, c: {cx: 0, cy: 10, cz: 0}, radius: 0.00001}
+  - {b: {bx: 10, by: 0, bz: 0}, c: {cx: 0, cy: 10, cz: 0}, radius: 0.0001}
+  - {b: {bx: 100, by: 50, bz: 0}, c: {cx: 0, cy: 10, cz: 1}, radius: 3.0, mass: 40.0}
+  - {b: {bx: 0, by: 0, bz: 1}, c: {cx: 0, cy: 1, cz: 0}}
+  - {b: {bx: 0, by: 1, bz: 0}, c: {cx: 0, cy: 0, cz: 1}}
+  - {a: {ax: 1, ay: 1, az: 1}, b: {bx: 2, by: 1, bz: 1}, c: {cx: 1, cy: 2, cz: 1}, radius: 0.5}
+  - {a: {ax: 1000, ay: 1000, az: 1000}, b: {bx: 1001, by: 1000, bz: 1000}, c: {cx: 1000, cy: 1001, cz: 1000}}
+  - {a: {ax: 1.0e30, ay: 0, az: 0}, b: {bx: 0, by: 1.0e30, bz: 0}, c: {cx: 0, cy: 0, cz: 1.0e30}}
+  - {a: {ax: "nan"}}
+  - {b: {by: "inf"}}
+  - {c: {cz: "-inf"}}
+  - {radius: "nan"}
+  - {radius: "inf"}
+  - {mass: "nan"}
+  - {mass: "inf"}
+  - {mass: "0x7fa00001"}
+  # refusals
+  - {mass: 0.0}
+  - {mass: "-0"}
+  - {mass: -1.0}
+  - {radius: -1.0}
+  - {radius: "-inf"}
+  - {mass: 0.0, radius: -1.0}
+  # the flat arm (radius below the epsilon)
+  - {radius: 0.0}
+  - {radius: "-0"}
+  - {radius: 0.000001}
+  - {radius: "0x3727c5ab"}
+  - {radius: 0.0, mass: 1.0}
+  - {radius: 0.0, mass: 12.0}
+  - {radius: 0.0, a: {ax: 1.25, ay: -2.5, az: 3.125, aw: 0.75}, b: {bx: -0.5, by: 2.0, bz: 1.0, bw: -1.0}, c: {cx: 2.0, cy: 0.25, cz: -3.0, cw: 4.0}, mass: 3.5}
+  - {radius: 0.0, a: {ax: 0.1, ay: 0.2, az: 0.3}, b: {bx: 0.7, by: 0.1, bz: 0.4}, c: {cx: 0.3, cy: 0.9, cz: 0.2}, mass: 0.3}
+  - {radius: 0.0, a: {ax: 7.5, ay: -8.25, az: 9.0, aw: 3.0}, b: {bx: -6.5, by: 0.5, bz: -2.0, bw: 0.0}, c: {cx: 1.5, cy: 4.0, cz: 5.5, cw: -3.0}, mass: 20.0}
+  - {radius: 0.0, a: {ax: 1, ay: 2, az: 3}, b: {bx: 1, by: 2, bz: 3}, c: {cx: 1, cy: 2, cz: 3}}
+  - {radius: 0.0, a: {ax: 1, ay: 2, az: 3}, b: {bx: 2, by: 4, bz: 6}, c: {cx: 3, cy: 6, cz: 9}}
+  - {radius: 0.0, a: {ax: 1.0e20}, b: {bx: 1.0e20, by: 1.0e20}, c: {cz: 1.0e20}}
+  - {radius: 0.0, a: {ax: "nan"}}
+  - {radius: 0.0, b: {by: "inf"}}
+  - {radius: 0.0, c: {cz: "-inf"}}
+  - {radius: 0.0, mass: "nan"}
+  - {radius: 0.0, mass: "inf"}
+  - {radius: 0.0, mass: "0x7fa00001"}
+  - {radius: 0.0, a: {aw: "nan"}}
+  - {radius: 0.0, c: {cw: "0x7fa00001"}}
+  # the point arm (a normal shorter than the epsilon)
+  - {a: {ax: 1, ay: 2, az: 3, aw: 0.5}, b: {bx: 1, by: 2, bz: 3, bw: 1.5}, c: {cx: 1, cy: 2, cz: 3, cw: -2}}
+  - {a: {ax: 0, ay: 0, az: 0}, b: {bx: 0, by: 0, bz: 0}, c: {cx: 0, cy: 0, cz: 0}}
+  - {a: {ax: 1, ay: 2, az: 3}, b: {bx: 2, by: 4, bz: 6}, c: {cx: 3, cy: 6, cz: 9}}
+  - {a: {ax: 1, ay: 2, az: 3}, b: {bx: 1.001, by: 2, bz: 3}, c: {cx: 1, cy: 2.001, cz: 3}}
+  - {a: {ax: -3, ay: 0.5, az: 2}, b: {bx: -2.9995, by: 0.5, bz: 2}, c: {cx: -3, cy: 0.5, cz: 2.0005}, mass: 7.0, radius: 1.5}
+  - {b: {bx: 0.003162, by: 0, bz: 0}, c: {cx: 0, cy: 0.003162, cz: 0}}
+  - {b: {bx: 0.0031623, by: 0, bz: 0}, c: {cx: 0, cy: 0.0031623, cz: 0}}
+  - {b: {bx: 1, by: 0, bz: 0}, c: {cx: 0, cy: "0x3727c5ab", cz: 0}}
+  - {b: {bx: 1, by: 0, bz: 0}, c: {cx: 0, cy: "0x3727c5ac", cz: 0}}
+  - {b: {bx: 1, by: 0, bz: 0}, c: {cx: 0, cy: "0x3727c5ad", cz: 0}}
+  - {a: {ax: 0.1, ay: 0.2, az: 0.3, aw: 0.4}, b: {bx: 0.1, by: 0.2, bz: 0.3, bw: 0.5}, c: {cx: 0.1, cy: 0.2, cz: 0.3, cw: 0.6}, mass: 0.7, radius: 0.9}
+  - {a: {ax: 5, ay: -6, az: 7}, b: {bx: 5, by: -6, bz: 7}, c: {cx: 5, cy: -6, cz: 7}, mass: 3.0, radius: 100.0}
+  - {a: {ax: 5, ay: -6, az: 7}, b: {bx: 5, by: -6, bz: 7}, c: {cx: 5, cy: -6, cz: 7}, mass: "nan"}
+  - {a: {ax: 5, ay: -6, az: 7}, b: {bx: 5, by: -6, bz: 7}, c: {cx: 5, cy: -6, cz: 7}, mass: "0x7fa00001"}
+  - {a: {ax: 5, ay: -6, az: 7}, b: {bx: 5, by: -6, bz: 7}, c: {cx: 5, cy: -6, cz: 7}, radius: "nan"}
+  - {a: {ax: 5, ay: -6, az: 7, aw: "nan"}, b: {bx: 5, by: -6, bz: 7}, c: {cx: 5, cy: -6, cz: 7}}
+  - {a: {ax: "inf", ay: -6, az: 7}, b: {bx: 5, by: -6, bz: 7}, c: {cx: 5, cy: -6, cz: 7}}
+  - {a: {ax: 1.0e-30, ay: 1.0e-30, az: 1.0e-30}, b: {bx: 2.0e-30, by: 1.0e-30, bz: 1.0e-30}, c: {cx: 1.0e-30, cy: 2.0e-30, cz: 1.0e-30}}
+  - {a: {ax: 1.0e-20, ay: 1.0e-20}, b: {bx: 1.0e-20, by: 2.0e-20}, c: {cx: 2.0e-20, cy: 1.0e-20}}
+generate: {seed: 948, count: 150, edges: true}
