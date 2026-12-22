@@ -1,0 +1,88 @@
+name: "0x886F40 (blend the sampled floats)"
+function: 0x00886f40
+convention: cdecl
+fpu_cw: 0x027F
+# cdecl (params, floats, accumulated). params: +0 source, +4 last track, +8 slots, +0xC weight, +0x10 byte weights,
+# +0x14 map. 0x886F4D splits on the map: null at 0x88718C (blocks of four while last+1 >= 4, then singles; the
+# accumulator written only when not null), else 0x886F6C (the same blocking; a negative entry or one >= slots skipped).
+# The mapped path writes the accumulator without testing it. last <= 7 and slots <= 8 keep every access in the buffers.
+# The defaults give every explicit case (the only ones with a null map or null byte weights) distinct non-zero values.
+args:
+  - {name: params, kind: in, size: 0x18, fields: [
+      {name: src, offset: 0, kind: ptr, to: src},
+      {name: last, offset: 4, kind: int, min: -1, max: 7, edges: bounded},
+      {name: slots, offset: 8, kind: int, min: 0, max: 8, edges: bounded},
+      {name: weight, offset: 0xC, kind: f32, min: -0.5, max: 1.5, default: 0.7},
+      {name: bytes, offset: 0x10, kind: ptr, to: bytes},
+      {name: map, offset: 0x14, kind: ptr, to: map}]}
+  - {name: floats, kind: inout, size: 32, fields: [
+      {name: o0, offset: 0, kind: f32, min: -10, max: 10, default: 1.1},
+      {name: o1, offset: 4, kind: f32, min: -10, max: 10, default: -2.2},
+      {name: o2, offset: 8, kind: f32, min: -10, max: 10, default: 3.3},
+      {name: o3, offset: 12, kind: f32, min: -10, max: 10, default: -4.4},
+      {name: o4, offset: 16, kind: f32, min: -10, max: 10, default: 5.5},
+      {name: o5, offset: 20, kind: f32, min: -10, max: 10, default: -6.6},
+      {name: o6, offset: 24, kind: f32, min: -10, max: 10, default: 7.7},
+      {name: o7, offset: 28, kind: f32, min: -10, max: 10, default: -8.8}]}
+  - {name: accum, kind: inout, size: 32, fields: [
+      {name: a0, offset: 0, kind: f32, min: 0, max: 2, default: 0.11},
+      {name: a1, offset: 4, kind: f32, min: 0, max: 2, default: 0.22},
+      {name: a2, offset: 8, kind: f32, min: 0, max: 2, default: 0.33},
+      {name: a3, offset: 12, kind: f32, min: 0, max: 2, default: 0.44},
+      {name: a4, offset: 16, kind: f32, min: 0, max: 2, default: 0.55},
+      {name: a5, offset: 20, kind: f32, min: 0, max: 2, default: 0.66},
+      {name: a6, offset: 24, kind: f32, min: 0, max: 2, default: 0.77},
+      {name: a7, offset: 28, kind: f32, min: 0, max: 2, default: 0.88}]}
+  - {name: src, kind: heap, size: 32, fields: [
+      {name: s0, offset: 0, kind: f32, min: -10, max: 10, default: 0.13},
+      {name: s1, offset: 4, kind: f32, min: -10, max: 10, default: 9.7},
+      {name: s2, offset: 8, kind: f32, min: -10, max: 10, default: -0.29},
+      {name: s3, offset: 12, kind: f32, min: -10, max: 10, default: 6.1},
+      {name: s4, offset: 16, kind: f32, min: -10, max: 10, default: -3.7},
+      {name: s5, offset: 20, kind: f32, min: -10, max: 10, default: 2.3},
+      {name: s6, offset: 24, kind: f32, min: -10, max: 10, default: -7.3},
+      {name: s7, offset: 28, kind: f32, min: -10, max: 10, default: 4.9}]}
+  - {name: bytes, kind: heap, size: 8, fields: [
+      {name: b0, offset: 0, kind: u8, default: 255},
+      {name: b1, offset: 1, kind: u8, default: 128},
+      {name: b2, offset: 2, kind: u8, default: 0},
+      {name: b3, offset: 3, kind: u8, default: 1},
+      {name: b4, offset: 4, kind: u8, default: 200},
+      {name: b5, offset: 5, kind: u8, default: 77},
+      {name: b6, offset: 6, kind: u8, default: 254},
+      {name: b7, offset: 7, kind: u8, default: 3}]}
+  - {name: map, kind: heap, size: 16, fields: [
+      {name: m0, offset: 0, kind: u16, min: 0, max: 9, default: 5},
+      {name: m1, offset: 2, kind: u16, min: 0, max: 9, default: 3},
+      {name: m2, offset: 4, kind: u16, min: 0, max: 9, default: 0},
+      {name: m3, offset: 6, kind: u16, min: 0, max: 9, default: 3},
+      {name: m4, offset: 8, kind: u16, min: 0, max: 9, default: 7},
+      {name: m5, offset: 10, kind: u16, min: 0, max: 9, default: 1},
+      {name: m6, offset: 12, kind: u16, min: 0, max: 9, default: 2},
+      {name: m7, offset: 14, kind: u16, min: 0, max: 9, default: 6}]}
+capture: ["out:floats", "out:accum"]
+cases:
+  - {params: {last: -1, slots: 8}}
+  - {params: {last: 0, slots: 8}}
+  - {params: {last: 3, slots: 8}}
+  - {params: {last: 7, slots: 8}}
+  - {params: {last: 6, slots: 3}}
+  - {params: {last: 7, slots: 0}}
+  - {params: {last: 7, slots: 8}, map: {m0: 0xFFFF, m3: 0x8000, m7: 0xFFFF}}
+  - {params: {last: 7, slots: 8}, bytes: null}
+  - {params: {last: 7, slots: 8, weight: "inf"}}
+  - {params: {last: 7, slots: 8, weight: "-0"}}
+  - {params: {last: 7, slots: 8, weight: "nan"}}
+  - {params: {last: 2, slots: 8, weight: "0x00000001"}}
+  - {params: {last: 2, slots: 8, weight: "0x7F7FFFFF"}}
+  - {params: {last: 7, slots: 8}, map: null}
+  - {params: {last: 7, slots: 8, weight: -0.37}, map: null}
+  - {params: {last: 5, slots: 8}, map: null, bytes: null}
+  - {params: {last: 2, slots: 8}, map: null}
+  - {params: {last: 3, slots: 8}, map: null}
+  - {params: {last: 0, slots: 8}, map: null}
+  - {params: {last: -1, slots: 8}, map: null}
+  - {params: {last: 7, slots: 8}, map: null, accum: null}
+  - {params: {last: 2, slots: 8}, map: null, bytes: null, accum: null}
+  - {params: {last: 7, slots: 8}, map: null, floats: {o0: "inf", o1: "-inf", o2: "-0"}, src: {s0: "-inf", s1: "nan", s2: "-0"}}
+generate: {seed: 11, count: 80, edges: false}
