@@ -1,0 +1,53 @@
+# FUN_00869AA0 `luaH_getn` with the dummy node vector: the table's +0x10 holds 0xB92294 (dummynode), so a full array part returns its size (`cmp [ecx+0x10],0xb92294`
+# at 0x869ADF) and unbound_search is not entered. Convention and reads as in 00869aa0.yaml. j = sizearray; j > 0 and the last slot nil -> array bisection:
+# i = 0; while j - i > 1 { m = (i+j)>>1; slot[m-1] nil ? j = m : i = m }; return i.
+# Cases: empty (0), size 1 nil / non-nil, size 3 full (3), holes at the end (2), (1), (0 from slot 0 nil, last nil), all nil, size 4 [x x x nil] (3), size 5 with holes
+# at the end / the middle, size 6 with the last slot nil and full.
+function: 0x00869aa0
+name: fn_00869aa0_dummy
+convention: cdecl
+fpu_cw: 0x027F
+poke: [{address: 0x00b9b690, bytes: "00000000"}]
+args:
+  - name: tab
+    kind: in
+    reg: ecx
+    size: 0x40
+    fields:
+      - {name: lsize, offset: 7, kind: u8, default: 0, edges: none}
+      - {name: arr, offset: 0xc, kind: ptr, to: arr}
+      - {name: node, offset: 0x10, kind: int, default: "0xb92294", edges: none}
+      - {name: sizearray, offset: 0x1c, kind: int, default: 0, edges: none}
+  - name: arr
+    kind: in
+    size: 0x30
+    fields:
+      - {name: a0v, offset: 0, kind: int, default: "0x3f800000", edges: none}
+      - {name: a0t, offset: 4, kind: int, default: 3, edges: none}
+      - {name: a1v, offset: 8, kind: int, default: "0x3f800000", edges: none}
+      - {name: a1t, offset: 12, kind: int, default: 3, edges: none}
+      - {name: a2v, offset: 16, kind: int, default: "0x3f800000", edges: none}
+      - {name: a2t, offset: 20, kind: int, default: 3, edges: none}
+      - {name: a3v, offset: 24, kind: int, default: "0x3f800000", edges: none}
+      - {name: a3t, offset: 28, kind: int, default: 3, edges: none}
+      - {name: a4v, offset: 32, kind: int, default: "0x3f800000", edges: none}
+      - {name: a4t, offset: 36, kind: int, default: 3, edges: none}
+      - {name: a5v, offset: 40, kind: int, default: "0x3f800000", edges: none}
+      - {name: a5t, offset: 44, kind: int, default: 3, edges: none}
+capture: [eax]
+cases:
+  - {tab: {sizearray: 0}}
+  - {tab: {sizearray: 1}, arr: {a0t: 0}}
+  - {tab: {sizearray: 1}}
+  - {tab: {sizearray: 3}}
+  - {tab: {sizearray: 3}, arr: {a2t: 0}}
+  - {tab: {sizearray: 3}, arr: {a1t: 0, a2t: 0}}
+  - {tab: {sizearray: 3}, arr: {a0t: 0, a2t: 0}}
+  - {tab: {sizearray: 3}, arr: {a0t: 0, a1t: 0, a2t: 0}}
+  - {tab: {sizearray: 4}, arr: {a3t: 0}}
+  - {tab: {sizearray: 5}, arr: {a3t: 0, a4t: 0}}
+  - {tab: {sizearray: 5}, arr: {a1t: 0, a3t: 0, a4t: 0}}
+  - {tab: {sizearray: 5}, arr: {a2t: 0, a4t: 0}}
+  - {tab: {sizearray: 6}, arr: {a5t: 0}}
+  - {tab: {sizearray: 6}}
+  - {tab: {sizearray: 2}, arr: {a1t: 0}}
