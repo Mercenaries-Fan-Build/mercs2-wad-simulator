@@ -1,0 +1,49 @@
+name: "Broadphase::insert_endpoints GROW branch, 0x9304A0 (FUN_009304a0): the array is full, 0x88CEA0 reallocates it (review: p2_physics_5)"
+function: 0x009304a0
+convention: thiscall
+pops: 24
+fpu_cw: 0x027F
+# Disassembly (ghidra_disassemble pc-v10, 0x9304A0..0x93053A). thiscall: ECX = this (EDI, the axis array object); six stack
+#   arguments, RET 0x18 pops them: arg1 (unused: never read), arg2 = node (low word DX), arg3 = lo value (CX at 0x93050A, the
+#   second loop), arg4 = hi value (CX at 0x9304CC, the first loop), arg5 = out pointer for lo's index (EDX), arg6 = out pointer
+#   for hi's index (ESI).
+# Array object: [this+0] = data pointer, [this+4] = count, [this+8] = capacity with bit 30 as a flag (AND 0x3FFFFFFF).
+#   Endpoints are dwords {u16 value at +0, u16 node at +2}. Element 0 is the sentinel (value 0, node 0).
+# Growth (0x9304AA..0x9304C7): when the capacity is below count+2, the call 0x88CEA0(this, max(2*cap, count+2), 4) reallocates
+#   the array (the port's Vec grows itself). THIS spec (review, p2_physics_5) runs that branch: the capacity is 4..14 with the
+#   bit-31 "not owned" flag set (0x88CEA0 at 0x88CEE2 `js` skips the free of the old data, which sits inside this object), count is
+#   3..12, so count + 2 > capacity in most rows and the rest take the no-grow path. 0x88CEA0 runs from the image: TlsGetValue of the
+#   index [0xDFE750] = 21 (Ghidra's bytes of the image; modelled, any value), the allocator entry 0x88CB70 (a bump allocator, the
+#   first block of a row at 0x0C000000), memcpy, and the free entry 0x88CBD0 (not reached with the flag set). The new array is at
+#   [this+0] afterwards, so the capture `mem:0x0C000000:0x80` holds it (at most 2*14 elements of 4 bytes).
+# Count becomes count+2 (0x9304D5). The old last element (index count-1) is the start (EAX = data + (count-1)*4).
+#   First loop (0x9304D8..0x9304EB): while hi <= value at EAX, the element moves up two slots (+8); then hi's endpoint
+#   {hi, node} is written at EAX+8 (0x9304F5) and its index (EAX - data)/4 + 2 goes to arg6 (0x930507 is the ECX value).
+#   Second loop (0x93050F..0x93051F): while lo < value at EAX, the element moves up one slot (+4); lo's endpoint {lo, node}
+#   is written at EAX+4 (0x930529) and its index (EAX - data)/4 + 1 goes to arg5 (0x930536).
+# The sentinel's value 0 stops both loops whenever hi >= 1: the first loop would run below the array at hi = 0 (the exe
+#   reads memory before element 0), so hi is generated in 1..65535. lo is 0..65535 (the second loop stops at the sentinel).
+# Writes: the count, the endpoints from index count-1 up to count+1, two u16 outputs. Nothing else.
+# Branches: (a) first loop moves nothing, (b) first loop moves elements, (c) second loop moves nothing, (d) second loop
+#   moves elements, (e) equal values (hi = a value, lo = a value). Explicit cases cover (a)/(c) at count 1 and (e).
+args:
+  - {name: self, kind: this, size: 0x50, fields: [{name: data, offset: 0, kind: ptr, to: self, at: 0x10}, {name: count, offset: 4, kind: int, min: 3, max: 12, edges: none}, {name: cap, offset: 8, kind: int, min: -2147483644, max: -2147483634, edges: none}, {name: v0, offset: 0x10, kind: u16, min: 0, max: 0, edges: none}, {name: o0, offset: 0x12, kind: u16, min: 0, max: 65535, edges: none}, {name: v1, offset: 0x14, kind: u16, min: 0, max: 65535, edges: none}, {name: o1, offset: 0x16, kind: u16, min: 0, max: 65535, edges: none}, {name: v2, offset: 0x18, kind: u16, min: 0, max: 65535, edges: none}, {name: o2, offset: 0x1A, kind: u16, min: 0, max: 65535, edges: none}, {name: v3, offset: 0x1C, kind: u16, min: 0, max: 65535, edges: none}, {name: o3, offset: 0x1E, kind: u16, min: 0, max: 65535, edges: none}, {name: v4, offset: 0x20, kind: u16, min: 0, max: 65535, edges: none}, {name: o4, offset: 0x22, kind: u16, min: 0, max: 65535, edges: none}, {name: v5, offset: 0x24, kind: u16, min: 0, max: 65535, edges: none}, {name: o5, offset: 0x26, kind: u16, min: 0, max: 65535, edges: none}, {name: v6, offset: 0x28, kind: u16, min: 0, max: 65535, edges: none}, {name: o6, offset: 0x2A, kind: u16, min: 0, max: 65535, edges: none}, {name: v7, offset: 0x2C, kind: u16, min: 0, max: 65535, edges: none}, {name: o7, offset: 0x2E, kind: u16, min: 0, max: 65535, edges: none}, {name: v8, offset: 0x30, kind: u16, min: 0, max: 65535, edges: none}, {name: o8, offset: 0x32, kind: u16, min: 0, max: 65535, edges: none}, {name: v9, offset: 0x34, kind: u16, min: 0, max: 65535, edges: none}, {name: o9, offset: 0x36, kind: u16, min: 0, max: 65535, edges: none}, {name: v10, offset: 0x38, kind: u16, min: 0, max: 65535, edges: none}, {name: o10, offset: 0x3A, kind: u16, min: 0, max: 65535, edges: none}, {name: v11, offset: 0x3C, kind: u16, min: 0, max: 65535, edges: none}, {name: o11, offset: 0x3E, kind: u16, min: 0, max: 65535, edges: none}, {name: v12, offset: 0x40, kind: u16, min: 0, max: 65535, edges: none}, {name: o12, offset: 0x42, kind: u16, min: 0, max: 65535, edges: none}, {name: v13, offset: 0x44, kind: u16, min: 0, max: 65535, edges: none}, {name: o13, offset: 0x46, kind: u16, min: 0, max: 65535, edges: none}, {name: v14, offset: 0x48, kind: u16, min: 0, max: 65535, edges: none}, {name: o14, offset: 0x4A, kind: u16, min: 0, max: 65535, edges: none}, {name: v15, offset: 0x4C, kind: u16, min: 0, max: 65535, edges: none}, {name: o15, offset: 0x4E, kind: u16, min: 0, max: 65535, edges: none}]}
+  - {name: unused, kind: int, min: 0, max: 0, default: 0, edges: none}
+  - {name: node, kind: int, min: 0, max: 65535, edges: none}
+  - {name: lo, kind: int, min: 0, max: 65535, edges: none}
+  - {name: hi, kind: int, min: 1, max: 65535, edges: none}
+  - {name: index_lo, kind: out, size: 2}
+  - {name: index_hi, kind: out, size: 2}
+imports: auto
+thread:
+  tls_slots: {21: 1}
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+capture: ["out:self", "out:index_lo", "out:index_hi", "mem:0x0C000000:0x80"]
+cases:
+  - {self: {count: 4, cap: -2147483644, v1: 5, v2: 5, v3: 5, o1: 1, o2: 2, o3: 3}, node: 7, lo: 5, hi: 5}
+  - {self: {count: 3, cap: -2147483644, v1: 2, v2: 9, o1: 4, o2: 6}, node: 3, lo: 5, hi: 9}
+generate: {seed: 1, count: 300, edges: false}
