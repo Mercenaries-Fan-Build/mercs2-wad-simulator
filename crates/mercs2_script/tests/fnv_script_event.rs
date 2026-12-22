@@ -125,10 +125,11 @@ fn fn_005f14a0_health_less_than_test_agrees_where_the_read_finds_nothing() {
     assert!(matched > 0 && matched < v.cases.len(), "the rows reach both answers ({matched} true)");
 }
 
-/// `0x005F1FC0` (the word half): the mask the parse leaves at `+0x28` from the third argument's string, read at
-/// `0x5F2017..0x5F2054`. The words the shipped scripts pass, and the ones the review named.
+/// The word half of `0x005F1FC0`: the mask the parse leaves at `+0x28` from the third argument's string, read at
+/// `0x5F2017..0x5F2054`. The words the shipped scripts pass, and the ones the review named. (The exe's run of the whole
+/// parse is the in-file test `fn_005f1fc0_winch_parse_agrees_on_the_word`.)
 #[test]
-fn fn_005f1fc0_winch_mask_of_word_is_the_exe_branch_table() {
+fn winch_mask_of_word_follows_the_exe_branches() {
     for (word, mask) in [
         ("any", 3),
         ("Any", 3),
@@ -150,10 +151,11 @@ fn fn_005f1fc0_winch_mask_of_word_is_the_exe_branch_table() {
     }
 }
 
-/// `0x005F20E0` (the word half): mask 1 for the hash `0x3FAB092A`, 2 for `0x6A75ED48`, 3 for any other hash; the two
-/// hashes are `pandemic_hash_m2("Attach")` and `pandemic_hash_m2("Detach")`.
+/// The word half of `0x005F20E0`: mask 1 for the hash `0x3FAB092A`, 2 for `0x6A75ED48`, 3 for any other hash; the two
+/// hashes are `pandemic_hash_m2("Attach")` and `pandemic_hash_m2("Detach")`. (The exe's run of the whole parse is the
+/// in-file test `fn_005f20e0_tow_parse_agrees_on_the_word`.)
 #[test]
-fn fn_005f20e0_tow_mask_of_hash_is_the_exe_branch_table() {
+fn tow_mask_of_hash_follows_the_exe_branches() {
     let h = mercs2_formats::hash::pandemic_hash_m2;
     assert_eq!((h("Attach"), h("Detach")), (TOW_WORD_ATTACH, TOW_WORD_DETACH));
     assert_eq!(tow_mask_of_hash(TOW_WORD_ATTACH), 1);
