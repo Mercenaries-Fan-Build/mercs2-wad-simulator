@@ -1,0 +1,33 @@
+# 0x745860 with the new asset the held one (0x74586B: ESI == EAX, JZ 0x7458AD): no call, nothing written. See 00745860.yaml.
+function: 0x00745860
+name: fn_00745860_sampler_set_asset_same
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - name: release
+    convention: stdcall
+    at: 0x00873F80
+    args: [{name: prio, reg: ecx}, {name: asset, reg: esi, bytes: 0x20}, {name: mgr}]
+    returns: 0
+  - name: rebuild
+    convention: cdecl
+    at: 0x00745900
+    args: [{name: node, reg: edi}]
+    returns: 0
+  - name: acquire
+    convention: thiscall
+    args: [{name: asset, bytes: 0x20}, {name: prio}]
+    returns: 1
+args:
+  - {name: node, kind: inout, size: 0x44, reg: ecx, fields: [
+      {name: held, offset: 0x28, kind: ptr, to: a},
+      {name: ctx, offset: 0x3C, kind: int, default: 0}]}
+  - {name: new, kind: ptr, to: a}
+  - {name: a, kind: heap, size: 0x20, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: id, offset: 0x1C, kind: int, default: 0x3003}]}
+  - {name: vt, kind: heap, size: 0x40, fields: [{name: acq, offset: 0x30, kind: stub, to: acquire}]}
+  - {name: mgr, kind: global, address: 0x01176630, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x5A5A1234}]}
+capture: ["out:node", calls]
+cases:
+  - {}
+  - {node: {ctx: 5}}
