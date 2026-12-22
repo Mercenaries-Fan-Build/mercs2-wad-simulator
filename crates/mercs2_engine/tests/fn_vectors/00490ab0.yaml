@@ -48,4 +48,10 @@ cases:
   - {table: {count: 12}, pool: {k0: 1.0, k1: 10.0, k2: 2.0, k3: 20.0, k4: 3.0, k5: 30.0, k6: 4.0, k7: 40.0, k8: 5.0, k9: 50.0, k10: 6.0, k11: 60.0}, xmm2: .nan}
   - {table: {count: 12}, pool: {k0: 1.0, k1: .inf, k2: 2.0, k3: 20.0}, xmm2: 0.0}
   - {table: {count: 12}, pool: {k0: 1.0, k1: .inf, k2: 2.0, k3: 20.0}, xmm2: 0.02}
+  - {table: {count: 6}, pool: {k0: 0.37, k1: 1.13, k2: 2.71, k3: 5.9, k4: 4.1, k5: 0.77}, xmm2: 0.01073}
+  - {table: {count: 6}, pool: {k0: 0.37, k1: 1.13, k2: 2.71, k3: 5.9, k4: 4.1, k5: 0.77}, xmm2: 0.01221}
+  - {table: {count: 6}, pool: {k0: 0.37, k1: 1.13, k2: 2.71, k3: 5.9, k4: 4.1, k5: 0.77}, xmm2: 0.01443}
+  - {table: {count: 6}, pool: {k0: 0.37, k1: 1.13, k2: 2.71, k3: 5.9, k4: 4.1, k5: 0.77}, xmm2: 0.01628}
+  - {table: {count: 6}, pool: {k0: 0.37, k1: 1.13, k2: 2.71, k3: 5.9, k4: 4.1, k5: 0.77}, xmm2: 0.0185}
+  - {table: {count: 6}, pool: {k0: 0.37, k1: 1.13, k2: 2.71, k3: 5.9, k4: 4.1, k5: 0.77}, xmm2: 0.02072}
 generate: {seed: 3, count: 160, edges: true}
