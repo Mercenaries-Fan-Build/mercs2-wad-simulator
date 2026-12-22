@@ -1,0 +1,23 @@
+name: transform cache allocation size, 0x6C6E20 (TransformCache::required_bytes)
+function: 0x006c6e20
+convention: thiscall
+fpu_cw: 0x027F
+# Reads: ecx = the cache; +0x14, +0x18, +0x20, +0x28, +0x2C, +0x34 (each pointer only compared with 0). One stack argument,
+#   not read (ret 4).
+# eax = (+0x14 != 0 ? 0x1008 : 0) [+ 0x2800 if +0x18 != 0] [+ +0x28 * 4 if +0x20 != 0] [+ +0x34 * 7 * 4 if +0x2C != 0].
+# Branches: each of the four tests taken and not taken (cases: all zero; each pointer set alone; all set).
+args:
+  - {name: self, kind: this, size: 0x40, fields: [{name: f14, offset: 0x14, kind: int, default: 0}, {name: f18, offset: 0x18, kind: int, default: 0}, {name: f20, offset: 0x20, kind: int, default: 0}, {name: f28, offset: 0x28, kind: int, default: 0}, {name: f2c, offset: 0x2C, kind: int, default: 0}, {name: f34, offset: 0x34, kind: int, default: 0}]}
+  - {name: unused, kind: int, edges: none, default: 0}
+capture: [eax]
+cases:
+  - {}
+  - {self: {f14: 1}}
+  - {self: {f18: 1}}
+  - {self: {f20: 1, f28: 100}}
+  - {self: {f2c: 1, f34: 100}}
+  - {self: {f14: 1, f18: 1, f20: 1, f28: 100, f2c: 1, f34: 100}}
+  - {self: {f20: 5, f28: "0x40000001"}}
+  - {self: {f2c: 5, f34: "0x7FFFFFFF"}}
+  - {self: {f14: "0xFFFFFFFF", f18: "0x80000000", f20: "0x7FFFFFFF", f28: "0xFFFFFFFF", f2c: "0xFFFFFFFF", f34: "0xFFFFFFFF"}}
+generate: {seed: 9, count: 40, edges: true}
