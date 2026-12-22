@@ -156,6 +156,7 @@ impl Ring {
 /// `|from - to|` is below 1e-4 (`andps` with `0x7FFFFFFF`; a NaN goes on). A road the list holds is written again in
 /// its slot when `from` is not past its `from` (`comiss; jbe`, a NaN overwrites), else false; a new road takes the next
 /// slot (false at [`ROUTE_CAP`], `0x4DF885`) and goes into the visited table.
+#[doc(hidden)]
 pub fn add_entry(list: &mut RouteList, visited: &mut KeyTable<usize>, entry: RouteEntry) -> Result<bool, String> {
     let gap = f32::from_bits(sse::sub(entry.from, entry.to).to_bits() & 0x7FFF_FFFF);
     if above(MIN_STRETCH, gap) {
