@@ -9,7 +9,7 @@
 //! `b.stub(..)` for a deliberate faithful no-op), then `b.install_global("ObjectState")`. Nothing else in
 //! the crate changes — the coverage harness (see `super`) picks up the delta automatically.
 
-use mercs2_luac::rt::{Lua, MultiValue, Result as LuaResult};
+use mercs2_luac::rt::{Lua, MultiValue, Result as LuaResult, Value};
 
 use crate::{Guid, SharedHost};
 use super::{Installed, NsBuilder, Required};
@@ -31,6 +31,16 @@ fn pandemic_hash_m2(text: &str) -> u32 {
     }
     h ^= 0x2A;
     h.wrapping_mul(FNV1A_PRIME)
+}
+
+/// The exe's `ObjectState.StartEmitter` / `StopEmitter` with handle arguments: logged once per binding, nothing done.
+fn log_unported_emitter(address: u32, name: &str) {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static LOGGED: AtomicU8 = AtomicU8::new(0);
+    let bit = if name == "StartEmitter" { 1 } else { 2 };
+    if LOGGED.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+        println!("[unported] 0x{address:08X} ObjectState.{name}(guid, node, effect): the object's emitter is not started or stopped by a script's call");
+    }
 }
 
 /// Stable coverage key (unique per luaL_Reg table; two tables may share a Lua global).
@@ -80,13 +90,21 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(())
     })?)?;
     let h = host.clone();
-    b.real("StartEmitter", lua.create_function(move |_, (guid, name): (Guid, String)| {
-        h.borrow_mut().object_start_emitter(guid.raw(), &name);
+    b.real("StartEmitter", lua.create_function(move |_, (guid, node, rest): (Guid, Value, MultiValue)| {
+        match (node, rest.len()) {
+            (Value::String(name), 0) => h.borrow_mut().object_start_emitter(guid.raw(), &name.to_string_lossy()),
+            // The exe's binding `0x5D2FA0` reads `(guid, node, effect)` as handles and calls `0x4D28C0`, which the
+            // machine's StartEmitter command also reaches; the script side of it is not ported.
+            _ => log_unported_emitter(0x005D_2FA0, "StartEmitter"),
+        }
         Ok(())
     })?)?;
     let h = host.clone();
-    b.real("StopEmitter", lua.create_function(move |_, (guid, name): (Guid, String)| {
-        h.borrow_mut().object_stop_emitter(guid.raw(), &name);
+    b.real("StopEmitter", lua.create_function(move |_, (guid, node, rest): (Guid, Value, MultiValue)| {
+        match (node, rest.len()) {
+            (Value::String(name), 0) => h.borrow_mut().object_stop_emitter(guid.raw(), &name.to_string_lossy()),
+            _ => log_unported_emitter(0x005D_3090, "StopEmitter"),
+        }
         Ok(())
     })?)?;
 
