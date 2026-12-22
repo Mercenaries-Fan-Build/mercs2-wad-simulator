@@ -1,0 +1,56 @@
+name: "0x874A30 (mount stack: block count of a hash; five readers, each with its own recording lookup and slot-9 stub)"
+function: 0x00874A30
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Entry: EDI = the manager (reader pointers at +0, count at +0x100); [esp+4] = key pointer (copied to EBX), ret 4.
+# Body: ESI = count - 1 walking down; reader = [EDI+ESI*4]; CALL [[reader]+4](key) with ECX = reader (slot 1, 0x874E20);
+#   answer -2 (0x874A4F) -> eax = 4 (0x874A5A); answer != 0 (0x874A53) -> CALL [[reader]+0x24](key) (slot 9, 0x8753C0), its eax returned;
+#   answer 0 -> next reader; ESI < 0 -> eax = 4.
+# Each reader k has its own vtable: slot +4 is the stub lookupK (answer fixed per reader: r0=1, r1=0, r2=-1, r3=-2, r4=0),
+# slot +0x24 is the stub blocksK (answer 0x100+k). Reached by count: 0 = exhausted at once (eax 4); 1 = r0 answers 1; 2 = r1 answers 0 then r0
+# answers 1; 3 = r2 answers -1 (nonzero, not -2); 4 = r3 answers -2; 5 = r4 answers 0 then r3 answers -2.
+# Slot stubs: thiscall, ECX = the reader, one stack argument (the key pointer, 8 bytes behind it recorded); the readers' real slots
+# end in `ret 4` (0x874E20 ret 0x4 at 0x874E2F, 0x8753C0 ret 0x4 at 0x875418).
+stubs:
+  - {name: lookup0, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 1}
+  - {name: lookup1, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 0}
+  - {name: lookup2, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 0xFFFFFFFF}
+  - {name: lookup3, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 0xFFFFFFFE}
+  - {name: lookup4, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 0}
+  - {name: blocks0, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 0x100}
+  - {name: blocks1, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 0x101}
+  - {name: blocks2, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 0x102}
+  - {name: blocks3, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 0x103}
+  - {name: blocks4, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 0x104}
+args:
+  - {name: mgr, kind: in, size: 0x104, reg: edi, fields: [
+      {name: r0, offset: 0x00, kind: ptr, to: rd0},
+      {name: r1, offset: 0x04, kind: ptr, to: rd1},
+      {name: r2, offset: 0x08, kind: ptr, to: rd2},
+      {name: r3, offset: 0x0C, kind: ptr, to: rd3},
+      {name: r4, offset: 0x10, kind: ptr, to: rd4},
+      {name: count, offset: 0x100, kind: int, min: 0, max: 5, edges: bounded}]}
+  - {name: key, kind: in, size: 8, fields: [
+      {name: k0, offset: 0, kind: int},
+      {name: k1, offset: 4, kind: int}]}
+  - {name: rd0, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt0}]}
+  - {name: rd1, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt1}]}
+  - {name: rd2, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt2}]}
+  - {name: rd3, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt3}]}
+  - {name: rd4, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt4}]}
+  - {name: vt0, kind: heap, size: 0x48, fields: [{name: s1, offset: 0x04, kind: stub, to: lookup0}, {name: s9, offset: 0x24, kind: stub, to: blocks0}]}
+  - {name: vt1, kind: heap, size: 0x48, fields: [{name: s1, offset: 0x04, kind: stub, to: lookup1}, {name: s9, offset: 0x24, kind: stub, to: blocks1}]}
+  - {name: vt2, kind: heap, size: 0x48, fields: [{name: s1, offset: 0x04, kind: stub, to: lookup2}, {name: s9, offset: 0x24, kind: stub, to: blocks2}]}
+  - {name: vt3, kind: heap, size: 0x48, fields: [{name: s1, offset: 0x04, kind: stub, to: lookup3}, {name: s9, offset: 0x24, kind: stub, to: blocks3}]}
+  - {name: vt4, kind: heap, size: 0x48, fields: [{name: s1, offset: 0x04, kind: stub, to: lookup4}, {name: s9, offset: 0x24, kind: stub, to: blocks4}]}
+capture: [eax, calls]
+cases:
+  - {mgr: {count: 0}}
+  - {mgr: {count: 1}}
+  - {mgr: {count: 2}}
+  - {mgr: {count: 3}}
+  - {mgr: {count: 4}}
+  - {mgr: {count: 5}}
+  - {mgr: {count: 5}, key: {k0: "0x11223344", k1: "0x55667788"}}
+generate: {seed: 5, count: 20, edges: true}
