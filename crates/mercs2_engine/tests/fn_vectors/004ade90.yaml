@@ -1,0 +1,27 @@
+# fn-spec: coverage 50/50 instructions (100.0%) by the cases below and the generated ones
+# fn-spec: conditional branches seen one way only: 0x004adea1(falls through) 0x004adee9(falls through)
+# fn-spec: search: 1704 runs, 3 cases
+# 0x004ADE90, type-3 draw command writer: eax = first binding, edi = second binding, edx = eight matrix words, esi = the record, stack
+# = tag, extra (ret 8). Branches: eax == 0 && edi == 0 && extra == 0 (0x4ADE97, 0x4ADE9B, 0x4ADEA1) takes the short path, any other
+# case the long one; in the long one edi == 0 (0x4ADEE9) skips the second binding's nine words. Cases: `{eax: null, edi: null}` is the
+# short path; `{eax: null}` first NULL with the second set (cmovz picks edi); `{}` both set; edi NULL with eax set comes from the
+# generated edge cases (a NULL pointer edge). The long path needs ecx != 0, so a case with both NULL and extra != 0 is not made.
+function: 0x004ade90
+name: fn_004ade90
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - {name: eax, kind: in, size: 0x30, reg: eax, fields: [{name: f0, offset: 0, kind: int, default: 0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: fc, offset: 12, kind: f32, default: 0.0}, {name: f10, offset: 16, kind: f32, default: 0.0}, {name: f14, offset: 20, kind: f32, default: 0.0}, {name: f18, offset: 24, kind: f32, default: 0.0}, {name: f1c, offset: 28, kind: int, default: 0}, {name: f20, offset: 32, kind: int, default: 0}]}
+  - {name: edx, kind: in, size: 0x20, reg: edx, fields: [{name: f0, offset: 0, kind: int, default: 0}, {name: f4, offset: 4, kind: int, default: 0}, {name: f8, offset: 8, kind: int, default: 0}, {name: fc, offset: 12, kind: int, default: 0}, {name: f10, offset: 16, kind: int, default: 0}, {name: f14, offset: 20, kind: int, default: 0}, {name: f18, offset: 24, kind: int, default: 0}, {name: f1c, offset: 28, kind: int, default: 0}]}
+  - {name: esi, kind: out, size: 0x80, reg: esi}
+  - {name: edi, kind: in, size: 0x30, reg: edi, fields: [{name: f0, offset: 0, kind: int, default: 0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: fc, offset: 12, kind: f32, default: 0.0}, {name: f10, offset: 16, kind: f32, default: 0.0}, {name: f14, offset: 20, kind: f32, default: 0.0}, {name: f18, offset: 24, kind: f32, default: 0.0}, {name: f1c, offset: 28, kind: int, default: 0}, {name: f20, offset: 32, kind: int, default: 0}]}
+  - {name: s0, kind: int, default: 0}
+  - {name: s1, kind: int, default: 0}
+capture: [eax, edx, xmm0, "out:esi"]
+cases:
+  - {}
+  - {eax: null}
+  - {eax: null, edi: null}
+  - {edi: null}
+  - {edi: null, s1: 5}
+generate: {seed: 1, count: 60, edges: true}
