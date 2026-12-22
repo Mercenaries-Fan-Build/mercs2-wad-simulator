@@ -1,0 +1,75 @@
+# 0x008A92E0 hkpSphereShape castRay (vtable 0xB56F9C slot +0x20), thiscall, RET 0xC: ECX = this (the sphere; radius f32 at +0x10),
+# stack: arg0 = hkBool* out, arg1 = input (from xyzw at +0, to xyzw at +0x10), arg2 = output (normal +0, hitFraction +0x10, keys at +0x20 + 4*index, index i32 at +0x40).
+# Body: pushes ecx, ebx, esi, edi; EBX = [0xB0511C] (TlsGetValue import); TlsGetValue([0xDFE754]) -> ECX = the trace object.
+#   If [ECX+4] (cursor) < [ECX+0xC] (end), unsigned (0x8A92F9 cmp, 0x8A92FC jnc): writes [cursor] = 0xB56FDC, [cursor+4] = RDTSC low word,
+#   cursor += 0xC. Then calls 0x8A9370(out, r = [this+0x10], input, output) (FLD [EDI+0x10], FSTP to the stack), pops 0x10, TlsGetValue
+#   again and writes a second record the same way (tag 0xBCE914, 0x8A9343 cmp, 0x8A9346 jnc). Returns EAX = arg0 (the hkBool*).
+# 0x8A9370 (decompile FUN_008a9370, run as it is, _CIsqrt through msvcr80.dll): the ray (from, to) against the sphere of radius r at the
+#   origin; on a miss writes *out = 0 (a byte) and nothing else; on a hit writes output hitFraction, the normal (four lanes), shapeKeys[index]
+#   = 0xFFFFFFFF and *out = 1. Reads from.xyz, to.xyz (and the w lanes on a hit), output hitFraction and index.
+# Globals: [0xDFE754] is the TLS index of the trace object (set at start-up by TlsAlloc; not in the file image): poked 0x16 here, the value
+#   the dump holds; the model's slot 0x16 holds the trace object at its pool address 0x0E000100 (the first buffer of the case, see below).
+# Trace object: a `heap` argument placed first, so that its address is POOL_BASE + 0x100 (the harness lays buffers out in argument order).
+#   cursor (+4) -> recs; end (+0xC) -> recs + 0x18 (room for both records), or null (cursor < end false: no record, both skips taken).
+# Not compared by the port's test: the records (the port keeps a count of castRay calls, not the records); the RDTSC value is the emulator's.
+function: 0x008A92E0
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00DFE754, bytes: "16000000"}
+imports: auto
+libraries: [msvcr80.dll]
+thread:
+  tls_slots: {22: 0x0E000100, 15: fls_get_value}
+  fls: {6: block}
+args:
+  - {name: trace, kind: heap, size: 0x20, fields: [
+      # the pool lays the buffers out in argument order from 0x0E000100: trace 0x0E000100 (size 0x20), recs 0x0E000220 (see the vectors file's rows)
+      {name: cursor, offset: 4, kind: int, edges: none, min: 0x0E000220, max: 0x0E000220, default: 0x0E000220},
+      {name: end, offset: 0xC, kind: int, edges: none, min: 0x0E000238, max: 0x0E000238, default: 0x0E000238}]}
+  - {name: recs, kind: heap, size: 0x20}
+  - {name: self, kind: this, size: 0x20, fields: [
+      {name: radius, offset: 0x10, kind: f32, min: 0.25, max: 6, default: 1.0}]}
+  - {name: hit, kind: out, size: 4, fill: 0xCD}
+  - {name: input, kind: in, size: 0x20, fields: [
+      {name: fx, offset: 0x00, kind: f32, min: -12, max: 12, default: 8.0},
+      {name: fy, offset: 0x04, kind: f32, min: -12, max: 12, default: 0.0},
+      {name: fz, offset: 0x08, kind: f32, min: -12, max: 12, default: 0.0},
+      {name: fw, offset: 0x0C, kind: f32, min: -12, max: 12, default: 0.0},
+      {name: tx, offset: 0x10, kind: f32, min: -12, max: 12, default: -8.0},
+      {name: ty, offset: 0x14, kind: f32, min: -12, max: 12, default: 0.0},
+      {name: tz, offset: 0x18, kind: f32, min: -12, max: 12, default: 0.0},
+      {name: tw, offset: 0x1C, kind: f32, min: -12, max: 12, default: 1.0}]}
+  - {name: output, kind: inout, size: 0x44, fields: [
+      {name: nx, offset: 0x00, kind: f32, min: -2, max: 2, default: 0.0},
+      {name: ny, offset: 0x04, kind: f32, min: -2, max: 2, default: 0.0},
+      {name: nz, offset: 0x08, kind: f32, min: -2, max: 2, default: 0.0},
+      {name: nw, offset: 0x0C, kind: f32, min: -2, max: 2, default: 0.0},
+      {name: hf, offset: 0x10, kind: f32, min: 0, max: 2, default: 1.0},
+      {name: extra, offset: 0x14, kind: int, edges: none, default: -1},
+      {name: key0, offset: 0x20, kind: int, edges: none, default: -1},
+      {name: key1, offset: 0x24, kind: int, edges: none, default: 0},
+      {name: key2, offset: 0x28, kind: int, edges: none, default: 0},
+      {name: key3, offset: 0x2C, kind: int, edges: none, default: 0},
+      {name: key4, offset: 0x30, kind: int, edges: none, default: 0},
+      {name: key5, offset: 0x34, kind: int, edges: none, default: 0},
+      {name: key6, offset: 0x38, kind: int, edges: none, default: 0},
+      {name: key7, offset: 0x3C, kind: int, edges: none, default: 0},
+      {name: index, offset: 0x40, kind: int, edges: bounded, min: 0, max: 7, default: 0}]}
+capture: [eax, "out:hit", "out:output", "out:trace", "out:recs"]
+cases:
+  # 1 head-on hit from +x through the sphere (radius 1): b < 0, the start's own quadratic (c = b); 2 the same with the trace full (end null);
+  # 3 a ray moving away (b >= 0): miss; 4 a miss passing beside the sphere (D <= 0); 5 start inside the sphere; 6 a far start for its length
+  # (b^2 > a r^2 100: the closest-point branch) that hits, 7 and one that misses (a < r^2 for a far short ray).
+  - {self: {radius: 1.0}, input: {fx: 8.0, fy: 0.0, fz: 0.0, tx: -8.0, ty: 0.0, tz: 0.0}}
+  - {self: {radius: 1.0}, input: {fx: 8.0, fy: 0.0, fz: 0.0, tx: -8.0, ty: 0.0, tz: 0.0}, trace: {end: 0}}
+  # trace objects (cursor = recs 0x0E000220): end 0 and end == cursor (no record), end = cursor + 0xC (the first record only)
+  - {self: {radius: 1.0}, input: {fx: 8.0, fy: 0.0, fz: 0.0, tx: -8.0, ty: 0.0, tz: 0.0}, trace: {end: 0x0E000220}}
+  - {self: {radius: 1.0}, input: {fx: 8.0, fy: 0.0, fz: 0.0, tx: -8.0, ty: 0.0, tz: 0.0}, trace: {end: 0x0E00022C}}
+  - {self: {radius: 1.0}, input: {fx: 8.0, fy: 0.0, fz: 0.0, tx: 12.0, ty: 0.0, tz: 0.0}}
+  - {self: {radius: 1.0}, input: {fx: 8.0, fy: 3.0, fz: 0.0, tx: -8.0, ty: 3.0, tz: 0.0}}
+  - {self: {radius: 3.0}, input: {fx: 1.0, fy: 0.0, fz: 0.0, tx: -8.0, ty: 0.0, tz: 0.0}}
+  - {self: {radius: 1.0}, input: {fx: 12.0, fy: 0.5, fz: 0.0, tx: 11.0, ty: 0.5, tz: 0.0}}
+  - {self: {radius: 1.0}, input: {fx: 12.0, fy: 0.5, fz: 0.0, tx: 11.9, ty: 0.5, tz: 0.0}}
+generate: {seed: 11, count: 500, edges: true}
