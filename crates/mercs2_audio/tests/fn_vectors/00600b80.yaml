@@ -1,0 +1,44 @@
+name: source music, pick a cue and send it, 0x600B80 (FUN_00600b80)
+function: 0x00600b80
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+# The push (0x544226) reads fs:[0x2C] (the module TLS array), its first block's word at +8 and stores it at 0x0122DDA4.
+thread:
+  tls_array: {0: block}
+# edi = the source-music block (M+0xD350); no stack arguments, plain `ret`.
+# Reads esi = [block+0x524] (the playing playlist's address), [block+0x528] (the key), the float at 0x00DFDB5C (-1.0 in the image).
+# Calls 0x600520 (pick a cue other than the playlist's current one: reads the cue words, the count +0x24 and the current cue +0x2C,
+#   and the random state 0x00DFCBAC; writes [playlist+0x2C] and the state), then writes [block+0x52C] = its eax and pushes through
+#   0x00446340 the 0x1C-byte event {0, key, 2, 0, -1.0, cue, byte 1} (record 0x0122CF20, count word 0x0122CEF8).
+# The block is at 0x0118D350; the window [block+0x524, +0x20) and the 24 playlists [block+0xA4, +0x480) are globals. The playing
+#   playlist is slot 5 (0x0118D544), slot 0 (case 1) or slot 23 (case 2); only those three have cue data. The cues are 1..6 and the
+#   current cue 100 (which no cue equals) except in the explicit cases, so every row has a cue other than the current one (DIV).
+# Branches: count > 1 and count 1 (cases 3, 4: the current cue is set to 0); cues equal to the current one left out (case 5).
+args:
+  - {name: block, kind: int, reg: edi, min: 0x0118D350, max: 0x0118D350, default: 0x0118D350, edges: none}
+  - {name: win, kind: global, address: 0x0118D874, size: 0x20, fields: [
+      {name: playing, offset: 0x00, kind: int, min: 0x0118D544, max: 0x0118D544, default: 0x0118D544, edges: none}, {name: listener, offset: 0x04, kind: int},
+      {name: cue, offset: 0x08, kind: int}, {name: sent, offset: 0x0C, kind: u8, min: 0, max: 1, default: 0, edges: bounded},
+      {name: time, offset: 0x10, kind: f32, min: -10, max: 10}]}
+  - {name: pl, kind: global, address: 0x0118D3F4, size: 0x480, fields: [
+      {name: a0, offset: 0x004, kind: int, min: 1, max: 6}, {name: a1, offset: 0x008, kind: int, min: 1, max: 6}, {name: a2, offset: 0x00C, kind: int, min: 1, max: 6}, {name: a3, offset: 0x010, kind: int, min: 1, max: 6},
+      {name: a4, offset: 0x014, kind: int, min: 1, max: 6}, {name: a5, offset: 0x018, kind: int, min: 1, max: 6}, {name: a6, offset: 0x01C, kind: int, min: 1, max: 6}, {name: a7, offset: 0x020, kind: int, min: 1, max: 6},
+      {name: an, offset: 0x024, kind: int, min: 1, max: 8, default: 4}, {name: ad, offset: 0x028, kind: f32, min: -10, max: 10}, {name: ac, offset: 0x02C, kind: int, min: 100, max: 100, default: 100, edges: none},
+      {name: b0, offset: 0x154, kind: int, min: 1, max: 6}, {name: b1, offset: 0x158, kind: int, min: 1, max: 6}, {name: b2, offset: 0x15C, kind: int, min: 1, max: 6}, {name: b3, offset: 0x160, kind: int, min: 1, max: 6},
+      {name: b4, offset: 0x164, kind: int, min: 1, max: 6}, {name: b5, offset: 0x168, kind: int, min: 1, max: 6}, {name: b6, offset: 0x16C, kind: int, min: 1, max: 6}, {name: b7, offset: 0x170, kind: int, min: 1, max: 6},
+      {name: bn, offset: 0x174, kind: int, min: 1, max: 8, default: 4}, {name: bd, offset: 0x178, kind: f32, min: -10, max: 10}, {name: bc, offset: 0x17C, kind: int, min: 100, max: 100, default: 100, edges: none},
+      {name: c0, offset: 0x454, kind: int, min: 1, max: 6}, {name: c1, offset: 0x458, kind: int, min: 1, max: 6}, {name: c2, offset: 0x45C, kind: int, min: 1, max: 6}, {name: c3, offset: 0x460, kind: int, min: 1, max: 6},
+      {name: c4, offset: 0x464, kind: int, min: 1, max: 6}, {name: c5, offset: 0x468, kind: int, min: 1, max: 6}, {name: c6, offset: 0x46C, kind: int, min: 1, max: 6}, {name: c7, offset: 0x470, kind: int, min: 1, max: 6},
+      {name: cn, offset: 0x474, kind: int, min: 1, max: 8, default: 4}, {name: cd, offset: 0x478, kind: f32, min: -10, max: 10}, {name: cc, offset: 0x47C, kind: int, min: 100, max: 100, default: 100, edges: none}]}
+  - {name: rng, kind: global, address: 0x00DFCBAC, size: 4, fields: [{name: state, offset: 0, kind: int}]}
+capture: ["mem:0x0118D874:32", "mem:0x0118D3F4:1152", "mem:0x00DFCBAC:4", "mem:0x0122CEF8:4", "mem:0x0122CF20:28"]
+cases:
+  - {}
+  - {win: {playing: 0x0118D3F4}, pl: {an: 5}}
+  - {win: {playing: 0x0118D844}, pl: {cn: 6}}
+  - {pl: {bn: 3, b0: 1, b1: 2, b2: 3}}
+  - {pl: {bn: 1, b0: 4}}
+  - {pl: {bn: 6, b0: 3, b1: 3, b2: 4, b3: 3, b4: 5, b5: 3, bc: 3}}
+generate: {seed: 6264032, count: 30, edges: false}
