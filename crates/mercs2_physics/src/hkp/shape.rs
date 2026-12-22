@@ -1114,7 +1114,9 @@ pub fn a_inverse_times_b(a: &Transform, b: &Transform) -> Transform {
 
 /// `FUN_008931E0(out, in)`: the rigid inverse. The rotation is the transpose `FUN_00893AD0` (twelve
 /// float copies, w lanes +0); n = (f32(−t.x), f32(−t.y), f32(−t.z)); out.t.k =
-/// f32((R[4+k]·n.y + R[k]·n.x) + R[8+k]·n.z) with R the transposed columns; out.t.w = +0.
+/// f32((R[4+k]·n.y + R[k]·n.x) + R[8+k]·n.z) with R the transposed columns; out.t.w = +0. The three products and two
+/// sums of a lane are `FMULP`/`FMUL`/`FADDP` on the x87 stack (`0x89321B`..`0x893264`), so each is [`fmul`]/[`fadd`] and
+/// a NaN keeps the larger significand.
 pub fn inverse(t: &Transform) -> Transform {
     let mut out = [0.0f32; 16];
     for c in 0..3 {
@@ -1125,7 +1127,7 @@ pub fn inverse(t: &Transform) -> Transform {
     let n = [-t[12], -t[13], -t[14]].map(ld);
     let rot = out.map(ld);
     for k in 0..3 {
-        out[12 + k] = st((rot[4 + k] * n[1] + rot[k] * n[0]) + rot[8 + k] * n[2]);
+        out[12 + k] = st(fadd(fadd(fmul(rot[4 + k], n[1]), fmul(rot[k], n[0])), fmul(rot[8 + k], n[2])));
     }
     out[15] = 0.0;
     out
@@ -1192,5 +1194,59 @@ mod tests {
         assert!((p[0] - 1.0).abs() < 1e-5 && (p[1] - 2.0).abs() < 1e-5 && (p[2] - 3.0).abs() < 1e-5, "{p:?}");
         let i = a_inverse_times_b(&t, &t);
         assert!((i[0] - 1.0).abs() < 1e-6 && i[12].abs() < 1e-6, "{i:?}");
+    }
+}
+
+/// The exe's own bytes for `FUN_008931E0` through its caller `0x90C140` (`tests/fn_vectors/0090c140.vec`, run by
+/// `mercs2_probe fn-vectors`; the flip's `out + 0x10` is the callee's output, `in + 0x10` its input): [`inverse`] against
+/// every word of the inverted transform.
+#[cfg(test)]
+mod fn_vectors_x87b {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn is_snan(w: u32) -> bool {
+        w & 0x7F80_0000 == 0x7F80_0000 && w & 0x007F_FFFF != 0 && w & 0x0040_0000 == 0
+    }
+
+    /// The two narrow NaN allowances of BRIEF_LANE.md. The harness's emulator keeps a signalling NaN's bits through `fld
+    /// m32` and a real x87 quiets it at the load (INFERRED): on a row with a signalling NaN input the top fraction bit of
+    /// every NaN word is set on both sides. An invalid operation gives `0xFFC00000` on any x86 processor and `0x7FC00000` on
+    /// the arm64 machine the tests run on: exactly that pair compares equal.
+    fn same(exe: u32, port: u32, snan_row: bool) -> bool {
+        let quiet = |w: u32| if snan_row && w & 0x7F80_0000 == 0x7F80_0000 && w & 0x007F_FFFF != 0 { w | 0x0040_0000 } else { w };
+        let (exe, port) = (quiet(exe), quiet(port));
+        exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
+    }
+
+    /// `0x8931E0` on all 639 rows of `0090c140.vec`: the 16 words of the inverse (`out + 0x10`), including the translation's
+    /// NaN-tie rows 335 and 336 (words 12 to 14: the exe keeps the NaN with the sign bit clear).
+    #[test]
+    fn fn_008931e0_inverse_via_0090c140() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/0090c140.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0090c140"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.cases.len(), 639);
+        let mut differing: Vec<String> = Vec::new();
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let (inp, out) = (&c.inputs[0], &c.outputs[0]);
+            let t: Transform = std::array::from_fn(|k| f32::from_bits(word(inp, 0x10 + 4 * k)));
+            let snan = (0..16).any(|k| is_snan(word(inp, 0x10 + 4 * k)));
+            let got = inverse(&t);
+            for (k, g) in got.iter().enumerate() {
+                let e = word(out, 0x10 + 4 * k);
+                if !same(e, g.to_bits(), snan) {
+                    differing.push(format!("case {} word {k}: exe {e:#010x}, port {:#010x}", c.index, g.to_bits()));
+                }
+            }
+        }
+        assert!(differing.is_empty(), "0x8931E0: the words that differ: {differing:?}");
     }
 }
