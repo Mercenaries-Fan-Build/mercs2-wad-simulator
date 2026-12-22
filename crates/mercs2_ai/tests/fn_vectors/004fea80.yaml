@@ -1,0 +1,118 @@
+# (A key whose row address is 0, the `jz` at 0x665B36, is not a row: a pointer field cannot be made null per case.)
+# 0x4FEA80: the straight length between the places of two keys (the road graph's link length).
+# eax = key a; stack: key b; `ret 4` (stdcall, eax in a register). Returns eax = the length truncated, or -1.
+# Reads (disassembly read this session): 0x665AF0 twice (esi = a 0x20-byte out record, edi = the key). The first call is
+# on `eax` (kept in edi), the second on [esp+0x3c] = b. A false (al = 0) from either returns eax = 0xFFFFFFFF (0x4FEB32).
+# Then dz/dy/dx as `subss` (0x4FEAB9..0x4FEAD7), `mulss`, ((dz*dz + dy*dy) + dx*dx) by `addss` (0x4FEAE4..0x4FEAF7), the root
+# 0x401740 (x87 `fsqrt` of the float on the stack), then fnstcw / or 0xC00 / fldcw / fistp qword, the low word kept (eax).
+# 0x665AF0 (the key's transform), as read: ecx = 0xDF9C90 (the transform pool, flags word [+8]); 0x6496B0(key) hashes
+# slot = (mult * key) % size (`[0xDF9CCC]` size, `[0xDF9CD0]` mult), probing the table `[0xDF9CD8]` (slot -> index, -1 empty)
+# against the keys array `[0xDF9CD4]` (key at [keys + 4 * index]) until a -1; a key not found with bit 3 of the flags set
+# stops there (-1). The row is page `[0xDF9D00][index >> [0xDF9CB6]]` + (([0xDF9CB0] - 1) & index) * i16 [0xDF9CB4]; a row
+# of address 0 fails. The row's floats at +0, +4, +8 are the position (copied to the out record), +0x10..+0x1F the quaternion.
+# A miss falls to 0x5857E0 on the template pool 0x17C02D8 (flags bit 3 set, size 0: no row, 0x64A090 gives -1): al = 0.
+# The pool is laid out by this spec: the field offsets are read from the code above, the values are the spec's own: 8 rows a
+# page (`[0xDF9CB0]` = 8), stride 0x20, shift 3, flags 8 (bit 3 set: own entries only), hash size 8, mult 1 (and 3).
+# Cases: found / found; a absent; b absent (the second call's false, 0x4FEAB7); both absent; a key that collides (slot 1 taken,
+# 0x19 sits in slot 2) and one that wraps from slot 7 to slot 0; mult 3; zero, huge, negative, infinite and NaN distances
+# (fistp's integer indefinite gives 0).
+function: 0x004fea80
+name: link_length
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+args:
+  - {name: a, kind: int, reg: eax, edges: none}
+  - {name: b, kind: int, edges: none}
+  - name: pool
+    kind: global
+    address: 0x00DF9C90
+    size: 0x80
+    fields:
+      - {name: flags, offset: 0x08, kind: int, default: 8}
+      - {name: rows, offset: 0x20, kind: int, default: 8}
+      - {name: stride, offset: 0x24, kind: u16, default: 0x20}
+      - {name: shift, offset: 0x26, kind: u8, default: 3}
+      - {name: hcount, offset: 0x34, kind: int, default: 1}
+      - {name: hsize, offset: 0x3C, kind: int, default: 8}
+      - {name: mult, offset: 0x40, kind: int, default: 1}
+      - {name: keysp, offset: 0x44, kind: ptr, to: keys}
+      - {name: tablep, offset: 0x48, kind: ptr, to: table}
+      - {name: pagesp, offset: 0x70, kind: ptr, to: pagearr}
+  - name: template
+    kind: global
+    address: 0x017C02D8
+    size: 0x40
+    fields:
+      - {name: tflags, offset: 0x08, kind: int, default: 8}
+  - name: keys
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: k0, offset: 0x00, kind: int, default: 0x11}
+      - {name: k1, offset: 0x04, kind: int, default: 0x19}
+      - {name: k2, offset: 0x08, kind: int, default: 0x23}
+      - {name: k3, offset: 0x0C, kind: int, default: 0x1F}
+      - {name: k4, offset: 0x10, kind: int, default: 0x2F}
+  - name: table
+    kind: heap
+    size: 0x20
+    fill: 0xFF
+    fields:
+      - {name: t0, offset: 0x00, kind: int, default: 4}
+      - {name: t1, offset: 0x04, kind: int, default: 0}
+      - {name: t2, offset: 0x08, kind: int, default: 1}
+      - {name: t3, offset: 0x0C, kind: int, default: 2}
+      - {name: t7, offset: 0x1C, kind: int, default: 3}
+  - name: pagearr
+    kind: heap
+    size: 8
+    fields:
+      - {name: page0, offset: 0, kind: ptr, to: page}
+  - name: page
+    kind: heap
+    size: 0x100
+    fields:
+      - {name: x0, offset: 0x00, kind: f32, default: 0.0}
+      - {name: y0, offset: 0x04, kind: f32, default: 0.0}
+      - {name: z0, offset: 0x08, kind: f32, default: 0.0}
+      - {name: x1, offset: 0x20, kind: f32, default: 3.0}
+      - {name: y1, offset: 0x24, kind: f32, default: 0.0}
+      - {name: z1, offset: 0x28, kind: f32, default: 4.0}
+      - {name: x2, offset: 0x40, kind: f32, default: 10.5}
+      - {name: y2, offset: 0x44, kind: f32, default: -2.25}
+      - {name: z2, offset: 0x48, kind: f32, default: 7.75}
+      - {name: x3, offset: 0x60, kind: f32, default: -100.0}
+      - {name: y3, offset: 0x64, kind: f32, default: 50.0}
+      - {name: z3, offset: 0x68, kind: f32, default: 1234.5}
+      - {name: x4, offset: 0x80, kind: f32, default: 1000000.0}
+      - {name: y4, offset: 0x84, kind: f32, default: 3.0}
+      - {name: z4, offset: 0x88, kind: f32, default: -999999.5}
+capture: [eax]
+cases:
+  - {a: 0x11, b: 0x19}
+  - {a: 0x19, b: 0x11}
+  - {a: 0x11, b: 0x23}
+  - {a: 0x23, b: 0x1F}
+  - {a: 0x11, b: 0x11}
+  - {a: 0x11, b: 0x77}
+  - {a: 0x77, b: 0x11}
+  - {a: 0x77, b: 0x78}
+  - {a: 0x2F, b: 0x1F}
+  - {a: 0x1F, b: 0x2F}
+  - {a: 0x1F, b: 0x19}
+  - {a: -1, b: 0x11}
+  - {a: 0x11, b: -1}
+  - {a: 0, b: 0x11}
+  - {a: 0x10, b: 0x18, pool: {mult: 3}, keys: {k0: 0x10, k1: 0x18, k2: 0x20, k3: 0x30}, table: {t0: 0, t1: 1, t2: 2, t3: 3, t7: 0xFFFFFFFF}}
+  - {a: 0x20, b: 0x30, pool: {mult: 3}, keys: {k0: 0x10, k1: 0x18, k2: 0x20, k3: 0x30}, table: {t0: 0, t1: 1, t2: 2, t3: 3, t7: 0xFFFFFFFF}}
+  - {a: 0x11, b: 0x19, page: {x1: 1.0e30, z1: 1.0e30}}
+  - {a: 0x11, b: 0x19, page: {x1: 1.0e19, y1: 1.0e19, z1: 1.0e19}}
+  - {a: 0x11, b: 0x19, page: {x1: 5.0e18, y1: 5.0e18, z1: 5.0e18}}
+  - {a: 0x11, b: 0x19, page: {x0: -3.0, y0: -4.0, z0: 0.0, x1: 3.0, y1: 4.0, z1: 12.0}}
+  - {a: 0x11, b: 0x19, page: {x1: "inf"}}
+  - {a: 0x11, b: 0x19, page: {y1: "nan"}}
+  - {a: 0x11, b: 0x19, page: {x1: 0.5, y1: 0.0, z1: 0.0}}
+  - {a: 0x11, b: 0x19, page: {x1: 0.9999999, y1: 0.0, z1: 0.0}}
+  - {a: 0x11, b: 0x19, page: {x1: 2.0, y1: 0.0, z1: 0.0}}
+  - {a: 0x11, b: 0x19, page: {x1: 3.0, y1: 4.0, z1: 5.0, x0: -1.0, y0: -1.0, z0: -1.0}}
