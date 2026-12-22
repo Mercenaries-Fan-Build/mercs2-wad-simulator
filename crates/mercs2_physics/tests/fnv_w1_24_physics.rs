@@ -81,7 +81,7 @@ mod support {
 }
 
 use mercs2_physics::hkp::motion::Motion;
-use mercs2_physics::hkp::shape::{inverse, Aabb, BoxShape, Convex, ConvexShape, ConvexTransformShape, ConvexTranslateShape, SphereShape, Transform, Vec4};
+use mercs2_physics::hkp::shape::{inverse, Aabb, BoxShape, CapsuleShape, Convex, ConvexShape, ConvexTransformShape, ConvexTranslateShape, SphereShape, Transform, Vec4};
 use support::{check_lanes, load, returned, snan_row, vec4, word};
 
 /// `0x8A9190`, `SphereShape::support` (`shape.rs`): the exe writes (+0, +0, +0, +0) to the out vector and reads
@@ -283,6 +283,27 @@ fn fn_008cb820_convex_translate_support() {
             (0..3).map(|k| word(sf, 0x20 + 4 * k))
                 .chain((0..4).map(|k| word(dir_b, 4 * k)))
                 .chain([word(child_b, 0x10), word(child_b, 0x20), word(child_b, 0x24), word(child_b, 0x28), word(child_b, 0x2C)]),
+        );
+        check_lanes(&c.outputs[0], 0, &got, "support", c.index, snan);
+    }
+}
+
+/// `0x8A9680`, `CapsuleShape::support` (`shape.rs`): the dot of the direction with B − A, below zero gives A (id 0),
+/// every other answer (zero, -0, NaN) gives B (id `0x10`). The out's w is the id's word, and a signalling-NaN row
+/// quiets the NaN outputs (`quieted`).
+#[test]
+fn fn_008a9680_capsule_support() {
+    let v = load(include_str!("fn_vectors/008a9680.vec"), "0x008a9680");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (406, 0));
+    for c in ok {
+        let (sf, dir_b) = (&c.inputs[0], &c.inputs[1]);
+        let s = CapsuleShape { radius: f32::from_bits(word(sf, 0x10)), vertex_a: vec4(sf, 0x20), vertex_b: vec4(sf, 0x30) };
+        let got = s.support(&vec4(dir_b, 0));
+        let snan = snan_row(
+            (0..4).map(|k| word(sf, 0x20 + 4 * k))
+                .chain((0..4).map(|k| word(sf, 0x30 + 4 * k)))
+                .chain((0..4).map(|k| word(dir_b, 4 * k))),
         );
         check_lanes(&c.outputs[0], 0, &got, "support", c.index, snan);
     }
