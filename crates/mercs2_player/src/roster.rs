@@ -187,6 +187,12 @@ impl PlayerRoster {
             .collect()
     }
 
+    /// `Player.IsCoopMultiplayer` — `FUN_005DD830`'s answer: the players of slot 0 and slot 1 both exist and both have a join
+    /// id other than -1 (`0x005DD845`, `0x005DD858`). The remote byte is not read, so a remote joined player counts.
+    pub fn both_joined(&self) -> bool {
+        self.get(0).is_some_and(PlayerObject::is_joined) && self.get(1).is_some_and(PlayerObject::is_joined)
+    }
+
     /// The primary player: slot 0. `GetPrimaryPlayer` (`FUN_005DD8A0`) returns its `+0x1C`.
     pub fn primary(&self) -> Option<&PlayerObject> {
         self.get(0)
