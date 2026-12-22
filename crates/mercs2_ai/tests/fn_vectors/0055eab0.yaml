@@ -1,0 +1,16 @@
+# 0x55EAB0: the enter of the place state with id 12 (row 0x55EAB0, 0x55FCE0, 0x55EB30 of the table at 0xD17BF8).
+# thiscall: ecx = the place record (0x130 bytes at inner + 0x130), [esp+4] = the agent's inner block, `ret 4`.
+# Reads: the record's +0x124; the agent's +0x280, +0x284, +0x288 (his place), +0x9A4 (his speed after an enemy), +0x27C (his guid).
+# Writes: +0x124 bits 4 and 1 cleared, +0xB0 = 0, +0x00..+0x0C = place and speed. Calls 0x56AF60 (the unported call, stubbed):
+# ecx = 0xA2097691, eax = the guid, six zero words on the stack, the caller pops them. One path, every case reaches all of it.
+name: 0055eab0
+function: 0x0055eab0
+fpu_cw: 0x027F
+convention: thiscall
+stubs:
+  - {name: call, convention: cdecl, args: [{name: guid, reg: eax}, {name: hash, reg: ecx}, {name: a0}, {name: a1}, {name: a2}, {name: a3}, {name: a4}, {name: a5}], returns: 0, at: 0x0056AF60}
+args:
+  - {name: obj, kind: this, size: 0x130}
+  - {name: src, kind: in, size: 0x9b0, fields: [{name: x, offset: 640, kind: f32}, {name: y, offset: 644, kind: f32}, {name: z, offset: 648, kind: f32}, {name: after, offset: 0x9A4, kind: f32}, {name: guid, offset: 0x27C, kind: int}]}
+capture: ["out:obj", calls]
+generate: {seed: 41, count: 40}
