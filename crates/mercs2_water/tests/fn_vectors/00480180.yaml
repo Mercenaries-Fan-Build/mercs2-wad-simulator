@@ -1,0 +1,33 @@
+# 0x480180: one wave record's term of the water surface (FUN_00480180, pc-v10). Called by FUN_00480440
+# (flag 0 and 1, query_480440) and FUN_004803A0 (query_first) with the point in ECX, the record in EAX
+# and the water time as the one stack argument (RET 4). It returns -0.0 - term in xmm0.
+#
+# Listing (checked by hand against the instructions):
+#   movss xmm0,[ecx+4]; mulss xmm0,[eax+4]     ; z * kz
+#   movss xmm1,[ecx];   mulss xmm1,[eax]       ; x * kx
+#   addss xmm0,xmm1                             ; (z*kz) + (x*kx)
+#   movss xmm1,[eax+0x10]; mulss xmm1,[esp+4]   ; omega * t
+#   subss xmm0,xmm1                             ; phase = (z*kz + x*kx) - omega*t
+#   movss xmm1,[0xBEA9A8] (8192); divss xmm1,[0xD69AC0] (2*pi)
+#   mulss xmm0,xmm1; addss xmm0,[0xBBB99C] (0.5)   ; phase * (8192/2pi) + 0.5
+#   cvttss2si ecx,xmm0; sub ecx,0x800; and ecx,0x1fff
+#   movss xmm0,[ecx*4 + 0xCF2900]              ; sine table (in the image; 8192 floats)
+#   mulss xmm0,[eax+0xC]                        ; * amplitude
+#   movss xmm1,[0xBEAA2C] (-0.0); subss xmm1,xmm0   ; -0.0 - term
+#   movaps xmm0,xmm1; ret 4
+# The constants (0x0BEA9A8, 0x0D69AC0, 0x0BBB99C, 0x0BEAA2C, the sine table at 0x0CF2900) are in the image's
+# own bytes: the spec pokes nothing.
+#
+# Branches: the index arithmetic has no branch; the cases reach every instruction (fn-spec: 21/21). The
+# cases of the phase's trunc-to-index cover the index below 0x800 and above it (the `and 0x1FFF` wraps).
+function: 0x00480180
+name: wave record term, negated (FUN_00480180)
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x10, fields: [{name: x, offset: 0, kind: f32, default: 0.0}, {name: z, offset: 4, kind: f32, default: 0.0}]}
+  - {name: eax, kind: in, size: 0x20, reg: eax, fields: [{name: kx, offset: 0, kind: f32, default: 0.0}, {name: kz, offset: 4, kind: f32, default: 0.0}, {name: amplitude, offset: 12, kind: f32, default: 0.0}, {name: omega, offset: 16, kind: f32, default: 0.0}]}
+  - {name: t, kind: f32, default: 0.0}
+capture: [xmm0]
+generate: {seed: 1, count: 200, edges: true}
