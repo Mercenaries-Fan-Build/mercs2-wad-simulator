@@ -1,0 +1,30 @@
+name: glide quadratic Bezier, 0x70CCA0 (bezier, camera_glide.rs)
+function: 0x0070cca0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: xmm0 = t (f32), edx = a (the start point), esi = control, ecx = end, all three as 3 f32 (x, y, z). The stack
+#   argument at [esp+4] is the output buffer; the exe returns `eax` = it, with `ret` (no pop).
+# Returns: t < 0 (ordered: `comiss 0.0, t; jbe` falls through only for 0 > t) copies `a`; t > 1 copies `end`; else the point
+#   o_i = p1_i + (p2_i − p1_i)·t with p1_i = a_i + (control_i − a_i)·t and p2_i = control_i + (end_i − control_i)·t.
+#   A NaN t takes the interpolation path on both sides (both jumps are taken by unordered compares). Same operation order as
+#   the port, no fused multiply-add.
+args:
+  - {name: out, kind: out, size: 12}
+  - {name: t, kind: f32, reg: xmm0, min: -1.5, max: 2.5, default: 0.5}
+  - {name: a, kind: in, size: 12, reg: edx, fields: [{name: x, offset: 0, kind: f32, min: -10, max: 10, default: 0.0}, {name: y, offset: 4, kind: f32, min: -10, max: 10, default: 0.0}, {name: z, offset: 8, kind: f32, min: -10, max: 10, default: 0.0}]}
+  - {name: control, kind: in, size: 12, reg: esi, fields: [{name: x, offset: 0, kind: f32, min: -10, max: 10, default: 1.0}, {name: y, offset: 4, kind: f32, min: -10, max: 10, default: 2.0}, {name: z, offset: 8, kind: f32, min: -10, max: 10, default: 3.0}]}
+  - {name: end, kind: in, size: 12, reg: ecx, fields: [{name: x, offset: 0, kind: f32, min: -10, max: 10, default: 4.0}, {name: y, offset: 4, kind: f32, min: -10, max: 10, default: 5.0}, {name: z, offset: 8, kind: f32, min: -10, max: 10, default: 6.0}]}
+capture: ["out:out"]
+cases:
+  - {t: 0.0, a: {x: 1.0, y: 2.0, z: 3.0}, control: {x: 4.0, y: 5.0, z: 6.0}, end: {x: 7.0, y: 8.0, z: 9.0}}
+  - {t: 1.0, a: {x: 1.0, y: 2.0, z: 3.0}, control: {x: 4.0, y: 5.0, z: 6.0}, end: {x: 7.0, y: 8.0, z: 9.0}}
+  - {t: 0.5, a: {x: 1.0, y: 2.0, z: 3.0}, control: {x: 4.0, y: 5.0, z: 6.0}, end: {x: 7.0, y: 8.0, z: 9.0}}
+  - {t: -0.25, a: {x: 1.0, y: 2.0, z: 3.0}, control: {x: 4.0, y: 5.0, z: 6.0}, end: {x: 7.0, y: 8.0, z: 9.0}}
+  - {t: 1.25, a: {x: 1.0, y: 2.0, z: 3.0}, control: {x: 4.0, y: 5.0, z: 6.0}, end: {x: 7.0, y: 8.0, z: 9.0}}
+  - {t: -0.0, a: {x: 1.0, y: 2.0, z: 3.0}, control: {x: 4.0, y: 5.0, z: 6.0}, end: {x: 7.0, y: 8.0, z: 9.0}}
+  - {t: .nan, a: {x: 1.0, y: 2.0, z: 3.0}, control: {x: 4.0, y: 5.0, z: 6.0}, end: {x: 7.0, y: 8.0, z: 9.0}}
+  - {t: .inf, a: {x: 1.0, y: 2.0, z: 3.0}, control: {x: 4.0, y: 5.0, z: 6.0}, end: {x: 7.0, y: 8.0, z: 9.0}}
+  - {t: -.inf, a: {x: 1.0, y: 2.0, z: 3.0}, control: {x: 4.0, y: 5.0, z: 6.0}, end: {x: 7.0, y: 8.0, z: 9.0}}
+# The generated rows take the float edges (±0, ±1, ±inf, NaN, sNaN) in each slot, and random values in between.
+generate: {seed: 23, count: 300, edges: true}
