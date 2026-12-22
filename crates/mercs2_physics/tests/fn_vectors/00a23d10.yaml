@@ -1,0 +1,33 @@
+name: "chain link record, 0xA23D10"
+function: 0x00a23d10
+convention: cdecl
+fpu_cw: 0x027F
+# Main thread: the physics step runs there at 0x027F (handoff/parity/lanes/i1/READ_PHYSICS_THREAD.md points 1-2).
+# Reads: arg1 = pivot A in the world (floats +0,+4,+8), arg2 = pivot B, arg3 = maxErrorDistance (a float on the stack),
+#   arg4 = the query q (float +0x1C the rhs factor, float +0x20 the virtual-mass factor, pointer +0x30 accumulator A, pointer
+#   +0x34 accumulator B), arg5 = the 0x90-byte output rows.
+#   Accumulator (0x80 B): byte +1 matrixIsIdentity, floats +0x30..+0x3C inverse inertia xyz and mass, +0x40..+0x48 centre of
+#   mass, +0x50/+0x54/+0x58, +0x60.., +0x70.. the rotation columns.
+# Globals read (poked with what the image holds, read by fn-spec): [0xBEAA68] the double 2^-23 (FLT_EPSILON), and the axes table
+#   [0xBF65A0] (the identity rows, 16 B each; the loop reads from +4).
+# Calls: 0xA18A20 (the rows, in the image as it is) and `_CIsqrt` 0x9EE730 four times through msvcr80 (the spec's libraries and
+#   the dump; its errno path for a NaN or negative argument through the thread block as in ws-harness2/specs/r2_cisqrt_errno.yaml).
+# Writes: the three rows (0x30 B each); when max * q[0x1C] < the rhs vector's length (`0xA23DA6`: a case whose pivots lie further
+#   apart than max, a seeded one), the rows again from the pivots drawn to the centres by s, and each row's rhs times s.
+# Branches: that compare (drawn / kept: the cases with max small and with max large), the identity byte of each accumulator.
+imports: auto
+libraries: [msvcr80.dll]
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+poke: [{address: 0x00beaa68, bytes: "000000000000803e"}, {address: 0x00bf65a0, bytes: "0000803f000000000000000000000000000000000000803f000000000000000000000000000000000000803f00000000"}]
+args:
+  - {name: pa, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, min: -10, max: 10}, {name: f4, offset: 4, kind: f32, min: -10, max: 10}, {name: f8, offset: 8, kind: f32, min: -10, max: 10}]}
+  - {name: pb, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, min: -10, max: 10}, {name: f4, offset: 4, kind: f32, min: -10, max: 10}, {name: f8, offset: 8, kind: f32, min: -10, max: 10}]}
+  - {name: max, kind: f32, min: 0, max: 3, default: 0.1}
+  - {name: q, kind: in, size: 0x40, fields: [{name: f1c, offset: 28, kind: f32, min: 0.1, max: 100}, {name: f20, offset: 32, kind: f32, min: 0.1, max: 4}, {name: f30, offset: 48, kind: ptr, to: acc_a}, {name: f34, offset: 52, kind: ptr, to: acc_b}]}
+  - {name: rows, kind: out, size: 0x90}
+  - {name: acc_a, kind: heap, size: 0x80, fields: [{name: f1, offset: 1, kind: u8, min: 0, max: 1}, {name: f30, offset: 48, kind: f32, min: 0, max: 5}, {name: f34, offset: 52, kind: f32, min: 0, max: 5}, {name: f38, offset: 56, kind: f32, min: 0, max: 5}, {name: f3c, offset: 60, kind: f32, min: 0, max: 5}, {name: f40, offset: 64, kind: f32, min: -10, max: 10}, {name: f44, offset: 68, kind: f32, min: -10, max: 10}, {name: f48, offset: 72, kind: f32, min: -10, max: 10}, {name: f50, offset: 80, kind: f32, min: -1.5, max: 1.5}, {name: f54, offset: 84, kind: f32, min: -1.5, max: 1.5}, {name: f58, offset: 88, kind: f32, min: -1.5, max: 1.5}, {name: f60, offset: 96, kind: f32, min: -1.5, max: 1.5}, {name: f64, offset: 100, kind: f32, min: -1.5, max: 1.5}, {name: f68, offset: 104, kind: f32, min: -1.5, max: 1.5}, {name: f70, offset: 112, kind: f32, min: -1.5, max: 1.5}, {name: f74, offset: 116, kind: f32, min: -1.5, max: 1.5}, {name: f78, offset: 120, kind: f32, min: -1.5, max: 1.5}]}
+  - {name: acc_b, kind: heap, size: 0x80, fields: [{name: f1, offset: 1, kind: u8, min: 0, max: 1}, {name: f30, offset: 48, kind: f32, min: 0, max: 5}, {name: f34, offset: 52, kind: f32, min: 0, max: 5}, {name: f38, offset: 56, kind: f32, min: 0, max: 5}, {name: f3c, offset: 60, kind: f32, min: 0, max: 5}, {name: f40, offset: 64, kind: f32, min: -10, max: 10}, {name: f44, offset: 68, kind: f32, min: -10, max: 10}, {name: f48, offset: 72, kind: f32, min: -10, max: 10}, {name: f50, offset: 80, kind: f32, min: -1.5, max: 1.5}, {name: f54, offset: 84, kind: f32, min: -1.5, max: 1.5}, {name: f58, offset: 88, kind: f32, min: -1.5, max: 1.5}, {name: f60, offset: 96, kind: f32, min: -1.5, max: 1.5}, {name: f64, offset: 100, kind: f32, min: -1.5, max: 1.5}, {name: f68, offset: 104, kind: f32, min: -1.5, max: 1.5}, {name: f70, offset: 112, kind: f32, min: -1.5, max: 1.5}, {name: f74, offset: 116, kind: f32, min: -1.5, max: 1.5}, {name: f78, offset: 120, kind: f32, min: -1.5, max: 1.5}]}
+capture: ["out:rows"]
+generate: {seed: 83, count: 200, edges: true}
