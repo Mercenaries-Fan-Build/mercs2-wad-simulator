@@ -1,0 +1,39 @@
+# FUN_009315E0 (`Broadphase::shift_endpoints`, hkp3AxisSweep slot +0x48 of vtable 0xB5A964; thiscall, `ret 0xC`, 445 bytes), x87.
+# Reads: ecx = this: [+0x60], [+0x64], [+0x68] (scale x, y, z: f32), [+0xA0] the nodes (16 bytes each, the handle word at +0xC), [+0xAC]/[+0xB0] the X endpoint array
+#   (data, count), [+0xB8]/[+0xBC] Y, [+0xC4]/[+0xC8] Z (4-byte entries: u16 value at +0, u16 node at +2). Stack: arg1 = the negated shift (four f32), arg2 = the
+#   effective-shift out (four f32), arg3 = the array of handles that left the world {data +0, size +4, capacity +8 with bit 30 as a flag, `& 0x3FFFFFFF` at 0x9316DB}.
+# Flow: per axis k: p = f32(scale_k * s_k) (0x931613..0x931619), q_k = fistp(p) & ~1 (0x931621..0x931629), e_k = f32(q_k / scale_k) (0x931630..0x931643); the w lane
+#   passes. e is stored through arg2 (0x93164C..0x931671). Then per axis array with count - 1 > 1: each endpoint 1 .. count-2 whose value v has v - 2 <= 0xFFF9 (unsigned,
+#   0x9316AB..0x9316B4) becomes n = q + v: n < 0 -> v & 1 and the node's handle word is appended (0x9316C2..0x931703); 0 <= n < 0xFFFC -> n (0x931705..0x93170B);
+#   else (v & 1) | 0xFFFC and the handle is appended (0x93170D..0x93174F); the new value is stored at 0x93175E.
+# Branches and the case that reaches each: array count 6 here (four endpoints move per axis; the count <= 2 branch is reached by the explicit cases with count 2 / 1),
+#   value outside 2..0xFFFB (the generator's edges: 0, 1, 0xFFFC.., and the explicit cases), n < 0 (negative shifts on small values), in range (small shifts), n >= 0xFFFC
+#   (large positive shifts). The handle array's growth call 0x88CF20 (size == capacity) is the `_grow` spec.
+# Handle words are fixed per node (even and odd node numbers): the exe copies the word, the port's handle is that word.
+function: 0x009315e0
+name: fn_009315e0
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+args:
+  - {name: this, kind: this, size: 0xE0, fields: [{name: f60, offset: 96, kind: f32, min: 0.5, max: 100}, {name: f64, offset: 100, kind: f32, min: 0.5, max: 100}, {name: f68, offset: 104, kind: f32, min: 0.5, max: 100}, {name: pn, offset: 160, kind: ptr, to: nodes}, {name: pex, offset: 172, kind: ptr, to: ex}, {name: xn, offset: 176, kind: int, min: 6, max: 6, edges: none}, {name: pey, offset: 184, kind: ptr, to: ey}, {name: yn, offset: 188, kind: int, min: 6, max: 6, edges: none}, {name: pez, offset: 196, kind: ptr, to: ez}, {name: zn, offset: 200, kind: int, min: 6, max: 6, edges: none}]}
+  - {name: shift, kind: in, size: 16, fields: [{name: x, offset: 0, kind: f32, min: -300, max: 300}, {name: y, offset: 4, kind: f32, min: -300, max: 300}, {name: z, offset: 8, kind: f32, min: -300, max: 300}, {name: w, offset: 12, kind: f32, min: -300, max: 300}]}
+  - {name: eff, kind: out, size: 16}
+  - {name: handles, kind: inout, size: 16, fields: [{name: data, offset: 0, kind: ptr, to: hbuf}, {name: size, offset: 4, kind: int, min: 0, max: 0, edges: none}, {name: cap, offset: 8, kind: int, min: -2147483616, max: -2147483616, edges: none}]}
+  - {name: nodes, kind: heap, size: 64, fields: [{name: h0, offset: 12, kind: int, min: 0x1000, max: 0x1000, edges: none}, {name: h1, offset: 28, kind: int, min: 0x2002, max: 0x2002, edges: none}, {name: h2, offset: 44, kind: int, min: 0x3004, max: 0x3004, edges: none}, {name: h3, offset: 60, kind: int, min: 0x4006, max: 0x4006, edges: none}]}
+  - {name: hbuf, kind: heap, size: 0x80}
+  - {name: ex, kind: heap, size: 24, fields: [{name: v0, offset: 0, kind: u16, min: 0, max: 65535}, {name: k0, offset: 2, kind: u16, min: 0, max: 3, edges: bounded}, {name: v1, offset: 4, kind: u16, min: 0, max: 65535}, {name: k1, offset: 6, kind: u16, min: 0, max: 3, edges: bounded}, {name: v2, offset: 8, kind: u16, min: 0, max: 65535}, {name: k2, offset: 10, kind: u16, min: 0, max: 3, edges: bounded}, {name: v3, offset: 12, kind: u16, min: 0, max: 65535}, {name: k3, offset: 14, kind: u16, min: 0, max: 3, edges: bounded}, {name: v4, offset: 16, kind: u16, min: 0, max: 65535}, {name: k4, offset: 18, kind: u16, min: 0, max: 3, edges: bounded}, {name: v5, offset: 20, kind: u16, min: 0, max: 65535}, {name: k5, offset: 22, kind: u16, min: 0, max: 3, edges: bounded}]}
+  - {name: ey, kind: heap, size: 24, fields: [{name: v0, offset: 0, kind: u16, min: 0, max: 65535}, {name: k0, offset: 2, kind: u16, min: 0, max: 3, edges: bounded}, {name: v1, offset: 4, kind: u16, min: 0, max: 65535}, {name: k1, offset: 6, kind: u16, min: 0, max: 3, edges: bounded}, {name: v2, offset: 8, kind: u16, min: 0, max: 65535}, {name: k2, offset: 10, kind: u16, min: 0, max: 3, edges: bounded}, {name: v3, offset: 12, kind: u16, min: 0, max: 65535}, {name: k3, offset: 14, kind: u16, min: 0, max: 3, edges: bounded}, {name: v4, offset: 16, kind: u16, min: 0, max: 65535}, {name: k4, offset: 18, kind: u16, min: 0, max: 3, edges: bounded}, {name: v5, offset: 20, kind: u16, min: 0, max: 65535}, {name: k5, offset: 22, kind: u16, min: 0, max: 3, edges: bounded}]}
+  - {name: ez, kind: heap, size: 24, fields: [{name: v0, offset: 0, kind: u16, min: 0, max: 65535}, {name: k0, offset: 2, kind: u16, min: 0, max: 3, edges: bounded}, {name: v1, offset: 4, kind: u16, min: 0, max: 65535}, {name: k1, offset: 6, kind: u16, min: 0, max: 3, edges: bounded}, {name: v2, offset: 8, kind: u16, min: 0, max: 65535}, {name: k2, offset: 10, kind: u16, min: 0, max: 3, edges: bounded}, {name: v3, offset: 12, kind: u16, min: 0, max: 65535}, {name: k3, offset: 14, kind: u16, min: 0, max: 3, edges: bounded}, {name: v4, offset: 16, kind: u16, min: 0, max: 65535}, {name: k4, offset: 18, kind: u16, min: 0, max: 3, edges: bounded}, {name: v5, offset: 20, kind: u16, min: 0, max: 65535}, {name: k5, offset: 22, kind: u16, min: 0, max: 3, edges: bounded}]}
+capture: ["out:eff", "out:handles", "out:hbuf", "out:ex", "out:ey", "out:ez"]
+cases:
+  - {shift: {x: 0.0, y: 0.0, z: 0.0, w: 0.0}, ex: {}, ey: {}, ez: {}}
+  - {shift: {x: -300.0, y: 300.0, z: 5.0, w: 1.5}, this: {f60: 100.0, f64: 100.0, f68: 100.0}}
+  - {shift: {x: 0.25, y: -0.25, z: 0.75, w: 0.0}, this: {f60: 1.0, f64: 1.0, f68: 1.0}}
+  - {shift: {x: "nan", y: "inf", z: "-inf", w: "nan"}}
+  - {shift: {x: "0x7FA00000", y: "0xFFA00000", z: "-0", w: "0x7FA00000"}}
+  - {shift: {x: 3.0e9, y: -3.0e9, z: 1.0e10, w: 0.0}, this: {f60: 100.0, f64: 100.0, f68: 100.0}}
+  # array counts at and below the loop's bound (count - 1 <= 1 skips the axis): X 2, Y 1, Z 0, and 3, 4 (one and two endpoints move)
+  - {this: {xn: 2, yn: 1, zn: 0}, shift: {x: 100.0, y: 100.0, z: 100.0, w: 0.0}}
+  - {this: {xn: 3, yn: 4, zn: 2}, shift: {x: -100.0, y: 100.0, z: -100.0, w: 0.0}}
+generate: {seed: 58, count: 300, edges: true}
