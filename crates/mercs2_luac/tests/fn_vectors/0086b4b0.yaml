@@ -31,12 +31,13 @@ args:
     size: 0x20
     fields:
       - {name: g, offset: 0x10, kind: ptr, to: g}
+      - {name: self, offset: 0x14, kind: ptr, to: L}
   - name: buff
     kind: inout
     size: 12
     fields:
       - {name: buffer, offset: 0, kind: int, default: 0, edges: none}
-      - {name: n, offset: 4, kind: int, default: 0, edges: none}
+      - {name: n, offset: 4, kind: int, default: 7, edges: none}
       - {name: buffsize, offset: 8, kind: int, default: 0, edges: none}
   - name: g
     kind: inout
