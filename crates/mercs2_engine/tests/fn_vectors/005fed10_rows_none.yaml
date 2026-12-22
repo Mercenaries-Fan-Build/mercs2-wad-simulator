@@ -1,0 +1,25 @@
+# 0x005FED10 with both row lookups answering 0: both words are the wildcard 0x27DE7135. See 005fed10_rows.yaml for the function's reads,
+# calls and writes.
+function: 0x005FED10
+name: fn_005fed10_rows_none
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+thread: {tls_array: {0: block}}
+poke:
+  - {address: 0x01228CB0, bytes: "00000000000000000000000000000000"}
+  - {address: 0x0122CED8, bytes: "00"}
+stubs:
+  - {name: row, convention: cdecl, at: 0x005857E0, args: [{name: key, reg: eax}, {name: table, reg: ecx}], returns: [0, 0]}
+args:
+  - {name: msg, kind: in, size: 12, fields: [{name: entity, offset: 0, kind: int, default: 0x1111AAAA}, {name: other, offset: 4, kind: int, default: 0x2222BBBB}, {name: kind, offset: 8, kind: int, default: 1}]}
+capture: [eax, calls, "mem:0x01228CB0:0x28", "mem:0x01228CD8:0x20", "mem:0x0122CCD8:1"]
+cases:
+  - {msg: {kind: 1}}
+  - {msg: {kind: 2}}
+  - {msg: {kind: 3}}
+  - {msg: {kind: 4}}
+  - {msg: {kind: 0}}
+  - {msg: {kind: 5}}
+  - {msg: {kind: 3, entity: 0, other: 0}}
