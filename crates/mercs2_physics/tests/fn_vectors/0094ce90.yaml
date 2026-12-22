@@ -1,0 +1,11 @@
+# 0x0094CE90 OnGround state constructor, thiscall, plain RET, no stack arguments: ECX = the state object (EAX = ECX).
+# Writes: +0 vtable 0xB5AF30, +6 u16 1 (CX = 1), +8 f32 = [0xB5AF50] (0x3F733333 = 0.95, read from the image), +0xC f32 = [0xB11F50],
+#   +0x10 f32 = [0xB58A1C], +0x14 u8 1, +0x15 u8 0, +0x16 u8 0. Reads only those three globals; every one is initialised data in the file image.
+# No branch. The object is zero-filled so that the bytes the constructor leaves alone (+0x4, +0x17) show as 0.
+function: 0x0094CE90
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: state, kind: this, size: 0x20, fill: 0}
+capture: ["this"]
+cases: [{}]
