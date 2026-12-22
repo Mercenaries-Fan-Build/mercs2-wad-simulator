@@ -1,0 +1,19 @@
+# 0x0063A290 EquipmentLink: native template reader, 0xc record bytes, stored with FUN_00649180 (table).
+# Stand-ins: poke 0x019F0000 is the stream's read slot (vtable+0x14): thiscall read(buf,size,flag), ret 0xC, copies size bytes from [stream+0x18] to buf,
+#   and stores size at 0x019F0100 (the harness's stubs cannot fill a buffer; the exe's stream class is not run).
+function: 0x0063A290
+convention: cdecl
+fpu_cw: 0x027F
+poke: [{address: 0x019F0000, bytes: "56578B71188B7C240C8B4C2410890D00019F018A06880746474975F75F5EB001C20C00"}]
+stubs:
+  - {name: table, at: 0x00649180, convention: stdcall, args: [{name: container}, {name: key}, {name: second}, {name: hash}, {name: rec, bytes: 12}], returns: 0}
+args:
+  - {name: key, kind: int}
+  - {name: stream, kind: this, size: 0x20, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: base, offset: 0x18, kind: ptr, to: src}]}
+  - {name: second, kind: int}
+  - {name: vt, kind: heap, size: 0x20, fields: [{name: read, offset: 0x14, kind: int, min: 0x019F0000, max: 0x019F0000, edges: bounded}]}
+  - {name: src, kind: heap, size: 12}
+capture: [eax, calls, "mem:0x019F0100:4"]
+cases:
+  - {key: 0x8000A290}
+generate: {seed: 7, count: 24, edges: true}
