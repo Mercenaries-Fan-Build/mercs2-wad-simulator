@@ -1,0 +1,48 @@
+name: hkpEntity::setDeactivator, 0x8D52D0 (RigidBody::set_deactivator, entity.rs)
+function: 0x008d52d0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = the entity (copied to eax at 0x8D52D0); [esp+4] = the deactivator type d.
+#   d - 1 == 0 (type 1, Never) -> 0x8D533D: [entity+0xD9] (motion +9, the counter) = 0xFF, [entity+0xDA] (word) = 0, [entity+0xDC] (word) = 0.
+#   d - 2 == 0 (type 2, Spatial): the world pointer [entity+8] (0x8D52E0, 0x8D531D when NULL):
+#     NULL world: [entity+0xC0] & 0xF is written to the counter (motion +9) and 0x6AF2D0(0, 0, 0) is called (0x8D531D..0x8D533A).
+#     world W: sel0 = byte [W+0x2C5], sel1 = byte [W+0x2C6], frame = byte [W+0x2C7] (0x8D52E8..0x8D52F8, zero-extended);
+#       the counter takes [entity+0xC0] & 0xF (0x8D5305..0x8D5310) and 0x6AF2D0(sel0, sel1, frame) runs on motion = entity+0xD0 (0x8D5313).
+#   any other d: no write (0x8D5356, RET 4).
+# The entity's uid is read as the byte [entity+0xC0] only; the other bytes of the entity are never written.
+# Branches reached: Never (case 1); Spatial with a NULL world (case 2); Spatial with a world, the counter in its
+#   every low nibble (generated); the no-write values 0, 3, -1 (case 3, and generated).
+args:
+  - name: e
+    kind: this
+    size: 0xE0
+    fill: 0x3C
+    fields:
+      - {name: uid, offset: 0xC0, kind: u8, min: 0, max: 255}
+      - {name: wp, offset: 8, kind: ptr, to: w}
+      - {name: mcount, offset: 0xD9, kind: u8, min: 0, max: 255}
+      - {name: mframes0, offset: 0xDA, kind: u16, min: 0, max: 65535}
+      - {name: mframes1, offset: 0xDC, kind: u16, min: 0, max: 65535}
+  - name: d
+    kind: int
+    min: 0
+    max: 3
+  # the world object, passed in edx (the function never reads edx) so that its three bytes are recorded in the vectors
+  - name: w
+    kind: in
+    reg: edx
+    size: 0x2D0
+    fields:
+      - {name: sel0, offset: 0x2C5, kind: u8, min: 0, max: 255}
+      - {name: sel1, offset: 0x2C6, kind: u8, min: 0, max: 255}
+      - {name: frame, offset: 0x2C7, kind: u8, min: 0, max: 255}
+capture: [this]
+cases:
+  # case 1: type 1 (Never): the counter becomes 0xFF and both inactive-frame words 0.
+  - {e: {uid: 0x3B, mcount: 7, mframes0: 0xFFFF, mframes1: 0x1234}, d: 1, w: {sel0: 2, sel1: 1, frame: 9}}
+  # case 2: values other than 1 and 2 write nothing (0x8D5356).
+  - {e: {uid: 0x12, mcount: 0x33, mframes0: 0x1111, mframes1: 0x2222}, d: 0, w: {sel0: 1, sel1: 1, frame: 1}}
+  # case 3: type 2 with a world whose frame byte (9) is above the counter's low nibble (0xD), so count 1 takes sel1 unflipped.
+  - {e: {uid: 0xEB1D, mcount: 0, mframes0: 0, mframes1: 0}, d: 2, w: {sel0: 2, sel1: 1, frame: 9}}
+generate: {seed: 11, count: 300, edges: true}
