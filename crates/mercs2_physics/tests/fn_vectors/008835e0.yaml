@@ -1,0 +1,17 @@
+# 0x008835E0 smaller of two floats, cdecl (pops 0), x87. Listing (ghidra_disassemble, pc-v10): the same code as
+# 0x008835B0 (spec 008835b0.yaml) with the test on the other side: the result is x when y > x, else y (equal and
+# unordered give y). Both branches are reached by the cases below.
+function: 0x008835e0
+name: fn_008835e0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: x, kind: f32, default: 0.0}
+  - {name: y, kind: f32, default: 0.0}
+capture: [eax, st0]
+cases:
+  - {}
+  - {x: 0.5, y: 0.25}
+  - {x: 0.25, y: 0.5}
+  - {x: 1.0, y: 1.0}
+generate: {seed: 1, count: 60, edges: true}
