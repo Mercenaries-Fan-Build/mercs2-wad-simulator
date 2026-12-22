@@ -1,0 +1,66 @@
+# 0x407200: the physics pump queue's compactor (SubscriberQueue::<Pump>::compact; slots of 0x18 bytes).
+# Disassembly (0x407200..0x40726C): PUSH ESI; PUSH EDI; ESI = i = 0; EDI = j = 0; CMP [0x011AECD8],ESI (count); JLE 0x407264.
+#   ECX = slot j's base + 0x10 (0x11AED10), EAX = slot i's base + 0x10. loop 0x407215: CMP BYTE [ESI + 0x11B4D00],0 ; JZ 0x407256
+#   (flag i zero: skip); CMP EDI,ESI ; JZ 0x407250 (j == i: keep, no copy); else copy slot i -> slot j: +0x00 word; +0x04,+0x08,
+#   +0x0C,+0x10 FLD/FSTP m32 (x87: a signalling NaN comes back quiet on the processor); +0x14 word; flag byte j := flag byte i.
+#   0x407250 j++ ; ECX += 0x18 ; 0x407256 i++ ; EAX += 0x18 ; CMP ESI,[count] ; JL loop. 0x407264: [count] := EDI (j).
+# Reads: count 0x011AECD8, flags 0x011B4D00[i] (bytes), slots 0x011AED00 + 0x18 * i. Window of four slots, count bounded -2..4.
+# Branches and cases as in 00407170.yaml: count <= 0, flag zero, j == i, moved (with a signalling NaN float).
+function: 0x00407200
+name: fn_00407200
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: count
+    kind: global
+    address: 0x011AECD8
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, min: -2, max: 4, edges: bounded}]
+  - name: flags
+    kind: global
+    address: 0x011B4D00
+    size: 4
+    fields:
+      - {name: f0, offset: 0, kind: u8}
+      - {name: f1, offset: 1, kind: u8}
+      - {name: f2, offset: 2, kind: u8}
+      - {name: f3, offset: 3, kind: u8}
+  - name: slots
+    kind: global
+    address: 0x011AED00
+    size: 96
+    fields:
+      - {name: s0_w00, offset: 0x0, kind: int}
+      - {name: s0_w14, offset: 0x14, kind: int}
+      - {name: s0_f04, offset: 0x4, kind: f32}
+      - {name: s0_f08, offset: 0x8, kind: f32}
+      - {name: s0_f0c, offset: 0xc, kind: f32}
+      - {name: s0_f10, offset: 0x10, kind: f32}
+      - {name: s1_w00, offset: 0x18, kind: int}
+      - {name: s1_w14, offset: 0x2c, kind: int}
+      - {name: s1_f04, offset: 0x1c, kind: f32}
+      - {name: s1_f08, offset: 0x20, kind: f32}
+      - {name: s1_f0c, offset: 0x24, kind: f32}
+      - {name: s1_f10, offset: 0x28, kind: f32}
+      - {name: s2_w00, offset: 0x30, kind: int}
+      - {name: s2_w14, offset: 0x44, kind: int}
+      - {name: s2_f04, offset: 0x34, kind: f32}
+      - {name: s2_f08, offset: 0x38, kind: f32}
+      - {name: s2_f0c, offset: 0x3c, kind: f32}
+      - {name: s2_f10, offset: 0x40, kind: f32}
+      - {name: s3_w00, offset: 0x48, kind: int}
+      - {name: s3_w14, offset: 0x5c, kind: int}
+      - {name: s3_f04, offset: 0x4c, kind: f32}
+      - {name: s3_f08, offset: 0x50, kind: f32}
+      - {name: s3_f0c, offset: 0x54, kind: f32}
+      - {name: s3_f10, offset: 0x58, kind: f32}
+capture: ["mem:0x011AECD8:4", "mem:0x011AED00:96", "mem:0x011B4D00:4"]
+cases:
+  - {count: {v: 0}, flags: {f0: 1, f1: 1, f2: 1, f3: 1}}
+  - {count: {v: -1}, flags: {f0: 1, f1: 0, f2: 1, f3: 0}}
+  - {count: {v: 4}, flags: {f0: 0, f1: 0, f2: 0, f3: 0}}
+  - {count: {v: 4}, flags: {f0: 1, f1: 2, f2: 3, f3: 0xFF}, slots: {s0_w00: 1, s1_w00: 2, s2_w00: 3, s3_w00: 4}}
+  - {count: {v: 3}, flags: {f0: 0, f1: 5, f2: 0}, slots: {s0_w00: 1, s1_w00: 2, s1_f08: 0x3F800000, s1_w14: 0x12345678, s2_w00: 3}}
+  - {count: {v: 4}, flags: {f0: 0, f1: 0, f2: 0, f3: 0x80}, slots: {s3_f04: "0x7FA00001", s3_f10: "0xFFA00002", s3_w00: 7}}
+  - {count: {v: 4}, flags: {f0: 0, f1: 1, f2: 0, f3: 2}, slots: {s1_f10: 0x3F000000, s3_f10: 0xBF000000, s3_w14: 0x0BADF00D}}
+generate: {seed: 3, count: 200, edges: true}
