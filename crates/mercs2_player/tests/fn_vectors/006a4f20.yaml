@@ -1,0 +1,72 @@
+# FUN_006A4F20 (pc-v10, 0x6A4F20..0x6A4FA4, 133 bytes): the boundary timer step, `step_timer` in mercs2_player boundary.rs.
+# Porter's spec, signed by hand (evidence/p2_player/dis_006a4f20.txt, the disassembly of the whole function).
+#
+# Convention: cdecl. `pops` 0. The player block is in eax (`this`), dt in xmm0.
+#
+# PROVEN from the disassembly:
+#   0x6A4F20  ecx = byte [eax+0x66] (the mode); xmm0 = xmm0 + float [eax+0x68] (the timer += dt); float [eax+0x68] = xmm0
+#   0x6A4F32  mode > 4 (unsigned): ret (the timer stays as stored; no step)
+#   0x6A4F34  jump table on the mode (0..4):
+#     mode 0: comiss xmm0, [0xB9B700] (5.0);  jbe skip; push 0xBCE1D8; mode := 1; call 0x60A120 (TextBufferAddMessage); ret
+#     mode 1: comiss xmm0, [0xB9C174] (10.0); jbe skip; push 0xBCE1E8; mode := 2; call 0x60A120; ret
+#     mode 2: comiss xmm0, [0xB977CC] (15.0); jbe skip; push 0xBCE1F8; mode := 3; call 0x60A120; ret
+#     mode 3: comiss xmm0, [0xB9BA6C] (16.0); jbe skip; mode := 4; call 0x6A4E00 (the boundary death); ret
+#     mode 4: float [eax+0x68] := 0.0 (xorps); ret
+#   The four bounds and the four message keys are read from the image's own .rdata (objdump -s on
+#   game-files/canonical/dumps/mercs2_unpacked.exe): 0xB9B700 = 0x40A00000, 0xB9C174 = 0x41200000, 0xB977CC = 0x41700000,
+#   0xB9BA6C = 0x41800000; 0xBCE1D8 = "[0x79D6EC74]", 0xBCE1E8 = "[0x53D4720B]", 0xBCE1F8 = "[0xF1D1992E]". No poke is needed.
+#   `comiss` with a NaN sets CF and ZF, so `jbe skip` is taken: a NaN timer never steps.
+#
+# The two callees run as they are: 0x60A120 is the text-message thunk through slot 0x024E27F0 (the services model it as a
+# stub, `slots: auto`), and 0x6A4E00 the death (its writes inside the player block are captured by out:eax).
+#
+# Branches and the cases that reach them:
+#   B1 mode 0, t > 5 (step to 1, message)           case 2
+#   B2 mode 0, t <= 5 (no step)                     case 3
+#   B3 mode 1, t > 10 (step to 2, message)          case 4
+#   B4 mode 2, t <= 15 (no step)                    case 5
+#   B5 mode 2, t > 15 (step to 3, message)          case 6
+#   B6 mode 3, t <= 16 (no step)                    case 8
+#   B7 mode 3, t > 16 (step to 4, death)            case 7
+#   B8 mode 4 (timer := 0)                          case 9
+#   B9 mode 5..255 (ret, timer stored)              cases 10 and 14 (mode 255)
+#   B10 NaN timer (comiss false: no step)           case 12
+#   B11 infinite timer (steps)                      case 11
+#   B12 timer negative before the add (steps once)  case 13
+#   B13 mode 0 with a timer that is already past the bound (8.0 steps)   generated
+function: 0x006a4f20
+name: fn_006a4f20
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+allocator:
+  kind: bump
+  entries:
+    # 0x84AC20: size is the first stack argument (the entry's `mov ebp,[esp+0xc]` after two pushes), returns the block in eax, `ret`
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+    # 0x88CB70 thiscall(this, size, tag), `ret 8` (decompile FUN_0088cb70)
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    # 0x88CBD0 thiscall(this, ptr, size, tag), frees ptr (decompile FUN_0088cbd0)
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+args:
+  - {name: eax, kind: inout, reg: eax, size: 0x70, fields: [{name: f66, offset: 102, kind: u8, default: 0}, {name: f68, offset: 104, kind: f32, default: 0.0}]}
+  - {name: xmm0, kind: f32, reg: xmm0, default: 0.0}
+capture: [xmm0, "out:eax"]
+cases:
+  - {xmm0: "0x00000000", eax: {f66: 0, f68: "0x00000000"}}
+  - {xmm0: "0x40C00000", eax: {f66: 0, f68: "0x00000000"}}
+  - {xmm0: "0x40400000", eax: {f66: 0, f68: "0x00000000"}}
+  - {xmm0: "0x41400000", eax: {f66: 1, f68: "0x00000000"}}
+  - {xmm0: "0x41400000", eax: {f66: 2, f68: "0x00000000"}}
+  - {xmm0: "0x41800000", eax: {f66: 2, f68: "0x00000000"}}
+  - {xmm0: "0x41880000", eax: {f66: 3, f68: "0x00000000"}}
+  - {xmm0: "0x41800000", eax: {f66: 3, f68: "0x00000000"}}
+  - {xmm0: "0x00000000", eax: {f66: 4, f68: "0x41800000"}}
+  - {xmm0: "0x3F800000", eax: {f66: 5, f68: "0x40000000"}}
+  - {xmm0: "inf", eax: {f66: 0, f68: "0x00000000"}}
+  - {xmm0: "nan", eax: {f66: 0, f68: "0x00000000"}}
+  - {xmm0: "0xBF800000", eax: {f66: 0, f68: "0x41A00000"}}
+  - {xmm0: "0x00000000", eax: {f66: 255, f68: "0x40000000"}}
+  - {xmm0: "0x41880000", eax: {f66: 3, f68: "nan"}}
+generate: {seed: 1, count: 60, edges: false}
