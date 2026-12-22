@@ -1,0 +1,58 @@
+name: isValid of hkpRagdollLimitsData, 0x8E9770 (RagdollLimits::is_valid, joint.rs)
+function: 0x008e9770
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Entry: ECX = this (the data), [esp+4] = out (a pointer to the result byte; hkBool).
+# Reads: the frame's axes in A (rows at this+0x20, +0x30, +0x40) and in B (+0x50, +0x60, +0x70), the twist's min / max floats
+#   (+0x88, +0x8C), the cone's min / max (+0x9C, +0xA0), the plane's min / max (+0xB0, +0xB4); the float [0xB126E0] (0.001) and the
+#   doubles [0xB59668] (-100) and [0xB59660] (f32 pi widened), all set in the image.
+# Calls: 0x88D1D0(axes, &flag, eps) for A then B (runs as it is).
+# Writes: *out := 1 first, then after each test the result so far; the last write is the answer. EAX = out (not captured). RET 4.
+# Branches (the case that reaches each): A fails (a00: 0 via the edge rows); B fails (b11: 0 edge); cone min != -100 (cmin edge rows
+#   and the explicit -99); cone max below 0 (cmax: -1) and 0 exactly (cmax: 0, passes) and NaN (fails); cone max at pi (cmax: 3.1415927,
+#   fails: the strict compare) and under it (passes); plane max below min (pmax: -1); twist max below min (tmax: -1); NaN in each
+#   (fails); all pass (the defaults, the constructor's state).
+# The defaults are the constructor's state (0x8E9940), each generated edge row moves one slot off it.
+args:
+  - {name: self, kind: this, size: 0xc0, fields: [
+      {name: a00, offset: 0x20, kind: f32, default: 1.0}, {name: a01, offset: 0x24, kind: f32, default: 0.0}, {name: a02, offset: 0x28, kind: f32, default: 0.0},
+      {name: a10, offset: 0x30, kind: f32, default: 0.0}, {name: a11, offset: 0x34, kind: f32, default: 1.0}, {name: a12, offset: 0x38, kind: f32, default: 0.0},
+      {name: a20, offset: 0x40, kind: f32, default: 0.0}, {name: a21, offset: 0x44, kind: f32, default: 0.0}, {name: a22, offset: 0x48, kind: f32, default: 1.0},
+      {name: b00, offset: 0x50, kind: f32, default: 1.0}, {name: b01, offset: 0x54, kind: f32, default: 0.0}, {name: b02, offset: 0x58, kind: f32, default: 0.0},
+      {name: b10, offset: 0x60, kind: f32, default: 0.0}, {name: b11, offset: 0x64, kind: f32, default: 1.0}, {name: b12, offset: 0x68, kind: f32, default: 0.0},
+      {name: b20, offset: 0x70, kind: f32, default: 0.0}, {name: b21, offset: 0x74, kind: f32, default: 0.0}, {name: b22, offset: 0x78, kind: f32, default: 1.0},
+      {name: tmin, offset: 0x88, kind: f32, default: -0.5236}, {name: tmax, offset: 0x8c, kind: f32, default: 0.5236},
+      {name: cmin, offset: 0x9c, kind: f32, default: -100.0}, {name: cmax, offset: 0xa0, kind: f32, default: 1.0},
+      {name: pmin, offset: 0xb0, kind: f32, default: -0.025}, {name: pmax, offset: 0xb4, kind: f32, default: 0.025}]}
+  - {name: out, kind: out, size: 4}
+capture: ["out:out"]
+cases:
+  - {}
+  - {self: {cmin: -99.0}}
+  - {self: {cmin: -100.0, cmax: 0.0}}
+  - {self: {cmax: -1.0}}
+  - {self: {cmax: "-0"}}
+  - {self: {cmax: "nan"}}
+  - {self: {cmax: 3.1415927}}
+  - {self: {cmax: 3.1415925}}
+  - {self: {cmax: 4.0}}
+  - {self: {cmin: "nan"}}
+  - {self: {pmax: -1.0}}
+  - {self: {pmax: -0.025}}
+  - {self: {pmax: "nan"}}
+  - {self: {pmin: "nan"}}
+  - {self: {tmax: -1.0}}
+  - {self: {tmax: -0.5236}}
+  - {self: {tmax: "nan"}}
+  - {self: {tmin: "nan"}}
+  - {self: {a00: 0.8660254, a01: 0.5, a10: -0.5, a11: 0.8660254}}
+  - {self: {a00: 1.0006}}
+  - {self: {a20: 0.0015}}
+  - {self: {b00: 1.0006}}
+  - {self: {b21: 0.0015}}
+  - {self: {a00: "nan"}}
+  - {self: {b00: "nan"}}
+  - {self: {a22: -1.0}}
+  - {self: {b22: -1.0}}
+generate: {seed: 13, count: 80, edges: true}
