@@ -60,12 +60,22 @@ mod support {
         float_inputs.into_iter().any(is_snan)
     }
 
+    /// The NaN an invalid operation gives, on the two machines (main, 2026-12-22). The exe's processor is an x86: an
+    /// invalid operation (infinity minus infinity, zero times infinity, 0/0, the root of a negative) gives the x86 indefinite
+    /// `0xFFC00000`. The port's Rust runs on arm64 here, which gives the default NaN `0x7FC00000` for the same operation. The
+    /// port is not changed for it. Only that exact pair is taken as equal: any other payload, or the pair the other way round,
+    /// is a difference.
+    pub fn invalid_nan_pair(exe: u32, port: u32) -> bool {
+        exe == 0xFFC0_0000 && port == 0x7FC0_0000
+    }
+
     /// The four lanes at `off` of a captured buffer must equal the port's lanes bit for bit, or on a signalling-NaN
-    /// row (`snan`) after [`quieted`] on both sides.
+    /// row (`snan`) after [`quieted`] on both sides; the pair of [`invalid_nan_pair`] is equal too.
     pub fn check_lanes(exe: &[u8], off: usize, port: &[f32], what: &str, case: u32, snan: bool) {
         let norm = |b: u32| if snan { quieted(b) } else { b };
         for (k, lane) in port.iter().enumerate() {
-            assert_eq!(norm(lane.to_bits()), norm(word(exe, off + 4 * k)), "case {case} {what} lane {k}");
+            let (p, e) = (norm(lane.to_bits()), norm(word(exe, off + 4 * k)));
+            assert!(p == e || invalid_nan_pair(e, p), "case {case} {what} lane {k}: exe {e:#010x} port {p:#010x}");
         }
     }
 }
@@ -275,6 +285,43 @@ fn fn_008cb820_convex_translate_support() {
                 .chain([word(child_b, 0x10), word(child_b, 0x20), word(child_b, 0x24), word(child_b, 0x28), word(child_b, 0x2C)]),
         );
         check_lanes(&c.outputs[0], 0, &got, "support", c.index, snan);
+    }
+}
+
+/// `0x8DF3E0`, `Motion::set_position` (`motion.rs`, virtual slot 12): the body `0x897F30` (run as it is) zeroes deltaAngle,
+/// sets the translation to p, com0.xyz = f32(p + R·comLocal) (com0.w kept), com1 = (com0.xyz, 0) and rot0 = rot1. The
+/// fields are compared against the exe's bytes; the bytes the exe does not write (the rotation, comLocal, rot1 and the
+/// rest of the motion) are compared unchanged. The signalling-NaN rule (`quieted`) applies to a row with a signalling
+/// NaN among the inputs the body copies or reads.
+#[test]
+fn fn_008df3e0_set_position() {
+    let v = load(include_str!("fn_vectors/008df3e0.vec"), "0x008df3e0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (424, 0));
+    for c in ok {
+        let (inp, out) = (&c.inputs[0], &c.outputs[0]);
+        let mut m = Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0, 0, 0);
+        m.rotation = [vec4(inp, 0x10), vec4(inp, 0x20), vec4(inp, 0x30)];
+        m.translation = vec4(inp, 0x40);
+        m.com0 = vec4(inp, 0x50);
+        m.com1 = vec4(inp, 0x60);
+        m.rot0 = vec4(inp, 0x70);
+        m.rot1 = vec4(inp, 0x80);
+        m.com_local = vec4(inp, 0x90);
+        m.delta_angle = vec4(inp, 0xA0);
+        let p = vec4(&c.inputs[1], 0);
+        m.set_position(p);
+        let read_words = [0x10, 0x14, 0x18, 0x20, 0x24, 0x28, 0x30, 0x34, 0x38, 0x5C, 0x80, 0x84, 0x88, 0x8C, 0x90, 0x94, 0x98]
+            .map(|off| word(inp, off));
+        let snan = snan_row(read_words.into_iter().chain((0..4).map(|k| word(&c.inputs[1], 4 * k))));
+        check_lanes(out, 0x40, &m.translation, "translation", c.index, snan);
+        check_lanes(out, 0x50, &m.com0, "com0", c.index, snan);
+        check_lanes(out, 0x60, &m.com1, "com1", c.index, snan);
+        check_lanes(out, 0x70, &m.rot0, "rot0", c.index, snan);
+        check_lanes(out, 0xA0, &m.delta_angle, "delta angle", c.index, snan);
+        assert_eq!(out[..0x40], inp[..0x40], "case {} bytes before the translation", c.index);
+        assert_eq!(out[0x80..0xA0], inp[0x80..0xA0], "case {} rot1 and comLocal", c.index);
+        assert_eq!(out[0xB0..], inp[0xB0..], "case {} bytes after deltaAngle", c.index);
     }
 }
 
