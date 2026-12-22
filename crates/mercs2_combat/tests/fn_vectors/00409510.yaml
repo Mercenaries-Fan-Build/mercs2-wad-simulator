@@ -1,0 +1,17 @@
+# fn_00409510: the 0x30-byte world-ray record copy (exe 0x00409510, 73 bytes, thiscall: ecx = source, eax = destination; plain ret).
+# Reads the source's +0x00..+0x18 and +0x2C as x87 floats (fld m32 / fstp m32: a signalling NaN is quieted by the processor),
+# +0x1C dword, +0x20 WORD (the word at +0x22 is not copied: the destination keeps its fill 0xCD there), +0x24 and +0x28 dwords.
+# One path, no branches; every float field takes the edge values (zero, infinities, NaNs) in the generated cases.
+# fn-spec: coverage 25/25 instructions (100.0%) by the cases below and the generated ones
+# fn-spec: search: 175 runs, 1 cases
+function: 0x00409510
+name: fn_00409510
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x30, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: fc, offset: 12, kind: f32, default: 0.0}, {name: f10, offset: 16, kind: f32, default: 0.0}, {name: f14, offset: 20, kind: f32, default: 0.0}, {name: f18, offset: 24, kind: f32, default: 0.0}, {name: f1c, offset: 28, kind: int, default: 0}, {name: f20, offset: 32, kind: u16, default: 0}, {name: f24, offset: 36, kind: int, default: 0}, {name: f28, offset: 40, kind: int, default: 0}, {name: f2c, offset: 44, kind: f32, default: 0.0}]}
+  - {name: eax, kind: out, size: 0x30, reg: eax, fill: 0xCD}
+capture: ["out:eax"]
+cases:
+  - {}
+generate: {seed: 409510, count: 80, edges: true}
