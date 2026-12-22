@@ -78,7 +78,9 @@ fn fn_008381e0_holder_reset_held_words() {
         for (off, bits) in held_words(&h) {
             assert_eq!(word(out, off), bits, "case {} word +{off:#x}", c.index);
         }
-        assert_eq!(out[..0x24], inp[..0x24], "case {} bytes the reset leaves alone", c.index);
+        for (from, to) in [(0usize, 0x24usize), (0x28, 0x2C), (0x84, 0x8C), (0x94, 0xA0)] {
+            assert_eq!(out[from..to], inp[from..to], "case {} bytes {from:#x}..{to:#x} the reset leaves alone", c.index);
+        }
         exe_only_words_of_the_reset(out, c.index);
     }
 }
@@ -115,6 +117,16 @@ fn fn_00838110_holder_construct_held_words() {
         assert_eq!(word(out, 0), 0xBE21C4, "case {} vtable", c.index);
         assert_eq!(out[4..6], [7, 0], "case {} type word", c.index);
         assert_eq!(word(&c.inputs[1], 0), word(out, 0x98), "case {} state word", c.index);
+        let inp = &c.inputs[0];
+        for off in [0x08usize, 0x0C, 0x10, 0x1C, 0x20, 0x28, 0x84, 0x88] {
+            assert_eq!(word(out, off), 0, "case {} word +{off:#x}", c.index);
+        }
+        assert_eq!(out[0x94], 0, "case {} byte +0x94", c.index);
+        assert_eq!(word(out, 0x14), word(out, 0x18), "case {} list head points at itself", c.index);
+        assert_ne!(word(out, 0x14), 0, "case {} list head address", c.index);
+        for (from, to) in [(6usize, 8usize), (0x9C, 0xA0)] {
+            assert_eq!(out[from..to], inp[from..to], "case {} bytes {from:#x}..{to:#x} the constructor leaves alone", c.index);
+        }
         exe_only_words_of_the_reset(out, c.index);
     }
 }
