@@ -1,0 +1,17 @@
+# 0x58B5D0 StimulusSystem::release (stimulus.rs): a thunk `jmp [0x24586BC]`; the slot census names its body 0x246E940 (read with
+# `mercs2_probe dump-disasm`). For each of the seven slots [0xED9C60..0xED9C78] that is set it calls a release function (0x5202A0,
+# 0x4B6C80, 0x4B23A0, 0x4F41D0, 0x406700, 0x58C750, 0x58C910, in that order of slots 2,1,0,3,4,5,6; none is ported, so the spec leaves
+# every slot 0 and none is called), then zeroes the seven slots and [0x1175E50].
+# Reads: the seven slots. Writes: the seven slots, [0x1175E50]. Cases: [0x1175E50] is 1 or 0.
+name: fn_0058b5d0
+function: 0x0058b5d0
+fpu_cw: 0x027F
+convention: cdecl
+slots: auto
+imports: auto
+args:
+  - {name: g_ready, kind: global, address: 0x01175E50, size: 1, fields: [{name: r, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: bounded}]}
+capture: ["mem:0x01175E50:1", "mem:0x00ED9C60:0x1C"]
+cases:
+  - {}
+  - {g_ready: {r: 0}}
