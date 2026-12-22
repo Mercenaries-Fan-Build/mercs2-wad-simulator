@@ -1,0 +1,19 @@
+name: "shared key probe: slot of key in the key array at ESI of size (stack), from key mod size with wrap; 0 key or an empty slot gives -1 (FUN_008242B0)"
+function: 0x008242b0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# The exe (233 bytes at 0x8242B0): ECX = key, ESI = the key array, [ESP+4] = size (EBX). Answers EAX = slot or -1.
+#   TEST ECX,ECX; JZ 0x824392 (key 0: -1).   XOR EDX,EDX; MOV EAX,ECX; DIV EBX (size 0 faults; the spec starts at 1).
+#   EDX = start = key mod size. LEA EBP,[EDX+8]; CMP EBX,EBP; JBE 0x82435F (size <= start+8: the generic path).
+#   Otherwise eight unrolled slots start..start+7: key -> its slot (0x8242D7 / 0x8242ED / ...), 0 -> -1.
+#   Generic path 0x82435F: forward scan from EBP while below size, then the wrap scan 0 .. EDX (EDX = start+8) at 0x824380,
+#   stopping at the key or a 0 slot. Writes nothing. Reads the array only; the wrap can read past size when no slot holds
+#   0 or the key (the exe has no bound there), so the spec's array holds small values and 0 is frequent.
+# Branch reach: key 0 (edge 0), the unrolled key and zero hits, the generic forward and wrap scans, size <= start+8.
+args:
+  - {name: key, kind: int, reg: ecx, min: 0, max: 3, edges: bounded}
+  - {name: keys, kind: in, reg: esi, size: 64, fields: [{name: k0, offset: 0, kind: int, min: 0, max: 3, edges: bounded}, {name: k1, offset: 4, kind: int, min: 0, max: 3, edges: bounded}, {name: k2, offset: 8, kind: int, min: 0, max: 3, edges: bounded}, {name: k3, offset: 12, kind: int, min: 0, max: 3, edges: bounded}, {name: k4, offset: 16, kind: int, min: 0, max: 3, edges: bounded}, {name: k5, offset: 20, kind: int, min: 0, max: 3, edges: bounded}, {name: k6, offset: 24, kind: int, min: 0, max: 3, edges: bounded}, {name: k7, offset: 28, kind: int, min: 0, max: 3, edges: bounded}, {name: k8, offset: 32, kind: int, min: 0, max: 3, edges: bounded}, {name: k9, offset: 36, kind: int, min: 0, max: 3, edges: bounded}, {name: k10, offset: 40, kind: int, min: 0, max: 3, edges: bounded}, {name: k11, offset: 44, kind: int, min: 0, max: 3, edges: bounded}, {name: k12, offset: 48, kind: int, min: 0, max: 3, edges: bounded}, {name: k13, offset: 52, kind: int, min: 0, max: 3, edges: bounded}, {name: k14, offset: 56, kind: int, min: 0, max: 3, edges: bounded}, {name: k15, offset: 60, kind: int, min: 0, max: 3, edges: bounded}]}
+  - {name: size, kind: int, min: 1, max: 16, edges: bounded}
+capture: [eax]
+generate: {seed: 3, count: 400, edges: true}
