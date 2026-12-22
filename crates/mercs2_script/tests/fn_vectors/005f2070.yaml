@@ -1,0 +1,40 @@
+# 0x005F2070: the test of an Event.ObjectWinched registration (factory 0x5F20B0, parse 0x5F1FC0); 0x5F2170 (Event.ObjectTowed) is the same code.
+# thiscall, `ret 8`: ECX = the registration record, [esp+4] = unused first argument, [esp+8] = the message record.
+# Reads: record +0x20 and +0x24 (filter records, pointers), +0x28 (the mask); message +0x00, +0x04, +0x08.
+# It calls 0x5F8390 twice, as real code (eax = filter record, esi = the value tested): first the filter at +0x24 on
+# message word 1, then, if that passed, the filter at +0x20 on word 0; then returns (mask & message word 2) != 0.
+# 0x5F8390 as the cases use it: byte +0x22 bit 6 set returns bit 7 of that byte (0x40 false, 0xC0 true, the value
+# is not read); a record of zeros (byte +0x22 = 0, +0x1E, +0x1F, +0x8, +0xC, +0x10 all 0) returns false. The
+# other branches of 0x5F8390 (the label, team and region tests) are not reached: 0x5F8390 is not this function.
+# Branches: filter at +0x24 false (case 0..), filter at +0x24 true and filter at +0x20 false, both true and the
+# mask shares no bit with word 2 (returns 0), both true and the mask shares a bit (returns 1).
+function: 0x005f2070
+name: fn_005f2070
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x30, fields: [{name: f20, offset: 0x20, kind: ptr, to: fa}, {name: f24, offset: 0x24, kind: ptr, to: fb}, {name: f28, offset: 0x28, kind: int, min: 0, max: 3, default: 3}]}
+  - {name: s0, kind: int, min: 0, max: 0, default: 0}
+  - {name: msg, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: int, default: 0}, {name: f4, offset: 4, kind: int, default: 0}, {name: f8, offset: 8, kind: int, default: 1}]}
+  - {name: fa, kind: heap, size: 0x30, fields: [{name: b22, offset: 0x22, kind: u8, default: 0}]}
+  - {name: fb, kind: heap, size: 0x30, fields: [{name: b22, offset: 0x22, kind: u8, default: 0}]}
+capture: [eax]
+cases:
+  - {}
+  - {fa: {b22: 0x40}, fb: {b22: 0x40}}
+  - {fa: {b22: 0xC0}, fb: {b22: 0x40}}
+  - {fa: {b22: 0x40}, fb: {b22: 0xC0}}
+  - {fa: {b22: 0xC0}, fb: {b22: 0xC0}}
+  - {fa: {b22: 0xC0}, fb: {b22: 0xC0}, ecx: {f28: 1}, msg: {f8: 1}}
+  - {fa: {b22: 0xC0}, fb: {b22: 0xC0}, ecx: {f28: 1}, msg: {f8: 2}}
+  - {fa: {b22: 0xC0}, fb: {b22: 0xC0}, ecx: {f28: 2}, msg: {f8: 1}}
+  - {fa: {b22: 0xC0}, fb: {b22: 0xC0}, ecx: {f28: 2}, msg: {f8: 2}}
+  - {fa: {b22: 0xC0}, fb: {b22: 0xC0}, ecx: {f28: 3}, msg: {f8: 1}}
+  - {fa: {b22: 0xC0}, fb: {b22: 0xC0}, ecx: {f28: 3}, msg: {f8: 2}}
+  - {fa: {b22: 0xC0}, fb: {b22: 0xC0}, ecx: {f28: 0}, msg: {f8: 3}}
+  - {fa: {b22: 0xC0}, fb: {b22: 0xC0}, ecx: {f28: 3}, msg: {f8: 0}}
+  - {fa: {b22: 0xC0}, fb: {b22: 0xC0}, ecx: {f28: 3}, msg: {f8: 4}}
+  - {fa: {b22: 0xC0}, fb: {b22: 0xC0}, ecx: {f28: "0xfffffffc"}, msg: {f8: "0xffffffff"}}
+  - {fa: {b22: 0xC0}, fb: {b22: 0xC0}, ecx: {f28: 2}, msg: {f8: "0xfffffffd"}}
+  - {fa: {b22: 0xC0}, fb: {b22: 0xC0}, msg: {f0: "0x80000000", f4: "0xffffffff", f8: 3}}
+generate: {seed: 3, count: 60, edges: false}
