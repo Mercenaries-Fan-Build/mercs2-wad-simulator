@@ -1455,4 +1455,54 @@ mod fn_vectors {
         }
         assert!(small > 0 && block > 0 && blocks > 0, "the cases reach every count ({small}, {block}, {blocks})");
     }
+
+    /// `0x9434E0` (`Poly::plane`, thiscall face), tested-agrees. The face object points at its three vertex records (+0x10,
+    /// +0x20, +0x30; the port's vrecs 0, 1, 2). The exe writes the normal n = (v0 − v1) × (v1 − v2) scaled by 1/sqrt(|n|²)
+    /// (0 when |n|² is ordered-equal to 0), with n.w = f32(s·0), to +0x00..+0x10, and d = f32((n.y·v0.y + n.x·v0.x) + n.z·v0.z)
+    /// to +0x40. Every returned row is compared on those five words, bit for bit; every other object word is compared to its
+    /// input (the exe does not write it). The sNaN rule applies on rows with a signalling input; the invalid-operation pair
+    /// is the one the brief allows (exe 0xFFC00000, port 0x7FC00000).
+    #[test]
+    fn fn_9434e0_face_plane() {
+        let v = load(include_str!("../../tests/fn_vectors/9434e0.vec"), "0x009434e0");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (61, 0), "every row returns");
+        let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().expect("four bytes"));
+        let (mut zero_scale, mut scaled) = (0, 0);
+        for c in ok {
+            assert_eq!(c.inputs.len(), 4, "case {}: the object, then the vertex buffers at +0x20, +0x30, +0x10", c.index);
+            let (obj_in, out) = (&c.inputs[0], &c.outputs[0]);
+            let (v10, v20, v30) = (&c.inputs[3], &c.inputs[1], &c.inputs[2]);
+            let verts: Vec<Vec4> = [v10, v20, v30].iter().map(|b| core::array::from_fn(|k| f32::from_bits(word(b, 4 * k)))).collect();
+            let mut poly = Poly {
+                tol: 0.0,
+                minv: 0.0,
+                vrecs: verts.iter().map(|&m| Vrec { m, a: [0.0; 4], b: [0.0; 4], link: None }).collect(),
+                removed: Vec::new(),
+                faces: vec![Face { n: [0.0; 4], he: [0, 1, 2].map(|e| HalfEdge { vrec: e, next: (e + 1) % 3, twin: 0, face: 0 }), d: 0.0, flag: 0 }],
+            };
+            poly.plane(0);
+            let face = &poly.faces[0];
+            if face.n[0] == 0.0 && face.n[1] == 0.0 && face.n[2] == 0.0 {
+                zero_scale += 1;
+            } else {
+                scaled += 1;
+            }
+            let float_words: Vec<u32> = [v10, v20, v30].iter().flat_map(|b| (0..4).map(move |k| word(b, 4 * k))).collect();
+            let is_nan = |x: u32| (x & 0x7F80_0000) == 0x7F80_0000 && (x & 0x007F_FFFF) != 0;
+            let snan = float_words.iter().any(|&x| is_nan(x) && (x & 0x0040_0000) == 0);
+            let norm = |x: u32| if snan && is_nan(x) { x | 0x0040_0000 } else { x };
+            let same = |port: u32, exe: u32| norm(port) == norm(exe) || (norm(exe) == 0xFFC0_0000 && norm(port) == 0x7FC0_0000);
+            for k in 0..4 {
+                let (port, exe) = (face.n[k].to_bits(), word(out, 4 * k));
+                assert!(same(port, exe), "case {}: normal word {k}: port {port:#010x}, exe {exe:#010x}", c.index);
+            }
+            let (port, exe) = (face.d.to_bits(), word(out, 0x40));
+            assert!(same(port, exe), "case {}: d: port {port:#010x}, exe {exe:#010x}", c.index);
+            for at in (0x10..0x50).step_by(4).filter(|&at| at != 0x40) {
+                assert_eq!(word(out, at), word(obj_in, at), "case {}: the word at +{at:#x} is not written by the exe", c.index);
+            }
+        }
+        assert!(zero_scale > 0 && scaled > 0, "rows with a zero normal and with a scaled one ({zero_scale}, {scaled}) both occur");
+    }
 }
