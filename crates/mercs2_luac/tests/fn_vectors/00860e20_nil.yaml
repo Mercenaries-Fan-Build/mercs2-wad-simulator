@@ -1,0 +1,54 @@
+# FUN_00860E20 (pc-v10, 0x860E20..0x860ECB): `ipairsaux` (lbaselib.c; `static`, the second result of `ipairs(t)`).
+#   int i = luaL_checkint(L, 2); luaL_checktype(L, 1, LUA_TTABLE); i++; lua_pushinteger(L, i); lua_rawgeti(L, 1, i);
+#   return lua_isnil(L, -1) ? 0 : 2;
+# cdecl, one stack argument L (`ret` pops 0, PROVEN, disassembly). It calls luaL_checkinteger 0x85F3A0 (push 2, push L; add esp,8)
+# which runs as the exe's own code (lua_tointeger 0x85D7E0 -> index2adr 0x85D540; a string would go through luaO_str2d, not a case
+# here), the inlined checktype (base >= top, nil object 0xB9228C, tag != 5 -> luaL_typerror 0x85F050, EAX = L, EDI = 1, stack =
+# "table"), cvtsi2ss of i+1 as the number pushed (tag 3), and luaH_getnum 0x8697E0 (EAX = i+1, ESI = the table pointer) whose result
+# is copied onto the stack; the stub answers the nil object 0xB9228C (value 0, tag 0, PROVEN: dump bytes at 0xB9228C..0xB92293 are
+# zero): so the last value is nil and the function returns 0. `00860e20_val.yaml` answers a non-nil value and returns 2.
+# luaL_typerror is a recording stub (it never returns in the exe); the later words of an error row are not compared.
+# Cases: 0..5 the number argument 0, 1, 2.5, -1, 2^31, 3e9 (a table at 1); 6 a nil and 7 a table at 2; 8 a number and 9 nil at 1.
+function: 0x00860e20
+name: fn_00860e20_nil
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: typerror
+    convention: cdecl
+    args: [{name: L, reg: eax}, {name: narg, reg: edi}, {name: tname, bytes: 8}]
+    returns: 0
+    at: 0x0085f050
+  - name: getnum
+    convention: cdecl
+    args: [{name: key, reg: eax}, {name: t, reg: esi}]
+    returns: 0x00b9228c
+    at: 0x008697e0
+args:
+  - name: L
+    kind: inout
+    size: 0x80
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x10}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+  - name: stk
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: v0, offset: 0, kind: int, default: 0x0e00a000, edges: none}
+      - {name: t0, offset: 4, kind: int, default: 5, edges: none}
+      - {name: v1, offset: 8, kind: int, default: 0, edges: none}
+      - {name: t1, offset: 12, kind: int, default: 3, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {}
+  - {stk: {v1: "0x3f800000"}}
+  - {stk: {v1: "0x40200000"}}
+  - {stk: {v1: "0xbf800000"}}
+  - {stk: {v1: "0x4f000000"}}
+  - {stk: {v1: "0x4f32d05e"}}
+  - {stk: {t1: 0}}
+  - {stk: {t1: 5}}
+  - {stk: {t0: 3}}
+  - {stk: {t0: 0, t1: 0}}
+  - {stk: {v1: "0x4b800000"}}
