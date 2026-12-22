@@ -1,0 +1,35 @@
+# FUN_00860220 (pc-v10, 0x860220..0x86023D): `getS`, the reader `luaL_loadbuffer` hands to `lua_load` (lauxlib.c; `static` there).
+# cdecl, three stack arguments (L unused, ud = {const char *buff; size_t size}, size_out); `ret` pops 0 (PROVEN, fn-spec draft).
+# Reads ud+4 (size): 0 -> returns NULL (EAX 0), nothing written. Otherwise writes *size_out = size, ud.size = 0, returns ud.buff.
+# Case 0 (size 0) reaches the NULL branch; every other case the read branch. The exe is called once per case, so the second
+# call's answer is the size-0 case (the one the first call leaves behind: ud.size 0, captured in `out:ud`).
+# `buf` holds chunk text as little-endian words: w0..w3 are bytes 0..15 ("return 12", "return 3 -- x", "return 7" + spaces).
+function: 0x00860220
+name: fn_00860220
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: L, kind: int, min: 0, max: 0, default: 0, edges: none}
+  - name: ud
+    kind: inout
+    size: 0x10
+    fields:
+      - {name: buff, offset: 0, kind: ptr, to: buf}
+      - {name: size, offset: 4, kind: int, default: 9, edges: none}
+  - {name: size_out, kind: out, size: 0x10}
+  - name: buf
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: w0, offset: 0, kind: int, default: 0x75746572, edges: none}
+      - {name: w1, offset: 4, kind: int, default: 0x31206e72, edges: none}
+      - {name: w2, offset: 8, kind: int, default: 0x32, edges: none}
+      - {name: w3, offset: 12, kind: int, default: 0, edges: none}
+capture: [eax, "out:ud", "out:size_out"]
+cases:
+  - {ud: {size: 0}}
+  - {ud: {size: 9}}
+  - {ud: {size: 8}}
+  - {ud: {size: 1}}
+  - {ud: {size: 13}, buf: {w1: 0x33206e72, w2: 0x202d2d20, w3: 0x78}}
+  - {ud: {size: 16}, buf: {w1: 0x37206e72, w2: 0x20202020, w3: 0x20202020}}
