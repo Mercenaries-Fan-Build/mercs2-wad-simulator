@@ -1,0 +1,24 @@
+name: hkpBoxShape vtable slot 11 (0xB56F44 + 0x2C), copies halfExtents to the out vector, 0x8A81B0 (BoxShape::positive_extent, shape.rs)
+function: 0x008a81b0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Entry: ECX = this (the box), [esp+4] = out (a pointer to four f32). The main thread's control word (the narrowphase runs on the
+#   main thread, READ_PHYSICS_THREAD.md).
+# Reads: this+0x20, +0x24, +0x28, +0x2C (halfExtents x, y, z, w), each by FLD dword.
+# Writes: out+0, +4, +8, +0xC, each by FSTP dword (the four copies are the whole body). EAX is the out pointer's value (the
+#   harness's address, not captured). RET 4. No branch, so every case reaches every instruction.
+# Cases: explicit rows first (a plain vector; zeros; negative zero in w; infinities; a quiet NaN; a signalling NaN in x and in w), then the
+#   generated edge and seeded rows.
+args:
+  - {name: self, kind: this, size: 0x30, fields: [{name: x, offset: 0x20, kind: f32, default: 0.0}, {name: y, offset: 0x24, kind: f32, default: 0.0}, {name: z, offset: 0x28, kind: f32, default: 0.0}, {name: w, offset: 0x2c, kind: f32, default: 0.0}]}
+  - {name: out, kind: out, size: 0x10}
+capture: ["out:out"]
+cases:
+  - {self: {x: 1.0, y: 2.0, z: 3.0, w: 1.0}}
+  - {self: {x: 0.0, y: 0.0, z: 0.0, w: 0.0}}
+  - {self: {x: 1.0, y: 2.0, z: 3.0, w: "-0"}}
+  - {self: {x: "inf", y: "-inf", z: 3.0, w: 4.0}}
+  - {self: {x: "nan", y: 2.0, z: 3.0, w: 4.0}}
+  - {self: {x: "0x7f800001", y: 2.0, z: 3.0, w: "0xff800001"}}
+generate: {seed: 3, count: 60, edges: true}
