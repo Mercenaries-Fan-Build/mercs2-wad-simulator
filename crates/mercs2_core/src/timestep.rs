@@ -298,8 +298,9 @@ pub struct FrameController {
     pub wait_fewer: f32,
     /// `+0x18`: `[0x1751894]` times the rate; the same for more steps.
     pub wait_more: f32,
-    /// `+0x1C`: `[0x175189A]`: compare the frame's own time, not the ring's average.
-    pub strict: bool,
+    /// `+0x1C`, a byte (`[0x175189A]` zero-extended, stored whole by the constructor): not 0 compares the frame's own time, not
+    /// the ring's average.
+    pub strict: u8,
     /// `+0x20`: the last 16 frame times.
     pub ring: FrameRing,
     /// `+0xB8`: the steps a frame takes now.
@@ -323,7 +324,7 @@ impl FrameController {
     /// `0x4F4B30` (`edi` = the object, eight stack arguments, `ret 0x20`), arguments in the exe's order: the rate, the fewest
     /// and most steps, the two margins `[+0xC, +0x10]`, the two waits `[+0x14, +0x18]` and the strict byte; the ring is
     /// built by `0x4F5BF0`, the steps are the fewest.
-    pub fn new(rate: i32, fewest: i32, most: i32, margins: [f32; 2], waits: [f32; 2], strict: bool) -> Self {
+    pub fn new(rate: i32, fewest: i32, most: i32, margins: [f32; 2], waits: [f32; 2], strict: u8) -> Self {
         Self {
             rate,
             fewest,
@@ -356,7 +357,7 @@ impl FrameController {
             most,
             [cfg.margin_up * MARGIN_SCALE, cfg.margin_down * MARGIN_SCALE],
             [cfg.rate * cfg.wait_down, cfg.rate * cfg.wait_up],
-            cfg.strict,
+            u8::from(cfg.strict),
         )
     }
 
@@ -394,7 +395,7 @@ impl FrameController {
                 }
             }
         }
-        if !self.strict {
+        if self.strict == 0 {
             measure = self.ring.average();
         }
         let inv = 1.0 / rate;
@@ -977,6 +978,13 @@ mod fn_vectors_w_timer {
         assert_eq!(v.header("function"), Some("0x004f5530"), "vectors file is for another function");
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
         assert!(v.cases[..2].iter().all(|c| c.end == End::Fault), "rows 0 and 1 are the slot resolutions");
+        assert!(v.cases[0].detail.contains("0x029D0E95") && v.cases[1].detail.contains("0x004062B2"), "the two faults are the VM's: {:?}", [&v.cases[0].detail, &v.cases[1].detail]);
+        for via in [
+            "# via: 0 | slot 0x02A40048 -> 0x03C0F278 (dump chris-jacobs-mid-mission, 162 bytes of body differ from the file)",
+            "# via: 1 | slot 0x02A4001C -> 0x03C0F120 (dump chris-jacobs-mid-mission, 29 bytes of body differ from the file)",
+        ] {
+            assert!(text.contains(via), "the header says rows 0 and 1 resolved the VM's slots: {via}");
+        }
         let ok: Vec<Case> = v.cases.iter().skip(2).filter(|c| c.end == End::Returned).cloned().collect();
         assert_eq!((ok.len(), v.cases.len() - 2 - ok.len()), (rows, 0), "every row after the first two returned");
         ok
@@ -999,7 +1007,7 @@ mod fn_vectors_w_timer {
 
     /// The port's controller from the first `0x218` bytes of the exe's object.
     fn controller_of(b: &[u8]) -> FrameController {
-        let mut c = FrameController::new(word(b, 0) as i32, word(b, 4) as i32, word(b, 8) as i32, [f(b, 0xC), f(b, 0x10)], [f(b, 0x14), f(b, 0x18)], b[0x1C] != 0);
+        let mut c = FrameController::new(word(b, 0) as i32, word(b, 4) as i32, word(b, 8) as i32, [f(b, 0xC), f(b, 0x10)], [f(b, 0x14), f(b, 0x18)], b[0x1C]);
         c.ring = FrameRing {
             dirty: b[0x20] != 0,
             sum: f(b, 0x24),
@@ -1047,7 +1055,7 @@ mod fn_vectors_w_timer {
             put(0xD8 + 8 * i, c.history[i].0.to_bits());
             put(0xDC + 8 * i, c.history[i].1.to_bits());
         }
-        b[0x1C] = u8::from(c.strict);
+        b[0x1C] = c.strict;
         b[0x20] = u8::from(c.ring.dirty);
         b[0x34] = u8::from(c.ring.full);
         b[0xD4] = u8::from(c.history_full);
@@ -1129,7 +1137,7 @@ mod fn_vectors_w_timer {
     #[test]
     fn fn_004f5530_mode1_step_timer_with_a_controller() {
         let (mut kept, mut rebuilt, mut dropped) = (0, 0, 0);
-        for c in load(include_str!("../tests/fn_vectors/004f5530_mode1.vec"), 118) {
+        for c in load(include_str!("../tests/fn_vectors/004f5530_mode1.vec"), 120) {
             let t = run(&c, 1);
             compare(&c, 1, 1, &t);
             let (before, after) = (word(&c.inputs[1], 0x28), word(&c.outputs[0], 0x28));
@@ -1162,7 +1170,7 @@ mod fn_vectors_w_timer {
     #[test]
     fn fn_004f5530_mode1_new_step_timer_builds_the_controller() {
         let mut built = 0;
-        for c in load(include_str!("../tests/fn_vectors/004f5530_mode1_new.vec"), 112) {
+        for c in load(include_str!("../tests/fn_vectors/004f5530_mode1_new.vec"), 114) {
             let t = run(&c, 0);
             compare(&c, 0, 0, &t);
             if t.controller.is_some() {
