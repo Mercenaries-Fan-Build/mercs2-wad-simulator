@@ -3518,6 +3518,25 @@ mod tests {
         assert!(err.to_string().contains("full-userdata"), "{err}");
     }
 
+    /// `0x5D7630`: with no number after the label (`0x59F780` fails, `0x5D76EE`/`0x5D76F0`) the range stored is `[0xB92874]`
+    /// = 2.0 (`0x5D76F6`..`0x5D76FE`), passed to `0x4B2C60`; a number given is stored as it is. READ, not run against the exe.
+    #[test]
+    fn add_context_action_defaults_the_range_to_two() {
+        let host = Rc::new(RefCell::new(RecordingHost::default()));
+        let h = ScriptHost::bare().unwrap();
+        h.register_engine(host.clone()).unwrap();
+        let ranges = |h: &ScriptHost| -> Vec<(u64, f32)> {
+            bindings::context_action::shared(&h.lua).borrow().records().iter().map(|r| (r.object, r.range)).collect()
+        };
+        let g = |k: u64| Guid(0x8000_0000 + k);
+        h.lua.globals().set("G1", g(1)).unwrap();
+        h.lua.globals().set("G2", g(2)).unwrap();
+        h.lua.globals().set("G3", g(3)).unwrap();
+        let ok: bool = h.eval("return Pg.AddContextAction(G1, 'a') == true and Pg.AddContextAction(G2, 'b', 5) == true and Pg.AddContextAction(G3, 'c', false) == true").unwrap();
+        assert!(ok);
+        assert_eq!(ranges(&h), vec![(g(1).0, 2.0), (g(2).0, 5.0), (g(3).0, 2.0)]);
+    }
+
     #[test]
     fn authentic_spawnactor_recipe_routes_to_host() {
         let host = Rc::new(RefCell::new(RecordingHost::default()));
