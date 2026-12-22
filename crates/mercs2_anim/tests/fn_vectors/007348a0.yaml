@@ -1,0 +1,33 @@
+name: "FaceFX current-time node GetValue, 0x7348A0 (FUN_007348A0, port FaceRig::node_value)"
+function: 0x007348a0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Reads: ecx = node. +0x0C value: unless it equals -2^31 it is returned at once. Else value = track (+0x10); a user value
+# (+0x1C) other than -2^31 joins it by +0x20 (0 added, 1 multiplied, 2 replaces, other: nothing); a value still -2^31
+# becomes 0. No links and no clamp.
+# Branches: cached; track set / unset; user unset and each operation.
+args:
+  - name: n0
+    kind: this
+    size: 84
+    fields:
+      - {name: value, offset: 12, kind: f32, min: -40, max: 40, default: -2147483648.0}
+      - {name: track, offset: 16, kind: f32, min: -40, max: 40, default: 12.5}
+      - {name: lo, offset: 20, kind: f32, min: -2, max: 0, default: 0.0, edges: none}
+      - {name: hi, offset: 24, kind: f32, min: 0, max: 2, default: 1.0, edges: none}
+      - {name: user, offset: 28, kind: f32, min: -4, max: 4, default: -2147483648.0}
+      - {name: uop, offset: 32, kind: int, min: 0, max: 3, default: 0, edges: bounded}
+capture: [st0, this]
+cases:
+  - {n0: {value: 0.25}}
+  - {n0: {value: "nan"}}
+  - {n0: {}}
+  - {n0: {track: -2147483648.0}}
+  - {n0: {user: 0.5, uop: 0}}
+  - {n0: {user: 0.5, uop: 1}}
+  - {n0: {user: 0.5, uop: 2}}
+  - {n0: {user: 0.5, uop: 3}}
+  - {n0: {track: -2147483648.0, user: 0.5, uop: 0}}
+  - {n0: {track: -2147483648.0, user: 0.5, uop: 3}}
+generate: {seed: 7348, count: 100, edges: true}
