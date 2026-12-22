@@ -63,9 +63,11 @@ fn fn_00725590_num_triangles() {
         let heap = &c.inputs[1];
         assert_eq!(u32_at(this, 0x0C), addrs[1], "case {}: this+0x0C is the subpart array", c.index);
         let n = u32_at(this, 0x10) as usize;
+        assert!(n <= 4096, "case {}: {n} subparts would size the list", c.index);
         let subparts: Vec<MeshSubpart> = (0..n)
             .map(|k| {
                 let count = u32_at(heap, 0x30 * k + 0x24) as usize;
+                assert!(count <= 65536, "case {}: {count} triangles would size the list", c.index);
                 MeshSubpart {
                     origin: [0.0; 4],
                     scale: [0.0; 4],
