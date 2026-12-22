@@ -1,0 +1,75 @@
+# FUN_005E5780 (pc-v10, 0x5E5780..0x5E57A7, 39 bytes): the Lua binding `Sys.MainTimeStamp` (luareg 0x00B98A78 Sys #36).
+# Porter's spec, signed by hand from the disassembly (mcp__corpus__ghidra_disassemble, image pc-v10).
+#
+# Convention: cdecl. One stack argument, the lua_State L (`mov eax,[esp+4]`). `ret` pops 0.
+#
+# PROVEN from the disassembly:
+#   0x5E5784  push 8; eax = L; call 0x85E100 (lua_newuserdata, register argument EAX = L, size on the stack: run as code);
+#             it pushes the userdata (tag 7) at L->top and L->top += 8; eax = the data address (udata + 0x18).
+#   0x5E578E  eax == 0: skip the writes. Else [eax+4] = 0xDCBAD4 (the main counter's address), [eax] = [0xDCBAD4] (its value).
+#   0x5E57A1  eax = 1; ret.
+#
+# 0x85E100 (run as code): needs L+0x10 = G with G+0x40 (GC threshold) > G+0x44 (bytes in use), else it collects (0x86B260);
+#   L->ci == L->base_ci (+0x14 == +0x28) picks the env word at L+0x44; 0x86A410 (luaS_newudata) allocates 0x18 + 8 bytes through
+#   G+0xC (frealloc(ud, 0, 0, nsize, file, line): cdecl, size at stack:3), adds the size to G+0x44, sets the header (marked byte
+#   from G+0x14, tt 7, len, env), and links the object after the main thread: [[G+0x64]] = obj, obj->next = old [[G+0x64]].
+#   The spec's frealloc is the bump allocator at 0x84AC20 (the game's malloc entry, unused here) with the size read from stack:3.
+#
+# State read: the counter word [0xDCBAD4]. The static initialiser's value is 0 (image); the spec sets it per case.
+#
+# Branches and the cases that reach them:
+#   B1 the userdata exists: the two words written                    every case
+#   B2 eax == 0 (allocation failed): NOT reached; the bump allocator does not fail while the pool has room.
+function: 0x005e5780
+name: fn_005e5780
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:3"}
+args:
+  - name: L
+    kind: in
+    size: 0x50
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: g, offset: 0x10, kind: ptr, to: gs}
+      - {name: ci, offset: 0x14, kind: ptr, to: cib}
+      - {name: base_ci, offset: 0x28, kind: ptr, to: cib}
+  - name: cib
+    kind: heap
+    size: 0x20
+  - name: stk
+    kind: heap
+    size: 0x40
+  - name: main
+    kind: heap
+    size: 0x20
+  - name: gs
+    kind: heap
+    size: 0x80
+    fields:
+      - {name: frealloc, offset: 0xC, kind: int, default: 0x0084AC20, edges: none}
+      - {name: thr, offset: 0x40, kind: int, default: 0x100000, edges: none}
+      - {name: used, offset: 0x44, kind: int, default: 0, edges: none}
+      - {name: white, offset: 0x14, kind: u8, default: 1, edges: none}
+      - {name: mainthread, offset: 0x64, kind: ptr, to: main}
+  - {name: clk, kind: global, address: 0x00DCBAD4, size: 4, fields: [{name: n, offset: 0, kind: int}]}
+capture: [eax, "out:L", "out:stk", "mem:0x0C000000:0x20", "out:main"]
+cases:
+  - {}
+  - {clk: {n: 0}}
+  - {clk: {n: 1}}
+  - {clk: {n: -1}}
+  - {clk: {n: 3000}}
+  - {clk: {n: 16777217}}
+  - {clk: {n: 2147483647}}
+  - {clk: {n: -2147483648}}
+  - {clk: {n: 305419896}}
+  - {clk: {n: 65535}}
+  - {clk: {n: 65536}}
+  - {clk: {n: 16777216}}
+  - {clk: {n: 16777215}}
