@@ -17,6 +17,8 @@ use mercs2_core::glam::Vec3;
 use mercs2_core::Transform;
 
 use crate::components::SkirmishSpawnList;
+use crate::lists::KeySet;
+use crate::runtime_spawner::RuntimeSpawner;
 use crate::units::UnitChoice;
 
 /// Instance-pool cap (`cdbsizes.ini`, both builds) — `PopulationSimpleSpawner` = 768.
@@ -351,6 +353,22 @@ impl SimpleSpawnerManager {
         }
         touched
     }
+}
+
+/// `FUN_004E4AF0` (`ecx` = the owner key, `[esp+4]` = the new spawner): whether none of the four family lists holds a
+/// spawner of the same owner (`+0x24`) and name (`+0x20`) as `candidate`. A family's list is walked only when its key
+/// table (`0x8242B0`) holds `owner`. `families` is in the exe's order: Window (table `0x16D9BA0`, list `0xDCCB00`),
+/// Path (`0x16DADB8`, `0xDCD300`), Hardpoint (`0x16DA7B0`, `0xDCCFD0`), NoModel (`0x16DA1A8`, `0xDCCE30`).
+pub fn spawner_is_unique(owner: u32, candidate: &RuntimeSpawner, families: [(&KeySet, &[&RuntimeSpawner]); 4]) -> bool {
+    for (keys, list) in families {
+        if keys.find(owner).is_none() {
+            continue;
+        }
+        if list.iter().any(|s| s.owner == owner && s.spawner_name == candidate.spawner_name) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Look up a template from a [`SkirmishSpawnList`] slot (the data-authored table a spawner draws from).
