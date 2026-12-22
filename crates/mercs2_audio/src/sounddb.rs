@@ -178,7 +178,9 @@ impl HashIndex {
     }
 
     /// `FUN_0083c670` `0x0083C686..0x0083C746`: every cue, in table order, into the first empty slot of
-    /// its probe sequence (no duplicate check; a cue whose guid is 0 leaves its slot looking empty).
+    /// its probe sequence (no duplicate check; a cue whose guid is 0 leaves its slot looking empty). The two
+    /// zeroed arrays (`FUN_0083c7c0`, called at `0x0083C6EA`: `slots` key words by `rep stosd`, `2 × slots` cue
+    /// bytes by `memset`) are the zeroed `Vec`s below.
     fn build(entries: &[CueEntry]) -> HashIndex {
         let slots = 1usize << (u32::BITS - (2 * entries.len() as u32).leading_zeros());
         let mut keys = vec![0u32; slots];
