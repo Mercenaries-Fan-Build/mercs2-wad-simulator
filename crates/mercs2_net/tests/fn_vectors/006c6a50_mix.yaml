@@ -1,0 +1,21 @@
+name: transform cache entry sweep, 0x6C6A50 (TransformCache::drop_expired), 0x6F9260 answers a mix
+function: 0x006c6a50
+convention: cdecl
+fpu_cw: 0x027F
+# As 006c6a50_none.yaml, with the stub's answers 1, 0, 0, 1, 0, 1, 1, 0, 0, 0 one per call: removals and keeps in turn, so
+# the entry copied over a removed one is asked about next, and the walk ends when i reaches the shortened count.
+stubs:
+  - {name: expired, convention: stdcall, args: [{name: entry, bytes: 28}], returns: [1, 0, 0, 1, 0, 1, 1, 0, 0, 0], at: 0x006F9260}
+args:
+  - {name: cache, kind: global, address: 0x014A2824, size: 0x3C, fields: [{name: f2c, offset: 0x2C, kind: ptr, to: arr}, {name: f30, offset: 0x30, kind: int, edges: bounded, min: 0, max: 8, default: 3}]}
+  - {name: arr, kind: heap, size: 0x100}
+capture: ["mem:0x014A2824:0x3C", "out:arr", calls]
+cases:
+  - {cache: {f30: 0}}
+  - {cache: {f30: 1}}
+  - {cache: {f30: 2}}
+  - {cache: {f30: 3}}
+  - {cache: {f30: 4}}
+  - {cache: {f30: 5}}
+  - {cache: {f30: 8}}
+generate: {seed: 63, count: 4, edges: false}
