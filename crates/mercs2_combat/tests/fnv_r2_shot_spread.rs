@@ -69,8 +69,13 @@ fn fn_0051a5c0_scatter_decay_of_an_ai_weapon() {
         let mut rwp = RuntimeWeaponProjectile { scatter: Some(scatter), interval: float(rwp_in, 0x3C), scatter_cur: float(rwp_in, 0x48), ..Default::default() };
         let (dt, is_held) = (float(&c.inputs[3], 0), word(&c.inputs[4], 0) != 0);
         scatter_decay(&mut rwp, dt, is_held, false, false);
-        let exe = word(&c.outputs[0], 0x48);
-        assert!(same_bits(exe, rwp.scatter_cur.to_bits()), "case {}: {} against {exe:#x}", c.index, rwp.scatter_cur);
+        // the whole record: every word but the scatter is as it was given
+        assert_eq!(c.outputs[0].len(), 0x60);
+        for i in 0..0x18 {
+            let exe = word(&c.outputs[0], i * 4);
+            let port = if i * 4 == 0x48 { rwp.scatter_cur.to_bits() } else { word(rwp_in, i * 4) };
+            assert!(same_bits(exe, port), "case {}: word {:#x}: {port:#x} against {exe:#x}", c.index, i * 4);
+        }
         held += usize::from(is_held);
         low += usize::from(rwp.scatter_cur == scatter.min);
         high += usize::from(rwp.scatter_cur == scatter.max);
