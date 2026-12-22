@@ -561,7 +561,7 @@ pub fn qs_transform_position(t: &BonePose, v: [f32; 4]) -> [f32; 4] {
 /// The model-space compose of `0x8783B0` (`0x878466..0x878612`): `parent * local`, translation
 /// `parent.t + rotate(parent.q, local.t)` (the local translation is not scaled), rotation `0x423F80(parent.q,
 /// local.q)`, scale the lane products.
-fn qs_set_mul(p: &BonePose, l: &BonePose) -> BonePose {
+pub(crate) fn qs_set_mul(p: &BonePose, l: &BonePose) -> BonePose {
     BonePose {
         translation: add4(rotate(p.rotation, l.translation), p.translation),
         rotation: quat_set_mul(p.rotation, l.rotation),
@@ -1085,6 +1085,42 @@ impl HkaPose {
         self.model_in_sync = false;
         Ok(())
     }
+
+    /// `0x878640` (`0x879540` returns the local array after it): when `+0x29` is clear, every bone whose flags word has
+    /// [`HkaPose::LOCAL_DIRTY`] takes its local record from the model records as they stand, without bringing any model
+    /// record up to date first: a root copies its model record, any other bone takes `parent⁻¹ * model`
+    /// ([`qs_set_mul_inverse_mul`], the x87 compose of `0x879E60`); the bit is cleared. Then `+0x29` = 1. With `+0x29`
+    /// set it does nothing.
+    pub fn bring_all_local_up_to_date(&mut self) -> Result<(), String> {
+        if self.local_in_sync {
+            return Ok(());
+        }
+        for bone in 0..self.flags.len() {
+            if self.flags[bone] & Self::LOCAL_DIRTY == 0 {
+                continue;
+            }
+            self.check(bone)?;
+            self.local[bone] = match usize::try_from(self.parents[bone]) {
+                Ok(p) => {
+                    self.check(p)?;
+                    qs_set_mul_inverse_mul(&self.model[p], &self.model[bone])
+                }
+                Err(_) => self.model[bone],
+            };
+            self.flags[bone] &= !Self::LOCAL_DIRTY;
+        }
+        self.local_in_sync = true;
+        Ok(())
+    }
+
+    /// `0x878290` (the tail of `0x878D80`, which runs `0x878AE0` first): every flags word becomes [`HkaPose::LOCAL_DIRTY`]
+    /// (the model records are the truth), `+0x29` = 0 and `+0x28` = 1; the model array is returned for writing.
+    pub fn access_all_model_space(&mut self) -> &mut [BonePose] {
+        self.flags.iter_mut().for_each(|f| *f = Self::LOCAL_DIRTY);
+        self.local_in_sync = false;
+        self.model_in_sync = true;
+        &mut self.model
+    }
 }
 
 /// A word of a bone record by byte offset (`0x00..0x0C` translation, `0x10..0x1C` rotation, `0x20..0x2C` scale).
@@ -1496,6 +1532,80 @@ pub fn pose_record_update(records: &mut [mercs2_core::PoseRecord], model: &[Bone
         r.counter = r.counter.wrapping_add(2);
     }
     Ok(())
+}
+
+/// `hkaDefaultAnimatedReferenceFrame` (vtable `0xB6AC2C`): the root motion of a clip as samples spread evenly over the
+/// clip's duration. The object holds the rotation axis at `+0x10` (the up vector), the duration float at `+0x30` and the
+/// `hkArray<hkVector4>` of samples at `+0x34` (data) and `+0x38` (count); every sample is `(x, y, z, angle)`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReferenceFrame {
+    /// `+0x10`: the axis the sample angle turns about (four lanes; the fourth is not used).
+    pub up: [f32; 4],
+    /// `+0x30`.
+    pub duration: f32,
+    /// `+0x34` / `+0x38`: sixteen bytes each.
+    pub samples: Vec<[f32; 4]>,
+}
+
+impl ReferenceFrame {
+    /// Vtable slot 5, `0x9F35A0`: `fld [this+0x30]`, the duration.
+    pub fn duration(&self) -> f32 {
+        self.duration
+    }
+
+    fn sample(&self, index: usize) -> Result<[f32; 4], String> {
+        self.samples.get(index).copied().ok_or_else(|| format!("reference frame: sample {index} of {}; the exe reads memory beside the array", self.samples.len()))
+    }
+
+    /// Vtable slot 3, `0x9F3600(time, out)`: the frame at `time` as a transform. A time at or past the duration takes
+    /// the last sample, a time below zero the first, any other (NaN too) blends two neighbours: with
+    /// `step = (duration / (count - 1)) as f32` (`fidiv`, stored as a float), `q = time / step`, `index =
+    /// 0x9EE780(q)` (`cvttsd2si`), `frac = (q - index) as f32` and `1 - frac` as a float, each lane is `a * (1 - frac) +
+    /// b * frac` of sample `index` and the next, stored as a float. The result's translation is the four lanes
+    /// (the fourth the angle), its rotation `0x88D400(up, angle)`, its scale `1`. The exe reads sample addresses
+    /// `index << 4` bytes from the array start with the 32-bit wrap; a sample outside the array is an error here.
+    pub fn at(&self, time: f32) -> Result<BonePose, String> {
+        let count = self.samples.len();
+        if count == 0 {
+            return Err("reference frame: no samples; the exe reads the 16 bytes before the array".to_string());
+        }
+        let lanes = if time >= self.duration {
+            self.sample(count - 1)?
+        } else if time < 0.0 {
+            self.sample(0)?
+        } else {
+            let divisor = i32::try_from(count).map_err(|_| "reference frame: sample count past 2^31".to_string())? - 1;
+            let step = st(ld(self.duration) / f64::from(divisor));
+            let q = ld(time) / ld(step);
+            let index = mercs2_core::x86::cvttsd2si(q);
+            let frac = st(q - f64::from(index));
+            let one_minus = st(1.0 - ld(frac));
+            let at = (index as u32 & 0x0FFF_FFFF) as usize;
+            let (a, b) = (self.sample(at)?, self.sample(at + 1)?);
+            [0, 1, 2, 3].map(|l| st(ld(a[l]) * ld(one_minus) + ld(b[l]) * ld(frac)))
+        };
+        Ok(BonePose { translation: lanes, rotation: quat_axis_angle(self.up, lanes[3]), scale: [1.0; 4] })
+    }
+
+    /// Vtable slot 4, `0x9F3EA0(from, to, n, out)`: the motion between the frames at `from` and `to`, with `|n|` whole
+    /// clip lengths added. With `a = at(from)`, `b = at(to)`: when `n != 0`, `l = at(duration)` and `b` becomes
+    /// `l * b` `n` times (`qs_set_mul`, the compose of `0x8783B0`) for `n > 0`, `l⁻¹ * b` `-n` times
+    /// (`qs_set_mul_inverse_mul`, the compose of `0x879E60`) for `n < 0`; the result is `a⁻¹ * b`. `n = i32::MIN` is an error
+    /// (the exe's loop counts down through 2^32 values).
+    pub fn motion(&self, from: f32, to: f32, n: i32) -> Result<BonePose, String> {
+        let a = self.at(from)?;
+        let mut b = self.at(to)?;
+        if n != 0 {
+            if n == i32::MIN {
+                return Err("reference frame 0x9F3EA0: n = i32::MIN".to_string());
+            }
+            let l = self.at(self.duration)?;
+            for _ in 0..n.unsigned_abs() {
+                b = if n < 0 { qs_set_mul_inverse_mul(&l, &b) } else { qs_set_mul(&l, &b) };
+            }
+        }
+        Ok(qs_set_mul_inverse_mul(&a, &b))
+    }
 }
 
 #[cfg(test)]
