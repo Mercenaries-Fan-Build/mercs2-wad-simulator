@@ -1,0 +1,31 @@
+name: source music, queue a source entry, 0x6003C0 (FUN_006003c0)
+function: 0x006003c0
+convention: stdcall
+fpu_cw: 0x027F
+# edx = M, the music system; stack: [esp+4] = a, [esp+8] = b, float [esp+0xC] = c; `RET 0xC` pops them.
+# Reads the handle word [M+0xD350+0x10*i] of the 8 queue records, in order, until one is zero.
+# Writes into that record: [+0] = a, [+4] = b, float [+8] = c, byte [+0xC] = 0. Returns eax = the record's address, or 8 when
+#   no handle is zero (the loop counter).
+# The block M is at 0x01180000 in the image; the queue is given as a global window [M+0xD350, +0x80): per record the
+#   handle (0..2 so that 0 occurs) and the byte at +0xC.
+# Branches: a free slot at index 0..7 (the per-slot edge 0 with the other handles at 1) and no free slot (all handles 1, the
+#   default; and the explicit first case).
+args:
+  - {name: m, kind: int, reg: edx, min: 0x01180000, max: 0x01180000, default: 0x01180000, edges: none}
+  - {name: a, kind: int}
+  - {name: b, kind: int}
+  - {name: c, kind: f32, min: -100, max: 100}
+  - {name: q, kind: global, address: 0x0118D350, size: 0x80, fields: [
+      {name: h0, offset: 0x00, kind: int, min: 0, max: 2, default: 1, edges: bounded}, {name: f0, offset: 0x0C, kind: u8},
+      {name: h1, offset: 0x10, kind: int, min: 0, max: 2, default: 1, edges: bounded}, {name: f1, offset: 0x1C, kind: u8},
+      {name: h2, offset: 0x20, kind: int, min: 0, max: 2, default: 1, edges: bounded}, {name: f2, offset: 0x2C, kind: u8},
+      {name: h3, offset: 0x30, kind: int, min: 0, max: 2, default: 1, edges: bounded}, {name: f3, offset: 0x3C, kind: u8},
+      {name: h4, offset: 0x40, kind: int, min: 0, max: 2, default: 1, edges: bounded}, {name: f4, offset: 0x4C, kind: u8},
+      {name: h5, offset: 0x50, kind: int, min: 0, max: 2, default: 1, edges: bounded}, {name: f5, offset: 0x5C, kind: u8},
+      {name: h6, offset: 0x60, kind: int, min: 0, max: 2, default: 1, edges: bounded}, {name: f6, offset: 0x6C, kind: u8},
+      {name: h7, offset: 0x70, kind: int, min: 0, max: 2, default: 1, edges: bounded}, {name: f7, offset: 0x7C, kind: u8}]}
+capture: [eax, "mem:0x0118D350:128"]
+cases:
+  - {a: 0x11111111, b: 0x22222222, c: 1.5}
+  - {a: 0, b: 0, c: 0, q: {h0: 1, h1: 1, h2: 1, h3: 1, h4: 1, h5: 1, h6: 1, h7: 0}}
+generate: {seed: 6263872, count: 60, edges: true}
