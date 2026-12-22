@@ -1,0 +1,27 @@
+name: "Narrowphase::find_entry, 0x908DA0 (FUN_00908da0): the agent entry between two CollisionBody records, scanning the shorter collisionEntries list"
+function: 0x00908da0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Disassembly (ghidra_disassemble pc-v10, 0x908DA0..0x908DE8, 23 instructions), cdecl, RET pops nothing.
+# Reads before writing: [esp+4] = A (a CollisionBody), [esp+8] = B (the other). A+0x50 = count of A's collisionEntries,
+#   B+0x50 = count of B's (0x908DA4, 0x908DAB).
+# Choice (0x908DAB..0x908DB8): JG when A.count > B.count: then ECX = B (the list scanned) and ESI = A (the partner sought);
+#   otherwise ECX = A, ESI = B. EDX = the scanned body's count (0x908DBC).
+# Scan (0x908DC3..0x908DDC): EDI = scanned body's list base (+0x4C), ECX = base+4; each record is 8 bytes {agent entry, partner};
+#   CMP [ECX] (the partner dword at record+4, the first compare) with ESI at 0x908DD0; equal: 0x908DE3 returns [EDI+EAX*8],
+#   the first dword of the record (the agent entry). Not equal: EAX++, ECX += 8, loop while EAX < EDX.
+# Count <= 0 (JLE 0x908DDE) or no match: EAX = 0.
+# Writes: eax only (the pushed ESI/EDI are restored). Nothing in A or B is written.
+# Branches: (a) A.count > B.count (JG taken), (b) A.count <= B.count, (c) count <= 0, (d) match at the first record,
+#   (e) match at a later record, (f) no match.
+# The harness places each argument's bytes in the pool; a pointer field holds the pool address of the named argument plus `at`.
+# The partner dword of a list record is compared with the address of the other body: `to: b` (a match) or `to: b, at: 0x10`
+# (never equal). The list layouts are fixed per record so the first match index varies over the records.
+args:
+  - {name: a, kind: inout, size: 0x60, fields: [{name: a_count, offset: 0x50, kind: int, min: 0, max: 8, default: 0, edges: bounded}, {name: a_list, offset: 0x4C, kind: ptr, to: la}]}
+  - {name: b, kind: inout, size: 0x60, fields: [{name: b_count, offset: 0x50, kind: int, min: 0, max: 8, default: 0, edges: bounded}, {name: b_list, offset: 0x4C, kind: ptr, to: lb}]}
+  - {name: la, kind: heap, size: 0x40, fields: [{name: la0_agent, offset: 0, kind: int, min: 1, max: 1000, default: 1}, {name: la0_partner, offset: 4, kind: ptr, to: b, at: 0x10}, {name: la1_agent, offset: 8, kind: int, min: 1, max: 1000, default: 1}, {name: la1_partner, offset: 12, kind: ptr, to: b, at: 0x10}, {name: la2_agent, offset: 16, kind: int, min: 1, max: 1000, default: 1}, {name: la2_partner, offset: 20, kind: ptr, to: b}, {name: la3_agent, offset: 24, kind: int, min: 1, max: 1000, default: 1}, {name: la3_partner, offset: 28, kind: ptr, to: b, at: 0x10}, {name: la4_agent, offset: 32, kind: int, min: 1, max: 1000, default: 1}, {name: la4_partner, offset: 36, kind: ptr, to: b}, {name: la5_agent, offset: 40, kind: int, min: 1, max: 1000, default: 1}, {name: la5_partner, offset: 44, kind: ptr, to: b, at: 0x10}, {name: la6_agent, offset: 48, kind: int, min: 1, max: 1000, default: 1}, {name: la6_partner, offset: 52, kind: ptr, to: b, at: 0x10}, {name: la7_agent, offset: 56, kind: int, min: 1, max: 1000, default: 1}, {name: la7_partner, offset: 60, kind: ptr, to: b}]}
+  - {name: lb, kind: heap, size: 0x40, fields: [{name: lb0_agent, offset: 0, kind: int, min: 1, max: 1000, default: 1}, {name: lb0_partner, offset: 4, kind: ptr, to: a}, {name: lb1_agent, offset: 8, kind: int, min: 1, max: 1000, default: 1}, {name: lb1_partner, offset: 12, kind: ptr, to: a, at: 0x10}, {name: lb2_agent, offset: 16, kind: int, min: 1, max: 1000, default: 1}, {name: lb2_partner, offset: 20, kind: ptr, to: a, at: 0x10}, {name: lb3_agent, offset: 24, kind: int, min: 1, max: 1000, default: 1}, {name: lb3_partner, offset: 28, kind: ptr, to: a}, {name: lb4_agent, offset: 32, kind: int, min: 1, max: 1000, default: 1}, {name: lb4_partner, offset: 36, kind: ptr, to: a, at: 0x10}, {name: lb5_agent, offset: 40, kind: int, min: 1, max: 1000, default: 1}, {name: lb5_partner, offset: 44, kind: ptr, to: a, at: 0x10}, {name: lb6_agent, offset: 48, kind: int, min: 1, max: 1000, default: 1}, {name: lb6_partner, offset: 52, kind: ptr, to: a}, {name: lb7_agent, offset: 56, kind: int, min: 1, max: 1000, default: 1}, {name: lb7_partner, offset: 60, kind: ptr, to: a, at: 0x10}]}
+capture: [eax, "out:a", "out:b"]
+generate: {seed: 1, count: 300, edges: true}
