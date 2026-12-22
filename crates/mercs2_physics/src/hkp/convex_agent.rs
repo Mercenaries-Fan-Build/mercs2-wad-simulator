@@ -27,7 +27,8 @@ use super::gsk::{self, clamped_core, get_closest_point, GskCache};
 use super::input::{AgentConfig, CollisionInput, ContactMgr, OutputPoint, ProcessOutput, QualityInfo, OUTPUT_CAPACITY};
 use super::manifold::{add_point, match_point, refresh, remove_all, Added, Manifold, VertexBuffer};
 use super::shape::{a_inverse_times_b, rotate, transform_position, Convex, ConvexShape, Transform, TriangleShape, Vec4, SHAPE_TRIANGLE};
-use super::x87::{ld, st};
+use super::motion::Motion;
+use super::x87::{fadd, fdiv, fmul, fsub, ld, st};
 
 /// Cache `+0x0B` bit 0x10: the weld forced the full path (set at `0x92A3A5`; cleared at `0x92A2C3`
 /// and by create at `0x9013B5`).
@@ -210,6 +211,63 @@ pub fn process(inp: &AgentInput, agent: &mut ConvexAgent, sep: &mut Vec4, output
         }
     } else {
         full(inp, agent, sep, output, mgr);
+    }
+}
+
+/// The constant at `0xB5A218` (the double 1.2000000476837158, the float 1.2): the scale the time-of-impact
+/// driver and [`plane_speed_distance`] divide a closing speed by or multiply it with.
+const TOI_SPEED_SCALE: f64 = 1.200_000_047_683_715_8;
+
+/// A body's point at time `time` on its sweep (`0x918C1A`..`0x918C8B`): `com0·w + com1·u` per axis, with
+/// u = f32((time − com0.w) · com1.w) and w = f32(1 − u), each sum stored as a float.
+fn sweep_point(m: &Motion, time: f32, second_body: bool) -> [f32; 3] {
+    let u = st(fmul(fsub(ld(time), ld(m.com0[3])), ld(m.com1[3])));
+    let w = st(fsub(1.0, ld(u)));
+    let at0 = |k: usize| fmul(ld(m.com0[k]), ld(w));
+    let at1 = |k: usize| fmul(ld(m.com1[k]), ld(u));
+    // The sums add in the order the code's stack leaves them: A at `0x918C27` and `0x918C30`, B at
+    // `0x918D72` and `0x918D80`.
+    if second_body {
+        [st(fadd(at1(0), at0(0))), st(fadd(at1(1), at0(1))), st(fadd(at1(2), at0(2)))]
+    } else {
+        [st(fadd(at0(0), at1(0))), st(fadd(at0(1), at1(1))), st(fadd(at1(2), at0(2)))]
+    }
+}
+
+/// `c × r` as `0x918CAF`..`0x918CED` and `0x918DA8`..`0x918DE8` build it: f32(r.z·c.y − c.z·r.y),
+/// f32(c.z·r.x − r.z·c.x), f32(r.y·c.x − r.x·c.y).
+fn cross_rot(c: &[f32; 3], r: &[f32; 3]) -> [f32; 3] {
+    [
+        st(fsub(fmul(ld(r[2]), ld(c[1])), fmul(ld(c[2]), ld(r[1])))),
+        st(fsub(fmul(ld(c[2]), ld(r[0])), fmul(ld(r[2]), ld(c[0])))),
+        st(fsub(fmul(ld(r[1]), ld(c[0])), fmul(ld(r[0]), ld(c[1])))),
+    ]
+}
+
+/// `FUN_00918BF0` (stack `(a, v, time)`; `edx` = `dir`, `edi` = `point`, `ecx` = `rates` (A's angular rate at `+0`, B's at `+0x10`), `esi` = `b`; `ret`
+/// pops nothing; the result is the float left in `st0`): the scalar distance the time-of-impact driver
+/// (`0x91A920`) takes along `dir` for the point `point` of two swept bodies at `time`. With p_a and p_b
+/// the bodies' sweep points at `time` ([`sweep_point`]), r = point − p, q = rate × r: d = f32((dir·(−v)) in the order
+/// `0x918C1A`..`0x918C30`); e = f32(dir · q_a), scaled by `0xB5A218` as e/K when e > 0 or unordered and as
+/// e·K otherwise (`0x918D13`..`0x918D26`); g = f32(e' + d); e2 = f32(dir · q_b), and the result
+/// f32(g − e2·K) when e2 ≥ 0 and f32(g − e2/K) when e2 < 0 or unordered (`0x918E0C`..`0x918E35`).
+pub fn plane_speed_distance(a: &Motion, b: &Motion, v: &[f32; 3], time: f32, dir: &[f32; 3], point: &[f32; 3], rates: &[[f32; 3]; 2]) -> f32 {
+    let nv = v.map(|x| st(-ld(x)));
+    let d = st(fadd(fadd(fmul(ld(dir[1]), ld(nv[1])), fmul(ld(dir[0]), ld(nv[0]))), fmul(ld(dir[2]), ld(nv[2]))));
+    let pa = sweep_point(a, time, false);
+    let ra = [0, 1, 2].map(|k| st(fsub(ld(point[k]), ld(pa[k]))));
+    let qa = cross_rot(&rates[0], &ra);
+    let e = st(fadd(fadd(fmul(ld(dir[0]), ld(qa[0])), fmul(ld(dir[1]), ld(qa[1]))), fmul(ld(dir[2]), ld(qa[2]))));
+    let e_scaled = if ld(e) > 0.0 || e.is_nan() { fdiv(ld(e), TOI_SPEED_SCALE) } else { fmul(ld(e), TOI_SPEED_SCALE) };
+    let g = st(fadd(e_scaled, ld(d)));
+    let pb = sweep_point(b, time, true);
+    let rb = [0, 1, 2].map(|k| st(fsub(ld(point[k]), ld(pb[k]))));
+    let qb = cross_rot(&rates[1], &rb);
+    let e2 = st(fadd(fadd(fmul(ld(dir[0]), ld(qb[0])), fmul(ld(dir[1]), ld(qb[1]))), fmul(ld(qb[2]), ld(dir[2]))));
+    if ld(e2) < 0.0 || e2.is_nan() {
+        st(fsub(ld(g), fdiv(ld(e2), TOI_SPEED_SCALE)))
+    } else {
+        st(fsub(ld(g), fmul(ld(e2), TOI_SPEED_SCALE)))
     }
 }
 
