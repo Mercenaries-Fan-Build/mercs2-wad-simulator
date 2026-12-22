@@ -713,6 +713,16 @@ fn fn_006c7320_mark_resend() {
         let server = c.inputs[2][0] != 0;
         t.mark_resend(server);
         assert_table(c.index, &t, &c.outputs[0], 0x14);
+        // every byte the port does not model (the vtable word at the start, the rest of each slot) is as the exe's input had it
+        let mut want = c.inputs[0].clone();
+        for (k, s) in t.slots.iter().enumerate() {
+            want[0x20 + 0x18 * k + 0x14 - 0x14] = s.flags_14;
+        }
+        want[0x54B0 - 0x14..0x54B0 - 0x14 + 0x80].copy_from_slice(&t.block);
+        for (k, q) in t.quad.iter().enumerate() {
+            want[0x5530 - 0x14 + 8 * k..0x5530 - 0x14 + 8 * k + 8].copy_from_slice(&q.to_le_bytes());
+        }
+        assert_eq!(want, c.outputs[0], "case {} the whole object", c.index);
         if server {
             marked += 1;
         } else {
@@ -895,6 +905,14 @@ fn fn_006c82d0_mark_resend() {
         let server = c.inputs[3][0] != 0;
         q.mark_resend(server);
         assert_queue(c.index, &q, &c.outputs[0], 0x18, false);
+        // every byte the port does not model (each entry's vtable word and the rest of it) is as the exe's input had it
+        let mut want = c.inputs[2].clone();
+        for (i, e) in q.entries.iter().enumerate() {
+            if let Some(b) = want.get_mut(ENTRY_BYTES * i + 0x84) {
+                *b = e.flags_84;
+            }
+        }
+        assert_eq!(want, c.outputs[0], "case {} the whole entry block", c.index);
         changed += usize::from(q != before);
         if server {
             marked += 1;
