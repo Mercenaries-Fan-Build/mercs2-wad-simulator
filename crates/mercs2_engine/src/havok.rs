@@ -13166,17 +13166,12 @@ mod retail {
             if r["variant"].starts_with("slope_nan") {
                 nan_rows += 1;
             }
-            // A row the emulator refused at an x87 operation on two NaNs of equal significand and opposite signs
-            // (the tie the SDM leaves open): the port stops there too, with `hkp::x87::nan`'s hard error.
+            // A row the generator's emulator refused at an x87 operation on two NaNs of equal significand and
+            // opposite signs (the tie the SDM leaves open): there is no exe answer, so nothing is compared. The port
+            // applies `hkp::x87::nan`'s tie rule there and must run through; its answers on these rows are UNVERIFIED.
             if r["attitude"].starts_with("x87_tie@") {
-                let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(guid, &r["overrides"], dt, &|_| {})));
-                match stop {
-                    Ok(got) => differ.push(format!("car 0x{guid:08X} {}: the exe stops at the x87 tie ({}), the port ran to {:?}", r["variant"], r["attitude"], got.0)),
-                    Err(p) => {
-                        let msg = p.downcast_ref::<String>().cloned().unwrap_or_default();
-                        assert!(msg.starts_with("x87 QNaN tie"), "car 0x{guid:08X} {}: the port stopped otherwise: {msg}", r["variant"]);
-                    }
-                }
+                let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(guid, &r["overrides"], dt, &|_| {}))).is_ok();
+                assert!(ran, "car 0x{guid:08X} {}: unresolved for the exe ({}), the port panicked", r["variant"], r["attitude"]);
                 unresolved += 1;
                 continue;
             }
