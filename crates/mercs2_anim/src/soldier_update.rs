@@ -1131,4 +1131,50 @@ mod fn_vectors {
             }
         }
     }
+
+    /// The exe's `0x740660` vectors (`tests/fn_vectors/00740660.yaml`): the no-aim additive. The port's inputs are the
+    /// record `rt` (its `+0x24` = `words_18[3]`; the exe's `0x5857E0` lookup of the same record is in the spec's table), the
+    /// node's `+0x1580` and the sampler's rate (`+0x1080`), the clip's animation duration (`+0xC` of the object at the
+    /// clip's `+0x1C`, which is what `clip.duration` holds). The exe's outputs: the track `+0x119C` weight (`+0x14` of the
+    /// track object, `0.7`) and the sampler `time` (`+0x107C`).
+    const VECTORS_NO_AIM: &str = include_str!("../tests/fn_vectors/00740660.vec");
+
+    #[test]
+    fn fn_00740660_no_aim_pose() {
+        let v = Vectors::parse(VECTORS_NO_AIM).expect("the vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00740660"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert!(!v.cases.is_empty());
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let node_in = &c.inputs[0];
+            let anim_in = &c.inputs[3];
+            let rec_in = &c.inputs[7];
+            let node_out = &c.outputs[0];
+            let track_out = &c.outputs[1];
+            // The harness placed the track at 0x0E001B20 (the capture's address); the exe output's `+0x119C` names it.
+            assert_eq!(word_at(node_out, 0x119C), 0x0E00_1B20, "case {}: the track pointer", c.index);
+            let rate = f32::from_bits(word_at(node_in, 0x1080));
+            let mut node = LandMovement::new(0).expect("a stance node");
+            node.set_field(0x1580, f32::from_bits(word_at(node_in, 0x1580)));
+            let duration = f32::from_bits(word_at(anim_in, 0x0C));
+            let s = node.sampler_at(0x104C).expect("the sampler");
+            s.clip = Some(crate::graph::SamplerClip {
+                hash: 0,
+                duration,
+                root_speed: 0.0,
+                events: Vec::new(),
+                track_bones: Vec::new(),
+            });
+            s.rate = rate;
+            s.inv_rate = 1.0 / rate;
+            s.time = 0.0;
+            let mut rt = RtHuman::at_creation(None, false);
+            rt.words_18[3] = f32::from_bits(word_at(rec_in, 0x24));
+            node.no_aim_pose(&rt).expect("no_aim_pose");
+            assert_eq!(node.track_of(0x119C).expect("a track").weight.to_bits(), word_at(track_out, 0x14), "case {} track weight", c.index);
+            let time = node.sampler_at(0x104C).expect("the sampler").time;
+            assert_eq!(time.to_bits(), word_at(node_out, 0x107C), "case {} sampler time", c.index);
+        }
+    }
 }
