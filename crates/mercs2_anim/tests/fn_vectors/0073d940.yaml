@@ -1,0 +1,33 @@
+# 0x0073D940: LandMovement::speed_band, the vtable +0x5C slot of the Upright class (`this` = the stance node).
+# Exe bytes (ghidra_disassemble, pc-v10): `cmp byte [esp+8], 0` (crouched, read as a byte); not crouched:
+#   `[ecx+0x15AC] > speed` -> 0; else `[ecx+0x15B0] > speed` -> 1; else `[ecx+0x15B4] > speed` -> 2, else 3.
+#   crouched: `[ecx+0x15B8] > speed` -> 0, else 1. `ret 8`. Reads: this+0x15AC, +0x15B0, +0x15B4, +0x15B8, the stack
+#   speed (f32, [esp+4]) and crouched (byte, [esp+8]). Writes nothing. Result in eax.
+# Port: crates/mercs2_anim/src/soldier_update.rs `speed_band` (private; in-file test `fn_vectors` in that file).
+# The buffer is 0x15BC bytes: the exe reads up to +0x15BB.
+function: 0x0073d940
+name: LandMovement::speed_band (Upright vtable +0x5C; crouched bit read as a byte)
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+args:
+  - {name: self, kind: this, size: 5564, fields: [{name: ac, offset: 0x15AC, kind: f32, min: -10, max: 10}, {name: b0, offset: 0x15B0, kind: f32, min: -10, max: 10}, {name: b4, offset: 0x15B4, kind: f32, min: -10, max: 10}, {name: b8, offset: 0x15B8, kind: f32, min: -10, max: 10}]}
+  - {name: speed, kind: f32, min: -10, max: 10}
+  - {name: crouched, kind: int, min: -1, max: 1}
+capture: [eax]
+# Branches: U1 ac>speed -> 0; U2 ac<=speed, b0>speed -> 1; U3 b0<=speed, b4>speed -> 2; U4 b4<=speed -> 3;
+# U5 speed NaN (every compare unordered) -> 3; M1 crouched 256 (low byte 0) is upright -> 0 by ac;
+# C1 b8>speed -> 0; C2 b8<=speed -> 1; C3 crouched -1 (low byte 0xFF) -> 0; C4 crouched 255 -> 1; C5 NaN speed -> 1.
+cases:
+  - {speed: 1.0, crouched: 0, self: {ac: 2.0, b0: 3.0, b4: 4.0, b8: 0.0}}
+  - {speed: 1.0, crouched: 0, self: {ac: 0.5, b0: 2.0, b4: 3.0, b8: 0.0}}
+  - {speed: 1.0, crouched: 0, self: {ac: 0.5, b0: 0.5, b4: 2.0, b8: 0.0}}
+  - {speed: 1.0, crouched: 0, self: {ac: 0.5, b0: 0.5, b4: 0.5, b8: 0.0}}
+  - {speed: "nan", crouched: 0, self: {ac: 0.5, b0: 0.5, b4: 0.5, b8: 0.0}}
+  - {speed: 1.0, crouched: 256, self: {ac: 2.0, b0: 0.0, b4: 0.0, b8: 0.0}}
+  - {speed: 1.0, crouched: 1, self: {ac: 0.0, b0: 0.0, b4: 0.0, b8: 2.0}}
+  - {speed: 1.0, crouched: 1, self: {ac: 0.0, b0: 0.0, b4: 0.0, b8: 0.5}}
+  - {speed: 1.0, crouched: -1, self: {ac: 0.0, b0: 0.0, b4: 0.0, b8: 2.0}}
+  - {speed: 1.0, crouched: 255, self: {ac: 0.0, b0: 0.0, b4: 0.0, b8: 0.5}}
+  - {speed: "nan", crouched: 1, self: {ac: 0.0, b0: 0.0, b4: 0.0, b8: 0.5}}
+generate: {seed: 7, count: 40, edges: false}
