@@ -185,6 +185,13 @@ fn less(added: Vec3, had: Vec3) -> Vec3 {
 /// compares at `0x0040B683..0x0040B6E5` keep the box's edge when `v` is not beyond it, a NaN included), and the root of
 /// `(z² + y²) + x²` (`0x00401740`) comes back. All three axes are treated alike.
 pub fn box_distance(point: [f32; 3], model: &[f32; 16], bx: &[f32; 6]) -> f32 {
+    box_distance_squared(point, model, bx).sqrt()
+}
+
+/// `0x0040B610` up to its call of `0x00401740`: the sum `(z² + y²) + x²` of the three axes' gaps (see [`box_distance`]).
+/// The exe's root is an x87 `fsqrt` of this float under the main thread's 53-bit control word, whose `st0` the caller
+/// (`0x0040C5CC`) stores as a float.
+pub fn box_distance_squared(point: [f32; 3], model: &[f32; 16], bx: &[f32; 6]) -> f32 {
     let d = [point[0] - model[12], point[1] - model[13], point[2] - model[14]];
     let mut inverse = [0.0f32; 16];
     for r in 0..3 {
@@ -199,7 +206,7 @@ pub fn box_distance(point: [f32; 3], model: &[f32; 16], bx: &[f32; 6]) -> f32 {
         (top - bottom) - (hi - lo)
     };
     let (gx, gy, gz) = (gap(v[0], bx[0], bx[3]), gap(v[1], bx[1], bx[4]), gap(v[2], bx[2], bx[5]));
-    ((gz * gz + gy * gy) + gx * gx).sqrt()
+    (gz * gz + gy * gy) + gx * gx
 }
 
 /// The sound manager's voice table that a push's sound handle (`+0x234`, -1 for none) names: the table `[[[0x00E7ADFC] +
@@ -213,7 +220,8 @@ pub trait PushVoice {
     fn set_volume(&mut self, handle: i32, volume: f32) -> bool;
 }
 
-/// `0x0040BE70` (edi = the push; a tail of `0x0040BB80`): the sound a push holds follows the push's age. With the handle
+/// `0x0040BE70` (edi = the push; called by `0x0040BB80` at `0x0040BB9F` while the age is below `+0x23C`): the sound a push
+/// holds follows the push's age. With the handle
 /// not -1, `x = 1 - age / length` (`length` is `+0x23C`) is held to 0..1 (a NaN stays), and the volume is `x² * 3`
 /// (`[0x00BA8990]`). A volume below `[0x00B977F8]` (1e-4) stops the voice and forgets the handle; otherwise the voice's
 /// volume is set, and the handle is forgotten when no voice holds it (without a stop).
