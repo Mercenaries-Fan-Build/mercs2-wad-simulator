@@ -1,0 +1,66 @@
+# FUN_005E4340 (pc-v10): `String.GetHash` with ONE argument that is a NUMBER (0x59FA40 converts it to text in place with luaV_tostring
+# 0x865B30, sprintf("%.14g"), then the plain path hashes the text) or a type that is no text (nil, boolean, table, function: nil pushed).
+# See `005e4340.yaml` for the disassembly notes. The conversion allocates a string through the fake global state (see `005e4ff0.yaml`).
+#
+# Branches: B1 (plain path over the converted text), B4 (argument 1 refused: nil).
+function: 0x005e4340
+name: fn_005e4340_t1
+convention: cdecl
+fpu_cw: 0x027F
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+slots: auto
+thread: {fls: {6: block}}
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:3"}
+args:
+  - name: L
+    kind: inout
+    size: 0x50
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 8}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: g, offset: 0x10, kind: ptr, to: gs}
+      - {name: ci, offset: 0x14, kind: ptr, to: cib}
+      - {name: stack_last, offset: 0x1C, kind: ptr, to: stk, at: 0x100}
+  - name: cib
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: val, offset: 0, kind: f32}
+      - {name: tag, offset: 4, kind: int, default: 3, edges: none}
+  - {name: locale, kind: dump, address: 0x05890000, size: 0x4000}
+  - name: hb
+    kind: heap
+    size: 0x10
+  - name: gs
+    kind: heap
+    size: 0x80
+    fields:
+      - {name: strt_hash, offset: 0, kind: ptr, to: hb}
+      - {name: strt_nuse, offset: 4, kind: int, default: 0, edges: none}
+      - {name: strt_size, offset: 8, kind: int, default: 4, edges: none}
+      - {name: frealloc, offset: 0xC, kind: int, default: 0x0084AC20, edges: none}
+      - {name: white, offset: 0x14, kind: u8, default: 1, edges: none}
+      - {name: thr, offset: 0x40, kind: int, default: 0x100000, edges: none}
+      - {name: used, offset: 0x44, kind: int, default: 0, edges: none}
+capture: [eax, "out:L", "out:stk"]
+cases:
+  - {stk: {val: 0x42F60000}}
+  - {stk: {val: 0x00000000}}
+  - {stk: {val: 0x40B00000}}
+  - {stk: {val: 0x3F800000}}
+  - {stk: {val: 0xBF800000}}
+  - {stk: {val: 0x47800000}}
+  - {stk: {val: 0x3F000000}}
+  - {stk: {val: 0x3F800000, tag: 0}}
+  - {stk: {val: 0x3F800000, tag: 1}}
+  - {stk: {val: 0x3F800000, tag: 5}}
+  - {stk: {val: 0x3F800000, tag: 6}}
