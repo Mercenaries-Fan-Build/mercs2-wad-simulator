@@ -1,0 +1,42 @@
+# Triangle support, 0x8AB120 (TriangleShape::support in src/hkp/shape.rs; the caller is the ConvexShape trait).
+# thiscall, two stack arguments (dir, out): pops 8.
+#
+# What the exe reads and writes (drafted by fn-spec from the code at 0x8AB120..0x8AB2xx, coverage 113/113):
+#   ecx = the triangle object: vertices at +0x20, +0x30, +0x40 (x, y, z, w each), extrusion at +0x50.
+#   s0 = the direction d (three floats); s1 = the output vec4 (written; the port returns it).
+#   g_00b11ad0 = the extrusion threshold of 0x8AB20C (`[0xB11AD0]`). The image holds 00000000 there (ghidra_read_bytes
+#     on pc-v10), the port's ZERO_B11AD0. The generated rows vary the bytes, and the test passes each row's value to
+#     the port's `support_above`, the same operations with the threshold as an argument.
+#   The dot of each vertex with d, the choice of vertex (ties go to 1, then 2, then 0), the extruded copy when
+#   e = dot(extrusion, d) > 0, and w = the vertex id (bits of i or i + 3, 0x3F000000 | id).
+#   is_extruded (+0x17) is not read by support (it is read by num_support_vertices, a different function).
+#
+# Vertex w lanes: the drafter's field list has no word at +0x2C (vertex 0's w), so the spec does not make it an input.
+function: 0x008ab120
+name: fn_008ab120
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+allocator:
+  kind: bump
+  entries:
+    # 0x84AC20: size is the first stack argument (the entry's `mov ebp,[esp+0xc]` after two pushes), returns the block in eax, `ret`
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+    # 0x88CB70 thiscall(this, size, tag), `ret 8` (decompile FUN_0088cb70)
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    # 0x88CBD0 thiscall(this, ptr, size, tag), frees ptr (decompile FUN_0088cbd0)
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+args:
+  - {name: ecx, kind: this, size: 0x60, fields: [{name: f20, offset: 32, kind: f32, default: 0.0}, {name: f24, offset: 36, kind: f32, default: 0.0}, {name: f28, offset: 40, kind: f32, default: 0.0}, {name: f30, offset: 48, kind: f32, default: 0.0}, {name: f34, offset: 52, kind: f32, default: 0.0}, {name: f38, offset: 56, kind: f32, default: 0.0}, {name: f3c, offset: 60, kind: f32, default: 0.0}, {name: f40, offset: 64, kind: f32, default: 0.0}, {name: f44, offset: 68, kind: f32, default: 0.0}, {name: f48, offset: 72, kind: f32, default: 0.0}, {name: f4c, offset: 76, kind: f32, default: 0.0}, {name: f50, offset: 80, kind: f32, default: 0.0}, {name: f54, offset: 84, kind: f32, default: 0.0}, {name: f58, offset: 88, kind: f32, default: 0.0}, {name: f5c, offset: 92, kind: f32, default: 0.0}]}
+  - {name: s0, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}]}
+  - {name: s1, kind: out, size: 0x10}
+  # The threshold the exe reads (see the header). `edges: none` keeps the edge values out; the random rows still set it.
+  - {name: g_00b11ad0, kind: global, address: 0x00b11ad0, size: 4, fields: [{name: zero, offset: 0, kind: int, default: 0, edges: none}]}
+# eax and edx are not captured: their values in every row are fixed harness words (0x0E004000, 0x0E003007...), not
+# results of the triangle support, which writes its answer to s1 and returns it nowhere the port reads.
+capture: ["out:s1"]
+cases:
+  - {}
+generate: {seed: 1, count: 60, edges: true}
