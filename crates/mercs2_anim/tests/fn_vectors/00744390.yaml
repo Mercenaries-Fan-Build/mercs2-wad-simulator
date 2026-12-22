@@ -1,0 +1,23 @@
+name: "FUN_00744390: GlobalSRT node constructor (the node's fields before its Init, 0x744460)"
+function: 0x00744390
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x744390..0x744411): eax = the node (reg eax); ecx = an owner word (reg ecx); the node's
+#   [+0x1C] flag byte (AND 0x80); [+0x4C] counter (ADD 1); [xmm0 = 0.0, xmm1 = 1.0 from [0x00B9B664] (0x3F800000)].
+# Writes (PROVEN): [+0x00] = 0x00BD33A8 (vtable word); [+0x04] = 0x0A (byte); [+0x08] = 0x000B (word); [+0x1C] &= 0x80;
+#   [+0x24] = ecx (the owner word; the port's GlobalSrt has no such field); [+0x28] = 0 (the bone: the exe writes zero here,
+#   not an argument); [+0x2C] [+0x30] [+0x34] = 0.0 (yaw, lean, y offset); [+0x38] [+0x3C] = 0 (words); [+0x40] [+0x44] [+0x48]
+#   = 0.0 (saved translation); [+0x4C] counter += 1; [+0x50..+0x5C] = (0.0, 0.0, 0.0, 1.0) (saved rotation). RET (pops 0).
+# Edge values: the counter at 0, 1, 0x7FFFFFFF, -1 (wraps); the owner word 0, 1, -1; the flag byte with bit 7 clear and set.
+args:
+  - {name: node, kind: this, reg: eax, size: 96, fields: [{name: flags, offset: 28, kind: u8}, {name: owner, offset: 36, kind: int}, {name: bone, offset: 40, kind: int}, {name: yaw, offset: 44, kind: f32}, {name: lean, offset: 48, kind: f32}, {name: y_offset, offset: 52, kind: f32}, {name: tr0, offset: 64, kind: f32}, {name: tr1, offset: 68, kind: f32}, {name: tr2, offset: 72, kind: f32}, {name: counter, offset: 76, kind: int}, {name: rot0, offset: 80, kind: f32}, {name: rot1, offset: 84, kind: f32}, {name: rot2, offset: 88, kind: f32}, {name: rot3, offset: 92, kind: f32}]}
+  - {name: owner, kind: int, reg: ecx}
+capture: ["out:node"]
+cases:
+  - {node: {counter: 0, flags: 0}, owner: 0}
+  - {node: {counter: 1, flags: 128}, owner: 0}
+  - {node: {counter: 0, flags: 255}, owner: 5}
+  - {node: {counter: 2147483647, flags: 0}, owner: -1}
+  - {node: {counter: -1, flags: 127}, owner: 1}
+generate: {seed: 57, count: 120, edges: true}
