@@ -30,4 +30,22 @@ cases:
   - {speed: 1.0, crouched: -1, self: {ac: 0.0, b0: 0.0, b4: 0.0, b8: 2.0}}
   - {speed: 1.0, crouched: 255, self: {ac: 0.0, b0: 0.0, b4: 0.0, b8: 0.5}}
   - {speed: "nan", crouched: 1, self: {ac: 0.0, b0: 0.0, b4: 0.0, b8: 0.5}}
+# Boundaries (review): the compares are strict `>`, so speed equal to a threshold falls to the next band. E1 speed == ac -> 1;
+# E2 speed == b0 -> 2; E3 speed == b4 -> 3; E4 crouched speed == b8 -> 1; I1/I2 speed +-inf upright; I3/I4 crouched +-inf;
+# Z1 speed -0 against ac 0 (0 > -0 is false -> 1); Z2 speed 0 against ac -0 -> 1; N1/N2/N3 a NaN threshold (unordered, so
+# the compare is false) in ac, b0, b4; N4 NaN b8 crouched -> 1.
+  - {speed: 1.0, crouched: 0, self: {ac: 1.0, b0: 2.0, b4: 3.0, b8: 0.0}}
+  - {speed: 1.0, crouched: 0, self: {ac: 0.5, b0: 1.0, b4: 2.0, b8: 0.0}}
+  - {speed: 1.0, crouched: 0, self: {ac: 0.5, b0: 0.5, b4: 1.0, b8: 0.0}}
+  - {speed: 1.0, crouched: 1, self: {ac: 0.0, b0: 0.0, b4: 0.0, b8: 1.0}}
+  - {speed: "inf", crouched: 0, self: {ac: 2.0, b0: 3.0, b4: 4.0, b8: 0.0}}
+  - {speed: "-inf", crouched: 0, self: {ac: 2.0, b0: 3.0, b4: 4.0, b8: 0.0}}
+  - {speed: "inf", crouched: 1, self: {ac: 0.0, b0: 0.0, b4: 0.0, b8: 2.0}}
+  - {speed: "-inf", crouched: 1, self: {ac: 0.0, b0: 0.0, b4: 0.0, b8: 2.0}}
+  - {speed: "-0", crouched: 0, self: {ac: 0.0, b0: 2.0, b4: 3.0, b8: 0.0}}
+  - {speed: 0.0, crouched: 0, self: {ac: "-0", b0: 2.0, b4: 3.0, b8: 0.0}}
+  - {speed: 1.0, crouched: 0, self: {ac: "nan", b0: 2.0, b4: 3.0, b8: 0.0}}
+  - {speed: 1.0, crouched: 0, self: {ac: 0.5, b0: "nan", b4: 3.0, b8: 0.0}}
+  - {speed: 1.0, crouched: 0, self: {ac: 0.5, b0: 0.5, b4: "nan", b8: 0.0}}
+  - {speed: 1.0, crouched: 1, self: {ac: 0.0, b0: 0.0, b4: 0.0, b8: "nan"}}
 generate: {seed: 7, count: 40, edges: false}
