@@ -1,0 +1,38 @@
+# 0x006A05B0: ecx = the player, one stack argument (the mode, ret 4). Appends the mode to [player+0x1C0+4*count] and
+# raises the count [player+0x1BC]; with [mode+4] 0 it calls itself for every mode of the list whose +4 is this mode, else
+# it calls the owner's slot +0x1C (0x009AB820, ret 8, in every class). The +0x1E0 bits are not written.
+# The blocks' addresses (what the harness gives these sizes in this order) are written into the owner words:
+# m 0x0E000400, n1 0x0E000520, n2 0x0E000640, n3 0x0E000760; each block's +0x0C holds its own, which the test checks.
+# n3 owned by n1 is a grandchild of m when n1 is owned by m. n3.next stays 0.
+function: 0x006a05b0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: player, kind: this, size: 0x200, fields: [
+      {name: head, offset: 4, kind: ptr, to: n1},
+      {name: count, offset: 0x1BC, kind: int, min: 0, max: 3, edges: none},
+      {name: bits, offset: 0x1E0, kind: u8, default: 0x55}]}
+  - {name: mode, kind: ptr, to: m}
+  - {name: m, kind: heap, size: 0x20, fields: [
+      {name: vt, offset: 0, kind: int, default: 0x00BCE680},
+      {name: owner, offset: 4, kind: int, default: 0},
+      {name: self, offset: 0x0C, kind: ptr, to: m}]}
+  - {name: n1, kind: heap, size: 0x20, fields: [{name: vt, offset: 0, kind: int, default: 0x00BCE628}, {name: owner, offset: 4, kind: int, default: 0}, {name: next, offset: 8, kind: ptr, to: n2}, {name: self, offset: 0x0C, kind: ptr, to: n1}]}
+  - {name: n2, kind: heap, size: 0x20, fields: [{name: vt, offset: 0, kind: int, default: 0x00BCE788}, {name: owner, offset: 4, kind: int, default: 0}, {name: next, offset: 8, kind: ptr, to: n3}, {name: self, offset: 0x0C, kind: ptr, to: n2}]}
+  - {name: n3, kind: heap, size: 0x20, fields: [{name: vt, offset: 0, kind: int, default: 0x00BCE730}, {name: owner, offset: 4, kind: int, default: 0}, {name: self, offset: 0x0C, kind: ptr, to: n3}]}
+capture: ["out:player"]
+cases:
+  - {}
+  - {n1: null}
+  - {n1: {owner: 0x0E000400}}
+  - {n2: {owner: 0x0E000400}}
+  - {n1: {owner: 0x0E000400}, n2: {owner: 0x0E000400}}
+  - {n1: {owner: 0x0E000400}, n3: {owner: 0x0E000520}}
+  - {n1: {owner: 0x0E000400}, n2: {owner: 0x0E000400}, n3: {owner: 0x0E000400}}
+  - {n3: {owner: 0x0E000400}}
+  - {m: {owner: 0x0E000640}}
+  - {m: {owner: 0x0E000640}, n1: {owner: 0x0E000400}}
+  - {player: {count: 3}, n1: {owner: 0x0E000400}, n2: {owner: 0x0E000400}}
+  - {player: {count: 5}, m: {owner: 0x0E000520}}
+  - {player: {count: 2}, n2: null, n1: {owner: 0x0E000400}}
+  - {m: {vt: 0x00BCE838}, n2: {owner: 0x0E000400}}
