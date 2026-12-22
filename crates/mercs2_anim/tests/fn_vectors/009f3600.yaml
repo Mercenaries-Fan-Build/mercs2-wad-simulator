@@ -1,0 +1,103 @@
+# 0x9F3600: hkaDefaultAnimatedReferenceFrame slot 3 (vtable 0xB6AC2C), the frame at a time.
+# Convention (PROVEN, disassembly 0x9F3600..0x9F375D): thiscall, ecx = the object, the time float at [ebp+8] (stack arg 1),
+#   the output pointer at [ebp+0xC] (stack arg 2), `ret 8`. The result is written to out[0..0x30]: translation
+#   out[0..3] = the four sample lanes, rotation out[4..7] by 0x88D400(this+0x10, lane 3), scale 1.0 x4 (out[8..0xB]).
+# Reads: [this+0x10..0x1C] the axis; [this+0x30] duration float; [this+0x34] the samples pointer; [this+0x38] the count.
+#   Samples are 16 bytes. Globals: [0xBEA940] 0.5 (0x88D400, in the image), [0x19F9000] the SSE2 flag 0x9EE780 (_ftol2) tests,
+#   1 in the mid-mission capture (dump-read 0x19F9000 = 01 00 00 00), poked here.
+# Branches (the case that reaches each):
+#   0x9F362F JP, time >= duration (ordered): the last sample (0x9F363B)   -> times above the duration (time range to 12, duration 0.1..10).
+#   0x9F3662 JNZ falls through, time < 0 (ordered): the first sample       -> negative times.
+#   0x9F3669 interpolation (0 <= time < duration, or NaN either side)      -> the bulk; NaN time and NaN duration cases are explicit.
+# Calls: 0x9EE780 (_ftol2) and 0x88D400 (_CIsin / _CIcos through msvcr80.dll).
+# Spec limits: the count is 2..8 and the buffer holds 8 samples plus padding, so the exe's read of the sample after the
+#   one at `index` stays inside the buffer; the test requires the port to return Ok on every row (a row whose index+1 passes
+#   the count would be the exe reading its neighbour: the generator's draws do not reach it, and the test would say so).
+function: 0x009f3600
+name: fn_009f3600_reference_frame_at
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+poke: [{address: 0x019f9000, bytes: "01000000"}]
+args:
+  - name: self
+    kind: this
+    size: 0x40
+    fields:
+      - {name: ux, offset: 0x10, kind: f32, min: -1.0, max: 1.0, default: 0.0}
+      - {name: uy, offset: 0x14, kind: f32, min: -1.0, max: 1.0, default: 1.0}
+      - {name: uz, offset: 0x18, kind: f32, min: -1.0, max: 1.0, default: 0.0}
+      - {name: uw, offset: 0x1c, kind: f32, min: -1.0, max: 1.0, default: 0.0}
+      - {name: duration, offset: 0x30, kind: f32, min: 0.1, max: 10.0, default: 2.0}
+      - {name: keys, offset: 0x34, kind: ptr, to: keys}
+      - {name: count, offset: 0x38, kind: int, min: 2, max: 8, edges: bounded, default: 4}
+  - {name: time, kind: f32, min: -2.0, max: 12.0, default: 1.0}
+  - {name: out, kind: out, size: 0x30}
+  - name: keys
+    kind: heap
+    size: 0x120
+    fields:
+      - {name: k0x, offset: 0x00, kind: f32, min: -5.0, max: 5.0, default: 0.5, edges: none}
+      - {name: k0y, offset: 0x04, kind: f32, min: -5.0, max: 5.0, default: 0.25, edges: none}
+      - {name: k0z, offset: 0x08, kind: f32, min: -5.0, max: 5.0, default: -0.5, edges: none}
+      - {name: k0w, offset: 0x0c, kind: f32, min: -7.0, max: 7.0, default: 0.3, edges: none}
+      - {name: k1x, offset: 0x10, kind: f32, min: -5.0, max: 5.0, default: 1.5, edges: none}
+      - {name: k1y, offset: 0x14, kind: f32, min: -5.0, max: 5.0, default: 0.75, edges: none}
+      - {name: k1z, offset: 0x18, kind: f32, min: -5.0, max: 5.0, default: 2.5, edges: none}
+      - {name: k1w, offset: 0x1c, kind: f32, min: -7.0, max: 7.0, default: 1.3, edges: none}
+      - {name: k2x, offset: 0x20, kind: f32, min: -5.0, max: 5.0, default: -1.5, edges: none}
+      - {name: k2y, offset: 0x24, kind: f32, min: -5.0, max: 5.0, default: 3.75, edges: none}
+      - {name: k2z, offset: 0x28, kind: f32, min: -5.0, max: 5.0, default: 0.5, edges: none}
+      - {name: k2w, offset: 0x2c, kind: f32, min: -7.0, max: 7.0, default: -2.3, edges: none}
+      - {name: k3x, offset: 0x30, kind: f32, min: -5.0, max: 5.0, default: 4.5, edges: none}
+      - {name: k3y, offset: 0x34, kind: f32, min: -5.0, max: 5.0, default: 1.75, edges: none}
+      - {name: k3z, offset: 0x38, kind: f32, min: -5.0, max: 5.0, default: -2.5, edges: none}
+      - {name: k3w, offset: 0x3c, kind: f32, min: -7.0, max: 7.0, default: 0.7, edges: none}
+      - {name: k4x, offset: 0x40, kind: f32, min: -5.0, max: 5.0, default: 0.1, edges: none}
+      - {name: k4y, offset: 0x44, kind: f32, min: -5.0, max: 5.0, default: 0.2, edges: none}
+      - {name: k4z, offset: 0x48, kind: f32, min: -5.0, max: 5.0, default: 0.3, edges: none}
+      - {name: k4w, offset: 0x4c, kind: f32, min: -7.0, max: 7.0, default: 0.4, edges: none}
+      - {name: k5x, offset: 0x50, kind: f32, min: -5.0, max: 5.0, default: 1.1, edges: none}
+      - {name: k5y, offset: 0x54, kind: f32, min: -5.0, max: 5.0, default: 1.2, edges: none}
+      - {name: k5z, offset: 0x58, kind: f32, min: -5.0, max: 5.0, default: 1.3, edges: none}
+      - {name: k5w, offset: 0x5c, kind: f32, min: -7.0, max: 7.0, default: 1.4, edges: none}
+      - {name: k6x, offset: 0x60, kind: f32, min: -5.0, max: 5.0, default: -0.1, edges: none}
+      - {name: k6y, offset: 0x64, kind: f32, min: -5.0, max: 5.0, default: -0.2, edges: none}
+      - {name: k6z, offset: 0x68, kind: f32, min: -5.0, max: 5.0, default: -0.3, edges: none}
+      - {name: k6w, offset: 0x6c, kind: f32, min: -7.0, max: 7.0, default: -0.4, edges: none}
+      - {name: k7x, offset: 0x70, kind: f32, min: -5.0, max: 5.0, default: 2.1, edges: none}
+      - {name: k7y, offset: 0x74, kind: f32, min: -5.0, max: 5.0, default: 2.2, edges: none}
+      - {name: k7z, offset: 0x78, kind: f32, min: -5.0, max: 5.0, default: 2.3, edges: none}
+      - {name: k7w, offset: 0x7c, kind: f32, min: -7.0, max: 7.0, default: 2.4, edges: none}
+capture: ["out:out"]
+cases:
+  # the last sample: time at the duration, past it, infinite
+  - {time: 2.0}
+  - {time: 5.0}
+  - {time: "inf"}
+  # the first sample: negative times
+  - {time: -0.5}
+  - {time: "-inf"}
+  - {time: "-0"}
+  # interpolation: the start, the middle, near the end
+  - {time: 0.0}
+  - {time: 0.5}
+  - {time: 1.0}
+  - {time: 1.999}
+  - {time: 0.6666667, self: {count: 7, duration: 4.0}}
+  - {time: 3.9999, self: {count: 8, duration: 4.0}}
+  # NaN time: both compares unordered, the index is 0x80000000 (cvttsd2si), the sample offset wraps to 0
+  - {time: "nan"}
+  # NaN duration: the first compare is unordered, so the interpolation path runs with a NaN step
+  - {time: 1.0, self: {duration: "nan"}}
+  # zero duration with a negative and a zero time
+  - {time: 0.0, self: {duration: 0.0}}
+  - {time: -1.0, self: {duration: 0.0}}
+  # a negative duration
+  - {time: -1.5, self: {duration: -2.0}}
+  - {time: 1.0, self: {duration: -2.0}}
+generate: {seed: 3, count: 400, edges: false}
