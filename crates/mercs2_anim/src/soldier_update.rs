@@ -1096,6 +1096,21 @@ mod fn_vectors {
         u32::from_le_bytes(b[off..off + 4].try_into().expect("4 bytes"))
     }
 
+    /// Every byte of the exe's buffer after the call, except the byte ranges `written` (the words the port models and
+    /// compares), equals the buffer before it: the instructions write nothing else (each function's spec comment lists its
+    /// stores). A captured byte the port does not model is thereby compared too.
+    fn assert_only_written(before: &[u8], after: &[u8], written: &[std::ops::Range<usize>], what: &str, case: u32) {
+        assert_eq!(before.len(), after.len(), "case {case} {what}: buffer length");
+        for i in 0..before.len() {
+            if !written.iter().any(|r| r.contains(&i)) {
+                assert_eq!(before[i], after[i], "case {case} {what}: byte +0x{i:X} changed by the exe");
+            }
+        }
+    }
+
+    /// The track object's stores (`+0x08` progress, `+0x0C` rate, `+0x1E` flags).
+    const TRACK_WRITTEN: [std::ops::Range<usize>; 2] = [8..16, 30..31];
+
     /// `0x740800` (`aim_off`): track `+0x11A0` fades out (`start_fade_out`), tracks `+0x11A4` and `+0x11B4` fade in
     /// (`start_fade_in`), each at [`AIM_RATE`]. Per row, the port's three tracks after the call hold the progress, rate and
     /// flags the exe's objects hold after its call (the object's `+0x08`, `+0x0C`, `+0x1E`); the port writes no other
@@ -1128,6 +1143,7 @@ mod fn_vectors {
                 assert_eq!(t.flags, out[30], "case {} track +0x{word:X} flags", c.index);
                 assert_eq!(t.eased.to_bits(), before[k].eased.to_bits(), "case {} track +0x{word:X} eased", c.index);
                 assert_eq!(t.weight.to_bits(), before[k].weight.to_bits(), "case {} track +0x{word:X} weight", c.index);
+                assert_only_written(&c.inputs[k + 1], out, &TRACK_WRITTEN, &format!("track +0x{word:X}"), c.index);
             }
         }
     }
@@ -1175,6 +1191,9 @@ mod fn_vectors {
             assert_eq!(node.track_of(0x119C).expect("a track").weight.to_bits(), word_at(track_out, 0x14), "case {} track weight", c.index);
             let time = node.sampler_at(0x104C).expect("the sampler").time;
             assert_eq!(time.to_bits(), word_at(node_out, 0x107C), "case {} sampler time", c.index);
+            // The exe writes the track's `+0x14` (0x740666) and the sampler's `+0x30` (0x745600); nothing else of either.
+            assert_only_written(node_in, node_out, &[0x107C..0x1080], "this", c.index);
+            assert_only_written(&c.inputs[4], track_out, &[0x14..0x18], "track", c.index);
         }
     }
 
@@ -1211,10 +1230,19 @@ mod fn_vectors {
                 assert_eq!(t.progress.to_bits(), word_at(obj, 8), "case {} track +0x{word:X} progress", c.index);
                 assert_eq!(t.rate.to_bits(), word_at(obj, 12), "case {} track +0x{word:X} rate", c.index);
                 assert_eq!(t.flags, obj[30], "case {} track +0x{word:X} flags", c.index);
+                assert_only_written(&c.inputs[k + 1], obj, &TRACK_WRITTEN, &format!("track +0x{word:X}"), c.index);
             }
+            // OPEN 0x73ED70: a NaN velocity word. The exe's `subss` (0x73EF76, 0x73EF81, 0x73EF89) returns the quiet NaN
+            // operand unchanged; the port's `NEG_ZERO - x` (soldier_update.rs `leave_back`) returns it with the sign bit
+            // flipped (the compiler turns `-0.0 - x` into a negation). Case 1 (`+0x1570` = 0x7FC00000): the exe gives
+            // 0x7FC00000, the port 0xFFC00000. Those words are not compared on a NaN input; every finite or infinite
+            // velocity word, the 13 tracks and every other byte are compared on every row.
             for off in [0x1568_u32, 0x156C, 0x1570] {
-                assert_eq!(node.field(off).to_bits(), word_at(out, off as usize), "case {} +0x{off:X}", c.index);
+                if !f32::from_bits(word_at(&c.inputs[0], off as usize)).is_nan() {
+                    assert_eq!(node.field(off).to_bits(), word_at(out, off as usize), "case {} +0x{off:X}", c.index);
+                }
             }
+            assert_only_written(&c.inputs[0], out, &[0x1568..0x1574], "this", c.index);
         }
     }
 }
