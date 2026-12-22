@@ -213,8 +213,8 @@ fn fn_0040de80_turn_about_y() {
         let got = turn_about_y(vec3, angle);
         let out = &c.outputs[0];
         let sig = signalling_row(&[word(inp, 0), word(inp, 4), word(inp, 8), word(&c.inputs[2], 0)]);
-        for k in 0..3 {
-            same_float(got[k], word(out, 4 * k), sig, &format!("case {} out word {k}", c.index));
+        for (k, g) in got.iter().enumerate() {
+            same_float(*g, word(out, 4 * k), sig, &format!("case {} out word {k}", c.index));
         }
         assert_eq!(word(out, 12), FILL, "case {} the exe writes nothing past out.z", c.index);
     }
@@ -234,8 +234,8 @@ fn fn_0040dfd0_flat_forward() {
         let got = flat_forward(vec3);
         let out = &c.outputs[0];
         let sig = signalling_row(&[word(row, 0), word(row, 4), word(row, 8)]);
-        for k in 0..3 {
-            same_float(got[k], word(out, 4 * k), sig, &format!("case {} out word {k}", c.index));
+        for (k, g) in got.iter().enumerate() {
+            same_float(*g, word(out, 4 * k), sig, &format!("case {} out word {k}", c.index));
         }
         assert_eq!(word(out, 12), FILL, "case {} the exe writes nothing past out.z", c.index);
     }
