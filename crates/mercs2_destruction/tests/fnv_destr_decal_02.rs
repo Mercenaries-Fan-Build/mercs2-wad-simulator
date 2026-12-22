@@ -36,6 +36,12 @@ const FOUND: [((u32, u32), (u32, usize)); 5] = [
     ((0x4004_9E7C, 0xDF0C_7B6A), (0x4004_9E7E, 4)),
 ];
 
+/// Compared: the port item against the exe on the part-message half. NOT tested: the lookup half. `FOUND` is the exe's own answer
+/// for the dump's five (owner, entry) pairs (the object word it is checked against in the record's `+0`), and the node tables are
+/// read from the exe's captured memory (raw count word at `+0x588`, 12-byte rows): the port's `RuntimeNodeHealth` rows live in
+/// `mercs2_combat`, which this crate cannot depend on, so the test cannot build them from the port's own type.
+/// Raw counts with bits above `0x7F` (0x181, 0x83, 0x85, 0x80, 0xFF) reach the item's `& 0x7F`.
+///
 /// `FUN_004D34D0(ctx, guid)`. Inputs: the interpreter stack `ctx`, the owner `guid`, the collected list `[0x1175CE4]` /
 /// `0xED2260`. The link relation and the object set are the dump's; the five node tables `FOUND` names are captured after the
 /// run (the function writes none of them). Compared: the stack's top and the two scratch words the pushes leave above it,
@@ -52,12 +58,14 @@ fn check(text: &str) {
         let top = word(ctx, 4) as usize;
         let popped = word(ctx, 8 + 4 * (top - 1));
         let mut collected: Vec<u32> = (0..count.max(0) as usize).map(|i| word(list, 4 * i)).collect();
-        let nodes_of = |k: usize| -> Vec<u32> {
+        // The object's raw count word and every 12-byte row the capture holds, unmasked: the port item masks.
+        let parts_of = |object: u32, k: usize| {
             let table = &c.outputs[5 + k];
-            (0..(word(table, 0x588) & 0x7F) as usize).map(|i| word(table, 12 * i)).collect()
+            let rows = (0..table.len() / 12).map(|i| [word(table, 12 * i), word(table, 12 * i + 4), word(table, 12 * i + 8)]).collect();
+            ObjectParts { object, count_word: word(table, 0x588), rows }
         };
         let got = message_collected(&mut collected, popped, |entry| {
-            FOUND.iter().find(|f| f.0 == (guid, entry)).map(|&(_, (object, k))| ObjectParts { object, nodes: nodes_of(k) })
+            FOUND.iter().find(|f| f.0 == (guid, entry)).map(|&(_, (object, k))| parts_of(object, k))
         });
         messages_seen += got.len();
 
