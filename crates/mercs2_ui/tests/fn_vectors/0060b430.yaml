@@ -1,0 +1,40 @@
+# fn_0060b430: a PDA blip record's constructor, 0x60B430 (FUN_0060b430, 116 bytes, `ret 0xc`).
+# Read this session (ghidra_disassemble pc-v10 0x60B430..0x60B4A1):
+#   eax = name pointer (stored at +8), edx = texture pointer (stored at +0xC; the caller's is the interned one), esi = the record
+#   (0x28 bytes, a zeroed block from 0x84AC20 in the game), xmm0 = x (+0x10); stack: [esp+4] z (+0x14), [esp+8] rotation (+0x20),
+#   [esp+0xC] sticky, its low byte at +0x25 (cl). Writes +0 = 0, +4 = 0, +8, +0xC, +0x10, +0x14, +0x20, +0x24 = 0, +0x25, +0x27.
+#   +0x27 = 1, then 0 when edx is null (0x60B442), when *edx == 0 (0x60B46B), when 0x824270(edx) == 0 (0x60B474) or equals one of
+#   0xF9066E06, 0x813458CB, 0x776F3DAA, 0xA4099B6E, 0xD8663633 (0x60B478..0x60B494). +0x18, +0x1C, +0x26 are not written.
+# Cases and the branch each reaches: null texture, empty texture, the five hashes (player1_mc, player2_mc, marker_mc, target1_mc,
+# target2_mc), two case-folded spellings (the hash folds case), a hoverable texture; sticky 0 and 1; floats incl. NaN / infinities.
+# The hash == 0 branch (0x60B476) needs a texture whose hash is 0: none is reached here.
+# The esi record is filled 0 on entry: the bump block the game's allocator gives is zeroed (+0x18, +0x1C, +0x26 stay 0).
+function: 0x0060b430
+name: fn_0060b430
+convention: cdecl
+pops: 12
+fpu_cw: 0x027F
+args:
+  - {name: name, kind: in, size: 16, reg: eax}
+  - {name: texture, kind: in, size: 16, reg: edx}
+  - {name: rec, kind: out, size: 0x28, reg: esi, fill: 0}
+  - {name: x, kind: f32, reg: xmm0}
+  - {name: z, kind: f32}
+  - {name: rotation, kind: f32}
+  - {name: sticky, kind: int, min: 0, max: 1}
+capture: ["out:rec"]
+cases:
+  - {name: "61000000000000000000000000000000", texture: "69636f6e5f79656c6c6f775f6d630000", x: 1.5, z: -2.5, rotation: 0.25, sticky: 1}
+  - {name: "42006c00690070003100000000000000", texture: "69636f6e5f79656c6c6f775f6d630000", x: 0.0, z: 0.0, rotation: 0.0, sticky: 0}
+  - {name: "61000000000000000000000000000000", texture: null, x: 1.0, z: 2.0, rotation: 3.0, sticky: 1}
+  - {name: "61000000000000000000000000000000", texture: "00000000000000000000000000000000", x: 1.0, z: 2.0, rotation: 3.0, sticky: 1}
+  - {name: "61000000000000000000000000000000", texture: "706c61796572315f6d63000000000000", x: 1.0, z: 2.0, rotation: 3.0, sticky: 0}
+  - {name: "61000000000000000000000000000000", texture: "706c61796572325f6d63000000000000", x: 1.0, z: 2.0, rotation: 3.0, sticky: 0}
+  - {name: "61000000000000000000000000000000", texture: "6d61726b65725f6d6300000000000000", x: 1.0, z: 2.0, rotation: 3.0, sticky: 0}
+  - {name: "61000000000000000000000000000000", texture: "746172676574315f6d63000000000000", x: 1.0, z: 2.0, rotation: 3.0, sticky: 0}
+  - {name: "61000000000000000000000000000000", texture: "746172676574325f6d63000000000000", x: 1.0, z: 2.0, rotation: 3.0, sticky: 0}
+  - {name: "61000000000000000000000000000000", texture: "504c41594552315f4d43000000000000", x: 1.0, z: 2.0, rotation: 3.0, sticky: 0}
+  - {name: "61000000000000000000000000000000", texture: "4d61726b65725f4d4300000000000000", x: 1.0, z: 2.0, rotation: 3.0, sticky: 0}
+  - {name: "61000000000000000000000000000000", texture: "69636f6e5f79656c6c6f775f6d630000", x: "inf", z: "-inf", rotation: "nan", sticky: 1}
+  - {name: "61000000000000000000000000000000", texture: "69636f6e5f79656c6c6f775f6d630000", x: "0x7F800001", z: "0xFFC00001", rotation: "0x00000001", sticky: 0}
+  - {name: "61000000000000000000000000000000", texture: "69636f6e5f79656c6c6f775f6d630000", x: "-0", z: 3.4028235e38, rotation: -3.4028235e38, sticky: 1}
