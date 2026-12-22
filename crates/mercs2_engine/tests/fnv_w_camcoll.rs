@@ -213,7 +213,7 @@ fn fn_0070fd40_base_camera_tail() {
     assert!(bad.is_empty(), "{} rows differ: {}", bad.len(), bad[..bad.len().min(12)].join("; "));
 }
 
-/// `0x7239A0`: the camera block after (`+0x5FC` cleared, the rest as it came) and the one call of `0x714B80` (a stub at its
+/// `0x7239A0`: the camera block after (the params `+0x5EC..+0x5FC` with the fifth cleared, the rest as it came) and the one call of `0x714B80` (a stub at its
 /// address; its `dt` word) against [`TurretCamera::time_water`]. The port's `0x714B80` is [`CameraCollision::time_water`], which
 /// is handed a water that is below the eye so that it adds `dt` to a timer started at -0.0: the timer holds the `dt` it got.
 #[test]
@@ -226,10 +226,13 @@ fn fn_007239a0_turret_water_slot() {
     for c in &v.cases {
         let input = &c.inputs[0];
         let dt = c.input_f32(1);
-        let mut camera = TurretCamera { collision: CameraCollision { above_water: -0.0, ..CameraCollision::default() }, field_5fc: f32::from_bits(words(input)[0x5FC / 4]) };
-        camera.time_water(Vec3::new(0.0, 10.0, 0.0), &|_| (true, Some(0.0)), dt).expect("the water answers");
+        let mut camera = TurretCamera { collision: CameraCollision { above_water: -0.0, ..CameraCollision::default() } };
+        let mut params: [f32; 5] = std::array::from_fn(|i| f32::from_bits(words(input)[0x5EC / 4 + i]));
+        camera.time_water(&mut params, Vec3::new(0.0, 10.0, 0.0), &|_| (true, Some(0.0)), dt).expect("the water answers");
         let mut block = input.clone();
-        block[0x5FC..0x600].copy_from_slice(&camera.field_5fc.to_bits().to_le_bytes());
+        for (i, p) in params.iter().enumerate() {
+            block[0x5EC + 4 * i..0x5F0 + 4 * i].copy_from_slice(&p.to_bits().to_le_bytes());
+        }
         let snan = snan_row(c, &[0], &[1]);
         let d = block_diff(&c.outputs[0], &block, snan);
         if !d.is_empty() {
