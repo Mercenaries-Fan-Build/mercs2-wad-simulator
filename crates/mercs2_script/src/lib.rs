@@ -4316,6 +4316,7 @@ mod tests {
             ("islandfortress", 0x1, 0x6946_83EB),
         ];
         h.exec("import = function() end MrxLayerManager = {Remove = function() end} tTGLayers = {['0x000B637B'] = 'vz_state_mer_oilrig_pristine'} _tOilrigEvents = {} tFortressNodes = {}", "stubs").unwrap();
+        h.exec("__made = 0 local create = Event.Create Event.Create = function(...) __made = __made + 1 return create(...) end", "count").unwrap();
         let mut failures = Vec::new();
         for (script, node, state) in cases {
             let path = format!("{}/corpus/mercs2-luacd/src/resident/{script}.lua", env!("CARGO_MANIFEST_DIR"));
@@ -4324,10 +4325,95 @@ mod tests {
             h.exec("if Init then Init() end Init = nil", "init").unwrap();
             let f: Function = h.eval("return OnStateChange").unwrap();
             let args = [0x000B_637Bu64, u64::from(node), u64::from(state)].map(|g| Guid(g).into_lua(h.lua()).unwrap());
+            let before: i64 = h.eval("return __made").unwrap();
             if let Err(e) = f.call::<()>(mercs2_luac::rt::Variadic::from_iter(args)) {
                 failures.push(format!("{script} state 0x{state:08X}: {e:?}"));
             }
+            // The tree and material handlers compare the state (and the node) with `String.GetHash` results, which are
+            // lightuserdata as in the exe (`0x5E43E1`), like the handles the machine passes: the matching ones start
+            // their material animation (`Event.Create(Event.ObjectIsReady, ...)`), the others do nothing.
+            if script.starts_with("treetrunk") || script.starts_with("materialanimation") {
+                let made = h.eval::<i64>("return __made").unwrap() - before;
+                let works = state != 0x1234_5678;
+                if made != i64::from(works) {
+                    failures.push(format!("{script} state 0x{state:08X}: {made} Event.Create calls, expected {}", u8::from(works)));
+                }
+            }
         }
         assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// `String.GetHash` (`0x5E4340`) pushes the hash with Lua type word 2 (`0x5E43E1`): lightuserdata, the type of an
+    /// engine handle. Each kind of consumer in the shipped scripts (`rg "GetHash|GetStringHash" docs/mercs2-luacd/src`).
+    #[test]
+    fn string_get_hash_is_a_lightuserdata_like_a_handle() {
+        use mercs2_luac::rt::IntoLua;
+        let h = host_with_bindings();
+        let hash = pandemic_hash_m2("FireDebrisState");
+        let handle = Guid(u64::from(hash)).into_lua(h.lua()).unwrap();
+        h.lua().globals().set("engine_handle", handle).unwrap();
+        // Compared with an engine-supplied handle (the six `OnStateChange` handlers; `GetFreebieStringIndex(tArgs[1])`).
+        assert!(h.eval::<bool>("return String.GetHash('FireDebrisState') == engine_handle").unwrap());
+        assert!(!h.eval::<bool>("return String.GetHash('FireDestroyedState') == engine_handle").unwrap());
+        assert_eq!(h.eval::<String>("return type(String.GetHash('FireDebrisState'))").unwrap(), "userdata");
+        // Compared with another result (`GetFactionByStringHash`, `uName` searches): the hash is case-folded.
+        assert!(h.eval::<bool>("return String.GetHash('FireDebrisState') == String.GetHash('firedebrisstate')").unwrap());
+        // A table key (`factionzone.lua:6`): a lightuserdata key is found by the engine's handle of the same value.
+        assert!(h.eval::<bool>("local t = {[String.GetHash('FireDebrisState')] = 7} return t[engine_handle] == 7").unwrap());
+        // `tostring` (`mrxsupportdata.lua:2350`) answers text; arithmetic on it raises, as on any userdata.
+        assert!(h.eval::<bool>("return type(tostring(String.GetHash('X'))) == 'string'").unwrap());
+        assert!(h.exec("return String.GetHash('X') + 1", "arith").is_err());
+        // Handed to an engine binding that reads a handle (`islandfortress.lua:77`, `fueltank.lua:2`): the text is the hash.
+        assert_eq!(h.eval::<String>("return Sys.GuidToString(String.GetHash('FireDebrisState'))").unwrap(), format!("0x{hash:08X}"));
+        // `0x5E43DB`: the empty string hashes to 0 and is still pushed, a NULL lightuserdata, truthy and not nil.
+        assert_eq!(h.eval::<String>("return type(String.GetHash(''))").unwrap(), "userdata");
+        // `0x5E4366..0x5E4398`: no argument, nil or a table answers nil; a number is read as its text (`0x59FA40`).
+        assert!(h.eval::<bool>("return String.GetHash() == nil and String.GetHash(nil) == nil and String.GetHash({}) == nil").unwrap());
+        assert!(h.eval::<bool>("return String.GetHash(5) == String.GetHash('5')").unwrap());
+    }
+
+    /// `String.GetHash(s, true)` (`0x5E43FA..0x5E4456`, `wifpmcgarage.lua:692`): the string without its first and last byte.
+    #[test]
+    fn string_get_hash_with_a_true_second_argument_strips_the_ends() {
+        let h = host_with_bindings();
+        assert!(h.eval::<bool>("return String.GetHash('[abc]', true) == String.GetHash('abc')").unwrap());
+        assert!(h.eval::<bool>("return String.GetHash('[abc]', true) ~= String.GetHash('[abc]')").unwrap());
+        // Three bytes strip to one; two answer nil (`0x5E4410..0x5E441E`).
+        assert!(h.eval::<bool>("return String.GetHash('[a]', true) == String.GetHash('a')").unwrap());
+        assert!(h.eval::<bool>("return String.GetHash('ab', true) == nil").unwrap());
+        // Only a boolean true takes the strip path (`0x59F6D0`): false, nil or another type hash the whole string.
+        assert!(h.eval::<bool>("return String.GetHash('[abc]', false) == String.GetHash('[abc]') and String.GetHash('[abc]', 1) == String.GetHash('[abc]')").unwrap());
+    }
+
+    /// `ObjectState.GetStringHash` (`0x5D3180`): the same lightuserdata; nil for an absent argument or a hash of 0.
+    #[test]
+    fn object_state_get_string_hash_is_a_lightuserdata_or_nil() {
+        use mercs2_luac::rt::IntoLua;
+        let h = host_with_bindings();
+        let handle = Guid(u64::from(pandemic_hash_m2("fx_EmitSmokeStack"))).into_lua(h.lua()).unwrap();
+        h.lua().globals().set("engine_handle", handle).unwrap();
+        assert!(h.eval::<bool>("return ObjectState.GetStringHash('fx_EmitSmokeStack') == engine_handle").unwrap());
+        assert!(h.eval::<bool>("return ObjectState.GetStringHash('fx_EmitSmokeStack') == String.GetHash('fx_EmitSmokeStack')").unwrap());
+        assert!(h.eval::<bool>("return ObjectState.GetStringHash() == nil and ObjectState.GetStringHash('') == nil").unwrap());
+    }
+
+    /// The engine bindings that read a hash (`0x5A0000`) take a lightuserdata and nothing else: a number is a failed read,
+    /// which answers nil and does nothing (`0x5D2BEF..0x5D2C0F`, `0x5D2CE0`).
+    #[test]
+    fn hash_reading_bindings_take_a_lightuserdata_only() {
+        use mercs2_luac::rt::IntoLua;
+        let h = host_with_bindings();
+        let guid = Guid(0x000B_637B).into_lua(h.lua()).unwrap();
+        h.lua().globals().set("g", guid).unwrap();
+        // A good read returns nothing; a bad one returns one nil.
+        assert_eq!(h.eval::<i64>("return select('#', ObjectState.SetState(g, String.GetHash('Slice00'), String.GetHash('CollapseState')))").unwrap(), 0);
+        assert_eq!(h.eval::<i64>("return select('#', ObjectState.SetState(g, 5, String.GetHash('CollapseState')))").unwrap(), 1);
+        assert_eq!(h.eval::<i64>("return select('#', ObjectState.SetState(g, 'Slice00', 'CollapseState'))").unwrap(), 1);
+        assert_eq!(h.eval::<i64>("return select('#', ObjectState.SendDamage(g, String.GetHash('Slice00'), 1))").unwrap(), 0);
+        assert_eq!(h.eval::<i64>("return select('#', ObjectState.SendDamage(g, 5, 1))").unwrap(), 1);
+        assert_eq!(h.eval::<i64>("return select('#', ObjectState.SendDamage(g, String.GetHash('Slice00'), 'x'))").unwrap(), 1);
+        // An emitter call with hashes (`spyhunter.lua:130`) and a link lookup (`oilrig.lua:66`) take them without raising.
+        h.exec("ObjectState.StartEmitter(g, String.GetHash('hp_fx_jetexhaust'), String.GetHash('fx'))", "emitter").unwrap();
+        assert!(h.eval::<bool>("return ObjectState.GetLinkGuid(g, String.GetHash('hp_snap_oilrig_bld_buildingA')) == nil").unwrap());
     }
 }
