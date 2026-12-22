@@ -1,0 +1,25 @@
+# 0x4861F0: the water object's clock step (FUN_004861F0, pc-v10), called only by FUN_00466B80 at 0x466BD1
+# with ECX = the water object [0xD6AF80] and XMM0 = the water clock [0x11759FC] after its add.
+#
+# Listing (checked by hand):
+#   mov eax,[ecx+0xCA8]; add eax,1; xor edx,edx; mov esi,3; div esi   ; edx = (cur_a + 1) % 3
+#   mov eax,[ecx+0xCAC]; add eax,1                                    ; (after the pop below: EAX = cur_b + 1)
+#   movss [ecx+0xCA0],xmm0                                            ; the time = xmm0
+#   mov [ecx+0xCA8],edx                                              ; cur_a = (cur_a + 1) % 3
+#   xor edx,edx; div esi                                              ; edx = (cur_b + 1) % 3
+#   pop esi; mov [ecx+0xCAC],edx                                      ; cur_b = (cur_b + 1) % 3
+#   mov dword [ecx + edx*4 + 0xCB0], 0xFFFF                           ; slot edx of the 3-entry table
+#   ret
+# The object is read and written at +0xCA0..+0xCBC (the buffer is 0xCC0 bytes).
+#
+# Not ported: the two mod-3 cursors (+0xCA8, +0xCAC) and the table (+0xCB0) have no Rust counterpart; the
+# port keeps only the time (lib.rs:104 WaterWorld::advance_waterline_clock). The test covers the time store.
+function: 0x004861F0
+name: water object clock step (FUN_004861F0)
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: this, kind: this, size: 0xCC0}
+  - {name: t, kind: f32, reg: xmm0, min: -10000, max: 10000}
+capture: [this]
+generate: {seed: 3, count: 40, edges: true}
