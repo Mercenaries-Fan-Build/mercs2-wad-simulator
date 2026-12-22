@@ -1,0 +1,28 @@
+# 0x73A000: civilian leave_move. cdecl, no stack argument (pops 0); the node is in edx.
+# Reads: [edx+0x1EC], [edx+0x1F0], [edx+0x1F4] (the T0, T1 and T2 tracks, objects); each track's flags byte (+0x1E),
+#   progress (+8). The constants 1.0 at [0xB9B664] and FADE_RATE at [0xBEAC00] (both equal the image bytes).
+# Writes, per track i (0x73A00B..0x73A02F for T0, 0x73A034..0x73A053 for T1, 0x73A058..0x73A074 for T2):
+#   if flags & 0x08: progress = 1.0 - progress (`subss`, one store); flags &= ~0x08; rate = FADE_RATE.
+# Branches: the fading bit TEST at 0x73A009 / 0x73A03D / 0x73A061, each taken or not. The spec's cases give each track
+#   both states; the generator covers the rest.
+# The fourth track (+0x1F8, T3) is not touched by this function.
+function: 0x0073a000
+name: fn_0073a000_leave_move
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00b9b664, bytes: "0000803f"}
+  - {address: 0x00beac00, bytes: "55555540"}
+args:
+  - {name: edx, kind: in, size: 0x200, reg: edx, fields: [{name: t0, offset: 492, kind: ptr, to: t0}, {name: t1, offset: 496, kind: ptr, to: t1}, {name: t2, offset: 500, kind: ptr, to: t2}]}
+  - {name: t0, kind: heap, size: 0x20, fields: [{name: progress, offset: 8, kind: f32, default: 0.0}, {name: rate, offset: 12, kind: f32, default: 0.0}, {name: flags, offset: 30, kind: u8, default: 0}]}
+  - {name: t1, kind: heap, size: 0x20, fields: [{name: progress, offset: 8, kind: f32, default: 0.0}, {name: rate, offset: 12, kind: f32, default: 0.0}, {name: flags, offset: 30, kind: u8, default: 0}]}
+  - {name: t2, kind: heap, size: 0x20, fields: [{name: progress, offset: 8, kind: f32, default: 0.0}, {name: rate, offset: 12, kind: f32, default: 0.0}, {name: flags, offset: 30, kind: u8, default: 0}]}
+capture: ["out:t0", "out:t1", "out:t2"]
+cases:
+  - {}
+  - {t0: {flags: 8, progress: 0.25}}
+  - {t1: {flags: 8, progress: 0.25}}
+  - {t2: {flags: 8, progress: 0.25}}
+  - {t0: {flags: 8, progress: 0.25}, t1: {flags: 8, progress: 0.75}, t2: {flags: 8, progress: 0.5}}
+generate: {seed: 1, count: 120, edges: true}
