@@ -1,0 +1,20 @@
+name: frame-rate settings defaults, 0x4F4AA0 (FUN_004F4AA0, timestep::FrameRate::default)
+function: 0x004f4aa0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: nothing from the caller; it reads the constants [0xD2D898] (rate), [0xB9C174] (margin_up/margin_down, RATE_FLOOR),
+# [0xB9B664] (wait_down), and writes its own constants: 0 (eax, wait_up), 1 (ecx, min_steps and no_wait), 6 (edx, max_steps
+# and net_max_steps), 2 (mode and net_min_steps), 0 (net_mode, b898 and strict as bytes).
+# Writes the 47 bytes 0x0175186C..0x0175189A, the `[framerate]` settings (`timestep::FrameRate`):
+#   0x175186C mode (2), 0x1751870 net_mode (0), 0x1751874 rate (f32 from [0xD2D898]), 0x1751878 min_steps (1),
+#   0x175187C max_steps (6), 0x1751880 net_min_steps (2), 0x1751884 net_max_steps (6), 0x1751888 margin_up (f32 from
+#   [0xB9C174]), 0x175188C margin_down (same), 0x1751890 wait_down (f32 from [0xB9B664]), 0x1751894 wait_up (0.0),
+#   0x1751898 b898 (0), 0x1751899 no_wait (1), 0x175189A strict (0). Returns nothing (ret, no pop).
+# The pre-state is an input (the global), random per case: the exe must overwrite every byte, whatever was there.
+args:
+  - {name: pre, kind: global, address: 0x0175186C, size: 47}
+capture: ["mem:0x0175186C:47"]
+cases:
+  - {pre: "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+generate: {seed: 5, count: 20}
