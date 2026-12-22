@@ -90,7 +90,7 @@ mod monochrome;
 mod movie;
 pub mod net;
 mod object;
-mod object_filter;
+pub mod object_filter;
 mod object_state;
 mod pg;
 mod pg_world;
