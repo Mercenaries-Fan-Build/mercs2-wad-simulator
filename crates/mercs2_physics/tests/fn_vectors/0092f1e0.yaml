@@ -1,0 +1,25 @@
+name: "Broadphase::set_32bit_offset_and_scale, 0x92F1E0 (FUN_0092f1e0): copies three Vec4 into the 32-bit slots and computes the 16-bit offsets and scale from the AABB span"
+function: 0x0092f1e0
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+# Disassembly (ghidra_disassemble pc-v10, 0x92F1E0..0x92F33C). thiscall, ECX = this; three stack arguments (pointers to 16-byte
+#   Vec4), RET 0xC pops them. Arg1 = offsetLow, arg2 = offsetHigh, arg3 = scale.
+# Copies: arg1 -> this+0x70, arg2 -> this+0x80, arg3 -> this+0x90 (32-bit slots); arg1 -> this+0x40 (offsetLow).
+# Span (x87, 53-bit control word 0x027F): t_k = f32(this+0x30+4k) - f32(this+0x20+4k) for k = 0..3 (max - min).
+# Rounding: this+0x50+4k = f32(offsetLow_k + f32(t_k * f64 [0xB5A928])) for k = 0..3; the constant is 0x3EF0004000000000.
+# Scale: this+0x60+4k = f32(f32(1/t_k) * f64 [0xB5A920]) for k = 0..2; the constant is 65532.0 (checked by ghidra_read_bytes).
+# The w lanes then take 0: this+0x6C (scale w), this+0x4C (offsetLow w), this+0x5C (offsetHigh w), via FST at 0x92F330..0x92F336.
+# Reads: this+0x20..0x3C (min, max), arg buffers. Writes: this+0x40..0x9C only.
+# No imports, no callees, no branches: one straight line. Inputs are finite (the spec draws in +-4000); a zero span gives
+#   1/0 = inf in both the x87 (masked divide-by-zero) and the port (f32 inf), so it is compared bit for bit.
+args:
+  - {name: self, kind: this, size: 0xA0, fields: [{name: mn0, offset: 0x20, kind: f32, min: -4000, max: 4000, edges: none}, {name: mn1, offset: 0x24, kind: f32, min: -4000, max: 4000, edges: none}, {name: mn2, offset: 0x28, kind: f32, min: -4000, max: 4000, edges: none}, {name: mn3, offset: 0x2C, kind: f32, min: -4000, max: 4000, edges: none}, {name: mx0, offset: 0x30, kind: f32, min: -4000, max: 4000, edges: none}, {name: mx1, offset: 0x34, kind: f32, min: -4000, max: 4000, edges: none}, {name: mx2, offset: 0x38, kind: f32, min: -4000, max: 4000, edges: none}, {name: mx3, offset: 0x3C, kind: f32, min: -4000, max: 4000, edges: none}]}
+  - {name: offset_low, kind: in, size: 16, fields: [{name: x0, offset: 0, kind: f32, min: -4000, max: 4000, edges: none}, {name: x1, offset: 4, kind: f32, min: -4000, max: 4000, edges: none}, {name: x2, offset: 8, kind: f32, min: -4000, max: 4000, edges: none}, {name: x3, offset: 12, kind: f32, min: -4000, max: 4000, edges: none}]}
+  - {name: offset_high, kind: in, size: 16, fields: [{name: x0, offset: 0, kind: f32, min: -4000, max: 4000, edges: none}, {name: x1, offset: 4, kind: f32, min: -4000, max: 4000, edges: none}, {name: x2, offset: 8, kind: f32, min: -4000, max: 4000, edges: none}, {name: x3, offset: 12, kind: f32, min: -4000, max: 4000, edges: none}]}
+  - {name: scale, kind: in, size: 16, fields: [{name: x0, offset: 0, kind: f32, min: -4000, max: 4000, edges: none}, {name: x1, offset: 4, kind: f32, min: -4000, max: 4000, edges: none}, {name: x2, offset: 8, kind: f32, min: -4000, max: 4000, edges: none}, {name: x3, offset: 12, kind: f32, min: -4000, max: 4000, edges: none}]}
+capture: ["out:self"]
+cases:
+  - {self: {mn0: 5.0, mn1: 5.0, mn2: 5.0, mn3: 0.0, mx0: 5.0, mx1: 5.0, mx2: 5.0, mx3: 0.0}, offset_low: {x0: 1.0, x1: 2.0, x2: 3.0, x3: 4.0}, offset_high: {x0: 1.0, x1: 2.0, x2: 3.0, x3: 4.0}, scale: {x0: 1.0, x1: 2.0, x2: 3.0, x3: 4.0}}
+  - {self: {mn0: -3000.0, mn1: -1.5, mn2: 0.25, mn3: 7.0, mx0: 3000.0, mx1: 1.5, mx2: 900.0, mx3: -2.0}, offset_low: {x0: -10.0, x1: 20.0, x2: 0.5, x3: 1.0}, offset_high: {x0: 4.0, x1: -4.0, x2: 0.0, x3: 9.0}, scale: {x0: 0.5, x1: -0.25, x2: 3.0, x3: 6.0}}
+generate: {seed: 1, count: 300, edges: false}
