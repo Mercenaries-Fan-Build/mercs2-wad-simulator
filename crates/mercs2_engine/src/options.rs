@@ -1490,6 +1490,19 @@ pub fn ini_set_string(vz_wad: &str, section: &str, key: &str, value: &str) -> Re
     Ok(())
 }
 
+/// `0x0074BBA0` (two callers, `0x847670` and `0x847734` in `0x847550`; the section is its stack argument, the key `ECX`, the
+/// default `EAX`): the text of `[section] key` of `Mercs2.ini`, read into the 0x80-byte buffer `0x00F7EF48`
+/// (`GetPrivateProfileStringA`, `0x74BBBA`) with `default` when the key is not there. Unless the section is `Debug`
+/// (`_stricmp` against `0x00BBAAB8`, `0x74BBC6`) the text read is then written back through the string writer
+/// ([`ini_set_string`], entered at `0x74BA90`), so a missing key is created with its default. Returns the text.
+pub fn ini_get_string(vz_wad: &str, section: &str, key: &str, default: &str) -> Result<String, String> {
+    let text = profile_string(vz_wad, section, key, default)?;
+    if !section.eq_ignore_ascii_case("Debug") {
+        ini_set_string(vz_wad, section, key, &text)?;
+    }
+    Ok(text)
+}
+
 fn volume(category: &'static str, value: i32) -> Effect {
     Effect::CategoryVolume { category, volume: value as f32 * 0.01 }
 }
