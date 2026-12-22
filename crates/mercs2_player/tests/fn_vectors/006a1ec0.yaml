@@ -1,0 +1,72 @@
+# FUN_006A1EC0 (pc-v10, 0x6A1EC0..0x6A1FE1, 292 bytes): `Player.SetPDAMapMode`'s work: make or free the PDA map-mode object at player+0x1A8. The
+# port's items are `mercs2_player::pda::engage_map_mode` and `disengage_map_mode` (the existence rule, `PdaMapMode::exists`).
+#
+# Convention: stdcall, eax = the player, six stack arguments `RET 0x18`: on (a byte), centre (a pointer to three floats or NULL), radius
+# (a pointer to a float or NULL), zoom below (a float by value), zoom above (a float by value), minigame (a byte).
+#
+# PROVEN from the disassembly (ghidra_disassemble 0x6A1EC0):
+#   0x6A1ECA  on == 0 -> 0x6A1FB9: edi = [player+0x1A8]; zero -> return. Else call 0x6A9310 (edi = the object), then 0x6A05B0 (ecx = player, the
+#             object pushed), then [player+0x1A8] := 0.
+#   0x6A1ED7  on != 0 and [player+0x1A8] != 0 -> return, nothing written.
+#   0x6A1EE3  on != 0 and none: 0x84AC20 (size 0x50, flag 1) makes the object (vtable 0xBCE680, +0xC, +0x10 := 0, +0x18..0x20 from 0x11766F0, +0x24 := 0,
+#             +0x4A := 0); [player+0x1A8] := it (also when the allocator gave 0); call 0x6A0570; centre non-NULL -> call 0x6A92C0 (ecx = centre, eax =
+#             the object); radius non-NULL -> [obj+0x24] := *radius, then with [obj+0xC] != 0 two floats at [[obj+0xC]+0x634/0x638]; [obj+0xC] != 0 ->
+#             zoom below/above at [[obj+0xC]+0x63C/0x640]; [obj+0x4A] := the minigame byte.
+# Callees 0x6A0570, 0x6A05B0, 0x6A9310 and 0x6A92C0 are not ported: stubs that record each call. [obj+0xC] stays 0 (0x6A0570 is a stub), so the zoom and
+# radius-squared stores of the widget block are not reached: not compared. The object is the bump allocator's first block (0x0C000000, 0x50 bytes),
+# captured whole: +0x24 is the radius and +0x4A the minigame byte.
+#
+# Branches: on == 0 with the object (case 1) and without (case 2); on != 0 with the object (case 3); on != 0 without, centre and radius both given (case 4),
+# centre NULL (case 5), radius NULL (case 6), the allocator is a bump allocator that does not fail.
+function: 0x006a1ec0
+name: fn_006a1ec0
+convention: stdcall
+pops: 24
+fpu_cw: 0x027F
+imports: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0", pops: 0}
+stubs:
+  - name: make_ready
+    convention: cdecl
+    args: []
+    returns: 0
+    at: 0x006a0570
+  - name: set_centre
+    convention: cdecl
+    args: [{name: centre, reg: ecx, bytes: 12}, {name: obj, reg: eax}]
+    returns: 0
+    at: 0x006a92c0
+  - name: pre_free
+    convention: cdecl
+    args: [{name: obj, reg: edi}]
+    returns: 0
+    at: 0x006a9310
+  - name: free_obj
+    convention: thiscall
+    args: [{name: player}, {name: obj}]
+    returns: 0
+    at: 0x006a05b0
+args:
+  - name: player
+    kind: inout
+    reg: eax
+    size: 0x1d0
+    fields:
+      - {name: obj, offset: 0x1a8, kind: int, min: 0, max: 0, default: 0}
+  - {name: on, kind: int, min: 0, max: 2, edges: bounded}
+  - {name: centre, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -5, max: 5}, {name: y, offset: 4, kind: f32, min: -5, max: 5}, {name: z, offset: 8, kind: f32, min: -5, max: 5}]}
+  - {name: radius, kind: in, size: 4, fields: [{name: r, offset: 0, kind: f32, min: 1, max: 9}]}
+  - {name: zb, kind: f32, min: 0, max: 3}
+  - {name: za, kind: f32, min: 0, max: 3}
+  - {name: mini, kind: int, min: 0, max: 255, edges: bounded}
+capture: ["out:player", "calls", "mem:0x0C000000:80"]
+cases:
+  - {on: 0, player: {obj: 0}}
+  - {on: 0, player: {obj: 0x0D100000}}
+  - {on: 1, player: {obj: 0x0D100000}}
+  - {on: 1, player: {obj: 0}}
+  - {on: 2, player: {obj: 0}, centre: null}
+  - {on: 1, player: {obj: 0}, radius: null, mini: 7}
