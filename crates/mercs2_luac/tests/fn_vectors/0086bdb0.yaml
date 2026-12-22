@@ -1,0 +1,92 @@
+# FUN_0086BDB0 (pc-v10, 0x86BDB0..0x86BE9A): `luaX_setinput` (llex.c:140). Convention (PROVEN, disassembly): ESI = LexState*, EAX = ZIO*, EDX = source
+# (TString*), stack argument L ([ebp+8]), `ret` pops 0. LexState (32-bit): current +0, linenumber +4, lastline +8, t +0xC, lookahead.token +0x14,
+# fs +0x1C, L +0x20, z +0x24, buff +0x28 (Mbuffer*), source +0x2C, decpoint +0x30 (byte).
+# Body: z, linenumber = 1, lastline = 1, decpoint = '.', L, lookahead.token = 0x11F (TK_EOS), fs = 0, source (the writes in that order);
+# luaZ_resizebuffer(L, buff, 0x20) inlined: frealloc(ud, buffer, buffsize, 0x20, "D:\...\llex.c" (0xBEA168), 0) through G (= [L+0x10]) + 0xC (here
+# the stub `alloc`, 0x5000), NULL -> luaD_throw(L, 4) (0x868010, stubbed, not run here), G.totalbytes (+0x44) += 0x20 - buffsize, buffer = the result,
+# buffsize = 0x20; then next(ls) = zgetc inline: z.n-- > 0 -> current = *p++; else the reader (the exe's getS 0x860220, as in 0086b380.yaml):
+# NULL / size 0 -> current = -1, else n = size - 1, p = buff + 1, current = the byte.
+# Cases: a chunk already in the ZIO (n 3); n 0 with a 4-byte chunk; n 0 and an empty reader (EOZ); an existing 0x40-byte buffer.
+function: 0x0086bdb0
+name: fn_0086bdb0
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: alloc
+    convention: cdecl
+    args: [{name: ud}, {name: ptr}, {name: osize}, {name: nsize}, {name: file}, {name: line}]
+    returns: 0x5000
+args:
+  - name: ls
+    kind: inout
+    size: 0x34
+    reg: esi
+    fields:
+      - {name: current, offset: 0, kind: int, default: 0xCCCCCCCC, edges: none}
+      - {name: linenumber, offset: 4, kind: int, default: 0xCCCCCCCC, edges: none}
+      - {name: lastline, offset: 8, kind: int, default: 0xCCCCCCCC, edges: none}
+      - {name: lookahead, offset: 0x14, kind: int, default: 0xCCCCCCCC, edges: none}
+      - {name: fs, offset: 0x1c, kind: int, default: 0xCCCCCCCC, edges: none}
+      - {name: L, offset: 0x20, kind: int, default: 0xCCCCCCCC, edges: none}
+      - {name: z, offset: 0x24, kind: int, default: 0xCCCCCCCC, edges: none}
+      - {name: buff, offset: 0x28, kind: ptr, to: mbuf}
+      - {name: source, offset: 0x2c, kind: int, default: 0xCCCCCCCC, edges: none}
+      - {name: decpoint, offset: 0x30, kind: u8, default: 0x41, edges: none}
+  - name: zio
+    kind: inout
+    size: 0x18
+    reg: eax
+    fields:
+      - {name: self, offset: 0x14, kind: ptr, to: zio}
+      - {name: n, offset: 0, kind: int, default: 3, edges: none}
+      - {name: p, offset: 4, kind: ptr, to: buf1}
+      - {name: reader, offset: 8, kind: int, default: 0x860220, edges: none}
+      - {name: data, offset: 0xc, kind: ptr, to: ud}
+      - {name: L, offset: 0x10, kind: int, default: 0x1234, edges: none}
+  - {name: source, kind: int, reg: edx, default: 0x7777, edges: none}
+  - name: L
+    kind: in
+    size: 0x20
+    fields:
+      - {name: g, offset: 0x10, kind: ptr, to: g}
+      - {name: self, offset: 0x14, kind: ptr, to: L}
+  - name: mbuf
+    kind: inout
+    size: 12
+    fields:
+      - {name: buffer, offset: 0, kind: int, default: 0, edges: none}
+      - {name: n, offset: 4, kind: int, default: 0, edges: none}
+      - {name: buffsize, offset: 8, kind: int, default: 0, edges: none}
+  - name: g
+    kind: inout
+    size: 0x50
+    fields:
+      - {name: alloc, offset: 0xc, kind: stub, to: alloc}
+      - {name: ud, offset: 0x10, kind: int, default: 0x4444, edges: none}
+      - {name: total, offset: 0x44, kind: int, default: 1000, edges: none}
+  - name: ud
+    kind: heap
+    size: 8
+    fields:
+      - {name: buff, offset: 0, kind: ptr, to: buf2}
+      - {name: size, offset: 4, kind: int, default: 4, edges: none}
+  - name: buf1
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: w0, offset: 0, kind: int, default: 0x0d0c0b0a, edges: none}
+      - {name: w1, offset: 4, kind: int, default: 0x11100f0e, edges: none}
+  - name: buf2
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: w0, offset: 0, kind: int, default: 0xff332211, edges: none}
+      - {name: w1, offset: 4, kind: int, default: 0x88776655, edges: none}
+capture: [eax, "out:ls", "out:zio", "out:mbuf", "out:g", "out:ud", calls]
+cases:
+  - {}
+  - {zio: {n: 0}}
+  - {zio: {n: 0}, ud: {size: 0}}
+  - {mbuf: {buffer: 0x7000, buffsize: 0x40}}
+  - {zio: {n: 0}, ud: {size: 1}, mbuf: {buffer: 0x7000, buffsize: 0x20}}
+  - {zio: {n: 0}, buf2: {w0: 0x332211ff}}
