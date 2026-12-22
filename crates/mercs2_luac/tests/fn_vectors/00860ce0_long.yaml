@@ -1,0 +1,37 @@
+# FUN_00860CE0 `luaB_next` called with THREE arguments (top = base + 24): lua_settop(L, 2) drops the third (top = base + 16, the
+# `mov [esi+8],eax` at 0x860D42 with the fill loop skipped), then luaH_next (stub, answers 0) -> return 1. See 00860ce0_end.yaml.
+function: 0x00860ce0
+name: fn_00860ce0_long
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: typerror
+    convention: cdecl
+    args: [{name: L, reg: eax}, {name: narg, reg: edi}, {name: tname, bytes: 8}]
+    returns: 0
+    at: 0x0085f050
+  - name: next
+    convention: cdecl
+    args: [{name: L, reg: eax}, {name: key, reg: ecx}, {name: t, reg: edi}]
+    returns: 0
+    at: 0x00868f30
+args:
+  - name: L
+    kind: inout
+    size: 0x80
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x18}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+  - name: stk
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: v0, offset: 0, kind: int, default: 0x0e00a000, edges: none}
+      - {name: t0, offset: 4, kind: int, default: 5, edges: none}
+      - {name: v1, offset: 8, kind: int, default: 0, edges: none}
+      - {name: t1, offset: 12, kind: int, default: 0, edges: none}
+      - {name: v2, offset: 16, kind: int, default: 0x5678, edges: none}
+      - {name: t2, offset: 20, kind: int, default: 3, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {}
