@@ -349,6 +349,11 @@ mod fn_vectors_agent2 {
             let mut mgr = Recorder { answer: 0, added: Vec::new(), removed: Vec::new() };
             instance.cleanup(&mut mgr);
             let mut fail = |what: String| bad.push(format!("case {}: {what}", c.index));
+            // the clean-up writes only the id (`+0xC`) and calls the stubs: the first words of the sink (`+0`..`+8`) and of the
+            // object (`+0`, the vtable pointer and `+4`) are as they were
+            if sink_out[..8] != sink_in[..8] || c.outputs[1][..8] != c.inputs[4][..8] {
+                fail("the exe changed the sink's or the object's first two words".to_string());
+            }
             if dtor_calls != 1 || word(sink_out, 0x40) != 1 {
                 fail(format!("exe destructor calls {dtor_calls} with {:#x}, not one with 1", word(sink_out, 0x40)));
             }
