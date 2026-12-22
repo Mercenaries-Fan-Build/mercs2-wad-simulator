@@ -223,7 +223,7 @@ use support::{bare_host, build_tree, call, lua_args, word_at, Table3};
 enum FlashVerb {
     /// `0x5BA9F0` / `0x5BAAB0`: the byte is written; the port's `playing` is its negation.
     Writes,
-    /// `0x5BAB70`: the byte is not written (the callee `0x61BFE0` only restarts the player); the port also sets `playing`.
+    /// `0x5BAB70`: the byte is not written (the callee `0x61BFE0` only restarts the player); the port leaves `playing` alone.
     RestartKeepsByte,
 }
 
@@ -256,7 +256,7 @@ fn run_flash_verb(file: &str, function: &str, binding: &str, verb: FlashVerb) {
                 FlashVerb::Writes => assert_eq!(f.playing, !exe_paused, "paused byte vs playing, case {}", c.index),
                 FlashVerb::RestartKeepsByte => {
                     assert_eq!(exe_paused, word_at(w1, 0x1D4) & 0xFF != 0, "the exe leaves +0x1D4 alone, case {}", c.index);
-                    assert!(f.playing, "the port sets playing on a restart, case {}", c.index);
+                    assert_eq!(f.playing, !exe_paused, "the port leaves playing alone, case {}", c.index);
                 }
             }
         } else {
@@ -279,7 +279,7 @@ fn fn_005baab0_play_flash() {
 }
 
 /// `0x005BAB70` `_GuiInternal.RestartFlash`: the player restart (callee `0x61BFE0`, nothing to write with no player);
-/// returned values compared, the port's extra `playing = true` pinned as a known difference.
+/// returned values and the untouched pause byte compared.
 #[test]
 fn fn_005bab70_restart_flash() {
     run_flash_verb(include_str!("fn_vectors/005bab70.vec"), "0x005bab70", "RestartFlash", FlashVerb::RestartKeepsByte);
@@ -470,4 +470,50 @@ fn fn_005ba430_minimap_delete() {
             assert_eq!(!in_place, block_deleted, "widget for id {id} deleted, case {} (target {is_target})", c.index);
         }
     }
+}
+
+/// One Flash stick binding: `x_off`, `y_off` and `flag_off` are the widget words the exe stores (left `0x4A4`, `0x4A8`,
+/// `0x4B4`; right `0x4AC`, `0x4B0`, `0x4B5`); the port queues `FlashRequest::Analog` instead. For every case: the pushed
+/// values agree, the exe set its flag byte exactly when the port queued one request, and the queued numbers are the words
+/// the exe stored. Inputs of a case: L, ci, stk, objA, mgr, arr, w1, w2; outputs: eax, L, stk, w1, w2.
+fn run_analog(file: &str, function: &str, binding: &str, right: bool, offsets: (usize, usize, usize)) {
+    let (x_off, y_off, flag_off) = offsets;
+    let v = support::load(file, function);
+    let (sh, host) = bare_host();
+    for c in support::returned(&v) {
+        let (l_in, stk_in, mgr, w1, w2) = (&c.inputs[0], &c.inputs[2], &c.inputs[4], &c.inputs[6], &c.inputs[7]);
+        let stk_base = word_at(l_in, 12);
+        let table = Table3 { cap: word_at(mgr, 0x4C), blocks: [w1, w2] };
+        let ids = build_tree(&host, &table, |_, _| {});
+        let out = call(&sh, binding, lua_args(stk_in, 3, &ids));
+        let exe = support::exe_pushes(word_at(&c.outputs[0], 0), l_in, &c.outputs[1], &c.outputs[2], stk_base);
+        support::assert_pushes(&out, &exe, c.index);
+        assert_eq!(&c.outputs[4][..], w2, "the second block is never written, case {}", c.index);
+        let queued = host.borrow_mut().tree.take_flash_requests();
+        let exe_wrote = c.outputs[3][flag_off] != 0;
+        assert_eq!(w1[flag_off], 0, "the spec starts with the flag clear");
+        assert_eq!(queued.len(), usize::from(exe_wrote), "one request exactly when the exe stored, case {}", c.index);
+        if let Some((_, req)) = queued.first() {
+            match req {
+                mercs2_ui::FlashRequest::Analog { right: r, x, y } => {
+                    assert_eq!(*r, right, "stick, case {}", c.index);
+                    assert_eq!(x.to_bits(), word_at(&c.outputs[3], x_off), "x word, case {}", c.index);
+                    assert_eq!(y.to_bits(), word_at(&c.outputs[3], y_off), "y word, case {}", c.index);
+                }
+                _ => panic!("another request, case {}", c.index),
+            }
+        }
+    }
+}
+
+/// `0x005BAD50` `_GuiInternal.SendFlashLeftAnalogInput`.
+#[test]
+fn fn_005bad50_send_flash_left_analog_input() {
+    run_analog(include_str!("fn_vectors/005bad50.vec"), "0x005bad50", "SendFlashLeftAnalogInput", false, (0x4A4, 0x4A8, 0x4B4));
+}
+
+/// `0x005BAE70` `_GuiInternal.SendFlashRightAnalogInput`.
+#[test]
+fn fn_005bae70_send_flash_right_analog_input() {
+    run_analog(include_str!("fn_vectors/005bae70.vec"), "0x005bae70", "SendFlashRightAnalogInput", true, (0x4AC, 0x4B0, 0x4B5));
 }
