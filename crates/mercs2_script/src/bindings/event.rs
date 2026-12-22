@@ -1067,17 +1067,35 @@ pub fn tow_mask_of_hash(hash: u32) -> u32 {
     2 + u32::from(hash != TOW_WORD_DETACH)
 }
 
-/// The test of an `Event.Player` registration (`0x5F47D0`, vtable `0xBBB504`) from what its two filters answer: the
-/// filter at `+0x24` on the message's second word, then the filter at `+0x20` on its first.
-pub fn pair_matches(second_passes: bool, first_passes: bool) -> bool {
-    second_passes && first_passes
+/// One of the two filter fields of a pair registration's record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterSlot {
+    /// Record `+0x20`.
+    At20,
+    /// Record `+0x24`.
+    At24,
 }
 
-/// The test of an `Event.ObjectWinched` registration (`0x5F2070`) and of an `Event.ObjectTowed` registration (`0x5F2170`,
-/// the same code): both filters pass ([`pair_matches`]) and the registration's mask (`+0x28`) shares a bit with the
-/// message's third word (1 attach, 2 detach).
-pub fn winch_matches(mask: u32, kind: u32, second_passes: bool, first_passes: bool) -> bool {
-    pair_matches(second_passes, first_passes) && mask & kind != 0
+/// The test of an `Event.Player` registration (`0x5F47D0`, vtable `0xBBB504`): the filter at `+0x24` on the message's word 1
+/// (`0x5F47D6`, `0x5F47DC`), then the filter at `+0x20` on word 0 (`0x5F47EE`, `0x5F47F0`). `filter(slot, word index)` is
+/// the answer of `0x5F8390` for that slot's filter on that message word.
+pub fn pair_matches(mut filter: impl FnMut(FilterSlot, usize) -> bool) -> bool {
+    filter(FilterSlot::At24, 1) && filter(FilterSlot::At20, 0)
+}
+
+/// The test of an `Event.ObjectWinched` registration (`0x5F2070`): the filter at `+0x24` on message word 1 (`0x5F2076`,
+/// `0x5F207C`), then the filter at `+0x20` on word 0 (`0x5F2090`, `0x5F2092`), then the registration's mask (`+0x28`) shares
+/// a bit with the message's word 2 (1 attach, 2 detach). The parse `0x5F1FC0` reads argument 1 into `+0x24`.
+pub fn winch_matches(mask: u32, kind: u32, filter: impl FnMut(FilterSlot, usize) -> bool) -> bool {
+    pair_matches(filter) && mask & kind != 0
+}
+
+/// The test of an `Event.ObjectTowed` registration (`0x5F2170`): the filter at `+0x20` on message word 1 (`0x5F2176`,
+/// `0x5F217C`), then the filter at `+0x24` on word 0 (`0x5F2190`, `0x5F2192`), then the mask (`+0x28`) against word 2. The
+/// parse `0x5F20E0` reads argument 1 into `+0x20` (`0x5F20E8`) and argument 2 into `+0x24` (`0x5F2103`), so argument 1 is
+/// tested on word 1: the reverse of `0x5F2070`.
+pub fn tow_matches(mask: u32, kind: u32, mut filter: impl FnMut(FilterSlot, usize) -> bool) -> bool {
+    filter(FilterSlot::At20, 1) && filter(FilterSlot::At24, 0) && mask & kind != 0
 }
 
 /// The test of an `Event.ObjectHealthLessThan` registration (`0x5F14A0`, vtable `0xBBB3BC`): the message's first word is
@@ -1111,8 +1129,8 @@ fn name_hash_arg(params: &Table, index: usize) -> LuaResult<Option<u32>> {
 enum Rec {
     /// `Event.AnimationEvent` (parse `0x5F4AB0`): `+0x20` the subject (0 = any), `+0x24` the event name's hash.
     Animation { subject: u32, event: u32 },
-    /// `Event.ObjectTowed` (parse `0x5F20E0`): `first` the first argument (`+0x20`, tested on message word 0), `second`
-    /// the second (`+0x24`, message word 1), `mask` `+0x28`. A guid that is 0 or absent is any.
+    /// `Event.ObjectTowed` (parse `0x5F20E0`): `first` the first argument (`+0x20`, tested on message word 1 by `0x5F2170`),
+    /// `second` the second (`+0x24`, message word 0), `mask` `+0x28`. A guid that is 0 or absent is any.
     Towed { first: Option<u64>, second: Option<u64>, mask: u32 },
     /// `Event.ObjectHealthLessThan` (parse `0x5F1410`): `+0x24` the guid, `+0x20` the threshold.
     HealthLessThan { guid: u32, threshold: f32 },
@@ -1206,22 +1224,22 @@ fn read_death_filters(params: &Table, host: &SharedHost) -> LuaResult<Option<[Op
 /// Whether a death record passes a registration's filters (test `0x005F1960`): slot k tests candidate k, the victim
 /// for the first, `word4` for the second, `word8` for the third, and every present slot must pass.
 fn death_filters_pass(host: &SharedHost, reg: &mut EventReg, candidates: [u64; 3]) -> bool {
-    for (k, slot) in reg.death_filters.iter().enumerate() {
-        let Some(f) = slot else { continue };
-        let h = host.borrow();
-        if !h.object_filter_live(f.handle) {
-            drop(h);
-            if !reg.death_logged {
-                reg.death_logged = true;
-                eprintln!("[ObjectDeath] filter handle {} was freed while its registration is live: it matches nothing", f.handle);
-            }
-            return false;
+    (0..3).all(|k| death_slot_passes(host, reg, k, candidates[k]))
+}
+
+/// One slot of [`death_filters_pass`]: slot `k` on `candidate`; an empty slot passes.
+fn death_slot_passes(host: &SharedHost, reg: &mut EventReg, k: usize, candidate: u64) -> bool {
+    let Some(f) = reg.death_filters[k] else { return true };
+    let h = host.borrow();
+    if !h.object_filter_live(f.handle) {
+        drop(h);
+        if !reg.death_logged {
+            reg.death_logged = true;
+            eprintln!("[ObjectDeath] filter handle {} was freed while its registration is live: it matches nothing", f.handle);
         }
-        if !h.object_filter_eval(f.handle, candidates[k]) {
-            return false;
-        }
+        return false;
     }
-    true
+    h.object_filter_eval(f.handle, candidate)
 }
 
 /// Remove a registration and free the filters it owns (a filter the script passed stays).
@@ -1420,10 +1438,18 @@ fn make(
         (None, None, None, None, None, None)
     } else if kind == KIND_PLAYER {
         // params = { filter, filter } — the parse `0x5F4790`: two filters (`0x5A00A0`), the first into `+0x20` (tested on
-        // message word 0), the second into `+0x24` (word 1). A script's later arguments (`"Enter"`) are not read.
+        // message word 0), the second into `+0x24` (word 1), both required. A script's later arguments (`"Enter"`) are not read.
         let Some(first) = death_filter(&params, 1, host)? else { return Ok(None) };
+        // Both reads must answer 1 or more (`0x5F47A6`, `0x5F47BE`): a second filter that does not read makes the parse
+        // false, so `Create` answers nil.
+        let Some(second) = death_filter(&params, 2, host)? else {
+            if first.owned {
+                host.borrow_mut().object_filter_gc(first.handle);
+            }
+            return Ok(None);
+        };
         death_filters[0] = Some(first);
-        death_filters[1] = death_filter(&params, 2, host)?;
+        death_filters[1] = Some(second);
         (None, None, None, None, None, None)
     } else if GuiEvent::of_kind(kind).is_some() {
         // params = { uOwnerGuid } (`mrxguibase.lua:533`): the character the checker watches.
@@ -2410,7 +2436,14 @@ pub fn fire_object_winched(lua: &Lua, owner: u64, cargo: u64, kind: u32) -> LuaR
         .filter(|(_, r)| {
             r.kind == KIND_OBJECT_WINCHED
                 && r.winched.is_some_and(|(o, mask)| {
-                    winch_matches(mask, kind, r.subject.is_none_or(|s| s == cargo), o.is_none_or(|o| o == owner))
+                    // Message word 0 is the owner, word 1 the cargo; the cargo filter is the one at `+0x24`.
+                    winch_matches(mask, kind, |slot, word| {
+                        let w = [owner, cargo][word];
+                        match slot {
+                            FilterSlot::At24 => r.subject.is_none_or(|s| s == w),
+                            FilterSlot::At20 => o.is_none_or(|o| o == w),
+                        }
+                    })
                 })
         })
         .map(|(h, r)| (*h, r.callback.clone(), r.cbargs.clone(), r.persistent))
@@ -2468,18 +2501,31 @@ pub fn fire_animation_event(lua: &Lua, subject: u32, event: u32) -> LuaResult<us
 }
 
 /// Fire every `ObjectTowed` handler whose test `0x5F2170` accepts the message `[word0, word1, kind]` (1 attach, 2
-/// detach). A registration's guid of 0 or none is any. The handler gets its own arguments only.
+/// detach): the registration's first argument is tested on `word1`, its second on `word0`. A registration's guid of 0 or
+/// none is any. The handler gets its own arguments only.
 pub fn fire_object_towed(lua: &Lua, word0: u64, word1: u64, kind: u32) -> LuaResult<usize> {
     fire_kind(lua, KIND_OBJECT_TOWED, "Event.ObjectTowed", |r, _| {
         matches!(r.rec, Some(Rec::Towed { first, second, mask })
-            if winch_matches(mask, kind, second.is_none_or(|s| s == word1), first.is_none_or(|f| f == word0)))
+            if tow_matches(mask, kind, |slot, word| {
+                let w = [word0, word1][word];
+                match slot {
+                    FilterSlot::At20 => first.is_none_or(|f| f == w),
+                    FilterSlot::At24 => second.is_none_or(|s| s == w),
+                }
+            }))
     })
 }
 
 /// Fire every `Event.Player` handler whose test `0x5F47D0` accepts the message `[word0, word1]`: the filter at `+0x24`
 /// on `word1`, then the filter at `+0x20` on `word0`. The handler gets its own arguments only.
 pub fn fire_player_event(lua: &Lua, word0: u64, word1: u64) -> LuaResult<usize> {
-    fire_kind(lua, KIND_PLAYER, "Event.Player", |r, host| death_filters_pass(host, r, [word0, word1, 0]))
+    fire_kind(lua, KIND_PLAYER, "Event.Player", |r, host| {
+        pair_matches(|slot, word| {
+            // `death_filters[0]` is the filter at `+0x20`, `[1]` the one at `+0x24`.
+            let k = usize::from(slot == FilterSlot::At24);
+            death_slot_passes(host, r, k, [word0, word1][word])
+        })
+    })
 }
 
 /// The per-tick walk's test of every `HumanAnimationNearlyCompleted` registration (`0x5F4E20`): the exe finds the
@@ -2958,5 +3004,8 @@ mod fn_vectors_script_event {
         let (mgr, got) = register(KIND_PLAYER, |_| Some(vec![guid(0x4000_0010), guid(0x4000_0020)])).expect("two guids");
         assert!(got);
         assert_eq!(only_reg(&mgr).0, KIND_PLAYER);
+        // The second filter is required (`0x5F47BE`, `0x5F47C2`: the answer is its read's `>= 1`); read, not in the vectors.
+        let (_, one) = register(KIND_PLAYER, |_| Some(vec![guid(0x4000_0010)])).expect("one guid");
+        assert!(!one);
     }
 }
