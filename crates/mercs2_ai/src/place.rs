@@ -334,6 +334,12 @@ pub struct Place {
     flags: u32,
     /// `+0x10..+0x5C` and `+0x5C` bit 0: the place behind something he has.
     cover: Option<Cover>,
+    /// `+0x10`: the first vector of the cover record, which stays when the bit of `cover` is cleared (`0x55F71B` clears the
+    /// bit only); GoTo's enter (`0x55F080`) and Dive's (`0x55F6E5`) read it. A search that finds a place writes it.
+    cover_at: Vec3,
+    /// `+0xE0`: what Throw's run finds for him to throw (`0x5605DB`; the lookup `0x5857E0` of his guid in the table
+    /// `0x17BF3D8`, its `+0x1C`); 0 is none. Throw's enter and leave clear it.
+    grenade: u32,
     search: Search,
     /// `+0xB0`: no new search while this is above 0.
     search_wait: f32,
@@ -473,6 +479,8 @@ impl Default for Place {
             asked: false,
             flags: 0,
             cover: None,
+            cover_at: Vec3::ZERO,
+            grenade: 0,
             search: Search::None,
             search_wait: 0.0,
             look: 0.0,
@@ -523,6 +531,7 @@ impl Place {
     /// throw and aside waits, the lob, the places given up or the weapon.
     fn init(&mut self) {
         self.cover = None;
+        self.grenade = 0;
         self.at = START_AT;
         self.speed = START_SPEED;
         (self.state, self.then) = (State::None, State::None);
@@ -615,6 +624,57 @@ impl Place {
     /// `0x55FCE0`, the leave of every state that has no more to do, and the enter of [`State::Lost`].
     fn here(&mut self, own: &Own) {
         self.at = own.pos;
+    }
+
+    /// `0x55F070`, the enter of [`State::GoTo`]: he goes to the place the record's `+0x10` holds, at the speed of a fight,
+    /// whether or not he has the place (the bit of `cover`); then the call `0x56AF60` (hash `0xA2097691`).
+    fn enter_goto(&mut self, own: &Own, world: &mut dyn MindWorld) {
+        self.at = self.cover_at;
+        // `0x55F0A8`
+        world.unported("his call as he goes to his place", 0x55_F0A8);
+        self.speed = own.speeds.fight;
+    }
+
+    /// `0x55F6B0`, the enter of [`State::Dive`]: the place of the record's `+0x10` is given up whether or not he has it
+    /// (`0x5612E0`, [`Self::give_up`], for [`DIVED_FOR`]).
+    fn enter_dive(&mut self, own: &Own) {
+        self.flags &= !flag::DIVE;
+        self.at = own.pos;
+        self.flags &= !flag::FIRES;
+        self.give_up(self.cover_at, DIVED_FOR);
+    }
+
+    /// `0x55F7F0`, the leave of [`State::Popup`]: the event that takes him out of cover (`0x56AA70`, `0xE2BC1DDE`).
+    fn leave_popup(&mut self, own: &Own, out: &mut Vec<Command>) {
+        self.at = own.pos;
+        out.push(Command::Act(event::EXIT_COVER));
+    }
+
+    /// `0x560400`, the enter of [`State::Throw`]: nothing thrown or found yet, the wait of everybody before the next (the
+    /// game's generator, twice, into `0x1175E0C`), the call `0x56AF60` (`0xCA1B7457`, `0x560499`) and, with something to
+    /// throw (`+0x4EC`), `0x51DFA0` (`0x5604B9`).
+    fn enter_throw(&mut self, own: &Own, world: &mut dyn MindWorld) {
+        self.flags &= !flag::THROW;
+        self.grenade = 0;
+        *world.throw_wait() = world.unit() * ALL_BEGUN;
+        self.throwing = Throwing::Begins;
+        world.unported("his call before a grenade", 0x56_0499);
+        if own.thrown.is_some() {
+            world.unported("what he does with the grenade he has", 0x56_04B9);
+        }
+    }
+
+    /// `0x5604D0`, the leave of [`State::Throw`]: what he has found is let go, the throw is made (`0x56AE00` with the
+    /// direction and the speed of the lob), and the lob's direction and speed are zeroed; it does not write `at`. It writes
+    /// `+0xA4` as 1, which the change of state zeroes straight after.
+    fn leave_throw(&mut self, own: &Own, out: &mut Vec<Command>) {
+        self.grenade = 0;
+        self.throwing = Throwing::Grabs;
+        if let Some(t) = own.thrown {
+            out.push(Command::Throw { weapon: t.weapon, dir: self.lob.dir, speed: self.lob.speed });
+        }
+        self.lob.speed = 0.0;
+        self.lob.dir = START_AT;
     }
 
     /// `0x560880`, the enter of [`State::StepAside`].
@@ -730,17 +790,8 @@ impl Place {
             State::Choose => self.leave_choose(own),
             State::Stand | State::Kneel => self.leave_stand(own),
             State::Dive => self.leave_dive(own),
-            State::Popup => {
-                self.here(own);
-                out.push(Command::Act(event::EXIT_COVER));
-            }
-            State::Throw => {
-                self.here(own);
-                if let Some(t) = own.thrown {
-                    out.push(Command::Throw { weapon: t.weapon, dir: self.lob.dir, speed: self.lob.speed });
-                }
-                self.lob = Lob::default();
-            }
+            State::Popup => self.leave_popup(own, out),
+            State::Throw => self.leave_throw(own, out),
             State::GoTo | State::Behind | State::StepOut | State::Outside | State::StepIn | State::Lost | State::Prone => self.here(own),
         }
         (self.state, self.then) = (state, then);
@@ -750,34 +801,19 @@ impl Place {
         // the enter of the new one (`0x5616B0`), the table's first word
         match state {
             State::None => {}
-            State::GoTo => {
-                self.at = self.cover.map_or(own.pos, |c| c.at);
-                self.speed = own.speeds.fight;
-                // `0x55F0A8`: `0x56AF60` with the hash `0xA2097691`
-                world.unported("his call as he goes to his place", 0x55_F0A8);
-            }
+            State::GoTo => self.enter_goto(own, world),
             State::Behind => self.enter_behind(own),
             State::Lost => self.here(own),
             State::StepOut => self.enter_step_out(own),
             State::StepIn => self.enter_step_in(own),
             State::Outside => self.enter_outside(own),
-            State::Dive => {
-                (self.at, self.flags) = (own.pos, self.flags & !(flag::FIRES | flag::DIVE));
-                if let Some(c) = self.cover {
-                    self.give_up(c.at, DIVED_FOR);
-                }
-            }
+            State::Dive => self.enter_dive(own),
             State::Popup => self.enter_popup(own),
             State::Choose => self.enter_choose(own, world),
             State::Stand => self.enter_stand(own),
             State::Kneel => self.enter_kneel(own),
             State::Prone => self.enter_prone(own),
-            State::Throw => {
-                self.flags &= !flag::THROW;
-                self.throwing = Throwing::Begins;
-                *world.throw_wait() = world.unit() * ALL_BEGUN;
-                world.unported("his call before a grenade", 0x56_0494);
-            }
+            State::Throw => self.enter_throw(own, world),
             State::StepAside => self.enter_step_aside(),
         }
     }
@@ -819,6 +855,9 @@ impl Place {
             Search::Done(found) => {
                 self.search_wait = SEARCH_EVERY;
                 self.cover = found.or(self.cover);
+                if let Some(c) = found {
+                    self.cover_at = c.at;
+                }
                 return found.is_some();
             }
             Search::None if self.cover.is_none() && self.search_wait <= 0.0 && !own.behavior.no_cover => {
@@ -831,17 +870,30 @@ impl Place {
         false
     }
 
-    /// `0x5611xx` (x360 `FUN_822C8370`): a place he does not take again for some time.
+    /// `0x5612E0` (x360 `FUN_822C8370`): a place he does not take again for some time. Of the four rows with a time left
+    /// the nearest to `at` (x and z only) is found by `comiss`, which is false for a NaN, and a row of the first four whose
+    /// time is not above 0 is the free one (`0x5612E0..0x56148D`).
     fn give_up(&mut self, at: Vec3, time: f32) {
-        let far = |g: &(Vec3, f32)| (g.0 - at).with_y(0.0).length_squared();
-        let near = (0..4).filter(|&i| self.given_up[i].1 > 0.0).min_by(|&a, &b| far(&self.given_up[a]).total_cmp(&far(&self.given_up[b])));
-        match near.filter(|&i| far(&self.given_up[i]) < SAME_PLACE) {
-            Some(i) => self.given_up[i].1 = time,
-            None => {
-                if let Some(free) = self.given_up.iter_mut().find(|g| g.1 <= 0.0) {
-                    *free = (at, time);
+        let mut best = 0.0f32;
+        let mut near = None;
+        let mut free = None;
+        for (i, g) in self.given_up.iter().enumerate() {
+            if g.1 > 0.0 {
+                let (dx, dz) = (g.0.x - at.x, g.0.z - at.z);
+                let far = dx * dx + dz * dz;
+                if near.is_none() || best > far {
+                    best = far;
+                    near = Some(i);
                 }
             }
+            if free.is_none() && g.1 <= 0.0 {
+                free = Some(i);
+            }
+        }
+        match (near, free) {
+            (Some(i), _) if SAME_PLACE > best => self.given_up[i].1 = time,
+            (_, Some(i)) => self.given_up[i] = (at, time),
+            _ => {}
         }
     }
 
@@ -1173,21 +1225,15 @@ mod fn_vectors {
     use crate::fn_vectors_support::{load, returned, word};
     use crate::mind::tests::{field, own, Field};
 
-    /// The offset of the block, and the bits of its word the port holds.
-    const ROWS: [(usize, u32); 12] = [
-        (0x00, !0),
-        (0x04, !0),
-        (0x08, !0),
-        (0x0C, !0),
-        (0x5C, 1),
-        (0x90, !0),
-        (0x98, !0),
-        (0xAC, !0),
-        (0xB0, !0),
-        (0xB8, !0),
-        (0xBC, !0),
-        (0x124, !0),
-    ];
+    /// The offsets of the block, and the bits of each word the port holds: the table of the module doc as code.
+    fn rows() -> Vec<(usize, u32)> {
+        let mut rows = vec![(0x00, !0), (0x04, !0), (0x08, !0), (0x0C, !0), (0x10, !0), (0x14, !0), (0x18, !0), (0x5C, 1)];
+        rows.extend([0x90, 0x98, 0xAC, 0xB0, 0xB4, 0xB8, 0xBC, 0xC0].map(|o| (o, !0)));
+        // the lob (`+0xC4..+0xE0`), `+0xE0`, and the four places given up (`+0xE4..+0x124`, four words each)
+        rows.extend((0xC4..0x124).step_by(4).map(|o| (o, !0)));
+        rows.push((0x124, !0));
+        rows
+    }
 
     /// Which field holds the dword at `+0xA4`, which three states share.
     #[derive(Clone, Copy, PartialEq)]
@@ -1195,6 +1241,7 @@ mod fn_vectors {
         Nobody,
         Up,
         Side,
+        Throwing,
     }
 
     fn bits(b: &[u8], off: usize) -> f32 {
@@ -1208,18 +1255,36 @@ mod fn_vectors {
             0x04 => p.at.y.to_bits(),
             0x08 => p.at.z.to_bits(),
             0x0C => p.speed.to_bits(),
+            0x10 => p.cover_at.x.to_bits(),
+            0x14 => p.cover_at.y.to_bits(),
+            0x18 => p.cover_at.z.to_bits(),
             0x5C => u32::from(p.cover.is_some()),
             0x90 => p.posture,
             0x98 => p.away.to_bits(),
             0xA4 => u32::from(match a4 {
                 A4::Up => p.up != Up::Down,
                 A4::Side => p.side != Side::Open,
+                A4::Throwing => p.throwing != Throwing::Begins,
                 A4::Nobody => unreachable!("no owner of +0xA4"),
             }),
             0xAC => p.look.to_bits(),
             0xB0 => p.search_wait.to_bits(),
+            0xB4 => p.throw_wait.to_bits(),
             0xB8 => p.wait.to_bits(),
             0xBC => u32::from(p.asked),
+            0xC0 => p.aside.to_bits(),
+            0xC4 => p.lob.dir.x.to_bits(),
+            0xC8 => p.lob.dir.y.to_bits(),
+            0xCC => p.lob.dir.z.to_bits(),
+            0xD0 => p.lob.off.x.to_bits(),
+            0xD4 => p.lob.off.y.to_bits(),
+            0xD8 => p.lob.off.z.to_bits(),
+            0xDC => p.lob.speed.to_bits(),
+            0xE0 => p.grenade,
+            0xE4..=0x120 => {
+                let (g, k) = ((off - 0xE4) / 16, (off - 0xE4) % 16 / 4);
+                [p.given_up[g].0.x.to_bits(), p.given_up[g].0.y.to_bits(), p.given_up[g].0.z.to_bits(), p.given_up[g].1.to_bits()][k]
+            }
             0x124 => p.flags | (u32::from(p.search != Search::None) << 4),
             _ => unreachable!("no row at {off:#x}"),
         }
@@ -1251,11 +1316,24 @@ mod fn_vectors {
             at: Vec3::new(bits(b, 0x00), bits(b, 0x04), bits(b, 0x08)),
             speed: bits(b, 0x0C),
             cover: (b[0x5C] & 1 != 0).then_some(cover),
+            cover_at: Vec3::new(bits(b, 0x10), bits(b, 0x14), bits(b, 0x18)),
             posture: word(b, 0x90),
             away: bits(b, 0x98),
             look: bits(b, 0xAC),
             search_wait: bits(b, 0xB0),
+            throw_wait: bits(b, 0xB4),
             wait: bits(b, 0xB8),
+            aside: bits(b, 0xC0),
+            lob: Lob {
+                dir: Vec3::new(bits(b, 0xC4), bits(b, 0xC8), bits(b, 0xCC)),
+                off: Vec3::new(bits(b, 0xD0), bits(b, 0xD4), bits(b, 0xD8)),
+                speed: bits(b, 0xDC),
+            },
+            grenade: word(b, 0xE0),
+            given_up: std::array::from_fn(|g| {
+                let o = 0xE4 + 16 * g;
+                (Vec3::new(bits(b, o), bits(b, o + 4), bits(b, o + 8)), bits(b, o + 12))
+            }),
             asked: word(b, 0xBC) != 0,
             flags: word(b, 0x124) & !(1 << 4),
             search: if word(b, 0x124) & (1 << 4) != 0 { Search::Done(None) } else { Search::None },
@@ -1265,6 +1343,7 @@ mod fn_vectors {
         match a4 {
             A4::Up => p.up = if set { Up::Waits } else { Up::Down },
             A4::Side => p.side = if set { Side::Left } else { Side::Open },
+            A4::Throwing => p.throwing = if set { Throwing::Grabs } else { Throwing::Begins },
             A4::Nobody => {}
         }
         p
@@ -1300,6 +1379,7 @@ mod fn_vectors {
     /// [`check`] with [`Opts`].
     fn check_with(va: &str, text: &str, cases: usize, opts: Opts, act: impl Fn(&mut Place, &Own, &mut Field)) {
         let Opts { a4, missing, lcg, held, post } = opts;
+        let rows = rows();
         let v = load(text, &format!("0x{va}"));
         let (ok, other) = returned(&v);
         assert_eq!((ok.len(), other), (cases, 0), "{va}: cases");
@@ -1312,7 +1392,7 @@ mod fn_vectors {
                 f.lcg = Some(mercs2_core::random::Lcg::new(c.input_u32(2)));
             }
             act(&mut place, &own, &mut f);
-            for (off, mask) in ROWS {
+            for &(off, mask) in &rows {
                 assert_eq!(project(&place, off, a4), exe(after, off), "{va} case {}: +{off:#x}", c.index);
                 assert_eq!((word(before, off) ^ word(after, off)) & !mask, 0, "{va} case {}: +{off:#x} outside the port's bits", c.index);
             }
@@ -1325,7 +1405,7 @@ mod fn_vectors {
                 assert_eq!(state, word(&c.outputs[1], 0), "{va} case {}: generator", c.index);
             }
             for off in (0..0x130).step_by(4) {
-                if ROWS.iter().any(|r| r.0 == off) || (off == 0xA4 && a4 != A4::Nobody) || held.contains(&off) {
+                if rows.iter().any(|r| r.0 == off) || (off == 0xA4 && a4 != A4::Nobody) || held.contains(&off) {
                     continue;
                 }
                 match missing.iter().find(|m| m.0 == off) {
@@ -1365,7 +1445,7 @@ mod fn_vectors {
             "0055de60",
             include_str!("../tests/fn_vectors/0055de60.vec"),
             302,
-            Opts { a4: A4::Nobody, missing: &[(0x60, 0), (0x64, 0), (0xA8, 0), (0xE0, 0)], lcg: false, held: &held, post: &post },
+            Opts { a4: A4::Nobody, missing: &[(0x60, 0), (0x64, 0), (0xA8, 0)], lcg: false, held: &held, post: &post },
             |p, _, _| p.init(),
         );
     }
@@ -1408,6 +1488,37 @@ mod fn_vectors {
     #[test]
     fn fn_0055f5c0_enter_step_in() {
         check("0055f5c0", include_str!("../tests/fn_vectors/0055f5c0.vec"), 358, A4::Nobody, &[], false, |p, o, _| p.enter_step_in(o));
+    }
+
+    #[test]
+    fn fn_005604d0_leave_throw() {
+        check("005604d0", include_str!("../tests/fn_vectors/005604d0.vec"), 375, A4::Throwing, &[], false, |p, o, _| {
+            p.leave_throw(o, &mut Vec::new())
+        });
+    }
+
+    #[test]
+    fn fn_0055f7f0_leave_popup() {
+        check("0055f7f0", include_str!("../tests/fn_vectors/0055f7f0.vec"), 375, A4::Nobody, &[], false, |p, o, _| {
+            let mut out = Vec::new();
+            p.leave_popup(o, &mut out);
+            assert_eq!(out, vec![Command::Act(event::EXIT_COVER)]);
+        });
+    }
+
+    #[test]
+    fn fn_0055f6b0_enter_dive() {
+        check("0055f6b0", include_str!("../tests/fn_vectors/0055f6b0.vec"), 375, A4::Nobody, &[], false, |p, o, _| p.enter_dive(o));
+    }
+
+    #[test]
+    fn fn_0055f070_enter_goto() {
+        check("0055f070", include_str!("../tests/fn_vectors/0055f070.vec"), 375, A4::Nobody, &[], false, |p, o, f| p.enter_goto(o, f));
+    }
+
+    #[test]
+    fn fn_00560400_enter_throw() {
+        check("00560400", include_str!("../tests/fn_vectors/00560400.vec"), 376, A4::Throwing, &[], true, |p, o, f| p.enter_throw(o, f));
     }
 
     #[test]
