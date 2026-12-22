@@ -3866,6 +3866,32 @@ impl StreamingWorld {
         self.links.as_ref().and_then(|l| l.borrow().owner_of(key)).unwrap_or(0)
     }
 
+    /// `0x5857E0` on `0x17BD5D8` for `guid`: its own `VehicleDisguiseScale` row, else its template's (`InvestigationDistance`,
+    /// `GainTime`, `LoseTime`).
+    pub fn vehicle_disguise_scale(&self, guid: u32) -> Option<[f32; 3]> {
+        self.own_or_template(guid, |o| o.vehicle_disguise_scale, &self.templates.vehicle_disguise_scales)
+    }
+
+    /// `0x537340(vehicle, buf, 16)`: the riders the vehicle disguise counts. Its own SeatLink rows in the cursor's order
+    /// (`0x6499F0(0xDF8188, vehicle, 0, 1)`); a seat whose FIRST RiderLink row (index 1) has a record word 0 of 0 and an
+    /// attached rider other than 0, and whose worth to a wanter of every seat (`0x536FF0(seat, -1)`, a seat without a
+    /// `SeatParameters` record is worth 0) is above `[0xB9B690]` = 0.0, adds its rider, at most 16.
+    pub fn disguise_riders(&self, vehicle: u32) -> Vec<u32> {
+        let mut out = Vec::new();
+        for seat in self.seat_links.attached_under(vehicle) {
+            if out.len() >= 16 {
+                break;
+            }
+            let Some(row) = self.rider_links.records_under(seat).first().map(|r| r.words[0]) else { continue };
+            let Some(rider) = self.rider_links.first_attached_under(seat).filter(|&r| r != 0) else { continue };
+            let worth = self.seat_flags(seat).map_or(0.0, |f| crate::ai::mind::seat_worth(f.word, -1));
+            if row == 0 && worth > 0.0 {
+                out.push(rider);
+            }
+        }
+        out
+    }
+
     /// How fast `guid` goes in a fight (`Ai`).
     pub fn ai_speeds(&self, guid: u32) -> Option<crate::ai::place::Speeds> {
         self.own_or_template(guid, |o| o.ai.map(|a| a.1), &self.templates.ai_speeds)
@@ -3901,6 +3927,20 @@ impl StreamingWorld {
     /// The faction `guid` belongs to (`Association`), 0 for none.
     pub fn faction_of(&self, guid: u32) -> u32 {
         self.own_or_template(guid, |o| o.association, &self.templates.factions).unwrap_or(0)
+    }
+
+    /// `0x00588350(key)` (its first step `0x00588460`: `0x6496B0` on `0xDF7F88`): `key`'s Association word, 0 without one;
+    /// else the word's own Association word and so on, until a key has none (0 or no row): that last key.
+    pub fn association_root(&self, key: u32) -> u32 {
+        let mut word = self.faction_of(key);
+        while word != 0 {
+            let next = self.faction_of(word);
+            if next == 0 {
+                break;
+            }
+            word = next;
+        }
+        word
     }
 
     /// The entity of the streamed unit `unit` (a [`HavokOp`]'s key), when it is a placed entity that
@@ -12807,6 +12847,39 @@ mod seat_taken_tests {
             let riders = sw.rider_links().attached_under(seat);
             assert!(riders.contains(&hero) && !riders.contains(&rider), "the rider sits and the sitter is out: {riders:?}");
             assert_eq!(sw.seat_of_rider(hero), Some(seat));
+        }
+
+        /// The vehicle disguise's two world reads on the shipped data: `0x5857E0` on `0x17BD5D8` (the vehicle's template's
+        /// `VehicleDisguiseScale`) and `0x537340` (the riders of the vehicle's seats with a positive worth), on the placed
+        /// vehicle `0x00122502` of the layer `0x50B3FC92` and its seated rider.
+        #[test]
+        fn the_disguise_reads_the_shipped_scale_row_and_the_seated_riders() {
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let rows = templates.vehicle_disguise_scales.len();
+            assert_eq!(
+                templates.vehicle_disguise_scales.get(&0x8000_8F19).copied(),
+                Some([30.0, 10.0, 40.0]),
+                "LAVIII (Minigun) (Full): InvestigationDistance 30, GainTime 10, LoseTime 40 (docs/data/weapon_fields.tsv)"
+            );
+            let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
+            let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+            let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+            let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new());
+            let links = Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new()));
+            sw.attach_links(links.clone());
+            sw.attach_rng(Rc::new(RefCell::new(mercs2_core::random::Lcg::game())));
+            sw.attach_players(Rc::new(RefCell::new(mercs2_player::PlayerWorld::single_player(0x4000_0001))));
+            guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, 0x50B3_FC92, true);
+            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            let placed = 0x0012_2502u32;
+            let first = links.borrow().attached_under(placed).into_iter().filter(|&k| k >= 0x4000_0000).min().expect("a runtime child");
+            let (seat, rider) = (first + 2, first + 3);
+            eprintln!("{rows} templates carry a VehicleDisguiseScale; vehicle 0x{placed:08X}: {:?}; riders {:?}", sw.vehicle_disguise_scale(placed), sw.disguise_riders(placed));
+            assert!(rows > 0, "the shipped templates carry VehicleDisguiseScale rows");
+            assert_eq!(sw.rider_links().attached_under(seat), vec![rider]);
+            assert!(sw.disguise_riders(placed).iter().all(|&r| r == rider), "only the seated rider can be counted");
         }
     }
 }
