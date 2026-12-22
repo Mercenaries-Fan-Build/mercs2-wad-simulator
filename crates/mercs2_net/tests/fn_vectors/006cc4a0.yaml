@@ -1,0 +1,14 @@
+name: "0x6CC4A0 (posts event 0x55 with byte +0x4B = 0 through 0x4BDDA0)"
+function: 0x006cc4a0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Entry: one stack argument the code never reads. Body: type 0x55, byte at +0x4B cleared, post.
+stubs:
+  - {name: post_wide, convention: stdcall, args: [{name: ev, bytes: 0x120}], returns: 0, at: 0x004BDDA0}
+args:
+  - {name: unused, kind: int}
+capture: [calls]
+cases:
+  - {unused: 0}
+generate: {seed: 1, count: 6, edges: false}
