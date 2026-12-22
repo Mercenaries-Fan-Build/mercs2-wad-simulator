@@ -1367,4 +1367,49 @@ mod fn_vectors {
         }
         assert!(both > 0 && faces_only > 0 && vrecs_only > 0 && neither > 0, "the cases reach every branch ({both}, {faces_only}, {vrecs_only}, {neither})");
     }
+
+    /// `0x942570`, the visibility test (`Poly::visible`): the face (this), v, poly (its tol), &minv, and v0's record (the
+    /// face's first vertex, through its pointer). The code in eax and the tol and minv the function writes are compared
+    /// bit for bit. Vectors at the main thread's control word 0x027F (see the spec's header).
+    #[test]
+    fn fn_00942570_visible() {
+        let v = load(include_str!("../../tests/fn_vectors/00942570.vec"), "0x00942570");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (461, 0));
+        let rec = |b: &[u8]| -> Vec4 { [f32::from_bits(word(b, 0)), f32::from_bits(word(b, 4)), f32::from_bits(word(b, 8)), 0.0] };
+        let (mut code1, mut code2, mut code4, mut raised) = (0, 0, 0, 0);
+        for c in ok {
+            let (face, vin, poly_in, minv_in, v0) = (&c.inputs[0], &c.inputs[1], &c.inputs[2], &c.inputs[3], &c.inputs[4]);
+            let tol_in = word(poly_in, 0);
+            let mut poly = Poly {
+                tol: f32::from_bits(tol_in),
+                minv: f32::from_bits(word(minv_in, 0)),
+                vrecs: vec![
+                    Vrec { m: rec(v0), a: [0.0; 4], b: [0.0; 4], link: None },
+                    Vrec { m: rec(vin), a: [0.0; 4], b: [0.0; 4], link: None },
+                ],
+                removed: Vec::new(),
+                faces: vec![Face {
+                    n: rec(face),
+                    he: [HalfEdge { vrec: 0, next: 0, twin: 0, face: 0 }; 3],
+                    d: 0.0,
+                    flag: 0,
+                }],
+            };
+            let code = poly.visible(0, 1);
+            assert_eq!(code, word(&c.outputs[0], 0) as i32, "case {} code", c.index);
+            assert_eq!(poly.tol.to_bits(), word(&c.outputs[1], 0), "case {} tol", c.index);
+            assert_eq!(poly.minv.to_bits(), word(&c.outputs[2], 0), "case {} minv", c.index);
+            match code {
+                1 => code1 += 1,
+                2 => code2 += 1,
+                4 => code4 += 1,
+                other => panic!("case {}: the function returns 1, 2 or 4, not {other}", c.index),
+            }
+            if poly.tol.to_bits() != tol_in {
+                raised += 1;
+            }
+        }
+        assert!(code1 > 0 && code2 > 0 && code4 > 0 && raised > 0, "the cases reach every branch ({code1}, {code2}, {code4}, raised {raised})");
+    }
 }
