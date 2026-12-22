@@ -1,0 +1,59 @@
+# 0x71C090 with both pool row lookups (0x5857E0) answering NULL: with flag == 0 the exe calls 0x526F30 (recorded) and then keeps the camera's
+# own record at edi+0x9A0. Same registers, reads and writes as 0071c090.yaml (see there); the stub's answer is the only difference.
+function: 0x0071c090
+name: fn_0071c090_nullrow
+convention: stdcall
+fpu_cw: 0x027F
+poke: [{address: 0x00b9b664, bytes: "0000803f"}, {address: 0x00b92b58, bytes: "cdcccc3d"}, {address: 0x00b9c5d8, bytes: "0000a03f"}, {address: 0x00b9776c, bytes: "0000403f"}]
+stubs:
+  - {name: pool_row, convention: cdecl, args: [], returns: 0, at: 0x005857E0}
+  - {name: make_component, convention: cdecl, args: [{name: a}, {name: b}, {name: c}], returns: 0, at: 0x00526F30}
+args:
+  - {name: out, kind: out, size: 0x30, reg: esi}
+  - name: camera
+    kind: in
+    size: 0xa90
+    reg: edi
+    fields:
+      - {name: handle, offset: 0x20, kind: int, default: 9}
+      - {name: rx, offset: 0x9a0, kind: f32, default: 2.0}
+      - {name: ry, offset: 0x9a4, kind: f32, default: 0.0}
+      - {name: rz, offset: 0x9b0, kind: f32, default: 1.0}
+      - {name: rb, offset: 0x9c0, kind: int, min: 0, max: 3, edges: bounded, default: 3}
+      - {name: ra, offset: 0x9c4, kind: int, min: 0, max: 3, edges: bounded, default: 3}
+      - {name: rt0, offset: 0x9c8, kind: f32, default: 0.5, edges: false}
+      - {name: rt1, offset: 0x9cc, kind: f32, default: 0.25, edges: false}
+      - {name: rt2, offset: 0x9d0, kind: f32, default: 0.125, edges: false}
+      - {name: rt3, offset: 0x9d4, kind: f32, default: 0.0625, edges: false}
+      - {name: a00, offset: 0xa08, kind: f32, default: 1.0, edges: false}
+      - {name: a01, offset: 0xa0c, kind: f32, default: 2.0, edges: false}
+      - {name: a02, offset: 0xa10, kind: f32, default: 3.0, edges: false}
+      - {name: a03, offset: 0xa14, kind: f32, default: 4.0, edges: false}
+      - {name: a04, offset: 0xa18, kind: f32, default: 5.0, edges: false}
+      - {name: a05, offset: 0xa1c, kind: f32, default: 6.0, edges: false}
+      - {name: a06, offset: 0xa20, kind: f32, default: 7.0, edges: false}
+      - {name: a07, offset: 0xa24, kind: f32, default: 8.0, edges: false}
+      - {name: b00, offset: 0xa38, kind: f32, default: 11.0, edges: false}
+      - {name: b01, offset: 0xa3c, kind: f32, default: 12.0, edges: false}
+      - {name: b02, offset: 0xa40, kind: f32, default: 13.0, edges: false}
+      - {name: b03, offset: 0xa44, kind: f32, default: 14.0, edges: false}
+      - {name: b04, offset: 0xa48, kind: f32, default: 15.0, edges: false}
+      - {name: b05, offset: 0xa4c, kind: f32, default: 16.0, edges: false}
+      - {name: b06, offset: 0xa50, kind: f32, default: 17.0, edges: false}
+      - {name: b07, offset: 0xa54, kind: f32, default: 18.0, edges: false}
+      - {name: c00, offset: 0xa68, kind: f32, default: 21.0, edges: false}
+      - {name: c01, offset: 0xa6c, kind: f32, default: 22.0, edges: false}
+      - {name: c02, offset: 0xa70, kind: f32, default: 23.0, edges: false}
+      - {name: c03, offset: 0xa74, kind: f32, default: 24.0, edges: false}
+      - {name: c04, offset: 0xa78, kind: f32, default: 25.0, edges: false}
+      - {name: c05, offset: 0xa7c, kind: f32, default: 26.0, edges: false}
+      - {name: c06, offset: 0xa80, kind: f32, default: 27.0, edges: false}
+      - {name: c07, offset: 0xa84, kind: f32, default: 28.0, edges: false}
+  - {name: flag, kind: int, min: 0, max: 255, edges: bounded, default: 0}
+capture: [eax, "out:out", "calls"]
+cases:
+  - {flag: 0}
+  - {flag: 0, camera: {ra: 2, rb: 1}}
+  - {flag: 0, camera: {rx: 1.5, ry: 0.01, rz: 2.0}}
+  - {flag: 1}
+generate: {seed: 13, count: 8, edges: false}
