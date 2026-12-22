@@ -1,0 +1,19 @@
+name: hkpRagdollLimitsData constructor, 0x8E9940 (RagdollLimits::new, joint.rs)
+function: 0x008e9940
+convention: thiscall
+fpu_cw: 0x027F
+# Entry: ECX = this (a 0xB8-byte object; the buffer is 0xC0). No stack argument: a plain RET. Calls 0x8E9870(1) (the cone's offset byte).
+# Writes (all by the function; the buffer starts at 0): +0 vtable 0xB599F4, +6 u16 1, +8 0, +0x10 u16 4 (SET_LOCAL_ROTATIONS),
+#   the frame's axes in A (+0x20..+0x4F) and in B (+0x50..+0x7F) as the identity, +0x80 u16 0xF (TWIST_LIMIT), +0x82 enabled 1,
+#   +0x83 twist axis 0, +0x84 reference axis 1, +0x88 / +0x8C the twist's min / max ([0xB596AC], [0xB596A8]), +0x90 tau [0xB57FD8],
+#   +0x94 u16 0x10 (CONE_LIMIT), +0x96 enabled 1, +0x97 / +0x98 / +0x99 axes and mode 0, +0x9A = 0 then 0x10 (0x8E9870(1)),
+#   +0x9C -100 ([0xBEAAE8]), +0xA0 1.0, +0xA4 tau, +0xA8 u16 0x10 (the plane), +0xAA enabled 1, +0xAB axis A 0 (DL = 0), +0xAC axis B 1,
+#   +0xAD mode 1, +0xAE offset byte 0, +0xB0 min [0xB596A4], +0xB4 max [0xB58FCC], +0xB8 tau (ST0 left by the cone's stores).
+#   EAX = ECX (not captured). The constants are read from the image the harness runs (the unpacked exe holds them statically).
+# Branches: none: every case runs every instruction. The buffer has one byte field so that it starts at 0 (a buffer with fields
+#   starts as `fill`, 0).
+args:
+  - {name: self, kind: this, size: 0xc0, fields: [{name: pad, offset: 0xbc, kind: u8, default: 0}]}
+capture: ["out:self"]
+cases:
+  - {}
