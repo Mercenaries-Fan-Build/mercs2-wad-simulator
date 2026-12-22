@@ -1,0 +1,19 @@
+# 0x004B0B60, allocate and initialise a 0x180-byte state record: no argument, plain ret, eax = the record (0 when the allocator
+# answers 0: jz 0x4B0C07). The allocator 0x84AC20 is called with a size 0x180 and the flag 1 (cdecl, caller pops 8) and is a
+# bump allocator here. With the record esi: xmm0 = 0.0, xmm1 = [0xB9B664] = 1.0; [esi+0], [+4], [+0x10] = 0; [+8], [+0xC] = 1.0;
+# [+0x24..+0x30], [+0x38..+0x44], [+0x4C..+0x58] = 0 (the three runs of zeros, eleven words); [+0x20], [+0x34], [+0x48], [+0x5C] = 1.0;
+# then the array constructor 0x401860(esi+0x60, 0x1C, 0xA, 0x40B500) (stdcall, ret 0x10; a recording stub). Words +0x14, +0x18, +0x1C
+# are not written. The test compares the first 0x60 bytes of the record and the stub's call arguments.
+# The allocator model has no failing answer, so the `jz` is not reached by a row; a single case runs the straight path.
+function: 0x004b0b60
+name: fn_004b0b60
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+allocator: {kind: bump, entries: [{at: 0x0084AC20, op: alloc, size: "stack:0", pops: 0}]}
+stubs:
+  - {name: arr, at: 0x00401860, convention: stdcall, args: [{name: ptr}, {name: size}, {name: count}, {name: ctor}], returns: 0}
+args: []
+capture: [eax, "mem:0x0C000000:0x60", calls]
+cases:
+  - []
