@@ -1,0 +1,58 @@
+name: "Hoare quicksort of 0x20-byte records by unsigned min.x (+0x00), 0x928B00 (FUN_00928b00); its tail jumps through SecuROM slot 0x02450054 into the native body 0x4FBA5C"
+function: 0x00928b00
+convention: cdecl
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x928B00..0x928B2E): [ebp+8] = base (EDI), [ebp+0xC] = lo (ESI, an index), [ebp+0x10] = hi (EDX,
+#   an index). ecx = ((lo + hi) >> 1) << 5; eax = base + ecx; ebx = (base + mid) - mid - base (the pivot's pointer offset, unused
+#   after). Then it stores hi and lo at [esp+0x14], [esp+0x18] and jumps through the slot 0x02450054 (the dump's word 0x004FBA5C).
+# The native body (dump, PROVEN): mov [esp+0x1C],2 (the SecuROM stolen instruction) then jmp 0x928B36, the exe's own code: copies
+#   the pivot record to [esp+0x40] (two 16-byte halves), then the Hoare loops: i from lo while key[i] < pivot (unsigned), j from hi
+#   while pivot < key[j], swap while i <= j, recursion on (lo, j) when lo < j and on (i, hi) when i < hi (each a call to 0x928B00).
+# Writes: the records of [lo..hi] (32 bytes each), and the stack. Returns with ret (cdecl: nothing popped).
+# DOMAIN: lo > hi is not a call the exe makes (the Hoare loops then run past the range: the harness reads outside the argument
+#   buffer; 65 rows fault in a first run with lo and hi free, PROVEN). So the generated cases fix lo = 0 and hi = 5 (min = max),
+#   and the other 21 pairs with lo <= hi are explicit cases below.
+# Keys are the unsigned u32 at +0x00 of each record: the values -2..3 give both ties and the unsigned order (-2, -1 sort last).
+#   The payload at +0x04 is compared too (whole-record moves are visible).
+# Explicit case s (s = 0..20, pair number) has key of record r = KEYS[(r + s) mod 6] with KEYS = 3,-2,0,-1,2,1, and payload 10r + s.
+# Records: 6 (192 bytes).
+args:
+  - {name: base, kind: inout, size: 0xC0, fields: [
+      {name: k0, offset: 0x00, kind: int, min: -2, max: 3},
+      {name: p0, offset: 0x04, kind: int, min: -1000, max: 1000},
+      {name: k1, offset: 0x20, kind: int, min: -2, max: 3},
+      {name: p1, offset: 0x24, kind: int, min: -1000, max: 1000},
+      {name: k2, offset: 0x40, kind: int, min: -2, max: 3},
+      {name: p2, offset: 0x44, kind: int, min: -1000, max: 1000},
+      {name: k3, offset: 0x60, kind: int, min: -2, max: 3},
+      {name: p3, offset: 0x64, kind: int, min: -1000, max: 1000},
+      {name: k4, offset: 0x80, kind: int, min: -2, max: 3},
+      {name: p4, offset: 0x84, kind: int, min: -1000, max: 1000},
+      {name: k5, offset: 0xA0, kind: int, min: -2, max: 3},
+      {name: p5, offset: 0xA4, kind: int, min: -1000, max: 1000}]}
+  - {name: lo, kind: int, min: 0, max: 0, edges: none}
+  - {name: hi, kind: int, min: 5, max: 5, edges: none}
+capture: ["out:base"]
+cases:
+  - {lo: 0, hi: 0, base: {k0: 3, p0: 0, k1: -2, p1: 10, k2: 0, p2: 20, k3: -1, p3: 30, k4: 2, p4: 40, k5: 1, p5: 50}}
+  - {lo: 0, hi: 1, base: {k0: -2, p0: 1, k1: 0, p1: 11, k2: -1, p2: 21, k3: 2, p3: 31, k4: 1, p4: 41, k5: 3, p5: 51}}
+  - {lo: 0, hi: 2, base: {k0: 0, p0: 2, k1: -1, p1: 12, k2: 2, p2: 22, k3: 1, p3: 32, k4: 3, p4: 42, k5: -2, p5: 52}}
+  - {lo: 0, hi: 3, base: {k0: -1, p0: 3, k1: 2, p1: 13, k2: 1, p2: 23, k3: 3, p3: 33, k4: -2, p4: 43, k5: 0, p5: 53}}
+  - {lo: 0, hi: 4, base: {k0: 2, p0: 4, k1: 1, p1: 14, k2: 3, p2: 24, k3: -2, p3: 34, k4: 0, p4: 44, k5: -1, p5: 54}}
+  - {lo: 0, hi: 5, base: {k0: 1, p0: 5, k1: 3, p1: 15, k2: -2, p2: 25, k3: 0, p3: 35, k4: -1, p4: 45, k5: 2, p5: 55}}
+  - {lo: 1, hi: 1, base: {k0: 3, p0: 6, k1: -2, p1: 16, k2: 0, p2: 26, k3: -1, p3: 36, k4: 2, p4: 46, k5: 1, p5: 56}}
+  - {lo: 1, hi: 2, base: {k0: -2, p0: 7, k1: 0, p1: 17, k2: -1, p2: 27, k3: 2, p3: 37, k4: 1, p4: 47, k5: 3, p5: 57}}
+  - {lo: 1, hi: 3, base: {k0: 0, p0: 8, k1: -1, p1: 18, k2: 2, p2: 28, k3: 1, p3: 38, k4: 3, p4: 48, k5: -2, p5: 58}}
+  - {lo: 1, hi: 4, base: {k0: -1, p0: 9, k1: 2, p1: 19, k2: 1, p2: 29, k3: 3, p3: 39, k4: -2, p4: 49, k5: 0, p5: 59}}
+  - {lo: 1, hi: 5, base: {k0: 2, p0: 10, k1: 1, p1: 20, k2: 3, p2: 30, k3: -2, p3: 40, k4: 0, p4: 50, k5: -1, p5: 60}}
+  - {lo: 2, hi: 2, base: {k0: 1, p0: 11, k1: 3, p1: 21, k2: -2, p2: 31, k3: 0, p3: 41, k4: -1, p4: 51, k5: 2, p5: 61}}
+  - {lo: 2, hi: 3, base: {k0: 3, p0: 12, k1: -2, p1: 22, k2: 0, p2: 32, k3: -1, p3: 42, k4: 2, p4: 52, k5: 1, p5: 62}}
+  - {lo: 2, hi: 4, base: {k0: -2, p0: 13, k1: 0, p1: 23, k2: -1, p2: 33, k3: 2, p3: 43, k4: 1, p4: 53, k5: 3, p5: 63}}
+  - {lo: 2, hi: 5, base: {k0: 0, p0: 14, k1: -1, p1: 24, k2: 2, p2: 34, k3: 1, p3: 44, k4: 3, p4: 54, k5: -2, p5: 64}}
+  - {lo: 3, hi: 3, base: {k0: -1, p0: 15, k1: 2, p1: 25, k2: 1, p2: 35, k3: 3, p3: 45, k4: -2, p4: 55, k5: 0, p5: 65}}
+  - {lo: 3, hi: 4, base: {k0: 2, p0: 16, k1: 1, p1: 26, k2: 3, p2: 36, k3: -2, p3: 46, k4: 0, p4: 56, k5: -1, p5: 66}}
+  - {lo: 3, hi: 5, base: {k0: 1, p0: 17, k1: 3, p1: 27, k2: -2, p2: 37, k3: 0, p3: 47, k4: -1, p4: 57, k5: 2, p5: 67}}
+  - {lo: 4, hi: 4, base: {k0: 3, p0: 18, k1: -2, p1: 28, k2: 0, p2: 38, k3: -1, p3: 48, k4: 2, p4: 58, k5: 1, p5: 68}}
+  - {lo: 4, hi: 5, base: {k0: -2, p0: 19, k1: 0, p1: 29, k2: -1, p2: 39, k3: 2, p3: 49, k4: 1, p4: 59, k5: 3, p5: 69}}
+  - {lo: 5, hi: 5, base: {k0: 0, p0: 20, k1: -1, p1: 30, k2: 2, p2: 40, k3: 1, p3: 50, k4: 3, p4: 60, k5: -2, p5: 70}}
+generate: {seed: 1, count: 300, edges: true}
