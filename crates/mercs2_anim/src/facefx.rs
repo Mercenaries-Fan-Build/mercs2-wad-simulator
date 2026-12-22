@@ -61,7 +61,8 @@ pub fn curve_value(c: &Curve, t: f32) -> Result<f32, String> {
         0 => {
             let s = (t - t0) / dt;
             let (m0, m1) = (out0 * dt, in1 * dt);
-            let a = 2.0 * v0 - 2.0 * v1 + m0 + m1;
+            // `0x734314`-`0x734320`: the incoming slope is added before the outgoing one.
+            let a = 2.0 * v0 - 2.0 * v1 + m1 + m0;
             let b = 3.0 * v1 - 3.0 * v0 - 2.0 * m0 - m1;
             Ok(((a * s + b) * s + m0) * s + v0)
         }
@@ -69,6 +70,32 @@ pub fn curve_value(c: &Curve, t: f32) -> Result<f32, String> {
         // The game returns 0 for any other interpolator; no retail curve has one.
         n => Err(format!("curve {:?}: interpolation {n} is neither Hermite (0) nor linear (1)", c.name)),
     }
+}
+
+/// Whether anim time `t` is within the anim (`0x72af60`, its first test): `comiss t, [anim+0x1c];
+/// jbe` falls through to the evaluation for `t <= end` and for a NaN `t`, and returns 0 only for
+/// `t > end`.
+pub fn anim_in_range(anim: &Anim, t: f32) -> bool {
+    t.partial_cmp(&anim.bounds().1) != Some(std::cmp::Ordering::Greater)
+}
+
+/// `FxAnim::Evaluate` (`0x72af60`): returns false at once past the anim's end, else evaluates every
+/// curve at `t` (`0x7341a0`, [`curve_value`]) and hands curve `i`'s value to `sink`, where the exe
+/// writes it to the curve's node (`[curve+0x20]+0x10`), and returns true.
+pub fn evaluate_anim(anim: &Anim, t: f32, mut sink: impl FnMut(usize, f32)) -> Result<bool, String> {
+    if !anim_in_range(anim, t) {
+        return Ok(false);
+    }
+    if t.is_nan() {
+        // `curve_value` has no answer for a NaN time (the exe's search in `0x7341a0` runs on the unordered compare
+        // and gives a key-dependent value): no curve's value is handed on.
+        eprintln!("[unported] 0x7341a0 curve value at a NaN time");
+        return Ok(true);
+    }
+    for (i, c) in anim.curves.iter().enumerate() {
+        sink(i, curve_value(c, t)?);
+    }
+    Ok(true)
 }
 
 struct Link {
@@ -202,14 +229,11 @@ impl FaceRig {
     /// evaluated (`0x72af60`), so every node is 0 and the bones sit at the reference pose.
     pub fn solve(&self, bound: &BoundAnim, t: f32) -> Result<Vec<FaceBonePose>, String> {
         let mut track = vec![None; self.nodes.len()];
-        if t <= bound.anim.bounds().1 {
-            for (c, target) in bound.anim.curves.iter().zip(&bound.targets) {
-                let v = curve_value(c, t)?;
-                if let Some(n) = target {
-                    track[*n] = Some(v);
-                }
+        evaluate_anim(bound.anim, t, |i, v| {
+            if let Some(n) = bound.targets[i] {
+                track[n] = Some(v);
             }
-        }
+        })?;
         Ok(self.solve_tracks(&track))
     }
 
@@ -305,6 +329,208 @@ fn blend(b: &FaceBone, weights: &[f32]) -> QsTransform {
     }
     // The pose buffer takes X mirrored: (−x, y, z) and the rotation as (x, y, z, w) = (−x, y, z, −w).
     QsTransform { translation: [-pos[0], pos[1], pos[2]], rotation: [-a[1], a[2], a[3], -a[0]], scale }
+}
+
+/// The "unset" f64 time (`[0xbd7bf0]`, -2^31).
+pub const UNSET_TIME: f64 = -2147483648.0;
+/// The "unset" f32 time (`[0xb97814]`, -2^31).
+pub const UNSET_TIME_F32: f32 = -2147483648.0;
+/// The band around [`UNSET_TIME`] inside which a start time counts as unset: `[0xbeaa68]` is +2^-23
+/// and `[0xbeaa60]` is its negative (both f64).
+const UNSET_BAND: f64 = 1.192_092_895_507_812_5e-7;
+
+/// The state word of a [`FxPlayer`] (`+0x3c`).
+pub mod player_state {
+    /// Start with a looping player: the next update makes it [`PLAYING`].
+    pub const LOOP_START: i32 = 0;
+    /// Looping player past its start frame: the next update makes it [`PLAYING`] and, if the loop flag
+    /// is clear, marks it started.
+    pub const AFTER_START: i32 = 1;
+    /// Playing: the update advances the anim clock.
+    pub const PLAYING: i32 = 2;
+    /// A looping anim ran past its end: the next update makes it [`STOPPED`].
+    pub const ENDING: i32 = 3;
+    /// Not playing (the constructor's and Stop's state).
+    pub const STOPPED: i32 = 4;
+}
+
+/// The FaceFX animation player (`vtable 0xBD2484`; constructor `0x728e10`, destructor `0x728e90`):
+/// plays one anim of an actor's groups. Each field names its offset in the exe's object.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FxPlayer<'a> {
+    /// `+0x08`: the actor the anim belongs to; every function of the player tests it against null.
+    pub actor: Option<&'a Actor>,
+    /// `+0x0c`: the playing anim's group name; empty is the null name (`[0x17cf0e0]`).
+    pub group_name: String,
+    /// `+0x10`: the playing anim's name; empty is the null name.
+    pub anim_name: String,
+    /// `+0x14`: the playing anim.
+    pub anim: Option<&'a Anim>,
+    /// `+0x18` (f64): the clock time at which the anim's time is 0, [`UNSET_TIME`] until the first update.
+    pub start: f64,
+    /// `+0x20` (f64): [`UNSET_TIME`] from the constructor and Stop; no function of the player reads it.
+    pub time20: f64,
+    /// `+0x28` (f64): [`UNSET_TIME`] from the constructor and Stop; no function of the player reads it.
+    pub time28: f64,
+    /// `+0x30` (f32): the anim time the last update set, [`UNSET_TIME_F32`] when not playing.
+    pub anim_time: f32,
+    /// `+0x34` (f32): the lead-in, the distance before time 0 that the anim's start lies (|start| for an
+    /// anim that starts before 0 while `flag3a` is clear).
+    pub lead_in: f32,
+    /// `+0x38`: the first non-negative anim time has been seen.
+    pub started: bool,
+    /// `+0x39`: the anim loops (set by the owner, read by Start's state choice and the update).
+    pub looping: bool,
+    /// `+0x3a`: while set the lead-in stays 0; cleared by Start and Stop.
+    pub flag3a: bool,
+    /// `+0x3c`: one of [`player_state`].
+    pub state: i32,
+}
+
+impl<'a> FxPlayer<'a> {
+    /// The constructor (`0x728e10`, `this` in `eax`): no actor, both names the null name, every time
+    /// unset, all flags clear, state [`player_state::STOPPED`].
+    pub fn new() -> FxPlayer<'a> {
+        FxPlayer {
+            actor: None,
+            group_name: String::new(),
+            anim_name: String::new(),
+            anim: None,
+            start: UNSET_TIME,
+            time20: UNSET_TIME,
+            time28: UNSET_TIME,
+            anim_time: UNSET_TIME_F32,
+            lead_in: UNSET_TIME_F32,
+            started: false,
+            looping: false,
+            flag3a: false,
+            state: player_state::STOPPED,
+        }
+    }
+
+    /// Stop (`0x7295b0`, the guard, then the tail `0x7295bb` reached through the hop at `0x4f831e`,
+    /// `this` in `esi`): with an actor, both names become the null name, the anim goes, the times are
+    /// unset, `started` and `flag3a` clear (`looping` stays) and the state is [`player_state::STOPPED`].
+    pub fn stop(&mut self) {
+        if self.actor.is_none() {
+            return;
+        }
+        self.group_name.clear();
+        self.anim_name.clear();
+        self.start = UNSET_TIME;
+        self.time20 = UNSET_TIME;
+        self.time28 = UNSET_TIME;
+        self.anim = None;
+        self.anim_time = UNSET_TIME_F32;
+        self.lead_in = UNSET_TIME_F32;
+        self.started = false;
+        self.flag3a = false;
+        self.state = player_state::STOPPED;
+    }
+
+    /// Start (`0x729320`, `stdcall(this, anim name, group name)`): stops the player, finds the group
+    /// by name (the actor's array of groups, then the default group at `+0x48`, which is `groups[0]`)
+    /// and the anim by name in it, and plays it: both names are kept, `flag3a` is cleared and the state
+    /// is [`player_state::LOOP_START`] for a looping player, else [`player_state::PLAYING`]. Returns
+    /// false when there is no actor or no such group or anim (then the anim is none).
+    ///
+    /// Not here: the groups the exe keeps in the list at `actor+0x68` (searched before the array) —
+    /// the port keeps no such list — and `FxAnim::Link` (`0x72afb0`) of an anim not yet linked, which
+    /// the port does per solve ([`FaceRig::bind`]).
+    pub fn start(&mut self, anim_name: &str, group_name: &str) -> bool {
+        let Some(actor) = self.actor else { return false };
+        self.stop();
+        let group = actor
+            .groups
+            .iter()
+            .skip(1)
+            .find(|g| g.name == group_name)
+            .or_else(|| actor.groups.first().filter(|g| g.name == group_name));
+        self.anim = group.and_then(|g| g.anims.iter().find(|a| a.name == anim_name));
+        if self.anim.is_none() {
+            return false;
+        }
+        self.group_name = group_name.to_owned();
+        self.anim_name = anim_name.to_owned();
+        self.flag3a = false;
+        self.state = if self.looping { player_state::LOOP_START } else { player_state::PLAYING };
+        true
+    }
+
+    /// The update (`0x728ec0`, `stdcall(this, f32 anim_time, f64 clock)`, returns the state): advances
+    /// the player's state machine and returns `state` as it leaves (a started anim returns 1).
+    ///
+    /// `anim_time` below 0 means the anim follows the clock; otherwise it is the time to show. A
+    /// non-NaN `anim_time` below 0 on a playing anim whose time has passed its end ends the play:
+    /// state [`player_state::ENDING`] for a looping player, else Stop.
+    ///
+    /// Not here: the three blocks that work on the actor's face graph (`0x728ee0`-`0x728f7a` sets
+    /// every node's `+0xc`/`+0x10`/`+0x1c` to [`UNSET_TIME_F32`], `0x728f80`-`0x7290e4` copies the
+    /// graph nodes' `+0x44` to `+0x48` and applies the anim's bone weights, `0x7290ea`-`0x72919c`
+    /// writes the time into the node group at `actor+0x44`): the port's [`FaceRig`] keeps no node
+    /// state between solves. The curve values [`evaluate_anim`] gives go nowhere.
+    pub fn update(&mut self, anim_time: f32, clock: f64) -> i32 {
+        let (Some(_), Some(anim)) = (self.actor, self.anim) else { return self.state };
+        match self.state {
+            player_state::PLAYING => {
+                let band = self.start - UNSET_TIME;
+                if UNSET_BAND > band && band > -UNSET_BAND {
+                    let start = anim.bounds().0;
+                    self.lead_in = if 0.0f32 > start && !self.flag3a { start.abs() } else { 0.0 };
+                    self.start = clock;
+                }
+                if 0.0f32 > anim_time {
+                    self.anim_time = (clock - self.start) as f32 - self.lead_in;
+                } else {
+                    self.anim_time = anim_time;
+                    self.start = clock - f64::from(anim_time) - f64::from(self.lead_in);
+                }
+                let in_range = match evaluate_anim(anim, self.anim_time, |_, _| {}) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        eprintln!("[facefx] 0x7341a0 {e}: the exe's value for this curve is not ported");
+                        true
+                    }
+                };
+                if !in_range && 0.0f32 > anim_time {
+                    if self.looping {
+                        self.state = player_state::ENDING;
+                    } else {
+                        self.stop();
+                    }
+                }
+                if !self.started && self.anim_time >= 0.0 {
+                    self.started = true;
+                    return 1;
+                }
+                self.state
+            }
+            player_state::AFTER_START => {
+                self.state = player_state::PLAYING;
+                if self.looping {
+                    return player_state::PLAYING;
+                }
+                self.started = true;
+                1
+            }
+            player_state::STOPPED => self.state,
+            player_state::LOOP_START => {
+                self.state = player_state::PLAYING;
+                player_state::PLAYING
+            }
+            player_state::ENDING => {
+                self.state = player_state::STOPPED;
+                player_state::STOPPED
+            }
+            other => other,
+        }
+    }
+}
+
+impl Default for FxPlayer<'_> {
+    fn default() -> Self {
+        FxPlayer::new()
+    }
 }
 
 #[cfg(all(test, feature = "retail"))]
