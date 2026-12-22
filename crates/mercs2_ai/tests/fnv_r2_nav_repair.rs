@@ -460,6 +460,7 @@ fn fn_0057b180_owner_loop() {
         // `boxes` lists the owners and `yard` answers the places: one value, as the exe has one world.
         assert!(yard.wrong.is_none(), "case {}: {:?}", c.index, yard.wrong);
         assert_eq!(yard.asked as u32, c.output_u32(1), "case {}: places asked for", c.index);
+        assert_eq!(&c.outputs[2], okf, "case {}: the function does not write the place flags", c.index);
         assert!(floats::same(c.output_u32(0), got.to_bits(), snan_row), "case {}: xmm0 {:#x} port {:#x}", c.index, c.output_u32(0), got.to_bits());
         compared += 1;
         nonzero += usize::from(got != 0.0 && !got.is_nan());
