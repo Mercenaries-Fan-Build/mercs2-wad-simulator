@@ -9,6 +9,8 @@
 const NEG_ZERO: f32 = -0.0;
 /// `[0xBEAAD4]` = `0x437F0042`: the alpha's scale to a byte (`0x0061EF2B`).
 const ALPHA_TO_BYTE: f32 = f32::from_bits(0x437F_0042);
+/// `2^63`: the bound of the 64-bit integer `fistp` writes (`0x0061EF47`).
+const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
 /// `[0xBEAC5C]` = `0x3B80805F`: a byte's scale to 0..1 in the alpha and sonar animations (`0x0061EF04`, `0x005B9E3F`).
 pub const BYTE_TO_UNIT: f32 = f32::from_bits(0x3B80_805F);
 
@@ -381,7 +383,10 @@ fn alpha_step(a: &mut AlphaAnim, colour: &mut u32, dt: f32) {
             a.speed = a.speed.abs();
         }
     }
-    let byte = (f64::from(a.alpha) * f64::from(ALPHA_TO_BYTE)).trunc() as i64 as u32;
+    let scaled = (f64::from(a.alpha) * f64::from(ALPHA_TO_BYTE)).trunc();
+    // `fistp` with truncation: a value outside the 64-bit integer range, or a NaN, is the indefinite integer
+    // `0x8000000000000000`, whose low dword is 0. `as i64` would saturate instead, and its low dword is not 0.
+    let byte = if (-TWO_POW_63..TWO_POW_63).contains(&scaled) { scaled as i64 as u32 } else { 0 };
     *colour = (byte << 24) | (a.saved[2] << 16) | (a.saved[1] << 8) | a.saved[0];
 }
 
@@ -708,5 +713,254 @@ mod tests {
         o.add(&ObjectiveArgs { layer: 4, ..args(3) }, &no_place, &at);
         o.merge();
         assert_eq!(o.draw_order().map(|n| n.name).collect::<Vec<_>>(), [2, 3, 1]);
+    }
+}
+
+/// The exe's own machine code (`mercs2_probe fn-vectors` on `tests/fn_vectors/*.yaml`) against the animation steps
+/// above, row by row: the exe's captured bytes against the port's values, bit for bit.
+#[cfg(test)]
+mod fn_vectors {
+    use super::{alpha_step, size_step, Anim, AnimKind, AlphaAnim, Objective, SizeAnim};
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `0x0061EE90`: the vectors the exe made on the image the workspace's notes name.
+    const ALPHA_VECTORS: &str = include_str!("../tests/fn_vectors/0061ee90.vec");
+    /// `0x0061ED20`.
+    const SIZE_VECTORS: &str = include_str!("../tests/fn_vectors/0061ed20.vec");
+    /// `0x0061F490`.
+    const STEP_ANIMS_VECTORS: &str = include_str!("../tests/fn_vectors/0061f490.vec");
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// A signalling NaN: exponent all ones, mantissa not zero, top mantissa bit clear.
+    fn is_signalling(bits: u32) -> bool {
+        (bits & 0x7F80_0000) == 0x7F80_0000 && (bits & 0x007F_FFFF) != 0 && (bits & 0x0040_0000) == 0
+    }
+
+    /// Brief, signalling-NaN rule: the harness keeps a signalling NaN's bits through `fld` and a real x87 quiets it at
+    /// the load, so on a row with a signalling-NaN input both sides get the top mantissa bit set on their NaN outputs.
+    fn quieten(bits: u32) -> u32 {
+        if f32::from_bits(bits).is_nan() { bits | 0x0040_0000 } else { bits }
+    }
+
+    /// Brief, invalid-operation rule: the exe's `0xFFC00000` (x86) and the port's `0x7FC00000` (arm64) for the same
+    /// invalid operation compare equal; nothing else is loosened.
+    fn same_f32(snan_row: bool, exe: u32, port: u32) -> bool {
+        let (e, p) = if snan_row { (quieten(exe), quieten(port)) } else { (exe, port) };
+        e == p || (e == 0xFFC0_0000 && p == 0x7FC0_0000)
+    }
+
+    #[test]
+    fn fn_0061ee90_alpha_step() {
+        let v = Vectors::parse(ALPHA_VECTORS).expect("vectors parse");
+        assert_eq!(v.header("function"), Some("0x0061ee90"));
+        let (mut compared, mut snan_rows) = (0usize, 0usize);
+        let mut returned = 0usize;
+        for case in &v.cases {
+            assert_eq!(case.end, End::Returned, "case {}: the exe did not return", case.index);
+            returned += 1;
+            let this_in = &case.inputs[0];
+            let colour_in = word(&case.inputs[1], 0);
+            let dt_bits = word(&case.inputs[2], 0);
+            let this_out = &case.outputs[0];
+            let colour_out = word(&case.outputs[1], 0);
+            // The exe writes +0x1C (speed), +0x34 (alpha) and the colour dword; every other byte of the node is unchanged.
+            for (i, (a, b)) in this_in.iter().zip(this_out).enumerate() {
+                if !(0x1C..0x20).contains(&i) && !(0x34..0x38).contains(&i) {
+                    assert_eq!(a, b, "case {}: byte {i:#x} outside the written range", case.index);
+                }
+            }
+            let snan_row = [0x14, 0x18, 0x1C, 0x34].iter().any(|&o| is_signalling(word(this_in, o)))
+                || is_signalling(dt_bits);
+            snan_rows += usize::from(snan_row);
+
+            let mut a = AlphaAnim {
+                min: f32::from_bits(word(this_in, 0x14)),
+                max: f32::from_bits(word(this_in, 0x18)),
+                speed: f32::from_bits(word(this_in, 0x1C)),
+                one_way: this_in[0x20] != 0,
+                saved: [word(this_in, 0x24), word(this_in, 0x28), word(this_in, 0x2C), word(this_in, 0x30)],
+                alpha: f32::from_bits(word(this_in, 0x34)),
+            };
+            let mut colour = colour_in;
+            alpha_step(&mut a, &mut colour, f32::from_bits(dt_bits));
+
+            assert!(
+                same_f32(snan_row, word(this_out, 0x1C), a.speed.to_bits()),
+                "case {}: speed exe {:#010x} port {:#010x}",
+                case.index,
+                word(this_out, 0x1C),
+                a.speed.to_bits()
+            );
+            assert!(
+                same_f32(snan_row, word(this_out, 0x34), a.alpha.to_bits()),
+                "case {}: alpha exe {:#010x} port {:#010x}",
+                case.index,
+                word(this_out, 0x34),
+                a.alpha.to_bits()
+            );
+            assert_eq!(colour_out, colour, "case {}: colour exe {colour_out:#010x} port {colour:#010x}", case.index);
+            compared += 1;
+        }
+        // 6 rows carry a signalling-NaN input (the generator's edge values); they compare under the quieting rule.
+        assert_eq!((returned, compared, snan_rows), (303, 303, 6), "rows");
+    }
+
+    /// `0x0061ED20`: the size's two axes under the same rule as the alpha, on the owner's `+0x10` and `+0x14`.
+    #[test]
+    fn fn_0061ed20_size_step() {
+        let v = Vectors::parse(SIZE_VECTORS).expect("vectors parse");
+        assert_eq!(v.header("function"), Some("0x0061ed20"));
+        let (mut compared, mut snan_rows) = (0usize, 0usize);
+        for case in &v.cases {
+            assert_eq!(case.end, End::Returned, "case {}: the exe did not return", case.index);
+            let this_in = &case.inputs[0];
+            let owner_in = &case.inputs[1];
+            let dt_bits = word(&case.inputs[2], 0);
+            let this_out = &case.outputs[0];
+            let owner_out = &case.outputs[1];
+            // The exe writes the owner's +0x10, +0x14 and the node's speed words +0x24, +0x28; nothing else.
+            for (i, (a, b)) in owner_in.iter().zip(owner_out).enumerate() {
+                if !(0x10..0x18).contains(&i) {
+                    assert_eq!(a, b, "case {}: owner byte {i:#x} outside the size", case.index);
+                }
+            }
+            for (i, (a, b)) in this_in.iter().zip(this_out).enumerate() {
+                if !(0x24..0x2C).contains(&i) {
+                    assert_eq!(a, b, "case {}: node byte {i:#x} outside the speeds", case.index);
+                }
+            }
+            let snan_row = [0x14, 0x18, 0x1C, 0x20, 0x24, 0x28].iter().any(|&o| is_signalling(word(this_in, o)))
+                || [0x10, 0x14].iter().any(|&o| is_signalling(word(owner_in, o)))
+                || is_signalling(dt_bits);
+            snan_rows += usize::from(snan_row);
+
+            let mut s = SizeAnim {
+                min: [f32::from_bits(word(this_in, 0x14)), f32::from_bits(word(this_in, 0x18))],
+                max: [f32::from_bits(word(this_in, 0x1C)), f32::from_bits(word(this_in, 0x20))],
+                speed: [f32::from_bits(word(this_in, 0x24)), f32::from_bits(word(this_in, 0x28))],
+                one_way: this_in[0x2C] != 0,
+                saved: [f32::from_bits(word(this_in, 0x30)), f32::from_bits(word(this_in, 0x34))],
+            };
+            let mut size = [f32::from_bits(word(owner_in, 0x10)), f32::from_bits(word(owner_in, 0x14))];
+            size_step(&mut s, &mut size, f32::from_bits(dt_bits));
+
+            let exe_size = [word(owner_out, 0x10), word(owner_out, 0x14)];
+            let exe_speed = [word(this_out, 0x24), word(this_out, 0x28)];
+            for k in 0..2 {
+                assert!(
+                    same_f32(snan_row, exe_size[k], size[k].to_bits()),
+                    "case {}: size[{k}] exe {:#010x} port {:#010x}",
+                    case.index,
+                    exe_size[k],
+                    size[k].to_bits()
+                );
+                assert!(
+                    same_f32(snan_row, exe_speed[k], s.speed[k].to_bits()),
+                    "case {}: speed[{k}] exe {:#010x} port {:#010x}",
+                    case.index,
+                    exe_speed[k],
+                    s.speed[k].to_bits()
+                );
+            }
+            compared += 1;
+        }
+        // 10 rows carry a signalling-NaN input; they compare under the quieting rule.
+        assert_eq!((v.cases.len(), compared, snan_rows), (340, 340, 10), "rows");
+    }
+
+    /// `0x0061F490`: the list walk over an alpha node and a size node, both stepping (no node ends in these rows).
+    #[test]
+    fn fn_0061f490_step_anims() {
+        let v = Vectors::parse(STEP_ANIMS_VECTORS).expect("vectors parse");
+        assert_eq!(v.header("function"), Some("0x0061f490"));
+        let mut compared = 0usize;
+        for case in &v.cases {
+            assert_eq!(case.end, End::Returned, "case {}: the exe did not return", case.index);
+            let obj_in = &case.inputs[0];
+            let dt_bits = word(&case.inputs[1], 0);
+            let (a_in, b_in) = (&case.inputs[2], &case.inputs[3]);
+            let (obj_out, a_out, b_out) = (&case.outputs[0], &case.outputs[1], &case.outputs[2]);
+            // Written by the exe: the objective's colour and size, each node's duration, the alpha's speed and alpha,
+            // the size's speeds. Every other byte of the three blocks is unchanged.
+            let untouched = |input: &[u8], output: &[u8], written: &[std::ops::Range<usize>], what: &str| {
+                for (i, (a, b)) in input.iter().zip(output).enumerate() {
+                    if !written.iter().any(|r| r.contains(&i)) {
+                        assert_eq!(a, b, "case {}: {what} byte {i:#x} outside the written range", case.index);
+                    }
+                }
+            };
+            untouched(obj_in, obj_out, &[0..4, 0x10..0x18], "objective");
+            untouched(a_in, a_out, &[0xC..0x10, 0x1C..0x20, 0x34..0x38], "alpha node");
+            untouched(b_in, b_out, &[0xC..0x10, 0x24..0x2C], "size node");
+
+            let fl = |b: &[u8], o: usize| f32::from_bits(word(b, o));
+            let snan_row = [0x10, 0x14].iter().any(|&o| is_signalling(word(obj_in, o)))
+                || [0xC, 0x14, 0x18, 0x1C, 0x34].iter().any(|&o| is_signalling(word(a_in, o)))
+                || [0xC, 0x14, 0x18, 0x1C, 0x20, 0x24, 0x28].iter().any(|&o| is_signalling(word(b_in, o)))
+                || is_signalling(dt_bits);
+
+            let alpha = AlphaAnim {
+                min: fl(a_in, 0x14),
+                max: fl(a_in, 0x18),
+                speed: fl(a_in, 0x1C),
+                one_way: a_in[0x20] != 0,
+                saved: [word(a_in, 0x24), word(a_in, 0x28), word(a_in, 0x2C), word(a_in, 0x30)],
+                alpha: fl(a_in, 0x34),
+            };
+            let size = SizeAnim {
+                min: [fl(b_in, 0x14), fl(b_in, 0x18)],
+                max: [fl(b_in, 0x1C), fl(b_in, 0x20)],
+                speed: [fl(b_in, 0x24), fl(b_in, 0x28)],
+                one_way: b_in[0x2C] != 0,
+                saved: [fl(b_in, 0x30), fl(b_in, 0x34)],
+            };
+            let mut o = Objective {
+                colour: word(obj_in, 0),
+                pos: [0.0; 3],
+                size: [fl(obj_in, 0x10), fl(obj_in, 0x14)],
+                angle: 0.0,
+                screen: [0.0; 2],
+                name: 0,
+                texture: 0,
+                guid: 0,
+                layer: 7,
+                anims: vec![
+                    Anim { duration: fl(a_in, 0xC), kind: AnimKind::Alpha(alpha) },
+                    Anim { duration: fl(b_in, 0xC), kind: AnimKind::Size(size) },
+                ],
+                flags: 0,
+            };
+            o.step_anims(f32::from_bits(dt_bits));
+
+            // The exe's node pointer at +0x3C is unchanged (no node ends), so the list still holds both nodes.
+            assert_eq!(o.anims.len(), 2, "case {}: the list", case.index);
+            assert_eq!(word(obj_out, 0), o.colour, "case {}: colour", case.index);
+            let exe_size = [word(obj_out, 0x10), word(obj_out, 0x14)];
+            let exe_alpha_speed = word(a_out, 0x1C);
+            let exe_alpha = word(a_out, 0x34);
+            let exe_dur_a = word(a_out, 0xC);
+            let exe_dur_b = word(b_out, 0xC);
+            let exe_speed_b = [word(b_out, 0x24), word(b_out, 0x28)];
+            let Anim { duration: pa, kind: AnimKind::Alpha(pal) } = &o.anims[0] else { panic!("case {}: node A kind", case.index) };
+            let Anim { duration: pb, kind: AnimKind::Size(psz) } = &o.anims[1] else { panic!("case {}: node B kind", case.index) };
+            let checks = [
+                ("size.x", same_f32(snan_row, exe_size[0], o.size[0].to_bits())),
+                ("size.y", same_f32(snan_row, exe_size[1], o.size[1].to_bits())),
+                ("duration A", same_f32(snan_row, exe_dur_a, pa.to_bits())),
+                ("duration B", same_f32(snan_row, exe_dur_b, pb.to_bits())),
+                ("alpha speed", same_f32(snan_row, exe_alpha_speed, pal.speed.to_bits())),
+                ("alpha", same_f32(snan_row, exe_alpha, pal.alpha.to_bits())),
+                ("size speed x", same_f32(snan_row, exe_speed_b[0], psz.speed[0].to_bits())),
+                ("size speed y", same_f32(snan_row, exe_speed_b[1], psz.speed[1].to_bits())),
+            ];
+            for (what, ok) in checks {
+                assert!(ok, "case {}: {what} differs from the exe", case.index);
+            }
+            compared += 1;
+        }
+        assert_eq!((v.cases.len(), compared), (3, 3), "rows");
     }
 }
