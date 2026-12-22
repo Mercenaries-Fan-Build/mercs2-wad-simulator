@@ -1,0 +1,24 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x004ad8e0
+# name: fn_004ad8e0_null
+# spec_sha256: d55fda18aee7f19d4c806e045a01ebbbaf38c22a158c665a07f6c5a3880a4f66
+# convention: thiscall
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: this:int,tex:dump52@0x21cacd00
+# captures: eax,calls
+# cases: 2
+# imports: DeleteCriticalSection=model EnterCriticalSection=model FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetTickCount=model InitializeCriticalSection=model InitializeCriticalSectionAndSpinCount=model LeaveCriticalSection=model QueryPerformanceCounter=model QueryPerformanceFrequency=model TlsGetValue=model TlsSetValue=model TryEnterCriticalSection=model memcpy=model memmove=model memset=model strlen=model strncpy=model
+# dump_map: tex address=0x21cacd00 size=0x34 sha256=f28130a0b904ad66ec47f9015f2dad829b0574b633974c499ba3157f82c31e21 pages_not_captured=0 dump=chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# stub: 0 find at=0x00874150 args=query:8
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# stub_args: 0 find checked ret=4 at=0x00874150
+# via: 0-1 | EnterCriticalSectionx1
+# via: 0-1 | LeaveCriticalSectionx1
+# via: 0-1 | stub findx1
+0	returned	-	00cdca21,00000000	00000000,01000000000000000fd94a00f8ff0e0f000000007a1511f0
+1	returned	-	00cdca21,ffffffff	00000000,01000000000000000fd94a00f8ff0e0fffffffff7a1511f0
