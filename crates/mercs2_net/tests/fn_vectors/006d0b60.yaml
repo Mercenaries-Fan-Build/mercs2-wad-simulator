@@ -1,0 +1,20 @@
+name: "0x6D0B60: EAX = pose record; packs a zero position into +0 and a zero velocity into +8, fixes the flag byte at +0xC"
+function: 0x006d0b60
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: EAX record (+0xC the flag byte). Calls 0x6D2DD0 with EAX = &(0,0,0), ESI = the record; 0x6D30F0 with EAX = &(0,0,0) and
+#   the stacked destination record+8. Writes [record+0xC] = ([record+0xC] & 0x81) | 1. Preserves ESI. Returns nothing. No branch.
+#   Each stub records the destination's bytes (the record's own bytes behind it), so the test sees which offset it was.
+stubs:
+  - {name: pos, convention: cdecl, at: 0x006d2dd0, args: [{name: v, reg: eax, bytes: 12}, {name: dest, reg: esi, bytes: 16}], returns: 0}
+  - {name: vel, convention: stdcall, at: 0x006d30f0, args: [{name: v, reg: eax, bytes: 12}, {name: dest, bytes: 16}], returns: 0}
+args:
+  - name: rec
+    kind: inout
+    reg: eax
+    size: 0x40
+capture: ["out:rec", calls]
+cases:
+  - {rec: "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+generate: {seed: 0x6D0B60, count: 20, edges: true}
