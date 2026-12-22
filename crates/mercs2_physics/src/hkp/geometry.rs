@@ -3306,3 +3306,56 @@ mod tests {
         assert_eq!(centre_differs, 80, "negative control: the centre as min + half");
     }
 }
+
+/// The `fn-vectors` tests of this file's private items: each reads the vectors file `mercs2_probe fn-vectors` wrote
+/// for the exe function's spec (`tests/fn_vectors/<va>.yaml`) and feeds every row's inputs to the port's item.
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe` (PC v1.0), the image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// The little-endian word at `off` of a captured buffer.
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// `FUN_009387B0(out, a, b)`: the byte at `out` is 1 when `a.key < b.key`. Spec `tests/fn_vectors/009387b0.yaml`:
+    /// the rows' inputs are `""` (out), a (12 bytes, key at +4), b (12 bytes, key at +4); the output is the byte at out.
+    /// Every row returned; the rows reach `b > a`, `b == a`, `b < a` and a NaN key.
+    #[test]
+    fn fn_009387b0_less_key() {
+        const VEC: &str = include_str!("../../tests/fn_vectors/009387b0.vec");
+        let v = Vectors::parse(VEC).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x009387b0"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert!(!v.cases.is_empty());
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let a = Cand { side: Side::L, e: 0, key: f32::from_bits(word(&c.inputs[1], 4)) };
+            let b = Cand { side: Side::L, e: 0, key: f32::from_bits(word(&c.inputs[2], 4)) };
+            assert_eq!(u8::from(less_key(&a, &b)), c.outputs[0][0], "case {}", c.index);
+        }
+    }
+
+    /// `FUN_00938740(out, a, b)`: the byte at `out` is 1 when `a` orders before `b` by x, then y, then z (`less_xyz`).
+    /// Spec `tests/fn_vectors/00938740.yaml`: a and b are 16-byte buffers, the points' x, y, z at +0, +4, +8. Every
+    /// row returned; the explicit cases reach each comparison and each NaN lane, the generated rows the rest.
+    #[test]
+    fn fn_00938740_less_xyz() {
+        const VEC: &str = include_str!("../../tests/fn_vectors/00938740.vec");
+        let v = Vectors::parse(VEC).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00938740"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert!(!v.cases.is_empty());
+        let point = |b: &[u8]| -> [f32; 4] { [0, 4, 8, 12].map(|off| f32::from_bits(word(b, off))) };
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let a = point(&c.inputs[1]);
+            let b = point(&c.inputs[2]);
+            assert_eq!(u8::from(less_xyz(&a, &b)), c.outputs[0][0], "case {}", c.index);
+        }
+    }
+}
