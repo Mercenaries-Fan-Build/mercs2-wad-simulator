@@ -1,0 +1,73 @@
+# FUN_0086A090 (pc-v10, 0x86A090..0x86A0D8): `luaT_gettmbyobj` (ltm.c:56). Convention (PROVEN, disassembly): EAX = L, EDX = o (TValue*: word +0, tag +4), the event
+# index is the first stack argument ([esp+8] after `push esi`); result in EAX (a TValue*: the metatable's value, or 0xB9228C = luaO_nilobject_); `ret` pops 0 (cdecl).
+# Reads: o tag (+4): 5 table -> mt = ((Table*)o.word)->metatable (+8); 7 userdata -> ((Udata*)o.word)->metatable (+8); any other tag -> mt = G->mt[tag]
+# (G = [L+0x10]; array at G+0x7C, 4 bytes per tag). mt NULL -> 0xB9228C. Else luaH_getstr(mt, G->tmname[event]) (G+0xA0 + 4*event; luaH_getstr 0x869860 with EDX = mt,
+# ESI = the name TString) is the result. Callers: the Lua VM (arith/index/call fallbacks), lua_getmetatable-like users, call_orderTM 0x866160, get_compTM 0x8660D0.
+# G: mt[3] (numbers) and mt[4] (strings) point at the metatable, the other tags have none. tmname[0..3] = "__index", "__newindex", "__gc", "__mode" (hash 0, 1, 2, 3).
+# Metatable (lsizenode 1, two nodes): node 0 "__index" = 11.0 (next -> node 1), node 1 "__gc" = 22.0.
+# Cases: event 0..3 on a table (tag 5), on a userdata (tag 7), on a number (tag 3), a string (tag 4), and on tags with no G metatable (nil 0, boolean 1, light userdata 2,
+# function 6, thread 8).
+function: 0x0086a090
+name: fn_0086a090
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: L, kind: in, reg: eax, size: 0x80, fields: [{name: g, offset: 0x10, kind: ptr, to: g}]}
+  - {name: o, kind: in, reg: edx, size: 8, fields: [{name: w, offset: 0, kind: ptr, to: obj}, {name: t, offset: 4, kind: int, default: 5, edges: none}]}
+  - {name: ev, kind: int, default: 0, edges: none}
+  - name: g
+    kind: in
+    size: 0xe8
+    fields:
+      - {name: m3, offset: 0x88, kind: ptr, to: mt}
+      - {name: m4, offset: 0x8c, kind: ptr, to: mt}
+      - {name: n0, offset: 0xa0, kind: ptr, to: s0}
+      - {name: n1, offset: 0xa4, kind: ptr, to: s1}
+      - {name: n2, offset: 0xa8, kind: ptr, to: s2}
+      - {name: n3, offset: 0xac, kind: ptr, to: s3}
+  - {name: obj, kind: in, size: 0x20, fields: [{name: mt, offset: 8, kind: ptr, to: mt}]}
+  - name: mt
+    kind: in
+    size: 0x40
+    fields:
+      - {name: lsize, offset: 7, kind: u8, default: 1, edges: none}
+      - {name: node, offset: 0x10, kind: ptr, to: nodes}
+  - name: nodes
+    kind: in
+    size: 0x28
+    fields:
+      - {name: v0v, offset: 0, kind: int, default: "0x41300000", edges: none}
+      - {name: v0t, offset: 4, kind: int, default: 3, edges: none}
+      - {name: k0, offset: 8, kind: ptr, to: s0}
+      - {name: t0, offset: 12, kind: int, default: 4, edges: none}
+      - {name: n0, offset: 16, kind: ptr, to: nodes, at: 0x14}
+      - {name: v1v, offset: 0x14, kind: int, default: "0x41b00000", edges: none}
+      - {name: v1t, offset: 0x18, kind: int, default: 3, edges: none}
+      - {name: k1, offset: 0x1c, kind: ptr, to: s2}
+      - {name: t1, offset: 0x20, kind: int, default: 4, edges: none}
+  - {name: s0, kind: in, size: 0x20, fields: [{name: hash, offset: 8, kind: int, default: 0, edges: none}, {name: len, offset: 12, kind: int, default: 7, edges: none}, {name: c0, offset: 16, kind: int, default: "0x6e695f5f", edges: none}, {name: c1, offset: 20, kind: int, default: "0x00786564", edges: none}]}
+  - {name: s1, kind: in, size: 0x20, fields: [{name: hash, offset: 8, kind: int, default: 1, edges: none}, {name: len, offset: 12, kind: int, default: 10, edges: none}, {name: c0, offset: 16, kind: int, default: "0x656e5f5f", edges: none}, {name: c1, offset: 20, kind: int, default: "0x646e6977", edges: none}, {name: c2, offset: 24, kind: int, default: "0x00007865", edges: none}]}
+  - {name: s2, kind: in, size: 0x20, fields: [{name: hash, offset: 8, kind: int, default: 2, edges: none}, {name: len, offset: 12, kind: int, default: 4, edges: none}, {name: c0, offset: 16, kind: int, default: "0x63675f5f", edges: none}]}
+  - {name: s3, kind: in, size: 0x20, fields: [{name: hash, offset: 8, kind: int, default: 3, edges: none}, {name: len, offset: 12, kind: int, default: 6, edges: none}, {name: c0, offset: 16, kind: int, default: "0x6f6d5f5f", edges: none}, {name: c1, offset: 20, kind: int, default: "0x00006564", edges: none}]}
+capture: [eax]
+cases:
+  - {o: {t: 5}, ev: 0}
+  - {o: {t: 5}, ev: 1}
+  - {o: {t: 5}, ev: 2}
+  - {o: {t: 5}, ev: 3}
+  - {o: {t: 7}, ev: 0}
+  - {o: {t: 7}, ev: 2}
+  - {o: {t: 7}, ev: 1}
+  - {o: {t: 3}, ev: 0}
+  - {o: {t: 3}, ev: 2}
+  - {o: {t: 3}, ev: 3}
+  - {o: {t: 4}, ev: 0}
+  - {o: {t: 4}, ev: 2}
+  - {o: {t: 4}, ev: 1}
+  - {o: {t: 0}, ev: 0}
+  - {o: {t: 1}, ev: 0}
+  - {o: {t: 2}, ev: 2}
+  - {o: {t: 6}, ev: 0}
+  - {o: {t: 8}, ev: 2}
+  - {o: {t: 5}, ev: 0, nodes: {t0: 3}}
+  - {o: {t: 5}, ev: 2, nodes: {t1: 3}}
