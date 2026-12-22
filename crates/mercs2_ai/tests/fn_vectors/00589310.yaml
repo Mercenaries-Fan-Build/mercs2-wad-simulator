@@ -1,0 +1,79 @@
+# 0x589310 Store::age (stimulus.rs): ages one stimulus record by dt and says whether it is alive. Read before writing:
+#   esi = the record, xmm2 = dt (f32); plain ret; al = the answer (1 alive). edi is pushed and popped.
+# It reads: +0x00 flags, +0x04 flags2, +0x44 owner, +0x50 kind, +0x54 list, +0x60 age, +0x64 life, +0x78 and +0x7C (two timers), +0x80 (a fade),
+#   [0xBEA9AC] (FLT_MAX, bytes ffff7f7f), [0xB9B664] (1.0), [0xBBB99C] (0.5), [0xB9854C] (0.2, cdcc4c3e), [0xB9B688] (0.3, 9a99993e), the game's
+#   random state [0xDFCBAC] (through 0x40DF10, which runs as the exe has it).
+# It writes: +0x60 (age + dt, 0x58931B..0x589320), +0x80 (- dt while FLT_MAX > it, 0x589333), +0x78 and +0x7C (- dt, 0x589383/0x589388) for a
+#   person's record, +0x00 / +0x04 (masked 0x2000000 / 0x20, 0x5893B1/0x5893B3) and +0x78 (0x5893E0) in the update branch, +0x7C (0x589405) on
+#   list 3, and [0xDFCBAC] (two steps per draw).
+# Calls: 0x58B0E0 (stdcall, record: runs while the first timer is above 0), 0x58B880 (stdcall, record, flags, flags2 as they were before the
+#   mask: the update), 0x40DF10 (cdecl, the unit random). The two first are stubbed and their calls recorded; the third runs.
+# Branches and the cases that reach them: owner 0 / flags bit 0 / flags2 bit 4 skip the person part; list 3 with the second timer above 0 skips
+#   the rest of it; first timer above 0 (0x58B0E0) / not (update); list 3 resets +0x7C; kind 2 alive / life above age alive / not; +0x80 at
+#   FLT_MAX, above it (inf), NaN, below. NaN cases: a second timer of NaN and a first timer of NaN.
+name: fn_00589310
+function: 0x00589310
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+max_steps: 20000
+stubs:
+  - {name: b0e0, convention: stdcall, args: [{name: rec}], returns: 0, at: 0x0058B0E0}
+  - {name: b880, convention: stdcall, args: [{name: rec}, {name: flags}, {name: flags2}], returns: 0, at: 0x0058B880}
+args:
+  - name: rec
+    kind: inout
+    reg: esi
+    size: 0x98
+    fields:
+      - {name: flags, offset: 0x00, kind: int, min: 0, max: 3, edges: none, default: 0}
+      - {name: flags2, offset: 0x04, kind: int, min: 0, max: 0x3F, edges: none, default: 0}
+      - {name: owner, offset: 0x44, kind: int, min: 0, max: 2, edges: none, default: 1}
+      - {name: kind, offset: 0x50, kind: int, min: 0, max: 2, edges: none, default: 1}
+      - {name: list, offset: 0x54, kind: int, min: 0, max: 3, edges: none, default: 1}
+      - {name: age, offset: 0x60, kind: f32, min: 0, max: 2, edges: none, default: 0.5}
+      - {name: life, offset: 0x64, kind: f32, min: 0, max: 2, edges: none, default: 1.0}
+      - {name: t0, offset: 0x78, kind: f32, min: -0.5, max: 1, edges: none, default: 0.5}
+      - {name: t1, offset: 0x7C, kind: f32, min: -0.5, max: 1, edges: none, default: 0.5}
+      - {name: fade, offset: 0x80, kind: f32, min: -1, max: 1, edges: none, default: 0.25}
+  - {name: dt, kind: f32, reg: xmm2, min: 0, max: 0.5, edges: none, default: 0.1}
+  - {name: g_seed, kind: global, address: 0x00DFCBAC, size: 4, fields: [{name: s, offset: 0, kind: int, default: 0x94153A94, edges: none}]}
+capture: [eax, "out:rec", "mem:0x00DFCBAC:4", calls]
+cases:
+  - {}
+  - {rec: {list: 3}}
+  - {rec: {list: 3, t1: 0.05}}
+  - {rec: {list: 3, t1: 0.05, t0: 0.05}}
+  - {rec: {list: 1, t0: 0.05}}
+  - {rec: {list: 0, t0: 0.05}}
+  - {rec: {list: 2, t0: 0.05, flags: 0x2000002, flags2: 0x3F}}
+  - {rec: {list: 3, t0: 0.05, t1: 0.05, flags: 0x3FFFFFE, flags2: 0x2F}}
+  - {rec: {owner: 0, t0: 0.05}}
+  - {rec: {flags: 1, t0: 0.05}}
+  - {rec: {flags: 1, flags2: 0x10, t0: 0.05}}
+  - {rec: {flags2: 0x10, t0: 0.05}}
+  - {rec: {kind: 2, life: 0.0, age: 5.0}}
+  - {rec: {kind: 1, life: 0.2, age: 0.1}}
+  - {rec: {kind: 1, life: 0.2, age: 0.0}}
+  - {rec: {kind: 1, life: 0.2, age: 0.3}}
+  - {rec: {kind: 0, life: 1.0, age: 0.5}}
+  - {rec: {fade: "0x7F7FFFFF"}}
+  - {rec: {fade: inf}}
+  - {rec: {fade: "0x7FC00000"}}
+  - {rec: {fade: -1.0}}
+  - {rec: {fade: -inf}}
+  # the second timer NaN on list 3: comiss is unordered, JC is taken: the exe skips the rest of the person part
+  - {rec: {list: 3, t1: "0x7FC00000"}}
+  - {rec: {list: 3, t1: "0x7FC00000", t0: 0.05}}
+  # the first timer NaN: unordered, JBE is taken: the update branch
+  - {rec: {list: 1, t0: "0x7FC00000"}}
+  - {rec: {list: 3, t0: "0x7FC00000", t1: 0.05}}
+  # the second timer exactly dt (0 after the subtraction)
+  - {rec: {list: 3, t1: 0.1, t0: 0.5}}
+  - {rec: {list: 3, t1: 0.1, t0: 0.1}}
+  - {dt: 0.0}
+  - {dt: 0.0, rec: {t0: 0.0, list: 3, t1: 0.0}}
+  - {g_seed: {s: 1}, rec: {list: 3, t0: 0.05, t1: 0.05}}
+  - {g_seed: {s: 0xFFFFFFFF}, rec: {list: 3, t0: 0.05, t1: 0.05}}
+generate: {seed: 31, count: 120, edges: false}
