@@ -500,6 +500,165 @@ impl AssetSource {
     }
 }
 
+/// The virtual methods of a mounted archive reader that the mount stack's walkers call. The reader objects are the
+/// seven the WAD manager constructor `0x4BE0A0` builds (each `0x5B4` bytes from `0x149FDB0`, initialised by `0x874D50`);
+/// their vtable is `0xBEA8F8`, which overrides every slot of the base vtable `0xBEA8B0` that `0x874D30` sets
+/// (`0xBEA8B0` slot 1 is `0x9EE286`, the C runtime's pure-virtual stub; its slot 9 is `0x874CF0`, `return 4`). Slots, by
+/// their offset in the vtable: `+0x04` `0x874E20`, `+0x14` `0x8755B0`, `+0x18` `0x875530`, `+0x1C` `0x875620`, `+0x20`
+/// `0x8756C0`, `+0x24` `0x8753C0`, `+0x2C` `0x8754A0`, `+0x30` `0x8755D0`, `+0x34` `0x8755F0`, `+0x40` `0x8753B0`.
+///
+/// A reader holds a per-block state nibble (bits 28-31 of the 12-byte block record at `[reader+0x44C]+4+block*12`) and a
+/// 16-byte record per hash it carries (four 16-bit block indices at `+4..+0xB`, `0xFFFF` unused); a `key` is the
+/// two-word hash pair the lookup is asked about.
+pub trait MountReader {
+    /// Slot 1 (`+0x04`, `0x874E20`): whether this reader carries `key`. `0` when it is not mounted, `1` when the hash's
+    /// table row names a record, `0` again for a row answered `-1` in the per-thread cache, `-2` for any other negative
+    /// row (the answer is cached per thread at `+0x58C`).
+    fn lookup(&mut self, key: [u32; 2]) -> i32;
+    /// Slot 5 (`+0x14`, `0x8755B0`): clear the state nibble of block record `block`.
+    fn clear_block_state(&mut self, block: u32);
+    /// Slot 6 (`+0x18`, `0x875530`): reads `key`'s record and a block index chosen by `count`; answers a flag word.
+    fn block_matches(&mut self, key: [u32; 2], count: u32, extra: u32) -> u32;
+    /// Slot 7 (`+0x1C`, `0x875620`): over the block indices of `key`'s record below `count`, a state nibble that is not
+    /// zero becomes 4.
+    fn raise_blocks(&mut self, key: [u32; 2], count: u32);
+    /// Slot 8 (`+0x20`, `0x8756C0`): over the block indices of `key`'s record below `count`, state nibble 2 becomes 1.
+    fn lower_blocks(&mut self, key: [u32; 2], count: u32);
+    /// Slot 9 (`+0x24`, `0x8753C0`): `4` minus the number of block indices of `key`'s record, counted down from the
+    /// fourth, that are in use before the first unused one.
+    fn block_count(&mut self, key: [u32; 2]) -> u32;
+    /// Slot 11 (`+0x2C`, `0x8754A0`): set the state nibble of the block `key`'s record names at position `count` (the
+    /// position clamps up to the record's first used slot) to `state`.
+    fn set_block_state(&mut self, key: [u32; 2], count: u32, state: u32);
+    /// Slot 12 (`+0x30`, `0x8755D0`): the state nibble of block record `block`.
+    fn block_state(&mut self, block: u32) -> u32;
+    /// Slot 13 (`+0x34`, `0x8755F0`): set the state nibble of block record `block`.
+    fn put_block_state(&mut self, block: u32, state: u32);
+    /// Slot 16 (`+0x40`, `0x8753B0`): the reader's id (`[reader+0x59C]`).
+    fn id(&mut self) -> u32;
+}
+
+/// What `0x874A30` answers when no reader carries the hash, and when a reader answers `-2`.
+pub const MOUNT_NO_ANSWER: u32 = 4;
+
+/// What `0x874B50` answers when no reader has the id.
+pub const MOUNT_NO_READER: u32 = 0xFF;
+
+/// `0x874A30` (`edi` = the mount manager at `[0x1175014]`, whose reader pointers sit at `+0` and whose count is `[+0x100]`;
+/// `ebx` = `key`; `ret 4`): walk the readers last-mounted first and ask each one's lookup (slot 1). An answer of `-2`
+/// stops the walk and the function answers [`MOUNT_NO_ANSWER`] (4); any other nonzero answer returns that reader's slot 9
+/// ([`MountReader::block_count`]); `0` goes on to the next reader; no reader left answers 4.
+///
+/// The one caller, `0x8731F0`, stores the answer in bits 11-12 of the asset record's flags (`+0x16`,
+/// `flags ^= (answer << 11 ^ flags) & 0x1800`; an answer of 4 lands as `0` there). `0x875E80` (the singleton walk the
+/// port's [`AssetRegistry`](crate::registry::AssetRegistry) follows) asks the same slot 1 and stops only on `1`: it goes
+/// on past `-1`, `-2` and `0`.
+pub fn mount_block_count(readers: &mut [&mut dyn MountReader], key: [u32; 2]) -> u32 {
+    for r in readers.iter_mut().rev() {
+        let answer = r.lookup(key);
+        if answer == -2 {
+            break;
+        }
+        if answer != 0 {
+            return r.block_count(key);
+        }
+    }
+    MOUNT_NO_ANSWER
+}
+
+/// `0x874AD0` (`edi` = the manager; stack `key`, `count`; `ret 8`): for every reader, last-mounted first, whose lookup
+/// (slot 1) answers `1`, call its slot 11 ([`MountReader::set_block_state`]) with `key`, `count` and state `1`. The
+/// first six bytes after the prologue (`mov esi,[edi+0x100]`, the reader count) are entered through the SecuROM slot
+/// `0x245537C` (VM entry `0x24B9320`), which returns to `0x874AE1`; the walk then reads like its neighbours'.
+pub fn mount_set_block_state(readers: &mut [&mut dyn MountReader], key: [u32; 2], count: u32) {
+    for r in readers.iter_mut().rev() {
+        if r.lookup(key) == 1 {
+            r.set_block_state(key, count, 1);
+        }
+    }
+}
+
+/// `0x874B10` (`edi` = the manager; stack `id`, `block`; `ret 8`): for every reader, last-mounted first, whose id
+/// (slot 16) is `id`, call slot 5 ([`MountReader::clear_block_state`]) with `block`.
+pub fn mount_clear_block_state(readers: &mut [&mut dyn MountReader], id: u32, block: u32) {
+    for r in readers.iter_mut().rev() {
+        if r.id() == id {
+            r.clear_block_state(block);
+        }
+    }
+}
+
+/// `0x874B50` (`edi` = the manager; stack `id`, `block`; `ret 8`): the first reader, last-mounted first, whose id
+/// (slot 16) is `id` answers its slot 12 ([`MountReader::block_state`]) for `block`; no such reader answers
+/// [`MOUNT_NO_READER`] (`0xFF`).
+pub fn mount_block_state(readers: &mut [&mut dyn MountReader], id: u32, block: u32) -> u32 {
+    for r in readers.iter_mut().rev() {
+        if r.id() == id {
+            return r.block_state(block);
+        }
+    }
+    MOUNT_NO_READER
+}
+
+/// `0x874BA0` (`edi` = the manager; stack `id`, `block`, `state`; `ret 0xC`): the first reader, last-mounted first,
+/// whose id (slot 16) is `id` gets slot 13 ([`MountReader::put_block_state`]) with `block` and `state`; the walk ends
+/// there.
+pub fn mount_put_block_state(readers: &mut [&mut dyn MountReader], id: u32, block: u32, state: u32) {
+    for r in readers.iter_mut().rev() {
+        if r.id() == id {
+            r.put_block_state(block, state);
+            return;
+        }
+    }
+}
+
+/// `0x874BF0` (`edi` = the manager; stack `key`, `count`; `ret 8`): the first reader, last-mounted first, whose lookup
+/// (slot 1) answers exactly `1` gets slot 7 ([`MountReader::raise_blocks`]) with `key` and `count`; the walk ends there.
+pub fn mount_raise_blocks(readers: &mut [&mut dyn MountReader], key: [u32; 2], count: u32) {
+    for r in readers.iter_mut().rev() {
+        if r.lookup(key) == 1 {
+            r.raise_blocks(key, count);
+            return;
+        }
+    }
+}
+
+/// `0x874C30` (`edi` = the manager; stack `key`, `count`; `ret 8`): as [`mount_raise_blocks`] with slot 8
+/// ([`MountReader::lower_blocks`]).
+pub fn mount_lower_blocks(readers: &mut [&mut dyn MountReader], key: [u32; 2], count: u32) {
+    for r in readers.iter_mut().rev() {
+        if r.lookup(key) == 1 {
+            r.lower_blocks(key, count);
+            return;
+        }
+    }
+}
+
+/// `0x874C70` (`edi` = the manager; stack `key`, `id`, `count`, `extra`; `ret 0x10`; `eax_in` is the caller's `eax`):
+/// for each reader, last-mounted first, ask its id (slot 16) and then its lookup (slot 1) for `key`. The first reader
+/// whose lookup answers `1` ends the walk: when its id is `id` the answer is its slot 6
+/// ([`MountReader::block_matches`]) with `key`, `count` and `extra`, otherwise false. A reader whose id is `id` but whose
+/// lookup did not answer `1` also ends the walk, false. False leaves `al` zero and bits 8-31 of `eax` as the last lookup
+/// answer (`eax_in` when no reader was asked).
+pub fn mount_blocks_match(readers: &mut [&mut dyn MountReader], eax_in: u32, key: [u32; 2], id: u32, count: u32, extra: u32) -> u32 {
+    let mut eax = eax_in;
+    for r in readers.iter_mut().rev() {
+        let id_matches = r.id() == id;
+        let answer = r.lookup(key);
+        eax = answer as u32;
+        if answer == 1 {
+            if id_matches {
+                return r.block_matches(key, count, extra);
+            }
+            break;
+        }
+        if id_matches {
+            break;
+        }
+    }
+    eax & 0xFFFF_FF00
+}
+
 /// The standard patch-WAD path for a base: `vz-patch.wad` alongside `vz.wad`. Kept separate so the
 /// discovery contract is unit-testable without a real archive on disk.
 #[cfg(test)]
