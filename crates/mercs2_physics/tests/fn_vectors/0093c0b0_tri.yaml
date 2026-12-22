@@ -1,0 +1,101 @@
+name: "0x93C0B0 on a flat hull of one triangle seen from both sides (the planar arm 0x93C64A..0x93CA9B), config tri"
+function: 0x0093c0b0
+# FUN_0093C0B0(&done, block, builder, geometry, &out, &planar, &planes, &faces), cdecl, `ret` pops 0 (the frame is ebp-based; the
+# prologue `jmp [0x2455C80]` goes through a SecuROM slot to 0x4DDE1B, `sub esp,0xd4`, back to 0x93C0BC: `slots: auto`).
+# Reads: [block+0x08] = [0xB5A208] 4e-6, [block+0x10] = [0xB59D30] 1e-5, [block+0x18] = [0xBEAB0C] 1e-6 (f32s), [block+2] = 0
+# (byte, read only on the planar arm 0x93D1EB); builder = {vertices ptr +0, edges ptr +4, edge count +8}; the vertices are
+# 16-byte {x, y, z, w}, the edges 8-byte {v u16, twin u16, next u16, flags u16}; geometry = {vertices ptr +0, count +4}
+# (the same vertices; only +0 is read here). The arrays planes / faces are hkArrays {data +0, size +4, capacity word +8}
+# (planes of 16 bytes, face records of 32 bytes), empty, with room for every append (no 0x88CEA0 / 0x88CF20 call is made).
+# Writes: done (a byte, 1), planar (a byte: 1 when two faces cancel), out (16 bytes; written only when planar), the planes
+# array (face planes, the planar arm's side planes, then sorted by 0x936AF0 / 0x938740 and welded by 0x939460 twice) and
+# the faces array (records: plane +0, the three edge pointers +0x10, +0x14, +0x18 sorted by vertex).
+# Hull: vertices 0, 1, 2 (z = 0, so every face plane is exactly +-z); edges e0 0->1, e1 1->2, e2 2->0 (front face, next
+# 0 1 2), e3 1->0, e4 0->2, e5 2->1 (back face, next 3 4 5); twins e0-e3, e1-e5, e2-e4. The face loop 0x93C0F2 keeps e0 and e3.
+# Branches: the pair (front, back) sums to a plane under 1e-6 (planar arm, flag 1, out written); the three side-plane groups
+# (0x93C6FA, 0x93C7AE, 0x93C89B) take the arms their edge tests give for this table (the vertices vary, the table does not);
+# 0x939750 keeps or drops each plane by its length (vertices that coincide give a zero length).
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+slots: auto
+libraries: [msvcr80.dll]
+imports: auto
+args:
+  - {name: done, kind: out, size: 1, fill: 0xCD}
+  - name: block
+    kind: in
+    size: 0x20
+    fields:
+      - {name: flag2, offset: 2, kind: u8, min: 0, max: 0}
+      - {name: tol8, offset: 8, kind: f32, min: 4e-6, max: 4e-6}
+      - {name: tol10, offset: 0x10, kind: f32, min: 1e-5, max: 1e-5}
+      - {name: tol18, offset: 0x18, kind: f32, min: 1e-6, max: 1e-6}
+  - name: builder
+    kind: in
+    size: 12
+    fields:
+      - {name: verts, offset: 0, kind: ptr, to: vs}
+      - {name: edges, offset: 4, kind: ptr, to: es}
+      - {name: count, offset: 8, kind: int, min: 6, max: 6}
+  - name: geometry
+    kind: in
+    size: 12
+    fields:
+      - {name: verts, offset: 0, kind: ptr, to: vs}
+      - {name: count, offset: 4, kind: int, min: 3, max: 3}
+  - {name: out, kind: out, size: 16, fill: 0xCD}
+  - {name: planar, kind: out, size: 1, fill: 0xCD}
+  - name: planes
+    kind: in
+    size: 12
+    fields:
+      - {name: data, offset: 0, kind: ptr, to: pd}
+      - {name: size, offset: 4, kind: int, min: 0, max: 0}
+      - {name: cap, offset: 8, kind: int, min: 8, max: 8}
+  - name: faces
+    kind: in
+    size: 12
+    fields:
+      - {name: data, offset: 0, kind: ptr, to: fd}
+      - {name: size, offset: 4, kind: int, min: 0, max: 0}
+      - {name: cap, offset: 8, kind: int, min: 2, max: 2}
+  - name: vs
+    kind: heap
+    size: 0x30
+    fields:
+      - {name: v0x, offset: 0x00, kind: f32, min: -4, max: 4}
+      - {name: v0y, offset: 0x04, kind: f32, min: -4, max: 4}
+      - {name: v0z, offset: 0x08, kind: f32, min: 0, max: 0}
+      - {name: v1x, offset: 0x10, kind: f32, min: -4, max: 4}
+      - {name: v1y, offset: 0x14, kind: f32, min: -4, max: 4}
+      - {name: v1z, offset: 0x18, kind: f32, min: 0, max: 0}
+      - {name: v2x, offset: 0x20, kind: f32, min: -4, max: 4}
+      - {name: v2y, offset: 0x24, kind: f32, min: -4, max: 4}
+      - {name: v2z, offset: 0x28, kind: f32, min: 0, max: 0}
+  - name: es
+    kind: heap
+    size: 0x30
+    fields:
+      - {name: e0v, offset: 0x00, kind: u16, min: 0, max: 0}
+      - {name: e0t, offset: 0x02, kind: u16, min: 3, max: 3}
+      - {name: e0n, offset: 0x04, kind: u16, min: 1, max: 1}
+      - {name: e1v, offset: 0x08, kind: u16, min: 1, max: 1}
+      - {name: e1t, offset: 0x0A, kind: u16, min: 5, max: 5}
+      - {name: e1n, offset: 0x0C, kind: u16, min: 2, max: 2}
+      - {name: e2v, offset: 0x10, kind: u16, min: 2, max: 2}
+      - {name: e2t, offset: 0x12, kind: u16, min: 4, max: 4}
+      - {name: e2n, offset: 0x14, kind: u16, min: 0, max: 0}
+      - {name: e3v, offset: 0x18, kind: u16, min: 1, max: 1}
+      - {name: e3t, offset: 0x1A, kind: u16, min: 0, max: 0}
+      - {name: e3n, offset: 0x1C, kind: u16, min: 4, max: 4}
+      - {name: e4v, offset: 0x20, kind: u16, min: 0, max: 0}
+      - {name: e4t, offset: 0x22, kind: u16, min: 2, max: 2}
+      - {name: e4n, offset: 0x24, kind: u16, min: 5, max: 5}
+      - {name: e5v, offset: 0x28, kind: u16, min: 2, max: 2}
+      - {name: e5t, offset: 0x2A, kind: u16, min: 1, max: 1}
+      - {name: e5n, offset: 0x2C, kind: u16, min: 3, max: 3}
+  - {name: pd, kind: heap, size: 0x80, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0}]}
+  - {name: fd, kind: heap, size: 0x40, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0}]}
+capture: ["out:done", "out:out", "out:planar", "out:planes", "out:faces", "out:pd", "out:fd"]
+generate: {seed: 93, count: 300, edges: false}
