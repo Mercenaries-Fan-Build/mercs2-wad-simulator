@@ -16,7 +16,7 @@
 //! expression follows [`super::x87`]; the SSE code of the triangle collection is plain `f32`.
 
 use super::motion::Motion;
-use super::x87::{fadd, fmul, fsub, ld, st};
+use super::x87::{fadd, fmul, ld, st};
 use mercs2_formats::havok::{MeshShape, RawPackfile, SHAPE_KEY_SUBPART_SHIFT};
 use mercs2_formats::mopp::MoppInfo;
 
@@ -201,10 +201,10 @@ impl ConvexVerticesShape {
 fn rotated_half_extents(t: &Transform, he: &Vec4, t2: f32) -> Vec4 {
     let mut e = [0.0f32; 4];
     for k in 0..4 {
-        let ca = st(fmul(ld(t[k]), ld(he[0]))).abs();
-        let cb = st(fmul(ld(t[4 + k]), ld(he[1]))).abs();
-        let cc = st(fadd(ld(st(fmul(ld(t[8 + k]), ld(he[2]))).abs()), ld(t2)));
-        e[k] = st(fadd(ld(st(fadd(ld(cb), ld(ca)))), ld(cc)));
+        let ca = st(ld(t[k]) * ld(he[0])).abs();
+        let cb = st(ld(t[4 + k]) * ld(he[1])).abs();
+        let cc = st(ld(st(ld(t[8 + k]) * ld(he[2])).abs()) + ld(t2));
+        e[k] = st(ld(st(ld(cb) + ld(ca))) + ld(cc));
     }
     e
 }
@@ -441,9 +441,9 @@ impl BoxShape {
     /// half extents of [`rotated_half_extents`], then per lane max = f32(e + T.t) and
     /// min = f32(T.t + (−e)) (`0x8A8DBD`..`0x8A8E74`).
     pub fn get_aabb(&self, t: &Transform, tolerance: f32) -> Aabb {
-        let e = rotated_half_extents(t, &self.half_extents, st(fadd(ld(self.radius), ld(tolerance))));
-        let max = [0, 1, 2, 3].map(|k| st(fadd(ld(e[k]), ld(t[12 + k]))));
-        let min = [0, 1, 2, 3].map(|k| st(fadd(ld(t[12 + k]), ld(-e[k]))));
+        let e = rotated_half_extents(t, &self.half_extents, st(ld(self.radius) + ld(tolerance)));
+        let max = [0, 1, 2, 3].map(|k| st(ld(e[k]) + ld(t[12 + k])));
+        let min = [0, 1, 2, 3].map(|k| st(ld(t[12 + k]) + ld(-e[k])));
         Aabb { min, max }
     }
 }
@@ -500,8 +500,8 @@ impl SphereShape {
 
     /// getAabb `0x8A9220`: r = f32(radius + tol); per lane min = f32(T.t − r), max = f32(T.t + r).
     pub fn get_aabb(&self, t: &Transform, tolerance: f32) -> Aabb {
-        let r = ld(st(fadd(ld(self.radius), ld(tolerance))));
-        Aabb { min: [0, 1, 2, 3].map(|k| st(fsub(ld(t[12 + k]), r))), max: [0, 1, 2, 3].map(|k| st(fadd(ld(t[12 + k]), r))) }
+        let r = ld(st(ld(self.radius) + ld(tolerance)));
+        Aabb { min: [0, 1, 2, 3].map(|k| st(ld(t[12 + k]) - r)), max: [0, 1, 2, 3].map(|k| st(ld(t[12 + k]) + r)) }
     }
 }
 
