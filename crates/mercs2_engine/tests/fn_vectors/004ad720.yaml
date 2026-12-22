@@ -5,8 +5,8 @@
 # The list {count, tail, head} is the dump's live block 0x21D172F0, the old tail node 0x21CAC000, the allocator 0x84AC20 a stub that
 # returns the node window 0x21CAD000, the texture 0x21CAE000 with its function table at 0x21CAF000 (slot 0 a recording stub).
 # Cases: empty list (head 0); one node; count 0 and 0xFFFFFFFF. Not run: the failed allocation (0x4BEE22, 0x4BEE86; the port
-# has no failed allocation) and a set head with a zero tail (0x4BEE67, a list no operation on it leaves; the port's list
-# cannot hold it).
+# has no failed allocation) and a set head with a zero tail (0x4BEE67; only a failed allocation on a non-empty list leaves
+# that, 0x4BEE86 storing 0 to the tail; the port's list cannot hold it).
 function: 0x004ad720
 name: fn_004ad720
 convention: thiscall
