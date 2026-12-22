@@ -104,11 +104,10 @@ pub struct CharacterProxyCinfo {
 /// The Havok constructor `0x94F2C0` sets the reference count, the three vtables, `+0x30` = 0 and the
 /// four array headers (`+0x74` manifold, `+0x80` listeners, `+0x8C` bodies, `+0x98` phantoms, each
 /// empty with capacity flag `0x80000000`), then calls setCinfo `0x94DD30`; the game constructor
-/// `0x4241C0` then puts the game vtables in and writes `+0xC0`..`+0xE0`. The body and phantom arrays only
-/// say whose deletion the proxy hears of, and are not held here; the listener array gets the actor's listener
-/// (`0x425F5F`, `FUN_0094EAE0`, vtable `0xBA8F88`), whose one callback with a body is the objectInteraction
-/// `0x424C30` that the push runs, and is not held either. The words
-/// `+0xB4`..`+0xBC` and `+0xE4`..`+0xEC` are written by none of the three (`0x4241C0` listing).
+/// `0x4241C0` then puts the game vtables in and writes `+0xC0`..`+0xE0`. The listener array gets the actor's
+/// listener (`0x425F5F`, `FUN_0094EAE0`, vtable `0xBA8F88`), whose one callback with a body is the
+/// objectInteraction `0x424C30` that the push runs; the body and phantom arrays say whose deletion the proxy
+/// hears of. The words `+0xB4`..`+0xBC` and `+0xE4`..`+0xEC` are written by none of the three (`0x4241C0` listing).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CharacterController {
     /// `+0x10` velocity.
@@ -151,6 +150,14 @@ pub struct CharacterController {
     pub extra_plane: Vec4,
     /// `+0x74`: the contacts the last pass kept.
     pub manifold: Vec<ManifoldPoint>,
+    /// `+0x80`: the listeners the proxy calls when a contact point is added or removed, each named by the id the
+    /// port gives it (the exe holds the listener's address).
+    pub listeners: Vec<u32>,
+    /// `+0x8C`: the bodies whose contacts the manifold holds, each named by its entity handle (the exe holds the
+    /// owner's address), in the order the proxy first touched them.
+    pub bodies: Vec<usize>,
+    /// `+0x98`: the phantoms the same way, by their phantom handles.
+    pub phantoms: Vec<usize>,
 }
 
 /// `DAT_01176700`, the "no extra plane" value (see [`CharacterController::extra_plane`]).
@@ -200,6 +207,95 @@ impl CharacterController {
             slope_gate: false,
             extra_plane: NO_EXTRA_PLANE,
             manifold: Vec::new(),
+            listeners: Vec::new(),
+            bodies: Vec::new(),
+            phantoms: Vec::new(),
+        }
+    }
+
+    /// `0x94EAE0(listener)` (`thiscall`, `ret 4`): appends the listener to the `+0x80` array, growing it through
+    /// `0x88CF20` first when the count equals the capacity word's low 30 bits (the `Vec` grows itself).
+    pub fn add_listener(&mut self, listener: u32) {
+        self.listeners.push(listener);
+    }
+
+    /// `0x94EA80(point)` (`thiscall`, `ret 4`): from the last `+0x80` entry to the first, slot `+8` of each listener
+    /// (contact point added) is called with the point; `call` stands for that call and gets the listener and the point.
+    /// The exe tests no entry for null.
+    pub fn contact_added(&self, point: &ManifoldPoint, mut call: impl FnMut(u32, &ManifoldPoint)) {
+        for listener in self.listeners.iter().rev() {
+            call(*listener, point);
+        }
+    }
+
+    /// `0x94EAB0(point)` (`thiscall`, `ret 4`): as [`CharacterController::contact_added`] with slot `+0xC` (contact
+    /// point removed).
+    pub fn contact_removed(&self, point: &ManifoldPoint, mut call: impl FnMut(u32, &ManifoldPoint)) {
+        for listener in self.listeners.iter().rev() {
+            call(*listener, point);
+        }
+    }
+
+    /// The id that stands for the proxy's phantom-listener sub-object (`proxy + 0xC`, the address the exe puts in
+    /// a phantom's `+0x8C` array): the handle of the proxy's shape phantom plus one, which no other proxy has and
+    /// which is never 0, the null entry the phantom's broadcasts skip.
+    pub fn phantom_listener_id(&self) -> u32 {
+        self.shape_phantom as u32 + 1
+    }
+
+    /// The sweep `0x94EB20` and `0x94EE80` make: from the last manifold point to the first, a point whose other body
+    /// is `owner` leaves, the count dropping by one and the point at the new count being copied over it, its eight
+    /// float words through the x87 (`fld` / `fstp`) and the four int words as they are.
+    fn remove_points_of(&mut self, owner: BroadphaseHandle) {
+        let mut i = self.manifold.len();
+        while i > 0 {
+            i -= 1;
+            if self.manifold[i].body == owner {
+                let last = self.manifold.len() - 1;
+                if i != last {
+                    let l = self.manifold[last];
+                    self.manifold[i] = ManifoldPoint { position: l.position.map(|x| st(ld(x))), normal: l.normal.map(|x| st(ld(x))), ..l };
+                }
+                self.manifold.pop();
+            }
+        }
+    }
+
+    /// `0x94EB20(body)` (`thiscall` on the proxy's body-listener sub-object `proxy + 8`, `ret 4`), the entityDeleted
+    /// callback: the entity's own listener block drops the proxy (`0x8DDEB0(body, proxy + 8)`, the entity's `+0xCC`
+    /// array, not ported: logged and left out), the contacts with the body leave the manifold
+    /// ([`CharacterController::remove_points_of`], type 1 owners only) and the body leaves the `+0x8C` array: the entry
+    /// found from 0 is replaced by the last and the count drops by one; a body that is not there drops the count all
+    /// the same, which keeps the first entries, so the last entry goes (a count of 0 stays 0, where the exe's goes to -1).
+    pub fn body_removed(&mut self, body: usize) {
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        LOGGED.call_once(|| println!("[unported] 0x008DDEB0 the proxy's body listener 0x94EB20: the entity's +0xCC listener block (owner: entity.rs) does not drop the proxy; the contacts and the body array are taken out"));
+        self.remove_points_of(BroadphaseHandle::Entity(body));
+        match self.bodies.iter().position(|b| *b == body) {
+            Some(i) => {
+                self.bodies.swap_remove(i);
+            }
+            None => {
+                self.bodies.pop();
+            }
+        }
+    }
+
+    /// `0x94EE80(phantom)` (`thiscall` on the proxy's phantom-listener sub-object `proxy + 0xC`, `ret 4`), the
+    /// phantomDeleted callback: the phantom takes the proxy out of its `+0x8C` array (`0x8F9D40(phantom, proxy + 0xC)`,
+    /// [`CachingShapePhantom::remove_phantom_listener`]), the contacts with it leave the manifold (type 2 owners
+    /// only) and it leaves the `+0x98` array as [`CharacterController::body_removed`] takes a body out of `+0x8C`.
+    /// `deleted` is the phantom of the handle `phantom`.
+    pub fn phantom_deleted(&mut self, phantom: usize, deleted: &mut CachingShapePhantom) {
+        deleted.remove_phantom_listener(self.phantom_listener_id());
+        self.remove_points_of(BroadphaseHandle::Phantom(phantom));
+        match self.phantoms.iter().position(|p| *p == phantom) {
+            Some(i) => {
+                self.phantoms.swap_remove(i);
+            }
+            None => {
+                self.phantoms.pop();
+            }
         }
     }
 
@@ -1660,7 +1756,7 @@ mod fn_vectors_i1_physics_character {
     }
 
     /// A proxy over a fresh phantom; `set_velocity` reads and writes nothing else.
-    fn controller() -> CharacterController {
+    pub(super) fn controller() -> CharacterController {
         let filter = crate::hkp::narrowphase::GroupFilter { layer_table: crate::hkp::narrowphase::OPENING_LEVEL_LAYER_TABLE };
         let mut w = HavokWorld::new(
             crate::hkp::world::World::default(),
@@ -1779,5 +1875,252 @@ mod fn_vectors_i1_physics_character {
         }
         eprintln!("0x94DF40 rows: with the copy {added}, refused {refused}, zero scale {zero_scale}");
         assert!(added > 0 && refused > 0 && zero_scale > 0, "rows: with the copy {added}, refused {refused}, zero scale {zero_scale}");
+    }
+}
+
+/// The tests of the proxy's listener and removal functions the infill job `proxy2` added to this file.
+#[cfg(test)]
+mod fn_vectors_proxy2 {
+    use super::fn_vectors_i1_physics_character::controller;
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn put(b: &mut [u8], off: usize, w: u32) {
+        b[off..off + 4].copy_from_slice(&w.to_le_bytes());
+    }
+
+    fn load(text: &'static str, function: &str) -> Vec<Case> {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert!(!v.cases.is_empty());
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+        }
+        v.cases
+    }
+
+    fn same_words(got: &[u8], want: &[u8], what: &str, case: u32) {
+        assert_eq!(got.len(), want.len(), "case {case} {what} length");
+        for o in (0..want.len()).step_by(4) {
+            assert_eq!(word(got, o), word(want, o), "case {case} {what} word at {o:#x}");
+        }
+    }
+
+    /// `0x94EAE0` (`FUN_0094eae0`), `add_listener`: the proxy block comes out as it went in but for the count word `+0x84`, and the
+    /// array holds the port's entries then the rest of the buffer as it was. The grow branch (count equal to the capacity word's low
+    /// 30 bits, `0x88CF20`) is not in the rows; the capacity word's flag bits are.
+    #[test]
+    fn fn_0094eae0_add_listener() {
+        let (mut flagged, mut last) = (0, 0);
+        for c in load(include_str!("../../tests/fn_vectors/0094eae0.vec"), "0x0094eae0") {
+            // inputs: [0] = the proxy block (0xF0), [1] = the listener, [2] = the array buffer (64)
+            let (this, arr) = (&c.inputs[0], &c.inputs[2]);
+            let count = word(this, 0x84) as usize;
+            let mut p = controller();
+            p.listeners = (0..count).map(|k| word(arr, 4 * k)).collect();
+            p.add_listener(word(&c.inputs[1], 0));
+            let mut want_this = this.clone();
+            put(&mut want_this, 0x84, p.listeners.len() as u32);
+            let mut want_arr = arr.clone();
+            for (k, l) in p.listeners.iter().enumerate() {
+                put(&mut want_arr, 4 * k, *l);
+            }
+            same_words(&c.outputs[0], &want_this, "this", c.index);
+            same_words(&c.outputs[1], &want_arr, "array", c.index);
+            flagged += usize::from(word(this, 0x88) & 0xC000_0000 != 0);
+            last += usize::from(count == 7);
+        }
+        assert!(flagged > 0 && last > 0, "rows with the capacity flag bits {flagged}, with the last free slot {last}");
+    }
+
+    /// The two broadcasts `0x94EA80` (slot `+8`) and `0x94EAB0` (slot `+0xC`): the listeners the port calls are the ones the exe called
+    /// and each is handed the point it was given. Listener `k` is the object at entry `k` of the array; the exe's call appends the point
+    /// to its `+0x8C` array through `0x8F9E00`, so its count word is the number of calls it got and the shared array's first word is the
+    /// point's address once any call ran. The order of the calls is not observable through these captures (the port goes last to first,
+    /// as the loop reads).
+    fn broadcast_rows(text: &'static str, function: &str, fire: fn(&CharacterController, &ManifoldPoint, &mut Vec<(u32, *const ManifoldPoint)>)) {
+        let (mut called, mut none) = (0, 0);
+        for c in load(text, function) {
+            // inputs: [0] = the proxy block, [1] = the point's address, [2] = the entries (16), [3..7] = the four listener blocks (0xA0), [7] = vtable, [8] = shared array
+            let (this, ents) = (&c.inputs[0], &c.inputs[2]);
+            let count = word(this, 0x84) as usize;
+            let mut p = controller();
+            p.listeners = (0..count).map(|k| word(ents, 4 * k)).collect();
+            let point = ManifoldPoint::of_cast([0.0; 4], [0.0; 4], BroadphaseHandle::Entity(0), 0);
+            let mut calls = Vec::new();
+            fire(&p, &point, &mut calls);
+            for k in 0..4 {
+                let got = calls.iter().filter(|(l, _)| word(ents, 4 * k) == *l).count() as u32;
+                let mut want = c.inputs[3 + k].clone();
+                put(&mut want, 0x90, got);
+                same_words(&c.outputs[k], &want, &format!("listener {k}"), c.index);
+                called += got as usize;
+            }
+            assert!(calls.iter().all(|(_, q)| std::ptr::eq(*q, &point)), "case {} the point each listener got", c.index);
+            if calls.is_empty() {
+                none += 1;
+                assert_eq!(word(&c.outputs[4], 0), word(&c.inputs[8], 0), "case {} no call, the first word stays", c.index);
+            } else {
+                assert_eq!(word(&c.outputs[4], 0), word(&c.inputs[1], 0), "case {} the call wrote the point's address", c.index);
+            }
+            same_words(&c.outputs[4][4..], &c.inputs[8][4..], "shared array after word 0", c.index);
+            let order: Vec<u32> = (0..count).rev().map(|k| word(ents, 4 * k)).collect();
+            assert_eq!(calls.iter().map(|(l, _)| *l).collect::<Vec<_>>(), order, "case {} the port's order", c.index);
+        }
+        assert!(called > 0 && none > 0, "rows: calls {called}, rows with none {none}");
+    }
+
+    /// `0x94EA80` (`FUN_0094ea80`), `contact_added`.
+    #[test]
+    fn fn_0094ea80_contact_added() {
+        broadcast_rows(include_str!("../../tests/fn_vectors/0094ea80.vec"), "0x0094ea80", |p, pt, calls| p.contact_added(pt, |l, q| calls.push((l, q as *const ManifoldPoint))));
+    }
+
+    /// `0x94EAB0` (`FUN_0094eab0`), `contact_removed`.
+    #[test]
+    fn fn_0094eab0_contact_removed() {
+        broadcast_rows(include_str!("../../tests/fn_vectors/0094eab0.vec"), "0x0094eab0", |p, pt, calls| p.contact_removed(pt, |l, q| calls.push((l, q as *const ManifoldPoint))));
+    }
+
+    /// A float word that is a signalling NaN gets its top fraction bit set (BRIEF_LANE.md, "Signalling NaNs": the harness's emulator keeps
+    /// the bits through a load, the processor and the port quiet them); a row with such a word in its points is compared this way.
+    fn snan_rule(bits: u32, loosen: bool) -> u32 {
+        if loosen && bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 {
+            bits | 0x0040_0000
+        } else {
+            bits
+        }
+    }
+
+    /// The rows of `0x94EB20` and `0x94EE80`: the points (five, 0x30 bytes each, the collidable word at `+0x28`), the collidables
+    /// (`cc`: four of 0x40 bytes, type word at `+0x18`, owner offset word at `+0x10`, the body at `cc + 0x20`) and the array (the
+    /// entries from offset 4). A point's owner is its collidable's address plus the signed owner byte, named here by that address; a type 1
+    /// owner is an entity handle and a type 2 owner a phantom handle. `remove` is the port's function on a proxy holding them.
+    fn removal_rows(text: &'static str, function: &str, count_at: usize, type_removed: u32, remove: fn(&mut CharacterController, usize, &mut CachingShapePhantom)) {
+        let (mut dropped, mut kept_moved, mut hit, mut miss, mut empty_miss, mut snan_rows) = (0, 0, 0, 0, 0, 0);
+        for c in load(text, function) {
+            // inputs: [0] = the listener sub-object's address, [1] = the deleted owner, [2] = the proxy block, [3] = the points, [4] = the collidables, [5] = the array
+            let (prox, pts, cc, arr) = (&c.inputs[2], &c.inputs[3], &c.inputs[4], &c.inputs[5]);
+            let target = word(&c.inputs[1], 0);
+            let cc_base = target - 0x20;
+            let n = word(prox, 0x78) as usize;
+            let handle_of = |w: u32| {
+                let at = (w - cc_base) as usize;
+                let owner = (w as i32 + i32::from(cc[at + 0x10] as i8)) as u32 as usize;
+                match word(cc, at + 0x18) {
+                    1 => BroadphaseHandle::Entity(owner),
+                    2 => BroadphaseHandle::Phantom(owner),
+                    other => panic!("collidable type {other}"),
+                }
+            };
+            let point = |k: usize| {
+                let b = |o: usize| word(pts, 0x30 * k + o);
+                let lanes = |o: usize| -> Vec4 { std::array::from_fn(|j| f32::from_bits(b(o + 4 * j))) };
+                ManifoldPoint { position: lanes(0), normal: lanes(0x10), root_a: Some(b(0x20)), key_a: b(0x24), body: handle_of(b(0x28)), key: b(0x2C) }
+            };
+            let float_words_snan = (0..5).flat_map(|k| (0..8).map(move |j| (k, j))).any(|(k, j)| {
+                let w = word(pts, 0x30 * k + 4 * j);
+                w & 0x7F80_0000 == 0x7F80_0000 && w & 0x007F_FFFF != 0 && w & 0x0040_0000 == 0
+            });
+            snan_rows += usize::from(float_words_snan);
+            let mut p = controller();
+            p.manifold = (0..n).map(point).collect();
+            let entries: Vec<usize> = (0..word(prox, count_at) as usize).map(|k| word(arr, 4 + 4 * k) as usize).collect();
+            if type_removed == 1 {
+                p.bodies = entries.clone();
+            } else {
+                p.phantoms = entries.clone();
+            }
+            let mut deleted = CachingShapePhantom::new(RootShape::Convex(Convex::Capsule(capsule([0.0; 4], [0.0, 1.0, 0.0, 0.0], 0.5))), &[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0);
+            let id = p.phantom_listener_id();
+            deleted.phantom_listeners = vec![id, 0x1234];
+            remove(&mut p, target as usize, &mut deleted);
+            if type_removed == 2 {
+                assert_eq!(deleted.phantom_listeners, vec![0x1234], "case {} the phantom took the proxy out of its array", c.index);
+            }
+            // the exe's recorded call: one stub call, the owner and the listener sub-object's address
+            assert_eq!(word(&c.outputs[3], 0), 1, "case {} one call of the stub", c.index);
+            assert_eq!(word(&c.outputs[3], 12), target, "case {} the stub's owner", c.index);
+            assert_eq!(word(&c.outputs[3], 16), word(&c.inputs[0], 0), "case {} the stub's listener (the sub-object's address)", c.index);
+            // the points: the kept ones in the first slots, the words after the count as they were, the float words under the signalling-NaN rule
+            // a handle is the owner of exactly one collidable here, so its collidable's address is the point's word
+            let ptr_of = |h: BroadphaseHandle| -> u32 { [0u32, 0x40, 0x80, 0xC0].iter().map(|o| cc_base + o).find(|w| handle_of(*w) == h).expect("the point's collidable") };
+            // the words after the count are what the sweep's copies left there: the exe's sweep run on the buffer
+            let mut want_pts = pts.clone();
+            let mut count = n;
+            for i in (0..n).rev() {
+                let h = handle_of(word(pts, 0x30 * i + 0x28));
+                if h.type_byte() as u32 == type_removed && match h {
+                    BroadphaseHandle::Entity(o) | BroadphaseHandle::Phantom(o) => o == target as usize,
+                } {
+                    count -= 1;
+                    let last = want_pts[0x30 * count..0x30 * count + 0x30].to_vec();
+                    want_pts[0x30 * i..0x30 * i + 0x30].copy_from_slice(&last);
+                }
+            }
+            assert_eq!(count, p.manifold.len(), "case {} the count", c.index);
+            for (k, q) in p.manifold.iter().enumerate() {
+                let words = q.position.iter().chain(q.normal.iter()).map(|x| x.to_bits()).chain([q.root_a.unwrap_or_default(), q.key_a, ptr_of(q.body), q.key]);
+                for (j, w) in words.enumerate() {
+                    put(&mut want_pts, 0x30 * k + 4 * j, w);
+                }
+            }
+            for o in (0..want_pts.len()).step_by(4) {
+                let float_lane = o % 0x30 < 0x20;
+                let (a, b) = (word(&c.outputs[1], o), word(&want_pts, o));
+                assert_eq!(snan_rule(a, float_lane && float_words_snan), snan_rule(b, float_lane && float_words_snan), "case {} point word at {o:#x}", c.index);
+            }
+            dropped += n - p.manifold.len();
+            kept_moved += usize::from(p.manifold.len() < n && !p.manifold.is_empty());
+            // the proxy block: the manifold count and the array count change, nothing else
+            let mut want_prox = prox.clone();
+            put(&mut want_prox, 0x78, p.manifold.len() as u32);
+            let now: &Vec<usize> = if type_removed == 1 { &p.bodies } else { &p.phantoms };
+            let was = entries.len();
+            let hit_row = entries.contains(&(target as usize));
+            if was == 0 {
+                assert!(now.is_empty());
+                put(&mut want_prox, count_at, u32::MAX);
+                empty_miss += 1;
+            } else {
+                put(&mut want_prox, count_at, now.len() as u32);
+                if hit_row {
+                    hit += 1;
+                } else {
+                    miss += 1;
+                }
+            }
+            same_words(&c.outputs[0], &want_prox, "proxy", c.index);
+            // the array: the entries held, then the words after them as they were; an absent owner writes the last entry to the word before the array
+            let mut want_arr = arr.clone();
+            for (k, e) in now.iter().enumerate() {
+                put(&mut want_arr, 4 + 4 * k, *e as u32);
+            }
+            if was > 0 && !hit_row {
+                put(&mut want_arr, 0, word(arr, 4 + 4 * (was - 1)));
+            }
+            same_words(&c.outputs[2], &want_arr, "array", c.index);
+        }
+        assert!(dropped > 10 && kept_moved > 5 && hit > 5 && miss > 5 && empty_miss > 0 && snan_rows > 0, "rows: points dropped {dropped}, with kept points {kept_moved}, found {hit}, absent {miss}, empty {empty_miss}, signalling NaNs {snan_rows}");
+    }
+
+    /// `0x94EB20` (`FUN_0094eb20`), `body_removed`, on the type 1 owners and the `+0x8C` array (count word `+0x90`).
+    #[test]
+    fn fn_0094eb20_body_removed() {
+        removal_rows(include_str!("../../tests/fn_vectors/0094eb20.vec"), "0x0094eb20", 0x90, 1, |p, owner, _| p.body_removed(owner));
+    }
+
+    /// `0x94EE80` (`FUN_0094ee80`), `phantom_deleted`, on the type 2 owners and the `+0x98` array (count word `+0x9C`).
+    #[test]
+    fn fn_0094ee80_phantom_deleted() {
+        removal_rows(include_str!("../../tests/fn_vectors/0094ee80.vec"), "0x0094ee80", 0x9C, 2, |p, owner, deleted| p.phantom_deleted(owner, deleted));
     }
 }
