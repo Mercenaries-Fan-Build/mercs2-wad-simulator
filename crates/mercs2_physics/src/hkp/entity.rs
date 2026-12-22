@@ -542,7 +542,7 @@ mod fn_vectors_world_ops {
         let mut kinds = [0usize; 3];
         for (i, c) in v.cases.iter().enumerate() {
             assert_eq!(c.end, End::Returned, "row {i} returned: {}", c.detail);
-            let (e_in, e_out, mem) = (&c.inputs[0], &c.outputs[1], &c.outputs[2]);
+            let (e_in, e_out, mem) = (&c.inputs[0], &c.outputs[0], &c.outputs[1]);
             let (t, new_dyn, old_dyn) = (c.input_u32(1) as u8, c.input_u32(2), c.input_u32(3));
             assert_eq!(c.input_u32(4), 0, "row {i}: no world");
             let mut body = RigidBody::new(motion_at(e_in, 0xD0), Material { response_type: 1, friction: 0.0, restitution: 0.0 }, 0, 0);
