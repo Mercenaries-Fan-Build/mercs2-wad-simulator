@@ -59,7 +59,7 @@ args:
       {name: c3, offset: 0xA8, kind: f32, min: -1, max: 1},
       {name: d3, offset: 0xAC, kind: f32, min: -2, max: 2},
       {name: k3, offset: 0xB8, kind: ptr, to: col4}]}
-  - {name: colp, kind: heap, size: 0x240, fields: [
+  - {name: colp, kind: heap, size: 0x1C0, fields: [
       {name: owner, offset: 0x10, kind: u8, min: 0, max: 0},
       {name: typep, offset: 0x18, kind: u8, min: 0, max: 3},
       {name: pc0, offset: 0x130, kind: f32, min: -10, max: 10},
@@ -72,7 +72,7 @@ args:
       {name: pa0, offset: 0x1B0, kind: f32, min: -2, max: 2},
       {name: pa1, offset: 0x1B4, kind: f32, min: -2, max: 2},
       {name: pa2, offset: 0x1B8, kind: f32, min: -2, max: 2}]}
-  - {name: col1, kind: heap, size: 0x240, fields: [
+  - {name: col1, kind: heap, size: 0x1C0, fields: [
       {name: owner, offset: 0x10, kind: u8, min: 0, max: 0},
       {name: type1, offset: 0x18, kind: u8, min: 0, max: 3},
       {name: c0a, offset: 0x130, kind: f32, min: -10, max: 10},
@@ -85,7 +85,7 @@ args:
       {name: a0a, offset: 0x1B0, kind: f32, min: -2, max: 2},
       {name: a1a, offset: 0x1B4, kind: f32, min: -2, max: 2},
       {name: a2a, offset: 0x1B8, kind: f32, min: -2, max: 2}]}
-  - {name: col2, kind: heap, size: 0x240, fields: [
+  - {name: col2, kind: heap, size: 0x1C0, fields: [
       {name: owner, offset: 0x10, kind: u8, min: 0, max: 0},
       {name: type2, offset: 0x18, kind: u8, min: 0, max: 3},
       {name: c0b, offset: 0x130, kind: f32, min: -10, max: 10},
@@ -98,7 +98,7 @@ args:
       {name: a0b, offset: 0x1B0, kind: f32, min: -2, max: 2},
       {name: a1b, offset: 0x1B4, kind: f32, min: -2, max: 2},
       {name: a2b, offset: 0x1B8, kind: f32, min: -2, max: 2}]}
-  - {name: col3, kind: heap, size: 0x240, fields: [
+  - {name: col3, kind: heap, size: 0x1C0, fields: [
       {name: owner, offset: 0x10, kind: u8, min: 0, max: 0},
       {name: type3, offset: 0x18, kind: u8, min: 0, max: 3},
       {name: c0c, offset: 0x130, kind: f32, min: -10, max: 10},
@@ -111,7 +111,7 @@ args:
       {name: a0c, offset: 0x1B0, kind: f32, min: -2, max: 2},
       {name: a1c, offset: 0x1B4, kind: f32, min: -2, max: 2},
       {name: a2c, offset: 0x1B8, kind: f32, min: -2, max: 2}]}
-  - {name: col4, kind: heap, size: 0x240, fields: [
+  - {name: col4, kind: heap, size: 0x1C0, fields: [
       {name: owner, offset: 0x10, kind: u8, min: 0, max: 0},
       {name: type4, offset: 0x18, kind: u8, min: 0, max: 3},
       {name: c0d, offset: 0x130, kind: f32, min: -10, max: 10},
@@ -130,4 +130,12 @@ cases:
   - {self: {count: 0}}
   - {self: {count: 4}}
   - {colp: {typep: 1}, col1: {type1: 1}, col2: {type2: 1}, col3: {type3: 1}, col4: {type4: 1}}
-generate: {seed: 1, count: 200, edges: false}
+  # edge values (review): the apart result is NaN or infinite, a NaN sensitivity, a zero count past the first point
+  - {self: {sens: nan, count: 4}}
+  - {self: {sens: inf, count: 4}}
+  - {self: {sens: "-0", count: 4}}
+  - {self: {sens: 0, count: 4}, p: {nw: inf}}
+  - {self: {count: 4}, p: {nx: nan}}
+  - {self: {count: 4}, p: {nx: inf, ny: inf}}
+  - {self: {count: 4}, p: {nw: nan}}
+generate: {seed: 1, count: 170, edges: false}
