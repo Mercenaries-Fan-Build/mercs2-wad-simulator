@@ -1,0 +1,75 @@
+//! Lane w1_61_water: the exe's own machine code for the water functions, run by `mercs2_probe fn-vectors`
+//! (the vectors files in `tests/fn_vectors/`), against the port's public items. Each test reads one vectors
+//! file and compares every captured output bit for bit with the port's item; the exceptions are the two
+//! rules the lane brief sets (a signalling-NaN input row, and the invalid-operation NaN), both in `support`.
+
+use mercs2_water::{WaterWorld, Watermap};
+
+mod support {
+    use mercs2_formats::fn_vectors::Vectors;
+
+    /// The exe image the vectors were run on: the `image_sha256` header of every file in `fn_vectors/`.
+    pub const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// Parse a vectors file and check that its header names this function and this image.
+    pub fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("the vectors file parses");
+        assert_eq!(v.header("function"), Some(function));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        v
+    }
+
+    /// A signalling single: exponent all ones, mantissa not zero, top mantissa bit clear.
+    pub fn is_signalling_nan_bits(bits: u32) -> bool {
+        (bits >> 23) & 0xFF == 0xFF && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
+    }
+
+    /// The signalling-NaN rule (main, 2026-12-21): the harness keeps a signalling NaN's bits through `fld`,
+    /// whereas the processor quiets it at the load (the invalid exception is masked in the game), so the
+    /// port's result for such a row carries the top mantissa bit. A test applies this to the NaN outputs
+    /// of a row only when one of that row's float inputs is a signalling NaN, on both sides.
+    pub fn quiet_if_signalling_row(row_has_signalling_input: bool, bits: u32) -> u32 {
+        if row_has_signalling_input && (bits >> 23) & 0xFF == 0xFF && bits & 0x007F_FFFF != 0 {
+            bits | 0x0040_0000
+        } else {
+            bits
+        }
+    }
+}
+
+/// `FUN_004861F0` (the water object's clock step; the time store). The exe stores the float it is given at
+/// `[this+0xCA0]`; the port's clock is the sum of `dt` and the clock (`advance_waterline_clock`), so the
+/// port is fed `dt` on a fresh clock and its time is read back. The clock starts at `+0.0` and the caller
+/// (`FUN_00466B80`, `0x466BAA`) only ever stores `+0.0 + dt`, which is never `-0.0`: the vectors' `-0.0` rows
+/// are not in the caller's domain and are counted, not compared. The two mod-3 cursors (`+0xCA8`, `+0xCAC`)
+/// and their table (`+0xCB0`) have no port item: the function is open for them.
+#[test]
+fn fn_004861f0_time_store() {
+    let v = support::load(include_str!("fn_vectors/004861f0.vec"), "0x004861f0");
+    assert!(!v.cases.is_empty());
+    let mut negative_zero_rows = 0;
+    for c in &v.cases {
+        assert_eq!(c.end, mercs2_formats::fn_vectors::End::Returned, "case {}", c.index);
+        let t_bits = c.inputs[1].as_slice();
+        let t_bits = u32::from_le_bytes(t_bits[..4].try_into().expect("four bytes"));
+        if t_bits == (-0.0f32).to_bits() {
+            negative_zero_rows += 1;
+            continue;
+        }
+        let mut ww = WaterWorld::new();
+        ww.set_watermap(Watermap::uniform(2, 32.0, 0.0, false));
+        ww.advance_waterline_clock(f32::from_bits(t_bits));
+        let port = ww.waterline().time.to_bits();
+        let row_snan = support::is_signalling_nan_bits(t_bits);
+        let exe = u32::from_le_bytes(c.outputs[0][0xCA0..0xCA4].try_into().expect("four bytes"));
+        assert_eq!(
+            support::quiet_if_signalling_row(row_snan, port),
+            support::quiet_if_signalling_row(row_snan, exe),
+            "time, case {} (t = {:08x})",
+            c.index,
+            t_bits
+        );
+    }
+    // The spec's edge cases give two rows with t = -0.0; the count is fixed by the vectors file.
+    assert_eq!(negative_zero_rows, 2, "the vectors' -0.0 rows (the exclusion above)");
+}
