@@ -112,6 +112,9 @@ impl Default for ReticleState {
 /// nMaxZoom - nStartZoom, useMinigame)` — `mrxsupportdesignatorsatellite.lua:77`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PdaMapMode {
+    /// Whether the object exists: `[player+0x1A8] != 0`. `0x006A1EC0` makes it on an engage that finds none, ignores an engage
+    /// that finds one (`0x006A1ED7`/`0x006A1EDD`), and frees it on the teardown (`0x006A1FB9`..`0x006A1FD6`).
+    pub exists: bool,
     /// Whether map mode is currently engaged (arg 2 of `SetPDAMapMode`).
     pub active: bool,
     /// Centre of the map view, world space (args 3–5).
@@ -129,8 +132,10 @@ pub struct PdaMapMode {
 /// `AddSatelliteScanTarget` and `SetSatelliteScanPaused`. Confidence **M**.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SatelliteScan {
-    /// Whether scan mode is engaged (`SetSatelliteScanMode`).
+    /// Whether scan mode is engaged (`SetSatelliteScanMode`): the object exists, `[player+0x1AC] != 0`.
     pub active: bool,
+    /// `+0x48`, `+0x4C`, `+0x50` — the position `0x006A9490` copies in from the call's `x, y, z` when the object is made.
+    pub position: [f32; 3],
     /// Whether the scan is paused (`SetSatelliteScanPaused`).
     pub paused: bool,
     /// Targets added by `AddSatelliteScanTarget`, in call order.
