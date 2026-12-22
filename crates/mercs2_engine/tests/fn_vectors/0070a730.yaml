@@ -1,0 +1,15 @@
+name: shake entry copy, 0x70A730 (ShakeEntry::copy_from, camera_shake.rs)
+function: 0x0070a730
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: eax = the destination entry, esi = the source entry, both 0x38 bytes. Copies, field by field:
+#   +0x00..+0x14 (pos x,y,z, dur1, dur2, amp: f32), +0x18 (key, dword), +0x20..+0x34 (out x3, t, fade_in, age: f32).
+#   +0x1C flags: only bits 0, 1, 2 come from the source (the byte is xor-merged: bit 0 = src bit 0, bit 1 = src bit 1,
+#   bit 2 = src bit 2; the byte's other bits, and the three bytes above it, keep the destination's value).
+# Writes nothing else. No globals, no stack use, no calls. `ret` with no pop.
+args:
+  - {name: dst, kind: inout, size: 56, reg: eax}
+  - {name: src, kind: in, size: 56, reg: esi}
+capture: ["out:dst"]
+generate: {seed: 17, count: 300, edges: true}
