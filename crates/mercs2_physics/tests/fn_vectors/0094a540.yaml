@@ -1,0 +1,59 @@
+# 0x94A540: a cylinder's mass properties (the arm of 0x94AF80 that calls 0x8C22D0 for the radius; its one caller is 0x94B4F7),
+#   cdecl, plain `ret` (the caller pops 0x14).
+# Thread: 0x94AF80 runs from 0x94BAF0 / 0x94BC10, the body's mass-properties computation when a rigid body is built: the
+#   main thread (INFERRED: the physics step and body construction run on it, READ_PHYSICS_THREAD.md); fpu_cw 0x027F.
+# Reads: [ebp+8] = a (four floats), [ebp+0xC] = b (four floats), [ebp+0x10] = r (f32), [ebp+0x14] = m (f32),
+#   [ebp+0x18] = out (hkpMassProperties, 0x50 bytes). Globals: the axis (0, 0, 1) at 0xBF65C0 (floats 0, 0, 1: written by
+#   no code, a constant), 0.99999 as a double at 0xB11B90, qwords 0xBEA968 (0.0), 0xBEA940 (0.5), 0xB59660 (pi as a float),
+#   0xBEA9F8 (3.0), 0xBEB478 (0.25).
+# Calls: 0x9EE730 (_CIsqrt), 0x41F110 (acos), 0x88D400 / 0x88D070 (the axis-angle quaternion and its matrix), 0x41DE00 (the
+#   transform copy), 0x894390 (the tensor times the mass), 0x947B60 (the combiner) and its callees. The array grow 0x88CF20
+#   and the free 0x88CBD0 are not reached (the one element's array has room for it and is never freed: flag 0x80000001).
+# Writes: out (volume +0, mass +4, centre +0x10..+0x1C, tensor +0x20..+0x4C) through 0x947B60. EAX = 1 and nothing written
+#   when !(0 < m) or !(0 < r) (a NaN passes, FCOM leaves C0 set) or when the length h of b - a is not above 0 or is a NaN
+#   (JP at 0x94A5CE); EAX = 0 otherwise.
+# Branches and the cases that reach them: m refused (m = 0, -1), r refused (r = 0, -1), h refused (a = b; NaN coordinate),
+#   |dot| < 0.99999 rotation (the default case and the seeded ones), |dot| >= 0.99999 the identity (b - a along +z and -z,
+#   a hair off z), the length-zero test of the first normalisation 0x94A5E2 (JNP 0x94A602) is unreachable with h above 0
+#   and that of the axis 0x94A6ED likewise (|dot| < 0.99999 leaves nx^2 + ny^2 >= 1.9e-5).
+function: 0x0094a540
+name: fn_0094a540
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+args:
+  - {name: a, kind: in, size: 16, fields: [{name: ax, offset: 0, kind: f32, min: -4, max: 4, default: 0.0}, {name: ay, offset: 4, kind: f32, min: -4, max: 4, default: 0.0}, {name: az, offset: 8, kind: f32, min: -4, max: 4, default: 0.0}, {name: aw, offset: 12, kind: f32, min: -4, max: 4, default: 0.0}]}
+  - {name: b, kind: in, size: 16, fields: [{name: bx, offset: 0, kind: f32, min: -4, max: 4, default: 1.0}, {name: by, offset: 4, kind: f32, min: -4, max: 4, default: 2.0}, {name: bz, offset: 8, kind: f32, min: -4, max: 4, default: 3.0}, {name: bw, offset: 12, kind: f32, min: -4, max: 4, default: 0.0}]}
+  - {name: r, kind: f32, min: -4, max: 4, default: 0.5}
+  - {name: m, kind: f32, min: -4, max: 4, default: 2.0}
+  - {name: out, kind: out, size: 0x50, fill: 0xCD}
+capture: [eax, "out:out"]
+cases:
+  - {}
+  - {m: 0.0}
+  - {m: -1.0}
+  - {r: 0.0}
+  - {r: -1.0}
+  - {m: "nan"}
+  - {r: "nan"}
+  - {b: {bx: 0, by: 0, bz: 0}}
+  - {b: {bx: "nan"}}
+  - {b: {bz: "inf"}}
+  - {b: {bx: 0, by: 0, bz: 1}}
+  - {b: {bx: 0, by: 0, bz: -1}}
+  - {b: {bx: 0, by: 0, bz: 3}}
+  - {b: {bx: 0, by: 0.0001, bz: 1}}
+  - {b: {bx: 0, by: 0.004, bz: 1}}
+  - {b: {bx: 0, by: 0.0045, bz: 1}}
+  - {b: {bx: 0, by: 0.005, bz: 1}}
+  - {b: {bx: 0, by: 0.01, bz: 1}}
+  - {b: {bx: 1, by: 0, bz: 0}}
+  - {b: {bx: 0, by: 1, bz: 0}}
+  - {a: {ax: 1, ay: -2, az: 0.5}, b: {bx: 1, by: -2, bz: 4.5}}
+  - {a: {ax: 1, ay: -2, az: 0.5, aw: 2}, b: {bx: -1, by: 3, bz: 0.5, bw: 5}}
+  - {b: {bx: 1e-20, by: 0, bz: 0}}
+generate: {seed: 21, count: 120, edges: true}
