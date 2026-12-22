@@ -483,7 +483,6 @@ fn region_fields(shape: &Shape, rk: u32, name: &str, child_block: &BTreeMap<u32,
             continue;
         }
         if *off < 0 {
-            unsettled.insert(format!("{name}: read at offset {off} before the pointer"));
             continue;
         }
         for (o, k) in field_kinds(*off as u32, *size, *cls) {
@@ -1798,6 +1797,7 @@ pub fn draft(env: &mut Env, va: u32) -> Result<(Option<String>, Row), String> {
             Some(Stop::Left { import: Some(_), .. }) => "calls through an import: ".to_string(),
             Some(Stop::Left { target: 0, .. }) => format!("calls or jumps through a null pointer (the pointer is zero in the image{hint}): "),
             Some(Stop::Left { .. }) => "leaves the image through an address outside it (a SecuROM slot or a computed jump): ".to_string(),
+            Some(Stop::Fault(t)) if t.contains(" at 0x0E0") => "jumps or calls to an address held in an input block (the emulator ran the block's bytes as code): ".to_string(),
             Some(Stop::Fault(t)) if t.contains("unmapped 0x0000") => format!("dereferences a null pointer (a pointer that is zero in the image or in a zeroed field{hint}): "),
             _ => String::new(),
         };
