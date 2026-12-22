@@ -1,0 +1,52 @@
+name: timer step 0x4F5530 (Time::step_timer), mode 1 with no controller at timer +0x28, so the controller is built (0x4F4B30) and takes its first frame (0x4F4BC0)
+function: 0x004f5530
+convention: stdcall
+pops: 16
+fpu_cw: 0x027F
+# The same as 004f5530_mode1.yaml, with timer +0x28 = 0 in every case (no field there): 0x4F559D `test eax,eax; jz 0x4F55BB`,
+# the allocation (`0x84AC20(0x8D8, 1)`, a bump allocator here), `0x4F4B30` with the settings' arguments (0x4F55D1..0x4F563A),
+# timer +0x10 / +0x14 = the fewest steps, then the arm 0x4F5780 on the new controller. The object is not captured (its address
+# is the allocator's); the timer's words and the globals are. The first row of every run through the slot 0x4F5DD0 ends
+# `fault` at 0x024F02DA (the handover).
+imports: auto
+libraries: [msvcr80.dll]
+slots: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+poke:
+  - {address: 0x006CECF0, bytes: "8B442404C20400"}
+args:
+  - {name: timer, kind: inout, size: 0x60, fields: [{name: steps, offset: 0x10, kind: int, min: 1, max: 6, edges: bounded}, {name: substeps, offset: 0x14, kind: int, min: 1, max: 6, edges: bounded}, {name: elapsed, offset: 0x18, kind: f32, min: -10, max: 10, default: 0.5, edges: none}, {name: dt, offset: 0x1C, kind: f32, min: -10, max: 10, default: 0.25, edges: none}, {name: fdt, offset: 0x20, kind: f32, min: -10, max: 10, default: 0.25, edges: none}, {name: ramp, offset: 0x44, kind: int, min: 0, max: 2, default: 1}]}
+  - {name: real_dt, kind: f32, min: 0.001, max: 0.2, default: 0.0166}
+  - {name: paused, kind: int, min: 0, max: 1, default: 0}
+  - {name: in_state, kind: int, min: 0, max: 1, default: 1}
+  - {name: rz, kind: global, address: 0x01175D2A, size: 2, fields: [{name: running, offset: 0, kind: u8, min: 0, max: 1, default: 1}, {name: zdt, offset: 1, kind: u8, min: 0, max: 1, default: 0}]}
+  - {name: net, kind: global, address: 0x00DFBD75, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 0}]}
+  - {name: cfg, kind: global, address: 0x0175186C, size: 0x30, fields: [{name: mode, offset: 0, kind: int, min: 1, max: 1, edges: bounded, default: 1}, {name: nmode, offset: 4, kind: int, min: 1, max: 1, edges: bounded, default: 1}, {name: rate, offset: 8, kind: f32, min: 10, max: 120, default: 60.0, edges: none}, {name: smin, offset: 12, kind: int, min: 1, max: 6, edges: bounded, default: 1}, {name: smax, offset: 16, kind: int, min: 1, max: 6, edges: bounded, default: 6}, {name: nsmin, offset: 20, kind: int, min: 1, max: 6, edges: bounded, default: 2}, {name: nsmax, offset: 24, kind: int, min: 1, max: 6, edges: bounded, default: 6}, {name: mup, offset: 28, kind: f32, min: 0, max: 100, default: 10.0, edges: none}, {name: mdown, offset: 32, kind: f32, min: 0, max: 100, default: 10.0, edges: none}, {name: wdown, offset: 36, kind: f32, min: 0, max: 10, default: 1.0, edges: none}, {name: wup, offset: 40, kind: f32, min: 0, max: 10, default: 0.0, edges: none}, {name: b898, offset: 44, kind: u8, min: 0, max: 1, edges: bounded}, {name: nowait, offset: 45, kind: u8, min: 0, max: 1, default: 1, edges: bounded}, {name: strict, offset: 46, kind: u8, min: 0, max: 1, edges: bounded}]}
+  - {name: ts, kind: heap, size: 0x40, fields: [{name: scale, offset: 0x3C, kind: f32, min: 0, max: 4, default: 1.0, edges: none}]}
+  - {name: tsp, kind: global, address: 0x01175CDC, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: ts}]}
+  - {name: sscale, kind: global, address: 0x00DFDC98, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0.25, max: 4, default: 1.0, edges: none}]}
+  - {name: g_da0, kind: global, address: 0x01175DA0, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0, edges: bounded}]}
+  - {name: g_170, kind: global, address: 0x01176170, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0, edges: bounded}]}
+  - {name: m38, kind: global, address: 0x01175D38, size: 4, fields: [{name: v, offset: 0, kind: int, min: -5, max: 5, default: 4}]}
+  - {name: r63c, kind: global, address: 0x00D1E63C, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 100, default: 7.0, edges: none}]}
+  - {name: r6c, kind: global, address: 0x00D1EA6C, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 100, default: 9.0, edges: none}]}
+capture: ["out:timer", "mem:0x01175D2A:2", "mem:0x01175D38:4", "mem:0x00D1E63C:4", "mem:0x00D1EA6C:4", "mem:0x00DFDC98:4"]
+cases:
+  - {}
+  - {real_dt: 0.05}
+  - {real_dt: 0.2}
+  - {cfg: {smin: 2, smax: 2}}
+  - {cfg: {smin: 3, smax: 3, rate: 20.0}}
+  - {cfg: {smin: 2, smax: 2, rate: 30.0, mup: 0.0, mdown: 0.0, wdown: 0.0}}
+  - {cfg: {strict: 1}}
+  - {net: {v: 1}, cfg: {nsmin: 2, nsmax: 4}}
+  - {net: {v: 1}, paused: 1, in_state: 1}
+  - {paused: 1}
+  - {cfg: {mode: 0, nmode: 0}}
+  - {cfg: {mode: 2, nmode: 2}}
+  - {cfg: {mode: 3, nmode: 3}}
+  - {rz: {running: 0}}
+generate: {seed: 5531, count: 100, edges: false}
