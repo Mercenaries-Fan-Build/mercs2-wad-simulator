@@ -1052,3 +1052,104 @@ pub(crate) mod tests {
         (&[0x04, 0x06, 0x04, 0x00, 0x03, 0x01, 0x07, 0x00, 0x20, 0x10, 0x30, 0x50, 0x02, 0x01, 0x03, 0x00, 0x00, 0x10, 0x80, 0x00, 0x02, 0x01, 0x1f, 0x00, 0x00, 0x20, 0x50, 0x00, 0x03, 0x01, 0x03, 0x00, 0x10, 0x00, 0x30, 0x70, 0xc1, 0x00, 0x46, 0x00, 0xd8, 0x00, 0xfe, 0x00, 0x5f, 0x00, 0xed, 0x00, 0x93, 0x00, 0x19, 0x01, 0x30, 0x00, 0x1d, 0x01], &[[0x3d55c06d, 0x3d3dd844, 0x3dc35637, 0x00000000], [0x3e4c7af7, 0x3cd3d963, 0xbd31c241, 0x00000000], [0x3d79583d, 0x3e6cafa2, 0x3e162712, 0x00000000], [0x3e464a15, 0x3c2014dd, 0xbe3212a6, 0x00000000], [0x3dc89413, 0xb9453c14, 0x3d55ec6d, 0x00000000], [0xbe4c2e71, 0x3ab1e17b, 0xbe2f95b9, 0x00000000], [0xbe41ba4d, 0xba0f5a34, 0x3c2a457d, 0x00000000], [0x3e11e0ca, 0xbb1c176c, 0xbd0d8c5d, 0x00000000], [0x3e11e0ca, 0xbb1c176c, 0xbd0d8c5d, 0x00000000], [0xbe4b2728, 0x3b12b6e2, 0xbdcd25ec, 0x00000000]], [0xbe0e76c9, 0x3fc85112, 0x3e959bf2, 0x3d29b66b], [0x3d4ccccd, 0x3c23d70a, 0x3dcccccd, 0x3cd1b717], 0, &[[0x3e1219dd, 0x3bf70deb, 0xbd129996, 0x00000000, 0x3cb25b9c, 0x3f7dfc05, 0xbdfc9502, 0xbcf2d78f, 0x00000003], [0x3e31a094, 0xbd1e4060, 0xbcd3a7bc, 0xbaef6989, 0xbe0e76c9, 0x3fc85112, 0x3e959bf2, 0xbbc1d9e0, 0x00000003]], &[0x7, 0x1f], &[0x03, 0x02, 0x02, 0x00, 0x03, 0x01, 0x03, 0x00, 0x10, 0x00, 0x20, 0x30, 0x02, 0x01, 0x03, 0x00, 0x00, 0x10, 0x40, 0x00, 0xc1, 0x00, 0x46, 0x00, 0xfe, 0x00, 0x19, 0x01, 0x30, 0x00]),
     ];
 }
+
+/// Lane p2_physics_7: the exe's own bytes (`tests/fn_vectors/00916360.vec`, run by `mercs2_probe fn-vectors`) for the
+/// manifold refresh `0x916360`, whose thunk jumps through SecuROM slot `0x0244FC4C` to the body `0x91636C`.
+#[cfg(test)]
+mod fn_vectors_p2_physics_7 {
+    use super::tests::{bytes_of, manifold_of, output_words, Call, RecordingMgr};
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// `0x916360` (cdecl, pops 0; the slot's hop `sub esp, 0x344; jmp 0x91636C` is followed by `slots: auto`): arguments
+    /// man (`[ebp+8]`), buf (`+0xC`), first (`+0x10`), output (`+0x14`), mgr (`+0x18`). The port's item is [`refresh`]. Compared
+    /// per row: the manifold's live bytes after (points and id table), the output's write pointer (the count of emitted
+    /// points), every emitted point (8 words and the id at `+0x20`, stride 0x30), and the manager's removed ids: the
+    /// exe's `mgr->vtable[+0x14]` is a `ret 8` that records nothing, so the removed ids are compared as a multiset
+    /// (the ids of the points from `first` on that no emitted point carries) with the port's `remove_contact_point` calls,
+    /// not their order.
+    #[test]
+    fn fn_00916360_refresh() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/00916360.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00916360"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.cases.len(), 300);
+        let (mut emitted_rows, mut removed_rows, mut call_rows, mut compact_rows) = (0, 0, 0, 0);
+        let mut cases_seen = [false; 16];
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let man_in = &c.inputs[0];
+            let b = &c.inputs[1];
+            let first = c.input_u32(2) as usize;
+            let np = usize::from(man_in[2]);
+            let n_ids = usize::from(man_in[0]) + usize::from(man_in[1]);
+            let live = 4 + 8 * np + 2 * n_ids;
+            let mut m = manifold_of(&man_in[..live]);
+            let buf = VertexBuffer {
+                vertices: (0..BUFFER_VERTICES).map(|i| [0, 4, 8, 12].map(|o| f32::from_bits(word(b, 16 * i + o)))).collect(),
+                normal: [0, 4, 8, 12].map(|o| f32::from_bits(word(b, 0x100 + o))),
+                radius_a: f32::from_bits(word(b, 0x110)),
+                radius_b: f32::from_bits(word(b, 0x114)),
+                tolerance: f32::from_bits(word(b, 0x118)),
+                sq: f32::from_bits(word(b, 0x11C)),
+            };
+            for p in man_in[4..4 + 8 * np].chunks(8).skip(first) {
+                cases_seen[usize::from((p[1] + 4 * p[0]) & 15)] = true;
+            }
+            let removable: Vec<u16> =
+                man_in[4..4 + 8 * np].chunks(8).skip(first).map(|p| u16::from_le_bytes([p[2], p[3]])).filter(|&id| id != NO_CONTACT_POINT_ID).collect();
+            let mut output = ProcessOutput::default();
+            let mut mgr = RecordingMgr::new(&[]);
+            refresh(&mut m, &buf, first, &mut output, &mut mgr);
+
+            // the manifold after
+            let after = bytes_of(&m);
+            assert_eq!(&c.outputs[0][..after.len()], &after[..], "case {} the manifold's live bytes after", c.index);
+            // the output's write pointer and the emitted points
+            let (wp_before, wp_after) = (word(&c.inputs[3], 0), word(&c.outputs[1], 0));
+            assert_eq!((wp_after - wp_before) % 0x30, 0, "case {} the write pointer moves by whole points", c.index);
+            let n_out = ((wp_after - wp_before) / 0x30) as usize;
+            assert_eq!(output.points.len(), n_out, "case {} the number of emitted points", c.index);
+            for (i, p) in output.points.iter().enumerate() {
+                let at = 16 + 0x30 * i;
+                let want = output_words(p);
+                let got: Vec<u32> = (0..9).map(|k| word(&c.outputs[2], at + 4 * k)).collect();
+                assert_eq!(got, want.to_vec(), "case {} emitted point {i} (8 words, then the id)", c.index);
+            }
+            // the removed ids: those of the points from `first` on that no emitted point carries
+            let mut want_removed = removable.clone();
+            for p in &output.points {
+                if let Some(at) = want_removed.iter().position(|&id| u32::from(id) == p.id) {
+                    want_removed.remove(at);
+                }
+            }
+            let mut got_removed: Vec<u16> = mgr
+                .calls
+                .iter()
+                .map(|call| match call {
+                    Call::Remove(id) => *id,
+                    other => panic!("case {} the port made {other:?}", c.index),
+                })
+                .collect();
+            want_removed.sort_unstable();
+            got_removed.sort_unstable();
+            assert_eq!(got_removed, want_removed, "case {} the removed ids", c.index);
+            emitted_rows += usize::from(n_out > 0);
+            removed_rows += usize::from(np > m.points.len());
+            call_rows += usize::from(!got_removed.is_empty());
+            compact_rows += usize::from(np > m.points.len() && after.len() < live);
+        }
+        // the jump table's cases 5, 6, 7, 9, 10 and 13 (0x9163D2) and an entry above 13 (0x917954) are all visited
+        assert!([5, 6, 7, 9, 10, 13, 14].iter().all(|&e| cases_seen[e]), "every table case is in the vectors: {cases_seen:?}");
+        assert!(emitted_rows > 50, "rows that emit a point ({emitted_rows})");
+        assert!(removed_rows > 50, "rows that remove a point ({removed_rows})");
+        assert!(call_rows > 20, "rows that call removeContactPoint ({call_rows})");
+        assert!(compact_rows > 10, "rows that compact the id table ({compact_rows})");
+    }
+}
