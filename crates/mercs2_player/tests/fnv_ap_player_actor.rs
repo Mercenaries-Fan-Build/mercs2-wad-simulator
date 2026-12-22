@@ -182,11 +182,12 @@ fn fn_00423b70_take() {
 
 /// `0x00423CA0` (a jump through the SecuROM slot `0x245F9B8`, body `0x6B9CF0`): a client gives its handle back. The
 /// port's item is [`RecordQueue::release_client`]; the handle word, the client byte, the count word, the pending counts
-/// and the masks are compared on every row. The slot's native body ran as the dump has it (`slots: auto`).
+/// the masks and the 8 record slots are compared on every row. The slot's native body ran as the dump has it (`slots: auto`);
+/// its continuation `0x6B9D6B` returns into the compaction `0x423E00` (the sum `[0x245A8D4] + [0x694219]`).
 #[test]
 fn fn_00423ca0_release_client() {
     let v = support::load(include_str!("fn_vectors/00423ca0.vec"), "0x00423ca0");
-    let (mut none, mut idle, mut cleared) = (0, 0, 0);
+    let (mut none, mut idle, mut cleared, mut compacted) = (0, 0, 0, 0);
     for c in returned(&v) {
         let mut handle = word_at(&c.inputs[0], 0) as i32;
         let mut q = queue();
@@ -194,6 +195,7 @@ fn fn_00423ca0_release_client() {
         q.len = word_at(&c.inputs[2], 0) as i32;
         q.pending = words::<8>(&c.inputs[3]);
         q.masks = c.inputs[4][..8].try_into().expect("8 masks");
+        q.records = records(&c.inputs[5]);
         let before = q.clone();
         q.release_client(&mut handle);
         let i = c.index;
@@ -202,6 +204,7 @@ fn fn_00423ca0_release_client() {
         assert_eq!(q.len, word_at(&c.outputs[2], 0) as i32, "the count, case {i}");
         assert_eq!(q.pending, words::<8>(&c.outputs[3]), "the pending counts, case {i}");
         assert_eq!(q.masks.to_vec(), c.outputs[4], "the masks, case {i}");
+        assert_eq!(flatten(&q.records), c.outputs[5], "the records, case {i}");
         let h = word_at(&c.inputs[0], 0) as i32;
         if h == 0 {
             none += 1;
@@ -209,9 +212,10 @@ fn fn_00423ca0_release_client() {
             idle += 1;
         } else {
             cleared += 1;
+            compacted += usize::from(q.records != before.records);
         }
     }
-    assert!(none > 0 && idle > 0 && cleared > 0, "no handle {none}, nothing pending {idle}, pending cleared {cleared}");
+    assert!(none > 0 && idle > 0 && cleared > 0 && compacted > 0, "no handle {none}, nothing pending {idle}, pending cleared {cleared}, records moved by the compaction {compacted}");
 }
 
 /// `0x0041FDE0` (19 bytes): the probe's object registers a client when it has none. The port's item is
