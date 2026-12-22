@@ -12,7 +12,8 @@
 #             0x45EBB0(eax = shape, ecx = place) true -> out
 #   0x6A4B79  out: byte [player+0x65] := 1; byte [[player+8]+0x4F5] := 1; 0x6A4FC0(player); 0x6A5420; 0x6A4F20(player, dt); return 1
 # The pokes are those of 006a4bb0.yaml: 0x5A0CC0, 0x60A120, 0x6A4E00, 0x648D80 and 0x45EBB0 (the region's "holds" byte, the
-# byte at +0x16 of the shape). A null shape is not a state the port's `Region` holds and is not generated.
+# byte at +0x16 of the shape). A null shape pointer (0x6A4B4B) is skipped; the port's list leaves such a record out (the only writer of a record,
+# 0x6A4850 through AddBoundary's body 0x2D20000, is never given a null shape); the explicit rows at the end null one or both.
 function: 0x006a4b20
 name: fn_006a4b20
 convention: cdecl
@@ -107,4 +108,10 @@ cases:
   - {player: {xcount: 1, b66: 3, f68: "0x41800000", seat: 1}, sx0: {kind: 2, holds: 1}, dt: "0x3F800000"}
   - {player: {xcount: 1, b66: 0, f68: "0x40C00000", seat: 1}, sx0: {kind: 2, holds: 1}, dt: "0x3F800000"}
   - {player: {xcount: 1, b65: 1, b66: 4, f68: "nan"}, sx0: {kind: 2, holds: 1}, dt: "nan"}
+  # a null shape pointer is skipped (0x6A4B4B): alone, before a live record, after one, both
+  - {player: {xcount: 1}, sx0: null}
+  - {player: {xcount: 2}, sx0: null, sx1: {kind: 2, holds: 1}}
+  - {player: {xcount: 2}, sx0: {kind: 2, holds: 1}, sx1: null}
+  - {player: {xcount: 2}, sx0: null, sx1: null}
+  - {player: {xcount: 2}, sx0: null, sx1: {kind: 2, holds: 0}}
 generate: {seed: 17, count: 30, edges: false}
