@@ -383,6 +383,171 @@ pub fn steering_curve(v: f32) -> f32 {
     (a * f32::from_bits(0x3F33_3333) + f32::from_bits(0x3E99_999A)) * sign
 }
 
+/// `[0xB9B664]`: 1.0, the scale of the records the mapper posts through `0x53C7F0`.
+const RECORD_SCALE: f32 = 1.0;
+
+/// The 24-byte record the mapper hands `0x53C7F0` (a thunk through `[0x2455BDC]`, `ecx` = the record, no stack
+/// arguments): `{target +0, key +4, kind +8, scale +0xC, 0.0 +0x10, 0.0 +0x14}`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MapperRecord {
+    /// `+0`: the mapper's `+0x14`.
+    pub target: u32,
+    /// `+4`: the mapper's `+0x18` (kind 4) or the new value (kind 3).
+    pub key: u32,
+    /// `+8`: 3 sets a key, 4 clears it.
+    pub kind: u32,
+    /// `+0xC`: [`RECORD_SCALE`].
+    pub scale: f32,
+    /// `+0x10`, `+0x14`: both 0.0.
+    pub zero: [f32; 2],
+}
+
+/// What the vehicle input mapper (`FUN_006AB040`'s product, constructor `0x6971E0`) calls out of itself.
+pub trait MapperHost {
+    /// `0x53C7F0`: the record sink.
+    fn post_record(&mut self, record: MapperRecord);
+    /// `0x6974A0` (SecuROM slot, native body `0x2488650`): the shared mapper update, called with the mapper and the
+    /// slot's argument. Its body is not ported.
+    fn shared_update(&mut self, mapper: &InputMapper, arg: u32);
+    /// `0x648D80` on the relation `0xDF9BE0` and its value array `[0xDF9BD4]`: the entity a hint key names, 0 for none.
+    fn hint_entity(&mut self, key: u32) -> u32;
+    /// `[0x00E90AFC]`: the context-action message object the prompt calls go through (0 before it exists).
+    fn prompt_context(&self) -> u32;
+    /// `0x4B2BA0(context, entity, kind)`: removes the context message of `kind` for `entity`.
+    fn remove_prompt(&mut self, context: u32, entity: u32, kind: u32);
+    /// `0x648D80` on the relation `0xDF81D8` and its value array `[0xDF81CC]`: the entity the constructor's `eax`
+    /// argument names, 0 for none.
+    fn owner_entity(&mut self, owner: u32) -> u32;
+    /// The import `[0xB054D4]` the tank's slot 4 calls with `[0xEDBA5C]`, `[0xEDBA68]`, 0 and the record `0xEDB234`
+    /// (`{0, ..., +0x10 = 0x64, +0x14 = address of the mapper's +0x30}`): `mapper_extra` is that address's offset, `0x30`.
+    fn register_debug_value(&mut self, mapper: &InputMapper, offset: u32);
+}
+
+/// The base mapper's vtable (`0xBCDCC8`).
+pub const BASE_VTABLE: u32 = 0x00BC_DCC8;
+
+/// `[0xB9B690]`: the hint timer's expiry (0.0).
+const HINT_EXPIRY: f32 = 0.0;
+/// The kind the hint's context message has (`push 0xF`, `0x6986CC`).
+const HINT_PROMPT_KIND: u32 = 0xF;
+
+/// The input mapper object: base vtable `0xBCDCC8`, size `0x30` (`0x34` for the car, tank, light weapon and boat
+/// variants, `0x54` for the ladder), built by `0x6971E0` and stored at the vehicle state's `+0x14` by `0x6AABC0`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct InputMapper {
+    /// `+0`: the vtable ([`BASE_VTABLE`] after the base constructor).
+    pub vtable: u32,
+    /// `+4`: the argument the constructor takes in `eax`.
+    pub owner: u32,
+    /// `+8`: the kind-`0xF` hint record's timer.
+    pub hint_timer: f32,
+    /// `+0xC`: the hint record's key.
+    pub hint_key: u32,
+    /// `+0x10`: the hint record's active byte.
+    pub hint_active: bool,
+    /// `+0x14`: the entity the constructor resolves `owner` to (0 when the table has none).
+    pub entity: u32,
+    /// `+0x18`: the key last announced to `entity` through a kind-3 record (0 when none).
+    pub key: u32,
+    /// `+0x1C`, `+0x20`: set by the attach `0x6973B0`, cleared by the constructor.
+    pub target_key: u32,
+    pub target_record: u32,
+    /// `+0x24`: byte, cleared by the constructor and by `0x697317`.
+    pub byte_24: bool,
+    /// `+0x25`..`+0x27`: bytes the constructor clears (the sound flags of `0x6985D0`, per the round-one review).
+    pub flags_25: [bool; 3],
+    /// `+0x28`: float the constructor clears.
+    pub timer_28: f32,
+    /// `+0x2C`: byte the constructor clears.
+    pub byte_2c: bool,
+}
+
+impl InputMapper {
+    /// `FUN_006971E0` (`edi` = the new object, `eax` = `owner`): the base mapper. Sets the vtable `0xBCDCC8`, `+4` =
+    /// `owner`, zeroes `+0x10`, `+0x18`..`+0x2C` and leaves `+8`, `+0xC` untouched; `+0x14` is the entity the relation
+    /// `0xDF81D8` has for `owner` (0 when it has none).
+    pub fn new(owner: u32, host: &mut dyn MapperHost) -> InputMapper {
+        InputMapper { vtable: BASE_VTABLE, owner, entity: host.owner_entity(owner), ..InputMapper::default() }
+    }
+
+    /// Slot 4 of the tank's vtable `0xBCDC88` (`0x699AC0`, `ecx` = this, one stack argument): the shared slot 4
+    /// ([`slot4`](Self::slot4)), then the debug-value registration through the import `[0xB054D4]` for the byte at
+    /// `+0x30`.
+    pub fn slot4_tank(&mut self, arg: u32, host: &mut dyn MapperHost) {
+        self.slot4(arg, host);
+        host.register_debug_value(self, 0x30);
+    }
+
+    /// `FUN_00697250` (`esi` = this): when `+0x18` is set, posts the kind-4 record `{+0x14, +0x18, 4, 1.0, 0, 0}` and
+    /// clears `+0x18`.
+    pub fn clear_key(&mut self, host: &mut dyn MapperHost) {
+        if self.key != 0 {
+            host.post_record(MapperRecord { target: self.entity, key: self.key, kind: 4, scale: RECORD_SCALE, zero: [0.0, 0.0] });
+        }
+        self.key = 0;
+    }
+
+    /// `FUN_006972A0` (`eax` = this, `edi` = `key`): clears the old key (`0x697250`) when one is set, stores `key` at
+    /// `+0x18`, and when it is not 0 posts the kind-3 record `{+0x14, key, 3, 1.0, 0, 0}`.
+    pub fn set_key(&mut self, key: u32, host: &mut dyn MapperHost) {
+        if self.key != 0 {
+            self.clear_key(host);
+        }
+        self.key = key;
+        if key != 0 {
+            host.post_record(MapperRecord { target: self.entity, key, kind: 3, scale: RECORD_SCALE, zero: [0.0, 0.0] });
+        }
+    }
+
+    /// Removes the kind-`0xF` context message of the hint key's entity, when the message object and the entity exist
+    /// (`0x6986BE`..`0x6986D0`, `0x698727`..`0x698739`).
+    fn remove_hint_prompt(&self, host: &mut dyn MapperHost) {
+        let entity = host.hint_entity(self.hint_key);
+        let context = host.prompt_context();
+        if context != 0 && entity != 0 {
+            host.remove_prompt(context, entity, HINT_PROMPT_KIND);
+        }
+    }
+
+    /// `FUN_00698680` (`edi` = `this + 8`): with the hint record active, a timer that is not below [`HINT_EXPIRY`]
+    /// (`comiss; jc`, so a NaN is below) removes the hint's context message; the active byte is then cleared.
+    pub fn expire_hint(&mut self, host: &mut dyn MapperHost) {
+        if !self.hint_active {
+            return;
+        }
+        if self.hint_timer >= HINT_EXPIRY {
+            self.remove_hint_prompt(host);
+        }
+        self.hint_active = false;
+    }
+
+    /// `FUN_006986E0` (`eax` = `this + 8`, one stack argument `dt`, `ret 4`): a timer above 0.0 (or a NaN) loses `dt`;
+    /// when the result is at most 0.0 the hint's context message is removed. The active byte is not touched.
+    pub fn tick_hint(&mut self, dt: f32, host: &mut dyn MapperHost) {
+        if self.hint_timer <= 0.0 {
+            return;
+        }
+        self.hint_timer -= dt;
+        if self.hint_timer <= 0.0 {
+            self.remove_hint_prompt(host);
+        }
+    }
+
+    /// Slot 4 of the vtables `0xBCDC68`, `0xBCDCA8`, `0xBCDCC8`, `0xBCDCE8` and `0xBCDD08` (`0x699A90`, `ecx` = this,
+    /// one stack argument; the tank's `0xBCDC88` holds `0x699AC0`, which does this and then registers a debug value
+    /// through the import `[0xB054D4]`): arms the hint record
+    /// (`+8` timer 0.0, `+0xC` = `arg`) when its active byte (`+0x10`) is clear, sets the byte, then runs the shared
+    /// update `0x6974A0` with `(this, arg)`.
+    pub fn slot4(&mut self, arg: u32, host: &mut dyn MapperHost) {
+        if !self.hint_active {
+            self.hint_active = true;
+            self.hint_timer = 0.0;
+            self.hint_key = arg;
+        }
+        host.shared_update(self, arg);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
