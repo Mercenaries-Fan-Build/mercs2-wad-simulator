@@ -1,0 +1,27 @@
+# 0x55EB30 (see 0055eb30_c.yaml for the function): a target, 0x561260 answers 0 and 0x55E2B0 (seek) answers 1 where it is
+# called (+0x5C bit 0 clear): the run goes to GoTo (row 0xD17C34) with then = +0x78, else 1, through the same writes as with the
+# cover already held (+0x5C bit 0 set: seek is not called). The block's other words are untouched.
+name: run 0x0055eb30 leave 0 seek 1
+function: 0x0055eb30
+fpu_cw: 0x027F
+convention: thiscall
+poke:
+  - {address: 0x00561260, bytes: "b000c3"}
+  - {address: 0x0055e2b0, bytes: "b001c20800"}
+args:
+  - {name: obj, kind: this, size: 0x130, fields: [
+      {name: valid, offset: 0x5c, kind: int}, {name: target, offset: 0x60, kind: ptr, to: tgt},
+      {name: then, offset: 0x78, kind: int, min: 0, max: 15, edges: bounded},
+      {name: posture, offset: 0x90, kind: int, min: 5, max: 5},
+      {name: in_state, offset: 0x94, kind: f32, min: 0, max: 8},
+      {name: away, offset: 0x98, kind: f32, min: 0, max: 10},
+      {name: flags, offset: 0x124, kind: int}]}
+  - {name: agent, kind: inout, size: 0x80, fields: []}
+  - {name: tgt, kind: heap, size: 0x20, fields: [{name: x, offset: 8, kind: f32}, {name: y, offset: 0xc, kind: f32}, {name: z, offset: 0x10, kind: f32}]}
+capture: ["out:obj", "out:agent"]
+cases:
+  - {obj: {valid: 0, then: 0}}
+  - {obj: {valid: 0, then: 3}}
+  - {obj: {valid: 1, then: 0}}
+  - {obj: {valid: 1, then: 3}}
+generate: {seed: 8, count: 30}
