@@ -72,7 +72,10 @@ mod support {
     }
 }
 
-use mercs2_anim::graph::{draw_playback_rate, event_window, Blend, BoneTable, ClipEvent, GlobalSrt, Sampler, SamplerClip, Track, WEIGHT_EPSILON};
+use mercs2_anim::graph::{
+    draw_playback_rate, event_window, Blend, BoneTable, ClipEvent, ClipEventQueue, GlobalSrt, Sampler, SamplerClip, Track,
+    ADVANCE_EVENTS, ADVANCE_LOOP, WEIGHT_EPSILON,
+};
 use mercs2_anim::pose::{quat_angle, quat_normalize, quat_perpendicular};
 use mercs2_formats::fn_vectors::End;
 use support::{all_returned, f32_at, load, same_f32, snan_row, word};
@@ -87,6 +90,7 @@ const FN_7385A0: &str = include_str!("fn_vectors/007385a0.vec");
 const FN_423EB0: &str = include_str!("fn_vectors/00423eb0.vec");
 const FN_88D960: &str = include_str!("fn_vectors/0088d960.vec");
 const FN_67AF20: &str = include_str!("fn_vectors/0067af20.vec");
+const FN_745680: &str = include_str!("fn_vectors/00745680.vec");
 const FN_745600: &str = include_str!("fn_vectors/00745600.vec");
 const FN_743950: &str = include_str!("fn_vectors/00743950.vec");
 
@@ -491,6 +495,60 @@ fn fn_67af20_event_window() {
         }
     }
     assert!(empty >= 1 && nonempty >= 1 && wrapped >= 1, "the cases reach empty, nonempty and the looped whole-clip branch: {empty}, {nonempty}, {wrapped}");
+}
+
+/// `0x745680` (`Sampler::Advance(dt, flags, guid)`, thiscall, three stack args): the time `rate * dt + time`, the wrapped bit
+/// (`+0x40` bit 2) and the end handling, against the port's `Sampler::advance`. Partial, so the function stays open. A window
+/// the event block builds (`0x67AF20`, flags bit 1) that is NON-empty calls `0x67BE70`, which reads `fs:[2Ch]` (the TEB's TLS
+/// pointer) first: the emulator has no TEB, so those rows fault at `0x67BE7D` and are not compared. Every other row returns,
+/// and is compared: the time (`+0x30`) and the flag byte (`+0x40`). The rows that fault are exactly the rows the port's window
+/// is non-empty for.
+#[test]
+fn fn_745680_advance() {
+    let v = load(FN_745680, "0x00745680");
+    let (mut returned, mut faulted) = (0usize, 0usize);
+    for case in &v.cases {
+        let what = format!("case {}", case.index);
+        let self_in = &case.inputs[0];
+        let clip = &case.inputs[1];
+        let asset = &case.inputs[2];
+        let events_in = &case.inputs[3];
+        let dt = f32_at(&case.inputs[4], 0);
+        let flags = word(&case.inputs[5], 0) as u8;
+        let guid = word(&case.inputs[6], 0);
+        let count = word(clip, 36) as usize;
+        let duration = f32_at(asset, 12);
+        let time = f32_at(self_in, 48);
+        let rate = f32_at(self_in, 52);
+        let events: Vec<ClipEvent> = (0..count)
+            .map(|i| ClipEvent { time: f32_at(events_in, 12 * i), a: word(events_in, 12 * i + 4), b: word(events_in, 12 * i + 8) })
+            .collect();
+        let window = event_window(&events, duration, time, rate * dt, flags & ADVANCE_LOOP != 0).expect("a positive duration");
+        let window_nonempty = flags & ADVANCE_EVENTS != 0 && !window.is_empty();
+        match case.end {
+            End::Fault => {
+                faulted += 1;
+                assert!(window_nonempty, "{what}: faults only where the event window is non-empty");
+                assert!(case.detail.contains("0x0067BE7D"), "{what}: the fault is the TLS read in 0x67BE70: {}", case.detail);
+            }
+            End::Returned => {
+                returned += 1;
+                assert!(!window_nonempty, "{what}: a non-empty event window does not return");
+                let mut s = Sampler::new();
+                s.time = time;
+                s.rate = rate;
+                s.flags = self_in[64];
+                s.clip = Some(SamplerClip { hash: 0, duration, root_speed: 0.0, events, track_bones: Vec::new() });
+                let mut queue = ClipEventQueue::new();
+                s.advance(dt, flags, guid, &mut queue).expect("a positive duration");
+                let out = &case.outputs[0];
+                same_f32(&format!("{what}: time (+0x30)"), word(out, 48), s.time.to_bits(), false);
+                assert_eq!(out[64], s.flags, "{what}: the flag byte (+0x40)");
+            }
+            other => panic!("{what} ended {other:?}"),
+        }
+    }
+    assert!(returned >= 1 && faulted >= 1, "the cases reach both outcomes: returned {returned}, faulted {faulted}");
 }
 
 /// `0x7383C0` (`Track::FadeOut`): the progress `+0x08`, eased weight `+0x10` (instant only), rate `+0x0C` and flag byte
