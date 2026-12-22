@@ -1,0 +1,24 @@
+# FUN_009f98b0 (cdecl, plain ret; the entry 1 of the table 0xCDF60C): s0 = t (float), s1 = an unused word, s2 = the two knot floats
+# (ecx), s3 = the eight control floats (eax), s4 = the four result floats (ecx again). a = float(t - k0), b = float(k1 - t),
+# u = float(a * float(1 / (a + b))), v = float(1 - u), out[i] = float(c[i] * v + c[4 + i] * u) (x87 stack, 53-bit).
+# No branches. The test applies the signalling-NaN rule where an input float is a signalling NaN, and the invalid-operation rule.
+function: 0x009f98b0
+name: fn_009f98b0_spline_blend_linear
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: t, kind: f32, default: 0.5, min: -2.0, max: 2.0}
+  - {name: unused, kind: int, min: 0, max: 0, default: 0}
+  - {name: knots, kind: in, size: 8, fields: [{name: k0, offset: 0, kind: f32, default: 0.0, min: -2.0, max: 2.0}, {name: k1, offset: 4, kind: f32, default: 1.0, min: -2.0, max: 2.0}]}
+  - {name: ctrl, kind: in, size: 0x20, fields: [{name: c0, offset: 0, kind: f32, default: 0.0}, {name: c1, offset: 4, kind: f32, default: 0.0}, {name: c2, offset: 8, kind: f32, default: 0.0}, {name: c3, offset: 12, kind: f32, default: 1.0}, {name: c4, offset: 16, kind: f32, default: 1.0}, {name: c5, offset: 20, kind: f32, default: 2.0}, {name: c6, offset: 24, kind: f32, default: 3.0}, {name: c7, offset: 28, kind: f32, default: 0.0}]}
+  - {name: outq, kind: out, size: 16}
+capture: ["out:outq"]
+cases:
+  - {}
+  - {t: 0.0}
+  - {t: 1.0}
+  - {t: 0.25}
+  - {t: 2.0}
+  - {t: 0.5, knots: {k0: 0.5, k1: 0.5}}
+  - {t: nan}
+generate: {seed: 29, count: 150, edges: true}
