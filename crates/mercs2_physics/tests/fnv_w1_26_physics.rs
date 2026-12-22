@@ -40,6 +40,7 @@ mod support {
 
 use mercs2_physics::hkp::entity::stamp_select_flags;
 use mercs2_physics::hkp::motion::Motion;
+use mercs2_physics::hkp::entity::EntityProperty;
 use mercs2_physics::hkp::{Deactivator, Material, RigidBody, World};
 use support::{half, load, returned, word};
 
@@ -138,6 +139,51 @@ fn fn_008d52d0_set_deactivator() {
         }
     }
     assert!(never > 0 && spatial > 0 && no_write > 0, "the cases reach every branch ({never}, {spatial}, {no_write})");
+}
+
+/// `0x8DC800`, hkpWorldObject::removeProperty (`RigidBody::remove_property`): the first entry of the key is taken out of the
+/// array and its value answered (low dword, then high dword), the entries after it move down one, and the count goes down.
+/// Not found: nothing moves and the answer is 0. The exe's shift also moves each entry's +4 dword, which addProperty never
+/// writes and the port's [`EntityProperty`] does not hold; the test compares key and value only.
+#[test]
+fn fn_008dc800_remove_property() {
+    let v = load(include_str!("fn_vectors/008dc800.vec"), "0x008dc800");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (306, 0));
+    let (mut absent, mut last, mut moved) = (0, 0, 0);
+    // an entry of the array at index `i`: its key (dword at +0) and value (dword at +8 and +0xC)
+    let entry = |arr: &[u8], i: usize| (word(arr, 16 * i), u64::from(word(arr, 16 * i + 8)) | (u64::from(word(arr, 16 * i + 0xC)) << 32));
+    for c in ok {
+        let (obj_in, key, arr_in) = (&c.inputs[0], word(&c.inputs[2], 0), &c.inputs[3]);
+        let cnt = word(obj_in, 0x78) as usize;
+        let mut body = RigidBody::new(
+            Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2),
+            Material { response_type: 1, friction: 0.3, restitution: 0.0 },
+            0,
+            0,
+        );
+        body.properties = (0..cnt).map(|i| {
+            let (key, value) = entry(arr_in, i);
+            EntityProperty { key, value }
+        }).collect();
+        // which entry the exe takes, read from its input bytes: the first one of the key
+        match (0..cnt).find(|&i| word(arr_in, 16 * i) == key) {
+            None => absent += 1,
+            Some(i) if i + 1 == cnt => last += 1,
+            Some(_) => moved += 1,
+        }
+        let got = body.remove_property(key);
+        let (obj_out, arr_out, out) = (&c.outputs[0], &c.outputs[1], &c.outputs[2]);
+        assert_eq!(got, word(out, 0) as u64 | ((word(out, 4) as u64) << 32), "case {} the answer", c.index);
+        assert_eq!(word(obj_out, 0x78) as usize, body.properties.len(), "case {} the count", c.index);
+        for (i, p) in body.properties.iter().enumerate() {
+            assert_eq!(entry(arr_out, i), (p.key, p.value), "case {} entry {i}", c.index);
+        }
+        // the exe writes the count and the array only: the rest of the object is unchanged
+        assert_eq!(obj_out[..0x78], obj_in[..0x78], "case {} the object before the count", c.index);
+        assert_eq!(obj_out[0x7C..], obj_in[0x7C..], "case {} the object after the count", c.index);
+    }
+    assert!(absent > 0 && last > 0 && moved > 0, "the cases reach every branch ({absent}, {last}, {moved})");
 }
 
 /// `0x8D52D0` with a NULL world (`008d52d0_b.yaml`): the Spatial type takes `0x8D531D` (the counter is uid & 0xF and the
