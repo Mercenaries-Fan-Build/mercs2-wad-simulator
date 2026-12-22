@@ -1177,7 +1177,7 @@ unsafe fn build_insert(l: *mut lua_State, i: &Insert) -> Built {
                 return std::ptr::null_mut();
             }
             let off = w.wrapping_sub(base);
-            assert!(off % 20 == 0 && off < 80, "a chain link names a node, this one says {w:#x}");
+            assert!(off.is_multiple_of(20) && off < 80, "a chain link names a node, this one says {w:#x}");
             node.add(off as usize / 20)
         };
         for n in 0..4 {
@@ -1189,7 +1189,7 @@ unsafe fn build_insert(l: *mut lua_State, i: &Insert) -> Built {
             out.next = link(word_at(i.nodes, at + 16));
         }
         let free = word_at(i.tab, 0x14).wrapping_sub(base);
-        assert!(free % 20 == 0 && free <= 80, "lastfree names a node or the end");
+        assert!(free.is_multiple_of(20) && free <= 80, "lastfree names a node or the end");
         (*t).lastfree = node.add(free as usize / 20);
     }
     (*t).flags = i.tab[6];
@@ -1210,7 +1210,7 @@ fn exe_place(eax: u32, tab: &[u8]) -> Place {
         assert_eq!((eax - node) % 20, 0, "a node's value");
         Place::Node((eax - node) / 20)
     } else {
-        assert!(eax >= array && eax < array + 16 && (eax - array) % 8 == 0, "the exe returned {eax:#x}");
+        assert!(eax >= array && eax < array + 16 && (eax - array).is_multiple_of(8), "the exe returned {eax:#x}");
         Place::Array((eax - array) / 8)
     }
 }
