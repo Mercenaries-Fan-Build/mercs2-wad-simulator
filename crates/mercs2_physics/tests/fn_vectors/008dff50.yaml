@@ -7,10 +7,12 @@ fpu_cw: 0x027F
 #   dword 0 at +8; calls 0x8E0080 with ecx = +0x10 (the base's init); floats 0.0 and 1.0 over +0x20..+0x9C (the identity
 #   frames); the float of [0xBEACDC] at +0xC4 (-pi), of [0xB11F78] at +0xC8 (+pi), 1.0 at +0xCC; bytes 0 at +0xA2, +0xA3,
 #   +0xB7, +0xC3, +0xD2 and 1 at +0xB8; words 0x40 at +0xA4, 0x44 at +0xA6, 0x10 at +0xA8; dword 0 at +0xB0; float 0.0 at
-#   +0xAC and +0xBC. No byte is written at +0xB6 (the friction atom's isEnabled) or at +0xC2 (the limit's isEnabled).
+#   +0xAC and +0xBC. The call 0x8E0080 (ecx = this+0x10, base init) writes 1 at +0xB6 (the friction atom's isEnabled,
+#   its `mov [eax+0xa6],cl` with cl = 1) and 1 at +0xC2 (the limit atom's isEnabled, `mov [eax+0xb2],cl`).
+# Fill: the object starts as 0xCC bytes, so a byte the call leaves as it was shows as 0xCC in the output.
 # Capture: the object after the call, and the two globals the constructor reads (their values are the constants).
 args:
-  - {name: self, kind: this, size: 256}
+  - {name: self, kind: this, size: 256, fill: 0xCC}
 capture: ["this", "mem:0x00BEACDC:4", "mem:0x00B11F78:4"]
 cases:
   - {}
