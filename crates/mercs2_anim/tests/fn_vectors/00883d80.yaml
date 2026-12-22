@@ -1,0 +1,49 @@
+name: "0x883D80 (the skeleton's listener: a control is deleted)"
+function: 0x00883d80
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# ECX = the skeleton's listener, this+8 = 0x0198E208; [esp+4] = control. Not in the list at listener+8 (= skeleton+0x10):
+# nothing. Found: the last entry moves into the hole and the control forgets the listener. No reference is released.
+args:
+  - {name: skel, kind: global, address: 0x0198E200, size: 0x20, fields: [
+      {name: data, offset: 0x10, kind: ptr, to: arr},
+      {name: count, offset: 0x14, kind: int, min: 0, max: 3, default: 3, edges: none}]}
+  - {name: this, kind: int, reg: ecx, default: "0x0198E208", min: 0, max: 0, edges: none}
+  - {name: control, kind: int, min: 0, max: 0, default: "0x0198E300", edges: none}
+  - {name: arr, kind: heap, size: 12, fields: [
+      {name: e0, offset: 0, kind: int, default: "0x0198E300", edges: none, min: 0, max: 0},
+      {name: e1, offset: 4, kind: int, default: "0x0198E340", edges: none, min: 0, max: 0},
+      {name: e2, offset: 8, kind: int, default: "0x0198E380", edges: none, min: 0, max: 0}]}
+  - {name: c0, kind: global, address: 0x0198E300, size: 0x40, fields: [
+      {name: memsize, offset: 4, kind: u16, default: 0x3C, min: 0, max: 0, edges: none},
+      {name: refs, offset: 6, kind: u16, default: 2, min: 0, max: 0, edges: none},
+      {name: ldata, offset: 0x2C, kind: ptr, to: la0},
+      {name: lcount, offset: 0x30, kind: int, default: 2, min: 0, max: 0, edges: none}]}
+  - {name: c1, kind: global, address: 0x0198E340, size: 0x40, fields: [
+      {name: memsize, offset: 4, kind: u16, default: 0x3C, min: 0, max: 0, edges: none},
+      {name: refs, offset: 6, kind: u16, default: 1, min: 0, max: 0, edges: none},
+      {name: ldata, offset: 0x2C, kind: ptr, to: la1},
+      {name: lcount, offset: 0x30, kind: int, default: 2, min: 0, max: 0, edges: none}]}
+  - {name: c2, kind: global, address: 0x0198E380, size: 0x40, fields: [
+      {name: memsize, offset: 4, kind: u16, default: 0, min: 0, max: 0, edges: none},
+      {name: refs, offset: 6, kind: u16, default: 1, min: 0, max: 0, edges: none},
+      {name: ldata, offset: 0x2C, kind: ptr, to: la2},
+      {name: lcount, offset: 0x30, kind: int, default: 1, min: 0, max: 0, edges: none}]}
+  - {name: la0, kind: heap, size: 8, fields: [
+      {name: l0, offset: 0, kind: int, default: "0x0198E208", edges: none, min: 0, max: 0},
+      {name: l1, offset: 4, kind: int, default: "0x44444444", edges: none, min: 0, max: 0}]}
+  - {name: la1, kind: heap, size: 8, fields: [
+      {name: l0, offset: 0, kind: int, default: "0x55555555", edges: none, min: 0, max: 0},
+      {name: l1, offset: 4, kind: int, default: "0x0198E208", edges: none, min: 0, max: 0}]}
+  - {name: la2, kind: heap, size: 8, fields: [
+      {name: l0, offset: 0, kind: int, default: "0x0198E208", edges: none, min: 0, max: 0}]}
+capture: ["out:skel", "out:arr", "out:c0", "out:c1", "out:c2", "out:la0", "out:la1", "out:la2"]
+cases:
+  - {}
+  - {control: "0x0198E340"}
+  - {control: "0x0198E380"}
+  - {control: "0x0198E300", skel: {count: 1}}
+  - {control: "0x0198E340", skel: {count: 2}}
+  - {control: "0x0198E300", skel: {count: 0}}
+  - {control: "0x12345678"}
