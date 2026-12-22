@@ -1056,3 +1056,35 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// The exe's `0x73D940` vectors (`tests/fn_vectors/0073d940.yaml`, run with `mercs2_probe fn-vectors`).
+    const VECTORS: &str = include_str!("../tests/fn_vectors/0073d940.vec");
+    /// The exe the vectors were run on (the header's `image_sha256`).
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// `0x73D940` (the Upright stance node's `speed_band`, vtable `+0x5C`): every row returns, and the port's band on the
+    /// same node fields, speed and crouched byte equals the exe's `eax`. The spec's comments name the row of each branch.
+    #[test]
+    fn fn_0073d940_speed_band_upright() {
+        let v = Vectors::parse(VECTORS).expect("the vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0073d940"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert!(!v.cases.is_empty());
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let buf = &c.inputs[0];
+            let at = |off: usize| f32::from_bits(u32::from_le_bytes(buf[off..off + 4].try_into().expect("4 bytes")));
+            let mut node = LandMovement::new(0).expect("a stance node");
+            for off in [0x15AC_u32, 0x15B0, 0x15B4, 0x15B8] {
+                node.set_field(off, at(off as usize));
+            }
+            let band = node.speed_band(c.input_f32(1), (c.input_u32(2) as u8) != 0);
+            assert_eq!(band as u32, c.output_u32(0), "case {}: speed {:?}", c.index, c.input_f32(1));
+        }
+    }
+}
