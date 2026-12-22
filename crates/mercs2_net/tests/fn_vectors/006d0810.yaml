@@ -1,0 +1,75 @@
+name: "0x6D0810: EAX = session; the state machine at +0x160 moves to state 3"
+function: 0x006d0810
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: EAX session; table = EAX+0x160: [table+0] current state index (-1 = none), [table+4+4*i] state object i, [table+0x404]
+#   the listener. Writes [table+0] = 3. State object: vtable slot +0 enter(), slot +4 leave() (thiscall, no argument).
+#   Listener: vtable slot +4 changed(table, from, to) (thiscall, three stacked arguments popped by the callee).
+# Order the exe runs: [table] = 3; if previous != -1: states[previous].leave(); states[3].enter(); if previous != -1:
+#   listener.changed(table, previous, 3). Previous -1 reaches the skipped legs; 0..3 the others (3: previous is the new state).
+# Returns nothing.
+stubs:
+  - {name: enter, convention: thiscall, args: [{name: this, bytes: 8}], returns: 0}
+  - {name: leave, convention: thiscall, args: [{name: this, bytes: 8}], returns: 0}
+  - {name: changed, convention: thiscall, args: [{name: this, bytes: 8}, {name: table}, {name: from}, {name: to}], returns: 0}
+args:
+  - name: sess
+    kind: inout
+    reg: eax
+    size: 0x568
+    fields:
+      - {name: cur, offset: 0x160, kind: int, min: -1, max: 3, edges: bounded, default: 0}
+      - {name: s0, offset: 0x164, kind: ptr, to: st0}
+      - {name: s1, offset: 0x168, kind: ptr, to: st1}
+      - {name: s2, offset: 0x16C, kind: ptr, to: st2}
+      - {name: s3, offset: 0x170, kind: ptr, to: st3}
+      - {name: lis, offset: 0x564, kind: ptr, to: lis}
+  - name: st0
+    kind: in
+    size: 8
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: svt}
+      - {name: id, offset: 4, kind: int, default: 0xC0, edges: none}
+  - name: st1
+    kind: in
+    size: 8
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: svt}
+      - {name: id, offset: 4, kind: int, default: 0xC1, edges: none}
+  - name: st2
+    kind: in
+    size: 8
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: svt}
+      - {name: id, offset: 4, kind: int, default: 0xC2, edges: none}
+  - name: st3
+    kind: in
+    size: 8
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: svt}
+      - {name: id, offset: 4, kind: int, default: 0xC3, edges: none}
+  - name: lis
+    kind: in
+    size: 8
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: lvt}
+      - {name: id, offset: 4, kind: int, default: 0xD0, edges: none}
+  - name: svt
+    kind: heap
+    size: 8
+    fields:
+      - {name: enter, offset: 0, kind: stub, to: enter}
+      - {name: leave, offset: 4, kind: stub, to: leave}
+  - name: lvt
+    kind: heap
+    size: 8
+    fields:
+      - {name: changed, offset: 4, kind: stub, to: changed}
+capture: ["out:sess", calls]
+cases:
+  - {sess: {cur: -1}}
+  - {sess: {cur: 0}}
+  - {sess: {cur: 1}}
+  - {sess: {cur: 2}}
+  - {sess: {cur: 3}}
