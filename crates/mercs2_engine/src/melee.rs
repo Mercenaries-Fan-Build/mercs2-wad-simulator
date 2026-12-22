@@ -364,8 +364,9 @@ pub fn push(w: &dyn MeleeWorld, attacker: u32, victim: u32, dir: [f32; 3], at: [
     let (min, max) = (mc.bash_non_human_mass_min, mc.bash_non_human_mass_max);
     let mut t = 0.0f32;
     // `comiss max, min; jbe`, `comiss min, mass; jnc`, `comiss mass, max; jc`: a NaN leaves the first test false, passes the second and the third
-    if max > min && !(min >= mass) {
-        t = if !(mass >= max) { (mass - min) / (max - min) } else { 1.0 };
+    let at_least = |a: f32, b: f32| matches!(a.partial_cmp(&b), Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal));
+    if max > min && !at_least(min, mass) {
+        t = if !at_least(mass, max) { (mass - min) / (max - min) } else { 1.0 };
     }
     let ang = (mc.bash_non_human_mass_max_force_mult_ang - mc.bash_non_human_mass_min_force_mult_ang) * t + mc.bash_non_human_mass_min_force_mult_ang;
     let lin = ((mc.bash_non_human_mass_max_force_mult_lin - mc.bash_non_human_mass_min_force_mult_lin) * t + mc.bash_non_human_mass_min_force_mult_lin) * mass;
