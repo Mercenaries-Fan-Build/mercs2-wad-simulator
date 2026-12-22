@@ -1,0 +1,33 @@
+# FUN_009fa060 (thiscall, ecx = the spline animation object, `ret 0x18`): a float track. s0 = u (float), s1 = frame, s2 = mask (al), s3 =
+# quant, s4 = the cursor cell's address (esi), s5 = the one-float out. Mask byte 0: *out = 0 and the cursor rounded up to 4 (0x9FA076..
+# 0x9FA083); else FUN_009f9a20(cursor, frame, [this+0x3C], u, mask, quant, four zero floats, a stack quaternion) and *out = its lane 0,
+# the cursor rounded up to 4. The out is one float: the harness fills the other 12 bytes of a 16-byte buffer, which stay as they were.
+function: 0x009fa060
+name: fn_009fa060_spline_sample_float_track
+convention: thiscall
+pops: 24
+fpu_cw: 0x027F
+max_steps: 20000
+imports: auto
+libraries: [msvcr80.dll]
+poke: [{address: 0x019F9000, bytes: "01000000"}]
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+args:
+  - {name: this, kind: this, size: 0x80, fields: [{name: scale, offset: 0x3C, kind: f32, min: 0.0, max: 2.0, default: 1.0}]}
+  - {name: u, kind: f32, min: -1.0, max: 3.0, default: 0.5}
+  - {name: frame, kind: int, min: 0, max: 255, default: 100, edges: bounded}
+  - {name: mask, kind: int, min: 0, max: 0x77, default: 0x10, edges: bounded}
+  - {name: quant, kind: int, min: 0, max: 1, default: 0, edges: bounded}
+  - {name: cur, kind: inout, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: data, at: 1}]}
+  - {name: outf, kind: out, size: 16}
+  - {name: data, kind: heap, size: 0x100, fields: [{name: c0, offset: 1, kind: u8, min: 0, max: 12, default: 8}, {name: c1, offset: 2, kind: u8, min: 0, max: 0}, {name: d, offset: 3, kind: u8, min: 1, max: 3, default: 2}, {name: w1, offset: 4, kind: int}, {name: w2, offset: 8, kind: int}, {name: w3, offset: 12, kind: int}, {name: w4, offset: 16, kind: int}, {name: w5, offset: 20, kind: int}, {name: w6, offset: 24, kind: int}, {name: w7, offset: 28, kind: int}, {name: w8, offset: 32, kind: int}, {name: w9, offset: 36, kind: int}, {name: w10, offset: 40, kind: int}, {name: w11, offset: 44, kind: int}, {name: w12, offset: 48, kind: int}, {name: w13, offset: 52, kind: int}, {name: w14, offset: 56, kind: int}, {name: w15, offset: 60, kind: int}, {name: w16, offset: 64, kind: int}, {name: w17, offset: 68, kind: int}, {name: w18, offset: 72, kind: int}, {name: w19, offset: 76, kind: int}, {name: w20, offset: 80, kind: int}, {name: w21, offset: 84, kind: int}, {name: w22, offset: 88, kind: int}, {name: w23, offset: 92, kind: int}, {name: w24, offset: 96, kind: int}, {name: w25, offset: 100, kind: int}, {name: w26, offset: 104, kind: int}, {name: w27, offset: 108, kind: int}, {name: w28, offset: 112, kind: int}, {name: w29, offset: 116, kind: int}, {name: w30, offset: 120, kind: int}, {name: w31, offset: 124, kind: int}]}
+capture: ["out:cur", "out:outf"]
+cases:
+  - {mask: 0x00}
+  - {mask: 0x01}
+  - {mask: 0x10, quant: 0}
+  - {mask: 0x10, quant: 1}
+  - {mask: 0x11, quant: 0}
+generate: {seed: 37, count: 150, edges: true}
