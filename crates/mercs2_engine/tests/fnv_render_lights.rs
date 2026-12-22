@@ -135,6 +135,8 @@ struct StubCall {
 fn decode_calls(b: &[u8]) -> Vec<StubCall> {
     let mut at = 4;
     let mut out = Vec::new();
+    // Twelve lights give at most twelve frustum tests, twelve queries and one packet.
+    assert!(word(b, 0) <= 25, "call count {} of the capture", word(b, 0));
     for _ in 0..word(b, 0) {
         let stub = word(b, at);
         at += 8;
@@ -186,6 +188,7 @@ fn check_view_light_choice(text: &str, function: &str, rows: usize, shift: usize
         assert_eq!(c.end, End::Returned, "case {}", c.index);
         let mgr = &c.inputs[shift];
         let count = word(mgr, 0x2004) as usize;
+        assert!(count <= 12, "the specs hold twelve light nodes, the row says {count}");
         let addr: Vec<u32> = (0..count).map(|i| word(mgr, 0x1000 + 4 * i)).collect();
         let mut lights: Vec<ViewLightCandidate> = (0..count)
             .map(|i| {
