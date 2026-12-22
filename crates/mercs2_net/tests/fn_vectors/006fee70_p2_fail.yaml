@@ -1,0 +1,35 @@
+name: "0x6FEE70 (class 0xBB0794 sender): two players, the first send refused; layout and branches as 006fee70_p2_ok.yaml"
+function: 0x006fee70
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: players, convention: cdecl, returns: [2, 2], at: 0x006CDAC0}
+  - {name: send, convention: stdcall, args: [{name: msg, bytes: 60}, {name: edi, reg: edi}], returns: [0, 0], at: 0x006BA020}
+args:
+  - name: rec
+    kind: this
+    size: 0x1D8
+    fill: 0xA5
+    fields:
+      - {name: dirty, offset: 4, kind: u8, min: 0, max: 255, default: 1}
+      - {name: b0, offset: 0xF0, kind: u8}
+      - {name: cnt, offset: 0xF1, kind: u8, min: 0, max: 4, edges: bounded, default: 2}
+      - {name: fl, offset: 0xF2, kind: u8, default: 0}
+      - {name: f0, offset: 0x129, kind: u8, default: 0}
+      - {name: f1, offset: 0x161, kind: u8, default: 0}
+      - {name: f2, offset: 0x199, kind: u8, default: 0}
+      - {name: f3, offset: 0x1D1, kind: u8, default: 0}
+      - {name: h0, offset: 0x1D4, kind: u8}
+      - {name: h1, offset: 0x1D5, kind: u8, default: 0}
+      - {name: en, offset: 0x1D6, kind: u8, min: 0, max: 255, default: 1}
+capture: [this, calls]
+cases:
+  - {rec: {en: 0}}
+  - {rec: {dirty: 0}}
+  - {rec: {fl: 0}}
+  - {rec: {fl: 4, cnt: 0}}
+  - {rec: {fl: 4, cnt: 2, f0: 8}}
+  - {rec: {fl: 4, cnt: 4, f0: 8, f1: 8, f2: 8, f3: 8}}
+generate: {seed: 0x6FEE71, count: 40, edges: true}
