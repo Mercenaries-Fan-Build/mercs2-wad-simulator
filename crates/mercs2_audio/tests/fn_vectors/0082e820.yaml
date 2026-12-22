@@ -1,0 +1,136 @@
+name: a cue of a resident soundbank by {bank hash, u16 index}, 0x82E820 (FUN_0082e820, engine.rs AudioEngine::soundbank_cue)
+function: 0x0082e820
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Registers: eax = the bank-list object (`eng`: the soundbank list embedded at +0x30, as in 0x82F960), esi = a pointer to the
+#   reference `q` {u32 bank hash +0, u16 cue index +4} (0 for no reference). A plain `ret`; esi is not saved (the caller's).
+# Reads: eng+0x30, the list's nodes (next +0, item +8), rec[0] (the body), body+4 (hash), body+0xA (u16 cue count), body+0x18 (cue
+#   section), body+0x1C (cue table), table[index]. Writes nothing.
+# Returns eax = body + [body+0x18] + [body + [body+0x1C] + 4*index] for the first bank of the hash when index < the cue count;
+#   0 for a null reference, a hash no bank holds, or an index not below the count.
+# Branches: null reference (case 8); hash miss (case 5); index == count (case 3) and above it (case 4); a hit (every other case,
+#   cue 0 and cue 1, banks 0..2); the index is a word: a high half set in the dword at +4 is ignored (cases 6, 7); a duplicated hash
+#   answers the first bank's cue (case 9).
+# Every body holds two single-track cues, 0x9C bytes; `holder` holds the addresses of the buffers.
+args:
+  - name: eng
+    kind: inout
+    reg: eax
+    size: 0x80
+    fields:
+      - {name: first, offset: 0x30, kind: ptr, to: r0, at: 4}
+      - {name: last, offset: 0x34, kind: ptr, to: r2, at: 4}
+  - {name: q, kind: in, reg: esi, size: 8, fields: [{name: qh, offset: 0, kind: int, default: 0x11}, {name: qi, offset: 4, kind: int, default: 0}]}
+  - name: r0
+    kind: heap
+    size: 0x28
+    fields:
+      - {name: r0body, offset: 0, kind: ptr, to: b0}
+      - {name: r0next, offset: 4, kind: ptr, to: r1, at: 4}
+      - {name: r0prev, offset: 8, kind: ptr, to: eng, at: 0x30}
+      - {name: r0item, offset: 0xC, kind: ptr, to: r0}
+  - name: r1
+    kind: heap
+    size: 0x28
+    fields:
+      - {name: r1body, offset: 0, kind: ptr, to: b1}
+      - {name: r1next, offset: 4, kind: ptr, to: r2, at: 4}
+      - {name: r1prev, offset: 8, kind: ptr, to: r0, at: 4}
+      - {name: r1item, offset: 0xC, kind: ptr, to: r1}
+  - name: r2
+    kind: heap
+    size: 0x28
+    fields:
+      - {name: r2body, offset: 0, kind: ptr, to: b2}
+      - {name: r2next, offset: 4, kind: ptr, to: eng, at: 0x30}
+      - {name: r2prev, offset: 8, kind: ptr, to: r1, at: 4}
+      - {name: r2item, offset: 0xC, kind: ptr, to: r2}
+  - name: b0
+    kind: heap
+    size: 0x9C
+    fields:
+      - {name: b0v, offset: 0, kind: int, default: 0x1D}
+      - {name: b0h, offset: 4, kind: int, default: 0x11}
+      - {name: b0n, offset: 8, kind: int, default: 0x00020001}
+      - {name: b0hc, offset: 0xC, kind: int, default: 0x11}
+      - {name: b0a, offset: 0x10, kind: int, default: 0x20}
+      - {name: b0b, offset: 0x14, kind: int, default: 0x60}
+      - {name: b0c, offset: 0x18, kind: int, default: 0x64}
+      - {name: b0d, offset: 0x1C, kind: int, default: 0x94}
+      - {name: b0g0, offset: 0x64, kind: int, default: 0xA00}
+      - {name: b0gain0, offset: 0x6C, kind: int, default: 0x3F800000}
+      - {name: b0len0, offset: 0x70, kind: int, default: 0x40000000}
+      - {name: b0cb0, offset: 0x74, kind: int, default: 0x11}
+      - {name: b0g1, offset: 0x7C, kind: int, default: 0xA01}
+      - {name: b0gain1, offset: 0x84, kind: int, default: 0x3F000000}
+      - {name: b0len1, offset: 0x88, kind: int, default: 0x40400000}
+      - {name: b0cb1, offset: 0x8C, kind: int, default: 0x11}
+      - {name: b0t1, offset: 0x98, kind: int, default: 0x18}
+  - name: b1
+    kind: heap
+    size: 0x9C
+    fields:
+      - {name: b1v, offset: 0, kind: int, default: 0x1D}
+      - {name: b1h, offset: 4, kind: int, default: 0x22}
+      - {name: b1n, offset: 8, kind: int, default: 0x00020001}
+      - {name: b1hc, offset: 0xC, kind: int, default: 0x22}
+      - {name: b1a, offset: 0x10, kind: int, default: 0x20}
+      - {name: b1b, offset: 0x14, kind: int, default: 0x60}
+      - {name: b1c, offset: 0x18, kind: int, default: 0x64}
+      - {name: b1d, offset: 0x1C, kind: int, default: 0x94}
+      - {name: b1g0, offset: 0x64, kind: int, default: 0xA10}
+      - {name: b1gain0, offset: 0x6C, kind: int, default: 0x3F800000}
+      - {name: b1len0, offset: 0x70, kind: int, default: 0x40800000}
+      - {name: b1cb0, offset: 0x74, kind: int, default: 0x22}
+      - {name: b1g1, offset: 0x7C, kind: int, default: 0xA11}
+      - {name: b1gain1, offset: 0x84, kind: int, default: 0x3E800000}
+      - {name: b1len1, offset: 0x88, kind: int, default: 0x40A00000}
+      - {name: b1cb1, offset: 0x8C, kind: int, default: 0x22}
+      - {name: b1t1, offset: 0x98, kind: int, default: 0x18}
+  - name: b2
+    kind: heap
+    size: 0x9C
+    fields:
+      - {name: b2v, offset: 0, kind: int, default: 0x1D}
+      - {name: b2h, offset: 4, kind: int, default: 0x33}
+      - {name: b2n, offset: 8, kind: int, default: 0x00020001}
+      - {name: b2hc, offset: 0xC, kind: int, default: 0x33}
+      - {name: b2a, offset: 0x10, kind: int, default: 0x20}
+      - {name: b2b, offset: 0x14, kind: int, default: 0x60}
+      - {name: b2c, offset: 0x18, kind: int, default: 0x64}
+      - {name: b2d, offset: 0x1C, kind: int, default: 0x94}
+      - {name: b2g0, offset: 0x64, kind: int, default: 0xA20}
+      - {name: b2gain0, offset: 0x6C, kind: int, default: 0x3F800000}
+      - {name: b2len0, offset: 0x70, kind: int, default: 0x40C00000}
+      - {name: b2cb0, offset: 0x74, kind: int, default: 0x33}
+      - {name: b2g1, offset: 0x7C, kind: int, default: 0xA21}
+      - {name: b2gain1, offset: 0x84, kind: int, default: 0x3F400000}
+      - {name: b2len1, offset: 0x88, kind: int, default: 0x40E00000}
+      - {name: b2cb1, offset: 0x8C, kind: int, default: 0x33}
+      - {name: b2t1, offset: 0x98, kind: int, default: 0x18}
+  - name: holder
+    kind: inout
+    size: 0x20
+    fields:
+      - {name: pe, offset: 0, kind: ptr, to: eng}
+      - {name: pr0, offset: 4, kind: ptr, to: r0}
+      - {name: pr1, offset: 8, kind: ptr, to: r1}
+      - {name: pr2, offset: 0xC, kind: ptr, to: r2}
+      - {name: pb0, offset: 0x10, kind: ptr, to: b0}
+      - {name: pb1, offset: 0x14, kind: ptr, to: b1}
+      - {name: pb2, offset: 0x18, kind: ptr, to: b2}
+capture: [eax, "out:holder"]
+cases:
+  - {q: {qh: 0x11, qi: 0}}
+  - {q: {qh: 0x22, qi: 1}}
+  - {q: {qh: 0x33, qi: 1}}
+  - {q: {qh: 0x33, qi: 2}}
+  - {q: {qh: 0x11, qi: 0xFFFF}}
+  - {q: {qh: 0x44, qi: 0}}
+  - {q: {qh: 0x11, qi: 0x00010000}}
+  - {q: {qh: 0x22, qi: 0x00010001}}
+  - {q: null}
+  - {q: {qh: 0x11, qi: 1}, b1: {b1h: 0x11, b1hc: 0x11, b1cb0: 0x11, b1cb1: 0x11}}
+  - {q: {qh: 0x33, qi: 0}}
+  - {q: {qh: 0x22, qi: 0xFFFFFFFF}}
