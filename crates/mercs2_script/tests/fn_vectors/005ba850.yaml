@@ -1,0 +1,88 @@
+# FUN_005BA850 (pc-v10, 0x5BA850..0x5BA929, 217 bytes): the Lua binding `_GuiInternal.SetFlashPlaySpeed` (luareg row 83).
+# Porter's spec, from the disassembly and the decompile (evidence/i2_script_03).
+#
+# Convention: cdecl, one stack argument, the lua_State L. `ret` pops 0.
+#
+# PROVEN: id via 0x5A0000 (argument 1, tag 2); no id / unknown id / null entry -> checkstack, push nil, return 1.
+#   [widget+0x10] == 6 (Flash) and the number reader 0x59F780(argument 2) returns > 0 -> [widget+0x1D0] = the float,
+#   return 0. A widget of another type, or an argument 2 that is not a number or numeric string -> 0x4B2A50 (nil).
+# Branch cases: no id (t0 0), id<0, id>cap, null entry, not Flash (id 2), Flash with a number (id 1: v1 numbers), Flash
+# with no number (t1 0 / 1 / 2), and the generated ones. Tag 4 (a string argument) is not generated: the spec has no
+# string object; the port reads a numeric string as the exe's reader does (0x59F780's call to 0x869B40) and that
+# path is covered by the port's own doc, not by a vectors row.
+function: 0x005ba850
+name: fn_005ba850
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x28}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v0, offset: 0, kind: int, min: -2, max: 5, edges: bounded}
+      - {name: t0, offset: 4, kind: int, min: 0, max: 2, edges: bounded, default: 2}
+      - {name: v1, offset: 8, kind: f32, min: -4, max: 4}
+      - {name: t1, offset: 12, kind: int, min: 0, max: 3, edges: bounded, default: 3}
+  - name: objA
+    kind: heap
+    size: 0x6C
+    fields:
+      - {name: mgr, offset: 0x68, kind: ptr, to: mgr}
+  - name: mgr
+    kind: heap
+    size: 0x50
+    fields:
+      - {name: arr, offset: 0x44, kind: ptr, to: arr}
+      - {name: cap, offset: 0x4C, kind: int, min: 0, max: 3, edges: bounded, default: 3}
+  - name: arr
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: e1, offset: 4, kind: ptr, to: w1}
+      - {name: e2, offset: 8, kind: ptr, to: w2}
+      - {name: e3, offset: 12, kind: ptr, to: w1}
+  - name: w1
+    kind: heap
+    size: 0x1D4
+    fields:
+      - {name: type, offset: 0x10, kind: int, min: 0, max: 8, edges: bounded, default: 6}
+      - {name: speed, offset: 0x1D0, kind: f32, min: -4, max: 4}
+  - name: w2
+    kind: heap
+    size: 0x1D4
+    fields:
+      - {name: type, offset: 0x10, kind: int, default: 2}
+  - name: gmgr
+    kind: global
+    address: 0x01175FB0
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: ptr, to: objA}
+capture: [eax, "out:L", "out:stk", "out:w1", "out:w2"]
+cases:
+  - {stk: {t0: 0}}
+  - {stk: {v0: -1}}
+  - {stk: {v0: 5}}
+  - {stk: {v0: 0}}
+  - {stk: {v0: 2}}
+  - {stk: {v0: 1, v1: 2.5}}
+  - {stk: {v0: 3, v1: -1.0}}
+  - {stk: {v0: 1, t1: 0}}
+  - {stk: {v0: 1, t1: 1}}
+  - {stk: {v0: 1, t1: 2}}
+generate: {seed: 7, count: 40, edges: false}
