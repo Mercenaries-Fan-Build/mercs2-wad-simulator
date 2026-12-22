@@ -1,0 +1,49 @@
+name: "hkpCylinderShape ctor 0x8C2F20 (CylinderShape::new(a, b, cylinder_radius, radius))"
+function: 0x008c2f20
+convention: thiscall
+pops: 16
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x8C2F20..0x8C2FB6; stack offsets from the entry ESP S, args at [S+4k]):
+#   ECX = the object (kept in ESI). [S+4] = a (pointer, 16 bytes), [S+8] = b (pointer, 16 bytes),
+#   [S+0xC] = cylinder_radius (f32), [S+0x10] = radius (f32). The first FLD reads [S+0x10] before PUSH ESI.
+#   Global [0xCDBC90] (f32): read by FCOMP at 0x8C2F46, written at 0x8C2F5C only when it is below 0.
+# Writes: [esi] = 0xB57FE4 (vtable), [esi+6] = 1 (word), [esi+8] = 0, [esi+0xC] = 3 (shape type),
+#   [esi+0x10] = radius, [esi+0x14] = cylinder_radius via 0x8C2590 (also [esi+0x2C] = a.w and [esi+0x3C] = b.w are
+#   the sums radius + cylinder_radius, written by 0x8C2590), [esi+0x18] = [0xB57FD8] = 0.8, [esi+0x20..0x2C] = a,
+#   [esi+0x30..0x3C] = b, perp1 at [esi+0x40], perp2 at [esi+0x50] written by 0x8C2370. [esi+0x1C] is never written.
+#   Returns EAX = the object (RET 0x10).
+# Calls: 0x8C2320 (least rounding up; only when the global is below 0; it writes the global 1 - result), 0x8C2590
+#   (set cylinder radius, one float argument on the stack, its own convention), 0x8C2370 (preset perpendiculars, which
+#   calls _CIsqrt through 0x9EE730 for the axis and perp1 lengths).
+# Branches: the JNZ at 0x8C2F51 (global below 0 falls through and computes it; 0, -0, above 0, NaN jump over it).
+#   Callee branches inside 0x8C2370 (zero-length axis, the largest-lane choice) are not measured here; the rows the
+#   generator gave are the evidence for them, and the handover names this as not measured.
+# Limits for the test (named in the handover): the global's new value is 1 - 0x8C2320(end = image's [0xB57FAC]) and the
+#   port has no write to the global in the ctor; the test compares it against the port's round_up_threshold().
+#   The output words +0..+0xF and +0x1C are not modelled by the port's struct and are not compared.
+args:
+  - {name: ecx, kind: this, size: 0x60}
+  - {name: a, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: fc, offset: 12, kind: f32, default: 0.0}]}
+  - {name: b, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: fc, offset: 12, kind: f32, default: 0.0}]}
+  - {name: cylinder_radius, kind: f32, default: 1.0}
+  - {name: radius, kind: f32, default: 0.5}
+  - {name: g_00cdbc90, kind: global, address: 0x00cdbc90, size: 4}
+capture: [eax, "out:ecx", "mem:0x00cdbc90:4"]
+poke: [{address: 0x00b57fac, bytes: "cdcc8c3f00000040e17a843f"}, {address: 0x00b57fd8, bytes: "cdcc4c3f"}]
+cases:
+  - {g_00cdbc90: "000080bf"}
+  - {g_00cdbc90: "000080bf", a: {f0: 0.0, f4: 0.0, f8: 0.0, fc: 0.0}, b: {f0: 0.0, f4: 0.0, f8: 1.0, fc: 0.0}, cylinder_radius: 1.0, radius: 0.5}
+  - {g_00cdbc90: "000080bf", a: {f0: 1.0, f4: 2.0, f8: 3.0, fc: 0.0}, b: {f0: 1.0, f4: 2.0, f8: 3.0, fc: 0.0}, cylinder_radius: 2.0, radius: 0.25}
+  - {g_00cdbc90: "000080bf", cylinder_radius: "nan", radius: 0.5}
+  - {g_00cdbc90: "000080bf", cylinder_radius: "-0", radius: "-0"}
+  - {g_00cdbc90: "000080ff", radius: "-inf"}
+  - {g_00cdbc90: "00000000"}
+  - {g_00cdbc90: "00000080"}
+  - {g_00cdbc90: "0000003f"}
+  - {g_00cdbc90: "0000c07f"}
+  - {g_00cdbc90: "0000c0ff"}
+generate: {seed: 3, count: 200, edges: true}
+libraries: [msvcr80.dll]
+imports: auto
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+slots: auto
