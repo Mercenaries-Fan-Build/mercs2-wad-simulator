@@ -57,7 +57,8 @@ pub fn noise_table() -> [f32; 256] {
 }
 
 /// `floor` as the exe rounds (`0x453C06`–`0x453C2A`): nearest by adding and subtracting 2^23 with x's sign,
-/// one less when that went above x; then the integer.
+/// one less when that went above x; then `CVTTSS2SI` (`0x453C2A`), which gives `0x80000000` for a NaN or a value
+/// outside the i32 range (`as i32` would saturate instead).
 fn exe_floor(x: f32) -> i32 {
     let sign = f32::from_bits(x.to_bits() & 0x8000_0000);
     let magic = f32::from_bits(0x4B00_0000 | (x.to_bits() & 0x8000_0000));
@@ -65,7 +66,11 @@ fn exe_floor(x: f32) -> i32 {
     if (r - x) > sign {
         r -= 1.0;
     }
-    r as i32
+    if r.is_nan() || r >= 2_147_483_648.0 || r < -2_147_483_648.0 {
+        i32::MIN
+    } else {
+        r as i32
+    }
 }
 
 /// The gradient term of `0x453BE0` at `x`: `((f − 1)·T[i+1] − T[i]·f)·(3 − 2f)·f·f + T[i]·f`, `i` = floor(x).
