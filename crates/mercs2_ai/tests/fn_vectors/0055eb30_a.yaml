@@ -1,0 +1,21 @@
+# 0x55EB30 (see 0055eb30_c.yaml for the function): no target (+0x60 is 0): the run goes on to the state after this one (+0x78,
+# else 1 = Choose) through the go 0x55DF30 with then 0, and nothing else; neither callee is reached.
+name: run 0x0055eb30 no target
+function: 0x0055eb30
+fpu_cw: 0x027F
+convention: thiscall
+args:
+  - {name: obj, kind: this, size: 0x130, fields: [
+      {name: valid, offset: 0x5c, kind: int}, {name: target, offset: 0x60, kind: int, min: 0, max: 0, edges: bounded},
+      {name: then, offset: 0x78, kind: int, min: 0, max: 15, edges: bounded},
+      {name: posture, offset: 0x90, kind: int, min: 5, max: 5},
+      {name: in_state, offset: 0x94, kind: f32, min: 0, max: 8},
+      {name: away, offset: 0x98, kind: f32, min: 0, max: 10},
+      {name: flags, offset: 0x124, kind: int}]}
+  - {name: agent, kind: inout, size: 0x80, fields: []}
+capture: ["out:obj", "out:agent"]
+cases:
+  - {obj: {then: 0}}
+  - {obj: {then: 1}}
+  - {obj: {then: 15}}
+generate: {seed: 6, count: 30}
