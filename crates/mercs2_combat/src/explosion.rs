@@ -71,8 +71,27 @@ impl ModelBox {
     /// `0x0052A760` on the point taken into the box's frame: how far `p` is from the box, 0 inside.
     pub fn distance(&self, p: glam::Vec3) -> f32 {
         let local = self.rotation.conjugate() * (p - self.position);
-        (local - local.clamp(self.min, self.max)).length()
+        box_distance_squared(self.min, self.max, local).sqrt()
     }
+}
+
+/// `0x0052A760` (`eax` = box, `ecx` = point; the caller takes the root, `0x0052A9BD`): the squared distance, a gap per axis, 0 inside
+/// the slab (`[0x11766F0..0x11766F8]` are zeros). In z, past the box's max (`0x0052A7F3`..`0x0052A7FC`) the gap goes into
+/// the y term (`MOVAPS XMM2,XMM0`) and the z term is the zero constant (`0x0052A7FF`): the y gap is dropped. The sum is
+/// `(y + z) + x` (`0x0052A816`, `0x0052A81E`).
+fn box_distance_squared(min: glam::Vec3, max: glam::Vec3, p: glam::Vec3) -> f32 {
+    let gap = |lo: f32, hi: f32, v: f32| if lo > v { lo - v } else if v > hi { v - hi } else { 0.0 };
+    let x = gap(min.x, max.x, p.x);
+    let mut y = gap(min.y, max.y, p.y);
+    let z = if min.z > p.z {
+        min.z - p.z
+    } else {
+        if p.z > max.z {
+            y = p.z - max.z;
+        }
+        0.0
+    };
+    (y * y + z * z) + x * x
 }
 
 /// What the explosion pass asks of the world.
@@ -480,5 +499,36 @@ mod tests {
         let (frames, _) = run(RPG, others, Wall { low: None, high: None });
         assert_eq!(frames[0].iter().map(|m| (m.guid, m.amount)).collect::<Vec<_>>(), [(2, amount(&RPG, 2.0, 1.0))]);
         assert!(frames[1..].iter().all(Vec::is_empty));
+    }
+}
+
+#[cfg(test)]
+mod fn_vectors {
+    use super::box_distance_squared;
+    use glam::Vec3;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// An invalid operation gives `0xFFC00000` on any x86 processor; the arm64 machine the tests run on gives
+    /// `0x7FC00000` for the same Rust (lane brief, 2026-12-22). Those two compare equal; nothing else is loosened.
+    fn same_bits(exe: u32, port: u32) -> bool {
+        exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
+    }
+
+    #[test]
+    fn fn_0052a760_box_distance_squared() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/0052a760.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0052a760"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let at = |b: &[u8], i: usize| f32::from_bits(u32::from_le_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]]));
+        assert!(!v.cases.is_empty());
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let (p, b) = (&c.inputs[0], &c.inputs[1]);
+            let got = box_distance_squared(Vec3::new(at(b, 0), at(b, 1), at(b, 2)), Vec3::new(at(b, 3), at(b, 4), at(b, 5)), Vec3::new(at(p, 0), at(p, 1), at(p, 2)));
+            assert!(same_bits(c.output_u32(1), got.to_bits()), "case {}: exe {:08x} port {:08x}", c.index, c.output_u32(1), got.to_bits());
+        }
     }
 }
