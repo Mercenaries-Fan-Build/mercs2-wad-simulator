@@ -1,0 +1,43 @@
+# 0x005F4DC0: the parse of an Event.HumanAnimationNearlyCompleted registration (vtable 0xBBB568 slot 0, factory 0x5F4EB0).
+# thiscall, `ret 4`: ECX = the registration record, [esp+4] = the argument table (a pointer to a word that holds the lua_State).
+# Reads: [arg] = L; L+8 top, L+0xC base (TValue = value word + tag word, 8 bytes; tag 2 light userdata, 3 number).
+# The count it requires: 1 <= (top - base) / 8  (0x5F4DD2..0x5F4DDF). Then it calls, as real code over the fake lua_State:
+# 0x59FF50 (esi = index 1, edi = the argument table): a light userdata or userdata guid into [esp+0xC], and returns 0 for
+# any other tag (0x5F4DF4 -> returns false); then 0x59F780 (stack: argument table, index 2, &record+0x24): the number.
+# It writes record +0x20 (the guid) and +0x24 (the number) and returns al = (0x59F780's answer >= 1).
+# 0x59F780 is a jump through the SecuROM slot 0x24550F0 (native body, `slots: auto`).
+# Branches: fewer than 1 stack slot (returns 0), a first argument of another type than a light userdata (returns 0),
+# a light userdata with a second argument that is a number (returns 1) or is not (returns 0).
+function: 0x005f4dc0
+name: fn_005f4dc0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x30, fields: [{name: f20, offset: 0x20, kind: int, default: 0}, {name: f24, offset: 0x24, kind: int, default: 0}]}
+  - {name: args, kind: in, size: 4, fields: [{name: L, offset: 0, kind: ptr, to: lua}]}
+  - {name: lua, kind: heap, size: 0x40, fields: [{name: top, offset: 8, kind: ptr, to: stk, at: 16}, {name: base, offset: 0xC, kind: ptr, to: stk}, {name: ci, offset: 0x14, kind: ptr, to: stk}, {name: last, offset: 0x1C, kind: ptr, to: stk, at: 0x40}]}
+  - {name: stk, kind: heap, size: 0x60, fields: [{name: v0, offset: 0, kind: int, default: 0}, {name: t0, offset: 4, kind: int, min: 0, max: 7, edges: bounded, default: 2}, {name: v1, offset: 8, kind: f32, default: 0}, {name: t1, offset: 12, kind: int, min: 0, max: 7, edges: bounded, default: 3}]}
+slots: auto
+capture: [eax, this]
+cases:
+  - {}
+  - {stk: {v0: "0x12345678", v1: 0.1}}
+  - {stk: {v0: "0xffffffff", v1: -1.0}}
+  - {stk: {v0: "0x80000000", v1: inf}}
+  - {stk: {v0: 7, v1: nan}}
+  - {stk: {v0: 7, v1: "0x7f800001"}}
+  - {stk: {v0: 7, v1: 1e30}}
+  - {stk: {v0: 7, v1: -0}}
+  - {stk: {t0: 0}}
+  - {stk: {t0: 1}}
+  - {stk: {t0: 3}}
+  - {stk: {t0: 4}}
+  - {stk: {t0: 7, v0: "0x1000"}}
+  - {stk: {t0: 7, v0: "0xffffffe8"}}
+  - {stk: {t0: 7, v0: "0xfffffff0"}}
+  - {stk: {t1: 0}}
+  - {stk: {t1: 1}}
+  - {stk: {t1: 2}}
+  - {stk: {t0: 0, t1: 0}}
+  - {stk: {t0: 2, v0: 5, t1: 3, v1: 0.5}}
+generate: {seed: 11, count: 30, edges: false}
