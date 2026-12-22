@@ -53,7 +53,8 @@ fn dot(a: V3, b: V3) -> f32 {
 /// a × b, each lane the stored difference of two unrounded products.
 pub(crate) fn cross(a: V3, b: V3) -> V3 {
     let (a, b) = (a.map(ld), b.map(ld));
-    [st(a[1] * b[2] - a[2] * b[1]), st(a[2] * b[0] - a[0] * b[2]), st(a[0] * b[1] - a[1] * b[0])]
+    let lane = |i: usize, j: usize| st(fsub(fmul(a[i], b[j]), fmul(a[j], b[i])));
+    [lane(1, 2), lane(2, 0), lane(0, 1)]
 }
 
 fn scale(s: f32, v: V3) -> V3 {
@@ -1062,6 +1063,158 @@ impl Walk<'_, '_> {
             self.result += 8;
         }
     }
+}
+
+/// The Jacobian every linear row writer shares (`0xA227A0`–`0xA22A8F`, `0xA22A90`, `0xA230D0`, `0xA23690`, `0xA239D0`,
+/// `0xA24650`): the arms f32(pivot − centre of mass) of A and B, A's angular row `rotate(rA × axis)`, B's `rotate(axis × rB)`,
+/// and K = f32(sum + FLT_EPSILON) over both bodies' inverse inertia and mass. Returns (angA, angB, K).
+fn linear_jacobian(a: &Accumulator, b: &Accumulator, pivot_a: V3, pivot_b: V3, axis: V3) -> (V3, V3, f32) {
+    let (ca, cb) = (a.center_of_mass(), b.center_of_mass());
+    let ra = [0, 1, 2].map(|k| st(fsub(ld(pivot_a[k]), ld(ca[k]))));
+    let rb = [0, 1, 2].map(|k| st(fsub(ld(pivot_b[k]), ld(cb[k]))));
+    let ang_a = a.rotate(cross(ra, axis));
+    let ang_b = b.rotate(cross(axis, rb));
+    let k = st(fadd(ld(effective_mass_sum(a, b, &ang_a, &ang_b, true)), EPS));
+    (ang_a, ang_b, k)
+}
+
+/// The gap along `axis` from `from` to `to` (`0xA22DA1`–`0xA22DD7`): f32((axis.x·d.x + axis.y·d.y) + axis.z·d.z) with
+/// each difference d = f32(to − from) stored first.
+fn gap_along(axis: V3, from: V3, to: V3) -> f32 {
+    let d = |k: usize| ld(st(fsub(ld(to[k]), ld(from[k]))));
+    st(fadd(fadd(fmul(ld(axis[0]), d(0)), fmul(ld(axis[1]), d(1))), fmul(ld(axis[2]), d(2))))
+}
+
+/// `FUN_00A22A90(P, q, &cursor)`: the opcode-5 row for the axis `P[8..11]` at the point `P[0..3]` (both bodies' arm),
+/// rhs = f32(gap from `P[0..3]` to `P[4..7]` along the axis · q.rhsFactor); [7] = f32(q.virtMassFactor / K).
+/// Returns the 12 floats of the 0x30-byte row the cursor moves past.
+pub fn linear_axis_row(a: &Accumulator, b: &Accumulator, point: V3, target: V3, axis: V3, q: &QueryIn) -> [f32; 12] {
+    let (ang_a, ang_b, k) = linear_jacobian(a, b, point, point, axis);
+    [
+        tag(axis[0], 0x05),
+        axis[1],
+        axis[2],
+        st(fmul(ld(gap_along(axis, point, target)), ld(q.rhs_factor))),
+        ang_a[0],
+        ang_a[1],
+        ang_a[2],
+        st(fdiv(ld(q.virt_mass_factor), ld(k))),
+        ang_b[0],
+        ang_b[1],
+        ang_b[2],
+        k,
+    ]
+}
+
+/// `FUN_00A230D0(P, q, &cursor, rhs)`: as [`linear_axis_row`] with the rhs given: f32(q.rhsFactor · rhs).
+pub fn linear_axis_row_with_rhs(a: &Accumulator, b: &Accumulator, point: V3, axis: V3, rhs: f32, q: &QueryIn) -> [f32; 12] {
+    let (ang_a, ang_b, k) = linear_jacobian(a, b, point, point, axis);
+    [
+        tag(axis[0], 0x05),
+        axis[1],
+        axis[2],
+        st(fmul(ld(q.rhs_factor), ld(rhs))),
+        ang_a[0],
+        ang_a[1],
+        ang_a[2],
+        st(fdiv(ld(q.virt_mass_factor), ld(k))),
+        ang_b[0],
+        ang_b[1],
+        ang_b[2],
+        k,
+    ]
+}
+
+/// The rows opcodes 6 and 7 share: A's arm to `P[0..3]`, B's to `P[4..7]`, the axis `P[8..11]`, rhs = f32(gap from
+/// `P[0..3]` to `P[4..7]` along the axis · q.rhsFactor), the 12 floats then `P[0xC]`, `P[0xD]` after them.
+fn two_point_row(a: &Accumulator, b: &Accumulator, [pa, pb, axis]: [V3; 3], op: u8, inv_k: impl Fn(f32) -> f32, q: &QueryIn, tail: [f32; 2]) -> [f32; 14] {
+    let (ang_a, ang_b, k) = linear_jacobian(a, b, pa, pb, axis);
+    [
+        tag(axis[0], op),
+        axis[1],
+        axis[2],
+        st(fmul(ld(gap_along(axis, pa, pb)), ld(q.rhs_factor))),
+        ang_a[0],
+        ang_a[1],
+        ang_a[2],
+        inv_k(k),
+        ang_b[0],
+        ang_b[1],
+        ang_b[2],
+        k,
+        tail[0],
+        tail[1],
+    ]
+}
+
+/// `FUN_00A23690(P, q, &cursor)`: the opcode-6 row, 0x40 bytes: [7] = f32(1 / K), `P[0xC]` and `P[0xD]` kept at [0xC], [0xD].
+pub fn linear_row_op6(a: &Accumulator, b: &Accumulator, pa: V3, pb: V3, axis: V3, tail: [f32; 2], q: &QueryIn) -> [f32; 14] {
+    two_point_row(a, b, [pa, pb, axis], 0x06, |k| st(fdiv(1.0, ld(k))), q, tail)
+}
+
+/// `FUN_00A239D0(P, q, &cursor)`: the opcode-7 row, 0x40 bytes: [7] = f32(q.virtMassFactor / K), [0xC] and [0xD] the
+/// tail floats times −q.rhsFactor.
+pub fn linear_row_op7(a: &Accumulator, b: &Accumulator, pa: V3, pb: V3, axis: V3, tail: [f32; 2], q: &QueryIn) -> [f32; 14] {
+    // The factor negated, then multiplied by the tail float, as the x87 does: two NaNs keep the larger significand (the
+    // vectors' cases 4 and 5 hold two).
+    let scaled = tail.map(|t| st(fmul(-ld(q.rhs_factor), ld(t))));
+    two_point_row(a, b, [pa, pb, axis], 0x07, |k| st(fdiv(ld(q.virt_mass_factor), ld(k))), q, scaled)
+}
+
+/// `FUN_00A227A0(P, q, &cursor)`: the opcode-8 row, 0x40 bytes, at the point `P[0..3]` (both bodies' arm) along the axis
+/// `P[4..7]`: [3] = f32(`*(P[9] + 4)` · q.rhsFactor) (`limit`), [7] = f32(q.virtMassFactor / K), [0xC] = f32(`P[8]` ·
+/// q.microSubDeltaTime) (`rate`); the four floats after are not written.
+pub fn linear_row_op8(a: &Accumulator, b: &Accumulator, point: V3, axis: V3, limit: f32, rate: f32, q: &QueryIn) -> [f32; 13] {
+    let (ang_a, ang_b, k) = linear_jacobian(a, b, point, point, axis);
+    [
+        tag(axis[0], 0x08),
+        axis[1],
+        axis[2],
+        st(fmul(ld(limit), ld(q.rhs_factor))),
+        ang_a[0],
+        ang_a[1],
+        ang_a[2],
+        st(fdiv(ld(q.virt_mass_factor), ld(k))),
+        ang_b[0],
+        ang_b[1],
+        ang_b[2],
+        k,
+        st(fmul(ld(rate), ld(q.micro_sub_delta_time))),
+    ]
+}
+
+/// `FUN_00A24920(P, q, &rhs, &cursor)`: the opcode-9 tail of the 0x50-byte record the cursor holds, whose first 12 floats
+/// an earlier writer (`0xA24650`) put there. `rhs_dest` (the exe's `[arg3 + 0xC]`) takes f32(q.subInvDeltaTime · `P[0]`);
+/// the record's first float is tagged 9, [0xC] and [0xD] are f32(`P[2]` · q.microSubDeltaTime) and f32(`P[3]` · the
+/// same), [0xE]–[0x10] are `P[1]`, `P[4]`, `P[5]`.
+pub fn linear_row_op9_tail(record: &mut [f32; 17], rhs_dest: &mut f32, p: [f32; 6], q: &QueryIn) {
+    *rhs_dest = st(fmul(ld(q.sub_inv_delta_time), ld(p[0])));
+    record[0] = tag(record[0], 0x09);
+    record[0xC] = st(fmul(ld(p[2]), ld(q.micro_sub_delta_time)));
+    record[0xD] = st(fmul(ld(p[3]), ld(q.micro_sub_delta_time)));
+    record[0xE] = p[1];
+    record[0xF] = p[4];
+    record[0x10] = p[5];
+}
+
+/// `FUN_00A24650(axis, point, q, &row, &inv_k)`: the 0x30-byte row for the axis (its fourth float kept at [3]) at the
+/// point (both bodies' arm), untagged, [7] = f32(1 / K); `inv_k` is the same float.
+pub fn linear_row_plain(a: &Accumulator, b: &Accumulator, axis: [f32; 4], point: V3) -> [f32; 12] {
+    let (ang_a, ang_b, k) = linear_jacobian(a, b, point, point, [axis[0], axis[1], axis[2]]);
+    [
+        axis[0],
+        axis[1],
+        axis[2],
+        axis[3],
+        ang_a[0],
+        ang_a[1],
+        ang_a[2],
+        st(fdiv(1.0, ld(k))),
+        ang_b[0],
+        ang_b[1],
+        ang_b[2],
+        k,
+    ]
 }
 
 /// The exe's own bytes (`tests/fn_vectors/<va>.vec`, run by `mercs2_probe fn-vectors`) against the private items above:
