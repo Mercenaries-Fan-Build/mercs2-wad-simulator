@@ -1,0 +1,32 @@
+# 0x00822CB0: the angle wrap into [-pi, pi) (avoidance.rs:157 wrap64; the x87 value, the callers store it). Disassembled
+# 2026-12-22 (pc-v10, 10 instructions):
+#   [esp+4] = x (f32, the one argument, cdecl).
+#   xmm0 = x + [0x00B9285C] (PI as float32, bits 0x40490FDB); xmm0 *= [0x017D40B8] (1/2pi as float32, bits 0x3E22F983);
+#   the product is stored as a float32 argument of CALL 0x407840 (fld dword; fstp qword; call floor: MSVCR80 floor, run
+#   through `libraries: [msvcr80.dll]`), so floor sees the float32 product widened to double.
+#   st0 = floor * [0x00DFCB90] (2pi as float32, bits 0x40C90FDB, read from the image); then `FSUBR [esp+4]`: st0 = x - st0.
+#   The result is in st0: the port's wrap64 returns it as f64. The x87 runs at 53 bits (fpu_cw 0x027F).
+# The two poked constants are the image's bytes at those addresses (read with ghidra_read_bytes); the spec sets them so
+# the harness does not depend on how it loads .rdata.
+function: 0x00822cb0
+name: wrap64
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+poke: [{address: 0x00b9285c, bytes: "db0f4940"}, {address: 0x017d40b8, bytes: "83f9223e"}]
+args:
+  - {name: x, kind: f32, min: -100, max: 100}
+capture: [st0]
+cases:
+  - {x: 0}
+  - {x: 3.1415927}
+  - {x: -3.1415927}
+  - {x: 3.14159}
+  - {x: -3.14159}
+  - {x: 6.2831853}
+  - {x: -6.2831853}
+  - {x: 9.4247779}
+  - {x: 1}
+  - {x: -1}
+generate: {seed: 1, count: 200, edges: false}
