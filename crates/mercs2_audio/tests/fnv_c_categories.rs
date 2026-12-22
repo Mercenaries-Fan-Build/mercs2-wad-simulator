@@ -113,6 +113,7 @@ use mercs2_audio::categories::{
     CategoryRecord, CategorySlot, CategoryTable, PendingEntry, PendingQueue, SlotCallees, CATEGORY_SLOT_BYTES, CATEGORY_SLOT_COUNT,
     PENDING_BUFFER_CAPACITY,
 };
+use mercs2_audio::{CueEntry, SoundDb};
 use support::{decode_calls, floats_agree, is_snan, load, put, returned, stub_decls, word, Call};
 
 /// What the port's items did through the callees the port lacks.
@@ -124,13 +125,11 @@ enum Ev {
     Up { record: usize, guid: u32, level: u32, length: u32 },
     SlotLevel { slot: usize, level: u32 },
     Master,
-    Remove,
 }
 
-/// The recording callees: every call is kept; `0x835DA0` answers `remove`.
+/// The recording callees: every call is kept.
 struct Recorder {
     events: Vec<Ev>,
-    remove: bool,
 }
 
 impl SlotCallees for Recorder {
@@ -151,10 +150,6 @@ impl SlotCallees for Recorder {
     }
     fn master_fade(&mut self) {
         self.events.push(Ev::Master);
-    }
-    fn remove_table(&mut self) -> bool {
-        self.events.push(Ev::Remove);
-        self.remove
     }
 }
 
@@ -230,7 +225,7 @@ fn check_calls(case: u32, calls: &[Call], events: &[Ev], row_has_snan: bool, map
                 a == b && g == h && floats_agree(row_has_snan, *l, *m) && floats_agree(row_has_snan, *n, *o)
             }
             (Ev::SlotLevel { slot: a, level: x }, Ev::SlotLevel { slot: b, level: y }) => a == b && floats_agree(row_has_snan, *x, *y),
-            (Ev::Master, Ev::Master) | (Ev::Remove, Ev::Remove) => true,
+            (Ev::Master, Ev::Master) => true,
             _ => false,
         };
         assert!(same, "case {case}: exe {e:?}, port {p:?}");
@@ -287,7 +282,7 @@ fn start_fade_test(text: &str, function: &str, pitch: bool) {
     let (mut absent, mut called) = (0, 0);
     for c in ok {
         let table = build_table(&c.inputs[3], &c.inputs[5], &c.inputs[6], &[]);
-        let mut rec = Recorder { events: Vec::new(), remove: false };
+        let mut rec = Recorder { events: Vec::new() };
         let length = c.input_f32(1);
         if pitch {
             table.start_pitch_fade(c.input_u32(0), length, &mut rec);
@@ -346,8 +341,10 @@ fn fn_0082e650_slot_init() {
     }
 }
 
-/// `0x82F770`: with the stub answering `remove`, the port resets the slots exactly when the exe does.
+/// `0x82F770`: the stub of `0x835DA0` answers `remove`; the port's catalog holds one table that [`SoundDb::remove_table`] removes
+/// exactly when `remove` is set. The port resets the slots exactly when the exe does.
 fn reset_slots_test(text: &str, remove: bool) {
+    const TABLE: u32 = 0x1234;
     let v = load(text, "0x0082f770");
     let decls = stub_decls(text);
     let (ok, other) = returned(&v);
@@ -356,14 +353,13 @@ fn reset_slots_test(text: &str, remove: bool) {
     for c in ok {
         let mut table = build_table(&c.inputs[0], &[], &[], &c.inputs[1]);
         table.records = vec![CategoryRecord { parent: None, volume: 0.0, pitch: 0.0, word3: 0 }; word(&c.inputs[0], 0xC) as usize];
-        let mut rec = Recorder { events: Vec::new(), remove };
-        table.reset_slots(&mut rec);
+        let mut catalog = SoundDb::from_cues(0x1D, vec![CueEntry::routed(7, TABLE, 0)]);
+        table.reset_slots(&mut catalog, if remove { TABLE } else { TABLE + 1 });
+        assert_eq!(catalog.find_cue(7).is_none(), remove, "case {}: the table is removed exactly when the exe's callee answered AL = 1", c.index);
         let calls = decode_calls(&decls, &c.outputs[2]);
-        check_calls(c.index, &calls, &rec.events, false, &|call| {
-            assert_eq!(call.stub, "remove");
-            assert_ne!(call.args[0], 0, "case {}: the argument is the address of the machine's +8 field", c.index);
-            Some(Ev::Remove)
-        });
+        assert_eq!(calls.len(), 1, "case {}: one call of 0x835DA0", c.index);
+        assert_eq!(calls[0].stub, "remove");
+        assert_ne!(calls[0].args[0], 0, "case {}: the argument is the address of the machine's +8 field", c.index);
         let mut expected = c.inputs[1].clone();
         for (k, slot) in table.slots.iter().enumerate() {
             for (w, slot_word) in slot.words.iter().enumerate() {
@@ -407,9 +403,10 @@ fn fn_0082f280_set_volume() {
     let (ok, other) = returned(&v);
     assert_eq!((ok.len(), other), (v.cases.len(), 0));
     let (mut absent, mut stored, mut linked) = (0, 0, 0);
+    let mut hit_slots = std::collections::BTreeSet::new();
     for c in ok {
         let mut table = build_table(&c.inputs[0], &c.inputs[4], &c.inputs[5], &c.inputs[3]);
-        let mut rec = Recorder { events: Vec::new(), remove: false };
+        let mut rec = Recorder { events: Vec::new() };
         let (guid, level) = (c.input_u32(1), c.input_f32(2));
         table.set_volume(guid, level, &mut rec);
         let calls = decode_calls(&decls, &c.outputs[2]);
@@ -426,8 +423,12 @@ fn fn_0082f280_set_volume() {
             (Some(_), 0) => stored += 1,
             (Some(_), _) => linked += 1,
         }
+        if let Some(Ev::SlotLevel { slot, .. }) = rec.events.first() {
+            hit_slots.insert(*slot);
+        }
     }
     assert!(absent > 0 && stored > 0 && linked > 0, "{absent} absent, {stored} stored, {linked} linked");
+    assert_eq!(hit_slots, std::collections::BTreeSet::from([0, 1, 15]), "the slots the tail call was made for (records 1, 3 and 2), slot 15 being the last one searched");
 }
 
 /// `0x82F310` and `0x82F380`: clamp the level, then hand the record, guid, level and length to the fade start.
@@ -439,7 +440,7 @@ fn category_fade_test(text: &str, function: &str, up: bool) {
     let (mut absent, mut called, mut clamped) = (0, 0, 0);
     for c in ok {
         let table = build_table(&c.inputs[0], &c.inputs[5], &c.inputs[6], &[]);
-        let mut rec = Recorder { events: Vec::new(), remove: false };
+        let mut rec = Recorder { events: Vec::new() };
         let (guid, level, length) = (c.input_u32(1), c.input_f32(2), c.input_f32(3));
         if up {
             table.category_fade_up(guid, level, length, &mut rec);
@@ -546,7 +547,7 @@ fn fn_006079f0_apply_pending() {
             value: f32::from_bits(word(buf, off + 8)),
             length: f32::from_bits(word(buf, off + 12)),
         };
-        let mut rec = Recorder { events: Vec::new(), remove: false };
+        let mut rec = Recorder { events: Vec::new() };
         table.apply_pending(&entry, &mut rec);
         let calls = decode_calls(&decls, &c.outputs[2]);
         let (base, slots) = (table.record_base, word(&c.inputs[5], 4));
