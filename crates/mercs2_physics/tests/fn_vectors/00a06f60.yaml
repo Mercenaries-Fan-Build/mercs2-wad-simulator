@@ -1,0 +1,35 @@
+name: hkpMotionState initial block, 0xA06F60 (the part of Motion::new that writes com0, com1, rot0, rot1 and comLocal; motion.rs)
+function: 0x00a06f60
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# Entry: ECX = the motion's sweptTransform.centerOfMass0 (motion+0x50), [esp+4] = position (p, four f32 lanes), [esp+8] =
+#   rotation (q, four f32 lanes). Body: FLD/FSTP copies p's xyz to ECX+0x00..0x08 and to ECX+0x10..0x18; the w lanes at
+#   ECX+0x0C and ECX+0x1C are +0 (FLDZ, FST); q's four lanes to ECX+0x20..0x2C and to ECX+0x30..0x3C; ECX+0x40..0x4C are +0
+#   (FLDZ, three FST and one FSTP). ret 8 pops p and q. The block is motion+0x50 (com0), +0x60 (com1), +0x70 (rot0), +0x80
+#   (rot1), +0x90 (comLocal), 16 bytes each.
+# Not written here (other functions' work, not compared): the translation (+0x40), the rotation matrix (+0x10..+0x3F), deltaAngle
+#   (+0xA0) and the later fields.
+# Branches: none. Every case takes the one path.
+# Signalling NaNs: FLD quiets them, so the rows with an sNaN in p or q compare after the rule (test side only).
+args:
+  - {name: self, kind: inout, size: 80, reg: ecx}
+  - {name: p, kind: in, size: 16, fields: [
+      {name: px, offset: 0x0, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: py, offset: 0x4, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: pz, offset: 0x8, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: pw, offset: 0xC, kind: f32, min: -10, max: 10, default: 0.0}]}
+  - {name: q, kind: in, size: 16, fields: [
+      {name: qx, offset: 0x0, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: qy, offset: 0x4, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: qz, offset: 0x8, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: qw, offset: 0xC, kind: f32, min: -1, max: 1, default: 1.0}]}
+capture: ["out:self"]
+cases:
+  - {q: {qw: 1.0}}
+  - {p: {px: "nan"}, q: {qw: 1.0}}
+  - {p: {px: "0x7fa00000"}, q: {qw: 1.0}}
+  - {q: {qx: "inf"}}
+  - {q: {qx: "0x7fa00000", qw: 1.0}}
+  - {p: {px: 4.0, py: 5.0, pz: 6.0, pw: 7.0}, q: {qz: 1.0, qw: 0.0}}
+generate: {seed: 7, count: 200, edges: true}
