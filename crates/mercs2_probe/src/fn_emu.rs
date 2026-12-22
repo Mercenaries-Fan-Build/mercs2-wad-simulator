@@ -477,6 +477,8 @@ impl Machine {
 
     /// Drop the current services: hooks, pages, bytes.
     pub fn unconfigure(&mut self) {
+        // decoded instructions of the marks hook belong to the bytes that were mapped
+        self.emu.get_data_mut().watch.clear();
         for h in std::mem::take(&mut self.hooks) {
             let _ = self.emu.remove_hook(h);
         }
@@ -591,11 +593,26 @@ impl Machine {
             self.hooks.push(id.map_err(fail("hook the allocator pool"))?);
         }
         // stubs: a `ret` where the call lands, the model runs in a hook before it
+        // A stub page is filled with `int3` and guarded by a code hook over the whole page: execution may enter it only at
+        // a registered stub's own address. Any other address (an import with no model that shares the page, a byte inside
+        // a stub, a slide through the fill) ends the case at once, `left` with the import's name or a named fault, before
+        // that instruction runs.
+        let mut stub_pages: BTreeSet<u64> = BTreeSet::new();
         for (va, code, kind) in std::mem::take(&mut s.stubs) {
-            if self.is_mapped(va as u64) {
+            let (first, last) = (va as u64 & !(PAGE - 1), (va as u64 + code.len() as u64 - 1) & !(PAGE - 1));
+            let mut page = first;
+            while page <= last {
+                if !self.is_mapped(page) {
+                    self.emu.mem_map(page, PAGE, Prot::ALL).map_err(fail("map a stub page"))?;
+                    self.mapped.push((page, PAGE));
+                    self.emu.mem_write(page, &vec![0xCCu8; PAGE as usize]).map_err(fail("fill a stub page"))?;
+                    stub_pages.insert(page);
+                }
+                page += PAGE;
+            }
+            if self.is_mapped(va as u64) && !stub_pages.contains(&first) {
                 self.write_undoable(va as u64, &code)?;
             } else {
-                self.map_range(va as u64, code.len() as u64)?;
                 self.emu.mem_write(va as u64, &code).map_err(fail("write a stub"))?;
             }
             let id = match kind {
@@ -603,6 +620,24 @@ impl Machine {
                 fn_services::StubKind::Alloc => self.emu.add_code_hook(va as u64, va as u64, |uc, address, _| fn_services::run_alloc(uc, address as u32)),
             };
             self.hooks.push(id.map_err(fail("hook a stub"))?);
+        }
+        for page in stub_pages {
+            let id = self.emu.add_code_hook(page, page + PAGE - 1, |uc, address, _| {
+                let at = address as u32;
+                let registered = uc.get_data().svc.as_ref().is_some_and(|a| a.models.contains_key(&at) || a.entries.contains_key(&at));
+                if registered || uc.get_data().stop.is_some() {
+                    return;
+                }
+                let st = uc.get_data();
+                let import = st.imports.iter().chain(st.extra_imports.iter()).find(|(v, _)| *v == at).map(|(_, n)| n.clone());
+                let stop = match import {
+                    Some(name) => Stop::Left { target: at, import: Some(name), from: at },
+                    None => Stop::Fault(format!("execution entered 0x{at:08X}, a page of import stubs, at an address that is not a stub's own")),
+                };
+                uc.get_data_mut().stop = Some(stop);
+                let _ = uc.emu_stop();
+            });
+            self.hooks.push(id.map_err(fail("guard a stub page"))?);
         }
         if !s.active.lib_entries.is_empty() {
             for (b, e) in s.active.lib_ranges.clone() {
@@ -653,7 +688,7 @@ impl Machine {
                 if let Some((kind, at)) = fn_services::check_marks(uc, at, &w) {
                     let m = Mark { kind, at };
                     let marks = &mut uc.get_data_mut().marks;
-                    if !marks.contains(&m) && marks.len() < 8 {
+                    if !marks.contains(&m) {
                         marks.push(m);
                     }
                 }
@@ -674,6 +709,10 @@ impl Machine {
         // fninit and cld through the stub, then the case's control word.
         emu.get_data_mut().stop = None;
         emu.get_data_mut().marks.clear();
+        if !case.pokes.is_empty() {
+            // a poke can change code; the decode cache of the marks hook is per bytes
+            emu.get_data_mut().watch.clear();
+        }
         if let Some(t) = emu.get_data_mut().trace.as_mut() {
             t.prev = 0;
         }
@@ -827,6 +866,7 @@ pub(crate) mod fixture {
     pub const X87_ADD: u32 = 0x0040_1240;
     pub const ALLOC_CALL: u32 = 0x0040_1260;
     pub const ALLOC_FN: u32 = 0x0040_1300;
+    pub const UNMODELLED_CALL: u32 = 0x0040_1320;
     pub const GLOBAL: u32 = 0x0040_2000;
 
     pub fn image() -> MappedImage {
@@ -877,6 +917,9 @@ pub(crate) mod fixture {
         put(ALLOC_CALL, &[0x6A, 0x10, 0xE8, 0x99, 0x00, 0x00, 0x00, 0x83, 0xC4, 0x04, 0xC7, 0x00, 0x44, 0x33, 0x22, 0x11, 0x8B, 0x00, 0xC3]);
         // xor eax,eax; ret   (the exe's allocator, which a bump allocator replaces)
         put(ALLOC_FN, &[0x33, 0xC0, 0xC3]);
+        // call [0x0040202C] (an import with no model, on the page of the models' stubs); ret
+        put(UNMODELLED_CALL, &[0xFF, 0x15, 0x2C, 0x20, 0x40, 0x00, 0xC3]);
+        put(GLOBAL + 0x2C, &0x7777_1040u32.to_le_bytes());
         put(GLOBAL, &0.1f32.to_le_bytes());
         put(GLOBAL + 0x10, &0x7777_0000u32.to_le_bytes());
         put(GLOBAL + 0x20, &0x7777_1000u32.to_le_bytes());
@@ -888,6 +931,7 @@ pub(crate) mod fixture {
             (GLOBAL + 0x20, 0x7777_1000, "KERNEL32.dll!EnterCriticalSection"),
             (GLOBAL + 0x24, 0x7777_1010, "KERNEL32.dll!TlsGetValue"),
             (GLOBAL + 0x28, 0x7777_1020, "MSVCR80.dll!memset"),
+            (GLOBAL + 0x2C, 0x7777_1040, "KERNEL32.dll!GetCurrentProcess"),
         ] {
             image.imports.push((value, name.to_string()));
             image.slots.push((slot, name.to_string()));
