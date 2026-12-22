@@ -1,0 +1,19 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x008dfb90
+# name: getRuntimeInfo of hkpLimitedHingeConstraintData, 0x8DFB90 (JointData::runtime_bytes, LimitedHinge arm)
+# spec_sha256: af2fe9152003f1ed676da0f86594e9c53ab88c4adb386a45417ac337df05b197
+# convention: stdcall
+# pops: 8
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: self:int,out:out8
+# captures: out:out
+# cases: 5
+0	returned	-	00000000,	5000000008000000
+1	returned	-	01000000,	5000000008000000
+2	returned	-	ffffffff,	5000000008000000
+3	returned	-	00000080,	5000000008000000
+4	returned	-	ffffff7f,	5000000008000000
