@@ -77,7 +77,8 @@ use mercs2_anim::graph::{
     ADVANCE_EVENTS, ADVANCE_LOOP, WEIGHT_EPSILON,
 };
 use mercs2_anim::pose::{
-    quat_angle, quat_normalize, quat_perpendicular, quat_set_mul, qs_transform_position, skeleton_reference_local,
+    quat_angle, quat_normalize, quat_perpendicular, quat_set_mul, quat_shortest_rotation, qs_transform_position,
+    skeleton_reference_local,
 };
 use mercs2_formats::fn_vectors::End;
 use support::{all_returned, f32_at, load, same_f32, snan_row, word};
@@ -98,6 +99,7 @@ const FN_88EC30: &str = include_str!("fn_vectors/0088ec30.vec");
 const FN_745600: &str = include_str!("fn_vectors/00745600.vec");
 const FN_743950: &str = include_str!("fn_vectors/00743950.vec");
 const FN_825B90: &str = include_str!("fn_vectors/00825b90.vec");
+const FN_87C1C0: &str = include_str!("fn_vectors/0087c1c0.vec");
 
 /// `0x744460` (the GlobalSRT node init entry, with its jump into the body at `0x744479`): the node's bone, yaw, lean,
 /// offset, saved transform and counter after the call, against the port's `GlobalSrt::init`. Covers every write of the
@@ -601,6 +603,37 @@ fn fn_825b90_skeleton_reference_local() {
         }
         for i in 0..4 {
             same_f32(&format!("{what}: rotation {i}"), word(&case.outputs[1], 4 * i), pose.rotation[i].to_bits(), snan);
+        }
+    }
+}
+
+/// `0x87C1C0` (`quat_shortest_rotation`, thiscall with the output through ecx and two direction pointers on the stack).
+/// Only the identity exit returns in the harness: the dot above `0.99999` writes `(0, 0, 0, 1)`, and every other row
+/// reaches `_CIsqrt` (`0x9EE730`, an import the emulator does not run), so those rows end `left` at `_CIsqrt`. The returned
+/// rows are compared bit for bit; the left rows must end at `_CIsqrt` and the port must leave the identity branch too.
+#[test]
+fn fn_87c1c0_quat_shortest_rotation() {
+    let v = load(FN_87C1C0, "0x0087c1c0");
+    for case in &v.cases {
+        let what = format!("case {}", case.index);
+        let from_bits = [word(&case.inputs[0], 0), word(&case.inputs[0], 4), word(&case.inputs[0], 8)];
+        let to_bits = [word(&case.inputs[1], 0), word(&case.inputs[1], 4), word(&case.inputs[1], 8)];
+        let from = [f32::from_bits(from_bits[0]), f32::from_bits(from_bits[1]), f32::from_bits(from_bits[2]), 0.0];
+        let to = [f32::from_bits(to_bits[0]), f32::from_bits(to_bits[1]), f32::from_bits(to_bits[2]), 0.0];
+        let r = quat_shortest_rotation(from, to);
+        match case.end {
+            End::Returned => {
+                let bits: Vec<u32> = from_bits.iter().chain(to_bits.iter()).copied().collect();
+                let snan = snan_row(&bits);
+                for (i, lane) in r.iter().enumerate() {
+                    same_f32(&format!("{what}: lane {i}"), word(&case.outputs[0], 4 * i), lane.to_bits(), snan);
+                }
+            }
+            End::Left => {
+                assert!(case.detail.contains("_CIsqrt"), "{what}: left somewhere other than _CIsqrt: {}", case.detail);
+                assert_ne!(r, [0.0, 0.0, 0.0, 1.0], "{what}: the exe takes the general branch, the port the identity one");
+            }
+            other => panic!("{what}: unexpected end {other:?}"),
         }
     }
 }
