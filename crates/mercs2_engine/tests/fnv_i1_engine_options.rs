@@ -91,6 +91,28 @@ device_list!(fn_0074c060_ati_low, "0074c060", 40, o::ati_low_0074c060);
 device_list!(fn_0074c090_ati_low, "0074c090", 47, o::ati_low_0074c090);
 device_list!(fn_0074c0f0_ati_low, "0074c0f0", 47, o::ati_low_0074c0f0);
 
+/// `0x5C1160`, the exe's choice of the default graphics preset, run from its entry on an adapter record whose vendor
+/// (`[adapter + 0x430]`) and device id (`[adapter + 0x434]`) the row sets, through the exe's own `0x5E6820`,
+/// `0x5E69C0`, `0x74BC70`, `0x74C380`, `0x74C520` and the classifiers under them; the spec's poke ends the function
+/// where it stores the preset. Every returned row (400) compares the preset in `eax` with `default_preset`.
+#[test]
+fn fn_005c1160_default_preset() {
+    let v = load(include_str!("fn_vectors/005c1160.vec"), "0x005c1160");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (400, 0));
+    let mut seen = [0usize; 4];
+    for c in ok {
+        let b = &c.inputs[0];
+        let vendor = u32::from_le_bytes([b[0x430], b[0x431], b[0x432], b[0x433]]);
+        let device = u32::from_le_bytes([b[0x434], b[0x435], b[0x436], b[0x437]]);
+        let card = o::Device { vendor, device, aa_levels: 1, high_shaders: true };
+        let got = o::default_preset(&card);
+        assert_eq!(got as u32, c.output_u32(0), "case {} vendor {vendor:#x} device {device:#x}", c.index);
+        seen[got as usize] += 1;
+    }
+    assert!(seen[1] > 0 && seen[2] > 0 && seen[3] > 0, "the vectors reach all three presets: {seen:?}");
+}
+
 /// `0x5C10C0` (the `LTIVideoSetGamma` binding) run whole with the exe's own number reader, and through it `0x74AE20` /
 /// body `0x74AE2C` (the gamma ramp builder): every returned row (31) compares the stored gamma dword, the returned
 /// `eax` (0), and the three 256-word ramps the body left on its stack (red, green, blue at `0x0F0EF9E0 + 0x200 * n`)
