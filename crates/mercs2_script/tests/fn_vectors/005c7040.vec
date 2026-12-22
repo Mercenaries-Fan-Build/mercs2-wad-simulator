@@ -1,0 +1,37 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x005c7040
+# name: fn_005c7040
+# spec_sha256: a1b55e00a1452d5b25994eaa0049065a45cdcb5f179d87670c582c22332187f7
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: s:in16
+# captures: eax
+# cases: 16
+# imports: DeleteCriticalSection=model EnterCriticalSection=model FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetTickCount=model InitializeCriticalSection=model InitializeCriticalSectionAndSpinCount=model LeaveCriticalSection=model QueryPerformanceCounter=model QueryPerformanceFrequency=model SetLastError=model TlsGetValue=model TlsSetValue=model TryEnterCriticalSection=model msvcr80.dll=library
+# library: msvcr80.dll base=0x6cd00000 size=0x9b000 sha256=3bd97d4115f1c22567d0fe5990d4fc64179c588c1e946ce8a65247cd109e1bb1 pages_not_captured=0 source=dump:chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# via: 11,13 | msvcr80.dll!tolowerx1
+# via: 2-5 | msvcr80.dll!tolowerx10
+# via: 7-9 | msvcr80.dll!tolowerx2
+# via: 6 | msvcr80.dll!tolowerx9
+0	returned	-	61626300000000000000000000000000	f3fe3380
+1	returned	-	00000000000000000000000000000000	00000000
+2	returned	-	30783132333435363738000000000000	78563412
+3	returned	-	30583141326233433464000000000000	4d3c2b1a
+4	returned	-	30784646464646464646000000000000	ffffffff
+5	returned	-	30783030303030303030000000000000	00000000
+6	returned	-	30783132333435363767000000000000	0eee9d14
+7	returned	-	30782f30303030303030000000000000	8094d0ad
+8	returned	-	30783a30303030303030000000000000	ef086e63
+9	returned	-	30786030303030303030000000000000	bd4569b8
+10	returned	-	30783132333435363738390000000000	520c15f1
+11	returned	-	30313233343536373839000000000000	0871629d
+12	returned	-	31783132333435363738000000000000	bac3dd76
+13	returned	-	30793132333435363738000000000000	383005db
+14	returned	-	30786162636465666100000000000000	91fcca59
+15	returned	-	30784142434445464100000000000000	91fcca59
