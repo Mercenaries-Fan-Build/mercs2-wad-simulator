@@ -1,0 +1,32 @@
+# Written by hand: fn-spec cannot draft it (FUN_009f0ee0 calls through the object's vtable; the spec puts the real vtable
+# 0x00B6AB8C, in the image's read-only data, so the exe's own slot 7 = 0x9F1EA0 `mov eax,[ecx+0x24]` runs).
+# Reads: ecx = the delta animation object: [+0x00] vtable, [+0x0C] duration f32, [+0x24] numPoses, [+0x28] blockSize
+# (`div` 0 faults), [+0x40] quantIdx, [+0x58] totalBlockSize, [+0x5C] lastBlockSize, [+0x60] data; stack s0 = time f32,
+# s1 = out pointer, s2 = mode (ret 0xC).
+# Writes out: [+0x00] = the object's address (pool-dependent: the test takes it from the vectors), [+0x04] = 0x70,
+# [+0x0C] = [+0x60], [+0x10] = (quantIdx + 15) & ~15, [+0x18..] = FUN_009f1f00(frame / blockSize, blocks, out+0x18), and
+# when mode == 4 [+0x24..] = FUN_009f1f00((index + 1) % blocks, blocks, out+0x24); blocks = (numPoses - 1 + blockSize) / blockSize
+# signed. The words at +0x08, +0x14 and the bytes not written stay 0xCD (the guard).
+# Branches: mode == 4 (0x9F1FCB falls through) and not (jumps to 0x9F1FE1): explicit cases 1 and 2; the faults: blockSize 0
+# (case 3) and mode 4 with blocks == 0 (numPoses 0, case 4: `div ebx`).
+function: 0x009f1f60
+name: fn_009f1f60
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x70, fields: [{name: vt, offset: 0, kind: int, default: 0x00b6ab8c, min: 0x00b6ab8c, max: 0x00b6ab8c, edges: none}, {name: dur, offset: 12, kind: f32, default: 2.0, min: 0.5, max: 4}, {name: np, offset: 36, kind: int, default: 10, min: 0, max: 40, edges: bounded}, {name: bs, offset: 40, kind: int, default: 4, min: 0, max: 40, edges: bounded}, {name: f40, offset: 64, kind: int, default: 0x13}, {name: f58, offset: 88, kind: int, default: 0x300}, {name: f5c, offset: 92, kind: int, default: 0x210}, {name: f60, offset: 96, kind: int, default: 0x1001}]}
+  - {name: time, kind: f32, min: -1, max: 5, default: 1.0}
+  - {name: out, kind: out, size: 0x40}
+  - {name: mode, kind: int, min: 0, max: 8, default: 4, edges: bounded}
+capture: ["out:out"]
+cases:
+  - {mode: 4}
+  - {mode: 3}
+  - {ecx: {bs: 0}, mode: 4}
+  - {ecx: {np: 0}, mode: 4}
+  - {ecx: {np: 0}, mode: 3}
+  - {ecx: {np: 1, bs: 1}, mode: 4, time: 0.0}
+  - {ecx: {np: 12, bs: 4}, mode: 4, time: 100.0}
+  - {ecx: {np: 12, bs: 4}, mode: 4, time: -0.25}
+  - {ecx: {np: 12, bs: 4}, mode: 4, time: nan}
+generate: {seed: 9, count: 120, edges: true}
