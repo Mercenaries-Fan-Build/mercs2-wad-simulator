@@ -65,12 +65,15 @@ mod support {
 }
 
 use mercs2_anim::graph::{BoneTable, GlobalSrt, Sampler, Track, WEIGHT_EPSILON};
+use mercs2_anim::pose::quat_angle;
+use mercs2_formats::fn_vectors::End;
 use support::{all_returned, f32_at, load, same_f32, snan_row, word};
 
 const FN_744460: &str = include_str!("fn_vectors/00744460.vec");
 const FN_745640: &str = include_str!("fn_vectors/00745640.vec");
 const FN_738360: &str = include_str!("fn_vectors/00738360.vec");
 const FN_7383C0: &str = include_str!("fn_vectors/007383c0.vec");
+const FN_41F090: &str = include_str!("fn_vectors/0041f090.vec");
 
 /// `0x744460` (the GlobalSRT node init entry, with its jump into the body at `0x744479`): the node's bone, yaw, lean,
 /// offset, saved transform and counter after the call, against the port's `GlobalSrt::init`. Covers every write of the
@@ -184,6 +187,31 @@ fn fn_738360_fade_in() {
         assert_eq!(out[30], t.flags, "{what}: the flag byte (+0x1E)");
     }
     assert!(instant >= 1 && fading >= 1, "the cases reach both branches: instant {instant}, fading {fading}");
+}
+
+/// `0x41F090` (`quat_angle`), the branch with `|w| >= 1` only (partial: the function stays open). For `|w| < 1` and NaN
+/// the exe calls the CRT's `__libm_sse2_acos` (MSVCR80.dll, through the import at `0x00A74B66`), which the harness
+/// reports as `left`; those rows are checked to be exactly the rows that leave. Every other row returns st0 = +0 (the
+/// exe's `FADD st0,st0` of the zeroed value), and the port's `quat_angle` gives +0.0 there.
+#[test]
+fn fn_41f090_angle_w_at_least_one() {
+    let v = load(FN_41F090, "0x0041f090");
+    let (mut left, mut returned) = (0usize, 0usize);
+    for case in &v.cases {
+        let q_in = &case.inputs[0];
+        let (x, y, z, w) = (f32_at(q_in, 0), f32_at(q_in, 4), f32_at(q_in, 8), f32_at(q_in, 12));
+        let what = format!("case {}", case.index);
+        if w.is_nan() || w.abs() < 1.0 {
+            left += 1;
+            assert_eq!(case.end, End::Left, "{what}: |w| < 1 or NaN calls acos");
+        } else {
+            returned += 1;
+            assert_eq!(case.end, End::Returned, "{what}: |w| >= 1 returns");
+            assert_eq!(case.outputs[0], vec![0u8; 10], "{what}: st0 is +0 (10-byte extended)");
+            assert_eq!(quat_angle([x, y, z, w]).to_bits(), 0, "{what}: the port's quat_angle at |w| >= 1");
+        }
+    }
+    assert!(left >= 1 && returned >= 1, "the cases reach both sides: left {left}, returned {returned}");
 }
 
 /// `0x7383C0` (`Track::FadeOut`): the progress `+0x08`, eased weight `+0x10` (instant only), rate `+0x0C` and flag byte
