@@ -744,6 +744,37 @@ mod fn_vectors {
         assert!(head_null > 0 && head_match > 0 && child_match > 0 && none > 0 && wide > 0, "the rows reach every answer: {head_null} {head_match} {child_match} {none} {wide}");
     }
 
+    /// `0x8DD460` (`newId`), the rows below the table's capacity: the highest free slot (table byte 0xFF) takes the
+    /// index and its position is the id; with no free slot the index is appended and the id is the old count. The exe
+    /// answers the id in eax, writes the table byte, and adds one to the count only on the append. The port's table is a
+    /// Vec of the count's bytes, so its length after the call is the exe's count. The grow path (the exe's call
+    /// `0x88CF20` at count == capacity, an import in the harness) has no row and is open.
+    #[test]
+    fn fn_008dd460_new_id_below_capacity() {
+        let v = load(include_str!("../../tests/fn_vectors/008dd460.vec"), "0x008dd460");
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every row returned");
+        let (mut reused, mut appended) = (0, 0);
+        for c in ok {
+            let n = word(&c.inputs[0], 4) as usize;
+            let cap = word(&c.inputs[0], 8) & 0x3FFF_FFFF;
+            assert!((n as u32) < cap, "case {} count below capacity", c.index);
+            let index = c.input_u32(1) as u8;
+            let table_in = c.inputs[2].clone();
+            let mut m = ContactManager::new(0, 0, 0);
+            m.id_table = table_in[..n].to_vec();
+            let had_free = m.id_table.iter().any(|&t| t == 0xFF);
+            let id = m.new_id(index);
+            let count_after = word(&c.outputs[1], 4) as usize;
+            assert_eq!(u32::from(id), c.output_u32(0), "case {} the id", c.index);
+            assert_eq!(m.id_table.len(), count_after, "case {} the count after", c.index);
+            assert_eq!(m.id_table[..], c.outputs[2][..count_after], "case {} the table after", c.index);
+            assert_eq!(c.outputs[2][count_after..], table_in[count_after..], "case {} bytes past the count", c.index);
+            if had_free { reused += 1 } else { appended += 1 }
+        }
+        assert!(reused > 0 && appended > 0, "the rows reach the free slot and the append ({reused} reused, {appended} appended)");
+    }
+
     /// `0x8D3A70` (`reserveContactPoints`): refused (eax 1, nothing written) when `n + k + reserved > maxNum − 2` in 32-bit
     /// signed arithmetic, where n is the atom's word `+4`; otherwise the manager's reserved word becomes the low byte of
     /// `reserved + k` (stored as a word). The port keeps n as the points' length and maxNum as the atom's field. The
