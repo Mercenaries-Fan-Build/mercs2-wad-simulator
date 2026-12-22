@@ -1,0 +1,22 @@
+name: RuntimeSpawner::unit_gone, FUN_004E0F50, no health row (stub 0x5857E0 answers 0) and the rider lookup finds a slot (stub 0x648D80 answers 2)
+function: 0x004e0f50
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Same layout and comments as 004e0f50_row_seat.yaml. Here the stub of 0x5857E0 answers 0: 0x4E0F61 TEST EAX,EAX / JZ 0x4E0F6E goes straight to the seat check,
+# so a handle is dropped only when the rider seat differs from [edi+0x4C]. The health global is given but never read.
+stubs:
+  - {name: row, convention: cdecl, args: [{name: handle, reg: eax}, {name: pool, reg: ecx}], returns: 0, at: 0x005857E0}
+  - {name: slot, convention: stdcall, args: [{name: handle}, {name: base, reg: esi}, {name: start, reg: eax}], returns: 2, at: 0x00648D80}
+args:
+  - {name: edi, kind: inout, size: 0x94, reg: edi, fields: [{name: handle, offset: 0x40, kind: int, default: 0x10001}, {name: seat, offset: 0x4C, kind: int, min: -3, max: 6, edges: bounded}]}
+  - {name: health, kind: global, address: 0x017C0000, size: 8, fields: [{name: cur, offset: 4, kind: f32, min: -2, max: 2}]}
+  - {name: t1p, kind: global, address: 0x00DF846C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: t1}]}
+  - {name: t2p, kind: global, address: 0x00DF844C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: t2}]}
+  - {name: t1, kind: heap, size: 16, fields: [{name: s2, offset: 8, kind: int, min: 0, max: 3, edges: bounded}]}
+  - {name: t2, kind: heap, size: 16, fields: [{name: a, offset: 0, kind: int, min: -3, max: 6, edges: bounded}, {name: b, offset: 4, kind: int, min: -3, max: 6, edges: bounded}, {name: c, offset: 8, kind: int, min: -3, max: 6, edges: bounded}, {name: d, offset: 12, kind: int, min: -3, max: 6, edges: bounded}]}
+capture: [eax, "out:edi", calls]
+cases:
+  - {edi: {handle: 0}}
+  - {health: {cur: "0x7FC00000"}}
+generate: {seed: 11, count: 160, edges: true}
