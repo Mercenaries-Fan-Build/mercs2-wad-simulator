@@ -1,0 +1,26 @@
+# Written by hand (the draft reached 2.4 % of the instructions: it needs a data buffer behind +0x60).
+# Reads: ecx = the delta animation object: [+0x10] numTransformTracks, [+0x14] numFloatTracks, [+0x34] offsetIdx,
+# [+0x38] scaleIdx, [+0x48] staticMaskIdx (the whole body runs only for 4), [+0x50] staticDofsIdx, [+0x60] data pointer;
+# data[0] (a byte; 0 skips the whole body). Calls FUN_009fadb0(data+4, numTT, numFT, &counts).
+# Writes (all in the data buffer, captured whole as `out:data`): the numTT 16-bit masks at data+4 byte-swapped; then
+# counts[0]+counts[1]+counts[2] (static position, rotation and scale DOFs) 32-bit words from data+staticDofsIdx byte-swapped;
+# then counts[7]+counts[8]+counts[9] words from data+offsetIdx and from data+scaleIdx, alternately (the unrolled loop swaps
+# one word of each table in turn: the order matters where the tables overlap, and the generated indices do overlap).
+# numTT <= 3 and numFT <= 2 keep every region inside the 0x400-byte data buffer: 3 tracks hold at most 30 static or 30
+# dynamic words (120 bytes) and the indices stay below 0x280. The data is raw random bytes (data[0] != 0 in 255 of 256 draws).
+# Branches: staticMaskIdx != 4 (cases 3, 4), data[0] == 0 (case 2, and the all-zero edge buffer), the loops with the
+# 4-at-a-time part (counts >= 4) and the 1-at-a-time tail (the random counts); no global.
+function: 0x009f2220
+name: fn_009f2220
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x70, fields: [{name: ntt, offset: 16, kind: int, min: 0, max: 3, default: 2, edges: bounded}, {name: nft, offset: 20, kind: int, min: 0, max: 2, default: 1, edges: bounded}, {name: oidx, offset: 52, kind: int, min: 0x20, max: 0x280, default: 0x100, edges: bounded}, {name: sidx, offset: 56, kind: int, min: 0x20, max: 0x280, default: 0x180, edges: bounded}, {name: midx, offset: 72, kind: int, min: 4, max: 4, default: 4, edges: none}, {name: didx, offset: 80, kind: int, min: 0x20, max: 0x280, default: 0x40, edges: bounded}, {name: data, offset: 96, kind: ptr, to: data}]}
+  - {name: data, kind: heap, size: 0x400}
+capture: ["out:data"]
+cases:
+  - {}
+  - {ecx: {midx: 0}}
+  - {ecx: {midx: 5}}
+  - {ecx: {ntt: 0, nft: 0}}
+generate: {seed: 11, count: 100, edges: true}
