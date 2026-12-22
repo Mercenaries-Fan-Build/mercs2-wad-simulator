@@ -1,0 +1,18 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006ceb10
+# name: 0x6CEB10 slot table constructor (ecx = table, 62 slots)
+# spec_sha256: 5c81801ef414b15fce68eb0088880cca8b98f76e0d21fce7cffd2805efd8107e
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: ecx_in:int
+# captures: eax,calls
+# cases: 1
+# stub: 0 array_ctor at=0x00401860 args=arr:word,size:word,count:word,ctor:word
+# stub_args: 0 array_ctor unchecked the exe's code at 0x00401860 does not settle it: an indirect jump at 0x00401879: where it goes is not in the code
+# via: 0 | stub array_ctorx1
+0	returned	-	64ac4c01	64ac4c01,010000000000000025eb6c0064ac4c01900000003e00000030eb6c00
