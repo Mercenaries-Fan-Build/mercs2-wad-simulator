@@ -551,8 +551,16 @@ fn fn_0057a4e0_repair_goal() {
             || (0..16).any(|i| floats::is_snan(word(xf, 4 * i)));
         let (mut yard, _, _) = yard_of(head, node0, node1, owner0, owner1, xf, okf);
         let mut boxes = Yard { owners: yard.owners.clone(), answers: Default::default(), asked: 0, wrong: None };
+        let route_before = route.clone();
         let got = follower.repair_goal(&mut route, &mut boxes, &mut yard).expect("the yard answers");
         assert!(yard.wrong.is_none(), "case {}: {:?}", c.index, yard.wrong);
+        // The follower block and the four nodes after the call (the global 0x1175E28 the stamp bits come from is 0 here): the exe
+        // writes none of their words, and the port's route and follower are as they were.
+        assert_eq!(&c.outputs[4], fol, "case {}: the exe writes a word of the follower block", c.index);
+        for (k, n) in nodes.iter().enumerate() {
+            assert_eq!(&c.outputs[5 + k], *n, "case {}: the exe writes a word of node {k}", c.index);
+        }
+        assert_eq!(route, route_before, "case {}: the route is written", c.index);
         assert_eq!(yard.asked as u32, c.output_u32(3), "case {}: places asked for", c.index);
         let (eax, point, pair) = (c.output_u32(0), &c.outputs[1], &c.outputs[2]);
         assert_eq!(eax & 0xFF, u32::from(got.is_some()), "case {}: al", c.index);
