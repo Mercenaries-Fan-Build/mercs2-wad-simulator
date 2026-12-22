@@ -1,0 +1,32 @@
+name: "0x6FF290, the 0x28-byte record's sender (vtable 0xBB07B4 slot +0x18): two players, the send accepted"
+function: 0x006ff290
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Entry: ECX = the record (0x28 bytes). Reads +4 (byte, the dirty flag; 0 returns at 0x6FF29A without any call) and the 16 bytes
+#   at +0x18 (two 8-byte moves, 0x6FF2AA / 0x6FF2B5).
+# Builds on the stack: type word 0x13 (0x6FF2C0), then 0x38 bytes zeroed by memset (import, `imports: auto`) holding the 16 bytes at
+#   +0x18 in payload bytes 0..0xF.  Calls 0x6CDAC0 (player count, stub: returns 2 = more than one) and, for a count > 1, 0x6BA020
+#   with the message pointer pushed and EDI = 1 (stub: returns 1 = accepted); on AL != 0 writes byte +4 = 0 (0x6FF2EA).
+# Writes: record byte +4 only.  Nothing is returned.
+# Cases reaching each branch: dirty 0 (return at 0x6FF29A) = case 0 of this file; dirty != 0 with the send accepted = every other
+#   case.  The gate "count <= 1" is 006ff290_p1.yaml, the send refused is 006ff290_p2_fail.yaml.
+imports: auto
+stubs:
+  - {name: players, convention: cdecl, returns: 2, at: 0x006CDAC0}
+  - {name: send, convention: stdcall, args: [{name: msg, bytes: 60}, {name: edi, reg: edi}], returns: 1, at: 0x006BA020}
+args:
+  - name: rec
+    kind: this
+    size: 0x28
+    fields:
+      - {name: dirty, offset: 4, kind: u8, min: 0, max: 255, default: 1}
+      - {name: a, offset: 0x18, kind: int}
+      - {name: b, offset: 0x1C, kind: int}
+      - {name: c, offset: 0x20, kind: int}
+      - {name: d, offset: 0x24, kind: int}
+capture: [this, calls]
+cases:
+  - {rec: {dirty: 0}}
+  - {rec: {dirty: 1}}
+generate: {seed: 0x6FF290, count: 40, edges: true}
