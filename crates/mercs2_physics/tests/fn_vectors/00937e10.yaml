@@ -1,0 +1,36 @@
+name: 00937e10
+function: 0x00937e10
+# FUN_00937E10(x, y) (cdecl, `ret` pops 0), st0 = the answer. Reads [esp+4] = x and [esp+8] = y (f32), the doubles [0xBEAB60]
+# = 2.0 (0x00000000_40000000) and [0xB57FD0] = 4.0 (0x00000000_40100000). Writes only its own stack slot [esp+4] (the answer
+# goes through `fstp dword [esp+4]; fld dword [esp+4]`, so it is rounded to f32). Instructions:
+#   0x937E10 fldz; 0x937E12 fcom dword [esp+4]; fnstsw ax; test ah,0x41; jnz 0x937E32
+#     (0 < x, 0 == x or unordered: 0x937E32; x < 0 falls through)
+#   0x937E1D (x < 0)  fstp st0; fld y; fsubr qword [0xBEAB60]  -> 2.0 - y; 0x937E29 fstp dword; fld dword; ret
+#   0x937E32 (x >= 0 or NaN)  fld y; fcom st1 (y against 0); fnstsw; fstp st1; test ah,0x41; jz 0x937E47 (y > 0: answer y)
+#   0x937E41 (y <= 0, or y a NaN)  fsubr qword [0xB57FD0] -> 4.0 - y; 0x937E47 fstp dword; fld dword; ret
+# Branches and the case that reaches each: x < 0 (the edge -1, -inf, -0.5 ...); x == 0 and x > 0 with y > 0 (1, 2, ...);
+# y == 0, y < 0 and a NaN y after x >= 0 (4.0 - y); NaN x (jnz taken, then as x >= 0). Generated rows cover the rest.
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: x, kind: f32}
+  - {name: y, kind: f32}
+capture: [st0]
+cases:
+  - {x: -1.0, y: 3.0}
+  - {x: -0.5, y: -3.0}
+  - {x: "-inf", y: 0.0}
+  - {x: -1.0, y: "0x7FC00001"}
+  - {x: 0.0, y: 3.0}
+  - {x: "-0", y: 3.0}
+  - {x: 2.0, y: 0.0}
+  - {x: 2.0, y: "-0"}
+  - {x: 2.0, y: -3.0}
+  - {x: 2.0, y: "inf"}
+  - {x: 2.0, y: "-inf"}
+  - {x: "0x7FC00001", y: 1.0}
+  - {x: "0x7FC00001", y: -1.0}
+  - {x: 1.0, y: "0x7FC00001"}
+  - {x: "inf", y: 0.5}
+generate: {seed: 937, count: 300, edges: true}
