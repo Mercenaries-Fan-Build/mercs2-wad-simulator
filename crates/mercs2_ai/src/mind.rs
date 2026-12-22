@@ -288,12 +288,15 @@ impl Orders {
         Some(self.given)
     }
 
-    /// `FUN_822CF020`: the order of a handle goes; handle 0 is all of them. Whether there was one.
+    /// `0x567C60`: the order of a handle goes, and the ones after it move up; handle 0 is the exe's clear (`0x567B70`), which
+    /// empties the list, puts the handle counter back at 1 and the flag down, and answers true whether or not there were any.
+    /// True when the handle was there.
     pub fn remove(&mut self, handle: u32) -> bool {
         if handle == 0 {
-            let any = !self.list.is_empty();
             self.list.clear();
-            return any;
+            self.given = 1;
+            self.changed = false;
+            return true;
         }
         let Some(i) = self.list.iter().position(|o| o.0 == handle) else { return false };
         self.list.remove(i);
@@ -2315,7 +2318,7 @@ pub(crate) mod tests {
 #[cfg(test)]
 mod fn_vectors {
     use super::*;
-    use crate::fn_vectors_support::{load, returned, word};
+    use crate::fn_vectors_support::{goal_at, load, returned, same_goal, word};
 
     /// `0x569390(flag)` on the agent: the goals' flag `+0x1E6` and the orders' `+0x718` (with the orders' count `+0x710`).
     /// The exe's argument is 0 for the orders' plan (`ordered`). The orders' flag is raised for a list with something in it,
@@ -2342,5 +2345,60 @@ mod fn_vectors {
             kept += usize::from(!ordered && n <= 0 && b[0x718] != 0);
         }
         assert!(kept > 0, "no row where an empty list keeps a raised flag");
+    }
+
+    /// `0x567C60(handle)` on the orders list (`eax` = the list at agent `+0x290`, `edx` = the handle): the order with that
+    /// handle goes and the ones after it shift down; `+0x718` (the orders' flag, list `+0x488`) is raised when the first
+    /// order went and one is left. Handle 0 takes the exe's clear path through two SecuROM stubs whose bodies are native in
+    /// the dumps (`0x567B70`, `0x5A0870`). `al` is the answer; the rest of `eax` is the list's address.
+    #[test]
+    fn fn_00567c60_order_remove() {
+        let v = load(include_str!("../tests/fn_vectors/00567c60.vec"), "0x00567c60");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (24, 0));
+        let (mut raised, mut kept, mut cleared) = (0, 0, 0);
+        for c in ok {
+            let b = &c.inputs[0];
+            let n = word(b, 0x480) as usize;
+            assert!(n <= ORDER_CAP, "case {} count {n}", c.index);
+            let hs: Vec<u32> = (0..n).map(|j| word(b, 0x48 * j)).collect();
+            assert!((0..n).all(|j| word(b, 0x48 * j + 0x24) >> 16 == 0), "case {} path bits of an order", c.index);
+            let mut orders = Orders { list: Vec::new(), given: word(b, 0x484), changed: b[0x488] != 0 };
+            for j in 0..n {
+                orders.list.push((word(b, 0x48 * j), goal_at(b, 0x48 * j + 4)));
+            }
+            let handle = c.input_u32(1);
+            let exe_found = c.output_u32(0) as u8 != 0;
+            let flag_before = orders.changed;
+            let got = orders.remove(handle);
+            assert_eq!(got, exe_found, "case {} handle {handle}: the answer", c.index);
+            let out = &c.outputs[1];
+            assert_eq!(word(out, 0x480) as usize, orders.list.len(), "case {} count", c.index);
+            assert_eq!(word(out, 0x484), orders.given, "case {} given", c.index);
+            assert_eq!(out[0x488] != 0, orders.changed, "case {} +0x718", c.index);
+            assert!((0..orders.list.len()).all(|j| word(out, 0x48 * j + 0x24) >> 16 == 0), "case {} path bits out", c.index);
+            // the exe's move: the entries that stay are copied whole (0x48 bytes), in order, the removed one's place closed
+            let kept_from: Vec<usize> = match (handle, hs.iter().position(|&h| h == handle)) {
+                (0, _) => Vec::new(),
+                (_, Some(p)) => (0..n).filter(|&j| j != p).collect(),
+                (_, None) => (0..n).collect(),
+            };
+            assert_eq!(kept_from.len(), orders.list.len(), "case {} kept", c.index);
+            for (j, &src) in kept_from.iter().enumerate() {
+                assert_eq!(out[0x48 * j..0x48 * j + 0x48], b[0x48 * src..0x48 * src + 0x48], "case {} order {j} bytes", c.index);
+            }
+            for (j, (h, g)) in orders.list.iter().enumerate() {
+                assert_eq!(word(out, 0x48 * j), *h, "case {} order {j} handle", c.index);
+                assert!(same_goal(&goal_at(out, 0x48 * j + 4), g), "case {} order {j} goal", c.index);
+            }
+            if handle == 0 {
+                cleared += usize::from(orders.list.is_empty());
+            } else if flag_before != orders.changed {
+                raised += 1;
+            } else if n > 0 && exe_found {
+                kept += 1;
+            }
+        }
+        assert!(raised > 0 && kept > 0 && cleared > 0, "raised {raised} kept {kept} cleared {cleared}");
     }
 }
