@@ -1,0 +1,36 @@
+name: "0x884130 (add a control to the animated skeleton)"
+function: 0x00884130
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# ECX = the skeleton, [esp+4] = control. Appends to the list at +0x10/+0x14/+0x18 (growing it when full, 0x88CF20),
+# adds a reference when the control's +4 is not 0, and tail-calls 0x885DA0 with the listener this+8 (0x884172).
+# Neither list is full here (the harness's grow cannot write a global); 00885da0.yaml runs the grow.
+# The skeleton and the control sit at fixed addresses so that the pointers in the lists are known values.
+args:
+  - {name: skel, kind: global, address: 0x0198E200, size: 0x20, fields: [
+      {name: data, offset: 0x10, kind: ptr, to: arr},
+      {name: count, offset: 0x14, kind: int, min: 0, max: 2, edges: none},
+      {name: cap, offset: 0x18, kind: int, default: "0x80000004", edges: none, min: 0, max: 0}]}
+  - {name: this, kind: int, reg: ecx, default: "0x0198E200", min: 0, max: 0, edges: none}
+  - {name: control, kind: int, default: "0x0198E300", min: 0, max: 0, edges: none}
+  - {name: arr, kind: heap, size: 16, fields: [
+      {name: e0, offset: 0, kind: int, default: "0x11111111", edges: none, min: 0, max: 0},
+      {name: e1, offset: 4, kind: int, default: "0x22222222", edges: none, min: 0, max: 0}]}
+  - {name: c0, kind: global, address: 0x0198E300, size: 0x40, fields: [
+      {name: memsize, offset: 4, kind: u16, min: 0, max: 0, default: 0x3C, edges: none},
+      {name: refs, offset: 6, kind: u16, min: 0, max: 5, default: 1, edges: none},
+      {name: ldata, offset: 0x2C, kind: ptr, to: la},
+      {name: lcount, offset: 0x30, kind: int, min: 0, max: 2, edges: none},
+      {name: lcap, offset: 0x34, kind: int, default: "0x80000004", edges: none, min: 0, max: 0}]}
+  - {name: la, kind: heap, size: 16, fields: [
+      {name: l0, offset: 0, kind: int, default: "0x33333333", edges: none, min: 0, max: 0}]}
+capture: ["out:skel", "out:arr", "out:c0", "out:la", "mem:0x0C000000:0x20"]
+cases:
+  - {}
+  - {skel: {count: 2, cap: "0x80000004"}, c0: {refs: 3, lcount: 1}}
+  - {skel: {count: 0}, c0: {memsize: 0, refs: 1}}
+  - {skel: {count: 1, cap: "0x80000002"}, c0: {refs: 2, lcount: 0}}
+  - {skel: {count: 2, cap: "0x80000003"}, c0: {lcount: 2, lcap: "0x80000003"}}
+  - {skel: {count: 0}, c0: {refs: "0x7FFF"}}
+  - {skel: {count: 0}, c0: {refs: "0xFFFF"}}
