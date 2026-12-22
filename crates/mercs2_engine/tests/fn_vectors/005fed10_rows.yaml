@@ -1,0 +1,47 @@
+# 0x005FED10: the sound translator's pair-link cue. Called from 0x5FDA10 at 0x5FDF04 with ECX = the record just popped from the pair queue
+# by 0x5ED590 (0x5FDEF4; the ring [[0x15386C8]+0x2C]).
+#
+# Reads before writing: ecx (the record), then through it: [ecx+0] entity, [ecx+4] other, [ecx+8] kind. Reads [0xDFDB5C] (-1.0f,
+# bytes 000080BF) at 0x5FEE5A. Kind-1 (unsigned) > 3 -> 0x5FEE89, nothing posted; else the jump table [0x5FEE90 + 4k]: kind 1 -> 0x5FED30,
+# 2 -> 0x5FED84, 3 -> 0x5FEDD8, 4 -> 0x5FEE16 (bytes 30ED5F00 84ED5F00 D8ED5F00 16EE5F00).
+# Calls: 0x5857E0 (EAX = key, ECX = the table 0x17BDFD8; returns the SoundEffect row pointer or 0), twice: msg+4's row first, then msg+0's;
+# then 0x423AC0 (ESI = a 0x20-byte record, queue at 0x1228CD8, count 0x1228CB0, under the critical section 0x122CEE0 and fs:[0x2C]).
+# Each row word 0 is [row] or 0x27DE7135 when the pointer is 0. The record: {order (0, kind 4: 1), msg+0, 7, 0, -1.0f, row(msg+0)[0],
+# event, row(msg+4)[0]}. Leaves nothing in eax (the caller overwrites it, 0x5FDF0C); pops 0; saves esi/edi.
+#
+# 0x5857E0 is a stub that records its calls and answers [P1, P2] in this file (P1 = 0x0122E000 for the first call, P2 = 0x0122E010 for
+# the second): the rows are the globals row_a (at P1) and row_b (at P2), image bytes the case writes. The three files 005fed10_rows_*.yaml
+# answer [0, P2], [P1, 0], [0, 0] for the cases where a row is missing.
+# Branches: kind 0, 5, 0xFFFFFFFF, 0x80000000 -> nothing; kinds 1, 2, 3, 4 each with both rows, either missing (the other files).
+function: 0x005FED10
+name: fn_005fed10_rows_both
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+thread: {tls_array: {0: block}}
+poke:
+  - {address: 0x01228CB0, bytes: "00000000000000000000000000000000"}
+  - {address: 0x0122CED8, bytes: "00"}
+stubs:
+  - {name: row, convention: cdecl, at: 0x005857E0, args: [{name: key, reg: eax}, {name: table, reg: ecx}], returns: [0x0122E000, 0x0122E010]}
+args:
+  - {name: msg, kind: in, size: 12, fields: [{name: entity, offset: 0, kind: int, default: 0x1111AAAA}, {name: other, offset: 4, kind: int, default: 0x2222BBBB}, {name: kind, offset: 8, kind: int, default: 1}]}
+  - {name: row_a, kind: global, address: 0x0122E000, size: 4}
+  - {name: row_b, kind: global, address: 0x0122E010, size: 4}
+capture: [eax, calls, "mem:0x01228CB0:0x28", "mem:0x01228CD8:0x20", "mem:0x0122CCD8:1"]
+cases:
+  - {msg: {kind: 0}, row_a: "AA00AA00", row_b: "BB00BB00"}
+  - {msg: {kind: 1}, row_a: "AA00AA00", row_b: "BB00BB00"}
+  - {msg: {kind: 2}, row_a: "AA00AA00", row_b: "BB00BB00"}
+  - {msg: {kind: 3}, row_a: "AA00AA00", row_b: "BB00BB00"}
+  - {msg: {kind: 4}, row_a: "AA00AA00", row_b: "BB00BB00"}
+  - {msg: {kind: 5}, row_a: "AA00AA00", row_b: "BB00BB00"}
+  - {msg: {kind: "0xFFFFFFFF"}, row_a: "AA00AA00", row_b: "BB00BB00"}
+  - {msg: {kind: "0x80000000"}, row_a: "AA00AA00", row_b: "BB00BB00"}
+  - {msg: {kind: "0x80000001"}, row_a: "AA00AA00", row_b: "BB00BB00"}
+  - {msg: {kind: 1, entity: 0, other: 0}, row_a: "00000000", row_b: "00000000"}
+  - {msg: {kind: 2, entity: "0xFFFFFFFF", other: "0xFFFFFFFF"}, row_a: "FFFFFFFF", row_b: "FFFFFFFF"}
+  - {msg: {kind: 3, entity: 7, other: 7}, row_a: "27DE7135", row_b: "27DE7135"}
+  - {msg: {kind: 4, entity: 7, other: 9}, row_a: "01000000", row_b: "02000000"}
+generate: {seed: 11, count: 24, edges: false}
