@@ -11775,6 +11775,18 @@ mod fn_vectors {
             let dword_out = word_at(&c.outputs[3], 43140);
             assert_eq!(h.profile_widget.map_or(0, |w| w as u32), dword_out, "the profile manager's widget word after the exe's write");
             assert_eq!(u8::from(h.profile_widget_found), c.outputs[3][43109], "the profile manager's flag after the exe's write");
+            // What the exe writes that the port holds no counterpart for, checked on the exe's side so that the claim "the
+            // pair is all the profile manager gets" and the list of the unheld writes stand on the captured bytes:
+            // [0x01175A78] = 0.0f and [0x00ED1D0C] = 0 (both poked non-zero in the spec), the four records' dword +0 =
+            // 0x352 and byte +4 = 0 at stride 0x20, and no other byte of the profile manager changed.
+            assert_eq!(c.outputs[0].as_slice(), &0.0f32.to_bits().to_le_bytes()[..], "the exe zeroes [0x01175A78]");
+            assert_eq!(c.outputs[1].as_slice(), &[0u8][..], "the exe zeroes [0x00ED1D0C]");
+            for rec in 0..4 {
+                assert_eq!(word_at(&c.outputs[2], rec * 0x20), 0x352, "record {rec}: the dword at +0");
+                assert_eq!(c.outputs[2][rec * 0x20 + 4], 0, "record {rec}: the byte at +4");
+            }
+            let untouched = |i: &usize| !(*i == 43109 || (43140..43144).contains(i));
+            assert!((0..c.outputs[3].len()).filter(untouched).all(|i| c.outputs[3][i] == c.inputs[3][i]), "the exe changes no other byte of the profile manager");
         }
     }
 }
