@@ -1283,16 +1283,23 @@ pub fn closest_points(shape_a: &dyn ConvexShape, shape_b: &dyn ConvexShape, a_t_
     let mut g = Gsk::load(shape_a, shape_b, cache, 0);
     // 0x8CEC6C: EAX ≠ 0 leaves without a point; with +0x10 = 0 only the clamp exit (EAX 4) could set it.
     let out = g.run(shape_a, shape_b, a_t_b).unwrap_or_else(|| panic!("0x8CEB30 writes GSK +0x10 = 0 (0x8CEC12), yet the core took the clamp exit 0x9138DC"));
-    let point = if g.dim_a == 1 {
-        g.v.get(A)
-    } else if g.dim_b == 1 {
-        let (b0, d) = (g.v.get(B), ld(out[3]));
+    let point = closest_point(g.dim_a, g.dim_b, g.v.get(A), g.v.get(B), g.seg, out);
+    (out, point)
+}
+
+/// The point `0x90FF70` writes at `pts + 0x10` (`0x90FF94`..`0x910024`): A0 when dim A = 1; else d·n + B0 when dim B = 1
+/// (d = out[3], each lane f32(n·d + B0), w too); else the segment point GSK `+0x130`. Cut out of [`closest_points`] so
+/// that the exe's function can run on its own; the same operations in the same order.
+fn closest_point(dim_a: i32, dim_b: i32, a0: Vec4, b0: Vec4, seg: Option<[f32; 9]>, out: Vec4) -> Vec4 {
+    if dim_a == 1 {
+        a0
+    } else if dim_b == 1 {
+        let d = ld(out[3]);
         [0, 1, 2, 3].map(|k| st(ld(out[k]) * d + ld(b0[k])))
     } else {
-        let seg = g.seg.unwrap_or_else(|| panic!("0x910003 reads GSK +0x130 (the segment point) that no segment/segment step wrote"));
+        let seg = seg.unwrap_or_else(|| panic!("0x910003 reads GSK +0x130 (the segment point) that no segment/segment step wrote"));
         [seg[0], seg[1], seg[2], seg[3]]
-    };
-    (out, point)
+    }
 }
 
 #[cfg(test)]
@@ -1710,6 +1717,96 @@ mod tests {
             (g.dim_a, g.dim_b) = (a, b);
             assert_eq!(g.terminate(&hull, &tri, &atb), None);
             assert_eq!((g.dim_a, g.dim_b), want, "({a}, {b})");
+        }
+    }
+}
+
+/// The exe's own bytes against this file's private items: `mercs2_probe fn-vectors` runs each exe function on the spec's
+/// cases (`tests/fn_vectors/<va>.yaml` -> `<va>.vec`), and each test feeds the same inputs to the port's item and compares
+/// every captured output bit for bit.
+#[cfg(test)]
+mod fn_vectors {
+    use super::closest_point;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// The image the vectors were recorded from (`game-files/canonical/dumps/mercs2_unpacked.exe`).
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// The vectors file of `text`, checked to be a run of `function` on the recorded image.
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    fn u32_at(bytes: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"))
+    }
+
+    fn f32_at(bytes: &[u8], at: usize) -> f32 {
+        f32::from_bits(u32_at(bytes, at))
+    }
+
+    /// A signalling single: exponent all ones, fraction not zero, top fraction bit clear.
+    fn is_snan(w: u32) -> bool {
+        (w & 0x7F80_0000) == 0x7F80_0000 && (w & 0x007F_FFFF) != 0 && (w & 0x0040_0000) == 0
+    }
+
+    /// The signalling-NaN rule (brief, "Signalling NaNs"): on a row with a signalling-NaN input, the top fraction bit of
+    /// every NaN word is set on both sides before comparing; every other row compares bit for bit. The harness keeps a
+    /// signalling NaN's bits through `fld m32`, and the x87 quiets it at the load, as the port's `ld` does.
+    fn quieted(w: u32) -> u32 {
+        if (w & 0x7F80_0000) == 0x7F80_0000 && (w & 0x007F_FFFF) != 0 {
+            w | 0x0040_0000
+        } else {
+            w
+        }
+    }
+
+    /// The invalid-operation NaN (brief): the exe's `0xFFC00000` and the arm64 port's `0x7FC00000` compare equal.
+    fn same_word(port: u32, exe: u32) -> bool {
+        port == exe || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
+    }
+
+    /// `0x90FF70` (thiscall; the GSK object, `src` the core's out, and `pts`): the point at `pts + 0x10` is the port's
+    /// `closest_point` on the object's fields (dim A and dim B, A0 at +0x20, B0 at +0xA0, the segment point at +0x130),
+    /// compared bit for bit on every returned row. The exe's copy of `src` into `pts + 0..0xC` and its `pts + 0x20` = d
+    /// are checked against the input (the exe's own stores; the port returns `src` as its `out`).
+    #[test]
+    fn fn_90ff70_closest_point() {
+        let v = load(include_str!("../../tests/fn_vectors/90ff70.vec"), "0x0090ff70");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len()), (438, 438), "every row returns");
+        for c in ok {
+            assert_eq!((c.inputs.len(), c.outputs.len()), (3, 1), "case {}: inputs g, src, pts; output pts", c.index);
+            let (g, src_bytes, exe) = (&c.inputs[0], &c.inputs[1], &c.outputs[0]);
+            let (dim_a, dim_b) = (u32_at(g, 0) as i32, u32_at(g, 4) as i32);
+            let a0: [f32; 4] = core::array::from_fn(|k| f32_at(g, 0x20 + 4 * k));
+            let b0: [f32; 4] = core::array::from_fn(|k| f32_at(g, 0xA0 + 4 * k));
+            let mut seg = [0.0f32; 9];
+            for (k, s) in seg.iter_mut().take(4).enumerate() {
+                *s = f32_at(g, 0x130 + 4 * k);
+            }
+            let src: [f32; 4] = core::array::from_fn(|k| f32_at(src_bytes, 4 * k));
+            let float_words: Vec<u32> = (0..4)
+                .map(|k| u32_at(g, 0x20 + 4 * k))
+                .chain((0..4).map(|k| u32_at(g, 0xA0 + 4 * k)))
+                .chain((0..4).map(|k| u32_at(g, 0x130 + 4 * k)))
+                .chain((0..4).map(|k| u32_at(src_bytes, 4 * k)))
+                .collect();
+            let snan = float_words.iter().any(|&w| is_snan(w));
+            let norm = |w: u32| if snan { quieted(w) } else { w };
+            let point = closest_point(dim_a, dim_b, a0, b0, Some(seg), src);
+            for (k, x) in point.iter().enumerate() {
+                let at = 0x10 + 4 * k;
+                let (port, exe_w) = (norm(x.to_bits()), norm(u32_at(exe, at)));
+                assert!(same_word(port, exe_w), "case {}: point word {k}: port {port:#010x}, exe {exe_w:#010x}", c.index);
+            }
+            for k in 0..4 {
+                assert_eq!(norm(u32_at(exe, 4 * k)), norm(src[k].to_bits()), "case {}: the copy of src, word {k}", c.index);
+            }
+            assert_eq!(norm(u32_at(exe, 0x20)), norm(src[3].to_bits()), "case {}: pts + 0x20 = d", c.index);
         }
     }
 }
