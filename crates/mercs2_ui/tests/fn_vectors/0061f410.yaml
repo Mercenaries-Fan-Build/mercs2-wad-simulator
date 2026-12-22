@@ -1,0 +1,53 @@
+# 0x0061F410: the minimap objective's animation list destroyed (the port's `Objective::end_all_anims`). Read from the exe
+# (pc-v10, ghidra_disassemble 0x0061F410..0x0061F431):
+#   register convention: EDI = the objective node (no stack argument; plain RET). ESI is saved and restored.
+#   ESI = [EDI+0x3C], the list head; while ESI != 0: ECX = ESI; EAX = [ECX] (the node's vtable); EDX = [EAX] (slot 0, the
+#   scalar-deleting destructor); ESI = [ESI+4] (the next, read BEFORE the destructor runs); PUSH 1; CALL EDX.
+#   Then [EDI+0x3C] = 0.
+# The animations here are the two kinds whose destructors are in the image and tested: the size animation (vtable 0xBBC900,
+# destructor 0x0061ECF0: puts the saved size +0x30/+0x34 back into the owner's +0x10/+0x14) and the alpha animation (vtable
+# 0xBBC90C, destructor 0x0061EE50: the four saved dwords +0x24..+0x30 combined into the owner's +0). The sonar kind's
+# destructor is not in this spec. Each destructor frees through 0x0084ACD0 when its flags (the pushed 1) has bit 0: stubbed,
+# the call count is compared (one free per node). The owner of every node is the objective itself ([node+8]).
+# Cases: no list (head 0, the loop is not entered); one size node; one alpha node; size then alpha; alpha then size; three
+# nodes. The seeded cases vary the saved values and the objective's size and colour.
+function: 0x0061f410
+name: fn_0061f410_end_all_anims
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: free, convention: cdecl, args: [], returns: 0, at: 0x0084acd0}
+args:
+  - {name: obj, kind: inout, size: 0x80, reg: edi, fields: [
+      {name: colour, offset: 0, kind: int},
+      {name: size_x, offset: 0x10, kind: f32},
+      {name: size_y, offset: 0x14, kind: f32},
+      {name: head, offset: 0x3C, kind: ptr, to: n1}]}
+  - {name: n1, kind: heap, size: 0x38, fields: [
+      {name: vt, offset: 0, kind: int, min: 0x00BBC900, max: 0x00BBC900, edges: bounded},
+      {name: next, offset: 4, kind: ptr, to: n2},
+      {name: owner, offset: 8, kind: ptr, to: obj},
+      {name: p0, offset: 0x24, kind: int}, {name: p1, offset: 0x28, kind: int}, {name: p2, offset: 0x2C, kind: int},
+      {name: p3, offset: 0x30, kind: int}, {name: p4, offset: 0x34, kind: int}]}
+  - {name: n2, kind: heap, size: 0x38, fields: [
+      {name: vt, offset: 0, kind: int, min: 0x00BBC90C, max: 0x00BBC90C, edges: bounded},
+      {name: next, offset: 4, kind: ptr, to: n3},
+      {name: owner, offset: 8, kind: ptr, to: obj},
+      {name: p0, offset: 0x24, kind: int}, {name: p1, offset: 0x28, kind: int}, {name: p2, offset: 0x2C, kind: int},
+      {name: p3, offset: 0x30, kind: int}, {name: p4, offset: 0x34, kind: int}]}
+  - {name: n3, kind: heap, size: 0x38, fields: [
+      {name: vt, offset: 0, kind: int, min: 0x00BBC900, max: 0x00BBC900, edges: bounded},
+      {name: next, offset: 4, kind: int, min: 0, max: 0, edges: bounded},
+      {name: owner, offset: 8, kind: ptr, to: obj},
+      {name: p0, offset: 0x24, kind: int}, {name: p1, offset: 0x28, kind: int}, {name: p2, offset: 0x2C, kind: int},
+      {name: p3, offset: 0x30, kind: int}, {name: p4, offset: 0x34, kind: int}]}
+capture: ["out:obj", calls]
+cases:
+  - {n1: null}
+  - {n2: null, obj: {colour: 0x11223344, size_x: 5.0, size_y: 6.0}, n1: {p3: "0x3F800000", p4: "0x40000000"}}
+  - {n2: null, obj: {colour: 0x11223344, size_x: 5.0, size_y: 6.0}, n1: {vt: 0x00BBC90C, p0: 0x11, p1: 0x22, p2: 0x33, p3: 0x44}}
+  - {n3: null, obj: {colour: 0, size_x: 5.0, size_y: 6.0}, n1: {p3: "0x3F800000", p4: "0x40000000"}, n2: {p0: 0x11, p1: 0x22, p2: 0x33, p3: 0x44}}
+  - {n3: null, obj: {colour: 0, size_x: 5.0, size_y: 6.0}, n1: {vt: 0x00BBC90C, p0: 1, p1: 2, p2: 3, p3: 4}, n2: {vt: 0x00BBC900, p3: "0x3F000000", p4: "0x3E800000"}}
+  - {obj: {colour: 0, size_x: 5.0, size_y: 6.0}, n1: {p3: "0x3F800000", p4: "0x40000000"}, n2: {p0: 0x11, p1: 0x22, p2: 0x33, p3: 0x44}, n3: {p3: "0x40400000", p4: "0x40800000"}}
+  - {obj: {colour: 0, size_x: 5.0, size_y: 6.0}, n1: {p3: "0x7FC00000", p4: "0x7F800000"}, n2: {p0: 0xFFFFFFFF, p1: 0x100, p2: 0x1FF, p3: 0x80000000}, n3: {p3: "0x7FA00001", p4: "0x80000000"}}
+generate: {seed: 31, count: 40, edges: true}
