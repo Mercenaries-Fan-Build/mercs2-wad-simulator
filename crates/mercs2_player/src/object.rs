@@ -18,8 +18,8 @@
 //!    not on the player. Modelled here as the nested [`BoundaryState`], not as player fields — the flat
 //!    reading cost the map's own validation pass two rows of its table.
 //! 2. **Confidence is per-field, not per-struct.** Rows the map rates **M** or **L** are marked in their
-//!    doc comment. Fields whose only consumer is unimplemented (`+0x04`'s list head, `+0x1BC`'s bounded
-//!    pass, `+0xBC`'s probe block) are present-and-inert rather than guessed at.
+//!    doc comment. Fields whose only consumer is unimplemented (`+0xBC`'s probe block) are present-and-inert
+//!    rather than guessed at.
 
 /// Minimum size of the retail player record. The largest field written straight off the resolved
 /// object is `+0x464` (`0x005DFEA5: 88 88 64 04 00 00  mov byte [eax+0x464], cl`), so the record is at
@@ -389,6 +389,7 @@ impl PlayerDisguise {
 
 /// One of the eight 12-byte list entries at `+0x1C` of the disguise object: the guid, the value `0x006ABC00` compares
 /// with the threshold (`+4`, so object `+0x20`) and the countdown `0x006AC3B0` runs (`+8`, so object `+0x24`).
+/// The default is the entry `0x0069F6A0` makes, the array's element constructor.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DisguiseEntry {
     pub guid: u32,
@@ -676,7 +677,7 @@ impl PlayerObject {
 
     /// What `0x006A4370` does to the player for one mode it frees: the field that points at it becomes 0. The port's
     /// fields are found by the mode's class: `+0x1A8` the PDA map, `+0x1AC` the satellite scan, `+0x1B4` the cinematic
-    /// mode, `+0x1B8` the binoculars.
+    /// mode (the object `0x006A22B0` makes and drops, vtable `0x00BCE6D8`), `+0x1B8` the binoculars.
     fn forget_mode(&mut self, mode: Mode) {
         match mode.class {
             ModeClass::PdaMap => self.pda_map = PdaMapMode::default(),
