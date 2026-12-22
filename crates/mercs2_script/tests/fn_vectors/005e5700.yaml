@@ -1,0 +1,51 @@
+# FUN_005E5700 (pc-v10, 0x5E5700..0x5E573E, 62 bytes): the Lua binding `Sys.MainTime` (luareg 0x00B98A78 Sys #34).
+# Porter's spec, signed by hand from the disassembly (mcp__corpus__ghidra_disassemble, image pc-v10).
+#
+# Convention: cdecl. One stack argument, the lua_State L (`mov eax,[esp+4]`). `ret` pops 0. No stack check: the push is unconditional.
+#
+# PROVEN from the disassembly:
+#   0x5E5700  eax = [0xDCBAE4] (a pointer to the counter, initialised to 0xDCBAD4 in the image's .data); NULL: xmm0 = 0.0.
+#   0x5E5709  else xmm0 = (float)([[0xDCBAE4]] - [0xDCBAE0]) * [0xF800AC]   (cvtsi2ss of the i32 difference, then mulss)
+#   0x5E5722  ecx = L->top; [ecx] = xmm0 (f32); [ecx+4] = 3 (LUA_TNUMBER); L->top += 8; eax = 1; ret
+#
+# Globals: [0xDCBAE4] = 0xDCBAD4 (image .data bytes 0xDCBAD4+0x10; xrefs: only this function reads it, so it never changes);
+#   [0xDCBAE0] = 0 (written once, by the static initialiser 0xA781D0); [0xDCBAD4] = the main tick counter (the frame step writes it,
+#   0x4C1762..0x4C17A0); [0xF800AC] = 0x39AEC33E, seconds per tick (image .rdata).
+#
+# Branches and the cases that reach them:
+#   B1 the counter pointer is non-NULL: the scaled difference                every case but the NULL one
+#   B2 the counter pointer is NULL: 0.0                                       case ptr0 (the port has no NULL counter pointer: compared by
+#                                                                             the pushed word only, see the test)
+function: 0x005e5700
+name: fn_005e5700
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+  - name: stk
+    kind: heap
+    size: 0x50
+  - {name: clk, kind: global, address: 0x00DCBAD4, size: 4, fields: [{name: n, offset: 0, kind: int}]}
+  - {name: ptr, kind: global, address: 0x00DCBAE4, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0xDCBAD4, edges: none}]}
+capture: [eax, "out:L", "out:stk"]
+cases:
+  - {}
+  - {clk: {n: 1}}
+  - {clk: {n: -1}}
+  - {clk: {n: 3000}}
+  - {clk: {n: 16777217}}
+  - {clk: {n: 2147483647}}
+  - {clk: {n: -2147483648}}
+  - {clk: {n: 305419896}}
+  - {clk: {n: 16777216}}
+  - {clk: {n: 4294967295}}
+  - {ptr: {p: 0}, clk: {n: 77}}
+  - {clk: {n: 123456789}}
+  - {clk: {n: 9000000}}
+  - {clk: {n: 65536}}
+  - {clk: {n: 100000}}
+  - {clk: {n: -300000}}
