@@ -2941,8 +2941,7 @@ mod fn_vectors_world_ops {
             let (after, q_after, ent_after) = (&c.outputs[0], &c.outputs[1], &c.outputs[3]);
             assert_eq!(word(q_after, 4), word(q, 4) + 1, "row {i}: the exe's queue count rises");
             assert_eq!(word(after, 0x80), word(this, 0x80) + 1, "row {i}: the exe's pending count rises");
-            let mut w = HavokWorld::default();
-            w.pending_count = word(this, 0x80);
+            let mut w = HavokWorld { pending_count: word(this, 0x80), ..HavokWorld::default() };
             let material = Material { response_type: RESPONSE_SIMPLE_CONTACT, friction: 1.0, restitution: 0.0 };
             let body = RigidBody::new(Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material, 2, 0xFFFF);
             let e = w.create_entity(body, RootShape::Convex(Convex::Box(BoxShape::new([1.0, 1.0, 1.0, 0.0], 0.0))), 0x1, 1);
