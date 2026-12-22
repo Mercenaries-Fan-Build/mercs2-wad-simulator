@@ -2463,6 +2463,76 @@ mod tests {
         assert_ne!(mid[0].rotation, f0[0].rotation);
     }
 
+    /// FUN_009f1270 (`InterleavedHeader::sample_tracks`, verified bit for bit against the exe by
+    /// `fnv_i1_formats_anim`) and the eager interleaved sampler (`AnimClip::sample_local`, FUN_009f1830)
+    /// give the same bits for the same clip and time before the clip's duration.
+    #[test]
+    fn interleaved_subset_sampler_matches_sample_local() {
+        let (nt, nf) = (5usize, 7usize);
+        let mut s = 0x1234_5678u32;
+        let mut rnd = || {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (s >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0
+        };
+        let frames: Vec<QsTransform> = (0..nt * nf)
+            .map(|_| QsTransform {
+                translation: [rnd() * 9.0, rnd() * 9.0, rnd() * 9.0],
+                rotation: [rnd(), rnd(), rnd(), rnd()],
+                scale: [1.0 + rnd() * 0.3, 1.0 + rnd() * 0.3, 1.0 + rnd() * 0.3],
+            })
+            .collect();
+        let clip = AnimClip { anim_type: AnimType::Interleaved, duration: 1.7, num_tracks: nt, num_frames: nf, track_to_bone: Vec::new(), decoded: true, frames: frames.clone(), dofs: None };
+        let flat: Vec<f32> = frames
+            .iter()
+            .flat_map(|q| {
+                let (t, r, c) = (q.translation, q.rotation, q.scale);
+                [t[0], t[1], t[2], 0.0, r[0], r[1], r[2], r[3], c[0], c[1], c[2], 0.0]
+            })
+            .collect();
+        let h = InterleavedHeader { duration: 1.7, num_transform_tracks: nt as i32, num_float_tracks: 0, transforms: 0, transform_count: (nt * nf) as i32, floats: 0, float_count: 0 };
+        let indices: Vec<i16> = (0..nt as i16).collect();
+        for k in 0..400 {
+            let time = 1.7 * (k as f32) / 400.0;
+            let want = clip.sample_local(time);
+            let mut out = vec![[0.0f32; 12]; nt];
+            h.sample_tracks(&flat, time, &indices, nt as u32, &mut out).expect("in range");
+            for (t, q) in want.iter().enumerate() {
+                let o = out[t];
+                let got = [o[0], o[1], o[2], o[4], o[5], o[6], o[7], o[8], o[9], o[10]];
+                let exp = [q.translation[0], q.translation[1], q.translation[2], q.rotation[0], q.rotation[1], q.rotation[2], q.rotation[3], q.scale[0], q.scale[1], q.scale[2]];
+                for (g, e) in got.iter().zip(exp) {
+                    assert_eq!(g.to_bits(), e.to_bits(), "time {time} track {t}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exe_mask_counts_agree_with_decoder_on_canonical_masks() {
+        let (mut diff_dyn, mut diff_canon, mut diff_static) = (0u32, 0u32, 0u32);
+        for m in 0..=u16::MAX {
+            let d = mask_dynamic_counts(&[m], 1).unwrap();
+            let exe_dyn = (d[0] + d[1] + d[2]) as usize;
+            let port_dyn = dynamic_dof_count(&[m], 1);
+            let c = mask_counts(&[m], 1, 0).unwrap();
+            let exe_static = (c.static_pos + c.static_rot + c.static_scale) as usize;
+            let (low, u) = (m as u32, (m as u32) >> 6);
+            let mut n = 0;
+            if low & 3 != 2 { n += POS_SUBS.iter().filter(|(b, _)| u & b == 0).count(); }
+            if (low >> 2) & 3 != 2 { n += ROT_SUBS.iter().filter(|(b, _)| u & b == 0).count(); }
+            if (low >> 4) & 3 != 2 { n += SCALE_SUBS.iter().filter(|(b, _)| u & b == 0).count(); }
+            if exe_dyn != port_dyn { diff_dyn += 1; }
+            if exe_static != n { diff_static += 1; }
+            let canon = (0..3).all(|g| { let ty = (low >> (2 * g)) & 3; ty == 0 || (ty <= 2 && match g { 0 => u & 7, 1 => u & 0x78, _ => u & 0x380 } == 0) });
+            if canon && (exe_dyn != port_dyn || exe_static != n) { diff_canon += 1; }
+        }
+        // Masks whose identity and all-static groups carry no selector bits (what `encode_static_mask`
+        // writes): the exe's counts (FUN_009fadb0) equal the decoder's. Other masks differ (34911 of 65536:
+        // `diff_dyn`, `diff_static`), since the exe counts selector bits whatever the group type.
+        assert_eq!(diff_canon, 0);
+        assert!(diff_dyn > 0 && diff_dyn == diff_static);
+    }
+
     /// Build an `AnimClip` directly (bypassing the packfile) to exercise the
     /// interpolation math without needing an interleaved fixture on disk.
     fn synthetic_interleaved() -> AnimClip {
