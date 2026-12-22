@@ -129,6 +129,7 @@ fn fn_0084eb50_material_uv_transform() {
             table_sine,
         );
         let out = &c.outputs[0];
+        assert_eq!(out[..0x80], m[..0x80], "case {}: the exe writes nothing below +0x80", c.index);
         let w = |at: usize| u32::from_le_bytes(out[at..at + 4].try_into().expect("four bytes"));
         for (name, at, port) in [
             ("+0x80", 0x80, got.m80),
