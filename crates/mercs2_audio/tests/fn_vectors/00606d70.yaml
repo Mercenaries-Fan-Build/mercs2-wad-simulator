@@ -1,0 +1,47 @@
+# 0x00606D70: the stream table's read request (vtable slot at 0x00BBB76C, next to the wave open 0x00606CB0).
+#
+# ECX = the table object, one stack word = a request descriptor, `ret 4`. The descriptor holds, at +0x2C, a pointer to the file
+# record whose +0x08 is the file handle, at +0x38 / +0x3C the file offset's low and high words, at +0x44 the size and at +0x48
+# the buffer. The function calls FUN_008273F0 (stubbed here: it is tested by its own spec) with EAX = that handle and the
+# stack words {[0x0117634C] (the stream system object), offset low, offset high, size, 0 (priority), buffer, 0 (flag)},
+# and stores the node it answers in the table object's +0xF8. It reads nothing else and leaves the rest of the table object
+# and the descriptor alone. No branch.
+function: 0x00606D70
+name: stream table read request
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - name: create
+    convention: stdcall
+    args: [{name: handle, reg: eax}, {name: sys}, {name: lo}, {name: hi}, {name: size}, {name: priority}, {name: buffer}, {name: flag}]
+    returns: [0x0C000000, 0x0C000100]
+    at: 0x008273F0
+args:
+  - name: this
+    kind: this
+    size: 0x108
+    fields:
+      - {name: result, offset: 0xF8, kind: int}
+  - name: desc
+    kind: in
+    size: 0x4C
+    fields:
+      - {name: file, offset: 0x2C, kind: ptr, to: record}
+      - {name: lo, offset: 0x38, kind: int}
+      - {name: hi, offset: 0x3C, kind: int}
+      - {name: size, offset: 0x44, kind: int}
+      - {name: buffer, offset: 0x48, kind: int}
+  - name: record
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: handle, offset: 0x08, kind: int}
+  - name: system
+    kind: global
+    address: 0x0117634C
+    size: 4
+    fields:
+      - {name: sys, offset: 0, kind: int}
+capture: ["out:this", "calls"]
+generate: {seed: 60670, count: 100}
