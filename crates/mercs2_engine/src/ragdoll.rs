@@ -594,9 +594,7 @@ pub fn scatter_link_impulses(list: &mut [Vec3], bodies: &[usize], world: &HavokW
     let len = |v: Vec3| ((v.x * v.x + v.y * v.y) + v.z * v.z).sqrt();
     let (mut sx, mut sy, mut sz) = (0.0f32, 0.0f32, 0.0f32);
     for v in list.iter().take(bodies.len()) {
-        sx = v.x + sx;
-        sy = v.y + sy;
-        sz = v.z + sz;
+        (sx, sy, sz) = (v.x + sx, v.y + sy, v.z + sz);
     }
     // `0x692A19`: the squares add z, y, x.
     if ((sz * sz + sy * sy) + sx * sx).sqrt() == 0.0 {
