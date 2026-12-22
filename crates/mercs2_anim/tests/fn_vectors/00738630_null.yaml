@@ -1,0 +1,20 @@
+# 0x738630 (Blend::describe) with a null name pointer (+0x70 = 0): the C runtime's `%s` prints "(null)". Same function, specification
+# and C-runtime setup as 00738630.yaml; only the cases differ.
+function: 0x00738630
+name: fn_00738630_blend_describe_null
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: this, kind: this, size: 0x80, fields: [{name: max, offset: 0x6C, kind: u8, default: 4}, {name: name, offset: 0x70, kind: ptr, to: namebuf}]}
+  - {name: namebuf, kind: heap, size: 0x20}
+  - {name: text, kind: global, address: 0x0198E0E8, size: 0x30}
+  - {name: crt, kind: dump, address: 0x05890000, size: 0x10000}
+capture: [eax, "out:text"]
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+cases:
+  - {this: {max: 4}, namebuf: null}
+  - {this: {max: 0xFF}, namebuf: null}
