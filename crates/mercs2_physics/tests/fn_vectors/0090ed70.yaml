@@ -1,0 +1,76 @@
+name: "GSK closest-feature direction 0x90ED70 (gsk.rs feature_direction)"
+function: 0x0090ED70
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x90ED70..0x90F4E1; the jump table at 0x90F4E4 and the case bytes at 0x90F500 read with ghidra_read_bytes):
+#   [ebp+8] = a, [ebp+0xC] = b (feature records: the first one, two or three Vec4 vertices 16 bytes apart: point 1, edge 2,
+#   triangle 3), [ebp+0x10] = type_a, [ebp+0x14] = type_b, [ebp+0x18] = hint (a Vec4, read only), [ebp+0x1C] = out_a (a Vec4),
+#   [ebp+0x20] = plane (a Vec4). RET with no pop. Globals read: f64 [0xBEB788] = 1000.0 (0000000000408f40), f64 [0xB12A58] =
+#   0x3F50624DE0000000, f32 [0xBEAA2C] = 0x80000000 (all read from the image's own bytes).
+# Switch: eax = (type_a*8 | type_b) - 9; above 0x10 returns at 0x90F4DB; the case bytes 0,1,2,6,6,6,6,6,3,4,6,6,6,6,6,6,5 pick
+#   9 -> 0x90EDA6, 0xA -> 0x90EEBE, 0xB -> 0x90EFF5, 0x11 -> 0x90EF37, 0x12 -> 0x90F230, 0x19 -> 0x90EFED, the rest 0x90F4DB.
+# Writes (PROVEN): out_a (16 bytes) and plane (16 bytes) on the six arms; nothing on any other code.
+# Calls: _CIsqrt (0x9EE730, msvcr80) at 0x90EE50, 0x90F0D5, 0x90F430; 0x9219B0 once (arm 0x12). Both run as the exe's own code.
+# Case that reaches each branch (generated rows: type_a and type_b run 1..3 so every arm is reached by the (1,1) (1,2) (1,3)
+#   (2,1) (2,2) (3,1) rows and the rest reach the not-taken codes):
+#   0x90EE1E hint kept (|d|^2 > 1000 hint.d): the row 'p9 hint'; sqrt path: the row 'p9 sqrt' and random rows.
+#   0x90F0C8 |n|^2 = 0 (inv = 0): the row 'tri degenerate'; 0x90F12C flip: 'tri flip'; no flip: 'tri'.
+#   0x90F3B3 hint kept in arm 0x12: every (2,2) row. The branch that normalizes the cross product (0x90F3B9..0x90F466) takes
+#   |n|^2 * 0.001 > (|d1|^2 + |d2|^2)^2 where |n|^2 <= |d1|^2 |d2|^2 <= S^2 / 4: no float input reaches it (INFERRED from the algebra;
+#   no vectors row can); the port follows the exe's instructions there.
+libraries: [msvcr80.dll]
+imports: auto
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+args:
+  - {name: a, kind: in, size: 48, fields: [{name: a0x, offset: 0, kind: f32, min: -10.0, max: 10.0, default: 0.0}, {name: a0y, offset: 4, kind: f32, min: -10.0, max: 10.0, default: 0.0}, {name: a0z, offset: 8, kind: f32, min: -10.0, max: 10.0, default: 0.0}, {name: a0w, offset: 12, kind: f32, min: -10.0, max: 10.0, default: 0.0}, {name: a1x, offset: 16, kind: f32, min: -10.0, max: 10.0, default: 0.0}, {name: a1y, offset: 20, kind: f32, min: -10.0, max: 10.0, default: 0.0}, {name: a1z, offset: 24, kind: f32, min: -10.0, max: 10.0, default: 0.0}, {name: a1w, offset: 28, kind: f32, min: -10.0, max: 10.0, default: 0.0}, {name: a2x, offset: 32, kind: f32, min: -10.0, max: 10.0, default: 0.0}, {name: a2y, offset: 36, kind: f32, min: -10.0, max: 10.0, default: 0.0}, {name: a2z, offset: 40, kind: f32, min: -10.0, max: 10.0, default: 0.0}, {name: a2w, offset: 44, kind: f32, min: -10.0, max: 10.0, default: 0.0}]}
+  - {name: b, kind: in, size: 48, fields: [{name: b0x, offset: 0, kind: f32, min: -10.0, max: 10.0, default: 0.0}, {name: b0y, offset: 4, kind: f32, min: -10.0, max: 10.0, default: 0.0}, {name: b0z, offset: 8, kind: f32, min: -10.0, max: 10.0, default: 0.0}, {name: b0w, offset: 12, kind: f32, min: -10.0, max: 10.0, default: 0.0}, {name: b1x, offset: 16, kind: f32, min: -10.0, max: 10.0, default: 0.0}, {name: b1y, offset: 20, kind: f32, min: -10.0, max: 10.0, default: 0.0}, {name: b1z, offset: 24, kind: f32, min: -10.0, max: 10.0, default: 0.0}, {name: b1w, offset: 28, kind: f32, min: -10.0, max: 10.0, default: 0.0}, {name: b2x, offset: 32, kind: f32, min: -10.0, max: 10.0, default: 0.0}, {name: b2y, offset: 36, kind: f32, min: -10.0, max: 10.0, default: 0.0}, {name: b2z, offset: 40, kind: f32, min: -10.0, max: 10.0, default: 0.0}, {name: b2w, offset: 44, kind: f32, min: -10.0, max: 10.0, default: 0.0}]}
+  - {name: type_a, kind: int, min: 1, max: 3, edges: bounded, default: 1}
+  - {name: type_b, kind: int, min: 1, max: 3, edges: bounded, default: 1}
+  - {name: hint, kind: in, size: 16, fields: [{name: h0x, offset: 0, kind: f32, min: -1.0, max: 1.0, default: 0.0}, {name: h0y, offset: 4, kind: f32, min: -1.0, max: 1.0, default: 0.0}, {name: h0z, offset: 8, kind: f32, min: -1.0, max: 1.0, default: 0.0}, {name: h0w, offset: 12, kind: f32, min: -1.0, max: 1.0, default: 0.0}]}
+  - {name: out_a, kind: out, size: 16}
+  - {name: plane, kind: out, size: 16}
+capture: ["out:out_a", "out:plane"]
+cases:
+  # p9 hint: d = (0,5,0), hint (1,0,0): hint.d = 0, |d|^2 = 25
+  - {a: {a0y: 5.0}, type_a: 1, type_b: 1, hint: {h0x: 1.0, h0w: 0.5}}
+  # p9 sqrt: d = (3,0,0), hint (1,0,0)
+  - {a: {a0x: 3.0, a0w: 2.0}, type_a: 1, type_b: 1, hint: {h0x: 1.0}}
+  # p9 equal points: d = 0, the root is 0 and 1/0 times 0 is the invalid-operation NaN
+  - {type_a: 1, type_b: 1, hint: {h0x: 1.0}}
+  # p9 hint.d negative
+  - {a: {a0x: -3.0, a0y: 0.5}, type_a: 1, type_b: 1, hint: {h0x: 1.0, h0y: 0.25, h0w: -2.0}}
+  # arm 0xA, arm 0x11
+  - {a: {a0x: 1.0, a0y: 2.0, a0z: 3.0, a0w: 4.0}, b: {b0x: 0.5, b0y: -1.0}, type_a: 1, type_b: 2, hint: {h0x: 0.6, h0y: 0.8, h0w: 0.25}}
+  - {a: {a0x: 1.0, a0y: 2.0, a0z: 3.0, a0w: 4.0}, b: {b0x: 0.5, b0y: -1.0, b0w: 9.0}, type_a: 2, type_b: 1, hint: {h0x: 0.6, h0y: 0.8, h0w: 0.25}}
+  # tri: b = triangle (0,0,0) (1,0,0) (0,1,0), normal (0,0,1); a = point (0.5, 0.5, 2); hint (0,0,1): no flip, arm 0xB
+  - {a: {a0x: 0.5, a0y: 0.5, a0z: 2.0}, b: {b1x: 1.0, b2y: 1.0}, type_a: 1, type_b: 3, hint: {h0z: 1.0}}
+  # tri flip: hint (0,0,-1)
+  - {a: {a0x: 0.5, a0y: 0.5, a0z: 2.0}, b: {b1x: 1.0, b2y: 1.0}, type_a: 1, type_b: 3, hint: {h0z: -1.0}}
+  # tri 0x19, no flip and flip
+  - {a: {a1x: 1.0, a2y: 1.0}, b: {b0x: 0.5, b0y: 0.5, b0z: 2.0, b0w: 1.5}, type_a: 3, type_b: 1, hint: {h0z: 1.0, h0w: 0.5}}
+  - {a: {a1x: 1.0, a2y: 1.0}, b: {b0x: 0.5, b0y: 0.5, b0z: 2.0, b0w: 1.5}, type_a: 3, type_b: 1, hint: {h0z: -1.0, h0w: 0.5}}
+  # tri degenerate: all three vertices equal, |n|^2 = 0, hint.n = 0
+  - {a: {a0x: 1.0}, b: {b0x: 2.0, b1x: 2.0, b2x: 2.0}, type_a: 1, type_b: 3, hint: {h0z: 1.0}}
+  - {a: {a0x: 1.0, a1x: 1.0, a2x: 1.0}, b: {b0x: 2.0}, type_a: 3, type_b: 1, hint: {h0z: 1.0}}
+  # tri hint.n = 0 (hint perpendicular to the normal), and a collinear triangle
+  - {a: {a0x: 0.5, a0y: 0.5, a0z: 2.0}, b: {b1x: 1.0, b2y: 1.0}, type_a: 1, type_b: 3, hint: {h0x: 1.0}}
+  - {a: {a0x: 0.5, a0y: 0.5, a0z: 2.0}, b: {b1x: 1.0, b2x: 2.0}, type_a: 1, type_b: 3, hint: {h0x: 1.0}}
+  # edges: the hint kept
+  - {a: {a1x: 1.0}, b: {b0y: 1.0, b1y: 1.0, b1z: 1.0}, type_a: 2, type_b: 2, hint: {h0y: 1.0, h0w: 3.0}}
+  # parallel edges
+  - {a: {a1x: 1.0}, b: {b0y: 1.0, b1x: 1.0, b1y: 1.0}, type_a: 2, type_b: 2, hint: {h0y: -1.0}}
+  # degenerate edges
+  - {type_a: 2, type_b: 2, hint: {h0y: -1.0}}
+  # codes the switch does not take (0 below 9, 1/2/3 with 0, above 0x19)
+  - {a: {a0x: 1.0}, type_a: 0, type_b: 0, hint: {h0x: 1.0}}
+  - {a: {a0x: 1.0}, type_a: 0, type_b: 3, hint: {h0x: 1.0}}
+  - {a: {a0x: 1.0}, type_a: 3, type_b: 0, hint: {h0x: 1.0}}
+  - {a: {a0x: 1.0}, type_a: 3, type_b: 2, hint: {h0x: 1.0}}
+  - {a: {a0x: 1.0}, type_a: 3, type_b: 3, hint: {h0x: 1.0}}
+  - {a: {a0x: 1.0}, type_a: 4, type_b: 0, hint: {h0x: 1.0}}
+  - {a: {a0x: 1.0}, type_a: 2, type_b: 3, hint: {h0x: 1.0}}
+  - {a: {a0x: 1.0}, type_a: 1, type_b: 4, hint: {h0x: 1.0}}
+generate: {seed: 3, count: 400, edges: true}
