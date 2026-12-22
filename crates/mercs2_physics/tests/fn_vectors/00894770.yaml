@@ -1,0 +1,15 @@
+name: a 3x3 inertia tensor moved into a rotated frame, 0x894770 (inertia::rotate_tensor)
+function: 0x00894770
+convention: stdcall
+fpu_cw: 0x027F
+# Reads: ecx = this, the tensor (48 bytes: three rows of four floats), [esp+4] = arg1, the rotation r (48 bytes).
+# Its body (ESI = this): `CALL 0x8945F0` with ECX = a stack temporary, arguments (this, r); that routine transposes r
+# (`CALL 0x893AD0`) and, row by row, multiplies each transposed row into the tensor. Then `CALL 0x894500` with ECX = this
+# and arguments (r, a stack temporary), which multiplies each row of the first result by r. `RET 0x4` pops arg1.
+# Writes: the tensor (this) is replaced by the result; the tensor's rows are the captured `this` output.
+# No branch in this routine. The callees' branches: 0x8945F0 has a loop of three rows (EDX 2..0, `JGE` back).
+args:
+  - {name: this, kind: inout, size: 48, reg: ecx}
+  - {name: r, kind: in, size: 48}
+capture: ["out:this"]
+generate: {seed: 11, count: 200, edges: true}
