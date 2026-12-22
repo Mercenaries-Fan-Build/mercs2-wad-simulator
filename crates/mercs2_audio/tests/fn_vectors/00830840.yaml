@@ -1,0 +1,92 @@
+name: select an EAX environment for a listener (FUN_00830840, no exe caller)
+function: 0x00830840
+convention: thiscall
+fpu_cw: 0x027F
+# Entry: ecx = the audio system object, stack: [esp+4] = env (i32), [esp+8] = flag (the low byte is read: MOV CL,[ESP+8]),
+#   [esp+0xC] = listener (the block at object + 0x60 * listener, 0x830846..0x83084C). ret 0xC.
+# Globals read: [0x1176408] = the preset count (0x830857; written by 0x830640 and 0x835EE0, 0x1A in the memory dump), the
+#   table at 0xCF1330 (rows of 0xB0 bytes, read at 0x8308B5 and 0x8308F7).
+# Object fields read: [+0x204] version, [+0x388] property set, [block+0x74] preset; written: block +0x70/+0x74/+0x78/+0x79,
+#   [+0x290] (28 or 14 dwords from [+0x220]) and [+0x300] (28 or 14 dwords from the table row).
+# Returns AL: 0 when env < 0 or env >= count (JL 0x8308CF / JGE), else 1 on every path.
+# Branches: env out of range (env outside -2..30 against the count); env equal to the listener's preset (no change); env
+#   different (the +0x70..+0x79 stores; flag low byte 0 and non-zero); property set 0 (JE 0x830910); version >= 3 (JL not
+#   taken, 28 dwords); version == 2 (14 dwords); version < 2 (JNE 0x830910).
+# The listener's preset (block +0x74) is bounded to the table (0..25): the exe reads the bytes after the table for a row past it.
+# The 28 words of the block at +0x220 take the default or a seeded draw only (edges: none), to keep the vectors file small.
+args:
+  - name: self
+    kind: this
+    size: 0x440
+    fill: 0xA5
+    fields:
+      - {name: preset0, offset: 0x74, kind: int, min: 0, max: 25, edges: bounded, default: 3}
+      - {name: preset1, offset: 0xD4, kind: int, min: 0, max: 25, edges: bounded, default: 4}
+      - {name: preset2, offset: 0x134, kind: int, min: 0, max: 25, edges: bounded, default: 5}
+      - {name: preset3, offset: 0x194, kind: int, min: 0, max: 25, edges: bounded, default: 6}
+      - {name: version, offset: 0x204, kind: int, min: -1, max: 6, edges: bounded, default: 3}
+      - {name: c00, offset: 0x220, kind: int, edges: none}
+      - {name: c01, offset: 0x224, kind: int, edges: none}
+      - {name: c02, offset: 0x228, kind: int, edges: none}
+      - {name: c03, offset: 0x22C, kind: int, edges: none}
+      - {name: c04, offset: 0x230, kind: int, edges: none}
+      - {name: c05, offset: 0x234, kind: int, edges: none}
+      - {name: c06, offset: 0x238, kind: int, edges: none}
+      - {name: c07, offset: 0x23C, kind: int, edges: none}
+      - {name: c08, offset: 0x240, kind: int, edges: none}
+      - {name: c09, offset: 0x244, kind: int, edges: none}
+      - {name: c10, offset: 0x248, kind: int, edges: none}
+      - {name: c11, offset: 0x24C, kind: int, edges: none}
+      - {name: c12, offset: 0x250, kind: int, edges: none}
+      - {name: c13, offset: 0x254, kind: int, edges: none}
+      - {name: c14, offset: 0x258, kind: int, edges: none}
+      - {name: c15, offset: 0x25C, kind: int, edges: none}
+      - {name: c16, offset: 0x260, kind: int, edges: none}
+      - {name: c17, offset: 0x264, kind: int, edges: none}
+      - {name: c18, offset: 0x268, kind: int, edges: none}
+      - {name: c19, offset: 0x26C, kind: int, edges: none}
+      - {name: c20, offset: 0x270, kind: int, edges: none}
+      - {name: c21, offset: 0x274, kind: int, edges: none}
+      - {name: c22, offset: 0x278, kind: int, edges: none}
+      - {name: c23, offset: 0x27C, kind: int, edges: none}
+      - {name: c24, offset: 0x280, kind: int, edges: none}
+      - {name: c25, offset: 0x284, kind: int, edges: none}
+      - {name: c26, offset: 0x288, kind: int, edges: none}
+      - {name: c27, offset: 0x28C, kind: int, edges: none}
+      - {name: propset, offset: 0x388, kind: int, min: 0, max: 1, edges: bounded, default: 1}
+  - {name: env, kind: int, min: -2, max: 30, edges: bounded, default: 7}
+  - {name: flag, kind: int}
+  - {name: listener, kind: int, min: 0, max: 3, edges: bounded}
+  - {name: count, kind: global, address: 0x01176408, size: 4, fields: [{name: n, offset: 0, kind: int, min: 0, max: 26, edges: bounded, default: 26}]}
+  - {name: tbl, kind: global, address: 0x00CF1330, size: 0x11E0, edges: none}
+capture: [eax, "out:self"]
+cases:
+  # env out of range: negative, equal to the count, past the count
+  - {env: -1, flag: 1}
+  - {env: 26, flag: 1}
+  - {env: 30, flag: 1, count: {n: 26}}
+  - {env: 5, flag: 1, count: {n: 5}}
+  # env equal to the listener's preset: no change of the block (preset0 = 3, listener 0)
+  - {env: 3, flag: 1, listener: 0}
+  - {env: 3, flag: 0, listener: 0}
+  # env different, flag low byte 0 (the +0x78 byte 1) and non-zero, with the high bits set around the low byte
+  - {env: 7, flag: 0, listener: 0}
+  - {env: 7, flag: "0x100", listener: 1}
+  - {env: 8, flag: "0xFFFFFF00", listener: 2}
+  - {env: 9, flag: 1, listener: 3}
+  - {env: 10, flag: "0x80", listener: 0}
+  - {env: 11, flag: "0xFFFFFFFF", listener: 1}
+  # property set 0
+  - {env: 12, flag: 1, listener: 0, self: {propset: 0}}
+  # versions: below 2, 2, 3, 4, 5
+  - {env: 13, flag: 1, listener: 0, self: {version: -1}}
+  - {env: 13, flag: 1, listener: 0, self: {version: 0}}
+  - {env: 13, flag: 1, listener: 0, self: {version: 1}}
+  - {env: 14, flag: 1, listener: 0, self: {version: 2}}
+  - {env: 15, flag: 1, listener: 0, self: {version: 3}}
+  - {env: 16, flag: 1, listener: 0, self: {version: 4}}
+  - {env: 17, flag: 1, listener: 0, self: {version: 5}}
+  # the last row
+  - {env: 25, flag: 1, listener: 0, self: {version: 3}}
+  - {env: 25, flag: 1, listener: 0, self: {version: 2}}
+generate: {seed: 830840, count: 14, edges: true}
