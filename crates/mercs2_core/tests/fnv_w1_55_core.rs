@@ -26,6 +26,37 @@ mod support {
         let other = v.cases.len() - ok.len();
         (ok, other)
     }
+
+    /// The four little-endian words of a 16-byte buffer, as the exe wrote or read them.
+    pub fn words4(b: &[u8]) -> [u32; 4] {
+        std::array::from_fn(|i| u32::from_le_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]]))
+    }
+
+    /// Whether `bits` is a single-precision NaN.
+    pub fn is_nan(bits: u32) -> bool {
+        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0
+    }
+
+    /// Whether `bits` is a signalling NaN: a NaN whose top mantissa bit is clear.
+    pub fn is_snan(bits: u32) -> bool {
+        is_nan(bits) && bits & 0x0040_0000 == 0
+    }
+
+    /// The signalling-NaN rule (BRIEF_LANE.md, "Signalling NaNs"). The harness's emulator keeps a signalling NaN's bits
+    /// through `fld m32` / `fld m64`, where a real x87 (the processor the port follows, with the invalid exception masked)
+    /// quiets them at the load. So on a row whose float input is a signalling NaN, every NaN float output is given its top
+    /// mantissa bit on both sides before the comparison. Every other row is compared bit for bit, and the rows are kept.
+    pub fn quiet_snan_row(inputs: &[u32], outputs: &mut [u32], port: &mut [u32]) -> bool {
+        if !inputs.iter().any(|&b| is_snan(b)) {
+            return false;
+        }
+        for w in outputs.iter_mut().chain(port.iter_mut()) {
+            if is_nan(*w) {
+                *w |= 0x0040_0000;
+            }
+        }
+        true
+    }
 }
 
 use mercs2_core::timestep::FrameRate;
@@ -149,4 +180,38 @@ fn fn_004f53b0_preset() {
         assert_eq!(out[0x2D] != 0, f.no_wait, "case {} [0x1751899]", c.index);
         assert_eq!(out[0x2E] != 0, f.strict, "case {} [0x175189A]", c.index);
     }
+}
+
+/// `0x435030`, the normalise the SceneObject rotation read ends in (`FUN_00434F80` converts the i16s; this is the rest):
+/// the four floats come in `edi` (x, y, z, w) and the 16 bytes out at `esi`. `s` is the sum of the squares; under
+/// `[0xB977F8]` the result is (0, 0, 0, 1), otherwise each component times `1/sqrt(s)` at 53-bit precision. The port's
+/// `unit_quaternion` is that body. The cases include signalling-NaN inputs, so the NaN rule (`quiet_snan_row`) applies
+/// to those rows; `snan_rows` counts them, and the rows without one compare bit for bit.
+///
+/// OPEN: ten rows have an infinite input and no NaN input. There `s` is infinite, `1/sqrt(s)` is 0 and `inf * 0` is the NaN.
+/// The x87 gives its indefinite NaN, `0xFFC00000`; the port runs on arm64 (the host of this tree), whose default NaN is
+/// `0x7FC00000`. Only the sign bit differs. The rule for signalling NaNs does not cover it, and the port is not changed to
+/// match. The test stays strict and fails on those rows until main decides how invalid-operation NaNs are compared.
+#[test]
+fn fn_00435030_unit_quaternion() {
+    use mercs2_core::hibernation::unit_quaternion;
+    let v = support::load(include_str!("fn_vectors/00435030.vec"), "0x00435030");
+    let (ok, other) = support::returned(&v);
+    assert_eq!((ok.len(), other), (271, 0));
+    let mut snan_rows = 0;
+    let mut differ = Vec::new();
+    for c in ok {
+        let inputs = support::words4(&c.inputs[0]);
+        let mut want = support::words4(&c.outputs[0]);
+        let q = inputs.map(f32::from_bits);
+        let mut got = unit_quaternion(q).map(f32::to_bits);
+        if support::quiet_snan_row(&inputs, &mut want, &mut got) {
+            snan_rows += 1;
+        }
+        if got != want {
+            differ.push(format!("case {} input {inputs:08X?} port {got:08X?} exe {want:08X?}", c.index));
+        }
+    }
+    assert!(snan_rows > 0, "the cases hold signalling-NaN inputs, so the rule is exercised");
+    assert!(differ.is_empty(), "{} rows differ:\n{}", differ.len(), differ.join("\n"));
 }
