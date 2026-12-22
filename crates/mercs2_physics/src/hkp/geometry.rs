@@ -3358,4 +3358,37 @@ mod fn_vectors {
             assert_eq!(u8::from(less_xyz(&a, &b)), c.outputs[0][0], "case {}", c.index);
         }
     }
+
+    /// `FUN_00939410(rec)` (vertex order only). Spec `tests/fn_vectors/00939410.yaml`: rec holds three edge pointers at
+    /// +16, +20, +24; each points at a record whose u16 at +0 is the vertex. The exe swaps the pointers in rec; the port's
+    /// [`order3`] orders the three vertices. This test checks that, after the call, the three pointers are a permutation
+    /// of the input ones, rec's other bytes are unchanged, and the vertices they now point at equal `order3` of the inputs.
+    /// The pointer identities are not what the port keeps (its [`Face`] holds the vertices), so the function is partial.
+    #[test]
+    fn fn_00939410_order3_vertices() {
+        const VEC: &str = include_str!("../../tests/fn_vectors/00939410.vec");
+        let v = Vectors::parse(VEC).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00939410"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert!(!v.cases.is_empty());
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let rec_in = &c.inputs[0];
+            let ptrs_in = [word(rec_in, 16), word(rec_in, 20), word(rec_in, 24)];
+            let vals_in = [1, 2, 3].map(|i| u16::from_le_bytes([c.inputs[i][0], c.inputs[i][1]]));
+            let rec_out = &c.outputs[0];
+            assert_eq!(&rec_out[..16], &rec_in[..16], "case {}: rec's words before the pointers", c.index);
+            let ptrs_out = [word(rec_out, 16), word(rec_out, 20), word(rec_out, 24)];
+            let mut seen = [false; 3];
+            let mut exe_vals = [0u16; 3];
+            for (slot, p) in ptrs_out.iter().enumerate() {
+                let k = ptrs_in.iter().position(|q| q == p).unwrap_or_else(|| panic!("case {}: pointer not an input", c.index));
+                assert!(!seen[k], "case {}: a pointer twice", c.index);
+                seen[k] = true;
+                exe_vals[slot] = vals_in[k];
+            }
+            let port = order3(vals_in);
+            assert_eq!(port, exe_vals, "case {}", c.index);
+        }
+    }
 }
