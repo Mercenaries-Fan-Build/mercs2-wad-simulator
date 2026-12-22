@@ -53,18 +53,26 @@ mod support {
         }
     }
 
+    /// The NaN an invalid operation gives (infinity minus infinity, zero times infinity): `0xFFC00000` on any x86
+    /// processor, x87 and SSE alike, and `0x7FC00000` on the arm64 machine the tests run on, for the same Rust (main,
+    /// 2026-12-22). The port is not changed for it. The pair is exact: the exe's `0xFFC00000` against the port's
+    /// `0x7FC00000`, in that order, and nothing else.
+    pub fn invalid_operation_pair(exe: u32, rust: u32) -> bool {
+        exe == 0xFFC0_0000 && rust == 0x7FC0_0000
+    }
+
     /// Compare one float output bit for bit. On a signalling-NaN row (see [`snan_row`]) both NaN sides are quieted
-    /// first, and every other value still compares exactly.
+    /// first. Every other value compares exactly, except the one exe/port pair of [`invalid_operation_pair`].
     pub fn same_f32(what: &str, exe: u32, rust: u32, snan: bool) {
         if snan {
             assert_eq!(quieted(exe), quieted(rust), "{what} (a signalling-NaN row: both NaN sides quieted)");
-        } else {
+        } else if !invalid_operation_pair(exe, rust) {
             assert_eq!(exe, rust, "{what}");
         }
     }
 }
 
-use mercs2_anim::graph::{BoneTable, GlobalSrt, Sampler, Track, WEIGHT_EPSILON};
+use mercs2_anim::graph::{draw_playback_rate, BoneTable, GlobalSrt, Sampler, SamplerClip, Track, WEIGHT_EPSILON};
 use mercs2_anim::pose::quat_angle;
 use mercs2_formats::fn_vectors::End;
 use support::{all_returned, f32_at, load, same_f32, snan_row, word};
@@ -75,6 +83,8 @@ const FN_738360: &str = include_str!("fn_vectors/00738360.vec");
 const FN_7383C0: &str = include_str!("fn_vectors/007383c0.vec");
 const FN_41F090: &str = include_str!("fn_vectors/0041f090.vec");
 const FN_744390: &str = include_str!("fn_vectors/00744390.vec");
+const FN_745600: &str = include_str!("fn_vectors/00745600.vec");
+const FN_743950: &str = include_str!("fn_vectors/00743950.vec");
 
 /// `0x744460` (the GlobalSRT node init entry, with its jump into the body at `0x744479`): the node's bone, yaw, lean,
 /// offset, saved transform and counter after the call, against the port's `GlobalSrt::init`. Covers every write of the
@@ -238,6 +248,70 @@ fn fn_744390_ctor_transform_fields() {
             same_f32(&format!("{what}: saved rotation {i}"), word(out, off), fresh.saved_rotation[i].to_bits(), false);
         }
     }
+}
+
+/// `0x745600` (`Sampler::SetTime` in local units): `time = rate * x`, clamped to the clip's duration. The exe reads the
+/// duration through the asset (`+0x28`) and its clip object (`asset +0x1C`, duration `+0x0C`); the port's `clip` is that
+/// clip, so the test builds the `SamplerClip` from the clip object's duration. A NaN on either side is not clamped
+/// (`COMISS` then `JBE`), as the port's `>` comparison gives.
+#[test]
+fn fn_745600_set_local_time() {
+    let v = load(FN_745600, "0x00745600");
+    all_returned(&v.cases);
+    for case in &v.cases {
+        let self_in = &case.inputs[0];
+        let x_in = word(&case.inputs[1], 0);
+        let clip_obj = &case.inputs[3];
+        let snan = snan_row(&[word(self_in, 48), word(self_in, 52), word(self_in, 56), x_in, word(clip_obj, 12)]);
+        let mut s = Sampler::new();
+        s.clip = Some(SamplerClip {
+            hash: 0,
+            duration: f32_at(clip_obj, 12),
+            root_speed: 0.0,
+            events: Vec::new(),
+            track_bones: Vec::new(),
+        });
+        s.time = f32_at(self_in, 48);
+        s.rate = f32_at(self_in, 52);
+        s.inv_rate = f32_at(self_in, 56);
+        s.set_local_time(f32::from_bits(x_in)).expect("a sampler with a clip");
+        let out = &case.outputs[0];
+        let what = format!("case {}", case.index);
+        same_f32(&format!("{what}: the time (+0x30)"), word(out, 48), s.time.to_bits(), snan);
+        same_f32(&format!("{what}: the rate (+0x34) is not written"), word(out, 52), s.rate.to_bits(), snan);
+    }
+}
+
+/// `0x743950` (`FUN_00743950`, the playback rate draw): `min` when the range is a point (`min == max`, ordered), else
+/// `min + (max - min) * (perm[(guid ^ clip) & 7] * (1/7))`, in single precision, the order the exe's MULSS/ADDSS chain
+/// uses. The eight table entries are each reached (cases `guid` 0..7), as are the point case and the NaN and reversed
+/// ranges that take the body. The exe's `[0x00BEABFC]` is `1/7` (`0x3E124925`, the port's `RATE_STEP`).
+#[test]
+fn fn_743950_draw_playback_rate() {
+    let v = load(FN_743950, "0x00743950");
+    all_returned(&v.cases);
+    let (mut point, mut body) = (0usize, 0usize);
+    let mut perm_reached = [false; 8];
+    for case in &v.cases {
+        let guid = word(&case.inputs[0], 0);
+        let clip = word(&case.inputs[1], 0);
+        let min_bits = word(&case.inputs[2], 0);
+        let max_bits = word(&case.inputs[3], 0);
+        let what = format!("case {}", case.index);
+        assert_eq!(word(&case.outputs[1], 0), 0x3E12_4925, "{what}: [0x00BEABFC] is 1/7");
+        let (min, max) = (f32::from_bits(min_bits), f32::from_bits(max_bits));
+        if min == max {
+            point += 1;
+        } else {
+            body += 1;
+            perm_reached[((guid ^ clip) & 7) as usize] = true;
+        }
+        let snan = snan_row(&[min_bits, max_bits]);
+        let rust = draw_playback_rate(guid, clip, min, max);
+        same_f32(&what, word(&case.outputs[0], 0), rust.to_bits(), snan);
+    }
+    assert!(point >= 1 && body >= 1, "the cases reach the point and the body: point {point}, body {body}");
+    assert!(perm_reached.iter().all(|&r| r), "every table entry is reached: {perm_reached:?}");
 }
 
 /// `0x7383C0` (`Track::FadeOut`): the progress `+0x08`, eased weight `+0x10` (instant only), rate `+0x0C` and flag byte
