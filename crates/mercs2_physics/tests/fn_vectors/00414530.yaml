@@ -1,0 +1,38 @@
+# 0x00414530 game_ray_record (PC v1.0). cdecl, pops 0. Stack arguments: [ebp+8] = arg0 = the record s0 (EBX),
+# [ebp+0x18] = arg4 = the hit s4 (ESI). Arguments 1..3 are read by no path of this function (they are placeholders: the
+# tail jump 0x414553 passes the stack on, so the layout is kept).
+#
+#   55 8B EC 83 E4 F0 83 EC 14     frame, esp aligned to 16, esp -= 0x14
+#   53                 push ebx
+#   8B 5D 08           mov ebx,[ebp+8]      ; ebx = s0 (the record)
+#   56                 push esi
+#   8B 75 18           mov esi,[ebp+0x18]   ; esi = s4 (the hit)
+#   8B 46 50           mov eax,[esi+0x50]   ; eax = the hit's root collidable
+#   85 C0              test eax,eax
+#   57                 push edi
+#   0F 84 AD 00 00 00  jz 0x4145FA          ; root == 0: the no-hit arm
+#   ... (root != 0: movsx ecx,[eax+0x10]; add ecx,eax; jmp 0x4B6C17 (the record builder, tail call; not specced))
+#   0x4145FA: 8B C3          mov eax,ebx
+#             E8 AF 29 00 00 call 0x416FB0   ; reset the record (0x2C..0x30 bytes) to the no-hit values
+#             5F pop edi ; 5E pop esi ; 32 C0 xor al,al   ; return 0 (no hit)
+#             5B pop ebx ; 8B E5 mov esp,ebp ; 5D pop ebp ; C3 ret
+#
+# Branches: root == 0 (the JZ at 0x414547 taken) is reached by every case below (the root is fixed at 0 by min/max).
+# The root != 0 arm (the fall-through at 0x41454D..0x414553) tail-jumps into 0x4B6C17, which reads the root's shape and
+# the hit's keys: NOT covered here, so this spec tests the no-hit arm only (the row is tested-part).
+#
+# Captured: eax (the return: AL = 0 means no hit) and out:s0 (the record after the call to 0x416FB0).
+function: 0x00414530
+name: fn_00414530
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: s0, kind: out, size: 0x30}
+  - {name: s1, kind: int, min: 0, max: 0, default: 0}
+  - {name: s2, kind: int, min: 0, max: 0, default: 0}
+  - {name: s3, kind: int, min: 0, max: 0, default: 0}
+  - {name: s4, kind: in, size: 0x160, fields: [{name: root, offset: 0x50, kind: int, min: 0, max: 0, default: 0}]}
+capture: [eax, "out:s0"]
+cases:
+  - {}
+generate: {seed: 1, count: 8, edges: false}
