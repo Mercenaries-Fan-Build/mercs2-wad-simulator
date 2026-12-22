@@ -1,0 +1,27 @@
+name: network manager lobby result, 0x6CBAA0 (Session::lobby_result)
+function: 0x006cbaa0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = manager + 0x18 (this), one stack word `p` = a pointer to a record whose first dword is the kind (ret 4), [0xDFBD77] byte.
+# When [0xDFBD77] != 0: the byte this+0xDA4C (manager +0xDA64) = 1, esi = 0, edi = 1 for a kind of 5 or 6 and 2 otherwise (both
+#   registers saved and restored), and 0x615580 is called (cdecl, no stack word).
+# Branches: [0xDFBD77] 0 and not; kind 5, 6 and other.
+stubs:
+  - {name: result, convention: cdecl, args: [{name: s, reg: esi}, {name: e, reg: edi}], returns: 0, at: 0x00615580}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF240, max: 0x014CF240, default: 0x014CF240}
+  - {name: p, kind: in, size: 0x10, fields: [{name: kind, offset: 0, kind: int, min: 0, max: 8, edges: bounded, default: 5}]}
+  - {name: g_host, kind: global, address: 0x00DFBD77, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 2, edges: bounded, default: 1}]}
+  - {name: g_da64, kind: global, address: 0x014DCC8C, size: 1, fill: 0xAA}
+capture: ["mem:0x014DCC8C:1", calls]
+cases:
+  - {}
+  - {g_host: {v: 0}}
+  - {g_host: {v: 2}}
+  - {p: {kind: 5}}
+  - {p: {kind: 6}}
+  - {p: {kind: 4}}
+  - {p: {kind: 7}}
+  - {p: {kind: 0}}
+generate: {seed: 522, count: 12, edges: true}
