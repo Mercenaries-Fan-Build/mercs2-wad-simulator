@@ -57,7 +57,9 @@ use mercs2_anim::graph::{Blend, Sampler, SamplerClip, Track};
 use support::{all_returned, c_string, calls, floats, load, word};
 
 const FN_738630: &str = include_str!("fn_vectors/00738630.vec");
+const FN_738630_NULL: &str = include_str!("fn_vectors/00738630_null.vec");
 const FN_738660: &str = include_str!("fn_vectors/00738660.vec");
+const FN_738660_ROUND: &str = include_str!("fn_vectors/00738660_round.vec");
 const FN_7457D0: &str = include_str!("fn_vectors/007457d0.vec");
 const FN_745570: &str = include_str!("fn_vectors/00745570.vec");
 const FN_738320: &str = include_str!("fn_vectors/00738320.vec");
@@ -169,6 +171,20 @@ fn fn_00738630_blend_describe() {
     }
 }
 
+/// `0x738630` with the name pointer at `+0x70` null (`00738630_null.yaml`): the runtime prints `(null)`, a blend with no name does too.
+#[test]
+fn fn_00738630_blend_describe_null_name() {
+    let v = load(FN_738630_NULL, "0x00738630");
+    assert_eq!(v.cases.len(), 2, "the spec's two cases");
+    all_returned(&v.cases);
+    for c in &v.cases {
+        assert_eq!(word(&c.inputs[0], 0x70), 0, "case {}: the name pointer is null", c.index);
+        let blend = Blend::new(usize::from(c.inputs[0][0x6C]), 0);
+        assert_eq!(word(&c.outputs[0], 0), 0x0198_E0E8, "case {}: eax is the text buffer", c.index);
+        assert_eq!(blend.describe(), c_string(&c.outputs[1]), "case {}: the text", c.index);
+    }
+}
+
 /// `0x738660` (`Blend::describe_track`) against the exe's `sprintf("Track weight=%.3f")` from the dump's msvcr80, on the weight
 /// and eased weight over the float edge values and seeded values, active index 0 and 1.
 #[test]
@@ -176,7 +192,22 @@ fn fn_00738660_track_describe() {
     let v = load(FN_738660, "0x00738660");
     all_returned(&v.cases);
     assert_eq!(v.cases.len(), 90, "the spec's cases");
-    for c in &v.cases {
+    compare_track_describe(&v.cases);
+}
+
+/// `0x738660` on the cases where the C runtime's `%.3f` and Rust's `{:.3}` differ (`00738660_round.yaml`): exact ties at the
+/// fourth decimal, values either side of 0.0005 and 0.9995, tiny values, a carry into a new digit, and magnitudes past the
+/// runtime's 17 digits.
+#[test]
+fn fn_00738660_track_describe_round() {
+    let v = load(FN_738660_ROUND, "0x00738660");
+    all_returned(&v.cases);
+    assert_eq!(v.cases.len(), 54, "the spec's cases");
+    compare_track_describe(&v.cases);
+}
+
+fn compare_track_describe(cases: &[mercs2_formats::fn_vectors::Case]) {
+    for c in cases {
         // Inputs: this (0x40), index, track0 (0x24), track1 (0x24), text (0x80). Outputs: eax, text.
         let index = word(&c.inputs[1], 0) as usize;
         let track = |b: &[u8]| {
@@ -236,6 +267,8 @@ fn fn_00745570_sampler_ctor_fields() {
         // The node header the type has no field for, as the exe writes it (documented here, not compared with the port).
         assert_eq!(at(0x00), 0x00BD_34B0, "case {}: the vtable word", c.index);
         assert_eq!((out[0x04], u16::from_le_bytes([out[0x08], out[0x09]])), (5, 0x0B), "case {}: type byte and word", c.index);
+        assert_eq!(out[0x1C], node_in[0x1C] & 0x80, "case {}: byte +0x1C masked with 0x80", c.index);
+        assert_eq!(at(0x24), word(&c.inputs[1], 0), "case {}: the owner word", c.index);
         assert_eq!(sampler.time.to_bits(), at(0x30), "case {}: time", c.index);
         assert_eq!(sampler.rate.to_bits(), at(0x34), "case {}: rate", c.index);
         assert_eq!(sampler.inv_rate.to_bits(), at(0x38), "case {}: inverse rate", c.index);
