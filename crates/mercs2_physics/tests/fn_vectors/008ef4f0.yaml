@@ -1,0 +1,28 @@
+# 0x008EF4F0: for each of the n pointers in the array arr (n = the second stack argument), writes 1 to the dword at
+# record+0x30 and 0 to the dword at record+0x40 (the entity's boundingVolumeData record, EntityAabb::invalidate). Reads
+# arr[0..n] as pointers: 0x8EF4F0 at entry: MOV EDX,[ESP+8] (n); MOV ESI,[ESP+4] (arr); loop ECX=0..n:
+# EAX=[ESI+ECX*4]; [EAX+0x30]=1; [EAX+0x40]=0. Other bytes of a record are not written.
+# Branches: n <= 0 leaves at once (JLE 0x8EF51B: case n=0); n > 0 runs the loop (cases n=1, n=2, n=4 and the generated ones).
+# The records are inout arguments, so their starting bytes are inputs of each case and their end bytes are the outputs.
+# The records are the second to fifth buffers after n on the stack; the function reads only arr and n.
+function: 0x008ef4f0
+name: fn_008ef4f0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: arr, kind: in, size: 16, fields: [{name: p0, offset: 0, kind: ptr, to: r0}, {name: p1, offset: 4, kind: ptr, to: r1}, {name: p2, offset: 8, kind: ptr, to: r2}, {name: p3, offset: 12, kind: ptr, to: r3}]}
+  - {name: n, kind: int, min: 0, max: 4, default: 0}
+  - {name: r0, kind: inout, size: 0x50, fields: [{name: w30, offset: 0x30, kind: int, min: -16, max: 16, default: 0}, {name: w34, offset: 0x34, kind: int, min: -16, max: 16, default: 0}, {name: w38, offset: 0x38, kind: int, min: -16, max: 16, default: 0}, {name: w3c, offset: 0x3C, kind: int, min: -16, max: 16, default: 0}, {name: w40, offset: 0x40, kind: int, min: -16, max: 16, default: 0}, {name: w44, offset: 0x44, kind: int, min: -16, max: 16, default: 0}, {name: w48, offset: 0x48, kind: int, min: -16, max: 16, default: 0}, {name: w4c, offset: 0x4C, kind: int, min: -16, max: 16, default: 0}]}
+  - {name: r1, kind: inout, size: 0x50, fields: [{name: w30, offset: 0x30, kind: int, min: -16, max: 16, default: 0}, {name: w34, offset: 0x34, kind: int, min: -16, max: 16, default: 0}, {name: w38, offset: 0x38, kind: int, min: -16, max: 16, default: 0}, {name: w3c, offset: 0x3C, kind: int, min: -16, max: 16, default: 0}, {name: w40, offset: 0x40, kind: int, min: -16, max: 16, default: 0}, {name: w44, offset: 0x44, kind: int, min: -16, max: 16, default: 0}, {name: w48, offset: 0x48, kind: int, min: -16, max: 16, default: 0}, {name: w4c, offset: 0x4C, kind: int, min: -16, max: 16, default: 0}]}
+  - {name: r2, kind: inout, size: 0x50, fields: [{name: w30, offset: 0x30, kind: int, min: -16, max: 16, default: 0}, {name: w34, offset: 0x34, kind: int, min: -16, max: 16, default: 0}, {name: w38, offset: 0x38, kind: int, min: -16, max: 16, default: 0}, {name: w3c, offset: 0x3C, kind: int, min: -16, max: 16, default: 0}, {name: w40, offset: 0x40, kind: int, min: -16, max: 16, default: 0}, {name: w44, offset: 0x44, kind: int, min: -16, max: 16, default: 0}, {name: w48, offset: 0x48, kind: int, min: -16, max: 16, default: 0}, {name: w4c, offset: 0x4C, kind: int, min: -16, max: 16, default: 0}]}
+  - {name: r3, kind: inout, size: 0x50, fields: [{name: w30, offset: 0x30, kind: int, min: -16, max: 16, default: 0}, {name: w34, offset: 0x34, kind: int, min: -16, max: 16, default: 0}, {name: w38, offset: 0x38, kind: int, min: -16, max: 16, default: 0}, {name: w3c, offset: 0x3C, kind: int, min: -16, max: 16, default: 0}, {name: w40, offset: 0x40, kind: int, min: -16, max: 16, default: 0}, {name: w44, offset: 0x44, kind: int, min: -16, max: 16, default: 0}, {name: w48, offset: 0x48, kind: int, min: -16, max: 16, default: 0}, {name: w4c, offset: 0x4C, kind: int, min: -16, max: 16, default: 0}]}
+capture: ["out:r0", "out:r1", "out:r2", "out:r3"]
+# n is limited to 0..4 (the array's four pointers): with n = 0x7FFFFFFF the exe loop reads past arr and faults
+# (two such rows, checked in the handover); those inputs are outside the function's contract, so the spec leaves
+# edge values out of n.
+cases:
+  - {n: 0}
+  - {n: 1}
+  - {n: 2}
+  - {n: 4}
+generate: {seed: 1, count: 40, edges: false}
