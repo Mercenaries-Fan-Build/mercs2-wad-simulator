@@ -1,0 +1,21 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x004b0b60
+# name: fn_004b0b60
+# spec_sha256: 5526f9fd355a348476687cb213c9a78068dcfb10d89b672d0213728daa91d1f7
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: 
+# captures: eax,mem:0x0C000000:0x60,calls
+# cases: 1
+# imports: 0x0084ac20=bump-alloc
+# stub: 0 arr at=0x00401860 args=ptr:word,size:word,count:word,ctor:word
+# stub_args: 0 arr unchecked the exe's code at 0x00401860 does not settle it: an indirect jump at 0x00401879: where it goes is not in the code
+# via: 0 | block 0x0C000000+384
+# via: 0 | bump@0x0084AC20x1
+# via: 0 | stub arrx1
+0	returned	-	-	0000000c,00000000000000000000803f0000803f000000000000000000000000000000000000803f000000000000000000000000000000000000803f000000000000000000000000000000000000803f000000000000000000000000000000000000803f,0100000000000000030c4b006000000c1c0000000a00000000b54000
