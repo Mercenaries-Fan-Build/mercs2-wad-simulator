@@ -1646,3 +1646,57 @@ mod fn_vectors_p2_physics_5 {
         }
     }
 }
+
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// The image the vectors were recorded from (`game-files/canonical/dumps/mercs2_unpacked.exe`).
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// `0x92FB40` (x_overlap_bits, `Broadphase::x_overlap_bits`), tested-part: the exe's no-marker path. The exe's bitfield
+    /// (the 16-byte block the spec gives, zeroed first) is compared with the port's bits for nodes 0..6 and with zero for
+    /// the rest of the block; every returned row is compared. The exe's marker branch (this +0xD0 != 0, which the spec
+    /// does not run; no port item) is not compared. The node is the port's node 1, whose X endpoint indices are the
+    /// node's min and max; the endpoint array is the spec's eight entries (value at +0, node at +2).
+    #[test]
+    fn fn_0092fb40_x_overlap_bits() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/92fb40.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0092fb40"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len()), (42, 42), "every row returns");
+        let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().expect("four bytes"));
+        let (mut with_bits, mut without_bits) = (0, 0);
+        for c in ok {
+            // The inputs in declaration order: this, count, min_value, node, excluded, bits (the out buffer), endpoints.
+            assert_eq!(c.inputs.len(), 7, "case {}: the spec's seven arguments", c.index);
+            let (node, endpoints) = (&c.inputs[3], &c.inputs[6]);
+            assert_eq!(word(&c.inputs[1], 0), 6, "case {}: the count the exe was run with", c.index);
+            let node_word = word(node, 8);
+            let (min, max) = ((node_word & 0xFFFF) as u16, (node_word >> 16) as u16);
+            let mut index = [0u16; 6];
+            index[MIN_X] = min;
+            index[MAX_X] = max;
+            let nodes: Vec<Node<u32>> = (0..6).map(|i| Node { index: if i == 1 { index } else { [0; 6] }, handle: None }).collect();
+            let entries: Vec<Endpoint> = (0..8).map(|k| Endpoint { value: word(endpoints, 4 * k) as u16, node: (word(endpoints, 4 * k) >> 16) as u16 }).collect();
+            let bp = Broadphase::<u32>::from_parts([[0; 4]; 8], nodes, [entries, Vec::new(), Vec::new()]);
+            let port = bp.x_overlap_bits(1);
+            let out = &c.outputs[0];
+            let mut any = false;
+            for i in 0..128 {
+                let exe_bit = (word(out, 4 * (i / 32)) >> (i % 32)) & 1 == 1;
+                let port_bit = port.get(i).copied().unwrap_or(false);
+                assert_eq!(port_bit, exe_bit, "case {}: the bit of node {i} (min {min}, max {max})", c.index);
+                any |= exe_bit;
+            }
+            if any {
+                with_bits += 1;
+            } else {
+                without_bits += 1;
+            }
+        }
+        assert!(with_bits > 0 && without_bits > 0, "rows with set bits ({with_bits}) and without ({without_bits}) both occur");
+    }
+}
