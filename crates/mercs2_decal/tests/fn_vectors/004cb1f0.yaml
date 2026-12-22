@@ -1,0 +1,44 @@
+# 0x4CB1F0: an ASET type class's find-by-key method (vtable 0xBB0E74 + 0x2C = 0xBB0EA0), `ret 4`, 86 bytes.
+# Registers/stack: ECX = this (the type class object), [esp+4] = a descriptor pointer {+0 key, +4 type hash}.
+# Reads: [desc+4] (type), [desc] (key), [this] (the vtable, 0xBB0E74), [vtable+4] = 0x4CB1B0 (GetTypeHash, called through
+# `call edx` at 0x4CB204: answers 0x3B0AABF8), then 0x8242B0 (the shared key probe, run as the exe has it) over the key array
+# at this+0x100C with size 0x400 (0x4CB20C..0x4CB217): a slot, or -1.
+#   type != GetTypeHash()  -> EAX = 0                                    (0x4CB208 taken, 0x4CB23F)
+#   slot  >= 0             -> EAX = [this + 0xC + 4*slot]                (0x4CB228)
+#   slot  <  0             -> EAX = [this + 8]                           (0x4CB223, the default entry)
+#   EAX == 0               -> returns 0                                  (0x4CB230 taken)
+#   EAX != 0               -> word [EAX+0x16] |= 0x4000, returns EAX     (0x4CB232)
+# Writes: only that word. Stack pop 4 (`ret 4`). Compared: EAX and the three resources' bytes (the `res` buffer).
+# The table: this+0x08 = the default entry; entries at this+0xC+4*i, keys at this+0x100C+4*i (0x400 of each);
+# this+0x200C holds a pointer to res[0] (not read by the exe; the test takes the resource index of EAX from it).
+#   slot 5 : key 0x405 -> res0           (a hit on the key's home slot)
+#   slot 6 : key 0x005 -> res1           (home slot 5 holds another key: the probe steps on to slot 6)
+#   slot 10: key 0x00A -> null entry     (a key whose entry is null: EAX = 0, no OR)
+#   slot 0x3FF: key 0x3FF -> res2        (home slot is the last)
+#   slot 0 : key 0x7FF -> res1 (shared)  (home slot 0x3FF holds another key: the probe wraps to slot 0)
+#   default entry: res3 (spec 004cb1f0.yaml) / null (spec 004cb1f0_nodefault.yaml).
+# Flags of the resources start as 0x1918 (res0, res3), 0x0000 (res1), 0x4000 (res2: already resident).
+# Cases reach: type mismatch (two), key found at its home slot, key found after a step, after the wrap, key not found (0 and
+# an absent key) -> default, a found key with a null entry.
+# Thread: not read to a thread (INFERRED: the loading thread); no x87 or SSE arithmetic.
+function: 0x004cb1f0
+name: ASET type class find by key (FUN_004CB1F0)
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - {name: desc, kind: in, size: 8}
+  - {name: this, kind: in, size: 0x2010, reg: ecx, fields: [{name: vt, offset: 0, kind: int, default: 0xBB0E74}, {name: dflt, offset: 8, kind: ptr, to: res, at: 0xF0}, {name: e0, offset: 0xC, kind: ptr, to: res, at: 0x50}, {name: e5, offset: 0x20, kind: ptr, to: res, at: 0}, {name: e6, offset: 0x24, kind: ptr, to: res, at: 0x50}, {name: e3ff, offset: 0x1008, kind: ptr, to: res, at: 0xA0}, {name: k0, offset: 0x100C, kind: int, default: 0x7FF}, {name: k5, offset: 0x1020, kind: int, default: 0x405}, {name: k6, offset: 0x1024, kind: int, default: 5}, {name: k10, offset: 0x1034, kind: int, default: 10}, {name: k3ff, offset: 0x2008, kind: int, default: 0x3FF}, {name: anchor, offset: 0x200C, kind: ptr, to: res, at: 0}]}
+  - {name: res, kind: inout, size: 0x140, fields: [{name: f0, offset: 0x16, kind: u16, default: 0x1918}, {name: f1, offset: 0x66, kind: u16, default: 0}, {name: f2, offset: 0xB6, kind: u16, default: 0x4000}, {name: f3, offset: 0x106, kind: u16, default: 0x1918}]}
+capture: [eax, "out:res"]
+cases:
+  - {desc: "05040000f8ab0a3b"}
+  - {desc: "05000000f8ab0a3b"}
+  - {desc: "00000000f8ab0a3b"}
+  - {desc: "ff030000f8ab0a3b"}
+  - {desc: "ff070000f8ab0a3b"}
+  - {desc: "0a000000f8ab0a3b"}
+  - {desc: "20000000f8ab0a3b"}
+  - {desc: "0504000000000000"}
+  - {desc: "05040000f9ab0a3b"}
+  - {desc: "05000000f8ab0a3b"}
