@@ -1,0 +1,136 @@
+# FUN_006B2140 (the motion swap of setMotionType, cdecl, ESI = the entity, four stack arguments (type, new_dynamic, old_dynamic,
+# world), the caller pops) with the world 0. The port's item is `RigidBody::swap_motion` (entity.rs); tested by `fn_vectors_world_ops`
+# in entity.rs.
+# Args: ESI = E; [esp+4] = T (the new motion type, the dword compared with 7 at 0x6B2159 and used as a byte); [esp+8] = new_dynamic
+# (byte: 0 when T is 6 or 7); [esp+0xC] = old_dynamic (byte); [esp+0x10] = W, the world (0 here: the body is in no world).
+# Reads: E+0xD0 (the motion, 0x120 bytes: vtable, type byte +0xD8, counter +0xD9, the motion state from +0xE0, translation +0x110,
+#   rot1 +0x150, com1.w +0x13C, velocities +0x1A0/+0x1B0), E+0x1E8 (the saved motion) and E+0x1EC (its quality), E+0x2A (quality),
+#   E+0x54 (the child-AABB array 0x8DD7D0 frees).
+# Writes: with new_dynamic 0 the motion at E+0xD0 is rebuilt in place by the fixed (T 7, 0x8EF470) or keyframed (0x8F4740)
+#   constructor and the old motion's state copied over (0x6B2590; a keyframed one also the velocities, 0x8DF680; +0x09 from the old);
+#   an old_dynamic body saves the old motion in a new 0x120-byte block (0x88CB70, the bump allocator's first block at 0x0C000000)
+#   with E+0x1E8 pointing at it and E+0x1EC the old E+0x2A; E+0x2A becomes (T != 7) + 1; E+0x90 = 0. With new_dynamic 1 and
+#   old_dynamic 0 the saved motion is copied over E+0xD0..+0x1EF, E+0x2A = E+0x1EC, and the saved block is released.
+# Cases (explicit): dynamic 4 -> 7, 2 -> 7, 4 -> 6, 6 -> 7, 7 -> 6 (both static: the saved motion stays), 7 -> 4 (restore, the saved
+#   motion is a box).
+# The dynamic-to-dynamic path (new_dynamic 1, old_dynamic 1) and a body that has stepped (com1.w != 0 with T 7: the keyframed step
+#   0x8978E0) are not cases here: the port logs `[unported]` for them.
+function: 0x006b2140
+name: fn_006b2140
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+libraries: [msvcr80.dll]
+allocator:
+  kind: bump
+  entries:
+    # 0x88CB70 thiscall(this, size, tag), `ret 8` (decompile FUN_0088cb70): the size is the first stack argument.
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    # 0x88CBD0 thiscall(this, ptr, size, tag), frees ptr (decompile FUN_0088cbd0)
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+args:
+  - name: esi
+    kind: inout
+    size: 0x200
+    reg: esi
+    fill: 0
+    fields:
+      - {name: vt, offset: 0xD0, kind: int, min: 0x00B5921C, max: 0x00B5921C, default: 0x00B5921C, edges: none}
+      - {name: type, offset: 0xD8, kind: u8, min: 4, max: 4, default: 4, edges: none}
+      - {name: counter, offset: 0xD9, kind: u8, min: 0, max: 255}
+      - {name: q, offset: 0x2A, kind: u16, min: 3, max: 3, default: 3, edges: none}
+      - {name: inact0, offset: 0xDA, kind: u16, min: 0, max: 65535}
+      - {name: inact1, offset: 0xDC, kind: u16, min: 0, max: 65535}
+      - {name: r0, offset: 0xE0, kind: f32, min: -2, max: 2}
+      - {name: r1, offset: 0xE4, kind: f32, min: -2, max: 2}
+      - {name: r2, offset: 0xE8, kind: f32, min: -2, max: 2}
+      - {name: r4, offset: 0xF0, kind: f32, min: -2, max: 2}
+      - {name: r5, offset: 0xF4, kind: f32, min: -2, max: 2}
+      - {name: r6, offset: 0xF8, kind: f32, min: -2, max: 2}
+      - {name: r8, offset: 0x100, kind: f32, min: -2, max: 2}
+      - {name: r9, offset: 0x104, kind: f32, min: -2, max: 2}
+      - {name: r10, offset: 0x108, kind: f32, min: -2, max: 2}
+      - {name: tx, offset: 0x110, kind: f32, min: -100, max: 100}
+      - {name: ty, offset: 0x114, kind: f32, min: -100, max: 100}
+      - {name: tz, offset: 0x118, kind: f32, min: -100, max: 100}
+      - {name: tw, offset: 0x11C, kind: f32, min: -100, max: 100}
+      - {name: c0x, offset: 0x120, kind: f32, min: -100, max: 100}
+      - {name: c0y, offset: 0x124, kind: f32, min: -100, max: 100}
+      - {name: c0z, offset: 0x128, kind: f32, min: -100, max: 100}
+      - {name: c0w, offset: 0x12C, kind: f32, min: -100, max: 100}
+      - {name: c1x, offset: 0x130, kind: f32, min: -100, max: 100}
+      - {name: c1y, offset: 0x134, kind: f32, min: -100, max: 100}
+      - {name: c1z, offset: 0x138, kind: f32, min: -100, max: 100}
+      - {name: c1w, offset: 0x13C, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: q0x, offset: 0x140, kind: f32, min: -1, max: 1}
+      - {name: q0y, offset: 0x144, kind: f32, min: -1, max: 1}
+      - {name: q0z, offset: 0x148, kind: f32, min: -1, max: 1}
+      - {name: q0w, offset: 0x14C, kind: f32, min: -1, max: 1}
+      - {name: q1x, offset: 0x150, kind: f32, min: -1, max: 1}
+      - {name: q1y, offset: 0x154, kind: f32, min: -1, max: 1}
+      - {name: q1z, offset: 0x158, kind: f32, min: -1, max: 1}
+      - {name: q1w, offset: 0x15C, kind: f32, min: -1, max: 1}
+      - {name: lx, offset: 0x160, kind: f32, min: -10, max: 10}
+      - {name: ly, offset: 0x164, kind: f32, min: -10, max: 10}
+      - {name: lz, offset: 0x168, kind: f32, min: -10, max: 10}
+      - {name: lw, offset: 0x16C, kind: f32, min: -10, max: 10}
+      - {name: d0, offset: 0x170, kind: f32, min: -1, max: 1}
+      - {name: d1, offset: 0x174, kind: f32, min: -1, max: 1}
+      - {name: d2, offset: 0x178, kind: f32, min: -1, max: 1}
+      - {name: d3, offset: 0x17C, kind: f32, min: -1, max: 1}
+      - {name: radius, offset: 0x180, kind: f32, min: 0, max: 10}
+      - {name: ldamp, offset: 0x184, kind: f32, min: 0, max: 1}
+      - {name: adamp, offset: 0x188, kind: f32, min: 0, max: 1}
+      - {name: maxlin, offset: 0x18C, kind: u8, min: 0, max: 255}
+      - {name: maxang, offset: 0x18D, kind: u8, min: 0, max: 255}
+      - {name: cls, offset: 0x18E, kind: u8, min: 0, max: 255}
+      - {name: im0, offset: 0x190, kind: f32, min: 0, max: 5}
+      - {name: im1, offset: 0x194, kind: f32, min: 0, max: 5}
+      - {name: im2, offset: 0x198, kind: f32, min: 0, max: 5}
+      - {name: massinv, offset: 0x19C, kind: f32, min: 0, max: 5}
+      - {name: lv0, offset: 0x1A0, kind: f32, min: -50, max: 50}
+      - {name: lv1, offset: 0x1A4, kind: f32, min: -50, max: 50}
+      - {name: lv2, offset: 0x1A8, kind: f32, min: -50, max: 50}
+      - {name: av0, offset: 0x1B0, kind: f32, min: -50, max: 50}
+      - {name: av1, offset: 0x1B4, kind: f32, min: -50, max: 50}
+      - {name: av2, offset: 0x1B8, kind: f32, min: -50, max: 50}
+      - {name: ref0, offset: 0x1C0, kind: f32, min: -100, max: 100}
+      - {name: ref1, offset: 0x1D0, kind: f32, min: -100, max: 100}
+      - {name: ori0, offset: 0x1E0, kind: int}
+      - {name: ori1, offset: 0x1E4, kind: int}
+      - {name: saved, offset: 0x1E8, kind: ptr, to: saved_block}
+      - {name: sq, offset: 0x1EC, kind: u16, min: 3, max: 3, default: 3, edges: none}
+  - {name: t, kind: int, min: 7, max: 7, default: 7, edges: none}
+  - {name: new_dyn, kind: int, min: 0, max: 0, default: 0, edges: none}
+  - {name: old_dyn, kind: int, min: 1, max: 1, default: 1, edges: none}
+  - {name: w, kind: int, min: 0, max: 0, default: 0, edges: none}
+  - name: saved_block
+    kind: heap
+    size: 0x130
+    fields:
+      - {name: svt, offset: 0, kind: int, min: 0x00B5921C, max: 0x00B5921C, default: 0x00B5921C, edges: none}
+      - {name: ssize, offset: 4, kind: u16, min: 0x120, max: 0x120, default: 0x120, edges: none}
+      - {name: srefs, offset: 6, kind: u16, min: 2, max: 2, default: 2, edges: none}
+      - {name: stype, offset: 8, kind: u8, min: 4, max: 4, default: 4, edges: none}
+      - {name: scounter, offset: 9, kind: u8, min: 0, max: 255}
+      - {name: sq0, offset: 0x10, kind: f32, min: -2, max: 2}
+      - {name: stx, offset: 0x40, kind: f32, min: -100, max: 100}
+      - {name: sq1, offset: 0x80, kind: f32, min: -1, max: 1}
+      - {name: smass, offset: 0xCC, kind: f32, min: 0, max: 5}
+      - {name: slv, offset: 0xD0, kind: f32, min: -50, max: 50}
+capture: [eax, "out:esi", "mem:0x0C000000:288"]
+cases:
+  # 1: dynamic box (4) -> fixed (7): the old motion is saved, E+0x1EC = 3, quality 1.
+  - {esi: {type: 4, q: 3}, t: 7, new_dyn: 0, old_dyn: 1}
+  # 2: dynamic sphere (2) -> fixed.
+  - {esi: {type: 2, q: 2, vt: 0x00B58A4C}, t: 7, new_dyn: 0, old_dyn: 1}
+  # 3: dynamic box -> keyframed (6): velocities copied, quality 2.
+  - {esi: {type: 4, q: 3}, t: 6, new_dyn: 0, old_dyn: 1}
+  # 4: keyframed (6) -> fixed (7): static to static, the saved motion stays.
+  - {esi: {type: 6, q: 2, vt: 0x00B58C04, sq: 3}, t: 7, new_dyn: 0, old_dyn: 0}
+  # 5: fixed (7) -> keyframed (6).
+  - {esi: {type: 7, q: 1, vt: 0x00B592EC, sq: 3}, t: 6, new_dyn: 0, old_dyn: 0}
+  # 6: fixed (7) -> box (4): the saved box motion returns, E+0x2A = E+0x1EC.
+  - {esi: {type: 7, q: 1, vt: 0x00B592EC, sq: 3}, t: 4, new_dyn: 1, old_dyn: 0}
+generate: {seed: 3, count: 60, edges: false}
