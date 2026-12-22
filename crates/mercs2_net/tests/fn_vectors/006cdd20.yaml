@@ -1,0 +1,20 @@
+name: "0x6CDD20 listener scalar deleting destructor"
+function: 0x006cdd20
+convention: thiscall
+fpu_cw: 0x027F
+# Reads ecx (this, non-null) and [esp+4] (flags, bit 0 = delete). Writes [this+0x18] = 0xBB0A94, [this+0x14] = 0xBB11E0,
+# [this] = 0xBB13DC. With bit 0 set calls 0x84ACD0 with esi = this (stubbed). Returns eax = this. ret 4.
+stubs:
+  - {name: free, convention: cdecl, args: [{name: p, reg: esi}], returns: 0, at: 0x0084ACD0}
+args:
+  - {name: self, kind: this, size: 0x1C}
+  - {name: flags, kind: int}
+capture: [this, calls]
+cases:
+  - {flags: 0}
+  - {flags: 1}
+  - {flags: 2}
+  - {flags: 3}
+  - {flags: "0xFFFFFFFE"}
+  - {flags: "0xFFFFFFFF"}
+generate: {seed: 0x6CDD20, count: 4, edges: false}
