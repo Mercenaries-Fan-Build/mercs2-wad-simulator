@@ -57,6 +57,20 @@ mod support {
         }
         true
     }
+
+    /// The NaN an invalid operation gives (BRIEF_LANE.md, "The NaN an invalid operation gives"). An invalid operation (zero
+    /// times infinity, infinity minus infinity, 0/0) gives the indefinite NaN `0xFFC00000` on any x86 processor, x87 and SSE
+    /// alike. The arm64 machine these tests run on gives `0x7FC00000` for the same Rust, so the port's NaN has the other
+    /// sign bit there. Where the exe's word is exactly `0xFFC00000` and the port's exactly `0x7FC00000`, the port's word is
+    /// taken as the exe's, so the two compare equal. Nothing else is loosened: any other NaN payload, and the pair the other
+    /// way round, stays a difference. The port code is not changed for it.
+    pub fn accept_invalid_nan(want: &[u32], got: &mut [u32]) {
+        for (w, g) in want.iter().zip(got.iter_mut()) {
+            if *w == 0xFFC0_0000 && *g == 0x7FC0_0000 {
+                *g = *w;
+            }
+        }
+    }
 }
 
 use mercs2_core::timestep::FrameRate;
@@ -186,12 +200,9 @@ fn fn_004f53b0_preset() {
 /// the four floats come in `edi` (x, y, z, w) and the 16 bytes out at `esi`. `s` is the sum of the squares; under
 /// `[0xB977F8]` the result is (0, 0, 0, 1), otherwise each component times `1/sqrt(s)` at 53-bit precision. The port's
 /// `unit_quaternion` is that body. The cases include signalling-NaN inputs, so the NaN rule (`quiet_snan_row`) applies
-/// to those rows; `snan_rows` counts them, and the rows without one compare bit for bit.
-///
-/// OPEN: ten rows have an infinite input and no NaN input. There `s` is infinite, `1/sqrt(s)` is 0 and `inf * 0` is the NaN.
-/// The x87 gives its indefinite NaN, `0xFFC00000`; the port runs on arm64 (the host of this tree), whose default NaN is
-/// `0x7FC00000`. Only the sign bit differs. The rule for signalling NaNs does not cover it, and the port is not changed to
-/// match. The test stays strict and fails on those rows until main decides how invalid-operation NaNs are compared.
+/// to those rows; `snan_rows` counts them, and the rows without one compare bit for bit. Ten rows have an infinite input
+/// and so `inf * 0` as the NaN: the exe gives the x86 indefinite NaN, and `accept_invalid_nan` takes the port's arm64 NaN
+/// for that exact word.
 #[test]
 fn fn_00435030_unit_quaternion() {
     use mercs2_core::hibernation::unit_quaternion;
@@ -208,6 +219,7 @@ fn fn_00435030_unit_quaternion() {
         if support::quiet_snan_row(&inputs, &mut want, &mut got) {
             snan_rows += 1;
         }
+        support::accept_invalid_nan(&want, &mut got);
         if got != want {
             differ.push(format!("case {} input {inputs:08X?} port {got:08X?} exe {want:08X?}", c.index));
         }
