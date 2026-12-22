@@ -1193,45 +1193,10 @@ pub const CLEAR_BOX_WIDTH: f32 = 0.8;
 pub const CLEAR_BOX_HEIGHT: f32 = 1.5;
 /// The box's centre is this far above the middle of the segment (`DAT_00B9B890`, 1.05, along the frame's own y).
 pub const CLEAR_BOX_LIFT: f32 = 1.05;
-/// `DAT_00DFDB5C`: the second axis `0x825540` turns about when the direction is straight up or down.
-const AIM_UP_VERTICAL: f32 = -1.0;
 /// `DAT_00BAAFA4`: how far along the way `0x57A4E0` takes its first probe point past the look-ahead point.
 pub const REPAIR_PROBE: f32 = 8.0;
 /// `DAT_00BEAA84`: how much farther past the blocked stretch `0x57A4E0` puts the repair's goal.
 pub const REPAIR_EXTRA: f32 = 1.6;
-
-/// `0x825540` (eax = `to`, arguments the output and `from`; `ret 8`): the frame at `from` that looks along `to − from`, as
-/// the D3D row-major 4×4 the exe writes. The direction is the difference over its length (the root `0x401740` at 53 bits,
-/// stored as a float; zero when the root is exactly 0); with its squared length under 1e-4 the frame is the identity, else
-/// row 0 is the normalised (`0x401630`) `(u·z − y·0, x·0 − z·v, y·v − u·x)` for `(u, v)` = `(1, 0)`, or `(0, −1)` when
-/// `x² + z²` is under 1e-4, row 2 the direction and row 1 row 2 × row 0. Row 3 is `from`, the fourth column `(0, 0, 0, 1)`.
-fn aim_matrix(to: [f32; 3], from: [f32; 3]) -> [f32; 16] {
-    let (dz, dy, dx) = (to[2] - from[2], to[1] - from[1], to[0] - from[0]);
-    let len = f64::from(dz * dz + dy * dy + dx * dx).sqrt();
-    let [x, y, z] = if len == 0.0 {
-        [0.0; 3]
-    } else {
-        let k = 1.0 / (len as f32);
-        [k * dx, dy * k, dz * k]
-    };
-    let mut m = [0.0f32; 16];
-    m[12..15].copy_from_slice(&from);
-    m[15] = 1.0;
-    if TARGET_DOT_EPSILON > y * y + x * x + z * z {
-        m[0] = 1.0;
-        m[5] = 1.0;
-        m[10] = 1.0;
-        return m;
-    }
-    let (u, v) = if TARGET_DOT_EPSILON > x * x + z * z { (0.0, AIM_UP_VERTICAL) } else { (1.0, 0.0) };
-    let r = mercs2_core::d3dx::normalize([u * z - y * 0.0, x * 0.0 - z * v, y * v - u * x]);
-    m[0..3].copy_from_slice(&r);
-    m[4] = r[2] * y - r[1] * z;
-    m[5] = z * r[0] - r[2] * x;
-    m[6] = r[1] * x - y * r[0];
-    m[8..11].copy_from_slice(&[x, y, z]);
-    m
-}
 
 /// `0x824F50` (eax = a place's record with its orientation at `+0x10`, esi = out, argument `v`; `ret 4`): `v` turned by the
 /// inverse of that orientation: `D3DXQuaternionNormalize` of `(−0 − x, −0 − y, −0 − z, w)`, `D3DXMatrixRotationQuaternion`,
@@ -1246,7 +1211,7 @@ fn rotate_inverse(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
 
 /// `0x57B180` (eax = `a`, ecx = `b`; the float comes back in xmm0): how far the objects between the two points reach
 /// along the way from `b` to `a`, 0 when nothing is in the way or the points are less than 1e-4 apart. The box
-/// [`CLEAR_BOX_WIDTH`] × [`CLEAR_BOX_HEIGHT`] × the distance, in the frame [`aim_matrix`] makes at `b` looking at `a`,
+/// [`CLEAR_BOX_WIDTH`] × [`CLEAR_BOX_HEIGHT`] × the distance, in the frame `0x825540` ([`mercs2_core::d3dx::aim_matrix`]) makes at `b` looking at `a`,
 /// raised [`CLEAR_BOX_LIFT`] and half its length along that frame, goes to the world's box query with the mask
 /// [`CLEAR_BOX_MASK`]. Each owner it lists with a guid above 0 and a place and box (`0x665AF0`, `0x433EB0`: [`WayWorld::object`])
 /// gives the corner of its box farthest along the way: the box's half sizes take the signs of the way's direction in the
@@ -1261,7 +1226,7 @@ pub fn blocked_depth(a: Vec3, b: Vec3, boxes: &mut dyn WorldBoxQuery, world: &mu
         return Ok(0.0);
     }
     let distance = distance as f32;
-    let mut m = aim_matrix(a.to_array(), b.to_array());
+    let mut m = mercs2_core::d3dx::aim_matrix(a.to_array(), b.to_array());
     let lift = mercs2_core::d3dx::vec3_transform_normal([0.0, CLEAR_BOX_LIFT, distance * 0.5], &m);
     m[12] += lift[0];
     m[13] += lift[1];
