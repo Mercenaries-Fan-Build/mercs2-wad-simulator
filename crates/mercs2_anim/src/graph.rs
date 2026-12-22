@@ -896,6 +896,8 @@ pub struct SamplerClip {
     pub track_bones: Vec<u32>,
 }
 
+/// The priority class of the hold a sampler keeps on its clip asset (`push 3` at `0x745891`, `mov ecx, 3` at `0x7458D8`).
+pub const SAMPLER_HOLD_PRIORITY: usize = 3;
 /// Sampler flag `+0x40` bit 2: the last Advance wrapped (loop) or reached the end (once).
 pub const SAMPLER_WRAPPED: u8 = 0x04;
 /// Advance flag bit 0: loop.
@@ -1013,6 +1015,30 @@ impl Sampler {
         self.track_map.clear();
     }
 
+    /// `0x743FB0` (`esi` = the node, `ecx` = `owner`, `eax` = `handle`, one stack word stored at `+0x24`): the constructor of the
+    /// sampler of vtable `0xBD3330` that is made for an AnimationLookup handle. The node starts as [`Sampler::construct`] leaves it
+    /// (no asset, time 0.0, rate and inverse 1.0, no skeleton, no track map, flag byte `(f & 0xFB) | 3`), `owner` goes to `+0x44` and
+    /// `handle` to `+0x48`. A non-zero `handle` draws its clip and rate with `lookup(owner, handle)` (`0x743E60(owner, handle, 1, &rate)`),
+    /// binds the asset (vtable slot `+0x60`, [`Sampler::set_asset`]) and then sets the rate (slot `+0x50`, [`Sampler::set_rate`]).
+    /// The type has no field for the node header (`+0x1C` masked with `0x80`, `+0x24`, the type byte, `+0x08`) or for the byte
+    /// `+0x4C` (set to 1).
+    pub fn construct_bound<L, A, R>(&mut self, owner: u32, handle: u32, lookup: L, acquire: A, release: R) -> Result<(), String>
+    where
+        L: FnOnce(u32, u32) -> (Option<AnimAsset>, f32),
+        A: FnMut(u32, usize),
+        R: FnMut(u32, usize),
+    {
+        self.construct();
+        self.owner = owner;
+        self.handle = handle;
+        if handle != 0 {
+            let (asset, rate) = lookup(owner, handle);
+            self.set_asset(asset, acquire, release)?;
+            self.set_rate(rate);
+        }
+        Ok(())
+    }
+
     /// `0x745900`: the track map against the skeleton's bone hashes. Each bone takes the first clip track whose bone hash equals its own,
     /// [`NO_TRACK`] when there is none. Without a clip the exe reads the asset through a null pointer: an error.
     fn build_track_map(&mut self) -> Result<(), String> {
@@ -1092,6 +1118,51 @@ impl Sampler {
             self.set_rate(rate);
         }
         matches!(&self.clip, Some(c) if c.hash != NO_CLIP)
+    }
+
+    /// `0x745860` (`SetAsset`, `ecx` = the node, one stack argument = the asset): bind the sampler to `asset`. The same
+    /// asset (`+0x28` equal to the argument, `0x74586B`; two assets never share a clip hash) changes nothing. Otherwise a
+    /// held asset gives its class-3 hold back through `release` (`0x7458C0`), the asset is stored, and a new one takes the
+    /// class-3 hold through `acquire` (the asset's own vtable slot `+0x30` with `3`, `0x745886..0x745895`); then, with
+    /// the skeleton recorded (`+0x3C` non-zero, `0x7458A2`), the track map is rebuilt (`0x745900`). Storing no asset
+    /// returns at once (`0x74587F`) and keeps the track map. Both callbacks take the clip hash and the priority
+    /// [`SAMPLER_HOLD_PRIORITY`]; the exe's stream-manager lock around each (`0x745886` / `0x74589C`) has no counterpart.
+    pub fn set_asset<A, R>(&mut self, asset: Option<AnimAsset>, mut acquire: A, release: R) -> Result<(), String>
+    where
+        A: FnMut(u32, usize),
+        R: FnMut(u32, usize),
+    {
+        if asset.as_ref().map(|a| a.clip.hash) == self.clip.as_ref().map(|c| c.hash) {
+            return Ok(());
+        }
+        self.release_asset(release);
+        self.clip = asset.map(|a| a.clip);
+        if let Some(clip) = &self.clip {
+            acquire(clip.hash, SAMPLER_HOLD_PRIORITY);
+            if self.bones.is_some() {
+                self.build_track_map()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `0x7458C0` (`eax` = the node): give back the class-3 hold on the bound asset (`[node+0x28]`): one release of
+    /// the clip at [`SAMPLER_HOLD_PRIORITY`] through `release`, which is the asset manager's `0x873F80` (the port's
+    /// `AssetRegistry::release` is the same count, per asset and priority). With no asset the exe reads through a
+    /// null pointer; its callers test `+0x28` first, so no release is made here.
+    pub fn release_asset<R: FnMut(u32, usize)>(&self, mut release: R) {
+        if let Some(clip) = &self.clip {
+            release(clip.hash, SAMPLER_HOLD_PRIORITY);
+        }
+    }
+
+    /// `0x745800` (`ecx` = the node; the destructor body behind the SecuROM slot `[0x24551A8]`, native at `0x41AF32`):
+    /// a bound asset gives its hold back ([`Sampler::release_asset`]), the track map `+0x2C` is freed, the header word
+    /// `+0x08` loses its low two bits and the vtable goes back to the node base `0xBD2CCC` (not fields of this type).
+    /// The asset word `+0x28` is left as it was.
+    pub fn destruct<R: FnMut(u32, usize)>(&mut self, release: R) {
+        self.release_asset(release);
+        self.track_map = Vec::new();
     }
 
     /// `0x745640`: set the rate and its reciprocal.
