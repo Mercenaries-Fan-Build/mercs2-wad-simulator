@@ -1,0 +1,39 @@
+name: "hkpPhantom::removePhantomListener, 0x8F9D40 (FUN_008f9d40): take the listener at [esp+4] out of the phantom's +0x8C array and shift the rest down"
+function: 0x008f9d40
+convention: thiscall
+pops: 4
+# fpu_cw 0x027F: no x87 or SSE arithmetic in the function; the word cannot change a bit. Callers (0x94F350, 0x94DD30, 0x950F90,
+# 0x94EE80) are all the character proxy's, which runs in the character step 0x424600 on the game's main thread.
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x8F9D40..0x8F9D9C): ecx = the phantom; [ecx+0x8C] = data, [ecx+0x90] = count; [esp+4] = the listener.
+# edx = count; if count > 0 the entries are scanned from index 0 for the first equal to the listener (eax = its index); no match
+# (or count <= 0) leaves eax = -1. Then [ecx+0x90] -= 1 and, for k from eax while k < the new count: data[k] = data[k+1].
+# Writes: [ecx+0x90], data[eax..newcount-1]. For a listener that is absent eax = -1 and data[-1] = data[0] is written too (the word
+# before the array); the spec puts the array 4 bytes into its buffer so that this word is inside the harness's buffer.
+# Branches: found at 0 / in the middle / at the last index (count - 1: no shift), absent (the -1 start), count 0 (the JLE at
+# 0x8F9D4C: eax = -1, count goes to -1, no shift because -1 < -1 is false). Entries are drawn from 1..4 so most listeners are present.
+args:
+  - {name: this, kind: this, size: 0xA0, fields: [
+      {name: data, offset: 0x8C, kind: ptr, to: arr, at: 4},
+      {name: count, offset: 0x90, kind: int, min: 0, max: 8, edges: bounded}]}
+  - {name: listener, kind: int, min: 1, max: 4, edges: bounded}
+  - {name: arr, kind: heap, size: 0x24, fields: [
+      {name: before, offset: 0x00, kind: int, min: 0, max: 0},
+      {name: a0, offset: 0x04, kind: int, min: 1, max: 4, edges: bounded},
+      {name: a1, offset: 0x08, kind: int, min: 1, max: 4, edges: bounded},
+      {name: a2, offset: 0x0C, kind: int, min: 1, max: 4, edges: bounded},
+      {name: a3, offset: 0x10, kind: int, min: 1, max: 4, edges: bounded},
+      {name: a4, offset: 0x14, kind: int, min: 1, max: 4, edges: bounded},
+      {name: a5, offset: 0x18, kind: int, min: 1, max: 4, edges: bounded},
+      {name: a6, offset: 0x1C, kind: int, min: 1, max: 4, edges: bounded},
+      {name: a7, offset: 0x20, kind: int, min: 1, max: 4, edges: bounded}]}
+capture: ["out:this", "out:arr"]
+cases:
+  - {this: {count: 0}, listener: 2}
+  - {this: {count: 1}, listener: 3, arr: {a0: 3}}
+  - {this: {count: 1}, listener: 3, arr: {a0: 4}}
+  - {this: {count: 8}, listener: 7, arr: {a0: 1, a1: 2, a2: 3, a3: 4, a4: 1, a5: 2, a6: 3, a7: 4}}
+  - {this: {count: 8}, listener: 4, arr: {a0: 1, a1: 2, a2: 3, a3: 4, a4: 1, a5: 2, a6: 3, a7: 4}}
+  - {this: {count: 8}, listener: 1, arr: {a0: 1, a1: 2, a2: 3, a3: 4, a4: 1, a5: 2, a6: 3, a7: 4}}
+  - {this: {count: 5}, listener: 3, arr: {a0: 1, a1: 2, a2: 3, a3: 4, a4: 3, a5: 9, a6: 9, a7: 9}}
+generate: {seed: 3, count: 60, edges: false}
