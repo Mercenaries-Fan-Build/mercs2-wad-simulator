@@ -5429,14 +5429,21 @@ impl EngineHost for GameScriptHost {
             self.faction.report(faction as u32);
         }
     }
-    fn report_infractions(&self) -> i64 {
-        match self.report {
-            Some((faction, _)) => {
-                let acc = self.faction.accumulator(faction as u32);
-                if acc.is_empty() { 0 } else { 1 }
-            }
-            None => 0,
-        }
+    fn report_infractions(&self, _reporter: u64) -> Option<Vec<(&'static str, [f32; 2])>> {
+        // `0x5E0720` emits `{(float)(int)rec[2k+1], rec[2k]}` per key: `[1]` is the int word, `[2]` the float word the
+        // shipped `FinishedReporting` weights. The port's slot keeps the accumulated amount in `score` and the
+        // owner/multiplier in `id`, so `[2]` = score and `[1]` = id. The record is the active report's faction's.
+        let (faction, _) = self.report?;
+        let acc = self.faction.accumulator(faction as u32);
+        Some(
+            mercs2_faction::mood::EMIT_ORDER
+                .iter()
+                .map(|k| {
+                    let s = acc.slots[*k as usize];
+                    (k.key(), [s.id as f32, s.score as f32])
+                })
+                .collect(),
+        )
     }
 
     // The stringly-keyed player-mode store is gone: the gates are typed fields on
@@ -8256,9 +8263,47 @@ mod tests {
 
         // Report lifecycle finalizes the faction mood report (no infractions → 0).
         sh.exec("Report.Init({ SimultaneousReporters = 1 }); Report.SetDelay(2.0)", "@rp").unwrap();
-        let inf: i64 = sh.eval("return Report.GetInfractions()").unwrap();
-        assert_eq!(inf, 0);
+        // No guid argument: `0x59FF50` fails and `0x5E0720` pushes nil (`0x5E0761`-`0x5E077F`).
+        let none: Option<bool> = sh.eval("return Report.GetInfractions() == nil").unwrap();
+        assert_eq!(none, Some(true));
         sh.exec("Report.Completed()", "@rp").unwrap();
+    }
+
+    /// `Report.GetInfractions(guid)` answers the table `0x5E0720` builds, and the shipped `FinishedReporting`
+    /// (`mrxfactionmanager.lua:1206-1224`, copied below) runs over it without raising.
+    #[test]
+    fn game_lua_report_get_infractions_answers_the_seven_key_table() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+        install_guid_helper(&sh);
+        sh.exec("Report.Init({ SimultaneousReporters = 1 })", "@rp").unwrap();
+        let pmc = host.borrow().faction.pmc();
+        host.borrow_mut().faction.add_infraction(pmc, mercs2_faction::mood::InfractionKind::DestroyPerson, 7, 2);
+        let weighted: f64 = sh
+            .eval(
+                r#"
+                local tInfractions = Report.GetInfractions(__guid(0x1000))
+                if tInfractions then
+                  for item, table in pairs(tInfractions) do end
+                  local nMoodAdjustment = 0
+                  nMoodAdjustment = nMoodAdjustment + tInfractions.DamageObject[2] * 1
+                  nMoodAdjustment = nMoodAdjustment + tInfractions.DestroyObject[2] * 25
+                  nMoodAdjustment = nMoodAdjustment + tInfractions.Trespassing[2] * 20
+                  nMoodAdjustment = nMoodAdjustment + tInfractions.Hijack[2] * 10
+                  nMoodAdjustment = nMoodAdjustment + tInfractions.SpecialEvent[1] * tInfractions.SpecialEvent[2]
+                  nMoodAdjustment = nMoodAdjustment + tInfractions.DestroyPerson[2] * 50
+                  nMoodAdjustment = nMoodAdjustment + tInfractions.DamagePerson[2] * 3
+                  return nMoodAdjustment
+                end
+                return -1
+                "#,
+            )
+            .unwrap();
+        assert_eq!(weighted, 100.0, "DestroyPerson score 2 x 50; the six other keys are present and zero");
+        // A bad guid: `0x59FF50` fails, nil.
+        let nil_for_none: Option<bool> = sh.eval("return Report.GetInfractions(nil) == nil").unwrap();
+        assert_eq!(nil_for_none, Some(true));
     }
 
     /// `Player.Set*` mode gates take `(handle, value)` and are **observable by their getters**.
