@@ -1,0 +1,23 @@
+name: "0x6FFBA0 (class 0xBB07F4 sender): two players, the send refused; as 006ffba0_p2_ok.yaml"
+function: 0x006ffba0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: players, convention: cdecl, returns: 2, at: 0x006CDAC0}
+  - {name: send, convention: stdcall, args: [{name: msg, bytes: 60}, {name: edi, reg: edi}], returns: 0, at: 0x006BA020}
+args:
+  - name: rec
+    kind: this
+    size: 0x18
+    fields:
+      - {name: dirty, offset: 4, kind: u8, min: 0, max: 255, default: 1}
+      - {name: w8, offset: 8, kind: int}
+      - {name: w10, offset: 0x10, kind: int}
+      - {name: w14, offset: 0x14, kind: int}
+capture: [this, calls]
+cases:
+  - {rec: {dirty: 0}}
+  - {rec: {dirty: 1}}
+generate: {seed: 0x6FFBA1, count: 20, edges: true}
