@@ -1,0 +1,29 @@
+name: transform cache pending add, 0x6C67B0 (TransformCache::add_pending)
+function: 0x006c67b0
+convention: cdecl
+fpu_cw: 0x027F
+# Reads: edx = a record (writes xmm0 to [edx+0x1C] first, 0x6C67B0), xmm0 = the float; globals [0x14A2844] (pending array,
+#   cache +0x20), [0x14A2848] (count, +0x24), [0x14A284C] (capacity, +0x28).
+# Loop (0x6C67C8): eax = 0 .. count-1 (signed, skipped when count <= 0): an element equal to edx ends the function.
+# Then (0x6C67D4): count >= capacity (signed) ends it; otherwise [array + count*4] = edx and count += 1.
+# Branches: found (cases whose e0..e3 point at rec), not found with room, not found and full, count 0 (loop skipped).
+# The array is eight dwords; count is bounded 0..7 and capacity 0..8 so an append stays inside it.
+args:
+  - {name: rec, kind: inout, size: 0x20, reg: edx, fields: [{name: p, offset: 0x1C, kind: int}]}
+  - {name: prio, kind: f32, reg: xmm0}
+  - {name: cache, kind: global, address: 0x014A2824, size: 0x3C, fields: [{name: f20, offset: 0x20, kind: ptr, to: pend}, {name: f24, offset: 0x24, kind: int, edges: bounded, min: 0, max: 7, default: 2}, {name: f28, offset: 0x28, kind: int, edges: bounded, min: 0, max: 8, default: 4}]}
+  - {name: pend, kind: heap, size: 0x20, fields: [{name: e0, offset: 0, kind: ptr, to: rec}, {name: e1, offset: 4, kind: int}, {name: e2, offset: 8, kind: int}, {name: e3, offset: 12, kind: ptr, to: rec}, {name: e4, offset: 16, kind: int}, {name: e5, offset: 20, kind: int}, {name: e6, offset: 24, kind: int}, {name: e7, offset: 28, kind: int}]}
+capture: [edx, "mem:0x014A2824:0x3C", "out:pend", "out:rec"]
+cases:
+  - {cache: {f24: 0, f28: 4}}
+  - {cache: {f24: 4, f28: 4}, pend: {e1: 1, e2: 2, e4: 5}}
+  - {cache: {f24: 1, f28: 4}}
+  - {cache: {f24: 2, f28: 4}, pend: {e0: 1, e3: 2}}
+  - {cache: {f24: 4, f28: 4}, pend: {e0: 1, e1: 2, e2: 3}}
+  - {cache: {f24: 7, f28: 8}, pend: {e0: 1, e1: 2, e2: 3, e3: 4, e4: 5, e5: 6, e6: 7}}
+  - {cache: {f24: 7, f28: 7}, pend: {e0: 1, e1: 2, e2: 3, e3: 4, e4: 5, e5: 6, e6: 7}}
+  - {cache: {f24: 5, f28: 3}}
+  - {cache: {f24: 3, f28: 0}}
+  - {prio: nan}
+  - {prio: "-inf"}
+generate: {seed: 31, count: 40, edges: true}
