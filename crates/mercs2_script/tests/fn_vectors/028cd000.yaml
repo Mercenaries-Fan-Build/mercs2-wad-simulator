@@ -1,0 +1,47 @@
+# Pair parse of an Event.HumanStateTransition / state-pair string (exe 0x028CD000: the native body that thunk 0x005F4B50
+# reaches through slot 0x0245DD98; the census names 0x028CD000 as the native body). Reached with the text in EDI and two
+# stack arguments (`ret 8`): the first is the stance word's address, the second the action word's address.
+# The caller zeroes both words first (fill 0 here), and the body writes:
+#   text begins with '*'                      -> returns at once, writes nothing (0x28CD006, JZ to the ret 8)
+#   no '.' in the text                         -> writes the stance hash to the first word only
+#   a '.' (first one, strchr)                  -> writes the stance hash to the first word and the action hash (the rest after
+#                                                 the dot) to the second; an empty or '*' half is written as 0 (per the port)
+# The stance and action are hashed with pandemic_hash_m2 (the exe's Hash_String 0x824270, run inside the harness).
+# eax is NOT captured: its value after the body is not a result the caller reads. Its only callers, 0x005F4C93 and
+# 0x005F4CB5 (in 0x005F4C10), overwrite eax before any read (0x005F4C98, 0x005F4CBA). On the '*' row it is 0xA0 (not a hash).
+# Branches reached by the cases below: '*' first (case "*Idle.Walk"); no dot ("Idle"); dot with both halves ("Idle.Walk");
+# empty stance ("" and ".Walk" and "."); empty action ("Idle."); '*' action ("Idle.*", "Swim.*"); '*' stance after a non-star
+# start is not a branch of the exe; a second dot ("a..b", "a.b.c"); case folding in the hash ("IDLE.walk"); and the longest
+# text the 32-byte buffer holds with its NUL ("Stance.Action_Long_x").
+function: 0x028cd000
+name: pair parse "Stance.Action" -> (hash(stance), hash(action)), SecuROM body reached through slot 0x0245DD98
+convention: stdcall
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+libraries: [msvcr80.dll]
+args:
+  - {name: text, kind: in, size: 32, reg: edi}
+  - {name: stance, kind: out, size: 4, fill: 0}
+  - {name: action, kind: out, size: 4, fill: 0}
+capture: ["out:stance", "out:action"]
+cases:
+  - {text: "0000000000000000000000000000000000000000000000000000000000000000"}
+  - {text: "2a00000000000000000000000000000000000000000000000000000000000000"}
+  - {text: "2a49646c652e57616c6b00000000000000000000000000000000000000000000"}
+  - {text: "49646c6500000000000000000000000000000000000000000000000000000000"}
+  - {text: "49646c652e000000000000000000000000000000000000000000000000000000"}
+  - {text: "2e57616c6b000000000000000000000000000000000000000000000000000000"}
+  - {text: "2e00000000000000000000000000000000000000000000000000000000000000"}
+  - {text: "49646c652e2a0000000000000000000000000000000000000000000000000000"}
+  - {text: "49646c652e2a57616c6b00000000000000000000000000000000000000000000"}
+  - {text: "2a2e2a0000000000000000000000000000000000000000000000000000000000"}
+  - {text: "49646c652e57616c6b0000000000000000000000000000000000000000000000"}
+  - {text: "49444c452e77616c6b0000000000000000000000000000000000000000000000"}
+  - {text: "4b6e6f636b6564446f776e2e49646c6500000000000000000000000000000000"}
+  - {text: "612e622e63000000000000000000000000000000000000000000000000000000"}
+  - {text: "612e2e6200000000000000000000000000000000000000000000000000000000"}
+  - {text: "5377696d2e2a0000000000000000000000000000000000000000000000000000"}
+  - {text: "5570726967687400000000000000000000000000000000000000000000000000"}
+  - {text: "492a646c652e57616c6b00000000000000000000000000000000000000000000"}
+  - {text: "5374616e63652e416374696f6e5f4c6f6e675f78000000000000000000000000"}
