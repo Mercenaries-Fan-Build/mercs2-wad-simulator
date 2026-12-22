@@ -1,0 +1,45 @@
+# 0x0061ED20 = SizeAnim's step (vtable +4 of a size animation node; the port's objectives.rs size_step).
+# Read from the exe (pc-v10, ghidra_disassemble 0x0061ED20..0x0061EE49):
+#   thiscall: ECX = the node (SizeAnim), one float argument dt at [EBP+8] (RET 4).
+#   +0x08 is the owner's size pointer: the owner's +0x10 (x) and +0x14 (y) are the node's size. Each axis runs the same
+#   code as alpha_step does on its alpha: new = size + speed * dt (MULSS then ADDSS), then:
+#     above max (new > max): not one-way, or one-way with speed < 0: speed = -|speed| and the size is NOT clamped;
+#       one-way with speed >= 0: size = min (wrap).
+#     below min (new < min): not one-way, or one-way with speed >= 0: speed = |speed| and the size is NOT clamped;
+#       one-way with speed < 0: size = max (wrap).
+#   Axis data: min x +0x14, min y +0x18, max x +0x1C, max y +0x20, speed x +0x24, speed y +0x28, one-way byte +0x2C,
+#   saved size +0x30, +0x34 (used by the destructor only, not by this step).
+# Writes: the owner's +0x10 and +0x14, and the node's speed words +0x24 and +0x28 (only where a branch sets them).
+# Returns: nothing (RET 4). Nothing else is written.
+function: 0x0061ed20
+name: fn_0061ed20_size_step
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - {name: a, kind: this, size: 0x38, fields: [{name: owner, offset: 8, kind: ptr, to: owner}, {name: min_x, offset: 0x14, kind: f32}, {name: min_y, offset: 0x18, kind: f32}, {name: max_x, offset: 0x1C, kind: f32}, {name: max_y, offset: 0x20, kind: f32}, {name: speed_x, offset: 0x24, kind: f32}, {name: speed_y, offset: 0x28, kind: f32}, {name: one_way, offset: 0x2C, kind: int, min: 0, max: 1, edges: bounded}, {name: s_x, offset: 0x30, kind: int}, {name: s_y, offset: 0x34, kind: int}]}
+  - {name: owner, kind: heap, size: 0x20, fields: [{name: size_x, offset: 0x10, kind: f32}, {name: size_y, offset: 0x14, kind: f32}]}
+  - {name: dt, kind: f32}
+capture: [this, "out:owner"]
+cases:
+  # both axes move by speed * dt inside the bounds
+  - {dt: 0.1, a: {min_x: 0.0, min_y: 0.0, max_x: 3.0, max_y: 3.0, speed_x: 0.2, speed_y: -0.2, one_way: 0, s_x: 0x10, s_y: 0x20}, owner: {size_x: 1.0, size_y: 2.0}}
+  # x passes max, not one-way: speed x reversed, the size is not clamped
+  - {dt: 0.1, a: {min_x: 0.0, min_y: 0.0, max_x: 2.9, max_y: 3.0, speed_x: 0.2, speed_y: 0.0, one_way: 0, s_x: 0x10, s_y: 0x20}, owner: {size_x: 2.95, size_y: 1.0}}
+  # x passes max, one-way, speed positive: x wraps to min
+  - {dt: 0.1, a: {min_x: 0.0, min_y: 0.0, max_x: 2.9, max_y: 3.0, speed_x: 0.2, speed_y: 0.0, one_way: 1, s_x: 0x10, s_y: 0x20}, owner: {size_x: 2.95, size_y: 1.0}}
+  # x passes max, one-way, speed negative: the bounce (speed stays negative), no clamp
+  - {dt: 0.1, a: {min_x: 0.0, min_y: 0.0, max_x: 2.9, max_y: 3.0, speed_x: -0.2, speed_y: 0.0, one_way: 1, s_x: 0x10, s_y: 0x20}, owner: {size_x: 2.95, size_y: 1.0}}
+  # x below min, not one-way: speed x made positive, no clamp
+  - {dt: 0.1, a: {min_x: 0.0, min_y: 0.0, max_x: 3.0, max_y: 3.0, speed_x: -0.2, speed_y: 0.0, one_way: 0, s_x: 0x10, s_y: 0x20}, owner: {size_x: 0.05, size_y: 1.0}}
+  # x below min, one-way, speed negative: x wraps to max
+  - {dt: 0.1, a: {min_x: 0.0, min_y: 0.0, max_x: 3.0, max_y: 3.0, speed_x: -0.2, speed_y: 0.0, one_way: 1, s_x: 0x10, s_y: 0x20}, owner: {size_x: 0.05, size_y: 1.0}}
+  # x below min, one-way, speed positive: speed made positive, no clamp
+  - {dt: 0.1, a: {min_x: 0.0, min_y: 0.0, max_x: 3.0, max_y: 3.0, speed_x: 0.2, speed_y: 0.0, one_way: 1, s_x: 0x10, s_y: 0x20}, owner: {size_x: -0.05, size_y: 1.0}}
+  # y passes max (y at 2.95 of max 2.9), one-way, speed positive: y wraps to min; x has no speed
+  - {dt: 0.1, a: {min_x: 0.0, min_y: 0.0, max_x: 3.0, max_y: 2.9, speed_x: 0.0, speed_y: 0.2, one_way: 1, s_x: 0x10, s_y: 0x20}, owner: {size_x: 1.0, size_y: 2.95}}
+  # y below min, one-way, speed negative: y wraps to max
+  - {dt: 0.1, a: {min_x: 0.0, min_y: 0.0, max_x: 3.0, max_y: 3.0, speed_x: 0.0, speed_y: -0.2, one_way: 1, s_x: 0x10, s_y: 0x20}, owner: {size_x: 1.0, size_y: 0.05}}
+  # zero step
+  - {dt: 0.0, a: {min_x: 0.0, min_y: 0.0, max_x: 3.0, max_y: 3.0, speed_x: 0.2, speed_y: -0.2, one_way: 0, s_x: 0x10, s_y: 0x20}, owner: {size_x: 1.0, size_y: 2.0}}
+generate: {seed: 9, count: 200, edges: true}
