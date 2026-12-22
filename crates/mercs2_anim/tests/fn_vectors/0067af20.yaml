@@ -16,9 +16,9 @@ fpu_cw: 0x027F
 # The asset's duration is fixed at 4.0 (min = max in the spec), and the events are fixed (the test rebuilds them from here):
 #   time of event i = EVENT_TIMES[i] below (unsorted at index 3, so the scan's order matters).
 args:
-  - {name: clip, kind: in, size: 48, fields: [{name: asset, offset: 28, kind: ptr, to: asset}, {name: count, offset: 36, kind: int, min: 0, max: 16}, {name: events, offset: 40, kind: ptr, to: events}]}
+  - {name: clip, kind: in, size: 48, fields: [{name: asset, offset: 28, kind: ptr, to: asset}, {name: count, offset: 36, kind: int, min: 0, max: 32}, {name: events, offset: 40, kind: ptr, to: events}]}
   - {name: asset, kind: heap, size: 16, fields: [{name: duration, offset: 12, kind: f32, min: 4.0, max: 4.0}]}
-  - {name: events, kind: heap, size: 192, fields: [{name: t0, offset: 0, kind: f32, min: 0.0, max: 0.0}, {name: t1, offset: 12, kind: f32, min: 0.5, max: 0.5}, {name: t2, offset: 24, kind: f32, min: 1.0, max: 1.0}, {name: t3, offset: 36, kind: f32, min: 0.25, max: 0.25}, {name: t4, offset: 48, kind: f32, min: 2.0, max: 2.0}, {name: t5, offset: 60, kind: f32, min: 2.5, max: 2.5}, {name: t6, offset: 72, kind: f32, min: 3.0, max: 3.0}, {name: t7, offset: 84, kind: f32, min: 3.5, max: 3.5}, {name: t8, offset: 96, kind: f32, min: 4.0, max: 4.0}, {name: t9, offset: 108, kind: f32, min: 4.5, max: 4.5}, {name: t10, offset: 120, kind: f32, min: 5.0, max: 5.0}, {name: t11, offset: 132, kind: f32, min: 5.5, max: 5.5}, {name: t12, offset: 144, kind: f32, min: 6.0, max: 6.0}, {name: t13, offset: 156, kind: f32, min: 6.5, max: 6.5}, {name: t14, offset: 168, kind: f32, min: 7.0, max: 7.0}, {name: t15, offset: 180, kind: f32, min: 7.5, max: 7.5}]}
+  - {name: events, kind: heap, size: 384, fields: [{name: t0, offset: 0, kind: f32, min: 0.0, max: 0.0}, {name: t1, offset: 12, kind: f32, min: 0.5, max: 0.5}, {name: t2, offset: 24, kind: f32, min: 1.0, max: 1.0}, {name: t3, offset: 36, kind: f32, min: 0.25, max: 0.25}, {name: t4, offset: 48, kind: f32, min: 2.0, max: 2.0}, {name: t5, offset: 60, kind: f32, min: 2.5, max: 2.5}, {name: t6, offset: 72, kind: f32, min: 3.0, max: 3.0}, {name: t7, offset: 84, kind: f32, min: 3.5, max: 3.5}, {name: t8, offset: 96, kind: f32, min: 4.0, max: 4.0}, {name: t9, offset: 108, kind: f32, min: 4.5, max: 4.5}, {name: t10, offset: 120, kind: f32, min: 5.0, max: 5.0}, {name: t11, offset: 132, kind: f32, min: 5.5, max: 5.5}, {name: t12, offset: 144, kind: f32, min: 6.0, max: 6.0}, {name: t13, offset: 156, kind: f32, min: 6.5, max: 6.5}, {name: t14, offset: 168, kind: f32, min: 7.0, max: 7.0}, {name: t15, offset: 180, kind: f32, min: 7.5, max: 7.5}, {name: t16, offset: 192, kind: f32, min: 0.05, max: 0.05}, {name: t17, offset: 204, kind: f32, min: 0.1, max: 0.1}, {name: t18, offset: 216, kind: f32, min: 0.15, max: 0.15}, {name: t19, offset: 228, kind: f32, min: 0.2, max: 0.2}, {name: t20, offset: 240, kind: f32, min: 0.3, max: 0.3}, {name: t21, offset: 252, kind: f32, min: 0.35, max: 0.35}, {name: t22, offset: 264, kind: f32, min: 0.4, max: 0.4}, {name: t23, offset: 276, kind: f32, min: 0.45, max: 0.45}, {name: t24, offset: 288, kind: f32, min: 3.6, max: 3.6}, {name: t25, offset: 300, kind: f32, min: 3.7, max: 3.7}, {name: t26, offset: 312, kind: f32, min: 3.8, max: 3.8}, {name: t27, offset: 324, kind: f32, min: 3.9, max: 3.9}, {name: t28, offset: 336, kind: f32, min: 4.1, max: 4.1}, {name: t29, offset: 348, kind: f32, min: 4.2, max: 4.2}, {name: t30, offset: 360, kind: f32, min: 4.3, max: 4.3}, {name: t31, offset: 372, kind: f32, min: 4.4, max: 4.4}]}
   - {name: time, kind: f32, min: 0.0, max: 8.0}
   - {name: step, kind: f32, reg: xmm3, min: 0.0, max: 8.0}
   - {name: out, kind: out, size: 64, fill: 0}
@@ -37,4 +37,14 @@ cases:
   - {clip: {count: 9}, time: 0.0, step: 8.0, looped: 0}
   - {clip: {count: 16}, time: 0.25, step: 0.0, looped: 1}
   - {clip: {count: 16}, time: 4.0, step: 0.5, looped: 1}
+  # Repair (review): more than 16 events, so `min(count, 16)` (CMOVLE at 0x67AF49) is the limit and not the count.
+  #   count 32, looped, step >= duration: the first 16 outright (0x67AF58..0x67AF6F).
+  - {clip: {count: 32}, time: 0.0, step: 4.0, looped: 1}
+  #   count 32, not looped, time 0, step 8: 32 events match the window and the first scan stops at 16 (0x67AFB5, JZ 0x67AFFA).
+  - {clip: {count: 32}, time: 0.0, step: 8.0, looped: 0}
+  #   count 20, not looped: events 0..19 all match, the first scan stops at 16 with four unread.
+  - {clip: {count: 20}, time: 0.0, step: 8.0, looped: 0}
+  #   count 32, looped, window [3.5, 5.0) wraps to t < 1.0: the first scan takes 11 events, the wrap scan stops at the 16th
+  #   (0x67AFEC, JZ 0x67AFFA) with events left unread.
+  - {clip: {count: 32}, time: 3.5, step: 1.5, looped: 1}
 generate: {seed: 67, count: 80, edges: false}
