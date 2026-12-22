@@ -489,22 +489,13 @@ impl PlayerController {
         p.upright_run_speed.max(p.upright_sprint_speed)
     }
 
-    /// The speed fractions `s0..s3` (walk, jog, run, sprint over the maximum; sprint −1 when it is not
-    /// faster than the run) and the thresholds at their midpoints (`FUN_0042BB50`).
-    fn fractions(&self) -> ([f32; 4], [f32; 4]) {
-        let p = *self.physics();
-        let max = self.max_speed();
-        let sprint = if p.upright_sprint_speed > p.upright_run_speed { p.upright_sprint_speed / max } else { -1.0 };
-        let s = [p.upright_walk_speed / max, p.upright_jog_speed / max, p.upright_run_speed / max, sprint];
-        (s, [s[0] / 2.0, (s[0] + s[1]) / 2.0, (s[1] + s[2]) / 2.0, (s[2] + s[3]) / 2.0])
-    }
-
     /// `FUN_00427B80`: the gait and speed fraction for a move of length `m`.
     fn gait_of(&self, m: f32) -> (Gait, f32) {
-        let (s, t) = self.fractions();
+        let p = self.physics();
+        let (s, t) = speed_fractions(p.upright_walk_speed, p.upright_jog_speed, p.upright_run_speed, p.upright_sprint_speed, self.max_speed());
         let m = m.abs();
         let crouch = self.physics().crouch_walk_speed / self.max_speed();
-        if !(t[0] < m) {
+        if t[0].is_nan() || t[0] >= m {
             return (Gait::Still, 0.0);
         }
         if self.crouched {
@@ -827,7 +818,7 @@ impl PlayerController {
         self.gait = gait;
         self.sprint_gate(gait, dt, stance);
         let fraction = self.start_ramp(fraction, dt);
-        let (s, _) = self.fractions();
+        let (s, _) = speed_fractions(physics.upright_walk_speed, physics.upright_jog_speed, physics.upright_run_speed, physics.upright_sprint_speed, self.max_speed());
         let fraction = self.skid(fraction, s[2], s[3], dt, stance);
 
         // --- 5. The character state machine. ---
@@ -967,6 +958,22 @@ impl PlayerController {
             a.speed = if clip_speed > 0.0 { (speed / clip_speed).clamp(FOOT_SYNC.0, FOOT_SYNC.1) } else { 1.0 };
         }
     }
+}
+
+/// The floor under which the speed fractions take no reciprocal (`FUN_0042BB50`, `0x42BB60`: the constant at
+/// `0x00B977F8`, bits `0x38D1B717`, about 1e-4).
+const SPEED_FRACTION_FLOOR: f32 = f32::from_bits(0x38D1_B717);
+
+/// `FUN_0042BB50`: the speed fractions `s0..s3` (walk, jog, run, sprint, each times the reciprocal of `max`;
+/// the reciprocal is 0 when `max` is not above [`SPEED_FRACTION_FLOOR`]; the sprint is −1 when it is not faster
+/// than the run) and the thresholds at their midpoints (the third is `f32::MAX` when the sprint is not above the
+/// run). `max` is the exe's stored `+0x258`, which the caller passes in.
+fn speed_fractions(walk: f32, jog: f32, run: f32, sprint: f32, max: f32) -> ([f32; 4], [f32; 4]) {
+    let inv = if max > SPEED_FRACTION_FLOOR { 1.0 / max } else { 0.0 };
+    let sprint = if sprint > run { sprint * inv } else { -1.0 };
+    let s = [walk * inv, jog * inv, run * inv, sprint];
+    let last = if s[3] > s[2] { (s[2] + s[3]) * 0.5 } else { f32::MAX };
+    (s, [s[0] * 0.5, (s[1] + s[0]) * 0.5, (s[2] + s[1]) * 0.5, last])
 }
 
 #[cfg(test)]
@@ -1625,5 +1632,82 @@ mod tests {
         p.entity = Some(e);
         p.clips = Some(CLIPS);
         p.update(&mut world, walk(Vec3::ZERO), &flat_floor(0.0), STEP_DT);
+    }
+}
+
+#[cfg(test)]
+mod fn_vectors {
+    use super::speed_fractions;
+    use mercs2_formats::fn_vectors::Vectors;
+
+    /// The vectors the exe's `FUN_0042BB50` gave (spec `tests/fn_vectors/0042bb50.yaml`, `mercs2_probe fn-vectors`).
+    const VECTORS: &str = include_str!("../tests/fn_vectors/0042bb50.vec");
+    /// The sha256 of the exe image the vectors were run on (the header's `image_sha256`).
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// The NaN an invalid operation gives on x86 (the exe) and on the arm64 the tests run on (the port).
+    /// Only that pair compares equal; any other NaN payload is a difference.
+    fn same_bits(exe: u32, port: u32) -> bool {
+        exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
+    }
+
+    fn is_nan(b: u32) -> bool {
+        (b >> 23) & 0xFF == 0xFF && b & 0x007F_FFFF != 0
+    }
+
+    fn is_snan(b: u32) -> bool {
+        is_nan(b) && b & 0x0040_0000 == 0
+    }
+
+    /// The signalling-NaN rule (brief, main 2026-12-21): the x87 quiets a signalling NaN at its load, so on a
+    /// row with a signalling-NaN input both sides get the top mantissa bit set on every NaN output.
+    fn quiet_if(row_snan: bool, b: u32) -> u32 {
+        if row_snan && is_nan(b) { b | 0x0040_0000 } else { b }
+    }
+
+    fn word_at(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes(b[off..off + 4].try_into().expect("a word is 4 bytes"))
+    }
+
+    /// Every float input of a row: the physics record's speeds (`ecx+0x20..+0x48`) and the state record's two maxima.
+    fn float_inputs(ecx: &[u8], state: &[u8]) -> Vec<u32> {
+        (0x20..=0x48).step_by(4).map(|off| word_at(ecx, off)).chain([word_at(state, 0x258), word_at(state, 0x25C)]).collect()
+    }
+
+    /// Covers the first set of the exe's outputs only: `eax+0x260..+0x26C` (the four fractions) and
+    /// `eax+0x280..+0x28C` (their midpoints), from `ecx+0x20..+0x2C` and `eax+0x258`. The second set
+    /// (`eax+0x270..+0x29C`), `eax+0x2A0..+0x2A8` and their inputs (`ecx+0x30..+0x48`, `eax+0x25C`) are not in
+    /// the port, so `0x0042BB50` stays open.
+    #[test]
+    fn fn_0042bb50_first_set_fractions_and_midpoints_part() {
+        let v = Vectors::parse(VECTORS).expect("the 0042bb50 vectors parse");
+        assert_eq!(v.header("function"), Some("0x0042bb50"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert!(!v.cases.is_empty(), "the vectors file has rows");
+        let outputs = [0x260, 0x264, 0x268, 0x26C, 0x280, 0x284, 0x288, 0x28C];
+        for case in &v.cases {
+            assert_eq!(case.end.name(), "returned", "row {} ended", case.index);
+            let (ecx, state, out) = (&case.inputs[0], &case.inputs[1], &case.outputs[0]);
+            let row_snan = float_inputs(ecx, state).into_iter().any(is_snan);
+            let (s, t) = speed_fractions(
+                f32::from_bits(word_at(ecx, 0x20)),
+                f32::from_bits(word_at(ecx, 0x24)),
+                f32::from_bits(word_at(ecx, 0x28)),
+                f32::from_bits(word_at(ecx, 0x2C)),
+                f32::from_bits(word_at(state, 0x258)),
+            );
+            let port = [s[0], s[1], s[2], s[3], t[0], t[1], t[2], t[3]];
+            for (&off, p) in outputs.iter().zip(port) {
+                let exe = quiet_if(row_snan, word_at(out, off));
+                let got = quiet_if(row_snan, p.to_bits());
+                assert!(
+                    same_bits(exe, got),
+                    "row {} +{off:#x}: exe {exe:#010x} port {got:#010x} (inputs ecx+0x28 {:#010x}, max {:#010x})",
+                    case.index,
+                    word_at(ecx, 0x28),
+                    word_at(state, 0x258),
+                );
+            }
+        }
     }
 }
