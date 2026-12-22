@@ -1,0 +1,86 @@
+# FUN_005E4340 (pc-v10, 0x5E4340..0x5E445F, 288 bytes): the Lua binding `String.GetHash` (luareg 0x00B98C88 String #0).
+# Porter's spec, signed by hand from the disassembly (mcp__corpus__ghidra_disassemble, image pc-v10), with TWO arguments: a STRING and
+# a second value. (`005e4340_n1.yaml`: one string argument; `005e4340_t1.yaml`: argument 1 a number or another type; `005e4340_n0.yaml`: none.)
+#
+# Convention: cdecl. One stack argument, the lua_State L (`mov ebx,[esp+0x214]`). `ret` pops 0.
+#
+# PROVEN from the disassembly:
+#   0x5E4361  call 0x59FA40 (register arguments eax = &L-slot, edi = 1, stack: the out pointer): argument 1 a string (or a number, converted in
+#             place) in range gives the text address; else eax 0: `0x5E436A` lua_checkstack(1), push nil, return 1 (a refusal returns 0 values).
+#   0x5E43A6  call 0x59F6D0 (esi = 2, edi = &L-slot, stack: the out byte): argument 2 a boolean (tag 1) or nil (tag 0) in range gives eax 1
+#             and the byte; any other type or no argument gives 0.
+#   0x5E43AF  eax > 0 and the byte non-zero (a boolean true): the strip path. Else the plain path.
+#   0x5E43B6  plain: hash = 0x824270(edx = text) (Hash_String); lua_checkstack(1); [top] = hash, [top+4] = 2 (LIGHT USERDATA, even for hash 0);
+#             top += 8; return 1.
+#   0x5E43FA  strip: len = strlen(text); len < 3: 0x4B2A50 (esi = &L-slot): lua_checkstack(1), push nil. Else strncpy(buf, text + 1, len - 2),
+#             buf[len - 2] = 0; hash = 0x824270(buf); 0x4CEF00 (esi = &L-slot, the hash on the stack; a SecuROM slot whose native body is in the
+#             dump, `slots: auto`): pushes the hash as a light userdata. Both strip exits return what the helper left in eax.
+#
+# Branches and the cases that reach them:
+#   B1 plain path, arg 2 absent / nil / false / not a boolean / a number: hash of the whole text     cases with tag 0, 1 val 0, 3, 5
+#   B2 strip path, text of 3 or more bytes: hash of the bytes between the first and the last         cases with tag 1 val 1 and long texts
+#   B3 strip path, text shorter than 3 bytes: nil                                                       cases "ab", "a", ""
+#   B4 argument 1 refused: nil                                                                          `_t1`, `_n0`
+function: 0x005e4340
+name: fn_005e4340
+convention: cdecl
+fpu_cw: 0x027F
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+slots: auto
+thread: {fls: {6: block}}
+args:
+  - name: L
+    kind: inout
+    size: 0x50
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x10}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 0x14, kind: ptr, to: cib}
+      - {name: stack_last, offset: 0x1C, kind: ptr, to: stk, at: 0x100}
+  - name: cib
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: val, offset: 0, kind: ptr, to: sa}
+      - {name: tag, offset: 4, kind: int, default: 4, edges: none}
+      - {name: val2, offset: 8, kind: int, default: 0, edges: none}
+      - {name: tag2, offset: 12, kind: int, default: 1, edges: none}
+  - name: sa
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: len, offset: 0xC, kind: int, default: 0, edges: none}
+      - {name: w0, offset: 0x10, kind: int, default: 0, edges: none}
+      - {name: w1, offset: 0x14, kind: int, default: 0, edges: none}
+      - {name: w2, offset: 0x18, kind: int, default: 0, edges: none}
+      - {name: w3, offset: 0x1C, kind: int, default: 0, edges: none}
+capture: [eax, "out:L", "out:stk"]
+cases:
+  - {sa: {len: 6, w0: 0x696c6c41, w1: 0x00006465}}
+  - {sa: {len: 6, w0: 0x696c6c41, w1: 0x00006465}, stk: {val2: 1}}
+  - {sa: {len: 5, w0: 0x76694327, w1: 0x27}, stk: {val2: 1}}
+  - {sa: {len: 5, w0: 0x76694327, w1: 0x27}, stk: {val2: 0}}
+  - {sa: {len: 3, w0: 0x00636261}}
+  - {sa: {len: 3, w0: 0x00636261}, stk: {val2: 1}}
+  - {sa: {len: 3, w0: 0x007a7978}, stk: {val2: 1}}
+  - {sa: {len: 2, w0: 0x00006261}, stk: {val2: 1}}
+  - {sa: {len: 2, w0: 0x00006261}}
+  - {sa: {len: 1, w0: 0x61}, stk: {val2: 1}}
+  - {sa: {len: 0}, stk: {val2: 1}}
+  - {sa: {len: 0}}
+  - {sa: {len: 6, w0: 0x696c6c41, w1: 0x00006465}, stk: {tag2: 0}}
+  - {sa: {len: 6, w0: 0x696c6c41, w1: 0x00006465}, stk: {tag2: 3}}
+  - {sa: {len: 6, w0: 0x696c6c41, w1: 0x00006465}, stk: {tag2: 5}}
+  - {sa: {len: 6, w0: 0x696c6c41, w1: 0x00006465}, stk: {tag2: 6}}
+  - {sa: {len: 6, w0: 0x696c6c41, w1: 0x00006465}, stk: {tag2: 4}}
+  - {sa: {len: 6, w0: 0x696c6c41, w1: 0x00006465}, stk: {tag2: 0, val2: 1}}
+  - {sa: {len: 16, w0: 0x64636261, w1: 0x68676665, w2: 0x6c6b6a69, w3: 0x706f6e6d}, stk: {val2: 1}}
+  - {sa: {len: 16, w0: 0x44434241, w1: 0x48474645, w2: 0x4c4b4a49, w3: 0x504f4e4d}}
+  - {sa: {len: 4, w0: 0x31323330}, stk: {val2: 1}}
+  - {sa: {len: 12, w0: 0x4c4c4c4c, w1: 0x7a7a7a7a, w2: 0x4c4c4c4c}}
