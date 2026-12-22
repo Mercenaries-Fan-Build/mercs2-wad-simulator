@@ -1,0 +1,40 @@
+# 0x004AD720, renderer vtable slot +0x84: ecx = the renderer, stack = a texture object, ret 4. 0x4ADAE0 (SecuROM slot to 0x4BEDE0,
+# esi = the list at this+0x6C030, edi = the address of the argument) appends it: count += 1, a node of 0xC bytes from 0x84AC20,
+# {value, next = 0, previous = the old tail}; with an empty list head and tail are the node, else the old tail's next is it. Then
+# calls [[texture+8]] with ecx = the texture.
+# The list {count, tail, head} is the dump's live block 0x21D172F0, the old tail node 0x21CAC000, the allocator 0x84AC20 a stub that
+# returns the node window 0x21CAD000, the texture 0x21CAE000 with its function table at 0x21CAF000 (slot 0 a recording stub).
+# Cases: empty list (head 0); one node; count 0 and 0xFFFFFFFF. Not run: the failed allocation (0x4BEE22, 0x4BEE86; the port
+# has no failed allocation) and a set head with a zero tail (0x4BEE67, a list no operation on it leaves; the port's list
+# cannot hold it).
+function: 0x004ad720
+name: fn_004ad720
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+slots: auto
+stubs:
+  - {name: alloc, at: 0x0084AC20, convention: cdecl, args: [{name: size}, {name: flag}], returns: 0x21CAD000}
+  - {name: hook, convention: thiscall, args: [{name: this}], returns: 0}
+args:
+  - {name: renderer, kind: int, default: 0x21CAB2C0, min: 0x21CAB2C0, max: 0x21CAB2C0, edges: bounded}
+  - {name: texture, kind: int, default: 0x21CAE000, min: 0x21CAE000, max: 0x21CAE000, edges: bounded}
+  - name: list
+    kind: dump
+    address: 0x21D172F0
+    size: 0xC
+    fields:
+      - {name: count, offset: 0, kind: int, default: 1}
+      - {name: tail, offset: 4, kind: int, default: 0x21CAC000, min: 0x21CAC000, max: 0x21CAC000, edges: none}
+      - {name: head, offset: 8, kind: int, default: 0x21CAC000, min: 0x21CAC000, max: 0x21CAC000, edges: none}
+  - {name: n0, kind: dump, address: 0x21CAC000, size: 0xC, fields: [{name: value, offset: 0, kind: int, default: 0x1234, edges: none}, {name: next, offset: 4, kind: int, default: 0, min: 0, max: 0, edges: none}, {name: prev, offset: 8, kind: int, default: 0, min: 0, max: 0, edges: none}]}
+  - {name: fresh, kind: dump, address: 0x21CAD000, size: 0xC, fields: [{name: value, offset: 0, kind: int, default: 0xEE, edges: none}]}
+  - {name: tex, kind: dump, address: 0x21CAE000, size: 0xC, fields: [{name: table, offset: 8, kind: int, default: 0x21CAF000, min: 0x21CAF000, max: 0x21CAF000, edges: none}]}
+  - {name: table, kind: dump, address: 0x21CAF000, size: 4, fields: [{name: fn, offset: 0, kind: stub, to: hook}]}
+capture: ["out:list", "out:n0", "out:fresh", calls]
+cases:
+  - {}
+  - {list: {count: 0, tail: 0, head: 0}}
+  - {list: {count: 0}}
+  - {list: {count: "0xFFFFFFFF"}}
+generate: {seed: 7, count: 8}
