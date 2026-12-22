@@ -1,0 +1,31 @@
+# 0x00667AE0 (17 bytes, stdcall, `ret 4`): deactivate slot (+0x1C) of the activation listener array row 30 (vtable 0xBCC540,
+# bit 50; complete 0x667A70): the RuntimeVelocity container's row of the key goes. Instructions (ghidra_disassemble, pc-v10):
+#   mov eax,[esp+4]      ; eax = the entity key
+#   push 0x17BECF8       ; the RuntimeVelocity container
+#   call 0x5E0580        ; eax = key, [esp] = container; the callee pops the container word
+#   ret 4
+# The stub stands for 0x5E0580 (row removal; its own body is the generic removal the port holds as a host step). One case
+# reaches the only path. Reads before writing: [esp+4]. Writes: nothing but the call.
+function: 0x00667ae0
+name: fn_00667ae0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - name: remove
+    convention: stdcall
+    at: 0x005E0580
+    args:
+      - {name: key, reg: eax}
+      - {name: pool}
+    returns: 0
+args:
+  - {name: key, kind: int}
+capture: [calls]
+cases:
+  - {key: 0}
+  - {key: 1}
+  - {key: "0x7FFFFFFF"}
+  - {key: "0x80000000"}
+  - {key: "0xFFFFFFFF"}
+generate: {seed: 7, count: 20, edges: false}
