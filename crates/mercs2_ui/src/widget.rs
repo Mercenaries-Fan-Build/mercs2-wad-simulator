@@ -1646,8 +1646,8 @@ impl WidgetTree {
     /// no clamp.
     fn add_color(&mut self, handle: u64, delta: [f32; 4]) {
         let Some(w) = self.widgets.get_mut(&handle) else { return };
-        for i in 0..4 {
-            w.color[i] += delta[i];
+        for (c, d) in w.color.iter_mut().zip(delta) {
+            *c += d;
         }
         for c in w.children.clone() {
             self.add_color(c, delta);
@@ -1659,9 +1659,9 @@ impl WidgetTree {
     /// every child, recursively.
     pub fn set_color(&mut self, handle: u64, rgba: [f32; 4], propagate: bool) -> Result<(), WidgetError> {
         let w = self.widgets.get_mut(&handle).ok_or(WidgetError::NoSuchWidget(handle))?;
-        for i in 0..4 {
-            if rgba[i] >= 0.0 {
-                w.color[i] = rgba[i];
+        for (c, &v) in w.color.iter_mut().zip(rgba.iter()) {
+            if v >= 0.0 {
+                *c = v;
             }
         }
         if propagate {
