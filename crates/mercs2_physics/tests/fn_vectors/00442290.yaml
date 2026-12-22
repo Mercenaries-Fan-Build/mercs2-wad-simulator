@@ -1,0 +1,60 @@
+# 0x00442290 surface_state (ground.rs surface_state; FUN_00442290(x, z, &height, &state), cdecl, AL; its one caller 0x439EC7 in
+# 0x439C60, a vehicle's per-frame update on the main thread, so fpu_cw 0x027F). wet
+# Reads: [esp+4] x, [esp+8] z (floats), [esp+0xC] height out (float*, may be NULL), [esp+0x10] state out (int*, may be NULL).
+# Calls 0x4423A0(x, z, &h, &n) (run as it is: the ground query, which reads the table at 0xE793A0 and through 0x442100 casts at the
+# cell's root shape, the same cell set-up as 00442100.yaml). BL = its AL. h = *h if BL, else f32 [0xBEAC8C] = -4096.0.
+# Then 0x480440(ESI = &(x, h, z), EDI = &x-slot (the stack slot of the argument x), push 0) (ret 4), a stub here: it answers AL = 1 and
+# writes nothing, so the water height the exe reads back from the x slot is x itself. Compares: water (state 1, *height = w) when
+# AL and (!BL or w > h); else ground (state 0, *height = h) when BL and (!AL or h > w); else state 2, *height = +0.0, AL = 0.
+# This file: the water query answers true.
+# Rows: the generated x, z in -150..150 reach cells 9 and 10 (the explicit rows 11) of the table (set to the one cell) and the NULL entries around, hits and
+# misses of the cell's box, the ground and the water the higher; NULL height and state pointers are rows 2..4; the edge values
+# (infinities, NaN, the largest) are explicit rows outside the table (a NaN and an infinity index no cell).
+function: 0x00442290
+name: surface_state
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+thread:
+  tls_slots: {15: fls_get_value, 23: block}
+  fls: {6: block}
+slots: auto
+poke: [{address: 0x0245D7B8, bytes: "ffff0000"}]
+stubs:
+  - name: water
+    at: 0x00480440
+    convention: cdecl
+    pops: 4
+    args: [{name: point, reg: esi, bytes: 12}, {name: out, reg: edi}, {name: flag}]
+    returns: 1
+args:
+  - {name: x, kind: f32, min: -150, max: 150, default: 0}
+  - {name: z, kind: f32, min: -150, max: 150, default: 0}
+  - {name: height, kind: inout, size: 4}
+  - {name: state, kind: inout, size: 4}
+  - {name: table, kind: global, address: 0x00E793A0, size: 0x640, fields: [{name: s189, offset: 756, kind: ptr, to: cell}, {name: s190, offset: 760, kind: ptr, to: cell}, {name: s191, offset: 764, kind: ptr, to: cell}, {name: s209, offset: 836, kind: ptr, to: cell}, {name: s210, offset: 840, kind: ptr, to: cell}, {name: s211, offset: 844, kind: ptr, to: cell}, {name: s229, offset: 916, kind: ptr, to: cell}, {name: s230, offset: 920, kind: ptr, to: cell}, {name: s231, offset: 924, kind: ptr, to: cell}]}
+  - {name: cell, kind: heap, size: 0x48, fields: [{name: f34, offset: 0x34, kind: ptr, to: info}, {name: f38, offset: 0x38, kind: ptr, to: body}]}
+  - {name: info, kind: heap, size: 0x20, fields: [{name: root, offset: 0x10, kind: ptr, to: shape}]}
+  - {name: body, kind: heap, size: 0x120, fields: [{name: ox, offset: 0x110, kind: f32, min: -50, max: 50, default: 0}, {name: oy, offset: 0x114, kind: f32, min: -50, max: 50, default: 0}, {name: oz, offset: 0x118, kind: f32, min: -50, max: 50, default: 0}]}
+  - {name: shape, kind: heap, size: 0x30, fields: [{name: vt, offset: 0, kind: int, min: 0xB56F44, max: 0xB56F44, default: 0xB56F44, edges: none}, {name: radius, offset: 0x10, kind: f32, min: 0, max: 1, default: 0.05}, {name: hx, offset: 0x20, kind: f32, min: 1, max: 100, default: 10}, {name: hy, offset: 0x24, kind: f32, min: 1, max: 100, default: 10}, {name: hz, offset: 0x28, kind: f32, min: 1, max: 100, default: 10}, {name: hw, offset: 0x2C, kind: f32, min: 1, max: 100, default: 10}]}
+capture: [eax, "out:height", "out:state", calls]
+cases:
+  - {x: 0, z: 0}
+  - {height: null}
+  - {state: null}
+  - {height: null, state: null}
+  - {x: 1000000, z: 0}
+  - {x: 0, z: 1000000}
+  - {x: -1000000, z: 0}
+  - {x: inf, z: 0}
+  - {x: 0, z: -inf}
+  - {x: nan, z: 0}
+  - {x: 0, z: nan}
+  - {x: 3.4e38, z: -3.4e38}
+  - {x: -0, z: -0}
+  - {x: 399.99, z: 399.99}
+  - {x: -399.99, z: -399.99}
+  - {x: 400, z: -400}
+generate: {seed: 442290, count: 165, edges: false}
