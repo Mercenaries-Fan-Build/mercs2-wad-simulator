@@ -1,0 +1,18 @@
+name: net state table constructor, 0x6C7120 (NetStateTable::construct)
+function: 0x006c7120
+convention: cdecl
+fpu_cw: 0x027F
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+slots: auto
+# No input but the static table 0x14F9F48 (raw bytes). [0x14F9F4C] &= 0xFC; [0x14F9F58] = 0; vtable words at +0 and +0x14;
+#   0x401860(0x14F9F68, 0x18, 0x386, 0x6C71B0): the array constructor (a jump through the SecuROM slot [0x244F59C], run here from the
+#   dump) calls the element constructor 0x6C71B0 on each of the 0x386 slots: it sets the slot's vtable word and clears bit 0 of +0x14;
+#   then [0x14FF49C] = 0 (+0x5554), [0x14FF49B] = 0 (+0x5553), [0x14F9F60] = 0 (+0x18), [0x14F9F64] = 1 (+0x1C); eax = 0x14F9F48.
+# One straight-line path; the raw table makes every written byte differ from its input in some case (the all-0xFF row shows
+#   the cleared bits, the all-0x00 row the set ones).
+args:
+  - {name: table, kind: global, address: 0x014F9F48, size: 0x5558}
+capture: [eax, "mem:0x014F9F48:0x5558"]
+cases:
+  - {}
+generate: {seed: 81, count: 3, edges: true}
