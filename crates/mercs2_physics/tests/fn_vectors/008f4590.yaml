@@ -1,0 +1,39 @@
+name: QueryIn::new's body, 0x8F4590 (solver.rs QueryIn::new, called by 0x900A00 at 0x900A6C)
+function: 0x008f4590
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# fpu_cw: 0x027F is the main thread's control word (memory game-thread-fpu-modes-and-rosetta-fsqrt). Every product here
+#   is one f32 x f32 FMUL and an FSTP to f32: the 48-bit product is exact in the 53-bit mode and rounds once to 24 bits, so
+#   the worker's 24-bit word gives the same bits. The same rows are also run at 0x007F to check this (see the handover).
+# Reads: ecx = the output object (this). Stack [esp+4] = si (a SolverInfo, the fields below), [esp+8] = step (a StepInfo:
+#   +0x8 delta_time, +0xC inv_delta_time). Nothing else is read.
+# Writes (this = QueryIn): +0x00 = si+0x10C (substep dt); +0x04 = f32(si+0x11C * si+0x10C); +0x08 = si+0x110 (substep
+#   inv dt); +0x0C = step+0x8; +0x10 = step+0xC; +0x14 = si+0x120; +0x18 = f32(si+0x120 * si+0x11C); +0x1C = f32(si+0x54 *
+#   si+0x110); +0x20 = si+0x8 (virtMassFactor = damping); +0x24 = f32(si+0x5C * si+0x110); +0x40 = si+0x4 (tau); +0x44 =
+#   si+0x8 (damping). The bytes +0x28..+0x3F and +0x48.. are not written (the object is filled 0x5A and must come back so).
+# Returns: ret 8. The port returns nothing; eax is not captured.
+# Branches: none. Every case takes the same path; the edge values cover the sign, zero, denormal, infinity and NaN lanes.
+#   The signalling-NaN rule (brief, "Signalling NaNs") applies to rows whose inputs hold a signalling NaN.
+args:
+  - {name: out, kind: this, size: 0x48, fill: 0x5A}
+  - name: si
+    kind: in
+    size: 0x128
+    fields:
+      - {name: tau, offset: 0x04, kind: f32, min: -1000, max: 1000}
+      - {name: damping, offset: 0x08, kind: f32, min: -1000, max: 1000}
+      - {name: tau_div_damp, offset: 0x54, kind: f32, min: -1000, max: 1000}
+      - {name: friction_tau_div_damp, offset: 0x5C, kind: f32, min: -1000, max: 1000}
+      - {name: substep_dt, offset: 0x10C, kind: f32, min: -1000, max: 1000}
+      - {name: substep_inv, offset: 0x110, kind: f32, min: -1000, max: 1000}
+      - {name: inv_num_micro, offset: 0x11C, kind: f32, min: -1000, max: 1000}
+      - {name: inv_num_steps, offset: 0x120, kind: f32, min: -1000, max: 1000}
+  - name: step
+    kind: in
+    size: 0x10
+    fields:
+      - {name: delta, offset: 0x8, kind: f32, min: -1000, max: 1000}
+      - {name: inv_delta, offset: 0xC, kind: f32, min: -1000, max: 1000}
+capture: [this]
+generate: {seed: 11, count: 300, edges: true}
