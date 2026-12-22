@@ -1,0 +1,69 @@
+name: fill the EAX 3 preset table (FUN_008325A0, called by 0x832030 for version 3)
+function: 0x008325a0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Entry: [esp+4] = the audio system object. ESI is set to it before each call of 0x831F60. ret 4.
+# Reads: [obj+0x388] the property set (its vtable slots 0xC Get, 0x10 Set), [obj+0x74] listener 0's preset row, the table at
+#   0xCF1330 (the ids at 0xCF1334 + 0xB0 * n stay the image's), the defaults at 0x19FA000 (28 dwords a row).
+# Writes: [obj+0x38C] (16 bytes from 0xB6A820), the 26 rows' +0x40 values (0xCF1370 + 0xB0 * n), [obj+0x220/0x290/0x300] (0x70 bytes
+#   each), [obj+0x70] = 1.0 (0xB9B664), [obj+0x78] = [obj+0x79] = 0.
+# Calls (all stubs here): IKsPropertySet::Set (slot 0x10) and ::Get (slot 0xC), both stdcall; 0x831F60 (hr check, arg on the stack, ESI = obj).
+#   Per row: Set(ps, guid, 2, 0, 0, &id, 4); hr_ok(hr); on true Get(ps, guid, 1, 0, 0, buf, 0x70, &retlen) with retlen = 0 first and
+#   hr_ok(hr); a true result with retlen == 0x70 copies buf into the row. After the rows: Set(ps, guid, 1, 0, 0, obj+0x220, 0x70), hr_ok.
+# Returns AL = the last hr_ok's result (the call's AL survives to RET).
+# The Get is the code poked at 0x19FAC00 (the zero bytes after the defaults): it fills the buffer with a pattern, writes the
+#   global at 0x19FAD00 as retlen, and jumps to the recording Get stub; the pattern word is the global at 0x19FAD04 plus
+#   the call count (0x19FAD08) in the high half, plus 0x01010101 a dword. The pattern global and the retlen global are the cases' inputs.
+# Branches: hr_ok true with retlen 0x70 (the copy), hr_ok true with another retlen, hr_ok false (skips the Get); listener
+#   preset in the table (0..25).
+poke:
+  - {address: 0x019FAC00, bytes: "578b7c241c8b4c2420c1e902ff0508ad9f01a108ad9f01c1e010030504ad9f01890783c70405010101014975f38b542424a100ad9f0189025fe9d253800b"}
+stubs:
+  - name: ps_set
+    convention: stdcall
+    args: [{name: this}, {name: guid, bytes: 16}, {name: prop}, {name: inst}, {name: instlen}, {name: data, bytes: 0x70}, {name: len}]
+    returns: 0
+  - name: ps_get
+    convention: stdcall
+    args: [{name: this}, {name: guid, bytes: 16}, {name: prop}, {name: inst}, {name: instlen}, {name: data}, {name: len}, {name: retlen}]
+    returns: 0
+  - name: hr_ok
+    convention: stdcall
+    at: 0x00831F60
+    args: [{name: hr}, {name: obj, reg: esi}]
+    returns: 1
+args:
+  - name: self
+    kind: inout
+    size: 0x440
+    fill: 0xA5
+    fields:
+      - {name: preset0, offset: 0x74, kind: int, min: 0, max: 25, edges: bounded, default: 3}
+      - {name: ps, offset: 0x388, kind: ptr, to: psobj}
+  - {name: psobj, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}]}
+  - name: vtab
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: get, offset: 0xC, kind: int, min: 0x019FAC00, max: 0x019FAC00, edges: none, default: 0x019FAC00}
+      - {name: set, offset: 0x10, kind: stub, to: ps_set}
+  - name: g
+    kind: global
+    address: 0x019FAD00
+    size: 0x10
+    fields:
+      - {name: retlen, offset: 0, kind: int, min: 0, max: 0x80, edges: bounded, default: 0x70}
+      - {name: pattern, offset: 4, kind: int, edges: none}
+      - {name: calls, offset: 8, kind: int, min: 0, max: 0, default: 0}
+capture: [eax, "out:self", "mem:0x00CF1330:4576", calls]
+cases:
+  - {}
+  - {g: {retlen: 0x70, pattern: "0x11223344"}}
+  - {g: {retlen: 0x6C}}
+  - {g: {retlen: 0}}
+  - {g: {retlen: 0x74}}
+  - {self: {preset0: 0}}
+  - {self: {preset0: 25}}
+  - {self: {preset0: 13}}
+generate: {seed: 8325, count: 6, edges: true}
