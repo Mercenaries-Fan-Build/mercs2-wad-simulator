@@ -1,0 +1,33 @@
+# FUN_009fa6e0 (thiscall, ecx = the spline animation object, `ret 0x10`): s0 = time (float), s1 = &block (dword), s2 = &local (float),
+# s3 = &frame (a byte store: `mov [eax], dl`). Reads [this+0x28] (numBlocks), [this+0x2C] (numFrames), [this+0x34] (block duration, float)
+# and [this+0x38] (frame scale, float); calls 0x9EE780 (_ftol2; its SSE2 flag [0x19F9000] is poked to 1 as the earlier lanes did) on
+# time * scale; the byte is `fistp` with the control word's rounding forced to truncation (0x9FA744..0x9FA75E).
+# Writes *block = clamp(ftol2, 0, numBlocks - 1), *local = float(time - duration * block), *frame = low byte of the truncation of
+# local * scale * (numFrames - 1). Branches: the clamp (<= 0, between, >= numBlocks - 1: the 0x9FA70B JGE): cases 0..3.
+# The frame word is captured whole (the harness fills the three bytes the exe does not write with 0xCD).
+function: 0x009fa6e0
+name: fn_009fa6e0_spline_block_time
+convention: thiscall
+pops: 16
+fpu_cw: 0x027F
+poke: [{address: 0x019F9000, bytes: "01000000"}]
+args:
+  - {name: this, kind: this, size: 0x80, fields: [{name: nb, offset: 0x28, kind: int, min: 0, max: 40, default: 8, edges: bounded}, {name: nf, offset: 0x2C, kind: int, min: 0, max: 40, default: 10, edges: bounded}, {name: dur, offset: 0x34, kind: f32, min: 0.0, max: 2.0, default: 0.5}, {name: scale, offset: 0x38, kind: f32, min: 0.0, max: 8.0, default: 2.0}]}
+  - {name: time, kind: f32, min: -2.0, max: 10.0, default: 1.0}
+  - {name: block, kind: out, size: 4}
+  - {name: local, kind: out, size: 4}
+  - {name: frame, kind: out, size: 4}
+capture: ["out:block", "out:local", "out:frame"]
+cases:
+  - {time: 0.0}
+  - {time: -1.0}
+  - {time: 1.0}
+  - {time: 100.0}
+  - {time: 3.9, this: {nb: 1}}
+  - {time: 0.7, this: {nb: 0}}
+  - {time: 0.7, this: {nf: 0}}
+  - {time: 0.7, this: {dur: 0.0, scale: 0.0}}
+  - {time: nan}
+  - {time: inf}
+  - {time: -inf}
+generate: {seed: 26, count: 150, edges: true}
