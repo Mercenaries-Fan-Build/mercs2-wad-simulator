@@ -1,0 +1,18 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x005f4790
+# name: fn_005f4790
+# spec_sha256: 9ce6901caa221675180f7340cb52be47ee1ebbed40eaf960f267ef14eeb29cd8
+# convention: thiscall
+# pops: 4
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: ecx:this48,args:in4
+# captures: eax,calls
+# cases: 1
+# stub: 0 filter_reader at=0x005a00a0 args=index:word,out:word,argtab:word
+# stub_args: 0 filter_reader unchecked the exe's code at 0x005a00a0 does not settle it: an indirect jump at 0x005a00a0: where it goes is not in the code
+# via: 0 | stub filter_readerx2
+0	returned	-	000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000,00000000	01000000,0200000000000000a6475f00010000002001000e3002000e00000000be475f00020000002401000e3002000e
