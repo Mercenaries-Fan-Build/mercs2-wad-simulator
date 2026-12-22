@@ -403,6 +403,9 @@ struct Ts {
     exhausted: bool,
     icache: HashMap<u32, Instruction>,
     factory: InstructionInfoFactory,
+    /// Calls the discovery runs through without running them (a service's answer is given on the real machine): address to name.
+    stubs: HashMap<u32, String>,
+    through: BTreeSet<String>,
 }
 
 impl Ts {
@@ -539,6 +542,9 @@ fn on_insn(uc: &mut Unicorn<Ts>, address: u64, size: u32) {
         }
     };
     let st = uc.get_data_mut();
+    if let Some(name) = st.stubs.get(&ip).cloned() {
+        st.through.insert(name);
+    }
     st.process(ip, &insn, esp);
     if st.steps > st.max_steps && st.stop.is_none() {
         st.stop = Some(Stop::Limit);
@@ -660,7 +666,15 @@ fn on_mem(uc: &mut Unicorn<Ts>, kind: MemType, address: u64, size: usize, _value
 /// One machine for every run of a function (and of the next one: the image is restored after each run).
 pub struct Tracer {
     emu: Unicorn<'static, Ts>,
+    /// What the current stubs overwrote, and the pages they mapped, to put back when the stubs change.
+    stub_undo: Vec<(u64, Vec<u8>)>,
+    stub_pages: Vec<u64>,
+    scratch: bool,
 }
+
+/// Where a stub that answers with a pointer points: a zeroed block no input is marked on.
+pub const DISCOVERY_SCRATCH: u32 = 0x0C00_0000;
+const DISCOVERY_SCRATCH_SIZE: u64 = 0x1_0000;
 
 impl Tracer {
     /// `writable`: the image ranges that are data a function can have as inputs (`.data`, `.bss`).
@@ -703,6 +717,8 @@ impl Tracer {
             exhausted: false,
             icache: HashMap::new(),
             factory: InstructionInfoFactory::new(),
+            stubs: HashMap::new(),
+            through: BTreeSet::new(),
         };
         let mut emu = Unicorn::new_with_data(Arch::X86, Mode::MODE_32, state).map_err(fail("unicorn"))?;
         for (va, bytes) in &image.runs {
@@ -738,7 +754,42 @@ impl Tracer {
         .map_err(fail("hook unmapped memory"))?;
         emu.add_code_hook(1, 0, on_insn).map_err(fail("hook instructions"))?;
         emu.add_mem_hook(HookType::MEM_READ | HookType::MEM_WRITE, 1, 0, on_mem).map_err(fail("hook memory"))?;
-        Ok(Tracer { emu })
+        Ok(Tracer { emu, stub_undo: Vec::new(), stub_pages: Vec::new(), scratch: false })
+    }
+
+    /// Run the calls of a spec's services as `ret`s from now on (see [`crate::fn_services::discovery_stubs`]): `(address, code, name)`.
+    /// A run that reaches one says so in its report's `unmodeled` lines.
+    pub fn set_stubs(&mut self, stubs: &[(u32, Vec<u8>, String)]) -> Result<(), String> {
+        for (at, original) in std::mem::take(&mut self.stub_undo).into_iter().rev() {
+            let _ = self.emu.mem_write(at, &original);
+        }
+        for page in std::mem::take(&mut self.stub_pages) {
+            let _ = self.emu.mem_unmap(page, PAGE);
+        }
+        if !self.scratch {
+            self.emu.mem_map(DISCOVERY_SCRATCH as u64, DISCOVERY_SCRATCH_SIZE, Prot::ALL).map_err(fail("map the scratch block"))?;
+            self.scratch = true;
+        }
+        let st = self.emu.get_data_mut();
+        st.stubs.clear();
+        for (va, code, name) in stubs {
+            let (first, last) = (*va as u64 & !(PAGE - 1), (*va as u64 + code.len() as u64 - 1) & !(PAGE - 1));
+            let mut page = first;
+            while page <= last {
+                let mapped = self.emu.mem_regions().map(|rs| rs.iter().any(|r| page >= r.begin && page <= r.end)).unwrap_or(false);
+                if !mapped {
+                    self.emu.mem_map(page, PAGE, Prot::ALL).map_err(fail("map a stub page"))?;
+                    self.emu.mem_write(page, &vec![0xCCu8; PAGE as usize]).map_err(fail("fill a stub page"))?;
+                    self.stub_pages.push(page);
+                }
+                page += PAGE;
+            }
+            let original = self.emu.mem_read_as_vec(*va as u64, code.len()).map_err(fail("read before a stub"))?;
+            self.stub_undo.push((*va as u64, original));
+            self.emu.mem_write(*va as u64, code).map_err(fail("write a stub"))?;
+            self.emu.get_data_mut().stubs.insert(*va, name.clone());
+        }
+        Ok(())
     }
 
     /// Forget the child regions of the previous function.
@@ -775,6 +826,7 @@ impl Tracer {
             st.gacc.clear();
             st.fs.clear();
             st.unmodeled.clear();
+            st.through.clear();
             st.x87_in = 0;
             st.x87_cur = 0;
             st.inited.clear();
@@ -835,6 +887,10 @@ impl Tracer {
         };
         let esp = emu.reg_read(RegisterX86::ESP).unwrap_or(0) as u32;
         let st = emu.get_data_mut();
+        let through: Vec<String> = std::mem::take(&mut st.through).into_iter().collect();
+        for name in through {
+            st.unmodeled.insert(format!("discovery went through {name} without running it: it answered 0 (or a pointer to a scratch block); the rows are run on the machine with the spec's services"));
+        }
         let report = Report {
             stop,
             reg_in: st.reg_in,
