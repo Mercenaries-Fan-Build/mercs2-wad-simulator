@@ -1,0 +1,53 @@
+# FUN_0086B380 (pc-v10, 0x86B380..0x86B3B9): `luaZ_fill` (lzio.c:21). Convention (PROVEN, disassembly): ESI = ZIO*, no stack argument,
+# `ret` pops 0; result in EAX. ZIO (lzio.h:138, 32-bit): n +0, p +4, reader +8, data +0xC, L +0x10.
+# Body: `buff = reader(L = [esi+0x10], data = [esi+0xC], &size)` (cdecl, three stack arguments); NULL buff or size 0 -> EAX = -1 and the
+# ZIO untouched; else n = size - 1, p = buff + 1, EAX = zero-extended first byte (`movzx`).
+# The reader is the exe's own getS (0x860220, `luaL_loadbuffer`'s: ud = {buff, size}; size 0 -> NULL; else *size_out = size, ud.size = 0,
+# returns ud.buff), so the reader's out-parameter is written by real exe code (a recording stub cannot write one).
+# Cases: ud.size 0 (the NULL branch, and the stale n / p are left); a 1-byte chunk (n becomes 0); a 4-byte chunk; first byte 0xFF
+# (255, not -1: movzx); stale n / p overwritten; a size of 0x10000000 (n = size - 1 as a word).
+function: 0x0086b380
+name: fn_0086b380
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: zio
+    kind: inout
+    size: 0x14
+    reg: esi
+    fields:
+      - {name: n, offset: 0, kind: int, default: 0, edges: none}
+      - {name: p, offset: 4, kind: ptr, to: buf1}
+      - {name: reader, offset: 8, kind: int, default: 0x860220, edges: none}
+      - {name: data, offset: 0xc, kind: ptr, to: ud}
+      - {name: L, offset: 0x10, kind: int, default: 0x1234, edges: none}
+  - name: ud
+    kind: heap
+    size: 8
+    fields:
+      - {name: buff, offset: 0, kind: ptr, to: buf2}
+      - {name: size, offset: 4, kind: int, default: 4, edges: none}
+  - name: buf1
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: w0, offset: 0, kind: int, default: 0x0d0c0b0a, edges: none}
+      - {name: w1, offset: 4, kind: int, default: 0x11100f0e, edges: none}
+  - name: buf2
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: w0, offset: 0, kind: int, default: 0xff332211, edges: none}
+      - {name: w1, offset: 4, kind: int, default: 0x88776655, edges: none}
+      - {name: w2, offset: 8, kind: int, default: 0xccbbaa99, edges: none}
+      - {name: w3, offset: 12, kind: int, default: 0x00efdd00, edges: none}
+capture: [eax, "out:zio", "out:ud"]
+cases:
+  - {ud: {size: 0}}
+  - {ud: {size: 0}, zio: {n: 5}}
+  - {ud: {size: 1}}
+  - {ud: {size: 4}}
+  - {ud: {size: 16}}
+  - {ud: {size: 4}, buf2: {w0: 0x332211ff}}
+  - {ud: {size: 8}, zio: {n: 7}}
+  - {ud: {size: 0x10000000}}
