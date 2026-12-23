@@ -255,8 +255,6 @@ pub struct GameScriptHost {
     object_states_sm: HashMap<u64, String>,
     /// Active node FX emitters per object (`ObjectState.StartEmitter`/`StopEmitter`).
     emitters: HashMap<u64, std::collections::HashSet<String>>,
-    /// Bound facial anim set + current expression per face (`Face.*`).
-    faces: HashMap<u64, (String, String)>,
     /// The active mission report `(faction, delay)` (`Report.*`).
     report: Option<(u64, f32)>,
     /// Which seat GUID each human occupies (`Vehicle.EnterBySeatGuid`/`TransferToSeat`, `ForceExitSeat`).
@@ -1376,7 +1374,6 @@ impl GameScriptHost {
             net: Rc::new(RefCell::new(NetState::default())),
             object_states_sm: HashMap::new(),
             emitters: HashMap::new(),
-            faces: HashMap::new(),
             report: None,
             human_seats: HashMap::new(),
             lua_log_lines: 0,
@@ -2010,6 +2007,11 @@ impl GameScriptHost {
     /// The human commands of the scripts since the last call, in order ([`HumanCommand`]).
     pub fn take_human_commands(&mut self) -> Vec<HumanCommand> {
         std::mem::take(&mut self.human_commands)
+    }
+
+    /// What the faces ([`crate::faces`]) read of this host.
+    fn face_host(&self) -> crate::faces::Host<'_> {
+        crate::faces::Host { world: self.world.as_deref(), guids: &self.guids, assets: self.sound_assets.as_deref() }
     }
 
     /// The template name a spawned actor was given, for `Object.GetModelName`.
@@ -5217,9 +5219,25 @@ impl EngineHost for GameScriptHost {
         // The cue's `m2` hash is the line's identity: `VO.Cancel(…, cue)` addresses the same hash.
         let mut audio = self.audio.borrow_mut();
         let hash = audio.cue_hash(cue);
-        match audio.vo_cue(speaker, hash, crate::audio::VoPriority(priority), subtitles, net) {
+        let answer = audio.vo_cue(speaker, hash, crate::audio::VoPriority(priority), subtitles, net);
+        let cinematic = audio.vo_cinematic_mode();
+        let started = audio.vo_line().is_some_and(|l| l.playback.is_some());
+        drop(audio);
+        match answer {
             crate::audio::VoCue::Rejected => None,
             crate::audio::VoCue::Accepted { id, displaced } => {
+                if cinematic {
+                    let speaker = self.resolve_guid(speaker);
+                    // The new line first cancels its speaker's lines of its priority or a later one (`0x515850`, the
+                    // priorities `jl` compares), and each cancel stops the face (`0x5158C0`).
+                    let own = |l: &crate::audio::VoLine| self.resolve_guid(l.speaker) == speaker && l.priority >= crate::audio::VoPriority(priority);
+                    if displaced.as_ref().is_some_and(own) {
+                        self.face_host().line_stopped(speaker);
+                    }
+                    if started {
+                        self.face_host().line_started(speaker, cue);
+                    }
+                }
                 Some(mercs2_script::VoStart { id, displaced: displaced.map(|l| l.id) })
             }
         }
@@ -5227,10 +5245,18 @@ impl EngineHost for GameScriptHost {
     fn vo_cancel(&mut self, speaker: u64, cue: &str) -> Option<u32> {
         // An empty cue name is the exe's `cue == 0`: any line of the speaker.
         let hash = if cue.is_empty() { 0 } else { pandemic_hash_m2(cue) };
-        self.audio.borrow_mut().vo_cancel(speaker, hash).map(|l| l.id)
+        let line = self.audio.borrow_mut().vo_cancel(speaker, hash)?;
+        if self.audio.borrow().vo_cinematic_mode() {
+            self.face_host().line_stopped(self.resolve_guid(line.speaker));
+        }
+        Some(line.id)
     }
     fn vo_cancel_all(&mut self) -> Option<u32> {
-        self.audio.borrow_mut().vo_cancel_all().map(|l| l.id)
+        let line = self.audio.borrow_mut().vo_cancel_all()?;
+        if self.audio.borrow().vo_cinematic_mode() {
+            self.face_host().line_stopped(self.resolve_guid(line.speaker));
+        }
+        Some(line.id)
     }
     fn vo_take_ended(&mut self) -> Option<(u32, bool)> {
         self.audio.borrow_mut().vo_take_ended().map(|(id, end)| (id, end == crate::audio::VoEnd::Complete))
@@ -5563,15 +5589,18 @@ impl EngineHost for GameScriptHost {
     }
 
     // ===== Facial animation. =====
-    fn face_bind_anim_set(&mut self, guid: u64, set: Option<&str>) {
-        let e = self.faces.entry(guid).or_default();
-        e.0 = set.unwrap_or("").to_string();
+    fn face_bind_anim_set(&mut self, guid: u64, set: &str) -> bool {
+        self.face_host().bind(self.resolve_guid(guid), set, true)
     }
+    fn face_unbind_anim_set(&mut self, guid: u64, set: &str) -> bool {
+        self.face_host().bind(self.resolve_guid(guid), set, false)
+    }
+    /// `Animation.PlayFaceAnim` (`0x5ADDB0`): the anim name's hash to the face component.
     fn face_play(&mut self, guid: u64, name: &str) {
-        self.faces.entry(guid).or_default().1 = name.to_string();
+        self.face_host().message(self.resolve_guid(guid), pandemic_hash_m2(name));
     }
     fn face_current(&self, guid: u64) -> String {
-        self.faces.get(&guid).map(|(_, e)| e.clone()).unwrap_or_default()
+        self.face_host().current(self.resolve_guid(guid))
     }
 
     // ===== Mission report → the faction manager. =====
@@ -5701,6 +5730,7 @@ impl EngineHost for GameScriptHost {
                     self.audio.borrow_mut().request_music_table(name, kind, verb == "Pg.LoadAsset");
                     let (name, kind) = (name.clone(), kind.clone());
                     self.request_sound_table(&name, &kind, verb == "Pg.LoadAsset");
+                    self.face_host().load_asset(&name, &kind, verb == "Pg.LoadAsset");
                 }
                 true
             }
@@ -8473,10 +8503,11 @@ mod tests {
         sh.exec(r#"ObjectState.StopEmitter(__guid(0x10), "smoke")"#, "@os").unwrap();
         assert!(!host.borrow().object_emitter_active(0x10, "smoke"));
 
-        // Face: bound set + current expression, under the namespace's name, `Animation`, with the
-        // five arguments `mrxactionhijack` passes an expression.
-        sh.exec(r#"Animation.BindFaceAnimSet(__guid(0x20), "mattias_faces"); Animation.PlayFacialExpression(__guid(0x20), "angry", 1, 0.5, true)"#, "@fa").unwrap();
-        assert_eq!(host.borrow().face_current(0x20), "angry");
+        // Face, under the namespace's name, `Animation`: with no archive attached a bind answers false, and an
+        // expression (the five arguments `mrxactionhijack` passes) does not go to the face component (`0x5ADE80`).
+        assert_eq!(sh.eval::<Option<bool>>(r#"return Animation.BindFaceAnimSet(__guid(0x20), "mattias_faces")"#).unwrap(), Some(false));
+        sh.exec(r#"Animation.PlayFacialExpression(__guid(0x20), "angry", 1, 0.5, true)"#, "@fa").unwrap();
+        assert_eq!(host.borrow().face_current(0x20), "");
 
         // Report lifecycle finalizes the faction mood report (no infractions → 0).
         sh.exec("Report.Init({ SimultaneousReporters = 1 }); Report.SetDelay(2.0)", "@rp").unwrap();
