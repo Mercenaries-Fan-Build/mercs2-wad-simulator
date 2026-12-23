@@ -1,0 +1,13 @@
+# 0x5971E0: `behaviours::panic_score`. ECX = the "RunInPanic" node; ST0 = [0xBA8990] (3.0) when the clock [0x1175E6C] is above +0x84, else 0.
+function: 0x005971E0
+name: fn_005971e0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: self, kind: this, size: 0x88, fields: [{name: until, offset: 0x84, kind: f32, min: 0, max: 10, default: 5}]}
+  - {name: clock, kind: global, address: 0x01175E6C, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 10, default: 5}]}
+capture: [st0]
+cases:
+  - {self: {until: 5}, clock: {v: 5.0000005}}
+generate: {seed: 50, count: 30, edges: true}
