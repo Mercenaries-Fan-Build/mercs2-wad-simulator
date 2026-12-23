@@ -1,0 +1,118 @@
+# 0x552040: is a player in the way (road driver). Stack: record; `ret 4`; al answers.
+# Reads [0x17C0DD0] (players), 0x6CDAF0(i) twice per player, the player's +0x30 and +0x20, 0x648D80 on the map at
+# 0xDF9160 (the real code, on the map laid out here; it answers the hash slot, whose word in the map's table
+# [0xDF9174] = [map+0x14] is the key's index) with the values [0xDF9154] (index -> vehicle), 0x665AF0 (edi = the character, esi = out), the record's +4, +0xA0..+0xB4, 0x401740.
+# 0x6CDAF0 and 0x665AF0 are replaced for the run by the bytes poked below: the first answers the pointer at
+# 0x17CB110 + 4 i; the second answers from two 20-byte entries {key, ok, x, y, z} at 0x17CB120.
+# Branches: no players (case 1), no player pointer (2: the third of three, whose word at 0x17CB118 stays 0),
+# not joined (3), no character (4), in my vehicle (5), no transform (6), within 2 m (7), within 6 m ahead (8), at the
+# side (9), dot between 0.8 and 0.9 (10), behind (11), far (12), the second player (13), a character not in the map (14).
+# A field with min = max is the layout of the map and takes that value in every case.
+function: 0x00552040
+name: player_in_way
+convention: stdcall
+fpu_cw: 0x027F
+poke:
+  - {address: 0x006CDAF0, bytes: "8B4424048B048510B17C01C3"}
+  - {address: 0x00665AF0, bytes: "B820B17C013938740A83C0143938740330C0C38B4808890E8B480C894E048B4810894E088A4004C3"}
+args:
+  - name: rec
+    kind: inout
+    size: 0x100
+    fields:
+      - {name: vehicle, offset: 0x04, kind: int, min: 0x900, max: 0x903, default: 0x900, edges: none}
+      - {name: px, offset: 0xA0, kind: f32, min: -1, max: 1, default: 0}
+      - {name: py, offset: 0xA4, kind: f32, min: -1, max: 1, default: 0}
+      - {name: pz, offset: 0xA8, kind: f32, min: -1, max: 1, default: 0}
+      - {name: fx, offset: 0xAC, kind: f32, min: -1, max: 1, default: 0}
+      - {name: fy, offset: 0xB0, kind: f32, min: -1, max: 1, default: 0}
+      - {name: fz, offset: 0xB4, kind: f32, min: -1, max: 1, default: 1}
+  - name: count
+    kind: global
+    address: 0x017C0DD0
+    size: 4
+    fields: [{name: n, offset: 0, kind: int, min: 0, max: 2, default: 1, edges: none}]
+  - name: world
+    kind: global
+    address: 0x017CB110
+    size: 0x40
+    fields:
+      - {name: p0, offset: 0x00, kind: ptr, to: player0}
+      - {name: p1, offset: 0x04, kind: ptr, to: player1}
+      - {name: k0, offset: 0x10, kind: int, min: 0x11, max: 0x11, default: 0x11, edges: none}
+      - {name: ok0, offset: 0x14, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: x0, offset: 0x18, kind: f32, min: -8, max: 8, default: 0}
+      - {name: y0, offset: 0x1C, kind: f32, min: -3, max: 3, default: 0}
+      - {name: z0, offset: 0x20, kind: f32, min: -8, max: 8, default: 4}
+      - {name: k1, offset: 0x24, kind: int, min: 0x12, max: 0x12, default: 0x12, edges: none}
+      - {name: ok1, offset: 0x28, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: x1, offset: 0x2C, kind: f32, min: -8, max: 8, default: 0}
+      - {name: y1, offset: 0x30, kind: f32, min: -3, max: 3, default: 0}
+      - {name: z1, offset: 0x34, kind: f32, min: -8, max: 8, default: 1}
+  - name: player0
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: character, offset: 0x20, kind: int, min: 0x11, max: 0x11, default: 0x11, edges: none}
+      - {name: joined, offset: 0x30, kind: int, min: 0, max: 1, default: 0, edges: none}
+  - name: player1
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: character, offset: 0x20, kind: int, min: 0x12, max: 0x12, default: 0x12, edges: none}
+      - {name: joined, offset: 0x30, kind: int, min: 0, max: 1, default: 1, edges: none}
+  - name: map
+    kind: global
+    address: 0x00DF9160
+    size: 0x18
+    fields:
+      - {name: used, offset: 0x00, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: size, offset: 0x08, kind: int, min: 4, max: 4, default: 4, edges: none}
+      - {name: mult, offset: 0x0C, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: keys, offset: 0x10, kind: ptr, to: keys}
+      - {name: table, offset: 0x14, kind: ptr, to: table}
+  - name: poolp
+    kind: global
+    address: 0x00DF9154
+    size: 4
+    fields: [{name: p, offset: 0, kind: ptr, to: rides}]
+  - name: keys
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: a, offset: 0, kind: int, min: 0x11, max: 0x11, default: 0x11, edges: none}
+      - {name: b, offset: 4, kind: int, min: 0x12, max: 0x12, default: 0x12, edges: none}
+  - name: table
+    kind: heap
+    size: 0x10
+    fill: 0xFF
+    fields:
+      - {name: s1, offset: 4, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: s2, offset: 8, kind: int, min: 1, max: 1, default: 1, edges: none}
+  - name: rides
+    kind: heap
+    size: 8
+    fields:
+      - {name: v0, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: v1, offset: 4, kind: int, min: 0x900, max: 0x901, default: 0, edges: none}
+capture: [eax, "out:rec"]
+cases:
+  - {count: {n: 0}}
+  - {count: {n: 3}, player0: {joined: -1}, player1: {joined: -1}}
+  - {player0: {joined: -1}}
+  - {player0: {character: 0}}
+  - {rides: {v0: 0x900}}
+  - {world: {ok0: 0}}
+  - {world: {x0: 0, z0: -1.5}}
+  - {world: {z0: 5.5}}
+  - {world: {x0: 4, z0: 0.5}}
+  - {world: {x0: 2.6, z0: 4.5}}
+  - {world: {z0: -4}}
+  - {world: {z0: 7.5}}
+  - {count: {n: 2}, world: {z0: 7.5, z1: 1.0}}
+  - {player0: {character: 0x13}, world: {k0: 0x13}}
+  - {world: {x0: 0, y0: 0, z0: 2.0}}
+  - {world: {x0: 0, y0: 0, z0: 6.0}}
+  - {world: {x0: "nan"}}
+  - {world: {z0: "inf"}}
+generate: {seed: 7, count: 200, edges: true}
