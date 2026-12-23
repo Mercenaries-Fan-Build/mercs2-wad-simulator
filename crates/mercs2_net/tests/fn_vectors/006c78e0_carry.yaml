@@ -1,0 +1,26 @@
+name: net state table per-frame pump, 0x6C78E0, server, with 0x6D3A10 left in the exe
+function: 0x006c78e0
+convention: cdecl
+fpu_cw: 0x027F
+# Globals and stubs as 006c78e0_srv.yaml, except that 0x6D3A10 runs as it is. It reads the local it is handed (esi): for a
+#   queued word with both top bits clear it leaves (word & 0x3FFFFFFF) | (local & 0x80000000) (0x6D3A2B..0x6D3A3B); for any
+#   other word whose top nibble is not 4 it leaves the word. The pump hands it the same local [esp+0x10] for every word, so
+#   a word sent after one with bit 31 set keeps that bit.
+# Cases: a word with bit 31 set, then a plain word 0; the two the other way round 1; a plain word, then nothing 2.
+stubs:
+  - {name: players, convention: cdecl, args: [], returns: 2, at: 0x006CDAC0}
+  - {name: send, convention: stdcall, args: [{name: channel, reg: edi}, {name: message, bytes: 8}], returns: 1, at: 0x006BA070}
+  - {name: serve, convention: thiscall, args: [{name: slot}], returns: 0}
+  - {name: apply, convention: thiscall, args: [{name: slot}], returns: 0}
+args:
+  - {name: gates, kind: global, address: 0x00DFBD74, size: 5, fields: [{name: net, offset: 0, kind: u8, default: 1}, {name: client, offset: 3, kind: u8, default: 0}, {name: server, offset: 4, kind: u8, default: 1}]}
+  - {name: slots, kind: global, address: 0x014F9F68, size: 0x5490, fill: 0x01}
+  - {name: queued, kind: global, address: 0x014FF3F8, size: 0x80, fields: [{name: w0, offset: 0, kind: int, default: 0}, {name: w1, offset: 4, kind: int, default: 0}]}
+  - {name: sent, kind: global, address: 0x014FF478, size: 0x20}
+  - {name: state, kind: global, address: 0x014FF498, size: 4, fields: [{name: f2, offset: 2, kind: u8, default: 1}]}
+  - {name: vt, kind: global, address: 0x01010101, size: 0x20, fields: [{name: serve, offset: 0x18, kind: stub, to: serve}, {name: apply, offset: 0x1C, kind: stub, to: apply}]}
+capture: ["mem:0x014FF3F8:0xA4", calls]
+cases:
+  - {queued: {w0: -2147483643, w1: 0x55}}
+  - {queued: {w0: 0x55, w1: -2147483643}}
+  - {queued: {w0: 0x55}}
