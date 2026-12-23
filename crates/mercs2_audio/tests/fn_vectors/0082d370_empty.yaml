@@ -1,0 +1,54 @@
+# 0x0082D370 with both of the table's lists empty, the request of an idle table (RegionReads::request): each sentinel
+# at +0x20 and +0x30 names itself, so 0x8332F0 and 0x8332B0 append to the sentinel and the pump takes the new node.
+#
+# ECX = the table; stack: file record, offset low, offset high, size; `ret 0x10`. Returns the node.
+# Calls: slot +0x30 (0x82D4B0), 0x8332B0, slot +0x2C (0x82D3B0), all run as the exe has them; slot +0x04 is the stub
+# `read`. The node keeps a reference, so nothing is destroyed. Branch: no node (0x82D395) = the empty ring case.
+function: 0x0082d370
+name: stream table request on empty lists
+convention: thiscall
+pops: 16
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: read, convention: thiscall, args: [{name: table}, {name: node}], returns: 0}
+args:
+  - {name: table, kind: this, size: 0x100, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vtable},
+      {name: lnext, offset: 0x20, kind: ptr, to: table, at: 0x20},
+      {name: lprev, offset: 0x24, kind: ptr, to: table, at: 0x20},
+      {name: lcount, offset: 0x2C, kind: int, min: 0, max: 0, edges: bounded},
+      {name: pnext, offset: 0x30, kind: ptr, to: table, at: 0x30},
+      {name: pprev, offset: 0x34, kind: ptr, to: table, at: 0x30},
+      {name: pcount, offset: 0x3C, kind: int, min: 0, max: 0, edges: bounded},
+      {name: flight, offset: 0x50, kind: int, min: 0, max: 0, edges: bounded}]}
+  - {name: rec, kind: inout, size: 8, fill: 0xA5, fields: [{name: refs, offset: 4, kind: u16}]}
+  - {name: lo, kind: int}
+  - {name: hi, kind: int}
+  - {name: size, kind: int}
+  - {name: fresh, kind: heap, size: 0xA0, fill: 0xA5, fields: [
+      {name: done, offset: 0x4C, kind: u8, min: 0, max: 0, edges: bounded},
+      {name: dropped, offset: 0x4D, kind: u8, min: 0, max: 0, edges: bounded}]}
+  - {name: alloc, kind: heap, size: 0x150, fields: [
+      {name: count, offset: 0x7C, kind: int, min: 0, max: 4, edges: bounded, default: 1},
+      {name: cap, offset: 0x80, kind: int, min: 4, max: 4, edges: bounded},
+      {name: full, offset: 0x84, kind: u8, min: 0, max: 0, edges: bounded},
+      {name: head, offset: 0x88, kind: int, min: 0, max: 0, edges: bounded},
+      {name: tail, offset: 0x8C, kind: int, min: 0, max: 1, edges: bounded, default: 1},
+      {name: data, offset: 0x90, kind: ptr, to: slots},
+      {name: pooling, offset: 0x128, kind: u8, min: 0, max: 1, edges: bounded, default: 0},
+      {name: alive, offset: 0x130, kind: u16, default: 4}]}
+  - {name: slots, kind: heap, size: 0x10, fields: [{name: s0, offset: 0, kind: ptr, to: fresh}]}
+  - {name: vtable, kind: heap, size: 0x40, fields: [
+      {name: read, offset: 4, kind: stub, to: read},
+      {name: pump, offset: 0x2C, kind: int, min: 0x0082D3B0, max: 0x0082D3B0, edges: none},
+      {name: create, offset: 0x30, kind: int, min: 0x0082D4B0, max: 0x0082D4B0, edges: none}]}
+  - {name: gtable, kind: global, address: 0x011763F4, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: table}]}
+  - {name: galloc, kind: global, address: 0x01176400, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: alloc}]}
+  # Not read by the function: the record's address, for the test.
+  - {name: addrs, kind: heap, size: 4, fields: [{name: rec, offset: 0, kind: ptr, to: rec}]}
+capture: [eax, "out:table", "out:rec", "out:fresh", "out:alloc", "out:slots", calls]
+cases:
+  - {lo: 0x1262DAF0, hi: 0, size: 65520}
+  - {lo: 0, hi: 0, size: 1, alloc: {tail: 0}}
+generate: {seed: 82371, count: 20}
