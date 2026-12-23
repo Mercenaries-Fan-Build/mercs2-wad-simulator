@@ -9,8 +9,9 @@
 //! The interned-name handles of the exe (`[0x17CF0E0]` is the null name) are [`String`]s; a handle's reference count
 //! has no counterpart.
 
-use crate::facefx::{player_state, FxPlayer, UNSET_TIME_F32};
-use mercs2_formats::facefx::{Actor, AnimGroup};
+use crate::facefx::{player_state, FaceRig, FxPlayer, UNSET_TIME_F32};
+use crate::facefx_graph::FaceGraphState;
+use mercs2_formats::facefx::{Actor, AnimGroup, NodeKind};
 
 /// `1.0` (`[0xB9B664]`).
 const ONE: f32 = 1.0;
@@ -42,7 +43,8 @@ pub struct UserValue {
     pub pending_rate: f32,
     /// `+0x20`: the time the blend started; [`UNSET_TIME_F32`] until the first update.
     pub start: f32,
-    /// `+0x24`: written 0 by the constructor of the record, read by nothing in this lane's functions.
+    /// `+0x24`: how the node takes the value: the word [`FxActorInstance::write_node_words`] (`0x7276f0`) copies
+    /// to the node's `+0x20` ([`crate::facefx_graph::NodeWords::user_op`]). The constructor of the record writes 0.
     pub word24: u32,
 }
 
@@ -100,9 +102,9 @@ impl<'a> FxActorInstance<'a> {
 
     /// `0x727840` (vtable `0xBD2460` slot 5): copy every node word of the entry list into the entry, then every
     /// register's node value into the register. `node_word50` gives the word at `node+0x50` and `node_value` the
-    /// node's value (vtable `+0x18` of the node, returned in `st0`); the port keeps no node objects, so the
-    /// caller supplies both.
-    pub fn refresh_nodes(&mut self, node_word50: impl Fn(usize) -> f32, node_value: impl Fn(usize) -> f32) {
+    /// node's value (vtable `+0x18` of the node, returned in `st0`). [`FxActorInstance::refresh_from_graph`] takes
+    /// both from the actor's graph.
+    pub fn refresh_nodes(&mut self, node_word50: impl Fn(usize) -> f32, mut node_value: impl FnMut(usize) -> f32) {
         for e in &mut self.nodes {
             e.1 = node_word50(e.0);
         }
@@ -111,15 +113,45 @@ impl<'a> FxActorInstance<'a> {
         }
     }
 
+    /// [`FxActorInstance::refresh_nodes`] (`0x727840`) on `graph`, the words of the actor `rig` was made from. The
+    /// words at `+0x50` are all read before the first `GetValue`, as in the exe; a `GetValue` can write them.
+    pub fn refresh_from_graph(&mut self, rig: &FaceRig, graph: &mut FaceGraphState) {
+        let word50: Vec<f32> = graph.nodes.iter().map(|w| w.previous).collect();
+        self.refresh_nodes(
+            |n| word50.get(n).copied().unwrap_or(UNSET_TIME_F32),
+            |n| rig.node_value(n, graph).unwrap_or(UNSET_TIME_F32),
+        );
+    }
+
+    /// `0x7276f0` (vtable `0xBD2460` slot 4, `this` in `ecx`): each entry of the list at `+0x50` goes to its node's
+    /// `+0x50`, then each register gives its node the blended value (`+0x14` to the node's `+0x1C`) and the operation
+    /// (`+0x24` to `+0x20`). The exe moves the two floats through the x87 stack, which quiets a signalling NaN; the
+    /// copy here keeps the bits.
+    pub fn write_node_words(&self, graph: &mut FaceGraphState) {
+        for &(node, word) in &self.nodes {
+            if let Some(w) = graph.nodes.get_mut(node) {
+                w.previous = word;
+            }
+        }
+        for r in &self.user_values {
+            if let Some(w) = graph.nodes.get_mut(r.node) {
+                w.user = r.out;
+                w.user_op = r.word24 as i32;
+            }
+        }
+    }
+
     /// The update (`0x7278f0`, `thiscall(this, f32 anim_time, f64 clock)`, `ret 0xC`, returns the state): blends
-    /// every register toward its target, then runs the player. In the stopped state the exe resets the actor's
-    /// graph; with `active` clear it returns 4 and otherwise 2.
+    /// every register toward its target, then runs the player on the actor's graph
+    /// ([`FxPlayer::update_graph`]). In the stopped state with `active` clear it returns 4; with `active` set it
+    /// unsets every node's value, track and user words, gives the current-time nodes the clock and returns 2.
+    /// `graph` and `rig` are those of the instance's actor.
     ///
     /// A register is skipped while its target is unset. An unset start becomes the clock (as f32). A rate of 0
     /// copies the target to the output. Otherwise `t = (clock - start) * rate`: at `t >= 1` with a pending target
     /// the pending target, rate and start replace the current ones and `t` becomes 0; the output is `from` at
     /// `t <= 0`, `to` at `t >= 1`, else `((2 from - 2 to) t + (3 to - 3 from)) t t + from`, every operation in f32.
-    pub fn update(&mut self, anim_time: f32, clock: f64) -> i32 {
+    pub fn update(&mut self, graph: &mut FaceGraphState, rig: &FaceRig, anim_time: f32, clock: f64) -> i32 {
         let clock32 = clock as f32;
         for r in &mut self.user_values {
             if r.to == UNSET_TIME_F32 {
@@ -153,17 +185,14 @@ impl<'a> FxActorInstance<'a> {
             };
         }
         if self.player.state != player_state::STOPPED {
-            return self.player.update(anim_time, clock);
+            return self.player.update_graph(graph, rig, anim_time, clock);
         }
         if !self.active {
             return player_state::STOPPED;
         }
-        if let Some(actor) = self.actor {
-            if !actor.nodes.is_empty() {
-                eprintln!(
-                    "[unported] 0x7278f0 the stopped-state reset of the graph's nodes (+0x0C, +0x10, +0x1C) and the time-node group's +0x10"
-                );
-            }
+        if self.actor.is_some() {
+            graph.reset_nodes();
+            graph.set_time(clock);
         }
         player_state::PLAYING
     }
@@ -172,10 +201,9 @@ impl<'a> FxActorInstance<'a> {
     /// drop both arrays, register `id` (this instance's index in the caller's slice) in the actor's instance
     /// list, and add a register for each of the actor's user nodes in order.
     ///
-    /// The entry list at `+0x50` is not filled: the port keeps no class registry. The exe takes the actor's node group
-    /// of the class `0x7310d0` returns (`0x72d510` looks it up in the group table at `actor+0x38`; the whole node array
-    /// at `actor+0x2c` when `0x7310d0` and `0x7296e0` return the same class) and appends `(node, unset)` for each of its
-    /// nodes whose class derives from that class.
+    /// The entry list at `+0x50` takes `(node, unset)` for each `FxDeltaNode` of the actor, in node order: the exe
+    /// takes the actor's node group of the class `0x7310d0` returns (`0x72d510` looks it up in the group table at
+    /// `actor+0x38`) and appends each of its nodes whose class derives from that class.
     pub fn set_actor(&mut self, id: usize, actor: &'a Actor, runtime: &mut FxActorRuntime<'a>) {
         if self.actor.is_some() {
             return;
@@ -185,7 +213,9 @@ impl<'a> FxActorInstance<'a> {
         self.user_values.clear();
         self.player.actor = Some(actor);
         runtime.instances.push(id);
-        eprintln!("[unported] 0x7274c0 the entry list at +0x50 (nodes of the class 0x7310d0 returns)");
+        self.nodes.extend(
+            actor.nodes.iter().enumerate().filter(|(_, n)| matches!(n.kind, NodeKind::Delta)).map(|(i, _)| (i, UNSET_TIME_F32)),
+        );
         for &n in &runtime.user_nodes {
             self.add_user_value(n);
         }
@@ -210,6 +240,13 @@ impl<'a> FxActorInstance<'a> {
 impl Default for FxActorInstance<'_> {
     fn default() -> Self {
         FxActorInstance::new()
+    }
+}
+
+/// The registry walks of [`FxActorRuntime`] take instances wherever they are embedded.
+impl<'a> AsMut<FxActorInstance<'a>> for FxActorInstance<'a> {
+    fn as_mut(&mut self) -> &mut FxActorInstance<'a> {
+        self
     }
 }
 
@@ -249,10 +286,10 @@ impl<'a> FxActorRuntime<'a> {
     /// `0x7265b0` (the group name in the caller's register): false when the added list has no group of the name;
     /// else stop every registered instance whose player is not stopped, has an actor and plays a group of that
     /// name, take the group out of the list and return true.
-    pub fn remove_anim_group(&mut self, instances: &mut [FxActorInstance<'a>], name: &str) -> bool {
+    pub fn remove_anim_group<I: AsMut<FxActorInstance<'a>>>(&mut self, instances: &mut [I], name: &str) -> bool {
         let Some(at) = self.added_groups.iter().position(|g| g.name == name) else { return false };
         for &i in &self.instances {
-            let p = &mut instances[i].player;
+            let p = &mut instances[i].as_mut().player;
             if p.state != player_state::STOPPED && p.group_name == name && p.actor.is_some() {
                 p.stop();
             }
@@ -264,14 +301,14 @@ impl<'a> FxActorRuntime<'a> {
     /// `0x726800` (the node name in `eax`): false when a user node of that name exists or the actor has no node of
     /// it (`FindNode`, the first match, [`crate::facefx::FaceRig::bind`] maps names the same way); else append the
     /// node to the user nodes, add a register for it to every registered instance, and return true.
-    pub fn add_user_node(&mut self, instances: &mut [FxActorInstance<'a>], name: &str) -> bool {
+    pub fn add_user_node<I: AsMut<FxActorInstance<'a>>>(&mut self, instances: &mut [I], name: &str) -> bool {
         if self.user_nodes.iter().any(|&n| self.actor.nodes[n].name == name) {
             return false;
         }
         let Some(node) = self.actor.nodes.iter().position(|n| n.name == name) else { return false };
         self.user_nodes.push(node);
         for &i in &self.instances {
-            instances[i].add_user_value(node);
+            instances[i].as_mut().add_user_value(node);
         }
         true
     }
