@@ -1,0 +1,19 @@
+# 0x736B30 (ecx = the node): the inputs first (vt[+0x0C] count, vt[+0x10](i) -> link, [+4] = source, recursion), then
+# +0x1C &= 0xEF. One source at a fixed address; vtable slots are recording stubs.
+function: 0x00736b30
+name: fn_00736b30_node_reset_advanced
+convention: thiscall
+fpu_cw: 0x027F
+stubs:
+  - {name: count, convention: thiscall, args: [{name: self, reg: ecx}], returns: [1, 0]}
+  - {name: input, convention: thiscall, args: [{name: self, reg: ecx}, {name: i}], returns: [27197696]}
+args:
+  - {name: node, kind: this, size: 0x20, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: f, offset: 0x1C, kind: u8, default: 0xFF, min: 0, max: 255}]}
+  - {name: vt, kind: heap, size: 0x14, fields: [{name: c, offset: 0x0C, kind: stub, to: count}, {name: i, offset: 0x10, kind: stub, to: input}]}
+  - {name: links, kind: global, address: 0x019F0100, size: 8, fields: [{name: s1, offset: 4, kind: int, default: 27197952, edges: none, min: 27197952, max: 27197952}]}
+  - {name: one, kind: global, address: 0x019F0200, size: 0x20, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: f, offset: 0x1C, kind: u8, default: 0x3F, min: 0, max: 255}]}
+capture: ["out:node", "out:one", calls]
+cases:
+  - {}
+  - {node: {f: 0}, one: {f: 0}}
+generate: {seed: 7363, count: 20}
