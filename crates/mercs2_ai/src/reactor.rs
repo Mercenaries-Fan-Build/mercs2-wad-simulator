@@ -7,17 +7,19 @@
 //! ([`CLASSES`]); each node's `+0x68` points to the actor itself, whose `+0x7C` table holds every node under its
 //! name's hash. What the reactor sets on a person is the trigger byte of his behaviour named "Flee" (`+0x70`), and,
 //! with the stamp, the cooldown (`clock + [0xB9C174]`). The behaviours' schedulers and what they run are
-//! [`crate::behaviours`], which [`Reactor::frame`] does not call: it logs the actor's choice, the scheduler and each
-//! body once.
+//! [`crate::behaviours`], which [`Reactor::frame`] runs for every actor. The game drives the reactor through
+//! [`ReactorWorld`] and [`Bystander`].
 //!
 //! Where the exe asks the world for a person's position (`0x665AF0`, which answers false and leaves the caller to use
-//! zeros), the methods take a [`Positions`] and use zeros on `None`. Nothing calls the reactor.
+//! zeros), the methods take a [`Positions`] and use zeros on `None`.
 
 use std::collections::BTreeSet;
 
 use mercs2_core::random::Lcg;
 use mercs2_formats::hash::pandemic_hash_m2;
 use mercs2_formats::shader_registry::pool_find;
+
+use crate::behaviours::{run, Bystander};
 
 /// What `0x665AF0` answers: the translation of the entity `guid`, `None` where it answers false.
 pub type Positions<'a> = &'a dyn Fn(u32) -> Option<[f32; 3]>;
@@ -444,39 +446,10 @@ pub fn set_up_actor(actor: &mut Actor, mut set_up: impl FnMut(&mut Actor, usize)
     }
 }
 
-/// The behaviours as far as they are ported: "FakeDead"'s setup (`0x597E60`); the schedulers and the frame bodies are
-/// logged, each once.
-struct Unported<'a> {
-    logged: &'a mut BTreeSet<(u32, String)>,
-    health: &'a dyn Fn(u32) -> Option<f32>,
-}
-
 /// Prints the `[unported]` line for `address` once per site: two sites of one address say different things.
 pub(crate) fn log_once(logged: &mut BTreeSet<(u32, String)>, address: u32, what: &str) {
     if logged.insert((address, what.to_string())) {
         println!("[unported] 0x{address:08X} {what}");
-    }
-}
-
-impl BehaviourCalls for Unported<'_> {
-    fn set_up(&mut self, actor: &mut Actor, node: usize) {
-        let guid = actor.guid;
-        if let Some(b) = actor.node(Some(node)) {
-            if b.class.map(|c| c.name) == Some("FakeDead") {
-                b.at_70 = fake_dead_health((self.health)(guid)).to_bits();
-            }
-        }
-    }
-
-    fn select(&mut self, _actor: &mut Actor, _node: usize, _dt: f32) {
-        log_once(self.logged, 0x0059_37A0, "the actor's choice of behaviours");
-    }
-
-    fn update(&mut self, actor: &mut Actor, _node: usize, _dt: f32) {
-        log_once(self.logged, 0x0059_2B50, "the behaviours' scheduler");
-        for c in actor.behaviours.all.iter().skip(1).filter_map(|b| b.class) {
-            log_once(self.logged, c.run, c.name);
-        }
     }
 }
 
@@ -815,22 +788,28 @@ impl Reactor {
         }
     }
 
-    /// `0x59AC20` (`eax` the guid): makes the actor of `guid` unless it has one or the table is full, runs it once with
-    /// `dt` 0 ([`run_actor`]), and, when the guid was waiting in the pending list, starts its "Flee" ([`Actor::flee_start`])
-    /// and frees the slot.
-    pub fn enter(&mut self, guid: u32, rng: &mut Lcg, calls: &mut dyn BehaviourCalls) {
+    /// `0x59AC20` (`eax` the guid): makes the actor of `guid` unless it has one or the table is full, stores it, has
+    /// `first_run` run it once with `dt` 0 (`0x593F50`: [`crate::behaviours::run`] on the index it is given), and, when
+    /// the guid was waiting in the pending list, starts its "Flee" ([`Actor::flee_start`]) and frees the slot. The exe
+    /// counts the actor only at the end, so the first run's own passes over the table do not see it; here they do, and
+    /// with `dt` 0 and no trigger set they do nothing to him.
+    pub fn enter(&mut self, guid: u32, rng: &mut Lcg, first_run: impl FnOnce(&mut Reactor, usize, &mut Lcg)) {
         if self.find(guid).is_some() || self.actors.len() >= ACTOR_CAPACITY {
             return;
         }
-        let mut actor = Actor::new(guid, self.clock, rng);
-        run_actor(&mut actor, 0.0, calls);
+        let actor = Actor::new(guid, self.clock, rng);
+        self.actors.push(actor);
+        let who = self.actors.len() - 1;
+        first_run(self, who, rng);
         if let Some(slot) = self.pending.iter().position(|&g| g == guid) {
-            if let Some(flee) = actor.behaviours.of(pandemic_hash_m2("Flee")) {
-                actor.flee_start(flee, self.clock);
+            let clock = self.clock;
+            if let Some(actor) = self.actors.get_mut(who) {
+                if let Some(flee) = actor.behaviours.of(pandemic_hash_m2("Flee")) {
+                    actor.flee_start(flee, clock);
+                }
             }
             self.pending[slot] = 0;
         }
-        self.actors.push(actor);
     }
 
     /// `0x59AD20` (`edi` the guid): frees its actor and moves the last one into its place; for an entity of class 1
@@ -1108,8 +1087,9 @@ impl Reactor {
 
     /// `0x59AE40(dt)`, the reactor's frame. A client gives its queue handles back and does nothing else; otherwise, in
     /// order: subscribe, advance both clocks, list the players' characters, the root ([`Reactor::react`]), the dodge pass
-    /// when its timer has run out, every actor's [`run_actor`], and the two crowd events.
-    pub fn frame(&mut self, dt: f32, world: &mut dyn ReactorWorld) {
+    /// when its timer has run out, every actor's behaviours ([`run`], `0x593F50`), and the two crowd events. `rng` is the
+    /// game's one random state (`[0xDFCBAC]`).
+    pub fn frame<W: ReactorWorld + Bystander>(&mut self, dt: f32, rng: &mut Lcg, world: &mut W) {
         if self.client {
             self.unsubscribe(world);
             return;
@@ -1141,11 +1121,9 @@ impl Reactor {
                 let velocity = |g| w.velocity(g);
                 self.dodge(players, &owner, &velocity, &positions);
             }
-            let health = |g| w.health(g);
-            let mut calls = Unported { logged: &mut self.logged, health: &health };
-            for actor in &mut self.actors {
-                run_actor(actor, dt, &mut calls);
-            }
+        }
+        for who in 0..self.actors.len() {
+            run(self, who, dt, rng, world);
         }
         for (record, kind) in self.crowd.iter_mut().zip(CROWD_EVENT_KINDS) {
             if let Some(event) = crowd_event(record, kind, self.clock) {
