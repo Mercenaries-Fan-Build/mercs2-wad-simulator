@@ -1,0 +1,113 @@
+# 0x58A3E0 Store::hear_hit (stimulus.rs): makes the stimulus record of a hit. cdecl: [esp+4] the hit (plain ret); eax = the record or 0.
+#   Reads the hit: +0x0C..+0x14 way, +0x18 target, +0x20 source, +0x28 amount, +0x2C damage class; of the record it was made: +0x00,
+#   +0x04 flags, +0x5C heard. Writes the record: +0x04 |= 8, +0x28..+0x30 the way (x87 copies), +0x34, +0x38, +0x44, +0x48, +0x5C, +0x80.
+# Globals: [0x24597CC] / [0x2459E78] SecuROM slots (run), [0x24605F4] = 0x017B6FFC and [0x2460724] = 0x1E (mid-mission dump; poked),
+#   the table of records by id (0x17B8450, 0x17B7000).
+# Constants: [0xB9B664] 1, [0xB97744] 4, [0xB9C174] 10, [0xB92B58] 0.1, [0xB92874] 2, [0xB984AC] 50, [0xB92870] 100.
+# Calls, answering from the block G = 0x017C9000:
+#   0x5857E0 (eax guid, ecx container) - poked: on 0x17BCB88 1 when eax = [G+0] or [G+4]; else (0x17BD308) 0x017C9200 when eax = [G+8].
+#   0x401740 (sqrt, runs). 0x432740 (edi = guid) - poked: stores edi at G+0x10, answers [G+0xC]. 0x433EB0 (edi = out) - poked:
+#   copies the six singles at G+0x20. 0x588D90 (eax guid; flags, flags2, range, row; cdecl) - passed to the recording stub `make`,
+#   answers [G+0x14]. 0x589A50 (the hit; ret 4) - passed to the recording stub `blame`, answers [G+0x18], 0 for damage class 2
+#   as 0x589A50 itself does (0x589A83). 0x58C5D0 and 0x5441A0 run.
+# Cases: a hit on a projectile; a Stimulus row (no box); no row and no object; boxes with the root of the amount below 10 (range
+#   times it over 10) and above; range below 1; amount 0, negative, infinite, NaN; no record made; heard already higher / NaN;
+#   amounts that make the heard distance above 50; class 3 with no record of the target, with one that passes 0x5441A0 and one that
+#   does not; a source that is a projectile.
+name: fn_0058a3e0
+function: 0x0058a3e0
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+max_steps: 20000
+poke:
+  - {address: 0x024605F4, bytes: "FC6F7B01"}
+  - {address: 0x02460724, bytes: "1E000000"}
+  - {address: 0x017B6FFC, bytes: "00000000"}
+  - {address: 0x005857E0, bytes: "81F988CB7B0175193B0500907C01740B3B0504907C01740333C0C3B801000000C33B0508907C017506B800927C01C333C0C3"}
+  - {address: 0x00432740, bytes: "A10C907C01893D10907C01C3"}
+  - {address: 0x00433EB0, bytes: "A120907C018907A124907C01894704A128907C01894708A12C907C0189470CA130907C01894710A134907C01894714C3"}
+  - {address: 0x00588D90, bytes: "FF742410FF742410FF742410FF742410E85B72C70CA114907C01C3"}
+  - {address: 0x00589A50, bytes: "FF742404E8B765C70C8B44240483782C02A118907C01750233C0C20400"}
+stubs:
+  - {name: make, convention: stdcall, args: [{name: guid, reg: eax}, {name: flags}, {name: flags2}, {name: range}, {name: row}], returns: 0}
+  - {name: blame, convention: stdcall, args: [{name: hit, bytes: 48}], returns: 0}
+args:
+  - name: hit
+    kind: in
+    size: 48
+    fields:
+      - {name: x, offset: 0, kind: f32, default: 1.5, edges: none}
+      - {name: wx, offset: 12, kind: f32, default: -2.5}
+      - {name: wy, offset: 16, kind: f32, default: 0.5}
+      - {name: wz, offset: 20, kind: f32, default: 7.0}
+      - {name: target, offset: 24, kind: int, min: 0x200, max: 0x200, default: 0x200, edges: none}
+      - {name: source, offset: 32, kind: int, min: 0x300, max: 0x300, default: 0x300, edges: none}
+      - {name: amount, offset: 40, kind: f32, min: 0, max: 900, default: 36.0}
+      - {name: kind, offset: 44, kind: int, min: 0, max: 4, default: 0, edges: bounded}
+  - name: g
+    kind: global
+    address: 0x017C9000
+    size: 0x40
+    fields:
+      - {name: p0, offset: 0, kind: int, min: 0x999, max: 0x999, default: 0x999, edges: none}
+      - {name: p1, offset: 4, kind: int, min: 0x998, max: 0x998, default: 0x998, edges: none}
+      - {name: rowguid, offset: 8, kind: int, min: 0x997, max: 0x997, default: 0x997, edges: none}
+      - {name: obj, offset: 12, kind: int, min: 0, max: 1, default: 1, edges: none}
+      - {name: rec, offset: 20, kind: int, min: 0x017C9300, max: 0x017C9300, default: 0x017C9300, edges: none}
+      - {name: ret, offset: 24, kind: int, min: 0x777, max: 0x777, default: 0x777, edges: none}
+      - {name: minx, offset: 32, kind: f32, min: -3, max: 0, default: -1.0}
+      - {name: miny, offset: 36, kind: f32, min: -3, max: 0, default: 0.0}
+      - {name: minz, offset: 40, kind: f32, min: -3, max: 0, default: -2.0}
+      - {name: maxx, offset: 44, kind: f32, min: 0, max: 3, default: 1.0}
+      - {name: maxy, offset: 48, kind: f32, min: 0, max: 3, default: 2.0}
+      - {name: maxz, offset: 52, kind: f32, min: 0, max: 3, default: 2.0}
+  - name: rec
+    kind: global
+    address: 0x017C9300
+    size: 0x98
+    fields:
+      - {name: flags, offset: 0x00, kind: int, default: 0x23, edges: none}
+      - {name: flags2, offset: 0x04, kind: int, default: 0, edges: none}
+      - {name: kind, offset: 0x50, kind: int, default: 1, edges: none}
+      - {name: heard, offset: 0x5C, kind: f32, min: 0, max: 60, default: 4.0}
+      - {name: fade, offset: 0x80, kind: f32, default: 0.25, edges: none}
+  - name: other
+    kind: global
+    address: 0x017C9400
+    size: 0x98
+    fields:
+      - {name: flags, offset: 0x00, kind: int, default: 2, edges: none}
+      - {name: flags2, offset: 0x04, kind: int, default: 0, edges: none}
+  - {name: keys, kind: global, address: 0x017B88E0, size: 0x10, fields: [{name: k0, offset: 0, kind: int, min: 0x6EF37200, max: 0x6EF37200, default: 0x6EF37200, edges: none}]}
+  - {name: vals, kind: global, address: 0x017B7490, size: 0x10, fields: [{name: v0, offset: 0, kind: int, min: 0x017C9400, max: 0x017C9400, default: 0x017C9400, edges: none}]}
+capture: [eax, calls, "mem:0x017C9300:0x98", "mem:0x017C9010:4"]
+cases:
+  - {}
+  - {g: {p0: 0x200}}
+  - {g: {rowguid: 0x200}}
+  - {g: {obj: 0}}
+  - {hit: {amount: 0.0}}
+  - {hit: {amount: -4.0}}
+  - {hit: {amount: inf}}
+  - {hit: {amount: nan}}
+  - {hit: {amount: 99.0}}
+  - {hit: {amount: 100.0}}
+  - {hit: {amount: 101.0}}
+  - {hit: {amount: 400.0}}
+  - {hit: {amount: 401.0}}
+  - {hit: {amount: 0.01}, g: {minx: -0.1, miny: 0.0, minz: -0.1, maxx: 0.1, maxy: 0.1, maxz: 0.1}}
+  - {g: {rec: 0}}
+  - {rec: {heard: 55.0}}
+  - {rec: {heard: nan}}
+  - {hit: {kind: 3}}
+  - {hit: {kind: 3}, keys: {k0: 0}}
+  - {hit: {kind: 3}, other: {flags: 3}}
+  - {hit: {kind: 3}, other: {flags: 6}}
+  - {hit: {kind: 3}, other: {flags: 0x22}}
+  - {hit: {kind: 2}}
+  - {hit: {kind: 2}, g: {ret: 0}}
+  - {g: {p0: 0x300}}
+  - {g: {p1: 0x300}, rec: {flags2: 0x10}}
+  - {hit: {wx: nan, wy: inf, wz: -0.0}}
+generate: {seed: 12, count: 120, edges: false}
