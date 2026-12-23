@@ -1,0 +1,241 @@
+name: the guided missile's step, 0x52CBB0 (FUN_0052CBB0, homing::step_missile), with its aim point 0x52EAB0 (homing::aim_point)
+function: 0x0052cbb0
+convention: stdcall
+pops: 12
+# The main thread's x87 control word: the one caller 0x675E50 is the RuntimeHomingProjectile pool's pass, called from
+# 0x4C997D.
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+# Stack: (row, key, dt); `ret 0xC`. Runs as the exe's own bytes: 0x52CBB0, 0x52EAB0, 0x4350E0, 0x40B470 (sine table in
+# .data), 0x8234C0 and 0x824D90 (D3DX from the dump), __libm_sse2_acos, the slot 0x520ED0, 0x8248B0, 0x477C60,
+# 0x8244D0, 0x8231D0, 0x824790.
+# Replaced by stand-ins poked over the callee (the port asks its host for each of these):
+#   0x5857E0 (ecx = container, eax = key): answers [0x1100000] for the container 0x17BF6A8 (the weapon's row),
+#     [0x1100004] for 0x17BF748 (the target's row), [0x1100008] for 0x17C02D8 (the target's record).
+#   0x6496B0 (the 0xDF9C90 probe, `ret 4`): answers [0x110000C].
+#   0x434F10 (ecx = record, esi = out): copies the 32 bytes of the record to the frame: the fake record IS a frame.
+#   0x688770 (eax = name, [esp+4] = out matrix, cdecl): writes [0x1100014..0x1100020) to the matrix's row 3, stores the
+#     name at [0x1100020] and answers [0x1100010].
+#   0x42BE60 (esi = 16-byte kill record): copies it to 0x1100040 and counts at [0x1100024].
+#   0x5E0580 (eax = key, [esp+4] = container, `ret 4`): records both at 0x110002C and counts at [0x1100028].
+poke:
+  - {address: 0x005857E0, bytes: "81F9A8F67B017506A100001001C381F948F77B017506A104001001C381F9D8027C017506A108001001C3CC"}
+  - {address: 0x006496B0, bytes: "A10C001001C20400"}
+  - {address: 0x00434F10, bytes: "5657518BFE8BF1B908000000F3A5595F5EC3"}
+  - {address: 0x00688770, bytes: "8B4C24048B1514001001895130" }
+  - {address: 0x0068877D, bytes: "8B15180010018951348B151C001001895138A320001001A110001001C3"}
+  - {address: 0x0042BE60, bytes: "575156BF40001001B904000000F3A55E595FFF0524001001C3"}
+  - {address: 0x005E0580, bytes: "A32C0010018B4C2404890D30001001FF0528001001C20400"}
+# Reaching the branches (explicit cases, in order): 1 heading = the line to the point; 2 the turn clamped;
+# 3 a quarter turn; 4 released off the angle; 5 wire guided; 6 wire guided released (the weapon's +0x34);
+# 7 wire guided with no weapon row; 8, 9 before and after the arm delay; 10 killed inside the radius and steered;
+# 11 killed with the point on the round (below the least distance); 12 point dead ahead (cosine not below 1);
+# 13 point dead behind (no axis: the forward kept); 14 a flagged target row ends the step; 15 the same row without
+# the no-delay flag steers; 16 the target row's refs give frame and box; 17 the 0xDF9C90 row's box; 18 that row
+# without a box; 19 no record: released; 20 the named part; 21 the part not answering; 22, 23 no target;
+# 24 on: NaNs, infinities, a zero quaternion, non-unit quaternions.
+args:
+  - name: row
+    kind: inout
+    size: 0x58
+    fields:
+      - {name: container, offset: 0x00, kind: int, min: 0x01100100, max: 0x01100100}
+      - {name: round, offset: 0x04, kind: int, min: 0x4001, max: 0x4001}
+      - {name: gen, offset: 0x08, kind: int, min: 5, max: 5}
+      - {name: cached, offset: 0x0C, kind: int, min: 0x01100200, max: 0x01100200}
+      - {name: turn, offset: 0x20, kind: f32, min: 0, max: 8, default: 2.0}
+      - {name: radius, offset: 0x24, kind: f32, min: 0, max: 30, default: 5.0}
+      - {name: lose, offset: 0x28, kind: f32, min: 0.1, max: 4, default: 3.0}
+      - {name: weapon, offset: 0x2C, kind: int, min: 0x5001, max: 0x5001}
+      - {name: target, offset: 0x30, kind: int, min: 7, max: 7}
+      - {name: part, offset: 0x34, kind: int, min: 0, max: 0}
+      - {name: aim_x, offset: 0x38, kind: f32, min: -80, max: 80, default: 11.0}
+      - {name: aim_y, offset: 0x3C, kind: f32, min: -80, max: 80, default: 12.0}
+      - {name: aim_z, offset: 0x40, kind: f32, min: -80, max: 80, default: 13.0}
+      - {name: age, offset: 0x4C, kind: f32, min: 0, max: 2, default: 0.5}
+      - {name: flags, offset: 0x54, kind: u8, min: 1, max: 1}
+  - {name: key, kind: int, min: 0x4001, max: 0x4001}
+  - {name: dt, kind: f32, min: 0.001, max: 0.1, default: 0.1}
+  - name: lockp
+    kind: global
+    address: 0x01100000
+    size: 4
+    fields: [{name: p, offset: 0, kind: int, min: 0x01100300, max: 0x01100300}]
+  - name: cachep
+    kind: global
+    address: 0x01100004
+    size: 4
+    fields: [{name: p, offset: 0, kind: int, min: 0, max: 0}]
+  - name: framep
+    kind: global
+    address: 0x01100008
+    size: 4
+    fields: [{name: p, offset: 0, kind: int, min: 0x01100800, max: 0x01100800}]
+  - name: idx
+    kind: global
+    address: 0x0110000C
+    size: 4
+    fields: [{name: i, offset: 0, kind: int, min: -1, max: -1}]
+  - name: node
+    kind: global
+    address: 0x01100010
+    size: 0x40
+    fields:
+      - {name: ok, offset: 0x00, kind: int, min: 0, max: 0}
+      - {name: x, offset: 0x04, kind: f32, min: -80, max: 80, default: 4.0}
+      - {name: y, offset: 0x08, kind: f32, min: -80, max: 80, default: 5.0}
+      - {name: z, offset: 0x0C, kind: f32, min: -80, max: 80, default: 60.0}
+  - name: rcont
+    kind: global
+    address: 0x01100100
+    size: 0x50
+    fields: [{name: gen, offset: 0x48, kind: int, min: 5, max: 5}]
+  - name: round_rec
+    kind: global
+    address: 0x01100200
+    size: 0x60
+    fields:
+      - {name: px, offset: 0x40, kind: f32, min: -20, max: 20, default: 0.0}
+      - {name: py, offset: 0x44, kind: f32, min: -20, max: 20, default: 0.0}
+      - {name: pz, offset: 0x48, kind: f32, min: -20, max: 20, default: 0.0}
+      - {name: stamp, offset: 0x4C, kind: int, min: 3, max: 3}
+      - {name: qx, offset: 0x50, kind: f32, min: -1, max: 1, default: 0.0}
+      - {name: qy, offset: 0x54, kind: f32, min: -1, max: 1, default: 0.0}
+      - {name: qz, offset: 0x58, kind: f32, min: -1, max: 1, default: 0.0}
+      - {name: qw, offset: 0x5C, kind: f32, min: -1, max: 1, default: 1.0}
+  - name: lock_row
+    kind: global
+    address: 0x01100300
+    size: 0x40
+    fields:
+      - {name: x, offset: 0x28, kind: f32, min: -80, max: 80, default: 10.0}
+      - {name: y, offset: 0x2C, kind: f32, min: -80, max: 80, default: 5.0}
+      - {name: z, offset: 0x30, kind: f32, min: -80, max: 80, default: 50.0}
+      - {name: count, offset: 0x34, kind: int, min: 2, max: 2}
+  - name: cache
+    kind: global
+    address: 0x01100400
+    size: 0x24
+    fields:
+      - {name: c0, offset: 0x00, kind: int, min: 0x01100500, max: 0x01100500}
+      - {name: k0, offset: 0x04, kind: int, min: 0x6001, max: 0x6001}
+      - {name: g0, offset: 0x08, kind: int, min: 5, max: 5}
+      - {name: r0, offset: 0x0C, kind: int, min: 0x01100800, max: 0x01100800}
+      - {name: c1, offset: 0x10, kind: int, min: 0x01100580, max: 0x01100580}
+      - {name: k1, offset: 0x14, kind: int, min: 0x6002, max: 0x6002}
+      - {name: g1, offset: 0x18, kind: int, min: 5, max: 5}
+      - {name: r1, offset: 0x1C, kind: int, min: 0x01100600, max: 0x01100600}
+      - {name: flags, offset: 0x20, kind: u8, min: 0, max: 0}
+  - name: tcont
+    kind: global
+    address: 0x01100500
+    size: 0x50
+    fields: [{name: gen, offset: 0x48, kind: int, min: 5, max: 5}]
+  - name: mcont
+    kind: global
+    address: 0x01100580
+    size: 0x40
+    fields: [{name: gen, offset: 0x30, kind: int, min: 5, max: 5}]
+  - name: model_row
+    kind: global
+    address: 0x01100600
+    size: 0x40
+    fields:
+      - {name: model, offset: 0x30, kind: int, min: 0x01100680, max: 0x01100680}
+      - {name: box, offset: 0x34, kind: int, min: 0x01100700, max: 0x01100700}
+  - name: model_ptr
+    kind: global
+    address: 0x01100680
+    size: 4
+    fields: [{name: p, offset: 0, kind: int, min: 0x01100690, max: 0x01100690}]
+  - name: box
+    kind: global
+    address: 0x01100700
+    size: 0xB0
+    fields:
+      - {name: min_x, offset: 0x94, kind: f32, min: -10, max: 10, default: -1.0}
+      - {name: min_y, offset: 0x98, kind: f32, min: -10, max: 10, default: -2.0}
+      - {name: min_z, offset: 0x9C, kind: f32, min: -10, max: 10, default: -3.0}
+      - {name: max_x, offset: 0xA0, kind: f32, min: -10, max: 10, default: 3.0}
+      - {name: max_y, offset: 0xA4, kind: f32, min: -10, max: 10, default: 6.0}
+      - {name: max_z, offset: 0xA8, kind: f32, min: -10, max: 10, default: 8.0}
+  - name: tframe
+    kind: global
+    address: 0x01100800
+    size: 0x20
+    fields:
+      - {name: px, offset: 0x00, kind: f32, min: -80, max: 80, default: 0.0}
+      - {name: py, offset: 0x04, kind: f32, min: -80, max: 80, default: 0.0}
+      - {name: pz, offset: 0x08, kind: f32, min: -80, max: 80, default: 100.0}
+      - {name: stamp, offset: 0x0C, kind: int, min: 1, max: 1}
+      - {name: qx, offset: 0x10, kind: f32, min: -1, max: 1, default: 0.0}
+      - {name: qy, offset: 0x14, kind: f32, min: -1, max: 1, default: 0.0}
+      - {name: qz, offset: 0x18, kind: f32, min: -1, max: 1, default: 0.0}
+      - {name: qw, offset: 0x1C, kind: f32, min: -1, max: 1, default: 1.0}
+  - name: kills
+    kind: global
+    address: 0x01100024
+    size: 8
+    fields:
+      - {name: killed, offset: 0, kind: int, min: 0, max: 0}
+      - {name: released, offset: 4, kind: int, min: 0, max: 0}
+  # The 0xDF9C90 pool's tables, read when the probe answers 0: one row, at the model row.
+  - {name: stride, kind: global, address: 0x00DF9CB0, size: 4, fields: [{name: v, offset: 0, kind: int, min: 1, max: 1}]}
+  - {name: shift, kind: global, address: 0x00DF9CB4, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0}]}
+  - {name: rows, kind: global, address: 0x00DF9CD8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0x01100900, max: 0x01100900}]}
+  - {name: pages, kind: global, address: 0x00DF9D00, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0x01100904, max: 0x01100904}]}
+  - name: tables
+    kind: global
+    address: 0x01100900
+    size: 8
+    fields:
+      - {name: row0, offset: 0, kind: int, min: 0, max: 0}
+      - {name: page0, offset: 4, kind: int, min: 0x01100600, max: 0x01100600}
+capture:
+  - "out:row"
+  - "mem:0x01100240:32"
+  - "mem:0x01100334:4"
+  - "mem:0x01100024:8"
+  - "mem:0x01100040:16"
+  - "mem:0x0110002C:8"
+  - "mem:0x01100020:4"
+cases:
+  - {}
+  - {row: {turn: 0.01}, tframe: {px: 5.0}}
+  - {tframe: {px: 100.0, pz: 0.0}}
+  - {tframe: {px: 100.0, pz: 0.0}, row: {lose: 0.5}}
+  - {row: {flags: 3}}
+  - {row: {flags: 3, lose: 0.5}, lock_row: {x: 100.0, z: 0.0}}
+  - {row: {flags: 3}, lockp: {p: 0}}
+  - {row: {flags: 0, age: 0.0}, dt: 0.05}
+  - {row: {flags: 0, age: 0.09}, dt: 0.02}
+  - {row: {radius: 200.0}, tframe: {px: 7.0}}
+  - {row: {radius: 200.0}, tframe: {py: -1.0, pz: 0.0}}
+  - {tframe: {py: -1.0, pz: 50.0}}
+  - {row: {lose: 4.0}, tframe: {py: -1.0, pz: -50.0}}
+  - {cachep: {p: 0x01100400}, cache: {flags: 2}}
+  - {cachep: {p: 0x01100400}, cache: {flags: 2}, row: {flags: 0}}
+  - {cachep: {p: 0x01100400}, tframe: {px: 20.0, qy: 0.6, qw: 0.8}}
+  - {idx: {i: 0}, tframe: {px: 20.0, qx: 0.2, qy: 0.6, qz: -0.3, qw: 0.7}}
+  - {idx: {i: 0}, model_row: {box: 0}, tframe: {px: 20.0}}
+  - {framep: {p: 0}}
+  - {row: {part: 0x1234}, node: {ok: 1}}
+  - {row: {part: 0x1234}, node: {ok: 0}, idx: {i: 0}}
+  - {row: {target: 0}}
+  - {row: {target: -5, turn: 0.1}}
+  - {dt: "nan"}
+  - {row: {turn: "nan"}, tframe: {px: 30.0}}
+  - {row: {turn: "inf"}, tframe: {px: 30.0}}
+  - {row: {age: "nan", flags: 0}}
+  - {row: {radius: "inf"}}
+  - {row: {lose: "nan"}, tframe: {px: 100.0, pz: 0.0}}
+  - {round_rec: {qw: 0.0}}
+  - {tframe: {px: "nan"}}
+  - {tframe: {pz: "inf"}}
+  - {round_rec: {px: "nan"}}
+  - {row: {turn: 0.05}, round_rec: {qx: 0.3, qy: -0.5, qz: 0.2, qw: 0.6}, tframe: {px: -40.0, py: 25.0}}
+  - {row: {turn: 0.0}, tframe: {px: 30.0}}
+  - {row: {turn: -1.0}, tframe: {px: 30.0}}
+generate: {seed: 29, count: 120, edges: false}
