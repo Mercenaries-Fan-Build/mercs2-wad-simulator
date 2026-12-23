@@ -233,6 +233,17 @@ fn row_flags(b: &[u8]) -> [bool; 5] {
     std::array::from_fn(|i| b[0x24 + i] != 0)
 }
 
+/// A command writes the flag bytes of the row and one word of the data: everything else is as it was.
+fn untouched(case: u32, (row, row_after): (&[u8], &[u8]), (data, data_after): (&[u8], &[u8]), target_at: Option<usize>) {
+    let written = |i: usize| matches!(i, 0x24 | 0x26 | 0x28);
+    for i in 0..row.len() {
+        assert!(written(i) || row[i] == row_after[i], "case {case}: row +{i:X} changed");
+    }
+    for i in 0..data.len() {
+        assert!(target_at.is_some_and(|at| (at..at + 4).contains(&i)) || data[i] == data_after[i], "case {case}: data +{i:X} changed");
+    }
+}
+
 #[test]
 fn fn_004103e0_tells_a_row_to_open() {
     let v = load(include_str!("fn_vectors/004103e0.vec"), "0x004103e0");
@@ -250,13 +261,10 @@ fn fn_004103e0_tells_a_row_to_open() {
             7 => Some(0xA8),
             _ => None,
         };
-        for off in [0xA8, 0xAC] {
-            if at == Some(off) {
-                same(c.index, "target", word(data, off), target.to_bits(), &signalling);
-            } else {
-                assert_eq!(word(data, off), word(inputs(c, 1), off), "case {}: data +{off:X} written", c.index);
-            }
+        if let Some(off) = at {
+            same(c.index, "target", word(data, off), target.to_bits(), &signalling);
         }
+        untouched(c.index, (before, after), (inputs(c, 1), data), at);
         kinds[0] += usize::from(at == Some(0xAC));
         kinds[1] += usize::from(at == Some(0xA8));
     }
@@ -441,13 +449,10 @@ fn fn_005d1a83_closes_a_row() {
             7 => Some(0xA8),
             _ => None,
         };
-        for off in [0xA8, 0xAC] {
-            if at == Some(off) {
-                same(c.index, "target", word(data, off), target.to_bits(), &[float(before, 0x20)]);
-            } else {
-                assert_eq!(word(data, off), word(inputs(c, 2), off), "case {}: data +{off:X} written", c.index);
-            }
+        if let Some(off) = at {
+            same(c.index, "target", word(data, off), target.to_bits(), &[float(before, 0x20)]);
         }
+        untouched(c.index, (before, after), (inputs(c, 2), data), at);
     }
 }
 
