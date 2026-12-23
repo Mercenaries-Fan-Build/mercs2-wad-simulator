@@ -601,6 +601,69 @@ impl SourceMusicBlock {
         Some(slot)
     }
 
+    /// `0x00600620` (`edx` = the block), the body of `Sound.AddMusicSourcePlaylist`: the first record with hash 0 takes
+    /// the hash (`+0x00`) and the delay (`+0x28`). Its cues, count and current cue stay as they were, and a record that
+    /// already has the hash does not stop a second one. Returns its index; `None` when all 24 are in use, and nothing
+    /// is written.
+    pub fn add_playlist(&mut self, hash: u32, delay: f32) -> Option<usize> {
+        let slot = self.playlists.iter().position(|p| p.hash == 0)?;
+        self.playlists[slot].hash = hash;
+        self.playlists[slot].delay = delay;
+        Some(slot)
+    }
+
+    /// `0x00600660` (`esi` = the hash, `edx` = the block), the body of `Sound.RemoveMusicSourcePlaylist`: the first
+    /// record with that hash gets hash 0 and count 0; the playing word `+0x524` is not touched. Returns its index; `None`
+    /// when none matches (the exe leaves 24 in `eax`).
+    pub fn remove_playlist(&mut self, hash: u32) -> Option<usize> {
+        let slot = self.playlists.iter().position(|p| p.hash == hash)?;
+        self.playlists[slot].hash = 0;
+        self.playlists[slot].count = 0;
+        Some(slot)
+    }
+
+    /// `0x006006A0` (`esi` = the playlist hash, `edx` = the block, the cue on the stack), the body of
+    /// `Sound.AddCueToMusicSourcePlaylist`: the first record with that hash takes `cues[count] = cue`, and its count goes
+    /// up by one. Returns its index; `None` when none matches.
+    ///
+    /// The exe does not bound the count: a ninth cue lands on the count word. A record whose count names no cue word is
+    /// refused here with a line, nothing written, and the answer is `None`.
+    pub fn add_cue(&mut self, hash: u32, cue: u32) -> Option<usize> {
+        let slot = self.playlists.iter().position(|p| p.hash == hash)?;
+        let playlist = &mut self.playlists[slot];
+        let count = playlist.count;
+        let Some(word) = usize::try_from(count).ok().and_then(|at| playlist.cues.get_mut(at)) else {
+            println!("[music] 0x006006A0: playlist 0x{hash:08X} counts {count} cues of {PLAYLIST_CUES}; cue 0x{cue:08X} is refused");
+            return None;
+        };
+        *word = cue;
+        playlist.count += 1;
+        Some(slot)
+    }
+
+    /// `0x0066DD80`, the `MusicSource` component's activation of the object `key`. `row` is the object's `MusicSource`
+    /// row (`(playlist hash, radius)`), `health` the `+0x4` float of its `RuntimeHealth` row, `scene_flags` the `+0x1A`
+    /// byte of its `SceneObject` row, each `None` without the row, and `gate` the byte `0x00DF67F4`
+    /// ([`MusicStateMachine::gate`]). With a health above 0.0 (`0x00B9B690`) the source is queued
+    /// ([`Self::queue_source`]); otherwise (no health row, or one not above 0.0) only when there is a `SceneObject` row
+    /// with bit 0 of the byte clear. Nothing is queued without the component's row or with `gate` clear. Returns the
+    /// queue slot taken.
+    pub fn activate_source(
+        &mut self,
+        key: u32,
+        row: Option<(u32, f32)>,
+        health: Option<f32>,
+        scene_flags: Option<u8>,
+        gate: bool,
+    ) -> Option<usize> {
+        let (playlist, radius) = row?;
+        let alive = health.is_some_and(|h| h > 0.0) || scene_flags.is_some_and(|f| f & 1 == 0);
+        if !(alive && gate) {
+            return None;
+        }
+        self.queue_source(key, playlist, radius)
+    }
+
     /// `0x00600410` (`esi` = the hash, `edx` = the music system): the first playlist whose hash matches gets its count
     /// zeroed. Returns its index; `None` when none matches (the exe leaves 24 in `eax`).
     pub fn clear_playlist(&mut self, hash: u32) -> Option<usize> {
@@ -749,6 +812,10 @@ pub struct MusicStateMachine {
     source_entry_states: Vec<u32>,
     /// The rest of the source-music block at `+0xD350`: the queue, the playlists and the playing words.
     source: SourceMusicBlock,
+    /// The regions whose lack of a state [`MusicStateMachine::update_source_music`] has already logged.
+    told_no_state: std::collections::BTreeSet<usize>,
+    /// The regions for which the unported action-level update `0x006000A0` has already been logged.
+    told_action_levels: std::collections::BTreeSet<usize>,
     /// The byte `0x00DF67F4`: every `Sound.*` music function returns at once while it is zero. Its start value in the
     /// image is 1; its only writer is the startup-config parser `0x004C2C20` (`0x004C3416`, config key `0x5784CD45`).
     gate: bool,
@@ -783,6 +850,8 @@ impl Default for MusicStateMachine {
             source_music: DEFAULT_SOURCE_MUSIC_STATE,
             source_entry_states: vec![DEFAULT_SOURCE_ENTRY_STATE],
             source: SourceMusicBlock::initial(),
+            told_no_state: std::collections::BTreeSet::new(),
+            told_action_levels: std::collections::BTreeSet::new(),
             gate: true,
             hostility_decay_rate: DEFAULT_HOSTILITY_DECAY_RATE,
             decks: Decks::default(),
@@ -1141,7 +1210,7 @@ impl MusicStateMachine {
         queues: &mut dyn SoundQueues,
         rng: &mut Lcg,
     ) -> Result<(), String> {
-        if self.action_levels_due() {
+        if self.action_levels_due() && self.told_action_levels.insert(self.current_region) {
             println!("[unported] 0x006000A0 the action levels are not raised by the fight");
         }
         self.update_source_music(dt, self.current_region, listener, transform, queues, rng)?;
@@ -1169,6 +1238,25 @@ impl MusicStateMachine {
         }
     }
 
+    /// `0x0066DE20`, the `MusicSource` component's deactivation of the object `key`: with the component's row and the
+    /// byte `0x00DF67F4` set ([`Self::gate`]), the source is taken out of the queue (`0x006006E0`,
+    /// [`Self::remove_source`] on the current region).
+    pub fn deactivate_source(&mut self, key: u32, has_row: bool) {
+        if has_row && self.gate {
+            self.remove_source(self.current_region, key);
+        }
+    }
+
+    /// The `MusicSource` part of `0x005FE210`, which `0x005FDA10` runs for each object that goes
+    /// (`0x005FE2F9`..`0x005FE322`): with the component's row the source is taken out of the queue. The byte
+    /// `0x00DF67F4` is not tested here. The function's `SoundEffect` messages and its `0x017BDEE8` record are not part
+    /// of this.
+    pub fn remove_object_source(&mut self, key: u32, has_row: bool) {
+        if has_row {
+            self.remove_source(self.current_region, key);
+        }
+    }
+
     /// `0x00600790(block, dt, region)`, run by `0x00600240` once a frame before the region update: the music of the
     /// queued sources. `listener` is the position at `[0x01175FAC]+0x9C` when the word at `+0x11C` is positive (else
     /// `None`); `transform` is GetTransform (`0x00665AF0`): an entry key's position, `None` when it has none. An entry is
@@ -1177,7 +1265,7 @@ impl MusicStateMachine {
     /// and a playlist, and the playing entry's leaving restores the state `+0x9C` holds; then the playing playlist waits
     /// its delay, picks a cue and posts it, and `0x00600A80` takes the reports. `region` is the current region, whose state
     /// the exe reads at its end whatever happened: a region without a state is read at address 0 there, which the port
-    /// does not do.
+    /// does not do. For such a region only the reports are taken, and a line is logged the first time.
     pub fn update_source_music(
         &mut self,
         dt: f32,
@@ -1188,8 +1276,11 @@ impl MusicStateMachine {
         rng: &mut Lcg,
     ) -> Result<(), String> {
         let Some(state_hash) = self.region_state_hash(region) else {
-            println!("[music] 0x00600790: the region has no state; the exe reads address 0 at 0x006008FB and 0x00600A5C");
-            return Ok(());
+            if self.told_no_state.insert(region) {
+                println!("[music] 0x00600790: region {region} has no state; the exe reads address 0 at 0x006008FB and 0x00600A5C");
+            }
+            // The exe's update ends in the report drain on every path that ends; an undrained reader fills the queue.
+            return self.source.drain_events(queues);
         };
         let old_in_range = self.source.in_range;
         self.source.in_range = false;
@@ -2935,5 +3026,167 @@ mod fn_vectors_m_sources_1 {
             }
         }
         assert!(turned > 0 && held > 0 && plain > 0 && stayed > 0, "{turned} {held} {plain} {stayed}");
+    }
+}
+
+/// The deactivation and removal of a `MusicSource` object against the exe's own bytes, and what the source music does
+/// for a region without a state.
+#[cfg(test)]
+mod fn_vectors_m_playlists {
+    use std::collections::VecDeque;
+
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    use super::*;
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+    /// The first queue record, `M + 0xD350` with `M` at `0x01180000`.
+    const QUEUE: u32 = 0x0118_D350;
+
+    fn load(text: &str, function: &str, rows: usize) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert!(v.cases.iter().all(|c| c.end == End::Returned), "every row returned");
+        assert_eq!(v.cases.len(), rows, "rows");
+        v
+    }
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// Where a case's inputs stand, in the order of the spec's arguments.
+    struct At {
+        current: usize,
+        queue: usize,
+        entry: usize,
+        resume: usize,
+        playing: usize,
+        regions: [usize; 3],
+    }
+
+    /// The machine the case's words describe, `run` on it, and every captured word compared. Returns whether a queue
+    /// record was taken out and whether the region was asked back.
+    fn removal(c: &Case, at: &At, gate: bool, run: impl Fn(&mut MusicStateMachine)) -> (bool, bool) {
+        let mut m = MusicStateMachine::new();
+        m.set_gate(gate);
+        m.current_region = word(&c.inputs[at.current], 0) as usize;
+        assert!(m.current_region < 3, "case {}: region {}", c.index, m.current_region);
+        let queue = &c.inputs[at.queue];
+        m.source.queue = std::array::from_fn(|i| {
+            let r = &queue[i * 0x10..];
+            SourceEntry { handle: word(r, 0), playlist: word(r, 4), radius: f32::from_bits(word(r, 8)), flag: r[12] }
+        });
+        let entry = word(&c.inputs[at.entry], 0);
+        m.source.active_entry = (entry != 0).then(|| ((entry - QUEUE) / 0x10) as usize);
+        m.source.resume_state = word(&c.inputs[at.resume], 0);
+        let playing = word(&c.inputs[at.playing], 0);
+        m.source.active_playlist = (playing != 0).then_some(0);
+        for (r, &i) in at.regions.iter().enumerate() {
+            m.regions[r].requested = word(&c.inputs[i], 0);
+            m.regions[r].request_pending = c.inputs[i][7] != 0;
+        }
+        let before = m.source.queue;
+
+        run(&mut m);
+
+        let b = &m.source;
+        let mut want = queue.clone();
+        for (i, e) in b.queue.iter().enumerate() {
+            let o = i * 0x10;
+            want[o..o + 4].copy_from_slice(&e.handle.to_le_bytes());
+            want[o + 4..o + 8].copy_from_slice(&e.playlist.to_le_bytes());
+            want[o + 8..o + 12].copy_from_slice(&e.radius.to_bits().to_le_bytes());
+            want[o + 12] = e.flag;
+        }
+        want.extend_from_slice(&b.active_entry.map_or(0, |e| QUEUE + 0x10 * e as u32).to_le_bytes());
+        assert_eq!(c.outputs[0], want, "case {}: the queue and the playing entry", c.index);
+        assert_eq!(c.output_u32(1), b.resume_state, "case {}: the resume state", c.index);
+        assert_eq!(c.output_u32(2), if b.active_playlist.is_some() { playing } else { 0 }, "case {}: the playlist", c.index);
+        let mut asked_back = false;
+        for (r, &i) in at.regions.iter().enumerate() {
+            let out = &c.outputs[3 + r];
+            assert_eq!(word(out, 0), m.regions[r].requested, "case {}: region {r} requested", c.index);
+            assert_eq!(out[7], u8::from(m.regions[r].request_pending), "case {}: region {r} pending", c.index);
+            assert_eq!(out[4..7], c.inputs[i][4..7], "case {}: region {r} bytes between", c.index);
+            asked_back |= *out != c.inputs[i];
+        }
+        (before != b.queue, asked_back)
+    }
+
+    /// `0x0066DE20` against `MusicStateMachine::deactivate_source`; the row is the one the spec's pool holds for the key.
+    #[test]
+    fn fn_0066de20_deactivate_source() {
+        let v = load(include_str!("../tests/fn_vectors/0066de20.vec"), "0x0066de20", 120);
+        let at = At { current: 4, queue: 5, entry: 6, resume: 7, playing: 8, regions: [9, 10, 11] };
+        let (mut removed, mut kept, mut asked, mut gated) = (0, 0, 0, 0);
+        for c in &v.cases {
+            let (key, gate) = (c.input_u32(0), c.inputs[1][0] != 0);
+            let row = word(&c.inputs[13], 4) == key;
+            let (taken, back) = removal(c, &at, gate, |m| m.deactivate_source(key, row));
+            removed += usize::from(taken);
+            kept += usize::from(!taken);
+            asked += usize::from(back);
+            gated += usize::from(row && !gate);
+        }
+        assert!(removed > 0 && kept > 0 && asked > 0 && gated > 0, "{removed} {kept} {asked} {gated}");
+    }
+
+    /// `0x005FE210`'s `MusicSource` part against `MusicStateMachine::remove_object_source`, with the byte `0x00DF67F4`
+    /// set and clear. The specs' `SoundEffect` and `0x017BDEE8` pools hold no key.
+    #[test]
+    fn fn_005fe210_remove_object_source_music_part() {
+        let v = load(include_str!("../tests/fn_vectors/005fe210.vec"), "0x005fe210", 120);
+        let at = At { current: 4, queue: 5, entry: 6, resume: 7, playing: 8, regions: [9, 10, 11] };
+        let (mut removed, mut kept, mut asked, mut ungated) = (0, 0, 0, 0);
+        for c in &v.cases {
+            let (key, gate) = (word(&c.inputs[2], 0), c.inputs[3][0] != 0);
+            let row = word(&c.inputs[16], 4) == key;
+            let (taken, back) = removal(c, &at, gate, |m| m.remove_object_source(key, row));
+            removed += usize::from(taken);
+            kept += usize::from(!taken);
+            asked += usize::from(back);
+            ungated += usize::from(taken && !gate);
+        }
+        assert!(removed > 0 && kept > 0 && asked > 0 && ungated > 0, "{removed} {kept} {asked} {ungated}");
+    }
+
+    /// Reports waiting for the source music, and nothing else.
+    #[derive(Default)]
+    struct Reports(VecDeque<CueReport>);
+
+    impl SoundQueues for Reports {
+        fn post(&mut self, command: EngineEvent) {
+            panic!("no command is posted here: {command:?}");
+        }
+        fn take_command(&mut self, _: u32) -> Result<Option<EngineEvent>, String> {
+            Err("no command is read here".into())
+        }
+        fn post_report(&mut self, report: CueReport) {
+            self.0.push_back(report);
+        }
+        fn take_report(&mut self, _: u32) -> Result<Option<CueReport>, String> {
+            Ok(self.0.pop_front())
+        }
+    }
+
+    /// A region without a state is noted once, its reports are still taken; the action-level line is noted once a
+    /// region.
+    #[test]
+    fn the_lines_of_a_frame_are_logged_once_a_region() {
+        let mut m = MusicStateMachine::new();
+        m.add_faction_music("a").unwrap();
+        m.add_faction_music("b").unwrap();
+        let (mut queues, mut rng) = (Reports::default(), Lcg::new(1));
+        for region in [1, 1, 0, 1] {
+            queues.post_report(CueReport { key: 1, cue: 2, category: 2, status: 1, handle: 3 });
+            m.current_region = region;
+            m.update_sources_and_region(0.1, None, &mut |_| None, &mut queues, &mut rng).unwrap();
+            assert!(queues.0.is_empty(), "region {region}: the report is taken");
+        }
+        assert_eq!(m.told_no_state.iter().copied().collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(m.told_action_levels.iter().copied().collect::<Vec<_>>(), [0, 1]);
     }
 }
