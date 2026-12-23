@@ -1,0 +1,16 @@
+# RuntimeAnimationParams's descriptor initialiser; the layout and the cases are those of 0063fee0.yaml.
+function: 0x006457E0
+name: fn_006457e0
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+args:
+  - {name: desc, kind: global, address: 0x017BF428, size: 0x50}
+  - {name: counters, kind: global, address: 0x01176058, size: 8}
+  - {name: table, kind: global, address: 0x00EDBEC8, size: 16}
+  - {name: flagged, kind: global, address: 0x00EDBAC8, size: 16}
+capture: ["mem:0x017BF428:0x50", "mem:0x01176058:8", "mem:0x00EDBEC8:16", "mem:0x00EDBAC8:16", "mem:0x00BC4C00:0x1000"]
+cases:
+  - {desc: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", counters: "0000000000000000", table: "00000000000000000000000000000000", flagged: "00000000000000000000000000000000"}
+  - {desc: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", counters: "0200000001000000", table: "00000000000000000000000000000000", flagged: "00000000000000000000000000000000"}
+  - {desc: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", counters: "0300000003000000", table: "11111111222222223333333344444444", flagged: "55555555666666667777777788888888"}
