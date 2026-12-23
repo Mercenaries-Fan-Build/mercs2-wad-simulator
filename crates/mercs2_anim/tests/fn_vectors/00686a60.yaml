@@ -1,0 +1,95 @@
+name: "Face component constructor, 0x686A60 (port FaceComponent::new)"
+function: 0x00686a60
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+# The component comes in edi, the entity on the stack, ret 4. +4/+8/+0xC = 0, vtable 0xBCD970, the instance built at +0x18
+# (0x727320, stub, esi), +0x80 = 0, +0x84 = 0.0, +0x88 = 0. 0x5857E0 (stub: ecx = 0x17BCCC8, eax = entity) gives the entity's
+# HumanAnimationSystem row; +8 = the FaceFXActor; 0 returns here. Else 0x665C60 (stub) gives the asset, the actor is at +0x18
+# of it: 0x7274C0 (stub: this = the instance, the actor in eax). The map is allocated (0x84AC20, stub). 0x649F00 (stub, eax)
+# gives P, [P] the skeleton with its bone table (+0x14 slots, +0x1C values, +0x20 keys, +0x24 the missing value). Each master
+# bone (actor +0x10 data, +0x18 count, stride 0x58, +4 name handle -> record {+8 data, +0x10 length}) is hashed with
+# sign-extended bytes (0 for an empty string) and probed (0x8242B0, as it is); +0x24 = 0.
+# The stubs answer with pointers, so what they point at lies at fixed addresses in the unused end of .data.
+# The table holds head -> 3, jaw -> 7, "caf\xE9" -> 2; the bones are head, jaw, "caf\xE9", "" and "nope".
+# Cases: no actor (+8 = 0); five bones; no bones; one bone.
+stubs:
+  - {name: instance, at: 0x00727320, convention: cdecl, args: [{name: self, reg: esi}], returns: 0}
+  - {name: row, at: 0x005857E0, convention: cdecl, args: [{name: table, reg: ecx}, {name: entity, reg: eax}], returns: 27197440}
+  - {name: asset, at: 0x00665C60, convention: cdecl, args: [{name: hash, reg: eax}], returns: 27197696}
+  - {name: set_actor, at: 0x007274C0, convention: stdcall, args: [{name: self}, {name: actor, reg: eax}], returns: 0}
+  - {name: alloc, at: 0x0084AC20, convention: cdecl, args: [{name: size}, {name: tag}], returns: 27201024}
+  - {name: model, at: 0x00649F00, convention: cdecl, args: [{name: entity, reg: eax}], returns: 27197952}
+args:
+  - {name: self, kind: this, size: 0x8C, reg: edi}
+  - {name: entity, kind: int, default: 5, min: 1, max: 9, edges: none}
+  - name: row
+    kind: global
+    address: 0x019F0000
+    size: 12
+    fields:
+      - {name: actor, offset: 8, kind: int, default: 4660, min: 4660, max: 4660, edges: none}
+  # the asset at 0x019F0100: the actor is at +0x18, its master bones at actor +0x10, their count at actor +0x18
+  - name: asset
+    kind: global
+    address: 0x019F0100
+    size: 0x40
+    fields:
+      - {name: data, offset: 0x28, kind: int, default: 27198976, min: 27198976, max: 27198976, edges: none}
+      - {name: count, offset: 0x30, kind: int, default: 5, min: 0, max: 5, edges: none}
+  - name: model
+    kind: global
+    address: 0x019F0200
+    size: 4
+    fields:
+      - {name: skel, offset: 0, kind: int, default: 27198208, min: 27198208, max: 27198208, edges: none}
+  - name: skel
+    kind: global
+    address: 0x019F0300
+    size: 0x28
+    fields:
+      - {name: slots, offset: 0x14, kind: int, default: 8, min: 8, max: 8, edges: none}
+      - {name: values, offset: 0x1C, kind: int, default: 27198720, min: 27198720, max: 27198720, edges: none}
+      - {name: keys, offset: 0x20, kind: int, default: 27198464, min: 27198464, max: 27198464, edges: none}
+      - {name: missing, offset: 0x24, kind: int, default: -1}
+  - name: keys
+    kind: global
+    address: 0x019F0400
+    size: 32
+    fields:
+      - {name: k1, offset: 4, kind: int, default: 1730316681, min: 1730316681, max: 1730316681, edges: none}
+      - {name: k2, offset: 8, kind: int, default: -478486407, min: -478486407, max: -478486407, edges: none}
+      - {name: k3, offset: 12, kind: int, default: 1153597387, min: 1153597387, max: 1153597387, edges: none}
+  - name: values
+    kind: global
+    address: 0x019F0500
+    size: 32
+    fields:
+      - {name: v1, offset: 4, kind: int, default: 7}
+      - {name: v2, offset: 8, kind: int, default: 2}
+      - {name: v3, offset: 12, kind: int, default: 3}
+  - name: bones
+    kind: global
+    address: 0x019F0600
+    size: 440
+    fields:
+      - {name: n0, offset: 4, kind: ptr, to: head}
+      - {name: n1, offset: 92, kind: ptr, to: jaw}
+      - {name: n2, offset: 180, kind: ptr, to: cafe}
+      - {name: n3, offset: 268, kind: ptr, to: empty}
+      - {name: n4, offset: 356, kind: ptr, to: nope}
+  - {name: head, kind: heap, size: 32, fields: [{name: rec, offset: 0, kind: ptr, to: head, at: 4}, {name: data, offset: 12, kind: ptr, to: head, at: 24}, {name: len, offset: 20, kind: int, default: 4, min: 4, max: 4, edges: none}, {name: s0, offset: 24, kind: u8, default: 0x68, min: 0x68, max: 0x68, edges: none}, {name: s1, offset: 25, kind: u8, default: 0x65, min: 0x65, max: 0x65, edges: none}, {name: s2, offset: 26, kind: u8, default: 0x61, min: 0x61, max: 0x61, edges: none}, {name: s3, offset: 27, kind: u8, default: 0x64, min: 0x64, max: 0x64, edges: none}]}
+  - {name: jaw, kind: heap, size: 32, fields: [{name: rec, offset: 0, kind: ptr, to: jaw, at: 4}, {name: data, offset: 12, kind: ptr, to: jaw, at: 24}, {name: len, offset: 20, kind: int, default: 3, min: 3, max: 3, edges: none}, {name: s0, offset: 24, kind: u8, default: 0x6A, min: 0x6A, max: 0x6A, edges: none}, {name: s1, offset: 25, kind: u8, default: 0x61, min: 0x61, max: 0x61, edges: none}, {name: s2, offset: 26, kind: u8, default: 0x77, min: 0x77, max: 0x77, edges: none}]}
+  - {name: cafe, kind: heap, size: 32, fields: [{name: rec, offset: 0, kind: ptr, to: cafe, at: 4}, {name: data, offset: 12, kind: ptr, to: cafe, at: 24}, {name: len, offset: 20, kind: int, default: 5, min: 5, max: 5, edges: none}, {name: s0, offset: 24, kind: u8, default: 0x63, min: 0x63, max: 0x63, edges: none}, {name: s1, offset: 25, kind: u8, default: 0x61, min: 0x61, max: 0x61, edges: none}, {name: s2, offset: 26, kind: u8, default: 0x66, min: 0x66, max: 0x66, edges: none}, {name: s3, offset: 27, kind: u8, default: 0xC3, min: 0xC3, max: 0xC3, edges: none}, {name: s4, offset: 28, kind: u8, default: 0xA9, min: 0xA9, max: 0xA9, edges: none}]}
+  - {name: empty, kind: heap, size: 32, fields: [{name: rec, offset: 0, kind: ptr, to: empty, at: 4}, {name: data, offset: 12, kind: ptr, to: empty, at: 24}]}
+  - {name: nope, kind: heap, size: 32, fields: [{name: rec, offset: 0, kind: ptr, to: nope, at: 4}, {name: data, offset: 12, kind: ptr, to: nope, at: 24}, {name: len, offset: 20, kind: int, default: 4, min: 4, max: 4, edges: none}, {name: s0, offset: 24, kind: u8, default: 0x6E, min: 0x6E, max: 0x6E, edges: none}, {name: s1, offset: 25, kind: u8, default: 0x6F, min: 0x6F, max: 0x6F, edges: none}, {name: s2, offset: 26, kind: u8, default: 0x70, min: 0x70, max: 0x70, edges: none}, {name: s3, offset: 27, kind: u8, default: 0x65, min: 0x65, max: 0x65, edges: none}]}
+  - {name: map, kind: global, address: 0x019F0E00, size: 20}
+capture: [eax, "out:self", "out:map", calls]
+cases:
+  - {row: {actor: 0}}
+  - {}
+  - {asset: {count: 0}}
+  - {asset: {count: 1}}
+  - {skel: {missing: 0}}
+  - {values: {v1: -1, v2: 0, v3: 2147483647}}
+generate: {seed: 68660, count: 20, edges: false}
