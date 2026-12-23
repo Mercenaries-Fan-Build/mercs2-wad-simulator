@@ -1,4 +1,4 @@
-name: "0x7E0420 (display list draw: three children, the first a timeline mask over the second; which are masked, drawn or skipped)"
+name: "0x7E0420 (display list draw: three children, the first a timeline mask over the second; where the mask begins and ends, and which are drawn)"
 function: 0x007e0420
 convention: stdcall
 pops: 4
@@ -6,21 +6,21 @@ fpu_cw: 0x027F
 # Entry: EAX = the draw context, [esp+4] = {entries, count}; an entry is 8 bytes with the child at +4. ret 4.
 # Per child: vt+0x8 (visible, the exe's own 0x77CA20 reads [child+0x78]) is asked first and a false skips the child;
 # then vt+0x88 (a setMask mask, the exe's own 0x78F830); a child whose depth [+0x18] is past the mask in force ends it;
-# a child with a clip depth [+0x24] goes to 0x7DC580 (stubbed: it draws the mask), any other to vt+0x50 Display
-# (stubbed) between the renderer's vt+0x28 and vt+0x2C (stubbed). The context's mask count [+0x44] starts at 5 and the
-# stub does not raise it, so the renderer's end-of-mask call (vt+0x70) is not reached: the case reads only the order
-# of the mask and draw calls.
+# a child with a clip depth [+0x24] goes to 0x7DC580 (the exe's own: renderer vt+0x68, the mask's Display, vt+0x6C),
+# any other to vt+0x50 Display (stubbed) between the renderer's vt+0x28 and vt+0x2C (stubbed). Ending the last mask in
+# force calls the renderer's vt+0x70, so the calls carry where each mask begins and ends among the draws.
 stubs:
-  - {name: begin_mask, convention: stdcall, args: [{name: child, bytes: 0x28}], returns: 0, at: 0x007DC580}
   - {name: display, convention: thiscall, args: [{name: self, bytes: 0x28}, {name: context}], returns: 0}
   - {name: get_matrix, convention: thiscall, args: [{name: self}], returns: 0}
   - {name: set_matrix, convention: thiscall, args: [{name: renderer}, {name: matrix}], returns: 0}
   - {name: after, convention: thiscall, args: [{name: renderer}], returns: 0}
+  - {name: mask_begin, convention: thiscall, args: [{name: renderer}, {name: nested}], returns: 0}
+  - {name: mask_end, convention: thiscall, args: [{name: renderer}], returns: 0}
+  - {name: mask_off, convention: thiscall, args: [{name: renderer}], returns: 0}
 args:
   - {name: draw, kind: ptr, to: context, reg: eax}
   - {name: context, kind: heap, size: 0x200, fields: [
-      {name: root, offset: 0x00, kind: ptr, to: root},
-      {name: masks, offset: 0x44, kind: int, default: 5, edges: none}]}
+      {name: root, offset: 0x00, kind: ptr, to: root}]}
   - {name: list, kind: in, size: 8, fields: [
       {name: entries, offset: 0, kind: ptr, to: entries},
       {name: count, offset: 4, kind: int, default: 3, edges: none}]}
@@ -32,7 +32,10 @@ args:
   - {name: renderer, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: rvt}]}
   - {name: rvt, kind: heap, size: 0x80, fields: [
       {name: set_matrix, offset: 0x28, kind: stub, to: set_matrix},
-      {name: after, offset: 0x2C, kind: stub, to: after}]}
+      {name: after, offset: 0x2C, kind: stub, to: after},
+      {name: begin, offset: 0x68, kind: stub, to: mask_begin},
+      {name: end, offset: 0x6C, kind: stub, to: mask_end},
+      {name: off, offset: 0x70, kind: stub, to: mask_off}]}
   - {name: cvt, kind: heap, size: 0x90, fields: [
       {name: visible, offset: 0x08, kind: int, default: 0x0077CA20, edges: none},
       {name: matrix, offset: 0x0C, kind: stub, to: get_matrix},
@@ -53,7 +56,7 @@ args:
       {name: depth, offset: 0x18, kind: int, default: 3, edges: none},
       {name: clip, offset: 0x24, kind: u16, default: 0, edges: none},
       {name: shown, offset: 0x78, kind: u8, default: 1, edges: none}]}
-capture: ["calls:begin_mask", "calls:display", calls]
+capture: [calls]
 cases:
   - {}
   - {first: {shown: 0}}
@@ -65,3 +68,7 @@ cases:
   - {first: {shown: 0}, second: {shown: 0}, third: {shown: 0}}
   - {first: {clip: 0}}
   - {first: {clip: 0, shown: 0}}
+  - {first: {clip: 1}}
+  - {first: {clip: 3}}
+  - {first: {clip: 1}, second: {shown: 0}}
+  - {first: {clip: 3}, third: {shown: 0}}
