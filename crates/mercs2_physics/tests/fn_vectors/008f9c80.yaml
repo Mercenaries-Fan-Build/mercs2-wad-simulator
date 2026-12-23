@@ -12,8 +12,10 @@ fpu_cw: 0x027F
 # (addPhantomListener, thiscall, ret 4), which appends its argument (the phantom's address) to the listener's own +0x8C array.
 # What is compared is each listener's count word and larr[0], as in 008f9c40.yaml.
 # The tail: with the phantom's own count (+0x90) 0 the jump target 0x8F9BC0 returns at once (js 0x8F9BFE), which is what the rows
-# of count 0 show; a row of count > 0 reaches the VM entry and ends `left`/`fault`: the vectors file keeps them as the harness ends them.
-slots: auto
+# of count 0 show. For a count above 0 it enters the VM, so the tail is run as its plain twin 0x8F9C00: the poke puts
+# `jmp 0x8F9C00` at 0x8F9BC0 (008f9bc0.yaml).
+poke:
+  - {address: 0x008F9BC0, bytes: "e93b000000"}
 args:
   - {name: this, kind: this, size: 0xA0, fields: [
       {name: data, offset: 0x8C, kind: ptr, to: ents},
