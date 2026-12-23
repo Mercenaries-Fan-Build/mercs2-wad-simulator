@@ -1,0 +1,35 @@
+# 0x004EC370 (esi = the manager, no stack arguments, `ret`): End's stage of the batch. When mgr+0x18 (interpolating) and
+# [0xDCEB34] (target +0xB84) > [0xDF66E4] (staging +0xB84), signed: nothing. Else 0x4ED630 copies the staging buffer 0xDF5B60 over the
+# target 0xDCDFB0 (+0xB80 and +0xB84 included), 0x4ED6F0 runs on the target, mgr+0x19 = 1, mgr+0x10 = [0xDF5B74] (staging +0x14,
+# fInterpolateTime), mgr+0x14 = 0, mgr+0x18 = 1, and it jumps to 0x4EC8B0 (a recording stub here).
+function: 0x004EC370
+name: fn_004ec370
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: effects, at: 0x004EC8B0, convention: cdecl, args: [], returns: 0}
+args:
+  - name: mgr
+    kind: heap
+    size: 0x30
+    fields:
+      - {name: duration, offset: 0x10, kind: f32, min: -1, max: 4, default: 2}
+      - {name: elapsed, offset: 0x14, kind: f32, min: -1, max: 4, default: 0.5}
+      - {name: interp, offset: 0x18, kind: u8, min: 0, max: 1, default: 0}
+      - {name: b19, offset: 0x19, kind: u8, min: 0, max: 0, default: 0, edges: none}
+  - {name: self, kind: ptr, to: mgr, reg: esi}
+  - {name: t, kind: global, address: 0x00DF5B74, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 20, default: 8}]}
+  - {name: stg_b80, kind: global, address: 0x00DF66E0, size: 4, fields: [{name: v, offset: 0, kind: f32, min: -2, max: 6, default: 0.6}]}
+  - {name: stg_b84, kind: global, address: 0x00DF66E4, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 1, default: 0, edges: bounded}]}
+  - {name: to_b80, kind: global, address: 0x00DCEB30, size: 4, fields: [{name: v, offset: 0, kind: f32, min: -2, max: 6, default: -1}]}
+  - {name: to_b84, kind: global, address: 0x00DCEB34, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 1, default: 0, edges: bounded}]}
+capture: [calls, "out:mgr", "mem:0x00DCEB30:4", "mem:0x00DCEB34:4"]
+cases:
+  - {}
+  - {mgr: {interp: 1}}
+  - {mgr: {interp: 1}, to_b84: {v: 1}}
+  - {to_b84: {v: 1}}
+  - {stg_b80: {v: -1}, to_b80: {v: 5.5}}
+  - {t: {v: 0}}
+generate: {seed: 13, count: 60, edges: true}
