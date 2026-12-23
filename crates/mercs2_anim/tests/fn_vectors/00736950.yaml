@@ -1,0 +1,40 @@
+# 0x736950 (ecx = the source node, stack = the link slot, ret 4): the slot leaves the node's output list and the node drops
+# a reference. Reads +0x1C (count, bits 0..2), +0x0C.. (the list, compared as words: the slot is not read), +0x08; writes
+# +0x1C, one list entry, +0x08; at count 0 with bit 2 clear calls slot 1 (+4) of the vtable with 1 (a recording stub).
+# Branches: empty list and slot not found (cases 1, 2), found (the rest), delete (word 0x000B), kept by bit 2 (0x000F),
+# count left (0x0013), a count of 0 that wraps (word 0x0003).
+function: 0x00736950
+name: fn_00736950_node_unlink
+convention: thiscall
+fpu_cw: 0x027F
+stubs:
+  - {name: delete, convention: thiscall, args: [{name: self, reg: ecx}, {name: flag}], returns: 0}
+args:
+  - {name: node, kind: this, size: 0x28, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vt},
+      {name: word, offset: 8, kind: u16, default: 0x000B},
+      {name: o0, offset: 0x0C, kind: int, default: 101, min: 101, max: 104, edges: bounded},
+      {name: o1, offset: 0x10, kind: int, default: 102, min: 101, max: 104, edges: bounded},
+      {name: o2, offset: 0x14, kind: int, default: 103, edges: none},
+      {name: o3, offset: 0x18, kind: int, default: 104, edges: none},
+      {name: count, offset: 0x1C, kind: u8, default: 2, min: 0, max: 4, edges: bounded}]}
+  - {name: slot, kind: int, default: 101, min: 100, max: 105, edges: bounded}
+  - {name: vt, kind: heap, size: 8, fields: [{name: d, offset: 4, kind: stub, to: delete}]}
+capture: ["out:node", calls]
+cases:
+  - {node: {count: 0}}
+  - {slot: 999}
+  - {}
+  - {slot: 102}
+  - {node: {count: 4}, slot: 102}
+  - {node: {count: 4}, slot: 104}
+  - {node: {count: 3}, slot: 101}
+  - {node: {count: 1}}
+  - {node: {count: "0x81"}}
+  - {node: {count: "0xF9"}}
+  - {node: {count: "0xFC"}, slot: 103}
+  - {node: {word: "0x000F"}}
+  - {node: {word: "0x0013"}}
+  - {node: {word: "0x0003"}}
+  - {node: {word: "0xFFFF"}}
+generate: {seed: 7369, count: 60}
