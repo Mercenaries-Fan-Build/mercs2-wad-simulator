@@ -1,0 +1,39 @@
+# 0x4F06C0 update_walk (post.rs). One stack word dt (ret 4). Counts [0x14CA150] up by dt while [0x14CA154] is above it,
+# writes [0xD0094A] = ([0x1175D28] == 0), then calls 0x4F07E0 (that byte), 0x4F09F0, 0x4F0AB0, and for dt above
+# [0xB977F8] 0x4F1520, 0x4F2560 (eax = 0x14C6E3C, then 0x14C8660; stack dt), 0x4F1180 (dt), and last 0x4F0070 (dt).
+# All are recording stubs. Branches: silence counting or over, dt at, below and above 0.0001, NaN, negative.
+name: fn_004f06c0
+function: 0x004f06c0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - {name: a, convention: stdcall, args: [{name: primary}], returns: 0, at: 0x004F07E0}
+  - {name: b, convention: cdecl, args: [], returns: 0, at: 0x004F09F0}
+  - {name: c, convention: cdecl, args: [], returns: 0, at: 0x004F0AB0}
+  - {name: read, convention: cdecl, args: [], returns: 0, at: 0x004F1520}
+  - {name: age, convention: stdcall, args: [{name: table, reg: eax}, {name: dt}], returns: 0, at: 0x004F2560}
+  - {name: playing, convention: stdcall, args: [{name: dt}], returns: 0, at: 0x004F1180}
+  - {name: health, convention: cdecl, args: [{name: dt}], returns: 0, at: 0x004F0070}
+args:
+  - {name: dt, kind: f32, min: -1, max: 1, default: 0.25}
+  - name: silence
+    kind: global
+    address: 0x014CA150
+    size: 8
+    fields:
+      - {name: quiet, offset: 0, kind: f32, min: 0, max: 16, default: 0.0, edges: none}
+      - {name: quiet_for, offset: 4, kind: f32, min: 7, max: 9, default: 8.0, edges: none}
+  - {name: client, kind: global, address: 0x01175D28, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 0, edges: bounded}]}
+capture: [calls, "mem:0x014CA150:4", "mem:0x00D0094A:1"]
+cases:
+  - {}
+  - {client: {v: 1}}
+  - {dt: 0.0}
+  - {dt: 0.0001}
+  - {dt: 0.000100000005}
+  - {dt: -0.5}
+  - {dt: "nan"}
+  - {silence: {quiet: 8.0}}
+  - {silence: {quiet: "nan"}}
+generate: {seed: 149, count: 40, edges: true}
