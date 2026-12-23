@@ -1,0 +1,22 @@
+name: "0x846760: the request has failed after slot 0x1C: nothing is registered"
+function: 0x00846760
+convention: stdcall
+fpu_cw: 0x027F
+stubs:
+  - {name: x975650, convention: thiscall, args: [{name: this}, {name: buf}, {name: n}], returns: 0, at: 0x00975650}
+  - {name: x9756b0, convention: thiscall, args: [{name: this}], returns: 0, at: 0x009756B0}
+  - {name: dac0, convention: cdecl, args: [], returns: 0x017D0C00, at: 0x0096DAC0}
+  - {name: x96f8a0, convention: thiscall, args: [{name: this}], returns: 1, at: 0x0096F8A0}
+  - {name: s24_0C00, convention: thiscall, args: [{name: this}], returns: 0x017D1200}
+  - {name: s1C_1200, convention: thiscall, args: [{name: this}, {name: req}, {name: z}, {name: value, bytes: 4}, {name: a}, {name: b}, {name: c}], returns: 0}
+args:
+  - {name: user, kind: int}
+  - {name: value, kind: int}
+  - {name: quiet, kind: int}
+  - {name: obj_c, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2000, max: 0x017D2000, edges: bounded, default: 0x017D2000}]}
+  - {name: vt_c, kind: global, address: 0x017D2000, size: 0x60, fields: [{name: f, offset: 0x24, kind: stub, to: s24_0C00}]}
+  - {name: obj_o, kind: global, address: 0x017D1200, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2700, max: 0x017D2700, edges: bounded, default: 0x017D2700}]}
+  - {name: vt_o, kind: global, address: 0x017D2700, size: 0x20, fields: [{name: g, offset: 0x1C, kind: stub, to: s1C_1200}]}
+capture: [calls]
+cases:
+  - {user: 0x22, value: 0x12, quiet: 1}
