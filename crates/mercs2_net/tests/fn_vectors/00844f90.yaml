@@ -1,0 +1,17 @@
+name: "0x844F90 (eax: lobby, esi: record): sets up the record at [lobby+0x128]"
+function: 0x00844f90
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: x45a0, convention: thiscall, args: [{name: this}, {name: p}], returns: 0, at: 0x009745A0}
+  - {name: xe320, convention: thiscall, args: [{name: this}, {name: a}, {name: b}], returns: 0, at: 0x0096E320}
+  - {name: xe450, convention: thiscall, args: [{name: this}, {name: a}], returns: 0, at: 0x0096E450}
+  - {name: xe460, convention: thiscall, args: [{name: this}, {name: a}], returns: 0, at: 0x0096E460}
+args:
+  - {name: lob, kind: int, reg: eax, min: 0x017D0000, max: 0x017D0000, edges: bounded, default: 0x017D0000}
+  - {name: rec, kind: int, reg: esi, min: 0x017D4000, max: 0x017D4000, edges: bounded, default: 0x017D4000}
+  - {name: record, kind: global, address: 0x017D4000, size: 0x30C}
+capture: [calls, "mem:0x017D4000:0x30C"]
+cases:
+  - {}
+generate: {seed: 3, count: 3, edges: true}
