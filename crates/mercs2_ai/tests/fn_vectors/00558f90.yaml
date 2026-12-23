@@ -1,0 +1,37 @@
+# 0x558F90 fight::Beside::about: the thing beside the enemy that a shooter aims at instead.
+# Reads (disassembly): eax = the enemy's position; stack: the record (point +0x00, searched at +0x0C, found byte +0x18),
+#   then the output vector (RET 8). Globals: [0x1175028] a byte that says the free list of 0x407AC0 is set up (1 here, so it
+#   is not set up again), [0x117504C] passed on to the query. Constants read from the image: [0xBEADE4] = 64.0,
+#   [0xB9C174] = 10.0. Writes the record and the output; returns the found byte in al.
+# 0x4046E0 (the sphere query, stdcall, 4 words: the Havok world's word, the radius, the list, the layer word 0x6228651E,
+#   eax = the position) is a recording stub that returns and writes nothing, so the list it fills stays empty.
+# Branches: moved >= 64 drops what was found (and a NaN does not); found and near keeps it and asks nothing; not found
+#   copies the enemy's place and asks. NOT reached: the walk over the list and the choice of the nearest (0x559054..0x55913A):
+#   the stubs cannot write the list.
+name: fn_00558f90
+function: 0x00558F90
+fpu_cw: 0x027F
+convention: stdcall
+imports: auto
+stubs:
+  - {name: sphere, at: 0x004046E0, convention: stdcall, args: [{name: world}, {name: radius}, {name: list}, {name: layers, bytes: 4}], returns: 0}
+args:
+  - {name: enemy, kind: in, reg: eax, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -5, max: 5, default: 0.0}, {name: y, offset: 4, kind: f32, min: -5, max: 5, default: 0.0}, {name: z, offset: 8, kind: f32, min: -5, max: 5, default: 0.0}]}
+  - {name: rec, kind: inout, size: 0x1C, fields: [{name: px, offset: 0x00, kind: f32, min: -20, max: 20, default: 1.0}, {name: py, offset: 0x04, kind: f32, min: -20, max: 20, default: 2.0}, {name: pz, offset: 0x08, kind: f32, min: -20, max: 20, default: 3.0}, {name: sx, offset: 0x0C, kind: f32, min: -6, max: 6, default: 0.0}, {name: sy, offset: 0x10, kind: f32, min: -6, max: 6, default: 0.0}, {name: sz, offset: 0x14, kind: f32, min: -6, max: 6, default: 0.0},{name: found, offset: 0x18, kind: int, min: 0, max: 1, edges: bounded, default: 1}]}
+  - {name: result, kind: out, size: 12}
+  - {name: listed, kind: global, address: 0x01175028, size: 4, fields: [{name: done, offset: 0, kind: int, min: 1, max: 1, edges: none, default: 1}]}
+  - {name: world_word, kind: global, address: 0x0117504C, size: 4}
+capture: [eax, "out:result", "out:rec", calls]
+cases:
+  - {}
+  - {rec: {found: 0}}
+  - {rec: {sx: 8.0}}
+  - {rec: {sx: 7.9999}}
+  - {rec: {sy: 8.0}}
+  - {rec: {sz: -8.0}}
+  - {rec: {sx: 4.6188, sy: 4.6188, sz: 4.6188}}
+  - {rec: {sx: "nan"}}
+  - {rec: {sx: "inf"}}
+  - {rec: {sx: 8.0}, enemy: {x: 8.0}}
+  - {rec: {found: 0, px: "nan"}, enemy: {x: 3.0, y: -2.0, z: 1.0}}
+generate: {seed: 3, count: 120, edges: false}
