@@ -3009,9 +3009,15 @@ mod fn_vectors_collector_g3_surface {
         for c in &v.cases {
             assert_eq!(c.end, End::Returned, "case {}", c.index);
             let (got, port) = support_row(c);
-            assert_eq!((got[0x3E8], got[0x3E9]), (port.supported, port.sliding), "case {}", c.index);
+            let mut want = c.inputs[0].clone();
+            want[0x3E8] = port.supported;
+            want[0x3E9] = port.sliding;
             for k in 0..3 {
-                assert_eq!(word(&got, 0x404 + 4 * k), port.normal[k].to_bits(), "case {} normal {k}", c.index);
+                want[0x404 + 4 * k..0x408 + 4 * k].copy_from_slice(&port.normal[k].to_bits().to_le_bytes());
+            }
+            // every word of the actor but the three of the surface velocity (the OPEN above)
+            for o in (0..got.len()).step_by(4).filter(|o| !(0x3EC..0x3F8).contains(o)) {
+                assert_eq!(word(&got, o), word(&want, o), "case {} word at {o:#x}", c.index);
             }
             match (port.supported, port.sliding) {
                 (1, _) => supported += 1,
