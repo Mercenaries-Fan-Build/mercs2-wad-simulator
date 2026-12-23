@@ -1,0 +1,15 @@
+name: owed faction sends, 0x6F8D90, one player
+function: 0x006f8d90
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: players, convention: cdecl, args: [], returns: [1], at: 0x006CDAC0}
+  - {name: player, convention: cdecl, args: [{name: i}], returns: 0, at: 0x006CDAF0}
+args:
+  - {name: server, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1, edges: none}]}
+  - {name: owed_rel, kind: global, address: 0x00EDAD25, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0xFF, edges: none}]}
+  - {name: owed_rec, kind: global, address: 0x00EDAD26, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0xFF, edges: none}]}
+capture: ["mem:0x00EDAD25:2", calls]
+cases:
+  - {}
