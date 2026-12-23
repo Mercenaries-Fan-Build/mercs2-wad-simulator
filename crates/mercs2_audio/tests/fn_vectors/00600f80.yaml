@@ -1,0 +1,66 @@
+name: the region update's move to a requested state with queued sources in range, 0x600F80 (part)
+function: 0x00600F80
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+slots: auto
+# [esp+4] = the region table (at 0x01180000), [esp+8] = the action-level record, [esp+0xC] = the source-music block; `ret 0xC`.
+# Run with dynamic music off (+0x1160 = 0, 0x60108C) and the timers off (+0x1161 = 0), so the only move is the requested
+# one (+0x115C, looked up by 0x601470). Then: the target's +0x11C bit 8 clear (0x601198); block +0x540 set and the
+# target's hash in the entry list (0x600760: +0x8C, count byte +0xA0) store that hash in +0x9C and take the region's state
+# of hash +0x88 instead (0x6011B0..0x6011DD); with the region's +0x1170 not below the current state's +0x118, 0x6016C0
+# moves (a recording stub: eax the region, esi the target record). +0x1174 is set, so no cue is picked (0x6018A0 is not
+# called). Four states of hashes 1..4 (0x128 bytes apart); the source-music hash is one of them, so the lookup finds it.
+# The words the function writes besides +0x9C (the region's +0x115C / +0x1163) are those of the current state, which the
+# stubbed move leaves; they are not captured.
+stubs:
+  - {name: move, convention: cdecl, args: [{name: region, reg: eax}, {name: target, reg: esi}], returns: 0, at: 0x006016C0}
+  - {name: cue, convention: cdecl, args: [{name: region, reg: edi}], returns: 0, at: 0x006018A0}
+args:
+  - {name: regionp, kind: int, min: 0x01180000, max: 0x01180000, default: 0x01180000, edges: none}
+  - {name: levelp, kind: int, min: 0x01195000, max: 0x01195000, default: 0x01195000, edges: none}
+  - {name: blockp, kind: int, min: 0x01190000, max: 0x01190000, default: 0x01190000, edges: none}
+  - {name: states, kind: global, address: 0x01180000, size: 0x4A0, fields: [
+      {name: h0, offset: 0x000, kind: int, min: 1, max: 1, default: 1, edges: none}, {name: h1, offset: 0x128, kind: int, min: 2, max: 2, default: 2, edges: none},
+      {name: h2, offset: 0x250, kind: int, min: 3, max: 3, default: 3, edges: none}, {name: h3, offset: 0x378, kind: int, min: 4, max: 4, default: 4, edges: none},
+      {name: stay0, offset: 0x118, kind: f32, min: 0, max: 2}, {name: stay1, offset: 0x240, kind: f32, min: 0, max: 2},
+      {name: stay2, offset: 0x368, kind: f32, min: 0, max: 2}, {name: stay3, offset: 0x490, kind: f32, min: 0, max: 2}]}
+  - {name: count, kind: global, address: 0x01181158, size: 4, fields: [{name: n, offset: 0, kind: int, min: 4, max: 4, default: 4, edges: none}]}
+  - {name: requested, kind: global, address: 0x0118115C, size: 4, fields: [{name: h, offset: 0, kind: int, min: 0, max: 5, default: 2, edges: bounded}]}
+  - {name: flags, kind: global, address: 0x01181160, size: 4}
+  - {name: current, kind: global, address: 0x01181164, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x01180000, max: 0x01180000, default: 0x01180000, edges: none}]}
+  - {name: stay, kind: global, address: 0x01181170, size: 4, fields: [{name: t, offset: 0, kind: f32, min: 0, max: 2}]}
+  - {name: picked, kind: global, address: 0x01181174, size: 4, fields: [{name: b, offset: 0, kind: u8, min: 1, max: 1, default: 1, edges: none}]}
+  - {name: src, kind: global, address: 0x01190088, size: 4, fields: [{name: h, offset: 0, kind: int, min: 1, max: 4, default: 3, edges: bounded}]}
+  - {name: entries, kind: global, address: 0x0119008C, size: 16, fields: [
+      {name: e0, offset: 0, kind: int, min: 1, max: 4, default: 2, edges: bounded}, {name: e1, offset: 4, kind: int, min: 1, max: 4, edges: bounded},
+      {name: e2, offset: 8, kind: int, min: 1, max: 4, edges: bounded}, {name: e3, offset: 12, kind: int, min: 1, max: 4, edges: bounded}]}
+  - {name: resume, kind: global, address: 0x0119009C, size: 4, fields: [{name: h, offset: 0, kind: int, default: 9}]}
+  - {name: nentries, kind: global, address: 0x011900A0, size: 4, fields: [{name: n, offset: 0, kind: u8, min: 0, max: 4, default: 1, edges: bounded}]}
+  - {name: inrange, kind: global, address: 0x01190540, size: 4, fields: [{name: b, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: bounded}]}
+  - {name: playerp, kind: global, address: 0x01175FAC, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x01193000, max: 0x01193000, default: 0x01193000, edges: none}]}
+  - {name: player, kind: global, address: 0x01193150, size: 4}
+  - {name: level, kind: global, address: 0x01195000, size: 0x44}
+capture: [calls, "mem:0x0119009C:4"]
+cases:
+  # in range and the target an entry state: turned to the source state, the target kept
+  - {requested: {h: 2}, src: {h: 3}}
+  # in range, the target not in the list
+  - {requested: {h: 4}}
+  # not in range, the target an entry state
+  - {requested: {h: 2}, inrange: {b: 0}}
+  # no entry states
+  - {requested: {h: 2}, nentries: {n: 0}}
+  # the target at the last place of a full list
+  - {requested: {h: 4}, nentries: {n: 4}, entries: {e0: 1, e1: 2, e2: 3, e3: 4}}
+  # no request: the current state's hash, and a hash no state has
+  - {requested: {h: 1}, entries: {e0: 1}}
+  - {requested: {h: 5}, entries: {e0: 5}}
+  # turned, and held back by the current state's stay time: the hash is still kept
+  - {requested: {h: 2}, states: {stay0: 1.5}, stay: {t: 0.5}}
+  - {requested: {h: 2}, states: {stay0: 0.5}, stay: {t: 0.5}}
+  # the source state is the current one
+  - {requested: {h: 2}, src: {h: 1}}
+  # the source state is the target
+  - {requested: {h: 2}, src: {h: 2}}
+generate: {seed: 6295424, count: 150, edges: false}
