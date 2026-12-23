@@ -277,10 +277,8 @@ fn fn_008332b0_append_pending() {
         // The tail's link names itself; the list is the sentinel.
         let tail = word(tail_in, 0x1C);
         let sentinel = word(tail_in, 0x14);
-        // The new node's address is not among the inputs: any id that is no buffer and not 0 stands for it.
-        let id = 1;
-        let mut world = World::new(sentinel.wrapping_sub(0x30)).with(tail, tail_in);
-        world.inputs.insert(id, node_in.clone());
+        let id = word(&c.inputs[3], 0);
+        let world = World::new(sentinel.wrapping_sub(0x30)).with(tail, tail_in).with(id, node_in);
         let mut r = reads(
             BTreeMap::from([(tail, world.node(tail)), (id, RegionNode::from_bytes(node_in).expect("a node buffer"))]),
             RegionList::default(),
@@ -289,15 +287,14 @@ fn fn_008332b0_append_pending() {
             None,
         );
         r.append_pending(id);
-        // The exe's words for the new node's address are read from its own answer: the tail's next.
-        let new_link = word(&c.outputs[2], 0x14);
+        let new_link = id + PENDING as u32;
         let mut node = r.nodes[&id].as_bytes().to_vec();
         assert_eq!(word(&node, PENDING), 0, "case {} next is the sentinel", c.index);
         assert_eq!(word(&node, PENDING + 4), tail, "case {} prev is the tail", c.index);
         assert_eq!(word(&node, PENDING + 8), id, "case {} owner", c.index);
         put(&mut node, PENDING, sentinel);
         put(&mut node, PENDING + 4, tail + PENDING as u32);
-        put(&mut node, PENDING + 8, new_link.wrapping_sub(PENDING as u32));
+        put(&mut node, PENDING + 8, id);
         assert_eq!(c.outputs[0], node, "case {} node", c.index);
         let mut list = list_in.clone();
         put(&mut list, 4, new_link);
@@ -319,12 +316,9 @@ fn fn_008332f0_set_range() {
         let (lo, hi, node_in, size, rec_in) = (c.input_u32(0), c.input_u32(1), &c.inputs[2], c.input_u32(3), &c.inputs[4]);
         let (table_in, tail_in, table) = (&c.inputs[5], &c.inputs[6], word(&c.inputs[7], 0));
         let tail = word(tail_in, 0x10);
-        // The node's and the record's addresses are what the exe stored.
-        let id = word(&c.outputs[0], 0x10);
-        let parent = word(&c.outputs[0], 0x2C);
+        let (id, parent) = (word(&c.inputs[8], 0), word(&c.inputs[8], 4));
         assert_eq!(parent != 0, !rec_in.is_empty(), "case {} record pointer", c.index);
-        let mut world = World::new(table).with(tail, tail_in);
-        world.inputs.insert(id, node_in.clone());
+        let world = World::new(table).with(tail, tail_in).with(id, node_in);
         let mut r = reads(
             BTreeMap::from([(tail, world.node(tail)), (id, RegionNode::from_bytes(node_in).expect("a node buffer"))]),
             world.list(word(table_in, 0x20), world.live, LIVE, word(table_in, 0x2C)),
@@ -443,9 +437,8 @@ fn fn_0082d4b0_create() {
             allocator(alloc_in, slots_in),
         );
         let mut refs = (!rec_in.is_empty()).then(|| u16::from_le_bytes([rec_in[4], rec_in[5]]));
-        // The record's address: what the exe stored in the node it took.
         let taken = c.output_u32(0);
-        let parent = slot_words.iter().position(|&a| a == taken && a != 0).map_or(0, |i| word(&c.outputs[4 + i], 0x2C));
+        let parent = word(&c.inputs[14], 0);
         let id = r.create(parent, refs.as_mut(), lo, hi, size);
         assert_eq!(id, taken, "case {} node taken", c.index);
         let (alloc_want, slots_want) = expect_allocator(alloc_in, slots_in, &r.alloc);
@@ -494,8 +487,7 @@ fn fn_0082d370_request() {
         );
         let mut io = Io { table, ..Io::default() };
         let mut refs = u16::from_le_bytes([rec_in[4], rec_in[5]]);
-        // The record's address: what the exe stored in the node it took.
-        let parent = if c.output_u32(0) != 0 { word(&c.outputs[4], 0x2C) } else { 0 };
+        let parent = word(&c.inputs[14], 0);
         let was_busy = r.in_flight != 0;
         let id = r.request(parent, Some(&mut refs), lo, hi, size, &mut io);
         assert_eq!(id, c.output_u32(0), "case {} node", c.index);
