@@ -58,6 +58,7 @@ use mercs2_anim::facefx_component::{FaceActor, FaceComponent};
 use mercs2_anim::facefx_graph::NodeWords;
 use mercs2_anim::graph::BoneTable;
 use mercs2_formats::facefx::{Actor, Anim, AnimGroup, Bone, MasterBone, Node, NodeKind};
+use mercs2_formats::hash::pandemic_hash_m2;
 use support::{calls, float, load, word};
 
 const FN_7274C0: &str = include_str!("fn_vectors/007274c0_delta.vec");
@@ -235,7 +236,7 @@ fn fn_00686a60_new() {
 
         let port = if has_actor {
             let mut face = FaceActor::new(&actor).expect("a graph of unlinked nodes");
-            let port = FaceComponent::new(&mut face, 3, vec![], &bones);
+            let port = FaceComponent::new(&mut face, 3, &bones);
             assert_eq!(face.runtime.instances, [3], "case {}: the instance takes the actor", c.index);
             assert_eq!(port.instance.nodes, [(0, UNSET_TIME_F32)], "case {}: the delta node's entry", c.index);
             assert!(port.instance.actor.is_some());
@@ -306,6 +307,36 @@ fn fn_00686c60_tick() {
     assert!(ran > 0 && skipped > 0);
 }
 
+/// A set bound through `AddAnimGroup` (`0x726430`) is one the message handler finds, and unbinding it (`0x7265b0`)
+/// stops the component playing it. No vectors: the three functions have their own.
+#[test]
+fn bound_set_plays_and_unbinding_stops_it() {
+    let line = Anim {
+        name: "line".into(),
+        curves: vec![],
+        f20: 0.0,
+        f24: 0.0,
+        bone_weights: vec![],
+        s38: String::new(),
+        s44: String::new(),
+        u50: None,
+    };
+    let set = AnimGroup { name: "briefing".into(), anims: vec![line] };
+    let actor = actor_of(vec![], vec!["jaw".into()], vec![]);
+    let mut face = FaceActor::new(&actor).expect("an empty graph");
+    let bones = BoneTable::of_skeleton(&[pandemic_hash_m2("jaw")]).expect("one bone");
+    let mut comps = [FaceComponent::new(&mut face, 0, &bones)];
+    let id = pandemic_hash_m2("line");
+
+    comps[0].message(&face, id);
+    assert_eq!(comps[0].instance.player.state, player_state::STOPPED, "not bound yet");
+    assert!(face.runtime.add_anim_group(&set));
+    comps[0].message(&face, id);
+    assert_eq!((comps[0].instance.player.state, comps[0].instance.player.group_name.as_str()), (player_state::PLAYING, "briefing"));
+    assert!(face.runtime.remove_anim_group(&mut comps, "briefing"));
+    assert_eq!(comps[0].instance.player.state, player_state::STOPPED);
+}
+
 #[test]
 fn fn_00687890_message() {
     let v = load(FN_687890, "0x00687890");
@@ -345,13 +376,15 @@ fn fn_00687890_message() {
         let mut comp = FaceComponent::without_actor();
         comp.instance.actor = has_actor.then_some(&actor);
         comp.instance.player.actor = has_actor.then_some(&actor);
-        comp.sets = added.iter().collect();
+        let no_graph = actor_of(vec![], vec![], vec![]);
+        let mut face = FaceActor::new(&no_graph).expect("an empty graph");
+        face.runtime.added_groups = added.iter().collect();
         comp.time = float(this, 0x84);
         // Playing, so that a stop shows.
         comp.instance.player.state = player_state::PLAYING;
         comp.instance.player.anim_name = "was".into();
 
-        comp.message(id);
+        comp.message(&face, id);
         assert_eq!(comp.time.to_bits(), word(exe, 0x84), "case {}: time", c.index);
         let player = &comp.instance.player;
         match recorded.as_slice() {
