@@ -1,0 +1,13 @@
+# 0x5974C0: `behaviours::run_in_dir_score`. ECX = the "RunInDir" node; ST0 = 1.0 when the byte +0x70 is not 0, else 0.
+function: 0x005974C0
+name: fn_005974c0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: self, kind: this, size: 0x80, fields: [{name: trigger, offset: 0x70, kind: int, default: 1}]}
+capture: [st0]
+cases:
+  - {self: {trigger: 0x100}}
+  - {self: {trigger: 0x101}}
+generate: {seed: 52, count: 20, edges: true}
