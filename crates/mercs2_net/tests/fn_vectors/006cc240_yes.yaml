@@ -11,7 +11,7 @@ imports: auto
 # then 0x6B3710 and the post. 006cc240_no.yaml has both callees answer 0.
 stubs:
   - {name: gate, convention: stdcall, args: [{name: eax, reg: eax}, {name: id}], returns: 1, at: 0x006B5840}
-  - {name: build, convention: cdecl, args: [{name: eax, reg: eax}, {name: buf}, {name: s1}, {name: s2}, {name: s3}, {name: s4}, {name: s5}, {name: s6}, {name: s7}, {name: s8}, {name: s9}, {name: s12}], returns: 0x00ABCDE0, at: 0x006B3710}
+  - {name: build, convention: cdecl, args: [{name: eax, reg: eax}, {name: buf}, {name: s1, bytes: 0x50}, {name: s2}, {name: s3, bytes: 0x50}, {name: s4, bytes: 0x50}, {name: s5}, {name: s6}, {name: s7}, {name: s8}, {name: s9}, {name: s12}], returns: 0x00ABCDE0, at: 0x006B3710}
   - {name: post_wide, convention: stdcall, args: [{name: ev}], returns: 0, at: 0x004BDDA0}
   - {name: ask, convention: cdecl, args: [{name: q0}, {name: q1}, {name: q2}, {name: q3}, {name: q4}, {name: q5}, {name: q6}, {name: q7}, {name: q8}], returns: 1, at: 0x00615680}
 args:
