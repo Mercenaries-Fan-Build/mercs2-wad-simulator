@@ -1,0 +1,20 @@
+name: "0x410870: no wake for an entity without a PhysicsActor"
+# EAX = the row. A slot jump to 0x246F8D0, which returns when the PhysicsActor row (0x5857E0, stubbed: 0x00DFE000) has a
+# null first word: no link is looked up, no body woken, no deactivator set.
+function: 0x00410870
+convention: cdecl
+fpu_cw: 0x027F
+# Run with --dump game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp (the slots).
+imports: auto
+slots: auto
+stubs:
+  - {name: physics_row, at: 0x005857E0, convention: cdecl, args: [], returns: 0x00DFE000}
+  - {name: link, at: 0x00433690, convention: stdcall, args: [{name: id}], returns: 0}
+  - {name: activate, at: 0x008DDA50, convention: thiscall, args: [{name: body, bytes: 4}], returns: 0}
+  - {name: deactivator, at: 0x008D52D0, convention: thiscall, args: [{name: body, bytes: 4}, {name: value}], returns: 0}
+args:
+  - {name: row, kind: this, size: 0x30, fill: 0, reg: eax, fields: [{name: entity, offset: 0, kind: int, min: 1, max: 1, edges: none, default: 1}]}
+  - {name: pool_row, kind: global, address: 0x00DFE000, size: 4}
+capture: [calls]
+cases:
+  - {pool_row: "00000000"}
