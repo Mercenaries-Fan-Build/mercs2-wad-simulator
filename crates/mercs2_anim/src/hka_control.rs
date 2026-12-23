@@ -533,6 +533,28 @@ impl GameAnimationController {
         }
     }
 
+    /// `0x67BB30` (its body is at `0x2FD0000`, behind slot `0x245DE18`), which `Object.StopAnimation` `0x5D0DF0`
+    /// calls: remove at once every clip whose asset has the name hash `hash` (`+0x94`, `+4`). The matching controls
+    /// are collected first, then removed in that order (`0x883D00`).
+    pub fn remove_clips_named(&mut self, hash: u32) {
+        let Some(skeleton) = &mut self.skeleton else { return };
+        let ids: Vec<u32> = skeleton.controls.iter().filter(|(_, c)| c.asset.clip.hash == hash).map(|(id, _)| *id).collect();
+        for id in ids {
+            skeleton.remove_animation_control(id);
+        }
+    }
+
+    /// `0x67BD90`, which `Object.StopAllAnimation` `0x5D0FD0` calls: remove every clip at once, all controls
+    /// collected first. INFERRED from its PS3 counterpart `0x1FD1A8` (`ps3-v100`): the PC body is behind a slot
+    /// that holds the SecuROM stub in every dump.
+    pub fn remove_all_clips(&mut self) {
+        let Some(skeleton) = &mut self.skeleton else { return };
+        let ids: Vec<u32> = skeleton.controls.iter().map(|(id, _)| *id).collect();
+        for id in ids {
+            skeleton.remove_animation_control(id);
+        }
+    }
+
     /// `0x67B5A0` (vtable slot 2): step every clip by `dt`, in order ([`GameAnimationControl::update`]).
     pub fn step(&mut self, dt: f32, queue: &mut ClipEventQueue, on_event: &mut dyn FnMut(u32, HkaControlEvent)) -> Result<(), String> {
         let Some(skeleton) = &mut self.skeleton else { return Ok(()) };
