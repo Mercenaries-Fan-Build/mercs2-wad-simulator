@@ -1,8 +1,22 @@
 //! What a person gives others to see and to hear, and how often they look at him: the exe's stimulus records (0x98 bytes,
 //! allocated at `0x589000`, brought up to date at `0x58B880`) and the four lists they are kept in (`0x17B6FB8`, `0x588ED0`). Its
 //! own file, as it belongs to whoever is seen and not to a mind.
+//!
+//! The same system says who is to blame for a hit ([`Store::blame`], `0x589A50`): one of the `Suspect` container's guids,
+//! by what each of them lately did and where each stands.
 
 use std::collections::BTreeMap;
+use std::sync::Once;
+
+use mercs2_core::d3dx::neg_zero_minus;
+
+/// Logs the line the first time this place is reached, and never again.
+macro_rules! log_once {
+    ($($line:tt)*) => {{
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| println!($($line)*));
+    }};
+}
 
 /// `StimulusModifier` (PC container `0x17BD358`, 24 bytes): shares of the two distances of `Stimulus`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -200,11 +214,14 @@ impl StimulusSystem {
         if self.pool.is_none() {
             self.pool = Some(IdPool::new());
         }
-        for (i, maker) in QUEUE_MAKERS.iter().enumerate() {
-            if self.queues[i] == 0 {
-                println!("[unported] 0x{maker:08X} makes the stimulus system's object for slot 0x{:08X}", 0xED9C60 + 4 * i);
+        static MAKERS: Once = Once::new();
+        MAKERS.call_once(|| {
+            for (i, maker) in QUEUE_MAKERS.iter().enumerate() {
+                if self.queues[i] == 0 {
+                    println!("[unported] 0x{maker:08X} makes the stimulus system's object for slot 0x{:08X}", 0xED9C60 + 4 * i);
+                }
             }
-        }
+        });
         self.ready = true;
     }
 
@@ -213,7 +230,7 @@ impl StimulusSystem {
     pub fn release(&mut self) {
         for (slot, drop_fn) in QUEUE_DROPS {
             if self.queues[slot] != 0 {
-                println!("[unported] 0x{drop_fn:08X} lets go of the stimulus system's object 0x{:08X}", self.queues[slot]);
+                log_once!("[unported] 0x{drop_fn:08X} and its like let go of the stimulus system's objects");
             }
         }
         self.queues = [0; 7];
@@ -233,7 +250,7 @@ impl StimulusSystem {
             return;
         }
         if self.records > 0 {
-            println!("[unported] 0x0058B340 clears the {} stimulus records", self.records);
+            log_once!("[unported] 0x0058B340 clears the {} stimulus records", self.records);
         }
         self.stop();
         self.running = false;
@@ -461,7 +478,7 @@ impl Record {
         if count > 0 {
             self.flags |= 0x200_0000;
             self.owner = count as u32;
-            println!("[unported] 0x0058B880 brings the record of {count:#x} up to date");
+            log_once!("[unported] 0x0058B880 brings the record of {count:#x} up to date");
         }
     }
 
@@ -586,8 +603,10 @@ pub struct Store {
     pub table_count: i32,
     /// `0x17B6BB0`: the ids of the records that ran out and were not made ones (bit 0 clear), up to 0x100.
     pub expired: Vec<i32>,
-    /// `[0x17BA4A0]`: counts 0x100 more in every frame.
+    /// `[0x17BA4A0]`: counts 0x100 more in every frame, and 1 more for every answer kept in `blamed`.
     pub frames: u32,
+    /// Who was blamed, by the id of the hit (`0x589A50`).
+    pub blamed: BlameMemo,
 }
 
 impl Default for Store {
@@ -601,6 +620,7 @@ impl Default for Store {
             table_count: 0,
             expired: Vec::new(),
             frames: 0,
+            blamed: BlameMemo::default(),
         }
     }
 }
@@ -696,7 +716,7 @@ impl Store {
         let Some(mut rec) = self.slab.get(id.0).copied().flatten() else { return };
         rec.list = NOT_LISTED;
         let Some(pool) = self.system.pool.as_mut() else {
-            println!("[stimulus] 0x00589060 reads the id pool [0x1175E4C] before the system has made it: no record is made");
+            log_once!("[stimulus] 0x00589060 reads the id pool [0x1175E4C] before the system has made it: no record is made");
             self.slab[id.0] = None;
             return;
         };
@@ -763,7 +783,7 @@ impl Store {
             r.owner = owner;
             r.source = source;
         }
-        println!("[unported] 0x004F10D0 posts message 0xAC892801 of owner 0x{owner:08X} to the players");
+        log_once!("[unported] 0x004F10D0 posts message 0xAC892801 of owner 0x{owner:08X} to the players");
         made
     }
 
@@ -785,11 +805,11 @@ impl Store {
             let second_out = matches!(0.0f32.partial_cmp(&second), Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal));
             if !(list == 3 && !second_out) {
                 if first > 0.0 {
-                    println!("[unported] 0x0058B0E0 runs for the record {:#x}", r.id);
+                    log_once!("[unported] 0x0058B0E0 runs for the record {:#x}", r.id);
                 } else {
                     r.flags &= 0x200_0000;
                     r.flags2 &= 0x20;
-                    println!("[unported] 0x0058B880 brings the record {:#x} up to date", r.id);
+                    log_once!("[unported] 0x0058B880 brings the record {:#x} up to date", r.id);
                     // `0x5893BB`: the list is read again after 0x58B880, which may have moved the record.
                     r.timers[0] = (unit() + r.list as f32 + 1.0) * 0.5;
                 }
@@ -822,7 +842,7 @@ impl Store {
             }
             self.system.start();
         }
-        println!("[unported] 0x00589470 runs down the table at 0x17C05C8; 0x0058D320 holds the budget of the lists");
+        log_once!("[unported] 0x00589470 runs down the table at 0x17C05C8; 0x0058D320 holds the budget of the lists");
         self.frames = self.frames.wrapping_add(0x100);
         makers(self, dt == 0.0);
         for list in 0..4 {
@@ -838,6 +858,386 @@ impl Store {
                 self.release(id);
             }
         }
+    }
+}
+
+// ─── who is blamed for a hit ────────────────────────────────────────────────────────────────────────────────────────────
+
+/// The 0x30 bytes `0x526930` builds of a hit, which the damage code (`0x522060`), the maker of a hit's stimulus record
+/// (`0x58A3E0`) and the bystanders' FakeDead behaviour (`0x5981A0`) give `0x589A50`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Hit {
+    /// `+0x00`: where it happened.
+    pub at: [f32; 3],
+    /// `+0x0C`: the way the blow went.
+    pub way: [f32; 3],
+    /// `+0x18`: what was hit.
+    pub target: u32,
+    /// `+0x1C`: the hit's own id, under which the answer is kept.
+    pub id: u32,
+    /// `+0x20`: what hit it; its `DamageKey` row says what kind of thing that is.
+    pub source: u32,
+    /// `+0x24`: the id of the hit this one comes from.
+    pub parent: u32,
+    /// `+0x28`
+    pub amount: f32,
+    /// `+0x2C`: the damage class.
+    pub kind: u32,
+}
+
+/// What `0x589A50`, `0x58A140` and the three scorers ask of the world.
+pub trait BlameWorld: Places {
+    /// `0x5857E0` on `0x17BCB88`: whether `guid` has a `ProjectilePhysics` row.
+    fn has_projectile_physics(&self, guid: u32) -> bool;
+    /// `0x5857E0` on `0x17BDF38`: the value of `guid`'s `DamageKey` row.
+    fn damage_key(&self, guid: u32) -> Option<u32>;
+    /// `0x6499F0` on `0xDF8108`: whether one of `guid`'s labels is `label`.
+    fn has_label(&self, guid: u32, label: u32) -> bool;
+    /// The rows of the `Suspect` container (`0x17C05C0`) in its order: a guid and its eight countdowns, one for each kind of
+    /// thing it did (`0x589560` sets one, `0x589470` runs them down; neither is ported).
+    fn suspects(&self) -> Vec<(u32, [f32; 8])>;
+    /// `0x5880D0`: how `of` feels about `toward`, -100 to 100.
+    fn relation(&self, of: u32, toward: u32) -> f32;
+    /// The linear velocity of `guid`'s object (`0x432740`, then its vtable `+0x4C`), none when it has no object or its
+    /// `+0x50` is not above 0.
+    fn velocity(&self, guid: u32) -> Option<[f32; 3]>;
+}
+
+/// `0x17BA0A0` (256 keys), `0x17B98A0` (value and stamp of each) and `[0x17BA4A4]` (the slots filled): who was blamed, by
+/// the id of the hit. The stamps are of [`Store::frames`].
+#[derive(Clone, Debug)]
+pub struct BlameMemo {
+    pub keys: [u32; BlameMemo::SLOTS],
+    pub values: [u32; BlameMemo::SLOTS],
+    pub stamps: [u32; BlameMemo::SLOTS],
+    pub count: u32,
+}
+
+impl Default for BlameMemo {
+    fn default() -> BlameMemo {
+        BlameMemo { keys: [0; BlameMemo::SLOTS], values: [0; BlameMemo::SLOTS], stamps: [0; BlameMemo::SLOTS], count: 0 }
+    }
+}
+
+impl BlameMemo {
+    pub const SLOTS: usize = 0x100;
+
+    /// `0x58C9E0` (slot body `0x59F510`; `edx` = the key, the out word on the stack): the value kept under `key`, whose
+    /// stamp becomes `clock`. None for a key of 0 or one not met before an empty slot. A full table without the key hangs
+    /// the exe; here it gives none after all 256 slots.
+    pub fn get(&mut self, key: u32, clock: u32) -> Option<u32> {
+        if key == 0 {
+            return None;
+        }
+        let first = key as usize % Self::SLOTS;
+        for slot in (first..first + Self::SLOTS).map(|s| s % Self::SLOTS) {
+            match self.keys[slot] {
+                0 => return None,
+                k if k == key => {
+                    self.stamps[slot] = clock;
+                    return Some(self.values[slot]);
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// `0x58CA40` (the key and a pointer to the value on the stack, `ret 8`): the value goes under `key` into the first slot
+    /// from `key & 0xFF` on that is empty or holds the key. The search weighs each slot it passes by its age less 1, 2, 4,
+    /// and so on, and ends when the best weight plus the next step is above 0x4000: the best slot is then taken over.
+    /// `clock` goes up by 1.
+    pub fn put(&mut self, key: u32, value: u32, clock: &mut u32) {
+        let mut slot = (key & 0xFF) as usize;
+        if self.keys[slot] == 0 {
+            self.count = self.count.wrapping_add(1);
+        } else {
+            let (mut best, mut weight, mut step) = (slot, -2i32, 1i32);
+            while self.keys[slot] != key {
+                let age = (clock.wrapping_sub(self.stamps[slot]) as i32).wrapping_sub(step);
+                if age > weight {
+                    (best, weight) = (slot, age);
+                }
+                step = step.wrapping_add(step);
+                slot = (slot + 1) % Self::SLOTS;
+                if weight.wrapping_add(step) > 0x4000 {
+                    slot = best;
+                    break;
+                }
+                if self.keys[slot] == 0 {
+                    self.count = self.count.wrapping_add(1);
+                    break;
+                }
+            }
+        }
+        self.keys[slot] = key;
+        self.values[slot] = value;
+        self.stamps[slot] = *clock;
+        *clock = clock.wrapping_add(1);
+    }
+}
+
+/// `[0xB929D8]`: a suspect is blamed only with more than this.
+const LEAST_BLAME: f32 = f32::from_bits(0x3A83_126F);
+/// `[0xB9C650]`: the most a suspect's weights add up to.
+const MOST_WEIGHT: f32 = 1.5;
+/// `[0xB9854C]`
+const FIFTH: f32 = f32::from_bits(0x3E4C_CCCD);
+/// `[0xB92874]`
+const TWO: f32 = 2.0;
+/// `[0xDFDDD8]`
+const FACING: f32 = f32::from_bits(0x3F33_3333);
+/// `[0xBEAC00]`
+const FACING_SCALE: f32 = f32::from_bits(0x4055_5555);
+/// `[0xDFDDBC]`
+const ONE_AND_A_TENTH: f32 = f32::from_bits(0x3F8C_CCCD);
+/// `[0xB98748]`: one over the reach of [`Scorer::Behind`].
+const PER_REACH: f32 = f32::from_bits(0x3D4C_CCCD);
+/// `[0xDFDCD4]`
+const RISE_WEIGHT: f32 = f32::from_bits(0xBE4C_CCCD);
+/// `[0xB97EEC]`: a source slower than this along the way counts for nothing.
+const LEAST_SPEED: f32 = f32::from_bits(0x3C23_D70A);
+/// `[0xB92870]`, `[0xBEAB10]`: a relation as a share, `(r + 100) * 0.005`.
+const RELATION_SHIFT: f32 = 100.0;
+const RELATION_SCALE: f32 = f32::from_bits(0x3BA3_D70A);
+
+/// The object `0x589A50` scores the places of the suspects with (a vtable and two floats at `+4`, `+8`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Scorer {
+    /// vtable `0xBB3E68`, `0x589620`: a suspect back along the way the blow came, within the cone of cosine above `cone`,
+    /// the more when it is turned down that way, the less the farther (`falloff / (falloff + d^2)`).
+    UpTheLine { falloff: f32, cone: f32 },
+    /// vtable `0xBB3E70`, `0x589820`: a suspect within 20 m behind the hit along its way, the more when the source moves
+    /// that way. Its two floats are not read.
+    Behind,
+    /// vtable `0xBB3E78`, `0x5899C0`: `full / (full + d^2) - none / (d^2 + none)`.
+    Near { full: f32, none: f32 },
+}
+
+impl Scorer {
+    /// The vtable's `+4` (`ret 0x10`: the suspect's transform, the hit's source, the hit and the way back). The value is
+    /// what the call leaves in `st0`: at 53 bits for [`Scorer::Near`], a single for the others.
+    pub fn score(&self, world: &dyn BlameWorld, suspect: &Transform, hit: &Hit, back: [f32; 3]) -> f64 {
+        let [bx, by, bz] = back;
+        let s = suspect.pos;
+        match *self {
+            Scorer::Near { full, none } => {
+                // `0x5899D4..0x589A09`
+                let (dx, dy, dz) = (s[0] - hit.at[0], s[1] - hit.at[1], s[2] - hit.at[2]);
+                let d = f64::from((dx * dx + dz * dz) + dy * dy);
+                f64::from(full) / (f64::from(full) + d) - f64::from(none) / (d + f64::from(none))
+            }
+            Scorer::UpTheLine { falloff, cone } => {
+                let (dx, dz) = (s[0] - hit.at[0], s[2] - hit.at[2]);
+                let dy = (s[1] - hit.at[1]) + TWO;
+                let d2 = (dz * dz + dx * dx) + dy * dy;
+                // x87, `0x589698..0x5896C0`: the dot product is rounded to a single once
+                let dot = ((f64::from(bx) * f64::from(dx) + f64::from(bz) * f64::from(dz)) + f64::from(by) * f64::from(dy)) as f32;
+                let along = f64::from(dot) / f64::from(d2).sqrt() - f64::from(cone);
+                if along.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+                    return 0.0;
+                }
+                let in_cone = along as f32 / (ONE - cone);
+                let [qx, qy, qz, qw] = suspect.rot;
+                let k = TWO / (((qx * qx + qy * qy) + qz * qz) + qw * qw);
+                let (ws, zs) = (qw * k, qz * k);
+                let ahead_x = qx * zs + qy * ws;
+                let ahead_y = qy * zs - qx * ws;
+                let ahead_z = (qz * zs + qw * ws) - ONE;
+                let mut facing = neg_zero_minus((bx * ahead_x + by * ahead_y) + bz * ahead_z);
+                facing = if facing > FACING { facing * FACING_SCALE } else { (facing + ONE_AND_A_TENTH) * FIFTH };
+                f64::from(((falloff / (falloff + d2)) * facing) * in_cone)
+            }
+            Scorer::Behind => {
+                let (dx, dy, dz) = (s[0] - hit.at[0], s[1] - hit.at[1], s[2] - hit.at[2]);
+                let d = ((dz * dz + dx * dx) + dy * dy).sqrt();
+                let close = ONE - d * PER_REACH;
+                if close.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+                    return 0.0;
+                }
+                let facing = neg_zero_minus((bx * dx + dz * bz) / d) - FACING;
+                if facing.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+                    return 0.0;
+                }
+                let value = (facing * FACING_SCALE) * close;
+                let Some(v) = world.velocity(hit.source) else { return f64::from(value) };
+                let speed = ((v[1] * by) * RISE_WEIGHT - (v[2] * bz) * FIFTH) - (bx * v[0]) * FIFTH;
+                // `0x589973` COMISS; `0x589976` JC goes on for a speed above the least and for a NaN
+                if speed <= LEAST_SPEED {
+                    return 0.0;
+                }
+                let speed = if speed > ONE { ONE } else { speed };
+                f64::from(speed * value)
+            }
+        }
+    }
+}
+
+/// `[0xB9B664]`
+const ONE: f32 = 1.0;
+
+/// `0x58A140` (the hit, the scorer and the eight weights on the stack, `ret 0xC`): the suspect with the highest value above
+/// [`LEAST_BLAME`], the first of equals, 0 for none. A suspect's weight is the sum of `weights[i]` over its countdowns above
+/// 0, at most [`MOST_WEIGHT`]; times the scorer's value at its place (a fifth when it has none), times `1.1 - (3 - 2t)t^2`
+/// with `t` the share of how the target feels about it.
+pub fn pick_suspect(world: &dyn BlameWorld, hit: &Hit, scorer: &Scorer, weights: &[f32; 8]) -> u32 {
+    // `0x58A15D..0x58A21F`: the way back, of length 1, or 0 when the way has no length
+    let [x, y, z] = hit.way.map(neg_zero_minus);
+    let d = ((z * z + y * y) + x * x).sqrt();
+    let back = if d == 0.0 {
+        [0.0; 3]
+    } else {
+        let k = ONE / d;
+        [k * x, y * k, z * k]
+    };
+    let (mut best, mut who) = (LEAST_BLAME, 0);
+    for (guid, timers) in world.suspects() {
+        let mut sum = 0.0f32;
+        for (t, w) in timers.iter().zip(weights) {
+            if *t > 0.0 {
+                sum += w;
+                if sum > MOST_WEIGHT {
+                    sum = MOST_WEIGHT;
+                    break;
+                }
+            }
+        }
+        if sum.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+            continue;
+        }
+        let weight = match world.transform(guid) {
+            Some(tr) => (scorer.score(world, &tr, hit, back) * f64::from(sum)) as f32,
+            None => sum * FIFTH,
+        };
+        if weight.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+            continue;
+        }
+        let t = (world.relation(hit.target, guid) + RELATION_SHIFT) * RELATION_SCALE;
+        let liking = ((t * -2.0 + 3.0) * t) * t;
+        let value = (ONE_AND_A_TENTH - liking) * weight;
+        if value > best {
+            (best, who) = (value, guid);
+        }
+    }
+    who
+}
+
+/// The `DamageKey` values `0x589A50` knows (the names of the hashes are not read).
+const KEY_74FD: u32 = 0x74FD_1BA9;
+const KEY_0CCE: u32 = 0x0CCE_918F;
+const KEY_7F01: u32 = 0x7F01_0E06;
+const KEY_2231: u32 = 0x2231_4309;
+const KEY_E0B9: u32 = 0xE0B9_1B35;
+const KEY_DC0A: u32 = 0xDC0A_895F;
+const KEY_1693: u32 = 0x1693_0AFE;
+const KEY_5434: u32 = 0x5434_C7ED;
+const KEY_B7F0: u32 = 0xB7F0_83AA;
+const KEY_CE27: u32 = 0xCE27_C791;
+/// The label that stands in for a `DamageKey` row.
+const LABEL_2B8D: u32 = 0x2B8D_1FDF;
+
+/// How `0x589A50` scores one hit: the scorer, the weight of each of the eight countdowns, and whether the answer is kept
+/// under the hit's id (`bl`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Judging {
+    pub scorer: Scorer,
+    pub weights: [f32; 8],
+    pub keep: bool,
+}
+
+impl Judging {
+    /// `0x589AAD..0x58A0EC`: by the damage class and the source's `DamageKey`; none when nothing scores such a hit. Class 1
+    /// (`0x589B14`, the answer for the parent aside) has weights for every key and keeps nothing.
+    pub fn of(world: &dyn BlameWorld, hit: &Hit) -> Option<Judging> {
+        let f = f32::from_bits;
+        let near = |full, none| Scorer::Near { full, none };
+        let line = |falloff, cone| Scorer::UpTheLine { falloff, cone };
+        let judge = |scorer, weights, keep| Some(Judging { scorer, weights, keep });
+        let (tenth, two_fifths, three_fifths, half) = (f(0x3DCC_CCCD), f(0x3ECC_CCCD), f(0x3F19_999A), 0.5);
+        match hit.kind {
+            2 => None,
+            3 => judge(near(4.0, f(0x3C23_D70B)), [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], false),
+            1 => {
+                let mut radius = 40.0f32;
+                let mut w = [FIFTH, two_fifths, 1.0, 1.0, two_fifths, three_fifths, 0.0, tenth];
+                match world.damage_key(hit.source) {
+                    Some(KEY_74FD | KEY_0CCE) => (w[0], w[1], w[2], w[7]) = (tenth, FIFTH, half, 0.0),
+                    Some(KEY_DC0A) => {
+                        radius = 60.0;
+                        (w[0], w[1], w[2], w[3], w[4], w[5]) = (0.0, 0.0, 1.0, 0.0, 1.0, half);
+                    }
+                    Some(KEY_2231 | KEY_E0B9) => {
+                        radius = 80.0;
+                        (w[0], w[1], w[2], w[3], w[4], w[5]) = (tenth, tenth, tenth, tenth, tenth, 1.0);
+                    }
+                    Some(KEY_7F01) => (w[0], w[1], w[2], w[3], w[7]) = (0.0, FIFTH, FIFTH, half, 0.0),
+                    _ => {}
+                }
+                let edge = radius * tenth;
+                judge(near(radius * radius, edge * edge), w, false)
+            }
+            _ => {
+                let mut w = [0.0f32; 8];
+                let Some(key) = world.damage_key(hit.source) else {
+                    w[7] = 1.0;
+                    return world.has_label(hit.source, LABEL_2B8D).then_some(Judging { scorer: Scorer::Behind, weights: w, keep: true });
+                };
+                match key {
+                    KEY_CE27 => {
+                        w[7] = 1.0;
+                        judge(Scorer::Behind, w, true)
+                    }
+                    KEY_DC0A => {
+                        (w[2], w[4], w[5]) = (1.0, 1.0, half);
+                        judge(near(3600.0, 36.0), w, false)
+                    }
+                    KEY_1693 => {
+                        w = [FIFTH, two_fifths, 1.0, 1.0, two_fifths, three_fifths, 0.0, tenth];
+                        judge(near(1600.0, 16.0), w, false)
+                    }
+                    KEY_B7F0 | KEY_5434 => {
+                        w[2] = 1.0;
+                        judge(line(25600.0, f(0x3F4C_CCCD)), w, true)
+                    }
+                    KEY_2231 | KEY_E0B9 => {
+                        w[5] = 1.0;
+                        judge(near(6400.0, 64.0), w, true)
+                    }
+                    KEY_74FD | KEY_0CCE => {
+                        (w[0], w[1]) = (1.0, FIFTH);
+                        judge(line(19600.0, f(0x3F75_C28F)), w, true)
+                    }
+                    KEY_7F01 => {
+                        (w[0], w[1]) = (FIFTH, 1.0);
+                        judge(line(19600.0, f(0x3F6B_851F)), w, true)
+                    }
+                    _ => None,
+                }
+            }
+        }
+    }
+}
+
+impl Store {
+    /// `0x589A50` (the hit on the stack, `ret 4`): the suspect who is to blame for the hit, 0 for nobody. Nothing for a hit
+    /// on a projectile or of damage class 2. A class 1 hit takes the answer kept for its parent when there is one. Else
+    /// [`Judging::of`] says how [`pick_suspect`] chooses, and an answer other than 0 is kept under the hit's id when the
+    /// judging keeps.
+    pub fn blame(&mut self, world: &dyn BlameWorld, hit: &Hit) -> u32 {
+        if world.has_projectile_physics(hit.target) || hit.kind == 2 {
+            return 0;
+        }
+        if hit.kind == 1 {
+            if let Some(who) = self.blamed.get(hit.parent, self.frames).filter(|w| *w != 0) {
+                return who;
+            }
+        }
+        let Some(j) = Judging::of(world, hit) else { return 0 };
+        let who = pick_suspect(world, hit, &j.scorer, &j.weights);
+        if hit.id != 0 && who != 0 && j.keep {
+            self.blamed.put(hit.id, who, &mut self.frames);
+        }
+        who
     }
 }
 
