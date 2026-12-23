@@ -1,0 +1,28 @@
+# 0x42CA10 (eax = the pair of hit collectors; [esp+4] first collector, [esp+8] second or 0; ret 8): feed_cast_and_start, with
+# 0x42C9E0 (GroundCollector::feed) run as the exe's code. The collectors' slot +8 records the 0x30 bytes it is handed.
+# The pair: the first hit collector's points at +0x10 / +0x14 (the start points), the second's at +0x1B0 / +0x1B4 (the cast hits).
+function: 0x0042ca10
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+stubs:
+  - {name: add, convention: thiscall, args: [{name: collector}, {name: point, bytes: 48}], returns: 0}
+args:
+  - {name: pair, kind: in, size: 0x1C0, reg: eax, fields: [
+      {name: sdata, offset: 0x10, kind: ptr, to: spts},
+      {name: scount, offset: 0x14, kind: int, min: 0, max: 3, edges: bounded},
+      {name: cdata, offset: 0x1B0, kind: ptr, to: cpts},
+      {name: ccount, offset: 0x1B4, kind: int, min: 0, max: 3, edges: bounded}]}
+  - {name: first, kind: in, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: tag, offset: 4, kind: int, min: 1, max: 1, edges: none}]}
+  - {name: second, kind: in, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: tag, offset: 4, kind: int, min: 2, max: 2, edges: none}]}
+  - {name: spts, kind: heap, size: 0x90}
+  - {name: cpts, kind: heap, size: 0x90}
+  - {name: vt, kind: heap, size: 0x10, fields: [{name: add, offset: 8, kind: stub, to: add}]}
+capture: [calls]
+cases:
+  - {pair: {scount: 0, ccount: 0}}
+  - {pair: {scount: 2, ccount: 3}}
+  - {pair: {scount: 3, ccount: 1}, second: null}
+  - {pair: {scount: -1, ccount: -2147483648}}
+  - {pair: {scount: 1, ccount: 0}}
+generate: {seed: 13, count: 24, edges: false}
