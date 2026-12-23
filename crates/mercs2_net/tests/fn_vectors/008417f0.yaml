@@ -1,0 +1,36 @@
+# 0x8417F0: vtable 0xBE2718 +8. ecx = the object +4 (buffer obj +4), fifteen stack words, ret 0x3C. With a handler at
+# object +0x34: copies the byte at object +0xA to a stack word (whose upper bytes are the pushed ecx, the handler), clears
+# the byte and calls the handler's virtual +0x20 with sixteen words: the first nine, that word, the other six.
+# Branches: handler present (byte 1 and 0), null.
+function: 0x008417F0
+name: fn_008417f0
+convention: thiscall
+pops: 60
+fpu_cw: 0x027F
+stubs: [{name: h, convention: thiscall, args: [{name: self}, {name: a}, {name: b}, {name: c}, {name: d}, {name: e}, {name: f}, {name: g}, {name: i}, {name: j}, {name: k}, {name: l}, {name: m}, {name: n}, {name: o}, {name: p}, {name: q}], returns: 0}]
+args:
+  - {name: self, kind: ptr, to: obj, at: 4, reg: ecx}
+  - {name: w1, kind: int, default: 1}
+  - {name: w2, kind: int, default: 2}
+  - {name: w3, kind: int, default: 3}
+  - {name: w4, kind: int, default: 4}
+  - {name: w5, kind: int, default: 5}
+  - {name: w6, kind: int, default: 6}
+  - {name: w7, kind: int, default: 7}
+  - {name: w8, kind: int, default: 8}
+  - {name: w9, kind: int, default: 9}
+  - {name: w10, kind: int, default: 10}
+  - {name: w11, kind: int, default: 11}
+  - {name: w12, kind: int, default: 12}
+  - {name: w13, kind: int, default: 13}
+  - {name: w14, kind: int, default: 14}
+  - {name: w15, kind: int, default: 15}
+  - {name: obj, kind: heap, size: 0x40, fill: 0x00, fields: [{name: pad, offset: 0xA, kind: u8, default: 1}, {name: h, offset: 0x34, kind: int, default: 0x017D0C00}]}
+  - {name: hobj, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x017D1000}]}
+  - {name: vt, kind: global, address: 0x017D1000, size: 0x90, fields: [{name: s, offset: 0x20, kind: stub, to: h}]}
+capture: ["out:obj", calls]
+cases:
+  - {}
+  - {obj: {pad: 0}}
+  - {obj: {pad: 0x80}, w1: 0xFFFFFFFF}
+  - {obj: {h: 0}}
