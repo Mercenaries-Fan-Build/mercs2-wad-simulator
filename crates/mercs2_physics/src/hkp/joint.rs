@@ -1787,12 +1787,12 @@ mod fn_vectors_prismatic_data {
     fn fn_00a1c940_00a2f840_00a3ce20_slider_island() {
         let v = load(include_str!("../../tests/fn_vectors/00a1c940_prismatic.vec"), "0x00404000");
         let (mut records, mut skips) = (std::collections::BTreeMap::<u32, usize>::new(), 0);
+        let mut branches = std::collections::BTreeMap::<&str, usize>::new();
         for c in &v.cases {
             let [atoms, q, si, accs, ta, tb, motor, runtime] = [0, 2, 4, 9, 10, 11, 12, 13].map(|i| c.inputs[i].as_slice());
             let mut motors = Slab::default();
             let held = (!motor.is_empty()).then(|| motors.insert(PositionMotor::new(float(motor, 0x0C), float(motor, 0x10), float(motor, 0x14), float(motor, 0x18), float(motor, 0x1C), float(motor, 0x20))));
             let data = JointData::Prismatic(stream(atoms, held));
-            assert_eq!(data.info(), expected_info(atoms[0xAB]), "case {}", c.index);
             let query = query(q);
             let mut acc: Vec<Accumulator> = (0..3).map(|k| accumulator(&accs[0x80 * k..])).collect();
             let mut joint = Joint::new(0, 1, data, 1);
@@ -1831,6 +1831,31 @@ mod fn_vectors_prismatic_data {
                 assert_words(&words, &c.outputs[2][0x80 * k + 0x10..0x80 * (k + 1)], c.index, "accumulator");
             }
             assert_words(&joints[0].runtime.0, &c.outputs[3], c.index, "runtime");
+            // Which branch each row's solve took, where one walk leaves it to be read: the impulse and its scale.
+            if (si.num_steps, si.num_micro_steps) == (1, 1) {
+                let mut e = 0;
+                for record in &schema {
+                    let branch = match record {
+                        SchemaRecord::LinearMotor(_) if elem[e + 1] == 1.0 => Some("motor inside its bounds"),
+                        SchemaRecord::LinearMotor(r) if elem[e] == r[12] => Some("motor at its most"),
+                        SchemaRecord::LinearMotor(r) if elem[e] == r[13] => Some("motor at its least"),
+                        SchemaRecord::LinearFriction(_) if elem[e + 1] == 1.0 => Some("friction under its most"),
+                        SchemaRecord::LinearFriction(_) => Some("friction scaled"),
+                        SchemaRecord::LinearLimit(r) if r[12] < r[13] => Some("limit with crossed bounds"),
+                        SchemaRecord::LinearLimit(_) if elem[e] > 0.0 => Some("limit pushed from below"),
+                        SchemaRecord::LinearLimit(_) if elem[e] < 0.0 => Some("limit pushed from above"),
+                        SchemaRecord::LinearLimit(_) => Some("limit between its bounds"),
+                        _ => None,
+                    };
+                    if let Some(branch) = branch {
+                        *branches.entry(branch).or_default() += 1;
+                    }
+                    e += record.elem_temps();
+                }
+            }
+        }
+        for branch in ["motor inside its bounds", "motor at its most", "motor at its least", "friction under its most", "friction scaled", "limit with crossed bounds", "limit pushed from below", "limit pushed from above", "limit between its bounds"] {
+            assert!(branches.contains_key(branch), "no row reaches: {branch} ({branches:?})");
         }
         for op in [1, 3, 5, 7, 8, 9, 0xB] {
             assert!(records.get(&op).copied().unwrap_or(0) > 2, "opcode {op}: {records:?}");
@@ -2081,9 +2106,29 @@ mod fn_vectors_prismatic_data {
         }
     }
 
-    /// getConstraintInfo `0x8E0480` over the stream: 0x1D0 bytes, 8 results and 11 temporaries with three angular axes.
-    fn expected_info(angular: u8) -> ConstraintInfo {
-        let n = usize::from(angular);
-        ConstraintInfo { schema_bytes: 0x140 + 0x30 * n, solver_results: 5 + n, elem_temps: 8 + n }
+    /// 0x008E0480: the stream's sizes, with each count of locked angular axes (the exe's `+0` is 0, `+0x14` the
+    /// stream's 0xC0; the port's [`ConstraintInfo`] has no field for them).
+    #[test]
+    fn fn_008e0480_prismatic_constraint_info() {
+        let v = load(include_str!("../../tests/fn_vectors/008e0480.vec"), "0x008e0480");
+        for c in &v.cases {
+            assert!(c.inputs[0][0xBB] <= 3, "case {}: a count out of range", c.index);
+            let data = Prismatic { num_angular_axes: c.inputs[0][0xBB], ..Prismatic::new() };
+            let info = JointData::Prismatic(data).info();
+            let out = c.outputs[0].as_slice();
+            assert_eq!((word(out, 0), word(out, 0x14)), (0, 0xC0), "case {}", c.index);
+            assert_eq!([word(out, 4), word(out, 8), word(out, 0xC)].map(|w| w as usize), [info.schema_bytes, info.solver_results, info.elem_temps], "case {}", c.index);
+        }
+    }
+
+    /// 0x008E04A0: the runtime's size and its results.
+    #[test]
+    fn fn_008e04a0_prismatic_runtime_info() {
+        let v = load(include_str!("../../tests/fn_vectors/008e04a0.vec"), "0x008e04a0");
+        let data = JointData::Prismatic(Prismatic::new());
+        for c in &v.cases {
+            let out = c.outputs[0].as_slice();
+            assert_eq!([word(out, 0), word(out, 4)].map(|w| w as usize), [data.runtime_bytes(), data.info().solver_results], "case {}", c.index);
+        }
     }
 }
