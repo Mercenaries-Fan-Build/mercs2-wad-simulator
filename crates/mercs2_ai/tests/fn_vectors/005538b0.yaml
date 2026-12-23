@@ -1,0 +1,62 @@
+# 0x5538B0: which neighbouring lanes are free. esi = record; stack: a 4-word out; `ret 4`; answers eax = how many.
+# Reads +0x0C, +0x10, +0x20, +0x7C, +0xA0..+0xC0, +0x15C, +0x174..+0x177, +0x198..+0x1A7; [0xDFDB60] = 6,
+# [0xBEAF34] = -6, [0xBAAFA4] = 8, [0xB977CC] = 15.
+# Calls 0x5518C0 (eax = out, cdecl: point, lane, side, road, out, out, out, 15.0, 8), replaced for the run by bytes
+# that file the point, lane, side, road, 15.0 and 8 in slot [0x17CB000] of the 32-byte slots at 0x17CB020, count the
+# call, and answer the word at 0x17CB010 + 4 (lane & 3).
+# Branches: near the end (case 1), both free (2), one occupied (3, 4), another group (5), not there (6), the outer
+# lanes with one neighbour (7, 8), a negative lane (9), negative direction (10).
+function: 0x005538b0
+name: free_lanes
+convention: stdcall
+fpu_cw: 0x027F
+poke:
+  - {address: 0x005518C0, bytes: "A100B07C01C1E0050520B07C018B4C24048B1189108B51048950048B51088950088B54240889500C8B54240C8950108B5424108950148B5424208950188B54242489501CFF0500B07C018B44240883E0038B048510B07C01C3"}
+args:
+  - {name: free, kind: out, size: 16}
+  - name: rec
+    kind: inout
+    reg: esi
+    size: 0x1B0
+    fields:
+      - {name: lane, offset: 0x0C, kind: int, min: -3, max: 3, default: 1, edges: bounded}
+      - {name: direction, offset: 0x10, kind: int, min: -1, max: 1, default: 1, edges: bounded}
+      - {name: inv, offset: 0x20, kind: f32, min: 0, max: 0.05, default: 0.01, edges: none}
+      - {name: target, offset: 0x7C, kind: f32, min: 0, max: 1, default: 0.5, edges: none}
+      - {name: px, offset: 0xA0, kind: f32, min: -3000, max: 3000, default: 100}
+      - {name: py, offset: 0xA4, kind: f32, min: -100, max: 300, default: 5}
+      - {name: pz, offset: 0xA8, kind: f32, min: -3000, max: 3000, default: -200}
+      - {name: fx, offset: 0xAC, kind: f32, min: -1, max: 1, default: 0.6}
+      - {name: fy, offset: 0xB0, kind: f32, min: -1, max: 1, default: 0.1}
+      - {name: fz, offset: 0xB4, kind: f32, min: -1, max: 1, default: 0.8}
+      - {name: sx, offset: 0xB8, kind: f32, min: -1, max: 1, default: 0.8}
+      - {name: sy, offset: 0xBC, kind: f32, min: -1, max: 1, default: 0}
+      - {name: sz, offset: 0xC0, kind: f32, min: -1, max: 1, default: -0.6}
+      - {name: road, offset: 0x15C, kind: int, default: 0x33, edges: none}
+      - {name: there, offset: 0x174, kind: int, default: 0x01010101, edges: none}
+      - {name: g0, offset: 0x198, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: g1, offset: 0x19C, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: g2, offset: 0x1A0, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: g3, offset: 0x1A4, kind: int, min: 0, max: 1, default: 0, edges: none}
+  - name: log
+    kind: global
+    address: 0x017CB000
+    size: 0xA0
+    fields:
+      - {name: a0, offset: 0x10, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: a1, offset: 0x14, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: a2, offset: 0x18, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: a3, offset: 0x1C, kind: int, min: 0, max: 1, default: 0, edges: none}
+capture: [eax, "out:free", "out:rec", "out:log"]
+cases:
+  - {rec: {target: 0.99}}
+  - {}
+  - {log: {a2: 1}}
+  - {log: {a0: 1}}
+  - {rec: {g2: 1}}
+  - {rec: {there: 0x01000101}}
+  - {rec: {lane: 0}}
+  - {rec: {lane: 3}}
+  - {rec: {lane: -2}, log: {a3: 1}}
+  - {rec: {direction: -1, target: 0.01}}
+generate: {seed: 7, count: 150, edges: true}
