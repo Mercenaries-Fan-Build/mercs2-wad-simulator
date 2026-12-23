@@ -1,0 +1,50 @@
+# FUN_006AC250 (pc-v10, 0x6AC250..0x6AC308): list an entry in the disguise object, or renew it. `edi` = the object, the guid
+# and the value (f32) on the stack, `ret 8`, `al` = 1. Reads +0x7C (count), the entries (+0x1C + 12 i), [0xBA8990] (3.0).
+# 0x6AC840 (the Disguise.Init callback: object, guid, added; it pops its three words) is a stub that records.
+# The object is at a fixed address so the stub's first argument is known.
+# The port's item is `mercs2_player::disguise::list_add`.
+# Branches: found (cases 1, 2); not found with room, place empty (3), place holding a stale guid (4), stale guid equal to
+# the new one (5); full list: greatest value replaced (6), none above 0 (7), unordered value (8).
+function: 0x006ac250
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+stubs:
+  - {name: notify, convention: stdcall, args: [{name: obj}, {name: guid}, {name: added}], returns: 0, at: 0x006ac840}
+args:
+  - {name: edi, kind: int, reg: edi, default: 0x01582000, min: 0x01582000, max: 0x01582000, edges: none}
+  - {name: guid, kind: int, min: 0, max: 6, edges: bounded}
+  - {name: value, kind: f32}
+  - name: obj
+    kind: global
+    address: 0x01582000
+    size: 0xA4
+    fields:
+      - {name: count, offset: 0x7C, kind: int, min: 0, max: 8, default: 0, edges: bounded}
+      - {name: g0, offset: 0x1C, kind: int, min: 0, max: 6, edges: bounded}
+      - {name: s0, offset: 0x20, kind: f32}
+      - {name: g1, offset: 0x28, kind: int, min: 0, max: 6, edges: bounded}
+      - {name: s1, offset: 0x2C, kind: f32}
+      - {name: g2, offset: 0x34, kind: int, min: 0, max: 6, edges: bounded}
+      - {name: s2, offset: 0x38, kind: f32}
+      - {name: g3, offset: 0x40, kind: int, min: 0, max: 6, edges: bounded}
+      - {name: s3, offset: 0x44, kind: f32}
+      - {name: g4, offset: 0x4C, kind: int, min: 0, max: 6, edges: bounded}
+      - {name: s4, offset: 0x50, kind: f32}
+      - {name: g5, offset: 0x58, kind: int, min: 0, max: 6, edges: bounded}
+      - {name: s5, offset: 0x5C, kind: f32}
+      - {name: g6, offset: 0x64, kind: int, min: 0, max: 6, edges: bounded}
+      - {name: s6, offset: 0x68, kind: f32}
+      - {name: g7, offset: 0x70, kind: int, min: 0, max: 6, edges: bounded}
+      - {name: s7, offset: 0x74, kind: f32}
+capture: [eax, "mem:0x01582000:0xA4", calls]
+cases:
+  - {guid: 3, value: 7.0, obj: {count: 2, g0: 1, g1: 3, s1: 2.0}}
+  - {guid: 0, value: 7.0, obj: {count: 3, g0: 1, g1: 2, g2: 0}}
+  - {guid: 4, value: 5.0, obj: {count: 2, g0: 1, g1: 2, g2: 0}}
+  - {guid: 4, value: 5.0, obj: {count: 2, g0: 1, g1: 2, g2: 5}}
+  - {guid: 4, value: 5.0, obj: {count: 2, g0: 1, g1: 2, g2: 4}}
+  - {guid: 6, value: 5.0, obj: {count: 8, g0: 1, s0: 1.0, g1: 1, s1: 9.0, g2: 2, s2: 9.0, g3: 3, s3: 2.0, g4: 4, g5: 5, g6: 1, g7: 2}}
+  - {guid: 6, value: 5.0, obj: {count: 8, g0: 1, s0: -1.0, g1: 1, s1: 0.0, g2: 2, s2: -0.0, g3: 3, g4: 4, g5: 5, g6: 1, g7: 2}}
+  - {guid: 6, value: 5.0, obj: {count: 8, g0: 1, s0: "0x7fc00000", g1: 1, s1: 1.0, g2: 2, g3: 3, g4: 4, g5: 5, g6: 1, g7: 2}}
+generate: {seed: 22, count: 40, edges: false}
