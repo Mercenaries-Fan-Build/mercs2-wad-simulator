@@ -49,11 +49,15 @@ fn fn_00558f90_beside_the_enemy_keep_drop_and_search() {
         let rec = &c.inputs[1];
         let mut beside = Beside { point: v3(rec, 0), searched_at: v3(rec, 0x0C), found: rec[0x18] != 0 };
         let mut asked = Vec::new();
-        let (point, found) = beside.about(v3(&c.inputs[0], 0), &mut |_, radius| {
-            asked.push(radius);
+        let (point, found) = beside.about(v3(&c.inputs[0], 0), &mut |centre, radius| {
+            asked.push((centre, radius));
             Vec::new()
         });
         let after = &c.outputs[2];
+        // the query's centre is in `eax` (`0x55903D`: `MOV EAX,EBP`, the record's `+0x0C`), which no capture holds
+        for (centre, _) in &asked {
+            assert_eq!(bits(*centre), bits(v3(after, 0x0C)), "case {}: the query's centre", c.index);
+        }
         assert_eq!(found, c.output_u32(0) & 0xFF != 0, "case {}: found", c.index);
         assert_eq!(bits(point), bits(v3(&c.outputs[1], 0)), "case {}: the point", c.index);
         assert_eq!(bits(beside.point), bits(v3(after, 0)), "case {}: the record's point", c.index);
@@ -61,7 +65,7 @@ fn fn_00558f90_beside_the_enemy_keep_drop_and_search() {
         assert_eq!(u8::from(beside.found), after[0x18], "case {}: the found byte", c.index);
         let calls = v.calls(c.index as usize, 3).expect("the calls");
         assert_eq!(asked.len(), calls.len(), "case {}: queries", c.index);
-        for (radius, call) in asked.iter().zip(&calls) {
+        for ((_, radius), call) in asked.iter().zip(&calls) {
             assert_eq!(radius.to_bits(), call.args[1].word, "case {}: the radius", c.index);
             assert_eq!(word(&call.args[3].bytes, 0), 0x6228_651E, "case {}: the layers", c.index);
         }
