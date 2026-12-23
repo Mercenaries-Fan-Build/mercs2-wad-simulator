@@ -1,0 +1,20 @@
+# The static initialiser 0x63FEE0 of the component descriptor at 0x017BCCC8 (HumanAnimationSystem): no argument; it
+# writes the descriptor's words, calls the registrar 0x64A770 (which runs as the exe's code) and stores the class name's
+# address at +0x3C. The descriptor starts filled with 0xCC, so a word it does not write shows. The registrar reads the
+# two counters 0x1176058 / 0x117605C and writes one slot of the table 0xEDBEC8, or of 0xEDBAC8 when bit 3 of +8 is set
+# (that arm goes through the SecuROM slot [0x244F738]). The capture 0xBC4C00..0xBC5C00 holds the class names.
+function: 0x0063FEE0
+name: fn_0063fee0
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+args:
+  - {name: desc, kind: global, address: 0x017BCCC8, size: 0x50}
+  - {name: counters, kind: global, address: 0x01176058, size: 8}
+  - {name: table, kind: global, address: 0x00EDBEC8, size: 16}
+  - {name: flagged, kind: global, address: 0x00EDBAC8, size: 16}
+capture: ["mem:0x017BCCC8:0x50", "mem:0x01176058:8", "mem:0x00EDBEC8:16", "mem:0x00EDBAC8:16", "mem:0x00BC4C00:0x1000"]
+cases:
+  - {desc: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", counters: "0000000000000000", table: "00000000000000000000000000000000", flagged: "00000000000000000000000000000000"}
+  - {desc: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", counters: "0200000001000000", table: "00000000000000000000000000000000", flagged: "00000000000000000000000000000000"}
+  - {desc: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", counters: "0300000003000000", table: "11111111222222223333333344444444", flagged: "55555555666666667777777788888888"}
