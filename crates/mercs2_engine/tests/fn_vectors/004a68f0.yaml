@@ -36,7 +36,8 @@ stubs:
   - name: getdata
     convention: stdcall
     args: [{name: q}, {name: out}, {name: size}, {name: flags}]
-    returns: 1
+    # A case's odd calls get 1 (not ready) and its even calls 0 (S_OK, 0 pixels), as in 004a66f0.yaml.
+    returns: [1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0]
 args:
   - {name: sphere, kind: in, size: 16, reg: eax, fields: [{name: x, offset: 0, kind: f32, min: -5, max: 5}, {name: y, offset: 4, kind: f32, min: -5, max: 5}, {name: z, offset: 8, kind: f32, min: -5, max: 5}, {name: r, offset: 12, kind: f32, min: 0, max: 12}]}
   - {name: mgr, kind: inout, size: 0x2010, fields: [{name: count, offset: 0x2004, kind: int, min: 0, max: 12, edges: bounded}, {name: e0, offset: 0x1000, kind: ptr, to: n0}, {name: e1, offset: 0x1004, kind: ptr, to: n1}, {name: e2, offset: 0x1008, kind: ptr, to: n2}, {name: e3, offset: 0x100c, kind: ptr, to: n3}, {name: e4, offset: 0x1010, kind: ptr, to: n4}, {name: e5, offset: 0x1014, kind: ptr, to: n5}, {name: e6, offset: 0x1018, kind: ptr, to: n6}, {name: e7, offset: 0x101c, kind: ptr, to: n7}, {name: e8, offset: 0x1020, kind: ptr, to: n8}, {name: e9, offset: 0x1024, kind: ptr, to: n9}, {name: e10, offset: 0x1028, kind: ptr, to: n10}, {name: e11, offset: 0x102c, kind: ptr, to: n11}]}
@@ -75,4 +76,7 @@ cases:
   - {mgr: {count: 12}, sphere: {x: 0.0, y: 0.0, z: 0.0, r: 12.0},frame: {f: 103}, head: {h: 0}, n0: {kind: 2, last: 103, radius: 12.0}, n1: {kind: 2, last: 103, radius: 12.0}, n2: {kind: 2, last: 103, radius: 12.0}, n3: {kind: 2, last: 103, radius: 12.0}, n4: {kind: 2, last: 103, radius: 12.0}, n5: {kind: 2, last: 103, radius: 12.0}, n6: {kind: 2, last: 103, radius: 12.0}, n7: {kind: 2, last: 103, radius: 12.0}, n8: {kind: 2, last: 103, radius: 12.0}, n9: {kind: 2, last: 103, radius: 12.0}, n10: {kind: 2, last: 103, radius: 12.0}, n11: {kind: 2, last: 103, radius: 12.0}}
   - {mgr: {count: 12}, sphere: {x: 0.0, y: 0.0, z: 0.0, r: 12.0}, frame: {f: 103}, head: {h: 7},n0: {kind: 3, last: 103, radius: 12.0}, n1: {kind: 3, last: 103, radius: 12.0}, n2: {kind: 3, last: 103, radius: 12.0}, n3: {kind: 3, last: 103, radius: 12.0}, n4: {kind: 3, last: 103, radius: 12.0}, n5: {kind: 3, last: 103, radius: 12.0}, n6: {kind: 2, last: 103, radius: 12.0}, n7: {kind: 2, last: 103, radius: 12.0}, n8: {kind: 1, last: 103, radius: 12.0}, n9: {kind: 2, last: 100, radius: 12.0}, n10: {kind: 2, last: 99, radius: 12.0}, n11: {kind: 3, last: 103, radius: 12.0}}
   - {mgr: {count: 2}, n0: {kind: 3, last: 90, q: 1, radius: 12.0}, n1: {kind: 2, last: 90, q: 2, radius: 12.0}, sphere: {x: 0.0, y: 0.0, z: 0.0, r: 12.0}, qcfg: {f5e4: 16}, frame: {f: 103}, head: {h: 1}}
+  # the second light's query says 0 pixels: age 4 is dropped, age 3 is kept
+  - {mgr: {count: 2}, n0: {kind: 3, last: 90, q: 1, radius: 12.0}, n1: {kind: 2, last: 99, q: 2, radius: 12.0}, sphere: {x: 0.0, y: 0.0, z: 0.0, r: 12.0}, qcfg: {f5e4: 16}, frame: {f: 103}, head: {h: 1}}
+  - {mgr: {count: 2}, n0: {kind: 3, last: 90, q: 1, radius: 12.0}, n1: {kind: 2, last: 100, q: 2, radius: 12.0}, sphere: {x: 0.0, y: 0.0, z: 0.0, r: 12.0}, qcfg: {f5e4: 16}, frame: {f: 103}, head: {h: 1}}
 generate: {seed: 6, count: 12, edges: false}
