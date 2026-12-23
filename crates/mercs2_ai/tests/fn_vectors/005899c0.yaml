@@ -1,0 +1,23 @@
+# 0x5899C0 Scorer::Near (stimulus.rs): vtable 0xBB3E78 +4. thiscall ecx = the scorer (+4 full, +8 none), stack: suspect transform
+#   (position read at +0..+8), the hit's source (not read), the hit (position at +0..+8), the way back (not read); ret 0x10; st0 back.
+#   x87 at 53 bits (the main thread, 0x027F). Writes only its own stack. Calls: none.
+# Cases: d = 0; full and none 0 (0/0), negative, infinite, NaN; the constants 0x589A50 passes.
+name: fn_005899c0
+function: 0x005899c0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: this, kind: this, size: 12, fields: [{name: full, offset: 4, kind: f32, min: 0, max: 30000, default: 1600, edges: all}, {name: none, offset: 8, kind: f32, min: 0, max: 100, default: 16, edges: all}]}
+  - {name: s, kind: in, size: 32, fields: [{name: x, offset: 0, kind: f32, min: -90, max: 90, default: 3.5}, {name: y, offset: 4, kind: f32, min: -90, max: 90, default: 1.25}, {name: z, offset: 8, kind: f32, min: -90, max: 90, default: -7.0}]}
+  - {name: source, kind: int, default: 0x55, edges: none}
+  - {name: h, kind: in, size: 48, fields: [{name: x, offset: 0, kind: f32, min: -90, max: 90, default: 0.5}, {name: y, offset: 4, kind: f32, min: -90, max: 90, default: 0.0}, {name: z, offset: 8, kind: f32, min: -90, max: 90, default: 0.0}]}
+  - {name: back, kind: in, size: 12}
+capture: [st0]
+cases:
+  - {}
+  - {s: {x: 0.5, y: 0.0, z: 0.0}}
+  - {s: {x: 0.5, y: 0.0, z: 0.0}, this: {full: 0, none: 0}}
+  - {this: {full: 4.0, none: 0.01}}
+  - {this: {full: 6400.0, none: 64.0}}
+  - {this: {full: 3600.0, none: 36.0}}
+generate: {seed: 5, count: 150, edges: true}
