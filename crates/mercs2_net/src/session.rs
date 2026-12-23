@@ -374,7 +374,9 @@ pub trait NetHost {
     /// Call the exe's function at `target` with `args`; the answer is `eax`. Each target has one list, and the order of
     /// `args` is fixed per target, not by one rule: stack words come in argument order (the last pushed first), and a
     /// register argument stands before them (`eax`/`ecx`: `0x844B60`, `0x846760`, `0x847550`) or after them
-    /// (`esi`/`edi`: `0x61C550`, `0x74BA90`; `edi`: `0x8468F0`; `eax` = the transport, then `edi`: `0x8413C0`).
+    /// (`esi`/`edi`: `0x61C550`, `0x74BA90`; `edi`: `0x8468F0`; `eax` = the transport, then `edi`: `0x8413C0`). Two differ by
+    /// caller: `0x61C550` from `0x6CBC40` gets a sixth value, and the third of `0x841370` is the address `0x1175B38` from
+    /// `0x6C98B0` and the string at manager `+0xF8` from `0x6CAF20`.
     fn call(&mut self, target: u32, args: &[NetArg]) -> u32;
 }
 
