@@ -1,7 +1,7 @@
 //! The guided missile's functions against the exe's own bytes (`mercs2_probe fn-vectors`).
 
 use mercs2_combat::components::{RuntimeHomingProjectile, WeaponFrame};
-use mercs2_combat::homing::{aim_source, step_missile, AimSourceHost, HomingHost, HomingTargetCache};
+use mercs2_combat::homing::{aim_point, aim_source, step_missile, AimSourceHost, HomingHost, HomingTargetCache};
 use mercs2_combat::projectile::point_in_play;
 use mercs2_combat::round_spawn::KillRecord;
 use mercs2_core::hibernation::{Viewer, MAX_VIEWERS};
@@ -253,6 +253,61 @@ fn fn_0052f320_point_in_play() {
         // The exe's answer is al.
         assert_eq!(c.outputs[0][0] != 0, point_in_play(p, f32_at(get("radius"), 0), &viewers), "case {}", c.index);
     }
+}
+
+/// `aim_point` on every row of a `0x52EAB0` vectors file; `cached` says the case goes through the target's row.
+fn check_aim_point(text: &str, cached: bool) {
+    let v = load(text, "0x0052eab0");
+    let (mut part, mut boxed, mut above, mut none) = (0, 0, 0, 0);
+    for c in &v.cases {
+        let get = |name: &str| input(&v, c, name);
+        let (node, model_row, bx) = (get("node"), get("model_row"), get("box"));
+        let mut host = Host {
+            // the aim point reads no round
+            round: WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0; 4] },
+            target_frame: frame_of(get("tframe"), 0),
+            bounds: [floats(bx, 0x94), floats(bx, 0xA0)],
+            has_box: u32_at(model_row, 0x34) != 0,
+            has_record: cached || u32_at(get("framep"), 0) != 0,
+            weapon_row: None,
+            count: 0,
+            cache: cached.then(|| {
+                let row = get("cache");
+                HomingTargetCache { frame_key: u32_at(row, 0x04), model_key: u32_at(row, 0x14), flags: 0 }
+            }),
+            idx_found: cached || u32_at(get("idx"), 0) == 0,
+            node: (u32_at(node, 0) != 0).then(|| floats(node, 4)),
+            named: 0,
+            kills: Vec::new(),
+            releases: Vec::new(),
+        };
+        let cache = host.cache;
+        let point = aim_point(&mut host, cache, u32_at(get("target"), 0), u32_at(get("part"), 0)).expect("it answers");
+        let what = format!("case {}", c.index);
+        assert_eq!(c.outputs[0][0] != 0, point.is_some(), "{what} al");
+        // The exe zeroes the out point before anything else.
+        let bytes: Vec<u8> = point.unwrap_or([0.0; 3]).iter().flat_map(|x| x.to_le_bytes()).collect();
+        assert_words(&c.outputs[1], &bytes, &format!("{what} point"));
+        assert_eq!(u32_at(&c.outputs[2], 0), host.named, "{what} part name asked");
+        match point {
+            None => none += 1,
+            Some(_) if host.named != 0 && host.node.is_some() => part += 1,
+            Some(_) if host.has_box && host.idx_found => boxed += 1,
+            Some(_) => above += 1,
+        }
+    }
+    assert!(part > 0 && boxed > 0, "{part} {boxed} {above} {none}");
+    assert!(cached || (above > 0 && none > 0), "{part} {boxed} {above} {none}");
+}
+
+#[test]
+fn fn_0052eab0_aim_point() {
+    check_aim_point(include_str!("fn_vectors/0052eab0.vec"), false);
+}
+
+#[test]
+fn fn_0052eab0_cache_aim_point_through_the_target_row() {
+    check_aim_point(include_str!("fn_vectors/0052eab0_cache.vec"), true);
 }
 
 #[test]
