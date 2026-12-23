@@ -1,0 +1,23 @@
+name: transform cache update that 0x6F9260 refuses, 0x6C6910 (TransformCache::receive_update)
+function: 0x006c6910
+convention: stdcall
+fpu_cw: 0x027F
+slots: auto
+# As 006c6910.yaml with 0x6F9260 answering 1: the id's entry is removed and the update is not appended.
+stubs:
+  - {name: object, convention: cdecl, args: [{name: i}], returns: 0x014A3100, at: 0x006CDAF0}
+  - {name: expired, convention: stdcall, args: [{name: update, bytes: 28}], returns: 1, at: 0x006F9260}
+  - {name: expected, convention: cdecl, args: [{name: payload, reg: edi, bytes: 20}], returns: 0x014A3200, at: 0x006C6BF0}
+  - {name: read, convention: cdecl, args: [{name: update, reg: ecx}, {name: row, reg: edx}], returns: 0, at: 0x006F90E0}
+args:
+  - {name: update, kind: ptr, to: body}
+  - {name: body, kind: heap, size: 28, fields: [{name: id, offset: 0, kind: int, default: 0x1234}, {name: tag, offset: 5, kind: u8, default: 3}]}
+  - {name: cache, kind: in, size: 0x3C, reg: eax, fields: [{name: index, offset: 0x14, kind: ptr, to: idx}, {name: arr, offset: 0x2C, kind: ptr, to: entries}, {name: count, offset: 0x30, kind: int, edges: none, min: 0, max: 3, default: 2}, {name: cap, offset: 0x34, kind: int, edges: none, min: 0, max: 3, default: 3}]}
+  - {name: entries, kind: heap, size: 84, fields: [{name: e0, offset: 0, kind: int, default: 0x1111}, {name: e1, offset: 28, kind: int, default: 0x2222}]}
+  - {name: idx, kind: heap, size: 0x1008}
+  - {name: tbl, kind: global, address: 0x01176140, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0}]}
+capture: ["out:entries", "out:cache", calls]
+cases:
+  - {}
+  - {body: {id: 0x1111}}
+  - {cache: {count: 0}}
