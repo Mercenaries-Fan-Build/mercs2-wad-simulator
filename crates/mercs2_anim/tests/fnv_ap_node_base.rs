@@ -236,6 +236,8 @@ fn fn_00736b30_reset_advanced() {
         root.reset_advanced();
         assert_eq!(root.byte_1c, c.outputs[0][0x1C], "case {}: the node's byte", c.index);
         assert_eq!(one.byte_1c, c.outputs[1][0x1C], "case {}: the source's byte", c.index);
+        only_written(c.index, &c.inputs[0], &c.outputs[0], std::slice::from_ref(&(0x1C..0x1D)));
+        only_written(c.index, &c.inputs[3], &c.outputs[1], std::slice::from_ref(&(0x1C..0x1D)));
     }
 }
 
@@ -465,6 +467,7 @@ fn fn_007437b0_norow_emote_new() {
         let e = EmoteNode::new(word(&c.inputs[0], 0), word(&c.inputs[2], 0), None, |_, _| panic!("no lookup"), |_| panic!("no asset"), |_, _| panic!("no hold"), |_, _| panic!("no release"))
             .expect("builds");
         let node = &c.outputs[1];
+        assert_eq!(word(node, 0), 0x00BD_32E0, "case {}: the vtable", c.index);
         assert_eq!(e.node.word_08, half(node, 0x08), "case {}: word +0x08", c.index);
         assert_eq!(e.node.byte_1c, node[0x1C] & 0x7F, "case {}: byte +0x1C", c.index);
         assert_eq!(node[0x1C], c.inputs[1][0x1C] & 0x80, "case {}: the exe masks the byte as it stands", c.index);
@@ -814,6 +817,7 @@ fn fn_00742d10_none_aim_tree_new() {
         let t = AimTreeNode::new(word(&c.inputs[0], 0), word(&c.inputs[2], 0), present.then_some(&actor), |_, _| panic!("no lookup"), |_, _| panic!("no hold"), |_, _| panic!("no release"))
             .expect("builds");
         let node = &c.outputs[1];
+        assert_eq!(word(node, 0), 0x00BD_3288, "case {}: the vtable", c.index);
         assert_eq!(t.node.word_08, half(node, 0x08), "case {}: word +0x08", c.index);
         assert_eq!(t.node.byte_1c, node[0x1C] & 0x7F, "case {}: byte +0x1C", c.index);
         assert_eq!(t.node.owner, word(node, 0x24), "case {}: the owner", c.index);
