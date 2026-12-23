@@ -766,6 +766,13 @@ fn fn_006d1cb0_pose_for_handle() {
     assert!(server_rows > 0 && refused > 0 && seat_rows > 0 && angles > 0, "{server_rows} {refused} {seat_rows} {angles}");
 }
 
+// OPEN 0x006D1CB0: the port's call of 0x538E40 leaves out one of its inputs.
+// 0x6D1F15 loads EDI with the word +0 of the row 0x649440 found, and it is still there at the call 0x6D1F2D. 0x538E40 (body
+// 0x536AA0) compares its table's entries with EDI (0x536ADA, `cmp [ebx+esi*4],edi`). `PoseSeatHost::call_538e40` takes the
+// stacked word (0x42BF80's answer) only, so no host can give the exe's answer.
+// `fn_vectors/006d1cb0_538e40.vec` records EDI: with a flagged actor and the row's word +0 = 1, 2, 0x80000001 the exe
+// enters 0x538E40 with EDI = 1, 2, 0x80000001; the port passes no such value.
+
 /// `0x6D3800`: a value's place in a range as one byte.
 #[test]
 fn fn_006d3800_pack_fraction_byte() {
@@ -961,6 +968,11 @@ fn fn_006cd590_unbound_leave_player_logs_first() {
         assert_eq!(r.bytes.to_vec(), c.outputs[0], "case {}: the roster", c.index);
         assert_eq!(pos.bytes.to_vec(), c.outputs[1], "case {}: the positions", c.index);
         assert_eq!(host.stk, c.outputs[3], "case {}: the Lua stack", c.index);
+        // The state's top (+8) moves by one value slot for each push; nothing else of the state is written.
+        let mut state = c.inputs[7].clone();
+        let top = word(&state, 8) + (host.top as u32 - 0x10);
+        state[8..12].copy_from_slice(&top.to_le_bytes());
+        assert_eq!(state, c.outputs[2], "case {}: the Lua state", c.index);
         let mut want = Vec::new();
         for k in &exe {
             want.push(match k.stub {
