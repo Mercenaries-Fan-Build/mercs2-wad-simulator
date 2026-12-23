@@ -1,0 +1,70 @@
+# 0x4F0FE0 Queue::offer (post.rs). ecx = the message, edx = the queue, stack: the sender's place (ret 4). Reads the queue's
+# count +0x5DC4 and player +0, the message's radius +0x20 and all 0x30 bytes, the listening point 0x1796554+12*player.
+# Appends the message at +4+0x30*count and adds 1 to the count when count < 500 and radius^2 > distance^2; al says so.
+# The queue is the manager's first one (0x14BAF18). Branches: count at 500 and past it (no write), equal and unordered
+# distances (no write), inside the radius (write). Capture: slots 0..1, slots 498..499 with the count after them.
+name: fn_004f0fe0
+function: 0x004f0fe0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - name: msg
+    kind: in
+    size: 0x30
+    reg: ecx
+    fields:
+      - {name: w0, offset: 0x00, kind: int, edges: none}
+      - {name: w1, offset: 0x04, kind: int, edges: none}
+      - {name: w2, offset: 0x08, kind: int, edges: none}
+      - {name: w3, offset: 0x0C, kind: int, edges: none}
+      - {name: w4, offset: 0x10, kind: int, edges: none}
+      - {name: w5, offset: 0x14, kind: int, edges: none}
+      - {name: w6, offset: 0x18, kind: int, edges: none}
+      - {name: w7, offset: 0x1C, kind: int, edges: none}
+      - {name: radius, offset: 0x20, kind: f32, min: 0, max: 60, default: 10.0, edges: none}
+      - {name: w9, offset: 0x24, kind: int, edges: none}
+      - {name: w10, offset: 0x28, kind: int, edges: none}
+      - {name: w11, offset: 0x2C, kind: int, edges: none}
+  - {name: queue, kind: int, reg: edx, default: 0x014BAF18, edges: none, min: 0x014BAF18, max: 0x014BAF18}
+  - name: pos
+    kind: in
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -30, max: 30, default: 3.0, edges: none}
+      - {name: y, offset: 4, kind: f32, min: -30, max: 30, default: 4.0, edges: none}
+      - {name: z, offset: 8, kind: f32, min: -30, max: 30, default: 0.0, edges: none}
+  - {name: player, kind: global, address: 0x014BAF18, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 1, default: 0, edges: bounded}]}
+  - {name: first, kind: global, address: 0x014BAF1C, size: 0x60, fill: 0xCD}
+  - {name: last, kind: global, address: 0x014C0C7C, size: 0x60, fill: 0xCD}
+  - {name: count, kind: global, address: 0x014C0CDC, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 1, default: 0, edges: none}]}
+  - name: ears
+    kind: global
+    address: 0x01796554
+    size: 24
+    fields:
+      - {name: x0, offset: 0, kind: f32, min: -30, max: 30, default: 0.0, edges: none}
+      - {name: y0, offset: 4, kind: f32, min: -30, max: 30, default: 0.0, edges: none}
+      - {name: z0, offset: 8, kind: f32, min: -30, max: 30, default: 0.0, edges: none}
+      - {name: x1, offset: 12, kind: f32, min: -30, max: 30, default: 100.0, edges: none}
+      - {name: y1, offset: 16, kind: f32, min: -30, max: 30, default: 0.0, edges: none}
+      - {name: z1, offset: 20, kind: f32, min: -30, max: 30, default: 0.0, edges: none}
+capture: [eax, "mem:0x014BAF18:4", "mem:0x014BAF1C:0x60", "mem:0x014C0C7C:0x64"]
+cases:
+  - {msg: {radius: 5.0}}
+  - {msg: {radius: 5.000001}}
+  - {msg: {radius: -6.0}}
+  - {msg: {radius: "nan"}}
+  - {msg: {radius: "inf"}}
+  - {msg: {radius: 0.0}}
+  - {msg: {radius: "inf"}, pos: {x: "inf"}}
+  - {pos: {y: "nan"}}
+  - {count: {v: 1}}
+  - {count: {v: 498}}
+  - {count: {v: 499}}
+  - {count: {v: 500}}
+  - {count: {v: 501}}
+  - {count: {v: 0x7FFFFFFF}}
+  - {player: {v: 1}}
+  - {player: {v: 1}, pos: {x: 101.0, y: 1.0}}
+generate: {seed: 59, count: 120, edges: false}
