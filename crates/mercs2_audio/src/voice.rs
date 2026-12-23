@@ -474,16 +474,19 @@ impl VoicePool {
         let mut due: Vec<(u64, VoiceId)> = Vec::new();
         for v in &mut self.voices {
             match v.state {
+                // `0x00836F52..0x00836FC4`: the first update whose elapsed time has reached the start delay creates
+                // the wave, the instance's first one when there is no delay.
                 InstanceState::StartDelay => {
                     v.start_delay -= dt;
                     if v.start_delay <= 0.0 {
-                        v.state = InstanceState::Starting;
+                        v.state = InstanceState::CreatingWave;
+                        due.push((v.started, v.id));
                     }
                 }
-                InstanceState::Starting => {
+                InstanceState::Starting | InstanceState::CreatingWave => {
                     v.state = InstanceState::CreatingWave;
+                    due.push((v.started, v.id));
                 }
-                InstanceState::CreatingWave => due.push((v.started, v.id)),
                 InstanceState::Playing | InstanceState::Looping | InstanceState::Ducked => {
                     // A voice resumed after its wave was stolen while paused has none: a looping one takes another,
                     // any other is over.
