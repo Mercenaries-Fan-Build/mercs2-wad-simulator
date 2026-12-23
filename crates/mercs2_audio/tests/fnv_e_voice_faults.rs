@@ -11,6 +11,7 @@ use mercs2_audio::sounddb::SoundDb;
 use mercs2_audio::wave::{DecodedClip, StreamRange, Wavebank};
 use mercs2_audio::{AudioEngine, CueHandle, MixerConfig, VoiceId};
 use mercs2_core::glam::Vec3;
+use mercs2_core::random::Lcg;
 use mercs2_formats::hash::pandemic_hash_m2 as m2;
 
 const BANK: &str = "fnv_e_voice_faults";
@@ -149,6 +150,47 @@ fn stream_the_wave(eng: &mut AudioEngine) {
     let range = StreamRange { offset: 0, size: (BLOCKS * 36) as u32, length: (BLOCKS * 128) as u32 };
     let clip = DecodedClip { clip_hash: 1, channels: 1, sample_rate: 22050, samples: Vec::new(), stream: Some(range) };
     eng.register_wavebank(Wavebank { self_hash: m2(BANK), stream_name: Some("speech".into()), clips: vec![clip] });
+}
+
+// ---- the emitters of positional cues ---------------------------------------------------------------
+
+/// The emitters the mixer holds, of those with a key under `keys`.
+fn emitters(eng: &AudioEngine, keys: u32) -> usize {
+    (0..keys).filter(|&k| eng.mixer.has_emitter(k)).count()
+}
+
+/// A cue's emitter leaves the mixer with the cue: stopped, played out, on an object, or flushed.
+#[test]
+fn no_emitter_is_left_when_the_positional_cues_end() {
+    let mut eng = engine();
+    let at = Some(Vec3::new(3.0, 0.0, 0.0));
+    for _ in 0..50 {
+        let h = cue(&mut eng, "placed", at);
+        frames(&mut eng, 3);
+        eng.stop_sound(h);
+        frames(&mut eng, 15);
+    }
+    assert_eq!(emitters(&eng, 1000), 0, "after stops");
+
+    cue(&mut eng, "placed", at);
+    frames(&mut eng, 150);
+    assert_eq!(emitters(&eng, 1000), 0, "after a cue played out");
+
+    let h = eng.cue_sound_on_object(7, at, m2("placed")).expect("starts");
+    frames(&mut eng, 3);
+    assert_eq!(emitters(&eng, 1000), 1, "the object's cue is placed");
+    eng.stop_sound(h);
+    frames(&mut eng, 15);
+    eng.update_object_emitters(DT, &mut Lcg::game(), |_| at);
+    frames(&mut eng, 1);
+    assert_eq!(emitters(&eng, 1000), 0, "after the object's record went");
+
+    cue(&mut eng, "placed", at);
+    frames(&mut eng, 3);
+    eng.stop_and_flush_all_sounds();
+    // A flushed voice reaches its free slot, where its source goes, in three ticks.
+    frames(&mut eng, 5);
+    assert_eq!(emitters(&eng, 1000), 0, "after a flush");
 }
 
 // ---- when a wave's source is made ------------------------------------------------------------------
