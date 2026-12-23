@@ -1,0 +1,35 @@
+name: transform cache per-frame scan, 0x6C6280, with an empty free list and a key that reads the pool's absent slot
+function: 0x006c6280
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+# As 006c6280.yaml (its reads, stubs and player table), reduced to what these cases reach: the key is another's (no row in
+#   the player table), so no player object past the local one is asked for. The index pool's absent slot (+4) is the case's.
+# Cases: key 0x22 new with the free list empty (0): nothing is taken; the same with the absent slot 0x1000000 (record 0,
+#   which holds the key): record 0 takes the payload.
+stubs:
+  - {name: viewers, convention: cdecl, args: [{name: out, reg: esi}], returns: 0, at: 0x0070F640}
+  - {name: slot, convention: cdecl, args: [{name: local}], returns: 0, at: 0x006CD960}
+  - {name: player, convention: cdecl, args: [{name: i}], returns: 0, at: 0x006CDAF0}
+  - {name: forget, convention: cdecl, args: [{name: key, reg: ecx}, {name: pool, reg: edi}], returns: 1, at: 0x0050B4B0}
+  - {name: insert, convention: thiscall, args: [{name: container}, {name: recp, bytes: 4}], returns: 0, at: 0x0050B250}
+  - {name: position, convention: cdecl, args: [{name: guid, reg: edi}, {name: out, reg: esi}], returns: 0, at: 0x00665AF0}
+args:
+  - {name: gates, kind: global, address: 0x00DFBD74, size: 0x18, fields: [{name: net, offset: 0, kind: u8, default: 1}, {name: g75, offset: 1, kind: u8, default: 1}, {name: client, offset: 3, kind: u8, default: 0}, {name: server, offset: 4, kind: u8, default: 0}, {name: g8b, offset: 0x17, kind: u8, default: 1}]}
+  - {name: cache, kind: global, address: 0x014A2824, size: 0x3C, fields: [{name: index, offset: 0x14, kind: ptr, to: idx}, {name: pool, offset: 0x18, kind: int, edges: none, default: 0x01000000}, {name: free, offset: 0x1C, kind: int, edges: none, default: 0}, {name: arr, offset: 0x20, kind: ptr, to: pend}, {name: count, offset: 0x24, kind: int, edges: none, default: 0}, {name: cap, offset: 0x28, kind: int, edges: none, default: 0}]}
+  # The pool is 256 records from 0x1000000, where the image holds zeros.
+  - {name: pool, kind: global, address: 0x01000000, size: 0x1E0, fields: [{name: k0, offset: 0, kind: int, default: 0}, {name: t0, offset: 0x25, kind: u8, default: 0x41}]}
+  - {name: pend, kind: heap, size: 32}
+  - {name: idx, kind: heap, size: 0x1008, fields: [{name: absent, offset: 4, kind: int, default: 0}]}
+  - {name: list, kind: global, address: 0x017BF3F0, size: 0x24, fields: [{name: n, offset: 8, kind: int, edges: none, default: 1}, {name: stride, offset: 0x0C, kind: u16, default: 20}, {name: shift, offset: 0x0E, kind: u8, default: 4}, {name: page, offset: 0x10, kind: int, default: 16}, {name: keys, offset: 0x1C, kind: ptr, to: keys}, {name: pages, offset: 0x20, kind: ptr, to: pages}]}
+  - {name: keys, kind: heap, size: 0x44, fields: [{name: k0, offset: 0, kind: int, default: 0x22}]}
+  - {name: pages, kind: heap, size: 4, fields: [{name: p0, offset: 0, kind: ptr, to: data}]}
+  - {name: data, kind: heap, size: 320, fields: [{name: a0, offset: 0, kind: int, default: 0xA00}, {name: a1, offset: 4, kind: int, default: 0xA1}, {name: a2, offset: 8, kind: int, default: 0xA2}, {name: a3, offset: 12, kind: int, default: 0xA3}, {name: a4, offset: 16, kind: int, default: 0xA4}]}
+  # the player table with four empty buckets
+  - {name: rows, kind: global, address: 0x00DF9BD4, size: 0x24, fields: [{name: on, offset: 0x0C, kind: int, default: 1}, {name: buckets, offset: 0x14, kind: int, default: 4}, {name: mult, offset: 0x18, kind: int, default: 1}, {name: keys, offset: 0x1C, kind: ptr, to: rkeys}, {name: slots, offset: 0x20, kind: ptr, to: rslots}]}
+  - {name: rkeys, kind: heap, size: 0x10}
+  - {name: rslots, kind: heap, size: 0x10, fill: 0xFF}
+capture: ["mem:0x014A2824:0x3C", "out:pool", "out:pend", "mem:0x010001E0:0x50", calls]
+cases:
+  - {}
+  - {idx: {absent: 0x01000000}, pool: {k0: 0x22}}
