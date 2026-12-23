@@ -1,0 +1,50 @@
+# 0x50D320(&request): the effect of one request. The player lookup 0x50D230 is replaced by
+# `mov eax,[esp+4]; ret 4` (the player is the guid's own word), so the guid passed is visible; a negative one reaches
+# the early return. The allocator 0x84AC20 answers the fixed block 0x01500000 (the case's bytes there show what is
+# left unwritten); 0x50D580 goes to the list insert 0x4625E0 through its slot. The list: the head at 0x14CA16C
+# (+0 next, +4 prev, +8 data, +0xC key, +0x10 count) empty, or holding the node at +0x34 of the effect 0x01500100.
+function: 0x0050D320
+convention: stdcall
+fpu_cw: 0x027F
+slots: auto
+poke: [{address: 0x0050D230, bytes: "8b442404c20400"}]
+stubs:
+  - {name: alloc, convention: cdecl, args: [{name: size}, {name: count}], returns: 0x01500000, at: 0x0084AC20}
+args:
+  - name: request
+    kind: in
+    size: 16
+    fields:
+      - {name: guid, offset: 0, kind: int, min: -3, max: 20}
+      - {name: kind, offset: 4, kind: int}
+      - {name: seconds, offset: 8, kind: f32, min: -1, max: 4}
+      - {name: intensity, offset: 12, kind: f32, min: -1, max: 4}
+  - {name: clock, kind: global, address: 0x00DCBAD4, size: 4, fields: [{name: t, offset: 0, kind: int}]}
+  - name: head
+    kind: global
+    address: 0x014CA16C
+    size: 0x18
+    fields:
+      - {name: next, offset: 0, kind: int, default: 0x014CA16C, edges: none, min: 0x014CA16C, max: 0x014CA16C}
+      - {name: prev, offset: 4, kind: int, default: 0x014CA16C, edges: none, min: 0x014CA16C, max: 0x014CA16C}
+      - {name: data, offset: 8, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: key, offset: 12, kind: int}
+      - {name: count, offset: 16, kind: int, min: 0, max: 9, edges: bounded}
+  - name: old
+    kind: global
+    address: 0x01500100
+    size: 0x44
+    fields:
+      - {name: next, offset: 0x34, kind: int, default: 0x014CA16C, edges: none, min: 0x014CA16C, max: 0x014CA16C}
+      - {name: prev, offset: 0x38, kind: int, default: 0x014CA16C, edges: none, min: 0x014CA16C, max: 0x014CA16C}
+      - {name: data, offset: 0x3C, kind: int, default: 0x01500100, edges: none, min: 0x01500100, max: 0x01500100}
+      - {name: key, offset: 0x40, kind: int, default: 0, edges: none, min: 0, max: 0}
+  - {name: block, kind: global, address: 0x01500000, size: 0x44}
+capture: [calls, "mem:0x01500000:0x44", "mem:0x014CA16C:0x14", "mem:0x01500100:0x44"]
+cases:
+  - {request: {guid: 0, seconds: 0.15}}
+  - {request: {guid: 1, seconds: 0.5}, head: {next: 0x01500134, prev: 0x01500134, count: 1}}
+  - {request: {guid: -1, seconds: 0.5}}
+  - {request: {guid: 19, seconds: "0x7fa00000"}}
+  - {request: {guid: 3, seconds: "-inf"}, head: {next: 0x01500134, prev: 0x01500134, count: 1}}
+generate: {seed: 7, count: 40, edges: true}
