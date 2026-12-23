@@ -50,7 +50,10 @@ enum Bound {
     Today(f32),
 }
 
-/// Per case and family, how far the port may be from the exe's shader. Upper bounds only.
+/// Per case and family, how far the port may be from the exe's shader. Upper bounds only, on the largest
+/// channel difference of any sample. A port that computes the exe's spot cone per pixel in `f32` can stay up to
+/// 8e-5 from it on the narrow cones (the cone's `1 / (cosInner - cosOuter)` scales the cosine's rounding), past
+/// [`Bound::Rounding`].
 #[rustfmt::skip]
 const PORT_TOLERANCE: &[(&str, Family, Bound)] = &[
     ("no light at all", Family::Object, Bound::Rounding),
@@ -97,6 +100,15 @@ const PORT_TOLERANCE: &[(&str, Family, Bound)] = &[
     ("points and spots", Family::Terrain, Bound::Today(0.986)),
     ("points and spots by day", Family::Object, Bound::Today(0.249)),
     ("points and spots by day", Family::Terrain, Bound::Today(0.986)),
+    ("points: eight", Family::Object, Bound::Today(0.185)),
+    ("points: eight", Family::Skin, Bound::Today(0.185)),
+    ("points: eight", Family::Terrain, Bound::Today(0.468)),
+    ("spots: four", Family::Object, Bound::Today(3.493)),
+    ("spots: four", Family::Skin, Bound::Today(3.482)),
+    ("spots: four", Family::Terrain, Bound::Today(8.835)),
+    ("points and spots, tilted normal map", Family::Object, Bound::Today(0.350)),
+    ("points and spots, tilted normal map", Family::Skin, Bound::Today(0.348)),
+    ("points and spots, tilted normal map", Family::Terrain, Bound::Today(0.986)),
     ("no light at all", Family::Skin, Bound::Rounding),
     ("sun alone", Family::Skin, Bound::Rounding),
     ("sun and ambient", Family::Skin, Bound::Rounding),
@@ -812,7 +824,23 @@ fn lamp_cases(game: &Game) -> Vec<Case> {
     let mixed: Vec<PlacedLight> = points[..2].iter().chain(&spots[..2]).cloned().collect();
     one("points and spots", night, mixed.clone(), wide.clone());
     let wide_day = ground(&day, LAMP_AT, LAMP_AT[1] - 3.0, 12.0, 32);
-    one("points and spots by day", day, mixed, wide_day);
+    one("points and spots by day", day, mixed.clone(), wide_day);
+
+    // The full packet: eight points and four spots, the most the exe's bool rows select.
+    let mut eight = points.to_vec();
+    eight.push(game.moved("point near 1 far 16", [5.0, -1.0, 4.0]));
+    eight.push(game.moved("point near 1 far 9", [-5.0, -1.0, 4.0]));
+    eight.push(game.moved("point near 0.25 far 6", [5.0, -2.0, -5.0]));
+    one("points: eight", night, eight, floor);
+    let mut four = spots.to_vec();
+    four.push(game.moved("spot inner half the outer", [3.0, 4.0, 3.0]));
+    one("spots: four", night, four, wide.clone());
+
+    // Lamps on a surface whose normal map leans away from the vertex normal, with another specular power.
+    let mut leaning = night;
+    leaning.texels.normal = [0.0, 0.375, 0.0, 0.625];
+    leaning.material[5][2] = 8.0;
+    one("points and spots, tilted normal map", leaning, mixed, wide);
     cases
 }
 
