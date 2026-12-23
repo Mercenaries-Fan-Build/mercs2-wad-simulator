@@ -158,6 +158,65 @@ fn fn_0078cde0_reads_the_names_and_options_and_answers() {
     assert!(seen.iter().all(|n| *n > 0), "no argument, unique, itself and a copy all occur: {seen:?}");
 }
 
+/// What the native leaves in the array when the sort moves its elements. The exe's compare is a stub
+/// that puts the second element first and then, for the unique test, tells the two apart; the port
+/// gets two elements its own compare orders the same way.
+#[test]
+fn fn_0078cde0_order_writes_the_sorted_copy_back() {
+    const STACK: usize = 4;
+    const V0: usize = 28;
+    let v = load(include_str!("fn_vectors/0078cde0_order.vec"), "0x0078cde0");
+    let mut p = player();
+    let indexed = |c: &Case| {
+        let stack = &c.inputs[STACK];
+        stack[0] == 3 && double(stack, 8) as i32 & natives::RETURN_INDEXED_ARRAY != 0
+    };
+    let pointers = |c: &Case| [word(&c.outputs[2], 0), word(&c.outputs[2], 4)];
+    // With RETURNINDEXEDARRAY the array keeps the element pointers it came with.
+    let untouched = pointers(v.cases.iter().find(|c| indexed(c)).expect("an indexed row"));
+    assert_ne!(untouched[0], untouched[1]);
+    let mut returned_this = None;
+    let mut seen = [0; 2];
+    for c in &v.cases {
+        let stack = &c.inputs[STACK];
+        let second = match stack[0] {
+            3 => Value::Number(double(stack, 8)),
+            5 => {
+                let each: Vec<f64> = (0..3).map(|i| double(&c.inputs[V0 + i], 8)).collect();
+                number_array(&p, &each)
+            }
+            t => panic!("case {}: options of type {t}", c.index),
+        };
+        let first = p.new_array(["0", "1", "2"].iter().map(|n| Value::Str((*n).into())).collect());
+        let elements = [number_array(&p, &[2.0, 2.0, 2.0]), number_array(&p, &[1.0, 1.0, 1.0])];
+        let this = p.new_array(elements.to_vec());
+        let answer = natives::array_sort_on(&mut p, &this, &[first, second]).expect("sortOn");
+
+        let unique = stack[0] == 3 && double(stack, 8) as i32 & natives::UNIQUE_SORT != 0;
+        assert_eq!(calls(c, 0, &[28 + 12]).len(), 1 + usize::from(unique), "case {}: comparisons", c.index);
+        let swapped = [untouched[1], untouched[0]];
+        let expected = if indexed(c) { untouched } else { swapped };
+        assert_eq!(pointers(c), expected, "case {}: the exe's array", c.index);
+        let port = items(&this);
+        let order = if indexed(c) { [0, 1] } else { [1, 0] };
+        assert!(order.iter().zip(&port).all(|(from, item)| same_object(item, &elements[*from])), "case {}: the port's array", c.index);
+
+        let result = &c.outputs[1];
+        assert_eq!(result[0], 5, "case {}: an array answers", c.index);
+        let exe_this = *returned_this.get_or_insert(word(result, 4)) == word(result, 4);
+        assert_eq!(exe_this, !indexed(c), "case {}", c.index);
+        assert_eq!(same_object(&answer, &this), exe_this, "case {}: {answer:?}", c.index);
+        let answered = items(&answer);
+        assert!(
+            answered.len() == 2 && same_object(&answered[0], &elements[1]) && same_object(&answered[1], &elements[0]),
+            "case {}: the answer is sorted",
+            c.index
+        );
+        seen[usize::from(indexed(c))] += 1;
+    }
+    assert!(seen.iter().all(|n| *n > 0), "written back and left alone both occur: {seen:?}");
+}
+
 /// The comparison with the exe's own member lookup and number compare.
 #[test]
 fn fn_0078bba0_compares_field_by_field() {
