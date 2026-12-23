@@ -155,27 +155,79 @@ fn fn_007369e0_connect() {
 #[test]
 fn fn_007369e0_self_connect_again() {
     let v = load(FN_7369E0_SELF, "0x007369e0", 45);
-    let (mut listed, mut full) = (0, 0);
     for c in &v.cases {
         // Inputs: node, slot, vt. Outputs: node, slot, calls.
         let slot = word(&c.inputs[0], 0x0C);
         let mut node = header(&c.inputs[0]);
-        let had_room = node.output_count() < 4 || node.outputs.contains(&slot);
-        match node.connect(slot, Replaced::Itself) {
-            Ok(gone) => {
-                assert!(had_room, "case {}", c.index);
-                same_header("node", c.index, &node, &c.outputs[0]);
-                assert_eq!(calls(&v, c, 2).len(), usize::from(gone), "case {}: the delete slot's calls", c.index);
-                listed += 1;
-            }
-            // A full list that does not hold the slot: the exe writes over its count byte, the port refuses.
-            Err(_) => {
-                assert!(!had_room, "case {}", c.index);
-                full += 1;
-            }
+        let gone = node.connect(slot, Replaced::Itself).expect("the slot's own entry makes room");
+        same_header("node", c.index, &node, &c.outputs[0]);
+        assert_eq!(calls(&v, c, 2).len(), usize::from(gone), "case {}: the delete slot's calls", c.index);
+    }
+}
+
+const FN_736E60: &str = include_str!("fn_vectors/00736e60.vec");
+const FN_735DB0: &str = include_str!("fn_vectors/00735db0.vec");
+
+/// `0x736E60`: a composite's evaluated mark clears after that of the node inside it; without one nothing changes.
+#[test]
+fn fn_00736e60_reset_evaluated_through() {
+    let v = load(FN_736E60, "0x00736e60", 25);
+    let (mut with, mut without) = (0, 0);
+    for c in &v.cases {
+        // Inputs: node, child, vt. Outputs: node, calls.
+        let mut node = header_short(&c.inputs[0]);
+        let has_child = word(&c.inputs[0], 0x28) != 0;
+        let mut reset = 0;
+        node.reset_evaluated_through(has_child.then_some(|| reset += 1));
+        assert_eq!(node.byte_1c, c.outputs[0][0x1C], "case {}: byte +0x1C", c.index);
+        assert_eq!(calls(&v, c, 1).len(), reset, "case {}: the node inside is reset", c.index);
+        only_written(c.index, &c.inputs[0], &c.outputs[0], std::slice::from_ref(&(0x1C..0x1D)));
+        if has_child {
+            with += 1;
+        } else {
+            without += 1;
         }
     }
-    assert!(listed > 0, "{listed} {full}");
+    assert!(with > 0 && without > 0);
+}
+
+/// `0x735DB0`: the pass marks clear.
+#[test]
+fn fn_00735db0_clear_pass_marks() {
+    let v = load(FN_735DB0, "0x00735db0", 26);
+    for c in &v.cases {
+        let mut node = header_short(&c.inputs[0]);
+        node.clear_pass_marks();
+        assert_eq!(node.byte_1c, c.outputs[0][0x1C], "case {}: byte +0x1C", c.index);
+        only_written(c.index, &c.inputs[0], &c.outputs[0], std::slice::from_ref(&(0x1C..0x1D)));
+    }
+}
+
+/// Both composites over two passes: the node inside is evaluated once per pass, and again after the graph's reset walk.
+#[test]
+fn composites_sample_again_after_the_reset_walk() {
+    let reference = [BonePose { translation: [0.0; 4], rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 4] }];
+    let context = SamplerReference { bone_hashes: &[7], pose: &reference };
+    let samples = std::cell::Cell::new(0);
+    let sample = |_: u32, _: f32| {
+        samples.set(samples.get() + 1);
+        Ok(Vec::new())
+    };
+    let mut emote = emote(5, 1, clip_sampler(2.0));
+    let mut tree = aim_tree(0);
+    let mut taken = Vec::new();
+    for reset in [false, false, true] {
+        if reset {
+            emote.reset_evaluated();
+            tree.reset_evaluated();
+        }
+        samples.set(0);
+        emote.evaluate(Some(&context), sample).expect("evaluates");
+        let by_emote = samples.replace(0);
+        tree.evaluate(&context, sample).expect("evaluates");
+        taken.push((by_emote, samples.get()));
+    }
+    assert_eq!(taken, [(1, 3), (0, 0), (1, 3)]);
 }
 
 /// `0x736A80` advance: the inputs first, each once per pass, then the node, then the mark.
