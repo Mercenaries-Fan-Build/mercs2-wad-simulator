@@ -1,0 +1,32 @@
+# 0x8413C0: set the game's attributes. eax = the object, edi = the accept type, eight stack words, ret 0x20. al = 0 when
+# inner +0x38 is 0 (no real object). Else, when the object 0x96DAC0 answers (`[0x00E74EC0]`) gives non-zero from its virtual
+# +0x40, 0x844DF0 (edi, the eight words). al = 1 either way.
+# Branches: the virtual answers 1 (this file); 0 is 008413c0_no.yaml.
+function: 0x008413C0
+name: fn_008413c0
+convention: stdcall
+pops: 32
+fpu_cw: 0x027F
+stubs:
+  - {name: present, convention: thiscall, args: [{name: self}], returns: 1}
+  - {name: set, convention: stdcall, at: 0x00844DF0, args: [{name: type, reg: edi}, {name: a}, {name: b}, {name: c}, {name: d}, {name: e}, {name: f}, {name: g}, {name: i}], returns: 0}
+args:
+  - {name: self, kind: ptr, to: obj, reg: eax}
+  - {name: type, kind: int, reg: edi, default: 0x0E0E0E0E}
+  - {name: w1, kind: int, default: 1}
+  - {name: w2, kind: int, default: 2}
+  - {name: w3, kind: int, default: 3}
+  - {name: w4, kind: int, default: 4}
+  - {name: w5, kind: int, default: 5}
+  - {name: w6, kind: int, default: 6}
+  - {name: w7, kind: int, default: 7}
+  - {name: w8, kind: int, default: 8}
+  - {name: obj, kind: heap, size: 0x40, fill: 0x00, fields: [{name: inner, offset: 0x3C, kind: int, default: 0x017D2000}]}
+  - {name: inner, kind: global, address: 0x017D2000, size: 0x40}
+  - {name: sdk, kind: global, address: 0x00E74EC0, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x017D0C00}]}
+  - {name: sobj, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x017D1000}]}
+  - {name: vt, kind: global, address: 0x017D1000, size: 0x90, fields: [{name: s, offset: 0x40, kind: stub, to: present}]}
+capture: [eax, calls]
+cases:
+  - {}
+  - {type: 0, w1: 0xFFFFFFFF, w8: 0x80000000}
