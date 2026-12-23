@@ -586,7 +586,15 @@ fn table_from(b: &[u8], shift: usize) -> NetStateTable {
         slots: (0..CHANNELS)
             .map(|k| {
                 let o = 0x20 + 0x18 * k;
-                ChannelSlot { key: w(o + 4), id: h(o + 8), flags: h(o + 0xA), flags_12: h(o + 0x12), flags_14: b[at(o + 0x14)] }
+                ChannelSlot {
+                    key: w(o + 4),
+                    id: h(o + 8),
+                    flags: h(o + 0xA),
+                    incoming_key: w(o + 0xC),
+                    incoming_id: h(o + 0x10),
+                    flags_12: h(o + 0x12),
+                    flags_14: b[at(o + 0x14)],
+                }
             })
             .collect(),
         block: b[at(0x54B0)..at(0x54B0) + 0x80].to_vec(),
@@ -816,6 +824,8 @@ fn fn_006c7390_claim_slot() {
                     key: word(b, 4),
                     id: u16::from_le_bytes([b[8], b[9]]),
                     flags: u16::from_le_bytes([b[0xA], b[0xB]]),
+                    incoming_key: word(b, 0xC),
+                    incoming_id: u16::from_le_bytes([b[0x10], b[0x11]]),
                     flags_12: u16::from_le_bytes([b[0x12], b[0x13]]),
                     flags_14: b[0x14],
                 };
@@ -993,7 +1003,9 @@ fn queue_from(b: &[u8], shift: usize) -> EventQueue {
                 let o = ENTRIES_AT + ENTRY_BYTES * i;
                 EventEntry {
                     payload: b[at(o + 4)..at(o + 4) + PAYLOAD_BYTES].try_into().unwrap_or([0; PAYLOAD_BYTES]),
+                    incoming_head: b.get(at(o + 0x44)..at(o + 0x80)).and_then(|h| h.try_into().ok()).unwrap_or([0; 0x3C]),
                     flags_80: b.get(at(o + 0x80)).copied().unwrap_or(0),
+                    incoming_tail: b.get(at(o + 0x81)..at(o + 0x84)).and_then(|t| t.try_into().ok()).unwrap_or([0; 3]),
                     flags_84: b.get(at(o + 0x84)).copied().unwrap_or(0),
                 }
             })
