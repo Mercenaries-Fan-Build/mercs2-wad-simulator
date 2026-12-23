@@ -1,0 +1,363 @@
+//! Network-manager methods against the exe's own bytes (`tests/fn_vectors/<va>[_variant].yaml` -> `.vec`, written by
+//! `mercs2_probe fn-vectors`): each test feeds a row's inputs to the port's own item and compares every captured output and
+//! every call the exe made into its recording stubs.
+
+mod support {
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    pub const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    pub fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    /// Every case of the file returned, and there are `rows` of them.
+    pub fn all_returned(v: &Vectors, rows: usize) -> &[Case] {
+        assert!(v.cases.iter().all(|c| c.end == End::Returned), "a row did not return");
+        assert_eq!(v.cases.len(), rows, "rows of the vectors file");
+        &v.cases
+    }
+
+    /// The position of the argument `name` in the vectors file's `# args:` line.
+    pub fn arg(v: &Vectors, name: &str) -> usize {
+        let args = v.header("args").expect("args header");
+        args.split(',').position(|a| a.split(':').next() == Some(name)).expect("argument is in the spec")
+    }
+
+    pub fn input<'a>(v: &Vectors, c: &'a Case, name: &str) -> &'a [u8] {
+        &c.inputs[arg(v, name)]
+    }
+
+    pub fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// The first word of argument `name`; 0 for a null pointer (an argument with no bytes).
+    pub fn value(v: &Vectors, c: &Case, name: &str) -> u32 {
+        let b = input(v, c, name);
+        match b.len() {
+            0 => 0,
+            1 => u32::from(b[0]),
+            _ => word(b, 0),
+        }
+    }
+
+    /// One call a recording stub saw.
+    pub struct Call {
+        pub words: Vec<u32>,
+        pub bytes: Vec<Vec<u8>>,
+    }
+
+    /// Decode a `calls` output by the header's `# stub:` lines (each argument a word, followed by its recorded bytes): the
+    /// calls in order, each with the address its stub stands at.
+    pub fn calls(v: &Vectors, out: &[u8]) -> Vec<(u32, Call)> {
+        let stubs: Vec<(u32, Vec<usize>)> = v
+            .header
+            .iter()
+            .filter(|(k, _)| k == "stub")
+            .map(|(_, line)| {
+                let at = line.split_whitespace().find_map(|w| w.strip_prefix("at=0x")).expect("stub address");
+                let at = u32::from_str_radix(at, 16).expect("hex address");
+                let args = line.split_whitespace().find_map(|w| w.strip_prefix("args=")).unwrap_or("");
+                let layout = args
+                    .split(',')
+                    .filter(|a| !a.is_empty())
+                    .map(|a| match a.split_once(':').expect("name:layout").1 {
+                        "word" => 0,
+                        n => n.parse().expect("a byte count"),
+                    })
+                    .collect();
+                (at, layout)
+            })
+            .collect();
+        let n = word(out, 0) as usize;
+        // a call takes at least its stub index and return address, so the output's length bounds the count
+        assert!(n <= (out.len() - 4) / 8, "a calls output of {} bytes cannot hold {n} calls", out.len());
+        let mut at = 4;
+        let mut list = Vec::with_capacity(n);
+        for _ in 0..n {
+            let stub = word(out, at);
+            at += 8;
+            let (target, layout) = &stubs[stub as usize];
+            let (mut words, mut bytes) = (Vec::new(), Vec::new());
+            for &len in layout {
+                words.push(word(out, at));
+                at += 4;
+                bytes.push(out[at..at + len].to_vec());
+                at += len;
+            }
+            list.push((*target, Call { words, bytes }));
+        }
+        assert_eq!(at, out.len(), "the calls output is decoded to its end");
+        list
+    }
+}
+
+use mercs2_formats::fn_vectors::{Case, Vectors};
+use mercs2_net::session::{Connection, NetArg, NetHost, Session};
+use support::{Call, all_returned, calls, input, load, value, word};
+
+/// An argument a method passed, owned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Rec {
+    Word(u32),
+    Manager,
+    Transport,
+    Inner(u32),
+    Bytes(Vec<u8>),
+    Record(Vec<(u32, u8, u32)>),
+}
+
+impl From<&NetArg<'_>> for Rec {
+    fn from(a: &NetArg<'_>) -> Rec {
+        match a {
+            NetArg::Word(w) => Rec::Word(*w),
+            NetArg::Manager => Rec::Manager,
+            NetArg::Transport => Rec::Transport,
+            NetArg::Inner(o) => Rec::Inner(*o),
+            NetArg::Bytes(b) => Rec::Bytes(b.to_vec()),
+            NetArg::Record(r) => Rec::Record(r.to_vec()),
+        }
+    }
+}
+
+/// The game as a case gives it: the globals the method loads, what each callee answers, and what it was asked.
+#[derive(Default)]
+struct Host {
+    loads: Vec<(u32, u32)>,
+    answers: Vec<(u32, u32)>,
+    calls: Vec<(u32, Vec<Rec>)>,
+    stores: Vec<(u32, u32)>,
+}
+
+impl NetHost for Host {
+    fn load(&mut self, addr: u32, size: u8) -> u32 {
+        let v = self.loads.iter().find(|(a, _)| *a == addr).unwrap_or_else(|| panic!("the method loaded {addr:#x}, which the case does not give")).1;
+        if size == 1 { v & 0xFF } else { v }
+    }
+    fn store(&mut self, addr: u32, value: u32) {
+        self.stores.push((addr, value));
+    }
+    fn call(&mut self, target: u32, args: &[NetArg]) -> u32 {
+        self.calls.push((target, args.iter().map(Rec::from).collect()));
+        self.answers.iter().find(|(t, _)| *t == target).map_or(0, |(_, v)| *v)
+    }
+}
+
+/// What an argument that is not a plain word has to equal in the exe's call.
+#[derive(Default)]
+struct Bases {
+    manager: u32,
+    transport: u32,
+    inner: u32,
+}
+
+/// The port's calls against the exe's, in order: the same target, argument count and arguments. `low_byte` names the
+/// arguments `(target, index)` of which the callee reads the low byte only: the exe leaves a pointer's upper bytes there.
+fn same_calls(case: u32, exe: &[(u32, Call)], mine: &[(u32, Vec<Rec>)], b: &Bases, low_byte: &[(u32, usize)]) {
+    let targets: Vec<u32> = exe.iter().map(|c| c.0).collect();
+    let ported: Vec<u32> = mine.iter().map(|c| c.0).collect();
+    assert_eq!(ported, targets, "case {case}: the calls, in order");
+    for ((target, e), (_, args)) in exe.iter().zip(mine) {
+        assert_eq!(args.len(), e.words.len(), "case {case}: {target:#x} argument count");
+        for (i, a) in args.iter().enumerate() {
+            let (w, bytes) = (e.words[i], &e.bytes[i]);
+            match a {
+                Rec::Word(v) if low_byte.contains(&(*target, i)) => assert_eq!(*v, w & 0xFF, "case {case}: {target:#x} argument {i} low byte"),
+                Rec::Word(v) => assert_eq!(*v, w, "case {case}: {target:#x} argument {i}"),
+                Rec::Manager => assert_eq!(w, b.manager, "case {case}: {target:#x} argument {i} the manager"),
+                Rec::Transport => assert_eq!(w, b.transport, "case {case}: {target:#x} argument {i} the transport"),
+                Rec::Inner(o) => assert_eq!(w, b.inner + o, "case {case}: {target:#x} argument {i} the inner object + {o:#x}"),
+                // a buffer the callee reads whole
+                Rec::Bytes(v) if v.len() == bytes.len() && !v.is_empty() => assert_eq!(v, bytes, "case {case}: {target:#x} argument {i} buffer"),
+                Rec::Bytes(v) => {
+                    assert!(v.len() < bytes.len(), "case {case}: {target:#x} argument {i} is longer than the stub recorded");
+                    assert_eq!(&bytes[..v.len()], &v[..], "case {case}: {target:#x} argument {i} string");
+                    assert_eq!(bytes[v.len()], 0, "case {case}: {target:#x} argument {i} NUL");
+                }
+                Rec::Record(_) => panic!("case {case}: no method here passes a record"),
+            }
+        }
+    }
+}
+
+/// The transport of a case (`trn` with its up flag at `+9` and the object at `+0x3C`, `stt`, with its state at `+0x24`):
+/// absent when the pointer is null. Returns the transport and inner addresses the exe had.
+fn connect(v: &Vectors, c: &Case, s: &mut Session, pointer: u32) -> (u32, u32) {
+    if pointer == 0 {
+        return (0, 0);
+    }
+    let trn = input(v, c, "trn");
+    s.connection = Some(Connection { mode: value(v, c, "g_mode"), up: trn[9] != 0, state: word(input(v, c, "stt"), 0x24) });
+    (pointer, word(trn, 0x3C))
+}
+
+/// `strncpy` of `0x3F` bytes: the bytes up to the NUL, then zeros.
+fn strncpy_3f(source: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; 0x3F];
+    for (slot, byte) in out.iter_mut().zip(source.iter().take_while(|b| **b != 0)) {
+        *slot = *byte;
+    }
+    out
+}
+
+/// `0x6C98B0` over one vectors file whose strncpy import is a recording stub (the stub's calls are the exe's two copies,
+/// checked here and taken out before the port's calls are compared). Returns what the rows reached.
+fn host_game_rows(text: &str, rows: usize, answers: &[(u32, u32)]) -> (u32, u32, u32, u32) {
+    const MANAGER: u32 = 0x014C_F228;
+    let v = load(text, "0x006c98b0");
+    let (mut idle, mut connected, mut alone, mut shut) = (0, 0, 0, 0);
+    for c in all_returned(&v, rows) {
+        let record: &[u8; 0xCC] = input(&v, c, "rec").try_into().expect("a 0xCC-byte record");
+        let mut s = Session::new();
+        let manager_bytes = input(&v, c, "g_m");
+        s.enabled = manager_bytes[0] != 0;
+        s.lobby.field_164 = word(manager_bytes, 0xC);
+        s.lobby.record_78.copy_from_slice(input(&v, c, "g_78"));
+        s.lobby.block_d9c8.copy_from_slice(input(&v, c, "g_blk"));
+        let pointer = value(&v, c, "g_tr");
+        let (transport, inner) = connect(&v, c, &mut s, pointer);
+        let game = value(&v, c, "g_gp");
+        let rec = input(&v, c, "g_rec");
+        let holder = value(&v, c, "g_hl");
+        // the spec of the file without an object leaves the holder's `+0x24` zero; `obj` and `vtb` are the other files'
+        let object = word(input(&v, c, "hl"), 0x24);
+        let vtable = word(input(&v, c, "obj"), 0);
+        let function = word(input(&v, c, "vtb"), 0x28);
+        let mut host = Host {
+            loads: vec![
+                (0xDFBD74, value(&v, c, "g_net")),
+                (0x17C0BC8, value(&v, c, "g_mode")),
+                (0x17C_0DE8, value(&v, c, "g_de8")),
+                (0xDF_67F4, value(&v, c, "g_7f4")),
+                (0xDF_C365, value(&v, c, "g_c365")),
+                (0x117_6054, game),
+                (game + 0x28, word(rec, 0)),
+                (game + 0x2C, word(rec, 4)),
+                (game + 0x30, word(rec, 8)),
+                (game + 0x61, u32::from(rec[0x39])),
+                (game + 0xB5, u32::from(rec[0x8D])),
+                (0x117_6184, holder),
+                (holder + 0x24, object),
+                (object, vtable),
+                (vtable.wrapping_add(0x28), function),
+            ],
+            ..Host::default()
+        };
+        let exe = calls(&v, &c.outputs[4]);
+        let mut copies = Vec::new();
+        // `answers` are the spec's stubs' `returns`, the same for every row of a file
+        host.answers.extend_from_slice(answers);
+        // the strncpy recorder stands where the import `[0xB052EC]` points
+        let strncpy = value(&v, c, "g_sn");
+        let exe: Vec<(u32, Call)> = exe
+            .into_iter()
+            .filter_map(|(t, call)| {
+                if t == strncpy {
+                    copies.push(call);
+                    None
+                } else {
+                    Some((t, call))
+                }
+            })
+            .collect();
+        s.host_game(&mut host, record);
+        same_calls(c.index, &exe, &host.calls, &Bases { manager: MANAGER, transport, inner }, &[(0x841370, 6), (0x841370, 7)]);
+        let block = s.lobby.block_d9c8;
+        if copies.is_empty() {
+            assert_eq!(block[..], c.outputs[1][..], "case {}: the block", c.index);
+        } else {
+            connected += 1;
+            assert_eq!(copies.len(), 2, "case {}: two copies", c.index);
+            for (copy, (at, from)) in copies.iter().zip([(0usize, 0x40usize), (0x40, 0x80)]) {
+                assert_eq!((copy.words[0], copy.words[2]), (MANAGER + 0xD9C8 + at as u32, 0x3F), "case {}: copy to +{at:#x}", c.index);
+                assert_eq!(copy.bytes[1][..], record[from..from + 0x3F], "case {}: copy from the record", c.index);
+                assert_eq!(block[at..at + 0x3F], strncpy_3f(&record[from..])[..], "case {}: the string at +{at:#x}", c.index);
+                // the byte after the copy is not written
+                assert_eq!(block[at + 0x3F], c.outputs[1][at + 0x3F], "case {}: +{:#x}", c.index, at + 0x3F);
+            }
+            assert_eq!(block[0x80..], c.outputs[1][0x80..], "case {}: the block's words", c.index);
+        }
+        assert_eq!(s.lobby.record_78[..], c.outputs[0][..], "case {}: +0x78", c.index);
+        assert_eq!(s.lobby.field_164.to_le_bytes()[..], c.outputs[2][0xC..0x10], "case {}: +0x164", c.index);
+        let mut result = input(&v, c, "g_res").to_vec();
+        for (addr, val) in &host.stores {
+            assert_eq!(*addr, 0x117_5FE4, "case {}: a store", c.index);
+            result = val.to_le_bytes().to_vec();
+        }
+        assert_eq!(result, c.outputs[3], "case {}: [0x1175FE4]", c.index);
+        if host.calls.is_empty() {
+            idle += 1;
+        }
+        if host.calls.iter().any(|x| x.0 == 0x4B8A90) {
+            alone += 1;
+        }
+        if host.calls.iter().any(|x| x.0 == 0x6CCB00) {
+            shut += 1;
+        }
+    }
+    (idle, connected, alone, shut)
+}
+
+/// `0x6C98B0`, the box and `0x6CCB00` answering 0.
+#[test]
+fn fn_006c98b0_host_game() {
+    let (idle, connected, _, shut) = host_game_rows(include_str!("fn_vectors/006c98b0.vec"), 113, &[(0x841370, 1)]);
+    assert!(idle > 0 && connected > 0 && shut > 0, "branches {idle} {connected} {shut}");
+}
+
+/// `0x6C98B0`, the box and `0x6CCB00` answering 1: the result store, the virtual call and `0x4B8A90` after the shutdown.
+#[test]
+fn fn_006c98b0_ask_host_game() {
+    let answers = [(0x841370, 1), (0x615680, 1), (0x6CCB00, 1)];
+    let (_, connected, alone, shut) = host_game_rows(include_str!("fn_vectors/006c98b0_ask.vec"), 92, &answers);
+    assert!(connected > 0 && alone > 0 && shut > 0, "branches {connected} {alone} {shut}");
+}
+
+/// `0x6C98B0` with no object at `[[0x1176184]+0x24]`.
+#[test]
+fn fn_006c98b0_nil_host_game() {
+    let (_, connected, alone, shut) = host_game_rows(include_str!("fn_vectors/006c98b0_nil.vec"), 104, &[(0x841370, 1)]);
+    // most rows have no object (the generated cases also fill the word at `+0x24` with other values)
+    assert!(connected > 0 && alone > shut, "branches {connected} {alone} {shut}");
+}
+
+/// `0x6C98B0`'s two `strncpy` copies run in the exe: the whole block of a manager on the heap.
+#[test]
+fn fn_006c98b0_copy_block() {
+    let v = load(include_str!("fn_vectors/006c98b0_copy.vec"), "0x006c98b0");
+    for c in all_returned(&v, 2) {
+        let record: &[u8; 0xCC] = input(&v, c, "rec").try_into().expect("a 0xCC-byte record");
+        let manager = input(&v, c, "mgr");
+        let mut s = Session::new();
+        s.lobby.record_78.copy_from_slice(&manager[0x78..0x144]);
+        s.lobby.block_d9c8.copy_from_slice(&manager[0xD9C8..0xDA60]);
+        s.connection = Some(Connection { mode: 1, up: true, state: 2 });
+        let game = value(&v, c, "g_gp");
+        let rec = input(&v, c, "game");
+        let mut host = Host {
+            loads: vec![
+                (0xDFBD74, 1),
+                (0x17C0BC8, 1),
+                (0x17C_0DE8, 0),
+                (0xDF_67F4, 0),
+                (0xDF_C365, u32::from(c.outputs[0][0xDA50])),
+                (0x117_6054, game),
+                (game + 0x28, word(rec, 0x28)),
+                (game + 0x2C, word(rec, 0x2C)),
+                (game + 0x30, word(rec, 0x30)),
+                (game + 0x61, u32::from(rec[0x61])),
+                (game + 0xB5, u32::from(rec[0xB5])),
+            ],
+            ..Host::default()
+        };
+        s.host_game(&mut host, record);
+        assert_eq!(s.lobby.block_d9c8[..], c.outputs[0][0xD9C8..0xDA60], "case {}: the block", c.index);
+        assert_eq!(s.lobby.record_78[..], c.outputs[0][0x78..0x144], "case {}: +0x78", c.index);
+        assert_eq!(s.lobby.field_164.to_le_bytes()[..], c.outputs[0][0x164..0x168], "case {}: +0x164", c.index);
+    }
+}
