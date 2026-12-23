@@ -1,0 +1,49 @@
+# 0x004A5DC0: the separating-axis test of two oriented boxes (called only by 0x4A66F0 / 0x4A68F0, 0x4A6807 / 0x4A6A72).
+# Registers: edi = box A (min +0x0, max +0xC), the light's node+0x94; eax = box B, the drawn thing's. Stack, cdecl:
+# [ebp+8] = A's matrix (node+0x40), [ebp+0xC] = B's matrix. Returns AL: 1 the boxes meet, 0 an axis separates them.
+# Callees run as they are: 0x835E80 (copies a matrix; here the identity at 0xDFCBD0), D3DXMatrixMultiply (0x96BC94),
+# 0x4017A0 (rigid inverse, with D3DXVec3TransformNormal). Constants: 0.5 [0xBBB99C], 1.0 [0xB9B664], the abs mask
+# [0xBEAB80].
+# fpu_cw 0x007F: the worker's (its callers, 004a66f0.yaml). The test's own arithmetic is SSE.
+# Branches: each of the 15 `comiss; ja 0x4A6039` exits and the fall-through to 1. The test asserts that the rows reach
+# every one of them (the port names the first separating axis).
+function: 0x004a5dc0
+name: fn_004a5dc0
+convention: cdecl
+fpu_cw: 0x007F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+args:
+  - name: ma
+    kind: in
+    size: 64
+    fields: &matrix [{name: m0, offset: 0, kind: f32, default: 1.0, min: -1, max: 1}, {name: m1, offset: 4, kind: f32, default: 0.0, min: -1, max: 1}, {name: m2, offset: 8, kind: f32, default: 0.0, min: -1, max: 1}, {name: m3, offset: 12, kind: f32, default: 0.0, min: 0, max: 0}, {name: m4, offset: 16, kind: f32, default: 0.0, min: -1, max: 1}, {name: m5, offset: 20, kind: f32, default: 1.0, min: -1, max: 1}, {name: m6, offset: 24, kind: f32, default: 0.0, min: -1, max: 1}, {name: m7, offset: 28, kind: f32, default: 0.0, min: 0, max: 0}, {name: m8, offset: 32, kind: f32, default: 0.0, min: -1, max: 1}, {name: m9, offset: 36, kind: f32, default: 0.0, min: -1, max: 1}, {name: m10, offset: 40, kind: f32, default: 1.0, min: -1, max: 1}, {name: m11, offset: 44, kind: f32, default: 0.0, min: 0, max: 0}, {name: m12, offset: 48, kind: f32, default: 0.0, min: -5, max: 5}, {name: m13, offset: 52, kind: f32, default: 0.0, min: -5, max: 5}, {name: m14, offset: 56, kind: f32, default: 0.0, min: -5, max: 5}, {name: m15, offset: 60, kind: f32, default: 1.0, min: 1, max: 1}]
+  - name: mb
+    kind: in
+    size: 64
+    fields: *matrix
+  - name: a
+    kind: in
+    size: 24
+    reg: edi
+    fields: &box [{name: x0, offset: 0, kind: f32, default: -1.0, min: -3, max: 0}, {name: y0, offset: 4, kind: f32, default: -1.0, min: -3, max: 0}, {name: z0, offset: 8, kind: f32, default: -1.0, min: -3, max: 0}, {name: x1, offset: 12, kind: f32, default: 1.0, min: 0, max: 3}, {name: y1, offset: 16, kind: f32, default: 1.0, min: 0, max: 3}, {name: z1, offset: 20, kind: f32, default: 1.0, min: 0, max: 3}]
+  - name: b
+    kind: in
+    size: 24
+    reg: eax
+    fields: *box
+capture: [eax]
+cases:
+  # the same box twice: meets
+  - {}
+  # touching on x (centre distance 2.0 = reach): meets; one ulp further: separated
+  - {mb: {m12: 2.0}}
+  - {mb: {m12: 2.0000002}}
+  - {mb: {m13: 2.0000002}}
+  - {mb: {m14: -2.0000002}}
+  # NaN and infinity in a translation and in an extent
+  - {mb: {m12: .nan}}
+  - {mb: {m12: .inf}}
+  - {mb: {m0: .nan, m12: 100.0}}
+  - {b: {x1: .inf}, mb: {m12: 100.0}}
+generate: {seed: 11, count: 1200, edges: false}
