@@ -1,0 +1,40 @@
+name: "hkpEntity::removeEntityListener, 0x8DDEB0 (slot 0x244F9F4): write 0 over the listener's slot in the +0xCC block's second array"
+function: 0x008ddeb0
+convention: thiscall
+pops: 4
+# fpu_cw 0x027F: integer code only.
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+# Reads (PROVEN, the mid-mission dump: 0x8DDEB0 jmp [0x244F9F4] -> 0x4F8443 cmp [esi+0xCC],0 -> 0x8DDEBA..0x8DDF5B):
+# ecx = the entity, [ecx+0xCC] = the block, [esp+4] = the listener. A null block is allocated as in 0x8DDDD0 (a null one
+# would then write to data[-1] of a null array, so no row passes it: the game removes only what it added). count = u16
+# [blk+0xC]; slots are scanned from 0 for the listener; found: data[i] = 0; else data[-1] = 0, the word before the array
+# (the array is 4 bytes into its buffer so that word is inside it).
+# Branches: found at 0 / in the middle / at the last slot, twice present (the first only), absent, count 0.
+args:
+  - {name: this, kind: this, size: 0xD0, fields: [{name: blk, offset: 0xCC, kind: ptr, to: blk}]}
+  - {name: listener, kind: int, min: 1, max: 4, edges: bounded}
+  - {name: blk, kind: heap, size: 0x10, fields: [
+      {name: data, offset: 8, kind: ptr, to: arr, at: 4},
+      {name: count, offset: 0xC, kind: u16, min: 0, max: 8, edges: bounded},
+      {name: cap, offset: 0xE, kind: u16, min: 0x8008, max: 0x8008}]}
+  - {name: arr, kind: heap, size: 0x24, fields: [
+      {name: before, offset: 0x00, kind: int, min: 7, max: 7},
+      {name: a0, offset: 0x04, kind: int, min: 0, max: 4, edges: bounded},
+      {name: a1, offset: 0x08, kind: int, min: 0, max: 4, edges: bounded},
+      {name: a2, offset: 0x0C, kind: int, min: 0, max: 4, edges: bounded},
+      {name: a3, offset: 0x10, kind: int, min: 0, max: 4, edges: bounded},
+      {name: a4, offset: 0x14, kind: int, min: 0, max: 4, edges: bounded},
+      {name: a5, offset: 0x18, kind: int, min: 0, max: 4, edges: bounded},
+      {name: a6, offset: 0x1C, kind: int, min: 0, max: 4, edges: bounded},
+      {name: a7, offset: 0x20, kind: int, min: 0, max: 4, edges: bounded}]}
+capture: ["out:this", "out:blk", "out:arr"]
+cases:
+  - {blk: {count: 0}, listener: 2}
+  - {blk: {count: 1}, listener: 3, arr: {a0: 3}}
+  - {blk: {count: 1}, listener: 3, arr: {a0: 4}}
+  - {blk: {count: 8}, listener: 4, arr: {a0: 1, a1: 2, a2: 3, a3: 4, a4: 1, a5: 2, a6: 3, a7: 4}}
+  - {blk: {count: 8}, listener: 1, arr: {a0: 0, a1: 2, a2: 3, a3: 4, a4: 1, a5: 2, a6: 3, a7: 1}}
+  - {blk: {count: 5}, listener: 3, arr: {a0: 1, a1: 2, a2: 4, a3: 4, a4: 3, a5: 9}}
+generate: {seed: 9, count: 60, edges: false}
