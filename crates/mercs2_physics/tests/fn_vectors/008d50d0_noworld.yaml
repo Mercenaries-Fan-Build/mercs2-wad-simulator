@@ -1,0 +1,17 @@
+# FUN_008D50D0 for an entity in no world (+0x08 = 0): the jump at 0x8D50D8 to the direct call of 0x6B15E0. Beside
+# 008d50d0.yaml (an entity with a world). Port: `HavokWorld::set_motion_type`.
+function: 0x008d50d0
+name: fn_008d50d0_noworld
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+stubs:
+  - {name: queue, at: 0x008D6390, convention: thiscall, args: [{name: world}, {name: record, bytes: 12}], returns: 0}
+  - {name: apply, at: 0x006B15E0, convention: cdecl, args: [{name: entity}, {name: type}, {name: activation}, {name: mode}], returns: 0}
+args:
+  - {name: self, kind: this, size: 0x20, fields: [{name: world, offset: 8, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: type, kind: int, min: 4, max: 7, edges: bounded}
+  - {name: activation, kind: int, min: 0, max: 1, edges: bounded}
+  - {name: mode, kind: int, min: 0, max: 1, edges: bounded}
+capture: [calls]
+generate: {seed: 32, count: 20, edges: true}
