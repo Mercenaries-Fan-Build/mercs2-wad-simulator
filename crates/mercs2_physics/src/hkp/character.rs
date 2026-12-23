@@ -2368,7 +2368,7 @@ mod world_listeners_scenes {
         let mut phantom_passes = 0;
         for step in 0..600 {
             let x = 0.1 * step as f32;
-            // the blocks ahead, none for 12 m to 24 m
+            // the blocks ahead, none for blocks 12 to 23 (a hole from 23 m to 47 m)
             while 2.0 * HALF * (next as f32) < x + 8.0 {
                 if !(12..24).contains(&next) {
                     let e = block_at(&mut w, next);
