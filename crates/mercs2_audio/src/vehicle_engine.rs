@@ -6,6 +6,7 @@
 //! boat share the gear and rpm step (`FUN_00604F40`), the car and the tank the step of the wheels' springs
 //! (`FUN_00605840`); the helicopter has neither.
 
+use mercs2_core::d3dx::neg_zero_minus;
 use mercs2_core::math::libm_sse2_asin;
 use mercs2_core::random::Lcg;
 use mercs2_formats::vehicle_engines::EngineRecord;
@@ -256,9 +257,25 @@ pub struct BoatMotion {
     /// Slots `+0xD4`, `+0x138`: the action's `+0xF8` and `+0xFC`.
     pub throttle: f32,
     pub brake: f32,
-    /// Slots `+0x34`, `+0x38`: the body's speed along its forward and its side.
+    /// Slots `+0x34`, `+0x38`: the speed along the entity's forward and its side ([`owner_forward`], [`owner_side`]).
     pub forward: f32,
     pub side: f32,
+}
+
+/// The vehicle owners' slot `+0x54` (`0x4309D0`): the forward axis of the entity's rotation `[x, y, z, w]` (slot `+0x40`,
+/// `0x4303C0` -> `0x433C90`), by the rows of its matrix. Slot `+0x34` (`0x430950`) dots link 0's linear velocity with it.
+pub fn owner_forward([x, y, z, w]: [f32; 4]) -> [f32; 3] {
+    let s = 2.0 / (x * x + y * y + z * z + w * w);
+    let (zs, ws) = (z * s, w * s);
+    [x * zs + y * ws, y * zs - x * ws, z * zs + w * ws - 1.0]
+}
+
+/// The vehicle owners' slot `+0x58` (`0x430A80`): the side axis, `-0.0` (`0xBEAA2C`) less each word of the matrix's
+/// column. Slot `+0x38` (`0x430990`) dots link 0's linear velocity with it.
+pub fn owner_side([x, y, z, w]: [f32; 4]) -> [f32; 3] {
+    let s = 2.0 / (x * x + y * y + z * z + w * w);
+    let ws = w * s;
+    [x * s * x + w * ws - 1.0, y * s * x + z * ws, z * s * x - y * ws].map(neg_zero_minus)
 }
 
 /// The wheels a car's model reads at most (`0x605710`).
@@ -291,7 +308,7 @@ pub struct TankMotion {
     pub throttle: f32,
     pub turn: f32,
     pub speed_ratio: f32,
-    /// Slot `+0x34`: the body's speed along its forward.
+    /// Slot `+0x34`: the speed along the entity's forward ([`owner_forward`]).
     pub forward: f32,
     /// Slot `+0x50` (`0x4304A0`): link 0's body's angular velocity (`+0x1B0`).
     pub angular_velocity: [f32; 3],
@@ -309,7 +326,7 @@ pub struct TankMotion {
 pub struct HeliMotion {
     /// Slot `+0x64`: the action's `+0x3C`, the rotor's speed.
     pub rotor: f32,
-    /// Slot `+0x34`: the body's speed along its forward.
+    /// Slot `+0x34`: the speed along the entity's forward ([`owner_forward`]).
     pub forward: f32,
     /// The rotation `[x, y, z, w]` of its transform (`FUN_00665AF0`), `None` when that answers no.
     pub rotation: Option<[f32; 4]>,
