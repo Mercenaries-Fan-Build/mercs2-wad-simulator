@@ -70,18 +70,88 @@ fn fn_004a5dc0_box_separating_axis() {
     let v = load(include_str!("fn_vectors/004a5dc0.vec"), "0x004a5dc0", 1209);
     let mut seen = [0usize; 16];
     for c in &v.cases {
-        let oriented = |matrix: &[u8], corners: &[u8]| OrientedBox {
-            min: floats(corners, 0),
-            max: floats(corners, 12),
-            matrix: floats(matrix, 0),
-        };
-        let light = oriented(&c.inputs[0], &c.inputs[2]);
-        let drawn = oriented(&c.inputs[1], &c.inputs[3]);
-        let axis = box_separating_axis(&light, &drawn);
-        seen[axis.unwrap_or(15)] += 1;
-        assert_eq!(axis.is_none(), c.output_u32(0) & 0xFF != 0, "case {}: separating axis {:?}", c.index, axis);
+        seen[check_box(c).unwrap_or(15)] += 1;
     }
     assert!(seen.iter().all(|&n| n > 0), "every axis separates some row and some rows meet: {seen:?}");
+}
+
+/// One box row: the port's meet/apart answer against the exe's. Returns the axis the port names.
+fn check_box(c: &Case) -> Option<usize> {
+    let oriented = |matrix: &[u8], corners: &[u8]| OrientedBox {
+        min: floats(corners, 0),
+        max: floats(corners, 12),
+        matrix: floats(matrix, 0),
+    };
+    let light = oriented(&c.inputs[0], &c.inputs[2]);
+    let drawn = oriented(&c.inputs[1], &c.inputs[3]);
+    let axis = box_separating_axis(&light, &drawn);
+    assert_eq!(axis.is_none(), c.output_u32(0) & 0xFF != 0, "case {}: separating axis {:?}", c.index, axis);
+    axis
+}
+
+/// `0x004A5DC0` within two ulps of the boundary, on rows each of which answers differently for some other order of one
+/// of the additions. 82 rows.
+#[test]
+fn fn_004a5dc0_order_of_additions() {
+    let v = load(include_str!("fn_vectors/004a5dc0_order.vec"), "0x004a5dc0", 82);
+    let meeting = v.cases.iter().filter(|c| check_box(c).is_none()).count();
+    assert!(meeting > 0 && meeting < v.cases.len(), "both answers occur: {meeting} meet");
+}
+
+/// `0x00858150` within two ulps of the boundary, the same way for the sums of the radius scale and of the plane
+/// distance. 13 rows. The harness divides exactly where a processor's `rcpps` estimates, and the port takes the
+/// capture processor's estimate, which moves a transformed point by one ulp; these rows are ones on which both give
+/// the same answer. The same holds for the box rows of [`fn_00857a90_order_of_additions`].
+#[test]
+fn fn_00858150_order_of_additions() {
+    let v = load(include_str!("fn_vectors/00858150_order.vec"), "0x00858150", 13);
+    for c in &v.cases {
+        check_sphere_view(c);
+    }
+}
+
+/// One view-sphere row. Returns the view, the result and the mask the port leaves.
+fn check_sphere_view(c: &Case) -> (CullView, u32, u32) {
+    let view = cull_view(&c.inputs[0], 0);
+    let sphere = &c.inputs[2];
+    let mut mask = word(&c.inputs[3], 0);
+    let got = view_sphere_test(&view, &floats(&c.inputs[1], 0), floats(sphere, 0), f(sphere, 12), &mut mask);
+    assert_eq!(got, c.output_u32(0), "case {}", c.index);
+    assert_eq!(mask, word(&c.outputs[1], 0), "case {} mask", c.index);
+    (view, got, mask)
+}
+
+/// One view-box row. Returns the view, the result and the mask the port leaves.
+fn check_box_view(c: &Case) -> (CullView, bool, u32) {
+    let view = cull_view(&c.inputs[0], 0);
+    let corners = &c.inputs[2];
+    let mut mask = word(&c.inputs[3], 0);
+    let got = view_box_test(&view, &floats(&c.inputs[1], 0), floats(corners, 0), floats(corners, 12), &mut mask);
+    assert_eq!(got, c.output_u32(0) & 0xFF != 0, "case {}", c.index);
+    assert_eq!(mask, word(&c.outputs[1], 0), "case {} mask", c.index);
+    (view, got, mask)
+}
+
+/// `0x00857A90` / `0x00857C00` with one corner within two ulps of a plane, the same way for each corner's sum against a
+/// view plane and against an occluder's two planes. 88 rows.
+#[test]
+fn fn_00857a90_order_of_additions() {
+    let v = load(include_str!("fn_vectors/00857a90_order.vec"), "0x00857a90", 88);
+    for c in &v.cases {
+        check_box_view(c);
+    }
+}
+
+/// `0x004A68F0` whole with its one light's radius within two ulps of the sphere test's boundary, on an input where
+/// another order of the three squares' sum answers differently. 1 row.
+#[test]
+fn fn_004a68f0_whole_order_of_additions() {
+    let v = load(include_str!("fn_vectors/004a68f0_whole_order.vec"), "0x004a68f0", 1);
+    let mut reached = Reached::default();
+    for c in &v.cases {
+        let sphere = &c.inputs[33];
+        check_choice(c, Some((floats(sphere, 0), f(sphere, 12))), &mut reached);
+    }
 }
 
 /// The occluder bits of the masks of a file's rows: how many were cleared and how many of the tested ones stayed.
@@ -110,12 +180,7 @@ fn fn_00858150_view_sphere_test() {
     let mut results = [0usize; 3];
     let mut occluders = Occluders::default();
     for c in &v.cases {
-        let view = cull_view(&c.inputs[0], 0);
-        let sphere = &c.inputs[2];
-        let mut mask = word(&c.inputs[3], 0);
-        let got = view_sphere_test(&view, &floats(&c.inputs[1], 0), floats(sphere, 0), f(sphere, 12), &mut mask);
-        assert_eq!(got, c.output_u32(0), "case {}", c.index);
-        assert_eq!(mask, word(&c.outputs[1], 0), "case {} mask", c.index);
+        let (view, got, mask) = check_sphere_view(c);
         results[got as usize] += 1;
         occluders.count(&view, word(&c.inputs[3], 0), mask);
     }
@@ -130,12 +195,7 @@ fn fn_00857a90_view_box_test() {
     let mut outside = 0;
     let mut occluders = Occluders::default();
     for c in &v.cases {
-        let view = cull_view(&c.inputs[0], 0);
-        let corners = &c.inputs[2];
-        let mut mask = word(&c.inputs[3], 0);
-        let got = view_box_test(&view, &floats(&c.inputs[1], 0), floats(corners, 0), floats(corners, 12), &mut mask);
-        assert_eq!(got, c.output_u32(0) & 0xFF != 0, "case {}", c.index);
-        assert_eq!(mask, word(&c.outputs[1], 0), "case {} mask", c.index);
+        let (view, got, mask) = check_box_view(c);
         outside += usize::from(!got);
         occluders.count(&view, word(&c.inputs[3], 0), mask);
     }
@@ -214,32 +274,38 @@ fn fn_004a5d70_light_list_remove() {
 }
 
 /// `0x005280B0`: a whole object's row, kept in its word `+0x346`; the call it makes to the choice, the row it returns
-/// (AX) and the word it leaves. The choice itself is a stub that answers 1. 15 rows.
+/// (AX) and the word it leaves. The choice itself is a routine poked over `0x004A68F0` that answers the row's own
+/// value. 28 rows.
 #[test]
 fn fn_005280b0_object_light_row() {
-    let v = load(include_str!("fn_vectors/005280b0.vec"), "0x005280b0", 15);
+    let v = load(include_str!("fn_vectors/005280b0.vec"), "0x005280b0", 28);
     let (mut chosen, mut reused) = (0, 0);
+    let mut answers = std::collections::BTreeSet::new();
     for c in &v.cases {
         let object = word(&c.inputs[1], 0).wrapping_sub(0x300);
         let mut cached = half(&c.inputs[0], 0x346);
+        let answer = half(&c.inputs[3], 0);
         let mut asked = 0;
         let row = object_light_row(&mut cached, || {
             asked += 1;
-            1
+            answer
         });
         assert_eq!(c.output_u32(0) as u16, row, "case {}", c.index);
         assert_eq!(half(&c.outputs[2], 0x346), cached, "case {} word +0x346", c.index);
-        let made = calls(&c.outputs[1], 4, 1);
-        assert_eq!(made.len(), asked, "case {} choices made", c.index);
-        if let Some(k) = made.first() {
+        let made = &c.outputs[1];
+        assert_eq!(word(made, 4), asked, "case {} choices made", c.index);
+        if asked == 1 {
             let scene = word(&c.inputs[2], 0);
-            assert_eq!(k, &[scene + 0x430, object + 0x40, object + 0x94, object + 0x84], "case {} arguments", c.index);
+            let arguments = [word(made, 8), word(made, 12), word(made, 16), word(made, 20)];
+            assert_eq!(arguments, [scene + 0x430, object + 0x40, object + 0x94, object + 0x84], "case {}", c.index);
+            answers.insert(answer);
             chosen += 1;
         } else {
             reused += 1;
         }
     }
     assert!(chosen > 0 && reused > 0, "both branches: {chosen} chosen, {reused} reused");
+    assert!(answers.len() >= 4, "different rows were stored: {answers:?}");
 }
 
 /// The bytes of a packet, `+0x000..+0x2A4`. The exe copies 0x2B0 bytes; the last 12 are stack words no instruction of
