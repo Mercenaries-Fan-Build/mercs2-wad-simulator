@@ -213,6 +213,128 @@ pub fn material_blend_state(runtime: u16) -> MaterialBlend {
     MaterialBlend { op: BLEND_OP[u & 0xF], src, dest }
 }
 
+/// The exe's format table at `0x00DFD6D8` (46 rows of 20 bytes): a `D3DFORMAT` and its bits per
+/// pixel (the row's word at `+0x0C`).
+const FORMAT_BITS: [(u32, u32); 46] = [
+    (0x34, 8),   // A4L4
+    (0x1C, 8),   // A8
+    (0x32, 8),   // L8
+    (0x29, 8),   // P8
+    (0x1B, 8),   // R3G3B2
+    (0x19, 16),  // A1R5G5B5
+    (0x1A, 16),  // A4R4G4B4
+    (0x33, 16),  // A8L8
+    (0x28, 16),  // A8P8
+    (0x1D, 16),  // A8R3G3B2
+    (0x51, 16),  // L16
+    (0x17, 16),  // R5G6B5
+    (0x18, 16),  // X1R5G5B5
+    (0x1E, 16),  // X4R4G4B4
+    (0x14, 24),  // R8G8B8
+    (0x1F, 32),  // A2B10G10R10
+    (0x23, 32),  // A2R10G10B10
+    (0x20, 32),  // A8B8G8R8
+    (0x15, 32),  // A8R8G8B8
+    (0x22, 32),  // G16R16
+    (0x21, 32),  // X8B8G8R8
+    (0x16, 32),  // X8R8G8B8
+    (0x24, 64),  // A16B16G16R16
+    (0x75, 16),  // CxV8U8
+    (0x3C, 16),  // V8U8
+    (0x3F, 32),  // Q8W8V8U8
+    (0x40, 32),  // V16U16
+    (0x6E, 64),  // Q16W16V16U16
+    (0x3D, 16),  // L6V5U5
+    (0x43, 32),  // A2W10V10U10
+    (0x3E, 32),  // X8L8V8U8
+    (0x3154_5844, 4), // DXT1
+    (0x3254_5844, 8), // DXT2
+    (0x3354_5844, 8), // DXT3
+    (0x3454_5844, 8), // DXT4
+    (0x3554_5844, 8), // DXT5
+    (0x4247_5247, 16), // G8R8_G8B8
+    (0x4742_4752, 16), // R8G8_B8G8
+    (0x5956_5955, 16), // UYVY
+    (0x3259_5559, 16), // YUY2
+    (0x6F, 16),  // R16F
+    (0x70, 32),  // G16R16F
+    (0x71, 64),  // A16B16G16R16F
+    (0x72, 32),  // R32F
+    (0x73, 64),  // G32R32F
+    (0x74, 128), // A32B32G32R32F
+];
+
+/// `FUN_00750970` (its body continues at `0x00750989` through `0x004BC382`): the bytes of a mip
+/// chain of `levels` levels as the exe sizes it. Each level is `bits * width * height >> 3` in
+/// 32-bit wrapping arithmetic, then both sides are halved, down to 0. A block-compressed level is
+/// not rounded up to 4x4 blocks and no side is held at 1. A format outside the exe's table, or
+/// `levels <= 0`, gives 0.
+pub fn mip_chain_bytes(format: u32, width: u32, height: u32, levels: i32) -> u32 {
+    let Some(&(_, bits)) = FORMAT_BITS.iter().find(|row| row.0 == format) else {
+        return 0;
+    };
+    let (mut w, mut h, mut bytes) = (width, height, 0u32);
+    // After 32 halvings both sides are 0 and every further level adds nothing.
+    for _ in 0..levels.clamp(0, 32) {
+        bytes = bytes.wrapping_add(bits.wrapping_mul(w).wrapping_mul(h) >> 3);
+        w >>= 1;
+        h >>= 1;
+    }
+    bytes
+}
+
+/// The size of the texture `FUN_00750EE0` makes when it moves a streamed texture to another set of
+/// levels: `(width, height, levels)` from the texture's full `width`, `height` and level count
+/// (`+0x04`, `+0x06`, `+0x0A`) and the `u16` level mask of the wanted rung (`+0x2E + 2 * rung`).
+/// The first level kept is the lowest set bit of the mask below the level count; both sides are
+/// shifted down by it and held at 1 or more. With no such bit the first level is -1: the shift is
+/// then 31 (x86 takes its low five bits), so both sides are 1, and the level count is one more
+/// than the full one.
+pub fn mip_drop(width: u16, height: u16, levels: i16, mask: u16) -> (u32, u32, i32) {
+    let levels = i32::from(levels);
+    let first = (0..levels.min(32)).find(|&bit| u32::from(mask) & (1 << bit) != 0).unwrap_or(-1);
+    let shift = first as u32 & 31;
+    let side = |full: u16| (u32::from(full) >> shift).max(1);
+    (side(width), side(height), levels - first)
+}
+
+/// The D3D9 sampler state `FUN_00751030` sets for a texture, in D3D's own numbers: the filters are
+/// `D3DTEXTUREFILTERTYPE` (0 NONE, 1 POINT, 2 LINEAR), the addresses `D3DTEXTUREADDRESS` (1 WRAP,
+/// 3 CLAMP).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextureSampler {
+    pub mag_filter: u32,
+    pub min_filter: u32,
+    pub mip_filter: u32,
+    pub address_u: u32,
+    pub address_v: u32,
+    pub address_w: u32,
+    /// `D3DSAMP_MIPMAPLODBIAS`: the texture object's float at `+0x20`.
+    pub mip_lod_bias: f32,
+}
+
+/// `FUN_00751030`: the sampler state of a texture with flags `flags` (the `u16` at `INFO+0x08`,
+/// runtime `+0x28`; the exe reads its low byte) and LOD bias `mip_lod_bias` (`INFO+0x12`, runtime
+/// `+0x20`). Bit 0 set: point filtering and no mip filter. Otherwise linear, with bit 6 making the
+/// mip filter point. Bits 1, 2 and 3 clamp U, V and W; clear, they wrap.
+pub fn texture_sampler(flags: u16, mip_lod_bias: f32) -> TextureSampler {
+    let (filter, mip_filter) = if flags & 0x01 != 0 {
+        (1, 0)
+    } else {
+        (2, if flags & 0x40 != 0 { 1 } else { 2 })
+    };
+    let address = |bit: u16| if flags & bit != 0 { 3 } else { 1 };
+    TextureSampler {
+        mag_filter: filter,
+        min_filter: filter,
+        mip_filter,
+        address_u: address(0x02),
+        address_v: address(0x04),
+        address_w: address(0x08),
+        mip_lod_bias,
+    }
+}
+
 /// A ready-to-upload texture: raw DXT/BC bytes plus dimensions and format.
 #[derive(Debug, Clone)]
 pub struct TextureData {
