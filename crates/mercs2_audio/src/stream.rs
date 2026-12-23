@@ -25,15 +25,27 @@
 //! error hook (`[0x01176350]`, an empty function) and the worker then retries its reads forever. Here
 //! a file that does not open is an error naming the file and the alias ([`StreamError`]).
 //!
-//! **The worker** (`FUN_008271C0`): one thread, a queue of 0x38-byte request nodes inserted by
-//! priority (`+0x28`, `0x0082728A`..`0x008272F2`), serving the head first. A request reads
-//! `min(size − done, 0x100000)` bytes; a read not on a `0x800` boundary is widened to whole `0x800`
-//! sectors (`0x008270F7`..`0x00827100`, [`read_plan`]). Which priority each caller passes is not read,
-//! so [`StreamWorker`] serves requests in the order they were queued. The exe's worker runs beside the
-//! 45 ms mixer; here [`StreamWorker::run`] serves every queued request when the engine ticks, and a
-//! source that needs bytes not yet read runs the queue itself, head first, until they arrive: a mix
-//! never finds an unread block, which retail's miss path (`FUN_0083AA10`: no samples, clock advances)
-//! leaves to timing.
+//! **The worker** (`FUN_008271C0`): one thread, a queue of 0x38-byte request nodes kept in ascending
+//! order of priority byte (`+0x28`) and then of file handle (`FUN_00826F90`, [`insert_index`]),
+//! serving the head first. A request reads `min(size − done, 0x100000)` bytes; a read not on a
+//! `0x800` boundary is widened to whole `0x800` sectors (`0x008270F7`..`0x00827100`, [`read_plan`]).
+//!
+//! **The order of wave reads** ([`RegionReads`]): priority and handle do not reorder them, because the
+//! table gives the worker one wave read at a time, in the order they were asked for. The table's read
+//! (slot `+0x08`, `FUN_0082D370`) appends the request's region node at the tail of the pending list
+//! `+0x30` (`FUN_008332B0`) and runs the pump (slot `+0x2C`, `FUN_0082D3B0`). The pump returns while a
+//! node is in flight (`+0x50`, `0x0082D3C3`); otherwise it takes the head of the list and queues it
+//! with priority 0 (slot `+0x04`, `FUN_00606D70`). The completion (`FUN_0082D500`, reached from the
+//! table's poll, slot `+0x18`, once per sound update `FUN_0082EE60`) clears `+0x50` and pumps again.
+//! Cancelling every request (`FUN_0082D210`) also clears `+0x50`, without taking the cancelled read
+//! off the worker's queue. The worker's other callers (`FUN_00874FB0`, `FUN_00875B00`) go to it
+//! directly.
+//!
+//! [`StreamWorker`] holds only the wave reads, so it serves them in the order they were queued. The
+//! exe's worker runs beside the 45 ms mixer; here [`StreamWorker::run`] serves every queued request
+//! when the engine ticks, and a source that needs bytes not yet read runs the queue itself, head
+//! first, until they arrive: a mix never finds an unread block, which retail's miss path
+//! (`FUN_0083AA10`: no samples, clock advances) leaves to timing.
 //!
 //! **The wave's reads** (`FUN_0083E060`, `FUN_0083AB00`): `min(size − position, 0x10000)` bytes rounded
 //! down to whole IMA blocks, 65,520 bytes for mono (36-byte blocks) and stereo (72-byte blocks); the
@@ -50,6 +62,8 @@ use std::sync::{Arc, Mutex};
 
 use mercs2_formats::hash::pandemic_hash_m2;
 use mercs2_formats::ima;
+
+use crate::voice::InstanceAllocator;
 
 /// Entries of the stream file table (`0x035F0000`: the scan stops at 6).
 pub const TABLE_ENTRIES: usize = 6;
@@ -385,9 +399,9 @@ pub fn create_request(queue: &mut VecDeque<ReadNode>, args: &ReadArgs, buffer: u
     insert_by_priority(queue, node)
 }
 
-/// The descriptor `FUN_00606D70` (the stream table's read request, the vtable slot after the wave open `FUN_00606CB0`) is
-/// given: `+0x2C` points at the file record whose `+0x08` is the handle (held here as `handle`), `+0x38` / `+0x3C` the file
-/// offset's low and high words, `+0x44` the size, `+0x48` the buffer.
+/// What `FUN_00606D70` (the stream table's read, slot `+0x04`, the slot after the wave open `FUN_00606CB0`) reads of the
+/// region node it is given ([`RegionNode::descriptor`]): `+0x2C` points at the file record whose `+0x08` is the handle
+/// (held here as `handle`), `+0x38` / `+0x3C` the file offset's low and high words, `+0x44` the size, `+0x48` the buffer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReadDescriptor {
     pub handle: u32,
@@ -411,6 +425,396 @@ impl ReadDescriptor {
     pub fn request(&self, queue: &mut VecDeque<ReadNode>, alloc: impl FnOnce(u32) -> u32) -> usize {
         let (args, buffer) = self.args();
         create_request(queue, &args, buffer, alloc)
+    }
+}
+
+/// Bytes of a stream region node (`0xA0`, the size `FUN_00834850` asks its allocator for).
+pub const REGION_NODE_SIZE: usize = 0xA0;
+
+/// A region node's vtable.
+pub const REGION_NODE_VTABLE: u32 = 0x00BE_1DC8;
+
+/// The bytes of the pool's one block each region node owns (`0x00833251`, `0x008348EC`).
+pub const REGION_SLICE: u32 = 0x10000;
+
+/// Region nodes in the game's pool: the descriptor `FUN_006067B0` builds gives `0x19`, which `+0x106` of the allocator holds.
+pub const REGION_NODES: u16 = 0x19;
+
+/// Entries of each of a region node's two tag histories.
+const HISTORY: i32 = 8;
+
+/// Node `+0x08..+0x14` live-list link `{next, prev, node}`, `+0x14..+0x20` pending-list link `{next, prev, node}` (the
+/// port holds node ids in `next` / `prev`, 0 for the list's sentinel), `+0x2C` the file record, `+0x30` / `+0x34` the sector-aligned offset, `+0x38` / `+0x3C` the offset asked for, `+0x40`
+/// the sector-aligned length, `+0x44` the length asked for, `+0x48` the node's slice of the pool's block, `+0x4C` read
+/// done, `+0x4D` set by `FUN_0082D530`, `+0x50` count and `+0x54` tags of the holds, `+0x74` count and `+0x78` tags of
+/// the releases, `+0x98` the reference count (`u16`).
+const REGION_LIVE_LINK: usize = 0x08;
+const REGION_PENDING_LINK: usize = 0x14;
+const REGION_PARENT: usize = 0x2C;
+const REGION_START: usize = 0x30;
+const REGION_OFFSET: usize = 0x38;
+const REGION_ALIGNED_LEN: usize = 0x40;
+const REGION_LEN: usize = 0x44;
+const REGION_BUFFER: usize = 0x48;
+const REGION_DONE: usize = 0x4C;
+const REGION_DROPPED: usize = 0x4D;
+const REGION_HELD: usize = 0x50;
+const REGION_RELEASED: usize = 0x74;
+const REGION_REFS: usize = 0x98;
+
+/// A stream region node: one wave read, its slice of the pool's block and who holds it. The bytes are the exe's object,
+/// with node ids in the two list links ([`RegionList`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegionNode([u8; REGION_NODE_SIZE]);
+
+impl RegionNode {
+    /// The node held by `bytes`, which must be [`REGION_NODE_SIZE`] long.
+    pub fn from_bytes(bytes: &[u8]) -> Option<RegionNode> {
+        <[u8; REGION_NODE_SIZE]>::try_from(bytes).ok().map(RegionNode)
+    }
+
+    /// The node's bytes.
+    pub fn as_bytes(&self) -> &[u8; REGION_NODE_SIZE] {
+        &self.0
+    }
+
+    fn word(&self, at: usize) -> u32 {
+        u32::from_le_bytes([self.0[at], self.0[at + 1], self.0[at + 2], self.0[at + 3]])
+    }
+
+    fn set_word(&mut self, at: usize, v: u32) {
+        self.0[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    /// The file record the read belongs to (`+0x2C`).
+    pub fn parent(&self) -> u32 {
+        self.word(REGION_PARENT)
+    }
+
+    /// The reference count (`+0x98`).
+    pub fn refs(&self) -> u16 {
+        u16::from_le_bytes([self.0[REGION_REFS], self.0[REGION_REFS + 1]])
+    }
+
+    fn set_refs(&mut self, v: u16) {
+        self.0[REGION_REFS..REGION_REFS + 2].copy_from_slice(&v.to_le_bytes());
+    }
+
+    /// Put `tag` in the history whose count is at `at`, when the count (signed) is below [`HISTORY`].
+    fn record(&mut self, at: usize, tag: u32) {
+        let count = self.word(at) as i32;
+        if count < HISTORY {
+            if let Ok(i) = usize::try_from(count) {
+                self.set_word(at + 4 + 4 * i, tag);
+                self.set_word(at, (count + 1) as u32);
+            }
+        }
+    }
+
+    /// Take a reference under `tag` (`0x008332B0`..`0x008332C5`, `0x0082D43C`..`0x0082D450`).
+    fn hold(&mut self, tag: u32) {
+        self.record(REGION_HELD, tag);
+        self.set_refs(self.refs().wrapping_add(1));
+    }
+
+    /// `FUN_00833210` (node in `eax`, slice in `edx`): the constructor. Words and bytes it does not name keep what the
+    /// allocation held.
+    pub fn construct(&mut self, slice: u32) {
+        self.set_word(0, REGION_NODE_VTABLE);
+        for at in [0x08, 0x0C, 0x10, 0x14, 0x18, 0x1C, 0x20, 0x24, 0x28, 0x2C, 0x38, 0x3C, 0x44] {
+            self.set_word(at, 0);
+        }
+        self.0[REGION_DONE] = 0;
+        self.0[REGION_DROPPED] = 0;
+        self.set_refs(1);
+        self.set_word(REGION_BUFFER, slice);
+        self.set_word(REGION_ALIGNED_LEN, REGION_SLICE);
+        self.set_word(REGION_HELD, 0);
+        self.set_word(REGION_RELEASED, 0);
+    }
+
+    /// What `FUN_00606D70` reads of this node, `handle` being the file record's `+0x08`.
+    pub fn descriptor(&self, handle: u32) -> ReadDescriptor {
+        ReadDescriptor {
+            handle,
+            offset_lo: self.word(REGION_OFFSET),
+            offset_hi: self.word(REGION_OFFSET + 4),
+            size: self.word(REGION_LEN),
+            buffer: self.word(REGION_BUFFER),
+        }
+    }
+}
+
+/// One of the table's two intrusive lists: the node ids from head to tail (the sentinel's two words) and the count word
+/// beside the sentinel. Each node's link holds its neighbours. The exe unlinks a node only while the count is not 0.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RegionList {
+    pub nodes: VecDeque<u32>,
+    pub count: u32,
+}
+
+impl RegionList {
+    /// Link `id` in at the tail through its link at `link`: `{next = sentinel, prev = old tail, node = id}`.
+    fn append(&mut self, nodes: &mut BTreeMap<u32, RegionNode>, link: usize, id: u32) {
+        self.count = self.count.wrapping_add(1);
+        let tail = self.nodes.back().copied().unwrap_or(0);
+        if let Some(node) = nodes.get_mut(&id) {
+            node.set_word(link, 0);
+            node.set_word(link + 4, tail);
+            node.set_word(link + 8, id);
+        }
+        if let Some(node) = nodes.get_mut(&tail) {
+            node.set_word(link, id);
+        }
+        self.nodes.push_back(id);
+    }
+
+    /// When the count allows it, take `id` out: its neighbours are joined and its link's node word is cleared. Its own
+    /// `next` / `prev` keep their values. True when it was done.
+    fn unlink(&mut self, nodes: &mut BTreeMap<u32, RegionNode>, link: usize, id: u32) -> bool {
+        if self.count == 0 {
+            return false;
+        }
+        let Some(node) = nodes.get_mut(&id) else { return false };
+        self.count -= 1;
+        let (next, prev) = (node.word(link), node.word(link + 4));
+        node.set_word(link + 8, 0);
+        if let Some(n) = nodes.get_mut(&next) {
+            n.set_word(link + 4, prev);
+        }
+        if let Some(p) = nodes.get_mut(&prev) {
+            p.set_word(link, next);
+        }
+        self.nodes.retain(|&n| n != id);
+        true
+    }
+}
+
+/// What the region node functions call outside themselves.
+pub trait RegionIo {
+    /// The table's slot `+0x04` (`FUN_00606D70`): queue the node's read. `in_flight` is the table's `+0x50`, which the
+    /// pump reads again after the call.
+    fn read(&mut self, id: u32, node: &RegionNode, in_flight: &mut u32);
+    /// `FUN_00606A80`: drop the released node's reference on its file record.
+    fn release_parent(&mut self, parent: u32);
+    /// The node's destructor (vtable slot 0 with 1); the node leaves [`RegionReads::nodes`] with it.
+    fn destroy(&mut self, id: u32, node: RegionNode);
+    /// The pool's one block of `bytes` (`[0x00CF1320]`); 0 when there is none.
+    fn alloc_block(&mut self, bytes: u32) -> u32;
+    /// One node of `bytes` (`[0x00CF1318]`): its id and what the allocation holds.
+    fn alloc_node(&mut self, bytes: u32) -> Option<(u32, RegionNode)>;
+    /// Free the pool's block (`[0x00CF1324]`).
+    fn free_block(&mut self, block: u32);
+    /// The function `FUN_00834770` was given, called with its context once the pool is empty.
+    fn pool_destroyed(&mut self, done: u32, context: u32);
+}
+
+/// The region nodes and what works them: the nodes, the table's live list (`+0x20`, count `+0x2C`), pending list
+/// (`+0x30`, count `+0x3C`) and node in flight (`+0x50`), and the allocator (`[0x01176400]`) whose `+0x7C` ring holds the
+/// free ones, with the pool's size (`+0x106`), block (`+0x12C`) and destroy callback (`+0x134`, `+0x138`). Node ids are
+/// the non-zero words the ring carries. A list or ring id with no node is left alone.
+#[derive(Debug)]
+pub struct RegionReads {
+    pub nodes: BTreeMap<u32, RegionNode>,
+    pub live: RegionList,
+    pub pending: RegionList,
+    pub in_flight: u32,
+    /// `None` while `[0x01176400]` is null.
+    pub alloc: Option<InstanceAllocator>,
+    pub pool_size: u16,
+    pub pool_block: u32,
+    pub pool_done: u32,
+    pub pool_context: u32,
+}
+
+impl RegionReads {
+    /// `FUN_00834850` (allocator in `esi`): make the pool: one block of [`REGION_SLICE`] bytes per node and the nodes,
+    /// each pushed on the free ring. False when the pool already has its block or the block cannot be had. A node that
+    /// cannot be had takes no slice.
+    pub fn create_pool(&mut self, io: &mut dyn RegionIo) -> bool {
+        let Some(alloc) = self.alloc.as_mut() else { return false };
+        if self.pool_block != 0 {
+            return false;
+        }
+        alloc.destroy_on_release = 0;
+        self.pool_block = io.alloc_block(u32::from(self.pool_size) << 16);
+        if self.pool_block == 0 {
+            return false;
+        }
+        let mut slice = self.pool_block;
+        for _ in 0..self.pool_size {
+            let Some((id, mut node)) = io.alloc_node(REGION_NODE_SIZE as u32) else { continue };
+            node.construct(slice);
+            self.nodes.insert(id, node);
+            alloc.free.push(id);
+            slice = slice.wrapping_add(REGION_SLICE);
+            alloc.live = alloc.live.wrapping_add(1);
+        }
+        true
+    }
+
+    /// `FUN_00834770` (allocator in `esi`): destroy the free nodes; once none is alive, free the block and call `done`
+    /// with `context`. While some are still out, `+0x128` stays 1, so each is destroyed when it is released.
+    pub fn destroy_pool(&mut self, done: u32, context: u32, io: &mut dyn RegionIo) {
+        let Some(alloc) = self.alloc.as_mut() else { return };
+        self.pool_done = done;
+        self.pool_context = context;
+        alloc.destroy_on_release = 1;
+        loop {
+            let id = alloc.free.pop();
+            if id == 0 {
+                break;
+            }
+            if let Some(node) = self.nodes.remove(&id) {
+                io.destroy(id, node);
+            }
+            alloc.live = alloc.live.wrapping_sub(1);
+        }
+        if alloc.live == 0 {
+            io.free_block(self.pool_block);
+            self.pool_block = 0;
+            alloc.destroy_on_release = 0;
+            if done != 0 {
+                io.pool_destroyed(done, context);
+            }
+        }
+    }
+
+    /// `FUN_008332F0` (node in `eax`, size in `edi`, file record in `esi`, offset on the stack): set the node's range,
+    /// asked for and widened to whole [`READ_SECTOR`] sectors (32-bit arithmetic on the low word), give it one
+    /// reference, take one on the file record (`parent_refs`, its `+0x04`: the count above the two low bits) and append
+    /// the node to the live list.
+    pub fn set_range(&mut self, id: u32, parent: u32, parent_refs: Option<&mut u16>, offset_lo: u32, offset_hi: u32, size: u32) {
+        let Some(node) = self.nodes.get_mut(&id) else { return };
+        let sector = READ_SECTOR as u32;
+        let start = offset_lo & !(sector - 1);
+        let end = offset_lo.wrapping_add(size).wrapping_add(sector - 1) & !(sector - 1);
+        node.set_word(REGION_OFFSET, offset_lo);
+        node.set_refs(1);
+        node.set_word(REGION_HELD, 0);
+        node.set_word(REGION_RELEASED, 0);
+        node.set_word(REGION_PARENT, parent);
+        node.set_word(REGION_OFFSET + 4, offset_hi);
+        node.set_word(REGION_LEN, size);
+        node.set_word(REGION_START, start);
+        node.set_word(REGION_START + 4, offset_hi);
+        node.set_word(REGION_ALIGNED_LEN, end.wrapping_sub(start));
+        if let Some(refs) = parent_refs {
+            *refs = (*refs & 0xFFFC).wrapping_add(4) ^ (*refs & 3);
+        }
+        self.live.append(&mut self.nodes, REGION_LIVE_LINK, id);
+    }
+
+    /// `FUN_0082D4B0` (the table's slot `+0x30`): a free node ([`InstanceAllocator::pop_free`]) set to the range; 0 when
+    /// none is free.
+    pub fn create(&mut self, parent: u32, parent_refs: Option<&mut u16>, offset_lo: u32, offset_hi: u32, size: u32) -> u32 {
+        let id = self.alloc.as_mut().map_or(0, InstanceAllocator::pop_free);
+        if id != 0 {
+            self.set_range(id, parent, parent_refs, offset_lo, offset_hi, size);
+        }
+        id
+    }
+
+    /// `FUN_008332B0` (node in `eax`, list in `edx`): hold the node under tag 1 and append it to the tail of the pending
+    /// list.
+    pub fn append_pending(&mut self, id: u32) {
+        let Some(node) = self.nodes.get_mut(&id) else { return };
+        node.hold(1);
+        self.pending.append(&mut self.nodes, REGION_PENDING_LINK, id);
+    }
+
+    /// `FUN_0082D370` (the table's slot `+0x08`): a node for the range, appended to the pending list, and the pump.
+    /// Returns the node, 0 when none is free: nothing is then queued.
+    pub fn request(
+        &mut self,
+        parent: u32,
+        parent_refs: Option<&mut u16>,
+        offset_lo: u32,
+        offset_hi: u32,
+        size: u32,
+        io: &mut dyn RegionIo,
+    ) -> u32 {
+        let id = self.create(parent, parent_refs, offset_lo, offset_hi, size);
+        if id != 0 {
+            self.append_pending(id);
+            self.pump(io);
+        }
+        id
+    }
+
+    /// `FUN_00833380` (node in `edi`, tag in `ecx`): drop a reference. At 0 the file record's reference is dropped, the
+    /// node leaves the live list, its range is cleared and it goes back to the allocator
+    /// ([`InstanceAllocator::release`]). Returns the references left.
+    pub fn release(&mut self, id: u32, tag: u32, io: &mut dyn RegionIo) -> u16 {
+        let Some(node) = self.nodes.get_mut(&id) else { return 0 };
+        node.set_refs(node.refs().wrapping_sub(1));
+        node.record(REGION_RELEASED, tag);
+        if node.refs() != 0 {
+            return node.refs();
+        }
+        if node.parent() != 0 {
+            io.release_parent(node.parent());
+        }
+        node.set_word(REGION_PARENT, 0);
+        self.live.unlink(&mut self.nodes, REGION_LIVE_LINK, id);
+        let Some(node) = self.nodes.get_mut(&id) else { return 0 };
+        node.0[REGION_DONE] = 0;
+        node.0[REGION_DROPPED] = 0;
+        for at in [REGION_OFFSET, REGION_OFFSET + 4, REGION_LEN, REGION_START, REGION_START + 4, REGION_ALIGNED_LEN] {
+            node.set_word(at, 0);
+        }
+        if let Some(alloc) = self.alloc.as_mut() {
+            let nodes = &mut self.nodes;
+            alloc.release(id, &mut |i| {
+                if let Some(node) = nodes.remove(&i) {
+                    io.destroy(i, node);
+                }
+            });
+        }
+        0
+    }
+
+    /// Unlink `id` from the pending list, when its count allows it, and release it under tag 1.
+    fn leave_pending(&mut self, id: u32, io: &mut dyn RegionIo) -> bool {
+        let unlinked = self.pending.unlink(&mut self.nodes, REGION_PENDING_LINK, id);
+        self.release(id, 1, io);
+        unlinked
+    }
+
+    /// `FUN_0082D3B0` (the table's slot `+0x2C`): while nothing is in flight, take the pending list's head. A node with
+    /// `+0x4C` or `+0x4D` set is dropped and the next one looked at; the first other one goes in flight, is held under
+    /// tag 7, its read is queued, and it leaves the pending list.
+    pub fn pump(&mut self, io: &mut dyn RegionIo) {
+        if self.in_flight != 0 {
+            return;
+        }
+        let mut at = 0;
+        while let Some(&id) = self.pending.nodes.get(at) {
+            let Some(node) = self.nodes.get_mut(&id) else { return };
+            if node.0[REGION_DONE] == 0 && node.0[REGION_DROPPED] == 0 {
+                self.in_flight = id;
+                node.hold(7);
+                io.read(id, node, &mut self.in_flight);
+                if self.in_flight != 0 {
+                    self.leave_pending(self.in_flight, io);
+                }
+                return;
+            }
+            if !self.leave_pending(id, io) {
+                at += 1;
+            }
+        }
+    }
+
+    /// `FUN_0082D500` (the table's slot `+0x0C`): the read in flight is done: set its `+0x4C`, release it under tag
+    /// `0x10`, clear `+0x50` and pump. With nothing in flight the exe faults; nothing is done here.
+    pub fn complete(&mut self, io: &mut dyn RegionIo) {
+        let id = self.in_flight;
+        let Some(node) = self.nodes.get_mut(&id) else { return };
+        node.0[REGION_DONE] = 1;
+        self.release(id, 0x10, io);
+        self.in_flight = 0;
+        self.pump(io);
     }
 }
 
