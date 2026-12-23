@@ -1,0 +1,29 @@
+name: the word 0x6D3A10 reads through a local, the callee of the pump and the posts (a test input, not a port item)
+function: 0x006d3a10
+convention: cdecl
+fpu_cw: 0x027F
+# Reads ecx (the word) and, for a word with both top bits clear, the local at esi: it leaves (word & 0x3FFFFFFF) |
+#   (local & 0x80000000) there (0x6D3A2B..0x6D3A3B). Another word whose top nibble is not 4 is stored as it is; a word of 0
+#   stores 0 (0x6D3A15, 0x5650F7). A word of top nibble 4 goes to 0x6D3A70, a SecuROM slot: no case takes it.
+# Cases: every (word, local) pair the tests that answer from this file hand it.
+args:
+  - {name: word, kind: int, reg: ecx}
+  - {name: local, kind: inout, size: 4, reg: esi, fields: [{name: v, offset: 0, kind: int, default: 0}]}
+capture: ["out:local"]
+cases:
+  - {word: 0x55, local: {v: 0}}
+  - {word: 0x80000005, local: {v: 0}}
+  - {word: 0x55, local: {v: "0x80000005"}}
+  - {word: 0x80000005, local: {v: 0x55}}
+  - {word: 0x80000005, local: {v: "0x80000055"}}
+  - {word: 0x55, local: {v: "0x80000000"}}
+  - {word: 0x66, local: {v: "0x80000005"}}
+  - {word: 0x55, local: {v: 0x7FFFFFFF}}
+  - {word: 0x55, local: {v: 0x014A7600}}
+  - {word: 0x77777777, local: {v: "0x80000000"}}
+  - {word: 0, local: {v: "0x80000000"}}
+  - {word: 0x11111111, local: {v: "0x80000000"}}
+  - {word: 0x80000005, local: {v: "0x80000000"}}
+  - {word: 0x77777777, local: {v: 0x12345678}}
+  - {word: 0, local: {v: 0x12345678}}
+  - {word: 0x11111111, local: {v: 0x12345678}}
