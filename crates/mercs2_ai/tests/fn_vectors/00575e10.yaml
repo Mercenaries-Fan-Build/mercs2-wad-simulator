@@ -1,0 +1,45 @@
+# 0x575E10 remembered_575e10 (post.rs). edi = the mind, ecx = the subject's guid; stack (ret 4): out. 0x8242B0 finds
+# the guid in the 0x80 keys at mind +0xA28; the record is the word at mind +0x828 + 4 * slot, at +0x824 for none. With a
+# record: its +0xE4, lowered to -38.0 ([0xBEACA4]) when bit 9 of +0xE8 is set and it is above that, goes to out and
+# al = 1; else al = 0 and out is not written. Branches: no record, bit 9 clear, set with the value above, below, equal
+# and not a number.
+name: fn_00575e10
+function: 0x00575e10
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - {name: subject, kind: int, reg: ecx, min: 1, max: 3, default: 1, edges: none}
+  - {name: mind, kind: int, reg: edi, min: 0x017C9000, max: 0x017C9000, default: 0x017C9000, edges: none}
+  - {name: out, kind: int, min: 0x017CB000, max: 0x017CB000, default: 0x017CB000, edges: none}
+  - name: held
+    kind: global
+    address: 0x017C9824
+    size: 16
+    fields:
+      - {name: miss, offset: 0x00, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: r1, offset: 0x08, kind: int, min: 0x017CA000, max: 0x017CA000, default: 0x017CA000, edges: none}
+  - name: keys
+    kind: global
+    address: 0x017C9A28
+    size: 16
+    fields:
+      - {name: k1, offset: 4, kind: int, min: 1, max: 1, default: 1, edges: none}
+  - name: record
+    kind: global
+    address: 0x017CA0E4
+    size: 8
+    fields:
+      - {name: value, offset: 0, kind: f32}
+      - {name: flags, offset: 4, kind: int, default: 0x200}
+  - {name: result, kind: global, address: 0x017CB000, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0x55555555, max: 0x55555555, default: 0x55555555, edges: none}]}
+capture: [eax, "mem:0x017CB000:4"]
+cases:
+  - {}
+  - {subject: 2}
+  - {record: {value: -38.0}}
+  - {record: {value: -39.0}}
+  - {record: {value: -37.0}}
+  - {record: {value: 50.0, flags: 0x1FF}}
+  - {record: {value: 50.0, flags: 0xFFFFFDFF}}
+generate: {seed: 134, count: 60}
