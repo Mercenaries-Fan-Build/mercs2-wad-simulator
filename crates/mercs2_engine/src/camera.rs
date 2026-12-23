@@ -903,6 +903,155 @@ impl TurretCamera {
     }
 }
 
+/// `[0xDFDDBC]` = 1.1: how much [`forward_clearance`] widens the near rectangle.
+const SWEEP_WIDEN: f32 = f32::from_bits(0x3F8C_CCCD);
+/// `[0xBB3E44]` = 0.9: the part of a hit's forward distance [`forward_clearance`] answers.
+const SWEEP_KEEP: f32 = f32::from_bits(0x3F66_6666);
+
+/// `FUN_00710840` (`eax` = camera, the float in `xmm0`): how clear the metre ahead of the eye is. The near rectangle of
+/// diagonal size `near_diagonal` (`+0x4D0`, along the camera's right) and height `near_height` (`+0x4D4`, along its up),
+/// widened 1.1 times, gives four corners; a ray goes from the `eye` (`+0x24`) to each corner one metre forward of it,
+/// all four over one AABB cache of the eye and the four ends. The answer is 1, lowered to the smallest
+/// `max(forward · (hit − eye), 0) · 0.9` of the hits. `rotation` is the quaternion `+0x34` (x, y, z, w). The rays' mask
+/// (the class's vtable `+0x40`) and ignore list (`0x7107D0`) are the `casts`' own.
+pub fn forward_clearance(eye: Vec3, rotation: [f32; 4], near_diagonal: f32, near_height: f32, casts: &mut dyn CameraCasts) -> Result<f32, String> {
+    let [x, y, z, w] = rotation;
+    // 0x710877..0x710A7F: the rotation's three columns, each with its own `2 / |q|²` (the same value three times).
+    let k = 2.0 / ((((x * x) + (y * y)) + (z * z)) + (w * w));
+    let (kx, ky, kz, kw) = (k * x, k * y, k * z, k * w);
+    let up = [(ky * x) - (kw * z), ((ky * y) + (kw * w)) - 1.0, (kz * y) + (kw * x)];
+    let right = [((kx * x) + (kw * w)) - 1.0, (ky * x) + (kw * z), (kz * x) - (kw * y)];
+    let forward = [(kz * x) + (kw * y), (kz * y) - (kw * x), ((kz * z) + (kw * w)) - 1.0];
+    let e = a3(eye);
+    let half = |v: f32| (v * SWEEP_WIDEN) * HALF;
+    let sum: [f32; 3] = std::array::from_fn(|i| half((right[i] * near_diagonal) + (up[i] * near_height)));
+    let difference: [f32; 3] = std::array::from_fn(|i| half((right[i] * near_diagonal) - (up[i] * near_height)));
+    let ends: [[f32; 3]; 4] = [
+        std::array::from_fn(|i| (sum[i] + e[i]) + forward[i]),
+        std::array::from_fn(|i| (difference[i] + e[i]) + forward[i]),
+        std::array::from_fn(|i| (e[i] - sum[i]) + forward[i]),
+        std::array::from_fn(|i| (e[i] - difference[i]) + forward[i]),
+    ];
+    // 0x71102E..0x71114C: the box of the four ends and the eye (`comiss; jbe`: a NaN never enters it).
+    let mut min = [FLT_MAX; 3];
+    let mut max = [NEG_FLT_MAX; 3];
+    for end in ends {
+        for i in 0..3 {
+            for v in [end[i], e[i]] {
+                if v > max[i] {
+                    max[i] = v;
+                }
+                if min[i] > v {
+                    min[i] = v;
+                }
+            }
+        }
+    }
+    let aabb = (v3(min), v3(max));
+    let mut clear = 1.0f32;
+    for end in ends {
+        if let Some(hit) = casts.world(aabb, eye, v3(end))? {
+            let p = a3(hit.point);
+            let along = (((p[2] - e[2]) * forward[2]) + ((p[1] - e[1]) * forward[1])) + ((p[0] - e[0]) * forward[0]);
+            let part = if along > 0.0 { along } else { 0.0 } * SWEEP_KEEP;
+            if clear > part {
+                clear = part;
+            }
+        }
+    }
+    Ok(clear)
+}
+
+/// `[0xB97744]` = 4, `[0xBEB6A8]` = 0.4 and `[0xD2D840]` = 0.6: the binoculars' record params.
+const FOCUS_REACH: f32 = 4.0;
+const FOCUS_ZOOM_SPAN: f32 = f32::from_bits(0x3ECC_CCCC);
+const FOCUS_ZOOM_BASE: f32 = f32::from_bits(0x3F19_999A);
+/// `[0xB977F8]` = 1e-4: the zoom under which the binoculars leave the field of view as it is.
+const ZOOM_MIN_FOR_FOV: f32 = f32::from_bits(0x38D1_B717);
+
+/// `0x715B58`..`0x715B72`: the binoculars' near plane from [`forward_clearance`], held to `[0.2, 1]` (`[0xB9854C]`,
+/// `[0xB9B664]`; `comiss; ja` then `comiss; jbe`, so a NaN stays).
+pub fn binoculars_near(clearance: f32) -> f32 {
+    clearance.clamp(crate::projection::NEAR_START, 1.0)
+}
+
+/// The binoculars camera's own words (vtable `0xBCE460`, constructor `0x69F3A0`) beside the collision every camera
+/// class keeps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BinocularsCamera {
+    pub collision: CameraCollision,
+    /// `+0x5E0`: the record's near plane.
+    pub near: f32,
+    /// `+0x5E8`: the record's field of view, radians.
+    pub fov: f32,
+    /// `+0x610`: the zoom factor, 2 from the constructor (`[0xB92874]`).
+    pub zoom: f32,
+    /// `+0x648` and `+0x64C`: the zoom's limits, 1 and 7 from the constructor (`[0xB9B664]`, `[0xBB3E80]`).
+    pub zoom_min: f32,
+    pub zoom_max: f32,
+}
+
+impl Default for BinocularsCamera {
+    fn default() -> Self {
+        BinocularsCamera {
+            collision: CameraCollision::default(),
+            near: crate::projection::NEAR_START,
+            fov: crate::projection::FOV_START,
+            zoom: 2.0,
+            zoom_min: 1.0,
+            zoom_max: 7.0,
+        }
+    }
+}
+
+/// What [`BinocularsCamera::water_slot`] reads of one frame.
+#[derive(Clone, Copy, Debug)]
+pub struct BinocularsFrame<'a> {
+    /// `+0x24`: the eye.
+    pub eye: Vec3,
+    /// `+0x34`: the camera's quaternion (x, y, z, w).
+    pub rotation: [f32; 4],
+    /// The position (`+0x124`) of the object the guid `+0x20` names, `None` when the lookups find none.
+    pub followed: Option<[f32; 3]>,
+    /// Render slot 1's near corners, as [`CameraCollision::grow_near_rectangle`] takes them.
+    pub near_corners: &'a [[f32; 3]],
+}
+
+impl BinocularsCamera {
+    /// `FUN_007159B0` (`thiscall(ecx = camera; dt)`, `ret 4`; the binoculars class's `+0x4C`). With the followed object
+    /// at distance `d` from the eye: the record params `params` (`+0x5EC..+0x5FC`, as
+    /// [`crate::projection::water_blend`] takes them) become `0, d − d/2, d/2 + d, 4·(d/2) + (d/2 + d)` and
+    /// `(zoom − min)·0.4 / (max − min) + 0.6`, and a zoom above 1e-4 sets the field of view to the record's starting one
+    /// (`[0xBEAE2C]`) over the zoom. Then, followed object or not: the near rectangle grows (`0x7106B0`), the near plane
+    /// is [`binoculars_near`] of [`forward_clearance`], and the water timers run (`0x714B80`,
+    /// [`CameraCollision::time_water`], with `dt` through the x87 stack).
+    pub fn water_slot(
+        &mut self,
+        params: &mut [f32; 5],
+        frame: BinocularsFrame<'_>,
+        casts: &mut dyn CameraCasts,
+        water: &dyn Fn([f32; 3]) -> (bool, Option<f32>),
+        dt: f32,
+    ) -> Result<(), String> {
+        if let Some(p) = frame.followed {
+            let delta = [p[0] - frame.eye.x, p[1] - frame.eye.y, p[2] - frame.eye.z];
+            let d = fsqrt53(((delta[2] * delta[2]) + (delta[0] * delta[0])) + (delta[1] * delta[1])) as f32;
+            let half = d * HALF;
+            let past = half + d;
+            let zoom = self.zoom;
+            let sharp = (((zoom - self.zoom_min) * FOCUS_ZOOM_SPAN) / (self.zoom_max - self.zoom_min)) + FOCUS_ZOOM_BASE;
+            *params = [0.0, d - half, past, (half * FOCUS_REACH) + past, sharp];
+            if zoom > ZOOM_MIN_FOR_FOV {
+                self.fov = crate::projection::FOV_START / zoom;
+            }
+        }
+        self.collision.grow_near_rectangle(frame.near_corners);
+        let clearance = forward_clearance(frame.eye, frame.rotation, self.collision.near_diagonal, self.collision.near_height, casts)?;
+        self.near = binoculars_near(clearance);
+        self.collision.time_water(frame.eye, water, x87_copy(dt))
+    }
+}
+
 /// The turret camera's aim, `+0x618` (yaw) and `+0x61C` (pitch), and the angles the gun's two bones hold behind it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TurretAim {
