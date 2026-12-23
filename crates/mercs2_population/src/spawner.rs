@@ -14,11 +14,14 @@
 //! (`UnitListWeighting`) ([`crate::units`]).
 
 use mercs2_core::glam::Vec3;
+use mercs2_core::random::Lcg;
 use mercs2_core::Transform;
+use mercs2_formats::spawner_record::SpawnerRecord;
 
+use crate::adjust::{activation_roll, SpawnerAdjust as TweakRecord, ADJUST_GROUPS};
 use crate::components::SkirmishSpawnList;
 use crate::lists::KeySet;
-use crate::runtime_spawner::RuntimeSpawner;
+use crate::runtime_spawner::{spawner_type, RuntimeSpawner};
 use crate::units::UnitChoice;
 
 /// Instance-pool cap (`cdbsizes.ini`, both builds) — `PopulationSimpleSpawner` = 768.
@@ -369,6 +372,51 @@ pub fn spawner_is_unique(owner: u32, candidate: &RuntimeSpawner, families: [(&Ke
         }
     }
     true
+}
+
+/// What the activators of a spawner record ask for; each method is one callee of the exe.
+pub trait SpawnerCreators {
+    /// `0x4E4AF0` (`ecx` = the owner, `[esp]` = the record): whether no family list holds a spawner of the owner with
+    /// the record's SpawnerName ([`spawner_is_unique`] over the four lists).
+    fn is_unique(&mut self, owner: u32, record: &SpawnerRecord) -> bool;
+    /// `0x4E4F70` (`eax` = the tweak): the Path creator.
+    fn create_path(&mut self, record: &SpawnerRecord, owner: u32, tweak: Option<&TweakRecord>);
+    /// `0x4E4E50` (`eax` = the tweak): the NoModel creator.
+    fn create_no_model(&mut self, record: &SpawnerRecord, owner: u32, tweak: Option<&TweakRecord>);
+    /// `0x4E4DC0` (`eax` = the owner): what a record of SpawnerType 6 makes instead of a runtime spawner.
+    fn spawn_once(&mut self, record: &SpawnerRecord, owner: u32);
+}
+
+/// `FUN_004E4840` (a jump through slot `[0x245EB6C]` to `0x2928000`; `edi` = the record, `eax` = the owner's tweak,
+/// `[esp]` = the owner): what an owner going live does for one of its records with IgnoreModel 1. The group's tweak
+/// state, or the record's DefaultState where the tweak gives none or the group is past 7 (`[0x245FE6C]`), must be on;
+/// no spawner of the name may be there; [`activation_roll`] must let it through. Then a record with a PathCount above 0
+/// (signed) makes a Path spawner, else SpawnerType 6 a one-time spawn, else a NoModel spawner.
+pub fn activate_no_model(
+    record: &SpawnerRecord,
+    tweak: Option<&TweakRecord>,
+    owner: u32,
+    rng: &mut Lcg,
+    world: &mut impl SpawnerCreators,
+) {
+    if record.ignore_model != 1 {
+        return;
+    }
+    let g = record.group as usize;
+    let on = match tweak.filter(|t| g < ADJUST_GROUPS && t.state_mask & (1 << g) != 0) {
+        Some(t) => t.state[g] != 0,
+        None => record.default_state != 0,
+    };
+    if !on || !world.is_unique(owner, record) || activation_roll(record, tweak, rng) {
+        return;
+    }
+    if record.path_count as i8 > 0 {
+        world.create_path(record, owner, tweak);
+    } else if record.spawner_type == u32::from(spawner_type::PARKING_SPACE) {
+        world.spawn_once(record, owner);
+    } else {
+        world.create_no_model(record, owner, tweak);
+    }
 }
 
 /// Look up a template from a [`SkirmishSpawnList`] slot (the data-authored table a spawner draws from).
