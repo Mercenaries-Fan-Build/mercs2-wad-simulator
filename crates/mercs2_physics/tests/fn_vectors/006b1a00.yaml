@@ -1,0 +1,58 @@
+# FUN_006B1A00(entity) with EDI = an hkArray of constraint instances {ptr, count, cap}. The entity's master records (+0x98,
+# 0x30 bytes, the instance first; u16 count +0x9C) from the last to the first, then its slave list (+0xA0, u16 count +0xA4)
+# from its end: a reference on the instance, the split request on its island (+0x08, byte +0x25 = (b & 0xFD) | 1), 0x8E0BF0
+# (a stub; under the lock when the world's count was 0) and the instance appended to the list.
+# Port: `HavokWorld::take_constraints`.
+function: 0x006b1a00
+name: fn_006b1a00
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: remove, at: 0x008E0BF0, convention: cdecl, args: [{name: instance}], returns: 0}
+  - {name: run, at: 0x008D6370, convention: thiscall, args: [{name: world}], returns: 0}
+args:
+  - {name: list, kind: inout, size: 12, reg: edi, fields: [{name: data, offset: 0, kind: ptr, to: larr}, {name: count, offset: 4, kind: int, min: 0, max: 0, edges: none}, {name: cap, offset: 8, kind: int, min: 16, max: 16, edges: none}]}
+  - name: entity
+    kind: in
+    size: 0x100
+    fields:
+      - {name: world, offset: 8, kind: ptr, to: w}
+      - {name: masters, offset: 0x98, kind: ptr, to: marr}
+      - {name: nm, offset: 0x9C, kind: u16, min: 0, max: 3, edges: bounded}
+      - {name: slaves, offset: 0xA0, kind: ptr, to: sarr}
+      - {name: ns, offset: 0xA4, kind: u16, min: 0, max: 3, edges: bounded}
+  - {name: larr, kind: inout, size: 64, fill: 0}
+  - name: marr
+    kind: heap
+    size: 0x90
+    fields:
+      - {name: m0, offset: 0x00, kind: ptr, to: c0}
+      - {name: m1, offset: 0x30, kind: ptr, to: c1}
+      - {name: m2, offset: 0x60, kind: ptr, to: c2}
+  - name: sarr
+    kind: heap
+    size: 12
+    fields:
+      - {name: s0, offset: 0, kind: ptr, to: c3}
+      - {name: s1, offset: 4, kind: ptr, to: c4}
+      - {name: s2, offset: 8, kind: ptr, to: c5}
+  - {name: c0, kind: heap, size: 0x10, fields: [{name: size, offset: 4, kind: u16, min: 1, max: 1, edges: none}, {name: refs, offset: 6, kind: u16, min: 2, max: 2, edges: none}, {name: island, offset: 8, kind: ptr, to: i0}]}
+  - {name: c1, kind: heap, size: 0x10, fields: [{name: size, offset: 4, kind: u16, min: 0, max: 0, edges: none}, {name: refs, offset: 6, kind: u16, min: 2, max: 2, edges: none}, {name: island, offset: 8, kind: ptr, to: i1}]}
+  - {name: c2, kind: heap, size: 0x10, fields: [{name: size, offset: 4, kind: u16, min: 1, max: 1, edges: none}, {name: refs, offset: 6, kind: u16, min: 2, max: 2, edges: none}, {name: island, offset: 8, kind: ptr, to: i0}]}
+  - {name: c3, kind: heap, size: 0x10, fields: [{name: size, offset: 4, kind: u16, min: 1, max: 1, edges: none}, {name: refs, offset: 6, kind: u16, min: 2, max: 2, edges: none}, {name: island, offset: 8, kind: ptr, to: i1}]}
+  - {name: c4, kind: heap, size: 0x10, fields: [{name: size, offset: 4, kind: u16, min: 1, max: 1, edges: none}, {name: refs, offset: 6, kind: u16, min: 2, max: 2, edges: none}, {name: island, offset: 8, kind: ptr, to: i0}]}
+  - {name: c5, kind: heap, size: 0x10, fields: [{name: size, offset: 4, kind: u16, min: 1, max: 1, edges: none}, {name: refs, offset: 6, kind: u16, min: 2, max: 2, edges: none}, {name: island, offset: 8, kind: ptr, to: i1}]}
+  - {name: i0, kind: inout, size: 0x30, fields: [{name: flags, offset: 0x25, kind: u8, min: 0, max: 255}]}
+  - {name: i1, kind: inout, size: 0x30, fields: [{name: flags, offset: 0x25, kind: u8, min: 0, max: 255}]}
+  - name: w
+    kind: heap
+    size: 0x90
+    fields:
+      - {name: lock, offset: 0x84, kind: int, min: 0, max: 1, edges: bounded}
+      - {name: held, offset: 0x8C, kind: u8, min: 1, max: 1, edges: none}
+capture: ["out:list", "out:larr", "out:i0", "out:i1", calls]
+cases:
+  - {entity: {nm: 3, ns: 3}, w: {lock: 0}}
+  - {entity: {nm: 3, ns: 3}, w: {lock: 1}}
+  - {entity: {nm: 0, ns: 0}}
+generate: {seed: 23, count: 30, edges: true}
