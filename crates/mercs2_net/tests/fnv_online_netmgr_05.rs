@@ -408,7 +408,7 @@ fn fn_006caf20_session_result() {
         s.transport.inner_ready = stt[8];
         s.transport.field_1c = word(stt, 0x1C);
         let transport = word(manager, 0x144);
-        assert_eq!(word(trn, 0x3C) != 0, true, "case {}: the inner object", c.index);
+        assert!(word(trn, 0x3C) != 0, "case {}: the inner object", c.index);
         let game = value(&v, c, "g_gp");
         let rec = input(&v, c, "game");
         let level = input(&v, c, "g_level");
