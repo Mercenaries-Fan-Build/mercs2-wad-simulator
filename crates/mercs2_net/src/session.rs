@@ -949,6 +949,76 @@ impl Session {
         }
     }
 
+    /// `0x6CB3C0` (`ret 4`, `ecx` = manager + `0x18`, `created` = the byte the stack word points to): the server creation
+    /// result. With `+0x15B` == 1 it only clears `+0x15B` and stores `created != 0` in `+0xF189`.
+    ///
+    /// Created: `+0xF189` = 1; `0x6CCB00` (`eax` = `[[0x1176184]+0x24]`, the transport, 2), returning when it answers 0; the
+    /// object's virtual `+0x28` with a buffer that starts with a NUL; the UI object's `+0xD` = 1 and `+0x10` = 5; the player
+    /// flags cleared; `[0x1175BFE]` copied to `[[0x117634C]+4]`; `0x4B8A90` with two empty strings and 2; `+0x15A` = 1.
+    ///
+    /// Not created: `+0xF189` = 0, the shell event `OpenShell`, the UI object's `+0xD` and `+0x10` cleared, the player flags
+    /// set, `[0x1175BFF]` copied to `[[0x117634C]+4]`, and the question box `0xBCFDF8` ("serverCreationErrorPlayOffline");
+    /// a non-zero answer stores `0x21` in `[0x1175FE4]`.
+    ///
+    /// Then, with `[0xDFBD8A]` set, `_snprintf`s `"[0x%08x]"` (`0xBB8734`) with `0x939E7E5D` (created) or `0xD3AED42A` (not)
+    /// and hands the text to `0x60A120`.
+    pub fn server_created(&mut self, host: &mut dyn NetHost, created: u8) {
+        if self.lobby.flag_15b == 1 {
+            self.lobby.flag_15b = 0;
+            self.server_online = created != 0;
+            return;
+        }
+        let id: u32 = if created != 0 {
+            self.server_online = true;
+            let holder = host.load(0x117_6184, 4);
+            let object = host.load(holder.wrapping_add(0x24), 4);
+            let transport = if self.connection.is_some() { NetArg::Transport } else { NetArg::Word(0) };
+            if host.call(0x6CCB00, &[NetArg::Word(object), transport, NetArg::Word(2)]) & 0xFF == 0 {
+                return;
+            }
+            let vtable = host.load(object, 4);
+            let function = host.load(vtable.wrapping_add(0x28), 4);
+            host.call(function, &[NetArg::Word(object), NetArg::Bytes(&[0])]);
+            let ui = host.load(0x117_5FB0, 4);
+            host.store_byte(ui.wrapping_add(0xD), 1);
+            host.store(ui.wrapping_add(0x10), 5);
+            Session::set_player_flags(host, 0);
+            Session::copy_byte_to_117634c(host, 0x117_5BFE);
+            host.call(0x4B8A90, &[NetArg::Bytes(b""), NetArg::Bytes(b""), NetArg::Word(2)]);
+            self.lobby.flag_15a = 1;
+            0x939E_7E5D
+        } else {
+            self.server_online = false;
+            Session::post_shell_event(host, 0xBC_FCC4, true);
+            let ui = host.load(0x117_5FB0, 4);
+            host.store_byte(ui.wrapping_add(0xD), 0);
+            host.store(ui.wrapping_add(0x10), 0);
+            Session::set_player_flags(host, 1);
+            Session::copy_byte_to_117634c(host, 0x117_5BFF);
+            let answer = host.call(
+                0x615680,
+                &[
+                    NetArg::Word(0x1A7C_4871),
+                    NetArg::Word(0x64D5_A911),
+                    NetArg::Word(2),
+                    NetArg::Word(0x509C_9C59),
+                    NetArg::Word(0x9B31_BCE0),
+                    NetArg::Word(0xBC_FDF8),
+                    NetArg::Word(1),
+                    NetArg::Word(0),
+                    NetArg::Word(0),
+                ],
+            );
+            if answer & 0xFF != 0 {
+                host.store(0x117_5FE4, 0x21);
+            }
+            0xD3AE_D42A
+        };
+        if host.load(0xDF_BD8A, 1) & 0xFF != 0 {
+            host.call(0x60A120, &[NetArg::Bytes(format!("[0x{id:08x}]").as_bytes())]);
+        }
+    }
+
     /// `0x6CB800` (`ret 4`; the stack word points to the result: bytes `done` and `failed`): nothing without `done`. With
     /// `failed` the question box `0xBCFE18` ("optimatch"), storing `0x1F` in `[0x1175FE4]` on a non-zero answer. Otherwise
     /// the shell event `CloseShell`, the event hash `0x72558BE0`, the UI object's byte `+0xD` = 1 and `+0x10` = 5, the player
