@@ -1,0 +1,23 @@
+# 0x005F4660: the test of an Event.GameStateChange registration (vtable 0xBBB4F0 slot 2). thiscall, `ret 8`: ECX = the
+# record, the second stack argument points at the message {word 0, word 1, word 2}. Leaves the bool in eax.
+# Record: +0x20 state hash, +0x24 phase hash (0 is any). Word 0 must be 0.
+# Branches reached: state equal, unequal; phase 0, equal, unequal; word 0 zero, non-zero.
+function: 0x005f4660
+name: fn_005f4660
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x30, fields: [{name: f20, offset: 0x20, kind: int, default: 7}, {name: f24, offset: 0x24, kind: int, default: 9}]}
+  - {name: a1, kind: int, default: 0}
+  - {name: msg, kind: in, size: 12, fields: [{name: w0, offset: 0, kind: int, default: 0}, {name: w1, offset: 4, kind: int, default: 7}, {name: w2, offset: 8, kind: int, default: 9}]}
+capture: [eax]
+cases:
+  - {}
+  - {msg: {w1: 8}}
+  - {msg: {w2: 10}}
+  - {ecx: {f24: 0}, msg: {w2: 1234}}
+  - {msg: {w2: 0}}
+  - {msg: {w0: 1}}
+  - {ecx: {f24: 0}, msg: {w0: "0xFFFFFFFF"}}
+  - {ecx: {f20: 9, f24: 7}}
+generate: {seed: 12, count: 8, edges: true}
