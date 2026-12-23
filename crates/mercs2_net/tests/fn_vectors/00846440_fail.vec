@@ -1,0 +1,42 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00846440
+# name: 0x846440: the request has failed after slot 0x0C: nothing is registered
+# spec_sha256: 4a063e355b5fd9b2d5bcb00c99a2b258bd56a8d20e9c39d74b9ea43cc083318e
+# convention: stdcall
+# pops: 12
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: user:int,value:int,level:int,records:global20@0x017d6000,obj_c:global4@0x017d0c00,vt_c:global96@0x017d2000,obj_a:global4@0x017d0d00,vt_a:global96@0x017d2100,obj_b:global4@0x017d0e00,vt_b:global64@0x017d2200,obj_o:global4@0x017d1200,vt_o:global32@0x017d2700
+# captures: calls,mem:0x017D6000:20
+# cases: 1
+# stub: 0 x975650 at=0x00975650 args=this:word,buf:word,n:word
+# stub: 1 x9756b0 at=0x009756b0 args=this:word
+# stub: 2 dac0 at=0x0096dac0 args=
+# stub: 3 x96f8a0 at=0x0096f8a0 args=this:word
+# stub: 4 s24_0C00 at=0x0d200040 args=this:word
+# stub: 5 s58_0C00 at=0x0d200050 args=this:word
+# stub: 6 s24_0D00 at=0x0d200060 args=this:word
+# stub: 7 s34_0E00 at=0x0d200070 args=this:word
+# stub: 8 s0C_1200 at=0x0d200900 args=this:word,req:word,block:24,n:word
+# stub_args: 0 x975650 checked ret=8 at=0x00975650
+# stub_args: 1 x9756b0 checked ret=0 at=0x009756b0
+# stub_args: 2 dac0 unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x0096dac0 does not say how many arguments its callers push
+# stub_args: 3 x96f8a0 checked ret=0 at=0x0096f8a0
+# stub_args: 4 s24_0C00 unchecked no function of the image stands at 0x0d200040 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 5 s58_0C00 unchecked no function of the image stands at 0x0d200050 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 6 s24_0D00 unchecked no function of the image stands at 0x0d200060 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 7 s34_0E00 unchecked no function of the image stands at 0x0d200070 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 8 s0C_1200 unchecked no function of the image stands at 0x0d200900 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# via: 0 | stub dac0x2
+# via: 0 | stub s0C_1200x1
+# via: 0 | stub s24_0C00x1
+# via: 0 | stub s24_0D00x1
+# via: 0 | stub s34_0E00x1
+# via: 0 | stub s58_0C00x1
+# via: 0 | stub x96f8a0x1
+# via: 0 | stub x975650x1
+# via: 0 | stub x9756b0x1
+0	returned	-	00007d01,11000000,00000000,0000000000000000000000000000000000000000,00207d01,0000000000000000000000000000000000000000000000000000000000000000000000004000200d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005000200d00000000,00217d01,0000000000000000000000000000000000000000000000000000000000000000000000006000200d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000,00227d01,000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007000200d0000000000000000,00277d01,0000000000000000000000000038970000000000000000000000000000000000	0a0000000000000061648400b8fe0e0ff8fe0e0f000100000200000066648400040000006f648400000c7d0102000000bb64840005000000c4648400000c7d0106000000cd648400000d7d0107000000d6648400000e7d01080000000b65840000127d01b8fe0e0fa0fe0e0f00000000000000000000000000000000010000008cfe0e0f010000000300000014658400b8fe0e0f010000003e658400b8fe0e0f,0500000001000000110000000000000055550000
