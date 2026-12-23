@@ -1032,7 +1032,7 @@ impl QueueHost for QueueRec {
     fn entry_receive(&mut self, index: u32) {
         self.events.push((2, index));
     }
-    fn object_word(&mut self, arg: u32) -> u32 {
+    fn object_word(&mut self, arg: u32, _local: &mut u32) -> u32 {
         self.events.push((4, arg));
         self.object
     }
@@ -1982,7 +1982,7 @@ fn post0(q: &mut EventQueue, key: u32, has: u8, a: &[u32], local: &mut [u8; PAYL
         a3c: a[12],
         a40: a[13] as u8,
     };
-    q.post_kind0(key, has, &p, local, cur, host)
+    q.post_kind0(key, has, &p, local, 0, cur, host)
 }
 
 fn post1(q: &mut EventQueue, key: u32, has: u8, a: &[u32], local: &mut [u8; PAYLOAD_BYTES], cur: &mut u16, host: &mut QueueRec) -> u16 {
@@ -2000,7 +2000,7 @@ fn post1(q: &mut EventQueue, key: u32, has: u8, a: &[u32], local: &mut [u8; PAYL
         a34: a[10],
         a38: a[11],
     };
-    q.post_kind1(key, has, &p, local, cur, host)
+    q.post_kind1(key, has, &p, local, 0, cur, host)
 }
 
 /// `0x6C83D0`, the kind-0 post on a zero stack: the entry found by key or at the cursor, whole.
@@ -2138,7 +2138,7 @@ fn fn_006c85c0_post_kind1_defined_bits() {
                 a34: a[10],
                 a38: a[11],
             };
-            q.post_kind1(key, has, &p, local, cur, host)
+            q.post_kind1(key, has, &p, local, 0, cur, host)
         },
     );
 }
