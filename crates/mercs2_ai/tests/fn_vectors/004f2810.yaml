@@ -1,0 +1,39 @@
+# 0x4F2810 Cooldowns::put_key (post.rs). ecx = the key index (table + 0xC1C), edx = the key, one stack word: a pointer to
+# the row (ret 4). Probes from key & 0x1FF for an empty slot, wrapping. Slots 0x1FE, 0x1FF, 0, 1 and 5 start filled.
+# Branches: the home empty, one step, a probe that wraps from 0x1FF to 0, a row with the top bit set.
+name: fn_004f2810
+function: 0x004f2810
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - {name: row, kind: in, size: 4, fields: [{name: v, offset: 0, kind: u16, min: 0, max: 0xFFFF, default: 9, edges: none}]}
+  - {name: index, kind: int, reg: ecx, default: 0x014C927C, edges: none, min: 0x014C927C, max: 0x014C927C}
+  - {name: key, kind: int, reg: edx, min: 1, max: 0x800, default: 0x1FE, edges: none}
+  - name: t
+    kind: global
+    address: 0x014C8660
+    size: 0x1824
+    fields:
+      - {name: held, offset: 0xC1C, kind: int, min: 0, max: 9, default: 5, edges: none}
+      - {name: r510, offset: 0x101E, kind: u16, default: 1, edges: none}
+      - {name: r511, offset: 0x1020, kind: u16, default: 2, edges: none}
+      - {name: r0, offset: 0xC22, kind: u16, default: 3, edges: none}
+      - {name: r1, offset: 0xC24, kind: u16, default: 4, edges: none}
+      - {name: k510, offset: 0x181C, kind: int, min: 0x1FE, max: 0x1FE, default: 0x1FE, edges: none}
+      - {name: k511, offset: 0x1820, kind: int, min: 0x3FE, max: 0x3FE, default: 0x3FE, edges: none}
+      - {name: k000, offset: 0x1024, kind: int, min: 0x5FE, max: 0x5FE, default: 0x5FE, edges: none}
+      - {name: k001, offset: 0x1028, kind: int, min: 0x1FF, max: 0x1FF, default: 0x1FF, edges: none}
+      - {name: k005, offset: 0x1038, kind: int, min: 5, max: 5, default: 5, edges: none}
+capture: ["mem:0x014C8660:0x1824"]
+cases:
+  - {key: 7}
+  - {key: 5}
+  - {key: 0x1FE}
+  - {key: 0x3FF}
+  - {key: 0x200}
+  - {key: 0x401}
+  - {key: 0x1FD}
+  - {key: 6, row: {v: 0x8000}}
+  - {key: 6, row: {v: 0xFFFF}}
+generate: {seed: 63, count: 18, edges: false}
