@@ -1,0 +1,40 @@
+name: network manager lobby tick, 0x6C9B00, with its callee 0x6C8EE0 run by the exe (Session::lobby_tick)
+function: 0x006c9b00
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# 006c9b00.yaml with 0x6C8EE0 no longer a stub: the jump [0x245EC04] goes to the body 0x35E0000 of the mid-mission dump
+#   (slots: auto, --dump). It calls 0x8410D0 with [esi+0x144], which, when the byte +9 is 0, allocates two endpoints
+#   (0x84AC20, constructor 0x842230) into +0x28 and +0x24, when the inner state is 2 stores inner + 0x38 at +0x7428 of
+#   both, frees an object at +0x7444 (here 0), allocates another (0x84AC20, 0x843270) into +0x7444 and stores 1 at +9.
+#   Then 0x6C8EE0 stores a pointer at transport +0x2C. 0x84AC20, 0x842230 and 0x843270 are stubs that answer the
+#   scratch address 0x014D8000.
+# [[0x1176184]+0x24] is 0, so 0x6C8EE0 takes transport + 0x30.
+slots: auto
+stubs:
+  - {name: alloc, convention: cdecl, args: [{name: size}, {name: one}], returns: 0x014D8000, at: 0x0084AC20}
+  - {name: endpoint, convention: stdcall, args: [{name: t}, {name: a}, {name: b}], returns: 0x014D8000, at: 0x00842230}
+  - {name: third, convention: stdcall, args: [{name: a}], returns: 0x014D8000, at: 0x00843270}
+  - {name: text, convention: stdcall, args: [{name: c, reg: ecx}, {name: e, reg: eax}, {name: t}], returns: 0, at: 0x00847550}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF23C, max: 0x014CF23C, default: 0x014CF23C}
+  - {name: arg, kind: int}
+  - {name: trn, kind: heap, size: 0x7450, fields: [{name: up, offset: 9, kind: u8, default: 0}, {name: ph, offset: 0x1C, kind: int, default: 0}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: rdy, offset: 8, kind: u8, default: 1}, {name: state, offset: 0x24, kind: int, default: 0}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: trn}]}
+  - {name: g_m, kind: global, address: 0x014CF380, size: 0x60, fill: 0xAA, fields: [{name: en, offset: 0, kind: u8, default: 0}]}
+  - {name: g_m2, kind: global, address: 0x014CF3E0, size: 0x10, fill: 0xAA}
+  - {name: g_a6c, kind: global, address: 0x01175A6C, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x5555}]}
+  - {name: g_tab, kind: global, address: 0x01176018, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: idx}]}
+  - {name: idx, kind: heap, size: 0x10, fields: [{name: i, offset: 0, kind: int, default: 1}]}
+  - {name: g_df4, kind: global, address: 0x017C0DF4, size: 4, fields: [{name: v, offset: 0, kind: int, default: 7}]}
+  - {name: g_holder, kind: global, address: 0x01176184, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: holder}]}
+  - {name: holder, kind: heap, size: 0x30, fill: 0}
+capture: ["mem:0x014CF380:0x60", "out:trn", calls]
+cases:
+  - {}
+  - {stt: {state: 2}}
+  - {stt: {rdy: 0}}
+  - {trn: {ph: 2}}
+  - {trn: {up: 1}}
