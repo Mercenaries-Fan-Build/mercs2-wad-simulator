@@ -273,47 +273,188 @@ const RANGE_TIME_LIMIT: f32 = 1.5;
 /// The float at `0x00DFDB5C` that every source-music event carries (`-1.0` in the image; no instruction writes it).
 const EVENT_VALUE: f32 = -1.0;
 
-/// The `0x1C`-byte sound command `0x00600B80` and `0x00600BE0` hand to `0x00446340`, the post of the sound system's
-/// command queue (`0x0122CEF8`), which `0x005FD5F0` drains into `0x005FD760`.
+/// The `0x1C`-byte sound command of the sound system's command queue (`0x0122CEF8`): `0x00600B80` and `0x00600BE0` hand
+/// it to the queue's post `0x00446340`, and `0x005FD5F0` drains it into `0x005FD760`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EngineEvent {
-    /// `+0x00`: 0 starts the cue on the object, 1 stops it (the cases of `0x005FD760`).
+    /// `+0x00`: what `0x005FD760` does with it ([`command_request`]): 0 starts the cue on the object, 1 stops it.
     pub kind: u32,
-    /// `+0x04`: the key of the entry whose playlist plays (block `+0x528`).
+    /// `+0x04`: the key of the object; the source music writes the key of the entry whose playlist plays (block `+0x528`).
     pub key: u32,
-    /// `+0x08`: 2.
-    pub two: u32,
-    /// `+0x0C`: 0.
-    pub zero: u32,
-    /// `+0x10`: the float at `0x00DFDB5C`.
+    /// `+0x08`: the cue's sound category; the source music writes 2.
+    pub category: u32,
+    /// `+0x0C`: the hash of the parameter the start gives the cue (`0x00603C89`); the source music writes 0.
+    pub param: u32,
+    /// `+0x10`: that parameter's value; the source music writes the float at `0x00DFDB5C`.
     pub value: f32,
-    /// `+0x14`: the cue (block `+0x52C`).
+    /// `+0x14`: the cue (the source music's is block `+0x52C`).
     pub cue: u32,
-    /// `+0x18`: the byte 1.
+    /// `+0x18`: set when a report of the cue's start and end is wanted; the source music writes 1.
     pub flag: u8,
 }
 
-/// What `0x00600A80` reads of a `0x14`-byte end-of-cue report: a record of the sound system's report queue
-/// (`0x0122DDC0`), which `0x005FADF0` posts to and `0x004F2320` takes from.
+impl EngineEvent {
+    /// The record's bytes; `+0x19..+0x1C`, which the posters leave as their stack had them, are zero.
+    pub fn record(&self) -> [u8; 0x1C] {
+        let mut b = [0; 0x1C];
+        for (at, w) in [(0, self.kind), (4, self.key), (8, self.category), (0xC, self.param), (0x10, self.value.to_bits()), (0x14, self.cue)] {
+            b[at..at + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        b[0x18] = self.flag;
+        b
+    }
+
+    /// The command a record holds.
+    pub fn from_record(b: &[u8; 0x1C]) -> EngineEvent {
+        let w = |at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+        EngineEvent { kind: w(0), key: w(4), category: w(8), param: w(0xC), value: f32::from_bits(w(0x10)), cue: w(0x14), flag: b[0x18] }
+    }
+}
+
+/// A `0x14`-byte cue report: a record of the sound system's report queue (`0x0122DDC0`), which `0x005FADF0` posts to
+/// and `0x004F2320` takes from. The sound player lists its own as `{key, cue, status, handle, category}` (`+0x154`);
+/// `0x00607B90` posts them in the order here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CueReport {
     /// `+0x0`: the key of the object the cue played on.
     pub key: u32,
     /// `+0x4`: the cue.
     pub cue: u32,
-    /// `+0xC`: how the report's reader `0x00515300` takes it: 0 the cue was cancelled, 1 it completed, 2 neither.
+    /// `+0x8`: the category of the command that started it.
+    pub category: u32,
+    /// `+0xC`: 2 the cue started, 0 it was refused, 1 it ended. The reader `0x00515300` takes 0 as a cancelled line and
+    /// 1 as a completed one.
     pub status: u32,
+    /// `+0x10`: the cue instance's handle; `0xFFFFFFFF` for a refused start.
+    pub handle: u32,
 }
 
-/// The sound system's two queues as the source music uses them. Both are instances of the game's subscriber queue
-/// (a reader mask a record, a waiting count a reader, a post to a full queue of 128 dropped, compaction when a mask
-/// reaches 0), which `mercs2_engine::subscriber_queue` models; this crate reaches them through this trait.
+impl CueReport {
+    /// The record's bytes.
+    pub fn record(&self) -> [u8; 0x14] {
+        let mut b = [0; 0x14];
+        for (at, w) in [(0, self.key), (4, self.cue), (8, self.category), (0xC, self.status), (0x10, self.handle)] {
+            b[at..at + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        b
+    }
+
+    /// The report a record holds.
+    pub fn from_record(b: &[u8; 0x14]) -> CueReport {
+        let w = |at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+        CueReport { key: w(0), cue: w(4), category: w(8), status: w(0xC), handle: w(0x10) }
+    }
+
+    /// The report `0x00603C10` lists for a start that asked for one: status 2 with the instance's handle
+    /// (`0x00603CD9`), or status 0 with the handle `0xFFFFFFFF` when no instance was made (`0x00603C56`).
+    pub fn of_start(key: u32, cue: u32, category: u32, handle: Option<u32>) -> CueReport {
+        CueReport { key, cue, category, status: if handle.is_some() { 2 } else { 0 }, handle: handle.unwrap_or(u32::MAX) }
+    }
+
+    /// The report `0x006036C0` lists for a cue that asked for one and is gone or finished (`0x006037D7`): status 1.
+    pub fn of_end(key: u32, cue: u32, category: u32, handle: u32) -> CueReport {
+        CueReport { key, cue, category, status: 1, handle }
+    }
+}
+
+/// The sound system's two queues. Both are instances of the game's subscriber queue (a reader mask a record, a waiting
+/// count a reader, a post to a full queue of 128 dropped, compaction when a mask reaches 0), which
+/// `mercs2_engine::subscriber_queue` models; this crate reaches them through this trait. A `reader` is the handle its
+/// subscribe answered, the complement of its bit. A pop with the handle 0 (no subscribe made) takes nothing and, as
+/// the exe's does, clears the queue's reader mask.
 pub trait SoundQueues {
     /// `0x00446340`: post a command to the sound system.
     fn post(&mut self, command: EngineEvent);
-    /// `0x004F2320` asked for one record: the next report waiting for the reader `reader` (the handle its subscribe
-    /// `0x004F2460` answered, the complement of its bit), which is then taken. `None` when none waits.
-    fn take_report(&mut self, reader: u32) -> Option<CueReport>;
+    /// `0x0058C7C0` (a buffer of one record): take the next command waiting for `reader`.
+    fn take_command(&mut self, reader: u32) -> Result<Option<EngineEvent>, String>;
+    /// `0x005FADF0`: post a cue report.
+    fn post_report(&mut self, report: CueReport);
+    /// `0x004F2320` asked for one record: take the next report waiting for `reader`.
+    fn take_report(&mut self, reader: u32) -> Result<Option<CueReport>, String>;
+}
+
+/// `0x005FD5F0`'s loop over the command queue (`0x005FD719`..`0x005FD750`): the commands waiting for `reader`, one at a
+/// time until a pop takes none, each handed to `perform`.
+pub fn take_commands(queues: &mut dyn SoundQueues, reader: u32, mut perform: impl FnMut(EngineEvent)) -> Result<(), String> {
+    while let Some(command) = queues.take_command(reader)? {
+        perform(command);
+    }
+    Ok(())
+}
+
+/// `0x00607B90` (the sound player's list `+0x154`, count `+0x158`): post every listed report, in order. The list is
+/// emptied here; the exe empties it at the start of the player's next update (`0x006073D0`), before anything is added.
+pub fn post_reports(listed: &mut Vec<CueReport>, queues: &mut dyn SoundQueues) {
+    for report in listed.drain(..) {
+        queues.post_report(report);
+    }
+}
+
+/// The object `0x005FD5B0` reads (`[0x015386C8]`) with the word `[0x0246032C]`: whether a start is held back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommandGate {
+    /// The object's first 16 bytes: a mute byte at each category, and at `+0xA` the byte `0x005FA950` sets while the
+    /// game's time stands (`0x005FA9F5`).
+    pub bytes: [u8; 16],
+    /// `[0x0246032C]`: the category that starts while `+0xA` is set, besides 2 and 5.
+    pub keep: u32,
+}
+
+impl CommandGate {
+    /// `0x005FD5B0` (body `0x004AA7F0`): a cue of 0 is held back. With the byte `+0xA` set, every category but `keep`,
+    /// 2 and 5 is held back; with it clear, a category whose byte is not 0. A category past the bytes held here is an
+    /// error (the exe reads on into the object).
+    pub fn refuses(&self, category: u32, cue: u32) -> Result<bool, String> {
+        if cue == 0 {
+            return Ok(true);
+        }
+        if self.bytes[0xA] != 0 {
+            return Ok(!(category == self.keep || category == 2 || category == 5));
+        }
+        let byte = self.bytes.get(category as usize);
+        byte.map(|&b| b != 0).ok_or_else(|| format!("the sound gate 0x005FD5B0 reads category {category}, past its bytes"))
+    }
+}
+
+/// The cue name hash `0x005FD760` never starts (`0x005FD797`).
+pub const NEVER_STARTED_CUE: u32 = 0xBA71_C11C;
+
+/// The request `0x005FD760` hands the sound player (`0x00607510`) for one command.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CueRequest {
+    /// The player's operation (`0x00607610`'s cases): 0 start, 1 stop the cue, 2 hold or resume the cue, 3 the case
+    /// `0x00603480`, 4 stop the cues that loop for ever.
+    pub op: u32,
+    pub key: u32,
+    pub cue: u32,
+    pub category: u32,
+    /// Whether a report is wanted.
+    pub flag: u8,
+    pub param: u32,
+    pub value: f32,
+}
+
+/// `0x005FD760` up to its call of `0x00607510`. Kind 0 starts, unless the cue is [`NEVER_STARTED_CUE`] or the gate
+/// holds it back, and wants a report when the command asks or its category is 6 or 1 (`0x005FD7B7`..`0x005FD7C9`).
+/// Kinds 1 to 4 are the operations 1, 4, 2 and 3 (the jump table `0x005FD8A0`). `None` when nothing is asked of the
+/// player. The count `0x005FD760` also keeps of category 6 starts (`0x005FFF60`) is the caller's.
+pub fn command_request(command: &EngineEvent, gate: &CommandGate) -> Result<Option<CueRequest>, String> {
+    let EngineEvent { kind, key, category, param, value, cue, flag } = *command;
+    let (op, flag) = match kind {
+        0 => {
+            if cue == NEVER_STARTED_CUE || gate.refuses(category, cue)? {
+                return Ok(None);
+            }
+            let flag = if flag == 0 && (category == 6 || category == 1) { 1 } else { flag };
+            (0, flag)
+        }
+        1 => (1, flag),
+        2 => (4, flag),
+        3 => (2, flag),
+        4 => (3, flag),
+        _ => return Ok(None),
+    };
+    Ok(Some(CueRequest { op, key, cue, category, flag, param, value }))
 }
 
 /// One queued source entry (`0x10` bytes at block `+0x10·i`): `0x005F9400` builds it, `0x006003C0` fills it.
@@ -471,27 +612,28 @@ impl SourceMusicBlock {
         let Some(slot) = self.active_playlist else { return };
         let Some(cue) = self.playlists[slot].pick_other(rng) else { return };
         self.cue = cue;
-        queues.post(EngineEvent { kind: 0, key: self.listener, two: 2, zero: 0, value: EVENT_VALUE, cue, flag: 1 });
+        queues.post(EngineEvent { kind: 0, key: self.listener, category: 2, param: 0, value: EVENT_VALUE, cue, flag: 1 });
     }
 
     /// `0x00600BE0` (`esi` = the block): the command `{1, key, 2, 0, -1.0, cue, 1}` is posted (`0x00446340`) and `+0x530`
     /// is set.
     pub fn send_stop(&mut self, queues: &mut dyn SoundQueues) {
-        queues.post(EngineEvent { kind: 1, key: self.listener, two: 2, zero: 0, value: EVENT_VALUE, cue: self.cue, flag: 1 });
+        queues.post(EngineEvent { kind: 1, key: self.listener, category: 2, param: 0, value: EVENT_VALUE, cue: self.cue, flag: 1 });
         self.sent = true;
     }
 
     /// `0x00600A80` (`esi` = the block): takes the reports waiting for the reader `+0x84` one at a time until none is
     /// left (`0x004F2320`); one naming the key `+0x528` and the cue `+0x52C` (as it then stands) with a status of 1 or 0
     /// clears `+0x52C`, `+0x530` and `+0x534` (`0x00600AA0`..`0x00600AD4`).
-    pub fn drain_events(&mut self, queues: &mut dyn SoundQueues) {
-        while let Some(report) = queues.take_report(self.report_reader) {
+    pub fn drain_events(&mut self, queues: &mut dyn SoundQueues) -> Result<(), String> {
+        while let Some(report) = queues.take_report(self.report_reader)? {
             if report.key == self.listener && report.cue == self.cue && (report.status == 1 || report.status == 0) {
                 self.cue = 0;
                 self.sent = false;
                 self.playlist_time = 0.0;
             }
         }
+        Ok(())
     }
 
     /// `0x006005A0` (`eax` = the block): the playing entry, playlist, key, cue, flag, times and in-range byte are cleared,
@@ -513,6 +655,14 @@ impl SourceMusicBlock {
             p.count = 0;
         }
     }
+}
+
+/// What a frame's source music reads and writes outside the music system: the three arguments of
+/// [`MusicStateMachine::update_source_music`] of the same names.
+pub struct SourceFrame<'a> {
+    pub listener: Option<[f32; 3]>,
+    pub transform: &'a mut dyn FnMut(u32) -> Option<[f32; 3]>,
+    pub queues: &'a mut dyn SoundQueues,
 }
 
 /// What the region update orders from the decks: the sound player's `+0x148..+0x151`, which
@@ -960,10 +1110,8 @@ impl MusicStateMachine {
     /// [`MusicStateMachine::update_source_music`].
     ///
     /// Left out: the player's record in the table of 8 at `[0x01175E54]+0x3CE4` (looked up, or made by `0x00582C40`) and
-    /// the action-level update `0x006000A0` on it; the message `0x006FC230` the exe sends when `+0xD90C` changes with
-    /// the byte `0x00DFBD78` set; and what `0x00600F80` does with the source block it is handed (`0x006011B0`..
-    /// `0x006011DD`): with `+0x540` set, a move about to be made into a state of the entry list (`0x00600760`) stores
-    /// that state in `+0x9C` and is made into the source-music state `+0x88` instead.
+    /// the action-level update `0x006000A0` on it, and the message `0x006FC230` the exe sends when `+0xD90C` changes
+    /// with the byte `0x00DFBD78` set.
     pub fn update_sources_and_region(
         &mut self,
         dt: f32,
@@ -971,15 +1119,33 @@ impl MusicStateMachine {
         transform: &mut dyn FnMut(u32) -> Option<[f32; 3]>,
         queues: &mut dyn SoundQueues,
         rng: &mut Lcg,
-    ) {
+    ) -> Result<(), String> {
         if self.action_levels_due() {
             println!("[unported] 0x006000A0 the action levels are not raised by the fight");
         }
-        self.update_source_music(dt, self.current_region, listener, transform, queues, rng);
-        if self.source.in_range {
-            println!("[unported] 0x006011B0 a move into an entry state is not turned to the source music");
-        }
+        self.update_source_music(dt, self.current_region, listener, transform, queues, rng)?;
         self.update_region(dt, rng);
+        Ok(())
+    }
+
+    /// `0x006006E0` (`ecx` = the block, `edi` = the current region, the key on the stack): the source of the object `key`
+    /// is taken out of the queue. When the playing entry is that object's, the region is asked back to the state `+0x9C`
+    /// and nothing plays; the block's entry, if it has one, then takes [`SourceEntry::initial`]'s words.
+    pub fn remove_source(&mut self, region: usize, key: u32) {
+        for i in 0..SOURCE_QUEUE_LEN {
+            if self.source.active_entry.is_some_and(|a| self.source.queue[a].handle == key) {
+                let resume = self.source.resume_state;
+                let r = &mut self.regions[region];
+                r.requested = resume;
+                r.request_pending = false;
+                self.source.active_playlist = None;
+                self.source.active_entry = None;
+            }
+            if self.source.queue[i].handle == key {
+                self.source.queue[i] = SourceEntry::initial();
+                return;
+            }
+        }
     }
 
     /// `0x00600790(block, dt, region)`, run by `0x00600240` once a frame before the region update: the music of the
@@ -999,17 +1165,17 @@ impl MusicStateMachine {
         transform: &mut dyn FnMut(u32) -> Option<[f32; 3]>,
         queues: &mut dyn SoundQueues,
         rng: &mut Lcg,
-    ) {
+    ) -> Result<(), String> {
         let Some(state_hash) = self.region_state_hash(region) else {
             println!("[music] 0x00600790: the region has no state; the exe reads address 0 at 0x006008FB and 0x00600A5C");
-            return;
+            return Ok(());
         };
         let old_in_range = self.source.in_range;
         self.source.in_range = false;
         let Some(at) = listener else {
-            self.source.drain_events(queues);
+            self.source.drain_events(queues)?;
             self.source.last_state = state_hash;
-            return;
+            return Ok(());
         };
         let (mut entering, mut leaving) = (None, None);
         for i in 0..SOURCE_QUEUE_LEN {
@@ -1082,8 +1248,9 @@ impl MusicStateMachine {
             self.source.active_playlist = None;
             self.source.active_entry = None;
         }
-        self.source.drain_events(queues);
+        self.source.drain_events(queues)?;
         self.source.last_state = state_hash;
+        Ok(())
     }
 
     /// The name hash of the state the region is in (`[[region+0x1164]]`).
@@ -1121,6 +1288,23 @@ impl MusicStateMachine {
         self.update_manager(dt, pal, cues);
     }
 
+    /// [`Self::update`] with the music of the queued sources: [`Self::update_sources_and_region`] in place of the region
+    /// update alone.
+    pub fn update_with_sources(
+        &mut self,
+        dt: f32,
+        rng: &mut Lcg,
+        pal: &mut PalRng,
+        cues: &mut dyn MusicCues,
+        sources: SourceFrame<'_>,
+    ) -> Result<(), String> {
+        let SourceFrame { listener, transform, queues } = sources;
+        self.update_sources_and_region(dt, listener, transform, queues, rng)?;
+        self.carry_out_orders(pal, cues);
+        self.update_manager(dt, pal, cues);
+        Ok(())
+    }
+
     fn record(&self, at: StateRef) -> &MusicState {
         &self.regions[at.region].states[at.state]
     }
@@ -1130,6 +1314,10 @@ impl MusicStateMachine {
     /// A requested state is taken whether or not dynamic music is on; the flag (`+0x1160`) gates only
     /// the moves the region makes by itself. The action levels are the ones the scripts set: the update
     /// that raises them in a fight (`0x006000A0`) is not ported.
+    ///
+    /// With a queued source in range (the source block's `+0x540`), a move about to be made into a state of the
+    /// entry list (`0x00600760`) stores that state's hash in `+0x9C` and is made into the source-music state `+0x88`
+    /// instead (`0x006011B0`..`0x006011DD`).
     fn update_region(&mut self, dt: f32, rng: &mut Lcg) {
         let here = self.current_region;
         let Some(at) = self.regions[here].progress.state else { return };
@@ -1180,7 +1368,18 @@ impl MusicStateMachine {
             if next.params.p5 & PASSES_ON != 0 {
                 to = self.draw_level_move(next.name_hash, ON_PASS, level, rng).unwrap_or(to);
             }
-            if p.p6 <= self.regions[here].progress.stay {
+            let entered = self.regions[here].states[to].name_hash;
+            let target = if self.source.in_range && self.source_entry_states.contains(&entered) {
+                self.source.resume_state = entered;
+                let source = self.regions[here].state_index(self.source_music);
+                if source.is_none() {
+                    println!("[music] 0x006011D8: the region has no source-music state; the exe enters the null record 0x00601470 answers");
+                }
+                source
+            } else {
+                Some(to)
+            };
+            if let Some(to) = target.filter(|_| p.p6 <= self.regions[here].progress.stay) {
                 self.enter(StateRef { region: here, state: to });
             }
         }
@@ -2114,7 +2313,7 @@ mod fn_vectors_i1_audio {
     fn event_matches(e: &EngineEvent, record: &[u8], count: &[u8]) -> bool {
         word(count, 0) == 1
             && [word(record, 0), word(record, 4), word(record, 8), word(record, 0xC), word(record, 0x10), word(record, 0x14), u32::from(record[0x18])]
-                == [e.kind, e.key, e.two, e.zero, e.value.to_bits(), e.cue, u32::from(e.flag)]
+                == [e.kind, e.key, e.category, e.param, e.value.to_bits(), e.cue, u32::from(e.flag)]
     }
 
     /// The commands a row of `0x00600790` left in the queue (count word output 3, first record output 4) against the
@@ -2185,7 +2384,7 @@ mod fn_vectors_i1_audio {
         for c in &v.cases {
             let before = SourceMusicBlock::initial();
             let mut b = before.clone();
-            b.drain_events(&mut TestQueues::default());
+            b.drain_events(&mut TestQueues::default()).unwrap();
             assert_eq!(b, before, "case {}", c.index);
             assert_eq!(c.outputs[0], c.inputs[2], "case {}: the exe writes nothing", c.index);
         }
@@ -2233,7 +2432,7 @@ mod fn_vectors_i1_audio {
             let at = (word(&c.inputs[7], 0) as i32 > 0).then(|| std::array::from_fn(|k| f32::from_bits(word(&c.inputs[8], 4 * k))));
             let mut rng = Lcg::new(word(&c.inputs[9], 0));
             let mut q = TestQueues::default();
-            m.update_source_music(c.input_f32(1), 0, at, &mut |_| None, &mut q, &mut rng);
+            m.update_source_music(c.input_f32(1), 0, at, &mut |_| None, &mut q, &mut rng).unwrap();
             assert_posts(c, &q.posted);
             let b = &m.source;
             assert_eq!(u32::from(word(o, 0x80) != 0), u32::from(b.active_entry.is_some()), "case {} entry", c.index);
@@ -2300,7 +2499,7 @@ mod fn_vectors_i1_audio {
                 (1..=3).contains(&h).then(|| std::array::from_fn(|k| f32::from_bits(word(recs, (h as usize - 1) * 0x38 + 4 * k))))
             };
             let mut q = TestQueues::default();
-            m.update_source_music(c.input_f32(1), 0, at, &mut transform, &mut q, &mut rng);
+            m.update_source_music(c.input_f32(1), 0, at, &mut transform, &mut q, &mut rng).unwrap();
             assert_posts(c, &q.posted);
             let b = &m.source;
             assert_eq!(word(o, 0x80), b.active_entry.map_or(0, |e| BLOCK + 0x10 * e as u32), "case {} active entry", c.index);
@@ -2394,9 +2593,17 @@ mod fn_vectors_m_music_drive {
             self.posted.push(command);
         }
 
-        fn take_report(&mut self, reader: u32) -> Option<CueReport> {
+        fn take_command(&mut self, _: u32) -> Result<Option<EngineEvent>, String> {
+            Err("the source music does not read commands".into())
+        }
+
+        fn post_report(&mut self, report: CueReport) {
+            self.waiting.push_back(report);
+        }
+
+        fn take_report(&mut self, reader: u32) -> Result<Option<CueReport>, String> {
             self.readers.push(reader);
-            self.waiting.pop_front()
+            Ok(self.waiting.pop_front())
         }
     }
 
@@ -2457,7 +2664,7 @@ mod fn_vectors_m_music_drive {
             let waiting = (0..count as usize)
                 .filter(|&i| held[i] & (1 << reader) != 0)
                 .take(pending.max(0) as usize)
-                .map(|i| CueReport { key: word(recs, 0x14 * i), cue: word(recs, 0x14 * i + 4), status: word(recs, 0x14 * i + 0xC) })
+                .map(|i| CueReport::from_record(recs[0x14 * i..0x14 * i + 0x14].try_into().expect("one record")))
                 .collect();
             let mut q = TestQueues { waiting, ..TestQueues::default() };
             let offered = q.waiting.len();
@@ -2468,7 +2675,7 @@ mod fn_vectors_m_music_drive {
             b.sent = win[0xC] != 0;
             b.playlist_time = f32::from_bits(word(win, 0x10));
             let cue_before = b.cue;
-            b.drain_events(&mut q);
+            b.drain_events(&mut q).unwrap();
             assert!(q.waiting.is_empty(), "case {}: every waiting report is taken", c.index);
             assert_eq!(q.readers, vec![handle; offered + 1], "case {}: asked for this reader until none is left", c.index);
             // The whole window `+0x524..+0x544`: the input's, with the words the port holds after the drain.
@@ -2561,7 +2768,7 @@ mod fn_vectors_m_music_drive {
 
         let mut m = source_at_hand();
         let (mut q, mut rng) = (TestQueues::default(), Lcg::new(1));
-        m.update_sources_and_region(dt, at, &mut near, &mut q, &mut rng);
+        m.update_sources_and_region(dt, at, &mut near, &mut q, &mut rng).unwrap();
         assert_eq!(m.region_state_hash(0), Some(pandemic_hash_m2("club")));
         assert_eq!(q.posted.len(), 1);
         let mut drawn = Lcg::new(1);
@@ -2571,7 +2778,141 @@ mod fn_vectors_m_music_drive {
         // The other order leaves the region where it was for this frame.
         let mut late = source_at_hand();
         late.update_region(dt, &mut rng);
-        late.update_source_music(dt, 0, at, &mut near, &mut q, &mut rng);
+        late.update_source_music(dt, 0, at, &mut near, &mut q, &mut rng).unwrap();
         assert_eq!(late.region_state_hash(0), Some(pandemic_hash_m2("explore")));
+    }
+}
+
+/// The removal of a source and the region update's redirect to the source music, against the exe's own bytes.
+#[cfg(test)]
+mod fn_vectors_m_sources_1 {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// The addresses the specs give the source-music block and the region table.
+    const BLOCK: u32 = 0x0119_0000;
+    const REGION: u32 = 0x0118_0000;
+
+    fn load(text: &str, function: &str, rows: usize) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert!(v.cases.iter().all(|c| c.end == End::Returned), "every row returned");
+        assert_eq!(v.cases.len(), rows, "rows");
+        v
+    }
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// `0x006006E0` against `MusicStateMachine::remove_source`: the queue's bytes, the playing entry and playlist, the
+    /// resume state and the region's request.
+    #[test]
+    fn fn_006006e0_remove_source() {
+        let v = load(include_str!("../tests/fn_vectors/006006e0.vec"), "0x006006e0", 153);
+        let (mut removed, mut stopped, mut absent) = (0, 0, 0);
+        for c in &v.cases {
+            let (queue, entry, playing, requested) = (&c.inputs[3], word(&c.inputs[4], 0), word(&c.inputs[6], 0), &c.inputs[7]);
+            let mut m = MusicStateMachine::new();
+            m.add_faction_music("a").unwrap();
+            m.regions[0].requested = word(requested, 0);
+            m.regions[0].request_pending = requested[7] != 0;
+            for (i, e) in m.source.queue.iter_mut().enumerate() {
+                let at = 0x10 * i;
+                *e = SourceEntry { handle: word(queue, at), playlist: word(queue, at + 4), radius: f32::from_bits(word(queue, at + 8)), flag: queue[at + 0xC] };
+            }
+            m.source.active_entry = (entry != 0).then(|| ((entry - BLOCK) / 0x10) as usize);
+            m.source.active_playlist = (playing != 0).then_some(0);
+            m.source.resume_state = word(&c.inputs[5], 0);
+            let before = m.source.clone();
+            m.remove_source(0, c.input_u32(2));
+            let b = &m.source;
+
+            let mut want = queue.clone();
+            for (i, e) in b.queue.iter().enumerate() {
+                let at = 0x10 * i;
+                want[at..at + 4].copy_from_slice(&e.handle.to_le_bytes());
+                want[at + 4..at + 8].copy_from_slice(&e.playlist.to_le_bytes());
+                want[at + 8..at + 0xC].copy_from_slice(&e.radius.to_bits().to_le_bytes());
+                want[at + 0xC] = e.flag;
+            }
+            want.extend_from_slice(&b.active_entry.map_or(0, |a| BLOCK + 0x10 * a as u32).to_le_bytes());
+            assert_eq!(c.outputs[0], want, "case {}: the queue and the playing entry", c.index);
+            assert_eq!(c.output_u32(1), b.resume_state, "case {}: the resume state", c.index);
+            assert_eq!(c.output_u32(2), if b.active_playlist.is_some() { playing } else { 0 }, "case {}: the playlist", c.index);
+            let mut region = requested.clone();
+            region[..4].copy_from_slice(&m.regions[0].requested.to_le_bytes());
+            region[7] = u8::from(m.regions[0].request_pending);
+            assert_eq!(c.outputs[3], region, "case {}: the region's request", c.index);
+            removed += usize::from(b.queue != before.queue);
+            stopped += usize::from(before.active_entry.is_some() && b.active_entry.is_none());
+            absent += usize::from(b == &before);
+        }
+        assert!(removed > 0 && stopped > 0 && absent > 0, "{removed} {stopped} {absent}");
+    }
+
+    /// `0x00600F80`'s move to a requested state against `MusicStateMachine::update_region`, with dynamic music and the
+    /// timers off: whether the region moves and to which state, and the state kept in `+0x9C` when the move is turned
+    /// to the source music.
+    #[test]
+    fn fn_00600f80_redirect_part() {
+        let v = load(include_str!("../tests/fn_vectors/00600f80.vec"), "0x00600f80", 161);
+        let (mut turned, mut held, mut plain, mut stayed) = (0, 0, 0, 0);
+        for c in &v.cases {
+            let states = &c.inputs[3];
+            let mut m = MusicStateMachine::new();
+            m.add_faction_music("a").unwrap();
+            for name in ["s0", "s1", "s2", "s3"] {
+                m.add_music_state(name, MusicStateParams::default()).unwrap();
+            }
+            for (i, s) in m.regions[0].states.iter_mut().enumerate() {
+                s.name_hash = word(states, 0x128 * i);
+                s.params = MusicStateParams { p6: f32::from_bits(word(states, 0x128 * i + 0x118)), ..MusicStateParams::default() };
+            }
+            m.set_dynamic(false);
+            m.regions[0].progress = Progress {
+                state: Some(StateRef { region: 0, state: 0 }),
+                stay: f32::from_bits(word(&c.inputs[8], 0)),
+                picked: true,
+                ..Progress::default()
+            };
+            m.regions[0].requested = word(&c.inputs[5], 0);
+            m.orders = Orders::default();
+            m.source_music = word(&c.inputs[10], 0);
+            let n = c.inputs[13][0] as usize;
+            assert!(n <= 4, "case {}: {n} entry states", c.index);
+            m.source_entry_states = (0..n).map(|k| word(&c.inputs[11], 4 * k)).collect();
+            m.source.resume_state = word(&c.inputs[12], 0);
+            m.source.in_range = c.inputs[14][0] != 0;
+
+            let mut rng = Lcg::new(1);
+            m.update_region(0.0, &mut rng);
+
+            let calls = v.calls(c.index as usize, 0).expect("calls decode");
+            let moves: Vec<u32> = calls
+                .iter()
+                .map(|k| {
+                    assert_eq!((k.stub.as_str(), k.args[0].word), ("move", REGION), "case {}", c.index);
+                    (k.args[1].word - REGION) / 0x128
+                })
+                .collect();
+            // A move made enters its state afresh, which picks its cue again and orders it played.
+            let moved: Vec<u32> = m.orders.play.then(|| m.regions[0].progress.state.expect("a state").state as u32).into_iter().collect();
+            assert_eq!(moves, moved, "case {}: the move", c.index);
+            assert_eq!(c.output_u32(1), m.source.resume_state, "case {}: the resume state", c.index);
+            assert_eq!(rng.state, 1, "case {}: nothing is drawn", c.index);
+            if m.source.resume_state != word(&c.inputs[12], 0) {
+                if moved.is_empty() { held += 1 } else { turned += 1 }
+            } else if moved.is_empty() {
+                stayed += 1;
+            } else {
+                plain += 1;
+            }
+        }
+        assert!(turned > 0 && held > 0 && plain > 0 && stayed > 0, "{turned} {held} {plain} {stayed}");
     }
 }
