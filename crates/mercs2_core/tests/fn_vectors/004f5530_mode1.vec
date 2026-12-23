@@ -3,8 +3,8 @@
 # image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
 # image_layout: pe
 # function: 0x004f5530
-# name: timer step 0x4F5530 (Time::step_timer), mode 1 (the frame-rate controller) and the modes that tear it down
-# spec_sha256: 63cb08e20a5e951dd1bbf4c7ee45b24e725a7ab552827db299309542be82e8da
+# name: timer step 0x4F5530 (Time::step_timer_controlled), mode 1 (the frame-rate controller) and the modes that tear it down
+# spec_sha256: a9528b6086cc4d87faa27c5e896cde71b60a47bfaf24184e71fce5aeb1d81a0a
 # convention: stdcall
 # pops: 16
 # fpu_cw: 0x027f
