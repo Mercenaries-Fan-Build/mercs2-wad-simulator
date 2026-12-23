@@ -1,0 +1,34 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00410620
+# name: 0x410620: a row whose entity has no PhysicsActor
+# spec_sha256: e62bf073e5abaffdce79cc2e4f0532d7423119e527a46ac6b3c1f675a02e200c
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: row:this48,pool_row:global4@0x00dfe000
+# captures: this,calls
+# cases: 3
+# imports: DeleteCriticalSection=model EnterCriticalSection=model FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetTickCount=model InitializeCriticalSection=model InitializeCriticalSectionAndSpinCount=model LeaveCriticalSection=model QueryPerformanceCounter=model QueryPerformanceFrequency=model TlsGetValue=model TlsSetValue=model TryEnterCriticalSection=model memcpy=model memmove=model memset=model strlen=model strncpy=model
+# stub: 0 physics_row at=0x005857e0 args=
+# stub: 1 unstuck at=0x00410d10 args=
+# stub: 2 opened at=0x00410bc0 args=
+# stub: 3 closed at=0x00410b80 args=
+# stub: 4 stuck at=0x00410cd0 args=
+# stub: 5 started at=0x005fb1f0 args=entity:word
+# stub: 6 stopped at=0x005fb2b0 args=entity:word
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# stub_args: 0 physics_row unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x005857e0 does not say how many arguments its callers push
+# stub_args: 1 unstuck unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x00410d10 does not say how many arguments its callers push
+# stub_args: 2 opened unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x00410bc0 does not say how many arguments its callers push
+# stub_args: 3 closed unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x00410b80 does not say how many arguments its callers push
+# stub_args: 4 stuck unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x00410cd0 does not say how many arguments its callers push
+# stub_args: 5 started checked ret=4 at=0x005fb1f0
+# stub_args: 6 stopped checked ret=4 at=0x005fb2b0
+# via: 0-2 | stub physics_rowx1
+0	returned	-	010000000000000000000000000000000000000000000000070000000000e0c000000000010100000000000000000000,00000000	010000000000000000000000000000000000000000000000070000000000e0c000000000010100000000000000000000,01000000000000003b064100
+1	returned	-	010000000000000000000000000000000000000000000000070000000000000000000000000100000000000000000000,00000000	010000000000000000000000000000000000000000000000070000000000000000000000000100000000000000000000,01000000000000003b064100
+2	returned	-	010000000000000000000000000000000000000000000000070000000000000000000000000000010100000000000000,00000000	010000000000000000000000000000000000000000000000070000000000000000000000000000010100000000000000,01000000000000003b064100
