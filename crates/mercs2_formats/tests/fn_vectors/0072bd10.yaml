@@ -1,0 +1,64 @@
+# 0x0072BD10: the FaceFX curve array serializer, load path, fed real archive bytes.
+# stdcall(array, stream), ret 8; returns the stream. array = {elements, capacity, count}.
+# Each 0x24-byte element is built by 0x733FE0 (vtable 0xBD2B70) and read by its vtable +0xC, 0x7343A0: base
+# (u16, u16, FxName), u16 version, i32 interpolation, and for version 0 the key array 0x734500
+# (u16, u32 count, each key by 0x7350F0: u16, four f32; 0x14 bytes each).
+# Everything runs for real. Stream and name table as in 0072bea0.yaml.
+# Cases: count 0; one curve of 2 keys; a keyless version-0 curve and a version-1 curve; three curves with
+# signalling and negative NaN, infinities, -0, denormal, largest and smallest, versions 0, 0xFFFF and 0.
+function: 0x0072BD10
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+poke:
+  - {address: 0x019F0000, bytes: "56578B71048B7C240C8BD18B4C2410F3A48972045F5EC20800"}
+  - {address: 0x017CF0E0, bytes: "00000000"}
+  - {address: 0x019F2000, bytes: "00000000000000000000000000219f0100000000000000000000000004219f0100000000000000000000000008219f010000000000000000000000000c219f01"}
+  - {address: 0x019F2100, bytes: "00229f0108229f0110229f0118229f01"}
+  - {address: 0x019F2200, bytes: "0000000000000000000000000000000000000000000000000000000000000000"}
+  - {address: 0x019F2300, bytes: "00000000000000000000000000000000000000000000000000209f0100000000"}
+  - {address: 0x019F2400, bytes: "0000000000000000000000000000000000009f01000000000000000000000000"}
+  # The class registries the serializers ask for, each pointed at a zero block (the version word is then read
+  # from the stream).
+  - {address: 0x019F2500, bytes: "00000000000000000000000000000000"}
+  - {address: 0x01176238, bytes: "00259f01"}
+  - {address: 0x011761F0, bytes: "00259f01"}
+  - {address: 0x01176240, bytes: "00259f01"}
+args:
+  - name: arr
+    kind: this
+    size: 12
+    fields:
+      - {name: ptr, offset: 0, kind: ptr, to: old}
+      - {name: cap, offset: 4, kind: int, default: 0}
+      - {name: count, offset: 8, kind: int, default: 0}
+  - name: strm
+    kind: in
+    size: 0x44
+    fields:
+      - {name: under, offset: 0, kind: ptr, to: under}
+      - {name: mode, offset: 4, kind: int, default: 0}
+      - {name: swap, offset: 8, kind: int, default: 0}
+      - {name: ok, offset: 0xC, kind: u8, default: 1}
+      - {name: ctx, offset: 0x28, kind: int, default: 0x019F2300}
+      - {name: callback, offset: 0x2C, kind: int, default: 0}
+  - {name: old, kind: heap, size: 16}
+  - name: under
+    kind: heap
+    size: 8
+    fields:
+      - {name: vtable, offset: 0, kind: int, default: 0x019F2400}
+      - {name: cursor, offset: 4, kind: int, default: 0x019F1000}
+  - {name: src, kind: global, address: 0x019F1000, size: 144}
+stubs:
+  - {name: free, at: 0x0072DFD0, convention: cdecl, args: [{name: ptr, reg: eax}, {name: size, reg: ecx}], returns: 0}
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0072DF00, op: alloc, size: edx}
+capture: [eax, this, "out:under", "mem:0x0C000000:768"]
+cases:
+  - {src: "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {src: "000001000000000000000100000000000000000000000000020000000000000000000000803f000000400000003f00000000003f000080bf000000800100c07f0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {src: "00000200000000000000010001000000000001000000000000000000000000000100020000000100ffffffff00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {src: "0200030000000000000001000300000000000200000000000300000000000100a07f0000c0ff0000807f000080ff00000000008001000000ffff7f7f0000800000000100c07f00000000000000000000000000000000010002000000ffffffffff7f000000000100010000000000000000800000010000000000000000000000803f000000400000003f000000000000"}
