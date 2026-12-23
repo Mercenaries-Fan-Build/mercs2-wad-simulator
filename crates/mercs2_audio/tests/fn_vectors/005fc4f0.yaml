@@ -233,4 +233,9 @@ cases:
   - {self: {g_fast: "nan", g_slow: "nan"}, action: {throttle: 1.0}}
   - {occupied: 0, self: {g_rpm: 1234}}
   - {occupied: 0x100}
+  # Boundaries: standing still with the throttle each way; backwards exactly as fast as the turn is large.
+  - {action: {throttle: 0.5, turn: 0.0, ratio: 0.0}, actor: {forward: 0.0}}
+  - {action: {throttle: -0.5, turn: 0.0, ratio: 0.0}, actor: {forward: 0.0}}
+  - {action: {throttle: 0.0, turn: 0.5, ratio: -0.5}, actor: {forward: -1.0}}
+  - {action: {throttle: 0.0, turn: -1.0, ratio: -1.0}, actor: {forward: -1.0}}
 generate: {seed: 5054, count: 120, edges: false}
