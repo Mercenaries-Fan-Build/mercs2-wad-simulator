@@ -5,7 +5,8 @@
 //! map §2.2 table). Mercenaries 2 co-op is a **two-player** title — the session holds at most two
 //! occupied slots, one of which is the local player. Role (host vs client) is the `Net.IsServer` /
 //! `Net.IsClient` gate every replicated op checks (§Appendix A). The transport that fills these slots
-//! (the Winsock peer mesh `FUN_009cf970`/`FUN_009cfa10`, the FESL/Theater lobby) is a *replace* layer
+//! (the game's own endpoints of [`crate::transport`] over EA's DirtySock socket calls such as
+//! `0x9CF970`/`0x9CFA10`, the FESL/Theater lobby) is a *replace* layer
 //! (§8/§10); this is the deterministic in-memory session model the replication logic reads.
 
 use crate::session_callbacks::{invoke, push_number, shell_movie};
@@ -37,8 +38,9 @@ pub struct Session {
     pub enabled: bool,
     /// `+0xF0E5`: player 2's name, 64 bytes, cleared by the reset (`0x6C8BCD`) and by `0x6C8EC3`.
     pub player2_name: String,
-    /// `+0x144`: the transport `0x6C8CD0` allocates (0x7450 bytes) when `[0x17C0BC8]` is 1. The port has
-    /// no transport, so this stays `None`.
+    /// `+0x144`: the 0x7450-byte object (constructor `0x840E80`) that `0x6C8CD0` allocates when `[0x17C0BC8]` is 1; it
+    /// holds two endpoints of [`crate::transport::Endpoint`]'s class (`+0x24`, `+0x28`). The port does not build it, so
+    /// this stays `None`.
     pub connection: Option<Connection>,
     /// `+0xF189`, what `0x6C9700` answers once connected.
     pub server_online: bool,
@@ -345,14 +347,10 @@ pub trait NetHost {
         word[(addr & 3) as usize] = value;
         self.store(base, u32::from_le_bytes(word));
     }
-    /// Call the exe's function at `target` with `args`; the answer is `eax`. The order of `args` is fixed per target, not by
-    /// one rule: stack words come in argument order (the last pushed first), and a register argument stands before them
-    /// (`eax`/`ecx`: `0x844B60`, `0x846760`, `0x847550`) or after them (`esi`/`edi`: `0x61C550`, `0x74BA90`; `edi`:
-    /// `0x8468F0`). A target has one list, with one exception: `0x8468F0`'s `edi` is in the lists of
-    /// [`request_leaderboard_page`](Session::request_leaderboard_page) and
-    /// [`request_leaderboard_previous`](Session::request_leaderboard_previous) and not in those of
-    /// [`lobby_select_default`](Session::lobby_select_default) and [`lobby_player_row`](Session::lobby_player_row), where
-    /// the exe passes 1.
+    /// Call the exe's function at `target` with `args`; the answer is `eax`. Each target has one list, and the order of
+    /// `args` is fixed per target, not by one rule: stack words come in argument order (the last pushed first), and a
+    /// register argument stands before them (`eax`/`ecx`: `0x844B60`, `0x846760`, `0x847550`) or after them
+    /// (`esi`/`edi`: `0x61C550`, `0x74BA90`; `edi`: `0x8468F0`; `eax` = the transport, then `edi`: `0x8413C0`).
     fn call(&mut self, target: u32, args: &[NetArg]) -> u32;
 }
 
@@ -573,6 +571,7 @@ impl Session {
 
     /// `0x6CA330` (`ret 4`, `ecx` = manager + `0x14`, `record` = the stack word, at least `0x44` bytes): [`ready`](Self::ready):
     /// calls `0x846440` with the inner object + `0x38`, the record and the float at `record+0x40` copied through the x87.
+    /// `0x846440` reaches the rank service's UpdateStats: the leaderboard's statistics, not the game list.
     pub fn forward_846440(&self, host: &mut dyn NetHost, record: &[u8]) {
         if !self.ready(host) {
             return;
@@ -590,6 +589,8 @@ impl Session {
 
     /// `0x6CA3F0` (`ret 4`, `ecx` = manager + `0x14`): [`ready`](Self::ready): `+0x1BC` = 0, `+0xDA65` cleared (`0x1680` bytes),
     /// calls `0x846760` with the inner object + `0x38`, `arg` and 1.
+    ///
+    /// A method of the leaderboard screen, not of the game list: `0x846760` asks the rank service (GetRankedStats).
     pub fn lobby_select(&mut self, host: &mut dyn NetHost, arg: u32) {
         if !self.ready(host) {
             return;
@@ -603,6 +604,8 @@ impl Session {
     /// cleared, `strncpy(+0x178, name, 0x40)`, `+0x1B8` = 0, `+0x170` = 2, calls `0x846760` with the inner object + `0x38`, the name
     /// and 0; then `0x609940([0x1175FB0])` and, when its answer is not 0 and its `+0x1E8` is 3, `0x61C550` (`esi` = the answer,
     /// `edi` = `0xBCFD80`, three zero words).
+    ///
+    /// A method of the leaderboard screen, not of the game list: `0x846760` asks the rank service (GetRankedStats).
     pub fn lobby_name_select(&mut self, host: &mut dyn NetHost, name: &[u8]) {
         if !self.ready(host) {
             return;
@@ -628,8 +631,10 @@ impl Session {
     }
 
     /// `0x6CA560` (`ret 4`, `ecx` = manager + `0x14`, `arg` = the stack word): [`ready`](Self::ready): `+0x1BC` = 0, `+0xDA65`
-    /// cleared, `+0x1B8` = 0, `+0x170` = 0, `+0x174` = 1, calls `0x8468F0` with the inner object + `0x38`, `arg` and `0x1E`; then
-    /// as `0x6CA470` ends.
+    /// cleared, `+0x1B8` = 0, `+0x170` = 0, `+0x174` = 1, calls `0x8468F0` with the inner object + `0x38`, `arg`, `0x1E` and
+    /// `edi` = 1; then as `0x6CA470` ends.
+    ///
+    /// A method of the leaderboard screen, not of the game list: `0x8468F0` asks the rank service (GetTopN).
     pub fn lobby_select_default(&mut self, host: &mut dyn NetHost, arg: u32) {
         if !self.ready(host) {
             return;
@@ -639,7 +644,7 @@ impl Session {
         self.lobby.field_1b8 = 0;
         self.lobby.field_170 = 0;
         self.lobby.field_174 = 1;
-        host.call(0x8468F0, &[NetArg::Inner(0x38), NetArg::Word(arg), NetArg::Word(0x1E)]);
+        host.call(0x8468F0, &[NetArg::Inner(0x38), NetArg::Word(arg), NetArg::Word(0x1E), NetArg::Word(1)]);
         Session::shell_please_wait(host, 0xBC_FD80);
     }
 
@@ -954,7 +959,8 @@ impl Session {
 
     /// `0x6CBAE0` (`ret 4`, `ecx` = manager + `0x18`, `row` = the stack word's pointer: a dword `a`, a float `b` at `+4`, three bytes
     /// at `+8`; at least 11 bytes): `+0x168` = `a`, `+0x16C` = `b` truncated (x87 `fistp`, low dword). With a name in `+0x178`
-    /// (first byte not 0): `b` equal to `[0xB9B690]` (0.0) sets `+0x174` = 1 and calls `0x8468F0` (inner + `0x38`, the name, `0x1E`;
+    /// (first byte not 0): `b` equal to `[0xB9B690]` (0.0) sets `+0x174` = 1 and calls `0x8468F0` (the rank service's GetTopN,
+    /// for the leaderboard screen) with inner + `0x38`, the name, `0x1E` and `edi` = 1 (
     /// the exe reads the transport without a test, the port skips the call without one), otherwise `+0x174` = 1 for `a` < 0xF and
     /// `a` - 0xF otherwise; then the name is cleared (`memset`, 0x40). Without a name: the three bytes equal to "BC\0"
     /// (`0xBBD158`) and `b` not 0.0 give `[[0x1176054]+0x3594]` = 1000000000 and `[[0x1176054]+0x3590]` = `b`, or `[0xBEAA2C]` (-0.0) - `b` for a
@@ -969,7 +975,7 @@ impl Session {
                 self.lobby.field_174 = 1;
                 if self.connection.is_some() {
                     let name = self.lobby.name_178;
-                    host.call(0x8468F0, &[NetArg::Inner(0x38), NetArg::Bytes(c_str(&name)), NetArg::Word(0x1E)]);
+                    host.call(0x8468F0, &[NetArg::Inner(0x38), NetArg::Bytes(c_str(&name)), NetArg::Word(0x1E), NetArg::Word(1)]);
                 }
             } else {
                 self.lobby.field_174 = if (a as i32) < 0xF { 1 } else { a.wrapping_sub(0xF) };
