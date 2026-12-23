@@ -7,8 +7,7 @@ fpu_cw: 0x027F
 #   [0x011763FC] = M, the Pal machine. Caller: 0x6073C0 (0x60744F). Everything it calls is the exe's own code.
 # The switch ends `jmp [0x0244FEF0]`. All five memory dumps hold 0x0051DCC1 there (`mov eax,[edi+0x144]; jmp 0x607ACC`, the loop's tail:
 #   next entry, `jl` against [edi+eax*4+0x13C]), which is code of the image; the slot is poked with it, so the whole loop runs.
-# The record count is at least 3 so that no slot links a record at or past it: the exe writes through a link without reading the count,
-#   and the port's record list ends there. The exe lowers the count only in 0x835DA0, to 0, after which 0x82F770 frees every slot.
+# Counts below a linked record's index are included: the exe writes through a slot's link without reading the count.
 # Branches (cases that reach each): count 0: case 0; negative count: case 1; every kind 0..7 and one above: cases 2-4; the second buffer:
 #   case 5.
 # Control word 0x027F (INFERRED main thread).
@@ -16,7 +15,7 @@ poke: [{address: 0x0244FEF0, bytes: "c1dc5100"}]
 args:
   - {name: owner, kind: inout, size: 0x150, reg: edi, fields: [{name: a0, offset: 0x134, kind: ptr, to: buf0}, {name: a1, offset: 0x138, kind: ptr, to: buf1}, {name: c0, offset: 0x13C, kind: int, min: -1, max: 4, edges: bounded, default: 4}, {name: c1, offset: 0x140, kind: int, min: -1, max: 4, edges: bounded, default: 4}, {name: ix, offset: 0x144, kind: int, min: 0, max: 1, edges: bounded}]}
   - {name: palm, kind: global, address: 0x011763FC, size: 4, fields: [{name: m, offset: 0, kind: ptr, to: mach}]}
-  - {name: mach, kind: heap, size: 0x20, fields: [{name: slotp, offset: 4, kind: ptr, to: slots}, {name: recp, offset: 8, kind: ptr, to: recs}, {name: count, offset: 0xC, kind: int, min: 3, max: 5, edges: bounded, default: 5}, {name: dbp, offset: 0x10, kind: ptr, to: db}]}
+  - {name: mach, kind: heap, size: 0x20, fields: [{name: slotp, offset: 4, kind: ptr, to: slots}, {name: recp, offset: 8, kind: ptr, to: recs}, {name: count, offset: 0xC, kind: int, min: 0, max: 5, edges: bounded, default: 5}, {name: dbp, offset: 0x10, kind: ptr, to: db}]}
   - {name: slots, kind: heap, size: 0x584, fields: [{name: l0, offset: 0x004, kind: ptr, to: recs, at: 0x10}, {name: v0, offset: 0x008, kind: f32, min: -1, max: 1, default: 0.8, edges: none}, {name: s0, offset: 0x010, kind: int, min: 0, max: 3, default: 3, edges: none}, {name: r0, offset: 0x018, kind: int, min: 0, max: 2, default: 1, edges: none}, {name: l15, offset: 0x298, kind: ptr, to: recs, at: 0x20}, {name: s15, offset: 0x2A4, kind: int, min: 0, max: 3, default: 1, edges: none}, {name: l16, offset: 0x2C4, kind: ptr, to: recs, at: 0x10}, {name: w16, offset: 0x2CC, kind: f32, min: -1, max: 1, default: 0.9, edges: none}, {name: s16, offset: 0x2D0, kind: int, min: 0, max: 3, default: 3, edges: none}, {name: k16, offset: 0x2D4, kind: int, min: 1, max: 1, edges: none}, {name: r16, offset: 0x2D8, kind: int, min: 0, max: 2, default: 1, edges: none}]}
   - {name: recs, kind: heap, size: 0x60, fields: [{name: v0, offset: 0x04, kind: f32, min: -1, max: 1, default: 1.0}, {name: v1, offset: 0x14, kind: f32, min: -1, max: 1, default: 1.0}, {name: w1, offset: 0x18, kind: f32, min: -1, max: 1, default: 1.0}, {name: v2, offset: 0x24, kind: f32, min: -1, max: 1, default: 1.0}]}
   - {name: db, kind: heap, size: 0x40, fields: [{name: n, offset: 0xA, kind: u16, min: 4, max: 4, edges: none}, {name: off, offset: 0x14, kind: int, min: 0x20, max: 0x20, edges: none}, {name: k0, offset: 0x20, kind: int, min: 1, max: 1, edges: none}, {name: k1, offset: 0x28, kind: int, min: 3, max: 3, edges: none}, {name: k2, offset: 0x30, kind: int, min: 5, max: 5, edges: none}, {name: k3, offset: 0x38, kind: int, min: 7, max: 7, edges: none}]}
