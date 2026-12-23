@@ -1,0 +1,44 @@
+name: "0x6D30F0 packs a velocity into four bytes"
+function: 0x006d30f0
+convention: stdcall
+fpu_cw: 0x027F
+# EAX = three floats; one stacked destination (ret 4); XMM1/XMM4 = x's lower and upper end, XMM5/XMM2 = y's, XMM7/XMM3 = z's.
+# XMM6 is loaded from 0xB9B664 (1.0) by the code itself. Each axis: (v - lo) / (hi - lo) clamped to 0..1 (a NaN passes), times
+# 1023 (0xB9C36C) for x and z and 4095 (0xBEAC20) for y, floor (0x407840, msvcr80's: needs --dump), FISTP qword under the
+# truncating control word, low dword. Writes x<<22 | y<<10 | z. The destination is 8 bytes so that the vectors show the last
+# four are not written.
+# Branches per axis: below 0, above 1, inside, NaN; lo == hi.
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+args:
+  - name: v
+    kind: in
+    reg: eax
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -120, max: 120, edges: none}
+      - {name: y, offset: 4, kind: f32, min: -120, max: 120, edges: none}
+      - {name: z, offset: 8, kind: f32, min: -120, max: 120, edges: none}
+  - {name: dest, kind: out, size: 8, fill: 0xCD}
+  - {name: lox, kind: f32, reg: xmm1, default: -50, min: -100, max: -1}
+  - {name: hiy, kind: f32, reg: xmm2, default: 50, min: 1, max: 100}
+  - {name: hiz, kind: f32, reg: xmm3, default: 50, min: 1, max: 100}
+  - {name: hix, kind: f32, reg: xmm4, default: 50, min: 1, max: 100}
+  - {name: loy, kind: f32, reg: xmm5, default: -100, min: -100, max: -1}
+  - {name: loz, kind: f32, reg: xmm7, default: -50, min: -100, max: -1}
+capture: ["out:dest"]
+cases:
+  - {v: {x: 0, y: 0, z: 0}}
+  - {v: {x: -50, y: 50, z: 1.5}}
+  - {v: {x: -51, y: 51, z: -0.25}}
+  - {v: {x: 51, y: -101, z: 49.99}}
+  - {v: {x: "nan", y: 1, z: 2}}
+  - {v: {x: 1, y: "nan", z: 2}}
+  - {v: {x: 1, y: 2, z: "nan"}}
+  - {v: {x: "nan", y: "nan", z: "nan"}}
+  - {v: {x: "inf", y: "-inf", z: "-0"}}
+  - {v: {x: 10, y: 20, z: 30}, lox: -10, hix: 30, loy: -5, hiy: 70, loz: 0, hiz: 40}
+  - {v: {x: 1, y: 1, z: 1}, lox: 1, hix: 1, loy: 0, hiy: 0, loz: 2, hiz: 2}
+  - {v: {x: -0.0, y: -0.0, z: -0.0}, lox: 0, hix: 1, loy: 0, hiy: 1, loz: 0, hiz: 1}
+generate: {seed: 0x6D30F0, count: 60, edges: false}
