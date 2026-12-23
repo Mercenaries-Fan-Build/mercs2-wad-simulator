@@ -1,0 +1,21 @@
+# 0x4B7AB0 Message::fill (post.rs). eax = the message, ecx = sender; stack (callee pops 0x1C): [esp+4] -> +4, [esp+8] -> +8,
+# [esp+0xC] -> +0xC, [esp+0x10] -> +0x10, [esp+0x14] -> +0x24, [esp+0x18] -> +0x28, byte [esp+0x1C] bit 0 -> bit 0 of
+# +0x2D; xmm0 = radius -> +0x20; +0x1C and +0x2C = 0. Writes nothing else. One straight path.
+name: fn_004b7ab0
+function: 0x004b7ab0
+convention: stdcall
+pops: 28
+fpu_cw: 0x027F
+args:
+  - {name: msg, kind: inout, size: 0x30, reg: eax}
+  - {name: sender, kind: int, reg: ecx}
+  - {name: a, kind: int}
+  - {name: b, kind: int}
+  - {name: c, kind: int}
+  - {name: d, kind: int}
+  - {name: e, kind: int}
+  - {name: f, kind: int}
+  - {name: urgent, kind: int}
+  - {name: radius, kind: f32, reg: xmm0, min: -100, max: 100}
+capture: ["out:msg"]
+generate: {seed: 43, count: 80, edges: true}
