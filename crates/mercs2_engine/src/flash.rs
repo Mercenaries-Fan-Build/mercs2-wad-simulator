@@ -736,7 +736,7 @@ impl FlashStage {
     /// script registered for it while the movie runs (see [`fscommand_hook`]); the ones the engine
     /// answers itself are kept for [`Self::take_commands`].
     ///
-    /// A movie's script failure ends nothing but that script ([`Self::movie_errors`]). An error returned here is
+    /// A movie's script failure ends nothing outside that movie ([`Self::movie_errors`]). An error returned here is
     /// the engine's own (a movie file that does not read, a request for a widget with no movie), and it is
     /// returned after the whole frame has run.
     pub fn advance(&mut self, host: &Host, script: &Rc<ScriptHost>, dt: f32, pointer: Pointer) -> Result<(), String> {
@@ -882,16 +882,22 @@ impl FlashStage {
 /// It plays its wipe at four times its speed; the movie's `wipeComplete` slows it to its own and
 /// starts the skull spinning (`skullSpin(true)`, `0x0060B1C0`). [`Self::global_exit`]
 /// (`Gui.OnGlobalExit`, `0x0060B290`) has it fade out at four times its speed again, and the movie's
-/// `close` ends it: the app destroys the widget on its next tick. The two hint widgets retail draws
-/// with it after two seconds are not here.
+/// `close` ends it: the app destroys the widget on its next tick. The `loading` state's update also
+/// destroys it, once, when the load has run two seconds and the movie has not said `wipeComplete`
+/// (`0x004B9B30`). The two hint widgets retail draws with it after two seconds are not here.
 pub struct LoadingScreen {
     live: Live,
     speed: f32,
     closed: bool,
+    wiped: bool,
+    /// The `loading` state's clock (`+0xC`), until its one look at [`LOADING_WIPE_LIMIT`] or the global exit.
+    loading: Option<f32>,
 }
 
 /// `[0x00B97744]`: the loading screen's play speed while it wipes in and while it fades out.
 const LOADING_FAST: f32 = 4.0;
+/// `[0x00B92874]`: the seconds of loading after which a movie that has not wiped in is destroyed (`0x004B9B0E`).
+const LOADING_WIPE_LIMIT: f32 = 2.0;
 
 impl LoadingScreen {
     /// The movie's name (`0x00BBBD70`).
@@ -911,6 +917,7 @@ impl LoadingScreen {
         for (command, _) in std::mem::take(&mut self.live.player.fscommands) {
             match command.as_str() {
                 "wipeComplete" => {
+                    self.wiped = true;
                     self.speed = 1.0;
                     self.live.send("skullSpin", &[Value::Bool(true)]);
                 }
@@ -918,24 +925,39 @@ impl LoadingScreen {
                 _ => {}
             }
         }
+        if let Some(time) = self.loading {
+            let time = time + dt;
+            self.loading = Some(time);
+            if time > LOADING_WIPE_LIMIT {
+                self.loading = None;
+                if !self.wiped && !self.closed {
+                    println!("[loading screen] 0x004B9B30 no wipeComplete after {LOADING_WIPE_LIMIT} s of loading: the screen is destroyed");
+                    self.closed = true;
+                }
+            }
+        }
         Ok(())
     }
 
-    /// `Gui.OnGlobalExit`: fade the screen out.
+    /// `Gui.OnGlobalExit`: fade the screen out, if it is still there.
     pub fn global_exit(&mut self) -> Result<(), String> {
-        self.speed = LOADING_FAST;
-        self.live.send("fadeOut", &[Value::Bool(true)]);
+        self.loading = None;
+        if !self.closed {
+            self.speed = LOADING_FAST;
+            self.live.send("fadeOut", &[Value::Bool(true)]);
+        }
         Ok(())
     }
 
-    /// Whether the movie has said `close`: the screen is gone.
+    /// Whether the screen is gone: the movie said `close`, or never wiped in.
     pub fn closed(&self) -> bool {
         self.closed
     }
 
-    /// The movie as it stands, to draw over the whole screen.
+    /// The movie as it stands, to draw over the whole screen; nothing once it is gone.
     pub fn draw(&mut self) -> Result<FlashDraw, String> {
-        Ok(FlashDraw { def: self.live.def.clone(), items: self.live.player.movie.draw()?, place: crate::gfx_pass::FULL_TARGET, angle: 0.0 })
+        let items = if self.closed { Vec::new() } else { self.live.player.movie.draw()? };
+        Ok(FlashDraw { def: self.live.def.clone(), items, place: crate::gfx_pass::FULL_TARGET, angle: 0.0 })
     }
 }
 
@@ -944,7 +966,7 @@ impl FlashStage {
     pub fn loading_screen(&mut self) -> Result<LoadingScreen, String> {
         let mut live = self.open_movie(LoadingScreen::MOVIE)??;
         live.setup(self.language);
-        Ok(LoadingScreen { live, speed: LOADING_FAST, closed: false })
+        Ok(LoadingScreen { live, speed: LOADING_FAST, closed: false, wiped: false, loading: Some(0.0) })
     }
 }
 
@@ -1187,25 +1209,55 @@ mod movie_failures {
         FlashStage::open(&wads, "english").expect("the stage")
     }
 
-    /// Only the movie's `close` takes the loading screen down, so the shipped one must reach it with no script
-    /// failing, whether the load is long or over at once.
+    /// The shipped movie must wipe in before the loading state's two seconds are up and reach its `close` with no
+    /// script failing, whether the load is long or over at once, at the frame times the game runs at.
     #[test]
     fn the_shipped_loading_movie_closes_with_no_script_failing() {
-        for loading_frames in [0, 600] {
+        for (loading_frames, dt) in [(0, STEP), (600, STEP), (600, 1.0 / 60.0), (600, 1.0 / 30.0), (100, 0.1)] {
             let mut stage = loading_stage();
             let mut loading = stage.loading_screen().expect("the loading screen");
             for _ in 0..loading_frames {
-                loading.advance(STEP).expect("a frame of the load");
+                loading.advance(dt).expect("a frame of the load");
             }
-            assert!(!loading.closed(), "it stays up until the global exit");
+            assert!(!loading.closed(), "it stays up until the global exit, {loading_frames} frames of {dt}");
             loading.global_exit().expect("the fade out");
             let closed = (0..600).any(|_| {
-                loading.advance(STEP).expect("a frame of the fade");
+                loading.advance(dt).expect("a frame of the fade");
                 loading.closed()
             });
-            assert!(closed, "it never said close after {loading_frames} frames of load");
+            assert!(closed, "it never said close after {loading_frames} frames of load of {dt}");
             assert_eq!(stage.movie_errors(), []);
         }
+    }
+
+    /// `0x004B9B0E..0x004B9B30`: past two seconds of loading, a movie that has not said `wipeComplete` is destroyed.
+    #[test]
+    fn a_movie_that_never_wipes_in_is_destroyed_after_two_seconds_of_loading() {
+        let movie = || {
+            let mut stage = loading_stage();
+            let code = RUNAWAY.to_vec();
+            let mut def = MovieDef { stage: [0, 25600, 0, 14400], frame_rate: 30.0, ..MovieDef::default() };
+            def.timeline = Timeline { declared_frames: 2, frames: vec![vec![], vec![Control::Action(code)]], ..Timeline::default() };
+            stage.defs.insert(LoadingScreen::MOVIE.to_string(), Rc::new(def));
+            stage.loading_screen().expect("the loading screen")
+        };
+        let mut loading = movie();
+        for _ in 0..3 {
+            loading.advance(0.5).expect("a frame of the load");
+        }
+        loading.advance(0.5).expect("two seconds exactly");
+        assert!(!loading.closed(), "the exe's test is past two seconds, not at them");
+        loading.advance(0.5).expect("past them");
+        assert!(loading.closed());
+        assert!(loading.draw().expect("a draw").items.is_empty());
+
+        // The global exit leaves the loading state, and its clock with it.
+        let mut left = movie();
+        left.global_exit().expect("the fade out");
+        for _ in 0..10 {
+            left.advance(0.5).expect("a frame of the fade");
+        }
+        assert!(!left.closed());
     }
 
     #[test]
