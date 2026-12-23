@@ -323,6 +323,8 @@ pub trait PoseActorHost: PoseHost {
     fn actor_position(&mut self, actor: u32) -> [f32; 3];
     /// The actor's vtable slot `+0x4C`: its velocity.
     fn actor_velocity(&mut self, actor: u32) -> [f32; 3];
+    /// The fields of the actor [`ActorMotion`] names, which `0x6D1CB0` reads.
+    fn actor_motion(&mut self, actor: u32) -> ActorMotion;
     /// `0x6CD880` (`edi` = the handle): whether it is a player's character.
     fn is_player_character_6cd880(&mut self, handle: u32) -> bool;
     /// `0x665AF0` (`edi` = the handle, `esi` = the transform out): the handle's position, `None` when it answers false.
@@ -413,6 +415,225 @@ pub fn pose_from_handle(
         }
     }
     true
+}
+
+/// `0x6D3800` (`xmm0` = `value`, `xmm1` = `lo`, `xmm2` = `hi`, one stacked destination byte, `ret 4`): the offset of `value`
+/// in `lo..hi` as a fraction of the range, clamped to `0..1` (a NaN passes the clamp), times 255 (`0xBEA9C0`), floored and
+/// converted with truncation; the low byte (0 for a NaN).
+pub fn pack_fraction_byte(value: f32, lo: f32, hi: f32) -> u8 {
+    let fraction = ((value - lo) / (hi - lo)).clamp(0.0, 1.0);
+    floor(f64::from(fraction * 255.0)) as i32 as u8
+}
+
+/// The floats `0x6D1CB0` reads of an actor: `+0x140`, `+0x148`, `+0x14C` and `+0x154`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ActorMotion {
+    pub float140: f32,
+    pub float148: f32,
+    pub float14c: f32,
+    pub float154: f32,
+}
+
+/// The row of pool `0x17BEC08` `0x6D1CB0` reads: a position at `+0` and the byte `+0x26`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeatRow {
+    pub position: [f32; 3],
+    pub byte26: u8,
+}
+
+/// What `0x6D1CB0` calls besides [`PoseActorHost`]'s callees, one method per callee at the callee's address. The names say
+/// only how the answer is used: the callees are not read.
+pub trait PoseSeatHost: PoseActorHost {
+    /// The row `0x423DC0` names for the handle (`esi` = the table `0xDF9990`): `None` when the table's word is 0, else
+    /// whether the object at its `+0x1C` exists and has a non-zero byte `+0x1C`.
+    fn row_flag_423dc0(&mut self, handle: u32) -> Option<bool>;
+    /// `0x4E0BD0` (`eax` = the handle).
+    fn call_4e0bd0(&mut self, handle: u32) -> u32;
+    /// `0x58FCC0` (`ecx` = the handle).
+    fn call_58fcc0(&mut self, handle: u32) -> u32;
+    /// `0x649440(second)` (`eax` = `0xDF7D88`, `ecx` = `first`): the words `+0` and `+4` of the row found, `None` without
+    /// one.
+    fn row_649440(&mut self, first: u32, second: u32) -> Option<(u32, u32)>;
+    /// `0x42BF80` (`eax` = the word, `edi` = `0xDF8188`).
+    fn call_42bf80(&mut self, word: u32) -> u32;
+    /// `0x527500` (`esi` = the handle).
+    fn call_527500(&mut self, handle: u32) -> u32;
+    /// `0x538E40(word)` (`eax` = `0xDF9110`).
+    fn call_538e40(&mut self, word: u32) -> u32;
+    /// `0x6D2CF0(second)` (`eax` = `first`, cdecl): an index, -1 for none.
+    fn index_6d2cf0(&mut self, first: u32, second: u32) -> i32;
+    /// `0x5857E0` on the pool `0x17BEC08`.
+    fn row_17bec08(&mut self, handle: u32) -> Option<SeatRow>;
+    /// `0x6886A0(hash)` (`eax` = the handle, `edi` = a matrix out): the matrix's translation row (`+0x30`), `None` when it
+    /// answers false.
+    fn translation_6886a0(&mut self, handle: u32, hash: u32) -> Option<[f32; 3]>;
+    /// `0x6D26E0(record)` (`eax` = the handle).
+    fn call_6d26e0(&mut self, handle: u32, record: &mut PoseRecord) -> bool;
+}
+
+/// MSVCR80 `__libm_sse2_atan2` through `0xA74B6C` (both operands widened from singles, the result narrowed): a NaN operand
+/// gives that NaN quieted, `y`'s first (the rule `mercs2_ai::avoidance` reads from the exe's vectors).
+fn atan2_a74b6c(y: f32, x: f32) -> f32 {
+    if y.is_nan() {
+        return f32::from_bits(y.to_bits() | 0x0040_0000);
+    }
+    if x.is_nan() {
+        return f32::from_bits(x.to_bits() | 0x0040_0000);
+    }
+    f64::from(y).atan2(f64::from(x)) as f32
+}
+
+/// The length of the two values as `0x6D1CB0` takes it: squares and sum in singles, the x87 root of `0x401740`.
+fn length2(a: f32, b: f32) -> f32 {
+    f64::from(a * a + b * b).sqrt() as f32
+}
+
+/// The range `0x6D1CB0` packs headings in: `0xBEACDC` = -pi, `0xB9285C` = pi.
+const HEADING_RANGE: (f32, f32) = (-std::f32::consts::PI, std::f32::consts::PI);
+/// `0xBEB6AC` = -pi/4, `0xBEACD8` = pi/4.
+const PITCH_RANGE: (f32, f32) = (-std::f32::consts::FRAC_PI_4, std::f32::consts::FRAC_PI_4);
+/// `0xB929D8`: the speed above which the direction byte `+0x11` is written.
+const MOTION_THRESHOLD: f32 = 0.001;
+
+fn record_word(record: &PoseRecord) -> u16 {
+    u16::from_le_bytes([record.bytes[0x1C], record.bytes[0x1D]])
+}
+
+fn set_record_word(record: &mut PoseRecord, word: u16) {
+    record.bytes[0x1C..0x1E].copy_from_slice(&word.to_le_bytes());
+}
+
+/// `0x6D1CB0` (`ret 0x10`: the record, the player index whose three floats at `0x179C800` are `anchor`, the handle, and the
+/// object `0x6D1070` reads, `source`; `server` is the byte `[0xDFBD77]`): [`pose_defaults`]; with `server` set nothing
+/// more; else [`pose_from_handle`] (false ends here). With bit 0 of the flag byte clear an actor of kind 1 gives the bytes
+/// `+0x1B` (its heading), `+0x12` (the length of its `+0x140`/`+0x148`) and `+0x11` (that pair's direction), and the word
+/// `+0x1C` takes two bits of the `0x17BF9C8` row. With bit 0 set the handle's seat is looked up, giving the word's bits
+/// `6..10` and the packed offset at `+0x11`. The row of pool `0x17BEC08` for the object found then gives bit 2 of the word
+/// and, with the flag bit clear, the two angle bytes `+0x19`, `+0x1A` toward it. A set flag bit ends with `0x6D26E0`,
+/// whose false is the answer.
+pub fn pose_for_handle(
+    host: &mut dyn PoseSeatHost,
+    record: &mut PoseRecord,
+    server: bool,
+    anchor: &[f32; 3],
+    handle: u32,
+    source: PoseSource,
+) -> bool {
+    pose_defaults(host, record);
+    if server {
+        return true;
+    }
+    if !pose_from_handle(host, record, source, handle, anchor) {
+        return false;
+    }
+    let found = if record.bytes[0xC] & 1 == 0 {
+        Some(pose_actor_motion(host, record, handle))
+    } else {
+        pose_seat(host, record, handle, anchor)
+    };
+    if let Some(object) = found {
+        pose_toward_row(host, record, handle, object);
+    }
+    if record.bytes[0xC] & 1 != 0 && !host.call_6d26e0(handle, record) {
+        return false;
+    }
+    true
+}
+
+/// The half of `0x6D1CB0` with flag bit 0 clear; answers the object `0x527500` gives.
+fn pose_actor_motion(host: &mut dyn PoseSeatHost, record: &mut PoseRecord, handle: u32) -> u32 {
+    if let Some(word) = host.row_17bf9c8(handle) {
+        let flags = (record_word(record) & 0xFFFC) | u16::from(word as u8 & 3);
+        set_record_word(record, flags);
+    }
+    let actor = match host.row_17bf888(handle) {
+        Some(a) if a != 0 && host.actor_kind(a) == 1 => Some(a),
+        _ => None,
+    };
+    if let Some(a) = actor {
+        let motion = host.actor_motion(a);
+        let heading = if motion.float14c != 0.0 || motion.float154 != 0.0 {
+            atan2_a74b6c(motion.float154, motion.float14c)
+        } else {
+            0.0
+        };
+        record.bytes[0x1B] = pack_fraction_byte(heading, HEADING_RANGE.0, HEADING_RANGE.1);
+        let (mut x, mut z) = (motion.float140, motion.float148);
+        if host.row_flag_423dc0(handle) == Some(false) {
+            (x, z) = (0.0, 0.0);
+        }
+        let length = length2(z, x);
+        record.bytes[0x12] = pack_fraction_byte(length, 0.0, 1.0);
+        if length > MOTION_THRESHOLD {
+            let direction = if x != 0.0 || z != 0.0 { atan2_a74b6c(z, x) } else { 0.0 };
+            record.bytes[0x11] = pack_fraction_byte(direction, HEADING_RANGE.0, HEADING_RANGE.1);
+        }
+    }
+    host.call_527500(handle)
+}
+
+/// The half of `0x6D1CB0` with flag bit 0 set; answers the object whose pool row is read next, `None` when the exe skips
+/// that.
+fn pose_seat(host: &mut dyn PoseSeatHost, record: &mut PoseRecord, handle: u32, anchor: &[f32; 3]) -> Option<u32> {
+    let flags = record_word(record) & 0xFFBF;
+    set_record_word(record, flags);
+    let first = host.call_4e0bd0(handle);
+    if first == 0 {
+        return None;
+    }
+    let second = host.call_58fcc0(handle);
+    if second == 0 {
+        return None;
+    }
+    let (word0, hash) = host.row_649440(second, first)?;
+    let looked_up = host.call_42bf80(first);
+    let object = if hash == 0x05AB_1098 {
+        host.call_527500(handle)
+    } else if word0 != 0 {
+        host.call_538e40(looked_up)
+    } else {
+        0
+    };
+    let index = host.index_6d2cf0(first, second);
+    if index != -1 {
+        let old = record_word(record);
+        let merged = (((index << 7) as u16 ^ old) & 0x380) ^ old;
+        set_record_word(record, merged | 0x40);
+        if let Some(row) = host.row_17bec08(object) {
+            pose_position_pack(host, &row.position, anchor, &mut record.bytes[0x11..]);
+        }
+    }
+    Some(object)
+}
+
+/// The end of `0x6D1CB0`: what the pool `0x17BEC08` row of `object` adds to the record.
+fn pose_toward_row(host: &mut dyn PoseSeatHost, record: &mut PoseRecord, handle: u32, object: u32) {
+    if object == 0 {
+        return;
+    }
+    let Some(row) = host.row_17bec08(object) else {
+        return;
+    };
+    let bit = u16::from((row.byte26 >> 4) & 1) << 2;
+    if record.bytes[0xC] & 1 != 0 {
+        let flags = (record_word(record) & 0xFFFB) | bit;
+        set_record_word(record, flags);
+        return;
+    }
+    let Some(at) = host.translation_6886a0(handle, 0xBA8C_A3A8) else {
+        return;
+    };
+    let flags = (record_word(record) & 0xFFFB) | bit;
+    set_record_word(record, flags);
+    if flags & 4 == 0 {
+        return;
+    }
+    let d = [row.position[0] - at[0], row.position[1] - at[1], row.position[2] - at[2]];
+    let heading = if d[0] != 0.0 || d[2] != 0.0 { atan2_a74b6c(d[2], d[0]) } else { 0.0 };
+    let level = length2(d[0], d[2]);
+    let pitch = if level != 0.0 || d[1] != 0.0 { atan2_a74b6c(d[1], level) } else { 0.0 };
+    record.bytes[0x19] = pack_fraction_byte(heading, HEADING_RANGE.0, HEADING_RANGE.1);
+    record.bytes[0x1A] = pack_fraction_byte(pitch, PITCH_RANGE.0, PITCH_RANGE.1);
 }
 
 /// `0x6D1620` (`eax` = the record): [`pose_reset`], clears the low four bits of the u16 at `+0x1C`, writes the byte
