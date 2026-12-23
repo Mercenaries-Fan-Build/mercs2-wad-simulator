@@ -528,27 +528,43 @@ pub struct RuntimeFlightNoise {
     pub mode: u8,
 }
 
-/// `RuntimeHomingWeapon` (hash `0xc09adb1b`, exe stride `0x54`; registrar `FUN_00645e30`, launch
-/// `FUN_0052d120`). A guided missile in flight. The guided-flight system integrates it with
-/// **cross-product steering toward the target + a gravity bias + a detonation/arm timer**, a direct
-/// port of `FUN_0052e1f0` (code map §4.4).
-#[derive(Clone, Debug)]
-pub struct RuntimeHomingWeapon {
-    /// The launching actor, for damage attribution.
-    pub owner: Entity,
-    /// The locked target this missile steers toward (`piVar1[0x11]` armed-target).
-    pub target: Entity,
-    /// World-space position.
-    pub pos: Vec3,
-    /// World-space velocity (m/s).
-    pub vel: Vec3,
-    /// Steering rate — how fast the velocity rotates toward the target (`TurnSpeed`, `DAT_00b92874`).
-    pub turn_speed: f32,
-    /// Detonation proximity: within this distance of the target, detonate now.
-    pub detonation_distance: f32,
-    /// Arm/detonation timer (`piVar1[0x12]`), counts down by dt; at `<= 0` the missile detonates.
-    pub arm_timer: f32,
+/// `RuntimeHomingProjectile` (container `0x017BF6F8`, stride `0x58`; registrar `FUN_00645EF0`): a guided
+/// missile in flight, one row per round. `FUN_0052D120` inserts it and `FUN_0052CBB0`
+/// ([`crate::homing::step_missile`]) steps it. The fields are the exe record's that the step reads or writes.
+///
+/// Offsets the step does not read: `+0x00`, `+0x08` and `+0x0C` (the container, generation and cached row of the
+/// round's handle), the handle at `+0x10`–`+0x1F` (its key `+0x14` is the launching weapon, `FUN_0052D120`), and
+/// `+0x44`, `+0x48`, which the launch writes 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RuntimeHomingProjectile {
+    /// `+0x04`: the round whose record frame (`+0x40`) the step turns.
+    pub round: u32,
+    /// `+0x20`: how far the round turns in a second, radians.
+    pub turn_rate: f32,
+    /// `+0x24`: within this distance of the aim point the round is killed.
+    pub radius: f32,
+    /// `+0x28`: the row is released when the aim point is more than this angle off the round's forward,
+    /// radians.
+    pub lose_angle: f32,
+    /// `+0x2C`: the launching weapon, the key of its `RuntimeHomingWeapon` row (`0x017BF6A8`).
+    pub weapon: u32,
+    /// `+0x30`: the target (read as a signed word: not above 0 is none).
+    pub target: u32,
+    /// `+0x34`: the name of the target's part to aim at, 0 for none.
+    pub part: u32,
+    /// `+0x38`: the point the round steers to.
+    pub aim: [f32; 3],
+    /// `+0x4C`: seconds in flight.
+    pub age: f32,
+    /// `+0x54`: [`HOMING_NO_DELAY`], [`HOMING_WIRE_GUIDED`].
+    pub flags: u8,
 }
+
+/// `RuntimeHomingProjectile+0x54` bit `0x1`: the step runs from the first tick (without it, nothing before 0.1 s
+/// of flight), and a target whose `0x017BF748` row has `+0x20` bit `0x2` is not steered to.
+pub const HOMING_NO_DELAY: u8 = 0x1;
+/// Bit `0x2`: the aim point is the launching weapon's row `+0x28`, not the target.
+pub const HOMING_WIRE_GUIDED: u8 = 0x2;
 
 // `Health` is **not** defined here. It is the shared `RuntimeHealth {cur,max}` analog owned by
 // `mercs2_core` (producer `FUN_004cfed0`) — damage, destruction and any health-bearing query must
