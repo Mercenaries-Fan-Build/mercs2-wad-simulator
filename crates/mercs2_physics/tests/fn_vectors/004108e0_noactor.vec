@@ -1,0 +1,26 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x004108e0
+# name: 0x4108E0: no motor for an entity without a PhysicsActor
+# spec_sha256: 780618bcc19a0db507ab825b57c3bf7bc01a74c4dc1b1ec70d0fc2f834b5f9c1
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: row:this48,pool_row:global4@0x00dfe000
+# captures: this,calls
+# cases: 2
+# imports: DeleteCriticalSection=model EnterCriticalSection=model FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetTickCount=model InitializeCriticalSection=model InitializeCriticalSectionAndSpinCount=model LeaveCriticalSection=model QueryPerformanceCounter=model QueryPerformanceFrequency=model TlsGetValue=model TlsSetValue=model TryEnterCriticalSection=model memcpy=model memmove=model memset=model strlen=model strncpy=model
+# stub: 0 physics_row at=0x005857e0 args=
+# stub: 1 set_motor_hinge at=0x008dfb20 args=data:word,motor:36
+# stub: 2 set_motor_slider at=0x008e0430 args=data:word,motor:36
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# slots: census_sha256=584261029106b07b38b8ca786fd189cfc48739a462d20f07db27d891edf1fecb dump=chris-jacobs-mid-mission sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# stub_args: 0 physics_row unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x005857e0 does not say how many arguments its callers push
+# stub_args: 1 set_motor_hinge checked ret=4 at=0x008dfb20
+# stub_args: 2 set_motor_slider checked ret=4 at=0x008e0430
+# via: 0-1 | stub physics_rowx1
+0	returned	-	010000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000,00000000	010000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000,0100000000000000ef084100
+1	returned	-	010000000000000000000000000000000000000000000000070000000000000000000000000000000000000000000000,00000000	010000000000000000000000000000000000000000000000070000000000000000000000000000000000000000000000,0100000000000000ef084100
