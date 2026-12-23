@@ -1,0 +1,50 @@
+# 0x59B990: `Reactor::subscribe`. A jump through the SecuROM slot to the native 0x5FD370: nothing on a client ([0xDFBD77]);
+# else for each of the four words [0x1175F18..24] that is 0, the queue's subscribe (0x4B6C50, 0x4F4190, 0x520270, 0x4B27D0,
+# all stubbed, each answering its own value) is stored into it. The first of them is called through an obfuscated push/ret
+# whose word [0x245A7E0] the spec sets to the value the dumps hold. Captures the four words and the calls.
+function: 0x0059B990
+name: fn_0059b990
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+poke: [{address: 0x0245A7E0, bytes: "75e02846"}]
+args:
+  - name: handles
+    kind: global
+    address: 0x01175F18
+    size: 16
+    fields:
+      - {name: h0, offset: 0, kind: int, edges: bounded, min: 0, max: 0, default: 0}
+      - {name: h1, offset: 4, kind: int, edges: bounded, min: 0, max: 0, default: 0}
+      - {name: h2, offset: 8, kind: int, edges: bounded, min: 0, max: 0, default: 0}
+      - {name: h3, offset: 12, kind: int, edges: bounded, min: 0, max: 0, default: 0}
+  - name: client
+    kind: global
+    address: 0x00DFBD77
+    size: 1
+    fields: [{name: v, offset: 0, kind: u8, edges: bounded, min: 0, max: 0, default: 0}]
+stubs:
+  - {name: hit, at: 0x004B6C50, convention: cdecl, args: [], returns: 0xFFFFFFFF}
+  - {name: weapon, at: 0x004F4190, convention: cdecl, args: [], returns: 0xFFFFFFFD}
+  - {name: damage, at: 0x00520270, convention: cdecl, args: [], returns: 0xFFFFFFFB}
+  - {name: destroy, at: 0x004B27D0, convention: cdecl, args: [], returns: 0xFFFFFFF7}
+capture: ["mem:0x01175F18:16", calls]
+cases:
+  - {handles: {}}
+  - {handles: {h0: -2}}
+  - {handles: {h1: -3}}
+  - {handles: {h0: -2, h1: -3}}
+  - {handles: {h2: -4}}
+  - {handles: {h0: -2, h2: -4}}
+  - {handles: {h1: -3, h2: -4}}
+  - {handles: {h0: -2, h1: -3, h2: -4}}
+  - {handles: {h3: -5}}
+  - {handles: {h0: -2, h3: -5}}
+  - {handles: {h1: -3, h3: -5}}
+  - {handles: {h0: -2, h1: -3, h3: -5}}
+  - {handles: {h2: -4, h3: -5}}
+  - {handles: {h0: -2, h2: -4, h3: -5}}
+  - {handles: {h1: -3, h2: -4, h3: -5}}
+  - {handles: {h0: -2, h1: -3, h2: -4, h3: -5}}
+  - {client: {v: 1}}
+  - {client: {v: 1}, handles: {h0: 5}}
