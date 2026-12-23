@@ -23,7 +23,7 @@ pub const SESSION_OBJECT_SIZE: u32 = 0x5EC8;
 pub const NET_CONFIG_ADDRESS: u32 = 0x017C_0BC0;
 /// The size of the net configuration block.
 pub const NET_CONFIG_SIZE: usize = 0x250;
-/// `0xBD0398`: the default string `0x6CEBC0` copies into the configuration at `+0x10` when `+0xC` is clear.
+/// `0xBD0398`: the default string `0x6CEBC0` copies into the configuration at `+0xC` when the byte there is clear.
 pub const NET_CONFIG_DEFAULT_ADDRESS: u32 = 0x00BD_0398;
 
 /// The session driver singleton at [`DRIVER_ADDRESS`]: `+0` vtable, `+4` flag byte, `+0x10` byte, `+0x14` and `+0x18` the
