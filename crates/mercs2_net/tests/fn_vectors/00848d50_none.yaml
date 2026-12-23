@@ -1,0 +1,30 @@
+name: "0x848D50 with a persona count of 0"
+function: 0x00848D50
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# As 00848d50_some.yaml, the count 0: 0x989E60(local record, 0x1176460, 0, 0, 0) (EA's SDK, stubbed: `ret 0x10`), 0x96DAD0,
+#   service.+0x48(the record), 0x989EA0(the record) (stubbed: plain ret). No event.
+stubs:
+  - {name: count, convention: thiscall, args: [{name: this}], returns: 0, at: 0x0D210010}
+  - {name: entry, convention: thiscall, args: [{name: this}, {name: index}], returns: 0x5555, at: 0x0D210020}
+  - {name: service, convention: cdecl, args: [], returns: 0x01300100, at: 0x0096DAD0}
+  - {name: s4c, convention: thiscall, args: [{name: this}, {name: a}], returns: 0, at: 0x0D200130}
+  - {name: s48, convention: thiscall, args: [{name: this}, {name: a}], returns: 0, at: 0x0D200120}
+  - {name: persona, convention: thiscall, args: [{name: this}, {name: name}, {name: a}, {name: b}, {name: c}], returns: 0, at: 0x00989E60}
+  - {name: persona_drop, convention: thiscall, args: [{name: this}], returns: 0, at: 0x00989EA0}
+  - {name: invoke, convention: stdcall, args: [{name: esi, reg: esi}, {name: edi, reg: edi}, {name: arr, bytes: 4}, {name: count}, {name: flag}], returns: 0, at: 0x0061C550}
+poke:
+  - {address: 0x01176054, bytes: "00003301"}
+  - {address: 0x0133A884, bytes: "77070000"}
+  - {address: 0x01300100, bytes: "00103001"}
+  - {address: 0x01300200, bytes: "00203001"}
+  - {address: 0x01301048, bytes: "2001200d3001200d"}
+  - {address: 0x01302004, bytes: "1000210d2000210d"}
+args:
+  - {name: list, kind: int, min: 0x01300200, max: 0x01300200, edges: bounded}
+  - {name: region, kind: global, address: 0x0117645B, size: 0x47, fill: 0x5A, fields: [{name: x, offset: 0x30, kind: u8, default: 0x5A}]}
+capture: ["mem:0x0117645B:71", calls]
+cases:
+  - {list: 0x01300200}
+  - {list: 0x01300200, region: {x: 0}}
