@@ -1,0 +1,28 @@
+name: transform cache record release by key, 0x6C6760 (TransformCache::release_record)
+function: 0x006c6760
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+# A jump through the slot [0x245DD44]; the body 0x2F40000 comes from the memory dump.
+# Reads: ecx = the key; [0x14A2838] (cache +0x14, the index pool), [0x14A2840] (cache +0x1C, the free head, through the body's
+#   computed pointers). 0x8242B0 runs as it is (0x200 keys at pool +0x808). 0x50B4B0 is a stub (ecx = key, edi = pool).
+# Two records at the fixed addresses 0x014A3000 and 0x014A3028, so that a pointer to one is a plain word.
+# Home slot of a key is key % 0x200: 0x1234 -> 0x34, 0x1FF -> 0x1FF (a collision there wraps to 0).
+stubs:
+  - {name: forget, convention: cdecl, args: [{name: key, reg: ecx}, {name: pool, reg: edi}], returns: 1, at: 0x0050B4B0}
+args:
+  - {name: key, kind: int, reg: ecx, default: 0x1234, edges: none}
+  - {name: rec, kind: global, address: 0x014A3000, size: 0x50, fields: [{name: k0, offset: 0, kind: int, default: 0x1234}, {name: n0, offset: 4, kind: int, default: 0x77}, {name: k1, offset: 0x28, kind: int, default: 0x1FF}, {name: n1, offset: 0x2C, kind: int, default: 0x88}]}
+  - {name: idx, kind: heap, size: 0x1008, fields: [{name: head, offset: 0, kind: int, default: 3}, {name: absent, offset: 4, kind: int, default: 0}, {name: v0, offset: 8, kind: int, default: 0x014A3028}, {name: v34, offset: 0xD8, kind: int, default: 0x014A3000}, {name: v35, offset: 0xDC, kind: int, default: 0x014A3028}, {name: k0, offset: 0x808, kind: int, default: 0}, {name: k34, offset: 0x8D8, kind: int, default: 0x1234}, {name: k35, offset: 0x8DC, kind: int, default: 0}, {name: k1ff, offset: 0x1004, kind: int, default: 0}]}
+  - {name: cache, kind: global, address: 0x014A2824, size: 0x3C, fields: [{name: index, offset: 0x14, kind: ptr, to: idx}, {name: free, offset: 0x1C, kind: int, default: 0x014A3028}]}
+capture: ["out:rec", "out:idx", "mem:0x014A2824:0x3C", calls]
+cases:
+  - {}
+  - {cache: {free: 0}}
+  - {idx: {v34: 0}}
+  - {key: 0x1435, idx: {k35: 0x1435}}
+  - {key: 0x1FF, idx: {k1ff: 0x3FF, k0: 0x1FF}}
+  - {key: 0x5678, idx: {absent: 0x014A3028}}
+  - {key: 0x5678}
+  - {key: 0, idx: {absent: 0x014A3028}}
+  - {key: 0}
