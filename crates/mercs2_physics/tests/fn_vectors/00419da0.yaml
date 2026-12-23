@@ -1,0 +1,73 @@
+name: "the slider of a PHY2 joint record (kind 7), 0x419DA0"
+function: 0x00419da0
+convention: cdecl
+fpu_cw: 0x027F
+# The record in esi, body A in ecx, body B in eax (0x41A275..0x41A279); returns the new data. Each body's transform is
+# its +0xE0..+0x11C. It allocates 0xD0 bytes (0x88CB70), constructs them (0x8E05C0), sets them (0x8E0110) and writes the
+# limits. Main thread (READ_PRISMATIC.md section 1). The allocator's thread lookup (TlsGetValue of [0xDFE750]) is not used
+# by the bump allocator. msvcr80's _CIsqrt is run from the dump.
+imports: auto
+libraries: [msvcr80.dll]
+thread: {tls_slots: {0: 0, 15: fls_get_value}, fls: {6: block}}
+allocator: {kind: bump, entries: [{at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}]}
+args:
+  - name: record
+    kind: in
+    size: 0xD0
+    reg: esi
+    fields:
+      - {name: px, offset: 0x0C, kind: f32, min: -3, max: 3}
+      - {name: py, offset: 0x10, kind: f32, min: -3, max: 3}
+      - {name: pz, offset: 0x14, kind: f32, min: -3, max: 3}
+      - {name: lo, offset: 0x98, kind: f32, min: -10, max: 10}
+      - {name: hi, offset: 0x9C, kind: f32, min: -10, max: 10}
+      - {name: ax, offset: 0xA0, kind: f32, min: -2, max: 2}
+      - {name: ay, offset: 0xA4, kind: f32, min: -2, max: 2}
+      - {name: az, offset: 0xA8, kind: f32, min: -2, max: 2}
+      - {name: qax, offset: 0xB8, kind: f32, min: -2, max: 2}
+      - {name: qay, offset: 0xBC, kind: f32, min: -2, max: 2}
+      - {name: qaz, offset: 0xC0, kind: f32, min: -2, max: 2}
+      - {name: qbx, offset: 0xC4, kind: f32, min: -2, max: 2}
+      - {name: qby, offset: 0xC8, kind: f32, min: -2, max: 2}
+      - {name: qbz, offset: 0xCC, kind: f32, min: -2, max: 2}
+  - name: a
+    kind: in
+    size: 0x120
+    reg: ecx
+    fields:
+      - {name: x0, offset: 0xE0, kind: f32, min: -1, max: 1}
+      - {name: x1, offset: 0xE4, kind: f32, min: -1, max: 1}
+      - {name: x2, offset: 0xE8, kind: f32, min: -1, max: 1}
+      - {name: y0, offset: 0xF0, kind: f32, min: -1, max: 1}
+      - {name: y1, offset: 0xF4, kind: f32, min: -1, max: 1}
+      - {name: y2, offset: 0xF8, kind: f32, min: -1, max: 1}
+      - {name: z0, offset: 0x100, kind: f32, min: -1, max: 1}
+      - {name: z1, offset: 0x104, kind: f32, min: -1, max: 1}
+      - {name: z2, offset: 0x108, kind: f32, min: -1, max: 1}
+      - {name: tx, offset: 0x110, kind: f32, min: -3000, max: 3000}
+      - {name: ty, offset: 0x114, kind: f32, min: -100, max: 400}
+      - {name: tz, offset: 0x118, kind: f32, min: -3000, max: 3000}
+  - name: b
+    kind: in
+    size: 0x120
+    reg: eax
+    fields:
+      - {name: x0, offset: 0xE0, kind: f32, min: -1, max: 1}
+      - {name: x1, offset: 0xE4, kind: f32, min: -1, max: 1}
+      - {name: x2, offset: 0xE8, kind: f32, min: -1, max: 1}
+      - {name: y0, offset: 0xF0, kind: f32, min: -1, max: 1}
+      - {name: y1, offset: 0xF4, kind: f32, min: -1, max: 1}
+      - {name: y2, offset: 0xF8, kind: f32, min: -1, max: 1}
+      - {name: z0, offset: 0x100, kind: f32, min: -1, max: 1}
+      - {name: z1, offset: 0x104, kind: f32, min: -1, max: 1}
+      - {name: z2, offset: 0x108, kind: f32, min: -1, max: 1}
+      - {name: tx, offset: 0x110, kind: f32, min: -3000, max: 3000}
+      - {name: ty, offset: 0x114, kind: f32, min: -100, max: 400}
+      - {name: tz, offset: 0x118, kind: f32, min: -3000, max: 3000}
+capture: [eax, "mem:0x0C000000:0xD0"]
+# NaN and infinite travel (the two limits), a zero axis, and random frames.
+cases:
+  - {record: {lo: "0x7FC00001", hi: "0xFFC00002", ax: 1.0}, a: {x0: 1.0, y1: 1.0, z2: 1.0}, b: {x0: 1.0, y1: 1.0, z2: 1.0}}
+  - {record: {lo: "0x7FA00000", hi: "0x7F800000", ay: 1.0}, a: {x0: 1.0, y1: 1.0, z2: 1.0}, b: {x0: 1.0, y1: 1.0, z2: 1.0}}
+  - {record: {lo: 0.0, hi: -0.0}, a: {x0: 1.0, y1: 1.0, z2: 1.0}, b: {x0: 1.0, y1: 1.0, z2: 1.0}}
+generate: {seed: 10, count: 120, edges: false}
