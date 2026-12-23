@@ -3,8 +3,8 @@
 # image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
 # image_layout: pe
 # function: 0x004f5530
-# name: timer step 0x4F5530 (Time::step_timer), mode 1 with no controller at timer +0x28, so the controller is built (0x4F4B30) and takes its first frame (0x4F4BC0)
-# spec_sha256: 174cfdfd51dd0ed14355ce3fce021dc0818266a8adfb63d0c900bd01a0bbe232
+# name: timer step 0x4F5530 (Time::step_timer_controlled), mode 1 with no controller at timer +0x28, so the controller is built (0x4F4B30) and takes its first frame (0x4F4BC0)
+# spec_sha256: 5c0f6bf4c09b05d65925163b03353d4bea5442af15ff5bec995c68165439596f
 # convention: stdcall
 # pops: 16
 # fpu_cw: 0x027f
