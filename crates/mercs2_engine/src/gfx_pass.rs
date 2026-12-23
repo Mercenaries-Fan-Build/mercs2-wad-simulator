@@ -263,6 +263,8 @@ struct Build<'a> {
     def: &'a MovieDef,
     images: &'a mut dyn GfxImages,
     stage: [f32; 2],
+    /// The render target's size in pixels.
+    target: [u32; 2],
     /// Where the stage lands on the target: `[left, top, right, bottom]`, each a fraction of the target.
     place: [f32; 4],
     /// `[cos, sin]` of the turn of the stage about its centre (`0x61B420` builds the exe's matrix from it).
@@ -298,6 +300,18 @@ fn stroke_shift(target: [u32; 2], place: [f32; 4], stage: [f32; 2]) -> f32 {
     let sx = target[0] as f32 * (r - l) / stage[0];
     let sy = target[1] as f32 * (b - t) / stage[1];
     stroke_offset_twips(sx.abs().max(sy.abs())) / 20.0
+}
+
+/// The clip-space position of the point at `[fx, fy]`, fractions of a target of `target` pixels, rasterised as the
+/// original's Direct3D 9 rasterises it: half a target pixel right and down of the plain mapping.
+///
+/// The exe's matrix takes a movie's frame to clip space exactly (`0x4AEFE0`: scale `2/width`, `-2/height`
+/// (`0xB92874`, `0xBEAA5C`), translation `-1 - sx·x0`, `1 - sy·y0` (`0xDFDB5C`, `0xB9B664`)), the draws compose only
+/// the shape's matrix with it (`0x4AF7A0`), and `PgScaleformStripVP` and `PgScaleformGlyphVP` output the position
+/// through that `Mvp` alone: no half-pixel term anywhere. Direct3D 9 samples pixel `i` at coordinate `i`, wgpu at
+/// `i + 0.5`, so the geometry moves by half a pixel here to cover the same pixels and give them the same texels.
+fn d3d9_clip_position([fx, fy]: [f32; 2], [width, height]: [u32; 2]) -> [f32; 2] {
+    [fx * 2.0 - 1.0 + 1.0 / width as f32, 1.0 - fy * 2.0 - 1.0 / height as f32]
 }
 
 /// A movie that fills the whole target.
@@ -590,7 +604,7 @@ impl GfxPass {
         let stage = [(def.stage[1] - def.stage[0]) as f32 / 20.0, (def.stage[3] - def.stage[2]) as f32 / 20.0];
         let turn = [angle.cos(), angle.sin()];
         let stroke_shift = stroke_shift(target, place, stage);
-        let mut build = Build { device, queue, def, images, stage, place, turn, stroke_shift, vertices: Vec::new(), indices: Vec::new(), batches: Vec::new() };
+        let mut build = Build { device, queue, def, images, stage, target, place,turn, stroke_shift, vertices: Vec::new(), indices: Vec::new(), batches: Vec::new() };
         let mut level = 0u32;
         let mut raising = false;
         for item in items {
@@ -681,7 +695,7 @@ impl GfxPass {
                     position: {
                         let [l, t, r, b] = build.place;
                         let (fx, fy) = (l + px / build.stage[0] * (r - l), t + py / build.stage[1] * (b - t));
-                        [fx * 2.0 - 1.0, 1.0 - fy * 2.0]
+                        d3d9_clip_position([fx, fy], build.target)
                     },
                     uv: uv_of(i, *x, *y),
                     mul,
