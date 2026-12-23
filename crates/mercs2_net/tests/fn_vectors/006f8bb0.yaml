@@ -5,13 +5,13 @@ fpu_cw: 0x027F
 imports: auto
 libraries: [msvcr80.dll]
 # Reads [0xDFBD77], the block 0xF77C98 (count and up to four pairs), [0x1176140] ([[p+0x20]+k*4+4]), a player's +0x20.
-# Writes the block (memset, the C runtime's own code) and 0x117618A. Stubbed: 0x6CDC90, 0x6C6170 (eax = the pair's
-# address), 0x432740 (edi), 0x6CDAF0, 0x423D10 (esi = the three words).
+# Writes the block (memset, the C runtime's own code) and 0x117618A. 0x6C6170 (eax = the pair's address; its slot's body
+# from the dump) runs as it is. Stubbed: 0x6CDC90, 0x432740 (edi), 0x6CDAF0, 0x423D10 (esi = the three words).
+slots: auto
 stubs:
   - {name: may, convention: cdecl, args: [], returns: 1, at: 0x006CDC90}
-  - {name: net_ref, convention: cdecl, args: [{name: pair, reg: eax}], returns: [11, 12, 13, 14], at: 0x006C6170}
   - {name: present, convention: cdecl, args: [{name: value, reg: edi}], returns: 1, at: 0x00432740}
-  - {name: player, convention: cdecl, args: [{name: i}], returns: [0x014A3000, 0, 0x014A3000, 0], at: 0x006CDAF0}
+  - {name: player, convention: cdecl, args: [{name: i}], returns: 0x014A3000, at: 0x006CDAF0}
   - {name: post, convention: cdecl, args: [{name: record, reg: esi, bytes: 12}], returns: 0, at: 0x00423D10}
 args:
   - {name: client, kind: global, address: 0x00DFBD77, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1, edges: none}]}
@@ -29,3 +29,5 @@ cases:
   - {block: {n: 4, k0: 0x80000000, k1: 0x80000001, k2: 0x40000003, k3: 0x40000200}}
   - {block: {n: 4, k0: 0xC0000001, k1: 0x7FFFFFFF, k2: 0x400001FF, k3: -1}}
   - {block: {n: 2}, client: {v: 0}}
+  # every word stands for something: two players, a table element, a plain id
+  - {block: {n: 4, k0: 0x80000000, k1: 0xC0000001, k2: 0x40000003, k3: 9}}
