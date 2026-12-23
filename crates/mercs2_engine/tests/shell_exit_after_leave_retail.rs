@@ -19,12 +19,11 @@ fn vz_wad() -> String {
 }
 
 fn frames(shell: &mut Shell, n: u32) -> Option<ShellExit> {
-    for _ in 0..n {
-        if let Some(exit) = shell.tick(DT, Pointer::default(), [1280.0, 720.0]).unwrap_or_else(|e| panic!("{e}")) {
-            return Some(exit);
-        }
-    }
-    None
+    let exit = (0..n).find_map(|_| shell.tick(DT, Pointer::default(), [1280.0, 720.0]).unwrap_or_else(|e| panic!("{e}")));
+    // A movie's script failure does not come back from `tick`; `describe` lists each one.
+    let failed: Vec<String> = shell.describe().into_iter().filter(|line| line.starts_with("error in ")).collect();
+    assert!(failed.is_empty(), "the shell's movies failed: {failed:?}");
+    exit
 }
 
 fn press(shell: &mut Shell, button: i64, wait: u32) -> Option<ShellExit> {
