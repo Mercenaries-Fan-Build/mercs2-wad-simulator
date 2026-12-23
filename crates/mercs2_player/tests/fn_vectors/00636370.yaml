@@ -1,0 +1,29 @@
+# FUN_00636370 (pc-v10, 0x636370..0x6363A2): the qsort comparator of the save-game list. cdecl, two record pointers.
+# Reads byte +0x48 of each and, when both are set, dword +0x10 of each; returns b - a. Writes nothing.
+# The port's item is `mercs2_player::profile::SaveRecord::order`.
+# Branches: both absent (0), a absent only (1), b absent only (-1), both present (the difference).
+function: 0x00636370
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: a
+    kind: in
+    size: 0x50
+    fields:
+      - {name: t, offset: 0x10, kind: int}
+      - {name: p, offset: 0x48, kind: u8, min: 0, max: 2}
+  - name: b
+    kind: in
+    size: 0x50
+    fields:
+      - {name: t, offset: 0x10, kind: int}
+      - {name: p, offset: 0x48, kind: u8, min: 0, max: 2}
+capture: [eax]
+cases:
+  - [{t: 5, p: 0}, {t: 9, p: 0}]
+  - [{t: 5, p: 0}, {t: 9, p: 1}]
+  - [{t: 5, p: 1}, {t: 9, p: 0}]
+  - [{t: 5, p: 1}, {t: 9, p: 1}]
+  - [{t: 9, p: 1}, {t: 9, p: 255}]
+  - [{t: "0x80000000", p: 1}, {t: 1, p: 1}]
+generate: {seed: 3, count: 40, edges: true}
