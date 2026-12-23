@@ -15,10 +15,9 @@ fpu_cw: 0x027F
 # Not connected: o = [[0x1176184]+0x24]. o == 0: 0x4B8A90 (read from its body, 0x579796 in the dump: eax, edx are two strings,
 #   one stack word) with eax = rec+0x80, edx = rec+0x40, 2. o != 0: with a transport whose +9 is 0, 0x6C8EE0 (its body,
 #   0x35E0000 in the dump, reads esi = manager only); 0x6CCB00 (eax = o; stack: transport, 2; ret 8); when it answers
-#   non-zero, o's virtual +0x28 (thiscall, one word: a buffer on the stack whose first byte is 0) and 0x4B8A90 with eax and
-#   edx both at another zero byte of the stack, 2.
-# Branches: mode != 1; connected with each answer of the box (006c98b0_ask.yaml gives 1); each guard of 0x6C96C0 failing with
-#   o == 0 (the generated cases and {hl: {o: null}}) and o != 0 (with 0x6CCB00 answering 0 here, 1 in 006c98b0_ask.yaml).
+#   non-zero, o's virtual +0x28 (thiscall, one word: a buffer on the stack; the object's own, 0x6D6B70, fills it, see
+#   006c98b0_name.yaml) and 0x4B8A90 with eax and edx both at buffer+0x20, which the stubbed virtual here leaves empty, 2.
+# This file: the holder's +0x24 starts at 0 (no object); the generated cases also give it other values.
 imports: auto
 stubs:
   - {name: join, convention: stdcall, args: [{name: rec, bytes: 0xCC}, {name: s40, bytes: 0x40}, {name: k}, {name: p61}, {name: pb5}, {name: c5}, {name: cl, reg: ecx}, {name: dl, reg: edx}, {name: tr, reg: esi}], returns: 1, at: 0x00841370}
