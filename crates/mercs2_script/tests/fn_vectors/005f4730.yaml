@@ -1,0 +1,27 @@
+# 0x005F4730: the test of an Event.Player registration (vtable 0xBBB504 slot 2). thiscall, `ret 8`: ECX = the record,
+# the second stack argument points at the message {word 0, word 1, word 2}. Leaves the bool in eax.
+# Record: +0x20 subject (0 is any), +0x24 first name, +0x28 second name (0 is any).
+# Branches reached: subject 0, equal, unequal; first name equal, unequal; second name 0, equal, unequal.
+function: 0x005f4730
+name: fn_005f4730
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x30, fields: [{name: f20, offset: 0x20, kind: int, default: 5}, {name: f24, offset: 0x24, kind: int, default: 7}, {name: f28, offset: 0x28, kind: int, default: 9}]}
+  - {name: a1, kind: int, default: 0}
+  - {name: msg, kind: in, size: 12, fields: [{name: w0, offset: 0, kind: int, default: 5}, {name: w1, offset: 4, kind: int, default: 7}, {name: w2, offset: 8, kind: int, default: 9}]}
+capture: [eax]
+cases:
+  - {}
+  - {ecx: {f20: 0}, msg: {w0: 123}}
+  - {msg: {w0: 6}}
+  - {msg: {w0: 0}}
+  - {msg: {w1: 8}}
+  - {ecx: {f24: 0}, msg: {w1: 0}}
+  - {ecx: {f24: 0}}
+  - {msg: {w2: 10}}
+  - {ecx: {f28: 0}, msg: {w2: 1234}}
+  - {msg: {w2: 0}}
+  - {ecx: {f20: 7, f24: 5}}
+  - {ecx: {f20: "0xF0000000"}, msg: {w0: "0xF0000000"}}
+generate: {seed: 11, count: 8, edges: true}
