@@ -1,0 +1,47 @@
+name: the VO manager's silence-a-line step (FUN_005158C0, called by 0x005150FA and 0x00656CE0)
+function: 0x005158c0
+convention: cdecl
+fpu_cw: 0x027F
+# Entry: ecx = the manager, eax = the line index (signed). eax < 0 or >= [+0x420] -> nothing. Else the stop command
+# 0x446340(ecx = {1, speaker, 5, 0, -1.0 [0x00DFDB5C], cue, u8 0}); cinematic (+0x528): 0x515E90(ecx = {speaker,
+# 0xE2EC63DD, 0}); else speaker != 0: 0x4F2280(esi = {speaker, 0xD388246C, 0.0, -1.0, u8 1}); then the line's +0x10
+# byte != 0: a block of Lua stack calls (0x51598D..) that clears the subtitle buffer. The Lua callees are stubs that
+# answer 0 with an empty Lua stack ([[0x01175F30]+0x18] = L, L+8 = L+0xC = 0), so the block calls 0x514FC0 once: the
+# record shows the block was entered, nothing about what the Lua code does. Nothing is written.
+stubs:
+  - {name: command, convention: cdecl, args: [{name: cmd, reg: ecx, bytes: 25}], returns: 0, at: 0x00446340}
+  - {name: post, convention: cdecl, args: [{name: rec, reg: ecx, bytes: 12}], returns: 0, at: 0x00515E90}
+  - {name: talk, convention: cdecl, args: [{name: ev, reg: esi, bytes: 17}], returns: 0, at: 0x004F2280}
+  - {name: lua_nil, convention: cdecl, args: [], returns: 0, at: 0x0059DD70}
+  - {name: lua_get, convention: cdecl, args: [], returns: 0, at: 0x004EFB00}
+  - {name: lua_push, convention: stdcall, args: [{name: index}], returns: 0, at: 0x00514FC0}
+  - {name: lua_is, convention: cdecl, args: [], returns: 0, at: 0x0085D5D0}
+  - {name: lua_call, convention: cdecl, args: [{name: n}], returns: 0, at: 0x0085DF50}
+args:
+  - {name: mgr, kind: inout, size: 0x52C, reg: ecx, fields: [
+      {name: nl, offset: 0x420, kind: int, min: 0, max: 2, edges: bounded},
+      {name: cin, offset: 0x528, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: s0, offset: 0x24, kind: int, min: 0, max: 2},
+      {name: c0, offset: 0x28, kind: int},
+      {name: sub0, offset: 0x30, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: s1, offset: 0x44, kind: int, min: 0, max: 2},
+      {name: c1, offset: 0x48, kind: int},
+      {name: sub1, offset: 0x50, kind: u8, min: 0, max: 1, edges: bounded}]}
+  - {name: lua, kind: heap, size: 0x20, fields: [
+      {name: top, offset: 8, kind: int, min: 0, max: 0, edges: none},
+      {name: base, offset: 0xC, kind: int, min: 0, max: 0, edges: none}]}
+  - {name: holder, kind: heap, size: 0x20, fields: [{name: l, offset: 0x18, kind: ptr, to: lua}]}
+  - {name: luaptr, kind: global, address: 0x01175F30, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: holder}]}
+  - {name: index, kind: int, reg: eax, min: -1, max: 2, edges: bounded}
+capture: [calls, "out:mgr"]
+cases:
+  - {index: -1, mgr: {nl: 1}}
+  - {index: 1, mgr: {nl: 1}}
+  - {index: 0, mgr: {nl: 1, cin: 0, s0: 0, sub0: 0}}
+  - {index: 0, mgr: {nl: 1, cin: 0, s0: 9, c0: 0x55, sub0: 0}}
+  - {index: 0, mgr: {nl: 1, cin: 1, s0: 9, c0: 0x55, sub0: 0}}
+  - {index: 1, mgr: {nl: 2, cin: 0, s1: 9, c1: 0x66, sub1: 1}}
+  - {index: 1, mgr: {nl: 2, cin: 1, s1: 0, c1: 0x66, sub1: 0xFF}}
+  - {index: -2147483648, mgr: {nl: 2}}
+  - {index: 2147483647, mgr: {nl: 2}}
+generate: {seed: 7, count: 70, edges: false}
