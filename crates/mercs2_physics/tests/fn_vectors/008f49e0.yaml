@@ -1,0 +1,50 @@
+name: "The entity-removed broadcast, 0x8F49E0: slot +8 of every listener in the +0xCC block's second array, last to first"
+function: 0x008f49e0
+convention: cdecl
+# fpu_cw 0x027F: integer code only.
+fpu_cw: 0x027F
+imports: auto
+# Reads (PROVEN, disassembly 0x8F49E0..0x8F4C17): [esp+4] = the entity, [+0xCC] = the block (null: the walk is left out).
+# 0x8F49EF..0x8F4A8D: from u16 [blk+0xC] - 1 to 0, data = [blk+8], an entry of 0 skipped, else thiscall
+# [[entry]+8](entry, entity). Then 0x8F4A8F..0x8F4C0F calls out every listener left in the entity's arrays +0x98 (u16 count
+# +0x9C, slot +0x10), +0xA0 (dword +0xA4, slot +0x10) and +0x1F8 (u16 +0x1FC, slot +0x18) until each is empty; the three
+# counts are 0 here, so those loops are not covered. The monitor stream at TlsGetValue([0xDFE754]) is written when its
+# cursor +4 is below its end +0xC: both 0 here.
+poke:
+  - {address: 0x00DFE754, bytes: "06000000"}
+thread: {tls_slots: {6: monitor}}
+stubs:
+  - {name: slot, convention: thiscall, args: [{name: listener, bytes: 8}, {name: entity}], returns: 0}
+args:
+  - {name: entity, kind: ptr, to: ent}
+  - {name: ent, kind: heap, size: 0x200, fields: [
+      {name: n98, offset: 0x9C, kind: u16, min: 0, max: 0, edges: none},
+      {name: na0, offset: 0xA4, kind: int, min: 0, max: 0, edges: none},
+      {name: n1f8, offset: 0x1FC, kind: u16, min: 0, max: 0, edges: none},
+      {name: blk, offset: 0xCC, kind: ptr, to: blk}]}
+  - {name: blk, kind: heap, size: 0x10, fields: [
+      {name: data, offset: 8, kind: ptr, to: arr},
+      {name: count, offset: 0xC, kind: u16, min: 0, max: 8, edges: bounded}]}
+  - {name: arr, kind: heap, size: 0x20, fields: [
+      {name: a0, offset: 0x00, kind: ptr, to: l1}, {name: a1, offset: 0x04, kind: ptr, to: l2},
+      {name: a2, offset: 0x08, kind: ptr, to: l3}, {name: a3, offset: 0x0C, kind: ptr, to: l4},
+      {name: a4, offset: 0x10, kind: ptr, to: l1}, {name: a5, offset: 0x14, kind: ptr, to: l2},
+      {name: a6, offset: 0x18, kind: ptr, to: l3}, {name: a7, offset: 0x1C, kind: ptr, to: l4}]}
+  - {name: l1, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: id, offset: 4, kind: int, min: 1, max: 1}]}
+  - {name: l2, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: id, offset: 4, kind: int, min: 2, max: 2}]}
+  - {name: l3, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: id, offset: 4, kind: int, min: 3, max: 3}]}
+  - {name: l4, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: id, offset: 4, kind: int, min: 4, max: 4}]}
+  - {name: vt, kind: heap, size: 0x20, fields: [{name: s8, offset: 8, kind: stub, to: slot}]}
+  - {name: monitor, kind: heap, size: 0x10}
+capture: ["out:blk", "out:arr", "calls"]
+cases:
+  - {blk: null}
+  - {blk: {count: 0}}
+  - {blk: {count: 1}}
+  - {blk: {count: 4}}
+  - {blk: {count: 8}}
+  # a null listener buffer makes every entry that points to it a null word
+  - {blk: {count: 8}, l1: null}
+  - {blk: {count: 3}, l1: null, l2: null, l3: null}
+  - {blk: {count: 5}, l2: null, l4: null}
+  - {blk: {count: 2}, l2: null}
