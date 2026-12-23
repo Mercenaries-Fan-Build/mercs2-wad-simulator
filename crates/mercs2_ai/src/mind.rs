@@ -17,6 +17,7 @@ use crate::fight::{Aim, WeaponFacts};
 use crate::heli;
 use crate::place::{self, Anchor, Place, Speeds};
 use crate::planner::{self, kind, StartFacts};
+use crate::stimulus::{log_once, Looks, Record, Store};
 
 /// The goals an agent holds at most (`0x5684BB`).
 pub const GOAL_CAP: usize = 4;
@@ -486,14 +487,16 @@ pub struct Person {
     pub dead: bool,
 }
 
-/// An entry of the agent's list of known people (`outer + 0xC28`).
+/// An entry of the agent's list of what he knows (`outer + 0xC28`): people, and the noises, hits and deaths he noticed.
+/// Its head up to `+0x4C` is that of the stimulus record it was made from ([`crate::stimulus::Record`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Known {
     /// `+0x00`: flags. Bit 0 picks the memory `0x56E050` gives the entry ([`Known::reset`]); bit 26 makes `0x56E4C0` move his
-    /// place on by `1 - 1 / (unseen + 1)` of his velocity rather than by `unseen` of it.
+    /// place on by `1 - 1 / (unseen + 1)` of his velocity rather than by `unseen` of it. `0x5773B0` reads the low three bits
+    /// (3 for something that happened) and bits 3..8 (which kind).
     pub flags: u32,
-    /// `+0x04` (INFERRED: the dword `0x56DE80` copies after the flags).
-    pub guid: u32,
+    /// `+0x04`: the record's second flags word; bit 6 is a player's (`0x5441D0`).
+    pub flags2: u32,
     /// `+0x08`: where he was last, moved on by his speed while he is out of sight.
     pub pos: Vec3,
     /// `+0x14`: how many times his place has been written (`0x56E460`, `0x56E4C0`; `0x56DE80` makes it one more than the
@@ -501,10 +504,20 @@ pub struct Known {
     pub thinks: u32,
     /// `+0x18..+0x28`: four words `0x56DE80` copies, which nothing the port ports reads.
     pub block_18: [u32; 4],
-    /// `+0x28`
+    /// `+0x28`: a person's velocity; for something that happened, the way it sounded from.
     pub velocity: Vec3,
-    /// `+0x34..+0x4C`: six words `0x56DE80` copies, which nothing the port ports reads.
-    pub block_34: [u32; 6],
+    /// `+0x34`: the amount of a hit.
+    pub amount: f32,
+    /// `+0x38`: who is blamed for a hit or a death.
+    pub blamed: u32,
+    /// `+0x3C`
+    pub word_3c: f32,
+    /// `+0x40`: the record's id; for a person his guid.
+    pub guid: u32,
+    /// `+0x44`: whose it is.
+    pub owner: u32,
+    /// `+0x48`: who caused it.
+    pub source: u32,
     /// `+0x4C`: flags; `0x56DE80` copies bits 0 and 1.
     pub flags_4c: u32,
     /// `+0x50` (INFERRED: the three words `0x56E460` copies from his body's record): [`Person::facing`] and
@@ -520,6 +533,9 @@ pub struct Known {
     pub sensed: f32,
     /// `+0x68`
     pub clearness: f32,
+    /// `+0x6C`, `+0x70`: what of him is heard and seen now; `0x574170` zeroes them when he is not sensed.
+    pub heard: f32,
+    pub seen: f32,
     /// `+0x80`: where he was seen last.
     pub seen_at: Vec3,
     /// `+0x8C`: since he was sensed last, seconds.
@@ -566,12 +582,17 @@ impl Known {
     /// the larger of the two.
     pub fn copy_assign(&mut self, src: &Known) {
         self.flags = src.flags;
-        self.guid = src.guid;
+        self.flags2 = src.flags2;
         self.pos = src.pos;
         self.block_18 = src.block_18;
         self.thinks = self.thinks.max(src.thinks).wrapping_add(1);
         self.velocity = src.velocity;
-        self.block_34 = src.block_34;
+        self.amount = src.amount;
+        self.blamed = src.blamed;
+        self.word_3c = src.word_3c;
+        self.guid = src.guid;
+        self.owner = src.owner;
+        self.source = src.source;
         self.flags_4c = (self.flags_4c & !3) | (src.flags_4c & 3);
     }
 
@@ -611,6 +632,335 @@ impl Known {
         self.at_e4 = 0.0;
         self.seen_at = self.pos;
     }
+
+    /// `0x56E830(eax = entry)`: how the agent feels about it, `+0xE4`; with bit 9 of `+0xE8` set no better than -38
+    /// (`[0xBEACA4]`).
+    pub fn feeling(&self) -> f32 {
+        if self.flags_e8 & 0x200 != 0 && self.at_e4 > FEELING_HELD {
+            FEELING_HELD
+        } else {
+            self.at_e4
+        }
+    }
+
+    /// `0x588B20(entry)` (slot body `0x5855C0`, `ret 4`): the vehicle or the man behind it, `+0x48`; 0 for something that
+    /// happened (bit 0 of the flags) and for the flag patterns 4 and 0xC under `0x1E`.
+    pub fn linked(&self) -> u32 {
+        if self.flags & 1 != 0 || matches!(self.flags & 0x1E, 0x4 | 0xC) {
+            0
+        } else {
+            self.source
+        }
+    }
+}
+
+/// `0x5441D0`: bit 6 of an entry's second flags word, a player's.
+pub fn is_players(flags2: u32) -> bool {
+    flags2 & 0x40 != 0
+}
+
+/// `[0xBEACA4]`
+const FEELING_HELD: f32 = -38.0;
+/// `0x5773B0` leaves this in `+0x98` of what it reacted to (`[0xBEB654]`), and `0x574170` then does not sense it again.
+const REACTED: f32 = f32::from_bits(0x4479_F99A);
+
+/// What the walk over the stimulus records reads of the agent himself.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Heeding {
+    /// `outer + 8`
+    pub own: u32,
+    /// `outer + 0x7D0`: a record with any of these bits in its two flags words is passed over.
+    pub reject: [u32; 2],
+    /// `outer + 0x7D8`: a record without all of these is passed over.
+    pub require: [u32; 2],
+    /// `outer + 0x17DC` bit 7: of what he does not know yet, only records with bit 27 or any of bits 0..2 are looked at.
+    pub wary: bool,
+    /// `outer + 0x144C`: seven entries he asks about in every think, as places in his list.
+    pub slots: [Option<usize>; 7],
+}
+
+/// What the walk calls on the agent. Places are those of his list of what he knows.
+pub trait Notices {
+    /// The entry he has for `guid` (`0x8242B0` on the table at `outer + 0xA28`).
+    fn known(&mut self, guid: u32) -> Option<usize>;
+    /// The entry at a place.
+    fn entry(&mut self, at: usize) -> &mut Known;
+    /// `0x559B10`, `0x56F390`, `0x56EC10`: the entry goes.
+    fn lose(&mut self, at: usize);
+    /// `0x56E4C0`: its place is brought up to date.
+    fn moved(&mut self, at: usize);
+    /// `0x580490`
+    fn told(&mut self, at: usize);
+    /// `0x589430`
+    fn suspected(&mut self, at: usize) -> bool;
+    /// `0x5808E0`: what his eyes and ears have of the record. The `+0x74` word of the sense it made, or `None` when nothing
+    /// is made. `close` is the byte `0x574170` hands on, `first` whether the record is that of the first slot.
+    fn sense(&mut self, record: &Record, close: bool, first: bool) -> Option<&mut u32>;
+    /// `[[0x01175E2C] + 0x41014]`: how many senses all agents have made.
+    fn senses_made(&mut self) -> u32;
+    /// `0x574170`, as [`walk`] and [`walk_list`] call it: [`consider`].
+    fn consider(&mut self, heed: &Heeding, record: &Record, known: Option<usize>, close: bool, found: &mut u32) -> bool {
+        consider(heed, self, record, known, close, found)
+    }
+}
+
+/// `0x574170(eax = entry; outer, record, byte)` (`ret 0xC`): one record, with the entry he has for it. Counts in `found`
+/// (`outer + 0x81C`) the senses made. False when the record is gone for him.
+pub fn consider<W: Notices + ?Sized>(heed: &Heeding, world: &mut W, record: &Record, known: Option<usize>, close: bool, found: &mut u32) -> bool {
+    // `0x47B33E`: the walk of the slots has asked about it in this think
+    if known.is_some_and(|at| world.entry(at).flags_e8 & 0x40 != 0) {
+        return true;
+    }
+    if record.flags2 & 0x10 != 0 {
+        if let Some(at) = known {
+            world.lose(at);
+        }
+        return false;
+    }
+    if record.flags2 & 0x20 != 0 {
+        let Some(at) = known else { return false };
+        world.moved(at);
+        world.told(at);
+    }
+    let mut close = close;
+    if let Some(at) = known {
+        if close {
+            close = world.entry(at).feeling() < SUSPECT || world.suspected(at);
+        }
+        if !close && !heed.wary && is_players(world.entry(at).flags2) {
+            close = true;
+        }
+        if world.entry(at).at_98 > 0.0 {
+            return true;
+        }
+    }
+    let first = heed.slots[0].is_some_and(|at| world.entry(at).guid == record.id as u32);
+    if let Some(mark) = world.sense(record, close, first) {
+        *mark = (*mark & !2) | if known.is_some() { 2 } else { 0 };
+        *found = found.wrapping_add(1);
+    } else if let Some(at) = known {
+        let k = world.entry(at);
+        (k.sensed, k.heard, k.seen) = (0.0, 0.0, 0.0);
+    }
+    true
+}
+
+/// `0x574030(eax = list, edi = outer; byte)` (`ret 4`): every record of one of the four lists that is the agent's to notice
+/// goes to [`consider`].
+pub fn walk_list<W: Notices + ?Sized>(heed: &Heeding, world: &mut W, store: &Store, list: usize, close: bool, found: &mut u32) {
+    for &id in store.list(list) {
+        let Some(r) = store.record(id) else { continue };
+        if r.id as u32 == heed.own || r.bits & 2 == 0 {
+            continue;
+        }
+        // of his own, only a hit
+        if r.owner == heed.own && r.flags & 0x1FF != 0x23 {
+            continue;
+        }
+        if r.flags == 0x0200_0000 && r.flags2 == 0 {
+            continue;
+        }
+        if r.flags & heed.reject[0] | r.flags2 & heed.reject[1] != 0 {
+            continue;
+        }
+        if r.flags & heed.require[0] != heed.require[0] || r.flags2 & heed.require[1] != heed.require[1] {
+            continue;
+        }
+        let known = world.known(r.id as u32);
+        if heed.wary && known.is_none() && r.flags & 0x0800_0000 == 0 && r.flags & 7 == 0 {
+            continue;
+        }
+        world.consider(heed, r, known, close, found);
+    }
+}
+
+/// What one walk leaves at `outer + 0x818` and `+0x81C`: the first of the senses it made, and how many.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Walked {
+    pub first: u32,
+    pub found: u32,
+}
+
+/// `0x573E70(eax = outer; dt, byte)` (`ret 8`): the think's walk. First the seven slots, each with what stands behind it,
+/// then every list whose time has come ([`Looks::due`]). `close` is what `0x572780` passes: fewer than 0x30 rays wait.
+pub fn walk<W: Notices + ?Sized>(heed: &Heeding, world: &mut W, store: &Store, looks: &mut Looks, dt: f32, close: bool) -> Walked {
+    let first = world.senses_made();
+    let mut found = 0;
+    let mut asked = Vec::new();
+    for at in heed.slots.into_iter().flatten() {
+        if world.entry(at).flags_e8 & 0x40 != 0 {
+            continue;
+        }
+        if let Some(r) = store.find(world.entry(at).guid as i32).and_then(|id| store.record(id)) {
+            if world.consider(heed, r, Some(at), close, &mut found) {
+                world.entry(at).flags_e8 |= 0x40;
+                asked.push(at);
+            }
+        }
+        let behind = world.entry(at).linked();
+        if behind == 0 {
+            continue;
+        }
+        let Some(other) = world.known(behind) else { continue };
+        if world.entry(other).flags_e8 & 0x40 != 0 {
+            continue;
+        }
+        let Some(r) = store.find(behind as i32).and_then(|id| store.record(id)) else { continue };
+        if world.consider(heed, r, Some(other), close, &mut found) {
+            world.entry(other).flags_e8 |= 0x40;
+            asked.push(other);
+        }
+    }
+    for (list, due) in looks.due(dt).into_iter().enumerate() {
+        if due {
+            walk_list(heed, world, store, list, close, &mut found);
+        }
+    }
+    for at in asked {
+        world.entry(at).flags_e8 &= !0x40;
+    }
+    Walked { first, found }
+}
+
+/// What a reaction reads and writes of the agent.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Thinker {
+    /// `outer + 8`
+    pub own: u32,
+    /// `outer + 0x1010`: while it is not 0 a death is no threat to him.
+    pub at_1010: u32,
+    /// `outer + 0xC6C`: with 3 a hit is not kept in mind.
+    pub at_c6c: u8,
+    /// `outer + 0x17DC`
+    pub bits_17dc: u32,
+}
+
+/// What a reaction calls.
+pub trait Reacts {
+    /// `0x5548B0(outer + 0x1190, way, source, 1) >= 0`: something from there is known already.
+    fn direction_known(&mut self, way: [f32; 3], source: u32) -> bool;
+    /// `0x56EDE0` on `outer + 0x820`: the entry he has for `guid`.
+    fn known(&mut self, guid: u32) -> Option<Known>;
+    /// `0x5679F0`: how he feels about what an entry stands for.
+    fn feels(&mut self, of: &Known) -> f32;
+    /// `0x573940`: he minds what is at `at`.
+    fn suspect(&mut self, at: Vec3);
+    /// `0x6CDB70`, `0x6AC740`: the man who fired has a human object, and his disguise is told that he did.
+    fn shooter_shows(&mut self, owner: u32) -> bool;
+    /// `0x537340(owner, 16)`: who rides what fired.
+    fn riders(&mut self, owner: u32) -> Vec<u32>;
+    /// `0x6CDB70`, `0x6ABCA0`: the disguise of a rider.
+    fn rider_shows(&mut self, rider: u32);
+    /// `0x56AF60` posts the event through `0x4F10D0`, which the port does not have.
+    fn post(&mut self, _event: MindEvent) {
+        log_once!("[unported] 0x004F10D0 takes the call of an agent who noticed a noise");
+    }
+    /// `0x5770A0(outer, by, whom, kind, weight)`: how the sides feel about what was done.
+    fn sides(&mut self, _by: u32, _whom: u32, _kind: u32, _weight: f32) {
+        log_once!("[unported] 0x005770A0 tells how the sides feel about a hit or a death");
+    }
+}
+
+/// The hash of the event `0x56AF60` is given for a noise (`0x57749D`, `0x5775B7`).
+const HEARD_SOMETHING: u32 = 0xA9FC_5F87;
+
+/// `0x5773B0(ecx = outer; entry)` (`ret 4`, slot 3 of the table at `0xD17AD8`): what he makes of something that happened.
+/// An entry that is not one (low bits of the flags other than 3) is left alone.
+pub fn react(me: &mut Thinker, world: &mut dyn Reacts, k: &mut Known) {
+    if k.flags & 7 != 3 {
+        return;
+    }
+    let near = |most: f32, spread: f32, d: f32| most / (d * d + spread);
+    let call = |me: &Thinker, world: &mut dyn Reacts, k: &Known| {
+        // `[0xBBC7EC]`: only while it is new
+        if 0.25 > k.unseen {
+            world.post(mind_event(me.own, HEARD_SOMETHING, [0, k.owner, 0], 200.0, [0, 0], 0));
+        }
+    };
+    match k.flags & 0x1F8 {
+        // a noise
+        0x08 => {
+            let way = mercs2_core::d3dx::normalize(k.velocity.to_array());
+            if !world.direction_known(way, k.source) {
+                k.flags_e8 &= !0x20;
+                k.threat = near(32.0, 16.0, k.distance);
+                call(me, world, k);
+            }
+            k.memory_left = k.unseen + 0.6;
+        }
+        // a gun's noise
+        0x10 => {
+            if k.owner != me.own {
+                if k.owner != 0 && world.shooter_shows(k.owner) {
+                    for rider in world.riders(k.owner) {
+                        world.rider_shows(rider);
+                    }
+                }
+                if let Some(shooter) = world.known(k.owner) {
+                    let may = relation_flags(world.feels(&shooter)) & MAY_ATTACK != 0;
+                    k.flags_e8 = (k.flags_e8 & !0x20) | if may { 0 } else { 0x20 };
+                    k.threat = near(200.0, 100.0, k.distance);
+                    call(me, world, k);
+                }
+            }
+            k.memory_left = k.unseen + 1.0;
+        }
+        0x18 => {
+            k.flags_e8 &= !0x20;
+            k.threat = near(400.0, 400.0, k.distance);
+            k.memory_left = k.unseen + 5.0;
+        }
+        // a hit
+        0x20 => {
+            if !world.direction_known(k.velocity.to_array(), k.source) {
+                let closeness = near(16.0, 16.0, k.distance);
+                // `0x577660`: of his own the closeness alone counts
+                let threat = if k.owner == me.own {
+                    Some(closeness)
+                } else {
+                    let felt = world.feels(k) * 0.01 + 0.1;
+                    // `0x57769E`: below 0 nothing; a NaN goes on and fails the test after
+                    if 0.0 > felt { None } else { Some(felt * closeness) }
+                };
+                if let Some(x) = threat.filter(|&x| x > 0.0) {
+                    k.flags_e8 &= !0x20;
+                    k.threat = x;
+                }
+                let part = k.amount * 0.01;
+                world.sides(k.blamed, k.owner, 0, if 1.0 > part { part } else { 1.0 });
+                if me.at_c6c == 3 {
+                    finish(me, k);
+                    return;
+                }
+            }
+            k.memory_left = k.unseen + 1.0;
+        }
+        // a death
+        0x28 => {
+            if me.at_1010 == 0 {
+                k.flags_e8 &= !0x20;
+                k.threat = near(192.0, 256.0, k.distance);
+            }
+            if let Some(dead) = world.known(k.owner) {
+                let killer = if k.blamed != 0 { world.known(k.blamed) } else { None };
+                world.suspect(killer.map_or(dead.pos, |b| b.pos));
+            }
+            world.sides(k.blamed, k.owner, 1, 1.0);
+            k.memory_left = k.unseen + 4.0;
+        }
+        0x38 => {
+            let kind = if k.flags & 0x0800_0000 != 0 { 3 } else { 2 };
+            world.sides(k.owner, k.source, kind, 1.0);
+        }
+        _ => {}
+    }
+    finish(me, k);
+}
+
+/// The end every reaction runs through (slot body `0x4F3445`, `0x577810`).
+fn finish(me: &mut Thinker, k: &mut Known) {
+    me.bits_17dc |= 0x20;
+    k.at_98 = REACTED;
 }
 
 /// An entry is forgotten after this long without being sensed (`0xB977D0`).
@@ -3102,12 +3452,17 @@ mod fn_vectors_i1_mind_b {
     fn get(b: &[u8]) -> Known {
         Known {
             flags: word(b, 0),
-            guid: word(b, 4),
+            flags2: word(b, 4),
             pos: v3(b, 8),
             thinks: word(b, 0x14),
             block_18: [word(b, 0x18), word(b, 0x1C), word(b, 0x20), word(b, 0x24)],
             velocity: v3(b, 0x28),
-            block_34: [word(b, 0x34), word(b, 0x38), word(b, 0x3C), word(b, 0x40), word(b, 0x44), word(b, 0x48)],
+            amount: f(b, 0x34),
+            blamed: word(b, 0x38),
+            word_3c: f(b, 0x3C),
+            guid: word(b, 0x40),
+            owner: word(b, 0x44),
+            source: word(b, 0x48),
             flags_4c: word(b, 0x4C),
             facing: v3(b, 0x50),
             distance: f(b, 0x5C),
@@ -3142,16 +3497,19 @@ mod fn_vectors_i1_mind_b {
     /// The same, written back: every byte `get` reads, the others untouched.
     fn put(b: &mut [u8], k: &Known) {
         put_w(b, 0, k.flags);
-        put_w(b, 4, k.guid);
+        put_w(b, 4, k.flags2);
         put_v(b, 8, k.pos);
         put_w(b, 0x14, k.thinks);
         for (i, w) in k.block_18.iter().enumerate() {
             put_w(b, 0x18 + 4 * i, *w);
         }
         put_v(b, 0x28, k.velocity);
-        for (i, w) in k.block_34.iter().enumerate() {
-            put_w(b, 0x34 + 4 * i, *w);
-        }
+        put_f(b, 0x34, k.amount);
+        put_w(b, 0x38, k.blamed);
+        put_f(b, 0x3C, k.word_3c);
+        put_w(b, 0x40, k.guid);
+        put_w(b, 0x44, k.owner);
+        put_w(b, 0x48, k.source);
         put_w(b, 0x4C, k.flags_4c);
         put_v(b, 0x50, k.facing);
         put_f(b, 0x5C, k.distance);
