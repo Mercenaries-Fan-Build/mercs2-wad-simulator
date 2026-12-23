@@ -1,0 +1,76 @@
+name: "0x67B1E0 (the game's animation control: update)"
+function: 0x0067b1e0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# ECX = the control, [esp+4] = dt. +0x9D cleared; 0x67AF20 over the asset (+0x94: duration [[+0x1C]+0xC], count +0x24,
+# events +0x28) from the time +8 with dt and looped = (+0x9C == 0), each event queued with the object +0x98 (0x67BE70,
+# the spec of 0067be70); 0x883140 (the default update); held (+0x9C) with +0x44 not 0: +8 = the binding's duration
+# ([[+0x90]]+0xC); +0x9D = 1 when +0x44 grew. The control has no listeners of its own (+0x88 = 0): 0x883140's calls of
+# them are covered by 00883140.vec.
+imports: auto
+thread: {tls_array: {0: block}}
+poke: [{address: 0x019F9000, bytes: "01000000"}]
+args:
+  - {name: self, kind: this, size: 0xB0, fields: [
+      {name: time, offset: 0x08, kind: f32, min: 0, max: 3, default: 0.45},
+      {name: weight, offset: 0x0C, kind: f32, min: 0.25, max: 0.25, default: 0.25},
+      {name: binding, offset: 0x28, kind: ptr, to: bind},
+      {name: master, offset: 0x3C, kind: f32, min: 1, max: 1, default: 1.0},
+      {name: speed, offset: 0x40, kind: f32, min: -2, max: 2, default: 1.0},
+      {name: over, offset: 0x44, kind: int, min: 0, max: 3, edges: none},
+      {name: under, offset: 0x48, kind: int, min: 0, max: 0, edges: none},
+      {name: max, offset: 0x4C, kind: int, min: -1, max: -1, default: "0xFFFFFFFF", edges: none},
+      {name: in2, offset: 0x58, kind: f32, min: 1, max: 1, default: 1.0},
+      {name: in3, offset: 0x5C, kind: f32, min: 1, max: 1, default: 1.0},
+      {name: out0, offset: 0x60, kind: f32, min: 1, max: 1, default: 1.0},
+      {name: out1, offset: 0x64, kind: f32, min: 1, max: 1, default: 1.0},
+      {name: inv, offset: 0x70, kind: f32, min: 2, max: 2, default: 2.0},
+      {name: t, offset: 0x74, kind: f32, min: 0, max: 1, default: 1.0},
+      {name: status, offset: 0x78, kind: int, min: 0, max: 3, default: 1, edges: none},
+      {name: gbinding, offset: 0x90, kind: ptr, to: bind},
+      {name: asset, offset: 0x94, kind: ptr, to: entry},
+      {name: object, offset: 0x98, kind: int, min: 0, max: 100000, default: 0x1234},
+      {name: hold, offset: 0x9C, kind: u8, min: 0, max: 1, default: 0},
+      {name: finished, offset: 0x9D, kind: u8, min: 0, max: 1, default: 1}]}
+  - {name: dt, kind: f32, min: -1, max: 3, default: 0.1}
+  - {name: bind, kind: heap, size: 0x18, fields: [{name: anim, offset: 0, kind: ptr, to: anim}]}
+  - {name: anim, kind: heap, size: 0x20, fields: [
+      {name: duration, offset: 0x0C, kind: f32, min: 0.5, max: 3, default: 2.0}]}
+  - {name: entry, kind: heap, size: 0x30, fields: [
+      {name: anim, offset: 0x1C, kind: ptr, to: anim},
+      {name: count, offset: 0x24, kind: int, min: 0, max: 3, default: 3, edges: none},
+      {name: events, offset: 0x28, kind: ptr, to: events}]}
+  - {name: events, kind: heap, size: 36, fields: [
+      {name: t0, offset: 0, kind: f32, min: 0, max: 0, default: 0.0, edges: none},
+      {name: a0, offset: 4, kind: int, min: 0, max: 100, default: 11},
+      {name: b0, offset: 8, kind: int, min: 0, max: 100, default: 12},
+      {name: t1, offset: 12, kind: f32, min: 0.5, max: 0.5, default: 0.5, edges: none},
+      {name: a1, offset: 16, kind: int, min: 0, max: 100, default: 21},
+      {name: b1, offset: 20, kind: int, min: 0, max: 100, default: 22},
+      {name: t2, offset: 24, kind: f32, min: 1.5, max: 1.5, default: 1.5, edges: none},
+      {name: a2, offset: 28, kind: int, min: 0, max: 100, default: 31},
+      {name: b2, offset: 32, kind: int, min: 0, max: 100, default: 32}]}
+  - {name: count, kind: global, address: 0x01211B48, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: mask, kind: global, address: 0x01211B4C, size: 4, fields: [{name: v, offset: 0, kind: u8, min: 3, max: 3, default: 3, edges: none}]}
+capture: [this, "out:count", "mem:0x01211B70:96"]
+cases:
+  - {}
+  - {dt: 0.0}
+  - {self: {time: 1.95}, dt: 0.1}
+  - {self: {time: 1.95, hold: 1}, dt: 0.1}
+  - {self: {time: 2.0, hold: 1, over: 1}, dt: 0.1}
+  - {self: {time: 2.0, hold: 0, over: 1}, dt: 0.1}
+  - {self: {time: 0.5, hold: 1}, dt: 0.1}
+  - {self: {time: 0.5, hold: 1, over: 2}, dt: 0.1}
+  - {self: {time: 0.4, hold: 255, finished: 1}, dt: 0.1}
+  - {self: {time: 0.0}, dt: 2.0}
+  - {self: {time: 0.0, hold: 1}, dt: 2.0}
+  - {self: {time: 0.45, speed: 2.0}, dt: 0.1}
+  - {self: {time: 0.1, speed: -1.0}, dt: 0.5}
+  - {self: {time: 1.9}, dt: 2.5}
+  - {entry: {count: 0}, self: {time: 1.95, hold: 1}, dt: 0.1}
+  - {self: {status: 0, t: 0.0}, dt: 0.1}
+  - {self: {status: 2, t: 0.5}, dt: 0.1}
+  - {self: {time: 0.5}, dt: "nan"}
+generate: {seed: 5, count: 80, edges: false}
