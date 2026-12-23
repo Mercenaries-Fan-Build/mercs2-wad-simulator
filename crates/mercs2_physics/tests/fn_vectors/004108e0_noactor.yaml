@@ -1,0 +1,19 @@
+name: "0x4108E0: no motor for an entity without a PhysicsActor"
+# ESI = the row. Returns when the PhysicsActor row (0x5857E0, stubbed: 0x00DFE000) has a null first word, before any
+# allocation or setter, for either kind.
+function: 0x004108E0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+stubs:
+  - {name: physics_row, at: 0x005857E0, convention: cdecl, args: [], returns: 0x00DFE000}
+  - {name: set_motor_hinge, at: 0x008DFB20, convention: thiscall, args: [{name: data}, {name: motor, bytes: 0x24}], returns: 0}
+  - {name: set_motor_slider, at: 0x008E0430, convention: thiscall, args: [{name: data}, {name: motor, bytes: 0x24}], returns: 0}
+args:
+  - {name: row, kind: this, size: 0x30, fill: 0, reg: esi, fields: [{name: entity, offset: 0, kind: int, min: 1, max: 1, edges: none, default: 1}, {name: kind, offset: 0x18, kind: int, min: 4, max: 7, edges: none, default: 4}]}
+  - {name: pool_row, kind: global, address: 0x00DFE000, size: 4}
+capture: [this, calls]
+cases:
+  - {row: {kind: 4}, pool_row: "00000000"}
+  - {row: {kind: 7}, pool_row: "00000000"}
