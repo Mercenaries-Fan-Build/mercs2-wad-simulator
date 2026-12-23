@@ -608,14 +608,13 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // `0x005DBEE0`: `(player, on, ...)`. A handle that is not read or does not resolve answers one nil. `on` is read by
     // `0x0059F6D0` (nil is false) and stays true when argument 2 is absent or unreadable (`0x005DBF6E`). `0x006A22B0`
     // (body `0x2475740`) makes the mode at `+0x1B4` only when on and none exists; off, or on while one exists, releases it.
-    // The answer is true (`0x005DC066`). The port counts the calls in `cinematic_depth` instead, so two "on" in a row
-    // leave the mode on where the exe releases it.
+    // The answer is true (`0x005DC066`).
     b.real("SetCinematicMode", lua.create_function(move |_, args: MultiValue| {
         let Some(player) = args.iter().next().map(Guid::from_value) else { return Ok(nil_answer()) };
         let on = read_bool(&args, 1).unwrap_or(true);
         let found = wm(&h, false, |w| {
             let Some(p) = w.roster.by_guid_mut(player.raw()) else { return false };
-            if on { p.cinematic_depth += 1 } else { p.cinematic_depth = (p.cinematic_depth - 1).max(0) }
+            p.set_cinematic_mode(on);
             true
         });
         if !found { return Ok(nil_answer()) }
