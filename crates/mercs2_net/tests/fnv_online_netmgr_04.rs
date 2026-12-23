@@ -98,7 +98,7 @@ mod support {
 }
 
 use mercs2_formats::fn_vectors::{Case, Vectors};
-use mercs2_net::session::{Connection, NAME_BUFFER_SIZE, NAME_SECOND, NetArg, NetHost, NetHostFill, Session, TransportFields};
+use mercs2_net::session::{Connection, NAME_BUFFER_SIZE, NAME_SECOND, NetArg, NetHost, NetHostFill, RECORD_SIZE, Session, TransportFields};
 use support::{Call, all_returned, calls, input, load, value, word};
 
 /// An argument a method passed, owned.
@@ -156,7 +156,7 @@ impl NetHostFill for Host {
         buffer[0x2F] = 0;
     }
     // the specs of this file replace such a callee with a recording stub, which writes nothing
-    fn call_writing(&mut self, target: u32, args: &[NetArg], _connection: &mut Option<Connection>, _transport: &mut TransportFields) {
+    fn call_writing(&mut self, target: u32, args: &[NetArg], _connection: &mut Option<Connection>, _transport: &mut TransportFields, _records: &mut Vec<[u8; RECORD_SIZE]>) {
         self.call(target, args);
     }
 }
