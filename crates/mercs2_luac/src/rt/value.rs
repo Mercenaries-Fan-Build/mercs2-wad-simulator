@@ -432,6 +432,12 @@ pub(crate) unsafe fn value_from_stack(lua: &Lua, idx: c_int) -> Result<Value> {
             Value::Function(Function(lua.pop_ref()))
         }
         other => {
+            // A handle userdata reads as the handle it stands for.
+            if other == sys::LUA_TUSERDATA {
+                if let Some(bits) = super::handle::handle_at(l, idx) {
+                    return Ok(Value::LightUserData(bits));
+                }
+            }
             lua.reserve(1);
             sys::lua_pushvalue(l, idx);
             let name = match other {
@@ -453,7 +459,7 @@ pub(crate) unsafe fn push_value(lua: &Lua, v: &Value) {
     match v {
         Value::Nil => sys::lua_pushnil(l),
         Value::Boolean(b) => sys::lua_pushboolean(l, *b as c_int),
-        Value::LightUserData(p) => sys::lua_pushlightuserdata(l, p.0),
+        Value::LightUserData(p) => super::handle::push_light_or_handle(l, *p),
         Value::Number(n) => sys::lua_pushnumber(l, *n),
         Value::String(s) => s.0.push(),
         Value::Table(t) => t.0.push(),
