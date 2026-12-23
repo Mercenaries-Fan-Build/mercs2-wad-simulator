@@ -178,13 +178,14 @@ fn session_from(m: &[u8], m2: &[u8]) -> Session {
 /// transport pointer; the transport, the object at its `+0x3C` and the globals are inputs 2 to 6.
 fn build(c: &Case, m: &[u8], m2: &[u8], transport: u32) -> (Session, Host, Bases) {
     let mut s = session_from(m, m2);
+    s.net_mode = word(&c.inputs[5], 0);
     if transport != 0 {
-        s.connection = Some(Connection { mode: word(&c.inputs[5], 0), up: c.inputs[2][9] != 0, state: word(&c.inputs[3], 0x24) });
+        s.connection = Some(Connection { up: c.inputs[2][9] != 0, state: word(&c.inputs[3], 0x24) });
         s.transport.phase = word(&c.inputs[2], 0x1C);
         s.transport.inner_ready = c.inputs[3][8];
     }
     let host = Host {
-        loads: vec![(0xDFBD74, c.inputs[4][0] as u32), (0x17C0BC8, word(&c.inputs[5], 0)), (0x17C0BC0, word(&c.inputs[6], 0))],
+        loads: vec![(0xDFBD74, c.inputs[4][0] as u32), (0x17C0BC0, word(&c.inputs[6], 0))],
         ..Host::default()
     };
     let inner = c.inputs[2].get(0x3C..0x40).map_or(0, |b| word(b, 0));
@@ -243,8 +244,10 @@ fn fn_006c9780_post_event_51() {
     let (mut posted, mut quiet) = (0, 0);
     for c in ok {
         let mode = word(&c.inputs[1], 0);
-        let mut host = Host { loads: vec![(0x17C0BC8, mode)], ..Host::default() };
-        Session::new().post_event_51(&mut host);
+        let mut s = Session::new();
+        s.net_mode = mode;
+        let mut host = Host::default();
+        s.post_event_51(&mut host);
         same_calls(c.index, &calls(&c.outputs[0], &[&[4]]), &[0x4BDDA0], &[], &host.calls, &Bases { transport: 0, inner: 0 });
         if mode == 1 { posted += 1 } else { quiet += 1 }
     }
@@ -259,8 +262,8 @@ fn fn_006c9dd0_clear_timer() {
     assert_eq!((ok.len(), other), (55, 0));
     let (mut hit, mut miss) = (0, 0);
     for c in ok {
-        let (mut s, mut host, _, _) = common(c);
-        s.clear_timer(&mut host);
+        let (mut s, host, _, _) = common(c);
+        s.clear_timer();
         let (m, m2) = regions(c, &s);
         assert_eq!(m, c.outputs[0], "case {} +0x158..+0x1B8", c.index);
         assert_eq!(m2, c.outputs[1], "case {} +0x1B8..", c.index);
@@ -319,8 +322,10 @@ fn fn_006c9750_post_event_50() {
     let (mut posted, mut quiet) = (0, 0);
     for c in ok {
         let mode = word(&c.inputs[1], 0);
-        let mut host = Host { loads: vec![(0x17C0BC8, mode)], ..Host::default() };
-        Session::new().post_event_50(&mut host);
+        let mut s = Session::new();
+        s.net_mode = mode;
+        let mut host = Host::default();
+        s.post_event_50(&mut host);
         same_calls(c.index, &calls(&c.outputs[0], &[&[4]]), &[0x4BDDA0], &[], &host.calls, &Bases { transport: 0, inner: 0 });
         if mode == 1 { posted += 1 } else { quiet += 1 }
     }
@@ -371,7 +376,7 @@ fn fn_006c8a20_reset() {
         s.lobby.block_da65.fill(0xAA);
         s.lobby.record_78.fill(0xAA);
         if word(&c.inputs[1], 0) != 0 {
-            s.connection = Some(Connection { mode: 1, up: true, state: 2 });
+            s.connection = Some(Connection { up: true, state: 2 });
         }
         for _ in 0..word(&c.inputs[3], 0xC).min(3) {
             s.records.push([1; RECORD_SIZE]);
@@ -755,7 +760,7 @@ fn fn_006cc080_lobby_ack() {
         let mut s = Session::new();
         s.lobby.flag_15c = c.inputs[4][4];
         if transport != 0 {
-            s.connection = Some(Connection { mode: 1, up: true, state: 2 });
+            s.connection = Some(Connection { up: true, state: 2 });
         }
         let mut host = Host::default();
         s.lobby_ack(&mut host);
@@ -899,7 +904,7 @@ fn fn_006cbae0_lobby_player_row() {
     for c in ok {
         let mut s = session_from(&c.inputs[5], &[]);
         let transport = word(&c.inputs[4], 0);
-        s.connection = Some(Connection { mode: 1, up: true, state: 2 });
+        s.connection = Some(Connection { up: true, state: 2 });
         let mut host = Host { loads: vec![(0x1176054, word(&c.inputs[6], 0))], ..Host::default() };
         let row = &c.inputs[1];
         let named = s.lobby.name_178[0] != 0;
