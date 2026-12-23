@@ -59,8 +59,9 @@ mod support {
     }
 }
 
-use mercs2_anim::facefx::{player_state, FxPlayer, UNSET_TIME_F32};
+use mercs2_anim::facefx::{player_state, FaceRig, FxPlayer, UNSET_TIME_F32};
 use mercs2_anim::facefx_actor::{FxActorInstance, UserValue};
+use mercs2_anim::facefx_graph::FaceGraphState;
 use mercs2_formats::facefx::{Actor, Anim, Curve, Key};
 use support::{all_returned, dword, load, same_f32, snan_row, word, NULL_NAME};
 
@@ -177,8 +178,8 @@ fn same_record(case: u32, snan: bool, i: usize, exe: &[u8], r: &UserValue) {
 }
 
 /// 0x7278F0 against the exe: the register blend (every branch the spec's comments name), the player's update through
-/// 0x728EC0 and the stopped state. The graph reset of the stopped state is the `[unported] 0x7278f0` line: the spec gives
-/// the actor no nodes, so the exe's loops run zero times.
+/// 0x728EC0 and the stopped state. The spec gives the actor no nodes, so the graph's loops run zero times;
+/// `fnv_ap_face_component.rs` runs them on nodes.
 #[test]
 fn fn_007278f0_update() {
     let v = load(FN_7278F0, "0x007278f0");
@@ -215,7 +216,9 @@ fn fn_007278f0_update() {
         let before = inst.user_values.clone();
         let state_in = inst.player.state;
 
-        let got = inst.update(anim_time, clock);
+        let rig = FaceRig::new(&player_actor).expect("a graph of no nodes");
+        let mut graph = FaceGraphState::new(&player_actor);
+        let got = inst.update(&mut graph, &rig, anim_time, clock);
         assert_eq!(got, c.output_u32(0) as i32, "case {}: returned state", c.index);
 
         let (exe_self, exe_recs) = (&c.outputs[1], &c.outputs[2]);
