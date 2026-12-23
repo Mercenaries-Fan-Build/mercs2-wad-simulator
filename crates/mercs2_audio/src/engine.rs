@@ -1790,9 +1790,7 @@ impl AudioEngine {
     /// `Sound.PauseSound(cue)` — pause a started cue and its voices (`+0x15E` bit 0, as `0x00835680` sets it).
     pub fn pause_sound(&mut self, handle: CueHandle) {
         for id in self.cue_voices(handle) {
-            if let Some(v) = self.pool.get_mut(id) {
-                v.state = crate::voice::InstanceState::Paused;
-            }
+            self.pool.pause(id);
         }
         if let Some(c) = self.control_mut(handle) {
             c.paused = true;
@@ -2967,15 +2965,12 @@ impl MusicCues for AudioEngine {
         }
     }
     fn set_paused(&mut self, handle: CueHandle, paused: bool) {
-        use crate::voice::InstanceState::{CreatingWave, Paused, Playing};
         for id in self.cue_voices(handle) {
-            if let Some(v) = self.pool.get_mut(id) {
-                match (paused, v.state) {
-                    // A looping voice waiting for a wave takes none while its cue is paused.
-                    (true, s) if s.is_audible() || (s == CreatingWave && v.looping) => v.state = Paused,
-                    (false, Paused) => v.state = Playing,
-                    _ => {}
-                }
+            if !paused {
+                self.pool.resume(id);
+            // A looping voice waiting for a wave takes none while its cue is paused.
+            } else if self.pool.get(id).is_some_and(|v| v.state.is_audible() || (v.state == InstanceState::CreatingWave && v.looping)) {
+                self.pool.pause(id);
             }
         }
         if let Some(c) = self.control_mut(handle) {
