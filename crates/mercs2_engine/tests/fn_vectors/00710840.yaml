@@ -1,0 +1,56 @@
+# 0x710840 (eax = the camera, no stack arguments, plain ret; the float result in xmm0).
+# Reads: camera+0 (vtable, slot +0x40), +0x24..+0x2C (eye), +0x34..+0x40 (quaternion x, y, z, w), +0x4D0 / +0x4D4 (near
+#   diagonal and height); [0xB92874] = 2, [0xB9B664] = 1, [0xDFDDBC] = 1.1, [0xBBB99C] = 0.5, [0xBEA9AC] / [0xBEAA50] =
+#   +-FLT_MAX, [0xBB3E44] = 0.9 (all image values), [0x117504C] (the world, passed to the rays).
+# Writes: no word of the camera (the capture shows the block as it came).
+# Callees, replaced: 0x7107D0 (ignore list; stub, returns a count of 5), the vtable slot +0x40 (mask; stub), 0x413030
+#   (the AABB cache; a stub that leaves {ptr, owned} = 0, so the release arm 0x7112AF..0x7112CB is NOT reached: it gives
+#   the cache's scratch buffer back to the thread's allocator, which the port's casts do not have), 0x416C90 (collector;
+#   stub), 0x4157C0 (the world ray: eax = to, ecx = from, stack: world, record, &mask, &aabb, ret 0x10).
+# 0x4157C0 must hand a hit back through memory, so a shim is poked over it:
+#   push [esp+0x10] x4; push eax; push ecx        ; aabb, mask, record, world, to, from
+#   mov edx, 0x0D200040; call edx                  ; the `ray` stub records them (stdcall, pops 24)
+#   lea edx, [ebx*2 + 0x1175100]                   ; ebx = the loop's 0, 12, 24, 36: entry i of `hits` at 24 * i
+#   mov ecx, [esp+8]                               ; the record
+#   mov eax,[edx+4..0xC] -> [ecx+0xC..0x14]        ; the hit point
+#   mov al, [edx]; ret 0x10                        ; the answer
+# Branches: a ray that misses / hits; a hit ahead (kept), behind or NaN (0), farther than the answer so far (ignored).
+# Main thread (INFERRED, as 0x710490); the function is SSE only.
+function: 0x00710840
+name: fn_00710840
+convention: cdecl
+fpu_cw: 0x027F
+poke: [{address: 0x004157c0, bytes: "ff742410ff742410ff742410ff7424105051ba4000200dffd28d145d005117018b4c24088b420489410c8b42088941108b420c8941148a02c21000"}]
+stubs:
+  - {name: ignore, convention: stdcall, args: [{name: cam, reg: eax}, {name: keys}], returns: 5, at: 0x007107d0}
+  - {name: mask, convention: thiscall, args: [{name: cam}, {name: out}], returns: 0}
+  - {name: cache, convention: stdcall, args: [{name: min, bytes: 12}, {name: max, bytes: 12}, {name: zero}], returns: 0, at: 0x00413030}
+  - {name: collector, convention: stdcall, args: [{name: count, reg: ecx}, {name: keys}], returns: 0, at: 0x00416c90}
+  - {name: ray, convention: stdcall, args: [{name: from, bytes: 12}, {name: to, bytes: 12}, {name: world}, {name: record}, {name: mask}, {name: aabb}], returns: 0}
+args:
+  - {name: cam, kind: inout, reg: eax, size: 0x4E0, fill: 0x00, fields: [{name: vt, offset: 0, kind: ptr, to: vtbl}, {name: ex, offset: 0x24, kind: f32, min: -10, max: 10}, {name: ey, offset: 0x28, kind: f32, min: -10, max: 10}, {name: ez, offset: 0x2C, kind: f32, min: -10, max: 10}, {name: qx, offset: 0x34, kind: f32, min: -1, max: 1, default: 0.0}, {name: qy, offset: 0x38, kind: f32, min: -1, max: 1, default: 0.0}, {name: qz, offset: 0x3C, kind: f32, min: -1, max: 1, default: 0.0}, {name: qw, offset: 0x40, kind: f32, min: -1, max: 1, default: 1.0}, {name: diagonal, offset: 0x4D0, kind: f32, min: 0, max: 2, default: 0.5}, {name: height, offset: 0x4D4, kind: f32, min: 0, max: 2, default: 0.25}]}
+  - {name: vtbl, kind: heap, size: 0x44, fields: [{name: slot40, offset: 0x40, kind: stub, to: mask}]}
+  - {name: hits, kind: global, address: 0x01175100, size: 0x60, fields: [{name: h0, offset: 0, kind: u8, min: 0, max: 1, edges: none}, {name: x0, offset: 4, kind: f32, min: -12, max: 12, edges: none}, {name: y0, offset: 8, kind: f32, min: -12, max: 12, edges: none}, {name: z0, offset: 12, kind: f32, min: -12, max: 12, edges: none}, {name: h1, offset: 24, kind: u8, min: 0, max: 1, edges: none}, {name: x1, offset: 28, kind: f32, min: -12, max: 12, edges: none}, {name: y1, offset: 32, kind: f32, min: -12, max: 12, edges: none}, {name: z1, offset: 36, kind: f32, min: -12, max: 12, edges: none}, {name: h2, offset: 48, kind: u8, min: 0, max: 1, edges: none}, {name: x2, offset: 52, kind: f32, min: -12, max: 12, edges: none}, {name: y2, offset: 56, kind: f32, min: -12, max: 12, edges: none}, {name: z2, offset: 60, kind: f32, min: -12, max: 12, edges: none}, {name: h3, offset: 72, kind: u8, min: 0, max: 1, edges: none}, {name: x3, offset: 76, kind: f32, min: -12, max: 12, edges: none}, {name: y3, offset: 80, kind: f32, min: -12, max: 12, edges: none}, {name: z3, offset: 84, kind: f32, min: -12, max: 12, edges: none}]}
+  - {name: world, kind: global, address: 0x0117504c, size: 4, fields: [{name: w, offset: 0, kind: int, min: 7, max: 7, edges: none}]}
+capture: ["out:cam", xmm0_lo32, calls]
+cases:
+  # no hit
+  - {cam: {ex: 0.0, ey: 0.0, ez: 0.0}, hits: {h0: 0, h1: 0, h2: 0, h3: 0}}
+  # one hit, on each ray in turn: 0.5 m ahead
+  - {cam: {ex: 0.0, ey: 0.0, ez: 0.0}, hits: {h0: 1, z0: 0.5, h1: 0, h2: 0, h3: 0}}
+  - {cam: {ex: 0.0, ey: 0.0, ez: 0.0}, hits: {h0: 0, h1: 1, z1: 0.5, h2: 0, h3: 0}}
+  - {cam: {ex: 0.0, ey: 0.0, ez: 0.0}, hits: {h0: 0, h1: 0, h2: 1, z2: 0.5, h3: 0}}
+  - {cam: {ex: 0.0, ey: 0.0, ez: 0.0}, hits: {h0: 0, h1: 0, h2: 0, h3: 1, z3: 0.5}}
+  # all hit, the smallest on each ray in turn
+  - {cam: {ex: 0.0, ey: 0.0, ez: 0.0}, hits: {h0: 1, z0: 0.3, h1: 1, z1: 0.6, h2: 1, z2: 0.7, h3: 1, z3: 0.8}}
+  - {cam: {ex: 0.0, ey: 0.0, ez: 0.0}, hits: {h0: 1, z0: 0.6, h1: 1, z1: 0.3, h2: 1, z2: 0.7, h3: 1, z3: 0.8}}
+  - {cam: {ex: 0.0, ey: 0.0, ez: 0.0}, hits: {h0: 1, z0: 0.6, h1: 1, z1: 0.7, h2: 1, z2: 0.3, h3: 1, z3: 0.8}}
+  - {cam: {ex: 0.0, ey: 0.0, ez: 0.0}, hits: {h0: 1, z0: 0.6, h1: 1, z1: 0.7, h2: 1, z2: 0.8, h3: 1, z3: 0.3}}
+  # behind the eye, beyond the metre, NaN, infinite
+  - {cam: {ex: 0.0, ey: 0.0, ez: 0.0}, hits: {h0: 1, z0: -1.0, h1: 0, h2: 0, h3: 0}}
+  - {cam: {ex: 0.0, ey: 0.0, ez: 0.0}, hits: {h0: 1, z0: 5.0, h1: 0, h2: 0, h3: 0}}
+  - {cam: {ex: 0.0, ey: 0.0, ez: 0.0}, hits: {h0: 1, z0: "0x7fc00001", h1: 1, z1: 0.5, h2: 0, h3: 0}}
+  - {cam: {ex: 0.0, ey: 0.0, ez: 0.0}, hits: {h0: 1, z0: "inf", h1: 1, z1: "-inf", h2: 0, h3: 0}}
+  # a turned camera
+  - {cam: {ex: 3.0, ey: 1.5, ez: -2.0, qy: 0.7071068, qw: 0.7071068}, hits: {h0: 1, x0: 3.25, y0: 1.5, z0: -2.0, h1: 0, h2: 1, x2: 3.5, y2: 1.0, z2: -2.5, h3: 0}}
+generate: {seed: 710840, count: 8, edges: true}
