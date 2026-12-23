@@ -800,3 +800,29 @@ mod filter {
         assert!(seen["pushed"] > 0 && seen["impulse"] == 0, "{seen:?}");
     }
 }
+
+/// The clear at the head of the job `0x42CFC0`.
+mod clear {
+    use super::support::*;
+
+    /// `0x42CFED`..`0x42CFFD`, `GroundCollector::clear_points`, on both collectors the job reaches through
+    /// `[[proxy + 0xE0] + 0x3E8]` and `+ 0x3EC`: every byte of the two 0x1E0-byte blocks. The job runs whole over a
+    /// proxy without contacts, its callees stubbed.
+    #[test]
+    fn fn_0042cfc0_clear_points() {
+        let v = load(include_str!("fn_vectors/0042cfc0_clear.vec"), "0x0042cfc0");
+        let mut with_points = 0;
+        for c in &v.cases {
+            for (k, input) in [&c.inputs[2], &c.inputs[3]].into_iter().enumerate() {
+                let mut port = read(input, c.index);
+                with_points += u32::from(!port.points.is_empty());
+                port.clear_points();
+                let mut want = input.clone();
+                put(&mut want, 4, port.early_out_distance.to_bits());
+                put(&mut want, 0x14, port.points.len() as u32);
+                assert_eq!(c.outputs[k], want, "case {} collector {k}", c.index);
+            }
+        }
+        assert!(with_points > 3, "{with_points} collectors had points to clear");
+    }
+}
