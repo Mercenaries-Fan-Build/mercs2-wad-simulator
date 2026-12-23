@@ -1,0 +1,27 @@
+# FUN_005C8680 with an empty Lua stack (top == base, see 005c8680.yaml): nil is pushed and nothing is called.
+function: 0x005c8680
+name: fn_005c8680
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - name: call_support
+    convention: stdcall
+    args: [{name: a0}, {name: a1}, {name: a2}, {name: a3}, {name: a4}, {name: a5}, {name: a6}, {name: a7}]
+    returns: 0
+    at: 0x006ce410
+args:
+  - {name: gate, kind: global, address: 0x00dfbd74, size: 8, fields: [{name: b74, offset: 0, kind: u8, default: 1, edges: none}, {name: b78, offset: 4, kind: u8, default: 1, edges: none}]}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - {name: ci, kind: heap, size: 0x10, fields: [{name: frame_top, offset: 8, kind: int, default: 0}]}
+  - {name: stk, kind: heap, size: 0x110}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {}
