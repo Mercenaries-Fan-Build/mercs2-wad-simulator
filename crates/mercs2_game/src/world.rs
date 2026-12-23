@@ -4276,7 +4276,7 @@ impl Mercs2Game {
             let mut street = crate::ambient::Street {
                 guids: &self.guids,
                 links: &links,
-                players: host.player().roster.all_characters().iter().map(|&c| u32::try_from(c).expect("a character's key is 32 bits")).collect(),
+                players: host.player().roster.all_characters().iter().filter_map(|&c| u32::try_from(c).ok()).collect(),
                 sw: &sw,
                 velocities: &velocities,
                 healths: &healths,
