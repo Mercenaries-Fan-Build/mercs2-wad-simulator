@@ -1,0 +1,60 @@
+# 0x004A6590 (PgLightManager::UpVis): builds a view's visible list from the light manager's list. stdcall, ret 4:
+# [ebp+8] = the manager: nodes at +0x0, the visible list at +0x1000, the count at +0x2000, the visible count at +0x2004.
+# Reads: [0xDFC2F8] -> the view table (poked to 0x017CFAF0), its u16 at +0x2B92 choosing the view; the view's record is
+# at table + 0x48 + view * 0xE80: six plane distances +0xB4, six normals +0xCC, occluder distance pairs +0x114, occluder
+# normals +0x154 / +0x160 (stride 0x18), occluder count +0x214. Per node: +0x10 bit 0 (left out), +0x1F0 intensity (left
+# out when 0 >= it, `comiss; jnc`, so a NaN stays), sphere +0x84 / +0x90 and box +0x94 / +0xA0 under the matrix +0x40,
+# and its vtable slot +0x40 (the per-view update, stubbed and recorded). [0x198D888] non-zero skips the name hash.
+# Callees run as they are: 0x858150, 0x857A90 -> 0x857C00, D3DXVec3TransformCoord, 0x401740.
+# fpu_cw 0x007F: the worker's (the chain in 004a71b0.yaml); 0x858150's sqrt and multiply are x87.
+# Branches: empty list; hidden; intensity zero / negative / NaN; sphere outside (0), inside (2, the box test skipped:
+# seen when the box lies outside), crossing (1) with the box inside and outside.
+function: 0x004a6590
+name: fn_004a6590
+convention: stdcall
+pops: 4
+fpu_cw: 0x007F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+poke:
+  - {address: 0x00dfc2f8, bytes: "f0fa7c01"}
+  - {address: 0x0198d888, bytes: "01000000"}
+stubs:
+  - name: update
+    convention: cdecl
+    args: [{name: node, reg: ecx}]
+    returns: 0
+args:
+  - {name: mgr, kind: int, min: 0x019F4000, max: 0x019F4000, edges: bounded}
+  - {name: entries, kind: global, address: 0x019F4000, size: 32, fields: [{name: e0, offset: 0, kind: ptr, to: n0}, {name: e1, offset: 4, kind: ptr, to: n1}, {name: e2, offset: 8, kind: ptr, to: n2}, {name: e3, offset: 12, kind: ptr, to: n3}, {name: e4, offset: 16, kind: ptr, to: n4}, {name: e5, offset: 20, kind: ptr, to: n5}, {name: e6, offset: 24, kind: ptr, to: n6}, {name: e7, offset: 28, kind: ptr, to: n7}]}
+  - {name: visible, kind: global, address: 0x019F5000, size: 32}
+  - {name: counts, kind: global, address: 0x019F6000, size: 8, fields: [{name: count, offset: 0, kind: int, min: 0, max: 8, edges: bounded}, {name: listed, offset: 4, kind: int, min: 0, max: 8, edges: bounded}]}
+  - name: view0
+    kind: global
+    address: 0x017CFBEC
+    size: 0x164
+    fields: &view [{name: d0, offset: 0x00, kind: f32, default: 5.0, min: -2, max: 9}, {name: d1, offset: 0x04, kind: f32, default: 5.0, min: -2, max: 9}, {name: d2, offset: 0x08, kind: f32, default: 5.0, min: -2, max: 9}, {name: d3, offset: 0x0c, kind: f32, default: 5.0, min: -2, max: 9}, {name: d4, offset: 0x10, kind: f32, default: 5.0, min: -2, max: 9}, {name: d5, offset: 0x14, kind: f32, default: 5.0, min: -2, max: 9}, {name: p0x, offset: 0x18, kind: f32, default: 1.0, min: -1, max: 1}, {name: p0y, offset: 0x1c, kind: f32, default: 0.0, min: -1, max: 1}, {name: p0z, offset: 0x20, kind: f32, default: 0.0, min: -1, max: 1}, {name: p1x, offset: 0x24, kind: f32, default: -1.0, min: -1, max: 1}, {name: p1y, offset: 0x28, kind: f32, default: 0.0, min: -1, max: 1}, {name: p1z, offset: 0x2c, kind: f32, default: 0.0, min: -1, max: 1}, {name: p2x, offset: 0x30, kind: f32, default: 0.0, min: -1, max: 1}, {name: p2y, offset: 0x34, kind: f32, default: 1.0, min: -1, max: 1}, {name: p2z, offset: 0x38, kind: f32, default: 0.0, min: -1, max: 1}, {name: p3x, offset: 0x3c, kind: f32, default: 0.0, min: -1, max: 1}, {name: p3y, offset: 0x40, kind: f32, default: -1.0, min: -1, max: 1}, {name: p3z, offset: 0x44, kind: f32, default: 0.0, min: -1, max: 1}, {name: p4x, offset: 0x48, kind: f32, default: 0.0, min: -1, max: 1}, {name: p4y, offset: 0x4c, kind: f32, default: 0.0, min: -1, max: 1}, {name: p4z, offset: 0x50, kind: f32, default: 1.0, min: -1, max: 1}, {name: p5x, offset: 0x54, kind: f32, default: 0.0, min: -1, max: 1}, {name: p5y, offset: 0x58, kind: f32, default: 0.0, min: -1, max: 1}, {name: p5z, offset: 0x5c, kind: f32, default: -1.0, min: -1, max: 1}, {name: occ, offset: 0x160, kind: int, default: 0, min: 0, max: 2, edges: bounded}]
+  - {name: view1, kind: global, address: 0x017D0A6C, size: 0x164, fields: *view}
+  - {name: idx, kind: global, address: 0x017D2682, size: 2, fields: [{name: v, offset: 0, kind: u16, min: 0, max: 1, edges: bounded}]}
+  - {name: vt, kind: heap, size: 0x44, fields: [{name: update, offset: 0x40, kind: stub, to: update}]}
+  - name: n0
+    kind: heap
+    size: 0x1f4
+    fields: &node [{name: vtable, offset: 0, kind: ptr, to: vt}, {name: flags, offset: 0x10, kind: int, default: 0, min: 0, max: 8, edges: bounded}, {name: m0, offset: 0x40, kind: f32, default: 1.0, min: -1.5, max: 1.5}, {name: m1, offset: 0x44, kind: f32, default: 0.0, min: -1, max: 1}, {name: m2, offset: 0x48, kind: f32, default: 0.0, min: -1, max: 1}, {name: m3, offset: 0x4c, kind: f32, default: 0.0, min: 0, max: 0}, {name: m4, offset: 0x50, kind: f32, default: 0.0, min: -1, max: 1}, {name: m5, offset: 0x54, kind: f32, default: 1.0, min: -1.5, max: 1.5}, {name: m6, offset: 0x58, kind: f32, default: 0.0, min: -1, max: 1}, {name: m7, offset: 0x5c, kind: f32, default: 0.0, min: 0, max: 0}, {name: m8, offset: 0x60, kind: f32, default: 0.0, min: -1, max: 1}, {name: m9, offset: 0x64, kind: f32, default: 0.0, min: -1, max: 1}, {name: m10, offset: 0x68, kind: f32, default: 1.0, min: -1.5, max: 1.5}, {name: m11, offset: 0x6c, kind: f32, default: 0.0, min: 0, max: 0}, {name: m12, offset: 0x70, kind: f32, default: 0.0, min: -8, max: 8}, {name: m13, offset: 0x74, kind: f32, default: 0.0, min: -8, max: 8}, {name: m14, offset: 0x78, kind: f32, default: 0.0, min: -8, max: 8}, {name: m15, offset: 0x7c, kind: f32, default: 1.0, min: 1, max: 1}, {name: cx, offset: 0x84, kind: f32, default: 0.0, min: -2, max: 2}, {name: cy, offset: 0x88, kind: f32, default: 0.0, min: -2, max: 2}, {name: cz, offset: 0x8c, kind: f32, default: 0.0, min: -2, max: 2}, {name: radius, offset: 0x90, kind: f32, default: 1.0, min: 0, max: 4}, {name: x0, offset: 0x94, kind: f32, default: -1.0, min: -3, max: 0}, {name: y0, offset: 0x98, kind: f32, default: -1.0, min: -3, max: 0}, {name: z0, offset: 0x9c, kind: f32, default: -1.0, min: -3, max: 0}, {name: x1, offset: 0xa0, kind: f32, default: 1.0, min: 0, max: 3}, {name: y1, offset: 0xa4, kind: f32, default: 1.0, min: 0, max: 3}, {name: z1, offset: 0xa8, kind: f32, default: 1.0, min: 0, max: 3}, {name: intensity, offset: 0x1f0, kind: f32, default: 1.0, min: -0.3, max: 2}]
+  - {name: n1, kind: heap, size: 0x1f4, fields: *node}
+  - {name: n2, kind: heap, size: 0x1f4, fields: *node}
+  - {name: n3, kind: heap, size: 0x1f4, fields: *node}
+  - {name: n4, kind: heap, size: 0x1f4, fields: *node}
+  - {name: n5, kind: heap, size: 0x1f4, fields: *node}
+  - {name: n6, kind: heap, size: 0x1f4, fields: *node}
+  - {name: n7, kind: heap, size: 0x1f4, fields: *node}
+capture: [calls, "mem:0x019F5000:32", "mem:0x019F6000:8"]
+cases:
+  - {counts: {count: 0, listed: 5}}
+  # defaults: a cube of half-width 5 and unit lights at its centre; then one light per exit
+  - {counts: {count: 8, listed: 0}, n1: {flags: 1}, n2: {intensity: 0.0}, n3: {intensity: -1.0}, n4: {intensity: .nan}, n5: {m12: 7.0}, n6: {m12: 5.5}, n7: {m12: 5.5, x0: -0.2}}
+  # sphere wholly inside with a box far outside: listed without the box test
+  - {counts: {count: 1, listed: 0}, n0: {x0: -0.1, x1: 0.1, m12: 2.0, cx: -2.0, radius: 0.5}, view0: {d1: 0.6}, idx: {v: 0}}
+  - {counts: {count: 2, listed: 0}, idx: {v: 1}, view1: {d0: -20.0}}
+generate: {seed: 12, count: 48, edges: false}
