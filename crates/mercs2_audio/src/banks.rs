@@ -179,26 +179,26 @@ impl BankManager {
     }
 
     /// `Sound.LoadSoundBank` / `LoadWaveBank` / `LoadBankWithCallback`: request a bank load for the script
-    /// (owner 4). With all 65 slots held a new bank gets no slot, and the call returns `false`.
+    /// (owner 4). Nothing is unloaded to make room: with all 65 slots held a new bank gets no slot and only its
+    /// callback is queued, to fire at the next drain. Returns whether a slot holds the bank or the callback is
+    /// queued.
     pub fn load(&mut self, name: &str, kind: BankKind, callback: Option<CallbackId>) -> bool {
         self.request(name, pandemic_hash_m2(name), kind, callback, OWNER_SCRIPT)
     }
 
-    /// The request shared by the script loads and the load pass: a slot for `(hash, kind)`, whatever its owner.
-    /// A Requested, Loading or Loaded slot keeps its state and owner and no second request is made
-    /// (`0x006026C0`, code map §11.2). An Unloading slot is replaced by the new request, with the new owner. The
-    /// callback of an accepted call joins the callback table.
+    /// `0x006026C0`, the request shared by the script loads and the load pass: a slot for `(hash, kind)`, whatever
+    /// its owner. A held slot, in any state, keeps its state and owner and no second request is made: a slot this
+    /// request made has its byte `+0x10` set until it is freed (`0x6027DC`), so a load of an unloading bank asks
+    /// for nothing and its callback fires once the slot is gone. With no slot of the bank and none free, nothing is
+    /// asked for (`0x60270E`). Every path queues the callback.
     fn request(&mut self, name: &str, hash: u32, kind: BankKind, callback: Option<CallbackId>, owner: u32) -> bool {
         let key = (hash, kind);
-        if self.slots.len() >= BANK_SLOTS && !self.slots.contains_key(&key) {
-            return false; // slot table full
-        }
-        let held = self.slots.get(&key).is_some_and(|s| s.state != LoadState::Unloading);
-        if let Some(callback) = callback {
-            self.queue_callback(hash, kind.type_hash(), callback);
-        }
-        if held {
+        let queued = callback.is_some_and(|c| self.queue_callback(hash, kind.type_hash(), c));
+        if self.slots.contains_key(&key) {
             return true;
+        }
+        if self.slots.len() >= BANK_SLOTS {
+            return queued;
         }
         self.next_seq += 1;
         self.slots.insert(
@@ -278,9 +278,7 @@ impl BankManager {
                 continue;
             }
             if !self.wanted_contains(hash, kind.type_hash(), owner) {
-                if let Some(s) = self.slots.get_mut(&key) {
-                    s.state = LoadState::Unloading;
-                }
+                self.unload_key(hash, kind, None);
                 count += 1;
             }
         }
@@ -312,8 +310,8 @@ impl BankManager {
         let mut released = Vec::new();
         for (key, s) in self.slots.iter_mut() {
             match s.state {
-                LoadState::Requested => s.state = LoadState::Loading,
-                LoadState::Loading => {
+                LoadState::Requested | LoadState::Loading => {
+                    s.state = LoadState::Loading;
                     s.timer += dt;
                     if LOAD_TIMEOUT <= s.timer {
                         released.push(*key);
@@ -325,7 +323,7 @@ impl BankManager {
         released.sort();
         let mut names = Vec::new();
         for key in &released {
-            if let Some(s) = self.slots.remove(key) {
+            if let Some(s) = self.release_slot(key.0, key.1) {
                 if s.owner != OWNER_SCRIPT && s.owner != OWNER_TEMP {
                     self.wanted_clear_matching(s.hash, s.kind.type_hash(), s.owner);
                 }
@@ -431,20 +429,33 @@ impl BankManager {
         true
     }
 
-    /// `Sound.UnloadSoundBank`/`UnloadBankWithCallback`: request an unload (`FUN_00602880`) of the slot of this
-    /// name and kind, whatever its owner. The request's callback is queued, slot or not (`0x602E90`).
-    /// Returns whether a slot was held.
+    /// `Sound.UnloadSoundBank`/`UnloadBankWithCallback`: [`unload_key`](Self::unload_key) of this name.
     pub fn unload(&mut self, name: &str, kind: BankKind, callback: Option<CallbackId>) -> bool {
-        if let Some(callback) = callback {
-            self.queue_callback(pandemic_hash_m2(name), kind.type_hash(), callback);
-        }
-        match self.slots.get_mut(&(pandemic_hash_m2(name), kind)) {
+        self.unload_key(pandemic_hash_m2(name), kind, callback)
+    }
+
+    /// `FUN_00602880`: unload the slot of this hash and kind, whatever its owner. A slot still loading (state 1)
+    /// is freed at once (`0x602984`–`0x6029B2`); a resident one is set to unloading (state 4, `0x6029B8`) until
+    /// its release; one already unloading is left. The callback is queued on every path, slot or not (`0x602E90`).
+    /// Returns whether a slot was held.
+    pub fn unload_key(&mut self, hash: u32, kind: BankKind, callback: Option<CallbackId>) -> bool {
+        let held = match self.slots.get_mut(&(hash, kind)) {
             Some(s) => {
-                s.state = LoadState::Unloading;
+                match s.state {
+                    LoadState::Requested | LoadState::Loading => {
+                        self.release_slot(hash, kind);
+                    }
+                    LoadState::Loaded => s.state = LoadState::Unloading,
+                    LoadState::Unloading => {}
+                }
                 true
             }
             None => false,
+        };
+        if let Some(callback) = callback {
+            self.queue_callback(hash, kind.type_hash(), callback);
         }
+        held
     }
 
     /// `FUN_00602AC0`: free the slot of this hash and kind, as a slot goes back to the free state (the exe zeroes the
