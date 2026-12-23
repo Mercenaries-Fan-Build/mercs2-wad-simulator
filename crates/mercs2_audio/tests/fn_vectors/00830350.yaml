@@ -1,0 +1,21 @@
+name: release one holder of a slot, 0x830350 (FUN_00830350, categories::CategoryTable::release_slot)
+function: 0x00830350
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Registers: eax = the slot. Stack: [esp+4] = length (f32); `ret 4`. Callers: 0x82FAF0 and 0x82FBB0. Nothing is called.
+# Branches (cases that reach each): already releasing (state 1, the holder count still drops): case 0. holders left (signed > 0): case 1.
+#   last holder, volume: case 2; pitch: case 3; a count already below 1: case 4.
+# Control word 0x027F (INFERRED main thread; SSE only).
+args:
+  - {name: slot, kind: inout, size: 0x2C, reg: eax, fields: [{name: link, offset: 0, kind: ptr, to: recs, at: 0x10}, {name: sv, offset: 4, kind: f32, min: -2, max: 2}, {name: sp, offset: 8, kind: f32, min: -2, max: 2}, {name: state, offset: 0xC, kind: int, min: 0, max: 3, edges: bounded}, {name: kind, offset: 0x10, kind: int, min: 0, max: 1, edges: bounded}, {name: refs, offset: 0x14, kind: int, min: -2, max: 3}, {name: start, offset: 0x18, kind: f32, min: -2, max: 2}, {name: target, offset: 0x1C, kind: f32, min: -2, max: 2}, {name: dur, offset: 0x20, kind: f32, min: 0, max: 4}, {name: elapsed, offset: 0x24, kind: f32, min: 0, max: 4}]}
+  - {name: length, kind: f32, min: 0, max: 4}
+  - {name: recs, kind: heap, size: 0x40, fields: [{name: v1, offset: 0x14, kind: f32, min: -2, max: 2}, {name: w1, offset: 0x18, kind: f32, min: -2, max: 2}]}
+capture: ["out:slot", "out:recs"]
+cases:
+  - {slot: {state: 1, refs: 1}, length: 0.5}
+  - {slot: {state: 3, refs: 2}, length: 0.5}
+  - {slot: {state: 3, kind: 0, refs: 1}, length: 0.5, recs: {v1: 0.25, w1: 0.75}}
+  - {slot: {state: 0, kind: 1, refs: 1}, length: 0.5, recs: {v1: 0.25, w1: 0.75}}
+  - {slot: {state: 2, refs: -1}, length: 0.5}
+generate: {seed: 83035, count: 200, edges: true}
