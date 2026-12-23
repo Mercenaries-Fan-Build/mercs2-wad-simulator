@@ -1,0 +1,27 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006f98a0
+# name: layer removed, 0x6F98A0 (apply_layer_removed), room for the object only
+# spec_sha256: 414b3d8391fb84413c3a9cff0e2aa0535a8e0f43a3ba80fb5c3d5366e9464c6f
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: value:int,manager:global4@0x01175f30,mgr:heap32,script:heap16,stack:heap32,refs:global4@0x014a5000
+# captures: eax,out:stack,calls
+# cases: 2
+# stub: 0 begin at=0x0059dd70 args=
+# stub: 1 room at=0x0085d5d0 args=state:word,n:word
+# stub: 2 string at=0x0085d9f0 args=text:6
+# stub: 3 call at=0x005a2550 args=this:word,object:word,module:word,a:word,b:word,mode:word,value:word,name:word
+# stub_args: 0 begin unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x0059dd70 does not say how many arguments its callers push
+# stub_args: 1 room unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x0085d5d0 does not say how many arguments its callers push
+# stub_args: 2 string unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x0085d9f0 does not say how many arguments its callers push
+# stub_args: 3 call checked ret=28 at=0x005a2550
+# via: 0-1 | stub beginx1
+# via: 0-1 | stub callx1
+# via: 0-1 | stub roomx2
+0	returned	-	42420000,0001000e,0000000000000000000000000000000000000000000000002002000e00000000,00000000000000003003000e00000000,eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee,00000000	01000000,4242000002000000eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee,0400000000000000c4986f0001000000d0986f002002000e01000000010000000a996f002002000e010000000300000054996f000001000e000100000002000000000000000000000100000042420000541ab8e6
+1	returned	-	00000000,0001000e,0000000000000000000000000000000000000000000000002002000e00000000,00000000000000003003000e00000000,eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee,00000000	01000000,eeeeeeee00000000eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee,0400000000000000c4986f0001000000d0986f002002000e01000000010000000a996f002002000e010000000300000054996f000001000e000100000002000000000000000000000100000000000000541ab8e6
