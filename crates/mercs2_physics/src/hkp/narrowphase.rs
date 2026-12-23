@@ -152,7 +152,8 @@ pub fn num_child_shape_aabbs(shape: &RootShape) -> u16 {
     }
 }
 
-/// The collision side of one rigid body: its entity handle, the shape on its collidable (`+0x00`),
+/// The collision side of one rigid body: its entity handle, the shape on its collidable (`+0x00`; `None`
+/// for a null shape: the body is in the world and not in the broadphase, so it is in no pair),
 /// the collidable's filter info (`+0x1C` of the collidable, entity `+0x2C`) and quality type (`+0x2A`),
 /// the entity's numChildShapeAabbs (u16 `+0x50`), its bounding volume data (`+0x30`) and the child
 /// records under it (`+0x54`), which only `FUN_008EF520` fills: a non-fixed body's at each step, a
@@ -163,7 +164,7 @@ pub fn num_child_shape_aabbs(shape: &RootShape) -> u16 {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CollisionBody {
     pub body: usize,
-    pub shape: RootShape,
+    pub shape: Option<RootShape>,
     pub collision_filter_info: u32,
     pub quality_type: u16,
     /// Entity `+0x50` numChildShapeAabbs, the count `FUN_008EF520` branches on (`0x8EF564`) and ranks
@@ -184,16 +185,33 @@ pub struct CollisionBody {
 }
 
 impl CollisionBody {
-    /// A body with no child records yet, its numChildShapeAabbs by [`num_child_shape_aabbs`].
-    pub fn new(body: usize, shape: RootShape, collision_filter_info: u32, quality_type: u16) -> CollisionBody {
-        let n = num_child_shape_aabbs(&shape);
+    /// A body with no child records yet, its numChildShapeAabbs by [`num_child_shape_aabbs`] (0 without a shape).
+    pub fn new(body: usize, shape: impl Into<Option<RootShape>>, collision_filter_info: u32, quality_type: u16) -> CollisionBody {
+        let shape = shape.into();
+        let n = shape.as_ref().map_or(0, num_child_shape_aabbs);
         CollisionBody { body, shape, collision_filter_info, quality_type, num_child_shape_aabbs: n, entity_aabb: None, child_aabbs: None, collision_entries: Vec::new() }
+    }
+
+    /// The shape of a body in a pair. Only the broadphase makes pairs, and a body without a shape is never
+    /// in it (`0x6AF73A`, `0x8DA736`).
+    pub fn pair_shape(&self) -> &RootShape {
+        self.shape.as_ref().unwrap_or_else(|| panic!("entity {} has no shape and is in a pair; the broadphase never held it", self.body))
     }
 
     /// `FUN_008EF520` for this body after its integration ([`update_aabb`]): the entity record, and on
     /// the child path the child records.
+    ///
+    /// `FUN_008EF520` reads the shape's vtable with no null test (`0x8EF56D`), and the island jobs hand it every
+    /// entity of their island (`0x90039E`, `0x8FD717`, `0x92CCCF`): the exe faults on a body without a shape in
+    /// an island that is stepped. Construction gives such a body only mass 0 (`0x418539`), whose island is the
+    /// fixed one, which no job runs. Here such a body gets no record and one line.
     pub fn update_aabb(&mut self, input: &CollisionInput, motion: &Motion) {
-        let u = update_aabb(input, &self.shape, self.num_child_shape_aabbs, motion);
+        let Some(shape) = &self.shape else {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| eprintln!("[havok] 0x008EF520 (0x8EF56D): entity {} has no shape in an island that is stepped; the exe faults here, the body gets no box", self.body));
+            return;
+        };
+        let u = update_aabb(input, shape, self.num_child_shape_aabbs, motion);
         self.entity_aabb = Some(u.entity);
         if let Some(children) = u.children {
             self.child_aabbs = Some(children);
@@ -777,7 +795,7 @@ impl Narrowphase {
         // The caller's collision input +0x10 is info[v − 1] +0x10 of the unswapped pair (0x8F7157, 0x8F7D77).
         let continuous = self.quality_info(self.pair_quality(a, b)).use_continuous_physics != 0;
         let (ca, cb) = (self.body(a), self.body(b));
-        let (ta, tb) = (ca.shape.shape_type(), cb.shape.shape_type());
+        let (ta, tb) = (ca.pair_shape().shape_type(), cb.pair_shape().shape_type());
         let t = agent3_type(continuous, ta, tb);
         let flip = if t == AGENT_BRIDGE { agent2_record(agent2_type(ta, tb)).flags & 0xFF != 0 } else { agent3_record(t).flip == FLIP };
         let t = if flip { agent3_type(continuous, tb, ta) } else { t };
@@ -809,21 +827,22 @@ impl Narrowphase {
     /// and the entry's contact manager.
     fn create_top(&self, island: &Entities, t: u8, a: usize, b: usize, quality: &QualityInfo, bridge: (bool, usize)) -> TopAgent {
         let (ca, cb) = (self.body(a), self.body(b));
-        match (t, &ca.shape, &cb.shape) {
-            (AGENT_BRIDGE, _, _) => TopAgent::Bridge(Agent2Instance::create(bridge.0, ca.shape.shape_type(), cb.shape.shape_type(), bridge.1)),
+        let (sa, sb) = (ca.pair_shape(), cb.pair_shape());
+        match (t, sa, sb) {
+            (AGENT_BRIDGE, _, _) => TopAgent::Bridge(Agent2Instance::create(bridge.0, sa.shape_type(), sb.shape_type(), bridge.1)),
             (AGENT_LIST_LIST, RootShape::List(_), RootShape::List(_)) => TopAgent::ListList(Vec::new()),
             (AGENT_SHAPE_LIST, RootShape::Convex(_), RootShape::List(_)) => TopAgent::ShapeList(Vec::new()),
             (AGENT_CONVEX, RootShape::Convex(_), RootShape::Convex(_)) => {
                 let (ma, mb) = (&island.bodies[a].motion, &island.bodies[b].motion);
                 let (ta, tb) = (motion_transform(ma), motion_transform(mb));
-                let ra = CdBody::root(CdShape::of_root(&ca.shape), &ta, ma.object_radius, ca.collision_filter_info, ca.child_aabbs.as_deref());
-                let rb = CdBody::root(CdShape::of_root(&cb.shape), &tb, mb.object_radius, cb.collision_filter_info, cb.child_aabbs.as_deref());
+                let ra = CdBody::root(CdShape::of_root(sa), &ta, ma.object_radius, ca.collision_filter_info, ca.child_aabbs.as_deref());
+                let rb = CdBody::root(CdShape::of_root(sb), &tb, mb.object_radius, cb.collision_filter_info, cb.child_aabbs.as_deref());
                 let in3 = In3 { a: &ra, b: &rb, a_t_b: a_inverse_times_b(&ta, &tb), lin: [f32::NAN; 4] };
                 let ctx = Ctx { input: &self.input, quality, filter: &self.filter };
                 TopAgent::Convex(create_convex(&ctx, &in3))
             }
             _ => {
-                unported_agent("FUN_009090C0", t, ca.shape.shape_type(), cb.shape.shape_type());
+                unported_agent("FUN_009090C0", t, sa.shape_type(), sb.shape_type());
                 TopAgent::Unported(t)
             }
         }
@@ -1025,8 +1044,8 @@ impl Narrowphase {
         let (ca, cb) = (self.body(e.a), self.body(e.b));
         let (ma, mb) = (island.bodies[e.a].motion.clone(), island.bodies[e.b].motion.clone());
         let (ta, tb) = (motion_transform(&ma), motion_transform(&mb));
-        let ra = CdBody::root(CdShape::of_root(&ca.shape), &ta, ma.object_radius, ca.collision_filter_info, ca.child_aabbs.as_deref());
-        let rb = CdBody::root(CdShape::of_root(&cb.shape), &tb, mb.object_radius, cb.collision_filter_info, cb.child_aabbs.as_deref());
+        let ra = CdBody::root(CdShape::of_root(ca.pair_shape()), &ta, ma.object_radius, ca.collision_filter_info, ca.child_aabbs.as_deref());
+        let rb = CdBody::root(CdShape::of_root(cb.pair_shape()), &tb, mb.object_radius, cb.collision_filter_info, cb.child_aabbs.as_deref());
         let in3 = In3 { a: &ra, b: &rb, a_t_b: a_inverse_times_b(&ta, &tb), lin: linear_tim_info(&ma, &mb, input.step_info.delta_time) };
         let ctx = Ctx { input, quality: &quality, filter };
         let mut output = ProcessOutput::default();
@@ -1063,8 +1082,8 @@ impl Narrowphase {
         let (ca, cb) = (self.body(e.a), self.body(e.b));
         let (ma, mb) = (island.bodies[e.a].motion.clone(), island.bodies[e.b].motion.clone());
         let (ta, tb) = (motion_transform(&ma), motion_transform(&mb));
-        let ra = CdBody::root(CdShape::of_root(&ca.shape), &ta, ma.object_radius, ca.collision_filter_info, ca.child_aabbs.as_deref());
-        let rb = CdBody::root(CdShape::of_root(&cb.shape), &tb, mb.object_radius, cb.collision_filter_info, cb.child_aabbs.as_deref());
+        let ra = CdBody::root(CdShape::of_root(ca.pair_shape()), &ta, ma.object_radius, ca.collision_filter_info, ca.child_aabbs.as_deref());
+        let rb = CdBody::root(CdShape::of_root(cb.pair_shape()), &tb, mb.object_radius, cb.collision_filter_info, cb.child_aabbs.as_deref());
         let in3 = In3 { a: &ra, b: &rb, a_t_b: a_inverse_times_b(&ta, &tb), lin: linear_tim_info(&ma, &mb, input.step_info.delta_time) };
         let ctx = Ctx { input, quality: &quality, filter };
         let mut mgr = IslandMgr { entities: island, manager: e.manager, cd_a: e.a, cd_b: e.b };
@@ -1885,7 +1904,7 @@ mod tests {
         assert!(recs[..0x100].iter().enumerate().all(|(i, r)| usize::from(r.sort_index) == i));
         assert!(recs[0x100..].iter().all(|r| r.sort_index == 0x1D));
         let t = motion_transform(&motion);
-        let RootShape::List(shape) = &body.shape else { panic!("a list body") };
+        let Some(RootShape::List(shape)) = &body.shape else { panic!("a list body") };
         let root = CdBody::root(CdShape::List(shape), &t, motion.object_radius, 0, body.child_aabbs.as_deref());
         let list = child_list(&input, &root, Container::List(shape));
         assert_eq!(list.len(), 300);
