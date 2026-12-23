@@ -1,0 +1,17 @@
+name: network manager optimatch row, 0x6CB930, no shell movie, and the box answering 0 (Session::add_optimatch_row)
+function: 0x006cb930
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# As 006cb930.yaml with 0x609940 answering 0 (nothing more) and 0x615680 answering 0 (no store).
+stubs:
+  - {name: ask, convention: cdecl, args: [{name: q0}, {name: q1}, {name: q2}, {name: q3}, {name: q4}, {name: q5}, {name: q6}, {name: q7}, {name: q8}], returns: 0, at: 0x00615680}
+  - {name: world, convention: stdcall, args: [{name: w}], returns: 0, at: 0x00609940}
+args:
+  - {name: a0, kind: in, size: 0x98, fields: [{name: c, offset: 0, kind: u8, default: 0x41}]}
+  - {name: g_world, kind: global, address: 0x01175FB0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x1234}]}
+  - {name: g_res, kind: global, address: 0x01175FE4, size: 4, fill: 0xAA}
+capture: ["mem:0x01175FE4:4", calls]
+cases:
+  - {}
+  - {a0: {c: 0}}
