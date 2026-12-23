@@ -531,6 +531,77 @@ mod fn_vectors_agent2 {
     fn fn_008b2380_sphere_sphere_closest_points() {
         closest_points_case("008b2380.vec", include_str!("../../tests/fn_vectors/008b2380.vec"), "0x008b2380", 8);
     }
+
+    /// The instance getClosestPoints vectors of a sphere against another shape (arguments as [`closest_points_case`]
+    /// with `first` = 8): one addCdPoint call exactly when the port finds a point, and its 0x20 bytes. Answers the
+    /// cases whose bits differ only in the signs of NaNs; any other difference fails.
+    fn instance_closest_points(text: &str, function: &str, hit: impl Fn(&SphereShape, &[u8], &Transform, &Transform, f32) -> Option<CastPoint>) -> Vec<u32> {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        let snan_rows = nan_rows(&v);
+        let (mut found, mut none) = (0, 0);
+        let mut signs: Vec<u32> = Vec::new();
+        let mut bad: Vec<String> = Vec::new();
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let snan_row = snan_rows.contains(&c.index);
+            let (ta, tb) = (transform(&c.inputs[3]), transform(&c.inputs[4]));
+            let calls = word(&c.outputs[0], 8).wrapping_sub(word(&c.inputs[6], 8));
+            let got = hit(&sphere(&c.inputs[1]), &c.inputs[2], &ta, &tb, f32::from_bits(word(&c.inputs[10], 4)));
+            match (calls, got) {
+                (0, None) => none += 1,
+                (1, Some(p)) => {
+                    found += 1;
+                    let want: [u32; 8] = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| word(&c.outputs[0], 0x10 + 4 * i));
+                    let have = [p.position[0], p.position[1], p.position[2], p.position[3], p.normal[0], p.normal[1], p.normal[2], p.normal[3]].map(f32::to_bits);
+                    for (i, (e, g)) in want.into_iter().zip(have).enumerate() {
+                        if !same_bits_on_row(e, g, snan_row) {
+                            if f32::from_bits(e).is_nan() && e ^ g == 0x8000_0000 {
+                                signs.push(c.index);
+                            } else {
+                                bad.push(format!("case {} word {i}: exe {e:#010x}, port {g:#010x}", c.index));
+                            }
+                        }
+                    }
+                }
+                (calls, got) => bad.push(format!("case {}: exe collector calls {calls}, port {got:?}", c.index)),
+            }
+        }
+        assert!(bad.is_empty(), "{} words differ: {bad:#?}", bad.len());
+        assert!(found > 0 && none > 0, "both outcomes reached: {found} points, {none} none");
+        signs.dedup();
+        signs
+    }
+
+    fn lanes(b: &[u8], off: usize) -> Vec4 {
+        [0, 4, 8, 12].map(|k| f32::from_bits(word(b, off + k)))
+    }
+
+    /// `0x8B2F00`, agent2 #33's instance getClosestPoints.
+    #[test]
+    fn fn_008b2f00_sphere_capsule_closest_points() {
+        let signs = instance_closest_points(include_str!("../../tests/fn_vectors/008b2f00.vec"), "0x008b2f00", |a, b, ta, tb, tol| {
+            sphere_capsule_hit(a, &CapsuleShape { radius: f32::from_bits(word(b, 0x10)), vertex_a: lanes(b, 0x20), vertex_b: lanes(b, 0x30) }, ta, tb, tol)
+        });
+        assert_eq!(signs, Vec::<u32>::new(), "the rows whose NaN signs differ");
+    }
+
+    /// `0x8B58A0`, agent2 #37's instance getClosestPoints. The inside path's unwritten word is the harness's zeroed stack.
+    /// Not equal in NaN signs on the rows listed: a signalling NaN taken straight from memory against a quiet one in the
+    /// register, as in `fn_008b5400_sphere_box_process_all_but_nan_signs_on_eight_rows` (agent2.rs).
+    #[test]
+    fn fn_008b58a0_sphere_box_closest_points_all_but_nan_signs() {
+        let signs = instance_closest_points(include_str!("../../tests/fn_vectors/008b58a0.vec"), "0x008b58a0", |a, b, ta, tb, tol| {
+            sphere_box_hit(a, &BoxShape { radius: f32::from_bits(word(b, 0x10)), half_extents: lanes(b, 0x20) }, ta, tb, tol, 0.0)
+        });
+        assert_eq!(signs, [26, 103, 117, 131, 231, 243, 255, 340], "the rows whose NaN signs differ");
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/008b58a0.vec")).expect("vectors file parses");
+        for c in v.cases.iter().filter(|c| signs.contains(&c.index)) {
+            let signalling = |w: u32| w & 0x7FC0_0000 == 0x7F80_0000 && w & 0x003F_FFFF != 0;
+            assert!([1, 2, 3, 4].iter().any(|&k| c.inputs[k].chunks_exact(4).any(|b| signalling(word(b, 0)))), "case {} has no signalling NaN", c.index);
+        }
+    }
 }
 
 /// Lane p2_physics_5: the exe's own bytes (`tests/fn_vectors/<va>.vec`) against the port's private `triangle_cache`.
