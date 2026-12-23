@@ -1,0 +1,41 @@
+# 0x7436F0 (slot 2 of 0xBD32E0; ecx = the node, stack = a frame pool and the skeleton context; ret 8) with a sampler
+# (+0x34 non-zero): the Result node (+0x28) is evaluated once per pass (its vt[+0x08], a recording stub), then its input's
+# pose (+0x28) is stored in the first output slot (+0x0C holds that slot's address, here the global at 0x019F0100). The fan-out
+# copy 0x736880 reads the context's skeleton (+0x04, +0x10) and, with the Result node's output count 0, copies nothing.
+# Cases: evaluated already (+0x1C bit 3), not yet. Without a sampler: 007436f0_bare.yaml.
+function: 0x007436f0
+name: fn_007436f0_emote_evaluate
+convention: thiscall
+fpu_cw: 0x027F
+stubs:
+  - {name: eval, convention: thiscall, args: [{name: self, reg: ecx}, {name: pool}, {name: skeleton}], returns: 0}
+args:
+  - {name: node, kind: this, size: 0x38, fields: [
+      {name: out, offset: 0x0C, kind: int, default: 27197696, min: 27197696, max: 27197696, edges: none},
+      {name: result, offset: 0x28, kind: int, default: 27197440, min: 27197440, max: 27197440, edges: none},
+      {name: child, offset: 0x34, kind: int, default: 1, min: 1, max: 1000, edges: none}]}
+  - {name: pool, kind: int, default: 7, edges: none}
+  - {name: ctx, kind: in, size: 8, fields: [{name: skel, offset: 4, kind: ptr, to: skel}]}
+  - name: result
+    kind: global
+    address: 0x019F0000
+    size: 0x30
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vt}
+      - {name: f, offset: 0x1C, kind: u8, default: 0, min: 0, max: 255}
+      - {name: pose, offset: 0x28, kind: int, default: 0x1234, min: 1, max: 100000, edges: none}
+  - {name: link, kind: global, address: 0x019F0100, size: 8}
+  - {name: skel, kind: heap, size: 0x18}
+  - {name: vt, kind: heap, size: 0x0C, fields: [{name: e, offset: 8, kind: stub, to: eval}]}
+capture: ["out:link", "out:result", calls]
+cases:
+  - {}
+  - {result: {f: "0x08"}}
+  - {result: {f: "0x10"}}
+  - {result: {f: "0x80"}}
+  - {result: {f: "0x88"}}
+  - {result: {f: "0xF0"}}
+  - {result: {f: "0xF8"}}
+  - {result: {f: "0x08", pose: 1}}
+  - {result: {pose: 100000}}
+  - {node: {child: 1000}}
