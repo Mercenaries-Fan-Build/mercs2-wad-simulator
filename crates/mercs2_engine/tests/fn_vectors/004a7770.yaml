@@ -6,12 +6,13 @@
 # run from the dump's msvcr80 image). The 0.5 is 0xBBB99C.
 # View 0..=2, as in 004a71b0.yaml. The cone angles are bounded to -8..8 radians: msvcr80's cosine and the host's f64::cos agree
 # there (rows with the largest finite floats are left out, as for 0x464C40's rows).
-# fpu_cw 0x027F: main thread, as 004a71b0.yaml.
+# fpu_cw 0x007F: the worker thread only, by the chain in 004a71b0.yaml (this is slot +0x40 of vtable 0xBACA80).
 # Branches: inner angle < 0 (clamped to 0), inner > outer (clamped to outer), inner within; clamp bit set/clear; NaN fade.
+# The last rows are the zero-span and non-finite ones, as in 004a71b0.yaml.
 function: 0x004a7770
 name: fn_004a7770
 convention: thiscall
-fpu_cw: 0x027F
+fpu_cw: 0x007F
 imports: auto
 libraries: [msvcr80.dll, d3dx9_36.dll]
 slots: auto
@@ -75,4 +76,29 @@ cases:
   - {ecx: {f24: "nan", f20c: 0.4, f210: 0.8}}
   - {view: {n: 1}, ecx: {f10: 128, f1b0: -5.0, f1b4: 10.0, f16: 3, f20c: 0.4, f210: 0.8}}
   - {view: {n: 2}, ecx: {f10: 128, f1b0: -5.0, f1b4: 10.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: 0.0, y: 0.0, z: 0.0}, ecx: {f10: 0, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: 0.0, f1b4: 0.0, f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: 0.0, y: 0.0, z: 0.0}, ecx: {f10: 128, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: 0.0, f1b4: 0.0, f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 0, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: 0.0, f1b4: 0.0, f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 128, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: 0.0, f1b4: 0.0, f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 0, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: 10.0, f1b4: 0.0, f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 128, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: 10.0, f1b4: 0.0, f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 0, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: 0.0, f1b4: "-0", f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 128, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: 0.0, f1b4: "-0", f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 0, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: "nan", f1b4: 10.0, f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 128, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: "nan", f1b4: 10.0, f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 0, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: 0.0, f1b4: "nan", f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 128, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: 0.0, f1b4: "nan", f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 0, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: 0.0, f1b4: "inf", f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 128, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: 0.0, f1b4: "inf", f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: "inf", y: 0.0, z: 0.0}, ecx: {f10: 0, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: 0.0, f1b4: 10.0, f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: "inf", y: 0.0, z: 0.0}, ecx: {f10: 128, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: 0.0, f1b4: 10.0, f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: "inf", y: 0.0, z: 0.0}, ecx: {f10: 0, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: 0.0, f1b4: "inf", f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: "inf", y: 0.0, z: 0.0}, ecx: {f10: 128, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: 0.0, f1b4: "inf", f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: "nan", y: 0.0, z: 0.0}, ecx: {f10: 0, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: 0.0, f1b4: 10.0, f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: "nan", y: 0.0, z: 0.0}, ecx: {f10: 128, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: 0.0, f1b4: 10.0, f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 0, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: "inf", f1b4: 10.0, f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 128, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: "-inf", f1b4: "inf", f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 0, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: 0.0, f1b4: "0x00000001", f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 128, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: 0.0, f1b4: "0x00000001", f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 128, f220: 0.0, f224: 0.0, f228: 0.0, f1b0: "0xff7fffff", f1b4: 0.5, f1f0: 2.0, f1e4: 1.0, f20c: 0.4, f210: 0.8}}
 generate: {seed: 2, count: 150, edges: false}
