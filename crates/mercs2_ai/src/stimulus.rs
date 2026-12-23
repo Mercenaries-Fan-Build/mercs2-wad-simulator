@@ -15,10 +15,11 @@ use crate::search::ObjectBox;
 /// Logs the line the first time this place is reached, and never again.
 macro_rules! log_once {
     ($($line:tt)*) => {{
-        static ONCE: Once = Once::new();
+        static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| println!($($line)*));
     }};
 }
+pub(crate) use log_once;
 
 /// `StimulusModifier` (PC container `0x17BD358`, 24 bytes): shares of the two distances of `Stimulus`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -141,7 +142,16 @@ impl Stimuli {
 pub struct Looks([f32; 4]);
 
 impl Looks {
-    /// The lists he looks through in this think.
+    /// The four timers as they stand.
+    pub fn at(timers: [f32; 4]) -> Looks {
+        Looks(timers)
+    }
+
+    pub fn timers(&self) -> [f32; 4] {
+        self.0
+    }
+
+    /// `0x573FC8..0x573FFD`: the lists he looks through in this think.
     pub fn due(&mut self, dt: f32) -> [bool; 4] {
         std::array::from_fn(|i| {
             self.0[i] += dt;
