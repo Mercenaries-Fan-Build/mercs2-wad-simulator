@@ -199,8 +199,9 @@ fn fn_006986e0_tick_hint() {
         let mut rec = Recorder::with_relation(&c.inputs[3], word(&c.inputs[2], 0));
         m.tick_hint(dt, &mut rec);
         check_prompt_calls(c, &rec, 0x0069_873E);
-        // The port item leaves the key and the active byte alone (the test set the latter).
-        assert!(m.hint_active && m.hint_key == word(block, 4), "case {}", c.index);
+        // The port item leaves the key and the active byte alone. (The byte appended above sits past the block: the
+        // active byte the port reads is the block's own byte 8.)
+        assert_eq!((m.hint_active, m.hint_key), (block[8] != 0, word(block, 4)), "case {}", c.index);
         let mut want = block.clone();
         want[0..4].copy_from_slice(&m.hint_timer.to_bits().to_le_bytes());
         assert_eq!(c.outputs[1], want, "case {} hint record", c.index);
