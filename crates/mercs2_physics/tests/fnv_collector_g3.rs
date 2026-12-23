@@ -259,7 +259,7 @@ mod leaves {
 
 mod push {
     use super::support::*;
-    use mercs2_physics::hkp::character::push_on_massed_body;
+    use mercs2_physics::hkp::character::{push_on_massed_body, PushContact};
     use mercs2_physics::hkp::ground_collector::{character_mass_of, PROPERTY_CHARACTER_MASS};
     use mercs2_physics::hkp::motion::{Motion, MOTION_SPHERE_INERTIA};
 
@@ -286,7 +286,8 @@ mod push {
             let velocity = [float(proxy, 0x10), float(proxy, 0x14), float(proxy, 0x18), 0.0];
             let gravity = [float(world, 0x10), float(world, 0x14), float(world, 0x18)];
             let proxy_mass = float(proxy, 0x70);
-            let port = push_on_massed_body(velocity, proxy_mass, position, normal, &motion, || motion.get_inertia_inv_world(), mass, gravity, dt);
+            let contact = PushContact { character_velocity: velocity, character_mass: proxy_mass, position, normal, gravity, dt };
+            let port = push_on_massed_body(&contact, &motion, || motion.get_inertia_inv_world(), mass);
 
             let snan = has_snan([0, 4, 8, 16, 20, 24].map(|o| word(rec, o))) || has_snan([0x190, 0x19C].map(|o| word(body, o)));
             assert_eq!(c.output_u32(0) & 0xFF, u32::from(port.is_some()), "case {} al", c.index);
