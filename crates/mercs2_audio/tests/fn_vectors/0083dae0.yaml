@@ -1,0 +1,14 @@
+name: wave init, 0x83DAE0 (slot +0x04 of both wave vtables)
+function: 0x0083dae0
+convention: thiscall
+fpu_cw: 0x027F
+# ecx = the wave; stack (format block pointer, loops, word for +0x14, flag byte for +0xF6), ret 0x10. Straight-line.
+# The object's input bytes are random, so a store (or a word left alone: +0x34, +0x5C, +0xCC, +0x100..+0x118) shows.
+args:
+  - {name: obj, kind: this, size: 0x120}
+  - {name: format, kind: in, size: 16}
+  - {name: loops, kind: int}
+  - {name: word_14, kind: int}
+  - {name: flag, kind: int}
+capture: ["out:obj"]
+generate: {seed: 83815, count: 24, edges: true}
