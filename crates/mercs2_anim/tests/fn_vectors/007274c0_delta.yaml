@@ -1,0 +1,72 @@
+name: "FaceFX actor instance SetActor, the entry list of the delta nodes, 0x7274C0 (port FxActorInstance::set_actor)"
+function: 0x007274c0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# The frame of 007274c0.yaml (see its comments) with an actor whose group of FxDeltaNode holds nodes, no user nodes and no old
+# arrays. 0x72D510 is a stub answering group 0; 0x7310D0 reads [0x11761F8] (class A) and 0x7296E0 [0x11761D0] (another). Each
+# node's vtable slot 0 is a stub answering class A, so each is appended as {node, -2^31} to the list at this+0x50 (reserved
+# through 0x727CE0 and grown by 0x727D50 on the allocator, a bump at 0x0C000000).
+# Cases: the group's count 0..4.
+imports: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0072DF00, op: alloc, size: edx}
+stubs:
+  - {name: pool_free, convention: cdecl, args: [{name: p, reg: eax}, {name: n, reg: ecx}], returns: 0, at: 0x0072DFD0}
+  - {name: find_group, at: 0x0072D510, convention: stdcall, args: [{name: container}, {name: cls}], returns: 0}
+  - {name: get_class, convention: cdecl, args: [], returns: 219152385}
+poke:
+  - {address: 0x011761F8, bytes: "0100100d"}
+  - {address: 0x011761D0, bytes: "0200100d"}
+args:
+  - name: actor
+    kind: inout
+    size: 132
+    reg: eax
+    fields:
+      - {name: groups, offset: 56, kind: ptr, to: groups}
+      - {name: gcount, offset: 64, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: list, offset: 112, kind: ptr, to: isent}
+      - {name: size, offset: 116, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: ucount, offset: 128, kind: int, min: 0, max: 0, default: 0, edges: none}
+  - name: inst
+    kind: inout
+    size: 104
+  - name: groups
+    kind: heap
+    size: 16
+    fields:
+      - {name: data, offset: 4, kind: ptr, to: nodes}
+      - {name: count, offset: 12, kind: int, min: 0, max: 4, default: 3, edges: bounded}
+  - name: nodes
+    kind: inout
+    size: 16
+    fields:
+      - {name: n0, offset: 0, kind: ptr, to: n0}
+      - {name: n1, offset: 4, kind: ptr, to: n1}
+      - {name: n2, offset: 8, kind: ptr, to: n2}
+      - {name: n3, offset: 12, kind: ptr, to: n3}
+  - {name: n0, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: n1, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: n2, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: n3, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - name: vt
+    kind: heap
+    size: 8
+    fields:
+      - {name: slot0, offset: 0, kind: stub, to: get_class}
+  - name: isent
+    kind: inout
+    size: 12
+    fields:
+      - {name: next, offset: 4, kind: ptr, to: isent}
+      - {name: prev, offset: 8, kind: ptr, to: isent}
+capture: [eax, "out:inst", "mem:0x0C000000:0x100"]
+cases:
+  - {}
+  - {groups: {count: 0}}
+  - {groups: {count: 1}}
+  - {groups: {count: 2}}
+  - {groups: {count: 4}}
