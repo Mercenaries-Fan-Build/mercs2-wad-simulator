@@ -1,0 +1,55 @@
+name: EAX 3 fill where only the first Get fills the buffer and it is rejected (FUN_008325A0)
+function: 0x008325a0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# The same function and stubs as 008325a0.yaml with another Get and another answer list. The exe's 0x70-byte Get buffer is at
+# ESP+0x20 of its frame and is not cleared between rows (only the retlen word is, at 0x83263E). The Get poked at 0x19FAC00 writes
+# all 28 dwords on its first call and dword 0 only on later calls (`cmp dword [0x19FAD08],1; je +5; mov ecx,1`), and reports the
+# retlen global (0x70). 0x831F60 answers false once, for row 0's Get (answer 1), and true otherwise: row 0 keeps its defaults,
+# and rows 1..25 take a buffer that holds their own call's dword 0 and the first, rejected call's dwords 1..27.
+poke:
+  - {address: 0x019FAC00, bytes: "578b7c241c8b4c2420c1e902ff0508ad9f01833d08ad9f01017405b901000000a108ad9f01c1e010030504ad9f01890783c70405010101014975f38b542424a100ad9f0189025fe9c453800b"}
+stubs:
+  - name: ps_set
+    convention: stdcall
+    args: [{name: this}, {name: guid, bytes: 16}, {name: prop}, {name: inst}, {name: instlen}, {name: data, bytes: 0x70}, {name: len}]
+    returns: 0
+  - name: ps_get
+    convention: stdcall
+    args: [{name: this}, {name: guid, bytes: 16}, {name: prop}, {name: inst}, {name: instlen}, {name: data}, {name: len}, {name: retlen}]
+    returns: 0
+  - name: hr_ok
+    convention: stdcall
+    at: 0x00831F60
+    args: [{name: hr}, {name: obj, reg: esi}]
+    returns: [1,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
+args:
+  - name: self
+    kind: inout
+    size: 0x440
+    fill: 0xA5
+    fields:
+      - {name: preset0, offset: 0x74, kind: int, min: 0, max: 25, edges: bounded, default: 3}
+      - {name: ps, offset: 0x388, kind: ptr, to: psobj}
+  - {name: psobj, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}]}
+  - name: vtab
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: get, offset: 0xC, kind: int, min: 0x019FAC00, max: 0x019FAC00, edges: none, default: 0x019FAC00}
+      - {name: set, offset: 0x10, kind: stub, to: ps_set}
+  - name: g
+    kind: global
+    address: 0x019FAD00
+    size: 0x10
+    fields:
+      - {name: retlen, offset: 0, kind: int, min: 0x70, max: 0x70, edges: none, default: 0x70}
+      - {name: pattern, offset: 4, kind: int, edges: none}
+      - {name: calls, offset: 8, kind: int, min: 0, max: 0, default: 0}
+capture: [eax, "out:self", "mem:0x00CF1330:4576", calls]
+cases:
+  - {g: {pattern: "0x11223344"}}
+  - {g: {pattern: "0xFFFFFFFF"}, self: {preset0: 0}}
+  - {g: {pattern: "0x55667788"}, self: {preset0: 25}}
+generate: {seed: 83253, count: 2, edges: false}
