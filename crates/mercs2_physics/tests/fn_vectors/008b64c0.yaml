@@ -1,0 +1,40 @@
+# FUN_008B64C0, the clean-up of agent2 #38 `hkpCapsuleCapsuleAgent` (vtable 0xB57724 slot +0x1C), thiscall, `ret 4`: for each of
+# the three u16 ids at +0xC, +0xE, +0x10 that is not 0xFFFF, the owner's slot +0x14 (id zero-extended, island); then the destructor
+# this.vtbl[0](1). The port's item is `Agent2Instance::cleanup` (agent2.rs). Both slots are recording stubs.
+function: 0x008B64C0
+name: fn_008b64c0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - name: remove
+    convention: thiscall
+    args: [{name: this}, {name: id}, {name: island}]
+    returns: 0
+  - name: dtor
+    convention: thiscall
+    args: [{name: this}, {name: flag}]
+    returns: 0
+args:
+  - {name: vt_owner, kind: heap, size: 0x20, fields: [
+      {name: remove, offset: 0x14, kind: stub, to: remove}]}
+  - {name: owner, kind: heap, size: 0x10, fields: [
+      {name: vtable, offset: 0, kind: ptr, to: vt_owner}]}
+  - {name: vt_self, kind: heap, size: 0x10, fields: [
+      {name: dtor, offset: 0, kind: stub, to: dtor}]}
+  - {name: self, kind: this, size: 0x14, fields: [
+      {name: vtable, offset: 0, kind: ptr, to: vt_self},
+      {name: owner, offset: 8, kind: ptr, to: owner},
+      {name: id0, offset: 0xC, kind: u16, min: 0, max: 0xFFFF, default: 0xFFFF},
+      {name: id1, offset: 0xE, kind: u16, min: 0, max: 0xFFFF, default: 0xFFFF},
+      {name: id2, offset: 0x10, kind: u16, min: 0, max: 0xFFFF, default: 0xFFFF}]}
+  - {name: island, kind: in, size: 0x10}
+capture: [calls, "out:self"]
+cases:
+  - {}
+  - {self: {id0: 3, id1: 4, id2: 5}}
+  - {self: {id0: 3}}
+  - {self: {id1: 4}}
+  - {self: {id2: 5}}
+  - {self: {id0: 0, id2: 0xFFFE}}
+generate: {seed: 38, count: 40, edges: true}
