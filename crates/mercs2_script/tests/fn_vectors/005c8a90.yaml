@@ -1,0 +1,104 @@
+# FUN_005C8A90 (pc-v10, 0x5C8A90..0x5C8C15): `Net.SendEvent_SetObjectiveTraySlotText(guid, slot, text)`. With
+# [0xDFBD74] zero it pushes true and reads nothing. Else: a failed guid read (0x59FF50), integer (0x59F820) or string
+# (0x59FA40) pushes nil. It finds the guid's object (0x423DC0) and, when it takes messages (0x4BDFF0, run as code),
+# clears a record {0x18, 0x38 bytes}, sets its byte +0x38 to slot & 7, parses the text into it (0x5CB9B0, run as code)
+# and, when 0x6CDAC0 (run as code over the player table below) answers more than 1, calls 0x6BA020 (edi = object
+# +0x2C; the record). True is pushed. 0x423DC0, 0x624C70, 0x464400 and 0x6BA020 are stubbed.
+function: 0x005c8a90
+name: fn_005c8a90
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+slots: auto
+stubs:
+  - name: find_object
+    convention: cdecl
+    args:
+      - {name: guid, reg: eax}
+    returns: 0x00DF9B90
+    at: 0x00423dc0
+  - name: tag_kind
+    convention: cdecl
+    args:
+      - {name: rest, bytes: 32}
+      - {name: out}
+    returns: [0x50, 0x41]
+    at: 0x00624c70
+  - name: keep_tag
+    convention: cdecl
+    args:
+      - {name: tag, reg: edx, bytes: 32}
+    returns: 0x0BADF00D
+    at: 0x00464400
+  - name: send
+    convention: stdcall
+    args:
+      - {name: owner, reg: edi}
+      - {name: record, bytes: 60}
+    returns: 0
+    at: 0x006ba020
+args:
+  - {name: gate, kind: global, address: 0x00dfbd74, size: 1, fields: [{name: b74, offset: 0, kind: u8, default: 1, edges: none}]}
+  - {name: slot, kind: global, address: 0x00df9b90, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: obj}]}
+  - {name: obj, kind: heap, size: 0x60, fields: [{name: owner, offset: 0x2c, kind: int, default: 0x0DD0B0B}, {name: id, offset: 0x30, kind: int, default: 5}, {name: live, offset: 0x58, kind: u8, default: 1}]}
+  # the player table 0x6CDAC0 counts: two players
+  - {name: pcount, kind: global, address: 0x00df9ba8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 2, edges: none}]}
+  - {name: pmask, kind: global, address: 0x00df9bb0, size: 8, fields: [{name: m, offset: 0, kind: int, default: 4, edges: none}, {name: stride, offset: 4, kind: u16, default: 4, edges: none}, {name: shift, offset: 6, kind: u8, default: 8, edges: none}]}
+  - {name: pages, kind: global, address: 0x00df9c00, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: page}]}
+  - {name: page, kind: heap, size: 0x10, fields: [{name: p, offset: 0, kind: ptr, to: ents}]}
+  - {name: ents, kind: heap, size: 0x10, fields: [{name: a, offset: 0, kind: ptr, to: p0}, {name: b, offset: 4, kind: ptr, to: p1}]}
+  - {name: p0, kind: heap, size: 0x60, fields: [{name: num, offset: 0x2c, kind: int, default: 0, edges: none}, {name: id, offset: 0x30, kind: int, default: 1, edges: none}]}
+  - {name: p1, kind: heap, size: 0x60, fields: [{name: num, offset: 0x2c, kind: int, default: 1, edges: none}, {name: id, offset: 0x30, kind: int, default: 1, edges: none}]}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - {name: ci, kind: heap, size: 0x10, fields: [{name: frame_top, offset: 8, kind: int, default: 0}]}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v1, offset: 0, kind: int, default: 0x00120034, edges: none}
+      - {name: t1, offset: 4, kind: int, default: 2, edges: none}
+      - {name: v2, offset: 8, kind: f32, default: 2.0}
+      - {name: t2, offset: 12, kind: int, default: 3, edges: none}
+      - {name: v3, offset: 16, kind: ptr, to: s}
+      - {name: t3, offset: 20, kind: int, default: 4, edges: none}
+  # the string object: characters at +0x10, "Go[aa]:b]"
+  - name: s
+    kind: heap
+    size: 0x60
+    fields:
+      - {name: c0, offset: 0x10, kind: u8, default: 0x47, edges: none}
+      - {name: c1, offset: 0x11, kind: u8, default: 0x6F, edges: none}
+      - {name: c2, offset: 0x12, kind: u8, default: 0x5B, edges: none}
+      - {name: c3, offset: 0x13, kind: u8, default: 0x61, edges: none}
+      - {name: c4, offset: 0x14, kind: u8, default: 0x61, edges: none}
+      - {name: c5, offset: 0x15, kind: u8, default: 0x5D, edges: none}
+      - {name: c6, offset: 0x16, kind: u8, default: 0x3A, edges: none}
+      - {name: c7, offset: 0x17, kind: u8, default: 0x62, edges: none}
+      - {name: c8, offset: 0x18, kind: u8, default: 0x5D, edges: none}
+      - {name: c9, offset: 0x19, kind: u8, default: 0, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {gate: {b74: 0}}
+  - {}
+  - {gate: {b74: 255}, stk: {v2: 7.0}}
+  - {stk: {v2: 9.0}}
+  - {stk: {v2: -1.0}}
+  - {stk: {t1: 0}}
+  - {stk: {t2: 1}}
+  - {stk: {t3: 0}}
+  - {slot: {p: 0}}
+  - {obj: {id: -1}}
+  - {obj: {live: 0}}
+  # one player, then none
+  - {p1: {id: -1}}
+  - {pcount: {v: 0}}
+  # an empty text
+  - {s: {c0: 0}}
