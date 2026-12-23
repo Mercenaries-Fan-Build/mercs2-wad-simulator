@@ -556,7 +556,7 @@ pub struct RuntimeHomingProjectile {
     pub aim: [f32; 3],
     /// `+0x4C`: seconds in flight.
     pub age: f32,
-    /// `+0x54`: [`HOMING_NO_DELAY`], [`HOMING_WIRE_GUIDED`].
+    /// `+0x54`: [`HOMING_NO_DELAY`], [`HOMING_AT_WEAPON_POINT`].
     pub flags: u8,
 }
 
@@ -564,7 +564,7 @@ pub struct RuntimeHomingProjectile {
 /// of flight), and a target whose `0x017BF748` row has `+0x20` bit `0x2` is not steered to.
 pub const HOMING_NO_DELAY: u8 = 0x1;
 /// Bit `0x2`: the aim point is the launching weapon's row `+0x28`, not the target.
-pub const HOMING_WIRE_GUIDED: u8 = 0x2;
+pub const HOMING_AT_WEAPON_POINT: u8 = 0x2;
 
 // `Health` is **not** defined here. It is the shared `RuntimeHealth {cur,max}` analog owned by
 // `mercs2_core` (producer `FUN_004cfed0`) — damage, destruction and any health-bearing query must
