@@ -158,7 +158,7 @@ impl Port {
             .flat_map(|s| {
                 let v = |a: [f32; 3]| [a[0], a[1], a[2], 0.0];
                 let colour = match family {
-                    Family::Object => [1.0; 4],
+                    Family::Object | Family::Skin => [1.0; 4],
                     Family::Terrain => [0.0; 4], // no layer weight: the whole albedo is the global map
                 };
                 [v(s.n), v(s.t), v(s.b), v(s.position), v(s.ambient), colour].concat()
@@ -170,7 +170,7 @@ impl Port {
         // group 1: the material and its textures.
         let Texels { diffuse, normal, specular } = scene.texels;
         let (params, first) = match family {
-            Family::Object => (
+            Family::Object | Family::Skin => (
                 render::material_params(&self.device, 0, &scene.material, Slot1Role::Specular, Some(material.output_alpha), material.terms),
                 [self.texel(diffuse), self.texel(normal), self.texel(specular)],
             ),
