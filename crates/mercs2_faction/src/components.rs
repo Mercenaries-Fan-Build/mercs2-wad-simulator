@@ -74,24 +74,26 @@ impl Default for RtFactionZone {
     }
 }
 
-/// `Suspect` (`0x1afc276c`, runtime `FUN_006482b0`, **stride 0x20 = 32 B**) — the per-faction
-/// **suspicion / wanted** state on an entity: 8 factions × 1 dword (the AI census, `ai_code_map.md`
-/// row "Suspect"). One `i32` suspicion counter per faction, indexed by the 8-faction order in
-/// [`crate::factions::FACTION_TEMPLATES`]. Default = all zero (unsuspected).
+/// `Suspect` (`0x1afc276c`, runtime `FUN_006482b0`, container `0x17C05C0`, **stride 0x20 = 32 B**): what a guid has
+/// just done that is hostile. Eight `f32` countdowns in seconds, one for each kind of deed: 0 fired a gun, 1 fired a
+/// large calibre gun, 2 fired a rocket, 3 threw, 4 used a trigger weapon, 5 called in airstrike ordnance, 6 struck in
+/// melee, 7 drove faster than 4. `0x589560` sets one (`mercs2_ai::stimulus::accuse`), `0x589470` runs them down and
+/// removes a row when none runs (`mercs2_ai::stimulus::run_down_suspects`), `0x58A140` weighs those above 0 to say who
+/// is to blame for a hit. Default = all zero.
 pub const SUSPECT_HASH: u32 = 0x1afc_276c;
-/// Stride of `Suspect` (bytes) — 0x20 = 8 factions × i32.
+/// Stride of `Suspect` (bytes) — 0x20 = 8 × f32.
 pub const SUSPECT_STRIDE: usize = 0x20;
-/// Number of per-faction suspicion slots in [`Suspect`] (8 factions × 1 dword = 0x20 bytes).
-pub const SUSPECT_FACTIONS: usize = 8;
+/// Number of countdowns in [`Suspect`].
+pub const SUSPECT_DEEDS: usize = 8;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Suspect {
-    /// Per-faction suspicion / wanted value; index = faction slot (see `factions::FACTION_TEMPLATES`).
-    pub per_faction: [i32; SUSPECT_FACTIONS],
+    /// The seconds each deed still counts, by the deed's index (`mercs2_ai::stimulus::Deed`).
+    pub countdowns: [f32; SUSPECT_DEEDS],
 }
 impl Default for Suspect {
     fn default() -> Self {
-        Suspect { per_faction: [0; SUSPECT_FACTIONS] }
+        Suspect { countdowns: [0.0; SUSPECT_DEEDS] }
     }
 }
 
@@ -120,12 +122,12 @@ mod tests {
         assert_eq!(FACTION_ZONE_STRIDE, 4);
         assert_eq!(RT_FACTION_ZONE_STRIDE, 28);
         assert_eq!(SUSPECT_STRIDE, 32);
-        assert_eq!(SUSPECT_STRIDE, SUSPECT_FACTIONS * 4);
+        assert_eq!(SUSPECT_STRIDE, SUSPECT_DEEDS * 4);
 
         assert_eq!(FactionMarker::default().faction_id, 0);
         assert_eq!(FactionValue::default().value, 0.0);
         assert_eq!(FactionZone::default().zone_faction_id, 0);
         assert_eq!(RtFactionZone::default().raw, [0u8; 28]);
-        assert_eq!(Suspect::default().per_faction, [0i32; 8]);
+        assert_eq!(Suspect::default().countdowns, [0.0; 8]);
     }
 }
