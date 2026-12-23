@@ -1,0 +1,21 @@
+# FUN_006357A0 (pc-v10, 0x6357A0..0x6358C4): the default save name, the profile pushed; `ret 4`.
+# strncpy (import) of "auto" (0xBBD0CC), _time64 (IAT 0x00B0535C: poked with a stub that returns the case's value),
+# sprintf "_%08X" (0xBBD0D4, the C runtime), then the text widened to +0x21E and word +0x25C cleared.
+# The port's item is `mercs2_player::profile::PlayerProfile::set_default_save_name`.
+# The text is always 13 characters, so the widening loop leaves at its second exit; its other exits cannot be reached.
+function: 0x006357a0
+convention: stdcall
+fpu_cw: 0x027F
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {fls: {6: block}}
+stubs:
+  - {name: time64, convention: cdecl, args: [{name: t}], returns: [0x48F2C77C]}
+poke: [{address: 0x00B0535C, bytes: "0000200d"}]
+args:
+  - {name: profile, kind: inout, size: 0x270}
+  - {name: locale, kind: dump, address: 0x05890000, size: 0x4000}
+capture: ["out:profile"]
+cases:
+  - {}
+generate: {seed: 6, count: 3, edges: true}
