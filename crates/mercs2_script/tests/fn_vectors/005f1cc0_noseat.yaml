@@ -1,0 +1,24 @@
+# 0x005F1CC0 with no seat in the mask: the cases of 005f1cc0.yaml that name a seat, the stub 0x5F1AE0 answering 0.
+# See 005f1cc0.yaml for what is read and stubbed.
+function: 0x005f1cc0
+name: fn_005f1cc0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x40, fields: [{name: f20, offset: 0x20, kind: int, default: 0x1111}, {name: f24, offset: 0x24, kind: int, default: 0x2222}, {name: f28, offset: 0x28, kind: u8, default: 0xF}, {name: f29, offset: 0x29, kind: u8, default: 1}, {name: f35, offset: 0x35, kind: u8, default: 0}]}
+  - {name: s0, kind: int, min: 0, max: 0, default: 0}
+  - {name: msg, kind: in, size: 0x20, fields: [{name: code, offset: 0xC, kind: int, default: 3}, {name: who, offset: 0x10, kind: int, default: 0x77}, {name: into, offset: 0x18, kind: int, default: 0x88}, {name: from, offset: 0x1C, kind: int, default: 0x99}]}
+stubs:
+  - {name: seat_test, convention: stdcall, args: [{name: mask}], returns: 0, at: 0x005F1AE0}
+  - {name: seat_vehicle, convention: stdcall, args: [{name: seat}], returns: 0xFFFFFFFF, at: 0x00648D80}
+  - {name: filter_test, convention: cdecl, args: [{name: filter, reg: eax}, {name: guid, reg: esi}], returns: 1, at: 0x005F8390}
+  - {name: state_row, convention: cdecl, args: [{name: who, reg: eax}], returns: 0, at: 0x00538E00}
+capture: [eax, calls]
+cases:
+  - {}
+  - {ecx: {f29: 2}, msg: {code: 7}}
+  - {ecx: {f29: 5}, msg: {code: 11}}
+  - {ecx: {f29: 10}, msg: {code: 11}}
+  - {ecx: {f29: 7}, msg: {code: 7}}
+  - {ecx: {f29: 15}, msg: {code: 7}}
+  - {ecx: {f29: 1, f35: 1}, msg: {code: 17}}
