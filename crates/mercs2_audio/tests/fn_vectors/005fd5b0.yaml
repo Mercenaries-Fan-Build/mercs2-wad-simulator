@@ -1,0 +1,41 @@
+name: the sound command gate, 0x5FD5B0 (thunk through slot 0x02458B18; body 0x4AA7F0 in the dumps)
+function: 0x005FD5B0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+slots: auto
+# ecx = the gate object ([0x15386C8]), eax = the category, [esp+4] = the cue; `ret 4`, the answer in al.
+# Body 0x4AA7F0: cue 0 -> al 1 (eax otherwise as it was); byte [ecx+0xA] set -> 0 when eax is [0x246032C], 2 or 5, else 1;
+# clear -> al = byte [ecx+eax] != 0 (eax's upper bytes are the category's, 0 for the categories run here).
+# [0x246032C] is a word of the data the SecuROM code writes: 4 in the mid-mission dump (evidence gate_keep_category.txt).
+# Categories are bounded to 0..15, the bytes of the object the port holds.
+args:
+  - {name: gate, kind: in, reg: ecx, size: 16, fields: [
+      {name: b0, offset: 0, kind: u8, min: 0, max: 1, edges: bounded}, {name: b1, offset: 1, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: b2, offset: 2, kind: u8, min: 0, max: 1, edges: bounded}, {name: b3, offset: 3, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: b4, offset: 4, kind: u8, min: 0, max: 1, edges: bounded}, {name: b5, offset: 5, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: b6, offset: 6, kind: u8, min: 0, max: 1, edges: bounded}, {name: b7, offset: 7, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: b8, offset: 8, kind: u8, min: 0, max: 1, edges: bounded}, {name: b9, offset: 9, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: held, offset: 10, kind: u8, min: 0, max: 1, edges: bounded}, {name: b11, offset: 11, kind: u8},
+      {name: b15, offset: 15, kind: u8}]}
+  - {name: category, kind: int, reg: eax, min: 0, max: 15, default: 2, edges: bounded}
+  - {name: cue, kind: int, default: 7}
+  - {name: keep, kind: global, address: 0x0246032C, size: 4, fields: [{name: c, offset: 0, kind: int, min: 0, max: 15, default: 4, edges: bounded}]}
+capture: [eax]
+cases:
+  # cue 0: held whatever the bytes say
+  - {cue: 0, category: 2}
+  - {cue: 0, category: 0, gate: {held: 1}}
+  # the game's time stands: keep, 2 and 5 pass; 3 does not; a muted 2 still passes
+  - {category: 4, gate: {held: 1, b4: 1}}
+  - {category: 2, gate: {held: 1, b2: 1}}
+  - {category: 5, gate: {held: 1}}
+  - {category: 3, gate: {held: 1}}
+  - {category: 6, gate: {held: 1}, keep: {c: 6}}
+  # running: the category's byte
+  - {category: 2}
+  - {category: 2, gate: {b2: 1}}
+  - {category: 2, gate: {b3: 1}}
+  - {category: 10}
+  - {category: 15, gate: {b15: 200}}
+generate: {seed: 6280624, count: 120, edges: true}
