@@ -243,6 +243,9 @@ mod support {
         pub get_retlen: u32,
         pub get_pattern: u32,
         pub get_calls: u32,
+        /// How many dwords the Get writes after its first call: `None` for the whole buffer (the `_stale` specs poke a Get
+        /// that writes dword 0 only, `Some(1)`).
+        pub get_after_first: Option<usize>,
         /// The GUIDs `effect_guid` answers with, one a call.
         pub guids: Vec<[u8; 16]>,
         pub guid_calls: usize,
@@ -268,6 +271,7 @@ mod support {
                 get_retlen: 0x70,
                 get_pattern: 0,
                 get_calls: 0,
+                get_after_first: None,
                 guids: Vec::new(),
                 guid_calls: 0,
                 q_script: Script::Always(true),
@@ -301,12 +305,17 @@ mod support {
         }
 
         /// The routine poked at `0x19FAC00`: dword `k` of the buffer is `((calls << 16) + pattern) + k * 0x01010101`, `*retlen` is
-        /// the global, and the answer is the stub's 0.
+        /// the global, and the answer is the stub's 0. After the first call only the first [`get_after_first`](Self::get_after_first)
+        /// dwords are written, when that is set.
         fn property_get(&mut self, this: u32, guid: &[u8; 16], prop: u32, out: &mut [u8]) -> (i32, u32) {
             self.get_calls = self.get_calls.wrapping_add(1);
             let mut x = (self.get_calls << 16).wrapping_add(self.get_pattern);
+            let written = match self.get_after_first {
+                Some(n) if self.get_calls > 1 => n,
+                _ => out.len() / 4,
+            };
             let (chunks, _) = out.as_chunks_mut::<4>();
-            for chunk in chunks {
+            for chunk in chunks.iter_mut().take(written) {
                 *chunk = x.to_le_bytes();
                 x = x.wrapping_add(0x0101_0101);
             }
@@ -417,6 +426,10 @@ struct Reached {
     rows_default: usize,
     ret_true: usize,
     ret_false: usize,
+    /// Cases whose rows 1 and 25 differ in EAX 2 dword 0 and share a non-zero rest: bytes carried over in the Get buffer.
+    carried_v2: usize,
+    /// The same for the EAX 3 values, with row 0 left at its defaults (its Get was rejected, its bytes reach the later rows).
+    carried_v3: usize,
 }
 
 type FillFn = fn(&mut EaxObject, &mut PresetTable, &mut dyn EaxPlatform) -> bool;
@@ -425,6 +438,11 @@ type FillFn = fn(&mut EaxObject, &mut PresetTable, &mut dyn EaxPlatform) -> bool
 /// and the calls the card was sent in order. The exe's inputs are the spec's `self` (argument 0) and the Get model global
 /// `g` (argument `g_arg`); the card answers `hr` checks from `script`.
 fn check_fill(text: &str, function: &str, g_arg: usize, guid_args: &[usize], script: impl Fn() -> Script, fill: FillFn) -> Reached {
+    check_fill_get(text, function, g_arg, guid_args, None, script, fill)
+}
+
+/// [`check_fill`] with a Get that writes only `after_first` dwords after its first call (`None` writes the whole buffer).
+fn check_fill_get(text: &str, function: &str, g_arg: usize, guid_args: &[usize], after_first: Option<usize>, script: impl Fn() -> Script, fill: FillFn) -> Reached {
     let v = load(text, function);
     let (ok, other) = returned(&v);
     assert_eq!((ok.len(), other), (v.cases.len(), 0));
@@ -434,6 +452,7 @@ fn check_fill(text: &str, function: &str, g_arg: usize, guid_args: &[usize], scr
         let mut obj = read_obj(this);
         let mut table = PresetTable::exe_image();
         let mut rec = Recorder::new(script()).with_get_global(&c.inputs[g_arg]);
+        rec.get_after_first = after_first;
         rec.guids = guid_args.iter().map(|&a| support::guid(&c.inputs[a], 0)).collect();
         let ret = fill(&mut obj, &mut table, &mut rec);
         assert_eq!(u8::from(ret), c.outputs[0][0], "case {} AL", c.index);
@@ -442,6 +461,13 @@ fn check_fill(text: &str, function: &str, g_arg: usize, guid_args: &[usize], scr
         let want = decode_calls(&v, &c.outputs[3]);
         assert!(rec.evs == want, "case {} calls: port {} exe {}", c.index, rec.evs.len(), want.len());
         reached.cases += 1;
+        let (first, last) = (&table.rows[1], &table.rows[PRESET_COUNT - 1]);
+        if first.v2[0] != last.v2[0] && first.v2[1..] == last.v2[1..] && first.v2[1] != 0 {
+            reached.carried_v2 += 1;
+        }
+        if table.rows[0].v3 == PRESET_DEFAULTS[0] && first.v3[0] != last.v3[0] && first.v3[1..] == last.v3[1..] && first.v3 != PRESET_DEFAULTS[1] {
+            reached.carried_v3 += 1;
+        }
         reached.gets += rec.evs.iter().filter(|e| matches!(e, Ev::Get { .. })).count();
         for (row, defaults) in table.rows.iter().zip(PRESET_DEFAULTS.iter()) {
             if row.v3 == *defaults {
@@ -460,28 +486,24 @@ fn check_fill(text: &str, function: &str, g_arg: usize, guid_args: &[usize], scr
 }
 
 /// `0x832470`: fill the EAX 2 preset table. The exe's stubs and poked Get are those of `0x8325A0`; the Get's `0x38`-byte answer
-/// is copied into each row's `+8` values whatever the checks say. Two vectors files: every check true and every check false (the
-/// table is filled the same; the return, the last check's result, differs). The port's
+/// is copied into each row's `+8` values whatever the checks say, from one buffer that lives across the rows. Three vectors
+/// files: every check true and every check false (the table is filled the same; the return, the last check's result, differs),
+/// and `_stale`, where the Get writes all 14 dwords on its first call and dword 0 only afterwards, so rows 1..25 keep the first
+/// call's dwords 1..13. No vector leaves a byte of the buffer unwritten: the exe copies uninitialised stack then. The port's
 /// [`fill_presets_v2`](mercs2_audio::reverb::EaxObject::fill_presets_v2) is compared on the return, the whole object, the whole
 /// table and every call in order.
 #[test]
 fn fn_00832470_fill_presets_v2() {
     let all = check_fill(include_str!("fn_vectors/00832470.vec"), "0x00832470", 3, &[], || Script::Always(true), |o, t, p| o.fill_presets_v2(t, p));
     let fail = check_fill(include_str!("fn_vectors/00832470_fail.vec"), "0x00832470", 3, &[], || Script::Always(false), |o, t, p| o.fill_presets_v2(t, p));
+    let stale = check_fill_get(include_str!("fn_vectors/00832470_stale.vec"), "0x00832470", 3, &[], Some(1), || Script::Always(true), |o, t, p| o.fill_presets_v2(t, p));
     assert!(all.gets == all.cases * PRESET_COUNT && all.ret_true == all.cases, "all-true");
     assert!(fail.gets == fail.cases * PRESET_COUNT && fail.ret_false == fail.cases, "all-false");
+    assert!(stale.cases > 0 && stale.carried_v2 == stale.cases, "stale: {} of {}", stale.carried_v2, stale.cases);
 }
 
-// OPEN 0x00832470: a card whose Get writes nothing after an earlier answer.
-// The exe's 0x38-byte Get buffer lives at ESP+0x18 of its frame and is not cleared between rows (only the retlen word is zeroed,
-// at 0x8324E9); every row copies it (0x832517) whatever the card wrote. `00832470_stale.yaml` pokes a Get that writes dword 0 =
-// 0x11223344 and dword 13 = 0x55667788 on its first call and nothing on later calls: the exe's rows 0..25 ALL hold those two
-// dwords (`00832470_stale.vec`, both cases). The port's `fill_presets_v2` builds `out = [0u8; 0x38]` inside the loop
-// (reverb.rs:425), so rows 1..25 would be zero. Same difference for a Get that fails on every row, as soon as the stack buffer
-// is not zero: every row takes the one stale buffer. The fix is a buffer that lives across the loop.
-
 /// `0x832A80`: fill the EAX 5 preset table. The exe's lookup stub answers the 16 bytes of `gsrc1` for the first call (key
-/// `0xB6A790`) and `gsrc2` for the second (key `0xB6A760`). Three vectors files as for `0x832710`. A null first GUID skips the
+/// `0xB6A790`) and `gsrc2` for the second (key `0xB6A760`). Four vectors files as for `0x832710`. A null first GUID skips the
 /// table, a null second GUID skips its two Sets; the return is true on every path. The port's
 /// [`fill_presets_v5`](mercs2_audio::reverb::EaxObject::fill_presets_v5) is compared on the return, the whole object, the whole
 /// table and every call in order (the `0x28`-byte block in the last Set).
@@ -491,6 +513,8 @@ fn fn_00832a80_fill_presets_v5() {
     let all = check_fill(include_str!("fn_vectors/00832a80.vec"), "0x00832a80", 3, &[4, 5], || Script::Always(true), f);
     let fail = check_fill(include_str!("fn_vectors/00832a80_fail.vec"), "0x00832a80", 3, &[4, 5], || Script::Always(false), f);
     let mixed = check_fill(include_str!("fn_vectors/00832a80_mix.vec"), "0x00832a80", 3, &[4, 5], mix, f);
+    let stale = check_fill_get(include_str!("fn_vectors/00832a80_stale.vec"), "0x00832a80", 3, &[4, 5], Some(1), || reject_one(2), f);
+    assert!(stale.cases > 0 && stale.carried_v3 == stale.cases, "stale: {} of {}", stale.carried_v3, stale.cases);
     assert!(all.ret_true == all.cases && all.gets > 0 && all.rows_from_card > 0 && all.rows_default > 0, "all-true");
     assert!(fail.ret_true == fail.cases && fail.gets == 0 && fail.rows_from_card == 0, "all-false");
     assert!(mixed.cases > 0, "mixed");
@@ -635,8 +659,10 @@ fn mix() -> Script {
 
 /// `0x8325A0`: fill the EAX 3 preset table. The exe's object is the spec's `self` (property set `+0x388`, preset `+0x74`), the
 /// table the image's at `0xCF1330`, the Get the code poked at `0x19FAC00` that answers a `0x70`-byte pattern with the `g`
-/// global's retlen, Set and the `0x831F60` check recording stubs. Three vectors files: every check true (`008325a0`), every
-/// check false (`_fail`: no Get, the rows keep their defaults) and a scripted mix (`_mix`). The port's
+/// global's retlen, Set and the `0x831F60` check recording stubs. Four vectors files: every check true (`008325a0`), every
+/// check false (`_fail`: no Get, the rows keep their defaults), a scripted mix (`_mix`) and `_stale` (the Get writes all 28
+/// dwords once and dword 0 afterwards, and row 0's Get is rejected: rows 1..25 keep the rejected call's dwords 1..27, since the
+/// buffer lives across the rows). The port's
 /// [`fill_presets_v3`](mercs2_audio::reverb::EaxObject::fill_presets_v3) runs on the object rebuilt from the input bytes; the
 /// return, the whole object, the whole table and every call (Set with its data, Get with its length, the check with its
 /// `HRESULT`), in order, are compared.
@@ -645,14 +671,22 @@ fn fn_008325a0_fill_presets_v3() {
     let all = check_fill(include_str!("fn_vectors/008325a0.vec"), "0x008325a0", 3, &[], || Script::Always(true), |o, t, p| o.fill_presets_v3(t, p));
     let fail = check_fill(include_str!("fn_vectors/008325a0_fail.vec"), "0x008325a0", 3, &[], || Script::Always(false), |o, t, p| o.fill_presets_v3(t, p));
     let mixed = check_fill(include_str!("fn_vectors/008325a0_mix.vec"), "0x008325a0", 3, &[], mix, |o, t, p| o.fill_presets_v3(t, p));
+    let stale = check_fill_get(include_str!("fn_vectors/008325a0_stale.vec"), "0x008325a0", 3, &[], Some(1), || reject_one(1), |o, t, p| o.fill_presets_v3(t, p));
+    assert!(stale.cases > 0 && stale.carried_v3 == stale.cases, "stale: {} of {}", stale.carried_v3, stale.cases);
     assert!(all.gets > 0 && all.rows_from_card > 0 && all.rows_default > 0, "all-true: {} {} {}", all.gets, all.rows_from_card, all.rows_default);
     assert!(fail.gets == 0 && fail.rows_from_card == 0 && fail.ret_false == fail.cases, "all-false");
     assert!(mixed.gets > 0 && mixed.rows_from_card > 0 && mixed.rows_default > 0 && mixed.ret_true > 0, "mixed");
 }
 
+/// The answers of the `_stale` specs of the EAX 3 to 5 fills: 64 of them, all true but answer `at` (row 0's Get check).
+fn reject_one(at: usize) -> Script {
+    Script::List((0..64).map(|k| k != at).collect())
+}
+
 /// `0x832710`: fill the EAX 4 preset table. The exe's object is the spec's `self`, the GUID lookup `0x832FC0` a stub answering
-/// the 16 bytes of the case's `gsrc` global, `0x830510` the exe's own compare. Three vectors files: every check true, every
-/// check false (the final Set's check fails: the function returns before the lookup) and the scripted mix. The port's
+/// the 16 bytes of the case's `gsrc` global, `0x830510` the exe's own compare. Four vectors files: every check true, every
+/// check false (the final Set's check fails: the function returns before the lookup), the scripted mix and `_stale` (as for
+/// `0x8325A0`). The port's
 /// [`fill_presets_v4`](mercs2_audio::reverb::EaxObject::fill_presets_v4) is compared on the return, the whole object (the effect
 /// GUIDs at `+0x3BC..`, `+0x38C` and `+0x39C` included), the whole table and every call in order (the first Set to `0xB6A7F0`,
 /// the rows, the lookup with its key, the two Sets to the looked-up GUID, `0x14` bytes in the second).
@@ -662,6 +696,8 @@ fn fn_00832710_fill_presets_v4() {
     let all = check_fill(include_str!("fn_vectors/00832710.vec"), "0x00832710", 3, &[4], || Script::Always(true), f);
     let fail = check_fill(include_str!("fn_vectors/00832710_fail.vec"), "0x00832710", 3, &[4], || Script::Always(false), f);
     let mixed = check_fill(include_str!("fn_vectors/00832710_mix.vec"), "0x00832710", 3, &[4], mix, f);
+    let stale = check_fill_get(include_str!("fn_vectors/00832710_stale.vec"), "0x00832710", 3, &[4], Some(1), || reject_one(2), f);
+    assert!(stale.cases > 0 && stale.carried_v3 == stale.cases, "stale: {} of {}", stale.carried_v3, stale.cases);
     assert!(all.ret_true == all.cases && all.gets > 0 && all.rows_from_card > 0, "all-true");
     assert!(fail.ret_false == fail.cases && fail.gets == 0, "all-false");
     assert!(mixed.cases > 0, "mixed");
