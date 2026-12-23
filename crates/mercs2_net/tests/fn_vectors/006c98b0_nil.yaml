@@ -1,0 +1,60 @@
+name: network manager hosting request, 0x6C98B0 (Session::host_game), no game object at [[0x1176184]+0x24]
+function: 0x006c98b0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = manager + 0x14 (this), one stack word `rec` = a pointer to 0xCC bytes (ret 4). [0x17C0BC8] == 1 or nothing. The
+#   record is copied to manager +0x78 (rep movsd, 0x33 dwords). Then 0x6C96C0 (eax = manager: [0xDFBD74], [0x17C0BC8], +0x158,
+#   the transport +0x144, its +9, [[transport+0x3C]+0x24] == 2).
+# Connected: bytes [0x17C0DE8] && [0xDF67F4] (cl), byte [0xDFC365] (dl), the game record p = [0x1176054] (here 0x14D9000).
+#   0x841370 (ret 0x18, read from its own bytes: esi = transport, cl, dl; stack: rec, rec+0x40, 0x1175B38, byte p+0x61,
+#   byte p+0xB5, byte rec+0xC5). Then strncpy(block +0xD9C8, rec+0x40, 0x3F) and strncpy(block+0x40, rec+0x80, 0x3F) (the
+#   C runtime's, from the import), block+0x80 = byte p+0x61, +0x84 = byte p+0xB5, +0x88 = [0xDFC365], +0x89 = rec[0xC5],
+#   +0x8C/+0x90/+0x94 = [p+0x2C]/[p+0x30]/[p+0x28]; the question box 0x615680 (nine words, text 0xBCFCE4) with
+#   [0x1175FE4] = 0x23 on a non-zero answer; manager +0x164 = [0xB977CC] (15.0).
+# Not connected: o = [[0x1176184]+0x24]. o == 0: 0x4B8A90 (read from its body, 0x579796 in the dump: eax, edx are two strings,
+#   one stack word) with eax = rec+0x80, edx = rec+0x40, 2. o != 0: with a transport whose +9 is 0, 0x6C8EE0 (its body,
+#   0x35E0000 in the dump, reads esi = manager only); 0x6CCB00 (eax = o; stack: transport, 2; ret 8); when it answers
+#   non-zero, o's virtual +0x28 (thiscall, one word: a buffer on the stack whose first byte is 0) and 0x4B8A90 with eax and
+#   edx both at another zero byte of the stack, 2.
+# Branches: mode != 1; connected with each answer of the box (006c98b0_ask.yaml gives 1); each guard of 0x6C96C0 failing with
+#   o == 0 (the generated cases and {hl: {o: null}}) and o != 0 (with 0x6CCB00 answering 0 here, 1 in 006c98b0_ask.yaml).
+imports: auto
+stubs:
+  - {name: join, convention: stdcall, args: [{name: rec, bytes: 0xCC}, {name: s40, bytes: 0x40}, {name: k}, {name: p61}, {name: pb5}, {name: c5}, {name: cl, reg: ecx}, {name: dl, reg: edx}, {name: tr, reg: esi}], returns: 1, at: 0x00841370}
+  - {name: ask, convention: cdecl, args: [{name: a}, {name: b}, {name: c}, {name: d}, {name: e}, {name: f}, {name: g}, {name: h}, {name: i}], returns: 0, at: 0x00615680}
+  - {name: hook, convention: stdcall, args: [{name: m, reg: esi}], returns: 0, at: 0x006C8EE0}
+  - {name: shut, convention: stdcall, args: [{name: o, reg: eax}, {name: tr}, {name: n}], returns: 0, at: 0x006CCB00}
+  - {name: host, convention: cdecl, args: [{name: s1, reg: eax, bytes: 0x40}, {name: s2, reg: edx, bytes: 0x40}, {name: k}], returns: 0, at: 0x004B8A90}
+  - {name: vfn, convention: stdcall, args: [{name: o, reg: ecx}, {name: buf, bytes: 1}], returns: 0}
+  - {name: sn, convention: cdecl, args: [{name: dst}, {name: src, bytes: 0x3F}, {name: n}], returns: 0}
+args:
+  - {name: g_sn, kind: global, address: 0x00B052EC, size: 4, fields: [{name: f, offset: 0, kind: stub, to: sn}]}
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF23C, max: 0x014CF23C, default: 0x014CF23C}
+  - {name: rec, kind: in, size: 0xCC, fill: 0x61, fields: [{name: h, offset: 0, kind: int}, {name: n40, offset: 0x40, kind: u8, min: 0, max: 0x7A, default: 0x6E}, {name: z40, offset: 0x49, kind: u8, min: 0, max: 1, edges: bounded, default: 0}, {name: n80, offset: 0x80, kind: u8, min: 0, max: 0x7A, default: 0x70}, {name: z80, offset: 0x86, kind: u8, min: 0, max: 1, edges: bounded, default: 0}, {name: z7f, offset: 0x7F, kind: u8, min: 0, max: 0, default: 0}, {name: zbf, offset: 0xBF, kind: u8, min: 0, max: 0, default: 0}, {name: c5, offset: 0xC5, kind: u8, default: 7}]}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: up, offset: 9, kind: u8, min: 0, max: 1, edges: bounded, default: 1}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: state, offset: 0x24, kind: int, min: 0, max: 4, edges: bounded, default: 2}]}
+  - {name: hl, kind: heap, size: 0x30, fill: 0}
+  - {name: obj, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtb}]}
+  - {name: vtb, kind: heap, size: 0x40, fields: [{name: f, offset: 0x28, kind: stub, to: vfn}]}
+  - {name: g_hl, kind: global, address: 0x01176184, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: hl}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, edges: bounded, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: trn}]}
+  - {name: g_m, kind: global, address: 0x014CF380, size: 0x60, fill: 0xAA, fields: [{name: en, offset: 0, kind: u8, min: 0, max: 1, edges: bounded, default: 1}]}
+  - {name: g_78, kind: global, address: 0x014CF2A0, size: 0xCC, fill: 0xAA}
+  - {name: g_blk, kind: global, address: 0x014DCBF0, size: 0x98, fill: 0xAA}
+  - {name: g_de8, kind: global, address: 0x017C0DE8, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, edges: bounded, default: 1}]}
+  - {name: g_7f4, kind: global, address: 0x00DF67F4, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, edges: bounded, default: 1}]}
+  - {name: g_c365, kind: global, address: 0x00DFC365, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 3}]}
+  - {name: g_gp, kind: global, address: 0x01176054, size: 4, fields: [{name: v, offset: 0, kind: int, edges: bounded, min: 0x014D9000, max: 0x014D9000, default: 0x014D9000}]}
+  - {name: g_rec, kind: global, address: 0x014D9028, size: 0x90, fill: 0x33, fields: [{name: w28, offset: 0, kind: int}, {name: w2c, offset: 4, kind: int}, {name: w30, offset: 8, kind: int}, {name: b61, offset: 0x39, kind: u8}, {name: bb5, offset: 0x8D, kind: u8}]}
+  - {name: g_res, kind: global, address: 0x01175FE4, size: 4, fill: 0xAA}
+capture: ["mem:0x014CF2A0:0xCC", "mem:0x014DCBF0:0x98", "mem:0x014CF380:0x60", "mem:0x01175FE4:4", calls]
+cases:
+  - {trn: null}
+  - {stt: {state: 3}}
+  - {g_m: {en: 0}, rec: {z40: 1, z80: 1}}
+  - {g_net: {v: 0}}
+  - {trn: {up: 0}}
+generate: {seed: 605, count: 20, edges: true}
