@@ -1,0 +1,27 @@
+name: "0x844B60: the core has no slot 0x40 object: formats and sends nothing on"
+function: 0x00844b60
+convention: stdcall
+fpu_cw: 0x027F
+poke: [{address: 0x00973800, bytes: "BA44332211B888776655C3"}]
+stubs:
+  - {name: x9884a0, convention: cdecl, args: [{name: a}, {name: b}, {name: c}], returns: 0x017D1300, at: 0x009884A0}
+  - {name: dac0, convention: cdecl, args: [], returns: 0x017D0C00, at: 0x0096DAC0}
+  - {name: s58_0C00, convention: thiscall, args: [{name: this}], returns: 0x017D0D00}
+  - {name: s24_0D00, convention: thiscall, args: [{name: this}], returns: 0x017D0E00}
+  - {name: s3C_1300, convention: thiscall, args: [{name: this}, {name: fmt}, {name: lo}, {name: hi}], returns: 0}
+  - {name: s40_0C00, convention: thiscall, args: [{name: this}], returns: 0}
+args:
+  - {name: lob, kind: int, reg: eax, min: 0x017D0000, max: 0x017D0000, edges: bounded, default: 0x017D0000}
+  - {name: name, kind: int}
+  - {name: lobby, kind: global, address: 0x017D0000, size: 0x200}
+  - {name: obj_x, kind: global, address: 0x017D1300, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2900, max: 0x017D2900, edges: bounded, default: 0x017D2900}]}
+  - {name: vt_x, kind: global, address: 0x017D2900, size: 0x40, fields: [{name: f, offset: 0x3C, kind: stub, to: s3C_1300}]}
+  - {name: obj_c, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2000, max: 0x017D2000, edges: bounded, default: 0x017D2000}]}
+  - {name: vt_c, kind: global, address: 0x017D2000, size: 0x60, fields: [{name: f, offset: 0x40, kind: stub, to: s40_0C00}, {name: g, offset: 0x58, kind: stub, to: s58_0C00}]}
+  - {name: obj_a, kind: global, address: 0x017D0D00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2100, max: 0x017D2100, edges: bounded, default: 0x017D2100}]}
+  - {name: vt_a, kind: global, address: 0x017D2100, size: 0x60, fields: [{name: f, offset: 0x24, kind: stub, to: s24_0D00}]}
+  - {name: obj_b, kind: global, address: 0x017D0E00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2200, max: 0x017D2200, edges: bounded, default: 0x017D2200}]}
+  - {name: vt_b, kind: global, address: 0x017D2200, size: 0x40, fields: [{name: f, offset: 0x38, kind: int, min: 0x00973800, max: 0x00973800, edges: bounded, default: 0x00973800}]}
+capture: [calls, "mem:0x017D0000:0x200"]
+cases:
+  - {name: 0x1234}
