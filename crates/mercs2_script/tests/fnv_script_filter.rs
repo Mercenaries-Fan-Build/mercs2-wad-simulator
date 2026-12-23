@@ -655,15 +655,11 @@ fn shipped_label_expressions_evaluate() {
     );
 }
 
-/// What a method call on a filter does today: the handle is a light userdata with no metatable, so Lua refuses to index
-/// it. The exe's filter is a full userdata whose metatable is `_OFMETATABLE` (`__index = ObjectFilter`), which makes
-/// `mrxplayer.lua:731-735` and `mrxharmstrike.lua:44` work there.
+/// A method call on a filter (`mrxplayer.lua:731-735`): the filter is a full userdata whose metatable is
+/// `_OFMETATABLE` (`__index = ObjectFilter`), so the call reaches the binding with the filter as its first argument.
 #[test]
-fn a_method_call_on_a_filter_is_an_error() {
-    let (sh, _) = host(Vec::new(), None);
-    sh.exec("f = ObjectFilter.Create()", "t").unwrap();
-    for call in ["f:SetFilter('Vehicle')", "f:Eval(A)"] {
-        let error = sh.exec(call, "t").expect_err(call);
-        assert!(error.to_string().contains("attempt to index"), "{call}: {error}");
-    }
+fn a_method_call_on_a_filter_reaches_the_binding() {
+    let (sh, log) = host(Vec::new(), None);
+    sh.exec("f = ObjectFilter.Create() f:SetFilter('Vehicle') f:Eval(A)", "t").unwrap();
+    assert_eq!(*log.borrow(), [("set_filter", 1, 0, "Vehicle".to_string()), ("eval", 1, 0xA, String::new())]);
 }
