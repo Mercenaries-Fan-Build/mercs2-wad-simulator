@@ -1,0 +1,26 @@
+name: the sound command queue's unsubscribe, 0x58C910 (thunk through slot 0x0245E04C; body 0x3100000 in the dumps)
+function: 0x0058C910
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+# edi = the address of the handle's word. A handle of 0 does nothing; else the bit leaves the mask byte 0x0122CEFC, and with
+# the subscriber's count not 0 every flag loses the bit, the count becomes 0 and a flag left 0 runs the compactor 0x58CB70;
+# the handle's word becomes 0. Handles are 0 and -1..-8.
+args:
+  - {name: handle, kind: inout, reg: edi, size: 4, fields: [{name: h, offset: 0, kind: int, min: -8, max: 0, default: -1, edges: bounded}]}
+  - {name: queue, kind: global, address: 0x0122CEF8, size: 40, fields: [
+      {name: count, offset: 0, kind: int, min: -2, max: 4, edges: bounded}, {name: mask, offset: 4, kind: u8},
+      {name: p0, offset: 8, kind: int, min: -2, max: 4, edges: bounded}, {name: p1, offset: 12, kind: int, min: -2, max: 4, edges: bounded},
+      {name: p2, offset: 16, kind: int, min: -2, max: 4, edges: bounded}, {name: p3, offset: 20, kind: int, min: -2, max: 4, edges: bounded},
+      {name: p4, offset: 24, kind: int, min: -2, max: 4, edges: bounded}, {name: p5, offset: 28, kind: int, min: -2, max: 4, edges: bounded},
+      {name: p6, offset: 32, kind: int, min: -2, max: 4, edges: bounded}, {name: p7, offset: 36, kind: int, min: -2, max: 4, edges: bounded}]}
+  - {name: flags, kind: global, address: 0x0122DD20, size: 4}
+  - {name: slots, kind: global, address: 0x0122CF20, size: 112}
+capture: ["out:handle", "mem:0x0122CEF8:40", "mem:0x0122DD20:4", "mem:0x0122CF20:112"]
+cases:
+  - {handle: {h: 0}, queue: {count: 2, mask: 3, p0: 1}, flags: "01010000"}
+  - {handle: {h: -1}, queue: {count: 3, mask: 3, p0: 0}, flags: "01030200"}
+  - {handle: {h: -1}, queue: {count: 3, mask: 3, p0: 2}, flags: "02030200"}
+  - {handle: {h: -1}, queue: {count: 3, mask: 3, p0: 2}, flags: "01030100"}
+  - {handle: {h: -2}, queue: {count: -1, mask: 3, p1: 2}, flags: "02020200"}
+generate: {seed: 5818640, count: 200, edges: true}
