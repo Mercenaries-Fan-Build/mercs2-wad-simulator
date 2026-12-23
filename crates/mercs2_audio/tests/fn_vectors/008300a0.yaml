@@ -1,0 +1,31 @@
+name: one step of a slot, 0x8300A0 (FUN_008300a0, categories::CategoryTable::step_slot)
+function: 0x008300A0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Registers: eax = the slot. Stack: [esp+4] = dt (f32); `ret 4`. Caller: 0x82FA40. Nothing is called. SSE only.
+# Globals read (the image's own bytes): 0xB9B664 = 1.0, 0xBEAB80 = the abs mask 0x7FFFFFFF, 0xB929D8 = 0.001.
+# Slot: +0 linked record, +4 / +8 saved volume / pitch, +0xC state, +0x10 kind, +0x18 start, +0x1C target, +0x20 length, +0x24 elapsed.
+# Branches (cases that reach each): state 2 and 3 (nothing): cases 0, 1. state 0 below the target (held at it, arrives): case 2; above 1:
+#   case 3; between: case 4 (volume), 5 (pitch); within 0.001 without reaching: case 6. state 1 below 0: case 7; above the saved value
+#   (held at it, freed when it is the target): case 8; between: case 9 (volume), 10 (pitch). Length 0 at elapsed 0: case 11 (NaN).
+# Control word 0x027F (INFERRED main thread; unused by SSE).
+args:
+  - {name: slot, kind: inout, size: 0x2C, reg: eax, fields: [{name: link, offset: 0, kind: ptr, to: recs, at: 0x10}, {name: sv, offset: 4, kind: f32, min: -1, max: 2}, {name: sp, offset: 8, kind: f32, min: -1, max: 2}, {name: state, offset: 0xC, kind: int, min: 0, max: 3, edges: bounded}, {name: kind, offset: 0x10, kind: int, min: 0, max: 1, edges: bounded}, {name: refs, offset: 0x14, kind: int, min: -2, max: 3}, {name: start, offset: 0x18, kind: f32, min: -1, max: 2}, {name: target, offset: 0x1C, kind: f32, min: -1, max: 2}, {name: dur, offset: 0x20, kind: f32, min: 0, max: 4}, {name: elapsed, offset: 0x24, kind: f32, min: 0, max: 4}]}
+  - {name: dt, kind: f32, min: 0, max: 0.5}
+  - {name: recs, kind: heap, size: 0x40}
+capture: ["out:slot", "out:recs"]
+cases:
+  - {slot: {state: 2}, dt: 0.1}
+  - {slot: {state: 3}, dt: 0.1}
+  - {slot: {state: 0, start: 1.0, target: 0.25, dur: 1.0, elapsed: 2.0}, dt: 0.1}
+  - {slot: {state: 0, start: 1.5, target: 0.25, dur: 4.0, elapsed: 0.5}, dt: 0.1}
+  - {slot: {state: 0, kind: 0, start: 1.0, target: 0.25, dur: 1.0, elapsed: 0.5}, dt: 0.1}
+  - {slot: {state: 0, kind: 1, start: 1.0, target: 0.25, dur: 1.0, elapsed: 0.5}, dt: 0.1}
+  - {slot: {state: 0, start: 1.0, target: 0.25, dur: 1.0, elapsed: 0.9995}, dt: 0.1}
+  - {slot: {state: 1, sv: 1.0, start: -0.5, target: 1.0, dur: 1.0, elapsed: 0.1}, dt: 0.1}
+  - {slot: {state: 1, sv: 1.0, start: 0.25, target: 1.0, dur: 1.0, elapsed: 3.0}, dt: 0.1}
+  - {slot: {state: 1, kind: 0, sv: 1.0, sp: 0.5, start: 0.25, target: 1.0, dur: 1.0, elapsed: 0.5}, dt: 0.1}
+  - {slot: {state: 1, kind: 1, sv: 1.0, sp: 0.5, start: 0.25, target: 0.5, dur: 1.0, elapsed: 0.5}, dt: 0.1}
+  - {slot: {state: 0, start: 1.0, target: 0.25, dur: 0.0, elapsed: 0.0}, dt: 0.1}
+generate: {seed: 83000, count: 300, edges: true}
