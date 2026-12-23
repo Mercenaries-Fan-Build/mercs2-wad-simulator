@@ -1,7 +1,7 @@
 name: "0x8F9BC0's routine at its plain twin 0x8F9C00: remove the null entries of the array at eax (data +0, count +4, capacity +8)"
 # 0x8F9BC0 (the tail the phantom's three broadcasts jump to) enters the SecuROM VM for a count above 0; 0x8F9C00, 0x40
-# further on with the same prologue and no caller, holds the routine in plain x86 (disassembly 0x8F9C00..0x8F9C3F), and is
-# what runs here. That the VM body is this routine is INFERRED: an earlier run of these cases entered at 0x8F9BC0 gave the
+# further on with the same prologue, holds the routine in plain x86 (disassembly 0x8F9C00..0x8F9C3F; its one call found is at
+# 0x8FA205, in the AABB set's split body), and is what runs here. That the VM body is this routine is INFERRED: an earlier run of these cases entered at 0x8F9BC0 gave the
 # same words on every row that returned.
 function: 0x008f9c00
 convention: stdcall
