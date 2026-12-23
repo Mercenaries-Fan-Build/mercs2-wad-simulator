@@ -3009,7 +3009,7 @@ mod fn_vectors_flash_toprim {
     }
 
     #[test]
-    fn fn_00762090_copies_a_primitive_and_calls_a_live_objects_value_of() {
+    fn fn_00762090_live_copies_a_primitive_and_calls_a_live_objects_value_of() {
         let v = vectors(include_str!("../tests/fn_vectors/00762090_live.vec"), 10);
         let (mut p, _) = player();
         // `MovieClip.prototype` and `Object.prototype` of the running game (the spec's addresses).
@@ -3043,7 +3043,7 @@ mod fn_vectors_flash_toprim {
     }
 
     #[test]
-    fn fn_00762090_takes_the_class_text_or_to_string_without_a_value_of() {
+    fn fn_00762090_fall_takes_the_class_text_or_to_string_without_a_value_of() {
         let v = vectors(include_str!("../tests/fn_vectors/00762090_fall.vec"), 11);
         let (mut p, _) = player();
         let (mut compared, mut skipped) = (0, 0);
@@ -3086,7 +3086,7 @@ mod fn_vectors_flash_toprim {
 
     /// `00761820_live.vec`: `==` on the rows that need the environment (strings, objects against primitives).
     #[test]
-    fn fn_00761820_strings_and_objects_with_the_live_environment() {
+    fn fn_00761820_live_strings_and_objects_with_the_live_environment() {
         let v = Vectors::parse(include_str!("../tests/fn_vectors/00761820_live.vec")).expect("vectors file parses");
         assert_eq!(v.header("function"), Some("0x00761820"));
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
@@ -3113,8 +3113,122 @@ mod fn_vectors_flash_toprim {
         }
     }
 
+    // OPEN 0x00762090: a character value whose clip (or text field) has been removed. The exe finds no object interface
+    // (`0x761370` answers NULL, `0x7620D6`), looks no `valueOf` up and answers the handle's path string (`0x762162`), so
+    // `removed < 1` and `removed > 1` are undefined, `removed + 1` is the path joined with "1", and Increment the same.
+    // The port's `primitive_of` reaches `Movie::child_of` through `get_member` and returns `Err("clip N is gone")`: the
+    // script stops.
+
+    /// Run the opcode `op` on `a` and `b` (`b` absent for a one-operand opcode) held in two clip variables, and hand
+    /// back what it pushed.
+    fn operate(p: &mut Player, op: u8, a: Value, b: Option<Value>) -> Value {
+        fn push_name(code: &mut Vec<u8>, name: &str) {
+            code.push(0x96);
+            code.extend((name.len() as u16 + 2).to_le_bytes());
+            code.push(0);
+            code.extend(name.as_bytes());
+            code.push(0);
+        }
+        let root = p.movie.root;
+        let mut code = Vec::new();
+        push_name(&mut code, "r");
+        push_name(&mut code, "a");
+        code.push(0x1C);
+        p.vars(root).set("a", a);
+        if let Some(b) = b {
+            p.vars(root).set("b", b);
+            push_name(&mut code, "b");
+            code.push(0x1C);
+        }
+        code.extend([op, 0x1D]);
+        p.run_action(root, Rc::new(code)).expect("the opcode runs");
+        p.vars(root).get("r").expect("the result is stored")
+    }
+
+    /// A value of the specs' 16-byte blocks; `object_proto` stands for the exe's `Object.prototype`.
+    fn value_of_block(block: &[u8], object_proto: &Obj) -> Value {
+        match block[0] {
+            0 => Value::Undefined,
+            1 => Value::Null,
+            2 => Value::Bool(block[4] != 0),
+            3 => Value::Number(f64::from_bits(u64::from_le_bytes(block[8..16].try_into().expect("a double")))),
+            4 => Value::Str(text_of(word(block, 4)).into()),
+            5 => {
+                assert_eq!(word(block, 4), 0x1EC3_E2C0, "the only live object of these specs");
+                Value::Object(object_proto.clone())
+            }
+            other => panic!("type {other}"),
+        }
+    }
+
+    /// The typed add `0x761640` through Add2 `0x47`, and through Increment `0x50` on the rows that add 1. Four rows
+    /// leave the emulator (they allocate with `VirtualAlloc`, which it does not model) and are not compared. A joined
+    /// string is a new node of the exe's table, so its text is taken from the two inputs.
     #[test]
-    fn fn_00762090_gives_a_character_its_path() {
+    fn fn_00761640_live_add_and_increment_run_as_opcodes() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/00761640_live.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00761640"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert_eq!(v.cases.len(), 11, "the rows of the spec");
+        let (mut p, _) = player();
+        let object_proto = p.object_proto.clone();
+        let (mut compared, mut increments) = (0, 0);
+        for c in v.cases.iter().filter(|c| c.end == End::Returned) {
+            // Inputs in the spec's order: heap, strings, locale, a, pa, env, b.
+            let (a, b) = (value_of_block(&c.inputs[3], &object_proto), value_of_block(&c.inputs[6], &object_proto));
+            let exe = c.outputs[0].as_slice();
+            let mut answers = vec![operate(&mut p, 0x47, a.clone(), Some(b.clone()))];
+            if matches!(b, Value::Number(n) if n == 1.0) {
+                answers.push(operate(&mut p, 0x50, a.clone(), None));
+                increments += 1;
+            }
+            for port in answers {
+                match (exe[0], port) {
+                    (3, Value::Number(n)) => {
+                        let want = f64::from_bits(u64::from_le_bytes(exe[8..16].try_into().expect("a double")));
+                        // The exe's default NaN and the port's differ in the sign bit.
+                        assert!(n.to_bits() == want.to_bits() || (n.is_nan() && want.is_nan()), "case {}: {n} {want}", c.index);
+                    }
+                    (4, Value::Str(s)) => {
+                        let want = format!("{}{}", p.to_text(&a).expect("left"), p.to_text(&b).expect("right"));
+                        assert_eq!(&*s, want, "case {}", c.index);
+                    }
+                    (kind, port) => panic!("case {}: the exe answers type {kind}, the port {port:?}", c.index),
+                }
+            }
+            compared += 1;
+        }
+        assert_eq!((compared, increments), (7, 5));
+    }
+
+    /// The compare `0x761B60` through Less2 `0x48` (flag -1) and Greater `0x67` (flag 1). The two rows with an object
+    /// leave the emulator (`VirtualAlloc`) and are not compared.
+    #[test]
+    fn fn_00761b60_live_less_and_greater_run_as_opcodes() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/00761b60_live.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00761b60"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert_eq!(v.cases.len(), 18, "the rows of the spec");
+        let (mut p, _) = player();
+        let object_proto = p.object_proto.clone();
+        let mut compared = 0;
+        for c in v.cases.iter().filter(|c| c.end == End::Returned) {
+            // Inputs in the spec's order: heap, strings, locale, left, right, flag, env, result.
+            let (left, right) = (value_of_block(&c.inputs[3], &object_proto), value_of_block(&c.inputs[4], &object_proto));
+            let op = if word(&c.inputs[5], 0) == 1 { 0x67 } else { 0x48 };
+            let exe = c.outputs[0].as_slice();
+            match (exe[0], operate(&mut p, op, left, Some(right))) {
+                (0, Value::Undefined) => {}
+                (2, Value::Bool(b)) => assert_eq!(b, exe[4] != 0, "case {}", c.index),
+                (kind, port) => panic!("case {}: the exe answers type {kind}, the port {port:?}", c.index),
+            }
+            compared += 1;
+        }
+        assert_eq!(compared, 16);
+    }
+
+    #[test]
+    fn fn_00762090_chr_gives_a_character_its_path() {
         let v = vectors(include_str!("../tests/fn_vectors/00762090_chr.vec"), 3);
         for c in v.cases.iter() {
             // Inputs in the spec's order: heap, vt, chr, handle, v, pv, result, env.
