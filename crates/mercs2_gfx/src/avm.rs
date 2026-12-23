@@ -1359,6 +1359,14 @@ impl Player {
                 _ => Ok(false),
             },
             Value::Clip(_) | Value::Field(..) => match (self.character_path(a)?, self.character_path(b)?) {
+                // The exe names every instance (`instance<N>`, `0x7C66F0`), so no two share a path. This player leaves
+                // an unnamed one nameless: such a path is equal only to itself, the same clip or field.
+                (Some(x), Some(y)) if x.split('.').any(str::is_empty) => Ok(x == y
+                    && match (a, b) {
+                        (Value::Clip(one), Value::Clip(other)) => one == other,
+                        (Value::Field(one, at), Value::Field(other, there)) => one == other && at == there,
+                        _ => false,
+                    }),
                 (Some(x), Some(y)) => Ok(x == y),
                 _ => Ok(false),
             },
@@ -1370,7 +1378,7 @@ impl Player {
     /// (`object_is_left` keeps the exe's order: the object is `this` when it is the left operand).
     fn equals_primitive_of(&mut self, other: &Value, object: &Value, object_is_left: bool) -> Result<bool, String> {
         let primitive = self.primitive_of(object)?;
-        if !matches!(primitive,Value::Null | Value::Bool(_) | Value::Number(_) | Value::Str(_)) {
+        if !matches!(primitive, Value::Null | Value::Bool(_) | Value::Number(_) | Value::Str(_)) {
             return Ok(false);
         }
         if object_is_left {
@@ -3259,7 +3267,43 @@ mod fn_vectors_flash_toprim {
         p.movie.remove(root, depth).expect("remove");
         assert!(matches!(p.primitive_of(&field), Ok(Value::Str(s)) if &*s == "_level0.t"));
         assert_eq!(&*p.to_text(&field).expect("to string"), "_level0.t");
-        assert!(p.equals(&field, &Value::Str("_level0.t".into())).is_ok());
+        let path = Value::Str("_level0.t".into());
+        assert!(!p.equals(&field, &path).expect("a character on the left"));
+        assert!(p.equals(&path, &field).expect("a string on the left"));
+    }
+
+    /// Two instances without a name are two characters, on stage and off it.
+    #[test]
+    fn unnamed_siblings_are_not_equal() {
+        let (mut p, clip) = player();
+        let one = Value::Clip(p.movie.empty_child(clip, "", 1).expect("a clip in b"));
+        let two = Value::Clip(p.movie.empty_child(clip, "", 2).expect("another"));
+        for removed in [false, true] {
+            if removed {
+                p.movie.remove(clip, 1).expect("remove");
+                p.movie.remove(clip, 2).expect("remove");
+            }
+            assert!(!p.equals(&one, &two).expect("equals"), "removed {removed}");
+            assert!(p.equals(&one, &one.clone()).expect("equals"), "removed {removed}");
+        }
+    }
+
+    /// `00762090_gone.vec`: a handle whose character pointer is null and whose path names nothing answers that path,
+    /// and no member is asked for.
+    #[test]
+    fn fn_00762090_gone_gives_a_removed_character_its_path() {
+        let v = vectors(include_str!("../tests/fn_vectors/00762090_gone.vec"), 2);
+        for c in v.cases.iter() {
+            // Inputs in the spec's order: heap, strings, handle, v, pv, result, env.
+            let path = word(&c.inputs[2], 0xC);
+            assert_eq!((c.outputs[0][0], word(&c.outputs[0], 4)), (4, path), "case {}: the handle's path", c.index);
+            assert_eq!(word(&c.outputs[1], 0), 0, "case {}: no member asked for", c.index);
+            let (mut p, clip) = player();
+            let (depth, _) = p.movie.find_child(p.movie.root, "b").expect("find").expect("the clip is placed");
+            p.movie.remove(p.movie.root, depth).expect("remove");
+            let answer = p.primitive_of(&Value::Clip(clip)).expect("to primitive");
+            assert!(matches!(&answer, Value::Str(s) if &**s == "_level0.b"), "case {}: {answer:?}", c.index);
+        }
     }
 
     /// Run the opcode `op` on `a` and `b` (`b` absent for a one-operand opcode) held in two clip variables, and hand
