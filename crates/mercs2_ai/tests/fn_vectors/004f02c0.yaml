@@ -1,0 +1,78 @@
+# 0x4F02C0 Chatter::poll_lock (post.rs). One stack word, the manager (ret 4); xmm2 = dt. Reads byte +0xF245; the ages
+# [0x198D8D8] and [0x198D8DC]; byte +0x63 of [0x1175CDC]; asks the script module 0x44568127 (0x874150, one stack word
+# popped; its byte +0x44 & 0xF == 5) and calls "IsLocked" (0x5A0CC0: eax = module, ecx = name, four stack words, ret
+# 0x10) on the Lua state [[0x1175F30]+0x18] (top +8, base +0xC); the result's value and type are the two words at the
+# base. Writes +0xF245, +0xF248 and the ages; calls 0x4F0490 (stack: the manager).
+# 0x874150 answers the case's word; 0x59DD70 and 0x59F680 (the state's scope) return at once; 0x5A0CC0 and 0x4F0490 are
+# recording stubs.
+name: fn_004f02c0
+function: 0x004f02c0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+poke:
+  - {address: 0x00874150, bytes: "A100907C01C20400"}
+  - {address: 0x0059DD70, bytes: "C3"}
+  - {address: 0x0059F680, bytes: "C3"}
+  - {address: 0x01175CDC, bytes: "00937C01"}
+  - {address: 0x01175F30, bytes: "00927C01"}
+  - {address: 0x017C9218, bytes: "40927C01"}
+stubs:
+  - {name: ask, convention: stdcall, args: [{name: module, reg: eax}, {name: function, reg: ecx, bytes: 9}, {name: a}, {name: b}, {name: c}, {name: d}], returns: 0, at: 0x005A0CC0}
+  - {name: missions, convention: stdcall, args: [{name: mgr}], returns: 0, at: 0x004F0490}
+args:
+  - {name: mgr, kind: int, min: 0x014BAF08, max: 0x014BAF08, default: 0x014BAF08, edges: none}
+  - {name: dt, kind: f32, reg: xmm2, min: -1, max: 2, default: 0.25}
+  - name: poll
+    kind: global
+    address: 0x014CA14C
+    size: 8
+    fields:
+      - {name: unlocked, offset: 1, kind: u8, min: 0, max: 1, default: 1, edges: bounded}
+      - {name: quiet, offset: 4, kind: f32, min: 0, max: 9, default: 8.0, edges: none}
+  - name: ages
+    kind: global
+    address: 0x0198D8D8
+    size: 8
+    fields:
+      - {name: ask, offset: 0, kind: f32, min: -1, max: 2, default: 0.0, edges: none}
+      - {name: poll, offset: 4, kind: f32, min: 0, max: 5, default: 0.0, edges: none}
+  - {name: game, kind: global, address: 0x017C9300, size: 0x64, fields: [{name: run, offset: 0x63, kind: u8, min: 0, max: 1, default: 1, edges: none}]}
+  - {name: asset_ptr, kind: global, address: 0x017C9000, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x017C9400, max: 0x017C9400, default: 0x017C9400, edges: none}]}
+  - {name: asset, kind: global, address: 0x017C9400, size: 0x48, fields: [{name: state, offset: 0x44, kind: u8, min: 4, max: 5, default: 5, edges: none}]}
+  - name: state
+    kind: global
+    address: 0x017C9248
+    size: 8
+    fields:
+      - {name: top, offset: 0, kind: int, min: 0x017C9100, max: 0x017C9108, default: 0x017C9108, edges: none}
+      - {name: base, offset: 4, kind: int, min: 0x017C9100, max: 0x017C9100, default: 0x017C9100, edges: none}
+  - name: result
+    kind: global
+    address: 0x017C9100
+    size: 8
+    fields:
+      - {name: value, offset: 0, kind: int, min: 0, max: 1, default: 1, edges: none}
+      - {name: type, offset: 4, kind: int, min: 0, max: 3, default: 1, edges: none}
+capture: [calls, "mem:0x014CA14D:1", "mem:0x014CA150:4", "mem:0x0198D8D8:8"]
+cases:
+  - {}
+  - {poll: {unlocked: 0}}
+  - {poll: {unlocked: 0}, result: {value: 0}}
+  - {poll: {unlocked: 0}, result: {type: 0}}
+  - {poll: {unlocked: 0}, result: {type: 3}}
+  - {poll: {unlocked: 0}, state: {top: 0x017C9100}}
+  - {poll: {unlocked: 0}, game: {run: 0}}
+  - {poll: {unlocked: 0}, asset_ptr: {p: 0}}
+  - {poll: {unlocked: 0}, asset: {state: 4}}
+  - {dt: 0.25, ages: {ask: 0.0, poll: 3.0}}
+  - {dt: 0.25, ages: {ask: 0.75, poll: 3.0}}
+  - {dt: 0.25, ages: {ask: 0.0, poll: 2.75}}
+  - {ages: {ask: "nan"}}
+  - {ages: {ask: 0.0, poll: "nan"}}
+  - {ages: {ask: 1.0}}
+  - {ages: {ask: 2.0}}
+  - {dt: 1.0, poll: {quiet: 3.0}}
+  - {poll: {unlocked: 0, quiet: 2.0}, dt: -1.0}
+generate: {seed: 179, count: 180, edges: false}
