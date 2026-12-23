@@ -1032,6 +1032,23 @@ impl CharacterController {
     }
 }
 
+/// What [`push_on_massed_body`] reads of the character, its contact and the step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PushContact {
+    /// The proxy's velocity (`+0x10`, through `0x94DBC0`).
+    pub character_velocity: Vec4,
+    /// The proxy's mass (`+0x70`).
+    pub character_mass: f32,
+    /// The record's position.
+    pub position: Vec4,
+    /// The record's normal.
+    pub normal: Vec4,
+    /// The world's gravity (`[body + 8] + 0x10`).
+    pub gravity: [f32; 3],
+    /// `[0x1175A90]`.
+    pub dt: f32,
+}
+
 /// `0x427670` (`eax` = the body, `ecx` = the contact's record; `[esp+4]` = the actor, `+8` = the impulse out,
 /// `+0xC` = the position out; `ret 0xC`): the push of a character on a body with a mass of its own, `Some`
 /// with the impulse at the contact's position when its part along the normal is over 0.0001.
@@ -1043,22 +1060,16 @@ impl CharacterController {
 /// (`(g dt) . n`, less the closing speed where that is negative) is added where below `-1.19e-7`.
 /// `dt` is `[0x1175A90]`; a `dt` of 0 gives nothing.
 pub fn push_on_massed_body(
-    character_velocity: Vec4,
-    character_mass: f32,
-    position: Vec4,
-    normal: Vec4,
+    contact: &PushContact,
     body: &Motion,
     inertia_inv_world: impl FnOnce() -> [[f32; 4]; 3],
     body_mass: f32,
-    gravity: [f32; 3],
-    dt: f32,
 ) -> Option<[f32; 3]> {
+    let &PushContact { character_velocity: c, character_mass, position, normal: n, gravity, dt } = contact;
     if dt == 0.0 {
         return None;
     }
     let v = body.point_velocity(position);
-    let c = character_velocity;
-    let n = normal;
     let across = sse::add(sse::mul(sse::sub(v[2], c[2]), n[2]), sse::mul(sse::sub(v[1], c[1]), n[1]));
     let closing = sse::add(across, sse::mul(n[0], sse::sub(v[0], c[0])));
     let back = sse::sub(-0.0, closing);
