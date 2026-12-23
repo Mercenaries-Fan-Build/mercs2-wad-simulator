@@ -1,0 +1,83 @@
+# FUN_008B6E00, the instance getClosestPoints of agent2 #38 `hkpCapsuleCapsuleAgent` (vtable 0xB57724 slot +0x10), thiscall,
+# `ret 0x10`, ECX = this (not read), stack (cdBodyA, cdBodyB, input, collector). The port's item is
+# `capsule_capsule_closest_points` (capsule_agent.rs), the record's 0x8B7130: both take the capsules' vertices to the world
+# and call 0x923C70. The collector's slot +4 (addCdPoint, thiscall, `ret 4`) is the stub of 008b2380.yaml.
+function: 0x008B6E00
+name: fn_008b6e00
+convention: thiscall
+pops: 16
+fpu_cw: 0x027F
+libraries: [msvcr80.dll]
+poke:
+  - {address: 0x00DFE754, bytes: "16000000"}
+  - {address: 0x00DFE800, bytes: "8B4424048B10891510E9DF008B5004891514E9DF008B5008891518E9DF008B500C89151CE9DF008B5010891520E9DF008B5014891524E9DF008B5018891528E9DF008B501C89152CE9DF00FF0508E9DF00C20400"}
+imports: auto
+thread:
+  tls_slots: {22: 0x0E000100, 15: fls_get_value}
+  fls: {6: block}
+args:
+  - {name: trace, kind: heap, size: 0x20, fields: [
+      {name: cursor, offset: 4, kind: int, edges: none, min: 0, max: 0, default: 0},
+      {name: end, offset: 0xC, kind: int, edges: none, min: 0, max: 0, default: 0}]}
+  - {name: shape_a, kind: heap, size: 0x40, fields: [
+      {name: ra, offset: 0x10, kind: f32, min: 0, max: 2, default: 0.5},
+      {name: a0x, offset: 0x20, kind: f32, min: -4, max: 4, default: -1.0},
+      {name: a0y, offset: 0x24, kind: f32, min: -4, max: 4, default: 0.0},
+      {name: a0z, offset: 0x28, kind: f32, min: -4, max: 4, default: 0.0},
+      {name: a1x, offset: 0x30, kind: f32, min: -4, max: 4, default: 1.0},
+      {name: a1y, offset: 0x34, kind: f32, min: -4, max: 4, default: 0.0},
+      {name: a1z, offset: 0x38, kind: f32, min: -4, max: 4, default: 0.0}]}
+  - {name: shape_b, kind: heap, size: 0x40, fields: [
+      {name: rb, offset: 0x10, kind: f32, min: 0, max: 2, default: 0.5},
+      {name: b0x, offset: 0x20, kind: f32, min: -4, max: 4, default: -1.0},
+      {name: b0y, offset: 0x24, kind: f32, min: -4, max: 4, default: 0.0},
+      {name: b0z, offset: 0x28, kind: f32, min: -4, max: 4, default: 0.0},
+      {name: b1x, offset: 0x30, kind: f32, min: -4, max: 4, default: 1.0},
+      {name: b1y, offset: 0x34, kind: f32, min: -4, max: 4, default: 0.0},
+      {name: b1z, offset: 0x38, kind: f32, min: -4, max: 4, default: 0.0}]}
+  - {name: tf_a, kind: heap, size: 0x40, fields: [
+      {name: m0, offset: 0x00, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: m5, offset: 0x14, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: m10, offset: 0x28, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: ax, offset: 0x30, kind: f32, min: -4, max: 4, default: 0.0},
+      {name: ay, offset: 0x34, kind: f32, min: -4, max: 4, default: 0.8},
+      {name: az, offset: 0x38, kind: f32, min: -4, max: 4, default: 0.0},
+      {name: aw, offset: 0x3C, kind: f32, min: -4, max: 4, default: 1.0}]}
+  - {name: tf_b, kind: heap, size: 0x40, fields: [
+      {name: m0, offset: 0x00, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: m1, offset: 0x04, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: m2, offset: 0x08, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: m4, offset: 0x10, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: m5, offset: 0x14, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: m6, offset: 0x18, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: m8, offset: 0x20, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: m9, offset: 0x24, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: m10, offset: 0x28, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: bx, offset: 0x30, kind: f32, min: -4, max: 4, default: 0.0},
+      {name: by, offset: 0x34, kind: f32, min: -4, max: 4, default: 0.0},
+      {name: bz, offset: 0x38, kind: f32, min: -4, max: 4, default: 0.0},
+      {name: bw, offset: 0x3C, kind: f32, min: -4, max: 4, default: 1.0}]}
+  - {name: vt, kind: heap, size: 0x10, fields: [
+      {name: slot4, offset: 4, kind: int, edges: none, min: 0x00DFE800, max: 0x00DFE800, default: 0x00DFE800}]}
+  - {name: sink, kind: global, address: 0x00DFE900, size: 0x30}
+  - {name: self, kind: this, size: 0x10}
+  - {name: cd_a, kind: in, size: 0x10, fields: [
+      {name: shape, offset: 0, kind: ptr, to: shape_a},
+      {name: tf, offset: 8, kind: ptr, to: tf_a}]}
+  - {name: cd_b, kind: in, size: 0x10, fields: [
+      {name: shape, offset: 0, kind: ptr, to: shape_b},
+      {name: tf, offset: 8, kind: ptr, to: tf_b}]}
+  - {name: input, kind: in, size: 0x10, fields: [
+      {name: tol, offset: 4, kind: f32, min: -1, max: 2, default: 0.1}]}
+  - {name: collector, kind: in, size: 0x10, fields: [
+      {name: vtable, offset: 0, kind: ptr, to: vt}]}
+capture: ["mem:0x00DFE900:48"]
+cases:
+  # 0: parallel capsules in range. 1: far. 2: crossed. 3: end to end. 4: a NaN. 5: the axes meeting.
+  - {}
+  - {tf_a: {ay: 5.0}}
+  - {shape_a: {a0x: 0.0, a1x: 0.0, a0z: -1.0, a1z: 1.0}}
+  - {tf_a: {ax: 2.5, ay: 0.0}}
+  - {tf_a: {ay: "nan"}}
+  - {shape_a: {a0x: 0.0, a1x: 0.0, a0z: -1.0, a1z: 1.0}, tf_a: {ay: 0.0}}
+generate: {seed: 38, count: 200, edges: true}
