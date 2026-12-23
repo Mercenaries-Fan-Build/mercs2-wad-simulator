@@ -1,0 +1,57 @@
+# 0x40BD70: the push puts its wind sphere in the table (`explosion.rs add_wind`). Pass-2 spec by hand from the disassembly.
+# esi = the push; no prologue pushes; `add esp, 0x1C; ret`.
+# Reads: [esi+0x234] (the handle; anything but -1 returns at 0x40BD7C), [esi+8] (age), [esi+0x23C] (length), [esi+0x21C..0x224]
+# (centre), [esi+0x228] (radius), constants [0xB9B664] = 1.0, [0xBA8990] = 3.0, [0xB977F8] = 1e-4; [0xE7ADFC] -> A,
+# [A+0x104] -> B, [B+0x178] -> the table.
+# Writes: [esi+0x234] = the handle 0x4B0C10 answers (0x40BE58).
+# Calls: 0x4B0C10 (eax = the entry on the stack: place, strength +0xC, radius +0x10, handle -1 at +0x14, flag byte 0 at +0x18;
+# the stack = table, flag 0; `ret 8`; stub: the port has no table), only when the strength is above 1e-4.
+# Branches: handle not -1; x < 0; 0 <= x <= 1; x > 1 (negative age); NaN x (no add); strength on either side of 1e-4.
+function: 0x0040BD70
+name: fn_0040bd70
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+stubs:
+  - {name: add, at: 0x004B0C10, convention: stdcall, args: [{name: entry, reg: eax, bytes: 28}, {name: table}, {name: flag}], returns: 0x00000B07}
+args:
+  - name: self
+    kind: inout
+    reg: esi
+    size: 0x240
+    edges: none
+    fields:
+      - {name: age, offset: 0x08, kind: f32, min: -2, max: 6}
+      - {name: x, offset: 0x21C, kind: f32, min: -3900, max: 3900}
+      - {name: y, offset: 0x220, kind: f32, min: -103, max: 393}
+      - {name: z, offset: 0x224, kind: f32, min: -3900, max: 3900}
+      - {name: radius, offset: 0x228, kind: f32, min: 0, max: 60}
+      - {name: handle, offset: 0x234, kind: int, min: -1, max: 1}
+      - {name: length, offset: 0x23C, kind: f32, min: 0.1, max: 5}
+  - {name: root, kind: global, address: 0x00E7ADFC, size: 4, fields: [{name: a, offset: 0, kind: ptr, to: mgr}]}
+  - {name: mgr, kind: heap, size: 0x200, fields: [{name: b, offset: 0x104, kind: ptr, to: ctx}]}
+  - {name: ctx, kind: heap, size: 0x200, fields: [{name: table, offset: 0x178, kind: ptr, to: spheres}]}
+  - {name: spheres, kind: heap, size: 0x200}
+capture: [calls, "out:self"]
+cases:
+  # the constructor's state: age 0, length 2: strength 3
+  - {self: {age: 0.0, handle: -1, length: 2.0, x: 1.5, y: -2.0, z: 3.25, radius: 15.0}}
+  # already has a handle: nothing
+  - {self: {age: 0.0, handle: 0, length: 2.0, radius: 15.0}}
+  - {self: {age: 0.0, handle: -2, length: 2.0, radius: 15.0}}
+  # half: strength 0.75
+  - {self: {age: 1.0, handle: -1, length: 2.0, radius: 8.0}}
+  # age = length and past it: strength 0, none added
+  - {self: {age: 2.0, handle: -1, length: 2.0}}
+  - {self: {age: 5.0, handle: -1, length: 2.0}}
+  # negative age: x held to 1
+  - {self: {age: -1.0, handle: -1, length: 2.0}}
+  # NaN x (age 0, length 0; a NaN age): none added
+  - {self: {age: 0.0, handle: -1, length: 0.0}}
+  - {self: {age: "nan", handle: -1, length: 1.0}}
+  # length 0, age > 0: x = -inf, none
+  - {self: {age: 1.0, handle: -1, length: 0.0}}
+  # on either side of the 1e-4 threshold
+  - {self: {age: 0.995, handle: -1, length: 1.0}}
+  - {self: {age: 0.9942, handle: -1, length: 1.0}}
+generate: {seed: 14, count: 120, edges: false}
