@@ -577,8 +577,7 @@ mod retail {
 
     /// `_global_gateentrance`: two kind-4 records on a frame body that has a shape. `_pmcoutpost_gate`
     /// (`0x6307D65B`) and the PMC HQ doors (`0xFA91F7B7`, `0x7A4CEDB3`) hold their joints on a fixed body with no
-    /// shape, which the port's world cannot hold, so they get no joint here. `0x4594D8DA` holds its joints on a
-    /// shaped body and gets both here; its first link has no shape, which the engine refuses the whole unit for.
+    /// shape. `0x4594D8DA` holds its joints on a shaped body; its first link has no shape.
     const GATE: u32 = 0xFA82_1B70;
 
     fn model(hash: u32) -> ModelPhysics {
@@ -617,11 +616,10 @@ mod retail {
             let mut bodies = Vec::new();
             for b in built {
                 let node = b.node;
-                if let Some(w) = b.into_world_body().unwrap_or_else(|e| panic!("{e}")) {
-                    let body = self.world.create_entity(w.body, w.shape, w.collision_filter_info, w.quality_type);
-                    self.world.add_entity(body, ACTIVATE, &mut NoListener);
-                    bodies.push(InstanceBody { node, body });
-                }
+                let w = b.into_world_body().unwrap_or_else(|e| panic!("{e}"));
+                let body = self.world.create_entity(w.body, w.shape, w.collision_filter_info, w.quality_type);
+                self.world.add_entity(body, ACTIVATE, &mut NoListener);
+                bodies.push(InstanceBody { node, body });
             }
             self.gates.make_prop_joints(&mut self.world, &self.model, &args, &bodies, &mut NoListener).unwrap_or_else(|e| panic!("{e}"));
             self.gates.create_rows(&mut self.world, entity, true, &self.model, &bodies);
