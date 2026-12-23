@@ -1,5 +1,7 @@
 //! The fixed-size template component records the executable's native readers `FUN_00639120` …
-//! `FUN_0063A850` load, one reader per component class.
+//! `FUN_0063A850` and `FUN_0063CBE0` … `FUN_0063D2A0` load, one reader per component class.
+//! `ConstraintLink`'s reader `FUN_0063CCD0`, among the second run, is
+//! [`crate::seat_link::constraint_link_add`].
 //!
 //! `FUN_0064EE60` registers each class with three tables: its native reader (table `0x017C0B58`),
 //! the `info` version the reader belongs to (table `0x017C0B80`) and a by-name converter that reads
@@ -17,8 +19,11 @@
 //!   `hash` is the record dword at [`Store::Table::hash_at`] and `second` is the reader's third
 //!   argument for the two classes that take one (`SquadUnitLink`, `EquipmentLink`), else 0.
 //!
-//! A class's group is read by this reader only when its `info` version is the registered one; the
-//! worldentity group's records are the bytes the reader stores ([`group_records`]).
+//! A class's group is read by this reader only when its `info` version is the registered one. The
+//! records of a worldentity group that is not keyed are the bytes the reader stores
+//! ([`group_records`]). In a keyed group (`info` flags bit 0, `EquipmentLink`'s) each payload is one
+//! dword, which `FUN_00654940` reads itself and passes to the reader as `second` (`0x654DB9` …
+//! `0x654DD6`), followed by the bytes the reader stores.
 
 use crate::car_physics::native_records;
 use crate::worldentity::WorldEntity;
@@ -115,8 +120,8 @@ impl Reader {
     }
 }
 
-/// The readers `FUN_0064EE60` registers for the classes `FUN_00639120` … `FUN_0063A850` read, by
-/// address.
+/// The readers `FUN_0064EE60` registers for the classes `FUN_00639120` … `FUN_0063A850` and
+/// `FUN_0063CBE0` … `FUN_0063D2A0` (but `FUN_0063CCD0`) read, by address.
 pub const READERS: &[Reader] = &[
     Reader { va: 0x00639120, class: "_HelicopterPhysicsAi", version: 0x55, bytes: 0x54, converter: 0x0065A120, store: Store::Pool { container: 0x017BC380 } },
     Reader { va: 0x00639190, class: "_JetPhysics", version: 0x51, bytes: 0x4, converter: 0x00659DF0, store: Store::Pool { container: 0x017BC3D0 } },
@@ -173,6 +178,23 @@ pub const READERS: &[Reader] = &[
     Reader { va: 0x0063A7A0, class: "ControllerLW", version: 0x4F, bytes: 0x4, converter: 0x0065F260, store: Store::Pool { container: 0x017BD0A0 } },
     Reader { va: 0x0063A810, class: "ControllerTurret", version: 0x50, bytes: 0x8, converter: 0x0065EFB0, store: Store::Table { container: 0x00DF7D08, hash_at: 0, second: false } },
     Reader { va: 0x0063A850, class: "ControllerWeapon", version: 0x52, bytes: 0xC, converter: 0x0065F150, store: Store::Table { container: 0x00DF7D88, hash_at: 0, second: false } },
+    Reader { va: 0x0063CBE0, class: "Sticky", version: 0x50, bytes: 0x4, converter: 0x00663390, store: Store::Pool { container: 0x017BE5E0 } },
+    Reader { va: 0x0063CC50, class: "OSMParameter", version: 0x4F, bytes: 0x8, converter: 0x00663420, store: Store::Table { container: 0x00DF8B10, hash_at: 0, second: false } },
+    Reader { va: 0x0063CC90, class: "OSMStateParameter", version: 0x4F, bytes: 0x8, converter: 0x006634A0, store: Store::Table { container: 0x00DF8B90, hash_at: 0, second: false } },
+    Reader { va: 0x0063CD20, class: "DamageChunks", version: 0x53, bytes: 0x28, converter: 0x00663520, store: Store::Table { container: 0x00DF8C90, hash_at: 0, second: false } },
+    Reader { va: 0x0063CD60, class: "HomingWeapon", version: 0x51, bytes: 0x18, converter: 0x0065D930, store: Store::Pool { container: 0x017BE630 } },
+    Reader { va: 0x0063CDD0, class: "HomingProjectile", version: 0x4F, bytes: 0xC, converter: 0x0065DA40, store: Store::Pool { container: 0x017BE680 } },
+    Reader { va: 0x0063CE40, class: "HomingTarget", version: 0x50, bytes: 0x10, converter: 0x0065DB10, store: Store::Pool { container: 0x017BE6D0 } },
+    Reader { va: 0x0063CEB0, class: "BuildingCollapseAnim", version: 0x50, bytes: 0x18, converter: 0x00663630, store: Store::Table { container: 0x00DF8D10, hash_at: 0, second: false } },
+    Reader { va: 0x0063CEF0, class: "ModelMixerProfile", version: 0x4F, bytes: 0x4, converter: 0x00663700, store: Store::Pool { container: 0x017BE720 } },
+    Reader { va: 0x0063CF60, class: "Carryable", version: 0x4F, bytes: 0x4, converter: 0x00663810, store: Store::Pool { container: 0x017BE770 } },
+    Reader { va: 0x0063CFD0, class: "MaterialEmitter", version: 0x4F, bytes: 0x8, converter: 0x00663790, store: Store::Table { container: 0x00DF8D90, hash_at: 0, second: false } },
+    Reader { va: 0x0063D010, class: "AtmosphereBase", version: 0x61, bytes: 0x2E4, converter: 0x00663890, store: Store::Table { container: 0x00DF8E10, hash_at: 0, second: false } },
+    Reader { va: 0x0063D140, class: "DisableMaterialEffect", version: 0x4F, bytes: 0x14, converter: 0x00664B00, store: Store::Table { container: 0x00DF8E90, hash_at: 0, second: false } },
+    Reader { va: 0x0063D180, class: "DisableDamageEffect", version: 0x4F, bytes: 0x14, converter: 0x00664BD0, store: Store::Table { container: 0x00DF8F10, hash_at: 0, second: false } },
+    Reader { va: 0x0063D1C0, class: "GrappleParameters", version: 0x2, bytes: 0x1C, converter: 0x00664CA0, store: Store::Pool { container: 0x017BE860 } },
+    Reader { va: 0x0063D230, class: "Ribbon", version: 0x52, bytes: 0x2C, converter: 0x00664DD0, store: Store::Pool { container: 0x017BE8B0 } },
+    Reader { va: 0x0063D2A0, class: "SpeedLimit", version: 0x4F, bytes: 0xC, converter: 0x00664F30, store: Store::Pool { container: 0x017BE900 } },
 ];
 
 /// The reader at `va`.
@@ -183,9 +205,11 @@ pub fn reader_at(va: u32) -> Option<&'static Reader> {
 /// One worldentity record: the template keys it serves and the bytes the reader stores.
 pub type KeyedRecord<'a> = (&'a [u32], &'a [u8]);
 
-/// The records of `reader`'s class the worldentity carries, each with the template keys it serves:
-/// the bytes the reader stores. A group whose `info` version is not the reader's is an error
-/// naming the converter that would read it instead, which is not ported.
+/// The records of `reader`'s class in the worldentity's groups that are not keyed, each with the
+/// template keys it serves: the bytes the reader stores. A group whose `info` version is not the
+/// reader's is an error naming the converter that would read it instead, which is not ported. A
+/// keyed group is an error too: its payloads are one dword longer than the reader reads, and this
+/// function does not split that dword off as [`WorldEntity::link_adds`] does.
 pub fn group_records<'a>(we: &'a WorldEntity, reader: &Reader) -> Result<Vec<KeyedRecord<'a>>, String> {
     let mut out = Vec::new();
     for c in we.groups_of(reader.class) {
