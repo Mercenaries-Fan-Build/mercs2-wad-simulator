@@ -1,0 +1,24 @@
+# 0x840FB0: open. esi = the object, two stack words (version, flag), ret 8. Allocates 0x200 bytes (0x84AC20: eax = 0,
+# stack 0x200, 1), constructs them (0x840E00, edi = the block) and stores the result at +0x3C; calls 0x8445D0 (eax = it;
+# stack: version, flag); stores the object's address at its +0x28, copies its byte +8 to +8 and sets +0x1C = 1. The
+# stubbed calls leave the inner block 0x017D2000 as the case set it.
+function: 0x00840FB0
+name: fn_00840fb0
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+stubs:
+  - {name: alloc, convention: cdecl, at: 0x0084AC20, args: [{name: size}, {name: one}], returns: 0x017D2000}
+  - {name: ctor, convention: cdecl, at: 0x00840E00, args: [{name: at, reg: edi}], returns: 0x017D2000}
+  - {name: start, convention: stdcall, at: 0x008445D0, args: [{name: inner, reg: eax}, {name: version}, {name: flag}], returns: 0}
+args:
+  - {name: self, kind: int, reg: esi, edges: bounded, min: 0x017C8000, max: 0x017C8000, default: 0x017C8000}
+  - {name: version, kind: int, default: 0x11111111}
+  - {name: flag, kind: int, default: 1}
+  - {name: obj, kind: global, address: 0x017C8000, size: 0x40, fields: [{name: up, offset: 8, kind: u8, default: 9}, {name: phase, offset: 0x1C, kind: int, default: 9}]}
+  - {name: inner, kind: global, address: 0x017D2000, size: 0x40, fields: [{name: up, offset: 8, kind: u8, default: 1}]}
+  - {name: heap, kind: global, address: 0x0117640C, size: 4}
+capture: ["out:obj", "out:inner", calls]
+cases:
+  - {}
+  - {inner: {up: 0}, version: 0, flag: 0}
