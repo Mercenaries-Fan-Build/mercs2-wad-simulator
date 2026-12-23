@@ -12,14 +12,18 @@
 # (nothing in the image writes it that matters here: bytes bf800000 in the image).
 # Callee: 0x00401740 (x87 fsqrt of a float, st0). Writes: +0x18+view*4, +0x210..+0x23F, and when the fade differs from the
 # stored one (a NaN always differs): [+0x16] |= 1<<view and [+0x24+view*4] = fade. Returns nothing.
-# fpu_cw 0x027F: the draw path's caller 0x4A66F0 (per-view light list) is called from 0x472A50 on the main thread (INFERRED;
-# see the handover): the x87 work at 53 bits.
+# fpu_cw 0x007F: this runs on the worker thread only. It is slot +0x40 of vtable 0xBACA38 (spot: 0xBACA80), called at
+# 0x4A664C in 0x4A6590 (PgLightManager::UpVis), which is reached from 0x466D40 (at 0x466DEE, and through 0x4677D0 <-
+# 0x486FA0 <- 0x466D40); 0x466D40 <- 0x85A9E0 <- the handler 0x46A260 of job 0x5F2080D1, which 0x46A920 queues on 0xFF45E8,
+# the ring only the worker 0x876400 drains, whose control word is 0x007F (docs/reverse_engineer/havok_contact/n3/thread_fpu.md).
 # Cases: f10=0 -> not-clamp branch (fade >= 1 gives 1, below gives 0; NaN gives 1); f10=128 -> clamp branch (fade < 0 gives 0,
-# fade > 1 gives 1, between passes, NaN passes); f1b4 = 0 gives an infinite/NaN fade; stored fade equal / different / NaN.
+# fade > 1 gives 1, between passes, NaN passes); stored fade equal / different / NaN. The last rows are the zero-span and
+# non-finite ones, each with the clamp bit clear and set: 0/0; span 0 with the distance above and below the start; span -0;
+# a NaN start, span and camera; infinite span, start and camera; inf/inf; a denormal span and a largest-float start.
 function: 0x004a71b0
 name: fn_004a71b0
 convention: thiscall
-fpu_cw: 0x027F
+fpu_cw: 0x007F
 imports: auto
 libraries: [msvcr80.dll, d3dx9_36.dll]
 slots: auto
@@ -74,4 +78,29 @@ cases:
   - {ecx: {f10: 0, f1b0: 100.0, f1b4: 1.0, f24: 1.0}}
   - {view: {n: 1}, ecx: {f10: 128, f1b0: -5.0, f1b4: 10.0, f16: 3}}
   - {view: {n: 2}, ecx: {f10: 128, f1b0: -5.0, f1b4: 10.0}}
+  - {cam0: {x: 0.0, y: 0.0, z: 0.0}, ecx: {f10: 0, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: 0.0, f1b4: 0.0, f1f0: 2.0, f1e4: 1.0}}
+  - {cam0: {x: 0.0, y: 0.0, z: 0.0}, ecx: {f10: 128, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: 0.0, f1b4: 0.0, f1f0: 2.0, f1e4: 1.0}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 0, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: 0.0, f1b4: 0.0, f1f0: 2.0, f1e4: 1.0}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 128, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: 0.0, f1b4: 0.0, f1f0: 2.0, f1e4: 1.0}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 0, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: 10.0, f1b4: 0.0, f1f0: 2.0, f1e4: 1.0}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 128, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: 10.0, f1b4: 0.0, f1f0: 2.0, f1e4: 1.0}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 0, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: 0.0, f1b4: "-0", f1f0: 2.0, f1e4: 1.0}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 128, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: 0.0, f1b4: "-0", f1f0: 2.0, f1e4: 1.0}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 0, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: "nan", f1b4: 10.0, f1f0: 2.0, f1e4: 1.0}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 128, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: "nan", f1b4: 10.0, f1f0: 2.0, f1e4: 1.0}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 0, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: 0.0, f1b4: "nan", f1f0: 2.0, f1e4: 1.0}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 128, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: 0.0, f1b4: "nan", f1f0: 2.0, f1e4: 1.0}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 0, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: 0.0, f1b4: "inf", f1f0: 2.0, f1e4: 1.0}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 128, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: 0.0, f1b4: "inf", f1f0: 2.0, f1e4: 1.0}}
+  - {cam0: {x: "inf", y: 0.0, z: 0.0}, ecx: {f10: 0, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: 0.0, f1b4: 10.0, f1f0: 2.0, f1e4: 1.0}}
+  - {cam0: {x: "inf", y: 0.0, z: 0.0}, ecx: {f10: 128, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: 0.0, f1b4: 10.0, f1f0: 2.0, f1e4: 1.0}}
+  - {cam0: {x: "inf", y: 0.0, z: 0.0}, ecx: {f10: 0, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: 0.0, f1b4: "inf", f1f0: 2.0, f1e4: 1.0}}
+  - {cam0: {x: "inf", y: 0.0, z: 0.0}, ecx: {f10: 128, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: 0.0, f1b4: "inf", f1f0: 2.0, f1e4: 1.0}}
+  - {cam0: {x: "nan", y: 0.0, z: 0.0}, ecx: {f10: 0, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: 0.0, f1b4: 10.0, f1f0: 2.0, f1e4: 1.0}}
+  - {cam0: {x: "nan", y: 0.0, z: 0.0}, ecx: {f10: 128, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: 0.0, f1b4: 10.0, f1f0: 2.0, f1e4: 1.0}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 0, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: "inf", f1b4: 10.0, f1f0: 2.0, f1e4: 1.0}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 128, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: "-inf", f1b4: "inf", f1f0: 2.0, f1e4: 1.0}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 0, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: 0.0, f1b4: "0x00000001", f1f0: 2.0, f1e4: 1.0}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 128, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: 0.0, f1b4: "0x00000001", f1f0: 2.0, f1e4: 1.0}}
+  - {cam0: {x: 3.0, y: 4.0, z: 0.0}, ecx: {f10: 128, f210: 0.0, f214: 0.0, f218: 0.0, f1b0: "0xff7fffff", f1b4: 0.5, f1f0: 2.0, f1e4: 1.0}}
 generate: {seed: 1, count: 150, edges: false}
