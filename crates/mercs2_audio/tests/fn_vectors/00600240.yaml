@@ -1,0 +1,47 @@
+name: the music system's update of a frame, its calls in order, 0x600240 (FUN_00600240; 0x5FA950 calls it)
+function: 0x00600240
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+# esi = the music system M, eax = a pointer to the player's key, [esp+4] = dt, `ret 4`.
+# Reads: [0x01175E54] + 0x3CE4 -> a table of 8 records of 0x64 bytes keyed by their first word (0x00600255..0x00600268);
+#   [M+0xD911] (action-level lock), [M+0xD8C8] (current region), [M + region*0x119C + 0x1160] (dynamic), [0x00DFBD78] (the net
+#   message's byte), [M+0xD90C].
+# Every callee is a recording stub, so this vectors file says which are called, in what order and with what stack arguments:
+#   0x582C40 (the record insert, on a key not found, `ret 4`), 0x6000A0 (the action levels; register arguments only:
+#   eax = M+0xD8CC, ecx = the record, xmm2 = dt, not captured), 0x600790 (block, dt, region), 0x600F80 (region, M+0xD8CC,
+#   block; xmm4 = dt, not captured), 0x6FC230 (the net message).
+# Branches: key found / not found (table full of other keys or a free slot), lock set, region not dynamic, the net byte set
+#   (the +0xD90C word does not change with 0x600F80 stubbed, so 0x6FC230 is not called: that arm is not reached).
+stubs:
+  - {name: insert, convention: stdcall, args: [{name: key}], returns: 1, at: 0x00582C40}
+  - {name: levels, convention: cdecl, args: [], returns: 0, at: 0x006000A0}
+  - {name: sources, convention: stdcall, args: [{name: block}, {name: dt}, {name: region}], returns: 0, at: 0x00600790}
+  - {name: region, convention: stdcall, args: [{name: region}, {name: levels}, {name: block}], returns: 0, at: 0x00600F80}
+  - {name: net, convention: stdcall, args: [{name: msg}], returns: 0, at: 0x006FC230}
+args:
+  - {name: m, kind: int, reg: esi, min: 0x01180000, max: 0x01180000, default: 0x01180000, edges: none}
+  - {name: keyp, kind: int, reg: eax, min: 0x01197000, max: 0x01197000, default: 0x01197000, edges: none}
+  - {name: dt, kind: f32, min: 0, max: 2}
+  - {name: key, kind: global, address: 0x01197000, size: 4, fields: [{name: k, offset: 0, kind: int, min: 1, max: 3, default: 1, edges: bounded}]}
+  - {name: rootp, kind: global, address: 0x01175E54, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x01195000, max: 0x01195000, default: 0x01195000, edges: none}]}
+  - {name: tablep, kind: global, address: 0x01198CE4, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x01196000, max: 0x01196000, default: 0x01196000, edges: none}]}
+  - {name: table, kind: global, address: 0x01196000, size: 0x320, fields: [
+      {name: e0, offset: 0x000, kind: int, min: 0, max: 3, edges: bounded}, {name: e1, offset: 0x064, kind: int, min: 0, max: 3, edges: bounded}]}
+  - {name: cur, kind: global, address: 0x0118D8C8, size: 4, fields: [{name: r, offset: 0, kind: int, min: 0, max: 1, default: 0, edges: bounded}]}
+  - {name: lvl, kind: global, address: 0x0118D90C, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded}]}
+  - {name: lock, kind: global, address: 0x0118D911, size: 1, fields: [{name: b, offset: 0, kind: u8, min: 0, max: 1, default: 0, edges: bounded}]}
+  - {name: dyn0, kind: global, address: 0x01181160, size: 1, fields: [{name: b, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: bounded}]}
+  - {name: dyn1, kind: global, address: 0x011822FC, size: 1, fields: [{name: b, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: bounded}]}
+  - {name: net, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: b, offset: 0, kind: u8, min: 0, max: 1, default: 0, edges: bounded}]}
+capture: [calls]
+cases:
+  - {}
+  - {key: {k: 1}, table: {e0: 1}}
+  - {key: {k: 1}, table: {e0: 2, e1: 1}, cur: {r: 1}}
+  - {key: {k: 1}, table: {e0: 1}, lock: {b: 1}}
+  - {key: {k: 1}, table: {e0: 1}, dyn0: {b: 0}}
+  - {key: {k: 1}, table: {e0: 1}, cur: {r: 1}, dyn0: {b: 0}}
+  - {key: {k: 2}, table: {e0: 0}}
+  - {key: {k: 1}, table: {e0: 1}, net: {b: 1}}
+generate: {seed: 6263000, count: 40, edges: false}
