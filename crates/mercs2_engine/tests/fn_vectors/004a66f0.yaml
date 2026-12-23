@@ -10,11 +10,11 @@
 # Callees: 0x4A5DC0 (a separating-axis test of two oriented boxes, 15 axes: the light's box node+0x94 (edi) under node+0x40
 # against the drawn group's box [ebp+0x10] (eax) under [ebp+0xC]; AL = they meet), stubbed with a fixed answer list; 0x4A6B60 (packs the packet, tested in 004a6b60.yaml), stubbed so the packet words are not compared
 # here; the packet is then copied (0xAC dwords) to ring row ([0xFF464C]*0x200 + head) * 0x2B0 + 0x1815FE0.
-# fpu_cw 0x007F, the worker's: draw packets are built by RenderFrameJob, which the worker runs (measured on v1.1,
-# docs/reverse_engineer/world_frame_cost_audit.md; INFERRED for this call: the caller 0x472A50 is reached through a vtable).
-# The function has no x87 instruction, so its own results do not depend on the word.
-# Not covered (blocker, named in the handover): GetData that returns S_OK, where the exe tests the pixel count it left at [esp+0x20]
-# (the GetData stub cannot write a count); the node-ring slot when the ring row is not 0 (the copy is not captured).
+# fpu_cw 0x007F, the worker's: 0x472A50 is slot +0x14 of vtable 0xBAB0F0, which 0x468BB0 calls (0x468C7F) from 0x466D40
+# (0x46757A), reached from the job handler 0x46A260 as in 004a71b0.yaml. The function has no x87 instruction, so its own
+# results do not depend on the word.
+# Not covered: an S_OK with a pixel count above 0 (the GetData stub cannot write a count, see its answer list below); the
+# node-ring slot when the ring row is not 0 (the copy is not captured).
 # Branches: count <= 0 (return 1); queries disabled / query id 0xFFFF / GetData not ready (frame refresh); age <= 3 / > 3;
 # box test pass / fail; type 2 below / at the cap of 8; type 3 below / at the cap of 4; other type; no light picked (return 1);
 # ring head >= 0x200 (return 1, head still +1); flag set -> 4A6B60 called.
