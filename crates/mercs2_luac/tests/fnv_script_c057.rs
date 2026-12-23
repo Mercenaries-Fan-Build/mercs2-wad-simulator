@@ -209,6 +209,30 @@ const BINOPR_NAMES: [&str; 16] = [
     "OPR_GT", "OPR_GE", "OPR_AND", "OPR_OR", "OPR_NOBINOPR",
 ];
 
+/// What `a <op> b` gives for (a, b) = (7, 3), (3, 7), (5, 5), the first three of `pairs()`, per entry of `BINOPS`: the
+/// results `port::run` describes. No two operators give the same three.
+fn expected_results() -> [[String; 3]; 15] {
+    let n = |x: [f32; 3]| x.map(|v| format!("n{:08x}", v.to_bits()));
+    let b = |x: [u8; 3]| x.map(|v| format!("b{v}"));
+    [
+        n([10.0, 10.0, 10.0]),
+        n([4.0, -4.0, 0.0]),
+        n([21.0, 21.0, 25.0]),
+        n([7.0 / 3.0, 3.0 / 7.0, 1.0]),
+        n([1.0, 3.0, 0.0]),
+        n([343.0, 2187.0, 3125.0]),
+        ["73", "37", "55"].map(|s| format!("s{s}")),
+        b([1, 1, 0]),
+        b([0, 0, 1]),
+        b([0, 1, 0]),
+        b([0, 1, 1]),
+        b([1, 0, 0]),
+        b([1, 0, 1]),
+        n([3.0, 7.0, 5.0]),
+        n([7.0, 3.0, 5.0]),
+    ]
+}
+
 /// The enumerators of `enum BinOpr` in the vendored lcode.h, in order (so their values).
 fn vendored_binopr_order() -> Vec<String> {
     let header = include_str!("../vendor/lcode.h");
@@ -256,6 +280,8 @@ fn fn_0086ef80_getbinopr() {
     for (i, s) in canon.iter().enumerate() {
         assert_ne!(s, "COMPILE-ERR", "the vendored parser compiles `a {} b`", BINOPS[i]);
         assert_eq!(canon.iter().filter(|t| *t == s).count(), 1, "the probe separates operator {} from every other", BINOPS[i]);
+        let first: Vec<&str> = s.split('|').take(3).collect();
+        assert_eq!(first, expected_results()[i], "the vendored parser reads `{}` as that operator", BINOPS[i]);
     }
     let (mut driven, mut undriven) = (0, 0);
     let mut bad = Vec::new();
@@ -304,7 +330,11 @@ fn vendored_follows(tok: i64, t: &[u8]) -> bool {
     unsafe { lua_settop(l, 0) };
     match r {
         Ok(()) => tok == TK_END,
-        Err(m) => m == format!("c:1: 'end' expected near '{}'", display(tok)),
+        Err(m) => {
+            // No `near` part for the token of value 0, as in `vendored_not_binop`.
+            let near = if tok == 0 { String::new() } else { format!(" near '{}'", display(tok)) };
+            m == format!("c:1: 'end' expected{near}")
+        }
     }
 }
 
