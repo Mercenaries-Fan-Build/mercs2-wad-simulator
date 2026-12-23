@@ -1,0 +1,81 @@
+# 0x45D130 row_weight (post.rs). eax = the context {speaker, kind, +8, +0xC, +0x10}, one stack word: the row {six
+# condition bytes, kind at +8} (ret 4). The condition tables at 0x1277090..0x1277770 are the image's; [0xD0094A] is the
+# flag. The three judging callees are replaced by a few bytes that append (id, registers and words) to a log at
+# 0x14D0200 (count, then 32 bytes a call) and answer with a word of the block at 0x14D0000: 0x4F1790 (id 1: eax, edi;
+# xmm0 = v.w1790), 0x4F17E0 (id 2: eax, edi; al = v.label, reached through 0x45B370 as the exe does), 0x4F18B0 (id 3:
+# eax, ecx, two stack words; xmm0 = v.w18b0). Branches: another kind, the flag, the vehicle remark, every table's types
+# (the seeded rows draw every index), indices past each table and 0xFF, weights 1, -1, 0, -0 and NaN at each step.
+name: fn_0045d130
+function: 0x0045d130
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+poke:
+  - {address: 0x004F1790, bytes: "8B1500024D01FF0500024D01C1E205C78204024D0101000000898208024D0189BA0C024D01F30F100500004D01C3"}
+  - {address: 0x004F17E0, bytes: "8B1500024D01FF0500024D01C1E205C78204024D0102000000898208024D0189BA0C024D01A004004D01C3"}
+  - {address: 0x004F18B0, bytes: "8B1500024D01FF0500024D01C1E205C78204024D0103000000898208024D01898A0C024D018B4C2404898A10024D018B4C2408898A14024D01F30F100508004D01C3"}
+args:
+  - {name: log, kind: global, address: 0x014D0200, size: 0xC4, fields: [{name: zero, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - name: v
+    kind: global
+    address: 0x014D0000
+    size: 12
+    fields:
+      - {name: w1790, offset: 0, kind: f32, min: -0.5, max: 2.0, default: 1.0, edges: none}
+      - {name: label, offset: 4, kind: int, min: 0, max: 1, default: 1, edges: none}
+      - {name: w18b0, offset: 8, kind: f32, min: -0.5, max: 2.0, default: 1.0, edges: none}
+  - name: flag
+    kind: global
+    address: 0x00D0094A
+    size: 1
+    fields:
+      - {name: v, offset: 0, kind: u8, min: 0, max: 1, default: 0, edges: none}
+  - name: ctx
+    kind: in
+    reg: eax
+    size: 20
+    fields:
+      - {name: speaker, offset: 0, kind: int, min: 0x11, max: 0x12, default: 0x11, edges: none}
+      - {name: kind, offset: 4, kind: int, min: 0x982A4F1E, max: 0x982A4F1E, default: 0x982A4F1E, edges: none}
+      - {name: a08, offset: 8, kind: int, min: 0x11, max: 0x13, default: 0x12, edges: none}
+      - {name: a0c, offset: 12, kind: int, min: 0x21, max: 0x23, default: 0x21, edges: none}
+      - {name: a10, offset: 16, kind: int, min: 0x31, max: 0x33, default: 0x31, edges: none}
+  - name: row
+    kind: in
+    size: 20
+    fields:
+      - {name: c1, offset: 1, kind: u8, min: 0, max: 0x3E, default: 0xFF, edges: none}
+      - {name: c2, offset: 2, kind: u8, min: 0, max: 0x11, default: 0xFF, edges: none}
+      - {name: c3, offset: 3, kind: u8, min: 0, max: 0x15, default: 0xFF, edges: none}
+      - {name: c4, offset: 4, kind: u8, min: 0, max: 5, default: 0xFF, edges: none}
+      - {name: c5, offset: 5, kind: u8, min: 0, max: 9, default: 0xFF, edges: none}
+      - {name: kind, offset: 8, kind: int, min: 0x982A4F1E, max: 0x982A4F1E, default: 0x982A4F1E, edges: none}
+capture: [xmm0_lo32, "mem:0x014D0200:0xC4"]
+cases:
+  - {}
+  - {row: {kind: 0x8AE3D3BD}}
+  - {ctx: {kind: 0xF4434ADE, a08: 0x11}, row: {kind: 0xF4434ADE}}
+  - {ctx: {kind: 0xF4434ADE, a08: 0x11}, row: {kind: 0xF4434ADE}, flag: {v: 1}}
+  - {ctx: {kind: 0xF4434ADE, a08: 0x12}, row: {kind: 0xF4434ADE}}
+  - {ctx: {kind: 0x7962CAF5}, row: {kind: 0x7962CAF5, c2: 13, c3: 0}, v: {w1790: -1.0}}
+  - {ctx: {kind: 0x7962CAF5}, row: {kind: 0x7962CAF5, c1: 1, c2: 13}, v: {w1790: -1.0}}
+  - {ctx: {kind: 0x7962CAF5}, row: {kind: 0x7962CAF5, c2: 12, c3: 0}, v: {w18b0: -1.0}}
+  - {row: {c1: 1}, v: {w1790: 0.0}}
+  - {row: {c1: 1, c2: 0}, v: {w1790: "-0"}}
+  - {row: {c1: 1, c2: 0}, v: {w1790: "nan"}}
+  - {row: {c1: 0, c2: 2}, v: {label: 0}}
+  - {row: {c1: 3, c2: 2}, v: {w18b0: 0.0}}
+  - {row: {c2: 2, c3: 0}, v: {label: 0}}
+  - {row: {c2: 15, c3: 0}}
+  - {row: {c2: 16, c3: 0}}
+  - {row: {c3: 0, c4: 0}, v: {w18b0: -1.0}}
+  - {row: {c3: 7}, v: {label: 0}}
+  - {row: {c4: 0, c5: 1}}
+  - {row: {c4: 1}, v: {w18b0: 0.75}}
+  - {row: {c4: 2}, v: {w18b0: -0.25}}
+  - {row: {c4: 3, c5: 1}}
+  - {row: {c4: 4, c5: 1}}
+  - {row: {c5: 0}}
+  - {row: {c5: 2}, v: {label: 0}}
+  - {row: {c1: 7, c2: 15, c3: 18, c4: 0, c5: 0}}
+generate: {seed: 71, count: 400, edges: false}
