@@ -1,4 +1,4 @@
-# Index-buffer pool take (PC v1.0, `0x0085CB10`; `0x85CA50` is the same code on the vertex-buffer tables), cdecl with ECX, three stack arguments, plain `ret`. Reads before writing:
+# Vertex-buffer pool take (PC v1.0, `0x0085CB10`; `0x85CA50` is the same code on the index-buffer tables), cdecl with ECX, three stack arguments, plain `ret`. Reads before writing:
 # ECX = the key whose `mod 0x3FF` (signed, 16 bit) is the bucket (`imul 0x80200803`, `sar 9`, `imul 0x3ff`; times 4 into the
 # table), stack args [esp+0x10] = key0 (compared with node+0), [esp+0x14] = key1 (node+4), [esp+0x18] = tag (stored at node+0xC),
 # the free-chain table pointer `[0x01174FF8]` and the used-chain table pointer `[0x01174FF0]` (both written at startup by
@@ -43,12 +43,18 @@ args:
     size: 0x1000
     fields:
       - {name: h1000, offset: 0xFA0, kind: int, min: 0x01177060, max: 0x01177060}
+      - {name: h0, offset: 0x00, kind: int, min: 0, max: 0}
+      - {name: h1, offset: 0x04, kind: int, min: 0, max: 0}
+      - {name: h5, offset: 0x14, kind: int, min: 0, max: 0}
   - name: freeheads
     kind: global
     address: 0x01179000
     size: 0x1000
     fields:
       - {name: h1000, offset: 0xFA0, kind: int, min: 0x01177000, max: 0x01177000}
+      - {name: h0, offset: 0x00, kind: int, min: 0, max: 0}
+      - {name: h1, offset: 0x04, kind: int, min: 0, max: 0}
+      - {name: h5, offset: 0x14, kind: int, min: 0, max: 0}
   - name: nodes
     kind: global
     address: 0x01177000
@@ -119,3 +125,9 @@ cases:
   - {key: 0x7FFFFFFF, key0: 3, key1: 7, tag: 0x1234}
   # 17 flags with the in-use bit on a free node: the key must carry the bit
   - {key: 1000, key0: 0x10000004, key1: 7, tag: 0x1234, nodes: {f1_flags: 0x10000004}}
+  # 18 a hit in bucket 0
+  - {key: 1023, key0: 3, key1: 7, tag: 0x1234, usedheads: {h0: 0x01177060, h1000: 0}, freeheads: {h0: 0x01177000, h1000: 0}}
+  # 19 a hit in bucket 5
+  - {key: 5, key0: 3, key1: 7, tag: 0x1234, usedheads: {h5: 0x01177060, h1000: 0}, freeheads: {h5: 0x01177000, h1000: 0}}
+  # 20 a hit in bucket 1, from the largest key
+  - {key: 0x7FFFFFFF, key0: 3, key1: 7, tag: 0x1234, usedheads: {h1: 0x01177060, h1000: 0}, freeheads: {h1: 0x01177000, h1000: 0}}
