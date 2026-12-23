@@ -1,0 +1,43 @@
+name: the temporary bank unload (FUN_00602CC0 -> 0x02933000, BankManager::unload_temp)
+function: 0x00602cc0
+convention: stdcall
+pops: 16
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+# Reads: esi = the bank manager, [esp+4] = hash, [esp+8] = type, [esp+0xC]/[esp+0x10] = callback words (`ret 0x10`). Under
+#   the manager's critical section. The loop (0x2933035) takes the first of the 12 entries holding (hash, type); with none
+#   it returns with no callback (0x2933049). Else the entry is {0, 0, 4}, +0x8B4 goes down one and the callback is queued.
+args:
+  - name: mgr
+    kind: inout
+    reg: esi
+    size: 0x10E0
+    fields:
+      - {name: t0h, offset: 0x824, kind: int, min: 101, max: 102, default: 0, edges: none}
+      - {name: t0t, offset: 0x828, kind: int, default: "0x9F8BCA10", min: -1618228720, max: -1618228720, edges: none}
+      - {name: t0o, offset: 0x82C, kind: int, default: 3, min: 3, max: 3, edges: none}
+      - {name: t1h, offset: 0x830, kind: int, min: 101, max: 102, default: 0, edges: none}
+      - {name: t1t, offset: 0x834, kind: int, default: "0x9F8BCA10", min: -1618228720, max: -1618228720, edges: none}
+      - {name: t11h, offset: 0x8A8, kind: int, min: 101, max: 102, default: 0, edges: none}
+      - {name: t11t, offset: 0x8AC, kind: int, default: "0xF753F6D0", min: -145492272, max: -145492272, edges: none}
+      - {name: tcount, offset: 0x8B4, kind: u8, min: 0, max: 3, default: 1, edges: none}
+      - {name: c0h, offset: 0x8B8, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: queued, offset: 0x10B8, kind: u8, min: 0, max: 1, default: 0, edges: none}
+  - {name: hash, kind: int, min: 101, max: 103, default: 101, edges: none}
+  - {name: type_hash, kind: int, min: -1618228720, max: -1618228720, default: "0x9F8BCA10", edges: none}
+  - {name: cb_a, kind: int, min: 0, max: 50, default: 11, edges: none}
+  - {name: cb_b, kind: int, min: 0, max: 0, default: 0, edges: none}
+capture: ["out:mgr"]
+cases:
+  - {mgr: {t0h: 101}, hash: 101, cb_a: 11}
+  # Two entries of one bank: the first goes.
+  - {mgr: {t0h: 101, t1h: 101, tcount: 2}, hash: 101}
+  # The last entry, a wavebank.
+  - {mgr: {t11h: 102}, hash: 102, type_hash: "0xF753F6D0", cb_a: 0}
+  # Not held: no callback. The same name under the other type is not held either.
+  - {mgr: {t0h: 102}, hash: 101, cb_a: 11}
+  - {mgr: {t0h: 101}, hash: 101, type_hash: "0xF753F6D0", cb_a: 11}
+  # A count of 0 wraps.
+  - {mgr: {t0h: 101, tcount: 0}, hash: 101}
+generate: {seed: 65, count: 14, edges: false}
