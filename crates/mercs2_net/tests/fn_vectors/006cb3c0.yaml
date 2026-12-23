@@ -6,9 +6,10 @@ fpu_cw: 0x027F
 # ecx = manager + 0x18, one stack word `res` = a pointer whose first byte is the result (ret 4). Manager bytes: +0x15A, +0x15B,
 # +0xF189. +0x15B == 1: +0x15B = 0, +0xF189 = res != 0, return.
 # res != 0: +0xF189 = 1; o = [[0x1176184]+0x24]; 0x6CCB00 (eax = o; stack: transport +0x144, 2) answering 0 returns. Else o's
-#   virtual +0x28 (ecx = o, one word: a buffer whose first byte is 0), ui = [0x1175FB0]: +0xD = 1, +0x10 = 5; players
-#   p = [0xDFC2F8] (word +0x2B90 = 3 here): bytes p+0xEBC+0xE80k = 0; [[0x117634C]+4] = [0x1175BFE]; 0x4B8A90 (eax and edx at
-#   an empty string, 2); +0x15A = 1; the id is 0x939E7E5D.
+#   virtual +0x28 (ecx = o, one word: a buffer; the object's own, 0x6D6B70, fills it, see 006cb3c0_name.yaml), ui =
+#   [0x1175FB0]: +0xD = 1, +0x10 = 5; players p = [0xDFC2F8] (word +0x2B90 = n): bytes p+0xEBC+0xE80k = 0 for k < n-1;
+#   [[0x117634C]+4] = [0x1175BFE]; 0x4B8A90 (eax and edx at buffer+0x20, which the stubbed virtual here leaves empty,
+#   2); +0x15A = 1; the id is 0x939E7E5D.
 # res == 0: +0xF189 = 0; the shell event OpenShell (node 0x84AC20, here 0x14D8000; 0x60D420; with ui+4: 0x60EB20(esi =
 #   ui+0x64) answering 0 queues it with 0x60D570; without: 0x60D530 and 0x84ACD0); ui +0xD, +0x10 = 0; player bytes = 1;
 #   [[0x117634C]+4] = [0x1175BFF]; the question box 0x615680 (0xBCFDF8, "serverCreationErrorPlayOffline"), [0x1175FE4] = 0x21
@@ -29,7 +30,8 @@ stubs:
   - {name: vfn, convention: stdcall, args: [{name: o, reg: ecx}, {name: buf, bytes: 1}], returns: 0}
   - {name: host, convention: cdecl, args: [{name: s1, reg: eax, bytes: 0x10}, {name: s2, reg: edx, bytes: 0x10}, {name: k}], returns: 0, at: 0x004B8A90}
   - {name: ask, convention: cdecl, args: [{name: q0}, {name: q1}, {name: q2}, {name: q3}, {name: q4}, {name: q5}, {name: q6}, {name: q7}, {name: q8}], returns: 1, at: 0x00615680}
-  - {name: log, convention: cdecl, args: [{name: text, bytes: 16}], returns: 0, at: 0x0060A120}
+  # pops its word: the caller pops its saved registers right after the call, with no `add esp`
+  - {name: log, convention: stdcall, args: [{name: text, bytes: 16}], returns: 0, at: 0x0060A120}
 args:
   - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF240, max: 0x014CF240, default: 0x014CF240}
   - {name: res, kind: in, size: 4, fields: [{name: v, offset: 0, kind: u8, default: 0}]}
@@ -53,7 +55,9 @@ args:
   - {name: g_res, kind: global, address: 0x01175FE4, size: 4, fill: 0xAA}
   # the runtime's locale data, which its per-thread block points at (the capture's own pages)
   - {name: locale, kind: dump, address: 0x05891000, size: 0x1000}
-capture: ["mem:0x014CF380:8", "mem:0x014DE3B1:1", "out:ui", "out:players", "out:box", "mem:0x01175FE4:4", calls]
+  # the event node the allocator stub answers
+  - {name: g_node, kind: global, address: 0x014D8000, size: 0xC, fill: 0xAA}
+capture: ["mem:0x014CF380:8", "mem:0x014DE3B1:1", "out:ui", "out:players", "out:box", "mem:0x01175FE4:4", "mem:0x014D8000:0xC", calls]
 cases:
   - {}
   - {res: {v: 1}}
@@ -66,3 +70,7 @@ cases:
   - {g_log: {v: 0}, res: {v: 1}}
   - {trn: null, res: {v: 1}}
   - {g_m: {a: 7}, res: {v: 1}}
+  # the player loop with no, one and two players
+  - {players: {n: 0}}
+  - {players: {n: 1}, res: {v: 1}}
+  - {players: {n: 2}}
