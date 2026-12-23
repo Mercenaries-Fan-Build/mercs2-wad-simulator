@@ -93,7 +93,7 @@ mod support {
     }
 }
 
-use mercs2_net::session::{Connection, DATE_TEXT_SIZE, NAME_BUFFER_SIZE, NetArg, NetHost, NetHostDate, NetHostFill, Session, TransportFields};
+use mercs2_net::session::{Connection, DATE_TEXT_SIZE, NAME_BUFFER_SIZE, NetArg, NetHost, NetHostDate, NetHostFill, RECORD_SIZE, Session, TransportFields};
 use support::{all_returned, calls, input, load, value, word};
 
 /// An argument a method passed, owned.
@@ -141,6 +141,8 @@ struct Host {
     field_140: Option<u32>,
     /// What `0x96D3A0` answers.
     wide: u64,
+    /// The callee after which the manager has no records.
+    clears_records: Option<u32>,
 }
 
 impl NetHost for Host {
@@ -164,8 +166,18 @@ impl NetHostFill for Host {
     fn call_fill(&mut self, target: u32, _object: u32, _buffer: &mut [u8; NAME_BUFFER_SIZE]) {
         panic!("no method tested in this file fills a buffer through {target:#x}");
     }
-    fn call_writing(&mut self, target: u32, args: &[NetArg], connection: &mut Option<Connection>, transport: &mut TransportFields) {
+    fn call_writing(
+        &mut self,
+        target: u32,
+        args: &[NetArg],
+        connection: &mut Option<Connection>,
+        transport: &mut TransportFields,
+        records: &mut Vec<[u8; RECORD_SIZE]>,
+    ) {
         self.call(target, args);
+        if self.clears_records == Some(target) {
+            records.clear();
+        }
         if target == 0x844060 {
             transport.field_140 = self.field_140.unwrap_or(transport.field_140);
         }
@@ -198,9 +210,13 @@ fn fn_006c9e70_writes_quick_match() {
         let mut host = Host {
             loads: vec![(0xDFBD74, value(&v, c, "g_net"))],
             writes: vec![Writes { target: 0x6C9640, up: None, inner_ready: Some(c.outputs[3][8]), state: Some(word(&c.outputs[3], 0x24)) }],
+            clears_records: Some(0x6C9640),
             ..Host::default()
         };
+        assert_eq!(word(input(&v, c, "g_m2"), 0xC), 2, "case {}: two records at +0x1C4", c.index);
+        s.records = vec![[0x41; RECORD_SIZE]; 2];
         s.quick_match(&mut host);
+        assert_eq!(s.records.len() as u32, word(&c.outputs[5], 0), "case {}: +0x1C4", c.index);
         let exe = calls(&v, &c.outputs[4]);
         let targets: Vec<u32> = host.calls.iter().map(|k| k.0).collect();
         // the code standing at 0x6C9640 is not a recording stub: the port's call of it is checked and taken out
@@ -386,13 +402,24 @@ fn apply(image: &[u8], base: u32, host: &Host) -> Vec<u8> {
     out
 }
 
-/// `0x6CAF20`: the manager's bytes, the front end's queue and every call.
-#[test]
-fn fn_006caf20_session_result() {
-    let v = load(include_str!("fn_vectors/006caf20.vec"), "0x006caf20");
-    let (mut joined, mut waited, mut queued, mut full, mut silent) = (0, 0, 0, 0, 0);
-    let mut hashes = std::collections::BTreeSet::new();
-    for c in all_returned(&v, 22) {
+/// What the rows of one `0x6CAF20` vectors file reached.
+#[derive(Default)]
+struct Reached {
+    joined: u32,
+    waited: u32,
+    queued: u32,
+    full: u32,
+    silent: u32,
+    invoked: u32,
+    hashes: std::collections::BTreeSet<u32>,
+}
+
+/// `0x6CAF20` over one vectors file; `text` and `movie` are what the spec's stubs of `0x464230` and `0x609940` answer.
+/// The manager's bytes, the front end's queue and every call of each row.
+fn session_result_rows(file: &str, rows: usize, text: u32, movie: u32) -> Reached {
+    let v = load(file, "0x006caf20");
+    let mut reached = Reached::default();
+    for c in all_returned(&v, rows) {
         let res = input(&v, c, "res");
         let manager = input(&v, c, "mgr");
         let trn = input(&v, c, "trn");
@@ -425,7 +452,7 @@ fn fn_006caf20_session_result() {
             (0xDF_BD8A, value(&v, c, "g_8a")),
         ];
         loads.extend(level.iter().enumerate().map(|(i, b)| (0x117_5AB8 + i as u32, u32::from(*b))));
-        let mut host = Host { loads, answers: vec![(0x464230, 0x00AB_C123), (0x609940, 0x014D_8000), (0x841370, 1)], ..Host::default() };
+        let mut host = Host { loads, answers: vec![(0x464230, text), (0x609940, movie), (0x841370, 1)], ..Host::default() };
         s.session_result(&mut host, res[0], word(res, 4));
         let exe = calls(&v, &c.outputs[3]);
         same_calls(c.index, &exe, &host.calls, transport, &[(0x841370, 6), (0x841370, 7)]);
@@ -438,18 +465,40 @@ fn fn_006caf20_session_result() {
         assert_eq!(after, c.outputs[0], "case {}: the manager", c.index);
         assert_eq!(apply(input(&v, c, "g_n"), 0x117_5FEC, &host), c.outputs[1], "case {}: [0x1175FEC]", c.index);
         assert_eq!(apply(input(&v, c, "g_q"), 0xED_B118, &host), c.outputs[2], "case {}: the queue", c.index);
-        if host.calls.iter().any(|k| k.0 == 0x841370) { joined += 1 }
-        if res[0] != 0 && manager[0x15A] != 1 { waited += 1 }
+        if host.calls.iter().any(|k| k.0 == 0x841370) { reached.joined += 1 }
+        if host.calls.iter().any(|k| k.0 == 0x61C550) { reached.invoked += 1 }
+        if res[0] != 0 && manager[0x15A] != 1 { reached.waited += 1 }
         if let Some((_, hash)) = host.stores.iter().find(|(a, _)| (*a >= 0xED_B118) && (*a < 0xED_B158) && a % 8 == 4) {
-            queued += 1;
-            hashes.insert(*hash);
+            reached.queued += 1;
+            reached.hashes.insert(*hash);
         } else if res[0] == 0 {
-            full += 1;
+            reached.full += 1;
         }
-        if res[0] != 0 && value(&v, c, "movie") != 3 { silent += 1 }
+        if res[0] != 0 && value(&v, c, "movie") != 3 { reached.silent += 1 }
     }
-    assert!(joined > 0 && waited > 0 && queued > 0 && full > 0 && silent > 0, "branches {joined} {waited} {queued} {full} {silent}");
-    assert_eq!(hashes.len(), 8, "the seven codes' hashes and the other: {hashes:x?}");
+    reached
+}
+
+#[test]
+fn fn_006caf20_session_result() {
+    let r = session_result_rows(include_str!("fn_vectors/006caf20.vec"), 22, 0x00AB_C123, 0x014D_8000);
+    let branches = [r.joined, r.waited, r.queued, r.full, r.silent];
+    assert!(branches.iter().all(|n| *n > 0), "branches {branches:?}");
+    assert_eq!(r.hashes.len(), 8, "the seven codes' hashes and the other: {:x?}", r.hashes);
+}
+
+/// `0x6CAF20` with no string from `0x464230`.
+#[test]
+fn fn_006caf20_notext_session_result() {
+    let r = session_result_rows(include_str!("fn_vectors/006caf20_notext.vec"), 1, 0, 0x014D_8000);
+    assert_eq!(r.invoked, 1, "the second invoke alone");
+}
+
+/// `0x6CAF20` with no shell movie.
+#[test]
+fn fn_006caf20_noworld_session_result() {
+    let r = session_result_rows(include_str!("fn_vectors/006caf20_noworld.vec"), 3, 0x00AB_C123, 0);
+    assert_eq!((r.invoked, r.queued), (0, 2), "nothing invoked, both failures queued");
 }
 
 impl NetHostDate for Host {
@@ -536,12 +585,13 @@ fn fn_006cbc40_add_leaderboard_row() {
     assert_eq!(kinds.into_iter().collect::<Vec<_>>(), [(0, 0), (2, 0), (2, 1)], "the boolean's three forms");
 }
 
-/// `0x6CB1B0`: the flags it clears, `+0x15A`, `+0xDA64` and every call, the log's text from the exe's `sprintf`.
-#[test]
-fn fn_006cb1b0_connection_ended() {
-    let v = load(include_str!("fn_vectors/006cb1b0.vec"), "0x006cb1b0");
-    let (mut told, mut shut, mut shown, mut quiet) = (0, 0, 0, 0);
-    for c in all_returned(&v, 14) {
+/// `0x6CB1B0` over one vectors file; `text` and `movie` are what the spec's stubs of `0x464230` and `0x609940` answer.
+/// The flags it clears, `+0x15A`, `+0xDA64` and every call, the log's text from the exe's `sprintf`. Returns the port's
+/// calls of every row.
+fn connection_ended_rows(file: &str, rows: usize, text: u32, movie: u32) -> Vec<Vec<(u32, Vec<Rec>)>> {
+    let v = load(file, "0x006cb1b0");
+    let mut all = Vec::new();
+    for c in all_returned(&v, rows) {
         let trn = input(&v, c, "trn");
         let global = input(&v, c, "g_a");
         let pointer = word(global, 0);
@@ -576,7 +626,7 @@ fn fn_006cb1b0_connection_ended() {
         if screen != 0 {
             loads.push((screen + 4, word(input(&v, c, "scr"), 4)));
         }
-        let mut host = Host { loads, answers: vec![(0x609940, 0x014D_8000), (0x464230, 0x00AB_C123)], ..Host::default() };
+        let mut host = Host { loads, answers: vec![(0x609940, movie), (0x464230, text)], ..Host::default() };
         s.connection_ended(&mut host);
         let exe = calls(&v, &c.outputs[6]);
         same_calls(c.index, &exe, &host.calls, pointer, &[]);
@@ -593,12 +643,86 @@ fn fn_006cb1b0_connection_ended() {
             }
             assert_eq!(bytes, c.outputs[output], "case {}: the bytes at {base:#x}", c.index);
         }
-        if host.calls.iter().any(|k| k.0 == 0x60A120) { told += 1 }
-        if host.calls.iter().any(|k| k.0 == 0x6CCE70) { shut += 1 }
-        if host.calls.iter().any(|k| k.0 == 0x6158C0) { shown += 1 }
-        if host.calls.len() <= 4 { quiet += 1 }
+        all.push(host.calls);
     }
-    assert!(told > 0 && shut > 0 && shown > 0 && quiet > 0, "branches {told} {shut} {shown} {quiet}");
+    all
+}
+
+/// How many rows made a call of `target`.
+fn rows_calling(rows: &[Vec<(u32, Vec<Rec>)>], target: u32) -> usize {
+    rows.iter().filter(|calls| calls.iter().any(|k| k.0 == target)).count()
+}
+
+#[test]
+fn fn_006cb1b0_connection_ended() {
+    let rows = connection_ended_rows(include_str!("fn_vectors/006cb1b0.vec"), 14, 0x00AB_C123, 0x014D_8000);
+    for target in [0x60A120, 0x841450, 0x6CCE70, 0x6158C0] {
+        let n = rows_calling(&rows, target);
+        assert!(n > 0 && n < rows.len(), "{target:#x}: both sides: {n}");
+    }
+}
+
+/// `0x6CB1B0` with no string from `0x464230`: the log gets `*NULL*`.
+#[test]
+fn fn_006cb1b0_notext_connection_ended() {
+    let rows = connection_ended_rows(include_str!("fn_vectors/006cb1b0_notext.vec"), 2, 0, 0x014D_8000);
+    let logged: Vec<_> = rows.iter().flatten().filter(|k| k.0 == 0x60A120).map(|k| k.1.clone()).collect();
+    assert_eq!(logged, [vec![Rec::Bytes(b"*NULL*".to_vec())]]);
+}
+
+/// `0x6CB1B0` with no shell movie.
+#[test]
+fn fn_006cb1b0_noworld_connection_ended() {
+    let rows = connection_ended_rows(include_str!("fn_vectors/006cb1b0_noworld.vec"), 2, 0x00AB_C123, 0);
+    assert_eq!((rows_calling(&rows, 0x609940), rows_calling(&rows, 0x61C550)), (2, 0));
+}
+
+/// `0x6CBC40` with no shell movie: the name kept and `+0x1B8` raised, then nothing.
+#[test]
+fn fn_006cbc40_noworld_add_leaderboard_row() {
+    let v = load(include_str!("fn_vectors/006cbc40_noworld.vec"), "0x006cbc40");
+    for c in all_returned(&v, 1) {
+        let manager = input(&v, c, "g_a");
+        let row = input(&v, c, "row");
+        let mut s = Session::new();
+        s.lobby.field_1b8 = word(manager, 0x50);
+        s.lobby.block_da65.copy_from_slice(&input(&v, c, "g_arr")[0x40..]);
+        let mut host = Host { loads: vec![(0x117_5FB0, value(&v, c, "g_ui"))], ..Host::default() };
+        s.add_leaderboard_row(&mut host, value(&v, c, "prow"), row);
+        assert_eq!(s.lobby.field_1b8, word(&c.outputs[0], 0x50), "case {}: +0x1B8", c.index);
+        assert_eq!(s.lobby.block_da65[..], c.outputs[1][0x40..], "case {}: the names", c.index);
+        let exe = calls(&v, &c.outputs[2]);
+        same_calls(c.index, &exe, &host.calls, 0, &[]);
+        assert_eq!(host.calls.len(), 1, "case {}: the movie is asked for and no more", c.index);
+    }
+}
+
+/// `0x6C9F50` with `0x6C9640` leaving the inner object unready or not in state 2: nothing is sent.
+#[test]
+fn fn_006c9f50_writes_optimatch_search() {
+    let v = load(include_str!("fn_vectors/006c9f50_writes.vec"), "0x006c9f50");
+    for c in all_returned(&v, 2) {
+        let trn = input(&v, c, "trn");
+        let stt = input(&v, c, "stt");
+        let mut s = Session::new();
+        s.enabled = input(&v, c, "g_m")[0] != 0;
+        s.net_mode = value(&v, c, "g_mode");
+        s.connection = Some(Connection { up: trn[9] != 0, state: word(stt, 0x24) });
+        s.transport.phase = word(trn, 0x1C);
+        s.transport.inner_ready = stt[8];
+        let mut loads: Vec<(u32, u32)> = (0..0x31).map(|k| (0xD0_2188 + 8 * k, word(&c.outputs[3], 8 * k as usize))).collect();
+        loads.extend(c.outputs[4].iter().enumerate().map(|(i, b)| (0xBC_FA78 + i as u32, u32::from(*b))));
+        loads.push((0xDFBD74, value(&v, c, "g_net")));
+        let mut host = Host {
+            loads,
+            writes: vec![Writes { target: 0x6C9640, up: None, inner_ready: Some(c.outputs[1][8]), state: Some(word(&c.outputs[1], 0x24)) }],
+            ..Host::default()
+        };
+        s.optimatch_search(&mut host, 0, input(&v, c, "params"));
+        assert_eq!(host.calls.iter().map(|k| k.0).collect::<Vec<_>>(), [0x6C9640], "case {}: the callee alone", c.index);
+        assert!(calls(&v, &c.outputs[2]).is_empty(), "case {}: the exe sent nothing", c.index);
+        assert_eq!(s.transport.phase, word(&c.outputs[0], 0x1C), "case {}: transport +0x1C", c.index);
+    }
 }
 
 /// `0x6C9B00` with the exe's own `0x6C8EE0`: the byte `+9` it leaves is what the method tests next.
