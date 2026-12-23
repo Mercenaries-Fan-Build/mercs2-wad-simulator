@@ -1,0 +1,48 @@
+name: the lock-on ray's word, 0x52EFC0 (FUN_0052EFC0, homing::clear_ray_word)
+function: 0x0052efc0
+convention: cdecl
+fpu_cw: 0x027F
+# EDX = the ray handle, (generation - 1) << 16 | (slot + 1). Reads the job system [0x01175034] (here 0x01200000):
+# generation +0x5C860, closed byte +0x5C89C, slots [+0x20004] of 0x80 bytes, copied by 0x4097B0 (runs as it is).
+# The closed byte is held at 0: it is 0 while the weapon tick runs (see RayJobs::slot), the port has no other state.
+# Slot indices are 1 and 2 (0 reads before the array). Cases: 1 current handle, clear (fraction 1); 2 fraction
+# below 1; 3 above 1; 4 NaN; 5 a stale generation; 6 the second slot; 7 generation 0 against handle high word 0xFFFF.
+poke:
+  - {address: 0x01175034, bytes: "00002001"}
+  - {address: 0x01220004, bytes: "00003001"}
+args:
+  - {name: handle, kind: int, reg: edx, min: 1, max: 1, edges: none}
+  - name: gen
+    kind: global
+    address: 0x0125C860
+    size: 2
+    fields: [{name: v, offset: 0, kind: u16, min: 1, max: 1}]
+  - name: closed
+    kind: global
+    address: 0x0125C89C
+    size: 1
+    fields: [{name: v, offset: 0, kind: u8, min: 0, max: 0, edges: none}]
+  - name: slot1
+    kind: global
+    address: 0x01300000
+    size: 0x80
+    fields:
+      - {name: fraction, offset: 0x60, kind: f32, min: 0, max: 2, default: 1.0}
+      - {name: word, offset: 0x78, kind: int, min: 1, max: 100000, default: 0x1234}
+  - name: slot2
+    kind: global
+    address: 0x01300080
+    size: 0x80
+    fields:
+      - {name: fraction, offset: 0x60, kind: f32, min: 0, max: 2, default: 1.0}
+      - {name: word, offset: 0x78, kind: int, min: 1, max: 100000, default: 0x5678}
+capture: [eax]
+cases:
+  - {}
+  - {slot1: {fraction: 0.999}}
+  - {slot1: {fraction: 1.5}}
+  - {slot1: {fraction: "nan"}}
+  - {handle: 0x00050001, gen: {v: 1}}
+  - {handle: 0x00000002}
+  - {handle: "0xffff0001", gen: {v: 0}}
+generate: {seed: 3, count: 40, edges: true}
