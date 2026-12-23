@@ -1040,14 +1040,12 @@ impl Lobby {
             sdk.vcall(listener, 0xA4, &[]);
         } else {
             // -602 and -601.
-            if status == 0xFFFF_FDA6 || status == 0xFFFF_FDA7 {
-                if sdk.ext(SDK_CORE, &[]) != 0 {
+            if (status == 0xFFFF_FDA6 || status == 0xFFFF_FDA7) && sdk.ext(SDK_CORE, &[]) != 0 {
+                let core = sdk.ext(SDK_CORE, &[]);
+                if sdk.vcall(core, 0x40, &[]) != 0 {
                     let core = sdk.ext(SDK_CORE, &[]);
-                    if sdk.vcall(core, 0x40, &[]) != 0 {
-                        let core = sdk.ext(SDK_CORE, &[]);
-                        let a = sdk.vcall(core, 0x40, &[]);
-                        sdk.vcall(a, 0x0C, &[]);
-                    }
+                    let a = sdk.vcall(core, 0x40, &[]);
+                    sdk.vcall(a, 0x0C, &[]);
                 }
             }
             self.set_u32(0x11C, 3);
