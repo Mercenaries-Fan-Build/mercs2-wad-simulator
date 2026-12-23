@@ -1,0 +1,92 @@
+name: a target record's frame, box and centre, 0x52E920 (FUN_0052E920, homing::fill_target)
+function: 0x0052e920
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+# Stack: the record. eax: AL = 1 when it filled the record. Runs as the exe's own bytes: 0x4350E0 (the row's handle
+# +0x10 is current, so it takes the cached record), the slot 0x824A00, D3DX, 0x824790.
+# Replaced: 0x432740 (edi = the record's guid; recorded) answers [0x1100000]; 0x433EB0 (esi = that answer, edi = out)
+# copies the 24 bytes at 0x1100010 to the out box.
+poke:
+  - {address: 0x00432740, bytes: "E8BBD8DC0CA100001001C3"}
+  - {address: 0x00433EB0, bytes: "565751BE10001001B906000000F3A5595F5EC3"}
+stubs:
+  - {name: compound, convention: cdecl, args: [{name: guid, reg: edi}], returns: 0}
+# Cases: 1 the box of the model's block; 2 a compound box; 3 no row; 4 no cached model; 5 no box block;
+# 6 an older record stamp above the frame's; 7 a frame stamp of 0; then NaN, infinity, a zero quaternion.
+args:
+  - name: rec
+    kind: inout
+    size: 0x4C
+    fields:
+      - {name: guid, offset: 0x00, kind: int, min: 1, max: 100000, default: 0x7001}
+      - {name: stamp, offset: 0x10, kind: int, min: 0, max: 100, default: 2, edges: bounded}
+      - {name: row, offset: 0x48, kind: ptr, to: row}
+  - name: row
+    kind: heap
+    size: 0x30
+    fields:
+      - {name: cont, offset: 0x10, kind: ptr, to: cont}
+      - {name: key, offset: 0x14, kind: int, min: 0x6002, max: 0x6002, edges: none}
+      - {name: gen, offset: 0x18, kind: int, min: 5, max: 5, edges: none}
+      - {name: model, offset: 0x1C, kind: ptr, to: model}
+  - name: cont
+    kind: heap
+    size: 0x40
+    fields: [{name: gen, offset: 0x30, kind: int, min: 5, max: 5, edges: none}]
+  - name: model
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: px, offset: 0x00, kind: f32, min: -80, max: 80, default: 3.0}
+      - {name: py, offset: 0x04, kind: f32, min: -80, max: 80, default: 4.0}
+      - {name: pz, offset: 0x08, kind: f32, min: -80, max: 80, default: 5.0}
+      - {name: stamp, offset: 0x0C, kind: int, min: 0, max: 100, default: 7, edges: bounded}
+      - {name: qx, offset: 0x10, kind: f32, min: -1, max: 1, default: 0.2}
+      - {name: qy, offset: 0x14, kind: f32, min: -1, max: 1, default: 0.6}
+      - {name: qz, offset: 0x18, kind: f32, min: -1, max: 1, default: -0.3}
+      - {name: qw, offset: 0x1C, kind: f32, min: -1, max: 1, default: 0.7}
+      - {name: box, offset: 0x34, kind: ptr, to: box}
+  - name: box
+    kind: heap
+    size: 0xB0
+    fields:
+      - {name: min_x, offset: 0x94, kind: f32, min: -10, max: 10, default: -1.0}
+      - {name: min_y, offset: 0x98, kind: f32, min: -10, max: 10, default: -2.0}
+      - {name: min_z, offset: 0x9C, kind: f32, min: -10, max: 10, default: -3.0}
+      - {name: max_x, offset: 0xA0, kind: f32, min: -10, max: 10, default: 3.0}
+      - {name: max_y, offset: 0xA4, kind: f32, min: -10, max: 10, default: 6.0}
+      - {name: max_z, offset: 0xA8, kind: f32, min: -10, max: 10, default: 8.0}
+  - name: found
+    kind: global
+    address: 0x01100000
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, min: 0, max: 0, edges: none}]
+  - name: compound
+    kind: global
+    address: 0x01100010
+    size: 0x18
+    fields:
+      - {name: min_x, offset: 0x00, kind: f32, min: -10, max: 10, default: -4.0}
+      - {name: min_y, offset: 0x04, kind: f32, min: -10, max: 10, default: -5.0}
+      - {name: min_z, offset: 0x08, kind: f32, min: -10, max: 10, default: -6.0}
+      - {name: max_x, offset: 0x0C, kind: f32, min: -10, max: 10, default: 7.0}
+      - {name: max_y, offset: 0x10, kind: f32, min: -10, max: 10, default: 9.0}
+      - {name: max_z, offset: 0x14, kind: f32, min: -10, max: 10, default: 11.0}
+capture: [eax, "out:rec", calls]
+cases:
+  - {}
+  - {found: {v: 1}}
+  - {row: null}
+  - {model: null}
+  - {box: null}
+  - {rec: {stamp: 50}, model: {stamp: 9}}
+  - {model: {stamp: 0}, rec: {stamp: 0}}
+  - {model: {px: "nan"}}
+  - {model: {px: "inf"}}
+  - {model: {qx: 0.0, qy: 0.0, qz: 0.0, qw: 0.0}}
+  - {box: {max_x: "nan"}}
+  - {found: {v: 1}, compound: {min_y: "inf"}}
+generate: {seed: 11, count: 80, edges: true}
