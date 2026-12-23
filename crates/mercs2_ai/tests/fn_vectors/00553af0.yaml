@@ -1,0 +1,61 @@
+# 0x553AF0: where the vehicle is across the road. Stack: record; `ret 4`.
+# Reads +0x0C, +0x10, +0x18, +0x6C..+0x78 (the rotation, through 0x824EF0), +0x124..+0x138, +0x13C..+0x150,
+# +0x158, +0x174..+0x197. Writes +0x1BB, +0x33C, +0x340. Calls 0x401630 and 0x824EF0 (D3DX run from the dump's
+# d3dx9_36) and 0x553830, all as they are. [0xB977F8] = 0.0001.
+# Branches: t at the start (case 1), at the end (2), the other side of the road for a lane at or above 0 (3) and below
+# (4), short of the lane (5), past it (6), in it (7), the lane not there (8), negative direction (9), NaN t (10).
+function: 0x00553af0
+name: measure_across
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+libraries: [d3dx9_36.dll]
+args:
+  - name: rec
+    kind: inout
+    size: 0x348
+    fields:
+      - {name: lane, offset: 0x0C, kind: int, min: -3, max: 3, default: 1, edges: bounded}
+      - {name: direction, offset: 0x10, kind: int, min: -1, max: 1, default: 1, edges: bounded}
+      - {name: t, offset: 0x18, kind: f32, min: 0, max: 1, default: 0.5}
+      - {name: qx, offset: 0x6C, kind: f32, min: -1, max: 1, default: 0, edges: none}
+      - {name: qy, offset: 0x70, kind: f32, min: -1, max: 1, default: 0, edges: none}
+      - {name: qz, offset: 0x74, kind: f32, min: -1, max: 1, default: 0, edges: none}
+      - {name: qw, offset: 0x78, kind: f32, min: -1, max: 1, default: 1, edges: none}
+      - {name: ax, offset: 0x124, kind: f32, min: -12, max: 12, default: -4}
+      - {name: ay, offset: 0x128, kind: f32, min: -2, max: 2, default: 0, edges: none}
+      - {name: az, offset: 0x12C, kind: f32, min: -12, max: 12, default: 0}
+      - {name: bx, offset: 0x130, kind: f32, min: -12, max: 12, default: -5, edges: none}
+      - {name: by, offset: 0x134, kind: f32, min: -2, max: 2, default: 0, edges: none}
+      - {name: bz, offset: 0x138, kind: f32, min: -12, max: 12, default: 0, edges: none}
+      - {name: tx, offset: 0x13C, kind: f32, min: -1, max: 1, default: 0}
+      - {name: ty, offset: 0x140, kind: f32, min: -1, max: 1, default: 0}
+      - {name: tz, offset: 0x144, kind: f32, min: -1, max: 1, default: 1}
+      - {name: ux, offset: 0x148, kind: f32, min: -1, max: 1, default: 0, edges: none}
+      - {name: uy, offset: 0x14C, kind: f32, min: -1, max: 1, default: 0, edges: none}
+      - {name: uz, offset: 0x150, kind: f32, min: -1, max: 1, default: -1, edges: none}
+      - {name: member_lane, offset: 0x158, kind: int, default: 0x77, edges: none}
+      - {name: there, offset: 0x174, kind: int, default: 0x01010101, edges: none}
+      - {name: lo1, offset: 0x17C, kind: f32, min: 0, max: 8, default: 3}
+      - {name: lo2, offset: 0x180, kind: f32, min: 0, max: 12, default: 6, edges: none}
+      - {name: hi0, offset: 0x188, kind: f32, min: 0, max: 8, default: 3, edges: none}
+      - {name: hi1, offset: 0x18C, kind: f32, min: 0, max: 12, default: 6}
+      - {name: hi2, offset: 0x190, kind: f32, min: 0, max: 16, default: 9, edges: none}
+      - {name: across, offset: 0x1BB, kind: u8, default: 0x55, edges: none}
+      - {name: out, offset: 0x33C, kind: int, default: 0x55, edges: none}
+      - {name: dist, offset: 0x340, kind: f32, min: -15, max: 15, default: 99, edges: none}
+capture: ["out:rec"]
+cases:
+  - {rec: {t: 0.00005}}
+  - {rec: {t: 0.99995}}
+  - {rec: {ax: 4}}
+  - {rec: {ax: -4, lane: -1}}
+  - {rec: {ax: -1}}
+  - {rec: {ax: -8}}
+  - {rec: {ax: -4}}
+  - {rec: {ax: -4, there: 0x01010001}}
+  - {rec: {direction: -1}}
+  - {rec: {t: "nan"}}
+  - {rec: {ax: 4, lane: -1}}
+  - {rec: {ax: 0}}
+generate: {seed: 7, count: 70, edges: true}
