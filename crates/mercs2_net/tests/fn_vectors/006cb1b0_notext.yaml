@@ -1,0 +1,48 @@
+name: network manager connection ended, 0x6CB1B0, with no string from 0x464230 (Session::connection_ended)
+function: 0x006cb1b0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# 006cb1b0.yaml with 0x464230 answering 0. Row 0: connectingDisplay is left out (0x6CB349). Row 1: the log gets *NULL*
+# (0x6CB29C).
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+stubs:
+  - {name: world, convention: stdcall, args: [{name: w}], returns: 0x014D8000, at: 0x00609940}
+  - {name: invoke, convention: stdcall, args: [{name: a, bytes: 16}, {name: b}, {name: c}, {name: s, reg: esi}, {name: e, reg: edi}], returns: 0, at: 0x0061C550}
+  - {name: hook, convention: cdecl, args: [{name: m, reg: eax}], returns: 0, at: 0x006C9640}
+  - {name: text, convention: cdecl, args: [{name: hash}], returns: 0, at: 0x00464230}
+  - {name: log, convention: stdcall, args: [{name: s, bytes: 16}], returns: 0, at: 0x0060A120}
+  - {name: drop, convention: stdcall, args: [{name: t, reg: eax}, {name: v}], returns: 0, at: 0x00841450}
+  - {name: slot20, convention: thiscall, args: [{name: o, reg: ecx}, {name: one}], returns: 0}
+  - {name: close, convention: cdecl, args: [], returns: 0, at: 0x006158C0}
+  - {name: shut, convention: cdecl, args: [{name: obj, reg: edi}], returns: 0, at: 0x006CCE70}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF240, max: 0x014CF240, default: 0x014CF240}
+  - {name: arg, kind: int}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: e1, offset: 0x24, kind: int, default: 0x017C1000}, {name: e2, offset: 0x28, kind: int, default: 0x017C1100}]}
+  - {name: ep, kind: global, address: 0x017C1000, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: vtb}]}
+  - {name: vtb, kind: heap, size: 0x30, fields: [{name: s20, offset: 0x20, kind: stub, to: slot20}]}
+  - {name: peer, kind: global, address: 0x017C1100, size: 0x80, fields: [{name: v, offset: 0x7C, kind: int, default: 0x44332211}]}
+  - {name: g_a, kind: global, address: 0x014CF36C, size: 0x20, fill: 0xAA, fields: [{name: tr, offset: 0, kind: ptr, to: trn}, {name: f15a, offset: 0x16, kind: u8, default: 1}]}
+  - {name: g_da, kind: global, address: 0x014DCC8C, size: 4, fill: 0}
+  - {name: g_8a, kind: global, address: 0x00DFBD8A, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0}]}
+  - {name: g_78, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1}]}
+  - {name: g_75, kind: global, address: 0x00DFBD75, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1}]}
+  - {name: g_77, kind: global, address: 0x00DFBD77, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0}]}
+  - {name: g_ffe, kind: global, address: 0x01175FFC, size: 4, fill: 0xAA}
+  - {name: g_fbc, kind: global, address: 0x01175FBC, size: 4, fill: 0x55, fields: [{name: be, offset: 2, kind: u8, default: 1}]}
+  - {name: g_198, kind: global, address: 0x00EDB198, size: 4, fill: 0xAA}
+  - {name: g_158, kind: global, address: 0x00EDB158, size: 4, fill: 0xAA}
+  - {name: scr, kind: global, address: 0x017C1200, size: 8, fields: [{name: h, offset: 4, kind: int, default: 0x51BFF7B1}]}
+  - {name: g_scr, kind: global, address: 0x01175C7C, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x017C1200}]}
+  - {name: g_ui, kind: global, address: 0x01175FB0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x5151}]}
+  - {name: movie, kind: global, address: 0x014D81E8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 3}]}
+  - {name: locale, kind: dump, address: 0x05890000, size: 0x4000}
+  - {name: holder, kind: heap, size: 0x30, fields: [{name: o, offset: 0x24, kind: int, default: 0x7654}]}
+  - {name: g_hl, kind: global, address: 0x01176184, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: holder}]}
+capture: ["mem:0x014CF36C:0x20", "mem:0x014DCC8C:4", "mem:0x01175FFC:4", "mem:0x01175FBC:4", "mem:0x00EDB198:4", "mem:0x00EDB158:4", calls]
+cases:
+  - {}
+  - {g_8a: {v: 1}}
