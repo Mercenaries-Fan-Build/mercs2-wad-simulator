@@ -1,0 +1,32 @@
+name: network manager drop guest, 0x6CCA80 (Session::drop_guest)
+function: 0x006cca80
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+# ecx = manager + 0x1C (0x14CF244). [0xDFBD78] set: byte ecx+0xF109 (manager +0xF125, 0x14DE34D) read and cleared; _snprintf
+# (the import [0xB05304], the runtime from the dump) of "[0x%08x:%s]" with 0x11C7A890 (+ 0xD01C8976 when the byte was set) and
+# the string at 0xEDB1D8 into 0x7F bytes of a 0x80 stack buffer, then 0x60A120(buffer). Always: memset(ecx+0xF0C9 = manager
+# +0xF0E5, 0, 0x40), a recording stub here (the memset model refuses an image write). The names: empty, short, one that fills
+# the buffer. Branches: [0xDFBD78] 0 and not, the byte 0 and not.
+stubs:
+  - {name: memset, convention: cdecl, args: [{name: dst}, {name: val}, {name: n}], returns: 0, at: 0x009EE8D8}
+  - {name: log, convention: stdcall, args: [{name: text, bytes: 0x80}], returns: 0, at: 0x0060A120}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF244, max: 0x014CF244, default: 0x014CF244}
+  - {name: a0, kind: int, edges: none}
+  - {name: a1, kind: int, edges: none}
+  - {name: a2, kind: int, edges: none}
+  - {name: g_on, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1}]}
+  - {name: g_byte, kind: global, address: 0x014DE34D, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0}]}
+  - {name: g_name, kind: global, address: 0x00EDB1D8, size: 0x88}
+  # the runtime's locale data, which its per-thread block points at (the capture's own pages)
+  - {name: locale, kind: dump, address: 0x05891000, size: 0x1000}
+capture: ["mem:0x014DE34D:1", calls]
+cases:
+  - {g_name: "4a656e6e696665720000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {g_byte: {v: 1}, g_name: "4142434445464748494a4b4c4d4e4f505152535455565758595a6162636465666768696a6b6c6d6e6f707172737475767778797a303132333435363738394142434445464748494a4b4c4d4e4f505152535455565758595a6162636465666768696a6b6c6d6e6f707172737475767778797a30313233343536373839000000000000000000000000"}
+  - {g_byte: {v: 255}, g_name: "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {g_on: {v: 0}, g_byte: {v: 1}, g_name: "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
