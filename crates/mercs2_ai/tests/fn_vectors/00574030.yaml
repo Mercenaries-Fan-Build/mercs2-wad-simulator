@@ -1,0 +1,109 @@
+# 0x574030 mind::walk_list: every record of a list that is the agent's to notice goes to 0x574170. eax = list (0..3), edi = outer,
+#   one stack byte, ret 4. The list's head is at [0x17B6FB8 + 16 list]; a node is {+0 next, +8 record}, the walk ends at a node
+#   with no record; the next node is read before the call. Reads the record's +0x00, +0x04, +0x40, +0x44, +0x4C, outer's +8,
+#   +0x7D0..0x7DC, +0x17DC and the table at +0xA28 (0x8242B0 runs as the exe has it; the entry is +0x828 + 4 index, +0x824 for none).
+# Replaced by code (poke): 0x574170 (per call keeps [the entry's +0x40 or 0, the record's id, the byte] at 0x17CB100, counts at
+#   [0x17CB0F0], returns 0 as [0x17CB200] is 0, ret 0xC).
+# List 0 and 2 hold the two records, list 1 none, list 3 the second.
+# Cases: each filter alone and its complement (his own id, bit 1 of +0x4C, his own record of another kind and of a hit, the word
+#   0x2000000 with and without a second word, each reject word, each require word), known and unknown, wary with bit 27, with a
+#   low bit, with none; the empty list.
+name: fn_00574030_walk_list
+function: 0x00574030
+convention: stdcall
+fpu_cw: 0x027F
+max_steps: 20000
+poke:
+  - {address: 0x00574170, bytes: "33d285c074038b50408b0df0b07c016bc90c899100b17c018b4424088b4040898104b17c018b44240c25ff000000898108b17c018b0df0b07c01ff05f0b07c018b048d00b27c01c20c00"}
+args:
+  - {name: list, kind: int, reg: eax, default: 0}
+  - name: agent
+    kind: in
+    size: 0x1800
+    reg: edi
+    fields:
+      - {name: own, offset: 0x008, kind: int, default: 0x900}
+      - {name: reject, offset: 0x7D0, kind: int, default: 0}
+      - {name: reject2, offset: 0x7D4, kind: int, default: 0}
+      - {name: require, offset: 0x7D8, kind: int, default: 0}
+      - {name: require2, offset: 0x7DC, kind: int, default: 0}
+      - {name: at1, offset: 0x82C, kind: ptr, to: k1}
+      - {name: at2, offset: 0x830, kind: ptr, to: k2}
+      - {name: key1, offset: 0xA2C, kind: int, default: 0x101}
+      - {name: key2, offset: 0xA30, kind: int, default: 0}
+      - {name: wary, offset: 0x17DC, kind: int, default: 0}
+  - {name: byte, kind: int, default: 1}
+  - name: heads
+    kind: global
+    address: 0x017B6FB8
+    size: 0x40
+    fields:
+      - {name: h0, offset: 0x00, kind: ptr, to: n1}
+      - {name: h1, offset: 0x10, kind: ptr, to: none}
+      - {name: h2, offset: 0x20, kind: ptr, to: n1}
+      - {name: h3, offset: 0x30, kind: ptr, to: n2}
+  - name: n1
+    kind: heap
+    size: 12
+    fields:
+      - {name: next, offset: 0, kind: ptr, to: n2}
+      - {name: rec, offset: 8, kind: ptr, to: r1}
+  - name: n2
+    kind: heap
+    size: 12
+    fields:
+      - {name: next, offset: 0, kind: ptr, to: none}
+      - {name: rec, offset: 8, kind: ptr, to: r2}
+  - {name: none, kind: heap, size: 12}
+  - name: r1
+    kind: heap
+    size: 0x98
+    fields:
+      - {name: flags, offset: 0x00, kind: int, default: 0x2B}
+      - {name: flags2, offset: 0x04, kind: int, default: 0}
+      - {name: id, offset: 0x40, kind: int, default: 0x101}
+      - {name: owner, offset: 0x44, kind: int, default: 0x500}
+      - {name: bits, offset: 0x4C, kind: int, default: 2}
+  - name: r2
+    kind: heap
+    size: 0x98
+    fields:
+      - {name: flags, offset: 0x00, kind: int, default: 0x23}
+      - {name: flags2, offset: 0x04, kind: int, default: 0}
+      - {name: id, offset: 0x40, kind: int, default: 0x102}
+      - {name: owner, offset: 0x44, kind: int, default: 0x501}
+      - {name: bits, offset: 0x4C, kind: int, default: 2}
+  - {name: k1, kind: heap, size: 0x44, fields: [{name: guid, offset: 0x40, kind: int, default: 0x101}]}
+  - {name: k2, kind: heap, size: 0x44, fields: [{name: guid, offset: 0x40, kind: int, default: 0x102}]}
+capture: ["mem:0x017CB100:0x30", "mem:0x017CB0F0:4"]
+cases:
+  - {}
+  - {list: 1}
+  - {list: 2, byte: 0}
+  - {list: 3}
+  - {byte: 0x1FF}
+  - {r1: {id: 0x900}}
+  - {r1: {bits: 0}}
+  - {r1: {bits: 0xFFFFFFFD}}
+  - {r1: {owner: 0x900}}
+  - {r1: {owner: 0x900, flags: 0x23}}
+  - {r1: {owner: 0x900, flags: 0x223}}
+  - {r1: {owner: 0x900, flags: 0x22}}
+  - {r1: {flags: 0x2000000}}
+  - {r1: {flags: 0x2000000, flags2: 1}}
+  - {r1: {flags: 0x2000001}}
+  - {agent: {reject: 8}}
+  - {agent: {reject2: 0x10}, r1: {flags2: 0x10}}
+  - {agent: {reject2: 0x10}}
+  - {agent: {require: 0x2B}}
+  - {agent: {require: 8}}
+  - {agent: {require2: 0x40}}
+  - {agent: {require2: 0x40}, r2: {flags2: 0x41}}
+  - {agent: {key1: 0}}
+  - {agent: {key2: 0x102}}
+  - {agent: {wary: 0x80}, r1: {flags: 0x2B}}
+  - {agent: {wary: 0x80, key1: 0}, r1: {flags: 0x08000000}}
+  - {agent: {wary: 0x80, key1: 0}, r1: {flags: 0x20}}
+  - {agent: {wary: 0x80, key1: 0}, r1: {flags: 0x21}, r2: {flags: 0x08}}
+  - {agent: {wary: 0x80, key1: 0}, r1: {flags: 0x22}, r2: {flags: 0x24}}
+  - {agent: {wary: 0x7F, key1: 0}, r1: {flags: 0x20}}
