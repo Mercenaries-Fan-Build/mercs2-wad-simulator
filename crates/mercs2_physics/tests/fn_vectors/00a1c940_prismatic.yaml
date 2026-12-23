@@ -237,4 +237,18 @@ cases:
   - {atoms: {l_min: "0x7FC00000", l_max: "0x7FC00000", ax0: 1.0, bx0: 1.0}, q: {q1c: 100.0, q20: 1.0}}
   - {atoms: {l_min: "0xFF7FFFEE", l_max: "0x7F7FFFEE", ax0: 1.0, bx0: 1.0}, q: {q1c: 100.0, q20: 1.0}}
   - {atoms: {m_target: -7.0, ax0: 1.0, bx0: 1.0}, q: {q1c: 100.0, q20: 1.0}, runtime: {rt_initialised: 1, rt_last_target: -7.0}}
-generate: {seed: 11, count: 110, edges: false}
+# Cases 10-17: one step and one microstep, identity frames, two bodies of mass 100 at one point.
+# 10: the motor clamped to its most impulse; 11: to its least; 12: inside its bounds.
+  - {atoms: {ax0: 1.0, ay1: 1.0, az2: 1.0, bx0: 1.0, by1: 1.0, bz2: 1.0, m_target: 8.0, f_on: 0, l_min: -8.0, l_max: 8.0}, q: &q {q00: 0.004, q04: 0.004, q08: 250.0, q0c: 0.016, q10: 60.0, q14: 0.25, q18: 0.25, q1c: 100.0, q20: 1.0, q24: 50.0, q40: 0.6, q44: 1.0}, si: &si {num_steps: 1, num_micro: 1, dt: 0.004, inv_steps: 1.0, ivf0: 1.0, invivf0: 1.0, dampdivtau: 1.0, r2: 1.0}, accs: &accs {a_identity: 1, b_identity: 1, a_im: 0.01, b_im: 0.01}, motor: &weak {m_max: 0.001, m_tau: 1.0, m_damping: 1.0, m_prop: 1.0, m_const: 1.0}}
+  - {atoms: {ax0: 1.0, ay1: 1.0, az2: 1.0, bx0: 1.0, by1: 1.0, bz2: 1.0, m_target: -8.0, f_on: 0, l_min: -8.0, l_max: 8.0}, q: *q, si: *si, accs: *accs, motor: *weak}
+  - {atoms: {ax0: 1.0, ay1: 1.0, az2: 1.0, bx0: 1.0, by1: 1.0, bz2: 1.0, m_target: 0.001, f_on: 0, l_min: -8.0, l_max: 8.0}, q: *q, si: *si, accs: *accs, motor: &strong {m_max: 100000.0, m_tau: 1.0, m_damping: 1.0, m_prop: 1.0, m_const: 1.0}}
+# 13: the friction scaled to its most (the bodies slide apart along the free axis); 14: under it.
+  - {atoms: {ax0: 1.0, ay1: 1.0, az2: 1.0, bx0: 1.0, by1: 1.0, bz2: 1.0, m_on: 0, f_on: 1, f_max: 0.001, l_min: -8.0, l_max: 8.0}, q: *q, si: *si, accs: {a_identity: 1, b_identity: 1, a_im: 0.01, b_im: 0.01, b_vx: 5.0}, motor: *strong}
+  - {atoms: {ax0: 1.0, ay1: 1.0, az2: 1.0, bx0: 1.0, by1: 1.0, bz2: 1.0, m_on: 0, f_on: 1, f_max: 4000.0, l_min: -8.0, l_max: 8.0}, q: *q, si: *si, accs: {a_identity: 1, b_identity: 1, a_im: 0.01, b_im: 0.01, b_vx: 0.001}, motor: *strong}
+# 15: only the lower bound pushes (both bounds 8, no gap); 16: only the upper (both -8); 17: both (crossed, 8 and -8).
+  - {atoms: {ax0: 1.0, ay1: 1.0, az2: 1.0, bx0: 1.0, by1: 1.0, bz2: 1.0, m_on: 0, f_on: 0, l_min: 8.0, l_max: 8.0}, q: *q, si: *si, accs: *accs, motor: *strong}
+  - {atoms: {ax0: 1.0, ay1: 1.0, az2: 1.0, bx0: 1.0, by1: 1.0, bz2: 1.0, m_on: 0, f_on: 0, l_min: -8.0, l_max: -8.0}, q: *q, si: *si, accs: *accs, motor: *strong}
+  - {atoms: {ax0: 1.0, ay1: 1.0, az2: 1.0, bx0: 1.0, by1: 1.0, bz2: 1.0, m_on: 0, f_on: 0, l_min: 8.0, l_max: -8.0}, q: *q, si: *si, accs: *accs, motor: *strong}
+# Case 18: a gate's shape, body A fixed in all but name (no inverse mass or inertia), B driven towards -7.
+  - {atoms: {ax0: 1.0, ay1: 1.0, az2: 1.0, bx0: 1.0, by1: 1.0, bz2: 1.0, m_target: -7.0, f_on: 0, l_min: -8.0, l_max: 8.0}, q: *q, si: *si, accs: {a_identity: 1, b_identity: 1, a_im: 0.0, b_im: 0.01}, motor: *strong}
+generate: {seed: 11, count: 101, edges: false}
