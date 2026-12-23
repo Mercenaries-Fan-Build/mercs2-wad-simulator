@@ -122,6 +122,20 @@ fn send(host: &mut dyn NetHost, event: &NetEvent) {
     host.call(event.post().address(), &[NetArg::Record(&written)]);
 }
 
+/// The shell movie `0x609940([0x1175FB0])` answers, when it is not null and the dword at its `+0x1E8` is 3.
+fn shell_movie(host: &mut dyn NetHost) -> Option<u32> {
+    let shell = host.load(0x117_5FB0, 4);
+    let movie = host.call(0x609940, &[NetArg::Word(shell)]);
+    (movie != 0 && host.load(movie.wrapping_add(0x1E8), 4) == 3).then_some(movie)
+}
+
+/// `0x61C550` (`esi` = `movie`, `edi` = `method`; stack words: the argument list, its count, 0): invoke `method` on the movie.
+/// With no arguments the list word is 0.
+fn invoke(host: &mut dyn NetHost, movie: u32, method: u32, list: &[(u32, u8, u32)], count: u32) {
+    let list = if count == 0 { NetArg::Word(0) } else { NetArg::Record(list) };
+    host.call(0x61C550, &[list, NetArg::Word(count), NetArg::Word(0), NetArg::Word(movie), NetArg::Word(method)]);
+}
+
 /// One Scaleform number argument of an invoke list, as the exe builds it on the stack: the type word 3 at `at` and the
 /// double at `at + 8`.
 fn push_number(list: &mut Vec<(u32, u8, u32)>, at: u32, value: f64) {
@@ -370,6 +384,195 @@ impl Session {
         let edi = self.lobby.field_1b8.wrapping_add(1);
         host.call(0x8468F0, &[NetArg::Inner(0x38), NetArg::Word(arg), NetArg::Word(0x1E), NetArg::Word(edi)]);
         host.call(0x61C550, &[NetArg::Word(0), NetArg::Word(0), NetArg::Word(0), NetArg::Word(movie), NetArg::Word(0xBC_FD80)]);
+    }
+
+    /// `0x6CCA30` (`ret 8`, `ecx` = manager + `0x1C`): with `[0x17C0BC8]` == 1, `[0xDFBD74]` set and `arg0` 0, stores the low
+    /// byte of `arg1` at `+0x1BD`.
+    pub fn set_unlock_done(&mut self, host: &mut dyn NetHost, arg0: u32, arg1: u32) {
+        if host.load(0x17C0BC8, 4) == 1 && host.load(0xDFBD74, 1) & 0xFF != 0 && arg0 == 0 {
+            self.lobby.field_1bd = arg1 as u8;
+        }
+    }
+
+    /// `0x6CCA80` (`ret 0xC`, the stack words unused, `ecx` = manager + `0x1C`): with `[0xDFBD78]` set, clears `+0xF125`,
+    /// formats `"[0x%08x:%s]"` (`0xBCFE78`) with `0xE1E43206` when the byte was set (`0x11C7A890` when not) and the string at
+    /// `0xEDB1D8` into a `0x80`-byte buffer (`_snprintf`, `[0xB05304]`, at most `0x7F` bytes, the last byte 0) and hands it
+    /// to `0x60A120`. Then, always, `memset(+0xF0E5, 0, 0x40)`: player 2's name.
+    pub fn drop_guest(&mut self, host: &mut dyn NetHost) {
+        if host.load(0xDF_BD78, 1) & 0xFF != 0 {
+            let was = std::mem::replace(&mut self.lobby.field_f125, 0);
+            let hash: u32 = if was != 0 { 0xE1E4_3206 } else { 0x11C7_A890 };
+            let mut text = format!("[0x{hash:08x}:").into_bytes();
+            let mut at = 0xED_B1D8;
+            while text.len() < 0x7F {
+                let byte = host.load(at, 1) as u8;
+                if byte == 0 {
+                    break;
+                }
+                text.push(byte);
+                at += 1;
+            }
+            text.push(b']');
+            text.truncate(0x7F);
+            host.call(0x60A120, &[NetArg::Bytes(&text)]);
+        }
+        self.player2_name.clear();
+    }
+
+    /// `0x6CC4D0` (`ret 8`, the stack words unused): when the byte `[[0x1175CDC]+0x61]` is set, pushes message `0x11` with
+    /// argument 0 on the front end's queue (`[0x1175FEC]` entries of the 8 at `0xEDB118`, id then argument); otherwise clears
+    /// the byte `[0xCFB58B]` and sets the byte `[0x1175FBF]`.
+    pub fn post_front_end_message_11(host: &mut dyn NetHost) {
+        let flags = host.load(0x117_5CDC, 4);
+        if host.load(flags.wrapping_add(0x61), 1) & 0xFF != 0 {
+            let n = host.load(0x117_5FEC, 4);
+            if (n as i32) < 8 {
+                host.store(0xED_B118u32.wrapping_add(n.wrapping_mul(8)), 0x11);
+                host.store(0xED_B11Cu32.wrapping_add(n.wrapping_mul(8)), 0);
+                host.store(0x117_5FEC, n.wrapping_add(1));
+            }
+        } else {
+            host.store_byte(0xCF_B58B, 0);
+            host.store_byte(0x117_5FBF, 1);
+        }
+    }
+
+    /// `0x6CAB40` (`ret 4`, the stack word unused, `ecx` = manager + `0x14`): with `[0x17C0BC8]` == 1, `[0xDFBD74]` set, a
+    /// transport and [`connected`](Self::connected): asks `0x96DAD0` for its object and, when its virtual slot `+0xC` answers
+    /// 5, calls `0x844810`.
+    pub fn check_session_state(&self, host: &mut dyn NetHost) {
+        if host.load(0x17C0BC8, 4) != 1 || host.load(0xDFBD74, 1) & 0xFF == 0 || !self.connected(true) {
+            return;
+        }
+        let object = host.call(0x96DAD0, &[]);
+        if Session::call_virtual(host, object, 0xC) == 5 {
+            host.call(0x844810, &[]);
+        }
+    }
+
+    /// `0x6CAB90` (`ret 4`, `ecx` = manager + `0x14`): with `[0x17C0BC8]` == 1, `[0xDFBD74]` set,
+    /// [`connected`](Self::connected) and the transport's byte `+0x7448` set. `first` is the dword the stack word points to.
+    /// Writes into [`Lobby::block_d9c8`](crate::session::Lobby::block_d9c8): `first` at `+0x84`, `[[0x1176054]+0x2C]`,
+    /// `+0x30` and `+0x28` at `+0x8C`, `+0x90`, `+0x94`, and `strncpy(+0x40, +0xF149, 0x3F)`. Then calls `0x8413C0` with the
+    /// pointers to the block and to the name, the dwords `+0x80`, the bytes `+0x88`, `+0x89`, the dwords `+0x8C`, `+0x90`,
+    /// `+0x94`, then `eax` = the transport and `edi` = `+0x84`.
+    pub fn publish_session(&mut self, host: &mut dyn NetHost, first: u32) {
+        if host.load(0x17C0BC8, 4) != 1
+            || host.load(0xDFBD74, 1) & 0xFF == 0
+            || !self.connected(true)
+            || self.transport.field_7448 == 0
+        {
+            return;
+        }
+        let game = host.load(0x117_6054, 4);
+        for (at, value) in [
+            (0x84, first),
+            (0x8C, host.load(game.wrapping_add(0x2C), 4)),
+            (0x90, host.load(game.wrapping_add(0x30), 4)),
+            (0x94, host.load(game.wrapping_add(0x28), 4)),
+        ] {
+            self.lobby.block_d9c8[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let source = self.lobby.name_f149;
+        strncpy_into(&mut self.lobby.block_d9c8[0x40..0x40 + NAME_LEN], &source, NAME_LEN);
+        let block = self.lobby.block_d9c8;
+        let word = |at: usize| NetArg::Word(u32::from_le_bytes([block[at], block[at + 1], block[at + 2], block[at + 3]]));
+        host.call(
+            0x8413C0,
+            &[
+                NetArg::Bytes(&block),
+                NetArg::Bytes(&block[0x40..0x80]),
+                word(0x80),
+                NetArg::Word(u32::from(block[0x88])),
+                NetArg::Word(u32::from(block[0x89])),
+                word(0x8C),
+                word(0x90),
+                word(0x94),
+                NetArg::Transport,
+                word(0x84),
+            ],
+        );
+    }
+
+    /// `0x6CAC70` (`ret 4`, `ecx` = manager + `0x14`): with `[0x17C0BC8]` == 1 calls `0x6158C0`, then by the byte the stack
+    /// word points to (`signed_in`).
+    ///
+    /// Set: `+0x158` = 1; unless `[0xDFBD8A]` is set, `0x464230(0x6FD5272)` answers a string and, with a shell movie from
+    /// `0x609940([0x1175FB0])` whose `+0x1E8` is 3 and the string not null, `connectingDisplay` (`0xBCFDBC`) is invoked with
+    /// it. Then, with a transport: `+0xF139` = 0 and, when `[inner+8]` is set, `0x847760` (`eax` = 0, `esi` = the transport)
+    /// and the transport's `+0x1C` = 2.
+    ///
+    /// Clear: with a transport, `0x841330` (`esi`) and `+0x15C` = 0; then `+0x158` = 0, the question box `0xBBC4BC`, and on a
+    /// non-zero answer `[0x1175FE4]` = `0x1C`.
+    pub fn sign_in_result(&mut self, host: &mut dyn NetHost, signed_in: u8) {
+        if host.load(0x17C0BC8, 4) != 1 {
+            return;
+        }
+        host.call(0x6158C0, &[]);
+        if signed_in == 0 {
+            if self.connection.is_some() {
+                host.call(0x841330, &[NetArg::Transport]);
+                self.lobby.flag_15c = 0;
+            }
+            self.enabled = false;
+            if Session::ask(host, 0x1A7C_4871, 0xAAFA_A9EA, 0xBB_C4BC, 0x4C75_712E) {
+                host.store(0x117_5FE4, 0x1C);
+            }
+            return;
+        }
+        self.enabled = true;
+        if host.load(0xDF_BD8A, 1) & 0xFF == 0 {
+            let text = host.call(0x464230, &[NetArg::Word(0x06FD_5272)]);
+            let shell = host.load(0x117_5FB0, 4);
+            let movie = host.call(0x609940, &[NetArg::Word(shell)]);
+            if movie != 0 && host.load(movie.wrapping_add(0x1E8), 4) == 3 && text != 0 {
+                let list = [(0, 4, 5), (8, 4, text)];
+                invoke(host, movie, 0xBC_FDBC, &list, 1);
+            }
+        }
+        if self.connection.is_none() {
+            return;
+        }
+        self.lobby.field_f139 = 0;
+        if self.transport.inner_ready != 0 {
+            host.call(0x847760, &[NetArg::Word(0), NetArg::Transport]);
+            self.transport.phase = 2;
+        }
+    }
+
+    /// `0x6CC1A0` (`ret 0xC`, the third stack word unused): with a shell movie from `0x609940([0x1175FB0])` whose `+0x1E8` is
+    /// 3, invokes `pleaseWaitStop` (`0xBCFE38`). Then, when the low byte of `arg0` is set, the movie is asked for again and
+    /// `ViewEATerms` (`0xBCFE48`) is invoked with the boolean true and the number word `arg1` (type 4).
+    pub fn view_terms(host: &mut dyn NetHost, arg0: u32, arg1: u32) {
+        let movie = shell_movie(host);
+        if let Some(movie) = movie {
+            invoke(host, movie, 0xBC_FE38, &[], 0);
+        }
+        if arg0 as u8 == 0 {
+            return;
+        }
+        if let Some(movie) = shell_movie(host) {
+            invoke(host, movie, 0xBC_FE48, &[(0, 4, 2), (8, 1, 1), (0x10, 4, 4), (0x18, 4, arg1)], 2);
+        }
+    }
+
+    /// `0x6CC920` (`ret 4`, `ecx` = manager + `0x1C`, `failed` = the stack word): for 0 sets `+0x1BD` and asks the question box
+    /// with `0xBCFDAC` ("unlockSuccess"), otherwise with `0xBCFE68` ("unlockFailed"); either way a non-zero answer stores
+    /// `0x24` in `[0x1175FE4]`. Then, with a shell movie from `0x609940([0x1175FB0])` whose `+0x1E8` is 3, invokes
+    /// `LTIUnlockableResult` (`0xBCFE54`) with the boolean `failed == 0`.
+    pub fn unlock_result(&mut self, host: &mut dyn NetHost, failed: u32) {
+        let (b, text) = if failed == 0 {
+            self.lobby.field_1bd = 1;
+            (0xB725_572E, 0xBC_FDAC)
+        } else {
+            (0x80F0_EAFF, 0xBC_FE68)
+        };
+        if Session::ask(host, 0x1A7C_4871, b, text, 0x4C75_712E) {
+            host.store(0x117_5FE4, 0x24);
+        }
+        if let Some(movie) = shell_movie(host) {
+            invoke(host, movie, 0xBC_FE54, &[(0, 4, 2), (8, 1, u32::from(failed == 0))], 1);
+        }
     }
 
     /// `0x6CC5A0` (`ret 0x14`; stack arguments 2 and 3 are read): posts event `0x59` with `+8` = the low byte of `arg2` and
