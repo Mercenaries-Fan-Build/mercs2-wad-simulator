@@ -206,6 +206,7 @@ fn pool_from(b: &[u8]) -> Vec<PoolRecord> {
                 key: word(r, 0),
                 body: [word(r, 4), word(r, 8), word(r, 12), word(r, 16), word(r, 20)],
                 flag_18: r[0x18],
+                priority_bits: word(r, 0x1C),
                 field_20: word(r, 0x20),
                 flag_24: r[0x24],
                 tag_25: r[0x25],
@@ -271,6 +272,7 @@ fn fn_006c66f0_take_record() {
                     key: word(r, 0),
                     body: [link_of(word(r, 4), base), word(r, 8), word(r, 12), word(r, 16), word(r, 20)],
                     flag_18: r[0x18],
+                    priority_bits: word(r, 0x1C),
                     field_20: word(r, 0x20),
                     flag_24: r[0x24],
                     tag_25: r[0x25],
@@ -336,8 +338,22 @@ fn fn_006c67b0_add_pending() {
         let mut cache = cache_from(cache_in);
         cache.pend = (0..count as usize).map(|i| word(pend_in, i * 4)).collect();
         let before = cache.pend.len();
-        let mut stored = f32::from_bits(word(rec_in, 0x1C));
-        cache.add_pending(rec, f32::from_bits(prio), &mut stored);
+        // a handle is a pool index here and an address in the exe: the record is handle 0, any other word takes the next
+        let mut addresses = vec![rec];
+        cache.pend = cache
+            .pend
+            .iter()
+            .map(|&a| {
+                addresses.iter().position(|&x| x == a).unwrap_or_else(|| {
+                    addresses.push(a);
+                    addresses.len() - 1
+                }) as u32
+            })
+            .collect();
+        cache.pool = vec![PoolRecord { priority_bits: word(rec_in, 0x1C), ..PoolRecord::default() }];
+        cache.add_pending(0, f32::from_bits(prio));
+        cache.pend = cache.pend.iter().map(|&h| addresses[h as usize]).collect();
+        let stored = f32::from_bits(cache.pool[0].priority_bits);
         assert_eq!(stored.to_bits(), word(rec_out, 0x1C), "case {} the float stored at +0x1C", c.index);
         assert_eq!(&rec_out[..0x1C], &rec_in[..0x1C], "case {} the record's other bytes", c.index);
         assert_eq!(cache.pend.len() as u32, word(cache_out, 0x24), "case {} count", c.index);
@@ -1603,6 +1619,7 @@ fn drain_case(text: &str, players: i32) -> (usize, usize, usize) {
                 key: word(r, 0),
                 body: [word(r, 4), word(r, 8), word(r, 12), word(r, 16), word(r, 20)],
                 flag_18: r[0x18],
+                priority_bits: word(r, 0x1C),
                 field_20: word(r, 0x20),
                 flag_24: r[0x24],
                 tag_25: r[0x25],
@@ -1616,9 +1633,8 @@ fn drain_case(text: &str, players: i32) -> (usize, usize, usize) {
             ..TransformCache::default()
         };
         let index = index_handles(idx_in, base);
-        let priority = |h: u32| f32::from_bits(word(pool_in, h as usize * 0x28 + 0x1C));
         let mut host = DrainRec { built: true, players, peer: Some(word(&c.inputs[7], 0x94)), ..DrainRec::default() };
-        cache.drain_pending(&priority, &index, c.inputs[8][0] != 0, &mut host);
+        cache.drain_pending(&index, c.inputs[8][0] != 0, &mut host);
         let mut fills = Vec::new();
         let names = ["resolve", "build", "fill", "players", "queue", "forget"];
         assert_eq!(host.events, exe_events(&c.outputs[4], &names, &mut fills), "case {} calls", c.index);
