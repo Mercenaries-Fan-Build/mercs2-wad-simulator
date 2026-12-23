@@ -1,0 +1,107 @@
+# 0x45CEF0 Chatter::pick_line (post.rs). One stack word: the row (number of lines +0xC, lines +0x10, ret 4). eax = the
+# line drawn or 0. Reads the generator [0xDFCBAC], the manager [0x1175D24] = 0x14BAF08, its missions' states +0xF204
+# (0x4F0260 through the slot [0x2458F1C] = 0x6014B0, [0x246041C] = 1) and its lines' cooldowns (0x4F0F40, as in
+# 004f0f40.yaml: sound 5 has 2.5 s left, 0x3FF for ever, 0x1234 NaN, 0x200 0 and 0x205 -1). The cue lookup 0x464230 is
+# replaced by one that knows every cue without a bit of [0x14D0000]. The lines are at 0x14D1000: six the fields set, the
+# rest of 131 filled with 0x11 (weight 0x1111, flag 0x10), for the cap of 128. Seeds 387, 524 and 620 draw the one in
+# 200. Branches: no line, no weighted line, each reason a line takes no part, a mission refused, a held line drawn, the
+# cap, the rare draw with and without lines of weight 0.
+name: fn_0045cef0
+function: 0x0045cef0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+poke:
+  - {address: 0x02458F1C, bytes: "b0146000"}
+  - {address: 0x0246041C, bytes: "01000000"}
+  - {address: 0x01175D24, bytes: "08AF4B01"}
+  - {address: 0x00464230, bytes: "8B4C240431C0850D00004D010F94C0C3"}
+args:
+  - name: row
+    kind: in
+    size: 0x14
+    fields:
+      - {name: count, offset: 0x0C, kind: int, min: 0, max: 6, default: 6, edges: none}
+      - {name: lines, offset: 0x10, kind: int, min: 0x014D1000, max: 0x014D1000, default: 0x014D1000, edges: none}
+  - {name: seed, kind: global, address: 0x00DFCBAC, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0x7FFFFFFF, default: 1, edges: none}]}
+  - {name: mask, kind: global, address: 0x014D0000, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0, default: 0x80000000, edges: none}]}
+  - name: lines
+    kind: global
+    address: 0x014D1000
+    size: 0x624
+    fill: 0x11
+    fields:
+      - {name: s0, offset: 0, kind: int, min: 5, max: 5, default: 5, edges: none}
+      - {name: w0, offset: 6, kind: u16, min: 0, max: 100, default: 25, edges: bounded}
+      - {name: m0, offset: 8, kind: int, min: 0x10FFFFFF, max: 0x10FFFFFF, default: 0x10FFFFFF, edges: none}
+      - {name: s1, offset: 12, kind: int, min: 0x205, max: 0x205, default: 0x205, edges: none}
+      - {name: w1, offset: 18, kind: u16, min: 0, max: 100, default: 25, edges: bounded}
+      - {name: m1, offset: 20, kind: int, min: 0x10FFFFFF, max: 0x10FFFFFF, default: 0x10FFFFFF, edges: none}
+      - {name: s2, offset: 24, kind: int, min: 0x1234, max: 0x1234, default: 0x1234, edges: none}
+      - {name: w2, offset: 30, kind: u16, min: 0, max: 100, default: 25, edges: bounded}
+      - {name: m2, offset: 32, kind: int, min: 0x10FFFFFF, max: 0x10FFFFFF, default: 0x10FFFFFF, edges: none}
+      - {name: s3, offset: 36, kind: int, min: 0x200, max: 0x200, default: 0x200, edges: none}
+      - {name: w3, offset: 42, kind: u16, min: 0, max: 100, default: 25, edges: bounded}
+      - {name: m3, offset: 44, kind: int, min: 0x10FFFFFF, max: 0x10FFFFFF, default: 0x10FFFFFF, edges: none}
+      - {name: s4, offset: 48, kind: int, min: 0x3FF, max: 0x3FF, default: 0x3FF, edges: none}
+      - {name: w4, offset: 54, kind: u16, min: 0, max: 100, default: 25, edges: bounded}
+      - {name: m4, offset: 56, kind: int, min: 0x10FFFFFF, max: 0x10FFFFFF, default: 0x10FFFFFF, edges: none}
+      - {name: s5, offset: 60, kind: int, min: 77, max: 77, default: 77, edges: none}
+      - {name: w5, offset: 66, kind: u16, min: 0, max: 100, default: 25, edges: bounded}
+      - {name: m5, offset: 68, kind: int, min: 0x10FFFFFF, max: 0x10FFFFFF, default: 0x10FFFFFF, edges: none}
+  - name: states
+    kind: global
+    address: 0x014CA10C
+    size: 4
+    fields:
+      - {name: s0, offset: 0, kind: u8, min: 0, max: 3, default: 1, edges: none}
+      - {name: s1, offset: 1, kind: u8, min: 0, max: 3, default: 2, edges: none}
+  - {name: mgr_keys, kind: global, address: 0x014C7E60, size: 0x800, fields: [
+      {name: k0, offset: 0x000, kind: int, min: 0x200, max: 0x200, default: 0x200, edges: none},
+      {name: k5, offset: 0x014, kind: int, min: 5, max: 5, default: 5, edges: none},
+      {name: k6, offset: 0x018, kind: int, min: 0x205, max: 0x205, default: 0x205, edges: none},
+      {name: k52, offset: 0x0D0, kind: int, min: 0x1234, max: 0x1234, default: 0x1234, edges: none},
+      {name: k511, offset: 0x7FC, kind: int, min: 0x3FF, max: 0x3FF, default: 0x3FF, edges: none}]}
+  - {name: mgr_rows, kind: global, address: 0x014C7A5C, size: 0x402, fields: [
+      {name: miss, offset: 0x000, kind: u16, min: 0xFFFF, max: 0xFFFF, default: 0xFFFF, edges: none},
+      {name: r0, offset: 0x002, kind: u16, min: 1, max: 1, default: 1, edges: none},
+      {name: r5, offset: 0x00C, kind: u16, min: 2, max: 2, default: 2, edges: none},
+      {name: r6, offset: 0x00E, kind: u16, min: 3, max: 3, default: 3, edges: none},
+      {name: r52, offset: 0x06A, kind: u16, min: 4, max: 4, default: 4, edges: none},
+      {name: r511, offset: 0x400, kind: u16, min: 5, max: 5, default: 5, edges: none}]}
+  - {name: mgr_seconds, kind: global, address: 0x014C6E40, size: 24, fields: [
+      {name: s0, offset: 0, kind: f32, min: 1, max: 1, default: 1.25, edges: none},
+      {name: s1, offset: 4, kind: f32, min: 0, max: 0, default: 0.0, edges: none},
+      {name: s2, offset: 8, kind: f32, min: 2, max: 2, default: 2.5, edges: none},
+      {name: s3, offset: 12, kind: f32, min: -1, max: -1, default: -1.0, edges: none},
+      {name: s4, offset: 16, kind: f32, min: 0, max: 0, default: "nan", edges: none},
+      {name: s5, offset: 20, kind: f32, min: 0, max: 0, default: "inf", edges: none}]}
+capture: [eax, "mem:0x00DFCBAC:4"]
+cases:
+  - {}
+  - {seed: {v: 2}}
+  - {seed: {v: 3}}
+  - {seed: {v: 4}}
+  - {seed: {v: 5}}
+  - {seed: {v: 6}}
+  - {row: {count: 0}}
+  - {row: {count: -1}}
+  - {row: {count: 1}}
+  - {row: {count: 1}, seed: {v: 2}}
+  - {lines: {w0: 0, w1: 0, w2: 0, w3: 0, w4: 0, w5: 0}}
+  - {lines: {w0: 0}, seed: {v: 387}}
+  - {lines: {w1: 0, w3: 0}, seed: {v: 524}}
+  - {seed: {v: 620}}
+  - {lines: {w0: 0}, seed: {v: 7}}
+  - {lines: {w1: 0x8000, w3: 0xFFFF}}
+  - {lines: {m1: 0x00FFFFFF, m2: 0x00FFFFFF, m3: 0x00FFFFFF}}
+  - {lines: {m1: 0x30FF00FF, m3: 0x30FF00FF}}
+  - {lines: {m1: 0x30FF01FF, m3: 0x30FF01FF, m5: 0x30FF00FF}, seed: {v: 9}}
+  - {mask: {v: 1}}
+  - {mask: {v: 0x200}, seed: {v: 11}}
+  - {lines: {w0: 100, w1: 0, w2: 0, w3: 0, w4: 0, w5: 0}}
+  - {row: {count: 131}}
+  - {row: {count: 131}, seed: {v: 12}}
+  - {row: {count: 131}, seed: {v: 13}}
+  - {row: {count: 131}, seed: {v: 387}, lines: {w0: 0}}
+generate: {seed: 75, count: 60, edges: false}
