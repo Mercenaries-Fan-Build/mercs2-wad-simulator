@@ -1,0 +1,50 @@
+# FUN_00750EE0: the texture object in esi moves to the levels of rung `rung` (the stack word, ret 4).
+# It reads w/h/levels (+4, +6, +0xA), format +0x24, the mask at +0x2E + 2*rung; calls the texture
+# acquire 0x0085CBD0 (stubbed: w, h, levels, format), the chain size 0x00750970 (runs), and the
+# level copy 0x00751170 (stubbed: eax = old level count less the new one, then object, 0).
+# Writes +0x14, +0x1C (old +0x10, +0x18), +0x10, +0x18 and +0x0C.
+function: 0x00750ee0
+name: mip_drop
+convention: stdcall
+fpu_cw: 0x027F  # no x87 in the function
+args:
+  - {name: rung, kind: int, min: 0, max: 3}
+  - name: tex
+    kind: this
+    reg: esi
+    size: 0x40
+    fields:
+      - {name: width, offset: 0x04, kind: u16}
+      - {name: height, offset: 0x06, kind: u16}
+      - {name: levels, offset: 0x0A, kind: u16}
+      - {name: resident, offset: 0x0C, kind: u16}
+      - {name: handle, offset: 0x10, kind: int}
+      - {name: bytes, offset: 0x18, kind: int}
+      - {name: format, offset: 0x24, kind: int}
+      - {name: m0, offset: 0x2E, kind: u16}
+      - {name: m1, offset: 0x30, kind: u16}
+      - {name: m2, offset: 0x32, kind: u16}
+      - {name: m3, offset: 0x34, kind: u16}
+stubs:
+  - {name: acquire, convention: cdecl, args: [{name: w}, {name: h}, {name: levels}, {name: format}], returns: 0x11223344, at: 0x0085cbd0}
+  - {name: copy, convention: stdcall, args: [{name: offset, reg: eax}, {name: tex}, {name: zero}], returns: 0, at: 0x00751170}
+capture: [this, calls]
+cases:
+  # one bit per rung, the usual texture
+  - {rung: 0, tex: {width: 1024, height: 512, levels: 11, resident: 3, handle: 5, bytes: 99, format: 0x31545844, m0: 0x7FC, m1: 0x7FE, m2: 0x7FF, m3: 0x7F8}}
+  - {rung: 1, tex: {width: 1024, height: 512, levels: 11, resident: 3, handle: 5, bytes: 99, format: 0x31545844, m0: 0x7FC, m1: 0x7FE, m2: 0x7FF, m3: 0x7F8}}
+  - {rung: 2, tex: {width: 1024, height: 512, levels: 11, resident: 3, handle: 5, bytes: 99, format: 0x31545844, m0: 0x7FC, m1: 0x7FE, m2: 0x7FF, m3: 0x7F8}}
+  - {rung: 3, tex: {width: 1024, height: 512, levels: 11, resident: 3, handle: 5, bytes: 99, format: 0x35545844, m0: 0x7FC, m1: 0x7FE, m2: 0x7FF, m3: 0x7F8}}
+  # a side that shifts to 0 is held at 1
+  - {rung: 0, tex: {width: 256, height: 2, levels: 9, format: 0x15, m1: 0x100}}
+  - {rung: 0, tex: {width: 2, height: 256, levels: 9, format: 0x15, m1: 0x100}}
+  # no bit below the level count: first = -1
+  - {rung: 0, tex: {width: 64, height: 64, levels: 7, format: 0x31545844, m1: 0}}
+  - {rung: 0, tex: {width: 64, height: 64, levels: 3, format: 0x31545844, m1: 0xFFF8}}
+  # level count 0 and negative: the scan does not run
+  - {rung: 0, tex: {width: 64, height: 64, levels: 0, format: 0x31545844, m1: 0xFFFF}}
+  - {rung: 0, tex: {width: 64, height: 64, levels: 0xFFFF, format: 0x31545844, m1: 0xFFFF}}
+  # more levels than mask bits, and past 32 where the shift count wraps
+  - {rung: 0, tex: {width: 0xFFFF, height: 0xFFFF, levels: 20, format: 0x1C, m1: 0x8000}}
+  - {rung: 0, tex: {width: 0xFFFF, height: 0xFFFF, levels: 40, format: 0x1C, m1: 0}}
+  - {rung: 1, tex: {width: 0xFFFF, height: 1, levels: 1, format: 0, m2: 1}}
