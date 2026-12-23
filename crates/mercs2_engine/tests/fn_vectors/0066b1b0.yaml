@@ -107,5 +107,7 @@ cases:
   - {key: 1, count: {n: 1}}
   - {key: 2, count: {n: 4}}
   - {key: 3, count: {n: 4}, srows: {t0: 3, t1: 1, t2: 4, t3: 3}}
+  - {key: 1, count: {n: 4}, names: {flags: 8}}
+  - {key: 2, count: {n: 4}, names: {used: 0}}
   - {key: 1, count: {n: 4}, srows: {t0: "0x80000001", t1: "0x80000001", t2: 2, t3: 2}}
 generate: {seed: 63, count: 30, edges: false}
