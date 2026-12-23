@@ -61,6 +61,7 @@ pub mod planner;
 pub mod post;
 pub mod reactor;
 pub mod relation;
+pub mod road_driver;
 pub mod road_graph;
 pub mod search;
 pub mod state_record;
