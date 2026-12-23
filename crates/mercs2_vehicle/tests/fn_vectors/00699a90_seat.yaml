@@ -1,0 +1,88 @@
+name: "0x699A90 (the mapper's Enter) through the real 0x6974A0 and 0x6973B0"
+function: 0x00699a90
+# 00699a90.yaml stubs 0x6974A0. Here it runs: ECX = this, one stack word (the rider), ret 4. The ControllerWeapon
+# container is 006974a0.yaml's with one row of the owner; the callees are stubbed as there.
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+poke:
+  - {address: 0x0245d7c0, bytes: "887ddf00"}
+  - {address: 0x00dfbd75, bytes: "00"}
+  - {address: 0x00edbac0, bytes: "00127c01"}
+stubs:
+  - name: lookup
+    at: 0x00649440
+    convention: stdcall
+    args: [{name: rel, reg: eax}, {name: key, reg: ecx}, {name: sub}]
+    returns: 0x017C0000
+  - name: sink
+    at: 0x0053c7f0
+    convention: thiscall
+    args: [{name: record, bytes: 24}]
+    returns: 0
+  - name: door
+    at: 0x004e57d0
+    convention: cdecl
+    args: [{name: record, reg: esi, bytes: 13}]
+    returns: 0
+  - name: inventory
+    at: 0x005857e0
+    convention: cdecl
+    args: [{name: key, reg: eax}, {name: table, reg: ecx}]
+    returns: 0x017C0100
+  - name: release
+    at: 0x0051dfa0
+    convention: cdecl
+    args: [{name: weapon}, {name: speed}, {name: third}]
+    returns: 0
+  - name: owner
+    at: 0x0051fee0
+    convention: cdecl
+    args: [{name: weapon}, {name: who}]
+    returns: 0
+  - name: link
+    at: 0x00538e40
+    convention: stdcall
+    args: [{name: rel, reg: eax}, {name: name, reg: edi}, {name: parent}]
+    returns: 0x2222
+args:
+  - {name: this, kind: inout, size: 0x30, reg: ecx, fields: [
+      {name: owner, offset: 4, kind: int, default: 7},
+      {name: timer, offset: 8, kind: f32, min: -10, max: 10, default: 3.0},
+      {name: hkey, offset: 0xC, kind: int, default: 0x11},
+      {name: active, offset: 0x10, kind: int, default: 0},
+      {name: entity, offset: 0x14, kind: int, default: 8}]}
+  - {name: rider, kind: int, default: 12}
+  - {name: cur, kind: global, address: 0x017C0000, size: 12, fields: [{name: key, offset: 4, kind: int, default: 0x55}]}
+  - {name: inv, kind: global, address: 0x017C0100, size: 0x28, fields: [{name: inuse, offset: 0x20, kind: int, default: 0x77}]}
+  - {name: head, kind: global, address: 0x00DF7D88, size: 0x80, fields: [
+      {name: bound, offset: 0x18, kind: int, default: 16},
+      {name: page, offset: 0x20, kind: int, default: 16},
+      {name: stride, offset: 0x24, kind: int, default: 0x0004000C},
+      {name: cap, offset: 0x2C, kind: int, default: 8},
+      {name: count, offset: 0x34, kind: int, default: 1},
+      {name: buckets, offset: 0x3C, kind: int, default: 8},
+      {name: mult, offset: 0x40, kind: int, default: 0},
+      {name: keys, offset: 0x44, kind: int, default: 0x017C1000},
+      {name: slots, offset: 0x48, kind: int, default: 0x017C1040},
+      {name: names, offset: 0x6C, kind: int, default: 0x017C1080},
+      {name: pages, offset: 0x70, kind: int, default: 0x017C10A0}]}
+  - {name: keys, kind: global, address: 0x017C1000, size: 32, fields: [{name: k0, offset: 0, kind: int, default: 7}]}
+  - {name: slots, kind: global, address: 0x017C1040, size: 32, fields: [
+      {name: s0, offset: 0, kind: int, default: 0}, {name: s1, offset: 4, kind: int, default: 0xFFFFFFFF},
+      {name: s2, offset: 8, kind: int, default: 0xFFFFFFFF}, {name: s3, offset: 12, kind: int, default: 0xFFFFFFFF}]}
+  - {name: names, kind: global, address: 0x017C1080, size: 16, fields: [{name: n0, offset: 0, kind: int, default: 0x100}]}
+  - {name: pages, kind: global, address: 0x017C10A0, size: 4, fields: [{name: p0, offset: 0, kind: int, default: 0x017C1100}]}
+  - {name: rows, kind: global, address: 0x017C1100, size: 48, fields: [{name: p0, offset: 8, kind: int, default: 1}]}
+  - {name: node, kind: global, address: 0x017C1200, size: 0x20, fields: [
+      {name: cap, offset: 4, kind: int, default: 8}, {name: gens, offset: 0xC, kind: int, default: 0x017C1240},
+      {name: values, offset: 0x10, kind: int, default: 0x017C1280}]}
+  - {name: seen_gen, kind: global, address: 0x017C1240, size: 64}
+  - {name: seen_values, kind: global, address: 0x017C1280, size: 64}
+capture: [calls, "out:this", "out:inv"]
+cases:
+  - {}
+  - {this: {active: 1}, rider: 0x99}
+  - {rider: 0xFFFFFFFE}
