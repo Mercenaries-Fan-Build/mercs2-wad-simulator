@@ -6,16 +6,22 @@
 //! dependencies live in *other* blocks (`oc_veh_helicopter_md500`'s model is in block 3350; its
 //! textures `0x22101D86` / `0xFB385BF0` are in blocks 2976 / 2977) and still bind at runtime.
 //!
-//! Two rules recovered from the decomp, both load-bearing, and easy to get backwards:
+//! Three rules of the exe, all load-bearing:
 //!
 //! 1. **Registry insert is get-or-create — FIRST wins.** `FUN_004cc130` probes the pool and, on an
 //!    occupied slot, returns the existing cell and creates nothing. A second block carrying the same
 //!    chunk hash is *ignored*. (Verified live: the probe `FUN_008242b0` is `slot = key % size` with
 //!    an 8-way unrolled linear scan; table base in `ESI`.)
-//! 2. **The WAD overlay stack is a different layer, and it IS last-wins.** Which *block* to make
-//!    resident for a hash is resolved by walking `base + vz-patch.wad + …` in reverse. Once a block
-//!    is resident, its chunks register first-wins. The two compose exactly as retail does: a patch
-//!    WAD's block is chosen first, so its chunks land in the registry before the base's.
+//! 2. **The WAD overlay stack is a different layer, and it IS last-wins.** Which *block* to read for an
+//!    asset is found by walking `base + vz-patch.wad + …` in reverse (`0x874A80`, `0x874990`).
+//! 3. **A block's entry is created only from the archive and block the stack names for it.** `0x875D80` asks
+//!    `0x874C70` ([`mount_blocks_match`]) of every entry: the last-mounted archive that carries the entry's
+//!    `[name_hash, type_hash]` must be the one the block was read from, and its ASET row must name that block at
+//!    the load's priority. So a copy a patch overrides is never created, whichever block is resident first, and
+//!    neither is an entry no row names.
+//!
+//! The port registers one chunk per asset, the `_P000` copy (priority 3): the exe adds an asset's finer rungs
+//! (`_P001` to `_P003`) to the object that copy created, and the port's readers assemble them themselves.
 //!
 //! Divergence from retail, deliberate: retail never evicts registry entries and carries no owning-block
 //! id, so a stale reference resolves to a null sentinel and is dereferenced unchecked (that is the
@@ -23,6 +29,7 @@
 //!
 //! See `docs/modernization/model_render_gate_spec.md` §2b.
 
+use crate::asset::{mount_blocks_match, MountCatalog};
 use crate::wad::{self, Wad};
 use mercs2_formats::ucfx::block_chunk_spans;
 use std::collections::hash_map::Entry;
@@ -55,6 +62,8 @@ pub struct ResidentReport {
     /// Chunks this block carried whose `(type_hash, name_hash)` was already registered by an
     /// earlier block, and were therefore IGNORED (first-wins).
     pub shadowed: usize,
+    /// Entries of this block the mount stack does not create from it (`0x874C70` answered false).
+    pub refused: usize,
     /// Blocks evicted to stay under the residency cap.
     pub evicted: usize,
 }
@@ -142,8 +151,9 @@ impl AssetRegistry {
         self.resident.get(&(c.src, c.block))?.get(c.start..c.end)
     }
 
-    /// Register every chunk of an already-decompressed block. Split out from [`Self::make_resident`]
-    /// so the first-wins and eviction rules are unit-testable without a real archive.
+    /// Register every chunk of an already-decompressed block, with no mount stack to ask (rule 3 is
+    /// [`Self::make_resident`]'s). Split out so the first-wins and eviction rules are unit-testable without a
+    /// real archive.
     ///
     /// A block whose entry table holds fewer entries than its count, or whose chunk sizes run past
     /// the block's end, is an error naming the block and the chunk; nothing of it is registered
@@ -154,12 +164,27 @@ impl AssetRegistry {
         block: u16,
         bytes: Arc<Vec<u8>>,
     ) -> Result<ResidentReport, String> {
+        self.register_created(src, block, bytes, |_, _| true)
+    }
+
+    /// [`Self::register_block_bytes`] of the entries `creates(type_hash, name_hash)` answers true for.
+    fn register_created(
+        &mut self,
+        src: usize,
+        block: u16,
+        bytes: Arc<Vec<u8>>,
+        mut creates: impl FnMut(u32, u32) -> bool,
+    ) -> Result<ResidentReport, String> {
         if self.resident.contains_key(&(src, block)) {
             return Ok(ResidentReport { already_resident: true, ..Default::default() });
         }
         let spans = block_chunk_spans(&bytes).map_err(|e| format!("block {block} of wad {src}: {e}"))?;
-        let (mut registered, mut shadowed) = (0usize, 0usize);
+        let (mut registered, mut shadowed, mut refused) = (0usize, 0usize, 0usize);
         for (e, span) in &spans {
+            if !creates(e.type_hash, e.name_hash) {
+                refused += 1;
+                continue;
+            }
             match self.chunks.entry((e.type_hash, e.name_hash)) {
                 Entry::Vacant(v) => {
                     v.insert(ChunkRef { src, block, start: span.start, end: span.end });
@@ -173,10 +198,11 @@ impl AssetRegistry {
         self.order.push_back((src, block));
         self.shadowed_total += shadowed;
         let evicted = self.enforce_cap((src, block));
-        Ok(ResidentReport { already_resident: false, registered, shadowed, evicted })
+        Ok(ResidentReport { already_resident: false, registered, shadowed, refused, evicted })
     }
 
-    /// Decompress `block` from `wads[src]` and register its chunks. No-op if already resident.
+    /// Decompress `block` from `wads[src]` and register the chunks the mounted stack `wads` (in mount order)
+    /// creates from it (`0x875D80`, `0x874C70`). No-op if already resident.
     pub fn make_resident(
         &mut self,
         wads: &mut [Wad],
@@ -188,7 +214,12 @@ impl AssetRegistry {
         }
         let w = wads.get_mut(src).ok_or_else(|| format!("no wad at src {src}"))?;
         let dec = wad::decompress_block_index(w, block)?;
-        self.register_block_bytes(src, block, Arc::new(dec))
+        let mut readers: Vec<Reader> = wads.iter().enumerate().map(|(i, wad)| Reader { wad, src: i as u32 }).collect();
+        let mut stack: Vec<&mut Reader> = readers.iter_mut().collect();
+        self.register_created(src, block, Arc::new(dec), |type_hash, name_hash| {
+            let key = [name_hash, type_hash];
+            mount_blocks_match(&mut stack, 0, key, src as u32, u32::from(block), LOAD_PRIORITY as u32) & 0xFF != 0
+        })
     }
 
     /// Drop a block's residency and every chunk it owns. Retail has no such path — it leaks registry
@@ -204,17 +235,14 @@ impl AssetRegistry {
 
     /// Resolve `(type_hash, name_hash)` to a chunk, streaming its block in on demand.
     ///
-    /// Resident → return the registered chunk. Not resident → find the owning block via the ASET
-    /// table, walking the overlay stack in REVERSE so a patch WAD's row wins (retail's last-opened
-    /// rule), make it resident, and look up again. Genuinely absent → `Ok(None)` (retail: null
-    /// sentinel). A block an ASET row names that does not decompress is an error naming the archive
-    /// and the block, never a reason to try a lower archive.
+    /// Resident → return the registered chunk. Not resident → ask the stack, last-mounted first, for
+    /// `[name_hash, type_hash]` ([`wad::key_lookup`]), make the `_P000` block the first carrying archive's row
+    /// names resident, and look up again. Absent → `Ok(None)` (retail: null sentinel). A block an ASET row names
+    /// that does not decompress is an error naming the archive and the block, never a reason to try a lower
+    /// archive.
     ///
-    /// Two passes over the stack: first considering only ASET rows whose `type_id` matches the
-    /// wanted `type_hash`, then any row for the hash. A hash can own rows of several types
-    /// (`0x9FCAE910` is both a type-19 model and a type-27 texture), and some containers are only
-    /// reachable through a row of a different type — the untyped pass is what the old
-    /// `extract_container_typed` did implicitly.
+    /// The key carries the type: a name can own rows of several types (`0x9FCAE910` is both a model and a
+    /// texture), and each is its own asset.
     pub fn resolve(
         &mut self,
         wads: &mut [Wad],
@@ -224,40 +252,30 @@ impl AssetRegistry {
         if let Some(c) = self.lookup(type_hash, name_hash) {
             return Ok(Some(c));
         }
-        let type_id = mercs2_formats::types::type_id_for_type_hash(type_hash);
-        for want in [type_id, None] {
-            for src in (0..wads.len()).rev() {
-                let Some(block) = aset_block(&wads[src], name_hash, want) else { continue };
-                // A row naming no block: the per-archive lookup `FUN_00874E20` answers -2 and the walk
-                // goes on down the stack.
-                if block == 0xFFFF {
-                    continue;
-                }
-                self.make_resident(wads, src, block).map_err(|e| {
-                    format!(
-                        "0x{type_hash:08X}/0x{name_hash:08X}: block {block} of {}: {e}",
-                        wad::wad_path(&wads[src])
-                    )
-                })?;
-                if let Some(c) = self.lookup(type_hash, name_hash) {
-                    return Ok(Some(c));
-                }
-            }
-            if type_id.is_none() {
-                break; // the typed pass was already the untyped pass
-            }
+        let key = [name_hash, type_hash];
+        for src in (0..wads.len()).rev() {
+            // `0x874A80` / `0x874990`: the first archive whose lookup is not zero ends the walk, and a -2 (a row
+            // naming no `_P000` block) ends it with nothing.
+            let block = match wad::key_lookup(&wads[src], key) {
+                0 => continue,
+                1 => wad::key_row(&wads[src], key).map(|row| wad::row_block(row, LOAD_PRIORITY)),
+                _ => None,
+            };
+            let Some(block) = block else { return Ok(None) };
+            self.make_resident(wads, src, block).map_err(|e| {
+                format!("0x{type_hash:08X}/0x{name_hash:08X}: block {block} of {}: {e}", wad::wad_path(&wads[src]))
+            })?;
+            return Ok(self.lookup(type_hash, name_hash));
         }
         Ok(None)
     }
 
     /// Resolve a **singleton** asset class by `type_hash` alone, streaming its block in on demand.
     ///
-    /// The name-keyed [`resolve`](Self::resolve) cannot reach `watermap`/`materialtable`: their ASET row
-    /// names the resident group that holds them, not the chunk, so there is no name to ask for. Retail
-    /// gets them for free — the resident block is always in memory and its entry table is walked by
-    /// type. We reproduce that: find the blocks carrying an ASET row of this class's `type_id`
-    /// ([`wad::aset_blocks_for_type_id`]), make them resident (which registers every chunk they carry,
-    /// exactly as retail's block-streaming does), and take the one row of the wanted type.
+    /// For a caller with no name to ask [`resolve`](Self::resolve) for: the `watermap` or `materialtable`
+    /// chunk's name is authored. Find the blocks carrying an ASET row of this class's `type_id`
+    /// ([`wad::aset_blocks_for_type_id`]), make them resident (which registers the chunks the stack creates
+    /// from them), and take the one chunk of the wanted type.
     ///
     /// Walks the WAD stack in REVERSE, so an overlay's copy wins — the same last-opened rule as
     /// [`resolve`](Self::resolve). Returns `(name_hash, ChunkRef)`; `Ok(None)` if no open archive has
@@ -342,16 +360,26 @@ impl AssetRegistry {
     }
 }
 
-/// The block owning `name_hash` in one archive. `want` restricts to rows of that `type_id`; `None`
-/// accepts any row. Primary rows (`sub_entry == 0xFFFF`) win over sub-entry rows — 1,236 of the
-/// 3,007 model hashes have no primary row at all and ride as sub-entries of another block.
-fn aset_block(w: &Wad, name_hash: u32, want: Option<u32>) -> Option<u16> {
-    let rows = wad::aset_types(w, name_hash);
-    let matches = |t: u32| want.is_none_or(|w| w == t);
-    rows.iter()
-        .find(|(t, primary, _)| matches(*t) && *primary)
-        .or_else(|| rows.iter().find(|(t, _, _)| matches(*t)))
-        .map(|(_, _, b)| *b)
+/// The priority of the port's one load of a block: 3, the last of [`ASSET_PRIORITIES`], whose block is `_P000`.
+const LOAD_PRIORITY: usize = ASSET_PRIORITIES - 1;
+
+/// A mounted archive as the mount stack's creation test ([`mount_blocks_match`]) reads it; its id is its place
+/// in the stack (retail's is the reader's file handle, `[reader+0x59C]`).
+struct Reader<'a> {
+    wad: &'a Wad,
+    src: u32,
+}
+
+impl MountCatalog for Reader<'_> {
+    fn reader_id(&mut self) -> u32 {
+        self.src
+    }
+    fn carries(&mut self, key: [u32; 2]) -> i32 {
+        wad::key_lookup(self.wad, key)
+    }
+    fn names_block(&mut self, key: [u32; 2], block: u32, priority: u32) -> u32 {
+        u32::from(wad::key_row(self.wad, key).is_some_and(|row| u32::from(wad::row_block(row, priority as usize)) == block))
+    }
 }
 
 #[cfg(test)]
@@ -531,6 +559,143 @@ mod tests {
         r.request(&mut [], MODEL, 0xAA, 3).unwrap();
         assert!(r.release(MODEL, 0xAA, 1).is_err(), "held at 3, not at 1");
         assert!(r.request(&mut [], MODEL, 0xAA, ASSET_PRIORITIES).is_err());
+    }
+
+    /// A block of an archive built for a test: its decompressed bytes and the ASET rows that name it.
+    type TestBlock = (Arc<Vec<u8>>, Vec<mercs2_formats::patch_wad::AsetEntry>);
+
+    /// An ASET row of `name` as a `type_hash` asset, its finer rung `_P001` in block `p001` (`0xFFFF`: none). The
+    /// block that holds the row in [`stack`] is its `_P000`.
+    fn row(name: u32, type_hash: u32, p001: u16) -> mercs2_formats::patch_wad::AsetEntry {
+        let type_id = mercs2_formats::types::type_id_for_type_hash(type_hash).expect("a known type");
+        mercs2_formats::patch_wad::AsetEntry::new(name, 0xFFFF_FFFF, u32::from(p001), type_id)
+    }
+
+    /// Write `blocks` as an archive and open it.
+    fn archive(tag: &str, blocks: &[TestBlock]) -> Wad {
+        archive_edited(tag, blocks, |_| {})
+    }
+
+    /// [`archive`] with its bytes changed by `edit` before it is opened.
+    fn archive_edited(tag: &str, blocks: &[TestBlock], edit: impl FnOnce(&mut [u8])) -> Wad {
+        use mercs2_formats::patch_wad::{build_patch_wad_multi, PatchBlock, FFCS_CERT_BLOB};
+        let built: Vec<PatchBlock> = blocks
+            .iter()
+            .enumerate()
+            .map(|(i, (bytes, rows))| {
+                PatchBlock::from_decompressed(bytes, format!("blocks\\test\\{i}.block"), rows.clone(), None).unwrap()
+            })
+            .collect();
+        let path = std::env::temp_dir().join(format!("mercs2_registry_{tag}_{}.wad", std::process::id()));
+        let mut bytes = build_patch_wad_multi(&built, 0, &FFCS_CERT_BLOB).unwrap();
+        edit(&mut bytes);
+        std::fs::write(&path, bytes).unwrap();
+        let wad = wad::open(path.to_str().unwrap()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        wad
+    }
+
+    fn bytes_of(r: &AssetRegistry, type_hash: u32, name: u32) -> Option<&[u8]> {
+        r.lookup(type_hash, name).and_then(|c| r.slice(c))
+    }
+
+    /// A base archive and a patch over it that both hold texture `0xAA`: whichever block is resident first, the
+    /// copy is the patch's, and the base's block still gives what only it carries.
+    #[test]
+    fn a_patched_asset_is_the_patchs_copy_in_either_load_order() {
+        let base = || (block(&[(0xAA, TEX, b"base"), (0xBB, TEX, b"only base")]), vec![row(0xAA, TEX, 0xFFFF), row(0xBB, TEX, 0xFFFF)]);
+        let patch = || (block(&[(0xAA, TEX, b"patch")]), vec![row(0xAA, TEX, 0xFFFF)]);
+        for base_first in [true, false] {
+            let mut wads = vec![archive("order_base", &[base()]), archive("order_patch", &[patch()])];
+            let mut r = AssetRegistry::default();
+            let order = if base_first { [0, 1] } else { [1, 0] };
+            let reports: Vec<_> = order.iter().map(|&src| r.make_resident(&mut wads, src, 0).unwrap()).collect();
+            let of_base = reports[order.iter().position(|&s| s == 0).unwrap()];
+            assert_eq!((of_base.registered, of_base.refused, of_base.shadowed), (1, 1, 0), "base first: {base_first}");
+            assert_eq!(bytes_of(&r, TEX, 0xAA), Some(&b"patch"[..]), "base first: {base_first}");
+            assert_eq!(bytes_of(&r, TEX, 0xBB), Some(&b"only base"[..]));
+        }
+        // Asked by name with the base block resident for its other chunk.
+        let mut wads = vec![archive("name_base", &[base()]), archive("name_patch", &[patch()])];
+        let mut r = AssetRegistry::default();
+        r.resolve(&mut wads, TEX, 0xBB).unwrap().expect("base only");
+        let c = r.resolve(&mut wads, TEX, 0xAA).unwrap().expect("patched");
+        assert_eq!((c.src, r.slice(c)), (1, Some(&b"patch"[..])));
+    }
+
+    /// The type is part of the key: a patch's model of a name leaves the base's texture of it standing.
+    #[test]
+    fn an_override_is_of_one_type_of_a_name() {
+        let mut wads = vec![
+            archive("type_base", &[(block(&[(0xAA, TEX, b"pixels")]), vec![row(0xAA, TEX, 0xFFFF)])]),
+            archive("type_patch", &[(block(&[(0xAA, MODEL, b"mesh")]), vec![row(0xAA, MODEL, 0xFFFF)])]),
+        ];
+        let mut r = AssetRegistry::default();
+        let t = r.resolve(&mut wads, TEX, 0xAA).unwrap().expect("texture");
+        assert_eq!((t.src, r.slice(t)), (0, Some(&b"pixels"[..])));
+        let m = r.resolve(&mut wads, MODEL, 0xAA).unwrap().expect("model");
+        assert_eq!((m.src, r.slice(m)), (1, Some(&b"mesh"[..])));
+    }
+
+    /// A row names `_P000` and `_P001`: the port's one load is of `_P000`, so the finer rung's block, resident
+    /// first, registers nothing of the asset.
+    #[test]
+    fn a_finer_rungs_block_does_not_register_the_asset() {
+        let blocks = [
+            (block(&[(0xAA, TEX, b"coarse")]), vec![row(0xAA, TEX, 1)]),
+            (block(&[(0xAA, TEX, b"finer")]), vec![]),
+        ];
+        let mut wads = vec![archive("rungs", &blocks)];
+        let mut r = AssetRegistry::default();
+        let rep = r.make_resident(&mut wads, 0, 1).unwrap();
+        assert_eq!((rep.registered, rep.refused), (0, 1));
+        let c = r.resolve(&mut wads, TEX, 0xAA).unwrap().expect("asked by name");
+        assert_eq!((c.block, r.slice(c)), (0, Some(&b"coarse"[..])));
+    }
+
+    /// An entry no row names is not created, and neither is a copy in a block the archive's row does not name.
+    #[test]
+    fn an_entry_is_created_only_from_the_block_its_row_names() {
+        let blocks = [
+            (block(&[(0xAA, TEX, b"named")]), vec![row(0xAA, TEX, 0xFFFF)]),
+            (block(&[(0xAA, TEX, b"other block"), (0xCC, TEX, b"no row")]), vec![]),
+        ];
+        let mut wads = vec![archive("named", &blocks)];
+        let mut r = AssetRegistry::default();
+        assert_eq!(r.make_resident(&mut wads, 0, 1).unwrap().refused, 2);
+        assert_eq!(r.resolve(&mut wads, TEX, 0xCC), Ok(None));
+        assert_eq!(r.resolve(&mut wads, TEX, 0xAA).unwrap().map(|c| c.block), Some(0));
+    }
+
+    /// Two rows of one key in one archive: the first in table order is the one the lookup answers.
+    #[test]
+    fn the_first_row_of_a_key_wins_within_an_archive() {
+        let blocks = [
+            (block(&[(0xAA, TEX, b"first")]), vec![row(0xAA, TEX, 0xFFFF)]),
+            (block(&[(0xAA, TEX, b"second")]), vec![row(0xAA, TEX, 0xFFFF)]),
+        ];
+        let mut wads = vec![archive("duprow", &blocks)];
+        let mut r = AssetRegistry::default();
+        assert_eq!(r.make_resident(&mut wads, 0, 1).unwrap().refused, 1);
+        assert_eq!(r.resolve(&mut wads, TEX, 0xAA).unwrap().map(|c| c.block), Some(0));
+    }
+
+    /// A row naming no `_P000` block answers -2: the by-name walk ends there with nothing (`0x874A80`), while the
+    /// base's block, read for its own sake, still creates the asset (`0x874C70` goes on past the -2).
+    #[test]
+    fn a_row_with_no_p000_block_ends_the_by_name_walk() {
+        let held = || [(block(&[(0xAA, TEX, b"base")]), vec![row(0xAA, TEX, 0xFFFF)])];
+        // The one row's `_P000` word: `+0xA` of the first ASET row, whose offset the header holds at `0x34`.
+        let no_p000 = |bytes: &mut [u8]| {
+            let aset = u32::from_le_bytes(bytes[0x34..0x38].try_into().unwrap()) as usize;
+            bytes[aset + 0xA..aset + 0xC].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        };
+        let mut wads = vec![archive("hole_base", &held()), archive_edited("hole_patch", &held(), no_p000)];
+        let mut r = AssetRegistry::default();
+        assert_eq!(wad::key_lookup(&wads[1], [0xAA, TEX]), -2);
+        assert_eq!(r.resolve(&mut wads, TEX, 0xAA), Ok(None));
+        r.make_resident(&mut wads, 0, 0).unwrap();
+        assert_eq!(bytes_of(&r, TEX, 0xAA), Some(&b"base"[..]));
     }
 
     #[test]
