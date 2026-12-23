@@ -437,7 +437,7 @@ fn fn_006363b0_read_save_games() {
 #[test]
 fn fn_00634280_select_save_part() {
     let mut seen = Vec::new();
-    for text in [include_str!("fn_vectors/00634280.vec")] {
+    for text in [include_str!("fn_vectors/00634280.vec"), include_str!("fn_vectors/00634280_null.vec")] {
         let v = load(text, "0x00634280");
         for c in &v.cases {
             let (before, slot, table) = (&c.inputs[0], word_at(&c.inputs[1], 0) as i32, &c.inputs[2]);
