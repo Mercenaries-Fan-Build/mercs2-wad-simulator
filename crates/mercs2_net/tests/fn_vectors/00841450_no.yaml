@@ -1,0 +1,20 @@
+# 0x841450 with the session object's virtual +0x40 answering 0 (see 00841450.yaml): no call into 0x846D00, al = 1.
+function: 0x00841450
+name: fn_00841450_no
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - {name: present, convention: thiscall, args: [{name: self}], returns: 0}
+  - {name: invite, convention: stdcall, at: 0x00846D00, args: [{name: a}, {name: b}], returns: 0}
+args:
+  - {name: self, kind: ptr, to: obj, reg: eax}
+  - {name: a, kind: int, default: 0x11111111}
+  - {name: obj, kind: heap, size: 0x40, fill: 0x00, fields: [{name: inner, offset: 0x3C, kind: int, default: 0x017D2000}]}
+  - {name: inner, kind: global, address: 0x017D2000, size: 0x40, fields: [{name: up, offset: 8, kind: u8, default: 1}, {name: state, offset: 0x24, kind: int, default: 2}]}
+  - {name: sdk, kind: global, address: 0x00E74EC0, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x017D0C00}]}
+  - {name: sobj, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x017D1000}]}
+  - {name: vt, kind: global, address: 0x017D1000, size: 0x90, fields: [{name: s, offset: 0x40, kind: stub, to: present}]}
+capture: [eax, calls]
+cases:
+  - {}
