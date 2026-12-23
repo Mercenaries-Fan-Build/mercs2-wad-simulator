@@ -51,7 +51,7 @@ mod support {
 }
 use support::*;
 
-/// One row of `0x71E5D0` against [`human_camera::run_shake`]: the camera, entity, pose block, row byte, velocity and random state the row
+/// One row of `0x71E5D0` against [`human_camera::crouch_shake`]: the camera, entity, pose block, row byte, velocity and random state the row
 /// gave the exe, the pose block (64 bytes), the random state and the number of vtable-slot calls the exe made, all compared.
 /// `row_present`: the pool row stub answered with a row (`0071e5d0.yaml`) or NULL (`0071e5d0_nullrow.yaml`).
 fn shake_rows(v: &Vectors, row_present: bool) -> (usize, usize) {
@@ -74,7 +74,7 @@ fn shake_rows(v: &Vectors, row_present: bool) -> (usize, usize) {
         let entity: Option<&dyn Fn() -> Vec3> = if c.inputs[1].is_empty() { None } else { Some(&read) };
         let mut rng = Lcg::new(word(&c.inputs[6], 0));
         let mut offset = Vec3::new(f(0x30), f(0x34), f(0x38));
-        human_camera::run_shake(entity, crouch, row_flags, &mut rng, Vec3::new(f(0x10), f(0x14), f(0x18)), &mut offset);
+        human_camera::crouch_shake(entity, crouch, row_flags, &mut rng, Vec3::new(f(0x10), f(0x14), f(0x18)), &mut offset);
         let mut want = pose.clone();
         for (i, x) in [offset.x, offset.y, offset.z].iter().enumerate() {
             want[0x30 + 4 * i..0x34 + 4 * i].copy_from_slice(&x.to_bits().to_le_bytes());
@@ -96,7 +96,7 @@ fn shake_rows(v: &Vectors, row_present: bool) -> (usize, usize) {
 
 /// `0x71E5D0` with the pool row present: the exe's whole run, every row.
 #[test]
-fn fn_0071e5d0_run_shake() {
+fn fn_0071e5d0_crouch_shake() {
     let v = load(include_str!("fn_vectors/0071e5d0.vec"), "0x0071e5d0");
     let (shaken, left_alone) = shake_rows(&v, true);
     assert!(shaken > 100 && left_alone >= 3, "shaken {shaken}, left alone {left_alone}");
@@ -104,7 +104,7 @@ fn fn_0071e5d0_run_shake() {
 
 /// `0x71E5D0` with the pool row lookup answering NULL: nothing is written and the random state is not drawn.
 #[test]
-fn fn_0071e5d0_run_shake_null_row() {
+fn fn_0071e5d0_crouch_shake_null_row() {
     let v = load(include_str!("fn_vectors/0071e5d0_nullrow.vec"), "0x0071e5d0");
     let (shaken, left_alone) = shake_rows(&v, false);
     assert_eq!((shaken, left_alone), (0, v.cases.len()));
@@ -137,8 +137,8 @@ fn modifier_rows(v: &Vectors, row_present: bool) -> (usize, usize) {
         snan_row |= (0..8).any(|w| (0..3).any(|r| is_snan(word(camera, 0xA08 + 0x30 * r + 4 * w))));
         snan_row |= (0..4).any(|t| is_snan(word(camera, 0x9C8 + 4 * t))) || c.inputs.get(3).is_some_and(|r| (0..9).any(|i| is_snan(word(r, 4 * i))));
         assert!(same_floats(&c.outputs[1], &want, snan_row), "case {}: exe {:02x?} port {:02x?}", c.index, c.outputs[1], want);
-        // The exe's stub calls: with the byte flag clear, the first lookup, 0x526F30 when its row is missing or holds no component handle
-        // (row +0 == 0), then the second lookup.
+        // The exe's stub calls: with the byte flag clear, the first lookup, 0x526F30 when its row is missing or holds no equipped primary
+        // weapon (row +0 == 0), then the second lookup.
         let exe_calls = if flag & 0xFF != 0 {
             0
         } else if row_present {
