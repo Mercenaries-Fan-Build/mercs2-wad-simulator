@@ -936,8 +936,8 @@ struct EventReg {
     hibernation: Option<HibernationCondition>,
     // ObjectInSeat: the `{occupant, vehicle, seat, action}` filter. `subject` holds the occupant.
     in_seat: Option<InSeatFilter>,
-    // ContextAction (kind 6, factory `0x5F4880`): `{player, object}`; `subject` holds the player, this the object.
-    context_object: Option<u64>,
+    // ContextAction (kind 6, factory `0x5F4880`): `{player, object}`; `subject` holds the player, `death_filters[1]` the
+    // object's filter (`+0x24`).
     // ObjectWinched (kind 27): `{cargo, winch owner, word}`; `subject` holds the cargo, this the owner and the mask
     // (`+0x28`, [`winch_mask_of_word`]) tested against the event kind the winch posts (`0x4463E0`: 1 attach, 2 detach).
     winched: Option<(Option<u64>, u32)>,
@@ -1315,7 +1315,6 @@ fn make(
     let cbargs = seq_values(&cbargs)?;
     // Set only by the ObjectInSeat / ObjectHibernation arms; kept out of the tuple.
     let mut in_seat: Option<InSeatFilter> = None;
-    let mut context_object: Option<u64> = None;
     let mut winched: Option<(Option<u64>, u32)> = None;
     let mut rec: Option<Rec> = None;
     let mut death_filters: [Option<DeathFilter>; 3] = Default::default();
@@ -1420,12 +1419,17 @@ fn make(
     } else if kind == KIND_CONTEXT_ACTION {
         // params = { player, object } (`collectable.lua:27`): fired by `fire_context_action` when the player uses the
         // action the chooser shows for that object. The parse `0x5F4790` reads both through the filter coercion `0x5A00A0`
-        // and is false when either is absent (`params` is [`unpacked_params`]). A guid of 0, and any value that is not a
-        // guid, is read here as a wildcard.
+        // and is false when either is absent (`params` is [`unpacked_params`]). The object's filter is the one `0x5F79F0`
+        // makes: a filter the script holds is that filter, a guid one that holds it, a zero guid one with nothing in it,
+        // the number 0 one that passes everything (no slot here). The player is still read as a guid: 0, or a value that
+        // is not a guid, is any.
         if params.len() < 2 {
             return Ok(None);
         }
-        context_object = params.get::<Guid>(2).unwrap_or(Guid::NONE).opt();
+        if !matches!(params.get::<Value>(2)?, Value::Number(n) if n == 0.0) {
+            death_filters[1] =
+                Some(death_filter(&params, 2, host)?.unwrap_or_else(|| owned_death_filter(host, None, None)));
+        }
         (None, None, None, None, params.get::<Guid>(1).unwrap_or(Guid::NONE).opt(), None)
     } else if kind == KIND_OBJECT_WINCHED {
         // params = { cargo, winch owner, word } (`mrxsupportdelivery.lua:195`), fired by `fire_object_winched` from the
@@ -1552,7 +1556,6 @@ fn make(
             subject,
             hibernation,
             in_seat,
-            context_object,
             winched,
             rec,
             death_filters,
@@ -2460,24 +2463,35 @@ pub fn fire_context_action(lua: &Lua, player: u64, object: u64) -> LuaResult<usi
         Some(m) => (*m).clone(),
         None => return Ok(0),
     };
-    let fired: Vec<(i64, Function, Vec<Value>, bool)> = mgr
-        .borrow()
-        .regs
-        .iter()
-        .filter(|(_, r)| r.kind == KIND_CONTEXT_ACTION && r.subject.is_none_or(|s| s == player || ROSTER_SENTINELS.contains(&s)) && r.context_object.is_none_or(|o| o == object))
-        .map(|(h, r)| (*h, r.callback.clone(), r.cbargs.clone(), r.persistent))
-        .collect();
+    let fired: Vec<(i64, Function, Vec<Value>, bool)> = {
+        let mut m = mgr.borrow_mut();
+        let Some(host) = m.host.clone() else { return Ok(0) };
+        m.regs
+            .iter_mut()
+            .filter(|(_, r)| {
+                r.kind == KIND_CONTEXT_ACTION && r.subject.is_none_or(|s| s == player || ROSTER_SENTINELS.contains(&s))
+            })
+            .filter_map(|(h, r)| {
+                death_slot_passes(&host, r, 1, object).then(|| (*h, r.callback.clone(), r.cbargs.clone(), r.persistent))
+            })
+            .collect()
+    };
     let n = fired.len();
     if n == 0 {
         let m = mgr.borrow();
-        let held: Vec<(Option<u64>, Option<u64>)> = m.regs.values().filter(|r| r.kind == KIND_CONTEXT_ACTION).map(|r| (r.subject, r.context_object)).collect();
-        println!("[context] no ContextAction handler for player 0x{player:08X} object 0x{object:08X}; registered (player, object): {held:X?}");
+        let held: Vec<(Option<u64>, Option<u64>)> = m
+            .regs
+            .values()
+            .filter(|r| r.kind == KIND_CONTEXT_ACTION)
+            .map(|r| (r.subject, r.death_filters[1].map(|f| f.handle)))
+            .collect();
+        println!("[context] no ContextAction handler for player 0x{player:08X} object 0x{object:08X}; registered (player, object filter): {held:X?}");
     }
     for (h, callback, mut cbargs, persistent) in fired {
         cbargs.push(Guid::from(player).into_lua(lua)?);
         call_handler(&callback, Variadic::from_iter(cbargs), "Event.ContextAction");
         if !persistent {
-            mgr.borrow_mut().regs.remove(&h);
+            remove_registration(&mgr, h);
         }
     }
     Ok(n)
@@ -2848,10 +2862,13 @@ mod fn_vectors_script_event {
             self.filters[handle as usize - 1] = guid;
         }
         fn object_filter_live(&self, handle: u64) -> bool {
-            handle >= 1 && handle <= self.filters.len() as u64
+            handle >= 1 && handle <= self.filters.len() as u64 && self.filters[handle as usize - 1] != u64::MAX
         }
         fn object_filter_eval(&self, handle: u64, guid: u64) -> bool {
             self.filters[handle as usize - 1] == guid
+        }
+        fn object_filter_gc(&mut self, handle: u64) {
+            self.filters[handle as usize - 1] = u64::MAX;
         }
         /// [`NO_OBJECT`] is the one guid that names nothing.
         fn object_is_valid(&self, guid: u64) -> bool {
@@ -3258,6 +3275,36 @@ mod fn_vectors_script_event {
         let (_, _, made) = created(KIND_CONTEXT_ACTION, &[Value::Number(0.0), guid(a)], true, &lua);
         assert!(made.expect("no error").is_some());
         assert_eq!(fire_context_action(&lua, 0x4000_0099, a as u64).expect("fires"), 1);
+    }
+
+    /// The object argument is a filter: one the script holds passes its members and stays the script's
+    /// (`mrxtaskobjectiveaction.lua:9`), a guid passes itself and the filter made for it is freed with a one-shot.
+    #[test]
+    fn context_action_object_is_a_filter() {
+        let lua = Lua::new().expect("a Lua state");
+        let (a, b) = (0x4000_0010_u64, 0x4000_0020_u64);
+        let (host, mgr, made) = created(KIND_CONTEXT_ACTION, &[Value::Number(0.0), guid(a as usize)], false, &lua);
+        assert!(made.expect("no error").is_some());
+        assert_eq!(fire_context_action(&lua, 7, b).expect("fires"), 0);
+        assert_eq!(fire_context_action(&lua, 7, a).expect("fires"), 1);
+        assert!(mgr.borrow().regs.is_empty() && !host.borrow().object_filter_live(1), "the owned filter is freed");
+
+        // The script's filter, holding `b`.
+        let filter = {
+            let mut h = host.borrow_mut();
+            let f = h.object_filter_create();
+            h.object_filter_add(f, b, false);
+            f
+        };
+        let params = lua.create_table().expect("a table");
+        params.set(1, Value::Number(0.0)).expect("a slot");
+        params.set(2, guid(filter as usize)).expect("a slot");
+        let callback = Value::Function(lua.create_function(|_, ()| Ok(())).expect("a function"));
+        let made = create(&lua, (&mgr, &host), Value::Number(KIND_CONTEXT_ACTION as f32), params, (callback, Value::Nil), false);
+        assert!(made.expect("no error").is_some());
+        assert_eq!(fire_context_action(&lua, 7, filter).expect("fires"), 0, "the handle is no member");
+        assert_eq!(fire_context_action(&lua, 7, b).expect("fires"), 1);
+        assert!(host.borrow().object_filter_live(filter), "the script's filter stays");
     }
 
     /// `mrxutil.lua:275`: `{uPlayer, "Human", "Enter"}` registers and takes its own message only.
