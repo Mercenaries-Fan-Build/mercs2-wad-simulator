@@ -31,21 +31,29 @@ fn wad_path() -> String {
 /// nothing however long it is held.
 #[test]
 fn the_hijack_vehicle_clips_load_and_have_no_events() {
-    let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mercs2_script/corpus/mercs2-luacd/src/vz_hijacks");
-    let mut clips = std::collections::BTreeSet::new();
-    for entry in std::fs::read_dir(&scripts).unwrap_or_else(|e| panic!("{}: {e}", scripts.display())) {
-        let path = entry.expect("a directory entry").path();
-        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        clips.extend(text.lines().filter(|l| l.starts_with("local door_anim_")).filter_map(|l| l.split('"').nth(1)).map(str::to_string));
-    }
-    assert!(clips.len() > 200, "{} clip names read", clips.len());
+    let clips = hijack_clips();
     let path = wad_path();
     let mut w = mercs2_engine::wad::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}"));
-    for name in &clips {
+    for name in clips.keys() {
         let hash = pandemic_hash_m2(name);
         load_clip(&mut w, hash).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(clip_event_list(&mut w, hash).unwrap_or_else(|e| panic!("{name}: {e}")), [], "{name}");
     }
+}
+
+/// The clip names the `vz_hijacks` scripts hold for their vehicles, each with its script.
+fn hijack_clips() -> std::collections::BTreeMap<String, String> {
+    let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mercs2_script/corpus/mercs2-luacd/src/vz_hijacks");
+    let mut clips = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(&scripts).unwrap_or_else(|e| panic!("{}: {e}", scripts.display())) {
+        let path = entry.expect("a directory entry").path();
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let script = path.file_stem().expect("a script name").to_string_lossy().into_owned();
+        let names = text.lines().filter(|l| l.starts_with("local door_anim_")).filter_map(|l| l.split('"').nth(1));
+        clips.extend(names.map(|n| (n.to_string(), script.clone())));
+    }
+    assert_eq!(clips.len(), 245, "clip names read");
+    clips
 }
 
 struct Scene {
@@ -107,6 +115,14 @@ impl Scene {
     }
 }
 
+/// A sample as the blend leaves it: `0x8948E0` normalises each bone's rotation, and a sampled quaternion is not
+/// always of unit length.
+fn unit(mut q: mercs2_formats::anim::QsTransform) -> mercs2_formats::anim::QsTransform {
+    let n = q.rotation.iter().map(|c| c * c).sum::<f32>().sqrt();
+    q.rotation = q.rotation.map(|c| c / n);
+    q
+}
+
 /// The largest difference of two node matrices.
 fn apart(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> f32 {
     a.iter().flatten().zip(b.iter().flatten()).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
@@ -136,7 +152,7 @@ fn the_shipped_hijack_call_moves_holds_and_releases_the_vehicle() {
     let at = |time: f32| {
         let mut local = bind_qs(&rig);
         for (track, q) in clip.sample_local(time).iter().enumerate() {
-            local[bone_of[track]] = *q;
+            local[bone_of[track]] = unit(*q);
         }
         compose(&rig, &local).nodes
     };
@@ -198,6 +214,110 @@ fn the_shipped_hijack_call_moves_holds_and_releases_the_vehicle() {
     assert_eq!(scene.ecs.borrow().get::<&SkinPalette>(scene.entity).expect("drawn").mats, reference.palette);
 }
 
+/// Per `vz_hijacks` script, the shipped vehicle models that hold its clips' bones. The five scripts not here
+/// (`alouette3`, `amx30aa`, `banktruck`, `mh53j`, `stingrayii`) name a vehicle whose model was not identified.
+const VEHICLES: [(&str, &[&str]); 21] = [
+    ("hijack_ah1z", &["al_veh_helicopter_ah1z"]),
+    ("hijack_amx30", &["vz_veh_tank_amx30_elite"]),
+    ("hijack_huey", &["pmc_veh_helicopter_uh1huey_delivery"]),
+    ("hijack_ka29b", &["ch_veh_helicopter_ka29b"]),
+    ("hijack_lav3", &["al_veh_apc_lav3_mgs"]),
+    ("hijack_m113", &["vz_veh_apc_m113_command"]),
+    ("hijack_m1a2", &["al_veh_tank_m1a2"]),
+    ("hijack_m2a3", &["al_veh_tank_m2a3"]),
+    ("hijack_m551", &["gr_veh_tank_m551sheridan"]),
+    ("hijack_md500", &["oc_veh_helicopter_md500"]),
+    ("hijack_mi26", &["vz_veh_helicopter_mi26_halo"]),
+    ("hijack_mi35", &["vz_veh_helicopter_mi35hind_solano"]),
+    ("hijack_mi35_solano", &["vz_veh_helicopter_mi35hind_solano"]),
+    ("hijack_pgz95", &["ch_veh_tank_pgz95", "ch_veh_tank_pgz95_command"]),
+    ("hijack_plz45", &["ch_veh_tank_plz45b"]),
+    ("hijack_scorpion90", &["vz_veh_tank_scorpion90"]),
+    ("hijack_wz10", &["oc_veh_helicopter_wz10"]),
+    ("hijack_wz551", &["ch_veh_apc_wz551"]),
+    ("hijack_zbd2000", &["ch_veh_apc_zbd2000"]),
+    ("hijack_ztz63a", &["ch_veh_tank_ztz63a"]),
+    ("hijack_ztz98", &["ch_veh_tank_ztz98"]),
+];
+
+/// Every hijack clip with a track on its script's vehicle poses that model: the held frame is the clip's last sample
+/// over the reference pose, and `StopAllAnimation` puts the reference pose back.
+#[test]
+fn every_hijack_clip_with_a_vehicle_poses_it() {
+    use mercs2_engine::object_anim::ObjectAnimations;
+    use mercs2_script::bindings::ObjectAnimation;
+    let path = wad_path();
+    let mut w = mercs2_engine::wad::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}"));
+    let mut vehicles = std::collections::BTreeMap::new();
+    for &name in VEHICLES.iter().flat_map(|(_, models)| models.iter()) {
+        let model = pandemic_hash_m2(name);
+        let skeleton = mercs2_engine::game_world::civ_skeleton_of(&mut w, model).unwrap_or_else(|e| panic!("{name}: {e}"));
+        vehicles.insert(name, (model, skeleton));
+    }
+    let mut anims = ObjectAnimations::default();
+    let (mut posed, mut moved, mut used) = (0, 0, std::collections::BTreeSet::new());
+    for (name, script) in &hijack_clips() {
+        let Some((_, models)) = VEHICLES.iter().find(|(s, _)| s == script) else { continue };
+        let (asset, clip) = load_clip(&mut w, pandemic_hash_m2(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let tracks = &asset.clip.track_bones[..clip.num_tracks];
+        let hits = |vehicle: &str| tracks.iter().filter(|h| vehicles[vehicle].1.bone_hashes.contains(h)).count();
+        let vehicle = models.iter().copied().max_by_key(|v| hits(v)).expect("a model per script");
+        if hits(vehicle) == 0 {
+            println!("{name}: no track on {vehicle}");
+            continue;
+        }
+        let (model, skeleton) = &vehicles[vehicle];
+        let what = format!("{name} on {vehicle}");
+        let rig = &skeleton.rig;
+        let mut local = bind_qs(rig);
+        for (hash, q) in tracks.iter().zip(clip.sample_local(clip.duration)) {
+            if let Some(bone) = skeleton.bone_hashes.iter().position(|b| b == hash) {
+                local[bone] = unit(q);
+            }
+        }
+        let want = compose(rig, &local).nodes;
+        let reference = compose(rig, &bind_qs(rig)).nodes;
+
+        let mut world = mercs2_core::World::new();
+        let entity = world.spawn((ModelRef { model: *model }, SkinPalette::default()));
+        let play = ObjectAnimation::Play { object: 1, clip: name.clone(), hold: true, token: String::new(), blend: 0.0, from_time: false };
+        anims.call(&mut w, &mut world, Some(entity), 1, &play, DT);
+        assert!(anims.step(&mut world, clip.duration + 1.0).is_empty(), "{what}: no event");
+        let standing = anims.standing(&mut world);
+        assert_eq!(standing.len(), 1, "{what}");
+        for (b, (got, want)) in standing[0].2.nodes.iter().zip(&want).enumerate() {
+            assert!(apart(got, want) < 1e-3, "{what}: bone {b} is {got:?}, the clip has {want:?}");
+        }
+        moved += usize::from(want.iter().zip(&reference).any(|(a, b)| apart(a, b) > 1e-3));
+        anims.call(&mut w, &mut world, Some(entity), 1, &ObjectAnimation::StopAll { object: 1 }, DT);
+        assert_eq!(anims.standing(&mut world)[0].2.nodes, reference, "{what}: released");
+        assert!(anims.standing(&mut world).is_empty(), "{what}: and then left alone");
+        posed += 1;
+        used.insert(vehicle);
+    }
+    println!("{posed} clips posed on {} vehicles, {moved} of them end away from the reference pose", used.len());
+    assert_eq!(posed, 188);
+}
+
+/// The briefing's `Player1` and `Starter` go to `Human.PlayRawAnimation` because they carry the `Human` label
+/// (`mrxbriefing.lua:1663`); their clips, which have events, never reach `Object.PlayAnimation`.
+#[test]
+fn the_heroes_and_starters_are_human() {
+    let (scene, _) = Scene::new();
+    for (i, name) in [
+        "Mattias", "Chris", "Jen","Allied Boss (Invincible)", "Allied Starter 01", "Allied Starter 02", "Allied Starter 04", "Allied Starter 05",
+        "Chinese Boss (Invincible)", "Chinese Starter 03", "Chinese Starter 04", "Guerilla Boss", "Guerilla Starter 01", "Guerilla Starter 03",
+        "Guerilla Starter 04", "Guerilla Starter 05", "OC Executive (Shredder)", "OC Starter 1", "OC Starter 2", "OC Starter 3", "OC Starter 4",
+        "Pirate Starter 01", "Pirate Starter 03", "Pirate Starter 04",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let x = 110.0 + 2.0 * i as f32;
+        scene.lua(&format!(r#"local u = Pg.Spawn("{name}", {x}, 0, 100); assert(u, "no spawn of {name}"); assert(Object.HasLabel(u, "Human"), "no Human label on {name}")"#));
+    }
+}
+
 /// `StopAnimation` and `StopAllAnimation` drop clips at once, a clip that does not load plays nothing, and a
 /// `nil` token leaves the start flag false (`mrxbriefing.lua:1668`).
 #[test]
@@ -206,6 +326,9 @@ fn the_other_stops_and_a_missing_clip() {
     let path = wad_path();
     let mut w = mercs2_engine::wad::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}"));
     let rig = mercs2_engine::game_world::civ_skeleton_of(&mut w, model).unwrap_or_else(|e| panic!("{e}")).rig;
+    // A key with no SceneObject row: `0x685B60` adds no controller.
+    scene.sh.lua().globals().set("uNone", Guid(0x4FFF_FFFF)).unwrap_or_else(|e| panic!("{e}"));
+    scene.lua(&format!(r#"assert(Object.PlayAnimation(uNone, "{GET_IN}", false) == false)"#));
     scene.lua(r#"assert(Object.PlayAnimation(uVeh, "no_such_clip", false) == true)"#);
     scene.frame();
     assert!(scene.clips().is_empty());
