@@ -1,4 +1,4 @@
-# 0x004A6B60: packs the per-view light packet. eax = the caller's block (0x4A66F0's stack at esp+0x30): twelve node pointers
+# 0x004A6B60: packs one draw's light packet. eax = the caller's block (0x4A66F0's stack at esp+0x30): twelve node pointers
 # at +0x00..+0x2F (eight point nodes, then four spot nodes), the point count at +0x30, the spot count at +0x34, then the packet
 # from +0x40 (0x2B0 bytes). No stack arguments, plain ret, no globals but the table at 0x00B9C398 (rows of four ints, 16 bytes per
 # count: 0,0,0,0 / 1,0,0,0 / 1,1,0,0 / 1,1,1,0 / 1,1,1,0 / then 1,1,1,1 for counts 5..8, read from the image).
@@ -9,10 +9,13 @@
 # the light class: point count < 1: (spot count < 1 ? 0 : 2), else (spot count > 0 ? 3 : 1).
 # The counts are 0..8 and 0..4 as 0x4A66F0 caps them (8 types-2 and 4 types-3); the table has nine rows. A spot count of 0..4.
 # Branches: point count < 1 / >= 1; spot count < 1 / > 0 (the four classes).
+# fpu_cw 0x007F, the worker's, as its draw-side callers 0x4A66F0 and 0x4A68F0 (004a66f0.yaml). It copies words and has no
+# x87 instruction, so its results do not depend on the word; its third caller, 0x853E00, is under the once-a-frame packet
+# sort 0x854B38.
 function: 0x004a6b60
 name: fn_004a6b60
 convention: thiscall
-fpu_cw: 0x027F
+fpu_cw: 0x007F
 args:
   - {name: p0, kind: heap, size: 0x260}
   - {name: p1, kind: heap, size: 0x260}
