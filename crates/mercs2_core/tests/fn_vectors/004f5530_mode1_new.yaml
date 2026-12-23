@@ -33,7 +33,7 @@ args:
   - {name: m38, kind: global, address: 0x01175D38, size: 4, fields: [{name: v, offset: 0, kind: int, min: -5, max: 5, default: 4}]}
   - {name: r63c, kind: global, address: 0x00D1E63C, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 100, default: 7.0, edges: none}]}
   - {name: r6c, kind: global, address: 0x00D1EA6C, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 100, default: 9.0, edges: none}]}
-capture: ["out:timer", "mem:0x01175D2A:2", "mem:0x01175D38:4", "mem:0x00D1E63C:4", "mem:0x00D1EA6C:4", "mem:0x00DFDC98:4"]
+capture: ["out:timer", "mem:0x01175D2A:2", "mem:0x01175D38:4", "mem:0x00D1E63C:4", "mem:0x00D1EA6C:4", "mem:0x00DFDC98:4", "mem:0x0C000000:0x218"]
 cases:
   # Rows 0 and 1 are the two the harness spends resolving the VM's own slots (the handover); they are not compared. Every
   # case below them is.
