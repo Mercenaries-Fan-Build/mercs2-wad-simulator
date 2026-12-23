@@ -11,6 +11,11 @@
 //!
 //! Its frame is [`update_walk`] (`0x4F06C0`). Beside it, in globals of their own, are the players' health records
 //! ([`HealthLevels`]), which post remarks as health falls.
+//!
+//! What is said: a chatter asset's `data` is the version and rows ([`ChatterAsset::read`], `0x45D3F0`). A row is a kind,
+//! five conditions and lines. A queued message gets a priority and the sender's asset ([`Chatter::classify`]), the rows
+//! that weigh above 0 for it are found ([`rows_for`]), one gives a line by weight ([`Chatter::pick_line`]) and the line
+//! is started ([`Chatter::say_row`]) through [`LineOut`], which hands the sound and its speaker to the audio side.
 
 use std::sync::Once;
 
