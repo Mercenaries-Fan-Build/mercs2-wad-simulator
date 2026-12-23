@@ -43,3 +43,5 @@ cases:
   - {gate: {b74: 255, b78: 2}, stk: {v1: 0x40000001}}
   - {stk: {t1: 0}}
   - {stk: {t1: 3, v1: 0x40A00000}}
+  # [0x11761A0] zero
+  - {obj: null}
