@@ -102,6 +102,9 @@ fn fn_0052cab0_built_lock_row() {
         let weapon = u32_at(input(&v, c, "weapon"), 0);
         let row = RuntimeHomingWeapon::built(weapon);
         assert_fields(&c.outputs[0], &lock_row_fields(&row), &format!("case {}", c.index));
+        // The containers whose records the two keys name: `HomingWeapon` and the one that holds the owner.
+        let containers = (u32_at(&c.outputs[0], 0x00), u32_at(&c.outputs[0], 0x10));
+        assert_eq!(containers, (0x017B_E618, 0x017B_EC08), "case {}: the handles' containers", c.index);
     }
     assert!(v.cases.len() > 20);
 }
