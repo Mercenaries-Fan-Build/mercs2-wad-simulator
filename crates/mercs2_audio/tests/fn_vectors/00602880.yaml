@@ -1,0 +1,52 @@
+name: the bank manager's unload request (FUN_00602880, BankManager::unload_key)
+function: 0x00602880
+convention: stdcall
+pops: 20
+fpu_cw: 0x027F
+imports: auto
+# Reads: [esp+4] = the bank manager, [esp+8] = hash, [esp+0xC] = type, [esp+0x10]/[esp+0x14] = callback words (`ret 0x14`).
+#   Under the manager's critical section. Branches: no slot (0x6028BD: callback only); byte +0x10 clear (0x6028FC) or state
+#   not 1, 2, 3 (0x602912): callback only; else the stream job is looked for (0x874150; none here), a soundbank also
+#   releases its sounddb (0x872F80), state 1 frees the slot and takes one off byte +5 (0x602992), other states go to 4
+#   (0x6029B8). No slot of the port has byte +0x10 clear, so no case does.
+stubs:
+  - {name: stream_find, at: 0x00874150, convention: stdcall, args: [{name: msg}], returns: 0}
+  - {name: stream_free, at: 0x00872F80, convention: stdcall, args: [{name: msg}, {name: kind}], returns: 0}
+args:
+  - name: mgr
+    kind: inout
+    size: 0x10E0
+    fields:
+      - {name: resident, offset: 0x005, kind: u8, min: 1, max: 3, default: 3, edges: none}
+      - {name: s0h, offset: 0x008, kind: int, min: 101, max: 102, default: 0, edges: none}
+      - {name: s0t, offset: 0x00C, kind: int, default: "0x9F8BCA10", min: -1618228720, max: -1618228720, edges: none}
+      - {name: s0st, offset: 0x014, kind: int, min: 3, max: 4, default: 0, edges: none}
+      - {name: s0f, offset: 0x018, kind: u8, default: 1, min: 1, max: 1, edges: none}
+      - {name: s0o, offset: 0x020, kind: int, min: 0, max: 4, default: 4, edges: none}
+      - {name: s64h, offset: 0x708, kind: int, min: 101, max: 102, default: 0, edges: none}
+      - {name: s64t, offset: 0x70C, kind: int, default: "0xF753F6D0", min: -145492272, max: -145492272, edges: none}
+      - {name: s64st, offset: 0x714, kind: int, min: 1, max: 1, default: 0, edges: none}
+      - {name: s64f, offset: 0x718, kind: u8, default: 1, min: 1, max: 1, edges: none}
+      - {name: s64o, offset: 0x720, kind: int, min: 0, max: 4, default: 4, edges: none}
+      - {name: c0h, offset: 0x8B8, kind: int, min: 101, max: 102, default: 0, edges: none}
+      - {name: c0t, offset: 0x8BC, kind: int, default: "0x9F8BCA10", min: -1618228720, max: -1618228720, edges: none}
+      - {name: c0a, offset: 0x8C0, kind: int, default: 9, min: 1, max: 9, edges: none}
+      - {name: queued, offset: 0x10B8, kind: u8, min: 1, max: 1, default: 0, edges: none}
+  - {name: hash, kind: int, min: 101, max: 103, default: 101, edges: none}
+  - {name: type_hash, kind: int, min: -1618228720, max: -1618228720, default: "0x9F8BCA10", edges: none}
+  - {name: cb_a, kind: int, min: 0, max: 50, default: 0, edges: none}
+  - {name: cb_b, kind: int, min: 0, max: 0, default: 0, edges: none}
+  - {name: g_stream, kind: global, address: 0x01176630, size: 4}
+capture: ["out:mgr", calls]
+cases:
+  # No slot: only the callback.
+  - {mgr: {}, hash: 101, cb_a: 11}
+  # A resident soundbank goes to unloading and releases its sounddb.
+  - {mgr: {s0h: 101, s0st: 3}, hash: 101, cb_a: 12}
+  # A loading wavebank (slot 64) is freed at once.
+  - {mgr: {s64h: 101, s64st: 1, s64o: 0}, hash: 101, type_hash: "0xF753F6D0", cb_a: 13}
+  # One already unloading is left.
+  - {mgr: {s0h: 101, s0st: 4}, hash: 101, cb_a: 14}
+  # Another type of the same name is not touched.
+  - {mgr: {s0h: 101, s0st: 3}, hash: 101, type_hash: "0xF753F6D0"}
+generate: {seed: 63, count: 16, edges: false}
