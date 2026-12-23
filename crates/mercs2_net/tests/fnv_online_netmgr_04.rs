@@ -132,6 +132,7 @@ struct Host {
     answers: Vec<(u32, u32)>,
     calls: Vec<(u32, Vec<Rec>)>,
     stores: Vec<(u32, u32)>,
+    byte_stores: Vec<(u32, u8)>,
 }
 
 impl NetHost for Host {
@@ -141,6 +142,9 @@ impl NetHost for Host {
     }
     fn store(&mut self, addr: u32, value: u32) {
         self.stores.push((addr, value));
+    }
+    fn store_byte(&mut self, addr: u32, value: u8) {
+        self.byte_stores.push((addr, value));
     }
     fn call(&mut self, target: u32, args: &[NetArg]) -> u32 {
         self.calls.push((target, args.iter().map(Rec::from).collect()));
@@ -194,6 +198,106 @@ fn connect(v: &Vectors, c: &Case, s: &mut Session, pointer: u32) -> (u32, u32) {
     let trn = input(v, c, "trn");
     s.connection = Some(Connection { mode: value(v, c, "g_mode"), up: trn[9] != 0, state: word(input(v, c, "stt"), 0x24) });
     (pointer, word(trn, 0x3C))
+}
+
+/// The little-endian words of `image`, at `base`, with the port's stores applied: dwords, then bytes.
+fn apply(image: &[u8], base: u32, host: &Host) -> Vec<u8> {
+    let mut out = image.to_vec();
+    let inside = |addr: u32, width: usize| addr >= base && ((addr - base) as usize) + width <= image.len();
+    for (addr, val) in &host.stores {
+        if inside(*addr, 4) {
+            let at = (addr - base) as usize;
+            out[at..at + 4].copy_from_slice(&val.to_le_bytes());
+        }
+    }
+    for (addr, val) in &host.byte_stores {
+        if inside(*addr, 1) {
+            out[(addr - base) as usize] = *val;
+        }
+    }
+    out
+}
+
+/// `0x6CB3C0` over one vectors file; `answers` are the spec's stubs' `returns`. Returns how many rows reached: the early
+/// return for `+0x15B`, the created path, the failed path.
+fn server_created_rows(text: &str, rows: usize, answers: &[(u32, u32)]) -> (u32, u32, u32) {
+    let v = load(text, "0x006cb3c0");
+    let (mut early, mut made, mut failed) = (0, 0, 0);
+    for c in all_returned(&v, rows) {
+        let manager = input(&v, c, "g_m");
+        let created = input(&v, c, "res")[0];
+        let mut s = Session::new();
+        s.lobby.flag_15a = manager[2];
+        s.lobby.flag_15b = manager[3];
+        s.server_online = input(&v, c, "g_on")[0] != 0;
+        let pointer = value(&v, c, "g_tr");
+        if pointer != 0 {
+            s.connection = Some(Connection { mode: 1, up: true, state: 2 });
+        }
+        let ui = input(&v, c, "ui");
+        let ui_at = value(&v, c, "g_ui");
+        let players = input(&v, c, "players");
+        let players_at = value(&v, c, "g_players");
+        let box_at = value(&v, c, "g_box");
+        let holder = value(&v, c, "g_holder");
+        let object = word(input(&v, c, "holder"), 0x24);
+        let mut loads = vec![
+            (0x117_6184, holder),
+            (holder + 0x24, object),
+            (0x117_5FB0, ui_at),
+            (ui_at + 4, u32::from(ui[4])),
+            (ui_at + 0xC, u32::from(ui[0xC])),
+            (ui_at + 0x5C, word(ui, 0x5C)),
+            (ui_at + 0x64, word(ui, 0x64)),
+            (word(ui, 0x5C).wrapping_add(8), word(input(&v, c, "list"), 8)),
+            (0xDF_C2F8, players_at),
+            (players_at + 0x2B90, word(players, 0x2B90)),
+            (0x117_634C, box_at),
+            (0x117_5BFE, u32::from(input(&v, c, "g_bfe")[0])),
+            (0x117_5BFF, u32::from(input(&v, c, "g_bfe")[1])),
+            (0xDF_BD8A, value(&v, c, "g_log")),
+        ];
+        // the object the success path calls through, where the spec gives it a vtable
+        if v.header("args").expect("args").contains("vtb:") {
+            let vtable = word(input(&v, c, "obj"), 0);
+            loads.push((object, vtable));
+            loads.push((vtable.wrapping_add(0x28), word(input(&v, c, "vtb"), 0x28)));
+        }
+        let mut host = Host { loads, answers: answers.to_vec(), ..Host::default() };
+        let exe = calls(&v, &c.outputs[6]);
+        s.server_created(&mut host, created);
+        same_calls(c.index, &exe, &host.calls, &Bases { manager: 0, transport: pointer, inner: 0 }, &[]);
+        assert_eq!([s.lobby.flag_15a, s.lobby.flag_15b], c.outputs[0][2..4], "case {}: +0x15A, +0x15B", c.index);
+        // an untouched `+0xF189` keeps the case's byte; a written one is 0 or 1
+        let online = if c.outputs[1] == input(&v, c, "g_on") { s.server_online == (c.outputs[1][0] != 0) } else { c.outputs[1] == [u8::from(s.server_online)] };
+        assert!(online, "case {}: +0xF189", c.index);
+        assert_eq!(apply(ui, ui_at, &host), c.outputs[2], "case {}: the UI object", c.index);
+        assert_eq!(apply(players, players_at, &host), c.outputs[3], "case {}: the players", c.index);
+        assert_eq!(apply(input(&v, c, "box"), box_at, &host), c.outputs[4], "case {}: [0x117634C]", c.index);
+        assert_eq!(apply(input(&v, c, "g_res"), 0x117_5FE4, &host), c.outputs[5], "case {}: [0x1175FE4]", c.index);
+        match (manager[3], created) {
+            (1, _) => early += 1,
+            (_, 0) => failed += 1,
+            _ => made += 1,
+        }
+    }
+    (early, made, failed)
+}
+
+/// `0x6CB3C0`: `0x6CCB00` answers 1, `0x60EB20` 0, the box 1.
+#[test]
+fn fn_006cb3c0_server_created() {
+    let text = include_str!("fn_vectors/006cb3c0.vec");
+    let (early, made, failed) = server_created_rows(text, 11, &[(0x84AC20, 0x014D_8000), (0x6CCB00, 1), (0x615680, 1)]);
+    assert!(early > 0 && made > 0 && failed > 0, "branches {early} {made} {failed}");
+}
+
+/// `0x6CB3C0`: `0x6CCB00` answers 0, `0x60EB20` 1, the box 0.
+#[test]
+fn fn_006cb3c0_no_server_created() {
+    let text = include_str!("fn_vectors/006cb3c0_no.vec");
+    let (early, made, failed) = server_created_rows(text, 4, &[(0x84AC20, 0x014D_8000), (0x60EB20, 1)]);
+    assert!(early > 0 && made > 0 && failed > 0, "branches {early} {made} {failed}");
 }
 
 /// `strncpy` of `0x3F` bytes: the bytes up to the NUL, then zeros.
