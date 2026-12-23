@@ -329,15 +329,15 @@ fn engine_cues_start_and_do_not_stall() {
     for &c in &[line, 0x018F_6E62, 0x01CF_3FE8, 0x03D4_6092, 0x03EF_5376, 0x068F_45C6] {
         let h = run_cues(&mut eng, &[c]).remove(0);
         println!("engine cue 0x{c:08X} alone: {} silent updates of {}: {:?}", h.silent.len(), h.sounding, h.silent);
-        assert_eq!(h.start, Some(4), "cue 0x{c:08X}");
+        assert_eq!(h.start, Some(3), "cue 0x{c:08X}");
         assert!(h.sounding > 2 * FPS, "cue 0x{c:08X} crosses several buffers: {}", h.sounding);
         assert_eq!(h.silent, Vec::<u32>::new(), "cue 0x{c:08X}");
     }
 
     let starts = |h: &[CueHeard]| h.iter().map(|h| h.start.expect("every cue starts")).collect::<Vec<_>>();
     assert_eq!(starts(&resident), [2], "a resident wave");
-    assert_eq!(starts(&alone), [4], "one stream alone: two updates later");
-    assert_eq!(starts(&together), [4, 6, 8, 10, 12, 14], "each stream behind another: two more");
+    assert_eq!(starts(&alone), [3], "one stream alone: one update later");
+    assert_eq!(starts(&together), [3, 5, 7, 9, 11, 13], "each stream behind another: two more");
     for h in alone.iter().chain(&together) {
         assert!(h.stood.iter().all(|&u| Some(u + 1) == h.ended), "stands only as it ends: {h:?}");
     }
