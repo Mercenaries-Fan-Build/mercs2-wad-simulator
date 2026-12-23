@@ -10,9 +10,9 @@
 # Callees: 0x4A5DC0 (a separating-axis test of two oriented boxes, 15 axes: the light's box node+0x94 (edi) under node+0x40
 # against the drawn group's box [ebp+0x10] (eax) under [ebp+0xC]; AL = they meet), stubbed with a fixed answer list; 0x4A6B60 (packs the packet, tested in 004a6b60.yaml), stubbed so the packet words are not compared
 # here; the packet is then copied (0xAC dwords) to ring row ([0xFF464C]*0x200 + head) * 0x2B0 + 0x1815FE0.
-# fpu_cw 0x007F, the worker's: 0x472A50 is slot +0x14 of vtable 0xBAB0F0, which 0x468BB0 calls (0x468C7F) from 0x466D40
-# (0x46757A), reached from the job handler 0x46A260 as in 004a71b0.yaml. The function has no x87 instruction, so its own
-# results do not depend on the word.
+# fpu_cw 0x007F, the worker's (INFERRED): 0x472A50 is slot +0x14 of vtable 0xBAB0F0; 0x468BB0 calls slot +0x14 (0x468C7F)
+# on the objects of the list 0x466D40 gives it (0x46757A), on the worker (the chain of 004a71b0.yaml). That this list holds
+# nodes of vtable 0xBAB0F0 is not traced. The function has no x87 instruction, so its results do not depend on the word.
 # Not covered: an S_OK with a pixel count above 0 (the GetData stub cannot write a count, see its answer list below); the
 # node-ring slot when the ring row is not 0 (the copy is not captured).
 # Branches: count <= 0 (return 1); queries disabled / query id 0xFFFF / GetData not ready (frame refresh); age <= 3 / > 3;
