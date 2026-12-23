@@ -10,7 +10,7 @@
 mod support {
     use mercs2_core::physical_link::KeyIndex;
     use mercs2_formats::fn_vectors::{Case, End, Vectors};
-    use mercs2_vehicle::controls::{InputMapper, MapperHost, MapperRecord};
+    use mercs2_vehicle::controls::{ControllerWeaponRow, DoorCommand, InputMapper, MapperHost, MapperRecord, RiderInventory};
 
     /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
     pub const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
@@ -69,11 +69,11 @@ mod support {
         b
     }
 
-    /// What the mapper's host saw: the records posted, and the shared update's calls.
+    /// What the mapper's host saw: the records posted, and the owners whose weapon records `0x6974A0` walked.
     #[derive(Default)]
     pub struct Recorder {
         pub records: Vec<MapperRecord>,
-        pub updates: Vec<(InputMapper, u32)>,
+        pub walks: Vec<u32>,
         /// The relation `0xDF9BE0` of the case (keys, buckets) and its value array.
         pub relation: Option<(KeyIndex, Vec<u32>)>,
         pub context: u32,
@@ -99,8 +99,43 @@ mod support {
         fn post_record(&mut self, record: MapperRecord) {
             self.records.push(record);
         }
-        fn shared_update(&mut self, mapper: &InputMapper, arg: u32) {
-            self.updates.push((*mapper, arg));
+        /// The mapper's owner has no weapon record here, so `0x6974A0` walks and writes nothing.
+        fn controller_weapons(&mut self, owner: u32) -> Vec<(u32, ControllerWeaponRow)> {
+            self.walks.push(owner);
+            Vec::new()
+        }
+        fn controller_weapon(&mut self, _owner: u32, _name: u32) -> Option<ControllerWeaponRow> {
+            unreachable!("no case here holds a weapon")
+        }
+        fn has_door(&mut self, _vehicle: u32, _name: u32) -> bool {
+            unreachable!("no case here attaches")
+        }
+        fn linked_child(&mut self, _parent: u32, _name: u32) -> u32 {
+            unreachable!("no case here has a record")
+        }
+        fn set_weapon_owner(&mut self, _weapon: u32, _owner: u32) {
+            unreachable!("no case here attaches")
+        }
+        fn rider_inventory(&mut self, _rider: u32) -> Option<RiderInventory> {
+            unreachable!("no case here holds a weapon")
+        }
+        fn set_seat_weapon(&mut self, _rider: u32, _weapon: u32) {
+            unreachable!("no case here attaches")
+        }
+        fn release_trigger(&mut self, _weapon: u32) {
+            unreachable!("no case here holds a weapon")
+        }
+        fn post_door(&mut self, _command: DoorCommand) {
+            unreachable!("no case here attaches")
+        }
+        fn networked(&self) -> bool {
+            unreachable!("no case here has a record")
+        }
+        fn weapon_owner(&mut self, _weapon: u32) -> u32 {
+            unreachable!("no case here has a record")
+        }
+        fn player_character(&mut self, _character: u32) -> Option<u32> {
+            unreachable!("no case here has a record")
         }
         fn hint_entity(&mut self, key: u32) -> u32 {
             let Some((index, values)) = &self.relation else { return 0 };
@@ -118,7 +153,7 @@ mod support {
         fn owner_entity(&mut self, owner: u32) -> u32 {
             self.hint_entity(owner)
         }
-        fn register_debug_value(&mut self, _mapper: &InputMapper, _offset: u32) {}
+        fn send_window_message(&mut self, _mapper: &InputMapper, _offset: u32) {}
     }
 }
 
@@ -233,8 +268,8 @@ fn fn_006971e0_new() {
         put(4, m.owner);
         put(0x14, m.entity);
         put(0x18, m.key);
-        put(0x1C, m.target_key);
-        put(0x20, m.target_record);
+        put(0x1C, m.weapon_name);
+        put(0x20, m.weapon);
         put(0x28, m.timer_28.to_bits());
         want[0x10] = u8::from(m.hint_active);
         want[0x24] = u8::from(m.byte_24);
@@ -304,7 +339,8 @@ fn fn_006972a0_set_key() {
 }
 
 /// `0x699A90`, `InputMapper::slot4`: every returned row is compared: the object block (the hint record armed when its
-/// byte was clear) and the one call of the shared update `0x6974A0` with the mapper and the argument.
+/// byte was clear) and the one call of `0x6974A0`, seen here as the walk of the mapper's owner. The argument it passes on
+/// is compared in `fnv_w_seat.rs`, where `0x6974A0` runs whole.
 #[test]
 fn fn_00699a90_slot4() {
     let v = load(include_str!("fn_vectors/00699a90.vec"), "0x00699a90");
@@ -318,8 +354,7 @@ fn fn_00699a90_slot4() {
         let was_active = m.hint_active;
         let mut rec = Recorder::default();
         m.slot4(arg, &mut rec);
-        assert_eq!(rec.updates.len(), 1, "case {}", c.index);
-        assert_eq!(rec.updates[0], (m, arg), "case {} the update sees the armed mapper", c.index);
+        assert_eq!(rec.walks, [m.owner], "case {}", c.index);
         let calls = &c.outputs[0];
         assert_eq!(word(calls, 0), 1, "case {} calls of 0x6974A0", c.index);
         assert_eq!(word(calls, 4), 0, "case {} stub", c.index);
