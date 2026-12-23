@@ -548,6 +548,10 @@ mod fn_vectors_agent2 {
             let snan_row = snan_rows.contains(&c.index);
             let (ta, tb) = (transform(&c.inputs[3]), transform(&c.inputs[4]));
             let calls = word(&c.outputs[0], 8).wrapping_sub(word(&c.inputs[6], 8));
+            // the stubs write nothing at sink `+0`..`+8`: the exe leaves those words as they were
+            if c.outputs[0][..8] != c.inputs[6][..8] {
+                bad.push(format!("case {}: the exe changed sink +0..+8", c.index));
+            }
             let got = hit(&c.inputs[1], &c.inputs[2], &ta, &tb, f32::from_bits(word(&c.inputs[10], 4)));
             match (calls, got) {
                 (0, None) => none += 1,
