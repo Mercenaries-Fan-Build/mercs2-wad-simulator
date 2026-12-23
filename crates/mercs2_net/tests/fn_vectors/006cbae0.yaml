@@ -9,14 +9,14 @@ fpu_cw: 0x027F
 #   [0x1176054] (a pointer to a game record, here the constant 0x14D9000; the exe writes its +0x3590 and +0x3594).
 # Writes: this+0x150 (manager +0x168) = a; this+0x154 (+0x16C) = b truncated through the x87 (FNSTCW, OR 0xC00, FISTP qword, low dword).
 #   Name set: b == [0xB9B690] (0.0, ordered): this+0x15C (+0x174) = 1 and 0x8468F0 (stdcall, three words: inner + 0x38, the name's
-#   address, 0x1E); b != 0.0 or unordered: +0x174 = 1 for a < 0xF (signed) else a - 0xF; then memset(name, 0, 0x40) (a recording stub).
+#   address, 0x1E) and edi = 1 (`mov edi,1` at 0x6CBB3C); b != 0.0 or unordered: +0x174 = 1 for a < 0xF (signed) else a - 0xF; then memset(name, 0, 0x40) (a recording stub).
 #   Name empty: the three bytes at row+8 equal to the bytes at 0xBBD158 ("BC\0") and b != 0.0 (a NaN counts): [0x14D9000+0x3594] =
 #   1000000000 and [0x14D9000+0x3590] = cvttss2si(b), or of [0xBEAA2C] (-0.0) - b for b > 0; any other row: [..+0x3590] = 0xFFFFFFFF and
 #   [..+0x3594] = b truncated through the x87.
 # The record's floats take the f32 edge values (zeros, ones, denormals, infinities, quiet and signalling NaNs).
 stubs:
   - {name: memset, convention: cdecl, args: [{name: dst}, {name: val}, {name: n}], returns: 0, at: 0x009EE8D8}
-  - {name: fwd, convention: stdcall, args: [{name: inner}, {name: nm, bytes: 0x40}, {name: n}], returns: 0, at: 0x008468F0}
+  - {name: fwd, convention: stdcall, args: [{name: inner}, {name: nm, bytes: 0x40}, {name: n}, {name: e, reg: edi}], returns: 0, at: 0x008468F0}
 args:
   - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF240, max: 0x014CF240, default: 0x014CF240}
   - {name: row, kind: in, size: 0x10, fields: [{name: a, offset: 0, kind: int, min: -4, max: 40, edges: bounded, default: 20}, {name: b, offset: 4, kind: f32, min: -1000, max: 1000, default: 3.5}, {name: c0, offset: 8, kind: u8, min: 0x41, max: 0x43, edges: bounded, default: 0x42}, {name: c1, offset: 9, kind: u8, min: 0x42, max: 0x44, edges: bounded, default: 0x43}, {name: c2, offset: 10, kind: u8, min: 0, max: 1, edges: bounded, default: 0}]}
