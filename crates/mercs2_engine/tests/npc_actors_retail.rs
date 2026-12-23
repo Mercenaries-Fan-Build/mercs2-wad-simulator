@@ -2953,7 +2953,7 @@ fn a_shipped_raw_animation_plays_on_a_person() {
     let f = frame(&mut game);
     assert!(f.emote.is_none() && action_of() == before, "an animation's name is no action: 0x{:08X}", action_of());
 
-    // `mrxbriefing` `_PlayIdleBodyAnim`: (guid, name, true, true, 0.5, false, true)
+    // `mrxbriefing` `_StopAnimation`, the briefing idle: (guid, name, true, true, 0.5, false, true)
     call(&mut game, EmoteCall { looping: true, blend: 0.5, ..EmoteCall::raw_animation(idle_clip) });
     let first = frame(&mut game);
     assert_eq!(action_of(), ACTION_EMOTE_FULL_BODY, "the machine takes the action");
@@ -2995,10 +2995,11 @@ fn a_shipped_raw_animation_plays_on_a_person() {
     let next = frame(&mut game);
     assert!(next.palette != first.palette, "and it moves");
 
-    // `mrxbriefing` `_PlayOneShotBodyAnim`: (guid, name, false, false, -1, true, true): the gesture is driven (`+0x24`),
-    // so the clip's root moves the body though the `EmoteFullBody` row does not say driven; the idle call does not
+    // `mrxbriefing` `_NextCinematicFrame`: (guid, name, false, false, -1, true, true), the names from a frame's `tAnims`
+    // (`wifbriefingdata`): the call asks a driven action (`+0x24`), so the clip's root moves the body though the
+    // `EmoteFullBody` row does not say driven; the idle call does not
     let root = || ecs.borrow().get::<&mercs2_engine::spawn::HumanAnimationControllerNEW>(e).unwrap().root_motion;
-    let gesture = pandemic_hash_m2("player_mattias_job_briefing_yes_fb");
+    let gesture = pandemic_hash_m2("ALL01_Contract_Briefing_Mattias");
     for _ in 0..40 {
         frame(&mut game);
     }
@@ -3009,7 +3010,7 @@ fn a_shipped_raw_animation_plays_on_a_person() {
     call(&mut game, EmoteCall { keep_blend: false, driven: true, ..EmoteCall::raw_animation(gesture) });
     let first = frame(&mut game);
     assert_eq!(first.emote.map(|(clip, _)| clip), Some(gesture));
-    assert!(root().is_some(), "the gesture is driven");
+    assert!(root().is_some(), "the cinematic's animation is driven");
 
     // no HumanStateMachine, no row and no message
     assert!(human_emote(&mut ecs.borrow_mut(), hero + 1, &EmoteCall::raw_animation(laugh)).is_none());
