@@ -1,0 +1,61 @@
+# FUN_005C9560 (pc-v10, 0x5C9560..0x5C95F1): `Net.SendEvent_AddRandomDangerousBuilding(guid)`. As 0x5C94C0 with the
+# call to 0x6B5400.
+function: 0x005c9560
+name: fn_005c9560
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+stubs:
+  - name: building_call
+    convention: cdecl
+    args:
+      - {name: guid, reg: ecx}
+      - {name: list, reg: edi}
+    returns: 0
+    at: 0x006b5400
+args:
+  - name: gate
+    kind: global
+    address: 0x00dfbd74
+    size: 8
+    fields:
+      - {name: b74, offset: 0, kind: u8, min: 0, max: 255}
+      - {name: b78, offset: 4, kind: u8, min: 0, max: 255}
+  - name: obj
+    kind: global
+    address: 0x01176138
+    size: 4
+    fields:
+      - {name: v, offset: 0, kind: int, default: 0x01234560, edges: none}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v1, offset: 0, kind: int, default: 0x00120034, edges: none}
+      - {name: t1, offset: 4, kind: int, default: 2, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {gate: {b74: 0, b78: 1}}
+  - {gate: {b74: 1, b78: 0}}
+  - {gate: {b74: 1, b78: 1}}
+  - {gate: {b74: 1, b78: 1}, stk: {t1: 0}}
+  - {gate: {b74: 1, b78: 1}, stk: {t1: 3}}
+  - {gate: {b74: 1, b78: 1}, stk: {v1: 0x40000001}}
+  - {gate: {b74: 1, b78: 1}, stk: {v1: 0x4FFFFFFF}}
+  - {gate: {b74: 1, b78: 1}, stk: {v1: 0x50000000}}
+  - {gate: {b74: 1, b78: 1}, stk: {v1: 0x3FFFFFFF}}
+  - {gate: {b74: 1, b78: 1}, stk: {v1: 0}}
