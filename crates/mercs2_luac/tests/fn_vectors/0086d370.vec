@@ -1,0 +1,20 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x0086d370
+# name: fn_0086d370
+# spec_sha256: 67c2c2f3c58a32544c54e6e8813cfb7d6d7755f9873334fb33593b4e4f51dad5
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: L:int
+# captures: eax,calls
+# cases: 3
+# stub: 0 runerror at=0x0085ef30 args=L:word,fmt:40
+# stub_args: 0 runerror unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x0085ef30 does not say how many arguments its callers push
+# via: 0-2 | stub runerrorx1
+0	returned	-	34120000	00000000,010000000000000084d386003412000098a2be006d656d6f727920616c6c6f636174696f6e206572726f723a20626c6f636b20746f6f206269670000
+1	returned	-	00000000	00000000,010000000000000084d386000000000098a2be006d656d6f727920616c6c6f636174696f6e206572726f723a20626c6f636b20746f6f206269670000
+2	returned	-	ffffffff	00000000,010000000000000084d38600ffffffff98a2be006d656d6f727920616c6c6f636174696f6e206572726f723a20626c6f636b20746f6f206269670000
