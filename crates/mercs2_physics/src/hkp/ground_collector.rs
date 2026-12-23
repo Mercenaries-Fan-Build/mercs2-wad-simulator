@@ -21,6 +21,16 @@ use super::shape::Vec4;
 use super::sse::{add, mul, sub};
 use super::x87;
 
+/// `0x4077D0(collidable)` (cdecl): the rigid body of a root collidable, `collidable + (i8)offset` when the
+/// byte `+0x18` (the broadphase handle's type) is 1, an entity; else 0. `offset` is the byte `+0x10`.
+pub fn rigid_body_of(collidable: u32, broadphase_type: u8, offset: u8) -> u32 {
+    if broadphase_type == 1 {
+        collidable.wrapping_add(offset as i8 as u32)
+    } else {
+        0
+    }
+}
+
 /// The property `0x406130` asks a body for and `0x427610` reads as the body's mass for the character.
 pub const PROPERTY_CHARACTER_MASS: u32 = 0x2009;
 
