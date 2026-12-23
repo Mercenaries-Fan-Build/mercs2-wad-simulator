@@ -1743,10 +1743,12 @@ impl HavokWorld {
     /// `0x6B2140` on entity `e` ([`RigidBody::swap_motion`]), with this world as its fourth argument when
     /// `with_world`: then a motion that was saved or restored re-makes the child boxes, `0x8DD7D0` (`0x6B21FF`,
     /// `0x6B2536`): the array freed and, for a shape that is a collection, a new one with the invalid record
-    /// (`[+0x30]` = 1, `[+0x40]` = 0; `0x8DD82C`, `0x8DD887`). A convex shape or none gets neither. The port's
-    /// current time (`0x8D60F0`, simulation `+0x14`) is the world's current psi time, the value both hold between
-    /// steps in the capture; a change asked during a step is queued and runs at the finish's unlock, before the
-    /// time advances.
+    /// (`[+0x30]` = 1, `[+0x40]` = 0; `0x8DD82C`, `0x8DD887`). A convex shape or none gets neither.
+    ///
+    /// The current time (`0x8D60F0`, simulation `+0x14`) is the world's current psi time. The simulation writes
+    /// `+0x14` at the end of its step (`0x92B250`, called through vtable `+0x18` at `0x8F804E`), after the finish's
+    /// unlock runs the queue (`0x8F7F46`) and after psi advances (`0x8F7F4B`): a queued change reads the value of
+    /// the step before, which the port's psi time still holds at its unlock ([`Self::step_finish`]).
     fn swap_motion_of(&mut self, e: usize, new_type: u8, with_world: bool) -> MotionTypeChange {
         let HavokWorld { entities, narrowphase, world, .. } = self;
         let body = &mut entities.bodies[e];
@@ -1972,11 +1974,11 @@ impl HavokWorld {
         }
     }
 
-    /// `0x8F3A50(entities, n, world)` (body `0x4C0CA4`): each entity's expanded record, one that is invalid written
-    /// first (`0x8EF520`), in entity order; the broadphase's update; removeDuplicates `0x8CD850`; removePairs, then
-    /// addPairs. The broadphase job [`Self::broadphase_job`] does the same for an island. Neither has a shape test:
-    /// for a body without a shape the exe faults in `0x8EF520`; here it is passed over, having no record and no
-    /// broadphase node.
+    /// `0x8F3A50(entities, n, world)` (body `0x4C0CA4`): each entity's record, one that is invalid written first
+    /// (`0x8EF520`, `0x8F3C1B`–`0x8F3C31`), its 0x20 bytes at `+0x30` copied as they are, without the expansion the
+    /// broadphase job applies (`0x8F3C39`–`0x8F3C71`); the broadphase's update in entity order; removeDuplicates
+    /// `0x8CD850`; removePairs, then addPairs. It has no shape test: for a body without a shape the exe faults in
+    /// `0x8EF520`; here it is passed over, having no record and no broadphase node.
     fn recalc_aabbs(&mut self, entities: &[usize], l: &mut dyn EntityListener) {
         let mut objects: Vec<(BroadphaseHandle, Aabb32)> = Vec::with_capacity(entities.len());
         for &e in entities {
@@ -1988,7 +1990,7 @@ impl HavokWorld {
                 self.narrowphase.update_aabb(e, &motion);
             }
             let record = self.narrowphase.body(e).entity_aabb.unwrap_or_else(|| panic!("FUN_008EF520 wrote no record for entity {e}"));
-            objects.push((BroadphaseHandle::Entity(e), record.expanded()));
+            objects.push((BroadphaseHandle::Entity(e), record.unexpanded()));
         }
         let (mut new, mut del) = self.broadphase.update(&objects);
         remove_duplicates(&mut new, &mut del);
@@ -2608,7 +2610,22 @@ impl HavokWorld {
             self.request_deactivation(island);
         }
         let entities = self.islands[island].entities.clone();
-        self.recalc_aabbs(&entities, l);
+        let mut objects: Vec<(BroadphaseHandle, Aabb32)> = Vec::with_capacity(entities.len());
+        for &e in &entities {
+            if !self.has_shape(e) {
+                continue;
+            }
+            if self.narrowphase.body(e).entity_aabb.is_none_or(|r| r.needs_update()) {
+                let motion = self.entities.bodies[e].motion.clone();
+                self.narrowphase.update_aabb(e, &motion);
+            }
+            let record = self.narrowphase.body(e).entity_aabb.unwrap_or_else(|| panic!("FUN_008EF520 wrote no record for entity {e}"));
+            objects.push((BroadphaseHandle::Entity(e), record.expanded()));
+        }
+        let (mut new, mut del) = self.broadphase.update(&objects);
+        remove_duplicates(&mut new, &mut del);
+        self.remove_pairs(&del, l);
+        self.add_pairs(&new, l);
     }
 
     /// The narrowphase job `FUN_008FDA80` over `island`'s track in order (one job or several of
@@ -2933,8 +2950,15 @@ mod fn_vectors_settype_a {
                 w.entities.bodies[e].saved_quality = 3;
             }
             let was_fixed_island = w.island_of(e) == w.fixed_island;
+            let references = w.entities.bodies[e].references;
             let answer = w.set_motion_type(e, new, c.input_u32(2), mode == 0, &mut NoListener);
+            // The reference held over the change is returned, and `+0x8C` is left clear.
+            assert_eq!((w.entities.bodies[e].references, half(&c.outputs[2], 6)), (references, half(entity, 6)), "case {}: the references", c.index);
+            assert_eq!((w.operations_held, c.outputs[1][0x8C]), (false, 0), "case {}: +0x8C", c.index);
             let calls = v.calls(c.index as usize, 3).expect("calls decode");
+            if let Some(collapse) = calls.iter().find(|x| x.stub == "collapse") {
+                assert_eq!(collapse.args[0].word, word(&c.inputs[4], 0x190), "case {}: the collapse's time is world+0x190", c.index);
+            }
             let names: Vec<&str> = calls.iter().map(|x| x.stub.as_str()).collect();
             assert_eq!(answer == MotionTypeChange::Unchanged, names.is_empty(), "case {}: {old} to {new}", c.index);
             let crossed = (w.island_of(e) == w.fixed_island) != was_fixed_island;
@@ -3064,10 +3088,10 @@ mod fn_vectors_settype_a {
         assert_eq!(isl.flags25, out_isl[0x25], "case {}: the island's +0x25", c.index);
         assert_eq!(isl.dirty_index, half(out_isl, 0x22), "case {}: its dirty slot", c.index);
         assert_eq!(s.w.dirty.len(), word(out_w, 0x44) as usize, "case {}: the dirty count", c.index);
-        for k in 0..3 {
+        for (k, (&input, &handle)) in inputs.iter().zip(&s.handles).enumerate() {
             assert_eq!(isl.actions[k].is_none(), word(out_list_array, 4 * k) == 0, "case {}: list slot {k}", c.index);
-            let (before, after) = (&c.inputs[inputs[k]], &c.outputs[6 + k]);
-            let action = &s.w.actions[s.handles[k]];
+            let (before, after) = (&c.inputs[input], &c.outputs[6 + k]);
+            let action = &s.w.actions[handle];
             assert_eq!(action.island.is_none(), word(after, 0xC) == 0, "case {}: action {k}'s island", c.index);
             // An object whose +4 is 0 is not counted by the exe; every object of the port is.
             if half(before, 4) != 0 {
@@ -3188,8 +3212,8 @@ mod fn_vectors_settype_a {
                 assert_eq!(w.actions[actions[k]].island, Some(island_of(word_of_island)), "case {}: action {k}'s island", c.index);
                 assert!(w.islands[island_of(word_of_island)].actions.contains(&Some(actions[k])), "case {}", c.index);
             }
-            for k in 0..2 {
-                assert_eq!(w.actions[actions[k]].references, half(&c.outputs[k], 6), "case {}: action {k}'s references", c.index);
+            for (k, &action) in actions.iter().enumerate() {
+                assert_eq!(w.actions[action].references, half(&c.outputs[k], 6), "case {}: action {k}'s references", c.index);
             }
             let exe: Vec<Operation> = calls.iter().filter(|x| x.stub == "join").map(|x| Operation::MergeIslands { a: handle(x.args[1].word), b: handle(x.args[2].word) }).collect();
             assert_eq!(w.operations, exe, "case {}: the merges", c.index);
