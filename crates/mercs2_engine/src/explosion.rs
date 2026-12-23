@@ -215,8 +215,10 @@ pub fn box_distance_squared(point: [f32; 3], model: &[f32; 16], bx: &[f32; 6]) -
 /// handle (`+0x14`) and a flag byte (`+0x18`). The particle wind (`0x0048A490`) walks those with a strength above 0
 /// (`0x004B0D30`).
 pub trait WindSpheres {
-    /// `0x004B0C10` (eax = the entry, the stack = the table and the flag byte, 0 from a push): the sphere takes a free entry
-    /// and its handle comes back; -1 when there is none.
+    /// `0x004B0C10` (eax = the entry, the stack = the table and the flag byte, 0 from a push): the sphere takes the unflagged
+    /// entry of least strength, whatever its own strength is: the first at strength 0 (a free one), else it overwrites the
+    /// weakest (the later of two equals). Its handle, from the counter `[0x01175A60]` (modulo 10000), comes back; -1 when all
+    /// ten are flagged.
     fn add(&mut self, centre: [f32; 3], strength: f32, radius: f32) -> i32;
     /// `0x004B0CC0` (esi = handle, edx = the table): the entry that holds `handle` is freed (strength 0, handle -1, flag
     /// byte 0); none holding it, nothing happens.
