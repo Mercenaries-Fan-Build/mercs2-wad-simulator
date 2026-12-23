@@ -1015,8 +1015,9 @@ pub trait Reacts {
     fn known(&mut self, guid: u32) -> Option<Known>;
     /// `0x5679F0`: how he feels about what an entry stands for.
     fn feels(&mut self, of: &Known) -> f32;
-    /// `0x573940`: he minds what is at `at`.
-    fn suspect(&mut self, at: Vec3);
+    /// `0x573940(ecx = outer, eax = entry; at)`: he minds what is at `at`. `killer` is the guid of the entry it is handed
+    /// (`0x57776A..0x5777AB`, `eax`), which it writes to; `None` where nobody is blamed or he does not know who is.
+    fn suspect(&mut self, at: Vec3, killer: Option<u32>);
     /// `0x6CDB70`, `0x6AC740`: the man who fired has a human object, and his disguise is told that he did.
     fn shooter_shows(&mut self, owner: u32) -> bool;
     /// `0x537340(owner, 16)`: who rides what fired.
@@ -1115,7 +1116,7 @@ pub fn react(me: &mut Thinker, world: &mut dyn Reacts, k: &mut Known) {
             }
             if let Some(dead) = world.known(k.owner) {
                 let killer = if k.blamed != 0 { world.known(k.blamed) } else { None };
-                world.suspect(killer.map_or(dead.pos, |b| b.pos));
+                world.suspect(killer.map_or(dead.pos, |b| b.pos), killer.map(|_| k.blamed));
             }
             world.sides(k.blamed, k.owner, 1, 1.0);
             k.memory_left = k.unseen + 4.0;
