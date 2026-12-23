@@ -116,6 +116,7 @@ pub use mercs2_mesh as mesh;
 pub mod model;
 pub mod movie;
 pub mod movie_pass;
+pub mod object_anim;
 pub mod widget_pass;
 pub mod melee;
 pub mod onfoot;
