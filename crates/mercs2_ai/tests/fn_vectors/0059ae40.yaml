@@ -1,0 +1,69 @@
+# 0x59AE40: `Reactor::frame`. Stack: dt f32; plain `ret`. A client ([0xDFBD77]) calls 0x59B9F0 and returns; else 0x59B990, both
+# clocks advance by dt, the characters ([+0x20]) of the player pool 0xDF9BA8 are listed into [0xEDAC80/84] (the first two
+# not 0), 0x59BE00, the dodge timer [0xDF5B30] falls by dt and 0x59B580 runs when it is not above 0, 0x593F50(dt) for every
+# actor, then 0x596DC0 on the records 0xD17A48 and 0xD17A64 with their kinds, then a count of the actors by detail level
+# (+0x74) that only the profiler reads. All six callees are stubbed; QueryPerformanceCounter is the harness's model.
+function: 0x0059AE40
+name: fn_0059ae40
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+args:
+  - {name: dt, kind: f32, min: 0, max: 1, default: 0.033}
+  - {name: client, kind: global, address: 0x00DFBD77, size: 1, fields: [{name: v, offset: 0, kind: u8, edges: bounded, min: 0, max: 0, default: 0}]}
+  - {name: elapsed, kind: global, address: 0x01175E70, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 100, default: 10.0}]}
+  - {name: clock, kind: global, address: 0x01175E6C, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 100, default: 20.0}]}
+  - {name: timer, kind: global, address: 0x00DF5B30, size: 4, fields: [{name: v, offset: 0, kind: f32, min: -1, max: 1, default: 0.5}]}
+  - name: pool
+    kind: global
+    address: 0x00DF9BA8
+    size: 0x10
+    fields:
+      - {name: count, offset: 0, kind: int, edges: bounded, min: 0, max: 4, default: 3}
+      - {name: cap, offset: 8, kind: int, edges: none, min: 16, max: 16, default: 16}
+      - {name: stride, offset: 0xC, kind: u16, edges: none, min: 8, max: 8, default: 8}
+      - {name: shift, offset: 0xE, kind: u8, edges: none, min: 4, max: 4, default: 4}
+  - {name: pages, kind: global, address: 0x00DF9C00, size: 4, fields: [{name: v, offset: 0, kind: ptr, to: table}]}
+  - {name: table, kind: heap, size: 4, fields: [{name: e, offset: 0, kind: ptr, to: entries}]}
+  - name: entries
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: e0, offset: 0x0, kind: ptr, to: p0}
+      - {name: e1, offset: 0x8, kind: ptr, to: p1}
+      - {name: e2, offset: 0x10, kind: ptr, to: p2}
+      - {name: e3, offset: 0x18, kind: ptr, to: p3}
+  - {name: p0, kind: heap, size: 0x30, fields: [{name: c, offset: 0x20, kind: int, edges: bounded, min: 0, max: 0, default: 11}]}
+  - {name: p1, kind: heap, size: 0x30, fields: [{name: c, offset: 0x20, kind: int, edges: bounded, min: 0, max: 0, default: 12}]}
+  - {name: p2, kind: heap, size: 0x30, fields: [{name: c, offset: 0x20, kind: int, edges: bounded, min: 0, max: 0, default: 13}]}
+  - {name: p3, kind: heap, size: 0x30, fields: [{name: c, offset: 0x20, kind: int, edges: bounded, min: 0, max: 0, default: 14}]}
+  - name: count
+    kind: global
+    address: 0x01175E7C
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, edges: bounded, min: 0, max: 2, default: 2}]
+  - name: actors
+    kind: global
+    address: 0x00ED9C80
+    size: 8
+    fields: [{name: p0, offset: 0, kind: ptr, to: a0}, {name: p1, offset: 4, kind: ptr, to: a1}]
+  - {name: a0, kind: heap, size: 0x98, fields: [{name: lod, offset: 0x74, kind: int, edges: none, min: 0, max: 0, default: 0}]}
+  - {name: a1, kind: heap, size: 0x98, fields: [{name: lod, offset: 0x74, kind: int, edges: none, min: 3, max: 3, default: 3}]}
+stubs:
+  - {name: unsubscribe, at: 0x0059B9F0, convention: cdecl, args: [], returns: 0}
+  - {name: subscribe, at: 0x0059B990, convention: cdecl, args: [], returns: 0}
+  - {name: root, at: 0x0059BE00, convention: cdecl, args: [], returns: 0}
+  - {name: dodge, at: 0x0059B580, convention: cdecl, args: [], returns: 1}
+  - {name: actor, at: 0x00593F50, convention: stdcall, args: [{name: actor, reg: eax}, {name: dt}], returns: 0}
+  - {name: crowd, at: 0x00596DC0, convention: cdecl, args: [{name: record, reg: esi}, {name: kind}], returns: 0}
+capture: ["mem:0x01175E70:4", "mem:0x01175E6C:4", "mem:0x00DF5B30:4", "mem:0x00EDAC80:8", calls]
+cases:
+  - {}
+  - {client: {v: 1}}
+  - {pool: {count: 0}}
+  - {p0: {c: 0}}
+  - {p1: {c: 0}, pool: {count: 4}}
+  - {timer: {v: 0.033}}
+  - {timer: {v: "nan"}}
+  - {count: {v: 0}}
+generate: {seed: 12, count: 80, edges: true}
