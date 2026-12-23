@@ -1,0 +1,64 @@
+# 0x7159B0 (thiscall, ecx = the camera, stack arg dt, ret 4): the binoculars class's vtable +0x4C (vtable 0xBCE460).
+# Runs in the image: 0x7106B0 (the near rectangle, from the render slot's corners at [0xDFC2F8]+0xED4 / +0xEE0 / +0xEEC),
+#   0x710840 (the sweep, with the callees and the 0x4157C0 shim of 00710840.yaml) and 0x401740.
+# Reads: camera+0x20 (the followed guid), +0x24..+0x2C, +0x34..+0x40, +0x4D0, +0x4D4, +0x610, +0x648, +0x64C;
+#   [0xBBB99C] = 0.5, [0xB97744] = 4, [0xBEB6A8] = 0.4, [0xD2D840] = 0.6, [0xB977F8] = 1e-4, [0xBEAE2C] = the start fov,
+#   [0xB9854C] = 0.2, [0xB9B664] = 1 (image values); the transform pool's words at 0xDF9BB0..0xDF9C00 (given here: one
+#   object at F, position F+0x124) and [0xDFC2F8] (poked to 0x01175138, so the corners are the global at 0x0117600C).
+# Writes: camera+0x4D0, +0x4D4, +0x5E0, +0x5E8 (zoom above 1e-4), +0x5EC..+0x5FC (object found).
+# Stubs: the two lookups 0x648D80 (returns 0) and 0x6496B0 (returns 0), 0x714B80 (the water timers, its own vectors are
+#   0x714B80's; the call records dt), and 0x710840's.
+# Branches: no object (the found word B = 0; a null record pointer e) / object; zoom above 1e-4 or not; the near clamp's
+#   low arm (a hit under 0.222 m) and its keep arm (its high arm cannot be reached from 0x710840, which starts at 1:
+#   00715b58.yaml runs it).
+# Main thread (INFERRED, as 0x710490); x87: the sqrt of 0x401740 and the dt through `fld`.
+function: 0x007159b0
+name: fn_007159b0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+poke: [{address: 0x004157c0, bytes: "ff742410ff742410ff742410ff7424105051ba4000200dffd28d145d005117018b4c24088b420489410c8b42088941108b420c8941148a02c21000"}, {address: 0x00dfc2f8, bytes: "38511701"}]
+stubs:
+  - {name: ignore, convention: stdcall, args: [{name: cam, reg: eax}, {name: keys}], returns: 5, at: 0x007107d0}
+  - {name: mask, convention: thiscall, args: [{name: cam}, {name: out}], returns: 0}
+  - {name: cache, convention: stdcall, args: [{name: min, bytes: 12}, {name: max, bytes: 12}, {name: zero}], returns: 0, at: 0x00413030}
+  - {name: collector, convention: stdcall, args: [{name: count, reg: ecx}, {name: keys}], returns: 0, at: 0x00416c90}
+  - {name: ray, convention: stdcall, args: [{name: from, bytes: 12}, {name: to, bytes: 12}, {name: world}, {name: record}, {name: mask}, {name: aabb}], returns: 0}
+  - {name: find, convention: stdcall, args: [{name: guid}], returns: 0, at: 0x00648d80}
+  - {name: record, convention: thiscall, args: [{name: table}, {name: key}], returns: 0, at: 0x006496b0}
+  - {name: water, convention: thiscall, args: [{name: cam}, {name: dt}], returns: 0, at: 0x00714b80}
+args:
+  - {name: cam, kind: this, size: 0x650, fill: 0x00, fields: [{name: vt, offset: 0, kind: ptr, to: vtbl}, {name: guid, offset: 0x20, kind: int, min: 4660, max: 4660, edges: none}, {name: ex, offset: 0x24, kind: f32, min: -10, max: 10, edges: none}, {name: ey, offset: 0x28, kind: f32, min: -10, max: 10, edges: none}, {name: ez, offset: 0x2C, kind: f32, min: -10, max: 10, edges: none}, {name: qx, offset: 0x34, kind: f32, min: -1, max: 1, default: 0.0, edges: none}, {name: qy, offset: 0x38, kind: f32, min: -1, max: 1, default: 0.0, edges: none}, {name: qz, offset: 0x3C, kind: f32, min: -1, max: 1, default: 0.0, edges: none}, {name: qw, offset: 0x40, kind: f32, min: -1, max: 1, default: 1.0, edges: none}, {name: diagonal, offset: 0x4D0, kind: f32, min: 0, max: 1, default: 0.25, edges: none}, {name: height, offset: 0x4D4, kind: f32, min: 0, max: 1, default: 0.125, edges: none}, {name: near, offset: 0x5E0, kind: f32, min: 0.5, max: 0.5, default: 0.5, edges: none}, {name: fov, offset: 0x5E8, kind: f32, min: 3, max: 3, default: 3.0, edges: none}, {name: p0, offset: 0x5EC, kind: f32, min: 7, max: 7, default: 7.0, edges: none}, {name: p1, offset: 0x5F0, kind: f32, min: 7, max: 7, default: 7.0, edges: none}, {name: p2, offset: 0x5F4, kind: f32, min: 7, max: 7, default: 7.0, edges: none}, {name: p3, offset: 0x5F8, kind: f32, min: 7, max: 7, default: 7.0, edges: none}, {name: p4, offset: 0x5FC, kind: f32, min: 7, max: 7, default: 7.0, edges: none}, {name: zoom, offset: 0x610, kind: f32, min: 1, max: 7, default: 2.0}, {name: zmin, offset: 0x648, kind: f32, min: 0, max: 3, default: 1.0}, {name: zmax, offset: 0x64C, kind: f32, min: 3, max: 9, default: 7.0, edges: none}]}
+  - {name: dt, kind: f32, min: 0, max: 1}
+  - {name: vtbl, kind: heap, size: 0x44, fields: [{name: slot40, offset: 0x40, kind: stub, to: mask}]}
+  - {name: hits, kind: global, address: 0x01175100, size: 0x60, fields: [{name: h0, offset: 0, kind: u8, min: 0, max: 1, edges: none}, {name: x0, offset: 4, kind: f32, min: -10, max: 10, edges: none}, {name: y0, offset: 8, kind: f32, min: -10, max: 10, edges: none}, {name: z0, offset: 12, kind: f32, min: -10, max: 10, edges: none}, {name: h1, offset: 24, kind: u8, min: 0, max: 1, edges: none}, {name: x1, offset: 28, kind: f32, min: -10, max: 10, edges: none}, {name: y1, offset: 32, kind: f32, min: -10, max: 10, edges: none}, {name: z1, offset: 36, kind: f32, min: -10, max: 10, edges: none}, {name: h2, offset: 48, kind: u8, min: 0, max: 1, edges: none}, {name: x2, offset: 52, kind: f32, min: -10, max: 10, edges: none}, {name: y2, offset: 56, kind: f32, min: -10, max: 10, edges: none}, {name: z2, offset: 60, kind: f32, min: -10, max: 10, edges: none}, {name: h3, offset: 72, kind: u8, min: 0, max: 1, edges: none}, {name: x3, offset: 76, kind: f32, min: -10, max: 10, edges: none}, {name: y3, offset: 80, kind: f32, min: -10, max: 10, edges: none}, {name: z3, offset: 84, kind: f32, min: -10, max: 10, edges: none}]}
+  - {name: corners, kind: global, address: 0x0117600C, size: 36, fields: [{name: c0x, offset: 0, kind: f32, min: -1, max: 1, edges: none}, {name: c0y, offset: 4, kind: f32, min: -1, max: 1, edges: none}, {name: c0z, offset: 8, kind: f32, min: -1, max: 1, edges: none}, {name: c1x, offset: 12, kind: f32, min: -1, max: 1, edges: none}, {name: c1y, offset: 16, kind: f32, min: -1, max: 1, edges: none}, {name: c1z, offset: 20, kind: f32, min: -1, max: 1, edges: none}, {name: c2x, offset: 24, kind: f32, min: -1, max: 1, edges: none}, {name: c2y, offset: 28, kind: f32, min: -1, max: 1, edges: none}, {name: c2z, offset: 32, kind: f32, min: -1, max: 1, edges: none}]}
+  - {name: world, kind: global, address: 0x0117504c, size: 4, fields: [{name: w, offset: 0, kind: int, min: 7, max: 7, edges: none}]}
+  - {name: pool, kind: global, address: 0x00df9bb0, size: 0x54, fields: [{name: cap, offset: 0, kind: int, min: 1, max: 1, edges: none}, {name: stride, offset: 4, kind: u16, min: 4, max: 4, edges: none}, {name: rows, offset: 0x24, kind: ptr, to: b}, {name: ids, offset: 0x28, kind: ptr, to: c}, {name: index, offset: 0x44, kind: ptr, to: a}, {name: pages, offset: 0x50, kind: ptr, to: d}]}
+  - {name: a, kind: heap, size: 4, fields: [{name: slot, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: b, kind: heap, size: 4, fields: [{name: found, offset: 0, kind: int, min: 1, max: 1, default: 1, edges: none}]}
+  - {name: c, kind: heap, size: 4, fields: [{name: key, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: d, kind: heap, size: 8, fields: [{name: page, offset: 0, kind: ptr, to: e}]}
+  - {name: e, kind: heap, size: 4, fields: [{name: object, offset: 0, kind: ptr, to: f}]}
+  - {name: f, kind: heap, size: 0x130, fields: [{name: px, offset: 0x124, kind: f32, min: -100, max: 100}, {name: py, offset: 0x128, kind: f32, min: -100, max: 100}, {name: pz, offset: 0x12C, kind: f32, min: -100, max: 100}]}
+capture: ["out:cam", calls]
+cases:
+  # the object found, a clear metre
+  - {cam: {ex: 0.0, ey: 0.0, ez: 0.0}, f: {px: 0.0, py: 0.0, pz: 10.0}, hits: {h0: 0, h1: 0, h2: 0, h3: 0}, dt: 0.033}
+  # no object: the found word 0, then a null record
+  - {cam: {ex: 0.0, ey: 0.0, ez: 0.0}, b: {found: 0}, f: {pz: 10.0}, hits: {h0: 0, h1: 0, h2: 0, h3: 0}, dt: 0.033}
+  # (key 1 with a capacity of 1 and a shift of 0 takes page 1, which is 0: a null record)
+  - {cam: {ex: 0.0, ey: 0.0, ez: 0.0}, c: {key: 1}, f: {pz: 10.0}, hits: {h0: 0, h1: 0, h2: 0, h3: 0}, dt: 0.033}
+  # the near clamp: a hit 0.1 m ahead (the low arm), 0.5 m (kept)
+  - {cam: {ex: 0.0, ey: 0.0, ez: 0.0}, f: {pz: 10.0}, hits: {h0: 1, x0: 0.0, y0: 0.0, z0: 0.1, h1: 0, h2: 0, h3: 0}, dt: 0.033}
+  - {cam: {ex: 0.0, ey: 0.0, ez: 0.0}, f: {pz: 10.0}, hits: {h0: 0, h1: 1, x1: 0.0, y1: 0.0, z1: 0.5, h2: 0, h3: 0}, dt: 0.033}
+  - {cam: {ex: 0.0, ey: 0.0, ez: 0.0}, f: {pz: 10.0}, hits: {h0: 0, h1: 0, h2: 1, x2: 0.0, y2: 0.0, z2: -0.5, h3: 0}, dt: 0.033}
+  # the fov arm's edge, and a zoom range of no width
+  - {cam: {zoom: "0x38d1b717"}, f: {pz: 3.0}, hits: {h0: 0, h1: 0, h2: 0, h3: 0}}
+  - {cam: {zoom: "0x38d1b718"}, f: {pz: 3.0}, hits: {h0: 0, h1: 0, h2: 0, h3: 0}}
+  - {cam: {zoom: 4.0, zmin: 4.0, zmax: 4.0}, f: {pz: 3.0}, hits: {h0: 0, h1: 0, h2: 0, h3: 0}}
+  # a NaN eye, a signalling-NaN dt, near corners that grow the rectangle
+  - {cam: {ex: "0x7fc00001"}, f: {pz: 3.0}, hits: {h0: 0, h1: 0, h2: 0, h3: 0}}
+  - {cam: {ex: 0.0, ey: 0.0, ez: 0.0}, dt: "0x7fa00001", f: {pz: 3.0}, hits: {h0: 0, h1: 0, h2: 0, h3: 0}}
+  - {cam: {ex: 0.0, ey: 0.0, ez: 0.0}, corners: {c0x: -0.8, c0y: 0.4, c0z: 1.0, c1x: -0.8, c1y: -0.4, c1z: 1.0, c2x: 0.8, c2y: 0.4, c2z: 1.0}, f: {pz: 3.0}, hits: {h0: 0, h1: 0, h2: 0, h3: 0}, dt: 0.1}
+generate: {seed: 7159, count: 6, edges: true}
