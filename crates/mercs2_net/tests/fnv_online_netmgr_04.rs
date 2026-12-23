@@ -264,7 +264,7 @@ fn server_created_rows(text: &str, rows: usize, answers: &[(u32, u32)]) -> (u32,
             loads.push((vtable.wrapping_add(0x28), word(input(&v, c, "vtb"), 0x28)));
         }
         let mut host = Host { loads, answers: answers.to_vec(), ..Host::default() };
-        let exe = calls(&v, &c.outputs[6]);
+        let exe = calls(&v, &c.outputs[7]);
         s.server_created(&mut host, created);
         same_calls(c.index, &exe, &host.calls, &Bases { manager: 0, transport: pointer, inner: 0 }, &[]);
         assert_eq!([s.lobby.flag_15a, s.lobby.flag_15b], c.outputs[0][2..4], "case {}: +0x15A, +0x15B", c.index);
@@ -275,6 +275,7 @@ fn server_created_rows(text: &str, rows: usize, answers: &[(u32, u32)]) -> (u32,
         assert_eq!(apply(players, players_at, &host), c.outputs[3], "case {}: the players", c.index);
         assert_eq!(apply(input(&v, c, "box"), box_at, &host), c.outputs[4], "case {}: [0x117634C]", c.index);
         assert_eq!(apply(input(&v, c, "g_res"), 0x117_5FE4, &host), c.outputs[5], "case {}: [0x1175FE4]", c.index);
+        assert_eq!(apply(input(&v, c, "g_node"), 0x014D_8000, &host), c.outputs[6], "case {}: the event node", c.index);
         match (manager[3], created) {
             (1, _) => early += 1,
             (_, 0) => failed += 1,
@@ -288,9 +289,24 @@ fn server_created_rows(text: &str, rows: usize, answers: &[(u32, u32)]) -> (u32,
 #[test]
 fn fn_006cb3c0_server_created() {
     let text = include_str!("fn_vectors/006cb3c0.vec");
-    let (early, made, failed) = server_created_rows(text, 11, &[(0x84AC20, 0x014D_8000), (0x6CCB00, 1), (0x615680, 1)]);
+    let (early, made, failed) = server_created_rows(text, 14, &[(0x84AC20, 0x014D_8000), (0x6CCB00, 1), (0x615680, 1)]);
     assert!(early > 0 && made > 0 && failed > 0, "branches {early} {made} {failed}");
 }
+
+/// `0x6CB3C0` with no memory for the event node (`0x84AC20` answers 0).
+#[test]
+fn fn_006cb3c0_oom_server_created() {
+    let text = include_str!("fn_vectors/006cb3c0_oom.vec");
+    let (early, made, failed) = server_created_rows(text, 4, &[(0x60EB20, 1)]);
+    assert!(early > 0 && made > 0 && failed > 0, "branches {early} {made} {failed}");
+}
+
+// OPEN 0x006cb3c0 and 0x006c98b0: what the object's virtual `+0x28` writes into the buffer is not carried.
+// Every other test of this file stubs that virtual, so it writes nothing and both strings `0x4B8A90` gets are empty. The
+// object at `[[0x1176184]+0x24]` has the vtable `0xBD0950`, whose `+0x28` is `0x6D6B70`: it copies `[0x17C0BCC]` to the
+// buffer and `[0x1175AB8]` to buffer+0x20, and both methods hand buffer+0x20 to `0x4B8A90` as `eax` and as `edx`.
+// Failing case (fn_vectors/006cb3c0_name.vec and 006c98b0_name.vec): `[0x1175AB8]` = "vz"; the exe calls
+// `0x4B8A90("vz", "vz", 2)`, the port (`Session::server_created`, `Session::host_game`) calls it with ("", "", 2).
 
 /// `0x6CB3C0`: `0x6CCB00` answers 0, `0x60EB20` 1, the box 0.
 #[test]
@@ -449,7 +465,7 @@ fn fn_006c98b0_copy_block() {
                 (0x17C0BC8, 1),
                 (0x17C_0DE8, 0),
                 (0xDF_67F4, 0),
-                (0xDF_C365, u32::from(c.outputs[0][0xDA50])),
+                (0xDF_C365, value(&v, c, "g_c365")),
                 (0x117_6054, game),
                 (game + 0x28, word(rec, 0x28)),
                 (game + 0x2C, word(rec, 0x2C)),
