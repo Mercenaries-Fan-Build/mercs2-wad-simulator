@@ -5,6 +5,7 @@
 //! Offsets are the entity's; the readers are named at each field (`contact_solve.md` §1.5, §2, §3;
 //! the manager functions at `0x8D3DA0`–`0x8D4930` read in the asm).
 
+use super::activation::collapse_motion_state;
 use super::contact::{ContactPointAddedEvent, ContactPointConfirmedEvent, ContactPointRemovedEvent, ContactProcessEvent};
 use super::motion::{Motion, MOTION_FIXED, MOTION_KEYFRAMED};
 use super::world::SolverInfo;
@@ -150,6 +151,8 @@ pub enum MotionTypeChange {
     Changed,
     /// A dynamic body was asked for another dynamic type, which is not ported; only a restore of the saved motion happened.
     DynamicToDynamic,
+    /// The world was locked: the call is queued ([`super::HavokWorld::set_motion_type`]).
+    Queued,
 }
 
 /// One entry of a world object's property array (16 bytes: the key at `+0`, the value at `+8`; `+4` is not
@@ -339,22 +342,25 @@ impl RigidBody {
     }
 
     /// The motion swap `0x6B2140(type, new_dynamic, old_dynamic, world)` (its `ESI` is the body), without the bounding-volume
-    /// reset `0x8DD7D0` and the keyframed step `0x8978E0` of a body that has stepped, which the caller makes. With `si`
-    /// the world's solver info (`world + 0x2C5`..`0x2C7`), the new motion takes the world's select flags (`0x6AF2D0`, at
-    /// `0x6B2556`).
+    /// reset `0x8DD7D0` of a body in a world, which the caller makes ([`super::HavokWorld::set_motion_type`]). `world`
+    /// is the world the exe's fourth argument names: its solver info (`world + 0x2C5`..`0x2C7`), whose select flags the
+    /// new motion takes (`0x6AF2D0`, at `0x6B2556`), and its simulation's current time (`0x8D60F0`:
+    /// `[[world+8]+0x14]`).
     ///
     /// - A fixed or keyframed target (`0x6B2140` with `new_dynamic` 0): the new motion is the constructor of the type
     ///   (`0x8EF470`, `0x8F4740`) at the old motion's translation (`+0x110`) and rotation (`+0x150`), over the old
     ///   motion's state ([`Motion::copy_state_from`], `0x6B2590`) and counter (`+0x09`); a keyframed one also takes the two
     ///   velocities (`0x8DF680`). A body that was dynamic keeps its old motion as the saved motion and its quality type
     ///   as the saved one, and its quality type becomes `(type != 7) + 1`: 1 fixed, 2 keyframed; one that was
-    ///   fixed or keyframed keeps what it saved.
+    ///   fixed or keyframed keeps what it saved. A fixed motion whose copied state has stepped (`com1.w != 0`,
+    ///   `0x6B23C1`) is collapsed (`0x8978E0`) at the world's current time, or without a world at
+    ///   f32(f32(1.0 / com1.w) + com0.w) (`0x6B23E9`–`0x6B23FB`).
     /// - A dynamic target of a fixed or keyframed body: the saved motion is the motion again and the saved quality type
     ///   the quality type.
     /// - A dynamic target of a dynamic body, and a motion that is not the requested type after the restore, build the
     ///   new motion by the motion factory `0x8D4E90` from the old one's inertia: not ported, it prints one `[unported]`
     ///   line and leaves the motion.
-    pub(crate) fn swap_motion(&mut self, quality_type: &mut u16, new_type: u8, si: Option<&SolverInfo>) -> MotionTypeChange {
+    pub(crate) fn swap_motion(&mut self, quality_type: &mut u16, new_type: u8, world: Option<(&SolverInfo, f32)>) -> MotionTypeChange {
         let old_dynamic = is_dynamic_type(self.motion.motion_type);
         let mut change = MotionTypeChange::Changed;
         if !is_dynamic_type(new_type) {
@@ -369,7 +375,11 @@ impl RigidBody {
             new.deactivation_integrate_counter = temp.deactivation_integrate_counter;
             if new_type == MOTION_FIXED {
                 if temp.com1[3] != 0.0 {
-                    println!("[unported] 0x008978E0 the keyframed step of a body that has stepped: the fixed motion keeps the transform it was copied with");
+                    let time = match world {
+                        Some((_, now)) => now,
+                        None => 1.0 / temp.com1[3] + temp.com0[3],
+                    };
+                    collapse_motion_state(time, &mut new);
                 }
             } else {
                 new.linear_velocity = temp.linear_velocity;
@@ -395,7 +405,7 @@ impl RigidBody {
                 change = MotionTypeChange::DynamicToDynamic;
             }
         }
-        if let Some(si) = si {
+        if let Some((si, _)) = world {
             stamp_world_select_flags(&mut self.motion, si);
         }
         change
