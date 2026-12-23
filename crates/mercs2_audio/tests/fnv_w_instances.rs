@@ -39,9 +39,8 @@ fn req() -> VoiceRequest {
     VoiceRequest::default()
 }
 
-/// Two ticks take a new voice with no start delay through `Starting` and `CreatingWave`.
+/// A new voice with no start delay creates its wave in its first tick (`0x00836F52..0x00836FC4`).
 fn start_waves(pool: &mut VoicePool) {
-    pool.tick(0.01);
     pool.tick(0.01);
 }
 
