@@ -1,0 +1,103 @@
+# 0x6128C0: the corner brackets of one objective box. EAX = the box record (position +0, a counter +0xC, rotation
+# +0x10), EDX = the view index; stack: arm x, arm y, colour* and the six bounds by value; ret 0x24. Views object at
+# 0x01900000: view i at +i*0xE80, width/height +0x28/+0x2C, world-to-clip +0xB70. [[0x1175FB0]+0x60] is the draw
+# context. 0x57C3B0 (corner i) and the D3DX calls run; 0x6179A0 (the bar) is a stub: context, two corners in
+# pixels, seven constant words, and the colour EAX points at. Branches: context 0, behind the eye, depth past 1,
+# each side out of view, each of the four corners in or out, the bar width held at 2 and at 20, width or height
+# the shorter side.
+function: 0x006128c0
+convention: stdcall
+fpu_cw: 0x027F
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+imports: auto
+libraries: [d3dx9_36.dll]
+poke:
+  - {address: 0x00DFC2F8, bytes: "00009001"}
+  - {address: 0x01175FB0, bytes: "00009B01"}
+stubs:
+  - name: bar
+    at: 0x006179a0
+    convention: stdcall
+    args: [{name: context}, {name: x0}, {name: y0}, {name: x1}, {name: y1}, {name: w0}, {name: w1}, {name: w2}, {name: w3}, {name: w4}, {name: w5}, {name: w6}, {name: colour, reg: eax, bytes: 16}]
+    returns: 0
+args:
+  - name: box
+    kind: in
+    reg: eax
+    size: 32
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -30, max: 30}
+      - {name: y, offset: 4, kind: f32, min: -30, max: 30}
+      - {name: z, offset: 8, kind: f32, min: 2, max: 18}
+      - {name: qx, offset: 16, kind: f32, min: -1, max: 1}
+      - {name: qy, offset: 20, kind: f32, min: -1, max: 1}
+      - {name: qz, offset: 24, kind: f32, min: -1, max: 1}
+      - {name: qw, offset: 28, kind: f32, min: -1, max: 1}
+  - {name: view, kind: int, reg: edx, min: 0, max: 1, edges: none}
+  - {name: ax, kind: f32, min: 1, max: 12, edges: none}
+  - {name: ay, kind: f32, min: 1, max: 12, edges: none}
+  - {name: colour, kind: in, size: 16}
+  - {name: lx, kind: f32, min: -8, max: 0, edges: none}
+  - {name: ly, kind: f32, min: -8, max: 0, edges: none}
+  - {name: lz, kind: f32, min: -1, max: 0, edges: none}
+  - {name: hx, kind: f32, min: 0, max: 8, edges: none}
+  - {name: hy, kind: f32, min: 0, max: 8, edges: none}
+  - {name: hz, kind: f32, min: 0, max: 1, edges: none}
+  - {name: context, kind: global, address: 0x019B0060, size: 4, fields: [{name: ptr, offset: 0, kind: int, min: 0x019B1000, max: 0x019B1000, edges: none}]}
+  - name: v0
+    kind: global
+    address: 0x01900028
+    size: 8
+    fields:
+      - {name: w, offset: 0, kind: int, min: 320, max: 1920, edges: none}
+      - {name: h, offset: 4, kind: int, min: 240, max: 1080, edges: none}
+  - name: v1
+    kind: global
+    address: 0x01900EA8
+    size: 8
+    fields:
+      - {name: w, offset: 0, kind: int, min: 320, max: 1920, edges: none}
+      - {name: h, offset: 4, kind: int, min: 240, max: 1080, edges: none}
+  - name: m0
+    kind: global
+    address: 0x01900B70
+    size: 64
+    fields:
+      - {name: m00, offset: 0, kind: f32, min: 0.02, max: 0.08, edges: none}
+      - {name: m11, offset: 20, kind: f32, min: 0.02, max: 0.08, edges: none}
+      - {name: m22, offset: 40, kind: f32, min: 0.02, max: 0.05, edges: none}
+      - {name: m23, offset: 44, kind: f32, min: 0, max: 0.02, edges: none}
+      - {name: m30, offset: 48, kind: f32, min: -0.3, max: 0.3, edges: none}
+      - {name: m31, offset: 52, kind: f32, min: -0.3, max: 0.3, edges: none}
+      - {name: m32, offset: 56, kind: f32, min: 0, max: 0.2, edges: none}
+      - {name: m33, offset: 60, kind: f32, min: 1, max: 1, edges: none}
+  - name: m1
+    kind: global
+    address: 0x019019F0
+    size: 64
+    fields:
+      - {name: m00, offset: 0, kind: f32, min: 0.02, max: 0.08, edges: none}
+      - {name: m11, offset: 20, kind: f32, min: 0.02, max: 0.08, edges: none}
+      - {name: m22, offset: 40, kind: f32, min: 0.02, max: 0.05, edges: none}
+      - {name: m23, offset: 44, kind: f32, min: 0, max: 0.02, edges: none}
+      - {name: m30, offset: 48, kind: f32, min: -0.3, max: 0.3, edges: none}
+      - {name: m31, offset: 52, kind: f32, min: -0.3, max: 0.3, edges: none}
+      - {name: m32, offset: 56, kind: f32, min: 0, max: 0.2, edges: none}
+      - {name: m33, offset: 60, kind: f32, min: 1, max: 1, edges: none}
+capture: [calls]
+cases:
+  # The identity view: x, y in -1..1 is the screen; arms of 4.
+  - {box: {x: 0, y: 2, z: 10, qw: 1}, view: 0, ax: 4, ay: 4, lx: -5, ly: -5, lz: -1, hx: 5, hy: 5, hz: 1, context: {ptr: 0}, m0: {m00: 0.05, m11: 0.05, m22: 0.02, m33: 1}, v0: {w: 1280, h: 720}}
+  - {box: {x: 0, y: 2, z: 10, qw: 1}, view: 0, ax: 4, ay: 4, lx: -5, ly: -5, lz: -1, hx: 5, hy: 5, hz: 1, m0: {m00: 0.05, m11: 0.05, m22: 0.02, m23: 0, m30: 0, m31: 0, m32: 0, m33: 1}, v0: {w: 1280, h: 720}}
+  - {box: {x: 0, y: 2, z: 10, qw: 1}, view: 0, ax: 4, ay: 4, lx: -0.01, ly: -0.01, lz: -0.01, hx: 0.01, hy: 0.01, hz: 0.01, m0: {m00: 0.05, m11: 0.05, m22: 0.02, m23: 0, m30: 0, m31: 0, m32: 0, m33: 1}, v0: {w: 1280, h: 720}}
+  - {box: {x: 0, y: 2, z: -10, qw: 1}, view: 0, lx: -5, ly: -5, lz: -1, hx: 5, hy: 5, hz: 1, m0: {m00: 0.05, m11: 0.05, m22: 0.02, m23: 0, m32: 0, m33: 1}}
+  - {box: {x: 0, y: 2, z: 100, qw: 1}, view: 0, lx: -5, ly: -5, lz: -1, hx: 5, hy: 5, hz: 1, m0: {m00: 0.05, m11: 0.05, m22: 0.02, m23: 0, m32: 0, m33: 1}}
+  - {box: {x: 40, y: 2, z: 10, qw: 1}, view: 0, lx: -5, ly: -5, lz: -1, hx: 5, hy: 5, hz: 1, m0: {m00: 0.05, m11: 0.05, m22: 0.02, m23: 0, m30: 0, m31: 0, m32: 0, m33: 1}}
+  - {box: {x: -40, y: 2, z: 10, qw: 1}, view: 0, lx: -5, ly: -5, lz: -1, hx: 5, hy: 5, hz: 1, m0: {m00: 0.05, m11: 0.05, m22: 0.02, m23: 0, m30: 0, m31: 0, m32: 0, m33: 1}}
+  - {box: {x: 0, y: 40, z: 10, qw: 1}, view: 0, lx: -5, ly: -5, lz: -1, hx: 5, hy: 5, hz: 1, m0: {m00: 0.05, m11: 0.05, m22: 0.02, m23: 0, m30: 0, m31: 0, m32: 0, m33: 1}}
+  - {box: {x: 0, y: -40, z: 10, qw: 1}, view: 0, lx: -5, ly: -5, lz: -1, hx: 5, hy: 5, hz: 1, m0: {m00: 0.05, m11: 0.05, m22: 0.02, m23: 0, m30: 0, m31: 0, m32: 0, m33: 1}}
+  # A tall view: the lower left corner stops at 720 while the lower right does not.
+  - {box: {x: 0, y: -8, z: 10, qw: 1}, view: 0, ax: 4, ay: 4, lx: -5, ly: -5, lz: -1, hx: 5, hy: 5, hz: 1, m0: {m00: 0.05, m11: 0.05, m22: 0.02, m23: 0, m30: 0, m31: 0, m32: 0, m33: 1}, v0: {w: 1280, h: 1080}}
+  # Wider than tall and taller than wide, both past the 20 limit.
+  - {box: {x: 0, y: 0, z: 10, qw: 1}, view: 0, lx: -18, ly: -18, lz: -1, hx: 18, hy: 18, hz: 1, m0: {m00: 0.05, m11: 0.05, m22: 0.02, m23: 0, m30: 0, m31: 0, m32: 0, m33: 1}, v0: {w: 1920, h: 1080}}
+generate: {seed: 74, count: 90, edges: false}
