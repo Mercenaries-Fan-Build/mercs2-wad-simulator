@@ -1,0 +1,19 @@
+name: viewer list score of a point, the callee 0x424770 of 0x6C6640 (test input of send_priority's score)
+function: 0x00424770
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+libraries: [d3dx9_36.dll]
+# Two stack words: the viewer list and the point (vtable 0xBA8FE4, the position, the radius). The cases are those of
+#   006c6640_score.yaml, case for case.
+args:
+  - {name: viewers, kind: int, default: 0x014A3140, edges: none}
+  - {name: point, kind: ptr, to: body}
+  - {name: body, kind: heap, size: 20, fields: [{name: vt, offset: 0, kind: int, default: 0x00BA8FE4}, {name: x, offset: 4, kind: f32, default: 3.0}, {name: y, offset: 8, kind: f32, default: 2.0}, {name: z, offset: 12, kind: f32, default: 50.0}, {name: r, offset: 16, kind: f32, default: 1.0}]}
+  - {name: list, kind: global, address: 0x014A3140, size: 0x60, fields: [{name: n, offset: 0, kind: int, default: 1, edges: none}, {name: m00, offset: 0x10, kind: f32, default: 1.0}, {name: m11, offset: 0x24, kind: f32, default: 1.0}, {name: m22, offset: 0x38, kind: f32, default: 1.0}, {name: m33, offset: 0x4C, kind: f32, default: 1.0}, {name: scale, offset: 0x50, kind: f32, default: 1.0}, {name: near, offset: 0x54, kind: f32, default: 0.0}, {name: far, offset: 0x58, kind: f32, default: 100000.0}]}
+capture: [xmm0_lo32]
+cases:
+  - {}
+  - {body: {x: 0.5, y: 0.25, z: 10.0}}
+  - {body: {x: 40.0, y: -30.0, z: 200.0}, list: {scale: 2.0}}
+  - {body: {x: 1.0, y: 1.0, z: -500.0}}
