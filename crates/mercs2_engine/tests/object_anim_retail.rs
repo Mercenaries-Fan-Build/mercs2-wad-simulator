@@ -386,6 +386,26 @@ fn a_held_clip_leaves_the_cars_wheels_to_the_wheel_pose() {
         scene.frame();
         assert_eq!(scene.nodes(), driven.nodes, "{name}: released, the wheels as they were");
     }
+
+    // A car with no bone controllers is posed by the animation pass's other car query, which writes the palette only.
+    scene.ecs.borrow_mut().remove_one::<mercs2_engine::prop_runtime::PropRuntime>(scene.entity).expect("the LAV3's bone controllers");
+    let name = LAV3_CLIPS[0];
+    let (_, clip) = load_clip(&mut w, pandemic_hash_m2(name)).unwrap_or_else(|e| panic!("{e}"));
+    scene.lua(&format!(r#"assert(Object.PlayAnimation(uVeh, "{name}", false, "hijack", 0.2, true))"#));
+    let mut moved = 0.0f32;
+    for _ in 0..(clip.duration / DT) as usize + 8 {
+        scene.frame();
+        let palette = scene.ecs.borrow().get::<&SkinPalette>(scene.entity).expect("posed").mats.clone();
+        assert_eq!(palette.len(), driven.palette.len());
+        for (b, (got, want)) in palette.iter().zip(&driven.palette).enumerate() {
+            if wheel_nodes.contains(&b) {
+                assert!(apart(got, want) < 1e-3, "no controllers: bone {b} is {got:?}, the wheel pose has {want:?}");
+            } else {
+                moved = moved.max(apart(got, want));
+            }
+        }
+    }
+    assert!(moved > 0.05, "no controllers: and the clip poses the rest: {moved}");
 }
 
 /// `wifbriefingdata.lua`'s one actor that is not a human, the hero's chair: it is awake as `Pg.Spawn` returns, so
