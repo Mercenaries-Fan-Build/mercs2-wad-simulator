@@ -1,0 +1,81 @@
+# 0x612560: the box of one objective-marker record; stack: overlay, record*; ret 8. 0x6126A0 runs on the overlay.
+# Record: flags +0, height +8, size +0xC, params +0x14, word +0x28, shift +0x30, position +0x3C, offset +0x48,
+# anchor +0x60, object +0x20. The object's query is three stubs: 0x649440 (hash 0xE6124E8D), 0x432740, 0x4315F0
+# (writes six floats in the exe; the stub writes none, so the bounds are not compared). 00612560q.yaml: 0x649440
+# answers none. GetTransform runs (0x6496B0 a stub answering slot 0; index 0x100: none). Branches: transform or
+# not, height negative (taken as 0) or NaN, the source word above or below the slot's.
+function: 0x00612560
+convention: stdcall
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00DF9CD8, bytes: "00009801"}
+  - {address: 0x00DF9D00, bytes: "00019801"}
+  - {address: 0x00DF9CB0, bytes: "00010000"}
+  - {address: 0x00DF9CB4, bytes: "20000800"}
+  - {address: 0x01980100, bytes: "0002980100000000"}
+  - {address: 0x017C02E0, bytes: "00000000"}
+stubs:
+  - {name: find, at: 0x006496b0, convention: thiscall, args: [{name: table}, {name: key}], returns: 0}
+  - {name: fallback, at: 0x005857e0, convention: cdecl, args: [{name: table, reg: ecx}, {name: key, reg: eax}], returns: 0}
+  - {name: has, at: 0x00649440, convention: thiscall, args: [{name: hash}, {name: guid}], returns: 1}
+  - {name: object, at: 0x00432740, convention: cdecl, args: [{name: guid, reg: edi}], returns: 1}
+  - {name: bounds, at: 0x004315f0, convention: cdecl, args: [{name: out, reg: eax}], returns: 0}
+args:
+  - {name: self, kind: int, min: 0x01900000, max: 0x01900000, edges: bounded}
+  - name: record
+    kind: in
+    size: 108
+    fields:
+      - {name: flags, offset: 0, kind: u8, min: 0, max: 255}
+      - {name: height, offset: 8, kind: f32, min: -5, max: 5}
+      - {name: size, offset: 12, kind: f32, min: 0, max: 5}
+      - {name: p0, offset: 20, kind: f32, min: 0, max: 5}
+      - {name: p1, offset: 24, kind: f32, min: 0, max: 5}
+      - {name: p2, offset: 28, kind: f32, min: 0, max: 5}
+      - {name: guid, offset: 32, kind: int, min: 1, max: 9}
+      - {name: word, offset: 40, kind: int, min: 0, max: 9}
+      - {name: sx, offset: 48, kind: f32, min: -5, max: 5}
+      - {name: sy, offset: 52, kind: f32, min: -5, max: 5}
+      - {name: sz, offset: 56, kind: f32, min: -5, max: 5}
+      - {name: px, offset: 60, kind: f32, min: -90, max: 90}
+      - {name: py, offset: 64, kind: f32, min: -90, max: 90}
+      - {name: pz, offset: 68, kind: f32, min: -90, max: 90}
+      - {name: ox, offset: 72, kind: f32, min: -5, max: 5}
+      - {name: oy, offset: 76, kind: f32, min: -5, max: 5}
+      - {name: oz, offset: 80, kind: f32, min: -5, max: 5}
+      - {name: ax, offset: 96, kind: f32, min: -5, max: 5}
+      - {name: ay, offset: 100, kind: f32, min: -5, max: 5}
+      - {name: az, offset: 104, kind: f32, min: -5, max: 5}
+  - {name: index, kind: global, address: 0x01980000, size: 4, fields: [{name: i, offset: 0, kind: int, min: 0, max: 0, edges: none}]}
+  - name: xf
+    kind: global
+    address: 0x01980200
+    size: 32
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -90, max: 90}
+      - {name: y, offset: 4, kind: f32, min: -90, max: 90}
+      - {name: z, offset: 8, kind: f32, min: -90, max: 90}
+      - {name: stamp, offset: 12, kind: int, min: 0, max: 20}
+      - {name: qx, offset: 16, kind: f32, min: -1, max: 1}
+      - {name: qy, offset: 20, kind: f32, min: -1, max: 1}
+      - {name: qz, offset: 24, kind: f32, min: -1, max: 1}
+      - {name: qw, offset: 28, kind: f32, min: -1, max: 1}
+  - {name: buffer, kind: global, address: 0x01900004, size: 1, fields: [{name: b, offset: 0, kind: u8, min: 0, max: 1}]}
+  - {name: counts, kind: global, address: 0x01900010, size: 8, fields: [{name: c0, offset: 0, kind: int, min: 0, max: 0, edges: none}, {name: c1, offset: 4, kind: int, min: 0, max: 0, edges: none}]}
+  - name: slots
+    kind: global
+    address: 0x01903020
+    size: 208
+    fields:
+      - {name: age0, offset: 0x0C, kind: int, min: 0, max: 30}
+      - {name: age1, offset: 0x74, kind: int, min: 0, max: 30}
+      - {name: f0, offset: 0x64, kind: u8, min: 0, max: 255}
+      - {name: f1, offset: 0xCC, kind: u8, min: 0, max: 255}
+capture: ["mem:0x01903020:208", "mem:0x01900010:8", calls]
+cases:
+  - {self: 0x01900000, record: {flags: 0x44, height: -3, guid: 3}, xf: {stamp: 0}}
+  - {self: 0x01900000, record: {height: "nan", guid: 3}, xf: {stamp: 0}}
+  - {self: 0x01900000, record: {height: "-0", guid: 3}, xf: {stamp: 5}, slots: {age0: 100}}
+  - {self: 0x01900000, record: {guid: 3}, index: {i: 0x100}}
+  - {self: 0x01900000, record: {guid: 3}, xf: {stamp: 0xFFFFFFFF}}
+generate: {seed: 69, count: 60, edges: false}
