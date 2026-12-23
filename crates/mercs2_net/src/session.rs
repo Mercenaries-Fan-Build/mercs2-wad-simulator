@@ -82,6 +82,13 @@ pub struct Lobby {
     pub field_1bd: u8,
     /// `+0xF18A`: a byte the reset sets to 1 (`0x6C8B42`), and `0x6CC520` sets to 1.
     pub field_f18a: u8,
+    /// `+0xD9C8`: the `0x98` bytes the reset zeroes: at `+0x40` the name `0x6CAB90` copies, at `+0x80..+0x98` six dwords it
+    /// and the hosting dialog fill.
+    pub block_d9c8: [u8; 0x98],
+    /// `+0xF139`: a byte the reset zeroes; `0x6CAC70` zeroes it too.
+    pub field_f139: u8,
+    /// `+0xF149`: the `0x40` bytes the reset zeroes, the source of the name `0x6CAB90` copies.
+    pub name_f149: [u8; 0x40],
     /// `+0xDA64`: a byte, 1 after `0x6CBAA0`.
     pub field_da64: u8,
     /// `+0xDA65`: `0x1680` bytes the reset and `0x6CA3F0`..`0x6CA640` zero.
@@ -109,6 +116,9 @@ impl Lobby {
             field_1bc: 0,
             field_1bd: 0,
             field_f18a: 1,
+            block_d9c8: [0; 0x98],
+            field_f139: 0,
+            name_f149: [0; 0x40],
             field_da64: 0,
             block_da65: vec![0; 0x1680],
             field_f125: 0,
@@ -124,6 +134,8 @@ pub struct TransportFields {
     pub phase: u32,
     /// `[transport+0x3C]+8`: a byte.
     pub inner_ready: u8,
+    /// transport `+0x7448`: a byte `0x6CAB90` tests.
+    pub field_7448: u8,
 }
 
 /// The size of one record of the manager's array at `+0x1C8`, the stride of `0x6C95E0` (`add esi,0xD8`).
@@ -321,6 +333,14 @@ pub trait NetHost {
     fn load(&mut self, addr: u32, size: u8) -> u32;
     /// Store a dword at `addr`.
     fn store(&mut self, addr: u32, value: u32);
+    /// Store a byte at `addr`. As written here it rewrites the dword holding it through [`load`](Self::load) and
+    /// [`store`](Self::store).
+    fn store_byte(&mut self, addr: u32, value: u8) {
+        let base = addr & !3;
+        let mut word = self.load(base, 4).to_le_bytes();
+        word[(addr & 3) as usize] = value;
+        self.store(base, u32::from_le_bytes(word));
+    }
     /// Call the exe's function at `target` with `args`; the answer is `eax`. The order of `args` is fixed per target, not by
     /// one rule: stack words come in argument order (the last pushed first), and a register argument stands before them
     /// (`eax`/`ecx`: `0x844B60`, `0x846760`, `0x847550`) or after them (`esi`/`edi`: `0x61C550`, `0x74BA90`; `edi`:
