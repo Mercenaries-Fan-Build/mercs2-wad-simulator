@@ -5,8 +5,9 @@ pops: 4
 fpu_cw: 0x027F
 # Entry: [esp+4] = a list object (0x01300200, vtable 0x01302000); ret 4. ecx is not read. Sets [0x117645B] = 1.
 # Calls: list.+4() -> the count, tested signed (`JLE`, 0x848D6A); here 2. Then 0x96DAD0 (stubbed: the login service 0x01300100, vtable
-#   0x01301000), list.+8(0), service.+0x4C(its answer), 0x61C550(edi = 0xBE31A4, one zero word, 0, 0). Slot argument counts are the
-#   frame's (unchecked): the function ends `add esp, 0x3C`, so a wrong one ends badstack.
+#   0x01301000), list.+8(0), service.+0x4C(its answer), 0x61C550(edi = 0xBE31A4, one zero word, 0, 0). The frame fixes only the sum
+#   of what list.+8 and service.+0x4C pop. The service (vtable 0xB61D08, written at 0x98D115) has 0x98A040 (`ret 4`) at +0x4C and
+#   0x98A060 (`ret 4`) at +0x48, so list.+8 takes one word.
 stubs:
   - {name: count, convention: thiscall, args: [{name: this}], returns: 2, at: 0x0D210010}
   - {name: entry, convention: thiscall, args: [{name: this}, {name: index}], returns: 0x5555, at: 0x0D210020}
