@@ -20,11 +20,13 @@ args:
       {name: p6, offset: 24, kind: int, min: 0, max: 2, edges: bounded, default: 1},
       {name: p7, offset: 28, kind: int, min: 0, max: 2, edges: bounded, default: 1}]}
   - {name: masks, kind: global, address: 0x01276258, size: 8}
-capture: [this, "mem:0x012761b4:1", "mem:0x012761b0:4", "mem:0x012761b8:32", "mem:0x01276258:8"]
+  - {name: records, kind: global, address: 0x012761d8, size: 128}
+capture: [this, "mem:0x012761b4:1", "mem:0x012761b0:4", "mem:0x012761b8:32", "mem:0x01276258:8", "mem:0x012761d8:128"]
 cases:
   - {obj: {h: 0}, clients: "ff"}
   - {obj: {h: -1}, clients: "ff", pending: {p0: 0}, masks: "0101010101010101"}
   - {obj: {h: -1}, clients: "ff", pending: {p0: 2}, masks: "0301030000000000"}
   - {obj: {h: -3}, clients: "07", pending: {p2: 1}, count: {n: 5}, masks: "0402040504000000"}
   - {obj: {h: -8}, clients: "ff", pending: {p7: 2}, count: {n: 8}, masks: "8180808081808080"}
+  - {obj: {h: -1}, clients: "ff", pending: {p0: 1}, count: {n: 8}, masks: "0101030301030103", records: "1111111111111111111111111111111122222222222222222222222222222222333333333333333333333333333333334444444444444444444444444444444455555555555555555555555555555555666666666666666666666666666666667777777777777777777777777777777788888888888888888888888888888888"}
 generate: {seed: 17, count: 100, edges: true}
