@@ -1,0 +1,10 @@
+# 0x4EFA60 Playing::construct (post.rs): constructor of a 0x24-byte record of a line being said. ecx = the record. Reads
+# nothing; writes +0, +4 (0.0), +0x10, +0x18, +0x1C, +0x20; returns ecx. One straight path, every row reaches it.
+name: fn_004efa60
+function: 0x004efa60
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: self, kind: this, size: 0x24}
+capture: [this]
+generate: {seed: 41, count: 24, edges: true}
