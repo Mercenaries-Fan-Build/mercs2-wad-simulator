@@ -2108,6 +2108,215 @@ pub fn pool_17bdc18_deactivate<H: ListenerPools + ?Sized>(host: &mut H, key: u32
     Ok(())
 }
 
+/// The component containers the activation listeners' asset steps read, by the address the exe loads or pushes.
+pub mod begin_pool {
+    /// SpawnOnDeath (listener row 1: `0x66AF60`, `0x66B1B0`).
+    pub const SPAWN_ON_DEATH: u32 = 0x00DF_7888;
+    /// ScrubObject (`0x66C7F0`).
+    pub const SCRUB_OBJECT: u32 = 0x017B_EA28;
+    /// TerrainObject (`0x66D250`).
+    pub const TERRAIN_OBJECT: u32 = 0x017B_EA78;
+    /// LowResTerrainObject (`0x66D5B0`).
+    pub const LOW_RES_TERRAIN_OBJECT: u32 = 0x017B_EB68;
+    /// ObjectScript (`0x66C1F0`).
+    pub const OBJECT_SCRIPT: u32 = 0x017B_DD58;
+    /// EntranceParameters (`0x66A720`).
+    pub const ENTRANCE_PARAMETERS: u32 = 0x017B_D858;
+    /// WeaponThrown (`0x666E30`, `0x667000`).
+    pub const WEAPON_THROWN: u32 = 0x017B_C9A8;
+    /// WeaponProjectileBase (`0x6660E0`).
+    pub const WEAPON_PROJECTILE_BASE: u32 = 0x017B_C778;
+    /// RtDebris (`0x66F180`).
+    pub const RT_DEBRIS: u32 = 0x017B_F978;
+    /// The first of the two containers `0x667000` removes the weapon's row from.
+    pub const POOL_17BEC08: u32 = 0x017B_EC08;
+    /// The second.
+    pub const POOL_17BF158: u32 = 0x017B_F158;
+}
+
+/// The callees of the activation listeners' asset steps ([`spawn_on_death_begin`] .. [`weapon_thrown_deactivate`]). Each
+/// method is one exe callee. `request` is `0x873F20`, which [`crate::registry::AssetRegistry::request`] ports: its `true`
+/// is a record the step does not latch on, its `false` the record state 3.
+pub trait ListenerAssets: ListenerPools {
+    /// `0x5857E0` on `pool` for `key`: the row's word at byte `at`, `None` for no row.
+    fn row_field(&self, pool: u32, key: u32, at: u32) -> Result<Option<u32>, String>;
+    /// The word at byte `at` of every row of `key` in `pool`, in the order of the walk `0x6499F0` / `0x649A80`.
+    fn row_fields(&self, pool: u32, key: u32, at: u32) -> Result<Vec<u32>, String>;
+    /// The hash probe of the ModelName container `0xDF6C08` alone: `key`'s own row's name.
+    fn own_model_name(&self, key: u32) -> Result<Option<u32>, String>;
+    /// `0x6496B0` on ModelName: `key`'s own row's name, else its parents'.
+    fn model_name(&self, key: u32) -> Result<Option<u32>, String>;
+    /// `0x6654B0`: the parent of `key`, 0 for none.
+    fn parent(&self, key: u32) -> Result<u32, String>;
+    /// `[0xDF6C84]`: the name of ModelName's default record.
+    fn default_model_name(&self) -> Result<u32, String>;
+    /// `0x873F20`: one more request of the asset at `priority`; the record's `+0x14` word, `None` for no record.
+    fn request(&mut self, name: u32, type_hash: u32, priority: u32) -> Result<Option<u16>, String>;
+    /// Whether the asset manager holds a record of the asset (`0x874150`), asked before a release.
+    fn has_record(&self, name: u32, type_hash: u32) -> Result<bool, String>;
+    /// `0x873F80`: one request of the asset at `priority` fewer.
+    fn release(&mut self, name: u32, type_hash: u32, priority: u32) -> Result<(), String>;
+    /// Write `key`'s ModelName row (`0x649180` on `0xDF6C08`).
+    fn set_model_name(&mut self, key: u32, name: u32) -> Result<(), String>;
+    /// `0x516390`: the root of `key`'s link tree.
+    fn link_root(&self, key: u32) -> Result<u32, String>;
+}
+
+/// The asset manager's priority every activation listener passes (`PUSH 3`).
+const LISTENER_PRIORITY: u32 = 3;
+
+/// The record state (`+0x14`) of an asset that cannot be had.
+const RECORD_FAILED: u16 = 3;
+
+/// The request every begin step makes: with no record, or a failed one, the latch `0xED3B18` takes the root of `key`'s link
+/// tree, which cancels that entity's activation.
+fn request_or_latch<H: ListenerAssets + ?Sized>(host: &mut H, key: u32, name: u32, type_hash: u32, latch: &mut Option<u32>) -> Result<(), String> {
+    if matches!(host.request(name, type_hash, LISTENER_PRIORITY)?, None | Some(RECORD_FAILED)) {
+        *latch = Some(host.link_root(key)?);
+    }
+    Ok(())
+}
+
+/// The model of a spawn's template as `0x66AF60` reads it inline: its own ModelName row; else, for a template whose top
+/// bit is clear and that has a parent, the parent chain's; else the default record's.
+fn spawn_model<H: ListenerAssets + ?Sized>(host: &H, template: u32) -> Result<u32, String> {
+    if let Some(name) = host.own_model_name(template)? {
+        return Ok(name);
+    }
+    if (template as i32) >= 0 {
+        let parent = host.parent(template)?;
+        if parent != 0 {
+            if let Some(name) = host.model_name(parent)? {
+                return Ok(name);
+            }
+        }
+    }
+    host.default_model_name()
+}
+
+/// `0x66AF60`, begin slot of listener row 1 (vtable `0xBCCA84`, SpawnOnDeath): the model of every template the key's rows
+/// spawn (`+4`) is requested.
+pub fn spawn_on_death_begin<H: ListenerAssets + ?Sized>(host: &mut H, key: u32, latch: &mut Option<u32>) -> Result<(), String> {
+    for template in host.row_fields(begin_pool::SPAWN_ON_DEATH, key, 4)? {
+        let name = spawn_model(host, template)?;
+        if name != 0 {
+            request_or_latch(host, key, name, mercs2_formats::types::TYPE_HASH_MODEL, latch)?;
+        }
+    }
+    Ok(())
+}
+
+/// `0x66B1B0`, deactivate slot of listener row 1: those models that have a record are released.
+pub fn spawn_on_death_deactivate<H: ListenerAssets + ?Sized>(host: &mut H, key: u32) -> Result<(), String> {
+    for template in host.row_fields(begin_pool::SPAWN_ON_DEATH, key, 4)? {
+        let name = spawn_model(host, template)?;
+        if name != 0 && host.has_record(name, mercs2_formats::types::TYPE_HASH_MODEL)? {
+            host.release(name, mercs2_formats::types::TYPE_HASH_MODEL, LISTENER_PRIORITY)?;
+        }
+    }
+    Ok(())
+}
+
+/// `0x66C7F0`, begin slot of listener row 8 (ScrubObject): the row's `+0` scrub, with no zero test.
+pub fn scrub_begin<H: ListenerAssets + ?Sized>(host: &mut H, key: u32, latch: &mut Option<u32>) -> Result<(), String> {
+    match host.row_field(begin_pool::SCRUB_OBJECT, key, 0)? {
+        Some(name) => request_or_latch(host, key, name, mercs2_formats::scrub::TYPE_HASH, latch),
+        None => Ok(()),
+    }
+}
+
+/// `0x66D250`, begin slot of listener row 59 (TerrainObject): for a key with bit 30 clear, the row's `+0` terrainmesh.
+pub fn terrain_begin<H: ListenerAssets + ?Sized>(host: &mut H, key: u32, latch: &mut Option<u32>) -> Result<(), String> {
+    if key & 0x4000_0000 != 0 {
+        return Ok(());
+    }
+    match host.row_field(begin_pool::TERRAIN_OBJECT, key, 0)? {
+        Some(name) => request_or_latch(host, key, name, mercs2_formats::types::TYPE_HASH_TERRAIN_MESH, latch),
+        None => Ok(()),
+    }
+}
+
+/// `0x66D5B0`, begin slot of listener row 60 (LowResTerrainObject): the row's `+0` lowresterrain.
+pub fn low_res_terrain_begin<H: ListenerAssets + ?Sized>(host: &mut H, key: u32, latch: &mut Option<u32>) -> Result<(), String> {
+    match host.row_field(begin_pool::LOW_RES_TERRAIN_OBJECT, key, 0)? {
+        Some(name) => request_or_latch(host, key, name, mercs2_formats::types::TYPE_HASH_LOWRES_TERRAIN, latch),
+        None => Ok(()),
+    }
+}
+
+/// `0x66C1F0`, begin slot of listener row 89 (ObjectScript): the row's `+0` script, when not 0.
+pub fn object_script_asset_begin<H: ListenerAssets + ?Sized>(host: &mut H, key: u32, latch: &mut Option<u32>) -> Result<(), String> {
+    match host.row_field(begin_pool::OBJECT_SCRIPT, key, 0)? {
+        Some(name) if name != 0 => request_or_latch(host, key, name, mercs2_formats::types::TYPE_HASH_SCRIPT, latch),
+        _ => Ok(()),
+    }
+}
+
+/// `0x66A720`, begin slot of listener row 36 (EntranceParameters): the row's `+0x14` script, when not 0.
+pub fn entrance_parameters_begin<H: ListenerAssets + ?Sized>(host: &mut H, key: u32, latch: &mut Option<u32>) -> Result<(), String> {
+    match host.row_field(begin_pool::ENTRANCE_PARAMETERS, key, 0x14)? {
+        Some(name) if name != 0 => request_or_latch(host, key, name, mercs2_formats::types::TYPE_HASH_SCRIPT, latch),
+        _ => Ok(()),
+    }
+}
+
+/// The model a weapon row's word names: its ModelName (`0x6496B0`), else the default record's.
+fn weapon_model<H: ListenerAssets + ?Sized>(host: &H, pool: u32, key: u32, at: u32) -> Result<u32, String> {
+    let Some(template) = host.row_field(pool, key, at)? else {
+        return Err(format!("0x{key:08X}: the listener reads its row of 0x{pool:08X} untested, and there is none"));
+    };
+    match host.model_name(template)? {
+        Some(name) => Ok(name),
+        None => host.default_model_name(),
+    }
+}
+
+/// `0x666E30`, begin slot of listener row 25 (vtable `0xBCC48C`, WeaponThrown): the model of what the weapon throws (row
+/// `+0`).
+pub fn weapon_thrown_begin<H: ListenerAssets + ?Sized>(host: &mut H, key: u32, latch: &mut Option<u32>) -> Result<(), String> {
+    let name = weapon_model(host, begin_pool::WEAPON_THROWN, key, 0)?;
+    if name != 0 {
+        request_or_latch(host, key, name, mercs2_formats::types::TYPE_HASH_MODEL, latch)?;
+    }
+    Ok(())
+}
+
+/// `0x667000`, deactivate slot of listener row 25: that model is released when it has a record, and the key's rows of
+/// `0x17BEC08` and `0x17BF158` go.
+pub fn weapon_thrown_deactivate<H: ListenerAssets + ?Sized>(host: &mut H, key: u32) -> Result<(), String> {
+    let name = weapon_model(host, begin_pool::WEAPON_THROWN, key, 0)?;
+    if name != 0 && host.has_record(name, mercs2_formats::types::TYPE_HASH_MODEL)? {
+        host.release(name, mercs2_formats::types::TYPE_HASH_MODEL, LISTENER_PRIORITY)?;
+    }
+    host.remove_row(begin_pool::POOL_17BEC08, key)?;
+    host.remove_row(begin_pool::POOL_17BF158, key)
+}
+
+/// `0x6660E0`, begin slot of listener row 24 (WeaponProjectileBase): the model of the row's `+8` template; then, for a row
+/// whose `+4` is 3, the model `0x2EB74539`.
+pub fn weapon_projectile_base_begin<H: ListenerAssets + ?Sized>(host: &mut H, key: u32, latch: &mut Option<u32>) -> Result<(), String> {
+    let name = weapon_model(host, begin_pool::WEAPON_PROJECTILE_BASE, key, 8)?;
+    if name != 0 {
+        request_or_latch(host, key, name, mercs2_formats::types::TYPE_HASH_MODEL, latch)?;
+    }
+    if host.row_field(begin_pool::WEAPON_PROJECTILE_BASE, key, 4)? == Some(3) {
+        request_or_latch(host, key, 0x2EB7_4539, mercs2_formats::types::TYPE_HASH_MODEL, latch)?;
+    }
+    Ok(())
+}
+
+/// `0x66F180`, begin slot of listener row 0 (vtable `0xBCD1D4`, RtDebris): a row with a model (`+0x10`) requests it and
+/// writes it as the key's ModelName, which the ModelName listener (row 4) then reads.
+pub fn debris_begin<H: ListenerAssets + ?Sized>(host: &mut H, key: u32, latch: &mut Option<u32>) -> Result<(), String> {
+    match host.row_field(begin_pool::RT_DEBRIS, key, 0x10)? {
+        Some(name) if name != 0 => {
+            request_or_latch(host, key, name, mercs2_formats::types::TYPE_HASH_MODEL, latch)?;
+            host.set_model_name(key, name)
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The ObjectScript listener (idx 89, vtable `0xBCCDE4`): `complete` `0x66C2D0`.
 pub const LISTENER_OBJECT_SCRIPT: u8 = 89;
 
@@ -2195,8 +2404,8 @@ impl Activator<'_> {
     /// (57), the `PopulationDensity` region add (72) and the `LineRegion` asset request (79)
     /// ([`StreamingWorld::road_begin`], [`StreamingWorld::population_density_begin`],
     /// [`StreamingWorld::line_region_begin`]), each whatever the others answer; a missing asset writes the
-    /// entity to the latch `0xED3B18`. Then each link child's begin walk (`0x4F738F`), which writes the
-    /// latch the same way, so a child's missing asset leaves the latch naming the child. The state 1 is the
+    /// the root of the entity's link tree (`0x516390`) to the latch `0xED3B18`. Then each link child's begin walk
+    /// (`0x4F738F`), which writes the latch the same way, so a child's missing asset cancels its root. The state 1 is the
     /// HibernationControl listener's begin `0x66AA60` (vtable `0xBCC9AC` `+0xC`): the SceneObject row's `+0x18` bits 12..13
     /// become 1, the other bits kept.
     fn begin_tree(&mut self, key: u32, latch: &mut Option<u32>) -> Result<(), String> {
@@ -2209,7 +2418,7 @@ impl Activator<'_> {
         let line = self.sw.line_region_begin(key)?;
         let script = self.sw.object_script_begin(key)?;
         if !(self.sw.assets_present(key) && line && script) {
-            *latch = Some(key);
+            *latch = Some(self.sw.link_root(key)?);
         }
         for c in self.link_children(key) {
             self.begin_tree(c, latch)?;
@@ -8128,7 +8337,8 @@ impl StreamingWorld {
     /// vehicle faster than 5 m/s, `0x53C660`'s `25.0` squared; `EP + 0x18 & 0x26` skips the test) is `0x53B600` with flag 0:
     /// `{rider, ExitVehicleDitch, ...}` and the leave without `ExitVehicleComplete`. NOT built: the speed threshold of a seat
     /// with a `SeatParameters` record (`S + 0xC`, the record's words past the first are not decoded), kind 3 (`S + 8`), kinds 1, 4
-    /// and 5, the `Ditch` link record's consumer (`0x4F10D0`, the launch and ragdoll), the ladder exit `0x53EB90`.
+    /// and 5, the `Ditch` link record's consumer (the launch and ragdoll; not read: `0x4F10D0`, which `0x53B600` calls at
+    /// `0x53B77C`, is the chatter manager's post and launches nothing), the ladder exit `0x53EB90`.
     pub fn begin_exit(&mut self, rider: u32, speed_squared: f32) -> Result<ExitBegun, String> {
         let Some((seat, w)) = self.rider_link_state(rider) else { return Ok(ExitBegun::NotSeated) };
         if w[1] != rider_state::SEATED {
@@ -8142,7 +8352,7 @@ impl StreamingWorld {
         let ditch = self.seat_flags(seat).map_or(5.0, |f| f.min_ditch_speed());
         let fast = flags & 0x26 == 0 && speed_squared > ditch * ditch;
         if fast {
-            self.unported_once("53b600-ditch", || "0x0053B600 (kind 2, ExitVehicleDitch): the Ditch link record's consumer 0x4F10D0 (launch velocity), the rider's ragdoll part (jointsB's work) and the placement tail 0x53C2C0's rest are not ported".to_string());
+            self.unported_once("53b600-ditch", || "0x0053B600 (kind 2, ExitVehicleDitch): the Ditch link record's consumer (launch velocity, not read), the rider's ragdoll part (jointsB's work) and the placement tail 0x53C2C0's rest are not ported".to_string());
             self.set_rider_row(seat, rider, [w[0], rider_state::EXIT_BEGUN, entrance]);
             self.seat_changes.push(SeatChange { rider, from: None, to: None, ring: Vec::new(), posts: vec![left] });
             self.exit_seat_with(rider, seat, false, Some(crate::riding::EVENT_EXIT_VEHICLE_DITCH))?;
@@ -13981,6 +14191,50 @@ mod terrain_texture_tests {
             queue.deactivate(&mut Activator { sw: &mut sw, present: None, dequeue: Vec::new() }, OWNER);
             sw.queue = queue;
             assert_eq!((sw.regions.free.len(), sw.regions.pending.len(), sw.regions.active.len()), (128, 0, 0), "the deactivate removed it");
+        }
+
+        /// The begin walk's latch `0xED3B18` holds the root of the link tree (`0x516390`), which `0x4F8DBB` compares with
+        /// the activated key: a child whose model no archive carries cancels its owner's activation, and does not cancel
+        /// its own.
+        #[test]
+        fn a_childs_missing_model_latches_the_root_of_its_link_tree() {
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8))
+                .unwrap_or_else(|e| panic!("{e}"));
+            let guids = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::GuidMap::new()));
+            let world = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::World::new()));
+            let mut sw = data.into_streaming_world(guids.clone(), Some(world), std::rc::Rc::new(std::cell::RefCell::new(0)), crate::scene::WorldScope::new()).1;
+            let links = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new()));
+            sw.attach_links(links.clone());
+            guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, mercs2_formats::hash::pandemic_hash_m2("vz_state_staging_oildepot"), false);
+            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            let plain: Vec<u32> = sw
+                .catalog
+                .iter()
+                .filter(|o| !o.runtime && o.model.is_some() && o.terrain_mesh.is_none() && o.scrub.is_none())
+                .map(|o| o.key)
+                .filter(|&k| sw.assets_present(k) && sw.link_root(k) == Ok(k))
+                .take(2)
+                .collect();
+            let [owner, child] = plain[..] else { panic!("two placed models, got {plain:08X?}") };
+            for k in [owner, child] {
+                guids.borrow_mut().set_state(k, 0);
+            }
+            sw.catalog.dress(child, mercs2_formats::hash::pandemic_hash_m2("w3_latch_absent_model")).unwrap_or_else(|e| panic!("{e}"));
+            assert!(!sw.assets_present(child));
+            assert!(links.borrow_mut().insert(owner, child, 0, mercs2_core::LinkRecord::attached_at(0, child)));
+
+            let mut host = Activator { sw: &mut sw, present: None, dequeue: Vec::new() };
+            let begun = mercs2_core::activation::ActivationHost::begin(&mut host, owner).unwrap_or_else(|e| panic!("{e}"));
+            assert!(!begun, "the latch names the owner, so its activation is cancelled");
+            mercs2_core::activation::ActivationHost::deactivate(&mut host, owner);
+            assert_eq!((sw.state(owner), sw.state(child)), (0, 0));
+
+            let mut host = Activator { sw: &mut sw, present: None, dequeue: Vec::new() };
+            let begun = mercs2_core::activation::ActivationHost::begin(&mut host, child).unwrap_or_else(|e| panic!("{e}"));
+            assert!(begun, "the latch names the owner, not the child that was activated");
         }
 
         /// The two pixel shaders ground cover blends with read `COLOR0.a` into their output alpha, where
