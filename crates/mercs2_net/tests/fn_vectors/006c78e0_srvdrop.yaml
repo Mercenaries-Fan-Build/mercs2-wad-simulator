@@ -1,0 +1,26 @@
+name: net state table per-frame pump, 0x6C78E0, server whose second player leaves between the first count and the next
+function: 0x006c78e0
+convention: cdecl
+fpu_cw: 0x027F
+# As 006c78e0_srv.yaml, with 0x6CDAC0 answering 2, then 1 on every later call.
+# Cases: +0x5550 set: no message, +0x5552 stays 0 and the pump returns 0; queued word left unsent (+0x5552 1) 1; neither set:
+#   the closing kind 6 is not sent 2.
+stubs:
+  - {name: players, convention: cdecl, args: [], returns: [2, 1, 1, 1], at: 0x006CDAC0}
+  - {name: send, convention: stdcall, args: [{name: channel, reg: edi}, {name: message, bytes: 8}], returns: 1, at: 0x006BA070}
+  - {name: word, convention: cdecl, args: [{name: arg, reg: ecx}, {name: local, reg: esi}], returns: [0x014A6700, 0x014A6700], at: 0x006D3A10}
+  - {name: serve, convention: thiscall, args: [{name: slot}], returns: 0}
+  - {name: apply, convention: thiscall, args: [{name: slot}], returns: 0}
+args:
+  - {name: gates, kind: global, address: 0x00DFBD74, size: 5, fields: [{name: net, offset: 0, kind: u8, default: 1}, {name: client, offset: 3, kind: u8, default: 0}, {name: server, offset: 4, kind: u8, default: 1}]}
+  - {name: slots, kind: global, address: 0x014F9F68, size: 0x5490, fill: 0x01}
+  - {name: queued, kind: global, address: 0x014FF3F8, size: 0x80, fields: [{name: w0, offset: 0, kind: int, default: 0}]}
+  - {name: sent, kind: global, address: 0x014FF478, size: 0x20}
+  - {name: state, kind: global, address: 0x014FF498, size: 4, fields: [{name: f0, offset: 0, kind: u8, default: 0}, {name: f1, offset: 1, kind: u8, default: 0}, {name: f2, offset: 2, kind: u8, default: 0}, {name: f3, offset: 3, kind: u8, default: 0}]}
+  - {name: words, kind: global, address: 0x014A6700, size: 4, fields: [{name: a, offset: 0, kind: int, default: 0x900}]}
+  - {name: vt, kind: global, address: 0x01010101, size: 0x20, fields: [{name: serve, offset: 0x18, kind: stub, to: serve}, {name: apply, offset: 0x1C, kind: stub, to: apply}]}
+capture: ["mem:0x014FF3F8:0xA4", calls]
+cases:
+  - {state: {f0: 1}}
+  - {state: {f2: 1}, queued: {w0: 0x55}}
+  - {}
