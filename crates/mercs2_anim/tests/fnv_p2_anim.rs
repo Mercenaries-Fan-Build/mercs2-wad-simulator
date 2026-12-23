@@ -223,23 +223,16 @@ fn fn_0088d4f0_quat_from_rotation() {
     assert_eq!(compared, 225);
 }
 
-// OPEN 0x88D400: four rows (cases 60, 61, 72, 73 of `fn_vectors/0088d400.vec`) give the port a different cosine than the
-// exe. Inputs: the angle `+f32::MAX` (0x7F7FFFFF) with a zero axis (case 60), `-f32::MAX` with a zero axis (61), and the
-// angle `+-f32::MAX` with every axis component `+-f32::MAX` (72, 73). The half angle is >= 2^63, where the exe's msvcr80
-// `_CIsin` / `_CIcos` (run from the dump) reduce it with the 66-bit pi of `fldpi` and answer cos = 0xBE0DF6C0 (-0.138637),
-// sin = 0.9904 (case 72: x = y = z = 0x7F7D8723); the port's f64 `sin` / `cos` reduce exactly and give cos = 0xBF7669F3
-// (-0.962554, the true value of cos(1.70141e38), checked with mpmath) and sin = 0.2711 (case 72: x = y = z = 0x7E8ACC3B).
-// The port is the mathematically correct value; the exe's is its x87 reduction. Not changed here (port code is main's).
-// Can shipped data reach it? The port's callers (graph.rs:742/743 yaw and lean, ik.rs:112 knee angle, pose.rs:374/392,
-// soldier.rs:297) pass angles of a few radians; an angle of 2^64 or more is not a pose angle (INFERRED, not traced to every
-// one of the exe's 30 callers). Whether the harness's x87 `fprem1` is the processor's is INFERRED.
-const OPEN_HUGE_CASES: [u32; 4] = [60, 61, 72, 73];
+// OPEN 0x88D400, `x87-host-maths`: cases 60, 61, 72 and 73 of `fn_vectors/0088d400.vec` (the angle `+-f32::MAX`) are not
+// compared. For a half angle that large the game's msvcr80 reduces it with `fprem1` by the ten-byte constant at
+// `0x6CD7915A` and then runs `fcos` / `fsin`; the harness's emulator computes those instructions with the host's maths
+// library, so the vectors' words on these rows are not the processor's and say nothing about the port.
+const X87_HOST_MATHS_CASES: [u32; 4] = [60, 61, 72, 73];
 
 /// `0x88D400` (the quaternion of an angle about an axis, `(axis.xyz * sin(h), cos(h))`, `h = angle / 2`) against the
 /// port's `quat_axis_angle`. Every one of the 278 rows returned. 274 are compared bit for bit (the four output words; a
 /// signalling-NaN row by the rule above), including the infinite and NaN angles (the spec gives the C runtime's error
-/// path its thread block). The four rows of [`OPEN_HUGE_CASES`] differ (OPEN, above): for them the test pins the exe's
-/// own answer from the vectors and that the port's cosine is the correctly reduced one, so the difference stays visible.
+/// path its thread block). The four rows of [`X87_HOST_MATHS_CASES`] are open and not compared (above).
 #[test]
 fn fn_0088d400_quat_axis_angle() {
     let v = load(FN_88D400, "0x0088d400");
@@ -251,17 +244,15 @@ fn fn_0088d400_quat_axis_angle() {
         // the output), angle (4 bytes).
         let axis_words = floats(&c.inputs[1]);
         let angle_bits = word(&c.inputs[2], 0);
+        if X87_HOST_MATHS_CASES.contains(&c.index) {
+            assert_eq!(f32::from_bits(angle_bits).abs(), f32::MAX, "case {}", c.index);
+            open += 1;
+            continue;
+        }
         let snan = snan_row(&[axis_words[0], axis_words[1], axis_words[2], axis_words[3], angle_bits]);
         let axis = [0, 1, 2, 3].map(|i| f32::from_bits(axis_words[i]));
         let rust = quat_axis_angle(axis, f32::from_bits(angle_bits));
         let exe = floats(&c.outputs[0]);
-        if OPEN_HUGE_CASES.contains(&c.index) {
-            assert_eq!(f32::from_bits(angle_bits).abs(), f32::MAX, "case {}", c.index);
-            assert_eq!(exe[3], 0xBE0D_F6C0, "case {}: the exe's cosine of the huge half angle", c.index);
-            assert_eq!(rust[3].to_bits(), 0xBF76_69F3, "case {}: the port's cosine of the huge half angle", c.index);
-            open += 1;
-            continue;
-        }
         for i in 0..4 {
             same_f32(&format!("case {} lane {i} (angle {angle_bits:#010X})", c.index), exe[i], rust[i].to_bits(), snan);
         }
