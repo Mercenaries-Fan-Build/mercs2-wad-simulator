@@ -1,0 +1,51 @@
+name: source music, take the end-of-cue reports with the queue holding some, 0x600A80 (FUN_00600a80)
+function: 0x00600a80
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+thread:
+  tls_array: {0: block}
+# esi = the source-music block (M+0xD350), plain `ret`. Runs 0x004F2320 (and its compactor 0x004F26A0) as they are, over the
+#   report queue: count [0x0122DDC0], reader mask [0x0122DDC4], waiting counts [0x0122DDC8 + 4k], records of 0x14 bytes at
+#   0x0122DDE8, a reader mask a record at 0x0122E7E8, gate byte [0x0122E868] (0, as the init 0x00459D96 writes it). The
+#   critical section 0x0122E870 is an import (modelled). Block +0x84 is the reader's handle: -1 (bit 0) or -2 (bit 1).
+# A record: +0 key, +4 cue, +0xC status (+8 and +0x10 are not read by 0x600A80). `pendN` is reader N's waiting count.
+args:
+  - {name: block, kind: int, reg: esi, min: 0x0118D350, max: 0x0118D350, default: 0x0118D350, edges: none}
+  - {name: reader, kind: global, address: 0x0118D3D4, size: 4, fields: [{name: h, offset: 0, kind: int, min: -2, max: -1, default: -1, edges: bounded}]}
+  - {name: win, kind: global, address: 0x0118D874, size: 0x20, fields: [
+      {name: playing, offset: 0x00, kind: int, min: 0, max: 1, default: 0, edges: bounded},
+      {name: listener, offset: 0x04, kind: int, min: 1, max: 2, default: 1, edges: bounded},
+      {name: cue, offset: 0x08, kind: int, min: 0, max: 2, default: 1, edges: bounded},
+      {name: sent, offset: 0x0C, kind: u8, min: 0, max: 1, default: 1, edges: bounded},
+      {name: time, offset: 0x10, kind: f32, min: -10, max: 10}]}
+  - {name: head, kind: global, address: 0x0122DDC0, size: 0x10, fields: [
+      {name: count, offset: 0x0, kind: int, min: 0, max: 4, default: 0, edges: bounded},
+      {name: mask, offset: 0x4, kind: int, min: 3, max: 3, default: 3, edges: none},
+      {name: pend0, offset: 0x8, kind: int, min: 0, max: 4, default: 4, edges: bounded},
+      {name: pend1, offset: 0xC, kind: int, min: 0, max: 4, default: 4, edges: bounded}]}
+  - {name: recs, kind: global, address: 0x0122DDE8, size: 0x50, fields: [
+      {name: k0, offset: 0x00, kind: int, min: 1, max: 2, edges: bounded}, {name: c0, offset: 0x04, kind: int, min: 0, max: 2, edges: bounded}, {name: s0, offset: 0x0C, kind: int, min: 0, max: 3, edges: bounded},
+      {name: k1, offset: 0x14, kind: int, min: 1, max: 2, edges: bounded}, {name: c1, offset: 0x18, kind: int, min: 0, max: 2, edges: bounded}, {name: s1, offset: 0x20, kind: int, min: 0, max: 3, edges: bounded},
+      {name: k2, offset: 0x28, kind: int, min: 1, max: 2, edges: bounded}, {name: c2, offset: 0x2C, kind: int, min: 0, max: 2, edges: bounded}, {name: s2, offset: 0x34, kind: int, min: 0, max: 3, edges: bounded},
+      {name: k3, offset: 0x3C, kind: int, min: 1, max: 2, edges: bounded}, {name: c3, offset: 0x40, kind: int, min: 0, max: 2, edges: bounded}, {name: s3, offset: 0x48, kind: int, min: 0, max: 3, edges: bounded}]}
+  - {name: held, kind: global, address: 0x0122E7E8, size: 4, fields: [
+      {name: m0, offset: 0, kind: u8, min: 0, max: 3, default: 3, edges: bounded}, {name: m1, offset: 1, kind: u8, min: 0, max: 3, default: 3, edges: bounded},
+      {name: m2, offset: 2, kind: u8, min: 0, max: 3, default: 3, edges: bounded}, {name: m3, offset: 3, kind: u8, min: 0, max: 3, default: 3, edges: bounded}]}
+capture: ["mem:0x0118D874:32", "mem:0x0122DDC0:40", "mem:0x0122E7E8:4"]
+cases:
+  # Key mismatch, cue mismatch, and each status on a matching record.
+  - {win: {listener: 1, cue: 1}, head: {count: 1}, recs: {k0: 2, c0: 1, s0: 1}}
+  - {win: {listener: 1, cue: 1}, head: {count: 1}, recs: {k0: 1, c0: 2, s0: 1}}
+  - {win: {listener: 1, cue: 1}, head: {count: 1}, recs: {k0: 1, c0: 1, s0: 0}}
+  - {win: {listener: 1, cue: 1}, head: {count: 1}, recs: {k0: 1, c0: 1, s0: 1}}
+  - {win: {listener: 1, cue: 1}, head: {count: 1}, recs: {k0: 1, c0: 1, s0: 2}}
+  - {win: {listener: 1, cue: 1}, head: {count: 1}, recs: {k0: 1, c0: 1, s0: 3}}
+  # Two matching records: the second meets the cue already zeroed. A record of cue 0 then matches the zeroed cue.
+  - {win: {listener: 1, cue: 1}, head: {count: 2}, recs: {k0: 1, c0: 1, s0: 1, k1: 1, c1: 1, s1: 1}}
+  - {win: {listener: 1, cue: 1}, head: {count: 2}, recs: {k0: 1, c0: 1, s0: 1, k1: 1, c1: 0, s1: 0}}
+  # A match behind a record masked for the other reader only; the second reader (handle -2); a reader with no count.
+  - {win: {listener: 1, cue: 1}, head: {count: 2}, recs: {k0: 1, c0: 2, s0: 1, k1: 1, c1: 1, s1: 1}, held: {m0: 2}}
+  - {reader: {h: -2}, win: {listener: 2, cue: 2}, head: {count: 2}, recs: {k0: 2, c0: 2, s0: 0}, held: {m0: 2, m1: 1}}
+  - {win: {listener: 1, cue: 1}, head: {count: 2, pend0: 0}, recs: {k0: 1, c0: 1, s0: 1}}
+generate: {seed: 6264100, count: 60, edges: false}
