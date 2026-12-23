@@ -7,7 +7,7 @@ imports: auto
 slots: auto
 # Instructions read this session (ghidra_disassemble, pc-v10). Caller: 0x516FD8 in 0x516F00 only (xref). ecx = the key, edx = an optional pointer to three bytes
 # (the removed entry's rings are copied there, 0x517F21..0x517F44), [esp+4] = the entity's SceneObject row (word at +0x18: low 12 bits = the index of the block that
-# holds its slot; the block is [0x1175DD8] + index * 0x1F0). Plain `ret` (cdecl); eax = the last block's new count (`mov eax,[esp+0x10]`, 0x518088).
+# holds its slot; the block is [0x1175DD8] + index * 0x1F0). Plain `ret` (cdecl); eax = the removed slot's state byte (stored 0x517F2B, `mov eax,[esp+0x10]` 0x518088 after the `pop edi`).
 # Steps: ESI = the entity's block; EBX = the first slot j < count with key[j] == ecx (j = count when none); EDI = the last block of the chain from ESI (next at +0x1E8).
 #   The last block's count becomes count - 1 (0x517F47..0x517F54, stored at 0x51800D). Unless ESI is the last block and j is its last slot, the last slot of the last block
 #   (key, +0xA0 word, +0x120 byte, +0x1A0 word, +0x140 rings, +0x80 state, mask bit) is copied over slot j of ESI (0x517F68..0x518006).
@@ -21,7 +21,7 @@ slots: auto
 #   the probe 0x64A090): a moved entry's key is one of those. The explicit cases give a chain of one and of two blocks (a null next word), the entity in the middle block,
 #   a null out pointer, a count of 1 in the last block (the free), the removal of the last slot of a lone block.
 # Branches: ESI == EDI or not, j == last slot or not, the out pointer null / not, the emptied block freed (not the head) / the head kept, the key not found (the generated keys
-#   include slots the block lacks, but the row then reads past the entries: the test compares the found rows and the unchanged bytes of the others).
+#   include slots the block lacks, but the row then reads past the entries: the test compares the found rows only).
 args:
   - {name: key, kind: int, reg: ecx, min: 256, max: 258, edges: bounded}
   - {name: out3, kind: inout, size: 3, reg: edx}
