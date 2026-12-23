@@ -113,11 +113,10 @@ mod support {
                 0x006B_A0F0 => call(at, &[w[1]], &b[0]),
                 0x006F_B3E0 => call(at, &[], &[b[0].as_slice(), b[1].as_slice()].concat()),
                 0x0044_1810 => call(at, &w[..1], &[]),
-                0x006C_DAF0 | 0x006C_7620 | 0x006C_76D0 | 0x0043_2740 | 0x0066_5AF0 | 0x004B_1270 => call(at, &w[..1], &[]),
+                0x006C_DAF0 | 0x006C_7620 | 0x0043_2740 | 0x0066_5AF0 | 0x004B_1270 => call(at, &w[..1], &[]),
                 0x006B_A2B0 => call(at, &[w[0], w[1] & 0xFF], &[]),
-                0x0053_8E40 | 0x006C_7740 => call(at, &w, &[]),
+                0x0053_8E40 | 0x006C_76D0 | 0x006C_7740 => call(at, &w, &[]),
                 0x0084_0A80 => call(at, &w[..2], &[]),
-                0x006C_6170 => call(at, &w[..1], &[]),
                 0x0085_D5D0 => call(at, &[w[1]], &[]),
                 0x005A_2550 => call(at, &w[1..], &[]),
                 // the slot's address as its index in the table, and the message's id and flags
@@ -129,8 +128,9 @@ mod support {
 }
 
 use mercs2_formats::fn_vectors::{Case, Vectors};
+use mercs2_net::event_queue::PAYLOAD_BYTES;
 use mercs2_net::layer_sync::*;
-use mercs2_net::net_state::{ChannelHost, ChannelSlot, NetStateTable, PlayerWords, SlotMessage};
+use mercs2_net::net_state::{ChannelHost, ChannelSlot, NetStateTable, PlayerWords, SlotMessage, TransformHost};
 use support::*;
 
 const PLAYER_A: u32 = 0x014A_3000;
@@ -143,7 +143,6 @@ struct Answers {
     player_count: Vec<i32>,
     players: Vec<u32>,
     may: bool,
-    net_ref: Vec<u32>,
     present: Vec<bool>,
     done: Vec<bool>,
     send: Vec<bool>,
@@ -153,6 +152,10 @@ struct Answers {
     transform: bool,
     known: bool,
     ready: bool,
+    /// The row replaces `0x6F8410` / `0x6F8650` / `0x6F86E0` by code that reads and writes the faction block.
+    state: bool,
+    /// The row replaces `0x6FAF60` / `0x6FA8A0` by code that makes their writes to the record.
+    writes: bool,
 }
 
 /// The game as a row gives it: what each callee answers, and what it was asked.
@@ -165,7 +168,6 @@ struct Host {
     marked: Vec<u32>,
     last_player: u32,
     part: u8,
-    keys: Vec<u32>,
     bits: Vec<u32>,
     bit_counts: Vec<u32>,
     reads: usize,
@@ -174,6 +176,9 @@ struct Host {
     top: usize,
     entry: LayerEntry,
     found: bool,
+    /// The port's table of a `0x6F9B50` row, and the word the row's `[0x1176164]` holds for it.
+    table_at: Option<*const NetStateTable>,
+    table_word: u32,
 }
 
 impl Host {
@@ -198,6 +203,15 @@ impl Host {
         }
         self.top += 8;
     }
+
+    /// The word the exe holds for `table`: the row's `[0x1176164]` when `table` is the one the row dispatched on.
+    fn table_word_of(&self, table: &NetStateTable) -> u32 {
+        if self.table_at.is_some_and(|at| std::ptr::eq(at, table)) {
+            self.table_word
+        } else {
+            0
+        }
+    }
 }
 
 impl PlayerTable for Host {
@@ -208,9 +222,25 @@ impl PlayerTable for Host {
 
     fn player(&mut self, i: i32) -> Option<SyncPlayer> {
         self.say(0x006C_DAF0, &[i as u32], &[]);
-        let at = Host::next(&mut self.used, 0x006C_DAF0, &self.answers.players, false);
+        let repeat = self.answers.players.len() == 1;
+        let at = Host::next(&mut self.used, 0x006C_DAF0, &self.answers.players, repeat);
         self.last_player = at;
         self.objects.iter().find(|(a, _)| *a == at).map(|(_, p)| *p)
+    }
+}
+
+impl TransformHost for Host {
+    fn slot_6c6fb0(&mut self) {
+        panic!("no faction function calls 0x6C6FB0");
+    }
+    fn index_insert(&mut self, _container: u32, record: u32) {
+        panic!("no faction function inserts the record {record}");
+    }
+    fn entry_expired(&mut self, _entry: &[u32; 7]) -> bool {
+        panic!("no faction function calls 0x6F9260");
+    }
+    fn object_key(&mut self, id: u32) -> Option<u32> {
+        PlayerTable::player(self, id as i32).map(|p| p.character)
     }
 }
 
@@ -218,14 +248,6 @@ impl FactionHost for Host {
     fn may_apply(&mut self) -> bool {
         self.say(0x006C_DC90, &[], &[]);
         self.answers.may
-    }
-
-    fn net_ref(&mut self, key: u32) -> u32 {
-        // The exe passes the pair's address; the port passes the word there.
-        let n = self.used.get(&0x006C_6170).copied().unwrap_or(0);
-        assert_eq!(Some(&key), self.keys.get(n), "the key of pair {n}");
-        self.say(0x006C_6170, &[0x00F7_7C9C + 8 * n as u32], &[]);
-        Host::next(&mut self.used, 0x006C_6170, &self.answers.net_ref, false)
     }
 
     fn is_present(&mut self, value: u32) -> bool {
@@ -239,16 +261,33 @@ impl FactionHost for Host {
         self.say(0x0042_3D10, &[], &bytes);
     }
 
-    fn fill_relations(&mut self, message: &mut [u8; FACTION_MESSAGE]) {
-        // the replaced 0x6F8410 of the spec is not a recording stub
+    fn fill_relations(&mut self, sync: &FactionSync, message: &mut [u8; FACTION_MESSAGE]) {
+        // the replaced 0x6F8410 of the specs is not a recording stub
         message[4] = self.part;
+        if self.answers.state {
+            message[5] = sync.relations[0x120];
+        }
     }
 
-    fn fill_records(&mut self, message: &mut [u8; FACTION_MESSAGE]) {
-        self.say(0x006F_8650, &[], message);
+    fn fill_records(&mut self, sync: &FactionSync, message: &mut [u8; FACTION_MESSAGE]) {
+        if self.answers.state {
+            message[5] = sync.records.count;
+            message[6] = sync.records.sent[0];
+        } else {
+            self.say(0x006F_8650, &[], message);
+        }
     }
 
-    fn records_done(&mut self, message: &[u8; FACTION_MESSAGE]) -> bool {
+    fn records_done(
+        &mut self,
+        sync: &mut FactionSync,
+        _table: Option<&[u32]>,
+        message: &[u8; FACTION_MESSAGE],
+    ) -> bool {
+        if self.answers.state {
+            sync.records.sent[0] = 1;
+            return true;
+        }
         self.say(0x006F_86E0, &[], message);
         let repeat = self.answers.done.len() == 1;
         Host::next(&mut self.used, 0x006F_86E0, &self.answers.done, repeat)
@@ -351,11 +390,11 @@ impl ChannelHost for Host {
 }
 
 impl DispatchHost for Host {
-    fn after_revive(&mut self, character: u32) {
-        self.say(0x006C_76D0, &[character], &[]);
+    fn after_revive(&mut self, character: u32, table: &mut NetStateTable) {
+        self.say(0x006C_76D0, &[character, self.table_word_of(table)], &[]);
     }
-    fn serve_kind_5(&mut self, character: u32) {
-        self.say(0x006C_7740, &[character, 0x014F_9F48], &[]);
+    fn serve_kind_5(&mut self, character: u32, table: &mut NetStateTable) {
+        self.say(0x006C_7740, &[character, self.table_word_of(table)], &[]);
     }
 }
 
@@ -403,13 +442,18 @@ impl StreamHost for Host {
 }
 
 impl ReplicaHost for Host {
-    fn same_list(&mut self, current: &[u8; BODY], incoming: &[u8; BODY]) -> bool {
+    fn same_list(&mut self, current: &[u8; PAYLOAD_BYTES], incoming: &[u8; PAYLOAD_BYTES]) -> bool {
         // the exe passes each half from `+4`
         self.say(0x006F_B3E0, &[], &[&incoming[4..], &current[4..]].concat());
         self.answers.list
     }
-    fn remove(&mut self, current: &[u8; BODY]) {
-        self.say(0x006F_AF60, &[], current);
+    fn remove(&mut self, current: &mut [u8; PAYLOAD_BYTES]) {
+        if self.answers.writes {
+            // the replaced 0x6FAF60 of the spec is not a recording stub
+            current[0x36] &= 0xFE;
+        } else {
+            self.say(0x006F_AF60, &[], current);
+        }
     }
     fn has_transform(&mut self, object: u32) -> bool {
         self.say(0x0066_5AF0, &[object], &[]);
@@ -424,8 +468,16 @@ impl ReplicaHost for Host {
         self.say(0x0044_1810, &[resource], &[]);
         self.answers.ready
     }
-    fn build(&mut self, incoming: &[u8; BODY]) {
-        self.say(0x006F_A8A0, &[], incoming);
+    fn build(&mut self, incoming: &mut [u8; PAYLOAD_BYTES]) {
+        if self.answers.writes {
+            // the replaced 0x6FA8A0 of the spec is not a recording stub
+            incoming[0x36] |= 1;
+            if incoming[0x38] & 3 == 1 {
+                put(incoming, 4, 0x1122_3344);
+            }
+        } else {
+            self.say(0x006F_A8A0, &[], incoming);
+        }
     }
 }
 
@@ -453,16 +505,16 @@ fn layer_into(b: &mut [u8], r: &LayerRecord) {
 
 fn replica_of(b: &[u8]) -> Replica64 {
     let mut r = Replica64::default();
-    r.current.copy_from_slice(&b[4..0x44]);
-    r.incoming.copy_from_slice(&b[0x44..0x84]);
-    r.pending = b[0x84];
+    r.entry.payload.copy_from_slice(&b[4..0x44]);
+    r.set_incoming(&std::array::from_fn(|k| b[0x44 + k]));
+    r.entry.flags_84 = b[0x84];
     r
 }
 
 fn replica_into(b: &mut [u8], r: &Replica64) {
-    b[4..0x44].copy_from_slice(&r.current);
-    b[0x44..0x84].copy_from_slice(&r.incoming);
-    b[0x84] = r.pending;
+    b[4..0x44].copy_from_slice(&r.entry.payload);
+    b[0x44..0x84].copy_from_slice(&r.incoming());
+    b[0x84] = r.entry.flags_84;
 }
 
 fn records_of(b: &[u8]) -> FactionRecords {
@@ -760,8 +812,8 @@ fn fn_006f9d70_send() {
             let mut rec = layer_of(before);
             let mut host = Host { answers: Answers { player_count: vec![count], ..Answers::default() }, ..Host::default() };
             let mut sent = Vec::new();
-            let result = rec.send(&mut host, &mut |message| {
-                sent.push(call(0x006B_A070, &[1], &message));
+            let result = rec.send(&mut host, &mut |message, edi| {
+                sent.push(call(0x006B_A070, &[edi], &message));
                 accepted
             });
             host.log.extend(sent);
@@ -847,7 +899,7 @@ fn fn_006f9170_serialize_reconcile() {
 
 #[test]
 fn fn_006f9b50_dispatch() {
-    let v = load(include_str!("fn_vectors/006f9b50.vec"), "0x006f9b50", 18);
+    let v = load(include_str!("fn_vectors/006f9b50.vec"), "0x006f9b50", 20);
     for c in &v.cases {
         let msg = input(&v, c, "msg");
         let mut message = SlotMessage { id: half(msg, 4), flags: half(msg, 6) };
@@ -856,7 +908,11 @@ fn fn_006f9b50_dispatch() {
         table.slots[10] = slot_of(input(&v, c, "slot10"));
         table.slots[900] = slot_of(input(&v, c, "slot900"));
         let refs = ref_table(input(&v, c, "refarr"));
-        let mut host = Host::default();
+        let mut host = Host {
+            table_at: Some(&table as *const NetStateTable),
+            table_word: value(&v, c, "tbl"),
+            ..Host::default()
+        };
         dispatch_layer_message(word(msg, 0), &mut message, roles, 0, &mut table, Some(&refs), &mut host);
         assert_eq!(table.slots[10].flags_12.to_le_bytes().to_vec(), c.outputs[0], "case {}", c.index);
         assert_eq!(table.slots[900].flags_12.to_le_bytes().to_vec(), c.outputs[1], "case {}", c.index);
@@ -907,7 +963,7 @@ fn fn_006f8d90_send_owed() {
                     host.objects.push((at, SyncPlayer { character: 0, word_30: word(b, 0x30), byte_58: b[0x58] }));
                 }
             }
-            sync.send_owed(value(&v, c, "server") != 0, &mut host);
+            sync.send_owed(value(&v, c, "server") != 0, None, &mut host);
             // the one-player file captures the masks alone
             assert_eq!(vec![sync.owed_relations, sync.owed_records], c.outputs[0], "case {}", c.index);
             if has("parts") {
@@ -921,21 +977,46 @@ fn fn_006f8d90_send_owed() {
 }
 
 #[test]
+fn fn_006f8d90_writes_faction_state() {
+    let v = load(include_str!("fn_vectors/006f8d90_writes.vec"), "0x006f8d90", 3);
+    for c in &v.cases {
+        let mut sync = FactionSync {
+            records: records_of(input(&v, c, "block")),
+            owed_relations: value(&v, c, "owed_rel") as u8,
+            owed_records: value(&v, c, "owed_rec") as u8,
+            ..FactionSync::default()
+        };
+        sync.relations[0x120..0x12C].copy_from_slice(input(&v, c, "parts"));
+        let answers = Answers {
+            player_count: vec![2; 5],
+            players: vec![PLAYER_A, PLAYER_A, PLAYER_B, PLAYER_B],
+            send: vec![true],
+            state: true,
+            ..Answers::default()
+        };
+        let mut host = Host { answers, part: value(&v, c, "part") as u8, ..Host::default() };
+        for (name, at) in [("pa", PLAYER_A), ("pb", PLAYER_B)] {
+            let b = input(&v, c, name);
+            host.objects.push((at, SyncPlayer { character: 0, word_30: word(b, 0x30), byte_58: b[0x58] }));
+        }
+        sync.send_owed(value(&v, c, "server") != 0, None, &mut host);
+        assert_eq!(vec![sync.owed_relations, sync.owed_records], c.outputs[0], "case {}", c.index);
+        assert_eq!(sync.relations[0x120..0x12C].to_vec(), c.outputs[1], "case {}", c.index);
+        assert_eq!(sync.records.sent[..4].to_vec(), c.outputs[2], "case {}", c.index);
+        assert_eq!(host.log, exe_calls(&v, &c.outputs[3]), "case {}", c.index);
+    }
+}
+
+#[test]
 fn fn_006f8bb0_apply_staged() {
-    let all = Answers {
-        may: true,
-        net_ref: vec![11, 12, 13, 14],
-        present: vec![true],
-        players: vec![PLAYER_A, 0, PLAYER_A, 0],
-        ..Answers::default()
-    };
+    let all = Answers { may: true, present: vec![true], players: vec![PLAYER_A], ..Answers::default() };
     let refused = Answers { may: false, ..all.clone() };
-    let unknown = Answers { net_ref: vec![11, 0], ..all.clone() };
-    let absent = Answers { net_ref: vec![11, 12], present: vec![true, false], ..all.clone() };
+    let unknown = Answers { players: vec![0], ..all.clone() };
+    let absent = Answers { present: vec![true, false], ..all.clone() };
     let files = [
-        (include_str!("fn_vectors/006f8bb0.vec"), 6, all),
+        (include_str!("fn_vectors/006f8bb0.vec"), 7, all),
         (include_str!("fn_vectors/006f8bb0_refused.vec"), 1, refused),
-        (include_str!("fn_vectors/006f8bb0_unknown.vec"), 1, unknown),
+        (include_str!("fn_vectors/006f8bb0_unknown.vec"), 2, unknown),
         (include_str!("fn_vectors/006f8bb0_absent.vec"), 1, absent),
     ];
     for (text, rows, answers) in files {
@@ -949,7 +1030,6 @@ fn fn_006f8bb0_apply_staged() {
                 ..FactionSync::default()
             };
             let mut host = Host { answers: answers.clone(), ..Host::default() };
-            host.keys = sync.records.pairs.iter().map(|p| p[0]).collect();
             if has("pa") {
                 let character = word(input(&v, c, "pa"), 0x20);
                 host.objects.push((PLAYER_A, SyncPlayer { character, word_30: 0, byte_58: 0 }));
@@ -1089,13 +1169,22 @@ fn fn_006f9df0_apply_layer_record() {
     }
 }
 
-// OPEN 0x006FA5E0: two of its callees write the record, and `ReplicaHost::remove` / `build` take it by shared reference,
-// so no host can make those writes. `0x6FAF60` clears bit 0 of the outgoing half's `+0x36` (`0x6FAFE3`, `0x6FAFF9`);
-// `0x6FA8A0` sets bit 0 of the incoming half's `+0x36` (`0x6FAF48`) and, for form 1, writes its `+4`, before the copy
-// over the outgoing half. Rows of `fn_vectors/006fa5e0_writes.vec` (both callees replaced by those writes), record
-// offsets: case 0 (`+4` = 1, `+0x74` = 7, `+0x7C` = 2, `+0x80` = 1) the exe leaves `+0x3A` = 1, the port 0; case 1
-// (`+0x74` = 7, `+0x7C` = 1, `+0x80` = 1, form 1) the exe also leaves `+8` = 0x11223344 (the replaced spawn's word), the
-// port 0; case 2 (`+4` = 1, `+0x38` = 0x10000, `+0x80` = 1) the exe leaves `+0x3A` = 0, the port 1.
+#[test]
+fn fn_006fa5e0_writes_reach_the_record() {
+    let v = load(include_str!("fn_vectors/006fa5e0_writes.vec"), "0x006fa5e0", 3);
+    let answers = Answers { transform: true, known: true, ready: true, writes: true, ..Answers::default() };
+    for c in &v.cases {
+        let before = input(&v, c, "rec");
+        let mut rec = replica_of(before);
+        let mut host = Host { answers: answers.clone(), ..Host::default() };
+        let refs = ref_table(input(&v, c, "refarr"));
+        rec.apply(value(&v, c, "server") != 0, Some(&refs), &mut host);
+        let mut after = before.to_vec();
+        replica_into(&mut after, &rec);
+        assert_eq!(after, c.outputs[0], "case {}", c.index);
+        assert_eq!(host.log, exe_calls(&v, &c.outputs[1]), "case {}", c.index);
+    }
+}
 
 #[test]
 fn fn_006fa5e0_apply_replica() {
