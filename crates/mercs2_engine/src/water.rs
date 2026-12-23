@@ -712,8 +712,8 @@ pub fn wake_profile() -> [[u16; 2]; 128] {
 /// quad's four corners `b..b + 3`: `(b, b + 1, b + 2)` and `(b + 1, b + 2, b + 3)`, for [`WAKE_QUAD_MAX`] quads.
 pub fn wake_indices() -> [u16; WAKE_QUAD_MAX * 6] {
     let mut indices = [0_u16; WAKE_QUAD_MAX * 6];
-    for (b, quad) in (0_u16..).step_by(4).zip(indices.chunks_exact_mut(6)) {
-        quad.copy_from_slice(&[b, b + 1, b + 2, b + 1, b + 2, b + 3]);
+    for (b, quad) in (0_u16..).step_by(4).zip(indices.as_chunks_mut::<6>().0) {
+        *quad = [b, b + 1, b + 2, b + 1, b + 2, b + 3];
     }
     indices
 }
@@ -756,7 +756,7 @@ pub fn reflection_target_size(width: i32, height: i32, scale: f32) -> (i32, i32)
     let side = |n: i32| {
         let v = n as f32 * scale;
         // `cvttss2si`: a NaN and a value outside the i32 range give `i32::MIN`.
-        let whole = if v >= -2_147_483_648.0 && v < 2_147_483_648.0 { v as i32 } else { i32::MIN };
+        let whole = if (-2_147_483_648.0..2_147_483_648.0).contains(&v) { v as i32 } else { i32::MIN };
         whole / 3
     };
     (side(width), side(height))
