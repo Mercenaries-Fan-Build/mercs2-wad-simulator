@@ -1,11 +1,15 @@
-//! The replication tables of the network manager's band: the entity-transform cache (static `0x14A2824`, vtable
+//! The replication tables of the network manager's band: the inventory replication cache (static `0x14A2824`, vtable
 //! `0xBCF6F8`) and the 902-channel net state table (`[0x1176164]`, vtables `0xBCF724` / `0xBCF750`), exe
 //! `0x6C6220..0x6C8330`.
 //!
-//! Pointers into the exe's pools are indices here: a record handle is the record's index in [`TransformCache::pool`], a
+//! The cache replicates the `RuntimeInventory` container (`0x17BF3D8`, hash part at `+0x18` = `0x17BF3F0`, records of
+//! `0x30` bytes): of each record the primary (`+0`), the secondary (`+4`), the last primary (`+0xC`), the last secondary
+//! (`+0x10`) and the vehicle weapon (`+8`), in that order.
+//!
+//! Pointers into the exe's pools are indices here: a record handle is the record's index in [`InventoryCache::pool`], a
 //! link is `index + 1` with `0` for none. Vtable words are not modelled.
 
-/// Records in the transform cache's pool: the loop count of `0x6C7000`.
+/// Records in the inventory cache's pool: the loop count of `0x6C7000`.
 pub const POOL_RECORDS: usize = 0x100;
 /// The size of one pool record, the stride of `0x6C7000` (`add eax,0x28`).
 pub const POOL_RECORD_SIZE: usize = 0x28;
@@ -18,15 +22,16 @@ pub const POOL_BYTES: u32 = 0x2800;
 /// Bytes of one entry of the array at `+0x2C`, the stride of `0x6C6A50` and `0x6C6AD0` (`add esi,0x1c`).
 pub const RECORD_BYTES: u32 = 0x1C;
 
-/// One record of the pool at `+0x18` of the transform cache (`0x28` bytes). While it is free, `body[0]` (`+4`) is the link to
-/// the next free record (`index + 1`, `0` for none), as `0x6C7000` writes it; `0x6C66F0` overwrites `body` with the caller's 20
-/// bytes when it takes the record.
+/// One record of the pool at `+0x18` of the inventory cache (`0x28` bytes). While it is free, `inventory[0]` (`+4`) is the
+/// link to the next free record (`index + 1`, `0` for none), as `0x6C7000` writes it; `0x6C66F0` overwrites `inventory` with
+/// the caller's 20 bytes when it takes the record.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PoolRecord {
     /// `+0`: the key `0x6C66F0` stores from `edx`; `0x6C7000` clears it.
     pub key: u32,
-    /// `+4..+0x18`: the payload (five words).
-    pub body: [u32; 5],
+    /// `+4..+0x18`: the replicated words: primary (`+4`), secondary (`+8`), last primary (`+0xC`), last secondary
+    /// (`+0x10`), vehicle weapon (`+0x14`).
+    pub inventory: [u32; 5],
     /// `+0x18`: cleared by `0x6C66F0`.
     pub flag_18: u8,
     /// `+0x1C`: the send priority, a float's bits, stored by `0x6C67B0` and the sweep of `0x6C6280` (`0x6C65DE`) and read by
@@ -40,7 +45,7 @@ pub struct PoolRecord {
     pub tag_25: u8,
 }
 
-/// The object at `[+0x14]` of the transform cache (`0x1008` bytes), a key to record map: a count word at `+0`, the value
+/// The object at `[+0x14]` of the inventory cache (`0x1008` bytes), a key to record map: a count word at `+0`, the value
 /// of a key that is not there at `+4`, `0x200` values from `+8` and their `0x200` keys from `+0x808` (probed by
 /// `0x8242B0`). `0x6C6EB0` clears `+0` and the keys. A value is a record handle: `index + 1`, `0` for none.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,16 +66,18 @@ impl Default for IndexPool {
     }
 }
 
-/// The calls the transform cache's functions make into code outside this file: the SecuROM slot `0x6C6FB0` and the index
+/// The calls the inventory cache's functions make into code outside this file: the SecuROM slot `0x6C6FB0` and the index
 /// pool's insert `0x50B250`.
-pub trait TransformHost {
+pub trait InventoryHost {
     /// `0x6C6FB0`, a jump through the SecuROM slot `[0x245977C]`, called with no argument by `0x6C6E70`.
     fn slot_6c6fb0(&mut self);
     /// `0x50B250` (`ecx` = the word at `+0x14`, one stack argument: the address of a local that holds the record):
     /// `0x6C66F0` calls it once per record it takes. `record` is the pool index.
     fn index_insert(&mut self, container: u32, record: u32);
-    /// `0x6F9260`, called with the address of the entry at `+0x2C` + `i * 0x1C` by `0x6C6A50`; true removes the entry.
-    fn entry_expired(&mut self, entry: &[u32; 7]) -> bool;
+    /// `0x6F9260`, called with the address of the received update at `+0x2C` + `i * 0x1C` by `0x6C6A50` (and with the one
+    /// `0x6C6910` was handed): it applies the update to the `RuntimeInventory` record its id names, and true says the
+    /// update is used up and is not kept (INFERRED from the branches of `0x6F9260`, not from its callees).
+    fn apply_update(&mut self, update: &[u32; 7]) -> bool;
     /// `0x6CDAF0` (`0x6C6AD0`, id word with bit 31 set): the object for the low 30 bits, and its word at `+0x20`.
     fn object_key(&mut self, id: u32) -> Option<u32>;
 }
@@ -166,7 +173,7 @@ pub trait DrainHost: UpdateHost {
 /// same code `0x6C6AD0` holds inline: the engine id a stored word stands for. With bit 31 set, the word at `+0x20` of
 /// `0x6CDAF0(w & 0x3FFFFFFF)`'s object (0 with no object); with bit 30 set, `table[w & 0x3FFFFFFF]` when the table exists
 /// and the index is at most `0x1FF`, else 0; otherwise `w & 0x3FFFFFFF`.
-pub fn resolve_word(w: u32, table: Option<&[u32]>, host: &mut dyn TransformHost) -> u32 {
+pub fn resolve_word(w: u32, table: Option<&[u32]>, host: &mut dyn InventoryHost) -> u32 {
     let low = w & 0x3FFF_FFFF;
     if w & 0x8000_0000 != 0 {
         host.object_key(low).unwrap_or(0)
@@ -180,8 +187,8 @@ pub fn resolve_word(w: u32, table: Option<&[u32]>, host: &mut dyn TransformHost)
     }
 }
 
-/// The calls `0x6C6910` makes into code outside this file, past those of [`TransformHost`].
-pub trait ReceiveHost: TransformHost {
+/// The calls `0x6C6910` makes into code outside this file, past those of [`InventoryHost`].
+pub trait ReceiveHost: InventoryHost {
     /// `0x648D80` on the table `0xDF9160` and the two array reads behind it: the word of `guid`'s row, `0` with no row.
     fn row_word(&mut self, guid: u32) -> u32;
     /// `0x6C6BF0` (a jump through a SecuROM slot no memory dump resolves; `edi` = the record's `+4`, `esi` = a local): the
@@ -192,15 +199,16 @@ pub trait ReceiveHost: TransformHost {
 }
 
 /// The calls `0x6C6280` makes into code outside this file, past those of the traits it is built on.
-pub trait ScanHost: TransformHost + PriorityHost + DrainHost {
+pub trait ScanHost: InventoryHost + PriorityHost + DrainHost {
     /// `0x70F640` (`esi` = a local it fills): the viewer list [`PriorityHost::score`] is handed.
     fn viewers(&mut self) -> u32;
     /// `0x6CD960(0)`: the player index of the first local player.
     fn local_slot(&mut self) -> i32;
     /// `0x6CDAF0(i)`: the player object's words, `None` when it returns 0.
     fn player_words(&mut self, i: i32) -> Option<PlayerWords>;
-    /// The next row of the container at `0x17BF3F0` as `0x407610` walks its key table: the key and the five words of
-    /// its record, `None` past the last one.
+    /// The next row of the `RuntimeInventory` container at `0x17BF3F0` as `0x407610` walks its key table: the key and the
+    /// first five words of its record (primary, secondary, vehicle weapon, last primary, last secondary), `None` past the
+    /// last one.
     fn next_row(&mut self) -> Option<(u32, [u32; 5])>;
     /// `0x5857E0` (`eax` = the guid, `ecx` = `0x17C02D8`): the word at `+0x18` of the guid's row, `None` with no row.
     fn row_flags(&mut self, guid: u32) -> Option<u16>;
@@ -226,9 +234,9 @@ pub struct ScanFlags {
     pub server: bool,
 }
 
-/// The entity-transform replication cache, the static object at `0x14A2824` (vtable `0xBCF6F8`), `0x3C` bytes.
+/// The inventory replication cache, the static object at `0x14A2824` (vtable `0xBCF6F8`), `0x3C` bytes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TransformCache {
+pub struct InventoryCache {
     /// `+4`: the byte `0x6C6220` masks with `0xFC`.
     pub flags: u8,
     /// `+0x10`: cleared by `0x6C6220`.
@@ -243,13 +251,13 @@ pub struct TransformCache {
     pub free_head: u32,
     /// `+0x20`: the pending array's address (`0` none).
     pub pend_ptr: u32,
-    /// `+0x20` / `+0x24`: the array of pending record handles and its count; `+0x28` is [`TransformCache::pend_cap`].
+    /// `+0x20` / `+0x24`: the array of pending record handles and its count; `+0x28` is [`InventoryCache::pend_cap`].
     pub pend: Vec<u32>,
     /// `+0x28`: the capacity of the pending array.
     pub pend_cap: i32,
     /// `+0x2C`: the entry array's address (`0` none).
     pub entries_ptr: u32,
-    /// `+0x2C` / `+0x30`: the entry array (seven words each) and its count; `+0x34` is [`TransformCache::entries_cap`].
+    /// `+0x2C` / `+0x30`: the array of received updates not yet used up (seven words each) and its count; `+0x34` is [`InventoryCache::entries_cap`].
     pub entries: Vec<[u32; 7]>,
     /// `+0x34`: the capacity of the entry array.
     pub entries_cap: i32,
@@ -257,7 +265,7 @@ pub struct TransformCache {
     pub field_38: u32,
 }
 
-impl TransformCache {
+impl InventoryCache {
     /// `0x6C6220` (the constructor of the static object): `+4 &= 0xFC`, `+0x10` = 0, every word from `+0x14` to `+0x38`
     /// = 0.
     pub fn construct(&mut self) {
@@ -301,7 +309,7 @@ impl TransformCache {
     }
 
     /// `0x6C6E70` (vtable slot 4, `ecx` = the cache): calls the slot `0x6C6FB0`, then every word from `+0x14` to `+0x38` = 0.
-    pub fn release(&mut self, host: &mut dyn TransformHost) {
+    pub fn release(&mut self, host: &mut dyn InventoryHost) {
         host.slot_6c6fb0();
         self.clear_pointers();
     }
@@ -312,13 +320,13 @@ impl TransformCache {
         self.pool.resize(POOL_RECORDS, PoolRecord::default());
         for i in 0..POOL_RECORDS {
             self.pool[i].key = 0;
-            self.pool[i].body[0] = if i + 1 < POOL_RECORDS { i as u32 + 2 } else { 0 };
+            self.pool[i].inventory[0] = if i + 1 < POOL_RECORDS { i as u32 + 2 } else { 0 };
         }
         self.free_head = 1;
     }
 
     /// `0x6C6EB0` (vtable slot 10, `ecx` = the cache, `index` = the object at `+0x14`): clears the index pool's `0x200` slots
-    /// and its `+0` word, relinks the free list ([`TransformCache::link_free_list`]), then `+0x24`, `+0x30` and `+0x38` = 0.
+    /// and its `+0` word, relinks the free list ([`InventoryCache::link_free_list`]), then `+0x24`, `+0x30` and `+0x38` = 0.
     pub fn reset(&mut self, index: &mut IndexPool) {
         index.slots.clear();
         index.slots.resize(INDEX_SLOTS, 0);
@@ -332,15 +340,15 @@ impl TransformCache {
     /// `0x6C66F0` (`edx` = the key, `ecx` = the address of 20 payload bytes): takes the head of the free list, or returns
     /// `None` when it is empty. The record gets `key`, the payload in `+4..+0x18`, `+0x18` = 0, `+0x20` = `+0x38` of the cache,
     /// `+0x24` = 0; `0x50B250` is then called with the word at `+0x14`. Returns the record's index.
-    pub fn take_record(&mut self, key: u32, payload: &[u32; 5], host: &mut dyn TransformHost) -> Option<u32> {
+    pub fn take_record(&mut self, key: u32, payload: &[u32; 5], host: &mut dyn InventoryHost) -> Option<u32> {
         if self.free_head == 0 {
             return None;
         }
         let at = (self.free_head - 1) as usize;
-        self.free_head = self.pool.get(at)?.body[0];
+        self.free_head = self.pool.get(at)?.inventory[0];
         let field_38 = self.field_38;
         let rec = self.pool.get_mut(at)?;
-        rec.body = *payload;
+        rec.inventory = *payload;
         rec.key = key;
         rec.flag_18 = 0;
         rec.field_20 = field_38;
@@ -381,14 +389,14 @@ impl TransformCache {
             return;
         };
         rec.key = 0;
-        rec.body[0] = self.free_head;
+        rec.inventory[0] = self.free_head;
         self.free_head = value;
         host.index_remove(key);
     }
 
     /// `0x6C67F0`: sorts the pending records by priority ([`sort_by_priority`]) and sends the first
     /// [`SENDS_PER_DRAIN`] of them or all, if fewer. A record with `+0x18` set is sent without source words and released
-    /// ([`TransformCache::release_record`]); otherwise the words are its `+4..+0x10` through `0x6654B0` and its `+0x14`.
+    /// ([`InventoryCache::release_record`]); otherwise the words are its `+4..+0x10` through `0x6654B0` and its `+0x14`.
     /// After each send the last pending handle is copied over the sent one and the count drops by one; the loop's index
     /// still advances over the array as it then stands, past the count when it has fallen below it.
     pub fn drain_pending(&mut self, index: &IndexPool, server: bool, host: &mut dyn DrainHost) {
@@ -408,7 +416,7 @@ impl TransformCache {
                 return;
             };
             let source = (rec.flag_18 == 0).then(|| {
-                let [a, b, c, d, e] = rec.body;
+                let [a, b, c, d, e] = rec.inventory;
                 [host.resolve_id(a), host.resolve_id(b), host.resolve_id(c), host.resolve_id(d), e]
             });
             send_update(rec.key, rec.tag_25, source.as_ref(), server, host);
@@ -422,7 +430,7 @@ impl TransformCache {
     }
 
     /// `0x6C6910` (`eax` = the cache, one stack argument: a 28-byte update). With the byte at `+5` not 0, the entry of the
-    /// update's id is removed ([`TransformCache::remove_by_id`]), and unless `0x6F9260` answers true for the update it is
+    /// update's id is removed ([`InventoryCache::remove_by_id`]), and unless `0x6F9260` answers true for the update it is
     /// appended while the count is below the capacity (a signed compare). With the byte 0, the record the index pool maps
     /// the id to gets `+0x24` = 1 when the words `0x6C6BF0` gives for its payload differ from those `0x6F90E0` reads of the
     /// update.
@@ -430,7 +438,7 @@ impl TransformCache {
         let id = resolve_word(update[0], table, host);
         if update[1] & 0xFF00 != 0 {
             self.remove_by_id(id, table, host);
-            if !host.entry_expired(update) && (self.entries.len() as i32) < self.entries_cap {
+            if !host.apply_update(update) &&(self.entries.len() as i32) < self.entries_cap {
                 self.entries.push(*update);
             }
             return;
@@ -447,7 +455,7 @@ impl TransformCache {
             println!("net state: 0x6C6910 record handle {value} of id 0x{id:08X} is outside the pool: left alone");
             return;
         };
-        let expected = host.expected_words(&rec.body);
+        let expected = host.expected_words(&rec.inventory);
         if expected != host.update_words(update, row) {
             rec.flag_24 = 1;
         }
@@ -458,7 +466,7 @@ impl TransformCache {
     /// by copying the last entry over it. The word resolves, with bit 31 set, to `0x6CDAF0(w & 0x3FFFFFFF)`'s object word at
     /// `+0x20` (0 when there is no object); with bit 30 set (bit 31 clear), to `table[w & 0x3FFFFFFF]` when the table exists and the
     /// index is at most `0x1FF` (else 0); otherwise to `w & 0x3FFFFFFF`.
-    pub fn remove_by_id(&mut self, id: u32, table: Option<&[u32]>, host: &mut dyn TransformHost) {
+    pub fn remove_by_id(&mut self, id: u32, table: Option<&[u32]>, host: &mut dyn InventoryHost) {
         for i in 0..self.entries.len() {
             if resolve_word(self.entries[i][0], table, host) == id {
                 let last = self.entries.len() - 1;
@@ -470,7 +478,7 @@ impl TransformCache {
     }
 
     /// `0x6C6280` (no arguments; the cache is the static object), the per-frame scan. With `[0xDFBD74]`, `[0xDFBD75]`
-    /// and `[0xDFBD8B]` set: drops the expired entries, builds the viewer list, inverts `+0x38` and walks the rows of
+    /// and `[0xDFBD8B]` set: applies the received updates and drops the used-up ones, builds the viewer list, inverts `+0x38` and walks the rows of
     /// `0x17BF3F0` (`+0x18` of the RuntimeInventory container `0x17BF3D8`), five words each. A row is taken when its key is a player's character whose row has a bit of `0x3000` set, or is not
     /// a player's character and is either outside the `0x4` range of the top nibble or in the `0x6B2E80` table. The
     /// payload is the row's words `0, 1, 3, 4, 2`; when word 2 or 3 of it is 0, `0x6C6C30` is called to write them.
@@ -480,14 +488,14 @@ impl TransformCache {
     /// client for another's key and on a server for another player's character, else 1.
     ///
     /// Then every record of the pool with a key and an old stamp gets `+0x18` = 1 and is queued when `+0x25` is set,
-    /// else released; last [`TransformCache::drain_pending`].
+    /// else released; last [`InventoryCache::drain_pending`].
     /// `index` is the index pool as the frame starts: its inserts and removals go to the host, and no lookup here reads a
     /// key this call inserted or removed (a container holds a key once).
     pub fn scan(&mut self, flags: ScanFlags, index: &IndexPool, host: &mut dyn ScanHost) {
         if !(flags.net && flags.flag_75 && flags.flag_8b) {
             return;
         }
-        self.drop_expired(host);
+        self.apply_updates(host);
         let viewers = host.viewers();
         self.field_38 = !self.field_38;
         let slot = host.local_slot();
@@ -502,9 +510,10 @@ impl TransformCache {
                 continue;
             }
             let [w0, w1, w2, w3, w4] = row;
-            let mut body = [w0, w1, w3, w4, w2];
-            if body[2] == 0 || body[3] == 0 {
-                let (low, high) = body.split_at_mut(3);
+            // primary, secondary, last primary, last secondary, vehicle weapon
+            let mut inventory = [w0, w1, w3, w4, w2];
+            if inventory[2] == 0 || inventory[3] == 0 {
+                let (low, high) = inventory.split_at_mut(3);
                 host.fill_missing(guid, &mut low[2], &mut high[0]);
             }
             let value = match mercs2_formats::shader_registry::pool_find(guid, &index.slots) {
@@ -518,16 +527,16 @@ impl TransformCache {
                     continue;
                 };
                 rec.field_20 = field_38;
-                if rec.flag_24 == 0 && rec.body == body {
+                if rec.flag_24 == 0 && rec.inventory == inventory {
                     continue;
                 }
                 rec.flag_24 = 0;
-                rec.body = body;
+                rec.inventory = inventory;
                 rec.key = guid;
                 rec.flag_18 = 0;
                 value - 1
             } else {
-                let Some(handle) = self.take_record(guid, &body, host) else {
+                let Some(handle) = self.take_record(guid, &inventory, host) else {
                     continue;
                 };
                 let withheld = (flags.client && guid != own)
@@ -557,13 +566,14 @@ impl TransformCache {
         self.drain_pending(index, flags.server, host);
     }
 
-    /// `0x6C6A50`: walks the entry array and removes every entry `0x6F9260` answers true for, by copying the last entry over
-    /// it and shortening the array; the entry copied in is asked about next. `entry_expired` is called once per look.
-    pub fn drop_expired(&mut self, host: &mut dyn TransformHost) {
+    /// `0x6C6A50`: walks the received updates, applies each (`0x6F9260`) and removes every one it answers true for, by
+    /// copying the last one over it and shortening the array; the one copied in is applied next. `apply_update` is called
+    /// once per look.
+    pub fn apply_updates(&mut self, host: &mut dyn InventoryHost) {
         let mut i = 0usize;
         while (i as i32) < self.entries.len() as i32 {
             let entry = self.entries[i];
-            if host.entry_expired(&entry) {
+            if host.apply_update(&entry) {
                 let last = self.entries.len() - 1;
                 self.entries[i] = self.entries[last];
                 self.entries.pop();
