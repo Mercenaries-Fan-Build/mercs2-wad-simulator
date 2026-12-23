@@ -612,7 +612,7 @@ pub struct Store {
     pub expired: Vec<i32>,
     /// `[0x17BA4A0]`: counts 0x100 more in every frame, and 1 more for every answer kept in `blamed`.
     pub frames: u32,
-    /// Who was blamed, by the id of the hit (`0x589A50`).
+    /// Who was blamed, by the hit's instigator (`0x589A50`).
     pub blamed: BlameMemo,
 }
 
@@ -646,7 +646,8 @@ impl Store {
         self.lists.get(i).map_or(&[], Vec::as_slice)
     }
 
-    /// The record the table holds for `id` (`0x8242B0` on `0x17B8450` with key `id * 0x9E3779B9`).
+    /// `0x58C5D0` (slot body `0x4EA8B0`; `ecx` = the id): the record the table holds for `id` (`0x8242B0` on `0x17B8450` with
+    /// key `id * 0x9E3779B9`). A person's own record has his guid as its id.
     pub fn find(&self, id: i32) -> Option<RecId> {
         probe(&self.keys, (id as u32).wrapping_mul(KEY_MUL)).and_then(|s| self.vals[s])
     }
@@ -1145,7 +1146,7 @@ const KEY_CE27: u32 = 0xCE27_C791;
 const LABEL_2B8D: u32 = 0x2B8D_1FDF;
 
 /// How `0x589A50` scores one hit: the scorer, the weight of each of the eight countdowns, and whether the answer is kept
-/// under the hit's id (`bl`).
+/// under the hit's instigator (`bl`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Judging {
     pub scorer: Scorer,
