@@ -1,0 +1,33 @@
+# 0x841DC0: vtable 0xBE2718 +0x50. As 0x841860 (see 00841860.yaml) with handler virtual +0x68.
+# Branches: handler present, null.
+function: 0x00841DC0
+name: fn_00841dc0
+convention: thiscall
+pops: 60
+fpu_cw: 0x027F
+stubs: [{name: h, convention: thiscall, args: [{name: self}, {name: a}, {name: b}, {name: c}, {name: d}, {name: e}, {name: f}, {name: g}, {name: i}, {name: j}, {name: k}, {name: l}, {name: m}, {name: n}, {name: o}, {name: p}], returns: 0}]
+args:
+  - {name: self, kind: ptr, to: obj, at: 4, reg: ecx}
+  - {name: w1, kind: int, default: 1}
+  - {name: w2, kind: int, default: 2}
+  - {name: w3, kind: int, default: 3}
+  - {name: w4, kind: int, default: 4}
+  - {name: w5, kind: int, default: 5}
+  - {name: w6, kind: int, default: 6}
+  - {name: w7, kind: int, default: 7}
+  - {name: w8, kind: int, default: 8}
+  - {name: w9, kind: int, default: 9}
+  - {name: w10, kind: int, default: 10}
+  - {name: w11, kind: int, default: 11}
+  - {name: w12, kind: int, default: 12}
+  - {name: w13, kind: int, default: 13}
+  - {name: w14, kind: int, default: 14}
+  - {name: w15, kind: int, default: 15}
+  - {name: obj, kind: heap, size: 0x40, fill: 0x00, fields: [{name: h, offset: 0x34, kind: int, default: 0x017D0C00}]}
+  - {name: hobj, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x017D1000}]}
+  - {name: vt, kind: global, address: 0x017D1000, size: 0x90, fields: [{name: s, offset: 0x68, kind: stub, to: h}]}
+capture: ["out:obj", calls]
+cases:
+  - {}
+  - {w1: 0xFFFFFFFF, w15: 0x80000000}
+  - {obj: {h: 0}}
