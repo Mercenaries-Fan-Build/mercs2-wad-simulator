@@ -1,0 +1,29 @@
+# 0x7437B0 when the row asks for an asset (+0x22 = 0) and 0x43D200 answers none: no sampler and no Result node.
+function: 0x007437b0
+name: fn_007437b0_emote_ctor_noasset
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - {name: row, at: 0x005857E0, convention: cdecl, args: [{name: pool, reg: ecx}, {name: guid, reg: eax}], returns: 27197440}
+  - {name: asset, at: 0x0043D200, convention: cdecl, args: [{name: handle, reg: eax}], returns: 0}
+args:
+  - {name: owner, kind: int, reg: eax, default: 0x5005, min: 1, max: 100000, edges: none}
+  - {name: node, kind: inout, size: 0x38, fields: [
+      {name: f, offset: 0x1C, kind: u8, default: 0xFF, min: 0, max: 255},
+      {name: result, offset: 0x28, kind: int, default: 0x22222222},
+      {name: child, offset: 0x34, kind: int, default: 0x11111111}]}
+  - {name: guid, kind: int, default: 0x1001, reg: ecx, min: 1, max: 100000, edges: none}
+  - name: row
+    kind: global
+    address: 0x019F0000
+    size: 0x24
+    fields:
+      - {name: handle, offset: 0x1C, kind: int, default: 0x2002, min: 0, max: 5, edges: bounded}
+      - {name: loop, offset: 0x20, kind: u8, default: 1, min: 0, max: 255}
+      - {name: clip, offset: 0x22, kind: u8, default: 0, min: 0, max: 0, edges: none}
+capture: [eax, "out:node", calls]
+cases:
+  - {}
+  - {row: {loop: 0}}
+generate: {seed: 74371, count: 10, edges: false}
