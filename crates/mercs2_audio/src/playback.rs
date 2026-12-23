@@ -203,9 +203,6 @@ pub struct Instance {
     pub priority: f32,
     /// The seconds its wave starts at (`+0x7C`), given to every wave it creates (`0x00837830`).
     pub start_s: f32,
-    /// Whether its voice has held a wave since the source it has now was made: a source whose wave is given up is
-    /// dropped, and the next wave is a new one.
-    pub waved: bool,
     /// The playback rate and the filter parameters of its latest update, which a new wave takes.
     pub rate: u32,
     /// See [`rate`](Self::rate); `None` for a cue without a filter.
