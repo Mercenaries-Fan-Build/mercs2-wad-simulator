@@ -1,0 +1,30 @@
+name: "0x67BE70 (the clip-event queue's push)"
+function: 0x0067be70
+convention: cdecl
+fpu_cw: 0x027F
+# ESI = the record, 12 bytes. [0x1212870] blocks (0x67BE70). The word at [fs:[2Ch][0]+8] goes to [0x1212874] (not
+# part of the queue). Count [0x1211B48] below 0x100 (0x67BE9E): the record to 0x1211B70 + 12 * count, the mask byte
+# [0x1211B4C] to 0x1212770 + count, the count up, and one added to each of the eight counters at 0x1211B50 whose mask
+# bit is set. The lock is modelled. The captures are the count, the counters, the first four records, records 254 and
+# 255, and the mask bytes of those.
+imports: auto
+thread: {tls_array: {0: block}}
+args:
+  - {name: rec, kind: in, size: 12, reg: esi}
+  - {name: count, kind: global, address: 0x01211B48, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, default: 0, edges: none}]}
+  - {name: mask, kind: global, address: 0x01211B4C, size: 4, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 255, default: 0x13}]}
+  - {name: counters, kind: global, address: 0x01211B50, size: 32}
+  - {name: blocked, kind: global, address: 0x01212870, size: 4, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 0, default: 0, edges: none}]}
+capture: ["out:count", "out:counters", "mem:0x01211B70:48", "mem:0x01212758:24", "mem:0x01212770:4", "mem:0x0121286C:4"]
+cases:
+  - {}
+  - {count: {v: 1}, mask: {v: 0}}
+  - {count: {v: 2}, mask: {v: 255}}
+  - {count: {v: 3}, mask: {v: 128}}
+  - {count: {v: 254}}
+  - {count: {v: 255}, mask: {v: 5}}
+  - {count: {v: 256}}
+  - {count: {v: 257}}
+  - {blocked: {v: 1}}
+  - {blocked: {v: 255}, count: {v: 2}}
+generate: {seed: 3, count: 20, edges: false}
