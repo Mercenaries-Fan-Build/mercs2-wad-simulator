@@ -1,0 +1,28 @@
+# 0x8413C0 with the session object's virtual +0x40 answering 0 (see 008413c0.yaml): no call into 0x844DF0, al = 1.
+function: 0x008413C0
+name: fn_008413c0_no
+convention: stdcall
+pops: 32
+fpu_cw: 0x027F
+stubs:
+  - {name: present, convention: thiscall, args: [{name: self}], returns: 0}
+  - {name: set, convention: stdcall, at: 0x00844DF0, args: [{name: type, reg: edi}, {name: a}, {name: b}, {name: c}, {name: d}, {name: e}, {name: f}, {name: g}, {name: i}], returns: 0}
+args:
+  - {name: self, kind: ptr, to: obj, reg: eax}
+  - {name: type, kind: int, reg: edi, default: 0x0E0E0E0E}
+  - {name: w1, kind: int, default: 1}
+  - {name: w2, kind: int, default: 2}
+  - {name: w3, kind: int, default: 3}
+  - {name: w4, kind: int, default: 4}
+  - {name: w5, kind: int, default: 5}
+  - {name: w6, kind: int, default: 6}
+  - {name: w7, kind: int, default: 7}
+  - {name: w8, kind: int, default: 8}
+  - {name: obj, kind: heap, size: 0x40, fill: 0x00, fields: [{name: inner, offset: 0x3C, kind: int, default: 0x017D2000}]}
+  - {name: inner, kind: global, address: 0x017D2000, size: 0x40}
+  - {name: sdk, kind: global, address: 0x00E74EC0, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x017D0C00}]}
+  - {name: sobj, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x017D1000}]}
+  - {name: vt, kind: global, address: 0x017D1000, size: 0x90, fields: [{name: s, offset: 0x40, kind: stub, to: present}]}
+capture: [eax, calls]
+cases:
+  - {}
