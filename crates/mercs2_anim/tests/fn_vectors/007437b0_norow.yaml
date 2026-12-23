@@ -1,0 +1,20 @@
+# 0x7437B0 when 0x5857E0 finds no row in pool 0x17BF428: only the node's own fields are written (see 007437b0.yaml).
+function: 0x007437b0
+name: fn_007437b0_emote_ctor_norow
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - {name: row, at: 0x005857E0, convention: cdecl, args: [{name: pool, reg: ecx}, {name: guid, reg: eax}], returns: 0}
+args:
+  - {name: owner, kind: int, reg: eax, default: 0x5005, min: 1, max: 100000, edges: none}
+  - {name: node, kind: inout, size: 0x38, fields: [
+      {name: f, offset: 0x1C, kind: u8, default: 0xFF, min: 0, max: 255},
+      {name: result, offset: 0x28, kind: int, default: 0x22222222},
+      {name: child, offset: 0x34, kind: int, default: 0x11111111}]}
+  - {name: guid, kind: int, default: 0x1001, reg: ecx, min: 1, max: 100000, edges: none}
+capture: [eax, "out:node", calls]
+cases:
+  - {}
+  - {node: {f: 0}}
+generate: {seed: 74370, count: 10, edges: false}
