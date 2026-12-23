@@ -1,0 +1,84 @@
+# FUN_006B15E0(entity, type, activation, mode) for a fixed body made dynamic again, with its motion swap 0x6B2140 and its
+# constraint take-off 0x6B1A00 running as the exe's code, so that the body's type byte changes (the joins at 0x6B1819 run) and
+# the constraint list is not empty (the re-add loop 0x6B17B0 runs). 006b15e0.yaml stubs both.
+# Recorded: 0x8E0BF0 (the constraint off its island), 0x8E1030 (added again), 0x6B1200 (the island merge).
+# The entity: fixed, a saved box motion, one master constraint and one slave constraint, two collision entries. Each partner
+# is of a type and on an island (the entity's or another) of its own.
+# Port: `HavokWorld::cross_fixed`; the test compares the constraints added again, in order, and the merges asked for.
+function: 0x006b15e0
+name: fn_006b15e0_joins
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+libraries: [msvcr80.dll]
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+stubs:
+  - {name: remove, at: 0x008E0BF0, convention: cdecl, args: [{name: instance}], returns: 0}
+  - {name: add, at: 0x008E1030, convention: cdecl, args: [{name: world}, {name: instance}], returns: 0}
+  - {name: actions_fixed, at: 0x006AFD90, convention: cdecl, args: [{name: entity}, {name: list}], returns: 0}
+  - {name: tracks, at: 0x006B1BA0, convention: cdecl, args: [{name: src}, {name: entity}, {name: dst}, {name: type}], returns: 0}
+  - {name: out_of_island, at: 0x006AFD40, convention: cdecl, args: [{name: world}, {name: entity}], returns: 0}
+  - {name: boxes, at: 0x008DD7D0, convention: thiscall, args: [{name: entity}, {name: world}, {name: shape}], returns: 0}
+  - {name: into_island, at: 0x006AF9A0, convention: cdecl, args: [{name: world}, {name: entity}, {name: activation}], returns: 0}
+  - {name: actions_back, at: 0x006AFFE0, convention: cdecl, args: [{name: world}, {name: list}], returns: 0}
+  - {name: join, at: 0x006B1200, convention: cdecl, args: [{name: world}, {name: entity}, {name: other}], returns: 0}
+  - {name: merge_tracks, at: 0x00909B50, convention: cdecl, args: [{name: dst}, {name: src}], returns: 0}
+  - {name: filter, at: 0x008D9FE0, convention: thiscall, args: [{name: world}, {name: entity}, {name: mode}, {name: collection}], returns: 0}
+args:
+  - name: entity
+    kind: inout
+    size: 0x200
+    fill: 0
+    fields:
+      - {name: size, offset: 4, kind: u16, min: 1, max: 1, edges: none}
+      - {name: refs, offset: 6, kind: u16, min: 2, max: 2, edges: none}
+      - {name: world, offset: 8, kind: ptr, to: w}
+      - {name: q, offset: 0x2A, kind: u16, min: 1, max: 1, edges: none}
+      - {name: entries, offset: 0x5C, kind: ptr, to: earr}
+      - {name: nentries, offset: 0x60, kind: int, min: 0, max: 2, edges: bounded}
+      - {name: masters, offset: 0x98, kind: ptr, to: marr}
+      - {name: nm, offset: 0x9C, kind: u16, min: 0, max: 1, edges: bounded}
+      - {name: slaves, offset: 0xA0, kind: ptr, to: sarr}
+      - {name: ns, offset: 0xA4, kind: u16, min: 0, max: 1, edges: bounded}
+      - {name: island, offset: 0xB8, kind: ptr, to: isl}
+      - {name: vt, offset: 0xD0, kind: int, min: 0x00B592EC, max: 0x00B592EC, edges: none}
+      - {name: type, offset: 0xD8, kind: u8, min: 7, max: 7, edges: none}
+      - {name: saved, offset: 0x1E8, kind: ptr, to: saved_block}
+      - {name: sq, offset: 0x1EC, kind: u16, min: 3, max: 3, edges: none}
+  - {name: type, kind: int, min: 4, max: 4, edges: none}
+  - {name: activation, kind: int, min: 0, max: 1, edges: bounded}
+  - {name: mode, kind: int, min: 0, max: 1, edges: bounded}
+  - name: saved_block
+    kind: heap
+    size: 0x130
+    fields:
+      - {name: svt, offset: 0, kind: int, min: 0x00B5921C, max: 0x00B5921C, edges: none}
+      - {name: ssize, offset: 4, kind: u16, min: 0x120, max: 0x120, edges: none}
+      - {name: srefs, offset: 6, kind: u16, min: 2, max: 2, edges: none}
+      - {name: stype, offset: 8, kind: u8, min: 4, max: 4, edges: none}
+  - {name: w, kind: inout, size: 0x300, fields: [{name: sim, offset: 8, kind: ptr, to: sim}, {name: held, offset: 0x8C, kind: u8, min: 0, max: 0, edges: none}]}
+  - {name: sim, kind: heap, size: 0x40}
+  - {name: isl, kind: inout, size: 0x80, fields: [{name: count, offset: 0x4C, kind: int, min: 1, max: 1, edges: none}]}
+  - {name: isl2, kind: heap, size: 0x80}
+  - {name: earr, kind: heap, size: 16, fields: [{name: e0, offset: 4, kind: ptr, to: p0, at: 0x10}, {name: e1, offset: 12, kind: ptr, to: p1, at: 0x10}]}
+  - {name: p0, kind: heap, size: 0x100, fields: [{name: back, offset: 0x20, kind: u8, min: 0xF0, max: 0xF0, edges: none}, {name: island, offset: 0xB8, kind: ptr, to: isl2}, {name: type, offset: 0xD8, kind: u8, min: 4, max: 4, edges: none}]}
+  - {name: p1, kind: heap, size: 0x100, fields: [{name: back, offset: 0x20, kind: u8, min: 0xF0, max: 0xF0, edges: none}, {name: island, offset: 0xB8, kind: ptr, to: isl2}, {name: type, offset: 0xD8, kind: u8, min: 7, max: 7, edges: none}]}
+  - {name: marr, kind: heap, size: 0x30, fields: [{name: m0, offset: 0, kind: ptr, to: c0}]}
+  - {name: sarr, kind: heap, size: 4, fields: [{name: s0, offset: 0, kind: ptr, to: c1}]}
+  - {name: c0, kind: heap, size: 0x10, fields: [{name: size, offset: 4, kind: u16, min: 1, max: 1, edges: none}, {name: refs, offset: 6, kind: u16, min: 2, max: 2, edges: none}, {name: island, offset: 8, kind: ptr, to: ci}]}
+  - {name: c1, kind: heap, size: 0x10, fields: [{name: size, offset: 4, kind: u16, min: 1, max: 1, edges: none}, {name: refs, offset: 6, kind: u16, min: 2, max: 2, edges: none}, {name: island, offset: 8, kind: ptr, to: ci}]}
+  - {name: ci, kind: heap, size: 0x30}
+capture: ["out:entity", "out:w", calls]
+cases:
+  - {entity: {nentries: 2, nm: 1, ns: 1}}
+  - {entity: {nentries: 2, nm: 0, ns: 0}}
+  - {entity: {nentries: 2, nm: 1, ns: 0}, p1: {type: 4}}
+  - {entity: {nentries: 2, nm: 0, ns: 1}}
+  - {entity: {nentries: 1}, p0: {type: 6}}
+  - {entity: {nentries: 0, nm: 1, ns: 1}}
+generate: {seed: 31, count: 12, edges: false}
