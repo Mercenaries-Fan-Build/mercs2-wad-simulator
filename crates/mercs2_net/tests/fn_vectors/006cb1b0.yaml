@@ -49,6 +49,12 @@ args:
   - {name: holder, kind: heap, size: 0x30, fields: [{name: o, offset: 0x24, kind: int, default: 0x7654}]}
   - {name: g_hl, kind: global, address: 0x01176184, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: holder}]}
 capture: ["mem:0x014CF36C:0x20", "mem:0x014DCC8C:4", "mem:0x01175FFC:4", "mem:0x01175FBC:4", "mem:0x00EDB198:4", "mem:0x00EDB158:4", calls]
+# Cases by row: 0 the plain path (0x6CB320: connectingDisplay, 0x6158C0, 0xBBC3B4); 1 [0xDFBD8A] 1 (0x6CB1CA) and the log
+# path through 0x841450 and the virtual; 2 [0xDFBD8A] 2 (no clear of [0x1175FFE]); 3 [0xDFBD75] 0 (0x6CB2AD); 4 a null
+# +0x28 (0x6CB2C5); 5 [0xDFBD78] 0 (0x6CB24E) falling to 0x6CB318; 6 then [0xDFBD77] set (0x6CCE70); 7 [0xDFBD77] set with
+# [0xDFBD8A] clear; 8 no session object (0x6CB303); 9 [0x1175FBE] 0 (0x6CB371); 10 a movie in another state; 11 and 12 the
+# screen's hash other and the screen null (0x6CB1D7, 0x6CB1E0); 13 a peer whose +0x7C is 0. The answers 0 of 0x464230 and
+# 0x609940 are 006cb1b0_notext.yaml and 006cb1b0_noworld.yaml.
 cases:
   - {}
   - {g_8a: {v: 1}}
