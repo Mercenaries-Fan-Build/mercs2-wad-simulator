@@ -1,0 +1,41 @@
+# 0x589620 Scorer::UpTheLine (stimulus.rs): vtable 0xBB3E68 +4. thiscall ecx = the scorer (+4 falloff, +8 cone), stack: suspect
+#   transform (position +0..+8, rotation quaternion +0x10..+0x1C), the hit's source (not read), the hit (position +0..+8), the way back
+#   (12 bytes); ret 0x10; st0 back. x87 and SSE, control word 0x027F. Constants from the image: [0xB92874] 2, [0xB9B664] 1,
+#   [0xDFDDD8] 0.7, [0xBEAC00] 3.333, [0xDFDDBC] 1.1, [0xB9854C] 0.2. Calls: 0x401740 (sqrt).
+# Cases: outside the cone (result 0), inside it facing down the line (scaled by 3.33) and facing away ((x+1.1)*0.2); d = 0; cone 1;
+#   the three falloff/cone pairs 0x589A50 passes.
+name: fn_00589620
+function: 0x00589620
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: this, kind: this, size: 12, fields: [{name: falloff, offset: 4, kind: f32, min: 100, max: 30000, default: 19600, edges: all}, {name: cone, offset: 8, kind: f32, min: -0.9, max: 0.99, default: 0.5, edges: all}]}
+  - name: s
+    kind: in
+    size: 32
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -30, max: 30, default: 10.0}
+      - {name: y, offset: 4, kind: f32, min: -6, max: 3, default: -2.0}
+      - {name: z, offset: 8, kind: f32, min: -30, max: 30, default: 0.0}
+      - {name: qx, offset: 16, kind: f32, min: -1, max: 1, default: 0.0}
+      - {name: qy, offset: 20, kind: f32, min: -1, max: 1, default: 0.0}
+      - {name: qz, offset: 24, kind: f32, min: -1, max: 1, default: 0.0}
+      - {name: qw, offset: 28, kind: f32, min: -1, max: 1, default: 1.0}
+  - {name: source, kind: int, default: 0x55, edges: none}
+  - {name: h, kind: in, size: 48, fields: [{name: x, offset: 0, kind: f32, min: -3, max: 3, default: 0.0}, {name: y, offset: 4, kind: f32, min: -3, max: 3, default: 0.0}, {name: z, offset: 8, kind: f32, min: -3, max: 3, default: 0.0}]}
+  - {name: back, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -1, max: 1, default: 1.0}, {name: y, offset: 4, kind: f32, min: -0.3, max: 0.3, default: 0.0}, {name: z, offset: 8, kind: f32, min: -1, max: 1, default: 0.0}]}
+capture: [st0]
+cases:
+  - {}
+  - {back: {x: -1.0}}
+  - {s: {qy: 1.0, qw: 0.0}}
+  - {s: {qy: 0.70710677, qw: 0.70710677}}
+  - {s: {qy: -0.70710677, qw: 0.70710677}}
+  - {s: {qy: 0.70710677, qw: -0.70710677}, back: {x: 0.6, z: 0.8}}
+  - {s: {x: 0.0, y: -2.0, z: 0.0}}
+  - {this: {cone: 1.0}}
+  - {this: {falloff: 25600.0, cone: 0.8}}
+  - {this: {falloff: 19600.0, cone: 0.96}}
+  - {this: {falloff: 19600.0, cone: 0.92}, s: {y: -1.5, z: 1.0}}
+  - {s: {qx: 0.0, qy: 0.0, qz: 0.0, qw: 0.0}}
+generate: {seed: 6, count: 300, edges: true}
