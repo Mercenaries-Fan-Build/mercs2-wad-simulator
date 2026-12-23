@@ -67,8 +67,9 @@ fn fn_0071c220_default_block_drifts() {
     assert!(moved >= 1, "no case moved a word");
 }
 
-/// The field of view's part of `0x71ADF0` (the word `+0x5E8`) against [`human_camera::field_of_view`], every row. The rest of
-/// what the function writes is not compared.
+/// The field of view's part of `0x71ADF0` (the word `+0x5E8`) against [`human_camera::field_of_view`], every row. The
+/// control points `+0x718`..`+0x75F` and `+0x7A0`..`+0x7AB`, which the function also writes, are not compared; every other
+/// byte of the camera is as it was.
 #[test]
 fn fn_0071adf0_field_of_view_word() {
     let v = load(include_str!("fn_vectors/0071adf0.vec"), "0x0071adf0");
@@ -92,6 +93,9 @@ fn fn_0071adf0_field_of_view_word() {
         let row_snan = [fov, block[8], block[9], dt].iter().any(|f| snan(f.to_bits()));
         let same = got == want || (row_snan && nan(got) && nan(want) && got | 0x0040_0000 == want | 0x0040_0000) || (want == 0xFFC0_0000 && got == 0x7FC0_0000);
         assert!(same, "case {} fov {fov:e} dt {dt:e} crouch {crouch} scales {:e} {:e}: exe {want:08x} port {got:08x}", c.index, block[8], block[9]);
+        let elsewhere = |at: usize| !(0x5E8..0x5EC).contains(&at) && !(0x718..0x760).contains(&at) && !(0x7A0..0x7AC).contains(&at);
+        let changed: Vec<usize> = (0..camera.len()).filter(|&at| elsewhere(at) && camera[at] != c.outputs[0][at]).collect();
+        assert_eq!((camera.len(), c.outputs[0].len(), changed), (0xA00, 0xA00, Vec::new()), "case {}: bytes changed outside the words above", c.index);
         if crouch {
             held += 1;
         } else {
