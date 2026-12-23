@@ -1,0 +1,26 @@
+name: transform cache send priority with the real score of one viewer, 0x6C6640 (send_priority)
+function: 0x006c6640
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+libraries: [d3dx9_36.dll]
+# As 006c6640.yaml with 0x424770 run as it is on a viewer list of one viewer (+0x10: a 4x4 matrix, +0x50 scale, +0x54 near,
+#   +0x58 far), so that xmm0 after it is a score that is not zero. Its scoring method 0x5F42F0 and D3DX call run as they are.
+#   The same inputs, position and radius 1.0, are the cases of 00424770_score.yaml, case for case.
+stubs:
+  - {name: owner_of, convention: cdecl, args: [{name: obj, reg: eax}], returns: 0, at: 0x006CDBF0}
+args:
+  - {name: viewers, kind: int, default: 0x014A3140, edges: none}
+  - {name: guid, kind: int, reg: eax, default: 0x11, edges: none}
+  - {name: xf, kind: global, address: 0x00DF9C90, size: 0x74, fields: [{name: tflags, offset: 8, kind: int, default: 8}, {name: rowmask, offset: 0x20, kind: int, default: 4}, {name: stride, offset: 0x24, kind: u16, default: 0x20}, {name: shift, offset: 0x26, kind: u8, default: 2}, {name: on, offset: 0x34, kind: int, default: 1}, {name: buckets, offset: 0x3C, kind: int, default: 4}, {name: mult, offset: 0x40, kind: int, default: 1}, {name: keys, offset: 0x44, kind: ptr, to: xkeys}, {name: slots, offset: 0x48, kind: ptr, to: xslots}, {name: chunks, offset: 0x70, kind: ptr, to: chunkarr}]}
+  - {name: xkeys, kind: heap, size: 0x20, fields: [{name: k6, offset: 0x18, kind: int, default: 0x11}]}
+  - {name: xslots, kind: heap, size: 0x10, fields: [{name: b0, offset: 0, kind: int, default: -1}, {name: b1, offset: 4, kind: int, default: 6}, {name: b2, offset: 8, kind: int, default: -1}, {name: b3, offset: 12, kind: int, default: -1}]}
+  - {name: chunkarr, kind: heap, size: 8, fields: [{name: c1, offset: 4, kind: ptr, to: chunk1}]}
+  - {name: chunk1, kind: heap, size: 0x80, fields: [{name: x, offset: 0x40, kind: f32, default: 3.0}, {name: y, offset: 0x44, kind: f32, default: 2.0}, {name: z, offset: 0x48, kind: f32, default: 50.0}]}
+  - {name: list, kind: global, address: 0x014A3140, size: 0x60, fields: [{name: n, offset: 0, kind: int, default: 1, edges: none}, {name: m00, offset: 0x10, kind: f32, default: 1.0}, {name: m11, offset: 0x24, kind: f32, default: 1.0}, {name: m22, offset: 0x38, kind: f32, default: 1.0}, {name: m33, offset: 0x4C, kind: f32, default: 1.0}, {name: scale, offset: 0x50, kind: f32, default: 1.0}, {name: near, offset: 0x54, kind: f32, default: 0.0}, {name: far, offset: 0x58, kind: f32, default: 100000.0}]}
+capture: [xmm0_lo32, calls]
+cases:
+  - {}
+  - {chunk1: {x: 0.5, y: 0.25, z: 10.0}}
+  - {chunk1: {x: 40.0, y: -30.0, z: 200.0}, list: {scale: 2.0}}
+  - {chunk1: {x: 1.0, y: 1.0, z: -500.0}}
