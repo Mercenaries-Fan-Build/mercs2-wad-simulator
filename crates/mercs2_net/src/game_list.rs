@@ -10,6 +10,17 @@
 //! is `edx:eax`). Objects are named by the 32-bit value the exe holds for them. The port has no implementation of
 //! [`SdkHost`]: its answers come from the SDK.
 
+/// One argument word of a call into code the port does not have.
+#[derive(Clone, Copy, Debug)]
+pub enum Arg<'a> {
+    /// A word the exe leaves as it was on the stack.
+    Unset,
+    /// The word itself.
+    Word(u32),
+    /// A pointer to these bytes (a local or a block the exe filled); a string goes without its NUL.
+    Data(&'a [u8]),
+}
+
 /// The services of the SDK and of the allocator that the handler classes reach.
 pub trait SdkHost {
     /// `0x96DAC0`: the FESL core singleton `[0xE74EC0]`.
@@ -25,6 +36,23 @@ pub trait SdkHost {
     /// `[0xE74EFC]` (getter `0x96DAD0`) slot `+0x44`(`name_global`, `password`, `mode`): the login service's request; the
     /// exe passes the address of a 32-byte stack copy of the password.
     fn auth_login(&mut self, name_global: u32, password: &[u8; 32], mode: u32);
+    /// [`SdkHost::vcall`] where some argument words point at bytes.
+    fn vcall_data(&mut self, this: u32, slot: u32, args: &[Arg<'_>]) -> u64;
+    /// `0x96DAD0`: the login service `[0xE74EFC]`.
+    fn login_service(&mut self) -> u32;
+    /// `0x975650(storage, size)`: constructs an SDK string buffer over `size` bytes of the caller's stack.
+    fn string_buffer(&mut self, size: u32) -> u32;
+    /// `0x9756B0`: destroys a string buffer of [`SdkHost::string_buffer`].
+    fn string_buffer_drop(&mut self, buffer: u32);
+    /// `0x989E60(name, 0, 0, 0)`: constructs an SDK persona record on the caller's stack.
+    fn persona(&mut self, name_global: u32) -> u32;
+    /// `0x989EA0`: destroys a record of [`SdkHost::persona`].
+    fn persona_drop(&mut self, persona: u32);
+    /// `0x96F8A0`: whether an SDK result object reports an error (the answer is `al`).
+    fn result_failed(&mut self, result: u32) -> bool;
+    /// `0x96FA20(key, block, len)`: the SDK result's value for the key string at `key`, written into a block of `len`
+    /// bytes; the block's bytes come back.
+    fn result_value(&mut self, result: u32, key: u32, len: u32) -> Vec<u8>;
 }
 
 /// Length of the handler object's bytes: the fields the functions here touch end at `+0x58`.
