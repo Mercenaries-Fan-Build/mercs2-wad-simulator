@@ -336,6 +336,115 @@ fn fn_006c9f50_no_optimatch_search() {
     }
 }
 
+/// The port's calls against the exe's, in order: the same target, argument count and arguments. A word is the word; a
+/// record's fields and a string's bytes are compared with what the stub read at the exe's pointer. `low_byte` names the
+/// arguments `(target, index)` of which the callee reads the low byte only.
+fn same_calls(case: u32, exe: &[(u32, support::Call)], mine: &[(u32, Vec<Rec>)], transport: u32, low_byte: &[(u32, usize)]) {
+    assert_eq!(mine.iter().map(|c| c.0).collect::<Vec<_>>(), exe.iter().map(|c| c.0).collect::<Vec<_>>(), "case {case}: the calls, in order");
+    for ((target, e), (_, args)) in exe.iter().zip(mine) {
+        assert_eq!(args.len(), e.words.len(), "case {case}: {target:#x} argument count");
+        for (i, a) in args.iter().enumerate() {
+            let (w, bytes) = (e.words[i], &e.bytes[i]);
+            match a {
+                Rec::Word(v) if low_byte.contains(&(*target, i)) => assert_eq!(*v, w & 0xFF, "case {case}: {target:#x} argument {i} low byte"),
+                Rec::Word(v) => assert_eq!(*v, w, "case {case}: {target:#x} argument {i}"),
+                Rec::Transport => assert_eq!(w, transport, "case {case}: {target:#x} argument {i} the transport"),
+                Rec::Manager | Rec::Inner(_) => panic!("case {case}: {target:#x} argument {i}: compared by the test itself"),
+                Rec::Record(fields) => {
+                    for (off, width, val) in fields {
+                        let (o, n) = (*off as usize, *width as usize);
+                        assert_eq!(bytes[o..o + n], val.to_le_bytes()[..n], "case {case}: {target:#x} argument {i} record at {off:#x}");
+                    }
+                }
+                // a buffer the callee reads whole, or a string
+                Rec::Bytes(v) if v.len() == bytes.len() => assert_eq!(v, bytes, "case {case}: {target:#x} argument {i} buffer"),
+                Rec::Bytes(v) => {
+                    assert!(v.len() < bytes.len(), "case {case}: {target:#x} argument {i} is longer than the stub recorded");
+                    assert_eq!((&bytes[..v.len()], bytes[v.len()]), (&v[..], 0), "case {case}: {target:#x} argument {i} string");
+                }
+            }
+        }
+    }
+}
+
+/// `image`, at `base`, with the port's dword stores inside it applied.
+fn apply(image: &[u8], base: u32, host: &Host) -> Vec<u8> {
+    let mut out = image.to_vec();
+    for (addr, val) in &host.stores {
+        if *addr >= base && ((addr - base) as usize) + 4 <= image.len() {
+            let at = (addr - base) as usize;
+            out[at..at + 4].copy_from_slice(&val.to_le_bytes());
+        }
+    }
+    out
+}
+
+/// `0x6CAF20`: the manager's bytes, the front end's queue and every call.
+#[test]
+fn fn_006caf20_session_result() {
+    let v = load(include_str!("fn_vectors/006caf20.vec"), "0x006caf20");
+    let (mut joined, mut waited, mut queued, mut full, mut silent) = (0, 0, 0, 0, 0);
+    let mut hashes = std::collections::BTreeSet::new();
+    for c in all_returned(&v, 22) {
+        let res = input(&v, c, "res");
+        let manager = input(&v, c, "mgr");
+        let trn = input(&v, c, "trn");
+        let stt = input(&v, c, "stt");
+        let mut s = Session::new();
+        s.lobby.record_78.copy_from_slice(&manager[0x78..0x144]);
+        s.lobby.flag_159 = manager[0x159];
+        s.lobby.flag_15a = manager[0x15A];
+        s.lobby.flag_15b = manager[0x15B];
+        s.lobby.field_154 = word(manager, 0x154);
+        s.lobby.field_1c0 = word(manager, 0x1C0);
+        s.connection = Some(Connection { up: true, state: 2 });
+        s.transport.inner_ready = stt[8];
+        s.transport.field_1c = word(stt, 0x1C);
+        let transport = word(manager, 0x144);
+        assert_eq!(word(trn, 0x3C) != 0, true, "case {}: the inner object", c.index);
+        let game = value(&v, c, "g_gp");
+        let rec = input(&v, c, "game");
+        let level = input(&v, c, "g_level");
+        let mut loads = vec![
+            (0x17C_0DE8, value(&v, c, "g_de8")),
+            (0xDF_67F4, value(&v, c, "g_7f4")),
+            (0x117_6054, game),
+            (game + 0x61, u32::from(rec[0x61])),
+            (game + 0xB5, u32::from(rec[0xB5])),
+            (0xDF_C365, value(&v, c, "g_c365")),
+            (0x117_5FB0, value(&v, c, "g_ui")),
+            (0x14D_81E8, value(&v, c, "movie")),
+            (0x117_5FEC, value(&v, c, "g_n")),
+            (0xDF_BD8A, value(&v, c, "g_8a")),
+        ];
+        loads.extend(level.iter().enumerate().map(|(i, b)| (0x117_5AB8 + i as u32, u32::from(*b))));
+        let mut host = Host { loads, answers: vec![(0x464230, 0x00AB_C123), (0x609940, 0x014D_8000), (0x841370, 1)], ..Host::default() };
+        s.session_result(&mut host, res[0], word(res, 4));
+        let exe = calls(&v, &c.outputs[3]);
+        same_calls(c.index, &exe, &host.calls, transport, &[(0x841370, 6), (0x841370, 7)]);
+        let mut after = manager.to_vec();
+        after[0x159] = s.lobby.flag_159;
+        after[0x15A] = s.lobby.flag_15a;
+        after[0x15B] = s.lobby.flag_15b;
+        after[0x154..0x158].copy_from_slice(&s.lobby.field_154.to_le_bytes());
+        after[0x1C0..0x1C4].copy_from_slice(&s.lobby.field_1c0.to_le_bytes());
+        assert_eq!(after, c.outputs[0], "case {}: the manager", c.index);
+        assert_eq!(apply(input(&v, c, "g_n"), 0x117_5FEC, &host), c.outputs[1], "case {}: [0x1175FEC]", c.index);
+        assert_eq!(apply(input(&v, c, "g_q"), 0xED_B118, &host), c.outputs[2], "case {}: the queue", c.index);
+        if host.calls.iter().any(|k| k.0 == 0x841370) { joined += 1 }
+        if res[0] != 0 && manager[0x15A] != 1 { waited += 1 }
+        if let Some((_, hash)) = host.stores.iter().find(|(a, _)| (*a >= 0xED_B118) && (*a < 0xED_B158) && a % 8 == 4) {
+            queued += 1;
+            hashes.insert(*hash);
+        } else if res[0] == 0 {
+            full += 1;
+        }
+        if res[0] != 0 && value(&v, c, "movie") != 3 { silent += 1 }
+    }
+    assert!(joined > 0 && waited > 0 && queued > 0 && full > 0 && silent > 0, "branches {joined} {waited} {queued} {full} {silent}");
+    assert_eq!(hashes.len(), 8, "the seven codes' hashes and the other: {hashes:x?}");
+}
+
 /// `0x6C9B00` with the exe's own `0x6C8EE0`: the byte `+9` it leaves is what the method tests next.
 #[test]
 fn fn_006c9b00_hook_lobby_tick() {
