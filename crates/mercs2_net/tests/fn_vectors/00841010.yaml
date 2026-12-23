@@ -15,7 +15,7 @@ args:
   - {name: obj, kind: global, address: 0x017C8000, size: 0x40, fill: 0x77, fields: [{name: up, offset: 8, kind: u8, default: 1}, {name: inner, offset: 0x3C, kind: int, default: 0x017D2000}]}
   - {name: tail, kind: global, address: 0x017CF448, size: 1, fields: [{name: flag, offset: 0, kind: u8, default: 7}]}
   - {name: inner, kind: global, address: 0x017D2000, size: 0x40, fields: [{name: up, offset: 8, kind: u8, default: 1}]}
-capture: ["out:obj", "out:tail", calls]
+capture: ["out:obj", "out:tail", "out:inner", calls]
 cases:
   - {}
   - {obj: {up: 0}}
