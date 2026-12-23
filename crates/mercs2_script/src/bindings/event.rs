@@ -452,44 +452,86 @@ const KINDS: &[(&str, i64)] = &[
     ("Player", KIND_PLAYER),
 ];
 
-/// The vehicle argument of an `Event.ObjectInSeat` filter (see [`InSeatFilter`]).
-///
-/// The exe builds the argument into an ObjectFilter-style record (the parse `0x5F1B40` reads it through
-/// `0x5A00A0`) and the test `0x5F1CC0` evaluates it against the vehicle with `0x5F8390`, which tests a label
-/// expression against the object's labels. `handoff/parity/ws-tut1/map_objectinseat.md` §4-§6.
-#[derive(Debug, Clone, Default, PartialEq)]
-enum VehicleFilter {
-    /// `0`, nil or an unreadable value: any vehicle (`wifpmcgarage.lua:472`).
-    #[default]
-    Any,
-    /// A vehicle guid: that vehicle only.
-    Guid(u64),
-    /// A string: a label boolean-expression in the `ObjectFilter.SetFilter` grammar (`"helicopter"`,
-    /// `"Boat"`, `"Tank && !APC"`), true for a vehicle whose labels satisfy it.
-    Label(String),
+/// The words of an `Event.ObjectInSeat` registration (`{occupant, vehicle, seat, action}`, parse `0x5F1B40`): the
+/// seat mask `+0x28` ([`seat_letter_mask`]) and the action mask `+0x29` ([`action_letter_mask`]). The occupant's filter
+/// (`+0x20`) and the vehicle's (`+0x24`) are `death_filters[0]` and `[1]`; an empty slot is any.
+#[derive(Debug, Clone, Copy)]
+struct InSeatFilter {
+    seat: u8,
+    action: u8,
 }
 
-/// The `Event.ObjectInSeat` filter: `{occupant, vehicle, seat, action}`.
-///
-/// # The vocabulary, from the corpus (42 sites)
-///
-/// * **occupant** — a character guid. `0`, an unreadable value, or the string `"Hero"`
-///   (`wifpmcgarage.lua:410`) mean *any occupant*.
-/// * **vehicle** — a vehicle guid, `0` for *any vehicle* (`wifpmcgarage.lua:472` registers
-///   `{uCharacter, 0, "d", "x"}` to catch that character leaving the driver seat of **anything**), or a
-///   label expression (`wiftutorialhelicopter.lua` `"helicopter"`, `wiftutorialtank.lua` `"Tank && !APC"`).
-/// * **seat** — `"d"` driver or `"p"` passenger, case-insensitive. `"a"` is a **wildcard**: it appears
-///   27 times in this filter and *never* as a real seat (`Vehicle.Enter` and `Vehicle.GetSeatByType`
-///   only ever pass `"d"`/`"p"`), so it cannot be a seat type. INFERRED from that distribution, not
-///   read from the exe.
-/// * **action** — `"e"`/`"E"` enter, `"x"` exit. Case-insensitive.
-#[derive(Debug, Clone, Default)]
-struct InSeatFilter {
-    vehicle: VehicleFilter,
-    /// Lowercased seat code; `None` = match any seat.
-    seat: Option<String>,
-    /// Lowercased action (`"e"` / `"x"`); `None` = match either.
-    action: Option<String>,
+/// The bits the parse `0x5F1B40` gives the letters of a word, each folded to lower case and ORed (`0x5F1BBB`-`0x5F1C11`
+/// for the seat word, `0x5F1C17`-`0x5F1C6D` for the action word): a letter of `letters` gives its bit (1, 2, 4, 8 in
+/// order), `a` gives all four, every other byte nothing. The word ends at its first NUL.
+fn letter_mask(word: &[u8], letters: [u8; 4]) -> u8 {
+    word.iter().take_while(|&&b| b != 0).fold(0, |mask, &b| {
+        let c = b.to_ascii_lowercase();
+        let bit = letters.iter().position(|&l| l == c).map_or(0, |i| 1 << i);
+        mask | if c == b'a' { 0xF } else { bit }
+    })
+}
+
+/// The seat mask of a seat word: `d` driver 1, `p` passenger 2, `g` gunner 4, `c` cargo 8 (`0x5F1BCD`-`0x5F1BF7`).
+pub fn seat_letter_mask(word: &[u8]) -> u8 {
+    letter_mask(word, *b"dpgc")
+}
+
+/// The action mask of an action word: `e` enter 1, `x` exit 2, `i` into a seat 4, `o` out of a seat 8
+/// (`0x5F1C29`-`0x5F1C53`). So `"ei"` is 5, `"xo"` 10, and `"exit"` 7: it holds `e`, `x` and `i`.
+pub fn action_letter_mask(word: &[u8]) -> u8 {
+    letter_mask(word, *b"exio")
+}
+
+/// The seat queue's message code of an enter, an exit and a change of seat.
+const SEAT_ENTER: u32 = 3;
+const SEAT_EXIT: u32 = 7;
+const SEAT_TRANSFER: u32 = 11;
+
+/// The action and seat half of the test `0x5F1CC0`, before the filters. The message's code (`+0x0C`) gives the bits it
+/// is (`0x5F1CD6`-`0x5F1CFD`: enter `e`, exit `x`, transfer `i` and `o`, 17 `e` when the registration deferred an
+/// enter); a registration with every bit takes any code. The registration must share one, and then a seat it names must
+/// be in its seat mask: the seat left (message `+0x1C`, for `x` or `o`) or the seat entered (`+0x18`, for `e` or `i`).
+/// `seat_matches(entered)` is that test, false when the message has no such seat.
+pub fn in_seat_action_passes(action_mask: u8, code: u32, deferred: bool, mut seat_matches: impl FnMut(bool) -> bool) -> bool {
+    let bits = match code {
+        _ if action_mask == 0xF => 0xF,
+        SEAT_ENTER => 1,
+        SEAT_EXIT => 2,
+        SEAT_TRANSFER => 0xC,
+        17 => u8::from(deferred),
+        _ => 0,
+    };
+    if bits & action_mask == 0 {
+        return false;
+    }
+    let left = action_mask & 0xA != 0 && seat_matches(false);
+    let entered = action_mask & 5 != 0 && seat_matches(true);
+    left || entered
+}
+
+/// The seat type string the fire `0x5F1E10` pushes for the bits of the message's seat (`0x5F1E80`-`0x5F1ED9`), the
+/// first bit set in the order driver, passenger, gunner, else cargo.
+fn seat_type_name(mask: u8) -> &'static str {
+    match mask {
+        m if m & 1 != 0 => "driver",
+        m if m & 2 != 0 => "passenger",
+        m if m & 4 != 0 => "gunner",
+        _ => "cargo",
+    }
+}
+
+/// One filter argument of `Event.ObjectInSeat` (`0x5A00A0`, as [`death_filter`]; `GetAnyCharacter()`'s sentinel is a
+/// set that passes every player's character). `None` is any: the number 0 passes everything (`0x5F79F0`); a nil is any
+/// too, where the exe's parse sees the later values move down and refuses. For the occupant the strings `"Hero"`
+/// (`wifpmcgarage.lua:410`, `pmccon003.lua:135`) and `"Human"` (`munitions.lua:268`) are any: a departure, as the host
+/// is not asked whether a rider's character carries those labels, and every rider of the port's seat queue is a human.
+fn seat_filter(params: &Table, index: usize, host: &SharedHost) -> LuaResult<Option<DeathFilter>> {
+    match params.get::<Value>(index)? {
+        Value::Number(n) if n == 0.0 => Ok(None),
+        Value::String(s) if index == 1 && ["hero", "human"].iter().any(|w| s.as_bytes().eq_ignore_ascii_case(w.as_bytes())) => Ok(None),
+        _ => death_filter(params, index, host),
+    }
 }
 
 /// An `Event.ObjectHibernation` condition (factory `0x5F2530`, parse `0x5F2300`, poll
@@ -974,8 +1016,8 @@ struct EventReg {
 struct EventManager {
     next: i64,
     regs: BTreeMap<i64, EventReg>,
-    /// The engine host the vehicle labels of an `ObjectInSeat` filter are read from ([`VehicleFilter::Label`]).
-    /// Set by [`install`], which owns the host for the VM's lifetime.
+    /// The engine host the registrations' filters are read from. Set by [`install`], which owns the host for the VM's
+    /// lifetime.
     host: Option<SharedHost>,
     /// The kinds whose unfed registration has been named in the log (one line per kind, see [`log_unfed_kind`]).
     unfed_logged: std::collections::BTreeSet<i64>,
@@ -989,25 +1031,6 @@ fn seq_values(t: &Option<Table>) -> LuaResult<Vec<Value>> {
         Some(t) => t.clone().sequence_values::<Value>().collect(),
         None => Ok(Vec::new()),
     }
-}
-
-/// The vehicle argument (index 2) of an `Event.ObjectInSeat` registration ([`VehicleFilter`]). A string is a
-/// label expression; one the `ObjectFilter` grammar rejects is a Lua error at `Event.Create`, not a filter
-/// that matches nothing. A guid is exact; `0`, nil or an unreadable value is any vehicle.
-fn vehicle_filter(params: &Table) -> LuaResult<VehicleFilter> {
-    if let Value::String(_) = params.get::<Value>(2)? {
-        let expr = params.get::<String>(2)?;
-        if mercs2_core::eval_label_expr(&expr, &|_: &str| false).is_none() {
-            return Err(mercs2_luac::rt::Error::RuntimeError(format!(
-                "Event.ObjectInSeat: vehicle \"{expr}\" is not a label expression"
-            )));
-        }
-        return Ok(VehicleFilter::Label(expr));
-    }
-    Ok(match params.get::<Guid>(2).unwrap_or(Guid::NONE).opt() {
-        Some(g) => VehicleFilter::Guid(g),
-        None => VehicleFilter::Any,
-    })
 }
 
 /// The words an `Event.HumanStateTransition` registration holds (parse `0x5F4C10`, test `0x5F4CE0`); a 0 word is a wildcard.
@@ -1188,8 +1211,7 @@ struct DeathFilter {
 /// The ObjectFilter a registration's guid or string argument makes, owned by the registration. Retail's coercion
 /// `0x005F79F0` (decompile `ghidra/pc-v10/0x005f79f0`): a light-userdata guid is a new filter whose object set holds
 /// it (`AddObject`, include); the string `"players"` adds the any-character sentinel `0xF0000000`; any other string is
-/// a label expression (`SetFilter`), which must parse (a string the grammar rejects is a Lua error, as in
-/// [`vehicle_filter`]).
+/// a label expression (`SetFilter`), which must parse (a string the grammar rejects is a Lua error).
 fn owned_death_filter(host: &SharedHost, guid: Option<u64>, label: Option<&str>) -> DeathFilter {
     let mut h = host.borrow_mut();
     let handle = h.object_filter_create();
@@ -1216,7 +1238,7 @@ fn death_filter(params: &Table, index: usize, host: &SharedHost) -> LuaResult<Op
             }
             if mercs2_core::eval_label_expr(&text, &|_: &str| false).is_none() {
                 return Err(mercs2_luac::rt::Error::RuntimeError(format!(
-                    "Event.ObjectDeath: filter \"{text}\" is not a label expression"
+                    "Event filter \"{text}\" is not a label expression"
                 )));
             }
             Ok(Some(owned_death_filter(host, None, Some(&text))))
@@ -1233,7 +1255,7 @@ fn death_filter(params: &Table, index: usize, host: &SharedHost) -> LuaResult<Op
         }
         _ => {
             eprintln!(
-                "[ObjectDeath] filter argument {index} is not a guid, a string or a filter handle: not modelled; this registration matches nothing"
+                "[events] filter argument {index} is not a guid, a string or a filter handle: not modelled; this registration matches nothing"
             );
             Ok(Some(owned_death_filter(host, None, None)))
         }
@@ -1272,7 +1294,7 @@ fn death_slot_passes(host: &SharedHost, reg: &mut EventReg, k: usize, candidate:
         drop(h);
         if !reg.death_logged {
             reg.death_logged = true;
-            eprintln!("[ObjectDeath] filter handle {} was freed while its registration is live: it matches nothing", f.handle);
+            eprintln!("[events] filter handle {} was freed while its registration is live: it matches nothing", f.handle);
         }
         return false;
     }
@@ -1368,21 +1390,13 @@ fn make(
         hibernation = Some(c);
         (None, None, None, None, None, None)
     } else if kind == KIND_OBJECT_IN_SEAT {
-        // params = { occupant, vehicle, seat, action } — see [`InSeatFilter`] for the vocabulary.
-        //
-        // The occupant is read as a `Guid`, so the string `"Hero"` (`wifpmcgarage.lua:410`) and a
-        // missing value both land as `Guid::NONE` → any-occupant. That is a deliberate widening: this
-        // module cannot resolve "Hero" without the host, and with a single local player "the hero" and
-        // "any character" select the same object. In split-screen co-op they would not — recorded in
-        // `DEFERRED.md`.
-        let occ = params.get::<Guid>(1).unwrap_or(Guid::NONE);
-        let f = InSeatFilter {
-            vehicle: vehicle_filter(&params)?,
-            seat: params.get::<String>(3).ok().map(|s| s.to_ascii_lowercase()).filter(|s| s != "a"),
-            action: params.get::<String>(4).ok().map(|s| s.to_ascii_lowercase()).filter(|s| !s.is_empty()),
-        };
-        in_seat = Some(f);
-        (None, None, None, None, occ.opt(), None)
+        // params = { occupant, vehicle, seat, action } — the parse `0x5F1B40`: two filters ([`seat_filter`]), then two
+        // strings (`0x59FA40`, both required), kept as letter masks.
+        let (Ok(seat), Ok(action)) = (params.get::<String>(3), params.get::<String>(4)) else { return Ok(None) };
+        death_filters[0] = seat_filter(&params, 1, host)?;
+        death_filters[1] = seat_filter(&params, 2, host)?;
+        in_seat = Some(InSeatFilter { seat: seat_letter_mask(seat.as_bytes()), action: action_letter_mask(action.as_bytes()) });
+        (None, None, None, None, None, None)
     } else if kind == KIND_HUMAN_STATE_TRANSITION {
         // params = { person, from, to, [event] } — the parse `0x5F4C10`: the person through the filter coercion
         // `0x5A00A0`, two required strings (`0x59FA40`: a missing one makes the parse false, so `Create` answers nil),
@@ -2377,36 +2391,17 @@ pub fn fire_human_action_complete(lua: &Lua, guid: u32, event: u32) -> LuaResult
     Ok(())
 }
 
-/// Whether `vehicle` passes a registration's vehicle filter. A label expression is evaluated with the same
-/// grammar `ObjectFilter` uses ([`mercs2_core::eval_label_expr`]) against the host's labels for `vehicle`.
-/// The expression was validated at `Event.Create` ([`vehicle_filter`]), so a `None` here is an error.
-fn vehicle_matches(filter: &VehicleFilter, vehicle: u64, host: &SharedHost) -> LuaResult<bool> {
-    Ok(match filter {
-        VehicleFilter::Any => true,
-        VehicleFilter::Guid(g) => *g == vehicle,
-        VehicleFilter::Label(expr) => {
-            let h = host.borrow();
-            mercs2_core::eval_label_expr(expr, &|label: &str| h.object_has_label(vehicle, label)).ok_or_else(|| {
-                mercs2_luac::rt::Error::RuntimeError(format!("Event.ObjectInSeat: vehicle \"{expr}\" stopped parsing as a label expression"))
-            })?
-        }
-    })
-}
-
-/// Fire every `ObjectInSeat` handler matching `(occupant, vehicle, seat, action)` — the engine calls
-/// this when a character takes or leaves a seat (`Vehicle.Enter` / `Vehicle.Exit`).
+/// Fire every `ObjectInSeat` handler the test `0x5F1CC0` passes for `(occupant, vehicle, seat, action)` — the engine
+/// calls this when a character takes or leaves a seat.
 ///
-/// `action` is `"e"` (entered) or `"x"` (exited); `seat` is the real seat code (`"d"`/`"p"`), never the
-/// `"a"` wildcard — wildcards belong to the *filter*, not to the event.
+/// `action` is `"e"` (entered) or `"x"` (exited), the port's two seat messages (codes 3 and 7); `seat` is the real seat
+/// code (`"d"`, `"p"`, `"g"`, `"c"`). The exe tests the action and the seat ([`in_seat_action_passes`]), then the
+/// vehicle's filter and the occupant's (`0x5F1D8D`, `0x5F1D9C`).
 ///
-/// # Callback arguments
-///
-/// The handler is called with its registered `cbargs` **followed by `(occupant, vehicle)`**. That is
-/// not a guess: `wifpmcgarage.lua` registers `_OnVehicleExit` with `{vRegion, nSlot}` and declares
-/// `function _OnVehicleExit(vRegion, nSlot, uCharacter, uVehicle)` (`:523`) — two cbargs, then the two
-/// appended values, in that order. It is consistent with `vzacon001.lua`'s
-/// `EnsureHeroesInBoat(self, uOccupant)` registered with `{self}`, which simply ignores the trailing
-/// vehicle the way Lua ignores any extra argument.
+/// The handler is called with its own arguments, then what the fire `0x5F1E10` pushes: occupant, vehicle, the seat type
+/// ([`seat_type_name`]), the seat's guid and `"enter"` or `"exit"`
+/// (`mrxtaskobjectivedeliver.lua:531`, `_OnPlayerInVehicle(self, uPlayerChar, uVehicle, sSeatType, uSeat, sAction)`).
+/// The port's seat message carries no seat guid: it is nil here, the value the exe pushes for a seat of 0.
 pub fn fire_object_in_seat(
     lua: &Lua,
     occupant: u64,
@@ -2418,39 +2413,47 @@ pub fn fire_object_in_seat(
         Some(m) => (*m).clone(),
         None => return Ok(()),
     };
-    let seat = seat.to_ascii_lowercase();
-    let action = action.to_ascii_lowercase();
+    let (code, action_name) = match action {
+        "e" => (SEAT_ENTER, "enter"),
+        "x" => (SEAT_EXIT, "exit"),
+        other => return Err(mercs2_luac::rt::Error::RuntimeError(format!("Event.ObjectInSeat: \"{other}\" is no seat message"))),
+    };
+    let seat = seat_letter_mask(seat.as_bytes());
     let fired: Vec<(i64, Function, Vec<Value>, bool)> = {
-        let m = mgr.borrow();
+        let mut m = mgr.borrow_mut();
         let Some(host) = m.host.clone() else {
             return Err(mercs2_luac::rt::Error::RuntimeError("Event.ObjectInSeat: no engine host is installed".into()));
         };
         let mut fired = Vec::new();
-        for (h, r) in m.regs.iter() {
-            if r.kind != KIND_OBJECT_IN_SEAT {
-                continue;
-            }
-            let Some(f) = r.in_seat.as_ref() else { continue };
-            // `None` on any field is the wildcard — see `InSeatFilter`.
-            let matched = r.subject.is_none_or(|s| s == occupant)
-                && vehicle_matches(&f.vehicle, vehicle, &host)?
-                && f.seat.as_deref().is_none_or(|s| s == seat)
-                && f.action.as_deref().is_none_or(|a| a == action);
-            if matched {
+        for (h, r) in m.regs.iter_mut() {
+            let Some(f) = r.in_seat else { continue };
+            let passes = in_seat_action_passes(f.action, code, false, |entered| entered == (code == SEAT_ENTER) && f.seat & seat != 0)
+                && death_slot_passes(&host, r, 1, vehicle)
+                && death_slot_passes(&host, r, 0, occupant);
+            if passes {
                 fired.push((*h, r.callback.clone(), r.cbargs.clone(), r.persistent));
             }
         }
         fired
     };
+    static SAID: std::sync::Once = std::sync::Once::new();
+    if !fired.is_empty() {
+        SAID.call_once(|| {
+            eprintln!("[unported] 0x005F1E10 Event.ObjectInSeat: the seat message carries no seat guid (pushed as nil); 0x00538E00 (an enter deferred to message 17) is not asked");
+        });
+    }
     for (h, callback, mut cbargs, persistent) in fired {
         // Through `Guid`, not a hand-built `LightUserData`: that is the one place the handle→Lua
         // representation is defined (non-zero → lightuserdata, 0 → nil), and the scripts receiving
         // these values type-check them with `type(u) == "userdata"`.
         cbargs.push(Guid::from(occupant).into_lua(lua)?);
         cbargs.push(Guid::from(vehicle).into_lua(lua)?);
+        cbargs.push(Value::String(lua.create_string(seat_type_name(seat))?));
+        cbargs.push(Value::Nil);
+        cbargs.push(Value::String(lua.create_string(action_name)?));
         call_handler(&callback, Variadic::from_iter(cbargs), "Event.ObjectInSeat");
         if !persistent {
-            mgr.borrow_mut().regs.remove(&h);
+            remove_registration(&mgr, h);
         }
     }
     Ok(())
