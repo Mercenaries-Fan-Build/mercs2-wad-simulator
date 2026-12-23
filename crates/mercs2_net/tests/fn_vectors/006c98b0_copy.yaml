@@ -1,0 +1,26 @@
+name: network manager hosting request, 0x6C98B0, the block's two strncpy copies run (Session::host_game)
+function: 0x006c98b0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# The connected path of 006c98b0.yaml (see its comments) with the manager on the heap, so that the C runtime's strncpy
+# (the harness's model of the import [0xB052EC]) writes the block at +0xD9C8. Two rows: names that fill the 0x3F bytes, and
+# names with a NUL inside.
+imports: auto
+stubs:
+  - {name: join, convention: stdcall, args: [{name: rec, bytes: 0xCC}, {name: s40, bytes: 0x40}, {name: k}, {name: p61}, {name: pb5}, {name: c5}, {name: cl, reg: ecx}, {name: dl, reg: edx}, {name: tr, reg: esi}], returns: 1, at: 0x00841370}
+  - {name: ask, convention: cdecl, args: [{name: a}, {name: b}, {name: c}, {name: d}, {name: e}, {name: f}, {name: g}, {name: h}, {name: i}], returns: 0, at: 0x00615680}
+args:
+  - {name: self, kind: ptr, to: mgr, at: 0x14, reg: ecx}
+  - {name: rec, kind: in, size: 0xCC, fill: 0x61, fields: [{name: z40, offset: 0x49, kind: u8, default: 0x62}, {name: z80, offset: 0x86, kind: u8, default: 0x63}, {name: z7f, offset: 0x7F, kind: u8, default: 0}, {name: zbf, offset: 0xBF, kind: u8, default: 0}]}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: up, offset: 9, kind: u8, default: 1}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: state, offset: 0x24, kind: int, default: 2}]}
+  - {name: game, kind: heap, size: 0xC0, fill: 0x33}
+  - {name: g_gp, kind: global, address: 0x01176054, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: game}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: mgr, kind: inout, size: 0xDA70, reg: edx, fill: 0, fields: [{name: tr, offset: 0x144, kind: ptr, to: trn}, {name: en, offset: 0x158, kind: u8, default: 1}, {name: b7, offset: 0xDA07, kind: u8, default: 0x5A}, {name: b47, offset: 0xDA47, kind: u8, default: 0x5B}]}
+capture: ["out:mgr", calls]
+cases:
+  - {}
+  - {rec: {z40: 0, z80: 0}}
