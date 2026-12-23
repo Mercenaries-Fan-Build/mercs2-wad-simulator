@@ -1,0 +1,58 @@
+# 0x4F0770 Chatter::stop_speaker (post.rs). edi = the speaker; stack (ret 8): the manager, a filter. 0x4F15E0 (a jump
+# through [0x2459224] to 0x593FC0, edi and edx = manager; speaking_index) gives the index; then for a filter not 0 the
+# record's +0x10 must equal it; +4 = 0.0, 0x5150D0([0x1175DBC], speaker +0, line +8) stops the sound (a recording stub)
+# and 0x4F1670 releases the record. al = 1 when it did. Branches: guid not above 0, absent, filter wrong, right, 0.
+name: fn_004f0770
+function: 0x004f0770
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+slots: auto
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+poke:
+  - {address: 0x0244F410, bytes: "26F15600"}
+  - {address: 0x01175DBC, bytes: "0DF0AD0B"}
+stubs:
+  - {name: stop, convention: stdcall, args: [{name: mgr}, {name: speaker}, {name: line}], returns: 0, at: 0x005150D0}
+args:
+  - {name: guid, kind: int, reg: edi, min: -1, max: 4, default: 3, edges: none}
+  - {name: mgr, kind: int, min: 0x014BAF08, max: 0x014BAF08, default: 0x014BAF08, edges: none}
+  - {name: filter, kind: int, min: 0, max: 2, default: 0, edges: none}
+  - name: lists
+    kind: global
+    address: 0x014C6AB4
+    size: 0xB8
+    fields:
+      - {name: a0, offset: 0x00, kind: int, min: 0x014C6B6C, max: 0x014C6B6C, default: 0x014C6B6C, edges: none}
+      - {name: a1, offset: 0x04, kind: int, min: 0x014C6B90, max: 0x014C6B90, default: 0x014C6B90, edges: none}
+      - {name: a2, offset: 0x08, kind: int, min: 0x014C6BB4, max: 0x014C6BB4, default: 0x014C6BB4, edges: none}
+      - {name: a3, offset: 0x0C, kind: int, min: 0x014C6BD8, max: 0x014C6BD8, default: 0x014C6BD8, edges: none}
+      - {name: count, offset: 0x54, kind: int, min: 0, max: 4, default: 4, edges: none}
+      - {name: cap, offset: 0x58, kind: int, min: 20, max: 20, default: 20, edges: none}
+      - {name: fcount, offset: 0xB0, kind: int, min: 0, max: 16, default: 0, edges: none}
+      - {name: fcap, offset: 0xB4, kind: int, min: 20, max: 20, default: 20, edges: none}
+  - name: records
+    kind: global
+    address: 0x014C6B6C
+    size: 0x90
+    fields:
+      - {name: g0, offset: 0x00, kind: int, min: 1, max: 4, default: 1, edges: none}
+      - {name: l0, offset: 0x08, kind: int, default: 0x51, edges: none}
+      - {name: x0, offset: 0x10, kind: int, min: 0, max: 2, default: 0, edges: none}
+      - {name: g1, offset: 0x24, kind: int, min: 1, max: 4, default: 2, edges: none}
+      - {name: x1, offset: 0x34, kind: int, min: 0, max: 2, default: 1, edges: none}
+      - {name: g2, offset: 0x48, kind: int, min: 1, max: 4, default: 3, edges: none}
+      - {name: l2, offset: 0x50, kind: int, default: 0x53, edges: none}
+      - {name: x2, offset: 0x58, kind: int, min: 0, max: 2, default: 2, edges: none}
+      - {name: g3, offset: 0x6C, kind: int, min: 1, max: 4, default: 4, edges: none}
+      - {name: x3, offset: 0x7C, kind: int, min: 0, max: 2, default: 0, edges: none}
+capture: [eax, calls, "mem:0x014C6AB4:0xB8", "mem:0x014C6B6C:0x90"]
+cases:
+  - {}
+  - {filter: 2}
+  - {filter: 1}
+  - {guid: 0}
+  - {guid: -1}
+  - {guid: 1}
+  - {lists: {count: 0}}
+generate: {seed: 113, count: 70, edges: false}
