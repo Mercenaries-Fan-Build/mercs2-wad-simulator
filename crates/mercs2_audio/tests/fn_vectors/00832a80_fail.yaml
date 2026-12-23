@@ -3,8 +3,9 @@ function: 0x00832a80
 convention: stdcall
 pops: 4
 fpu_cw: 0x027F
-# The same function and stubs as 00832a80.yaml with 0x831F60 answering false on every call: no row is read back and the table
-# keeps its defaults; the function still returns AL 1 (its result is not the checks').
+# The same function and stubs as 00832a80.yaml with 0x831F60 answering false on every call: both lookups find no slot (one Get a
+# slot), both GUIDs are null, no Set is made and the table is left as it is; the function still returns AL 1 (its result is not
+# the checks').
 poke:
   - {address: 0x019FAC00, bytes: "578b7c241c8b4c2420c1e902ff0508ad9f01a108ad9f01c1e010030504ad9f01890783c70405010101014975f38b542424a100ad9f0189025fe9d253800b"}
 stubs:
@@ -21,11 +22,6 @@ stubs:
     at: 0x00831F60
     args: [{name: hr}, {name: obj, reg: esi}]
     returns: 0
-  - name: effect_guid
-    convention: stdcall
-    at: 0x00832FC0
-    args: [{name: obj, reg: eax}, {name: out}, {name: key, bytes: 16}]
-    returns: [0x019FAD40, 0x019FAD50]
 args:
   - name: self
     kind: inout
@@ -49,10 +45,8 @@ args:
       - {name: retlen, offset: 0, kind: int, min: 0, max: 0x80, edges: bounded, default: 0x70}
       - {name: pattern, offset: 4, kind: int, edges: none}
       - {name: calls, offset: 8, kind: int, min: 0, max: 0, default: 0}
-  - {name: gsrc1, kind: global, address: 0x019FAD40, size: 16}
-  - {name: gsrc2, kind: global, address: 0x019FAD50, size: 16}
 capture: [eax, "out:self", "mem:0x00CF1330:4576", calls]
 cases:
-  - {gsrc1: "112233445566778899aabbccddeeff00", gsrc2: "ffeeddccbbaa99887766554433221100"}
-  - {gsrc1: "112233445566778899aabbccddeeff00", gsrc2: "00000000000000000000000000000000", self: {preset0: 25}}
+  - {}
+  - {self: {preset0: 25}}
 generate: {seed: 83291, count: 1, edges: false}
