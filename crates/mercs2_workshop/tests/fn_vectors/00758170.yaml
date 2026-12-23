@@ -1,0 +1,10 @@
+# 0x00758170: initialiser of the surface PrecacheManager at 0x017D3FD0 (vtable, name, magic, kind 1, count,
+# record header size, list head). The object is filled with 0xCD so that every word it writes shows.
+function: 0x00758170
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: obj, kind: global, address: 0x017D3FD0, size: 0x1c, fields: [{name: w0, offset: 0, kind: int, default: 0xCDCDCDCD}, {name: w1, offset: 4, kind: int, default: 0xCDCDCDCD}, {name: w2, offset: 8, kind: int, default: 0xCDCDCDCD}, {name: w3, offset: 0xc, kind: int, default: 0xCDCDCDCD}, {name: w4, offset: 0x10, kind: int, default: 0xCDCDCDCD}, {name: w5, offset: 0x14, kind: int, default: 0xCDCDCDCD}, {name: w6, offset: 0x18, kind: int, default: 0xCDCDCDCD}]}
+capture: [eax, "mem:0x017D3FD0:0x1c", "mem:0x00BD6E88:9"]
+cases:
+  - {}
