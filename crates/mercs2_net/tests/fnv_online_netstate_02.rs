@@ -315,18 +315,17 @@ fn check_scan(text: &str, spec: Scan) -> Vec<usize> {
 
         let records = pool_in.len() / REC;
         let mut pool = vec![PoolRecord::default(); POOL_RECORDS];
-        let mut priorities = [0.0f32; POOL_RECORDS];
         for i in 0..records {
             let r = &pool_in[i * REC..(i + 1) * REC];
             pool[i] = PoolRecord {
                 key: word(r, 0),
                 body: [link_in(word(r, 4), base), word(r, 8), word(r, 12), word(r, 16), word(r, 20)],
                 flag_18: r[0x18],
+                priority_bits: word(r, 0x1C),
                 field_20: word(r, 0x20),
                 flag_24: r[0x24],
                 tag_25: r[0x25],
             };
-            priorities[i] = f32::from_bits(word(r, 0x1C));
         }
         let ecount = word(cache_in, 0x30);
         assert!(ecount <= 4, "case {n}: entry count");
@@ -396,7 +395,7 @@ fn check_scan(text: &str, spec: Scan) -> Vec<usize> {
         }
         let gate = |i: usize| gates[i] != 0;
         let flags = ScanFlags { net: gate(0), flag_75: gate(1), flag_8b: gate(0x17), client: gate(3), server: gate(4) };
-        cache.scan(flags, &mut priorities, &index, &mut host);
+        cache.scan(flags, &index, &mut host);
 
         // the calls: what the stubs saw, a call's stack-address arguments left out
         let mut wanted = Vec::new();
@@ -437,7 +436,7 @@ fn check_scan(text: &str, spec: Scan) -> Vec<usize> {
 
         // the pool's records, with +0x1C
         let mut pool_out = pool_in.to_vec();
-        for (i, (r, priority)) in cache.pool.iter().zip(&priorities).take(records).enumerate() {
+        for (i, r) in cache.pool.iter().take(records).enumerate() {
             let at = i * REC;
             put(&mut pool_out, at, r.key);
             put(&mut pool_out, at + 4, link_out(r.body[0], base));
@@ -445,7 +444,7 @@ fn check_scan(text: &str, spec: Scan) -> Vec<usize> {
                 put(&mut pool_out, at + 4 + 4 * k, r.body[k]);
             }
             pool_out[at + 0x18] = r.flag_18;
-            put(&mut pool_out, at + 0x1C, priority.to_bits());
+            put(&mut pool_out, at + 0x1C, r.priority_bits);
             put(&mut pool_out, at + 0x20, r.field_20);
             pool_out[at + 0x24] = r.flag_24;
             pool_out[at + 0x25] = r.tag_25;
