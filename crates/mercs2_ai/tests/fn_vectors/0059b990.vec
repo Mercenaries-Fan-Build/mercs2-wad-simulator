@@ -1,0 +1,47 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x0059b990
+# name: fn_0059b990
+# spec_sha256: 58e93ab55925150e5ebd7ddeebd5bf5b6d97ff4320cb16c94e72dce30239807d
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: handles:global16@0x01175f18,client:global1@0x00dfbd77
+# captures: mem:0x01175F18:16,calls
+# cases: 18
+# stub: 0 hit at=0x004b6c50 args=
+# stub: 1 weapon at=0x004f4190 args=
+# stub: 2 damage at=0x00520270 args=
+# stub: 3 destroy at=0x004b27d0 args=
+# slots: census_sha256=584261029106b07b38b8ca786fd189cfc48739a462d20f07db27d891edf1fecb dump=chris-jacobs-mid-mission sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# stub_args: 0 hit unchecked the exe's code at 0x004b6c50 does not settle it: an indirect jump at 0x004b6c50: where it goes is not in the code
+# stub_args: 1 weapon unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x004f4190 does not say how many arguments its callers push
+# stub_args: 2 damage unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x00520270 does not say how many arguments its callers push
+# stub_args: 3 destroy unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x004b27d0 does not say how many arguments its callers push
+# via: 1-17 | slot 0x0245F0E8 -> 0x005FD370 (dump chris-jacobs-mid-mission)
+# via: 0 | slot 0x0245F0E8 -> 0x005FD370 (dump chris-jacobs-mid-mission, 0 bytes of body differ from the file)
+# via: 0-3,8-11 | stub damagex1
+# via: 0-7 | stub destroyx1
+# via: 0,2,4,6,8,10,12,14 | stub hitx1
+# via: 0-1,4-5,8-9,12-13 | stub weaponx1
+0	returned	-	00000000000000000000000000000000,00	fffffffffdfffffffbfffffff7ffffff,0400000000000000c1d35f0001000000e2d35f000200000003d45f00030000002bd45f00
+1	returned	-	feffffff000000000000000000000000,00	fefffffffdfffffffbfffffff7ffffff,0300000001000000e2d35f000200000003d45f00030000002bd45f00
+2	returned	-	00000000fdffffff0000000000000000,00	fffffffffdfffffffbfffffff7ffffff,0300000000000000c1d35f000200000003d45f00030000002bd45f00
+3	returned	-	fefffffffdffffff0000000000000000,00	fefffffffdfffffffbfffffff7ffffff,020000000200000003d45f00030000002bd45f00
+4	returned	-	0000000000000000fcffffff00000000,00	fffffffffdfffffffcfffffff7ffffff,0300000000000000c1d35f0001000000e2d35f00030000002bd45f00
+5	returned	-	feffffff00000000fcffffff00000000,00	fefffffffdfffffffcfffffff7ffffff,0200000001000000e2d35f00030000002bd45f00
+6	returned	-	00000000fdfffffffcffffff00000000,00	fffffffffdfffffffcfffffff7ffffff,0200000000000000c1d35f00030000002bd45f00
+7	returned	-	fefffffffdfffffffcffffff00000000,00	fefffffffdfffffffcfffffff7ffffff,01000000030000002bd45f00
+8	returned	-	000000000000000000000000fbffffff,00	fffffffffdfffffffbfffffffbffffff,0300000000000000c1d35f0001000000e2d35f000200000003d45f00
+9	returned	-	feffffff0000000000000000fbffffff,00	fefffffffdfffffffbfffffffbffffff,0200000001000000e2d35f000200000003d45f00
+10	returned	-	00000000fdffffff00000000fbffffff,00	fffffffffdfffffffbfffffffbffffff,0200000000000000c1d35f000200000003d45f00
+11	returned	-	fefffffffdffffff00000000fbffffff,00	fefffffffdfffffffbfffffffbffffff,010000000200000003d45f00
+12	returned	-	0000000000000000fcfffffffbffffff,00	fffffffffdfffffffcfffffffbffffff,0200000000000000c1d35f0001000000e2d35f00
+13	returned	-	feffffff00000000fcfffffffbffffff,00	fefffffffdfffffffcfffffffbffffff,0100000001000000e2d35f00
+14	returned	-	00000000fdfffffffcfffffffbffffff,00	fffffffffdfffffffcfffffffbffffff,0100000000000000c1d35f00
+15	returned	-	fefffffffdfffffffcfffffffbffffff,00	fefffffffdfffffffcfffffffbffffff,00000000
+16	returned	-	00000000000000000000000000000000,01	00000000000000000000000000000000,00000000
+17	returned	-	05000000000000000000000000000000,01	05000000000000000000000000000000,00000000
