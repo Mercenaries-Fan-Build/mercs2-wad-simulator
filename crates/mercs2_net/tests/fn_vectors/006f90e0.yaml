@@ -1,0 +1,15 @@
+name: the five words of an update, the callee 0x6F90E0 of 0x6C6910 (test input of receive_update's words)
+function: 0x006f90e0
+convention: cdecl
+fpu_cw: 0x027F
+# Reads: ecx = the update (+8..+0x14), edx = the row word (0 here: no 0x538E40 call); writes five words at esi.
+#   The cases are those of 006c6910_real.yaml's update words.
+args:
+  - {name: update, kind: ptr, to: body, reg: ecx}
+  - {name: row, kind: int, reg: edx, default: 0, edges: none}
+  - {name: out, kind: out, size: 20, fill: 0xCD, reg: esi}
+  - {name: body, kind: heap, size: 28, fields: [{name: a, offset: 8, kind: int, default: 0xA1}, {name: b, offset: 12, kind: int, default: 0xB1}, {name: d, offset: 16, kind: int, default: 0x400000D1}, {name: e, offset: 20, kind: int, default: 0xE1}]}
+capture: ["out:out"]
+cases:
+  - {}
+  - {body: {a: 0x400000A1, b: -1, d: 0xD1, e: -2147483647}}
