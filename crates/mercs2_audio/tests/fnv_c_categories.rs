@@ -129,7 +129,7 @@ fn build_table(mach: &[u8], recs: &[u8], db: &[u8], slots: &[u8]) -> CategoryTab
         let off = word(db, 0x14) as usize;
         Some((0..n).map(|i| word(db, off + 8 * i)).collect())
     };
-    let records = (0..count.min(recs.len() / 16))
+    let records = (0..recs.len() / 16)
         .map(|i| {
             let r = &recs[16 * i..16 * i + 16];
             let parent = word(r, 0);
@@ -156,7 +156,7 @@ fn build_table(mach: &[u8], recs: &[u8], db: &[u8], slots: &[u8]) -> CategoryTab
             CategorySlot { words }
         })
         .collect();
-    CategoryTable { db: keys, db_table: None, records, record_base: base, slots }
+    CategoryTable { db: keys, db_table: None, records, count, record_base: base, slots }
 }
 
 /// The records buffer after the port's work: the input bytes with each record's volume (`+4`) and pitch (`+8`) from the table.
@@ -230,7 +230,7 @@ fn getter_test(text: &str, function: &str, pitch: bool) {
         let table = build_table(&c.inputs[2], &c.inputs[3], &c.inputs[4], &[]);
         let guid = c.input_u32(0);
         let got = if pitch { table.pitch_of(guid) } else { table.volume_of(guid) };
-        let snan = recs_have_snan(&c.inputs[3], table.records.len());
+        let snan = recs_have_snan(&c.inputs[3], table.count);
         let exe = c.output_u32(0);
         assert!(floats_agree(snan, exe, got.to_bits()), "case {} exe {exe:#010X} port {:#010X}", c.index, got.to_bits());
         assert_eq!(c.outputs[1], c.inputs[2], "case {}: the machine is unchanged", c.index);
@@ -380,7 +380,7 @@ fn fn_0082f770_reset_slots_category_database() {
         table.reset_slots(&mut catalog, if found { TABLE } else { TABLE + 1 });
         assert_eq!(catalog.find_cue(7).is_none(), found, "case {}: the table is removed when the exe finds it", c.index);
         let mut expected_mach = mach.clone();
-        put(&mut expected_mach, 0xC, table.records.len() as u32);
+        put(&mut expected_mach, 0xC, table.count as u32);
         if table.db.is_none() {
             put(&mut expected_mach, 0x10, 0);
             database += 1;
