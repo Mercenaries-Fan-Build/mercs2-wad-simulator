@@ -1138,6 +1138,8 @@ mod fn_vectors_w_timer {
             ..Time::default()
         };
         let (real_dt, paused, in_state) = (f(&c.inputs[at + 1], 0), word(&c.inputs[at + 2], 0) & 0xFF != 0, word(&c.inputs[at + 3], 0) & 0xFF != 0);
+        // The controller's update loops over the timer's steps: the specs give 1..6.
+        assert!((0..=6).contains(&t.steps), "case {} steps {}", c.index, t.steps);
         t.step_timer_controlled(&mut controller, real_dt, paused, in_state);
         (t, controller)
     }
@@ -1153,6 +1155,7 @@ mod fn_vectors_w_timer {
             assert!(same_f32(word(timer, o), want.to_bits()), "case {n} +{o:#X} {name}: exe {:#010X}, port {:#010X}", word(timer, o), want.to_bits());
         }
         assert_eq!(word(timer, 0x28) != 0, controller.is_some(), "case {n} +0x28 the controller is there");
+        assert_eq!(&timer[0x24..0x28], &before[0x24..0x28], "case {n} +0x24 is untouched");
         assert_eq!(&timer[0x2C..0x44], &before[0x2C..0x44], "case {n} the critical section is untouched");
         assert_eq!(word(timer, 0x44) == 1, t.ramp_done, "case {n} +0x44 the ramp word");
         assert_eq!(&timer[0x48..], &before[0x48..], "case {n} the bytes past +0x48 are untouched");
@@ -1201,14 +1204,21 @@ mod fn_vectors_w_timer {
     }
 
     /// `0x4F5530`, `Time::step_timer_controlled`, framerate mode 1 with no controller: built from the settings (`0x4F55BB..0x4F563F`) and
-    /// run for the frame. The same PARTIAL as above; the new object's own bytes are not captured (its address is the allocator's).
+    /// run for the frame. The same PARTIAL as above. The new object is captured at the bump allocator's first block, `0x0C000000`
+    /// (the word the exe leaves at timer `+0x28`), and its `0x218` bytes are compared with the port's after that frame.
     #[test]
     fn fn_004f5530_mode1_new_step_timer_builds_the_controller() {
         let mut built = 0;
         for c in load(include_str!("../tests/fn_vectors/004f5530_mode1_new.vec"), 114) {
             let (t, controller) = run(&c, 0);
             compare(&c, 0, 0, &t, &controller);
-            if controller.is_some() {
+            if let Some(ctl) = &controller {
+                assert_eq!(word(&c.outputs[0], 0x28), 0x0C00_0000, "case {} the object is the captured block", c.index);
+                let (want, got) = (bytes_of(ctl), &c.outputs[6]);
+                assert_eq!(got.len(), want.len());
+                for o in (0..want.len()).step_by(4) {
+                    assert!(same_f32(word(got, o), word(&want, o)), "case {} new controller +{o:#X}: exe {:#010X}, port {:#010X}", c.index, word(got, o), word(&want, o));
+                }
                 built += 1;
             }
         }
