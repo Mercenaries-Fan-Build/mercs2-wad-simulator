@@ -28,6 +28,78 @@ pub trait LobbySdk {
     fn ext(&mut self, address: u32, args: &[u32]) -> u32;
     /// As [`LobbySdk::vcall`], where the argument at `buf_at` is a pointer to `buf` (a block the caller built on its stack).
     fn vcall_buf(&mut self, object: Handle, slot: u32, args: &[u32], buf_at: usize, buf: &[u8]) -> u32;
+    /// As [`LobbySdk::vcall_buf`], where the callee writes into `buf`. `None`: this SDK does not answer it.
+    fn vcall_fill(&mut self, _object: Handle, _slot: u32, _args: &[u32], _buf_at: usize, _buf: &mut [u8]) -> Option<u32> {
+        None
+    }
+}
+
+/// The keys of the game record's attributes, the pointers at `[0xCE8E9C..0xCE8EC8]` (read only in the exe): `"Map"`,
+/// `"Mission"`, `"Character"`, `"AcceptType"`, `"UseVoice"`, `"FriendlyFire"`, `"IsDLC"`, `"DlcMapId"`, `"Money"`, `"Oil"`,
+/// `"Duration"`.
+pub const ATTRIBUTE_KEYS: [u32; 11] = [
+    0x00BE_2C58,
+    0x00BE_2C50,
+    0x00BE_2C44,
+    0x00BE_2C38,
+    0x00BE_2C2C,
+    0x00BD_599C,
+    0x00BE_2C24,
+    0x00BE_2C18,
+    0x00BE_2C10,
+    0x00BD_1BE0,
+    0x00BB_4BB8,
+];
+
+/// The extent of the object at `lobby+0x128` that the lobby writes (up to `+0x30C`).
+pub const LOBBY_RECORD_SIZE: usize = 0x30C;
+
+/// The object at `lobby+0x128`: the game record the lobby hands to the SDK.
+pub struct LobbyRecord {
+    pub addr: u32,
+    pub bytes: [u8; LOBBY_RECORD_SIZE],
+}
+
+impl LobbyRecord {
+    fn set_u32(&mut self, off: usize, v: u32) {
+        self.bytes[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    }
+}
+
+/// The arguments of `0x844BF0` in the exe's stack order.
+#[derive(Clone, Copy, Debug)]
+pub struct CreateGame {
+    /// The first argument, handed to `0x9745C0`.
+    pub a1: u32,
+    pub map: u32,
+    pub mission: u32,
+    pub character: u32,
+    /// 3 clears the record's byte `+0x302`.
+    pub accept_type: u32,
+    pub friendly_fire: u32,
+    pub use_voice: u32,
+    pub is_dlc: u32,
+}
+
+/// The arguments of `0x844DF0`: `edi` (`accept_type`) and the eight stack words.
+#[derive(Clone, Copy, Debug)]
+pub struct UpdateGame {
+    pub map: u32,
+    pub mission: u32,
+    pub character: u32,
+    pub accept_type: u32,
+    pub friendly_fire: u32,
+    pub is_dlc: u32,
+    pub money: u32,
+    pub oil: u32,
+    pub duration: u32,
+}
+
+/// The core's slot `0x40` object's slot `0x44` object, taking the core anew.
+fn current_game(sdk: &mut dyn LobbySdk) -> u32 {
+    let core = sdk.ext(SDK_CORE, &[]);
+    let a = sdk.vcall(core, 0x40, &[]);
+    sdk.vcall(a, 0x44, &[])
 }
 
 /// `0x8445B0`, the callback `0x8445D0` registers with `0x97E4F0` (first argument).
@@ -159,6 +231,40 @@ pub fn core_notify(sdk: &mut dyn LobbySdk) -> bool {
         sdk.vcall(b, slot, args);
     }
     true
+}
+
+/// `0x96BCB8`: the import jump to `WS2_32` ordinal 3 (`closesocket`, `[0xB05564]`).
+pub const CLOSE_SOCKET: u32 = 0x0096_BCB8;
+/// `0x848EA0`: a SecuROM slot (`[0x244F870]`) the lobby calls after it closes the socket.
+pub const AFTER_CLOSE_848EA0: u32 = 0x0084_8EA0;
+
+/// The network globals `0x845910` / `0x845960` read and clear.
+#[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
+pub struct SocketGlobals {
+    /// `[0x1176458]`: non-zero while the socket is open.
+    pub open_1176458: u8,
+    /// `[0x1176459]`.
+    pub byte_1176459: u8,
+    /// `[0xFF44B0]`.
+    pub word_ff44b0: u32,
+    /// `[0xFF44B8]`.
+    pub word_ff44b8: u32,
+    /// `[0xCE8E98]`: the socket `closesocket` is given.
+    pub socket_ce8e98: u32,
+}
+
+/// When `[0x1176458]` is set: clears it, `[0x1176459]`, `[0xFF44B8]` and `[0xFF44B0]`, closes the socket `[0xCE8E98]`
+/// and calls `0x848EA0` (the shared head of `0x845910` and `0x845960`).
+fn close_socket_if_open(sdk: &mut dyn LobbySdk, g: &mut SocketGlobals) {
+    if g.open_1176458 == 0 {
+        return;
+    }
+    g.open_1176458 = 0;
+    g.byte_1176459 = 0;
+    g.word_ff44b8 = 0;
+    g.word_ff44b0 = 0;
+    sdk.ext(CLOSE_SOCKET, &[g.socket_ce8e98]);
+    sdk.ext(AFTER_CLOSE_848EA0, &[]);
 }
 
 /// The lobby object.
@@ -327,6 +433,184 @@ impl Lobby {
         let core = sdk.ext(SDK_CORE, &[]);
         let o = sdk.vcall(core, 0x3C, &[]);
         sdk.vcall(o, 0x54, &[self.u32_at(0x108)]);
+    }
+
+    /// `0x8459E0` (stack: this): when the core's slot `0x40` object exists: with the second such object, its slot `0x44`
+    /// object B and B's slot `0xC4` object D all present, takes D's slot 8 answer (the own id) and, for each non-zero id
+    /// at `+0x9C` and `+0xA0` that differs from it, calls D's slot `0xC` with the id; then clears `+0x9C..+0xA8`. A null
+    /// first core object returns without clearing.
+    pub fn drop_players(&mut self, sdk: &mut dyn LobbySdk) {
+        let core = sdk.ext(SDK_CORE, &[]);
+        if sdk.vcall(core, 0x40, &[]) == 0 {
+            return;
+        }
+        let core = sdk.ext(SDK_CORE, &[]);
+        if sdk.vcall(core, 0x40, &[]) != 0 {
+            let core = sdk.ext(SDK_CORE, &[]);
+            let a = sdk.vcall(core, 0x40, &[]);
+            if sdk.vcall(a, 0x44, &[]) != 0 {
+                let d = Self::player_manager(sdk);
+                if d != 0 {
+                    let d = Self::player_manager(sdk);
+                    let own = sdk.vcall(d, 8, &[]);
+                    for off in [0x9C, 0xA0] {
+                        let id = self.u32_at(off);
+                        if id == 0 || id == own {
+                            continue;
+                        }
+                        let d = Self::player_manager(sdk);
+                        sdk.vcall(d, 0x0C, &[self.u32_at(off)]);
+                    }
+                }
+            }
+        }
+        self.bytes[0x9C..0xA8].fill(0);
+    }
+
+    /// The chain `0x8459E0` repeats: the core's slot `0x40` object's slot `0x44` object's slot `0xC4` object.
+    fn player_manager(sdk: &mut dyn LobbySdk) -> u32 {
+        let core = sdk.ext(SDK_CORE, &[]);
+        let a = sdk.vcall(core, 0x40, &[]);
+        let b = sdk.vcall(a, 0x44, &[]);
+        sdk.vcall(b, 0xC4, &[])
+    }
+
+    /// `0x845910` (`ecx` = this): slot `0x3C` of the object at `[+0x120]`, the socket close, then [`Lobby::drop_players`].
+    pub fn leave(&mut self, sdk: &mut dyn LobbySdk, g: &mut SocketGlobals) {
+        sdk.vcall(self.u32_at(0x120), 0x3C, &[]);
+        close_socket_if_open(sdk, g);
+        self.drop_players(sdk);
+    }
+
+    /// `0x845960` (`ecx` = this, stack: one unread word): the socket close, then [`Lobby::drop_players`].
+    pub fn leave_after_close(&mut self, sdk: &mut dyn LobbySdk, g: &mut SocketGlobals) {
+        close_socket_if_open(sdk, g);
+        self.drop_players(sdk);
+    }
+
+    /// `0x8459C0` (`ecx` = this, stack: `arg`): slot `0x30` of the object at `[+0x120]` with `arg`, then
+    /// [`Lobby::drop_players`].
+    pub fn leave_with(&mut self, sdk: &mut dyn LobbySdk, arg: u32) {
+        sdk.vcall(self.u32_at(0x120), 0x30, &[arg]);
+        self.drop_players(sdk);
+    }
+
+    /// `0x844F90` (`eax` = this, `esi` = the record): hands the record `this+0x12C` (`0x9745A0`), calls its `0x96E320`
+    /// with `(0, 2)` and `(1, 0)`, sets `+0x2F8 = 4`, `+0x2F4 = 1`, `+0x300 = 0`, `+0x301 = 1`, `+0x304 = 1`, `+0x308 = 0`,
+    /// and calls `0x96E450(0)` and `0x96E460(0)`.
+    pub fn init_record(&self, sdk: &mut dyn LobbySdk, record: &mut LobbyRecord) {
+        let r = record.addr;
+        sdk.ext(0x0097_45A0, &[r, self.addr.wrapping_add(0x12C)]);
+        sdk.ext(0x0096_E320, &[r, 0, 2]);
+        sdk.ext(0x0096_E320, &[r, 1, 0]);
+        record.set_u32(0x2F8, 4);
+        record.set_u32(0x2F4, 1);
+        record.bytes[0x300] = 0;
+        record.bytes[0x301] = 1;
+        record.set_u32(0x304, 1);
+        record.set_u32(0x308, 0);
+        sdk.ext(0x0096_E450, &[r, 0]);
+        sdk.ext(0x0096_E460, &[r, 0]);
+    }
+
+    /// `0x844BF0` (`edi` = this, stack: [`CreateGame`]): marks `+0x11C = 1`, `+0xB0 = 1`, runs [`Lobby::init_record`],
+    /// hands the first argument to `0x9745C0`, sets the record's `+0x300 = 0` and `+0x302 = (accept_type != 3)`, sets the
+    /// eleven attributes of [`ATTRIBUTE_KEYS`] on the record's `0x96E340` object (the last four zero), clears `+0x308` and,
+    /// when the core's slot `0x40` object exists, calls its slot `0x34` with the record.
+    pub fn create_game(&mut self, sdk: &mut dyn LobbySdk, record: &mut LobbyRecord, game: CreateGame) {
+        self.set_u32(0x11C, 1);
+        self.bytes[0xB0] = 1;
+        self.init_record(sdk, record);
+        let r = record.addr;
+        sdk.ext(0x0097_45C0, &[r, game.a1]);
+        record.bytes[0x300] = 0;
+        record.bytes[0x302] = u8::from(game.accept_type != 3);
+        // (key index, vtable slot, value)
+        let attributes = [
+            (0, 0x24, game.map),
+            (1, 0x24, game.mission),
+            (2, 0x34, game.character),
+            (3, 0x34, game.accept_type),
+            (4, 0x2C, game.use_voice),
+            (5, 0x2C, game.friendly_fire),
+            (6, 0x2C, game.is_dlc),
+            (7, 0x34, 0),
+            (8, 0x34, 0),
+            (9, 0x34, 0),
+            (10, 0x34, 0),
+        ];
+        for (key, slot, value) in attributes {
+            let o = sdk.ext(0x0096_E340, &[r]);
+            sdk.vcall(o, slot, &[ATTRIBUTE_KEYS[key], value]);
+        }
+        record.set_u32(0x308, 0);
+        let core = sdk.ext(SDK_CORE, &[]);
+        if sdk.vcall(core, 0x40, &[]) != 0 {
+            let core = sdk.ext(SDK_CORE, &[]);
+            let a = sdk.vcall(core, 0x40, &[]);
+            sdk.vcall(a, 0x34, &[r]);
+        }
+    }
+
+    /// `0x844DF0` (`edi` = the accept type, stack: eight words): when there is a current game, sets ten attributes (all
+    /// but `"UseVoice"`, `"DlcMapId"` zero) on its slot `0x74` object, if it has one; then calls the game's slot `0x24`
+    /// with `accept_type != 3` and its slot `0x9C`.
+    pub fn update_game(sdk: &mut dyn LobbySdk, game: UpdateGame) {
+        if current_game(sdk) == 0 {
+            return;
+        }
+        let q = current_game(sdk);
+        let o = sdk.vcall(q, 0x74, &[]);
+        if o != 0 {
+            let attributes = [
+                (0, 0x24, game.map),
+                (1, 0x24, game.mission),
+                (2, 0x34, game.character),
+                (3, 0x34, game.accept_type),
+                (5, 0x2C, game.friendly_fire),
+                (6, 0x2C, game.is_dlc),
+                (7, 0x34, 0),
+                (8, 0x34, game.money),
+                (9, 0x34, game.oil),
+                (10, 0x34, game.duration),
+            ];
+            for (key, slot, value) in attributes {
+                sdk.vcall(o, slot, &[ATTRIBUTE_KEYS[key], value]);
+            }
+        }
+        let q = current_game(sdk);
+        sdk.vcall(q, 0x24, &[u32::from(game.accept_type != 3)]);
+        let q = current_game(sdk);
+        sdk.vcall(q, 0x9C, &[]);
+    }
+
+    /// `0x845000` (stack: `source`, four unread words): when the core's slot `0x40` object exists, calls the current
+    /// game's slot `0x84` with 4; for each key of [`ATTRIBUTE_KEYS`], asks `source`'s slot `0x20` for the value into a
+    /// `0x80`-byte buffer and, when the answer's low byte is non-zero, hands it to the game's slot `0x6C`; then, when the
+    /// core's object still exists, calls the current game's slot `0xA0`. `source`'s slot `0x20` writes the buffer, so an
+    /// SDK that does not answer [`LobbySdk::vcall_fill`] copies no attribute.
+    pub fn copy_attributes(sdk: &mut dyn LobbySdk, source: u32) {
+        let core = sdk.ext(SDK_CORE, &[]);
+        if sdk.vcall(core, 0x40, &[]) == 0 {
+            return;
+        }
+        let game = current_game(sdk);
+        sdk.vcall(game, 0x84, &[4]);
+        let mut value = [0u8; 0x80];
+        for key in ATTRIBUTE_KEYS {
+            let Some(found) = sdk.vcall_fill(source, 0x20, &[key, 0, 0x80], 1, &mut value) else {
+                println!("[unported] 0x{source:08X} slot 0x20, the attribute read of 0x845000");
+                break;
+            };
+            if found as u8 != 0 {
+                sdk.vcall_buf(game, 0x6C, &[key, 0], 1, &value);
+            }
+        }
+        let core = sdk.ext(SDK_CORE, &[]);
+        if sdk.vcall(core, 0x40, &[]) != 0 {
+            let game = current_game(sdk);
+            sdk.vcall(game, 0xA0, &[]);
+        }
     }
 
     /// `0x844770` (`esi` = this): gets the lobby SDK's sub-object from the service manager `[+0]` (slot `0x2C`), stores it
