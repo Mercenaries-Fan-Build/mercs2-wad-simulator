@@ -385,16 +385,40 @@ enum Effect {
     Marker(u32),
     Hit { position: [u32; 3], normal: [u32; 3], owner: u32 },
     Spawn { effect: u32, at: [u32; 7] },
-    Owner(u32),
 }
 
-/// The port's side of `0x4E0CA0`: the marker row answers as the spec's stub does, and every call is kept.
-struct Wakeup {
+/// The port's side of `0x4E0CA0`: the marker row answers as the spec's stub does, and every call is kept. `owner` holds
+/// the owner transform and hardpoint matrix buffers of `004e0ca0_noxform`, which `0x4E3CD0` asks for when no transform is
+/// given, and `log` the words the spec's two routines record.
+struct Wakeup<'a> {
     marker: bool,
     calls: Vec<Effect>,
+    owner: Option<(&'a [u8], &'a [u8])>,
+    log: [u32; 3],
 }
 
-impl mercs2_population::runtime_spawner::WakeupEffects for Wakeup {
+impl mercs2_population::runtime_spawner::SpawnOwner for Wakeup<'_> {
+    fn owner_frame(&mut self, owner: u32) -> Option<mercs2_population::runtime_spawner::StampedTransform> {
+        use mercs2_population::runtime_spawner::{EffectTransform, StampedTransform};
+        self.log[0] = owner;
+        let (base, _) = self.owner.expect("only a case with no transform asks for the owner's");
+        (base[0] != 0).then(|| {
+            let f = |off| float(base, off);
+            StampedTransform {
+                at: EffectTransform { position: [f(0x04), f(0x08), f(0x0C)], rotation: [f(0x14), f(0x18), f(0x1C), f(0x20)] },
+                serial: word(base, 0x10),
+            }
+        })
+    }
+    fn hardpoint_matrix(&mut self, owner: u32, hash: u32) -> Option<[f32; 16]> {
+        let (_, hp) = self.owner.expect("only a case with no transform asks for the hardpoint");
+        self.log[1] = owner;
+        self.log[2] = hash;
+        (word(hp, 0) != 0).then(|| std::array::from_fn(|i| float(hp, 4 + 4 * i)))
+    }
+}
+
+impl mercs2_population::runtime_spawner::WakeupEffects for Wakeup<'_> {
     fn window_marker(&mut self, owner: u32) -> bool {
         self.calls.push(Effect::Marker(owner));
         self.marker
@@ -409,13 +433,10 @@ impl mercs2_population::runtime_spawner::WakeupEffects for Wakeup {
         }
         self.calls.push(Effect::Spawn { effect, at: w });
     }
-    fn owner_transform(&mut self, spawner: u32) {
-        self.calls.push(Effect::Owner(spawner));
-    }
 }
 
 /// The exe stubs' calls of `0x4E0CA0` as [`Effect`]s: the capture holds, per call, the stub (0 `0x649440`, 1 `0x497180`,
-/// 2 `0x6746D0`, 3 `0x4E3CD0`), its return address and per argument its word (and for a pointer the bytes behind it:
+/// 2 `0x6746D0`), its return address and per argument its word (and for a pointer the bytes behind it:
 /// 4, 12, 12 for the hit effect, 32 for the transform of the spawn). Returns the calls, the spawn manager words and the
 /// words of the hit's constant arguments.
 fn wakeup_calls(bytes: &[u8]) -> (Vec<Effect>, Vec<u32>, Vec<[u32; 4]>) {
@@ -452,10 +473,6 @@ fn wakeup_calls(bytes: &[u8]) -> (Vec<Effect>, Vec<u32>, Vec<[u32; 4]>) {
                 out.push(Effect::Spawn { effect, at: at_words });
                 at += 12 + 32 + 12;
             }
-            3 => {
-                out.push(Effect::Owner(w(at + 4)));
-                at += 8;
-            }
             other => panic!("stub {other}"),
         }
     }
@@ -463,10 +480,11 @@ fn wakeup_calls(bytes: &[u8]) -> (Vec<Effect>, Vec<u32>, Vec<[u32; 4]>) {
     (out, managers, constants)
 }
 
-/// `FUN_004E0CA0` with `0x649440`, `0x497180`, `0x6746D0` and `0x4E3CD0` stubbed and the D3DX library code from the dump:
+/// `FUN_004E0CA0` with `0x649440`, `0x497180` and `0x6746D0` stubbed and the D3DX library code from the dump:
 /// `RuntimeSpawner::play_wakeup_effect` on every row of the three specs (the owner has no marker row, has one, no transform is
-/// given). The count word of the transform (`+0x0C`) is stack junk plus one after `0x824790` and is not compared. Floats compare
-/// with [`same_f32_bits`].
+/// given, so `0x4E3CD0` runs as the exe's code). The count word of the transform (`+0x0C`) follows from stack junk and is not
+/// compared. With no owner transform the exe goes on with unwritten stack: only which callee was asked is compared. Floats
+/// compare with [`same_f32_bits`].
 #[test]
 fn fn_004e0ca0_play_wakeup_effect() {
     use mercs2_population::runtime_spawner::EffectTransform;
@@ -476,6 +494,7 @@ fn fn_004e0ca0_play_wakeup_effect() {
         ("noxform", include_str!("fn_vectors/004e0ca0_noxform.vec"), false, false),
     ];
     let (mut hits, mut spawns, mut skipped_marker, mut idle, mut owners, mut nan_rows) = (0, 0, 0, 0, 0, 0);
+    let mut missing = 0;
     let mut compared = 0;
     for (name, text, marker, given) in specs {
         let v = load(text, "0x004e0ca0");
@@ -483,7 +502,8 @@ fn fn_004e0ca0_play_wakeup_effect() {
         assert_eq!(other, 0, "{name}: every row of the exe run returned");
         assert!(!rows.is_empty());
         for c in rows {
-            // inputs: spawner block, source transform (empty when null), the manager word
+            // inputs: spawner block, source transform (empty when null), the manager word; with no transform then the owner's
+            // transform, the hardpoint matrix and the recorded words
             let block = &c.inputs[0];
             let s = spawner_of(block);
             let at = given.then(|| {
@@ -491,12 +511,21 @@ fn fn_004e0ca0_play_wakeup_effect() {
                 EffectTransform { position: [f(0), f(1), f(2)], rotation: [f(4), f(5), f(6), f(7)] }
             });
             let (exe, managers, constants) = wakeup_calls(&c.outputs[0]);
-            let mut world = Wakeup { marker, calls: Vec::new() };
-            let id = match exe.first() {
-                Some(Effect::Owner(id)) => *id,
-                _ => 0,
-            };
-            s.play_wakeup_effect(id, at.as_ref(), &mut world);
+            let owner = (!given).then(|| (c.inputs[3].as_slice(), c.inputs[4].as_slice()));
+            let mut world = Wakeup { marker, calls: Vec::new(), owner, log: [0; 3] };
+            s.play_wakeup_effect(at.as_ref(), &mut world);
+            if !given {
+                for (i, w) in world.log.iter().enumerate() {
+                    assert_eq!(word(&c.outputs[2], 4 * i), *w, "{name} case {}: callee word {i}", c.index);
+                }
+                owners += usize::from(world.log[0] != 0);
+                if world.log[0] != 0 && c.inputs[3][0] == 0 {
+                    assert!(world.calls.is_empty(), "{name} case {}: nothing plays with no owner transform", c.index);
+                    compared += 1;
+                    continue;
+                }
+                missing += usize::from(world.log[1] != 0 && word(&c.inputs[4], 0) == 0);
+            }
             assert_eq!(c.outputs[1], *block, "{name} case {}: the spawner is not written", c.index);
             for m in &managers {
                 assert_eq!(*m, word(&c.inputs[2], 0), "{name} case {}: the manager word", c.index);
@@ -507,11 +536,9 @@ fn fn_004e0ca0_play_wakeup_effect() {
                     _ => assert_eq!(k[..3], [0, 0, 0], "{name} case {}: the spawn's constants", c.index),
                 }
             }
-            // a spawner with no transform: the exe goes on with junk after 0x4E3CD0; only that first call is compared
-            let exe_cmp: Vec<&Effect> = if given { exe.iter().collect() } else { exe.iter().take(1).collect() };
-            assert_eq!(world.calls.len(), exe_cmp.len(), "{name} case {}: the number of calls {:?} vs {:?}", c.index, world.calls, exe_cmp);
+            assert_eq!(world.calls.len(), exe.len(), "{name} case {}: the number of calls {:?} vs {:?}", c.index, world.calls, exe);
             let mut nan = false;
-            for (p, e) in world.calls.iter().zip(exe_cmp) {
+            for (p, e) in world.calls.iter().zip(&exe) {
                 match (p, e) {
                     (Effect::Hit { position: pp, normal: pn, owner: po }, Effect::Hit { position: ep, normal: en, owner: eo }) => {
                         assert_eq!(po, eo, "{name} case {}: hit owner", c.index);
@@ -522,7 +549,20 @@ fn fn_004e0ca0_play_wakeup_effect() {
                         hits += 1;
                     }
                     (Effect::Spawn { effect: pe, at: pa }, Effect::Spawn { effect: ee, at: ea }) => {
-                        assert_eq!((pe, pa), (ee, ea), "{name} case {}: spawn", c.index);
+                        assert_eq!(pe, ee, "{name} case {}: spawned effect", c.index);
+                        for (i, (a, b)) in pa.iter().zip(ea).enumerate() {
+                            // Not compared bit for bit: a signalling NaN in the local position through `0x4E3CD0` (see
+                            // `fnv_r3_spawner.rs`): `mercs2_core::d3dx::vec3_transform_normal` keeps the other NaN.
+                            let local_snan = (0..3).any(|k| {
+                                let w = word(block, 4 * k);
+                                f32::from_bits(w).is_nan() && w & 0x0040_0000 == 0
+                            });
+                            if !given && local_snan && i < 3 && f32::from_bits(*b).is_nan() {
+                                assert!(f32::from_bits(*a).is_nan(), "{name} case {}: spawn float exe {b:#x} port {a:#x}", c.index);
+                                continue;
+                            }
+                            assert!(same_f32_bits(*b, *a), "{name} case {}: spawn float exe {b:#x} port {a:#x}", c.index);
+                        }
                         spawns += 1;
                     }
                     (p, e) => assert_eq!(p, e, "{name} case {}: call", c.index),
@@ -530,9 +570,7 @@ fn fn_004e0ca0_play_wakeup_effect() {
             }
             nan_rows += usize::from(nan);
             compared += 1;
-            if !given {
-                owners += usize::from(!world.calls.is_empty());
-            } else if world.calls.is_empty() {
+            if world.calls.is_empty() {
                 idle += 1;
             } else if marker && s.flags & 2 != 0 {
                 skipped_marker += 1;
@@ -541,8 +579,8 @@ fn fn_004e0ca0_play_wakeup_effect() {
     }
     assert!(compared > 150, "rows compared: {compared}");
     assert!(
-        hits > 0 && spawns > 0 && skipped_marker > 0 && idle > 0 && owners > 0,
-        "every branch is reached: {hits} {spawns} {skipped_marker} {idle} {owners}"
+        hits > 0 && spawns > 0 && skipped_marker > 0 && idle > 0 && owners > 0 && missing > 0,
+        "every branch is reached: {hits} {spawns} {skipped_marker} {idle} {owners} {missing}"
     );
     assert!(nan_rows > 0, "the zero quaternion's NaN row is reached");
 }
