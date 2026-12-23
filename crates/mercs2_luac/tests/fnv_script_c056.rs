@@ -1,4 +1,5 @@
-//! The exe's statically linked Lua 5.1 (lmem.c, llex.c, lparser.c; 0x86BFC0..0x86DCD0) against the vendored C Lua of this crate.
+//! The exe's statically linked Lua 5.1 (the lmem.c and llex.c functions of 0x86BFC0..0x86DCD0) against the vendored C Lua of
+//! this crate.
 //!
 //! Each test reads the vectors file `mercs2_probe fn-vectors` wrote for one exe function (`tests/fn_vectors/<va>.yaml` ->
 //! `<va>.vec`: the exe's machine code run in the emulator on the spec's cases) and builds the same Lua-level work on a real
@@ -356,7 +357,7 @@ fn fn_0086d390_realloc_succeeds() {
 }
 
 #[test]
-fn fn_0086d390_realloc_fails() {
+fn fn_0086d390f_realloc_fails() {
     let v = load(include_str!("fn_vectors/0086d390f.vec"), "0x0086d390");
     let n = compare(&v, &[], |c| realloc_check(c, true));
     assert_eq!(n, 9);
@@ -716,7 +717,7 @@ fn next_check(c: &Case, returns_one: bool) -> Result<(), String> {
 /// line of the last token, the new token and its semantic value, and the look-ahead slot, for each look-ahead token class; when
 /// there is none the exe asks the lexer (a stub that answers `+`) and the vendored lexer reads the text `+`.
 #[test]
-fn fn_0086d2ac_luax_next() {
+fn fn_0086d2a0_luax_next() {
     let v = load(include_str!("fn_vectors/0086d2a0.vec"), "0x0086d2a0");
     let n = compare(&v, &[], |c| next_check(c, false));
     assert_eq!(n, 8);
