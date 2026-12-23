@@ -1,0 +1,36 @@
+name: network manager add listed game, 0x6CC690 (Session::add_listed_game)
+function: 0x006cc690
+convention: thiscall
+pops: 60
+fpu_cw: 0x027F
+imports: auto
+# ecx = manager + 0x1C, 15 stack words. count = [ecx+0x1A8] (manager +0x1C4), slot = ecx+0x1AC+count*0xD8 (manager +0x1C8).
+# strncpy(slot, a1), (slot+0x40, a3), (slot+0x80, a4), each 0x3F; dwords a5 +0xC0, a6 +0xC4, a12 +0xCC, a13 +0xD0, a14 +0xD4;
+# bytes a8 +0xC8, a11 +0xC9; count += 1; posts {0x5C, ...} through 0x4BDDA0. a0, a2, a7, a9, a10 are not read.
+# `self` is the start of a manager buffer (0x500 bytes, zeros) with count 0..2: three slots fit. One path, no branch.
+stubs:
+  - {name: post_wide, convention: stdcall, args: [{name: ev, bytes: 0x120}], returns: 0, at: 0x004BDDA0}
+args:
+  - {name: self, kind: ptr, to: mgr, reg: ecx}
+  - {name: a0, kind: int, edges: none}
+  - {name: a1, kind: in, size: 0x50}
+  - {name: a2, kind: int, edges: none}
+  - {name: a3, kind: in, size: 0x50}
+  - {name: a4, kind: in, size: 0x50}
+  - {name: a5, kind: int}
+  - {name: a6, kind: int}
+  - {name: a7, kind: int, edges: none}
+  - {name: a8, kind: int}
+  - {name: a9, kind: int, edges: none}
+  - {name: a10, kind: int, edges: none}
+  - {name: a11, kind: int}
+  - {name: a12, kind: int}
+  - {name: a13, kind: int}
+  - {name: a14, kind: int}
+  - {name: mgr, kind: inout, size: 0x500, reg: edx, fields: [{name: cnt, offset: 0x1A8, kind: int, min: 0, max: 2, edges: bounded, default: 0}]}
+capture: ["out:mgr", calls]
+cases:
+  - {}
+  - {mgr: {cnt: 1}, a1: "4a656e0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", a3: "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", a4: "4142430000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {mgr: {cnt: 2}, a5: -1, a8: 0x1234, a11: 0x56FF}
+generate: {seed: 605, count: 12, edges: false}
