@@ -12,6 +12,7 @@ use mercs2_formats::human_physics::HumanPhysics;
 
 use super::body::next_system_group;
 use super::broadphase::BroadphaseHandle;
+use super::entity::RigidBody;
 use super::havok_world::{EntityListener, HavokWorld, NoListener};
 use super::input::AgentConfig;
 use super::motion::{MOTION_FIXED, MOTION_KEYFRAMED};
@@ -236,10 +237,11 @@ impl CharacterController {
         }
     }
 
-    /// The id that stands for the proxy's phantom-listener sub-object (`proxy + 0xC`, the address the exe puts in
-    /// a phantom's `+0x8C` array): the handle of the proxy's shape phantom plus one, which no other proxy has and
-    /// which is never 0, the null entry the phantom's broadcasts skip.
-    pub fn phantom_listener_id(&self) -> u32 {
+    /// The id that stands for the proxy's listener sub-objects, whose addresses the exe puts in the listener arrays:
+    /// the entity listener (`proxy + 8`) in a body's `+0xCC` block and the phantom listener (`proxy + 0xC`) in a
+    /// phantom's `+0x8C` array, and the actor's listener in the proxy's `+0x80`. It is the handle of the proxy's shape
+    /// phantom plus one, which no other proxy has and which is never 0, the null entry the broadcasts skip.
+    pub fn listener_id(&self) -> u32 {
         self.shape_phantom as u32 + 1
     }
 
@@ -261,15 +263,20 @@ impl CharacterController {
         }
     }
 
-    /// `0x94EB20(body)` (`thiscall` on the proxy's body-listener sub-object `proxy + 8`, `ret 4`), the entityDeleted
-    /// callback: the entity's own listener block drops the proxy (`0x8DDEB0(body, proxy + 8)`, the entity's `+0xCC`
-    /// array, not ported: logged and left out), the contacts with the body leave the manifold
+    /// `0x94EB20(body)` (`thiscall` on the proxy's entity-listener sub-object `proxy + 8`, `ret 4`), the entity-removed
+    /// callback (slot `+8` of vtable `0xBA8EF4`): the body's listener block drops the proxy (`0x8DDEB0(body,
+    /// proxy + 8)`, [`RigidBody::remove_entity_listener`]), then [`CharacterController::drop_body`]. In a run the world
+    /// does the first at the removal and the proxy the second when it hears of it.
+    pub fn body_removed(&mut self, body: usize, removed: &mut RigidBody) {
+        removed.remove_entity_listener(self.listener_id());
+        self.drop_body(body);
+    }
+
+    /// The rest of `0x94EB20`: the contacts with the body leave the manifold
     /// ([`CharacterController::remove_points_of`], type 1 owners only) and the body leaves the `+0x8C` array: the entry
     /// found from 0 is replaced by the last and the count drops by one; a body that is not there drops the count all
     /// the same, which keeps the first entries, so the last entry goes (a count of 0 stays 0, where the exe's goes to -1).
-    pub fn body_removed(&mut self, body: usize) {
-        static LOGGED: std::sync::Once = std::sync::Once::new();
-        LOGGED.call_once(|| println!("[unported] 0x008DDEB0 the proxy's body listener 0x94EB20: the entity's +0xCC listener block (owner: entity.rs) does not drop the proxy; the contacts and the body array are taken out"));
+    fn drop_body(&mut self, body: usize) {
         self.remove_points_of(BroadphaseHandle::Entity(body));
         match self.bodies.iter().position(|b| *b == body) {
             Some(i) => {
@@ -282,12 +289,18 @@ impl CharacterController {
     }
 
     /// `0x94EE80(phantom)` (`thiscall` on the proxy's phantom-listener sub-object `proxy + 0xC`, `ret 4`), the
-    /// phantomDeleted callback: the phantom takes the proxy out of its `+0x8C` array (`0x8F9D40(phantom, proxy + 0xC)`,
-    /// [`CachingShapePhantom::remove_phantom_listener`]), the contacts with it leave the manifold (type 2 owners
-    /// only) and it leaves the `+0x98` array as [`CharacterController::body_removed`] takes a body out of `+0x8C`.
-    /// `deleted` is the phantom of the handle `phantom`.
+    /// phantom-removed callback (slot `+8` of vtable `0xBA8F08`): the phantom takes the proxy out of its `+0x8C` array
+    /// (`0x8F9D40(phantom, proxy + 0xC)`, [`CachingShapePhantom::remove_phantom_listener`]), then
+    /// [`CharacterController::drop_phantom`]. `deleted` is the phantom of the handle `phantom`. In a run the world does
+    /// the first at the removal and the proxy the second when it hears of it.
     pub fn phantom_deleted(&mut self, phantom: usize, deleted: &mut CachingShapePhantom) {
-        deleted.remove_phantom_listener(self.phantom_listener_id());
+        deleted.remove_phantom_listener(self.listener_id());
+        self.drop_phantom(phantom);
+    }
+
+    /// The rest of `0x94EE80`: the contacts with the phantom leave the manifold (type 2 owners only) and it leaves the
+    /// `+0x98` array as [`CharacterController::drop_body`] takes a body out of `+0x8C`.
+    fn drop_phantom(&mut self, phantom: usize) {
         self.remove_points_of(BroadphaseHandle::Phantom(phantom));
         match self.phantoms.iter().position(|p| *p == phantom) {
             Some(i) => {
@@ -296,6 +309,44 @@ impl CharacterController {
             None => {
                 self.phantoms.pop();
             }
+        }
+    }
+
+    /// Does the proxy's side of the removals its listeners were told of since it last looked
+    /// ([`HavokWorld::take_proxy_removals`]), oldest first. It runs before the manifold is read.
+    fn hear_removals(&mut self, world: &mut HavokWorld) {
+        for removed in world.take_proxy_removals(self.listener_id()) {
+            match removed {
+                BroadphaseHandle::Entity(e) => self.drop_body(e),
+                BroadphaseHandle::Phantom(p) => self.drop_phantom(p),
+            }
+        }
+    }
+
+    /// The registration `0x42E4B0` ends with for each contact and `0x42DA50` makes for its cast hit: a body or phantom
+    /// the proxy does not list yet gets the proxy's listener ([`HavokWorld::register_proxy`], `0x42CB90` and its
+    /// inline copy) and joins the `+0x8C` or `+0x98` array at its end.
+    fn register(&mut self, world: &mut HavokWorld, owner: BroadphaseHandle) {
+        let (list, handle) = match owner {
+            BroadphaseHandle::Entity(e) => (&mut self.bodies, e),
+            BroadphaseHandle::Phantom(p) => (&mut self.phantoms, p),
+        };
+        if !list.contains(&handle) {
+            list.push(handle);
+            let listener = self.listener_id();
+            world.register_proxy(owner, listener, true);
+        }
+    }
+
+    /// The unregistration `0x42E4B0` starts with (`0x42E4C0`..`0x42E5E2`): every body of `+0x8C`, then every phantom of
+    /// `+0x98`, drops the proxy's listener (`0x42CD40`, `0x42CE30`), and both arrays are emptied.
+    fn unregister_all(&mut self, world: &mut HavokWorld) {
+        let listener = self.listener_id();
+        for e in self.bodies.drain(..) {
+            world.register_proxy(BroadphaseHandle::Entity(e), listener, false);
+        }
+        for p in self.phantoms.drain(..) {
+            world.register_proxy(BroadphaseHandle::Phantom(p), listener, false);
         }
     }
 
@@ -468,7 +519,9 @@ impl HumanPhysicsActor {
             max_cast_iterations: MAX_CAST_ITERATIONS,
             refresh_manifold_in_check_support: false,
         };
-        let proxy = CharacterController::new(&cinfo, world);
+        let mut proxy = CharacterController::new(&cinfo, world);
+        // 0x425F5F: the actor's own listener (vtable 0xBA8F88) into +0x80
+        proxy.add_listener(proxy.listener_id());
         proxy.set_position(world, cinfo.position, &mut NoListener);
         let max_speed = above(physics.upright_run_speed, physics.upright_sprint_speed);
         let swim_speed = above(physics.swim_run_speed, physics.swim_sprint_speed);
@@ -504,15 +557,20 @@ impl HumanPhysicsActor {
     }
 
     /// The actor's destructor `0x4263A0` after its physics went off: the proxy's release (its
-    /// destructor `0x94F350` takes property `0x1300` off the phantom, `0x8DC800`, and drops the
+    /// destructor `0x94F350` takes its listeners off every body and phantom it lists, `0x8DDEB0` and
+    /// `0x8F9D40`, takes property `0x1300` off the phantom, `0x8DC800`, and drops the
     /// reference setCinfo `0x94DD30` took, `0x8DC750`) and the maker's (`0x4264C8`: `0x8DC750` on
     /// `+0x2B4`).
     /// The phantom must be out of the world; the link's reference is its owner's to drop.
-    pub fn release(self, world: &mut HavokWorld) {
+    pub fn release(mut self, world: &mut HavokWorld) {
         let p = self.phantom();
         if world.phantom(p).in_world() {
             panic!("0x4263A0: phantom {p} is in the world at the actor's destruction; its physics goes off first (0x426B30)");
         }
+        // what was removed since the proxy last looked leaves its arrays first: those handles are not its bodies any
+        // more, and the id and the handles are free for the next proxy
+        self.proxy.hear_removals(world);
+        self.proxy.unregister_all(world);
         world.release_phantom(p);
         world.release_phantom(p);
     }
@@ -717,45 +775,66 @@ impl CharacterController {
         best.1
     }
 
-    /// The game's updateManifold `0x42E4B0(startPoints, castHits)`: each kept contact takes its match among the
-    /// start points or goes; the nearest start point left over comes in (or replaces its match); the first cast
-    /// hit comes in when it is new; of two contacts closer than 0.1 the later goes. The listeners the exe
-    /// registers on the touched bodies only take a deleted body's contacts out; here a contact with a body that
-    /// is none of `others` (the cast's collidables) goes first.
-    fn update_manifold(&mut self, world: &HavokWorld, others: &[BroadphaseHandle], points: &CastPoints<BroadphaseHandle>) {
+    /// The game's updateManifold `0x42E4B0(startPoints, castHits)`: the proxy takes its listeners off every body and
+    /// phantom it lists; each kept contact takes its match among the start points or goes; the nearest start point left
+    /// over comes in (or replaces its match); the first cast hit comes in when it is new; of two contacts closer than
+    /// 0.1 the later goes; then every body and phantom of the manifold gets the proxy's listener. A contact that comes
+    /// in, goes or changes its body is told to the `+0x80` listeners (`0x94EA80`, `0x94EAB0`), whose one listener,
+    /// the actor's (vtable `0xBA8F88`), has `ret 4` in both slots (`0x848E30`).
+    fn update_manifold(&mut self, world: &mut HavokWorld, points: &CastPoints<BroadphaseHandle>) {
+        let actor = |_: u32, _: &ManifoldPoint| {};
+        self.hear_removals(world);
+        self.unregister_all(world);
         let of = |p: &CdPoint<BroadphaseHandle>| ManifoldPoint::of_cast(p.position, p.normal, p.root_b, p.key_b);
         let mut start: Vec<ManifoldPoint> = points.start.iter().map(of).collect();
         let least = start.iter().map(|p| p.normal[3]).fold(f32::MAX, f32::min);
         let mut manifold = std::mem::take(&mut self.manifold);
         for k in (0..manifold.len()).rev() {
-            if !others.contains(&manifold[k].body) {
-                manifold.swap_remove(k);
-                continue;
-            }
             match self.nearest(world, &manifold[k], &start, KEPT_CONTACT) {
-                Some(m) => manifold[k] = start.swap_remove(m),
+                Some(m) => {
+                    if start[m].body != manifold[k].body {
+                        self.contact_removed(&manifold[k], actor);
+                        self.contact_added(&start[m], actor);
+                    }
+                    manifold[k] = start.swap_remove(m);
+                }
                 None => {
+                    self.contact_removed(&manifold[k], actor);
                     manifold.swap_remove(k);
                 }
             }
         }
         for p in start.iter().filter(|p| p.normal[3] == least) {
             match self.nearest(world, p, &manifold, SAME_CONTACT) {
-                Some(m) => manifold[m] = *p,
-                None => manifold.push(*p),
+                Some(m) => {
+                    if p.body != manifold[m].body {
+                        self.contact_removed(&manifold[m], actor);
+                        self.contact_added(p, actor);
+                    }
+                    manifold[m] = *p;
+                }
+                None => {
+                    self.contact_added(p, actor);
+                    manifold.push(*p);
+                }
             }
         }
         if let Some(first) = points.cast.first().map(of) {
             if self.nearest(world, &first, &manifold, SAME_CONTACT).is_none() {
+                self.contact_added(&first, actor);
                 manifold.push(first);
             }
         }
         for k in (1..manifold.len()).rev() {
             if (0..k).rev().any(|j| self.apart(world, &manifold[k], &manifold[j]) < SAME_CONTACT) {
+                self.contact_removed(&manifold[k], actor);
                 manifold.swap_remove(k);
             }
         }
         self.manifold = manifold;
+        for k in 0..self.manifold.len() {
+            self.register(world, self.manifold[k].body);
+        }
     }
 
     /// extractSurfaceConstraintInfo `0x94E1B0(point, info, time)`: the contact as a moving plane, keepDistance
@@ -816,7 +895,7 @@ impl CharacterController {
             self.old_displacement = self.old_displacement.map(|x| x * (CAST_REACH / length));
         }
         let points = self.cast(world, job, &self.old_displacement, refused);
-        self.update_manifold(world, &job.others, &points);
+        self.update_manifold(world, &points);
         let gate = if self.slope_gate { self.steep_time } else { self.walkable_time };
         let add = gate > SLOPE_TIME;
         self.slope_gate = add;
@@ -898,8 +977,11 @@ impl CharacterController {
 
     /// Part B `0x42DA50`: the cast along the solved displacement; the first hit that is not a contact already
     /// joins the manifold and ends the move keepDistance before it (`0x94E080`), else the whole displacement is
-    /// taken. The time used comes off the frame's.
-    fn part_b(&mut self, world: &HavokWorld, job: &mut ProxyJob, refused: &mut Vec<String>) {
+    /// taken. The time used comes off the frame's. A hit is told to the `+0x80` listeners before it joins (`0x42DBE1`),
+    /// and its body or phantom gets the proxy's listener unless refreshManifoldInCheckSupport (`+0xB0`) is set
+    /// (`0x42DC1D`; `0x42CB90` at `0x42DC68` and `0x42DCD8`).
+    fn part_b(&mut self, world: &mut HavokWorld, job: &mut ProxyJob, refused: &mut Vec<String>) {
+        self.hear_removals(world);
         let path = self.old_displacement;
         let mut part = 1.0;
         if !job.still {
@@ -909,7 +991,11 @@ impl CharacterController {
                 let length = dot3(&path, &path).sqrt();
                 let cosine = -dot3(&hit.normal, &path) / length;
                 part = (hit.position[3] - self.keep_distance / cosine / length).clamp(0.0, 1.0);
+                self.contact_added(&hit, |_, _| {});
                 self.manifold.push(hit);
+                if !self.refresh_manifold_in_check_support {
+                    self.register(world, hit.body);
+                }
             }
         }
         for k in 0..3 {
@@ -983,6 +1069,7 @@ pub fn character_pass(world: &mut HavokWorld, humans: &mut [HumanMove], dt: f32,
     let mut jobs: Vec<Option<ProxyJob>> = Vec::with_capacity(humans.len());
     for h in humans.iter_mut() {
         let proxy = &mut h.actor.proxy;
+        proxy.hear_removals(world);
         let target = keep(h.target);
         let mut from = world.phantom(proxy.shape_phantom).motion.translation;
         if let Some(start) = h.from.map(keep) {
@@ -1039,6 +1126,7 @@ pub fn character_pass(world: &mut HavokWorld, humans: &mut [HumanMove], dt: f32,
                 return HumanMoved { position: h.target, velocity: Vec3::new(x, y, z), touched: false, carried: false };
             };
             proxy.finish(job);
+            proxy.hear_removals(world);
             let carried = proxy.carried(world);
             let touched = job.touched || carried;
             let position = if touched {
@@ -1142,7 +1230,7 @@ mod tests {
 
     /// A `_HumanPhysics` record from its 33 words (`character_proxy/captures/we_template_HumanPhysics.txt`,
     /// the schema's field order).
-    fn record(w: [u32; 33]) -> HumanPhysics {
+    pub(super) fn record(w: [u32; 33]) -> HumanPhysics {
         let f = w.map(f32::from_bits);
         HumanPhysics {
             mass: f[0],
@@ -2040,7 +2128,7 @@ mod fn_vectors_proxy2 {
                 p.phantoms = entries.clone();
             }
             let mut deleted = CachingShapePhantom::new(RootShape::Convex(Convex::Capsule(capsule([0.0; 4], [0.0, 1.0, 0.0, 0.0], 0.5))), &[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0);
-            let id = p.phantom_listener_id();
+            let id = p.listener_id();
             deleted.phantom_listeners = vec![id, 0x1234];
             remove(&mut p, target as usize, &mut deleted);
             if type_removed == 2 {
@@ -2115,12 +2203,141 @@ mod fn_vectors_proxy2 {
     /// `0x94EB20` (`FUN_0094eb20`), `body_removed`, on the type 1 owners and the `+0x8C` array (count word `+0x90`).
     #[test]
     fn fn_0094eb20_body_removed() {
-        removal_rows(include_str!("../../tests/fn_vectors/0094eb20.vec"), "0x0094eb20", 0x90, 1, |p, owner, _| p.body_removed(owner));
+        removal_rows(include_str!("../../tests/fn_vectors/0094eb20.vec"), "0x0094eb20", 0x90, 1, |p, owner, _| {
+            let motion = crate::hkp::motion::Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1);
+            let material = crate::hkp::entity::Material { response_type: crate::hkp::entity::RESPONSE_SIMPLE_CONTACT, friction: 1.0, restitution: 0.0 };
+            let mut body = RigidBody::new(motion, material, 0, 0);
+            body.entity_listeners = Some(vec![p.listener_id(), 0x1234]);
+            p.body_removed(owner, &mut body);
+            assert_eq!(body.entity_listeners, Some(vec![0, 0x1234]), "the body's block dropped the proxy");
+        });
     }
 
     /// `0x94EE80` (`FUN_0094ee80`), `phantom_deleted`, on the type 2 owners and the `+0x98` array (count word `+0x9C`).
     #[test]
     fn fn_0094ee80_phantom_deleted() {
         removal_rows(include_str!("../../tests/fn_vectors/0094ee80.vec"), "0x0094ee80", 0x9C, 2, |p, owner, deleted| p.phantom_deleted(owner, deleted));
+    }
+}
+
+/// The proxy's registration and the removals it hears, on a world.
+#[cfg(test)]
+mod world_listeners_scenes {
+    use super::tests::{record, CHRIS};
+    use super::*;
+    use crate::hkp::havok_world::DO_NOT_ACTIVATE;
+    use crate::hkp::motion::Motion;
+    use crate::hkp::narrowphase_scenes::{box_hull, material};
+
+    fn entity(w: &mut HavokWorld) -> usize {
+        let body = RigidBody::new(Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2), material(), 0, 0);
+        w.create_entity(body, RootShape::Convex(Convex::Vertices(box_hull([0.0, -0.5, 0.0], [3.0, 0.5, 3.0]))), 0, 1)
+    }
+
+    fn human(w: &mut HavokWorld) -> HumanPhysicsActor {
+        let mut counter = 1;
+        HumanPhysicsActor::activate(w, &record(CHRIS), Vec3::ZERO, &mut counter)
+    }
+
+    fn start(body: BroadphaseHandle, normal: [f32; 3], distance: f32) -> CdPoint<BroadphaseHandle> {
+        CdPoint { position: [0.0; 4], normal: [normal[0], normal[1], normal[2], distance], root_b: body, key_b: NO_KEY }
+    }
+
+    fn block(w: &HavokWorld, e: usize) -> Option<Vec<u32>> {
+        w.entities.bodies[e].entity_listeners.clone()
+    }
+
+    /// `0x42E4B0` keeps a contact whose body is not among the cast's collidables: the contact with `a` takes the start
+    /// point of `b` that matches it, and `b`'s least start point comes in beside it. The listeners move with the
+    /// manifold: off `a`, on `b`, once.
+    #[test]
+    fn a_contact_outside_the_cast_takes_its_match_and_the_listeners_follow() {
+        let mut w = HavokWorld::default();
+        let (a, b) = (entity(&mut w), entity(&mut w));
+        let mut actor = human(&mut w);
+        let p = &mut actor.proxy;
+        let id = p.listener_id();
+        p.update_manifold(&mut w, &CastPoints { cast: Vec::new(), start: vec![start(BroadphaseHandle::Entity(a), [0.0, 1.0, 0.0], 0.0)] });
+        assert_eq!((p.bodies.clone(), block(&w, a)), (vec![a], Some(vec![id])), "a contact from a start point registers");
+        let matching = start(BroadphaseHandle::Entity(b), [0.0, 1.0, 0.0], 0.1);
+        let least = start(BroadphaseHandle::Entity(b), [1.0, 0.0, 0.0], -0.5);
+        p.update_manifold(&mut w, &CastPoints { cast: Vec::new(), start: vec![matching, least] });
+        let got: Vec<(BroadphaseHandle, f32)> = p.manifold.iter().map(|m| (m.body, m.normal[3])).collect();
+        assert_eq!(got, vec![(BroadphaseHandle::Entity(b), 0.1), (BroadphaseHandle::Entity(b), -0.5)]);
+        assert_eq!((p.bodies.clone(), block(&w, a), block(&w, b)), (vec![b], Some(vec![0]), Some(vec![id])));
+    }
+
+    /// A removed body's contacts go when the proxy next looks, and a body made later under the same handle is not taken
+    /// for it.
+    #[test]
+    fn a_removed_body_leaves_the_manifold_before_its_handle_is_reused() {
+        let mut w = HavokWorld::default();
+        let a = entity(&mut w);
+        assert!(w.add_entity(a, DO_NOT_ACTIVATE, &mut NoListener));
+        let mut actor = human(&mut w);
+        let p = &mut actor.proxy;
+        let id = p.listener_id();
+        p.update_manifold(&mut w, &CastPoints { cast: Vec::new(), start: vec![start(BroadphaseHandle::Entity(a), [0.0, 1.0, 0.0], 0.0)] });
+        assert!(w.remove_entity(a, &mut NoListener));
+        assert_eq!(block(&w, a), Some(vec![0]), "the block drops the proxy at the removal");
+        w.release_entity(a);
+        let c = entity(&mut w);
+        assert_eq!(c, a, "the handle is free again");
+        p.hear_removals(&mut w);
+        assert!(p.manifold.is_empty() && p.bodies.is_empty());
+        assert_eq!(block(&w, c), None, "nothing was written to the new body");
+        p.update_manifold(&mut w, &CastPoints { cast: Vec::new(), start: vec![start(BroadphaseHandle::Entity(c), [0.0, 1.0, 0.0], 0.0)] });
+        assert_eq!((p.bodies.clone(), block(&w, c)), (vec![c], Some(vec![id])));
+    }
+
+    /// Another character's phantom is listed at `+0x98`, hears the proxy at `+0x8C`, and its removal drops the contact;
+    /// the actor's destruction takes its listeners off what it still lists.
+    #[test]
+    fn phantom_removal_and_actor_release() {
+        let mut w = HavokWorld::default();
+        let a = entity(&mut w);
+        let mut actor = human(&mut w);
+        let other = human(&mut w);
+        let theirs = other.phantom();
+        assert!(w.add_phantom(theirs, &mut NoListener));
+        let id = actor.proxy.listener_id();
+        let both = vec![start(BroadphaseHandle::Phantom(theirs), [0.0, 1.0, 0.0], 0.0), start(BroadphaseHandle::Entity(a), [1.0, 0.0, 0.0], 0.0)];
+        actor.proxy.update_manifold(&mut w, &CastPoints { cast: Vec::new(), start: both.clone() });
+        assert_eq!((actor.proxy.phantoms.clone(), w.phantom(theirs).phantom_listeners.clone()), (vec![theirs], vec![id]));
+        assert!(w.remove_phantom(theirs, &mut NoListener));
+        assert!(w.phantom(theirs).phantom_listeners.is_empty());
+        actor.proxy.hear_removals(&mut w);
+        assert_eq!(actor.proxy.manifold.iter().map(|m| m.body).collect::<Vec<_>>(), vec![BroadphaseHandle::Entity(a)]);
+        assert!(actor.proxy.phantoms.is_empty());
+        assert!(w.add_phantom(theirs, &mut NoListener));
+        actor.proxy.update_manifold(&mut w, &CastPoints { cast: Vec::new(), start: both });
+        actor.release(&mut w);
+        assert!(w.phantom(theirs).phantom_listeners.is_empty());
+        assert_eq!(block(&w, a), Some(vec![0]));
+    }
+
+    /// The whole pass on a moving block: the walking human is registered on it, and the pass after its removal holds no
+    /// contact with it.
+    #[test]
+    fn the_character_pass_registers_and_then_forgets_a_block() {
+        let mut w = HavokWorld::default();
+        let e = entity(&mut w);
+        assert!(w.add_entity(e, DO_NOT_ACTIVATE, &mut NoListener));
+        let mut actor = human(&mut w);
+        actor.set_position(&mut w, Vec3::new(0.0, 0.02, 0.0), &mut NoListener);
+        assert!(w.add_phantom(actor.phantom(), &mut NoListener));
+        let walk = |w: &mut HavokWorld, actor: &mut HumanPhysicsActor| {
+            let mut humans = [HumanMove { actor, from: None, target: Vec3::new(0.0, -0.1, 0.0), gravity: 16.5, floor: None, on_body: false }];
+            let (moved, refused) = character_pass(w, &mut humans, 1.0 / 60.0, &mut NoListener);
+            assert!(refused.is_empty(), "{refused:?}");
+            moved[0]
+        };
+        let on = walk(&mut w, &mut actor);
+        assert!(on.touched, "{on:?}");
+        assert_eq!((actor.proxy.bodies.clone(), block(&w, e)), (vec![e], Some(vec![actor.proxy.listener_id()])));
+        assert!(w.remove_entity(e, &mut NoListener));
+        let off = walk(&mut w, &mut actor);
+        assert!(!off.touched, "{off:?}");
+        assert!(actor.proxy.manifold.is_empty() && actor.proxy.bodies.is_empty());
     }
 }
