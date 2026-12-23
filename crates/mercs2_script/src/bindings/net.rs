@@ -898,7 +898,7 @@ pub fn close_fanfare(g: NetGates) -> Vec<EngineCall> {
 /// wraps at 32 bits, as `msvcr80.dll` does.
 fn scan_fields(text: &[u8], seps: &[u8], out: &mut [u32; 5]) -> usize {
     let mut at = 0;
-    for i in 0..=seps.len() {
+    for (i, field) in out.iter_mut().enumerate().take(seps.len() + 1) {
         while text.get(at).is_some_and(|c| matches!(c, b' ' | 9..=13)) {
             at += 1;
         }
@@ -911,7 +911,7 @@ fn scan_fields(text: &[u8], seps: &[u8], out: &mut [u32; 5]) -> usize {
             return i;
         }
         let v = text[at..at + digits].iter().fold(0u32, |acc, c| acc.wrapping_mul(10).wrapping_add(u32::from(c - b'0')));
-        out[i] = if negative { v.wrapping_neg() } else { v };
+        *field = if negative { v.wrapping_neg() } else { v };
         at += digits;
         match seps.get(i) {
             Some(sep) if text.get(at) == Some(sep) => at += 1,
@@ -2746,8 +2746,11 @@ mod fn_vectors_script_net2 {
         }
     }
 
+    /// A port item for a dangerous-building cfunc with `N` booleans after its guid.
+    type BuildingItem<const N: usize> = fn(NetGates, Option<(u32, [bool; N])>) -> Option<Vec<EngineCall>>;
+
     /// A dangerous-building cfunc's vectors against the port's item: inputs gate, obj, L, ci, stk.
-    fn building<const N: usize>(text: &str, function: &str, item: fn(NetGates, Option<(u32, [bool; N])>) -> Option<Vec<EngineCall>>) {
+    fn building<const N: usize>(text: &str, function: &str, item: BuildingItem<N>) {
         let v = load(text, function);
         let sh = bare_host();
         for c in all_returned(&v) {
