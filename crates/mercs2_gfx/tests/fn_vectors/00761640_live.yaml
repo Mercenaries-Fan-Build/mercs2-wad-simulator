@@ -1,0 +1,36 @@
+# The typed add, 0x761640 (stdcall: the left value, also the result; the environment; the right value; ret 0xc), which
+# the handlers of Add2 0x47 (0x76AD9A) and Increment 0x50 (0x76CEBD, the right value the number 1.0) call, in the running
+# game's environment 0x1EADC6A0. Values, string nodes and objects as in 00762090_live.yaml.
+# Branches reached: neither primitive a string, so ToNumber of both and x87 add (0x7616B7); a string on the left, on the
+# right and on both sides (0x7616F6), joined; an object whose valueOf answers the object, against a number (not a
+# string: NaN) and against a string (its ToString joins).
+function: 0x00761640
+name: fn_00761640_live
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+slots: auto
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange, VirtualAlloc, VirtualFree]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {fls: {6: block}}
+args:
+  - {name: heap, kind: dump, address: 0x1C000000, size: 0x06000000}
+  - {name: strings, kind: dump, address: 0x294AA000, size: 0x3000}
+  - {name: locale, kind: dump, address: 0x05890000, size: 0x4000}
+  - {name: a, kind: heap, size: 0x10, fields: [{name: t, offset: 0, kind: u8, min: 3, max: 3, edges: none}, {name: w, offset: 4, kind: int, default: 0, edges: none}, {name: n, offset: 8, kind: f64}]}
+  - {name: pa, kind: ptr, to: a}
+  - {name: env, kind: int, default: 0x1EADC6A0, edges: none}
+  - {name: b, kind: in, size: 0x10, fields: [{name: t, offset: 0, kind: u8, min: 3, max: 3, edges: none}, {name: w, offset: 4, kind: int, default: 0, edges: none}, {name: n, offset: 8, kind: f64}]}
+capture: ["out:a"]
+cases:
+  - {a: {t: 3, n: 2.5}, b: {t: 3, n: 1.0}}
+  - {a: {t: 3, n: "nan"}, b: {t: 3, n: 1.0}}
+  - {a: {t: 3, n: 0.1}, b: {t: 3, n: 0.2}}
+  - {a: {t: 2, w: 1}, b: {t: 3, n: 1.0}}
+  - {a: {t: 1}, b: {t: 3, n: 1.0}}
+  - {a: {t: 0}, b: {t: 3, n: 1.0}}
+  - {a: {t: 4, w: 0x1EAC1D70}, b: {t: 3, n: 1.0}}
+  - {a: {t: 3, n: 1.0}, b: {t: 4, w: 0x1EAC1D70}}
+  - {a: {t: 4, w: 0x1EAC1D70}, b: {t: 4, w: 0x1EAC1D58}}
+  - {a: {t: 5, w: 0x1EC3E2C0}, b: {t: 3, n: 1.0}}
+  - {a: {t: 5, w: 0x1EC3E2C0}, b: {t: 4, w: 0x1EAC1D70}}
