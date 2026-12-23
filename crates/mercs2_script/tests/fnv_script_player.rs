@@ -316,6 +316,66 @@ fn fn_005db5a0_request_pda_map_mode_cancel_answer() {
     answers(include_str!("fn_vectors/005db5a0.vec"), "0x005db5a0", "RequestPDAMapModeCancel", true);
 }
 
+/// The rows of a cfunc file whose function reader `0x005A0560` answers 0: one nil, and nothing is registered.
+fn without_a_function(text: &str, function: &str, name: &str) {
+    let v = support::load(text, function);
+    for c in support::all_returned(&v) {
+        let (sh, world) = host();
+        world.borrow_mut().roster.by_guid_mut(KEY).expect("the player").pda_map.active = true;
+        let args = lua_args(c, "P");
+        assert!(!args.ends_with('F'), "case {}: argument 2 is no function: {args}", c.index);
+        same_answer(&sh, name, &args, pushed(c), c.index);
+        assert_eq!(world.borrow().callbacks.bound_count(), 0, "case {}", c.index);
+        assert!(world.borrow().roster.by_guid(KEY).expect("the player").pda_map.active, "case {}", c.index);
+    }
+}
+
+/// `0x005DB340` without a function.
+#[test]
+fn fn_005db340_noref_set_pda_map_mode_cancel_callback_without_a_function() {
+    without_a_function(include_str!("fn_vectors/005db340_noref.vec"), "0x005db340", "SetPDAMapModeCancelCallback");
+}
+
+/// `0x005DB470` without a function: the mode is not closed.
+#[test]
+fn fn_005db470_noref_request_pda_map_mode_exit_without_a_function() {
+    without_a_function(include_str!("fn_vectors/005db470_noref.vec"), "0x005db470", "RequestPDAMapModeExit");
+}
+
+/// What the callback setters and the two requests leave behind on the port, which the answers above do not show. The
+/// boolean picks the pair the exe stores to (`+0x30` for false, `+0x38` for true, `0x005DB2F2..0x005DB2FD`), the cancel
+/// pair is `+0x40` (`0x005DB42E`), and the exit request stores into the `+0x38` pair (`0x005DB55E`). The port fires the
+/// stored callback at the request; the exe sets a flag (`+0x48`, `+0x49`) the mode's update reads.
+#[test]
+fn callback_slots_and_requests() {
+    let pda = |world: &Rc<RefCell<PlayerWorld>>| world.borrow().roster.by_guid(KEY).expect("the player").pda_map.active;
+    for (flag, want, other) in [
+        ("true", CallbackSlot::PdaMapMode(0), CallbackSlot::PdaMapModeUpdate(0)),
+        ("false", CallbackSlot::PdaMapModeUpdate(0), CallbackSlot::PdaMapMode(0)),
+    ] {
+        let (sh, world) = host();
+        sh.exec(&format!("Player.SetPDAMapModeCallback(P, {flag}, F)"), "set").expect("set");
+        let w = world.borrow();
+        assert!(w.callbacks.bound_to(want).is_some(), "{flag}");
+        assert!(w.callbacks.bound_to(other).is_none(), "{flag}");
+    }
+
+    let (sh, world) = host();
+    sh.exec("Player.SetPDAMapMode(P, true) Player.SetPDAMapModeCancelCallback(P, F) Player.RequestPDAMapModeCancel(P)", "cancel")
+        .expect("cancel");
+    assert!(!pda(&world), "the cancel request closed the mode");
+    let id = world.borrow().callbacks.bound_to(CallbackSlot::PdaMapModeCancel(0)).expect("bound");
+    let fired: Vec<_> = world.borrow_mut().callbacks.take_fires().iter().map(|f| f.id).collect();
+    assert_eq!(fired, vec![id]);
+
+    let (sh, world) = host();
+    sh.exec("Player.SetPDAMapMode(P, true) Player.RequestPDAMapModeExit(P, F)", "exit").expect("exit");
+    assert!(!pda(&world), "the exit request closed the mode");
+    let id = world.borrow().callbacks.bound_to(CallbackSlot::PdaMapMode(0)).expect("bound");
+    let fired: Vec<_> = world.borrow_mut().callbacks.take_fires().iter().map(|f| f.id).collect();
+    assert_eq!(fired, vec![id]);
+}
+
 /// Give slots 0 and 1 a record with a character, and call `DetachFromCharacter(args)`; answers the slots detached.
 fn detach(sh: &ScriptHost, world: &Rc<RefCell<PlayerWorld>>, args: &str, exe: Option<(u32, u32)>, case: u32) -> Vec<u32> {
     {
