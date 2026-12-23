@@ -335,8 +335,11 @@ pub struct CategoryTable {
     pub db: Option<Vec<u32>>,
     /// Which loaded table `+0x10` points into, by its bank hash ([`SoundDb::remove_table`]'s key); `None` with no database.
     pub db_table: Option<u32>,
-    /// `+8`, `+0xC` entries: `records[i]` sits at `record_base + 16 * i`.
+    /// `+8`: the record array; `records[i]` sits at `record_base + 16 * i`. A slot's link is followed into it without
+    /// reading [`Self::count`].
     pub records: Vec<CategoryRecord>,
+    /// `+0xC`: the record count, read by the guid lookup and by `0x82F770`.
+    pub count: usize,
     /// `+8`: the address of the first record, the value a slot's `+0` holds for record 0.
     pub record_base: u32,
     /// `+4`: the slots object's slots, from `+4`.
@@ -349,7 +352,7 @@ impl CategoryTable {
     pub fn find_record(&self, guid: u32) -> Option<usize> {
         let keys = self.db.as_ref()?;
         let index = usize::from(param_search(keys, guid).unwrap_or(0xFFFF));
-        (index < self.records.len()).then_some(index)
+        (index < self.count && index < self.records.len()).then_some(index)
     }
 
     /// The product of `field` over the record `start` and its ancestors, the root first (`0x836940` / `0x836960`: each level
@@ -447,7 +450,7 @@ impl CategoryTable {
         self.record_base.wrapping_add(16 * record as u32)
     }
 
-    /// The record whose address is `address`, among the first `+0xC`.
+    /// The record of the array whose address is `address`.
     fn record_at(&self, address: u32) -> Option<usize> {
         let offset = address.wrapping_sub(self.record_base);
         let index = (offset / 16) as usize;
@@ -709,10 +712,11 @@ impl CategoryTable {
         }
         if self.db_table == Some(table_hash) {
             self.records.clear();
+            self.count = 0;
             self.db = None;
             self.db_table = None;
         }
-        if !self.records.is_empty() {
+        if self.count != 0 {
             return;
         }
         for i in 0..CATEGORY_SLOT_COUNT / 2 {
