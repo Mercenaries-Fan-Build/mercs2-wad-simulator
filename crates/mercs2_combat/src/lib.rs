@@ -27,11 +27,11 @@
 //!
 //! # Module map
 //! - [`components`] — the live ECS instances ([`WeaponStatsStandIn`], [`RuntimeProjectile`],
-//!   [`RuntimeHomingWeapon`], [`HomingState`], [`RuntimeInventory`]).
+//!   [`RuntimeHomingProjectile`], [`HomingState`], [`RuntimeInventory`]).
 //! - [`stats`] — the weapon and ammo template records ([`WeaponTemplates`]) and the stat structs the
 //!   firing / projectile / homing / damage passes read ([`WeaponStats`], [`HomingStats`], [`FireType`]).
 //! - [`firing`] — trigger → shot: rate-of-fire, magazine/reload, hitscan-vs-projectile dispatch.
-//! - [`homing`] — the lock-on FSM, missile launch, and guided-flight integration.
+//! - [`homing`] — the lock-on FSM, missile launch, and the guided missile's step.
 //! - [`projectile`] — rounds in flight (schedule, step, integrator, bounds, the round container, the
 //!   frame's ray requests).
 //! - [`explosion`] — the explosions ([`explosion::Explosions`]).
@@ -71,7 +71,7 @@ pub mod thrown;
 
 pub use components::{
     CarriedBy, CheatInfiniteAmmo, DamageKeyComponent, Equipment, EquipmentType, HomingState, InventoryFlags,
-    RuntimeFlightNoise, RuntimeHomingWeapon, RuntimeInventory, RuntimeOwnerGuid, RuntimeProjectile,
+    RuntimeFlightNoise, RuntimeHomingProjectile, RuntimeInventory, RuntimeOwnerGuid, RuntimeProjectile,
     WeaponStatsStandIn, WeaponVisibility,
 };
 pub use projectile::{GameplayFrame, NoPhysicsActorRows, PhysicsActorRows};
@@ -95,7 +95,7 @@ pub struct RoundPass<'a> {
 
 /// The weapon-system per-frame driver — the reimpl of `FUN_0051cff0` (code map §2), an entry in the
 /// layer-4 fixed-order gameplay-system list beside the vehicle pump and population update. Sequences
-/// the combat passes in the exe's order: **homing lock FSM → firing → guided flight → projectiles →
+/// the combat passes in the exe's order: **homing lock FSM → firing → projectiles →
 /// explosions**. Runs at the fixed sim rate; gate it on world-present/not-paused at the call site (the
 /// exe's `PTR_DAT_01175cdc[0x62]` gate, §1) — a paused world simply doesn't call this.
 ///
@@ -214,7 +214,7 @@ impl WeaponSystem {
         &self.impacts
     }
 
-    /// The passes after the round pass: lock FSM, firing, guided flight; appends every
+    /// The passes after the round pass: lock FSM and firing; appends every
     /// resolved hit's [`Impact`] to `impacts`.
     fn run(
         world: &mut World,
@@ -227,8 +227,6 @@ impl WeaponSystem {
         homing::homing_lock_system(world, dt, bus);
         // Pooled WeaponStatsStandIn leaf: trigger → shot / reload / rate-of-fire (a homing launch is an error).
         firing::weapon_firing_system_impacts(world, dt, bus, physics, impacts)?;
-        // Guided-missile flight (the code map's reading of FUN_0052e1f0, a stand-in).
-        homing::homing_flight_system(world, dt, bus, physics);
         Ok(())
     }
 }
