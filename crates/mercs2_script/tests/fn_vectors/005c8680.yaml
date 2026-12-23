@@ -1,0 +1,89 @@
+# FUN_005C8680 (pc-v10, 0x5C8680..0x5C88FB): `Net.SendEvent_Support`. With [0xDFBD74] zero it pushes true and reads
+# nothing. Else it reads a guid (0x59FF50) and three floats a, b, c (0x59F780), any failure pushing nil (an empty stack
+# too: 005c8680_noargs); then arguments 5 and 6, each a guid (0x5A0100) or else an integer (0x59F820) in one slot (0
+# when neither reads); then four guids (0 on failure) and a boolean the call does not receive. The index moves on after
+# every read from argument 5. It calls 0x6CE410 (eax = argument 5, ecx = the first guid, xmm0 = a; stack:
+# [0x1176180], b, c, argument 6, guid 9, guid 7, guid 8, guid 10) and pushes true. 0x6CE410 is another area's; stubbed.
+function: 0x005c8680
+name: fn_005c8680
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+stubs:
+  - name: call_support
+    convention: stdcall
+    args:
+      - {name: five, reg: eax}
+      - {name: guid, reg: ecx}
+      - {name: obj}
+      - {name: b}
+      - {name: c}
+      - {name: six}
+      - {name: g9}
+      - {name: g7}
+      - {name: g8}
+      - {name: g10}
+    returns: 0
+    at: 0x006ce410
+args:
+  - {name: gate, kind: global, address: 0x00dfbd74, size: 8, fields: [{name: b74, offset: 0, kind: u8, default: 1, edges: none}, {name: b78, offset: 4, kind: u8, default: 1, edges: none}]}
+  - {name: obj, kind: global, address: 0x01176180, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x01234560, edges: none}]}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x80}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x180}
+  - {name: ci, kind: heap, size: 0x10, fields: [{name: frame_top, offset: 8, kind: int, default: 0}]}
+  - name: stk
+    kind: heap
+    size: 0x190
+    fields:
+      - {name: v1, offset: 0x00, kind: int, default: 0x00120034, edges: none}
+      - {name: t1, offset: 0x04, kind: int, default: 2, edges: none}
+      - {name: v2, offset: 0x08, kind: f32, default: 1.5}
+      - {name: t2, offset: 0x0C, kind: int, default: 3, edges: none}
+      - {name: v3, offset: 0x10, kind: f32, default: -2.5}
+      - {name: t3, offset: 0x14, kind: int, default: 3, edges: none}
+      - {name: v4, offset: 0x18, kind: f32, default: 3.5}
+      - {name: t4, offset: 0x1C, kind: int, default: 3, edges: none}
+      - {name: v5, offset: 0x20, kind: int, default: 0x00550055, edges: none}
+      - {name: t5, offset: 0x24, kind: int, default: 2, edges: none}
+      - {name: v6, offset: 0x28, kind: int, default: 0x00660066, edges: none}
+      - {name: t6, offset: 0x2C, kind: int, default: 2, edges: none}
+      - {name: v7, offset: 0x30, kind: int, default: 0x00770077, edges: none}
+      - {name: t7, offset: 0x34, kind: int, default: 2, edges: none}
+      - {name: v8, offset: 0x38, kind: int, default: 0x00880088, edges: none}
+      - {name: t8, offset: 0x3C, kind: int, default: 2, edges: none}
+      - {name: v9, offset: 0x40, kind: int, default: 0x00990099, edges: none}
+      - {name: t9, offset: 0x44, kind: int, default: 2, edges: none}
+      - {name: v10, offset: 0x48, kind: int, default: 0x00AA00AA, edges: none}
+      - {name: t10, offset: 0x4C, kind: int, default: 2, edges: none}
+      - {name: v11, offset: 0x50, kind: int, default: 1, edges: none}
+      - {name: t11, offset: 0x54, kind: int, default: 1, edges: none}
+# a is passed in xmm0, which nothing after the call writes: it is captured as the cfunc leaves it.
+capture: [eax, "out:L", "out:stk", calls, xmm0_lo32]
+cases:
+  - {gate: {b74: 0}}
+  - {}
+  - {gate: {b74: 255, b78: 0}}
+  - {stk: {t1: 0}}
+  - {stk: {t2: 1}}
+  - {stk: {t3: 1}}
+  - {stk: {t4: 1}}
+  - {stk: {v5: 0x40E00000, t5: 3}}
+  - {stk: {v6: 0xC0E00000, t6: 3}}
+  # a number where a guid is read (mrxsupport.lua:213 passes `uDesignator or 0`)
+  - {stk: {t1: 3, v1: 0}}
+  - {stk: {t7: 3, v7: 0, t10: 3, v10: 0x40A00000}}
+  - {stk: {t5: 0}}
+  - {stk: {t6: 0}}
+  - {stk: {t7: 0}}
+  - {stk: {t8: 3}}
+  - {stk: {t9: 0}}
+  - {stk: {t10: 0}}
+  - {stk: {t11: 3}}
+  - {stk: {t5: 0, t6: 0, t7: 0, t8: 0, t9: 0, t10: 0, t11: 0}}
