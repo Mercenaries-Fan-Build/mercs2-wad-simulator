@@ -140,4 +140,5 @@ cases:
   - {self: 0x01800000, view: 0, bufarg: 0, context: {ptr: 0x019B1000}, current: {cur: 0}, counts: {c0: 2, c1: 0}, e0: {x: 0, y: 0, z: 0}, records: {ax: 25, ay: 0, az: 0, atex: 1, cx: 5, cy: 0, cz: 0, ex: 30, ey: 0, ez: 0, etex: 1}}
   - {self: 0x01800000, view: 1, bufarg: 1, context: {ptr: 0x019B1000}, current: {cur: 1}, counts: {c0: 0, c1: 3}}
   - {self: 0x01800000, view: 0, bufarg: 0, context: {ptr: 0x019B1000}, current: {cur: 0}, counts: {c0: 0, c1: 0}}
+  - {self: 0x01800000, view: 0, bufarg: 0, context: {ptr: 0}, current: {cur: 0}, counts: {c0: 3, c1: 0}}
 generate: {seed: 70, count: 80, edges: false}
