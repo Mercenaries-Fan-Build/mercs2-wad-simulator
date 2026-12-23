@@ -1,0 +1,27 @@
+name: the VO manager's find-a-line (FUN_00515AF0, a slot jump to 0x0048D940)
+function: 0x00515af0
+convention: cdecl
+fpu_cw: 0x027F
+# Entry: ecx = the manager, edi = speaker, esi = cue. eax = the index of the first line (+0x20, 0x20 bytes, +0x420
+# of them) with this speaker (+4) and, when esi != 0, this cue (+8); else -1. The body reads its line-table offset
+# 0x28 from [0x02460688] (the dump's value, poked). Cases: empty; first/second match; speaker or cue mismatch; cue 0.
+slots: auto
+poke: [{address: 0x02460688, bytes: "28000000"}]
+args:
+  - {name: mgr, kind: inout, size: 0x52C, reg: ecx, fields: [
+      {name: nl, offset: 0x420, kind: int, min: 0, max: 3, edges: bounded},
+      {name: s0, offset: 0x24, kind: int, min: 0, max: 2},
+      {name: c0, offset: 0x28, kind: int, min: 0, max: 2},
+      {name: s1, offset: 0x44, kind: int, min: 0, max: 2},
+      {name: c1, offset: 0x48, kind: int, min: 0, max: 2},
+      {name: s2, offset: 0x64, kind: int, min: 0, max: 2},
+      {name: c2, offset: 0x68, kind: int, min: 0, max: 2}]}
+  - {name: speaker, kind: int, reg: edi, min: 0, max: 2, edges: bounded}
+  - {name: cue, kind: int, reg: esi, min: 0, max: 2, edges: bounded}
+capture: [eax]
+cases:
+  - {speaker: 1, cue: 1}
+  - {speaker: 1, cue: 1, mgr: {nl: 2, s0: 1, c0: 2, s1: 1, c1: 1}}
+  - {speaker: 1, cue: 0, mgr: {nl: 2, s0: 2, c0: 2, s1: 1, c1: 1}}
+  - {speaker: 1, cue: 2, mgr: {nl: 2, s0: 1, c0: 1, s1: 2, c1: 2}}
+generate: {seed: 3, count: 80, edges: false}
