@@ -4853,12 +4853,18 @@ mod fn_vectors_hull_retry {
         }
     }
 
-    /// `0x93B890`: the out byte, every vertex word and every edge word.
+    /// `0x93B890`: the out byte, every vertex word and every edge word, on the builder's hulls and on a tetrahedron
+    /// with a vertex no edge leaves, a face of zero area and a vertex that comes in marked (`0093b890_edges.yaml`).
     #[test]
     fn fn_0093b890_simplify() {
-        let v = load(include_str!("../../tests/fn_vectors/0093b890.vec"), "0x0093b890");
+        let files = [
+            load(include_str!("../../tests/fn_vectors/0093b890.vec"), "0x0093b890"),
+            load(include_str!("../../tests/fn_vectors/0093b890_edges.vec"), "0x0093b890"),
+        ];
+        assert_eq!(files[1].cases.len(), 3, "the tetrahedron rows");
+        let rows: usize = files.iter().map(|v| v.cases.len()).sum();
         let (mut marked, mut unmarked, mut off) = (0, 0, 0);
-        for c in &v.cases {
+        for c in files.iter().flat_map(|v| &v.cases) {
             let count = word(&c.inputs[1], 8) as usize;
             assert!(count <= c.inputs[7].len() / 8, "case {}: edge count {count:#X}", c.index);
             let half = |k: usize| u16::from_le_bytes([c.inputs[7][2 * k], c.inputs[7][2 * k + 1]]);
@@ -4889,7 +4895,7 @@ mod fn_vectors_hull_retry {
                 unmarked += 1;
             }
         }
-        println!("0x93B890 rows {}: {marked} marked, {unmarked} not, {off} with byte 0 clear", v.cases.len());
+        println!("0x93B890 rows {rows}: {marked} marked, {unmarked} not, {off} with byte 0 clear");
         assert!(marked > 0 && unmarked > 0 && off > 0, "outcomes: {marked} marked, {unmarked} not, {off} off");
     }
 
@@ -4899,7 +4905,10 @@ mod fn_vectors_hull_retry {
     fn fn_00905c00_retried_hulls() {
         let tally = adapter_rows(include_str!("../../tests/fn_vectors/00905c00_retry.vec"));
         println!("0x905C00 retry rows: {tally:?}");
-        // no set of the search passed at the second retry
         assert_eq!((tally.compared, tally.unbuilt.len()), ([0, 24, 0, 30], 0), "rows compared by retries, rows not built");
+        // six rows whose third hull depends on the block's +8, three that pass at the second retry
+        let tally = adapter_rows(include_str!("../../tests/fn_vectors/00905c00_blocks.vec"));
+        println!("0x905C00 block rows: {tally:?}");
+        assert_eq!((tally.compared, tally.unbuilt.len()), ([0, 0, 3, 6], 0), "rows compared by retries, rows not built");
     }
 }
