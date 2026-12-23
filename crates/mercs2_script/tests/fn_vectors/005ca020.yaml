@@ -1,0 +1,55 @@
+# FUN_005CA020 (pc-v10, 0x5CA020..0x5CA120): `Net.SetPursuitReportingState(guid, n, name)`. With [0xDFBD74] or
+# [0xDFBD78] zero it pushes true and reads nothing. Else it reads a guid (0x5A0100), an integer (0x59F820) and a name
+# hash (0x59FB00, run as code), any failure pushing nil; with [0x1176178] non-zero it calls 0x6CDDD0 (eax, edx and two
+# stack words) and pushes true. 0x6CDDD0 is another area's; stubbed.
+function: 0x005ca020
+name: fn_005ca020
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+slots: auto
+stubs:
+  - name: set_reporting
+    convention: stdcall
+    args:
+      - {name: ra, reg: eax}
+      - {name: rd, reg: edx}
+      - {name: s0}
+      - {name: s1}
+    returns: 0
+    at: 0x006cddd0
+args:
+  - {name: gate, kind: global, address: 0x00dfbd74, size: 8, fields: [{name: b74, offset: 0, kind: u8, default: 1, edges: none}, {name: b78, offset: 4, kind: u8, default: 1, edges: none}]}
+  - {name: obj, kind: global, address: 0x01176178, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x01234560, edges: none}]}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - {name: ci, kind: heap, size: 0x10, fields: [{name: frame_top, offset: 8, kind: int, default: 0}]}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v1, offset: 0, kind: int, default: 0x00120034, edges: none}
+      - {name: t1, offset: 4, kind: int, default: 2, edges: none}
+      - {name: v2, offset: 8, kind: f32, default: 7.0}
+      - {name: t2, offset: 12, kind: int, default: 3, edges: none}
+      - {name: v3, offset: 16, kind: ptr, to: s}
+      - {name: t3, offset: 20, kind: int, default: 4, edges: none}
+  # a string object: characters at +0x10, their count at +0xC
+  - {name: s, kind: heap, size: 0x40, fill: 0x41, fields: [{name: len, offset: 0x0C, kind: int, default: 3, edges: none}, {name: e, offset: 0x13, kind: u8, default: 0, edges: none}]}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {gate: {b74: 0}}
+  - {gate: {b78: 0}}
+  - {}
+  - {gate: {b74: 255, b78: 2}, stk: {v2: -3.9}}
+  - {stk: {t1: 0}}
+  - {stk: {t2: 1}}
+  - {stk: {t3: 0}}
+  - {obj: {v: 0}}
