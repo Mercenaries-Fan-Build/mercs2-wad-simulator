@@ -4,7 +4,7 @@ convention: stdcall
 pops: 4
 fpu_cw: 0x027F
 # The same function and stubs as 00832a80.yaml with 0x831F60 answering from the list of 008325a0_mix.yaml, one answer a call
-# (the list is 64 long; the function makes at most 61 checks).
+# (a call past the list's 64 answers would end the row; every row returns).
 poke:
   - {address: 0x019FAC00, bytes: "578b7c241c8b4c2420c1e902ff0508ad9f01a108ad9f01c1e010030504ad9f01890783c70405010101014975f38b542424a100ad9f0189025fe9d253800b"}
 stubs:
