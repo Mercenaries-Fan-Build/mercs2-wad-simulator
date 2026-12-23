@@ -1,0 +1,31 @@
+# 0x841A00: a peer leaves. ecx = the object +4, three words (a1, route, a3), ret 0xC. Nothing without a handler at object
+# +0x34. Finds the first slot of the endpoint at object +0x24, below its count +0x7410, whose route word (+0x78 + 0x74 i) is
+# the second word; with one: the endpoint's virtual +0x20 (index), then the handler's virtual +0x3C with the three words.
+# Branches: found at 0 and 1; not found; count 0; null handler.
+function: 0x00841A00
+name: fn_00841a00
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+stubs:
+  - {name: close, convention: thiscall, args: [{name: self}, {name: index}], returns: 0}
+  - {name: h, convention: thiscall, args: [{name: self}, {name: a}, {name: b}, {name: c}], returns: 0}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x017C8004, max: 0x017C8004, default: 0x017C8004}
+  - {name: a1, kind: int, default: 0x11111111}
+  - {name: route, kind: int, default: 0x0BBB}
+  - {name: a3, kind: int, default: 0x33333333}
+  - {name: obj, kind: global, address: 0x017C8000, size: 0x40, fields: [{name: ep24, offset: 0x24, kind: int, default: 0x017F0000}, {name: h, offset: 0x34, kind: int, default: 0x017D0C00}]}
+  - {name: hobj, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x017D1000}]}
+  - {name: vt, kind: global, address: 0x017D1000, size: 0x90, fields: [{name: s, offset: 0x3C, kind: stub, to: h}]}
+  - {name: b, kind: global, address: 0x017F0000, size: 0x100, fields: [{name: vt, offset: 0, kind: int, default: 0x017D4000}, {name: r0, offset: 0x78, kind: int, default: 0x0AAA}, {name: r1, offset: 0xEC, kind: int, default: 0x0BBB}]}
+  - {name: bcount, kind: global, address: 0x017F7410, size: 4, fields: [{name: n, offset: 0, kind: int, default: 2}]}
+  - {name: evt, kind: global, address: 0x017D4000, size: 0x24, fields: [{name: close, offset: 0x20, kind: stub, to: close}]}
+capture: [calls]
+cases:
+  - {}
+  - {route: 0x0AAA}
+  - {route: 0x0CCC}
+  - {bcount: {n: 1}}
+  - {bcount: {n: 0}}
+  - {obj: {h: 0}}
