@@ -293,8 +293,8 @@ pub struct TankMotion {
     pub speed_ratio: f32,
     /// Slot `+0x34`: the body's speed along its forward.
     pub forward: f32,
-    /// Slot `+0x50`: link 0's body's `+0x1B0`, three words (its linear velocity, by that offset: inferred).
-    pub velocity: [f32; 3],
+    /// Slot `+0x50` (`0x4304A0`): link 0's body's angular velocity (`+0x1B0`).
+    pub angular_velocity: [f32; 3],
     /// Slot `+0x70`: the material under it, 0 for none. The tank's class answers 0 in retail.
     pub surface: u32,
     /// The share of link 0 that is under water (`+0x50`).
@@ -633,8 +633,8 @@ pub fn land(state: SpringState<'_>, shares: &[f32], min_compress: f32, dt: f32, 
         let last = std::mem::replace(&mut state.springs[i], spring);
         let change = spring - last;
         let before = std::mem::replace(&mut state.changes[i], change);
-        // It goes up again: how far down it was. `0x6058A4`: taken unless `last` is above `lowest`.
-        if 0.0 > before && change > 0.0 && !matches!(last.partial_cmp(&lowest), Some(std::cmp::Ordering::Greater)) {
+        // It goes up again: how far down it was.
+        if 0.0 > before && change > 0.0 && (last <= lowest || last.is_nan()) {
             lowest = last;
         }
         off = spring > OFF_GROUND;
@@ -664,8 +664,8 @@ fn twelve(words: [f32; 12]) -> [(u32, f32); 12] {
 
 /// A tank that is not braking counts as astern over this share of its top speed (`0xBBB7B8`).
 const TANK_ASTERN: f32 = 0.003;
-/// The tank's own parameter: how its body moves up or down.
-const PARAM_TANK_RISE: u32 = 0xB40E_4180;
+/// The tank's own parameter: how it turns about the upright.
+const PARAM_TANK_TURNING: u32 = 0xB40E_4180;
 
 /// The tank's engine (vtable `0xBBB984`, 0xA0 bytes).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -688,8 +688,8 @@ pub struct TankEngine {
     pub health: f32,
     /// `+0x2C`.
     pub submerged: f32,
-    /// `+0x34`: 0.5 on the level, less going up.
-    pub rise: f32,
+    /// `+0x34`: its angular velocity about the upright, -1 to 1 moved to 1..0; 0.5 when not turning.
+    pub turning: f32,
     /// `+0x38`.
     pub gears: GearState,
     /// `+0x6C`, `+0x84`: each probe's hit fraction, and its last change.
@@ -712,7 +712,7 @@ impl Default for TankEngine {
             surface: 0.0,
             health: 1.0,
             submerged: 0.0,
-            rise: 0.0,
+            turning: 0.0,
             gears: GearState::default(),
             springs: [0.0; WHEELS],
             changes: [0.0; WHEELS],
@@ -729,10 +729,10 @@ impl TankEngine {
             self.health = share;
         }
         let Some(Motion::Tank(tank)) = reading.motion else { return };
-        let TankMotion { throttle, turn, speed_ratio: ratio, forward, velocity: [x, y, z], .. } = tank;
+        let TankMotion { throttle, turn, speed_ratio: ratio, forward, angular_velocity: [x, y, z], .. } = tank;
         let turn = within(turn, -1.0, 1.0).abs();
         self.speed = ratio.abs();
-        self.rise = within((z + x) * 0.0 + y, -1.0, 1.0) * -0.5 + 0.5;
+        self.turning = within((z + x) * 0.0 + y, -1.0, 1.0) * -0.5 + 0.5;
         // The throttle is negative going ahead, so one with the sign of the speed is against it.
         let braking = (0.0 > forward && 0.0 > throttle) || (forward >= 0.0 && throttle > 0.0);
         let pushed = if braking { 0.0 } else { throttle.abs() };
@@ -766,7 +766,7 @@ impl TankEngine {
     /// `+0x30`.
     pub fn params(&self) -> [(u32, f32); 13] {
         let base = twelve([self.rpm, self.load, self.speed, 0.0, self.reverse, self.braking, self.occupied, self.surface, self.health, 0.0, self.submerged, 0.0]);
-        std::array::from_fn(|i| if i < 12 { base[i] } else { (PARAM_TANK_RISE, self.rise) })
+        std::array::from_fn(|i| if i < 12 { base[i] } else { (PARAM_TANK_TURNING, self.turning) })
     }
 }
 
