@@ -19,7 +19,7 @@ args:
       - {name: surface, offset: 0x20, kind: f32}
       - {name: health, offset: 0x24, kind: f32}
       - {name: submerged, offset: 0x2C, kind: f32}
-      - {name: rise, offset: 0x34, kind: f32}
+      - {name: turning, offset: 0x34, kind: f32}
   - {name: list, kind: out, size: 0x100, fill: 0x00}
 capture: ["out:list"]
 generate: {seed: 54480, count: 40}
