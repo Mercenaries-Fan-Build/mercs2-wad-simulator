@@ -1,0 +1,200 @@
+# fn_00526f30: the first weapon a character carries with a class and an equipped bit, one weapon excluded.
+# 0x526F30 is `jmp [0x245F860]`; the native body is 0x024693E0 (memory dump, `slots: auto`). eax = the character's key,
+# stack: class, equipped, excluded; the answer is eax, 0 for none. Instructions read this session:
+#   iterator 0x6499F0(&it, 0x00DF9510, 0, 1) then 0x649A80 per step: the entries of the relation's first index (+0x34) under
+#   the character's key, in probe order from bucket (key * [+0x40]) mod [+0x3C]; a step past bucket [+0x2C] - 1 restarts at 0.
+#   Per entry e: weapon = [+0x60][e]; skipped when it equals `excluded` or is 0; row = page [+0x70][e >> u8[+0x26]] +
+#   u16[+0x24] * (([+0x20] - 1) & e) when e < [+0x18]; skipped when byte[row+8] & 1 != u8 equipped; the Equipment row
+#   0x5857E0(0x017BCDB8, weapon); returns the weapon when row[0] == class. The visited set of the iterator is a cursor node from
+#   the free list 0x00EDBAC0, keyed by [+0x6C][e]; it is returned to the list under the critical section 0x00EDBAA4.
+# The relation: 16 buckets, the character 0x20000001 hashes to bucket 9 (0x9E3779B9 mod 16 = 9); entries 0..6 sit at buckets
+# 9..15 and entry 7 at bucket 0, the order linear probing puts them in when inserted 0..7, so the eighth is reached through the
+# restart at bucket 0. Bucket 1 is empty, which ends the walk. An entry whose owner is another key is probed and passed over.
+# Weapon n (0x30000000 + n, n = 1..8) has its Equipment row at bucket (9 * n) mod 16; its class is c<n>.
+# Branches: excluded equal / null weapon / equipped bit differs / class differs / match / end of walk (0).
+# A carried weapon with no Equipment row faults in the exe (0x5857E0 answers 0 and it is read): not a case.
+function: 0x00526f30
+name: fn_00526f30
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+poke:
+  # the address of the free-list head, as the capture holds it at 0x02460130 (read by the end-of-walk release, 0x024694D6)
+  - {address: 0x02460130, bytes: "C0BAED00"}
+args:
+  - {name: key, kind: int, reg: eax, min: 0x20000001, max: 0x20000001, edges: bounded}
+  - {name: class, kind: int, min: 0, max: 1, edges: bounded}
+  - {name: equipped, kind: int, min: 0, max: 1, edges: bounded}
+  - {name: excluded, kind: int, min: 0x30000000, max: 0x30000009, edges: bounded}
+  - name: owners
+    kind: heap
+    size: 32
+    fields:
+      - {name: o0, offset: 0, kind: int, default: 0x20000001, min: 0x20000001, max: 0x20000002, edges: bounded}
+      - {name: o1, offset: 4, kind: int, default: 0x20000001, min: 0x20000001, max: 0x20000002, edges: bounded}
+      - {name: o2, offset: 8, kind: int, default: 0x20000001, min: 0x20000001, max: 0x20000002, edges: bounded}
+      - {name: o3, offset: 12, kind: int, default: 0x20000001, min: 0x20000001, max: 0x20000002, edges: bounded}
+      - {name: o4, offset: 16, kind: int, default: 0x20000001, min: 0x20000001, max: 0x20000002, edges: bounded}
+      - {name: o5, offset: 20, kind: int, default: 0x20000001, min: 0x20000001, max: 0x20000002, edges: bounded}
+      - {name: o6, offset: 24, kind: int, default: 0x20000001, min: 0x20000001, max: 0x20000002, edges: bounded}
+      - {name: o7, offset: 28, kind: int, default: 0x20000001, min: 0x20000001, max: 0x20000002, edges: bounded}
+  - name: weapons
+    kind: heap
+    size: 32
+    fields:
+      - {name: w0, offset: 0, kind: int, default: 0x30000001, min: 0x30000001, max: 0x30000001, edges: bounded}
+      - {name: w1, offset: 4, kind: int, default: 0x30000002, min: 0x30000002, max: 0x30000002, edges: bounded}
+      - {name: w2, offset: 8, kind: int, default: 0x30000003, min: 0x30000003, max: 0x30000003, edges: bounded}
+      - {name: w3, offset: 12, kind: int, default: 0x30000004, min: 0x30000004, max: 0x30000004, edges: bounded}
+      - {name: w4, offset: 16, kind: int, default: 0x30000005, min: 0x30000005, max: 0x30000005, edges: bounded}
+      - {name: w5, offset: 20, kind: int, default: 0x30000006, min: 0x30000006, max: 0x30000006, edges: bounded}
+      - {name: w6, offset: 24, kind: int, default: 0x30000007, min: 0x30000007, max: 0x30000007, edges: bounded}
+      - {name: w7, offset: 28, kind: int, default: 0x30000008, min: 0x30000008, max: 0x30000008, edges: bounded}
+  - name: rows
+    kind: heap
+    size: 0xC0
+    fields:
+      - {name: f0, offset: 0x08, kind: u8, default: 1}
+      - {name: f1, offset: 0x14, kind: u8, default: 1}
+      - {name: f2, offset: 0x20, kind: u8, default: 1}
+      - {name: f3, offset: 0x2C, kind: u8, default: 1}
+      - {name: f4, offset: 0x38, kind: u8, default: 1}
+      - {name: f5, offset: 0x44, kind: u8, default: 1}
+      - {name: f6, offset: 0x50, kind: u8, default: 1}
+      - {name: f7, offset: 0x5C, kind: u8, default: 1}
+  - {name: pages, kind: heap, size: 8, fields: [{name: page0, offset: 0, kind: ptr, to: rows}]}
+  - name: table
+    kind: heap
+    size: 64
+    fields:
+      - {name: b0, offset: 0, kind: int, default: 7, min: 7, max: 7, edges: bounded}
+      - {name: b1, offset: 4, kind: int, default: -1, min: -1, max: -1, edges: bounded}
+      - {name: b2, offset: 8, kind: int, default: -1, min: -1, max: -1, edges: bounded}
+      - {name: b3, offset: 12, kind: int, default: -1, min: -1, max: -1, edges: bounded}
+      - {name: b4, offset: 16, kind: int, default: -1, min: -1, max: -1, edges: bounded}
+      - {name: b5, offset: 20, kind: int, default: -1, min: -1, max: -1, edges: bounded}
+      - {name: b6, offset: 24, kind: int, default: -1, min: -1, max: -1, edges: bounded}
+      - {name: b7, offset: 28, kind: int, default: -1, min: -1, max: -1, edges: bounded}
+      - {name: b8, offset: 32, kind: int, default: -1, min: -1, max: -1, edges: bounded}
+      - {name: b9, offset: 36, kind: int, default: 0, min: 0, max: 0, edges: bounded}
+      - {name: b10, offset: 40, kind: int, default: 1, min: 1, max: 1, edges: bounded}
+      - {name: b11, offset: 44, kind: int, default: 2, min: 2, max: 2, edges: bounded}
+      - {name: b12, offset: 48, kind: int, default: 3, min: 3, max: 3, edges: bounded}
+      - {name: b13, offset: 52, kind: int, default: 4, min: 4, max: 4, edges: bounded}
+      - {name: b14, offset: 56, kind: int, default: 5, min: 5, max: 5, edges: bounded}
+      - {name: b15, offset: 60, kind: int, default: 6, min: 6, max: 6, edges: bounded}
+  - name: ids
+    kind: heap
+    size: 32
+    fields:
+      - {name: i0, offset: 0, kind: int, default: 100, min: 100, max: 100, edges: bounded}
+      - {name: i1, offset: 4, kind: int, default: 101, min: 101, max: 101, edges: bounded}
+      - {name: i2, offset: 8, kind: int, default: 102, min: 102, max: 102, edges: bounded}
+      - {name: i3, offset: 12, kind: int, default: 103, min: 103, max: 103, edges: bounded}
+      - {name: i4, offset: 16, kind: int, default: 104, min: 104, max: 104, edges: bounded}
+      - {name: i5, offset: 20, kind: int, default: 105, min: 105, max: 105, edges: bounded}
+      - {name: i6, offset: 24, kind: int, default: 106, min: 106, max: 106, edges: bounded}
+      - {name: i7, offset: 28, kind: int, default: 107, min: 107, max: 107, edges: bounded}
+  - name: relation
+    kind: global
+    address: 0x00DF9510
+    size: 0x80
+    fields:
+      - {name: count, offset: 0x18, kind: int, default: 8, min: 8, max: 8, edges: bounded}
+      - {name: perpage, offset: 0x20, kind: int, default: 16, min: 16, max: 16, edges: bounded}
+      - {name: stride, offset: 0x24, kind: u16, default: 12, min: 12, max: 12, edges: bounded}
+      - {name: shift, offset: 0x26, kind: u8, default: 4, min: 4, max: 4, edges: bounded}
+      - {name: buckets, offset: 0x2C, kind: int, default: 16, min: 16, max: 16, edges: bounded}
+      - {name: used, offset: 0x34, kind: int, default: 8, min: 8, max: 8, edges: bounded}
+      - {name: cap, offset: 0x3C, kind: int, default: 16, min: 16, max: 16, edges: bounded}
+      - {name: mult, offset: 0x40, kind: int, default: -1640531527, min: -1640531527, max: -1640531527, edges: bounded}
+      - {name: ownerptr, offset: 0x44, kind: ptr, to: owners}
+      - {name: tableptr, offset: 0x48, kind: ptr, to: table}
+      - {name: weaponptr, offset: 0x60, kind: ptr, to: weapons}
+      - {name: idptr, offset: 0x6C, kind: ptr, to: ids}
+      - {name: pageptr, offset: 0x70, kind: ptr, to: pages}
+  - name: eqkeys
+    kind: heap
+    size: 64
+    fields:
+      - {name: e0, offset: 0, kind: int, default: -1, min: -1, max: -1, edges: bounded}
+      - {name: e1, offset: 4, kind: int, default: -1, min: -1, max: -1, edges: bounded}
+      - {name: e2, offset: 8, kind: int, default: 0x30000002, min: 0x30000002, max: 0x30000002, edges: bounded}
+      - {name: e3, offset: 12, kind: int, default: -1, min: -1, max: -1, edges: bounded}
+      - {name: e4, offset: 16, kind: int, default: 0x30000004, min: 0x30000004, max: 0x30000004, edges: bounded}
+      - {name: e5, offset: 20, kind: int, default: -1, min: -1, max: -1, edges: bounded}
+      - {name: e6, offset: 24, kind: int, default: 0x30000006, min: 0x30000006, max: 0x30000006, edges: bounded}
+      - {name: e7, offset: 28, kind: int, default: -1, min: -1, max: -1, edges: bounded}
+      - {name: e8, offset: 32, kind: int, default: 0x30000008, min: 0x30000008, max: 0x30000008, edges: bounded}
+      - {name: e9, offset: 36, kind: int, default: 0x30000001, min: 0x30000001, max: 0x30000001, edges: bounded}
+      - {name: e10, offset: 40, kind: int, default: -1, min: -1, max: -1, edges: bounded}
+      - {name: e11, offset: 44, kind: int, default: 0x30000003, min: 0x30000003, max: 0x30000003, edges: bounded}
+      - {name: e12, offset: 48, kind: int, default: -1, min: -1, max: -1, edges: bounded}
+      - {name: e13, offset: 52, kind: int, default: 0x30000005, min: 0x30000005, max: 0x30000005, edges: bounded}
+      - {name: e14, offset: 56, kind: int, default: -1, min: -1, max: -1, edges: bounded}
+      - {name: e15, offset: 60, kind: int, default: 0x30000007, min: 0x30000007, max: 0x30000007, edges: bounded}
+  - name: eqrows
+    kind: heap
+    size: 0x100
+    fields:
+      - {name: c1, offset: 0x90, kind: int, default: 1, min: 0, max: 1, edges: bounded}
+      - {name: c2, offset: 0x20, kind: int, default: 1, min: 0, max: 1, edges: bounded}
+      - {name: c3, offset: 0xB0, kind: int, default: 1, min: 0, max: 1, edges: bounded}
+      - {name: c4, offset: 0x40, kind: int, default: 1, min: 0, max: 1, edges: bounded}
+      - {name: c5, offset: 0xD0, kind: int, default: 1, min: 0, max: 1, edges: bounded}
+      - {name: c6, offset: 0x60, kind: int, default: 1, min: 0, max: 1, edges: bounded}
+      - {name: c7, offset: 0xF0, kind: int, default: 1, min: 0, max: 1, edges: bounded}
+      - {name: c8, offset: 0x80, kind: int, default: 1, min: 0, max: 1, edges: bounded}
+  - {name: eqpages, kind: heap, size: 8, fields: [{name: eqpage0, offset: 0, kind: ptr, to: eqrows}]}
+  - name: equipment
+    kind: global
+    address: 0x017BCDB8
+    size: 0x60
+    fields:
+      - {name: eqflags, offset: 0x08, kind: int, default: 8, min: 8, max: 8, edges: bounded}
+      - {name: eqcap, offset: 0x20, kind: int, default: 16, min: 16, max: 16, edges: bounded}
+      - {name: eqstride, offset: 0x24, kind: u16, default: 0x10, min: 0x10, max: 0x10, edges: bounded}
+      - {name: eqshift, offset: 0x26, kind: u8, default: 4, min: 4, max: 4, edges: bounded}
+      - {name: eqperpage, offset: 0x28, kind: int, default: 16, min: 16, max: 16, edges: bounded}
+      - {name: eqmult, offset: 0x2C, kind: int, default: -1640531527, min: -1640531527, max: -1640531527, edges: bounded}
+      - {name: eqkeyptr, offset: 0x34, kind: ptr, to: eqkeys}
+      - {name: eqpageptr, offset: 0x38, kind: ptr, to: eqpages}
+  # the iterator's cursor node: epoch +0, capacity +4, epoch array +0x0C, value array +0x10, next +0x18
+  - {name: seen, kind: heap, size: 128}
+  - {name: seenvals, kind: heap, size: 128}
+  - name: node
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: epoch, offset: 0, kind: int, default: 1, min: 1, max: 1, edges: bounded}
+      - {name: ncap, offset: 4, kind: int, default: 16, min: 16, max: 16, edges: bounded}
+      - {name: seenptr, offset: 0x0C, kind: ptr, to: seen}
+      - {name: valsptr, offset: 0x10, kind: ptr, to: seenvals}
+  - {name: freelist, kind: global, address: 0x00EDBAC0, size: 4, fields: [{name: head, offset: 0, kind: ptr, to: node}]}
+capture: [eax]
+cases:
+  # the first entry matches
+  - {key: 0x20000001, class: 1, equipped: 1, excluded: 0}
+  # the first excluded, the second answers
+  - {key: 0x20000001, class: 1, equipped: 1, excluded: 0x30000001}
+  # nothing is unequipped: the walk ends and answers 0
+  - {key: 0x20000001, class: 1, equipped: 0, excluded: 0}
+  # no entry of class 0: 0
+  - {key: 0x20000001, class: 0, equipped: 1, excluded: 0}
+  # only the eighth matches (the restart at bucket 0)
+  - {key: 0x20000001, class: 1, equipped: 1, excluded: 0, rows: {f0: 0, f1: 0, f2: 0, f3: 0, f4: 0, f5: 0, f6: 0}}
+  - {key: 0x20000001, class: 0, equipped: 0, excluded: 0, rows: {f7: 0xFE}, eqrows: {c8: 0}}
+  # the equipped byte counts bit 0 only
+  - {key: 0x20000001, class: 1, equipped: 1, excluded: 0, rows: {f0: 0xFE, f1: 0xFF}}
+  - {key: 0x20000001, class: 1, equipped: 0, excluded: 0, rows: {f0: 0x81, f1: 0x80}}
+  # the class of each weapon
+  - {key: 0x20000001, class: 0, equipped: 1, excluded: 0, eqrows: {c3: 0, c5: 0}}
+  - {key: 0x20000001, class: 0, equipped: 1, excluded: 0x30000003, eqrows: {c3: 0, c5: 0}}
+  # a null weapon is passed over
+  - {key: 0x20000001, class: 1, equipped: 1, excluded: 0, weapons: {w0: 0}}
+  # entries of another owner are passed over
+  - {key: 0x20000001, class: 1, equipped: 1, excluded: 0, owners: {o0: 0x20000002, o1: 0x20000002}}
+  - {key: 0x20000001, class: 1, equipped: 1, excluded: 0, owners: {o0: 0x20000002, o1: 0x20000002, o2: 0x20000002, o3: 0x20000002, o4: 0x20000002, o5: 0x20000002, o6: 0x20000002}}
+  - {key: 0x20000001, class: 1, equipped: 1, excluded: 0, owners: {o0: 0x20000002, o1: 0x20000002, o2: 0x20000002, o3: 0x20000002, o4: 0x20000002, o5: 0x20000002, o6: 0x20000002, o7: 0x20000002}}
+generate: {seed: 526, count: 300, edges: true}
