@@ -7,8 +7,8 @@
 # eax += 0x90). Plain `ret` at 0x6346A8: `pops: 0`. edx = 0xC8 and ecx = 0 are set at 0x634645.
 #
 # PROVEN from the disassembly (ghidra_disassemble 0x634645): per record r (r = eax-8 of the iteration) it zeroes r+0, r+4, r+8, r+0x10,
-# r+0x14 (dwords), r+0x18..r+0x37 (four qwords), r+0x38..r+0x3F (eight bytes, the flag byte r+0x38 first), r+0x40, r+0x44 (dwords),
-# r+0x48, r+0x49, r+0x4A..r+0x4B. 200 records at profile+0x37D8. It writes no other byte.
+# r+0x14 (dwords), r+0x18..r+0x37 (four qwords), r+0x38..r+0x3F (eight bytes), r+0x40, r+0x44 (dwords),
+# r+0x48 (the flag byte), r+0x49, r+0x4A..r+0x4B. 200 records at profile+0x37D8. It writes no other byte.
 #
 # Branches: the loop counter only (one backward branch, taken 199 times, then falls through); every case runs all 200 records.
 function: 0x00634645
