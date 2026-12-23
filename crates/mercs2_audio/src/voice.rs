@@ -341,8 +341,9 @@ impl VoicePool {
 
     /// `PalSoundInstance::StealWave` (`FUN_00837C50`): the voice loses its wave. One that was playing (exe state 0 or 1)
     /// goes back to waiting for a wave when it loops forever (state 0, `0x00837CD2`) and is over otherwise (state 3,
-    /// `0x00837CDE`); one already stopping is over (state 2, `0x00837CEA`). A paused looping voice stays paused and waits
-    /// for a wave when it is resumed.
+    /// `0x00837CDE`); one already stopping is over (state 2, `0x00837CEA`). A paused voice stays paused and keeps its
+    /// slot: the exe finishes or restarts an instance in its cue's update, which a paused cue does not run, so the
+    /// [`tick`](Self::tick) after it is resumed does.
     pub fn steal_wave(&mut self, id: VoiceId) {
         if !self.holds_wave(id) {
             return;
@@ -350,8 +351,7 @@ impl VoicePool {
         self.release_wave(id);
         let Some(v) = self.get_mut(id) else { return };
         v.state = match v.state {
-            InstanceState::Paused if v.looping => InstanceState::Paused,
-            InstanceState::Paused => InstanceState::StealPending,
+            InstanceState::Paused => InstanceState::Paused,
             InstanceState::CreatingWave | InstanceState::Playing | InstanceState::Looping | InstanceState::Ducked => {
                 if v.looping {
                     InstanceState::CreatingWave
@@ -461,12 +461,15 @@ impl VoicePool {
                 }
                 InstanceState::CreatingWave => due.push((v.started, v.id)),
                 InstanceState::Playing | InstanceState::Looping | InstanceState::Ducked => {
-                    // A voice resumed after its wave was stolen while paused has none.
+                    // A voice resumed after its wave was stolen while paused has none: a looping one takes another,
+                    // any other is over.
                     if waves.contains(&v.id) {
                         v.age += dt;
-                    } else {
+                    } else if v.looping {
                         v.state = InstanceState::CreatingWave;
                         due.push((v.started, v.id));
+                    } else {
+                        v.state = InstanceState::Finished;
                     }
                 }
                 InstanceState::FadingOut => {
