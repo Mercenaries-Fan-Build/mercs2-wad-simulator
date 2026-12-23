@@ -1,0 +1,46 @@
+name: "0x4108E0: give a gate row its motor"
+# ESI = the row. The entity's PhysicsActor row comes from 0x5857E0 (stubbed: it answers 0x00DFE000, where the case
+# puts a pointer to the instance), body B's link from 0x433690 (a slot) by the id at +0x10, its mass from 0x8DF470 on
+# the body's motion (+0xD0; inverse mass at body +0x19C). The motor is 0x8DF700's, allocated 0x24 bytes. maxForce =
+# max(mass x [0xB984AC], [0xBEAB30]). Kind 4: the hinge setters 0x8DFB20 (setMotor) and 0x8DFF10; kind 7: 0x8E0430
+# and 0x8E0580 (all four stubbed, the motor's bytes recorded at the set).
+function: 0x004108E0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+stubs:
+  - {name: physics_row, at: 0x005857E0, convention: cdecl, args: [], returns: 0x00DFE000}
+  - {name: set_motor_hinge, at: 0x008DFB20, convention: thiscall, args: [{name: data}, {name: motor, bytes: 0x24}], returns: 0}
+  - {name: enable_hinge, at: 0x008DFF10, convention: thiscall, args: [{name: data}, {name: instance}, {name: on}], returns: 0}
+  - {name: set_motor_slider, at: 0x008E0430, convention: thiscall, args: [{name: data}, {name: motor, bytes: 0x24}], returns: 0}
+  - {name: enable_slider, at: 0x008E0580, convention: thiscall, args: [{name: data}, {name: instance}, {name: on}], returns: 0}
+args:
+  - name: row
+    kind: this
+    size: 0x30
+    fill: 0
+    reg: esi
+    fields:
+      - {name: entity, offset: 0, kind: int, min: 1, max: 1, edges: none, default: 1}
+      - {name: instance, offset: 4, kind: int, min: 0x1000, max: 0x1000, edges: none, default: 0x1000}
+      - {name: data, offset: 8, kind: int, min: 0x2000, max: 0x2000, edges: none, default: 0x2000}
+      - {name: body_b, offset: 0x10, kind: int, min: 101, max: 101, edges: none, default: 101}
+      - {name: kind, offset: 0x18, kind: int, min: 3, max: 8, edges: bounded}
+  - {name: pool_row, kind: global, address: 0x00DFE000, size: 4, fields: [{name: instance, offset: 0, kind: ptr, to: inst}]}
+  - {name: inst, kind: heap, size: 0x58, fields: [{name: links, offset: 0x4C, kind: ptr, to: array}, {name: count, offset: 0x50, kind: int, min: 1, max: 1, edges: none, default: 1}, {name: flag, offset: 0x54, kind: int, min: 1, max: 1, edges: none, default: 1}]}
+  - {name: array, kind: heap, size: 4, fields: [{name: l0, offset: 0, kind: ptr, to: link}]}
+  - {name: link, kind: heap, size: 0x64, fields: [{name: body, offset: 0x38, kind: ptr, to: body}, {name: id, offset: 0x60, kind: int, min: 101, max: 101, edges: none, default: 101}]}
+  - {name: body, kind: heap, size: 0x1A0, fill: 0, fields: [{name: inv_mass, offset: 0x19C, kind: f32, min: 0, max: 1}]}
+capture: [calls]
+cases:
+  - {row: {kind: 4}, body: {inv_mass: 0.001}}
+  - {row: {kind: 4}, body: {inv_mass: 0.1}}
+  - {row: {kind: 7}, body: {inv_mass: 0.001}}
+  - {row: {kind: 7}, body: {inv_mass: 0.0}}
+  - {row: {kind: 5}, body: {inv_mass: 0.001}}
+generate: {seed: 4108, count: 80, edges: true}
