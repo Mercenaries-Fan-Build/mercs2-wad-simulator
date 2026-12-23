@@ -1,0 +1,40 @@
+# 0x4F0EE0 Chatter::kind_cooldown_to_start (post.rs). ecx = the kind. With byte [0xCFDD19]: probes the keys at 0x16E9510
+# (0x80 slots), seconds = [0x16E9310 + 4*slot] or, for a miss, [0x16E930C]; above 0 ([0xB9B690]) it calls 0x4F25C0
+# (edi = 0x14C8660; stack kind, seconds; ret 8), here a recording stub. Branches: off, hit, miss, 0, negative, NaN, inf.
+name: fn_004f0ee0
+function: 0x004f0ee0
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: insert, convention: stdcall, args: [{name: table, reg: edi}, {name: kind}, {name: seconds}], returns: 0, at: 0x004F25C0}
+args:
+  - {name: kind, kind: int, reg: ecx, min: 0, max: 0x200, default: 5, edges: none}
+  - {name: on, kind: global, address: 0x00CFDD19, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: bounded}]}
+  - {name: miss, kind: global, address: 0x016E930C, size: 4, fields: [{name: v, offset: 0, kind: f32, min: -2, max: 2, default: 0.0, edges: none}]}
+  - name: seconds
+    kind: global
+    address: 0x016E9310
+    size: 0x200
+    fields:
+      - {name: s5, offset: 0x14, kind: f32, min: -2, max: 30, default: 7.5, edges: none}
+      - {name: s6, offset: 0x18, kind: f32, min: -2, max: 30, default: 3.5, edges: none}
+  - name: keys
+    kind: global
+    address: 0x016E9510
+    size: 0x200
+    fields:
+      - {name: k5, offset: 0x14, kind: int, min: 5, max: 5, default: 5, edges: none}
+      - {name: k6, offset: 0x18, kind: int, min: 0x85, max: 0x85, default: 0x85, edges: none}
+capture: [calls]
+cases:
+  - {}
+  - {kind: 0x85}
+  - {kind: 9}
+  - {kind: 9, miss: {v: 2.0}}
+  - {on: {v: 0}}
+  - {seconds: {s5: 0.0}}
+  - {seconds: {s5: -1.0}}
+  - {seconds: {s5: "nan"}}
+  - {seconds: {s5: "inf"}}
+  - {kind: 0}
+generate: {seed: 137, count: 40, edges: false}
