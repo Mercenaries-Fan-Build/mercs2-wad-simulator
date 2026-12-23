@@ -1,0 +1,65 @@
+# 0x4F2710 Cooldowns::free_row (post.rs). eax = a place in the list of rows in use, esi = the table. Ends the row there
+# (through 0x4F2860, slot [0x24595D4] = 0x247F8F0, poked with the dump's value and [0x246059C] = 0x200). The counter at
+# 0x24F4871 is SecuROM's own. Rows 0..4 are in use with five keys; the word at +0xA04 names row 1. Branches: the first,
+# a middle and the last place, a place past the list and below 0, a row with no key, a free list that is full.
+name: fn_004f2710
+function: 0x004f2710
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x024595D4, bytes: "f0f84702"}
+  - {address: 0x0246059C, bytes: "00020000"}
+args:
+  - {name: place, kind: int, reg: eax, min: -2, max: 6, default: 0, edges: none}
+  - {name: table, kind: int, reg: esi, default: 0x014C8660, edges: none, min: 0x014C8660, max: 0x014C8660}
+  - name: t
+    kind: global
+    address: 0x014C8660
+    size: 0x1824
+    fields:
+      - {name: live, offset: 0x000, kind: int, min: 5, max: 5, default: 5, edges: none}
+      - {name: s0, offset: 0x004, kind: f32, min: -1, max: 3, default: 1.0, edges: none}
+      - {name: s1, offset: 0x008, kind: f32, min: -1, max: 3, default: 2.0, edges: none}
+      - {name: s2, offset: 0x00C, kind: f32, min: -1, max: 3, default: 0.25, edges: none}
+      - {name: s3, offset: 0x010, kind: f32, min: -1, max: 3, default: 3.0, edges: none}
+      - {name: s4, offset: 0x014, kind: f32, min: -1, max: 3, default: 0.5, edges: none}
+      - {name: w0, offset: 0x404, kind: int, min: 0x1FE, max: 0x1FE, default: 0x1FE, edges: none}
+      - {name: w1, offset: 0x408, kind: int, min: 0x3FE, max: 0x3FE, default: 0x3FE, edges: none}
+      - {name: w2, offset: 0x40C, kind: int, min: 0x5FE, max: 0x5FE, default: 0x5FE, edges: none}
+      - {name: w3, offset: 0x410, kind: int, min: 0x1FF, max: 0x1FF, default: 0x1FF, edges: none}
+      - {name: w4, offset: 0x414, kind: int, min: 0x202, max: 0x202, default: 0x202, edges: none}
+      - {name: a0, offset: 0x804, kind: u16, min: 0, max: 0, default: 0, edges: none}
+      - {name: a1, offset: 0x806, kind: u16, min: 1, max: 1, default: 1, edges: none}
+      - {name: a2, offset: 0x808, kind: u16, min: 2, max: 2, default: 2, edges: none}
+      - {name: a3, offset: 0x80A, kind: u16, min: 3, max: 3, default: 3, edges: none}
+      - {name: a4, offset: 0x80C, kind: u16, min: 4, max: 4, default: 4, edges: none}
+      - {name: amiss, offset: 0xA04, kind: u16, min: 1, max: 1, default: 1, edges: none}
+      - {name: acount, offset: 0xA08, kind: int, min: 0, max: 5, default: 5, edges: none}
+      - {name: acap, offset: 0xA0C, kind: int, min: 0x100, max: 0x100, default: 0x100, edges: none}
+      - {name: f0, offset: 0xA10, kind: u16, min: 7, max: 7, default: 7, edges: none}
+      - {name: fcount, offset: 0xC14, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: fcap, offset: 0xC18, kind: int, min: 0x100, max: 0x100, default: 0x100, edges: none}
+      - {name: held, offset: 0xC1C, kind: int, min: 5, max: 5, default: 5, edges: none}
+      - {name: miss, offset: 0xC20, kind: u16, min: 0xFFFF, max: 0xFFFF, default: 0xFFFF, edges: none}
+      - {name: r510, offset: 0x101E, kind: u16, min: 0, max: 0, default: 0, edges: none}
+      - {name: r511, offset: 0x1020, kind: u16, min: 1, max: 1, default: 1, edges: none}
+      - {name: r0, offset: 0xC22, kind: u16, min: 2, max: 2, default: 2, edges: none}
+      - {name: r1, offset: 0xC24, kind: u16, min: 3, max: 3, default: 3, edges: none}
+      - {name: r2, offset: 0xC26, kind: u16, min: 4, max: 4, default: 4, edges: none}
+      - {name: k510, offset: 0x181C, kind: int, min: 0x1FE, max: 0x1FE, default: 0x1FE, edges: none}
+      - {name: k511, offset: 0x1820, kind: int, min: 0x3FE, max: 0x3FE, default: 0x3FE, edges: none}
+      - {name: k000, offset: 0x1024, kind: int, min: 0x5FE, max: 0x5FE, default: 0x5FE, edges: none}
+      - {name: k001, offset: 0x1028, kind: int, min: 0x1FF, max: 0x1FF, default: 0x1FF, edges: none}
+      - {name: k002, offset: 0x102C, kind: int, min: 0x202, max: 0x202, default: 0x202, edges: none}
+capture: ["mem:0x014C8660:0x1824"]
+cases:
+  - {place: 0}
+  - {place: 2}
+  - {place: 4}
+  - {place: 5}
+  - {place: -1}
+  - {place: 3, t: {w3: 0}}
+  - {place: 1, t: {fcount: 256}}
+  - {place: 0, t: {acount: 0}}
+  - {place: 0, t: {acount: 1}}
+generate: {seed: 65, count: 20, edges: false}
