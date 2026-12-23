@@ -1,0 +1,20 @@
+# 0x004A7120: a point light node's bounds. eax = the node, xmm0 = the range; plain ret. Writes the far range +0x204
+# (at least [0xB97EEC] = 0.01, comiss; ja, so a NaN gives 0.01), the sphere (+0x84..+0x8C zero, +0x90 the radius) and the box
+# +0x94..+0xA8 = (-0.0 - r) ([0xBEAA2C]) to r. Run from the entity's activation (0x0066D630), the main thread: 0x027F. SSE only.
+# Branches: range above 0.01, at or below it, NaN.
+function: 0x004a7120
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: r, kind: f32, reg: xmm0, min: -10, max: 100}
+  - {name: node, kind: inout, size: 0x260, reg: eax, fill: 0xCD, fields: [{name: type, offset: 0x1e0, kind: int, default: 2, min: 2, max: 2, edges: bounded}]}
+capture: ["out:node"]
+cases:
+  - {r: 0.01}
+  - {r: "0x3C23D70B"}
+  - {r: "0x3C23D709"}
+  - {r: 0.0}
+  - {r: "-0"}
+  - {r: -5.0}
+  - {r: 33.0}
+generate: {seed: 1, count: 40}
