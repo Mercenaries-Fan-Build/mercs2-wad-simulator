@@ -1,0 +1,40 @@
+# 0x484840: the water object's constructor (one stack argument, the object; RET 4; answers it in eax). It fills six
+# material blocks (0x84E180, run here) with shader constants and texture bindings. 0x485B90 runs (it names the
+# reflection, depth copy and gradient textures) with its lookups and surface calls stubbed; 0x466010 (pow) runs in
+# msvcr80. 0x4821E0 (the wake object's own constructor) and 0x485940 (the grid buffers) are stubbed, so the words
+# +0xA44 and +0xA50 that 0x4821E0 and 0x482350 would fill keep the marks given here. The view's texture word
+# [[0xDFC2F8]+0x2CF0] is marked too. 0x84EAB0, the texture binding, is stubbed and recorded.
+function: 0x00484840
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+mxcsr: 0x1F80
+imports: auto
+libraries: [msvcr80.dll]
+poke:
+  - {address: 0x00DFC2F8, bytes: "00307001"}
+  - {address: 0x01705B98, bytes: "00050000d0020000"}
+  - {address: 0x01705BD4, bytes: "0000803f"}
+  - {address: 0x01705CF0, bytes: "f02c0c0c"}
+  - {address: 0x00CE8D04, bytes: "10000000"}
+  - {address: 0x01176630, bytes: "00000000"}
+stubs:
+  - {name: find, convention: stdcall, at: 0x00873140, args: [{name: pool, reg: eax}, {name: key, bytes: 8}], returns: [0x01700000, 0x01700100, 0x01700200]}
+  - {name: levels, convention: cdecl, at: 0x0085CBD0, args: [{name: width}, {name: height}, {name: depth}, {name: format}], returns: 0}
+  - {name: bytes, convention: cdecl, at: 0x00750970, args: [{name: height, reg: eax}, {name: format}, {name: levels}], returns: 0}
+  - {name: textures, convention: cdecl, at: 0x00482350, args: [{name: wake, reg: esi}], returns: 0}
+  - {name: surfaces, convention: cdecl, at: 0x00485DA0, args: [], returns: 0}
+  - {name: wake, convention: cdecl, at: 0x004821E0, args: [{name: wake, reg: edi}], returns: 0}
+  - {name: grid, convention: stdcall, at: 0x00485940, args: [{name: water}], returns: 0}
+  - {name: bind, convention: stdcall, at: 0x0084EAB0, args: [{name: texture, reg: eax}, {name: block}, {name: slot}], returns: 0}
+args:
+  - name: self
+    kind: inout
+    size: 0xCC0
+    fill: 0x00
+    fields:
+      - {name: normal, offset: 0xA44, kind: int, default: 0x0A440A44, edges: none, min: 0x0A440A44, max: 0x0A440A44}
+      - {name: foam, offset: 0xA50, kind: int, default: 0x0A500A50, edges: none, min: 0x0A500A50, max: 0x0A500A50}
+capture: [eax, "out:self", calls]
+cases:
+  - {self: {normal: 0x0A440A44}}
