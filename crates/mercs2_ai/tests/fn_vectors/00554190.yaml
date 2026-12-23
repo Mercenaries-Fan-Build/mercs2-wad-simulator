@@ -1,0 +1,32 @@
+# 0x554190: the membership goes on to the next road. ecx = record; plain `ret`; al answers.
+# Reads +0x10, +0xE0, +0xE4, +0x160, +0x168, +0x170. Writes +0x154..+0x170.
+# Branches: no next road (case 1), not at the end (2, 3), at it for a positive direction (4) and a negative one (5),
+# the new direction negative (6) or not (4), NaN (7).
+function: 0x00554190
+name: go_on
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - name: rec
+    kind: this
+    size: 0x180
+    fill: 0xCD
+    fields:
+      - {name: direction, offset: 0x10, kind: int, min: -1, max: 1, default: 1, edges: bounded}
+      - {name: ahead, offset: 0xE0, kind: f32, min: 0, max: 1, default: 1}
+      - {name: behind, offset: 0xE4, kind: f32, min: 0, max: 1, default: 0}
+      - {name: next, offset: 0x160, kind: int, default: 0x42}
+      - {name: next_lane, offset: 0x168, kind: int, default: 2}
+      - {name: next_direction, offset: 0x170, kind: int, min: -1, max: 1, default: 1}
+capture: [eax, this]
+cases:
+  - {rec: {next: 0}}
+  - {rec: {ahead: 0.99}}
+  - {rec: {direction: -1, behind: 0.01}}
+  - {}
+  - {rec: {direction: -1}}
+  - {rec: {next_direction: -1}}
+  - {rec: {ahead: "nan"}}
+  - {rec: {direction: -1, behind: "nan"}}
+  - {rec: {direction: -1, behind: -0.0}}
+generate: {seed: 7, count: 150, edges: true}
