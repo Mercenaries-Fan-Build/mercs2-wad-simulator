@@ -6,8 +6,9 @@
 //! (`[0x1175E80]`), the clock `[0x1175E6C]` and the panic cooldown `[0x1175E74]`. An actor is a tree of behaviours
 //! ([`CLASSES`]); each node's `+0x68` points to the actor itself, whose `+0x7C` table holds every node under its
 //! name's hash. What the reactor sets on a person is the trigger byte of his behaviour named "Flee" (`+0x70`), and,
-//! with the stamp, the cooldown (`clock + [0xB9C174]`). The behaviours' own schedulers (`0x5937A0`, `0x592B50`) and
-//! frame bodies are not ported: [`Reactor::frame`] logs each once.
+//! with the stamp, the cooldown (`clock + [0xB9C174]`). The behaviours' schedulers and what they run are
+//! [`crate::behaviours`], which [`Reactor::frame`] does not call: it logs the actor's choice, the scheduler and each
+//! body once.
 //!
 //! Where the exe asks the world for a person's position (`0x665AF0`, which answers false and leaves the caller to use
 //! zeros), the methods take a [`Positions`] and use zeros on `None`. Nothing calls the reactor.
@@ -64,7 +65,8 @@ pub const DODGE_PERIOD: f32 = 0.5;
 pub const DODGE_SPEED_SQ: f32 = 100.0;
 /// `[0xB92874]`: the seconds of the vehicle's path the dodge pass looks along (`0x59B782`).
 pub const DODGE_AHEAD: f32 = 2.0;
-/// `[0xBAAFA4]`: how long "Flee" arms "Cower" and "RunInPanic" for (`0x597C36`, `0x597BC5`), seconds.
+/// `[0xBAAFA4]`: how long "Flee" bars "Cower" and "RunInPanic" for (`0x597C36`, `0x597BC5`), seconds. Each scores above
+/// 0 only once the clock is past the time the node holds (`0x596F59`, `0x5971E9`).
 pub const PANIC_SECONDS: f32 = 8.0;
 /// `[0xDFDB5C]`: what "RunInDir"'s direction is multiplied by to turn it away from a threat (`0x597DAA`).
 pub const TURN_OVER: f32 = -1.0;
@@ -149,8 +151,9 @@ pub struct Behaviour {
     pub phase: f32,
     /// `+0x54`: the score's time accumulator, `FLT_MAX` at first.
     pub score_time: f32,
-    /// `+0x70`: the trigger byte of "Flee" and "RunInDir" is its low byte (`0x59B521`, `0x597DDF`); "Cower" keeps an end
-    /// time here as an f32 (`0x597C4D`), "WatchPanic" its wake time (`0x599251`), "FakeDead" its health (`0x597E8C`).
+    /// `+0x70`: the trigger byte of "Flee" and "RunInDir" is its low byte (`0x59B521`, `0x597DDF`); "Cower" keeps here,
+    /// as an f32, the time until which it is barred (`0x597C4D`), "WatchPanic" its wake time (`0x599251`), "FakeDead" its
+    /// health (`0x597E8C`).
     pub at_70: u32,
     /// `+0x74`: what woke "WatchPanic" (`0x599256`); the first word of "RunInDir"'s direction (`0x597DE4`).
     pub at_74: u32,
@@ -158,8 +161,42 @@ pub struct Behaviour {
     pub at_78: u32,
     /// `+0x7C`: the third word of "RunInDir"'s direction.
     pub at_7c: u32,
-    /// `+0x84`: "RunInPanic"'s end time, f32 (`0x597C6F`).
+    /// `+0x84`: the time until which "RunInPanic" is barred, f32 (`0x597C6F`).
     pub at_84: u32,
+    /// `+0x80`, a byte: "Flee" has given its runner up (`0x597A50`).
+    pub at_80: u8,
+    /// `+0x30..+0x3C`: the periods of the node's update by level of detail, seconds (`0x592600`, `0x592B50`).
+    pub periods: [f32; 4],
+    /// `+0x44..+0x50`: the periods of the node's choice among its children (`0x5937A0`, `0x5928B0`, `0x593300`).
+    pub score_periods: [f32; 4],
+    /// `+0x58`: what the node's last choice answered, which it answers again until its period is up.
+    pub answer: bool,
+}
+
+/// What "PathFollower" walks: the record at its `+0x78` (`0x344` bytes, `0x595AD0` copies one into it) and the three
+/// words after it that the port's behaviours read or write.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Path {
+    /// `+0x78`: the points.
+    pub points: [[f32; 3]; 64],
+    /// `+0x378`: a byte per point; bit 0 says run (`0x594AF0`).
+    pub flags: [u8; 64],
+    /// `+0x3B8`: how many points.
+    pub count: i32,
+    /// `+0x3BC`: the point being walked to.
+    pub cursor: u32,
+    /// `+0x3C0`: the node scores above 0 only while this is 0 (`0x594A2A`).
+    pub at_3c0: u32,
+    /// `+0x4D0..+0x4D8`: the push away from neighbours (`0x594A60` zeroes it).
+    pub push: [f32; 3],
+    /// `+0x4DC`: the share of the speed (`0x594A60` sets 1).
+    pub share: f32,
+}
+
+impl Default for Path {
+    fn default() -> Path {
+        Path { points: [[0.0; 3]; 64], flags: [0; 64], count: 0, cursor: 0, at_3c0: 0, push: [0.0; 3], share: 0.0 }
+    }
 }
 
 /// The behaviours of one person: the nodes, and the table by the hash of their name at the actor's `+0x7C`, whose probe
@@ -236,6 +273,8 @@ pub struct Actor {
     pub near_view: u8,
     /// `+0x79`: the nodes' one-time setup has run (`0x593F83`).
     pub set_up: bool,
+    /// The path of the actor's one "PathFollower" node.
+    pub path: Path,
 }
 
 impl Actor {
@@ -253,6 +292,8 @@ impl Actor {
                 flags: class.flags,
                 phase: rng.next_unit() * class.periods[0],
                 score_time: FLT_MAX_WORD,
+                periods: class.periods,
+                score_periods: class.periods,
                 ..Behaviour::default()
             };
             match class.name {
@@ -263,7 +304,7 @@ impl Actor {
             }
             all.push(b);
         }
-        Actor { behaviours: Behaviours { all, ..Behaviours::default() }, guid, lod: 3, near_view: 1, set_up: false }
+        Actor { behaviours: Behaviours { all, ..Behaviours::default() }, guid, lod: 3, near_view: 1, set_up: false, path: Path::default() }
     }
 
     fn node(&mut self, i: Option<usize>) -> Option<&mut Behaviour> {
@@ -276,8 +317,8 @@ impl Actor {
         }
     }
 
-    /// `0x597BA0` (`esi` the "Flee" node): sets its trigger, keeps "Cower"'s end time at least [`PANIC_SECONDS`] ahead
-    /// of `clock`, and ends "RunInPanic" (`+0x84` = 0). The exe does not check the two children exist.
+    /// `0x597BA0` (`esi` the "Flee" node): sets its trigger, bars "Cower" until at least [`PANIC_SECONDS`] ahead of
+    /// `clock`, and lifts "RunInPanic"'s bar (`+0x84` = 0). The exe does not check the two children exist.
     pub fn flee_start(&mut self, flee: usize, clock: f32) {
         self.set_trigger(Some(flee));
         let cower = self.behaviours.under(flee, pandemic_hash_m2("Cower"));
@@ -291,7 +332,7 @@ impl Actor {
     }
 
     /// `0x597C00` (`eax` the threat's velocity, the "Flee" node and the threat's position on the stack): sets "Flee"'s
-    /// trigger, keeps "Cower"'s and "RunInPanic"'s end times at least [`PANIC_SECONDS`] ahead of `clock`, and sets
+    /// trigger, bars "Cower" and "RunInPanic" until at least [`PANIC_SECONDS`] ahead of `clock`, and sets
     /// "RunInDir"'s trigger with the unit direction across the velocity in the ground plane, turned away from the
     /// threat (zero for a velocity with no ground part).
     pub fn flee_from(&mut self, flee: usize, velocity: [f32; 3], threat: [f32; 3], clock: f32, positions: Positions) {
@@ -361,17 +402,22 @@ pub trait BehaviourCalls {
 /// `0x593F50` (`eax` the actor, `dt` on the stack): on the first call builds the table and sets up every node, then on
 /// every call runs the actor's choice (`+0xC`) and its update (`+0x10`).
 pub fn run_actor(actor: &mut Actor, dt: f32, calls: &mut dyn BehaviourCalls) {
+    set_up_actor(actor, |actor, node| calls.set_up(actor, node));
+    calls.select(actor, 0, dt);
+    calls.update(actor, 0, dt);
+}
+
+/// The first-call half of `0x593F50`: once per actor, the name table and each node's setup, in the nodes' order.
+pub fn set_up_actor(actor: &mut Actor, mut set_up: impl FnMut(&mut Actor, usize)) {
     if !actor.set_up {
         if actor.behaviours.keys.is_empty() {
             actor.behaviours.register();
         }
         for node in 0..actor.behaviours.all.len() {
-            calls.set_up(actor, node);
+            set_up(actor, node);
         }
         actor.set_up = true;
     }
-    calls.select(actor, 0, dt);
-    calls.update(actor, 0, dt);
 }
 
 /// The behaviours as far as they are ported: "FakeDead"'s setup (`0x597E60`); the schedulers and the frame bodies are
@@ -381,7 +427,7 @@ struct Unported<'a> {
     health: &'a dyn Fn(u32) -> Option<f32>,
 }
 
-fn log_once(logged: &mut BTreeSet<u32>, address: u32, what: &str) {
+pub(crate) fn log_once(logged: &mut BTreeSet<u32>, address: u32, what: &str) {
     if logged.insert(address) {
         println!("[unported] 0x{address:08X} {what}");
     }
@@ -770,6 +816,9 @@ impl Reactor {
         if let Some(i) = self.find(guid) {
             self.actors.swap_remove(i);
             message = object(guid).map(|(at_04, at_08)| LeaveMessage { at_00: 2, at_04, at_08, at_0c: 0x15 });
+            if message.is_some() {
+                self.unported_once(0x0042_BEF0, "the post of a leaving person's message: it is handed to the caller");
+            }
         }
         if let Some(i) = self.others.iter().position(|&g| g == guid) {
             self.others.swap_remove(i);
@@ -1054,6 +1103,7 @@ impl Reactor {
             self.react(&drained, HitRows { projectile_74: &projectile, weapon_18: &weapon }, &positions)
         };
         for post in reacted.posts {
+            self.unported_once(0x004F_10D0, "the post of a reaction: it is handed to the world");
             world.post(post);
         }
         {
@@ -1074,6 +1124,7 @@ impl Reactor {
         }
         for (record, kind) in self.crowd.iter_mut().zip(CROWD_EVENT_KINDS) {
             if let Some(event) = crowd_event(record, kind, self.clock) {
+                log_once(&mut self.logged, 0x0044_6340, "the push of a crowd event: it is handed to the world");
                 world.crowd(event);
             }
         }
