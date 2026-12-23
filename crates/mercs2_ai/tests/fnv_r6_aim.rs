@@ -34,7 +34,44 @@ mod support {
     }
 }
 
-use mercs2_ai::fight::{seen_by_a_viewer, Viewer};
+/// `0x558F90`: the thing beside the enemy. Input 0 the enemy's place, input 1 the record (point, searched at, found byte at
+/// `+0x18`); outputs `eax`, the output vector, the record and the recorded calls of the sphere query, which lists nothing
+/// here: the choice among listed things (`0x559054`..`0x55913A`) is in no row.
+#[test]
+fn fn_00558f90_beside_the_enemy_keep_drop_and_search() {
+    let v = load(include_str!("fn_vectors/00558f90.vec"), "0x00558f90");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (131, 0));
+    let (mut kept, mut searched) = (0, 0);
+    for c in ok {
+        let v3 = |b: &[u8], o: usize| Vec3::new(float(b, o), float(b, o + 4), float(b, o + 8));
+        let bits = |a: Vec3| a.to_array().map(f32::to_bits);
+        let rec = &c.inputs[1];
+        let mut beside = Beside { point: v3(rec, 0), searched_at: v3(rec, 0x0C), found: rec[0x18] != 0 };
+        let mut asked = Vec::new();
+        let (point, found) = beside.about(v3(&c.inputs[0], 0), &mut |_, radius| {
+            asked.push(radius);
+            Vec::new()
+        });
+        let after = &c.outputs[2];
+        assert_eq!(found, c.output_u32(0) & 0xFF != 0, "case {}: found", c.index);
+        assert_eq!(bits(point), bits(v3(&c.outputs[1], 0)), "case {}: the point", c.index);
+        assert_eq!(bits(beside.point), bits(v3(after, 0)), "case {}: the record's point", c.index);
+        assert_eq!(bits(beside.searched_at), bits(v3(after, 0x0C)), "case {}: searched at", c.index);
+        assert_eq!(u8::from(beside.found), after[0x18], "case {}: the found byte", c.index);
+        let calls = v.calls(c.index as usize, 3).expect("the calls");
+        assert_eq!(asked.len(), calls.len(), "case {}: queries", c.index);
+        for (radius, call) in asked.iter().zip(&calls) {
+            assert_eq!(radius.to_bits(), call.args[1].word, "case {}: the radius", c.index);
+            assert_eq!(word(&call.args[3].bytes, 0), 0x6228_651E, "case {}: the layers", c.index);
+        }
+        kept += usize::from(found);
+        searched += calls.len();
+    }
+    assert!(kept > 20 && searched > 20, "kept {kept} searched {searched}");
+}
+
+use mercs2_ai::fight::{seen_by_a_viewer, Beside, Viewer};
 use mercs2_core::glam::Vec3;
 use support::{float, load, returned, word};
 
