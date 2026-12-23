@@ -67,7 +67,8 @@ cases:
   - {stk: {t3: 0}}
   - {stk: {t4: 1}}
   - {stk: {t5: 1}}
-  - {slot: {p: 0}}
+  # no object for the guid
+  - {obj: null}
   - {obj: {id: -1}}
   - {obj: {live: 0}}
   - {p1: {id: -1}}
