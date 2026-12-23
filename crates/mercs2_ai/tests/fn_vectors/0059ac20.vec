@@ -4,7 +4,7 @@
 # image_layout: pe
 # function: 0x0059ac20
 # name: fn_0059ac20
-# spec_sha256: 6d333611a5f904aea4e2f74d86f83351bc404205e3d49339ec8d0bd3bdccbfa6
+# spec_sha256: 150c6a658d5ae6c773272e7f0c66c0d8e03daf98881f0366e735491663e4c69a
 # convention: cdecl
 # pops: 0
 # fpu_cw: 0x027f
