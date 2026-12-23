@@ -1,0 +1,78 @@
+# 0x56E4C0 mind::Known::move_on: edi = entry, stack: the table block (outer + 0x820), ret 4, al = moved by the velocity.
+#   Reads the entry's +0x00, +0x08, +0x28..+0x30, +0x4C, +0x64, +0x8C, +0x94, +0xE8; writes +0x08..+0x14, +0x50.., +0x80..+0x90,
+#   +0xE8. The table: keys at +0x208, values at +8, the value for none at +4; 0x8242B0, 0x588B20 and 0x56E460 run as the exe
+#   has them.
+# Cases: +0x64 above, at, under 0 and NaN against a time unseen above and at 0; bit 1 of +0xE8; bit 26; something behind that
+#   is known, unknown, barred by bit 0 of +0x4C; a flag pattern that has nothing behind.
+name: fn_0056e4c0_move_on
+function: 0x0056e4c0
+convention: stdcall
+fpu_cw: 0x027F
+slots: auto
+poke:
+  - {address: 0x024600A8, bytes: "01000000"}
+  - {address: 0x0245F600, bytes: "C0555800"}
+args:
+  - name: table
+    kind: in
+    size: 0x408
+    fields:
+      - {name: at5, offset: 0x1C, kind: ptr, to: other}
+      - {name: key5, offset: 0x21C, kind: int, default: 0x305}
+  - name: k
+    kind: inout
+    size: 0xF0
+    reg: edi
+    fields:
+      - {name: flags, offset: 0x00, kind: int, default: 0}
+      - {name: x, offset: 0x08, kind: f32, min: -100, max: 100, default: 1}
+      - {name: y, offset: 0x0C, kind: f32, min: -100, max: 100, default: 2}
+      - {name: z, offset: 0x10, kind: f32, min: -100, max: 100, default: 3}
+      - {name: thinks, offset: 0x14, kind: int, default: 7}
+      - {name: vx, offset: 0x28, kind: f32, min: -10, max: 10, default: 0.5}
+      - {name: vy, offset: 0x2C, kind: f32, min: -10, max: 10, default: -0.25}
+      - {name: vz, offset: 0x30, kind: f32, min: -10, max: 10, default: 2}
+      - {name: source, offset: 0x48, kind: int, default: 0}
+      - {name: bits, offset: 0x4C, kind: int, default: 2}
+      - {name: sensed, offset: 0x64, kind: f32, default: 0}
+      - {name: sx, offset: 0x80, kind: f32, min: -100, max: 100, default: -5}
+      - {name: sy, offset: 0x84, kind: f32, min: -100, max: 100, default: -6}
+      - {name: sz, offset: 0x88, kind: f32, min: -100, max: 100, default: -7}
+      - {name: unseen, offset: 0x8C, kind: f32, min: 0, max: 40, default: 1.5}
+      - {name: left, offset: 0x90, kind: f32, default: 4}
+      - {name: memory, offset: 0x94, kind: f32, default: 30}
+      - {name: e8, offset: 0xE8, kind: int, default: 0}
+  - name: other
+    kind: heap
+    size: 0x64
+    fields:
+      - {name: x, offset: 0x08, kind: f32, default: 11}
+      - {name: y, offset: 0x0C, kind: f32, default: 12}
+      - {name: z, offset: 0x10, kind: f32, default: 13}
+      - {name: wx, offset: 0x50, kind: f32, default: 14}
+      - {name: wy, offset: 0x54, kind: f32, default: 15}
+      - {name: wz, offset: 0x58, kind: f32, default: 16}
+      - {name: far, offset: 0x5C, kind: f32, default: 17}
+      - {name: flat, offset: 0x60, kind: f32, default: 18}
+capture: [eax, "out:k"]
+cases:
+  - {}
+  - {k: {sensed: 1, unseen: 0}}
+  - {k: {sensed: 1, unseen: 0, e8: 0xFFFFFFFF}}
+  - {k: {sensed: 1, unseen: 0.1}}
+  - {k: {sensed: 0, unseen: 0}}
+  - {k: {sensed: -1, unseen: 0}}
+  - {k: {sensed: "nan", unseen: 0}}
+  - {k: {sensed: "nan", unseen: 1}}
+  - {k: {sensed: 1, unseen: "nan"}}
+  - {k: {e8: 2}}
+  - {k: {flags: 0x4000000}}
+  - {k: {flags: 0x4000000, unseen: 0, e8: 2}}
+  - {k: {flags: 0xFBFFFFF1}}
+  - {k: {source: 0x305}}
+  - {k: {source: 0x305, bits: 3}}
+  - {k: {source: 0x305, flags: 1}}
+  - {k: {source: 0x305, flags: 4}}
+  - {k: {source: 0x306}}
+  - {k: {source: 0x305}, table: {key5: 0}}
+generate: {seed: 11, count: 80, edges: false}
