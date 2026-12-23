@@ -254,6 +254,11 @@ fn run_mem(mut job: MemJob, fail: bool) -> MemOutcome {
     job.rec = &mut *st.rec;
     // SAFETY: a live state; `job` outlives the call and the C function only touches it through the pointer.
     let status = unsafe { lua_cpcall(st.l, mem_job, (&mut job as *mut MemJob).cast()) };
+    if status != 0 {
+        // The routine did not come back to `mem_job`: what it left in `g->totalbytes` is read here.
+        // SAFETY: a live state.
+        job.after = unsafe { total_bytes(st.l) };
+    }
     let (before, after) = (job.before, job.after);
     // SAFETY: a live state; the error text is on top after a failed call.
     let error = if status == LUA_ERRRUN { unsafe { top_text(st.l) } } else { String::new() };
@@ -342,6 +347,11 @@ fn realloc_check(c: &Case, fail: bool) -> Result<(), String> {
         if delta != out.total_delta {
             return Err(format!("totalbytes change: exe {delta:#x}, vendored {:#x}", out.total_delta));
         }
+    }
+    // The exe throws (0x86D3CC) before it adds to `totalbytes` (0x86D3D5): a refused request leaves the count. The
+    // stub returns, so the exe's own word on a throwing row is not the game's.
+    if throw.is_some() && out.total_delta != 0 {
+        return Err(format!("a refused request moved totalbytes by {:#x}", out.total_delta));
     }
     Ok(())
 }
@@ -624,6 +634,8 @@ struct LexOut {
     at_end: usize,
     /// Every one of those calls got the state and the data `luaZ_init` was given.
     reader_args_ok: bool,
+    /// `z->n`, the bytes the stream still holds (the low word: `-1` once the lexer read past the end).
+    zn: u32,
 }
 
 unsafe extern "C-unwind" fn lex_job(l: *mut lua_State) -> c_int {
@@ -661,6 +673,7 @@ fn lex_one(text: &[u8]) -> LexOut {
             num: ls.t.seminfo as u32,
             at_end: lex._src.at_end.len(),
             reader_args_ok: lex._src.at_end.iter().all(|a| *a == want),
+            zn: (*ls.z).n as u32,
         }
     }
 }
@@ -678,8 +691,9 @@ fn exe_buffer(c: &Case, mb: usize, buf: usize) -> Vec<u8> {
 }
 
 /// `luaX_next` (`llex.c:448`) on the `LexState` an exe case describes by its first 0x20 bytes (`current`, `linenumber`,
-/// `lastline`, `t`, `lookahead`): what the lexer state holds afterwards, as the exe's words.
-fn vendored_next(inb: &[u8]) -> [u32; 5] {
+/// `lastline`, `t`, `lookahead`): what the lexer state holds afterwards, as the exe's words, and `current` (which tells
+/// whether the stream was read: it starts at the `+`) and `linenumber`.
+fn vendored_next(inb: &[u8]) -> ([u32; 5], i32, u32) {
     let mut lex = Lex::new(b"+");
     lex.ls.linenumber = word_at(inb, 4) as i32;
     lex.ls.lastline = word_at(inb, 8) as i32;
@@ -687,7 +701,9 @@ fn vendored_next(inb: &[u8]) -> [u32; 5] {
     lex.ls.lookahead = Token { token: word_at(inb, 0x14) as i32, seminfo: word_at(inb, 0x18) as u64 };
     // SAFETY: a live lexer; the text "+" is one token, so the call cannot raise.
     unsafe { luaX_next(&mut *lex.ls) };
-    [lex.ls.lastline as u32, lex.ls.t.token as u32, lex.ls.t.seminfo as u32, lex.ls.lookahead.token as u32, lex.ls.lookahead.seminfo as u32]
+    let words =
+        [lex.ls.lastline as u32, lex.ls.t.token as u32, lex.ls.t.seminfo as u32, lex.ls.lookahead.token as u32, lex.ls.lookahead.seminfo as u32];
+    (words, lex.ls.current, lex.ls.linenumber as u32)
 }
 
 fn next_check(c: &Case, returns_one: bool) -> Result<(), String> {
@@ -701,11 +717,23 @@ fn next_check(c: &Case, returns_one: bool) -> Result<(), String> {
     if rec.iter().any(|r| r.1[1].0.wrapping_sub(r.1[0].0) != 0x10) {
         return Err(format!("the exe asks for the token's value elsewhere than in t.seminfo: {rec:?}"));
     }
+    // `self` (+0x38) holds ls's own address.
+    if rec.iter().any(|r| r.1[0].0 != word_at(inb, 0x38)) {
+        return Err(format!("the exe asks another lexer for the token: {rec:?}"));
+    }
     if returns_one && c.output_u32(0) != 1 {
         return Err(format!("the exe returns {:#x}, not 1", c.output_u32(0)));
     }
     let want = [word_at(out, 8), word_at(out, 0xc), word_at(out, 0x10), word_at(out, 0x14), word_at(out, 0x18)];
-    let got = vendored_next(inb);
+    let (got, current, line) = vendored_next(inb);
+    // The exe writes neither `current` nor `linenumber` (the lexer it calls is the stub).
+    if (word_at(out, 0), word_at(out, 4)) != (word_at(inb, 0), word_at(inb, 4)) || line != word_at(inb, 4) {
+        return Err(format!("current or linenumber moved: exe {:x?}, vendored line {line:#x}", &out[..8]));
+    }
+    // With a look-ahead the vendored lexer leaves the stream alone; without one it reads the `+` to its end.
+    if current != if lat == 0x11f { -1 } else { i32::from(b'+') } {
+        return Err(format!("look-ahead {lat:#x}, vendored current {current}"));
+    }
     if want == got {
         Ok(())
     } else {
@@ -765,6 +793,15 @@ fn skip_sep_check(c: &Case) -> Result<(), String> {
     if exe_buf != want_buf {
         return Err(format!("the exe saved {exe_buf:?}, not {want_buf:?}"));
     }
+    // The count's `=` signs and the character after them are consumed: `z->n`, `z->p` and `ls->current` of the exe.
+    let used = count as usize + 1;
+    let want_current = rest.get(count as usize).map_or(-1, |b| i32::from(*b));
+    let exe_current = word_at(&c.outputs[1], 0) as i32;
+    let left = (rest.len() as u32).wrapping_sub(used as u32);
+    let advanced = word_at(&c.outputs[2], 4).wrapping_sub(word_at(&c.inputs[1], 4)) as usize;
+    if (exe_current, word_at(&c.outputs[2], 0), advanced) != (want_current, left, used.min(rest.len())) {
+        return Err(format!("the exe's stream: current {exe_current}, n {:#x}, advanced {advanced}", word_at(&c.outputs[2], 0)));
+    }
     if s == b'[' {
         let mut text = vec![b'['];
         text.extend(&rest);
@@ -780,8 +817,9 @@ fn skip_sep_check(c: &Case) -> Result<(), String> {
         if !out.reader_args_ok || asked.len() != want_at_end {
             return Err(format!("reader calls: exe {}, vendored {out:?}", asked.len()));
         }
-        if eax < -1 && out.current != word_at(&c.outputs[1], 0) as i32 {
-            return Err(format!("current at the error: exe {}, vendored {}", word_at(&c.outputs[1], 0) as i32, out.current));
+        // Below zero nothing is read after `skip_sep`, so the stream is where the exe's is.
+        if eax < 0 && (out.current, out.zn) != (exe_current, left) {
+            return Err(format!("stream: exe current {exe_current}, n {left:#x}; vendored {out:?}"));
         }
         match eax {
             0.. => {
@@ -793,9 +831,6 @@ fn skip_sep_check(c: &Case) -> Result<(), String> {
             -1 => {
                 if out.status != 0 || out.token != b'[' as c_int || out.buf != exe_buf {
                     return Err(format!("exe: a lone `[`; vendored {out:?}"));
-                }
-                if out.current != word_at(&c.outputs[1], 0) as i32 {
-                    return Err(format!("current after: exe {}, vendored {}", word_at(&c.outputs[1], 0) as i32, out.current));
                 }
             }
             _ => {
@@ -875,25 +910,34 @@ fn read_long_check(c: &Case) -> Result<(), String> {
         return Err(format!("a string makes one TString and a comment none: {rec:?}"));
     }
 
+    // `self` (+0x38) holds ls's own address.
+    if made.iter().any(|r| r.1[0].0 != word_at(&c.inputs[0], 0x38)) {
+        return Err(format!("the exe makes the string on another lexer: {rec:?}"));
+    }
     let mut text = if comment { b"--[".to_vec() } else { b"[".to_vec() };
     text.extend(eq_signs(sep as i32));
     text.push(b'[');
     text.extend(rest);
-    if comment {
-        text.push(b'+');
-    }
     let out = lex_one(&text);
     if out.status != 0 || !out.reader_args_ok {
         return Err(format!("vendored {out:?}"));
     }
     let line = word_at(&c.outputs[0], 4) as i32;
-    if out.linenumber != line {
-        return Err(format!("linenumber: exe {line}, vendored {}", out.linenumber));
+    let current = word_at(&c.outputs[0], 0) as i32;
+    let left = word_at(&c.outputs[2], 0);
+    if (out.linenumber, out.current, out.at_end, out.zn) != (line, current, asked.len(), left) {
+        return Err(format!(
+            "exe: line {line}, current {current}, {} reader calls, n {left:#x}; vendored {out:?}",
+            asked.len()
+        ));
     }
     if comment {
-        return match out.token {
-            t if t == b'+' as c_int => Ok(()),
-            _ => Err(format!("the token after the comment: {out:?}")),
+        // A comment leaves no token of its own: one put after it must be the next one.
+        text.push(b'+');
+        let after = lex_one(&text);
+        return match after.token {
+            t if t == b'+' as c_int && after.status == 0 => Ok(()),
+            _ => Err(format!("the token after the comment: {after:?}")),
         };
     }
     let len = made[0].1[2].0 as usize;
@@ -909,10 +953,6 @@ fn read_long_check(c: &Case) -> Result<(), String> {
     assert!(held <= 64, "case {}: {held} bytes in a buffer of 64", c.index);
     if out.buf != c.outputs[4][..held] {
         return Err(format!("token buffer: exe {:?}, vendored {:?}", &c.outputs[4][..held], out.buf));
-    }
-    let current = word_at(&c.outputs[0], 0) as i32;
-    if (out.current, out.at_end) != (current, asked.len()) {
-        return Err(format!("current {current} after {} reader calls in the exe; vendored {out:?}", asked.len()));
     }
     Ok(())
 }
