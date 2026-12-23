@@ -1,0 +1,48 @@
+# FUN_005DB5A0 (pc-v10), `Player.RequestPDAMapModeCancel`: handle, the pool index 0x6496B0 and the cell read inline (as
+# 005dbee0.yaml), +0x49 := 1 only when the map-mode object exists, true (0x5DB67D). The row has no object.
+# Branches: true (case 1), argument 1 not a handle (2, 3).
+function: 0x005db5a0
+name: fn_005db5a0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+poke:
+  - {address: 0x00df9bd8, bytes: "00629c01"}
+  - {address: 0x00df9bb6, bytes: "00"}
+  - {address: 0x00df9bb0, bytes: "01000000"}
+  - {address: 0x00df9bb4, bytes: "0400"}
+  - {address: 0x00df9c00, bytes: "00639c01"}
+  - {address: 0x019c6300, bytes: "70619c01"}
+  - {address: 0x019c6170, bytes: "00709c01"}
+stubs:
+  - name: index
+    convention: thiscall
+    args: [{name: pool}, {name: guid}]
+    returns: 0
+    at: 0x006496b0
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x48}
+      - {name: base, offset: 12, kind: ptr, to: stk, at: 0x40}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v1, offset: 0x40, kind: int, default: 0x1234, edges: none}
+      - {name: t1, offset: 0x44, kind: int, default: 2, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {}
+  - {stk: {t1: 0}}
+  - {stk: {t1: 5}}
