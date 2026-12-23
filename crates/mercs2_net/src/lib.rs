@@ -5,7 +5,7 @@
 //! **Owned Lua namespace(s):** `Net`.
 //!
 //! This crate reimplements **Layer 1 only — the game-side `Net*` replication / RPC layer** on the
-//! recovered Keystone-B bus (networking map §10). Layers 2/3 (the Winsock peer mesh, the FESL/EA
+//! recovered Keystone-B bus (networking map §10). Layers 2/3 (EA's DirtySock sockets, the FESL/EA
 //! services, the OpenSSL-0.9.8 TLS) are dead transports the map marks *replace-don't-port* (§8) and
 //! the online-restore mod already stands in for; this crate does **not** depend on or reimplement them.
 //!
@@ -45,6 +45,7 @@ pub mod lobby;
 pub mod message;
 pub mod module_pull;
 pub mod net_state;
+pub mod packet_bits;
 pub mod replicate;
 pub mod roster;
 pub mod session;
@@ -52,6 +53,7 @@ pub mod session_callbacks;
 pub mod session_driver;
 pub mod synced_state;
 pub mod transport;
+pub mod transport_core;
 
 pub use category::{NetCategory, NetChannel, CATEGORY_HASH_SEED, CATEGORY_POOL_SIZE};
 pub use message::{NetArg, NetMessage, WireError, FRAME_SLOT_CAP, MAX_ARGS};
