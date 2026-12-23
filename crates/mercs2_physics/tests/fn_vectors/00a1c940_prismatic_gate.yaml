@@ -1,0 +1,178 @@
+name: "a gate's slider island: body A fixed, the walk 0xA1C940, the solver 0xA2F840 and the export 0xA3CE20"
+# The driver and the atom stream of 00a1c940_prismatic.yaml, with body A as a gate has it: the fixed accumulator 0
+# (q+0x30 = accs+0, index q+0x50 = 0), so the second block is unused. Frames, pivots, limits and body A's transform are
+# those of the live gate (data 0x1CDCFB00, body 0x1E427A00 of the mid-mission dump); body B is a door of
+# maxForce / 50 = 32920 mass under gravity, motor tau, damping and recovery 1 (the live motor 0x1CBEA1F0).
+function: 0x00404000
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00404000, bytes: "5589E5FF7514FF7510FF750CFF7508E82C89610083C410FF7524FF7520FF751CFF7518E818B8620083C410FF7520FF751CFF7524FF7518E8E48D630083C4105DC3"}
+  - {address: 0x00e77f84, bytes: "01"}
+args:
+  - name: atoms
+    kind: in
+    size: 0xC0
+    fields:
+      - {name: t_frames, offset: 0x00, kind: u8, min: 2, max: 2, edges: none, default: 2}
+      - {name: ax1, offset: 0x14, kind: f32, min: 1, max: 1, edges: none, default: 1.0}
+      - {name: ay0, offset: 0x20, kind: f32, min: 1, max: 1, edges: none, default: 1.0}
+      - {name: az2, offset: 0x38, kind: f32, min: -1, max: -1, edges: none, default: -1.0}
+      - {name: bx1, offset: 0x54, kind: f32, min: 1, max: 1, edges: none, default: 1.0}
+      - {name: by0, offset: 0x60, kind: f32, min: 1, max: 1, edges: none, default: 1.0}
+      - {name: bz2, offset: 0x78, kind: f32, min: -1, max: -1, edges: none, default: -1.0}
+      - {name: pb0, offset: 0x80, kind: f32, min: 0, max: 0.0001, default: "0x380775EC"}
+      - {name: pb2, offset: 0x88, kind: f32, min: 0, max: 0.0001, default: "0x38A99A3C"}
+      - {name: t_motor, offset: 0x90, kind: u8, min: 11, max: 11, edges: none, default: 11}
+      - {name: m_on, offset: 0x92, kind: u8, min: 1, max: 1, edges: none, default: 1}
+      - {name: m_init_off, offset: 0x94, kind: u8, min: 64, max: 64, edges: none, default: 64}
+      - {name: m_last_off, offset: 0x96, kind: u8, min: 68, max: 68, edges: none, default: 68}
+      - {name: m_target, offset: 0x98, kind: f32, min: -7, max: 0, default: -7.0}
+      - {name: m_motor, offset: 0x9C, kind: ptr, to: motor}
+      - {name: t_friction, offset: 0xA0, kind: u8, min: 10, max: 10, edges: none, default: 10}
+      - {name: f_on, offset: 0xA2, kind: u8, min: 0, max: 0, edges: none, default: 0}
+      - {name: t_ang, offset: 0xA8, kind: u8, min: 13, max: 13, edges: none, default: 13}
+      - {name: ang_count, offset: 0xAB, kind: u8, min: 3, max: 3, edges: none, default: 3}
+      - {name: t_lin1, offset: 0xAC, kind: u8, min: 7, max: 7, edges: none, default: 7}
+      - {name: lin1_axis, offset: 0xAE, kind: u8, min: 1, max: 1, edges: none, default: 1}
+      - {name: t_lin2, offset: 0xB0, kind: u8, min: 7, max: 7, edges: none, default: 7}
+      - {name: lin2_axis, offset: 0xB2, kind: u8, min: 2, max: 2, edges: none, default: 2}
+      - {name: t_limit, offset: 0xB4, kind: u8, min: 9, max: 9, edges: none, default: 9}
+      - {name: l_min, offset: 0xB8, kind: f32, min: -7, max: -7, edges: none, default: -7.0}
+      - {name: l_max, offset: 0xBC, kind: f32, min: 0, max: 0, edges: none, default: "0x80000000"}
+  - {name: size, kind: int, min: 0xC0, max: 0xC0, edges: none, default: 0xC0}
+  - name: q
+    kind: in
+    size: 0x60
+    fields:
+      - {name: q00, offset: 0x00, kind: f32, min: 0.004, max: 0.009, default: "0x3B888889"}
+      - {name: q04, offset: 0x04, kind: f32, min: 0.004, max: 0.009, default: "0x3B888889"}
+      - {name: q08, offset: 0x08, kind: f32, min: 120, max: 240, default: 240.0}
+      - {name: q0c, offset: 0x0C, kind: f32, min: 0.016, max: 0.034, default: "0x3C888889"}
+      - {name: q10, offset: 0x10, kind: f32, min: 30, max: 60, default: 60.0}
+      - {name: q14, offset: 0x14, kind: f32, min: 0.25, max: 0.25, edges: none, default: 0.25}
+      - {name: q18, offset: 0x18, kind: f32, min: 0.25, max: 0.25, edges: none, default: 0.25}
+      - {name: q1c, offset: 0x1C, kind: f32, min: 100, max: 200, default: 144.0}
+      - {name: q20, offset: 0x20, kind: f32, min: 1, max: 1, edges: none, default: 1.0}
+      - {name: q24, offset: 0x24, kind: f32, min: 50, max: 100, default: 72.0}
+      - {name: q30, offset: 0x30, kind: ptr, to: accs, at: 0x00}
+      - {name: q34, offset: 0x34, kind: ptr, to: accs, at: 0x100}
+      - {name: q38, offset: 0x38, kind: ptr, to: ta}
+      - {name: q3c, offset: 0x3C, kind: ptr, to: tb}
+      - {name: q40, offset: 0x40, kind: f32, min: 0.6, max: 0.6, edges: none, default: 0.6}
+      - {name: q44, offset: 0x44, kind: f32, min: 1, max: 1, edges: none, default: 1.0}
+      - {name: q48, offset: 0x48, kind: int, min: 0, max: 0, edges: none}
+      - {name: q4c, offset: 0x4C, kind: ptr, to: runtime}
+      - {name: q50, offset: 0x50, kind: int, min: 0, max: 0, edges: none, default: 0}
+      - {name: q54, offset: 0x54, kind: int, min: 2, max: 2, edges: none, default: 2}
+  - {name: cursor, kind: inout, size: 0x10, fields: [{name: at, offset: 0, kind: ptr, to: rows}]}
+  - name: si
+    kind: in
+    size: 0x130
+    fields:
+      - {name: one, offset: 0x00, kind: f32, min: 1, max: 1, edges: none, default: 1.0}
+      - {name: g1, offset: 0x14, kind: f32, min: -0.09, max: -0.03, default: -0.040875}
+      - {name: ivf0, offset: 0x30, kind: f32, min: 1, max: 1, edges: none, default: 1.0}
+      - {name: ivf1, offset: 0x34, kind: f32, min: 1, max: 1, edges: none, default: 1.0}
+      - {name: invivf0, offset: 0x40, kind: f32, min: 1, max: 1, edges: none, default: 1.0}
+      - {name: dampdivtau, offset: 0x50, kind: f32, min: 1.6666, max: 1.6667, edges: none, default: 1.6666666}
+      - {name: r2, offset: 0xA4, kind: f32, min: 1, max: 1, edges: none, default: 1.0}
+      - {name: dt, offset: 0x10C, kind: f32, min: 0.004, max: 0.009, default: "0x3B888889"}
+      - {name: num_steps, offset: 0x114, kind: int, min: 4, max: 4, edges: none, default: 4}
+      - {name: num_micro, offset: 0x118, kind: int, min: 1, max: 1, edges: none, default: 1}
+      - {name: inv_steps, offset: 0x120, kind: f32, min: 0.25, max: 0.25, edges: none, default: 0.25}
+  - {name: schema, kind: ptr, to: rows}
+  - {name: accp, kind: ptr, to: accs}
+  - {name: elem, kind: out, size: 0x40, fill: 0}
+  - {name: rows, kind: heap, size: 0x1C0, fields: [{name: tail, offset: 0x1BF, kind: u8, min: 0, max: 0, edges: none, default: 0}]}
+  - name: accs
+    kind: heap
+    size: 0x200
+    fields:
+      - {name: fixed_type, offset: 0x000, kind: u8, min: 1, max: 1, edges: none, default: 1}
+      - {name: fixed_identity, offset: 0x001, kind: u8, min: 1, max: 1, edges: none, default: 1}
+      # The second block is unused: a fixed one, so that neither side integrates it.
+      - {name: spare_type, offset: 0x080, kind: u8, min: 1, max: 1, edges: none, default: 1}
+      - {name: spare_identity, offset: 0x081, kind: u8, min: 1, max: 1, edges: none, default: 1}
+      - {name: b_identity, offset: 0x101, kind: u8, min: 0, max: 0, edges: none, default: 0}
+      - {name: b_class, offset: 0x104, kind: int, min: 2, max: 2, edges: none, default: 2}
+      - {name: b_vx, offset: 0x110, kind: f32, min: -1, max: 1}
+      - {name: b_vy, offset: 0x114, kind: f32, min: -3, max: 3}
+      - {name: b_vz, offset: 0x118, kind: f32, min: -1, max: 1}
+      - {name: b_wx, offset: 0x120, kind: f32, min: -0.5, max: 0.5}
+      - {name: b_wy, offset: 0x124, kind: f32, min: -0.5, max: 0.5}
+      - {name: b_wz, offset: 0x128, kind: f32, min: -0.5, max: 0.5}
+      - {name: b_ix, offset: 0x130, kind: f32, min: 0.000007, max: 0.000009, default: 0.000008}
+      - {name: b_iy, offset: 0x134, kind: f32, min: 0.000007, max: 0.000009, default: 0.000008}
+      - {name: b_iz, offset: 0x138, kind: f32, min: 0.000007, max: 0.000009, default: 0.000008}
+      - {name: b_im, offset: 0x13C, kind: f32, min: 0.00003, max: 0.000031, default: 0.000030376}
+      # B's centre of mass (+0x40): its transform's translation, so that the rows have no false lever arm.
+      - {name: b_cx, offset: 0x140, kind: f32, min: 2539.2, max: 2539.4, default: "0x451EB521"}
+      - {name: b_cy, offset: 0x144, kind: f32, min: -34.6, max: -26.4, default: "0xC207FFE3"}
+      - {name: b_cz, offset: 0x148, kind: f32, min: 1490.0, max: 1490.1, default: "0x44BA41E8"}
+      - {name: b_r00, offset: 0x150, kind: f32, min: 0, max: 0, edges: none, default: "0x34400000"}
+      - {name: b_r02, offset: 0x158, kind: f32, min: 1, max: 1, edges: none, default: "0x3F7FFFFE"}
+      - {name: b_r11, offset: 0x164, kind: f32, min: 1, max: 1, edges: none, default: 1.0}
+      - {name: b_r20, offset: 0x170, kind: f32, min: -1, max: -1, edges: none, default: "0xBF7FFFFE"}
+      - {name: b_r22, offset: 0x178, kind: f32, min: 0, max: 0, edges: none, default: "0x34400000"}
+      - {name: end_type, offset: 0x180, kind: u8, min: 3, max: 3, edges: none, default: 3}
+  - name: ta
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: ta00, offset: 0x00, kind: f32, min: 0, max: 0, edges: none, default: "0x34400000"}
+      - {name: ta02, offset: 0x08, kind: f32, min: 1, max: 1, edges: none, default: "0x3F7FFFFE"}
+      - {name: ta11, offset: 0x14, kind: f32, min: 1, max: 1, edges: none, default: 1.0}
+      - {name: ta20, offset: 0x20, kind: f32, min: -1, max: -1, edges: none, default: "0xBF7FFFFE"}
+      - {name: ta22, offset: 0x28, kind: f32, min: 0, max: 0, edges: none, default: "0x34400000"}
+      - {name: ta30, offset: 0x30, kind: f32, min: 2539, max: 2540, edges: none, default: "0x451EB521"}
+      - {name: ta31, offset: 0x34, kind: f32, min: -34, max: -34, edges: none, default: "0xC207FFE3"}
+      - {name: ta32, offset: 0x38, kind: f32, min: 1490, max: 1491, edges: none, default: "0x44BA41E8"}
+  - name: tb
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: tb00, offset: 0x00, kind: f32, min: 0, max: 0, edges: none, default: "0x34400000"}
+      - {name: tb02, offset: 0x08, kind: f32, min: 1, max: 1, edges: none, default: "0x3F7FFFFE"}
+      - {name: tb11, offset: 0x14, kind: f32, min: 1, max: 1, edges: none, default: 1.0}
+      - {name: tb20, offset: 0x20, kind: f32, min: -1, max: -1, edges: none, default: "0xBF7FFFFE"}
+      - {name: tb22, offset: 0x28, kind: f32, min: 0, max: 0, edges: none, default: "0x34400000"}
+      - {name: tb30, offset: 0x30, kind: f32, min: 2539.2, max: 2539.4, default: "0x451EB521"}
+      - {name: tb31, offset: 0x34, kind: f32, min: -34.6, max: -26.4, default: "0xC207FFE3"}
+      - {name: tb32, offset: 0x38, kind: f32, min: 1490.0, max: 1490.1, default: "0x44BA41E8"}
+  - name: motor
+    kind: heap
+    size: 0x24
+    fields:
+      - {name: m_type, offset: 0x08, kind: u8, min: 1, max: 1, edges: none, default: 1}
+      - {name: m_min, offset: 0x0C, kind: f32, min: -1000000, max: -1000000, edges: none, default: -1000000.0}
+      - {name: m_max, offset: 0x10, kind: f32, min: 1646000, max: 1646000, edges: none, default: 1646000.0}
+      - {name: m_tau, offset: 0x14, kind: f32, min: 1, max: 1, edges: none, default: 1.0}
+      - {name: m_damping, offset: 0x18, kind: f32, min: 1, max: 1, edges: none, default: 1.0}
+      - {name: m_prop, offset: 0x1C, kind: f32, min: 1, max: 1, edges: none, default: 1.0}
+      - {name: m_const, offset: 0x20, kind: f32, min: 1, max: 1, edges: none, default: 1.0}
+  - name: runtime
+    kind: heap
+    size: 0x80
+    fields:
+      - {name: rt_motor_memory, offset: 0x04, kind: f32, min: -0.05, max: 0.05}
+      - {name: rt_initialised, offset: 0x40, kind: u8, min: 0, max: 1, edges: none}
+      - {name: rt_last_target, offset: 0x44, kind: f32, min: -7, max: 0}
+capture: ["out:rows", "out:elem", "out:accs", "out:runtime"]
+# The gate's states (door height -34 closed, -27 open; position along the axis is A minus B, so open is -7):
+cases:
+  # 0: told to open while closed, first run. 1: the same, told before (last target 0): the motor saturates.
+  - {atoms: {m_target: -7.0}, tb: {tb31: -34.0}, accs: {b_cy: -34.0}, runtime: {rt_initialised: 0}}
+  - {atoms: {m_target: -7.0}, tb: {tb31: -34.0}, accs: {b_cy: -34.0}, runtime: {rt_initialised: 1, rt_last_target: 0.0}}
+  # 2: holding open against gravity. 3: holding closed against gravity.
+  - {atoms: {m_target: -7.0}, tb: {tb31: -27.0}, accs: {b_cy: -27.0}, runtime: {rt_initialised: 1, rt_last_target: -7.0}}
+  - {atoms: {m_target: 0.0}, tb: {tb31: -34.0}, accs: {b_cy: -34.0}, runtime: {rt_initialised: 1, rt_last_target: 0.0}}
+  # 4: told to close while open.
+  - {atoms: {m_target: 0.0}, tb: {tb31: -27.0}, accs: {b_cy: -27.0}, runtime: {rt_initialised: 1, rt_last_target: -7.0}}
+  # 5, 6: past the open and the closed limit.
+  - {atoms: {m_target: -7.0}, tb: {tb31: -26.5}, accs: {b_cy: -26.5}, runtime: {rt_initialised: 1, rt_last_target: -7.0}}
+  - {atoms: {m_target: 0.0}, tb: {tb31: -34.5}, accs: {b_cy: -34.5}, runtime: {rt_initialised: 1, rt_last_target: 0.0}}
+  # 7: halfway, kept target. 8: a gate nothing powers (motor off, friction off): only the limit holds it.
+  - {atoms: {m_target: -7.0}, tb: {tb31: -30.5}, accs: {b_cy: -30.5}, runtime: {rt_initialised: 1, rt_last_target: -7.0}}
+  - {atoms: {m_on: 0}, tb: {tb31: -34.0}, accs: {b_cy: -34.0}}
+generate: {seed: 23, count: 60, edges: false}
