@@ -12,7 +12,13 @@ use std::sync::Arc;
 
 use mercs2_formats::gfx_def::{Character, Control, Cxform, EditText, Fill, Line, Matrix, MovieDef, Place, Record, Shape, Timeline};
 
-use crate::tess::{tessellate, tessellate_morph, Part};
+use crate::tess::{tessellate, tessellate_faded, tessellate_morph, tessellate_morph_faded, Part};
+
+/// Whether the exe takes a draw for faded, and strokes its lines as translucent ones (`0x809080`): an alpha multiplier
+/// under `[0xBEB53C]`, or a blend mode above 2.
+fn is_faded(cxform: &Cxform, blend: u8) -> bool {
+    cxform.mul[3] < f32::from_bits(0x3F7F_3B64) || blend > 2
+}
 use crate::text::{FontLib, ImageSub};
 
 pub type ClipId = usize;
@@ -181,7 +187,7 @@ pub struct Movie {
     pub root: ClipId,
     pub actions: VecDeque<Action>,
     levels: BTreeMap<u16, Level>,
-    meshes: HashMap<(u16, u16, u16), Arc<Vec<Part>>>,
+    meshes: HashMap<(u16, u16, u16, bool), Arc<Vec<Part>>>,
     /// What `gfxfontlib.swf` resolves to: retail's `FUN_0060e9c0` picks the language's font movie.
     pub font_lib: Option<Rc<FontLib>>,
     /// The string table `[0x…]` keys read from.
@@ -219,7 +225,7 @@ impl Movie {
         let root = self.clips.len();
         self.clips.push(Some(Clip { character: None, level, parent: None, frame: 0, playing: true, children: BTreeMap::new(), empty: false, drawing: None }));
         self.levels.insert(level, Level { def, root, local_fonts });
-        self.meshes.retain(|(l, _, _), _| *l != level);
+        self.meshes.retain(|(l, ..), _| *l != level);
         self.apply_frame(root, 0, true)?;
         Ok(root)
     }
@@ -664,18 +670,24 @@ impl Movie {
         Ok(())
     }
 
-    fn parts(&mut self, level: u16, character: u16, ratio: u16) -> Result<Arc<Vec<Part>>, String> {
+    /// A shape's or a morph's mesh. A faded draw has its own, whose lines paint no place twice; both are kept.
+    fn parts(&mut self, level: u16, character: u16, ratio: u16, faded: bool) -> Result<Arc<Vec<Part>>, String> {
         let def = self.level_def(level).ok_or_else(|| format!("level {level} is not loaded"))?;
         let key = match def.characters.get(&character) {
-            Some(Character::Morph(_)) => (level, character, ratio),
-            _ => (level, character, 0),
+            Some(Character::Morph(_)) => (level, character, ratio, faded),
+            _ => (level, character, 0, faded),
         };
         if let Some(parts) = self.meshes.get(&key) {
             return Ok(parts.clone());
         }
         let parts = Arc::new(match def.characters.get(&character) {
-            Some(Character::Shape(s)) => tessellate(s).map_err(|e| format!("shape {character}: {e}"))?,
-            Some(Character::Morph(m)) => tessellate_morph(m, ratio).map_err(|e| format!("morph {character}: {e}"))?,
+            Some(Character::Shape(s)) => {
+                if faded { tessellate_faded(s) } else { tessellate(s) }.map_err(|e| format!("shape {character}: {e}"))?
+            }
+            Some(Character::Morph(m)) => {
+                if faded { tessellate_morph_faded(m, ratio) } else { tessellate_morph(m, ratio) }
+                    .map_err(|e| format!("morph {character}: {e}"))?
+            }
             other => return Err(format!("character {character} has no shape: {other:?}")),
         });
         self.meshes.insert(key, parts.clone());
@@ -694,7 +706,7 @@ impl Movie {
         let blend = if child.blend > 2 { child.blend } else { blend };
         match &child.node {
             Node::Shape | Node::Morph => {
-                let parts = self.parts(self.level_of(parent)?, child.character, child.ratio)?;
+                let parts = self.parts(self.level_of(parent)?, child.character, child.ratio, is_faded(&cxform, blend))?;
                 out.push(Item::Draw(Draw { parts, matrix, cxform, blend }));
             }
             Node::Clip(id) => self.draw_clip(*id, matrix, cxform, blend, out)?,
@@ -746,7 +758,9 @@ impl Movie {
 
     fn draw_clip(&mut self, clip: ClipId, matrix: Matrix, cxform: Cxform, blend: u8, out: &mut Vec<Item>) -> Result<(), String> {
         if let Some(drawing) = &self.clip(clip)?.drawing {
-            let parts = tessellate(&drawing.shape).map_err(|e| format!("the drawing of clip {clip}: {e}"))?;
+            let shape = &drawing.shape;
+            let parts = if is_faded(&cxform, blend) { tessellate_faded(shape) } else { tessellate(shape) }
+                .map_err(|e| format!("the drawing of clip {clip}: {e}"))?;
             if !parts.is_empty() {
                 out.push(Item::Draw(Draw { parts: Arc::new(parts), matrix, cxform, blend }));
             }
@@ -1023,6 +1037,62 @@ mod tests {
         let items = m.draw().expect("draw");
         let Item::Draw(d) = &items[0] else { panic!("a draw") };
         assert_eq!(d.blend, 0);
+    }
+
+    /// An opaque line of two 100 by 20 bars that cross: drawn plainly the crossing is painted twice, as the exe's
+    /// triangles lie; drawn faded it is painted once. Each way's mesh is built once.
+    #[test]
+    fn a_faded_draw_paints_no_place_of_a_line_twice_and_both_meshes_are_kept() {
+        let line = Line { width: 20, color: [9, 9, 9, 255], start_cap: 1, end_cap: 1, join: 1, miter: 3.0, fill: None, no_close: false };
+        let shape = Character::Shape(Shape {
+            bounds: [0, 100, 0, 100],
+            fills: Vec::new(),
+            lines: vec![line],
+            records: vec![
+                Record::Style { move_to: Some((0, 50)), fill0: None, fill1: None, line: Some(1), styles: None },
+                Record::Line { dx: 100, dy: 0 },
+                Record::Style { move_to: Some((50, 0)), fill0: None, fill1: None, line: None, styles: None },
+                Record::Line { dx: 0, dy: 100 },
+            ],
+        });
+        let placed = |alpha: f32, blend_mode| {
+            let cxform = Cxform { mul: [1.0, 1.0, 1.0, alpha], add: [0.0; 4] };
+            Control::Place(Place { depth: 1, character: Some(3), cxform: Some(cxform), blend_mode, ..Place::default() })
+        };
+        let mut def = MovieDef::default();
+        def.characters.insert(3, shape);
+        def.timeline.frames = vec![vec![placed(1.0, None)]];
+        let mut m = Movie::new(Rc::new(def)).expect("movie");
+        let mut mesh = |place: Control| {
+            let Control::Place(place) = place else { unreachable!() };
+            let root = m.root;
+            let child = m.clip_mut(root).expect("root").children.get_mut(&(1 - TIMELINE_DEPTH)).expect("child");
+            child.cxform = place.cxform.expect("cxform");
+            child.blend = place.blend_mode.unwrap_or(0);
+            let items = m.draw().expect("draw");
+            let Item::Draw(draw) = &items[0] else { panic!("a draw") };
+            draw.parts.clone()
+        };
+        // Every triangle's area added up: what lies on itself counts each time.
+        let painted = |parts: &[Part]| -> f32 {
+            parts[0]
+                .indices
+                .chunks(3)
+                .map(|t| {
+                    let [a, b, c] = [t[0], t[1], t[2]].map(|i| parts[0].vertices[i as usize]);
+                    ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0
+                })
+                .sum()
+        };
+        let plain = mesh(placed(1.0, None));
+        let faded = mesh(placed(0.5, None));
+        assert!((painted(&plain) - 4_000.0).abs() < 1.0, "the two bars as they lie: {}", painted(&plain));
+        assert!((painted(&faded) - 3_600.0).abs() < 1.0, "the crossing once: {}", painted(&faded));
+        assert!(Arc::ptr_eq(&faded, &mesh(placed(0.5, None))), "the faded mesh is kept");
+        assert!(Arc::ptr_eq(&faded, &mesh(placed(0.25, None))), "every fade shares it");
+        assert!(Arc::ptr_eq(&faded, &mesh(placed(1.0, Some(3)))), "a blend mode above 2 fades");
+        assert!(Arc::ptr_eq(&plain, &mesh(placed(1.0, None))), "the plain mesh is kept");
+        assert!(Arc::ptr_eq(&plain, &mesh(placed(0.998, Some(2)))), "the exe's limit is under 1");
     }
 
     #[test]
