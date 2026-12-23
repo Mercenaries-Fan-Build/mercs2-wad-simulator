@@ -1,0 +1,29 @@
+# 0x008434B0: PacketRing::store with a null head (`cmp [esi],ebx; je` at 0x008434B8): node 0 is taken whatever the free
+# bytes say. Layout as in 00843440.yaml. The head is an int field here: a case value of 0 for a ptr field is ignored by
+# the harness, so 008434b0.yaml never runs this branch.
+# Branches: node 0 free; node 0 taken with node 1 free (a scan would give 1); no node free (a scan would give -1).
+function: 0x008434B0
+name: fn_008434b0
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+imports: auto
+args:
+  - {name: esi, kind: inout, reg: esi, size: 0x34, fields: [
+      {name: head, offset: 0, kind: int, default: 0}, {name: tail, offset: 4, kind: int, default: 0},
+      {name: nodes, offset: 8, kind: ptr, to: nodes}, {name: data, offset: 0xC, kind: ptr, to: slab},
+      {name: filled, offset: 0x10, kind: int, min: 0, max: 4, edges: bounded, default: 0},
+      {name: size, offset: 0x14, kind: int, default: 8}, {name: count, offset: 0x18, kind: int, default: 3}]}
+  - {name: id, kind: int}
+  - {name: src, kind: in, size: 8}
+  - {name: len, kind: int, min: 0, max: 8, edges: bounded, default: 4}
+  - {name: nodes, kind: heap, size: 0x3C, fields: [
+      {name: n0data, offset: 4, kind: ptr, to: slab}, {name: n0free, offset: 0x10, kind: u8, min: 0, max: 1, edges: bounded, default: 1},
+      {name: n1data, offset: 0x18, kind: ptr, to: slab, at: 8}, {name: n1free, offset: 0x24, kind: u8, min: 0, max: 1, edges: bounded, default: 1},
+      {name: n2data, offset: 0x2C, kind: ptr, to: slab, at: 16}, {name: n2free, offset: 0x38, kind: u8, min: 0, max: 1, edges: bounded, default: 1}]}
+  - {name: slab, kind: heap, size: 24}
+capture: [eax, "out:esi", "out:nodes", "out:slab"]
+cases:
+  - {id: 0x11, src: "1112131415161718", len: 4}
+  - {esi: {filled: 1}, nodes: {n0free: 0}, id: 0x22, src: "2122232425262728", len: 8}
+  - {esi: {filled: 3}, nodes: {n0free: 0, n1free: 0, n2free: 0}, id: 0x33, src: "3132333435363738", len: 5}
