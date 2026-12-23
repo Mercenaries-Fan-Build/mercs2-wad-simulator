@@ -35,27 +35,38 @@ pub const REQUIRED: &[Required] = &[
     Required { name: "SetBoundaryEffect", corpus_calls: 3 },
 ];
 
-/// Graphics settings/quality cfuncs — presentation only. Screenshot, frame-sync, gamma, shader
+/// Graphics settings/quality cfuncs — presentation only. Screenshot, frame-sync, shader
 /// reload and tiny-geometry toggles are faithful no-ops on the fixed-function renderer, and none of
-/// those return values the game reads. `SetBoundaryEffect` (`0x005B2B20`) writes the live atmosphere's
-/// grain scale and ramp table through the host (`EngineHost::atmosphere_set_boundary_effect`).
+/// those return values the game reads. `SetGamma` stores nothing in the exe.
+/// `SetBoundaryEffect` (`0x005B2B20`) writes the live atmosphere's grain scale and ramp table through the host
+/// (`EngineHost::atmosphere_set_boundary_effect`).
 ///
 /// `GetShadowBaseDistance` is the one getter the game reads: briefings do
 /// `_nBaseShadowDistance = Graphics.GetShadowBaseDistance()`, temporarily lower it, then restore the
-/// saved value. It doesn't gate control flow, but the return is consumed, so it's real and reports a
-/// stable neutral base distance the save/restore round-trips cleanly. `GetScreenRatio` is never
-/// called by the corpus and stays a no-op.
+/// saved value. `GetScreenRatio` is never called by the corpus and stays a no-op.
 pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let mut b = NsBuilder::new(lua)?;
 
     // Graphics settings → the real `mercs2_core::GraphicsState` (Set*↔Get* round-trip).
     let h = host.clone();
-    b.real("SetGamma", lua.create_function(move |_, v: f32| { if let Some(rs) = h.borrow_mut().render_state() { rs.graphics.gamma = v; } Ok(()) })?)?;
+    // `0x005B03B0`: three numbers are read and nothing is done with them; one that does not read answers one nil.
+    b.real("SetGamma", lua.create_function(|lua, args: mercs2_luac::rt::MultiValue| {
+        Ok(super::nil_unless(super::number_args::<3>(lua, &args).is_some()))
+    })?)?;
+    // `0x005B0470`: one number into the renderer's `+0x2BC0`; one that does not read answers one nil.
+    b.real("SetShadowBaseDistance", lua.create_function(move |lua, args: mercs2_luac::rt::MultiValue| {
+        let Some([v]) = super::number_args::<1>(lua, &args) else {
+            return Ok(super::nil_unless(false));
+        };
+        if let Some(rs) = h.borrow_mut().render_state() {
+            rs.graphics.shadow_base_distance = v;
+        }
+        Ok(super::nil_unless(true))
+    })?)?;
     let h = host.clone();
-    b.real("SetShadowBaseDistance", lua.create_function(move |_, v: f32| { if let Some(rs) = h.borrow_mut().render_state() { rs.graphics.shadow_base_distance = v; } Ok(()) })?)?;
-    let h = host.clone();
+    // `0x005B04D0`: the number at the renderer's `+0x2BC0`. A host without render state has no renderer to read.
     b.real("GetShadowBaseDistance", lua.create_function(move |_, _: mercs2_luac::rt::MultiValue| {
-        Ok(h.borrow().render_state_ref().map(|rs| rs.graphics.shadow_base_distance).unwrap_or(0.0))
+        Ok(h.borrow().render_state_ref().map(|rs| rs.graphics.shadow_base_distance))
     })?)?;
     let h = host.clone();
     b.real("SetScreenRatio", lua.create_function(move |_, v: f32| { if let Some(rs) = h.borrow_mut().render_state() { rs.graphics.screen_ratio = v; } Ok(()) })?)?;
