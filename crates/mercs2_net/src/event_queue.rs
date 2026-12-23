@@ -211,8 +211,8 @@ impl EventQueue {
 
     /// `0x6C83D0` (`ecx` = `key`, `al` = `has`, `edi` = the queue, the arguments of [`Post0`]): builds the record in `local`
     /// (the stack's `0x40` bytes at `esp + 0x10`, whose other bytes are what the stack held), then claims an entry of kind 0 and
-    /// copies the record in. `local + 0x2C` loses its low two bits and `local + 0x3C` takes bit 0 of `has` whatever `has` is;
-    /// with `has` non-zero the fields of `a` are stored, `0x6D3A10(a.a24)`'s word at `+0x30` and the flag byte at `+0x24` made
+    /// copies the record in. `local + 0x38` loses its low two bits (the `and` at `0x6C83D9`) and `local + 0x3C` takes bit 0 of
+    /// `has` whatever `has` is; with `has` non-zero the fields of `a` are stored, `0x6D3A10(a.a24)`'s word at `+0x30` and the flag byte at `+0x24` made
     /// from `a38`, the bits above bit 1 of its old value, and `a34`. Returns the entry's index.
     pub fn post_kind0(
         &mut self,
@@ -223,8 +223,7 @@ impl EventQueue {
         cursor: &mut u16,
         host: &mut dyn QueueHost,
     ) -> u16 {
-        let low = u32::from_le_bytes([local[0x2C], local[0x2D], local[0x2E], local[0x2F]]) & !3;
-        local[0x2C..0x30].copy_from_slice(&low.to_le_bytes());
+        local[0x38] &= !3;
         local[0x3C] = (local[0x3C] & !1) | (has & 1);
         local[0..4].copy_from_slice(&key.to_le_bytes());
         if has != 0 {
