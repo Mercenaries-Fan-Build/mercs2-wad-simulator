@@ -4388,7 +4388,7 @@ mod fn_vectors_hull_planar {
                 (lo.parse::<u32>().expect("row number")..=hi.parse::<u32>().expect("row number")).contains(&i)
             })
         };
-        let (mut compared, mut planar_rows, mut invalid_rows, mut unbuilt, mut faulted) = (0usize, 0usize, 0usize, 0usize, 0usize);
+        let (mut compared, mut planar_rows, mut invalid_rows, mut unbuilt_at, mut faulted) = (0usize, 0usize, 0usize, [0usize; 2], 0usize);
         for c in &v.cases {
             let n = word(&c.inputs[2], 4) as usize;
             assert!(n <= c.inputs[6].len() / 16, "case {}: point count {n:#X}", c.index);
@@ -4403,7 +4403,7 @@ mod fn_vectors_hull_planar {
                 Ok((hull, _)) => hull,
                 Err(e) => {
                     assert!(e == path(0x93FF30) || e == path(0x93E00A), "case {}: {e}", c.index);
-                    unbuilt += 1;
+                    unbuilt_at[usize::from(e == path(0x93E00A))] += 1;
                     continue;
                 }
             };
@@ -4435,11 +4435,48 @@ mod fn_vectors_hull_planar {
             }
         }
         println!(
-            "0x905C00 flat rows {}: {compared} compared ({planar_rows} planar), {invalid_rows} refused with the exe retrying, {unbuilt} not built, {faulted} faulted",
+            "0x905C00 flat rows {}: {compared} compared ({planar_rows} planar), {invalid_rows} refused with the exe retrying, {unbuilt_at:?} not built, {faulted} faulted",
             v.cases.len()
         );
         assert_eq!((v.cases.len(), planar_rows, faulted), (59, compared, 1), "every compared row is planar");
-        assert!(compared >= 7 && invalid_rows >= 30, "{compared} compared, {invalid_rows} refused with the exe retrying");
+        assert_eq!((compared, invalid_rows, unbuilt_at), (7, 38, [1, 13]), "compared, refused with the exe retrying, not built at 0x93FF30 and 0x93E00A");
+    }
+
+    /// `0x9399E0(&vertices)`, cdecl. Spec `tests/fn_vectors/009399e0.yaml`: inputs `[0]` the hkArray (count at +4),
+    /// `[1]` the vertex records. Outputs `[0]` the array after the call, `[1]` the records: the kept vertices in order at
+    /// the front and, behind them, whatever the copies left (the words past the new count are the input's).
+    #[test]
+    fn fn_009399e0_keep_zero_w() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/009399e0.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x009399e0"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        let (mut dropped, mut kept_all, mut short) = (0usize, 0usize, 0usize);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let n = word(&c.inputs[0], 4) as usize;
+            assert!(n <= c.inputs[1].len() / 16, "case {}: count {n:#X}", c.index);
+            let mut verts: Vec<[f32; 4]> = (0..n).map(|k| core::array::from_fn(|j| f32::from_bits(word(&c.inputs[1], 16 * k + 4 * j)))).collect();
+            keep_zero_w(&mut verts);
+            assert_eq!(word(&c.outputs[0], 4) as usize, verts.len(), "case {}: the count", c.index);
+            assert_eq!((word(&c.outputs[0], 0), word(&c.outputs[0], 8)), (word(&c.inputs[0], 0), word(&c.inputs[0], 8)), "case {}: base and capacity", c.index);
+            // the records in full: the kept vertices, then the input's words from the new count on
+            let mut want = c.inputs[1].clone();
+            for (k, p) in verts.iter().enumerate() {
+                for (j, lane) in p.iter().enumerate() {
+                    want[16 * k + 4 * j..16 * k + 4 * j + 4].copy_from_slice(&lane.to_bits().to_le_bytes());
+                }
+            }
+            assert_eq!(c.outputs[1], want, "case {}: the records", c.index);
+            if verts.len() < n {
+                dropped += 1;
+            } else {
+                kept_all += 1;
+            }
+            if n < 4 {
+                short += 1;
+            }
+        }
+        assert!(dropped > 0 && kept_all > 0 && short > 0, "dropped {dropped}, kept all {kept_all}, below four {short}");
     }
 
     /// createConvexGeometry on the eight-point clouds of `0x948870`'s spec (`00948870_cloud.vec`): every row has a hull
