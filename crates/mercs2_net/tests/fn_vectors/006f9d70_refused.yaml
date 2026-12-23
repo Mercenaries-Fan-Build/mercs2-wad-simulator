@@ -1,0 +1,14 @@
+name: layer record send, 0x6F9D70, two players, send refused
+function: 0x006f9d70
+convention: thiscall
+fpu_cw: 0x027F
+stubs:
+  - {name: players, convention: cdecl, args: [], returns: [2], at: 0x006CDAC0}
+  - {name: send, convention: stdcall, args: [{name: message, bytes: 8}, {name: one, reg: edi}], returns: 0, at: 0x006BA070}
+args:
+  - {name: rec, kind: this, size: 0x18, fields: [{name: key, offset: 4, kind: int, default: 0x1234, edges: none}, {name: id, offset: 8, kind: u16, default: 7, edges: none}, {name: flags, offset: 0xA, kind: u16, default: 9, edges: none}, {name: pend, offset: 0x14, kind: u8, default: 2, edges: none}]}
+capture: [eax, this, calls]
+cases:
+  - {}
+  - {rec: {flags: 1}}
+  - {rec: {flags: 0x0B, pend: 0xFF}}
