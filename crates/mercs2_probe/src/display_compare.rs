@@ -18,8 +18,9 @@
 //!
 //! The port's side is the player (`mercs2_gfx`) loaded with `<movie.gfx>`, then given what the capture's live objects
 //! hold: each object's matrix, colour transform, visibility and blend mode, each clip a script made, and each drawing
-//! API path. So each compared item carries where the port's value comes from ([`Source`]), decided by which of the
-//! objects behind it were written, never by whether it agrees.
+//! API path. Every placement is written, whatever the port held, so no placement value is evidence that the port loads
+//! it. Each compared item carries where the port's value comes from ([`Source`]), decided by what is written and what
+//! the capture's objects hold, not by what the port held or drew.
 //!
 //! `--self-test` damages the port's list in memory and fails unless every damage is reported. `--write-corrupted`
 //! writes copies of `<exe.vec>`, each with one edit to the recorded calls.
@@ -119,12 +120,22 @@ struct Judged {
     detail: String,
     /// For a coverage item, the cells beyond the allowed distance, both sides together.
     beyond: usize,
+    /// The same answer at half the allowed distance, which is what the exe's curve flattening explains.
+    same_at_half: bool,
 }
 
 /// Differences whose cause has been read, by a part of the item's name. They are differences all the same.
 const KNOWN: [(&str, &str); 2] = [
     ("stroke matrix translation", "the exe adds 5.0 / pixel scale to a stroke matrix (0x80916D, 0x8092C0); the port has one matrix"),
     ("(fill style with no exe triangle)", "the exe's mesh record for this style holds 0 indices; why is inferred, not read"),
+];
+
+/// What the counts do not say, printed under them.
+const LIMITS: [&str; 4] = [
+    "every placement (matrix, colour transform, visibility, blend), the zone clip and its drawing are written into the port from the dump: a port that loads a placement wrongly passes",
+    "a coverage item that agrees does so only to the allowed distance, about 1 screen pixel on this frame's roads",
+    "one frame of one movie: no Advance, text, gradient, bitmap or pixel",
+    "this does not show that the port's player covers the exe's",
 ];
 
 #[derive(Default)]
@@ -138,11 +149,12 @@ struct Report {
 
 impl Report {
     fn check(&mut self, source: Source, same: bool, name: String, detail: String) {
-        self.items.push(Judged { source, same, name, detail, beyond: 0 });
+        self.items.push(Judged { source, same, name, detail, beyond: 0, same_at_half: same });
     }
 
-    fn check_cover(&mut self, source: Source, beyond: usize, name: String, detail: String) {
-        self.items.push(Judged { source, same: beyond == 0, name, detail, beyond });
+    /// `beyond` is the cells past the allowed distance and past half of it.
+    fn check_cover(&mut self, source: Source, (beyond, past_half): (usize, usize), name: String, detail: String) {
+        self.items.push(Judged { source, same: beyond == 0, name, detail, beyond, same_at_half: past_half == 0 });
     }
 
     fn differs(&self) -> bool {
@@ -183,6 +195,15 @@ impl Report {
             self.items.iter().filter(|i| !i.same).count(),
             self.skipped.len()
         );
+        let at_half = |same| self.items.iter().filter(|i| i.source == Source::Player && i.same_at_half == same).count();
+        println!(
+            "[gfx-display-compare] the same at half the allowed distance, which is what the exe's curve flattening explains: (a) equal {} different {}",
+            at_half(true),
+            at_half(false)
+        );
+        for limit in LIMITS {
+            println!("[gfx-display-compare] LIMIT: {limit}");
+        }
         i32::from(self.differs())
     }
 }
@@ -362,49 +383,39 @@ fn draw_path(path: &DrawnPath) -> Drawing {
 
 // ---------------------------------------------------------------- putting the port into the capture's state
 
-/// One object on the way down to something that draws: what it holds in the capture and what was written of it.
+/// One object on the way down to something that draws: the placement the capture holds, which [`put`] writes into
+/// the port's object whatever the port held. So no value of a placement is evidence that the port loads it.
 #[derive(Clone, Copy)]
 struct Link {
     matrix: [f32; 6],
     cxform: [f32; 8],
     blend: u32,
-    wrote_linear: bool,
-    wrote_translation: bool,
-    wrote_cxform: bool,
-    wrote_blend: bool,
 }
 
-/// Where the linear part of the chain's matrix comes from.
-fn linear_source(chain: &[Link]) -> Source {
-    let used = |l: &&Link| [l.matrix[0], l.matrix[1], l.matrix[3], l.matrix[4]] != [1.0, 0.0, 0.0, 1.0];
-    let count = chain.iter().filter(used).count();
-    match chain.iter().filter(used).filter(|l| l.wrote_linear).count() {
-        0 => Source::Player,
-        _ if count == 1 => Source::Dump,
+/// Where a value of a chain comes from, given which links hold something other than identity or a default for it:
+/// none, one written value passed through, or several the port composes.
+fn written_source(chain: &[Link], holds: impl Fn(&Link) -> bool) -> Source {
+    match chain.iter().filter(|l| holds(l)).count() {
+        0 => Source::Identity,
+        1 => Source::Dump,
         _ => Source::Composed,
     }
 }
 
-/// Where the translation comes from: each link's own, and the linear parts above it that scale it.
-fn translation_source(chain: &[Link]) -> Source {
-    let written = chain.iter().enumerate().any(|(i, l)| {
-        let moves = [l.matrix[2], l.matrix[5]] != [0.0, 0.0];
-        l.wrote_translation || (moves && chain[..i].iter().any(|p| p.wrote_linear))
-    });
-    if written {
-        Source::Composed
-    } else {
-        Source::Player
-    }
+fn linear_source(chain: &[Link]) -> Source {
+    written_source(chain, |l| [l.matrix[0], l.matrix[1], l.matrix[3], l.matrix[4]] != [1.0, 0.0, 0.0, 1.0])
 }
 
-fn state_source(chain: &[Link], plain: impl Fn(&Link) -> bool, wrote: impl Fn(&Link) -> bool) -> Source {
-    if chain.iter().all(plain) {
-        Source::Identity
-    } else if chain.iter().any(wrote) {
+/// Each link's own translation, and the linear parts above it that scale it.
+fn translation_source(chain: &[Link]) -> Source {
+    let moves = |l: &Link| [l.matrix[2], l.matrix[5]] != [0.0, 0.0];
+    let scaled = chain.iter().enumerate().any(|(i, l)| {
+        moves(l) && chain[..i].iter().any(|p| [p.matrix[0], p.matrix[1], p.matrix[3], p.matrix[4]] != [1.0, 0.0, 0.0, 1.0])
+    });
+    if scaled {
         Source::Composed
     } else {
-        Source::Player
+        written_source(chain, moves)
     }
 }
 
@@ -483,26 +494,18 @@ fn put(mem: &Mem, movie: &mut Movie, def: &MovieDef, clip: ClipId, want: &Obj, a
         let cxform = cxform_of(obj.cxform);
         let blend = u8::try_from(obj.blend).map_err(|_| format!("object 0x{:08X}: blend mode {}", obj.va, obj.blend))?;
         let (held, set) = (matrix_bits(&child.matrix), matrix_bits(&matrix));
-        let link = Link {
-            matrix: obj.matrix,
-            cxform: obj.cxform,
-            blend: obj.blend,
-            wrote_linear: made || [0, 1, 3, 4].iter().any(|&i| held[i] != set[i]),
-            wrote_translation: made || [2, 5].iter().any(|&i| held[i] != set[i]),
-            wrote_cxform: cxform_bits(&child.cxform) != cxform_bits(&cxform),
-            wrote_blend: child.blend != blend,
-        };
+        let link = Link { matrix: obj.matrix, cxform: obj.cxform, blend: obj.blend };
         let mut changed = Vec::new();
         if held != set {
             changed.push(format!("matrix {:?} -> {:?}", floats_of(held), floats_of(set)));
         }
-        if link.wrote_cxform {
+        if cxform_bits(&child.cxform) != cxform_bits(&cxform) {
             changed.push("colour transform".to_string());
         }
         if child.visible != obj.visible {
             changed.push(format!("visible {} -> {}", child.visible, obj.visible));
         }
-        if link.wrote_blend {
+        if child.blend != blend {
             changed.push(format!("blend {} -> {blend}", child.blend));
         }
         if !changed.is_empty() {
@@ -741,8 +744,7 @@ struct PortGroup {
 enum PortEvent {
     MaskBegin,
     MaskEnd,
-    /// The draws the port repeats to take the mask back down.
-    MaskOff(Vec<Vec<Piece>>),
+    MaskOff,
     Group(PortGroup),
 }
 
@@ -759,7 +761,7 @@ fn port_kind(e: &PortEvent) -> String {
     match e {
         PortEvent::MaskBegin => "mask begin".into(),
         PortEvent::MaskEnd => "mask end".into(),
-        PortEvent::MaskOff(_) => "mask off".into(),
+        PortEvent::MaskOff => "mask off".into(),
         PortEvent::Group(g) => g.path.as_ref().map_or("a draw of no object".into(), |p| name_of(p, g.character)),
     }
 }
@@ -1106,7 +1108,7 @@ fn port_events(movie: &mut Movie, leaves: &[Leafed]) -> Result<Vec<PortEvent>, S
         match item {
             Item::MaskBegin => events.push(PortEvent::MaskBegin),
             Item::MaskEnd => events.push(PortEvent::MaskEnd),
-            Item::MaskPop(popped) => events.push(PortEvent::MaskOff(popped.iter().map(pieces).collect::<Result<_, _>>()?)),
+            Item::MaskPop(_) => events.push(PortEvent::MaskOff),
             Item::Draw(d) => {
                 let leafed = owner[next].map(|n| &leaves[n]);
                 next += 1;
@@ -1266,6 +1268,7 @@ struct Side {
     cells: usize,
     only: usize,
     beyond: usize,
+    beyond_half: usize,
     from_other: f32,
     from_outline: f32,
 }
@@ -1302,10 +1305,12 @@ fn cover(exe: &[Tri], port: &[Tri], tolerance: f32) -> Result<Cover, String> {
         let other = grids[theirs].distances(true, &only);
         let outline = grids[mine].distances(false, &only);
         let far = |d: &[f32]| d.iter().fold(0.0f32, |m, &d| m.max(d)) * cell;
+        let beyond = |allowed: f32| other.iter().zip(&outline).filter(|(&a, &b)| a * cell > allowed || b * cell > allowed).count();
         Side {
             cells: grids[mine].bits.iter().map(|w| w.count_ones() as usize).sum(),
             only: only.len(),
-            beyond: other.iter().zip(&outline).filter(|(&a, &b)| a * cell > tolerance || b * cell > tolerance).count(),
+            beyond: beyond(tolerance),
+            beyond_half: beyond(tolerance / 2.0),
             from_other: far(&other),
             from_outline: far(&outline),
         }
@@ -1439,15 +1444,18 @@ fn compare_pieces(report: &mut Report, covers: &mut Covers, index: usize, exe: &
                         s.only, s.cells, s.beyond, s.from_other, s.from_outline
                     )
                 };
+                let half: usize = c.sides.iter().map(|s| s.beyond_half).sum();
                 report.check_cover(
                     source,
-                    c.sides.iter().map(|s| s.beyond).sum(),
+                    (c.sides.iter().map(|s| s.beyond).sum(), half),
                     label,
                     format!(
-                        "{:08x}: cell {:.2} twips, allowed {:.2} (set+0x08 x 0.25); exe {}; port {}",
+                        "{:08x}: cell {:.2} twips, allowed {:.2} (set+0x08 x 0.25, the exe's test on a curve's control point; \
+                         the curve is at most half as far, so flattening justifies {:.2}: {half} cells beyond that); exe {}; port {}",
                         e.argb,
                         c.cell,
                         exe.tolerance,
+                        exe.tolerance / 2.0,
                         side(&c.sides[0]),
                         side(&c.sides[1])
                     ),
@@ -1477,8 +1485,9 @@ fn compare_port(report: &mut Report, covers: &mut Covers, exe: &Exe, port: &[Por
     let exe_order: Vec<String> = exe.events.iter().map(kind).collect();
     let port_order: Vec<String> = port.iter().map(port_kind).collect();
     let files = |v: &[String]| v.iter().filter(|n| !drawing(n)).cloned().collect::<Vec<_>>();
+    // Depths and clip depths are the file's, but which objects are visible was written.
     report.check(
-        Source::Player,
+        Source::Composed,
         files(&exe_order) == files(&port_order),
         "order of masks and the file's drawn objects".into(),
         format!("exe {:?} port {:?}", files(&exe_order), files(&port_order)),
@@ -1489,30 +1498,6 @@ fn compare_port(report: &mut Report, covers: &mut Covers, exe: &Exe, port: &[Por
         "order with the drawing the tool made in it".into(),
         format!("exe {} steps, port {}", exe_order.len(), port_order.len()),
     );
-
-    // The exe turns a mask off without drawing; the port repeats the mask's draws.
-    let mut inside = Vec::new();
-    let mut masking = false;
-    for event in port {
-        match event {
-            PortEvent::MaskBegin => (masking, inside) = (true, Vec::new()),
-            PortEvent::MaskEnd => masking = false,
-            PortEvent::Group(g) if masking => inside.push(&g.pieces),
-            PortEvent::Group(_) => {}
-            PortEvent::MaskOff(popped) => {
-                let same = popped.len() == inside.len()
-                    && popped.iter().zip(&inside).all(|(a, b)| {
-                        a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| a.argb == b.argb && a.tris == b.tris)
-                    });
-                report.check(
-                    Source::Player,
-                    same,
-                    "the draws the port repeats to take the mask down are the mask's".into(),
-                    format!("{} draws in the mask, {} repeated", inside.len(), popped.len()),
-                );
-            }
-        }
-    }
 
     for (index, event) in exe.events.iter().enumerate() {
         let Event::Group(group) = event else { continue };
@@ -1526,15 +1511,14 @@ fn compare_port(report: &mut Report, covers: &mut Covers, exe: &Exe, port: &[Por
             continue;
         };
         compare_matrices(report, group, theirs, chain, exe.screen);
-        let plain_cxform = |l: &Link| l.cxform == [1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0];
         report.check(
-            state_source(chain, plain_cxform, |l| l.wrote_cxform),
+            written_source(chain, |l| l.cxform != [1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0]),
             group.cxform == theirs.cxform,
             format!("{}: colour transform", group.name()),
             format!("eight words, add in 0..255; exe {:?} port {:?}", floats_of(group.cxform), floats_of(theirs.cxform)),
         );
         report.check(
-            state_source(chain, |l| l.blend == 0, |l| l.wrote_blend),
+            written_source(chain, |l| l.blend != 0),
             group.blend == theirs.blend,
             format!("{}: blend mode in force", group.name()),
             format!("exe {} port {}", group.blend, theirs.blend),
@@ -1677,6 +1661,7 @@ fn compare(vec: &Path, dmp: &Path, movie: &Path, root: u32, self_test: bool) -> 
     }
     // From here the recording and the reference are the same calls, argument for argument.
 
+    report.skipped.push("the draws the port repeats to take a mask down: the exe draws nothing there".into());
     report.skipped.push(format!("background alpha: the exe passes {:02x}, set by its host; the file has none", background >> 24));
     let view = |at: usize| i32::from_le_bytes([viewport[at], viewport[at + 1], viewport[at + 2], viewport[at + 3]]);
     report.skipped.push(format!(
@@ -1775,7 +1760,7 @@ fn size_of(t: &Tri) -> f32 {
 type Damage = fn(&mut Vec<PortEvent>) -> Result<(), String>;
 
 /// Damage to the port's list of the MINIMAP frame: shape 4 is the roads, shape 1 the mask.
-const DAMAGES: [(&str, Damage); 18] = [
+const DAMAGES: [(&str, Damage); 17] = [
     ("drop a draw", |p| {
         let at = p.iter().rposition(|e| matches!(e, PortEvent::Group(_))).ok_or("no draw")?;
         p.remove(at);
@@ -1837,14 +1822,6 @@ const DAMAGES: [(&str, Damage); 18] = [
     }),
     ("empty the drawing's outline", |p| {
         group_mut(p, None)?.pieces[1].tris.clear();
-        Ok(())
-    }),
-    ("empty the mask's repeated draws", |p| {
-        for e in p.iter_mut() {
-            if let PortEvent::MaskOff(popped) = e {
-                popped.iter_mut().flatten().for_each(|x| x.tris.clear());
-            }
-        }
         Ok(())
     }),
     ("one bit in the mask's matrix a", |p| {
