@@ -7968,21 +7968,23 @@ mod tests {
         assert_eq!(regions.borrow().live().light_intensity, 2.5);
 
         // Bloom + graphics + fade land on the state.
-        sh.exec("Graphics.Bloom.SetThreshold(0.8); Graphics.SetGamma(1.2); Fade.CameraFade(0,0,0,1)", "@fx").unwrap();
+        sh.exec("Graphics.Bloom.SetThreshold(0.8); Graphics.SetGamma(0, 0.8, 1.2); Fade.CameraFade(0,0,0,1)", "@fx").unwrap();
         assert_eq!(host.borrow().render.bloom.threshold, 0.8);
-        assert_eq!(host.borrow().render.graphics.gamma, 1.2);
+        // `0x005B03B0` reads three numbers and stores nothing: the resting 1.0 stays.
+        assert_eq!(host.borrow().render.graphics.gamma, 1.0);
         assert_eq!(host.borrow().render.fade.camera_fade, [0.0, 0.0, 0.0, 1.0]);
         // Graphics shadow distance Set↔Get round-trips.
         let sd: f32 = sh.eval("Graphics.SetShadowBaseDistance(250); return Graphics.GetShadowBaseDistance()").unwrap();
         assert_eq!(sd, 250.0);
 
-        // CameraFx cinematic controller: pose Set↔Get + follow/shake land on the host.
-        let yaw: f32 = sh.eval("Camera.SetYaw(1.25); return Camera.GetYaw()").unwrap();
-        assert_eq!(yaw, 1.25);
+        // CameraFx cinematic controller: each call names its camera first; yaw arrives in degrees, held in radians
+        // (`0x005AEF78`: times the word at `0x00DF5B54`, pi/180).
+        sh.exec("Camera.SetYaw(__guid(1), 180)", "@yaw").unwrap();
+        assert_eq!(host.borrow().camera_fx.yaw, std::f32::consts::PI);
         host.borrow().guids().borrow_mut().set_scene(0x77, mercs2_core::SceneRow { pos: [4.0, 5.0, 6.0], quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 });
         // `Camera.Shake(uCamera, sShake, uTarget, nAmp, nTime)` — the single-float form never existed.
         sh.exec(
-            "Camera.SetPosition(1,2,3); Camera.Follow(__guid(0x77)); Camera.Shake(__guid(0), \"ShakeCameraMedium\", __guid(0x77), 0.5, 0)",
+            "Camera.SetPosition(__guid(1),1,2,3); Camera.Follow(__guid(1), __guid(0x77)); Camera.Shake(__guid(0), \"ShakeCameraMedium\", __guid(0x77), 0.5, 0)",
             "@cam",
         )
         .unwrap();
