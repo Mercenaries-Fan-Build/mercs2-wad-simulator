@@ -1,0 +1,94 @@
+# FUN_005C7C70 (pc-v10, 0x5C7C70..0x5C7DF3): `Net.SendEvent_TeleportPlayer(player, x, y, z, yaw)`. With [0xDFBD74]
+# zero it pushes true and reads nothing. Else: no argument or a failed guid read (0x59FF50) pushes nil; four numbers
+# (0x59F780), a failed one pushes nil. It finds the player's object (0x423DC0, esi = 0xDF9B90; [returned word]) and,
+# when [0x117618C] is non-zero, calls 0x6F66B0([0x117618C], object +0x2C, x, y, z, yaw, 0). Pushes true.
+# 0x423DC0 and 0x6F66B0 belong to other areas; stubbed. 005c7c70_noargs.yaml has no argument.
+function: 0x005c7c70
+name: fn_005c7c70
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - name: find_object
+    convention: cdecl
+    args:
+      - {name: guid, reg: eax}
+      - {name: table, reg: esi}
+    returns: 0x00DF9B90
+    at: 0x00423dc0
+  - name: world_teleport
+    convention: stdcall
+    args:
+      - {name: engine}
+      - {name: owner}
+      - {name: x}
+      - {name: y}
+      - {name: z}
+      - {name: yaw}
+      - {name: zero}
+    returns: 0
+    at: 0x006f66b0
+args:
+  - name: gate
+    kind: global
+    address: 0x00dfbd74
+    size: 1
+    fields:
+      - {name: b74, offset: 0, kind: u8, min: 0, max: 255}
+  - name: slot
+    kind: global
+    address: 0x00df9b90
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: ptr, to: obj}
+  - name: eng
+    kind: global
+    address: 0x0117618c
+    size: 4
+    fields:
+      - {name: v, offset: 0, kind: int, default: 0x01234560, edges: none}
+  - name: obj
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: owner, offset: 0x2c, kind: int, default: 0x0DD0B0B}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x48}
+      # base = top: the call has no argument
+      - {name: base, offset: 12, kind: ptr, to: stk, at: 0x48}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v1, offset: 0, kind: int, default: 0x00120034, edges: none}
+      - {name: t1, offset: 4, kind: int, default: 2, edges: none}
+      - {name: x, offset: 8, kind: f32, default: 1.5}
+      - {name: t2, offset: 12, kind: int, default: 3, edges: none}
+      - {name: y, offset: 16, kind: f32, default: -20.25}
+      - {name: t3, offset: 20, kind: int, default: 3, edges: none}
+      - {name: z, offset: 24, kind: f32, default: 300.0}
+      - {name: t4, offset: 28, kind: int, default: 3, edges: none}
+      - {name: yaw, offset: 32, kind: f32, default: 90.0}
+      - {name: t5, offset: 36, kind: int, default: 3, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {gate: {b74: 0}}
+  - {gate: {b74: 1}}
+  - {gate: {b74: 255}, stk: {x: -3800.0, y: 0.0, z: 1e30, yaw: -0.0}}
+  - {gate: {b74: 1}, stk: {t1: 0}}
+  - {gate: {b74: 1}, stk: {t1: 3}}
+  - {gate: {b74: 1}, stk: {t2: 0}}
+  - {gate: {b74: 1}, stk: {t3: 0}}
+  - {gate: {b74: 1}, stk: {t4: 1}}
+  - {gate: {b74: 1}, stk: {t5: 0}}
+  - {gate: {b74: 1}, eng: {v: 0}}
