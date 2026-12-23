@@ -1,0 +1,56 @@
+name: the bank manager's update where the ambience player decides the answer (FUN_00601DD0, exe side only)
+function: 0x00601dd0
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+max_steps: 400000
+# Reads as 00601dd0.yaml. These are the rows where the temporary branch reads the ambience player's playing byte (+0x30)
+#   and the port, which has no such object, differs. In the memory dumps the byte is 1 with the mode off and 0 in the mode.
+# Row 0: the mode just entered with the ambience playing. BL = 1 for the whole update: the temporary passes are skipped
+#   (0x601EF0), no temp slot is made, and the drain fires the temporary load's callback, whose bank has no slot.
+# Row 1: no temporary entry left and the ambience not playing: 0x6060E0 (stubbed) has not set +0x30, so the mode stays.
+stubs:
+  - {name: stream_load, at: 0x00873F20, convention: stdcall, args: [{name: msg}, {name: kind}], returns: 0}
+  - {name: stream_find, at: 0x00874150, convention: stdcall, args: [{name: msg}], returns: 0}
+  - {name: stream_free, at: 0x00872F80, convention: stdcall, args: [{name: msg}, {name: kind}], returns: 0}
+  - {name: amb_stop, at: 0x00606130, convention: stdcall, args: [{name: player}], returns: 0}
+  - {name: amb_start, at: 0x006060E0, convention: stdcall, args: [{name: player}], returns: 0}
+  - {name: lua_call, at: 0x005A06B0, convention: stdcall, args: [{name: a}, {name: b}, {name: c}, {name: d}], returns: 0}
+args:
+  - name: mgr
+    kind: inout
+    size: 0x10E0
+    fields:
+      - {name: s0h, offset: 0x008, kind: int, default: 0, edges: none}
+      - {name: s0t, offset: 0x00C, kind: int, default: "0x9F8BCA10", edges: none}
+      - {name: s0st, offset: 0x014, kind: int, default: 0, edges: none}
+      - {name: s0f, offset: 0x018, kind: u8, default: 1, edges: none}
+      - {name: s0o, offset: 0x020, kind: int, default: 4, edges: none}
+      - {name: mode, offset: 0x724, kind: u8, default: 1, edges: none}
+      - {name: t0h, offset: 0x824, kind: int, default: 0, edges: none}
+      - {name: t0t, offset: 0x828, kind: int, default: "0x9F8BCA10", edges: none}
+      - {name: t0o, offset: 0x82C, kind: int, default: 3, edges: none}
+      - {name: tcount, offset: 0x8B4, kind: u8, default: 0, edges: none}
+      - {name: c0h, offset: 0x8B8, kind: int, default: 0, edges: none}
+      - {name: c0t, offset: 0x8BC, kind: int, default: "0x9F8BCA10", edges: none}
+      - {name: c0a, offset: 0x8C0, kind: int, default: 11, edges: none}
+      - {name: queued, offset: 0x10B8, kind: u8, default: 0, edges: none}
+  - {name: dt, kind: f32, default: 0.125, edges: none}
+  - name: player
+    kind: heap
+    size: 0xB0
+    fields:
+      - {name: playing, offset: 0x30, kind: u8, default: 0, edges: none}
+  - {name: fac, kind: heap, size: 0x200}
+  - {name: lua, kind: heap, size: 0x40, fields: [{name: state, offset: 0x18, kind: ptr, to: lstate}]}
+  - {name: lstate, kind: heap, size: 0x40, fields: [{name: top, offset: 8, kind: ptr, to: lstack}, {name: limit, offset: 0xC, kind: ptr, to: lstack, at: 0x400}]}
+  - {name: lstack, kind: heap, size: 0x408}
+  - {name: g_player, kind: global, address: 0x01175FA8, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: player}]}
+  - {name: g_fac, kind: global, address: 0x01175FAC, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: fac}]}
+  - {name: g_lua, kind: global, address: 0x01175F30, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: lua}]}
+capture: ["out:mgr"]
+cases:
+  - {mgr: {s0h: 101, s0st: 3, s0o: 0, t0h: 103, tcount: 1, c0h: 103, queued: 1}, player: {playing: 1}}
+  - {mgr: {}, player: {playing: 0}}
