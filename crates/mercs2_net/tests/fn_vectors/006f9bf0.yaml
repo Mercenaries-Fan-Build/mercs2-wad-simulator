@@ -1,0 +1,32 @@
+name: begin layer event group, 0x6F9BF0 (begin_layer_event_group)
+function: 0x006f9bf0
+convention: cdecl
+fpu_cw: 0x027F
+# Reads [0xDFBD77] client, [0xDFBD78] server, [[0x1175C7C]+4] state hash, [0x1176164] the table. Stubbed: 0x4BDD10.
+# Uninitialised stack words it copies, seeded here (entry esp 0x0F0F0000; frame at esp 0x0F0EFFE0 after `push esi`):
+#   [esp+8] = 0x0F0EFFE8 the key, [esp+0xC] = 0x0F0EFFEC the event's second word, [esp+0xE] = 0x0F0EFFEE the flags.
+# Writes 0x117618B, 0x1176190 and slot 900 (table + 0x5480) of the table at 0x14F9F48.
+stubs:
+  - {name: post, convention: cdecl, args: [{name: event, reg: esi, bytes: 16}], returns: 0, at: 0x004BDD10}
+args:
+  - {name: client, kind: global, address: 0x00DFBD77, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0, edges: none}]}
+  - {name: server, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1, edges: none}]}
+  - {name: cur, kind: global, address: 0x01175C7C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: state}]}
+  - {name: state, kind: heap, size: 8, fields: [{name: hash, offset: 4, kind: int, default: 0x11111111, edges: none}]}
+  - {name: tbl, kind: global, address: 0x01176164, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x014F9F48, edges: none}]}
+  - {name: key, kind: global, address: 0x0F0EFFE8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0, edges: none}]}
+  - {name: event, kind: global, address: 0x0F0EFFEC, size: 2, fields: [{name: v, offset: 0, kind: u16, default: 0, edges: none}]}
+  - {name: flags, kind: global, address: 0x0F0EFFEE, size: 2, fields: [{name: v, offset: 0, kind: u16, default: 0, edges: none}]}
+  - {name: group, kind: global, address: 0x0117618B, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 7, edges: none}]}
+  - {name: group_client, kind: global, address: 0x01176190, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 7, edges: none}]}
+  - {name: slot, kind: global, address: 0x014FF3C8, size: 0x18, fill: 0x21}
+capture: ["mem:0x0117618B:1", "mem:0x01176190:1", "mem:0x014FF3C8:0x18", calls]
+cases:
+  - {}
+  - {key: {v: 0x12345678}, flags: {v: 0xFFFF}, event: {v: 0xBEEF}}
+  - {key: {v: -1}, flags: {v: 0x0004}}
+  - {key: {v: 0x80000000}, flags: {v: 0xA5A4}}
+  - {server: {v: 0}}
+  - {client: {v: 1}, event: {v: 0xCAFE}, flags: {v: 0x1234}}
+  - {client: {v: 1}, server: {v: 1}, state: {hash: 0x96FB0F27}}
+  - {client: {v: 1}, state: {hash: 0x96FB0F26}}
