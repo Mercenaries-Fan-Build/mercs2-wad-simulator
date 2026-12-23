@@ -4,7 +4,7 @@
 # image_layout: pe
 # function: 0x006cb1b0
 # name: network manager connection ended, 0x6CB1B0 (Session::connection_ended)
-# spec_sha256: b1c673611258b0fffac9bd56e85d19fd412aa591081d2ee8ad201bedce6bcfef
+# spec_sha256: 6ce763506733b51fa8fe9bc5dd9da7e828680848f11bd6c081f3498ecea56ce8
 # convention: thiscall
 # pops: 4
 # fpu_cw: 0x027f
