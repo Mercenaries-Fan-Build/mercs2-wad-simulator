@@ -1,0 +1,23 @@
+# 0x00842E70: NodePool::new. cdecl (stack: node count, data size). Sets [0x0117641C] = count, [0x01176420] = size, allocates
+# count*0x24+4 bytes through 0x0084AC20 (the count word, then the nodes), runs 0x00842CC0 on every node through the vector
+# constructor iterator 0x00401860 ([0x01176414] = the nodes), allocates the 0x1C-byte free queue ([0x01176418]) and the
+# count*size block ([0x0117642C]), points each node's +0x1C into the block and appends it to the free queue (0x00840840).
+# The allocator is the harness's bump allocator (size in stack:0, the caller pops: `add esp,8`): with count 3 and size 8 the
+# three blocks are at 0x0C000000 (0x70), 0x0C000070 (0x1C) and 0x0C000090 (24). Its blocks start zeroed.
+# Branches: count 0 (no loop) and count > 0; the index -1 test inside the loop is not reachable (the index starts at 0).
+function: 0x00842E70
+name: fn_00842e70
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+allocator: {kind: bump, entries: [{at: 0x0084AC20, op: alloc, size: "stack:0"}]}
+args:
+  - {name: count, kind: int, min: 0, max: 4, edges: none, default: 3}
+  - {name: size, kind: int, min: 0, max: 8, edges: none, default: 8}
+capture: ["mem:0x01176414:0x1C", "mem:0x0C000000:0xD0"]
+cases:
+  - {count: 3, size: 8}
+  - {count: 1, size: 8}
+  - {count: 2, size: 0}
+  - {count: 4, size: 4}
+  - {count: 0, size: 8}
