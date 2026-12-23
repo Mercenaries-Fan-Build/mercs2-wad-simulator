@@ -563,6 +563,7 @@ fn fn_004e0ca0_play_wakeup_effect() {
                             // 0x7FC00000, the port 0x7FE00000. The vectors hold the emulator's choice on these rows
                             // (`sse-two-nans` marks), so their NaN position words are not compared.
                             if i < 3 && f32::from_bits(*b).is_nan() && marked(&[0x004E_0DDC, 0x004E_0DEE, 0x004E_0E14]) {
+                                assert!(f32::from_bits(*a).is_nan(), "{name} case {}: hit word {i}: exe {b:#x} port {a:#x}", c.index);
                                 open_sums += 1;
                                 continue;
                             }
@@ -576,7 +577,7 @@ fn fn_004e0ca0_play_wakeup_effect() {
                             // A row marked at the transform's multiplies holds the emulator's NaN, not the processor's:
                             // the listing keeps the local y (see `fnv_r3_spawner.rs`).
                             let y = word(block, 4);
-                            if !same_f32_bits(*b, *a) && i < 3 && f32::from_bits(y).is_nan() && marked(&[0x6CC9_F638, 0x6CC9_F645, 0x6CC9_F658]) {
+                            if i < 3 && f32::from_bits(y).is_nan() && marked(&[0x6CC9_F638, 0x6CC9_F645, 0x6CC9_F658]) {
                                 assert_eq!(*a, y | 0x0040_0000, "{name} case {}: spawn word {i}: exe {b:#x}", c.index);
                                 continue;
                             }
