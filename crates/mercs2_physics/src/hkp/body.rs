@@ -31,9 +31,10 @@
 //! - The two-pass flag (`req+0x30`) is CreatePhysics' `[ebp+0x20]`, which the owner's build slot passes
 //!   ([`BuildArgs::two_pass`]); the link's second shape it gives ([`BuiltBody::link_shape`]) has no ported
 //!   reader.
-//! - The update path (an owner that already has bodies: `FUN_0041A7D0` re-filtering, `FUN_004325C0`) and the
-//!   post-build pass `FUN_0041A570` (SecuROM-moved, not read) are not ported: [`build_bodies`] builds an
-//!   owner's first bodies.
+//! - The update path (an owner that already has bodies: `FUN_0041A7D0` re-filtering, `FUN_004325C0`) is not
+//!   ported: [`build_bodies`] builds an owner's first bodies.
+//! - The post-build pass `FUN_0041A570` (the joint loop `0x68F940`, run when [`merges`] is false) is
+//!   [`super::gate::PoweredGates::make_prop_joints`]: it needs the bodies in the world, so the caller runs it.
 
 use mercs2_formats::havok::RawPackfile;
 use mercs2_formats::phy2_wrapper::{mopp_object, parse_phy2_records, phy2_packfile, wp_array, MassRecord, Node, Phy2Records};
@@ -582,6 +583,19 @@ pub struct BuiltBody {
     /// (`0x41AA8D`, its answer unused); `None` otherwise. **No reader of
     /// `link + 0x3C` is ported**: nothing in the port uses it.
     pub link_shape: Option<BodyShape>,
+}
+
+/// One body of a built instance: the node it was built for (the link's `+0x4C`) and its handle in the world.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InstanceBody {
+    pub node: usize,
+    pub body: usize,
+}
+
+/// `FUN_00409DE0` (EDX = the instance's links, EDI = the node): the handle of the first body built for `node`,
+/// `None` when the instance has none.
+pub fn instance_body(links: &[InstanceBody], node: usize) -> Option<usize> {
+    links.iter().find(|l| l.node == node).map(|l| l.body)
 }
 
 /// A constructed body as the Havok world takes it (`HavokWorld::create_entity`): the entity, and its
@@ -1215,8 +1229,8 @@ fn system_groups(model: &ModelPhysics, groups: SystemGroups) -> [u16; GROUP_SLOT
 }
 
 /// `FUN_0041B040`: the owner merges, every enabled root's mass is not 0 (`ucomiss`, so NaN passes), and at
-/// least two roots are enabled.
-fn merges(model: &ModelPhysics, args: &BuildArgs) -> Result<bool, String> {
+/// least two roots are enabled. A merged build makes no joints (`0x41B1B1`).
+pub fn merges(model: &ModelPhysics, args: &BuildArgs) -> Result<bool, String> {
     if !args.owner_merges {
         return Ok(false);
     }
