@@ -1,0 +1,24 @@
+# 0x745790 (ecx = the sampler, stack = x, ret 4): eax = 1 when x * [+0x34] + [+0x30] >= [[+0x28]+0x1C]+0xC (SSE; unordered
+# answers 0).
+function: 0x00745790
+name: fn_00745790_sampler_ends_within
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: node, kind: this, size: 0x44, fields: [
+      {name: asset, offset: 0x28, kind: ptr, to: asset},
+      {name: time, offset: 0x30, kind: f32, default: 0.5, min: -5, max: 5},
+      {name: rate, offset: 0x34, kind: f32, default: 1, min: -5, max: 5}]}
+  - {name: x, kind: f32, min: -5, max: 5}
+  - {name: asset, kind: heap, size: 0x20, fields: [{name: anim, offset: 0x1C, kind: ptr, to: anim}]}
+  - {name: anim, kind: heap, size: 0x10, fields: [{name: d, offset: 0x0C, kind: f32, default: 2, min: -5, max: 10}]}
+capture: [eax]
+cases:
+  - {x: 1.5}
+  - {x: 1.4999999}
+  - {x: 1.5000001}
+  - {x: 0}
+  - {x: "nan"}
+  - {anim: {d: "nan"}}
+  - {x: "inf", node: {rate: 0}}
+generate: {seed: 74579, count: 60}
