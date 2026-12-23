@@ -1179,6 +1179,47 @@ mod movie_failures {
         assert_eq!(scene.frame(good), 1, "after the frame ran");
         assert_eq!(scene.commands(), [sound(good, "after")]);
     }
+
+    /// The stage the game makes its loading screen from.
+    fn loading_stage() -> FlashStage {
+        let vz = mercs2_formats::game_paths::local_config_vz_wad(&std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))).unwrap_or_else(|e| panic!("{e}"));
+        let wads = crate::shell::loading_wads(vz.to_str().expect("a UTF-8 path")).expect("the loading screen's WADs");
+        FlashStage::open(&wads, "english").expect("the stage")
+    }
+
+    /// Only the movie's `close` takes the loading screen down, so the shipped one must reach it with no script
+    /// failing, whether the load is long or over at once.
+    #[test]
+    fn the_shipped_loading_movie_closes_with_no_script_failing() {
+        for loading_frames in [0, 600] {
+            let mut stage = loading_stage();
+            let mut loading = stage.loading_screen().expect("the loading screen");
+            for _ in 0..loading_frames {
+                loading.advance(STEP).expect("a frame of the load");
+            }
+            assert!(!loading.closed(), "it stays up until the global exit");
+            loading.global_exit().expect("the fade out");
+            let closed = (0..600).any(|_| {
+                loading.advance(STEP).expect("a frame of the fade");
+                loading.closed()
+            });
+            assert!(closed, "it never said close after {loading_frames} frames of load");
+            assert_eq!(stage.movie_errors(), []);
+        }
+    }
+
+    #[test]
+    fn a_failing_loading_movie_still_takes_down_the_screen_it_closed() {
+        let mut stage = loading_stage();
+        let code = [fscommand("close", ""), RUNAWAY.to_vec()].concat();
+        let mut def = MovieDef { stage: [0, 25600, 0, 14400], frame_rate: 30.0, ..MovieDef::default() };
+        def.timeline = Timeline { declared_frames: 2, frames: vec![vec![], vec![Control::Action(code)]], ..Timeline::default() };
+        stage.defs.insert(LoadingScreen::MOVIE.to_string(), Rc::new(def));
+        let mut loading = stage.loading_screen().expect("the loading screen");
+        loading.advance(STEP).expect("a script's failure is not the screen's");
+        assert!(loading.closed());
+        assert_eq!(stage.movie_errors(), [(LoadingScreen::MOVIE.to_string(), BUDGET.to_string())]);
+    }
 }
 
 #[cfg(test)]
