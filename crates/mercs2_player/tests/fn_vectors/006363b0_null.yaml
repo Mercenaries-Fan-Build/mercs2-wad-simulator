@@ -1,0 +1,25 @@
+# FUN_006363B0 with no buffer table (`[manager+8]` 0, `0x006363CC JZ 0x0063659E`): it returns at once, writing nothing and
+# calling nothing. The other branches are in 006363b0.yaml.
+function: 0x006363b0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: default_name, convention: stdcall, args: [{name: p}], returns: 0, at: 0x006357a0}
+  - {name: apply, convention: cdecl, args: [], returns: 0, at: 0x006366c0}
+args:
+  - name: mgr
+    kind: inout
+    size: 0xA890
+    fields:
+      - {name: table, offset: 8, kind: int, default: 0, min: 0, max: 0, edges: none}
+      - {name: newest, offset: 0xA866, kind: u8}
+      - {name: sname, offset: 0x21E, kind: u16}
+      - {name: held, offset: 0xA880, kind: int}
+      - {name: present0, offset: 0x3820, kind: u8}
+capture: ["out:mgr", calls]
+cases:
+  - {mgr: {newest: 1, sname: 0, held: 5, present0: 1}}
+  - {mgr: {newest: 0, sname: 65, held: -1, present0: 0}}
+generate: {seed: 3, count: 1, edges: false}
