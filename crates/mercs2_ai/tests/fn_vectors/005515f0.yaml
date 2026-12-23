@@ -1,0 +1,26 @@
+# 0x5515F0: is the point steered for within `distance` of the road's end (road driver).
+# ecx = record; stack: f32 distance; `ret 4`; al answers (the rest of eax is not set).
+# Reads: +0x20 (one over the road's length), +0x10 (direction, signed), +0x7C (target t); [0xBB3E44] = 0.9,
+# [0xB9776C] = 0.75, [0xB9B664] = 1.0. Both branches of the clamp (share above 0.9: cases 3, 4) and of the direction
+# (negative: cases 2, 4; else 1, 3), NaN inputs in the edges.
+function: 0x005515f0
+name: near_end
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - name: rec
+    kind: this
+    size: 0x80
+    fields:
+      - {name: direction, offset: 0x10, kind: int, min: -2, max: 2, default: 1}
+      - {name: inv, offset: 0x20, kind: f32, min: 0, max: 0.2, default: 0.01}
+      - {name: target, offset: 0x7C, kind: f32, min: -0.5, max: 1.5, default: 0.5}
+  - {name: distance, kind: f32, min: 0, max: 40, default: 10}
+capture: [eax]
+cases:
+  - {distance: 10, rec: {direction: 1, inv: 0.01, target: 0.95}}
+  - {distance: 10, rec: {direction: -1, inv: 0.01, target: 0.05}}
+  - {distance: 100, rec: {direction: 1, inv: 0.01, target: 0.3}}
+  - {distance: 100, rec: {direction: -1, inv: 0.01, target: 0.7}}
+  - {distance: 90, rec: {direction: 0, inv: 0.01, target: 0.11}}
+generate: {seed: 7, count: 300, edges: true}
