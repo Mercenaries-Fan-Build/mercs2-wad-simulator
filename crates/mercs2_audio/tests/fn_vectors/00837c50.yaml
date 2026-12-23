@@ -1,0 +1,39 @@
+name: PalSoundInstance StealWave 0x837C50 (VoicePool::steal_wave)
+function: 0x00837c50
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Registers: eax = the instance. A plain `ret`; esi and edi are saved.
+# Reads: +0x30 the wave (0: nothing but the release helper), +0x88 the state, +0x34 the cue (byte +0x0C: the cue has its own
+#   record at +0x2C, else the default record at 0x0198DB28, whose first byte is 0 in the image; byte +0x2C the loop count),
+#   +0x2C the source (0 here: no detach through 0x8387B0), +0x18 (0: not in the list, so 0x837D50 does not unlink).
+# Calls: wave vtable +0x24 with 1 (stop), 0x837D50 (wave vtable +0x180, then +0x30 = 0). [0x1176404] is 0 in the image
+#   (no profiler).
+# Writes: +0x88 = 0 (state 0 or 1 and loop byte 0xFF), 3 (state 0 or 1 otherwise), 2 (any other state); +0x30 = 0.
+# Branches: state 0 and 1, looping and not (cases 0..3); state 2, 3, 7 (cases 4..6); the default record (case 7); no wave is
+#   00837c50_nowave.
+args:
+  - name: inst
+    kind: inout
+    reg: eax
+    size: 0x90
+    fields:
+      - {name: wave, offset: 0x30, kind: ptr, to: wv}
+      - {name: cue, offset: 0x34, kind: ptr, to: cu}
+      - {name: state, offset: 0x88, kind: int, default: 1, min: 0, max: 3}
+  - {name: wv, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vtab}]}
+  - {name: vtab, kind: heap, size: 0x184, fields: [{name: s24, offset: 0x24, kind: stub, to: stop}, {name: s180, offset: 0x180, kind: stub, to: release}]}
+  - {name: cu, kind: heap, size: 0x30, fields: [{name: own, offset: 0x0C, kind: u8, default: 1}, {name: loops, offset: 0x2C, kind: u8, default: 0}]}
+stubs:
+  - {name: stop, convention: thiscall, args: [{name: wave}, {name: how}], returns: 0}
+  - {name: release, convention: thiscall, args: [{name: wave}], returns: 0}
+capture: [calls, "out:inst"]
+cases:
+  - {inst: {state: 0}, cu: {loops: 0}}
+  - {inst: {state: 0}, cu: {loops: 255}}
+  - {inst: {state: 1}, cu: {loops: 3}}
+  - {inst: {state: 1}, cu: {loops: 255}}
+  - {inst: {state: 2}, cu: {loops: 255}}
+  - {inst: {state: 3}, cu: {loops: 0}}
+  - {inst: {state: 7}, cu: {loops: 255}}
+  - {inst: {state: 1}, cu: {own: 0, loops: 255}}
