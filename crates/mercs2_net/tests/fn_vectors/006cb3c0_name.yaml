@@ -17,8 +17,8 @@ args:
   - {name: trn, kind: heap, size: 0x20}
   - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: trn}]}
   - {name: g_m, kind: global, address: 0x014CF380, size: 8, fill: 0}
-  - {name: g_host, kind: global, address: 0x017C0BCC, size: 0x20, fill: 0, fields: [{name: h, offset: 0, kind: u8, default: 0x68}]}
-  - {name: g_level, kind: global, address: 0x01175AB8, size: 0x10, fill: 0, fields: [{name: v, offset: 0, kind: u8, default: 0x76}, {name: z, offset: 1, kind: u8, default: 0x7A}]}
+  - {name: g_host, kind: global, address: 0x017C0BCC, size: 0x20, fill: 0}
+  - {name: g_level, kind: global, address: 0x01175AB8, size: 0x10, fill: 0}
   - {name: ui, kind: heap, size: 0x80, fill: 0x11}
   - {name: g_ui, kind: global, address: 0x01175FB0, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: ui}]}
   - {name: obj, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtb}]}
@@ -31,5 +31,8 @@ args:
   - {name: g_box, kind: global, address: 0x0117634C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: box}]}
   - {name: g_log, kind: global, address: 0x00DFBD8A, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0}]}
 capture: [calls]
+# the level "vz" with the host name "h"; an empty level; names with no NUL within what strncpy copies (0x1F and 0xF bytes)
 cases:
-  - {}
+  - {g_host: "6800000000000000000000000000000000000000000000000000000000000000", g_level: "767A0000000000000000000000000000"}
+  - {g_host: "6800000000000000000000000000000000000000000000000000000000000000", g_level: "00000000000000000000000000000000"}
+  - {g_host: "4142434445464748494A4B4C4D4E4F505152535455565758595A303132333435", g_level: "6162636465666768696A6B6C6D6E6F70"}
