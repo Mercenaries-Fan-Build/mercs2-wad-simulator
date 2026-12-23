@@ -1,0 +1,30 @@
+# 0x588B90 mind::held_by: stack: an entry, a byte to set; ret 8; eax. A jump through [0x2458FF4] to the slot body 0x24782F0,
+#   whose mask of bit 0 is [0x2460450] (1 in the dump).
+# Cases: flags & 0x1E equal to 4, 0xC and neither, bit 0 set and clear, something behind it or nobody, no byte asked for.
+name: fn_00588b90_held_by
+function: 0x00588b90
+convention: stdcall
+fpu_cw: 0x027F
+slots: auto
+poke:
+  - {address: 0x02460450, bytes: "01000000"}
+args:
+  - name: entry
+    kind: in
+    size: 0x50
+    fields:
+      - {name: flags, offset: 0, kind: int, default: 4}
+      - {name: source, offset: 0x48, kind: int, default: 0x301}
+  - {name: flag, kind: out, size: 4, fill: 0xCD}
+capture: [eax, "out:flag"]
+cases:
+  - {}
+  - {entry: {flags: 0xC}}
+  - {entry: {flags: 0x2C}}
+  - {entry: {flags: 5}}
+  - {entry: {flags: 0xD}}
+  - {entry: {flags: 2}}
+  - {entry: {flags: 0x14}}
+  - {entry: {source: 0}}
+  - {entry: {flags: 0xC, source: 0}}
+generate: {seed: 24, count: 60, edges: true}
