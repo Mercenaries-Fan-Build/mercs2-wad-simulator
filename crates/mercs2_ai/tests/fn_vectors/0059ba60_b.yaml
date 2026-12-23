@@ -1,0 +1,153 @@
+# 0x59BA60: `Reactor::hit` (no projectile row). Stack: the hit record; plain `ret`. The record's guid (+0) names a RuntimeProjectile row
+# (0x5857E0 on 0x17BED48, stubbed) whose +0x74 names a RuntimeWeapon row (0x17BEC08) whose +0x18 is read; then every actor
+# within 20 m on the ground of (record+0x24, record+0x2C) gets the "Flee" byte, the cooldown and a post through 0x4F10D0
+# (stubbed: records the 48 message bytes). Positions from the exe's own 0x665AF0 (world of `0059b3f0.yaml`).
+function: 0x0059BA60
+name: fn_0059ba60_b
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: f0
+    kind: heap
+    size: 0x80
+    fields: [{name: at_70, offset: 0x70, kind: int, edges: none, min: 0, max: 0, default: 0}]
+  - name: f1
+    kind: heap
+    size: 0x80
+    fields: [{name: at_70, offset: 0x70, kind: int, edges: none, min: 0, max: 0, default: 0}]
+  - {name: rowp, kind: heap, size: 0x80, fields: [{name: w, offset: 0x74, kind: int, edges: bounded, min: 0, max: 0, default: 0x40005258}]}
+  - {name: roww, kind: heap, size: 0x20, fields: [{name: o, offset: 0x18, kind: int, default: 0x40005398}]}
+  - name: record
+    kind: in
+    size: 0x5C
+    fields:
+      - {name: guid, offset: 0, kind: int, default: 0x40006000}
+      - {name: x, offset: 0x24, kind: f32, min: -30, max: 30, default: 0.0}
+      - {name: z, offset: 0x2C, kind: f32, min: -30, max: 30, default: 0.0}
+  - name: clock
+    kind: global
+    address: 0x01175E6C
+    size: 4
+    fields: [{name: v, offset: 0, kind: f32, min: 0, max: 200, default: 50.0}]
+  - name: cooldown
+    kind: global
+    address: 0x01175E74
+    size: 4
+    fields: [{name: v, offset: 0, kind: f32, min: 0, max: 200, edges: none, default: 3.0}]
+  - name: count
+    kind: global
+    address: 0x01175E7C
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, edges: bounded, min: 0, max: 2, default: 2}]
+  - name: table
+    kind: global
+    address: 0x00ED9C80
+    size: 8
+    fields:
+      - {name: p0, offset: 0, kind: ptr, to: a0}
+      - {name: p1, offset: 4, kind: ptr, to: a1}
+  - name: c0
+    kind: heap
+    size: 0x90
+    fields:
+      - {name: slots, offset: 0x7C, kind: int, edges: none, min: 8, max: 8, default: 8}
+      - {name: values, offset: 0x84, kind: ptr, to: zv}
+      - {name: keys, offset: 0x88, kind: ptr, to: zk}
+      - {name: miss, offset: 0x8C, kind: ptr, to: f0}
+  - name: a0
+    kind: heap
+    size: 0x98
+    fields:
+      - {name: child, offset: 0x68, kind: ptr, to: c0}
+      - {name: guid, offset: 0x70, kind: int, edges: none, min: 1, max: 1, default: 1}
+  - name: c1
+    kind: heap
+    size: 0x90
+    fields:
+      - {name: slots, offset: 0x7C, kind: int, edges: none, min: 8, max: 8, default: 8}
+      - {name: values, offset: 0x84, kind: ptr, to: zv}
+      - {name: keys, offset: 0x88, kind: ptr, to: zk}
+      - {name: miss, offset: 0x8C, kind: ptr, to: f1}
+  - name: a1
+    kind: heap
+    size: 0x98
+    fields:
+      - {name: child, offset: 0x68, kind: ptr, to: c1}
+      - {name: guid, offset: 0x70, kind: int, edges: none, min: 2, max: 2, default: 2}
+  - name: map
+    kind: global
+    address: 0x00DF9C90
+    size: 0x4C
+    fields:
+      - {name: bits, offset: 8, kind: int, edges: none, min: 8, max: 8, default: 8}
+      - {name: flag, offset: 0x34, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: slots, offset: 0x3C, kind: int, edges: none, min: 8, max: 8, default: 8}
+      - {name: mult, offset: 0x40, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: keys, offset: 0x44, kind: ptr, to: wkeys}
+      - {name: idx, offset: 0x48, kind: ptr, to: widx}
+  - name: g_b0
+    kind: global
+    address: 0x00DF9CB0
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, edges: none, min: 256, max: 256, default: 256}]
+  - name: g_b4
+    kind: global
+    address: 0x00DF9CB4
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, edges: none, min: 524320, max: 524320, default: 524320}]
+  - name: g_d00
+    kind: global
+    address: 0x00DF9D00
+    size: 4
+    fields: [{name: v, offset: 0, kind: ptr, to: pages}]
+  - name: wkeys
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: k1, offset: 4, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: k2, offset: 8, kind: int, edges: none, min: 2, max: 2, default: 2}
+      - {name: k3, offset: 12, kind: int, edges: none, min: 3, max: 3, default: 3}
+      - {name: k4, offset: 16, kind: int, edges: none, min: 4, max: 4, default: 4}
+  - name: widx
+    kind: heap
+    size: 0x20
+    fill: 0xFF
+    fields:
+      - {name: i1, offset: 4, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: i2, offset: 8, kind: int, edges: none, min: 2, max: 2, default: 2}
+      - {name: i3, offset: 12, kind: int, edges: none, min: 3, max: 3, default: 3}
+      - {name: i4, offset: 16, kind: int, edges: none, min: 4, max: 4, default: 4}
+  - name: pages
+    kind: heap
+    size: 8
+    fields: [{name: p0, offset: 0, kind: ptr, to: recs}]
+  - name: recs
+    kind: heap
+    size: 0xA0
+    fields:
+      - {name: g1x, offset: 0x20, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g1y, offset: 0x24, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g1z, offset: 0x28, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g2x, offset: 0x40, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g2y, offset: 0x44, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g2z, offset: 0x48, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g3x, offset: 0x60, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g3y, offset: 0x64, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g3z, offset: 0x68, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g4x, offset: 0x80, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g4y, offset: 0x84, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+      - {name: g4z, offset: 0x88, kind: f32, min: -30, max: 30, edges: none, default: 0.0}
+  - {name: zk, kind: heap, size: 0x20, fields: [{name: z, offset: 0, kind: int, edges: none, min: 0, max: 0, default: 0}]}
+  - {name: zv, kind: heap, size: 0x20, fields: [{name: z, offset: 0, kind: int, edges: none, min: 0, max: 0, default: 0}]}
+stubs:
+  - {name: row, at: 0x005857E0, convention: cdecl, args: [{name: guid, reg: eax}, {name: pool, reg: ecx}], returns: 0}
+  - {name: post, at: 0x004F10D0, convention: stdcall, args: [{name: message, bytes: 48}], returns: 0}
+capture: ["mem:0x01175E74:4", "out:f0", "out:f1", calls]
+cases:
+  - {record: {x: 0.0, z: 0.0}, recs: {g1x: 3.0, g2x: 100.0}}
+  - {record: {x: 0.0, z: 0.0}, recs: {g1x: 20.0, g2x: 19.99}}
+  - {record: {x: 1.0, z: 1.0}, recs: {g1y: 500.0, g2x: -18.0, g2z: -8.0}}
+  - {record: {x: "nan"}}
+  - {record: {x: 0.0}, rowp: {w: 0}}
+  - {record: {x: 0.0}, count: {v: 0}}
+generate: {seed: 29, count: 4, edges: true}
