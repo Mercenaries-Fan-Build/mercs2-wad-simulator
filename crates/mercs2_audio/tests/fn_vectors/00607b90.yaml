@@ -1,0 +1,25 @@
+name: post the sound player's cue reports, 0x607B90
+function: 0x00607B90
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# [esp+4] = the sound player; `ret 4`. Reads +0x158 (the count, signed) and +0x154 (the list of 0x14-byte records
+# {key, cue, status, handle, category}); each is handed to 0x5FADF0 (esi = the record to post; a recording stub with the
+# record's 20 bytes) as {key, cue, category, status, handle}. The list is three records long; the count is bounded to -1..3.
+stubs:
+  - {name: post, convention: cdecl, args: [{name: record, reg: esi, bytes: 20}], returns: 0, at: 0x005FADF0}
+args:
+  - {name: player, kind: in, size: 0x15C, fields: [
+      {name: list, offset: 0x154, kind: ptr, to: list},
+      {name: count, offset: 0x158, kind: int, min: -1, max: 3, default: 3, edges: bounded}]}
+  - {name: list, kind: heap, size: 60, fields: [
+      {name: k0, offset: 0, kind: int}, {name: c0, offset: 4, kind: int}, {name: s0, offset: 8, kind: int}, {name: h0, offset: 12, kind: int}, {name: g0, offset: 16, kind: int},
+      {name: k1, offset: 20, kind: int}, {name: c1, offset: 24, kind: int}, {name: s1, offset: 28, kind: int}, {name: h1, offset: 32, kind: int}, {name: g1, offset: 36, kind: int},
+      {name: k2, offset: 40, kind: int}, {name: c2, offset: 44, kind: int}, {name: s2, offset: 48, kind: int}, {name: h2, offset: 52, kind: int}, {name: g2, offset: 56, kind: int}]}
+capture: [calls]
+cases:
+  - {player: {count: 3}, list: {k0: 1, c0: 2, s0: 3, h0: 4, g0: 5, k1: 6, c1: 7, s1: 8, h1: 9, g1: 10, k2: 11, c2: 12, s2: 13, h2: 14, g2: 15}}
+  - {player: {count: 0}, list: {k0: 1}}
+  - {player: {count: -1}, list: {k0: 1}}
+  - {player: {count: 1}, list: {k0: 1, c0: 2, s0: 0, h0: "0xFFFFFFFF", g0: 2}}
+generate: {seed: 6322064, count: 40, edges: true}
