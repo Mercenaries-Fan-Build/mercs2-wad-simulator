@@ -385,6 +385,60 @@ pub enum MarkKind {
     /// the NaN with the larger significand (sign and payload), which the x87 rule keeps. The emulator computes most of
     /// these in the host's floating point, so which cases earn this mark differs between hosts.
     X87NanPick,
+    /// An x87 instruction ran that the emulator computes in the host's `double` arithmetic and maths library, whatever
+    /// its operands. What it left is that host's 53-bit result, not a processor's 80-bit one: a port that agrees with it
+    /// bit for bit may be agreeing with the same library. The kind says which instruction.
+    X87HostMaths(HostMaths),
+}
+
+/// The x87 instructions the emulator computes through the host's floating point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HostMaths {
+    Fpatan,
+    Fyl2x,
+    Fyl2xp1,
+    Fprem,
+    Fprem1,
+    F2xm1,
+    Fptan,
+    Fsin,
+    Fcos,
+    Fsincos,
+}
+
+impl HostMaths {
+    pub const ALL: [HostMaths; 10] = [
+        HostMaths::Fpatan,
+        HostMaths::Fyl2x,
+        HostMaths::Fyl2xp1,
+        HostMaths::Fprem,
+        HostMaths::Fprem1,
+        HostMaths::F2xm1,
+        HostMaths::Fptan,
+        HostMaths::Fsin,
+        HostMaths::Fcos,
+        HostMaths::Fsincos,
+    ];
+
+    /// The instruction's mnemonic.
+    pub fn instruction(self) -> &'static str {
+        &self.mark_name()["x87-host-maths:".len()..]
+    }
+
+    fn mark_name(self) -> &'static str {
+        match self {
+            HostMaths::Fpatan => "x87-host-maths:fpatan",
+            HostMaths::Fyl2x => "x87-host-maths:fyl2x",
+            HostMaths::Fyl2xp1 => "x87-host-maths:fyl2xp1",
+            HostMaths::Fprem => "x87-host-maths:fprem",
+            HostMaths::Fprem1 => "x87-host-maths:fprem1",
+            HostMaths::F2xm1 => "x87-host-maths:f2xm1",
+            HostMaths::Fptan => "x87-host-maths:fptan",
+            HostMaths::Fsin => "x87-host-maths:fsin",
+            HostMaths::Fcos => "x87-host-maths:fcos",
+            HostMaths::Fsincos => "x87-host-maths:fsincos",
+        }
+    }
 }
 
 impl MarkKind {
@@ -395,10 +449,14 @@ impl MarkKind {
             MarkKind::X87NanTie => "x87-nan-tie",
             MarkKind::SseNanTie => "sse-nan-tie",
             MarkKind::X87NanPick => "x87-nan-pick",
+            MarkKind::X87HostMaths(i) => i.mark_name(),
         }
     }
 
     pub fn parse(s: &str) -> Option<MarkKind> {
+        if let Some(i) = HostMaths::ALL.into_iter().find(|i| i.mark_name() == s.trim()) {
+            return Some(MarkKind::X87HostMaths(i));
+        }
         Some(match s.trim() {
             "x87-snan-load" => MarkKind::X87SignallingLoad,
             "sse-two-nans" => MarkKind::SseTwoNans,
@@ -508,6 +566,17 @@ mod tests {
             let text = format!("# stub: 0 sounds at=0x00840310 args=obj:word\n# stub_regs: {bad}\n");
             assert!(Vectors::parse(&text).unwrap().stubs().is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_host_maths_mark_leaves_the_case_out_and_names_the_instruction() {
+        let v = Vectors::parse("# nan: 1 | x87-host-maths:fsin@0x00401234\n0\treturned\t-\t-\t-\n1\treturned\t-\t-\t-\n").unwrap();
+        assert!(v.is_evidence(0) && !v.is_evidence(1));
+        assert_eq!(v.marks(1), vec![Mark { kind: MarkKind::X87HostMaths(HostMaths::Fsin), at: 0x0040_1234 }]);
+        for i in HostMaths::ALL {
+            assert_eq!(MarkKind::parse(MarkKind::X87HostMaths(i).name()), Some(MarkKind::X87HostMaths(i)));
+        }
+        assert_eq!(HostMaths::Fyl2xp1.instruction(), "fyl2xp1");
     }
 
     #[test]
