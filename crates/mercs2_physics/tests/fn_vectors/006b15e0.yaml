@@ -1,0 +1,61 @@
+# FUN_006B15E0(entity, type, activation, mode): cdecl, setMotionType's work. Every callee but the reference take and release
+# (0x8DC740, 0x8DC750) is a recording stub, so a row is the branch taken and the calls in their order.
+# Port: `HavokWorld::set_motion_type` and `HavokWorld::cross_fixed`; the test compares which rows change nothing, which
+# swap in place, which cross type 7, and for a crossing row the constraints re-added and the islands merged.
+# The entity: one constraint of its own to re-add is put in the list by the 0x6B1A00 stub not at all (the list stays
+# empty), one collision entry to a partner on another island.
+function: 0x006b15e0
+name: fn_006b15e0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: constraints_off, at: 0x006B1A00, convention: cdecl, args: [{name: entity}], returns: 0}
+  - {name: actions_fixed, at: 0x006AFD90, convention: cdecl, args: [{name: entity}, {name: list}], returns: 0}
+  - {name: actions_lone, at: 0x006AFE70, convention: cdecl, args: [{name: world}, {name: entity}, {name: list}], returns: 0}
+  - {name: tracks, at: 0x006B1BA0, convention: cdecl, args: [{name: src}, {name: entity}, {name: dst}, {name: type}], returns: 0}
+  - {name: out_of_island, at: 0x006AFD40, convention: cdecl, args: [{name: world}, {name: entity}], returns: 0}
+  - {name: swap, at: 0x006B2140, convention: cdecl, args: [{name: type}, {name: new_dyn}, {name: old_dyn}, {name: world}], returns: 0}
+  - {name: into_island, at: 0x006AF9A0, convention: cdecl, args: [{name: world}, {name: entity}, {name: activation}], returns: 0}
+  - {name: actions_back, at: 0x006AFFE0, convention: cdecl, args: [{name: world}, {name: list}], returns: 0}
+  - {name: join, at: 0x006B1200, convention: cdecl, args: [{name: world}, {name: entity}, {name: other}], returns: 0}
+  - {name: merge_tracks, at: 0x00909B50, convention: cdecl, args: [{name: dst}, {name: src}], returns: 0}
+  - {name: collapse, at: 0x008978E0, convention: cdecl, args: [{name: time}, {name: state}], returns: 0}
+  - {name: reset_info, convention: thiscall, args: [{name: simulation}, {name: entities}, {name: n}, {name: world}, {name: flag}], returns: 0}
+  - {name: boxes, at: 0x008F3A50, convention: cdecl, args: [{name: entities}, {name: n}, {name: world}], returns: 0}
+  - {name: listeners, at: 0x008EB070, convention: cdecl, args: [{name: world}, {name: entity}], returns: 0}
+  - {name: filter, at: 0x008D9FE0, convention: thiscall, args: [{name: world}, {name: entity}, {name: mode}, {name: collection}], returns: 0}
+args:
+  - name: entity
+    kind: inout
+    size: 0x200
+    fields:
+      - {name: size, offset: 4, kind: u16, min: 1, max: 1, edges: none}
+      - {name: refs, offset: 6, kind: u16, min: 2, max: 2, edges: none}
+      - {name: world, offset: 8, kind: ptr, to: w}
+      - {name: entries, offset: 0x5C, kind: ptr, to: earr}
+      - {name: nentries, offset: 0x60, kind: int, min: 1, max: 1, edges: none}
+      - {name: island, offset: 0xB8, kind: ptr, to: isl}
+      - {name: type, offset: 0xD8, kind: u8, min: 4, max: 7, edges: bounded}
+      - {name: saved, offset: 0x1E8, kind: int, min: 0, max: 1, edges: bounded}
+  - {name: type, kind: int, min: 4, max: 7, edges: bounded}
+  - {name: activation, kind: int, min: 0, max: 1, edges: bounded}
+  - {name: mode, kind: int, min: 0, max: 1, edges: bounded}
+  - {name: w, kind: inout, size: 0x200, fields: [{name: sim, offset: 8, kind: ptr, to: sim}, {name: step_start, offset: 0x190, kind: f32, min: 2, max: 2, edges: none}]}
+  - {name: sim, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: vtable}]}
+  - {name: vtable, kind: heap, size: 0x40, fields: [{name: reset, offset: 0x20, kind: stub, to: reset_info}]}
+  - {name: isl, kind: inout, size: 0x80, fields: [{name: flags, offset: 0x25, kind: u8, min: 0, max: 255}, {name: count, offset: 0x4C, kind: int, min: 1, max: 4, edges: bounded}]}
+  - {name: earr, kind: heap, size: 8, fields: [{name: c0, offset: 4, kind: ptr, to: partner, at: 0x10}]}
+  - {name: partner, kind: heap, size: 0x100, fields: [{name: back, offset: 0x20, kind: u8, min: 0xF0, max: 0xF0, edges: none}, {name: type, offset: 0xD8, kind: u8, min: 6, max: 7, edges: bounded}]}
+capture: ["out:isl", "out:w", "out:entity", calls]
+cases:
+  # same type; a dynamic type asked of a fixed body without a saved motion; with one.
+  - {entity: {type: 4}, type: 4}
+  - {entity: {type: 7, saved: 0}, type: 4}
+  - {entity: {type: 7, saved: 1}, type: 4}
+  # dynamic to fixed with 3 and with 2 in the island; dynamic to keyframed; keyframed to fixed.
+  - {entity: {type: 4}, type: 7, isl: {count: 3, flags: 0}}
+  - {entity: {type: 4}, type: 7, isl: {count: 2, flags: 0}}
+  - {entity: {type: 4}, type: 6}
+  - {entity: {type: 6}, type: 7, partner: {type: 6}}
+generate: {seed: 28, count: 60, edges: true}
