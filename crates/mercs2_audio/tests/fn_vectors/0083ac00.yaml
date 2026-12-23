@@ -1,0 +1,26 @@
+name: wave play position in seconds, 0x83AC00 (slot +0x84 of the DirectSound wave vtable 0xBE2240)
+function: 0x0083ac00
+convention: thiscall
+fpu_cw: 0x027F
+# ecx = the wave. FILD(+0xCC - +0x50) as unsigned (FADD 2^32 at 0xBEA950 when negative), FILD(+0x58) the same, FADDP,
+# FIDIV +0x78 (signed). Result in st0. 0x027F is the control word of the main thread and the CRT default of a new
+# thread (the mixer's): INFERRED for whichever calls it.
+args:
+  - name: obj
+    kind: this
+    size: 0x120
+    fill: 0xCD
+    fields:
+      - {name: cursor, offset: 0xCC, kind: int}
+      - {name: from, offset: 0x50, kind: int}
+      - {name: offset, offset: 0x58, kind: int}
+      - {name: rate, offset: 0x78, kind: int}
+capture: [st0, "out:obj"]
+generate: {seed: 8310, count: 80, edges: true}
+cases:
+  - {obj: {cursor: 44100, from: 0, offset: 0, rate: 44100}}
+  - {obj: {cursor: 5, from: 9, offset: 7, rate: 22050}}
+  - {obj: {cursor: "0x80000000", from: 0, offset: "0xFFFFFFFF", rate: 3}}
+  - {obj: {cursor: 1, from: 0, offset: 0, rate: 0}}
+  - {obj: {cursor: 0, from: 0, offset: 0, rate: 0}}
+  - {obj: {cursor: 100, from: 0, offset: 100, rate: -7}}
