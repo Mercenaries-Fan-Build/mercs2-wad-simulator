@@ -1118,6 +1118,15 @@ mod retail {
         panic!("the block has no worldentity chunk")
     }
 
+    /// Every retail `HomingTarget` record reads by the loader's field names, and the heats are not all the default.
+    #[test]
+    fn the_homing_target_records_read() {
+        let t = read_homing_targets(&retail_worldentity()).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!t.is_empty(), "no HomingTarget record");
+        assert!(t.values().any(|h| h.heat != 0.25), "every heat is the default");
+        println!("retail HomingTarget: {} template keys", t.len());
+    }
+
     /// The Carbine (`0x80007212`, the vzacon001 starting primary) and its "Carbine Bullet"
     /// (`0x8000AF92`) read the values `mercs2_probe weapon-configs` exports
     /// (`docs/data/weapon_fields.tsv` rows of those keys), and every gun's AmmoTemplate has a
