@@ -1,0 +1,44 @@
+# 0x482590: builds the 128 x 1 WaterWakeProfile texture (G16R16F). One stack argument, the wake object (RET 4).
+# It reads no input but constants in the image; the loop takes both arms (t below pi/2 - 0.3 and above it).
+# Cases: the pool entry's texture slot empty, and holding an old texture (which is released first).
+# Scratch memory 0x01700000..0x01702200 (image .data) holds the pool entry, the device, the texture, the two
+# poked routines and the locked bits. None of it is over the function under test.
+function: 0x00482590
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+slots: auto
+poke:
+  # The exponent mask the half-float routine's slot body (0x500282: `and edx,[0x245D800]`) reads: a data word of
+  # the dump (0x000000FF), zero in the unpacked file and not in the slot census, as tests of 0x4A4530 poke it.
+  - {address: 0x0245D800, bytes: "ff000000"}
+  - {address: 0x00CE8D04, bytes: "10000000"}   # the pin stack's depth
+  - {address: 0x01176630, bytes: "00000000"}   # the texture pool, only passed to the lookup stub
+  - {address: 0x01176288, bytes: "00107001"}   # the renderer: 0x01701000
+  - {address: 0x017015BC, bytes: "00167001"}   # renderer+0x5BC: the device 0x01701600
+  - {address: 0x01701600, bytes: "00177001"}   # device vtable 0x01701700
+  - {address: 0x0170175C, bytes: "00187001"}   # +0x5C CreateTexture: routine 0x01701800
+  # mov eax,[esp+0x20]; mov dword [eax],0x01701900; jmp stub 2 (records the arguments, pops them)
+  - {address: 0x01701800, bytes: "8b442420c70000197001e911e8af0b"}
+  - {address: 0x01701900, bytes: "001a7001"}   # texture vtable 0x01701A00
+  - {address: 0x01701A08, bytes: "5000200d"}   # +8 Release: stub 5
+  - {address: 0x01701A4C, bytes: "001b7001"}   # +0x4C LockRect: routine 0x01701B00
+  - {address: 0x01701A50, bytes: "4000200d"}   # +0x50 UnlockRect: stub 4
+  # mov eax,[esp+0xc]; mov dword [eax+4],0x01702000; jmp stub 3
+  - {address: 0x01701B00, bytes: "8b44240cc7400400207001e920e5af0b"}
+stubs:
+  - {name: find, convention: stdcall, at: 0x00873140, args: [{name: pool, reg: eax}, {name: key, bytes: 8}], returns: 0x01700000}
+  - {name: bind, convention: stdcall, at: 0x0084EAB0, args: [{name: hash, reg: eax}, {name: block}, {name: slot}], returns: 0}
+  - {name: create, convention: stdcall, args: [{name: device}, {name: width}, {name: height}, {name: levels}, {name: usage}, {name: format}, {name: pool}, {name: out}, {name: shared}], returns: 0}
+  - {name: lock, convention: stdcall, args: [{name: texture}, {name: level}, {name: locked}, {name: rect}, {name: flags}], returns: 0}
+  - {name: unlock, convention: stdcall, args: [{name: texture}, {name: level}], returns: 0}
+  - {name: release, convention: stdcall, args: [{name: texture}], returns: 0}
+args:
+  - {name: self, kind: inout, size: 0x60, fill: 0xCD, fields: [{name: head, offset: 0, kind: int, default: 0}]}
+  - {name: entry, kind: global, address: 0x01700000, size: 0x60, fields: [{name: old, offset: 0x2c, kind: int}]}
+capture: ["mem:0x01702000:0x200", "mem:0x01700000:0x60", "out:self", calls]
+cases:
+  - {self: {head: 0}, entry: {old: 0}}
+  - {self: {head: -1}, entry: {old: 0x01701900}}
