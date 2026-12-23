@@ -93,7 +93,7 @@ pub fn answer_join_845b00(sdk: &mut dyn LobbySdk, name: u32, peer: u32) {
                         let user = sdk.vcall(entry, 0x18, &[]);
                         let text = sdk.vcall(user, 0x34, &[]);
                         let (Some(wanted), Some(had)) = (sdk.text(name), sdk.text(text)) else {
-                            println!("[unported] 0x00845B00 the two names it compares");
+                            println!("[unported] the text of the two names, read by 0x845B00");
                             return;
                         };
                         found |= wanted == had;
@@ -867,7 +867,7 @@ impl Lobby {
         let mut value = [0u8; 0x80];
         for key in ATTRIBUTE_KEYS {
             let Some(found) = sdk.vcall_fill(source, 0x20, &[key, 0, 0x80], 1, &mut value) else {
-                println!("[unported] 0x{source:08X} slot 0x20, the attribute read of 0x845000");
+                println!("[unported] vtable slot 0x20 of the source object 0x{source:08X}, read by 0x845000");
                 break;
             };
             if found as u8 != 0 {
@@ -892,7 +892,7 @@ impl Lobby {
         let a = sdk.vcall(core, 0x58, &[]);
         let b = sdk.vcall(a, 0x24, &[]);
         let Some(id) = sdk.vcall64(b, 0x38, &[]) else {
-            println!("[unported] 0x00844B60 the 64-bit answer of slot 0x38");
+            println!("[unported] vtable slot 0x38, its 64-bit answer read by 0x844B60");
             return;
         };
         sdk.vcall(x, 0x3C, &[STR_BE2AD4, id as u32, (id >> 32) as u32]);
@@ -1035,7 +1035,7 @@ impl Lobby {
                 Some((word, half)) => {
                     sdk.vcall(self.u32_at(0x120), 0x38, &[0x00BA_8B09, answer, 1, 0, word, half]);
                 }
-                None => println!("[unported] 0x008455E0 the two words of the joined game's block"),
+                None => println!("[unported] the two words of the joined game's block, read by 0x8455E0"),
             }
             sdk.vcall(listener, 0xA4, &[]);
         } else {
