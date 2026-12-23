@@ -1,0 +1,39 @@
+# 0x00757A80 vertex declaration InitResource(header): releases +0x20, copies 0x10 header bytes, AddRefs word 2 when
+# it is not null; creates nothing.
+# Cases: nothing held (0), an old object held (1), the same object (2), other flags (3), no object (4).
+function: 0x00757a80
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+poke:
+  - {address: 0x019F5000, bytes: "00519F0100519F01"}
+  - {address: 0x019F5104, bytes: "00609F0110609F01"}
+stubs:
+  - {name: addref, at: 0x019F6000, convention: stdcall, args: [{name: obj}], returns: 1}
+  - {name: release, at: 0x019F6010, convention: stdcall, args: [{name: obj}], returns: 0}
+args:
+  - {name: self, kind: int, default: 0x019F8100}
+  - {name: h, kind: int, default: 0x019F8400}
+  - name: a
+    kind: global
+    address: 0x019F8100
+    size: 0x4c
+    fields:
+      [{name: id, offset: 0xc, kind: int, default: 0x99}, {name: flags, offset: 0x10, kind: int, default: 0x98},
+       {name: obj, offset: 0x14, kind: int, default: 0x97}, {name: h0, offset: 0x18, kind: int, default: 0x200},
+       {name: h1, offset: 0x1c, kind: int, default: 0x201}, {name: h2, offset: 0x20, kind: int},
+       {name: h3, offset: 0x24, kind: int, default: 0x203}, {name: h4, offset: 0x28, kind: int, default: 0x204}]
+  - name: hdr
+    kind: global
+    address: 0x019F8400
+    size: 0x10
+    fields:
+      [{name: w0, offset: 0, kind: int, default: 0x11}, {name: w1, offset: 4, kind: int},
+       {name: w2, offset: 8, kind: int, default: 0x019F5004}, {name: w3, offset: 0xc, kind: int, default: 3}]
+capture: ["mem:0x019F8100:0x4c", calls]
+cases:
+  - {}
+  - {a: {h2: 0x019F5000}}
+  - {a: {h2: 0x019F5004}}
+  - {hdr: {w0: 0xfedcba98, w1: 3}}
+  - {hdr: {w2: 0}}
