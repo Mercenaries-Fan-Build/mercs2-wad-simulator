@@ -7,9 +7,15 @@
 //! and at the end, with [`PAD_MARK`] followed by whatever bytes lay on the exe's stack (`0x759740`); [`Precache`]
 //! keeps those bytes so that a file writes back as it was.
 //!
-//! [`read`] is stricter than the exe, which checks only the magic: the kind must be one of the eight, the record
-//! header size must be that kind's, every offset must be the one `Save` produces, a header's id and flags must be its
-//! table entry's, and each data size must agree with the header that describes it.
+//! `Save` writes a record's table entry from the resource's `+0xC`/`+0x10` and its header from `+0x18`/`+0x1C`, which
+//! need not be equal: whether the file holds a data block follows the table's flags, and whether `Load` reads it
+//! follows the flags of the resource `AddResource` returns, for a new id the header's. A data size that is not the one
+//! the header describes (a resource that had nothing to write, a file cut short inside a data block) is reported by
+//! [`Precache::size_mismatches`]; the file is read all the same.
+//!
+//! [`read`] takes only what `Save` lays out. `Load`, which checks the magic alone, also takes a file whose kind word
+//! or record header size is another's, whose offsets are elsewhere, whose padding does not start with [`PAD_MARK`],
+//! which has bytes after its last record or a table data entry on a record with [`NO_DATA`]; `read` refuses these.
 
 /// The first word of every file (`CERP` as bytes), which `Load` compares at `0x75940E`.
 pub const MAGIC: u32 = 0x5052_4543;
@@ -97,8 +103,8 @@ impl Kind {
     }
 }
 
-/// What a record header holds after its id, flags and stale pointer. A name is given only where the exe passes the
-/// word to a Direct3D call or sizes a buffer with it; the others are `word_<offset>`.
+/// What a record header holds after its id, flags and stale pointer. A name is given where the exe passes the word to
+/// a Direct3D call, sizes a buffer with it, or fills it from a Direct3D description (the `RegisterResource`s).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Body {
     /// `IDirect3DDevice9::CreateTexture` / `CreateVolumeTexture` / `CreateCubeTexture` (`0x758660`).
@@ -108,8 +114,9 @@ pub enum Body {
         resource_type: u32,
         usage: u32,
         pool: u32,
-        word_1c: u32,
-        word_20: u32,
+        /// `0x758AC0` fills these two from the level's `D3DSURFACE_DESC`.
+        multisample_type: u32,
+        multisample_quality: u32,
         width: u32,
         height: u32,
         depth: u32,
@@ -129,7 +136,7 @@ pub enum Body {
     /// `CreateIndexBuffer` (`0x756DD0`). The data is `length` bytes of indices.
     IndexBuffer { format: u32, usage: u32, pool: u32, length: u32 },
     /// `CreateVertexBuffer` (`0x757300`). The data is `length` bytes of vertices.
-    VertexBuffer { word_0c: u32, usage: u32, pool: u32, length: u32 },
+    VertexBuffer { format: u32, usage: u32, pool: u32, length: u32 },
     /// The data is `elements` `D3DVERTEXELEMENT9` records of 8 bytes (`0x757B10`, `0x757BF0`).
     VertexDecl { elements: u32 },
     /// No more words: the record's id looks the shader up in the game's shader table (`0x757800`, `0x7583E0`).
@@ -163,8 +170,8 @@ impl Body {
                 resource_type: at(1)?,
                 usage: at(2)?,
                 pool: at(3)?,
-                word_1c: at(4)?,
-                word_20: at(5)?,
+                multisample_type: at(4)?,
+                multisample_quality: at(5)?,
                 width: at(6)?,
                 height: at(7)?,
                 depth: at(8)?,
@@ -180,7 +187,7 @@ impl Body {
                 height: at(6)?,
             },
             Kind::IndexBuffer => Body::IndexBuffer { format: at(0)?, usage: at(1)?, pool: at(2)?, length: at(3)? },
-            Kind::VertexBuffer => Body::VertexBuffer { word_0c: at(0)?, usage: at(1)?, pool: at(2)?, length: at(3)? },
+            Kind::VertexBuffer => Body::VertexBuffer { format: at(0)?, usage: at(1)?, pool: at(2)?, length: at(3)? },
             Kind::VertexDecl => Body::VertexDecl { elements: at(0)? },
             Kind::VertexShader => Body::VertexShader,
             Kind::PixelShader => Body::PixelShader,
@@ -190,37 +197,51 @@ impl Body {
 
     fn words(&self) -> Vec<u32> {
         match *self {
-            Body::Texture { format, resource_type, usage, pool, word_1c, word_20, width, height, depth, levels } => {
-                vec![format, resource_type, usage, pool, word_1c, word_20, width, height, depth, levels]
-            }
+            Body::Texture {
+                format,
+                resource_type,
+                usage,
+                pool,
+                multisample_type,
+                multisample_quality,
+                width,
+                height,
+                depth,
+                levels,
+            } => vec![
+                format,
+                resource_type,
+                usage,
+                pool,
+                multisample_type,
+                multisample_quality,
+                width,
+                height,
+                depth,
+                levels,
+            ],
             Body::Surface { format, usage, pool, multisample_type, multisample_quality, width, height } => {
                 vec![format, usage, pool, multisample_type, multisample_quality, width, height]
             }
             Body::IndexBuffer { format, usage, pool, length } => vec![format, usage, pool, length],
-            Body::VertexBuffer { word_0c, usage, pool, length } => vec![word_0c, usage, pool, length],
+            Body::VertexBuffer { format, usage, pool, length } => vec![format, usage, pool, length],
             Body::VertexDecl { elements } => vec![elements],
             Body::VertexShader | Body::PixelShader => Vec::new(),
             Body::DisplayList { words } => vec![words],
         }
     }
 
-    /// Whether a data block of `len` bytes is one the exe reads whole for this header.
-    fn check_data_len(&self, len: usize) -> Result<(), String> {
-        let want = match *self {
+    /// The data size this header describes, `None` where it describes none.
+    pub fn data_len(&self) -> Option<u64> {
+        match *self {
             // `0x756ED0` and `0x757410` read the table's size and copy the header's length.
-            Body::IndexBuffer { length, .. } | Body::VertexBuffer { length, .. } => u64::from(length),
-            Body::VertexDecl { elements } => u64::from(elements) * 8,
-            Body::DisplayList { words } => u64::from(words) * 4,
+            Body::IndexBuffer { length, .. } | Body::VertexBuffer { length, .. } => Some(u64::from(length)),
+            Body::VertexDecl { elements } => Some(u64::from(elements) * 8),
+            Body::DisplayList { words } => Some(u64::from(words) * 4),
             // The texture kind's `WriteData` writes nothing and its `ReadData` (`0x7587F0`) takes nothing.
-            Body::Texture { .. } => 0,
+            Body::Texture { .. } | Body::VertexShader | Body::PixelShader => Some(0),
             // `0x758050` reads however many bytes the table gives.
-            Body::Surface { .. } => return Ok(()),
-            Body::VertexShader | Body::PixelShader => 0,
-        };
-        if len as u64 == want {
-            Ok(())
-        } else {
-            Err(format!("{} record: {len} data bytes where its header describes {want}", self.kind().stem()))
+            Body::Surface { .. } => None,
         }
     }
 }
@@ -230,10 +251,16 @@ impl Body {
 pub struct Payload {
     pub pad: Vec<u8>,
     pub bytes: Vec<u8>,
+    /// The bytes the table counts past the end of a file cut short.
+    pub missing: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
+    /// The table entry's id and flags.
+    pub table_id: u32,
+    pub table_flags: u32,
+    /// The record header's id and flags.
     pub id: u32,
     pub flags: u32,
     /// Header word 2: the address the writing process had for the resource. `Load` zeroes it (`0x7595A4`).
@@ -241,8 +268,32 @@ pub struct Record {
     pub body: Body,
     /// The padding before the record header.
     pub header_pad: Vec<u8>,
-    /// Present exactly when `flags` has [`NO_DATA`] clear; it may be empty.
+    /// Present exactly when `table_flags` has [`NO_DATA`] clear; it may be empty.
     pub data: Option<Payload>,
+}
+
+impl Record {
+    /// The data block `Load` hands `ReadData` when the record's id is new to the manager (`0x7595C0`): the header's
+    /// flags decide. With no block in the file the table gives offset and size 0, and `ReadData` takes nothing.
+    pub fn loaded_data(&self) -> Option<&Payload> {
+        if self.flags & NO_DATA != 0 {
+            None
+        } else {
+            self.data.as_ref()
+        }
+    }
+}
+
+/// A record whose data is not the size its header describes, or is partly past the end of the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SizeMismatch {
+    pub record: usize,
+    /// [`Body::data_len`].
+    pub described: Option<u64>,
+    /// The table's data size.
+    pub table: u64,
+    /// The bytes the file holds.
+    pub present: u64,
 }
 
 /// One precache file.
@@ -254,6 +305,28 @@ pub struct Precache {
     pub tail_pad: Vec<u8>,
 }
 
+impl Precache {
+    /// The records whose data is not the size their header describes.
+    pub fn size_mismatches(&self) -> Vec<SizeMismatch> {
+        let mut out = Vec::new();
+        for (record, r) in self.records.iter().enumerate() {
+            let Some(data) = &r.data else { continue };
+            let present = data.bytes.len() as u64;
+            let table = present.saturating_add(data.missing);
+            let described = r.body.data_len();
+            if data.missing != 0 || described.is_some_and(|d| d != table) {
+                out.push(SizeMismatch { record, described, table, present });
+            }
+        }
+        out
+    }
+
+    /// Whether the file ends inside its data.
+    fn cut_short(&self) -> bool {
+        self.records.iter().any(|r| r.data.as_ref().is_some_and(|d| d.missing != 0))
+    }
+}
+
 /// The bytes of padding `0x759740` writes at file position `pos`.
 pub fn pad_len(pos: usize) -> usize {
     pos.wrapping_neg() & 15
@@ -261,18 +334,27 @@ pub fn pad_len(pos: usize) -> usize {
 
 struct Reader<'a> {
     bytes: &'a [u8],
-    pos: usize,
+    /// The position in `Save`'s layout, which in a file cut short runs past the last byte.
+    pos: u64,
 }
 
 impl<'a> Reader<'a> {
+    /// Passes over `len` bytes of the layout and returns those the file holds.
+    fn run(&mut self, len: u64, what: &str) -> Result<&'a [u8], String> {
+        let end = self.pos.checked_add(len).ok_or_else(|| format!("{what} at {:#x}: {len} bytes", self.pos))?;
+        let in_file = |at: u64| at.min(self.bytes.len() as u64) as usize;
+        let present = &self.bytes[in_file(self.pos)..in_file(end)];
+        self.pos = end;
+        Ok(present)
+    }
+
     fn take(&mut self, len: u64, what: &str) -> Result<&'a [u8], String> {
-        let left = self.bytes.len() - self.pos;
-        if len > left as u64 {
-            return Err(format!("{what} at {:#x}: {len} bytes wanted, {left} left", self.pos));
+        let at = self.pos;
+        let present = self.run(len, what)?;
+        if present.len() as u64 != len {
+            return Err(format!("{what} at {at:#x}: {len} bytes wanted, {} left", present.len()));
         }
-        let start = self.pos;
-        self.pos += len as usize;
-        Ok(&self.bytes[start..self.pos])
+        Ok(present)
     }
 
     fn u32(&mut self, what: &str) -> Result<u32, String> {
@@ -287,7 +369,7 @@ impl<'a> Reader<'a> {
     }
 
     fn pad(&mut self) -> Result<Vec<u8>, String> {
-        let pad = self.take(pad_len(self.pos) as u64, "padding")?;
+        let pad = self.run(pad_len(self.pos as usize) as u64, "padding")?;
         if pad.first().is_some_and(|&b| b != PAD_MARK) {
             return Err(format!("padding before {:#x} does not start with {:?}", self.pos, PAD_MARK as char));
         }
@@ -295,7 +377,7 @@ impl<'a> Reader<'a> {
     }
 
     fn at(&self, offset: u64, what: &str) -> Result<(), String> {
-        if offset == self.pos as u64 {
+        if offset == self.pos {
             Ok(())
         } else {
             Err(format!("{what}: the table says {offset:#x}, the layout puts it at {:#x}", self.pos))
@@ -350,16 +432,20 @@ pub fn read(bytes: &[u8]) -> Result<Precache, String> {
         let [id, flags, stale_pointer, rest @ ..] = words.as_slice() else {
             return Err(format!("{} record headers are shorter than three words", kind.stem()));
         };
-        if (*id, *flags) != (e.id, e.flags) {
-            return Err(format!(
-                "record header at {:#x}: id {id:#010x} flags {flags:#x}, the table says id {:#010x} flags {:#x}",
-                e.header_at, e.id, e.flags
-            ));
-        }
-        let body = Body::from_words(kind, rest)?;
-        records.push(Record { id: *id, flags: *flags, stale_pointer: *stale_pointer, body, header_pad, data: None });
+        records.push(Record {
+            table_id: e.id,
+            table_flags: e.flags,
+            id: *id,
+            flags: *flags,
+            stale_pointer: *stale_pointer,
+            body: Body::from_words(kind, rest)?,
+            header_pad,
+            data: None,
+        });
     }
 
+    // Every record header is whole; from here the file may end inside a data block.
+    let mut short_pad = false;
     for (record, e) in records.iter_mut().zip(&table) {
         if e.flags & NO_DATA != 0 {
             if (e.data_at, e.data_len) != (0, 0) {
@@ -367,28 +453,58 @@ pub fn read(bytes: &[u8]) -> Result<Precache, String> {
             }
             continue;
         }
+        let want = pad_len(r.pos as usize);
         let pad = r.pad()?;
+        short_pad |= pad.len() != want;
         r.at(e.data_at, "record data")?;
-        let data = r.take(e.data_len, "record data")?;
-        record.body.check_data_len(data.len())?;
-        record.data = Some(Payload { pad, bytes: data.to_vec() });
+        let data = r.run(e.data_len, "record data")?;
+        let missing = e.data_len - data.len() as u64;
+        record.data = Some(Payload { pad, bytes: data.to_vec(), missing });
     }
 
     // `Save` closes a file with no records straight after its header.
-    let tail_pad = if records.is_empty() { Vec::new() } else { r.pad()? };
-    if r.pos != bytes.len() {
-        return Err(format!("{} bytes follow the end of the last record", bytes.len() - r.pos));
+    let mut tail_pad = Vec::new();
+    if !records.is_empty() {
+        let want = pad_len(r.pos as usize);
+        tail_pad = r.pad()?;
+        short_pad |= tail_pad.len() != want;
     }
-    Ok(Precache { kind, records, tail_pad })
+    if r.pos < bytes.len() as u64 {
+        return Err(format!("{} bytes follow the end of the last record", bytes.len() as u64 - r.pos));
+    }
+    let file = Precache { kind, records, tail_pad };
+    if short_pad && !file.cut_short() {
+        return Err("the file ends inside its padding".to_string());
+    }
+    Ok(file)
 }
 
-fn put_pad(out: &mut Vec<u8>, pad: &[u8]) -> Result<(), String> {
-    let want = pad_len(out.len());
-    if pad.len() != want || pad.first().is_some_and(|&b| b != PAD_MARK) {
-        return Err(format!("padding at {:#x}: want {want} bytes starting with 'X', have {pad:02x?}", out.len()));
+/// The output of [`write`] and the position in `Save`'s layout, which in a file cut short runs past the output.
+struct Writer {
+    out: Vec<u8>,
+    pos: u64,
+}
+
+impl Writer {
+    /// Passes over `len` bytes of the layout, of which the file holds `present`. Nothing can follow a run that the
+    /// file holds only in part.
+    fn run(&mut self, present: &[u8], len: u64) -> Result<(), String> {
+        if !present.is_empty() && self.out.len() as u64 != self.pos {
+            return Err(format!("bytes at {:#x}, past the end of a file cut short", self.pos));
+        }
+        self.out.extend_from_slice(present);
+        self.pos = self.pos.checked_add(len).ok_or_else(|| format!("{len} data bytes at {:#x}", self.pos))?;
+        Ok(())
     }
-    out.extend_from_slice(pad);
-    Ok(())
+
+    fn pad(&mut self, pad: &[u8], cut_short: bool) -> Result<(), String> {
+        let want = pad_len(self.pos as usize);
+        let whole = pad.len() == want || (cut_short && pad.len() < want);
+        if !whole || pad.first().is_some_and(|&b| b != PAD_MARK) {
+            return Err(format!("padding at {:#x}: want {want} bytes starting with 'X', have {pad:02x?}", self.pos));
+        }
+        self.run(pad, want as u64)
+    }
 }
 
 /// Writes a whole file, in the order `Save` does: header, table, every record header, then every record's data.
@@ -400,47 +516,51 @@ pub fn write(file: &Precache) -> Result<Vec<u8>, String> {
         out.extend_from_slice(&word.to_le_bytes());
     }
     out.resize(FILE_HEADER + file.records.len() * TABLE_ENTRY, 0);
+    let pos = out.len() as u64;
+    let mut w = Writer { out, pos };
 
     let mut header_at = Vec::with_capacity(file.records.len());
     for record in &file.records {
         if record.body.kind() != kind {
             return Err(format!("a {} record in a {} file", record.body.kind().stem(), kind.stem()));
         }
-        put_pad(&mut out, &record.header_pad)?;
-        header_at.push(out.len() as u64);
+        w.pad(&record.header_pad, false)?;
+        header_at.push(w.pos);
         for word in [record.id, record.flags, record.stale_pointer].into_iter().chain(record.body.words()) {
-            out.extend_from_slice(&word.to_le_bytes());
+            w.run(&word.to_le_bytes(), 4)?;
         }
     }
 
+    let cut_short = file.cut_short();
     for (i, (record, header_at)) in file.records.iter().zip(header_at).enumerate() {
         let (mut data_at, mut data_len) = (0u64, 0u64);
-        match (&record.data, record.flags & NO_DATA != 0) {
+        match (&record.data, record.table_flags & NO_DATA != 0) {
             (None, true) => {}
             (Some(data), false) => {
-                record.body.check_data_len(data.bytes.len())?;
-                put_pad(&mut out, &data.pad)?;
-                data_at = out.len() as u64;
-                data_len = data.bytes.len() as u64;
-                out.extend_from_slice(&data.bytes);
+                w.pad(&data.pad, cut_short)?;
+                data_at = w.pos;
+                data_len = (data.bytes.len() as u64)
+                    .checked_add(data.missing)
+                    .ok_or_else(|| format!("record {i}: {} bytes missing", data.missing))?;
+                w.run(&data.bytes, data_len)?;
             }
-            _ => return Err(format!("record {:#010x}: flags {:#x} disagree with its data", record.id, record.flags)),
+            _ => return Err(format!("record {i}: table flags {:#x} disagree with its data", record.table_flags)),
         }
         let entry = FILE_HEADER + i * TABLE_ENTRY;
-        out[entry..entry + 4].copy_from_slice(&record.id.to_le_bytes());
-        out[entry + 4..entry + 8].copy_from_slice(&record.flags.to_le_bytes());
+        w.out[entry..entry + 4].copy_from_slice(&record.table_id.to_le_bytes());
+        w.out[entry + 4..entry + 8].copy_from_slice(&record.table_flags.to_le_bytes());
         for (j, v) in [header_at, data_at, data_len].into_iter().enumerate() {
             let at = entry + 8 + j * 8;
-            out[at..at + 8].copy_from_slice(&v.to_le_bytes());
+            w.out[at..at + 8].copy_from_slice(&v.to_le_bytes());
         }
     }
 
     if !file.records.is_empty() {
-        put_pad(&mut out, &file.tail_pad)?;
+        w.pad(&file.tail_pad, cut_short)?;
     } else if !file.tail_pad.is_empty() {
         return Err("a file with no records has no padding".to_string());
     }
-    Ok(out)
+    Ok(w.out)
 }
 
 #[cfg(test)]
@@ -469,12 +589,15 @@ mod fn_vectors_precache_formats {
         u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"))
     }
 
-    /// The record the exe's `Save` is given for the resource object `object`.
+    /// The record the exe's `Save` is given for the resource object `object`: the table's id and flags at `+0xC`, the
+    /// header at `+0x18`. A buffer, declaration or list whose `+0x20` is null writes no data bytes.
     fn record_of(kind: Kind, object: &[u8]) -> Record {
         let words: Vec<u32> = (3..kind.header_size() / 4).map(|i| word(object, 0x18 + 4 * i)).collect();
         let body = Body::from_words(kind, &words).expect("body");
-        let (id, flags) = (word(object, 0xc), word(object, 0x10));
+        let table_flags = word(object, 0x10);
+        let stale_pointer = word(object, 0x20);
         let data_len = match body {
+            _ if stale_pointer == 0 => 0,
             Body::IndexBuffer { length, .. } | Body::VertexBuffer { length, .. } => length as usize,
             Body::VertexDecl { elements } => {
                 assert!(elements <= 8, "{elements} elements");
@@ -486,13 +609,16 @@ mod fn_vectors_precache_formats {
             }
             Body::Texture { .. } | Body::Surface { .. } | Body::VertexShader | Body::PixelShader => 0,
         };
+        let data = || Payload { pad: Vec::new(), bytes: source_data(data_len), missing: 0 };
         Record {
-            id,
-            flags,
-            stale_pointer: word(object, 0x20),
+            table_id: word(object, 0xc),
+            table_flags,
+            id: word(object, 0x18),
+            flags: word(object, 0x1c),
+            stale_pointer,
             body,
             header_pad: Vec::new(),
-            data: (flags & NO_DATA == 0).then(|| Payload { pad: Vec::new(), bytes: source_data(data_len) }),
+            data: (table_flags & NO_DATA == 0).then(data),
         }
     }
 
@@ -512,6 +638,7 @@ mod fn_vectors_precache_formats {
     fn fn_00759020_save_writes_every_kind() {
         let v = load(include_str!("../tests/fn_vectors/00759020.vec"), "0x00759020");
         let mut kinds_seen = Vec::new();
+        let (mut flags_apart, mut mismatched) = (0, 0);
         for c in &v.cases {
             let manager = &c.inputs[0];
             let n = c.input_u32(1);
@@ -531,6 +658,12 @@ mod fn_vectors_precache_formats {
             assert_eq!(without_pads(read_back.clone()), model, "case {}", c.index);
             assert_eq!(write(&read_back).expect("write"), exe, "case {}", c.index);
             kinds_seen.push(kind);
+            flags_apart += read_back.records.iter().filter(|r| r.table_flags != r.flags).count();
+            for m in read_back.size_mismatches() {
+                assert_eq!((m.table, m.present), (0, 0), "case {}", c.index);
+                assert_eq!(read_back.records[m.record].stale_pointer, 0, "case {}", c.index);
+                mismatched += 1;
+            }
 
             // The path: `sprintf(path, "precache\%s%i.precache", stem, n)`, the first call recorded.
             let calls = &c.outputs[3];
@@ -545,12 +678,15 @@ mod fn_vectors_precache_formats {
             assert_eq!(kind.file_name(n), path, "case {}", c.index);
         }
         assert!(Kind::ALL.iter().all(|k| kinds_seen.contains(k)), "every kind is saved: {kinds_seen:?}");
+        // One surface whose table and header flags differ; the index, vertex, declaration and list with no object.
+        assert_eq!((flags_apart, mismatched), (1, 4));
     }
 
     /// What `Load` hands the manager's `AddResource` and each record's `ReadData`, against what `read` returns.
     #[test]
     fn fn_00759350_load_delivers_headers_and_data() {
         let v = load(include_str!("../tests/fn_vectors/00759350.vec"), "0x00759350");
+        let mut mismatched = Vec::new();
         for c in &v.cases {
             let case = c.index;
             let vars = &c.inputs[3];
@@ -565,16 +701,19 @@ mod fn_vectors_precache_formats {
             let arena = &c.outputs[3];
             let delivered = word(&c.outputs[4], 0);
 
+            // The one message the exe logs here: an index buffer's `ReadData` found the file short (`0xBD64B8`).
+            let logged = word(&c.outputs[5], 0);
             let file = match read(bytes) {
                 Ok(file) => file,
                 Err(e) => {
-                    // The exe returns false here too, except where only `ReadData` sees the file is short.
-                    let short_data = e.starts_with("record data at") && e.contains("bytes wanted");
-                    assert_eq!(accepted, short_data, "case {case}: the port says {e}");
+                    assert!(!accepted, "case {case}: the port says {e}");
                     continue;
                 }
             };
             assert!(accepted, "case {case}: the exe refuses a file the port reads");
+            let cut = file.cut_short();
+            assert_eq!(logged == 0x00BD_64B8, cut, "case {case}: logged {logged:#x}");
+            assert!(cut || logged == 0, "case {case}: logged {logged:#x}");
             assert_eq!(delivered as usize, file.records.len(), "case {case}: records delivered");
             assert!(file.records.len() <= 3, "case {case}: the spec has room for three objects");
             let mut sink = 0;
@@ -586,17 +725,17 @@ mod fn_vectors_precache_formats {
                     header.extend_from_slice(&w.to_le_bytes());
                 }
                 assert_eq!(&object[0x80..0x80 + header.len()], header.as_slice(), "case {case} record {i}");
-                let Some(data) = &r.data else { continue };
+                let Some(data) = r.loaded_data() else { continue };
+                // A short `fread` and a size of 0 both leave `ReadData` before it takes a sink.
+                if data.missing != 0 || data.bytes.is_empty() {
+                    continue;
+                }
                 let got = match r.body {
                     // `Lock` hands out one 0x40-byte sink per call; the elements go to one the same way.
-                    Body::IndexBuffer { .. } | Body::VertexBuffer { .. } | Body::VertexDecl { .. } => {
-                        sink += 0x40;
-                        &sinks[sink - 0x40..]
-                    }
-                    Body::Surface { .. } => {
-                        if data.bytes.is_empty() {
-                            continue;
-                        }
+                    Body::IndexBuffer { .. }
+                    | Body::VertexBuffer { .. }
+                    | Body::VertexDecl { .. }
+                    | Body::Surface { .. } => {
                         sink += 0x40;
                         &sinks[sink - 0x40..]
                     }
@@ -611,10 +750,28 @@ mod fn_vectors_precache_formats {
                     }
                 };
                 assert!(data.bytes.len() <= 0x40, "case {case}: {} bytes", data.bytes.len());
-                assert_eq!(&got[..data.bytes.len()], data.bytes.as_slice(), "case {case} record {i} data");
+                // A buffer takes its header's length of the table's bytes (`0x756F85`).
+                let copied = match r.body {
+                    Body::IndexBuffer { length, .. } | Body::VertexBuffer { length, .. } => {
+                        data.bytes.len().min(length as usize)
+                    }
+                    _ => data.bytes.len(),
+                };
+                assert_eq!(&got[..copied], &data.bytes[..copied], "case {case} record {i} data");
+                if copied < data.bytes.len() {
+                    assert!(got[copied..data.bytes.len()].iter().all(|&b| b == 0), "case {case} record {i}");
+                }
             }
+            // Nothing else reached a sink: in particular not the file cut short.
+            assert!(sinks[sink..].iter().all(|&b| b == 0), "case {case}: a sink was written");
             assert_eq!(write(&file).expect("write"), bytes, "case {case}");
+            mismatched.extend(file.size_mismatches().iter().map(|m| (case, m.described, m.table, m.present)));
         }
+        assert_eq!(
+            mismatched,
+            [(10, Some(16), 16, 8), (12, Some(20), 0, 0), (13, Some(8), 16, 16)],
+            "the cut file, the record with no bytes and the longer block"
+        );
     }
 
     #[test]
@@ -679,7 +836,8 @@ mod fn_vectors_precache_formats {
         (0..a.len()).filter(|&i| a[i] != b[i]).collect()
     }
 
-    /// Changing one parsed field changes that field's bytes, in the table too where the table repeats it, and no others.
+    /// Changing one parsed field changes that field's bytes and no others: the table's id and flags apart from the
+    /// header's. A changed length word writes, and is reported as a size mismatch.
     #[test]
     fn write_changes_only_the_bytes_of_the_field_changed() {
         const FLIP: u32 = 0xA5A5_A5A4; // every byte changes, the NO_DATA bit does not
@@ -702,14 +860,23 @@ mod fn_vectors_precache_formats {
                 header_at.push(pos);
                 pos += header;
                 let body = Body::from_words(kind, &words).expect("body");
-                records.push(Record { id: 0x1000 + i, flags: 1, stale_pointer: 0x2000 + i, body, header_pad, data: None });
+                records.push(Record {
+                    table_id: 0x1000 + i,
+                    table_flags: 1,
+                    id: 0x1000 + i,
+                    flags: 1,
+                    stale_pointer: 0x2000 + i,
+                    body,
+                    header_pad,
+                    data: None,
+                });
             }
             for r in &mut records {
                 let pad = numbered_pad(pos);
                 pos += pad.len();
                 data_at.push(pos);
                 pos += data_len;
-                r.data = Some(Payload { pad, bytes: (1..=data_len as u8).collect() });
+                r.data = Some(Payload { pad, bytes: (1..=data_len as u8).collect(), missing: 0 });
             }
             let file = Precache { kind, records, tail_pad: numbered_pad(pos) };
             let bytes = write(&file).expect("write");
@@ -723,24 +890,25 @@ mod fn_vectors_precache_formats {
                     edit(&mut other.records[i]);
                     write(&other).map(|out| differing(&bytes, &out))
                 };
-                let id: Vec<usize> = word_at(entry).chain(word_at(at)).collect();
-                assert_eq!(changed(&|r| r.id ^= FLIP), Ok(id), "{} id {i}", kind.stem());
-                let flags: Vec<usize> = word_at(entry + 4).chain(word_at(at + 4)).collect();
-                assert_eq!(changed(&|r| r.flags ^= FLIP), Ok(flags), "{} flags {i}", kind.stem());
+                let only = |from: usize| Ok::<Vec<usize>, String>(word_at(from).collect());
+                assert_eq!(changed(&|r| r.table_id ^= FLIP), only(entry), "{} table id {i}", kind.stem());
+                assert_eq!(changed(&|r| r.table_flags ^= FLIP), only(entry + 4), "{} table flags {i}", kind.stem());
+                assert_eq!(changed(&|r| r.id ^= FLIP), only(at), "{} id {i}", kind.stem());
+                assert_eq!(changed(&|r| r.flags ^= FLIP), only(at + 4), "{} flags {i}", kind.stem());
                 let pointer: Vec<usize> = word_at(at + 8).collect();
                 assert_eq!(changed(&|r| r.stale_pointer ^= FLIP), Ok(pointer), "{} pointer {i}", kind.stem());
                 for k in 0..words.len() {
-                    let got = changed(&|r| {
+                    let edit = |r: &mut Record| {
                         let mut other = words.clone();
                         other[k] ^= FLIP;
                         r.body = Body::from_words(kind, &other).expect("body");
-                    });
-                    if length_word == Some(k) {
-                        assert!(got.is_err(), "{} length word {i}: {got:?}", kind.stem());
-                    } else {
-                        let want: Vec<usize> = word_at(at + 12 + 4 * k).collect();
-                        assert_eq!(got, Ok(want), "{} word {k} of record {i}", kind.stem());
-                    }
+                    };
+                    assert_eq!(changed(&edit), only(at + 12 + 4 * k), "{} word {k} of record {i}", kind.stem());
+                    let mut other = file.clone();
+                    edit(&mut other.records[i]);
+                    let reported: Vec<usize> = other.size_mismatches().iter().map(|m| m.record).collect();
+                    let want = if length_word == Some(k) { vec![i] } else { Vec::new() };
+                    assert_eq!(reported, want, "{} word {k} of record {i}", kind.stem());
                 }
                 for j in 0..data_len {
                     let got = changed(&|r| r.data.as_mut().expect("data").bytes[j] ^= 0xFF);
