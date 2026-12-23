@@ -1,0 +1,62 @@
+name: "The character proxy's registration, 0x42CB90: put the proxy's listener into, or take it out of, the object's listener array"
+function: 0x0042cb90
+convention: stdcall
+pops: 4
+# fpu_cw 0x027F: integer code only.
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+# Reads (PROVEN, disassembly 0x42CB90..0x42CC57): eax = the object, esi = the proxy (may be 0), [esp+4] = the add flag
+# (its low byte). The collidable is object+0x10; type byte collidable+0x18, owner = collidable + signed byte [+0x10].
+# Type 1: under the critical section 0xE79248, listener proxy+8 (0 for a null proxy): add 0x42CC60, else 0x42CD40. Type 2:
+# listener proxy+0xC: add 0x42CDF0, else 0x42CE30 (edi). Any other type: nothing. The four run as the code (their slots
+# name 0x247C3F0, 0x247DB30 and 0x409350 in the mid-mission dump). Here the owner is the object itself (offset byte -16).
+# Branches: type 1 / 2 / neither, add / remove, proxy null / not, listener present / absent, an emptied slot.
+args:
+  - {name: obj, kind: inout, reg: eax, size: 0x100, fields: [
+      {name: off, offset: 0x20, kind: u8, min: 0xF0, max: 0xF0},
+      {name: type, offset: 0x28, kind: u8, min: 1, max: 2},
+      {name: blk, offset: 0xCC, kind: ptr, to: blk},
+      {name: pdata, offset: 0x8C, kind: ptr, to: parr, at: 4},
+      {name: pcount, offset: 0x90, kind: int, min: 0, max: 4, edges: none},
+      {name: pcap, offset: 0x94, kind: int, min: 8, max: 8}]}
+  - {name: proxy, kind: int, reg: esi, min: 0x1000, max: 0x1000, edges: none}
+  - {name: add, kind: int, min: 0, max: 1, edges: none}
+  - {name: blk, kind: heap, size: 0x10, fields: [
+      {name: data, offset: 8, kind: ptr, to: earr, at: 4},
+      {name: count, offset: 0xC, kind: u16, min: 0, max: 4, edges: none},
+      {name: cap, offset: 0xE, kind: u16, min: 0x8008, max: 0x8008}]}
+  - {name: earr, kind: heap, size: 0x24, fields: [
+      {name: before, offset: 0x00, kind: int, min: 0, max: 0},
+      {name: a0, offset: 0x04, kind: int, min: 0, max: 0},
+      {name: a1, offset: 0x08, kind: int, min: 0, max: 0},
+      {name: a2, offset: 0x0C, kind: int, min: 0, max: 0},
+      {name: a3, offset: 0x10, kind: int, min: 0, max: 0}]}
+  - {name: parr, kind: heap, size: 0x24, fields: [
+      {name: before, offset: 0x00, kind: int, min: 0, max: 0},
+      {name: a0, offset: 0x04, kind: int, min: 0, max: 0},
+      {name: a1, offset: 0x08, kind: int, min: 0, max: 0},
+      {name: a2, offset: 0x0C, kind: int, min: 0, max: 0},
+      {name: a3, offset: 0x10, kind: int, min: 0, max: 0}]}
+capture: ["out:obj", "out:blk", "out:earr", "out:parr"]
+cases:
+  # entity, add: empty, append, an emptied slot, null proxy
+  - {obj: {type: 1}, add: 1}
+  - {obj: {type: 1}, add: 1, blk: {count: 2}, earr: {a0: 0x55, a1: 0x66}}
+  - {obj: {type: 1}, add: 1, blk: {count: 3}, earr: {a0: 0x55, a1: 0, a2: 0x66}}
+  - {obj: {type: 1}, add: 1, proxy: 0, blk: {count: 1}, earr: {a0: 0x55}}
+  - {obj: {type: 1}, add: 0x100, blk: {count: 1}, earr: {a0: 0x1008}}
+  # entity, remove: present, absent, not the phantom's listener
+  - {obj: {type: 1}, add: 0, blk: {count: 3}, earr: {a0: 0x55, a1: 0x1008, a2: 0x66}}
+  - {obj: {type: 1}, add: 0, blk: {count: 2}, earr: {a0: 0x55, a1: 0x100C}}
+  - {obj: {type: 1}, add: 0, blk: {count: 2}, earr: {a0: 0x1008, a1: 0x1008}}
+  # phantom, add and remove
+  - {obj: {type: 2, pcount: 0}, add: 1}
+  - {obj: {type: 2, pcount: 2}, add: 1, parr: {a0: 0x55, a1: 0}}
+  - {obj: {type: 2, pcount: 1}, add: 1, proxy: 0, parr: {a0: 0x55}}
+  - {obj: {type: 2, pcount: 3}, add: 0, parr: {a0: 0x55, a1: 0x100C, a2: 0x66}}
+  - {obj: {type: 2, pcount: 2}, add: 0, parr: {a0: 0x55, a1: 0x1008}}
+  - {obj: {type: 2, pcount: 3}, add: 0, parr: {a0: 0x100C, a1: 0x55, a2: 0x100C}}
+  # neither
+  - {obj: {type: 0}, add: 1}
+  - {obj: {type: 3, pcount: 1}, add: 0, parr: {a0: 0x100C}}
