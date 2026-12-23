@@ -1,0 +1,44 @@
+name: "0x6D2DD0 packs a position into eight bytes"
+function: 0x006d2dd0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# EAX = three floats; ESI = destination; XMM1/XMM4 = x's lower and upper end, XMM5/XMM2 = y's, XMM7/XMM3 = z's. XMM6 is
+# loaded from 0xB9B664 (1.0) by the code itself. Each axis: (v - lo) / (hi - lo) clamped to 0..1 (COMISS, a NaN passes),
+# times 65535 (0xBEA9BC), floor (0x407840, msvcr80's: needs --dump), _ftol2 (0x9EE7B6). Writes x<<32 | y<<16 | z.
+# The destination is 12 bytes so that the vectors show the last four are not written.
+# Branches per axis: below 0, above 1, inside, NaN; lo == hi (0/0 and x/0).
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+args:
+  - name: v
+    kind: in
+    reg: eax
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -700, max: 700, edges: none}
+      - {name: y, offset: 4, kind: f32, min: -700, max: 700, edges: none}
+      - {name: z, offset: 8, kind: f32, min: -700, max: 700, edges: none}
+  - {name: dest, kind: out, reg: esi, size: 12, fill: 0xCD}
+  - {name: lox, kind: f32, reg: xmm1, default: -500, min: -600, max: -1}
+  - {name: hiy, kind: f32, reg: xmm2, default: 500, min: 1, max: 600}
+  - {name: hiz, kind: f32, reg: xmm3, default: 500, min: 1, max: 600}
+  - {name: hix, kind: f32, reg: xmm4, default: 500, min: 1, max: 600}
+  - {name: loy, kind: f32, reg: xmm5, default: -500, min: -600, max: -1}
+  - {name: loz, kind: f32, reg: xmm7, default: -500, min: -600, max: -1}
+capture: ["out:dest"]
+cases:
+  - {v: {x: 0, y: 0, z: 0}}
+  - {v: {x: -500, y: 500, z: 1.5}}
+  - {v: {x: -501, y: 501, z: -0.25}}
+  - {v: {x: 501, y: -501, z: 499.99}}
+  - {v: {x: "nan", y: 1, z: 2}}
+  - {v: {x: 1, y: "nan", z: 2}}
+  - {v: {x: 1, y: 2, z: "nan"}}
+  - {v: {x: "nan", y: "nan", z: "nan"}}
+  - {v: {x: "inf", y: "-inf", z: "-0"}}
+  - {v: {x: 10, y: 20, z: 30}, lox: -100, hix: 300, loy: -50, hiy: 70, loz: 0, hiz: 40}
+  - {v: {x: 1, y: 1, z: 1}, lox: 1, hix: 1, loy: 0, hiy: 0, loz: 2, hiz: 2}
+  - {v: {x: -0.0, y: -0.0, z: -0.0}, lox: 0, hix: 1, loy: 0, hiy: 1, loz: 0, hiz: 1}
+generate: {seed: 0x6D2DD0, count: 60, edges: false}
