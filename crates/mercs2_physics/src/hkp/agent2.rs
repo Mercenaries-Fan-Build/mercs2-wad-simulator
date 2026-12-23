@@ -15,11 +15,12 @@
 //! `RDTSC`) are not ported.
 
 use super::contact::ContactPoint;
-use super::dispatch::{agent2_record, AGENT2_CONTINUOUS_TABLE, AGENT2_NULL, AGENT2_SPHERE_SPHERE, AGENT2_TABLE};
+use super::convex_agent::CastPoint;
+use super::dispatch::{agent2_record, AGENT2_CONTINUOUS_TABLE, AGENT2_NULL, AGENT2_SPHERE_BOX, AGENT2_SPHERE_CAPSULE, AGENT2_SPHERE_SPHERE, AGENT2_TABLE};
 use super::input::{ContactMgr, OutputPoint, ProcessOutput};
 use super::narrowphase::{CdShape, NO_ID};
 use super::shape::{Convex, Transform};
-use super::sphere_agent::sphere_sphere_hit;
+use super::sphere_agent::{sphere_box_hit, sphere_capsule_hit, sphere_sphere_hit};
 
 /// The command the bridge's create writes to the entry's first byte (`0x8D2142`): the Nn machine calls the agent's
 /// process slot (`0x909CCC`).
@@ -32,10 +33,12 @@ pub const SPHERE_SPHERE_SIZE: u16 = 0x10;
 /// `0x8B2000`'s `+0x06` (and `0x8D2260`'s for the null object): the flags word.
 pub const AGENT2_FLAGS: u16 = 1;
 
-/// agent2 #31 `hkpSphereSphereAgent` (create `0x8B2000`, vtable `0xB574E8`, 0x10 bytes): `+0x04` size
-/// [`SPHERE_SPHERE_SIZE`], `+0x06` flags [`AGENT2_FLAGS`].
+/// The agent2 objects of 0x10 bytes that hold one contact point, `+0x04` size [`SPHERE_SPHERE_SIZE`], `+0x06` flags
+/// [`AGENT2_FLAGS`]: #31 `hkpSphereSphereAgent` (create `0x8B2000`, vtable `0xB574E8`), #33 `hkpSphereCapsuleAgent`
+/// (`0x8B2820`, `0xB57544`) and #37 `hkpSphereBoxAgent` (`0x8B5180`, `0xB57684`). Their clean-ups (`0x8B1FC0`,
+/// `0x8B2860`, `0x8B5110`) are the same instructions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SphereSphereAgent {
+pub struct OnePointAgent {
     /// `+0x08` the owner: the entry's contact manager (a handle of the island's managers).
     pub owner: usize,
     /// `+0x0C` the contact point id its manager gave (0xFFFF = none).
@@ -50,10 +53,19 @@ pub enum Agent2Instance {
     /// does not delete it).
     Null,
     /// Agent2 #31, sphere against sphere.
-    SphereSphere(SphereSphereAgent),
+    SphereSphere(OnePointAgent),
+    /// Agent2 #33, sphere (A) against capsule (B).
+    SphereCapsule(OnePointAgent),
+    /// Agent2 #37, sphere (A) against box (B).
+    SphereBox(OnePointAgent),
     /// An agent2 type the port does not have ([`unported_agent2`] logged it): the pair makes no contacts.
     Unported { agent2: u8 },
 }
+
+/// The word #37's inside path reads at `+0x1C` of the output slot it builds its point in is whatever `FUN_008FDA80`'s
+/// stack output buffer holds there. The port's output has no earlier contents; +0 stands for that word. It reaches the
+/// contact position's lane 3 only.
+const EMPTY_SLOT_W: f32 = 0.0;
 
 /// A cdBody as the agent2 functions read it: its shape (`+0x00`) and the motion's transform (`+0x08`, translation at
 /// `+0x30`).
@@ -99,7 +111,7 @@ impl Agent2Instance {
         let t = bridge_select(&AGENT2_TABLE, &AGENT2_CONTINUOUS_TABLE, continuous, type_a, type_b);
         match t {
             AGENT2_NULL => Agent2Instance::Null,
-            AGENT2_SPHERE_SPHERE => Agent2Instance::SphereSphere(SphereSphereAgent { owner: manager, id: NO_ID }),
+            AGENT2_SPHERE_SPHERE => Agent2Instance::SphereSphere(OnePointAgent { owner: manager, id: NO_ID }),
             _ => {
                 unported_agent2(t, type_a, type_b);
                 Agent2Instance::Unported { agent2: t }
@@ -111,63 +123,72 @@ impl Agent2Instance {
     /// holds 0 (`0x8D2268`), an instance of a type the port does not have none.
     pub fn owner(&self) -> Option<usize> {
         match self {
-            Agent2Instance::SphereSphere(s) => Some(s.owner),
+            Agent2Instance::SphereSphere(s) | Agent2Instance::SphereCapsule(s) | Agent2Instance::SphereBox(s) => Some(s.owner),
             Agent2Instance::Null | Agent2Instance::Unported { .. } => None,
         }
     }
 
-    /// The contact point id the instance holds (`+0x0C` of #31), 0xFFFF for none; the other instances hold no id.
+    /// The contact point id a one-point instance holds (`+0x0C`), 0xFFFF for none; the other instances hold no id here.
     pub fn contact_point_id(&self) -> Option<u16> {
         match self {
-            Agent2Instance::SphereSphere(s) => Some(s.id),
+            Agent2Instance::SphereSphere(s) | Agent2Instance::SphereCapsule(s) | Agent2Instance::SphereBox(s) => Some(s.id),
             Agent2Instance::Null | Agent2Instance::Unported { .. } => None,
         }
     }
 
-    /// The bridge's process `0x8D2150` → the instance's slot `+0x18` with (cdBodyA, cdBodyB, input, output): #31's is
-    /// `0x8B2130`; the null object's is `0x8C1FA0` (`ret 0x10`).
+    /// The instance's slot `+0x18` (process) with (cdBodyA, cdBodyB, input, output), which the Nn machine calls itself
+    /// (`0x909CCC`): #31's is `0x8B2130`, #33's `0x8B3910`, #37's `0x8B5400`; the null object's is `0x8C1FA0`
+    /// (`ret 0x10`). An instance that meets a pair of shapes its agent type does not take logs and does nothing.
     pub(crate) fn process(&mut self, a: &Agent2Body, b: &Agent2Body, tolerance: f32, output: &mut ProcessOutput, mgr: &mut dyn ContactMgr) {
-        match self {
-            Agent2Instance::Null | Agent2Instance::Unported { .. } => {}
-            Agent2Instance::SphereSphere(s) => s.process(a, b, tolerance, output, mgr),
-        }
+        self.process_over(a, b, tolerance, EMPTY_SLOT_W, output, mgr)
     }
 
-    /// The bridge's destroy `0x8D1FC0` → the instance's slot `+0x1C` (clean-up): #31's `0x8B1FC0` removes its contact
-    /// point when it has one (owner slot `+0x14`) and sets the id to 0xFFFF, then deletes the object (the destructor,
-    /// slot 0, with flag 1: here the entry's removal from the track); the null object's `0x848E30` (`ret 4`) does
-    /// nothing and does not delete the static object.
+    /// [`Agent2Instance::process`] with the word at `+0x1C` of the output slot the point is built in, which #37's
+    /// inside path reads ([`sphere_box_hit`]).
+    fn process_over(&mut self, a: &Agent2Body, b: &Agent2Body, tolerance: f32, stale_w: f32, output: &mut ProcessOutput, mgr: &mut dyn ContactMgr) {
+        let (ta, tb) = (a.transform, b.transform);
+        let (agent2, state, hit) = match (self, a.shape, b.shape) {
+            (Agent2Instance::Null | Agent2Instance::Unported { .. }, _, _) => return,
+            (Agent2Instance::SphereSphere(s), CdShape::Convex(Convex::Sphere(sa)), CdShape::Convex(Convex::Sphere(sb))) => {
+                let hit = sphere_sphere_hit(sa, sb, ta, tb, tolerance).map(|h| ContactPoint { position: h.position, separating_normal: [h.normal[0], h.normal[1], h.normal[2], h.process_w] });
+                (AGENT2_SPHERE_SPHERE, s, hit)
+            }
+            (Agent2Instance::SphereCapsule(s), CdShape::Convex(Convex::Sphere(sa)), CdShape::Convex(Convex::Capsule(sb))) => (AGENT2_SPHERE_CAPSULE, s, sphere_capsule_hit(sa, sb, ta, tb, tolerance).map(contact_point)),
+            (Agent2Instance::SphereBox(s), CdShape::Convex(Convex::Sphere(sa)), CdShape::Convex(Convex::Box(sb))) => (AGENT2_SPHERE_BOX, s, sphere_box_hit(sa, sb, ta, tb, tolerance, stale_w).map(contact_point)),
+            (Agent2Instance::SphereSphere(_), _, _) => return unported_agent2(AGENT2_SPHERE_SPHERE, a.shape.shape_type(), b.shape.shape_type()),
+            (Agent2Instance::SphereCapsule(_), _, _) => return unported_agent2(AGENT2_SPHERE_CAPSULE, a.shape.shape_type(), b.shape.shape_type()),
+            (Agent2Instance::SphereBox(_), _, _) => return unported_agent2(AGENT2_SPHERE_BOX, a.shape.shape_type(), b.shape.shape_type()),
+        };
+        debug_assert!(agent2 != AGENT2_NULL);
+        state.take(hit, output, mgr);
+    }
+
+    /// The bridge's destroy `0x8D1FC0` → the instance's slot `+0x1C` (clean-up): #31's `0x8B1FC0` (#33's `0x8B2860`,
+    /// #37's `0x8B5110`) removes its contact point when it has one (owner slot `+0x14`) and sets the id to 0xFFFF, then
+    /// deletes the object (the destructor, slot 0, with flag 1: here the entry's removal from the track); the null
+    /// object's `0x848E30` (`ret 4`) does nothing and does not delete the static object.
     pub fn cleanup(&mut self, mgr: &mut dyn ContactMgr) {
         match self {
             Agent2Instance::Null | Agent2Instance::Unported { .. } => {}
-            Agent2Instance::SphereSphere(s) => s.cleanup(mgr),
+            Agent2Instance::SphereSphere(s) | Agent2Instance::SphereCapsule(s) | Agent2Instance::SphereBox(s) => s.cleanup(mgr),
         }
     }
 }
 
-/// The two sphere shapes of a pair of cdBodies, or none (an agent2 #31 only ever sees two spheres: the dispatcher's
-/// table names it for the shape types (2, 2) alone).
-fn spheres<'a>(a: &Agent2Body<'a>, b: &Agent2Body<'a>) -> Option<(&'a super::shape::SphereShape, &'a super::shape::SphereShape)> {
-    match (a.shape, b.shape) {
-        (CdShape::Convex(Convex::Sphere(sa)), CdShape::Convex(Convex::Sphere(sb))) => Some((sa, sb)),
-        _ => None,
-    }
+/// A kernel's point as the contact point an instance's process builds.
+fn contact_point(p: CastPoint) -> ContactPoint {
+    ContactPoint { position: p.position, separating_normal: p.normal }
 }
 
-impl SphereSphereAgent {
-    /// `0x8B2130` after its profiler record: [`sphere_sphere_hit`] of the pair with the input's tolerance. Out of range
-    /// (or a NaN) with a contact point id: the owner's slot `+0x14` removes it (`0x8B2320`..`0x8B2330`) and the id
-    /// becomes 0xFFFF. In range: the contact point (position, normal xyz and w); with no id the owner's slot `+0x0C`
-    /// addContactPoint gives one (`0x8B22D5`..`0x8B22F8`, its AX); with an id (given now or before) the point goes to
-    /// the output with it (`0x8B22FC`..`0x8B230F`: `+0x20` = id, the cursor `+0x30`), without one it does not.
-    fn process(&mut self, a: &Agent2Body, b: &Agent2Body, tolerance: f32, output: &mut ProcessOutput, mgr: &mut dyn ContactMgr) {
-        let Some((sa, sb)) = spheres(a, b) else {
-            unported_agent2(AGENT2_SPHERE_SPHERE, a.shape.shape_type(), b.shape.shape_type());
-            return;
-        };
-        match sphere_sphere_hit(sa, sb, a.transform, b.transform, tolerance) {
-            Some(h) => {
-                let point = ContactPoint { position: h.position, separating_normal: [h.normal[0], h.normal[1], h.normal[2], h.process_w] };
+impl OnePointAgent {
+    /// The tail `0x8B2130`, `0x8B3910` and `0x8B5400` share. Nothing found, with a contact point id: the owner's slot
+    /// `+0x14` removes it (`0x8B2320`..`0x8B2330`) and the id becomes 0xFFFF. A point found: with no id the owner's
+    /// slot `+0x0C` addContactPoint gives one (`0x8B22D5`..`0x8B22F8`, its AX); with an id (given now or before) the
+    /// point goes to the output with it (`0x8B22FC`..`0x8B230F`: `+0x20` = id, the cursor `+0x30`), without one it does
+    /// not.
+    fn take(&mut self, hit: Option<ContactPoint>, output: &mut ProcessOutput, mgr: &mut dyn ContactMgr) {
+        match hit {
+            Some(point) => {
                 if self.id == NO_ID {
                     self.id = mgr.add_contact_point(&point);
                 }
@@ -184,8 +205,8 @@ impl SphereSphereAgent {
         }
     }
 
-    /// `0x8B1FC0`: with a contact point id, the owner's slot `+0x14` removes it and the id becomes 0xFFFF
-    /// (`0x8B1FC3`..`0x8B1FDE`); the object is then deleted (`0x8B1FE5`..`0x8B1FED`).
+    /// `0x8B1FC0` (`0x8B2860`, `0x8B5110`): with a contact point id, the owner's slot `+0x14` removes it and the id
+    /// becomes 0xFFFF (`0x8B1FC3`..`0x8B1FDE`); the object is then deleted (`0x8B1FE5`..`0x8B1FED`).
     fn cleanup(&mut self, mgr: &mut dyn ContactMgr) {
         if self.id != NO_ID {
             mgr.remove_contact_point(self.id);
@@ -199,7 +220,7 @@ impl SphereSphereAgent {
 mod fn_vectors_agent2 {
     use super::*;
     use crate::hkp::dispatch::{agent3_type, AGENT_BRIDGE};
-    use crate::hkp::shape::SphereShape;
+    use crate::hkp::shape::{BoxShape, CapsuleShape, SphereShape};
     use mercs2_formats::fn_vectors::{End, Vectors};
 
     const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
@@ -244,6 +265,10 @@ mod fn_vectors_agent2 {
         same_bits(quiet(exe), quiet(port))
     }
 
+    fn same_but_nan_sign(exe: u32, port: u32) -> bool {
+        same_bits(exe, port) || (f32::from_bits(exe).is_nan() && exe ^ port == 0x8000_0000)
+    }
+
     fn load(text: &str, function: &str) -> Vectors {
         let v = Vectors::parse(text).expect("vectors file parses");
         assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
@@ -278,7 +303,53 @@ mod fn_vectors_agent2 {
     #[test]
     fn fn_008b2130_sphere_sphere_process() {
         let v = load(include_str!("../../tests/fn_vectors/008b2130.vec"), "0x008b2130");
-        let snan_rows = nan_rows(&v);
+        process_agrees(&v, Agent2Instance::SphereSphere, sphere, &[]);
+    }
+
+    fn lanes(b: &[u8], off: usize) -> [f32; 4] {
+        [0, 4, 8, 12].map(|k| f32::from_bits(word(b, off + k)))
+    }
+
+    fn capsule(b: &[u8]) -> Convex {
+        Convex::Capsule(CapsuleShape { radius: f32::from_bits(word(b, 0x10)), vertex_a: lanes(b, 0x20), vertex_b: lanes(b, 0x30) })
+    }
+
+    fn cuboid(b: &[u8]) -> Convex {
+        Convex::Box(BoxShape { radius: f32::from_bits(word(b, 0x10)), half_extents: lanes(b, 0x20) })
+    }
+
+    /// `0x8B3910`, agent2 #33's process, against [`Agent2Instance::process`] as in `fn_008b2130_sphere_sphere_process`.
+    #[test]
+    fn fn_008b3910_sphere_capsule_process() {
+        let v = load(include_str!("../../tests/fn_vectors/008b3910.vec"), "0x008b3910");
+        process_agrees(&v, Agent2Instance::SphereCapsule, capsule, &[]);
+    }
+
+    /// `0x8B5400`, agent2 #37's process, the same way; the word at `+0x1C` of the case's output slot is the one its
+    /// inside path reads.
+    ///
+    /// Not equal on [`SPHERE_BOX_SIGN_ROWS`]: each has a signalling NaN that an arithmetic instruction takes straight
+    /// from memory while the register holds a quiet NaN of the same payload and the other sign (`fsub` at `0x8B57C4`,
+    /// `fadd` at `0x8B57D4`..). The x87 keeps the register's; [`super::x87`] quiets the memory operand first and then
+    /// takes the positive one. Those rows are compared with NaN signs cleared, and the test fails if the set of rows
+    /// that differ changes.
+    #[test]
+    fn fn_008b5400_sphere_box_process_all_but_nan_signs_on_eight_rows() {
+        let v = load(include_str!("../../tests/fn_vectors/008b5400.vec"), "0x008b5400");
+        process_agrees(&v, Agent2Instance::SphereBox, cuboid, &SPHERE_BOX_SIGN_ROWS);
+    }
+
+    const SPHERE_BOX_SIGN_ROWS: [u32; 8] = [30, 108, 122, 136, 236, 248, 260, 373];
+
+    fn signalling(w: u32) -> bool {
+        w & 0x7FC0_0000 == 0x7F80_0000 && w & 0x003F_FFFF != 0
+    }
+
+    /// Every row of a one-point instance's process: the owner's add and remove calls, the point added and the point
+    /// written, the cursor and the id.
+    fn process_agrees(v: &Vectors, variant: fn(OnePointAgent) -> Agent2Instance, shape_b: fn(&[u8]) -> Convex, sign_rows: &[u32]) {
+        let mut signs_differed: Vec<u32> = Vec::new();
+        let snan_rows = nan_rows(v);
         let (mut added, mut removed, mut pushed, mut held, mut refused) = (0, 0, 0, 0, 0);
         let mut bad: Vec<String> = Vec::new();
         for c in &v.cases {
@@ -290,13 +361,13 @@ mod fn_vectors_agent2 {
             let advance = word(&c.outputs[3], 0).wrapping_sub(word(&c.inputs[13], 0));
             let id_in = half(&c.inputs[9], 0xC);
             let id_out = half(&c.outputs[2], 0xC);
-            let (ca, cb) = (sphere(&c.inputs[1]), sphere(&c.inputs[2]));
+            let (ca, cb) = (sphere(&c.inputs[1]), shape_b(&c.inputs[2]));
             let (ta, tb) = (transform(&c.inputs[3]), transform(&c.inputs[4]));
             let (a, b) = (Agent2Body { shape: CdShape::Convex(&ca), transform: &ta }, Agent2Body { shape: CdShape::Convex(&cb), transform: &tb });
-            let mut instance = Agent2Instance::SphereSphere(SphereSphereAgent { owner: 0, id: id_in });
+            let mut instance = variant(OnePointAgent { owner: 0, id: id_in });
             let mut mgr = Recorder { answer: half(sink_in, 0x30), added: Vec::new(), removed: Vec::new() };
             let mut output = ProcessOutput::default();
-            instance.process(&a, &b, f32::from_bits(word(&c.inputs[12], 4)), &mut output, &mut mgr);
+            instance.process_over(&a, &b, f32::from_bits(word(&c.inputs[12], 4)), f32::from_bits(word(&c.inputs[7], 0x1C)), &mut output, &mut mgr);
             let mut fail = |what: String| bad.push(format!("case {}: {what}", c.index));
             if mgr.added.len() != add_calls as usize {
                 fail(format!("exe add calls {add_calls}, port {}", mgr.added.len()));
@@ -317,7 +388,11 @@ mod fn_vectors_agent2 {
                 let want: [u32; 8] = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| word(sink_out, 0x10 + 4 * i));
                 let have = [p.position, p.separating_normal].concat().into_iter().map(f32::to_bits).collect::<Vec<_>>();
                 if !want.iter().zip(&have).all(|(&e, &g)| same_bits_on_row(e, g, snan_row)) {
-                    fail(format!("add point: exe {want:08x?}, port {have:08x?}"));
+                    if sign_rows.contains(&c.index) && want.iter().zip(&have).all(|(&e, &g)| same_but_nan_sign(e, g)) {
+                        signs_differed.push(c.index);
+                    } else {
+                        fail(format!("add point: exe {want:08x?}, port {have:08x?}"));
+                    }
                 }
             }
             if let (0x30, Some(p)) = (advance, output.points.first()) {
@@ -325,8 +400,15 @@ mod fn_vectors_agent2 {
                 let want: [u32; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|i| word(pts, 4 * i));
                 let have = [p.point.position, p.point.separating_normal].concat().into_iter().map(f32::to_bits).chain([p.id]).collect::<Vec<_>>();
                 if !want.iter().zip(&have).all(|(&e, &g)| same_bits_on_row(e, g, snan_row)) {
-                    fail(format!("output point: exe {want:08x?}, port {have:08x?}"));
+                    if sign_rows.contains(&c.index) && want.iter().zip(&have).all(|(&e, &g)| same_but_nan_sign(e, g)) {
+                        signs_differed.push(c.index);
+                    } else {
+                        fail(format!("output point: exe {want:08x?}, port {have:08x?}"));
+                    }
                 }
+            }
+            if sign_rows.contains(&c.index) {
+                assert!([1, 2, 3, 4].iter().any(|&k| c.inputs[k].chunks_exact(4).any(|w| signalling(word(w, 0)))), "case {} has no signalling NaN", c.index);
             }
             added += usize::from(add_calls == 1);
             removed += usize::from(remove_calls == 1);
@@ -335,6 +417,8 @@ mod fn_vectors_agent2 {
             refused += usize::from(add_calls == 1 && advance == 0);
         }
         assert!(bad.is_empty(), "{} cases differ: {bad:#?}", bad.len());
+        signs_differed.dedup();
+        assert_eq!(signs_differed, sign_rows, "the rows whose NaN signs differ");
         assert!(added > 0 && removed > 0 && pushed > 0 && held > 0 && refused > 0, "all branches reached: {added} added, {removed} removed, {pushed} pushed, {held} held, {refused} refused");
     }
 
@@ -352,7 +436,7 @@ mod fn_vectors_agent2 {
             let remove_calls = word(sink_out, 0x3C).wrapping_sub(word(sink_in, 0x3C));
             let dtor_calls = word(sink_out, 0x44).wrapping_sub(word(sink_in, 0x44));
             let id_in = half(&c.inputs[4], 0xC);
-            let mut instance = Agent2Instance::SphereSphere(SphereSphereAgent { owner: 0, id: id_in });
+            let mut instance = Agent2Instance::SphereSphere(OnePointAgent { owner: 0, id: id_in });
             let mut mgr = Recorder { answer: 0, added: Vec::new(), removed: Vec::new() };
             instance.cleanup(&mut mgr);
             let mut fail = |what: String| bad.push(format!("case {}: {what}", c.index));
@@ -446,6 +530,8 @@ mod fn_vectors_agent2 {
                     match i {
                         Agent2Instance::Null => assert_eq!(bridge_select(&AGENT2_TABLE, &AGENT2_CONTINUOUS_TABLE, continuous, ta, tb), AGENT2_NULL),
                         Agent2Instance::SphereSphere(s) => assert_eq!((s.owner, s.id, bridge_select(&AGENT2_TABLE, &AGENT2_CONTINUOUS_TABLE, continuous, ta, tb)), (7, NO_ID, AGENT2_SPHERE_SPHERE)),
+                        Agent2Instance::SphereCapsule(s) => assert_eq!((s.id, bridge_select(&AGENT2_TABLE, &AGENT2_CONTINUOUS_TABLE, continuous, ta, tb)), (NO_ID, AGENT2_SPHERE_CAPSULE)),
+                        Agent2Instance::SphereBox(s) => assert_eq!((s.id, bridge_select(&AGENT2_TABLE, &AGENT2_CONTINUOUS_TABLE, continuous, ta, tb)), (NO_ID, AGENT2_SPHERE_BOX)),
                         Agent2Instance::Unported { agent2 } => assert_eq!(agent2, bridge_select(&AGENT2_TABLE, &AGENT2_CONTINUOUS_TABLE, continuous, ta, tb)),
                     }
                 }
