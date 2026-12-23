@@ -748,8 +748,9 @@ pub trait PumpHost {
     /// `0x6BA070` (`edi` = `channel`, one stack argument: the message): whether it was sent.
     fn send(&mut self, channel: u32, message: &PumpMessage) -> bool;
     /// `0x6D3A10` (`ecx` = `arg`, `esi` = `local`, read and written; returns a pointer, `esi` on every path of its own):
-    /// the word read through the pointer. For a word with both top bits clear it leaves `(arg & 0x3FFFFFFF) |
-    /// (*local & 0x80000000)` in the local (`0x6D3A2B..0x6D3A3B`); for another word whose top nibble is not 4, `arg`.
+    /// the word read through the pointer. What it leaves in the local: for an `arg` of 0, 0 (`0x6D3A15`, `0x5650F7`); for
+    /// another with both top bits clear, `(arg & 0x3FFFFFFF) | (*local & 0x80000000)` (`0x6D3A2B..0x6D3A3B`); with a top
+    /// nibble of 4, what `0x6D3A70` (handed the local's address; a SecuROM slot jump, not read) makes of it; else `arg`.
     fn object_word(&mut self, arg: u32, local: &mut u32) -> u32;
     /// The word at `[[0x1175F30]+0x18]` (the script state), which the pump reads at `0x6C7C0F` and stores in the local
     /// [`PumpHost::object_word`] is handed (`0x6C7C16`).
