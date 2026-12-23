@@ -1,0 +1,143 @@
+name: the bank manager's update (FUN_00601DD0, BankManager::tick then drain_callbacks)
+function: 0x00601dd0
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+max_steps: 400000
+# Reads: [esp+4] = the bank manager (`DAT_01175F9C`), [esp+8] = dt (f32); `ret 8`. Under the manager's critical section.
+#   Manager: 65 slots of 0x1C from +8 {+0 hash, +4 type, +8, +0xC state (1 loading, 3 resident, 4 unloading, 0 free), +0x10 byte
+#   (requested), +0x14 f32 timer, +0x18 owner}; +0x724 the temporary mode; +0x728 20 wanted entries {hash, type, owner};
+#   +0x81C/+0x820 the ambience preset asked and applied; +0x824 12 temporary entries {hash, type, owner 3}; +0x8B4 their count;
+#   +0x8B8 128 callback entries {hash, type, A, B}; +0x10B8 their count. Globals: [0x1175FA8] the ambience player (+0x30
+#   playing, +0xA0, +0xA1, +0xA4), [0x1175FAC] (+0x1A0), [0x1175F30] (+0x18, read by the callback call), [0x1176630] the
+#   streaming manager (passed on only). Constant f32 [0xB9B980] = 20.0.
+# Branches: +0x724 == 0: unload pass 0x602170; when it returns 0, the preset compare (kept equal here: 0x6062D0 is the
+#   ambience's) and the load pass 0x602210. +0x724 != 0: the eviction loop 0x601E6D (owners other than 3 and 4; states 1, 2,
+#   3 unload, 4 counts), 0x606130 when it found nothing and the ambience plays, the passes 0x602D50 then 0x602DF0 when it does
+#   not play, and the exit when +0x8B4 == 0 and those passes did nothing (0x6060E0; the mode is cleared only with +0x30 set).
+#   Both: the timer 0x601FB0 (releases by 0x602430 at 20.0) and the callback drain 0x602EF0.
+# The port has no ambience player: the cases keep +0xA1 = 0 and +0x30 = 0, but where the mode is left (+0x30 = 1, which
+#   the exe needs after 0x6060E0 and which makes it skip the temporary passes; no temp slot is held in those cases).
+stubs:
+  - {name: stream_load, at: 0x00873F20, convention: stdcall, args: [{name: msg}, {name: kind}], returns: 0}
+  - {name: stream_find, at: 0x00874150, convention: stdcall, args: [{name: msg}], returns: 0}
+  - {name: stream_free, at: 0x00872F80, convention: stdcall, args: [{name: msg}, {name: kind}], returns: 0}
+  - {name: amb_stop, at: 0x00606130, convention: stdcall, args: [{name: player}], returns: 0}
+  - {name: amb_start, at: 0x006060E0, convention: stdcall, args: [{name: player}], returns: 0}
+  - {name: lua_call, at: 0x005A06B0, convention: stdcall, args: [{name: a}, {name: b}, {name: c}, {name: d}], returns: 0}
+args:
+  - name: mgr
+    kind: inout
+    size: 0x10E0
+    fields:
+      - {name: s0h, offset: 0x008, kind: int, min: 101, max: 102, default: 0, edges: none}
+      - {name: s0t, offset: 0x00C, kind: int, default: "0x9F8BCA10", min: -1618228720, max: -1618228720, edges: none}
+      - {name: s0st, offset: 0x014, kind: int, min: 3, max: 4, default: 0, edges: none}
+      - {name: s0f, offset: 0x018, kind: u8, default: 1, min: 1, max: 1, edges: none}
+      - {name: s0tm, offset: 0x01C, kind: f32, min: 0, max: 0, default: 0, edges: none}
+      - {name: s0o, offset: 0x020, kind: int, min: 0, max: 4, default: 4, edges: none}
+      - {name: s1h, offset: 0x024, kind: int, min: 101, max: 102, default: 0, edges: none}
+      - {name: s1t, offset: 0x028, kind: int, default: "0xF753F6D0", min: -145492272, max: -145492272, edges: none}
+      - {name: s1st, offset: 0x030, kind: int, min: 1, max: 1, default: 0, edges: none}
+      - {name: s1f, offset: 0x034, kind: u8, default: 1, min: 1, max: 1, edges: none}
+      - {name: s1tm, offset: 0x038, kind: f32, min: 19, max: 20, default: 0, edges: none}
+      - {name: s1o, offset: 0x03C, kind: int, min: 0, max: 4, default: 4, edges: none}
+      - {name: s2h, offset: 0x040, kind: int, min: 103, max: 104, default: 0, edges: none}
+      - {name: s2t, offset: 0x044, kind: int, default: "0x9F8BCA10", min: -1618228720, max: -1618228720, edges: none}
+      - {name: s2st, offset: 0x04C, kind: int, min: 3, max: 4, default: 0, edges: none}
+      - {name: s2f, offset: 0x050, kind: u8, default: 1, min: 1, max: 1, edges: none}
+      - {name: s2o, offset: 0x058, kind: int, min: 0, max: 4, default: 4, edges: none}
+      - {name: s64h, offset: 0x708, kind: int, min: 105, max: 105, default: 0, edges: none}
+      - {name: s64t, offset: 0x70C, kind: int, default: "0xF753F6D0", min: -145492272, max: -145492272, edges: none}
+      - {name: s64st, offset: 0x714, kind: int, min: 3, max: 4, default: 0, edges: none}
+      - {name: s64f, offset: 0x718, kind: u8, default: 1, min: 1, max: 1, edges: none}
+      - {name: s64o, offset: 0x720, kind: int, min: 0, max: 4, default: 4, edges: none}
+      - {name: mode, offset: 0x724, kind: u8, min: 0, max: 1, default: 0, edges: none}
+      - {name: w0h, offset: 0x728, kind: int, min: 101, max: 102, default: 0, edges: none}
+      - {name: w0t, offset: 0x72C, kind: int, default: "0x9F8BCA10", min: -1618228720, max: -1618228720, edges: none}
+      - {name: w0o, offset: 0x730, kind: int, min: 0, max: 2, default: 4, edges: none}
+      - {name: w1h, offset: 0x734, kind: int, min: 101, max: 102, default: 0, edges: none}
+      - {name: w1t, offset: 0x738, kind: int, default: "0xF753F6D0", min: -145492272, max: -145492272, edges: none}
+      - {name: w1o, offset: 0x73C, kind: int, min: 0, max: 2, default: 4, edges: none}
+      - {name: t0h, offset: 0x824, kind: int, min: 103, max: 104, default: 0, edges: none}
+      - {name: t0t, offset: 0x828, kind: int, default: "0x9F8BCA10", min: -1618228720, max: -1618228720, edges: none}
+      - {name: t0o, offset: 0x82C, kind: int, default: 3, min: 3, max: 3, edges: none}
+      - {name: t11h, offset: 0x8A8, kind: int, min: 106, max: 106, default: 0, edges: none}
+      - {name: t11t, offset: 0x8AC, kind: int, default: "0xF753F6D0", min: -145492272, max: -145492272, edges: none}
+      - {name: t11o, offset: 0x8B0, kind: int, default: 3, min: 3, max: 3, edges: none}
+      # Drawn at 1 or 2: a drawn 0 with the ambience not playing would keep the exe in the mode, which the port leaves.
+      - {name: tcount, offset: 0x8B4, kind: u8, min: 1, max: 2, default: 0, edges: none}
+      - {name: c0h, offset: 0x8B8, kind: int, min: 101, max: 106, default: 0, edges: none}
+      - {name: c0t, offset: 0x8BC, kind: int, default: "0x9F8BCA10", min: -1618228720, max: -1618228720, edges: none}
+      - {name: c0a, offset: 0x8C0, kind: int, default: 11, min: 1, max: 9, edges: none}
+      - {name: c1h, offset: 0x8C8, kind: int, min: 101, max: 106, default: 0, edges: none}
+      - {name: c1t, offset: 0x8CC, kind: int, default: "0xF753F6D0", min: -145492272, max: -145492272, edges: none}
+      - {name: c1a, offset: 0x8D0, kind: int, default: 12, min: 10, max: 19, edges: none}
+      - {name: c127h, offset: 0x10A8, kind: int, min: 101, max: 106, default: 0, edges: none}
+      - {name: c127t, offset: 0x10AC, kind: int, default: "0x9F8BCA10", min: -1618228720, max: -1618228720, edges: none}
+      - {name: c127a, offset: 0x10B0, kind: int, default: 13, min: 20, max: 29, edges: none}
+      - {name: queued, offset: 0x10B8, kind: u8, min: 0, max: 3, default: 0, edges: none}
+  - {name: dt, kind: f32, min: 0, max: 1, default: 0.125, edges: none}
+  - name: player
+    kind: heap
+    size: 0xB0
+    fields:
+      - {name: playing, offset: 0x30, kind: u8, min: 0, max: 0, default: 0, edges: none}
+      - {name: fades, offset: 0xA1, kind: u8, min: 0, max: 0, default: 0, edges: none}
+      - {name: fade, offset: 0xA4, kind: int, min: 0, max: 0, default: 0, edges: none}
+  - {name: fac, kind: heap, size: 0x200}
+  # The callback call reads [[0x1175F30] + 0x18] as the Lua state and pushes on its stack with 0x59DD70, which runs as it
+  # is: top (+8) below the limit (+0xC). The call itself (0x5A06B0) is stubbed.
+  - {name: lua, kind: heap, size: 0x40, fields: [{name: state, offset: 0x18, kind: ptr, to: lstate}]}
+  - {name: lstate, kind: heap, size: 0x40, fields: [{name: top, offset: 8, kind: ptr, to: lstack}, {name: limit, offset: 0xC, kind: ptr, to: lstack, at: 0x400}]}
+  - {name: lstack, kind: heap, size: 0x408}
+  - {name: g_player, kind: global, address: 0x01175FA8, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: player}]}
+  - {name: g_fac, kind: global, address: 0x01175FAC, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: fac}]}
+  - {name: g_lua, kind: global, address: 0x01175F30, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: lua}]}
+capture: ["out:mgr"]
+cases:
+  # Empty manager.
+  - {mgr: {}}
+  # Normal mode. A weapon slot nothing wants is unloaded (state 3 -> 4); the script's is not; no load while it unloads.
+  - {mgr: {s0h: 101, s0st: 3, s0o: 0, s2h: 103, s2st: 3, s2o: 4, w0h: 102, w0o: 0}}
+  # A wanted slot stays, and the other wanted entry is requested (a new slot, owner of the entry).
+  - {mgr: {s0h: 101, s0st: 3, s0o: 0, w0h: 101, w0o: 0, w1h: 102, w1o: 1}}
+  # An unwanted slot still loading is freed at once (state 1).
+  - {mgr: {s1h: 101, s1st: 1, s1o: 0, c1h: 101, c1a: 7, queued: 1}}
+  # An unloading slot is counted: the load pass waits.
+  - {mgr: {s0h: 101, s0st: 4, s0o: 0, w1h: 102, w1o: 1, c0h: 101, c0a: 5, queued: 1}}
+  # A wanted entry whose slot the script holds: no second request.
+  - {mgr: {s0h: 101, s0st: 3, s0o: 4, w0h: 101, w0o: 0}}
+  # Timer: a script's loading slot reaches 20.0 and is released; its callback fires.
+  - {mgr: {s1h: 101, s1st: 1, s1o: 4, s1tm: 19.875, c1h: 101, c1a: 3, queued: 1}, dt: 0.125}
+  # Timer: one short of 20.0 stays.
+  - {mgr: {s1h: 101, s1st: 1, s1o: 4, s1tm: 19.75, c1h: 101, c1a: 3, queued: 1}, dt: 0.125}
+  # Timer: a weapon's slot gives up its wanted entry (0x6020D0).
+  - {mgr: {s1h: 101, s1st: 1, s1o: 0, s1tm: 20, w1h: 101, w1o: 0}}
+  # Timer: a temporary slot gives up its temporary entry (0x602CC0) in the temporary mode.
+  - {mgr: {mode: 1, s1h: 106, s1st: 1, s1o: 3, s1tm: 20, t11h: 106, tcount: 1}}
+  # Drain: an entry is held while its slot is loading or unloading, fires when it is resident or gone.
+  - {mgr: {s0h: 101, s0st: 3, s0o: 4, s1h: 102, s1st: 1, s1o: 4, c0h: 101, c0a: 1, c1h: 102, c1a: 10, c127h: 105, c127a: 20, queued: 3}}
+  # Drain: the count byte 0 and 0x80 (signed): nothing fires.
+  - {mgr: {c0h: 101, c0a: 1, queued: 0}}
+  - {mgr: {c0h: 101, c0a: 1, queued: 128}}
+  # Temporary mode: every owner but 3 and 4 is evicted (states 3 and 1), the temporary entry is requested.
+  - {mgr: {mode: 1, s0h: 101, s0st: 3, s0o: 0, s1h: 102, s1st: 1, s1o: 1, s2h: 103, s2st: 3, s2o: 2, s64h: 105, s64st: 3, s64o: 4, w0h: 101, w0o: 0, t0h: 104, tcount: 1}}
+  # Temporary mode: an evicting slot (state 4) stays; no wanted load.
+  - {mgr: {mode: 1, s0h: 101, s0st: 4, s0o: 0, w1h: 102, w1o: 0, t0h: 104, tcount: 1}}
+  # Temporary mode: the temporary slot is held and named: nothing to do.
+  - {mgr: {mode: 1, s2h: 103, s2st: 3, s2o: 3, t0h: 103, tcount: 1}}
+  # Temporary mode: a temporary slot no entry names is unloaded; the load pass waits, the mode stays.
+  - {mgr: {mode: 1, s2h: 103, s2st: 3, s2o: 3, t0h: 104, tcount: 1}}
+  - {mgr: {mode: 1, s2h: 103, s2st: 3, s2o: 3, tcount: 0}}
+  # Temporary mode: an unloading temporary slot is counted.
+  - {mgr: {mode: 1, s2h: 103, s2st: 4, s2o: 3, t11h: 106, tcount: 1}}
+  # Temporary mode: the entry's bank is the script's slot: asked for, nothing made.
+  - {mgr: {mode: 1, s2h: 103, s2st: 3, s2o: 4, t0h: 103, tcount: 1}}
+  # Leaving: no temporary entry, nothing held: the mode is cleared (the ambience restarted, +0x30 = 1).
+  - {mgr: {mode: 1, w0h: 101, w0o: 0}, player: {playing: 1}}
+  # Leaving with slots still evicting (the eviction count does not hold the mode).
+  - {mgr: {mode: 1, s0h: 101, s0st: 4, s0o: 0}, player: {playing: 1}}
+generate: {seed: 61, count: 23, edges: false}
