@@ -1,0 +1,45 @@
+# FUN_006AFFE0(world, list) with EDI = the entity: cdecl. Each listed action goes onto the entity's island (0x8EB8C0, a
+# stub; the island is read once, before the loop) and loses a reference; on an island other than the world's fixed one, each
+# entity the action then lists (vtbl[+0x10], into a list emptied before each call) that is not fixed, is not this entity, while
+# this one is not fixed, and is in another island is merged through 0x6B1200(world, other, entity) (a stub).
+# The actions are the exe's: a0 a unary action on p0, a1 a chain's on p1 and the entity. The island words are plain numbers
+# the function compares and passes on without reading them. Port: `HavokWorld::readd_actions`.
+function: 0x006affe0
+name: fn_006affe0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: onto, at: 0x008EB8C0, convention: thiscall, args: [{name: island}, {name: action}], returns: 0}
+  - {name: join, at: 0x006B1200, convention: cdecl, args: [{name: world}, {name: other}, {name: entity}], returns: 0}
+args:
+  - name: entity
+    kind: in
+    size: 0x100
+    reg: edi
+    fields:
+      - {name: island, offset: 0xB8, kind: int, min: 0x1000, max: 0x1001, edges: bounded}
+      - {name: type, offset: 0xD8, kind: u8, min: 6, max: 7, edges: bounded}
+  - {name: w, kind: in, size: 0x40, fields: [{name: fixed, offset: 0x20, kind: int, min: 0x1001, max: 0x1001, edges: none}]}
+  - {name: list, kind: in, size: 12, fields: [{name: data, offset: 0, kind: ptr, to: larr}, {name: count, offset: 4, kind: int, min: 0, max: 2, edges: bounded}]}
+  - {name: larr, kind: heap, size: 8, fields: [{name: a0, offset: 0, kind: ptr, to: a0}, {name: a1, offset: 4, kind: ptr, to: a1}]}
+  - {name: a0, kind: inout, size: 0x20, fields: [{name: vt, offset: 0, kind: int, min: 0x00B598D0, max: 0x00B598D0, edges: none}, {name: size, offset: 4, kind: u16, min: 1, max: 1, edges: none}, {name: refs, offset: 6, kind: u16, min: 2, max: 5, edges: bounded}, {name: ent, offset: 0x18, kind: ptr, to: p0}]}
+  - {name: a1, kind: inout, size: 0x20, fields: [{name: vt, offset: 0, kind: int, min: 0x00B59994, max: 0x00B59994, edges: none}, {name: size, offset: 4, kind: u16, min: 1, max: 1, edges: none}, {name: refs, offset: 6, kind: u16, min: 2, max: 5, edges: bounded}, {name: inst, offset: 0x18, kind: ptr, to: inst}]}
+  - {name: inst, kind: heap, size: 0x40, fields: [{name: data, offset: 0x2C, kind: ptr, to: cents}, {name: n, offset: 0x30, kind: int, min: 2, max: 2, edges: none}]}
+  - {name: cents, kind: heap, size: 8, fields: [{name: e0, offset: 0, kind: ptr, to: p1}, {name: e1, offset: 4, kind: ptr, to: entity}]}
+  - {name: p0, kind: heap, size: 0x100, fields: [{name: island, offset: 0xB8, kind: int, min: 0x1000, max: 0x1002, edges: bounded}, {name: type, offset: 0xD8, kind: u8, min: 6, max: 7, edges: bounded}]}
+  - {name: p1, kind: heap, size: 0x100, fields: [{name: island, offset: 0xB8, kind: int, min: 0x1000, max: 0x1002, edges: bounded}, {name: type, offset: 0xD8, kind: u8, min: 6, max: 7, edges: bounded}]}
+capture: ["out:a0", "out:a1", calls]
+cases:
+  # partners in another island, everything moving: both joined.
+  - {entity: {island: 0x1000, type: 6}, list: {count: 2}, p0: {island: 0x1002, type: 6}, p1: {island: 0x1002, type: 6}}
+  # partners in the same island.
+  - {entity: {island: 0x1000, type: 6}, list: {count: 2}, p0: {island: 0x1000, type: 6}, p1: {island: 0x1000, type: 6}}
+  # fixed partners.
+  - {entity: {island: 0x1000, type: 6}, list: {count: 2}, p0: {island: 0x1002, type: 7}, p1: {island: 0x1002, type: 7}}
+  # a fixed entity.
+  - {entity: {island: 0x1000, type: 7}, list: {count: 2}, p0: {island: 0x1002, type: 6}, p1: {island: 0x1002, type: 6}}
+  # the entity on the fixed island: no partner is read.
+  - {entity: {island: 0x1001, type: 6}, list: {count: 2}, p0: {island: 0x1002, type: 6}, p1: {island: 0x1002, type: 6}}
+  - {list: {count: 0}}
+generate: {seed: 26, count: 40, edges: true}
