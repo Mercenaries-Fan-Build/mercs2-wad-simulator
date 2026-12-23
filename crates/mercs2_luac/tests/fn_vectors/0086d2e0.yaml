@@ -1,0 +1,52 @@
+# FUN_0086D2E0 (pc-v10, 0x86D2E0..0x86D36B): `luaM_growaux_` (lmem.c:46) of the exe. cdecl with four stack arguments plus two registers:
+# EAX = limit, EDI = &size (an int*); stack [ebp+8] L, [ebp+0xc] block, [ebp+0x10] size_elems, [ebp+0x14] errormsg; `ret` pops 0 (0x86D353).
+# Flow: ecx = *size; `eax/2` (cdq; sub eax,edx; sar eax,1) compared with ecx (jl 0x86D30B): if size >= limit/2: size >= limit -> luaG_runerror(L,
+# errormsg) (call 0x85EF30, add esp,8) and then newsize = limit (the exe's register ESI = EAX, unchanged by the stub); else newsize = max(size*2, 4)
+# (0x86D30B..0x86D313). Then `0xfffffffd / size_elems` (div, 32-bit) against newsize+1: above -> luaG_runerror(L, 0xBEA298 "memory allocation error:
+# block too big"), `*size = newsize`, return 0 (0x86D354..0x86D36B). Else `call 0x86D390` (luaM_realloc_, stubbed and recorded) with (L, block,
+# size*e, newsize*e, 0xBEA260, 0), `*size = newsize`, return the allocator's result.
+# Both luaG_runerror calls are stubs that RETURN; the real one longjmps, so after a recorded error call the later words of the row are not the
+# exe's: the test compares the recorded call only.
+# Cases (by number, size / limit): 0 (0/100) newsize 4 (0x86D30B..0x86D313: the minimum); 1 (1/100) 4; 2 (2/100) 4; 3 (3/100) 6; 4 (10/100) 20; 5 (49/100) 98;
+# 6 (50/100) the limit, 100 (size >= limit/2, size < limit: 0x86D2F8 not taken); 7 (99/100) 100; 8 (100/100) errormsg call; 9 (150/100) errormsg call;
+# 10 (0/3) 4 (the minimum above the limit); 11 (0/1) 1 (limit/2 = 0: size >= 0, size < limit); 12 (1/1) errormsg call; 13 (0/100, elems 0x40000000)
+# the "block too big" call (newsize+1 above 0xfffffffd / elems, 0x86D325..0x86D327); 14 (0x3fffffff/0x7fffffff, elems 4) the same, newsize = limit;
+# 15 (1000/0x7fffffff, elems 1) 2000; 16 (0x40000000/0x7fffffff, elems 1) the limit; 17 (4/100, elems 12) 8.
+function: 0x0086d2e0
+name: fn_0086d2e0
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: realloc
+    convention: cdecl
+    args: [{name: L}, {name: block}, {name: osize}, {name: nsize}, {name: file}, {name: line}]
+    returns: 0x0E00F000
+    at: 0x0086d390
+  - {name: runerror, convention: cdecl, args: [{name: L}, {name: fmt, bytes: 40}], returns: 0, at: 0x0085ef30}
+args:
+  - {name: limit, kind: int, reg: eax, edges: none, default: 100}
+  - {name: size, kind: inout, size: 4, reg: edi, fields: [{name: v, offset: 0, kind: int, default: 0, edges: none}]}
+  - {name: L, kind: int, edges: none, default: 0x1234}
+  - {name: block, kind: int, edges: none, default: 0}
+  - {name: elems, kind: int, edges: none, default: 4}
+  - {name: msg, kind: in, size: 48}
+capture: [eax, "out:size", calls]
+cases:
+  - {limit: 100, size: {v: 0}, block: 0x0E100000, elems: 4, msg: "617272617920746f6f206269670000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {limit: 100, size: {v: 1}, block: 0x0E100000, elems: 4, msg: "617272617920746f6f206269670000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {limit: 100, size: {v: 2}, block: 0x0E100000, elems: 4, msg: "617272617920746f6f206269670000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {limit: 100, size: {v: 3}, block: 0x0E100000, elems: 4, msg: "617272617920746f6f206269670000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {limit: 100, size: {v: 10}, block: 0x0E100000, elems: 4, msg: "617272617920746f6f206269670000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {limit: 100, size: {v: 49}, block: 0x0E100000, elems: 4, msg: "617272617920746f6f206269670000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {limit: 100, size: {v: 50}, block: 0x0E100000, elems: 4, msg: "617272617920746f6f206269670000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {limit: 100, size: {v: 99}, block: 0x0E100000, elems: 4, msg: "617272617920746f6f206269670000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {limit: 100, size: {v: 100}, block: 0x0E100000, elems: 4, msg: "617272617920746f6f206269670000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {limit: 100, size: {v: 150}, block: 0x0E100000, elems: 4, msg: "617272617920746f6f206269670000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {limit: 3, size: {v: 0}, block: 0x0E100000, elems: 4, msg: "617272617920746f6f206269670000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {limit: 1, size: {v: 0}, block: 0x0E100000, elems: 4, msg: "617272617920746f6f206269670000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {limit: 1, size: {v: 1}, block: 0x0E100000, elems: 4, msg: "617272617920746f6f206269670000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {limit: 100, size: {v: 0}, block: 0x0E100000, elems: 1073741824, msg: "617272617920746f6f206269670000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {limit: 2147483647, size: {v: 1073741823}, block: 0x0E100000, elems: 4, msg: "617272617920746f6f206269670000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {limit: 2147483647, size: {v: 1000}, block: 0x0E100000, elems: 1, msg: "617272617920746f6f206269670000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {limit: 2147483647, size: {v: 1073741824}, block: 0x0E100000, elems: 1, msg: "617272617920746f6f206269670000000000000000000000000000000000000000000000000000000000000000000000"}
+  - {limit: 100, size: {v: 4}, block: 0x0E100000, elems: 12, msg: "617272617920746f6f206269670000000000000000000000000000000000000000000000000000000000000000000000"}
