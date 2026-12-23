@@ -126,6 +126,7 @@ fn build_table(mach: &[u8], recs: &[u8], db: &[u8], slots: &[u8]) -> CategoryTab
         None
     } else {
         let n = usize::from(u16::from_le_bytes([db[0xA], db[0xB]]));
+        assert!(n <= 4, "the specs bound the key count, not {n}");
         let off = word(db, 0x14) as usize;
         Some((0..n).map(|i| word(db, off + 8 * i)).collect())
     };
@@ -360,10 +361,14 @@ fn reset_slots_test(text: &str, remove: bool) {
 }
 
 /// `0x82F770` (`categories.rs`, [`CategoryTable::reset_slots`]) with the exe's own `0x835DA0`: the machine's `+0xC` and
-/// `+0x10` when the removed table is the category database, and the slots. The destructor and the free are stubbed.
+/// `+0x10` when the removed table is the category database, and the slots. The destructor and the free are stubbed: the exe
+/// calls the destructor exactly when the table is found, and before it the free exactly when that table is the category
+/// database, where the port's records are dropped.
 #[test]
 fn fn_0082f770_reset_slots_category_database() {
-    let v = load(include_str!("fn_vectors/0082f770.vec"), "0x0082f770");
+    let text = include_str!("fn_vectors/0082f770.vec");
+    let v = load(text, "0x0082f770");
+    let decls = stub_decls(text);
     let (ok, other) = returned(&v);
     assert_eq!((ok.len(), other), (v.cases.len(), 0));
     let (mut not_found, mut database, mut reset, mut kept) = (0, 0, 0, 0);
@@ -386,6 +391,29 @@ fn fn_0082f770_reset_slots_category_database() {
             database += 1;
         }
         assert_eq!(c.outputs[0], expected_mach, "case {}: the machine", c.index);
+        let database_removed = found && word(mach, 0x10) == data;
+        assert_eq!(table.records.len(), if database_removed { 0 } else { count }, "case {}: the records", c.index);
+        assert_eq!(table.db.is_none(), database_removed, "case {}: the database", c.index);
+        assert_eq!(table.db_table.is_none(), database_removed, "case {}: the database's table", c.index);
+        // The entry's own teardown frees two blocks when the `u16` at `+8` of its data is above 0x400 (`0x835E17..0x835E36`).
+        let entry_blocks = u16::from_le_bytes([c.inputs[4][8], c.inputs[4][9]]) > 0x400;
+        let mut exe_calls = Vec::new();
+        if database_removed {
+            exe_calls.push("free");
+        }
+        if found && entry_blocks {
+            exe_calls.extend(["free", "free"]);
+        }
+        if found {
+            exe_calls.push("destroy");
+        }
+        let calls = decode_calls(&decls, &c.outputs[2]);
+        let called: Vec<&str> = calls.iter().map(|call| call.stub.as_str()).collect();
+        assert_eq!(called, exe_calls, "case {}: the calls", c.index);
+        if database_removed {
+            // `0x835DDB`: the block freed starts 4 bytes before the records.
+            assert_eq!(calls[0].args[0], word(mach, 8).wrapping_sub(4), "case {}: the block of the records", c.index);
+        }
         not_found += usize::from(!found);
         let changed = check_table(c, &table, [&c.inputs[2], &c.outputs[1]], [&[], &[]], false);
         if changed {
