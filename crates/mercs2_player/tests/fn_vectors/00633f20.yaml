@@ -1,0 +1,21 @@
+# FUN_00633F20 (pc-v10, 0x633F20..0x634039): the constructor of the profile singleton at 0x01578A88. No argument; returns
+# 0x01578A88 in eax. It sets the vtable, memsets +0x18, runs 0x634990, runs the eh array constructor 0x401860 over 200
+# records at +0x37D8 (element 0x633EB0 -> 0x633EC0), runs 0x634990 again and writes the flag and state bytes.
+# The whole singleton (0x01578A88, 0xA8D0 bytes) starts as 0xCD before the call. The port's item is
+# `mercs2_player::profile::PlayerProfile::constructed` (the fields it holds).
+function: 0x00633f20
+convention: cdecl
+fpu_cw: 0x027F
+libraries: [msvcr80.dll]
+slots: auto
+max_steps: 1000000
+args:
+  - {name: s, kind: global, address: 0x01578A88, size: 0xA8D0, fields: [{name: b0, offset: 0, kind: u8, default: 0xCD}]}
+  - name: version
+    kind: global
+    address: 0x0117604C
+    size: 4
+    fields: [{name: v, offset: 0, kind: int}]
+capture: [eax, "mem:0x01578A88:0xA8D0"]
+cases:
+  - {version: {v: 3}}
