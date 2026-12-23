@@ -1,0 +1,94 @@
+name: MusicSource, activation of an object, 0x66DD80 (FUN_0066dd80)
+function: 0x0066DD80
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# [esp+4] = the object's key; `ret 4`. A vtable slot (0x00BCCFAC).
+# 0x5857E0 (eax = key, ecx = a component pool) finds the key's row: MusicSource 0x017BE0C8 (row {playlist, radius}),
+# then RuntimeHealth 0x017BEF78 (row f32 at +4), then SceneObject 0x017C02D8 (row byte +0x1A). Each pool here takes the
+# fast path (flag bit 3 of pool+8) with 4 keys, 4 rows a block and multiplier 1, so key 1 sits at index 1.
+# No MusicSource row: return. A health row with f32 +4 > 0.0 (COMISS against [0x00B9B690] = 0.0, JBE: a NaN is not
+# above): queue when the byte 0x00DF67F4 is set. Otherwise (no health row, or not above): a SceneObject row with bit 0
+# of +0x1A clear, then the byte. Queuing is 0x006003C0 with edx = M = [[0x01175F7C]+0x48]: the first of the 8 records at
+# M+0xD350 with handle 0 takes {key, playlist, radius, byte 0}. The radius goes through FLD / FSTP.
+# Captured: the whole queue (0x80 bytes), filled with 0xA5 but for the handle words.
+# Branches: no component row; health above 0.0 with the byte set and clear; health 0.0, negative, NaN and no health row,
+# each with a scene row (bit 0 clear and set) and without one; a full queue.
+args:
+  - {name: key, kind: int, min: 1, max: 1, default: 1, edges: none}
+  - {name: gate, kind: global, address: 0x00DF67F4, size: 4, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: bounded}]}
+  - {name: system, kind: global, address: 0x01175F7C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: app}]}
+  - {name: app, kind: heap, size: 0x4C, fields: [{name: m, offset: 0x48, kind: int, min: 0x01180000, max: 0x01180000, default: 0x01180000, edges: none}]}
+  - {name: queue, kind: global, address: 0x0118D350, size: 0x80, fill: 0xA5, fields: [
+      {name: h0, offset: 0x00, kind: int, min: 0, max: 2, default: 0, edges: none}, {name: h1, offset: 0x10, kind: int, min: 0, max: 2, default: 0, edges: none},
+      {name: h2, offset: 0x20, kind: int, min: 0, max: 2, default: 0, edges: none}, {name: h3, offset: 0x30, kind: int, min: 0, max: 2, default: 0, edges: none},
+      {name: h4, offset: 0x40, kind: int, min: 0, max: 2, default: 0, edges: none}, {name: h5, offset: 0x50, kind: int, min: 0, max: 2, default: 0, edges: none},
+      {name: h6, offset: 0x60, kind: int, min: 0, max: 2, default: 0, edges: none}, {name: h7, offset: 0x70, kind: int, min: 0, max: 2, default: 0, edges: none}]}
+  - name: music
+    kind: global
+    address: 0x017BE0C8
+    size: 0x40
+    fields:
+      - {name: flags, offset: 0x08, kind: int, min: 8, max: 8, default: 8, edges: none}
+      - {name: n, offset: 0x20, kind: int, min: 4, max: 4, default: 4, edges: none}
+      - {name: stride, offset: 0x24, kind: u16, min: 8, max: 8, default: 8, edges: none}
+      - {name: shift, offset: 0x26, kind: u8, min: 2, max: 2, default: 2, edges: none}
+      - {name: rows, offset: 0x28, kind: int, min: 4, max: 4, default: 4, edges: none}
+      - {name: mult, offset: 0x2C, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: keys, offset: 0x34, kind: ptr, to: mkeys}
+      - {name: blocks, offset: 0x38, kind: ptr, to: mblocks}
+  - {name: mkeys, kind: heap, size: 16, fill: 0xFF, fields: [{name: k1, offset: 4, kind: int, min: 0, max: 1, default: 1, edges: none}]}
+  - {name: mblocks, kind: heap, size: 4, fields: [{name: b0, offset: 0, kind: ptr, to: mrows}]}
+  - {name: mrows, kind: heap, size: 32, fields: [{name: playlist, offset: 8, kind: int}, {name: radius, offset: 12, kind: f32}]}
+  - name: health
+    kind: global
+    address: 0x017BEF78
+    size: 0x40
+    fields:
+      - {name: flags, offset: 0x08, kind: int, min: 8, max: 8, default: 8, edges: none}
+      - {name: n, offset: 0x20, kind: int, min: 4, max: 4, default: 4, edges: none}
+      - {name: stride, offset: 0x24, kind: u16, min: 8, max: 8, default: 8, edges: none}
+      - {name: shift, offset: 0x26, kind: u8, min: 2, max: 2, default: 2, edges: none}
+      - {name: rows, offset: 0x28, kind: int, min: 4, max: 4, default: 4, edges: none}
+      - {name: mult, offset: 0x2C, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: keys, offset: 0x34, kind: ptr, to: hkeys}
+      - {name: blocks, offset: 0x38, kind: ptr, to: hblocks}
+  - {name: hkeys, kind: heap, size: 16, fill: 0xFF, fields: [{name: k1, offset: 4, kind: int, min: 0, max: 1, default: 1, edges: none}]}
+  - {name: hblocks, kind: heap, size: 4, fields: [{name: b0, offset: 0, kind: ptr, to: hrows}]}
+  - {name: hrows, kind: heap, size: 32, fields: [{name: cur, offset: 12, kind: f32, min: -10, max: 10}]}
+  - name: scene
+    kind: global
+    address: 0x017C02D8
+    size: 0x40
+    fields:
+      - {name: flags, offset: 0x08, kind: int, min: 8, max: 8, default: 8, edges: none}
+      - {name: n, offset: 0x20, kind: int, min: 4, max: 4, default: 4, edges: none}
+      - {name: stride, offset: 0x24, kind: u16, min: 32, max: 32, default: 32, edges: none}
+      - {name: shift, offset: 0x26, kind: u8, min: 2, max: 2, default: 2, edges: none}
+      - {name: rows, offset: 0x28, kind: int, min: 4, max: 4, default: 4, edges: none}
+      - {name: mult, offset: 0x2C, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: keys, offset: 0x34, kind: ptr, to: skeys}
+      - {name: blocks, offset: 0x38, kind: ptr, to: sblocks}
+  - {name: skeys, kind: heap, size: 16, fill: 0xFF, fields: [{name: k1, offset: 4, kind: int, min: 0, max: 1, default: 1, edges: none}]}
+  - {name: sblocks, kind: heap, size: 4, fields: [{name: b0, offset: 0, kind: ptr, to: srows}]}
+  - {name: srows, kind: heap, size: 128, fields: [{name: f, offset: 0x3A, kind: u8, min: 0, max: 255}]}
+capture: ["mem:0x0118D350:128"]
+cases:
+  - {mkeys: {k1: 0}}
+  - {hrows: {cur: 1.0}, srows: {f: 1}}
+  - {hrows: {cur: 1.0}, gate: {v: 0}}
+  - {hrows: {cur: 0.0}, srows: {f: 0}}
+  - {hrows: {cur: -0.0}, srows: {f: 1}}
+  - {hrows: {cur: -5.0}, srows: {f: 2}}
+  - {hrows: {cur: "nan"}, srows: {f: 1}}
+  - {hrows: {cur: "nan"}, srows: {f: 0}}
+  - {hkeys: {k1: 0}, srows: {f: 0}}
+  - {hkeys: {k1: 0}, srows: {f: 1}}
+  - {hkeys: {k1: 0}, srows: {f: 0}, gate: {v: 0}}
+  - {hkeys: {k1: 0}, skeys: {k1: 0}}
+  - {hrows: {cur: 0.0}, skeys: {k1: 0}}
+  - {hrows: {cur: 1.0}, skeys: {k1: 0}}
+  - {mrows: {playlist: 0x1234, radius: "0x7FA00001"}}
+  - {queue: {h0: 2, h1: 2, h2: 0}}
+  - {queue: {h0: 1, h1: 1, h2: 1, h3: 1, h4: 1, h5: 1, h6: 1, h7: 1}}
+generate: {seed: 6741376, count: 120, edges: true}
