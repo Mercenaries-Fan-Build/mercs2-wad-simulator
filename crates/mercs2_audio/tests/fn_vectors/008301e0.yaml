@@ -1,0 +1,36 @@
+name: one fade request on a slot, 0x8301E0 (FUN_008301e0, categories::CategoryTable::fade_slot)
+function: 0x008301E0
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# Registers: eax = the slot, ecx = the record, esi = the guid. Stack: [esp+4] = level (f32), [esp+8] = length (f32); `ret 8`.
+# Callers: 0x82FA80 and 0x82FB30. Nothing is called. Globals read: 0xB97EEC = 0.01 (the image's own bytes).
+# Slot: +0 linked record, +4 saved volume, +8 saved pitch, +0xC state, +0x10 kind (0 volume, else pitch), +0x14 holders, +0x18 start,
+#   +0x1C target, +0x20 length, +0x24 elapsed, +0x28 guid. The record passed is record 1; the slot links record 2 by default, so state 3
+#   shows that it compares the passed record and starts from the linked one.
+# Branches (cases that reach each): state above 3: generated state 4. state 0, level above the target: case 0; not above: case 1.
+#   state 1, record above the level: case 2 (volume), 3 (pitch); not above: case 4. state 2, record above the level: case 5 (volume),
+#   6 (pitch); not above: cases 7 and 8. state 3, record above the level: case 9 (volume), 10 (pitch); not above: case 11.
+# Control word 0x027F (INFERRED main thread; FLD/FSTP only).
+args:
+  - {name: slot, kind: inout, size: 0x2C, reg: eax, fields: [{name: link, offset: 0, kind: ptr, to: recs, at: 0x20}, {name: sv, offset: 4, kind: f32, min: -2, max: 2}, {name: sp, offset: 8, kind: f32, min: -2, max: 2}, {name: state, offset: 0xC, kind: int, min: 0, max: 4, edges: bounded}, {name: kind, offset: 0x10, kind: int, min: 0, max: 1, edges: bounded}, {name: refs, offset: 0x14, kind: int, min: -2, max: 3}, {name: start, offset: 0x18, kind: f32, min: -2, max: 2}, {name: target, offset: 0x1C, kind: f32, min: -2, max: 2}, {name: dur, offset: 0x20, kind: f32, min: 0, max: 4}, {name: elapsed, offset: 0x24, kind: f32, min: 0, max: 4}, {name: guid, offset: 0x28, kind: int, min: 0, max: 9}]}
+  - {name: record, kind: ptr, to: recs, at: 0x10, reg: ecx}
+  - {name: guid, kind: int, reg: esi, min: 0, max: 9}
+  - {name: level, kind: f32, min: -2, max: 2}
+  - {name: length, kind: f32, min: 0, max: 4}
+  - {name: recs, kind: heap, size: 0x40, fields: [{name: v1, offset: 0x14, kind: f32, min: -2, max: 2}, {name: w1, offset: 0x18, kind: f32, min: -2, max: 2}, {name: v2, offset: 0x24, kind: f32, min: -2, max: 2}, {name: w2, offset: 0x28, kind: f32, min: -2, max: 2}]}
+capture: ["out:slot", "out:recs"]
+cases:
+  - {slot: {state: 0, target: 0.25}, level: 0.5, length: 2.0}
+  - {slot: {state: 0, target: 0.75}, level: 0.5, length: 2.0}
+  - {slot: {state: 1, kind: 0}, level: 0.5, length: 2.0, recs: {v1: 0.9, w1: 0.1, v2: 0.7, w2: 0.6}}
+  - {slot: {state: 1, kind: 1}, level: 0.5, length: 2.0, recs: {v1: 0.1, w1: 0.9, v2: 0.7, w2: 0.6}}
+  - {slot: {state: 1, kind: 0}, level: 0.5, length: 2.0, recs: {v1: 0.5, w1: 0.9, v2: 0.7, w2: 0.6}}
+  - {slot: {state: 2, kind: 0}, guid: 7, level: 0.5, length: 2.0, recs: {v1: 0.9, w1: 0.8, v2: 0.7, w2: 0.6}}
+  - {slot: {state: 2, kind: 1}, guid: 7, level: 0.5, length: 2.0, recs: {v1: 0.9, w1: 0.8, v2: 0.7, w2: 0.6}}
+  - {slot: {state: 2, kind: 0}, guid: 7, level: 0.5, length: 2.0, recs: {v1: 0.2, w1: 0.3, v2: 0.7, w2: 0.6}}
+  - {slot: {state: 2, kind: 1}, guid: 7, level: 0.5, length: 2.0, recs: {v1: 0.2, w1: 0.3, v2: 0.7, w2: 0.6}}
+  - {slot: {state: 3, kind: 0}, level: 0.5, length: 2.0, recs: {v1: 0.9, w1: 0.1, v2: 0.7, w2: 0.6}}
+  - {slot: {state: 3, kind: 1}, level: 0.5, length: 2.0, recs: {v1: 0.1, w1: 0.9, v2: 0.7, w2: 0.6}}
+  - {slot: {state: 3, kind: 0}, level: 0.5, length: 2.0, recs: {v1: 0.4, w1: 0.9, v2: 0.7, w2: 0.6}}
+generate: {seed: 8301, count: 300, edges: true}
