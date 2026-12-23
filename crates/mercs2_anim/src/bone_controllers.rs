@@ -429,7 +429,7 @@ const FOLLOWS: u32 = 4;
 ///
 /// A later bone with no parent makes the exe read the flags word before the array (`0x67ED9F` with a sign-extended
 /// `0xFFFF`), which is not a pose value: that is an error here.
-fn follow_bone(pose: &mut HkaPose, bone: usize) -> Result<(), String> {
+pub(crate) fn follow_bone(pose: &mut HkaPose, bone: usize) -> Result<(), String> {
     let n = pose.flags.len();
     if bone >= n || pose.parents.len() != n || pose.local.len() != n || pose.model.len() != n {
         return Err(format!("pose of {n} bones (parents {}, local {}, model {}) and bone {bone}", pose.parents.len(), pose.local.len(), pose.model.len()));
