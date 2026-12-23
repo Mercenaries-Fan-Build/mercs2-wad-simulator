@@ -1,0 +1,39 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00847e90
+# name: 0x847E90, the terms request
+# spec_sha256: b70eef4a8ad6b926f466ef9783e67a6c20dc7f729141b159f712d1cfb207d467
+# convention: stdcall
+# pops: 4
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: owner:int
+# captures: calls
+# cases: 4
+# stub: 0 buffer_new at=0x00975650 args=this:word,storage:word,size:word
+# stub: 1 buffer_drop at=0x009756b0 args=this:word
+# stub: 2 core at=0x0096dac0 args=
+# stub: 3 core4 at=0x0d200010 args=this:word
+# stub: 4 build at=0x0d210050 args=this:word,buffer:word,zero:word
+# stub: 5 sdk4 at=0x0d220010 args=this:word
+# stub: 6 send at=0x0d230020 args=this:word,buffer:word,callback:24,zero:word,ms:word
+# stub_args: 0 buffer_new checked ret=8 at=0x00975650
+# stub_args: 1 buffer_drop checked ret=0 at=0x009756b0
+# stub_args: 2 core unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x0096dac0 does not say how many arguments its callers push
+# stub_args: 3 core4 unchecked no function of the image stands at 0x0d200010 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 4 build unchecked no function of the image stands at 0x0d210050 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 5 sdk4 unchecked no function of the image stands at 0x0d220010 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# stub_args: 6 send unchecked no function of the image stands at 0x0d230020 (a vtable slot or a harness address): the argument count is the spec author's word, and a call that pushed another number of arguments is not detected
+# via: 0-3 | stub buffer_dropx1
+# via: 0-3 | stub buffer_newx1
+# via: 0-3 | stub buildx1
+# via: 0-3 | stub core4x2
+# via: 0-3 | stub corex1
+# via: 0-3 | stub sdk4x1
+# via: 0-3 | stub sendx1
+0	returned	-	00000000	0800000000000000b07e8400b8fb0e0ff8fb0e0f0004000002000000b57e840003000000c07e84000000300104000000d07e840000043001b8fb0e0f0000000003000000d97e84000000300105000000e77e84000008300106000000247f8400000c3001b8fb0e0fa0fb0e0f20379c0000000000407f840000000000000000000000000000000000983a0000010000002d7f8400b8fb0e0f
+1	returned	-	00003101	0800000000000000b07e8400b8fb0e0ff8fb0e0f0004000002000000b57e840003000000c07e84000000300104000000d07e840000043001b8fb0e0f0000000003000000d97e84000000300105000000e77e84000008300106000000247f8400000c3001b8fb0e0fa0fb0e0f20379c0000003101407f840000000000000000000000000000000000983a0000010000002d7f8400b8fb0e0f
+2	returned	-	ffffffff	0800000000000000b07e8400b8fb0e0ff8fb0e0f0004000002000000b57e840003000000c07e84000000300104000000d07e840000043001b8fb0e0f0000000003000000d97e84000000300105000000e77e84000008300106000000247f8400000c3001b8fb0e0fa0fb0e0f20379c00ffffffff407f840000000000000000000000000000000000983a0000010000002d7f8400b8fb0e0f
+3	returned	-	78563412	0800000000000000b07e8400b8fb0e0ff8fb0e0f0004000002000000b57e840003000000c07e84000000300104000000d07e840000043001b8fb0e0f0000000003000000d97e84000000300105000000e77e84000008300106000000247f8400000c3001b8fb0e0fa0fb0e0f20379c0078563412407f840000000000000000000000000000000000983a0000010000002d7f8400b8fb0e0f
