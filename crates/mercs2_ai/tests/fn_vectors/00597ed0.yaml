@@ -1,0 +1,10 @@
+# 0x597ED0: `behaviours::fake_dead_score`. ECX = the node; ST0 = 1.0 when [0xB9B664] (1.0) is above +0x70 (COMISS / JA), else 0.
+function: 0x00597ED0
+name: fn_00597ed0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: self, kind: this, size: 0x80, fields: [{name: health, offset: 0x70, kind: f32, min: -2, max: 4, default: 0}]}
+capture: [st0]
+generate: {seed: 47, count: 20, edges: true}
