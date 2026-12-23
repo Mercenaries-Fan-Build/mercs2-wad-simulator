@@ -1,0 +1,25 @@
+name: wave float +0xA4 setter, 0x839060 (slot +0xD4 of the wave vtables 0xBE24D0 and 0xBE2240)
+function: 0x00839060
+convention: thiscall
+fpu_cw: 0x027F
+# ecx = the wave, one f32 on the stack (ret 4). SSE only. The dirty byte +0xF8 stays set once set, else is set when
+# |old - new| > 0.002 (float 0xB92958, abs mask 0xBEAB80); NaN leaves it clear (COMISS/JA). The value is always stored.
+# Cases: around the epsilon on both sides, the dirty byte already set (1 and 2), equal values, NaN.
+args:
+  - {name: obj, kind: this, size: 0x120, fill: 0xCD, fields: [{name: value, offset: 0xA4, kind: f32, min: -0.01, max: 0.01}, {name: dirty, offset: 0xF8, kind: u8, min: 0, max: 1, default: 0}]}
+  - {name: v, kind: f32, min: -0.01, max: 0.01}
+capture: ["out:obj"]
+generate: {seed: 838, count: 60, edges: true}
+cases:
+  - {obj: {value: 1.0, dirty: 0}, v: 1.0}
+  - {obj: {value: 1.0, dirty: 0}, v: 1.001}
+  - {obj: {value: 1.0, dirty: 0}, v: 1.003}
+  - {obj: {value: 1.0, dirty: 0}, v: 0.997}
+  - {obj: {value: 0.0, dirty: 0}, v: "0x3B03126F"}
+  - {obj: {value: 0.0, dirty: 0}, v: "0x3B031270"}
+  - {obj: {value: "0x3B031270", dirty: 0}, v: 0.0}
+  - {obj: {value: 1.0, dirty: 1}, v: 1.0}
+  - {obj: {value: 1.0, dirty: 2}, v: 1.0}
+  - {obj: {value: "nan", dirty: 0}, v: 1.0}
+  - {obj: {value: 1.0, dirty: 0}, v: "nan"}
+  - {obj: {value: "inf", dirty: 0}, v: "inf"}
