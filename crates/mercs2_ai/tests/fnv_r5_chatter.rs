@@ -51,8 +51,9 @@ mod support {
 }
 
 use mercs2_ai::post::{
-    condition_4f18b0, row_weight, rows_for, Chatter, ChatterAsset, ChatterLine, ChatterRow, ConditionWorld,
-    CooldownRows, Cooldowns, Durations, RemarkContext, Words, COOLDOWN_ROWS, COOLDOWN_SLOTS, DURATION_SLOTS,
+    condition_4f18b0, priority_walk, row_weight, rows_for, urgent_walk, Chatter, ChatterAsset, ChatterLine,
+    ChatterRow, ConditionWorld, CooldownRows, Cooldowns, Durations, Message, RemarkContext, Saying, Words,
+    COOLDOWN_ROWS, COOLDOWN_SLOTS, DURATION_SLOTS, PLAYING_LINES,
 };
 use mercs2_formats::fn_vectors::Vectors;
 use std::cell::RefCell;
@@ -447,6 +448,167 @@ fn table(keys: &[u8], rows: &[u8], seconds: &[u8]) -> Cooldowns {
         rows: (0..COOLDOWN_SLOTS).map(|i| half(rows, 2 + 2 * i) as i16).collect(),
         seconds: (0..6).map(|i| f32::from_bits(word(seconds, 4 * i))).collect(),
     }
+}
+
+/// A message of a case's `0x30` bytes.
+fn message_of(b: &[u8]) -> Message {
+    Message::from_words(std::array::from_fn(|k| word(b, 4 * k)))
+}
+
+/// The bytes of a message.
+fn bytes_of(m: &Message) -> Vec<u8> {
+    m.to_words().iter().flat_map(|w| w.to_le_bytes()).collect()
+}
+
+/// `0x4F16F0`: al and the message.
+#[test]
+fn fn_004f16f0_classify_a_message() {
+    let v = load(include_str!("fn_vectors/004f16f0.vec"), "0x004f16f0");
+    assert!(v.cases.len() >= 30, "{}", v.cases.len());
+    let mut priorities = std::collections::BTreeSet::new();
+    for c in &v.cases {
+        let (who, set) = (word(&c.inputs[1], 0), word(&c.inputs[1], 4));
+        let mut message = message_of(&c.inputs[0]);
+        let got = Chatter::classify(&mut message, |sender| (sender == who).then_some(set));
+        assert_eq!(c.output_u32(0) as u8, u8::from(got), "case {}", c.index);
+        assert_eq!(c.outputs[1], bytes_of(&message), "case {}", c.index);
+        priorities.insert(message.priority);
+    }
+    assert!(priorities.len() >= 4, "{priorities:?}");
+}
+
+/// Where `004f1620.yaml` has the manager's records, and the bytes of one.
+const RECORDS_AT: u32 = 0x014C_6B6C;
+const RECORD: u32 = 0x24;
+
+/// `0x4F1620`: eax and the two lists.
+#[test]
+fn fn_004f1620_take_a_record() {
+    let v = load(include_str!("fn_vectors/004f1620.vec"), "0x004f1620");
+    assert!(v.cases.len() >= 12, "{}", v.cases.len());
+    let (mut taken, mut none, mut full) = (0, 0, 0);
+    for c in &v.cases {
+        let lists = &c.inputs[0];
+        let (count, free) = (word(lists, 0x54) as usize, word(lists, 0xB0) as usize);
+        assert!(count <= PLAYING_LINES && free <= 3, "case {}: {count} {free}", c.index);
+        // A null entry of a list the case filled by its count alone stands as a record past the pool.
+        let index = |p: u32| if p == 0 { PLAYING_LINES } else { ((p - RECORDS_AT) / RECORD) as usize };
+        let mut chatter = Chatter {
+            speaking: (0..count).map(|i| index(word(lists, 4 * i))).collect(),
+            silent: (0..free).map(|i| index(word(lists, 0x5C + 4 * i))).collect(),
+            ..Chatter::default()
+        };
+        let got = chatter.take_record();
+        let pointer = got.map_or(0, |i| RECORDS_AT + RECORD * i as u32);
+        assert_eq!(c.output_u32(0), pointer, "case {}", c.index);
+        let mut held = lists.clone();
+        if chatter.speaking.len() > count {
+            put(&mut held, 4 * count, pointer);
+        } else if got.is_some() {
+            full += 1;
+        }
+        put(&mut held, 0x54, chatter.speaking.len() as u32);
+        put(&mut held, 0xB0, chatter.silent.len() as u32);
+        assert_eq!(c.outputs[1], held, "case {}", c.index);
+        match got {
+            Some(_) => taken += 1,
+            None => none += 1,
+        }
+    }
+    assert!(taken > 5 && none > 0 && full > 0, "taken {taken} none {none} full {full}");
+}
+
+/// The walks' callees as `004f13f0.yaml` and `004f1440.yaml` replace them. Each message carries its place in `sender`.
+struct Walk {
+    speaking: u32,
+    said: Vec<u32>,
+    cued: Vec<u32>,
+}
+
+/// Where the queue of the walks' specs has its messages.
+const QUEUED_AT: u32 = 0x014B_AF1C;
+
+impl Saying for Walk {
+    fn classify(&mut self, message: &mut Message) -> bool {
+        message.priority = message.tail[1];
+        message.tail[0] != 0
+    }
+    fn speaking(&self) -> usize {
+        self.speaking as usize
+    }
+    fn say(&mut self, message: &Message) {
+        self.speaking = self.speaking.wrapping_add(message.a14);
+        self.said.push(QUEUED_AT + 0x30 * message.sender);
+    }
+    fn cue_urgent(&mut self, message: &Message) {
+        self.cued.push(QUEUED_AT + 0x30 * message.sender);
+    }
+}
+
+/// The 24 bytes of a spec's log: the number of entries and up to five of them.
+fn log_bytes(entries: &[u32]) -> Vec<u8> {
+    assert!(entries.len() <= 5, "{entries:x?}");
+    let mut out = vec![0u8; 24];
+    put(&mut out, 0, entries.len() as u32);
+    for (i, &e) in entries.iter().enumerate() {
+        put(&mut out, 4 + 4 * i, e);
+    }
+    out
+}
+
+/// The queue of a walk's case: the messages the count covers, each with its place in `sender`.
+fn queued(messages: &[u8], count: &[u8], case: u32) -> Vec<Message> {
+    let count = (word(count, 0) as i32).max(0) as usize;
+    assert!(count <= 4, "case {case}: {count} messages");
+    (0..count).map(|i| Message { sender: i as u32, ..message_of(&messages[0x30 * i..0x30 * i + 0x30]) }).collect()
+}
+
+/// The queue's bytes after a walk, over the case's: only the words the walk's callees write differ.
+fn written(before: &[u8], queue: &[Message]) -> Vec<u8> {
+    let mut out = before.to_vec();
+    for (i, m) in queue.iter().enumerate() {
+        let m = Message { sender: word(before, 0x30 * i), ..*m };
+        out[0x30 * i..0x30 * i + 0x30].copy_from_slice(&bytes_of(&m));
+    }
+    out
+}
+
+/// `0x4F13F0`: the calls of say and of the urgent cue, the queue and the number of lines being said.
+#[test]
+fn fn_004f13f0_say_the_urgent_messages() {
+    let v = load(include_str!("fn_vectors/004f13f0.vec"), "0x004f13f0");
+    assert!(v.cases.len() >= 45, "{}", v.cases.len());
+    let (mut said, mut cued) = (0, 0);
+    for c in &v.cases {
+        let mut queue = queued(&c.inputs[1], &c.inputs[2], c.index);
+        let mut walk = Walk { speaking: word(&c.inputs[3], 0), said: Vec::new(), cued: Vec::new() };
+        urgent_walk(&mut queue, &mut walk);
+        assert_eq!(c.outputs[0], log_bytes(&walk.said), "case {} said", c.index);
+        assert_eq!(c.outputs[1], log_bytes(&walk.cued), "case {} cued", c.index);
+        assert_eq!(c.outputs[2], written(&c.inputs[1], &queue), "case {} queue", c.index);
+        assert_eq!(word(&c.outputs[3], 0), walk.speaking, "case {}", c.index);
+        said += walk.said.len();
+        cued += walk.cued.len();
+    }
+    assert!(said > 10 && cued > 10, "said {said} cued {cued}");
+}
+
+/// `0x4F1440`: the calls of say, the queue and the number of lines being said.
+#[test]
+fn fn_004f1440_say_one_priority() {
+    let v = load(include_str!("fn_vectors/004f1440.vec"), "0x004f1440");
+    assert!(v.cases.len() >= 45, "{}", v.cases.len());
+    let mut said = 0;
+    for c in &v.cases {
+        let mut queue = queued(&c.inputs[2], &c.inputs[3], c.index);
+        let mut walk = Walk { speaking: word(&c.inputs[4], 0), said: Vec::new(), cued: Vec::new() };
+        priority_walk(&mut queue, word(&c.inputs[0], 0) as i32, &mut walk);
+        assert_eq!(c.outputs[0], log_bytes(&walk.said), "case {} said", c.index);
+        assert_eq!(c.outputs[1], written(&c.inputs[2], &queue), "case {} queue", c.index);
+        assert_eq!(word(&c.outputs[2], 0), walk.speaking, "case {}", c.index);
+        said += walk.said.len();
+    }
+    assert!(said > 8, "said {said}");
 }
 
 /// The bytes of one cooldown table.
