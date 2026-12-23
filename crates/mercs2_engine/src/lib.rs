@@ -63,6 +63,7 @@ pub mod diag;
 pub mod door_ring;
 pub mod explosion;
 pub mod facecast;
+pub mod faces;
 pub mod flare;
 pub mod fx_sim;
 // The Lua host + simulation cluster. Lua is a core engine pillar, not just WAD content: the VM binding
