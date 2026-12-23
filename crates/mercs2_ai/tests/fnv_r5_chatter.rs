@@ -53,7 +53,7 @@ mod support {
 use mercs2_ai::post::{
     condition_4f18b0, priority_walk, row_weight, rows_for, urgent_walk, Chatter, ChatterAsset, ChatterEngine,
     ChatterLine, ChatterRow, ConditionWorld, CooldownRows, Cooldowns, Cue, Durations, LineOut, Message, RemarkContext,
-    Saying, Words, CHATTER_TYPE, COOLDOWN_ROWS, COOLDOWN_SLOTS, DURATION_SLOTS, PLAYING_LINES,
+    Saying, Words, CHATTER_TYPE, COOLDOWN_ROWS, COOLDOWN_SLOTS, DURATION_SLOTS, PLAYED_HERE, PLAYING_LINES,
 };
 use mercs2_formats::fn_vectors::Vectors;
 use std::cell::RefCell;
@@ -623,7 +623,6 @@ enum Sent {
 struct Sounds {
     mask: u32,
     at_1175d12: u8,
-    here: Option<bool>,
     asset: Option<(u16, ChatterAsset)>,
     sent: Vec<Sent>,
 }
@@ -661,9 +660,6 @@ impl LineOut for Sounds {
     }
     fn at_1175d12(&self) -> u8 {
         self.at_1175d12
-    }
-    fn plays_here(&mut self, _message: &Message) -> Option<bool> {
-        self.here
     }
     fn chatter_asset(&self, _voice: u32) -> Option<(u16, &ChatterAsset)> {
         self.asset.as_ref().map(|(state, asset)| (*state, asset))
@@ -776,7 +772,6 @@ fn fn_004f1230_say_a_row() {
         let mut sounds = Sounds {
             mask: input(5),
             at_1175d12: c.inputs[6][0],
-            here: None,
             asset: None,
             sent: Vec::new(),
         };
@@ -834,22 +829,21 @@ fn fn_004f1490_rows_of_a_message() {
         let count = word(asset, 0x18) as usize;
         assert!(count <= 4, "case {}: {count} rows", c.index);
         let held = ChatterAsset { rows: (0..count).map(|i| row_of(&rows[20 * i..20 * i + 20])).collect() };
-        let mut sounds = Sounds {
+        let sounds = Sounds {
             mask: 0,
             at_1175d12: 0,
-            here: Some(inputs[0x0C] != 0),
             asset: (word(inputs, 0) != 0).then(|| (half(asset, 0x14), held)),
             sent: Vec::new(),
         };
         // The rows have no condition, so no judge is asked.
         let judges = Judges { v: &[], log: RefCell::new(Vec::new()) };
-        let got = Chatter::rows_to_say(&message, c.inputs[5][0] != 0, &judges, &mut sounds);
+        let got = Chatter::rows_to_say(&message, c.inputs[5][0] != 0, &judges, &sounds);
         let exe = &c.outputs[1];
         match got {
-            Some((here, chosen)) => {
+            Some(chosen) => {
                 handed += 1;
                 assert_eq!(word(exe, 0x1C), 1, "case {}", c.index);
-                assert_eq!(word(exe, 4) as u8, u8::from(here), "case {}", c.index);
+                assert_eq!(word(exe, 4) as u8, u8::from(PLAYED_HERE), "case {}", c.index);
                 assert_eq!(word(exe, 8) as usize, chosen.len(), "case {}", c.index);
                 for (k, &i) in chosen.iter().enumerate() {
                     assert_eq!(word(exe, 0x0C + 4 * k), ROWS_AT + 20 * i as u32, "case {} row {k}", c.index);
@@ -862,6 +856,16 @@ fn fn_004f1490_rows_of_a_message() {
         }
     }
     assert!(handed > 10 && dropped > 8, "handed {handed} dropped {dropped}");
+}
+
+/// `0x1A53CE0`: the byte `0x4F1490` asks for, as the exe's own evaluator works it out, whatever the environment word.
+#[test]
+fn fn_01a53ce0_a_line_is_played_here() {
+    let v = load(include_str!("fn_vectors/01a53ce0.vec"), "0x01a53ce0");
+    assert!(v.cases.len() >= 8, "{}", v.cases.len());
+    for c in &v.cases {
+        assert_eq!(c.output_u32(0), u32::from(PLAYED_HERE), "case {}", c.index);
+    }
 }
 
 /// The bytes of one cooldown table.
