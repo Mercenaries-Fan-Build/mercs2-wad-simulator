@@ -67,6 +67,64 @@ pub fn surface_on_layer_19(root_filter: u32, material: Option<u32>, key_filter: 
     }
 }
 
+/// The physics actor `[body + 0xC]` as `0x42C3B0` reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StruckActor {
+    /// `+0x10`.
+    pub object: u32,
+    /// The `+0x50` parts, part `i` being `[+0x4C][i]` (`[+0x4C]` itself for every `i` when `+0x54` is 0): each
+    /// part's body (`+0x38`) and its `+0x60`.
+    pub parts: Vec<(u32, u32)>,
+}
+
+/// The 0x28-byte record `0x42C3B0` hands to `0x42BD90`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImpulseMessage {
+    /// `+0x00`: the actor's `+0x10`.
+    pub object: u32,
+    /// `+0x04`: the impulse's length.
+    pub magnitude: f32,
+    /// `+0x08`: the impulse over its length.
+    pub direction: [f32; 3],
+    /// `+0x14`.
+    pub position: [f32; 3],
+    /// `+0x20`: the index of the body among the actor's parts.
+    pub part: u32,
+    /// `+0x24`: 0.
+    pub zero: u32,
+}
+
+/// `0x42C3B0` (`eax` = the impulse, `edx` = the body; `[esp+4]` = the position, `[esp+8]` = the byte
+/// `report`): the messages an impulse on `body` posts. The last part of the actor whose body is `body` names
+/// the message for `0x42BD90`; with `report` set a second one, `{1, object, part's +0x60, 0}`, goes to
+/// `0x42BEF0`. Nothing without the body, its actor or such a part. The length is `0x401740` (the x87 root,
+/// stored as one float) of the SSE sum of squares.
+pub fn body_impulse_messages(
+    body: u32,
+    actor: Option<&StruckActor>,
+    impulse: [f32; 3],
+    position: [f32; 3],
+    report: bool,
+) -> Option<(ImpulseMessage, Option<[u32; 4]>)> {
+    if body == 0 {
+        return None;
+    }
+    let actor = actor?;
+    let part = actor.parts.iter().rposition(|p| p.0 == body)?;
+    let [x, y, z] = impulse;
+    let magnitude = x87::st(x87::fsqrt(add(add(mul(x, x), mul(y, y)), mul(z, z))));
+    let inverse = super::sse::div(1.0, magnitude);
+    let message = ImpulseMessage {
+        object: actor.object,
+        magnitude,
+        direction: [mul(x, inverse), mul(y, inverse), mul(z, inverse)],
+        position,
+        part: part as u32,
+        zero: 0,
+    };
+    Some((message, report.then(|| [1, actor.object, actor.parts[part].1, 0])))
+}
+
 /// What the filtering add `0x424F50` reads about the object under a contact's second collidable.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FilterSubject {
