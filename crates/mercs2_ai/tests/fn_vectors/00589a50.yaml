@@ -1,0 +1,121 @@
+# 0x589A50 Store::blame (stimulus.rs): who is to blame for a hit. stdcall: the hit (ret 4); eax = guid or 0. The body is split:
+#   0x589A5E -> 0x48CC18 (loads ecx from [0x245D678]) -> 0x589A63, and 0x58A111 -> 0x56A8F6 -> 0x58A116.
+# Reads the hit at +0x18 target, +0x1C id, +0x20 source, +0x24 parent, +0x2C kind. Globals: [0x245D678] the ProjectilePhysics
+#   container 0x017BCB88 (mid-mission dump; no value in the image: poked), [0x246031C] = 0xFF (the cache mask, poked).
+# Calls: 0x5857E0 (eax = guid, ecx = container), 0x58C9E0 (cache read, runs: its slot body), 0x84AC20 / 0x8445B0 (the scorer's
+#   allocation: bump), 0x6499F0 / 0x4E07D0 / 0x649A80 (the walk of the source's labels), 0x58A140 (the pick), the scorer's
+#   destructor 0x589A30 with 0x84ACD0 (free, stubbed), 0x58CA40 (cache write, runs), the critical section at 0xEDBAA4 (imports).
+# Pokes, all answering from the block G = 0x017C9000: 0x5857E0 answers 1 for container 0x17BCB88 when eax = [G+0], and [G+8] for any
+#   other container when eax = [G+4] (the DamageKey row), else 0; 0x6499F0 gives an iterator at index 0 when eax = [G+0xC], else -1;
+#   0x4E07D0 answers &[G+0x20 + 4 * index]; 0x649A80 moves on and ends at [G+0x10]; 0x58A140 passes its three arguments to the
+#   recording stub `pick` (the first stub: 0x0D200000) and answers [G+0x14].
+# Cases: a hit on a projectile; class 2; class 3; class 1 with the parent's answer kept (found, 0, not found, parent 0) and with every
+#   key, an unknown key and no row; other classes (0 and 4) with every key, an unknown key, no row with the label (first, second),
+#   without it, and with no labels for the guid; an answer of 0; id 0.
+name: fn_00589a50
+function: 0x00589a50
+convention: stdcall
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+max_steps: 20000
+poke:
+  - {address: 0x0245D678, bytes: "88CB7B01"}
+  - {address: 0x0246031C, bytes: "FF000000"}
+  - {address: 0x005857E0, bytes: "81F988CB7B01750E3B0500907C017514B801000000C33B0504907C017506A108907C01C333C0C3"}
+  - {address: 0x006499F0, bytes: "C7461C30907C013B050C907C01750AC7460400000000C20C00C74604FFFFFFFFC20C00"}
+  # the two 8-byte scorers are allocated with 12, so that the 12 bytes `pick` records lie inside their block
+  - {address: 0x00589D6F, bytes: "6A0C"}
+  - {address: 0x0058A089, bytes: "6A0C"}
+  - {address: 0x004E07D0, bytes: "8B48048D048D20907C01C3"}
+  - {address: 0x00649A80, bytes: "8B442404FF40048B48043B0D10907C017C07C74004FFFFFFFFC20400"}
+  - {address: 0x0058A140, bytes: "FF74240CFF74240CFF74240CE8AF5EC70CA114907C01C20C00"}
+stubs:
+  - {name: pick, convention: stdcall, args: [{name: hit, bytes: 48}, {name: scorer, bytes: 12}, {name: weights, bytes: 32}], returns: 0}
+  - {name: free, convention: cdecl, args: [{name: obj, reg: esi}], returns: 0, at: 0x0084ACD0}
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+    - {at: 0x008445B0, op: alloc, size: "stack:0"}
+args:
+  - name: hit
+    kind: in
+    size: 48
+    fields:
+      - {name: x, offset: 0, kind: f32, default: 1.5, edges: none}
+      - {name: wx, offset: 12, kind: f32, default: -2.5, edges: none}
+      - {name: target, offset: 24, kind: int, default: 0x200, edges: none}
+      - {name: id, offset: 28, kind: int, default: 0x1010, edges: none}
+      - {name: source, offset: 32, kind: int, default: 0x300, edges: none}
+      - {name: parent, offset: 36, kind: int, default: 0x1102, edges: none}
+      - {name: kind, offset: 44, kind: int, default: 0, edges: none}
+  - name: g
+    kind: global
+    address: 0x017C9000
+    size: 0x60
+    fields:
+      - {name: proj, offset: 0, kind: int, default: 0x999, edges: none}
+      - {name: keyguid, offset: 4, kind: int, default: 0x300, edges: none}
+      - {name: row, offset: 8, kind: ptr, to: row}
+      - {name: lblguid, offset: 12, kind: int, default: 0x300, edges: none}
+      - {name: labels, offset: 16, kind: int, min: 1, max: 4, default: 1, edges: none}
+      - {name: ret, offset: 20, kind: int, default: 0x777, edges: none}
+      - {name: l0, offset: 32, kind: int, default: 0x2B8D1FDF, edges: none}
+      - {name: l1, offset: 36, kind: int, default: 0x11, edges: none}
+      - {name: l2, offset: 40, kind: int, default: 0x22, edges: none}
+      - {name: l3, offset: 44, kind: int, default: 0x33, edges: none}
+  - {name: row, kind: heap, size: 4, fields: [{name: key, offset: 0, kind: int, default: 0x22314309, edges: none}]}
+  - {name: klow, kind: global, address: 0x017BA0A0, size: 0x10, fields: [{name: k2, offset: 8, kind: int, default: 0, edges: none}]}
+  - {name: kmid, kind: global, address: 0x017BA0E0, size: 0x10, fields: [{name: k10, offset: 0, kind: int, default: 0, edges: none}]}
+  - {name: vlow, kind: global, address: 0x017B98A0, size: 0x20, fields: [{name: v2, offset: 16, kind: int, default: 0x888, edges: none}, {name: s2, offset: 20, kind: int, default: 3, edges: none}]}
+  - {name: vmid, kind: global, address: 0x017B9920, size: 0x20, fields: [{name: s10, offset: 4, kind: int, default: 4, edges: none}]}
+  - {name: clock, kind: global, address: 0x017BA4A0, size: 8, fields: [{name: v, offset: 0, kind: int, default: 0x4400, edges: none}, {name: n, offset: 4, kind: int, default: 3, edges: none}]}
+capture: [eax, calls, "mem:0x017BA0A0:0x10", "mem:0x017BA0E0:0x10", "mem:0x017B98A0:0x20", "mem:0x017B9920:0x20", "mem:0x017BA4A0:8"]
+cases:
+  - {}
+  - {hit: {target: 0x999}}
+  - {hit: {kind: 2}}
+  - {hit: {kind: 3}}
+  - {hit: {kind: 3}, g: {ret: 0}}
+  - {hit: {kind: 1}, klow: {k2: 0x1102}}
+  - {hit: {kind: 1}, klow: {k2: 0x1102}, vlow: {v2: 0}}
+  - {hit: {kind: 1}}
+  - {hit: {kind: 1, parent: 0}, klow: {k2: 0x1102}}
+  - {hit: {kind: 0}, klow: {k2: 0x1102}}
+  - {hit: {kind: 1}, row: {key: 0x74FD1BA9}}
+  - {hit: {kind: 1}, row: {key: 0x0CCE918F}}
+  - {hit: {kind: 1}, row: {key: 0x7F010E06}}
+  - {hit: {kind: 1}, row: {key: 0x22314309}}
+  - {hit: {kind: 1}, row: {key: 0xE0B91B35}}
+  - {hit: {kind: 1}, row: {key: 0xDC0A895F}}
+  - {hit: {kind: 1}, row: {key: 0x16930AFE}}
+  - {hit: {kind: 1}, row: {key: 0x5434C7ED}}
+  - {hit: {kind: 1}, row: {key: 0xB7F083AA}}
+  - {hit: {kind: 1}, row: {key: 0xCE27C791}}
+  - {hit: {kind: 1}, row: {key: 0x12345678}}
+  - {hit: {kind: 1}, g: {keyguid: 0x301}}
+  - {hit: {kind: 0}, row: {key: 0x74FD1BA9}}
+  - {hit: {kind: 0}, row: {key: 0x0CCE918F}}
+  - {hit: {kind: 0}, row: {key: 0x7F010E06}}
+  - {hit: {kind: 0}, row: {key: 0x22314309}}
+  - {hit: {kind: 0}, row: {key: 0xE0B91B35}}
+  - {hit: {kind: 0}, row: {key: 0xDC0A895F}}
+  - {hit: {kind: 0}, row: {key: 0x16930AFE}}
+  - {hit: {kind: 0}, row: {key: 0x5434C7ED}}
+  - {hit: {kind: 0}, row: {key: 0xB7F083AA}}
+  - {hit: {kind: 0}, row: {key: 0xCE27C791}}
+  - {hit: {kind: 0}, row: {key: 0x12345678}}
+  - {hit: {kind: 0}, row: {key: 0x80000000}}
+  - {hit: {kind: 0}, row: {key: 0x7FFFFFFF}}
+  - {hit: {kind: 4}, row: {key: 0x5434C7ED}}
+  - {hit: {kind: -1}, row: {key: 0x74FD1BA9}}
+  - {hit: {kind: 0}, g: {keyguid: 0x301}}
+  - {hit: {kind: 0}, g: {keyguid: 0x301, l0: 0x44, l1: 0x2B8D1FDF, labels: 2}}
+  - {hit: {kind: 0}, g: {keyguid: 0x301, l0: 0x44, l1: 0x2B8D1FDF, labels: 1}}
+  - {hit: {kind: 0}, g: {keyguid: 0x301, l0: 0x44, labels: 4}}
+  - {hit: {kind: 0}, g: {keyguid: 0x301, lblguid: 0x302}}
+  - {hit: {kind: 0, id: 0}}
+  - {hit: {kind: 0}, g: {ret: 0}}
+  - {hit: {kind: 0, id: 0x1010}, kmid: {k10: 0x1010}}
+  - {hit: {kind: 0}, row: {key: 0x74FD1BA9}, g: {ret: 0}}
