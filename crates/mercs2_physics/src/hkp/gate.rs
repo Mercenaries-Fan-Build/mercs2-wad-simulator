@@ -7,6 +7,7 @@
 //!     0x41A1D0           the data of the record, built once and shared (record +0x110), and the instance
 //! FUN_004101C0           once the entity's bodies are in a world: a row per joint of kind 4 or 7
 //!   0x4100F0 0x4108E0 0x410870
+//! 0x410AB0, 0x410C30     over an entity's rows: all done, how many stuck
 //! Object.OpenGate 0x5D18E0 -> 0x4103E0, Object.CloseGate 0x5D19E0: the data's target
 //! FUN_00410620           per row and frame: moving, stuck, arrived
 //!   0x410D50             the position (0x401200 hinge, 0x401080 slider, both over 0x401000)
@@ -17,9 +18,6 @@
 //! gate gives the new target to every loaded gate built from the same record. A [`super::Joint`] holds its data
 //! by value, so [`PoweredGates`] keeps each record's data and writes every change to all the joints made from
 //! it.
-//!
-//! The kind-7 (prismatic) builder `0x419DA0` is not ported: a kind-7 record makes no constraint, so it gets no
-//! row. Its row targets, motor values and position reader are here.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -28,9 +26,10 @@ use mercs2_core::d3dx::neg_zero_minus;
 use mercs2_formats::phy2_wrapper::{JointRecord, Node};
 
 use super::body::{instance_body, merges, node_world_matrix, BuildArgs, InstanceBody, Matrix, ModelPhysics, RCPPS_ONE_CAPTURE_CPU};
-use super::joint::{JointData, PositionMotor};
+use super::joint::{JointData, PositionMotor, Prismatic, PrismaticRecord};
 use super::motion::Motion;
 use super::ragdoll::{hinge_joint, ragdoll_joint};
+use super::shape::motion_transform;
 use super::x87::{ld, st};
 use super::{Deactivator, EntityListener, HavokWorld, DO_NOT_ACTIVATE};
 
@@ -190,11 +189,26 @@ pub fn reader_of(kind: u32) -> Option<u32> {
     }
 }
 
-/// `0x410870`: both bodies of a gate woken and body B never to sleep again. Opening and closing wake nothing.
+/// `0x410870`: each body of a gate woken and never to sleep again, A then B. Opening and closing wake nothing.
+///
+/// Body B's deactivator is the plain `push 1` (Never) at `0x246F9D8`. Body A's argument (`0x246F9B5`) comes from a
+/// protected call; that it is Never too is INFERRED from the dump, where both live gates' frame bodies hold `0xFF`
+/// at `+0xD9`. The exe does this only for an entity with a `PhysicsActor` row, which is the caller's to say.
 pub fn wake_gate(world: &mut HavokWorld, body_a: usize, body_b: usize) {
-    world.activate(body_a);
-    world.activate(body_b);
-    world.entities.bodies[body_b].set_deactivator(Deactivator::Never, None);
+    for body in [body_a, body_b] {
+        world.activate(body);
+        world.entities.bodies[body].set_deactivator(Deactivator::Never, None);
+    }
+}
+
+/// `0x410AB0` (body `0x248D840`): every row of `entity` is done. True for an entity with no rows.
+pub fn all_rows_done(rows: &[GateRow], entity: u32) -> bool {
+    rows.iter().filter(|r| r.entity == entity).all(|r| r.done)
+}
+
+/// `0x410C30` (body `0x552E40`): how many of `entity`'s rows are stuck.
+pub fn stuck_rows(rows: &[GateRow], entity: u32) -> usize {
+    rows.iter().filter(|r| r.entity == entity && r.stuck).count()
 }
 
 /// `0x410360`: the row's references on its motor and its instance dropped.
@@ -479,9 +493,10 @@ impl PoweredGates {
     }
 
     /// `0x4101C0`, which `0x4324A0` calls for an entity with a `PoweredGate` row once its bodies are in a world:
-    /// unless the entity has rows already, one for each joint of kind 4 or 7 its instance has, with its motor,
-    /// its bodies woken and body B never to sleep.
-    pub fn create_rows(&mut self, world: &mut HavokWorld, entity: u32, model: &ModelPhysics, bodies: &[InstanceBody]) {
+    /// unless the entity has rows already, one for each joint of kind 4 or 7 its instance has. `has_actor` is
+    /// whether the entity has a `PhysicsActor` row (pool `0x17BF888`, a row whose first word is not 0): without one
+    /// the row gets no motor (`0x4108E0`) and no body is woken (`0x410870`).
+    pub fn create_rows(&mut self, world: &mut HavokWorld, entity: u32, has_actor: bool, model: &ModelPhysics, bodies: &[InstanceBody]) {
         if self.rows.iter().any(|r| r.entity == entity) {
             return;
         }
@@ -495,8 +510,10 @@ impl PoweredGates {
             let mut row = GateRow::new(entity, j.kind, a, b, targets);
             row.joint = Some(joint);
             world.entities.joints[joint].references += 1;
-            self.give_motor(world, key, &mut row);
-            wake_gate(world, a, b);
+            if has_actor {
+                self.give_motor(world, key, &mut row);
+                wake_gate(world, a, b);
+            }
             self.rows.push(row);
             // `0x4102F4`, after each row goes in: `0x5022D0` (body `0x5F86B0`, not read) takes the entity.
             eprintln!("[unported] 0x005022D0: entity 0x{entity:08X} is not registered after its gate row");
@@ -506,32 +523,27 @@ impl PoweredGates {
     /// `0x4108E0`: the row's motor into the record's data, and the data's motor on.
     fn give_motor(&mut self, world: &mut HavokWorld, key: RecordKey, row: &mut GateRow) {
         let Some(joint) = row.joint else { return };
-        if row.kind != KIND_HINGE {
-            eprintln!("[unported] 0x008E0430: the motor of the slider joint of model 0x{:08X} record {} is not set", key.0, key.1);
-            return;
-        }
         let Some(motor) = gate_motor(row.kind, world.motion(row.body_b).mass()) else { return };
         let motor = world.entities.create_motor(motor);
         row.motor = Some(motor);
         let Some(shared) = self.shared.get_mut(&key) else { return };
-        // setMotor `0x8DFB20`: the data holds its own reference, so the motor outlives the row for the next instance.
+        // setMotor (`0x8DFB20` hinge, `0x8E0430` slider): the data holds its own reference, so the motor outlives the
+        // row for the next instance.
         world.entities.motors[motor].references += 1;
-        if let JointData::LimitedHinge(h) = &mut shared.data {
-            if let Some(old) = h.motor.replace(motor) {
+        if let Some((place, ..)) = motor_parts(&mut shared.data) {
+            if let Some(old) = place.replace(motor) {
                 world.entities.release_motor(old);
             }
-            // setMotorsActive `0x8DFF10`.
-            h.motor_enabled = true;
-            h.friction.enabled = false;
         }
+        // setMotorsActive (`0x8DFF10`, `0x8E0580`).
+        motors_on(&mut shared.data);
         for &other in &shared.joints {
             world.entities.set_joint_motor(other, 0, Some(motor));
-            // `0x8DFF10` clears the runtime of the instance it is handed only.
+            // The exe clears the runtime of the instance it is handed only.
             if other == joint {
                 world.entities.joints[other].set_motors_active(true);
-            } else if let JointData::LimitedHinge(h) = &mut world.entities.joints[other].data {
-                h.motor_enabled = true;
-                h.friction.enabled = false;
+            } else {
+                motors_on(&mut world.entities.joints[other].data);
             }
         }
     }
@@ -556,17 +568,22 @@ impl PoweredGates {
             let Some(joint) = row.joint else { continue };
             let target = command_row(row, open);
             let Some(key) = self.joints.iter().find(|p| p.joint == joint).map(|p| p.record) else { continue };
-            set_target(world, &mut self.shared, key, row.kind, target);
+            set_target(world, &mut self.shared, key, target);
         }
     }
 
     /// `0x410620` for every row that still has its instance (`0x6766D4`), in row order; what happened goes to
-    /// `events`. A row's entity is reported open or closed when all its rows are done (`0x410AB0`), stuck when
-    /// exactly one of its rows is (`0x552E40`), unstuck when none is.
-    pub fn update(&mut self, world: &HavokWorld, events: &mut Vec<GateEvent>) {
+    /// `events`. A row whose entity `has_actor` says has no `PhysicsActor` row (pool `0x17BF888`, a row whose first
+    /// word is not 0) is passed over, nothing written (`0x41062F`–`0x410647`). A row's entity is reported open or
+    /// closed when all its rows are done (`0x410AB0`), stuck when exactly one of its rows is (`0x410C30`), unstuck
+    /// when none is.
+    pub fn update(&mut self, world: &HavokWorld, has_actor: impl Fn(u32) -> bool, events: &mut Vec<GateEvent>) {
         for i in 0..self.rows.len() {
             let row = &self.rows[i];
             let Some(joint) = row.joint else { continue };
+            if !has_actor(row.entity) {
+                continue;
+            }
             let Some(prop) = self.joints.iter().find(|p| p.joint == joint) else { continue };
             if world.entities.bodies.get(row.body_b).is_none() {
                 continue;
@@ -578,7 +595,7 @@ impl PoweredGates {
             let entity = row.entity;
             let step = step_row(&mut self.rows[i], linear, angular, || position(&reader, a, b));
             let mut report = |kind| events.push(GateEvent { entity, kind });
-            let stuck = || self.rows.iter().filter(|r| r.entity == entity && r.stuck).count();
+            let stuck = || stuck_rows(&self.rows, entity);
             if let Some(kind) = step.unstuck.then(|| unstuck_event(stuck())).flatten() {
                 report(kind);
             }
@@ -589,7 +606,7 @@ impl PoweredGates {
                 report(GateEventKind::Stopped);
             }
             if let Some(open) = step.arrived {
-                if let Some(kind) = arrived_event(open, self.rows.iter().filter(|r| r.entity == entity).all(|r| r.done)) {
+                if let Some(kind) = arrived_event(open, all_rows_done(&self.rows, entity)) {
                     report(kind);
                 }
             }
@@ -644,10 +661,8 @@ impl PoweredGates {
             if key.0 != model || !shared.joints.is_empty() {
                 return true;
             }
-            if let JointData::LimitedHinge(h) = shared.data {
-                if let Some(m) = h.motor {
-                    world.entities.release_motor(m);
-                }
+            if let Some((&mut Some(m), ..)) = motor_parts(&mut shared.data) {
+                world.entities.release_motor(m);
             }
             false
         });
@@ -703,8 +718,39 @@ fn build_data(j: &JointRecord, a: &Motion, b: &Motion) -> Result<JointData, Opti
     match j.kind {
         KIND_HINGE if j.limited => Ok(JointData::LimitedHinge(hinge_joint(j, a, b))),
         5 => Ok(JointData::Ragdoll(ragdoll_joint(j, a, b))),
+        // 0x419DA0.
+        KIND_SLIDER => {
+            let record = PrismaticRecord { pivot: j.pivot, travel: j.slider_limits, axis: j.slider_axis, perpendicular_a: j.slider_vectors[0], perpendicular_b: j.slider_vectors[1] };
+            Ok(JointData::Prismatic(Prismatic::from_record(&record, &motion_transform(a), &motion_transform(b))))
+        }
         KIND_HINGE => Err(Some(0x008E_5D80)),
         kind => Err(builder(kind)),
+    }
+}
+
+/// The motor slot, the motor's enabled byte and the friction's of a gate's data; `None` for a data that is not a
+/// gate's.
+fn motor_parts(data: &mut JointData) -> Option<(&mut Option<usize>, &mut bool, &mut bool)> {
+    match data {
+        JointData::LimitedHinge(h) => Some((&mut h.motor, &mut h.motor_enabled, &mut h.friction.enabled)),
+        JointData::Prismatic(p) => Some((&mut p.motor, &mut p.motor_atom.enabled, &mut p.friction.enabled)),
+        JointData::Ragdoll(_) | JointData::RagdollLimits(_) => None,
+    }
+}
+
+/// The motor on and the friction off.
+fn motors_on(data: &mut JointData) {
+    if let Some((_, motor, friction)) = motor_parts(data) {
+        (*motor, *friction) = (true, false);
+    }
+}
+
+/// Where a gate's data keeps its target: `+0xAC` of the hinge, `+0xA8` of the slider.
+fn target_of(data: &mut JointData) -> Option<&mut f32> {
+    match data {
+        JointData::LimitedHinge(h) => Some(&mut h.target_angle),
+        JointData::Prismatic(p) => Some(&mut p.motor_atom.target),
+        JointData::Ragdoll(_) | JointData::RagdollLimits(_) => None,
     }
 }
 
@@ -722,18 +768,14 @@ pub fn command_row(row: &mut GateRow, open: bool) -> f32 {
 }
 
 /// The target into the record's data, so into every instance of it (`0x410471`, `0x41047F`, `0x5D1AAE`).
-fn set_target(world: &mut HavokWorld, shared: &mut HashMap<RecordKey, Shared>, key: RecordKey, kind: u32, target: f32) {
+fn set_target(world: &mut HavokWorld, shared: &mut HashMap<RecordKey, Shared>, key: RecordKey, target: f32) {
     let Some(shared) = shared.get_mut(&key) else { return };
-    if kind != KIND_HINGE {
-        eprintln!("[unported] 0x00419DA0: the slider data of model 0x{:08X} record {} holds no target", key.0, key.1);
-        return;
-    }
-    if let JointData::LimitedHinge(h) = &mut shared.data {
-        h.target_angle = target;
+    if let Some(t) = target_of(&mut shared.data) {
+        *t = target;
     }
     for &j in &shared.joints {
-        if let JointData::LimitedHinge(h) = &mut world.entities.joints[j].data {
-            h.target_angle = target;
+        if let Some(t) = target_of(&mut world.entities.joints[j].data) {
+            *t = target;
         }
     }
 }
