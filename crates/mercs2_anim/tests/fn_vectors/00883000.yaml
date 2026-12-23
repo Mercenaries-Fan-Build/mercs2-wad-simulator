@@ -45,4 +45,8 @@ cases:
   - {dt: "1e30", self: {max: 2}}
   - {self: {time: "-0"}, dt: 0.0}
   - {dt: 1.7, self: {time: 0.0, cs: 0.0, ce: 0.3}}
+  # The boundaries: a time of exactly 0 (no loop, 0x8830C6) and a period of exactly 0 (the early return, 0x883026).
+  - {dt: 0.0, self: {time: 0.0, cs: 0.0, ce: 0.0}}
+  - {dt: 0.0, self: {time: 0.5, cs: 0.5, ce: 0.0}}
+  - {anim: {duration: 0.5}, self: {cs: 0.25, ce: 0.25}}
 generate: {seed: 41, count: 250, edges: false}
