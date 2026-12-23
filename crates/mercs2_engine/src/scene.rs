@@ -299,6 +299,9 @@ pub struct DrawLightCandidate {
 }
 
 /// What `IDirect3DQuery9::GetData(&pixels, 4, D3DGETDATA_FLUSH)` (vtable slot `+0x1C`) gave for a light's query.
+/// It is an input of the choice: the renderer that issues the queries supplies it. The exe only compares the pixel
+/// count with 0, so a zero or non-zero occlusion result (what `wgpu::QueryType::Occlusion` writes) carries all it
+/// reads; [`QueryAnswer::NotReady`] stands for a result that has not been read back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QueryAnswer {
     /// A result code other than `S_OK`.
@@ -707,6 +710,10 @@ impl DrawLightRing {
     /// ([`box_separating_axis`]). The chosen lights' records fill the first slots of the packet, the placeholders the
     /// rest, and the packet is written to the taken row of the buffer being filled. Row 1, which has no light, is the
     /// result when nothing is chosen or the ring is full ([`take_draw_light_row`]).
+    ///
+    /// For a model whose radius `+0x90` is above 10.0, `0x00472A50` chooses once per mesh group, and it does so (the
+    /// call at `0x00472D08`) before it tests the group against the view (`0x00857A90` at `0x00472D84`): a culled
+    /// group still takes its row. A smaller model gets one row for all its groups ([`object_light_row`]).
     pub fn choose(
         &mut self,
         lights: &mut [ListedLight],
@@ -755,7 +762,8 @@ impl DrawLightRing {
 /// `0x005280B0` (reached from `0x00472A50` through `0x00477820`, for a model whose radius `+0x90` is not above 10.0):
 /// the row of a whole object. `cached` is the object's word `+0x346`: when it is not zero it is the row and nothing is
 /// chosen or queried; else `choose` (`0x004A68F0` with the object's sphere `+0x84`, matrix `+0x40` and box `+0x94`)
-/// runs and its row, 1 included, is stored in the word.
+/// runs and its row, 1 included, is stored in the word. The word is zeroed by the object's constructor and by the reset
+/// `0x00477080`, which `0x00474F70` calls when the word `+0x344` is not zero.
 pub fn object_light_row(cached: &mut u16, choose: impl FnOnce() -> u16) -> u16 {
     if *cached == 0 {
         *cached = choose();
