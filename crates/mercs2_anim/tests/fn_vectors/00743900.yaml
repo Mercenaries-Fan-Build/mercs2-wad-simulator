@@ -1,0 +1,24 @@
+# 0x743900 (slot 16 of 0xBD32E0, stack = dt; ret 4): with a sampler (+0x34), its vt[+0x24](dt, (+0x30 != 0) | 2, +0x2C), a
+# recording stub.
+function: 0x00743900
+name: fn_00743900_emote_update
+convention: thiscall
+fpu_cw: 0x027F
+stubs:
+  - {name: advance, convention: thiscall, args: [{name: self, reg: ecx}, {name: dt}, {name: flags}, {name: guid}], returns: 0}
+args:
+  - {name: node, kind: this, size: 0x38, fields: [
+      {name: guid, offset: 0x2C, kind: int, default: 0x4242, min: 1, max: 100000, edges: none},
+      {name: loop, offset: 0x30, kind: u8, default: 0, min: 0, max: 255},
+      {name: child, offset: 0x34, kind: int, default: 27197440, min: 27197440, max: 27197440, edges: none}]}
+  - {name: dt, kind: f32, min: 0, max: 3}
+  - {name: child, kind: global, address: 0x019F0000, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: vt, kind: heap, size: 0x28, fields: [{name: a, offset: 0x24, kind: stub, to: advance}]}
+capture: [calls]
+cases:
+  - {dt: 0.5}
+  - {dt: 0.5, node: {loop: 1}}
+  - {dt: 0.5, node: {loop: "0x80"}}
+  - {dt: 0.5, node: {child: 0}}
+  - {dt: 2.5, node: {loop: 1}}
+generate: {seed: 74390, count: 20, edges: false}
