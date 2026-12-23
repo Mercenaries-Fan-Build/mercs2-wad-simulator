@@ -268,6 +268,8 @@ struct World {
     view: Option<ViewObject>,
     screen: [f32; 2],
     events: Vec<LockEvent>,
+    /// The guids whose player was looked up, in order.
+    looked: Vec<u32>,
     viewed: Vec<u32>,
     projected: Vec<[f32; 3]>,
 }
@@ -335,6 +337,7 @@ impl LockHost for World {
         unasked("a round")
     }
     fn player_link(&mut self, key: u32) -> Result<u32, String> {
+        self.looked.push(key);
         Ok(self.player_links.get(&key).copied().unwrap_or(0))
     }
     fn other_key(&mut self, _: u32) -> Result<u32, String> {
@@ -532,6 +535,8 @@ fn fn_0052dce0_run_lock_machine() {
             };
             *names.entry(name).or_default() += 1;
         }
+        let looked: Vec<u32> = of("find").iter().map(|k| k.args[0].word).collect();
+        assert_eq!(world.looked, looked, "{what}: the players looked up");
         let viewed: Vec<u32> = of("view").iter().map(|k| k.args[0].word).collect();
         assert_eq!(world.viewed, viewed, "{what}: the view objects");
         let projected = of("screen");
