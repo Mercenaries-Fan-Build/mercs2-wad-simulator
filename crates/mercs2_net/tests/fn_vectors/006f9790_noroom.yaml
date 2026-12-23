@@ -1,0 +1,25 @@
+name: layer added, 0x6F9790, no stack room, layer not found
+function: 0x006f9790
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+poke:
+  - {address: 0x005A0970, bytes: "A100504A010500010000A300504A018B4C24048901C20400"}
+stubs:
+  - {name: begin, convention: cdecl, args: [], returns: 0, at: 0x0059DD70}
+  - {name: room, convention: cdecl, args: [{name: state, reg: ecx}, {name: n, reg: eax}], returns: [0, 0], at: 0x0085D5D0}
+  - {name: string, convention: cdecl, args: [{name: text, bytes: 6}], returns: 0, at: 0x0085D9F0}
+  - {name: call, convention: thiscall, args: [{name: this}, {name: object}, {name: module}, {name: a}, {name: b}, {name: mode}, {name: value}, {name: name}], returns: 0, at: 0x005A2550}
+  - {name: find, convention: stdcall, args: [{name: key, bytes: 8}], returns: 0, at: 0x00874150}
+args:
+  - {name: value, kind: int, default: 0x4242, edges: none}
+  - {name: flag, kind: int, default: 1, edges: none}
+  - {name: manager, kind: global, address: 0x01175F30, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: mgr}]}
+  - {name: mgr, kind: heap, size: 0x20, fields: [{name: state, offset: 0x18, kind: ptr, to: script}]}
+  - {name: script, kind: heap, size: 0x10, fields: [{name: top, offset: 8, kind: ptr, to: stack}]}
+  - {name: stack, kind: heap, size: 0x20, fill: 0xEE}
+  - {name: refs, kind: global, address: 0x014A5000, size: 4}
+  - {name: entry, kind: global, address: 0x014A5100, size: 0x20, fields: [{name: f, offset: 0x18, kind: u8, default: 0xFE, edges: none}]}
+capture: [eax, "out:stack", "mem:0x014A5118:1", calls]
+cases:
+  - {}
