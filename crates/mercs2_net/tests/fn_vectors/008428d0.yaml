@@ -1,0 +1,29 @@
+# 0x008428D0: Endpoint::hold, the variant where the virtual answers true. ecx = the endpoint, eax = the slot index, stack: the node
+# (node 2 of four); ret 4. Calls [[ecx]+8](index); when al != 0 appends the node (0x00840840) to slot +0x24.
+# 008428d0_no.yaml is the same with the virtual answering false. Layout as in 008427a0.yaml.
+# Branches: al != 0 with an empty queue and with a queue of two; the other file: al == 0.
+function: 0x008428D0
+name: fn_008428d0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - {name: ask, convention: thiscall, args: [{name: self}, {name: index}], returns: 1}
+args:
+  - {name: self, kind: inout, reg: ecx, size: 0x200, fields: [
+      {name: vtp, offset: 0, kind: ptr, to: vt},
+      {name: s0ph, offset: 0x34, kind: int, default: 0}, {name: s0pt, offset: 0x38, kind: int, default: 1}, {name: s0pc, offset: 0x3C, kind: int, default: 2},
+      {name: s1ph, offset: 0xA8, kind: int, default: -1}, {name: s1pt, offset: 0xAC, kind: int, default: -1}, {name: s1pc, offset: 0xB0, kind: int, default: 0}]}
+  - {name: index, kind: int, reg: eax, min: 0, max: 1, edges: none, default: 1}
+  - {name: node, kind: ptr, to: nodes, at: 0x48}
+  - {name: vt, kind: heap, size: 0x14, fields: [{name: ask, offset: 8, kind: stub, to: ask}]}
+  - {name: nodes, kind: heap, size: 0x90, fill: 0x5A, fields: [
+      {name: n0next, offset: 0x00, kind: int, default: 1}, {name: n0prev, offset: 0x04, kind: int, default: -1},
+      {name: n1next, offset: 0x24, kind: int, default: -1}, {name: n1prev, offset: 0x28, kind: int, default: 0},
+      {name: n2next, offset: 0x48, kind: int, default: 3}, {name: n2prev, offset: 0x4C, kind: int, default: -1}]}
+  - {name: base, kind: global, address: 0x01176414, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: nodes}]}
+  - {name: total, kind: global, address: 0x0117641C, size: 4, fields: [{name: n, offset: 0, kind: int, default: 4}]}
+capture: ["mem:0x0E000110:0x100", "out:nodes", calls]
+cases:
+  - {index: 0}
+  - {index: 1}
