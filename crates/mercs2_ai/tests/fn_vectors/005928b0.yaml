@@ -1,0 +1,76 @@
+# 0x5928B0: `behaviours::first_able`, "HighLevel"'s choice. ECX = the node, stack dt; `ret 4`; AL = the answer.
+# The period gate of 0x5937A0 on +0x54 / +0x44. Then bit 0 of every child's +0x2C is cleared, and the children are asked in turn with
+# 0x5937A0's gates (skip bit 3, level of detail bits 8 and 9, bit 10 and the actor's +0x78), score (+8) above 0, then +0xC(dt):
+# the first that says yes gets bit 0 and the node answers 1; none, bit 7 of the node.
+# World and poked virtual functions: as 005937a0.yaml.
+function: 0x005928B0
+name: fn_005928b0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+poke:
+  - {address: 0x01175E52, bytes: "00"}
+  - {address: 0x011A4C00, bytes: "8b1500501a01c704d504501a0101000000890cd508501a01ff0500501a01d98190000000c3"}
+  - {address: 0x011A4C80, bytes: "8b1500501a01c704d504501a0102000000890cd508501a01ff0500501a018b4424048b1500501a01c704d504501a01030000008904d508501a01ff0500501a018b8194000000c20400"}
+args:
+  - {name: self, kind: ptr, to: p}
+  - {name: dt, kind: f32, min: 0, max: 0.5, edges: none, default: 0.1}
+  - name: vt
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: score, offset: 0x08, kind: int, edges: none, min: 0x011A4C00, max: 0x011A4C00, default: 0x011A4C00}
+      - {name: choose, offset: 0x0C, kind: int, edges: none, min: 0x011A4C80, max: 0x011A4C80, default: 0x011A4C80}
+  - name: p
+    kind: inout
+    size: 0xA0
+    fields:
+      - &vt {name: vt, offset: 0, kind: ptr, to: vt}
+      - &name {name: name, offset: 0x24, kind: int, edges: none, min: 2, max: 2, default: 2}
+      - &flags {name: flags, offset: 0x2C, kind: int, edges: none, min: 0, max: 0x7FF, default: 0}
+      - &sp0 {name: sp0, offset: 0x44, kind: f32, edges: none, min: 0, max: 0.5, default: 0}
+      - &sp1 {name: sp1, offset: 0x48, kind: f32, edges: none, min: 0, max: 0.5, default: 0}
+      - &sp2 {name: sp2, offset: 0x4C, kind: f32, edges: none, min: 0, max: 0.5, default: 0}
+      - &sp3 {name: sp3, offset: 0x50, kind: f32, edges: none, min: 0, max: 0.5, default: 0}
+      - &stime {name: stime, offset: 0x54, kind: f32, edges: none, min: 0, max: 0.5, default: 0}
+      - &ans {name: ans, offset: 0x58, kind: u8, edges: none, min: 0, max: 1, default: 0}
+      - &actor {name: actor, offset: 0x68, kind: ptr, to: a}
+      - &score {name: score, offset: 0x90, kind: f32, edges: none, min: -1, max: 3, default: 1}
+      - &may {name: may, offset: 0x94, kind: int, edges: none, min: 0, max: 1, default: 1}
+      - {name: child, offset: 0x64, kind: ptr, to: c0}
+  - name: c0
+    kind: inout
+    size: 0xA0
+    fields: [*vt, *name, *flags, *sp0, *sp1, *sp2, *sp3, *stime, *ans, *actor, *score, *may, {name: sib, offset: 0x60, kind: ptr, to: c1}]
+  - name: c1
+    kind: inout
+    size: 0xA0
+    fields: [*vt, *name, *flags, *sp0, *sp1, *sp2, *sp3, *stime, *ans, *actor, *score, *may, {name: sib, offset: 0x60, kind: ptr, to: c2}]
+  - name: c2
+    kind: inout
+    size: 0xA0
+    fields: [*vt, *name, *flags, *sp0, *sp1, *sp2, *sp3, *stime, *ans, *actor, *score, *may, {name: sib, offset: 0x60, kind: ptr, to: c3}]
+  - name: c3
+    kind: inout
+    size: 0xA0
+    fields: [*vt, *name, *flags, *sp0, *sp1, *sp2, *sp3, *stime, *ans, *actor, *score, *may]
+  - name: a
+    kind: inout
+    size: 0x98
+    fields:
+      - {name: lod, offset: 0x74, kind: int, edges: none, min: 0, max: 3, default: 3}
+      - {name: near, offset: 0x78, kind: u8, edges: none, min: 0, max: 1, default: 1}
+  - {name: log, kind: global, address: 0x011A5000, size: 0x204, fields: [{name: n, offset: 0, kind: int, edges: none, min: 0, max: 0, default: 0}]}
+capture: [eax, "out:p", "out:c0", "out:c1", "out:c2", "out:c3", "mem:0x011A5000:0x204"]
+cases:
+  - {}
+  - {p: {sp3: 0.5, ans: 1}}
+  - {dt: 0.25, p: {sp3: 0.25}}
+  - {dt: "nan", p: {sp3: 0.5}}
+  - {p: {flags: 0x80}, c0: {may: 0}, c1: {may: 0}, c2: {may: 0}, c3: {may: 0}}
+  - {p: {flags: 0x80}, c0: {score: 0}, c1: {score: -1}, c2: {score: "nan"}, c3: {score: "-0"}}
+  - {c0: {may: 0}, c1: {flags: 1}}
+  - {c0: {flags: 9}, c1: {flags: 0x101}, c2: {flags: 0x201}, c3: {flags: 0x301}, a: {lod: 0}}
+  - {c0: {flags: 0x400}, c1: {flags: 0x400}, c2: {may: 0}, a: {near: 0}}
+  - {c0: {may: 0}, c1: {may: 0}, c2: {may: 0}, c3: {flags: 1}}
+generate: {seed: 38, count: 80, edges: false}
