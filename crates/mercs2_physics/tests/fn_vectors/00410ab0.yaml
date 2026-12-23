@@ -1,0 +1,57 @@
+name: "0x410AB0: all of an entity's gate rows are done"
+# EAX = the entity. A slot jump to 0x248D840, which walks the entity's rows of the RtPoweredGate pool 0xDF9890 (0x6499F0,
+# 0x649A80) and answers AL = 0 at the first row whose +0x26 is 0, AL = 1 at the end of the walk (also a walk of no rows).
+# The pool is the capture's: its globals and free-list node are poked with the dump's bytes (they lie in the image), its
+# key arrays, block list and row block are mapped from the dump. The dump's rows: 0x1FD3C800 (entity 0x000F9A64),
+# 0x1FD3C830 (entity 0x000F9A63), 0x1FD3C860 (entity 0x000F9A64 again); the cases set their done and stuck bytes.
+function: 0x00410AB0
+convention: cdecl
+fpu_cw: 0x027F
+# Run with --dump game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp.
+imports: auto
+slots: auto
+poke:
+  # The dump's words but for +0x18, the number of rows in use, 3 here (2 in the capture) so that a case can index the
+  # third row.
+  - {address: 0x00DF9890, bytes: "4839bc00ffff26010900000060000000d8eb743e030000000300000060000000"}
+  - {address: 0x00DF98B0, bytes: "2000000030000500b979379e8000000032000000020000006000000080000000"}
+  - {address: 0x00DF98D0, bytes: "b979379e80c3f71f0030fd1f9098df00000000000000000000000000b979379e"}
+  - {address: 0x00DF98F0, bytes: "00000000000000009098df0080c6f71f10fbfd1f000000000000000000000000"}
+  - {address: 0x00EDBAC0, bytes: "3c0b7c01"}
+  - {address: 0x017C0B3C, bytes: "8bdf8102000100000700000000f0ed1f00e8ed1f1096df00200b7c0100020000"}
+args:
+  - {name: entity, kind: int, reg: eax, min: 0x000F9A63, max: 0x000F9A64, edges: none, default: 0x000F9A64}
+  # The keys (+0x380) and the per-row ids (+0x680): the walk passes over a row whose id it has seen, and the three rows
+  # of the capture hold 1.
+  - {name: keys, kind: dump, address: 0x1FF7C000, size: 0x1000, fields: [{name: id2, offset: 0x688, kind: int, min: 1, max: 1, edges: none}]}
+  # The hash slots (-1 empty): slot 11 holds row 1, slot 68 row 0. The third row is in no slot in the capture; a case
+  # that puts 2 in slot 69, the next of entity 0x000F9A64's probe, gives that entity two rows.
+  - {name: index, kind: dump, address: 0x1FFD3000, size: 0x1000, fields: [{name: third, offset: 0x114, kind: int, min: -1, max: -1, edges: none}]}
+  - {name: blocks, kind: dump, address: 0x1FFDF000, size: 0x1000}
+  # The walk's set of rows seen (the free-list node's +0x0C and +0x10).
+  - {name: seen, kind: dump, address: 0x1FEDE000, size: 0x2000}
+  - name: rows
+    kind: dump
+    address: 0x1FD3C000
+    size: 0x1000
+    fields:
+      - {name: done0, offset: 0x826, kind: u8, min: 0, max: 1, edges: none}
+      - {name: stuck0, offset: 0x827, kind: u8, min: 0, max: 1, edges: none}
+      - {name: done1, offset: 0x856, kind: u8, min: 0, max: 1, edges: none}
+      - {name: stuck1, offset: 0x857, kind: u8, min: 0, max: 1, edges: none}
+      - {name: done2, offset: 0x886, kind: u8, min: 0, max: 1, edges: none}
+      - {name: stuck2, offset: 0x887, kind: u8, min: 0, max: 1, edges: none}
+capture: [eax, "out:rows", "out:index"]
+cases:
+  - {}
+  - {entity: 0x000F9A63}
+  - {entity: 0x00001234}
+  - {rows: {done0: 0}}
+  - {rows: {done0: 1}}
+  - {entity: 0x000F9A63, rows: {done1: 1}}
+  - {entity: 0x000F9A63, rows: {done1: 0, done0: 1}}
+  - {index: {third: 2}, keys: {id2: 2}, rows: {done0: 1, done2: 1}}
+  - {index: {third: 2}, keys: {id2: 2}, rows: {done0: 1, done2: 0}}
+  - {index: {third: 2}, keys: {id2: 2}, rows: {done0: 0, done2: 1}}
+  - {index: {third: 2}, keys: {id2: 2}, rows: {done0: 0, done2: 0, done1: 1}}
+generate: {seed: 410, count: 20, edges: false}
