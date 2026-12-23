@@ -1,0 +1,31 @@
+name: "0x844DF0: the game has no attribute object: only the two calls on the game"
+function: 0x00844df0
+convention: stdcall
+fpu_cw: 0x027F
+stubs:
+  - {name: dac0, convention: cdecl, args: [], returns: 0x017D0C00, at: 0x0096DAC0}
+  - {name: s40_0C00, convention: thiscall, args: [{name: this}], returns: 0x017D0D00}
+  - {name: s44_0D00, convention: thiscall, args: [{name: this}], returns: 0x017D0E00}
+  - {name: s74_0E00, convention: thiscall, args: [{name: this}], returns: 0}
+  - {name: s24_0E00, convention: thiscall, args: [{name: this}, {name: v}], returns: 0}
+  - {name: s9C_0E00, convention: thiscall, args: [{name: this}], returns: 0}
+args:
+  - {name: accept, kind: int, reg: edi}
+  - {name: map, kind: int}
+  - {name: mission, kind: int}
+  - {name: character, kind: int}
+  - {name: fire, kind: int}
+  - {name: dlc, kind: int}
+  - {name: money, kind: int}
+  - {name: oil, kind: int}
+  - {name: duration, kind: int}
+  - {name: obj_c, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2000, max: 0x017D2000, edges: bounded, default: 0x017D2000}]}
+  - {name: vt_c, kind: global, address: 0x017D2000, size: 0x60, fields: [{name: f, offset: 0x40, kind: stub, to: s40_0C00}]}
+  - {name: obj_a, kind: global, address: 0x017D0D00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2100, max: 0x017D2100, edges: bounded, default: 0x017D2100}]}
+  - {name: vt_a, kind: global, address: 0x017D2100, size: 0x60, fields: [{name: f, offset: 0x44, kind: stub, to: s44_0D00}]}
+  - {name: obj_q, kind: global, address: 0x017D0E00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2200, max: 0x017D2200, edges: bounded, default: 0x017D2200}]}
+  - {name: vt_q, kind: global, address: 0x017D2200, size: 0x100, fields: [{name: f, offset: 0x74, kind: stub, to: s74_0E00}, {name: g, offset: 0x24, kind: stub, to: s24_0E00}, {name: h, offset: 0x9C, kind: stub, to: s9C_0E00}]}
+capture: [calls]
+cases:
+  - {accept: 3}
+  - {accept: 1}
