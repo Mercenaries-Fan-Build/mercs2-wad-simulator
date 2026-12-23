@@ -32,6 +32,205 @@ pub trait LobbySdk {
     fn vcall_fill(&mut self, _object: Handle, _slot: u32, _args: &[u32], _buf_at: usize, _buf: &mut [u8]) -> Option<u32> {
         None
     }
+    /// As [`LobbySdk::ext`], where the callee writes into `buf`, the argument at `buf_at`. `None`: this SDK does not answer it.
+    fn ext_fill(&mut self, _address: u32, _args: &[u32], _buf_at: usize, _buf: &mut [u8]) -> Option<u32> {
+        None
+    }
+    /// A [`LobbySdk::vcall`] whose answer is 64 bits (`edx:eax`). `None`: this SDK does not answer it.
+    fn vcall64(&mut self, _object: Handle, _slot: u32, _args: &[u32]) -> Option<u64> {
+        None
+    }
+    /// A [`LobbySdk::ext`] whose answer is 64 bits (`edx:eax`). `None`: this SDK does not answer it.
+    fn ext64(&mut self, _address: u32, _args: &[u32]) -> Option<u64> {
+        None
+    }
+}
+
+/// The byte count of the text buffer a request object is given: `0x975650(request, request + 0x40, 0x100)`.
+pub const REQUEST_TEXT_SIZE: u32 = 0x100;
+/// `0x846550`, `0x846850`, `0x846C30`, `0x846C80`: the completion callbacks the lobby's requests name.
+pub const CALLBACK_846550: u32 = 0x0084_6550;
+pub const CALLBACK_846850: u32 = 0x0084_6850;
+pub const CALLBACK_846C30: u32 = 0x0084_6C30;
+pub const CALLBACK_846C80: u32 = 0x0084_6C80;
+/// `0x9AB820`, a GameManager function the lobby names as a request's callback.
+pub const CALLBACK_9AB820: u32 = 0x009A_B820;
+/// `0xB927A8` `"PS-REG-PC-MERCENARIES2-UNLOCK-1"`, handed to the slot `0x18` of `0x846990`.
+pub const STR_B927A8: u32 = 0x00B9_27A8;
+/// The string at `0xB927C8`, handed to the slot `0x1C` of `0x846A50`.
+pub const STR_B927C8: u32 = 0x00B9_27C8;
+/// The text at `0xBBD158` (`"BC"`), a field of the second record of `0x846590`.
+pub const STR_BBD158: u32 = 0x00BB_D158;
+/// `0xBE2AD4`, the format `0x844B60` hands its `0x9884A0` object.
+pub const STR_BE2AD4: u32 = 0x00BE_2AD4;
+
+/// `0x975650(request, request + 0x40, 0x100)`: builds the request object the caller holds on its stack.
+fn open_request(sdk: &mut dyn LobbySdk, request: Handle) {
+    sdk.ext(0x0097_5650, &[request, request.wrapping_add(0x40), REQUEST_TEXT_SIZE]);
+}
+
+/// `0x9756B0(request)`: destroys it.
+fn close_request(sdk: &mut dyn LobbySdk, request: Handle) {
+    sdk.ext(0x0097_56B0, &[request]);
+}
+
+/// `0x96F8A0(request)`: the low byte of the answer, non-zero when the request has failed.
+fn request_failed(sdk: &mut dyn LobbySdk, request: Handle) -> bool {
+    sdk.ext(0x0096_F8A0, &[request]) as u8 != 0
+}
+
+/// The core's slot `0x58` object's slot `0x24` object's slot `0x34` answer.
+fn core_58_24_34(sdk: &mut dyn LobbySdk) -> u32 {
+    let core = sdk.ext(SDK_CORE, &[]);
+    let a = sdk.vcall(core, 0x58, &[]);
+    let b = sdk.vcall(a, 0x24, &[]);
+    sdk.vcall(b, 0x34, &[])
+}
+
+/// The block the two game requests hand to slot `0x0C`: `{0, 0, 0, _, count, records}`, followed here by the records
+/// `{kind, 1, value, float, extra}` the pointer names (the pointer word and the unset word `+0x0C` are zero).
+fn game_request_block(records: &[[u32; 5]]) -> Vec<u8> {
+    let mut block = vec![0u8; 0x18];
+    block[0x10..0x14].copy_from_slice(&(records.len() as u32).to_le_bytes());
+    for word in records.iter().flatten() {
+        block.extend_from_slice(&word.to_le_bytes());
+    }
+    block
+}
+
+/// `0x846440` (stack: `user` = the lobby, `value`, `level` (a float's bits)): builds a request, and when the core's slot
+/// `0x24` object O exists sends it one record `{5 if level == 0.0 else 1, 1, value, level, the core's 0x58/0x24/0x34
+/// answer}` through O's slot `0x0C`; unless the request failed, registers [`CALLBACK_846550`] through O's slot 4 object
+/// ([`send_request`]).
+pub fn request_846440(sdk: &mut dyn LobbySdk, user: u32, value: u32, level: u32, request: Handle) {
+    open_request(sdk, request);
+    let core = sdk.ext(SDK_CORE, &[]);
+    let o = sdk.vcall(core, 0x24, &[]);
+    if o != 0 {
+        // ucomiss against 0.0 at [0xB9B690]; an unordered compare takes the 1 side.
+        let kind = if f32::from_bits(level) == 0.0 { 5 } else { 1 };
+        let extra = core_58_24_34(sdk);
+        sdk.vcall_buf(o, 0x0C, &[request, 0, 1], 1, &game_request_block(&[[kind, 1, value, level, extra]]));
+        if !request_failed(sdk, request) {
+            let s = sdk.vcall(o, 4, &[]);
+            send_request(sdk, s, user, request, CALLBACK_846550);
+        }
+    }
+    close_request(sdk, request);
+}
+
+/// `0x846590` (stack: `user` = the lobby, `value`): as [`request_846440`] with two records, `{5, 1, value, 0.0, x}` and
+/// `{1, 1, 0xBBD158, -(now - 2008-06-23), x}` (`x` the core's 0x58/0x24/0x34 answer, asked once for each), and the
+/// callback [`CALLBACK_9AB820`]. `now` is `0x96D3A0` of the alternate core's slot `0x64` object and the date is `0x96D3A0`
+/// of the `time` object `0x96D200` sets; an SDK that does not answer them sends nothing.
+pub fn request_846590(sdk: &mut dyn LobbySdk, user: u32, value: u32, request: Handle, time: Handle) {
+    open_request(sdk, request);
+    let core = sdk.ext(SDK_CORE, &[]);
+    let o = sdk.vcall(core, 0x24, &[]);
+    if o != 0 {
+        sdk.ext(0x0096_D1D0, &[time]);
+        sdk.ext(0x0096_D200, &[time, 6, 0x17, 0x7D8, 0, 0, 0]);
+        let alt = sdk.ext(SDK_CORE_ALT, &[]);
+        let clock = sdk.vcall(alt, 0x64, &[]);
+        let now = sdk.ext64(0x0096_D3A0, &[clock]);
+        let then = sdk.ext64(0x0096_D3A0, &[time]);
+        let (Some(now), Some(then)) = (now, then) else {
+            println!("[unported] 0x0096D3A0 the time of a date, read by 0x846590");
+            close_request(sdk, request);
+            return;
+        };
+        // `fild qword; fchs; fstp dword`: one rounding of the integer, then the sign.
+        let age = -(now.wrapping_sub(then) as i64 as f32);
+        let first = [5, 1, value, 0f32.to_bits(), core_58_24_34(sdk)];
+        let second = [1, 1, STR_BBD158, age.to_bits(), core_58_24_34(sdk)];
+        sdk.vcall_buf(o, 0x0C, &[request, 0, 1], 1, &game_request_block(&[first, second]));
+        if !request_failed(sdk, request) {
+            let s = sdk.vcall(o, 4, &[]);
+            send_request(sdk, s, user, request, CALLBACK_9AB820);
+        }
+    }
+    close_request(sdk, request);
+}
+
+/// `0x846760` (stack: `user` = the lobby, `value`, `quiet`): when the core's slot `0x24` object O exists, calls its slot
+/// `0x1C` with `(request, 0, &value, 1, 1, 0)` and, unless the request failed, sends it through O's slot 4 object with the
+/// callback [`CALLBACK_9AB820`] when the byte `quiet` is non-zero and [`CALLBACK_846850`] when it is zero.
+pub fn request_846760(sdk: &mut dyn LobbySdk, user: u32, value: u32, quiet: u8, request: Handle) {
+    open_request(sdk, request);
+    let core = sdk.ext(SDK_CORE, &[]);
+    let o = sdk.vcall(core, 0x24, &[]);
+    if o != 0 {
+        sdk.vcall_buf(o, 0x1C, &[request, 0, 0, 1, 1, 0], 2, &value.to_le_bytes());
+        if !request_failed(sdk, request) {
+            let s = sdk.vcall(o, 4, &[]);
+            let callback = if quiet != 0 { CALLBACK_9AB820 } else { CALLBACK_846850 };
+            send_request(sdk, s, user, request, callback);
+        }
+    }
+    close_request(sdk, request);
+}
+
+/// `0x846990` (stack: `user` = the lobby, `value`): when the core's slot `0x10` object O exists, calls its slot `0x18` with
+/// `(request, "PS-REG-PC-MERCENARIES2-UNLOCK-1", value, 0, 0, 0)` and sends the request with [`CALLBACK_846C30`].
+pub fn request_846990(sdk: &mut dyn LobbySdk, user: u32, value: u32, request: Handle) {
+    let core = sdk.ext(SDK_CORE, &[]);
+    let o = sdk.vcall(core, 0x10, &[]);
+    if o == 0 {
+        return;
+    }
+    open_request(sdk, request);
+    sdk.vcall(o, 0x18, &[request, STR_B927A8, value, 0, 0, 0]);
+    let s = sdk.vcall(o, 4, &[]);
+    send_request(sdk, s, user, request, CALLBACK_846C30);
+    close_request(sdk, request);
+}
+
+/// `0x846A50` (stack: `user` = the lobby): as [`request_846990`] through slot `0x1C` with `(request, 0xB927C8)` and the
+/// callback [`CALLBACK_846C80`].
+pub fn request_846a50(sdk: &mut dyn LobbySdk, user: u32, request: Handle) {
+    let core = sdk.ext(SDK_CORE, &[]);
+    let o = sdk.vcall(core, 0x10, &[]);
+    if o == 0 {
+        return;
+    }
+    open_request(sdk, request);
+    sdk.vcall(o, 0x1C, &[request, STR_B927C8]);
+    let s = sdk.vcall(o, 4, &[]);
+    send_request(sdk, s, user, request, CALLBACK_846C80);
+    close_request(sdk, request);
+}
+
+/// The size of the block `0x8474A0` works on (`[x+0x3C]+0xC` of the object `0x8414D0` is given): flags `+0x0C..+0x0E` and
+/// the word `+0x18`.
+pub const FAILURE_BLOCK_SIZE: usize = 0x1C;
+
+/// `0x8474A0` (`eax` = the block): runs `0x9828D0`; maps the alternate core's slot `0x0C` answer to `+0x18` (0 → 0, 1..3 → 1,
+/// 5 → 2, others leave it); clears the first set flag of `+0x0D`, `+0x0E`, `+0x0C`. Returns whether it then posts the Lua
+/// event `onlineConnectionFailure` (`0x61C550`): when it cleared `+0x0D` or `+0x0E` and `owner`, `[[0x1176054]+0xA884]`,
+/// is non-zero. The post is not ported.
+pub fn connection_failure_8474a0(sdk: &mut dyn LobbySdk, block: &mut [u8; FAILURE_BLOCK_SIZE], owner: u32) -> bool {
+    sdk.ext(0x0098_28D0, &[]);
+    let alt = sdk.ext(SDK_CORE_ALT, &[]);
+    let state = match sdk.vcall(alt, 0x0C, &[]) {
+        0 => Some(0u32),
+        1..=3 => Some(1),
+        5 => Some(2),
+        _ => None,
+    };
+    if let Some(state) = state {
+        block[0x18..0x1C].copy_from_slice(&state.to_le_bytes());
+    }
+    for flag in [0x0D, 0x0E] {
+        if block[flag] != 0 {
+            block[flag] = 0;
+            if owner != 0 {
+                println!("[unported] 0x0061C550 post of onlineConnectionFailure by 0x8474A0");
+            }
+            return owner != 0;
+        }
+    }
+    block[0x0C] = 0;
+    false
 }
 
 /// The keys of the game record's attributes, the pointers at `[0xCE8E9C..0xCE8EC8]` (read only in the exe): `"Map"`,
@@ -611,6 +810,74 @@ impl Lobby {
             let game = current_game(sdk);
             sdk.vcall(game, 0xA0, &[]);
         }
+    }
+
+    /// `0x844B60` (`eax` = this, stack: `name`): marks `+0xB0 = 1`, takes a `0x9884A0(2, 0x80, 0x80)` object X, formats into
+    /// it (slot `0x3C`) with [`STR_BE2AD4`] the 64-bit answer of the core's `0x58`/`0x24` object's slot `0x38`, and when the
+    /// core's slot `0x40` object exists calls its slot `0x28` with `(name, X, 0)`. An SDK that does not answer
+    /// [`LobbySdk::vcall64`] formats and sends nothing.
+    pub fn send_844b60(&mut self, sdk: &mut dyn LobbySdk, name: u32) {
+        self.bytes[0xB0] = 1;
+        let x = sdk.ext(0x0098_84A0, &[2, 0x80, 0x80]);
+        let core = sdk.ext(SDK_CORE, &[]);
+        let a = sdk.vcall(core, 0x58, &[]);
+        let b = sdk.vcall(a, 0x24, &[]);
+        let Some(id) = sdk.vcall64(b, 0x38, &[]) else {
+            println!("[unported] 0x00844B60 the 64-bit answer of slot 0x38");
+            return;
+        };
+        sdk.vcall(x, 0x3C, &[STR_BE2AD4, id as u32, (id >> 32) as u32]);
+        let core = sdk.ext(SDK_CORE, &[]);
+        if sdk.vcall(core, 0x40, &[]) != 0 {
+            let core = sdk.ext(SDK_CORE, &[]);
+            let y = sdk.vcall(core, 0x40, &[]);
+            sdk.vcall(y, 0x28, &[name, x, 0]);
+        }
+    }
+
+    /// `0x846550` (`ecx` = this, stack: `request`, one unread word): hands the object at `[+0x120]`, if any, through its slot
+    /// `0x54` the failed request's `0x647010` answer, or 0 when the request succeeded.
+    pub fn on_846550(&self, sdk: &mut dyn LobbySdk, request: Handle) {
+        let code = if request_failed(sdk, request) { sdk.ext(0x0064_7010, &[request]) } else { 0 };
+        let listener = self.u32_at(0x120);
+        if listener != 0 {
+            sdk.vcall(listener, 0x54, &[code]);
+        }
+    }
+
+    /// `0x846C30` (`ecx` = this, stack: `request`, one unread word): slot `0x64` of the object at `[+0x120]` with the failed
+    /// request's `0x647010` answer, or 0.
+    pub fn on_846c30(&self, sdk: &mut dyn LobbySdk, request: Handle) {
+        let code = if request_failed(sdk, request) { sdk.ext(0x0064_7010, &[request]) } else { 0 };
+        sdk.vcall(self.u32_at(0x120), 0x64, &[code]);
+    }
+
+    /// `0x846850` (`ecx` = this, stack: `request`, one unread word): a failed request only has `0x647010` read. Otherwise
+    /// builds a `0x9735C0` reader `reader` over it, asks `0x973560` for entry 0 into a `0x148`-byte record (text `+0`, float
+    /// `+0x40`, byte `+0x44`, word `+0x144`) and, when there is one and an object at `[+0x120]`, calls its slot `0x58` with
+    /// the word, the float (through the x87) and the record. An SDK that does not answer [`LobbySdk::ext_fill`] reads no entry.
+    pub fn on_846850(&self, sdk: &mut dyn LobbySdk, request: Handle, reader: Handle) {
+        if request_failed(sdk, request) {
+            sdk.ext(0x0064_7010, &[request]);
+            return;
+        }
+        let mut entry = [0u8; 0x148];
+        sdk.ext(0x0097_35C0, &[reader, request]);
+        let Some(found) = sdk.ext_fill(0x0097_3560, &[reader, 0, 0], 2, &mut entry) else {
+            println!("[unported] 0x00973560 the entry read of 0x846850");
+            return;
+        };
+        let listener = self.u32_at(0x120);
+        if found as u8 == 0 || listener == 0 {
+            return;
+        }
+        let word = |off: usize| u32::from_le_bytes([entry[off], entry[off + 1], entry[off + 2], entry[off + 3]]);
+        let mut value = word(0x40);
+        // `fld dword; fstp dword` (0x8468C8, 0x8468DE) quiets a signalling NaN.
+        if f32::from_bits(value).is_nan() {
+            value |= 0x0040_0000;
+        }
+        sdk.vcall_buf(listener, 0x58, &[word(0x144), value, 0], 2, &entry);
     }
 
     /// `0x844770` (`esi` = this): gets the lobby SDK's sub-object from the service manager `[+0]` (slot `0x2C`), stores it
