@@ -268,10 +268,21 @@ struct World {
     view: Option<ViewObject>,
     screen: [f32; 2],
     events: Vec<LockEvent>,
-    /// The guids whose player was looked up, in order.
-    looked: Vec<u32>,
-    viewed: Vec<u32>,
+    /// Every call a stand-in of the exe records, in order, as (stub, its first argument): the player lookup, the
+    /// other key, the view object, the screen point (no word) and the event (its name's address).
+    log: Vec<(&'static str, u32)>,
     projected: Vec<[f32; 3]>,
+}
+
+/// The address the exe passes for the event's name.
+fn name_address(name: LockEventName) -> u32 {
+    match name {
+        LockEventName::Clear => 0x00BB_39C4,
+        LockEventName::Launched => 0x00BB_39D4,
+        LockEventName::Start => 0x00BB_3A10,
+        LockEventName::Update => 0x00BB_39FC,
+        LockEventName::Reticle => 0x00BB_39E4,
+    }
 }
 
 fn unasked<T>(what: &str) -> Result<T, String> {
@@ -337,10 +348,11 @@ impl LockHost for World {
         unasked("a round")
     }
     fn player_link(&mut self, key: u32) -> Result<u32, String> {
-        self.looked.push(key);
+        self.log.push(("find", key));
         Ok(self.player_links.get(&key).copied().unwrap_or(0))
     }
-    fn other_key(&mut self, _: u32) -> Result<u32, String> {
+    fn other_key(&mut self, guid: u32) -> Result<u32, String> {
+        self.log.push(("other", guid));
         Ok(self.other)
     }
     fn ride(&mut self, _: u32) -> Result<u32, String> {
@@ -350,14 +362,16 @@ impl LockHost for World {
         Ok(self.byte_cd)
     }
     fn lock_event(&mut self, event: LockEvent) -> Result<(), String> {
+        self.log.push(("event", name_address(event.name)));
         self.events.push(event);
         Ok(())
     }
     fn view_object(&mut self, key: u32) -> Result<Option<ViewObject>, String> {
-        self.viewed.push(key);
+        self.log.push(("view", key));
         Ok(self.view)
     }
     fn screen_point(&mut self, point: [f32; 3]) -> Result<[f32; 2], String> {
+        self.log.push(("screen", 0));
         self.projected.push(point);
         Ok(self.screen)
     }
@@ -405,13 +419,7 @@ fn assert_submissions(rays: &RayJobs, submits: &[&RecordedCall], what: &str) {
 
 /// The exe's event call against the port's: the name's address, the words, the percent and the two words of the block.
 fn assert_event(call: &RecordedCall, event: &LockEvent, what: &str) {
-    let name = match event.name {
-        LockEventName::Clear => 0x00BB_39C4,
-        LockEventName::Launched => 0x00BB_39D4,
-        LockEventName::Start => 0x00BB_3A10,
-        LockEventName::Update => 0x00BB_39FC,
-        LockEventName::Reticle => 0x00BB_39E4,
-    };
+    let name = name_address(event.name);
     let exe: Vec<u32> = [0, 1, 2, 3, 4, 7].iter().map(|&i| call.args[i].word).collect();
     assert_eq!(exe, [name, event.owner, event.vehicle, event.weapon, event.ammo, event.player], "{what}: event");
     assert_word(call.args[5].word, event.percent.to_bits(), &format!("{what}: percent"));
@@ -428,6 +436,7 @@ fn fn_0052dce0_run_lock_machine() {
     let v: Vectors = load(include_str!("fn_vectors/0052dce0.vec"), "0x0052dce0");
     let mut names: HashMap<&str, u32> = HashMap::new();
     let (mut cast, mut dropped, mut shared, mut preset) = (0, 0, 0, 0);
+    let mut others = 0;
     for c in &v.cases {
         let what = format!("case {}", c.index);
         let count = u32_at(input(&v, c, "n"), 0) as usize;
@@ -535,10 +544,25 @@ fn fn_0052dce0_run_lock_machine() {
             };
             *names.entry(name).or_default() += 1;
         }
-        let looked: Vec<u32> = of("find").iter().map(|k| k.args[0].word).collect();
-        assert_eq!(world.looked, looked, "{what}: the players looked up");
-        let viewed: Vec<u32> = of("view").iter().map(|k| k.args[0].word).collect();
-        assert_eq!(world.viewed, viewed, "{what}: the view objects");
+        // The lookups and events in the order they are made. The ray submits are not among them: the port queues
+        // them in `RayJobs`, whose order among themselves is compared below.
+        let made: Vec<(&str, u32)> = calls
+            .iter()
+            .filter(|k| matches!(k.stub.as_str(), "find" | "other" | "view" | "screen" | "event"))
+            .map(|k| (k.stub.as_str(), if k.stub == "screen" { 0 } else { k.args[0].word }))
+            .collect();
+        assert_eq!(world.log, made, "{what}: the calls in order");
+        others += of("other").len();
+        // Every other word of the rows and the weapon records is as it was given.
+        for (i, name) in ["r0", "r1", "r2"].into_iter().enumerate() {
+            let (given, exe) = (input(&v, c, name), &c.outputs[1 + i]);
+            for at in (0..0x54).step_by(4).filter(|at| ![0x20, 0x24, 0x38, 0x50].contains(at)) {
+                assert_eq!(u32_at(exe, at), u32_at(given, at), "{what}: row {i} +{at:#x} is written");
+            }
+        }
+        for (at, (&given, &exe)) in records.iter().zip(&c.outputs[4]).enumerate() {
+            assert!(given == exe || at % 0x2C == 0x28, "{what}: weapon records byte {at:#x} is written");
+        }
         let projected = of("screen");
         assert_eq!(world.projected.len(), projected.len(), "{what}: screen points");
         for (k, point) in projected.iter().zip(&world.projected) {
@@ -574,4 +598,5 @@ fn fn_0052dce0_run_lock_machine() {
         "no case has an empty view object"
     );
     assert!(cast > 100 && dropped > 3 && shared > 3 && preset > 0, "{cast} {dropped} {shared} {preset}");
+    assert!(others > 0, "no case goes through the other key");
 }
