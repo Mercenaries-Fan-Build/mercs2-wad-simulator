@@ -673,7 +673,7 @@ impl HumanAnimationControllerNEW {
                 if input.row.is_driven() || input.driven {
                     self.root_motion = Some(RootMotion { start: input.start, translation: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0] });
                 }
-                let split = if input.row.action_mask == mercs2_anim::action_masks::FULL_BODY { None } else { Some(self.split_blend(&input.row, &input.skeleton)?) };
+                let split = if input.row.action_mask == mercs2_anim::action_masks::FULL_BODY { None } else { Some(self.split_blend(&input.row, input.row.is_driven() || input.driven, &input.skeleton)?) };
                 self.action = Some((ActionNode { source, clip, srt, ragdoll_at_end: input.ragdoll == RAGDOLL_ON_END, split }, slot));
             }
         }
@@ -1156,7 +1156,7 @@ impl HumanAnimationControllerNEW {
     /// 2-track blend; track A takes the ActionMask's table (`0x4E54A0`, `0x7381D0`), track B the LocomotionMask's with the
     /// GlobalSRT bone at 1.0, or 0.0 when the row is driven (`FUN_827FA588`); B reads the stance node (`ctl+0x94`), A the
     /// clip's GlobalSRT. B holds a reference on the node. Errors when the stance node is not a soldier node or a mask has no table.
-    fn split_blend(&mut self, row: &mercs2_formats::anim_select::ActionRow, sk: &CivSkeleton) -> Result<Split, String> {
+    fn split_blend(&mut self, row: &mercs2_formats::anim_select::ActionRow, driven: bool, sk: &CivSkeleton) -> Result<Split, String> {
         use mercs2_anim::action_masks::mask_table;
         use mercs2_anim::graph::{Blend, BoneTable, GlobalSrt};
         let guid = self.guid;
@@ -1180,7 +1180,7 @@ impl HumanAnimationControllerNEW {
         let global = bones.lookup(GlobalSrt::BONE_HASH);
         if (global as i32) >= 0 {
             let mask = p.slots_mut()[b].mask.as_mut().ok_or_else(|| format!("0x827FA588: human 0x{guid:08X}: track B has no mask"))?;
-            *mask.get_mut(global as usize).ok_or_else(|| format!("0x827FA588: GlobalSRT bone {global} past a mask of {n} bones"))? = if row.is_driven() { 0.0 } else { 1.0 };
+            *mask.get_mut(global as usize).ok_or_else(|| format!("0x827FA588: GlobalSRT bone {global} past a mask of {n} bones"))? = if driven { 0.0 } else { 1.0 }; // 0x417660 at 0x68AFED
         }
         p.update(0.0);
         node.node.hold();
