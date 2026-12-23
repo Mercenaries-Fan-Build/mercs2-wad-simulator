@@ -525,8 +525,9 @@ pub trait LockHost: AimSourceHost {
     fn vehicle_of(&mut self, owner: u32) -> Result<u32, String>;
     /// `FUN_00527E20`: whether the weapon may lock from a vehicle.
     fn vehicle_weapon_locks(&mut self, owner: u32, weapon: u32) -> Result<bool, String>;
-    /// `FUN_00527FF0`: whether the weapon may lock on foot.
-    fn foot_weapon_locks(&mut self, word_28: u32, weapon: u32) -> Result<bool, String>;
+    /// `FUN_00527FF0` (`eax` = the owner, `ecx` = the weapon record's `+0x28`, `edi` = the weapon): whether the
+    /// weapon may lock on foot.
+    fn foot_weapon_locks(&mut self, owner: u32, word_28: u32, weapon: u32) -> Result<bool, String>;
     /// Byte `+0x20` of the block `+0x1C` of `owner`'s `0x00DF9990` record (`0x00423DC0`) is not 0.
     fn owner_blocked(&mut self, owner: u32) -> Result<bool, String>;
     /// The target's `0x017BF748` row.
@@ -550,8 +551,19 @@ pub trait LockHost: AimSourceHost {
     /// Byte `+0xCD` of the object at `[0x01176018]` is not 0.
     fn world_byte_cd(&mut self) -> Result<bool, String>;
     fn lock_event(&mut self, event: LockEvent) -> Result<(), String>;
-    /// `FUN_0052DCE0`, the lock state machine over these weapons and targets. This crate does not hold its work.
-    fn lock_machine(&mut self, weapons: &[LockWeapon], dt: f32, targets: &[TargetRecord]) -> Result<(), String>;
+    /// `FUN_0052DCE0`, the lock state machine over these weapons and targets. This crate does not hold its work. For
+    /// each weapon record it reads and writes the lock row `rows[weapon.row]`: the lock countdown `+0x20`, the target
+    /// `+0x24`, the ray handle `+0x38` and the player told `+0x50`. It reads that ray ([`clear_ray_word`]), casts the
+    /// next one from the record's aim ([`lock_ray`], ignoring the owner's vehicle, else the owner) and raises its
+    /// events through `FUN_0052F0D0`.
+    fn lock_machine(
+        &mut self,
+        weapons: &[LockWeapon],
+        rows: &mut [(u32, RuntimeHomingWeapon)],
+        dt: f32,
+        targets: &[TargetRecord],
+        rays: &mut RayJobs,
+    ) -> Result<(), String>;
 }
 
 /// `FUN_0052E920`: the frame, box and centre of the record's target; `false` (the record unchanged) without a row,
@@ -852,9 +864,12 @@ pub fn player_of<H: LockHost + ?Sized>(guid: u32, host: &mut H) -> Result<u32, S
 pub fn keep_hold<H: LockHost + ?Sized>(
     dt: f32,
     weapon: &LockWeapon,
-    row: &mut RuntimeHomingWeapon,
+    rows: &mut [(u32, RuntimeHomingWeapon)],
+    rays: &mut RayJobs,
     host: &mut H,
 ) -> Result<(), String> {
+    let (_, row) =
+        rows.get_mut(weapon.row).ok_or_else(|| format!("0x0052E4B9: {} is not a lock row", weapon.row))?;
     let held = row.hold_target;
     if held == 0 {
         return Ok(());
@@ -880,7 +895,7 @@ pub fn keep_hold<H: LockHost + ?Sized>(
     let Some(target_row) = target_row else { return Ok(()) };
     let mut record = TargetRecord { guid: held, row: Some(target_row), ..TargetRecord::default() };
     if fill_target(&mut record, host)? {
-        host.lock_machine(std::slice::from_ref(weapon), dt, std::slice::from_ref(&record))?;
+        host.lock_machine(std::slice::from_ref(weapon), rows, dt, std::slice::from_ref(&record), rays)?;
     }
     Ok(())
 }
@@ -934,10 +949,11 @@ pub fn lock_weapons<H: LockHost + ?Sized>(
     let mut listed: Vec<LockWeapon> = Vec::new();
     // The slot the next weapon is written to: the last one's words stay when it was not counted.
     let mut slot = LockWeapon::default();
-    for (index, (key, row)) in rows.iter_mut().enumerate() {
+    for index in 0..rows.len() {
         if listed.len() >= MAX_LOCK_WEAPONS {
             break;
         }
+        let (key, row) = &mut rows[index];
         let key = *key;
         let Some(hold) = host.weapon_hold(row.weapon_key)? else { continue };
         if hold.owner == 0 {
@@ -955,7 +971,7 @@ pub fn lock_weapons<H: LockHost + ?Sized>(
             if !host.vehicle_weapon_locks(hold.owner, key)? {
                 continue;
             }
-        } else if !host.foot_weapon_locks(hold.word_28, key)? || host.owner_blocked(hold.owner)? {
+        } else if !host.foot_weapon_locks(hold.owner, hold.word_28, key)? || host.owner_blocked(hold.owner)? {
             continue;
         }
         let record = host
@@ -979,13 +995,14 @@ pub fn lock_weapons<H: LockHost + ?Sized>(
             slot.vehicle = vehicle;
             (slot.pos, slot.dir) = aim_source(host, hold.view, key)?;
         }
+        let record_key = row.record_key;
         if row.hold_target != 0 {
-            keep_hold(dt, &slot, row, host)?;
+            keep_hold(dt, &slot, rows, rays, host)?;
             continue;
         }
         listed.push(slot);
         let record = host
-            .weapon_record(row.record_key)?
+            .weapon_record(record_key)?
             .ok_or_else(|| format!("0x0052DA1F: weapon {key} has no HomingWeapon record"))?;
         lower_minimum(least, &record);
     }
@@ -1026,7 +1043,7 @@ pub fn lock_pass<H: LockHost + ?Sized>(
     if count == 0 {
         return Ok(());
     }
-    host.lock_machine(&weapons, dt, &records[..count])?;
+    host.lock_machine(&weapons, pools.weapons, dt, &records[..count], rays)?;
     seek_targets(dt, pools.missiles, &seekers, &records[..count], rays, host)
 }
 
