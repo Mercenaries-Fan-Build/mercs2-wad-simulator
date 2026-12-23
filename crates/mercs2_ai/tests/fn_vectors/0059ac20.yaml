@@ -6,8 +6,8 @@
 # counts the actor. Every actor already in the table is the one record `other` (guid 5).
 # `0x1A53D80` (the shift base of 0x6269C0, a virtualised call) is stubbed to 1: the live actors of the mid-mission capture
 # hold 0x40 table slots for 18 nodes, which is 1 shifted by the 6 bits of 36.
-# Captures the count, the first two table words and the one at [count] of the full case, the pending list, the generator and
-# the heap the new actor lives in.
+# Captures the count, the first four table words (the new actor's is the one at [count], 2 at most where an actor is made),
+# the pending list, the generator and the heap the new actor lives in.
 function: 0x0059AC20
 name: fn_0059ac20
 convention: cdecl
