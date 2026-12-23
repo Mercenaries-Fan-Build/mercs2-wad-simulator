@@ -22,8 +22,8 @@ fpu_cw: 0x027F
 # The dispatch: 0x86C2E0 `jmp [0x02455A74]` (6 bytes) and the byte 0x37 at 0x86C2E6 stand where one 7-byte instruction was before the `jmp [ecx*4 +
 # 0x86C4C0]` at 0x86C2E7; the slot word 0x024B9370 is the SecuROM VM entry stub in all five dumps (`push 0x24B938A; push 0x401F1E; push 0x1AB6220;
 # pushfd; sub [esp+4],0x6310; popfd; ret`: it enters the VM at 0x1AAFF10), so the instruction is not readable. The bytes at 0x86C4C0 are five
-# jump-table entries (0x86C467 EOZ, 0x86C37C newline, 0x86C2EE `]`, 0x86C33F `[`, 0x86C3A6 default) followed at 0x86C4D4 by a byte table indexed by
-# `current + 1` (0 for EOZ, 1 at 11 and 14, 2 at 0x5E, 3 at 0x5C, 4 elsewhere); the `jmp [ecx*4 + 0x86C4C0]` takes its index from ECX, so the hidden
+# jump-table entries (0x86C467 EOZ, 0x86C37C newline, 0x86C2EE `[`, 0x86C33F `]`, 0x86C3A6 default) followed at 0x86C4D4 by a byte table indexed by
+# `current + 1` (0 for EOZ, 1 at 11 and 14, 2 at 0x5C, 3 at 0x5E, 4 elsewhere); the `jmp [ecx*4 + 0x86C4C0]` takes its index from ECX, so the hidden
 # 7-byte instruction is `movzx ecx, byte [ecx + 0x86C4D4]` (INFERRED from the table and the register; the row's test compares every case with the
 # vendored lexer, which is the check on that inference). The poke puts that instruction there.
 poke: [{address: 0x0086c2e0, bytes: "0fb689d4c48600"}]
@@ -41,6 +41,8 @@ args:
       - {name: line, offset: 4, kind: int, default: 1, edges: none}
       - {name: z, offset: 0x24, kind: ptr, to: zio}
       - {name: buff, offset: 0x28, kind: ptr, to: mb}
+      # not read by the exe: holds ls's own address, so the test can check which `ls` the calls get.
+      - {name: self, offset: 0x38, kind: ptr, to: ls}
   - {name: sem, kind: inout, size: 4, fill: 0xCD}
   - {name: sep, kind: int, edges: none, default: 0}
   - name: zio
