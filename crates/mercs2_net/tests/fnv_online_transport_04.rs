@@ -252,12 +252,6 @@ fn fn_00840970_front() {
         let input = arg(&v, c, "q");
         q.head = word(input, 0) as i32;
         q.count = word(input, 8) as i32;
-        // A head below -1 is a pointer in front of the pool in the exe; no queue holds one.
-        if q.head < -1 && q.count != 0 {
-            assert_eq!(c.output_u32(0), base.wrapping_add((q.head as u32).wrapping_mul(NODE as u32)));
-            assert_eq!(q.front(), None);
-            continue;
-        }
         assert_eq!(address(base, q.front()), c.output_u32(0), "case {}", c.index);
     }
 }
