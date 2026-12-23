@@ -1,0 +1,120 @@
+name: "0x401200: the angle of a kind-4 gate's hinge"
+# ECX = {link A, link B, joint record}; XMM0. 0 for a null pointer or a record that is not kind 4 (0x40121A). The
+# record's axis is +0x68; acos is the C runtime's (0xA74B66). The perpendicular's components are chosen by
+# `0x401353`-`0x4013AE`: the cases below reach x > y, x <= y and each with and without the smaller above z. Each
+# link's body world matrix comes from 0x41DC50 (a slot): link +0x38 the body, its hkTransform at +0xE0; the
+# rest matrices from 0x4177E0 (a slot) over link +0x4C, the node: translation +0x04, rotation +0x10, parent +0x34.
+# Link +0x34 is not read when +0x38 is not 0.
+function: 0x00401200
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+args:
+  - {name: pair, kind: heap, size: 0x0C, fields: [{name: a, offset: 0, kind: ptr, to: linka}, {name: b, offset: 4, kind: ptr, to: linkb}, {name: record, offset: 8, kind: ptr, to: record}]}
+  - {name: self, kind: ptr, to: pair, reg: ecx}
+  - {name: linka, kind: heap, size: 0x50, fields: [{name: owner, offset: 0x34, kind: int, edges: none, min: 1, max: 1, default: 1}, {name: body, offset: 0x38, kind: ptr, to: bodya}, {name: node, offset: 0x4C, kind: ptr, to: nodea}]}
+  - {name: linkb, kind: heap, size: 0x50, fields: [{name: owner, offset: 0x34, kind: int, edges: none, min: 1, max: 1, default: 1}, {name: body, offset: 0x38, kind: ptr, to: bodyb}, {name: node, offset: 0x4C, kind: ptr, to: nodeb}]}
+  - name: record
+    kind: heap
+    size: 0x118
+    fields:
+      - {name: kind, offset: 8, kind: int, min: 4, max: 4, edges: none, default: 4}
+      - {name: px, offset: 0x0C, kind: f32, min: -8, max: 8, edges: none}
+      - {name: py, offset: 0x10, kind: f32, min: -8, max: 8, edges: none}
+      - {name: pz, offset: 0x14, kind: f32, min: -8, max: 8, edges: none}
+      - {name: ax, offset: 0x68, kind: f32, min: -1, max: 1, edges: none}
+      - {name: ay, offset: 0x6C, kind: f32, min: -1, max: 1, edges: none}
+      - {name: az, offset: 0x70, kind: f32, min: -1, max: 1, edges: none}
+  - name: bodya
+    kind: heap
+    size: 0x120
+    fields:
+      - {name: r00, offset: 0xE0, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: r01, offset: 0xE4, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r02, offset: 0xE8, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r10, offset: 0xF0, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r11, offset: 0xF4, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: r12, offset: 0xF8, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r20, offset: 0x100, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r21, offset: 0x104, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r22, offset: 0x108, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: tx, offset: 0x110, kind: f32, min: -3000, max: 3000, edges: none}
+      - {name: ty, offset: 0x114, kind: f32, min: -100, max: 400, edges: none}
+      - {name: tz, offset: 0x118, kind: f32, min: -3000, max: 3000, edges: none}
+  - name: bodyb
+    kind: heap
+    size: 0x120
+    fields:
+      - {name: r00, offset: 0xE0, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: r01, offset: 0xE4, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r02, offset: 0xE8, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r10, offset: 0xF0, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r11, offset: 0xF4, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: r12, offset: 0xF8, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r20, offset: 0x100, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r21, offset: 0x104, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r22, offset: 0x108, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: tx, offset: 0x110, kind: f32, min: -3000, max: 3000, edges: none}
+      - {name: ty, offset: 0x114, kind: f32, min: -100, max: 400, edges: none}
+      - {name: tz, offset: 0x118, kind: f32, min: -3000, max: 3000, edges: none}
+  - name: nodea
+    kind: heap
+    size: 0x44
+    fields:
+      - {name: tx, offset: 4, kind: f32, min: -8, max: 8, edges: none}
+      - {name: ty, offset: 8, kind: f32, min: -8, max: 8, edges: none}
+      - {name: tz, offset: 0x0C, kind: f32, min: -8, max: 8, edges: none}
+      - {name: qx, offset: 0x10, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qy, offset: 0x14, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qz, offset: 0x18, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qw, offset: 0x1C, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: parent, offset: 0x34, kind: ptr, to: root}
+  - name: nodeb
+    kind: heap
+    size: 0x44
+    fields:
+      - {name: tx, offset: 4, kind: f32, min: -8, max: 8, edges: none}
+      - {name: ty, offset: 8, kind: f32, min: -8, max: 8, edges: none}
+      - {name: tz, offset: 0x0C, kind: f32, min: -8, max: 8, edges: none}
+      - {name: qx, offset: 0x10, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qy, offset: 0x14, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qz, offset: 0x18, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qw, offset: 0x1C, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: parent, offset: 0x34, kind: ptr, to: root}
+  - name: root
+    kind: heap
+    size: 0x44
+    fields:
+      - {name: tx, offset: 4, kind: f32, min: -8, max: 8, edges: none}
+      - {name: ty, offset: 8, kind: f32, min: -8, max: 8, edges: none}
+      - {name: tz, offset: 0x0C, kind: f32, min: -8, max: 8, edges: none}
+      - {name: qx, offset: 0x10, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qy, offset: 0x14, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qz, offset: 0x18, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qw, offset: 0x1C, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: parent, offset: 0x34, kind: int, min: 0, max: 0, edges: none, default: 0}
+capture: [xmm0_lo32]
+cases:
+  # Shut: the two bodies turned alike, 0.
+  - {record: {ax: 0, ay: 1, az: 0}}
+  # Body B turned about +y by a quarter turn and by minus a quarter turn (2 pi - angle: 0x40151B).
+  - {record: {ax: 0, ay: 1, az: 0}, bodyb: {r00: 0, r02: -1, r20: 1, r22: 0}}
+  - {record: {ax: 0, ay: 1, az: 0}, bodyb: {r00: 0, r02: 1, r20: -1, r22: 0}}
+  - {record: {ax: 0, ay: -1, az: 0}, bodyb: {r00: 0, r02: -1, r20: 1, r22: 0}}
+  # Each choice of the perpendicular: |x| > |y| with |y| above and below |z|; |x| <= |y| likewise.
+  - {record: {ax: 0.9, ay: 0.4, az: 0.1}, bodyb: {r00: 0, r02: -1, r20: 1, r22: 0}}
+  - {record: {ax: 0.9, ay: 0.1, az: 0.4}, bodyb: {r00: 0, r02: -1, r20: 1, r22: 0}}
+  - {record: {ax: 0.4, ay: 0.9, az: 0.1}, bodyb: {r00: 0, r02: -1, r20: 1, r22: 0}}
+  - {record: {ax: 0.1, ay: 0.9, az: 0.4}, bodyb: {r00: 0, r02: -1, r20: 1, r22: 0}}
+  - {record: {ax: 0.5, ay: 0.5, az: 0.5}}
+  # An axis of length 2: normalized (0x401145). A zero axis: the zero vector (0x4016BC).
+  - {record: {ax: 0, ay: 2, az: 0}, bodyb: {r00: 0, r02: -1, r20: 1, r22: 0}}
+  - {record: {ax: 0, ay: 0, az: 0}}
+  # Another kind: 0.
+  - {record: {kind: 7, ay: 1}}
+generate: {seed: 401200, count: 150, edges: false}
