@@ -89,4 +89,7 @@ cases:
   - {value: {w0: 0x31}, key: 0x12345678}
   - {value: {w0: 0x312d2020}, key: 0x331FE044}
   - {value: {w0: 0x39393939, w1: 0x39393939, w2: 0x393939}, key: 0x331FE044}
+  # "4294967297" and "-4294967297": past 32 bits, where a wrapping and a saturating atoi give different bytes.
+  - {value: {w0: 0x34393234, w1: 0x32373639, w2: 0x3739}, key: 0x331FE044}
+  - {value: {w0: 0x3932342d, w1: 0x37363934, w2: 0x373932}, key: 0x331FE044}
 generate: {seed: 14, count: 0, edges: false}
