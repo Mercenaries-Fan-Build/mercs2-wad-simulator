@@ -1,0 +1,60 @@
+name: "0x407D60, spoke casts 1, 3, 6 and 7 strike and the centre strikes"
+function: 0x00407d60
+convention: stdcall
+pops: 20
+fpu_cw: 0x027F
+# As 00407d60.yaml, with a stub that misses on some casts: the mean is over the four spokes struck (0x407FAD counts
+# them), and a miss leaves its record as it was here, so word 0 in the case stands for the real cast's clear.
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+stubs:
+  - name: cast
+    at: 0x00432c70
+    convention: stdcall
+    args: [{name: object, reg: edi}, {name: from, bytes: 12}, {name: to, bytes: 12}, {name: record}, {name: flag}]
+    returns: [1, 0, 1, 0, 0, 1, 1, 0, 1]
+args:
+  - {name: object, kind: int, reg: eax, default: 0x1234}
+  - {name: probe, kind: inout, size: 0x194, fill: 0xCD, reg: esi, fields: [
+      {name: s0_py, offset: 0x10, kind: f32, min: -0.15, max: 0.15, default: 0.01},
+      {name: s2_py, offset: 0x68, kind: f32, min: -0.15, max: 0.15, default: 0.02},
+      {name: s5_py, offset: 0xEC, kind: f32, min: -0.15, max: 0.15, default: 0.5},
+      {name: s6_py, offset: 0x118, kind: f32, min: -0.15, max: 0.15, default: -0.5},
+      {name: s0_px, offset: 0xC, kind: f32, min: -100, max: 100, default: 1.0},
+      {name: s2_pz, offset: 0x6C, kind: f32, min: -100, max: 100, default: 2.0},
+      {name: s5_px, offset: 0xE8, kind: f32, min: -100, max: 100, default: 3.0},
+      {name: s6_pz, offset: 0x11C, kind: f32, min: -100, max: 100, default: 4.0},
+      {name: s0_w, offset: 0x20, kind: int, min: 0, max: 2, edges: bounded, default: 1},
+      {name: s1_w, offset: 0x4C, kind: int, min: 0, max: 0, default: 0},
+      {name: s2_w, offset: 0x78, kind: int, min: 0, max: 2, edges: bounded, default: 1},
+      {name: s3_w, offset: 0xA4, kind: int, min: 0, max: 0, default: 0},
+      {name: s4_w, offset: 0xD0, kind: int, min: 0, max: 0, default: 0},
+      {name: s5_w, offset: 0xFC, kind: int, min: 0, max: 2, edges: bounded, default: 1},
+      {name: s6_w, offset: 0x128, kind: int, min: 0, max: 2, edges: bounded, default: 1},
+      {name: s7_w, offset: 0x154, kind: int, min: 0, max: 0, default: 0},
+      {name: c_nx, offset: 0x160, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: c_ny, offset: 0x164, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: c_nz, offset: 0x168, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: c_px, offset: 0x16C, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: c_py, offset: 0x170, kind: f32, min: -0.15, max: 0.15, default: 0.0},
+      {name: c_pz, offset: 0x174, kind: f32, min: -0.15, max: 0.15, default: 0.0}]}
+  - {name: point, kind: in, size: 12, fields: [
+      {name: x, offset: 0, kind: f32, min: -100, max: 100, default: 1.0},
+      {name: y, offset: 4, kind: f32, min: -100, max: 100, default: 2.0},
+      {name: z, offset: 8, kind: f32, min: -100, max: 100, default: 3.0}]}
+  - {name: spoke, kind: in, size: 12, fields: [
+      {name: x, offset: 0, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: y, offset: 4, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: z, offset: 8, kind: f32, min: -1, max: 1, default: 0.0}]}
+  - {name: radius, kind: f32, min: 0, max: 2, default: 0.3}
+  - {name: axis, kind: in, size: 12, fields: [
+      {name: x, offset: 0, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: y, offset: 4, kind: f32, min: -1, max: 1, default: 1.0},
+      {name: z, offset: 8, kind: f32, min: -1, max: 1, default: 0.0}]}
+  - {name: depth, kind: f32, min: 0, max: 2, default: 0.5}
+capture: ["out:probe", calls]
+cases:
+  - {}
+  - {probe: {s0_px: "nan", s6_pz: "inf"}}
+generate: {seed: 408, count: 30, edges: false}
