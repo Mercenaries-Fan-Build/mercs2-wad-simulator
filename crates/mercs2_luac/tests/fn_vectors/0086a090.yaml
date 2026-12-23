@@ -25,7 +25,8 @@ args:
       - {name: n1, offset: 0xa4, kind: ptr, to: s1}
       - {name: n2, offset: 0xa8, kind: ptr, to: s2}
       - {name: n3, offset: 0xac, kind: ptr, to: s3}
-  - {name: obj, kind: in, size: 0x20, fields: [{name: mt, offset: 8, kind: ptr, to: mt}]}
+  # a plain word, so that a case can make it NULL (a `ptr` field keeps its target); `mt` is at 0x0E0006A0
+  - {name: obj, kind: in, size: 0x20, fields: [{name: mt, offset: 8, kind: int, default: "0x0e0006a0", edges: none}]}
   - name: mt
     kind: in
     size: 0x40
@@ -71,3 +72,6 @@ cases:
   - {o: {t: 8}, ev: 2}
   - {o: {t: 5}, ev: 0, nodes: {t0: 3}}
   - {o: {t: 5}, ev: 2, nodes: {t1: 3}}
+  # a table and a userdata with no metatable
+  - {o: {t: 5}, ev: 0, obj: {mt: 0}}
+  - {o: {t: 7}, ev: 2, obj: {mt: 0}}
