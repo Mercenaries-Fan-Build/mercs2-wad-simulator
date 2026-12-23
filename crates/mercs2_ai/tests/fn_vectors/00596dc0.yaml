@@ -1,0 +1,41 @@
+# 0x596DC0: `crowd_event`. `esi` = the record (0x1C bytes), stack: the kind; plain `ret` (the caller pops). With a source
+# (+8) and the clock [0x1175E6C] not before the record's wait (+0) it sends {0, source, 6, 0xE6B1CC29, value, kind, byte 1}
+# through 0x446340 (stubbed, `ecx` = the message) and resets the record. Only the first byte of the message's last word is
+# written, so the test compares that byte alone. Captures the record and the calls.
+function: 0x00596DC0
+name: fn_00596dc0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: record
+    kind: inout
+    size: 0x1C
+    reg: esi
+    fields:
+      - {name: wait, offset: 0, kind: f32, min: 0, max: 100, default: 10.0}
+      - {name: at4, offset: 4, kind: f32, min: 0, max: 100, default: 3.0}
+      - {name: source, offset: 8, kind: int, default: 7}
+      - {name: s0, offset: 0xC, kind: int, edges: bounded, min: 0, max: 1, default: 0}
+      - {name: s1, offset: 0x10, kind: int, edges: bounded, min: 0, max: 1, default: 0}
+      - {name: s2, offset: 0x14, kind: int, edges: bounded, min: 0, max: 1, default: 0}
+      - {name: s3, offset: 0x18, kind: int, edges: bounded, min: 0, max: 1, default: 0}
+  - {name: kind, kind: int, default: 0x6F354990}
+  - name: clock
+    kind: global
+    address: 0x01175E6C
+    size: 4
+    fields: [{name: v, offset: 0, kind: f32, min: 0, max: 100, default: 50.0}]
+stubs:
+  - {name: push, at: 0x00446340, convention: cdecl, args: [{name: message, reg: ecx, bytes: 28}], returns: 0}
+capture: ["out:record", calls]
+cases:
+  - {record: {s0: 1}}
+  - {record: {s0: 1, s1: 1}}
+  - {record: {s0: 1, s1: 1, s2: 1}}
+  - {record: {s0: 1, s1: 1, s2: 1, s3: 1}}
+  - {record: {s3: 9}}
+  - {record: {source: 0, s0: 1}}
+  - {record: {wait: 50.0}}
+  - {record: {wait: 50.5}}
+  - {record: {wait: "nan"}}
+generate: {seed: 4, count: 150, edges: true}
