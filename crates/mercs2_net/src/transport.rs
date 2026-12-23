@@ -386,8 +386,13 @@ pub const TICK_STEP: f32 = 1.0;
 /// and `0x843060`).
 pub const STALE_WORD_MASK: u32 = 0xFFFE_0000;
 
-/// A queue of pool nodes, by index, `-1` for none (0x1C bytes): `+0` head, `+4` tail, `+8` count, `+0xC`, `+0x10`,
-/// `+0x14`, and at `+0x18` a byte that is 1. A node's `id0` (`+0`) is the next node and its `id1` (`+4`) the previous.
+/// A queue of pool nodes, by index, `-1` for none (0x1C bytes): `+0` head, `+4` tail, `+8` count. A node's `id0` (`+0`)
+/// is the next node and its `id1` (`+4`) the previous.
+///
+/// The same object is the transport's bit stream over the chain of its nodes (the methods in [`crate::packet_bits`]):
+/// `+0xC` (`f0c`) is the node being read or written, whose address the exe holds and the port names by
+/// [`NodeQueue::current`]; `+0x10` (`f10`) the bit position in the 32-bit word; `+0x14` (`f14`) that word; and `+0x18`
+/// (`flag`) a byte that is 1 until the stream runs out of data or of pool nodes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NodeQueue {
     pub head: i32,
@@ -412,6 +417,46 @@ fn node_at(nodes: &mut [PacketBuffer], index: i32) -> Option<&mut PacketBuffer> 
 }
 
 impl NodeQueue {
+    /// The node at `+0xC`: `f0c` holds its pool index plus 1, and 0 for none (the exe's null pointer).
+    pub fn current(&self) -> Option<usize> {
+        (self.f0c as usize).checked_sub(1)
+    }
+
+    /// Sets the node at `+0xC`.
+    pub fn set_current(&mut self, node: Option<usize>) {
+        self.f0c = node.map_or(0, |n| n as u32 + 1);
+    }
+
+    /// `0x840730` (`eax` = the first node, `edi` = the queue header; plain `ret`): makes the header the queue of the
+    /// chain that starts at node `first`: `head` is its index, `count` the number of nodes reached through `id0` and
+    /// `tail` the index of the last one. Only `+0`, `+4` and `+8` are written. An index outside the pool is `-1` and
+    /// ends the walk (the exe reads that node's next from whatever lies there, and faults on a null `first`). A chain
+    /// that loops does not end, in the exe or here.
+    pub fn from_chain(&mut self, nodes: &[PacketBuffer], first: usize) {
+        let index = |i: usize| if i < nodes.len() { i as i32 } else { -1 };
+        let mut at = first;
+        self.count = 1;
+        self.head = index(at);
+        self.tail = self.head;
+        while let Some(n) = nodes.get(at) {
+            if n.id0 == 0xFFFF_FFFF {
+                break;
+            }
+            self.count = self.count.wrapping_add(1);
+            at = n.id0 as usize;
+            self.tail = index(at);
+        }
+    }
+
+    /// `0x840970` (`eax` = the queue; plain `ret`): the head node, which stays in the queue; `None` when the count is 0
+    /// or the head is `-1`. The exe answers the node's address.
+    pub fn front(&self) -> Option<usize> {
+        if self.count == 0 {
+            return None;
+        }
+        usize::try_from(self.head).ok()
+    }
+
     /// `0x840840` (`edi` = the node, `esi` = the queue): appends `node`. An index outside the pool does nothing (the
     /// exe's callers only pass pool nodes or ones they took from a queue).
     pub fn push_back(&mut self, nodes: &mut [PacketBuffer], node: usize) {
@@ -502,6 +547,14 @@ impl NodeQueue {
     }
 }
 
+/// Whom [`NodePool::acquire`] asks when the free queue is empty: the listener array, and `poll(handle, pool)` for the
+/// virtual call `[[handle]+4]` on a listener, which may release nodes into `pool`. An endpoint's handle is its `+4`,
+/// whose slot `+4` is `0x842900` ([`Endpoint::drop_one`]).
+pub struct Reclaim<'a> {
+    pub listeners: &'a mut ListenerSet,
+    pub poll: &'a mut dyn FnMut(u32, &mut NodePool) -> bool,
+}
+
 /// The pool of packet buffers: the node array `[0x01176414]` (its length is `[0x0117641C]`), the free queue
 /// `[0x01176418]` and each node's data size `[0x01176420]`. The data blocks are one allocation at `[0x0117642C]` in the
 /// exe; here each node's `data` holds its own.
@@ -526,6 +579,27 @@ impl NodePool {
             pool.free.push_back(&mut pool.nodes, i);
         }
         pool
+    }
+
+    /// `0x843020` (plain `ret`): takes a node from the free queue for a bit stream. With the queue empty it polls the
+    /// listeners once (`0x843120`, whose answer it does not read) so that one of them releases a node, and takes again.
+    /// A node taken has both links `-1` and cursor and capacity 0; its other fields stay. The function jumps through
+    /// the SecuROM slot `0x0244F598`, whose native body `0x0051B126` loads the free queue and goes on at `0x00843026`.
+    pub fn acquire(&mut self, reclaim: &mut Reclaim<'_>) -> Option<usize> {
+        let node = match self.free.pop_front(&mut self.nodes) {
+            Some(node) => node,
+            None => {
+                let Reclaim { listeners, poll } = reclaim;
+                listeners.poll_next(|handle| poll(handle, self));
+                self.free.pop_front(&mut self.nodes)?
+            }
+        };
+        let n = self.nodes.get_mut(node)?;
+        n.id0 = 0xFFFF_FFFF;
+        n.id1 = 0xFFFF_FFFF;
+        n.pos = 0;
+        n.cap = 0;
+        Some(node)
     }
 
     /// `0x842F90`: frees the blocks, the nodes and the free queue and zeroes the four globals.
@@ -691,6 +765,20 @@ impl Endpoint {
         let Some(l) = self.links.get_mut(index) else { return };
         l.held.clear(pool, words.node);
         l.pending.clear(pool, words.node);
+    }
+
+    /// `0x842510` (the vtable `0xBE29D8` slot `+0x20`; `ecx` = the endpoint, stack: the index; `ret 4`): closes slot
+    /// `index`: the handler's virtual `+8` (`closed(context, index)`) and then `0x843200`, whether the slot is open or
+    /// not.
+    pub fn close_slot(
+        &mut self,
+        index: u32,
+        pool: &mut NodePool,
+        words: StaleWords,
+        closed: impl FnOnce(u32, u32),
+    ) {
+        closed(self.context, index);
+        self.reset_slot(index as usize, pool, words);
     }
 
     /// `0x842540` (`esi` = the endpoint): for every open slot of the table, in order, the handler's virtual `+8`
