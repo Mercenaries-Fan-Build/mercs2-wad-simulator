@@ -1,0 +1,33 @@
+name: network manager session result, 0x6CAF20, with no string from 0x464230 (Session::session_result)
+function: 0x006caf20
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# 006caf20.yaml with 0x464230 answering 0: the success case leaves connectingDisplay out (0x6CB020).
+imports: auto
+stubs:
+  - {name: post_narrow, convention: stdcall, args: [{name: ev, bytes: 0xD0}], returns: 0, at: 0x004BDE40}
+  - {name: join, convention: stdcall, args: [{name: rec, bytes: 0xCC}, {name: s40, bytes: 0x40}, {name: s80, bytes: 0x40}, {name: p61}, {name: pb5}, {name: z}, {name: cl, reg: ecx}, {name: dl, reg: edx}, {name: tr, reg: esi}], returns: 1, at: 0x00841370}
+  - {name: text, convention: cdecl, args: [{name: hash}], returns: 0, at: 0x00464230}
+  - {name: world, convention: stdcall, args: [{name: w}], returns: 0x014D8000, at: 0x00609940}
+  - {name: invoke, convention: stdcall, args: [{name: a, bytes: 16}, {name: b}, {name: c}, {name: s, reg: esi}, {name: e, reg: edi}], returns: 0, at: 0x0061C550}
+args:
+  - {name: self, kind: ptr, to: mgr, at: 0x18, reg: ecx}
+  - {name: res, kind: in, size: 8, fill: 0, fields: [{name: done, offset: 0, kind: u8, default: 1}]}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: rdy, offset: 8, kind: u8, default: 1}, {name: code, offset: 0x1C, kind: int, default: 0x65}]}
+  - {name: mgr, kind: inout, size: 0x200, reg: edx, fill: 0x41, fields: [{name: tr, offset: 0x144, kind: ptr, to: trn}, {name: a, offset: 0x15A, kind: u8, default: 1}, {name: z1, offset: 0x7F, kind: u8, default: 0}, {name: z2, offset: 0xC0, kind: u8, default: 0}, {name: z3, offset: 0x100, kind: u8, default: 0}]}
+  - {name: game, kind: heap, size: 0xC0, fill: 0x33}
+  - {name: g_gp, kind: global, address: 0x01176054, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: game}]}
+  - {name: g_de8, kind: global, address: 0x017C0DE8, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1}]}
+  - {name: g_7f4, kind: global, address: 0x00DF67F4, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1}]}
+  - {name: g_c365, kind: global, address: 0x00DFC365, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0x9C}]}
+  - {name: g_level, kind: global, address: 0x01175AB8, size: 0x48, fill: 0, fields: [{name: s0, offset: 0, kind: int, default: 0x7A76}]}
+  - {name: g_ui, kind: global, address: 0x01175FB0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x5151}]}
+  - {name: movie, kind: global, address: 0x014D81E8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 3}]}
+  - {name: g_n, kind: global, address: 0x01175FEC, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0}]}
+  - {name: g_q, kind: global, address: 0x00EDB118, size: 0x40, fill: 0xAA}
+  - {name: g_8a, kind: global, address: 0x00DFBD8A, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0}]}
+capture: ["out:mgr", "mem:0x01175FEC:4", "mem:0x00EDB118:0x40", calls]
+cases:
+  - {}
