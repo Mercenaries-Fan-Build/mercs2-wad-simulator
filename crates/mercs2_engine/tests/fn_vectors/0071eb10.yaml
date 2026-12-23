@@ -1,0 +1,14 @@
+# 0x71EB10 (register: eax = the camera; no stack arguments; plain RET). Straight-line code, one path: the constructor's modifier
+# state. Writes the camera's own record +0x9A0..+0x9D7 (14 words), the three rows +0xA08..+0xA97 (36 words) and copies row 0 to
+# the block in use +0x9D8..+0xA07. Reads the .rdata / .data floats [0xB9B664], [0xDFDDD8], [0xB9776C], [0xB9852C], [0xB9854C],
+# [0xBBB99C], [0xBBC7EC] (the image's own bytes; nothing poked). One caller, the constructor 0x71AA60 (0x71AD92).
+# The camera buffer is filled with random bytes, so every byte the function leaves alone is compared as well. Ecx is written
+# (XOR ECX,ECX), eax is left as it was. Main thread, fpu_cw 0x027F (no x87 instruction).
+function: 0x0071eb10
+name: fn_0071eb10
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: camera, kind: inout, size: 0xAA0, reg: eax}
+capture: ["out:camera"]
+generate: {seed: 5, count: 14, edges: true}
