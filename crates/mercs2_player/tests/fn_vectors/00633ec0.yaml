@@ -1,0 +1,12 @@
+# FUN_00633EC0 (pc-v10, 0x633EC0..0x633F10): the save-game record's constructor, the record in eax. Plain `ret`.
+# Zeroes dwords +0, +4, +8, +0x10, +0x14, +0x40, +0x44, bytes +0x38..+0x3F, qwords +0x18..+0x30, bytes +0x48, +0x49 and
+# word +0x4A. No branch. The port's item is `mercs2_player::profile::SaveRecord::clear`.
+function: 0x00633ec0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: record, kind: inout, reg: eax, size: 0x90}
+capture: ["out:record"]
+cases:
+  - {}
+generate: {seed: 4, count: 4, edges: true}
