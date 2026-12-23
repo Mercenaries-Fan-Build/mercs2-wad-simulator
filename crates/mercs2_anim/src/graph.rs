@@ -1532,6 +1532,20 @@ impl NodeHeader {
         self.byte_1c &= !NODE_EVALUATED;
     }
 
+    /// `0x735DB0` (slot 6, `+0x18`): the pass marks, `+0x1C` bits 3..6, clear (`AND 0x87`).
+    pub fn clear_pass_marks(&mut self) {
+        self.byte_1c &= 0x87;
+    }
+
+    /// `0x736E60` (slot 5, `+0x14` of the composites): with a node inside (`+0x28`), that node's evaluated marks clear
+    /// (`child`, its slot `+0x14`) and then the composite's own. Without one nothing changes.
+    pub fn reset_evaluated_through<F: FnOnce()>(&mut self, child: Option<F>) {
+        if let Some(child) = child {
+            child();
+            self.reset_evaluated();
+        }
+    }
+
     /// The gate a composite puts round the node it evaluates (`0x742CD7..0x742CFA`): `evaluate` runs once per pass.
     pub fn evaluate_once<F: FnOnce() -> Result<(), String>>(&mut self, evaluate: F) -> Result<(), String> {
         if self.byte_1c & NODE_EVALUATED == 0 {
@@ -1675,6 +1689,12 @@ impl EmoteNode {
             Ok(())
         })?;
         Ok(self.pose.clone())
+    }
+
+    /// `0x736E60` (slot 5): the graph's walk before a pass; the next [`EmoteNode::evaluate`] samples again.
+    pub fn reset_evaluated(&mut self) {
+        let result = &mut self.result;
+        self.node.reset_evaluated_through(self.child.is_some().then_some(|| result.reset_evaluated()));
     }
 
     /// `0x743690` (slot 10): a node that does not loop and has a sampler answers the sampler's [`Sampler::wrapped`].
@@ -1861,6 +1881,12 @@ impl AimTreeNode {
             Ok(())
         })?;
         c.pose.clone().ok_or_else(|| "0x742D03: the Result node was marked evaluated without a pose".to_string())
+    }
+
+    /// `0x736E60` (slot 5): the graph's walk before a pass; the next [`AimTreeNode::evaluate`] mixes again.
+    pub fn reset_evaluated(&mut self) {
+        let result = self.children.as_mut().map(|c| &mut c.result);
+        self.node.reset_evaluated_through(result.map(|r| || r.reset_evaluated()));
     }
 
     /// `0x743230(dt)` (slot 16). Nothing unless the actor is there, is of kind 1 and has byte `+0x2F4` set. The direction
