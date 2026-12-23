@@ -1,0 +1,136 @@
+# FUN_00919010(record, target, vertex, t0, t1, f0, f1, unused, out): cdecl (plain `ret` at 0x9191D0 / 0x9191DB),
+# x87, cw 0x027F; the answer in st0.
+#
+# Reads: the record as 0x918E40 does; target +0x00 (the distance), +0x10 (the tolerance); the vertex (4 floats);
+# out +0x00. Writes out +0x00 and +0x10..+0x1C when the last fraction is below out +0x00. The eighth argument is
+# never read. Constants from the image: f64 0xBEB478, 0xB57F98, 0xB59C18, f32 0xB11FD8, 0xB596B4.
+#
+# Branches: the three exits (f0 not above the target `f0_at_target`; f1 - f0 above -tolerance/4 `flat`; within
+# tolerance `linear`), ten rounds (`ten_rounds`), both clamps on even rounds (`clamp_low`, `clamp_high`), both
+# sides of the bracket update, the output taken and not (`out_already_earlier`), unordered inputs (`nan_*`).
+function: 0x00919010
+name: fn_00919010
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+args:
+  - name: record
+    kind: in
+    size: 0x84
+    fields:
+      - {name: motion_a, offset: 0x00, kind: ptr, to: sa}
+      - {name: motion_b, offset: 0x04, kind: ptr, to: sb}
+      - {name: radius, offset: 0x14, kind: f32, min: 0, max: 0.2}
+      - {name: nx, offset: 0x20, kind: f32, min: -1.2, max: -0.7, default: -1.0}
+      - {name: ny, offset: 0x24, kind: f32, min: -0.3, max: 0.3}
+      - {name: nz, offset: 0x28, kind: f32, min: -0.3, max: 0.3}
+      - {name: px, offset: 0x30, kind: f32, min: -0.3, max: 0.3}
+      - {name: py, offset: 0x34, kind: f32, min: -0.3, max: 0.3}
+      - {name: pz, offset: 0x38, kind: f32, min: -0.3, max: 0.3}
+      - {name: step, offset: 0x40, kind: ptr, to: stp}
+  - name: target
+    kind: in
+    size: 0x14
+    fields:
+      - {name: separation, offset: 0x00, kind: f32, min: 0, max: 0.3}
+      - {name: floor, offset: 0x04, kind: f32, min: -0.3, max: 0}
+      - {name: min_step, offset: 0x08, kind: f32, min: 0.01, max: 0.2}
+      - {name: tolerance, offset: 0x10, kind: f32, min: 0.0001, max: 0.2}
+  - name: vertex
+    kind: in
+    size: 0x10
+    fields:
+      - {name: x, offset: 0x00, kind: f32, min: -0.5, max: 0.5}
+      - {name: y, offset: 0x04, kind: f32, min: -0.5, max: 0.5}
+      - {name: z, offset: 0x08, kind: f32, min: -0.5, max: 0.5}
+      - {name: w, offset: 0x0C, kind: f32, min: -1, max: 1}
+  - {name: t0, kind: f32, min: 0, max: 0.4}
+  - {name: t1, kind: f32, min: 0.5, max: 1}
+  - {name: f0, kind: f32, min: 0.05, max: 2}
+  - {name: f1, kind: f32, min: -2, max: 0.25}
+  - {name: unused, kind: f32, min: -1, max: 1}
+  - name: out
+    kind: inout
+    size: 0x20
+    fields:
+      - {name: fraction, offset: 0x00, kind: f32, min: 0, max: 1, default: 1.0}
+  - name: sa
+    kind: heap
+    size: 0x90
+    fields: &sweep
+      - {name: c0x, offset: 0x40, kind: f32, min: -0.2, max: 0.2}
+      - {name: c0y, offset: 0x44, kind: f32, min: -0.2, max: 0.2}
+      - {name: c0z, offset: 0x48, kind: f32, min: -0.2, max: 0.2}
+      - {name: c0w, offset: 0x4C, kind: f32, min: 0, max: 0.05}
+      - {name: c1x, offset: 0x50, kind: f32, min: -0.2, max: 0.2}
+      - {name: c1y, offset: 0x54, kind: f32, min: -0.2, max: 0.2}
+      - {name: c1z, offset: 0x58, kind: f32, min: -0.2, max: 0.2}
+      - {name: c1w, offset: 0x5C, kind: f32, min: 0.9, max: 1.1, default: 1.0}
+      - {name: r0x, offset: 0x60, kind: f32, min: -0.2, max: 0.2}
+      - {name: r0y, offset: 0x64, kind: f32, min: -0.2, max: 0.2}
+      - {name: r0z, offset: 0x68, kind: f32, min: -0.2, max: 0.2}
+      - {name: r0w, offset: 0x6C, kind: f32, min: 0.9, max: 1, default: 1.0}
+      - {name: r1x, offset: 0x70, kind: f32, min: -0.2, max: 0.2}
+      - {name: r1y, offset: 0x74, kind: f32, min: -0.2, max: 0.2}
+      - {name: r1z, offset: 0x78, kind: f32, min: -0.2, max: 0.2}
+      - {name: r1w, offset: 0x7C, kind: f32, min: 0.9, max: 1, default: 1.0}
+      - {name: lx, offset: 0x80, kind: f32, min: -0.2, max: 0.2}
+      - {name: ly, offset: 0x84, kind: f32, min: -0.2, max: 0.2}
+      - {name: lz, offset: 0x88, kind: f32, min: -0.2, max: 0.2}
+  - name: sb
+    kind: heap
+    size: 0x90
+    fields:
+      - {name: c0x, offset: 0x40, kind: f32, min: 0.6, max: 2}
+      - {name: c0y, offset: 0x44, kind: f32, min: -0.2, max: 0.2}
+      - {name: c0z, offset: 0x48, kind: f32, min: -0.2, max: 0.2}
+      - {name: c0w, offset: 0x4C, kind: f32, min: 0, max: 0.05}
+      - {name: c1x, offset: 0x50, kind: f32, min: -1.5, max: 0.5}
+      - {name: c1y, offset: 0x54, kind: f32, min: -0.2, max: 0.2}
+      - {name: c1z, offset: 0x58, kind: f32, min: -0.2, max: 0.2}
+      - {name: c1w, offset: 0x5C, kind: f32, min: 0.9, max: 1.1, default: 1.0}
+      - {name: r0x, offset: 0x60, kind: f32, min: -0.2, max: 0.2}
+      - {name: r0y, offset: 0x64, kind: f32, min: -0.2, max: 0.2}
+      - {name: r0z, offset: 0x68, kind: f32, min: -0.2, max: 0.2}
+      - {name: r0w, offset: 0x6C, kind: f32, min: 0.9, max: 1, default: 1.0}
+      - {name: r1x, offset: 0x70, kind: f32, min: -0.2, max: 0.2}
+      - {name: r1y, offset: 0x74, kind: f32, min: -0.2, max: 0.2}
+      - {name: r1z, offset: 0x78, kind: f32, min: -0.2, max: 0.2}
+      - {name: r1w, offset: 0x7C, kind: f32, min: 0.9, max: 1, default: 1.0}
+      - {name: lx, offset: 0x80, kind: f32, min: -0.2, max: 0.2}
+      - {name: ly, offset: 0x84, kind: f32, min: -0.2, max: 0.2}
+      - {name: lz, offset: 0x88, kind: f32, min: -0.2, max: 0.2}
+  - name: stp
+    kind: heap
+    size: 0x0C
+    fields:
+      - {name: start, offset: 0x00, kind: f32, min: 0, max: 0.05}
+      - {name: length, offset: 0x08, kind: f32, min: 0.9, max: 1.1, default: 1.0}
+capture: [st0, "out:out"]
+cases:
+  # linear: a head-on approach, distance 1 - t; also with a vertex that is off the plane
+  - {t0: 0.0, t1: 1.0, f0: 1.0, f1: 0.0, record: {nx: -1.0}, sb: {c0x: 1.0, c1x: 0.0}, target: {separation: 0.25, tolerance: 0.001}}
+  - {t0: 0.0, t1: 1.0, f0: 1.0, f1: 0.0, record: {nx: -1.0}, sb: {c0x: 1.0, c1x: 0.0}, vertex: {x: 0.2, w: 0.8}, target: {separation: 0.25, tolerance: 0.001}}
+  # f0_at_target: no round runs, t stays t0; then the same against an earlier output
+  - {t0: 0.25, t1: 1.0, f0: 0.25, f1: 0.0, target: {separation: 0.25, tolerance: 0.001}}
+  - {t0: 0.25, t1: 1.0, f0: 0.1, f1: 0.0, out: {fraction: 0.125}, target: {separation: 0.25, tolerance: 0.001}}
+  # flat: f1 - f0 above -tolerance/4, and at it
+  - {t0: 0.25, t1: 1.0, f0: 1.0, f1: 1.0, target: {separation: 0.25, tolerance: 0.001}}
+  - {t0: 0.25, t1: 1.0, f0: 1.0, f1: 0.75, target: {separation: 0.25, tolerance: 1.0}, sb: {c0x: 1.0, c1x: 0.0}}
+  # ten_rounds: a tolerance of 0 never matches
+  - {t0: 0.0, t1: 1.0, f0: 1.0, f1: 0.0, record: {nx: -1.0}, sb: {c0x: 1.0, c1x: 0.0}, target: {separation: 0.3, tolerance: 0.0}}
+  # clamp_low and clamp_high: the bracket's distances disagree with the motion
+  - {t0: 0.0, t1: 1.0, f0: 0.26, f1: -2.0, record: {nx: -1.0}, sb: {c0x: 1.0, c1x: 0.0}, target: {separation: 0.25, tolerance: 0.001}}
+  - {t0: 0.0, t1: 1.0, f0: 2.0, f1: 0.24, record: {nx: -1.0}, sb: {c0x: 1.0, c1x: 0.0}, target: {separation: 0.25, tolerance: 0.001}}
+  # out_already_earlier
+  - {t0: 0.0, t1: 1.0, f0: 1.0, f1: 0.0, record: {nx: -1.0}, sb: {c0x: 1.0, c1x: 0.0}, out: {fraction: 0.1}, target: {separation: 0.25, tolerance: 0.001}}
+  # nan_*: each unordered compare
+  - {t0: 0.0, t1: 1.0, f0: "nan", f1: 0.0, sb: {c0x: 1.0, c1x: 0.0}, target: {separation: 0.25, tolerance: 0.001}}
+  - {t0: 0.0, t1: 1.0, f0: 1.0, f1: "nan", sb: {c0x: 1.0, c1x: 0.0}, target: {separation: 0.25, tolerance: 0.001}}
+  - {t0: 0.0, t1: 1.0, f0: 1.0, f1: 0.0, sb: {c0x: 1.0, c1x: 0.0}, target: {separation: "nan", tolerance: 0.001}}
+  - {t0: 0.0, t1: 1.0, f0: 1.0, f1: 0.0, sb: {c0x: 1.0, c1x: 0.0}, target: {separation: 0.25, tolerance: "nan"}}
+  - {t0: "nan", t1: 1.0, f0: 1.0, f1: 0.0, sb: {c0x: 1.0, c1x: 0.0}, out: {fraction: "nan"}, target: {separation: 0.25, tolerance: 0.001}}
+  - {t0: "0x7F800001", t1: 1.0, f0: 0.0, f1: 0.0, vertex: {x: "0x7F800002"}, target: {separation: 0.25, tolerance: 0.001}}
+generate: {seed: 9190, count: 250, edges: false}
