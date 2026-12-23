@@ -103,8 +103,9 @@ pub trait QueueHost {
     /// The entry's vtable `+0x1C` (`0x6FA5E0`), called by `0x6C86B0` on a client.
     fn entry_receive(&mut self, index: u32);
     /// `0x6D3A10` (`ecx` = `arg`, `esi` = `local`, read and written; returns a pointer, `esi` on every path of its own):
-    /// the word the posts read through it. For a word with both top bits clear it leaves `(arg & 0x3FFFFFFF) |
-    /// (*local & 0x80000000)` in the local (`0x6D3A2B..0x6D3A3B`); for another word whose top nibble is not 4, `arg`.
+    /// the word the posts read through it. What it leaves in the local: for an `arg` of 0, 0 (`0x6D3A15`, `0x5650F7`); for
+    /// another with both top bits clear, `(arg & 0x3FFFFFFF) | (*local & 0x80000000)` (`0x6D3A2B..0x6D3A3B`); with a top
+    /// nibble of 4, what `0x6D3A70` (handed the local's address; a SecuROM slot jump, not read) makes of it; else `arg`.
     fn object_word(&mut self, arg: u32, local: &mut u32) -> u32;
 }
 
