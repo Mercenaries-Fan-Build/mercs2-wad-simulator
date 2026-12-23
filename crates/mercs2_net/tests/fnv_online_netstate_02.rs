@@ -480,20 +480,20 @@ fn fn_006c6280_scan_rows() {
 
 /// `0x6C6280` with an empty free list, and with a record reached through the pool's absent slot.
 #[test]
-fn fn_006c6280_scan_empty_free_list() {
+fn fn_006c6280_empty_free_list() {
     assert_eq!(check_scan(include_str!("fn_vectors/006c6280_empty.vec"), Scan::Empty).len(), 2);
 }
 
 /// `0x6C6280` with `0x6C6C30` writing the two payload words it is handed (a fixture: no dump holds its body).
 #[test]
-fn fn_006c6280_scan_missing_words_reach_the_record() {
+fn fn_006c6280_fill_words_reach_the_record() {
     assert_eq!(check_scan(include_str!("fn_vectors/006c6280_fill.vec"), Scan::Fill).len(), 3);
 }
 
 /// `0x6C6280` with scores that differ (a fixture at `0x6C6640`): the float kept per record, the order of the drain and
 /// the viewer list.
 #[test]
-fn fn_006c6280_scan_priority_order() {
+fn fn_006c6280_score_priority_order() {
     let builds = check_scan(include_str!("fn_vectors/006c6280_score.vec"), Scan::Score);
     assert_eq!(builds, [5, 3, 3], "five sends a frame, or all that fit the pending array");
 }
@@ -745,21 +745,21 @@ fn check_pump(text: &str, a: Answers) -> Vec<[u8; 4]> {
 /// `0x6C78E0` on a server with two players whose sends are taken: the restart message, the queued words, the slots and
 /// the closing message.
 #[test]
-fn fn_006c78e0_pump_server() {
+fn fn_006c78e0_srv_pump() {
     let states = check_pump(include_str!("fn_vectors/006c78e0_srv.vec"), SENT);
     assert_eq!(states.len(), 7);
 }
 
 /// `0x6C78E0` on a server whose sends are refused.
 #[test]
-fn fn_006c78e0_pump_server_send_refused() {
+fn fn_006c78e0_srvno_send_refused() {
     let states = check_pump(include_str!("fn_vectors/006c78e0_srvno.vec"), Answers { send: &[0], ..SENT });
     assert_eq!(states.len(), 3);
 }
 
 /// `0x6C78E0` when the second player leaves between the first count and the next.
 #[test]
-fn fn_006c78e0_pump_server_player_leaves() {
+fn fn_006c78e0_srvdrop_player_leaves() {
     let states =
         check_pump(include_str!("fn_vectors/006c78e0_srvdrop.vec"), Answers { players: &[2, 1, 1, 1], ..SENT });
     assert_eq!(states.len(), 3);
@@ -767,7 +767,7 @@ fn fn_006c78e0_pump_server_player_leaves() {
 
 /// `0x6C78E0` below two players: it returns after the count.
 #[test]
-fn fn_006c78e0_pump_server_one_player() {
+fn fn_006c78e0_one_player() {
     let states = check_pump(include_str!("fn_vectors/006c78e0_one.vec"), Answers { players: &[1], ..SENT });
     assert_eq!(states, [[1, 0, 0, 0], [0, 0, 0, 0]]);
 }
@@ -775,7 +775,7 @@ fn fn_006c78e0_pump_server_one_player() {
 /// `0x6C78E0` on a client: the slots applied, the local player, `0x700590` / `0x700650`, the flagged message and the end
 /// of the restart.
 #[test]
-fn fn_006c78e0_pump_client() {
+fn fn_006c78e0_cli_pump() {
     let states = check_pump(include_str!("fn_vectors/006c78e0_cli.vec"), SENT);
     assert_eq!(states.len(), 10);
 }
@@ -783,21 +783,21 @@ fn fn_006c78e0_pump_client() {
 /// `0x6C78E0` on a client: a slot cleared by its own method, a full Lua stack, the server flag set under its feet, and
 /// the queued words.
 #[test]
-fn fn_006c78e0_pump_client_tail() {
+fn fn_006c78e0_clitail_pump() {
     let states = check_pump(include_str!("fn_vectors/006c78e0_clitail.vec"), SENT);
     assert_eq!(states.len(), 7);
 }
 
 /// `0x6C78E0` on a client with no player object and every answer false.
 #[test]
-fn fn_006c78e0_pump_client_refused() {
+fn fn_006c78e0_clino_refused() {
     let a = Answers { send: &[0], player: 0, begin: 0, end: 0, transmit: 0, ..SENT };
     assert_eq!(check_pump(include_str!("fn_vectors/006c78e0_clino.vec"), a).len(), 4);
 }
 
 /// `0x6C78E0` on a client whose peer is busy or refuses, and with one player.
 #[test]
-fn fn_006c78e0_pump_client_peer_busy() {
+fn fn_006c78e0_clibusy_peer_busy() {
     let a = Answers { players: &[1], busy: &[1, 0], transmit: 0, ..SENT };
     assert_eq!(check_pump(include_str!("fn_vectors/006c78e0_clibusy.vec"), a).len(), 2);
 }
