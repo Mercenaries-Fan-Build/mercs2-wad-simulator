@@ -221,11 +221,12 @@ fn same_calls(case: u32, exe: &[(u32, Call)], mine: &[(u32, Vec<Rec>)], b: &Base
 /// The transport of a case (`trn` with its up flag at `+9` and the object at `+0x3C`, `stt`, with its state at `+0x24`):
 /// absent when the pointer is null. Returns the transport and inner addresses the exe had.
 fn connect(v: &Vectors, c: &Case, s: &mut Session, pointer: u32) -> (u32, u32) {
+    s.net_mode = value(v, c, "g_mode");
     if pointer == 0 {
         return (0, 0);
     }
     let trn = input(v, c, "trn");
-    s.connection = Some(Connection { mode: value(v, c, "g_mode"), up: trn[9] != 0, state: word(input(v, c, "stt"), 0x24) });
+    s.connection = Some(Connection { up:trn[9] != 0, state: word(input(v, c, "stt"), 0x24) });
     (pointer, word(trn, 0x3C))
 }
 
@@ -261,7 +262,7 @@ fn server_created_rows(text: &str, rows: usize, answers: &[(u32, u32)]) -> (u32,
         s.server_online = input(&v, c, "g_on")[0] != 0;
         let pointer = value(&v, c, "g_tr");
         if pointer != 0 {
-            s.connection = Some(Connection { mode: 1, up: true, state: 2 });
+            s.connection = Some(Connection { up: true, state: 2 });
         }
         let ui = input(&v, c, "ui");
         let ui_at = value(&v, c, "g_ui");
@@ -351,13 +352,13 @@ fn fn_006c98b0_name_host_game() {
         let record: &[u8; 0xCC] = input(&v, c, "rec").try_into().expect("a 0xCC-byte record");
         let mut s = Session::new();
         s.enabled = input(&v, c, "g_m")[0] != 0;
+        s.net_mode = value(&v, c, "g_mode");
         let holder = value(&v, c, "g_hl");
         let object = word(input(&v, c, "hl"), 0x24);
         let vtable = word(input(&v, c, "obj"), 0);
         let mut host = Host {
             loads: vec![
                 (0xDFBD74, value(&v, c, "g_net")),
-                (0x17C0BC8, value(&v, c, "g_mode")),
                 (0x117_6184, holder),
                 (holder + 0x24, object),
                 (object, vtable),
@@ -378,7 +379,7 @@ fn fn_006cb3c0_name_server_created() {
     let v = load(include_str!("fn_vectors/006cb3c0_name.vec"), "0x006cb3c0");
     for c in all_returned(&v, 3) {
         let mut s = Session::new();
-        s.connection = Some(Connection { mode: 1, up: true, state: 2 });
+        s.connection = Some(Connection { up: true, state: 2 });
         let ui_at = value(&v, c, "g_ui");
         let players = input(&v, c, "players");
         let players_at = value(&v, c, "g_players");
@@ -417,13 +418,13 @@ fn fn_006c98b0_reload_host_game() {
         let mut s = Session::new();
         s.lobby.record_78.copy_from_slice(&manager[0x78..0x144]);
         s.lobby.block_d9c8.copy_from_slice(&manager[0xD9C8..0xDA60]);
-        s.connection = Some(Connection { mode: 1, up: true, state: 2 });
+        s.net_mode = value(&v, c, "g_mode");
+        s.connection = Some(Connection { up: true, state: 2 });
         let first = value(&v, c, "g_gp");
         // the spec's `game2`, where the code standing at `0x841370` points `[0x1176054]`
         const SECOND: u32 = 0x017C_0E20;
         let mut loads = vec![
             (0xDFBD74, 1),
-            (0x17C0BC8, 1),
             (0x17C_0DE8, 0),
             (0xDF_67F4, 0),
             (0xDF_C365, value(&v, c, "g_c365")),
@@ -487,7 +488,6 @@ fn host_game_rows(text: &str, rows: usize, answers: &[(u32, u32)]) -> (u32, u32,
         let mut host = Host {
             loads: vec![
                 (0xDFBD74, value(&v, c, "g_net")),
-                (0x17C0BC8, value(&v, c, "g_mode")),
                 (0x17C_0DE8, value(&v, c, "g_de8")),
                 (0xDF_67F4, value(&v, c, "g_7f4")),
                 (0xDF_C365, value(&v, c, "g_c365")),
@@ -592,13 +592,13 @@ fn fn_006c98b0_copy_block() {
         let mut s = Session::new();
         s.lobby.record_78.copy_from_slice(&manager[0x78..0x144]);
         s.lobby.block_d9c8.copy_from_slice(&manager[0xD9C8..0xDA60]);
-        s.connection = Some(Connection { mode: 1, up: true, state: 2 });
+        s.net_mode = value(&v, c, "g_mode");
+        s.connection = Some(Connection { up: true, state: 2 });
         let game = value(&v, c, "g_gp");
         let rec = input(&v, c, "game");
         let mut host = Host {
             loads: vec![
                 (0xDFBD74, 1),
-                (0x17C0BC8, 1),
                 (0x17C_0DE8, 0),
                 (0xDF_67F4, 0),
                 (0xDF_C365, value(&v, c, "g_c365")),
