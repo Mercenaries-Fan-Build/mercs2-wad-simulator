@@ -1,0 +1,17 @@
+# 0x004A73F0: the spot light node's constructor. As 0x004A6F30 (004a6f30.yaml): eax = the node, edi = the colour, stack =
+# the intensity, ret 4. Cone angles [0xBEB4A4] (inner) and [0xBEB4A0] (outer), then 0x004A7660 (msvcr80 tan), the inner
+# angle limited to 0..outer (never taken with the constants), the cosines (0xA74BB2) and the record +0x220..+0x260 with a
+# fade of 0. Main thread: 0x027F.
+function: 0x004a73f0
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+slots: auto
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+args:
+  - {name: node, kind: out, size: 0x260, reg: eax, fill: 0xCD}
+  - {name: colour, kind: in, size: 12, reg: edi, fields: [{name: r, offset: 0, kind: f32, min: 0, max: 1}, {name: g, offset: 4, kind: f32, min: 0, max: 1}, {name: b, offset: 8, kind: f32, min: 0, max: 1}]}
+  - {name: intensity, kind: f32, min: 0, max: 20}
+capture: ["out:node"]
+generate: {seed: 4, count: 40}
