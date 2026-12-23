@@ -1,0 +1,50 @@
+# 0x4F1440 priority_walk (post.rs), the slot [0x245F738] = 0x561270. eax = the queue (messages of 0x30 bytes from +4,
+# their number at +0x5DC4), one stack word: the priority (ret 4). Replaced as in 004f13f0.yaml: 0x4F16F0 takes the
+# priority from the message's +0x2F and answers its +0x2E; 0x4F1490 adds the message's +0x14 to the number of lines
+# being said [0x14C6B08] and logs the message's address at 0x14D0200. Branches: each number of messages, a line already
+# being said, one started by an earlier message, no voice, another priority, a priority byte with the top bit set.
+name: fn_004f1440
+function: 0x004f1440
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0245F738, bytes: "70125600"}
+  - {address: 0x004F16F0, bytes: "8B4424048A482F88482C8A402EC20400"}
+  - {address: 0x004F1490, bytes: "8B4424048B50140115086B4C018B1500024D01FF0500024D0189049504024D01C20400"}
+args:
+  - {name: priority, kind: int, min: -1, max: 3, default: 2, edges: bounded}
+  - {name: queue, kind: int, reg: eax, default: 0x014BAF18, edges: none, min: 0x014BAF18, max: 0x014BAF18}
+  - name: messages
+    kind: global
+    address: 0x014BAF1C
+    size: 0xC0
+    fields:
+      - {name: s0, offset: 0x14, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: h0, offset: 0x2E, kind: u8, min: 0, max: 1, default: 1, edges: none}
+      - {name: p0, offset: 0x2F, kind: u8, min: 0, max: 3, default: 2, edges: none}
+      - {name: s1, offset: 0x44, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: h1, offset: 0x5E, kind: u8, min: 0, max: 1, default: 1, edges: none}
+      - {name: p1, offset: 0x5F, kind: u8, min: 0, max: 3, default: 1, edges: none}
+      - {name: s2, offset: 0x74, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: h2, offset: 0x8E, kind: u8, min: 0, max: 1, default: 1, edges: none}
+      - {name: p2, offset: 0x8F, kind: u8, min: 0, max: 3, default: 2, edges: none}
+      - {name: s3, offset: 0xA4, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: h3, offset: 0xBE, kind: u8, min: 0, max: 1, default: 1, edges: none}
+      - {name: p3, offset: 0xBF, kind: u8, min: 0, max: 3, default: 0xFF, edges: none}
+  - {name: count, kind: global, address: 0x014C0CDC, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 4, default: 4, edges: none}]}
+  - {name: speaking, kind: global, address: 0x014C6B08, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 1, default: 0, edges: none}]}
+  - {name: said, kind: global, address: 0x014D0200, size: 24, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+capture: ["mem:0x014D0200:24", "mem:0x014BAF1C:0xC0", "mem:0x014C6B08:4"]
+cases:
+  - {}
+  - {priority: 1}
+  - {priority: 0}
+  - {priority: -1}
+  - {priority: 3}
+  - {speaking: {v: 1}}
+  - {messages: {s0: 1}}
+  - {messages: {h0: 0}}
+  - {count: {v: 0}}
+  - {count: {v: -1}}
+generate: {seed: 79, count: 40, edges: false}
