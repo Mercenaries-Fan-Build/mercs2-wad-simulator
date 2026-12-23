@@ -1,0 +1,23 @@
+name: the VO manager's reset (FUN_00515780, vtable 0x00BB049C slot 6)
+function: 0x00515780
+convention: thiscall
+fpu_cw: 0x027F
+# Entry: ecx = the manager. Byte +0x528 != 0: +0x528 = 0, 0x4CE980(edi = &+0x1C), +0x1C = 0. Then [+0x524] = 0
+# and [+0x420] = 0. 0x4CE980 is a recording stub.
+stubs:
+  - {name: release, convention: cdecl, args: [{name: handle, reg: edi, bytes: 4}], returns: 0, at: 0x004CE980}
+args:
+  - {name: mgr, kind: this, size: 0x52C, fields: [
+      {name: h0, offset: 0x10, kind: int},
+      {name: duck, offset: 0x1C, kind: int},
+      {name: nl, offset: 0x420, kind: int, min: 0, max: 3, edges: bounded},
+      {name: ns, offset: 0x524, kind: int, min: 0, max: 3, edges: bounded},
+      {name: cin, offset: 0x528, kind: u8},
+      {name: p0, offset: 0x20, kind: int},
+      {name: q0, offset: 0x424, kind: int}]}
+capture: [calls, "out:mgr"]
+cases:
+  - [{duck: 4, cin: 0, nl: 2, ns: 1}]
+  - [{duck: 4, cin: 1, nl: 2, ns: 1}]
+  - [{duck: 4, cin: 0x80, nl: 0, ns: 0}]
+generate: {seed: 41, count: 20, edges: false}
