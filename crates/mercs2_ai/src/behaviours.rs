@@ -468,8 +468,8 @@ pub enum GivenUp {
     No,
     /// Out of view too long: deleted (`0x4F30D0`).
     Delete,
-    /// Fled long enough in view: `0x596BD0`.
-    Scatter,
+    /// Fled long enough: `0x596BD0` is called for him (what that does is not read).
+    Call596BD0,
 }
 
 /// `0x597A50` (the "Flee" node): counts the time out of view (`+0x78`) or in view (`+0x7C`), and once either, or the
@@ -489,7 +489,7 @@ pub fn flee_timers(flee: &mut Behaviour, near_view: u8, lod: u32, clock: f32, dt
     let given = if unseen > UNSEEN_LIMIT[lod] {
         GivenUp::Delete
     } else if seen > SEEN_LIMIT[lod] || clock - flee.since > FLEE_LIMIT[lod] {
-        GivenUp::Scatter
+        GivenUp::Call596BD0
     } else {
         return GivenUp::No;
     };
@@ -518,7 +518,7 @@ pub fn flee_body<T: Tree + ?Sized>(tree: &mut T, node: usize, dt: f32) -> u32 {
     match flee_timers(&mut actor.behaviours.all[node], near_view, lod, clock, dt) {
         GivenUp::No => {}
         GivenUp::Delete => tree.delete(guid),
-        GivenUp::Scatter => tree.unported(0x0059_6BD0, "what is done with a person who has fled long enough"),
+        GivenUp::Call596BD0 => tree.unported(0x0059_6BD0, "the call for a person whose flight is over"),
     }
     let at = tree.position(guid).unwrap_or([0.0; 3]);
     tree.flee_within(at, RUN_REACH, false);
@@ -560,7 +560,7 @@ pub fn run_in_dir_body<T: Tree + ?Sized>(tree: &mut T, node: usize) -> u32 {
     tree.unported(0x0059_6C70, "the crowd sound of a runner");
     let clock = tree.clock();
     if clock - node_of(tree, node).since > RUN_SECONDS {
-        tree.unported(0x0059_6BD0, "what is done with a person who has fled long enough");
+        tree.unported(0x0059_6BD0, "the call for a person whose flight is over");
         1
     } else {
         0
