@@ -1,0 +1,59 @@
+# 0x4EFFD0 HealthLevels::free_unseen (post.rs): `jmp [0x245EA0C]`, body 0x538F10. (guids seen, their number), cdecl.
+# Reads and writes the pool as in 004eff40.yaml. From the last record in use down: kept when its guid is in the array,
+# else the list's last takes its place and it goes to the free list. Branches: none in use, all seen, none seen, the last,
+# a middle one, several, the free list full.
+name: fn_004effd0
+function: 0x004effd0
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+args:
+  - name: seen
+    kind: in
+    size: 16
+    fields:
+      - {name: s0, offset: 0, kind: int, min: 1, max: 6, default: 1, edges: none}
+      - {name: s1, offset: 4, kind: int, min: 1, max: 6, default: 2, edges: none}
+      - {name: s2, offset: 8, kind: int, min: 1, max: 6, default: 3, edges: none}
+      - {name: s3, offset: 12, kind: int, min: 1, max: 6, default: 4, edges: none}
+  - {name: n, kind: int, min: 0, max: 4, default: 0, edges: bounded}
+  - name: pool
+    kind: global
+    address: 0x00DCEB44
+    size: 0x38
+    fields:
+      - {name: a0, offset: 0x00, kind: int, min: 0x017C9400, max: 0x017C9400, default: 0x017C9400, edges: none}
+      - {name: a1, offset: 0x04, kind: int, min: 0x017C9408, max: 0x017C9408, default: 0x017C9408, edges: none}
+      - {name: a2, offset: 0x08, kind: int, min: 0x017C9410, max: 0x017C9410, default: 0x017C9410, edges: none}
+      - {name: a3, offset: 0x0C, kind: int, min: 0x017C9418, max: 0x017C9418, default: 0x017C9418, edges: none}
+      - {name: asent, offset: 0x10, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: count, offset: 0x14, kind: int, min: 0, max: 4, default: 4, edges: none}
+      - {name: cap, offset: 0x18, kind: int, min: 4, max: 4, default: 4, edges: none}
+      - {name: f0, offset: 0x1C, kind: int, min: 0x017C9400, max: 0x017C9400, default: 0x017C9400, edges: none}
+      - {name: f1, offset: 0x20, kind: int, min: 0x017C9408, max: 0x017C9408, default: 0x017C9408, edges: none}
+      - {name: f2, offset: 0x24, kind: int, min: 0x017C9410, max: 0x017C9410, default: 0x017C9410, edges: none}
+      - {name: f3, offset: 0x28, kind: int, min: 0x017C9418, max: 0x017C9418, default: 0x017C9418, edges: none}
+      - {name: fsent, offset: 0x2C, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: fcount, offset: 0x30, kind: int, min: 0, max: 4, default: 0, edges: none}
+      - {name: fcap, offset: 0x34, kind: int, min: 4, max: 4, default: 4, edges: none}
+  - name: records
+    kind: global
+    address: 0x017C9400
+    size: 32
+    fields:
+      - {name: g0, offset: 0, kind: int, min: 1, max: 6, default: 1, edges: none}
+      - {name: g1, offset: 8, kind: int, min: 1, max: 6, default: 2, edges: none}
+      - {name: g2, offset: 16, kind: int, min: 1, max: 6, default: 3, edges: none}
+      - {name: g3, offset: 24, kind: int, min: 1, max: 6, default: 4, edges: none}
+capture: ["mem:0x00DCEB44:0x38"]
+cases:
+  - {pool: {count: 0}}
+  - {n: 4}
+  - {n: 0}
+  - {n: 3}
+  - {n: 4, seen: {s1: 6}}
+  - {n: 2}
+  - {n: 0, pool: {fcount: 4}}
+  - {n: 0, pool: {fcount: 2}}
+generate: {seed: 89, count: 90, edges: false}
