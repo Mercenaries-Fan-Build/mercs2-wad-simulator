@@ -76,10 +76,15 @@ impl<'a> FaceComponent<'a> {
         let mut c = FaceComponent::without_actor();
         let actor = face.runtime.actor;
         c.instance.set_actor(id, actor, &mut face.runtime);
-        c.bone_map =
-            actor.master_bones.iter().map(|m| bones.lookup(pandemic_hash_m2_bytes(m.bone.name.as_bytes())) as i32).collect();
+        c.bone_map = FaceComponent::map_bones(actor, bones);
         c.instance.active = false;
         c
+    }
+
+    /// The constructor's `+0x80` map of `actor`'s master bones into `bones`, the model's skeleton table: for each, the
+    /// table's value for its name hash, negative on a miss.
+    pub fn map_bones(actor: &Actor, bones: &BoneTable) -> Vec<i32> {
+        actor.master_bones.iter().map(|m| bones.lookup(pandemic_hash_m2_bytes(m.bone.name.as_bytes())) as i32).collect()
     }
 
     /// The message handler (`0x687890`, `thiscall(this, message)`, the id at `message+4`).
