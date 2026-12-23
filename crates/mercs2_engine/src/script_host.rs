@@ -854,6 +854,49 @@ fn car_readings(world: &World, game: &crate::havok::HavokGame, havok: &mercs2_ph
     readings.collect()
 }
 
+/// What every tank's engine model reads (`FUN_005FC4F0`), by its guid: the tanks in the Havok world, with their actor's
+/// inputs and probes, link 0's angular velocity and the water on it.
+fn tank_readings(world: &World, game: &crate::havok::HavokGame, havok: &mercs2_physics::hkp::HavokWorld, rotation: &dyn Fn(u32) -> Option<[f32; 4]>) -> HashMap<u32, crate::audio::vehicle_engine::Reading> {
+    use crate::audio::vehicle_engine::{Motion, Reading, TankMotion};
+    let mut query = world.query::<(&mercs2_vehicle::components::Vehicle, Option<&mercs2_core::Health>)>();
+    let readings = query.iter().filter_map(|(vehicle, health)| {
+        let guid = vehicle.handle;
+        let tank = game.tank(guid)?;
+        let body = *tank.bodies.first()?;
+        let motion = rotation(guid).map(|q| {
+            let w = havok.motion(body).angular_velocity;
+            // Slot `+0x70` of the tank's owner is `0x6D5640`, which answers 0: no surface.
+            let mut motion = TankMotion { forward: owner_speeds(havok, body, q).0, angular_velocity: [w[0], w[1], w[2]], submerged: game.buoyancy_of(body).map_or(0.0, |b| b.submerged), ..TankMotion::default() };
+            if let Some(actor) = &tank.actor {
+                (motion.throttle, motion.turn, motion.speed_ratio) = (actor.throttle, actor.turn, actor.speed_ratio);
+                motion.probes = std::array::from_fn(|i| actor.probes[i].fraction);
+            }
+            Motion::Tank(motion)
+        });
+        Some((guid, Reading { occupied: false, health: health.map(|h| h.cur / h.max), motion }))
+    });
+    readings.collect()
+}
+
+/// What every helicopter's engine model reads (`FUN_005FBFE0`), by its guid: the helicopters in the Havok world, with
+/// their actor's rotor, climb, state and `MaxFwdSpeed` (record word 1), the entity's rotation and the water on link 0.
+fn heli_readings(world: &World, game: &crate::havok::HavokGame, havok: &mercs2_physics::hkp::HavokWorld, rotation: &dyn Fn(u32) -> Option<[f32; 4]>) -> HashMap<u32, crate::audio::vehicle_engine::Reading> {
+    use crate::audio::vehicle_engine::{HeliMotion, Motion, Reading};
+    let mut query = world.query::<(&mercs2_vehicle::components::Vehicle, Option<&mercs2_core::Health>)>();
+    let readings = query.iter().filter_map(|(vehicle, health)| {
+        let guid = vehicle.handle;
+        let heli = game.heli(guid)?;
+        let body = *heli.bodies.first()?;
+        let q = rotation(guid);
+        let mut motion = HeliMotion { rotation: q, forward: q.map_or(0.0, |q| owner_speeds(havok, body, q).0), submerged: game.buoyancy_of(body).map_or(0.0, |b| b.submerged), ..HeliMotion::default() };
+        if let Some(actor) = &heli.actor {
+            (motion.rotor, motion.climb, motion.state, motion.top_speed) = (actor.rotor, actor.climb, actor.state as u32, actor.record[1]);
+        }
+        Some((guid, Reading { occupied: false, health: health.map(|h| h.cur / h.max), motion: Some(Motion::Heli(motion)) }))
+    });
+    readings.collect()
+}
+
 /// The loadout bindings' [`mercs2_combat::inventory::LoadoutHost`]: the weapon event goes into the host's
 /// queue, the owner's Players relation is the host's player roster and its link parent the host's
 /// RuntimePhysicalLink relation; the port holds none of the other containers these calls need, so each
@@ -2091,6 +2134,8 @@ impl GameScriptHost {
             let rotation = |guid| stream.as_ref().and_then(|s| s.get_transform(guid).ok()).map(|(_, q)| q);
             self.engine_readings = boat_readings(&world.borrow(), havok, &rotation);
             self.engine_readings.extend(car_readings(&world.borrow(), game, havok, &rotation));
+            self.engine_readings.extend(tank_readings(&world.borrow(), game, havok, &rotation));
+            self.engine_readings.extend(heli_readings(&world.borrow(), game, havok, &rotation));
         }
         let mut sounds = std::mem::take(&mut self.sounds);
         let (audio, rng) = (self.audio.clone(), self.game_rng.clone());
