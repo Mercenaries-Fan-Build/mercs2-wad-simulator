@@ -257,13 +257,26 @@ fn zio_case(c: &Case, zio: usize, ud: usize, buf1: usize, buf2: usize) -> ZioCas
 /// Where a ZIO's `p` points: which buffer (1 or 2) and the offset into it.
 type Pos = (u8, i64);
 
+/// The sizes of the specs' two buffers.
+const BUF1_LEN: usize = 0x20;
+const BUF2_LEN: usize = 0x40;
+
 fn pos_of(p: i64, b1: i64, b2: i64) -> Pos {
-    if (b2..=b2 + 0x40).contains(&p) {
+    if (b2..=b2 + BUF2_LEN as i64).contains(&p) {
         (2, p - b2)
     } else {
-        assert!((b1..=b1 + 0x20).contains(&p), "p points into one of the two buffers");
+        assert!((b1..=b1 + BUF1_LEN as i64).contains(&p), "p points into one of the two buffers");
         (1, p - b1)
     }
+}
+
+/// A vendored copy of a case's buffer with one spare byte behind the data. `p` may stand one past the data, and `pos_of`
+/// takes that address as the buffer's own: without the spare byte the allocator may start the other buffer there.
+fn spaced(data: &[u8], len: usize) -> Vec<u8> {
+    assert_eq!(data.len(), len, "the buffer has the size `pos_of` looks for");
+    let mut v = data.to_vec();
+    v.push(0);
+    v
 }
 
 /// What a zio function leaves: the result, `n`, where `p` points, the reader's `size` word after the call and the calls of
@@ -289,8 +302,8 @@ fn exe_zio(c: &Case, zc: &ZioCase, zio_out: usize, ud_out: usize, ret: i64, read
 
 /// The vendored ZIO function on the same state: the zio starts in `buf1` with `n` bytes left and reads from a `LoadS` of `buf2`.
 fn port_zio(zc: &ZioCase, call: impl FnOnce(&mut Zio) -> i64) -> ZioOut {
-    let buf1 = zc.buf1.clone();
-    let buf2 = zc.buf2.clone();
+    let buf1 = spaced(&zc.buf1, BUF1_LEN);
+    let buf2 = spaced(&zc.buf2, BUF2_LEN);
     let mut ls = LoadS { s: buf2.as_ptr(), size: zc.ud_size as usize };
     let mut rr = RecReader { empty_buffer: zc.reader == READER_EMPTY || zc.reader == READER_ZERO, calls: Vec::new() };
     let (reader, data): (lua_Reader, *mut c_void) = match zc.reader {
@@ -653,8 +666,8 @@ fn port_setinput(c: &Case) -> SetInput {
     let buffsize = word_at(&c.inputs[4], 8);
     let mut rec = Rec { on: false, fail_size: None, calls: Vec::new() };
     let st = State::with_rec(&mut rec);
-    let buf1 = zc.buf1.clone();
-    let buf2 = zc.buf2.clone();
+    let buf1 = spaced(&zc.buf1, BUF1_LEN);
+    let buf2 = spaced(&zc.buf2, BUF2_LEN);
     let mut load = LoadS { s: buf2.as_ptr(), size: zc.ud_size as usize };
     let mut rr = RecReader { empty_buffer: zc.reader == READER_ZERO, calls: Vec::new() };
     let (reader, data): (lua_Reader, *mut c_void) = match zc.reader {
