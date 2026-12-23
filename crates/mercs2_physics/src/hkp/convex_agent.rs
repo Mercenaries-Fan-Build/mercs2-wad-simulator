@@ -24,11 +24,12 @@
 
 use super::contact::ContactPoint;
 use super::gsk::{self, clamped_core, get_closest_point, GskCache};
+use super::epa::dot_rows;
 use super::input::{AgentConfig, CollisionInput, ContactMgr, OutputPoint, ProcessOutput, QualityInfo, OUTPUT_CAPACITY};
 use super::manifold::{add_point, match_point, refresh, remove_all, Added, Manifold, VertexBuffer};
 use super::shape::{a_inverse_times_b, rotate, transform_position, Convex, ConvexShape, Transform, TriangleShape, Vec4, SHAPE_TRIANGLE};
 use super::motion::Motion;
-use super::x87::{fadd, fdiv, fmul, fsub, ld, st};
+use super::x87::{fadd, fdiv, fmul, fsqrt, fsub, ld, st};
 
 /// Cache `+0x0B` bit 0x10: the weld forced the full path (set at `0x92A3A5`; cleared at `0x92A2C3`
 /// and by create at `0x9013B5`).
@@ -245,8 +246,9 @@ fn cross_rot(c: &[f32; 3], r: &[f32; 3]) -> [f32; 3] {
 }
 
 /// `FUN_00918BF0` (stack `(a, v, time)`; `edx` = `dir`, `edi` = `point`, `ecx` = `rates` (A's angular rate at `+0`, B's at `+0x10`), `esi` = `b`; `ret`
-/// pops nothing; the result is the float left in `st0`): the scalar distance the time-of-impact driver
-/// (`0x91A920`) takes along `dir` for the point `point` of two swept bodies at `time`. With p_a and p_b
+/// pops nothing; the result is the float left in `st0`): the scalar distance the time-of-impact drivers
+/// (`0x919A50` at `0x91A920`, and the continuous process `0x91AAC0` at `0x91C4A5`) take along `dir` for the
+/// point `point` of two swept bodies at `time`. With p_a and p_b
 /// the bodies' sweep points at `time` ([`sweep_point`]), r = point − p, q = rate × r: d = f32((dir·(−v)) in the order
 /// `0x918C1A`..`0x918C30`); e = f32(dir · q_a), scaled by `0xB5A218` as e/K when e > 0 or unordered and as
 /// e·K otherwise (`0x918D13`..`0x918D26`); g = f32(e' + d); e2 = f32(dir · q_b), and the result
@@ -268,6 +270,318 @@ pub fn plane_speed_distance(a: &Motion, b: &Motion, v: &[f32; 3], time: f32, dir
         st(fsub(ld(g), fdiv(ld(e2), TOI_SPEED_SCALE)))
     } else {
         st(fsub(ld(g), fmul(ld(e2), TOI_SPEED_SCALE)))
+    }
+}
+
+/// What a time-of-impact search reads of the record its caller builds (the `[ebp+8]` of `0x9191E0`,
+/// `0x918E40` and `0x919010`; `0x919A50` and `0x91AAC0` fill it). The record's vertex list (`+0x08`) and
+/// count (`+0x0C`) are the slice [`toi_search`] takes.
+#[derive(Clone, Copy, Debug)]
+pub struct ToiPair<'a> {
+    /// `+0x00`: A's motion state (its swept transform).
+    pub motion_a: &'a Motion,
+    /// `+0x04`: B's.
+    pub motion_b: &'a Motion,
+    /// `+0x14`: the two convex radii added; subtracted from every plane distance.
+    pub radius_sum: f32,
+    /// `+0x18`: the bound on how fast the approach speed changes (from the two bodies' turning).
+    pub acceleration: f32,
+    /// `+0x1C`: the reciprocal the record's builder takes of it.
+    pub inv_acceleration: f32,
+    /// `+0x20`: the plane's normal in B's frame.
+    pub normal_b: Vec4,
+    /// `+0x30`: the plane's point in B's frame.
+    pub point_b: Vec4,
+    /// `[+0x40] + 0x00`: the step's start time.
+    pub start_time: f32,
+    /// `[+0x40] + 0x08`: the step's length. A fraction of it is a time of the search.
+    pub delta_time: f32,
+    /// `+0x44`: the bound on the approach speed.
+    pub max_speed: f32,
+    /// `+0x50`: the linear velocity subtracted from a vertex's velocity, world space.
+    pub linear_velocity: Vec4,
+    /// `+0x60`: A's angular velocity, world space.
+    pub angular_a: Vec4,
+    /// `+0x70`: B's.
+    pub angular_b: Vec4,
+    /// `+0x80`: the fraction the search starts at.
+    pub start_fraction: f32,
+}
+
+/// The span [`toi_root`] searches: the two fractions and a vertex's distance at each.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToiBracket {
+    pub t0: f32,
+    pub t1: f32,
+    pub f0: f32,
+    pub f1: f32,
+}
+
+/// The `[ebp+0xC]` floats of `0x9191E0` and `0x919010`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToiTarget {
+    /// `+0x00`: the plane distance the search closes to.
+    pub separation: f32,
+    /// `+0x04`: the distance below `separation` a vertex's own step is computed against.
+    pub floor: f32,
+    /// `+0x08`: the least advance of the time.
+    pub min_step: f32,
+    /// `+0x10`: a quarter of it is the root search's distance tolerance.
+    pub tolerance: f32,
+}
+
+/// The `[ebp+0x10]` output of `0x9191E0`: the fraction at `+0x00` and the vertex at `+0x10`. The caller
+/// presets the fraction to the latest one it still wants.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToiHit {
+    pub fraction: f32,
+    pub point: Vec4,
+}
+
+/// The 0x130 bytes `FUN_00918E40` writes: the pair at one fraction of the step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToiPose {
+    /// `+0x00`.
+    pub world_from_a: Transform,
+    /// `+0x40`.
+    pub world_from_b: Transform,
+    /// `+0x80`: B-local to A-local.
+    pub a_t_b: Transform,
+    /// `+0xC0`: the plane's normal in A's frame, w = −radius_sum.
+    pub plane: Vec4,
+    /// `+0xD0`: the plane's point in A's frame.
+    pub point: Vec4,
+    /// `+0xE0`: the linear velocity in A's frame.
+    pub linear_velocity: Vec4,
+    /// `+0xF0`: A's angular velocity in A's frame.
+    pub angular_a: Vec4,
+    /// `+0x100`: B's angular velocity in A's frame.
+    pub angular_b: Vec4,
+    /// `+0x110`: A's centre of mass in A's frame.
+    pub center_a: Vec4,
+    /// `+0x120`: B's centre of mass in A's frame.
+    pub center_b: Vec4,
+}
+
+/// `0x918E40`'s `f64 [0xBEAB60]` = 2.0, and `0x919010`'s `f64 [0xBEB478]` = 0.25.
+const TOI_TWO: f64 = 2.0;
+const TOI_TOLERANCE_SHARE: f64 = 0.25;
+/// `f64 [0xBEA940]` = 0.5.
+const TOI_HALF: f64 = 0.5;
+/// The bounds `0x919010` holds an interpolation fraction to on its even rounds: `f64 [0xB57F98]` and
+/// `f64 [0xB59C18]` are the floats 0.1 and 0.9 widened, `f32 [0xB11FD8]` and `f32 [0xB596B4]` the floats.
+const TOI_FRACTION_LOW: f32 = 0.1;
+const TOI_FRACTION_HIGH: f32 = 0.9;
+/// The rounds of `0x919010`'s root search (`0x91918C`).
+const TOI_ROOT_ROUNDS: u32 = 10;
+
+/// Four lanes copied through `fld dword` / `fstp dword`.
+fn loaded(v: &Vec4) -> Vec4 {
+    v.map(|x| st(ld(x)))
+}
+
+/// `FUN_00918E40(record, fraction, out)` (x87): the pair at `fraction` of the step. Both transforms are
+/// `0x896E60`'s at (start_time, f32(delta_time · fraction)); aTb is `0x8933D0`'s; the normal is turned by it
+/// (`0x88EB30`) and the point and B's centre of mass carried by it (`0x88EA10`); the linear velocity is
+/// turned into A's frame by `0x41BC80` (SSE), the two angular velocities by the x87 loop at
+/// `0x918F60`..`0x918FDA`.
+pub fn toi_pose(pair: &ToiPair, fraction: f32) -> ToiPose {
+    let dt = st(fmul(ld(pair.delta_time), ld(fraction)));
+    let world_from_a = pair.motion_a.transform_after(pair.start_time, dt);
+    let world_from_b = pair.motion_b.transform_after(pair.start_time, dt);
+    let a_t_b = a_inverse_times_b(&world_from_a, &world_from_b);
+    let n = rotate(&a_t_b, &[pair.normal_b[0], pair.normal_b[1], pair.normal_b[2]]);
+    let point = transform_position(&a_t_b, &pair.point_b);
+    let columns: [Vec4; 3] = core::array::from_fn(|c| core::array::from_fn(|r| world_from_a[4 * c + r]));
+    let in_a = |v: &Vec4| -> Vec4 {
+        let [x, y, z] = [ld(v[0]), ld(v[1]), ld(v[2])];
+        let c = columns.map(|c| c.map(ld));
+        [
+            st(fadd(fadd(fmul(c[0][0], x), fmul(c[0][1], y)), fmul(c[0][2], z))),
+            st(fadd(fadd(fmul(c[1][1], y), fmul(c[1][0], x)), fmul(c[1][2], z))),
+            st(fadd(fmul(c[2][2], z), fadd(fmul(c[2][0], x), fmul(c[2][1], y)))),
+            0.0,
+        ]
+    };
+    let v = &pair.linear_velocity;
+    ToiPose {
+        world_from_a,
+        world_from_b,
+        a_t_b,
+        plane: [n[0], n[1], n[2], st(-ld(pair.radius_sum))],
+        point,
+        linear_velocity: dot_rows(&columns, &[v[0], v[1], v[2]]),
+        angular_a: in_a(&pair.angular_a),
+        angular_b: in_a(&pair.angular_b),
+        center_a: loaded(&pair.motion_a.com_local),
+        center_b: transform_position(&a_t_b, &pair.motion_b.com_local),
+    }
+}
+
+/// The distance of `v` (A's frame) from the pose's plane: d = f32(v − point) per lane, then
+/// f32((((n.y·d.y + d.x·n.x) + n.z·d.z) + n.w)) (`0x9190E0`..`0x919138`, `0x919289`..`0x9192F3`).
+fn toi_distance(pose: &ToiPose, v: &Vec4) -> f32 {
+    let d: [f64; 3] = core::array::from_fn(|k| ld(st(fsub(ld(v[k]), ld(pose.point[k])))));
+    let n = pose.plane.map(ld);
+    st(fadd(fadd(fadd(fmul(n[1], d[1]), fmul(d[0], n[0])), fmul(n[2], d[2])), n[3]))
+}
+
+/// `FUN_00919010(record, target, vertex, t0, t1, f0, f1, unused, out)` (x87; the answer, the output's
+/// fraction, in `st0`; [`ToiBracket`] holds the four floats): the fraction at which `vertex` crosses the
+/// target distance, between `t0`, where its distance is `f0`, and `t1`, where it is `f1`. At most ten rounds of false position
+/// ([`TOI_ROOT_ROUNDS`]), the interpolation held to [0.1, 0.9] on even rounds. It stops when f0 is not above
+/// the target, when f1 − f0 is above −tolerance/4, or when the new distance is within tolerance/4 of the
+/// target. The output takes the last fraction and the vertex when that fraction is below its own.
+pub fn toi_root(pair: &ToiPair, target: &ToiTarget, vertex: &Vec4, bracket: ToiBracket, hit: &mut ToiHit) -> f32 {
+    let tolerance = st(fmul(ld(target.tolerance), TOI_TOLERANCE_SHARE));
+    let ToiBracket { mut t0, mut t1, mut f0, mut f1 } = bracket;
+    let mut t = st(ld(t0));
+    for round in 0..TOI_ROOT_ROUNDS {
+        if ld(target.separation) >= ld(f0) {
+            break;
+        }
+        let rise = st(fsub(ld(f1), ld(f0)));
+        if -ld(tolerance) < ld(rise) {
+            break;
+        }
+        let mut fraction = st(fdiv(fsub(ld(target.separation), ld(f0)), ld(rise)));
+        if round & 1 == 0 {
+            // `fcomp; test ah, 0x41; jz` (`0x919080`): replaced on below, equal or unordered.
+            if ld(fraction).partial_cmp(&ld(TOI_FRACTION_LOW)) != Some(std::cmp::Ordering::Greater) {
+                fraction = TOI_FRACTION_LOW;
+            }
+            // `fcomp; test ah, 5; jnp` (`0x91909B`): replaced on above, equal or unordered.
+            if ld(fraction).partial_cmp(&ld(TOI_FRACTION_HIGH)) != Some(std::cmp::Ordering::Less) {
+                fraction = TOI_FRACTION_HIGH;
+            }
+        }
+        t = st(fadd(fmul(ld(t1), ld(fraction)), fmul(fsub(1.0, ld(fraction)), ld(t0))));
+        let distance = toi_distance(&toi_pose(pair, t), vertex);
+        let off = st(ld(st(fsub(ld(distance), ld(target.separation)))).abs());
+        if ld(tolerance) > ld(off) {
+            break;
+        }
+        if ld(target.separation) > ld(distance) {
+            (t1, f1) = (t, distance);
+        } else {
+            (t0, f0) = (t, distance);
+        }
+    }
+    if ld(hit.fraction) > ld(t) {
+        *hit = ToiHit { fraction: t, point: loaded(vertex) };
+    }
+    st(ld(hit.fraction))
+}
+
+/// `FUN_009191E0(record, target, out)`, the time-of-impact search over A's vertices (x87; the body after the
+/// SecuROM jump is plain from `0x9191EC`). Each vertex carries in w its distance at the previous time.
+///
+/// A pass takes the pair at the current time t ([`toi_pose`], from start_fraction) and, with Δ = f32(end − t)
+/// (end is 1 until a crossing lowers it), for each vertex: its distance g. It is left alone when g is above
+/// target + f32(max_speed · Δ). Else its approach speed s is the normal's dot with (ωA × (v − cA) − linear) −
+/// ωB × (v − cB), and it is left alone when f32((0.5·Δ)·Δ·acceleration) is below f32((g − target) + s·Δ).
+/// A vertex already below the target sets end: to t itself at the first time, else to what [`toi_root`] finds
+/// between the previous time and t. A vertex not below it moves to the front of the list and takes g in w.
+/// With m = f32(2·(g − floor)·inv_acceleration) at most Δ², the advance it allows is
+/// f32(√f32(2·(target − floor)·inv_acceleration)) + lim, at least min_step, where lim =
+/// f32(2·s·inv_acceleration + √m) for s ≥ 0 and the larger of √m and −s·inv_acceleration for s < 0; it
+/// applies when Δ ≥ lim. The next time is the least of end and every t + advance, and the next pass looks
+/// only at the vertices moved to the front.
+///
+/// It ends when end is below t, when the next time is t and end is not above t, or when no vertex was moved.
+pub fn toi_search(pair: &ToiPair, target: &ToiTarget, vertices: &mut [Vec4], hit: &mut ToiHit) {
+    let mut count = vertices.len();
+    if count == 0 {
+        return;
+    }
+    let mut end = 1.0f32;
+    let mut t = st(ld(pair.start_fraction));
+    let mut previous = t;
+    loop {
+        let pose = toi_pose(pair, t);
+        let delta = st(fsub(ld(end), ld(t)));
+        let reach = st(fmul(ld(pair.max_speed), ld(delta)));
+        let mut next = end;
+        let mut front = 0;
+        for i in 0..count {
+            let v = vertices[i];
+            let g = toi_distance(&pose, &v);
+            if fadd(ld(target.separation), ld(reach)) < ld(g) {
+                continue;
+            }
+            let from_a: [f64; 3] = core::array::from_fn(|k| ld(st(fsub(ld(v[k]), ld(pose.center_a[k])))));
+            let from_b: [f64; 3] = core::array::from_fn(|k| ld(st(fsub(ld(v[k]), ld(pose.center_b[k])))));
+            // ω × r, each lane stored.
+            let cross = |w: &Vec4, r: &[f64; 3]| -> [f32; 3] {
+                let w = [ld(w[0]), ld(w[1]), ld(w[2])];
+                [st(fsub(fmul(w[1], r[2]), fmul(w[2], r[1]))), st(fsub(fmul(w[2], r[0]), fmul(r[2], w[0]))), st(fsub(fmul(r[1], w[0]), fmul(r[0], w[1])))]
+            };
+            let (qa, qb) = (cross(&pose.angular_a, &from_a), cross(&pose.angular_b, &from_b));
+            let u: [f64; 3] = core::array::from_fn(|k| {
+                let less_linear = st(fsub(ld(qa[k]), ld(pose.linear_velocity[k])));
+                ld(st(fsub(ld(less_linear), ld(qb[k]))))
+            });
+            let n = pose.plane.map(ld);
+            let s = st(fadd(fadd(fmul(u[1], n[1]), fmul(u[0], n[0])), fmul(u[2], n[2])));
+            let over = st(fsub(ld(g), ld(target.separation)));
+            let predicted = st(fadd(ld(over), fmul(ld(s), ld(delta))));
+            let margin = st(fmul(fmul(fmul(ld(delta), TOI_HALF), ld(delta)), ld(pair.acceleration)));
+            if ld(margin) < ld(predicted) {
+                continue;
+            }
+            if ld(target.separation) > ld(g) {
+                if ld(pair.start_fraction) == ld(t) {
+                    *hit = ToiHit { fraction: t, point: loaded(&v) };
+                    end = t;
+                } else {
+                    let bracket = ToiBracket { t0: previous, t1: t, f0: v[3], f1: g };
+                    end = toi_root(pair, target, &v, bracket, hit);
+                }
+                continue;
+            }
+            // To the front, both entries through the x87 stack; the moved one takes g in w.
+            vertices[i] = loaded(&vertices[front]);
+            vertices[front] = loaded(&v);
+            vertices[front][3] = g;
+            front += 1;
+
+            let above_floor = st(fsub(ld(g), ld(target.floor)));
+            let m = st(fmul(fmul(ld(above_floor), TOI_TWO), ld(pair.inv_acceleration)));
+            if ld(m) > fmul(ld(delta), ld(delta)) {
+                continue;
+            }
+            let depth = st(fsub(ld(target.separation), ld(target.floor)));
+            let b = st(fmul(fmul(TOI_TWO, ld(depth)), ld(pair.inv_acceleration)));
+            let root_m = st(fsqrt(m));
+            // `fcom 0; test ah, 1; jne` (`0x91964F`): the second form on s below zero or unordered.
+            let lim = if ld(s) >= 0.0 {
+                let turned = fmul(ld(s), ld(pair.inv_acceleration));
+                st(fadd(fadd(turned, turned), ld(root_m)))
+            } else {
+                let against = st(fmul(-ld(s), ld(pair.inv_acceleration)));
+                if ld(root_m) < ld(against) {
+                    against
+                } else {
+                    root_m
+                }
+            };
+            if ld(delta) < ld(lim) {
+                continue;
+            }
+            let advance = st(fadd(ld(st(fsqrt(b))), ld(lim)));
+            let advance = if ld(target.min_step) < ld(advance) { advance } else { st(ld(target.min_step)) };
+            let time = st(fadd(ld(advance), ld(t)));
+            // `fcom; test ah, 0x41; je` (`0x9196FC`): taken on below, equal or unordered.
+            if ld(time).partial_cmp(&ld(next)) != Some(std::cmp::Ordering::Greater) {
+                next = time;
+            }
+        }
+        if ld(end) < ld(t) || (ld(next) == ld(t) && ld(end) <= ld(t)) || front == 0 {
+            return;
+        }
+        previous = t;
+        t = next;
+        count = front;
     }
 }
 
