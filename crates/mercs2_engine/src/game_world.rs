@@ -10818,10 +10818,12 @@ impl StreamingWorld {
             .iter()
         {
             let ma = self.anim_store.get(&mref.model).ok_or_else(|| format!("model 0x{:08X}: a car's model is not in the animation store", mref.model))?;
-            let mut posed = crate::pose::pose_wheels_and_turrets(&ma.rig, &crate::pose::bind_qs(&ma.rig), &wheels.0, turrets.map_or(&[], |t| t.0.as_slice()));
+            // The clips (priority 8) first, the wheels (10) over them.
+            let mut local = crate::pose::bind_qs(&ma.rig);
             if let Some(c) = clips {
-                posed = self.object_anims.overlay(c, &ma.rig, posed);
+                local = self.object_anims.overlay(c, mref.model, &ma.rig, local);
             }
+            let posed = crate::pose::pose_wheels_and_turrets(&ma.rig, &local, &wheels.0, turrets.map_or(&[], |t| t.0.as_slice()));
             palette.mats = posed.palette;
             let key = self.guids.borrow().key_of(entity);
             if let Some(key) = key {
@@ -10841,14 +10843,14 @@ impl StreamingWorld {
             let template = mercs2_formats::orchestrator::TemplateStates::new();
             // The pose is sampled before this tick's step: the captured node matrices are the clip's at
             // the control's local time minus one 60 Hz tick (tests/prop_pose_retail.rs, G4 and G4b).
-            let posed = match (wheels, turrets) {
-                (Some(w), t) => rt.layers(ma).map(|l| crate::pose::pose_wheels_and_turrets(&ma.rig, &crate::pose::layered_locals(&ma.rig, &l), &w.0, t.map_or(&[], |t| t.0.as_slice()))),
-                (None, _) => rt.pose(ma),
-            };
-            let advanced = posed.and_then(|mut posed| {
-                if let Some(c) = clips {
-                    posed = self.object_anims.overlay(c, &ma.rig, posed);
+            let posed = rt.layers(ma).map(|l| {
+                let local = self.object_anims.layered(clips, mref.model, &ma.rig, &l);
+                match wheels {
+                    Some(w) => crate::pose::pose_wheels_and_turrets(&ma.rig, &local, &w.0, turrets.map_or(&[], |t| t.0.as_slice())),
+                    None => crate::pose::compose(&ma.rig, &local),
                 }
+            });
+            let advanced = posed.and_then(|posed| {
                 palette.mats = posed.palette;
                 nodes.mats = posed.nodes;
                 self.write_pose_records(entity, mref.model, &ma.rig, &posed.model);
