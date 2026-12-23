@@ -2764,6 +2764,86 @@ impl HavokWorld {
 }
 
 #[cfg(test)]
+mod fn_vectors_settype_a {
+    //! The functions of setMotionType in a world against the exe's runs. The structures are the harness's: each row
+    //! builds the port's world from the row's memory and compares what the port does with what the exe wrote and which
+    //! callees it called.
+
+    use super::*;
+    use crate::hkp::entity::fn_vectors_world_ops::motion_at;
+    use crate::hkp::entity::{Material, RigidBody, RESPONSE_SIMPLE_CONTACT};
+    use crate::hkp::motion::Motion;
+    use crate::hkp::shape::{CapsuleShape, ChildShape, Convex, ListChild, ListShape};
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn half(b: &[u8], off: usize) -> u16 {
+        u16::from_le_bytes([b[off], b[off + 1]])
+    }
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}: {}", c.index, c.detail);
+        }
+        v
+    }
+
+    fn a_body(motion: Motion) -> RigidBody {
+        RigidBody::new(motion, Material { response_type: RESPONSE_SIMPLE_CONTACT, friction: 1.0, restitution: 0.0 }, 2, 0xFFFF)
+    }
+
+    fn a_list() -> RootShape {
+        let child = Convex::Capsule(CapsuleShape { radius: 0.4, vertex_a: [0.0, 1.4, 0.0, 0.4], vertex_b: [0.0, 0.4, 0.0, 0.4] });
+        RootShape::List(ListShape::new(vec![ListChild { shape: ChildShape::Convex(child), collision_filter_info: 0 }]))
+    }
+
+    /// `0x6B2140` with a world, through [`HavokWorld::swap_motion_of`]: the motion, the quality type and the saved
+    /// motion as the exe left them, and the child boxes of a collection re-made exactly when the exe called
+    /// `0x8DD7D0`. Inputs: [0] the entity, [1] the type, [5] the saved block, [6] the world, [7] the simulation.
+    #[test]
+    fn fn_006b2140_swaps_the_motion_of_a_body_in_a_world() {
+        let v = load(include_str!("../../tests/fn_vectors/006b2140_world.vec"), "0x006b2140");
+        let (mut collapsed, mut remade, mut restored) = (0, 0, 0);
+        for c in &v.cases {
+            let (e_in, e_out, world, sim) = (&c.inputs[0], &c.outputs[0], &c.inputs[6], &c.inputs[7]);
+            let (t, old_dyn) = (c.input_u32(1) as u8, c.input_u32(3) != 0);
+            let mut w = HavokWorld::default();
+            let sane = Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2);
+            let e = w.create_entity(a_body(sane.clone()), a_list(), 0, half(e_in, 0x2A));
+            w.narrowphase.update_aabb(e, &sane);
+            w.entities.bodies[e].motion = motion_at(e_in, 0xD0);
+            if !old_dyn {
+                w.entities.bodies[e].saved_motion = Some(Box::new(motion_at(&c.inputs[5], 0)));
+                w.entities.bodies[e].saved_quality = half(e_in, 0x1EC);
+            }
+            w.world.solver_info.deactivation_select_flags = [world[0x2C5], world[0x2C6]];
+            w.world.solver_info.deactivation_integrate_counter = world[0x2C7];
+            w.world.current_psi_time = f32::from_bits(word(sim, 0x14));
+            w.swap_motion_of(e, t, true);
+            assert_eq!(w.entities.bodies[e].motion, motion_at(e_out, 0xD0), "case {}: the motion", c.index);
+            assert_eq!(w.narrowphase.body(e).quality_type, half(e_out, 0x2A), "case {}: the quality type", c.index);
+            let calls = v.calls(c.index as usize, 2).expect("calls decode");
+            let record = w.narrowphase.body(e).entity_aabb.expect("a record");
+            assert_eq!(record.needs_update(), calls.len() == 1, "case {}: 0x8DD7D0", c.index);
+            assert!(calls.len() <= 1 && calls.iter().all(|x| x.stub == "boxes"), "case {}", c.index);
+            collapsed += usize::from(t == 7 && word(e_in, 0x13C) != 0);
+            remade += calls.len();
+            restored += usize::from(!old_dyn && t == 4);
+        }
+        assert!(collapsed > 30 && remade > 30 && restored >= 1, "{collapsed} collapsed, {remade} re-made, {restored} restored");
+    }
+}
+
+#[cfg(test)]
 mod settype_a_scenes {
     //! setMotionType `0x8D50D0` / `0x6B15E0` on a world: a body changes its type while it has a contact, a joint and
     //! actions, the world steps, and it changes back. No capture holds such a change, so these are not exe gates:
