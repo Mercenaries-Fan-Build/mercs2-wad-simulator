@@ -1,0 +1,20 @@
+# 0x736E60 (ecx = the composite, slot +0x14): with a node at +0x28, its vt[+0x14]() (a recording stub), then
+# +0x1C &= 0xF7. Without one nothing is written. The node inside is a global at a fixed address.
+function: 0x00736e60
+name: fn_00736e60_composite_reset_evaluated
+convention: thiscall
+fpu_cw: 0x027F
+stubs:
+  - {name: reset, convention: thiscall, args: [{name: self, reg: ecx}], returns: 0}
+args:
+  - {name: node, kind: this, size: 0x2C, fields: [
+      {name: f, offset: 0x1C, kind: u8, default: 0xFF, min: 0, max: 255},
+      {name: child, offset: 0x28, kind: int, default: 27197696, min: 27197696, max: 27197696, edges: none}]}
+  - {name: child, kind: global, address: 0x019F0100, size: 4, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: vt, kind: heap, size: 0x18, fields: [{name: r, offset: 0x14, kind: stub, to: reset}]}
+capture: ["out:node", calls]
+cases:
+  - {}
+  - {node: {f: 0}}
+  - {node: {child: 0}}
+generate: {seed: 73660, count: 20}
