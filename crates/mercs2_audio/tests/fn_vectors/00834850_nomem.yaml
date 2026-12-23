@@ -1,0 +1,19 @@
+# 0x00834850 when the block allocator answers null (0x8348AD): +0x128 and +0x12C are still written and AL is 0.
+# See 00834850.yaml for the rest of the function.
+function: 0x00834850
+name: stream region node pool create, no block
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+poke:
+  - {address: 0x00CF1320, bytes: "0000200d"}
+stubs:
+  - {name: alloc_block, convention: cdecl, args: [{name: size}, {name: line}, {name: file}], returns: 0}
+args:
+  - {name: alloc, kind: inout, reg: esi, size: 0x150, fields: [
+      {name: nodes, offset: 0x106, kind: u16, default: 25},
+      {name: pooling, offset: 0x128, kind: u8},
+      {name: block, offset: 0x12C, kind: int, min: 0, max: 0, edges: bounded},
+      {name: alive, offset: 0x130, kind: u16}]}
+capture: [eax, "out:alloc", calls]
+generate: {seed: 83486, count: 6}
