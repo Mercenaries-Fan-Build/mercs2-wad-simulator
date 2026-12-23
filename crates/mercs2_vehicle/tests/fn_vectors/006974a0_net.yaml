@@ -1,0 +1,139 @@
+name: "0x6974A0 (take the seat's next weapon) in a network session: a player's weapon is passed over"
+function: 0x006974a0
+# 006974a0.yaml with [0xDFBD75] = 1. Each row's weapon owner: 0x649C00 (eax weapon) answers no record for rows 0 and 2,
+# so the owner is RuntimeOwnerGuid's word (0x5857E0 on 0x17BF158, the inventory buffer's +0); it answers a record with
+# +0x18 for rows 1 and 3. [0x17BEC10] bit 3 clear picks 0x649C00. The Players relation 0xDF9BE0 (header at 0xDF9BD4,
+# multiplier 0, keys by slot) gives a player key, 0x6CDBF0 (eax key) the player, whose +0x20 is compared with the owner.
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+poke:
+  - {address: 0x0245d7c0, bytes: "887ddf00"}
+  - {address: 0x00dfbd75, bytes: "01"}
+  - {address: 0x017bec10, bytes: "00000000"}
+  - {address: 0x00edbac0, bytes: "00127c01"}
+stubs:
+  - name: lookup
+    at: 0x00649440
+    convention: stdcall
+    args: [{name: rel, reg: eax}, {name: key, reg: ecx}, {name: sub}]
+    returns: 0x017C0000
+  - name: sink
+    at: 0x0053c7f0
+    convention: thiscall
+    args: [{name: record, bytes: 24}]
+    returns: 0
+  - name: door
+    at: 0x004e57d0
+    convention: cdecl
+    args: [{name: record, reg: esi, bytes: 13}]
+    returns: 0
+  - name: inventory
+    at: 0x005857e0
+    convention: cdecl
+    args: [{name: key, reg: eax}, {name: table, reg: ecx}]
+    returns: 0x017C0100
+  - name: release
+    at: 0x0051dfa0
+    convention: cdecl
+    args: [{name: weapon}, {name: speed}, {name: third}]
+    returns: 0
+  - name: owner
+    at: 0x0051fee0
+    convention: cdecl
+    args: [{name: weapon}, {name: who}]
+    returns: 0
+  - name: link
+    at: 0x00538e40
+    convention: stdcall
+    args: [{name: rel, reg: eax}, {name: name, reg: edi}, {name: parent}]
+    returns: 0x2222
+  - name: weapon_record
+    at: 0x00649c00
+    convention: cdecl
+    args: [{name: weapon, reg: eax}]
+    returns: [0, 0x017C0220, 0, 0x017C0220]
+  - name: player
+    at: 0x006cdbf0
+    convention: cdecl
+    args: [{name: key, reg: eax}]
+    returns: 0x017C0300
+args:
+  - {name: this, kind: inout, size: 0x30, fields: [
+      {name: owner, offset: 4, kind: int, default: 7},
+      {name: entity, offset: 0x14, kind: int, default: 8},
+      {name: key, offset: 0x18, kind: int, default: 0},
+      {name: name, offset: 0x1C, kind: int, default: 0},
+      {name: weapon, offset: 0x20, kind: int, default: 0},
+      {name: door, offset: 0x24, kind: int, default: 0}]}
+  - {name: rider, kind: int, default: 12}
+  - {name: cur, kind: global, address: 0x017C0000, size: 12, fields: [
+      {name: key, offset: 4, kind: int, default: 0x55}, {name: pri, offset: 8, kind: int, default: 0}]}
+  - {name: inv, kind: global, address: 0x017C0100, size: 0x28, fields: [
+      {name: guid, offset: 0, kind: int, default: 0xA1}, {name: weapon, offset: 8, kind: int, default: 0},
+      {name: inuse, offset: 0x20, kind: int, default: 0}]}
+  - {name: record, kind: global, address: 0x017C0220, size: 0x20, fields: [{name: owner, offset: 0x18, kind: int, default: 0xB2}]}
+  - {name: player, kind: global, address: 0x017C0300, size: 0x28, fields: [{name: character, offset: 0x20, kind: int, default: 0xA1}]}
+  - {name: relation, kind: global, address: 0x00DF9BD4, size: 0x24, fields: [
+      {name: values, offset: 0, kind: int, default: 0x017C0400},
+      {name: count, offset: 0xC, kind: int, default: 2},
+      {name: buckets, offset: 0x14, kind: int, default: 4},
+      {name: mult, offset: 0x18, kind: int, default: 0},
+      {name: keys, offset: 0x1C, kind: int, default: 0x017C0420},
+      {name: slots, offset: 0x20, kind: int, default: 0x017C0440}]}
+  - {name: values, kind: global, address: 0x017C0400, size: 16, fields: [
+      {name: v0, offset: 0, kind: int, default: 0x61}, {name: v1, offset: 4, kind: int, default: 0x62}]}
+  - {name: rkeys, kind: global, address: 0x017C0420, size: 16, fields: [
+      {name: k0, offset: 0, kind: int, default: 0xA1}, {name: k1, offset: 4, kind: int, default: 0xB2}]}
+  - {name: rslots, kind: global, address: 0x017C0440, size: 16, fields: [
+      {name: s0, offset: 0, kind: int, default: 0}, {name: s1, offset: 4, kind: int, default: 1},
+      {name: s2, offset: 8, kind: int, default: 0xFFFFFFFF}, {name: s3, offset: 12, kind: int, default: 0xFFFFFFFF}]}
+  - {name: head, kind: global, address: 0x00DF7D88, size: 0x80, fields: [
+      {name: bound, offset: 0x18, kind: int, default: 16},
+      {name: page, offset: 0x20, kind: int, default: 16},
+      {name: stride, offset: 0x24, kind: int, default: 0x0004000C},
+      {name: cap, offset: 0x2C, kind: int, default: 8},
+      {name: count, offset: 0x34, kind: int, default: 4},
+      {name: buckets, offset: 0x3C, kind: int, default: 8},
+      {name: mult, offset: 0x40, kind: int, default: 0},
+      {name: keys, offset: 0x44, kind: int, default: 0x017C1000},
+      {name: slots, offset: 0x48, kind: int, default: 0x017C1040},
+      {name: names, offset: 0x6C, kind: int, default: 0x017C1080},
+      {name: pages, offset: 0x70, kind: int, default: 0x017C10A0}]}
+  - {name: keys, kind: global, address: 0x017C1000, size: 32, fields: [
+      {name: k0, offset: 0, kind: int, default: 7}, {name: k1, offset: 4, kind: int, default: 7},
+      {name: k2, offset: 8, kind: int, default: 7}, {name: k3, offset: 12, kind: int, default: 7}]}
+  - {name: slots, kind: global, address: 0x017C1040, size: 32, fields: [
+      {name: s0, offset: 0, kind: int, default: 0}, {name: s1, offset: 4, kind: int, default: 1},
+      {name: s2, offset: 8, kind: int, default: 2}, {name: s3, offset: 12, kind: int, default: 3},
+      {name: s4, offset: 16, kind: int, default: 0xFFFFFFFF}, {name: s5, offset: 20, kind: int, default: 0xFFFFFFFF},
+      {name: s6, offset: 24, kind: int, default: 0xFFFFFFFF}, {name: s7, offset: 28, kind: int, default: 0xFFFFFFFF}]}
+  - {name: names, kind: global, address: 0x017C1080, size: 16, fields: [
+      {name: n0, offset: 0, kind: int, default: 0x100}, {name: n1, offset: 4, kind: int, default: 0x101},
+      {name: n2, offset: 8, kind: int, default: 0x102}, {name: n3, offset: 12, kind: int, default: 0x103}]}
+  - {name: pages, kind: global, address: 0x017C10A0, size: 4, fields: [{name: p0, offset: 0, kind: int, default: 0x017C1100}]}
+  - {name: rows, kind: global, address: 0x017C1100, size: 48, fields: [
+      {name: p0, offset: 8, kind: int, default: 1}, {name: p1, offset: 20, kind: int, default: 2},
+      {name: p2, offset: 32, kind: int, default: 3}, {name: p3, offset: 44, kind: int, default: 4}]}
+  - {name: node, kind: global, address: 0x017C1200, size: 0x20, fields: [
+      {name: cap, offset: 4, kind: int, default: 8}, {name: gens, offset: 0xC, kind: int, default: 0x017C1240},
+      {name: values, offset: 0x10, kind: int, default: 0x017C1280}]}
+  - {name: seen_gen, kind: global, address: 0x017C1240, size: 64}
+  - {name: seen_values, kind: global, address: 0x017C1280, size: 64}
+capture: [calls, "out:this", "out:inv"]
+cases:
+  # player of 0xA1: rows 0 and 2 are passed over
+  - {}
+  # player of 0xB2: rows 1 and 3 are passed over
+  - {player: {character: 0xB2}}
+  # nobody's character: none passed over
+  - {player: {character: 0x99}}
+  # an empty relation: none passed over
+  - {relation: {count: 0}}
+  # the owner is not in the relation: none passed over
+  - {rkeys: {k0: 0x11, k1: 0x12}}
+  # every row passed over: nothing changes
+  - {inv: {guid: 0xB2}, player: {character: 0xB2}, this: {name: 0x100, weapon: 0x2222}, cur: {pri: 1}}
+  - {record: {owner: 0}, player: {character: 0xB2}}
