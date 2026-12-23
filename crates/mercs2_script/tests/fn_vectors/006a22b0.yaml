@@ -1,0 +1,57 @@
+# FUN_006A22B0 (pc-v10, 0x6A22B0: `jmp [0x2458D74]`, which reaches the body 0x2475740): the maker and releaser of the
+# player's cinematic mode, the work of `Player.SetCinematicMode` (0x5DBEE0, which calls it with the player in eax). The port
+# keeps it in `PlayerObject::set_cinematic_mode` (`mercs2_player/src/object.rs`): `cinematic_depth` 1 while the mode exists.
+#
+# Convention: stdcall, eax = the player, four stack arguments `RET 0x10`: on (a byte at [esp+4]), then three the mode keeps.
+#
+# PROVEN from the memory dump (mercs2_probe dump-disasm .. 0x6A22B0):
+#   on byte == 0 (0x2475740/0x2475748): [player+0x1B4] zero -> return; else 0x6A05B0(player, mode), 0x6A1BE0, [+0x1B4] := 0.
+#   on != 0 and [player+0x1B4] != 0 (0x247574E): the same release path.
+#   on != 0 and none: 0x84AC20 makes 0x1C bytes (vtable 0xBCE6D8), stored at +0x1B4, 0x6A0570, 0x6A1BE0.
+# Branches and cases: off without (1), off with (2), on without (3, 5), on with (4), a byte whose low 8 bits are 0 (6).
+function: 0x006a22b0
+name: fn_006a22b0
+convention: stdcall
+pops: 16
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0", pops: 0}
+stubs:
+  - name: enter
+    convention: cdecl
+    args: [{name: player, reg: esi}]
+    returns: 0
+    at: 0x006a0570
+  - name: release
+    convention: thiscall
+    args: [{name: player}, {name: mode}]
+    returns: 0
+    at: 0x006a05b0
+  - name: notify
+    convention: cdecl
+    args: [{name: player, reg: eax}]
+    returns: 0
+    at: 0x006a1be0
+args:
+  - name: player
+    kind: inout
+    reg: eax
+    size: 0x200
+    fields:
+      - {name: mode, offset: 0x1b4, kind: int, default: 0, edges: none}
+  - {name: on, kind: int, edges: none}
+  - {name: flag, kind: int, default: 0, edges: none}
+  - {name: a, kind: int, default: 0, edges: none}
+  - {name: b, kind: int, default: 0, edges: none}
+capture: ["out:player", "calls"]
+cases:
+  - {on: 0}
+  - {on: 0, player: {mode: 0x0D100000}}
+  - {on: 1}
+  - {on: 1, player: {mode: 0x0D100000}}
+  - {on: 255}
+  - {on: 256, player: {mode: 0x0D100000}}
