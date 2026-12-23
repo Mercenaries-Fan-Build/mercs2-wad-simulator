@@ -1,0 +1,30 @@
+name: the bank manager's load request with all 65 slots held (FUN_006026C0, BankManager::request)
+function: 0x006026c0
+convention: stdcall
+pops: 16
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+# Reads as 006026c0.yaml. The buffer is filled with 0x01 bytes: every slot is held (state 0x01010101) by a bank of hash and
+#   type 0x01010101, and every callback entry is occupied but entry 0 where a case frees it. No slot is freed for the
+#   request (0x60270E `jge 0x6027A7`).
+stubs:
+  - {name: stream_load, at: 0x00873F20, convention: stdcall, args: [{name: msg}, {name: kind}], returns: 0}
+args:
+  - name: mgr
+    kind: inout
+    size: 0x10E0
+    fill: 0x01
+    fields:
+      - {name: c0h, offset: 0x8B8, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: queued, offset: 0x10B8, kind: u8, min: 1, max: 1, default: 1, edges: none}
+  - {name: cb_a, kind: int, min: 1, max: 50, default: 11, edges: none}
+  - {name: cb_b, kind: int, min: 0, max: 0, default: 0, edges: none}
+  - {name: owner, kind: int, min: 0, max: 4, default: 4, edges: none}
+  - {name: hash, kind: int, reg: edi, min: 101, max: 103, default: 101, edges: none}
+  - {name: type_hash, kind: int, reg: esi, min: -1618228720, max: -1618228720, default: "0x9F8BCA10", edges: none}
+  - {name: g_stream, kind: global, address: 0x01176630, size: 4}
+capture: ["out:mgr", calls]
+cases:
+  - {mgr: {}, cb_a: 11, hash: 101}
+  - {mgr: {}, cb_a: 12, owner: 0, hash: 102, type_hash: "0xF753F6D0"}
