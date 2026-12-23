@@ -104,7 +104,7 @@ fn fn_004aa640_terrain_patch_fade_part() {
 /// `0x004A9DA0` with its tail `0x004AA009`, the `PRMG` loader, from the draw sort to the bounds (`terrainmesh::sort_draws`
 /// and `terrainmesh::draw_bounds`). The spec skips the chunk walk (the chunk reading, the `PRMT` shader lookup and the
 /// vertex-buffer creation are not part of the port) and pokes the vertex-data local to a buffer; the draw sort ran through
-/// the dump's own `msvcr80` `qsort` with 12 draws, so the quicksort branch and not the insertion sort ran. All 148 cases
+/// the dump's own `msvcr80` `qsort` with 12 draws, so the quicksort branch and not the insertion sort ran. All 149 cases
 /// returned. Compared, bit for bit: the 12 draw records after the sort (all 20 bytes each), all 12 spheres, and the 12
 /// boxes of the draws whose primitive count is not zero (the exe leaves the others' box slots unwritten). The vertex
 /// stride 0x1C case compares that no sort happened. The draw keys of the seeded cases are all different, so nothing here
