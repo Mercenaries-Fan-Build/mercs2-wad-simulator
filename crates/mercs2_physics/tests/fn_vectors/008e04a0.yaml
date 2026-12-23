@@ -1,0 +1,11 @@
+name: getRuntimeInfo of hkpPrismaticConstraintData, 0x8E04A0 (JointData::runtime_bytes, Prismatic arm)
+function: 0x008e04a0
+convention: stdcall
+fpu_cw: 0x027F
+# Reads: [esp+4] = the object (never read), [esp+8] = the out pointer. Writes [out+0] = 0x48 (runtime size), [out+4] = 8
+# (solver results). No branch. `RET 0x8`.
+args:
+  - {name: self, kind: int, min: 0, max: 0, default: 0}
+  - {name: out, kind: out, size: 8}
+capture: ["out:out"]
+generate: {seed: 1, count: 4, edges: true}
