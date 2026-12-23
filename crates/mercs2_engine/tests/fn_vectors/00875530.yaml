@@ -1,0 +1,62 @@
+name: "0x875530 (reader slot 6: whether the key's record names the block at the priority)"
+function: 0x00875530
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+# Entry: ECX = the reader; stack key pointer, block, priority; ret 0xC. CALL [[reader]+4](key) (slot 1, stubbed to answer 1); then
+# EAX = [reader + [fs:[0x2c]][0] + 8 (the thread's index, 0 here) * 4 + 0x57c] (the cached row index) and the record is
+# [reader+0x450] + index * 16. Position 3 is the word at +0xA; counted down to the first 0xFFFF, the priority clamps up past it;
+# the answer is (word at +4+position*2 == block) in al.
+# Left out: a record whose +0xA is 0xFFFF (slot 1 answers -2 for it, so 0x874C70 never calls slot 6 on one: it would compare the
+# type byte's word at +0xC), and a priority above 3.
+imports: auto
+thread: {tls_array: {0: tlsblk}}
+stubs:
+  - {name: lookup, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 1}
+args:
+  - {name: reader, kind: in, size: 0x5B4, reg: ecx, fields: [
+      {name: vt, offset: 0x00, kind: ptr, to: vtbl},
+      {name: rows, offset: 0x450, kind: ptr, to: recs},
+      {name: cached, offset: 0x57C, kind: int, min: 0, max: 1, edges: bounded}]}
+  - {name: key, kind: in, size: 8, fields: [{name: k0, offset: 0, kind: int}, {name: k1, offset: 4, kind: int}]}
+  - {name: block, kind: int}
+  - {name: priority, kind: int, min: 0, max: 3, edges: bounded}
+  - {name: vtbl, kind: heap, size: 0x48, fields: [{name: s1, offset: 0x04, kind: stub, to: lookup}]}
+  - {name: recs, kind: heap, size: 0x20, fields: [
+      {name: h0, offset: 0x00, kind: int},
+      {name: s0, offset: 0x04, kind: int},
+      {name: p0, offset: 0x08, kind: int},
+      {name: t0, offset: 0x0C, kind: int},
+      {name: h1, offset: 0x10, kind: int},
+      {name: s1, offset: 0x14, kind: int},
+      {name: p1, offset: 0x18, kind: int},
+      {name: t1, offset: 0x1C, kind: int}]}
+  - {name: tlsblk, kind: heap, size: 0x10, fields: [{name: tid, offset: 0x08, kind: int, default: 0, min: 0, max: 0, edges: none}]}
+capture: [eax]
+cases:
+  # One rung: _P000 only.
+  - {reader: {cached: 0}, recs: {p0: "0x0005FFFF", s0: "0xFFFFFFFF"}, block: 5, priority: 0}
+  - {reader: {cached: 0}, recs: {p0: "0x0005FFFF", s0: "0xFFFFFFFF"}, block: 5, priority: 3}
+  - {reader: {cached: 0}, recs: {p0: "0x0005FFFF", s0: "0xFFFFFFFF"}, block: 6, priority: 3}
+  - {reader: {cached: 0}, recs: {p0: "0x0005FFFF", s0: "0xFFFFFFFF"}, block: "0x0000FFFF", priority: 1}
+  # Two rungs.
+  - {reader: {cached: 0}, recs: {p0: "0x00050006", s0: "0xFFFFFFFF"}, block: 5, priority: 3}
+  - {reader: {cached: 0}, recs: {p0: "0x00050006", s0: "0xFFFFFFFF"}, block: 6, priority: 3}
+  - {reader: {cached: 0}, recs: {p0: "0x00050006", s0: "0xFFFFFFFF"}, block: 6, priority: 2}
+  - {reader: {cached: 0}, recs: {p0: "0x00050006", s0: "0xFFFFFFFF"}, block: 6, priority: 0}
+  # Three and four rungs.
+  - {reader: {cached: 0}, recs: {p0: "0x00050006", s0: "0x0007FFFF"}, block: 7, priority: 1}
+  - {reader: {cached: 0}, recs: {p0: "0x00050006", s0: "0x0007FFFF"}, block: 7, priority: 0}
+  - {reader: {cached: 0}, recs: {p0: "0x00050006", s0: "0x00070008"}, block: 8, priority: 0}
+  - {reader: {cached: 0}, recs: {p0: "0x00050006", s0: "0x00070008"}, block: 7, priority: 1}
+  - {reader: {cached: 0}, recs: {p0: "0x00050006", s0: "0x00070008"}, block: 6, priority: 2}
+  - {reader: {cached: 0}, recs: {p0: "0x00050006", s0: "0x00070008"}, block: 5, priority: 3}
+  - {reader: {cached: 0}, recs: {p0: "0x00050006", s0: "0x00070008"}, block: 5, priority: 2}
+  # A gap ends the chain.
+  - {reader: {cached: 0}, recs: {p0: "0x0005FFFF", s0: "0x00070008"}, block: 5, priority: 0}
+  - {reader: {cached: 0}, recs: {p0: "0x0005FFFF", s0: "0x00070008"}, block: 7, priority: 1}
+  - {reader: {cached: 0}, recs: {p0: "0x00050006", s0: "0xFFFF0008"}, block: 8, priority: 0}
+  - {reader: {cached: 0}, recs: {p0: "0x00050006", s0: "0xFFFF0008"}, block: 6, priority: 0}
+  # The second record, by the cached index.
+  - {reader: {cached: 1}, recs: {p0: "0x00050006", p1: "0x0009FFFF", s1: "0xFFFFFFFF"}, block: 9, priority: 3}
+  - {reader: {cached: 1}, recs: {p0: "0x00050006", p1: "0x0009000A", s1: "0x000B000C"}, block: 12, priority: 0}
