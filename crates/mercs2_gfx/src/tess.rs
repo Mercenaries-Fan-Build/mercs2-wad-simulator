@@ -6,7 +6,8 @@
 //!
 //! A stroke covers what GFx's stroker covers (`GStroker`, `0x815C60`): every run is flattened, equal neighbouring points
 //! are merged, each segment is laid out between its joins' inside and outside points, and the union of those triangles
-//! and of the joins' and caps' fans is cut into triangles that do not overlap.
+//! and of the joins' and caps' fans are drawn as they overlap; where painting twice would show, their union is cut into
+//! triangles that do not overlap instead.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -477,7 +478,8 @@ fn corners(pen: &Pen, points: &[[f32; 2]], lengths: &[f32], closed: bool) -> Vec
         .collect()
 }
 
-/// The polygons whose union is the outline of one run: two triangles a segment, the joins' fans and the round caps.
+/// The polygons that cover one run, in the order of the run: two triangles a segment, the joins' fans and the round
+/// caps, each a fan from its first point.
 fn stroke_outline(pen: &Pen, mut points: Vec<[f32; 2]>, closed: bool, out: &mut Vec<Vec<[f32; 2]>>) {
     let count = points.len();
     if count < 2 {
@@ -489,9 +491,6 @@ fn stroke_outline(pen: &Pen, mut points: Vec<[f32; 2]>, closed: bool, out: &mut 
         square_caps(pen, &mut points, &mut lengths);
         if pen.start_cap == Cap::Round {
             out.push(round_cap(pen, points[0], points[1]));
-        }
-        if pen.end_cap == Cap::Round {
-            out.push(round_cap(pen, points[count - 1], points[count - 2]));
         }
     }
     let corners = corners(pen, &points, &lengths, closed);
@@ -516,15 +515,13 @@ fn stroke_outline(pen: &Pen, mut points: Vec<[f32; 2]>, closed: bool, out: &mut 
         let before = (at + segments - 1) % segments;
         corner.inner.filter(|_| !twists[before] && !twists[at % segments])
     };
-    // A join is a fan over its outside points, from the inside point its segments end at.
-    for (i, corner) in corners.iter().enumerate() {
-        if let Some(corner) = corner.as_ref().filter(|c| c.outer.len() > 1) {
+    for (i, &n) in normals.iter().enumerate() {
+        // A join is a fan over its outside points, from the inside point its segments end at.
+        if let Some(corner) = corners[i].as_ref().filter(|c| c.outer.len() > 1) {
             let mut fan = vec![shared(corner, i).unwrap_or(points[i])];
             fan.extend_from_slice(&corner.outer);
             out.push(fan);
         }
-    }
-    for (i, &n) in normals.iter().enumerate() {
         // The segment's corners at the point `at`, `-n` side first; `leaving` at its start.
         let ends = |at: usize, leaving: bool| {
             let v = points[at];
@@ -540,6 +537,31 @@ fn stroke_outline(pen: &Pen, mut points: Vec<[f32; 2]>, closed: bool, out: &mut 
         let ([low_a, high_a], [low_b, high_b]) = (ends(i, true), ends((i + 1) % count, false));
         out.push(vec![low_a, high_a, high_b]);
         out.push(vec![low_a, high_b, low_b]);
+    }
+    if !closed && pen.end_cap == Cap::Round {
+        out.push(round_cap(pen, points[count - 1], points[count - 2]));
+    }
+}
+
+/// The polygons as triangles just as they lie, overlapping as the exe's stroker writes them (`0x815C60`).
+fn fans(polygons: &[Vec<[f32; 2]>]) -> (Vec<[f32; 2]>, Vec<u32>) {
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    for polygon in polygons {
+        let first = vertices.len() as u32;
+        vertices.extend_from_slice(polygon);
+        indices.extend((1..polygon.len() as u32 - 1).flat_map(|i| [first, first + i, first + i + 1]));
+    }
+    (vertices, indices)
+}
+
+/// Whether painting a place twice with this line's paint shows.
+fn shows_overlaps(line: &Line) -> bool {
+    let partial = |c: &Rgba| c[3] > 0 && c[3] < 255;
+    match &line.fill {
+        None => partial(&line.color),
+        Some(Fill::Solid(color)) => partial(color),
+        Some(Fill::Gradient(gradient)) => gradient.stops.iter().any(|(_, color)| partial(color)),
+        Some(Fill::Bitmap { .. }) => true,
     }
 }
 
@@ -581,6 +603,10 @@ fn crossings(sides: &[Side], out: &mut Vec<f64>) {
     }
 }
 
+/// The most side-and-band visits one sweep makes, about a tenth of a second's worth. The most a shipped line needs
+/// is a quarter of it.
+const UNION_WORK: usize = 10_000_000;
+
 /// Spans of one band this close, in twips, are the same side written twice.
 const TOUCH: f64 = 1e-6;
 
@@ -617,10 +643,26 @@ fn union(polygons: &[Vec<[f32; 2]>]) -> (Vec<[f32; 2]>, Vec<u32>) {
     crossings(&sides, &mut heights);
     heights.sort_by(f64::total_cmp);
     heights.dedup_by(|a, b| *a - *b < 1e-7);
+    // The sweep visits every side once for each band it spans. Past the limit the line is united half by half, which
+    // paints the places the halves share twice.
+    let at = |y: f64| heights.partition_point(|h| *h < y);
+    let work: usize = sides.iter().map(|s| at(s.bottom[1]) - at(s.top[1])).sum();
+    if work > UNION_WORK && polygons.len() > 1 {
+        let (first, second) = polygons.split_at(polygons.len() / 2);
+        let (mut vertices, mut indices) = union(first);
+        let (more_vertices, more_indices) = union(second);
+        let base = vertices.len() as u32;
+        vertices.extend(more_vertices);
+        indices.extend(more_indices.iter().map(|i| base + i));
+        return (vertices, indices);
+    }
 
     let mut trapezoids = Vec::new();
-    // The trapezoids still growing: the two sides that bound each, and the height it started at.
-    let mut open: HashMap<(usize, usize), f64> = HashMap::new();
+    // The trapezoids still growing, in the order of their sides: the two that bound each, and the height it started
+    // at.
+    let mut open: Vec<((usize, usize), f64)> = Vec::new();
+    let mut growing: Vec<((usize, usize), f64)> = Vec::new();
+    let mut covered: Vec<(usize, usize)> = Vec::new();
     let mut active: Vec<(f64, usize)> = Vec::new();
     let mut entering = 0;
     for band in heights.windows(2) {
@@ -637,7 +679,7 @@ fn union(polygons: &[Vec<[f32; 2]>]) -> (Vec<[f32; 2]>, Vec<u32>) {
         // Nearly in order already from the band above. Where two sides coincide, the one that opens a polygon comes
         // first (every ring goes the same way round, so a left side winds -1), or the cover would break there.
         active.sort_by(|a, b| a.0.total_cmp(&b.0).then(sides[a.1].winding.cmp(&sides[b.1].winding)).then(a.1.cmp(&b.1)));
-        let mut covered: Vec<(usize, usize)> = Vec::new();
+        covered.clear();
         let (mut winding, mut left, mut closed_at) = (0, 0, f64::NEG_INFINITY);
         for &(x, side) in &active {
             if winding == 0 {
@@ -656,19 +698,22 @@ fn union(polygons: &[Vec<[f32; 2]>]) -> (Vec<[f32; 2]>, Vec<u32>) {
                 closed_at = x;
             }
         }
-        let mut growing = HashMap::with_capacity(covered.len());
-        for span in &covered {
-            growing.insert(*span, open.remove(span).unwrap_or(top));
+        // A span bounded by the same two sides as in the band above goes on growing; the others end here.
+        covered.sort_unstable();
+        growing.clear();
+        let mut before = open.iter().copied().peekable();
+        for &span in &covered {
+            while let Some((ended, from)) = before.next_if(|(other, _)| *other < span) {
+                trapezoids.push((ended, from, top));
+            }
+            let from = before.next_if(|(other, _)| *other == span).map_or(top, |(_, from)| from);
+            growing.push((span, from));
         }
-        let mut ended: Vec<((usize, usize), f64)> = open.drain().collect();
-        ended.sort_unstable_by_key(|(span, _)| *span);
-        trapezoids.extend(ended.into_iter().map(|(span, from)| (span, from, top)));
-        open = growing;
+        trapezoids.extend(before.map(|(span, from)| (span, from, top)));
+        std::mem::swap(&mut open, &mut growing);
     }
     if let Some(&end) = heights.last() {
-        let mut ended: Vec<((usize, usize), f64)> = open.drain().collect();
-        ended.sort_unstable_by_key(|(span, _)| *span);
-        trapezoids.extend(ended.into_iter().map(|(span, from)| (span, from, end)));
+        trapezoids.extend(open.into_iter().map(|(span, from)| (span, from, end)));
     }
     triangles(&sides, &trapezoids)
 }
@@ -723,7 +768,10 @@ fn stroke_part(line: &Line, runs: &[Vec<Edge>]) -> Result<Part, String> {
         let (points, closed) = merged(polyline(run).into_iter());
         stroke_outline(&pen, points, closed, &mut polygons);
     }
-    let (vertices, indices) = union(&polygons);
+    // The exe draws its stroker's triangles as they overlap, except a translucent line more than 1.2 pixels wide on
+    // screen, whose outline it tessellates whole (`0x807A83`, `0x808565`). The width on screen is not known here, so
+    // the outline is taken for every paint that would show an overlap.
+    let (vertices, indices) = if shows_overlaps(line) { union(&polygons) } else { fans(&polygons) };
     let paint = match &line.fill {
         Some(fill) => paint_of(fill)?,
         None => Paint::Solid(line.color),
@@ -1115,6 +1163,39 @@ mod fn_vectors_flash_miter {
         s.iter().all(|v| *v > 0.0) || s.iter().all(|v| *v < 0.0)
     }
 
+    /// The covered areas of two sets of triangles, sampled on a grid: a comparison of areas, not of bits. A sample
+    /// counts when it and the four points `HAIR` twips around it are all covered by one set only: the two cut the same
+    /// edges into different triangles, whose corners are rounded to `f32`. Returns the samples only `a` covers and only
+    /// `b` covers.
+    fn difference(a: &[[P; 3]], b: &[[P; 3]]) -> [u32; 2] {
+        const GRID: u32 = 400;
+        const HAIR: f64 = 0.002;
+        let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for p in a.iter().chain(b).flatten() {
+            bounds = [bounds[0].min(p[0]), bounds[1].min(p[1]), bounds[2].max(p[0]), bounds[3].max(p[1])];
+        }
+        let covered = |q: [f64; 2]| (a.iter().any(|t| inside(*t, q)), b.iter().any(|t| inside(*t, q)));
+        let mut only = [0u32; 2];
+        for ix in 0..GRID {
+            for iy in 0..GRID {
+                let q = [
+                    bounds[0] as f64 + (bounds[2] - bounds[0]) as f64 * (ix as f64 + 0.4142) / GRID as f64,
+                    bounds[1] as f64 + (bounds[3] - bounds[1]) as f64 * (iy as f64 + 0.7320) / GRID as f64,
+                ];
+                let (in_a, in_b) = covered(q);
+                if in_a == in_b {
+                    continue;
+                }
+                let around = [[HAIR, 0.0], [-HAIR, 0.0], [0.0, HAIR], [0.0, -HAIR]];
+                if around.iter().all(|d| covered([q[0] + d[0], q[1] + d[1]]) == (in_a, in_b)) {
+                    only[0] += in_a as u32;
+                    only[1] += in_b as u32;
+                }
+            }
+        }
+        only
+    }
+
     #[test]
     fn fn_00815c60_the_outline_of_a_stroked_path() {
         let v = Vectors::parse(include_str!("../tests/fn_vectors/00815c60.vec")).expect("vectors");
@@ -1168,40 +1249,17 @@ mod fn_vectors_flash_miter {
             // four points `HAIR` twips around it are all covered by one side only: the two sets cut the same edges into
             // different triangles, whose corners are rounded to `f32`.
             let exe_area: Vec<[P; 3]> = exe_triangles.iter().map(|t| t.map(|i| exe[i])).collect();
-            let our_area: Vec<[P; 3]> = ours.1.as_chunks::<3>().0.iter().map(|t| t.map(|i| ours.0[i as usize])).collect();
-            let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-            for p in exe_area.iter().chain(&our_area).flatten() {
-                bounds = [bounds[0].min(p[0]), bounds[1].min(p[1]), bounds[2].max(p[0]), bounds[3].max(p[1])];
-            }
-            let mut only = [0u32; 2];
-            const GRID: u32 = 400;
-            const HAIR: f64 = 0.002;
-            for ix in 0..GRID {
-                for iy in 0..GRID {
-                    let q = [
-                        bounds[0] as f64 + (bounds[2] - bounds[0]) as f64 * (ix as f64 + 0.4142) / GRID as f64,
-                        bounds[1] as f64 + (bounds[3] - bounds[1]) as f64 * (iy as f64 + 0.7320) / GRID as f64,
-                    ];
-                    let covered = |q: [f64; 2]| (exe_area.iter().any(|t| inside(*t, q)), our_area.iter().any(|t| inside(*t, q)));
-                    let (a, b) = covered(q);
-                    if a == b {
-                        continue;
-                    }
-                    let around = [[HAIR, 0.0], [-HAIR, 0.0], [0.0, HAIR], [0.0, -HAIR]];
-                    if around.iter().all(|d| covered([q[0] + d[0], q[1] + d[1]]) == (a, b)) {
-                        only[0] += a as u32;
-                        only[1] += b as u32;
-                    }
-                }
-            }
-            if !missing.is_empty() || !unknown.is_empty() || only != [0, 0] {
+            // Both ways the port cuts the polygons into triangles: as they lie, and their union.
+            let areas = [fans(&polygons), ours].map(|(vertices, indices)| {
+                let area: Vec<[P; 3]> = indices.as_chunks::<3>().0.iter().map(|t| t.map(|i| vertices[i as usize])).collect();
+                difference(&exe_area, &area)
+            });
+            if !missing.is_empty() || !unknown.is_empty() || areas != [[0, 0]; 2] {
                 report += &format!(
-                    "case {}: exe {} vertices {exe:?} {} triangles; port points not the exe's {missing:?}; exe vertices not the port's {unknown:?}; cells only exe {} only port {}\n",
+                    "case {}: exe {} vertices {exe:?} {} triangles; port points not the exe's {missing:?}; exe vertices not the port's {unknown:?}; cells [only exe, only port] as they lie and united {areas:?}\n",
                     c.index,
                     exe.len(),
                     exe_triangles.len(),
-                    only[0],
-                    only[1]
                 );
             }
         }
@@ -1290,6 +1348,25 @@ mod tests {
         let (vertices, indices) = union(&[low.clone(), high, low]);
         assert_eq!(indices.len(), 6, "{vertices:?}");
         assert_eq!(vertices, [[0.0, 0.0], [70.0, 0.0], [70.0, 30.0], [0.0, 30.0]]);
+    }
+
+    /// Two 100 by 20 bars that cross: opaque, their triangles overlap as the exe's do; translucent, the crossing is
+    /// painted once.
+    #[test]
+    fn only_a_translucent_line_is_cut_so_that_nothing_paints_twice() {
+        let bars = |alpha| {
+            let line = Line { width: 20, color: [9, 9, 9, alpha], start_cap: 1, end_cap: 1, join: 0, miter: 3.0, fill: None, no_close: false };
+            let records = vec![
+                Record::Style { move_to: Some((0, 50)), fill0: None, fill1: None, line: Some(1), styles: None },
+                Record::Line { dx: 100, dy: 0 },
+                Record::Style { move_to: Some((50, 0)), fill0: None, fill1: None, line: None, styles: None },
+                Record::Line { dx: 0, dy: 100 },
+            ];
+            let shape = Shape { bounds: [0, 100, 0, 100], fills: Vec::new(), lines: vec![line], records };
+            area(&tessellate(&shape).expect("tessellate")[0])
+        };
+        assert!((bars(255) - 4_000.0).abs() < 1.0, "{}", bars(255));
+        assert!((bars(128) - 3_600.0).abs() < 1.0, "{}", bars(128));
     }
 
     #[test]
