@@ -39,8 +39,8 @@ use crate::playback::{
 };
 use crate::decks::{MusicCues, MusicMarkers};
 use crate::music::{
-    command_request, post_reports, take_commands, CommandGate, CueReport, EngineEvent, MusicError, MusicStateMachine,
-    MusicStateParams, SoundQueues, SourceFrame,
+    command_request, player_case, post_reports, take_commands, CommandGate, CueReport, EngineEvent, MusicError,
+    MusicStateMachine, MusicStateParams, PlayerCase, SoundQueues, SourceFrame,
 };
 use crate::sounddb::{CueEntry, SoundDb};
 use crate::select::{self, PalRng, STATE_INIT};
@@ -1188,13 +1188,13 @@ impl AudioEngine {
     /// A start that wants a report lists [`CueReport::of_start`], and its end is listed by the
     /// [`Self::update_object_emitters`] that drops it; [`Self::post_cue_reports`] posts the list.
     ///
-    /// Left out, each with a line: the count of category 6 starts (`0x005FFF60`) and the player's case 3
+    /// Left out, each with a line: the count of category 6 starts (`0x005FFF60`) and the player's case 2
     /// (`0x00603480`).
     pub fn perform_command(&mut self, command: &EngineEvent, gate: &CommandGate, position: Option<Vec3>) -> Result<(), String> {
         let Some(request) = command_request(command, gate)? else { return Ok(()) };
         let object = u64::from(request.key);
-        match request.op {
-            0 => {
+        match player_case(request.op) {
+            Some(PlayerCase::Start) => {
                 if request.category == 6 {
                     println!("[unported] 0x005FFF60 a commanded category 6 start is not counted");
                 }
@@ -1208,10 +1208,11 @@ impl AudioEngine {
                     }
                 }
             }
-            1 => self.stop_object_cue(object, request.cue),
-            2 => self.toggle_object_cues_held(object, request.cue),
-            4 => self.stop_object_endless(object),
-            _ => println!("[unported] 0x00603480 the sound player's case 3 is not run"),
+            Some(PlayerCase::Stop) => self.stop_object_cue(object, request.cue),
+            Some(PlayerCase::StopEndless) => self.stop_object_endless(object),
+            Some(PlayerCase::HoldResume) => self.toggle_object_cues_held(object, request.cue),
+            Some(PlayerCase::Case603480) => println!("[unported] 0x00603480 the sound player's case 2 is not run"),
+            None => {}
         }
         Ok(())
     }
@@ -1293,7 +1294,7 @@ impl AudioEngine {
         }
     }
 
-    /// `FUN_00607610` case 4: `FUN_00603D20(0, 0, 1)` on `object`'s record, which stops its cues that loop for ever.
+    /// `FUN_00607610` case 3: `FUN_00603D20(0, 0, 1)` on `object`'s record, which stops its cues that loop for ever.
     pub fn stop_object_endless(&mut self, object: u64) {
         if let Some(record) = self.objects.iter().position(|o| o.object == object) {
             self.stop_record_cues(record, 0, true);
@@ -1859,17 +1860,6 @@ impl AudioEngine {
         self.rng = pal;
         self.music = music;
         done
-    }
-
-    /// The music part of the sound reset ([`reset_sound`]'s [`SoundResetStep::MusicDecks`]): `0x00600350`, which ends
-    /// in the source block's reset `0x006005A0` ([`MusicStateMachine::reset`]).
-    pub fn reset_music(&mut self) {
-        self.music.reset();
-    }
-
-    /// The music system, for the source music's queue and playlists.
-    pub fn music_mut(&mut self) -> &mut MusicStateMachine {
-        &mut self.music
     }
 
     /// `Pg.LoadAsset` / `Pg.UnloadAsset` of one of the two music tables, by its type name. Returns
@@ -3644,6 +3634,40 @@ mod playback_tests {
         assert_eq!(queues.0, [CueReport::of_end(7, start.cue, 2, handle)]);
         eng.post_cue_reports(&mut queues);
         assert_eq!(queues.0.len(), 1, "the list was emptied");
+    }
+
+    /// A command of kind 2 holds the object's cues of its hash and a second one resumes them; kind 4 stops the cues
+    /// that loop for ever and leaves the others.
+    #[test]
+    fn commanded_kinds_hold_resume_and_stop_the_endless() {
+        let mut looping = track(vec![], vec![sound(0.0, 0)]);
+        looping.byte_00 = 0xFF;
+        looping.unknown_04 = 0.0;
+        looping.unknown_08 = 0.2;
+        let once = multi(vec![track(vec![], vec![sound(0.0, 0)])], vec![], 1.0);
+        let mut eng = engine(
+            vec![
+                ("mod_track_forever", 1.0, CueBodySpec::MultiTrack(multi(vec![looping], vec![], 1.0))),
+                ("mod_once", 1.0, CueBodySpec::MultiTrack(once)),
+            ],
+            LONG,
+            2,
+        );
+        let gate = CommandGate { bytes: [0; 16], keep: 4 };
+        let command = |kind, cue| EngineEvent { kind, key: 5, category: 2, param: 0, value: -1.0, cue, flag: 0 };
+        let p = Some(Vec3::new(1.0, 0.0, 1.0));
+        let forever = eng.cue_sound_on_object(5, p, m2("mod_track_forever")).unwrap();
+        let finite = eng.cue_sound_on_object(5, p, m2("mod_once")).unwrap();
+        let held = |eng: &AudioEngine, h: CueHandle| eng.playbacks.iter().find(|pb| pb.handle == h).map(|pb| pb.control.paused);
+
+        eng.perform_command(&command(2, m2("mod_once")), &gate, p).unwrap();
+        assert_eq!((held(&eng, forever), held(&eng, finite)), (Some(false), Some(true)));
+        eng.perform_command(&command(2, m2("mod_once")), &gate, p).unwrap();
+        assert_eq!(held(&eng, finite), Some(false));
+
+        let playing = |eng: &AudioEngine, h: CueHandle| eng.playbacks.iter().any(|pb| pb.handle == h && pb.state == RunState::Playing);
+        eng.perform_command(&command(4, 0), &gate, p).unwrap();
+        assert!(!playing(&eng, forever) && playing(&eng, finite));
     }
 
     /// The game's pause holds the object cues playing at the change and resumes only those; a cue started while it stands
