@@ -1,0 +1,55 @@
+name: the temporary bank load (FUN_00602BD0 -> 0x028BE000, BankManager::load_temp)
+function: 0x00602bd0
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+# Reads: esi = the bank manager, edi = the type hash, [esp+4] = the name hash, [esp+8]/[esp+0xC] = callback words
+#   (`ret 0xC`). Under the manager's critical section. It looks for the first of the 12 entries (+0x824) whose hash is 0
+#   (0x28BE031-0x28BE097); with none it does nothing (0x28BE09A). Else it stores hash and type, calls the SecuROM routine
+#   0x1A53D80 (stubbed: its argument is the entry, so it is where the entry's third word 3 is written; the 3 is what every
+#   held entry reads in the memory dumps and what the X360 body 0x82365A38 writes), adds one to +0x8B4, queues the callback
+#   (0x602E90) and sets +0x724.
+stubs:
+  - {name: entry_owner, at: 0x01A53D80, convention: stdcall, args: [{name: code}, {name: entry}], returns: 0}
+args:
+  - name: mgr
+    kind: inout
+    reg: esi
+    size: 0x10E0
+    fields:
+      - {name: mode, offset: 0x724, kind: u8, min: 0, max: 1, default: 0, edges: none}
+      - {name: t0h, offset: 0x824, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: t1h, offset: 0x830, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: t2h, offset: 0x83C, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: t3h, offset: 0x848, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: t4h, offset: 0x854, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: t5h, offset: 0x860, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: t6h, offset: 0x86C, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: t7h, offset: 0x878, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: t8h, offset: 0x884, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: t9h, offset: 0x890, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: t10h, offset: 0x89C, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: t11h, offset: 0x8A8, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: tcount, offset: 0x8B4, kind: u8, min: 0, max: 12, default: 0, edges: none}
+      - {name: c0h, offset: 0x8B8, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: queued, offset: 0x10B8, kind: u8, min: 0, max: 1, default: 0, edges: none}
+  - {name: hash, kind: int, min: 101, max: 103, default: 101, edges: none}
+  - {name: cb_a, kind: int, min: 0, max: 50, default: 11, edges: none}
+  - {name: cb_b, kind: int, min: 0, max: 0, default: 0, edges: none}
+  - {name: type_hash, kind: int, reg: edi, min: -1618228720, max: -1618228720, default: "0x9F8BCA10", edges: none}
+capture: ["out:mgr", calls]
+cases:
+  - {mgr: {}, hash: 101, cb_a: 11}
+  - {mgr: {}, hash: 101, cb_a: 0, type_hash: "0xF753F6D0"}
+  # Entries 0 to 4 held: the sixth is taken (the second pass of the loop starts at 6, so 5 and 7 are the ends tested).
+  - {mgr: {t0h: 1, t1h: 1, t2h: 1, t3h: 1, t4h: 1, tcount: 5}, hash: 101}
+  - {mgr: {t0h: 1, t1h: 1, t2h: 1, t3h: 1, t4h: 1, t5h: 1, t6h: 1, tcount: 7}, hash: 101}
+  # The same bank again takes a second entry.
+  - {mgr: {t0h: 101, tcount: 1}, hash: 101}
+  # Only the last entry free.
+  - {mgr: {t0h: 1, t1h: 1, t2h: 1, t3h: 1, t4h: 1, t5h: 1, t6h: 1, t7h: 1, t8h: 1, t9h: 1, t10h: 1, tcount: 11}, hash: 101}
+  # Full: nothing, not even the callback.
+  - {mgr: {t0h: 1, t1h: 1, t2h: 1, t3h: 1, t4h: 1, t5h: 1, t6h: 1, t7h: 1, t8h: 1, t9h: 1, t10h: 1, t11h: 1, tcount: 12}, hash: 101, cb_a: 11}
+generate: {seed: 64, count: 14, edges: false}
