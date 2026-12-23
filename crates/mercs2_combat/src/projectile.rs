@@ -239,6 +239,18 @@ pub struct RayJobs {
     requests: Vec<RayRequest>,
     flushed: Vec<RayRequest>,
     results: Vec<Option<WorldRayHit>>,
+    extras: Vec<(usize, RaySlotExtra)>,
+    flushed_extras: Vec<(usize, RaySlotExtra)>,
+}
+
+/// The words of a job slot that a [`RayRequest`] does not carry. Both are 0 for a request submitted without them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RaySlotExtra {
+    /// `+0x78`, the third argument of `FUN_00409640`: the submitter's own word, read back from the flushed slot.
+    pub word: u32,
+    /// `+0x20`: a second guid to ignore, with its flag `+0x2A` set (it is expanded as the first is). The lock-on ray of
+    /// `FUN_0052D350` names its target here.
+    pub second_ignore: u32,
 }
 
 impl RayJobs {
@@ -246,6 +258,25 @@ impl RayJobs {
     pub fn submit(&mut self, request: RayRequest) -> u32 {
         self.requests.push(request);
         (u32::from(self.generation) << 16) | self.requests.len() as u32
+    }
+
+    /// [`submit`](Self::submit) with the slot's other words.
+    pub fn submit_with(&mut self, request: RayRequest, extra: RaySlotExtra) -> u32 {
+        self.extras.push((self.requests.len(), extra));
+        self.submit(request)
+    }
+
+    /// The other words of the flushed slot `handle` names (its low 16 bits less 1).
+    pub fn extra(&self, handle: u32) -> RaySlotExtra {
+        let slot = (handle & 0xFFFF) as usize;
+        self.flushed_extras.iter().find(|(s, _)| s + 1 == slot).map_or_else(RaySlotExtra::default, |(_, e)| *e)
+    }
+
+    /// This generation's requests with their other words, in submission order.
+    pub fn submitted(&self) -> impl Iterator<Item = (&RayRequest, RaySlotExtra)> {
+        self.requests.iter().enumerate().map(|(slot, r)| {
+            (r, self.extras.iter().find(|(s, _)| *s == slot).map_or_else(RaySlotExtra::default, |(_, e)| *e))
+        })
     }
 
     /// This generation's requests, in submission order.
@@ -272,12 +303,22 @@ impl RayJobs {
     pub fn flush(&mut self, rays: &dyn WorldRayQuery, links: &RuntimePhysicalLinks, actors: &dyn PhysicsActorRows) -> Result<(), String> {
         let mut results = Vec::with_capacity(self.requests.len());
         for (slot, r) in self.requests.iter().enumerate() {
-            let ignore = ignore_list(r, links, actors)?;
+            let mut ignore = ignore_list(r, links, actors)?;
+            // The builder's second guid (slot `+0x20`, the body at `0x0248CDA3`): appended to the list, expanded
+            // as the first is when its flag `+0x2A` is set.
+            let second = self.extras.iter().find(|(s, _)| *s == slot).map_or(0, |(_, e)| e.second_ignore);
+            if second != 0 {
+                ignore.extend(ignore_list(&RayRequest { ignore: second, ignore_flag: 1, ..*r }, links, actors)?);
+                if ignore.len() > 64 {
+                    return Err(format!("0x0248CDA3: ray slot {slot} ignores {} objects, the list holds 64", ignore.len()));
+                }
+            }
             let ray = WorldRay { from: Vec3::from(r.from), to: Vec3::from(r.to), layer_mask: r.mask, ignore: &ignore, any_hit: false };
             results.push(rays.cast_ray(&ray).map_err(|e| format!("0x004093E0: ray slot {slot} of generation {}: {e}", self.generation))?);
         }
         self.results = results;
         self.flushed = std::mem::take(&mut self.requests);
+        self.flushed_extras = std::mem::take(&mut self.extras);
         self.generation = self.generation.wrapping_add(1);
         Ok(())
     }
@@ -2907,7 +2948,7 @@ pub(crate) mod tests {
                 surface_flag: 2,
                 shape_keys: [0; 8],
             };
-            let jobs = RayJobs { generation: gen, flushed: vec![request; 5], results: vec![Some(hit); 5], requests: Vec::new() };
+            let jobs = RayJobs { generation: gen, flushed: vec![request; 5], results: vec![Some(hit); 5], ..Default::default() };
             let mut rec = round((u32::from(gen.wrapping_sub(1)) << 16) | 5);
             rec.flags = flags0 | hex(c[7], line);
             rec.travelled = hexf(c[6], line);
@@ -3017,7 +3058,7 @@ pub(crate) mod tests {
                 surface_flag: 2,
                 shape_keys: [0; 8],
             };
-            let jobs = RayJobs { generation: gen, flushed: vec![request; 5], results: vec![Some(hit); 5], requests: Vec::new() };
+            let jobs = RayJobs { generation: gen, flushed: vec![request; 5], results: vec![Some(hit); 5], ..Default::default() };
             let mut rec = round(((u32::from(if c[0] == "stale-gen" { gen } else { gen.wrapping_sub(1) })) << 16) | 5);
             rec.flags = flags0 | hex(c[1], line);
             let calls: Vec<Vec<u32>> = if c[26] == "-" {
