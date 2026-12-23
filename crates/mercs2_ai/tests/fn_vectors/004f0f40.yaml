@@ -1,0 +1,59 @@
+# 0x4F0F40 Chatter::line_cooldown (post.rs). eax = pointer to the line's key; reads [0x1175D24] (the manager, 0x14BAF08),
+# the key index at +0xCF58, the rows at +0xCB56 (a miss: +0xCB54) and the seconds at +0xBF38. Same shape as 0x4F0E90 with
+# no on/off byte. Slots as in 004f0e90.yaml.
+name: fn_004f0f40
+function: 0x004f0f40
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: line, kind: in, size: 4, reg: eax, fields: [{name: v, offset: 0, kind: int, min: 1, max: 0x500, edges: none}]}
+  - {name: mgr, kind: global, address: 0x01175D24, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0x014BAF08, edges: none, min: 0x014BAF08, max: 0x014BAF08}]}
+  - name: keys
+    kind: global
+    address: 0x014C7E60
+    size: 0x800
+    fields:
+      - {name: k0, offset: 0x000, kind: int, min: 0x200, max: 0x200, default: 0x200, edges: none}
+      - {name: k5, offset: 0x014, kind: int, min: 5, max: 5, default: 5, edges: none}
+      - {name: k6, offset: 0x018, kind: int, min: 0x205, max: 0x205, default: 0x205, edges: none}
+      - {name: k52, offset: 0x0D0, kind: int, min: 0x1234, max: 0x1234, default: 0x1234, edges: none}
+      - {name: k511, offset: 0x7FC, kind: int, min: 0x3FF, max: 0x3FF, default: 0x3FF, edges: none}
+  - name: rows
+    kind: global
+    address: 0x014C7A5C
+    size: 0x402
+    fields:
+      - {name: miss, offset: 0x000, kind: u16, min: 0, max: 5, default: 0xFFFF, edges: none}
+      - {name: r0, offset: 0x002, kind: u16, min: 0, max: 5, default: 1, edges: none}
+      - {name: r5, offset: 0x00C, kind: u16, min: 0, max: 5, default: 2, edges: none}
+      - {name: r6, offset: 0x00E, kind: u16, min: 0, max: 5, default: 3, edges: none}
+      - {name: r52, offset: 0x06A, kind: u16, min: 0, max: 5, default: 4, edges: none}
+      - {name: r511, offset: 0x400, kind: u16, min: 0, max: 5, default: 5, edges: none}
+  - name: seconds
+    kind: global
+    address: 0x014C6E40
+    size: 24
+    fields:
+      - {name: s0, offset: 0, kind: f32, min: -5, max: 5, default: 1.25, edges: none}
+      - {name: s1, offset: 4, kind: f32, min: -5, max: 5, default: 0.0, edges: none}
+      - {name: s2, offset: 8, kind: f32, min: -5, max: 5, default: 2.5, edges: none}
+      - {name: s3, offset: 12, kind: f32, min: -5, max: 5, default: -1.0, edges: none}
+      - {name: s4, offset: 16, kind: f32, min: -5, max: 5, default: "nan", edges: none}
+      - {name: s5, offset: 20, kind: f32, min: -5, max: 5, default: "inf", edges: none}
+capture: [xmm0_lo32]
+cases:
+  - {line: {v: 5}}
+  - {line: {v: 0x205}}
+  - {line: {v: 0x1234}}
+  - {line: {v: 0x200}}
+  - {line: {v: 0x3FF}}
+  - {line: {v: 0x405}}
+  - {line: {v: 0}}
+  - {line: {v: 77}}
+  - {line: {v: 77}, rows: {miss: 0}}
+  - {line: {v: 77}, rows: {miss: 0x8000}}
+  - {line: {v: 5}, rows: {r5: 0xFFFF}}
+  - {line: {v: 5}, rows: {r5: 0}}
+  - {line: {v: 0x205}, rows: {r6: 4}}
+  - {line: {v: 0x205}, rows: {r6: 1}, seconds: {s1: "-0"}}
+generate: {seed: 53, count: 40, edges: false}
