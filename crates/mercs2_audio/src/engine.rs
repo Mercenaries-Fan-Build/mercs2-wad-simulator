@@ -38,7 +38,10 @@ use crate::playback::{
     clamp01, Block, Instance, InstanceParams, InstanceWave, ListState, RunState, TrackPlayback,
 };
 use crate::decks::{MusicCues, MusicMarkers};
-use crate::music::{MusicError, MusicStateMachine, MusicStateParams};
+use crate::music::{
+    command_request, post_reports, take_commands, CommandGate, CueReport, EngineEvent, MusicError, MusicStateMachine,
+    MusicStateParams, SoundQueues, SourceFrame,
+};
 use crate::sounddb::{CueEntry, SoundDb};
 use crate::select::{self, PalRng, STATE_INIT};
 use crate::soundbank::{Cue, CueBody, GroupForm, Soundbank, SoundbankError};
@@ -226,6 +229,39 @@ pub struct ObjectCue {
     pub handle: CueHandle,
     /// The held byte (`+0x07`): 1 once [`toggle_object_held`] paused the instance, 0 after it resumed it.
     pub held: bool,
+}
+
+/// A started cue that wants its end reported: what the exe keeps on its link, the report byte (`+0x0C`, set by
+/// `0x00603CB5`) and the command's category (`+0x10`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReportedCue {
+    pub handle: CueHandle,
+    /// The key of the object it was started on; 0 for a cue with no object record.
+    pub key: u32,
+    pub cue: u32,
+    pub category: u32,
+}
+
+/// `0x006036C0`'s walk of an object record's cue links (`0x00603727`..`0x00603882`): the links of cues gone or
+/// finished (`playing` false) leave the record, in list order, and each that wants a report lists [`CueReport::of_end`]
+/// with the record's object `key`.
+pub fn drop_ended_cues(
+    key: u32,
+    cues: &mut Vec<ObjectCue>,
+    reported: &mut Vec<ReportedCue>,
+    playing: impl Fn(CueHandle) -> bool,
+    listed: &mut Vec<CueReport>,
+) {
+    cues.retain(|link| {
+        let keep = playing(link.handle);
+        if !keep {
+            if let Some(i) = reported.iter().position(|r| r.handle == link.handle) {
+                let wanted = reported.remove(i);
+                listed.push(CueReport::of_end(key, link.cue, wanted.category, link.handle.0));
+            }
+        }
+        keep
+    });
 }
 
 /// `0x00603E30` (called by `0x00607610`): for each cue link of an object's emitter record, in list order, whose hash is
@@ -527,6 +563,10 @@ pub struct AudioEngine {
     holders: HashMap<u32, Holder>,
     /// Object emitter records, in creation order (the order `FUN_006034B0` walks them).
     objects: Vec<ObjectEmitter>,
+    /// The started cues that want their end reported ([`Self::perform_command`]).
+    reported: Vec<ReportedCue>,
+    /// The sound player's list of cue reports not yet posted (`+0x154`, `+0x158`).
+    cue_reports: Vec<CueReport>,
     /// The next cue handle.
     next_handle: u32,
     /// Global parameter values (the Pal global table); an absent one reads −1.0, as in the engine.
@@ -580,6 +620,8 @@ impl AudioEngine {
             playbacks: Vec::new(),
             holders: HashMap::new(),
             objects: Vec::new(),
+            reported: Vec::new(),
+            cue_reports: Vec::new(),
             next_handle: 1,
             global_params: HashMap::new(),
             sink: Box::new(NullSink {
@@ -1112,9 +1154,11 @@ impl AudioEngine {
     pub fn update_object_emitters(&mut self, dt: f32, rng: &mut Lcg, mut position_of: impl FnMut(u64) -> Option<Vec3>) {
         let mut i = 0;
         while i < self.objects.len() {
-            let playing: Vec<ObjectCue> =
-                self.objects[i].cues.iter().copied().filter(|c| self.cue_is_playing(c.handle)).collect();
-            self.objects[i].cues = playing;
+            let mut cues = std::mem::take(&mut self.objects[i].cues);
+            let (mut reported, mut listed) = (std::mem::take(&mut self.reported), std::mem::take(&mut self.cue_reports));
+            drop_ended_cues(self.objects[i].object as u32, &mut cues, &mut reported, |h| self.cue_is_playing(h), &mut listed);
+            (self.reported, self.cue_reports) = (reported, listed);
+            self.objects[i].cues = cues;
             let (object, emitter) = (self.objects[i].object, self.objects[i].emitter);
             match position_of(object) {
                 Some(p) => self.update_emitter(EmitterId(emitter), p, dt, rng),
@@ -1127,6 +1171,73 @@ impl AudioEngine {
                 i += 1;
             }
         }
+        // The cues started on no object have no record here; the exe links them to the record of object 0.
+        let mut reported = std::mem::take(&mut self.reported);
+        reported.retain(|r| {
+            let keep = r.key != 0 || self.cue_is_playing(r.handle);
+            if !keep {
+                self.cue_reports.push(CueReport::of_end(0, r.cue, r.category, r.handle.0));
+            }
+            keep
+        });
+        self.reported = reported;
+    }
+
+    /// `0x005FD760` on one command of the sound system's command queue, with the sound player's case for what it asks
+    /// (`0x00607610`) done at once. `position` is the object's position now (`0x00665AF0`), `None` when it has none.
+    /// A start that wants a report lists [`CueReport::of_start`], and its end is listed by the
+    /// [`Self::update_object_emitters`] that drops it; [`Self::post_cue_reports`] posts the list.
+    ///
+    /// Left out, each with a line: the count of category 6 starts (`0x005FFF60`) and the player's case 3
+    /// (`0x00603480`).
+    pub fn perform_command(&mut self, command: &EngineEvent, gate: &CommandGate, position: Option<Vec3>) -> Result<(), String> {
+        let Some(request) = command_request(command, gate)? else { return Ok(()) };
+        let object = u64::from(request.key);
+        match request.op {
+            0 => {
+                if request.category == 6 {
+                    println!("[unported] 0x005FFF60 a commanded category 6 start is not counted");
+                }
+                // A refused start is in the not-played log.
+                let started = self.cue_sound_on_object_with(object, position, request.cue, Some((request.param, request.value))).ok();
+                if request.flag != 0 {
+                    let handle = started.map(|h| h.0);
+                    self.cue_reports.push(CueReport::of_start(request.key, request.cue, request.category, handle));
+                    if let Some(handle) = started {
+                        self.reported.push(ReportedCue { handle, key: request.key, cue: request.cue, category: request.category });
+                    }
+                }
+            }
+            1 => self.stop_object_cue(object, request.cue),
+            2 => self.toggle_object_cues_held(object, request.cue),
+            4 => self.stop_object_endless(object),
+            _ => println!("[unported] 0x00603480 the sound player's case 3 is not run"),
+        }
+        Ok(())
+    }
+
+    /// `0x005FD5F0`'s command queue half: [`Self::perform_command`] on every command waiting for `reader`
+    /// ([`take_commands`]). `position_of` gives an object's position.
+    pub fn perform_sound_commands(
+        &mut self,
+        queues: &mut dyn SoundQueues,
+        reader: u32,
+        gate: &CommandGate,
+        mut position_of: impl FnMut(u32) -> Option<Vec3>,
+    ) -> Result<(), String> {
+        let mut failed = Ok(());
+        take_commands(queues, reader, |command| {
+            let done = self.perform_command(&command, gate, position_of(command.key));
+            if failed.is_ok() {
+                failed = done;
+            }
+        })?;
+        failed
+    }
+
+    /// `0x00607B90`: post the sound player's listed cue reports ([`post_reports`]).
+    pub fn post_cue_reports(&mut self, queues: &mut dyn SoundQueues) {
+        post_reports(&mut self.cue_reports, queues);
     }
 
     /// The parameters of an object's sound table entry (`[0x01175FAC]`, 16 at most), which `FUN_006036C0` writes to every
@@ -1730,6 +1841,35 @@ impl AudioEngine {
         music.update(dt, rng, &mut pal, self);
         self.rng = pal;
         self.music = music;
+    }
+
+    /// [`Self::update_music`] with the music of the queued sources ([`MusicStateMachine::update_with_sources`]). The
+    /// listener is the one [`Self::update_listener`] last recorded, so it is called first.
+    pub fn update_music_with_sources(
+        &mut self,
+        dt: f32,
+        rng: &mut Lcg,
+        transform: &mut dyn FnMut(u32) -> Option<[f32; 3]>,
+        queues: &mut dyn SoundQueues,
+    ) -> Result<(), String> {
+        let listener = self.listener_record.map(|(position, _)| position.to_array());
+        let mut music = std::mem::take(&mut self.music);
+        let mut pal = self.rng;
+        let done = music.update_with_sources(dt, rng, &mut pal, self, SourceFrame { listener, transform, queues });
+        self.rng = pal;
+        self.music = music;
+        done
+    }
+
+    /// The music part of the sound reset ([`reset_sound`]'s [`SoundResetStep::MusicDecks`]): `0x00600350`, which ends
+    /// in the source block's reset `0x006005A0` ([`MusicStateMachine::reset`]).
+    pub fn reset_music(&mut self) {
+        self.music.reset();
+    }
+
+    /// The music system, for the source music's queue and playlists.
+    pub fn music_mut(&mut self) -> &mut MusicStateMachine {
+        &mut self.music
     }
 
     /// `Pg.LoadAsset` / `Pg.UnloadAsset` of one of the two music tables, by its type name. Returns
@@ -3464,6 +3604,46 @@ mod playback_tests {
         eng.update_object_emitters(0.1, &mut rng, |_| Some(p));
         assert_eq!(eng.object_emitter(7), None);
         assert_eq!(eng.emitter(e), None);
+    }
+
+    /// A commanded start that wants a report lists it at once (status 2, or 0 when refused) and its end (status 1) at
+    /// the emitter update that drops the cue; the list is emptied by the post. A command with no report lists nothing.
+    #[test]
+    fn a_commanded_cue_reports_its_start_and_its_end() {
+        #[derive(Default)]
+        struct Posted(Vec<CueReport>);
+        impl SoundQueues for Posted {
+            fn post(&mut self, _: EngineEvent) {}
+            fn take_command(&mut self, _: u32) -> Result<Option<EngineEvent>, String> {
+                Ok(None)
+            }
+            fn post_report(&mut self, report: CueReport) {
+                self.0.push(report);
+            }
+            fn take_report(&mut self, _: u32) -> Result<Option<CueReport>, String> {
+                Ok(None)
+            }
+        }
+        let mut eng = positional_engine();
+        let p = Vec3::new(3.0, 1.0, 2.0);
+        let gate = CommandGate { bytes: [0; 16], keep: 4 };
+        let start = EngineEvent { kind: 0, key: 7, category: 2, param: 0, value: -1.0, cue: m2("mod_3d"), flag: 1 };
+        let mut queues = Posted::default();
+        eng.perform_command(&start, &gate, Some(p)).unwrap();
+        eng.perform_command(&EngineEvent { cue: 0x1234, ..start }, &gate, Some(p)).unwrap();
+        eng.perform_command(&EngineEvent { flag: 0, ..start }, &gate, Some(p)).unwrap();
+        eng.post_cue_reports(&mut queues);
+        let handle = queues.0[0].handle;
+        assert_eq!(queues.0, [CueReport::of_start(7, start.cue, 2, Some(handle)), CueReport::of_start(7, 0x1234, 2, None)]);
+        assert!(eng.cue_is_playing(CueHandle(handle)));
+
+        eng.stop_and_flush_all_sounds();
+        eng.update_object_emitters(0.1, &mut Lcg::game(), |_| Some(p));
+        queues.0.clear();
+        eng.post_cue_reports(&mut queues);
+        assert_eq!(queues.0, [CueReport::of_end(7, start.cue, 2, handle)]);
+        eng.post_cue_reports(&mut queues);
+        assert_eq!(queues.0.len(), 1, "the list was emptied");
     }
 
     /// The game's pause holds the object cues playing at the change and resumes only those; a cue started while it stands
