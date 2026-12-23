@@ -1,0 +1,23 @@
+# 0x8416B0: vtable 0xBE26F8 +4. ecx = the object, one word, ret 4. +0x1C = 4; inner = [+0x3C]: inner +0x38 +0x120 and
+# +0x38 +0xC0 get the object +4; the endpoints +0x28 then +0x24 get inner +0x38 at +0x7428; then the handler at +0x34, when
+# there is one, gets its virtual +4 with the word.
+# Branches: handler present, null.
+function: 0x008416B0
+name: fn_008416b0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+stubs: [{name: h, convention: thiscall, args: [{name: self}, {name: a}], returns: 0}]
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x017C8000, max: 0x017C8000, default: 0x017C8000}
+  - {name: a, kind: int, default: 0x11111111}
+  - {name: obj, kind: global, address: 0x017C8000, size: 0x40, fields: [{name: phase, offset: 0x1C, kind: int, default: 9}, {name: ep24, offset: 0x24, kind: int, default: 0x017F0000}, {name: ep28, offset: 0x28, kind: int, default: 0x017E0000}, {name: h, offset: 0x34, kind: int, default: 0x017D0C00}, {name: inner, offset: 0x3C, kind: int, default: 0x017D2000}]}
+  - {name: hobj, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x017D1000}]}
+  - {name: vt, kind: global, address: 0x017D1000, size: 0x90, fields: [{name: s, offset: 0x4, kind: stub, to: h}]}
+  - {name: inner, kind: global, address: 0x017D2000, size: 0x200}
+  - {name: l24, kind: global, address: 0x017F7428, size: 4}
+  - {name: l28, kind: global, address: 0x017E7428, size: 4}
+capture: ["out:obj", "mem:0x017D20F8:4", "mem:0x017D2158:4", "out:l24", "out:l28", calls]
+cases:
+  - {}
+  - {obj: {h: 0}}
