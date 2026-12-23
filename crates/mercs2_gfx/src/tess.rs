@@ -581,6 +581,9 @@ fn crossings(sides: &[Side], out: &mut Vec<f64>) {
     }
 }
 
+/// Spans of one band this close, in twips, are the same side written twice.
+const TOUCH: f64 = 1e-6;
+
 /// The union of the polygons as triangles that do not overlap, so that a translucent line is painted once.
 ///
 /// The polygons of a stroke lie on top of one another with sides all but coinciding, which lyon's fill tessellator
@@ -615,14 +618,7 @@ fn union(polygons: &[Vec<[f32; 2]>]) -> (Vec<[f32; 2]>, Vec<u32>) {
     heights.sort_by(f64::total_cmp);
     heights.dedup_by(|a, b| *a - *b < 1e-7);
 
-    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-    let mut emit = |(left, right): (usize, usize), from: f64, to: f64| {
-        let base = vertices.len() as u32;
-        for (side, y) in [(left, from), (right, from), (right, to), (left, to)] {
-            vertices.push([sides[side].x_at(y) as f32, y as f32]);
-        }
-        indices.extend([0, 1, 2, 0, 2, 3].map(|k| base + k));
-    };
+    let mut trapezoids = Vec::new();
     // The trapezoids still growing: the two sides that bound each, and the height it started at.
     let mut open: HashMap<(usize, usize), f64> = HashMap::new();
     let mut active: Vec<(f64, usize)> = Vec::new();
@@ -638,17 +634,26 @@ fn union(polygons: &[Vec<[f32; 2]>]) -> (Vec<[f32; 2]>, Vec<u32>) {
             *x = sides[*side].x_at(middle);
             sides[*side].bottom[1] > middle
         });
-        // Nearly in order already from the band above.
-        active.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        let mut covered = Vec::new();
-        let (mut winding, mut left) = (0, 0);
-        for &(_, side) in &active {
+        // Nearly in order already from the band above. Where two sides coincide, the one that opens a polygon comes
+        // first (every ring goes the same way round, so a left side winds -1), or the cover would break there.
+        active.sort_by(|a, b| a.0.total_cmp(&b.0).then(sides[a.1].winding.cmp(&sides[b.1].winding)).then(a.1.cmp(&b.1)));
+        let mut covered: Vec<(usize, usize)> = Vec::new();
+        let (mut winding, mut left, mut closed_at) = (0, 0, f64::NEG_INFINITY);
+        for &(x, side) in &active {
             if winding == 0 {
-                left = side;
+                // Spans that touch are one span: two trapezoids side by side would be rounded apart into a crack.
+                left = match covered.last() {
+                    Some(&(from, _)) if x - closed_at <= TOUCH => {
+                        covered.pop();
+                        from
+                    }
+                    _ => side,
+                };
             }
             winding += sides[side].winding;
             if winding == 0 {
                 covered.push((left, side));
+                closed_at = x;
             }
         }
         let mut growing = HashMap::with_capacity(covered.len());
@@ -657,16 +662,55 @@ fn union(polygons: &[Vec<[f32; 2]>]) -> (Vec<[f32; 2]>, Vec<u32>) {
         }
         let mut ended: Vec<((usize, usize), f64)> = open.drain().collect();
         ended.sort_unstable_by_key(|(span, _)| *span);
-        for (span, from) in ended {
-            emit(span, from, top);
-        }
+        trapezoids.extend(ended.into_iter().map(|(span, from)| (span, from, top)));
         open = growing;
     }
     if let Some(&end) = heights.last() {
         let mut ended: Vec<((usize, usize), f64)> = open.drain().collect();
         ended.sort_unstable_by_key(|(span, _)| *span);
-        for (span, from) in ended {
-            emit(span, from, end);
+        trapezoids.extend(ended.into_iter().map(|(span, from)| (span, from, end)));
+    }
+    triangles(&sides, &trapezoids)
+}
+
+/// The trapezoids `(left side, right side), from, to` as triangles. A level edge takes in the corners every other
+/// trapezoid has on it: an edge that passed one by would be rounded away from it, leaving a pinhole.
+fn triangles(sides: &[Side], trapezoids: &[((usize, usize), f64, f64)]) -> (Vec<[f32; 2]>, Vec<u32>) {
+    // The corners at each height, left to right.
+    let mut level: HashMap<u64, Vec<f64>> = HashMap::new();
+    for &((left, right), from, to) in trapezoids {
+        for y in [from, to] {
+            level.entry(y.to_bits()).or_default().extend([sides[left].x_at(y), sides[right].x_at(y)]);
+        }
+    }
+    for corners in level.values_mut() {
+        corners.sort_by(f64::total_cmp);
+        corners.dedup();
+    }
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    for &((left, right), from, to) in trapezoids {
+        let edge = |y: f64| {
+            let (low, high) = (sides[left].x_at(y), sides[right].x_at(y));
+            let mut edge = vec![low];
+            edge.extend(level[&y.to_bits()].iter().copied().filter(|x| *x > low && *x < high));
+            edge.push(high);
+            edge
+        };
+        let (upper, lower) = (edge(from), edge(to));
+        let base = vertices.len() as u32;
+        vertices.extend(upper.iter().map(|x| [*x as f32, from as f32]));
+        vertices.extend(lower.iter().rev().map(|x| [*x as f32, to as f32]));
+        let below = |j: usize| base + (upper.len() + lower.len() - 1 - j) as u32;
+        // Zip the two edges, stepping along whichever has the nearer next corner.
+        let (mut i, mut j) = (0, 0);
+        while i + 1 < upper.len() || j + 1 < lower.len() {
+            if j + 1 == lower.len() || (i + 1 < upper.len() && upper[i + 1] <= lower[j + 1]) {
+                indices.extend([base + i as u32, base + i as u32 + 1, below(j)]);
+                i += 1;
+            } else {
+                indices.extend([base + i as u32, below(j + 1), below(j)]);
+                j += 1;
+            }
         }
     }
     (vertices, indices)
@@ -1122,6 +1166,17 @@ mod tests {
             shape.records.push(Record::Line { dx, dy });
         }
         assert!((area(&tessellate(&shape).expect("tessellate")[0]) - 7_500.0).abs() < 1.0);
+    }
+
+    /// Two triangles that share a slanted side, and the same side again from a third polygon on top of one, are covered
+    /// by trapezoids that reach right across: no two of them meet along that side.
+    #[test]
+    fn a_shared_side_does_not_split_the_union() {
+        let low = vec![[0.0, 0.0], [70.0, 30.0], [0.0, 30.0]];
+        let high = vec![[0.0, 0.0], [70.0, 0.0], [70.0, 30.0]];
+        let (vertices, indices) = union(&[low.clone(), high, low]);
+        assert_eq!(indices.len(), 6, "{vertices:?}");
+        assert_eq!(vertices, [[0.0, 0.0], [70.0, 0.0], [70.0, 30.0], [0.0, 30.0]]);
     }
 
     #[test]
