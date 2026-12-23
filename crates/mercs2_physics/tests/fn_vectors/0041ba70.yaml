@@ -1,0 +1,43 @@
+# 0x41BA70 (esi = a collidable; al): whether the surface is on collision layer 19 (surface_on_layer_19).
+# root = the +0xC parent chain's end (one hop here); [root+0x1C] & 0x1F == 0x13 answers 1. Else, with a parent, [parent]+0 = its shape
+# (non-null), [[[0x117504C]+0x23C]+0x74 + [shape+0xC]*4 + 0x110] bit 10, then the virtual +0x10 of the object at shape+0x10 with
+# the key [coll+4] (a stub per answer; the slot holds the stub's address as a word) & 0x1F == 0x13.
+function: 0x0041ba70
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: nineteen, convention: thiscall, args: [{name: container}, {name: key}], returns: 0x33}
+  - {name: other, convention: thiscall, args: [{name: container}, {name: key}], returns: 0x12}
+args:
+  - {name: coll, kind: in, size: 0x20, reg: esi, fields: [
+      {name: key, offset: 0x04, kind: int},
+      {name: parent, offset: 0x0C, kind: ptr, to: parent},
+      {name: filter, offset: 0x1C, kind: int, min: 0, max: 0x3F, default: 1}]}
+  - {name: parent, kind: heap, size: 0x20, fields: [
+      {name: shape, offset: 0x00, kind: ptr, to: shape},
+      {name: up, offset: 0x0C, kind: int, min: 0, max: 0, edges: none},
+      {name: filter, offset: 0x1C, kind: int, min: 0, max: 0x3F, default: 1}]}
+  - {name: shape, kind: heap, size: 0x20, fields: [
+      {name: index, offset: 0x0C, kind: int, min: 0, max: 3, edges: none},
+      {name: vt, offset: 0x10, kind: ptr, to: vt}]}
+  - {name: vt, kind: heap, size: 0x20, fields: [{name: slot4, offset: 0x10, kind: int, min: 0x0D200000, max: 0x0D200000, edges: none}]}
+  - {name: world, kind: global, address: 0x0117504C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: w}]}
+  - {name: w, kind: heap, size: 0x240, fields: [{name: t, offset: 0x23C, kind: ptr, to: t}]}
+  - {name: t, kind: heap, size: 0x78, fields: [{name: m, offset: 0x74, kind: ptr, to: m}]}
+  - {name: m, kind: heap, size: 0x120, fields: [
+      {name: m0, offset: 0x110, kind: int}, {name: m1, offset: 0x114, kind: int},
+      {name: m2, offset: 0x118, kind: int}, {name: m3, offset: 0x11C, kind: int}]}
+capture: [eax, calls]
+cases:
+  - {coll: {filter: 0x13}, parent: {filter: 0x13}}
+  - {coll: {filter: 0x13}, parent: {filter: 0x12}, shape: {index: 0}, m: {m0: 0}}
+  - {coll: {filter: 0x01}, parent: {filter: 0x33}}
+  - {coll: {filter: 0x01, parent: 0}}
+  - {coll: {filter: 0x13, parent: 0}}
+  - {parent: {shape: 0}}
+  - {shape: {index: 0}, m: {m0: 0x400}}
+  - {shape: {index: 1}, m: {m1: 0x400}, vt: {slot4: 0x0D200000}, coll: {key: 0x12345678}}
+  - {shape: {index: 2}, m: {m2: 0xFFFFFBFF}}
+  - {shape: {index: 3}, m: {m3: 0xFFFFFFFF}}
+  - {shape: {index: 1}, m: {m1: 0x400}, vt: {slot4: 0x0D200010}, coll: {key: 0x12345678}}
+generate: {seed: 8, count: 20, edges: false}
