@@ -945,10 +945,16 @@ fn fn_00743230_aim_tree_update() {
             k.samplers[i].clip.as_mut().expect("a clip").duration = f32::from_bits(word(&c.inputs[17 + i], 0x0C));
         }
         let before = k.samplers.clone();
+        // A fade left running on the second track moves only in the mixer's update `0x7386A0` (slot `+0x40` of its vtable
+        // `0xBD2DA0`), which the exe reaches through the Result node's walk `0x736A80`. The vectors stop at the Result node.
+        k.blend.slots_mut()[1].progress = 0.0;
+        k.blend.slots_mut()[1].rate = 1.0;
         let mut queue = ClipEventQueue::new();
         t.update(dt, present.then_some(&actor), &mut queue).expect("updates");
         let k = t.children.as_ref().expect("inner nodes");
         let cs = calls(&v, c, 7);
+        let faded = if present && actor.byte_2f4 != 0 { dt.min(1.0) } else { 0.0 };
+        assert_eq!(k.blend.slots()[1].progress, faded, "case {}: the mixer is updated once, with dt", c.index);
 
         let out = &c.outputs[0];
         same_bits("mix +0x5C", c.index, word(out, 0x5C), t.mix.to_bits());
