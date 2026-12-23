@@ -1,0 +1,19 @@
+name: view EA terms, 0x6CC1A0, the movie at the first lookup only (Session::view_terms)
+function: 0x006cc1a0
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+# As 006cc1a0.yaml with 0x609940 answering the movie, then 0.
+stubs:
+  - {name: world, convention: stdcall, args: [{name: w}], returns: [0x014D8000, 0], at: 0x00609940}
+  - {name: ctor, convention: stdcall, args: [{name: arr}, {name: size}, {name: count}, {name: fn}], returns: 0, at: 0x00401860}
+  - {name: invoke, convention: stdcall, args: [{name: a}, {name: b}, {name: c}, {name: s, reg: esi}, {name: e, reg: edi}], returns: 0, at: 0x0061C550}
+args:
+  - {name: a0, kind: int, default: 1}
+  - {name: a1, kind: int, default: 0x1234}
+  - {name: a2, kind: int, edges: none}
+  - {name: g_world, kind: global, address: 0x01175FB0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x1234}]}
+  - {name: g_obj, kind: global, address: 0x014D81E8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 3}]}
+capture: [calls]
+cases:
+  - {}
