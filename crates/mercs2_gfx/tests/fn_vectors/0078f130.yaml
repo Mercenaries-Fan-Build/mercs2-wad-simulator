@@ -1,0 +1,189 @@
+# The sort of `sortOn` (ESI = the array {pointers, count}; the comparator of 0x78BBA0 by value on the stack, seven
+#   words: +4 the names, +8 the environment, +0x10 the field comparators, +0x14 their count). It is the sort of `sort`
+#   (0078ee90.yaml) with another comparison. Here there is one field, "0", NUMERIC, and each element is an array of one
+#   number, one of four values, among up to 12 elements: ties everywhere, and ten or more partition. 0x78BBA0 and its
+#   callees run as they are. The captured pointer array gives the permutation.
+function: 0x0078F130
+name: fn_0078f130_sort_on_sort
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: self, kind: int, default: 0, min: 0, max: 0, edges: none}
+  - {name: names, kind: ptr, to: namevec}
+  - {name: env, kind: int, default: 0, min: 0, max: 0, edges: none}
+  - {name: log, kind: int, default: 0, min: 0, max: 0, edges: none}
+  - {name: fields, kind: ptr, to: fieldvec}
+  - {name: nfields, kind: int, default: 1, min: 1, max: 1, edges: none}
+  - {name: capfields, kind: int, default: 1, min: 1, max: 1, edges: none}
+  - {name: arr, kind: in, reg: esi, size: 8, fields: [{name: data, offset: 0, kind: ptr, to: data}, {name: n, offset: 4, kind: int, default: 12, min: 0, max: 12, edges: none}]}
+  - {name: namevec, kind: heap, size: 4, fields: [{name: data, offset: 0, kind: ptr, to: namedata}]}
+  - {name: namedata, kind: heap, size: 4, fields: [{name: a, offset: 0, kind: ptr, to: n0}]}
+  - {name: n0, kind: heap, size: 4, fields: [{name: s, offset: 0, kind: ptr, to: c0}]}
+  - {name: c0, kind: heap, size: 4, fields: [{name: ch, offset: 0, kind: u8, default: 0x30, min: 0x30, max: 0x30, edges: none}]}
+  - {name: fieldvec, kind: heap, size: 0x1c, fields: [{name: options, offset: 4, kind: int, default: 16, min: 16, max: 18, edges: bounded}]}
+  - name: data
+    kind: heap
+    size: 48
+    fields:
+      - {name: p0, offset: 0, kind: ptr, to: ev, at: 0}
+      - {name: p1, offset: 4, kind: ptr, to: ev, at: 16}
+      - {name: p2, offset: 8, kind: ptr, to: ev, at: 32}
+      - {name: p3, offset: 12, kind: ptr, to: ev, at: 48}
+      - {name: p4, offset: 16, kind: ptr, to: ev, at: 64}
+      - {name: p5, offset: 20, kind: ptr, to: ev, at: 80}
+      - {name: p6, offset: 24, kind: ptr, to: ev, at: 96}
+      - {name: p7, offset: 28, kind: ptr, to: ev, at: 112}
+      - {name: p8, offset: 32, kind: ptr, to: ev, at: 128}
+      - {name: p9, offset: 36, kind: ptr, to: ev, at: 144}
+      - {name: p10, offset: 40, kind: ptr, to: ev, at: 160}
+      - {name: p11, offset: 44, kind: ptr, to: ev, at: 176}
+  # the element values (type 5, an object)
+  - name: ev
+    kind: heap
+    size: 192
+    fields:
+      - {name: t0, offset: 0, kind: u8, default: 5, min: 5, max: 5, edges: none}
+      - {name: q0, offset: 4, kind: ptr, to: objs, at: 0}
+      - {name: t1, offset: 16, kind: u8, default: 5, min: 5, max: 5, edges: none}
+      - {name: q1, offset: 20, kind: ptr, to: objs, at: 64}
+      - {name: t2, offset: 32, kind: u8, default: 5, min: 5, max: 5, edges: none}
+      - {name: q2, offset: 36, kind: ptr, to: objs, at: 128}
+      - {name: t3, offset: 48, kind: u8, default: 5, min: 5, max: 5, edges: none}
+      - {name: q3, offset: 52, kind: ptr, to: objs, at: 192}
+      - {name: t4, offset: 64, kind: u8, default: 5, min: 5, max: 5, edges: none}
+      - {name: q4, offset: 68, kind: ptr, to: objs, at: 256}
+      - {name: t5, offset: 80, kind: u8, default: 5, min: 5, max: 5, edges: none}
+      - {name: q5, offset: 84, kind: ptr, to: objs, at: 320}
+      - {name: t6, offset: 96, kind: u8, default: 5, min: 5, max: 5, edges: none}
+      - {name: q6, offset: 100, kind: ptr, to: objs, at: 384}
+      - {name: t7, offset: 112, kind: u8, default: 5, min: 5, max: 5, edges: none}
+      - {name: q7, offset: 116, kind: ptr, to: objs, at: 448}
+      - {name: t8, offset: 128, kind: u8, default: 5, min: 5, max: 5, edges: none}
+      - {name: q8, offset: 132, kind: ptr, to: objs, at: 512}
+      - {name: t9, offset: 144, kind: u8, default: 5, min: 5, max: 5, edges: none}
+      - {name: q9, offset: 148, kind: ptr, to: objs, at: 576}
+      - {name: t10, offset: 160, kind: u8, default: 5, min: 5, max: 5, edges: none}
+      - {name: q10, offset: 164, kind: ptr, to: objs, at: 640}
+      - {name: t11, offset: 176, kind: u8, default: 5, min: 5, max: 5, edges: none}
+      - {name: q11, offset: 180, kind: ptr, to: objs, at: 704}
+  # the array objects: +0x10 the object interface, +0x34 the elements, +0x38 their count
+  - name: objs
+    kind: heap
+    size: 768
+    fields:
+      - {name: v0, offset: 16, kind: int, default: 0x00BDADD0, min: 0x00BDADD0, max: 0x00BDADD0, edges: none}
+      - {name: d0, offset: 52, kind: ptr, to: ds, at: 0}
+      - {name: c0n, offset: 56, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: v1, offset: 80, kind: int, default: 0x00BDADD0, min: 0x00BDADD0, max: 0x00BDADD0, edges: none}
+      - {name: d1, offset: 116, kind: ptr, to: ds, at: 4}
+      - {name: c1n, offset: 120, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: v2, offset: 144, kind: int, default: 0x00BDADD0, min: 0x00BDADD0, max: 0x00BDADD0, edges: none}
+      - {name: d2, offset: 180, kind: ptr, to: ds, at: 8}
+      - {name: c2n, offset: 184, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: v3, offset: 208, kind: int, default: 0x00BDADD0, min: 0x00BDADD0, max: 0x00BDADD0, edges: none}
+      - {name: d3, offset: 244, kind: ptr, to: ds, at: 12}
+      - {name: c3n, offset: 248, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: v4, offset: 272, kind: int, default: 0x00BDADD0, min: 0x00BDADD0, max: 0x00BDADD0, edges: none}
+      - {name: d4, offset: 308, kind: ptr, to: ds, at: 16}
+      - {name: c4n, offset: 312, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: v5, offset: 336, kind: int, default: 0x00BDADD0, min: 0x00BDADD0, max: 0x00BDADD0, edges: none}
+      - {name: d5, offset: 372, kind: ptr, to: ds, at: 20}
+      - {name: c5n, offset: 376, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: v6, offset: 400, kind: int, default: 0x00BDADD0, min: 0x00BDADD0, max: 0x00BDADD0, edges: none}
+      - {name: d6, offset: 436, kind: ptr, to: ds, at: 24}
+      - {name: c6n, offset: 440, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: v7, offset: 464, kind: int, default: 0x00BDADD0, min: 0x00BDADD0, max: 0x00BDADD0, edges: none}
+      - {name: d7, offset: 500, kind: ptr, to: ds, at: 28}
+      - {name: c7n, offset: 504, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: v8, offset: 528, kind: int, default: 0x00BDADD0, min: 0x00BDADD0, max: 0x00BDADD0, edges: none}
+      - {name: d8, offset: 564, kind: ptr, to: ds, at: 32}
+      - {name: c8n, offset: 568, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: v9, offset: 592, kind: int, default: 0x00BDADD0, min: 0x00BDADD0, max: 0x00BDADD0, edges: none}
+      - {name: d9, offset: 628, kind: ptr, to: ds, at: 36}
+      - {name: c9n, offset: 632, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: v10, offset: 656, kind: int, default: 0x00BDADD0, min: 0x00BDADD0, max: 0x00BDADD0, edges: none}
+      - {name: d10, offset: 692, kind: ptr, to: ds, at: 40}
+      - {name: c10n, offset: 696, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: v11, offset: 720, kind: int, default: 0x00BDADD0, min: 0x00BDADD0, max: 0x00BDADD0, edges: none}
+      - {name: d11, offset: 756, kind: ptr, to: ds, at: 44}
+      - {name: c11n, offset: 760, kind: int, default: 1, min: 1, max: 1, edges: none}
+  # each array's one element
+  - name: ds
+    kind: heap
+    size: 48
+    fields:
+      - {name: e0, offset: 0, kind: ptr, to: nums, at: 0}
+      - {name: e1, offset: 4, kind: ptr, to: nums, at: 16}
+      - {name: e2, offset: 8, kind: ptr, to: nums, at: 32}
+      - {name: e3, offset: 12, kind: ptr, to: nums, at: 48}
+      - {name: e4, offset: 16, kind: ptr, to: nums, at: 64}
+      - {name: e5, offset: 20, kind: ptr, to: nums, at: 80}
+      - {name: e6, offset: 24, kind: ptr, to: nums, at: 96}
+      - {name: e7, offset: 28, kind: ptr, to: nums, at: 112}
+      - {name: e8, offset: 32, kind: ptr, to: nums, at: 128}
+      - {name: e9, offset: 36, kind: ptr, to: nums, at: 144}
+      - {name: e10, offset: 40, kind: ptr, to: nums, at: 160}
+      - {name: e11, offset: 44, kind: ptr, to: nums, at: 176}
+  - name: nums
+    kind: heap
+    size: 192
+    fields:
+      - {name: t0, offset: 0, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h0, offset: 15, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k0, offset: 14, kind: u8, default: 0, min: 0, max: 3, edges: bounded}
+      - {name: t1, offset: 16, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h1, offset: 31, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k1, offset: 30, kind: u8, default: 0, min: 0, max: 3, edges: bounded}
+      - {name: t2, offset: 32, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h2, offset: 47, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k2, offset: 46, kind: u8, default: 0, min: 0, max: 3, edges: bounded}
+      - {name: t3, offset: 48, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h3, offset: 63, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k3, offset: 62, kind: u8, default: 0, min: 0, max: 3, edges: bounded}
+      - {name: t4, offset: 64, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h4, offset: 79, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k4, offset: 78, kind: u8, default: 0, min: 0, max: 3, edges: bounded}
+      - {name: t5, offset: 80, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h5, offset: 95, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k5, offset: 94, kind: u8, default: 0, min: 0, max: 3, edges: bounded}
+      - {name: t6, offset: 96, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h6, offset: 111, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k6, offset: 110, kind: u8, default: 0, min: 0, max: 3, edges: bounded}
+      - {name: t7, offset: 112, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h7, offset: 127, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k7, offset: 126, kind: u8, default: 0, min: 0, max: 3, edges: bounded}
+      - {name: t8, offset: 128, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h8, offset: 143, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k8, offset: 142, kind: u8, default: 0, min: 0, max: 3, edges: bounded}
+      - {name: t9, offset: 144, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h9, offset: 159, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k9, offset: 158, kind: u8, default: 0, min: 0, max: 3, edges: bounded}
+      - {name: t10, offset: 160, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h10, offset: 175, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k10, offset: 174, kind: u8, default: 0, min: 0, max: 3, edges: bounded}
+      - {name: t11, offset: 176, kind: u8, default: 3, min: 3, max: 3, edges: none}
+      - {name: h11, offset: 191, kind: u8, default: 64, min: 64, max: 64, edges: none}
+      - {name: k11, offset: 190, kind: u8, default: 0, min: 0, max: 3, edges: bounded}
+  # the game's allocator, whose free (+8) takes the comparators' vector as the sort ends
+  - {name: heapg, kind: global, address: 0x00CFB25C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: heapobj}]}
+  - {name: heapobj, kind: heap, size: 4, fields: [{name: vt, offset: 0, kind: ptr, to: heapvt}]}
+  - {name: heapvt, kind: heap, size: 16, fields: [{name: free, offset: 8, kind: stub, to: free}]}
+stubs:
+  - {name: free, convention: thiscall, args: [{name: self}, {name: block}], returns: 0}
+capture: ["out:data"]
+poke:
+  # the field comparators' vector shrinks to nothing as the sort ends (see 0078cde0.yaml)
+  - {address: 0x024552D0, bytes: "c8eb7800"}
+libraries: [msvcr80.dll]
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+cases:
+  # every element equal, at each length the code branches on
+  - {arr: {n: 0}}
+  - {arr: {n: 1}}
+  - {arr: {n: 2}}
+  - {arr: {n: 9}}
+  - {arr: {n: 10}}
+  - {arr: {n: 11}}
+  - {arr: {n: 12}}
+generate: {seed: 41, count: 150, edges: false}
