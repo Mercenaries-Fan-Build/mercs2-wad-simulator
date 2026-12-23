@@ -1,0 +1,28 @@
+name: a pitch fade on a record, 0x82FB30 (FUN_0082fb30, categories::CategoryTable::fade_record_pitch)
+function: 0x0082FB30
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+# Registers: ecx = the record, edi = the slots object. Stack: guid, level (f32), length (f32); `ret 0xC`. Caller: 0x82F380. Calls 0x8301E0.
+# The pitch bank is the second sixteen slots (+0x2C4). The buffer is filled with 0x11 except the fields: slots 23 and 31 link the record,
+#   slots 16 and 18 are free unless the case occupies them; slot 7 (the other bank) also links the record and stays untouched.
+# A link a case changes is an `int` field (the harness writes a `ptr` field's target whatever a case says): 0x0E0007A0 is this spec's
+#   pool address of record 1.
+# Branches (cases that reach each): as 0082fa80.yaml, one case each, in the second bank.
+# Control word 0x027F (INFERRED main thread; FLD/FSTP only).
+args:
+  - {name: record, kind: ptr, to: recs, at: 0x10, reg: ecx}
+  - {name: slots, kind: heap, size: 0x584, fill: 0x11, fields: [{name: a7, offset: 0x138, kind: ptr, to: recs, at: 0x10}, {name: a16, offset: 0x2C4, kind: int, min: 0, max: 0, edges: none}, {name: s16, offset: 0x2D0, kind: int, min: 0, max: 3, default: 2, edges: none}, {name: k16, offset: 0x2D4, kind: int, min: 1, max: 1, edges: none}, {name: r16, offset: 0x2D8, kind: int, min: 0, max: 0, edges: none}, {name: a18, offset: 0x31C, kind: int, min: 0, max: 0, edges: none}, {name: s18, offset: 0x328, kind: int, min: 0, max: 3, default: 2, edges: none}, {name: k18, offset: 0x32C, kind: int, min: 1, max: 1, edges: none}, {name: r18, offset: 0x330, kind: int, min: 0, max: 0, edges: none}, {name: a23, offset: 0x3F8, kind: int, min: 0x0E0007A0, max: 0x0E0007A0, edges: none}, {name: s23, offset: 0x404, kind: int, min: 0, max: 3, default: 3, edges: none}, {name: k23, offset: 0x408, kind: int, min: 1, max: 1, edges: none}, {name: r23, offset: 0x40C, kind: int, min: -1, max: 3, default: 1, edges: none}, {name: t23, offset: 0x414, kind: f32, min: -1, max: 2, default: 0.5, edges: none}, {name: a31, offset: 0x558, kind: int, min: 0x0E0007A0, max: 0x0E0007A0, edges: none}, {name: s31, offset: 0x564, kind: int, min: 0, max: 3, default: 1, edges: none}, {name: k31, offset: 0x568, kind: int, min: 1, max: 1, edges: none}, {name: r31, offset: 0x56C, kind: int, min: -1, max: 3, default: 0, edges: none}]}
+  - {name: slotp, kind: ptr, to: slots, reg: edi}
+  - {name: guid, kind: int, min: 0, max: 9}
+  - {name: level, kind: f32, min: -1, max: 2}
+  - {name: length, kind: f32, min: 0, max: 4}
+  - {name: recs, kind: heap, size: 0x40, fields: [{name: v1, offset: 0x14, kind: f32, min: -1, max: 2}, {name: w1, offset: 0x18, kind: f32, min: -1, max: 2}]}
+capture: ["out:slots", "out:recs"]
+cases:
+  - {guid: 5, level: 0.25, length: 1.0, recs: {v1: 0.75, w1: 1.25}}
+  - {guid: 5, level: 0.25, length: 1.0, slots: {a23: "0x00000000"}, recs: {v1: 0.75, w1: 1.25}}
+  - {guid: 5, level: 0.25, length: 1.0, slots: {a23: "0x00000000", a31: "0x00000000"}, recs: {v1: 0.75, w1: 1.25}}
+  - {guid: 5, level: 0.25, length: 1.0, slots: {a16: "0x11111111", a23: "0x22222222", a31: "0x22222222"}, recs: {v1: 0.75, w1: 1.25}}
+  - {guid: 5, level: 0.25, length: 1.0, slots: {a16: "0x11111111", a18: "0x11111111", a23: "0x22222222", a31: "0x22222222"}, recs: {v1: 0.75, w1: 1.25}}
+generate: {seed: 82830, count: 40, edges: true}
