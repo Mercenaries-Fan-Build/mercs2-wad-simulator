@@ -1,0 +1,21 @@
+# 0x597860: `behaviours::flee_score`. ECX = the "Flee" node; ST0 = 1.0 when bit 1 of +0x2C is set; else, when the byte +0x70 is not 0,
+# 1.0 if one draw of [0xDFCBAC] (two steps) is above [0xBA8724] (0.4); else 0.
+function: 0x00597860
+name: fn_00597860
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+args:
+  - name: self
+    kind: this
+    size: 0x80
+    fields:
+      - {name: flags, offset: 0x2C, kind: int, default: 0}
+      - {name: trigger, offset: 0x70, kind: int, default: 1}
+  - {name: seed, kind: global, address: 0x00DFCBAC, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+capture: [st0, "mem:0x00DFCBAC:4"]
+cases:
+  - {self: {trigger: 0x100}}
+  - {self: {flags: 2, trigger: 0}}
+  - {self: {flags: 1, trigger: 0}}
+generate: {seed: 48, count: 60, edges: true}
