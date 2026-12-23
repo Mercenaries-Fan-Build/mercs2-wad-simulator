@@ -1,0 +1,87 @@
+# 0x611D50: the distance to each player's marked waypoint; [esp+4] = the overlay; ret 4.
+# Players: 0x6CDAC0 / 0x6CDAF0 / 0x665AF0 / 0x5857E0 run on built tables. Player pool: count at 0xDF9BA8, pages
+# at 0xDF9C00 (0x01990000 -> entries at 0x01990100 -> records 0x01991000 and 0x01992000; +0x2C the index, +0x30,
+# +0x20 the object, +0x454 the waypoint key). [0x17C0DD0] = 2 slots. 0x6CD960 (the local index) is a stub
+# answering 0. Waypoint records: the pool 0x17BF248 takes 0x649C00 (a stub answering 0x01993000 then
+# 0x01993100, position at +0x3C); the transform pool 0x17C02D8 takes 0x64A090 (a stub answering none).
+# GetTransform's lookup 0x6496B0 is a stub answering slot 0 (index 0x100: no transform, the viewer is zero).
+# Branches: no player (both +0x30 = -1), a gone player, key 0, no transform. 00611d50z.yaml: no record.
+function: 0x00611d50
+convention: stdcall
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00DF9CD8, bytes: "00009801"}
+  - {address: 0x00DF9D00, bytes: "00019801"}
+  - {address: 0x00DF9CB0, bytes: "00010000"}
+  - {address: 0x00DF9CB4, bytes: "20000800"}
+  - {address: 0x01980100, bytes: "0002980100000000"}
+  - {address: 0x00DF9BA8, bytes: "02000000"}
+  - {address: 0x00DF9BB0, bytes: "00010000"}
+  - {address: 0x00DF9BB4, bytes: "04000800"}
+  - {address: 0x00DF9C00, bytes: "00009901"}
+  - {address: 0x01990000, bytes: "00019901"}
+  - {address: 0x01990100, bytes: "0010990100209901"}
+  - {address: 0x017C0DD0, bytes: "02000000"}
+  - {address: 0x017BF250, bytes: "00000000"}
+  - {address: 0x017C02E0, bytes: "08000000"}
+  - {address: 0x0199102C, bytes: "00000000"}
+  - {address: 0x0199202C, bytes: "01000000"}
+  - {address: 0x00B05304, bytes: "4000200D"}
+  - {address: 0x00B052EC, bytes: "5000200D"}
+stubs:
+  - {name: find, at: 0x006496b0, convention: thiscall, args: [{name: table}, {name: key}], returns: 0}
+  - {name: localindex, at: 0x006cd960, convention: cdecl, args: [{name: n}], returns: 0}
+  - {name: marker, at: 0x00649c00, convention: cdecl, args: [{name: table, reg: ecx}, {name: key, reg: eax}], returns: [0x01993000, 0x01993100]}
+  - {name: nohash, at: 0x0064a090, convention: cdecl, args: [], returns: 0xFFFFFFFF}
+  - {name: snprintf, convention: cdecl, args: [{name: buf}, {name: count}, {name: fmt, bytes: 3}, {name: n}], returns: 0}
+  - {name: strncpy, convention: cdecl, args: [{name: dst}, {name: src}, {name: n}], returns: 0}
+  - {name: owner, at: 0x006cdb70, convention: cdecl, args: [{name: guid, reg: eax}], returns: 0x01940000}
+args:
+  - {name: self, kind: int, min: 0x01900000, max: 0x01900000, edges: bounded}
+  - {name: index, kind: global, address: 0x01980000, size: 4, fields: [{name: i, offset: 0, kind: int, min: 0, max: 0, edges: none}]}
+  - name: xf
+    kind: global
+    address: 0x01980200
+    size: 32
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -900, max: 900}
+      - {name: y, offset: 4, kind: f32, min: -900, max: 900}
+      - {name: z, offset: 8, kind: f32, min: -900, max: 900}
+  - {name: p0a, kind: global, address: 0x01991020, size: 4, fields: [{name: guid, offset: 0, kind: int, min: 1, max: 100}]}
+  - {name: p0b, kind: global, address: 0x01991030, size: 4, fields: [{name: state, offset: 0, kind: int, min: -1, max: 0, edges: bounded}]}
+  - {name: p0c, kind: global, address: 0x01991454, size: 4, fields: [{name: key, offset: 0, kind: int, min: 0, max: 1, edges: bounded}]}
+  - {name: p1a, kind: global, address: 0x01992020, size: 4, fields: [{name: guid, offset: 0, kind: int, min: 1, max: 100}]}
+  - {name: p1b, kind: global, address: 0x01992030, size: 4, fields: [{name: state, offset: 0, kind: int, min: -1, max: 0, edges: bounded}]}
+  - {name: p1c, kind: global, address: 0x01992454, size: 4, fields: [{name: key, offset: 0, kind: int, min: 0, max: 1, edges: bounded}]}
+  - name: w0
+    kind: global
+    address: 0x0199303C
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -900, max: 900}
+      - {name: y, offset: 4, kind: f32, min: -900, max: 900}
+      - {name: z, offset: 8, kind: f32, min: -900, max: 900}
+  - name: w1
+    kind: global
+    address: 0x0199313C
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -900, max: 900}
+      - {name: y, offset: 4, kind: f32, min: -900, max: 900}
+      - {name: z, offset: 8, kind: f32, min: -900, max: 900}
+  - {name: buffer, kind: global, address: 0x01900004, size: 1, fields: [{name: b, offset: 0, kind: u8, min: 0, max: 1}]}
+  - {name: counts, kind: global, address: 0x01900018, size: 8, fields: [{name: c0, offset: 0, kind: int, min: 0, max: 8, edges: bounded}, {name: c1, offset: 4, kind: int, min: 0, max: 8, edges: bounded}]}
+  - {name: owner, kind: global, address: 0x0194005C, size: 4, fields: [{name: state, offset: 0, kind: int, min: 0, max: 3, edges: bounded}]}
+  - {name: records, kind: global, address: 0x0190CC20, size: 576, fields: [{name: first, offset: 0, kind: u8, min: 0, max: 0, edges: none}]}
+capture: ["mem:0x0190CC20:576", "mem:0x01900018:8", calls]
+cases:
+  - {self: 0x01900000, p0b: {state: 0}, p0c: {key: 1}, p1b: {state: 0}, p1c: {key: 1}, counts: {c0: 0, c1: 0}, w0: {x: 3, y: 4, z: 12}, xf: {x: 0, y: 0, z: 0}}
+  - {self: 0x01900000, p0b: {state: -1}, p0c: {key: 1}, p1b: {state: -1}, p1c: {key: 1}, counts: {c0: 0, c1: 0}}
+  - {self: 0x01900000, p0b: {state: -1}, p0c: {key: 1}, p1b: {state: 0}, p1c: {key: 1}, counts: {c0: 0, c1: 0}}
+  - {self: 0x01900000, p0b: {state: 0}, p0c: {key: 0}, p1b: {state: 0}, p1c: {key: 0}, counts: {c0: 0, c1: 0}}
+  - {self: 0x01900000, p0b: {state: 0}, p0c: {key: 1}, p1b: {state: 0}, p1c: {key: 0}, index: {i: 0x100}, counts: {c0: 0, c1: 0}}
+  - {self: 0x01900000, p0b: {state: 0}, p0c: {key: 1}, p1b: {state: 0}, p1c: {key: 1}, counts: {c0: 7, c1: 0}}
+  - {self: 0x01900000, p0b: {state: 0}, p0c: {key: 1}, p1b: {state: 0}, p1c: {key: 0}, counts: {c0: 0, c1: 0}, w0: {x: "inf", y: 0, z: 0}}
+  - {self: 0x01900000, p0b: {state: 0}, p0c: {key: 1}, p1b: {state: 0}, p1c: {key: 0}, counts: {c0: 0, c1: 0}, w0: {x: "nan", y: 0, z: 0}}
+  - {self: 0x01900000, p0b: {state: 0}, p0c: {key: 1}, p1b: {state: 0}, p1c: {key: 0}, counts: {c0: 0, c1: 0}, w0: {x: 1e12, y: 0, z: 0}}
+generate: {seed: 66, count: 80, edges: false}
