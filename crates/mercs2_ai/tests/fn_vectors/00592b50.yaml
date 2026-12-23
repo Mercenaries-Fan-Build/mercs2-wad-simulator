@@ -1,0 +1,105 @@
+# 0x592B50: `behaviours::tick_group`, the update of a node with children. ECX = the node, stack dt; `ret 4`; EAX = the answer.
+# It adds dt to +0x40; while the period +0x30[lod] (lod = actor+0x74) is above the sum it answers 0. Else +0x40 = 0 and the sum is the
+# time everything below gets: the body +0x28 (a nonzero answer is the update's); children with bit 1 and not bit 0 are left (+0x1C), bit 1
+# cleared, and with bit 6 removed (0x592850, +4, +0(1)); children with bit 0 and not bit 1 get bit 1 and +0x18; each child with bit 1 is
+# updated (+0x10). A nonzero answer with the child's bit 5 sets its bit 6. An answer of 1 or the child's +0x24 leaves it, clears bit 1,
+# removes it when bit 6, and calls the node's +0x3C(child, &out) (0x592FB0 = +0xC(0) then +0x10(0); 0x77CB30 = no): when that says yes
+# the update answers `out`. Another answer leaves every running child and is the update's. At the end +0x38 (0x811D30: 0).
+# World: a node `p` with four children c0..c3, one shared vtable, one actor record; every slot but +0x38 and +0x3C is a small function
+# poked into unused image memory that appends (tag, value) pairs to a log at 0x011A5000 (count at +0, pairs from +4) and answers from the
+# node: choose (tag 2, this; tag 3, arg): `[ecx+0x94]`; update (tag 4, 3): `[ecx+0x98]`; body (tag 5, 3): `[ecx+0x9C]`; +0x18 (6),
+# +0x1C (7), 0x592850 (8, reached through a jump poked at its address), +4 (9): `ret`; +0 (10): `ret 4`.
+function: 0x00592B50
+name: fn_00592b50
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+poke:
+  - {address: 0x01175E52, bytes: "00"}
+  - {address: 0x00592850, bytes: "e92b26c100"}
+  - {address: 0x011A4C80, bytes: "8b1500501a01c704d504501a0102000000890cd508501a01ff0500501a018b4424048b1500501a01c704d504501a01030000008904d508501a01ff0500501a018b8194000000c20400"}
+  - {address: 0x011A4D00, bytes: "8b1500501a01c704d504501a0104000000890cd508501a01ff0500501a018b4424048b1500501a01c704d504501a01030000008904d508501a01ff0500501a018b8198000000c20400"}
+  - {address: 0x011A4D80, bytes: "8b1500501a01c704d504501a0105000000890cd508501a01ff0500501a018b4424048b1500501a01c704d504501a01030000008904d508501a01ff0500501a018b819c000000c20400"}
+  - {address: 0x011A4E00, bytes: "8b1500501a01c704d504501a0106000000890cd508501a01ff0500501a01c3"}
+  - {address: 0x011A4E40, bytes: "8b1500501a01c704d504501a0107000000890cd508501a01ff0500501a01c3"}
+  - {address: 0x011A4E80, bytes: "8b1500501a01c704d504501a0108000000890cd508501a01ff0500501a01c3"}
+  - {address: 0x011A4EC0, bytes: "8b1500501a01c704d504501a0109000000890cd508501a01ff0500501a01c3"}
+  - {address: 0x011A4F00, bytes: "8b1500501a01c704d504501a010a000000890cd508501a01ff0500501a01c20400"}
+args:
+  - {name: self, kind: ptr, to: p}
+  - {name: dt, kind: f32, min: 0, max: 0.5, edges: none, default: 0.1}
+  - name: vt
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: free, offset: 0x00, kind: int, edges: none, min: 0x011A4F00, max: 0x011A4F00, default: 0x011A4F00}
+      - {name: dtor, offset: 0x04, kind: int, edges: none, min: 0x011A4EC0, max: 0x011A4EC0, default: 0x011A4EC0}
+      - {name: choose, offset: 0x0C, kind: int, edges: none, min: 0x011A4C80, max: 0x011A4C80, default: 0x011A4C80}
+      - {name: update, offset: 0x10, kind: int, edges: none, min: 0x011A4D00, max: 0x011A4D00, default: 0x011A4D00}
+      - {name: enter, offset: 0x18, kind: int, edges: none, min: 0x011A4E00, max: 0x011A4E00, default: 0x011A4E00}
+      - {name: leave, offset: 0x1C, kind: int, edges: none, min: 0x011A4E40, max: 0x011A4E40, default: 0x011A4E40}
+      - {name: body, offset: 0x28, kind: int, edges: none, min: 0x011A4D80, max: 0x011A4D80, default: 0x011A4D80}
+      - {name: v38, offset: 0x38, kind: int, edges: none, min: 0x00811D30, max: 0x00811D30, default: 0x00811D30}
+      - {name: fin, offset: 0x3C, kind: int, edges: none, min: 0x00592FB0, max: 0x00592FB0, default: 0x00592FB0}
+  - name: p
+    kind: inout
+    size: 0xA0
+    fields:
+      - &vt {name: vt, offset: 0, kind: ptr, to: vt}
+      - &name {name: name, offset: 0x24, kind: int, edges: none, min: 2, max: 2, default: 2}
+      - &flags {name: flags, offset: 0x2C, kind: int, edges: none, min: 0, max: 0x7F, default: 0}
+      - &p0 {name: p0, offset: 0x30, kind: f32, edges: none, min: 0, max: 0.3, default: 0}
+      - &p1 {name: p1, offset: 0x34, kind: f32, edges: none, min: 0, max: 0.3, default: 0}
+      - &p2 {name: p2, offset: 0x38, kind: f32, edges: none, min: 0, max: 0.3, default: 0}
+      - &p3 {name: p3, offset: 0x3C, kind: f32, edges: none, min: 0, max: 0.3, default: 0}
+      - &acc {name: acc, offset: 0x40, kind: f32, edges: none, min: 0, max: 0.5, default: 0}
+      - &actor {name: actor, offset: 0x68, kind: ptr, to: a}
+      - &may {name: may, offset: 0x94, kind: int, edges: none, min: 0, max: 1, default: 1}
+      - &upd {name: upd, offset: 0x98, kind: int, edges: none, min: 0, max: 3, default: 0}
+      - &body {name: body, offset: 0x9C, kind: int, edges: none, min: 0, max: 0, default: 0}
+      - {name: child, offset: 0x64, kind: ptr, to: c0}
+  - name: c0
+    kind: inout
+    size: 0xA0
+    fields: [*vt, *name, *flags, *p0, *p1, *p2, *p3, *acc, *actor, *may, *upd, *body, {name: sib, offset: 0x60, kind: ptr, to: c1}]
+  - name: c1
+    kind: inout
+    size: 0xA0
+    fields: [*vt, *name, *flags, *p0, *p1, *p2, *p3, *acc, *actor, *may, *upd, *body, {name: sib, offset: 0x60, kind: ptr, to: c2}]
+  - name: c2
+    kind: inout
+    size: 0xA0
+    fields: [*vt, *name, *flags, *p0, *p1, *p2, *p3, *acc, *actor, *may, *upd, *body, {name: sib, offset: 0x60, kind: ptr, to: c3}]
+  - name: c3
+    kind: inout
+    size: 0xA0
+    fields: [*vt, *name, *flags, *p0, *p1, *p2, *p3, *acc, *actor, *may, *upd, *body]
+  - name: a
+    kind: inout
+    size: 0x98
+    fields:
+      - {name: lod, offset: 0x74, kind: int, edges: none, min: 0, max: 3, default: 3}
+  - {name: log, kind: global, address: 0x011A5000, size: 0x204, fields: [{name: n, offset: 0, kind: int, edges: none, min: 0, max: 0, default: 0}]}
+capture: [eax, "out:p", "out:c0", "out:c1", "out:c2", "out:c3", "mem:0x011A5000:0x204"]
+cases:
+  - {}
+  - {p: {p3: 0.5}}
+  - {dt: 0.25, p: {p3: 0.25}}
+  - {dt: "nan", p: {p3: 0.5}}
+  - {p: {p3: "nan"}}
+  - {p: {body: 1}, c0: {flags: 1}}
+  - {p: {body: 77}, c0: {flags: 2}}
+  - {c0: {flags: 2}, c1: {flags: 0x42}, c2: {flags: 1}, c3: {flags: 3}}
+  - {c0: {flags: 0x62, upd: 0}, c1: {flags: 0x22, upd: 0}}
+  - {c0: {flags: 3, upd: 1}, c1: {flags: 3}}
+  - {c0: {flags: 3, upd: 2}, c1: {flags: 3}, p: {may: 1, upd: 0}}
+  - {c0: {flags: 3, upd: 2}, c1: {flags: 3}, p: {may: 1, upd: 9}}
+  - {c0: {flags: 3, upd: 1}, p: {may: 0}}
+  - {c0: {flags: 3, upd: 3}, c1: {flags: 3}, c2: {flags: 0x43}, c3: {flags: 1}}
+  - {c0: {flags: 0x23, upd: 1}, c1: {flags: 3}}
+  - {c0: {flags: 0x23, upd: 3}, c1: {flags: 0x43}}
+  - {c0: {flags: 0x43, upd: 2}, p: {upd: 5}}
+  - {vt: {fin: 0x0077CB30}, c0: {flags: 3, upd: 1}, c1: {flags: 3, upd: 2}, c2: {flags: 0x23, upd: 1}}
+  - {vt: {fin: 0x0077CB30}, c0: {flags: 3, upd: 1}, c1: {flags: 3, upd: 9}}
+  - {c0: {flags: 3, upd: 3}, c1: {flags: 1}}
+generate: {seed: 40, count: 100, edges: false}
