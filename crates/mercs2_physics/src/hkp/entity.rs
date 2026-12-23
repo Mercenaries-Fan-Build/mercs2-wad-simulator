@@ -355,11 +355,12 @@ impl RigidBody {
     ///   fixed or keyframed keeps what it saved. A fixed motion whose copied state has stepped (`com1.w != 0`,
     ///   `0x6B23C1`) is collapsed (`0x8978E0`) at the world's current time, or without a world at
     ///   f32(f32(1.0 / com1.w) + com0.w) (`0x6B23E9`–`0x6B23FB`).
-    /// - A dynamic target of a fixed or keyframed body: the saved motion is the motion again and the saved quality type
-    ///   the quality type.
+    /// - A dynamic target of a fixed or keyframed body: the saved motion is the motion again (the child boxes are the
+    ///   caller's) and the saved quality type the quality type.
     /// - A dynamic target of a dynamic body, and a motion that is not the requested type after the restore, build the
-    ///   new motion by the motion factory `0x8D4E90` from the old one's inertia: not ported, it prints one `[unported]`
-    ///   line and leaves the motion.
+    ///   new motion by the motion factory `0x8D4E90` from the old one's inertia (`0x6B2224`–`0x6B2317`): not made
+    ///   here, since the factory's port (`body.rs`, `motion_factory`) is private to construction; it prints one
+    ///   `[unported]` line and leaves the motion.
     pub(crate) fn swap_motion(&mut self, quality_type: &mut u16, new_type: u8, world: Option<(&SolverInfo, f32)>) -> MotionTypeChange {
         let old_dynamic = is_dynamic_type(self.motion.motion_type);
         let mut change = MotionTypeChange::Changed;
@@ -583,6 +584,26 @@ pub(crate) mod fn_vectors_world_ops {
             deactivation_ref_position: [lane4(b, off + 0xF0), lane4(b, off + 0x100)],
             deactivation_ref_orientation: [word(b, off + 0x110), word(b, off + 0x114)],
         }
+    }
+
+    /// A body in no world whose motion has stepped, made fixed: the collapse at f32(f32(1.0 / com1.w) + com0.w).
+    #[test]
+    fn fn_006b2140_collapses_a_stepped_body_in_no_world() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/006b2140_stepped.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x006b2140"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let mut stepped = 0;
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}: {}", c.index, c.detail);
+            let (e_in, e_out) = (&c.inputs[0], &c.outputs[0]);
+            let mut body = RigidBody::new(motion_at(e_in, 0xD0), Material { response_type: 1, friction: 0.0, restitution: 0.0 }, 0, 0);
+            let mut quality = half(e_in, 0x2A);
+            body.swap_motion(&mut quality, c.input_u32(1) as u8, None);
+            assert_eq!(body.motion, motion_at(e_out, 0xD0), "case {}: the motion", c.index);
+            assert_eq!(quality, half(e_out, 0x2A), "case {}: the quality type", c.index);
+            stepped += usize::from(word(e_in, 0x13C) != 0);
+        }
+        assert!(stepped > 25, "{stepped}");
     }
 
     #[test]
