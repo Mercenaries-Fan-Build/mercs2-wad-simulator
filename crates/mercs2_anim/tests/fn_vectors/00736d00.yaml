@@ -1,0 +1,17 @@
+# 0x736D00 (ecx = the composite): +0x20 = 0; with a node at +0x28, +0x20 |= its vt[+0x48](); eax = +0x20.
+function: 0x00736d00
+name: fn_00736d00_composite_marks
+convention: thiscall
+fpu_cw: 0x027F
+stubs:
+  - {name: marks, convention: thiscall, args: [{name: self, reg: ecx}], returns: 0x80005}
+args:
+  - {name: node, kind: this, size: 0x2C, fields: [{name: marks, offset: 0x20, kind: int, default: 0x1234}, {name: child, offset: 0x28, kind: int, default: 27197696, min: 27197696, max: 27197696, edges: none}]}
+  - {name: child, kind: global, address: 0x019F0100, size: 4, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: vt, kind: heap, size: 0x4C, fields: [{name: m, offset: 0x48, kind: stub, to: marks}]}
+capture: [eax, "out:node", calls]
+cases:
+  - {}
+  - {node: {child: 0}}
+  - {node: {marks: 0}}
+generate: {seed: 7362, count: 10}
