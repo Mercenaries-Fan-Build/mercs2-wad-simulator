@@ -208,8 +208,14 @@ fn fn_00593dd0_velocity_or_zero() {
     let (mut moving, mut none) = (0, 0);
     for c in all_returned(&v) {
         let object = word(&c.inputs[1], 0) != 0;
-        let velocities = |_: u32| object.then(|| vec3(&c.inputs[4], 0));
+        let asked = std::cell::RefCell::new(Vec::new());
+        let velocities = |g: u32| {
+            asked.borrow_mut().push(g);
+            object.then(|| vec3(&c.inputs[4], 0))
+        };
         let port = velocity_or_zero(word(&c.inputs[0], 0), &velocities);
+        let looked: Vec<u32> = v.calls(c.index as usize, 1).expect("calls decode").iter().filter(|call| call.stub == "lookup").map(|call| call.args[0].word).collect();
+        assert_eq!(asked.into_inner(), looked, "pool lookups of case {}", c.index);
         assert_eq!(bits(port), bits(vec3(&c.outputs[0], 0)), "case {}", c.index);
         if object {
             moving += 1;
@@ -534,7 +540,14 @@ fn fn_0059ad20_leave() {
             ..Reactor::default()
         };
         let object = (word(&c.inputs[10], 0x10), word(&c.inputs[12], 0x60));
-        let message = r.leave(guid, &|_| Some(object));
+        let asked = std::cell::RefCell::new(Vec::new());
+        let message = r.leave(guid, &|g| {
+            asked.borrow_mut().push(g);
+            Some(object)
+        });
+        // The object is looked up for the guid the exe hands `0x5857E0`, and only when an actor left.
+        let looked: Vec<u32> = v.calls(c.index as usize, 4).expect("calls decode").iter().filter(|call| call.stub == "object").map(|call| call.args[0].word).collect();
+        assert_eq!(asked.into_inner(), looked, "object lookups of case {}", c.index);
 
         assert_eq!(r.actors.len() as u32, word(&c.outputs[0], 0), "count of case {}", c.index);
         for (i, a) in r.actors.iter().enumerate() {
@@ -702,10 +715,20 @@ fn check_hit(text: &str, rows: (bool, bool)) -> (usize, usize) {
             })
             .collect();
         let mut r = Reactor { actors, clock: float(&c.inputs[5], 0), cooldown: float(&c.inputs[6], 0), ..Reactor::default() };
-        let projectile = |_: u32| rows.0.then(|| word(&c.inputs[2], 0x74));
-        let weapon = |_: u32| rows.1.then(|| word(&c.inputs[3], 0x18));
+        let asked = std::cell::RefCell::new(Vec::new());
+        let projectile = |g: u32| {
+            asked.borrow_mut().push(g);
+            rows.0.then(|| word(&c.inputs[2], 0x74))
+        };
+        let weapon = |g: u32| {
+            asked.borrow_mut().push(g);
+            rows.1.then(|| word(&c.inputs[3], 0x18))
+        };
         let positions = world_positions(&c.inputs[20]);
         let posts = r.hit(&record, HitRows { projectile_74: &projectile, weapon_18: &weapon }, &positions);
+        // The guids the port looks its rows up by are the ones the exe hands `0x5857E0`.
+        let looked: Vec<u32> = v.calls(c.index as usize, 3).expect("calls decode").iter().filter(|call| call.stub == "row").map(|call| call.args[0].word).collect();
+        assert_eq!(asked.into_inner(), looked, "row lookups of case {}", c.index);
         assert!(same_nan(float(&c.outputs[0], 0), r.cooldown), "cooldown of case {}", c.index);
         for (i, a) in r.actors.iter().enumerate() {
             assert_eq!(a.behaviours.all[0].at_70, word(&c.outputs[1 + i], 0x70), "actor {i} of case {}", c.index);
