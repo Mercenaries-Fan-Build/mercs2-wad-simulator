@@ -1,0 +1,18 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x0067b320
+# name: 0x67B320 with an object that has no model: nothing happens
+# spec_sha256: 8364ca1f2c97c404d0ff156072acfded62a7cf9f24d735e893fe4b4487198240
+# convention: stdcall
+# pops: 28
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: controller:ptr->ctl+0x0,object:int,hash:int,hold:int,token:int,blend:f32,start:int,ctl:heap24
+# captures: eax,out:ctl
+# cases: 1
+# stub: 0 model at=0x00649f00 args=object:word
+# stub_args: 0 model unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x00649f00 does not say how many arguments its callers push
+# via: 0 | stub modelx1
+0	returned	-	0001000e,4d000000,58000000,00000000,00000000,0000003f,00000000,000000000000000000000000000000000000000000000000	00000000,000000000000000000000000000000000000000000000000
