@@ -1,0 +1,25 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006cc920
+# name: unlock result, 0x6CC920, no shell movie (Session::unlock_result)
+# spec_sha256: 3127b1490a63a4f9c443167b01eeea0eecca40d62b3abaaf4af67757b589cad9
+# convention: thiscall
+# pops: 4
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: self:int,a0:int,g_byte:global1@0x014cf3e5,g_world:global4@0x01175fb0,g_res:global4@0x01175fe4
+# captures: mem:0x014CF3E5:1,mem:0x01175FE4:4,calls
+# cases: 2
+# stub: 0 ask at=0x00615680 args=q0:word,q1:word,q2:word,q3:word,q4:word,q5:word,q6:word,q7:word,q8:word
+# stub: 1 ctor at=0x00401860 args=arr:word,size:word,count:word,fn:word
+# stub: 2 world at=0x00609940 args=w:word
+# stub_args: 0 ask unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x00615680 does not say how many arguments its callers push
+# stub_args: 1 ctor unchecked the exe's code at 0x00401860 does not settle it: an indirect jump at 0x00401879: where it goes is not in the code
+# stub_args: 2 world checked ret=4 at=0x00609940
+# via: 0-1 | stub askx1
+# via: 0-1 | stub ctorx1
+# via: 0-1 | stub worldx1
+0	returned	-	44f24c01,00000000,aa,34120000,aaaaaaaa	01,24000000,030000000000000056c96c0071487c1a2e5725b7010000002e71754c00000000acfdbc00010000000000000000000000010000007ac96c00f0ff0e0f100000000100000050ea6c000200000085c96c0034120000
+1	returned	-	44f24c01,01000000,aa,34120000,aaaaaaaa	aa,24000000,0300000000000000bec96c0071487c1affeaf080010000002e71754c0000000068febc0001000000000000000000000001000000e2c96c00f0ff0e0f100000000100000050ea6c0002000000edc96c0034120000
