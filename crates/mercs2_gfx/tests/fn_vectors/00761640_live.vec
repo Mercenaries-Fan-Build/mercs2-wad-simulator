@@ -1,0 +1,75 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00761640
+# name: fn_00761640_live
+# spec_sha256: 73270cc53259f84b1245214ae78b77dc7c5322aade1c746acde511af69fa5cfc
+# convention: stdcall
+# pops: 12
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: heap:dump100663296@0x1c000000,strings:dump12288@0x294aa000,locale:dump16384@0x05890000,a:heap16,pa:ptr->a+0x0,env:int,b:in16
+# captures: out:a
+# cases: 11
+# imports: FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetModuleHandleA=model GetProcAddress=model GetTickCount=model InitializeCriticalSectionAndSpinCount=model InterlockedCompareExchange=model InterlockedDecrement=model InterlockedExchange=model InterlockedExchangeAdd=model InterlockedIncrement=model QueryPerformanceCounter=model QueryPerformanceFrequency=model SetLastError=model TlsGetValue=model TlsSetValue=model msvcr80.dll=library ntdll.dll=library
+# library: msvcr80.dll base=0x6cd00000 size=0x9b000 sha256=3bd97d4115f1c22567d0fe5990d4fc64179c588c1e946ce8a65247cd109e1bb1 pages_not_captured=0 source=dump:chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# library: ntdll.dll base=0x77c00000 size=0x1b2000 sha256=8d15b33843aae5e560f769f7c10a181da63471f2a3baf1ee744ad0ebad622929 pages_not_captured=0 source=dump:chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# dump_map: heap address=0x1c000000 size=0x6000000 sha256=f045db17ee11e731ac647ae0906bb0ef5c9213dd72a5dcf9e24ceb88d36a6974 pages_not_captured=0 dump=chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# dump_map: strings address=0x294aa000 size=0x3000 sha256=73dfb49cf87cdc7acc0535e5bb22c2ba9392f03e1fbaf1bbe704c908d2b68b1f pages_not_captured=0 dump=chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# dump_map: locale address=0x05890000 size=0x4000 sha256=a6c5370d615a065885185a97915a3792193081f01ddaa7e78b488f2e2d41a64d pages_not_captured=0 dump=chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# slots: census_sha256=584261029106b07b38b8ca786fd189cfc48739a462d20f07db27d891edf1fecb dump=chris-jacobs-mid-mission sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# via: 6-7 | FlsGetValue(6)
+# via: 6-7 | FlsGetValuex4
+# via: 6-7 | GetLastError
+# via: 6-7 | GetLastErrorx4
+# via: 6-7 | GetModuleHandleA("KERNEL32.DLL")=0x76800000
+# via: 6-7 | GetModuleHandleAx1
+# via: 6-7 | GetProcAddress(0x76800000,"DecodePointer")=0x77c6aef0
+# via: 6-7 | GetProcAddressx1
+# via: 6-7 | InterlockedIncrementx3
+# via: 6-7 | SetLastError(0x0)
+# via: 6-7 | SetLastErrorx4
+# via: 6-7 | TlsGetValue(15)
+# via: 6-7 | TlsGetValuex5
+# via: 6-7 | TlsSetValue(15)
+# via: 6-7 | TlsSetValuex1
+# via: 6-7 | msvcr80.dll!$I10_OUTPUTx1
+# via: 6-7 | msvcr80.dll!__set_flsgetvaluex4
+# via: 6-7 | msvcr80.dll!_decode_pointerx1
+# via: 6-7 | msvcr80.dll!_errnox1
+# via: 6-7 | msvcr80.dll!_get_winmajorx1
+# via: 6-7 | msvcr80.dll!_getptdx3
+# via: 6-7 | msvcr80.dll!_lockx2
+# via: 6-7 | msvcr80.dll!_unlockx2
+# via: 6-7 | msvcr80.dll!_vsnprintf_s_lx1
+# via: 6-7 | msvcr80.dll!_vsnprintf_sx1
+# via: 8 | msvcr80.dll!memcpyx2
+# via: 6-7 | msvcr80.dll!memmovex2
+# via: 6-7 | msvcr80.dll!strcpy_sx1
+# via: 6-7 | msvcr80.dll!strlenx3
+# via: 8 | msvcr80.dll!tolowerx9
+# via: 6-7 | ntdll.dll!RtlDecodePointerx1
+# via: 6-7 | ntdll.dll!RtlEnterCriticalSectionx2
+# via: 6-7 | ntdll.dll!RtlLeaveCriticalSectionx2
+# via: 6-7 | read teb+0x0 (4B)
+# via: 6-7 | read teb+0x18 (4B)
+# via: 6-7 | read teb+0x24 (4B)
+# via: 6-7 | read tls_array[1026] (4B)
+# via: 6-7 | read tls_array[1050] (4B)
+# via: 6-7 | read tls_array[1051] (4B)
+# via: 6-7 | read tls_array[1052] (1B)
+# via: 6-7 | read tls_array[1052] (4B)
+# via: 8 | slot 0x024555F0 -> 0x00464494 (dump chris-jacobs-mid-mission, 0 bytes of body differ from the file)
+0	returned	-	,,,03000000000000000000000000000440,0001000e,a0c6ad1e,0300000000000000000000000000f03f	03000000000000000000000000000c40
+1	returned	-	,,,0300000000000000000000000000f87f,0001000e,a0c6ad1e,0300000000000000000000000000f03f	0300000000000000000000000000f87f
+2	returned	-	,,,03000000000000009a9999999999b93f,0001000e,a0c6ad1e,03000000000000009a9999999999c93f	0300000000000000343333333333d33f
+3	returned	-	,,,02000000010000000000000000000000,0001000e,a0c6ad1e,0300000000000000000000000000f03f	03000000010000000000000000000040
+4	returned	-	,,,01000000000000000000000000000000,0001000e,a0c6ad1e,0300000000000000000000000000f03f	0300000000000000000000000000f8ff
+5	returned	-	,,,00000000000000000000000000000000,0001000e,a0c6ad1e,0300000000000000000000000000f03f	0300000000000000000000000000f8ff
+6	left	0x6D2EE000 KERNEL32.dll!VirtualAlloc from 0x6D2EE000	,,,04000000701dac1e0000000000000000,0001000e,a0c6ad1e,0300000000000000000000000000f03f	-
+7	left	0x6D2EE000 KERNEL32.dll!VirtualAlloc from 0x6D2EE000	,,,0300000000000000000000000000f03f,0001000e,a0c6ad1e,04000000701dac1e0000000000000000	-
+8	returned	-	,,,04000000701dac1e0000000000000000,0001000e,a0c6ad1e,04000000581dac1e0000000000000000	0400000078dda91e0000000000000000
+9	left	0x6D2EE000 KERNEL32.dll!VirtualAlloc from 0x6D2EE000	,,,05000000c0e2c31e0000000000000000,0001000e,a0c6ad1e,0300000000000000000000000000f03f	-
+10	left	0x6D2EE000 KERNEL32.dll!VirtualAlloc from 0x6D2EE000	,,,05000000c0e2c31e0000000000000000,0001000e,a0c6ad1e,04000000701dac1e0000000000000000	-
