@@ -1035,6 +1035,27 @@ mod fn_vectors_t_banks {
         assert!(fired >= 8 && mode_rows >= 10 && left_mode >= 2, "fired {fired}, temporary rows {mode_rows}, left {left_mode}");
     }
 
+    // OPEN 0x00601DD0: the ambience player `[0x1175FA8]`, which the port does not have. While its playing byte `+0x30` is
+    // set on entering the temporary mode, the exe makes no temporary request that update, and its drain fires a
+    // temporary load's callback before the bank has a slot; the port requests in the same update and holds the callback
+    // until the bank is resident. With no temporary entry left the exe stays in the mode until the player has started
+    // again; the port leaves it. The test below states the exe's answers and compares no port item.
+
+    /// `0x601DD0` where the ambience player decides: the exe's side only.
+    #[test]
+    fn fn_00601dd0_ambience_rows_the_port_answers_otherwise() {
+        let v = load(include_str!("../tests/fn_vectors/00601dd0_ambience.vec"), "0x00601dd0");
+        assert_eq!(v.cases.len(), 2);
+
+        let entered = manager_of(&v.cases[0].outputs[0]);
+        assert_eq!(state_of(&entered).slots, vec![(101, TYPE_SOUNDBANK, 4, OWNER_WEAPON, 0)], "evicted, nothing asked for");
+        assert_eq!((entered.temp_mode, entered.temp_count, entered.queued), (true, 1, 0), "the callback has fired");
+        assert!(entered.callbacks.0.iter().all(Option::is_none));
+
+        let leaving = manager_of(&v.cases[1].outputs[0]);
+        assert_eq!((leaving.temp_mode, leaving.temp_count, leaving.slots.len()), (true, 0, 0), "still in the mode");
+    }
+
     /// `0x6026C0`: [`BankManager::request`]. A row makes a stream request exactly when the port makes a slot.
     #[test]
     fn fn_006026c0_request() {
