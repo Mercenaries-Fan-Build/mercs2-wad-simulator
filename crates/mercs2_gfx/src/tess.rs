@@ -582,11 +582,17 @@ impl Side {
     }
 }
 
-/// The heights at which two of the sides, sorted by top, cross inside both.
-fn crossings(sides: &[Side], out: &mut Vec<f64>) {
+/// The heights at which two of the sides, sorted by top, cross inside both. `false` when more than `pairs` pairs of
+/// sides share a height: it has stopped there, and `out` is not all of them.
+fn crossings(sides: &[Side], out: &mut Vec<f64>, pairs: usize) -> bool {
+    let mut seen = 0;
     for (i, a) in sides.iter().enumerate() {
         let (left, right) = (a.top[0].min(a.bottom[0]), a.top[0].max(a.bottom[0]));
         for b in sides[i + 1..].iter().take_while(|b| b.top[1] < a.bottom[1]) {
+            seen += 1;
+            if seen > pairs {
+                return false;
+            }
             if b.top[0].min(b.bottom[0]) >= right || b.top[0].max(b.bottom[0]) <= left {
                 continue;
             }
@@ -604,11 +610,26 @@ fn crossings(sides: &[Side], out: &mut Vec<f64>) {
             }
         }
     }
+    true
 }
 
 /// The most side-and-band visits one sweep makes, about a tenth of a second's worth. The most a shipped line needs
 /// is a quarter of it.
 const UNION_WORK: usize = 10_000_000;
+
+/// The most pairs of sides one search for crossings looks at. The most a shipped line needs is under a third of it.
+const UNION_PAIRS: usize = 20_000_000;
+
+/// The union of each half of the polygons: the places the halves share are painted twice.
+fn union_of_halves(polygons: &[Vec<[f32; 2]>]) -> (Vec<[f32; 2]>, Vec<u32>) {
+    let (first, second) = polygons.split_at(polygons.len() / 2);
+    let (mut vertices, mut indices) = union(first);
+    let (more_vertices, more_indices) = union(second);
+    let base = vertices.len() as u32;
+    vertices.extend(more_vertices);
+    indices.extend(more_indices.iter().map(|i| base + i));
+    (vertices, indices)
+}
 
 /// Spans of one band this close, in twips, are the same side written twice.
 const TOUCH: f64 = 1e-6;
@@ -643,21 +664,18 @@ fn union(polygons: &[Vec<[f32; 2]>]) -> (Vec<[f32; 2]>, Vec<u32>) {
         }
     }
     sides.sort_by(|a, b| a.top[1].total_cmp(&b.top[1]));
-    crossings(&sides, &mut heights);
+    // A line that lies on itself many times over costs the square of its length to search and to sweep, so past
+    // either limit it is united half by half.
+    if !crossings(&sides, &mut heights, if polygons.len() > 1 { UNION_PAIRS } else { usize::MAX }) {
+        return union_of_halves(polygons);
+    }
     heights.sort_by(f64::total_cmp);
     heights.dedup_by(|a, b| *a - *b < 1e-7);
-    // The sweep visits every side once for each band it spans. Past the limit the line is united half by half, which
-    // paints the places the halves share twice.
+    // The sweep visits every side once for each band it spans.
     let at = |y: f64| heights.partition_point(|h| *h < y);
     let work: usize = sides.iter().map(|s| at(s.bottom[1]) - at(s.top[1])).sum();
     if work > UNION_WORK && polygons.len() > 1 {
-        let (first, second) = polygons.split_at(polygons.len() / 2);
-        let (mut vertices, mut indices) = union(first);
-        let (more_vertices, more_indices) = union(second);
-        let base = vertices.len() as u32;
-        vertices.extend(more_vertices);
-        indices.extend(more_indices.iter().map(|i| base + i));
-        return (vertices, indices);
+        return union_of_halves(polygons);
     }
 
     let mut trapezoids = Vec::new();
