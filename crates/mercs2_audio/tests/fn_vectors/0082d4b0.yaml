@@ -41,6 +41,8 @@ args:
       {name: tnode, offset: 0x10, kind: ptr, to: tail}]}
   - {name: gtable, kind: global, address: 0x011763F4, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: table}]}
   - {name: galloc, kind: global, address: 0x01176400, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: alloc}]}
+  # Not read by the function: the record's address, for the test.
+  - {name: addrs, kind: heap, size: 4, fields: [{name: rec, offset: 0, kind: ptr, to: rec}]}
 capture: [eax, "out:alloc", "out:slots", "out:rec", "out:n0", "out:n1", "out:n2", "out:n3", "out:table", "out:tail"]
 cases:
   - {lo: 0x1262DAF0, hi: 0, size: 65520}
