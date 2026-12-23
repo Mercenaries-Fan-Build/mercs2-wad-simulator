@@ -3085,6 +3085,35 @@ mod fn_vectors_flash_toprim {
         assert_eq!((compared, skipped), (7, 4));
     }
 
+    /// `00761820_live.vec`: `==` on the rows that need the environment (strings, objects against primitives).
+    #[test]
+    fn fn_00761820_strings_and_objects_with_the_live_environment() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/00761820_live.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00761820"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert_eq!(v.cases.len(), 15, "the rows of the spec");
+        let (mut p, _) = player();
+        let (clip_proto, object_proto) = (p.clip_proto.clone(), p.object_proto.clone());
+        let value = |block: &[u8]| match block[0] {
+            2 => Value::Bool(block[4] != 0),
+            3 => Value::Number(f64::from_bits(u64::from_le_bytes(block[8..16].try_into().expect("a double")))),
+            4 => Value::Str(text_of(word(block, 4)).into()),
+            5 => Value::Object(match word(block, 4) {
+                0x1F29_3E40 => clip_proto.clone(),
+                0x1EC3_E2C0 => object_proto.clone(),
+                other => panic!("an unknown live object {other:#x}"),
+            }),
+            other => panic!("type {other}"),
+        };
+        for c in v.cases.iter() {
+            assert!(c.end == End::Returned, "case {} must return", c.index);
+            // Inputs in the spec's order: heap, strings, locale, ecx, env, s1.
+            let (left, right) = (value(&c.inputs[3]), value(&c.inputs[5]));
+            let port = p.equals(&left, &right).expect("equals");
+            assert_eq!(port, c.outputs[0][0] != 0, "case {}: {left:?} == {right:?}", c.index);
+        }
+    }
+
     #[test]
     fn fn_00762090_gives_a_character_its_path() {
         let v = vectors(include_str!("../tests/fn_vectors/00762090_chr.vec"), 3);
