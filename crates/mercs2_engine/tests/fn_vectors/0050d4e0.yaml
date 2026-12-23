@@ -1,0 +1,19 @@
+# 0x50D4E0: the queue's subscribe. The mask byte [0x1236A84]; eax the handle. Every mask value.
+function: 0x0050D4E0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: mask, kind: global, address: 0x01236A84, size: 4, fields: [{name: m, offset: 0, kind: u8}]}
+capture: [eax, "mem:0x01236A84:4"]
+cases:
+  - {mask: {m: 0x00}}
+  - {mask: {m: 0x01}}
+  - {mask: {m: 0x03}}
+  - {mask: {m: 0x07}}
+  - {mask: {m: 0x0F}}
+  - {mask: {m: 0x1F}}
+  - {mask: {m: 0x3F}}
+  - {mask: {m: 0x7F}}
+  - {mask: {m: 0xFF}}
+  - {mask: {m: 0xFE}}
+generate: {seed: 3, count: 40, edges: true}
