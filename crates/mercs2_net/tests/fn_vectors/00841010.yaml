@@ -1,0 +1,21 @@
+# 0x841010: close. esi = the object, plain ret. Nothing when the byte +8 is clear. Else with edi = [+0x3C]: 0x844A60
+# (eax = inner +0x38), 0x979170, the byte inner +8 = 0, 0x841070 (eax = [+0x3C]) when it is not null; then +0x3C, +0x24,
+# +0x28, +9, +0xA, +0x20 = 6, +0x1C, +0x7448, +0x10, +0x14, +0x18, +0x2C, +0x34, +8 are written (zero but +0x20).
+# The object is split over two globals: 0x017C8000 (to +0x40) and +0x7448.
+function: 0x00841010
+name: fn_00841010
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: stop, convention: cdecl, at: 0x00844A60, args: [{name: lobby, reg: eax}], returns: 0}
+  - {name: sdk, convention: cdecl, at: 0x00979170, args: [], returns: 0}
+  - {name: delete, convention: cdecl, at: 0x00841070, args: [{name: inner, reg: eax}], returns: 0}
+args:
+  - {name: self, kind: int, reg: esi, edges: bounded, min: 0x017C8000, max: 0x017C8000, default: 0x017C8000}
+  - {name: obj, kind: global, address: 0x017C8000, size: 0x40, fill: 0x77, fields: [{name: up, offset: 8, kind: u8, default: 1}, {name: inner, offset: 0x3C, kind: int, default: 0x017D2000}]}
+  - {name: tail, kind: global, address: 0x017CF448, size: 1, fields: [{name: flag, offset: 0, kind: u8, default: 7}]}
+  - {name: inner, kind: global, address: 0x017D2000, size: 0x40, fields: [{name: up, offset: 8, kind: u8, default: 1}]}
+capture: ["out:obj", "out:tail", calls]
+cases:
+  - {}
+  - {obj: {up: 0}}
