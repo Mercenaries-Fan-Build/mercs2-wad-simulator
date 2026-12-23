@@ -105,8 +105,8 @@ mod support {
     }
 
     impl ChainHost for ChainTestHost {
-        fn net_object_present(&mut self) -> bool {
-            self.present
+        fn net_object_present(&mut self) -> Option<bool> {
+            Some(self.present)
         }
 
         fn net_object_busy(&mut self) -> bool {
@@ -205,8 +205,10 @@ mod support {
     }
 }
 
+use mercs2_net::session::Session;
 use mercs2_net::synced_state::{
-    Manager, Record, Record08, Record10, Record18, Record1D8, Record28, Record3C, Record50, Record60, Record78, MANAGER_SIZE,
+    Manager, Record, Record08, Record10, Record18, Record1D8, Record28, Record3C, Record50, Record60, Record78, SessionHost,
+    MANAGER_SIZE,
 };
 use support::{all_returned, calls, check_chain_sender, load, word, ReleaseHost, Variant};
 
@@ -286,6 +288,29 @@ fn fn_006f5260_refuse_record50_send_through_chain() {
 fn fn_006f5260_p1_record50_send_through_chain() {
     let r = chain_006f5260(Variant { text: include_str!("fn_vectors/006f5260_p1.vec"), players: 1, busy: false, accepts: true, rows: 84 });
     assert!(r.sent == 0 && r.one_player > 0, "{r:?}");
+}
+
+/// The port's own host does not know the net object chain: with two players neither sender touches its dirty byte.
+#[test]
+fn session_host_with_two_players_leaves_the_chain_senders_dirty() {
+    let mut session = Session::host(1);
+    session.join(2);
+    assert_eq!(session.player_count(), 2, "one player would leave before the chain is asked");
+    let mut host = SessionHost { session: &session };
+
+    let mut small = Record08::zeroed();
+    small.bytes[4] = 1;
+    small.bytes[6] = 7;
+    let before = small.clone();
+    small.send_chain(&mut host);
+    assert_eq!(small, before);
+
+    let mut large = Record50::zeroed();
+    large.bytes[8] = 1;
+    large.bytes[0x30] = 7;
+    let before = large.clone();
+    large.send_chain(&mut host);
+    assert_eq!(large, before);
 }
 
 /// Run every row of a one-record method spec: `run` takes the input record and returns its bytes; the row's output is the record.
