@@ -1,0 +1,80 @@
+# 0x588D10 Store::make_at (stimulus.rs). Read before writing: cdecl, stack (pushed after `push ecx; push esi`): [1] flags, [2] flags2,
+#   [3] the transform's address (ecx for 0x56F160: +0 position, +0xC counter, +0x10 rotation), [4] heard (to +0x5C), [5] seen (to +0x58),
+#   [6] range (xmm1), [7] count (edx). Calls 0x589000 (a record or 0), 0x5891C0 (esi = the record; flags, flags2, edx, xmm1), 0x56F160
+#   (eax = the record), all run as the exe has them; then +0x28..+0x30 = [0x11766F0..]. eax = the record or 0.
+# The globals are those of 00588d90.yaml (the id pool, the id table, the lists, the counts; its comment gives their sources). count is 0 or
+#   negative: a positive one runs 0x58B880.
+# Cases that reach each branch: made; client (no record); table full and one below; counter above and below the heap's word; counts below 0;
+#   the ranges' constants; a NaN range (heard, seen: stored as they are).
+name: fn_00588d10_make_at
+function: 0x00588d10
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+max_steps: 20000
+poke:
+  - {address: 0x0246017C, bytes: "00F0FFFF"}
+  - {address: 0x02460510, bytes: "FFFFFFFF"}
+  - {address: 0x0245FE00, bytes: "01000000"}
+  - {address: 0x024605CC, bytes: "06000000"}
+  - {address: 0x017B6FB8, bytes: "B86F7B01B86F7B010000000000000000C86F7B01C86F7B010000000000000000D86F7B01D86F7B010000000000000000E86F7B01E86F7B010000000000000000"}
+args:
+  - {name: flags, kind: int, default: 0x13, edges: none}
+  - {name: flags2, kind: int, default: 0, edges: none}
+  - name: tr
+    kind: in
+    size: 0x20
+    fields:
+      - {name: px, offset: 0x00, kind: f32, min: -50, max: 50, default: 1.5, edges: none}
+      - {name: py, offset: 0x04, kind: f32, min: -50, max: 50, default: 2.5, edges: none}
+      - {name: pz, offset: 0x08, kind: f32, min: -50, max: 50, default: -3.5, edges: none}
+      - {name: stamp, offset: 0x0C, kind: int, default: 7, edges: all}
+      - {name: qx, offset: 0x10, kind: f32, min: -1, max: 1, default: 0.25, edges: none}
+      - {name: qy, offset: 0x14, kind: f32, min: -1, max: 1, default: 0.5, edges: none}
+      - {name: qz, offset: 0x18, kind: f32, min: -1, max: 1, default: -0.5, edges: none}
+      - {name: qw, offset: 0x1C, kind: f32, min: -1, max: 1, default: 0.75, edges: none}
+  - {name: heard, kind: f32, min: -2, max: 90, default: 4.0}
+  - {name: seen, kind: f32, min: -2, max: 90, default: 12.5}
+  - {name: range, kind: f32, min: -2, max: 100000, default: 3.0}
+  - {name: count, kind: int, min: -5000, max: 0, default: 0, edges: bounded}
+  - {name: g_run, kind: global, address: 0x01175DD7, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 1, max: 1, default: 1, edges: none}]}
+  - {name: g_client, kind: global, address: 0x00DFBD77, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 0, edges: bounded}]}
+  - {name: g_pool, kind: global, address: 0x01175E4C, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0x017C9100, max: 0x017C9100, default: 0x017C9100, edges: none}]}
+  - name: pool
+    kind: global
+    address: 0x017C9100
+    size: 16
+    fields:
+      - {name: nexts, offset: 0, kind: int, min: 0x017C9200, max: 0x017C9200, default: 0x017C9200, edges: none}
+      - {name: base, offset: 4, kind: int, min: -4096, max: -4096, default: -4096, edges: none}
+      - {name: first, offset: 8, kind: int, min: 0, max: 5, default: 0, edges: bounded}
+      - {name: last, offset: 12, kind: int, min: 0, max: 0xFFF, default: 0xFFF, edges: none}
+  - {name: pnexts, kind: global, address: 0x017C9200, size: 16, fields: [{name: n0, offset: 0, kind: u16, min: 1, max: 1, default: 1, edges: none}, {name: n5, offset: 10, kind: u16, min: 6, max: 6, default: 6, edges: none}]}
+  - {name: g_records, kind: global, address: 0x01175E48, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0x3FF, default: 0, edges: none}]}
+  - {name: g_ready, kind: global, address: 0x01175E50, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: none}]}
+  - {name: g_count, kind: global, address: 0x017B6FF8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 0x3D0, default: 0, edges: bounded}]}
+capture: [eax, "mem:0x0C000000:0x98", "mem:0x01175E48:4", "mem:0x01175E50:1", "mem:0x017B6FF8:4", "mem:0x017C9100:0x10"]
+cases:
+  - {}
+  - {g_client: {v: 1}}
+  - {g_count: {v: 0x3CF}}
+  - {g_count: {v: 0x3CE}}
+  - {tr: {stamp: 0}}
+  - {tr: {stamp: -1}}
+  - {count: -4}
+  - {count: -5000, range: 0.0}
+  - {range: 0.0}
+  - {range: 86401.0}
+  - {range: 0.1}
+  - {heard: 0.0, seen: 0.0}
+  - {heard: "nan", seen: "0x7F800001"}
+  - {heard: -1.0, seen: "inf", range: "nan"}
+  - {pool: {first: 5, last: 5}}
+  - {flags: 0x3B, flags2: 0x40}
+  - {tr: {px: "0x7F800001"}}
+generate: {seed: 64, count: 40, edges: true}
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
