@@ -1165,6 +1165,19 @@ impl Sampler {
         self.track_map = Vec::new();
     }
 
+    /// `0x745780` (slot 10 of vtables `0xBD3330` and `0xBD34B0`): the wrapped bit of the flag byte `+0x40`.
+    pub fn wrapped(&self) -> bool {
+        self.flags & SAMPLER_WRAPPED != 0
+    }
+
+    /// `0x745790(x)` (slot 11): whether a step of `x` seconds reaches the clip's end, `rate * x + time >= duration` in
+    /// `f32` (`0x74579B..0x7457AA`; an unordered comparison answers no). An error without a clip (the exe reads through a
+    /// null pointer).
+    pub fn ends_within(&self, x: f32) -> Result<bool, String> {
+        let clip = self.clip.as_ref().ok_or("0x745790: sampler without a clip")?;
+        Ok(self.rate * x + self.time >= clip.duration)
+    }
+
     /// `0x745640`: set the rate and its reciprocal.
     pub fn set_rate(&mut self, rate: f32) {
         self.rate = rate;
@@ -1341,6 +1354,612 @@ impl ClipEventQueue {
 impl Default for ClipEventQueue {
     fn default() -> Self {
         ClipEventQueue::new()
+    }
+}
+
+/// The word `+0x08` every node constructor writes: bits 0 and 1 set, one reference.
+pub const NODE_WORD_FRESH: u16 = 0x000B;
+/// The reference-count bits of the word `+0x08` (`[0x245D7F0]`).
+const NODE_REF_MASK: u16 = 0xFFF8;
+/// Word `+0x08` bit 2: a count of 0 does not delete the node.
+const NODE_KEEP: u16 = 0x0004;
+/// Byte `+0x1C` bit 3: the node has been evaluated in this pass.
+pub const NODE_EVALUATED: u8 = 0x08;
+/// Byte `+0x1C` bit 4: the node has been advanced in this pass.
+pub const NODE_ADVANCED: u8 = 0x10;
+/// The slots of the output list (`+0x0C..+0x1B`): the byte after them is the count's `+0x1C`, so a fifth entry would
+/// overwrite it although the count's three bits reach 7.
+pub const NODE_OUTPUTS: usize = 4;
+/// The entries of an ordering list; its count word is at `+0x80`.
+pub const ORDER_LIST_CAPACITY: usize = 32;
+
+/// A list the ordering walk fills: up to [`ORDER_LIST_CAPACITY`] nodes, the count at `+0x80`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OrderList {
+    nodes: Vec<u32>,
+}
+
+impl OrderList {
+    /// A list that already holds `nodes`.
+    pub fn from_nodes(nodes: Vec<u32>) -> Result<OrderList, String> {
+        if nodes.len() > ORDER_LIST_CAPACITY {
+            return Err(format!("ordering list of {} entries, capacity {ORDER_LIST_CAPACITY}", nodes.len()));
+        }
+        Ok(OrderList { nodes })
+    }
+
+    /// The registered nodes, in registration order.
+    pub fn nodes(&self) -> &[u32] {
+        &self.nodes
+    }
+
+    fn push(&mut self, node: u32) -> Result<(), String> {
+        if self.nodes.len() == ORDER_LIST_CAPACITY {
+            return Err(format!("0x7459C3: ordering list of {ORDER_LIST_CAPACITY} entries is full"));
+        }
+        self.nodes.push(node);
+        Ok(())
+    }
+}
+
+/// What a link slot held before [`NodeHeader::connect`] put a new source in it.
+pub enum Replaced<'a> {
+    /// Nothing (`[slot+4]` null).
+    Nothing,
+    /// The connecting node itself.
+    Itself,
+    /// Another node, which the slot leaves.
+    Other(&'a mut NodeHeader),
+}
+
+/// The header every graph node starts with (vtable of the base: `0xBD2CCC`), the fields that have an effect: who holds
+/// the node, which link slots it feeds and which pass marks it carries. The vtable word `+0x00` and the type byte `+0x04`
+/// are the Rust type.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NodeHeader {
+    /// `+0x08`: bits 0..1 (set by every constructor, cleared by the destructors), bit 2 keeps the node at count 0, bits 3..15
+    /// the reference count.
+    pub word_08: u16,
+    /// `+0x0C`: the link slots the node feeds; the first [`NodeHeader::output_count`] are live.
+    pub outputs: [u32; NODE_OUTPUTS],
+    /// `+0x1C`: bits 0..2 the output count, bit 3 [`NODE_EVALUATED`], bit 4 [`NODE_ADVANCED`], bit 7 the byte the ordering walk
+    /// was given.
+    pub byte_1c: u8,
+    /// `+0x20`: the ordering walk's marks.
+    pub order: u32,
+    /// `+0x24`: the owner, the constructor's argument.
+    pub owner: u32,
+}
+
+impl NodeHeader {
+    /// The header writes of every node constructor, on the header as it stands: `+0x1C &= 0x80`, the word `+0x08` =
+    /// [`NODE_WORD_FRESH`], `+0x24` = the owner (`0x745577..0x7455A9`, `0x742D1A..0x742D35`). `+0x20` is not written.
+    pub fn construct(&mut self, owner: u32) {
+        self.byte_1c &= 0x80;
+        self.word_08 = NODE_WORD_FRESH;
+        self.owner = owner;
+    }
+
+    /// A header of a new allocation: [`NodeHeader::construct`] on zeros.
+    pub fn constructed(owner: u32) -> NodeHeader {
+        let mut node = NodeHeader::default();
+        node.construct(owner);
+        node
+    }
+
+    /// The reference count, word `+0x08` bits 3..15.
+    pub fn refs(&self) -> u16 {
+        self.word_08 >> 3
+    }
+
+    /// The live entries of the output list, `+0x1C` bits 0..2.
+    pub fn output_count(&self) -> usize {
+        usize::from(self.byte_1c & 7)
+    }
+
+    fn set_output_count(&mut self, n: u8) {
+        self.byte_1c = (self.byte_1c & !7) | (n & 7);
+    }
+
+    fn add_refs(&mut self, by: u16) {
+        self.word_08 = (self.word_08 & NODE_REF_MASK).wrapping_add(by.wrapping_mul(8)) | (self.word_08 & 7);
+    }
+
+    /// `0x6895D0` (`ecx` = the node): drop one reference (16-bit, so a count of 0 wraps). True when the node is then deleted
+    /// (slot 1 with 1): the count is 0 and bit 2 is clear.
+    #[must_use]
+    pub fn release(&mut self) -> bool {
+        self.add_refs(0xFFFF);
+        self.word_08 & NODE_REF_MASK == 0 && self.word_08 & NODE_KEEP == 0
+    }
+
+    /// `0x736950` (`ecx` = the source node, the link slot): the slot leaves the output list, its place taken by the last
+    /// entry (`0x73697F..0x736994`), and the node drops a reference ([`NodeHeader::release`]). A slot not in the list changes
+    /// nothing. True when the node is deleted.
+    #[must_use]
+    pub fn unlink(&mut self, slot: u32) -> bool {
+        let n = self.output_count().min(NODE_OUTPUTS);
+        let Some(i) = self.outputs[..n].iter().position(|&s| s == slot) else { return false };
+        self.set_output_count(n as u8 - 1);
+        self.outputs[i] = self.outputs[n - 1];
+        self.release()
+    }
+
+    /// `0x7369E0` (`esi` = this source, `edi` = the link slot): the source takes a reference for the call, the node the slot
+    /// held leaves ([`NodeHeader::unlink`]), the slot joins the output list and the source takes the link's reference and
+    /// gives back the call's. Returns the calls of a delete slot it makes: 1 when the replaced node is deleted; a source
+    /// that held no reference of its own and replaces itself is deleted twice. An error when the list is full (the exe
+    /// writes over the count byte `+0x1C`).
+    pub fn connect(&mut self, slot: u32, replaced: Replaced) -> Result<u8, String> {
+        self.add_refs(1);
+        let deleted = match replaced {
+            Replaced::Nothing => false,
+            Replaced::Itself => self.unlink(slot),
+            Replaced::Other(old) => old.unlink(slot),
+        };
+        let n = self.output_count();
+        if n >= NODE_OUTPUTS {
+            return Err(format!("0x736A0C: the output list of {NODE_OUTPUTS} slots is full"));
+        }
+        self.outputs[n] = slot;
+        self.set_output_count(n as u8 + 1);
+        self.add_refs(1);
+        Ok(u8::from(deleted) + u8::from(self.release()))
+    }
+
+    /// `0x736A80(dt)`: nothing when the node has been advanced in this pass; otherwise its inputs are advanced (`inputs`
+    /// calls this on each, in input order), then the node itself (slot `+0x40`), and the mark is set.
+    pub fn advance<I, O>(&mut self, dt: f32, inputs: I, own: O)
+    where
+        I: FnOnce(f32),
+        O: FnOnce(f32),
+    {
+        if self.byte_1c & NODE_ADVANCED != 0 {
+            return;
+        }
+        inputs(dt);
+        own(dt);
+        self.byte_1c |= NODE_ADVANCED;
+    }
+
+    /// The node's step of `0x736B30`: after the walk of its inputs, the advanced mark clears.
+    pub fn reset_advanced(&mut self) {
+        self.byte_1c &= !NODE_ADVANCED;
+    }
+
+    /// The node's step of `0x736900`: after the walk of its inputs, the evaluated mark clears.
+    pub fn reset_evaluated(&mut self) {
+        self.byte_1c &= !NODE_EVALUATED;
+    }
+
+    /// The gate a composite puts round the node it evaluates (`0x742CD7..0x742CFA`): `evaluate` runs once per pass.
+    pub fn evaluate_once<F: FnOnce() -> Result<(), String>>(&mut self, evaluate: F) -> Result<(), String> {
+        if self.byte_1c & NODE_EVALUATED == 0 {
+            evaluate()?;
+            self.byte_1c |= NODE_EVALUATED;
+        }
+        Ok(())
+    }
+
+    /// `0x745990` (slot 19 of the sampler vtables; `ecx` = the node, `ret 0x10`: an unread word, `flag`, two lists): a node
+    /// with mark bit 0 does nothing. Otherwise `+0x1C` bit 7 takes the low bit of `flag`; the node joins `first` when `flag`
+    /// is 0 and `+0x20 & 0xFFF3FF9B` is 0, and joins `always`; then `+0x20 |= 0x80000` and the evaluated mark clears.
+    pub fn register(&mut self, node: u32, flag: u8, first: &mut OrderList, always: &mut OrderList) -> Result<(), String> {
+        let marks = self.order;
+        if marks & 1 != 0 {
+            return Ok(());
+        }
+        self.byte_1c = (self.byte_1c & 0x7F) | (flag << 7);
+        if flag == 0 && marks & 0xFFF3_FF9B == 0 {
+            first.push(node)?;
+        }
+        always.push(node)?;
+        self.order |= 0x8_0000;
+        self.byte_1c &= !NODE_EVALUATED;
+        Ok(())
+    }
+
+    /// `0x736E10` (slot 19 of the composites): a composite with mark bit 0 does nothing. Otherwise `+0x1C` bit 7 takes the low
+    /// bit of `flag`, `child` orders the node inside it (slot `+0x4C`), `+0x20 |= 1` and the evaluated mark clears.
+    pub fn order_through<F: FnOnce() -> Result<(), String>>(&mut self, flag: u8, child: F) -> Result<(), String> {
+        if self.order & 1 != 0 {
+            return Ok(());
+        }
+        self.byte_1c = (self.byte_1c & 0x7F) | (flag << 7);
+        child()?;
+        self.order |= 1;
+        self.byte_1c &= !NODE_EVALUATED;
+        Ok(())
+    }
+
+    /// `0x736D00` (slot 18 of the composites): the marks become those of the node inside (its slot `+0x48`), 0 without one.
+    pub fn refresh_order(&mut self, child: Option<u32>) -> u32 {
+        self.order = child.unwrap_or(0);
+        self.order
+    }
+}
+
+/// The `AnimationHandles` value `0x68ACE6` builds an [`EmoteNode`] for.
+pub const EMOTE_HANDLE: u32 = 0x7EB2_7FFB;
+/// The `AnimationHandles` value `0x68ACE6` builds an [`AimTreeNode`] for.
+pub const AIM_TREE_HANDLE: u32 = 0xD6FE_195E;
+
+/// The link slot of the Result node inside a composite (`[composite+0x28]+0x28`), the one slot an [`EmoteNode`] has.
+const EMOTE_RESULT_SLOT: u32 = 1;
+
+/// What the [`EmoteNode`] constructor reads of the entity's row in the pool `0x17BF428`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EmoteRow {
+    /// Row `+0x1C`: the handle of the clip or asset.
+    pub handle: u32,
+    /// Row `+0x20`: the node loops and never finishes.
+    pub looping: u8,
+    /// Row `+0x22`: non-zero makes the sampler draw `handle` from the AnimationLookup ([`Sampler::construct_bound`]);
+    /// zero binds the asset `0x43D200(handle)` returns.
+    pub by_lookup: u8,
+}
+
+/// The sampler inside an [`EmoteNode`], with its node header.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EmoteSampler {
+    pub node: NodeHeader,
+    pub sampler: Sampler,
+}
+
+/// The composite node of vtable `0xBD32E0`, which names itself "EMOTE" (`0x743680`): one sampler behind a Result node.
+/// Handle [`EMOTE_HANDLE`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct EmoteNode {
+    pub node: NodeHeader,
+    /// The header of the Result node `+0x28`.
+    pub result: NodeHeader,
+    /// `+0x2C`: the entity's guid.
+    pub guid: u32,
+    /// `+0x30`: the row's loop byte.
+    pub looping: u8,
+    /// `+0x34`: the sampler; `None` without a row or an asset, and then `+0x28` is null too.
+    pub child: Option<EmoteSampler>,
+    /// The pose the Result node's input `+0x28` holds.
+    pose: Option<PoseRef>,
+}
+
+impl EmoteNode {
+    /// `0x7437B0` (`eax` = `owner`, `ecx` = `guid`, stack = the node). `row` is what `0x5857E0` finds in pool `0x17BF428`
+    /// for `guid`; `lookup` is `0x743E60` and `asset` is `0x43D200`.
+    pub fn new<L, F, A, R>(owner: u32, guid: u32, row: Option<EmoteRow>, lookup: L, asset: F, mut acquire: A, release: R) -> Result<EmoteNode, String>
+    where
+        L: FnOnce(u32, u32) -> (Option<AnimAsset>, f32),
+        F: FnOnce(u32) -> Option<AnimAsset>,
+        A: FnMut(u32, usize),
+        R: FnMut(u32, usize),
+    {
+        let mut out = EmoteNode {
+            node: NodeHeader::constructed(owner),
+            result: NodeHeader::default(),
+            guid,
+            looping: 0,
+            child: None,
+            pose: None,
+        };
+        let Some(row) = row else { return Ok(out) };
+        out.looping = row.looping;
+        let mut sampler = Sampler::new();
+        if row.by_lookup != 0 {
+            sampler.construct_bound(guid, row.handle, lookup, &mut acquire, release)?;
+        } else {
+            let Some(found) = asset(row.handle) else { return Ok(out) };
+            sampler.set_asset(Some(found), &mut acquire, release)?;
+        }
+        let mut node = NodeHeader::constructed(owner);
+        out.result = NodeHeader::constructed(owner);
+        node.connect(EMOTE_RESULT_SLOT, Replaced::Nothing)?;
+        out.child = Some(EmoteSampler { node, sampler });
+        Ok(out)
+    }
+
+    /// `0x7436F0` (slot 2) `Evaluate`. Without a sampler the output is a copy of the skeleton's reference pose, when the
+    /// call gives one (`0x743701..0x743769`). With one the sampler is evaluated once per pass through the Result node and
+    /// the output is that node's input.
+    pub fn evaluate<F>(&mut self, reference: Option<&SamplerReference>, sample_tracks: F) -> Result<Option<PoseRef>, String>
+    where
+        F: FnOnce(u32, f32) -> Result<Vec<BonePose>, String>,
+    {
+        let Some(child) = &mut self.child else {
+            return Ok(reference.map(|r| Rc::new(r.pose.to_vec())));
+        };
+        let pose = &mut self.pose;
+        self.result.evaluate_once(|| {
+            let reference = reference.ok_or("0x74378A: a sampler is evaluated without a skeleton")?;
+            let hash = child.sampler.clip.as_ref().map_or(0, |c| c.hash);
+            *pose = Some(child.sampler.evaluate(reference, |time| sample_tracks(hash, time))?);
+            Ok(())
+        })?;
+        Ok(self.pose.clone())
+    }
+
+    /// `0x743690` (slot 10): a node that does not loop and has a sampler answers the sampler's [`Sampler::wrapped`].
+    pub fn finished(&self) -> bool {
+        self.looping == 0 && self.child.as_ref().is_some_and(|c| c.sampler.wrapped())
+    }
+
+    /// `0x7436C0(x)` (slot 11): the same guards as [`EmoteNode::finished`], then the sampler's [`Sampler::ends_within`].
+    pub fn finishes_within(&self, x: f32) -> Result<bool, String> {
+        match &self.child {
+            Some(c) if self.looping == 0 => c.sampler.ends_within(x),
+            _ => Ok(false),
+        }
+    }
+
+    /// `0x743900(dt)` (slot 16): the sampler advances by `dt`, queueing its clip events and looping when the row says so.
+    pub fn update(&mut self, dt: f32, queue: &mut ClipEventQueue) -> Result<(), String> {
+        let flags = u8::from(self.looping != 0) | ADVANCE_EVENTS;
+        match &mut self.child {
+            Some(c) => c.sampler.advance(dt, flags, self.guid, queue),
+            None => Ok(()),
+        }
+    }
+
+    /// The releases of `0x7438C0` (slot 1), in its order: the sampler (`0x6895D0`), then the Result node, then the composite's
+    /// own word loses bits 0 and 1. Returns whether each was deleted, sampler first.
+    pub fn release_children(&mut self) -> [bool; 2] {
+        let sampler = self.child.as_mut().is_some_and(|c| c.node.release());
+        let result = self.child.is_some() && self.result.release();
+        self.node.word_08 &= 0xFFFC;
+        [sampler, result]
+    }
+
+    /// `0x7438C0`: [`EmoteNode::release_children`], and the sampler's own destructor ([`Sampler::destruct`]). The deleted
+    /// Result node cuts its input (`0x7389CD..0x7389DA`), which drops the sampler's last reference.
+    pub fn destruct<R: FnMut(u32, usize)>(&mut self, release: R) {
+        let [sampler_gone, result_gone] = self.release_children();
+        if let Some(c) = &mut self.child {
+            let cut = result_gone && c.node.unlink(EMOTE_RESULT_SLOT);
+            if sampler_gone || cut {
+                c.sampler.destruct(release);
+            }
+        }
+    }
+}
+
+/// The entity's object in the pool `0x17BF888`, what an [`AimTreeNode`] reads of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AimTreeActor {
+    /// The object's vtable slot `+0xE0`; only 1 passes.
+    pub kind: u32,
+    /// `+0x170`, read by the constructor.
+    pub word_170: u32,
+    /// The byte `+0x2F4`; the update needs it non-zero.
+    pub byte_2f4: u8,
+    /// The record at `+0x2F0`: its point `+0x34`.
+    pub from: [f32; 3],
+    /// The record's quaternion `+0x44`.
+    pub rotation: [f32; 4],
+    /// The record's point `+0x54`.
+    pub to: [f32; 3],
+}
+
+/// The clip handles of the [`AimTreeNode`] by offset `+0x2C`, `+0x30`, `+0x34`, `+0x38`, `+0x3C`, for mode 3 (`0x742DA9`).
+pub const AIM_TREE_HANDLES_MODE_3: [u32; 5] = [0x0C29_AA2E, 0x786C_14D6, 0xD1B0_8A0F, 0x5CA0_1AB4, 0x5CA0_1AB4];
+/// The clip handles for modes 1 and 2 (`0x742DC8`).
+pub const AIM_TREE_HANDLES: [u32; 5] = [0xCF41_12F7, 0x6521_3F9B, 0xBF5E_C7C3, 0x7F92_258E, 0x7F92_258E];
+/// `[0xDFC20C]`, radians per degree.
+const AIM_TREE_DEG: f32 = f32::from_bits(0x3C8E_FA35);
+/// `[0xB9776C]`: the weight of the mixer's second track at construction and of its fourth at each update.
+const AIM_TREE_BASE_WEIGHT: f32 = 0.75;
+/// `[0xDFDB4C]`: the rate of the two angles' smoothing, per second.
+const AIM_TREE_SMOOTHING: f32 = 12.0;
+
+/// The mixer's source ids: the three clips are 0..2 and the Subtract node is 3.
+const AIM_TREE_SUBTRACT: u32 = 3;
+/// The link slots inside the tree: the Subtract node's two inputs, the mixer's four tracks, the Result node's input.
+const AIM_SLOT_SUBTRACT: [u32; 2] = [1, 2];
+const AIM_SLOT_TRACK: [u32; 4] = [3, 4, 5, 6];
+const AIM_SLOT_RESULT: u32 = 7;
+
+/// The nodes inside an [`AimTreeNode`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct AimTreeChildren {
+    /// The samplers at `+0x2C`, `+0x30`, `+0x34`, `+0x38`, `+0x3C`: three clips, then the pair the Subtract node takes.
+    pub samplers: [Sampler; 5],
+    pub sampler_nodes: [NodeHeader; 5],
+    /// The header of the Subtract node `+0x40` (`+0x38` minus `+0x3C`).
+    pub subtract: NodeHeader,
+    /// The header of the mixer `+0x44`.
+    pub blend_node: NodeHeader,
+    /// The mixer `+0x44`: tracks `+0x48`, `+0x4C`, `+0x50` over the three clips, `+0x54` (mode 1) over the Subtract node.
+    pub blend: Blend,
+    /// The header of the Result node `+0x28`.
+    pub result: NodeHeader,
+    /// The pose the Result node's input holds.
+    pose: Option<PoseRef>,
+}
+
+/// The composite node of vtable `0xBD3288`, which names itself "TEST" (`0x742CC0`): three clips mixed by the two angles
+/// between a point and a target, with an additive clip on top. Handle [`AIM_TREE_HANDLE`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct AimTreeNode {
+    pub node: NodeHeader,
+    /// `+0x58`: the entity's guid.
+    pub guid: u32,
+    /// `+0x5C`: the smoothed mix of the three clips.
+    pub mix: f32,
+    /// `+0x60`: the smoothed point of the three clips' length they are held at.
+    pub hold: f32,
+    /// `+0x64`: 1, 2 or 3 from the actor's `+0x170`.
+    pub mode: u32,
+    /// `+0x68`: the angles have been set once.
+    pub primed: u8,
+    /// `+0x28..+0x54`: `None` when the constructor found no actor of kind 1.
+    pub children: Option<AimTreeChildren>,
+}
+
+impl AimTreeNode {
+    /// `0x742D10` (`eax` = `owner`, stack = the node, `guid`). `actor` is the object `0x5857E0` finds in pool `0x17BF888`.
+    /// Without one of kind 1 only the node's own fields are set. The mode is 1 for `word_170` 0, 2 for `word_170 - 4 <= 1`
+    /// (unsigned), 3 otherwise (`0x742D88..0x742DA2`). The samplers are made in the order `+0x2C`, `+0x30`, `+0x34`, `+0x3C`,
+    /// `+0x38`, each with the handle of the mode ([`Sampler::construct_bound`], `0x743F20`); `lookup` is `0x743E60`.
+    pub fn new<L, A, R>(owner: u32, guid: u32, actor: Option<&AimTreeActor>, mut lookup: L, mut acquire: A, mut release: R) -> Result<AimTreeNode, String>
+    where
+        L: FnMut(u32, u32) -> (Option<AnimAsset>, f32),
+        A: FnMut(u32, usize),
+        R: FnMut(u32, usize),
+    {
+        let mut out = AimTreeNode { node: NodeHeader::constructed(owner), guid, mix: 0.0, hold: 0.0, mode: 1, primed: 0, children: None };
+        let Some(actor) = actor.filter(|a| a.kind == 1) else { return Ok(out) };
+        if actor.word_170 != 0 {
+            out.mode = if actor.word_170.wrapping_sub(4) <= 1 { 2 } else { 3 };
+        }
+        let handles = if out.mode == 3 { AIM_TREE_HANDLES_MODE_3 } else { AIM_TREE_HANDLES };
+        let mut samplers: [Sampler; 5] = std::array::from_fn(|_| Sampler::new());
+        for i in [0, 1, 2, 4, 3] {
+            samplers[i].construct_bound(guid, handles[i], &mut lookup, &mut acquire, &mut release)?;
+        }
+        let mut sampler_nodes = [NodeHeader::constructed(owner); 5];
+        let mut subtract = NodeHeader::constructed(owner);
+        let mut blend_node = NodeHeader::constructed(owner);
+        let result = NodeHeader::constructed(owner);
+        let mut blend = Blend::new(4, owner);
+        for weight in [0.0, AIM_TREE_BASE_WEIGHT, 0.0, 1.0] {
+            blend.add_track(weight)?;
+        }
+        let top = &mut blend.slots_mut()[3];
+        top.flags = (top.flags & 0xF9) | 1;
+        sampler_nodes[3].connect(AIM_SLOT_SUBTRACT[0], Replaced::Nothing)?;
+        sampler_nodes[4].connect(AIM_SLOT_SUBTRACT[1], Replaced::Nothing)?;
+        for (i, node) in sampler_nodes.iter_mut().take(3).enumerate() {
+            node.connect(AIM_SLOT_TRACK[i], Replaced::Nothing)?;
+            blend.slots_mut()[i].source = Some(i as u32);
+        }
+        subtract.connect(AIM_SLOT_TRACK[3], Replaced::Nothing)?;
+        blend.slots_mut()[3].source = Some(AIM_TREE_SUBTRACT);
+        blend_node.connect(AIM_SLOT_RESULT, Replaced::Nothing)?;
+        out.children = Some(AimTreeChildren { samplers, sampler_nodes, subtract, blend_node, blend, result, pose: None });
+        Ok(out)
+    }
+
+    /// `0x742CD0` (slot 2) `Evaluate`: the mixer through the Result node, once per pass, and the output is that node's input.
+    /// `sample_tracks(clip, time)` is Havok `sampleTracks`. An error without the inner nodes (the exe reads through them).
+    pub fn evaluate<F>(&mut self, reference: &SamplerReference, mut sample_tracks: F) -> Result<PoseRef, String>
+    where
+        F: FnMut(u32, f32) -> Result<Vec<BonePose>, String>,
+    {
+        let c = self.children.as_mut().ok_or("0x742CD4: the aim tree has no Result node")?;
+        let (samplers, blend, pose) = (&mut c.samplers, &c.blend, &mut c.pose);
+        c.result.evaluate_once(|| {
+            let mut sample = |s: &mut Sampler| {
+                let hash = s.clip.as_ref().map_or(0, |clip| clip.hash);
+                s.evaluate(reference, |time| sample_tracks(hash, time))
+            };
+            *pose = Some(blend.evaluate(reference.pose, |source| match source {
+                AIM_TREE_SUBTRACT => {
+                    let playing = sample(&mut samplers[3])?;
+                    let held = sample(&mut samplers[4])?;
+                    Subtract.evaluate(&playing, &held)
+                }
+                i => sample(samplers.get_mut(i as usize).ok_or_else(|| format!("aim tree mixer source {i}"))?),
+            })?);
+            Ok(())
+        })?;
+        c.pose.clone().ok_or_else(|| "0x742D03: the Result node was marked evaluated without a pose".to_string())
+    }
+
+    /// `0x743230(dt)` (slot 16). Nothing unless the actor is there, is of kind 1 and has byte `+0x2F4` set. The direction
+    /// `to - from`, normalised (`0x401630`), is taken into the frame of the record's quaternion; the two angles are
+    /// `acos - 90 degrees` of its projections (`0x7433CB`, `0x74345B`). The angle up is held at -30 degrees or more, and
+    /// gives `u = clamp((90 + up) / 120)`; the angle across gives `t = clamp((45 + across) / 90)`. Mode 3 takes `(hold, mix)`
+    /// = `(u, t)`, the others `(t, 1 - u)`. After the first call both are smoothed by `clamp(dt * 12)`. The clips `+0x34`,
+    /// `+0x30`, `+0x2C` are held at `duration * hold`; the mixer's weights follow `mix` (below one half: 0, `2 mix`,
+    /// `1 - 2 mix`; otherwise `2 mix - 1`, `1 - (2 mix - 1)`, 0; the fourth 0.75); the sampler `+0x38` advances looping; and
+    /// the Result node's graph is reset (`0x736B30`) and advanced (`0x736A80`), which runs the mixer's update.
+    pub fn update(&mut self, dt: f32, actor: Option<&AimTreeActor>, queue: &mut ClipEventQueue) -> Result<(), String> {
+        let Some(actor) = actor.filter(|a| a.kind == 1 && a.byte_2f4 != 0) else { return Ok(()) };
+        let c = self.children.as_mut().ok_or("0x743574: the aim tree has no inner nodes")?;
+        let [nx, ny, nz] = mercs2_core::d3dx::normalize(std::array::from_fn(|i| actor.to[i] - actor.from[i]));
+        let [x, y, z, w] = actor.rotation;
+        let s = 2.0 / (((z * z + w * w) + x * x) + y * y);
+        let ws = w * s;
+        let half_pi = AIM_TREE_DEG * 90.0;
+        let angle = |v: f32| f64::from(v).acos() as f32 - half_pi;
+
+        let a = ((x * s) * x + w * ws) - 1.0;
+        let b = (y * s) * x + z * ws;
+        let d = (z * s) * x - y * ws;
+        let across = angle((d * nz + b * ny) + a * nx);
+
+        let zs = z * s;
+        let up_z = (w * ws + z * zs) - 1.0;
+        let up_y = y * zs - x * ws;
+        let up_x = y * ws + x * zs;
+        let mut up = angle((up_z * nz + up_y * ny) + up_x * nx);
+
+        let lowest = AIM_TREE_DEG * -30.0;
+        // `comiss; ja`: an angle that is not above the lowest, a NaN too, takes the lowest.
+        up = if up > lowest { up } else { lowest };
+        // The exe's clamps are two `comiss` each and `f32::clamp` answers the same: a NaN and -0.0 pass through.
+        let u = ((half_pi + up) / (half_pi - lowest)).clamp(0.0, 1.0);
+        let t = ((AIM_TREE_DEG * 45.0 + across) / half_pi).clamp(0.0, 1.0);
+        let (mut hold, mut mix) = if self.mode == 3 { (u, t) } else { (t, 1.0 - u) };
+        if self.primed != 0 {
+            let k = (dt * AIM_TREE_SMOOTHING).clamp(0.0, 1.0);
+            hold = (hold - self.hold) * k + self.hold;
+            mix = (mix - self.mix) * k + self.mix;
+        } else {
+            self.primed = 1;
+        }
+        self.hold = hold;
+        self.mix = mix;
+
+        for i in [2, 1, 0] {
+            let sampler = &mut c.samplers[i];
+            let duration = sampler.clip.as_ref().ok_or("0x743584: an aim tree sampler without a clip")?.duration;
+            sampler.set_local_time(duration * self.hold)?;
+        }
+        let twice = mix * 2.0;
+        let weights = if 0.5 > mix {
+            [0.0, twice, 1.0 - twice]
+        } else {
+            let high = twice - 1.0;
+            [high, 1.0 - high, 0.0]
+        };
+        for (slot, weight) in c.blend.slots_mut().iter_mut().zip([weights[0], weights[1], weights[2], AIM_TREE_BASE_WEIGHT]) {
+            slot.weight = weight;
+        }
+        c.samplers[3].advance(dt, ADVANCE_LOOP, self.guid, queue)?;
+        c.result.reset_advanced();
+        let blend = &mut c.blend;
+        c.result.advance(dt, |dt| drop(blend.update(dt)), |_| {});
+        Ok(())
+    }
+
+    /// The releases of `0x743050` (slot 1 through `0x743030`), in its order: the samplers `+0x34`, `+0x30`, `+0x2C`, `+0x38`,
+    /// `+0x3C`, the Subtract node, the mixer, the Result node; then the composite's own word loses bits 0 and 1. Returns
+    /// whether each was deleted, in that order. The exe tests no pointer: an error without the inner nodes.
+    pub fn release_children(&mut self) -> Result<[bool; 8], String> {
+        let c = self.children.as_mut().ok_or("0x74305C: the aim tree's destructor reads through a null sampler")?;
+        let s = &mut c.sampler_nodes;
+        let gone = [
+            s[2].release(),
+            s[1].release(),
+            s[0].release(),
+            s[3].release(),
+            s[4].release(),
+            c.subtract.release(),
+            c.blend_node.release(),
+            c.result.release(),
+        ];
+        self.node.word_08 &= 0xFFFC;
+        Ok(gone)
+    }
+
+    /// `0x743050`: [`AimTreeNode::release_children`] and every sampler's destructor ([`Sampler::destruct`]): the deleted
+    /// Result node cuts the mixer, whose tracks and then the Subtract node's inputs let the samplers go (`0x7384B0`,
+    /// `0x746040`).
+    pub fn destruct<R: FnMut(u32, usize)>(&mut self, mut release: R) -> Result<(), String> {
+        self.release_children()?;
+        for sampler in self.children.iter_mut().flat_map(|c| c.samplers.iter_mut()) {
+            sampler.destruct(&mut release);
+        }
+        Ok(())
     }
 }
 
