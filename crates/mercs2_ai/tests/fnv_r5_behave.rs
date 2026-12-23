@@ -665,7 +665,11 @@ fn fn_00594a60_path_enter() {
 /// on the next frame; after 2 s the run ends, and with it the flight.
 #[test]
 fn a_person_told_to_flee_runs_and_stops() {
-    struct Street;
+    #[derive(Default)]
+    struct Street {
+        /// The sticks of the move orders, in order.
+        moves: Vec<[f32; 3]>,
+    }
     impl Bystander for Street {
         fn position(&self, guid: u32) -> Option<[f32; 3]> {
             (guid == 7).then_some([1.0, 0.0, 2.0])
@@ -679,12 +683,31 @@ fn a_person_told_to_flee_runs_and_stops() {
         fn delete(&mut self, guid: u32) {
             panic!("0x{guid:08X} was deleted")
         }
-        fn command(&mut self, _guid: u32, _command: Command) {}
+        fn command(&mut self, _guid: u32, command: Command) {
+            if let Command::Move(stick) = command {
+                self.moves.push(stick.to_array());
+            }
+        }
+        fn rotation(&self, _guid: u32) -> Option<[f32; 4]> {
+            Some([0.0, 0.0, 0.0, 1.0])
+        }
+        fn velocity(&self, _guid: u32) -> Option<[f32; 3]> {
+            None
+        }
+        fn radius(&self, _guid: u32) -> Option<f32> {
+            None
+        }
+        fn nearby(&self, _list: usize) -> Vec<u32> {
+            Vec::new()
+        }
+        fn post_message(&mut self, message: mercs2_ai::post::Message) {
+            panic!("nobody is near him: {message:?}")
+        }
     }
     let mut rng = Lcg::game();
     let mut reactor = Reactor::default();
     reactor.actors.push(Actor::new(7, 0.0, &mut rng));
-    let mut street = Street;
+    let mut street = Street::default();
     let step = 0.05;
     run(&mut reactor, 0, 0.0, &mut rng, &mut street);
 
@@ -716,7 +739,9 @@ fn a_person_told_to_flee_runs_and_stops() {
     let seconds = (over - started) as f32 * step;
     assert!((2.0..2.5).contains(&seconds), "ran {seconds} s");
     assert!(!frames[over][0], "the flight ends with it: Flee left");
-    assert!(reactor.logged.contains(&0x0059_4AF0), "PathFollower's body is what would move him");
+    // "PathFollower" (`0x594AF0`) orders him along the path at the running stick, 0.67 times the turn's share.
+    let along = |s: &[f32; 3]| (0..3).map(|k| s[k] * step_taken[k]).sum::<f32>() / 10.0;
+    assert!(street.moves.iter().any(|s| (0.4..0.68).contains(&along(s))), "{:?}", street.moves);
 }
 
 /// `00594a90.yaml`: args self, p, a, log.
