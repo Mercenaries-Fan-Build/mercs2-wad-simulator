@@ -22,7 +22,7 @@
 //! row. Its row targets, motor values and position reader are here.
 
 use std::collections::hash_map::Entry;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use mercs2_core::d3dx::neg_zero_minus;
 use mercs2_formats::phy2_wrapper::{JointRecord, Node};
@@ -62,7 +62,7 @@ const MOTOR_MIN_FORCE: f32 = -1_000_000.0;
 const HINGE_TAU: f32 = 0.6;
 const HINGE_CONSTANT_RECOVERY: f32 = 0.1;
 /// The priority `0x41A353` gives the instance.
-const JOINT_PRIORITY: u8 = 1;
+pub const JOINT_PRIORITY: u8 = 1;
 
 /// The record a joint's data belongs to: the model's name hash and the joint record's index.
 pub type RecordKey = (u32, usize);
@@ -149,6 +149,61 @@ pub enum GateEventKind {
 pub struct GateEvent {
     pub entity: u32,
     pub kind: GateEventKind,
+}
+
+impl GateEventKind {
+    /// The type word `0x410DB0` queues (`ObjectPhysicsEvent`); `None` for the two sound messages, which do not go
+    /// through the queue.
+    pub fn queue_type(self) -> Option<u32> {
+        match self {
+            GateEventKind::Open => Some(1),
+            GateEventKind::Closed => Some(2),
+            GateEventKind::Stuck => Some(3),
+            GateEventKind::Unstuck => Some(4),
+            GateEventKind::Started | GateEventKind::Stopped => None,
+        }
+    }
+}
+
+/// `0x410BC0` (a row arrived open) and `0x410B80` (closed): the entity's event, once all its rows are done
+/// (`0x410AB0`). The rest of `0x410BC0` is the anti-tamper check [`PoweredGates::open`] leaves out.
+pub fn arrived_event(open: bool, all_done: bool) -> Option<GateEventKind> {
+    all_done.then_some(if open { GateEventKind::Open } else { GateEventKind::Closed })
+}
+
+/// `0x410CD0`: a row stopped short; the entity's event when exactly one of its rows is stuck (`0x410C30`).
+pub fn stuck_event(stuck_rows: usize) -> Option<GateEventKind> {
+    (stuck_rows == 1).then_some(GateEventKind::Stuck)
+}
+
+/// `0x410D10`: a row's stuck mark came off; the entity's event when none of its rows is stuck.
+pub fn unstuck_event(stuck_rows: usize) -> Option<GateEventKind> {
+    (stuck_rows == 0).then_some(GateEventKind::Unstuck)
+}
+
+/// The reader `0x410D50` calls for a row's kind; `None` for a kind it answers 0 for.
+pub fn reader_of(kind: u32) -> Option<u32> {
+    match kind {
+        KIND_HINGE => Some(0x0040_1200),
+        KIND_SLIDER => Some(0x0040_1080),
+        _ => None,
+    }
+}
+
+/// `0x410870`: both bodies of a gate woken and body B never to sleep again. Opening and closing wake nothing.
+pub fn wake_gate(world: &mut HavokWorld, body_a: usize, body_b: usize) {
+    world.activate(body_a);
+    world.activate(body_b);
+    world.entities.bodies[body_b].set_deactivator(Deactivator::Never, None);
+}
+
+/// `0x410360`: the row's references on its motor and its instance dropped.
+pub fn release_row(world: &mut HavokWorld, row: &mut GateRow) {
+    let Some(joint) = row.joint.take() else { return };
+    if let Some(m) = row.motor.take() {
+        world.entities.release_motor(m);
+    }
+    world.release_joint(joint);
 }
 
 /// `0x4100F0`'s targets (open, closed) for a record of a gate kind: a slider `-rec[0x9C]` and `rec[0x98]`, a
@@ -351,6 +406,8 @@ pub fn step_row(row: &mut GateRow, linear: [f32; 3], angular: [f32; 3], mut posi
 #[derive(Default)]
 pub struct PoweredGates {
     shared: HashMap<RecordKey, Shared>,
+    /// The records whose builder is not ported and has been logged.
+    unbuilt: HashSet<RecordKey>,
     joints: Vec<PropJoint>,
     rows: Vec<GateRow>,
 }
@@ -393,7 +450,17 @@ impl PoweredGates {
         let key = (model.records.header.name_hash, record);
         let shared = match self.shared.entry(key) {
             Entry::Occupied(e) => e.into_mut(),
-            Entry::Vacant(e) => e.insert(Shared { data: build_data(key, j, world.motion(a), world.motion(b))?, joints: Vec::new() }),
+            Entry::Vacant(e) => match build_data(j, world.motion(a), world.motion(b)) {
+                Ok(data) => e.insert(Shared { data, joints: Vec::new() }),
+                Err(missing) => {
+                    if let Some(missing) = missing {
+                        if self.unbuilt.insert(key) {
+                            eprintln!("[unported] 0x{missing:08X}: the kind-{} joint of model 0x{:08X} record {} gets no constraint", j.kind, key.0, key.1);
+                        }
+                    }
+                    return None;
+                }
+            },
         };
         let joint = world.entities.create_joint(a, b, shared.data, JOINT_PRIORITY);
         shared.joints.push(joint);
@@ -429,11 +496,10 @@ impl PoweredGates {
             row.joint = Some(joint);
             world.entities.joints[joint].references += 1;
             self.give_motor(world, key, &mut row);
-            // 0x410870.
-            world.activate(a);
-            world.activate(b);
-            world.entities.bodies[b].set_deactivator(Deactivator::Never, None);
+            wake_gate(world, a, b);
             self.rows.push(row);
+            // `0x4102F4`, after each row goes in: `0x5022D0` (body `0x5F86B0`, not read) takes the entity.
+            eprintln!("[unported] 0x005022D0: entity 0x{entity:08X} is not registered after its gate row");
         }
     }
 
@@ -513,8 +579,8 @@ impl PoweredGates {
             let step = step_row(&mut self.rows[i], linear, angular, || position(&reader, a, b));
             let mut report = |kind| events.push(GateEvent { entity, kind });
             let stuck = || self.rows.iter().filter(|r| r.entity == entity && r.stuck).count();
-            if step.unstuck && stuck() == 0 {
-                report(GateEventKind::Unstuck);
+            if let Some(kind) = step.unstuck.then(|| unstuck_event(stuck())).flatten() {
+                report(kind);
             }
             if step.started {
                 report(GateEventKind::Started);
@@ -523,12 +589,12 @@ impl PoweredGates {
                 report(GateEventKind::Stopped);
             }
             if let Some(open) = step.arrived {
-                if self.rows.iter().filter(|r| r.entity == entity).all(|r| r.done) {
-                    report(if open { GateEventKind::Open } else { GateEventKind::Closed });
+                if let Some(kind) = arrived_event(open, self.rows.iter().filter(|r| r.entity == entity).all(|r| r.done)) {
+                    report(kind);
                 }
             }
-            if step.stuck && stuck() == 1 {
-                report(GateEventKind::Stuck);
+            if let Some(kind) = step.stuck.then(|| stuck_event(stuck())).flatten() {
+                report(kind);
             }
         }
     }
@@ -570,8 +636,9 @@ impl PoweredGates {
         }
     }
 
-    /// The data of a model's records, for a model that is unloaded: the data word lives in the loaded records, so
-    /// a model loaded again builds its data anew. Records still in use keep theirs.
+    /// The data of a model's records, for a model that is unloaded. INFERRED from the data word living in the
+    /// loaded record (`+0x110`) that a model loaded again builds its data anew: what clears the word has not been
+    /// read. Records still in use keep theirs.
     pub fn forget_model(&mut self, world: &mut HavokWorld, model: u32) {
         self.shared.retain(|key, shared| {
             if key.0 != model || !shared.joints.is_empty() {
@@ -596,8 +663,9 @@ pub struct JointSite {
     pub body_b: usize,
 }
 
-/// The walk of `0x68F940`: every record of the chain of every node that holds one, in node order, with the
-/// instance's body of that node (A) and of the record's other node (B). A record with a body missing, or that
+/// The walk of `0x68F940`: every record of the chain of every node that holds one, with the instance's body of
+/// that node (A) and of the record's other node (B). The exe takes the holders from the model object's list
+/// (`+0x34`); node order for that list is INFERRED. A record with a body missing, or that
 /// `made` says body A has a constraint from already, gives nothing.
 pub fn joint_sites(nodes: &[Node], joints: &[JointRecord], bodies: &[InstanceBody], made: impl Fn(usize, usize) -> bool) -> Vec<JointSite> {
     let mut out = Vec::new();
@@ -629,17 +697,15 @@ pub fn builder(kind: u32) -> Option<u32> {
     }
 }
 
-/// The data the ported builders give; an unported one logs its address (a hinge without limits is the arm of
-/// `0x418760` that builds `0x8E5D80`).
-fn build_data(key: RecordKey, j: &JointRecord, a: &Motion, b: &Motion) -> Option<JointData> {
-    let missing = match j.kind {
-        KIND_HINGE if j.limited => return Some(JointData::LimitedHinge(hinge_joint(j, a, b))),
-        5 => return Some(JointData::Ragdoll(ragdoll_joint(j, a, b))),
-        KIND_HINGE => 0x008E_5D80,
-        kind => builder(kind)?,
-    };
-    eprintln!("[unported] 0x{missing:08X}: the kind-{} joint of model 0x{:08X} record {} gets no constraint", j.kind, key.0, key.1);
-    None
+/// The data the ported builders give, or the address of the builder that is not ported (a hinge without limits
+/// is the arm of `0x418760` that builds `0x8E5D80`); `Err(None)` for a kind with no builder.
+fn build_data(j: &JointRecord, a: &Motion, b: &Motion) -> Result<JointData, Option<u32>> {
+    match j.kind {
+        KIND_HINGE if j.limited => Ok(JointData::LimitedHinge(hinge_joint(j, a, b))),
+        5 => Ok(JointData::Ragdoll(ragdoll_joint(j, a, b))),
+        KIND_HINGE => Err(Some(0x008E_5D80)),
+        kind => Err(builder(kind)),
+    }
 }
 
 /// The row's part of `0x4103E0` (open) and of `0x5D19E0`'s row loop (close), for a row with an instance: the
@@ -675,18 +741,9 @@ fn set_target(world: &mut HavokWorld, shared: &mut HashMap<RecordKey, Shared>, k
 /// `0x410D50`.
 fn position(reader: &Reader, a: &Motion, b: &Motion) -> f32 {
     let (wa, wb) = (body_matrix(a), body_matrix(b));
-    match reader.kind {
-        KIND_HINGE => hinge_position(reader.axis, &reader.rest_a, &reader.rest_b, &wa, &wb),
-        KIND_SLIDER => slider_position(reader.pivot, reader.axis, [&reader.rest_a, &reader.rest_b, &wa, &wb], RCPPS_ONE_CAPTURE_CPU),
-        _ => 0.0,
+    match reader_of(reader.kind) {
+        Some(0x0040_1200) => hinge_position(reader.axis, &reader.rest_a, &reader.rest_b, &wa, &wb),
+        Some(_) => slider_position(reader.pivot, reader.axis, [&reader.rest_a, &reader.rest_b, &wa, &wb], RCPPS_ONE_CAPTURE_CPU),
+        None => 0.0,
     }
-}
-
-/// `0x410360`: the row's references dropped.
-fn release_row(world: &mut HavokWorld, row: &mut GateRow) {
-    let Some(joint) = row.joint.take() else { return };
-    if let Some(m) = row.motor.take() {
-        world.entities.release_motor(m);
-    }
-    world.release_joint(joint);
 }
