@@ -1,0 +1,55 @@
+# 0x00473FD0: vtable slot +0x24 of the light nodes (0x00BACA38, 0x00BACA80), the handler of the job the registration posts.
+# ecx = the node, stack = the posted entry and the job's output row, ret 8. Entry +0x0 is the transform record (position
+# +0x0..+0x8, quaternion +0x10..+0x1C), +0x4 the "record changed" byte, +0x5 and +0x6 two bytes the registration leaves 0
+# for a light (flag bit 1 set, bit 4 clear), so only those are cases here.
+# Byte 4 set: D3DXQuaternionNormalize (thunk 0x0096BC7C), D3DXMatrixRotationQuaternion (0x0096BC82), the position and
+# [0x00B9B664] 1.0 as row 3, the copy 0x00835E80 to node +0x40, D3DXMatrixScaling (0x0096BCA6) of [node+0x80] and
+# D3DXMatrixMultiply (0x0096BC94) in front of it. The box +0x94..+0xA8 is then put through the matrix on the stack.
+# Byte 4 clear: nothing of the node is written (0x473FE8). The D3DX code runs from the dump. Main thread (the ring is
+# drained there): control word 0x027F. The record is read as floats; its stamp +0xC is not read by this function.
+function: 0x00473fd0
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+libraries: [d3dx9_36.dll]
+args:
+  - name: ecx
+    kind: this
+    size: 0x260
+    fields:
+      - {name: sc, offset: 0x80, kind: f32, default: 1.0, min: 0.25, max: 4}
+      - {name: bx, offset: 0x94, kind: f32, min: -40, max: 0}
+      - {name: by, offset: 0x98, kind: f32, min: -40, max: 0}
+      - {name: bz, offset: 0x9c, kind: f32, min: -40, max: 0}
+      - {name: tx, offset: 0xa0, kind: f32, min: 0, max: 40}
+      - {name: ty, offset: 0xa4, kind: f32, min: 0, max: 40}
+      - {name: tz, offset: 0xa8, kind: f32, min: 0, max: 40}
+      - {name: type, offset: 0x1e0, kind: int, default: 3, min: 2, max: 3, edges: bounded}
+  - {name: entry, kind: in, size: 16, fields: [{name: rec, offset: 0, kind: ptr, to: record}, {name: changed, offset: 4, kind: u8, default: 1, min: 0, max: 1, edges: bounded}, {name: b5, offset: 5, kind: u8, default: 0, min: 0, max: 0, edges: none}, {name: b6, offset: 6, kind: u8, default: 0, min: 0, max: 0, edges: none}]}
+  - {name: out, kind: inout, size: 32}
+  - name: record
+    kind: heap
+    size: 0x38
+    fields:
+      - {name: px, offset: 0, kind: f32, min: -3900, max: 3900}
+      - {name: py, offset: 4, kind: f32, min: -103, max: 393}
+      - {name: pz, offset: 8, kind: f32, min: -3900, max: 3900}
+      - {name: qx, offset: 0x10, kind: f32, min: -1, max: 1}
+      - {name: qy, offset: 0x14, kind: f32, min: -1, max: 1}
+      - {name: qz, offset: 0x18, kind: f32, min: -1, max: 1}
+      - {name: qw, offset: 0x1c, kind: f32, default: 1.0, min: -1, max: 1}
+capture: ["out:ecx", "out:out"]
+cases:
+  # the identity rotation; a clear byte 4; a scale of 2; a zero quaternion; a non-unit one
+  - {record: {qx: 0, qy: 0, qz: 0, qw: 1, px: 10, py: 20, pz: 30}}
+  - {entry: {changed: 0}, record: {qx: 0.5, qy: 0.5, qz: 0.5, qw: 0.5}}
+  - {ecx: {sc: 2.0}, record: {qx: 0.27759242, qy: -0.44801858, qz: 0.08343224, qw: 0.84573096, px: 1, py: 2, pz: 3}}
+  - {record: {qx: 0, qy: 0, qz: 0, qw: 0}}
+  - {record: {qx: 3, qy: -4, qz: 12, qw: 84}}
+  # shipped spot lights: keys 0x0012B35B, 0x0012B35F, 0x0010AF1F, 0x000CC38D, 0x001188BC
+  - {record: {qx: 0.27759242, qy: -0.44801858, qz: 0.08343224, qw: 0.84573096, px: -2922.495, py: 82.495224, pz: -2220.9}}
+  - {record: {qx: -0.101135515, qy: -0.621195, qz: 0.112560995, qw: -0.7689073, px: -2878.028, py: 69.67951, pz: -2195.0305}}
+  - {record: {qx: -0.19601218, qy: 0.6656429, qz: 0.26255345, qw: 0.6704957, px: 1458.622, py: -20.496063, pz: 1845.7916}}
+  - {record: {qx: -0.09675873, qy: 0.8386689, qz: -0.4248489, qw: 0.3267654, px: -1435.72, py: 40.28918, pz: 3060.19}}
+  - {record: {qx: -0.4674574, qy: -0.14491346, qz: -0.07799187, qw: 0.8685626, px: -417.5065, py: -33.369946, pz: 1060.633}}
+generate: {seed: 11, count: 120}
