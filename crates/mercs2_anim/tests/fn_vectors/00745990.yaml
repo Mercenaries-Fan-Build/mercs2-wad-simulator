@@ -1,0 +1,35 @@
+# 0x745990 (ecx = the node; stack: an unread word, the flag, two lists; ret 0x10). Reads +0x20, +0x1C; writes +0x1C, +0x20,
+# and appends the node to a list (32 entries, count at +0x80). Cases reach: mark bit 0 (returns), flag set (second list only),
+# flag 0 with marks clear (both), flag 0 with a bit of 0xFFF3FF9B (second only), with only bits outside it (both), flag 0x80
+# (the low bit of the flag is bit 7 of +0x1C: none, yet the flag is non-zero).
+function: 0x00745990
+name: fn_00745990_node_register
+convention: thiscall
+pops: 16
+fpu_cw: 0x027F
+args:
+  - {name: node, kind: this, size: 0x24, fields: [
+      {name: f, offset: 0x1C, kind: u8, default: 0x0A, min: 0, max: 255},
+      {name: marks, offset: 0x20, kind: int, default: 0}]}
+  - {name: unread, kind: int, default: 5, edges: none}
+  - {name: flag, kind: int, default: 0, min: 0, max: 255, edges: bounded}
+  - {name: first, kind: inout, size: 0x84, fields: [{name: n, offset: 0x80, kind: int, default: 2, min: 0, max: 31, edges: bounded}]}
+  - {name: always, kind: inout, size: 0x84, fields: [{name: n, offset: 0x80, kind: int, default: 3, min: 0, max: 31, edges: bounded}]}
+capture: ["out:node", "out:first", "out:always"]
+cases:
+  - {}
+  - {node: {marks: 1}}
+  - {flag: 1}
+  - {flag: 2}
+  - {flag: "0x80"}
+  - {node: {marks: 2}}
+  - {node: {marks: 4}}
+  - {node: {marks: "0x20"}}
+  - {node: {marks: "0x40"}}
+  - {node: {marks: "0xC0000"}}
+  - {node: {marks: "0x80000"}}
+  - {node: {marks: "0x100000"}}
+  - {node: {marks: "0xFFF3FF9A"}}
+  - {node: {f: "0xFF"}}
+  - {node: {f: "0xFF"}, flag: 1}
+generate: {seed: 74599, count: 60}
