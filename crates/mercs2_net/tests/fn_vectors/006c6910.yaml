@@ -22,7 +22,10 @@ args:
   - {name: rec, kind: global, address: 0x014A3000, size: 0x28, fields: [{name: key, offset: 0, kind: int, default: 0x1234}, {name: w1, offset: 4, kind: int, default: 0x51}, {name: flag, offset: 0x24, kind: u8, default: 0}]}
   - {name: idx, kind: heap, size: 0x1008, fields: [{name: absent, offset: 4, kind: int, default: 0}, {name: v34, offset: 0xD8, kind: int, default: 0x014A3000}, {name: k34, offset: 0x8D8, kind: int, default: 0x1234}]}
   - {name: obj, kind: global, address: 0x014A3100, size: 0x24, fields: [{name: w20, offset: 0x20, kind: int, default: 0x77}]}
-  - {name: want, kind: global, address: 0x014A3200, size: 0x14, fields: [{name: w0, offset: 0, kind: int, default: 0}, {name: w4, offset: 0x10, kind: int, default: 0}]}
+  - {name: want, kind: global, address: 0x014A3200, size: 0x14, fields: [{name: w0, offset: 0, kind: int, default: 0}, {name: w1, offset: 4, kind: int, default: 0}, {name: w2, offset: 8, kind: int, default: 0}, {name: w3, offset: 12, kind: int, default: 0}, {name: w4, offset: 0x10, kind: int, default: 0}]}
+  # the table behind [0x1176140]: +0x20 -> an array whose word at +4+k*4 is element k (element 3 is the record's key)
+  - {name: thead, kind: global, address: 0x014A3300, size: 0x24, fields: [{name: arr, offset: 0x20, kind: int, default: 0x014A3340}]}
+  - {name: tarr, kind: global, address: 0x014A3340, size: 0x18, fields: [{name: e3, offset: 0x10, kind: int, default: 0x1234}]}
   - {name: tbl, kind: global, address: 0x01176140, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0}]}
   - {name: rows, kind: global, address: 0x00DF9154, size: 0x24, fields: [{name: objs, offset: 0, kind: ptr, to: words}, {name: on, offset: 0x0C, kind: int, default: 0}, {name: buckets, offset: 0x14, kind: int, default: 4}, {name: mult, offset: 0x18, kind: int, default: 1}, {name: keys, offset: 0x1C, kind: ptr, to: rkeys}, {name: slots, offset: 0x20, kind: ptr, to: rslots}]}
   - {name: rkeys, kind: heap, size: 0x10, fields: [{name: k2, offset: 8, kind: int, default: 0x1234}]}
@@ -45,3 +48,11 @@ cases:
   - {body: {id: 0x40000003}}
   - {rows: {on: 1}}
   - {rows: {on: 1}, rslots: {b0: -1}, want: {w0: 1}}
+  - {want: {w1: 1}}
+  - {want: {w2: 1}}
+  - {want: {w3: 1}}
+  - {tbl: {p: 0x014A3300}, body: {id: 0x40000003}, want: {w2: 5}}
+  - {tbl: {p: 0x014A3300}, body: {id: 0x40000200}, want: {w0: 1}}
+  - {tbl: {p: 0x014A3300}, body: {tag: 3, id: 0x40000003}, entries: {e1: 0x1234}}
+  - {tbl: {p: 0x014A3300}, body: {tag: 3, id: 0x1234}, entries: {e1: 0x40000003}}
+  - {tbl: {p: 0x014A3300}, body: {tag: 3, id: 0x1234}, entries: {e1: 0x40000200}}
