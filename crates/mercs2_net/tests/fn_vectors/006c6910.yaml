@@ -1,0 +1,47 @@
+name: transform cache update received, 0x6C6910 (TransformCache::receive_update)
+function: 0x006c6910
+convention: stdcall
+fpu_cw: 0x027F
+slots: auto
+# Reads: eax = the cache, one stack argument (a 28-byte update: id word at +0, byte +5 chooses the branch); cache +0x14 (index
+#   pool), +0x2C/+0x30/+0x34 (entries); [0x1176140] (through 0x6C6170 and 0x6C6AD0); [0xDF9160..0xDF9180] (the row, 0x648D80 run
+#   as it is). 0x6C6170 (slot body 0x2909000), 0x6C6AD0 and 0x8242B0 run as they are.
+# Stubbed: 0x6CDAF0 (an object whose +0x20 is 0x77), 0x6F9260, 0x6C6BF0 (answers a pointer to five words), 0x6F90E0 (writes
+#   nothing: its local holds the stack's zeros, so the port's update_words answers zeros too and the compare turns on the
+#   five words behind 0x6C6BF0's pointer).
+stubs:
+  - {name: object, convention: cdecl, args: [{name: i}], returns: 0x014A3100, at: 0x006CDAF0}
+  - {name: expired, convention: stdcall, args: [{name: update, bytes: 28}], returns: 0, at: 0x006F9260}
+  - {name: expected, convention: cdecl, args: [{name: payload, reg: edi, bytes: 20}], returns: 0x014A3200, at: 0x006C6BF0}
+  - {name: read, convention: cdecl, args: [{name: update, reg: ecx}, {name: row, reg: edx}], returns: 0, at: 0x006F90E0}
+args:
+  - {name: update, kind: ptr, to: body}
+  - {name: body, kind: heap, size: 28, fields: [{name: id, offset: 0, kind: int, default: 0x1234}, {name: src, offset: 4, kind: u8, default: 0}, {name: tag, offset: 5, kind: u8, default: 0}, {name: a, offset: 8, kind: int, default: 0xA1}, {name: b, offset: 12, kind: int, default: 0xB1}, {name: c, offset: 24, kind: int, default: 0xC1}]}
+  - {name: cache, kind: in, size: 0x3C, reg: eax, fields: [{name: index, offset: 0x14, kind: ptr, to: idx}, {name: arr, offset: 0x2C, kind: ptr, to: entries}, {name: count, offset: 0x30, kind: int, edges: none, min: 0, max: 3, default: 2}, {name: cap, offset: 0x34, kind: int, edges: none, min: 0, max: 3, default: 3}]}
+  - {name: entries, kind: heap, size: 84, fields: [{name: e0, offset: 0, kind: int, default: 0x1111}, {name: e0b, offset: 24, kind: int, default: 0xE0}, {name: e1, offset: 28, kind: int, default: 0x2222}, {name: e1b, offset: 52, kind: int, default: 0xE1}, {name: e2, offset: 56, kind: int, default: 0x3333}]}
+  - {name: rec, kind: global, address: 0x014A3000, size: 0x28, fields: [{name: key, offset: 0, kind: int, default: 0x1234}, {name: w1, offset: 4, kind: int, default: 0x51}, {name: flag, offset: 0x24, kind: u8, default: 0}]}
+  - {name: idx, kind: heap, size: 0x1008, fields: [{name: absent, offset: 4, kind: int, default: 0}, {name: v34, offset: 0xD8, kind: int, default: 0x014A3000}, {name: k34, offset: 0x8D8, kind: int, default: 0x1234}]}
+  - {name: obj, kind: global, address: 0x014A3100, size: 0x24, fields: [{name: w20, offset: 0x20, kind: int, default: 0x77}]}
+  - {name: want, kind: global, address: 0x014A3200, size: 0x14, fields: [{name: w0, offset: 0, kind: int, default: 0}, {name: w4, offset: 0x10, kind: int, default: 0}]}
+  - {name: tbl, kind: global, address: 0x01176140, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0}]}
+  - {name: rows, kind: global, address: 0x00DF9154, size: 0x24, fields: [{name: objs, offset: 0, kind: ptr, to: words}, {name: on, offset: 0x0C, kind: int, default: 0}, {name: buckets, offset: 0x14, kind: int, default: 4}, {name: mult, offset: 0x18, kind: int, default: 1}, {name: keys, offset: 0x1C, kind: ptr, to: rkeys}, {name: slots, offset: 0x20, kind: ptr, to: rslots}]}
+  - {name: rkeys, kind: heap, size: 0x10, fields: [{name: k2, offset: 8, kind: int, default: 0x1234}]}
+  - {name: rslots, kind: heap, size: 0x10, fields: [{name: b0, offset: 0, kind: int, default: 2}, {name: b1, offset: 4, kind: int, default: -1}, {name: b2, offset: 8, kind: int, default: -1}, {name: b3, offset: 12, kind: int, default: -1}]}
+  - {name: words, kind: heap, size: 0x10, fields: [{name: o2, offset: 8, kind: int, default: 0x000B1EC7}]}
+capture: ["mem:0x014A3000:0x28", "out:entries", "out:cache", calls]
+cases:
+  - {}
+  - {want: {w0: 1}}
+  - {want: {w4: 1}}
+  - {idx: {v34: 0}}
+  - {body: {id: 0x5678}}
+  - {body: {tag: 3}}
+  - {body: {tag: 3, id: 0x1111}}
+  - {body: {tag: 3, id: 0x2222}, cache: {count: 3}}
+  - {body: {tag: 3}, cache: {count: 3}}
+  - {body: {tag: 1}, cache: {count: 0, cap: 0}}
+  - {body: {tag: 1}, cache: {count: 2, cap: 1}}
+  - {body: {tag: 1, id: -2147483643}}
+  - {body: {id: 0x40000003}}
+  - {rows: {on: 1}}
+  - {rows: {on: 1}, rslots: {b0: -1}, want: {w0: 1}}
