@@ -1,0 +1,57 @@
+# 0x597A50: `behaviours::flee_timers` and what `flee_body` does with its answer. EAX = the "Flee" node, stack dt; `ret 4`.
+# Byte +0x80 set: nothing. Else by the actor's byte +0x78 (in view): +0x78 = 0 and +0x7C += dt, or +0x78 += dt and +0x7C = 0.
+# +0x78 above {1,1,4,4}[lod]: +0x80 = 1 and 0x4F30D0 (ESI = a record whose +0 is the actor's guid). Else +0x7C above {2,5,10,15}[lod], or
+# clock - +0x28 above {10,10,30,999}[lod]: +0x80 = 1 and 0x596BD0 (ESI = the guid).
+# 0x4F30D0 and 0x596BD0 are replaced by jumps to functions poked into unused image memory that log (0x0D, [esi]) and (0x0E, esi) at
+# 0x011A5000.
+function: 0x00597A50
+name: fn_00597a50
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+poke:
+  - {address: 0x004F30D0, bytes: "e92b1bcb00"}
+  - {address: 0x00596BD0, bytes: "e9abe0c000"}
+  - {address: 0x011A4C00, bytes: "8b1500501a01c704d504501a010d0000008b068904d508501a01ff0500501a01c3"}
+  - {address: 0x011A4C80, bytes: "8b1500501a01c704d504501a010e0000008934d508501a01ff0500501a01c3"}
+args:
+  - {name: self, kind: ptr, to: p, reg: eax}
+  - {name: dt, kind: f32, min: 0, max: 2, default: 0.1}
+  - name: p
+    kind: inout
+    size: 0x90
+    fields:
+      - {name: since, offset: 0x28, kind: f32, min: 0, max: 1000, edges: none, default: 0}
+      - {name: actor, offset: 0x68, kind: ptr, to: a}
+      - {name: unseen, offset: 0x78, kind: f32, min: 0, max: 5, default: 0}
+      - {name: seen, offset: 0x7C, kind: f32, min: 0, max: 20, default: 0}
+      - {name: gone, offset: 0x80, kind: u8, edges: none, min: 0, max: 0, default: 0}
+  - name: a
+    kind: inout
+    size: 0x98
+    fields:
+      - {name: guid, offset: 0x70, kind: int, edges: none, min: 1, max: 1000, default: 7}
+      - {name: lod, offset: 0x74, kind: int, edges: none, min: 0, max: 3, default: 3}
+      - {name: near, offset: 0x78, kind: u8, min: 0, max: 1, default: 1}
+  - {name: clock, kind: global, address: 0x01175E6C, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 1100, edges: none, default: 5}]}
+  - {name: log, kind: global, address: 0x011A5000, size: 0x14, fields: [{name: n, offset: 0, kind: int, edges: none, min: 0, max: 0, default: 0}]}
+capture: ["out:p", "mem:0x011A5000:0x14"]
+cases:
+  - {p: {gone: 1, seen: 100, unseen: 100}}
+  - {a: {near: 0, lod: 0}, p: {unseen: 1.0}, dt: 0}
+  - {a: {near: 0, lod: 1}, p: {unseen: 0.95}, dt: 0.1}
+  - {a: {near: 0, lod: 2}, p: {unseen: 4.0}, dt: 0.01}
+  - {a: {near: 0, lod: 3}, p: {unseen: 3.0}, dt: 0.5}
+  - {a: {lod: 0}, p: {seen: 2.0}, dt: 0.01}
+  - {a: {lod: 1}, p: {seen: 4.0}, dt: 1.0}
+  - {a: {lod: 1}, p: {seen: 4.0}, dt: 1.5}
+  - {a: {lod: 2}, p: {seen: 9.99}, dt: 0.1}
+  - {a: {lod: 3}, p: {seen: 14.9}, dt: 0.2}
+  - {a: {lod: 0}, clock: {v: 10}}
+  - {a: {lod: 0}, clock: {v: 10.01}}
+  - {a: {lod: 1}, clock: {v: 10.01}}
+  - {a: {lod: 2}, clock: {v: 30}}
+  - {a: {lod: 2}, clock: {v: 30.01}}
+  - {a: {lod: 3}, clock: {v: 999}}
+  - {a: {lod: 3}, clock: {v: 999.1}}
+generate: {seed: 55, count: 80, edges: true}
