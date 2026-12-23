@@ -1,0 +1,68 @@
+# 0x552900: the speed held to at the junction ahead (road driver).
+# esi = record; stack: speed, cruise; `ret 8`; answers in xmm0.
+# Reads: +0x1B8 bit 2, +0x1DC (kind), +0x1E4 (state), +0x10, +0x20, +0x7C (near_end), and for kinds 3 and 4 +0x04,
+# +0x08, +0x34, +0x1C4. Calls 0x5857E0 (ecx = pool 0x17BFD88, eax = [+0x1C4]) and 0x672140 (eax = the row, ecx = [+8],
+# edi = [+0x34], stack [+4]; `ret 4`). Both are replaced for the run by the bytes poked below, which log their
+# arguments in the block at 0x17CB000 and answer from it: +0x00 the row, +0x04/+0x08 the lookup's key and pool,
+# +0x0C its count; +0x10 the signal's answer, +0x14..+0x20 its eax, ecx, edi and stack word, +0x24 its count.
+# Branches: bit 2 clear (case 1); kind 2 state 2 (2), state 1 within 6 m (3), 15 m above and below 2 (4, 5), 18 m (6),
+# 20 m (7), beyond (8), other state (9); kind 3 within 6 m refused (10) and allowed (11), 15 m refused (12) and allowed
+# (13), 18 m (14), beyond (15); kind 4 (16); another kind (17); direction negative (18).
+function: 0x00552900
+name: junction_speed
+convention: stdcall
+fpu_cw: 0x027F
+poke:
+  - {address: 0x005857E0, bytes: "A304B07C01890D08B07C01FF050CB07C01A100B07C01C3"}
+  - {address: 0x00672140, bytes: "A314B07C01890D18B07C01893D1CB07C018B442404A320B07C01FF0524B07C01A110B07C01C20400"}
+args:
+  - {name: speed, kind: f32, min: 0, max: 30, default: 14}
+  - {name: cruise, kind: f32, min: 0, max: 40, default: 20}
+  - name: rec
+    kind: inout
+    reg: esi
+    size: 0x200
+    fields:
+      - {name: vehicle, offset: 0x04, kind: int, default: 0x1234, edges: none}
+      - {name: road, offset: 0x08, kind: int, default: 0x55, edges: none}
+      - {name: direction, offset: 0x10, kind: int, min: -1, max: 1, default: 1, edges: bounded}
+      - {name: inv, offset: 0x20, kind: f32, min: 0, max: 0.05, default: 0.01}
+      - {name: way, offset: 0x34, kind: int, default: 0x66, edges: none}
+      - {name: target, offset: 0x7C, kind: f32, min: 0.7, max: 1, default: 0.5}
+      - {name: flags, offset: 0x1B8, kind: u8, min: 4, max: 7, default: 4}
+      - {name: signal, offset: 0x1C4, kind: int, default: 0x77, edges: none}
+      - {name: kind, offset: 0x1DC, kind: int, min: 1, max: 5, default: 2, edges: bounded}
+      - {name: state, offset: 0x1E4, kind: int, min: 0, max: 3, default: 1, edges: bounded}
+  - name: log
+    kind: global
+    address: 0x017CB000
+    size: 0x40
+    fields:
+      - {name: row, offset: 0x00, kind: int, default: 0x0AB0, edges: none}
+      - {name: allow, offset: 0x10, kind: int, min: 0, max: 1, default: 0, edges: bounded}
+capture: [xmm0, "out:rec", "out:log"]
+cases:
+  - {rec: {flags: 0}}
+  - {rec: {state: 2}}
+  - {rec: {state: 1, target: 0.96}}
+  - {rec: {state: 1, target: 0.90}}
+  - {speed: 1.5, rec: {state: 1, target: 0.90}}
+  - {rec: {state: 1, target: 0.84}}
+  - {rec: {state: 1, target: 0.81}}
+  - {rec: {state: 1, target: 0.5}}
+  - {rec: {state: 0, target: 0.96}}
+  - {rec: {kind: 3, target: 0.96}, log: {allow: 0}}
+  - {rec: {kind: 3, target: 0.96}, log: {allow: 1}}
+  - {rec: {kind: 3, target: 0.90}, log: {allow: 0}}
+  - {rec: {kind: 3, target: 0.90}, log: {allow: 1}}
+  - {rec: {kind: 3, target: 0.84}}
+  - {rec: {kind: 3, target: 0.5}}
+  - {rec: {kind: 4, target: 0.90}, log: {allow: 0}}
+  - {rec: {kind: 1, target: 0.96}}
+  - {rec: {kind: 3, direction: -1, target: 0.04}}
+  - {speed: 3, cruise: 40, rec: {state: 1, target: 0.84}}
+  - {speed: 3, cruise: 40, rec: {kind: 3, target: 0.90}}
+  - {speed: "nan", rec: {state: 1, target: 0.90}}
+  - {speed: "nan", rec: {state: 1, target: 0.84}}
+  - {cruise: "nan", rec: {state: 1, target: 0.84}}
+generate: {seed: 7, count: 220, edges: true}
