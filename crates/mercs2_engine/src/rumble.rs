@@ -21,7 +21,8 @@
 //!
 //! **Gates.** The player's bit of [`RumbleManager::lane_gate`]: all ones or none from `[Joystick] Rumble`
 //! (`[0xCFE887]`) at [`RumbleManager::init`]; `0x636759`..`0x63678F` sets or clears one player's bit from the profile's
-//! vibration byte `[0xDFC351]` and `[0xCFE887]` together.
+//! vibration byte `[0xDFC351]` and `[0xCFE887]` together. The camera-shake source also needs the shake's own setting
+//! `[0xCFE8E7]`: with it clear no shake entry is made.
 
 use crate::subscriber_queue::{Layout, SubscriberQueue};
 
@@ -61,7 +62,8 @@ impl Layout for Requests {
     const WIDTH: usize = 8;
     const COUNTS: u32 = 0x0123_6A88;
     const POP: u32 = 0x0050_D3D0;
-    /// `0x50D510`, which the manager's vtable slot `+0x10` (`0x50CD70`) calls.
+    /// `0x50D510`, which the manager's vtable slot `+0x10` (`0x50CD70`) calls with `edi` = the handle's address. That
+    /// it is this queue's unsubscribe is INFERRED from that call: its body is a SecuROM VM call, unread.
     const UNSUBSCRIBE: u32 = 0x0050_D510;
     fn blank() -> Request {
         [0; 4]
@@ -146,7 +148,8 @@ pub struct CameraRumble {
 /// One player's pad in the input config (`[0x00ED3B1C] + player·0x390`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pad {
-    /// `+0x3B0`: the DirectInput force-feedback effect of a pad that is not an XInput one.
+    /// `+0x3B0`: the effect object of a pad that is not an XInput one; a DirectInput force-feedback effect, INFERRED
+    /// from the slots called on it.
     pub effect: Option<u32>,
     /// `+0x3B4`: the XInput user index, negative for a pad that is not an XInput one.
     pub user: i32,
