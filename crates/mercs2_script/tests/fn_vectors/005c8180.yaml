@@ -1,0 +1,101 @@
+# FUN_005C8180 (pc-v10, 0x5C8180..0x5C84BB, 828 bytes): `Net.SendEvent_Fanfare(s1, s2, s3, s4, s5, lines, n7, n8)`.
+# With [0xDFBD74] or [0xDFBD78] zero it pushes true and reads nothing. Else:
+#   reads five strings (0x59FA40); any failure pushes nil;
+#   calls 0x6BB020 (no argument), 0x6FBD30 (eax = s1; stack: a zeroed 0x3C record, s2..s5) and 0x6B9F90(record);
+#   argument 6: a nil or boolean (0x59F6D0) is passed over; else a table (0x5A01F0; a failure pushes nil) whose rows are
+#     posted one by one through 0x6FBEB0 / 0x6B9F90;
+#   reads two integers (0x59F820; a failure pushes nil), posts a zeroed record with kind 7 and their low bytes at +4 and
+#   +5 through 0x6B9F90 and pushes true.
+# NOT REACHED: the table path (arg 6 a table): its iteration helpers 0x59F230 / 0x59E300 / 0x59E3B0 need a real Lua
+# table object. The arg-6 failure (a number) is reached.
+# 0x6BB020, 0x6FBD30 and 0x6B9F90 belong to other areas; stubbed.
+function: 0x005c8180
+name: fn_005c8180
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - name: before_fanfare
+    convention: cdecl
+    args: []
+    returns: 0
+    at: 0x006bb020
+  - name: fanfare_record
+    convention: stdcall
+    args:
+      - {name: s1, reg: eax, bytes: 16}
+      - {name: record, bytes: 60}
+      - {name: s2, bytes: 16}
+      - {name: s3, bytes: 16}
+      - {name: s4, bytes: 16}
+      - {name: s5, bytes: 16}
+    returns: 0
+    at: 0x006fbd30
+  - name: post_message
+    convention: stdcall
+    args:
+      - {name: record, bytes: 60}
+    returns: 0
+    at: 0x006b9f90
+args:
+  - name: gate
+    kind: global
+    address: 0x00dfbd74
+    size: 8
+    fields:
+      - {name: b74, offset: 0, kind: u8, min: 0, max: 255}
+      - {name: b78, offset: 4, kind: u8, min: 0, max: 255}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: s1, offset: 0, kind: ptr, to: a}
+      - {name: t1, offset: 4, kind: int, default: 4, edges: none}
+      - {name: s2, offset: 8, kind: ptr, to: b}
+      - {name: t2, offset: 12, kind: int, default: 4, edges: none}
+      - {name: s3, offset: 16, kind: ptr, to: c}
+      - {name: t3, offset: 20, kind: int, default: 4, edges: none}
+      - {name: s4, offset: 24, kind: ptr, to: d}
+      - {name: t4, offset: 28, kind: int, default: 4, edges: none}
+      - {name: s5, offset: 32, kind: ptr, to: e}
+      - {name: t5, offset: 36, kind: int, default: 4, edges: none}
+      - {name: v6, offset: 40, kind: int, default: 1, edges: none}
+      - {name: t6, offset: 44, kind: int, default: 1, edges: none}
+      - {name: v7, offset: 48, kind: f32, default: 2.0}
+      - {name: t7, offset: 52, kind: int, default: 3, edges: none}
+      - {name: v8, offset: 56, kind: f32, default: 0.0}
+      - {name: t8, offset: 60, kind: int, default: 3, edges: none}
+  - {name: a, kind: heap, size: 0x20, fill: 0x41, fields: [{name: n, offset: 0x13, kind: u8, default: 0, edges: none}]}
+  - {name: b, kind: heap, size: 0x20, fill: 0x42, fields: [{name: n, offset: 0x14, kind: u8, default: 0, edges: none}]}
+  - {name: c, kind: heap, size: 0x20, fill: 0x43, fields: [{name: n, offset: 0x15, kind: u8, default: 0, edges: none}]}
+  - {name: d, kind: heap, size: 0x20, fill: 0x44, fields: [{name: n, offset: 0x16, kind: u8, default: 0, edges: none}]}
+  - {name: e, kind: heap, size: 0x20, fill: 0x45, fields: [{name: n, offset: 0x17, kind: u8, default: 0, edges: none}]}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {gate: {b74: 0, b78: 1}}
+  - {gate: {b74: 1, b78: 0}}
+  - {gate: {b74: 1, b78: 1}}
+  - {gate: {b74: 255, b78: 2}, stk: {t6: 0}}
+  - {gate: {b74: 1, b78: 1}, stk: {v6: 0, v7: -3.5, v8: 257.0}}
+  - {gate: {b74: 1, b78: 1}, stk: {v7: 3000000000.0, v8: 255.9}}
+  - {gate: {b74: 1, b78: 1}, stk: {t1: 0}}
+  - {gate: {b74: 1, b78: 1}, stk: {t2: 0}}
+  - {gate: {b74: 1, b78: 1}, stk: {t3: 0}}
+  - {gate: {b74: 1, b78: 1}, stk: {t4: 1}}
+  - {gate: {b74: 1, b78: 1}, stk: {t5: 0}}
+  - {gate: {b74: 1, b78: 1}, stk: {t6: 3}}
+  - {gate: {b74: 1, b78: 1}, stk: {t7: 0}}
+  - {gate: {b74: 1, b78: 1}, stk: {t8: 1}}
