@@ -51,6 +51,7 @@
 //! - [`facecast`] — who speaks each FaceFX anim set, from the shipped briefing tables.
 pub mod app;
 pub mod asset;
+pub mod asset_requests;
 pub mod atmosphere_regions;
 pub mod boundary;
 pub mod camera;
