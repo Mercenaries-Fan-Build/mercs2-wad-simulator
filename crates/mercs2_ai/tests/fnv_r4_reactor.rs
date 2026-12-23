@@ -51,7 +51,7 @@ mod support {
 
 use mercs2_ai::reactor::{
     crowd_event, fake_dead_health, forward, position_or_zero, run_actor, Actor, Behaviour, BehaviourCalls, Behaviours, CrowdEvent, CrowdRecord,
-    HitRows, Post, Reactor, ReactorQueues, ReactorWorld, Records,
+    velocity_or_zero, HitRows, Post, Reactor, ReactorQueues, ReactorWorld, Records,
 };
 use mercs2_core::random::Lcg;
 use mercs2_formats::hash::pandemic_hash_m2;
@@ -143,10 +143,21 @@ fn flee_tree(nodes: [&[u8]; 4], guid: u32) -> Actor {
     Actor { guid, behaviours: Behaviours { all, ..Behaviours::default() }, ..Actor::default() }
 }
 
-/// Every word the port holds of the four nodes against the exe's captured ones.
-fn assert_tree(actor: &Actor, exe: &[Vec<u8>], case: u32) {
+/// The four nodes, whole: each word of the exe's captured node is the port's where the port holds that word, and what
+/// the node held before the call everywhere else.
+fn assert_tree(actor: &Actor, before: [&[u8]; 4], exe: &[Vec<u8>], case: u32) {
+    assert_eq!((actor.behaviours.all.len(), exe.len()), (4, 4), "case {case}");
     for (i, (x, b)) in actor.behaviours.all.iter().zip(exe).enumerate() {
-        for (off, port) in [(0x70, x.at_70), (0x74, x.at_74), (0x78, x.at_78), (0x7C, x.at_7c), (0x84, x.at_84)] {
+        assert_eq!(b.len(), before[i].len(), "node {i}, case {case}");
+        for off in (0..b.len()).step_by(4) {
+            let port = match off {
+                0x70 => x.at_70,
+                0x74 => x.at_74,
+                0x78 => x.at_78,
+                0x7C => x.at_7c,
+                0x84 => x.at_84,
+                _ => word(before[i], off),
+            };
             let want = word(b, off);
             assert!(same_nan(f32::from_bits(want), f32::from_bits(port)), "word +0x{off:X} of node {i}, case {case}: exe {want:08X} port {port:08X}");
         }
@@ -159,11 +170,12 @@ fn fn_00597c00_flee_from() {
     let v = load(include_str!("fn_vectors/00597c00.vec"), "0x00597c00");
     let (mut moved, mut still, mut turned) = (0, 0, 0);
     for c in all_returned(&v) {
-        let mut actor = flee_tree([&c.inputs[3], &c.inputs[4], &c.inputs[5], &c.inputs[6]], 1);
+        let before: [&[u8]; 4] = [&c.inputs[3], &c.inputs[4], &c.inputs[5], &c.inputs[6]];
+        let mut actor = flee_tree(before, 1);
         let velocity = vec3(&c.inputs[0], 0);
         let positions = world_positions(&c.inputs[16]);
         actor.flee_from(0, velocity, vec3(&c.inputs[2], 0), float(&c.inputs[7], 0), &positions);
-        assert_tree(&actor, &c.outputs, c.index);
+        assert_tree(&actor, before, &c.outputs, c.index);
         let x = f32::from_bits(actor.behaviours.all[3].at_74);
         let z = f32::from_bits(actor.behaviours.all[3].at_7c);
         if x == 0.0 && z == 0.0 {
@@ -182,10 +194,30 @@ fn fn_00597c00_flee_from() {
 fn fn_00597ba0_flee_start() {
     let v = load(include_str!("fn_vectors/00597ba0.vec"), "0x00597ba0");
     for c in all_returned(&v) {
-        let mut actor = flee_tree([&c.inputs[1], &c.inputs[2], &c.inputs[3], &c.inputs[4]], 0);
+        let before: [&[u8]; 4] = [&c.inputs[1], &c.inputs[2], &c.inputs[3], &c.inputs[4]];
+        let mut actor = flee_tree(before, 0);
         actor.flee_start(0, float(&c.inputs[5], 0));
-        assert_tree(&actor, &c.outputs, c.index);
+        assert_tree(&actor, before, &c.outputs, c.index);
     }
+}
+
+/// `0x593DD0`: `velocity_or_zero` answers what the exe writes: the object's velocity, or zeros for a row without one.
+#[test]
+fn fn_00593dd0_velocity_or_zero() {
+    let v = load(include_str!("fn_vectors/00593dd0.vec"), "0x00593dd0");
+    let (mut moving, mut none) = (0, 0);
+    for c in all_returned(&v) {
+        let object = word(&c.inputs[1], 0) != 0;
+        let velocities = |_: u32| object.then(|| vec3(&c.inputs[4], 0));
+        let port = velocity_or_zero(word(&c.inputs[0], 0), &velocities);
+        assert_eq!(bits(port), bits(vec3(&c.outputs[0], 0)), "case {}", c.index);
+        if object {
+            moving += 1;
+        } else {
+            none += 1;
+        }
+    }
+    assert!(moving > 0 && none > 0, "moving {moving} none {none}");
 }
 
 /// `0x59B580`: `Reactor::dodge_targets` moves the same people, with the same node, threat and velocity, in the same order,
