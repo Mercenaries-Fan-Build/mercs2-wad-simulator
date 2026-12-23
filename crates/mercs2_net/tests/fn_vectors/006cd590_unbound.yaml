@@ -1,0 +1,42 @@
+name: "0x6CD590 roster: a player leaves with [0x17C0BC8] zero (formats and logs first)"
+function: 0x006cd590
+convention: thiscall
+fpu_cw: 0x027F
+# The branch of 006cd590_room.yaml with [0x17C0BC8] == 0: _snprintf (through [0xB05304], poked to the stub at 0x0D200040) with
+# (buffer, 0x7F, format 0xBD00FC, p), the buffer's last byte zeroed, then 0x60A120(buffer); the rest runs as in room.yaml.
+# The stubs write no text, so the buffer is not compared. 0x60A120 pops its argument: the caller pushes it and adds nothing to
+# esp, and both sides of the branch meet at 0x6CD5D6 with one stack depth.
+poke:
+  - {address: 0x00B05304, bytes: "4000200D"}
+stubs:
+  - {name: begin, convention: cdecl, args: [{name: frame, reg: eax, bytes: 4}], returns: 0, at: 0x0059DD70}
+  - {name: room, convention: cdecl, args: [{name: n, reg: eax}, {name: l, reg: ecx}], returns: 1, at: 0x0085D5D0}
+  - {name: pushstr, convention: cdecl, args: [{name: s}], returns: 0, at: 0x0085D9F0}
+  - {name: cb, convention: stdcall, args: [{name: eax3, reg: eax}, {name: frame, bytes: 4}, {name: pair, bytes: 8}, {name: a}, {name: b}], returns: 0, at: 0x005A06B0}
+  - {name: snprintf, convention: cdecl, args: [{name: buf}, {name: size}, {name: format}, {name: name}], returns: 0}
+  - {name: log, convention: stdcall, args: [{name: text}], returns: 0, at: 0x0060A120}
+args:
+  - {name: self, kind: ptr, to: roster, at: 0x14}
+  - {name: p, kind: in, size: 0x48, fields: [{name: slot, offset: 0x40, kind: int, min: 0, max: 1, edges: bounded}, {name: flag, offset: 0x44, kind: u8}]}
+  - name: roster
+    kind: heap
+    size: 0xCC
+    fields:
+      - {name: b10, offset: 0x10, kind: u8}
+      - {name: w28, offset: 0x28, kind: int}
+      - {name: w2c, offset: 0x2C, kind: int}
+      - {name: b34, offset: 0x34, kind: u8}
+      - {name: b80, offset: 0x80, kind: u8}
+  - {name: g_online, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0}]}
+  - {name: g_ptr, kind: global, address: 0x01175F30, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: gl}]}
+  - {name: g_pos, kind: global, address: 0x01175DA0, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: pos}]}
+  - {name: gl, kind: heap, size: 0x20, fields: [{name: lp, offset: 0x18, kind: ptr, to: ls}]}
+  - {name: ls, kind: heap, size: 0x20, fields: [{name: top, offset: 8, kind: ptr, to: stk, at: 0x10}, {name: lim, offset: 0xC, kind: ptr, to: stk, at: 0x20}]}
+  - {name: stk, kind: heap, size: 0x80, fill: 0xEE}
+  - {name: pos, kind: heap, size: 0x2C, fill: 0xEE}
+capture: ["out:roster", "out:pos", "out:ls", "out:stk", calls]
+cases:
+  - {p: {slot: 0, flag: 0}, roster: {b10: 0, w28: 1, w2c: 0, b34: 77, b80: 99}}
+  - {p: {slot: 1, flag: 1}, roster: {b10: 1, w28: 0, w2c: 1, b34: 77, b80: 99}}
+  - {p: {slot: 1, flag: 255}, roster: {b10: 0, w28: 0, w2c: 0, b34: 77, b80: 99}}
+  - {p: {slot: 0, flag: 2}, roster: {b10: 1, w28: 0, w2c: 0}}
