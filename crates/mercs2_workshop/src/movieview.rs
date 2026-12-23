@@ -549,7 +549,7 @@ impl MovieView {
             };
             self.target = Some(Target { size, draw, stencil: stencil.create_view(&wgpu::TextureViewDescriptor::default()), id });
         }
-        self.prepare(device, queue, w)?;
+        self.prepare(device, queue, w, size)?;
         let pass = self.pass.as_ref().expect("prepare makes the pass");
         let target = self.target.as_ref().expect("made above");
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("movie frame") });
@@ -582,8 +582,8 @@ impl MovieView {
         Ok(())
     }
 
-    /// Build the current frame's geometry, reading every image it draws.
-    fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, w: &mut WadStack) -> Result<(), String> {
+    /// Build the current frame's geometry, reading every image it draws, for a target of `size` pixels.
+    fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, w: &mut WadStack, size: [u32; 2]) -> Result<(), String> {
         // A focused clip draws alone; nothing, while the movie has it off stage.
         let items = match &self.focus {
             Some(path) => match self.clips.iter().find(|(_, p)| p == path) {
@@ -594,7 +594,7 @@ impl MovieView {
         };
         let pass = self.pass.get_or_insert_with(|| GfxPass::new(device, queue, FORMAT));
         pass.begin();
-        pass.prepare(device, queue, &self.def, &items, &mut StackImages(w))
+        pass.prepare(device, queue, &self.def, &items, &mut StackImages(w), size)
     }
 
     /// Give the GUI's handle back.
@@ -1123,7 +1123,7 @@ mod retail_tests {
                 let mut v = MovieView::open(&mut w, &shared, row.hash, label.clone(), row.src)?;
                 let frames = v.def.timeline.frames.len().max(1);
                 for _ in 0..frames {
-                    v.prepare(&device, &queue, &mut w)?;
+                    v.prepare(&device, &queue, &mut w, [1280, 720])?;
                     v.step_once();
                     if let Some(e) = &v.error {
                         return Err(e.clone());
@@ -1133,7 +1133,7 @@ mod retail_tests {
                 for export in v.exports.clone() {
                     v.apply(Act::Isolate(export.clone()));
                     for _ in 0..10 {
-                        v.prepare(&device, &queue, &mut w).map_err(|e| format!("{export}: {e}"))?;
+                        v.prepare(&device, &queue, &mut w, [1280, 720]).map_err(|e| format!("{export}: {e}"))?;
                         v.step_once();
                         if let Some(e) = &v.error {
                             return Err(format!("{export}: {e}"));
