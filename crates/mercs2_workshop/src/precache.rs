@@ -1589,6 +1589,11 @@ mod fn_vectors_precache_registry {
             assert_eq!(index, before.len(), "case {case}");
             assert_eq!(word(&c.outputs[0], 0x10) as usize, port.resources.len(), "case {case}: the count");
             assert_eq!((word(&c.outputs[3], 4), word(&c.outputs[3], 8)), (0, MGR + 0x18), "case {case}: links");
+            // Nothing else of the four blocks is written: the count and head, the old tail's `+4`, the new one's links.
+            untouched(&c.inputs[2], &c.outputs[0], &[0x10..0x14, 0x18..0x1c], case);
+            untouched(&c.inputs[3], &c.outputs[1], std::slice::from_ref(&(4..8)), case);
+            untouched(&c.inputs[4], &c.outputs[2], std::slice::from_ref(&(4..8)), case);
+            untouched(&c.inputs[5], &c.outputs[3], std::slice::from_ref(&(4..0xc)), case);
         }
     }
 
