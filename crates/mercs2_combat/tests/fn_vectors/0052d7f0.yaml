@@ -1,0 +1,156 @@
+name: the weapons that can lock this tick, 0x52D7F0 (FUN_0052D7F0, homing::lock_weapons)
+function: 0x0052d7f0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+# Stack: (dt, pool iterator, records, out count, out heat minimum, out radar minimum). Three lock rows of stride 0x60
+# (slot 1 of the pool empty); both handles of each are current. Runs as the exe's own bytes: 0x407610, the slot 0x520ED0.
+# Replaced, each recorded, each answering the word the case sets: 0x5857E0 (0x17BEF78, eax = owner: the health row
+# pointer, [0x1100000]); 0x520EF0 ([0x1100004]); 0x442820, the vehicle ([0x1100008]); 0x527E20 ([0x110000C]);
+# 0x527FF0 ([0x1100010]); 0x423DC0 (a pointer, [0x1100014]); 0x52ED00 (stack weapon, pos, dir: pos.x is the weapon key,
+# the rest from [0x1100040]). 0x52E580 (the wire-guided aim) and 0x52E4B0 (the hold) are recorded and not run.
+# Cases: 1 three listed, one owner: the later two share the first's aim; 2 two owners; 3 no record; 4 no owner;
+# 5 no health row; 6 health below 0.01; 7 flags 1 and 2; 8 the empty-weapon test (no missiles, +0x30 == 0, a view);
+# 9 in a vehicle; 10 the foot test fails; 11 the owner blocked; 12 wire guided; 13 a held target; 14 kinds and minima;
+# 15 NaN health and minima; 16 no view. The cap of 50 records is read (0x0052D82F), not run.
+poke:
+  - {address: 0x005857E0, bytes: "E81BA8C70CA100001001C3"}
+  - {address: 0x00520EF0, bytes: "E81BF1CD0CA104001001C3"}
+  - {address: 0x00442820, bytes: "E8FBD7DB0CA108001001C3"}
+  - {address: 0x00527E20, bytes: "E80B82CD0CA10C001001C3"}
+  - {address: 0x00527FF0, bytes: "E84B80CD0CA110001001C3"}
+  - {address: 0x00423DC0, bytes: "E88BC2DD0CA114001001C3"}
+  - {address: 0x0052ED00, bytes: "FF742404E85713CD0C8B4C24088B44240489018B54240CA144001001894104A148001001894108A14C0010018902A150001001894204A154001001894208C3"}
+stubs:
+  - {name: health, convention: cdecl, args: [{name: container, reg: ecx}, {name: key, reg: eax}], returns: 0}
+  - {name: answers, convention: cdecl, args: [{name: owner, reg: eax}], returns: 0}
+  - {name: vehicle, convention: cdecl, args: [{name: owner, reg: eax}], returns: 0}
+  - {name: vlocks, convention: cdecl, args: [{name: owner, reg: eax}, {name: weapon, reg: edi}], returns: 0}
+  - {name: flocks, convention: cdecl, args: [{name: word, reg: ecx}, {name: weapon, reg: edi}], returns: 0}
+  - {name: blocked, convention: cdecl, args: [{name: owner, reg: eax}], returns: 0}
+  - {name: aim, convention: stdcall, args: [{name: weapon}, {name: row, reg: eax}], returns: 0}
+  - {name: wire, at: 0x0052E580, convention: cdecl, args: [{name: record}, {name: row}, {name: owner, reg: eax}, {name: weapon, reg: edx}], returns: 0}
+  - {name: hold, at: 0x0052E4B0, convention: cdecl, args: [{name: dt}, {name: record, bytes: 0x2C}], returns: 0}
+args:
+  - {name: dt, kind: f32, min: 0.001, max: 0.5, default: 0.1}
+  - {name: iter, kind: inout, size: 0x0C, fields: [{name: pool, offset: 0, kind: ptr, to: pool}, {name: step, offset: 8, kind: int, min: 1, max: 1, edges: none}]}
+  - {name: records, kind: out, size: 0xB0, fill: 0x00}
+  - {name: count, kind: out, size: 4}
+  - {name: heat, kind: out, size: 4}
+  - {name: radar, kind: out, size: 4}
+  - name: pool
+    kind: heap
+    size: 0x24
+    fields:
+      - {name: n, offset: 0x08, kind: int, min: 4, max: 4, edges: none}
+      - {name: stride, offset: 0x0C, kind: u16, min: 0x60, max: 0x60, edges: none}
+      - {name: shift, offset: 0x0E, kind: u8, min: 4, max: 4, edges: none}
+      - {name: page, offset: 0x10, kind: int, min: 16, max: 16, edges: none}
+      - {name: index, offset: 0x1C, kind: ptr, to: index}
+      - {name: pages, offset: 0x20, kind: ptr, to: pages}
+  - name: index
+    kind: heap
+    size: 0x14
+    fields:
+      - {name: k0, offset: 0x0, kind: int, min: 0x11, max: 0x11, edges: none}
+      - {name: hole, offset: 0x4, kind: int, min: -1, max: -1, edges: none}
+      - {name: k2, offset: 0x8, kind: int, min: 0x33, max: 0x33, edges: none}
+      - {name: k3, offset: 0xC, kind: int, min: 0x44, max: 0x44, edges: none}
+  - {name: pages, kind: heap, size: 4, fields: [{name: p0, offset: 0, kind: ptr, to: rows}]}
+  - name: rows
+    kind: heap
+    size: 0x180
+    fields:
+      - {name: a0, offset: 0x00, kind: ptr, to: cont}
+      - {name: ag0, offset: 0x08, kind: int, min: 5, max: 5, edges: none}
+      - {name: ar0, offset: 0x0C, kind: ptr, to: rec1}
+      - {name: b0, offset: 0x10, kind: ptr, to: cont}
+      - {name: bg0, offset: 0x18, kind: int, min: 5, max: 5, edges: none}
+      - {name: br0, offset: 0x1C, kind: ptr, to: w0}
+      - {name: m0, offset: 0x34, kind: int, min: -1, max: 2, default: 1, edges: bounded}
+      - {name: h0, offset: 0x48, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: t0, offset: 0x4C, kind: f32, min: 1, max: 1, default: 1.0, edges: none}
+      - {name: a2, offset: 0xC0, kind: ptr, to: cont}
+      - {name: ag2, offset: 0xC8, kind: int, min: 5, max: 5, edges: none}
+      - {name: ar2, offset: 0xCC, kind: ptr, to: rec2}
+      - {name: b2, offset: 0xD0, kind: ptr, to: cont}
+      - {name: bg2, offset: 0xD8, kind: int, min: 5, max: 5, edges: none}
+      - {name: br2, offset: 0xDC, kind: ptr, to: w2}
+      - {name: m2, offset: 0xF4, kind: int, min: -1, max: 2, default: 1, edges: bounded}
+      - {name: h2, offset: 0x108, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: t2, offset: 0x10C, kind: f32, min: 1, max: 1, default: 1.0, edges: none}
+      - {name: a3, offset: 0x120, kind: ptr, to: cont}
+      - {name: ag3, offset: 0x128, kind: int, min: 5, max: 5, edges: none}
+      - {name: ar3, offset: 0x12C, kind: ptr, to: rec3}
+      - {name: b3, offset: 0x130, kind: ptr, to: cont}
+      - {name: bg3, offset: 0x138, kind: int, min: 5, max: 5, edges: none}
+      - {name: br3, offset: 0x13C, kind: ptr, to: w3}
+      - {name: m3, offset: 0x154, kind: int, min: -1, max: 2, default: 1, edges: bounded}
+      - {name: h3, offset: 0x168, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: t3, offset: 0x16C, kind: f32, min: 1, max: 1, default: 1.0, edges: none}
+  - {name: cont, kind: heap, size: 0x4C, fields: [{name: g48, offset: 0x48, kind: int, min: 5, max: 5, edges: none}]}
+  - name: w0
+    kind: heap
+    size: 0x34
+    fields:
+      - {name: owner, offset: 0x18, kind: int, min: 0x501, max: 0x501, edges: none}
+      - {name: view, offset: 0x1C, kind: int, min: 0x11, max: 0x11, edges: none}
+      - {name: flags, offset: 0x26, kind: u8, min: 0, max: 7, default: 0}
+      - {name: word, offset: 0x28, kind: int, min: 0x28, max: 0x28, edges: none}
+      - {name: uses, offset: 0x30, kind: u16, min: 0, max: 3, default: 0, edges: bounded}
+  - name: w2
+    kind: heap
+    size: 0x34
+    fields:
+      - {name: owner, offset: 0x18, kind: int, min: 0x501, max: 0x502, default: 0x501, edges: none}
+      - {name: view, offset: 0x1C, kind: int, min: 0x33, max: 0x33, edges: none}
+      - {name: flags, offset: 0x26, kind: u8, min: 0, max: 7, default: 0}
+      - {name: word, offset: 0x28, kind: int, min: 0x28, max: 0x28, edges: none}
+      - {name: uses, offset: 0x30, kind: u16, min: 0, max: 3, default: 0, edges: bounded}
+  - name: w3
+    kind: heap
+    size: 0x34
+    fields:
+      - {name: owner, offset: 0x18, kind: int, min: 0x501, max: 0x502, default: 0x501, edges: none}
+      - {name: view, offset: 0x1C, kind: int, min: 0x44, max: 0x44, edges: none}
+      - {name: flags, offset: 0x26, kind: u8, min: 0, max: 7, default: 0}
+      - {name: word, offset: 0x28, kind: int, min: 0x28, max: 0x28, edges: none}
+      - {name: uses, offset: 0x30, kind: u16, min: 0, max: 3, default: 1, edges: bounded}
+  - {name: rec1, kind: heap, size: 8, fields: [{name: kind, offset: 0, kind: int, min: 1, max: 3, default: 1, edges: bounded}, {name: min, offset: 4, kind: f32, min: 0, max: 1, default: 0.3}]}
+  - {name: rec2, kind: heap, size: 8, fields: [{name: kind, offset: 0, kind: int, min: 1, max: 3, default: 2, edges: bounded}, {name: min, offset: 4, kind: f32, min: 0, max: 1, default: 0.4}]}
+  - {name: rec3, kind: heap, size: 8, fields: [{name: kind, offset: 0, kind: int, min: 1, max: 3, default: 1, edges: bounded}, {name: min, offset: 4, kind: f32, min: 0, max: 1, default: 0.1}]}
+  - {name: hrow, kind: heap, size: 8, fields: [{name: hp, offset: 4, kind: f32, min: 0, max: 100, default: 50.0}]}
+  - {name: healthg, kind: global, address: 0x01100000, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: hrow}]}
+  - {name: answersg, kind: global, address: 0x01100004, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 1, default: 1, edges: none}]}
+  - {name: vehicleg, kind: global, address: 0x01100008, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 1, default: 0, edges: none}]}
+  - {name: vlocksg, kind: global, address: 0x0110000C, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 1, default: 1, edges: none}]}
+  - {name: flocksg, kind: global, address: 0x01100010, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 1, default: 1, edges: none}]}
+  - {name: blockg, kind: global, address: 0x01100014, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: bx}]}
+  - {name: bx, kind: heap, size: 4, fields: [{name: a, offset: 0, kind: ptr, to: ba}]}
+  - {name: ba, kind: heap, size: 0x20, fields: [{name: b, offset: 0x1C, kind: ptr, to: bb}]}
+  - {name: bb, kind: heap, size: 0x24, fields: [{name: v, offset: 0x20, kind: u8, min: 0, max: 1, default: 0, edges: bounded}]}
+  - {name: aimg, kind: global, address: 0x01100040, size: 24, fields: [{name: py, offset: 0x04, kind: f32, min: -80, max: 80, default: 11.0}, {name: pz, offset: 0x08, kind: f32, min: -80, max: 80, default: 12.0}, {name: dx, offset: 0x0C, kind: f32, min: -1, max: 1, default: 0.6}, {name: dz, offset: 0x14, kind: f32, min: -1, max: 1, default: 0.8}]}
+capture: ["out:records", "out:count", "out:heat", "out:radar", calls, "out:rows"]
+cases:
+  - {}
+  - {w2: {owner: 0x502}}
+  - {rows: {br0: 0}}
+  - {w0: {owner: 0}}
+  - {healthg: {p: 0}}
+  - {hrow: {hp: 0.0099}}
+  - {w0: {flags: 1}, w2: {flags: 2}, w3: {flags: 4}}
+  - {rows: {m0: 0, m2: -1, m3: 0}, answersg: {v: 0}}
+  - {vehicleg: {v: 1}}
+  - {vehicleg: {v: 1}, vlocksg: {v: 0}}
+  - {flocksg: {v: 0}}
+  - {bb: {v: 1}}
+  - {ba: null}
+  - {rec1: {kind: 3}}
+  - {rows: {h0: 1}}
+  - {rows: {h2: 1}, w2: {owner: 0x502}}
+  - {hrow: {hp: "nan"}}
+  - {rec1: {min: "nan"}}
+  - {rec2: {kind: 1, min: 0.9}}
+generate: {seed: 41, count: 60, edges: false}
