@@ -22,7 +22,6 @@ poke:
   - {address: 0x00DFC2F8, bytes: "00009001"}
   - {address: 0x01175FB0, bytes: "00009B01"}
   - {address: 0x019B0060, bytes: "00109B01"}
-  - {address: 0x00EDAFDC, bytes: "00401C46"}
 stubs:
   - {name: find, at: 0x006496b0, convention: thiscall, args: [{name: table}, {name: key}], returns: 0}
   - {name: row, at: 0x00649c00, convention: cdecl, args: [{name: table, reg: ecx}, {name: key, reg: eax}], returns: 0x019C0000}
@@ -31,9 +30,11 @@ stubs:
   - {name: load, at: 0x00618760, convention: stdcall, args: [{name: context}, {name: hash}], returns: 0}
   - {name: icon, at: 0x0060f640, convention: thiscall, args: [{name: pos, bytes: 12}, {name: texture}, {name: b}, {name: c}], returns: 0}
 args:
-  - {name: guid, kind: int, reg: eax, min: 0, max: 1, edges: bounded}
+  # Generated rows always have an object, a texture and a view, so the anchor's maths is reached; the explicit
+  # rows hold the zero cases.
+  - {name: guid, kind: int, reg: eax, min: 1, max: 1, edges: none}
   - {name: self, kind: int}
-  - {name: row, kind: global, address: 0x019C0000, size: 4, fields: [{name: texture, offset: 0, kind: int, min: 0, max: 1, edges: bounded}]}
+  - {name: row, kind: global, address: 0x019C0000, size: 4, fields: [{name: texture, offset: 0, kind: int, min: 1, max: 1, edges: none}]}
   - name: record
     kind: global
     address: 0x019C1084
@@ -56,7 +57,8 @@ args:
       - {name: qy, offset: 20, kind: f32, min: -1, max: 1}
       - {name: qz, offset: 24, kind: f32, min: -1, max: 1}
       - {name: qw, offset: 28, kind: f32, min: -1, max: 1}
-  - {name: n, kind: global, address: 0x01902B90, size: 2, fields: [{name: count, offset: 0, kind: u16, min: 0, max: 3, edges: bounded}]}
+  - {name: n, kind: global, address: 0x01902B90, size: 2, fields: [{name: count, offset: 0, kind: u16, min: 2, max: 3, edges: none}]}
+  - {name: near, kind: global, address: 0x00EDAFDC, size: 4, fields: [{name: sq, offset: 0, kind: f32, min: 2500, max: 40000, edges: none}]}
   - name: points
     kind: global
     address: 0x017BBB08
@@ -70,9 +72,12 @@ args:
       - {name: z1, offset: 20, kind: f32, min: -120, max: 120}
 capture: [calls]
 cases:
+  - {guid: 1, self: 1, row: {texture: 1}, xf: {x: 0, y: 0, z: 0, qw: 1}, record: {x: 0, y: 0, z: 0, h: 0}, points: {x0: 3, y0: 0, z0: 4}, n: {count: 2}, near: {sq: 25}}
+  - {guid: 1, self: 1, row: {texture: 1}, xf: {x: 0, y: 0, z: 0, qw: 1}, record: {x: 0, y: 0, z: 0, h: 0}, points: {x0: 3, y0: 0, z0: 4}, n: {count: 2}, near: {sq: 25.01}}
   - {guid: 0, self: 1}
   - {guid: 1, self: 1, row: {texture: 0}, n: {count: 2}}
   - {guid: 1, self: 1, row: {texture: 1}, n: {count: 1}}
+  - {guid: 1, self: 1, row: {texture: 1}, n: {count: 0}}
   - {guid: 1, self: 1, row: {texture: 1}, index: {i: 0x100}, n: {count: 2}}
   - {guid: 1, self: 1, row: {texture: 1}, xf: {x: 0, y: 0, z: 0, qw: 1}, record: {x: 0, y: 0, z: 0, h: 0}, points: {x0: 100, y0: 0, z0: 0}, n: {count: 2}}
   - {guid: 1, self: 1, row: {texture: 1}, xf: {x: 0, y: 0, z: 0, qw: 1}, record: {x: 0, y: 0, z: 0, h: 0}, points: {x0: 99.9, y0: 0, z0: 0}, n: {count: 2}}
