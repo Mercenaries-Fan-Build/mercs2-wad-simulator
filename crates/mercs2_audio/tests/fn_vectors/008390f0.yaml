@@ -1,0 +1,10 @@
+name: wave Doppler factor setter, 0x8390F0 (slot +0xE4)
+function: 0x008390f0
+convention: thiscall
+fpu_cw: 0x027F
+# ecx = the wave, one f32 on the stack (ret 4): MOVSS to +0xA8, nothing else. The dirty byte is not touched.
+args:
+  - {name: obj, kind: this, size: 0x120, fill: 0xCD}
+  - {name: v, kind: f32, min: -4, max: 4}
+capture: ["out:obj"]
+generate: {seed: 8390, count: 20, edges: true}
