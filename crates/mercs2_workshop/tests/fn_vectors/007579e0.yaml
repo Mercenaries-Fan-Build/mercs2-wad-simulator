@@ -1,0 +1,44 @@
+# 0x007579E0 pixel shader manager RegisterResource(id, shader, flags): 007571a0.yaml's layout and cases; flags | 3,
+# no description, AddResource is 0x00757940. The found resource is returned when its +0x20 is the shader.
+function: 0x007579e0
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+poke:
+  - {address: 0x019F0140, bytes: "A120089F018B4C240483C10F83E1F0010D20089F01C3"}
+  - {address: 0x019F0820, bytes: "00909F01"}
+  - {address: 0x0084AC20, bytes: "E91B551A01"}
+  - {address: 0x019F5000, bytes: "00519F0100519F0100519F0100519F01"}
+  - {address: 0x019F5104, bytes: "00609F0110609F01"}
+  - {address: 0x019F7100, bytes: "40797500"}
+  - {address: 0x019F7108, bytes: "D08F7500"}
+stubs:
+  - {name: addref, at: 0x019F6000, convention: stdcall, args: [{name: obj}], returns: 1}
+  - {name: release, at: 0x019F6010, convention: stdcall, args: [{name: obj}], returns: 0}
+  - {name: log, at: 0x0074D310, convention: cdecl, args: [{name: format}], returns: 0}
+args:
+  - {name: self, kind: int, default: 0x019F8000}
+  - {name: id, kind: int, default: 0x11}
+  - {name: res, kind: int, default: 0x019F5004}
+  - {name: rflags, kind: int, default: 0}
+  - {name: mgr, kind: global, address: 0x019F8000, size: 0x1c, fields: [{name: vt, offset: 0, kind: int, default: 0x019F7100}, {name: count, offset: 0x10, kind: int}, {name: head, offset: 0x18, kind: int}]}
+  - name: a
+    kind: global
+    address: 0x019F8100
+    size: 0x4c
+    fields:
+      [{name: vt, offset: 0, kind: int, default: 0x00BD6A8C}, {name: next, offset: 4, kind: int}, {name: id, offset: 0xc, kind: int},
+       {name: flags, offset: 0x10, kind: int}, {name: obj, offset: 0x14, kind: int, default: 0x019F5000},
+       {name: h0, offset: 0x18, kind: int}, {name: h1, offset: 0x1c, kind: int}, {name: h2, offset: 0x20, kind: int, default: 0x019F5000}]
+  - {name: new, kind: global, address: 0x019F9000, size: 0x50, fields: [{name: z, offset: 0, kind: int}]}
+capture: [eax, "mem:0x019F8000:0x1c", "mem:0x019F8100:0x4c", "mem:0x019F9000:0x50", calls]
+cases:
+  - {mgr: {count: 0, head: 0}}
+  - {mgr: {count: 1, head: 0x019F8100}, a: {id: 0x22, h0: 0x22, obj: 0x019F5004, h2: 0x019F5004}, rflags: 0x100}
+  - {mgr: {count: 1, head: 0x019F8100}, a: {id: 0x11, h0: 0x11, obj: 0x019F5004, h2: 0x019F5004}}
+  - {mgr: {count: 1, head: 0x019F8100}, a: {id: 0x11, h0: 0x11}}
+  - {mgr: {count: 1, head: 0x019F8100}, a: {id: 0x11, h0: 0x11, flags: 2, h1: 2}}
+  - {mgr: {count: 1, head: 0x019F8100}, a: {id: 0x11, h0: 0x11, obj: 0x019F5004}}
+  - {mgr: {count: 1, head: 0x019F8100}, a: {id: 0x11, h0: 0x11, h2: 0x019F5004}}
+  - {mgr: {count: 1, head: 0x019F8100}, a: {id: 0x11, h0: 0x11, flags: 1, h1: 1}}
+  - {mgr: {count: 1, head: 0x019F8100}, a: {id: 0x11, h0: 0x11}, rflags: 2}
