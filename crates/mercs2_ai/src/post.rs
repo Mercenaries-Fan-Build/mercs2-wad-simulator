@@ -16,6 +16,11 @@
 //! five conditions and lines. A queued message gets a priority and the sender's asset ([`Chatter::classify`]), the rows
 //! that weigh above 0 for it are found ([`rows_for`]), one gives a line by weight ([`Chatter::pick_line`]) and the line
 //! is started ([`Chatter::say_row`]) through [`LineOut`], which hands the sound and its speaker to the audio side.
+//!
+//! What ends a line: the sound player reports each voice it starts or ends on the manager's third event channel
+//! ([`Chatter::line_reports`], `0x4F0AB0`); without a report a record lives its 15 s. The first channel's speakers are
+//! cut off ([`Chatter::cut_off`], `0x4F07E0`), the second's too ([`Chatter::stop_speakers`], `0x4F09F0`). Lines that
+//! name a mission are gated by the script's answer ([`Chatter::record_mission_states`], `0x4F0490`).
 
 use std::sync::Once;
 
@@ -585,7 +590,10 @@ impl Cue {
 pub trait ChatterEngine {
     /// `0x5150D0([0x1175DBC], speaker, line)`: stops the line's sound.
     fn stop_line(&mut self, speaker: u32, line: u32);
-    /// `0x58FB10`.
+    /// `0x58FB10(edi = [0x1175E54]; &cue)`: hands the cue to the mind of `cue.speaker` (the body `0x6072C0`), whose
+    /// `0x5733D0` stores its words at mind `+0x1734` unless the byte `+0x1744` (the stored flag, 1) is still set, then
+    /// writes 1.0 to `+0x1740` for the kinds `0xB00CF020` and `0x74DC4E1B`. A speaker with no mind here goes to
+    /// `0x59AB80`.
     fn cue(&mut self, cue: &Cue);
     /// `0x873F20`: asks for a chatter asset.
     fn request_asset(&mut self, hash: u32);
@@ -602,8 +610,53 @@ pub trait PollScripts {
     /// `MrxState.IsLocked()` (module `0x44568127`, through `0x5A0CC0`): whether it returned true. None when no script
     /// can be asked (byte `+0x63` of `[0x1175CDC]` is 0, or the module is not loaded).
     fn is_locked(&mut self) -> Option<bool>;
-    /// `0x4F0490`: records the states `MrxMissionFlow.GetMissionStates()` gives.
+    /// `0x4F0490` is due. [`PollScripts::mission_states`] is asked right after.
     fn poll_missions(&mut self);
+    /// `MrxMissionFlow.GetMissionStates()` (module `0x1A266D2`, called at `0x4F0522`): the hashes of each pair's
+    /// mission name and state name, in the list's order (the active mission is listed twice, `"active"` last). None
+    /// while no script can be asked (byte `+0x63` of `[0x1175CDC]` is 0, the module is not loaded, or no table comes
+    /// back).
+    fn mission_states(&mut self) -> Option<Vec<(u32, u32)>> {
+        None
+    }
+}
+
+/// The state names `0x4F0490` knows (`0x4F0624`, `0x4F0637`, `0x4F0648`): `"incomplete"`, `"active"` and
+/// `"complete"`, stored as 0, 1 and 2. Any other name is stored as 3.
+pub const MISSION_INCOMPLETE: u32 = 0x7B85_5F9D;
+pub const MISSION_ACTIVE: u32 = 0x591F_E2DF;
+pub const MISSION_COMPLETE: u32 = 0xB674_1F78;
+
+/// One record of the third event channel as `0x4F0AB0` reads it: the words `+0x00`, `+0x04` and `+0x0C` of its 20
+/// bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineReport {
+    /// `+0x00`: the speaker.
+    pub speaker: u32,
+    /// `+0x04`: the line's cue.
+    pub cue: u32,
+    /// `+0x0C`: [`REPORT_FAILED`], [`REPORT_ENDED`] or [`REPORT_STARTED`]; any other value does nothing.
+    pub kind: u32,
+}
+
+/// The sound player could not start the line (`0x6033F9`, `0x603C37`, `0x28E404B`).
+pub const REPORT_FAILED: u32 = 0;
+/// The line's voice ended (`0x6037AF`).
+pub const REPORT_ENDED: u32 = 1;
+/// The line's voice started (`0x603CD9`).
+pub const REPORT_STARTED: u32 = 2;
+
+/// The seconds a line has once its voice started (`[0xB9851C]`).
+pub const STARTED_SECONDS: f32 = 120.0;
+
+/// What the third event channel's reader asks of the game, beside [`ChatterEngine`].
+pub trait LineReports: ChatterEngine {
+    /// `0x4F2280` with the record `{speaker, 0xD388246C, value, -1.0, 1}`: 1.0 as the speaker starts to talk, 0.0 as
+    /// its line ends.
+    fn talking(&mut self, speaker: u32, value: f32);
+    /// `and byte ptr [line+0xB], 0xEF` (`0x4F0B9B`): the line `line` of row `row` of the chatter asset `voice` takes
+    /// no part again (its flag `0x10` is cleared in the loaded asset).
+    fn drop_line(&mut self, voice: u32, row: usize, line: usize);
 }
 
 /// The calls `0x4F1520` makes, in its order.
@@ -679,18 +732,24 @@ pub fn update_walk(quiet: &mut f32, quiet_for: f32, dt: f32, primary: bool, step
     steps.health_pass(dt);
 }
 
-/// The weight `0x4F1790(eax = a, edi = b)` gives, with `side_of` for `0x6654B0` and `vehicle_of` for `0x672F60`: -1 for
-/// no `a`; 1 when they are the same; 2 (`[0xB92874]`) when what `a` stands for (itself when negative as a signed word,
-/// else `0x6654B0(a)`) is the non-zero word `0x672F60` answers for `b`; else -1.
-pub fn weight_4f1790(a: u32, b: u32, side_of: impl FnOnce(u32) -> u32, vehicle_of: impl FnOnce(u32) -> u32) -> f32 {
+/// The weight `0x4F1790(eax = a, edi = b)` gives, with `template_of` for `0x6654B0` (the template of a key) and
+/// `template_named` for `0x672F60` (the template of a name hash): -1 for no `a`; 1 when they are the same; 2
+/// (`[0xB92874]`) when `a`'s template (`a` itself when negative as a signed word, else `0x6654B0(a)`) is the non-zero
+/// template named `b`; else -1.
+pub fn weight_4f1790(
+    a: u32,
+    b: u32,
+    template_of: impl FnOnce(u32) -> u32,
+    template_named: impl FnOnce(u32) -> u32,
+) -> f32 {
     if a == 0 {
         return -1.0;
     }
     if b == a {
         return 1.0;
     }
-    let of_a = if (a as i32) < 0 { a } else { side_of(a) };
-    let of_b = vehicle_of(b);
+    let of_a = if (a as i32) < 0 { a } else { template_of(a) };
+    let of_b = template_named(b);
     if of_b != 0 && of_a == of_b {
         2.0
     } else {
@@ -810,7 +869,7 @@ impl Chatter {
             if 1.0 > self.ask_age {
                 if self.poll_age > 3.0 {
                     self.poll_age = 0.0;
-                    scripts.poll_missions();
+                    self.poll_missions(scripts);
                 }
                 return;
             }
@@ -824,11 +883,129 @@ impl Chatter {
             }
             Some(false) => {
                 if !self.unlocked {
-                    scripts.poll_missions();
+                    self.poll_missions(scripts);
                 }
                 self.unlocked = true;
             }
         }
+    }
+
+    /// `0x4F0490`: asks the script for the mission states and records them. With no answer nothing changes, and until
+    /// the first one [`Chatter::pick_line`] leaves out every line that names a mission.
+    fn poll_missions(&mut self, scripts: &mut impl PollScripts) {
+        scripts.poll_missions();
+        match scripts.mission_states() {
+            Some(states) => self.record_mission_states(&states),
+            None => {
+                static NO_ANSWER: Once = Once::new();
+                NO_ANSWER.call_once(|| println!("[unported] 0x004F0490: the host gives no mission states"));
+            }
+        }
+    }
+
+    /// `0x4F05D4..0x4F0675`, the walk of `0x4F0490` over the script's list: each pair whose name is in the missions'
+    /// index sets that mission's state to 0, 1 or 2 by the state's name, else 3. A name no line gave is passed over.
+    pub fn record_mission_states(&mut self, states: &[(u32, u32)]) {
+        let keys = self.mission_slot_keys();
+        for &(mission, name) in states {
+            let Some(slot) = pool_find(mission, &keys) else {
+                continue;
+            };
+            let state = match name {
+                MISSION_INCOMPLETE => 0,
+                MISSION_ACTIVE => 1,
+                MISSION_COMPLETE => 2,
+                _ => 3,
+            };
+            // `cmp dl,0x3F; ja`: an index above the states is left alone.
+            if let Some(held) = self.mission_states.get_mut(usize::from(self.mission_rows[slot])) {
+                *held = state;
+            }
+        }
+        self.missions_answered = true;
+    }
+
+    /// `0x4F0AB0`, the third event channel, on the records it gives, in order. One counts when its speaker is saying a
+    /// line and that line's `+0x10` is the record's cue. [`REPORT_STARTED`] gives the line 120 s and marks the speaker
+    /// talking; [`REPORT_ENDED`] stops and releases it, then marks the speaker silent; [`REPORT_FAILED`] drops the line
+    /// from its asset, then stops and releases it.
+    pub fn line_reports(&mut self, reports: &[LineReport], engine: &mut impl LineReports) {
+        for report in reports {
+            let Some(record) = self.line_of(report.speaker) else {
+                continue;
+            };
+            let line = self.playing[record];
+            if line.a10 != report.cue {
+                continue;
+            }
+            match report.kind {
+                REPORT_FAILED => {
+                    engine.drop_line(line.voice, (line.row >> 16) as usize, (line.row & 0xFFFF) as usize);
+                    self.stop_speaker(report.speaker, report.cue, engine);
+                }
+                REPORT_ENDED => {
+                    if self.stop_speaker(report.speaker, report.cue, engine) {
+                        engine.talking(report.speaker, 0.0);
+                    }
+                }
+                REPORT_STARTED => {
+                    self.playing[record].seconds = STARTED_SECONDS;
+                    engine.talking(report.speaker, 1.0);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// `0x4F07E0(primary)`, the first event channel, on the speakers it gives (`0x4B2230`), in order: a speaker saying a
+    /// line is stopped and released. Then, when `remark` (the argument, `[0x1175D28] == 0`) and the speaker has a
+    /// chatter asset (`chatter_set`, the row of the table `0x17BD498`) that is there, `said` is called with that asset's
+    /// hash and the speaker's [`KIND_NO_HEALTH`] message, which [`Chatter::say_remark`] says.
+    pub fn cut_off<E: ChatterEngine>(
+        &mut self,
+        speakers: &[u32],
+        remark: bool,
+        engine: &mut E,
+        chatter_set: impl Fn(u32) -> Option<u32>,
+        mut said: impl FnMut(&mut Chatter, &mut E, u32, &Message),
+    ) {
+        for &guid in speakers {
+            // The exe compares the word as it is: no test for a guid above 0, unlike `0x4F15E0`.
+            if let Some(index) = self.speaking.iter().position(|&r| self.playing[r].speaker == guid) {
+                let line = &mut self.playing[self.speaking[index]];
+                line.seconds = 0.0;
+                engine.stop_line(line.speaker, line.line);
+                self.release(index as i32);
+            }
+            if !remark {
+                continue;
+            }
+            if let Some(voice) = chatter_set(guid) {
+                let mut message = Message::default();
+                message.fill(guid, [KIND_NO_HEALTH, guid, 0, 0, 0, 0, 0], REMARK_RADIUS);
+                said(self, engine, voice, &message);
+            }
+        }
+    }
+
+    /// The remark `0x4F07E0` makes for a speaker it cut off (`0x4F095A..0x4F09C0`): the rows of the asset `voice`
+    /// (whatever its state) that weigh above 0 for `message`, given to `0x4F1230` with `here` 0, so the line's cue goes
+    /// out through [`LineOut::send_line`].
+    pub fn say_remark(
+        &mut self,
+        voice: u32,
+        message: &Message,
+        seed: &mut u32,
+        world: &(impl ConditionWorld + ?Sized),
+        game: &mut impl LineOut,
+    ) {
+        let ctx = RemarkContext::of(message);
+        let Some(asset) = game.chatter_asset(voice).map(|(_, asset)| asset.clone()) else {
+            return;
+        };
+        // No kind but 0xF4434ADE asks for [0xD0094A].
+        let rows = rows_for(&asset, &ctx, false, world);
+        self.say_row(message, false, &asset, &rows, seed, game);
     }
 
     /// `0x4F0BD0`, after it has reset its base: opens the three event channels, empties the list of lines being said and
@@ -874,6 +1051,7 @@ impl Chatter {
         self.at_ef7c = 0;
         self.at_f244 = 0;
         self.quiet = 0.0;
+        self.missions_answered = false;
     }
 }
 
@@ -989,6 +1167,9 @@ pub struct Chatter {
     pub mission_states: Vec<i8>,
     /// `+0xF244` (byte).
     pub at_f244: u8,
+    /// The port's own: whether the script has given the mission states since the index was cleared. The exe asks and
+    /// has its answer at once; a host that cannot give one leaves this false.
+    pub missions_answered: bool,
     /// `+0xF245`: 0 while `MrxState.IsLocked` answered true at the last asking, else 1.
     pub unlocked: bool,
     /// `0x198D8D8`: seconds since `MrxState.IsLocked` was asked.
@@ -1038,6 +1219,7 @@ impl Default for Chatter {
             mission_rows: vec![0; MISSION_SLOTS],
             mission_states: vec![0; MISSIONS],
             at_f244: 0,
+            missions_answered: false,
             unlocked: true,
             ask_age: 0.0,
             poll_age: 0.0,
@@ -1263,34 +1445,38 @@ pub trait ConditionWorld {
     fn heavy_4f2090(&self, guid: u32) -> bool {
         self.vehicle_class_4f20d0(guid) == 2 && self.object_value_60(guid).is_some_and(|v| v > 3000.0)
     }
-    /// `0x4E1270(edi = guid)`: whether `guid` is the `+0x40` of an entry of the list `0xDCCE20`.
-    fn listed_4e1270(&self, guid: u32) -> bool;
+    /// `0x4E1270(edi = guid)` (the body `0x50FA60`): whether `guid` is the unit (`+0x40`) of one of the window
+    /// spawners (`0xDCCB00`, count `[0xDCCE24]`); false for 0. None when the host cannot say.
+    fn listed_4e1270(&self, guid: u32) -> Option<bool>;
     /// `0x588350(eax = guid)`.
     fn faction_588350(&self, guid: u32) -> u32;
     /// `0x5880D0(from, to)`: how `from` feels about `to`.
     fn relation_5880d0(&self, from: u32, to: u32) -> f32;
-    /// `0x588730(speaker; esi = subject)`.
-    fn attitude_588730(&self, speaker: u32, subject: u32) -> f32;
-    /// The word of the row of `guid` in the table `0x17BCC78`.
-    fn row_17bcc78(&self, guid: u32) -> Option<u32>;
-    /// Whether the table `0x17BCAE8` has a row for `key`.
-    fn has_row_17bcae8(&self, key: u32) -> bool;
+    /// `0x588730(speaker; esi = subject)`: how `speaker` takes `subject`. For a speaker with SeatLink rows
+    /// (`0xDF8188`), the lowest answer among the seats' riders (each its own memory of the subject, `0x58FBD0`, else
+    /// `0x5880D0`), 0.0 when no seat counts; else its own memory, else `0x5880D0`. None when the host cannot say.
+    fn attitude_588730(&self, speaker: u32, subject: u32) -> Option<f32>;
+    /// The word `+0x00` of the row of `guid` in the table `0x17BCC78` (`TimerResponse`). The inner None: no row. The
+    /// outer: the host cannot say.
+    fn row_17bcc78(&self, guid: u32) -> Option<Option<u32>>;
+    /// Whether the table `0x17BCAE8` (`Explosive`) has a row for `key`. None when the host cannot say.
+    fn has_row_17bcae8(&self, key: u32) -> Option<bool>;
     /// Whether the table `0x17BCB88` has a row for `guid`.
     fn has_row_17bcb88(&self, guid: u32) -> bool;
     /// Whether the table `0x17BE168` has a row for `guid`.
     fn has_row_17be168(&self, guid: u32) -> bool;
     /// The word at `+0x08` of the row of `guid` in the table `0x17BC778`.
     fn row_17bc778(&self, guid: u32) -> Option<u32>;
-    /// `0x6654B0(a)`.
-    fn side_6654b0(&self, a: u32) -> u32;
-    /// `0x672F60(b)`.
-    fn vehicle_of_672f60(&self, b: u32) -> u32;
+    /// `0x6654B0(key)`: the template of a key.
+    fn template_of_6654b0(&self, key: u32) -> u32;
+    /// `0x672F60(name)`: the template of a name hash, 0 for none.
+    fn template_named_672f60(&self, name: u32) -> u32;
     /// `0x4F1790(eax = a, edi = b)`: [`weight_4f1790`] over the two callees above.
     fn weight_4f1790(&self, a: u32, b: u32) -> f32 {
-        weight_4f1790(a, b, |a| self.side_6654b0(a), |b| self.vehicle_of_672f60(b))
+        weight_4f1790(a, b, |a| self.template_of_6654b0(a), |b| self.template_named_672f60(b))
     }
     /// `0x4F18B0`: [`condition_4f18b0`].
-    fn judge_4f18b0(&self, condition: u32, subject: u32, speaker: u32, position: u32) -> f32 {
+    fn judge_4f18b0(&self, condition: u32, subject: u32, speaker: u32, position: u32) -> Option<f32> {
         condition_4f18b0(condition, subject, speaker, position, self)
     }
     /// `0x4EFAC0(eax = guid)` with `label` in `edi`: [`score_4efac0`], whose `0x4F17E0` tests that label.
@@ -1324,30 +1510,48 @@ fn yes(is: bool) -> f32 {
     }
 }
 
+/// Passes on a host's answer, and logs once, by the exe's address, that the host has none.
+fn asked<T>(answer: Option<T>, logged: &Once, address: u32) -> Option<T> {
+    if answer.is_none() {
+        logged.call_once(|| println!("[unported] 0x{address:08X}: the host cannot say; rows that ask are left out"));
+    }
+    answer
+}
+
 /// `0x4F18B0(eax = condition, ecx = subject; speaker, position)`: how the named condition judges `subject` at a row's
-/// `position` (0..4): 1 yes, -1 no, 0 for a name it does not know. [`ConditionWorld::judge_4f18b0`] is how
-/// [`row_weight`] reaches it.
-pub fn condition_4f18b0(condition: u32, subject: u32, speaker: u32, position: u32, world: &(impl ConditionWorld + ?Sized)) -> f32 {
+/// `position` (0..4): 1 yes, -1 no, 0 for a name it does not know. None when the host cannot answer what the condition
+/// asks. [`ConditionWorld::judge_4f18b0`] is how [`row_weight`] reaches it.
+pub fn condition_4f18b0(
+    condition: u32,
+    subject: u32,
+    speaker: u32,
+    position: u32,
+    world: &(impl ConditionWorld + ?Sized),
+) -> Option<f32> {
+    static ATTITUDE: Once = Once::new();
+    static TIMER: Once = Once::new();
+    static EXPLOSIVE: Once = Once::new();
+    static SPAWNED: Once = Once::new();
     if position == 3 {
-        let x = world.attitude_588730(speaker, subject);
+        let x = asked(world.attitude_588730(speaker, subject), &ATTITUDE, 0x0058_8730)?;
         // COMISS 0, x; an unordered x is not above 0.
-        return match condition {
+        return Some(match condition {
             0x5A37_E73C => yes(0.0 <= x || x.is_nan()),
             0x8C36_74E5 => yes(0.0 > x),
             _ => 0.0,
-        };
+        });
     }
     let labelled = |label: u32| world.has_label(subject, label);
     let soldier_with = |label: u32| world.soldier_4f1ed0(subject) && labelled(label);
     let class = || world.vehicle_class_4f20d0(subject);
     let scored = |label: u32| world.score_4efac0(subject, label);
-    match condition {
+    Some(match condition {
         0 | 0x27DE_7135 => 1.0,
         0x26EC_3650 => yes(soldier_with(0x4135_9CCE)),
         0x2B8D_1FDF => yes(class() != 0),
         0x34DB_53E5 => {
             if !labelled(0xAD43_1BF0) || subject == speaker {
-                return -1.0;
+                return Some(-1.0);
             }
             let x = world.relation_5880d0(speaker, subject);
             yes(x >= 0.0)
@@ -1362,8 +1566,11 @@ pub fn condition_4f18b0(condition: u32, subject: u32, speaker: u32, position: u3
         0x3E55_4AF8 => yes(soldier_with(0xC182_15FE)),
         0x4584_7B03 => yes(class() == 6),
         0x496D_5A75 | 0x4B70_A0E0 => {
-            let both = subject != 0
-                && world.row_17bcc78(subject).is_some_and(|key| world.has_row_17bcae8(key));
+            let row = if subject == 0 { None } else { asked(world.row_17bcc78(subject), &TIMER, 0x017B_CC78)? };
+            let both = match row {
+                Some(key) => asked(world.has_row_17bcae8(key), &EXPLOSIVE, 0x017B_CAE8)?,
+                None => false,
+            };
             if both {
                 1.0
             } else if position == 2 {
@@ -1396,10 +1603,10 @@ pub fn condition_4f18b0(condition: u32, subject: u32, speaker: u32, position: u3
             }
         }
         0xC864_E4A2 => yes(soldier_with(0xBBC3_4EF4)),
-        0xCAAE_5A93 => yes(world.listed_4e1270(subject)),
+        0xCAAE_5A93 => yes(asked(world.listed_4e1270(subject), &SPAWNED, 0x004E_1270)?),
         0xCC3B_6AF6 => {
             if speaker == 0 || subject == 0 {
-                return -1.0;
+                return Some(-1.0);
             }
             // [0xBBC7EC] = 0.25
             let x = world.relation_5880d0(speaker, subject);
@@ -1411,7 +1618,7 @@ pub fn condition_4f18b0(condition: u32, subject: u32, speaker: u32, position: u3
         0xEF23_85DE => yes(labelled(0xD64B_B122) || labelled(0x030E_6C38)),
         0xFA10_EAC6 => yes(world.heavy_4f2090(subject)),
         _ => 0.0,
-    }
+    })
 }
 
 /// What a row is judged for: the speaker and the message.
@@ -1427,8 +1634,22 @@ pub struct RemarkContext {
     pub a10: u32,
 }
 
+impl RemarkContext {
+    /// The words of `message` the judging reads: its first five.
+    pub fn of(message: &Message) -> RemarkContext {
+        RemarkContext {
+            speaker: message.sender,
+            kind: message.kind,
+            a08: message.a08,
+            a0c: message.a0c,
+            a10: message.a10,
+        }
+    }
+}
+
 /// `0x45D130(eax = context; row)`: the weight of one row for a remark: 0 for another kind, else what the last condition
 /// judged answered (1 when none judged). The first two conditions end the row at once with a weight not above 0.
+/// A row with a condition the host cannot answer weighs 0, so it is left out.
 /// `flag_d0094a` is the byte `[0xD0094A]`: at 0 nobody says `0xF4434ADE` of himself (-1).
 pub fn row_weight(row: &ChatterRow, ctx: &RemarkContext, flag_d0094a: bool, world: &(impl ConditionWorld + ?Sized)) -> f32 {
     if row.kind != ctx.kind {
@@ -1440,18 +1661,22 @@ pub fn row_weight(row: &ChatterRow, ctx: &RemarkContext, flag_d0094a: bool, worl
     let pair = |a: u32, b: u32| world.weight_4f1790(a, b);
     // A signed byte below 0 is past the table's end in the exe's unsigned compare.
     let named = |table: &'static [Condition], i: usize| table.get(usize::from(row.conditions[i])).copied();
+    // Err: the host cannot answer, and the row is left out. Ok(None): nothing to judge.
     let judged = |(name, how, arg): Condition, subject: u32, position: u32| match how {
-        2 => Some(pair(subject, arg)),
-        3 => Some(yes(world.has_label(subject, arg))),
-        4 => Some(world.judge_4f18b0(name, subject, ctx.speaker, position)),
-        _ => None,
+        2 => Ok(Some(pair(subject, arg))),
+        3 => Ok(Some(yes(world.has_label(subject, arg)))),
+        4 => world.judge_4f18b0(name, subject, ctx.speaker, position).map(Some).ok_or(()),
+        _ => Ok(None),
     };
     let mut weight = 1.0;
     if let Some(c) = named(&CONDITIONS_A, 1) {
         if c.1 == 0 {
             return 0.0;
         }
-        if let Some(w) = judged(c, ctx.a08, 0) {
+        let Ok(answer) = judged(c, ctx.a08, 0) else {
+            return 0.0;
+        };
+        if let Some(w) = answer {
             weight = w;
             if 0.0 >= weight {
                 return weight;
@@ -1465,7 +1690,10 @@ pub fn row_weight(row: &ChatterRow, ctx: &RemarkContext, flag_d0094a: bool, worl
             if c.1 == 0 {
                 return 0.0;
             }
-            weight = judged(c, ctx.a0c, 1).unwrap_or(weight);
+            let Ok(answer) = judged(c, ctx.a0c, 1) else {
+                return 0.0;
+            };
+            weight = answer.unwrap_or(weight);
         }
         if 0.0 >= weight {
             return weight;
@@ -1475,13 +1703,19 @@ pub fn row_weight(row: &ChatterRow, ctx: &RemarkContext, flag_d0094a: bool, worl
         if c.1 == 0 {
             return 0.0;
         }
-        weight = judged(c, ctx.a10, 2).unwrap_or(weight);
+        let Ok(answer) = judged(c, ctx.a10, 2) else {
+            return 0.0;
+        };
+        weight = answer.unwrap_or(weight);
     }
     if let Some((name, how, arg)) = named(&CONDITIONS_D, 4) {
         match how {
             0 => return 0.0,
             2 => weight = pair(ctx.a10, arg),
-            4 => weight = world.judge_4f18b0(name, ctx.a08, ctx.speaker, 3),
+            4 => match world.judge_4f18b0(name, ctx.a08, ctx.speaker, 3) {
+                Some(w) => weight = w,
+                None => return 0.0,
+            },
             _ => {}
         }
     }
@@ -1490,7 +1724,10 @@ pub fn row_weight(row: &ChatterRow, ctx: &RemarkContext, flag_d0094a: bool, worl
             return 0.0;
         }
         let subject = if c.1 == 4 { 0 } else { ctx.a08 };
-        weight = judged(c, subject, 4).unwrap_or(weight);
+        let Ok(answer) = judged(c, subject, 4) else {
+            return 0.0;
+        };
+        weight = answer.unwrap_or(weight);
     }
     weight
 }
@@ -1538,6 +1775,33 @@ pub struct ChatterRow {
 pub struct ChatterAsset {
     pub rows: Vec<ChatterRow>,
 }
+
+/// Why [`ChatterAsset::read`] gives no asset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssetError {
+    /// The loader takes no asset of this version.
+    Version(u32),
+    /// The data ends before the rows it names do.
+    Short,
+}
+
+impl std::fmt::Display for AssetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AssetError::Version(v) => write!(f, "chatter asset version {v}: the loader takes 1, 2 and 3"),
+            AssetError::Short => write!(f, "chatter asset data ends inside its rows"),
+        }
+    }
+}
+
+/// `0x4EF4BD..0x4EF4CD`, in the loader of a chatter asset: whether it loads `version`. `second` is the word
+/// `[0x245FB88]`, [`SECOND_VERSION`] in every capture read.
+pub fn loads_version(version: u32, second: u32) -> bool {
+    version == 1 || version == second || version == 3
+}
+
+/// The word `[0x245FB88]` as the captured game holds it.
+pub const SECOND_VERSION: u32 = 2;
 
 /// The 32-bit words of an asset's data, read in order.
 pub struct Words<'a>(pub &'a [u8]);
@@ -1607,16 +1871,19 @@ impl ChatterRow {
 
 impl ChatterAsset {
     /// The rows of a chatter asset's `data` chunk: the version, the number of rows, then each row as
-    /// [`ChatterRow::read`] takes it. None when the data is shorter than it says.
-    pub fn read(data: &[u8], mission: &mut impl FnMut(u32) -> u8) -> Option<ChatterAsset> {
+    /// [`ChatterRow::read`] takes it. A version the loader does not take ([`loads_version`]) is an error.
+    pub fn read(data: &[u8], mission: &mut impl FnMut(u32) -> u8) -> Result<ChatterAsset, AssetError> {
         let mut words = Words(data);
-        let version = words.take_word()?;
-        let count = words.take_word()?;
+        let version = words.take_word().ok_or(AssetError::Short)?;
+        if !loads_version(version, SECOND_VERSION) {
+            return Err(AssetError::Version(version));
+        }
+        let count = words.take_word().ok_or(AssetError::Short)?;
         let mut asset = ChatterAsset::default();
         for _ in 0..count {
-            asset.rows.push(ChatterRow::read(&mut words, version, mission)?);
+            asset.rows.push(ChatterRow::read(&mut words, version, mission).ok_or(AssetError::Short)?);
         }
-        Some(asset)
+        Ok(asset)
     }
 }
 
@@ -1698,21 +1965,29 @@ impl Chatter {
         done < 0 || self.mission_state(done) >= 2
     }
 
-    /// `0x45CEF0(row)`: one line of the row, by weight. A line takes part when its cue is loaded (`has_sound`,
-    /// `0x464230`), its weight is not below 0, its missions allow it and its flag `0x10` is set. A line held back keeps
-    /// its weight, and a draw of it gives none. One time in 200, a row with lines of weight 0 gives one of those.
-    pub fn pick_line(&self, row: &ChatterRow, seed: &mut u32, mut has_sound: impl FnMut(u32) -> bool) -> Option<usize> {
+    /// `0x45CEF0(row)`: one line of the row, by weight. A line takes part when a loaded string table has it
+    /// (`has_string`, `0x464230`), its weight is not below 0, its missions allow it and its flag `0x10` is set. A line
+    /// held back keeps its weight, and a draw of it gives none. One time in 200, a row with lines of weight 0 gives one
+    /// of those. Until the mission states are answered, a line that names a mission takes no part.
+    pub fn pick_line(&self, row: &ChatterRow, seed: &mut u32, mut has_string: impl FnMut(u32) -> bool) -> Option<usize> {
         let rare = draw(seed) % 1000 < 5;
         let mut rest = Vec::new();
         // (the running total of the weights, the line or none while it is held back)
         let mut choice: Vec<(i32, Option<usize>)> = Vec::new();
         let mut total = 0i32;
         for (i, line) in row.lines.iter().enumerate() {
-            if !has_sound(line.sound) || choice.len() >= CHOICE_LINES || line.weight < 0 {
+            if !has_string(line.sound) || choice.len() >= CHOICE_LINES || line.weight < 0 {
                 continue;
             }
-            if line.flags & 0x20 != 0 && !self.missions_allow(line.missions) {
-                continue;
+            if line.flags & 0x20 != 0 {
+                if !self.missions_answered {
+                    static LEFT_OUT: Once = Once::new();
+                    LEFT_OUT.call_once(|| println!("[unported] 0x004F0490: lines that name a mission are left out"));
+                    continue;
+                }
+                if !self.missions_allow(line.missions) {
+                    continue;
+                }
             }
             if line.flags & 0x10 == 0 {
                 continue;
@@ -1742,15 +2017,22 @@ pub const PRIORITIES: [u8; 50] = [
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2,
 ];
 
+/// What saying a line asks of the text side.
+pub trait LineText {
+    /// `0x464230(line)`: whether a loaded string table (asset type `0x39E5E978`, `stringdb`) has the line's hash. The
+    /// tables named at `0xE8AE58` are tried from `[0x11759B8]` down, then the current language's.
+    fn has_string(&self, line: u32) -> bool;
+}
+
 /// What saying a line asks of the game: the sound and its speaker, for the audio side to play, and the chatter
 /// assets.
-pub trait LineOut: ChatterEngine {
-    /// `0x464230(line)`: whether a loaded sound bank has the line's cue.
-    fn has_sound(&self, line: u32) -> bool;
+pub trait LineOut: ChatterEngine + LineText {
     /// `0x515000([0x1175DBC]; speaker, line, 0, 0, at_1175d12)` with priority 5 in `eax` (`VO.PRIORITY_CHATTER`):
-    /// starts the line in the speaker's voice.
+    /// starts the line in the speaker's voice, through the voice manager.
     fn play_line(&mut self, speaker: u32, line: u32, at_1175d12: u8);
-    /// `0x446340` with the record `{0, speaker, 6, 0, -1.0, line, 1}`: the event that goes out instead of the sound.
+    /// `0x446340` with the record `{0, speaker, 6, 0, -1.0, line, 1}`: a request on the sound system's own channel
+    /// (`0x122CEF8`), which `0x5FD5F0` reads and starts on the sound player (`0x5FD760`), past the voice manager. The
+    /// last byte asks for the line's reports.
     fn send_line(&mut self, speaker: u32, line: u32);
     /// `[0x1175D12]`.
     fn at_1175d12(&self) -> u8;
@@ -1770,7 +2052,9 @@ pub trait Saying {
     fn speaking(&self) -> usize;
     /// `0x4F1490`.
     fn say(&mut self, message: &Message);
-    /// `0x58FB70`: what an urgent message does while something is said.
+    /// `0x58FB70(edi = [0x1175E54]; &message)`, what an urgent message does while something is said: the body
+    /// `0x5F9B60` hands it to the mind of the message's sender, whose `0x5734C0` copies its 48 bytes to mind `+0x17F4`
+    /// and sets the byte `+0x1824`. Nothing is done for a sender with no mind here.
     fn cue_urgent(&mut self, message: &Message);
 }
 
@@ -1851,7 +2135,7 @@ impl Chatter {
             let Some(row) = asset.rows.get(row_index) else {
                 continue;
             };
-            let Some(line_index) = self.pick_line(row, seed, |sound| game.has_sound(sound)) else {
+            let Some(line_index) = self.pick_line(row, seed, |sound| game.has_string(sound)) else {
                 continue;
             };
             let line = row.lines[line_index];
@@ -1898,13 +2182,7 @@ impl Chatter {
         world: &(impl ConditionWorld + ?Sized),
         game: &impl LineOut,
     ) -> Option<Vec<usize>> {
-        let ctx = RemarkContext {
-            speaker: message.sender,
-            kind: message.kind,
-            a08: message.a08,
-            a0c: message.a0c,
-            a10: message.a10,
-        };
+        let ctx = RemarkContext::of(message);
         let Some((2 | 4, asset)) = game.chatter_asset(message.voice) else {
             return None;
         };
