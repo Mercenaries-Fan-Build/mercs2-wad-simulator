@@ -225,6 +225,15 @@ pub enum SchemaRecord {
     /// Opcode 0xE (64 B), a motor: [0..3] angA (tagged), [3] 1/K, [4..7] angB, [7] rhs, [8] the most and [9] the
     /// least impulse, [10] the target velocity, [11] tau, [12] damping.
     AngularMotor([f32; 13]),
+    /// Opcode 7 (64 B), a linear limit: [0..3] n (tagged), [3] rhs, [4..7] angA, [7] effMass, [8..11] angB, [0xB] K,
+    /// [0xC] and [0xD] the bounds times −rhsFactor.
+    LinearLimit([f32; 14]),
+    /// Opcode 8 (64 B), linear friction: as a linear limit's to [0xB], then [0xC] the most impulse; the three floats
+    /// after are not written.
+    LinearFriction([f32; 13]),
+    /// Opcode 9 (80 B), a linear motor: [0..3] n (tagged), [3] rhs, [4..7] angA, [7] 1/K, [8..11] angB, [0xB] K,
+    /// [0xC] and [0xD] the most and least impulse, [0xE] the target velocity, [0xF] tau, [0x10] damping.
+    LinearMotor([f32; 17]),
     /// Opcode 0x1B, a ball-and-socket chain's record (`0xA251F0`, [`super::chain`]): its links' rows and the factor
     /// the solve `0xA269D0` runs through; 3 elemTemps a link.
     BallSocketChain(Box<ChainSchema>),
@@ -238,8 +247,9 @@ impl SchemaRecord {
             SchemaRecord::JointHeader { .. } | SchemaRecord::Skip { .. } => 0,
             SchemaRecord::Single { .. } => 1,
             SchemaRecord::Ball(_) | SchemaRecord::Angular(_) | SchemaRecord::AngularLimit(_) => 1,
-            SchemaRecord::Pair(_) | SchemaRecord::AngularFriction(_) => 2,
-            SchemaRecord::Friction { .. } | SchemaRecord::AngularMotor(_) => 3,
+            SchemaRecord::LinearLimit(_) => 1,
+            SchemaRecord::Pair(_) | SchemaRecord::AngularFriction(_) | SchemaRecord::LinearFriction(_) => 2,
+            SchemaRecord::Friction { .. } | SchemaRecord::AngularMotor(_) | SchemaRecord::LinearMotor(_) => 3,
             SchemaRecord::Rolling { .. } => 4,
             SchemaRecord::BallSocketChain(c) => 3 * c.rows.len(),
         }
@@ -814,6 +824,27 @@ fn blended_velocity(si: &SolverInfo, a: &Accumulator, b: &Accumulator, ang_a: &[
     st((lanes[0] + lanes[1]) + lanes[2])
 }
 
+/// What a linear motor row measures (`0xA347E0`–`0xA34CB4`): [`blended_velocity`] with each lane's linear part added,
+/// the line's direction `n` dotted with the two bodies' velocity difference: the sum over the lanes of
+/// f32(f32((n·(ΣvA − ΣvB) + Jang·s)·f32(tau·f)) + f32(damping·(n·((vA − ΣvA) − (vB − ΣvB)) + Jang·(ω − s)))).
+fn blended_linear_velocity(si: &SolverInfo, a: &Accumulator, b: &Accumulator, lin: &[f32], ang_a: &[f32], ang_b: &[f32], tau: f32, damping: f32) -> f32 {
+    let (sa, sb) = (a.sum_angular_velocity(), b.sum_angular_velocity());
+    let t = ld(st(ld(tau) * ld(si.inv_integrate_velocity_factor[0])));
+    let lanes = [0, 1, 2].map(|j| {
+        let dl_a = st(ld(a.linear_velocity[j]) - ld(a.sum_linear_velocity[j]));
+        let dl_b = st(ld(b.linear_velocity[j]) - ld(b.sum_linear_velocity[j]));
+        let relative = st(ld(st(ld(dl_a) - ld(dl_b))) * ld(lin[j]));
+        let pa = st(ld(st(ld(a.angular_velocity[j]) - ld(sa[j]))) * ld(ang_a[j]));
+        let pb = st(ld(st(ld(b.angular_velocity[j]) - ld(sb[j]))) * ld(ang_b[j]));
+        let velocity = st(ld(st(ld(pb) + ld(pa))) + ld(relative));
+        let moved = st(ld(st(ld(a.sum_linear_velocity[j]) - ld(b.sum_linear_velocity[j]))) * ld(lin[j]));
+        let turned = st(ld(st(ld(sb[j]) * ld(ang_b[j]))) + ld(st(ld(sa[j]) * ld(ang_a[j]))));
+        let sum = st(ld(turned) + ld(moved));
+        ld(st(ld(st(ld(sum) * t)) + ld(st(ld(damping) * ld(velocity)))))
+    });
+    st((lanes[0] + lanes[1]) + lanes[2])
+}
+
 /// `elem = f32(λ + elem)`.
 #[inline(always)]
 fn accumulate(elem: &mut f32, lambda: f32) {
@@ -922,6 +953,54 @@ fn joint_row(si: &SolverInfo, record: &SchemaRecord, a: &mut Accumulator, b: &mu
                 lambda = r[9];
             }
             apply_angular(a, b, &r[0..3], &r[4..7], lambda);
+            accumulate(&mut elem[0], lambda);
+        }
+        // `0xA3423F`: the gap's correction past the lower bound when that is positive, and then the part past the upper
+        // one when that is negative, both from the one correction measured before either (the lower bound's path jumps
+        // back into the upper's test, `0xA34580`); between the bounds, or unordered, nothing.
+        SchemaRecord::LinearLimit(r) => {
+            let c = row_delta(a, b, Some(&r[0..3]), r[3], &r[4..7], &r[8..11]);
+            let mut push = |past: f32| {
+                let lambda = st(ld(past) * ld(r[7]));
+                apply_row(a, b, &r[0..3], &r[4..7], &r[8..11], lambda);
+                accumulate(&mut elem[0], lambda);
+            };
+            let low = st(ld(c) - ld(r[12]));
+            if low > 0.0 {
+                push(low);
+            }
+            let high = st(ld(c) - ld(r[13]));
+            if high < 0.0 {
+                push(high);
+            }
+        }
+        // `0xA33E87`: as the angular friction, with the linear part.
+        SchemaRecord::LinearFriction(r) => {
+            let mut lambda = st(ld(row_delta(a, b, Some(&r[0..3]), r[3], &r[4..7], &r[8..11])) * ld(r[7]));
+            elem[1] = 1.0;
+            if r[12] < lambda.abs() {
+                let s = st(ld(r[12]) / ld(lambda.abs()));
+                lambda = st(ld(lambda) * ld(s));
+                elem[1] = s;
+            }
+            apply_row(a, b, &r[0..3], &r[4..7], &r[8..11], lambda);
+            accumulate(&mut elem[0], lambda);
+        }
+        // `0xA347B0`: as the angular motor, with the linear part.
+        SchemaRecord::LinearMotor(r) => {
+            elem[2] = st(ld(r[14]) * ld(first_micro) + ld(elem[2]));
+            let v = blended_linear_velocity(si, a, b, &r[0..3], &r[4..7], &r[8..11], r[15], r[16]);
+            let goal = st(ld(elem[2]) + ld(r[3]));
+            let mut lambda = st(ld(st(ld(r[15]) * ld(goal) - ld(v))) * ld(r[7]));
+            elem[1] = 1.0;
+            if r[12] < lambda {
+                elem[1] = st(ld(r[12]) / ld(lambda));
+                lambda = r[12];
+            } else if r[13] > lambda {
+                elem[1] = st(ld(r[13]) / ld(lambda));
+                lambda = r[13];
+            }
+            apply_row(a, b, &r[0..3], &r[4..7], &r[8..11], lambda);
             accumulate(&mut elem[0], lambda);
         }
         _ => {}
@@ -1056,7 +1135,14 @@ fn walk(si: &SolverInfo, schema: &[SchemaRecord], acc: &mut [Accumulator], elem:
                 }
                 accumulate(&mut elem[e + 2], p2);
             }
-            SchemaRecord::Ball(_) | SchemaRecord::Angular(_) | SchemaRecord::AngularLimit(_) | SchemaRecord::AngularFriction(_) | SchemaRecord::AngularMotor(_) => {
+            SchemaRecord::Ball(_)
+            | SchemaRecord::Angular(_)
+            | SchemaRecord::AngularLimit(_)
+            | SchemaRecord::AngularFriction(_)
+            | SchemaRecord::AngularMotor(_)
+            | SchemaRecord::LinearLimit(_)
+            | SchemaRecord::LinearFriction(_)
+            | SchemaRecord::LinearMotor(_) => {
                 let (a, b) = pair_mut(acc, ia, ib);
                 joint_row(si, record, a, b, &mut elem[e..], first_micro);
             }
@@ -1170,6 +1256,16 @@ fn joint_result(record: &SchemaRecord, a: &Accumulator, b: &Accumulator, elem: &
             let rhs = st(ld(elem[2]) + ld(r[7]));
             st(ld(angular_memory(a, b, r, rhs, dt, t4)) * ld(elem[1]))
         }
+        // `0xA3D2BB`: the ball-and-socket row's.
+        SchemaRecord::LinearLimit(r) => row_memory(r[3], kn, jsum(a, b, Some(&r[0..3]), &r[4..7], &r[8..11]), t4),
+        // `0xA3D462`.
+        SchemaRecord::LinearFriction(r) => st(ld(row_memory(r[3], kn, jsum(a, b, Some(&r[0..3]), &r[4..7], &r[8..11]), t4)) * ld(elem[1])),
+        // `0xA3D445`: the rhs moved by the target the row walked (the exe writes it back into the record, which
+        // nothing reads again).
+        SchemaRecord::LinearMotor(r) => {
+            let rhs = st(ld(elem[2]) + ld(r[3]));
+            st(ld(row_memory(rhs, kn, jsum(a, b, Some(&r[0..3]), &r[4..7], &r[8..11]), t4)) * ld(elem[1]))
+        }
         _ => 0.0,
     };
     (elem[0], memory)
@@ -1275,7 +1371,14 @@ pub fn export(si: &SolverInfo, step: &Step, elem: &[f32], schema: &[SchemaRecord
                 x[5] = elem[e + 2];
                 x[6] = st(s * ld(u2));
             }
-            SchemaRecord::Ball(_) | SchemaRecord::Angular(_) | SchemaRecord::AngularLimit(_) | SchemaRecord::AngularFriction(_) | SchemaRecord::AngularMotor(_) => {
+            SchemaRecord::Ball(_)
+            | SchemaRecord::Angular(_)
+            | SchemaRecord::AngularLimit(_)
+            | SchemaRecord::AngularFriction(_)
+            | SchemaRecord::AngularMotor(_)
+            | SchemaRecord::LinearLimit(_)
+            | SchemaRecord::LinearFriction(_)
+            | SchemaRecord::LinearMotor(_) => {
                 let (impulse, memory) = joint_result(record, &acc[ia], &acc[ib], &elem[e..], (dt, kn, t4));
                 joints[joint_of].runtime.set_result(&mut result, impulse, memory);
             }
