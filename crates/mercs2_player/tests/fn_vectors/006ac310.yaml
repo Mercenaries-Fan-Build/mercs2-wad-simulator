@@ -1,0 +1,40 @@
+# FUN_006AC310 (pc-v10, 0x6AC310..0x6AC3AF): take the entry with a guid out of the disguise object. `esi` = the object,
+# `ecx` = the guid, plain `ret`. Reads +0x7C and the entries. 0x6AC840 (object, guid, added; pops three words) records.
+# The port's item is `mercs2_player::disguise::list_remove`.
+# Branches: not found (guid absent, empty list), found last, found before others (the shift).
+function: 0x006ac310
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: notify, convention: stdcall, args: [{name: obj}, {name: guid}, {name: added}], returns: 0, at: 0x006ac840}
+args:
+  - {name: esi, kind: int, reg: esi, default: 0x01582000, min: 0x01582000, max: 0x01582000, edges: none}
+  - {name: guid, kind: int, reg: ecx, min: 0, max: 6, edges: bounded}
+  - name: obj
+    kind: global
+    address: 0x01582000
+    size: 0xA4
+    fields:
+      - {name: count, offset: 0x7C, kind: int, min: 0, max: 8, default: 0, edges: bounded}
+      - {name: g0, offset: 0x1C, kind: int, min: 0, max: 6, edges: bounded}
+      - {name: s0, offset: 0x20, kind: f32}
+      - {name: t0, offset: 0x24, kind: f32}
+      - {name: g1, offset: 0x28, kind: int, min: 0, max: 6, edges: bounded}
+      - {name: s1, offset: 0x2C, kind: f32}
+      - {name: t1, offset: 0x30, kind: f32}
+      - {name: g2, offset: 0x34, kind: int, min: 0, max: 6, edges: bounded}
+      - {name: s2, offset: 0x38, kind: f32}
+      - {name: g3, offset: 0x40, kind: int, min: 0, max: 6, edges: bounded}
+      - {name: s3, offset: 0x44, kind: f32}
+      - {name: g6, offset: 0x64, kind: int, min: 0, max: 6, edges: bounded}
+      - {name: g7, offset: 0x70, kind: int, min: 0, max: 6, edges: bounded}
+      - {name: s7, offset: 0x74, kind: f32}
+capture: ["mem:0x01582000:0xA4", calls]
+cases:
+  - {guid: 3, obj: {count: 0, g0: 3}}
+  - {guid: 6, obj: {count: 3, g0: 1, g1: 2, g2: 3}}
+  - {guid: 3, obj: {count: 3, g0: 1, g1: 2, g2: 3, s2: 4.0}}
+  - {guid: 1, obj: {count: 4, g0: 1, s0: 1.0, g1: 2, s1: 2.0, g2: 3, s2: 3.0, g3: 4, s3: 4.0}}
+  - {guid: 2, obj: {count: 8, g0: 1, g1: 2, g2: 3, g3: 4, g6: 5, g7: 6, s7: 7.0}}
+  - {guid: 6, obj: {count: 8, g0: 1, g1: 2, g2: 3, g3: 4, g6: 5, g7: 6, s7: 7.0}}
+generate: {seed: 23, count: 30, edges: false}
