@@ -55,6 +55,18 @@ struct Rig {
     sounds: SoundTables,
     /// Each frame steps the Havok world, without gravity, so that the vehicle stays by the listener.
     steps: bool,
+    clock: f32,
+    stream: Rc<RefCell<mercs2_engine::game_world::StreamingWorld>>,
+    drive: [f32; 3],
+    spin: [f32; 3],
+}
+
+/// The frame's inputs to the Havok step, as `runtime.rs` publishes them: the clock, the player table and the seats.
+fn frame_inputs(stream: &Rc<RefCell<mercs2_engine::game_world::StreamingWorld>>, hero: u32, clock: f32) -> havok::CarFrameInputs {
+    let seats = havok::ScriptSeats::of_stream(&stream.borrow()).with_characters(&[u64::from(hero)]).unwrap_or_else(|e| panic!("{e}"));
+    let mut players = [None; havok::CAR_PLAYER_SLOTS];
+    players[0] = Some(hero);
+    havok::CarFrameInputs { clock: Some(clock), players: Some(players), seats: Some(seats) }
 }
 
 impl Rig {
@@ -116,27 +128,54 @@ impl Rig {
             let e = stream.borrow().entity_of_key(key).expect("the vehicle's entity is made at its activation");
             world.insert_one(e, mercs2_core::Health { cur: 75.0, max: 150.0 }).expect("the vehicle's entity");
             host.borrow().bind_entity(u64::from(key), e);
+            game.car_inputs = frame_inputs(&stream, hero, 0.0);
             game.sync_boats(&mut world, &mut havok).unwrap_or_else(|e| panic!("{e}"));
             game.sync_cars(&mut world, &mut havok).unwrap_or_else(|e| panic!("{e}"));
             game.sync_tanks(&mut world, &mut havok).unwrap_or_else(|e| panic!("{e}"));
             game.sync_helis(&mut world, &mut havok).unwrap_or_else(|e| panic!("{e}"));
             game.flush(&mut havok);
         }
-        let mut rig = Rig { host, lua, ecs, game, havok, vehicle: key, sounds, steps };
+        let mut rig = Rig { host, lua, ecs, game, havok, vehicle: key, sounds, steps, clock: 0.0, stream, drive: [0.0; 3], spin: [0.0; 3] };
         rig.frames(2);
         rig
     }
 
-    /// The physics and sound halves of `n` game frames, in the game's order (`world.rs`). Returns the loudest mixed sample.
-    fn frames(&mut self, n: usize) -> i32 {
+    /// The vehicle's links' bodies.
+    fn bodies(&self) -> Vec<usize> {
+        let car = self.game.car(self.vehicle).map(|c| c.bodies.clone());
+        let tank = self.game.tank(self.vehicle).map(|t| t.bodies.clone());
+        let heli = self.game.heli(self.vehicle).map(|h| h.bodies.clone());
+        car.or(tank).or(heli).unwrap_or_default()
+    }
+
+    /// Every link moves at `self.drive` and turns at `self.spin`: there is no ground here, so the step's forces are not
+    /// left to add up.
+    fn pin(&mut self) {
+        for body in self.bodies() {
+            let motion = self.havok.motion_mut(body);
+            motion.linear_velocity = [self.drive[0], self.drive[1], self.drive[2], 0.0];
+            motion.set_angular_velocity([self.spin[0], self.spin[1], self.spin[2], 0.0]);
+        }
+    }
+
+    /// The physics and sound halves of `n` game frames, in the game's order (`world.rs`), the listener riding with the
+    /// vehicle. Returns the mix's loudest sample and its root mean square.
+    fn mixed(&mut self, n: usize) -> (i32, f64) {
         let audio = self.host.borrow().audio();
-        let mut peak = 0;
+        let (mut peak, mut squares, mut samples) = (0, 0.0, 0usize);
         for _ in 0..n {
             let (ecs, guids) = (self.ecs.clone(), self.host.borrow().guids());
             mercs2_engine::riding::drain_seat_changes(&self.host, &ecs, &guids, &mut self.game, &mut self.havok).unwrap_or_else(|e| panic!("{e}"));
             if self.steps {
+                let hero = u32::try_from(self.host.borrow().hero_key()).expect("a 32-bit key");
+                self.clock += DT;
+                self.game.car_inputs = frame_inputs(&self.stream, hero, self.clock);
+                self.pin();
                 havok::step(&mut self.havok, &mut self.game, &mut ecs.borrow_mut(), &Dry, DT, &mut |_, _, _| Ok(())).unwrap_or_else(|e| panic!("{e}"));
+                self.pin();
                 mercs2_engine::riding::scene_follows_vehicles(&ecs.borrow(), &mut guids.borrow_mut());
+                let at = guids.borrow().scene(self.vehicle).map(|r| r.pos).expect("the vehicle's row");
+                audio.borrow_mut().set_listener(0, Listener::from_record(at.into(), [0.0, 0.0, 0.0, 1.0], at.into(), 0.0));
             }
             self.host.borrow_mut().serve_sound_banks().unwrap_or_else(|e| panic!("{e}"));
             self.host.borrow_mut().update_sound_events(&mut self.game, &self.havok, DT).unwrap_or_else(|e| panic!("{e}"));
@@ -144,8 +183,19 @@ impl Rig {
             audio.borrow_mut().tick(DT);
             let mix = audio.borrow_mut().render(1600);
             peak = peak.max(mix.iter().map(|s| i32::from(*s).abs()).max().unwrap_or(0));
+            squares += mix.iter().map(|&s| f64::from(s) * f64::from(s)).sum::<f64>();
+            samples += mix.len();
         }
-        peak
+        (peak, (squares / samples.max(1) as f64).sqrt())
+    }
+
+    /// [`Self::mixed`]'s loudest sample.
+    fn frames(&mut self, n: usize) -> i32 {
+        self.mixed(n).0
+    }
+
+    fn voices(&self) -> usize {
+        self.host.borrow().audio().borrow().pool.active_count()
     }
 
     /// `who` (a global) takes the driver's seat.
@@ -165,6 +215,237 @@ impl Rig {
     fn cue(&self, set: u32, action: u32) -> Option<u32> {
         self.sounds.cue(set, action, NO_PARAM).filter(|&c| c != 0 && c != NO_SOUND)
     }
+}
+
+/// The shipped tank `ZTZ98` and its sound set.
+const TANK: u32 = 0x8000_6CC8;
+const TANK_SET: u32 = 0x12FF_5975;
+/// The shipped helicopter `UH1 Transport (GR)` and its sound set.
+const HELI: u32 = 0x8000_8205;
+const HELI_SET: u32 = 0x882C_8C08;
+/// An engine's loops for the player and for everybody else, its starter, its shutdown and the throttle going on, by the
+/// tables' action.
+const ENGINE_OWN: [u32; 3] = [0x8257_7648, 0x514C_1ED1, 0x6477_FFE6];
+const ENGINE_ANY: [u32; 3] = [0xFBF9_A4B4, 0x8A55_F77D, 0xA1CE_D25E];
+const ENGINE_STARTUP: u32 = 0x72B6_619E;
+const ENGINE_SHUTDOWN: u32 = 0xC8F1_7F2A;
+const THROTTLE_ON: u32 = 0xA99C_0571;
+/// The parameters: rpm, load, how a tank turns, and a helicopter's pitch and roll.
+const RPM: u32 = 0x8834_A6B4;
+const LOAD: u32 = 0xE092_4DF9;
+const TURNING: u32 = 0xB40E_4180;
+const PITCH: u32 = 0x712B_7201;
+const ROLL: u32 = 0x67CD_58DC;
+/// The command slot's climb input of a helicopter.
+const HELI_CLIMB: u32 = 0xE6FA_6B1B;
+/// The helicopter owner's message that destroys it: its rotor runs down.
+const HELI_DESTROYED: u32 = 0xC433_22C3;
+
+impl Rig {
+    /// The set's cues for `actions`, those the tables have.
+    fn cues_for(&self, set: u32, actions: &[u32]) -> Vec<u32> {
+        actions.iter().filter_map(|&a| self.cue(set, a)).collect()
+    }
+
+    fn plays(&self, cues: &[u32]) -> bool {
+        let playing = self.cues();
+        !cues.is_empty() && cues.iter().all(|c| playing.contains(c))
+    }
+
+    /// `n` frames with a helicopter's climb input held (`heli`), and the mix's mean level over them.
+    fn hold(&mut self, n: usize, heli: bool) -> f64 {
+        let mut level = 0.0;
+        for _ in 0..n {
+            if heli {
+                let command = mercs2_engine::vehicle::CommandRecord::new(self.vehicle, HELI_CLIMB, 1.0);
+                self.game.heli_command(&mut self.havok, &command);
+            }
+            level += self.mixed(1).1;
+        }
+        level / n as f64
+    }
+
+    fn exit_hero(&self) {
+        self.lua.exec("assert(Vehicle.Exit(uHero))", "@exit").unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// The entity's forward and side axes (`GetTransform`).
+    fn entity_axes(&self) -> (mercs2_core::glam::Vec3, mercs2_core::glam::Vec3) {
+        let (_, q) = self.stream.borrow().get_transform(self.vehicle).unwrap_or_else(|e| panic!("{e}"));
+        let q = mercs2_core::glam::Quat::from_array(q).normalize();
+        (q * mercs2_core::glam::Vec3::Z, q * mercs2_core::glam::Vec3::X)
+    }
+
+    fn tank_actor(&self) -> (f32, f32, f32) {
+        let actor = self.game.tank(self.vehicle).and_then(|t| t.actor.as_ref()).expect("the tank's actor");
+        (actor.throttle, actor.turn, actor.speed_ratio)
+    }
+
+    fn rotor(&self) -> f32 {
+        self.game.heli(self.vehicle).and_then(|h| h.actor.as_ref()).expect("the helicopter's actor").rotor
+    }
+
+    fn command_tank(&mut self, id: u32, value: f32) {
+        self.game.tank_command(&mut self.havok, self.vehicle, id, value).unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
+/// The level of the mid-mission car's mix in the same rig, at rest with the player in it.
+fn car_level() -> f64 {
+    let mut rig = Rig::new(CAR, true);
+    rig.enter("uHero");
+    rig.hold(360, false);
+    rig.hold(120, false)
+}
+
+fn close(port: Option<f32>, expected: f32) {
+    let port = port.expect("a playing cue reads the parameter");
+    assert!((port - expected).abs() < 1e-3, "{port} against {expected}");
+}
+
+/// The player takes a shipped tank: everybody's loop starts at once, its own when its bank is in, it is heard at about a
+/// car's level, its speed and turning parameters follow the actor and the body, the throttle's cue comes with the throttle,
+/// and it stops after the exit once the tank has nearly stopped, with its shutdown. Boarded again, with the bank in, the
+/// starter is heard. Control: the empty tank is silent.
+#[test]
+fn a_tanks_engine_sounds_from_seat_to_exit() {
+    let car = car_level();
+    let mut rig = Rig::new(TANK, true);
+    let (own, any) = (rig.cues_for(TANK_SET, &ENGINE_OWN), rig.cues_for(TANK_SET, &ENGINE_ANY));
+    let starter = rig.cues_for(TANK_SET, &[ENGINE_STARTUP]);
+    let shutdown = rig.cues_for(TANK_SET, &[ENGINE_SHUTDOWN]);
+    let pedal = rig.cues_for(TANK_SET, &[THROTTLE_ON]);
+    assert_eq!(rig.frames(60), 0, "nobody aboard: silent");
+    assert!(rig.cues().is_empty());
+
+    rig.enter("uHero");
+    rig.frames(1);
+    assert_eq!(rig.cues(), any, "the bank is still out: everybody's loop");
+    rig.hold(360, false);
+    assert_eq!(rig.cues(), own, "the player's own loop");
+    let rest = rig.hold(120, false);
+    assert!(rest > car / 4.0 && rest < car * 4.0, "the tank {rest}, the car {car}");
+    assert!(rig.voices() <= 7, "{}", rig.voices());
+    close(rig.param(SPEED), rig.tank_actor().2);
+    close(rig.param(TURNING), 0.5);
+
+    rig.drive = [0.0, 0.0, 6.0];
+    rig.spin = [0.0, 0.3, 0.0];
+    rig.command_tank(havok::CAR_COMMAND_THROTTLE, -1.0);
+    let moving = rig.hold(120, false);
+    let (throttle, _, ratio) = rig.tank_actor();
+    assert_eq!(throttle, -1.0);
+    assert!(ratio > 0.3, "{ratio}");
+    close(rig.param(SPEED), ratio);
+    close(rig.param(TURNING), 0.5 - 0.3 * 0.5);
+    assert!(moving > rest * 1.5, "louder moving: {moving} against {rest}");
+    // The loop of this set has no curve on rpm or load: the model's values reach no cue.
+    assert_eq!((rig.param(RPM), rig.param(LOAD)), (None, None));
+
+    assert!(!rig.plays(&pedal), "the throttle is negative going ahead");
+    rig.command_tank(havok::CAR_COMMAND_THROTTLE, 1.0);
+    rig.hold(10, false);
+    assert!(rig.plays(&pedal), "{:08X?}", rig.cues());
+    rig.command_tank(havok::CAR_COMMAND_THROTTLE, 0.0);
+
+    rig.exit_hero();
+    rig.frames(30);
+    assert!(rig.plays(&own), "the player is out, but the tank still moves: {:08X?}", rig.cues());
+    (rig.drive, rig.spin) = ([0.0; 3], [0.0; 3]);
+    rig.frames(2);
+    assert!(rig.plays(&shutdown) && !rig.plays(&own), "it shuts down: {:08X?}", rig.cues());
+    rig.frames(600);
+    assert!(rig.cues().is_empty(), "{:08X?}", rig.cues());
+    assert_eq!((rig.frames(30), rig.voices()), (0, 0), "silent again");
+
+    rig.enter("uHero");
+    rig.frames(1);
+    assert!(rig.plays(&starter) && rig.plays(&own), "the bank is in: {:08X?}", rig.cues());
+}
+
+/// Somebody else drives the tank: everybody's loop, on three voices.
+#[test]
+fn a_tank_somebody_else_drives_holds_three_voices() {
+    let mut rig = Rig::new(TANK, true);
+    let any = rig.cues_for(TANK_SET, &ENGINE_ANY);
+    rig.enter("uOther");
+    rig.hold(360, false);
+    assert_eq!((rig.cues(), rig.voices()), (any, 3));
+}
+
+/// The player takes a shipped helicopter: everybody's loop starts at once, its own when its bank is in, it is heard at
+/// about a car's level, its rpm, speed, pitch and roll parameters follow the rotor and the entity's transform, it goes on
+/// after the exit while the rotor turns and stops under a twentieth of it. Control: the empty helicopter is silent.
+#[test]
+fn a_helicopters_engine_sounds_from_seat_to_exit() {
+    let car = car_level();
+    let mut rig = Rig::new(HELI, true);
+    let (own, any) = (rig.cues_for(HELI_SET, &ENGINE_OWN), rig.cues_for(HELI_SET, &ENGINE_ANY));
+    // The tables give this set no starter and no shutdown cue.
+    assert!(rig.cues_for(HELI_SET, &[ENGINE_STARTUP, ENGINE_SHUTDOWN]).is_empty());
+    assert_eq!(rig.frames(60), 0, "nobody aboard: silent");
+    assert!(rig.cues().is_empty());
+
+    rig.enter("uHero");
+    rig.frames(1);
+    assert_eq!(rig.cues(), any, "the bank is still out: everybody's loop");
+    rig.hold(360, true);
+    assert_eq!(rig.cues(), own, "the player's own loop");
+    let rest = rig.hold(120, true);
+    assert!(rest > car / 4.0 && rest < car * 4.0, "the helicopter {rest}, the car {car}");
+    assert!(rig.voices() <= 3, "{}", rig.voices());
+
+    let axes = |rig: &Rig| {
+        let (forward, side) = rig.entity_axes();
+        close(rig.param(PITCH), (forward.y.asin() + 0.5).clamp(0.0, 1.0));
+        close(rig.param(ROLL), (side.y.asin() + 0.5).clamp(0.0, 1.0));
+        (forward, rig.param(PITCH).expect("the pitch"), rig.param(ROLL).expect("the roll"))
+    };
+    close(rig.param(RPM), rig.rotor());
+    close(rig.param(SPEED), 0.5);
+    let level = axes(&rig);
+    rig.drive = [0.0, 0.0, 6.0];
+    rig.spin = [0.4, 0.0, 0.3];
+    rig.hold(20, true);
+    rig.spin = [0.0; 3];
+    rig.hold(5, true);
+    let tilted = axes(&rig);
+    // Far more than the tolerance the angles are matched to.
+    assert!((tilted.1 - level.1).abs() > 0.01 && (tilted.2 - level.2).abs() > 0.01, "{level:?} {tilted:?}");
+    let top = rig.game.heli(rig.vehicle).and_then(|h| h.actor.as_ref()).expect("the actor").record[1];
+    close(rig.param(SPEED), (tilted.0.dot(rig.drive.into()) / top).clamp(-1.0, 1.0) * 0.5 + 0.5);
+
+    rig.drive = [0.0; 3];
+    rig.exit_hero();
+    rig.frames(120);
+    assert_eq!(rig.rotor(), 1.0, "in the air the rotor keeps its speed");
+    assert!(rig.plays(&own), "{:08X?}", rig.cues());
+    rig.game.heli_message(&rig.havok, rig.vehicle, HELI_DESTROYED, [0.0; 3]);
+    rig.frames(60);
+    let rotor = rig.rotor();
+    assert!(rotor < 0.9 && rotor > 0.05, "{rotor}");
+    close(rig.param(RPM), rotor);
+    for _ in 0..600 {
+        if !rig.plays(&own) {
+            break;
+        }
+        assert!(rig.rotor() > 0.04, "still heard at {}", rig.rotor());
+        rig.frames(1);
+    }
+    assert!(!rig.plays(&own) && rig.rotor() < 0.05, "{:08X?} at {}", rig.cues(), rig.rotor());
+    rig.frames(300);
+    assert!(rig.cues().is_empty(), "{:08X?}", rig.cues());
+    assert_eq!((rig.frames(30), rig.voices()), (0, 0), "silent again");
+}
+
+/// Somebody else flies the helicopter: everybody's loop, on three voices.
+#[test]
+fn a_helicopter_somebody_else_flies_holds_three_voices() {
+    let mut rig = Rig::new(HELI, true);
+    let any = rig.cues_for(HELI_SET, &ENGINE_ANY);
+    rig.enter("uOther");
+    rig.hold(360, true);
+    assert_eq!((rig.cues(), rig.voices()), (any, 3));
 }
 
 /// A car whose body is turned a quarter against its entity and goes along the entity's forward: the share of the top speed
