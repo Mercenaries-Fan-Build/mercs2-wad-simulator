@@ -1,5 +1,6 @@
 //! Tests of the light node's construction, bounds, registration and animation (`scene::LightNode`) against the exe's own
-//! bytes (`tests/fn_vectors/`). Every test compares the whole node the exe left, word for word.
+//! bytes (`tests/fn_vectors/`). Every test compares the whole node the exe left, word for word; the constructor and
+//! `0x0066D630` tests leave out the [`support::UNPORTED`] words.
 
 use std::collections::BTreeMap;
 
@@ -281,6 +282,8 @@ fn fn_004a70e0_light_registration_into_the_list() {
             (handle, word(this, 0x1F4) as i32),
         ]);
         let mut node = node_from(this);
+        // The exe posts the node once on a new scene and not otherwise: the recorded calls' count.
+        assert_eq!(word(&c.outputs[5], 0), u32::from(word(scene, 12) != node.scene_stamp), "case {} posts", c.index);
         assert!(node.register(word(scene, 12), handle, &mut list, &mut slots), "case {}", c.index);
         let mut want = this.clone();
         node_into(&mut want, &node, true);
