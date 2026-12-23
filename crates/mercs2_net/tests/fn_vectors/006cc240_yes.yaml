@@ -1,0 +1,50 @@
+name: network manager join listed game, 0x6CC240, 0x6B5840 and the question box answer 1 (Session::join_listed_game)
+function: 0x006cc240
+convention: thiscall
+pops: 64
+fpu_cw: 0x027F
+imports: auto
+# ecx = manager + 0x1C, 16 stack words. a0 = a pointer: null, or its first byte 0 with [[0x1175CDC]+0x61] set, asks 0x615680
+# (errorCouldNotJoinGame) and stores 0x1D in [0x1175FE4] on AL != 0. First byte 0 with the flag clear: 0x6B3710 (eax = a0,
+# cdecl: buffer, a1..a9, a12), then 0x4BDDA0 with its result. First byte not 0: with the low byte of a12 == 1, 0x6B5840 (eax =
+# [0x117613C], a3) and nothing more on AL == 0; else the record add of 0x6CC690 (a1, a3, a4; a5, a6, a8, a12, a13, a14, a15),
+# then 0x6B3710 and the post. 006cc240_no.yaml has both callees answer 0.
+stubs:
+  - {name: gate, convention: stdcall, args: [{name: eax, reg: eax}, {name: id}], returns: 1, at: 0x006B5840}
+  - {name: build, convention: cdecl, args: [{name: eax, reg: eax}, {name: buf}, {name: s1}, {name: s2}, {name: s3}, {name: s4}, {name: s5}, {name: s6}, {name: s7}, {name: s8}, {name: s9}, {name: s12}], returns: 0x00ABCDE0, at: 0x006B3710}
+  - {name: post_wide, convention: stdcall, args: [{name: ev}], returns: 0, at: 0x004BDDA0}
+  - {name: ask, convention: cdecl, args: [{name: q0}, {name: q1}, {name: q2}, {name: q3}, {name: q4}, {name: q5}, {name: q6}, {name: q7}, {name: q8}], returns: 1, at: 0x00615680}
+args:
+  - {name: self, kind: ptr, to: mgr, reg: ecx}
+  - {name: a0, kind: in, size: 0x10, fields: [{name: b, offset: 0, kind: u8, default: 1}]}
+  - {name: a1, kind: in, size: 0x50}
+  - {name: a2, kind: int, edges: none}
+  - {name: a3, kind: in, size: 0x50}
+  - {name: a4, kind: in, size: 0x50}
+  - {name: a5, kind: int, edges: none}
+  - {name: a6, kind: int, edges: none}
+  - {name: a7, kind: int, edges: none}
+  - {name: a8, kind: int, edges: none}
+  - {name: a9, kind: int, edges: none}
+  - {name: a10, kind: int, edges: none}
+  - {name: a11, kind: int, edges: none}
+  - {name: a12, kind: int, edges: none}
+  - {name: a13, kind: int, edges: none}
+  - {name: a14, kind: int, edges: none}
+  - {name: a15, kind: int, edges: none}
+  - {name: flags, kind: heap, size: 0x80, fields: [{name: f61, offset: 0x61, kind: u8, min: 0, max: 2, edges: bounded, default: 0}]}
+  - {name: g_flags, kind: global, address: 0x01175CDC, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: flags}]}
+  - {name: g_eax, kind: global, address: 0x0117613C, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x5150}]}
+  - {name: g_res, kind: global, address: 0x01175FE4, size: 4, fill: 0xAA}
+  - {name: mgr, kind: inout, size: 0x500, reg: edx, fields: [{name: cnt, offset: 0x1A8, kind: int, min: 0, max: 2, edges: bounded, default: 0}]}
+capture: ["out:mgr", "mem:0x01175FE4:4", calls]
+cases:
+  - {}
+  - {a12: 1}
+  - {a12: 0x101, mgr: {cnt: 2}}
+  - {a12: 2, mgr: {cnt: 1}}
+  - {a0: null}
+  - {a0: {b: 0}}
+  - {a0: {b: 0}, flags: {f61: 1}}
+  - {a1: "4a656e0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", a3: "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", a4: "4142430000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", a5: -1, a8: 0x1234, a15: 7, mgr: {cnt: 1}}
+generate: {seed: 606, count: 6, edges: false}
