@@ -31,7 +31,6 @@ const RECORDED: &[(&str, u32)] = &[
     ("IsOnlineEnabled", 0x005CACC0),
     ("DialogBoxPlayLocal", 0x005CAD90),
     ("ResetServerList", 0x005C6A40),
-    ("EnterFriendsLobby", 0x005C6910),
     ("SendEvent_ShowMessage", 0x005C6DF0),
     ("SendEvent_AddObjective", super::NO_OP_BODY),
     ("SendEvent_RemoveObjective", super::NO_OP_BODY),
@@ -45,7 +44,6 @@ const RECORDED: &[(&str, u32)] = &[
     ("SendEvent_TeleportPlayer", 0x005C7C70),
     ("SendEvent_TeleportPlayerToHardPoint", 0x005C7E00),
     ("SendEvent_Fanfare", 0x005C8180),
-    ("SendEvent_CloseFanfare", 0x005C84C0),
     ("SendEvent_ObjectiveMessage", 0x005C8530),
     ("SendEvent_Support", 0x005C8680),
     ("SendEvent_RecruitsUnlocked", 0x005CB560),
@@ -214,6 +212,8 @@ pub enum CallArg {
     LowByte(u8),
     /// The word the exe loads from this global into `eax` and then `xor al, al`s: the word with its low byte cleared.
     LoadLowByteCleared(u32),
+    /// The word the named callee returned.
+    Result(u32),
 }
 
 /// A call a cfunc makes into engine code the port does not have. The binding says `[unported] 0x<callee>` for it
@@ -858,6 +858,173 @@ pub fn name_or_hex_hash(text: &[u8]) -> u32 {
     text[2..].iter().fold(0u32, |acc, c| acc.wrapping_mul(16).wrapping_add((*c as char).to_digit(16).unwrap_or(0)))
 }
 
+/// `0x5C66C0` `Net.IsMultiplayer`: the boolean pushed is `[0xDFBD74] == 1` and `[0xDFBD75] != 0`.
+pub fn is_multiplayer(b74: u8, b75: u8) -> bool {
+    b74 == 1 && b75 != 0
+}
+
+/// `0x5C6910` `Net.EnterFriendsLobby`: posts net event 0x29 when the session-mode word `[0x17C0BC8]` is 1 and event 0
+/// otherwise; the cfunc then pushes true.
+pub fn enter_friends_lobby(mode: u32) -> Vec<EngineCall> {
+    let kind: u32 = if mode == 1 { 0x29 } else { 0 };
+    vec![post_net_event(kind.to_le_bytes().to_vec())]
+}
+
+/// `0x5C6D30` `Net.Stop`: posts net event 4; the cfunc then pushes true.
+pub fn stop_session() -> Vec<EngineCall> {
+    vec![post_net_event(4u32.to_le_bytes().to_vec())]
+}
+
+/// `0x5C6D90` `Net.QuitGame`: posts net event 5; the cfunc then pushes true.
+pub fn quit_game() -> Vec<EngineCall> {
+    vec![post_net_event(5u32.to_le_bytes().to_vec())]
+}
+
+/// `0x5C84C0` `Net.SendEvent_CloseFanfare`: with `[0xDFBD74]` and `[0xDFBD78]` both non-zero calls `0x6B9F90` with a
+/// 0x3C-byte record (`u32 8`, then zeros); the cfunc then pushes true.
+pub fn close_fanfare(g: NetGates) -> Vec<EngineCall> {
+    if g.b74 == 0 || g.b78 == 0 {
+        return vec![];
+    }
+    let mut record = vec![0u8; 0x3C];
+    record[..4].copy_from_slice(&8u32.to_le_bytes());
+    vec![EngineCall { callee: 0x006B_9F90, args: vec![CallArg::Bytes(record)] }]
+}
+
+/// What one `sscanf` of `0x5C6AA0` does with an address: the text is scanned as `%d` fields separated by the
+/// characters of `seps` (`"%d.%d.%d.%d:%d"` with `...:`, `"%d.%d.%d.%d"` without), each assigned field written to
+/// `out` in order; returns how many were assigned. A `%d` skips white space, takes a sign and decimal digits and
+/// wraps at 32 bits, as `msvcr80.dll` does.
+fn scan_fields(text: &[u8], seps: &[u8], out: &mut [u32; 5]) -> usize {
+    let mut at = 0;
+    for i in 0..=seps.len() {
+        while text.get(at).is_some_and(|c| matches!(c, b' ' | 9..=13)) {
+            at += 1;
+        }
+        let negative = text.get(at) == Some(&b'-');
+        if negative || text.get(at) == Some(&b'+') {
+            at += 1;
+        }
+        let digits = text[at.min(text.len())..].iter().take_while(|c| c.is_ascii_digit()).count();
+        if digits == 0 {
+            return i;
+        }
+        let v = text[at..at + digits].iter().fold(0u32, |acc, c| acc.wrapping_mul(10).wrapping_add(u32::from(c - b'0')));
+        out[i] = if negative { v.wrapping_neg() } else { v };
+        at += digits;
+        match seps.get(i) {
+            Some(sep) if text.get(at) == Some(sep) => at += 1,
+            Some(_) => return i + 1,
+            None => {}
+        }
+    }
+    seps.len() + 1
+}
+
+/// The record `0x5C6AA0` `Net.ConnectToServer` posts through `0x4BDE40` (0x5C bytes of it are written, except
+/// +0x45..+0x47): `u32 2`, the name (at most 63 bytes, zero-filled to +0x43), at +0x44 whether the address parsed,
+/// at +0x48..+0x54 the four address numbers and at +0x58 the port. `mode` is `[0x17C0BC8]`: when it is 1 the address
+/// is not parsed. `default_port` is `[0x17C0DD8]`, used when four numbers and no port parse. `name` and `address`
+/// are the strings the cfunc read, or the buffer `0x17C0CCC` for a read that failed.
+pub fn connect_to_server_record(mode: u32, name: &[u8], address: &[u8], default_port: u32) -> Vec<u8> {
+    let mut fields = [0u32; 5];
+    let mut parsed = false;
+    if mode != 1 {
+        parsed = scan_fields(address, b"...:", &mut fields) == 5;
+        if !parsed && scan_fields(address, b"...", &mut fields) == 4 {
+            fields[4] = default_port;
+            parsed = true;
+        }
+    }
+    let mut record = vec![0u8; 0x5C];
+    record[..4].copy_from_slice(&2u32.to_le_bytes());
+    let n = name.len().min(0x3F);
+    record[4..4 + n].copy_from_slice(&name[..n]);
+    record[0x44] = u8::from(parsed);
+    for (i, f) in fields.iter().enumerate() {
+        record[0x48 + 4 * i..0x4C + 4 * i].copy_from_slice(&f.to_le_bytes());
+    }
+    record
+}
+
+/// `0x5C6AA0`'s argument reads: the name and the address, each `default` (the buffer `0x17C0CCC`) when its read fails.
+/// A failed read leaves the index where it is, so the address is then read from the same argument.
+pub fn read_connect_to_server(lua: &Lua, args: &mercs2_luac::rt::MultiValue, default: &[u8]) -> LuaResult<(Vec<u8>, Vec<u8>)> {
+    let mut c = ArgCursor::new(lua, args);
+    let name = c.string()?.unwrap_or_else(|| default.to_vec());
+    let address = c.string()?.unwrap_or_else(|| default.to_vec());
+    Ok((name, address))
+}
+
+/// What `0x5C6C40` (`Net.StartServer`) reads: three strings and an integer, each `None` when its read fails.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StartServerArgs {
+    /// The server's name, the level and the master script.
+    pub strings: [Option<Vec<u8>>; 3],
+    /// The player limit.
+    pub max: Option<i32>,
+}
+
+/// `0x5C6C40`'s argument reads: a failed read leaves the index where it is.
+pub fn read_start_server(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> LuaResult<StartServerArgs> {
+    let mut c = ArgCursor::new(lua, args);
+    let mut out = StartServerArgs::default();
+    for slot in out.strings.iter_mut() {
+        *slot = c.string()?;
+    }
+    out.max = c.int();
+    Ok(out)
+}
+
+/// `0x5C6C40` `Net.StartServer`: calls `0x6B3560` with the three strings (each failed read gives the buffer
+/// `0x17C0BCC`, `0x1175AB8` or `0x1175B78`), the integer (`[0x17C0DD0]` when unread) and 1, then posts the record it
+/// returns through `0x4BDE40`; the cfunc then pushes true.
+pub fn start_server(p: &StartServerArgs) -> Vec<EngineCall> {
+    let text = |i: usize, default: u32| match &p.strings[i] {
+        Some(s) => CallArg::Text(s.clone()),
+        None => CallArg::Addr(default),
+    };
+    vec![
+        EngineCall {
+            callee: 0x006B_3560,
+            args: vec![
+                text(0, 0x017C_0BCC),
+                text(1, 0x0117_5AB8),
+                text(2, 0x0117_5B78),
+                match p.max {
+                    Some(v) => int_word(v),
+                    None => CallArg::Load(0x017C_0DD0),
+                },
+                CallArg::Word(1),
+            ],
+        },
+        EngineCall { callee: POST_NET_EVENT, args: vec![CallArg::Result(0x006B_3560)] },
+    ]
+}
+
+/// The 0x11-byte record `0x5C6630` builds for `Net.SendEvent_ShowMessage`: two words, a third, the two anchor codes
+/// (`left` 1, `right` 2, else 0; `top` 1, `bottom` 2, else 0; compared without regard to ASCII case, as `_stricmp`
+/// does) and the low bytes of three integers.
+pub fn show_message_record(words: [u32; 3], horizontal: &[u8], vertical: &[u8], bytes: [u8; 3]) -> [u8; 0x11] {
+    let code = |text: &[u8], first: &[u8], second: &[u8]| {
+        if text.eq_ignore_ascii_case(first) {
+            1
+        } else if text.eq_ignore_ascii_case(second) {
+            2
+        } else {
+            0
+        }
+    };
+    let mut r = [0u8; 0x11];
+    for (i, w) in words.iter().enumerate() {
+        r[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
+    }
+    r[0xC] = code(horizontal, b"left", b"right");
+    r[0xD] = code(vertical, b"top", b"bottom");
+    r[0xE..].copy_from_slice(&bytes);
+    r
+}
+
 /// The cfuncs of this file that call engine code and answer true: `(verb, original cfunc, the calls it makes)`.
 type PushTrue = fn(NetGates) -> Vec<EngineCall>;
 
@@ -870,6 +1037,9 @@ const PUSH_TRUE: &[(&str, u32, PushTrue)] = &[
     ("ApplyCachedFactionRelations", 0x005C9210, |_| apply_cached_faction_relations()),
     ("SendEvent_ForceClientTether", 0x005C9E80, force_client_tether),
     ("SendEvent_RemovePmcPdaBlip", 0x005CA900, |g| remove_pmc_pda_blip(g, true)),
+    // `[0x17C0BC8]` is 1: its one writer (`0x6B3010`) stores 1.
+    ("EnterFriendsLobby", 0x005C6910, |_| enter_friends_lobby(1)),
+    ("SendEvent_CloseFanfare", 0x005C84C0, close_fanfare),
 ];
 
 /// Say `[unported] 0x<callee>` for each engine call the first time it is made.
@@ -917,8 +1087,9 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     b.real("IsClient", lua.create_function(move |_, ()| Ok(h.borrow().net_is_client()))?)?;
     let h = host.clone();
     b.real("IsActive", lua.create_function(move |_, ()| Ok(h.borrow().net_is_active()))?)?;
+    // `0x5C66C0`: `[0xDFBD74]` is taken as set, `[0xDFBD75]` is the host's answer.
     let h = host.clone();
-    b.real("IsMultiplayer", lua.create_function(move |_, ()| Ok(h.borrow().net_is_multiplayer()))?)?;
+    b.real("IsMultiplayer", lua.create_function(move |_, ()| Ok(is_multiplayer(1, u8::from(h.borrow().net_is_multiplayer()))))?)?;
     let h = host.clone();
     b.real("IsLobby", lua.create_function(move |_, ()| Ok(h.borrow().net_is_lobby()))?)?;
     let h = host.clone();
@@ -933,13 +1104,29 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     )?;
 
     // Session control → the real NetState.
+    let said = std::rc::Rc::new(std::cell::RefCell::new(Vec::<u32>::new()));
+    // `0x5C6C40`: reads its arguments and answers true; the server record (`0x6B3560`) and its post are left out, and
+    // the host's session start stands for them.
     let h = host.clone();
-    b.real("StartServer", lua.create_function(move |_, _: mercs2_luac::rt::MultiValue| { h.borrow_mut().net_session_start("server", None); Ok(()) })?)?;
+    let said_start = said.clone();
+    b.real("StartServer", lua.create_function(move |lua, args: mercs2_luac::rt::MultiValue| {
+        say_unported(&start_server(&read_start_server(lua, &args)?), &said_start);
+        h.borrow_mut().net_session_start("server", None);
+        Ok(true)
+    })?)?;
+    // `0x5C6AA0`: the post of the connect record is left out; the host's session start stands for it. The exe pushes
+    // true and the shell closes on it (`mrxguishell.lua:689`): nothing in the port then loads the joined level, so no
+    // value is answered.
     let h = host.clone();
-    b.real("ConnectToServer", lua.create_function(move |_, hn: Option<String>| { h.borrow_mut().net_session_start("client", hn.as_deref()); Ok(()) })?)?;
+    let said_connect = said.clone();
+    b.real("ConnectToServer", lua.create_function(move |lua, args: mercs2_luac::rt::MultiValue| {
+        let name = read_string_arg(lua, args.iter().next())?.map(|n| String::from_utf8_lossy(&n).into_owned());
+        say_unported(&[EngineCall { callee: POST_NET_EVENT, args: vec![] }], &said_connect);
+        h.borrow_mut().net_session_start("client", name.as_deref());
+        Ok(())
+    })?)?;
     let h = host.clone();
     // `0x5C69E0`: posts net event 0 ([`enter_lobby`]; the host's session start stands for it) and pushes true.
-    let said = std::rc::Rc::new(std::cell::RefCell::new(Vec::<u32>::new()));
     let said_lobby = said.clone();
     b.real("EnterLobby", lua.create_function(move |_, _: mercs2_luac::rt::MultiValue| {
         say_unported(&enter_lobby(), &said_lobby);
@@ -950,8 +1137,14 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     for name in ["AutoServer", "AutoClient", "AutoLobby"] {
         b.real(name, lua.create_function(|_, _: mercs2_luac::rt::MultiValue| Ok(false))?)?;
     }
+    // `0x5C6D30`: posts net event 4 ([`stop_session`]; the host's `net_stop` stands for it) and pushes true.
     let h = host.clone();
-    b.real("Stop", lua.create_function(move |_, _: mercs2_luac::rt::MultiValue| { h.borrow_mut().net_stop(); Ok(()) })?)?;
+    let said_stop = said.clone();
+    b.real("Stop", lua.create_function(move |_, _: mercs2_luac::rt::MultiValue| {
+        say_unported(&stop_session(), &said_stop);
+        h.borrow_mut().net_stop();
+        Ok(true)
+    })?)?;
     // `Net.QuitGame()` (`0x5C6D90`): posts the session's quit (event 5, `0x4BDE40`) and answers true.
     let h = host.clone();
     b.real("QuitGame", lua.create_function(move |_, _: mercs2_luac::rt::MultiValue| {
@@ -1217,9 +1410,9 @@ mod fn_vectors_i2_script_01 {
 
     /// One recorded call: the stub's address and, per argument, its word and the bytes behind it (if declared).
     pub(super) struct Recorded {
-        at: u32,
-        words: Vec<u32>,
-        bytes: Vec<Option<Vec<u8>>>,
+        pub(super) at: u32,
+        pub(super) words: Vec<u32>,
+        pub(super) bytes: Vec<Option<Vec<u8>>>,
     }
 
     /// The stubs the header declares: `(address, per-argument byte count or None for a plain word)`.
@@ -1298,6 +1491,11 @@ mod fn_vectors_i2_script_01 {
                         let want = loads.iter().find(|(a, _)| a == g).expect("the spec pokes this global").1 & 0xFFFF_FF00;
                         assert_eq!(want, e.words[i], "loaded argument {i} with al cleared, case {case}");
                     }
+                    CallArg::Result(callee) => {
+                        // `loads` gives the word the spec makes the stub at `callee` return.
+                        let want = loads.iter().find(|(a, _)| a == callee).expect("the spec names what this callee returns").1;
+                        assert_eq!(want, e.words[i], "returned argument {i}, case {case}");
+                    }
                     CallArg::Text(t) => {
                         let got = e.bytes[i].as_ref().expect("the stub captures the characters");
                         let len = got.iter().position(|b| *b == 0).expect("the characters end within the capture");
@@ -1311,6 +1509,9 @@ mod fn_vectors_i2_script_01 {
     /// The host the bindings run on; every method the `Net` verbs under test reach keeps the trait's default.
     struct NetHost {
         guids: Rc<RefCell<mercs2_core::GuidMap>>,
+        /// `Net.IsActive` and `Net.GetHostName` of the host's session.
+        active: bool,
+        host_name: String,
         /// `Net.IsClient` / `Net.IsServer` of the host's session.
         modes: (bool, bool),
     }
@@ -1357,6 +1558,12 @@ mod fn_vectors_i2_script_01 {
         fn net_is_client(&self) -> bool {
             self.modes.0
         }
+        fn net_is_active(&self) -> bool {
+            self.active
+        }
+        fn net_host_name(&self) -> String {
+            self.host_name.clone()
+        }
         fn net_is_server(&self) -> bool {
             self.modes.1
         }
@@ -1371,7 +1578,13 @@ mod fn_vectors_i2_script_01 {
 
     /// A host whose session is a client (`Net.IsClient`) and/or the server (`Net.IsServer`).
     pub(super) fn host_in_mode(client: bool, server: bool) -> ScriptHost {
-        let host: SharedHost = Rc::new(RefCell::new(NetHost { guids: Rc::default(), modes: (client, server) }));
+        host_with(client, server, false, "")
+    }
+
+    /// As [`host_in_mode`], with the session's active flag and host name.
+    pub(super) fn host_with(client: bool, server: bool, active: bool, host_name: &str) -> ScriptHost {
+        let host: SharedHost =
+            Rc::new(RefCell::new(NetHost { guids: Rc::default(), modes: (client, server), active, host_name: host_name.to_string() }));
         let sh = ScriptHost::bare().expect("bare host");
         sh.register_engine_reported(host).expect("register engine");
         sh
@@ -1558,7 +1771,7 @@ mod fn_vectors_script_c025 {
     use super::*;
 
     /// Checks the exe returned 1 and pushed the boolean `want`: the top moved by 8, value `want`, tag 1.
-    fn pushed_bool(c: &Case, l_in: usize, want: bool) {
+    pub(super) fn pushed_bool(c: &Case, l_in: usize, want: bool) {
         let (l_in, l_out, stk) = (&c.inputs[l_in], &c.outputs[1], &c.outputs[2]);
         assert_eq!(word_at(&c.outputs[0], 0), 1, "the exe returns 1, case {}", c.index);
         assert_eq!(word_at(l_out, 8), word_at(l_in, 8) + 8, "one value pushed, case {}", c.index);
@@ -1673,7 +1886,7 @@ mod fn_vectors_script_c025 {
     }
 
     /// The exe pushed one nil and returned 1 (`0x4B2A50`): the top moved by 8 and the slot's tag is 0.
-    fn pushed_nil(c: &Case, l_in: usize) {
+    pub(super) fn pushed_nil(c: &Case, l_in: usize) {
         assert_eq!(word_at(&c.outputs[0], 0), 1, "the exe returns 1, case {}", c.index);
         assert_eq!(word_at(&c.outputs[1], 8), word_at(&c.inputs[l_in], 8) + 8, "one value pushed, case {}", c.index);
         assert_eq!(word_at(&c.outputs[2], 0x44), 0, "LUA_TNIL tag, case {}", c.index);
@@ -1770,7 +1983,7 @@ mod fn_vectors_script_c025 {
 
     /// The first `n` argument TValues of a vectors case's stack block (`{value word, tag word}` each) as Lua values; a
     /// string (tag 4) takes its characters from the object block `objs[i]` (+0x10).
-    fn lua_values(sh: &crate::ScriptHost, stk: &[u8], objs: &[Option<&[u8]>]) -> mercs2_luac::rt::MultiValue {
+    pub(super) fn lua_values(sh: &crate::ScriptHost, stk: &[u8], objs: &[Option<&[u8]>]) -> mercs2_luac::rt::MultiValue {
         use mercs2_luac::rt::Value;
         let mut out = Vec::new();
         for (i, obj) in objs.iter().enumerate() {
@@ -1967,6 +2180,176 @@ mod fn_vectors_script_c025 {
             let (port_calls, pushed) = join_po_force_request(g);
             pushed_bool(c, 1, pushed);
             same_calls(&port_calls, &calls(&v, c, 3), &[(0x0117_6158, 0x0123_4560)], c.index);
+        }
+    }
+}
+
+/// The lane script_net2's `Net` bindings against the exe's own bytes (same method and helpers as the two modules above).
+#[cfg(test)]
+mod fn_vectors_script_net2 {
+    use super::fn_vectors_i2_script_01::{all_returned, bare_host, binding_pushes_true, calls, host_with, load, pushed_true, same_calls, word_at};
+    use super::fn_vectors_script_c025::{lua_values, pushed_bool};
+    use super::*;
+
+    /// The characters before the first NUL.
+    fn until_nul(b: &[u8]) -> &[u8] {
+        &b[..b.iter().position(|c| *c == 0).expect("the string ends")]
+    }
+
+    /// `0x005C66C0` `Net.IsMultiplayer`.
+    #[test]
+    fn fn_005c66c0_is_multiplayer() {
+        let v = load(include_str!("../../tests/fn_vectors/005c66c0.vec"), "0x005c66c0");
+        for c in all_returned(&v) {
+            // inputs: gate (74, 75), L, ci, stk.
+            pushed_bool(c, 1, is_multiplayer(c.inputs[0][0], c.inputs[0][1]));
+        }
+    }
+
+    /// Runs a session getter's binding on a host that answers the vectors' byte and compares the boolean.
+    fn getter(text: &str, function: &str, call: &str, host: fn(bool) -> crate::ScriptHost) {
+        let v = load(text, function);
+        for c in all_returned(&v) {
+            // inputs: the byte, L, ci, stk.
+            let sh = host(c.inputs[0][0] != 0);
+            let answer: bool = sh.eval(&format!("return {call}")).expect("eval");
+            pushed_bool(c, 1, answer);
+        }
+    }
+
+    /// `0x005C6750` `Net.IsActive`: `[0xDFBD75]` is the host's `net_is_active`.
+    #[test]
+    fn fn_005c6750_is_active() {
+        getter(include_str!("../../tests/fn_vectors/005c6750.vec"), "0x005c6750", "Net.IsActive()", |b| host_with(false, false, b, ""));
+    }
+
+    /// `0x005C67D0` `Net.IsClient`: `[0xDFBD77]` is the host's `net_is_client`.
+    #[test]
+    fn fn_005c67d0_is_client() {
+        getter(include_str!("../../tests/fn_vectors/005c67d0.vec"), "0x005c67d0", "Net.IsClient()", |b| host_with(b, false, false, ""));
+    }
+
+    /// `0x005C6810` `Net.IsServer`: `[0xDFBD78]` is the host's `net_is_server`.
+    #[test]
+    fn fn_005c6810_is_server() {
+        getter(include_str!("../../tests/fn_vectors/005c6810.vec"), "0x005c6810", "Net.IsServer()", |b| host_with(false, b, false, ""));
+    }
+
+    /// `0x005C68E0` `Net.GetHostName`: pushes the host name's characters.
+    #[test]
+    fn fn_005c68e0_get_host_name() {
+        let v = load(include_str!("../../tests/fn_vectors/005c68e0.vec"), "0x005c68e0");
+        for c in all_returned(&v) {
+            // inputs: host, L, ci, stk. outputs: eax, L, calls.
+            assert_eq!(word_at(&c.outputs[0], 0), 1, "the exe returns 1, case {}", c.index);
+            let pushed = calls(&v, c, 2);
+            assert_eq!(pushed.len(), 1, "one string pushed, case {}", c.index);
+            let want = until_nul(pushed[0].bytes[0].as_ref().expect("the characters")).to_vec();
+            let name = std::str::from_utf8(until_nul(&c.inputs[0])).expect("an ASCII name");
+            let sh = host_with(false, true, false, name);
+            let got: String = sh.eval("return Net.GetHostName()").expect("eval");
+            assert_eq!(got.into_bytes(), want, "the pushed name, case {}", c.index);
+        }
+    }
+
+    /// `0x005C6910` `Net.EnterFriendsLobby`.
+    #[test]
+    fn fn_005c6910_enter_friends_lobby() {
+        let v = load(include_str!("../../tests/fn_vectors/005c6910.vec"), "0x005c6910");
+        binding_pushes_true(&bare_host(), "Net.EnterFriendsLobby()");
+        for c in all_returned(&v) {
+            // inputs: mode, L, ci, stk. outputs: eax, L, stk, calls.
+            pushed_true(c, 1, 1, 2);
+            same_calls(&enter_friends_lobby(word_at(&c.inputs[0], 0)), &calls(&v, c, 3), &[], c.index);
+        }
+    }
+
+    /// `0x005C6D30` `Net.Stop`.
+    #[test]
+    fn fn_005c6d30_stop() {
+        let v = load(include_str!("../../tests/fn_vectors/005c6d30.vec"), "0x005c6d30");
+        binding_pushes_true(&bare_host(), "Net.Stop()");
+        for c in all_returned(&v) {
+            pushed_true(c, 0, 1, 2);
+            same_calls(&stop_session(), &calls(&v, c, 3), &[], c.index);
+        }
+    }
+
+    /// `0x005C6D90` `Net.QuitGame`.
+    #[test]
+    fn fn_005c6d90_quit_game() {
+        let v = load(include_str!("../../tests/fn_vectors/005c6d90.vec"), "0x005c6d90");
+        binding_pushes_true(&bare_host(), "Net.QuitGame()");
+        for c in all_returned(&v) {
+            pushed_true(c, 0, 1, 2);
+            same_calls(&quit_game(), &calls(&v, c, 3), &[], c.index);
+        }
+    }
+
+    /// `0x005C84C0` `Net.SendEvent_CloseFanfare`.
+    #[test]
+    fn fn_005c84c0_close_fanfare() {
+        let v = load(include_str!("../../tests/fn_vectors/005c84c0.vec"), "0x005c84c0");
+        binding_pushes_true(&bare_host(), "Net.SendEvent_CloseFanfare()");
+        for c in all_returned(&v) {
+            // inputs: gate (74 at 0, 78 at 4), L, ci, stk. outputs: eax, L, stk, calls.
+            pushed_true(c, 1, 1, 2);
+            let g = NetGates { b74: c.inputs[0][0], b77: 0, b78: c.inputs[0][4] };
+            same_calls(&close_fanfare(g), &calls(&v, c, 3), &[], c.index);
+        }
+    }
+
+    /// `0x005C6630`: the message record, with the anchors matched as `_stricmp` matches them.
+    #[test]
+    fn fn_005c6630_show_message_record() {
+        let v = load(include_str!("../../tests/fn_vectors/005c6630.vec"), "0x005c6630");
+        for c in all_returned(&v) {
+            // inputs: rec, eax, ecx, a1, h, v, a4, a5, a6, hs, vs. outputs: rec (0x14 bytes, the last 3 untouched).
+            let w = |i: usize| word_at(&c.inputs[i], 0);
+            let low = |i: usize| c.inputs[i][0];
+            let got = show_message_record([w(1), w(2), w(3)], until_nul(&c.inputs[9]), until_nul(&c.inputs[10]), [low(6), low(7), low(8)]);
+            assert_eq!(got[..], c.outputs[0][..0x11], "the record, case {}", c.index);
+            assert_eq!(c.outputs[0][0x11..], [0xCD; 3], "nothing past the record, case {}", c.index);
+        }
+    }
+
+    /// `0x005C6AA0` `Net.ConnectToServer`: the two string reads and the posted record.
+    #[test]
+    fn fn_005c6aa0_connect_to_server() {
+        let v = load(include_str!("../../tests/fn_vectors/005c6aa0.vec"), "0x005c6aa0");
+        let sh = bare_host();
+        let none: f64 = sh.eval("return select('#', Net.ConnectToServer('a', '1.2.3.4'))").expect("eval");
+        assert_eq!(none, 0.0, "the binding answers no value");
+        for c in all_returned(&v) {
+            // inputs: mode, dport, dflt, L, ci, stk, name, addr, locale. outputs: eax, L, stk, calls.
+            pushed_true(c, 3, 1, 2);
+            let objs = [Some(&c.inputs[6][..]), Some(&c.inputs[7][..])];
+            let dflt = until_nul(&c.inputs[2]);
+            let (name, address) = read_connect_to_server(sh.lua(), &lua_values(&sh, &c.inputs[5], &objs), dflt).expect("read");
+            let got = connect_to_server_record(word_at(&c.inputs[0], 0), &name, &address, word_at(&c.inputs[1], 0));
+            let exe = calls(&v, c, 3);
+            assert_eq!(exe.len(), 1, "one post, case {}", c.index);
+            assert_eq!(exe[0].at, POST_NET_EVENT, "the callee, case {}", c.index);
+            let record = exe[0].bytes[0].as_ref().expect("the record");
+            // +0x45..+0x47 are not written by the exe.
+            assert_eq!(got[..0x45], record[..0x45], "the record's head, case {}", c.index);
+            assert_eq!(got[0x48..], record[0x48..], "the record's numbers, case {}", c.index);
+        }
+    }
+
+    /// `0x005C6C40` `Net.StartServer`.
+    #[test]
+    fn fn_005c6c40_start_server() {
+        let v = load(include_str!("../../tests/fn_vectors/005c6c40.vec"), "0x005c6c40");
+        let sh = bare_host();
+        binding_pushes_true(&sh, "Net.StartServer('n', 'l', 's')");
+        for c in all_returned(&v) {
+            // inputs: dmax, d1, d2, d3, L, ci, stk, s, u, w, locale. outputs: eax, L, stk, calls.
+            pushed_true(c, 4, 1, 2);
+            let objs = [Some(&c.inputs[7][..]), Some(&c.inputs[8][..]), Some(&c.inputs[9][..]), None];
+            let parsed = read_start_server(sh.lua(), &lua_values(&sh, &c.inputs[6], &objs)).expect("read");
+            let loads = [(0x017C_0DD0, word_at(&c.inputs[0], 0)), (0x006B_3560, 0x0BAD_F00D)];
+            same_calls(&start_server(&parsed), &calls(&v, c, 3), &loads, c.index);
         }
     }
 }
