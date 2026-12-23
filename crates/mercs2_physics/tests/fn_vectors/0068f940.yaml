@@ -1,0 +1,44 @@
+name: "0x68F940: the joint loop of a prop's body set"
+# stdcall(model, instance, system, motorTemplate, breakable), ret 0x14. The model's list of nodes that hold a joint at
+# +0x34 (count +0x38); each node's chain from +0x30, next at record +0x10C; body A = the instance's link for the node
+# (0x430E30, a slot), body B the link for record +4; a record with a body missing, or whose body A has an entry for it
+# in the list at link +0x18, is passed over. The factory 0x41A1D0 is stubbed and records its seven arguments; the
+# first word behind each pointer is the case's number for that record or link. Two chained records on node 0, one
+# on node 1, none on node 2; body A of node 0 already has record 1.
+function: 0x0068F940
+convention: stdcall
+fpu_cw: 0x027F
+slots: auto
+stubs:
+  - {name: factory, at: 0x0041A1D0, convention: cdecl, args: [{name: record, bytes: 4}, {name: a, bytes: 4}, {name: b, bytes: 4}, {name: powered}, {name: system}, {name: template}, {name: breakable}], returns: 0}
+args:
+  - {name: model, kind: ptr, to: mdl}
+  - {name: instance, kind: ptr, to: inst}
+  - {name: system, kind: int, min: 0, max: 0, edges: none, default: 0}
+  - {name: template, kind: int, min: 0, max: 0, edges: none, default: 0}
+  - {name: breakable, kind: int, min: 0, max: 0, edges: none, default: 0}
+  - {name: mdl, kind: heap, size: 0x40, fields: [{name: list, offset: 0x34, kind: ptr, to: nodes}, {name: count, offset: 0x38, kind: int, min: 0, max: 3, edges: bounded, default: 3}]}
+  - {name: nodes, kind: heap, size: 0x0C, fields: [{name: n0, offset: 0, kind: ptr, to: node0}, {name: n1, offset: 4, kind: ptr, to: node1}, {name: n2, offset: 8, kind: ptr, to: node2}]}
+  - {name: node0, kind: heap, size: 0x44, fields: [{name: joint, offset: 0x30, kind: ptr, to: rec0}]}
+  - {name: node1, kind: heap, size: 0x44, fields: [{name: joint, offset: 0x30, kind: ptr, to: rec2}]}
+  - {name: node2, kind: heap, size: 0x44}
+  - {name: rec0, kind: heap, size: 0x118, fields: [{name: number, offset: 0, kind: int, min: 0, max: 0, edges: none, default: 0}, {name: other, offset: 4, kind: ptr, to: node1}, {name: next, offset: 0x10C, kind: ptr, to: rec1}]}
+  - {name: rec1, kind: heap, size: 0x118, fields: [{name: number, offset: 0, kind: int, min: 1, max: 1, edges: none, default: 1}, {name: other, offset: 4, kind: ptr, to: node2}]}
+  - {name: rec2, kind: heap, size: 0x118, fields: [{name: number, offset: 0, kind: int, min: 2, max: 2, edges: none, default: 2}, {name: other, offset: 4, kind: ptr, to: node2}]}
+  - {name: inst, kind: heap, size: 0x58, fields: [{name: links, offset: 0x4C, kind: ptr, to: array}, {name: count, offset: 0x50, kind: int, min: 0, max: 3, edges: bounded, default: 3}, {name: flag, offset: 0x54, kind: int, min: 1, max: 1, edges: none, default: 1}]}
+  - {name: array, kind: heap, size: 0x0C, fields: [{name: l0, offset: 0, kind: ptr, to: link0}, {name: l1, offset: 4, kind: ptr, to: link1}, {name: l2, offset: 8, kind: ptr, to: link2}]}
+  - {name: link0, kind: heap, size: 0x50, fields: [{name: number, offset: 0, kind: int, min: 0, max: 0, edges: none, default: 0}, {name: made, offset: 0x18, kind: ptr, to: head}, {name: node, offset: 0x4C, kind: ptr, to: node0}]}
+  - {name: link1, kind: heap, size: 0x50, fields: [{name: number, offset: 0, kind: int, min: 1, max: 1, edges: none, default: 1}, {name: made, offset: 0x18, kind: ptr, to: tail}, {name: node, offset: 0x4C, kind: ptr, to: node1}]}
+  - {name: link2, kind: heap, size: 0x50, fields: [{name: number, offset: 0, kind: int, min: 2, max: 2, edges: none, default: 2}, {name: made, offset: 0x18, kind: ptr, to: tail}, {name: node, offset: 0x4C, kind: ptr, to: node2}]}
+  - {name: head, kind: heap, size: 0x10, fields: [{name: next, offset: 0, kind: ptr, to: tail}, {name: made, offset: 8, kind: ptr, to: entry}]}
+  - {name: tail, kind: heap, size: 0x10, fill: 0}
+  - {name: entry, kind: heap, size: 0x10, fields: [{name: record, offset: 8, kind: ptr, to: rec1}]}
+capture: [calls]
+cases:
+  - {}
+  - {inst: {count: 0}}
+  - {inst: {count: 1}}
+  - {inst: {count: 2}}
+  - {mdl: {count: 0}}
+  - {mdl: {count: 1}}
+  - {mdl: {count: 2}}
