@@ -1,0 +1,19 @@
+name: network manager opti-match request, 0x6C9F50, the question box answering 0 (Session::optimatch_search)
+function: 0x006c9f50
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# 006c9f50.yaml with 0x615680 answering 0: the rows that ask it store nothing.
+imports: auto
+stubs:
+  - {name: ask, convention: cdecl, args: [{name: a0}, {name: a1}, {name: a2}, {name: a3}, {name: a4}, {name: a5}, {name: a6}, {name: a7}, {name: a8}], returns: 0, at: 0x00615680}
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF23C, max: 0x014CF23C, default: 0x014CF23C}
+  - {name: params, kind: in, size: 0x84, fill: 0}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 0}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, default: 1}]}
+  - {name: g_res, kind: global, address: 0x01175FE4, size: 4, fill: 0xAA}
+capture: ["mem:0x01175FE4:4", calls]
+cases:
+  - {}
+  - {g_mode: {v: 0}}
