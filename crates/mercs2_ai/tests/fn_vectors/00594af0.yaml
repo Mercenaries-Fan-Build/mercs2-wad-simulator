@@ -1,0 +1,306 @@
+# 0x594AF0: `behaviours::path_follow`, the body of "PathFollower". ECX = the node, the stack: dt (`ret 4`).
+# Reads the node's +0x68 (actor: guid +0x70, detail +0x74, view byte +0x78, name table +0x7C..+0x8C), the stick +0x70, the
+# path record at +0x78 (points, flag bytes +0x378, count +0x3B8, cursor +0x3BC), the neighbours +0x3C4 / +0x444 / +0x448,
+# his radius +0x4C8, the next look +0x4CC, the push +0x4D0..+0x4D8; writes +0x74, +0x3B8, +0x3BC, +0x4D0..+0x4DC, what
+# 0x595940 writes, and HeadLook's +0x70..+0x7C. Globals: the clock [0x1175E6C], the generator [0xDFCBAC].
+# What runs as it is: 0x594170, 0x595940 (with the SecuROM slot of 0x59B200 from the dump), 0x593CF0, 0x593CA0, 0x665AF0
+# over the guid map of 0059b0e0.yaml (guids 1..4; the person is guid 1), 0x5857E0 over the radius rows (guids 1..3),
+# 0x401740, 0x401630, 0x583480, 0x824270, 0x8242B0, 0x4B7AB0.
+# Replaced in the image:
+#   the three list getters 0x402AE0, 0x43CB80, 0x435D40: `mov eax, <list>; ret` over lists built here;
+#   velocities: six objects {vtable, x, y, z} at 0x011A5400 + 16 g. 0x593DD0 (his own, eax = guid, esi = out) copies
+#   object g's words; 0x649C00 (a neighbour's, with [0x17BF890] bit 3 clear) answers the cell 0x011A5500 + 4 g, which
+#   holds object g; its vtable slot +0x4C is a copy of the three words into the out argument (`ret 4`).
+# Stubs: 0x4BDEE0 (the order record {guid, kind, x, y, z, 0} behind ecx), 0x4F10D0 (the message of 0x30 bytes).
+# The default: the path (0,0,0) (10,0,0) (10,0,10) (0,0,10), count 4, cursor 1, he at (2,0,0), no neighbours counted,
+# the next look in the future, detail 3, in view.
+# Cases by number (0 first): 0 default; 1 a slower neighbour just ahead (share 0.5); 2 one at 2.2 m (share between);
+# 3 a faster neighbour (no share); 4 head on, far (a push); 5 head on, near, running point (a bump's running message);
+# 6 the same, walking point; 7 near, no radius of his own; 8 a neighbour with the same velocity (no push); 9 one behind;
+# 10 the point reached; 11 the last point reached (the path empties); 12 a point passed; 13 near but not passed;
+# 14 detail 2; 15 detail 1; 16 out of view; 17 the look around runs (next look 0); 18 no HeadLook in the table;
+# 19 on the target (no direction); 20 the path goes straight up (no look order); 21 the path doubles back (turn 0.7);
+# 22 two neighbours, one each side (the pushes' mean); 23 a neighbour 12 m on, behind the meeting time of 4 s;
+# 24 a detail 3 with push already set and no neighbour (it eases to zero at 1 per second); then NaN and infinite
+# inputs, the second of them (26) a path that turns back under him, where the turn towards the far point leaves 0.7.
+function: 0x00594AF0
+name: fn_00594af0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+slots: auto
+poke:
+  - {address: 0x00402AE0, bytes: "b800511a01c3"}
+  - {address: 0x0043CB80, bytes: "b800521a01c3"}
+  - {address: 0x00435D40, bytes: "b800531a01c3"}
+  - {address: 0x017BF890, bytes: "00000000"}
+  - {address: 0x00649C00, bytes: "8d048500551a01c3"}
+  - {address: 0x00593DD0, bytes: "c1e0048b8804541a01890e8b8808541a01894e048b880c541a01894e088bc6c3"}
+  - {address: 0x011A4C40, bytes: "8b4424048b510489108b51088950048b510c895008c20400"}
+  - {address: 0x011A564C, bytes: "404c1a01"}
+  - {address: 0x011A5500, bytes: "00541a0110541a0120541a0130541a0140541a0150541a01"}
+stubs:
+  - {name: order, at: 0x004BDEE0, convention: thiscall, returns: 0, args: [{name: rec, bytes: 24}]}
+  - {name: post, at: 0x004F10D0, convention: stdcall, returns: 0, args: [{name: message, bytes: 48}]}
+args:
+  - name: self
+    kind: inout
+    size: 0x4E0
+    fields:
+      - {name: actor, offset: 0x68, kind: ptr, to: actor}
+      - {name: stick, offset: 0x70, kind: f32, min: 0.13, max: 0.17, default: 0.15}
+      - {name: speed, offset: 0x74, kind: f32, min: 0, max: 1, edges: none, default: 0.5}
+      - {name: ax, offset: 0x78, kind: f32, min: -3, max: 3, edges: none, default: 0}
+      - {name: ay, offset: 0x7C, kind: f32, min: -1, max: 1, edges: none, default: 0}
+      - {name: az, offset: 0x80, kind: f32, min: -3, max: 3, edges: none, default: 0}
+      - {name: bx, offset: 0x84, kind: f32, min: 2, max: 8, edges: none, default: 10}
+      - {name: by, offset: 0x88, kind: f32, min: -1, max: 1, edges: none, default: 0}
+      - {name: bz, offset: 0x8C, kind: f32, min: -2, max: 2, edges: none, default: 0}
+      - {name: cx, offset: 0x90, kind: f32, min: -10, max: 10, edges: none, default: 10}
+      - {name: cy, offset: 0x94, kind: f32, min: -1, max: 1, edges: none, default: 0}
+      - {name: cz, offset: 0x98, kind: f32, min: -10, max: 10, edges: none, default: 10}
+      - {name: dx, offset: 0x9C, kind: f32, min: -10, max: 10, edges: none, default: 0}
+      - {name: dy, offset: 0xA0, kind: f32, min: -1, max: 1, edges: none, default: 0}
+      - {name: dz, offset: 0xA4, kind: f32, min: -10, max: 10, edges: none, default: 10}
+      - {name: f0, offset: 0x378, kind: u8, edges: none, min: 0, max: 1, default: 0}
+      - {name: f1, offset: 0x379, kind: u8, edges: none, min: 0, max: 1, default: 0}
+      - {name: f2, offset: 0x37A, kind: u8, edges: none, min: 0, max: 1, default: 0}
+      - {name: f3, offset: 0x37B, kind: u8, edges: none, min: 0, max: 3, default: 0}
+      - {name: count, offset: 0x3B8, kind: int, edges: none, min: 1, max: 4, default: 4}
+      - {name: cursor, offset: 0x3BC, kind: int, edges: none, min: 0, max: 3, default: 1}
+      - {name: n0, offset: 0x3C4, kind: int, edges: none, min: 2, max: 5, default: 2}
+      - {name: n1, offset: 0x3C8, kind: int, edges: none, min: 2, max: 5, default: 3}
+      - {name: n2, offset: 0x3CC, kind: int, edges: none, min: 2, max: 5, default: 4}
+      - {name: near, offset: 0x444, kind: int, edges: none, min: 0, max: 3, default: 0}
+      - {name: r0, offset: 0x448, kind: f32, min: -0.5, max: 1.5, edges: none, default: 0.5}
+      - {name: r1, offset: 0x44C, kind: f32, min: -0.5, max: 1.5, edges: none, default: 0.5}
+      - {name: r2, offset: 0x450, kind: f32, min: -0.5, max: 1.5, edges: none, default: 0.5}
+      - {name: radius, offset: 0x4C8, kind: f32, min: -0.5, max: 1.5, default: 0.4}
+      - {name: next_look, offset: 0x4CC, kind: f32, min: 11, max: 20, edges: none, default: 15}
+      - {name: px, offset: 0x4D0, kind: f32, min: -1, max: 1, default: 0}
+      - {name: py, offset: 0x4D4, kind: f32, min: -1, max: 1, edges: none, default: 0}
+      - {name: pz, offset: 0x4D8, kind: f32, min: -1, max: 1, edges: none, default: 0}
+      - {name: share, offset: 0x4DC, kind: f32, min: 0, max: 1, edges: none, default: 0.75}
+  - {name: dt, kind: f32, min: 0, max: 0.2, default: 0.05}
+  - name: actor
+    kind: in
+    size: 0x98
+    fields:
+      - {name: guid, offset: 0x70, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: lod, offset: 0x74, kind: int, edges: none, min: 0, max: 3, default: 3}
+      - {name: view, offset: 0x78, kind: u8, edges: none, min: 0, max: 1, default: 1}
+      - {name: slots, offset: 0x7C, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: values, offset: 0x84, kind: ptr, to: hvalues}
+      - {name: keys, offset: 0x88, kind: ptr, to: hkeys}
+  - {name: hkeys, kind: heap, size: 8, fields: [{name: k, offset: 0, kind: int, edges: none, min: 0x38EE6BAE, max: 0x38EE6BAE, default: 0x38EE6BAE}]}
+  - {name: hvalues, kind: heap, size: 8, fields: [{name: v, offset: 0, kind: ptr, to: head}]}
+  - {name: head, kind: heap, size: 0x80}
+  - name: clock
+    kind: global
+    address: 0x01175E6C
+    size: 4
+    fields: [{name: t, offset: 0, kind: f32, min: 10, max: 10, edges: none, default: 10}]
+  - name: seed
+    kind: global
+    address: 0x00DFCBAC
+    size: 4
+  - name: velocity
+    kind: global
+    address: 0x011A5400
+    size: 0x60
+    fields:
+      - {name: vt0, offset: 0x00, kind: int, edges: none, min: 18503168, max: 18503168, default: 18503168}
+      - {name: vt1, offset: 0x10, kind: int, edges: none, min: 18503168, max: 18503168, default: 18503168}
+      - {name: x1, offset: 0x14, kind: f32, min: -3, max: 3, edges: none, default: 1.5}
+      - {name: y1, offset: 0x18, kind: f32, min: -1, max: 1, edges: none, default: 0}
+      - {name: z1, offset: 0x1C, kind: f32, min: -1, max: 1, edges: none, default: 0}
+      - {name: vt2, offset: 0x20, kind: int, edges: none, min: 18503168, max: 18503168, default: 18503168}
+      - {name: x2, offset: 0x24, kind: f32, min: -2, max: 2, default: 0.5}
+      - {name: y2, offset: 0x28, kind: f32, min: -1, max: 1, edges: none, default: 0}
+      - {name: z2, offset: 0x2C, kind: f32, min: -1, max: 1, edges: none, default: 0}
+      - {name: vt3, offset: 0x30, kind: int, edges: none, min: 18503168, max: 18503168, default: 18503168}
+      - {name: x3, offset: 0x34, kind: f32, min: -2, max: 2, edges: none, default: -1}
+      - {name: y3, offset: 0x38, kind: f32, min: -1, max: 1, edges: none, default: 0}
+      - {name: z3, offset: 0x3C, kind: f32, min: -1, max: 1, edges: none, default: 0}
+      - {name: vt4, offset: 0x40, kind: int, edges: none, min: 18503168, max: 18503168, default: 18503168}
+      - {name: x4, offset: 0x44, kind: f32, min: -2, max: 2, edges: none, default: -0.5}
+      - {name: y4, offset: 0x48, kind: f32, min: -1, max: 1, edges: none, default: 0}
+      - {name: z4, offset: 0x4C, kind: f32, min: -1, max: 1, edges: none, default: 0.5}
+      - {name: vt5, offset: 0x50, kind: int, edges: none, min: 18503168, max: 18503168, default: 18503168}
+      - {name: x5, offset: 0x54, kind: f32, min: -2, max: 2, edges: none, default: 0}
+      - {name: y5, offset: 0x58, kind: f32, min: -1, max: 1, edges: none, default: 0}
+      - {name: z5, offset: 0x5C, kind: f32, min: -1, max: 1, edges: none, default: 0}
+  - name: lista
+    kind: global
+    address: 0x011A5100
+    size: 8
+    fields: [{name: first, offset: 4, kind: ptr, to: m0}]
+  - name: listb
+    kind: global
+    address: 0x011A5200
+    size: 8
+    fields: [{name: first, offset: 4, kind: ptr, to: m1}]
+  - name: listc
+    kind: global
+    address: 0x011A5300
+    size: 8
+    fields: [{name: first, offset: 4, kind: ptr, to: m2}]
+  - name: m0
+    kind: heap
+    size: 8
+    fields:
+      - {name: obj, offset: 0, kind: ptr, to: o0}
+      - {name: next, offset: 4, kind: ptr, to: mend}
+  - name: m1
+    kind: heap
+    size: 8
+    fields:
+      - {name: obj, offset: 0, kind: ptr, to: o1}
+      - {name: next, offset: 4, kind: ptr, to: mend}
+  - name: m2
+    kind: heap
+    size: 8
+    fields:
+      - {name: obj, offset: 0, kind: ptr, to: o2}
+      - {name: next, offset: 4, kind: ptr, to: mend}
+  - {name: mend, kind: heap, size: 8, fields: [{name: z, offset: 0, kind: int, edges: none, min: 0, max: 0, default: 0}]}
+  - {name: o0, kind: heap, size: 0x20, fields: [{name: guid, offset: 0x10, kind: int, edges: none, min: 2, max: 2, default: 2}]}
+  - {name: o1, kind: heap, size: 0x20, fields: [{name: guid, offset: 0x10, kind: int, edges: none, min: 3, max: 3, default: 3}]}
+  - {name: o2, kind: heap, size: 0x20, fields: [{name: guid, offset: 0x10, kind: int, edges: none, min: 4, max: 4, default: 4}]}
+  - name: map
+    kind: global
+    address: 0x00DF9C90
+    size: 0x4C
+    fields:
+      - {name: bits, offset: 8, kind: int, edges: none, min: 8, max: 8, default: 8}
+      - {name: flag, offset: 0x34, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: slots, offset: 0x3C, kind: int, edges: none, min: 8, max: 8, default: 8}
+      - {name: mult, offset: 0x40, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: keys, offset: 0x44, kind: ptr, to: wkeys}
+      - {name: idx, offset: 0x48, kind: ptr, to: widx}
+  - name: g_b0
+    kind: global
+    address: 0x00DF9CB0
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, edges: none, min: 256, max: 256, default: 256}]
+  - name: g_b4
+    kind: global
+    address: 0x00DF9CB4
+    size: 4
+    fields: [{name: v, offset: 0, kind: int, edges: none, min: 524320, max: 524320, default: 524320}]
+  - name: g_d00
+    kind: global
+    address: 0x00DF9D00
+    size: 4
+    fields: [{name: v, offset: 0, kind: ptr, to: pages}]
+  - name: rows
+    kind: global
+    address: 0x017BC228
+    size: 0x3C
+    fields:
+      - {name: bits, offset: 8, kind: int, edges: none, min: 8, max: 8, default: 8}
+      - {name: slots, offset: 0x20, kind: int, edges: none, min: 8, max: 8, default: 8}
+      - {name: shape, offset: 0x24, kind: int, edges: none, min: 524320, max: 524320, default: 524320}
+      - {name: mask, offset: 0x28, kind: int, edges: none, min: 256, max: 256, default: 256}
+      - {name: mult, offset: 0x2C, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: keys, offset: 0x34, kind: ptr, to: rkeys}
+      - {name: pages, offset: 0x38, kind: ptr, to: rpages}
+  - name: wkeys
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: k1, offset: 4, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: k2, offset: 8, kind: int, edges: none, min: 2, max: 2, default: 2}
+      - {name: k3, offset: 12, kind: int, edges: none, min: 3, max: 3, default: 3}
+      - {name: k4, offset: 16, kind: int, edges: none, min: 4, max: 4, default: 4}
+  - name: widx
+    kind: heap
+    size: 0x20
+    fill: 0xFF
+    fields:
+      - {name: i1, offset: 4, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: i2, offset: 8, kind: int, edges: none, min: 2, max: 2, default: 2}
+      - {name: i3, offset: 12, kind: int, edges: none, min: 3, max: 3, default: 3}
+      - {name: i4, offset: 16, kind: int, edges: none, min: 4, max: 4, default: 4}
+  - name: pages
+    kind: heap
+    size: 8
+    fields: [{name: p0, offset: 0, kind: ptr, to: recs}]
+  - name: recs
+    kind: heap
+    size: 0xA0
+    fields:
+      - {name: g1x, offset: 0x20, kind: f32, min: -2, max: 4, edges: none, default: 2}
+      - {name: g1y, offset: 0x24, kind: f32, min: -1, max: 1, edges: none, default: 0}
+      - {name: g1z, offset: 0x28, kind: f32, min: -2, max: 2, edges: none, default: 0}
+      - {name: g1qx, offset: 0x30, kind: f32, min: -1, max: 1, edges: none, default: 0}
+      - {name: g1qy, offset: 0x34, kind: f32, min: -1, max: 1, edges: none, default: 0}
+      - {name: g1qz, offset: 0x38, kind: f32, min: -1, max: 1, edges: none, default: 0}
+      - {name: g1qw, offset: 0x3C, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: g2x, offset: 0x40, kind: f32, min: 0, max: 6, default: 20}
+      - {name: g2y, offset: 0x44, kind: f32, min: -0.5, max: 0.5, edges: none, default: 0}
+      - {name: g2z, offset: 0x48, kind: f32, min: -1, max: 1, default: 20}
+      - {name: g3x, offset: 0x60, kind: f32, min: 0, max: 6, edges: none, default: 30}
+      - {name: g3y, offset: 0x64, kind: f32, min: -0.5, max: 0.5, edges: none, default: 0}
+      - {name: g3z, offset: 0x68, kind: f32, min: -1, max: 1, edges: none, default: 30}
+      - {name: g4x, offset: 0x80, kind: f32, min: 0, max: 6, edges: none, default: 40}
+      - {name: g4y, offset: 0x84, kind: f32, min: -0.5, max: 0.5, edges: none, default: 0}
+      - {name: g4z, offset: 0x88, kind: f32, min: -1, max: 1, edges: none, default: 40}
+  - name: rkeys
+    kind: heap
+    size: 0x20
+    fill: 0xFF
+    fields:
+      - {name: k1, offset: 4, kind: int, edges: none, min: 1, max: 1, default: 1}
+      - {name: k2, offset: 8, kind: int, edges: none, min: 2, max: 2, default: 2}
+      - {name: k3, offset: 12, kind: int, edges: none, min: 3, max: 3, default: 3}
+  - name: rpages
+    kind: heap
+    size: 8
+    fields: [{name: p0, offset: 0, kind: ptr, to: rrecs}]
+  - name: rrecs
+    kind: heap
+    size: 0xA0
+    fields:
+      - {name: v1, offset: 0x24, kind: f32, min: 0, max: 1, edges: none, default: 0.5}
+      - {name: v2, offset: 0x44, kind: f32, min: 0, max: 1, edges: none, default: 0.6}
+      - {name: v3, offset: 0x64, kind: f32, min: 0, max: 1, edges: none, default: 0.7}
+capture: ["out:self", "out:head", calls, "mem:0x00DFCBAC:4"]
+cases:
+  - {}
+  - {self: {near: 1}, recs: {g2x: 3.0, g2z: 0.1}}
+  - {self: {near: 1}, recs: {g2x: 4.2, g2z: 0.3}}
+  - {self: {near: 1}, recs: {g2x: 3.0, g2z: 0.1}, velocity: {x2: 2.0}}
+  - {self: {near: 1}, recs: {g2x: 5.0, g2z: 0.2}, velocity: {x2: -1.0}}
+  - {self: {near: 1, f1: 1}, recs: {g2x: 2.3, g2z: 0.1}, velocity: {x2: -1.0}}
+  - {self: {near: 1}, recs: {g2x: 2.3, g2z: 0.1}, velocity: {x2: -1.0}}
+  - {self: {near: 1, radius: 0.0}, recs: {g2x: 2.3, g2z: 0.1}, velocity: {x2: -1.0}}
+  - {self: {near: 1}, recs: {g2x: 3.0, g2z: 0.3}, velocity: {x2: 1.0, z2: 0.0}}
+  - {self: {near: 1}, recs: {g2x: 1.0, g2z: 0.0}}
+  - {recs: {g1x: 9.5}}
+  - {self: {count: 2}, recs: {g1x: 9.9}}
+  - {recs: {g1x: 11.5}}
+  - {recs: {g1x: 8.5}}
+  - {actor: {lod: 2}, self: {near: 1}, recs: {g2x: 3.0, g2z: 0.1}}
+  - {actor: {lod: 1}, self: {near: 1, px: 0.5}, recs: {g2x: 3.0, g2z: 0.1}}
+  - {actor: {view: 0}, self: {near: 1}, recs: {g2x: 3.0, g2z: 0.1}}
+  - {self: {next_look: 0.0}, recs: {g2x: 4.0, g2z: 0.2, g3x: 5.0, g3z: -0.2}}
+  - {hkeys: {k: 1}}
+  - {actor: {lod: 0}, self: {bx: 2.0}}
+  - {self: {bx: 2.0, by: 5.0}, recs: {g1x: 2.0}}
+  - {self: {ax: 0.0, bx: 2.5, cx: -12.0, cz: 0.5}, recs: {g1x: 2.0}}
+  - {self: {near: 2, n1: 3}, recs: {g2x: 4.5, g2z: 0.5, g3x: 4.5, g3z: -0.3}, velocity: {x2: -1.0, x3: -0.5}}
+  - {self: {near: 1}, recs: {g2x: 12.0, g2z: 0.2}, velocity: {x2: -0.5}}
+  - {self: {px: 0.5, py: 0.25, pz: -0.5}}
+  - {dt: "nan"}
+  - {self: {ax: -5.0, bx: 1.0, cx: -9.0, cz: 3.0}, recs: {g1x: 0.0}}
+  - {dt: "inf", self: {near: 1}, recs: {g2x: 5.0}, velocity: {x2: -1.0}}
+  - {self: {near: 1}, recs: {g2x: "nan"}}
+  - {self: {near: 1}, recs: {g2x: 3.0, g2z: 0.1}, velocity: {x2: "nan"}}
+  - {self: {near: 1, radius: "nan"}, recs: {g2x: 2.3, g2z: 0.1}, velocity: {x2: -1.0}}
+  - {self: {near: 1, r0: "nan"}, recs: {g2x: 2.3, g2z: 0.1}, velocity: {x2: -1.0}}
+  - {self: {px: "nan"}}
+  - {self: {stick: "nan"}}
+  - {recs: {g1x: "nan"}}
+  - {self: {near: 1}, recs: {g2x: 3.0, g2z: 0.1}, velocity: {x1: "inf"}}
+generate: {seed: 91, count: 85, edges: false}
