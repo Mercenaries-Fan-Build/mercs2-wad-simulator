@@ -1,0 +1,105 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006d3800
+# name: 0x6D3800 packs a value's place in a range into one byte
+# spec_sha256: eda1821740601e64c5c8e2e264bf5bcc40cc21fedbf98b33f8523eb16abeadd0
+# convention: stdcall
+# pops: 4
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: value:f32,lo:f32,hi:f32,dest:out4
+# captures: out:dest
+# cases: 76
+# imports: FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetModuleHandleA=model GetProcAddress=model GetTickCount=model InitializeCriticalSectionAndSpinCount=model InterlockedCompareExchange=model InterlockedDecrement=model InterlockedExchange=model InterlockedExchangeAdd=model InterlockedIncrement=model QueryPerformanceCounter=model QueryPerformanceFrequency=model SetLastError=model TlsGetValue=model TlsSetValue=model msvcr80.dll=library ntdll.dll=library
+# library: msvcr80.dll base=0x6cd00000 size=0x9b000 sha256=3bd97d4115f1c22567d0fe5990d4fc64179c588c1e946ce8a65247cd109e1bb1 pages_not_captured=0 source=dump:chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# library: ntdll.dll base=0x77c00000 size=0x1b2000 sha256=8d15b33843aae5e560f769f7c10a181da63471f2a3baf1ee744ad0ebad622929 pages_not_captured=0 source=dump:chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# via: 5,13 | FlsGetValue(6)
+# via: 5,13 | FlsGetValuex1
+# via: 5,13 | GetLastError
+# via: 5,13 | GetLastErrorx1
+# via: 5,13 | SetLastError(0x0)
+# via: 5,13 | SetLastErrorx1
+# via: 5,13 | TlsGetValue(15)
+# via: 5,13 | TlsGetValuex1
+# via: 5,13 | msvcr80.dll!__set_flsgetvaluex1
+# via: 5,13 | msvcr80.dll!_errnox1
+# via: 0-75 | msvcr80.dll!floorx1
+0	returned	-	00000000,db0f49c0,db0f4940,	7fcdcdcd
+1	returned	-	db0f49c0,db0f49c0,db0f4940,	00cdcdcd
+2	returned	-	db0f4940,db0f49c0,db0f4940,	ffcdcdcd
+3	returned	-	000080c0,db0f49c0,db0f4940,	00cdcdcd
+4	returned	-	00008040,db0f49c0,db0f4940,	ffcdcdcd
+5	returned	-	0000c07f,db0f49c0,db0f4940,	00cdcdcd
+6	returned	-	0000807f,db0f49c0,db0f4940,	ffcdcdcd
+7	returned	-	000080ff,db0f49c0,db0f4940,	00cdcdcd
+8	returned	-	0000003f,00000000,0000803f,	7fcdcdcd
+9	returned	-	0000803f,00000000,0000803f,	ffcdcdcd
+10	returned	-	6f12833a,00000000,0000803f,	00cdcdcd
+11	returned	-	db0f493f,db0f49bf,db0f493f,	ffcdcdcd
+12	returned	-	cdcccc3d,db0f49bf,db0f493f,	8fcdcdcd
+13	returned	-	0000803f,0000803f,0000803f,	00cdcdcd
+14	returned	-	00000040,0000803f,0000803f,	ffcdcdcd
+15	returned	-	00000000,0000803f,0000803f,	00cdcdcd
+16	returned	-	f8c78740,bec90bc0,7c1d4a40,	ffcdcdcd
+17	returned	-	8b83c8bf,a3956fbf,0b697f3f,	00cdcdcd
+18	returned	-	f9443bc0,b5df43c0,70c72c3f,	09cdcdcd
+19	returned	-	149a2d40,0f7632c0,39307640,	d3cdcdcd
+20	returned	-	29457fbf,6f5ec6be,bade8e3f,	00cdcdcd
+21	returned	-	68f83940,580c6cc0,75b9af3f,	ffcdcdcd
+22	returned	-	c7318c40,756013c0,70f5f53f,	ffcdcdcd
+23	returned	-	be5fd73f,1a8cc0bf,1cffa13f,	ffcdcdcd
+24	returned	-	8ca50a3f,10a97ac0,9ce5013f,	ffcdcdcd
+25	returned	-	99ba4940,06b13fc0,11b1ac3f,	ffcdcdcd
+26	returned	-	6b1250c0,a320f8bf,19f05c40,	00cdcdcd
+27	returned	-	07089b3f,c4bf0bc0,678dc03f,	eacdcdcd
+28	returned	-	72626a3f,aff6c2bf,07a7663f,	ffcdcdcd
+29	returned	-	99b5cd3f,2d6c1cc0,05c74840,	b9cdcdcd
+30	returned	-	5622713f,9cac11c0,a525e53f,	c9cdcdcd
+31	returned	-	4ada26c0,434a1fbf,3b03d53f,	00cdcdcd
+32	returned	-	86260640,cccb06c0,b72bff3f,	ffcdcdcd
+33	returned	-	171a433f,8401a9bf,a7775c40,	6fcdcdcd
+34	returned	-	0dc1e93f,519346c0,3cef3e3f,	ffcdcdcd
+35	returned	-	ba539f3f,9b4c56c0,53916640,	a8cdcdcd
+36	returned	-	55d19040,d948cabf,b6accc3f,	ffcdcdcd
+37	returned	-	7ae5acbe,c61d04c0,18b4cc3f,	78cdcdcd
+38	returned	-	44bd863f,4e528ebf,c0b1c03f,	d2cdcdcd
+39	returned	-	793f86bf,94599abf,8eb9263f,	15cdcdcd
+40	returned	-	c9e186c0,ba1662c0,5b7dd93f,	00cdcdcd
+41	returned	-	f6a092c0,39ddcebf,4ab1703f,	00cdcdcd
+42	returned	-	f230393d,87e59dbf,13622c40,	53cdcdcd
+43	returned	-	ed763d40,b7bc4dbc,963f2b40,	ffcdcdcd
+44	returned	-	b1d23d3f,015ad3be,1284f43f,	7ecdcdcd
+45	returned	-	946f8340,767a17c0,ea34c63f,	ffcdcdcd
+46	returned	-	c4bb5e3f,89332ec0,441cc93f,	d5cdcdcd
+47	returned	-	5b497fc0,62e483bf,deb57c40,	00cdcdcd
+48	returned	-	09349840,5a69bcbf,f81e1740,	ffcdcdcd
+49	returned	-	38254840,17b82fc0,bed31440,	ffcdcdcd
+50	returned	-	7ac197c0,2952c3bf,4a0b7540,	00cdcdcd
+51	returned	-	c03d36c0,c03d5bc0,eec82a40,	18cdcdcd
+52	returned	-	093b7540,589f5dbf,d0773040,	ffcdcdcd
+53	returned	-	8e6316c0,234e5dc0,9f297940,	26cdcdcd
+54	returned	-	3afba8bf,f79361c0,568c1040,	61cdcdcd
+55	returned	-	8e869440,acd2bdbf,601f2340,	ffcdcdcd
+56	returned	-	813f8cc0,9a9879c0,9e6bc13f,	00cdcdcd
+57	returned	-	0469e23e,7fc40fbe,c1514640,	2dcdcdcd
+58	returned	-	49a346c0,7cb9d9bf,1e78fa3f,	00cdcdcd
+59	returned	-	157299c0,827b0dc0,21e04c40,	00cdcdcd
+60	returned	-	51b9a43f,2ae577c0,f09f883f,	ffcdcdcd
+61	returned	-	1b5fde3f,9df21ac0,27311340,	e0cdcdcd
+62	returned	-	f03336c0,4d4be1be,047e3b40,	00cdcdcd
+63	returned	-	b54eca3f,bc7e18c0,eec86e3f,	ffcdcdcd
+64	returned	-	548285c0,e60a72c0,6a0b7d40,	00cdcdcd
+65	returned	-	8c0f7bc0,23be0ec0,4dd42540,	00cdcdcd
+66	returned	-	68e542c0,18bc3ac0,1e790840,	00cdcdcd
+67	returned	-	0a6d1f3f,5dc74ec0,da6f0840,	b7cdcdcd
+68	returned	-	26525d40,caea42c0,6c744740,	ffcdcdcd
+69	returned	-	d76a44c0,b51decbf,aa726840,	00cdcdcd
+70	returned	-	f3e77440,32c75dc0,1fd7133f,	ffcdcdcd
+71	returned	-	f0e84c40,ff6adebe,91035940,	f2cdcdcd
+72	returned	-	b13d3fc0,249404bf,3660563f,	00cdcdcd
+73	returned	-	68d8bfbf,9d5dc5be,ee50ea3f,	00cdcdcd
+74	returned	-	2f6f66c0,a0fb9bbf,8d4c3540,	00cdcdcd
+75	returned	-	5fc08ebf,17ac45c0,809d0340,	61cdcdcd
