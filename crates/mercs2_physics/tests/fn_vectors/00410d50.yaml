@@ -1,0 +1,22 @@
+name: "0x410D50: which position reader a row's kind calls"
+# EAX = the row. The entity's physics owner (0x432740), body B's link in it (0x433690, id +0x10) and the joint's
+# record on that link (0x41E9C0, the instance +4) are stubbed to answer non-null; kind 4 then calls 0x401200, kind 7
+# 0x401080 (both stubbed), any other kind neither.
+function: 0x00410D50
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: owner, at: 0x00432740, convention: cdecl, args: [], returns: 1}
+  - {name: link, at: 0x00433690, convention: stdcall, args: [{name: id}], returns: 1}
+  - {name: joint, at: 0x0041E9C0, convention: cdecl, args: [], returns: 1}
+  - {name: r00401200, at: 0x00401200, convention: cdecl, args: [], returns: 0}
+  - {name: r00401080, at: 0x00401080, convention: cdecl, args: [], returns: 0}
+args:
+  - {name: row, kind: this, size: 0x30, fill: 0, reg: eax, fields: [{name: entity, offset: 0, kind: int, min: 1, max: 1, edges: none, default: 1}, {name: kind, offset: 0x18, kind: int, min: 3, max: 8, edges: bounded}]}
+capture: [calls]
+cases:
+  - {row: {kind: 3}}
+  - {row: {kind: 4}}
+  - {row: {kind: 5}}
+  - {row: {kind: 7}}
+  - {row: {kind: 8}}
