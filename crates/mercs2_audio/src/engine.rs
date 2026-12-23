@@ -3591,8 +3591,10 @@ mod playback_tests {
         let (mut eng, cues) = music_cue_engine();
         for cue in cues {
             let h = eng.cue_sound(cue, None).unwrap();
-            run(&mut eng, 1, 0.05);
+            // Three frames: the voice is past its start states, so the pause takes it.
+            run(&mut eng, 3, 0.05);
             MusicCues::set_paused(&mut eng, h, true);
+            assert_eq!(voice_states(&eng, h), [crate::voice::InstanceState::Paused], "cue 0x{cue:08X}");
             MusicCues::stop(&mut eng, h);
             run(&mut eng, 30, 0.05);
             assert!(eng.cue_is_playing(h), "cue 0x{cue:08X} advanced while paused");
