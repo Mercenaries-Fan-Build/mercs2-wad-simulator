@@ -1,0 +1,31 @@
+name: "0x407D60, every spoke strikes and the centre does not: failed, and no spoke is dropped"
+function: 0x00407d60
+convention: stdcall
+pops: 20
+fpu_cw: 0x027F
+# As 00407d60.yaml. The ninth cast answers 0 (0x408098), so the plane test does not run: the preloaded far points keep
+# their words.
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+stubs:
+  - name: cast
+    at: 0x00432c70
+    convention: stdcall
+    args: [{name: object, reg: edi}, {name: from, bytes: 12}, {name: to, bytes: 12}, {name: record}, {name: flag}]
+    returns: [1, 1, 1, 1, 1, 1, 1, 1, 0]
+args:
+  - {name: object, kind: int, reg: eax, default: 0x1234}
+  - {name: probe, kind: inout, size: 0x194, fill: 0xCD, reg: esi, fields: [
+      {name: s0_py, offset: 0x10, kind: f32, min: -10, max: 10, default: 5.0},
+      {name: s0_w, offset: 0x20, kind: int, min: 0, max: 2, edges: bounded, default: 1},
+      {name: s7_py, offset: 0x144, kind: f32, min: -10, max: 10, default: -5.0}]}
+  - {name: point, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -100, max: 100, default: 1.0}]}
+  - {name: spoke, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -1, max: 1, default: 1.0}]}
+  - {name: radius, kind: f32, min: 0, max: 2, default: 0.3}
+  - {name: axis, kind: in, size: 12, fields: [{name: y, offset: 4, kind: f32, min: -1, max: 1, default: 1.0}]}
+  - {name: depth, kind: f32, min: 0, max: 2, default: 0.5}
+capture: ["out:probe", calls]
+cases:
+  - {}
+generate: {seed: 410, count: 10, edges: false}
