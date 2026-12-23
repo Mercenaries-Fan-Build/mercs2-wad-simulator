@@ -173,6 +173,11 @@ struct Level {
 pub struct Movie {
     pub def: Rc<MovieDef>,
     clips: Vec<Option<Clip>>,
+    /// The path each destroyed clip and text field had: what a value that still refers to it holds, as the exe's
+    /// character handle keeps its `NamePath` (`+0xC`) after the character's destructor `0x77D520` clears its pointer
+    /// (`0x77D540`).
+    gone_clips: HashMap<ClipId, String>,
+    gone_fields: HashMap<(ClipId, i32), String>,
     pub root: ClipId,
     pub actions: VecDeque<Action>,
     levels: BTreeMap<u16, Level>,
@@ -193,6 +198,8 @@ impl Movie {
         let mut movie = Movie {
             def: def.clone(),
             clips: Vec::new(),
+            gone_clips: HashMap::new(),
+            gone_fields: HashMap::new(),
             root: 0,
             actions: VecDeque::new(),
             levels: BTreeMap::new(),
@@ -220,7 +227,7 @@ impl Movie {
     /// Take the movie in `level` away with everything it placed.
     pub fn unload(&mut self, level: u16) -> Result<(), String> {
         if let Some(old) = self.levels.remove(&level) {
-            self.destroy(old.root)?;
+            self.destroy(old.root, format!("_level{level}"))?;
         }
         Ok(())
     }
@@ -414,23 +421,60 @@ impl Movie {
         Ok(found)
     }
 
+    /// The path of a clip on stage: `_level<N>` for a root, else its parent's path, a dot and its instance name.
+    pub fn path_of(&self, clip: ClipId) -> Result<String, String> {
+        match self.child_of(clip)? {
+            None => Ok(format!("_level{}", self.level_of(clip)?)),
+            Some((parent, depth)) => {
+                let name = self.clip(parent)?.children[&depth].name.clone().unwrap_or_default();
+                Ok(format!("{}.{name}", self.path_of(parent)?))
+            }
+        }
+    }
+
+    /// The path a destroyed clip had when it went.
+    pub fn gone_clip_path(&self, clip: ClipId) -> Option<&str> {
+        self.gone_clips.get(&clip).map(String::as_str)
+    }
+
+    /// The path the text field last removed from `depth` of `parent` had when it went.
+    pub fn gone_field_path(&self, parent: ClipId, depth: i32) -> Option<&str> {
+        self.gone_fields.get(&(parent, depth)).map(String::as_str)
+    }
+
     /// Take the object at `depth` off a display list, with everything under it.
     pub fn remove(&mut self, parent: ClipId, depth: i32) -> Result<(), String> {
+        if !self.clip(parent)?.children.contains_key(&depth) {
+            return Ok(());
+        }
+        let parent_path = self.path_of(parent)?;
         if let Some(child) = self.clip_mut(parent)?.children.remove(&depth) {
-            if let Node::Clip(id) = child.node {
-                self.destroy(id)?;
+            let path = format!("{parent_path}.{}", child.name.unwrap_or_default());
+            match child.node {
+                Node::Clip(id) => self.destroy(id, path)?,
+                Node::Text(_) => {
+                    self.gone_fields.insert((parent, depth), path);
+                }
+                Node::Shape | Node::Morph => {}
             }
         }
         Ok(())
     }
 
-    fn destroy(&mut self, id: ClipId) -> Result<(), String> {
+    /// Destroy the clip whose path was `path`, with everything under it.
+    fn destroy(&mut self, id: ClipId, path: String) -> Result<(), String> {
         let clip = self.clips.get_mut(id).and_then(Option::take).ok_or_else(|| format!("clip {id} is gone"))?;
-        for child in clip.children.values() {
-            if let Node::Clip(inner) = child.node {
-                self.destroy(inner)?;
+        for (depth, child) in clip.children {
+            let inner = format!("{path}.{}", child.name.unwrap_or_default());
+            match child.node {
+                Node::Clip(clip) => self.destroy(clip, inner)?,
+                Node::Text(_) => {
+                    self.gone_fields.insert((id, depth), inner);
+                }
+                Node::Shape | Node::Morph => {}
             }
         }
+        self.gone_clips.insert(id, path);
         Ok(())
     }
 
