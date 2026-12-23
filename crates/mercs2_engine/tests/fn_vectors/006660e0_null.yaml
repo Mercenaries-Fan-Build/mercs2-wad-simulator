@@ -1,0 +1,55 @@
+# 0x006660E0 with no ModelName row (the default record) and no asset record (see 006660e0.yaml).
+function: 0x006660e0
+name: fn_006660e0_null
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: req, convention: stdcall, at: 0x00873F20, args: [{name: mgr, reg: eax}, {name: req, bytes: 8}, {name: priority}], returns: 0}
+  - {name: find, convention: stdcall, at: 0x006496B0, args: [{name: cont, reg: ecx}, {name: key}], returns: -1}
+  - {name: root, convention: cdecl, at: 0x00516390, args: [{name: key, reg: ecx}], returns: 0x00001234}
+args:
+  - {name: key, kind: int, min: 1, max: 3, edges: bounded}
+  - {name: latch, kind: global, address: 0x00ED3B18, size: 4, fields: [{name: v, offset: 0, kind: int, default: -1, edges: none}]}
+  - {name: rec, kind: global, address: 0x01170000, size: 0x20}
+  - {name: names, kind: global, address: 0x00DF6C08, size: 0x80, fields: [{name: default, offset: 0x7C, kind: int, default: 0x44440000}]}
+  - name: cont
+    kind: global
+    address: 0x017BC778
+    size: 0x40
+    fields:
+      - {name: flags, offset: 0x08, kind: int, default: 8, min: 8, max: 8, edges: none}
+      - {name: size, offset: 0x20, kind: int, default: 8, min: 8, max: 8, edges: none}
+      - {name: stride, offset: 0x24, kind: u16, default: 0x20, min: 0x20, max: 0x20, edges: none}
+      - {name: shift, offset: 0x26, kind: u8, default: 2, min: 2, max: 2, edges: none}
+      - {name: block, offset: 0x28, kind: int, default: 4, min: 4, max: 4, edges: none}
+      - {name: mult, offset: 0x2C, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: keyarr, offset: 0x34, kind: ptr, to: keys}
+      - {name: blocks, offset: 0x38, kind: ptr, to: blockptrs}
+  - name: keys
+    kind: heap
+    size: 0x20
+    fill: 0xFF
+    fields:
+      - {name: k1, offset: 4, kind: int, default: 1, min: 1, max: 1, edges: none}
+      - {name: k2, offset: 8, kind: int, default: 2, min: 2, max: 2, edges: none}
+      - {name: k3, offset: 12, kind: int, default: 3, min: 3, max: 3, edges: none}
+  - {name: blockptrs, kind: heap, size: 8, fields: [{name: p0, offset: 0, kind: ptr, to: rows}]}
+  - name: rows
+    kind: heap
+    size: 0x80
+    fill: 0xA5
+    fields:
+      - {name: k1, offset: 0x24, kind: int, default: 3, min: 0, max: 5, edges: bounded}
+      - {name: w1, offset: 0x28, kind: int, default: 0x33330001}
+      - {name: k2, offset: 0x44, kind: int, default: 2, min: 0, max: 5, edges: bounded}
+      - {name: w2, offset: 0x48, kind: int, default: 0x33330002}
+      - {name: k3, offset: 0x64, kind: int, default: 3, min: 0, max: 5, edges: bounded}
+      - {name: w3, offset: 0x68, kind: int, default: 0x33330003}
+capture: [calls, "mem:0x00ED3B18:4"]
+cases:
+  - {key: 1}
+  - {key: 2}
+  - {key: 3, names: {default: 0}}
+generate: {seed: 56, count: 20, edges: false}
