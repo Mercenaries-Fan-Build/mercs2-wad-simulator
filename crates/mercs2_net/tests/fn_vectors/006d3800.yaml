@@ -1,0 +1,33 @@
+name: "0x6D3800 packs a value's place in a range into one byte"
+function: 0x006d3800
+convention: stdcall
+fpu_cw: 0x027F
+# xmm0 = value, xmm1 = lo, xmm2 = hi; one stacked destination byte; ret 4. floor is msvcr80's (needs --dump). Branches: below 0,
+# above 1, inside, NaN (passes both tests; fistp stores 0x80000000, low byte 0).
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+thread: {tls_slots: {15: fls_get_value}, fls: {6: block}}
+args:
+  - {name: value, kind: f32, reg: xmm0, min: -5, max: 5}
+  - {name: lo, kind: f32, reg: xmm1, default: -3.1415927, min: -4, max: 0}
+  - {name: hi, kind: f32, reg: xmm2, default: 3.1415927, min: 0.5, max: 4}
+  - {name: dest, kind: out, size: 4, fill: 0xCD}
+capture: ["out:dest"]
+cases:
+  - {value: 0}
+  - {value: -3.1415927}
+  - {value: 3.1415927}
+  - {value: -4}
+  - {value: 4}
+  - {value: "nan"}
+  - {value: "inf"}
+  - {value: "-inf"}
+  - {value: 0.5, lo: 0, hi: 1}
+  - {value: 1, lo: 0, hi: 1}
+  - {value: 0.001, lo: 0, hi: 1}
+  - {value: 0.7853982, lo: -0.7853982, hi: 0.7853982}
+  - {value: 0.1, lo: -0.7853982, hi: 0.7853982}
+  - {value: 1, lo: 1, hi: 1}
+  - {value: 2, lo: 1, hi: 1}
+  - {value: 0, lo: 1, hi: 1}
+generate: {seed: 0x6D3800, count: 60, edges: false}
