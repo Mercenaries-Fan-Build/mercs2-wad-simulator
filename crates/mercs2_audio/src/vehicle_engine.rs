@@ -1,11 +1,12 @@
 //! What an engine does between its start and its stop: rpm, gear and load from the vehicle's speed and throttle, as the
 //! parameters its cues' curves read.
 //!
-//! The exe has a model per actor class (`FUN_006044F0`). Ported: the boat's (class 10, vtable `0xBBB93C`) and the car's
-//! (class 2, vtable `0xBBB954`), over the gear and rpm step they share (`FUN_00604F40`). The gates
-//! `the_gear_step_is_the_exes` and `the_car_is_the_exes` hold the step and the car against the executable's own bytes. The
-//! tank's (class 3) and the helicopter's (4) are not ported.
+//! The exe has a model per actor class (`FUN_006044F0`): the car's (class 2, vtable `0xBBB954`), the tank's (3, vtable
+//! `0xBBB984`), the helicopter's (4, vtable `0xBBB96C`) and the boat's (10, vtable `0xBBB93C`). The car, the tank and the
+//! boat share the gear and rpm step (`FUN_00604F40`), the car and the tank the step of the wheels' springs
+//! (`FUN_00605840`); the helicopter has neither.
 
+use mercs2_core::math::libm_sse2_asin;
 use mercs2_core::random::Lcg;
 use mercs2_formats::vehicle_engines::EngineRecord;
 
@@ -53,7 +54,8 @@ pub enum EngineSound {
 /// How the vehicle moves, as one step reads it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Going {
-    /// The speeds along and across it, without a sign.
+    /// The speeds along and across it: the car's and the boat's without a sign; the tank gives its share of its top
+    /// speed, with its sign, and nothing across.
     pub forward: f32,
     pub side: f32,
     pub throttle: f32,
@@ -281,11 +283,52 @@ pub struct CarMotion {
     pub wheels: usize,
 }
 
+/// What a tank's model reads from its physics actor (class 3, vtable `0xBA9F68`) and that actor's action (the object at
+/// `+0x140`; with none, every word of it reads as 0).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TankMotion {
+    /// The action's `+0x28` (forward is negative), `+0x2C` and `+0x364` (the speed over the top speed).
+    pub throttle: f32,
+    pub turn: f32,
+    pub speed_ratio: f32,
+    /// Slot `+0x34`: the body's speed along its forward.
+    pub forward: f32,
+    /// Slot `+0x50`: link 0's body's `+0x1B0`, three words (its linear velocity, by that offset: inferred).
+    pub velocity: [f32; 3],
+    /// Slot `+0x70`: the material under it, 0 for none. The tank's class answers 0 in retail.
+    pub surface: u32,
+    /// The share of link 0 that is under water (`+0x50`).
+    pub submerged: f32,
+    /// The action's six probes (`+0x30`, 0x80 bytes apart): each one's first word, its hit fraction.
+    pub probes: [f32; WHEELS],
+}
+
+/// What a helicopter's model reads from its physics actor (class 4, vtable `0xBA9720`) and that actor's action (the
+/// object at `+0x140`, the helicopter's actor `0xBA9858`; with none, every word of it reads as 0).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HeliMotion {
+    /// Slot `+0x64`: the action's `+0x3C`, the rotor's speed.
+    pub rotor: f32,
+    /// Slot `+0x34`: the body's speed along its forward.
+    pub forward: f32,
+    /// The rotation `[x, y, z, w]` of its transform (`FUN_00665AF0`), `None` when that answers no.
+    pub rotation: Option<[f32; 4]>,
+    /// The action's `+0x38` (the climb input as it follows), `+0x70` (the speed the parameter is a share of) and
+    /// `+0x44` (0 off, 1 flying, 2 destroyed, 3 in water).
+    pub climb: f32,
+    pub top_speed: f32,
+    pub state: u32,
+    /// The share of link 0 that is under water (`+0x50`).
+    pub submerged: f32,
+}
+
 /// The vehicle as its actor's class has it (slot `+0xE0`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Motion {
     Boat(BoatMotion),
     Car(CarMotion),
+    Tank(TankMotion),
+    Heli(HeliMotion),
 }
 
 /// What one update of the model reads.
@@ -304,13 +347,18 @@ pub struct Reading {
 pub enum EngineModel {
     Boat(BoatEngine),
     Car(CarEngine),
+    Tank(TankEngine),
+    Heli(HeliEngine),
 }
 
 impl EngineModel {
+    /// `FUN_006044F0`, after it has read the actor's class.
     pub fn new(motion: &Motion) -> EngineModel {
         match motion {
             Motion::Boat(_) => EngineModel::Boat(BoatEngine::default()),
             Motion::Car(_) => EngineModel::Car(CarEngine::default()),
+            Motion::Tank(_) => EngineModel::Tank(TankEngine::default()),
+            Motion::Heli(_) => EngineModel::Heli(HeliEngine::default()),
         }
     }
 
@@ -319,6 +367,8 @@ impl EngineModel {
         match self {
             EngineModel::Boat(m) => m.update(record, dt, reading, rng, sounds),
             EngineModel::Car(m) => m.update(record, dt, reading, rng, sounds),
+            EngineModel::Tank(m) => m.update(record, dt, reading, rng, sounds),
+            EngineModel::Heli(m) => m.update(reading, sounds),
         }
     }
 
@@ -327,6 +377,8 @@ impl EngineModel {
         match self {
             EngineModel::Boat(m) => m.may_stop(),
             EngineModel::Car(m) => m.may_stop(),
+            EngineModel::Tank(m) => m.may_stop(),
+            EngineModel::Heli(m) => m.may_stop(),
         }
     }
 
@@ -335,13 +387,15 @@ impl EngineModel {
         match self {
             EngineModel::Boat(_) => false,
             EngineModel::Car(m) => m.stalled(),
+            EngineModel::Tank(m) => m.stalled(),
+            EngineModel::Heli(m) => m.stalled(),
         }
     }
 
-    /// Slot `+0x10`: what else stops with the engine. The boat has nothing (`0x9AB820`).
+    /// Slot `+0x10`: what else stops with the engine. The boat, the tank and the helicopter have nothing (`0x9AB820`).
     pub fn stopped(&self) -> &'static [EngineSound] {
         match self {
-            EngineModel::Boat(_) => &[],
+            EngineModel::Boat(_) | EngineModel::Tank(_) | EngineModel::Heli(_) => &[],
             EngineModel::Car(_) => &CAR_STOPPED,
         }
     }
@@ -351,6 +405,8 @@ impl EngineModel {
         match self {
             EngineModel::Boat(m) => m.params().to_vec(),
             EngineModel::Car(m) => m.params().to_vec(),
+            EngineModel::Tank(m) => m.params().to_vec(),
+            EngineModel::Heli(m) => m.params().to_vec(),
         }
     }
 }
@@ -468,12 +524,7 @@ impl CarEngine {
         self.braking = brake;
         self.side_speed = across / record.top_speed();
         self.surface = surface_level(car.surface);
-        let last = std::mem::replace(&mut self.submerged, car.submerged);
-        if car.submerged > 0.0 && last == 0.0 {
-            sounds.push(EngineSound::StartWith { action: ACTION_IN_WATER, key: NO_PARAM, param: PARAM_SUBMERGED, value: car.submerged });
-        } else if car.submerged == 0.0 && last > 0.0 {
-            sounds.push(EngineSound::Stop(ACTION_IN_WATER));
-        }
+        enter_water(&mut self.submerged, car.submerged, sounds);
         self.springs(record, dt, &car, sounds);
         if !reading.occupied {
             return;
@@ -488,35 +539,15 @@ impl CarEngine {
         self.gear = self.gears.gear as f32 / record.gears.len() as f32;
     }
 
-    /// `FUN_006056F0` and `FUN_00605840`: the springs, and the car off the ground. Only the last wheel decides whether it is:
-    /// each overwrites the one before (`0x6058B5`).
+    /// `FUN_006056F0` (each wheel's spring as a share), then [`land`].
     fn springs(&mut self, record: &EngineRecord, dt: f32, car: &CarMotion, sounds: &mut Vec<EngineSound>) {
-        let (mut lowest, mut off) = (1.0f32, false);
-        for (i, &(extension, cast)) in car.springs.iter().enumerate().take(car.wheels) {
-            let spring = (within(cast * extension / cast, SPRING_LOW, 1.0) + SPRING_SHIFT) * SPRING_SCALE;
-            let last = std::mem::replace(&mut self.springs[i], spring);
-            let change = spring - last;
-            let before = std::mem::replace(&mut self.changes[i], change);
-            // It goes up again: how far down it was.
-            if 0.0 > before && change > 0.0 && (last <= lowest || last.is_nan()) {
-                lowest = last;
-            }
-            off = spring > OFF_GROUND;
+        let mut shares = [0.0; WHEELS];
+        let wheels = car.wheels.min(WHEELS);
+        for (share, &(extension, cast)) in shares.iter_mut().zip(&car.springs).take(wheels) {
+            *share = (within(cast * extension / cast, SPRING_LOW, 1.0) + SPRING_SHIFT) * SPRING_SCALE;
         }
-        if record.min_compress > lowest {
-            sounds.push(EngineSound::StartWith { action: ACTION_COMPRESSED, key: 0, param: PARAM_COMPRESSION, value: lowest });
-        }
-        let last = self.airborne;
-        let to = if off { 1.0 } else { 0.0 };
-        if to > last {
-            self.airborne += dt * TWO;
-        } else if last > to {
-            self.airborne -= dt * TWO;
-        }
-        self.airborne = within(self.airborne, 0.0, 1.0);
-        if last == 1.0 && 1.0 > self.airborne {
-            sounds.push(EngineSound::Start(ACTION_LANDED));
-        }
+        let state = SpringState { springs: &mut self.springs, changes: &mut self.changes, airborne: &mut self.airborne };
+        land(state, &shares[..wheels], record.min_compress, dt, sounds);
     }
 
     /// `FUN_00603F80`: the throttle open at under 2 m/s.
@@ -573,6 +604,268 @@ impl CarEngine {
             (PARAM_AIRBORNE, self.airborne),
             (PARAM_SPIN, self.spin),
         ]
+    }
+}
+
+/// The car's and the tank's: the water coming over link 0 and going, told once each way.
+fn enter_water(submerged: &mut f32, now: f32, sounds: &mut Vec<EngineSound>) {
+    let last = std::mem::replace(submerged, now);
+    if now > 0.0 && last == 0.0 {
+        sounds.push(EngineSound::StartWith { action: ACTION_IN_WATER, key: NO_PARAM, param: PARAM_SUBMERGED, value: now });
+    } else if now == 0.0 && last > 0.0 {
+        sounds.push(EngineSound::Stop(ACTION_IN_WATER));
+    }
+}
+
+/// The part of a car's or a tank's model that [`land`] moves.
+pub struct SpringState<'a> {
+    pub springs: &'a mut [f32; WHEELS],
+    pub changes: &'a mut [f32; WHEELS],
+    pub airborne: &'a mut f32,
+}
+
+/// `FUN_00605840`: the wheels' new shares (at most [`WHEELS`]), and the vehicle off the ground. A wheel going up again
+/// after going down is heard when it was under `min_compress`. Only the last wheel decides whether the vehicle is off:
+/// each overwrites the one before (`0x6058B5`).
+pub fn land(state: SpringState<'_>, shares: &[f32], min_compress: f32, dt: f32, sounds: &mut Vec<EngineSound>) {
+    let (mut lowest, mut off) = (1.0f32, false);
+    for (i, &spring) in shares.iter().enumerate().take(WHEELS) {
+        let last = std::mem::replace(&mut state.springs[i], spring);
+        let change = spring - last;
+        let before = std::mem::replace(&mut state.changes[i], change);
+        // It goes up again: how far down it was. `0x6058A4`: taken unless `last` is above `lowest`.
+        if 0.0 > before && change > 0.0 && !matches!(last.partial_cmp(&lowest), Some(std::cmp::Ordering::Greater)) {
+            lowest = last;
+        }
+        off = spring > OFF_GROUND;
+    }
+    if min_compress > lowest {
+        sounds.push(EngineSound::StartWith { action: ACTION_COMPRESSED, key: 0, param: PARAM_COMPRESSION, value: lowest });
+    }
+    let last = *state.airborne;
+    let to = if off { 1.0 } else { 0.0 };
+    if to > last {
+        *state.airborne += dt * TWO;
+    } else if last > to {
+        *state.airborne -= dt * TWO;
+    }
+    *state.airborne = within(*state.airborne, 0.0, 1.0);
+    if last == 1.0 && 1.0 > *state.airborne {
+        sounds.push(EngineSound::Start(ACTION_LANDED));
+    }
+}
+
+/// The twelve parameters of `FUN_005FB570` for a model's words, in its order: `[+0x4, +0x10, +0x8, +0xC, +0x14, +0x18,
+/// +0x1C, +0x20, +0x24, +0x28, +0x2C, +0x30]`.
+fn twelve(words: [f32; 12]) -> [(u32, f32); 12] {
+    let names = [0x8834_A6B4, 0xE092_4DF9, 0x15BA_509E, 0x79A9_E4CC, 0xA09A_4DFD, 0xA922_B8EE, 0x7CDA_ED86, PARAM_SURFACE, 0xF443_4ADE, 0xB003_734C, PARAM_SUBMERGED, 0xDD03_B572];
+    std::array::from_fn(|i| (names[i], words[i]))
+}
+
+/// A tank that is not braking counts as astern over this share of its top speed (`0xBBB7B8`).
+const TANK_ASTERN: f32 = 0.003;
+/// The tank's own parameter: how its body moves up or down.
+const PARAM_TANK_RISE: u32 = 0xB40E_4180;
+
+/// The tank's engine (vtable `0xBBB984`, 0xA0 bytes).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TankEngine {
+    /// `+0x04`: the gears' rpm as a share of the record's highest, 0 to 1.
+    pub rpm: f32,
+    /// `+0x08`: the share of its top speed, without a sign.
+    pub speed: f32,
+    /// `+0x10`: the larger of the turn and, unless braking, the throttle.
+    pub load: f32,
+    /// `+0x14`: 0 or 1.
+    pub reverse: f32,
+    /// `+0x18`: the throttle's size while it is against the way the tank goes, else 0.
+    pub braking: f32,
+    /// `+0x1C`: 0 or 1.
+    pub occupied: f32,
+    /// `+0x20`: [`surface_level`].
+    pub surface: f32,
+    /// `+0x24`.
+    pub health: f32,
+    /// `+0x2C`.
+    pub submerged: f32,
+    /// `+0x34`: 0.5 on the level, less going up.
+    pub rise: f32,
+    /// `+0x38`.
+    pub gears: GearState,
+    /// `+0x6C`, `+0x84`: each probe's hit fraction, and its last change.
+    pub springs: [f32; WHEELS],
+    pub changes: [f32; WHEELS],
+    /// `+0x9C`: goes to 1 while the last probe is off the ground.
+    pub airborne: f32,
+}
+
+impl Default for TankEngine {
+    /// `FUN_00604350`.
+    fn default() -> Self {
+        TankEngine {
+            rpm: 0.0,
+            speed: 0.0,
+            load: 0.0,
+            reverse: 0.0,
+            braking: 0.0,
+            occupied: 0.0,
+            surface: 0.0,
+            health: 1.0,
+            submerged: 0.0,
+            rise: 0.0,
+            gears: GearState::default(),
+            springs: [0.0; WHEELS],
+            changes: [0.0; WHEELS],
+            airborne: 0.0,
+        }
+    }
+}
+
+impl TankEngine {
+    /// Slot `+0xC`, `FUN_005FC4F0`. Without the local player at the wheel the rpm and the gears stand still.
+    pub fn update(&mut self, record: &EngineRecord, dt: f32, reading: Reading, rng: &mut Lcg, sounds: &mut Vec<EngineSound>) {
+        self.occupied = if reading.occupied { 1.0 } else { 0.0 };
+        if let Some(share) = reading.health {
+            self.health = share;
+        }
+        let Some(Motion::Tank(tank)) = reading.motion else { return };
+        let TankMotion { throttle, turn, speed_ratio: ratio, forward, velocity: [x, y, z], .. } = tank;
+        let turn = within(turn, -1.0, 1.0).abs();
+        self.speed = ratio.abs();
+        self.rise = within((z + x) * 0.0 + y, -1.0, 1.0) * -0.5 + 0.5;
+        // The throttle is negative going ahead, so one with the sign of the speed is against it.
+        let braking = (0.0 > forward && 0.0 > throttle) || (forward >= 0.0 && throttle > 0.0);
+        let pushed = if braking { 0.0 } else { throttle.abs() };
+        self.load = if pushed > turn { pushed } else { turn };
+        self.braking = if braking { throttle.abs() } else { 0.0 };
+        let astern = 0.0 > ratio && self.speed > turn && self.speed > TANK_ASTERN;
+        self.reverse = if astern { 1.0 } else { 0.0 };
+        enter_water(&mut self.submerged, tank.submerged, sounds);
+        self.surface = surface_level(tank.surface);
+        let state = SpringState { springs: &mut self.springs, changes: &mut self.changes, airborne: &mut self.airborne };
+        land(state, &tank.probes, record.min_compress, dt, sounds);
+        if !reading.occupied {
+            return;
+        }
+        self.gears.voiced = !(self.stalled() && astern && self.airborne == 1.0);
+        self.gears.step(record, dt, Going { forward: ratio, side: 0.0, throttle, held: astern }, rng, sounds);
+        self.rpm = within(self.gears.rpm / record.max_rpm, 0.0, 1.0);
+    }
+
+    /// Slot `+0x4`, `FUN_006041B0`, the car's and the boat's too.
+    pub fn may_stop(&self) -> bool {
+        STOP_SPEED > self.speed
+    }
+
+    /// Slot `+0x8`, `FUN_00604440`: in the water, with no ground under the last probe.
+    pub fn stalled(&self) -> bool {
+        self.submerged > 0.0 && self.airborne == 1.0
+    }
+
+    /// Slot `+0x14`, `FUN_005FC8D0`: the twelve of `FUN_005FB570`, then the tank's one. Nothing writes `+0xC`, `+0x28` or
+    /// `+0x30`.
+    pub fn params(&self) -> [(u32, f32); 13] {
+        let base = twelve([self.rpm, self.load, self.speed, 0.0, self.reverse, self.braking, self.occupied, self.surface, self.health, 0.0, self.submerged, 0.0]);
+        std::array::from_fn(|i| if i < 12 { base[i] } else { (PARAM_TANK_RISE, self.rise) })
+    }
+}
+
+/// A helicopter's engine stopping and starting: its action's state leaving 0 and coming back to it.
+const ACTION_HELI_RUNNING: u32 = 0xA389_35F0;
+/// The helicopter's own parameters: its nose's and its side's angle from level, and its climb.
+const PARAM_HELI_PITCH: u32 = 0x712B_7201;
+const PARAM_HELI_ROLL: u32 = 0x67CD_58DC;
+const PARAM_HELI_CLIMB: u32 = 0xB2C8_23C2;
+
+/// An axis' angle from level in radians, moved to sit on 0.5 and held to 0..1: the arc sine of `up / |axis|`, where an
+/// axis of no length counts as level.
+fn tilt(up: f32, length_squared: f32) -> f32 {
+    // `FUN_00401740`: the root, which the callers keep as a float.
+    let length = length_squared.sqrt();
+    let sine = if length == 0.0 { 0.0 } else { up * (1.0 / length) };
+    within(libm_sse2_asin(f64::from(sine)) as f32 + 0.5, 0.0, 1.0)
+}
+
+/// The helicopter's engine (vtable `0xBBB96C`, 0x44 bytes).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeliEngine {
+    /// `+0x04`: the rotor's speed.
+    pub rpm: f32,
+    /// `+0x08`: the speed along its forward as a share, -1 to 1 moved to 0..1.
+    pub speed: f32,
+    /// `+0x1C`: 0 or 1.
+    pub occupied: f32,
+    /// `+0x24`.
+    pub health: f32,
+    /// `+0x2C`.
+    pub submerged: f32,
+    /// `+0x34`, `+0x38`: the angles of its forward and its side axis, 0.5 level.
+    pub pitch: f32,
+    pub roll: f32,
+    /// `+0x3C`: the climb input, -1 to 1 moved to 0..1.
+    pub climb: f32,
+    /// `+0x40`: the action's state as last read.
+    pub state: u32,
+}
+
+impl Default for HeliEngine {
+    /// `FUN_006044F0`'s class 4 arm (`0x6045D2`), which makes the model in place.
+    fn default() -> Self {
+        HeliEngine { rpm: 0.0, speed: 0.0, occupied: 0.0, health: 1.0, submerged: 0.0, pitch: 0.0, roll: 0.0, climb: 0.0, state: 0 }
+    }
+}
+
+impl HeliEngine {
+    /// Slot `+0xC`, `FUN_005FBFE0`. Whoever flies it, every word is read; the time step is not.
+    pub fn update(&mut self, reading: Reading, sounds: &mut Vec<EngineSound>) {
+        self.occupied = if reading.occupied { 1.0 } else { 0.0 };
+        if let Some(share) = reading.health {
+            self.health = share;
+        }
+        let Some(Motion::Heli(heli)) = reading.motion else { return };
+        let Some([x, y, z, w]) = heli.rotation else { return };
+        self.rpm = heli.rotor;
+        // The rows of the rotation matrix the exe builds, in its order: the forward axis (`a`, `b` up, `c`) ...
+        let s = 2.0 / (z * z + w * w + x * x + y * y);
+        let (ws, zs) = (w * s, z * s);
+        let a = w * ws + z * zs - 1.0;
+        let b = y * zs - x * ws;
+        let c = y * ws + x * zs;
+        self.pitch = tilt(b, b * b + a * a + c * c);
+        // ... and the side axis (`a`, `b`, `c` up).
+        let a = x * s * x + w * ws - 1.0;
+        let b = z * s * x - y * ws;
+        let c = y * s * x + z * ws;
+        self.roll = tilt(c, b * b + c * c + a * a);
+        self.climb = heli.climb * 0.5 + 0.5;
+        let share = if heli.top_speed > 0.0 { within(heli.forward / heli.top_speed, -1.0, 1.0) } else { 0.0 };
+        self.speed = share * 0.5 + 0.5;
+        enter_water(&mut self.submerged, heli.submerged, sounds);
+        if self.state != heli.state {
+            if heli.state == 0 {
+                sounds.push(EngineSound::Stop(ACTION_HELI_RUNNING));
+            } else if self.state == 0 {
+                sounds.push(EngineSound::Start(ACTION_HELI_RUNNING));
+            }
+        }
+        self.state = heli.state;
+    }
+
+    /// Slot `+0x4`, `FUN_00604310`: the rotor nearly still.
+    pub fn may_stop(&self) -> bool {
+        STOP_SPEED > self.rpm
+    }
+
+    /// Slot `+0x8`, `FUN_00604330`: in the water with the helicopter off.
+    pub fn stalled(&self) -> bool {
+        self.submerged > 0.0 && self.state == 0
+    }
+
+    /// Slot `+0x14`, `FUN_005FC480`: the twelve of `FUN_005FB570`, then the helicopter's three.
+    pub fn params(&self) -> [(u32, f32); 15] {
+        let base = twelve([self.rpm, 0.0, self.speed, 0.0, 0.0, 0.0, self.occupied, 0.0, self.health, 0.0, self.submerged, 0.0]);
+        let own = [(PARAM_HELI_PITCH, self.pitch), (PARAM_HELI_ROLL, self.roll), (PARAM_HELI_CLIMB, self.climb)];
+        std::array::from_fn(|i| if i < 12 { base[i] } else { own[i - 12] })
     }
 }
 
