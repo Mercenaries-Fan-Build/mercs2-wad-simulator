@@ -38,7 +38,8 @@ args:
   - {name: vt_l, kind: global, address: 0x017D2600, size: 0x100, fields: [{name: f, offset: 0xA4, kind: stub, to: sA4_1100}]}
 capture: [calls, "mem:0x017D0000:0x200"]
 cases:
-  - {status: 0, info: "000000007856341221430000"}
+  # The upper half of the word at +8 is not zero: the exe reads a half word there (movzx).
+  - {status: 0, info: "000000007856341221436587"}
   - {status: -602}
   - {status: -601}
   - {status: -603}
