@@ -2778,7 +2778,7 @@ mod fn_vectors_settype_a {
     use crate::hkp::entity::fn_vectors_world_ops::motion_at;
     use crate::hkp::entity::{Material, MotionTypeChange, RigidBody, RESPONSE_SIMPLE_CONTACT};
     use crate::hkp::joint::{JointData, RagdollLimits};
-    use crate::hkp::motion::Motion;
+    use crate::hkp::motion::{Motion, MOTION_FIXED};
     use crate::hkp::shape::{CapsuleShape, ChildShape, Convex, ListChild, ListShape};
     use mercs2_formats::fn_vectors::{End, Vectors};
 
@@ -2904,6 +2904,60 @@ mod fn_vectors_settype_a {
             }
         }
         assert!(queued > 5 && applied > 5, "{queued} queued, {applied} applied");
+    }
+
+    /// `0x6B15E0` with its callees recorded: the port changes nothing exactly when the exe calls nothing, moves the
+    /// body between the fixed island and a moving one exactly when the exe takes the crossing path, and the exe's calls
+    /// are in the order [`HavokWorld::cross_fixed`] makes them. The stubbed swap leaves the type byte, so the exe's
+    /// joins after a body leaves type 7 (`0x6B1819`) do not run in these rows. Inputs: [0] the entity, [1] the type,
+    /// [3] the filter update's mode; output: [3] the calls.
+    #[test]
+    fn fn_006b15e0_takes_the_path_and_calls_in_order() {
+        let v = load(include_str!("../../tests/fn_vectors/006b15e0.vec"), "0x006b15e0");
+        let (mut unchanged, mut swapped, mut to_fixed, mut from_fixed) = (0, 0, 0, 0);
+        for c in &v.cases {
+            let entity = &c.inputs[0];
+            let (old, new, saved) = (entity[0xD8], c.input_u32(1) as u8, word(entity, 0x1E8) != 0);
+            let mode = c.input_u32(3);
+            assert!((4..=7).contains(&old) && (4..=7).contains(&new), "case {}", c.index);
+            let mut w = HavokWorld::default();
+            let motion = match old {
+                MOTION_FIXED => Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1),
+                6 => Motion::new_keyframed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1),
+                _ => Motion { motion_type: old, ..Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2) },
+            };
+            let e = w.create_entity(a_body(motion), a_list(), 0, 3);
+            assert!(w.add_entity(e, DO_NOT_ACTIVATE, &mut NoListener));
+            if saved {
+                w.entities.bodies[e].saved_motion = Some(Box::new(Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2)));
+                w.entities.bodies[e].saved_quality = 3;
+            }
+            let was_fixed_island = w.island_of(e) == w.fixed_island;
+            let answer = w.set_motion_type(e, new, c.input_u32(2), mode == 0, &mut NoListener);
+            let calls = v.calls(c.index as usize, 3).expect("calls decode");
+            let names: Vec<&str> = calls.iter().map(|x| x.stub.as_str()).collect();
+            assert_eq!(answer == MotionTypeChange::Unchanged, names.is_empty(), "case {}: {old} to {new}", c.index);
+            let crossed = (w.island_of(e) == w.fixed_island) != was_fixed_island;
+            assert_eq!(crossed, names.contains(&"constraints_off"), "case {}: {old} to {new}", c.index);
+            if names.is_empty() {
+                unchanged += 1;
+                continue;
+            }
+            let want: Vec<&str> = if !crossed {
+                swapped += 1;
+                vec!["swap", "filter"]
+            } else if new == MOTION_FIXED {
+                to_fixed += 1;
+                vec!["constraints_off", "actions_lone", "tracks", "out_of_island", "swap", "into_island", "actions_back", "merge_tracks", "collapse", "reset_info", "boxes", "listeners", "filter"]
+            } else {
+                from_fixed += 1;
+                vec!["constraints_off", "actions_fixed", "tracks", "out_of_island", "swap", "into_island", "actions_back", "merge_tracks", "filter"]
+            };
+            assert_eq!(names, want, "case {}: {old} to {new}", c.index);
+            let filter = calls.last().expect("the filter update");
+            assert_eq!((filter.args[2].word, filter.args[3].word), (mode, 1), "case {}: the filter update's arguments", c.index);
+        }
+        assert!(unchanged > 5 && swapped > 5 && to_fixed > 5 && from_fixed > 3, "{unchanged} unchanged, {swapped} swapped, {to_fixed} to fixed, {from_fixed} from fixed");
     }
 
     /// `0x6AFD40`: the entity out of the world, and its island deleted exactly when the exe called `0x6B0140` and the
