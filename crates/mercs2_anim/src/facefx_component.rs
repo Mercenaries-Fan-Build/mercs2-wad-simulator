@@ -22,7 +22,7 @@ use crate::facefx_actor::{FxActorInstance, FxActorRuntime};
 use crate::facefx_graph::FaceGraphState;
 use crate::graph::{BonePose, BoneTable};
 use crate::pose::{qs_set_mul_inverse_mul_sse, HkaPose};
-use mercs2_formats::facefx::{Actor, AnimGroup};
+use mercs2_formats::facefx::Actor;
 use mercs2_formats::hash::pandemic_hash_m2_bytes;
 
 /// `pandemic_hash_m2("stop")`, the message id the handler compares with (`0x687897`).
@@ -51,9 +51,6 @@ impl<'a> FaceActor<'a> {
 pub struct FaceComponent<'a> {
     /// `+0x18`: the actor instance.
     pub instance: FxActorInstance<'a>,
-    /// The anim sets bound to the actor, in bind order: the added list at `actor+0x68`, which the message handler
-    /// and `FxPlayer::Start` search beside the actor's own groups.
-    pub sets: Vec<&'a AnimGroup>,
     /// `+0x80`: for each master bone of the actor, in order, the model's skeleton bone of its name, negative for
     /// none.
     pub bone_map: Vec<i32>,
@@ -70,16 +67,15 @@ impl<'a> FaceComponent<'a> {
     /// `HumanAnimationSystem` record's `+8`), and as it returns when the record names none: an instance with no
     /// actor, an empty map, time 0, no model.
     pub fn without_actor() -> FaceComponent<'a> {
-        FaceComponent { instance: FxActorInstance::new(), sets: Vec::new(), bone_map: Vec::new(), time: 0.0, model: 0 }
+        FaceComponent { instance: FxActorInstance::new(), bone_map: Vec::new(), time: 0.0, model: 0 }
     }
 
     /// The constructor (`0x686a60`) of an entity whose record names `face`'s actor: the instance takes the actor
     /// (`0x7274c0`), and each master bone's name, hashed (`pandemic_hash_m2`, 0 for an empty name), is looked up in
     /// `bones`, the table of the entity's model's skeleton (`[[0x649f00(entity)]]`). `id` is the index under which
     /// the caller's registry walks ([`FxActorRuntime`]) find this component.
-    pub fn new(face: &mut FaceActor<'a>, id: usize, sets: Vec<&'a AnimGroup>, bones: &BoneTable) -> FaceComponent<'a> {
+    pub fn new(face: &mut FaceActor<'a>, id: usize, bones: &BoneTable) -> FaceComponent<'a> {
         let mut c = FaceComponent::without_actor();
-        c.sets = sets;
         let actor = face.runtime.actor;
         c.instance.set_actor(id, actor, &mut face.runtime);
         c.bone_map =
@@ -91,21 +87,25 @@ impl<'a> FaceComponent<'a> {
     /// The message handler (`0x687890`, `thiscall(this, message)`, the id at `message+4`).
     ///
     /// [`FACE_STOP`] stops the player and leaves the time. Any other id sets the time to 0, then starts the first
-    /// anim whose name hashes to the id, searching the default group, the actor's other groups and then the bound
-    /// sets, each in order. The start is by the two names ([`crate::facefx::FxPlayer::start_in`]), which looks in
-    /// the bound sets first. With no anim of the id the player goes on as it was, at time 0.
-    pub fn message(&mut self, id: u32) {
+    /// anim whose name hashes to the id, searching the default group, the actor's other groups and then the added
+    /// sets ([`FxActorRuntime::add_anim_group`], `actor+0x68`), each in order. The start is by the two names
+    /// ([`crate::facefx::FxPlayer::start_in`]), which looks in the added sets first. With no anim of the id the
+    /// player goes on as it was, at time 0.
+    ///
+    /// `face` is the actor the component was made with.
+    pub fn message(&mut self, face: &FaceActor<'a>, id: u32) {
         if id == FACE_STOP {
             self.instance.player.stop();
             return;
         }
         self.time = 0.0;
         let Some(actor) = self.instance.actor else { return };
-        let found = actor.groups.iter().chain(self.sets.iter().copied()).find_map(|g| {
+        let added = &face.runtime.added_groups;
+        let found = actor.groups.iter().chain(added.iter().copied()).find_map(|g| {
             g.anims.iter().find(|a| pandemic_hash_m2_bytes(a.name.as_bytes()) == id).map(|a| (a.name.as_str(), g.name.as_str()))
         });
         if let Some((anim, group)) = found {
-            self.instance.player.start_in(anim, group, self.sets.iter().copied());
+            self.instance.player.start_in(anim, group, added.iter().copied());
         }
     }
 
