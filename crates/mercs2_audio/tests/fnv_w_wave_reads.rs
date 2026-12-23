@@ -287,6 +287,16 @@ fn engine_cues_start_and_do_not_stall() {
     let alone = run_cues(&mut eng, &[line]);
     let together = run_cues(&mut eng, &[line, 0x018F_6E62, 0x01CF_3FE8, 0x03D4_6092, 0x03EF_5376, 0x068F_45C6]);
 
+    // Each looping cue alone too: an unread block is silent while the clock moves, which only the output shows,
+    // and only one cue's output at a time can be read.
+    for &c in &[line, 0x018F_6E62, 0x01CF_3FE8, 0x03D4_6092, 0x03EF_5376, 0x068F_45C6] {
+        let h = run_cues(&mut eng, &[c]).remove(0);
+        println!("engine cue 0x{c:08X} alone: {} silent updates of {}: {:?}", h.silent.len(), h.sounding, h.silent);
+        assert_eq!(h.start, Some(4), "cue 0x{c:08X}");
+        assert!(h.sounding > 2 * FPS, "cue 0x{c:08X} crosses several buffers: {}", h.sounding);
+        assert_eq!(h.silent, Vec::<u32>::new(), "cue 0x{c:08X}");
+    }
+
     let starts = |h: &[CueHeard]| h.iter().map(|h| h.start.expect("every cue starts")).collect::<Vec<_>>();
     assert_eq!(starts(&resident), [2], "a resident wave");
     assert_eq!(starts(&alone), [4], "one stream alone: two updates later");
@@ -303,6 +313,11 @@ struct CueHeard {
     start: Option<u32>,
     stood: Vec<u32>,
     ended: Option<u32>,
+    /// Updates that moved its position (one that stands, as it ends, is in `stood`).
+    sounding: u32,
+    /// Those of them whose whole output was zero (the output of every cue playing, so it says something of
+    /// this one only when it plays alone).
+    silent: Vec<u32>,
 }
 
 /// Start `cues` together, run twenty seconds of updates, then stop them all.
@@ -316,7 +331,7 @@ fn run_cues(eng: &mut mercs2_audio::AudioEngine, cues: &[u32]) -> Vec<CueHeard> 
     let mut at = vec![0.0f32; handles.len()];
     for update in 1..=20 * FPS {
         eng.tick(1.0 / FPS as f32);
-        eng.render((RATE / FPS) as usize);
+        let silent = eng.render((RATE / FPS) as usize).iter().all(|&s| s == 0);
         for (i, &h) in handles.iter().enumerate() {
             if eng.cue_voices(h).is_empty() {
                 heard[i].ended.get_or_insert(update);
@@ -325,6 +340,10 @@ fn run_cues(eng: &mut mercs2_audio::AudioEngine, cues: &[u32]) -> Vec<CueHeard> 
             let now = eng.position(h);
             if now != at[i] {
                 heard[i].start.get_or_insert(update);
+                heard[i].sounding += 1;
+                if silent {
+                    heard[i].silent.push(update);
+                }
             } else if heard[i].start.is_some() {
                 heard[i].stood.push(update);
             }
