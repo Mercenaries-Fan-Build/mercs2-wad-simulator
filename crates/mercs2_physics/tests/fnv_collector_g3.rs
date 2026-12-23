@@ -365,11 +365,11 @@ mod impulse {
             later += usize::from(message.part > 0);
         }
         assert!(silent > 2 && one > 3 && two > 3 && later > 1, "silent {silent} one {one} two {two} later {later}");
+        without_a_part();
     }
 
     /// `0x42C3B0` with an actor none of whose parts has the body: nothing is posted.
-    #[test]
-    fn fn_0042c3b0_body_impulse_messages_without_a_part() {
+    fn without_a_part() {
         let v = load(include_str!("fn_vectors/0042c3b0_absent.vec"), "0x0042c3b0");
         for c in &v.cases {
             let actor = &c.inputs[4];
