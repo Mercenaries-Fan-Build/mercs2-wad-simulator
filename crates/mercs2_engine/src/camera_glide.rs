@@ -214,12 +214,18 @@ fn asin_f(x: f32) -> f32 {
 }
 
 /// The heading `atan2(-x, z)` of a direction, 0 when both are zero (`0x714680`..`0x7146E7`; the CRT call is `0xA74B6C`).
+/// `-x` is the exe's `-0.0 - x` (`0x7146B3`, `0x714701`, `0x714AAC`), which keeps a NaN's sign.
 fn heading(x: f32, z: f32) -> f32 {
-    let nx = -0.0f32 - x;
+    let nx = mercs2_core::d3dx::neg_zero_minus(x);
     if z == 0.0 && nx == 0.0 {
         return 0.0;
     }
     math::libm_sse2_atan2(f64::from(nx), f64::from(z)) as f32
+}
+
+/// The yaw `0x714470` turns toward a direction: `-0.0 - `[`heading`] (`0x7146FA`, `0x714741`, `0x714ADC`).
+fn yaw_toward(x: f32, z: f32) -> f32 {
+    mercs2_core::d3dx::neg_zero_minus(heading(x, z))
 }
 
 /// `FUN_0070CCA0(t)` with `edx` = `a`, `esi` = `control`, `ecx` = `end`: the quadratic Bezier of the three points
@@ -300,8 +306,8 @@ impl CameraGlide {
         let fwd_old = normalised(row(&old, 2));
         let fwd_new = normalised(row(&new, 2));
         let pitch = (asin_f(fwd_new[1]) + asin_f(fwd_old[1])) * 0.5;
-        let yaw_old = -0.0 - heading(old[2][0], old[2][2]);
-        let yaw_new = -0.0 - heading(new[2][0], new[2][2]);
+        let yaw_old = yaw_toward(old[2][0], old[2][2]);
+        let yaw_new = yaw_toward(new[2][0], new[2][2]);
         let delta = yaw_new - yaw_old;
         let wraps = math::floor(f64::from((delta + PI) * INV_TWO_PI));
         let wrapped = f64::from(delta) - wraps * f64::from(TWO_PI);
@@ -327,7 +333,7 @@ impl CameraGlide {
         let look_len = (look[0] * look[0] + look[1] * look[1] + look[2] * look[2]).sqrt();
         let look_y = if look_len == 0.0 { 0.0 } else { look[1] * (1.0 / look_len) };
         let pitch_out = -0.0 - asin_f(look_y);
-        let yaw_out = -0.0 - heading(look[0], look[2]);
+        let yaw_out = yaw_toward(look[0], look[2]);
 
         let mut m = euler(roll, pitch_out, yaw_out);
         m[3] = [eye[0], eye[1], eye[2], 1.0];
@@ -425,7 +431,7 @@ mod tests {
 /// inputs to the private item that does the function's work (private, so the test lives here).
 #[cfg(test)]
 mod fn_vectors {
-    use super::{bezier, euler};
+    use super::{bezier, euler, heading, yaw_toward};
     use mercs2_formats::fn_vectors::{End, Vectors};
 
     /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
@@ -501,6 +507,46 @@ mod fn_vectors {
                 assert!(same_float(*g, word(out, 4 * i), snan), "case {} component {i}: rust {:#010x} exe {:#010x}", c.index, g.to_bits(), word(out, 4 * i));
             }
         }
+    }
+
+    /// The three atan2 sites of `0x714470`, the exe's own instructions of each (the specs `00714698.yaml`, `007146df.yaml`
+    /// and `00714a80.yaml` leave them right after the caller's subtraction): eax is the heading and xmm0 is
+    /// `-0.0 - heading`, against [`heading`] and [`yaw_toward`]. The rows cover both zeros, the axes, the quadrant borders,
+    /// denormals, infinities, NaNs and eight directions on a float rounding midpoint, where the host's `atan2` gives the
+    /// neighbouring float. The CRT call is MSVCR80's from the dump, under the emulator's exact `rcpss`.
+    #[test]
+    fn fn_00714470_atan2_sites() {
+        // (vectors, function, the input index of x, of z)
+        let sites = [
+            (include_str!("../tests/fn_vectors/00714698.vec"), "0x00714698", 32, 0),
+            (include_str!("../tests/fn_vectors/007146df.vec"), "0x007146df", 48, 50),
+            (include_str!("../tests/fn_vectors/00714a80.vec"), "0x00714a80", 6, 8),
+        ];
+        let mut bad = Vec::new();
+        for (text, function, ix, iz) in sites {
+            let v = load(text, function);
+            let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+            assert_eq!((ok.len(), v.cases.len() - ok.len()), (686, 0));
+            let (mut skipped, mut called, mut nans) = (0, 0, 0);
+            for c in ok {
+                let (x, z) = (c.input_f32(ix), c.input_f32(iz));
+                let snan = is_snan(x.to_bits()) || is_snan(z.to_bits());
+                if x == 0.0 && z == 0.0 {
+                    skipped += 1;
+                } else {
+                    called += 1;
+                }
+                nans += usize::from(x.is_nan() || z.is_nan());
+                for (name, got, out) in [("heading", heading(x, z), 0), ("yaw", yaw_toward(x, z), 1)] {
+                    let exe = word(&c.outputs[out], 0);
+                    if !same_float(got, exe, snan) {
+                        bad.push(format!("{function} case {} x {:08x} z {:08x} {name}: rust {:#010x} exe {exe:#010x}", c.index, x.to_bits(), z.to_bits(), got.to_bits()));
+                    }
+                }
+            }
+            assert!(skipped >= 4 && called > 600 && nans > 10, "{function}: {skipped} {called} {nans}");
+        }
+        assert!(bad.is_empty(), "{} values differ: {}", bad.len(), bad[..bad.len().min(12)].join("; "));
     }
 
     /// `0x70C9D0`, the rotation the glide builds from roll, pitch and yaw (`euler`, camera_glide.rs): `Rz(roll) · Rx(pitch) ·
