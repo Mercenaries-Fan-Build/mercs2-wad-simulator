@@ -2,7 +2,7 @@ name: where a launcher aims from and along, 0x52ED00 (FUN_0052ED00, homing::aim_
 function: 0x0052ed00
 convention: cdecl
 # The main thread's x87 control word (INFERRED: its callers are 0x52D7F0 (site 0x52D9F9) and the aim segment 0x52E580
-# (site 0x52E5A1) of the homing pass, whose thread has not been read). The only x87 here is fld/fstp.
+# (site 0x52E5A1), whose thread has not been read). The only x87 here is fld/fstp.
 # The `asked` words at 0x1100240: the guid given to 0x5857E0, the key given to 0x6496B0, the name in eax at 0x688770
 # and the guid in edi at 0x665AF0; 0 where the call is not made.
 fpu_cw: 0x027F
