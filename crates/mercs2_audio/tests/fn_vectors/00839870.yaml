@@ -1,0 +1,99 @@
+name: streamed wave step, 0x839870 (slot +0x98 of the DirectSound wave vtable 0xBE2240)
+function: 0x00839870
+convention: thiscall
+fpu_cw: 0x027F
+# ecx = the wave. Its own slots run (vtable word 0xBE2240): +0x24 0x838E40 (state 5), +0x28 0x838E60 (state == 5),
+# +0xB0 / +0xB4 (the state), +0x110 (loops), +0x140 (+0x38), +0x148 (+0x50). Stubbed: 0x833380 (ecx reason, edi record),
+# 0x83E060 (stack offset lo, hi; returns a record), 0x83E000 (slot +0x20), 0x830610 (returns the object at 0x01990400,
+# whose vtable slot +0x20 answers may-read: 0x0D200040 = no, 0x0D200050 = yes). Records are globals at 0x0199000,
+# 0x01990100, 0x01990200, 0x01990300. 0x00839870_none / _half answer the reads with 0 instead.
+# Branches: no data; state 5; state 4 with and without a loop buffer, the log full; state 0 with and without a start
+# offset, looping or not, first record failed; state 1 empty / failed / unfilled / filled; states 2 and 3 empty, filled
+# and not; states 6 and 7; read-ahead refused; the play offset before, inside, at the end of and past the first buffer,
+# and across the 32-bit boundary.
+stubs:
+  - {name: release_record, at: 0x00833380, convention: cdecl, args: [{name: reason, reg: ecx}, {name: record, reg: edi}], returns: 0}
+  - {name: read, at: 0x0083E060, convention: stdcall, args: [{name: lo}, {name: hi}], returns: [0x01990300, 0x01990200, 0x01990100]}
+  - {name: release_buffers, at: 0x0083E000, convention: thiscall, args: [{name: wave}], returns: 0}
+  - {name: reader, at: 0x00830610, convention: cdecl, args: [], returns: 0x01990400}
+  - {name: may_no, convention: thiscall, args: [{name: object}], returns: 0}
+  - {name: may_yes, convention: thiscall, args: [{name: object}], returns: 1}
+args:
+  - name: obj
+    kind: this
+    size: 0x120
+    fill: 0xCD
+    fields:
+      - {name: vt, offset: 0, kind: int, default: 0x00BE2240}
+      - {name: data, offset: 0x18, kind: int, default: 0x1000}
+      - {name: b0, offset: 0x20, kind: int, default: 0x01990000}
+      - {name: b1, offset: 0x24, kind: int, default: 0}
+      - {name: b2, offset: 0x28, kind: int, default: 0}
+      - {name: play_lo, offset: 0x38, kind: int, default: 0}
+      - {name: play_hi, offset: 0x3C, kind: int, default: 0}
+      - {name: start_lo, offset: 0x40, kind: int, default: 0}
+      - {name: start_hi, offset: 0x44, kind: int, default: 0}
+      - {name: from_lo, offset: 0x50, kind: int, default: 0}
+      - {name: from_hi, offset: 0x54, kind: int, default: 0}
+      - {name: loops, offset: 0xBC, kind: int, default: 0}
+      - {name: state, offset: 0xF0, kind: int, default: 0}
+  - name: r0
+    kind: global
+    address: 0x01990000
+    size: 0x9C
+    fields: &record
+      - {name: lo, offset: 0x38, kind: int, default: 0}
+      - {name: hi, offset: 0x3C, kind: int, default: 0}
+      - {name: len, offset: 0x44, kind: int, default: 0x100}
+      - {name: filled, offset: 0x4C, kind: u8, default: 0}
+      - {name: failed, offset: 0x4D, kind: u8, default: 0}
+      - {name: n, offset: 0x50, kind: int, default: 0}
+      - {name: refs, offset: 0x98, kind: u16, default: 1}
+  - {name: r1, kind: global, address: 0x01990100, size: 0x9C, fields: *record}
+  - {name: r2, kind: global, address: 0x01990200, size: 0x9C, fields: *record}
+  - {name: r3, kind: global, address: 0x01990300, size: 0x9C, fields: *record}
+  - {name: reader_obj, kind: global, address: 0x01990400, size: 4, fields: [{name: vt, offset: 0, kind: int, default: 0x01990500}]}
+  - {name: reader_vt, kind: global, address: 0x01990500, size: 0x24, fields: [{name: may, offset: 0x20, kind: int, default: 0x0D200050}]}
+capture: ["out:obj", "out:r0", "out:r1", "out:r2", "out:r3", calls]
+cases:
+  - {obj: {data: 0}}
+  - {obj: {state: 5}}
+  - {obj: {state: 4}}
+  - {obj: {state: 4, b2: 0x01990200}}
+  - {obj: {state: 4, b2: 0x01990200}, r2: {n: 7, refs: 0xFFFF}}
+  - {obj: {state: 4, b2: 0x01990200}, r2: {n: 8}}
+  - {obj: {state: 4, b2: 0x01990200, b1: 0x01990100, play_lo: 0x500}, r2: {lo: 0x400, len: 0x80}}
+  - {obj: {state: 0, b0: 0}}
+  - {obj: {state: 0, b0: 0, loops: 3}}
+  - {obj: {state: 0, b0: 0, start_lo: 0x2000}}
+  - {obj: {state: 0, b0: 0, start_hi: 1}}
+  - {obj: {state: 0, b0: 0, start_lo: 0x2000, loops: 1}}
+  - {obj: {state: 0, b0: 0}, r3: {failed: 1}}
+  - {obj: {state: 0, b0: 0, loops: 2}, r3: {failed: 1}}
+  - {obj: {state: 0, b0: 0, start_lo: 4, loops: 2}, r2: {failed: 1}}
+  - {obj: {state: 0, b0: 0, start_lo: 4, b2: 0x01990100}, r3: {failed: 1}}
+  - {obj: {state: 1, b0: 0}}
+  - {obj: {state: 1}, r0: {failed: 1}}
+  - {obj: {state: 1}}
+  - {obj: {state: 1}, r0: {filled: 1}}
+  - {obj: {state: 2, b0: 0}}
+  - {obj: {state: 3, b0: 0}}
+  - {obj: {state: 2}}
+  - {obj: {state: 2}, r0: {filled: 1}}
+  - {obj: {state: 3}, r0: {filled: 1, len: 0x100}}
+  - {obj: {state: 3}}
+  - {obj: {state: 6}}
+  - {obj: {state: 7, b1: 0x01990100}}
+  - {obj: {state: 3}, reader_vt: {may: 0x0D200040}, r0: {filled: 1}}
+  - {obj: {state: 3, b1: 0x01990100}, r0: {filled: 1, lo: 0x1000, len: 0x100}}
+  - {obj: {state: 3, b1: 0x01990100, from_lo: 0x1000, play_lo: 0}, r0: {filled: 1, lo: 0x1000, len: 0x100}}
+  - {obj: {state: 3, b1: 0x01990100, play_lo: 0xFFF}, r0: {filled: 1, lo: 0x1000, len: 0x100}}
+  - {obj: {state: 3, b1: 0x01990100, play_lo: 0x1000}, r0: {filled: 1, lo: 0x1000, len: 0x100}}
+  - {obj: {state: 3, b1: 0x01990100, play_lo: 0x10FF}, r0: {filled: 1, lo: 0x1000, len: 0x100}}
+  - {obj: {state: 3, b1: 0x01990100, play_lo: 0x1100}, r0: {filled: 1, lo: 0x1000, len: 0x100}}
+  - {obj: {state: 3, b1: 0x01990100, play_hi: 1, play_lo: 0}, r0: {filled: 1, lo: 0xFFFFFF00, len: 0x100}}
+  - {obj: {state: 3, b1: 0x01990100, play_hi: 0, play_lo: 0xFFFFFFFF}, r0: {filled: 1, lo: 0xFFFFFF00, len: 0x200}}
+  - {obj: {state: 3, b1: 0x01990100, play_hi: 2}, r0: {filled: 1, hi: 1, lo: 0, len: 0x100}}
+  - {obj: {state: 3, b1: 0x01990100}, r0: {filled: 1, hi: 1}}
+  - {obj: {state: 2, from_lo: 0xFFFFFFF0, from_hi: 0}, r0: {filled: 1, lo: 0xFFFFFFF8, len: 0x20}}
+  - {obj: {state: 3, from_hi: 2}, r0: {filled: 1, lo: 0xFFFFFF00, hi: 1, len: 0xFFFFFFFF}}
