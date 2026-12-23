@@ -1,0 +1,50 @@
+# FUN_00634280 (pc-v10, 0x634280..0x634319): picks a save-game entry. The profile manager in eax, the slot in edi.
+# Reads [[0x01175CDC]+0x61], the entry's byte +0x48, +0xA880, +8 and the slot's buffer. It copies the buffer (memcpy) or sets
+# +0xA87C and [0x01175FDC]. 0x634170 (profile name to the movie), 0x634FA0 (manager state, eax = 3) and 0x6366C0 are stubs.
+# The port's item is `mercs2_player::profile::PlayerProfile::select_save`.
+# Branches: slot -1 with and without loading allowed; slot over 199; entry without a save; held slot loaded; held slot with
+# loading not allowed; another slot (pending); no buffer table.
+function: 0x00634280
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+stubs:
+  - {name: show_name, convention: cdecl, args: [], returns: 0, at: 0x00634170}
+  - {name: state, convention: stdcall, args: [{name: p}], returns: 0, at: 0x00634fa0}
+  - {name: apply, convention: cdecl, args: [], returns: 0, at: 0x006366c0}
+args:
+  - name: mgr
+    kind: inout
+    reg: eax
+    size: 0xA888
+    fields:
+      - {name: table, offset: 8, kind: ptr, to: table}
+      - {name: held2, offset: 0x3940, kind: u8}
+      - {name: held, offset: 0xA880, kind: int}
+  - {name: slot, kind: int, reg: edi}
+  - name: table
+    kind: heap
+    size: 0x320
+    fields:
+      - {name: s2, offset: 8, kind: ptr, to: buf}
+  - name: buf
+    kind: heap
+    size: 0x3460
+    fields:
+      - {name: online, offset: 0, kind: u8, default: 7}
+      - {name: dirty, offset: 1, kind: u8, default: 1}
+      - {name: cash, offset: 0x1C, kind: int, default: 4321}
+      - {name: hero, offset: 0x51, kind: u8, default: 2}
+  - {name: flags, kind: heap, size: 0x70, fields: [{name: may, offset: 0x61, kind: u8}]}
+  - name: flags_ptr
+    kind: global
+    address: 0x01175CDC
+    size: 4
+    fields: [{name: p, offset: 0, kind: ptr, to: flags}]
+capture: ["out:mgr", calls]
+cases:
+  - {slot: -1, flags: {may: 1}}
+  - {slot: 2, mgr: {held2: 0}}
+  - {slot: 2, mgr: {held2: 1, held: 2}, flags: {may: 1}}
+  - {slot: 2, mgr: {held2: 1, held: 2}, flags: {may: 0}}
+  - {slot: 2, mgr: {held2: 1, held: -1}, flags: {may: 1}}
