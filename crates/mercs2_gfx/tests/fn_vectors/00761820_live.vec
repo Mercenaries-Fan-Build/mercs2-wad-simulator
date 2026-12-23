@@ -1,0 +1,72 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00761820
+# name: fn_00761820_live
+# spec_sha256: ff6bba88f0101d03a0ca208cd531e99932fe9b6109f3bd3812813870f24f37f6
+# convention: thiscall
+# pops: 8
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: heap:dump100663296@0x1c000000,strings:dump12288@0x294aa000,locale:dump16384@0x05890000,ecx:this16,env:int,s1:in16
+# captures: eax
+# cases: 15
+# imports: FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetModuleHandleA=model GetProcAddress=model GetTickCount=model InitializeCriticalSectionAndSpinCount=model InterlockedCompareExchange=model InterlockedDecrement=model InterlockedExchange=model InterlockedExchangeAdd=model InterlockedIncrement=model QueryPerformanceCounter=model QueryPerformanceFrequency=model SetLastError=model TlsGetValue=model TlsSetValue=model msvcr80.dll=library ntdll.dll=library
+# library: msvcr80.dll base=0x6cd00000 size=0x9b000 sha256=3bd97d4115f1c22567d0fe5990d4fc64179c588c1e946ce8a65247cd109e1bb1 pages_not_captured=0 source=dump:chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# library: ntdll.dll base=0x77c00000 size=0x1b2000 sha256=8d15b33843aae5e560f769f7c10a181da63471f2a3baf1ee744ad0ebad622929 pages_not_captured=0 source=dump:chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# dump_map: heap address=0x1c000000 size=0x6000000 sha256=f045db17ee11e731ac647ae0906bb0ef5c9213dd72a5dcf9e24ceb88d36a6974 pages_not_captured=0 dump=chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# dump_map: strings address=0x294aa000 size=0x3000 sha256=73dfb49cf87cdc7acc0535e5bb22c2ba9392f03e1fbaf1bbe704c908d2b68b1f pages_not_captured=0 dump=chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# dump_map: locale address=0x05890000 size=0x4000 sha256=a6c5370d615a065885185a97915a3792193081f01ddaa7e78b488f2e2d41a64d pages_not_captured=0 dump=chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# slots: census_sha256=584261029106b07b38b8ca786fd189cfc48739a462d20f07db27d891edf1fecb dump=chris-jacobs-mid-mission sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# via: 2-7 | FlsGetValue(6)
+# via: 2-7 | FlsGetValuex3
+# via: 2-7 | GetLastError
+# via: 2-7 | GetLastErrorx3
+# via: 2-7 | GetModuleHandleA("KERNEL32.DLL")=0x76800000
+# via: 2-7 | GetModuleHandleAx1
+# via: 2-7 | GetProcAddress(0x76800000,"DecodePointer")=0x77c6aef0
+# via: 2-7 | GetProcAddressx1
+# via: 2-7 | InterlockedIncrementx3
+# via: 2-7 | SetLastError(0x0)
+# via: 2-7 | SetLastErrorx3
+# via: 2-7 | TlsGetValue(15)
+# via: 2-7 | TlsGetValuex4
+# via: 2-7 | TlsSetValue(15)
+# via: 2-7 | TlsSetValuex1
+# via: 2-7 | msvcr80.dll!__set_flsgetvaluex3
+# via: 2-7 | msvcr80.dll!_decode_pointerx1
+# via: 2-7 | msvcr80.dll!_get_winmajorx1
+# via: 2-7 | msvcr80.dll!_getptdx3
+# via: 2-7 | msvcr80.dll!_lockx2
+# via: 2-7 | msvcr80.dll!_strtod_lx1
+# via: 2-7 | msvcr80.dll!_unlockx2
+# via: 2-7 | msvcr80.dll!strcspnx1
+# via: 2-7 | msvcr80.dll!strlenx1
+# via: 2-7 | msvcr80.dll!strtodx1
+# via: 2-7 | ntdll.dll!RtlDecodePointerx1
+# via: 2-7 | ntdll.dll!RtlEnterCriticalSectionx2
+# via: 2-7 | ntdll.dll!RtlLeaveCriticalSectionx2
+# via: 2-7 | read teb+0x0 (4B)
+# via: 2-7 | read teb+0x18 (4B)
+# via: 2-7 | read teb+0x24 (4B)
+# via: 2-7 | read tls_array[1050] (4B)
+# via: 2-7 | read tls_array[1051] (4B)
+# via: 2-7 | read tls_array[1052] (1B)
+# via: 2-7 | read tls_array[1052] (4B)
+0	returned	-	,,,04000000a01aac1e0000000000000000,a0c6ad1e,04000000a01aac1e0000000000000000	01ff0e0f
+1	returned	-	,,,04000000a01aac1e0000000000000000,a0c6ad1e,04000000701dac1e0000000000000000	00ff0e0f
+2	returned	-	,,,04000000701dac1e0000000000000000,a0c6ad1e,0300000000000000000000000000f87f	01000000
+3	returned	-	,,,04000000701dac1e0000000000000000,a0c6ad1e,0300000000000000000000000000f03f	00000000
+4	returned	-	,,,0300000000000000000000000000f87f,a0c6ad1e,04000000701dac1e0000000000000000	01000000
+5	returned	-	,,,0300000000000000000000000000f03f,a0c6ad1e,04000000701dac1e0000000000000000	00000000
+6	returned	-	,,,04000000701dac1e0000000000000000,a0c6ad1e,02000000010000000000000000000000	00000000
+7	returned	-	,,,02000000010000000000000000000000,a0c6ad1e,04000000701dac1e0000000000000000	00000000
+8	returned	-	,,,05000000403e291f0000000000000000,a0c6ad1e,04000000a01aac1e0000000000000000	00000000
+9	returned	-	,,,04000000a01aac1e0000000000000000,a0c6ad1e,05000000403e291f0000000000000000	00000000
+10	returned	-	,,,05000000c0e2c31e0000000000000000,a0c6ad1e,03000000000000000000000000000000	00000000
+11	returned	-	,,,0300000000000000000000000000f87f,a0c6ad1e,05000000c0e2c31e0000000000000000	00000000
+12	returned	-	,,,05000000c0e2c31e0000000000000000,a0c6ad1e,02000000010000000000000000000000	00000000
+13	returned	-	,,,05000000c0e2c31e0000000000000000,a0c6ad1e,05000000c0e2c31e0000000000000000	01e2c31e
+14	returned	-	,,,05000000c0e2c31e0000000000000000,a0c6ad1e,05000000403e291f0000000000000000	00e2c31e
