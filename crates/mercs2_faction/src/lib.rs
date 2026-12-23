@@ -483,7 +483,7 @@ mod tests {
             Suspect::default(),
         ));
         assert_eq!(world.get::<&FactionMarker>(e).unwrap().faction_id, 3);
-        assert_eq!(world.get::<&Suspect>(e).unwrap().per_faction, [0i32; 8]);
+        assert_eq!(world.get::<&Suspect>(e).unwrap().countdowns, [0.0; 8]);
     }
 }
 
