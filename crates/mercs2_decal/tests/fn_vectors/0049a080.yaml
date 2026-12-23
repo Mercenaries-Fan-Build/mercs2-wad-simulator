@@ -1,0 +1,72 @@
+name: "0x49A080 (the mark's constructor: what it takes from the effect row of its key)"
+function: 0x0049a080
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+# Entry: EDI = the mark (0x560 bytes), stack: effect key, a word kept at +0x550, a byte kept at +0x1EC (ret 0xc).
+# [0x01175984] = the decaltable resource: +0x18 the set's size, +0x20 its rows (0x20 bytes), +0x24 its keys (0x45DBB0).
+# The row read: +0x0C and +0x14 the two textures (0x84EAB0, recorded), +0x08 -> mark +0x510, +0x14 != 0 -> +0x514 = 1.0,
+# +0x04 -> +0x540. The other callees set up the object: 0x46E3F0 (a jump through a slot) and 0x84E180 (the material at
+# +0x370), stubbed. Every case asks for a key the set holds (0x49A1AE: a key it does not hold leaves a null row, which
+# the exe then reads). Keys: 8 slots; 8, 16 and 24 all start at slot 0.
+stubs:
+  - name: base
+    at: 0x0046e3f0
+    convention: cdecl
+    args: []
+    returns: 0
+  - name: material
+    at: 0x0084e180
+    convention: cdecl
+    args: []
+    returns: 0
+  - name: texture
+    at: 0x0084eab0
+    convention: stdcall
+    args: [{name: hash, reg: eax}, {name: material}, {name: slot}]
+    returns: [0, 0]
+args:
+  - {name: global, kind: global, address: 0x01175984, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: resource}]}
+  - {name: resource, kind: heap, size: 0x50, fields: [
+      {name: size, offset: 0x18, kind: int, min: 8, max: 8, edges: none, default: 8},
+      {name: rows, offset: 0x20, kind: ptr, to: rows},
+      {name: keys, offset: 0x24, kind: ptr, to: keys}]}
+  - {name: keys, kind: heap, size: 0x20, fields: [
+      {name: k0, offset: 0x00, kind: int, min: 8, max: 8, edges: none, default: 8},
+      {name: k1, offset: 0x04, kind: int, min: 16, max: 16, edges: none, default: 16},
+      {name: k2, offset: 0x08, kind: int, min: 24, max: 24, edges: none, default: 24},
+      {name: k3, offset: 0x0C, kind: int, min: 0, max: 0, edges: none, default: 0},
+      {name: k4, offset: 0x10, kind: int, min: 0, max: 0, edges: none, default: 0},
+      {name: k5, offset: 0x14, kind: int, min: 0, max: 0, edges: none, default: 0},
+      {name: k6, offset: 0x18, kind: int, min: 0, max: 0, edges: none, default: 0},
+      {name: k7, offset: 0x1C, kind: int, min: 7, max: 7, edges: none, default: 7}]}
+  - {name: rows, kind: heap, size: 0x100, fields: [
+      {name: h0, offset: 0x04, kind: f32, min: -10, max: 10},
+      {name: d0, offset: 0x08, kind: f32, min: -10, max: 10},
+      {name: t0, offset: 0x0C, kind: int},
+      {name: s0, offset: 0x14, kind: int, min: 0, max: 2},
+      {name: h1, offset: 0x24, kind: f32, min: -10, max: 10},
+      {name: d1, offset: 0x28, kind: f32, min: -10, max: 10},
+      {name: t1, offset: 0x2C, kind: int},
+      {name: s1, offset: 0x34, kind: int, min: 0, max: 2},
+      {name: h2, offset: 0x44, kind: f32, min: -10, max: 10},
+      {name: d2, offset: 0x48, kind: f32, min: -10, max: 10},
+      {name: t2, offset: 0x4C, kind: int},
+      {name: s2, offset: 0x54, kind: int, min: 0, max: 2},
+      {name: h7, offset: 0xE4, kind: f32, min: -10, max: 10},
+      {name: d7, offset: 0xE8, kind: f32, min: -10, max: 10},
+      {name: t7, offset: 0xEC, kind: int},
+      {name: s7, offset: 0xF4, kind: int, min: 0, max: 2}]}
+  - {name: mark, kind: this, size: 0x560, fill: 0xCD, reg: edi}
+  - {name: key, kind: int, min: 7, max: 7, default: 8, edges: none}
+  - {name: kept, kind: int}
+  - {name: byte, kind: int}
+capture: [this, calls]
+cases:
+  - {}
+  - {key: 16}
+  - {key: 24, rows: {s2: 0}}
+  - {key: 7, rows: {s7: 0}}
+  - {key: 8, rows: {h0: "nan", d0: "-0", s0: "0x80000000"}}
+  - {key: 16, rows: {h1: "0x7FA00000", d1: "inf"}}
+generate: {seed: 49, count: 30, edges: false}
