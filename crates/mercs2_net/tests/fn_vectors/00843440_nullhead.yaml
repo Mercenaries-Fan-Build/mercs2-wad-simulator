@@ -1,0 +1,26 @@
+# 0x00843440: PacketRing::pop with a null head (`cmp edi,eax; jne` at 0x00843460): a ring whose filled count is not 0
+# and whose head is 0 answers 0 and writes nothing. Layout as in 00843440.yaml. The head is an int field here: a case
+# value of 0 for a ptr field is ignored by the harness, so 00843440.yaml never runs this branch.
+# Branches: filled 0 (the earlier exit); filled 1, 2 and 4 with a null head. The tail is non-null, so a wrong write shows.
+function: 0x00843440
+name: fn_00843440
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+args:
+  - {name: esi, kind: inout, reg: esi, size: 0x34, fields: [
+      {name: head, offset: 0, kind: int, default: 0}, {name: tail, offset: 4, kind: ptr, to: nodes, at: 0x28},
+      {name: nodes, offset: 8, kind: ptr, to: nodes}, {name: data, offset: 0xC, kind: ptr, to: slab},
+      {name: filled, offset: 0x10, kind: int, min: 0, max: 4, edges: bounded, default: 1},
+      {name: size, offset: 0x14, kind: int, default: 8}, {name: count, offset: 0x18, kind: int, default: 3}]}
+  - {name: nodes, kind: heap, size: 0x3C, fields: [
+      {name: n0data, offset: 4, kind: ptr, to: slab}, {name: n0next, offset: 0xC, kind: ptr, to: nodes, at: 0x14}, {name: n0free, offset: 0x10, kind: u8, default: 0},
+      {name: n1data, offset: 0x18, kind: ptr, to: slab, at: 8}, {name: n1next, offset: 0x20, kind: ptr, to: nodes, at: 0x28}, {name: n1free, offset: 0x24, kind: u8, default: 0},
+      {name: n2data, offset: 0x2C, kind: ptr, to: slab, at: 16}, {name: n2next, offset: 0x34, kind: int, default: 0}, {name: n2free, offset: 0x38, kind: u8, default: 0}]}
+  - {name: slab, kind: heap, size: 24}
+capture: [eax, "out:esi", "out:nodes"]
+cases:
+  - {}
+  - {esi: {filled: 2}}
+  - {esi: {filled: 4}}
+  - {esi: {filled: 0}}
