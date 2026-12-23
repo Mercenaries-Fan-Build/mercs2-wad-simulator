@@ -52,7 +52,7 @@ mod support {
 
 use mercs2_ai::post::{
     condition_4f18b0, row_weight, Chatter, ChatterRow, ConditionWorld, CooldownRows, Cooldowns, Durations,
-    RemarkContext, COOLDOWN_ROWS, COOLDOWN_SLOTS, DURATION_SLOTS,
+    RemarkContext, Words, COOLDOWN_ROWS, COOLDOWN_SLOTS, DURATION_SLOTS,
 };
 use mercs2_formats::fn_vectors::Vectors;
 use std::cell::RefCell;
@@ -265,6 +265,46 @@ fn fn_0045d130_weigh_a_row() {
         weights.insert(got.to_bits());
     }
     assert!(weights.len() >= 7, "{weights:x?}");
+}
+
+/// `0x45D3F0`: al, the row's 0x14 bytes and the lines behind their count, over rows of the shipped layout.
+#[test]
+fn fn_0045d3f0_read_a_row() {
+    let v = load(include_str!("fn_vectors/0045d3f0.vec"), "0x0045d3f0");
+    assert_eq!(v.cases.len(), 13);
+    let mut lines = 0;
+    for c in &v.cases {
+        let pos = word(&c.inputs[0], 0x10) as usize;
+        let (data, version) = (&c.inputs[1], word(&c.inputs[3], 0));
+        let mut words = Words(&data[pos..]);
+        // The spec's stand-in for 0x4F01E0 answers the name's low byte.
+        let row = ChatterRow::read(&mut words, version, &mut |m| m as u8).expect("the data holds the row");
+        assert_eq!(c.output_u32(0) & 0xFF, u32::from(!row.lines.is_empty()), "case {}", c.index);
+
+        let mut exe_row = [0xCDu8; 0x14];
+        exe_row[..6].copy_from_slice(&row.conditions);
+        put(&mut exe_row, 8, row.kind);
+        put(&mut exe_row, 0xC, row.lines.len() as u32);
+        put(&mut exe_row, 0x10, if row.lines.is_empty() { 0 } else { 0x014D_1004 });
+        assert_eq!(c.outputs[1], exe_row, "case {} row", c.index);
+
+        let mut held = vec![0u8; 0x40];
+        if !row.lines.is_empty() {
+            assert!(row.lines.len() <= 4, "case {}: {} lines", c.index, row.lines.len());
+            put(&mut held, 0, row.lines.len() as u32);
+            for (i, line) in row.lines.iter().enumerate() {
+                let at = 4 + 12 * i;
+                put(&mut held, at, line.sound);
+                put16(&mut held, at + 4, line.at_4 as u16);
+                put16(&mut held, at + 6, line.weight as u16);
+                held[at + 8..at + 11].copy_from_slice(&line.missions);
+                held[at + 11] = line.flags;
+            }
+        }
+        assert_eq!(c.outputs[2], held, "case {} lines", c.index);
+        lines += row.lines.len();
+    }
+    assert!(lines > 15, "{lines}");
 }
 
 /// The bytes of one cooldown table.
