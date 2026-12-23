@@ -21,11 +21,6 @@ stubs:
     at: 0x00831F60
     args: [{name: hr}, {name: obj, reg: esi}]
     returns: 0
-  - name: effect_guid
-    convention: stdcall
-    at: 0x00832FC0
-    args: [{name: obj, reg: eax}, {name: out}, {name: key, bytes: 16}]
-    returns: [0x019FAD40]
 args:
   - name: self
     kind: inout
@@ -49,9 +44,8 @@ args:
       - {name: retlen, offset: 0, kind: int, min: 0, max: 0x80, edges: bounded, default: 0x70}
       - {name: pattern, offset: 4, kind: int, edges: none}
       - {name: calls, offset: 8, kind: int, min: 0, max: 0, default: 0}
-  - {name: gsrc, kind: global, address: 0x019FAD40, size: 16}
 capture: [eax, "out:self", "mem:0x00CF1330:4576", calls]
 cases:
-  - {gsrc: "112233445566778899aabbccddeeff00"}
-  - {gsrc: "00000000000000000000000000000000", self: {preset0: 25}}
+  - {}
+  - {self: {preset0: 25}}
 generate: {seed: 83271, count: 1, edges: false}
