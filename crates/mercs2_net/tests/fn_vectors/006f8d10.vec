@@ -1,0 +1,15 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006f8d10
+# name: owed masks cleared, 0x6F8D10 (FactionSync::clear_owed)
+# spec_sha256: 198cf4c442c8d8872d4c903738acb462be1ef315b3d5a49871a9335c488016bc
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: masks:global5@0x00edad24,mask_ff:global1@0x00ed27ff
+# captures: mem:0x00EDAD24:5,mem:0x00ED27FF:1
+# cases: 1
+0	returned	-	5a5a5a5a5a,77	5a0000005a,00
