@@ -28,6 +28,77 @@ fn the_balance_guard_detects_a_leaked_slot() {
     }
 }
 
+/// A handle userdata is a userdata to Lua and its tagged bits to Rust, and pushing the bits gives the same userdata.
+#[test]
+fn a_handle_userdata_reads_as_its_bits_and_pushes_as_itself() {
+    let lua = Lua::new().unwrap();
+    let mt: Table = lua.load("return { __index = { name = function() return 'n' end } }").eval().unwrap();
+    let made = lua.create_handle_userdata(7, Some(&mt)).unwrap();
+    let Value::LightUserData(bits) = made else { panic!("{made:?}") };
+    assert_eq!(bits.0 as usize as u64, HANDLE_TAG | 7);
+    assert_eq!(handle_of(bits), Some(7));
+    lua.globals().set("a", made.clone()).unwrap();
+    lua.globals().set("again", made).unwrap();
+    lua.globals().set("b", lua.create_handle_userdata(8, None).unwrap()).unwrap();
+    let ok: bool = lua
+        .load("return type(a) == 'userdata' and a == again and a ~= b and a:name() == 'n' and getmetatable(b) == nil")
+        .eval()
+        .unwrap();
+    assert!(ok);
+    // Read from the VM it is the bits again, directly and out of a table.
+    for src in ["return a", "return ({ a })[1]"] {
+        let v: Value = lua.load(src).eval().unwrap();
+        assert!(matches!(v, Value::LightUserData(u) if u == bits), "{src}: {v:?}");
+    }
+    assert_eq!(top(&lua), 0);
+}
+
+/// Only the handle userdata read as handles: another userdata stays unmodelled, and a light userdata with the tag but
+/// no userdata behind it stays light.
+#[test]
+fn other_userdata_and_untracked_bits_are_untouched() {
+    let lua = Lua::new().unwrap();
+    lua.create_handle_userdata(1, None).unwrap();
+    let other: Value = lua.load("return newproxy()").eval().unwrap();
+    assert!(matches!(other, Value::Other(_, "userdata")), "{other:?}");
+    let bits = LightUserData((HANDLE_TAG | 99) as usize as *mut std::ffi::c_void);
+    lua.globals().set("g", bits).unwrap();
+    let same: Value = lua.globals().get("g").unwrap();
+    assert!(matches!(same, Value::LightUserData(u) if u == bits), "{same:?}");
+    let light: LightUserData = lua.globals().get("g").unwrap();
+    assert_eq!(light, bits);
+    assert_eq!(handle_of(LightUserData(99 as *mut std::ffi::c_void)), None);
+}
+
+/// A handle userdata is never collected, and closing the state runs no `__gc` of one, while it does run that of any
+/// other userdata.
+#[test]
+fn a_handle_userdata_is_never_finalised() {
+    let file = std::env::temp_dir().join(format!("mercs2-handle-gc-{}", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let path = file.to_str().unwrap().replace('\\', "/");
+    let lua = Lua::new().unwrap();
+    lua.globals().set("PATH", path.as_str()).unwrap();
+    let mt: Table = lua
+        .load("return { __gc = function() local f = io.open(PATH, 'a') f:write('handle ') f:close() end }")
+        .eval()
+        .unwrap();
+    lua.create_handle_userdata(3, Some(&mt)).unwrap();
+    lua.load("collectgarbage('collect') collectgarbage('collect')").exec().unwrap();
+    assert!(!file.exists(), "collected while the state lived");
+    lua.load(
+        "keep = newproxy(true) \
+         getmetatable(keep).__gc = function() local f = io.open(PATH, 'a') f:write('other ') f:close() end",
+    )
+    .exec()
+    .unwrap();
+    drop(mt);
+    drop(lua);
+    let ran = std::fs::read_to_string(&file).unwrap_or_default();
+    let _ = std::fs::remove_file(&file);
+    assert_eq!(ran, "other ");
+}
+
 #[test]
 fn evaluates_and_returns_a_number() {
     let lua = Lua::new().unwrap();
