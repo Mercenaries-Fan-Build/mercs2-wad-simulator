@@ -5187,7 +5187,11 @@ impl Mercs2Game {
                     }
                 }
             }
-            sw.animate(&mut ctx.world.borrow_mut(), ctx.time.dt).unwrap_or_else(|e| panic!("animation pass: {e}"));
+            // The scripts' `Object` animation calls, then the pass; its clip events go to the clip queue.
+            let animations = self.script_host.borrow_mut().take_object_animations();
+            sw.object_animations(&mut ctx.world.borrow_mut(), &animations, ctx.time.dt);
+            let clip_events = sw.animate(&mut ctx.world.borrow_mut(), ctx.time.dt).unwrap_or_else(|e| panic!("animation pass: {e}"));
+            self.runtime.havok_game.clip_events.post(&clip_events);
             for n in sw.take_door_notifications(&ctx.world.borrow()) {
                 self.script_host.borrow_mut().post_door(n);
             }
