@@ -4,7 +4,7 @@
 # image_layout: pe
 # function: 0x00848d50
 # name: 0x848D50 with a positive persona count
-# spec_sha256: 51f550f987ba5a885c2adb9e6126e55125b335861297c9ac2d5d929f934e8e9c
+# spec_sha256: 6464f7ea4744f76172c3ae346de8d279784ec8b084e63eaa4cb11773a04ab16e
 # convention: stdcall
 # pops: 4
 # fpu_cw: 0x027f
