@@ -1,0 +1,55 @@
+# 0x4F13F0 urgent_walk (post.rs), the slot [0x245E664] = 0x4E5CF0. ecx = the queue (messages of 0x30 bytes from +4,
+# their number at +0x5DC4). The counter at 0x24F4824 is SecuROM's own. Replaced: 0x4F16F0 by one that takes the
+# priority from the message's +0x2F and answers its +0x2E; 0x4F1490 by one that adds the message's +0x14 to the number
+# of lines being said [0x14C6B08] and logs the message's address at 0x14D0200; 0x58FB70 (the message, edi = [0x1175E54])
+# by one that logs it at 0x14D0300. Branches: each number of messages, no voice, not urgent, urgent with nothing said
+# and with something said, a count below 0.
+name: fn_004f13f0
+function: 0x004f13f0
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0245E664, bytes: "f05c4e00"}
+  - {address: 0x004F16F0, bytes: "8B4424048A482F88482C8A402EC20400"}
+  - {address: 0x004F1490, bytes: "8B4424048B50140115086B4C018B1500024D01FF0500024D0189049504024D01C20400"}
+  - {address: 0x0058FB70, bytes: "8B4424048B1500034D01FF0500034D0189049504034D01C20400"}
+args:
+  - {name: queue, kind: int, reg: ecx, default: 0x014BAF18, edges: none, min: 0x014BAF18, max: 0x014BAF18}
+  - name: messages
+    kind: global
+    address: 0x014BAF1C
+    size: 0xC0
+    fields:
+      - {name: s0, offset: 0x14, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: o0, offset: 0x2C, kind: u8, min: 0, max: 0, default: 0, edges: none}
+      - {name: f0, offset: 0x2D, kind: u8, min: 0, max: 1, default: 1, edges: none}
+      - {name: h0, offset: 0x2E, kind: u8, min: 0, max: 1, default: 1, edges: none}
+      - {name: p0, offset: 0x2F, kind: u8, min: 0, max: 3, default: 3, edges: none}
+      - {name: s1, offset: 0x44, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: f1, offset: 0x5D, kind: u8, min: 0, max: 1, default: 1, edges: none}
+      - {name: h1, offset: 0x5E, kind: u8, min: 0, max: 1, default: 1, edges: none}
+      - {name: p1, offset: 0x5F, kind: u8, min: 0, max: 3, default: 2, edges: none}
+      - {name: s2, offset: 0x74, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: f2, offset: 0x8D, kind: u8, min: 0, max: 1, default: 1, edges: none}
+      - {name: h2, offset: 0x8E, kind: u8, min: 0, max: 1, default: 1, edges: none}
+      - {name: p2, offset: 0x8F, kind: u8, min: 0, max: 3, default: 1, edges: none}
+      - {name: s3, offset: 0xA4, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: f3, offset: 0xBD, kind: u8, min: 0, max: 1, default: 1, edges: none}
+      - {name: h3, offset: 0xBE, kind: u8, min: 0, max: 1, default: 1, edges: none}
+      - {name: p3, offset: 0xBF, kind: u8, min: 0, max: 3, default: 0, edges: none}
+  - {name: count, kind: global, address: 0x014C0CDC, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 4, default: 4, edges: none}]}
+  - {name: speaking, kind: global, address: 0x014C6B08, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 1, default: 0, edges: none}]}
+  - {name: said, kind: global, address: 0x014D0200, size: 24, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: cued, kind: global, address: 0x014D0300, size: 24, fields: [{name: z, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+capture: ["mem:0x014D0200:24", "mem:0x014D0300:24", "mem:0x014BAF1C:0xC0", "mem:0x014C6B08:4"]
+cases:
+  - {}
+  - {speaking: {v: 1}}
+  - {messages: {s0: 1}}
+  - {messages: {s1: 1}}
+  - {messages: {f0: 0, f2: 0}}
+  - {messages: {h0: 0, h3: 0}}
+  - {count: {v: 0}}
+  - {count: {v: -1}}
+  - {count: {v: 1}}
+generate: {seed: 78, count: 40, edges: false}
