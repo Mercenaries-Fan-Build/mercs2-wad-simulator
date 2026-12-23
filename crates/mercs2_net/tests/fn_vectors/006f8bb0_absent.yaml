@@ -2,13 +2,13 @@ name: 0x6F8BB0 with the second pair's value not present
 function: 0x006f8bb0
 convention: cdecl
 fpu_cw: 0x027F
+slots: auto
 stubs:
   - {name: may, convention: cdecl, args: [], returns: 1, at: 0x006CDC90}
-  - {name: net_ref, convention: cdecl, args: [{name: pair, reg: eax}], returns: [11, 12], at: 0x006C6170}
   - {name: present, convention: cdecl, args: [{name: value, reg: edi}], returns: [1, 0], at: 0x00432740}
 args:
   - {name: client, kind: global, address: 0x00DFBD77, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 1, edges: none}]}
-  - {name: block, kind: global, address: 0x00F77C98, size: 0x244, fields: [{name: n, offset: 0, kind: u8, default: 3, edges: none}, {name: k0, offset: 4, kind: int, default: 5, edges: none}]}
+  - {name: block, kind: global, address: 0x00F77C98, size: 0x244, fields: [{name: n, offset: 0, kind: u8, default: 3, edges: none}, {name: k0, offset: 4, kind: int, default: 5, edges: none}, {name: k1, offset: 12, kind: int, default: 6, edges: none}]}
   - {name: flag, kind: global, address: 0x0117618A, size: 1, fields: [{name: v, offset: 0, kind: u8, default: 9, edges: none}]}
 capture: ["mem:0x00F77C98:0x244", "mem:0x0117618A:1", calls]
 cases:
