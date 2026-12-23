@@ -191,6 +191,200 @@ impl Cooldowns {
             Err(_) => 0.0,
         }
     }
+
+    /// `0x4F2860(ecx = key, edi = the key index)` (slot body `0x247F8F0`): takes `key` out of the index, then puts each
+    /// key of the run of filled slots after it in again, with its row. False for a key of 0 and a key not in the index.
+    pub fn unkey(&mut self, book: &mut CooldownRows, key: u32) -> bool {
+        let Some(slot) = pool_find(key, &self.keys) else {
+            return false;
+        };
+        self.keys[slot] = 0;
+        book.keys_held = book.keys_held.wrapping_sub(1);
+        let mut next = (slot + 1) % COOLDOWN_SLOTS;
+        // The exe runs on until an empty slot; the slot just emptied ends the run within one turn.
+        for _ in 0..COOLDOWN_SLOTS {
+            let moved = self.keys[next];
+            if moved == 0 {
+                break;
+            }
+            self.keys[next] = 0;
+            book.keys_held = book.keys_held.wrapping_sub(1);
+            let row = self.rows[next];
+            self.put_key(book, moved, row);
+            next = (next + 1) % COOLDOWN_SLOTS;
+        }
+        true
+    }
+
+    /// `0x4F2810(ecx = the key index, edx = key; row)`: puts the key in the first empty slot from `key & 0x1FF`, with its
+    /// row. The exe probes for ever in a full index, which holds no more than [`COOLDOWN_ROWS`] keys; this stops after
+    /// one turn.
+    pub fn put_key(&mut self, book: &mut CooldownRows, key: u32, row: i16) {
+        let home = key as usize & (COOLDOWN_SLOTS - 1);
+        let Some(slot) = (0..COOLDOWN_SLOTS).map(|i| (home + i) & (COOLDOWN_SLOTS - 1)).find(|&s| self.keys[s] == 0)
+        else {
+            return;
+        };
+        self.keys[slot] = key;
+        self.rows[slot] = row;
+        book.keys_held = book.keys_held.wrapping_add(1);
+    }
+
+    /// `0x4F2710(eax = place, esi = table)`: ends the row at `place` of the list of rows in use: the list's last takes
+    /// its place, its seconds become 0, its key leaves the index and the row goes back to the free list. A place outside
+    /// the list leaves the list as it is and ends the row the word at `+0xA04` names.
+    pub fn free_row(&mut self, book: &mut CooldownRows, place: i32) {
+        let listed = usize::try_from(place).ok().filter(|&p| (p as i64) < i64::from(book.active_count));
+        let row = listed.and_then(|p| book.active.get(p).copied()).unwrap_or(book.active_miss);
+        if let Some(p) = listed {
+            book.active_count -= 1;
+            if i64::from(place) != i64::from(book.active_count) {
+                if let Some(&last) = book.active.get(book.active_count as usize) {
+                    if let Some(hole) = book.active.get_mut(p) {
+                        *hole = last;
+                    }
+                }
+            }
+        }
+        // The exe indexes with the word as a signed number; a row outside the table is the manager's other memory.
+        let index = usize::try_from(row as i16).ok().filter(|&r| r < COOLDOWN_ROWS);
+        if let Some(r) = index {
+            let key = book.key_of_row[r];
+            self.store_seconds(r, 0.0);
+            if key != 0 {
+                self.unkey(book, key);
+                book.live = book.live.wrapping_sub(1);
+            }
+            book.key_of_row[r] = 0;
+        }
+        if book.free_count < COOLDOWN_ROWS as i32 {
+            if let Some(free) = usize::try_from(book.free_count).ok().and_then(|n| book.free.get_mut(n)) {
+                *free = row;
+            }
+            book.free_count += 1;
+        }
+    }
+
+    /// `0x4F2560(eax = table; dt)`: takes `dt` off the seconds of every row in use and ends each one that reaches 0.
+    pub fn age(&mut self, book: &mut CooldownRows, dt: f32) {
+        let mut place = 0i32;
+        while place < book.active_count {
+            let row = usize::try_from(place).ok().and_then(|p| book.active.get(p).copied()).unwrap_or(book.active_miss);
+            let Some(r) = usize::try_from(row as i16).ok().filter(|&r| r < COOLDOWN_ROWS) else {
+                place += 1;
+                continue;
+            };
+            let left = self.seconds.get(r).copied().unwrap_or(0.0) - dt;
+            self.store_seconds(r, left);
+            if 0.0 >= left {
+                self.free_row(book, place);
+            } else {
+                place += 1;
+            }
+        }
+    }
+
+    /// `0x4F25C0(edi = table; key, seconds)`: holds `key` back for `seconds`. A key with a row has its seconds set, or,
+    /// for seconds not above 0, is ended: the exe passes [`Cooldowns::free_row`] the row's number where it takes a place
+    /// in the list of rows in use. A key without one takes a row, when the seconds are above 0 (or not a number) and a
+    /// row is free. A key of 0 does nothing.
+    pub fn set(&mut self, book: &mut CooldownRows, key: u32, seconds: f32) {
+        if key == 0 {
+            return;
+        }
+        let row = match pool_find(key, &self.keys) {
+            Some(slot) => self.rows[slot],
+            None => self.miss,
+        };
+        let row = if row >= 0 {
+            if 0.0 >= seconds {
+                self.free_row(book, i32::from(row));
+                return;
+            }
+            row
+        } else {
+            if 0.0 >= seconds || book.free_count == 0 {
+                return;
+            }
+            let row = book.take_row();
+            self.put_key(book, key, row);
+            book.live = book.live.wrapping_add(1);
+            row
+        };
+        if let Some(r) = usize::try_from(row).ok().filter(|&r| r < COOLDOWN_ROWS) {
+            self.store_seconds(r, seconds);
+            book.key_of_row[r] = key;
+        }
+    }
+
+    /// Writes the seconds of row `r`, below [`COOLDOWN_ROWS`].
+    fn store_seconds(&mut self, r: usize, seconds: f32) {
+        if self.seconds.len() < COOLDOWN_ROWS {
+            self.seconds.resize(COOLDOWN_ROWS, 0.0);
+        }
+        self.seconds[r] = seconds;
+    }
+}
+
+/// The rows of a cooldown table (`push 0x100` of its constructor `0x4F2500`).
+pub const COOLDOWN_ROWS: usize = 0x100;
+
+/// What one cooldown table's writers keep beside [`Cooldowns`]: the key of each row, the list of rows in use and the
+/// list of free rows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CooldownRows {
+    /// `+0x00`: the rows that hold a key.
+    pub live: u32,
+    /// `+0x404`: the key of each row, 0 for none.
+    pub key_of_row: Vec<u32>,
+    /// `+0x804`: the rows in use; the first `active_count`.
+    pub active: Vec<u16>,
+    /// `+0xA04`: the row read for a place outside the list.
+    pub active_miss: u16,
+    /// `+0xA08`.
+    pub active_count: i32,
+    /// `+0xA10`: the free rows, the last of the first `free_count` taken first.
+    pub free: Vec<u16>,
+    /// `+0xC14`.
+    pub free_count: i32,
+    /// `+0xC1C`: the keys in the index.
+    pub keys_held: u32,
+}
+
+impl Default for CooldownRows {
+    /// The table as `0x4F2500` and `0x4CC350` leave it: no row in use, every row free, row 0 the first to be taken.
+    fn default() -> CooldownRows {
+        CooldownRows {
+            live: 0,
+            key_of_row: vec![0; COOLDOWN_ROWS],
+            active: vec![0; COOLDOWN_ROWS],
+            active_miss: 0,
+            active_count: 0,
+            free: (0..COOLDOWN_ROWS as u16).rev().collect(),
+            free_count: COOLDOWN_ROWS as i32,
+            keys_held: 0,
+        }
+    }
+}
+
+impl CooldownRows {
+    /// `0x4F27B0(eax = table)` (slot body `0x58D5A0`): takes the last free row into the list of rows in use and gives
+    /// its number; -1 with none free.
+    pub fn take_row(&mut self) -> i16 {
+        if self.free_count == 0 {
+            return -1;
+        }
+        // [0x24601A8] = -1
+        self.free_count = self.free_count.wrapping_sub(1);
+        let row = usize::try_from(self.free_count).ok().and_then(|n| self.free.get(n).copied()).unwrap_or(u16::MAX);
+        if self.active_count < COOLDOWN_ROWS as i32 {
+            if let Some(place) = usize::try_from(self.active_count).ok().and_then(|n| self.active.get_mut(n)) {
+                *place = row;
+            }
+            self.active_count += 1;
+        }
+        row as i16
+    }
 }
 
 /// What the manager asks of the game.
@@ -585,18 +779,20 @@ impl Chatter {
             .unwrap_or(self.duration_miss)
     }
 
-    /// `0x4F0EE0(ecx = kind)`: the seconds to hold `kind` back now that a line of it starts: its duration, when the
-    /// cooldowns are on and it is above 0. The exe then puts it in the kinds' table with `0x4F25C0`.
+    /// The seconds `0x4F0EE0(ecx = kind)` holds `kind` back for now that a line of it starts: its duration, when the
+    /// cooldowns are on and it is above 0.
     pub fn kind_cooldown_to_start(&self, kind: u32) -> Option<f32> {
         if !self.kind_cooldowns_on {
             return None;
         }
-        let seconds = Some(self.duration_of(kind)).filter(|&s| s > 0.0);
-        if seconds.is_some() {
-            static INSERT: Once = Once::new();
-            INSERT.call_once(|| println!("[unported] 0x004F25C0 the insert of a kind's cooldown: the kind is not held back"));
+        Some(self.duration_of(kind)).filter(|&s| s > 0.0)
+    }
+
+    /// `0x4F0EE0(ecx = kind)`: puts `kind` in the kinds' table for [`Chatter::kind_cooldown_to_start`]'s seconds.
+    pub fn hold_kind(&mut self, kind: u32) {
+        if let Some(seconds) = self.kind_cooldown_to_start(kind) {
+            self.kinds.set(&mut self.kind_rows, kind, seconds);
         }
-        seconds
     }
 
     /// `0x4F02C0(manager; xmm2 = dt)`: while unlocked, polls the missions every 3 s (`[0xBA8990]`) and asks
@@ -762,6 +958,9 @@ pub struct Chatter {
     pub kinds: Cooldowns,
     /// `+0xBF34`: by chatter line.
     pub lines: Cooldowns,
+    /// The rows of `kinds` and of `lines`, as their writers keep them.
+    pub kind_rows: CooldownRows,
+    pub line_rows: CooldownRows,
     /// The byte `[0xCFDD19]` (1 in the image): 0 makes every kind's cooldown read 0.
     pub kind_cooldowns_on: bool,
     /// `+0x04`: bits 0 and 1 are cleared by the constructor.
@@ -817,6 +1016,8 @@ impl Default for Chatter {
             queues,
             kinds: Cooldowns::default(),
             lines: Cooldowns::default(),
+            kind_rows: CooldownRows::default(),
+            line_rows: CooldownRows::default(),
             kind_cooldowns_on: true,
             a04: 0,
             playing: [Playing::default(); PLAYING_LINES],
