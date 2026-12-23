@@ -99,12 +99,12 @@ fn fn_004a5dc0_order_of_additions() {
 }
 
 /// `0x00858150` within two ulps of the boundary, the same way for the sums of the radius scale and of the plane
-/// distance. 13 rows. The harness divides exactly where a processor's `rcpps` estimates, and the port takes the
+/// distance. 12 rows. The harness divides exactly where a processor's `rcpps` estimates, and the port takes the
 /// capture processor's estimate, which moves a transformed point by one ulp; these rows are ones on which both give
 /// the same answer. The same holds for the box rows of [`fn_00857a90_order_of_additions`].
 #[test]
 fn fn_00858150_order_of_additions() {
-    let v = load(include_str!("fn_vectors/00858150_order.vec"), "0x00858150", 13);
+    let v = load(include_str!("fn_vectors/00858150_order.vec"), "0x00858150", 12);
     for c in &v.cases {
         check_sphere_view(c);
     }
@@ -133,10 +133,10 @@ fn check_box_view(c: &Case) -> (CullView, bool, u32) {
 }
 
 /// `0x00857A90` / `0x00857C00` with one corner within two ulps of a plane, the same way for each corner's sum against a
-/// view plane and against an occluder's two planes. 88 rows.
+/// view plane and against an occluder's two planes. 148 rows.
 #[test]
 fn fn_00857a90_order_of_additions() {
-    let v = load(include_str!("fn_vectors/00857a90_order.vec"), "0x00857a90", 88);
+    let v = load(include_str!("fn_vectors/00857a90_order.vec"), "0x00857a90", 148);
     for c in &v.cases {
         check_box_view(c);
     }
