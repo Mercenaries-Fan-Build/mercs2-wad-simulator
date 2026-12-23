@@ -5966,7 +5966,8 @@ impl EngineHost for GameScriptHost {
                 true
             }
             _ => match mercs2_script::bindings::ObjectAnimation::parse(verb, &args) {
-                Some(Ok(call)) => {
+                Some(Ok(mut call)) => {
+                    *call.object_mut() = self.resolve_guid(*call.object_mut());
                     self.pending_object_animations.push(call);
                     true
                 }
