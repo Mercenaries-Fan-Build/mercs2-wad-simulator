@@ -86,4 +86,10 @@ cases:
   - {dt: "1e30", self: {max: 2, lcount: 2}}
   - {self: {time: -3.0, lcount: 2}, dt: -0.5}
   - {self: {speed: 0.0, lcount: 2}, dt: 3.0}
+  # The strict compares at their boundaries: the time landing exactly on the period (no wrap, 0x8831DA), with and
+  # without a cycle limit, and the ease landing exactly on 1 (it ends, 0x8832FE).
+  - {anim: {duration: 2.0}, self: {time: 1.5, speed: 1.0, cs: 0.0, ce: 0.0, lcount: 2}, dt: 0.5}
+  - {anim: {duration: 2.0}, self: {time: 1.5, speed: 1.0, cs: 0.0, ce: 0.0, max: 1, over: 0, lcount: 2}, dt: 0.5}
+  - {self: {t: 0.5, inv: 4.0, status: 0, lcount: 2}, dt: 0.125}
+  - {self: {t: 0.5, inv: 4.0, status: 2, lcount: 2}, dt: -0.125}
 generate: {seed: 43, count: 300, edges: false}
