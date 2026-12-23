@@ -442,8 +442,9 @@ impl Player {
             Value::Bool(b) => b.to_string().into(),
             Value::Number(n) => number_text(*n).into(),
             Value::Str(s) => s.clone(),
-            Value::Clip(id) => self.clip_path(*id)?.into(),
-            Value::Field(..) => "[object TextField]".into(),
+            // `0x760D95`: a character with no interface left is its handle's path.
+            Value::Field(..) if self.on_stage(v) => "[object TextField]".into(),
+            Value::Clip(_) | Value::Field(..) => self.character_path(v)?.unwrap_or_default().into(),
             Value::Object(o) => self.object_string(o)?,
         })
     }
@@ -460,6 +461,11 @@ impl Player {
             if self.stringing.iter().any(|running| running.same(o)) {
                 return Ok("[type Object]".into());
             }
+            // A `toString` that answers a new object each time passes that guard, and `0x760AC0` calls itself
+            // (`0x760CCF`) with no depth test. Here the script ends.
+            if self.stringing.len() >= MAX_CALL_DEPTH as usize {
+                return Err("toString recursion too deep".into());
+            }
             self.stringing.push(o.clone());
             let text = self.call(&f, &Value::Object(o.clone()), &[]).and_then(|r| self.to_text(&r));
             self.stringing.pop();
@@ -474,7 +480,8 @@ impl Player {
     /// The object interface's text, slot `+4` of its vtable (`[[obj+0x10]+4]`), `None` where the class answers NULL
     /// (`0x811D30`): an array's is its items joined (`0x78DE90`), a Date's is `"Date"` (`0x7B8870`, the string at
     /// `0xBBA238`). The exe's other two overrides, Number `0x784D40` and Boolean `0x78AF80`, and its String object's
-    /// `0x7AF1D0`, belong to wrapper objects this player does not make: `new String` answers a primitive here.
+    /// `0x7AF1D0`, belong to wrapper objects this player does not make: `new String` answers a plain object here (its
+    /// native answers a string, which `new` drops).
     fn class_text(&mut self, o: &Obj) -> Result<Option<Text>, String> {
         let items = match &o.0.borrow().kind {
             Kind::Array(items) => items.clone(),
@@ -524,13 +531,30 @@ impl Player {
     }
 
     fn clip_path(&self, clip: ClipId) -> Result<String, String> {
-        match self.movie.child_of(clip)? {
-            None => Ok(format!("_level{}", self.movie.level_of(clip)?)),
-            Some((parent, depth)) => {
-                let name = self.movie.clip(parent)?.children[&depth].name.clone().unwrap_or_default();
-                Ok(format!("{}.{name}", self.clip_path(parent)?))
-            }
+        self.movie.path_of(clip)
+    }
+
+    /// Whether the clip or text field a character value refers to is still on stage.
+    fn on_stage(&self, v: &Value) -> bool {
+        match v {
+            Value::Clip(id) => self.movie.exists(*id),
+            Value::Field(parent, depth) => self.movie.clip(*parent).is_ok_and(|c| c.children.contains_key(depth)),
+            _ => false,
         }
+    }
+
+    /// The character a character value stands for, `0x761370`: itself while it is on stage; else whatever its path
+    /// names now (the handle's pointer is null, and the handle's path is looked up again, `0x771140`); else none.
+    fn resolve_character(&mut self, v: &Value) -> Result<Option<Value>, String> {
+        if self.on_stage(v) {
+            return Ok(Some(v.clone()));
+        }
+        let Some(path) = self.character_path(v)? else { return Ok(None) };
+        // An unnamed instance has no path that names it.
+        if path.split('.').any(str::is_empty) {
+            return Ok(None);
+        }
+        self.target_of(self.movie.root, &path)
     }
 
     pub fn vars(&mut self, clip: ClipId) -> Obj {
@@ -1360,23 +1384,30 @@ impl Player {
     /// its `valueOf` member returns when `GetMemberRaw` finds one, whatever that is (undefined when the member is no
     /// function). Without one it is a string: a character's path, else an object's class text ([`Player::class_text`]), else
     /// its `ToString` `0x760AC0` (which calls a script's `toString`). There is no recursion guard here; `0x760AC0` has one.
+    ///
+    /// A character that has left the stage is looked up by its path ([`Player::resolve_character`]); when that names
+    /// nothing there is no member to ask for (`0x7620D6`) and the answer is the path its handle holds (`0x762162`).
     fn primitive_of(&mut self, v: &Value) -> Result<Value, String> {
-        let member = match v {
-            Value::Object(o) => o.get("valueOf"),
-            Value::Clip(_) | Value::Field(..) => {
-                let found = self.get_member(v, "valueOf")?;
-                // A member holding `undefined` is found all the same.
-                let held = match v {
-                    Value::Clip(id) => self.vars(*id).get("valueOf").is_some(),
-                    Value::Field(parent, depth) => self.field_vars_of(*parent, *depth).get("valueOf").is_some(),
-                    _ => false,
-                };
-                (held || !matches!(found, Value::Undefined)).then_some(found)
-            }
+        let (this, member) = match v {
+            Value::Object(o) => (v.clone(), o.get("valueOf")),
+            Value::Clip(_) | Value::Field(..) => match self.resolve_character(v)? {
+                Some(this) => {
+                    let found = self.get_member(&this, "valueOf")?;
+                    // A member holding `undefined` is found all the same.
+                    let held = match &this {
+                        Value::Clip(id) => self.vars(*id).get("valueOf").is_some(),
+                        Value::Field(parent, depth) => self.field_vars_of(*parent, *depth).get("valueOf").is_some(),
+                        _ => false,
+                    };
+                    let member = (held || !matches!(found, Value::Undefined)).then_some(found);
+                    (this, member)
+                }
+                None => (v.clone(), None),
+            },
             _ => return Ok(v.clone()),
         };
         if let Some(f) = member {
-            return self.call(&f, v, &[]);
+            return self.call(&f, &this, &[]);
         }
         Ok(match v {
             Value::Object(o) => Value::Str(match self.class_text(o)? {
@@ -1405,15 +1436,20 @@ impl Player {
     }
 
     /// A character's path string (its handle's `NamePath`, handle `+0xC`), `None` for a value that is not a character.
+    /// One that has left the stage keeps the path it had.
     fn character_path(&mut self, v: &Value) -> Result<Option<String>, String> {
-        match v {
-            Value::Clip(id) => Ok(Some(self.clip_path(*id)?)),
-            Value::Field(parent, depth) => {
+        let gone = match v {
+            Value::Clip(id) if self.on_stage(v) => return Ok(Some(self.clip_path(*id)?)),
+            Value::Field(parent, depth) if self.on_stage(v) => {
                 let name = self.movie.clip(*parent)?.children[depth].name.clone().unwrap_or_default();
-                Ok(Some(format!("{}.{name}", self.clip_path(*parent)?)))
+                return Ok(Some(format!("{}.{name}", self.clip_path(*parent)?)));
             }
-            _ => Ok(None),
-        }
+            Value::Clip(id) => self.movie.gone_clip_path(*id),
+            Value::Field(parent, depth) => self.movie.gone_field_path(*parent, *depth),
+            _ => return Ok(None),
+        };
+        let path = gone.ok_or_else(|| format!("{v:?} was never on stage"))?;
+        Ok(Some(path.to_string()))
     }
 
     fn strict_equals(&mut self, a: &Value, b: &Value) -> Result<bool, String> {
@@ -2922,6 +2958,23 @@ mod tests {
         assert!(p.stringing.is_empty());
     }
 
+    /// A `toString` that answers a new object with the same `toString` ends the script, not the stack.
+    #[test]
+    fn to_string_of_ever_new_objects_stops_the_script() {
+        let mut p = player(vec![vec![]]);
+        let object = p.new_object();
+        let again = p.native(|p, this, _| {
+            let Value::Object(this) = this else { return Err("not an object".into()) };
+            let next = p.new_object();
+            next.set("toString", this.get("toString").ok_or("no toString")?);
+            Ok(Value::Object(next))
+        });
+        object.set("toString", again);
+        let error = p.to_text(&Value::Object(object)).expect_err("the recursion is bounded");
+        assert_eq!(error, "toString recursion too deep");
+        assert!(p.stringing.is_empty());
+    }
+
     #[test]
     fn number_text_is_flash_shaped() {
         assert_eq!(number_text(5.0), "5");
@@ -3113,11 +3166,101 @@ mod fn_vectors_flash_toprim {
         }
     }
 
-    // OPEN 0x00762090: a character value whose clip (or text field) has been removed. The exe finds no object interface
-    // (`0x761370` answers NULL, `0x7620D6`), looks no `valueOf` up and answers the handle's path string (`0x762162`), so
-    // `removed < 1` and `removed > 1` are undefined, `removed + 1` is the path joined with "1", and Increment the same.
-    // The port's `primitive_of` reaches `Movie::child_of` through `get_member` and returns `Err("clip N is gone")`: the
-    // script stops.
+    /// What each opcode gives for a clip on stage and for one that has left it. A live clip's `valueOf` answers the
+    /// clip, so it is no string and no number; a removed one has no interface (`0x7620D6`) and its `ToPrimitive` is
+    /// the path its handle holds (`0x762162`), which `ToString` also gives (`0x760D95`) and `==` compares
+    /// (`0x761AEF`); `ToNumber` of a character is NaN whether it is there or not (`0x760F09`).
+    #[test]
+    fn every_operator_on_a_live_and_on_a_removed_clip() {
+        let (mut p, clip) = player();
+        let live = Value::Clip(clip);
+        let text = |s: &str| Value::Str(s.into());
+        let undefined = |v: Value| assert!(matches!(v, Value::Undefined), "{v:?}");
+        let is_true = |v: Value| assert!(matches!(v, Value::Bool(true)), "{v:?}");
+        let is_text = |v: Value, want: &str| assert!(matches!(&v, Value::Str(s) if &**s == want), "{v:?}");
+        let nan = |v: Value| assert!(matches!(v, Value::Number(n) if n.is_nan()), "{v:?}");
+        let run = |p: &mut Player, a: &Value| {
+            [
+                operate(p, 0x48, a.clone(), Some(text("_level0.c"))),
+                operate(p, 0x67, a.clone(), Some(text("_level0.a"))),
+                operate(p, 0x48, a.clone(), Some(Value::Number(1.0))),
+                operate(p, 0x67, a.clone(), Some(Value::Number(1.0))),
+                operate(p, 0x50, a.clone(), None),
+                operate(p, 0x47, a.clone(), Some(Value::Number(1.0))),
+                operate(p, 0x47, a.clone(), Some(text("x"))),
+                operate(p, 0x49, a.clone(), Some(text("_level0.b"))),
+                operate(p, 0x49, text("_level0.b"), Some(a.clone())),
+                operate(p, 0x49, a.clone(), Some(Value::Number(1.0))),
+                operate(p, 0x49, a.clone(), Some(a.clone())),
+                operate(p, 0x4B, a.clone(), None),
+                operate(p, 0x4A, a.clone(), None),
+            ]
+        };
+
+        let [less_text, more_text, less, more, increment, add, join, eq_text, text_eq, eq_one, same, string, number] =
+            run(&mut p, &live);
+        [less_text, more_text, less, more].into_iter().for_each(undefined);
+        nan(increment);
+        nan(add);
+        is_text(join, "_level0.bx");
+        // A character on the left reads the right's `+4` as a handle (`0x761AEF`), so a string there is unequal.
+        assert!(matches!(eq_text, Value::Bool(false)));
+        is_true(text_eq);
+        assert!(matches!(eq_one, Value::Bool(false)));
+        is_true(same);
+        is_text(string, "_level0.b");
+        nan(number);
+
+        let (depth, _) = p.movie.find_child(p.movie.root, "b").expect("find").expect("the clip is placed");
+        p.movie.remove(p.movie.root, depth).expect("remove");
+        let [less_text, more_text, less, more, increment, add, join, eq_text, text_eq, eq_one, same, string, number] =
+            run(&mut p, &live);
+        is_true(less_text);
+        is_true(more_text);
+        undefined(less);
+        undefined(more);
+        is_text(increment, "_level0.b1");
+        is_text(add, "_level0.b1");
+        is_text(join, "_level0.bx");
+        assert!(matches!(eq_text, Value::Bool(false)));
+        is_true(text_eq);
+        assert!(matches!(eq_one, Value::Bool(false)));
+        is_true(same);
+        is_text(string, "_level0.b");
+        nan(number);
+
+        // A new clip of the same name is what the handle's path then names, and it is asked for its `valueOf`.
+        let next = p.movie.empty_child(p.movie.root, "b", depth).expect("a new clip");
+        let five = p.native(|_, _, _| Ok(Value::Number(5.0)));
+        p.vars(next).set("valueOf", five);
+        assert!(matches!(p.primitive_of(&live), Ok(Value::Number(n)) if n == 5.0));
+    }
+
+    /// A removed text field, and a clip removed with its parent, keep their paths too.
+    #[test]
+    fn a_removed_field_and_a_removed_childs_child_keep_their_paths() {
+        let (mut p, clip) = player();
+        let inner = p.movie.empty_child(clip, "c", 1).expect("a clip in b");
+        let (depth, _) = p.movie.find_child(p.movie.root, "b").expect("find").expect("the clip is placed");
+        p.movie.remove(p.movie.root, depth).expect("remove");
+        assert!(matches!(p.primitive_of(&Value::Clip(inner)), Ok(Value::Str(s)) if &*s == "_level0.b.c"));
+
+        let mut def = MovieDef { stage: [0, 12800, 0, 7200], frame_rate: 30.0, ..MovieDef::default() };
+        def.characters.insert(3, mercs2_formats::gfx_def::Character::EditText(Default::default()));
+        def.timeline = Timeline {
+            declared_frames: 1,
+            frames: vec![vec![Control::Place(Place { depth: 1, character: Some(3), name: Some("t".into()), ..Place::default() })]],
+            ..Timeline::default()
+        };
+        let mut p = Player::new(Movie::new(Rc::new(def)).expect("movie")).expect("player");
+        let root = p.movie.root;
+        let (depth, _) = p.movie.find_child(root, "t").expect("find").expect("the field is placed");
+        let field = Value::Field(root, depth);
+        p.movie.remove(root, depth).expect("remove");
+        assert!(matches!(p.primitive_of(&field), Ok(Value::Str(s)) if &*s == "_level0.t"));
+        assert_eq!(&*p.to_text(&field).expect("to string"), "_level0.t");
+        assert!(p.equals(&field, &Value::Str("_level0.t".into())).is_ok());
+    }
 
     /// Run the opcode `op` on `a` and `b` (`b` absent for a one-operand opcode) held in two clip variables, and hand
     /// back what it pushed.
