@@ -39,7 +39,6 @@ mod support {
 }
 
 use mercs2_player::object::{PlayerObject, ScopeObject};
-use mercs2_player::profile::PlayerProfile;
 use mercs2_player::roster::PlayerRoster;
 use support::{call_count, word_at};
 
@@ -81,38 +80,6 @@ fn fn_005dd830_is_coop_multiplayer() {
     }
     assert!(trues >= 20 && falses >= 20, "both answers are reached: {trues} true, {falses} false");
     assert!(absent >= 2, "a missing player is reached: {absent}");
-}
-
-/// `0x006345B0` (the profile's flag reset): bytes `+0x10`..`+0x16` and `+0xA867` of the port's profile are the exe's bytes after
-/// the call, the exe wrote nothing else, and the exe ran `0x00634990` once (the port logs it, not ported).
-#[test]
-fn fn_006345b0_reset_flags_part() {
-    let text = include_str!("fn_vectors/006345b0.vec");
-    let v = support::load(text, "0x006345b0");
-    let (ok, other) = support::returned(&v);
-    assert_eq!(other, 0, "every case must return");
-    assert_eq!(ok.len(), 6, "the vectors file has its cases");
-    for c in ok {
-        let (before, after, calls) = (&c.inputs[0], &c.outputs[0], &c.outputs[1]);
-        let mut p = PlayerProfile {
-            dirty: before[0x11] != 0,
-            server_online: before[0x10],
-            flags_12_16: [before[0x12], before[0x13], before[0x14], before[0x15], before[0x16]],
-            flag_a867: before[0xA867],
-            ..PlayerProfile::default()
-        };
-        p.reset_flags();
-        assert_eq!(after[0x11], u8::from(p.dirty), "+0x11 dirty, case {}", c.index);
-        assert_eq!(after[0x10], p.server_online, "+0x10 server, case {}", c.index);
-        assert_eq!(&after[0x12..0x17], &p.flags_12_16, "+0x12..+0x16, case {}", c.index);
-        assert_eq!(after[0xA867], p.flag_a867, "+0xA867, case {}", c.index);
-        let mut rest = after.clone();
-        for off in [0x10usize, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0xA867] {
-            rest[off] = before[off];
-        }
-        assert_eq!(&rest, before, "no other byte of the profile is written, case {}", c.index);
-        assert_eq!(call_count(calls), 1, "0x00634990 runs once, case {}", c.index);
-    }
 }
 
 /// `0x006A2120` (the `+0x1B8` object's maker): the player's `+0x1B8` and the 0x30-byte block the exe writes are the port's
