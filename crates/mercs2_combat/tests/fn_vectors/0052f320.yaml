@@ -1,0 +1,57 @@
+name: a point inside the world box and near a viewer, 0x52F320 (FUN_0052F320, projectile::point_in_play)
+function: 0x0052f320
+convention: cdecl
+fpu_cw: 0x027F
+# eax = the point; [esp+4] = the radius. The box 0x0179C7BC..0x0179C7D0 is poked with what FUN_005168B0 writes
+# (±4096, [0xBB903C]). 0x517150 runs as it is, on the viewer table (four positions of 12 bytes at 0x0179C800,
+# a joined byte each at 0x0179C830).
+poke:
+  - {address: 0x0179C7BC, bytes: "000080C5000080C5000080C5000080450000804500008045"}
+# Reaching the branches: each face of the box and its neighbours, NaN, radius 0, negative, NaN, positive with a
+# viewer near, far and absent.
+args:
+  - {name: p, kind: in, size: 12, reg: eax, fields: [{name: x, offset: 0, kind: f32, min: -5000, max: 5000, default: 1.0}, {name: y, offset: 4, kind: f32, min: -5000, max: 5000, default: 2.0}, {name: z, offset: 8, kind: f32, min: -5000, max: 5000, default: 3.0}]}
+  - {name: radius, kind: f32, min: -10, max: 500, default: 50.0}
+  - name: viewers
+    kind: global
+    address: 0x0179C800
+    size: 0x30
+    fields:
+      - {name: x0, offset: 0x00, kind: f32, min: -300, max: 300, default: 10.0}
+      - {name: y0, offset: 0x04, kind: f32, min: -300, max: 300, default: 0.0}
+      - {name: z0, offset: 0x08, kind: f32, min: -300, max: 300, default: 0.0}
+      - {name: x3, offset: 0x24, kind: f32, min: -300, max: 300, default: 900.0}
+      - {name: y3, offset: 0x28, kind: f32, min: -300, max: 300, default: 900.0}
+      - {name: z3, offset: 0x2C, kind: f32, min: -300, max: 300, default: 900.0}
+  - name: joined
+    kind: global
+    address: 0x0179C830
+    size: 4
+    fields:
+      - {name: j0, offset: 0, kind: u8, min: 0, max: 1, default: 1}
+      - {name: j3, offset: 3, kind: u8, min: 0, max: 1, default: 0}
+capture: [eax]
+cases:
+  - {}
+  - {joined: {j0: 0}}
+  - {joined: {j0: 0, j3: 1}, viewers: {x3: 1.0, y3: 2.0, z3: 3.0}}
+  - {radius: 1.0}
+  - {radius: 0.0, joined: {j0: 0}}
+  - {radius: -1.0, joined: {j0: 0}}
+  - {radius: "nan", joined: {j0: 0}}
+  - {p: {x: 4096.0}, radius: 0.0}
+  - {p: {x: 4096.001}, radius: 0.0}
+  - {p: {x: -4096.0}, radius: 0.0}
+  - {p: {x: -4096.001}, radius: 0.0}
+  - {p: {y: 4096.0}, radius: 0.0}
+  - {p: {y: 4096.001}, radius: 0.0}
+  - {p: {y: -4096.0}, radius: 0.0}
+  - {p: {y: -4096.001}, radius: 0.0}
+  - {p: {z: 4096.0}, radius: 0.0}
+  - {p: {z: 4096.001}, radius: 0.0}
+  - {p: {z: -4096.0}, radius: 0.0}
+  - {p: {z: -4096.001}, radius: 0.0}
+  - {p: {x: "nan"}, radius: 0.0}
+  - {p: {y: "nan"}, radius: 0.0}
+  - {p: {z: "nan"}, radius: 0.0}
+generate: {seed: 11, count: 60, edges: true}
