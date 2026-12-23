@@ -329,6 +329,31 @@ fn looping_voice_comes_back_when_a_wave_is_free() {
     assert_eq!(state(&pool, ambient), InstanceState::Looping);
 }
 
+/// A paused voice whose wave is stolen keeps its slot until it is resumed: then a looping one takes a wave again and
+/// any other is over.
+#[test]
+fn paused_voice_keeps_its_slot_when_its_wave_is_stolen() {
+    for looping in [false, true] {
+        let mut pool = VoicePool::with_waves(8, 1);
+        let held = pool.acquire(&VoiceRequest { priority: 1, looping, ..req() }).expect("an instance");
+        start_waves(&mut pool);
+        pool.get_mut(held).expect("in use").state = InstanceState::Paused;
+        let high = pool.acquire(&VoiceRequest { priority: 9, ..req() }).expect("an instance");
+        start_waves(&mut pool);
+        for _ in 0..4 {
+            pool.tick(0.01);
+        }
+        assert!(pool.holds_wave(high) && !pool.holds_wave(held));
+        assert_eq!(state(&pool, held), InstanceState::Paused, "looping {looping}");
+        pool.mark_finished(high);
+        pool.get_mut(held).expect("still in use").state = InstanceState::Playing;
+        pool.tick(0.01);
+        assert_eq!(pool.holds_wave(held), looping);
+        let want = if looping { InstanceState::Looping } else { InstanceState::Finished };
+        assert_eq!(state(&pool, held), want);
+    }
+}
+
 /// Stopping a sound that has no wave ends it without a fade: it is never heard.
 #[test]
 fn stop_before_the_wave_is_silent() {
