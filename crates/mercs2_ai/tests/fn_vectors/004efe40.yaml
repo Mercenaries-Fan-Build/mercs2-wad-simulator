@@ -1,0 +1,34 @@
+# 0x4EFE40 Chatter::default (post.rs): the constructor of the manager 0x14BAF08; no argument, returns it. Array
+# constructors for the 2 queues and the 20 records, the two cooldown tables (0x4F2500, a jump through a slot), the scalar
+# members, memset of each queue and its player's index. Run twice on random bytes at what is captured: the manager's
+# vtable and flags, each queue's player, first message and count, the records, the list counts, what the port has of
+# each cooldown table (keys, miss), the poll's members, and 0x16E930C.
+name: fn_004efe40
+function: 0x004efe40
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+max_steps: 500000
+# The harness's memset writes only into argument buffers, and these queues are globals: 0x9EE8D8 (jmp [memset]) is
+# replaced by `rep stosb` with the same arguments and result.
+poke:
+  - {address: 0x009EE8D8, bytes: "578B7C24088B44240C8B4C2410F3AA5F8B442404C3"}
+args:
+  - {name: head, kind: global, address: 0x014BAF08, size: 8}
+  - {name: q0, kind: global, address: 0x014BAF18, size: 0x5DC8}
+  - {name: q1, kind: global, address: 0x014C0CE0, size: 0x5DC8}
+  - {name: counts, kind: global, address: 0x014C6B04, size: 12}
+  - {name: free_counts, kind: global, address: 0x014C6B60, size: 12}
+  - {name: records, kind: global, address: 0x014C6B6C, size: 0x2D0}
+  - {name: lines_miss, kind: global, address: 0x014C7A5C, size: 4}
+  - {name: lines_keys, kind: global, address: 0x014C7E60, size: 0x800}
+  - {name: kinds_miss, kind: global, address: 0x014C9280, size: 4}
+  - {name: kinds_keys, kind: global, address: 0x014C9684, size: 0x800}
+  - {name: poll_a, kind: global, address: 0x014C9E84, size: 8}
+  - {name: missions, kind: global, address: 0x014C9F0C, size: 0x200}
+  - {name: poll_b, kind: global, address: 0x014CA14C, size: 12}
+  - {name: duration_miss, kind: global, address: 0x016E930C, size: 4}
+capture: [eax, "mem:0x014BAF08:8", "mem:0x014BAF18:0x34", "mem:0x014C0CDC:4", "mem:0x014C0CE0:0x34", "mem:0x014C6AA4:4", "mem:0x014C6B04:12", "mem:0x014C6B60:12", "mem:0x014C6B6C:0x2D0", "mem:0x014C7A5C:2", "mem:0x014C7E60:0x800", "mem:0x014C9280:2", "mem:0x014C9684:0x800", "mem:0x014C9E84:5", "mem:0x014C9F0C:0x200", "mem:0x014CA14C:12", "mem:0x016E930C:4"]
+generate: {seed: 101, count: 2, edges: false}
