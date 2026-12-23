@@ -1,0 +1,55 @@
+name: the HomingTarget template's loader, 0x65DB10 (FUN_0065DB10, stats::HomingTarget::from_fields)
+function: 0x0065db10
+convention: cdecl
+fpu_cw: 0x027F
+# Stack: (key). It reads Heat, Radar, Grapple and NeedsDriver by name, builds the 16-byte record and inserts it.
+# Stand-ins poked over the callees:
+#   0x656320 (edx = name, [esp+4] = default, result in xmm0): the field's value where the case holds it, else the
+#     default. It knows the names 0xBC7454 (Heat), 0xBC745C (Radar), 0xBC6800 (Grapple).
+#   0x656890 (edx = 0xBC9BD8 NeedsDriver, [esp+4] = default): the same for the flag, result in al.
+#   the vtable call through [[0x00EDC6D8]]+0x1C: a `ret 0xC` at 0x65DC00.
+#   0x64A600 (key, record; `ret 8`): copies the record to 0x1100100.
+# The container's count word 0x17BE6D4 is not changed by the stand-in, so the registration branch is not taken.
+poke:
+  - {address: 0x00656320, bytes: "81FA5474BC007519833D00001001007409F30F100504001001C3F30F10442404C381FA5C74BC007519833D08001001007409F30F10050C001001C3F30F10442404C381FA0068BC007519833D10001001007409F30F100514001001C3F30F10442404C3CC"}
+  - {address: 0x00656890, bytes: "833D180010010075058B442404C3A11C001001C3"}
+  - {address: 0x0065DC00, bytes: "C20C00"}
+  - {address: 0x0064A600, bytes: "5657518B742414BF00011001B904000000F3A5595F5EC20800"}
+  - {address: 0x00EDC6D8, bytes: "40001001"}
+# Reaching the branches: every field absent, every field present, each absent alone, the flag both ways.
+args:
+  - {name: key, kind: int, min: 0x7001, max: 0x7001}
+  - name: fields
+    kind: global
+    address: 0x01100000
+    size: 0x20
+    fields:
+      - {name: has_heat, offset: 0x00, kind: int, min: 0, max: 1, default: 0, edges: bounded}
+      - {name: heat, offset: 0x04, kind: f32}
+      - {name: has_radar, offset: 0x08, kind: int, min: 0, max: 1, default: 0, edges: bounded}
+      - {name: radar, offset: 0x0C, kind: f32}
+      - {name: has_grapple, offset: 0x10, kind: int, min: 0, max: 1, default: 0, edges: bounded}
+      - {name: grapple, offset: 0x14, kind: f32}
+      - {name: has_driver, offset: 0x18, kind: int, min: 0, max: 1, default: 0, edges: bounded}
+      - {name: driver, offset: 0x1C, kind: int, min: 0, max: 1, default: 0, edges: bounded}
+  - name: object
+    kind: global
+    address: 0x01100040
+    size: 4
+    fields: [{name: vtable, offset: 0, kind: int, min: 0x01100080, max: 0x01100080}]
+  - name: vtable
+    kind: global
+    address: 0x01100080
+    size: 0x20
+    fields: [{name: slot, offset: 0x1C, kind: int, min: 0x0065DC00, max: 0x0065DC00}]
+capture: ["mem:0x01100100:16"]
+cases:
+  - {}
+  - {fields: {has_heat: 1, heat: 0.75, has_radar: 1, radar: 0.5, has_grapple: 1, grapple: 2.0, has_driver: 1, driver: 1}}
+  - {fields: {has_heat: 1, heat: 0.0, has_radar: 1, radar: 0.0, has_grapple: 1, grapple: 0.0, has_driver: 1, driver: 0}}
+  - {fields: {has_heat: 1, heat: 3.0}}
+  - {fields: {has_radar: 1, radar: 3.0}}
+  - {fields: {has_grapple: 1, grapple: 3.0}}
+  - {fields: {has_driver: 1, driver: 1}}
+  - {fields: {has_heat: 1, heat: "nan", has_radar: 1, radar: "inf", has_grapple: 1, grapple: "-0"}}
+generate: {seed: 7, count: 40, edges: false}
