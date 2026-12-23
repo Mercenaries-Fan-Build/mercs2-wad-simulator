@@ -1,0 +1,33 @@
+# 0x736A80 (ecx = the node, stack = dt, ret 4): nothing with +0x1C bit 4 set; else for each of vt[+0x0C]() inputs,
+# vt[+0x10](i) gives a link whose [+4] is the source, which is advanced by the same function; then vt[+0x40](dt) and the bit.
+# The vtable slots are recording stubs. The links and the two sources are at fixed addresses in the unused end of .data.
+# The root has two inputs (count list 2, 0, 0); source 1's bit 4 (b1) decides whether it is walked. Cases reach: root done,
+# both sources walked, one source done.
+function: 0x00736a80
+name: fn_00736a80_node_advance
+convention: thiscall
+fpu_cw: 0x027F
+stubs:
+  - {name: count, convention: thiscall, args: [{name: self, reg: ecx}], returns: [2, 0, 0]}
+  - {name: input, convention: thiscall, args: [{name: self, reg: ecx}, {name: i}], returns: [27197696, 27197712]}
+  - {name: advance, convention: thiscall, args: [{name: self, reg: ecx}, {name: dt}], returns: 0}
+args:
+  - {name: node, kind: this, size: 0x20, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: f, offset: 0x1C, kind: u8, default: 0, min: 0, max: 255}]}
+  - {name: dt, kind: f32, min: -1, max: 1}
+  - {name: vt, kind: heap, size: 0x44, fields: [
+      {name: c, offset: 0x0C, kind: stub, to: count},
+      {name: i, offset: 0x10, kind: stub, to: input},
+      {name: a, offset: 0x40, kind: stub, to: advance}]}
+  - {name: links, kind: global, address: 0x019F0100, size: 0x20, fields: [
+      {name: s1, offset: 4, kind: int, default: 27197952, edges: none, min: 27197952, max: 27197952},
+      {name: s2, offset: 0x14, kind: int, default: 27198208, edges: none, min: 27198208, max: 27198208}]}
+  - {name: one, kind: global, address: 0x019F0200, size: 0x20, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: f, offset: 0x1C, kind: u8, default: 0, min: 0, max: 255}]}
+  - {name: two, kind: global, address: 0x019F0300, size: 0x20, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: f, offset: 0x1C, kind: u8, default: 0, min: 0, max: 255}]}
+capture: ["out:node", "out:one", "out:two", calls]
+cases:
+  - {node: {f: "0x10"}}
+  - {}
+  - {one: {f: "0x10"}}
+  - {two: {f: "0x1F"}}
+  - {node: {f: "0xEF"}, dt: 0.5}
+generate: {seed: 7368, count: 30}
