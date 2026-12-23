@@ -1,0 +1,18 @@
+# 0x8410D0 when every allocation answers 0 (see 008410d0.yaml): no endpoint is constructed, both pointers are 0, no ring is
+# made and +9 = 1. The state is not 2: with 2 the exe writes through the null endpoint pointers.
+function: 0x008410D0
+name: fn_008410d0_fail
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - {name: alloc, convention: cdecl, at: 0x0084AC20, args: [{name: size}, {name: one}], returns: 0}
+args:
+  - {name: self, kind: int, edges: bounded, min: 0x017C8000, max: 0x017C8000, default: 0x017C8000}
+  - {name: obj, kind: global, address: 0x017C8000, size: 0x40, fields: [{name: started, offset: 9, kind: u8, default: 0}, {name: ep24, offset: 0x24, kind: int, default: 0x24242424}, {name: ep28, offset: 0x28, kind: int, default: 0x28282828}, {name: inner, offset: 0x3C, kind: int, default: 0x017D2000}]}
+  - {name: ringp, kind: global, address: 0x017CF444, size: 4, fields: [{name: p, offset: 0, kind: int, default: 0}]}
+  - {name: inner, kind: global, address: 0x017D2000, size: 0x40, fields: [{name: state, offset: 0x24, kind: int, default: 1}]}
+  - {name: heap, kind: global, address: 0x0117640C, size: 4}
+capture: ["out:obj", "out:ringp", calls]
+cases:
+  - {}
