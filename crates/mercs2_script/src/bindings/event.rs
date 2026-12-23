@@ -630,8 +630,8 @@ const ROSTER_SENTINELS: [u64; 2] = [0xF000_0000, 0xF000_0001];
 
 /// The result of the parse `0x5F1530` on an `Event.ObjectHealth` registration's arguments.
 enum HealthParse {
-    /// A read the exe's reader rejects: `Event.Create` returns nil (`0x5F1599`, no message), or a guid with no health
-    /// record ("Invalid object", printed by [`parse_health`]).
+    /// A read the exe's reader rejects: `Event.Create` returns nil (`0x5F1599`, no message), or a guid that is no object
+    /// or a node the object lacks (printed by [`parse_health`]).
     Rejected,
     /// Registered and never answered; the reason is logged once at `Event.Create`. The sentinels walk the roster
     /// (`0x5F172A`); that is not ported.
@@ -641,8 +641,12 @@ enum HealthParse {
 
 /// `0x5F1530`'s reads on `{guid, op, threshold}`, or on the four-argument form `{guid, node, op, threshold}` (the form is
 /// the count of the argument list, `ecx >= 0x20`). A subject of 0 is rejected: no record can hold guid 0 (INFERRED).
-/// After the reads, the exe's common tail (`0x5F15DC`) looks the subject up in its object table (`0x17C02D8`): a sentinel
-/// skips the lookup, any other guid without a record is "Invalid object" (`0xBBAFAC`) and the parse is false.
+/// After the reads, the exe's common tail (`0x5F15DC`) passes a sentinel and otherwise looks the subject up in its object
+/// table `0x17C02D8` (`0x5F15FA`): no row is "Invalid object" (`0xBBAFAC`) and the parse is false. Then, by the node
+/// (`0x5F162E`): `*` passes (`0x5F1638`); another node must be one of the object's NodeHealth nodes (`0x649440`), else
+/// "Nodehealth not found" (`0xBBAFBC`); node 0 needs a row of the `Health` pool `0x17BBF58` (`0x5F167E`), its own or its
+/// template's, else "No health found" (`0xBBAF9C`). The host cannot be asked for that row of an object with no live
+/// record ([`crate::EngineHost::object_has_health_record`] answers for a live one only), so such a subject is registered.
 fn parse_health(params: &Table, host: &SharedHost) -> LuaResult<HealthParse> {
     let subject = Guid::from_value(&params.get::<Value>(1)?).raw();
     if subject == 0 {
@@ -661,18 +665,21 @@ fn parse_health(params: &Table, host: &SharedHost) -> LuaResult<HealthParse> {
     let Ok(op) = params.get::<String>(op_index) else { return Ok(HealthParse::Rejected) };
     let Ok(threshold) = params.get::<f32>(threshold_index) else { return Ok(HealthParse::Rejected) };
     let sentinel = ROSTER_SENTINELS.contains(&subject);
-    if !sentinel && !host.borrow().object_has_health_record(subject) {
-        eprintln!("[ObjectHealth] Invalid object: guid {subject:#x} has no health record (0xBBAFAC): Event.Create returns nil");
-        return Ok(HealthParse::Rejected);
-    }
     if sentinel {
         return Ok(HealthParse::Unanswered("a roster sentinel subject (every character) is not ported"));
     }
-    // `0x5F1530` (`0x5F1618`-`0x5F1650`): a node other than `*` is looked up in the object's NodeHealth (`0x649440`),
-    // else "Nodehealth not found" (`0xBBAFBC`) and the parse is false.
+    let live = host.borrow().object_has_health_record(subject);
+    if !live && !host.borrow().object_is_valid(subject) {
+        eprintln!("[ObjectHealth] Invalid object: guid {subject:#x} is no object (0xBBAFAC): Event.Create returns nil");
+        return Ok(HealthParse::Rejected);
+    }
     if node != 0 && node != NODE_ANY && !host.borrow().object_has_node_health(subject, node) {
         eprintln!("[ObjectHealth] Nodehealth not found: guid {subject:#x} has no node {node:#x} (0xBBAFBC): Event.Create returns nil");
         return Ok(HealthParse::Rejected);
+    }
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if node == 0 && !live && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        println!("[unported] 0x005857E0 Event.ObjectHealth on {subject:#x}: no live health record and the Health row is not checked; registered, and not answered until the object has one");
     }
     Ok(HealthParse::Answered(HealthCondition { subject, threshold, flags: health_op_flags(&op), node }))
 }
@@ -1386,8 +1393,9 @@ fn make(
     } else if kind == KIND_OBJECT_WINCHED {
         // params = { cargo, winch owner, word } (`mrxsupportdelivery.lua:195`), fired by `fire_object_winched` from the
         // winch's post `0x4463E0`. The parse `0x5F1FC0` reads the word with `0x59FA40` (a string or a number; anything
-        // else makes the parse false, so `Create` answers nil) and keeps the mask [`winch_mask_of_word`] gives. A missing
-        // guid is a wildcard.
+        // else makes the parse false, so `Create` answers nil) and keeps the mask [`winch_mask_of_word`] gives. All three
+        // values must be there (`params` is [`unpacked_params`], so a nil entry leaves the word missing); an owner of 0 is
+        // a wildcard.
         let mask = match params.get::<Value>(3)? {
             Value::String(s) => winch_mask_of_word(&s.as_bytes()),
             // `0x59FA40` also reads a number, as its text, which starts with a digit, `-`, `i` or `n`, never `a`.
@@ -1399,7 +1407,8 @@ fn make(
     } else if kind == KIND_OBJECT_TOWED {
         // params = { first, second, word } — the parse `0x5F20E0`: the first argument into `+0x20`, the second into
         // `+0x24`, the word hashed (`0x59FB00`; a missing word or a hash of 0 makes the parse false), the mask
-        // [`tow_mask_of_hash`]. A missing guid is a wildcard.
+        // [`tow_mask_of_hash`]. All three values must be there (`params` is [`unpacked_params`]); a guid of 0 is a
+        // wildcard.
         let Some(hash) = name_hash_arg(&params, 3)? else { return Ok(None) };
         rec = Some(Rec::Towed {
             first: params.get::<Guid>(1).unwrap_or(Guid::NONE).opt(),
@@ -1442,17 +1451,26 @@ fn make(
     } else if kind == KIND_PLAYER {
         // params = { filter, filter } — the parse `0x5F4790`: two filters (`0x5A00A0`), the first into `+0x20` (tested on
         // message word 0), the second into `+0x24` (word 1), both required. A script's later arguments (`"Enter"`) are not read.
-        let Some(first) = death_filter(&params, 1, host)? else { return Ok(None) };
-        // Both reads must answer 1 or more (`0x5F47A6`, `0x5F47BE`): a second filter that does not read makes the parse
-        // false, so `Create` answers nil.
-        let Some(second) = death_filter(&params, 2, host)? else {
-            if first.owned {
-                host.borrow_mut().object_filter_gc(first.handle);
-            }
+        // Both reads must answer 1 or more (`0x5F47A6`, `0x5F47BE`): an absent argument makes the parse false, so `Create`
+        // answers nil. `params` is [`unpacked_params`], so "absent" is fewer than two values.
+        if params.len() < 2 {
             return Ok(None);
+        }
+        // The coercion `0x5F79F0` returns a filter for every value: the number 0 is one that passes everything (`+0x22 |=
+        // 0xC0`, no slot here), and a zero guid one with nothing in it.
+        let filter = |index: usize| -> LuaResult<Option<DeathFilter>> {
+            if matches!(params.get::<Value>(index)?, Value::Number(n) if n == 0.0) {
+                return Ok(None);
+            }
+            Ok(Some(death_filter(&params, index, host)?.unwrap_or_else(|| owned_death_filter(host, None, None))))
         };
-        death_filters[0] = Some(first);
-        death_filters[1] = Some(second);
+        let first = filter(1)?;
+        death_filters[1] = filter(2).inspect_err(|_| {
+            if let Some(f) = first.filter(|f| f.owned) {
+                host.borrow_mut().object_filter_gc(f.handle);
+            }
+        })?;
+        death_filters[0] = first;
         (None, None, None, None, None, None)
     } else if GuiEvent::of_kind(kind).is_some() {
         // params = { uOwnerGuid } (`mrxguibase.lua:533`): the character the checker watches.
@@ -1631,7 +1649,9 @@ fn test_cat7(mgr: &Mgr, host: &SharedHost, h: i64) -> LuaResult<Option<Due>> {
     // `0x5F16D0`: the read (`0x5F12D0`, through the host's `object_health`), then the comparator on (health, threshold).
     let health = mgr.borrow().regs.get(&h).and_then(|r| r.health);
     if let Some(c) = health {
-        // The exe's read `0x5F12D0` fails for a guid without a record: the test is false (`0x5F16D0`).
+        // The exe's read `0x5F12D0` fails for a guid that has no health: the test is false (`0x5F16D0`). The host answers
+        // for a live record only; the exe's arm for an object without one (`0x5F13BD`: 0 when the object row's `+0x1A & 1`
+        // is set, else the authored `Health` value) is not read here.
         let observed = {
             let h = host.borrow();
             // `0x5F12D0` with a node: an object with a RuntimeNodeHealth row answers from it (`0x5F1315`-`0x5F1380`): the
@@ -1889,7 +1909,22 @@ fn create(
         Value::Table(t) => Some(t),
         _ => None,
     };
+    let params = match kind {
+        KIND_PLAYER | KIND_OBJECT_WINCHED | KIND_OBJECT_TOWED => unpacked_params(lua, &params)?,
+        _ => params,
+    };
     make(mgr, host, kind, params, callback, cbargs, persistent)
+}
+
+/// The arguments the parse sees. `0x5F6660` does not hand it the params table: it pushes the values `lua_next` yields from
+/// it (`0x5F692D`..`0x5F6982`; `0x59DDB0` through its slot to `0x444AD0` and `luaH_next` `0x868F30`), so a nil entry takes
+/// no place and the values after it move down.
+fn unpacked_params(lua: &Lua, params: &Table) -> LuaResult<Table> {
+    let out = lua.create_table()?;
+    for (i, pair) in params.pairs::<Value, Value>().enumerate() {
+        out.set(i + 1, pair?.1)?;
+    }
+    Ok(out)
 }
 
 pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
@@ -2489,7 +2524,7 @@ fn fire_kind(
     for (h, callback, cbargs, persistent) in fired {
         call_handler(&callback, Variadic::from_iter(cbargs), label);
         if !persistent {
-            mgr.borrow_mut().regs.remove(&h);
+            remove_registration(&mgr, h);
         }
     }
     Ok(n)
@@ -2504,8 +2539,8 @@ pub fn fire_animation_event(lua: &Lua, subject: u32, event: u32) -> LuaResult<us
 }
 
 /// Fire every `ObjectTowed` handler whose test `0x5F2170` accepts the message `[word0, word1, kind]` (1 attach, 2
-/// detach): the registration's first argument is tested on `word1`, its second on `word0`. A registration's guid of 0 or
-/// none is any. The handler gets its own arguments only.
+/// detach): the registration's first argument is tested on `word1`, its second on `word0`. A registration's guid of 0 is
+/// any. The handler gets its own arguments only.
 pub fn fire_object_towed(lua: &Lua, word0: u64, word1: u64, kind: u32) -> LuaResult<usize> {
     fire_kind(lua, KIND_OBJECT_TOWED, "Event.ObjectTowed", |r, _| {
         matches!(r.rec, Some(Rec::Towed { first, second, mask })
@@ -2771,7 +2806,11 @@ mod fn_vectors_script_event {
     /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
     const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
 
-    /// The host the registrations run on; every method the parses reach keeps the trait's default.
+    /// A guid [`NoHost`] has no object for.
+    const NO_OBJECT: u64 = 0x4000_0666;
+
+    /// The host the registrations run on; a freed filter is marked, and the health queries keep the trait's defaults (no
+    /// health record, no nodes).
     struct NoHost {
         guids: Rc<RefCell<mercs2_core::GuidMap>>,
         /// The guid each object filter holds; a filter's handle is its index plus 1.
@@ -2787,10 +2826,17 @@ mod fn_vectors_script_event {
             self.filters[handle as usize - 1] = guid;
         }
         fn object_filter_live(&self, handle: u64) -> bool {
-            handle >= 1 && handle <= self.filters.len() as u64
+            handle >= 1 && handle <= self.filters.len() as u64 && self.filters[handle as usize - 1] != u64::MAX
         }
         fn object_filter_eval(&self, handle: u64, guid: u64) -> bool {
             self.filters[handle as usize - 1] == guid
+        }
+        fn object_filter_gc(&mut self, handle: u64) {
+            self.filters[handle as usize - 1] = u64::MAX;
+        }
+        /// [`NO_OBJECT`] is the one guid that names nothing.
+        fn object_is_valid(&self, guid: u64) -> bool {
+            guid != 0 && guid != NO_OBJECT
         }
         fn pg_spawn_from_camera(&mut self, _: &crate::CameraSpawnArgs) -> Result<u64, String> {
             Err("this host models no camera".to_string())
@@ -3084,6 +3130,125 @@ mod fn_vectors_script_event {
             ],
         );
         assert_eq!(got, [0, 1]);
+    }
+
+    /// `Event.Create` itself on a params table with `items` at their indices (a `Value::Nil` entry is a hole).
+    fn created(kind: i64, items: &[Value], persistent: bool, lua: &Lua) -> (SharedHost, Mgr, LuaResult<Option<i64>>) {
+        let host: SharedHost = Rc::new(RefCell::new(NoHost { guids: Rc::default(), filters: Vec::new() }));
+        let mgr: Mgr = Rc::new(RefCell::new(EventManager { host: Some(host.clone()), ..EventManager::default() }));
+        lua.set_app_data(mgr.clone());
+        let params = lua.create_table().expect("a table");
+        for (i, v) in items.iter().enumerate() {
+            params.set(i + 1, v.clone()).expect("a table slot");
+        }
+        let callback = Value::Function(lua.create_function(|_, ()| Ok(())).expect("a function"));
+        let made = create(lua, (&mgr, &host), Value::Number(kind as f32), params, (callback, Value::Nil), persistent);
+        (host, mgr, made)
+    }
+
+    fn text(lua: &Lua, s: &str) -> Value {
+        Value::String(lua.create_string(s).expect("a string"))
+    }
+
+    fn zero() -> Value {
+        guid(0)
+    }
+
+    /// The parse of `Event.ObjectWinched` and `Event.ObjectTowed` sees the values `lua_next` yields (`0x5F692D`): a nil
+    /// filter argument leaves the third read with nothing, so nothing is registered; the number 0 is a value.
+    #[test]
+    fn winched_and_towed_need_all_three_values() {
+        let lua = Lua::new().expect("a Lua state");
+        let a = 0x4000_0010;
+        for (kind, word) in [(KIND_OBJECT_WINCHED, "any"), (KIND_OBJECT_TOWED, "Attach")] {
+            for items in [
+                [Value::Nil, guid(a), text(&lua, word)],
+                [guid(a), Value::Nil, text(&lua, word)],
+                [guid(a), guid(a), Value::Nil],
+            ] {
+                let (_, _, made) = created(kind, &items, false, &lua);
+                assert_eq!(made.expect("no error"), None, "{kind}: {items:?}");
+            }
+            let (_, _, made) = created(kind, &[guid(a), Value::Number(0.0), text(&lua, word)], false, &lua);
+            assert!(made.expect("no error").is_some(), "{kind}: the number 0 is there");
+        }
+        // `wifpmcgarage.lua:417`, `crate.lua:14`: the owner 0 is any winch.
+        let (_, _, made) = created(KIND_OBJECT_WINCHED, &[guid(a), Value::Number(0.0), text(&lua, "any")], true, &lua);
+        assert!(made.expect("no error").is_some());
+        assert_eq!(fire_object_winched(&lua, 0x4000_0077, a as u64, 1).expect("fires"), 1);
+    }
+
+    /// `Event.Player` (`0x5F4790`): fewer than two values answer nil; a nil entry is no value, so the ones after it move
+    /// down.
+    #[test]
+    fn player_reads_two_values_past_nil_entries() {
+        let lua = Lua::new().expect("a Lua state");
+        let (a, b) = (0x4000_0010, 0x4000_0020);
+        for items in [&[guid(a)][..], &[guid(a), Value::Nil], &[Value::Nil, guid(a)]] {
+            let (_, _, made) = created(KIND_PLAYER, items, false, &lua);
+            assert_eq!(made.expect("no error"), None, "{items:?}");
+        }
+        let (_, _, made) = created(KIND_PLAYER, &[Value::Nil, guid(a), guid(b)], true, &lua);
+        assert!(made.expect("no error").is_some());
+        assert_eq!(fire_player_event(&lua, a as u64, b as u64).expect("fires"), 1);
+        assert_eq!(fire_player_event(&lua, b as u64, a as u64).expect("fires"), 0);
+    }
+
+    /// The coercion `0x5F79F0` answers a filter for every value: the number 0 passes everything (`0x5F7BB1`..`0x5F7BC4`),
+    /// a zero guid is registered and no post's word passes it.
+    #[test]
+    fn player_number_zero_is_any_and_a_zero_guid_registers() {
+        let lua = Lua::new().expect("a Lua state");
+        let a = 0x4000_0010;
+        let (_, _, made) = created(KIND_PLAYER, &[guid(a), Value::Number(0.0)], true, &lua);
+        assert!(made.expect("no error").is_some());
+        assert_eq!(fire_player_event(&lua, a as u64, 0x4000_0099).expect("fires"), 1);
+        assert_eq!(fire_player_event(&lua, 0x4000_0099, a as u64).expect("fires"), 0);
+        let (_, _, made) = created(KIND_PLAYER, &[Value::Number(0.0), guid(a)], true, &lua);
+        assert!(made.expect("no error").is_some());
+        assert_eq!(fire_player_event(&lua, 0x4000_0099, a as u64).expect("fires"), 1);
+        for items in [[guid(a), zero()], [zero(), guid(a)]] {
+            let (_, _, made) = created(KIND_PLAYER, &items, true, &lua);
+            assert!(made.expect("no error").is_some(), "{items:?}");
+            assert_eq!(fire_player_event(&lua, a as u64, a as u64).expect("fires"), 0, "{items:?}");
+        }
+    }
+
+    /// A label the second argument does not parse as frees the first argument's filter; a one-shot that fired and a
+    /// refused registration free theirs.
+    #[test]
+    fn player_filters_are_freed() {
+        let lua = Lua::new().expect("a Lua state");
+        let a = 0x4000_0010;
+        let (host, _, made) = created(KIND_PLAYER, &[guid(a), text(&lua, "((")], false, &lua);
+        assert!(made.is_err(), "the label does not parse");
+        assert!(!host.borrow().object_filter_live(1), "the first filter is freed");
+        let (host, mgr, made) = created(KIND_PLAYER, &[guid(a), guid(a)], false, &lua);
+        assert!(made.expect("no error").is_some());
+        assert!(host.borrow().object_filter_live(1) && host.borrow().object_filter_live(2));
+        assert_eq!(fire_player_event(&lua, a as u64, a as u64).expect("fires"), 1);
+        assert!(mgr.borrow().regs.is_empty());
+        assert!(!host.borrow().object_filter_live(1) && !host.borrow().object_filter_live(2));
+    }
+
+    /// `0x005F1530`'s three checks: the object table for every guid (`0x5F15FA`), the NodeHealth node for a named one
+    /// (`0x5F1645`), the `Health` row for node 0 only, which the host cannot be asked about, so that subject registers.
+    #[test]
+    fn object_health_parse_checks_the_object_then_the_node() {
+        let lua = Lua::new().expect("a Lua state");
+        let a = 0x4000_0010;
+        let less = |g: u64| [guid(g as usize), text(&lua, "<"), Value::Number(50.0)];
+        let node = |g: u64, n: &str| [guid(g as usize), text(&lua, n), text(&lua, "<"), Value::Number(50.0)];
+        let made = |items: &[Value]| created(KIND_OBJECT_HEALTH, items, false, &lua).2.expect("no error").is_some();
+        assert!(made(&less(a)), "an object with no live record registers");
+        assert!(made(&node(a, "*")), "`*` needs no health");
+        assert!(!made(&node(a, "wall")), "a node the object lacks");
+        assert!(!made(&less(NO_OBJECT)), "no object");
+        assert!(!made(&node(NO_OBJECT, "*")), "no object");
+        // Registered without a live record: the walk does not answer it.
+        let (host, mgr, got) = created(KIND_OBJECT_HEALTH, &less(a), false, &lua);
+        let h = got.expect("no error").expect("registered");
+        assert!(test_cat7(&mgr, &host, h).expect("the test runs").is_none());
     }
 
     /// Argument 1 of `Event.Player` is tested on message word 0 and argument 2 on word 1 (`0x5F47D6`, `0x5F47EE`).
