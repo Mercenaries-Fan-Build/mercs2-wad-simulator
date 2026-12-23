@@ -1,0 +1,16 @@
+name: net state table per-frame pump, 0x6C78E0, server with fewer than two players
+function: 0x006c78e0
+convention: cdecl
+fpu_cw: 0x027F
+# As 006c78e0_srv.yaml, with 0x6CDAC0 answering 1: nothing but the count happens.
+stubs:
+  - {name: players, convention: cdecl, args: [], returns: 1, at: 0x006CDAC0}
+args:
+  - {name: gates, kind: global, address: 0x00DFBD74, size: 5, fields: [{name: net, offset: 0, kind: u8, default: 1}, {name: client, offset: 3, kind: u8, default: 1}, {name: server, offset: 4, kind: u8, default: 1}]}
+  - {name: queued, kind: global, address: 0x014FF3F8, size: 0x80, fields: [{name: w0, offset: 0, kind: int, default: 0x55}]}
+  - {name: sent, kind: global, address: 0x014FF478, size: 0x20}
+  - {name: state, kind: global, address: 0x014FF498, size: 4, fields: [{name: f0, offset: 0, kind: u8, default: 1}, {name: f2, offset: 2, kind: u8, default: 0}]}
+capture: ["mem:0x014FF3F8:0xA4", calls]
+cases:
+  - {}
+  - {state: {f0: 0}}
