@@ -1416,13 +1416,16 @@ fn make(
         (None, None, None, None, None, None)
     } else if kind == KIND_OBJECT_HEALTH_LESS_THAN {
         // params = { guid, threshold } — the parse `0x5F1410`: a guid (`0x59FF50`: a light userdata) into `+0x24`, a number
-        // (`0x59F780`) into `+0x20`; a guid with no health record is "Invalid object" (`0xBBAF9C`) and the parse is false.
+        // (`0x59F780`) into `+0x20`. The parse is also false, with "No health found" (`0xBBAF9C`, pushed at `0x5F147C`), for a
+        // guid without a row in the `Health` pool `0x17BBF58`, its own or its template's (`0x5857E0`, `0x5F1464`). The host's
+        // `object_has_health_record` answers for a live record only and `object_health` answers a default for a guid without
+        // a row, so the row of an object that is not realized cannot be asked for: such a guid is registered.
         let Value::LightUserData(_) = params.get::<Value>(1)? else { return Ok(None) };
         let guid = params.get::<Guid>(1)?.raw();
         let Ok(threshold) = params.get::<f32>(2) else { return Ok(None) };
-        if !host.borrow().object_has_health_record(guid) {
-            eprintln!("[ObjectHealthLessThan] Invalid object: guid {guid:#x} has no health record (0xBBAF9C): Event.Create returns nil");
-            return Ok(None);
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !host.borrow().object_has_health_record(guid) && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            println!("[unported] 0x005857E0 Event.ObjectHealthLessThan on {guid:#x}: no live health record and the Health row is not checked; registered");
         }
         let guid = record_word(guid).map_err(mercs2_luac::rt::Error::RuntimeError)?;
         rec = Some(Rec::HealthLessThan { guid, threshold });
