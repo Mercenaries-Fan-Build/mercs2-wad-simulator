@@ -1,0 +1,28 @@
+# 0x58C5D0 Store::find (stimulus.rs): the record of an id (for a person, its guid). A JMP through [0x24597CC]; the slot body
+#   0x4EA8B0 (dump) runs. Read before writing: ecx = the id. Globals: the table of records by id, keys 0x17B8450 (0x514 u32), values
+#   0x17B7000; [0x24605F4] the address of the word a miss reads (0x017B6FFC in the mid-mission dump, poked; the word is 0).
+#   Calls: 0x8242B0 (the probe, size 0x514). Writes nothing. Returns the value.
+# The id 0x200 has the key 0x6EF37200, whose first slot is 292. Slots 292..295 are given.
+# Cases: hit at once; after one and two steps; miss at an empty slot; id 0 (the probe refuses key 0); another id on the same keys.
+name: fn_0058c5d0
+function: 0x0058c5d0
+convention: fastcall
+fpu_cw: 0x027F
+slots: auto
+poke:
+  - {address: 0x024605F4, bytes: "FC6F7B01"}
+  - {address: 0x017B6FFC, bytes: "00000000"}
+args:
+  - {name: id, kind: int, default: 0x200, edges: none}
+  - {name: keys, kind: global, address: 0x017B88E0, size: 0x10, fields: [{name: k0, offset: 0, kind: int, default: 0x6EF37200, edges: none}, {name: k1, offset: 4, kind: int, default: 0, edges: none}, {name: k2, offset: 8, kind: int, default: 0, edges: none}]}
+  - {name: vals, kind: global, address: 0x017B7490, size: 0x10, fields: [{name: v0, offset: 0, kind: int, default: 0x1000, edges: none}, {name: v1, offset: 4, kind: int, default: 0x1001, edges: none}, {name: v2, offset: 8, kind: int, default: 0x1002, edges: none}]}
+capture: [eax]
+cases:
+  - {}
+  - {keys: {k0: 5, k1: 0x6EF37200}}
+  - {keys: {k0: 5, k1: 6, k2: 0x6EF37200}}
+  - {keys: {k0: 5}}
+  - {keys: {k0: 0}}
+  - {id: 0}
+  - {id: 0x201}
+  - {id: -1}
