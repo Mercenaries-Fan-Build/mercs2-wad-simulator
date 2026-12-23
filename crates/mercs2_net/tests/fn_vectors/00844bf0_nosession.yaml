@@ -1,0 +1,35 @@
+name: "0x844BF0: the core has no slot 0x40 object at the end"
+function: 0x00844bf0
+convention: stdcall
+fpu_cw: 0x027F
+stubs:
+  - {name: x45a0, convention: thiscall, args: [{name: this}, {name: p}], returns: 0, at: 0x009745A0}
+  - {name: xe320, convention: thiscall, args: [{name: this}, {name: a}, {name: b}], returns: 0, at: 0x0096E320}
+  - {name: xe450, convention: thiscall, args: [{name: this}, {name: a}], returns: 0, at: 0x0096E450}
+  - {name: xe460, convention: thiscall, args: [{name: this}, {name: a}], returns: 0, at: 0x0096E460}
+  - {name: x45c0, convention: thiscall, args: [{name: this}, {name: a}], returns: 0, at: 0x009745C0}
+  - {name: xe340, convention: thiscall, args: [{name: this}], returns: 0x017D1000, at: 0x0096E340}
+  - {name: s24_1000, convention: thiscall, args: [{name: this}, {name: k}, {name: v}], returns: 0}
+  - {name: s2C_1000, convention: thiscall, args: [{name: this}, {name: k}, {name: v}], returns: 0}
+  - {name: s34_1000, convention: thiscall, args: [{name: this}, {name: k}, {name: v}], returns: 0}
+  - {name: dac0, convention: cdecl, args: [], returns: 0x017D0C00, at: 0x0096DAC0}
+  - {name: s40_0C00, convention: thiscall, args: [{name: this}], returns: 0}
+args:
+  - {name: self, kind: int, reg: edi, min: 0x017D0000, max: 0x017D0000, edges: bounded, default: 0x017D0000}
+  - {name: a1, kind: int}
+  - {name: map, kind: int}
+  - {name: mission, kind: int}
+  - {name: character, kind: int}
+  - {name: accept, kind: int}
+  - {name: fire, kind: int}
+  - {name: voice, kind: int}
+  - {name: dlc, kind: int}
+  - {name: lobby, kind: global, address: 0x017D0000, size: 0x200, fields: [{name: r, offset: 0x128, kind: int, min: 0x017D4000, max: 0x017D4000, edges: bounded, default: 0x017D4000}]}
+  - {name: record, kind: global, address: 0x017D4000, size: 0x30C}
+  - {name: obj_o, kind: global, address: 0x017D1000, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2500, max: 0x017D2500, edges: bounded, default: 0x017D2500}]}
+  - {name: vt_o, kind: global, address: 0x017D2500, size: 0x40, fields: [{name: f, offset: 0x24, kind: stub, to: s24_1000}, {name: g, offset: 0x2C, kind: stub, to: s2C_1000}, {name: h, offset: 0x34, kind: stub, to: s34_1000}]}
+  - {name: obj_c, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2000, max: 0x017D2000, edges: bounded, default: 0x017D2000}]}
+  - {name: vt_c, kind: global, address: 0x017D2000, size: 0x60, fields: [{name: f, offset: 0x40, kind: stub, to: s40_0C00}]}
+capture: [calls, "mem:0x017D0000:0x200", "mem:0x017D4000:0x30C"]
+cases:
+  - {a1: 1, map: 2, mission: 3, character: 4, accept: 5, fire: 6, voice: 7, dlc: 8}
