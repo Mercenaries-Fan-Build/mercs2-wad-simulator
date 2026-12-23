@@ -1,0 +1,45 @@
+# FUN_006AFD90(entity, list) with EDI = the world: the slot [0x245E5D0] resolves to 0x519090. Each action of the entity
+# (+0x1F8, u16 count +0x1FC) whose island (+0x0C) is the world's fixed island (+0x20) is listed, referenced, taken off it
+# (0x8EB590), the island gets +0x25 = (b & 0xDF) | 0x10 and, off the dirty list (+0x22 = 0xFFFF), the next dirty slot.
+# a0 and a2 are on the fixed island, a1 on another. Port: `HavokWorld::take_fixed_island_actions`.
+function: 0x006afd90
+name: fn_006afd90
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+args:
+  - {name: entity, kind: in, size: 0x200, fields: [{name: actions, offset: 0x1F8, kind: ptr, to: acts}, {name: n, offset: 0x1FC, kind: u16, min: 0, max: 3, edges: bounded}]}
+  - {name: list, kind: inout, size: 12, fields: [{name: data, offset: 0, kind: ptr, to: larr}, {name: count, offset: 4, kind: int, min: 0, max: 0, edges: none}, {name: cap, offset: 8, kind: int, min: 8, max: 8, edges: none}]}
+  - name: w
+    kind: inout
+    size: 0x60
+    reg: edi
+    fields:
+      - {name: fixed, offset: 0x20, kind: ptr, to: isl}
+      - {name: dirty, offset: 0x40, kind: ptr, to: darr}
+      - {name: ndirty, offset: 0x44, kind: int, min: 0, max: 2, edges: bounded}
+      - {name: cap, offset: 0x48, kind: int, min: 8, max: 8, edges: none}
+  - {name: larr, kind: inout, size: 32, fill: 0}
+  - {name: darr, kind: inout, size: 32, fill: 0}
+  - name: isl
+    kind: inout
+    size: 0x60
+    fields:
+      - {name: dirty, offset: 0x22, kind: u16, min: 0, max: 65535, edges: bounded}
+      - {name: flags, offset: 0x25, kind: u8, min: 0, max: 255}
+      - {name: actions, offset: 0x38, kind: ptr, to: iacts}
+      - {name: n, offset: 0x3C, kind: int, min: 3, max: 3, edges: none}
+  - {name: other, kind: heap, size: 0x60}
+  - {name: acts, kind: heap, size: 12, fields: [{name: a0, offset: 0, kind: ptr, to: a0}, {name: a1, offset: 4, kind: ptr, to: a1}, {name: a2, offset: 8, kind: ptr, to: a2}]}
+  - {name: iacts, kind: inout, size: 12, fields: [{name: a0, offset: 0, kind: ptr, to: a0}, {name: a1, offset: 4, kind: ptr, to: a1}, {name: a2, offset: 8, kind: ptr, to: a2}]}
+  - {name: a0, kind: inout, size: 0x10, fields: [{name: size, offset: 4, kind: u16, min: 0, max: 1, edges: bounded}, {name: refs, offset: 6, kind: u16, min: 1, max: 5, edges: bounded}, {name: island, offset: 0xC, kind: ptr, to: isl}]}
+  - {name: a1, kind: inout, size: 0x10, fields: [{name: size, offset: 4, kind: u16, min: 1, max: 1, edges: none}, {name: refs, offset: 6, kind: u16, min: 1, max: 5, edges: bounded}, {name: island, offset: 0xC, kind: ptr, to: other}]}
+  - {name: a2, kind: inout, size: 0x10, fields: [{name: size, offset: 4, kind: u16, min: 1, max: 1, edges: none}, {name: refs, offset: 6, kind: u16, min: 1, max: 5, edges: bounded}, {name: island, offset: 0xC, kind: ptr, to: isl}]}
+capture: ["out:w", "out:isl", "out:iacts", "out:list", "out:larr", "out:darr", "out:a0", "out:a1", "out:a2"]
+cases:
+  - {entity: {n: 3}, isl: {dirty: 65535}}
+  - {entity: {n: 3}, isl: {dirty: 2}}
+  - {entity: {n: 2}, isl: {dirty: 65535}}
+  - {entity: {n: 0}}
+generate: {seed: 25, count: 30, edges: true}
