@@ -1506,7 +1506,8 @@ pub fn rows_for(asset: &ChatterAsset, ctx: &RemarkContext, flag_d0094a: bool, wo
 pub struct ChatterLine {
     /// `+0x00`: the sound cue's name hash.
     pub sound: u32,
-    /// `+0x04`: the file's last number rounded up; 100 where the file has none.
+    /// `+0x04`: the file's last number rounded up, 100 where the file has none: the seconds the line is held back
+    /// once said (`0x4F12BE`).
     pub at_4: i16,
     /// `+0x06`: the line's weight among its row's: the file's first number times 100, rounded up.
     pub weight: i16,
@@ -1727,6 +1728,195 @@ impl Chatter {
         }
         let drawn = (draw(seed) % total as u32) as i32;
         choice.iter().find(|(upto, _)| drawn <= *upto).and_then(|(_, line)| *line)
+    }
+}
+
+/// The priority of each kind's messages, by its index in [`KINDS`] (`0x1175084`, as `0x45B390` builds it).
+pub const PRIORITIES: [u8; 50] = [
+    1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 2, 2, 1, 1, 2, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 2,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2,
+];
+
+/// What saying a line asks of the game: the sound and its speaker, for the audio side to play, and the chatter
+/// assets.
+pub trait LineOut: ChatterEngine {
+    /// `0x464230(line)`: whether a loaded sound bank has the line's cue.
+    fn has_sound(&self, line: u32) -> bool;
+    /// `0x515000([0x1175DBC]; speaker, line, 0, 0, at_1175d12)` with priority 5 in `eax` (`VO.PRIORITY_CHATTER`):
+    /// starts the line in the speaker's voice.
+    fn play_line(&mut self, speaker: u32, line: u32, at_1175d12: u8);
+    /// `0x446340` with the record `{0, speaker, 6, 0, -1.0, line, 1}`: the event that goes out instead of the sound.
+    fn send_line(&mut self, speaker: u32, line: u32);
+    /// `[0x1175D12]`.
+    fn at_1175d12(&self) -> u8;
+    /// The byte `0x4F1490` gets from `0x1E68C18` through `0x1A53CE0`: whether the line is played here (else its event
+    /// only is sent). The function is SecuROM's virtual machine and is not read: none unless a game gives it.
+    fn plays_here(&mut self, _message: &Message) -> Option<bool> {
+        static UNREAD: Once = Once::new();
+        UNREAD.call_once(|| println!("[unported] 0x01E68C18 whether a chatter line is played here: the line is not said"));
+        None
+    }
+    /// `0x874150` on `(voice, 0xFA0B8DBC)`: the chatter asset and its state (`+0x14`; 2 and 4 are ready).
+    fn chatter_asset(&self, voice: u32) -> Option<(u16, &ChatterAsset)>;
+}
+
+/// The calls the walks `0x4F13F0` and `0x4F1440` make.
+pub trait Saying {
+    /// `0x4F16F0`: [`Chatter::classify`].
+    fn classify(&mut self, message: &mut Message) -> bool;
+    /// `[0x14C6B08]`: the lines being said.
+    fn speaking(&self) -> usize;
+    /// `0x4F1490`.
+    fn say(&mut self, message: &Message);
+    /// `0x58FB70`: what an urgent message does while something is said.
+    fn cue_urgent(&mut self, message: &Message);
+}
+
+/// `0x4F13F0(ecx = queue)` (slot body `0x4E5CF0`): every urgent message that has a voice is said when nothing is, else
+/// handed to `0x58FB70`.
+pub fn urgent_walk(messages: &mut [Message], steps: &mut impl Saying) {
+    for message in messages {
+        if steps.classify(message) && message.flags & 1 != 0 {
+            if steps.speaking() == 0 {
+                steps.say(message);
+            } else {
+                steps.cue_urgent(message);
+            }
+        }
+    }
+}
+
+/// `0x4F1440(eax = queue; priority)` (slot body `0x561270`): says each message of `priority` that has a voice, in
+/// order, until something is being said.
+pub fn priority_walk(messages: &mut [Message], priority: i32, steps: &mut impl Saying) {
+    for message in messages {
+        if steps.speaking() != 0 {
+            break;
+        }
+        if steps.classify(message) && i32::from(message.priority as i8) == priority {
+            steps.say(message);
+        }
+    }
+}
+
+impl Chatter {
+    /// `0x4F16F0(message)` (slot body `0x291C000`): gives a message its priority (3 when urgent, else its kind's; a
+    /// kind in no table has index 0's) and the sender's chatter asset, `chatter_set` being the row of the sender in the
+    /// table `0x17BD498`. A message that has its voice is left as it is. Tells whether there is a voice.
+    pub fn classify(message: &mut Message, chatter_set: impl FnOnce(u32) -> Option<u32>) -> bool {
+        if message.voice != 0 {
+            return true;
+        }
+        message.priority = if message.flags & 1 != 0 {
+            3
+        } else {
+            let index = KINDS.iter().position(|&k| k == message.kind && k != 0).unwrap_or(0);
+            PRIORITIES[index]
+        };
+        message.voice = chatter_set(message.sender).unwrap_or(0);
+        message.voice != 0
+    }
+
+    /// `0x4F1620` (slot body `0x67D670`): takes the last free record into the list of lines being said.
+    pub fn take_record(&mut self) -> Option<usize> {
+        let record = self.silent.pop()?;
+        if self.speaking.len() < PLAYING_LINES {
+            self.speaking.push(record);
+        }
+        Some(record)
+    }
+
+    /// `0x4F1230(message, here, count, rows)`: tries the rows from a drawn one on until one gives a line. A line played
+    /// here is held back for its own seconds (5 when not above 0, `[0xB9B700]`), its kind for the kind's, takes a
+    /// record for 15 s (`[0xB977CC]`), sends the message's cue when `+0x24` is not 0, and is played. Else it is held
+    /// back 1.5 s (`[0xB9C650]`) and only its event is sent. Tells whether it was played. `rows` are indices of
+    /// `asset.rows`; the record's `+0x14` holds `row << 16 | line` where the exe holds the line's address.
+    pub fn say_row(
+        &mut self,
+        message: &Message,
+        here: bool,
+        asset: &ChatterAsset,
+        rows: &[usize],
+        seed: &mut u32,
+        game: &mut impl LineOut,
+    ) -> bool {
+        if rows.is_empty() {
+            return false;
+        }
+        let first = draw(seed) as usize % rows.len();
+        for i in 0..rows.len() {
+            let row_index = rows[(first + i) % rows.len()];
+            let Some(row) = asset.rows.get(row_index) else {
+                continue;
+            };
+            let Some(line_index) = self.pick_line(row, seed, |sound| game.has_sound(sound)) else {
+                continue;
+            };
+            let line = row.lines[line_index];
+            if line.sound == 0 {
+                continue;
+            }
+            if !here {
+                self.lines.set(&mut self.line_rows, line.sound, 1.5);
+                game.send_line(message.sender, line.sound);
+                return false;
+            }
+            let held = if line.at_4 > 0 { f32::from(line.at_4) } else { 5.0 };
+            self.lines.set(&mut self.line_rows, line.sound, held);
+            let Some(record) = self.take_record() else {
+                return false;
+            };
+            self.hold_kind(row.kind);
+            self.playing[record] = Playing {
+                speaker: message.sender,
+                seconds: 15.0,
+                line: line.sound,
+                voice: message.voice,
+                a10: line.sound,
+                row: (row_index as u32) << 16 | line_index as u32,
+                a18: message.a28,
+                a1c: message.a08,
+                kind: message.kind,
+            };
+            if message.a24 != 0 {
+                self.cue_message(message, game);
+            }
+            let at = game.at_1175d12();
+            game.play_line(message.sender, line.sound, at);
+            return true;
+        }
+        false
+    }
+
+    /// `0x4F1490(message)` (slot body `0x2479C50`): the rows of the message's chatter asset that weigh above 0 for it,
+    /// said with [`Chatter::say_row`]. Nothing for a voice whose asset is not loaded and ready.
+    pub fn say_message(
+        &mut self,
+        message: &Message,
+        flag_d0094a: bool,
+        seed: &mut u32,
+        world: &(impl ConditionWorld + ?Sized),
+        game: &mut impl LineOut,
+    ) {
+        let ctx = RemarkContext {
+            speaker: message.sender,
+            kind: message.kind,
+            a08: message.a08,
+            a0c: message.a0c,
+            a10: message.a10,
+        };
+        let Some((2 | 4, asset)) = game.chatter_asset(message.voice) else {
+            return;
+        };
+        let rows = rows_for(asset, &ctx, flag_d0094a, world);
+        // The borrow of the asset ends here; the game is asked for the byte and then for the asset again.
+        let Some(here) = game.plays_here(message) else {
+            return;
+        };
+        let Some(asset) = game.chatter_asset(message.voice).map(|(_, asset)| asset.clone()) else {
+            return;
+        };
+        self.say_row(message, here, &asset, &rows, seed, game);
     }
 }
 
