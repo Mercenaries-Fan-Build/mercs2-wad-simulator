@@ -1,0 +1,55 @@
+name: MusicSource, deactivation of an object, 0x66DE20 (FUN_0066de20)
+function: 0x0066DE20
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# [esp+4] = the object's key; `ret 4`. A vtable slot (0x00BCCFB0).
+# With a MusicSource row (pool 0x017BE0C8, found by 0x5857E0; the fast path here) and the byte 0x00DF67F4 set, calls
+# 0x006006E0 with M = [[0x01175F7C]+0x48]: ecx = the source block M+0xD350, edi = the current region
+# M + [M+0xD8C8]*0x119C, the key pushed. 0x6006E0 runs as it is: the matching queue record takes {0, 0, 25.0, 0}; when
+# the playing entry (block +0x80) holds the key, the region's +0x115C takes the block's +0x9C, +0x1163 0, and block
+# +0x524 and +0x80 become 0.
+# Captured: the queue and +0x80, +0x9C, +0x524, and the words +0x115C..+0x1163 of regions 0, 1 and 2.
+# Branches: no row; the byte clear; not queued; queued and not playing; queued and playing, in regions 0, 1 and 2.
+args:
+  - {name: key, kind: int, min: 1, max: 1, default: 1, edges: none}
+  - {name: gate, kind: global, address: 0x00DF67F4, size: 4, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: bounded}]}
+  - {name: system, kind: global, address: 0x01175F7C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: app}]}
+  - {name: app, kind: heap, size: 0x4C, fields: [{name: m, offset: 0x48, kind: int, min: 0x01180000, max: 0x01180000, default: 0x01180000, edges: none}]}
+  - {name: current, kind: global, address: 0x0118D8C8, size: 4, fields: [{name: r, offset: 0, kind: int, min: 0, max: 2, default: 0, edges: bounded}]}
+  - {name: queue, kind: global, address: 0x0118D350, size: 0x80, fill: 0xA5, fields: [
+      {name: h0, offset: 0x00, kind: int, min: 0, max: 2, default: 2, edges: none}, {name: h1, offset: 0x10, kind: int, min: 0, max: 2, default: 1, edges: none},
+      {name: h2, offset: 0x20, kind: int, min: 0, max: 2, default: 0, edges: none}]}
+  - {name: entry, kind: global, address: 0x0118D3D0, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: resume, kind: global, address: 0x0118D3EC, size: 4, fields: [{name: s, offset: 0, kind: int}]}
+  - {name: playing, kind: global, address: 0x0118D874, size: 4, fields: [{name: p, offset: 0, kind: int}]}
+  - {name: r0, kind: global, address: 0x0118115C, size: 8, fields: [{name: s, offset: 0, kind: int}, {name: pending, offset: 7, kind: u8, min: 0, max: 1, edges: bounded}]}
+  - {name: r1, kind: global, address: 0x011822F8, size: 8, fields: [{name: s, offset: 0, kind: int}, {name: pending, offset: 7, kind: u8, min: 0, max: 1, edges: bounded}]}
+  - {name: r2, kind: global, address: 0x01183494, size: 8, fields: [{name: s, offset: 0, kind: int}, {name: pending, offset: 7, kind: u8, min: 0, max: 1, edges: bounded}]}
+  - name: music
+    kind: global
+    address: 0x017BE0C8
+    size: 0x40
+    fields:
+      - {name: flags, offset: 0x08, kind: int, min: 8, max: 8, default: 8, edges: none}
+      - {name: n, offset: 0x20, kind: int, min: 4, max: 4, default: 4, edges: none}
+      - {name: stride, offset: 0x24, kind: u16, min: 8, max: 8, default: 8, edges: none}
+      - {name: shift, offset: 0x26, kind: u8, min: 2, max: 2, default: 2, edges: none}
+      - {name: rows, offset: 0x28, kind: int, min: 4, max: 4, default: 4, edges: none}
+      - {name: mult, offset: 0x2C, kind: int, min: 1, max: 1, default: 1, edges: none}
+      - {name: keys, offset: 0x34, kind: ptr, to: mkeys}
+      - {name: blocks, offset: 0x38, kind: ptr, to: mblocks}
+  - {name: mkeys, kind: heap, size: 16, fill: 0xFF, fields: [{name: k1, offset: 4, kind: int, min: 0, max: 1, default: 1, edges: none}]}
+  - {name: mblocks, kind: heap, size: 4, fields: [{name: b0, offset: 0, kind: ptr, to: mrows}]}
+  - {name: mrows, kind: heap, size: 32}
+capture: ["mem:0x0118D350:132", "mem:0x0118D3EC:4", "mem:0x0118D874:4", "mem:0x0118115C:8", "mem:0x011822F8:8", "mem:0x01183494:8"]
+cases:
+  - {mkeys: {k1: 0}, entry: {p: 0x0118D360}}
+  - {gate: {v: 0}, entry: {p: 0x0118D360}, resume: {s: 0x11}, playing: {p: 0x55}}
+  - {queue: {h0: 2, h1: 2}}
+  - {resume: {s: 0x11}, playing: {p: 0x55}, r0: {s: 0x22, pending: 1}}
+  - {entry: {p: 0x0118D360}, resume: {s: 0x11}, playing: {p: 0x55}, r0: {s: 0x22, pending: 1}}
+  - {entry: {p: 0x0118D350}, resume: {s: 0x11}, playing: {p: 0x55}, r0: {s: 0x22, pending: 1}}
+  - {current: {r: 1}, entry: {p: 0x0118D360}, resume: {s: 0x11}, playing: {p: 0x55}, r1: {s: 0x22, pending: 1}}
+  - {current: {r: 2}, entry: {p: 0x0118D360}, resume: {s: 0x11}, playing: {p: 0x55}, r2: {s: 0x22, pending: 1}}
+generate: {seed: 6741536, count: 80, edges: true}
