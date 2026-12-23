@@ -1,0 +1,20 @@
+name: "0x8449F0: the allocator answers null: 0 is stored and no constructor runs"
+function: 0x008449f0
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: dac0, convention: cdecl, args: [], returns: 0x017D0C00, at: 0x0096DAC0}
+  - {name: s40_0C00, convention: thiscall, args: [{name: this}], returns: 0x017D0D00}
+  - {name: s04_0D00, convention: thiscall, args: [{name: this}, {name: lob}], returns: 0}
+  - {name: x843640, convention: stdcall, args: [{name: a, reg: eax}, {name: p}], returns: 0, at: 0x00843640}
+  - {name: x84ac20, convention: cdecl, args: [{name: size}, {name: kind}], returns: 0, at: 0x0084AC20}
+args:
+  - {name: self, kind: int, reg: esi, min: 0x017D0000, max: 0x017D0000, edges: bounded, default: 0x017D0000}
+  - {name: lobby, kind: global, address: 0x017D0000, size: 0x200, fields: [{name: r, offset: 0x128, kind: int, min: 0, max: 0, edges: bounded, default: 0}]}
+  - {name: obj_c, kind: global, address: 0x017D0C00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2000, max: 0x017D2000, edges: bounded, default: 0x017D2000}]}
+  - {name: vt_c, kind: global, address: 0x017D2000, size: 0x60, fields: [{name: f, offset: 0x40, kind: stub, to: s40_0C00}]}
+  - {name: obj_a, kind: global, address: 0x017D0D00, size: 4, fields: [{name: vt, offset: 0, kind: int, min: 0x017D2100, max: 0x017D2100, edges: bounded, default: 0x017D2100}]}
+  - {name: vt_a, kind: global, address: 0x017D2100, size: 0x60, fields: [{name: f, offset: 4, kind: stub, to: s04_0D00}]}
+capture: [calls, "mem:0x017D0000:0x200"]
+cases:
+  - {}
