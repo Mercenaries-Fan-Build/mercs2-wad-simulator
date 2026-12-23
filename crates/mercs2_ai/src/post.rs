@@ -976,8 +976,12 @@ pub struct Chatter {
     /// `+0xEF80` (byte).
     pub at_ef80: u8,
     /// `+0xF004`: the 0x200 bytes of the key index of the missions (0x80 keys), which the poll `0x4F0490` reads
-    /// (`0x4F05CC`). It puts each mission's state byte at `+0xF204`, which the port does not hold.
+    /// (`0x4F05CC`). `+0xF244` counts the missions named.
     pub mission_keys: Vec<u8>,
+    /// `+0xEF81`: the mission index of each slot.
+    pub mission_rows: Vec<u8>,
+    /// `+0xF204`: the state of each mission, by index.
+    pub mission_states: Vec<i8>,
     /// `+0xF244` (byte).
     pub at_f244: u8,
     /// `+0xF245`: 0 while `MrxState.IsLocked` answered true at the last asking, else 1.
@@ -1026,6 +1030,8 @@ impl Default for Chatter {
             at_ef7c: 0,
             at_ef80: 0,
             mission_keys: vec![0; 0x200],
+            mission_rows: vec![0; MISSION_SLOTS],
+            mission_states: vec![0; MISSIONS],
             at_f244: 0,
             unlocked: true,
             ask_age: 0.0,
@@ -1167,6 +1173,547 @@ impl Chatter {
             taken |= queue.offer(message, listening, sender);
         }
         taken
+    }
+}
+
+/// The message kinds, in the order of their indices (the hash table `[0xE8AE00]`, `0x1278F78`, as `0x45B390` builds
+/// it): a row's `conditions[0]` is the index of its kind.
+pub const KINDS: [u32; 50] = [
+    0x065B_D62D, 0x5FB7_650A, 0x2B7B_4C64, 0x253C_FD09, 0x8908_67B8, 0x9761_2E0B, 0x8564_8F87, 0xDC95_4149, 0x6BE9_5BD5,
+    0x14B4_4807, 0xBF0C_1F5D, 0xDC70_60F2, 0x7816_6819, 0x4525_637D, 0x00F8_A1AC, 0xCA1B_7457, 0x4872_AC15, 0x939E_5ED5,
+    0x438C_974D, 0xBB42_7635, 0x29C1_0C91, 0xF443_4ADE, 0x982A_4F1E, 0x8AE3_D3BD, 0x5870_29A5, 0x5A87_0EB5, 0xB00C_F020,
+    0x74DC_4E1B, 0xAC89_2801, 0x0D15_79B5, 0xB4DA_003B, 0xA9FC_5F87, 0x4997_B44A, 0x8602_E37D, 0x7962_CAF5, 0x50CF_4B79,
+    0x4E1A_2D0D, 0x2E16_ACCD, 0xE887_67E7, 0xC48A_F6BE, 0xC1FC_72DA, 0x7E7D_B1E6, 0x0683_052C, 0x5BB1_2A5A, 0x1F22_DA4E,
+    0x2E0D_7E3F, 0xE91C_1503, 0x3BDC_9DD4, 0xD697_2703, 0x9F3C_B6AA,
+];
+
+/// One condition a row may name: `(name hash, how it is judged, argument)`. How: 0 no weight, 1 nothing to judge, 2
+/// `0x4F1790` against the argument, 3 the subject has the label the argument names, 4 [`condition_4f18b0`] by name.
+pub type Condition = (u32, u8, u32);
+
+/// The conditions of a row's `conditions[1]`, on the message's `+0x08` (`0x1277090`).
+pub const CONDITIONS_A: [Condition; 61] = [
+    (0xC12A7BD6, 3, 0xC12A7BD6), (0xBE65FDD0, 2, 0xBE65FDD0), (0xE64293B9, 2, 0x8387E850), (0x9CDBD62D, 4, 0),
+    (0x320AE6D0, 3, 0x320AE6D0), (0xBBC34EF4, 3, 0xBBC34EF4), (0xC864E4A2, 4, 0), (0xED057225, 1, 0),
+    (0x8B05E88E, 2, 0x8B05E88E), (0xD3949C08, 2, 0xD3949C08), (0x45847B03, 4, 0), (0xE6124E8D, 2, 0xE6124E8D),
+    (0x3F93CEF7, 2, 0x3F93CEF7), (0xCE27C791, 4, 0), (0x41359CCE, 3, 0x41359CCE), (0x26EC3650, 4, 0),
+    (0xD64BB122, 3, 0xD64BB122), (0xBA7E37D8, 3, 0xBA7E37D8), (0xD42952D1, 4, 0), (0x5DF8E416, 2, 0x5DF8E416),
+    (0x33ED14DE, 3, 0x33ED14DE), (0xCAAE5A93, 4, 0), (0x1BBDB954, 3, 0x1BBDB954), (0x4B70A0E0, 4, 0),
+    (0x6C42D8C8, 4, 0), (0xB6931109, 3, 0xB6931109), (0x83A0A580, 2, 0x83A0A580), (0x800DC82E, 4, 0),
+    (0xB06FC6E8, 3, 0xF3144C8E), (0x2318B429, 2, 0x2318B429), (0xD3EFD673, 2, 0xD3EFD673), (0x0118204A, 2, 0x0118204A),
+    (0xAB74E231, 3, 0x00208485), (0x030E6C38, 3, 0x030E6C38), (0xD681012A, 4, 0), (0xA14A4912, 4, 0),
+    (0xFAC532DF, 3, 0xFAC532DF), (0xCC3B6AF6, 4, 0), (0xD98649F8, 3, 0xD98649F8), (0x1A323016, 3, 0xE947B797),
+    (0xB6FD8360, 4, 0), (0x3E554AF8, 4, 0), (0x4D401679, 3, 0xC18215FE), (0xD48C7D34, 2, 0xD48C7D34),
+    (0x60437246, 2, 0x60437246), (0xA5EA494B, 2, 0xA5EA494B), (0x858035CC, 2, 0x858035CC), (0x386E6475, 4, 0),
+    (0x59409867, 4, 0), (0xFA8FBA6D, 2, 0xFA8FBA6D), (0x75E8C74D, 4, 0), (0x9C928E96, 3, 0x9C928E96),
+    (0x34E88537, 4, 0), (0xEA4DEF62, 2, 0xEA4DEF62), (0xB5CCFA4C, 3, 0xB5CCFA4C), (0xC686AE99, 4, 0),
+    (0xFA10EAC6, 4, 0), (0xB4420059, 3, 0xB4420059), (0x5FFB1CB3, 4, 0), (0x60193A2D, 2, 0x60193A2D),
+    (0x27DE7135, 1, 0),
+];
+
+/// Of `conditions[2]`, on `+0x0C` (`0x1277460`).
+pub const CONDITIONS_B: [Condition; 16] = [
+    (0xBBC34EF4, 4, 0), (0x14A367C6, 4, 0), (0xD64BB122, 3, 0xD64BB122), (0x3D0A6213, 4, 0), (0x34DB53E5, 4, 0),
+    (0xB10D73CE, 3, 0xB10D73CE), (0xB06FC6E8, 3, 0xF3144C8E), (0x030E6C38, 3, 0x030E6C38), (0xB0C1E2BF, 3, 0xF3144C8E),
+    (0xF5DB72BE, 4, 0), (0xEF2385DE, 4, 0), (0x1A323016, 3, 0xE947B797), (0x4D401679, 3, 0xC18215FE),
+    (0x59409867, 4, 0), (0xB4420059, 3, 0xB4420059), (0x27DE7135, 1, 0),
+];
+
+/// Of `conditions[3]`, on `+0x10` (`0x12775E0`).
+pub const CONDITIONS_C: [Condition; 20] = [
+    (0xC12A7BD6, 4, 0), (0x45847B03, 4, 0), (0x496D5A75, 4, 0), (0x60437246, 4, 0), (0x34E88537, 4, 0),
+    (0xC686AE99, 4, 0), (0x2B8D1FDF, 4, 0), (0xE6124E8D, 3, 0xE6124E8D), (0xCE27C791, 3, 0xCE27C791),
+    (0x83A0A580, 3, 0x83A0A580), (0x71246D6D, 3, 0x71246D6D), (0xA5EA494B, 3, 0xA5EA494B), (0x5DF8E416, 3, 0x5DF8E416),
+    (0x8B05E88E, 3, 0x8B05E88E), (0xD3949C08, 3, 0xD3949C08), (0xD3EFD673, 3, 0xD3EFD673), (0xABF77BF9, 4, 0),
+    (0x60193A2D, 3, 0x60193A2D), (0x27DE7135, 1, 0), (0xFA10EAC6, 4, 0),
+];
+
+/// Of `conditions[4]` (`0x1277720`). The fifth entry has no name, so no row names it.
+pub const CONDITIONS_D: [Condition; 5] =
+    [(0x27DE7135, 1, 0), (0x5A37E73C, 4, 0), (0x8C3674E5, 4, 0), (0xE2C0D9F5, 0, 0), (0, 0, 0)];
+
+/// Of `conditions[5]` (`0x1277560`).
+pub const CONDITIONS_E: [Condition; 8] = [
+    (0x27DE7135, 1, 0), (0xB4420059, 3, 0xB4420059), (0x30E4A26F, 3, 0x30E4A26F), (0xBBC34EF4, 3, 0xBBC34EF4),
+    (0x41359CCE, 3, 0x41359CCE), (0xC18215FE, 3, 0xC18215FE), (0xB10D73CE, 3, 0xB10D73CE), (0xE947B797, 3, 0xE947B797),
+];
+
+/// What a row's conditions ask of the game.
+pub trait ConditionWorld {
+    /// `0x4F17E0(eax = guid, edi = label)`: whether `guid` has the label.
+    fn has_label(&self, guid: u32, label: u32) -> bool;
+    /// `0x4F1ED0(eax = guid)`: whether `guid` has label `0xAD431BF0`.
+    fn soldier_4f1ed0(&self, guid: u32) -> bool {
+        self.has_label(guid, 0xAD43_1BF0)
+    }
+    /// `0x4F1FA0(eax = guid)`: a [`ConditionWorld::soldier_4f1ed0`] with label `0x30E4A26F` or `0x51728909`.
+    fn soldier_4f1fa0(&self, guid: u32) -> bool {
+        self.soldier_4f1ed0(guid) && (self.has_label(guid, 0x30E4_A26F) || self.has_label(guid, 0x5172_8909))
+    }
+    /// `0x4F20D0(eax = guid)`: the class of the vehicle.
+    fn vehicle_class_4f20d0(&self, guid: u32) -> u32;
+    /// What the object `0x432740` finds for `guid` answers to its method `+0x60`, when there is one.
+    fn object_value_60(&self, guid: u32) -> Option<f32>;
+    /// `0x4F2090(eax = guid)`: a vehicle of class 2 whose object's value is above 3000 (`[0xBEAAAC]`).
+    fn heavy_4f2090(&self, guid: u32) -> bool {
+        self.vehicle_class_4f20d0(guid) == 2 && self.object_value_60(guid).is_some_and(|v| v > 3000.0)
+    }
+    /// `0x4E1270(edi = guid)`: whether `guid` is the `+0x40` of an entry of the list `0xDCCE20`.
+    fn listed_4e1270(&self, guid: u32) -> bool;
+    /// `0x588350(eax = guid)`.
+    fn faction_588350(&self, guid: u32) -> u32;
+    /// `0x5880D0(from, to)`: how `from` feels about `to`.
+    fn relation_5880d0(&self, from: u32, to: u32) -> f32;
+    /// `0x588730(speaker; esi = subject)`.
+    fn attitude_588730(&self, speaker: u32, subject: u32) -> f32;
+    /// The word of the row of `guid` in the table `0x17BCC78`.
+    fn row_17bcc78(&self, guid: u32) -> Option<u32>;
+    /// Whether the table `0x17BCAE8` has a row for `key`.
+    fn has_row_17bcae8(&self, key: u32) -> bool;
+    /// Whether the table `0x17BCB88` has a row for `guid`.
+    fn has_row_17bcb88(&self, guid: u32) -> bool;
+    /// Whether the table `0x17BE168` has a row for `guid`.
+    fn has_row_17be168(&self, guid: u32) -> bool;
+    /// The word at `+0x08` of the row of `guid` in the table `0x17BC778`.
+    fn row_17bc778(&self, guid: u32) -> Option<u32>;
+    /// `0x6654B0(a)`.
+    fn side_6654b0(&self, a: u32) -> u32;
+    /// `0x672F60(b)`.
+    fn vehicle_of_672f60(&self, b: u32) -> u32;
+}
+
+/// [`score_4efac0`]'s callees for a caller that has left `label` in `edi`, which `0x4F17E0` tests.
+struct Labelled<'a, W: ?Sized> {
+    world: &'a W,
+    label: u32,
+}
+
+impl<W: ConditionWorld + ?Sized> ScoreWorld for Labelled<'_, W> {
+    fn row_17bc778(&self, guid: u32) -> Option<u32> {
+        self.world.row_17bc778(guid)
+    }
+
+    fn test_4f17e0(&self, object: u32) -> bool {
+        self.world.has_label(object, self.label)
+    }
+}
+
+/// 1.0 (`[0xB9B664]`) or -1.0 (`[0xDFDB5C]`).
+fn yes(is: bool) -> f32 {
+    if is {
+        1.0
+    } else {
+        -1.0
+    }
+}
+
+/// `0x4F18B0(eax = condition, ecx = subject; speaker, position)`: how the named condition judges `subject` at a row's
+/// `position` (0..4): 1 yes, -1 no, 0 for a name it does not know.
+pub fn condition_4f18b0(condition: u32, subject: u32, speaker: u32, position: u32, world: &(impl ConditionWorld + ?Sized)) -> f32 {
+    if position == 3 {
+        let x = world.attitude_588730(speaker, subject);
+        // COMISS 0, x; an unordered x is not above 0.
+        return match condition {
+            0x5A37_E73C => yes(0.0 <= x || x.is_nan()),
+            0x8C36_74E5 => yes(0.0 > x),
+            _ => 0.0,
+        };
+    }
+    let labelled = |label: u32| world.has_label(subject, label);
+    let soldier_with = |label: u32| world.soldier_4f1ed0(subject) && labelled(label);
+    let class = || world.vehicle_class_4f20d0(subject);
+    let scored = |label: u32| score_4efac0(subject, &Labelled { world, label });
+    match condition {
+        0 | 0x27DE_7135 => 1.0,
+        0x26EC_3650 => yes(soldier_with(0x4135_9CCE)),
+        0x2B8D_1FDF => yes(class() != 0),
+        0x34DB_53E5 => {
+            if !labelled(0xAD43_1BF0) || subject == speaker {
+                return -1.0;
+            }
+            let x = world.relation_5880d0(speaker, subject);
+            yes(x >= 0.0)
+        }
+        0x34E8_8537 => u8::from(subject == 0x34E8_8537).into(),
+        0x386E_6475 => {
+            let of_speaker = world.faction_588350(speaker);
+            let of_subject = world.faction_588350(subject);
+            yes(of_speaker != 0 && of_speaker == of_subject)
+        }
+        0x3D0A_6213 => yes(0.0 > world.relation_5880d0(speaker, subject)),
+        0x3E55_4AF8 => yes(soldier_with(0xC182_15FE)),
+        0x4584_7B03 => yes(class() == 6),
+        0x496D_5A75 | 0x4B70_A0E0 => {
+            let both = subject != 0
+                && world.row_17bcc78(subject).is_some_and(|key| world.has_row_17bcae8(key));
+            if both {
+                1.0
+            } else if position == 2 {
+                scored(0x496D_5A75)
+            } else {
+                -1.0
+            }
+        }
+        0x5172_8909 | 0xD681_012A | 0xF5DB_72BE => yes(world.soldier_4f1fa0(subject)),
+        0x5940_9867 => yes(subject != 0 && speaker == subject),
+        0x5FFB_1CB3 => yes(soldier_with(0xB442_0059)),
+        0x6043_7246 => scored(0x6F93_77A7),
+        0x655C_39E6 | 0xA14A_4912 => yes(class() == 4),
+        0x6C42_D8C8 => yes(soldier_with(0xB10D_73CE)),
+        0x74FD_1BA9 => yes(subject != 0 && world.has_row_17bcb88(subject)),
+        0x75E8_C74D => yes(world.has_row_17be168(subject)),
+        0x800D_C82E => yes(class() == 7),
+        0x9CDB_D62D => yes(class() == 3),
+        0xABF7_7BF9 => yes(labelled(0xABF7_7BF9)),
+        0xB6FD_8360 => yes(soldier_with(0xE947_B797)),
+        0xC0C3_F018 => yes(matches!(class(), 8 | 7)),
+        0xC12A_7BD6 => scored(0xEEA5_E7F2),
+        0xC686_AE99 => {
+            if subject == 0xC686_AE99 || class() == 5 {
+                1.0
+            } else if position == 2 {
+                scored(0x2C08_E48D)
+            } else {
+                -1.0
+            }
+        }
+        0xC864_E4A2 => yes(soldier_with(0xBBC3_4EF4)),
+        0xCAAE_5A93 => yes(world.listed_4e1270(subject)),
+        0xCC3B_6AF6 => {
+            if speaker == 0 || subject == 0 {
+                return -1.0;
+            }
+            // [0xBBC7EC] = 0.25
+            let x = world.relation_5880d0(speaker, subject);
+            yes(x >= 0.0 && 0.25 > x)
+        }
+        0xCE27_C791 => yes(class() == 2),
+        0xD260_1C86 | 0xD429_52D1 => yes(soldier_with(0xDCC8_B14D)),
+        0xE291_C7ED => yes(class() == 8),
+        0xEF23_85DE => yes(labelled(0xD64B_B122) || labelled(0x030E_6C38)),
+        0xFA10_EAC6 => yes(world.heavy_4f2090(subject)),
+        _ => 0.0,
+    }
+}
+
+/// What a row is judged for: the speaker and the message.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RemarkContext {
+    /// `+0x00`: the speaker's guid.
+    pub speaker: u32,
+    /// `+0x04`: the message's kind.
+    pub kind: u32,
+    /// `+0x08`, `+0x0C`, `+0x10`: the message's words.
+    pub a08: u32,
+    pub a0c: u32,
+    pub a10: u32,
+}
+
+/// `0x45D130(eax = context; row)`: the weight of one row for a remark: 0 for another kind, else what the last condition
+/// judged answered (1 when none judged). The first two conditions end the row at once with a weight not above 0.
+/// `flag_d0094a` is the byte `[0xD0094A]`: at 0 nobody says `0xF4434ADE` of himself (-1).
+pub fn row_weight(row: &ChatterRow, ctx: &RemarkContext, flag_d0094a: bool, world: &(impl ConditionWorld + ?Sized)) -> f32 {
+    if row.kind != ctx.kind {
+        return 0.0;
+    }
+    if !flag_d0094a && ctx.kind == 0xF443_4ADE && ctx.a08 == ctx.speaker {
+        return -1.0;
+    }
+    let pair = |a: u32, b: u32| weight_4f1790(a, b, |a| world.side_6654b0(a), |b| world.vehicle_of_672f60(b));
+    // A signed byte below 0 is past the table's end in the exe's unsigned compare.
+    let named = |table: &'static [Condition], i: usize| table.get(usize::from(row.conditions[i])).copied();
+    let judged = |(name, how, arg): Condition, subject: u32, position: u32| match how {
+        2 => Some(pair(subject, arg)),
+        3 => Some(yes(world.has_label(subject, arg))),
+        4 => Some(condition_4f18b0(name, subject, ctx.speaker, position, world)),
+        _ => None,
+    };
+    let mut weight = 1.0;
+    if let Some(c) = named(&CONDITIONS_A, 1) {
+        if c.1 == 0 {
+            return 0.0;
+        }
+        if let Some(w) = judged(c, ctx.a08, 0) {
+            weight = w;
+            if 0.0 >= weight {
+                return weight;
+            }
+        }
+    }
+    if skips_second(row) {
+        weight = 1.0;
+    } else {
+        if let Some(c) = named(&CONDITIONS_B, 2) {
+            if c.1 == 0 {
+                return 0.0;
+            }
+            weight = judged(c, ctx.a0c, 1).unwrap_or(weight);
+        }
+        if 0.0 >= weight {
+            return weight;
+        }
+    }
+    if let Some(c) = named(&CONDITIONS_C, 3) {
+        if c.1 == 0 {
+            return 0.0;
+        }
+        weight = judged(c, ctx.a10, 2).unwrap_or(weight);
+    }
+    if let Some((name, how, arg)) = named(&CONDITIONS_D, 4) {
+        match how {
+            0 => return 0.0,
+            2 => weight = pair(ctx.a10, arg),
+            4 => weight = condition_4f18b0(name, ctx.a08, ctx.speaker, 3, world),
+            _ => {}
+        }
+    }
+    if let Some(c) = named(&CONDITIONS_E, 5) {
+        if c.1 == 0 {
+            return 0.0;
+        }
+        let subject = if c.1 == 4 { 0 } else { ctx.a08 };
+        weight = judged(c, subject, 4).unwrap_or(weight);
+    }
+    weight
+}
+
+/// A row of the vehicle remark whose second condition is number 13, which the exe does not judge (`0x45D1D8`).
+fn skips_second(row: &ChatterRow) -> bool {
+    row.kind == KIND_VEHICLE && row.conditions[2] == 0x0D
+}
+
+/// `0x45CEA0(esi = asset; context, out)`: the rows of the asset whose weight for the remark is above 0, in their order.
+pub fn rows_for(asset: &ChatterAsset, ctx: &RemarkContext, flag_d0094a: bool, world: &(impl ConditionWorld + ?Sized)) -> Vec<usize> {
+    let weighed = asset.rows.iter().enumerate();
+    weighed.filter(|(_, row)| row_weight(row, ctx, flag_d0094a, world) > 0.0).map(|(i, _)| i).collect()
+}
+
+/// One line of a row, 12 bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChatterLine {
+    /// `+0x00`: the sound cue's name hash.
+    pub sound: u32,
+    /// `+0x04`: the file's last number rounded up; 100 where the file has none.
+    pub at_4: i16,
+    /// `+0x06`: the line's weight among its row's: the file's first number times 100, rounded up.
+    pub weight: i16,
+    /// `+0x08`: up to three mission indices, `0xFF` for none ([`Chatter::missions_allow`]).
+    pub missions: [u8; 3],
+    /// `+0x0B`: the file's flags, with `0x20` when a mission is named.
+    pub flags: u8,
+}
+
+/// One row, `0x14` bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChatterRow {
+    /// `+0x00`: the kind's index in [`KINDS`], then the indices of five conditions; `0xFF` for a name in no table.
+    pub conditions: [u8; 6],
+    /// `+0x08`: the kind's name hash.
+    pub kind: u32,
+    /// `+0x0C` their number, `+0x10` the lines.
+    pub lines: Vec<ChatterLine>,
+}
+
+/// A chatter asset's rows (`+0x18` their number, `+0x1C` the array).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChatterAsset {
+    pub rows: Vec<ChatterRow>,
+}
+
+/// The 32-bit words of an asset's data, read in order.
+pub struct Words<'a>(pub &'a [u8]);
+
+impl Words<'_> {
+    /// The next word, none past the end.
+    pub fn next(&mut self) -> Option<u32> {
+        let (word, rest) = self.0.split_first_chunk::<4>()?;
+        self.0 = rest;
+        Some(u32::from_le_bytes(*word))
+    }
+}
+
+/// `0x45D4F1..0x45D52D`: `x` rounded up, as the low half of the integer: `floor` (`0xA73A62`) of its negation, negated,
+/// then `0x9EE780`, which gives `0x80000000` for what no integer holds.
+fn round_up(negated: f32) -> i16 {
+    let up = -f64::from(negated).floor();
+    let whole = if (-2_147_483_648.0..2_147_483_648.0).contains(&up) { up as i32 } else { i32::MIN };
+    whole as i16
+}
+
+impl ChatterRow {
+    /// `0x45D3F0(edi = stream; row, version)`: reads one row: the six names, the number of lines, then per line the cue,
+    /// a weight, three mission names, flags and, from version 3, a second number. `mission` is `0x4F01E0` of the manager.
+    /// A row with a count below 1 has no line. None when the data ends inside the row.
+    pub fn read(words: &mut Words, version: u32, mission: &mut impl FnMut(u32) -> u8) -> Option<ChatterRow> {
+        let mut row = ChatterRow::default();
+        let tables: [&[Condition]; 5] = [&CONDITIONS_A, &CONDITIONS_B, &CONDITIONS_C, &CONDITIONS_D, &CONDITIONS_E];
+        for i in 0..6 {
+            let name = words.next()?;
+            let index = if i == 0 {
+                row.kind = name;
+                KINDS.iter().position(|&k| k == name)
+            } else {
+                tables[i - 1].iter().position(|c| c.0 == name && name != 0)
+            };
+            row.conditions[i] = index.map_or(0xFF, |n| n as u8);
+        }
+        let count = words.next()? as i32;
+        for _ in 0..count.max(0) {
+            let sound = words.next()?;
+            let weight = f32::from_bits(words.next()?);
+            let mut missions = [0xFF; 3];
+            let mut named = false;
+            for m in &mut missions {
+                let name = words.next()?;
+                if name != 0 {
+                    *m = mission(name);
+                    named = true;
+                }
+            }
+            let flags = words.next()? as u8 | if named { 0x20 } else { 0 };
+            // [0xB92870] = 100.0
+            let second = if version > 2 { f32::from_bits(words.next()?) } else { 100.0 };
+            row.lines.push(ChatterLine {
+                sound,
+                at_4: round_up(-0.0 - second),
+                // [0xBEAAE8] = -100.0
+                weight: round_up(weight * -100.0),
+                missions,
+                flags,
+            });
+        }
+        Some(row)
+    }
+}
+
+impl ChatterAsset {
+    /// The rows of a chatter asset's `data` chunk: the version, the number of rows, then each row as
+    /// [`ChatterRow::read`] takes it. None when the data is shorter than it says.
+    pub fn read(data: &[u8], mission: &mut impl FnMut(u32) -> u8) -> Option<ChatterAsset> {
+        let mut words = Words(data);
+        let version = words.next()?;
+        let count = words.next()?;
+        let mut asset = ChatterAsset::default();
+        for _ in 0..count {
+            asset.rows.push(ChatterRow::read(&mut words, version, mission)?);
+        }
+        Some(asset)
+    }
+}
+
+/// The states `+0xF204` holds, one per mission the manager has named (`cmp al,0x40` of `0x4F01E0`).
+pub const MISSIONS: usize = 0x40;
+
+/// The slots of the missions' key index (`push 0x80` of `0x4F01E0`).
+pub const MISSION_SLOTS: usize = 0x80;
+
+/// One draw of the generator `[0xDFCBAC]`, as `0x45CEF0` makes it: two steps, the second's upper half over the first's.
+pub fn draw(seed: &mut u32) -> u32 {
+    let first = seed.wrapping_mul(0x0019_660D).wrapping_add(0x3C6E_F35F);
+    *seed = first.wrapping_mul(0x0019_660D).wrapping_add(0x3C6E_F35F);
+    (*seed & 0xFFFF_0000) | (first >> 16)
+}
+
+/// The most weighted lines a choice holds (`cmp edi,0x80` at `0x45CF84`).
+pub const CHOICE_LINES: usize = 0x80;
+
+impl Chatter {
+    /// The keys of the missions' index.
+    fn mission_slot_keys(&self) -> [u32; MISSION_SLOTS] {
+        std::array::from_fn(|i| {
+            self.mission_keys.get(4 * i..4 * i + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        })
+    }
+
+    /// `0x4F01E0(ecx = mission; manager)` (slot body `0x5A0F90`): the mission's index. A new name takes the next index,
+    /// with state 3 (`0x57FD50` puts it in the index); `0xFF` for name 0 and when 64 are named.
+    pub fn mission_index(&mut self, mission: u32) -> u8 {
+        if mission == 0 {
+            return 0xFF;
+        }
+        let keys = self.mission_slot_keys();
+        if let Some(slot) = pool_find(mission, &keys) {
+            return self.mission_rows[slot];
+        }
+        let index = self.at_f244;
+        if index as i8 >= MISSIONS as i8 {
+            return 0xFF;
+        }
+        self.at_f244 = index.wrapping_add(1);
+        let home = mission as usize & (MISSION_SLOTS - 1);
+        let empty = (0..MISSION_SLOTS).map(|i| (home + i) & (MISSION_SLOTS - 1)).find(|&s| keys[s] == 0);
+        if let Some(slot) = empty {
+            if let Some(key) = self.mission_keys.get_mut(4 * slot..4 * slot + 4) {
+                key.copy_from_slice(&mission.to_le_bytes());
+            }
+            self.mission_rows[slot] = index;
+            self.at_ef7c = self.at_ef7c.wrapping_add(1);
+        }
+        if let Some(state) = self.mission_states.get_mut(usize::from(index)) {
+            *state = 3;
+        }
+        index
+    }
+
+    /// The state of mission `i`; an index past the states reads 0 (only [`Chatter::mission_index`] makes indices).
+    fn mission_state(&self, i: i8) -> i8 {
+        usize::try_from(i).ok().and_then(|i| self.mission_states.get(i).copied()).unwrap_or(0)
+    }
+
+    /// `0x4F0260(eax = a line's three mission bytes, esi = manager)` (slot body `0x6014B0`): `[done, running, barred]`.
+    /// Allowed while `running` is in state 1 (`[0x246041C]`) when it is the only one named; else when `running` is in
+    /// state 1, or `barred` is not in state 2 and `done` is in state 2 or above.
+    pub fn missions_allow(&self, missions: [u8; 3]) -> bool {
+        let [done, running, barred] = missions.map(|b| b as i8);
+        if running >= 0 {
+            if done < 0 && barred < 0 {
+                return self.mission_state(running) == 1;
+            }
+            if self.mission_state(running) == 1 {
+                return true;
+            }
+        }
+        if barred >= 0 && self.mission_state(barred) == 2 {
+            return false;
+        }
+        done < 0 || self.mission_state(done) >= 2
+    }
+
+    /// `0x45CEF0(row)`: one line of the row, by weight. A line takes part when its cue is loaded (`has_sound`,
+    /// `0x464230`), its weight is not below 0, its missions allow it and its flag `0x10` is set. A line held back keeps
+    /// its weight, and a draw of it gives none. One time in 200, a row with lines of weight 0 gives one of those.
+    pub fn pick_line(&self, row: &ChatterRow, seed: &mut u32, mut has_sound: impl FnMut(u32) -> bool) -> Option<usize> {
+        let rare = draw(seed) % 1000 < 5;
+        let mut rest = Vec::new();
+        // (the running total of the weights, the line or none while it is held back)
+        let mut choice: Vec<(i32, Option<usize>)> = Vec::new();
+        let mut total = 0i32;
+        for (i, line) in row.lines.iter().enumerate() {
+            if !has_sound(line.sound) || choice.len() >= CHOICE_LINES || line.weight < 0 {
+                continue;
+            }
+            if line.flags & 0x20 != 0 && !self.missions_allow(line.missions) {
+                continue;
+            }
+            if line.flags & 0x10 == 0 {
+                continue;
+            }
+            if line.weight == 0 {
+                rest.push(i);
+                continue;
+            }
+            total = total.wrapping_add(i32::from(line.weight));
+            let held = self.line_cooldown(line.sound) > 0.0;
+            choice.push((total, (!held).then_some(i)));
+        }
+        if choice.is_empty() {
+            return None;
+        }
+        if rare && !rest.is_empty() {
+            return rest.get(draw(seed) as usize % rest.len()).copied();
+        }
+        let drawn = (draw(seed) % total as u32) as i32;
+        choice.iter().find(|(upto, _)| drawn <= *upto).and_then(|(_, line)| *line)
     }
 }
 
