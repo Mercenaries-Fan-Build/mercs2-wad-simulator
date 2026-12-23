@@ -1,0 +1,40 @@
+# 0x7437B0: constructor of the "EMOTE" composite (eax = owner, ecx = guid, stack = the node; ret 4). 0x5857E0 (stub) gives
+# the row of pool 0x17BF428 at 0x019F0000: +0x1C handle, +0x20 loop byte, +0x22 non-zero for the clip sampler 0x743F20 (lookup
+# 0x743E60, a stub answering the asset at 0x019F0200), zero for 0x43D200(handle) (stub) and the sampler 0x745570. The
+# allocations are the bump allocator's at 0x0C000000; the sampler binds its asset through 0x745860 (the asset's slot +0x30
+# is a stub), the Result node is linked with 0x7369E0. No row: 007437b0_norow.yaml; no asset: 007437b0_noasset.yaml.
+function: 0x007437b0
+name: fn_007437b0_emote_ctor
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+allocator: {kind: bump, entries: [{at: 0x0084AC20, op: alloc, size: "stack:0"}]}
+stubs:
+  - {name: row, at: 0x005857E0, convention: cdecl, args: [{name: pool, reg: ecx}, {name: guid, reg: eax}], returns: 27197440}
+  - {name: asset, at: 0x0043D200, convention: cdecl, args: [{name: handle, reg: eax}], returns: 27197952}
+  - {name: lookup, at: 0x00743E60, convention: cdecl, args: [{name: guid}, {name: handle}, {name: flag}, {name: rate}], returns: 27197952}
+  - {name: acquire, convention: thiscall, args: [{name: self, reg: ecx}, {name: prio}], returns: 1}
+args:
+  - {name: owner, kind: int, reg: eax, default: 0x5005, min: 1, max: 100000, edges: none}
+  - {name: node, kind: inout, size: 0x38, fields: [
+      {name: f, offset: 0x1C, kind: u8, default: 0xFF, min: 0, max: 255},
+      {name: child, offset: 0x34, kind: int, default: 0x11111111}]}
+  - {name: guid, kind: int, default: 0x1001, reg: ecx, min: 1, max: 100000, edges: none}
+  - name: row
+    kind: global
+    address: 0x019F0000
+    size: 0x24
+    fields:
+      - {name: handle, offset: 0x1C, kind: int, default: 0x2002, min: 0, max: 5, edges: bounded}
+      - {name: loop, offset: 0x20, kind: u8, default: 1, min: 0, max: 255}
+      - {name: clip, offset: 0x22, kind: u8, default: 1, min: 0, max: 255}
+  - {name: asset, kind: global, address: 0x019F0200, size: 0x20, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: vt, kind: heap, size: 0x34, fields: [{name: a, offset: 0x30, kind: stub, to: acquire}]}
+capture: [eax, "out:node", "mem:0x0C000000:0x100", calls]
+cases:
+  - {}
+  - {row: {clip: 0}}
+  - {row: {loop: 0}}
+generate: {seed: 7437, count: 25, edges: false}
