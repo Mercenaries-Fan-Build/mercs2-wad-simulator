@@ -1,22 +1,36 @@
-name: reset the category slots, 0x82F770 (FUN_0082f770, categories::CategoryTable::reset_slots), 0x835DA0 answers AL = 1
+name: remove a table and reset the category slots, 0x82F770 (FUN_0082f770, categories::CategoryTable::reset_slots) with the real 0x835DA0
 function: 0x0082F770
 convention: cdecl
 pops: 0
 fpu_cw: 0x027F
 poke: [{address: 0x00B9B664, bytes: "0000803f"}]
-# Registers: eax = M, the Pal machine (the spec's `mach`): +4 = the slots object, +8 = the field whose address goes to 0x835DA0, +0xC = the record count.
-#   No stack argument; a plain `ret`. ecx is not read here (0x835DA0 reads it; stubbed). Nothing is returned.
-# Does: calls 0x835DA0(M + 8) (stubbed; returns AL); AL == 0 -> return; [M+0xC] != 0 -> return; else for i in 0..16, slots i and i + 16
-#   (slot k at [slots + 4 + 0x2C * k]) get +0 = 0, +4 = 1.0 (0xB9B664, poked), +8 = 1.0, +0xC = 2, +0x14 = 0; the other words are left.
-# This spec: the stub answers eax = 0x101 (AL = 1, nonzero upper bytes). Branches: count != 0: the generated cases with count 1 or 2 (return); count == 0: the
-#   explicit case and the generated ones (reset). The AL == 0 branch is in 0082f770_al0.yaml.
+# Registers: eax = M, the Pal machine; ecx = the data of the table to remove (0x835DA0 reads it). Plain `ret`.
+# M: +4 slots, +8 records, +0xC record count, +0x10 category database, +0x1C the other database (0 here), +0x20 the loaded-table list, +0x2C a
+#   counter (0 here, so no unlinking of the second list).
+# 0x835DA0(M + 8), the exe's own code: walks the list for the node whose entry holds ecx (none: AL = 0); when it is the category database
+#   ([M+0x10] == ecx) it sets the count to 0, frees the records (`[0x00CF131C](records - 4)`, stubbed) and clears the database pointer; then
+#   calls the entry's destructor (vtable slot 0, stubbed). Then 0x82F770: AL = 0 or count != 0 -> return; else the 32 slots are reset.
+# The entry's data pointer and [M+0x10] are `int` fields so a case can change them: 0x0E000A00 is this spec's pool address of `data`.
+# Branches: not found: case 0; the category database: case 1; another table with a count: case 2; another table with no records: case 3.
+# Control word 0x027F.
 stubs:
-  - {name: remove, at: 0x00835DA0, convention: stdcall, args: [{name: field}], returns: 0x101}
+  - {name: free, convention: cdecl, args: [{name: block}], returns: 0}
+  - {name: destroy, convention: thiscall, args: [{name: this}, {name: flag}], returns: 0}
 args:
-  - {name: mach, kind: this, size: 0x20, reg: eax, fields: [{name: slotp, offset: 4, kind: ptr, to: slots}, {name: count, offset: 0xC, kind: int, min: 0, max: 2, edges: bounded, default: 0}]}
-  - {name: slots, kind: heap, size: 0x600}
+  - {name: mach, kind: this, size: 0x30, reg: eax, fields: [{name: slotp, offset: 4, kind: ptr, to: slots}, {name: recp, offset: 8, kind: ptr, to: recs, at: 4}, {name: count, offset: 0xC, kind: int, min: 0, max: 2, edges: bounded, default: 2}, {name: dbp, offset: 0x10, kind: int, min: 0x0E000A00, max: 0x0E000A00, edges: none}, {name: list, offset: 0x20, kind: ptr, to: node}]}
+  - {name: table, kind: ptr, to: data, reg: ecx}
+  - {name: slots, kind: heap, size: 0x584}
+  - {name: recs, kind: heap, size: 0x40}
+  - {name: data, kind: heap, size: 0x20}
+  - {name: node, kind: heap, size: 0x10, fields: [{name: next, offset: 0, kind: ptr, to: end}, {name: entry, offset: 8, kind: ptr, to: entry}]}
+  - {name: end, kind: heap, size: 0x10}
+  - {name: entry, kind: heap, size: 0x40, fields: [{name: vt, offset: 0, kind: ptr, to: vtable}, {name: data, offset: 4, kind: int, min: 0x0E000A00, max: 0x0E000A00, edges: none}]}
+  - {name: vtable, kind: heap, size: 0x10, fields: [{name: s0, offset: 0, kind: stub, to: destroy}]}
+  - {name: freep, kind: global, address: 0x00CF131C, size: 4, fields: [{name: f, offset: 0, kind: stub, to: free}]}
 capture: ["out:mach", "out:slots", calls]
 cases:
+  - {entry: {data: "0x00000000"}}
   - {}
-  - {mach: {count: 1}}
+  - {mach: {dbp: "0x11111111"}}
+  - {mach: {dbp: "0x11111111", count: 0}}
 generate: {seed: 82770, count: 12, edges: true}
