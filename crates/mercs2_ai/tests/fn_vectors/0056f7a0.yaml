@@ -1,0 +1,28 @@
+# 0x56F7A0 mind::report: ecx = the record, xmm0 = the weight, edx = by; stack: a float, of whom, a byte; ret 0xC; al.
+# Cases: a free record, a held one weighed less, equal and more, NaN on either side.
+name: fn_0056f7a0_report
+function: 0x0056f7a0
+convention: fastcall
+fpu_cw: 0x027F
+args:
+  - name: r
+    kind: inout
+    size: 0x1C
+    fields:
+      - {name: w, offset: 0x08, kind: f32, default: 3}
+      - {name: taken, offset: 0x11, kind: u8, default: 1}
+  - {name: by, kind: int, default: 0x900}
+  - {name: weight, kind: f32, reg: xmm0, min: -10, max: 10}
+  - {name: a, kind: f32, default: 0.5}
+  - {name: of, kind: int, default: 0x201}
+  - {name: b, kind: int, default: 1}
+capture: [eax, "out:r"]
+cases:
+  - {weight: 4}
+  - {weight: 3}
+  - {weight: 2}
+  - {weight: "nan"}
+  - {weight: 1, r: {w: "nan"}}
+  - {weight: -5, r: {taken: 0}}
+  - {weight: 4, b: 0x100}
+generate: {seed: 21, count: 60, edges: true}
