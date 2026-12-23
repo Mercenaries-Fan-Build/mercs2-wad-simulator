@@ -1,0 +1,11 @@
+name: "hkpPrismaticConstraintData constructor, 0x8E05C0 (calls the atoms' 0x8E0AF0 on +0x10)"
+function: 0x008e05c0
+convention: thiscall
+fpu_cw: 0x027F
+# Main thread: data is built where the bodies are (READ_PRISMATIC.md section 1). Reads nothing of the object; reads
+# [0xB11AD8] and [0xBEAB40] (the limits). No branch. The object's bytes before the call are random, so the bytes it does
+# not write show.
+args:
+  - {name: self, kind: this, size: 0xD0}
+capture: [this]
+generate: {seed: 3, count: 6, edges: false}
