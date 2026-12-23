@@ -767,7 +767,7 @@ impl Machine {
                 if matches!(w, Watch::None) {
                     return;
                 }
-                if let Some((kind, at)) = fn_services::check_marks(uc, at, &w) {
+                for (kind, at) in fn_services::check_marks(uc, at, &w) {
                     let m = Mark { kind, at };
                     let marks = &mut uc.get_data_mut().marks;
                     if !marks.contains(&m) {
