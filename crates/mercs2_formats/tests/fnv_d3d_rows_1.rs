@@ -44,7 +44,7 @@ fn fn_00750970_mip_chain_bytes() {
 /// arguments: the texture acquire's `(width, height, levels, format)` and the level copy's offset.
 #[test]
 fn fn_00750ee0_mip_drop() {
-    let v = load(include_str!("fn_vectors/00750ee0.vec"), "0x00750ee0", 13);
+    let v = load(include_str!("fn_vectors/00750ee0.vec"), "0x00750ee0", 14);
     for c in &v.cases {
         let rung = c.input_u32(0) as usize;
         assert!(rung < 4, "case {}: rung", c.index);
