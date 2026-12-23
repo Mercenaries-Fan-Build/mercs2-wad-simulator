@@ -1,0 +1,27 @@
+# 0x005F7910 (pc-v10), the one-label hash: a jump through the slot at 0x0245F448 to 0x005A10E0. eax = begin,
+# ecx = end. It trims both ends (0x005F78A0, 0x005F78D0), cuts to 255 bytes (strncpy) and hashes the copy with
+# pandemic_hash_m2; an empty result is 0. The port's side is label_text, hashed by the test.
+function: 0x005f7910
+name: fn_005f7910
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+slots: auto
+# The 255 the length is cut to, written at run time (dump chris-jacobs-mid-mission).
+poke:
+  - {address: 0x02460048, bytes: "ff000000"}
+args:
+  - {name: begin, kind: ptr, to: txt, reg: eax}
+  - {name: end, kind: ptr, to: txt, at: 16, reg: ecx}
+  - {name: txt, kind: heap, size: 20}
+capture: [eax]
+cases:
+  - {txt: "68756d616e202020202020202020202000000000"}
+  - {txt: "202048756d616e202020202020202020ffff0000"}
+  - {txt: "4c697374656e696e6720506f7374202000000000"}
+  - {txt: "202020202020202020202020202020207a000000"}
+  - {txt: "000000000000000000000000000000000000ffff"}
+  - {txt: "41412028616263292020202020202020ffff0000"}
+  - {txt: "09090a5a5a5a0d0d0d0d0d0d0d0d0d0d00000000"}
+  - {txt: "5658595a5658595a5658595a5658595a5a000000"}
