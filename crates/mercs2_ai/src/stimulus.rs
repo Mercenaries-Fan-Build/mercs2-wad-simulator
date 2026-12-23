@@ -10,6 +10,8 @@ use std::sync::Once;
 
 use mercs2_core::d3dx::neg_zero_minus;
 
+use crate::search::ObjectBox;
+
 /// Logs the line the first time this place is reached, and never again.
 macro_rules! log_once {
     ($($line:tt)*) => {{
@@ -367,9 +369,11 @@ pub struct Record {
     pub rot: [f32; 4],
     /// `+0x28`, `+0x2C`, `+0x30`: where it sounds from; the list rule reads its square as a speed.
     pub sound: [f32; 3],
-    /// `+0x34`, `+0x38`, `+0x3C`: three words `0x589060` sets from the origin `[0x11766F0..]`; the meaning is not proven, and `+0x38`
-    /// is later written with a queue word (`0x58AC3B`) and with `0x589A50`'s result (`0x58A3E0`), so it is not only a float.
-    pub at_34: [f32; 3],
+    /// `+0x34`, `+0x38`, `+0x3C`: `0x589060` sets all three from the origin `[0x11766F0..]`. The record of a hit has its amount
+    /// at `+0x34` and who is blamed for it at `+0x38` (`0x58A3E0`); the record of a death has a queue word there (`0x58AC3B`).
+    pub amount: f32,
+    pub blamed: u32,
+    pub word_3c: f32,
     /// `+0x40`: its id, from [`IdPool`].
     pub id: i32,
     /// `+0x44`: whose it is.
@@ -413,11 +417,13 @@ impl Record {
         for i in 0..3 {
             put(0x08 + 4 * i, self.at[i].to_bits());
             put(0x28 + 4 * i, self.sound[i].to_bits());
-            put(0x34 + 4 * i, self.at_34[i].to_bits());
             put(0x68 + 4 * i, self.centre[i].to_bits());
             put(0x78 + 4 * i, self.timers[i].to_bits());
         }
         put(0x14, self.stamp);
+        put(0x34, self.amount.to_bits());
+        put(0x38, self.blamed);
+        put(0x3C, self.word_3c.to_bits());
         for i in 0..4 {
             put(0x18 + 4 * i, self.rot[i].to_bits());
         }
@@ -469,7 +475,8 @@ impl Record {
             _ => range,
         };
         self.sound = NO_POSITION;
-        self.at_34 = NO_POSITION;
+        [self.amount, self.word_3c] = [NO_POSITION[0], NO_POSITION[2]];
+        self.blamed = NO_POSITION[1].to_bits();
         if count == 0 {
             self.id = pool.take();
             return;
@@ -873,11 +880,12 @@ pub struct Hit {
     pub way: [f32; 3],
     /// `+0x18`: what was hit.
     pub target: u32,
-    /// `+0x1C`: the hit's own id, under which the answer is kept.
-    pub id: u32,
-    /// `+0x20`: what hit it; its `DamageKey` row says what kind of thing that is.
+    /// `+0x1C`: the instigator the damage message names (its `+0x18`); the answer is kept under it.
+    pub instigator: u32,
+    /// `+0x20`: what hit it (the message's `+0x1C`, the instigator's template); its `DamageKey` row says what kind of thing
+    /// that is.
     pub source: u32,
-    /// `+0x24`: the id of the hit this one comes from.
+    /// `+0x24`: the message's `+0x20`; a class 1 hit takes the answer kept under it.
     pub parent: u32,
     /// `+0x28`
     pub amount: f32,
@@ -904,7 +912,7 @@ pub trait BlameWorld: Places {
 }
 
 /// `0x17BA0A0` (256 keys), `0x17B98A0` (value and stamp of each) and `[0x17BA4A4]` (the slots filled): who was blamed, by
-/// the id of the hit. The stamps are of [`Store::frames`].
+/// the hit's instigator. The stamps are of [`Store::frames`].
 #[derive(Clone, Debug)]
 pub struct BlameMemo {
     pub keys: [u32; BlameMemo::SLOTS],
@@ -1221,8 +1229,8 @@ impl Judging {
 impl Store {
     /// `0x589A50` (the hit on the stack, `ret 4`): the suspect who is to blame for the hit, 0 for nobody. Nothing for a hit
     /// on a projectile or of damage class 2. A class 1 hit takes the answer kept for its parent when there is one. Else
-    /// [`Judging::of`] says how [`pick_suspect`] chooses, and an answer other than 0 is kept under the hit's id when the
-    /// judging keeps.
+    /// [`Judging::of`] says how [`pick_suspect`] chooses, and an answer other than 0 is kept under the hit's instigator when
+    /// the judging keeps.
     pub fn blame(&mut self, world: &dyn BlameWorld, hit: &Hit) -> u32 {
         if world.has_projectile_physics(hit.target) || hit.kind == 2 {
             return 0;
@@ -1234,10 +1242,167 @@ impl Store {
         }
         let Some(j) = Judging::of(world, hit) else { return 0 };
         let who = pick_suspect(world, hit, &j.scorer, &j.weights);
-        if hit.id != 0 && who != 0 && j.keep {
-            self.blamed.put(hit.id, who, &mut self.frames);
+        if hit.instigator != 0 && who != 0 && j.keep {
+            self.blamed.put(hit.instigator, who, &mut self.frames);
         }
         who
+    }
+}
+
+// ─── the record a hit leaves ────────────────────────────────────────────────────────────────────────────────────────────
+
+/// What the maker of a hit's record asks of the world, beside what the blame does.
+pub trait HitWorld: BlameWorld {
+    /// `0x432740`, `0x433EB0`: the object of `guid` and its box in its own axes.
+    fn object_box(&self, guid: u32) -> Option<ObjectBox>;
+}
+
+/// `[0xB9C174]`, `[0xB97744]`, `[0xB92B58]`: a small hit is heard a share of its object's size.
+const HEARD_LEAST: f32 = 10.0;
+const RANGE_PER_SIZE: f32 = 4.0;
+const SMALL_SHARE: f32 = f32::from_bits(0x3DCC_CCCD);
+/// `[0xB984AC]`: no hit is heard farther than this.
+const HEARD_MOST: f32 = 50.0;
+/// `[0xB92870]`: the amount the record of a class 3 hit on [`Record::is_own_call`] has.
+const BLOWN_AMOUNT: f32 = 100.0;
+
+impl Hit {
+    /// `0x58A6C5..0x58A724`: the hit a 64-byte slot of the damage queue tells of: at its `+0x30`, the way of its `+0x24`, the
+    /// struck object, the words `+0x18`, `+0x1C`, `+0x20`, the amount, and the class of bits 3 to 5 of `+0x3C`, sign extended.
+    pub fn of_damage_slot(slot: &[u8; 64]) -> Hit {
+        let w = |o: usize| u32::from_le_bytes([slot[o], slot[o + 1], slot[o + 2], slot[o + 3]]);
+        let v = |o: usize| [w(o), w(o + 4), w(o + 8)].map(f32::from_bits);
+        Hit {
+            at: v(0x30),
+            way: v(0x24),
+            target: w(0x00),
+            instigator: w(0x18),
+            source: w(0x1C),
+            parent: w(0x20),
+            amount: f32::from_bits(w(0x08)),
+            kind: (((w(0x3C) << 26) as i32) >> 29) as u32,
+        }
+    }
+
+    /// `0x58A406..0x58A52F`: what `0x588D90` is asked for: a record on the struck object with the flags 0x23 and the
+    /// `Stimulus` row of the object. The range is 1 with a row or without an object; else four times the diagonal of its
+    /// box, times a tenth of the root of the amount when that root is below 10, and at least 1.
+    pub fn making(&self, world: &dyn HitWorld) -> Making {
+        let root = self.amount.sqrt();
+        let row = world.stimulus_row(self.target);
+        let mut range = ONE;
+        if row.is_none() {
+            if let Some(b) = world.object_box(self.target) {
+                let d = b.max - b.min;
+                let squared = (d.z * d.z + d.y * d.y) + d.x * d.x;
+                range = (f64::from(squared).sqrt() * f64::from(RANGE_PER_SIZE)) as f32;
+                if HEARD_LEAST > root {
+                    range = (range * root) * SMALL_SHARE;
+                }
+                if ONE > range {
+                    range = ONE;
+                }
+            }
+        }
+        Making { guid: self.target, flags: 0x23, flags2: 0, range, row }
+    }
+}
+
+impl Record {
+    /// `0x5441A0` (slot body `0x4A42B0`): whether the flags word has bit 0 clear, bit 1 set and bits 2 to 4 clear
+    /// (`[0x2460724]` = 0x1E).
+    pub fn is_own_call(flags: u32) -> bool {
+        flags & 1 == 0 && flags & 0x1E == 2
+    }
+}
+
+impl Store {
+    /// `0x58A3E0` (the hit on the stack, `ret`): the record of a hit for the soldiers to notice, none for a hit on a
+    /// projectile. [`Hit::making`] is made, then [`Store::write_hit`] fills in what the hit says.
+    pub fn hear_hit(&mut self, world: &dyn HitWorld, client: bool, hit: &Hit) -> Option<RecId> {
+        if world.has_projectile_physics(hit.target) {
+            return None;
+        }
+        let id = self.make(world, client, hit.making(world))?;
+        self.write_hit(world, id, hit);
+        Some(id)
+    }
+
+    /// `0x58A539..0x58A5FC`: the record is heard from twice the root of the amount plus 10, at most 50, when that is farther
+    /// than it was; its `+0x80` is 2, its owner the struck object, its source the hit's; `+4` bit 3 when the source is a
+    /// projectile; `+0x28` the way of the blow, `+0x34` the amount (100 for a class 3 hit on a person whose own record is
+    /// [`Record::is_own_call`]), `+0x38` who is blamed ([`Store::blame`]).
+    pub fn write_hit(&mut self, world: &dyn HitWorld, id: RecId, hit: &Hit) {
+        let mut amount = hit.amount;
+        if hit.kind == 3 {
+            // `0x58A596`: the record of the struck object's own id (`0x58C5D0`)
+            if self.find(hit.target as i32).and_then(|r| self.record(r)).is_some_and(|r| Record::is_own_call(r.flags)) {
+                amount = BLOWN_AMOUNT;
+            }
+        }
+        let projectile = world.has_projectile_physics(hit.source);
+        let Some(r) = self.record_mut(id) else { return };
+        let mut heard = hit.amount.sqrt() * TWO + HEARD_LEAST;
+        // `0x58A55B` COMISS 50, heard: a heard distance that is not below 50, NaN too, is 50
+        if HEARD_MOST.partial_cmp(&heard) != Some(std::cmp::Ordering::Greater) {
+            heard = HEARD_MOST;
+        }
+        if heard > r.heard {
+            r.heard = heard;
+        }
+        r.timers[2] = TWO;
+        r.owner = hit.target;
+        r.source = hit.source;
+        if projectile {
+            r.flags2 |= 8;
+        }
+        r.sound = hit.way;
+        r.amount = amount;
+        let who = self.blame(world, hit);
+        if let Some(r) = self.record_mut(id) {
+            r.blamed = who;
+        }
+    }
+
+    /// `0x58A610` (a byte on the stack, `ret`; `0x58A800` passes `dt == 0`): the damage queue's messages of this frame,
+    /// `waiting` of them (`[0x1194450 + 4 * ~[0xED9C68]]`, 0 while `[0x11A4870]` is set). Each one that hit a whole object or
+    /// its first link (`+0x0C` not above 0) goes to `hear` (`0x58A3E0`), unless the call only drains, or more than 20 wait
+    /// and the struck object has no record.
+    pub fn hear_hits(&mut self, waiting: i32, drain: bool, slots: &[[u8; 64]], hear: &mut dyn FnMut(&mut Store, &Hit)) {
+        let crowded = waiting > 20;
+        for slot in slots {
+            let link = i32::from_le_bytes([slot[0x0C], slot[0x0D], slot[0x0E], slot[0x0F]]);
+            let hit = Hit::of_damage_slot(slot);
+            if drain || link > 0 || (crowded && self.find(hit.target as i32).is_none()) {
+                continue;
+            }
+            hear(self, &hit);
+        }
+    }
+}
+
+#[cfg(test)]
+mod fn_vectors_r4_killstats {
+    use super::{RecId, Store, TABLE_SLOTS};
+    use crate::fn_vectors_support::{load, returned, word};
+
+    #[test]
+    fn fn_0058c5d0_find() {
+        let v = load(include_str!("../tests/fn_vectors/0058c5d0.vec"), "0x0058c5d0");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len() >= 8, other), (true, 0));
+        for c in ok {
+            let mut s = Store::default();
+            // the spec gives slots 292 on of the table; a miss reads the word 0
+            for i in 0..3 {
+                let value = word(&c.inputs[2], 4 * i) as usize;
+                let slot = 292 + i;
+                assert!(slot < TABLE_SLOTS);
+                s.keys[slot] = word(&c.inputs[1], 4 * i);
+                s.vals[slot] = Some(RecId(value));
+            }
+            assert_eq!(c.output_u32(0), s.find(c.input_u32(0) as i32).map_or(0, |r| r.0 as u32), "case {}", c.index);
+        }
     }
 }
 
@@ -1466,7 +1631,9 @@ mod fn_vectors_stimulus3_review {
             stamp: word(b, 0x14),
             rot: [f(b, 0x18), f(b, 0x1C), f(b, 0x20), f(b, 0x24)],
             sound: v3(0x28),
-            at_34: v3(0x34),
+            amount: f(b, 0x34),
+            blamed: word(b, 0x38),
+            word_3c: f(b, 0x3C),
             id: word(b, 0x40) as i32,
             owner: word(b, 0x44),
             source: word(b, 0x48),
