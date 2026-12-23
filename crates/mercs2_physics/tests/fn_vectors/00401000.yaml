@@ -1,0 +1,94 @@
+name: "0x401000: what was authored in body A's rest frame, where body B carries it now"
+# EAX = link A; cdecl(out 4x4, link B). (rest A x inverse(rest B)) x world B. The rest matrices come from 0x4177E0
+# (a slot) over link +0x4C, the node: translation +0x04, rotation +0x10, parent +0x34; the world matrix from
+# 0x41DC50 (a slot): link +0x38 the body, its hkTransform at +0xE0. The inverse is 0x4017A0.
+function: 0x00401000
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+args:
+  - {name: a, kind: ptr, to: linka, reg: eax}
+  - {name: out, kind: out, size: 64, fill: 0xCD}
+  - {name: b, kind: ptr, to: linkb}
+  - {name: linka, kind: heap, size: 0x50, fields: [{name: owner, offset: 0x34, kind: int, edges: none, min: 1, max: 1, default: 1}, {name: body, offset: 0x38, kind: ptr, to: bodya}, {name: node, offset: 0x4C, kind: ptr, to: nodea}]}
+  - {name: linkb, kind: heap, size: 0x50, fields: [{name: owner, offset: 0x34, kind: int, edges: none, min: 1, max: 1, default: 1}, {name: body, offset: 0x38, kind: ptr, to: bodyb}, {name: node, offset: 0x4C, kind: ptr, to: nodeb}]}
+  - name: bodya
+    kind: heap
+    size: 0x120
+    fields:
+      - {name: r00, offset: 0xE0, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: r01, offset: 0xE4, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r02, offset: 0xE8, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r10, offset: 0xF0, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r11, offset: 0xF4, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: r12, offset: 0xF8, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r20, offset: 0x100, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r21, offset: 0x104, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r22, offset: 0x108, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: tx, offset: 0x110, kind: f32, min: -3000, max: 3000, edges: none}
+      - {name: ty, offset: 0x114, kind: f32, min: -100, max: 400, edges: none}
+      - {name: tz, offset: 0x118, kind: f32, min: -3000, max: 3000, edges: none}
+  - name: bodyb
+    kind: heap
+    size: 0x120
+    fields:
+      - {name: r00, offset: 0xE0, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: r01, offset: 0xE4, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r02, offset: 0xE8, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r10, offset: 0xF0, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r11, offset: 0xF4, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: r12, offset: 0xF8, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r20, offset: 0x100, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r21, offset: 0x104, kind: f32, min: -1, max: 1, edges: none}
+      - {name: r22, offset: 0x108, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: tx, offset: 0x110, kind: f32, min: -3000, max: 3000, edges: none}
+      - {name: ty, offset: 0x114, kind: f32, min: -100, max: 400, edges: none}
+      - {name: tz, offset: 0x118, kind: f32, min: -3000, max: 3000, edges: none}
+  - name: nodea
+    kind: heap
+    size: 0x44
+    fields:
+      - {name: tx, offset: 4, kind: f32, min: -8, max: 8, edges: none}
+      - {name: ty, offset: 8, kind: f32, min: -8, max: 8, edges: none}
+      - {name: tz, offset: 0x0C, kind: f32, min: -8, max: 8, edges: none}
+      - {name: qx, offset: 0x10, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qy, offset: 0x14, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qz, offset: 0x18, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qw, offset: 0x1C, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: parent, offset: 0x34, kind: ptr, to: root}
+  - name: nodeb
+    kind: heap
+    size: 0x44
+    fields:
+      - {name: tx, offset: 4, kind: f32, min: -8, max: 8, edges: none}
+      - {name: ty, offset: 8, kind: f32, min: -8, max: 8, edges: none}
+      - {name: tz, offset: 0x0C, kind: f32, min: -8, max: 8, edges: none}
+      - {name: qx, offset: 0x10, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qy, offset: 0x14, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qz, offset: 0x18, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qw, offset: 0x1C, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: parent, offset: 0x34, kind: ptr, to: root}
+  - name: root
+    kind: heap
+    size: 0x44
+    fields:
+      - {name: tx, offset: 4, kind: f32, min: -8, max: 8, edges: none}
+      - {name: ty, offset: 8, kind: f32, min: -8, max: 8, edges: none}
+      - {name: tz, offset: 0x0C, kind: f32, min: -8, max: 8, edges: none}
+      - {name: qx, offset: 0x10, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qy, offset: 0x14, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qz, offset: 0x18, kind: f32, min: -1, max: 1, edges: none}
+      - {name: qw, offset: 0x1C, kind: f32, min: -1, max: 1, edges: none, default: 1}
+      - {name: parent, offset: 0x34, kind: int, min: 0, max: 0, edges: none, default: 0}
+capture: ["out:out"]
+cases:
+  # Everything at rest; body B 7 up from where it was built; both under a turned node.
+  - {}
+  - {bodya: {tx: 2539.32, ty: -34, tz: 1490.06}, bodyb: {tx: 2539.32, ty: -27, tz: 1490.06}}
+  - {nodea: {ty: 1, qy: 1, qw: 0}, nodeb: {tx: 6.5, qx: 0.6, qw: 0.8}, root: {tz: -2, qz: 0.6, qw: 0.8}, bodyb: {r00: 0, r02: -1, r20: 1, r22: 0}}
+generate: {seed: 401000, count: 120, edges: false}
