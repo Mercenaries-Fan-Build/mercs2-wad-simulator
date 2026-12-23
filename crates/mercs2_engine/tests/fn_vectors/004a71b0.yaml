@@ -35,7 +35,8 @@ allocator:
     - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
 poke: [{address: 0x00dfc2f8, bytes: "f0fa7c01"}, {address: 0x00b9b664, bytes: "0000803f"}, {address: 0x00dfdb5c, bytes: "000080bf"}]
 args:
-  - {name: view, kind: global, address: 0x017d2682, size: 2, fields: [{name: n, offset: 0, kind: u16, min: 0, max: 2, edges: bounded}]}
+  # default 0: the hand cases below set cam0 and the stored fade f24, which are view 0's.
+  - {name: view, kind: global, address: 0x017d2682, size: 2, fields: [{name: n, offset: 0, kind: u16, default: 0, min: 0, max: 2, edges: bounded}]}
   - {name: cam0, kind: global, address: 0x017d0610, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -50, max: 50}, {name: y, offset: 4, kind: f32, min: -50, max: 50}, {name: z, offset: 8, kind: f32, min: -50, max: 50}]}
   - {name: cam1, kind: global, address: 0x017d1490, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -50, max: 50}, {name: y, offset: 4, kind: f32, min: -50, max: 50}, {name: z, offset: 8, kind: f32, min: -50, max: 50}]}
   - {name: cam2, kind: global, address: 0x017d2310, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -50, max: 50}, {name: y, offset: 4, kind: f32, min: -50, max: 50}, {name: z, offset: 8, kind: f32, min: -50, max: 50}]}
