@@ -192,7 +192,7 @@ impl ActionBody for WorldTarget<'_> {
         self.world.world.gravity
     }
     fn shape_aabb(&self) -> Option<Aabb> {
-        Some(self.world.narrowphase.body(self.body).shape.get_aabb(&IDENTITY_TRANSFORM, 0.0))
+        self.world.narrowphase.body(self.body).shape.as_ref().map(|s| s.get_aabb(&IDENTITY_TRANSFORM, 0.0))
     }
     fn wake(&mut self) {
         self.world.activate(self.body);
