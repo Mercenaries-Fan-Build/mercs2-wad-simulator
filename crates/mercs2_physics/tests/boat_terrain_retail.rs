@@ -221,11 +221,11 @@ fn the_first_mission_boat_on_its_terrain_cell_matches_the_capture() {
     assert_eq!(w.child_entries(b, t), want);
 
     // Hull 11's query box in the terrain's frame returns no key, so its 1n stream is empty.
-    let hull = match &root_list(&np.body(b).shape).child(11).shape {
+    let hull = match &root_list(np.body(b).pair_shape()).child(11).shape {
         ChildShape::Convex(Convex::Vertices(h)) => h.clone(),
         other => panic!("child 11 is a hull, not {other:?}"),
     };
-    let mopp = match &root_list(&np.body(t).shape).child(0).shape {
+    let mopp = match &root_list(np.body(t).pair_shape()).child(0).shape {
         ChildShape::Mopp(m) => m.clone(),
         ChildShape::Convex(_) => panic!("the terrain child is a MOPP"),
     };
