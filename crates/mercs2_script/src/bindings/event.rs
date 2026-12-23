@@ -522,8 +522,8 @@ fn seat_type_name(mask: u8) -> &'static str {
 }
 
 /// One filter argument of `Event.ObjectInSeat` (`0x5A00A0`, as [`death_filter`]; `GetAnyCharacter()`'s sentinel is a
-/// set that passes every player's character). `None` is any: the number 0 passes everything (`0x5F79F0`); a nil is any
-/// too, where the exe's parse sees the later values move down and refuses. For the occupant the strings `"Hero"`
+/// set that passes every player's character). `None` is any: the number 0 passes everything (`0x5F79F0`). A nil never
+/// reaches the parse (`params` is [`unpacked_params`]). For the occupant the strings `"Hero"`
 /// (`wifpmcgarage.lua:410`, `pmccon003.lua:135`) and `"Human"` (`munitions.lua:268`) are any: a departure, as the host
 /// is not asked whether a rider's character carries those labels, and every rider of the port's seat queue is a human.
 fn seat_filter(params: &Table, index: usize, host: &SharedHost) -> LuaResult<Option<DeathFilter>> {
@@ -1243,6 +1243,32 @@ fn death_filter(params: &Table, index: usize, host: &SharedHost) -> LuaResult<Op
             }
             Ok(Some(owned_death_filter(host, None, Some(&text))))
         }
+        // `0x005F79F0`'s table arm, for the entries at number keys: a guid is added to the object set, the string
+        // `"players"` adds the sentinel, any other string is the label expression (`pmccon015.lua:39` passes
+        // `tVehicle = {spVehicle, mpVehicle}`).
+        Value::Table(t) => {
+            let filter = owned_death_filter(host, None, None);
+            for pair in t.pairs::<Value, Value>() {
+                match pair? {
+                    (Value::Number(_), v @ Value::LightUserData(_)) => {
+                        let guid = Guid::from_value(&v).raw();
+                        host.borrow_mut().object_filter_add(filter.handle, guid, false);
+                    }
+                    (Value::Number(_), Value::String(s)) => {
+                        let text = s.to_string_lossy();
+                        if text.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("players")) {
+                            host.borrow_mut().object_filter_add(filter.handle, mercs2_player::roster::ANY_CHARACTER_SENTINEL, false);
+                        } else {
+                            host.borrow_mut().object_filter_set_expr(filter.handle, &text);
+                        }
+                    }
+                    (key, value) => eprintln!(
+                        "[unported] 0x005F79F0 filter argument {index}: the table entry {key:?} = {value:?} is not read"
+                    ),
+                }
+            }
+            Ok(Some(filter))
+        }
         Value::LightUserData(_) => {
             let raw = params.get::<Guid>(index)?.raw();
             if raw == 0 {
@@ -1953,7 +1979,9 @@ fn create(
         _ => None,
     };
     let params = match kind {
-        KIND_PLAYER | KIND_CONTEXT_ACTION | KIND_OBJECT_WINCHED | KIND_OBJECT_TOWED => unpacked_params(lua, &params)?,
+        KIND_PLAYER | KIND_CONTEXT_ACTION | KIND_OBJECT_WINCHED | KIND_OBJECT_TOWED | KIND_OBJECT_IN_SEAT => {
+            unpacked_params(lua, &params)?
+        }
         _ => params,
     };
     make(mgr, host, kind, params, callback, cbargs, persistent)
