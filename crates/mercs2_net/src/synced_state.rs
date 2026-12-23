@@ -136,8 +136,9 @@ impl SyncHost for SessionHost<'_> {
 /// The net object the senders `0x6F5260` and `0x6F5940` reach through the chain `[0x01176184]` -> `+0x24` -> `+0x5EC4` -> `+0x64`
 /// (the local player's network object), and the call `0x6BB060` that sends through it.
 pub trait ChainHost: SyncHost {
-    /// `[[0x01176184] + 0x24]` is non-zero: the chain leads to a net object. Zero makes the senders treat the message as delivered.
-    fn net_object_present(&mut self) -> bool;
+    /// Whether `[[0x01176184] + 0x24]` is non-zero, the chain leading to a net object: `Some(false)` is the exe's null chain,
+    /// which makes the senders treat the message as delivered; `None` is "not known", which leaves the dirty byte as it is.
+    fn net_object_present(&mut self) -> Option<bool>;
     /// `[[[[0x01176184] + 0x24] + 0x5EC4] + 0x64]` is the net object `o`; `o->vtable[+0x1C](1)` answers `AL` != 0 when it cannot take a message.
     fn net_object_busy(&mut self) -> bool;
     /// `0x006BB060` (`eax` = `o`, `edi` = the message, a jump through the SecuROM slot `0x2455940`): `AL` != 0 when `o` accepts the message.
@@ -145,9 +146,9 @@ pub trait ChainHost: SyncHost {
 }
 
 impl ChainHost for SessionHost<'_> {
-    fn net_object_present(&mut self) -> bool {
-        println!("[unported] 0x01176184 local net object chain: absent");
-        false
+    fn net_object_present(&mut self) -> Option<bool> {
+        println!("[unported] 0x01176184 local net object chain: not known, the dirty byte stays");
+        None
     }
 
     fn net_object_busy(&mut self) -> bool {
@@ -495,14 +496,17 @@ impl Record3C {
 /// The record of class `0xBB0994` (the static `0x14E8730`, `0x50` bytes: the next static is `0x14E8780`): `+8` is the dirty byte.
 pub type Record50 = Record<0x50>;
 
-/// The tail `0x6F5260` and `0x6F5940` share: `true` when the sender clears its dirty byte. Two players or fewer leave it set;
-/// a chain without a net object counts as delivered; a busy net object leaves it set; otherwise `0x6BB060` decides.
+/// The tail `0x6F5260` and `0x6F5940` share: `true` when the sender clears its dirty byte. One player or fewer leaves it set,
+/// and so does a chain the host does not know; a chain without a net object counts as delivered; a busy net object leaves it
+/// set; otherwise `0x6BB060` decides.
 fn deliver_through_chain(host: &mut impl ChainHost, message: &ChainMessage) -> bool {
     if host.player_count() <= 1 {
         return false;
     }
-    if !host.net_object_present() {
-        return true;
+    match host.net_object_present() {
+        None => return false,
+        Some(false) => return true,
+        Some(true) => {}
     }
     if host.net_object_busy() {
         return false;
