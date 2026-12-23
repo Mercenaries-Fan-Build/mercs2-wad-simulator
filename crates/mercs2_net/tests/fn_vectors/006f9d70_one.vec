@@ -1,0 +1,22 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x006f9d70
+# name: layer record send, 0x6F9D70, one player
+# spec_sha256: 24cc116756e40c0591ff4b7b798637bea9c9b4cf6ca1dcca9ae8fa41a4c74951
+# convention: thiscall
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: rec:this24
+# captures: eax,this,calls
+# cases: 3
+# stub: 0 players at=0x006cdac0 args=
+# stub: 1 send at=0x006ba070 args=message:8,one:word
+# stub_args: 0 players unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x006cdac0 does not say how many arguments its callers push
+# stub_args: 1 send checked ret=4 at=0x006ba070
+# via: 0 | stub playersx1
+0	returned	-	000000003412000007000900000000000000000002000000	00000000,000000003412000007000900000000000000000002000000,01000000000000009e9d6f00
+1	returned	-	000000003412000007000100000000000000000002000000	000000a0,000000003412000007000100000000000000000000000000,00000000
+2	returned	-	000000003412000007000900000000000000000000000000	000000a0,000000003412000007000900000000000000000000000000,00000000
