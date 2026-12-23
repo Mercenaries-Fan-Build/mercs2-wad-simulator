@@ -1,0 +1,16 @@
+# 0x594A20: `behaviours::path_score`. ECX = the "PathFollower" node; ST0 = 1.0 when the count +0x3B8 is above 0 (signed, JLE) and
+# +0x3C0 is 0, else 0.
+function: 0x00594A20
+name: fn_00594a20
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+args:
+  - name: self
+    kind: this
+    size: 0x3D0
+    fields:
+      - {name: count, offset: 0x3B8, kind: int, min: -2, max: 64, default: 2}
+      - {name: at_3c0, offset: 0x3C0, kind: int, default: 0}
+capture: [st0]
+generate: {seed: 53, count: 40, edges: true}
