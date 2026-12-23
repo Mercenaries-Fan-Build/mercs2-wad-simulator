@@ -931,15 +931,48 @@ pub struct HomingStats {
     /// `LockOnTime` (field 5), s the reticle must hold the target to acquire. Default 1.0.
     pub lock_on_time: f32,
     // --- HomingProjectile (0xe81b2874, stride 0x0c) — guided flight. The exe's loader `FUN_0065DA40` (container
-    // `0x017BE668`, count `0x017BE6B0`) reads `MaxAngle` (default 10.0, `0x00B9C174`), `TurnSpeed` (default 5.0,
-    // `0x00B9B700`) and `DetonationDistance` (default 5.0); the `HomingTarget` component (`FUN_0065DB10`, container
-    // `0x017BE6B8`) reads `Heat` (0.25, `0x00BBC7EC`), `Radar` (0.2, `0x00B9854C`), `Grapple` (0) and the flag `NeedsDriver`
-    // (`FUN_00656890`, default false) ---
-    /// `TurnSpeed` — the guided-flight steering rate (`FUN_0052e1f0` cross-product term). Default 10.0.
+    // `0x017BE668`, count `0x017BE6B0`) lays out `TurnSpeed` (`+0x00`, default 5.0, `0x00B9B700`), `MaxAngle`
+    // (`+0x04`, default 10.0, `0x00B9C174`) and `DetonationDistance` (`+0x08`, default 5.0) ---
+    /// `TurnSpeed`. Default 5.0.
     pub turn_speed: f32,
-    /// Detonation proximity distance to the target (HomingTarget field, default ~0.2 → widened to a
-    /// usable proximity). The missile detonates within this of the locked target, or on the arm timer.
+    /// `DetonationDistance`. Default 5.0.
     pub detonation_distance: f32,
+}
+
+/// `HomingTarget` (container `0x017BE6B8`): what a thing offers a lock-on. The exe's loader is `FUN_0065DB10`,
+/// which reads each field by name with a default.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HomingTarget {
+    /// `+0x00` `Heat`, default 0.25 (`0x00BBC7EC`).
+    pub heat: f32,
+    /// `+0x04` `Radar`, default 0.2 (`0x00B9854C`).
+    pub radar: f32,
+    /// `+0x08` `Grapple`, default 0.
+    pub grapple: f32,
+    /// `+0x0C` bit 0, `NeedsDriver` (`FUN_00656890`), default false.
+    pub needs_driver: bool,
+}
+
+impl HomingTarget {
+    /// The record `FUN_0065DB10` builds from the fields a template's schema holds; `None` is a field it lacks.
+    pub fn from_fields(heat: Option<f32>, radar: Option<f32>, grapple: Option<f32>, needs_driver: Option<bool>) -> HomingTarget {
+        HomingTarget {
+            heat: heat.unwrap_or(0.25),
+            radar: radar.unwrap_or(f32::from_bits(0x3E4C_CCCD)),
+            grapple: grapple.unwrap_or(0.0),
+            needs_driver: needs_driver.unwrap_or(false),
+        }
+    }
+}
+
+/// Every `HomingTarget` record of `we` by template key ([`HomingTarget::from_fields`]).
+pub fn read_homing_targets(we: &WorldEntity) -> Result<BTreeMap<u32, HomingTarget>, String> {
+    read_class(we, "HomingTarget", |f| {
+        let held = |name: &str| f.values.iter().any(|(k, _)| *k == pandemic_hash_m2(name));
+        let float = |name: &str| held(name).then(|| f.f32(name)).transpose();
+        let needs_driver = held("NeedsDriver").then(|| f.bit("NeedsDriver")).transpose()?;
+        Ok(HomingTarget::from_fields(float("Heat")?, float("Radar")?, float("Grapple")?, needs_driver))
+    })
 }
 
 impl Default for HomingStats {
@@ -949,8 +982,8 @@ impl Default for HomingStats {
             lock_on_max_angle: 10.0,
             lock_on_max_distance: 100.0,
             lock_on_time: 1.0,
-            turn_speed: 10.0,
-            detonation_distance: 2.0,
+            turn_speed: 5.0,
+            detonation_distance: 5.0,
         }
     }
 }
