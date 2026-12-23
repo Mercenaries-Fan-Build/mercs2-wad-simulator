@@ -682,7 +682,13 @@ fn open<G: Game + 'static>(
     let mut bindings = cfg.bindings;
     let grab_on_load = cfg.grab_cursor && !offscreen;
     let mut work = FrameWork::new();
-    let mut gamepad = Gamepad::new();
+    // An offscreen run reads no controller: what is plugged into the machine is not part of a test.
+    let mut gamepad = if offscreen {
+        println!("[app] offscreen: the gamepad is not read");
+        Gamepad::none()
+    } else {
+        Gamepad::new()
+    };
     let mut held: std::collections::HashSet<KeyCode> = std::collections::HashSet::new();
     let mut prev_held: std::collections::HashSet<KeyCode> = std::collections::HashSet::new();
     let mut mouse_btns: std::collections::HashSet<MouseButton> = std::collections::HashSet::new();
