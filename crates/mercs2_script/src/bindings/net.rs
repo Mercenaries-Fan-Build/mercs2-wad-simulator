@@ -35,10 +35,6 @@ const RECORDED: &[(&str, u32)] = &[
     ("SendEvent_RemoveObjective", super::NO_OP_BODY),
     ("SendEvent_TeleportPlayerToHardPoint", 0x005C7E00),
     ("SendEvent_RecruitsUnlocked", 0x005CB560),
-    ("SendEvent_RevivePlayer", 0x005C8900),
-    ("SendEvent_SetObjectiveTraySlotText", 0x005C8A90),
-    ("SendEvent_SetObjectiveTraySlotImage", 0x005C8C20),
-    ("SendEvent_ClearObjectiveTraySlot", 0x005C8DF0),
     ("KickPlayer", 0x005C91E0),
     ("SendEvent_TextFanfare", 0x005C9600),
     ("SetPursuitReportingState", 0x005CA020),
@@ -1678,6 +1674,193 @@ pub fn show_movie(g: NetGates, parsed: Option<&ShowMovie>) -> Outcome {
     Outcome::yes(vec![EngineCall { callee: 0x0070_0710, args }])
 }
 
+/// The bytes `parse_tray_text` works in. The exe's record is the first 0x38; its count of position bytes is a byte, so
+/// they reach at most `+0x11F`.
+pub const TRAY_TEXT_SPACE: usize = 0x120;
+
+/// `0x5CB9B0`, the parser of a tray slot's text. The plain characters go to `+0x14` (fewer than 12). A `[` starts a tag
+/// that ends at the `]`, or at a `:` before it: `tag` (`0x624C70`) is given the rest of the text (at most 0x1FF
+/// characters) and answers the tag's type, stored at `+0x10+n`, and its value, stored at `+4n` (at most 4 tags); for
+/// type `P` the value is `keep`'s (`0x464400`) answer for the tag closed with `]`. Each `[`, `:` and `]` leaves a byte at
+/// `+0x20+k` (k counts in `+0x30`, at most 0x10): the number of plain characters before it, with 0x40 for `:` and 0x80
+/// for `]`. A text that breaks a limit clears `+0x14` and `+0x30`. A text with so many tags that `+4n` leaves `record`
+/// (which overwrites the caller's stack in the exe) is refused the same way.
+pub fn parse_tray_text(text: &[u8], record: &mut [u8; TRAY_TEXT_SPACE], tag: &mut dyn FnMut(&[u8]) -> (u8, u32), keep: &mut dyn FnMut(&[u8]) -> u32) {
+    fn refuse(record: &mut [u8; TRAY_TEXT_SPACE]) {
+        record[0x30] = 0;
+        record[0x14] = 0;
+    }
+    let (mut pos, mut plain, mut tags) = (0usize, 0usize, 0usize);
+    record[0x30] = 0;
+    while pos < text.len() {
+        if plain >= 12 {
+            return refuse(record);
+        }
+        let c = text[pos];
+        record[0x14 + plain] = c;
+        let before = plain.to_le_bytes()[0] & 0x3F;
+        // The exe writes the position byte in two steps and reads the count again for each: with 16 bytes written the
+        // first step lands on the count itself (`0x5CBB28`, `0x5CBAA2`).
+        let place = |record: &mut [u8; TRAY_TEXT_SPACE], flag: u8| {
+            let first = 0x20 + usize::from(record[0x30]);
+            record[first] = (record[first] & 0xC0) | before;
+            let second = 0x20 + usize::from(record[0x30]);
+            record[second] = (record[second] & 0x3F) | flag;
+        };
+        match c {
+            b'[' => {
+                let rest = &text[pos..];
+                let Some(close) = rest.iter().position(|b| *b == b']') else { return refuse(record) };
+                let length = rest.iter().position(|b| *b == b':').map_or(close, |colon| colon.min(close));
+                let (kind, value) = tag(&rest[..rest.len().min(0x1FF)]);
+                place(record, 0);
+                if 4 * tags + 4 > TRAY_TEXT_SPACE {
+                    return refuse(record);
+                }
+                record[0x10 + tags] = kind;
+                record[4 * tags..4 * tags + 4].copy_from_slice(&value.to_le_bytes());
+                if kind == b'P' {
+                    if length >= 0xFF {
+                        return refuse(record);
+                    }
+                    let mut closed = rest[..length].to_vec();
+                    closed.push(b']');
+                    record[4 * tags..4 * tags + 4].copy_from_slice(&keep(&closed).to_le_bytes());
+                }
+                record[0x30] = record[0x30].wrapping_add(1);
+                tags += 1;
+                // The delimiter is read next.
+                pos += length;
+                continue;
+            }
+            b':' | b']' => {
+                place(record, if c == b':' { 0x40 } else { 0x80 });
+                record[0x30] = record[0x30].wrapping_add(1);
+            }
+            _ => plain += 1,
+        }
+        pos += 1;
+    }
+    if (!text.is_empty() && (plain >= 12 || tags > 4)) || record[0x30] > 0x10 {
+        return refuse(record);
+    }
+    record[0x14 + plain] = 0;
+}
+
+/// A 0x3C-byte message record: the kind, then zeros.
+fn message_record(kind: u32) -> [u8; 0x3C] {
+    let mut record = [0u8; 0x3C];
+    record[..4].copy_from_slice(&kind.to_le_bytes());
+    record
+}
+
+/// The record of `0x5C8A90`: kind 0x18, the parsed text from `+4` (`parse_tray_text`) and the slot's low three bits at
+/// `+0x38`.
+pub fn tray_text_record(slot: i32, text: &[u8], tag: &mut dyn FnMut(&[u8]) -> (u8, u32), keep: &mut dyn FnMut(&[u8]) -> u32) -> [u8; 0x3C] {
+    let mut parsed = [0u8; TRAY_TEXT_SPACE];
+    parsed[0x34] = slot.to_le_bytes()[0] & 7;
+    parse_tray_text(text, &mut parsed, tag, keep);
+    let mut record = message_record(0x18);
+    record[4..].copy_from_slice(&parsed[..0x38]);
+    record
+}
+
+/// The record of `0x5C8C20`: kind 0x18, the name's hash at `+4`, the low bytes of the two integers at `+8` and `+9` and
+/// the slot's low three bits with bit 3 at `+0x38`.
+pub fn tray_image_record(slot: i32, name: &[u8], size: [i32; 2]) -> [u8; 0x3C] {
+    let mut record = message_record(0x18);
+    record[4..8].copy_from_slice(&mercs2_formats::hash::pandemic_hash_m2_bytes(name).to_le_bytes());
+    record[8] = size[0].to_le_bytes()[0];
+    record[9] = size[1].to_le_bytes()[0];
+    record[0x38] = (slot.to_le_bytes()[0] & 7) | 8;
+    record
+}
+
+/// The record of `0x5C8DF0`: kind 0x19 and the slot's low byte at `+4`.
+pub fn tray_clear_record(slot: i32) -> [u8; 0x3C] {
+    let mut record = message_record(0x19);
+    record[4] = slot.to_le_bytes()[0];
+    record
+}
+
+/// The end of the three tray cfuncs (`0x5C8A90`, `0x5C8C20`, `0x5C8DF0`): with `[0xDFBD74]` set and the arguments read
+/// (`guid` is `None` after a failed read: nil is pushed), `0x423DC0` finds the guid's object; for a `target` that takes
+/// messages and more than one player (`0x6CDAC0`), `0x6BA020` gets the object's word at `+0x2C` and the record. True is
+/// pushed.
+pub fn tray_slot_message(g: NetGates, guid: Option<u32>, target: Option<MessageTarget>, players: i32, record: Option<[u8; 0x3C]>) -> Outcome {
+    if g.b74 == 0 {
+        return Outcome::yes(vec![]);
+    }
+    let Some(guid) = guid else { return Outcome::nil() };
+    let mut calls = vec![EngineCall { callee: 0x0042_3DC0, args: vec![CallArg::Word(guid)] }];
+    if let (Some(target), Some(record)) = (target.filter(|t| t.live && players > 1), record) {
+        calls.push(EngineCall { callee: 0x006B_A020, args: vec![CallArg::Word(target.owner), CallArg::Bytes(record.to_vec())] });
+    }
+    Outcome::yes(calls)
+}
+
+/// The arguments of `0x5C8A90`: guid, slot and text; `None` when a read fails.
+pub fn read_tray_text(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> LuaResult<Option<(u32, i32, Vec<u8>)>> {
+    let mut c = ArgCursor::new(lua, args);
+    let (Some(guid), Some(slot)) = (c.userdata(), c.int()) else { return Ok(None) };
+    Ok(c.string()?.map(|text| (guid, slot, c_chars(text))))
+}
+
+/// The arguments of `0x5C8C20`: guid, slot, image name and two integers; `None` when a read fails.
+pub fn read_tray_image(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> LuaResult<Option<(u32, i32, Vec<u8>, [i32; 2])>> {
+    let mut c = ArgCursor::new(lua, args);
+    let (Some(guid), Some(slot)) = (c.userdata(), c.int()) else { return Ok(None) };
+    let Some(name) = c.string()?.map(c_chars) else { return Ok(None) };
+    let (Some(w), Some(h)) = (c.int(), c.int()) else { return Ok(None) };
+    Ok(Some((guid, slot, name, [w, h])))
+}
+
+/// The arguments of `0x5C8DF0`: guid and slot; `None` when a read fails.
+pub fn read_tray_clear(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> Option<(u32, i32)> {
+    let mut c = ArgCursor::new(lua, args);
+    let (Some(guid), Some(slot)) = (c.userdata(), c.int()) else { return None };
+    Some((guid, slot))
+}
+
+/// The object `0x5C8900` takes the position of: that of player `number` (`object_of` answers `0x6CDAF0` and its word at
+/// +0x20, `None` for no such player); with no such player, or no object, that of the first local player
+/// (`first_local`: `0x6CD960`(0)).
+pub fn revived_object(number: u32, object_of: &dyn Fn(u32) -> Option<u32>, first_local: &dyn Fn() -> u32) -> u32 {
+    let object = match object_of(number) {
+        Some(object) => object,
+        None => object_of(first_local()).unwrap_or(0),
+    };
+    if object != 0 {
+        return object;
+    }
+    object_of(first_local()).unwrap_or(object)
+}
+
+/// `0x5C8900` `Net.SendEvent_RevivePlayer`: with `[0xDFBD74]` set and the number read (`None` makes the cfunc push nil),
+/// reads the transform (`0x665AF0`) of the object `revived_object` picks (`found`: the object and its position; `None`
+/// when the port cannot know them, and then only the player lookup `0x6CDAF0` is named) and, with more than one player,
+/// calls `0x6BA020` (`edi` = the number; the record {0x17, the number's low byte, the position}). True is pushed.
+pub fn revive_player(g: NetGates, number: Option<i32>, found: Option<(u32, [f32; 3])>, players: i32) -> Outcome {
+    if g.b74 == 0 {
+        return Outcome::yes(vec![]);
+    }
+    let Some(number) = number else { return Outcome::nil() };
+    let word = u32::from_le_bytes(number.to_le_bytes());
+    let Some((object, at)) = found else {
+        return Outcome::yes(vec![EngineCall { callee: 0x006C_DAF0, args: vec![CallArg::Word(word)] }]);
+    };
+    let mut calls = vec![EngineCall { callee: 0x0066_5AF0, args: vec![CallArg::Word(object)] }];
+    if players > 1 {
+        let mut record = message_record(0x17);
+        record[4] = number.to_le_bytes()[0];
+        for (slot, value) in record[8..20].chunks_exact_mut(4).zip(at) {
+            slot.copy_from_slice(&value.to_le_bytes());
+        }
+        calls.push(EngineCall { callee: 0x006B_A020, args: vec![CallArg::Word(word), CallArg::Bytes(record.to_vec())] });
+    }
+    Outcome::yes(calls)
+}
+
 /// A cfunc of this file that reads its arguments, makes calls that are left out and answers true, or nil after a failed
 /// read (`None`).
 type ReadAndCall = fn(&Lua, &mercs2_luac::rt::MultiValue, NetGates) -> Option<Vec<EngineCall>>;
@@ -1706,6 +1889,15 @@ const POSTED: &[(&str, Posting)] = &[
     ("SendEvent_ObjectiveMessage", |lua, args, g| Ok(objective_message(g, read_objective_message(lua, args)?.as_ref()))),
     ("SendEvent_Support", |lua, args, g| Ok(support_event(g, read_support(lua, args).as_ref()))),
     ("SendEvent_ShowMovie", |lua, args, g| Ok(show_movie(g, read_show_movie(lua, args)?.as_ref()))),
+    // The players and the guid's object are not in the port: the lookups are named and no record is built.
+    ("SendEvent_RevivePlayer", |lua, args, g| Ok(revive_player(g, read_int_arg(lua, args), None, 1))),
+    ("SendEvent_SetObjectiveTraySlotText", |lua, args, g| {
+        Ok(tray_slot_message(g, read_tray_text(lua, args)?.map(|p| p.0), None, 1, None))
+    }),
+    ("SendEvent_SetObjectiveTraySlotImage", |lua, args, g| {
+        Ok(tray_slot_message(g, read_tray_image(lua, args)?.map(|p| p.0), None, 1, None))
+    }),
+    ("SendEvent_ClearObjectiveTraySlot", |lua, args, g| Ok(tray_slot_message(g, read_tray_clear(lua, args).map(|p| p.0), None, 1, None))),
 ];
 
 /// The cfuncs of this file that call engine code and answer true: `(verb, original cfunc, the calls it makes)`.
@@ -3536,6 +3728,154 @@ mod fn_vectors_script_net3 {
             let got = support_event(gates_of(c), read_support(sh.lua(), &mercs2_luac::rt::MultiValue::new()).as_ref());
             pushed(c, 1, 0, got.pushed);
             same_calls(&got.calls, &calls(&v, c, 3), &[], c.index);
+        }
+    }
+
+    /// `0x005CB9B0`: the whole record block the parser wrote and the calls to `0x624C70` and `0x464400`.
+    #[test]
+    fn fn_005cb9b0_parse_tray_text() {
+        let v = load(include_str!("../../tests/fn_vectors/005cb9b0.vec"), "0x005cb9b0");
+        // What the `0x624C70` stub answers, one per call; its out word is left 0.
+        const KINDS: [u8; 6] = [0x50, 0x41, 0x42, 0x43, 0x50, 0x44];
+        for c in all_returned(&v) {
+            // inputs: s, arg, rec. outputs: rec, calls.
+            let text = &c.inputs[0][..c.inputs[0].iter().position(|b| *b == 0).expect("the text ends")];
+            let before = &c.inputs[2];
+            assert_eq!(before.len(), 0x140, "the record buffer, case {}", c.index);
+            let mut record = [0u8; TRAY_TEXT_SPACE];
+            record.copy_from_slice(&before[..TRAY_TEXT_SPACE]);
+            let exe = calls(&v, c, 1);
+            let mut made: Vec<(u32, Vec<u8>)> = Vec::new();
+            let mut tags = 0;
+            let log = std::cell::RefCell::new(&mut made);
+            parse_tray_text(
+                text,
+                &mut record,
+                &mut |rest| {
+                    log.borrow_mut().push((0x0062_4C70, rest.to_vec()));
+                    tags += 1;
+                    (KINDS[tags - 1], 0)
+                },
+                &mut |closed| {
+                    log.borrow_mut().push((0x0046_4400, closed.to_vec()));
+                    0x0BAD_F00D
+                },
+            );
+            assert_eq!(record[..], c.outputs[0][..TRAY_TEXT_SPACE], "the record, case {}", c.index);
+            assert_eq!(c.outputs[0][TRAY_TEXT_SPACE..], before[TRAY_TEXT_SPACE..], "nothing past it, case {}", c.index);
+            assert_eq!(made.len(), exe.len(), "the number of calls, case {}", c.index);
+            for ((callee, chars), e) in made.iter().zip(&exe) {
+                assert_eq!(*callee, e.at, "the callee, case {}", c.index);
+                let got = e.bytes[0].as_ref().expect("the stub captures the characters");
+                // `0x624C70` takes 16-bit characters.
+                let want: Vec<u8> = if e.at == 0x0062_4C70 {
+                    chars.iter().flat_map(|b| [*b, 0]).chain([0, 0]).collect()
+                } else {
+                    chars.iter().copied().chain([0]).collect()
+                };
+                let n = want.len().min(got.len());
+                assert_eq!(got[..n], want[..n], "the characters given to 0x{callee:08X}, case {}", c.index);
+            }
+        }
+    }
+
+    /// The player count `0x6CDAC0` reads from the table of a tray or revive case: the entries whose word at +0x30 is not
+    /// -1, `p0` and `p1` being the blocks of those inputs.
+    fn player_count(c: &Case, table: usize, p0: usize) -> i32 {
+        if word_at(&c.inputs[table], 0) == 0 {
+            return 0;
+        }
+        (p0..p0 + 2).filter(|i| word_at(&c.inputs[*i], 0x30) != u32::MAX).count() as i32
+    }
+
+    /// A tray cfunc's vectors against the port: inputs gate, slot, obj, pcount, pmask, pages, page, ents, p0, p1, L, ci,
+    /// stk and then the strings. The calls to the parser's callees are the parser's test.
+    fn tray(text: &str, function: &str, port: impl Fn(&crate::ScriptHost, &Case) -> Option<(u32, [u8; 0x3C])>) {
+        let v = load(text, function);
+        let sh = bare_host();
+        for c in all_returned(&v) {
+            let target = (word_at(&c.inputs[1], 0) != 0).then(|| MessageTarget {
+                owner: word_at(&c.inputs[2], 0x2C),
+                live: takes_message(i32::from_le_bytes(c.inputs[2][0x30..0x34].try_into().expect("4 bytes")), c.inputs[2][0x58]),
+            });
+            let parsed = port(&sh, c);
+            let g = NetGates { b74: c.inputs[0][0], b77: 0, b78: 0 };
+            let got = tray_slot_message(g, parsed.map(|p| p.0), target, player_count(c, 3, 8), parsed.map(|p| p.1));
+            pushed(c, 10, 0x40, got.pushed);
+            let exe: Vec<_> = calls(&v, c, 3).into_iter().filter(|e| e.at == 0x0042_3DC0 || e.at == 0x006B_A020).collect();
+            same_calls(&got.calls, &exe, &[], c.index);
+        }
+    }
+
+    /// `0x005C8A90` `Net.SendEvent_SetObjectiveTraySlotText`.
+    #[test]
+    fn fn_005c8a90_set_tray_text() {
+        let sh = bare_host();
+        set_guids(&sh);
+        binding_pushes_true(&sh, "Net.SendEvent_SetObjectiveTraySlotText(G, 1, 'a')");
+        assert!(sh.eval::<bool>("return Net.SendEvent_SetObjectiveTraySlotText(G, 1) == nil").expect("eval"), "no text answers nil");
+        tray(include_str!("../../tests/fn_vectors/005c8a90.vec"), "0x005c8a90", |sh, c| {
+            let parsed = read_tray_text(sh.lua(), &arguments(sh, c, 12, 8, &[(2, 13)])).expect("read");
+            parsed.map(|(guid, slot, text)| {
+                // The `0x624C70` stub answers `P` and then `A`.
+                let mut kinds = [0x50u8, 0x41].into_iter();
+                let record = tray_text_record(slot, &text, &mut |_| (kinds.next().expect("two tags at most"), 0), &mut |_| 0x0BAD_F00D);
+                (guid, record)
+            })
+        });
+    }
+
+    /// `0x005C8C20` `Net.SendEvent_SetObjectiveTraySlotImage`.
+    #[test]
+    fn fn_005c8c20_set_tray_image() {
+        let sh = bare_host();
+        set_guids(&sh);
+        binding_pushes_true(&sh, "Net.SendEvent_SetObjectiveTraySlotImage(G, 1, 'a', 2, 3)");
+        assert!(sh.eval::<bool>("return Net.SendEvent_SetObjectiveTraySlotImage(G, 1, 'a', 2) == nil").expect("eval"), "no height answers nil");
+        tray(include_str!("../../tests/fn_vectors/005c8c20.vec"), "0x005c8c20", |sh, c| {
+            let parsed = read_tray_image(sh.lua(), &arguments(sh, c, 12, 8, &[(2, 13)])).expect("read");
+            parsed.map(|(guid, slot, name, size)| (guid, tray_image_record(slot, &name, size)))
+        });
+    }
+
+    /// `0x005C8DF0` `Net.SendEvent_ClearObjectiveTraySlot`.
+    #[test]
+    fn fn_005c8df0_clear_tray_slot() {
+        let sh = bare_host();
+        set_guids(&sh);
+        binding_pushes_true(&sh, "Net.SendEvent_ClearObjectiveTraySlot(G, 1)");
+        assert!(sh.eval::<bool>("return Net.SendEvent_ClearObjectiveTraySlot(G) == nil").expect("eval"), "no slot answers nil");
+        tray(include_str!("../../tests/fn_vectors/005c8df0.vec"), "0x005c8df0", |sh, c| {
+            read_tray_clear(sh.lua(), &arguments(sh, c, 12, 8, &[])).map(|(guid, slot)| (guid, tray_clear_record(slot)))
+        });
+    }
+
+    /// `0x005C8900` `Net.SendEvent_RevivePlayer`, with the player table standing for `0x6CDAF0` and `0x6CD960`.
+    #[test]
+    fn fn_005c8900_revive_player() {
+        binding_pushes_true(&bare_host(), "Net.SendEvent_RevivePlayer(1)");
+        assert!(bare_host().eval::<bool>("return Net.SendEvent_RevivePlayer() == nil").expect("eval"), "no number answers nil");
+        let v = load(include_str!("../../tests/fn_vectors/005c8900.vec"), "0x005c8900");
+        let sh = bare_host();
+        for c in all_returned(&v) {
+            // inputs: gate, pcount, pmask, pages, page, ents, p0, p1, rows, index, rmask, rpages, rpage, at, L, ci, stk.
+            let number = read_int_arg(sh.lua(), &arguments(&sh, c, 16, 8, &[]));
+            let entries = if word_at(&c.inputs[1], 0) == 0 { 0 } else { 2 };
+            let players: Vec<&[u8]> = (6..6 + entries).map(|i| &c.inputs[i][..]).collect();
+            let object_of = |n: u32| players.iter().find(|p| n <= 1 && word_at(p, 0x2C) == n).map(|p| word_at(p, 0x20));
+            let first_local = || players.iter().find(|p| word_at(p, 0x30) != u32::MAX && p[0x58] == 0).map_or(u32::MAX, |p| word_at(p, 0x2C));
+            let object = revived_object(number.map_or(0, |n| u32::from_le_bytes(n.to_le_bytes())), &object_of, &first_local);
+            let at = [0, 4, 8].map(|o| f32::from_bits(word_at(&c.inputs[13], o)));
+            let g = NetGates { b74: c.inputs[0][0], b77: 0, b78: 0 };
+            let got = revive_player(g, number, Some((object, at)), player_count(c, 1, 6));
+            pushed(c, 14, 0x40, got.pushed);
+            let exe = calls(&v, c, 3);
+            assert_eq!(got.calls.is_empty(), exe.is_empty(), "calls or none, case {}", c.index);
+            if let Some(transform) = got.calls.first() {
+                // `0x665AF0` asks the stubbed probe `0x6496B0` for the object.
+                assert_eq!((exe[0].at, CallArg::Word(exe[0].words[1])), (0x0064_96B0, transform.args[0].clone()), "the object, case {}", c.index);
+                same_calls(&got.calls[1..], &exe[1..], &[], c.index);
+            }
         }
     }
 
