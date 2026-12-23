@@ -1,0 +1,137 @@
+# 0x58A140 pick_suspect (stimulus.rs): the suspect with the highest value. stdcall: hit (at +0, way +0xC, target +0x18, source +0x20),
+#   the scorer object, the eight weights; ret 0xC; eax = guid or 0. Writes only its own stack. Control word 0x027F (main thread; the
+#   scorers are x87 and the value is multiplied before it is stored as a single).
+# Reads the Suspect container at 0x17C05C0 (+8 key slots, +0xC stride, +0xE shift, +0x10 page size, +0x1C keys, +0x20 pages), laid
+#   out here with 4 slots of 8 singles each; the iterator 0x407610 runs as the exe has it. Calls: 0x401740 (sqrt), 0x407610,
+#   0x665AF0 (edi = guid, esi = buffer), the scorer's vtable +4 (0x5899C0, 0x589620 run; see their specs), 0x5880D0 (target, guid; ret 8;
+#   the relation in xmm0).
+# 0x665AF0 is poked: by guid & 3, the block 0x017C9000 + 0x24 * i (+0: found, +4..+0x23 the 32 bytes of the transform).
+# 0x5880D0 is poked: the single at 0x017C9100 + 4 * (guid & 3), and each call appends (first, second argument) to the log
+#   0x017C9124 with its count at 0x017C9120.
+# Constants from the image: 0.001, -0.0, 1.5, 0.2, 100, 0.005, -2, 3, 1.1.
+# Cases: no rows (count 0); all slots empty; an empty slot between; no timer above 0; weights summing to 0; the sum clamped at 1.5;
+#   a suspect without a transform; a scorer value not above 0; a way of length 0, NaN and infinite; two equal suspects (the first
+#   wins); relations -100, 0, 100 and NaN; values below the threshold.
+name: fn_0058a140
+function: 0x0058a140
+convention: stdcall
+fpu_cw: 0x027F
+max_steps: 20000
+poke:
+  - {address: 0x00665AF0, bytes: "8BC783E0036BC02480B800907C0100744B8B8804907C01894E008B8808907C01894E048B880C907C01894E088B8810907C01894E0C8B8814907C01894E108B8818907C01894E148B881C907C01894E188B8820907C01894E1CB001C330C0C3"}
+  - {address: 0x005880D0, bytes: "8B4424048B4C24088B1520917C018904D524917C01890CD528917C01FF0520917C0183E103F30F10048D00917C01C20800"}
+args:
+  - name: hit
+    kind: in
+    size: 48
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -3, max: 3, default: 0.0}
+      - {name: y, offset: 4, kind: f32, min: -3, max: 3, default: 0.0}
+      - {name: z, offset: 8, kind: f32, min: -3, max: 3, default: 0.0}
+      - {name: wx, offset: 12, kind: f32, min: -20, max: 20, default: -5.0}
+      - {name: wy, offset: 16, kind: f32, min: -3, max: 3, default: 0.0}
+      - {name: wz, offset: 20, kind: f32, min: -20, max: 20, default: 0.0}
+      - {name: target, offset: 24, kind: int, min: 0x200, max: 0x200, default: 0x200, edges: none}
+      - {name: source, offset: 32, kind: int, min: 0x300, max: 0x300, default: 0x300, edges: none}
+  - name: scorer
+    kind: in
+    size: 12
+    fields:
+      - {name: vt, offset: 0, kind: int, min: 0x00BB3E78, max: 0x00BB3E78, default: 0x00BB3E78, edges: none}
+      - {name: p1, offset: 4, kind: f32, min: 100, max: 30000, default: 1600, edges: none}
+      - {name: p2, offset: 8, kind: f32, min: 0, max: 0.99, default: 0.5, edges: none}
+  - name: weights
+    kind: in
+    size: 32
+    fields:
+      - {name: w0, offset: 0, kind: f32, min: 0, max: 1, default: 0.2}
+      - {name: w1, offset: 4, kind: f32, min: 0, max: 1, default: 0.4}
+      - {name: w2, offset: 8, kind: f32, min: 0, max: 1, default: 1.0}
+      - {name: w3, offset: 12, kind: f32, min: 0, max: 1, default: 1.0}
+      - {name: w4, offset: 16, kind: f32, min: 0, max: 1, default: 0.4}
+      - {name: w5, offset: 20, kind: f32, min: 0, max: 1, default: 0.6}
+      - {name: w6, offset: 24, kind: f32, min: 0, max: 1, default: 0.0}
+      - {name: w7, offset: 28, kind: f32, min: 0, max: 1, default: 0.1}
+  - {name: count, kind: global, address: 0x017C05C8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 4, max: 4, default: 4, edges: none}]}
+  - {name: layout, kind: global, address: 0x017C05CC, size: 8, fields: [{name: stride, offset: 0, kind: u16, min: 32, max: 32, default: 32, edges: none}, {name: shift, offset: 2, kind: u8, min: 2, max: 2, default: 2, edges: none}, {name: page, offset: 4, kind: int, min: 4, max: 4, default: 4, edges: none}]}
+  - {name: ptrs, kind: global, address: 0x017C05DC, size: 8, fields: [{name: keys, offset: 0, kind: ptr, to: keys}, {name: pages, offset: 4, kind: ptr, to: pages}]}
+  # one key past the four slots is read by the walk before it is bounded (0x58A390): it is there, empty
+  - {name: keys, kind: heap, size: 32, fill: 0xFF, fields: [{name: k0, offset: 0, kind: int, min: 0x100, max: 0x100, default: 0x100, edges: none}, {name: k1, offset: 4, kind: int, min: 0x101, max: 0x101, default: 0x101, edges: none}, {name: k2, offset: 8, kind: int, min: -1, max: -1, default: -1, edges: none}, {name: k3, offset: 12, kind: int, min: 0x103, max: 0x103, default: 0x103, edges: none}]}
+  - {name: pages, kind: heap, size: 4, fields: [{name: p0, offset: 0, kind: ptr, to: rows}]}
+  - name: rows
+    kind: heap
+    size: 128
+    fields:
+      - {name: a0, offset: 0, kind: f32, min: -6, max: 2, default: 1.0}
+      - {name: a2, offset: 8, kind: f32, min: -6, max: 2, default: 0.0}
+      - {name: a3, offset: 12, kind: f32, min: -6, max: 2, default: 0.0}
+      - {name: a7, offset: 28, kind: f32, min: -6, max: 2, default: 0.0}
+      - {name: b0, offset: 32, kind: f32, min: -6, max: 2, default: 0.0}
+      - {name: b1, offset: 36, kind: f32, min: -6, max: 2, default: 1.0}
+      - {name: b4, offset: 48, kind: f32, min: -6, max: 2, default: 0.0}
+      - {name: b5, offset: 52, kind: f32, min: -6, max: 2, default: 0.0}
+      - {name: c2, offset: 72, kind: f32, min: -6, max: 2, default: 1.0}
+      - {name: d0, offset: 96, kind: f32, min: -6, max: 2, default: 0.0}
+      - {name: d5, offset: 116, kind: f32, min: -6, max: 2, default: 0.0}
+      - {name: d6, offset: 120, kind: f32, min: -6, max: 2, default: 0.0}
+      - {name: d7, offset: 124, kind: f32, min: -6, max: 2, default: 1.0}
+  - name: tr
+    kind: global
+    address: 0x017C9000
+    size: 0x90
+    fields:
+      - {name: ok0, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: none}
+      - {name: x0, offset: 4, kind: f32, min: -30, max: 30, default: 10.0}
+      - {name: y0, offset: 8, kind: f32, min: -6, max: 3, default: -2.0}
+      - {name: z0, offset: 12, kind: f32, min: -30, max: 30, default: 0.0}
+      - {name: q0y, offset: 24, kind: f32, min: -1, max: 1, default: 0.0}
+      - {name: q0w, offset: 32, kind: f32, min: -1, max: 1, default: 1.0}
+      - {name: ok1, offset: 36, kind: u8, min: 0, max: 1, default: 1, edges: none}
+      - {name: x1, offset: 40, kind: f32, min: -30, max: 30, default: 8.0}
+      - {name: y1, offset: 44, kind: f32, min: -6, max: 3, default: -2.0}
+      - {name: z1, offset: 48, kind: f32, min: -30, max: 30, default: 1.0}
+      - {name: q1y, offset: 60, kind: f32, min: -1, max: 1, default: 1.0}
+      - {name: q1w, offset: 68, kind: f32, min: -1, max: 1, default: 0.0}
+      - {name: ok3, offset: 108, kind: u8, min: 0, max: 1, default: 1, edges: none}
+      - {name: x3, offset: 112, kind: f32, min: -30, max: 30, default: 20.0}
+      - {name: y3, offset: 116, kind: f32, min: -6, max: 3, default: -1.0}
+      - {name: z3, offset: 120, kind: f32, min: -30, max: 30, default: -2.0}
+      - {name: q3y, offset: 132, kind: f32, min: -1, max: 1, default: 0.0}
+      - {name: q3w, offset: 140, kind: f32, min: -1, max: 1, default: 1.0}
+  - name: rel
+    kind: global
+    address: 0x017C9100
+    size: 16
+    fields:
+      - {name: r0, offset: 0, kind: f32, min: -100, max: 100, default: 0.0}
+      - {name: r1, offset: 4, kind: f32, min: -100, max: 100, default: 0.0}
+      - {name: r3, offset: 12, kind: f32, min: -100, max: 100, default: 0.0}
+  - {name: log, kind: global, address: 0x017C9120, size: 0x24, fields: [{name: n, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+capture: [eax, "mem:0x017C9120:0x24"]
+cases:
+  - {}
+  - {count: {v: 0}}
+  - {keys: {k0: -1, k1: -1, k3: -1}}
+  - {keys: {k0: -1, k1: -1}}
+  - {rows: {a0: 0.0, b1: -1.0, d7: 0.0}}
+  - {weights: {w0: 0.0, w1: 0.0, w7: 0.0}}
+  - {rows: {a0: 1.0, a2: 1.0, a3: 1.0, a7: 1.0}}
+  - {rows: {a0: 1.0, a2: 1.0, a3: 1.0}, tr: {ok0: 0}}
+  - {tr: {ok0: 0, ok1: 0, ok3: 0}}
+  - {tr: {ok0: 0, ok1: 0, ok3: 0}, weights: {w0: 0.001, w1: 0.001, w7: 0.001}}
+  - {hit: {wx: 0.0, wy: 0.0, wz: 0.0}}
+  - {hit: {wx: nan}}
+  - {hit: {wx: inf}}
+  - {tr: {x0: 8.0, y0: -2.0, z0: 1.0}, rows: {a0: 1.0, b1: 1.0}, weights: {w0: 0.5, w1: 0.5}}
+  - {rel: {r0: -100.0, r1: 100.0, r3: 0.0}}
+  - {rel: {r0: 100.0, r1: -100.0, r3: -100.0}}
+  - {rel: {r0: nan}}
+  - {scorer: {vt: 0x00BB3E68, p1: 19600, p2: 0.8}}
+  - {scorer: {vt: 0x00BB3E68, p1: 19600, p2: 0.8}, rel: {r0: 50.0, r1: -50.0}}
+  - {scorer: {vt: 0x00BB3E68, p1: 25600, p2: 0.8}, tr: {x0: -10.0, x1: -8.0, x3: -20.0}}
+  - {scorer: {p1: 4.0, p2: 0.01}}
+  - {scorer: {p1: 1600, p2: 16}}
+  - {rows: {a0: nan, b1: inf}}
+  - {weights: {w0: nan}}
+  - {weights: {w0: inf, w1: -1.0}}
+generate: {seed: 8, count: 200, edges: false}
