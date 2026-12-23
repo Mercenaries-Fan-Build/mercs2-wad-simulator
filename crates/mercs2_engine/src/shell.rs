@@ -479,6 +479,12 @@ impl Shell {
         self.flash.get_all(path)
     }
 
+    /// Every distinct failure of the movies' scripts, as `(movie, message)`, for a probe or a test:
+    /// [`Self::tick`] does not return them.
+    pub fn movie_errors(&self) -> Vec<(String, String)> {
+        self.flash.movie_errors()
+    }
+
     /// The game state and the live movies, for a probe.
     pub fn describe(&mut self) -> Vec<String> {
         let mut out = vec![format!("state {:?}", self.state)];
