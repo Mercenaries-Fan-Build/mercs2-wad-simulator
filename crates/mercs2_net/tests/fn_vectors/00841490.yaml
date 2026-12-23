@@ -1,0 +1,20 @@
+# 0x841490: post two words. ecx = the object, two stack words, ret 8. With inner +8 set and inner +0x24 == 2: the byte
+# +0xA = 1 and 0x840DB0 (eax = inner +0x38; stack: the two words). Else +0x10, +0x14 = the words and the byte +0x18 = 1.
+function: 0x00841490
+name: fn_00841490
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+stubs: [{name: post, convention: stdcall, at: 0x00840DB0, args: [{name: lobby, reg: eax}, {name: a}, {name: b}], returns: 0}]
+args:
+  - {name: self, kind: ptr, to: obj, reg: ecx}
+  - {name: a, kind: int, default: 0x11111111}
+  - {name: b, kind: int, default: 0x22222222}
+  - {name: obj, kind: heap, size: 0x40, fill: 0x00, fields: [{name: inner, offset: 0x3C, kind: int, default: 0x017D2000}]}
+  - {name: inner, kind: global, address: 0x017D2000, size: 0x40, fields: [{name: up, offset: 8, kind: u8, default: 1}, {name: state, offset: 0x24, kind: int, default: 2}]}
+capture: ["out:obj", calls]
+cases:
+  - {}
+  - {inner: {state: 1}}
+  - {inner: {up: 0}}
+  - {inner: {up: 0}, a: 0, b: 0}
