@@ -3,8 +3,9 @@
 //! from the dispatcher's agent2 table (`+0x1A0`, or `+0x5A0` when the collision input's `+0x10` is set), calls that
 //! record's create `(cdBodyA, cdBodyB, input, contactManager)` (`dispatcher + 0x9A0 + 0x14·type`), stores the object it
 //! answers in the entry's agent data (`+0x20`) and sets the entry's command byte to 6 (`0x8D2142`) and `+2` to 0xFF
-//! (`0x8D2145`). The Nn machine's command 6 (`0x909CCC`) then calls the object's slot `+0x18` (process) through
-//! `0x8D2150`; the entry's removal calls the object's slot `+0x1C` (clean-up) through `0x8D1FC0`.
+//! (`0x8D2145`). The Nn machine's command 6 (`0x909CCC`) then calls the object's slot `+0x18` (process) itself; the
+//! record's forwarder to that slot, `0x8D2150`, is not on that path. The entry's removal calls the object's slot `+0x1C`
+//! (clean-up) through `0x8D1FC0`.
 //!
 //! The object's layout (`hkpAgent2` family, one struct per agent type): `+0x00` the vtable, `+0x04` u16 the object's
 //! size, `+0x06` u16 flags, `+0x08` the owner (the entry's contact manager, create's fourth argument), the rest per type.
@@ -737,6 +738,7 @@ mod scenes_agent2 {
             let (ta, tb) = (motion_transform(&w.entities.bodies[a].motion), motion_transform(&w.entities.bodies[b].motion));
             let want = kernel(&ta, &tb, tolerance).expect("in range");
             assert_eq!(points(&w, d, g), [words(&want)], "at height {y}");
+            assert!(w.entities.managers[w.entry_manager(d, g)].in_island(), "the first point adds the constraint");
             let id = agent2(instance(&w, d, a, b).expect("a bridge entry")).expect("the type").id;
             assert_ne!(id, NO_ID);
             assert_eq!(*held.get_or_insert(id), id, "the id is kept between steps");
@@ -744,6 +746,7 @@ mod scenes_agent2 {
         w.entities.bodies[d].motion.set_position([0.0, 6.0, 0.0, 0.0]);
         w.step_without_broadphase(STEP);
         assert_eq!(points(&w, d, g).len(), 0);
+        assert!(!w.entities.managers[w.entry_manager(d, g)].in_island(), "with no point left the owner removes it (0x8D4246)");
         assert_eq!(agent2(instance(&w, d, a, b).expect("a bridge entry")).expect("the type").id, NO_ID);
     }
 
