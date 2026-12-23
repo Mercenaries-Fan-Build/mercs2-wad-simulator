@@ -141,7 +141,7 @@ impl MoviePass {
                     wgpu::Extent3d { width: m.size[0], height: m.size[1], depth_or_array_layers: 1 },
                 );
             }
-            let ndc = |x: f32, y: f32| [x / target[0] as f32 * 2.0 - 1.0, 1.0 - y / target[1] as f32 * 2.0];
+            let ndc = |x: f32, y: f32| crate::gfx_pass::d3d9_clip_position([x, y], target);
             let [x1, y1, x2, y2] = m.rect;
             let corners = [(ndc(x1, y1), [0.0, 0.0]), (ndc(x1, y2), [0.0, 1.0]), (ndc(x2, y1), [1.0, 0.0]), (ndc(x2, y2), [1.0, 1.0])];
             let vertices: Vec<f32> = corners.iter().flat_map(|(p, uv)| [p[0], p[1], uv[0], uv[1]]).collect();
