@@ -1682,6 +1682,22 @@ impl HavokWorld {
         }
     }
 
+    /// The character proxy's registration `0x42CB90(add)` (`eax` = the object, `esi` = the proxy, `ret 4`; under the
+    /// critical section `0xE79248`, here the one thread): `listener` goes into, or out of, the listener array of
+    /// `owner`. An entity: its `+0xCC` block (`0x42CC60` / `0x42CD40`, [`RigidBody::add_entity_listener`] /
+    /// [`RigidBody::remove_entity_listener`], the exe's listener the proxy's `+8`); a phantom: its `+0x8C` array
+    /// (`0x42CDF0` / `0x42CE30`, [`CachingShapePhantom::add_phantom_listener`] /
+    /// [`CachingShapePhantom::remove_phantom_listener`], the listener the proxy's `+0xC`). Handle `owner` naming an
+    /// AABB phantom is a caller's error: it has no shape, so no contact names it.
+    pub fn register_proxy(&mut self, owner: BroadphaseHandle, listener: u32, add: bool) {
+        match owner {
+            BroadphaseHandle::Entity(e) if add => self.entities.bodies[e].add_entity_listener(listener),
+            BroadphaseHandle::Entity(e) => self.entities.bodies[e].remove_entity_listener(listener),
+            BroadphaseHandle::Phantom(p) if add => self.caching_phantom_mut(p).add_phantom_listener(listener),
+            BroadphaseHandle::Phantom(p) => self.caching_phantom_mut(p).remove_phantom_listener(listener),
+        }
+    }
+
     /// Whether handle `p` names a phantom: false once its last removeReference (`0x8DC750`) deleted it.
     pub fn phantom_exists(&self, p: usize) -> bool {
         self.phantoms.get(p).is_some()
@@ -2798,6 +2814,90 @@ mod fn_vectors_i1_physics_world {
             compared += 1;
         }
         assert!(compared > 40 && skipped > 0 && deleted_rows > 0, "{compared} compared, {skipped} skipped, {deleted_rows} deleted");
+    }
+}
+
+#[cfg(test)]
+mod fn_vectors_listeners_g1 {
+    //! `0x42CB90`, the character proxy's registration, against [`HavokWorld::register_proxy`], the exe's four callees
+    //! run as its own code.
+
+    use super::*;
+    use crate::hkp::entity::{Material, RigidBody, RESPONSE_SIMPLE_CONTACT};
+    use crate::hkp::motion::Motion;
+    use crate::hkp::shape::{CapsuleShape, Convex};
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+    /// The array slots each case's buffers hold; no count is read past them.
+    const SLOTS: usize = 4;
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// Inputs: [0] = the object (0x100), [1] = the proxy, [2] = the add flag, [3] = the entity's block, [4] = its array
+    /// buffer, [5] = the phantom array buffer (both arrays 4 bytes into their buffers); outputs: the object, the block
+    /// and the two buffers. For a phantom listener that is not there the exe writes the word before the array, which the
+    /// port does not hold. An object that is neither an entity nor a phantom has no handle in the port: its rows check
+    /// that the exe wrote nothing.
+    #[test]
+    fn fn_0042cb90_register_proxy() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/0042cb90.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0042cb90"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let (mut added, mut removed, mut absent, mut neither) = (0, 0, 0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let object = &c.inputs[0];
+            let (kind, proxy, add) = (object[0x28], word(&c.inputs[1], 0), word(&c.inputs[2], 0) & 0xFF != 0);
+            let mut want = [c.inputs[0].clone(), c.inputs[3].clone(), c.inputs[4].clone(), c.inputs[5].clone()];
+            let mut w = HavokWorld::default();
+            let material = Material { response_type: RESPONSE_SIMPLE_CONTACT, friction: 1.0, restitution: 0.0 };
+            let shape = RootShape::Convex(Convex::Capsule(CapsuleShape { radius: 0.4, vertex_a: [0.0, 1.4, 0.0, 0.4], vertex_b: [0.0, 0.4, 0.0, 0.4] }));
+            if kind == 1 || kind == 2 {
+                let offset = if kind == 1 { 8 } else { 0xC };
+                let listener = if proxy == 0 { 0 } else { proxy + offset };
+                let (count, data) = if kind == 1 { (usize::from(u16::from_le_bytes([c.inputs[3][0xC], c.inputs[3][0xD]])), &c.inputs[4]) } else { (word(object, 0x90) as usize, &c.inputs[5]) };
+                assert!(count <= SLOTS, "case {}: count {count}", c.index);
+                let entries: Vec<u32> = (0..count).map(|k| word(data, 4 + 4 * k)).collect();
+                let kept = if kind == 1 {
+                    let mut body = RigidBody::new(Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material, 2, 0xFFFF);
+                    body.entity_listeners = Some(entries.clone());
+                    let e = w.create_entity(body, shape, 0x1, 1);
+                    w.register_proxy(BroadphaseHandle::Entity(e), listener, add);
+                    let kept = w.entities.bodies[e].entity_listeners.clone().expect("the block stays");
+                    want[1][0xC..0xE].copy_from_slice(&(kept.len() as u16).to_le_bytes());
+                    kept
+                } else {
+                    let identity: Transform = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+                    let mut phantom = CachingShapePhantom::new(shape, &identity, 0);
+                    phantom.phantom_listeners = entries.clone();
+                    let p = w.create_phantom(phantom);
+                    w.register_proxy(BroadphaseHandle::Phantom(p), listener, add);
+                    let kept = w.phantom(p).phantom_listeners.clone();
+                    want[0][0x90..0x94].copy_from_slice(&(kept.len() as u32).to_le_bytes());
+                    if !add && !entries.contains(&listener) {
+                        want[3][0..4].copy_from_slice(&entries[0].to_le_bytes());
+                    }
+                    kept
+                };
+                let buffer = if kind == 1 { 2 } else { 3 };
+                for (k, l) in kept.iter().enumerate() {
+                    want[buffer][4 + 4 * k..8 + 4 * k].copy_from_slice(&l.to_le_bytes());
+                }
+                added += usize::from(add);
+                removed += usize::from(!add && entries.contains(&listener));
+                absent += usize::from(!add && !entries.contains(&listener));
+            } else {
+                neither += 1;
+            }
+            for (k, w) in want.iter().enumerate() {
+                assert_eq!(&c.outputs[k], w, "case {} output {k}", c.index);
+            }
+        }
+        assert!(added >= 6 && removed >= 4 && absent >= 2 && neither >= 2, "added {added}, removed {removed}, absent {absent}, neither {neither}");
     }
 }
 
