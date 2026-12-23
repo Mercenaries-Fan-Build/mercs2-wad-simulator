@@ -1,0 +1,96 @@
+# 0x743230 (slot 16 of 0xBD3288; ecx = the node, stack = dt; ret 4). 0x5857E0 (stub) gives the row at 0x019F0000 whose word
+# 0 is the actor at 0x019F0100 (vt[+0xE0] a stub answering 1; byte +0x2F4; the record at +0x2F0 with the points +0x34 and
+# +0x54 and the quaternion +0x44, read by 0x742C40 / 0x742C80, which run as they are, as does the normalise 0x401630).
+# acos is msvcr80's __libm_sse2_acos from the dump. The samplers +0x2C..+0x38 are globals: each clip's duration is read at
+# [[+0x28]+0x1C]+0xC, their slots +0x34 (set time) and +0x24 (advance) are stubs. The four tracks (+0x48..+0x54) are globals
+# whose +0x14 takes the weight. The Result node (+0x28) is walked by 0x736B30 / 0x736A80 (run as they are) with no inputs;
+# its slot +0x40 is a stub. [0x17CFA88] = 90 degrees and [0x17CFAA0] = -30 degrees are the initialisers 0xA7D690 /
+# 0xA7D6B0 ([0xDFC20C] * [0xBEAC80], * [0xBEAFAC]). [0x19C66A8] bit 0 is the function's own static guard of [0x19C66A4].
+# Branches: the angle up below -30 degrees and above, both clamps at both ends, mode 3 and 1, smoothed (+0x68 = 1) and not,
+# mix below one half and not, a zero direction, a zero quaternion (NaN), byte +0x2F4 = 0, no actor.
+# Another kind of actor: 00743230_kind.yaml.
+function: 0x00743230
+name: fn_00743230_aim_tree_update
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+poke:
+  - {address: 0x017CFA88, bytes: "DB0FC93F"}
+  - {address: 0x017CFAA0, bytes: "920A06BF"}
+stubs:
+  - {name: row, at: 0x005857E0, convention: cdecl, args: [{name: pool, reg: ecx}, {name: guid, reg: eax}], returns: 27197440}
+  - {name: kind, convention: thiscall, args: [{name: self, reg: ecx}], returns: 1}
+  - {name: set_time, convention: thiscall, args: [{name: self, reg: ecx}, {name: t}], returns: 0}
+  - {name: advance, convention: thiscall, args: [{name: self, reg: ecx}, {name: dt}, {name: flags}, {name: guid}], returns: 0}
+  - {name: count, convention: thiscall, args: [{name: self, reg: ecx}], returns: 0}
+  - {name: own, convention: thiscall, args: [{name: self, reg: ecx}, {name: dt}], returns: 0}
+args:
+  - {name: node, kind: this, size: 0x6C, fields: [
+      {name: result, offset: 0x28, kind: int, default: 27199488, min: 27199488, max: 27199488, edges: none},
+      {name: s0, offset: 0x2C, kind: int, default: 27199744, min: 27199744, max: 27199744, edges: none},
+      {name: s1, offset: 0x30, kind: int, default: 27199808, min: 27199808, max: 27199808, edges: none},
+      {name: s2, offset: 0x34, kind: int, default: 27199872, min: 27199872, max: 27199872, edges: none},
+      {name: s3, offset: 0x38, kind: int, default: 27199936, min: 27199936, max: 27199936, edges: none},
+      {name: t0, offset: 0x48, kind: int, default: 27200000, min: 27200000, max: 27200000, edges: none},
+      {name: t1, offset: 0x4C, kind: int, default: 27200064, min: 27200064, max: 27200064, edges: none},
+      {name: t2, offset: 0x50, kind: int, default: 27200128, min: 27200128, max: 27200128, edges: none},
+      {name: t3, offset: 0x54, kind: int, default: 27200192, min: 27200192, max: 27200192, edges: none},
+      {name: guid, offset: 0x58, kind: int, default: 0x4242, min: 1, max: 100000, edges: none},
+      {name: mix, offset: 0x5C, kind: f32, default: 0.25, min: -0.5, max: 1.5, edges: none},
+      {name: hold, offset: 0x60, kind: f32, default: 0.75, min: -0.5, max: 1.5, edges: none},
+      {name: mode, offset: 0x64, kind: int, default: 1, min: 1, max: 3, edges: bounded},
+      {name: primed, offset: 0x68, kind: u8, default: 0, min: 0, max: 1, edges: bounded}]}
+  - {name: dt, kind: f32, min: 0, max: 0.2, edges: bounded}
+  - {name: row, kind: global, address: 0x019F0000, size: 4, fields: [{name: actor, offset: 0, kind: int, default: 27197696, min: 27197696, max: 27197696, edges: none}]}
+  - {name: actor, kind: global, address: 0x019F0100, size: 0x370, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vt},
+      {name: b, offset: 0x2F4, kind: u8, default: 1, min: 1, max: 255, edges: bounded},
+      {name: fx, offset: 0x324, kind: f32, default: 0, min: -5, max: 5, edges: none},
+      {name: fy, offset: 0x328, kind: f32, default: 0, min: -5, max: 5, edges: none},
+      {name: fz, offset: 0x32C, kind: f32, default: 0, min: -5, max: 5, edges: none},
+      {name: qx, offset: 0x334, kind: f32, default: 0, min: -1, max: 1, edges: none},
+      {name: qy, offset: 0x338, kind: f32, default: 0, min: -1, max: 1, edges: none},
+      {name: qz, offset: 0x33C, kind: f32, default: 0, min: -1, max: 1, edges: none},
+      {name: qw, offset: 0x340, kind: f32, default: 1, min: -1, max: 1, edges: none},
+      {name: tx, offset: 0x344, kind: f32, default: 0, min: -5, max: 5, edges: none},
+      {name: ty, offset: 0x348, kind: f32, default: 0, min: -5, max: 5, edges: none},
+      {name: tz, offset: 0x34C, kind: f32, default: 1, min: -5, max: 5, edges: none}]}
+  - {name: guard, kind: global, address: 0x019C66A4, size: 8, fields: [{name: value, offset: 0, kind: int, default: 0, edges: none, min: 0, max: 0}, {name: set, offset: 4, kind: int, default: 0, min: 0, max: 0, edges: none}]}
+  - {name: result, kind: global, address: 0x019F0800, size: 0x30, fields: [{name: vt, offset: 0, kind: ptr, to: rvt}, {name: f, offset: 0x1C, kind: u8, default: 0x1A, min: 0, max: 255}]}
+  - {name: s0, kind: global, address: 0x019F0900, size: 0x2C, fields: [{name: vt, offset: 0, kind: ptr, to: svt}, {name: a, offset: 0x28, kind: ptr, to: a0}]}
+  - {name: s1, kind: global, address: 0x019F0940, size: 0x2C, fields: [{name: vt, offset: 0, kind: ptr, to: svt}, {name: a, offset: 0x28, kind: ptr, to: a1}]}
+  - {name: s2, kind: global, address: 0x019F0980, size: 0x2C, fields: [{name: vt, offset: 0, kind: ptr, to: svt}, {name: a, offset: 0x28, kind: ptr, to: a2}]}
+  - {name: s3, kind: global, address: 0x019F09C0, size: 0x2C, fields: [{name: vt, offset: 0, kind: ptr, to: svt}]}
+  - {name: t0, kind: global, address: 0x019F0A00, size: 0x24}
+  - {name: t1, kind: global, address: 0x019F0A40, size: 0x24}
+  - {name: t2, kind: global, address: 0x019F0A80, size: 0x24}
+  - {name: t3, kind: global, address: 0x019F0AC0, size: 0x24}
+  - {name: a0, kind: heap, size: 0x20, fields: [{name: anim, offset: 0x1C, kind: ptr, to: n0}]}
+  - {name: a1, kind: heap, size: 0x20, fields: [{name: anim, offset: 0x1C, kind: ptr, to: n1}]}
+  - {name: a2, kind: heap, size: 0x20, fields: [{name: anim, offset: 0x1C, kind: ptr, to: n2}]}
+  - {name: n0, kind: heap, size: 0x10, fields: [{name: d, offset: 0x0C, kind: f32, default: 1, min: 0.5, max: 3, edges: none}]}
+  - {name: n1, kind: heap, size: 0x10, fields: [{name: d, offset: 0x0C, kind: f32, default: 2, min: 0.5, max: 3, edges: none}]}
+  - {name: n2, kind: heap, size: 0x10, fields: [{name: d, offset: 0x0C, kind: f32, default: 3, min: 0.5, max: 3, edges: none}]}
+  - {name: vt, kind: heap, size: 0xE4, fields: [{name: k, offset: 0xE0, kind: stub, to: kind}]}
+  - {name: svt, kind: heap, size: 0x38, fields: [{name: t, offset: 0x34, kind: stub, to: set_time}, {name: a, offset: 0x24, kind: stub, to: advance}]}
+  - {name: rvt, kind: heap, size: 0x44, fields: [{name: c, offset: 0x0C, kind: stub, to: count}, {name: o, offset: 0x40, kind: stub, to: own}]}
+capture: ["out:node", "out:t0", "out:t1", "out:t2", "out:t3", "out:result", "out:guard", calls]
+cases:
+  - {dt: 0.05}
+  - {dt: 0.05, node: {mode: 3}}
+  - {dt: 0.05, node: {primed: 1}}
+  - {dt: 0.05, node: {primed: 1, mode: 3}}
+  - {dt: 1, node: {primed: 1}}
+  - {dt: -1, node: {primed: 1}}
+  - {dt: 0.05, actor: {tx: 0, ty: 5, tz: 0.1}}
+  - {dt: 0.05, actor: {tx: 0, ty: -5, tz: 0.1}}
+  - {dt: 0.05, actor: {tx: 5, ty: 0, tz: 0.1}}
+  - {dt: 0.05, actor: {tx: -5, ty: 0, tz: 0.1}}
+  - {dt: 0.05, actor: {tx: 1, ty: 1, tz: -1}, node: {mode: 3}}
+  - {dt: 0.05, actor: {tx: 0, ty: 0, tz: 0}}
+  - {dt: 0.05, actor: {qw: 0}}
+  - {dt: 0.05, guard: {set: 1, value: "0xBF060A92"}}
+  - {dt: 0.05, actor: {b: 0}}
+  - {dt: 0.05, row: {actor: 0}}
+generate: {seed: 74323, count: 120, edges: false}
