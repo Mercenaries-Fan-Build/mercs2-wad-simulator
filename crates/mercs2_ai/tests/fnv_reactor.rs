@@ -128,8 +128,8 @@ fn fn_0059b3f0_flee_within() {
 /// strong blows (radius pass through `0x59B3F0` and `0x59B4E0`). Not reached by this test: the hit ring (`0x59BA60`, its own
 /// test is `fn_0059ba60_hit`), the weapon event queue (its own test is `fn_0059bc30_gunfire`), and, logged `[unported]` by
 /// the port, the destroy queue (`0x4B2690`,
-/// `0x431480`), the struck person's "FakeDead" behaviour (`0x5981A0`) and the attacker arm (`0x432740` and what it leads to). The
-/// gate quirk of the attacker arm (slot `+0x14` against the amount) changes only calls this test cannot see, so it is open.
+/// `0x431480`), the struck person's "FakeDead" behaviour (`0x5981A0`) and what the attacker arm leads to (`0x432740`); the
+/// arm's decision is checked against the instruction bytes.
 #[test]
 fn fn_0059be00_react_damage() {
     let v = load(include_str!("fn_vectors/0059be00.vec"), "0x0059be00");
