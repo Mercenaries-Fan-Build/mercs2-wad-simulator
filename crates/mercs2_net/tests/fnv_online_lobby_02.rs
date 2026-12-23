@@ -1050,6 +1050,7 @@ fn fn_00848d50_login_personas() {
         [&[0], &[0, 0], &[], &[0, 0], &[0, 0], &[0, 0, 0, 0, 0], &[0], &[0, 0, 4, 0, 0]];
     let variants = [
         (include_str!("fn_vectors/00848d50_some.vec"), 2, 2u64),
+        (include_str!("fn_vectors/00848d50_one.vec"), 2, 1),
         (include_str!("fn_vectors/00848d50_none.vec"), 2, 0),
         (include_str!("fn_vectors/00848d50_neg.vec"), 1, 0x8000_0000),
     ];
