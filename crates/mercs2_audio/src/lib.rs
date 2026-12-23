@@ -212,29 +212,29 @@ mod tests {
 
     #[test]
     fn voice_steal_picks_lowest_priority() {
-        let mut pool = VoicePool::new(3);
-        // Fill the pool with three voices of distinct priorities.
-        let _a = pool.acquire(&VoiceRequest { priority: 50, ..Default::default() }).unwrap();
-        let low = pool
-            .acquire(&VoiceRequest { priority: 20, ..Default::default() })
-            .unwrap(); // lowest
-        let _c = pool.acquire(&VoiceRequest { priority: 80, ..Default::default() }).unwrap();
-        assert_eq!(pool.active_count(), 3, "pool full");
+        let mut pool = VoicePool::with_waves(8, 3);
+        let start = |pool: &mut VoicePool, priority| {
+            let id = pool.acquire(&VoiceRequest { priority, ..Default::default() }).unwrap();
+            pool.tick(0.01);
+            pool.tick(0.01);
+            id
+        };
+        // Take the three waves with voices of distinct priorities.
+        let _a = start(&mut pool, 50);
+        let low = start(&mut pool, 20); // lowest
+        let _c = start(&mut pool, 80);
+        assert_eq!(pool.waves_in_use(), 3, "every wave taken");
 
-        // The stealable victim must be the priority-20 voice.
+        // The victim must be the priority-20 voice.
         assert_eq!(pool.get_lowest_priority(), Some(low));
 
-        // A higher-priority request steals exactly that slot.
-        let stolen = pool
-            .acquire(&VoiceRequest { priority: 90, cue_guid: 0xABCD, ..Default::default() })
-            .expect("higher priority steals");
-        assert_eq!(stolen, low, "the lowest-priority voice was reused");
-        assert_eq!(pool.get(stolen).unwrap().priority, 90);
-        assert_eq!(pool.get(stolen).unwrap().cue_guid, 0xABCD);
+        // A higher-priority voice takes exactly its wave.
+        let high = start(&mut pool, 90);
+        assert!(pool.holds_wave(high) && !pool.holds_wave(low), "the lowest-priority voice lost its wave");
 
-        // An equal-or-lower request cannot steal (every remaining voice outranks it) → denied.
-        let denied = pool.acquire(&VoiceRequest { priority: 10, ..Default::default() });
-        assert!(denied.is_none(), "cannot outrank the field — cue dropped");
+        // A lower-priority voice cannot steal and gets no wave.
+        let denied = start(&mut pool, 10);
+        assert!(!pool.holds_wave(denied), "cannot outrank the field — cue dropped");
     }
 
     // ---- 4. a positional source takes its emitter's speaker gains ---------------------------------
