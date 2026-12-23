@@ -36,16 +36,12 @@ const RECORDED: &[(&str, u32)] = &[
     ("SendEvent_TeleportPlayerToHardPoint", 0x005C7E00),
     ("SendEvent_RecruitsUnlocked", 0x005CB560),
     ("KickPlayer", 0x005C91E0),
-    ("SendEvent_TextFanfare", 0x005C9600),
-    ("SetPursuitReportingState", 0x005CA020),
     ("SendEvent_AddHqPdaBlip", 0x005CA490),
     ("SendEvent_AddPmcPdaBlip", 0x005CA760),
     ("SendEvent_AddPDAMission", 0x005CA130),
     ("LoadMissionSpiel", 0x005CAE80),
     ("SetBriefingStarters", 0x005CB100),
-    ("SetBriefingCheapCinematic", 0x005CB370),
     ("SetLoadingScreen", 0x005CB450),
-    ("SetShootingGalleryBorder", 0x005CB4D0),
     ("SendCustomEvent", 0x005CA990),
     ("DoneReloadingLayers", 0x005CB900),
     ("UpdatePresence", 0x005CB710),
@@ -1825,8 +1821,11 @@ pub fn read_tray_text(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> LuaResul
     Ok(c.string()?.map(|text| (guid, slot, c_chars(text))))
 }
 
-/// The arguments of `0x5C8C20`: guid, slot, image name and two integers; `None` when a read fails.
-pub fn read_tray_image(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> LuaResult<Option<(u32, i32, Vec<u8>, [i32; 2])>> {
+/// What `0x5C8C20` reads: guid, slot, image name and two integers.
+pub type TrayImage = (u32, i32, Vec<u8>, [i32; 2]);
+
+/// The arguments of `0x5C8C20`; `None` when a read fails.
+pub fn read_tray_image(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> LuaResult<Option<TrayImage>> {
     let mut c = ArgCursor::new(lua, args);
     let (Some(guid), Some(slot)) = (c.userdata(), c.int()) else { return Ok(None) };
     let Some(name) = c.string()?.map(c_chars) else { return Ok(None) };
@@ -1872,11 +1871,108 @@ pub fn revive_player(g: NetGates, number: Option<i32>, found: Option<(u32, [f32;
     if players > 1 {
         let mut record = message_record(0x17);
         record[4] = number.to_le_bytes()[0];
-        for (slot, value) in record[8..20].chunks_exact_mut(4).zip(at) {
-            slot.copy_from_slice(&value.to_le_bytes());
+        for (slot, value) in record[8..20].as_chunks_mut::<4>().0.iter_mut().zip(at) {
+            *slot = value.to_le_bytes();
         }
         calls.push(EngineCall { callee: 0x006B_A020, args: vec![CallArg::Word(word), CallArg::Bytes(record.to_vec())] });
     }
+    Outcome::yes(calls)
+}
+
+/// `0x59FB00`: a string (or a number's text) as its name hash (`0x824270`); `None` for any other value and for a hash
+/// of 0.
+fn read_name_hash(c: &mut ArgCursor<'_>) -> LuaResult<Option<u32>> {
+    let text = c.string()?.map(c_chars);
+    Ok(text.map(|t| mercs2_formats::hash::pandemic_hash_m2_bytes(&t)).filter(|h| *h != 0))
+}
+
+/// The arguments of `0x5CA020`: guid, integer and name hash; `None` when a read fails.
+pub fn read_pursuit_reporting(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> LuaResult<Option<(u32, i32, u32)>> {
+    let mut c = ArgCursor::new(lua, args);
+    let (Some(guid), Some(number)) = (c.userdata(), c.int()) else { return Ok(None) };
+    Ok(read_name_hash(&mut c)?.map(|name| (guid, number, name)))
+}
+
+/// `0x5CA020` `Net.SetPursuitReportingState`: with both gates set and the arguments read (`None` makes the cfunc push
+/// nil), calls `0x6CDDD0` (`eax` = the guid, `edx` = the name hash; stack: `[0x1176178]` and the integer) when that
+/// global is non-zero (`engine`); true is pushed.
+pub fn pursuit_reporting(g: NetGates, parsed: Option<(u32, i32, u32)>, engine: bool) -> Outcome {
+    if g.b74 == 0 || g.b78 == 0 {
+        return Outcome::yes(vec![]);
+    }
+    let Some((guid, number, name)) = parsed else { return Outcome::nil() };
+    if !engine {
+        return Outcome::yes(vec![]);
+    }
+    let args = vec![CallArg::Word(guid), CallArg::Word(name), CallArg::Load(0x0117_6178), int_word(number)];
+    Outcome::yes(vec![EngineCall { callee: 0x006C_DDD0, args }])
+}
+
+/// The two bytes `0x5CB370` reads: each argument as an integer (0 when it does not read; a failed first read leaves the
+/// argument to the second).
+pub fn read_cheap_cinematic(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> [u8; 2] {
+    let mut c = ArgCursor::new(lua, args);
+    std::array::from_fn(|_| c.int().unwrap_or(0).to_le_bytes()[0])
+}
+
+/// `0x5CB370` `Net.SetBriefingCheapCinematic`: with both gates set and `[0x117618C]` non-zero (`engine`), calls the
+/// method at slot +0x14 of the member at +0xB0 (`0x4CA1F0` by the mid-mission dump's vtable) with a pointer to the two
+/// bytes; true is pushed.
+pub fn cheap_cinematic(g: NetGates, bytes: [u8; 2], engine: bool) -> Outcome {
+    if g.b74 == 0 || g.b78 == 0 || !engine {
+        return Outcome::yes(vec![]);
+    }
+    let args = vec![CallArg::Member(0x0117_618C, 0xB0), CallArg::Bytes(bytes.to_vec())];
+    Outcome::yes(vec![EngineCall { callee: 0x004C_A1F0, args }])
+}
+
+/// `0x5CB4D0` `Net.SetShootingGalleryBorder`: with both gates set, argument 1 is read through `0x5A0100` (`value`, 0 when
+/// it does not read) and, with `[0x11761A0]` non-zero (`engine`), the method at slot +0x14 of the member at +0xF2F4
+/// (`0x4CA020` by the mid-mission dump's vtable) gets a pointer to it; true is pushed.
+pub fn shooting_gallery_border(g: NetGates, value: u32, engine: bool) -> Outcome {
+    if g.b74 == 0 || g.b78 == 0 || !engine {
+        return Outcome::yes(vec![]);
+    }
+    let args = vec![CallArg::Member(0x0117_61A0, 0xF2F4), CallArg::Bytes(value.to_le_bytes().to_vec())];
+    Outcome::yes(vec![EngineCall { callee: 0x004C_A020, args }])
+}
+
+/// The arguments of `0x5C9600`: two strings and three numbers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextFanfare {
+    /// Arguments 1 and 2.
+    pub texts: [Vec<u8>; 2],
+    /// Arguments 3..5.
+    pub numbers: [f32; 3],
+}
+
+/// `0x5C9600`'s reads; `None` when one fails.
+pub fn read_text_fanfare(lua: &Lua, args: &mercs2_luac::rt::MultiValue) -> LuaResult<Option<TextFanfare>> {
+    let mut c = ArgCursor::new(lua, args);
+    let Some(first) = c.string()?.map(c_chars) else { return Ok(None) };
+    let Some(second) = c.string()?.map(c_chars) else { return Ok(None) };
+    let (Some(a), Some(b), Some(d)) = (c.float(), c.float(), c.float()) else { return Ok(None) };
+    Ok(Some(TextFanfare { texts: [first, second], numbers: [a, b, d] }))
+}
+
+/// `0x5C9600` `Net.SendEvent_TextFanfare`: with `[0xDFBD74]` set and the arguments read (`None` makes the cfunc push nil),
+/// makes each string a handle with `0x464400` and posts the record {9, the two handles, the three numbers} with
+/// `0x6B9F90`; true is pushed. `handles` is what `0x464400` answers; where the port cannot know them, the post carries no
+/// record.
+pub fn text_fanfare(g: NetGates, parsed: Option<&TextFanfare>, handles: Option<[u32; 2]>) -> Outcome {
+    if g.b74 == 0 {
+        return Outcome::yes(vec![]);
+    }
+    let Some(p) = parsed else { return Outcome::nil() };
+    let mut calls: Vec<EngineCall> = p.texts.iter().map(|t| EngineCall { callee: 0x0046_4400, args: vec![CallArg::Text(t.clone())] }).collect();
+    let record = handles.map(|handles| {
+        let mut record = message_record(9);
+        for (slot, word) in record[4..24].as_chunks_mut::<4>().0.iter_mut().zip(handles.into_iter().chain(p.numbers.map(f32::to_bits))) {
+            *slot = word.to_le_bytes();
+        }
+        CallArg::Bytes(record.to_vec())
+    });
+    calls.push(EngineCall { callee: 0x006B_9F90, args: record.into_iter().collect() });
     Outcome::yes(calls)
 }
 
@@ -1917,6 +2013,13 @@ const POSTED: &[(&str, Posting)] = &[
         Ok(tray_slot_message(g, read_tray_image(lua, args)?.map(|p| p.0), None, 1, None))
     }),
     ("SendEvent_ClearObjectiveTraySlot", |lua, args, g| Ok(tray_slot_message(g, read_tray_clear(lua, args).map(|p| p.0), None, 1, None))),
+    ("SendEvent_TextFanfare", |lua, args, g| Ok(text_fanfare(g, read_text_fanfare(lua, args)?.as_ref(), None))),
+    // The engine objects these three need are taken as present.
+    ("SetPursuitReportingState", |lua, args, g| Ok(pursuit_reporting(g, read_pursuit_reporting(lua, args)?, true))),
+    ("SetBriefingCheapCinematic", |lua, args, g| Ok(cheap_cinematic(g, read_cheap_cinematic(lua, args), true))),
+    ("SetShootingGalleryBorder", |lua, args, g| {
+        Ok(shooting_gallery_border(g, ArgCursor::new(lua, args).userdata().unwrap_or(0), true))
+    }),
 ];
 
 /// The cfuncs of this file that call engine code and answer true: `(verb, original cfunc, the calls it makes)`.
@@ -3795,6 +3898,85 @@ mod fn_vectors_script_net3 {
             let got = support_event(gates_of(c), read_support(sh.lua(), &mercs2_luac::rt::MultiValue::new()).as_ref());
             pushed(c, 1, 0, got.pushed);
             same_calls(&got.calls, &calls(&v, c, 3), &[], c.index);
+        }
+    }
+
+    /// `0x005C9600` `Net.SendEvent_TextFanfare`, the `0x464400` stub answering two marker handles.
+    #[test]
+    fn fn_005c9600_text_fanfare() {
+        let sh = bare_host();
+        binding_pushes_true(&sh, "Net.SendEvent_TextFanfare('a', 'b', 1, 2, 3)");
+        assert!(sh.eval::<bool>("return Net.SendEvent_TextFanfare('a', 'b', 1, 2) == nil").expect("eval"), "no third number answers nil");
+        let v = load(include_str!("../../tests/fn_vectors/005c9600.vec"), "0x005c9600");
+        for c in all_returned(&v) {
+            // inputs: gate, L, ci, stk, s, u.
+            let parsed = read_text_fanfare(sh.lua(), &arguments(&sh, c, 3, 8, &[(0, 4), (1, 5)])).expect("read");
+            let got = text_fanfare(gates_of(c), parsed.as_ref(), Some([0x1111_1111, 0x2222_2222]));
+            assert_eq!(word_at(&c.outputs[0], 0), 1, "the exe returns 1, case {}", c.index);
+            pushed(c, 1, 0x40, got.pushed);
+            // `0x59E0B0` frees two locals nothing was put in.
+            let exe: Vec<_> = calls(&v, c, 3).into_iter().filter(|e| e.at != 0x0059_E0B0).collect();
+            same_calls(&got.calls, &exe, &[], c.index);
+        }
+    }
+
+    /// `0x005CA020` `Net.SetPursuitReportingState`.
+    #[test]
+    fn fn_005ca020_pursuit_reporting() {
+        let sh = bare_host();
+        set_guids(&sh);
+        binding_pushes_true(&sh, "Net.SetPursuitReportingState(G, 1, 'a')");
+        assert!(sh.eval::<bool>("return Net.SetPursuitReportingState(G, 1) == nil").expect("eval"), "no name answers nil");
+        let v = load(include_str!("../../tests/fn_vectors/005ca020.vec"), "0x005ca020");
+        for c in all_returned(&v) {
+            // inputs: gate, obj, L, ci, stk, s.
+            let parsed = read_pursuit_reporting(sh.lua(), &arguments(&sh, c, 4, 8, &[(2, 5)])).expect("read");
+            let obj = word_at(&c.inputs[1], 0);
+            let got = pursuit_reporting(gates_of(c), parsed, obj != 0);
+            pushed(c, 2, 0x40, got.pushed);
+            same_calls(&got.calls, &calls(&v, c, 3), &[(0x0117_6178, obj)], c.index);
+        }
+    }
+
+    /// A method call through a member's vtable: the port names the method the dump's vtable holds, the exe's run calls
+    /// the stub in that slot. Compared: whether it is called, and the bytes behind its argument.
+    fn same_method(port: &[EngineCall], method: u32, v: &Vectors, c: &Case) {
+        let exe = calls(v, c, 3);
+        assert_eq!(port.len(), exe.len(), "called or not, case {}", c.index);
+        for (p, e) in port.iter().zip(&exe) {
+            assert_eq!(p.callee, method, "the method, case {}", c.index);
+            assert_eq!(Some(&p.args[1]), e.bytes[1].as_ref().map(|b| CallArg::Bytes(b.clone())).as_ref(), "the bytes, case {}", c.index);
+        }
+    }
+
+    /// `0x005CB370` `Net.SetBriefingCheapCinematic`.
+    #[test]
+    fn fn_005cb370_cheap_cinematic() {
+        let sh = bare_host();
+        binding_pushes_true(&sh, "Net.SetBriefingCheapCinematic(1, 2)");
+        let v = load(include_str!("../../tests/fn_vectors/005cb370.vec"), "0x005cb370");
+        for c in all_returned(&v) {
+            // inputs: gate, slot, obj, vt, L, ci, stk.
+            let bytes = read_cheap_cinematic(sh.lua(), &arguments(&sh, c, 6, 8, &[]));
+            let got = cheap_cinematic(gates_of(c), bytes, word_at(&c.inputs[1], 0) != 0);
+            pushed(c, 4, 0x40, got.pushed);
+            same_method(&got.calls, 0x004C_A1F0, &v, c);
+        }
+    }
+
+    /// `0x005CB4D0` `Net.SetShootingGalleryBorder`.
+    #[test]
+    fn fn_005cb4d0_shooting_gallery_border() {
+        let sh = bare_host();
+        set_guids(&sh);
+        binding_pushes_true(&sh, "Net.SetShootingGalleryBorder(G)");
+        let v = load(include_str!("../../tests/fn_vectors/005cb4d0.vec"), "0x005cb4d0");
+        for c in all_returned(&v) {
+            // inputs: gate, slot, obj, vt, L, ci, stk.
+            let value = ArgCursor::new(sh.lua(), &arguments(&sh, c, 6, 8, &[])).userdata().unwrap_or(0);
+            let got = shooting_gallery_border(gates_of(c), value, word_at(&c.inputs[1], 0) != 0);
+            pushed(c, 4, 0x40, got.pushed);
+            same_method(&got.calls, 0x004C_A020, &v, c);
         }
     }
 
