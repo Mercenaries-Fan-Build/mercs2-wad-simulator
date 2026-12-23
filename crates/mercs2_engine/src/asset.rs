@@ -81,6 +81,8 @@ pub struct AssetSource {
     base_path: String,
     /// The layouts compact containers inflate through, read from `vz.wad` at the first one.
     schemas: Option<ComponentSchemas>,
+    /// [`Self::level_stack`], opened at its first call.
+    level_view: Option<Wad>,
     /// Block residency + the global hash-keyed chunk registry — the retail asset layer. See
     /// `registry.rs`: the WAD stack above is last-wins *file* resolution, an entry of a block is created
     /// only from the archive that resolution names, and registry insert is first-wins.
@@ -111,6 +113,7 @@ impl AssetSource {
             level: 0,
             base_path: base.to_string(),
             schemas: None,
+            level_view: None,
             registry: AssetRegistry::default(),
         })
     }
@@ -174,7 +177,8 @@ impl AssetSource {
             wads.len(),
             slots.last()
         );
-        Ok(AssetSource { wads, labels, slots, level, base_path: base.to_string(), schemas: None, registry: AssetRegistry::default() })
+        let registry = AssetRegistry::default();
+        Ok(AssetSource { wads, labels, slots, level, base_path: base.to_string(), schemas: None, level_view: None, registry })
     }
 
     /// The canonical slot each mounted archive occupies, in mount order.
@@ -283,24 +287,32 @@ impl AssetSource {
         }))
     }
 
-    /// The block of every script of the mounted stack, as [`Self::script`] reads it: for each script
-    /// name, the block its row names in the highest-ranked archive that has one (a primary row before a
-    /// sub-entry row; a row naming no block, `0xFFFF`, passed over), as `(archive index, block)`; a
-    /// name listed again keeps its first block ([`mercs2_script::ScriptBlocks::new`]).
+    /// The block of every script of the mounted stack, as [`Self::script`] reads it: each script name once, with
+    /// the `_P000` block of the archive that wins it ([`wad::stack_winner`]), as `(archive index, block)`. The names
+    /// are listed archive by archive, last mounted first, an archive's primary rows before its sub-entry rows.
     pub fn script_blocks(&self) -> Result<Vec<(u32, mercs2_script::ScriptBlock)>, String> {
-        let type_id = mercs2_formats::types::type_id_for_type_hash(mercs2_formats::types::TYPE_HASH_SCRIPT)
-            .ok_or("the script type hash has no ASET type id")?;
+        let ty = mercs2_formats::types::TYPE_HASH_SCRIPT;
+        let type_id = mercs2_formats::types::type_id_for_type_hash(ty).ok_or("the script type hash has no ASET type id")?;
+        let stack = self.stack();
         let mut rows = Vec::new();
-        for (src, w) in self.wads.iter().enumerate().rev() {
-            let scripts = || wad::aset_entries(w).iter().filter(|e| e.type_id == type_id && e.block_index() != 0xFFFF);
-            rows.extend(scripts().filter(|e| e.is_primary()).map(|e| (e.asset_hash, (src, e.block_index()))));
-            rows.extend(scripts().filter(|e| !e.is_primary()).map(|e| (e.asset_hash, (src, e.block_index()))));
+        let mut seen = std::collections::HashSet::new();
+        for w in stack.iter().rev() {
+            for primary in [true, false] {
+                for e in wad::aset_entries(w).iter().filter(|e| e.type_id == type_id && e.is_primary() == primary) {
+                    if !seen.insert(e.asset_hash) {
+                        continue;
+                    }
+                    if let Some(at) = wad::stack_winner(&stack, [e.asset_hash, ty]) {
+                        rows.push((e.asset_hash, at));
+                    }
+                }
+            }
         }
         Ok(rows)
     }
 
-    /// The DEPS of every script `block` holds, by name hash, as each container stores them
-    /// (`0x59CF90`'s parse of the block).
+    /// The DEPS of every script the stack creates from `block` ([`wad::stack_creates`]), by name hash, as each
+    /// container stores them (`0x59CF90`'s parse of the block).
     pub fn script_block_deps(&mut self, block: mercs2_script::ScriptBlock) -> Result<std::collections::HashMap<u32, Vec<u32>>, String> {
         let (src, index) = block;
         let w = self.wads.get_mut(src).ok_or_else(|| format!("no archive {src} in the mounted stack"))?;
@@ -308,7 +320,11 @@ impl AssetSource {
         let bytes = wad::decompress_block_index(w, index)?;
         let spans = mercs2_formats::ucfx::block_chunk_spans(&bytes).map_err(|e| format!("block {index} of {path}: {e}"))?;
         let mut out = std::collections::HashMap::new();
-        for (e, range) in spans.iter().filter(|(e, _)| e.type_hash == mercs2_formats::types::TYPE_HASH_SCRIPT) {
+        let stack = self.stack();
+        let created = |e: &mercs2_formats::ucfx::BlockTableEntry| {
+            e.type_hash == mercs2_formats::types::TYPE_HASH_SCRIPT && wad::stack_creates(&stack, src, index, [e.name_hash, e.type_hash])
+        };
+        for (e, range) in spans.iter().filter(|(e, _)| created(e)) {
             let deps = mercs2_formats::scripts_block::container_deps(&bytes[range.clone()])
                 .map_err(|m| format!("script 0x{:08X} in block {index} of {path}: DEPS: {m}", e.name_hash))?;
             out.entry(e.name_hash).or_insert(deps);
@@ -377,27 +393,39 @@ impl AssetSource {
     /// cell per texture and mips accumulate into it — but assembling into a registry cell is the next
     /// step, not this one.
     pub fn extract_texture(&mut self, hash: u32) -> Result<TextureData, String> {
-        let mut last = format!("0x{hash:08X}: not in any open wad");
-        for i in (0..self.wads.len()).rev() {
-            match wad::extract_texture(&mut self.wads[i], hash) {
-                Ok(t) => return Ok(t),
-                Err(e) => last = e,
-            }
-        }
-        Err(last)
+        let i = self.texture_owner(hash)?;
+        wad::extract_texture(&mut self.wads[i], hash)
     }
 
     /// Full streamed (hi-res assembled) texture when available, resident otherwise — last wins.
     pub fn extract_texture_hires(&mut self, hash: u32) -> Result<TextureData, String> {
-        let mut last = format!("0x{hash:08X}: not in any open wad");
-        for i in (0..self.wads.len()).rev() {
-            let w = &mut self.wads[i];
-            match wad::extract_texture_hires(w, hash).or_else(|_| wad::extract_texture(w, hash)) {
-                Ok(t) => return Ok(t),
-                Err(e) => last = e,
-            }
-        }
-        Err(last)
+        let i = self.texture_owner(hash)?;
+        wad::extract_texture_hires(&mut self.wads[i], hash)
+    }
+
+    /// The archive whose copy of texture `hash` counts ([`wad::stack_winner`]).
+    fn texture_owner(&self, hash: u32) -> Result<usize, String> {
+        wad::stack_winner(&self.stack(), [hash, mercs2_formats::types::TYPE_HASH_TEXTURE])
+            .map(|(i, _)| i)
+            .ok_or_else(|| format!("0x{hash:08X}: not in any open wad"))
+    }
+
+    /// The mounted archives, in mount order.
+    fn stack(&self) -> Vec<&Wad> {
+        self.wads.iter().collect()
+    }
+
+    /// The level archive with the archives mounted over it, as one [`Wad`]: what a loader that takes a `Wad` reads
+    /// so that every asset it asks for is the copy that counts ([`wad::stack_winner`]). Block indices still name the
+    /// level archive's blocks; a whole block read by index goes through [`wad::stack_block`]. Its
+    /// [`wad::wad_path`] is the level's, as [`Self::base`]'s is; [`wad::stack_paths`] tells the two apart. The
+    /// archives mounted beneath the level (`Loading.wad`, `loading-patch.wad`) are not in it.
+    pub fn level_stack(&mut self) -> Result<&mut Wad, String> {
+        let view = match self.level_view.take() {
+            Some(view) => view,
+            None => wad::open_stack(&self.labels[self.level..])?,
+        };
+        Ok(self.level_view.insert(view))
     }
 
     /// The real loading-screen plate from the sibling `shell.wad` (next to the base `vz.wad`). Folds the
@@ -441,9 +469,9 @@ impl AssetSource {
     ///
     /// INFERRED: the exe runs that load as each block registers its chunks; here the blocks are the ones
     /// carrying an ASET row of the class's `type_id`, archives walked last-mounted first, each block's
-    /// chunks in its entry-table order. A name met again, as a patch's copy of a resident table makes the
-    /// base's, is passed over: the registration `FUN_004CC130` answers the entry it holds and runs no load
-    /// (`0x004CC172`).
+    /// chunks in its entry-table order. Only a chunk the stack creates is loaded ([`wad::stack_creates`]), so a
+    /// patch's table is the one of its name. A name met again in one block is passed over: the registration
+    /// `FUN_004CC130` answers the entry it holds and runs no load (`0x004CC172`).
     pub fn load_material_params(&mut self) -> Result<crate::combat::MaterialParams, String> {
         let ty = mercs2_formats::types::TYPE_HASH_MATERIAL_PARAMS;
         let type_id = mercs2_formats::types::type_id_for_type_hash(ty)
@@ -458,8 +486,9 @@ impl AssetSource {
                 let dec = wad::decompress_block_index(&mut self.wads[src], block)
                     .map_err(|e| format!("materialparam: block {block} of {}: {e}", wad::wad_path(&self.wads[src])))?;
                 let spans = mercs2_formats::ucfx::block_chunk_spans(&dec).map_err(|e| format!("materialparam: block {block}: {e}"))?;
+                let stack = self.stack();
                 for (e, span) in spans.into_iter().filter(|(e, _)| e.type_hash == ty) {
-                    if !seen.insert(e.name_hash) {
+                    if !wad::stack_creates(&stack, src, block, [e.name_hash, ty]) || !seen.insert(e.name_hash) {
                         continue;
                     }
                     params.load_materialparam(&dec[span]).map_err(|err| format!("materialparam 0x{:08X}: {err}", e.name_hash))?;
@@ -632,6 +661,50 @@ pub fn mount_lower_blocks(readers: &mut [&mut dyn MountReader], key: [u32; 2], c
     }
 }
 
+/// The walk the by-name requests share (`0x874A80`, `0x874990`): the readers last-mounted first, each asked its
+/// lookup (slot 1) for `key`. `-2` ends it with no reader; the first other nonzero answer names that reader; `0`
+/// goes on to the next. `None` when no reader is left.
+pub fn mount_carrier<R: MountCatalog + ?Sized>(readers: &mut [&mut R], key: [u32; 2]) -> Option<usize> {
+    for (at, r) in readers.iter_mut().enumerate().rev() {
+        match r.carries(key) {
+            -2 => return None,
+            0 => {}
+            _ => return Some(at),
+        }
+    }
+    None
+}
+
+/// The two slots the by-name requests call on the reader [`mount_carrier`] names.
+pub trait MountRequests: MountCatalog {
+    /// Slot 10 (`+0x28`, `0x875420`): the state nibble of the block `key`'s record names at the position
+    /// `priority`, clamped up to the record's last used position.
+    fn key_block_state(&mut self, key: [u32; 2], priority: u32) -> u32;
+    /// Slot 2 (`+0x08`, `0x875760`): queue the load of that block; answers its load node.
+    fn queue_load(&mut self, key: [u32; 2], priority: u32) -> u32;
+}
+
+/// What `0x874A80` answers when no reader carries the key, or the walk meets a `-2`.
+pub const MOUNT_NOT_CARRIED: u32 = 0xFF;
+
+/// `0x874A80` (`edi` = the manager; stack `key`, `priority`; `ret 8`): the slot 10
+/// ([`MountRequests::key_block_state`]) of the reader [`mount_carrier`] names, else [`MOUNT_NOT_CARRIED`].
+pub fn mount_key_block_state<R: MountRequests + ?Sized>(readers: &mut [&mut R], key: [u32; 2], priority: u32) -> u32 {
+    match mount_carrier(readers, key) {
+        Some(at) => readers[at].key_block_state(key, priority),
+        None => MOUNT_NOT_CARRIED,
+    }
+}
+
+/// `0x874990` (as [`mount_key_block_state`], with slot 2): the load node [`MountRequests::queue_load`] answers for
+/// the reader [`mount_carrier`] names, else `0`.
+pub fn mount_queue_load<R: MountRequests + ?Sized>(readers: &mut [&mut R], key: [u32; 2], priority: u32) -> u32 {
+    match mount_carrier(readers, key) {
+        Some(at) => readers[at].queue_load(key, priority),
+        None => 0,
+    }
+}
+
 /// The three slots [`mount_blocks_match`] calls (16, 1 and 6): what a reader must answer to say whether an entry
 /// of a block is created. Every [`MountReader`] has them.
 pub trait MountCatalog {
@@ -665,7 +738,7 @@ impl<R: MountReader + ?Sized> MountCatalog for R {
 /// `0x875D80` (`0x875DE1`) asks it of every entry of a block it has read, with the `[name_hash, type_hash]` of the
 /// entry and the reader id (`+0x3C`), block (`+0x58`) and priority (`+0x5A`) of the load node, and creates the asset
 /// only when it answers true. The port's [`AssetRegistry`](crate::registry::AssetRegistry) filters what it registers
-/// with it.
+/// with it, and every other reader of one asset ([`wad::stack_creates`]).
 pub fn mount_blocks_match<R: MountCatalog + ?Sized>(
     readers: &mut [&mut R],
     eax_in: u32,
@@ -775,8 +848,29 @@ mod tests {
             labels: labels.iter().map(|s| s.to_string()).collect(),
             base_path: labels.first().copied().unwrap_or_default().to_string(),
             schemas: None,
+            level_view: None,
             registry: AssetRegistry::default(),
         }
+    }
+
+    /// A script a patch overrides is the patch block's: the base block neither lists it nor gives its DEPS.
+    #[test]
+    fn a_block_gives_the_deps_of_the_scripts_it_is_the_winner_for() {
+        use crate::registry::tests::{archive, block, row};
+        use mercs2_formats::script_meta::{Dep, ScriptMeta};
+        use mercs2_formats::types::TYPE_HASH_SCRIPT as SCRIPT;
+        let script = |dep: u32| {
+            let deps = vec![Dep { name: String::new(), hash: dep, inherit: false }];
+            mercs2_formats::scripts_block::build_container(&ScriptMeta { name: "s".into(), globals: 0, inherits: 0, deps }, b"")
+        };
+        let (old, kept, new) = (script(0x10), script(0x20), script(0x30));
+        let base = (block(&[(0xAA, SCRIPT, &old), (0xBB, SCRIPT, &kept)]), vec![row(0xAA, SCRIPT, 0xFFFF), row(0xBB, SCRIPT, 0xFFFF)]);
+        let patch = (block(&[(0xAA, SCRIPT, &new)]), vec![row(0xAA, SCRIPT, 0xFFFF)]);
+        let mut a = labeled(&["base", "patch"]);
+        a.wads = vec![archive("deps_base", &[base]), archive("deps_patch", &[patch])];
+        assert_eq!(a.script_blocks().unwrap(), [(0xAA, (1, 0)), (0xBB, (0, 0))]);
+        assert_eq!(a.script_block_deps((0, 0)).unwrap(), [(0xBB, vec![0x20])].into());
+        assert_eq!(a.script_block_deps((1, 0)).unwrap(), [(0xAA, vec![0x30])].into());
     }
 
     #[test]
