@@ -214,9 +214,8 @@ fn the_shipped_hijack_call_moves_holds_and_releases_the_vehicle() {
     assert_eq!(scene.ecs.borrow().get::<&SkinPalette>(scene.entity).expect("drawn").mats, reference.palette);
 }
 
-/// Per `vz_hijacks` script, the shipped vehicle models that hold its clips' bones. The five scripts not here
-/// (`alouette3`, `amx30aa`, `banktruck`, `mh53j`, `stingrayii`) name a vehicle whose model was not identified.
-const VEHICLES: [(&str, &[&str]); 21] = [
+/// Per `vz_hijacks` script, the shipped vehicle models that hold its clips' bones.
+const VEHICLES: [(&str, &[&str]); 26] = [
     ("hijack_ah1z", &["al_veh_helicopter_ah1z"]),
     ("hijack_amx30", &["vz_veh_tank_amx30_elite"]),
     ("hijack_huey", &["pmc_veh_helicopter_uh1huey_delivery"]),
@@ -238,6 +237,11 @@ const VEHICLES: [(&str, &[&str]); 21] = [
     ("hijack_zbd2000", &["ch_veh_apc_zbd2000"]),
     ("hijack_ztz63a", &["ch_veh_tank_ztz63a"]),
     ("hijack_ztz98", &["ch_veh_tank_ztz98"]),
+    ("hijack_alouette3", &["vz_veh_helicopter_alouetteiii", "pr_veh_helicopter_alouetteiii"]),
+    ("hijack_amx30aa", &["vz_veh_tank_amx30_aa"]),
+    ("hijack_banktruck", &["civ_veh_truck_bank"]),
+    ("hijack_mh53j", &["al_veh_helicopter_mh53pavelow"]),
+    ("hijack_stingrayii", &["global_veh_stingray"]),
 ];
 
 /// Every hijack clip with a track on its script's vehicle poses that model: the held frame is the clip's last sample
@@ -296,7 +300,67 @@ fn every_hijack_clip_with_a_vehicle_poses_it() {
         used.insert(vehicle);
     }
     println!("{posed} clips posed on {} vehicles, {moved} of them end away from the reference pose", used.len());
-    assert_eq!(posed, 188);
+    // The two others have one track each, on a bone their vehicle's skeleton does not hold.
+    assert_eq!(posed, 243);
+}
+
+// OPEN 0x00695D10: the order of the clip layer and the wheel pose controller.
+//   The list an entity's controllers are in is sorted by vtable slot 7 (`0x685BF5..0x685C08` inserts the animation
+//   controller): the clip `0xBCD358` answers 8 (`0x69F790`), the wheel pose `0xBCD490` answers 10 (`0x68EAE0`), so the
+//   exe poses the wheels after the clip and a wheel bone both write ends at the wheel's pose.
+//   Case: the three `hijack_lav3` clips on `al_veh_apc_lav3_mgs` key all twelve `bone_wheel_*` / `bone_hub_*` bones at
+//   the reference pose. Exe: suspension, steering and spin stay. Port (`StreamingWorld::animate` lays the clip over the
+//   posed wheels): while the clip is held the twelve bones stand at the reference pose.
+
+/// `wifbriefingdata.lua`'s one actor that is not a human, the hero's chair: it is awake as `Pg.Spawn` returns, so
+/// `Object.PlayAnimation` starts its six clips, and each, with no event, poses the chair's model.
+#[test]
+fn the_briefing_chair_clips_pose_the_chair() {
+    use mercs2_engine::object_anim::ObjectAnimations;
+    use mercs2_script::bindings::ObjectAnimation;
+    const CHAIR: &str = "_aloutpost_interior_herochair";
+    let (scene, _) = Scene::new();
+    let path = wad_path();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let key = templates.names.iter().find(|(_, n)| n.eq_ignore_ascii_case(CHAIR)).expect("the chair's template").0;
+    let model = *templates.models.get(&key).expect("the chair's ModelName");
+    let mut w = mercs2_engine::wad::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}"));
+    let skeleton = mercs2_engine::game_world::civ_skeleton_of(&mut w, model).unwrap_or_else(|e| panic!("{e}"));
+    let rig = &skeleton.rig;
+    let reference = compose(rig, &bind_qs(rig)).nodes;
+    let mut anims = ObjectAnimations::default();
+    let mut moved = 0;
+    for name in ["HeroChair-Chris", "HeroChair-Jennifer", "HeroChair-Mattias", "No_HeroChair-Chris", "No_HeroChair-Jennifer", "No_HeroChair-Mattias"] {
+        let name = format!("ALL01_Contract_Briefing_{name}");
+        scene.lua(&format!(r#"local u = Pg.Spawn("{CHAIR}", 105, 0, 100); assert(Object.PlayAnimation(u, "{name}", false, nil, 0, true) == true)"#));
+        assert_eq!(clip_event_list(&mut w, pandemic_hash_m2(&name)).unwrap_or_else(|e| panic!("{name}: {e}")), [], "{name}");
+        let (asset, clip) = load_clip(&mut w, pandemic_hash_m2(&name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let tracks = &asset.clip.track_bones[..clip.num_tracks];
+        let mut local = bind_qs(rig);
+        let mut hits = 0;
+        for (hash, q) in tracks.iter().zip(clip.sample_local(clip.duration)) {
+            if let Some(bone) = skeleton.bone_hashes.iter().position(|b| b == hash) {
+                local[bone] = unit(q);
+                hits += 1;
+            }
+        }
+        assert!(hits > 0, "{name}: no track on the chair");
+        let want = compose(rig, &local).nodes;
+        let mut world = mercs2_core::World::new();
+        let entity = world.spawn((ModelRef { model }, SkinPalette::default()));
+        let play = ObjectAnimation::Play { object: 1, clip: name.clone(), hold: true, token: String::new(), blend: 0.0, from_time: false };
+        anims.call(&mut w, &mut world, Some(entity), 1, &play, DT);
+        assert!(anims.step(&mut world, clip.duration + 1.0).is_empty(), "{name}: no event");
+        let standing = anims.standing(&mut world);
+        assert_eq!(standing.len(), 1, "{name}");
+        for (b, (got, want)) in standing[0].2.nodes.iter().zip(&want).enumerate() {
+            assert!(apart(got, want) < 1e-3, "{name}: bone {b} is {got:?}, the clip has {want:?}");
+        }
+        moved += usize::from(want.iter().zip(&reference).any(|(a, b)| apart(a, b) > 1e-3));
+        println!("{name}: {hits} of {} tracks on the chair", tracks.len());
+    }
+    println!("{moved} of the six end away from the reference pose");
 }
 
 /// The briefing's `Player1` and `Starter` go to `Human.PlayRawAnimation` because they carry the `Human` label
