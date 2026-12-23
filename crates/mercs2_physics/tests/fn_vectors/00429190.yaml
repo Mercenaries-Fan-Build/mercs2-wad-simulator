@@ -1,0 +1,43 @@
+# 0x429190 ([esp+4] = the actor; ret 4): read_ground, up to the animation's height ratio.
+# 0x42DEC0 (the move's POST), 0x41D410 (the surface under the object) and 0x403120 record; 0x403120 answers 0, so the function
+# ends before the ratio it would write into that object. Collector A is actor+0x430 (sums +0x604, +0x60C), B actor+0x610 (sums
+# +0x7E4, +0x7EC, surface words +0x7B8, object +0x7C4).
+function: 0x00429190
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - {name: post, at: 0x0042DEC0, convention: cdecl, args: [{name: proxy, reg: edi}], returns: 0}
+  - {name: surface, at: 0x0041D410, convention: cdecl, args: [{name: object, reg: esi}, {name: words, reg: edi, bytes: 4}], returns: 0x33}
+  - {name: anim, at: 0x00403120, convention: cdecl, args: [{name: phantom, reg: edi}], returns: 0}
+args:
+  - {name: actor, kind: inout, size: 0x800, fields: [
+      {name: seated, offset: 0x224, kind: u8, min: 0, max: 1, default: 0, edges: none},
+      {name: proxy, offset: 0x2B0, kind: ptr, to: proxy},
+      {name: phantom, offset: 0x2B4, kind: ptr, to: phantom},
+      {name: ax, offset: 0x604, kind: f32, min: -10, max: 10},
+      {name: ay, offset: 0x608, kind: f32, min: -10, max: 10},
+      {name: az, offset: 0x60C, kind: f32, min: -10, max: 10},
+      {name: words, offset: 0x7B8, kind: int},
+      {name: object, offset: 0x7C4, kind: ptr, to: object},
+      {name: bx, offset: 0x7E4, kind: f32, min: -10, max: 10},
+      {name: by, offset: 0x7E8, kind: f32, min: -10, max: 10},
+      {name: bz, offset: 0x7EC, kind: f32, min: -10, max: 10},
+      {name: live, offset: 0x7FC, kind: u8, min: 0, max: 1, default: 1, edges: none}]}
+  - {name: proxy, kind: heap, size: 0x40}
+  - {name: phantom, kind: heap, size: 0x10, fields: [{name: world, offset: 8, kind: int, min: 0, max: 2, default: 1, edges: none}]}
+  - {name: object, kind: heap, size: 0x70, fields: [
+      {name: component, offset: 0x40, kind: ptr, to: component},
+      {name: link, offset: 0x60, kind: int}]}
+  - {name: component, kind: heap, size: 0x20, fields: [{name: id, offset: 0x10, kind: int}]}
+  - {name: rest, kind: global, address: 0x011766F0, size: 12, fields: [
+      {name: x, offset: 0, kind: f32, min: -1, max: 1}, {name: y, offset: 4, kind: f32, min: -1, max: 1}, {name: z, offset: 8, kind: f32, min: -1, max: 1}]}
+capture: ["out:actor", calls]
+cases:
+  - {actor: {seated: 1}}
+  - {actor: {live: 0}}
+  - {phantom: {world: 0}}
+  - {actor: {ax: 1.0, bx: 2.0, az: 3.0, bz: 4.0}, object: null}
+  - {actor: {ax: "0x7F800001", bx: 1.0, az: 1.0, bz: "0x7F800002"}}
+  - {actor: {ax: "nan", bx: "0x7FC00005", az: "inf", bz: "-inf"}}
+generate: {seed: 15, count: 40, edges: false}
