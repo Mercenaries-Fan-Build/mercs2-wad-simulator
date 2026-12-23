@@ -19,6 +19,8 @@
 //! with X mirrored (`0x6877de`–`0x68784d`).
 
 use crate::facefx_graph::{FaceGraphState, NodeWords};
+use crate::pose::acos_41f160;
+use mercs2_core::d3dx::neg_zero_minus;
 use mercs2_formats::anim::QsTransform;
 use mercs2_formats::facefx::{Actor, Anim, AnimGroup, Curve, NodeKind};
 
@@ -29,19 +31,6 @@ const SLERP_BELOW: f32 = 0.55;
 
 /// A quaternion in FaceFX's `w, x, y, z` order.
 type Quat = [f32; 4];
-
-fn qmul(a: Quat, b: Quat) -> Quat {
-    [
-        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
-        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
-        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
-        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
-    ]
-}
-
-fn dot(a: Quat, b: Quat) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
-}
 
 /// The segment cache of a curve (`curve+0x18`): the key index the last search ended on, `u32::MAX`
 /// (`-1`) from the loader (`0x734100`).
@@ -260,6 +249,8 @@ struct FaceBone {
     pos: [f32; 3],
     rot: Quat,
     scale: [f32; 3],
+    /// `+0x30`: the reference rotation conjugated, `-0.0 - v` on x, y, z (the loader, `0x72f0d1`-`0x72f0fc`).
+    conj: Quat,
     contributions: Vec<Contribution>,
 }
 
@@ -344,7 +335,9 @@ impl FaceRig {
                         })
                     })
                     .collect();
-                FaceBone { name: b.name.clone(), pos: b.position, rot: b.rotation, scale: b.scale, contributions }
+                let r = b.rotation;
+                let conj = [r[0], neg_zero_minus(r[1]), neg_zero_minus(r[2]), neg_zero_minus(r[3])];
+                FaceBone { name: b.name.clone(), pos: b.position, rot: b.rotation, scale: b.scale, conj, contributions }
             })
             .collect();
         Ok(FaceRig { names, nodes, poses, bones })
@@ -537,46 +530,87 @@ impl FaceRig {
     }
 }
 
-/// One master bone's pose under the pose weights (`0x686ce0`): position and scale add each
-/// contribution's offset by its weight; the rotation composes each contribution's turn from the
-/// reference, slerped (or lerped above a dot of 0.55) by its weight; then renormalised once.
+/// The slerp of `0x686ce0` (`0x68725c`-`0x687328`) from the running rotation `r` to the pose's `q` by `w`, their dot
+/// being `d`. `theta` is `_CIacos` (`0x41f160`) stored as a float and each sine is `fsin` (`0x423e60`) of a float
+/// argument: `inv` = `1 / sin theta` and the factor of `r`, `sin((1 - w) theta) inv`, are stored as floats; the factor
+/// of `q`, `sin(w theta) inv`, stays in the 53-bit register. Each lane is `r * sb + q * sa`, stored as a float.
+fn slerp(q: Quat, r: Quat, w: f32, d: f32) -> Quat {
+    let theta = acos_41f160(d) as f32;
+    let inv = (1.0 / f64::from(theta).sin()) as f32;
+    let sb = (f64::from(((1.0 - f64::from(w)) * f64::from(theta)) as f32).sin() * f64::from(inv)) as f32;
+    let sa = f64::from((f64::from(theta) * f64::from(w)) as f32).sin() * f64::from(inv);
+    std::array::from_fn(|i| (f64::from(r[i]) * f64::from(sb) + f64::from(q[i]) * sa) as f32)
+}
+
+/// One master bone's pose under the pose weights (`0x686ce0`, `0x686efa`-`0x687662`), every operation in scalar SSE
+/// `f32` but the slerp and the root: position and scale add each contribution's offset by its weight; the rotation
+/// composes each contribution's turn from the reference, slerped by its weight (lerped above a dot of 0.55; an
+/// unordered dot slerps); then it is made unit length once, unless its squared length is within `FLT_EPSILON` of 1.
+/// A contribution is passed over when its weight is strictly within `FLT_EPSILON` of 0.
 fn blend(b: &FaceBone, weights: &[f32]) -> QsTransform {
     let (mut pos, mut scale) = (b.pos, b.scale);
-    let conj_r: Quat = [b.rot[0], -b.rot[1], -b.rot[2], -b.rot[3]];
+    let c = b.conj;
     let mut a = b.rot;
     let mut r = b.rot;
-    for c in &b.contributions {
-        let w = weights[c.pose];
-        if w.abs() < EPSILON {
+    for co in &b.contributions {
+        let w = weights[co.pose];
+        if EPSILON > w && w > -EPSILON {
             continue;
         }
         for i in 0..3 {
-            pos[i] += w * c.d_pos[i];
-            scale[i] += w * c.d_scale[i];
+            pos[i] += w * co.d_pos[i];
+            scale[i] += w * co.d_scale[i];
         }
-        let q = c.rot;
-        let sum = [q[0] + r[0], q[1] + r[1], q[2] + r[2], q[3] + r[3]];
-        let diff = [r[0] - q[0], r[1] - q[1], r[2] - q[2], r[3] - q[3]];
-        if dot(sum, sum) < dot(diff, diff) {
-            r = [-r[0], -r[1], -r[2], -r[3]];
+        let q = co.rot;
+        let diff: Quat = std::array::from_fn(|i| r[i] - q[i]);
+        let sum: Quat = std::array::from_fn(|i| q[i] + r[i]);
+        // `0x6870a3`-`0x68712b`: the squares are summed in the order w, z, y, x.
+        let square = |v: Quat| ((v[0] * v[0] + v[3] * v[3]) + v[2] * v[2]) + v[1] * v[1];
+        if square(diff) > square(sum) {
+            r = r.map(neg_zero_minus);
         }
-        let d = dot(q, r);
-        let s: Quat = if d <= SLERP_BELOW {
-            let th = d.acos();
-            let (sa, sb, st) = ((w * th).sin(), ((1.0 - w) * th).sin(), th.sin());
-            std::array::from_fn(|i| (sa * q[i] + sb * r[i]) / st)
+        // `0x68718d`-`0x6871bd`: z, y, w, x.
+        let d = ((q[3] * r[3] + q[2] * r[2]) + q[0] * r[0]) + q[1] * r[1];
+        let s: Quat = if d > SLERP_BELOW {
+            let k = 1.0 - w;
+            std::array::from_fn(|i| q[i] * w + r[i] * k)
         } else {
-            std::array::from_fn(|i| w * q[i] + (1.0 - w) * r[i])
+            slerp(q, r, w, d)
         };
-        a = qmul(a, qmul(conj_r, s));
+        // `t` = conj(reference) * `s` (`0x687332`-`0x687432`), then `a` * `t` (`0x687414`-`0x68753e`).
+        let t = [
+            ((c[0] * s[0] - c[1] * s[1]) - c[2] * s[2]) - c[3] * s[3],
+            ((c[2] * s[3] + c[0] * s[1]) + c[1] * s[0]) - c[3] * s[2],
+            ((c[0] * s[2] - c[1] * s[3]) + c[3] * s[1]) + c[2] * s[0],
+            ((c[1] * s[2] + c[0] * s[3]) - c[2] * s[1]) + c[3] * s[0],
+        ];
+        a = [
+            ((t[0] * a[0] - t[1] * a[1]) - t[2] * a[2]) - t[3] * a[3],
+            ((t[3] * a[2] + t[0] * a[1]) + t[1] * a[0]) - t[2] * a[3],
+            ((t[2] * a[0] - t[3] * a[1]) + t[1] * a[3]) + t[0] * a[2],
+            ((t[2] * a[1] + t[3] * a[0]) - t[1] * a[2]) + t[0] * a[3],
+        ];
     }
-    let len2 = dot(a, a);
-    if (len2 - 1.0).abs() > EPSILON {
-        let len = len2.sqrt();
-        a = if len < EPSILON { [1.0, 0.0, 0.0, 0.0] } else { a.map(|v| v / len) };
+    // `0x687591`-`0x6875b5`: x, y, z, w.
+    let len2 = ((a[1] * a[1] + a[2] * a[2]) + a[3] * a[3]) + a[0] * a[0];
+    let off = len2 - 1.0;
+    if !(EPSILON > off && off > -EPSILON) {
+        // `0x401740` (`fld; fsqrt`): compared with `FLT_EPSILON` as the register value, divided into 1 as a float.
+        let len = f64::from(len2).sqrt();
+        a = if f64::from(EPSILON) > len {
+            [1.0, 0.0, 0.0, 0.0]
+        } else {
+            let k = 1.0 / (len as f32);
+            a.map(|v| v * k)
+        };
     }
-    // The pose buffer takes X mirrored: (−x, y, z) and the rotation as (x, y, z, w) = (−x, y, z, −w).
-    QsTransform { translation: [-pos[0], pos[1], pos[2]], rotation: [-a[1], a[2], a[3], -a[0]], scale }
+    // The pose buffer takes X mirrored (`0x687684`-`0x6876c6`, `-0.0 - v`): (−x, y, z) and the rotation as
+    // (x, y, z, w) = (−x, y, z, −w).
+    QsTransform {
+        translation: [neg_zero_minus(pos[0]), pos[1], pos[2]],
+        rotation: [neg_zero_minus(a[1]), a[2], a[3], neg_zero_minus(a[0])],
+        scale,
+    }
 }
 
 /// The "unset" f64 time (`[0xbd7bf0]`, -2^31).
@@ -679,7 +713,7 @@ impl<'a> FxPlayer<'a> {
     /// Start (`0x729320`) of an actor that has no groups added at run time: [`FxPlayer::start_in`] with an
     /// empty added list (the list at `actor+0x68` empty).
     pub fn start(&mut self, anim_name: &str, group_name: &str) -> bool {
-        self.start_in(anim_name, group_name, &[])
+        self.start_in(anim_name, group_name, std::iter::empty())
     }
 
     /// Start (`0x729320`, `stdcall(this, anim name, group name)`): stops the player, finds the group
@@ -691,11 +725,11 @@ impl<'a> FxPlayer<'a> {
     ///
     /// Not here: `FxAnim::Link` (`0x72afb0`) of an anim not yet linked, which the port does per solve
     /// ([`FaceRig::bind`]).
-    pub fn start_in(&mut self, anim_name: &str, group_name: &str, added: &'a [AnimGroup]) -> bool {
+    pub fn start_in(&mut self, anim_name: &str, group_name: &str, added: impl IntoIterator<Item = &'a AnimGroup>) -> bool {
         let Some(actor) = self.actor else { return false };
         self.stop();
         let group = added
-            .iter()
+            .into_iter()
             .find(|g| g.name == group_name)
             .or_else(|| actor.groups.iter().skip(1).find(|g| g.name == group_name))
             .or_else(|| actor.groups.first().filter(|g| g.name == group_name));
@@ -1202,5 +1236,212 @@ mod fn_vectors_ap_facefx_curve {
             no_curves += usize::from(ncurves == 0);
         }
         assert!(bound_rows > 0 && unbound_rows > 0 && first_of_equal > 0 && null_named > 0 && no_curves > 0);
+    }
+}
+
+/// The face component's pose (`0x686ce0`) against the exe. The test is here because it builds a [`FaceRig`] from the
+/// exe's own master-bone and contribution records.
+#[cfg(test)]
+mod fn_vectors_ap_face_component {
+    use super::*;
+    use crate::facefx_actor::UserValue;
+    use crate::facefx_component::{FaceActor, FaceComponent};
+    use crate::facefx_actor::FxActorRuntime;
+    use crate::graph::BonePose;
+    use crate::pose::HkaPose;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    const FN_686CE0: &str = include_str!("../tests/fn_vectors/00686ce0.vec");
+    /// `mercs2_unpacked.exe`, the image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn float(b: &[u8], off: usize) -> f32 {
+        f32::from_bits(word(b, off))
+    }
+
+    fn floats<const N: usize>(b: &[u8], off: usize) -> [f32; N] {
+        std::array::from_fn(|i| float(b, off + 4 * i))
+    }
+
+    fn records(b: &[u8]) -> Vec<BonePose> {
+        (0..5)
+            .map(|i| BonePose { translation: floats(b, 48 * i), rotation: floats(b, 48 * i + 16), scale: floats(b, 48 * i + 32) })
+            .collect()
+    }
+
+    /// The NaN an invalid operation gives is `0xFFC00000` on an x86 and `0x7FC00000` on the arm64 the tests run on
+    /// (`BRIEF_LANE.md`): where the exe's word is the first and the port's the second, the port's is read as the
+    /// exe's. A record composed under a zero scale meets it.
+    fn x86_nan(exe: u32, port: u32) -> u32 {
+        if exe == 0xFFC0_0000 && port == 0x7FC0_0000 {
+            exe
+        } else {
+            port
+        }
+    }
+
+    fn same_records(case: u32, what: &str, exe: &[u8], port: &[BonePose]) {
+        for (i, p) in port.iter().enumerate() {
+            let want: Vec<u32> = (0..12).map(|k| word(exe, 48 * i + 4 * k)).collect();
+            let got: Vec<u32> = p
+                .translation
+                .iter()
+                .chain(&p.rotation)
+                .chain(&p.scale)
+                .zip(&want)
+                .map(|(v, &e)| x86_nan(e, v.to_bits()))
+                .collect();
+            assert_eq!(got, want, "case {case}: {what} record {i}");
+        }
+    }
+
+    #[test]
+    fn fn_00686ce0_pose() {
+        let v = Vectors::parse(FN_686CE0).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x00686ce0"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let (mut posed, mut early_model, mut early_stopped, mut skipped_bone, mut slerped, mut lerped, mut followed) =
+            (0, 0, 0, 0, 0, 0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} ended {:?}", c.index, c.end);
+            let [this, _, pose_in, _, parents, local, model, flags, map, _, _, _, weights_in, n0, n1, n2, _, regs, bones, cons0, cons1] =
+                &c.inputs[..]
+            else {
+                panic!("case {}: {} inputs", c.index, c.inputs.len())
+            };
+            let nodes_in = [n0, n1, n2];
+
+            let actor = Actor { name: String::new(), master_bones: vec![], nodes: vec![], groups: vec![], names: vec![], phoneme_map: None };
+            let rig = FaceRig {
+                names: vec!["n0".into(), "n1".into(), "n2".into()],
+                nodes: nodes_in
+                    .iter()
+                    .map(|n| Node { min: float(n, 0x14), max: float(n, 0x18), sum: true, links: vec![], evaluation: Evaluation::Links })
+                    .collect(),
+                poses: vec![0, 1, 2],
+                bones: (0..3)
+                    .map(|i| {
+                        let b = &bones[88 * i..88 * (i + 1)];
+                        let list = [cons0, cons1, cons0][i];
+                        let count = word(b, 0x54) as usize;
+                        assert!(count <= 3, "case {}: contribution count {count}", c.index);
+                        FaceBone {
+                            name: format!("b{i}"),
+                            pos: floats(b, 8),
+                            rot: floats(b, 0x14),
+                            scale: floats(b, 0x24),
+                            conj: floats(b, 0x30),
+                            contributions: (0..count)
+                                .map(|k| {
+                                    let e = &list[52 * k..52 * (k + 1)];
+                                    let pose = word(e, 0) as usize;
+                                    assert!(pose < 3, "case {}: weight index {pose}", c.index);
+                                    Contribution { pose, d_pos: floats(e, 0x0C), rot: floats(e, 0x18), d_scale: floats(e, 0x28) }
+                                })
+                                .collect(),
+                        }
+                    })
+                    .collect(),
+            };
+            let graph = FaceGraphState {
+                nodes: nodes_in
+                    .iter()
+                    .map(|n| NodeWords {
+                        value: float(n, 0x0C),
+                        track: float(n, 0x10),
+                        user: float(n, 0x1C),
+                        user_op: word(n, 0x20) as i32,
+                        previous: float(n, 0x50),
+                    })
+                    .collect(),
+                bones: vec![],
+                time_nodes: vec![],
+            };
+            let mut face = FaceActor { runtime: FxActorRuntime::new(&actor), rig, graph };
+
+            let mut comp = FaceComponent::without_actor();
+            comp.instance.actor = Some(&actor);
+            comp.instance.active = this[0x24] != 0;
+            comp.instance.player.state = word(this, 0x64) as i32;
+            let nregs = word(this, 0x7C) as usize;
+            assert!(nregs <= 3, "case {}: register count {nregs}", c.index);
+            comp.instance.user_values = (0..nregs)
+                .map(|i| {
+                    let r = &regs[40 * i..40 * (i + 1)];
+                    let mut u = UserValue::new(i);
+                    u.value = float(r, 4);
+                    u.out = float(r, 20);
+                    u.word24 = word(r, 36);
+                    u
+                })
+                .collect();
+            comp.bone_map = (0..3).map(|i| word(map, 4 * i) as i32).collect();
+            comp.model = word(this, 0x88);
+
+            let mut pose = HkaPose {
+                parents: (0..5).map(|i| u16::from_le_bytes([parents[2 * i], parents[2 * i + 1]]) as i16).collect(),
+                local: records(local),
+                model: records(model),
+                flags: (0..5).map(|i| word(flags, 4 * i)).collect(),
+                model_in_sync: pose_in[0x28] != 0,
+                local_in_sync: pose_in[0x29] != 0,
+            };
+            let flags_in = pose.flags.clone();
+
+            comp.write_pose(&mut face, &mut pose).unwrap_or_else(|e| panic!("case {}: {e}", c.index));
+
+            let [pose_out, local_out, model_out, flags_out, weights_out, regs_out, m0, m1, m2, this_out] = &c.outputs[..] else {
+                panic!("case {}: {} outputs", c.index, c.outputs.len())
+            };
+            assert_eq!(this_out, this, "case {}: the component is not written", c.index);
+            same_records(c.index, "local", local_out, &pose.local);
+            same_records(c.index, "model", model_out, &pose.model);
+            for (i, f) in pose.flags.iter().enumerate() {
+                assert_eq!(*f, word(flags_out, 4 * i), "case {}: flags of bone {i}", c.index);
+            }
+            assert_eq!(u8::from(pose.model_in_sync), pose_out[0x28], "case {}: +0x28", c.index);
+            assert_eq!(u8::from(pose.local_in_sync), pose_out[0x29], "case {}: +0x29", c.index);
+            for (i, (w, exe)) in face.graph.nodes.iter().zip([m0, m1, m2]).enumerate() {
+                let got = [w.value.to_bits(), w.track.to_bits(), w.user.to_bits(), w.user_op as u32, w.previous.to_bits()];
+                let want = [word(exe, 0x0C), word(exe, 0x10), word(exe, 0x1C), word(exe, 0x20), word(exe, 0x50)];
+                assert_eq!(got, want, "case {}: node {i} words", c.index);
+            }
+            for (i, u) in comp.instance.user_values.iter().enumerate() {
+                assert_eq!(u.value.to_bits(), word(regs_out, 40 * i + 4), "case {}: register {i} value", c.index);
+            }
+            assert_eq!(regs_out[40 * nregs..], regs[40 * nregs..], "case {}: registers past the count", c.index);
+
+            let stopped = comp.instance.player.state == 4 && !comp.instance.active;
+            if comp.model == 0 || stopped {
+                early_model += usize::from(comp.model == 0);
+                early_stopped += usize::from(stopped);
+                assert_eq!(weights_out, weights_in, "case {}: weights", c.index);
+                continue;
+            }
+            posed += 1;
+            for i in 0..3 {
+                assert_eq!(face.graph.nodes[i].value.to_bits(), word(weights_out, 4 * i), "case {}: weight {i}", c.index);
+            }
+            skipped_bone += comp.bone_map.iter().filter(|&&m| m < 0).count();
+            followed += usize::from(pose.local.iter().zip(records(local)).enumerate().any(|(i, (a, b))| {
+                *a != b && !comp.bone_map.contains(&(i as i32)) && flags_in[i] & HkaPose::LOCAL_DIRTY != 0
+            }));
+            for b in &face.rig.bones {
+                for co in &b.contributions {
+                    let dot: f32 = co.rot.iter().zip(b.rot).map(|(x, y)| x * y).sum();
+                    slerped += usize::from(dot.abs() <= SLERP_BELOW);
+                    lerped += usize::from(dot.abs() > SLERP_BELOW);
+                }
+            }
+        }
+        let reached = (posed, early_model, early_stopped, skipped_bone, slerped, lerped, followed);
+        assert!(
+            posed > 0 && early_model > 0 && early_stopped > 0 && skipped_bone > 0 && slerped > 0 && lerped > 0 && followed > 0,
+            "{reached:?}"
+        );
     }
 }
