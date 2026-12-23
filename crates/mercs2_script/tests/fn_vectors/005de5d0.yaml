@@ -1,0 +1,51 @@
+# FUN_005DE5D0 (pc-v10), `Player.DetachFromCharacter`: argument 1 read by 0x59F820 (number or numeric string, truncated);
+# unread: one nil (0x5DE610). Read: 0x6CDAF0(slot) (cdecl), and with [record+0x20] != 0 and the row word +0x3C & 0x800 the
+# release 0x4F9E10 (not reached here: the record's +0x20 is 0), then 0x6A4060(record, 0) and one nil (0x5DE678).
+# Branches: number (cases 1-4), nil / boolean / table / handle (5-8).
+function: 0x005de5d0
+name: fn_005de5d0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+stubs:
+  - name: player
+    convention: cdecl
+    args: [{name: slot}]
+    returns: 0x019c7000
+    at: 0x006cdaf0
+  - name: detach
+    convention: stdcall
+    args: [{name: record}, {name: zero}]
+    returns: 0
+    at: 0x006a4060
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x48}
+      - {name: base, offset: 12, kind: ptr, to: stk, at: 0x40}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v1, offset: 0x40, kind: int, default: 0x3f800000, edges: none}
+      - {name: t1, offset: 0x44, kind: int, default: 3, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {}
+  - {stk: {v1: 0}}
+  - {stk: {v1: 0x3ff33333}}
+  - {stk: {v1: 0xbf000000}}
+  - {stk: {t1: 0}}
+  - {stk: {t1: 1}}
+  - {stk: {t1: 5}}
+  - {stk: {t1: 2}}
