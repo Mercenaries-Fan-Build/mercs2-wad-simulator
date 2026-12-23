@@ -292,12 +292,20 @@ fn flush<H: AssetHolds>(lua: &Lua, store: &Store, holds: &RefCell<H>) -> LuaResu
 const FLUSH: &str = "__flush_asset_requests";
 
 /// Put the asset requests over `lua`'s `Pg.LoadAsset` and `Pg.UnloadAsset`, on `holds`. The bindings that
-/// were there run first.
+/// were there run first. Installing again replaces the table and the holds, over the same bindings.
 pub fn install<H: AssetHolds + 'static>(lua: &Lua, holds: Rc<RefCell<H>>) -> LuaResult<()> {
     let pg: Table = lua.globals().get("Pg")?;
     let store: Store = Store::default();
     for (verb, op) in [("LoadAsset", AssetOp::Load), ("UnloadAsset", AssetOp::Unload)] {
-        let under: Function = pg.get(verb)?;
+        let kept = format!("__{verb}_binding");
+        let under: Function = match pg.get::<Option<Function>>(kept.as_str())? {
+            Some(under) => under,
+            None => {
+                let under: Function = pg.get(verb)?;
+                pg.set(kept.as_str(), under.clone())?;
+                under
+            }
+        };
         let (store, holds) = (store.clone(), holds.clone());
         let f = lua.create_function(move |lua, args: MultiValue| {
             under.call::<()>(args.clone())?;
